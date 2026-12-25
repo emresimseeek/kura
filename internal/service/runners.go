@@ -974,7 +974,7 @@ func (s *Service) MessageJob(ctx context.Context, a Actor, id string, body strin
 				return err
 			}
 		}
-		if err := q.Insert(ctx, "agent_job_inputs", "id, job_id, kind, body, created_at", store.NewID(), target.ID, "message", msg, now); err != nil {
+		if err := q.Insert(ctx, "agent_job_inputs", "id, job_id, kind, body, author_id, created_at", store.NewID(), target.ID, "message", msg, optional(a.UserID), now); err != nil {
 			return err
 		}
 		if err := s.publishJob(ctx, q, target.ID, target.IssueID, target.ProjectID, "job.changed", nil); err != nil {
@@ -1592,7 +1592,7 @@ func (s *Service) pollStep(ctx context.Context, ra RunnerActor, seq int64, repla
 				break
 			}
 			// Do not immediately re-hand a job already handed in this same poll sequence.
-			rj, handed, jobStale, err := s.handoffJob(ctx, ra, seq, now, jobID, runner.MaxJobs, runningMap)
+			rj, hi, handed, jobStale, err := s.handoffJob(ctx, ra, seq, now, jobID, runner.MaxJobs, runningMap)
 			if err != nil {
 				return out, 0, false, err
 			}
@@ -1601,6 +1601,9 @@ func (s *Service) pollStep(ctx context.Context, ra RunnerActor, seq int64, repla
 			}
 			if handed {
 				out.Jobs = append(out.Jobs, rj)
+				if hi != nil {
+					out.Inputs = append(out.Inputs, *hi)
+				}
 				slots--
 			}
 		}
@@ -1797,8 +1800,9 @@ func (s *Service) reconcileJob(ctx context.Context, ra RunnerActor, seq int64, r
 	return stopReason, inputs, stillRunning, stale, err
 }
 
-func (s *Service) handoffJob(ctx context.Context, ra RunnerActor, seq, now int64, jobID string, maxJobs int64, runningMap map[string]runningEntry) (RunnerJob, bool, bool, error) {
+func (s *Service) handoffJob(ctx context.Context, ra RunnerActor, seq, now int64, jobID string, maxJobs int64, runningMap map[string]runningEntry) (RunnerJob, *RunnerJobInputs, bool, bool, error) {
 	var out RunnerJob
+	var handoffInputs *RunnerJobInputs
 	var handed bool
 	var stale bool
 	err := s.DB.Tx(ctx, func(q *store.Q) error {
@@ -1959,6 +1963,9 @@ func (s *Service) handoffJob(ctx context.Context, ra RunnerActor, seq, now int64
 		if err := s.refreshJobWait(ctx, q, is.ID); err != nil {
 			return err
 		}
+		if handoffInputs, err = undeliveredInputs(ctx, q, j.ID, is.ID, nil); err != nil {
+			return err
+		}
 		var repo *RunnerJobRepo
 		var rr struct {
 			Name          string  `db:"name"`
@@ -2001,9 +2008,9 @@ func (s *Service) handoffJob(ctx context.Context, ra RunnerActor, seq, now int64
 		return s.publishJob(ctx, q, j.ID, is.ID, p.ID, "job.changed", nil)
 	})
 	if errors.Is(err, errIssueJobTaken) {
-		return RunnerJob{}, false, false, nil
+		return RunnerJob{}, nil, false, false, nil
 	}
-	return out, handed, stale, err
+	return out, handoffInputs, handed, stale, err
 }
 
 var errIssueJobTaken = fmt.Errorf("another job is already handed out for this issue")
@@ -2032,11 +2039,15 @@ func (s *Service) revokeJobKey(ctx context.Context, q *store.Q, _ Actor, keyID s
 
 func undeliveredInputs(ctx context.Context, q *store.Q, jobID, issueID string, holds map[string]bool) (*RunnerJobInputs, error) {
 	var rows []struct {
-		ID   string `db:"id"`
-		Kind string `db:"kind"`
-		Body string `db:"body"`
+		ID         string `db:"id"`
+		Kind       string `db:"kind"`
+		Body       string `db:"body"`
+		AuthorName string `db:"author_name"`
 	}
-	if err := q.Select(ctx, &rows, `SELECT id, kind, body FROM agent_job_inputs WHERE job_id = ? AND delivered_at IS NULL ORDER BY id`, jobID); err != nil {
+	if err := q.Select(ctx, &rows, `SELECT inp.id, inp.kind, inp.body, COALESCE(u.name, '') AS author_name
+		FROM agent_job_inputs inp
+		LEFT JOIN users u ON u.id = inp.author_id
+		WHERE inp.job_id = ? AND inp.delivered_at IS NULL ORDER BY inp.id`, jobID); err != nil {
 		return nil, err
 	}
 	if len(rows) == 0 {
@@ -2055,7 +2066,7 @@ func undeliveredInputs(ctx context.Context, q *store.Q, jobID, issueID string, h
 				return nil, err
 			}
 		}
-		items = append(items, RunnerInputItem{ID: r.ID, Kind: r.Kind, Text: inputText(r.Kind, issueK, r.Body)})
+		items = append(items, RunnerInputItem{ID: r.ID, Kind: r.Kind, Text: inputText(r.Kind, issueK, r.Body, r.AuthorName)})
 	}
 	if len(items) == 0 {
 		return nil, nil
@@ -3291,9 +3302,15 @@ func (s *Service) trimJobSteps(ctx context.Context) error {
 
 // Text helpers
 
-func inputText(kind, issueKey, body string) string {
+func inputText(kind, issueKey, body, authorName string) string {
 	if kind == "message" {
-		return body
+		name := strings.Join(strings.Fields(authorName), " ")
+		if name != "" {
+			name = cutRunes(name, 120)
+		} else {
+			name = "a team member"
+		}
+		return fmt.Sprintf("Message from %s:\n%s", name, body)
 	}
 	switch kind {
 	case "answered":

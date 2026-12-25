@@ -49,6 +49,33 @@ func TestBrainIsolationAndPermissions(t *testing.T) {
 			Title: "Other agent note", Body: "OtherAgentBrainNeedle",
 		}))(t)
 
+		// Brain rows live in brain_pages, never in pages, page_revisions, or search_documents.
+		if n := e.count(`SELECT COUNT(*) FROM brain_pages`); n != 4 {
+			t.Fatalf("expected 4 brain_pages rows, got %d", n)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM pages`); n != 0 {
+			t.Fatalf("brain rows leaked into pages: %d", n)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM page_revisions`); n != 0 {
+			t.Fatalf("brain rows leaked into page_revisions: %d", n)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM search_documents WHERE kind = 'page'`); n != 0 {
+			t.Fatalf("brain rows leaked into search_documents: %d", n)
+		}
+		// Brain note revision history comes from brain_changes.
+		must(e.UpdateBrainNote(ctx, e.owner, f.bot.UserID, projNote.ID, BrainNoteUpdateInput{Body: ptr("ProjBrainNeedle updated.")}))(t)
+		noteDetail := must(e.BrainNote(ctx, e.owner, f.bot.UserID, projNote.ID))(t)
+		if len(noteDetail.Revisions) != 2 || noteDetail.Revisions[0].Revision != 2 || noteDetail.Revisions[0].Note != "Edited by owner" || noteDetail.Revisions[1].Revision != 1 || noteDetail.Revisions[1].Note != "Added by owner" {
+			t.Fatalf("unexpected brain note revisions from brain_changes: %+v", noteDetail.Revisions)
+		}
+		// Common brain does not depend on any workspace membership.
+		noWSAgent := e.agent(e.owner, "NoWSBot")
+		e.sql(`DELETE FROM workspace_members WHERE user_id = ?`, noWSAgent.UserID)
+		noWSNote := must(e.CreateBrainNote(ctx, e.owner, noWSAgent.UserID, BrainNoteInput{Title: "No workspace", Body: "Still saved"}))(t)
+		if noWSNote.Scope != brainScopeCommon {
+			t.Fatalf("expected common note without workspace, got %+v", noWSNote)
+		}
+
 		// Brain pages never appear in regular wiki endpoints, search, exports, or counts.
 		var spaceID string
 		e.ok(e.DB.Q().Get(ctx, &spaceID, `SELECT id FROM spaces WHERE project_id = ?`, e.p.ID))
@@ -112,6 +139,28 @@ func TestBrainIsolationAndPermissions(t *testing.T) {
 		if len(hits) != 2 {
 			t.Fatalf("expected 2 scoped hits, got %d: %+v", len(hits), hits)
 		}
+		// brain_search matches all words case-insensitively and ranks title matches first.
+		bodyHit := must(e.CreateBrainNote(ctx, e.owner, f.bot.UserID, BrainNoteInput{
+			ProjectID: &e.p.ID, Title: "Misc notes", Body: "Contains alpha and beta words.",
+		}))(t)
+		titleHit := must(e.CreateBrainNote(ctx, e.owner, f.bot.UserID, BrainNoteInput{
+			ProjectID: &e.p.ID, Title: "Alpha Beta", Body: "Something else.",
+		}))(t)
+		ranked := must(e.BrainSearch(ctx, jobKey, BrainSearchInput{Query: "ALPHA beta"}))(t)
+		if len(ranked) != 2 || ranked[0].NoteID != titleHit.ID || ranked[1].NoteID != bodyHit.ID {
+			t.Fatalf("expected title match first for multi-word search, got %+v", ranked)
+		}
+		if none := must(e.BrainSearch(ctx, jobKey, BrainSearchInput{Query: "alpha missing"}))(t); len(none) != 0 {
+			t.Fatalf("expected all-words match to return 0 hits, got %+v", none)
+		}
+		// Deleting a project deletes its brain part while leaving the common part intact.
+		e.ok(e.DeleteProject(ctx, e.owner, otherProject.ID))
+		if n := e.count(`SELECT COUNT(*) FROM brain_pages WHERE project_id = ?`, otherProject.ID); n != 0 {
+			t.Fatalf("expected deleted project brain rows removed, got %d", n)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM brain_pages WHERE id = ? AND deleted_at IS NULL`, commonNote.ID); n != 1 {
+			t.Fatalf("expected common brain note intact after project delete")
+		}
 		// Regular API keys cannot call brain MCP tools.
 		e.refused(skip(e.BrainRead(ctx, ownerKey, commonNote.ID)), "forbidden")
 		e.refused(skip(e.BrainSearch(ctx, ownerKey, BrainSearchInput{Query: "BrainNeedle"})), "forbidden")
@@ -126,8 +175,19 @@ func TestBrainChangeLimitsPinsSecretsAndUndo(t *testing.T) {
 		pin := must(e.PinBrainRule(ctx, e.owner, f.bot.UserID, BrainPinInput{
 			ProjectID: &e.p.ID, Rule: "Always run go test -p 5.",
 		}))(t)
+		otherProject := e.project("Other", "OTH")
+		otherIssue := must(e.CreateIssue(ctx, e.owner, otherProject.ID, IssueInput{Title: ptr("Other project issue")}))(t)
+		must(e.SetProjectMember(ctx, e.owner, otherProject.ID, f.bot.UserID, "viewer"))(t)
 
 		is, _, jobKey := f.startJob("Enforce brain rules", IssueInput{})
+
+		// Even if a job key could read another project, brain_change refuses issues outside the job's project.
+		broadKey := jobKey
+		broadKey.Projects = append(append([]string(nil), jobKey.Projects...), otherProject.ID)
+		e.refused(skip(e.BrainChange(ctx, broadKey, BrainChangeInput{
+			Action: brainActionAdd, Scope: brainScopeProject, Issue: otherIssue.Key, Reason: "wrong project",
+			Title: ptr("Cross"), Body: ptr("Nope"),
+		})), "forbidden")
 
 		// Secrets refused without echoing the secret value.
 		secret := "ghp_1234567890abcdefghijklmnopqrstuv"
@@ -198,6 +258,20 @@ func TestBrainChangeLimitsPinsSecretsAndUndo(t *testing.T) {
 		if undone.Status != brainStatusUndone {
 			t.Fatalf("expected undone, got %+v", undone)
 		}
+		projView := must(e.Brain(ctx, e.owner, f.bot.UserID, e.p.ID))(t)
+		if projView.Project.Core.PageID == nil {
+			t.Fatalf("expected project core page id")
+		}
+		coreDetail := must(e.BrainNote(ctx, e.owner, f.bot.UserID, *projView.Project.Core.PageID))(t)
+		var sawPinRev bool
+		for _, rev := range coreDetail.Revisions {
+			if rev.Note == "Pinned rule" {
+				sawPinRev = true
+			}
+		}
+		if !sawPinRev {
+			t.Fatalf("expected pinned rule revision in core history, got %+v", coreDetail.Revisions)
+		}
 		e.ok(e.UnpinBrainRule(ctx, e.owner, f.bot.UserID, pin.ID))
 	})
 }
@@ -255,6 +329,21 @@ func TestBrainOutsidePendingApproval(t *testing.T) {
 		rej := must(e.RejectBrainChange(ctx, e.owner, f.bot.UserID, res2.ID))(t)
 		if rej.Status != brainStatusRejected {
 			t.Fatalf("expected rejected, got %+v", rej)
+		}
+
+		// projects.agents_network = true marks jobs as brain_outside and queues changes for approval.
+		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{AgentsNetwork: ptr(true)}))(t)
+		isNet, rjNet, jobKeyNet := f.startJob("Network enabled issue", IssueInput{})
+		netJob := must(e.Job(ctx, e.owner, rjNet.ID))(t)
+		if !netJob.Brain.Outside {
+			t.Fatalf("expected brain.outside=true when agents_network is enabled, got %+v", netJob.Brain)
+		}
+		resNet := must(e.BrainChange(ctx, jobKeyNet, BrainChangeInput{
+			Action: brainActionAdd, Scope: brainScopeProject, Issue: isNet.Key, Reason: "fetched docs",
+			Title: ptr("NetNote"), Body: ptr("Pending because of internet access"),
+		}))(t)
+		if resNet.Status != brainStatusPending {
+			t.Fatalf("expected pending status when agents_network is true, got %+v", resNet)
 		}
 	})
 }
@@ -323,8 +412,17 @@ func TestBrainPromptOrderSessionRuleAndSkills(t *testing.T) {
 			t.Fatalf("expected resumed session sess-1, got %+v", p2.Jobs)
 		}
 		rj2 := p2.Jobs[0]
-		if !strings.Contains(rj2.Prompt, "Alpha skill") || !strings.Contains(rj2.Prompt, "Follow up message") {
-			t.Fatalf("expected approved skill and open message in prompt:\n%s", rj2.Prompt)
+		if !strings.Contains(rj2.Prompt, "Alpha skill") {
+			t.Fatalf("expected approved skill in prompt:\n%s", rj2.Prompt)
+		}
+		if strings.Contains(rj2.Prompt, "Follow up message") || strings.Contains(rj2.Prompt, "Open messages") {
+			t.Fatalf("open message must not be repeated as data in prompt:\n%s", rj2.Prompt)
+		}
+		if len(p2.Inputs) != 1 || p2.Inputs[0].Job != rj2.ID || len(p2.Inputs[0].Items) != 1 {
+			t.Fatalf("expected open message delivered in same handoff inputs, got %+v", p2.Inputs)
+		}
+		if got := p2.Inputs[0].Items[0].Text; got != "Message from Olga Owner:\nFollow up message" {
+			t.Fatalf("unexpected message input text: %q", got)
 		}
 		f.poll("inst-1", []RunnerRunningRef{{Job: rj2.ID, Attempt: rj2.Attempt}}, 1)
 		e.ok(e.RunnerEnd(ctx, f.ra, rj2.ID, RunnerEndInput{Attempt: rj2.Attempt, Outcome: "done"}))
@@ -347,5 +445,52 @@ func TestBrainPromptOrderSessionRuleAndSkills(t *testing.T) {
 		if len(p4.Jobs) != 1 || p4.Jobs[0].Session != "" {
 			t.Fatalf("expected fresh session after session_full, got %+v", p4.Jobs)
 		}
+		e.ok(e.RunnerEnd(ctx, f.ra, p4.Jobs[0].ID, RunnerEndInput{Attempt: p4.Jobs[0].Attempt, Outcome: "done"}))
+
+		// Multi-byte for_agents within maxAgentText runes but longer than brainRoleMaxBytes bytes
+		// cuts at a line end and names get_project.
+		lineText := "Kural: şğüöçı şğüöçı şğüöçı şğüöçı."
+		var longRules strings.Builder
+		for i := range 75 {
+			if i > 0 {
+				longRules.WriteByte('\n')
+			}
+			fmt.Fprintf(&longRules, "%02d %s", i, lineText)
+		}
+		if len(longRules.String()) <= brainRoleMaxBytes {
+			t.Fatalf("expected test for_agents to exceed %d bytes, got %d", brainRoleMaxBytes, len(longRules.String()))
+		}
+		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{AgentText: ptr(longRules.String())}))(t)
+		_, rjLong, _ := f.startJob("Long for_agents", IssueInput{})
+		rolePart, _, _ := strings.Cut(rjLong.Prompt, "\n\n")
+		if len(rolePart) > brainRoleMaxBytes {
+			t.Fatalf("role layer exceeded %d bytes: %d", brainRoleMaxBytes, len(rolePart))
+		}
+		wantHint := fmt.Sprintf("get_project(%q)", e.p.Key)
+		if !strings.Contains(rolePart, wantHint) {
+			t.Fatalf("expected truncation hint mentioning %s in role layer:\n%s", wantHint, rolePart)
+		}
+		roleLines := strings.Split(rolePart, "\n")
+		prevLine := roleLines[len(roleLines)-2]
+		if !strings.HasSuffix(prevLine, lineText) {
+			t.Fatalf("expected cut on a full rule line, got %q", prevLine)
+		}
 	})
+}
+
+func TestBrainTruncateLines(t *testing.T) {
+	hint := "[truncated; call tool]"
+	if got := truncateLines("a\nb\nc", 100, hint); got != "a\nb\nc" {
+		t.Fatalf("expected unchanged string, got %q", got)
+	}
+	in := "line one\nline two\nline three"
+	got := truncateLines(in, len("line one\n")+len(hint), hint)
+	if got != "line one\n"+hint {
+		t.Fatalf("expected line-boundary cut with hint, got %q", got)
+	}
+	single := "şğüöçşğüöçşğüöçşğüöçşğüöç"
+	gotSingle := truncateLines(single, len(hint)+8, hint)
+	if len(gotSingle) > len(hint)+8 || !strings.HasSuffix(gotSingle, "\n"+hint) {
+		t.Fatalf("unexpected single-line cut: %q (len %d)", gotSingle, len(gotSingle))
+	}
 }

@@ -1110,7 +1110,7 @@ func TestRunnerPollSeqStaleSuperseded(t *testing.T) {
 		if !recStale {
 			t.Fatal("expected stale reconcileJob to abort")
 		}
-		_, handed, handStale, err := e.handoffJob(ctx, f.ra, seq1, f.now.UnixMilli(), j2, 2, map[string]runningEntry{})
+		_, _, handed, handStale, err := e.handoffJob(ctx, f.ra, seq1, f.now.UnixMilli(), j2, 2, map[string]runningEntry{})
 		e.ok(err)
 		if !handStale || handed {
 			t.Fatalf("expected stale handoffJob to abort without handoff, handed=%v stale=%v", handed, handStale)
@@ -1258,7 +1258,7 @@ func TestRunnerUndeliveredInputsOnEndRetryAndMessage(t *testing.T) {
 			t.Fatalf("expected retried job handed out, got %+v", pR.Jobs)
 		}
 		inR := f.poll("inst-A", []RunnerRunningRef{{Job: retried.ID, Attempt: 1}}, 0)
-		if len(inR.Inputs) != 1 || len(inR.Inputs[0].Items) != 1 || inR.Inputs[0].Items[0].Text != "after fail" {
+		if len(inR.Inputs) != 1 || len(inR.Inputs[0].Items) != 1 || inR.Inputs[0].Items[0].Text != "Message from Olga Owner:\nafter fail" {
 			t.Fatalf("expected undelivered input moved to retried job, got %+v", inR.Inputs)
 		}
 		e.ok(e.RunnerEnd(ctx, f.ra, retried.ID, RunnerEndInput{Attempt: 1, Outcome: "done"}))

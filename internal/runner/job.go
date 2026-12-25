@@ -761,6 +761,9 @@ func (j *runningJob) execute(jobDir string) (EndRequest, bool) {
 	}
 
 	reason, detail := j.stopInfo()
+	if closingTurnRan && mainCommitted && j.job.Repo != nil && reason != stopReplaced {
+		j.resetAfterClosingTurn()
+	}
 	if reason == stopShutdown || reason == stopReplaced {
 		if reason == stopShutdown && !mainCommitted && !closingTurnRan {
 			j.commitLocalOnStop()
@@ -862,6 +865,33 @@ func (j *runningJob) commitLocalOnStop() {
 	if com.Committed {
 		j.runner.clearWorktreeConflicts(j.job.Issue.Key)
 		j.recordStep(StepStatus, "Committed "+shortOID(com.HeadOID), msg, j.runner.now(), 0)
+	}
+}
+
+func (j *runningJob) resetAfterClosingTurn() {
+	if j.job.Repo == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	res, err := j.runner.repo.ResetWorktree(ctx, repo.ResetRequest{
+		RepoName:      j.job.Repo.Name,
+		DefaultBranch: j.job.Repo.DefaultBranch,
+		Branch:        j.job.Repo.Branch,
+		IssueKey:      j.job.Issue.Key,
+	})
+	if err != nil {
+		j.runner.log.Warn("reset after closing turn failed", "job", j.job.ID, "err", j.redactor.Scrub(err.Error()))
+		j.recordStep(StepError, "Closing turn changed files; reset failed", j.redactor.Scrub(err.Error()), j.runner.now(), 0)
+		return
+	}
+	if res.Changed {
+		summary := strings.Join(res.Files, ", ")
+		if len(res.Files) > 20 {
+			summary = fmt.Sprintf("%s (+%d more)", strings.Join(res.Files[:20], ", "), len(res.Files)-20)
+		}
+		j.recordStep(StepStatus, "Reset closing turn changes", j.redactor.Scrub(summary), j.runner.now(), 0)
 	}
 }
 

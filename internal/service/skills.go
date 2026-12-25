@@ -144,7 +144,6 @@ func (s *Service) ProjectSkills(ctx context.Context, a Actor, projectID string) 
 		return nil, err
 	}
 	f := filter{}
-	f.add("pg.brain_agent_id IS NULL")
 	f.add("pg.deleted_at IS NULL")
 	f.add("pg.archived_at IS NULL")
 	f.add("pg.state = 'published'")
@@ -178,7 +177,6 @@ func promptSkillsForAgent(ctx context.Context, q *store.Q, agentID string, p Pro
 
 func promptSkillsBlock(ctx context.Context, q *store.Q, p Project, limited bool) (string, error) {
 	f := filter{}
-	f.add("pg.brain_agent_id IS NULL")
 	f.add("pg.deleted_at IS NULL")
 	f.add("pg.archived_at IS NULL")
 	f.add("pg.state = 'published'")

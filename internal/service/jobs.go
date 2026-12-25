@@ -310,7 +310,7 @@ func (s *Service) CleanUp(ctx context.Context) error {
 			before int64
 		}{
 			{`DELETE FROM issues WHERE deleted_at < ?`, ago(trashLifetime)},
-			{`DELETE FROM pages WHERE deleted_at < ? AND brain_agent_id IS NULL`, ago(trashLifetime)},
+			{`DELETE FROM pages WHERE deleted_at < ?`, ago(trashLifetime)},
 			{`DELETE FROM sessions WHERE expires_at < ?`, now},
 			{`DELETE FROM password_resets WHERE expires_at < ?`, now},
 			{`DELETE FROM email_verifications WHERE expires_at < ?`, now},

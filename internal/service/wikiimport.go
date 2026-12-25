@@ -989,7 +989,7 @@ func (s *Service) seenMentions(ctx context.Context, q *store.Q, a Actor, workspa
 			State   string `db:"state"`
 		}
 		if err := q.SelectIn(ctx, &found, `SELECT pg.id, pg.space_id, pg.state FROM pages pg JOIN spaces sp ON sp.id = pg.space_id
-			WHERE sp.workspace_id = ? AND pg.brain_agent_id IS NULL AND pg.id IN (?)`, workspaceID, ids); err != nil {
+			WHERE sp.workspace_id = ? AND pg.id IN (?)`, workspaceID, ids); err != nil {
 			return out, err
 		}
 		for _, p := range found {

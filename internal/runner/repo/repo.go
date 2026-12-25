@@ -367,6 +367,20 @@ type CommitResult struct {
 	UnresolvedFiles []string
 }
 
+// ResetRequest describes restoring work/<issueKey> to refs/heads/<branch>.
+type ResetRequest struct {
+	RepoName      string
+	DefaultBranch string
+	Branch        string
+	IssueKey      string
+}
+
+// ResetResult reports whether any working-tree changes were discarded.
+type ResetResult struct {
+	Changed bool
+	Files   []string
+}
+
 // IntegrateRequest describes integrating target commit X into refs/heads/<branch>
 // and work/<issueKey> while no program is running.
 type IntegrateRequest struct {
@@ -566,6 +580,154 @@ func (m *Manager) commitTurnLocked(ctx context.Context, repoPath, wtPath string,
 	}
 	res.Committed = true
 	res.HeadOID = commitOID
+	return res, nil
+}
+
+// ResetWorktree restores all tracked files and removes all non-ignored untracked
+// files in work/<issueKey> to match refs/heads/<branch> in repos/<name>.git.
+// Ignored files survive, and symlink parents are never traversed.
+func (m *Manager) ResetWorktree(ctx context.Context, req ResetRequest) (ResetResult, error) {
+	var res ResetResult
+	if err := ValidateJobBranch(req.Branch, req.IssueKey, req.DefaultBranch); err != nil {
+		return res, err
+	}
+	repoPath, err := m.repoPath(req.RepoName)
+	if err != nil {
+		return res, err
+	}
+	wtPath, err := m.WorktreePath(req.IssueKey)
+	if err != nil {
+		return res, err
+	}
+
+	unlock := m.lockRepo(req.RepoName)
+	defer unlock()
+
+	if err := m.checkNoSymlinkChain(m.ReposDir, repoPath); err != nil {
+		return res, err
+	}
+	if err := m.sanitizeBareRepo(repoPath); err != nil {
+		return res, err
+	}
+	if err := validateWorkDir(wtPath); err != nil {
+		return res, err
+	}
+
+	branchRef := "refs/heads/" + req.Branch
+	headOID, ok, err := m.revParseCommit(ctx, repoPath, branchRef)
+	if err != nil {
+		return res, err
+	}
+	if !ok {
+		return res, fmt.Errorf("branch %s has no commit", req.Branch)
+	}
+
+	idxFile, err := m.newTempIndex()
+	if err != nil {
+		return res, err
+	}
+	defer os.Remove(idxFile)
+
+	baseOpts := gitOpts{
+		gitDir:    repoPath,
+		workTree:  wtPath,
+		indexFile: idxFile,
+		dir:       wtPath,
+		emptyHome: m.emptyHome,
+	}
+	if _, _, err := m.gitRun(ctx, baseOpts, "read-tree", headOID); err != nil {
+		return res, err
+	}
+
+	untrackedRaw, errStr, _, err := m.gitRunBytes(ctx, baseOpts, "ls-files", "--others", "--exclude-standard", "-z")
+	if err != nil {
+		return res, fmt.Errorf("git ls-files: %w: %s", err, strings.TrimSpace(errStr))
+	}
+	var removes []string
+	for _, tok := range bytes.Split(untrackedRaw, []byte{0}) {
+		if len(tok) == 0 {
+			continue
+		}
+		rel := string(tok)
+		if strings.HasSuffix(rel, "/") {
+			return res, fmt.Errorf("%w: unexpected untracked directory %q", ErrTamperedWorktree, rel)
+		}
+		if !isSafeRelTreePath(rel) {
+			continue
+		}
+		removes = append(removes, rel)
+	}
+
+	diffRaw, errStr, _, err := m.gitRunBytes(ctx, baseOpts, "diff-index", "--name-status", "--no-renames", "-z", headOID)
+	if err != nil {
+		return res, fmt.Errorf("git diff-index: %w: %s", err, strings.TrimSpace(errStr))
+	}
+	var restores []string
+	tokens := bytes.Split(diffRaw, []byte{0})
+	for i := 0; i+1 < len(tokens); i += 2 {
+		status := string(tokens[i])
+		if status == "" {
+			break
+		}
+		rel := string(tokens[i+1])
+		if !isSafeRelTreePath(rel) {
+			return res, fmt.Errorf("%w: unsafe path %q in worktree diff", ErrTamperedWorktree, rel)
+		}
+		restores = append(restores, rel)
+	}
+
+	if len(removes) == 0 && len(restores) == 0 {
+		return res, nil
+	}
+
+	// Remove untracked files/symlinks first so a conflicting file or symlink cannot block restores.
+	seen := make(map[string]bool, len(removes)+len(restores))
+	for _, rel := range removes {
+		if err := ensureNoSymlinkParents(wtPath, rel); err != nil {
+			return res, err
+		}
+		dest := filepath.Join(wtPath, filepath.FromSlash(rel))
+		if err := os.Remove(dest); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return res, err
+		}
+		pruneEmptyParents(wtPath, filepath.Dir(dest))
+		if !seen[rel] {
+			seen[rel] = true
+			res.Files = append(res.Files, rel)
+		}
+	}
+
+	if len(restores) > 0 {
+		entries, err := m.readTreeEntries(ctx, repoPath, headOID)
+		if err != nil {
+			return res, err
+		}
+		var targets []blobTarget
+		for _, rel := range restores {
+			if err := ensureNoSymlinkParents(wtPath, rel); err != nil {
+				return res, err
+			}
+			e, ok := entries[rel]
+			if !ok || e.mode == "160000" {
+				continue
+			}
+			targets = append(targets, blobTarget{
+				oid:  e.oid,
+				mode: e.mode,
+				dest: filepath.Join(wtPath, filepath.FromSlash(rel)),
+			})
+			if !seen[rel] {
+				seen[rel] = true
+				res.Files = append(res.Files, rel)
+			}
+		}
+		if err := m.streamBlobsToFiles(ctx, repoPath, wtPath, targets); err != nil {
+			return res, err
+		}
+	}
+
+	sort.Strings(res.Files)
+	res.Changed = len(res.Files) > 0
 	return res, nil
 }
 

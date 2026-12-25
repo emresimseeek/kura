@@ -346,7 +346,7 @@ func (s *Service) dumpOf(ctx context.Context, q *store.Q, id string, emails, dra
 	// Rows that hang on an issue or page follow only what is not in the trash.
 	const liveIssues = `SELECT id FROM issues WHERE project_id = ? AND deleted_at IS NULL`
 	shown := publishedOnly(drafts)
-	livePages := `SELECT pg.id FROM pages pg JOIN spaces sp ON sp.id = pg.space_id WHERE sp.project_id = ? AND pg.brain_agent_id IS NULL AND pg.deleted_at IS NULL` + shown
+	livePages := `SELECT pg.id FROM pages pg JOIN spaces sp ON sp.id = pg.space_id WHERE sp.project_id = ? AND pg.deleted_at IS NULL` + shown
 	var labels, releases []struct {
 		IssueID string `db:"issue_id"`
 		ID      string `db:"id"`
@@ -407,7 +407,7 @@ func (s *Service) dumpOf(ctx context.Context, q *store.Q, id string, emails, dra
 		{&d.Pages, `SELECT pg.id, pg.parent_id, pg.title, pg.icon, pg.body, pg.state, pg.rank, pg.revision, pg.template_id, pg.replaced_by, pg.created_by, pg.updated_by,
 			pg.confirmed_at, pg.confirmed_by, pg.confirmed_revision,
 			pg.archived_at, pg.created_at, pg.updated_at FROM pages pg JOIN spaces sp ON sp.id = pg.space_id
-			WHERE sp.project_id = ? AND pg.brain_agent_id IS NULL AND pg.deleted_at IS NULL` + shown + ` ORDER BY pg.rank, pg.id`, []any{id}},
+			WHERE sp.project_id = ? AND pg.deleted_at IS NULL` + shown + ` ORDER BY pg.rank, pg.id`, []any{id}},
 		{&pageLabels, `SELECT page_id, label_id AS id FROM page_labels WHERE page_id IN (` + livePages + `)`, []any{id}},
 		{&pageIssues, `SELECT pi.page_id, pi.issue_id, pi.origin, pi.created_at FROM page_issues pi JOIN issues i ON i.id = pi.issue_id
 			WHERE pi.page_id IN (` + livePages + `) AND i.project_id = ? AND i.deleted_at IS NULL ORDER BY i.number`, []any{id, id}},
@@ -1413,7 +1413,7 @@ func (m *importer) marks(ctx context.Context) error {
 		return err
 	}
 	return m.q.Get(ctx, &m.res.Incomplete, `SELECT (SELECT COUNT(*) FROM issues WHERE project_id = ? AND standard_missing IS NOT NULL)
-		+ (SELECT COUNT(*) FROM pages pg JOIN spaces sp ON sp.id = pg.space_id WHERE sp.project_id = ? AND pg.brain_agent_id IS NULL AND pg.standard_missing IS NOT NULL)`, m.p.ID, m.p.ID)
+		+ (SELECT COUNT(*) FROM pages pg JOIN spaces sp ON sp.id = pg.space_id WHERE sp.project_id = ? AND pg.standard_missing IS NOT NULL)`, m.p.ID, m.p.ID)
 }
 
 // accessByEmail maps the lower-case addresses of those with access to their IDs.

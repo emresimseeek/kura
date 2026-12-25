@@ -876,3 +876,116 @@ func TestCancelDuringPushAndCleanup(t *testing.T) {
 		}
 	}
 }
+
+func TestResetWorktree(t *testing.T) {
+	const tok = "ghs_reset_token_123"
+	srv := newGitHTTPServer(t, tok)
+	srv.createRepo(t, "acme/reset", "main")
+	m := newTestManager(t)
+	ctx := t.Context()
+
+	prep, err := m.Prepare(ctx, PrepareRequest{
+		RepoName:      "acme/reset",
+		CloneURL:      srv.url("acme/reset"),
+		DefaultBranch: "main",
+		Branch:        "kura/kur-5",
+		IssueKey:      "KUR-5",
+		ReadToken:     tok,
+	})
+	if err != nil {
+		t.Fatalf("Prepare: %v", err)
+	}
+	subDir := filepath.Join(prep.WorktreeDir, "dir")
+	if err := os.MkdirAll(subDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(subDir, "b.txt"), []byte("committed\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.CommitTurn(ctx, CommitRequest{
+		RepoName:      "acme/reset",
+		DefaultBranch: "main",
+		Branch:        "kura/kur-5",
+		IssueKey:      "KUR-5",
+		Message:       "KUR-5 seed",
+		AuthorName:    "Bot",
+		AuthorEmail:   "bot@example.test",
+	}); err != nil {
+		t.Fatalf("CommitTurn: %v", err)
+	}
+
+	// Simulate closing-turn modifications alongside an ignored file.
+	ignoredPath := filepath.Join(prep.WorktreeDir, "keep.ignored")
+	if err := os.WriteFile(ignoredPath, []byte("keep\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(prep.WorktreeDir, "README.md"), []byte("mutated\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(subDir, "b.txt")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(prep.WorktreeDir, "extra.txt"), []byte("leftover\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(prep.WorktreeDir, "newdir"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(prep.WorktreeDir, "newdir", "c.txt"), []byte("nested\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(t.TempDir(), "target.txt")
+	if err := os.WriteFile(outside, []byte("outside\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	badLink := filepath.Join(prep.WorktreeDir, "badlink")
+	if err := os.Symlink(outside, badLink); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := m.ResetWorktree(ctx, ResetRequest{
+		RepoName:      "acme/reset",
+		DefaultBranch: "main",
+		Branch:        "kura/kur-5",
+		IssueKey:      "KUR-5",
+	})
+	if err != nil {
+		t.Fatalf("ResetWorktree: %v", err)
+	}
+	if !res.Changed || len(res.Files) != 5 {
+		t.Fatalf("expected 5 reset files, got changed=%v files=%v", res.Changed, res.Files)
+	}
+	if got, err := os.ReadFile(filepath.Join(prep.WorktreeDir, "README.md")); err != nil || string(got) != "hello\n" {
+		t.Fatalf("README.md not restored: %q err=%v", got, err)
+	}
+	if got, err := os.ReadFile(filepath.Join(subDir, "b.txt")); err != nil || string(got) != "committed\n" {
+		t.Fatalf("dir/b.txt not restored: %q err=%v", got, err)
+	}
+	for _, gone := range []string{
+		filepath.Join(prep.WorktreeDir, "extra.txt"),
+		filepath.Join(prep.WorktreeDir, "newdir", "c.txt"),
+		filepath.Join(prep.WorktreeDir, "newdir"),
+		badLink,
+	} {
+		if _, err := os.Lstat(gone); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("expected %s removed, err=%v", gone, err)
+		}
+	}
+	if got, err := os.ReadFile(outside); err != nil || string(got) != "outside\n" {
+		t.Fatalf("symlink target was touched: %q err=%v", got, err)
+	}
+	if got, err := os.ReadFile(ignoredPath); err != nil || string(got) != "keep\n" {
+		t.Fatalf("ignored file did not survive: %q err=%v", got, err)
+	}
+
+	// Second reset is a no-op.
+	res2, err := m.ResetWorktree(ctx, ResetRequest{
+		RepoName:      "acme/reset",
+		DefaultBranch: "main",
+		Branch:        "kura/kur-5",
+		IssueKey:      "KUR-5",
+	})
+	if err != nil || res2.Changed {
+		t.Fatalf("expected clean second reset, got changed=%v files=%v err=%v", res2.Changed, res2.Files, err)
+	}
+}

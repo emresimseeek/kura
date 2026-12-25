@@ -86,6 +86,7 @@ CREATE TABLE agent_job_inputs (
   kind TEXT NOT NULL,
   event_id TEXT,
   body TEXT NOT NULL DEFAULT '',
+  author_id TEXT REFERENCES users (id) ON DELETE SET NULL,
   created_at BIGINT NOT NULL,
   delivered_at BIGINT
 );
@@ -117,18 +118,30 @@ CREATE TABLE agent_sessions (
 -- The projects page counts what was finished lately.
 CREATE INDEX issues_project_resolved ON issues (project_id, resolved_at);
 
--- Brain pages, pinned rules, change history, job brain stats, and wiki skills (KUR-123, KUR-131).
-ALTER TABLE pages ADD COLUMN brain_agent_id TEXT REFERENCES users (id) ON DELETE CASCADE;
-ALTER TABLE pages ADD COLUMN brain_project_id TEXT REFERENCES projects (id) ON DELETE CASCADE;
-ALTER TABLE pages ADD COLUMN brain_kind TEXT CHECK (brain_kind IN ('core', 'note'));
+-- Wiki skills, brain pages, pinned rules, change history, and job brain stats (KUR-123, KUR-131).
 ALTER TABLE pages ADD COLUMN skill_line TEXT;
 ALTER TABLE pages ADD COLUMN skill_approved_revision BIGINT;
-CREATE INDEX pages_brain ON pages (brain_agent_id, brain_project_id, brain_kind) WHERE brain_agent_id IS NOT NULL;
-CREATE UNIQUE INDEX pages_brain_common_core ON pages (brain_agent_id)
-  WHERE brain_agent_id IS NOT NULL AND brain_project_id IS NULL AND brain_kind = 'core' AND deleted_at IS NULL;
-CREATE UNIQUE INDEX pages_brain_project_core ON pages (brain_agent_id, brain_project_id)
-  WHERE brain_agent_id IS NOT NULL AND brain_project_id IS NOT NULL AND brain_kind = 'core' AND deleted_at IS NULL;
 CREATE INDEX pages_skill ON pages (space_id) WHERE skill_line IS NOT NULL AND deleted_at IS NULL;
+
+CREATE TABLE brain_pages (
+  id TEXT PRIMARY KEY,
+  agent_id TEXT NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+  project_id TEXT REFERENCES projects (id) ON DELETE CASCADE,
+  kind TEXT NOT NULL CHECK (kind IN ('core', 'note')),
+  title TEXT NOT NULL DEFAULT '',
+  body TEXT NOT NULL DEFAULT '',
+  revision BIGINT NOT NULL DEFAULT 1,
+  created_by TEXT REFERENCES users (id) ON DELETE SET NULL,
+  updated_by TEXT REFERENCES users (id) ON DELETE SET NULL,
+  created_at BIGINT NOT NULL,
+  updated_at BIGINT NOT NULL,
+  deleted_at BIGINT
+);
+CREATE INDEX brain_pages_scope ON brain_pages (agent_id, project_id, kind);
+CREATE UNIQUE INDEX brain_pages_common_core ON brain_pages (agent_id)
+  WHERE project_id IS NULL AND kind = 'core' AND deleted_at IS NULL;
+CREATE UNIQUE INDEX brain_pages_project_core ON brain_pages (agent_id, project_id)
+  WHERE project_id IS NOT NULL AND kind = 'core' AND deleted_at IS NULL;
 
 CREATE INDEX agent_jobs_key ON agent_jobs (key_id) WHERE key_id IS NOT NULL;
 ALTER TABLE agent_jobs ADD COLUMN brain_role_bytes BIGINT NOT NULL DEFAULT 0;
@@ -160,7 +173,7 @@ CREATE TABLE brain_changes (
   project_id TEXT REFERENCES projects (id) ON DELETE CASCADE,
   job_id TEXT REFERENCES agent_jobs (id) ON DELETE SET NULL,
   issue_id TEXT REFERENCES issues (id) ON DELETE SET NULL,
-  page_id TEXT REFERENCES pages (id) ON DELETE CASCADE,
+  page_id TEXT REFERENCES brain_pages (id) ON DELETE CASCADE,
   target TEXT NOT NULL CHECK (target IN ('core', 'note')),
   action TEXT NOT NULL CHECK (action IN ('add', 'update', 'remove', 'core')),
   status TEXT NOT NULL CHECK (status IN ('applied', 'pending', 'rejected', 'undone')),

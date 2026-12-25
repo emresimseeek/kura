@@ -44,7 +44,7 @@ func (s *Service) pageStates(ctx context.Context, q *store.Q, a Actor, nodes ...
 	}
 	// A page in the trash is no place to go to. It counts again when it comes back.
 	var there []string
-	if err := q.SelectIn(ctx, &there, `SELECT id FROM pages WHERE deleted_at IS NULL AND brain_agent_id IS NULL AND id IN (?)`, next); err != nil {
+	if err := q.SelectIn(ctx, &there, `SELECT id FROM pages WHERE deleted_at IS NULL AND id IN (?)`, next); err != nil {
 		return err
 	}
 	f := filter{args: []any{a.UserID}}

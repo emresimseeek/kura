@@ -62,14 +62,11 @@ const nodeColumns = `pg.id, pg.space_id, pg.parent_id, pg.title, pg.icon, pg.sta
 // Page is a row of pages.
 type Page struct {
 	PageNode
-	Body           string  `db:"body" json:"body"`
-	TemplateID     *string `db:"template_id" json:"template_id"`
-	CreatedBy      *string `db:"created_by" json:"created_by"`
-	UpdatedBy      *string `db:"updated_by" json:"updated_by"`
-	CreatedAt      int64   `db:"created_at" json:"created_at"`
-	BrainAgentID   *string `db:"brain_agent_id" json:"-"`
-	BrainProjectID *string `db:"brain_project_id" json:"-"`
-	BrainKind      *string `db:"brain_kind" json:"-"`
+	Body       string  `db:"body" json:"body"`
+	TemplateID *string `db:"template_id" json:"template_id"`
+	CreatedBy  *string `db:"created_by" json:"created_by"`
+	UpdatedBy  *string `db:"updated_by" json:"updated_by"`
+	CreatedAt  int64   `db:"created_at" json:"created_at"`
 }
 
 type PageDetail struct {
@@ -167,15 +164,11 @@ func (s *Service) space(ctx context.Context, q *store.Q, a Actor, id string, nee
 // cannot write in the space.
 func (s *Service) anyPage(ctx context.Context, q *store.Q, a Actor, id string, need level) (Page, Space, error) {
 	var at struct {
-		SpaceID      string  `db:"space_id"`
-		State        string  `db:"state"`
-		BrainAgentID *string `db:"brain_agent_id"`
+		SpaceID string `db:"space_id"`
+		State   string `db:"state"`
 	}
-	if err := q.Get(ctx, &at, `SELECT space_id, state, brain_agent_id FROM pages WHERE id = ?`, id); err != nil {
+	if err := q.Get(ctx, &at, `SELECT space_id, state FROM pages WHERE id = ?`, id); err != nil {
 		return Page{}, Space{}, orNotFound(err)
-	}
-	if at.BrainAgentID != nil {
-		return Page{}, Space{}, errNotFound
 	}
 	sp, err := s.space(ctx, q, a, at.SpaceID, need)
 	if errors.Is(err, errForbidden) && at.State == "draft" {
@@ -201,9 +194,6 @@ func (s *Service) anyPage(ctx context.Context, q *store.Q, a Actor, id string, n
 	var p Page
 	if err := q.Get(ctx, &p, `SELECT * FROM pages WHERE id = ?`, id); err != nil {
 		return Page{}, Space{}, orNotFound(err)
-	}
-	if p.BrainAgentID != nil {
-		return Page{}, Space{}, errNotFound
 	}
 	if p.State == "draft" && sp.access < canWrite {
 		return Page{}, Space{}, errNotFound
@@ -265,7 +255,7 @@ const (
 		JOIN workspace_members wm ON wm.workspace_id = sp.workspace_id AND wm.user_id = ?
 		LEFT JOIN projects p ON p.id = sp.project_id
 		LEFT JOIN project_members pm ON pm.project_id = p.id AND pm.user_id = wm.user_id`
-	pageVisible = `pg.brain_agent_id IS NULL AND ` + levelSQL + ` >= CASE WHEN pg.state = 'draft' THEN 2 ELSE 1 END`
+	pageVisible = levelSQL + ` >= CASE WHEN pg.state = 'draft' THEN 2 ELSE 1 END`
 )
 
 // issuePages lists the pages linked to an issue that the caller can read.
@@ -343,7 +333,6 @@ func (s *Service) Pages(ctx context.Context, a Actor, spaceID string, archived b
 	}
 	var f filter
 	f.add("pg.space_id = ?", spaceID)
-	f.add("pg.brain_agent_id IS NULL")
 	f.add("pg.deleted_at IS NULL")
 	if !archived {
 		f.add("pg.archived_at IS NULL")

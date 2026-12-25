@@ -427,17 +427,18 @@ func (r *Runner) applyPollResponse(ctx context.Context, resp PollResponse) bool 
 		}
 	}
 
+	// Start new jobs before applying inputs so inputs delivered in the same handoff attach at once.
+	for _, job := range resp.Jobs {
+		if r.handleIncomingJob(ctx, job) {
+			changed = true
+		}
+	}
+
 	for _, in := range resp.Inputs {
 		r.mu.Lock()
 		rj := r.active[in.Job]
 		r.mu.Unlock()
 		if rj != nil && rj.enqueueInputs(in.Items) {
-			changed = true
-		}
-	}
-
-	for _, job := range resp.Jobs {
-		if r.handleIncomingJob(ctx, job) {
 			changed = true
 		}
 	}
