@@ -143,13 +143,58 @@ func TestClaudeSessionIsolationAndTwoTurns(t *testing.T) {
 		t.Fatalf("bad mcp.json: %q", mcpFile)
 	}
 	settingsFile := rec.Files["--settings"]
-	for _, want := range []string{"0600:", `"disableAllHooks":true`, `"disableClaudeAiConnectors":true`, `"autoMemoryEnabled":false`, `"blockWritesOutsideWorkingDirectories":true`, `"failIfUnavailable":true`, `"sessionUrl":false`} {
+	for _, want := range []string{"0600:", `"disableAllHooks":true`, `"disableClaudeAiConnectors":true`, `"autoMemoryEnabled":false`, `"blockWritesOutsideWorkingDirectories":true`, `"failIfUnavailable":true`, `"sessionUrl":false`, `"allowedDomains":["127.0.0.1"]`} {
 		if !strings.Contains(settingsFile, want) {
 			t.Fatalf("settings.json missing %q: %s", want, settingsFile)
 		}
 	}
+	if strings.Contains(settingsFile, `"allowLocalBinding":true`) {
+		t.Fatalf("allowLocalBinding must stay off when Network=false: %s", settingsFile)
+	}
+	if !strings.Contains(strings.Join(rec.Args, " "), "AskUserQuestion,WebFetch") {
+		t.Fatalf("WebFetch must be disallowed when Network=false: %v", rec.Args)
+	}
 	if !strings.Contains(rec.Files["--append-system-prompt-file"], "stay safe") {
 		t.Fatalf("missing instructions file: %q", rec.Files["--append-system-prompt-file"])
+	}
+}
+
+func TestClaudeNetworkOpen(t *testing.T) {
+	if !platformSupported {
+		t.Skip(ErrUnsupported.Error())
+	}
+	recFile := filepath.Join(t.TempDir(), "rec.json")
+	c := &ClaudeCLI{Binary: os.Args[0]}
+	sess, err := c.Start(context.Background(), Spec{
+		Dir:     t.TempDir(),
+		JobDir:  t.TempDir(),
+		Prompt:  "hi",
+		Network: true,
+		Env: []string{
+			"KURA_TEST_FAKE_PROGRAM=claude-stream",
+			"KURA_TEST_MODE=eof-no-result",
+			"KURA_TEST_RECORD=" + recFile,
+		},
+	})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	for range sess.Events() {
+	}
+	_ = sess.Wait()
+	rawRec, err := os.ReadFile(recFile)
+	if err != nil {
+		t.Fatalf("read record: %v", err)
+	}
+	var rec fakeRecord
+	if err := json.Unmarshal(rawRec, &rec); err != nil {
+		t.Fatalf("unmarshal record: %v", err)
+	}
+	if strings.Contains(strings.Join(rec.Args, " "), "WebFetch") {
+		t.Fatalf("WebFetch must stay enabled when Network=true: %v", rec.Args)
+	}
+	if !strings.Contains(rec.Files["--settings"], `"allowLocalBinding":true`) {
+		t.Fatalf("expected allowLocalBinding=true when Network=true: %s", rec.Files["--settings"])
 	}
 }
 

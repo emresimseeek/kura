@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -104,16 +105,16 @@ type Process struct {
 	exited   chan struct{}
 	waitErr  error
 	exitCode int
+	reaping  bool
 	reaped   bool
 	waitOnce sync.Once
 
-	mu          sync.Mutex
-	stopOnce    sync.Once
-	stopping    bool
-	forceKilled bool
-	stopCancel  context.CancelFunc
-	stderrDone  chan struct{}
-	closeOnce   sync.Once
+	mu         sync.Mutex
+	stopOnce   sync.Once
+	stopping   bool
+	stopCancel context.CancelFunc
+	stderrDone chan struct{}
+	closeOnce  sync.Once
 }
 
 // StartProcess launches name with args in dir and env inside a new process group.
@@ -185,6 +186,16 @@ func StartProcess(ctx context.Context, name string, args []string, dir string, e
 	}()
 
 	go func() {
+		// Wait without reaping so the kernel cannot reuse pid/pgid while we kill
+		// any remaining children in the group (both on Stop and after normal exit).
+		waitLeaderExit(p.pid)
+		p.mu.Lock()
+		if !p.reaping && !p.reaped {
+			_ = signalGroup(p.pid, true)
+			p.reaping = true
+		}
+		p.mu.Unlock()
+
 		err := cmd.Wait()
 		code := 0
 		if cmd.ProcessState != nil {
@@ -228,12 +239,6 @@ func (p *Process) Stopping() bool {
 	return p.stopping
 }
 
-func (p *Process) wasForceKilled() bool {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return p.forceKilled
-}
-
 // CloseStdin closes the child's stdin pipe safely (idempotent).
 func (p *Process) CloseStdin() {
 	p.closeOnce.Do(func() {
@@ -242,16 +247,17 @@ func (p *Process) CloseStdin() {
 }
 
 // Stop asks the entire process group to exit, waits grace, then kills the group.
-// If grace <= 0, the group is killed immediately.
+// If grace <= 0, the group is killed immediately. Even when the leader exits on SIGTERM,
+// the exit goroutine kills the rest of the process group before closing Exited.
 func (p *Process) Stop(grace time.Duration) {
 	p.stopOnce.Do(func() {
 		p.mu.Lock()
 		p.stopping = true
-		reaped := p.reaped
+		canSignal := !p.reaping && !p.reaped
 		p.mu.Unlock()
 
 		p.CloseStdin()
-		if reaped {
+		if !canSignal {
 			return
 		}
 
@@ -266,56 +272,32 @@ func (p *Process) Stop(grace time.Duration) {
 			}
 		}
 
+		// Hold p.mu across signalGroup so it cannot race past cmd.Wait() reaping p.pid.
 		p.mu.Lock()
-		reaped = p.reaped
-		if !reaped {
-			p.forceKilled = true
-		}
-		p.mu.Unlock()
-		if !reaped {
+		if !p.reaping && !p.reaped {
 			_ = signalGroup(p.pid, true)
 		}
-
-		// Ensure Wait and pipe readers cannot hang on a grandchild that escaped
-		// the process group via setsid and kept stdout/stderr open.
-		go func() {
-			<-p.exited
-			timer := time.NewTimer(postKillDrain)
-			defer timer.Stop()
-			select {
-			case <-p.stderrDone:
-			case <-timer.C:
-				_ = p.stderr.Close()
-			}
-		}()
+		p.mu.Unlock()
 	})
 }
 
-// ReleasePipes closes stdout and stderr read ends if an escaped grandchild keeps them open.
-// Call this only after Stop and Exited have completed and normal draining timed out.
+// ReleasePipes closes stdout and stderr read ends if an escaped process (setsid) keeps them open.
 func (p *Process) ReleasePipes() {
 	_ = p.Stdout.Close()
 	_ = p.stderr.Close()
 }
 
-// Wait waits for the leader process and stderr reader to finish.
-// After a forced kill it bounds waiting on stderr so an escaped grandchild cannot hang it.
+// Wait waits for the leader process and bounds draining stderr on every exit,
+// so a process that left the group (setsid) and still holds stderr cannot hang Wait.
 func (p *Process) Wait() error {
 	p.waitOnce.Do(func() {
 		<-p.exited
-		p.mu.Lock()
-		killed := p.forceKilled
-		p.mu.Unlock()
-		if killed {
-			timer := time.NewTimer(postKillDrain)
-			select {
-			case <-p.stderrDone:
-				timer.Stop()
-			case <-timer.C:
-				_ = p.stderr.Close()
-				<-p.stderrDone
-			}
-		} else {
+		timer := time.NewTimer(postKillDrain)
+		select {
+		case <-p.stderrDone:
+			timer.Stop()
+		case <-timer.C:
+			_ = p.stderr.Close()
 			<-p.stderrDone
 		}
 		_ = p.Stdout.Close()
@@ -349,19 +331,12 @@ func runCommand(ctx context.Context, name string, args []string, env []string, m
 		p.Stop(0)
 		<-p.Exited()
 	}
-	p.mu.Lock()
-	killed := p.forceKilled
-	p.mu.Unlock()
-	if killed || ctx.Err() != nil {
-		timer := time.NewTimer(postKillDrain)
-		select {
-		case <-outDone:
-			timer.Stop()
-		case <-timer.C:
-			p.ReleasePipes()
-			<-outDone
-		}
-	} else {
+	timer := time.NewTimer(postKillDrain)
+	select {
+	case <-outDone:
+		timer.Stop()
+	case <-timer.C:
+		p.ReleasePipes()
 		<-outDone
 	}
 	waitErr := p.Wait()
@@ -547,6 +522,17 @@ func firstLine(s string) string {
 	return s
 }
 
+func mcpHost(rawURL string) string {
+	if rawURL == "" {
+		return ""
+	}
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return ""
+	}
+	return u.Hostname()
+}
+
 func usageSlice(totals map[usageKey]Usage) []Usage {
 	if len(totals) == 0 {
 		return nil
@@ -583,7 +569,8 @@ type usageKey struct {
 }
 
 // classifyText maps explicit error text to SignedOut or Limit when structured codes are absent.
-// It stays conservative so generic failures remain Failed.
+// It stays conservative so generic failures and numbers like "1429 tests" remain Failed.
+// Call this only on errors from the program itself, never on tool output.
 func classifyText(msg string) Outcome {
 	low := strings.ToLower(msg)
 	switch {
@@ -591,9 +578,9 @@ func classifyText(msg string) Outcome {
 		strings.Contains(low, "please run /login"),
 		strings.Contains(low, "authentication_failed"),
 		strings.Contains(low, "invalid api key"),
-		strings.Contains(low, "unauthorized"),
 		strings.Contains(low, "login required"),
 		strings.Contains(low, "not authenticated"),
+		strings.Contains(low, "401 unauthorized"),
 		strings.Contains(low, "status 401"),
 		strings.Contains(low, "http 401"):
 		return SignedOut
@@ -605,7 +592,9 @@ func classifyText(msg string) Outcome {
 		strings.Contains(low, "hit your limit"),
 		strings.Contains(low, "credits depleted"),
 		strings.Contains(low, "spend limit"),
-		strings.Contains(low, "429"):
+		strings.Contains(low, "status 429"),
+		strings.Contains(low, "http 429"),
+		strings.Contains(low, "429 too many"):
 		return Limit
 	default:
 		return Failed

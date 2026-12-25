@@ -11,3 +11,5 @@ func configureCmd(_ *exec.Cmd) {}
 func signalGroup(_ int, _ bool) error {
 	return ErrUnsupported
 }
+
+func waitLeaderExit(_ int) {}

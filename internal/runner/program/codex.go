@@ -27,24 +27,30 @@ const (
 //     thread config (`features` and `memories` tables).
 //   - Before starting or resuming a thread, `config/read` lists all effective MCP servers
 //     (user and trusted-project layers). Every existing server is explicitly overridden with
-//     `enabled: false`, and only `kura` is enabled with `bearer_token_env_var: "KURA_API_KEY"`.
-//     The key is never placed on argv or in config files.
+//     `enabled: false`, and only `kura` is enabled with `bearer_token_env_var: "KURA_API_KEY"`
+//     and `default_tools_approval_mode: "approve"` (verified on 0.180.0 so mutating Kura tools
+//     run with approvalPolicy "never" and elicitations declined). The key is never placed on
+//     argv or in config files.
 //   - `shell_environment_policy` excludes KURA_API_KEY (and keeps default secret exclusions)
 //     so agent shell commands do not receive the MCP key while Codex's own MCP client does.
 //   - `approvalPolicy: "never"` prevents terminal prompts; all server-initiated approval,
 //     user-input, and elicitation requests fail closed (declined/denied/empty).
-//   - `sandbox: "workspace-write"` with `networkAccess: false` confines shell writes to Dir
-//     (plus temp dirs) and blocks outbound shell network access.
+//   - `sandbox: "workspace-write"` confines shell writes to Dir (plus temp dirs). When
+//     Spec.Network is false, `networkAccess` is false (search via web_search stays); when true,
+//     `networkAccess` is true.
 //
 // What Codex app-server cannot restrict here (verified on 0.180.0):
 //   - `codex app-server` has no `--ignore-user-config` flag; user-level settings outside the
 //     overridden keys (such as provider config or managed requirements.toml) still load.
 //   - There is no `commit_attribution` config key in 0.180.0 (the `codex_git_commit` feature
 //     was removed), so attribution cannot be toggled via config.
-//   - `workspaceWrite` leaves /tmp and $TMPDIR writable so builds work; git commits in a
-//     linked worktree also write to the shared bare-repo gitdir outside Dir.
+//   - `workspaceWrite` leaves /tmp and $TMPDIR writable so builds work.
+//   - Stable `ConfigReadResponse` has no per-host shell allowlist (`network_proxy` is
+//     experimental), so Spec.Network=false blocks all outbound shell traffic (MCP still works).
 //   - `thread/tokenUsage/updated` reports cumulative totals without a per-model split or a
 //     helper flag; usage is attributed to the thread's active model (`model/rerouted` updates it).
+//
+// Agents do not commit; the runner commits after each turn using its own git folder and index.
 type CodexCLI struct {
 	// Binary overrides the executable name or path (defaults to "codex").
 	Binary string
@@ -231,8 +237,9 @@ func (s *codexSession) handshake(ctx context.Context) error {
 	}
 	if s.spec.MCPURL != "" {
 		srv := map[string]any{
-			"url":     s.spec.MCPURL,
-			"enabled": true,
+			"url":                         s.spec.MCPURL,
+			"enabled":                     true,
+			"default_tools_approval_mode": "approve",
 		}
 		if s.spec.Key != "" {
 			srv["bearer_token_env_var"] = codexMCPKeyEnvVar
@@ -272,6 +279,9 @@ func (s *codexSession) handshake(ctx context.Context) error {
 			"inherit":                 "all",
 			"ignore_default_excludes": false,
 			"exclude":                 []string{codexMCPKeyEnvVar},
+		},
+		"sandbox_workspace_write": map[string]any{
+			"network_access": s.spec.Network,
 		},
 		"mcp_servers": mcpOverride,
 	}
@@ -336,7 +346,7 @@ func (s *codexSession) startTurn(ctx context.Context, threadID, text string) err
 		"approvalPolicy": "never",
 		"sandboxPolicy": map[string]any{
 			"type":          "workspaceWrite",
-			"networkAccess": false,
+			"networkAccess": s.spec.Network,
 			"writableRoots": []string{},
 		},
 	}
@@ -529,16 +539,12 @@ func (s *codexSession) Stop(grace time.Duration) {
 func (s *codexSession) Wait() Result {
 	s.waitOnce.Do(func() {
 		<-s.proc.Exited()
-		if s.proc.wasForceKilled() {
-			timer := time.NewTimer(postKillDrain)
-			select {
-			case <-s.readDone:
-				timer.Stop()
-			case <-timer.C:
-				s.proc.ReleasePipes()
-				<-s.readDone
-			}
-		} else {
+		timer := time.NewTimer(postKillDrain)
+		select {
+		case <-s.readDone:
+			timer.Stop()
+		case <-timer.C:
+			s.proc.ReleasePipes()
 			<-s.readDone
 		}
 		waitErr := s.proc.Wait()

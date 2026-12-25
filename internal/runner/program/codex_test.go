@@ -125,11 +125,13 @@ func TestCodexIsolationSteerAndFailClosed(t *testing.T) {
 	for _, want := range []string{
 		`"other-one":{"enabled":false}`,
 		`"other-two":{"enabled":false}`,
+		`"default_tools_approval_mode":"approve"`,
 		`"bearer_token_env_var":"KURA_API_KEY"`,
 		`"exclude":["KURA_API_KEY"]`,
 		`"approvalPolicy":"never"`,
 		`"sandbox":"workspace-write"`,
 		`"networkAccess":false`,
+		`"network_access":false`,
 		`"ephemeral":false`,
 		`"decision":"decline"`,
 		`"decision":"denied"`,
@@ -141,8 +143,43 @@ func TestCodexIsolationSteerAndFailClosed(t *testing.T) {
 			t.Fatalf("missing %s in recorded RPC traffic:\n%s", want, joinedSeen)
 		}
 	}
+	if strings.Count(joinedSeen, `"default_tools_approval_mode":"approve"`) != 1 {
+		t.Fatalf("default_tools_approval_mode must be set for kura only:\n%s", joinedSeen)
+	}
 	if strings.Contains(joinedSeen, secret) {
 		t.Fatalf("secret leaked into JSON-RPC traffic")
+	}
+}
+
+func TestCodexNetworkOpen(t *testing.T) {
+	if !platformSupported {
+		t.Skip(ErrUnsupported.Error())
+	}
+	recFile := filepath.Join(t.TempDir(), "rec.json")
+	c := &CodexCLI{Binary: os.Args[0]}
+	sess, err := c.Start(context.Background(), Spec{
+		Dir:     t.TempDir(),
+		Prompt:  "go",
+		Network: true,
+		Env: []string{
+			"KURA_TEST_FAKE_PROGRAM=codex-app",
+			"KURA_TEST_MODE=exit-mid-turn",
+			"KURA_TEST_RECORD=" + recFile,
+		},
+	})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	for range sess.Events() {
+	}
+	_ = sess.Wait()
+	rawRec, err := os.ReadFile(recFile)
+	if err != nil {
+		t.Fatalf("read record: %v", err)
+	}
+	s := string(rawRec)
+	if !strings.Contains(s, `"networkAccess":true`) || !strings.Contains(s, `"network_access":true`) {
+		t.Fatalf("expected networkAccess=true when Network=true:\n%s", s)
 	}
 }
 

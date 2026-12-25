@@ -80,13 +80,14 @@ func (c *rpcClient) sendJSON(v any) error {
 	return err
 }
 
-// call sends a request and waits for its matching response, ctx, or close.
-func (c *rpcClient) call(ctx context.Context, method string, params any, out any) error {
+// sendRequest writes a JSON-RPC request and returns a channel that receives its response.
+// Callers may wait asynchronously so streaming turns do not block other calls.
+func (c *rpcClient) sendRequest(method string, params any) (string, <-chan rpcResult, error) {
 	var rawParams json.RawMessage
 	if params != nil {
 		b, err := json.Marshal(params)
 		if err != nil {
-			return err
+			return "", nil, err
 		}
 		rawParams = b
 	}
@@ -95,7 +96,7 @@ func (c *rpcClient) call(ctx context.Context, method string, params any, out any
 	if c.closed {
 		err := c.closeErr
 		c.mu.Unlock()
-		return err
+		return "", nil, err
 	}
 	c.nextID++
 	idNum := c.nextID
@@ -122,6 +123,15 @@ func (c *rpcClient) call(ctx context.Context, method string, params any, out any
 		c.mu.Lock()
 		delete(c.pending, key)
 		c.mu.Unlock()
+		return "", nil, err
+	}
+	return key, ch, nil
+}
+
+// call sends a request and waits for its matching response, ctx, or close.
+func (c *rpcClient) call(ctx context.Context, method string, params any, out any) error {
+	key, ch, err := c.sendRequest(method, params)
+	if err != nil {
 		return err
 	}
 

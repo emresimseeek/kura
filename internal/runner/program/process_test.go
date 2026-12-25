@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -85,8 +86,15 @@ func TestRedactSecretAndClassifyText(t *testing.T) {
 	}{
 		{"Not logged in", SignedOut},
 		{"HTTP 401 unauthorized", SignedOut},
+		{"401 unauthorized", SignedOut},
+		{"status 401", SignedOut},
+		{"tool printed unauthorized access", Failed},
 		{"usage limit reached", Limit},
 		{"HTTP 429 rate_limit", Limit},
+		{"status 429", Limit},
+		{"http 429", Limit},
+		{"429 too many requests", Limit},
+		{"1429 tests passed", Failed},
 		{"connection reset by peer", Failed},
 	}
 	for _, tc := range cases {
@@ -127,4 +135,87 @@ func TestStopKillsStubbornProcessGroup(t *testing.T) {
 	if _, err := os.Stat(pidFile); err != nil {
 		t.Fatalf("expected child pid file: %v", err)
 	}
+}
+
+func TestStopKillsChildIgnoringSIGTERM(t *testing.T) {
+	if !platformSupported {
+		t.Skip(ErrUnsupported.Error())
+	}
+	dir := t.TempDir()
+	env := baseEnv([]string{"KURA_TEST_FAKE_PROGRAM=leader-obeys-child-ignores"})
+	p, err := StartProcess(context.Background(), os.Args[0], nil, dir, env)
+	if err != nil {
+		t.Fatalf("StartProcess: %v", err)
+	}
+	line, err := bufio.NewReader(p.Stdout).ReadString('\n')
+	if err != nil || strings.TrimSpace(line) != "ready" {
+		p.Stop(0)
+		_ = p.Wait()
+		t.Fatalf("expected ready line, got %q (err=%v)", line, err)
+	}
+	// Leader handles SIGTERM and exits immediately; child ignores SIGTERM and holds stdout.
+	// Reading stdout to EOF before Wait proves the exit path killed the rest of the group.
+	p.Stop(50 * time.Millisecond)
+	if _, err := io.ReadAll(p.Stdout); err != nil {
+		t.Fatalf("drain stdout: %v", err)
+	}
+	_ = p.Wait()
+}
+
+func TestNormalExitKillsBackgroundChild(t *testing.T) {
+	if !platformSupported {
+		t.Skip(ErrUnsupported.Error())
+	}
+	dir := t.TempDir()
+	env := baseEnv([]string{"KURA_TEST_FAKE_PROGRAM=normal-exit-bg-child"})
+	p, err := StartProcess(context.Background(), os.Args[0], nil, dir, env)
+	if err != nil {
+		t.Fatalf("StartProcess: %v", err)
+	}
+	line, err := bufio.NewReader(p.Stdout).ReadString('\n')
+	if err != nil || strings.TrimSpace(line) != "ready" {
+		p.Stop(0)
+		_ = p.Wait()
+		t.Fatalf("expected ready line, got %q (err=%v)", line, err)
+	}
+	// Normal exit (no Stop called): closing stdin lets leader exit 0 while background child stays alive.
+	p.CloseStdin()
+	<-p.Exited()
+	// Reading stdout to EOF before Wait proves the group kill ran after normal exit.
+	if _, err := io.ReadAll(p.Stdout); err != nil {
+		t.Fatalf("drain stdout: %v", err)
+	}
+	_ = p.Wait()
+}
+
+func TestWaitDoesNotHangOnSetsidOrphan(t *testing.T) {
+	if !platformSupported {
+		t.Skip(ErrUnsupported.Error())
+	}
+	dir := t.TempDir()
+	pidFile := filepath.Join(dir, "orphan.pid")
+	t.Cleanup(func() {
+		if b, err := os.ReadFile(pidFile); err == nil {
+			if pid, err := strconv.Atoi(strings.TrimSpace(string(b))); err == nil {
+				killPID(pid)
+			}
+		}
+	})
+	env := baseEnv([]string{
+		"KURA_TEST_FAKE_PROGRAM=setsid-orphan",
+		"KURA_TEST_CHILD_PID=" + pidFile,
+	})
+	p, err := StartProcess(context.Background(), os.Args[0], nil, dir, env)
+	if err != nil {
+		t.Fatalf("StartProcess: %v", err)
+	}
+	line, err := bufio.NewReader(p.Stdout).ReadString('\n')
+	if err != nil || strings.TrimSpace(line) != "ready" {
+		p.Stop(0)
+		_ = p.Wait()
+		t.Fatalf("expected ready line, got %q (err=%v)", line, err)
+	}
+	// Leader exits 0 immediately while the setsid orphan keeps stdout and stderr open.
+	// Wait must return via bounded pipe drain on normal exit, not only after forced kill.
+	_ = p.Wait()
 }

@@ -49,6 +49,10 @@ type Spec struct {
 	MCPURL, Key string
 	// Env is added to the small environment that every program gets.
 	Env []string
+	// Network opens outbound network access when true. When false, the shell reaches
+	// at most the host of MCPURL (where the program supports host limits, else nothing),
+	// and the program's own URL-fetch tool is turned off while its search stays.
+	Network bool
 }
 
 // Session is a running program. Its methods can be called from several goroutines.
@@ -116,6 +120,9 @@ type Result struct {
 	Until time.Time
 	// Usage has the sums of the whole session, by model.
 	Usage []Usage
+	// Undelivered lists messages accepted by Send (now=false) that were never sent
+	// to the program before the session ended, in order.
+	Undelivered []string
 }
 
 // Usage has the same four numbers as internal/usage, which exclude each other.

@@ -34,15 +34,26 @@ const (
 //     auto-memory, and commit/PR/sessionUrl attribution lines, blocking built-in file writes
 //     outside the worktree, and enabling the OS sandbox with failIfUnavailable=true.
 //   - `--permission-mode acceptEdits`, `--permission-prompts none`, `--disallowedTools
-//     AskUserQuestion`, and `sandbox.autoAllowBashIfSandboxed=true` allow edits and sandboxed
+//     AskUserQuestion`, `permissions.allow: ["mcp__kura"]` (verified on 2.1.358 to run
+//     mutating MCP tools with readOnlyHint=false, destructiveHint=true), and
+//     `sandbox.autoAllowBashIfSandboxed=true` allow edits, Kura MCP tools, and sandboxed
 //     commands without asking a person in the terminal.
+//   - When Spec.Network is false, `WebFetch` is disallowed (WebSearch stays) and
+//     `sandbox.network.allowedDomains` contains at most the host of MCPURL without
+//     `allowLocalBinding`. When true, WebFetch stays and `allowLocalBinding` is enabled.
 //
 // What Claude Code cannot restrict here:
 //   - Shell commands spawned by Bash may inherit KURA_API_KEY from the claude process env.
 //   - Local MCP clients and Claude's own internal files run outside the Bash sandbox.
-//   - Git commits in a linked worktree write to the shared bare-repo gitdir outside Dir.
 //   - Managed (enterprise/MDM) settings and hooks still apply; native Windows has no Bash sandbox.
 //   - Repo instruction files (such as CLAUDE.md) are still read as text.
+//   - When Spec.Network is false and MCPURL is localhost/127.0.0.1, Bash may not reach it
+//     because `allowLocalBinding` is kept false (Claude's own MCP client runs outside Bash).
+//   - When Spec.Network is true, Claude's Bash sandbox has no documented unrestricted-network
+//     switch while keeping filesystem sandboxing on; `allowedDomains: ["*"]` is not a
+//     documented wildcard for remote hosts.
+//
+// Agents do not commit; the runner commits after each turn using its own git folder and index.
 type ClaudeCLI struct {
 	// Binary overrides the executable name or path (defaults to "claude").
 	Binary string
@@ -139,6 +150,10 @@ func (c *ClaudeCLI) Start(ctx context.Context, spec Spec) (Session, error) {
 		return nil, err
 	}
 
+	disallowed := "AskUserQuestion"
+	if !spec.Network {
+		disallowed += ",WebFetch"
+	}
 	args := []string{
 		"-p",
 		"--input-format", "stream-json",
@@ -150,7 +165,7 @@ func (c *ClaudeCLI) Start(ctx context.Context, spec Spec) (Session, error) {
 		"--mcp-config", mcpPath,
 		"--permission-mode", "acceptEdits",
 		"--permission-prompts", "none",
-		"--disallowedTools", "AskUserQuestion",
+		"--disallowedTools", disallowed,
 		"--disable-slash-commands",
 	}
 	if spec.Model != "" {
@@ -228,6 +243,17 @@ func writeClaudeFiles(spec Spec) (mcpPath, settingsPath, instrPath string, err e
 	if spec.MCPURL != "" {
 		perms["allow"] = []string{"mcp__" + claudeMCPServerName}
 	}
+	netCfg := map[string]any{}
+	if spec.Network {
+		netCfg["allowLocalBinding"] = true
+		netCfg["allowedDomains"] = []string{"*"}
+	} else {
+		domains := []string{}
+		if h := mcpHost(spec.MCPURL); h != "" {
+			domains = append(domains, h)
+		}
+		netCfg["allowedDomains"] = domains
+	}
 	settings := map[string]any{
 		"disableAllHooks":           true,
 		"disableClaudeAiConnectors": true,
@@ -242,6 +268,7 @@ func writeClaudeFiles(spec Spec) (mcpPath, settingsPath, instrPath string, err e
 			"enabled":                  true,
 			"failIfUnavailable":        true,
 			"autoAllowBashIfSandboxed": true,
+			"network":                  netCfg,
 		},
 	}
 	settingsData, err := json.Marshal(settings)
@@ -378,16 +405,12 @@ func (s *claudeSession) Stop(grace time.Duration) {
 func (s *claudeSession) Wait() Result {
 	s.waitOnce.Do(func() {
 		<-s.proc.Exited()
-		if s.proc.wasForceKilled() {
-			timer := time.NewTimer(postKillDrain)
-			select {
-			case <-s.readDone:
-				timer.Stop()
-			case <-timer.C:
-				s.proc.ReleasePipes()
-				<-s.readDone
-			}
-		} else {
+		timer := time.NewTimer(postKillDrain)
+		select {
+		case <-s.readDone:
+			timer.Stop()
+		case <-timer.C:
+			s.proc.ReleasePipes()
 			<-s.readDone
 		}
 		waitErr := s.proc.Wait()

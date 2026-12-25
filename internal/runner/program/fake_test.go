@@ -39,6 +39,12 @@ func runFakeProgram(kind string, args []string) int {
 		return fakeCodexApp(args, os.Getenv("KURA_TEST_MODE"))
 	case "stubborn-tree":
 		return fakeStubbornTree()
+	case "leader-obeys-child-ignores":
+		return fakeLeaderObeysChildIgnores()
+	case "normal-exit-bg-child":
+		return fakeNormalExitBgChild()
+	case "setsid-orphan":
+		return fakeSetsidOrphan()
 	case "stubborn-child":
 		signal.Ignore(syscall.SIGTERM)
 		select {}
