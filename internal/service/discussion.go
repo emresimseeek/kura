@@ -207,6 +207,10 @@ func (s *Service) AddComment(ctx context.Context, a Actor, issueID, pageID, mark
 // insertComment saves a new comment and tells of it. own is the part of its text
 // that the author wrote: nobody is mentioned by a quotation.
 func (s *Service) insertComment(ctx context.Context, q *store.Q, a Actor, c container, cm Comment, own string) error {
+	return s.insertCommentSkip(ctx, q, a, c, cm, own, "")
+}
+
+func (s *Service) insertCommentSkip(ctx context.Context, q *store.Q, a Actor, c container, cm Comment, own, skipUser string) error {
 	if err := q.Insert(ctx, "comments", "id, issue_id, page_id, parent_id, author_id, job_id, body, created_at",
 		cm.ID, cm.IssueID, cm.PageID, cm.ParentID, cm.AuthorID, optional(a.JobID), cm.Body, cm.CreatedAt); err != nil {
 		return err
@@ -219,6 +223,9 @@ func (s *Service) insertComment(ctx context.Context, q *store.Q, a Actor, c cont
 	}
 	e := c.event("comment.created").changed("", nil, &cm.ID)
 	e.Mentions, e.Ref = newMentions("", own), cm.ID
+	if skipUser != "" {
+		e.Skip = []string{skipUser}
+	}
 	return s.record(ctx, q, a, e)
 }
 

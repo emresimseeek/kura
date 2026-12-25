@@ -111,11 +111,12 @@ type Question struct {
 	// ForPerson marks a question that only a person may answer.
 	ForPerson  bool    `db:"for_person" json:"for_person"`
 	PassedOnBy *string `db:"passed_on_by" json:"passed_on_by"`
+	ToUserID   *string `db:"to_user" json:"to_user_id"`
 	CreatedAt  int64   `db:"created_at" json:"created_at"`
 	ClosedAt   *int64  `db:"closed_at" json:"closed_at"`
 }
 
-const questionColumns = "id, issue_id, kind, asked_by, imported_name, body, explanation, options, state, answer, approved, answered_by, answered_name, comment_id, for_person, passed_on_by, created_at, closed_at"
+const questionColumns = "id, issue_id, kind, asked_by, imported_name, body, explanation, options, state, answer, approved, answered_by, answered_name, comment_id, for_person, passed_on_by, to_user, created_at, closed_at"
 
 var lineBreaks = strings.NewReplacer("\r\n", "\n", "\r", "\n")
 
@@ -157,7 +158,7 @@ func (x *Question) check() (err error) {
 
 func insertQuestion(ctx context.Context, q *store.Q, x Question) error {
 	return q.Insert(ctx, "questions", questionColumns, x.ID, x.IssueID, x.Kind, x.AskedBy, x.Imported, x.Body, x.Explanation, x.OptionsRaw, x.State,
-		x.Answer, x.Approved, x.AnsweredBy, x.AnsweredName, x.CommentID, x.ForPerson, x.PassedOnBy, x.CreatedAt, x.ClosedAt)
+		x.Answer, x.Approved, x.AnsweredBy, x.AnsweredName, x.CommentID, x.ForPerson, x.PassedOnBy, x.ToUserID, x.CreatedAt, x.ClosedAt)
 }
 
 // selectQuestions runs rest after "FROM questions". It does not check access.

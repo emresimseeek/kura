@@ -62,10 +62,17 @@ const needsNobody = `NOT EXISTS (SELECT 1 FROM workspace_members wm JOIN users u
 	WHERE wm.workspace_id = p.workspace_id AND (wm.user_id = i.assignee_id OR wm.user_id = i.reporter_id)
 	AND u.kind = 'human' AND u.disabled_at IS NULL AND ` + levelSQL + ` > 1)`
 
+// needsToValid holds when an open question or plan names a human member who can
+// still write in the project.
+const needsToValid = `(x.to_user IS NOT NULL AND EXISTS (SELECT 1 FROM workspace_members wm JOIN users u ON u.id = wm.user_id
+	WHERE wm.workspace_id = p.workspace_id AND wm.user_id = x.to_user
+	AND u.kind = 'human' AND u.disabled_at IS NULL AND ` + levelSQL + ` > 1))`
+
 // needsCaller holds for an issue that concerns the caller when it waits. It has the caller
-// four times. Whoever can only read cannot settle anything, and the owner of an agent
+// five times. Whoever can only read cannot settle anything, and the owner of an agent
 // hears of what it needs, but not of what it has finished.
-const needsCaller = `(` + levelSQL + ` > 1 AND (i.assignee_id = ? OR i.reporter_id = ? OR (ag.owner_id = ? AND ` + needReason + ` <> 'status') OR ` + needsNobody + `))`
+const needsCaller = `(` + levelSQL + ` > 1 AND CASE WHEN ` + needsToValid + ` THEN x.to_user = ?
+	ELSE (i.assignee_id = ? OR i.reporter_id = ? OR (ag.owner_id = ? AND ` + needReason + ` <> 'status') OR ` + needsNobody + `) END)`
 
 // needSince is when an issue began to wait for its reason. It reads a part of a query
 // that is called needs.
@@ -117,7 +124,7 @@ func (s *Service) NeedsYou(ctx context.Context, a Actor, workspaceID string) (Ne
 	}
 	f.add("p.archived_at IS NULL AND i.resolved_at IS NULL AND i.archived_at IS NULL AND i.deleted_at IS NULL")
 	f.add("i.agent_state IS NOT NULL OR st.waits_for_person OR " + jobWaitingSQL + " OR " + jobFailedSQL)
-	f.add(needsCaller, a.UserID, a.UserID, a.UserID, a.UserID)
+	f.add(needsCaller, a.UserID, a.UserID, a.UserID, a.UserID, a.UserID)
 	var all []Need
 	if err := q.Select(ctx, &all, `SELECT id, reason, `+needSince+` AS since
 		FROM (SELECT i.id, i.rank, i.created_at, i.agent_state_at, x.created_at AS asked_at, `+urgency+` AS urgency, `+needReason+` AS reason

@@ -83,7 +83,7 @@ func TestTalkQuestionsRoutingNoJobAndAccess(t *testing.T) {
 		}
 
 		// Passing on places the question into Lead's chat without starting a Lead job.
-		passedA := must(e.AnswerQuestionAsAgent(ctx, leadKey, isA.ID, "Needs owner call", true))(t)
+		passedA := must(e.AnswerQuestionAsAgent(ctx, leadKey, isA.ID, "Needs owner call", true, ""))(t)
 		if !passedA.ForPerson || deref(passedA.PassedOnBy) != lead.UserID {
 			t.Fatalf("unexpected passed question: %+v", passedA)
 		}
@@ -245,7 +245,7 @@ func TestTalkQuestionsPlansTopAndStandalone(t *testing.T) {
 		if msgs := questionMsgs(must(e.TalkMessages(ctx, e.owner, e.p.ID, lead.UserID, "", 50))(t)); len(msgs) != 0 {
 			t.Fatalf("expected non-for_person plan out of lead chat, got %+v", msgs)
 		}
-		must(e.DecidePlanAsAgent(ctx, leadKey, isP1.ID, "pass_on", "Owner should check"))(t)
+		must(e.DecidePlanAsAgent(ctx, leadKey, isP1.ID, "pass_on", "Owner should check", ""))(t)
 		msgs := questionMsgs(must(e.TalkMessages(ctx, e.owner, e.p.ID, lead.UserID, "", 50))(t))
 		if len(msgs) != 1 || msgs[0].Kind != kindPlan || msgs[0].Question.ID != p1.ID {
 			t.Fatalf("expected passed-on plan in lead chat, got %+v", msgs)
@@ -321,6 +321,168 @@ func TestTalkQuestionsPlansTopAndStandalone(t *testing.T) {
 		}
 		if !closedFound {
 			t.Fatalf("expected closed state for %s in chat, got %+v", qSolo2.ID, soloMsgs)
+		}
+		if soloTalkAfter := must(e.ProjectTalk(ctx, e.owner, e.p.ID, solo.UserID))(t); soloTalkAfter.OpenQuestions != 0 || soloTalkAfter.HasSetup {
+			t.Fatalf("expected standalone talk open_questions=0 and has_setup=false, got %+v", soloTalkAfter)
+		}
+	})
+}
+
+func TestTalkQuestionsToUserMovedAndTalkMeta(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		nora := e.join("Nora", "member")
+		otherProject := e.project("Other", "OTHR")
+		f := e.runnerSetup("MetaBox", worksForMembers)
+		must(e.UpdateRunner(ctx, e.owner, f.runner.ID, RunnerInput{MaxJobs: ptr(int64(10))}))(t)
+		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{AgentsAnswer: ptr(answerAbove), AgentsPlans: ptr(answerAbove)}))(t)
+
+		lead := f.bot
+		child := e.runnerAgent(e.owner, "Child")
+		soloSetup := e.runnerAgent(e.owner, "SoloSetup")
+		soloBare := e.agent(e.owner, "SoloBare")
+		for _, bot := range []Actor{child, soloSetup} {
+			must(e.SetAgentSetup(ctx, e.owner, bot.UserID, AgentSetupInput{
+				RunnerID: &f.runner.ID, Program: "codex", WorksFor: worksForMembers, Enabled: true,
+			}))(t)
+		}
+		nLead := must(e.CreateTeamNode(ctx, e.owner, e.p.ID, TeamNodeInput{Role: "Lead", AgentID: lead.UserID}))(t)
+		must(e.CreateTeamNode(ctx, e.owner, e.p.ID, TeamNodeInput{Role: "Child", AgentID: child.UserID, ParentID: &nLead.ID}))(t)
+		leadKey, _ := activeJobActor(t, e, f, lead, e.p.ID)
+		jobsBefore := e.count(`SELECT COUNT(*) FROM agent_jobs WHERE talk_id IS NOT NULL AND agent_id = ?`, lead.UserID)
+
+		ownerSub := e.Live.Subscribe(e.owner.UserID, 0)
+		noraSub := e.Live.Subscribe(nora.UserID, 0)
+		defer func() {
+			e.Live.Unsubscribe(ownerSub)
+			e.Live.Unsubscribe(noraSub)
+		}()
+
+		needFor := func(a Actor, issueID string) *Need {
+			needs := must(e.NeedsYou(ctx, a, e.ws.ID))(t)
+			for i := range needs.Items {
+				if needs.Items[i].Issue.ID == issueID {
+					return &needs.Items[i]
+				}
+			}
+			return nil
+		}
+
+		// 1. to_user naming someone other than the asking agent's owner never enters any chat.
+		isOther := e.issue("For Nora", IssueInput{})
+		must(e.UpdateIssue(ctx, e.owner, isOther.ID, IssueInput{AssigneeID: &child.UserID}))(t)
+		qOther := must(e.AskQuestion(ctx, child, isOther.ID, QuestionInput{
+			Body: "Nora choice?", Options: twoWays, ToUserID: nora.UserID,
+		}))(t)
+		if msgs := questionMsgs(must(e.TalkMessages(ctx, e.owner, e.p.ID, lead.UserID, "", 50))(t)); len(msgs) != 0 {
+			t.Fatalf("question for another person entered lead chat: %+v", msgs)
+		}
+		if n := needFor(nora, isOther.ID); n == nil || n.TalkAgentID != "" {
+			t.Fatalf("expected Nora need with empty talk_agent_id, got %+v", n)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM talk_questions WHERE question_id = ?`, qOther.ID); n != 0 {
+			t.Fatalf("expected no talk_questions row for another person, got %d", n)
+		}
+		if got := takeTalkChanged(ownerSub); len(got) != 0 {
+			t.Fatalf("expected no talk.changed for owner, got %+v", got)
+		}
+		if got := takeTalkChanged(noraSub); len(got) != 0 {
+			t.Fatalf("expected no talk.changed for Nora, got %+v", got)
+		}
+
+		// Passing on to another person also keeps it out of chats.
+		isPassOther := e.issue("Pass Nora", IssueInput{})
+		must(e.UpdateIssue(ctx, e.owner, isPassOther.ID, IssueInput{AssigneeID: &child.UserID}))(t)
+		qPassOther := must(e.AskQuestion(ctx, child, isPassOther.ID, QuestionInput{
+			Body: "Need Nora?", Options: twoWays,
+		}))(t)
+		must(e.AnswerQuestionAsAgent(ctx, leadKey, isPassOther.ID, "Asking Nora", true, nora.UserID))(t)
+		if n := e.count(`SELECT COUNT(*) FROM talk_questions WHERE question_id = ?`, qPassOther.ID); n != 0 {
+			t.Fatalf("expected no talk_questions row after pass_on to Nora, got %d", n)
+		}
+		if n := needFor(nora, isPassOther.ID); n == nil || n.TalkAgentID != "" {
+			t.Fatalf("expected Nora need with empty talk_agent_id after pass_on, got %+v", n)
+		}
+
+		// 2. Question already linked, then aimed at another person, disappears from chat, open_questions, and talk_agent_id.
+		isRelink := e.issue("Relinked", IssueInput{})
+		must(e.UpdateIssue(ctx, e.owner, isRelink.ID, IssueInput{AssigneeID: &child.UserID}))(t)
+		qRelink := must(e.AskQuestion(ctx, child, isRelink.ID, QuestionInput{
+			Body: "Originally open?", Options: twoWays, ForPerson: true,
+		}))(t)
+		if msgs := questionMsgs(must(e.TalkMessages(ctx, e.owner, e.p.ID, lead.UserID, "", 50))(t)); len(msgs) != 1 || msgs[0].Question.ID != qRelink.ID {
+			t.Fatalf("expected qRelink in lead chat before reassignment, got %+v", msgs)
+		}
+		e.sql(`UPDATE questions SET to_user = ? WHERE id = ?`, nora.UserID, qRelink.ID)
+		if msgs := questionMsgs(must(e.TalkMessages(ctx, e.owner, e.p.ID, lead.UserID, "", 50))(t)); len(msgs) != 0 {
+			t.Fatalf("expected qRelink hidden after to_user changed to Nora, got %+v", msgs)
+		}
+		if n := needFor(nora, isRelink.ID); n == nil || n.TalkAgentID != "" {
+			t.Fatalf("expected Nora need with empty talk_agent_id for relinked question, got %+v", n)
+		}
+		if talk := must(e.ProjectTalk(ctx, e.owner, e.p.ID, lead.UserID))(t); talk.OpenQuestions != 0 {
+			t.Fatalf("expected open_questions=0 when linked question points to Nora, got %d", talk.OpenQuestions)
+		}
+
+		// 3. to_user naming the asking agent's owner enters the chat like without a name, keeping to_user_id.
+		isOwner := e.issue("For Owner", IssueInput{})
+		must(e.UpdateIssue(ctx, e.owner, isOwner.ID, IssueInput{AssigneeID: &child.UserID}))(t)
+		qOwner := must(e.AskQuestion(ctx, child, isOwner.ID, QuestionInput{
+			Body: "Owner choice?", Options: twoWays, ToUserID: e.owner.UserID,
+		}))(t)
+		msgs := questionMsgs(must(e.TalkMessages(ctx, e.owner, e.p.ID, lead.UserID, "", 50))(t))
+		if len(msgs) != 1 || msgs[0].Question.ID != qOwner.ID || deref(msgs[0].Question.ToUserID) != e.owner.UserID {
+			t.Fatalf("expected owner-targeted question with to_user_id in lead chat, got %+v", msgs)
+		}
+		if n := needFor(e.owner, isOwner.ID); n == nil || n.TalkAgentID != lead.UserID {
+			t.Fatalf("expected owner need pointing to lead %s, got %+v", lead.UserID, n)
+		}
+		if talk := must(e.ProjectTalk(ctx, e.owner, e.p.ID, lead.UserID))(t); talk.OpenQuestions != 1 || !talk.HasSetup {
+			t.Fatalf("expected lead talk open_questions=1 has_setup=true, got %+v", talk)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM agent_jobs WHERE talk_id IS NOT NULL AND agent_id = ?`, lead.UserID); n != jobsBefore {
+			t.Fatalf("expected no new talk jobs, got %d (was %d)", n, jobsBefore)
+		}
+
+		// 4. Moved issue leaves TalkMessages, NeedsYou talk_agent_id, and open_questions together.
+		isMove := e.issue("Will move", IssueInput{})
+		must(e.UpdateIssue(ctx, e.owner, isMove.ID, IssueInput{AssigneeID: &soloSetup.UserID}))(t)
+		qMove := must(e.AskQuestion(ctx, soloSetup, isMove.ID, QuestionInput{
+			Body: "Move me?", Options: twoWays, ForPerson: true,
+		}))(t)
+		if talk := must(e.ProjectTalk(ctx, e.owner, e.p.ID, soloSetup.UserID))(t); talk.OpenQuestions != 1 || !talk.HasSetup {
+			t.Fatalf("expected soloSetup talk open_questions=1 has_setup=true before move, got %+v", talk)
+		}
+		must(e.TransferIssue(ctx, e.owner, isMove.ID, TransferInput{ProjectID: otherProject.ID}))(t)
+		if msgs := questionMsgs(must(e.TalkMessages(ctx, e.owner, e.p.ID, soloSetup.UserID, "", 50))(t)); len(msgs) != 0 {
+			t.Fatalf("expected moved issue question %s hidden from old project chat, got %+v", qMove.ID, msgs)
+		}
+		if n := needFor(e.owner, isMove.ID); n == nil || n.Question == nil || n.Question.ID != qMove.ID || n.TalkAgentID != "" {
+			t.Fatalf("expected open moved-issue need with empty talk_agent_id, got %+v", n)
+		}
+		if talk := must(e.ProjectTalk(ctx, e.owner, e.p.ID, soloSetup.UserID))(t); talk.OpenQuestions != 0 || !talk.HasSetup {
+			t.Fatalf("expected soloSetup talk open_questions=0 has_setup=true after move, got %+v", talk)
+		}
+
+		// 5. ProjectTalks reports open_questions and has_setup in one call for all talks.
+		isBare := e.issue("Bare solo", IssueInput{})
+		must(e.UpdateIssue(ctx, e.owner, isBare.ID, IssueInput{AssigneeID: &soloBare.UserID}))(t)
+		must(e.AskQuestion(ctx, soloBare, isBare.ID, QuestionInput{
+			Body: "Bare choice?", Options: twoWays, ForPerson: true,
+		}))(t)
+		talks := must(e.ProjectTalks(ctx, e.owner, e.p.ID))(t)
+		byAgent := make(map[string]ProjectTalk, len(talks))
+		for _, tk := range talks {
+			byAgent[tk.AgentID] = tk
+		}
+		if tk := byAgent[lead.UserID]; tk.OpenQuestions != 1 || !tk.HasSetup {
+			t.Fatalf("unexpected lead talk in list: %+v", tk)
+		}
+		if tk := byAgent[soloSetup.UserID]; tk.OpenQuestions != 0 || !tk.HasSetup {
+			t.Fatalf("unexpected soloSetup talk in list: %+v", tk)
+		}
+		if tk := byAgent[soloBare.UserID]; tk.OpenQuestions != 1 || tk.HasSetup {
+			t.Fatalf("unexpected soloBare talk in list: %+v", tk)
 		}
 	})
 }

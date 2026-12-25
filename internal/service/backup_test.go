@@ -405,15 +405,20 @@ func TestRestore221WithRunUsage(t *testing.T) {
 	actor := must(oldSvc.SessionActor(ctx, token, ""))(t)
 	ws := must(oldSvc.Workspaces(ctx, actor))(t)[0]
 	proj := must(oldSvc.CreateProject(ctx, actor, ws.ID, ProjectInput{Key: ptr("NOVA"), Name: ptr("Nova")}))(t)
-	issue := must(oldSvc.CreateIssue(ctx, actor, proj.ID, IssueInput{Title: ptr("Legacy run")}))(t)
 	now := store.Now()
-	if err := oldDB.Q().Exec(ctx, `INSERT INTO agent_runs (id, issue_id, started_at) VALUES ('run-1', ?, ?)`, issue.ID, now); err != nil {
+	// The service of today reads columns that this old database does not have yet.
+	if err := oldDB.Q().Exec(ctx, `INSERT INTO issues (id, project_id, number, title, status_id, type_id, rank, created_at, updated_at)
+		SELECT 'issue-1', p.id, 1, 'Legacy run', (SELECT MIN(id) FROM statuses WHERE project_id = p.id), (SELECT MIN(id) FROM issue_types WHERE project_id = p.id), 'a', ?, ?
+		FROM projects p WHERE p.id = ?`, now, now, proj.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := oldDB.Q().Exec(ctx, `INSERT INTO agent_runs (id, issue_id, started_at) VALUES ('run-1', 'issue-1', ?)`, now); err != nil {
 		t.Fatal(err)
 	}
 	if err := oldDB.Q().Exec(ctx, `INSERT INTO run_usage (run_id, session, model, helper, input, output, updated_at) VALUES ('run-1', 'hash', 'm', FALSE, 12, 34, ?)`, now); err != nil {
 		t.Fatal(err)
 	}
-	if err := oldDB.Q().Exec(ctx, `INSERT INTO agent_jobs (id, issue_id, project_id, reason, state, created_at) VALUES ('job-1', ?, ?, 'assigned', 'done', ?)`, issue.ID, proj.ID, now); err != nil {
+	if err := oldDB.Q().Exec(ctx, `INSERT INTO agent_jobs (id, issue_id, project_id, reason, state, created_at) VALUES ('job-1', 'issue-1', ?, 'assigned', 'done', ?)`, proj.ID, now); err != nil {
 		t.Fatal(err)
 	}
 	if err := oldDB.Q().Exec(ctx, `INSERT INTO agent_job_usage (job_id, attempt, model, helper, input, output, updated_at) VALUES ('job-1', 1, 'm', FALSE, 56, 78, ?)`, now); err != nil {

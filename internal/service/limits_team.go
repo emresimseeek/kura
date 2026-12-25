@@ -1387,24 +1387,29 @@ func subIssueSummary(ctx context.Context, q *store.Q, parentID string) (string, 
 // Project talks
 
 type ProjectTalk struct {
-	ID         string       `db:"id" json:"id"`
-	ProjectID  string       `db:"project_id" json:"project_id"`
-	AgentID    string       `db:"agent_id" json:"agent_id"`
-	AgentKind  string       `db:"agent_kind" json:"-"`
-	AgentName  string       `db:"agent_name" json:"agent_name"`
-	OwnerName  *string      `db:"owner_name" json:"-"`
-	Unread     bool         `db:"unread" json:"unread"`
-	CreatedAt  int64        `db:"created_at" json:"created_at"`
-	UpdatedAt  int64        `db:"updated_at" json:"updated_at"`
-	Job        *AgentJob    `db:"-" json:"job"`
-	WaitingFor []TalkWaiter `db:"-" json:"waiting_for"`
+	ID            string       `db:"id" json:"id"`
+	ProjectID     string       `db:"project_id" json:"project_id"`
+	AgentID       string       `db:"agent_id" json:"agent_id"`
+	AgentKind     string       `db:"agent_kind" json:"-"`
+	AgentName     string       `db:"agent_name" json:"agent_name"`
+	OwnerName     *string      `db:"owner_name" json:"-"`
+	Unread        bool         `db:"unread" json:"unread"`
+	OpenQuestions int          `db:"-" json:"open_questions"`
+	HasSetup      bool         `db:"has_setup" json:"has_setup"`
+	CreatedAt     int64        `db:"created_at" json:"created_at"`
+	UpdatedAt     int64        `db:"updated_at" json:"updated_at"`
+	Job           *AgentJob    `db:"-" json:"job"`
+	WaitingFor    []TalkWaiter `db:"-" json:"waiting_for"`
 }
 
 const projectTalkSelect = `SELECT t.id, t.project_id, t.agent_id, u.kind AS agent_kind, u.name AS agent_name,
-	CASE WHEN u.kind = 'agent' THEN ow.name END AS owner_name, t.unread, t.created_at, t.updated_at
+	CASE WHEN u.kind = 'agent' THEN ow.name END AS owner_name, t.unread,
+	CASE WHEN s.agent_id IS NOT NULL THEN TRUE ELSE FALSE END AS has_setup,
+	t.created_at, t.updated_at
 	FROM project_talks t JOIN users u ON u.id = t.agent_id
 	LEFT JOIN users m ON m.id = u.program_of
-	LEFT JOIN users ow ON u.kind = 'agent' AND ow.id = COALESCE(u.owner_id, m.owner_id) `
+	LEFT JOIN users ow ON u.kind = 'agent' AND ow.id = COALESCE(u.owner_id, m.owner_id)
+	LEFT JOIN agent_setups s ON s.agent_id = t.agent_id `
 
 type TalkMessage struct {
 	ID          string    `db:"id" json:"id"`
@@ -1486,6 +1491,10 @@ func (s *Service) ProjectTalks(ctx context.Context, a Actor, projectID string) (
 	if err != nil {
 		return nil, err
 	}
+	openByTalk, err := loadTalkOpenQuestionsMap(ctx, q, talkIDs)
+	if err != nil {
+		return nil, err
+	}
 	for i := range out {
 		out[i].AgentName = PersonName(out[i].AgentKind, out[i].AgentName, out[i].OwnerName)
 		j, err := latestTalkJob(ctx, q, out[i].ID, a.UserID, now)
@@ -1494,6 +1503,7 @@ func (s *Service) ProjectTalks(ctx context.Context, a Actor, projectID string) (
 		}
 		out[i].Job = j
 		out[i].WaitingFor = orEmpty(waitersByTalk[out[i].ID])
+		out[i].OpenQuestions = openByTalk[out[i].ID]
 	}
 	return out, nil
 }
@@ -1520,6 +1530,11 @@ func (s *Service) ProjectTalk(ctx context.Context, a Actor, projectID, agentID s
 		return ProjectTalk{}, err
 	}
 	t.WaitingFor, err = loadTalkWaiters(ctx, q, t.ID)
+	if err != nil {
+		return ProjectTalk{}, err
+	}
+	openByTalk, err := loadTalkOpenQuestionsMap(ctx, q, []string{t.ID})
+	t.OpenQuestions = openByTalk[t.ID]
 	return t, err
 }
 

@@ -6,7 +6,7 @@ import type { Question, TalkMessage, TalkNoAnswerReason } from "@/api/types";
 import { Markdown } from "@/components/editor";
 import { RelativeTime } from "@/components/relative-time";
 import { PlanDecision, PlanText } from "@/features/issues/detail/plan";
-import { Answers, cardClass } from "@/features/issues/detail/question";
+import { Answers, cardClass, ForPersonLine } from "@/features/issues/detail/question";
 import { t as defaultT } from "@/i18n";
 import { creditName } from "@/lib/credit";
 import { cn } from "@/lib/utils";
@@ -163,9 +163,7 @@ function TalkQuestionItem({
   const asker = agentName || creditName(findUser(question.asked_by), question.imported_name);
   const isPlan = question.kind === "plan";
   const open = question.state === "open";
-  const passedOnBy = question.passed_on_by
-    ? creditName(findUser(question.passed_on_by), null)
-    : null;
+  const forPersonLookup = { user: findUser };
   const answeredBy = creditName(findUser(question.answered_by), question.answered_name);
   const frameClass = cn(
     open ? cardClass : "grid min-w-0 grid-cols-1 gap-2 rounded-lg border px-3.5 py-2.5",
@@ -202,13 +200,7 @@ function TalkQuestionItem({
             className="shrink-0 text-xs leading-5"
           />
         </div>
-        {open && question.for_person && (
-          <p className="text-muted-foreground text-xs">
-            {passedOnBy
-              ? defaultT("issues.question.passedOn", { name: passedOnBy })
-              : defaultT("issues.question.forPerson")}
-          </p>
-        )}
+        {open && <ForPersonLine question={question} lookup={forPersonLookup} />}
         <PlanText key={`text.${question.id}`} text={question.body} workspaceId={workspaceId} />
         {open && writable && <PlanDecision key={question.id} plan={question} />}
         {!open && question.state === "answered" && question.answer && (
@@ -243,13 +235,7 @@ function TalkQuestionItem({
       <div className="font-medium">
         <Markdown value={question.body} workspaceId={workspaceId} />
       </div>
-      {open && question.for_person && (
-        <p className="text-muted-foreground text-xs">
-          {passedOnBy
-            ? defaultT("issues.question.passedOn", { name: passedOnBy })
-            : defaultT("issues.question.forPerson")}
-        </p>
-      )}
+      {open && <ForPersonLine question={question} lookup={forPersonLookup} />}
       {open && question.explanation && (
         <Markdown value={question.explanation} workspaceId={workspaceId} />
       )}

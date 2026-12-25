@@ -9,6 +9,26 @@ import (
 
 const talkQuestionIDPrefix = "q-"
 
+// talkQuestionOwnerJoins joins a talk_questions row (tq) through its live question (x)
+// and issue (i) to the asking agent's owner (ow).
+const talkQuestionOwnerJoins = `
+	LEFT JOIN users u ON u.id = x.asked_by
+	LEFT JOIN users m ON m.id = u.program_of
+	LEFT JOIN users ow ON u.kind = 'agent' AND ow.id = COALESCE(u.owner_id, m.owner_id)`
+
+// talkQuestionVisibleSQL holds when a linked question still belongs in its chat:
+// the issue is live in the same project and does not name a person other than the
+// asking agent's owner.
+const talkQuestionVisibleSQL = `i.deleted_at IS NULL AND i.project_id = tq.project_id AND (x.to_user IS NULL OR x.to_user = ow.id)`
+
+func prefixedColumns(alias, cols string) string {
+	parts := strings.Split(cols, ",")
+	for i, part := range parts {
+		parts[i] = alias + "." + strings.TrimSpace(part)
+	}
+	return strings.Join(parts, ", ")
+}
+
 // questionNeedsPerson reports whether x currently waits only for a person.
 func questionNeedsPerson(p Project, is Issue, x Question, hasAbove bool) bool {
 	if x.ForPerson {
@@ -35,6 +55,9 @@ func chooseQuestionTalkAgent(ctx context.Context, q *store.Q, p Project, is Issu
 	owner, err := agentOwner(ctx, q, askedMain)
 	if err != nil || owner == "" {
 		return "", false, err
+	}
+	if x.ToUserID != nil && *x.ToUserID != "" && *x.ToUserID != owner {
+		return "", false, nil
 	}
 	target := askedMain
 	hasAbove := false
@@ -97,8 +120,12 @@ func (s *Service) syncQuestionTalkEntry(ctx context.Context, q *store.Q, p Proje
 		return nil
 	}
 	targetAgent, ok, err := chooseQuestionTalkAgent(ctx, q, p, is, x)
-	if err != nil || !ok {
+	if err != nil {
 		return err
+	}
+	if !ok {
+		// Refresh an existing chat if a previously linked question was passed on to someone else.
+		return s.publishQuestionTalksChanged(ctx, q, x.ID)
 	}
 	now := s.clock().UnixMilli()
 	talkID, err := ensureTalkRow(ctx, q, p.ID, targetAgent, now)
@@ -207,6 +234,34 @@ func (s *Service) MarkTalkRead(ctx context.Context, a Actor, projectID, agentID 
 	})
 }
 
+// loadTalkOpenQuestionsMap counts visible open linked questions and plans per talk in one query.
+func loadTalkOpenQuestionsMap(ctx context.Context, q *store.Q, talkIDs []string) (map[string]int, error) {
+	out := make(map[string]int, len(talkIDs))
+	if len(talkIDs) == 0 {
+		return out, nil
+	}
+	var f filter
+	f.in("tq.talk_id", talkIDs)
+	f.add("x.state = 'open'")
+	f.add(talkQuestionVisibleSQL)
+	var rows []struct {
+		TalkID string `db:"talk_id"`
+		Count  int    `db:"n"`
+	}
+	if err := q.Select(ctx, &rows, `SELECT tq.talk_id, COUNT(*) AS n
+		FROM talk_questions tq
+		JOIN questions x ON x.id = tq.question_id
+		JOIN issues i ON i.id = x.issue_id`+talkQuestionOwnerJoins+`
+		WHERE `+f.String()+`
+		GROUP BY tq.talk_id`, f.args...); err != nil {
+		return nil, err
+	}
+	for _, r := range rows {
+		out[r.TalkID] = r.Count
+	}
+	return out, nil
+}
+
 // fillNeedTalkAgents sets TalkAgentID on question and plan needs whose chat belongs to the caller.
 func fillNeedTalkAgents(ctx context.Context, q *store.Q, callerID string, items []Need) error {
 	var qIDs []string
@@ -221,6 +276,7 @@ func fillNeedTalkAgents(ctx context.Context, q *store.Q, callerID string, items 
 	var f filter
 	f.in("tq.question_id", qIDs)
 	f.add("ag.owner_id = ?", callerID)
+	f.add(talkQuestionVisibleSQL)
 	var rows []struct {
 		QuestionID string `db:"question_id"`
 		AgentID    string `db:"agent_id"`
@@ -229,6 +285,8 @@ func fillNeedTalkAgents(ctx context.Context, q *store.Q, callerID string, items 
 		FROM talk_questions tq
 		JOIN project_talks t ON t.id = tq.talk_id
 		JOIN users ag ON ag.id = t.agent_id
+		JOIN questions x ON x.id = tq.question_id
+		JOIN issues i ON i.id = x.issue_id`+talkQuestionOwnerJoins+`
 		WHERE `+f.String(), f.args...); err != nil {
 		return err
 	}
@@ -247,7 +305,8 @@ func fillNeedTalkAgents(ctx context.Context, q *store.Q, callerID string, items 
 // loadTalkQuestionMessages reads live question and plan entries linked to talkID.
 func loadTalkQuestionMessages(ctx context.Context, q *store.Q, talkID, before string, hasAnchor bool, anchorAt int64, anchorID string) ([]TalkMessage, error) {
 	f := filter{}
-	f.add("tq.talk_id = ? AND i.deleted_at IS NULL AND i.project_id = tq.project_id", talkID)
+	f.add("tq.talk_id = ?", talkID)
+	f.add(talkQuestionVisibleSQL)
 	if before != "" && hasAnchor {
 		f.add("tq.created_at <= ?", anchorAt)
 	}
@@ -263,16 +322,11 @@ func loadTalkQuestionMessages(ctx context.Context, q *store.Q, talkID, before st
 		p.key || '-' || i.number AS issue_key,
 		COALESCE(u.kind, '') AS asked_kind, COALESCE(u.name, '') AS asked_name,
 		CASE WHEN u.kind = 'agent' THEN ow.name END AS asked_owner_name,
-		x.id, x.issue_id, x.kind, x.asked_by, x.imported_name, x.body, x.explanation, x.options, x.state,
-		x.answer, x.approved, x.answered_by, x.answered_name, x.comment_id, x.for_person, x.passed_on_by,
-		x.created_at, x.closed_at
+		`+prefixedColumns("x", questionColumns)+`
 		FROM talk_questions tq
 		JOIN questions x ON x.id = tq.question_id
 		JOIN issues i ON i.id = x.issue_id
-		JOIN projects p ON p.id = i.project_id
-		LEFT JOIN users u ON u.id = x.asked_by
-		LEFT JOIN users m ON m.id = u.program_of
-		LEFT JOIN users ow ON u.kind = 'agent' AND ow.id = COALESCE(u.owner_id, m.owner_id)
+		JOIN projects p ON p.id = i.project_id`+talkQuestionOwnerJoins+`
 		WHERE `+f.String()+`
 		ORDER BY tq.created_at DESC, tq.question_id DESC LIMIT 200`, f.args...)
 	if err != nil {

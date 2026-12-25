@@ -91,7 +91,7 @@ function talkFallbackNode(talk: ProjectTalk, projectId: string, ownerId: string)
     effective_model: "",
     effective_effort: "",
     effective_instructions: "",
-    has_setup: false,
+    has_setup: talk.has_setup,
     setup_enabled: false,
     has_runner: false,
     active_job: talk.job ?? undefined,
@@ -144,9 +144,15 @@ export default function ProjectAgentsPageRoute() {
     if (isOtherTeam) return [];
     const inTeam = new Set(nodes.map((node) => node.agent_id));
     return talks
-      .filter((talk) => !inTeam.has(talk.agent_id))
+      .filter(
+        (talk) =>
+          !inTeam.has(talk.agent_id) &&
+          (talk.open_questions > 0 ||
+            search.agent === talk.agent_id ||
+            search.agent === `talk-${talk.id}`),
+      )
       .map((talk) => talkFallbackNode(talk, project.id, account.id));
-  }, [account.id, isOtherTeam, nodes, project.id, talks]);
+  }, [account.id, isOtherTeam, nodes, project.id, search.agent, talks]);
 
   const flatNodes = useMemo(() => flattenTree(nodes), [nodes]);
   const explicitNode = useMemo(

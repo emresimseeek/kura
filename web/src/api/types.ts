@@ -1049,6 +1049,7 @@ export interface Question {
   answered_by: string | null;
   for_person?: boolean;
   passed_on_by?: string | null;
+  to_user_id?: string | null;
   answered_name: string | null;
   /** The answer in the thread. */
   comment_id: string | null;
@@ -3218,6 +3219,8 @@ export interface ProjectTalk {
   agent_id: string;
   agent_name: string;
   unread: boolean;
+  open_questions: number;
+  has_setup: boolean;
   created_at: number;
   updated_at: number;
   job: AgentJob | null;

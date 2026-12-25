@@ -212,22 +212,24 @@ export function TalkView({
         </div>
       </ScrollArea>
 
-      <div className="w-full shrink-0 bg-background px-(--gutter) pt-3 pb-(--gutter)">
-        <AgentComposer
-          workspaceId={workspaceId}
-          placeholder={t(
-            activeJob ? "agents.composer.placeholderWorking" : "agents.composer.placeholder",
-            { name: node.role },
-          )}
-          value={draft}
-          onChange={setDraft}
-          onSend={handleSend}
-          pending={sending}
-          disabled={!canWrite}
-          error={post.error ?? sendToJob.error}
-        />
-        <p className="mt-2 text-muted-foreground text-xs">{t("agents.talk.sharedHint")}</p>
-      </div>
+      {node.has_setup && (
+        <div className="w-full shrink-0 bg-background px-(--gutter) pt-3 pb-(--gutter)">
+          <AgentComposer
+            workspaceId={workspaceId}
+            placeholder={t(
+              activeJob ? "agents.composer.placeholderWorking" : "agents.composer.placeholder",
+              { name: node.role },
+            )}
+            value={draft}
+            onChange={setDraft}
+            onSend={handleSend}
+            pending={sending}
+            disabled={!canWrite}
+            error={post.error ?? sendToJob.error}
+          />
+          <p className="mt-2 text-muted-foreground text-xs">{t("agents.talk.sharedHint")}</p>
+        </div>
+      )}
     </div>
   );
 }

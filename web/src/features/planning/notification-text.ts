@@ -14,6 +14,8 @@ const byKind: Record<string, MessageKey> = {
   "agent.approval_needed": "planning.inbox.approval",
   "agent.quiet": "planning.inbox.quiet",
   "agent.asked": "planning.inbox.asked",
+  "agent.passed_question": "planning.inbox.asked",
+  "agent.passed_plan": "planning.inbox.planned",
   "issue.children_done": "planning.inbox.childrenDone",
   "issue.planned": "planning.inbox.createdMany",
 };

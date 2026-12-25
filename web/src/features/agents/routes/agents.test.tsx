@@ -400,6 +400,8 @@ describe("ProjectAgentsPageRoute side-by-side chat", () => {
         agent_id: "a-nora",
         agent_name: "LeadBot",
         unread: true,
+        open_questions: 1,
+        has_setup: true,
         created_at: 1,
         updated_at: 2,
         job: null,
@@ -411,8 +413,23 @@ describe("ProjectAgentsPageRoute side-by-side chat", () => {
         agent_id: "a-solo",
         agent_name: "SoloBot",
         unread: true,
+        open_questions: 1,
+        has_setup: false,
         created_at: 1,
         updated_at: 3,
+        job: null,
+        waiting_for: [],
+      },
+      {
+        id: "t-old",
+        project_id: "p-1",
+        agent_id: "a-old",
+        agent_name: "OldBot",
+        unread: false,
+        open_questions: 0,
+        has_setup: true,
+        created_at: 1,
+        updated_at: 1,
         job: null,
         waiting_for: [],
       },
@@ -423,8 +440,11 @@ describe("ProjectAgentsPageRoute side-by-side chat", () => {
     expect(
       screen.getByRole("tab", { name: /Chat/ }).querySelector("[data-talk-unread]"),
     ).not.toBeNull();
+    // Outside-team chat with an open question is shown; old one without open questions stays hidden.
+    expect(screen.getByRole("button", { name: /SoloBot/ })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /OldBot/ })).not.toBeInTheDocument();
 
-    // Opening a standalone agent chat not present in team_nodes works directly.
+    // Opening a standalone agent chat without setup hides the composer.
     mockNodes = [];
     mockSearch = { agent: "a-solo", tab: "talk" };
     rerender(
@@ -436,5 +456,18 @@ describe("ProjectAgentsPageRoute side-by-side chat", () => {
     );
     expect(screen.getByText("SoloBot", { selector: "span" })).toBeInTheDocument();
     expect(screen.queryByRole("tab", { name: "Settings" })).not.toBeInTheDocument();
+    expect(screen.queryByPlaceholderText("Write to SoloBot…")).not.toBeInTheDocument();
+
+    // Naming an old outside-team chat with a setup in the URL shows it and keeps the composer.
+    mockSearch = { agent: "a-old", tab: "talk" };
+    rerender(
+      <QueryClientProvider client={queryClient}>
+        <TooltipProvider>
+          <ProjectAgentsPageRoute />
+        </TooltipProvider>
+      </QueryClientProvider>,
+    );
+    expect(screen.getByText("OldBot", { selector: "span" })).toBeInTheDocument();
+    expect(screen.getByPlaceholderText("Write to OldBot…")).toBeInTheDocument();
   });
 });

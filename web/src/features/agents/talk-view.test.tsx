@@ -621,4 +621,84 @@ describe("TalkView waiters and agent messages", () => {
       );
     });
   });
+
+  it("hides the composer without a runner setup while keeping open questions answerable and using ForPersonLine", async () => {
+    const qNamed: Question = {
+      id: "q-named",
+      kind: "question",
+      issue_id: "i1",
+      asked_by: "solo",
+      imported_name: null,
+      body: "Ship now?",
+      explanation: "",
+      options: ["Yes", "No"],
+      state: "open",
+      answer: null,
+      approved: null,
+      answered_by: null,
+      answered_name: null,
+      comment_id: null,
+      for_person: true,
+      passed_on_by: "lead",
+      to_user_id: "u1",
+      created_at: 2_000,
+      closed_at: null,
+    };
+    const calls = mockApi({
+      "GET /me": { id: "u1", name: "Emre", email: "emre@example.com", kind: "human" },
+      "GET /workspaces/w1/people": [
+        { id: "u1", name: "Emre", kind: "human" },
+        { id: "lead", name: "Lead", kind: "agent", owner_id: "u1" },
+        { id: "solo", name: "Solo", kind: "agent", owner_id: "u1" },
+      ],
+      "GET /projects/p1/talks/solo/messages": [
+        makeMessage({
+          id: "q-q-named",
+          job_id: "",
+          kind: "question",
+          agent_id: "solo",
+          agent_name: "Solo",
+          issue_id: "i1",
+          issue_key: "PRJ-4",
+          question: qNamed,
+          created_at: 2_000,
+        }),
+      ],
+      "POST /questions/q-named/answer": { ...qNamed, state: "answered", answer: "Yes" },
+    });
+
+    renderWithClient(
+      <TalkView
+        workspaceId="w1"
+        slug="acme"
+        projectId="p1"
+        node={{ ...leadNode, agent_id: "solo", role: "Solo", has_setup: false }}
+        talkJob={null}
+        canWrite
+        canManage
+        proposals={[]}
+        onOpenRun={vi.fn()}
+      />,
+    );
+
+    expect(await screen.findByText("Ship now?")).toBeInTheDocument();
+    expect(await screen.findByText("Waits for you, passed on by Lead")).toBeInTheDocument();
+    expect(screen.queryByPlaceholderText("Write to Solo…")).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: t("agents.composer.send") }),
+    ).not.toBeInTheDocument();
+
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "Yes" }));
+    await waitFor(() => {
+      expect(
+        calls.some(
+          (c) =>
+            c.method === "POST" &&
+            c.path === "/questions/q-named/answer" &&
+            (c.body as { answer?: string })?.answer === "Yes",
+        ),
+      ).toBe(true);
+    });
+  });
 });

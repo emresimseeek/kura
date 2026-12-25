@@ -232,6 +232,8 @@ describe("deriveAgentStatus", () => {
       agent_id: "a1",
       agent_name: "Dev",
       unread: false,
+      open_questions: 0,
+      has_setup: true,
       created_at: 1,
       updated_at: 2,
       job: makeJob({ state: "done", ended_at: 20_000 }),

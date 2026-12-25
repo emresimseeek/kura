@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"context"
+	"strings"
 
 	"github.com/emresimseeek/kura/internal/service"
 )
@@ -16,6 +17,7 @@ type question struct {
 	Explanation string   `json:"explanation,omitempty"`
 	Options     []string `json:"options,omitempty"`
 	ForPerson   bool     `json:"for_person,omitempty"`
+	For         string   `json:"for,omitempty"`
 	PassedOnBy  string   `json:"passed_on_by,omitempty"`
 	Answer      string   `json:"answer,omitempty"`
 	AnsweredBy  string   `json:"answered_by,omitempty"`
@@ -25,7 +27,7 @@ type question struct {
 func (x *question) texts() []*string { return []*string{&x.Question, &x.Explanation, &x.Answer} }
 
 func questionView(people map[string]string, x service.Question) *question {
-	v := &question{State: x.State, By: credited(people, x.AskedBy, x.Imported), At: at(x.CreatedAt), Question: x.Body, ForPerson: x.ForPerson, PassedOnBy: credited(people, x.PassedOnBy, nil)}
+	v := &question{State: x.State, By: credited(people, x.AskedBy, x.Imported), At: at(x.CreatedAt), Question: x.Body, ForPerson: x.ForPerson, For: credited(people, x.ToUserID, nil), PassedOnBy: credited(people, x.PassedOnBy, nil)}
 	switch x.State {
 	case "open":
 		v.Explanation, v.Options = x.Explanation, x.Options
@@ -42,6 +44,7 @@ type plan struct {
 	At         string `json:"at,omitempty"`
 	Plan       string `json:"plan,omitempty"`
 	ForPerson  bool   `json:"for_person,omitempty"`
+	For        string `json:"for,omitempty"`
 	PassedOnBy string `json:"passed_on_by,omitempty"`
 	Answer     string `json:"answer,omitempty"`
 	AnsweredBy string `json:"answered_by,omitempty"`
@@ -59,7 +62,7 @@ const (
 
 // planView shows a plan that waits or that someone decided about.
 func planView(people map[string]string, x service.Question) *plan {
-	v := &plan{By: credited(people, x.AskedBy, x.Imported), At: at(x.CreatedAt), Plan: x.Body, ForPerson: x.ForPerson, PassedOnBy: credited(people, x.PassedOnBy, nil)}
+	v := &plan{By: credited(people, x.AskedBy, x.Imported), At: at(x.CreatedAt), Plan: x.Body, ForPerson: x.ForPerson, For: credited(people, x.ToUserID, nil), PassedOnBy: credited(people, x.PassedOnBy, nil)}
 	if x.State == "open" {
 		v.State = "waiting"
 		return v
@@ -91,6 +94,20 @@ type asked struct {
 	Next     string    `json:"next,omitempty"`
 }
 
+func (c *call) questionTo(ctx context.Context, workspaceID, ref string) (string, error) {
+	trimmed := strings.TrimSpace(ref)
+	if trimmed == "" {
+		return "", nil
+	}
+	if strings.EqualFold(trimmed, "none") {
+		return "", refuse("Choose a person, not \"none\"")
+	}
+	if strings.EqualFold(trimmed, "me") && c.a.Kind == "agent" {
+		return "", refuse("Choose a person, not \"me\"")
+	}
+	return c.person(ctx, workspaceID, trimmed)
+}
+
 func (t *toolset) asking() {
 	type ask struct {
 		TaskRef
@@ -99,6 +116,7 @@ func (t *toolset) asking() {
 		Options     []string `json:"options,omitempty" jsonschema:"2-4 ready answers"`
 		Plan        string   `json:"plan,omitempty" jsonschema:"Markdown plan for approval (instead of question)"`
 		ForPerson   bool     `json:"for_person,omitempty" jsonschema:"only a person may answer this question"`
+		To          string   `json:"to,omitempty" jsonschema:"person to answer"`
 		Withdraw    bool     `json:"withdraw,omitempty" jsonschema:"withdraw open one"`
 	}
 	add(t, "ask_question", adds, "Ask for a decision or plan approval (one open per task; answer appears in get_task).",
@@ -121,23 +139,27 @@ func (t *toolset) asking() {
 				if x.Kind == kindPlan {
 					return asked{Plan: &plan{State: x.State}}, nil
 				}
-				people, err := c.peopleFor(ctx, p.WorkspaceID, deref(x.AskedBy), deref(x.AnsweredBy))
+				people, err := c.peopleFor(ctx, p.WorkspaceID, deref(x.AskedBy), deref(x.AnsweredBy), deref(x.ToUserID), deref(x.PassedOnBy))
 				if err != nil {
 					return nil, err
 				}
 				return asked{Question: questionView(people, x)}, nil
 			}
-			x, err := c.s.AskQuestion(ctx, c.a, d.ID, service.QuestionInput{Body: in.Question, Explanation: in.Explanation, Options: in.Options, Plan: in.Plan, ForPerson: in.ForPerson})
+			toID, err := c.questionTo(ctx, p.WorkspaceID, in.To)
+			if err != nil {
+				return nil, err
+			}
+			x, err := c.s.AskQuestion(ctx, c.a, d.ID, service.QuestionInput{Body: in.Question, Explanation: in.Explanation, Options: in.Options, Plan: in.Plan, ForPerson: in.ForPerson, ToUserID: toID})
+			if err != nil {
+				return nil, err
+			}
+			people, err := c.peopleFor(ctx, p.WorkspaceID, deref(x.AskedBy), deref(x.AnsweredBy), deref(x.ToUserID), deref(x.PassedOnBy))
 			if err != nil {
 				return nil, err
 			}
 			if x.Kind == kindPlan {
 				// The agent knows what it wrote.
-				return asked{Plan: &plan{State: "waiting", At: at(x.CreatedAt)}, Next: "Nobody wakes you: Kura cannot reach this session. Look again later with get_task until plan has the state approved or sent_back, with what to change in answer, or until it is gone because the task was taken back. Do not begin before that. The task stays yours; you can take another one meanwhile."}, nil
-			}
-			people, err := c.peopleFor(ctx, p.WorkspaceID, deref(x.AskedBy), deref(x.AnsweredBy))
-			if err != nil {
-				return nil, err
+				return asked{Plan: &plan{State: "waiting", At: at(x.CreatedAt), ForPerson: x.ForPerson, For: credited(people, x.ToUserID, nil)}, Next: "Nobody wakes you: Kura cannot reach this session. Look again later with get_task until plan has the state approved or sent_back, with what to change in answer, or until it is gone because the task was taken back. Do not begin before that. The task stays yours; you can take another one meanwhile."}, nil
 			}
 			return asked{Question: questionView(people, x), Next: "Nobody wakes you: Kura cannot reach this session. Look again later with get_task until question has the state answered, or closed when the task was taken back or finished. Until then do what does not depend on it, or take another task. This one stays yours. Leave a handover if you stop before the answer comes."}, nil
 		})
@@ -145,6 +167,7 @@ func (t *toolset) asking() {
 		TaskRef
 		Answer   string `json:"answer" jsonschema:"Answer or opinion"`
 		ToPerson bool   `json:"to_person,omitempty" jsonschema:"Pass on to a person"`
+		To       string `json:"to,omitempty" jsonschema:"person when passing on"`
 	}
 	add(t, "answer_question", adds, "Answer the question of an agent below you, or pass it on to a person with your opinion.",
 		func(ctx context.Context, c *call, in ans) (any, error) {
@@ -152,11 +175,15 @@ func (t *toolset) asking() {
 			if err != nil {
 				return nil, err
 			}
-			x, err := c.s.AnswerQuestionAsAgent(ctx, c.a, d.ID, in.Answer, in.ToPerson)
+			toID, err := c.questionTo(ctx, p.WorkspaceID, in.To)
 			if err != nil {
 				return nil, err
 			}
-			people, err := c.peopleFor(ctx, p.WorkspaceID, deref(x.AskedBy), deref(x.AnsweredBy), deref(x.PassedOnBy))
+			x, err := c.s.AnswerQuestionAsAgent(ctx, c.a, d.ID, in.Answer, in.ToPerson, toID)
+			if err != nil {
+				return nil, err
+			}
+			people, err := c.peopleFor(ctx, p.WorkspaceID, deref(x.AskedBy), deref(x.AnsweredBy), deref(x.PassedOnBy), deref(x.ToUserID))
 			if err != nil {
 				return nil, err
 			}
@@ -166,6 +193,7 @@ func (t *toolset) asking() {
 		TaskRef
 		Decision string `json:"decision" jsonschema:"approve, send_back or pass_on"`
 		Note     string `json:"note,omitempty" jsonschema:"Note (required for send_back/pass_on)"`
+		To       string `json:"to,omitempty" jsonschema:"person when passing on"`
 	}
 	add(t, "decide_plan", adds, "Approve, send back or pass on the plan of an agent below you (agents_plans=above).",
 		func(ctx context.Context, c *call, in planDec) (any, error) {
@@ -173,11 +201,15 @@ func (t *toolset) asking() {
 			if err != nil {
 				return nil, err
 			}
-			x, err := c.s.DecidePlanAsAgent(ctx, c.a, d.ID, in.Decision, in.Note)
+			toID, err := c.questionTo(ctx, p.WorkspaceID, in.To)
 			if err != nil {
 				return nil, err
 			}
-			people, err := c.peopleFor(ctx, p.WorkspaceID, deref(x.AskedBy), deref(x.AnsweredBy), deref(x.PassedOnBy))
+			x, err := c.s.DecidePlanAsAgent(ctx, c.a, d.ID, in.Decision, in.Note, toID)
+			if err != nil {
+				return nil, err
+			}
+			people, err := c.peopleFor(ctx, p.WorkspaceID, deref(x.AskedBy), deref(x.AnsweredBy), deref(x.PassedOnBy), deref(x.ToUserID))
 			if err != nil {
 				return nil, err
 			}
