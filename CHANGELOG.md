@@ -9,11 +9,15 @@ All notable changes are listed here. The format follows
 ### Added
 
 - Team members have a one-line purpose and a work mode (`auto`, `divides`, `works`). Leaders see their team in prompts and `team_status`.
-- Agents set to divide work get repositories read-only without push or pull-request rights. Projects cap concurrent issues via `agents_at_once`.
+- Agents set to divide work get repositories read-only without push or pull-request rights. Projects cap concurrent issues with
+  `agents_at_once`.
 - Agents strictly above can answer open questions with `answer_question` or pass them on to a person; people can correct an agent's answer.
-- Team agents can send marked messages with `message_agent` above and below (and sideways when `agents_side` is on), up to 20/h and 60/day per issue.
-- Projects can let agents strictly above approve, send back, or pass on plans via `decide_plan` (`agents_plans=above`); `plan_person` keeps a person.
-- Agent setups list own external agents (`works_for_agents`) allowed to assign, message, answer non-`for_person` questions, and stop jobs. `team_status` adds finished work, waiting items, and open pull requests.
+- Team agents can send marked messages with `message_agent` above and below (and sideways when `agents_side` is on), up to 20/h and 60/day
+  per issue.
+- Projects can let agents strictly above approve, send back, or pass on plans via `decide_plan` (`agents_plans=above`); `plan_person`
+  keeps a person.
+- Agent setups list own external agents (`works_for_agents`) allowed to assign, message, answer non-`for_person` questions, and stop jobs.
+  `team_status` adds finished work, waiting items, and open pull requests.
 
 ### Fixed
 
