@@ -76,8 +76,11 @@ func TestClosingTurnRunsOnceTracksUsageAndIgnoresFailure(t *testing.T) {
 		name: program.Codex,
 		start: func(_ context.Context, _ program.Spec) (program.Session, error) {
 			fsess := newFakeSession("s-bt")
+			fsess.events = make(chan program.Event)
 			us := &brainUsageFakeSession{fakeSession: fsess, sendCh: make(chan string, 4)}
 			go func() {
+				// Wait until the runner has recorded startedAt and entered the event loop.
+				fsess.events <- program.Event{Kind: "status", Title: "started", At: clock()}
 				// Simulate a job that lasted longer than BrainTurnMinDuration.
 				advance(4 * time.Minute)
 				us.setUsage(program.Usage{Model: "m", Input: 1000, Output: 200})

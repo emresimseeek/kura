@@ -229,7 +229,9 @@ func fakeClaudeStream(args []string, mode string) int {
 			"session_id": "sess-fake-1",
 		})
 		// Stay alive ignoring stdin close and SIGTERM until Finish kills the group.
-		select {}
+		wait := make(chan os.Signal, 1)
+		signal.Notify(wait, syscall.SIGINT)
+		<-wait
 	case "crash-usage":
 		writeLine(os.Stdout, map[string]any{
 			"type":       "result",
@@ -441,7 +443,7 @@ func fakeCodexApp(args []string, mode string) int {
 				} `json:"config"`
 			}
 			_ = json.Unmarshal(msg.Params, &p)
-			if mode == "broken-doc-mcp" && len(p.Config.MCPServers) > 1 {
+			if _, hasCtx7 := p.Config.MCPServers["context7"]; mode == "broken-doc-mcp" && hasCtx7 {
 				send(map[string]any{
 					"id":    msg.ID,
 					"error": map[string]any{"code": -32000, "message": "mcp server context7 unreachable"},

@@ -198,6 +198,16 @@ func TestBuildManagerReadOutputFrameCap(t *testing.T) {
 	}
 }
 
+func shortRunnerSock(t *testing.T) string {
+	t.Helper()
+	d, err := os.MkdirTemp("/tmp", "kr-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(d) })
+	return filepath.Join(d, "w.sock")
+}
+
 func TestBuildManagerReconcileCopies(t *testing.T) {
 	base := t.TempDir()
 	rm, err := repo.NewManager(filepath.Join(base, "repos"), filepath.Join(base, "work"), filepath.Join(base, "sync"))
@@ -207,7 +217,7 @@ func TestBuildManagerReconcileCopies(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(rm.WorkDir, "KUR-1"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	sock := filepath.Join(base, "worker.sock")
+	sock := shortRunnerSock(t)
 	ln, err := net.Listen("unix", sock)
 	if err != nil {
 		t.Fatal(err)
@@ -270,6 +280,9 @@ func TestBuildManagerSyncConflictAndCopyState(t *testing.T) {
 	if out, err := exec.Command("git", "init", "--bare", repoPath).CombinedOutput(); err != nil {
 		t.Fatalf("git init --bare: %v: %s", err, out)
 	}
+	if err := os.MkdirAll(filepath.Join(rm.WorkDir, "KUR-2"), 0o700); err != nil {
+		t.Fatal(err)
+	}
 	for _, f := range []struct{ name, body string }{
 		{"keep.txt", "v1"},
 		{"del.txt", "d1"},
@@ -284,7 +297,7 @@ func TestBuildManagerSyncConflictAndCopyState(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	sock := filepath.Join(base, "worker.sock")
+	sock := shortRunnerSock(t)
 	ln, err := net.Listen("unix", sock)
 	if err != nil {
 		t.Fatal(err)
@@ -322,7 +335,10 @@ func TestBuildManagerSyncConflictAndCopyState(t *testing.T) {
 
 			// Worker tries to overwrite keep.txt, delete del.txt, and return gen.txt.
 			_ = buildproto.WriteFrame(c, buildproto.WorkerMsg{Type: buildproto.MsgSyncStart, ID: req.ID})
-			for _, f := range []struct{ name, body string }{
+			if err := os.MkdirAll(filepath.Join(rm.WorkDir, "KUR-2"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range []struct{ name, body string }{
 				{"keep.txt", "worker-edit"},
 				{"gen.txt", "generated"},
 			} {
