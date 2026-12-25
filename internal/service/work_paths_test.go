@@ -13,8 +13,8 @@ func TestWorkPathsOverlapRenameMergeIsolationAndHostile(t *testing.T) {
 		ctx := t.Context()
 		fake := githubtest.New()
 		e.HTTP = fake.Client()
-		e.clock = fake.Now
 		f := e.runnerSetup("Box", worksForOwner)
+		e.clock = fake.Now
 
 		repo := fake.NewRepo("nova-works/rocket", true)
 		app := fake.NewApp("nova-works")

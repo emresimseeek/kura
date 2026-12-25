@@ -28,6 +28,9 @@ func TestProjectBrowserSettingAndRunnerScreenshot(t *testing.T) {
 	each(t, func(t *testing.T, e *env) {
 		ctx := e.t.Context()
 		f := e.runnerSetup("BrowserHost", worksForOwner)
+		must(e.SetAgentSetup(ctx, e.owner, f.bot.UserID, AgentSetupInput{
+			RunnerID: &f.runner.ID, Program: "codex", WorksFor: worksForOwner, AtOnce: 2, MaxMinutes: 60, Enabled: true,
+		}))(t)
 
 		// New project with builds on defaults agents_browser=true; off keeps it false.
 		pOff := must(e.CreateProject(ctx, e.owner, e.ws.ID, ProjectInput{Name: ptr("NoBuild"), Key: ptr("NBD")}))(t)

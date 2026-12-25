@@ -12,8 +12,8 @@ func TestStackStartsOnGreenBlockerLimitsDepthAndStopsOnClose(t *testing.T) {
 		ctx := t.Context()
 		fake := githubtest.New()
 		e.HTTP = fake.Client()
-		e.clock = fake.Now
 		f := e.runnerSetup("Box", worksForOwner)
+		e.clock = fake.Now
 
 		// Default off: blocked issue waits even when blocker PR is green.
 		proj := must(e.Project(ctx, e.owner, e.p.ID))(t)

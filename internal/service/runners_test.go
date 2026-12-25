@@ -633,6 +633,7 @@ func TestRunnerOrderBlockersAndReopen(t *testing.T) {
 		ctx := t.Context()
 		f := e.runnerSetup("Box", worksForOwner)
 		must(e.UpdateRunner(ctx, e.owner, f.runner.ID, RunnerInput{MaxJobs: ptr(int64(8))}))(t)
+		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{AgentsAtOnce: ptr(int64(8))}))(t)
 		done := e.p.status("Done")
 		todo := e.p.status("Todo")
 		backlog := e.p.status("Backlog")
@@ -1003,6 +1004,7 @@ func TestRunnerOwnKeyChangesNeverEndJob(t *testing.T) {
 		ctx := t.Context()
 		f := e.runnerSetup("Box", worksForOwner)
 		must(e.UpdateRunner(ctx, e.owner, f.runner.ID, RunnerInput{MaxJobs: ptr(int64(8))}))(t)
+		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{AgentsAtOnce: ptr(int64(8))}))(t)
 		must(e.SetAgentSetup(ctx, e.owner, f.bot.UserID, AgentSetupInput{
 			RunnerID: &f.runner.ID, Program: "codex", WorksFor: worksForOwner, AtOnce: 6, MaxMinutes: 60, Enabled: true,
 		}))(t)

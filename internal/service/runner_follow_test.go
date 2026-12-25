@@ -13,8 +13,8 @@ func TestFollowPullNeededAndAlways(t *testing.T) {
 		ctx := t.Context()
 		fake := githubtest.New()
 		e.HTTP = fake.Client()
-		e.clock = fake.Now
 		f := e.runnerSetup("Box", worksForOwner)
+		e.clock = fake.Now
 
 		// New projects default to agents_follow = "needed".
 		proj := must(e.Project(ctx, e.owner, e.p.ID))(t)
@@ -122,8 +122,8 @@ func TestFollowSkipsDefaultBranchRedAndHumanPush(t *testing.T) {
 		ctx := t.Context()
 		fake := githubtest.New()
 		e.HTTP = fake.Client()
-		e.clock = fake.Now
 		f := e.runnerSetup("Box", worksForOwner)
+		e.clock = fake.Now
 
 		repo := fake.NewRepo("nova-works/rocket", true)
 		app := fake.NewApp("nova-works")
@@ -192,8 +192,8 @@ func TestFollowBeforeAutoMergeAndActiveJobInput(t *testing.T) {
 		ctx := t.Context()
 		fake := githubtest.New()
 		e.HTTP = fake.Client()
-		e.clock = fake.Now
 		f := e.runnerSetup("Box", worksForOwner)
+		e.clock = fake.Now
 		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{
 			AgentsRights: ptr(rightsFull),
 			AgentsMerge:  ptr(mergeAuto),
