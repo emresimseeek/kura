@@ -2366,6 +2366,8 @@ export interface Need {
   issue: Issue;
   /** Only with the reasons "question" and "plan". */
   question: Question | null;
+  /** Agent whose chat holds this question or plan when the caller owns that chat. */
+  talk_agent_id?: string;
 }
 
 export interface NeedsYou {
@@ -3200,7 +3202,13 @@ export interface TalkWaiter {
   since: number;
 }
 
-export type TalkMessageKind = "message" | "answer" | "agent_answer" | "no_answer";
+export type TalkMessageKind =
+  | "message"
+  | "answer"
+  | "agent_answer"
+  | "no_answer"
+  | "question"
+  | "plan";
 
 export type TalkNoAnswerReason = "paused" | "no_runner" | "runner_away" | "job_ended" | "timeout";
 
@@ -3209,6 +3217,7 @@ export interface ProjectTalk {
   project_id: string;
   agent_id: string;
   agent_name: string;
+  unread: boolean;
   created_at: number;
   updated_at: number;
   job: AgentJob | null;
@@ -3227,6 +3236,7 @@ export interface TalkMessage {
   reason?: TalkNoAnswerReason;
   late?: boolean;
   body: string;
+  question?: Question;
   created_at: number;
   delivered_at: number | null;
 }

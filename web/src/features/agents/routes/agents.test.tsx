@@ -1,7 +1,7 @@
 import { QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Member, ProjectTeamSummary, TeamNode } from "@/api/types";
+import type { Member, ProjectTalk, ProjectTeamSummary, TeamNode } from "@/api/types";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { setLocale } from "@/i18n";
 import { renderWithClient } from "@/test/render";
@@ -11,6 +11,7 @@ import ProjectAgentsPageRoute from "./agents";
 let mockSearch: Record<string, unknown> = {};
 let mockTeams: ProjectTeamSummary[] = [];
 let mockNodes: TeamNode[] = [];
+let mockTalks: ProjectTalk[] = [];
 let mockContainerWidth = 1186;
 const mockNavigate = vi.fn();
 let resizeCallbacks: ResizeObserverCallback[] = [];
@@ -131,7 +132,7 @@ vi.mock("@/api/runners", () => ({
   useRunners: () => ({ isPending: false, data: [] }),
   useProjectTeams: () => ({ data: mockTeams, isPending: false }),
   useProjectTeam: () => ({ data: mockNodes, isPending: false, isError: false, refetch: vi.fn() }),
-  useProjectTalks: () => ({ data: [], isPending: false }),
+  useProjectTalks: () => ({ data: mockTalks, isPending: false }),
   useProjectProposals: () => ({ data: [], isPending: false }),
   useDeleteTeamNode: () => ({ mutateAsync: vi.fn(), isPending: false }),
   useTalkMessages: () => ({
@@ -141,6 +142,7 @@ vi.mock("@/api/runners", () => ({
     hasNextPage: false,
   }),
   usePostTalkMessage: () => ({ mutateAsync: vi.fn(), isPending: false, error: null }),
+  useMarkTalkRead: () => ({ mutate: vi.fn(), isPending: false }),
   useMessageJob: () => ({ mutateAsync: vi.fn(), isPending: false, error: null }),
   useStopJob: () => ({ mutate: vi.fn(), isPending: false }),
   useTalkJobs: () => ({ data: [], isLoading: false }),
@@ -204,6 +206,7 @@ describe("ProjectAgentsPageRoute side-by-side chat", () => {
     setLocale("en");
     panelWidthStore.remove();
     mockSearch = {};
+    mockTalks = [];
     mockContainerWidth = 1186;
     mockNavigate.mockReset();
     resizeCallbacks = [];
@@ -385,5 +388,53 @@ describe("ProjectAgentsPageRoute side-by-side chat", () => {
     expect(screen.queryByRole("button", { name: "Send message" })).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Actions for AdaLead" })).toBeInTheDocument();
     expect(screen.getByText("No runs yet for AdaLead.")).toBeInTheDocument();
+  });
+
+  it("shows unread indicator on the chat tab and team list and opens a standalone chat", () => {
+    mockTeams = [{ user_id: "u-nora", name: "Nora", agent_count: 1, working: 0 }];
+    mockNodes = [makeNode("n-1", "u-nora", noraBot, "Lead")];
+    mockTalks = [
+      {
+        id: "t-1",
+        project_id: "p-1",
+        agent_id: "a-nora",
+        agent_name: "LeadBot",
+        unread: true,
+        created_at: 1,
+        updated_at: 2,
+        job: null,
+        waiting_for: [],
+      },
+      {
+        id: "t-solo",
+        project_id: "p-1",
+        agent_id: "a-solo",
+        agent_name: "SoloBot",
+        unread: true,
+        created_at: 1,
+        updated_at: 3,
+        job: null,
+        waiting_for: [],
+      },
+    ];
+    mockSearch = { agent: "a-nora", tab: "runs" };
+    const { container, rerender, queryClient } = renderWithClient(<ProjectAgentsPageRoute />);
+    expect(container.querySelectorAll("[data-talk-unread]").length).toBeGreaterThanOrEqual(2);
+    expect(
+      screen.getByRole("tab", { name: /Chat/ }).querySelector("[data-talk-unread]"),
+    ).not.toBeNull();
+
+    // Opening a standalone agent chat not present in team_nodes works directly.
+    mockNodes = [];
+    mockSearch = { agent: "a-solo", tab: "talk" };
+    rerender(
+      <QueryClientProvider client={queryClient}>
+        <TooltipProvider>
+          <ProjectAgentsPageRoute />
+        </TooltipProvider>
+      </QueryClientProvider>,
+    );
+    expect(screen.getByText("SoloBot", { selector: "span" })).toBeInTheDocument();
+    expect(screen.queryByRole("tab", { name: "Settings" })).not.toBeInTheDocument();
   });
 });

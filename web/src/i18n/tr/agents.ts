@@ -74,6 +74,12 @@ export const agents: Translation<typeof english> = {
   "talk.noAnswerReason.runner_away": "runner'a ulaşılamıyor",
   "talk.noAnswerReason.job_ended": "yanıt vermeden bitti",
   "talk.noAnswerReason.timeout": "süre doldu",
+  "talk.questionAsked": "{name} sordu",
+  "talk.questionAnsweredBy": "{name} yanıtladı",
+  "talk.questionWithdrawn": "Soru geri çekildi",
+  "talk.questionClosed": "Soru kapatıldı",
+  "talk.planWithdrawn": "Plan geri çekildi",
+  "talk.planClosed": "Plan kapatıldı",
 
   "live.sending": "Gönderiliyor…",
   "live.waitingForPlace": "Yer bekliyor",

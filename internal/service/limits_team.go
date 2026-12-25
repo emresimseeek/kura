@@ -1393,6 +1393,7 @@ type ProjectTalk struct {
 	AgentKind  string       `db:"agent_kind" json:"-"`
 	AgentName  string       `db:"agent_name" json:"agent_name"`
 	OwnerName  *string      `db:"owner_name" json:"-"`
+	Unread     bool         `db:"unread" json:"unread"`
 	CreatedAt  int64        `db:"created_at" json:"created_at"`
 	UpdatedAt  int64        `db:"updated_at" json:"updated_at"`
 	Job        *AgentJob    `db:"-" json:"job"`
@@ -1400,25 +1401,26 @@ type ProjectTalk struct {
 }
 
 const projectTalkSelect = `SELECT t.id, t.project_id, t.agent_id, u.kind AS agent_kind, u.name AS agent_name,
-	CASE WHEN u.kind = 'agent' THEN ow.name END AS owner_name, t.created_at, t.updated_at
+	CASE WHEN u.kind = 'agent' THEN ow.name END AS owner_name, t.unread, t.created_at, t.updated_at
 	FROM project_talks t JOIN users u ON u.id = t.agent_id
 	LEFT JOIN users m ON m.id = u.program_of
 	LEFT JOIN users ow ON u.kind = 'agent' AND ow.id = COALESCE(u.owner_id, m.owner_id) `
 
 type TalkMessage struct {
-	ID          string  `db:"id" json:"id"`
-	JobID       string  `db:"job_id" json:"job_id"`
-	Kind        string  `db:"kind" json:"kind" enum:"message,answer,agent_answer,no_answer"`
-	AuthorID    *string `db:"author_id" json:"author_id"`
-	AgentID     *string `db:"-" json:"agent_id,omitempty"`
-	AgentName   string  `db:"-" json:"agent_name,omitempty"`
-	IssueID     *string `db:"-" json:"issue_id,omitempty"`
-	IssueKey    string  `db:"-" json:"issue_key,omitempty"`
-	Reason      string  `db:"-" json:"reason,omitempty" enum:",paused,no_runner,runner_away,job_ended,timeout"`
-	Late        bool    `db:"-" json:"late,omitempty"`
-	Body        string  `db:"body" json:"body"`
-	CreatedAt   int64   `db:"created_at" json:"created_at"`
-	DeliveredAt *int64  `db:"delivered_at" json:"delivered_at"`
+	ID          string    `db:"id" json:"id"`
+	JobID       string    `db:"job_id" json:"job_id"`
+	Kind        string    `db:"kind" json:"kind" enum:"message,answer,agent_answer,no_answer,question,plan"`
+	AuthorID    *string   `db:"author_id" json:"author_id"`
+	AgentID     *string   `db:"-" json:"agent_id,omitempty"`
+	AgentName   string    `db:"-" json:"agent_name,omitempty"`
+	IssueID     *string   `db:"-" json:"issue_id,omitempty"`
+	IssueKey    string    `db:"-" json:"issue_key,omitempty"`
+	Reason      string    `db:"-" json:"reason,omitempty" enum:",paused,no_runner,runner_away,job_ended,timeout"`
+	Late        bool      `db:"-" json:"late,omitempty"`
+	Body        string    `db:"body" json:"body"`
+	Question    *Question `db:"-" json:"question,omitempty"`
+	CreatedAt   int64     `db:"created_at" json:"created_at"`
+	DeliveredAt *int64    `db:"delivered_at" json:"delivered_at"`
 }
 
 func loadTalk(ctx context.Context, q *store.Q, id string) (ProjectTalk, error) {
@@ -1703,6 +1705,10 @@ func (s *Service) TalkMessages(ctx context.Context, a Actor, projectID, agentID,
 			} else if !store.NotFound(err) {
 				return nil, err
 			}
+		} else if at, ok, err := talkQuestionCreatedAt(ctx, q, t.ID, before); err != nil {
+			return nil, err
+		} else if ok {
+			anchorAt, hasAnchor = at, true
 		} else {
 			err := q.Get(ctx, &anchorAt, `SELECT inp.created_at FROM agent_job_inputs inp JOIN agent_jobs j ON j.id = inp.job_id
 				WHERE inp.id = ? AND j.talk_id = ? AND inp.kind IN ('message', ?, ?, ?)`, before, t.ID, inputKindTalkAnswer, inputKindTalkAgentAnswer, inputKindTalkNoAnswer)
@@ -1854,7 +1860,12 @@ func (s *Service) TalkMessages(ctx context.Context, a Actor, projectID, agentID,
 			DeliveredAt: &delivered,
 		})
 	}
-	if len(legacyJobs) > 0 {
+	qMsgs, err := loadTalkQuestionMessages(ctx, q, t.ID, before, hasAnchor, anchorAt, anchorID)
+	if err != nil {
+		return nil, err
+	}
+	out = append(out, qMsgs...)
+	if len(legacyJobs) > 0 || len(qMsgs) > 0 {
 		slices.SortFunc(out, func(a, b TalkMessage) int {
 			if a.CreatedAt != b.CreatedAt {
 				if a.CreatedAt > b.CreatedAt {
@@ -1933,7 +1944,7 @@ func (s *Service) PostTalkMessage(ctx context.Context, a Actor, projectID, agent
 		} else if err != nil {
 			return err
 		} else {
-			if err := q.Exec(ctx, `UPDATE project_talks SET updated_at = ? WHERE id = ?`, now, talkID); err != nil {
+			if err := q.Exec(ctx, `UPDATE project_talks SET unread = FALSE, updated_at = ? WHERE id = ?`, now, talkID); err != nil {
 				return err
 			}
 		}

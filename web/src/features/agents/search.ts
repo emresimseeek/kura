@@ -6,6 +6,7 @@ export interface AgentsSearch {
   job?: string;
   note?: string;
   of?: string;
+  question?: string;
 }
 
 export function parseAgentsSearch(search: Record<string, unknown>): AgentsSearch {
@@ -23,5 +24,6 @@ export function parseAgentsSearch(search: Record<string, unknown>): AgentsSearch
     job: str(search.job),
     note: str(search.note),
     of: str(search.of),
+    question: str(search.question),
   };
 }

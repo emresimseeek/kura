@@ -71,6 +71,12 @@ export const agents = {
   "talk.noAnswerReason.runner_away": "runner away",
   "talk.noAnswerReason.job_ended": "ended without an answer",
   "talk.noAnswerReason.timeout": "time ran out",
+  "talk.questionAsked": "{name} asked",
+  "talk.questionAnsweredBy": "Answered by {name}",
+  "talk.questionWithdrawn": "Question withdrawn",
+  "talk.questionClosed": "Question closed",
+  "talk.planWithdrawn": "Plan withdrawn",
+  "talk.planClosed": "Plan closed",
 
   "live.sending": "Sending…",
   "live.waitingForPlace": "Waiting for a place",

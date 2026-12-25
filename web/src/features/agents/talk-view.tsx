@@ -1,5 +1,11 @@
-import { useMemo, useRef, useState } from "react";
-import { useMessageJob, usePostTalkMessage, useStopJob, useTalkMessages } from "@/api/runners";
+import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  useMarkTalkRead,
+  useMessageJob,
+  usePostTalkMessage,
+  useStopJob,
+  useTalkMessages,
+} from "@/api/runners";
 import type { AgentJob, AgentProposal, TalkWaiter, TeamNode } from "@/api/types";
 import { ErrorState } from "@/components/error-state";
 import { ScrollArea } from "@/components/layout";
@@ -19,6 +25,9 @@ interface TalkViewProps {
   node: TeamNode;
   talkJob: AgentJob | null;
   waitingFor?: readonly TalkWaiter[];
+  unread?: boolean;
+  talkUpdatedAt?: number;
+  highlightQuestionId?: string;
   canWrite: boolean;
   canManage: boolean;
   proposals: readonly AgentProposal[];
@@ -33,6 +42,9 @@ export function TalkView({
   node,
   talkJob,
   waitingFor = [],
+  unread = false,
+  talkUpdatedAt,
+  highlightQuestionId,
   canWrite,
   canManage,
   proposals,
@@ -41,8 +53,12 @@ export function TalkView({
   const [draft, setDraft] = useState("");
   const scrollRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
+  const markedRef = useRef<string | null>(null);
+  const scrolledQuestionRef = useRef<string | null>(null);
+  const autoPagedRef = useRef<{ key: string; count: number }>({ key: "", count: 0 });
   const messages = useTalkMessages(projectId, node.agent_id);
   const post = usePostTalkMessage(projectId, node.agent_id);
+  const { mutate: markTalkRead } = useMarkTalkRead(projectId, node.agent_id);
   const sendToJob = useMessageJob();
   const stop = useStopJob();
 
@@ -51,7 +67,59 @@ export function TalkView({
     return pages.flat().slice().reverse();
   }, [messages.data]);
 
-  useStickToEnd(scrollRef, contentRef, node.id, true);
+  useStickToEnd(scrollRef, contentRef, node.id, !highlightQuestionId);
+
+  useEffect(() => {
+    if (!unread) {
+      markedRef.current = null;
+      return;
+    }
+    const key = `${projectId}:${node.agent_id}:${talkUpdatedAt ?? 0}`;
+    const send = () => {
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+      if (markedRef.current === key) return;
+      markedRef.current = key;
+      markTalkRead();
+    };
+    send();
+    document.addEventListener("visibilitychange", send);
+    return () => document.removeEventListener("visibilitychange", send);
+  }, [unread, projectId, node.agent_id, talkUpdatedAt, markTalkRead]);
+
+  const hasHighlightedQuestion = Boolean(
+    highlightQuestionId && ordered.some((msg) => msg.question?.id === highlightQuestionId),
+  );
+
+  useEffect(() => {
+    if (!highlightQuestionId || messages.isPending) return;
+    const targetKey = `${node.agent_id}:${highlightQuestionId}`;
+    if (hasHighlightedQuestion) {
+      if (scrolledQuestionRef.current === targetKey) return;
+      const el = contentRef.current?.querySelector(
+        `[data-talk-question-id="${CSS.escape(highlightQuestionId)}"]`,
+      );
+      if (el instanceof HTMLElement) {
+        scrolledQuestionRef.current = targetKey;
+        el.scrollIntoView?.({ block: "center" });
+      }
+      return;
+    }
+    if (autoPagedRef.current.key !== targetKey) {
+      autoPagedRef.current = { key: targetKey, count: 0 };
+    }
+    if (messages.hasNextPage && !messages.isFetchingNextPage && autoPagedRef.current.count < 5) {
+      autoPagedRef.current.count += 1;
+      void messages.fetchNextPage();
+    }
+  }, [
+    node.agent_id,
+    highlightQuestionId,
+    hasHighlightedQuestion,
+    messages.isPending,
+    messages.hasNextPage,
+    messages.isFetchingNextPage,
+    messages.fetchNextPage,
+  ]);
 
   const activeJob = isTalkJobOpen(talkJob) ? talkJob : null;
   const sending = post.isPending || sendToJob.isPending;
@@ -116,6 +184,10 @@ export function TalkView({
               message={message}
               slug={slug}
               workspaceId={workspaceId}
+              writable={canWrite}
+              highlighted={Boolean(
+                highlightQuestionId && message.question?.id === highlightQuestionId,
+              )}
             />
           ))}
 

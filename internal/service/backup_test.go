@@ -85,7 +85,7 @@ func (e *env) fill() {
 	oauthKey := store.NewID()
 	e.sql(`INSERT INTO api_keys (id, user_id, kind, name, prefix, key_hash, scopes, limited, own_names, created_at) VALUES (?, ?, 'browser', 'Mac', 'oauth', 'oauth-no-key-hash', 'read,write', FALSE, FALSE, ?)`, oauthKey, bot.UserID, now)
 	teamRoot, teamChild, talk, brainCore, brainNote := store.NewID(), store.NewID(), store.NewID(), store.NewID(), store.NewID()
-	errSource, issueTpl := store.NewID(), store.NewID()
+	errSource, issueTpl, questionRow := store.NewID(), store.NewID(), store.NewID()
 	// This row comes before that of the agent that it belongs to.
 	e.sql(`INSERT INTO users (id, kind, owner_id, program_of, name, created_at, updated_at) VALUES ('0tool', 'agent', ?, ?, 'Tool', 1, 1)`, e.owner.UserID, bot.UserID)
 	for _, x := range []struct {
@@ -102,7 +102,7 @@ func (e *env) fill() {
 		{"notification_mails", "user_id, subject_id, mail_at", []any{person.ID, first.ID, now}},
 		{"settings", "key, value", []any{"site_name", "Kura"}},
 		{"handovers", "id, issue_id, author_id, done, watch_out, created_at", []any{store.NewID(), first.ID, bot.UserID, odd, "The clock", now}},
-		{"questions", "id, issue_id, asked_by, body, options, created_at", []any{store.NewID(), first.ID, bot.UserID, "Which one?", `["Red","Blue"]`, now}},
+		{"questions", "id, issue_id, asked_by, body, options, created_at", []any{questionRow, first.ID, bot.UserID, "Which one?", `["Red","Blue"]`, now}},
 		{"agent_runs", "id, issue_id, agent_id, program, started_at, line", []any{run, first.ID, bot.UserID, "Tool", now, odd}},
 		{"agent_programs", "agent_id, program, label, user_id, created_at", []any{bot.UserID, "tool", "Tool", "0tool", now}},
 		{"reminders", "id, user_id, issue_id, note, remind_at, created_at", []any{store.NewID(), e.owner.UserID, first.ID, odd, now, now}},
@@ -158,6 +158,7 @@ func (e *env) fill() {
 		{"oauth_codes", "code_hash, user_id, workspace_id, scopes, client_id, client_name, client_program, redirect_uri, code_challenge, computer, expires_at, used_at, api_key_id, created_at", []any{"oauth-code-hash", e.owner.UserID, e.ws.ID, "read,write", "kura_oc_test", "Claude Code", "claude code", "http://127.0.0.1:8080/cb", strings.Repeat("a", 43), "Mac", now + 300_000, nil, oauthKey, now}},
 		{"oauth_tokens", "token_hash, api_key_id, kind, client_id, expires_at, replaced_at, created_at", []any{"oauth-tok-hash", oauthKey, "refresh", "kura_oc_test", now + 60_000, nil, now}},
 		{"talk_waiters", "id, talk_id, project_id, issue_id, asker_agent_id, asked_agent_id, target_job_id, question_input_id, comment_id, state, reason, created_at, closed_at, deadline_at, notice_sent_at", []any{store.NewID(), talk, e.p.ID, first.ID, bot.UserID, "0tool", job, nil, question.ID, "waiting", "", now, nil, now + 900_000, nil}},
+		{"talk_questions", "question_id, talk_id, project_id, issue_id, created_at", []any{questionRow, talk, e.p.ID, first.ID, now}},
 	} {
 		if x.table == "team_nodes" || x.table == "brain_pages" || e.count(`SELECT COUNT(*) FROM `+x.table) == 0 {
 			e.ok(e.DB.Q().Insert(ctx, x.table, x.columns, x.values...))

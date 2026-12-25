@@ -78,6 +78,9 @@ func (s *Service) AskQuestion(ctx context.Context, a Actor, ref string, in Quest
 		if err := s.record(ctx, q, a, e); err != nil {
 			return err
 		}
+		if err := s.syncQuestionTalkEntry(ctx, q, acc.Project, is, x); err != nil {
+			return err
+		}
 		if is.ParentID != nil {
 			detail := x.Kind
 			if x.Kind == kindQuestion && x.ForPerson {
@@ -201,6 +204,9 @@ func (s *Service) AnswerQuestionAsAgent(ctx context.Context, a Actor, ref, answe
 			if err := s.record(ctx, q, a, issueEvent(acc.Project, x.IssueID, "agent.passed_question").changed("", nil, &x.ID)); err != nil {
 				return err
 			}
+			if err := s.syncQuestionTalkEntry(ctx, q, acc.Project, is, x); err != nil {
+				return err
+			}
 			return s.insertComment(ctx, q, a, c, cm, words)
 		}
 		if deref(is.AgentState) == agentStopped {
@@ -222,8 +228,11 @@ func (s *Service) AnswerQuestionAsAgent(ctx context.Context, a Actor, ref, answe
 		if err := s.insertComment(ctx, q, a, c, cm, words); err != nil {
 			return err
 		}
-		return q.Exec(ctx, `UPDATE questions SET state = ?, answer = ?, approved = ?, answered_by = ?, comment_id = ?, closed_at = ? WHERE id = ?`,
-			x.State, x.Answer, x.Approved, x.AnsweredBy, x.CommentID, x.ClosedAt, x.ID)
+		if err := q.Exec(ctx, `UPDATE questions SET state = ?, answer = ?, approved = ?, answered_by = ?, comment_id = ?, closed_at = ? WHERE id = ?`,
+			x.State, x.Answer, x.Approved, x.AnsweredBy, x.CommentID, x.ClosedAt, x.ID); err != nil {
+			return err
+		}
+		return s.publishQuestionTalksChanged(ctx, q, x.ID)
 	})
 	return x, err
 }
@@ -379,6 +388,9 @@ func (s *Service) DecidePlanAsAgent(ctx context.Context, a Actor, ref, decision,
 			if err := s.record(ctx, q, a, issueEvent(acc.Project, x.IssueID, "agent.passed_plan").changed("", nil, &x.ID)); err != nil {
 				return err
 			}
+			if err := s.syncQuestionTalkEntry(ctx, q, acc.Project, is, x); err != nil {
+				return err
+			}
 			return s.insertComment(ctx, q, a, c, cm, cleanWords)
 		}
 		approved := decision == "approve"
@@ -403,8 +415,11 @@ func (s *Service) DecidePlanAsAgent(ctx context.Context, a Actor, ref, decision,
 				return err
 			}
 		}
-		return q.Exec(ctx, `UPDATE questions SET state = ?, answer = ?, approved = ?, answered_by = ?, answered_name = ?, comment_id = ?, closed_at = ? WHERE id = ?`,
-			x.State, x.Answer, x.Approved, x.AnsweredBy, x.AnsweredName, x.CommentID, x.ClosedAt, x.ID)
+		if err := q.Exec(ctx, `UPDATE questions SET state = ?, answer = ?, approved = ?, answered_by = ?, answered_name = ?, comment_id = ?, closed_at = ? WHERE id = ?`,
+			x.State, x.Answer, x.Approved, x.AnsweredBy, x.AnsweredName, x.CommentID, x.ClosedAt, x.ID); err != nil {
+			return err
+		}
+		return s.publishQuestionTalksChanged(ctx, q, x.ID)
 	})
 	return x, err
 }
@@ -618,8 +633,11 @@ func (s *Service) endQuestion(ctx context.Context, a Actor, id string, end func(
 		}
 		now := store.Now()
 		x.ClosedAt = &now
-		return q.Exec(ctx, `UPDATE questions SET state = ?, answer = ?, approved = ?, answered_by = ?, answered_name = ?, comment_id = ?, closed_at = ? WHERE id = ?`,
-			x.State, x.Answer, x.Approved, x.AnsweredBy, x.AnsweredName, x.CommentID, x.ClosedAt, x.ID)
+		if err := q.Exec(ctx, `UPDATE questions SET state = ?, answer = ?, approved = ?, answered_by = ?, answered_name = ?, comment_id = ?, closed_at = ? WHERE id = ?`,
+			x.State, x.Answer, x.Approved, x.AnsweredBy, x.AnsweredName, x.CommentID, x.ClosedAt, x.ID); err != nil {
+			return err
+		}
+		return s.publishQuestionTalksChanged(ctx, q, x.ID)
 	})
 	return x, err
 }

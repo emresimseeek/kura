@@ -1,8 +1,14 @@
 import { Link } from "@tanstack/react-router";
-import { Reply } from "lucide-react";
-import type { TalkMessage, TalkNoAnswerReason } from "@/api/types";
+import { Bot, Reply } from "lucide-react";
+import { useId } from "react";
+import { useFindUser } from "@/api/members";
+import type { Question, TalkMessage, TalkNoAnswerReason } from "@/api/types";
 import { Markdown } from "@/components/editor";
+import { RelativeTime } from "@/components/relative-time";
+import { PlanDecision, PlanText } from "@/features/issues/detail/plan";
+import { Answers, cardClass } from "@/features/issues/detail/question";
 import { t as defaultT } from "@/i18n";
+import { creditName } from "@/lib/credit";
 import { cn } from "@/lib/utils";
 import { StatusDot } from "./status";
 
@@ -36,14 +42,18 @@ interface TalkMessageItemProps {
   slug: string;
   workspaceId: string;
   compact?: boolean;
+  writable?: boolean;
+  highlighted?: boolean;
 }
 
-/** Renders a talk message by kind: person bubble, chat agent text, agent answer, or no-answer line. */
+/** Renders a talk message by kind: person bubble, chat agent text, agent answer, question, plan, or no-answer line. */
 export function TalkMessageItem({
   message,
   slug,
   workspaceId,
   compact = false,
+  writable = false,
+  highlighted = false,
 }: TalkMessageItemProps) {
   const bodySize = compact ? "text-sm leading-5" : "text-[15px] leading-6";
   const issueLink = message.issue_key ? (
@@ -96,6 +106,20 @@ export function TalkMessageItem({
       );
     }
 
+    case "question":
+    case "plan":
+      if (!message.question) return null;
+      return (
+        <TalkQuestionItem
+          question={message.question}
+          agentName={message.agent_name}
+          issueLink={issueLink}
+          workspaceId={workspaceId}
+          writable={writable}
+          highlighted={highlighted}
+        />
+      );
+
     case "no_answer":
       return (
         <div
@@ -117,4 +141,144 @@ export function TalkMessageItem({
         </div>
       );
   }
+}
+
+function TalkQuestionItem({
+  question,
+  agentName,
+  issueLink,
+  workspaceId,
+  writable,
+  highlighted,
+}: {
+  question: Question;
+  agentName?: string;
+  issueLink: React.ReactNode;
+  workspaceId: string;
+  writable: boolean;
+  highlighted: boolean;
+}) {
+  const headingId = useId();
+  const findUser = useFindUser(workspaceId);
+  const asker = agentName || creditName(findUser(question.asked_by), question.imported_name);
+  const isPlan = question.kind === "plan";
+  const open = question.state === "open";
+  const passedOnBy = question.passed_on_by
+    ? creditName(findUser(question.passed_on_by), null)
+    : null;
+  const answeredBy = creditName(findUser(question.answered_by), question.answered_name);
+  const frameClass = cn(
+    open ? cardClass : "grid min-w-0 grid-cols-1 gap-2 rounded-lg border px-3.5 py-2.5",
+    highlighted && "ring-2 ring-ring",
+  );
+
+  if (isPlan) {
+    const title = open
+      ? defaultT("issues.plan.waitsOf", { name: asker })
+      : question.state === "answered"
+        ? defaultT(question.approved ? "issues.plan.approvedBy" : "issues.plan.sentBackBy", {
+            name: answeredBy,
+          })
+        : defaultT(
+            question.state === "withdrawn" ? "agents.talk.planWithdrawn" : "agents.talk.planClosed",
+          );
+    return (
+      <section
+        id={`talk-question-${question.id}`}
+        aria-labelledby={headingId}
+        data-talk-message-kind="plan"
+        data-talk-question-id={question.id}
+        data-talk-question-state={question.state}
+        className={frameClass}
+      >
+        <div className="flex flex-wrap items-start gap-x-2 gap-y-1 text-muted-foreground text-[13px] leading-5">
+          <Bot aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
+          <h3 id={headingId} className="min-w-0 flex-1 font-normal">
+            {title}
+          </h3>
+          {issueLink}
+          <RelativeTime
+            value={open ? question.created_at : (question.closed_at ?? question.created_at)}
+            className="shrink-0 text-xs leading-5"
+          />
+        </div>
+        {open && question.for_person && (
+          <p className="text-muted-foreground text-xs">
+            {passedOnBy
+              ? defaultT("issues.question.passedOn", { name: passedOnBy })
+              : defaultT("issues.question.forPerson")}
+          </p>
+        )}
+        <PlanText key={`text.${question.id}`} text={question.body} workspaceId={workspaceId} />
+        {open && writable && <PlanDecision key={question.id} plan={question} />}
+        {!open && question.state === "answered" && question.answer && (
+          <div className="border-t pt-2 text-muted-foreground text-sm">
+            <Markdown value={question.answer} workspaceId={workspaceId} />
+          </div>
+        )}
+      </section>
+    );
+  }
+
+  return (
+    <section
+      id={`talk-question-${question.id}`}
+      aria-labelledby={headingId}
+      data-talk-message-kind="question"
+      data-talk-question-id={question.id}
+      data-talk-question-state={question.state}
+      className={frameClass}
+    >
+      <div className="flex flex-wrap items-start gap-x-2 gap-y-1 text-muted-foreground text-[13px] leading-5">
+        <Bot aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
+        <h3 id={headingId} className="min-w-0 flex-1 font-normal">
+          {defaultT(open ? "issues.question.asks" : "agents.talk.questionAsked", { name: asker })}
+        </h3>
+        {issueLink}
+        <RelativeTime
+          value={open ? question.created_at : (question.closed_at ?? question.created_at)}
+          className="shrink-0 text-xs leading-5"
+        />
+      </div>
+      <div className="font-medium">
+        <Markdown value={question.body} workspaceId={workspaceId} />
+      </div>
+      {open && question.for_person && (
+        <p className="text-muted-foreground text-xs">
+          {passedOnBy
+            ? defaultT("issues.question.passedOn", { name: passedOnBy })
+            : defaultT("issues.question.forPerson")}
+        </p>
+      )}
+      {open && question.explanation && (
+        <Markdown value={question.explanation} workspaceId={workspaceId} />
+      )}
+      {open ? (
+        writable ? (
+          <Answers key={question.id} question={question} />
+        ) : (
+          <ul className="grid list-disc gap-1 pl-5">
+            {question.options.map((option) => (
+              <li key={option}>{option}</li>
+            ))}
+          </ul>
+        )
+      ) : question.state === "answered" ? (
+        <div className="grid gap-1 border-t pt-2 text-sm">
+          <p className="text-muted-foreground text-xs">
+            {defaultT("agents.talk.questionAnsweredBy", { name: answeredBy })}
+          </p>
+          <Markdown value={question.answer ?? ""} workspaceId={workspaceId} />
+        </div>
+      ) : (
+        <p className="text-muted-foreground text-xs">
+          {defaultT(
+            question.state === "withdrawn"
+              ? "agents.talk.questionWithdrawn"
+              : "agents.talk.questionClosed",
+          )}
+        </p>
+      )}
+    </section>
+  );
 }

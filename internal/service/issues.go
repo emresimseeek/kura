@@ -1436,6 +1436,9 @@ func (s *Service) editIssue(ctx context.Context, q *store.Q, a Actor, acc projec
 			return err
 		}
 		is.PlanPerson = *in.PlanPerson
+		if err := s.syncOpenPlanTalkEntry(ctx, q, acc.Project, *is); err != nil {
+			return err
+		}
 	}
 	if in.TypeID != nil {
 		is.TypeID = *in.TypeID
@@ -2867,7 +2870,7 @@ func (s *Service) setAgentState(ctx context.Context, q *store.Q, a Actor, is *Is
 		return nil
 	}
 	is.AgentState = optional(state)
-	if err := releaseAgent(ctx, q, a, is); err != nil {
+	if err := s.releaseAgent(ctx, q, a, is); err != nil {
 		return err
 	}
 	if state == "" || state == agentNeedsApproval || state == agentStopped {
@@ -2914,14 +2917,14 @@ func (s *Service) cancelReassignedAssignedJobs(ctx context.Context, q *store.Q, 
 
 // releaseAgent saves the state of is and forgets who held the issue. A question
 // they had asked is closed.
-func releaseAgent(ctx context.Context, q *store.Q, a Actor, is *Issue) error {
+func (s *Service) releaseAgent(ctx context.Context, q *store.Q, a Actor, is *Issue) error {
 	now := store.Now()
 	is.AgentStateAt, is.AgentSeenAt, is.ClaimedAt, is.ClaimedKeyID = &now, nil, nil, nil
 	if err := q.Exec(ctx, `UPDATE issues SET agent_state = ?, agent_state_at = ?, agent_seen_at = NULL, claimed_at = NULL, claimed_key_id = NULL WHERE id = ?`,
 		is.AgentState, now, is.ID); err != nil {
 		return err
 	}
-	if err := closeQuestions(ctx, q, "id = ?", is.ID); err != nil {
+	if err := s.closeQuestionsAndPublish(ctx, q, "id = ?", is.ID); err != nil {
 		return err
 	}
 	return followRun(ctx, q, a, *is)
@@ -3047,7 +3050,7 @@ func (s *Service) queueAgent(ctx context.Context, q *store.Q, a Actor, p Project
 		is.AgentState = optional(agentQueued)
 	}
 	// Always written, so resending restarts the clock for "not started".
-	if err := releaseAgent(ctx, q, a, is); err != nil {
+	if err := s.releaseAgent(ctx, q, a, is); err != nil {
 		return err
 	}
 	return s.record(ctx, q, a, issueEvent(p, is.ID, kind).changed("", nil, is.AssigneeID))

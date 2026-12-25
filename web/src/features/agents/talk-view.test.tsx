@@ -1,8 +1,15 @@
 import { QueryClientProvider } from "@tanstack/react-query";
 import { screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { AgentJob, TalkMessage, TalkNoAnswerReason, TalkWaiter, TeamNode } from "@/api/types";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type {
+  AgentJob,
+  Question,
+  TalkMessage,
+  TalkNoAnswerReason,
+  TalkWaiter,
+  TeamNode,
+} from "@/api/types";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { setLocale, t } from "@/i18n";
 import { mockApi } from "@/test/mock-api";
@@ -129,8 +136,14 @@ function makeJob(overrides: Partial<AgentJob> = {}): AgentJob {
 }
 
 describe("TalkView waiters and agent messages", () => {
+  const origGetClientRects = Range.prototype.getClientRects;
+
   beforeEach(() => {
     setLocale("en");
+  });
+
+  afterEach(() => {
+    Range.prototype.getClientRects = origGetClientRects;
   });
 
   it("shows waiting for one or several agents without an open job and lets the person write", async () => {
@@ -396,5 +409,216 @@ describe("TalkView waiters and agent messages", () => {
     }
     expect(screen.queryByText(/English fallback text/)).toBeNull();
     setLocale("en");
+  });
+
+  it("renders open and answered questions, answers two apart, approves/sends back plans, and marks read", async () => {
+    Range.prototype.getClientRects = () => Object.assign([] as DOMRect[], { item: () => null });
+    const q1: Question = {
+      id: "q1",
+      kind: "question",
+      issue_id: "i1",
+      asked_by: "h1",
+      imported_name: null,
+      body: "Which database?\n\n![schema](/api/v1/files/img-1)",
+      explanation: "Both are supported.",
+      options: ["PostgreSQL", "SQLite"],
+      state: "open",
+      answer: null,
+      approved: null,
+      answered_by: null,
+      answered_name: null,
+      comment_id: null,
+      for_person: true,
+      passed_on_by: null,
+      created_at: 2_000,
+      closed_at: null,
+    };
+    const q2: Question = {
+      ...q1,
+      id: "q2",
+      issue_id: "i2",
+      asked_by: "h2",
+      body: "Which theme?",
+      explanation: "",
+      options: ["Light", "Dark"],
+      created_at: 3_000,
+    };
+    const qDone: Question = {
+      ...q1,
+      id: "q3",
+      issue_id: "i3",
+      body: "Old question?",
+      state: "answered",
+      answer: "Use SQLite",
+      answered_by: "u1",
+      closed_at: 4_000,
+    };
+    const pOpen: Question = {
+      ...q1,
+      id: "p1",
+      kind: "plan",
+      issue_id: "i4",
+      body: "Step 1: migrate table.",
+      explanation: "",
+      options: [],
+      created_at: 5_000,
+    };
+    const pDone: Question = {
+      ...pOpen,
+      id: "p2",
+      issue_id: "i5",
+      body: "Step 1: shipped.",
+      state: "answered",
+      approved: true,
+      answer: "Looks solid",
+      answered_by: "u1",
+      closed_at: 6_000,
+    };
+
+    const calls = mockApi({
+      "GET /me": { id: "u1", name: "Emre", email: "emre@example.com", kind: "human" },
+      "GET /workspaces/w1/people": [
+        { id: "u1", name: "Emre", kind: "human" },
+        { id: "h1", name: "Helium-1", kind: "agent", owner_id: "u1" },
+        { id: "h2", name: "Helium-2", kind: "agent", owner_id: "u1" },
+      ],
+      "GET /projects/p1/talks/lead/messages": [
+        makeMessage({
+          id: "q-p2",
+          job_id: "",
+          kind: "plan",
+          agent_id: "h1",
+          agent_name: "Helium-1",
+          issue_id: "i5",
+          issue_key: "KUR-15",
+          question: pDone,
+          created_at: 6_000,
+        }),
+        makeMessage({
+          id: "q-p1",
+          job_id: "",
+          kind: "plan",
+          agent_id: "h1",
+          agent_name: "Helium-1",
+          issue_id: "i4",
+          issue_key: "KUR-14",
+          question: pOpen,
+          created_at: 5_000,
+        }),
+        makeMessage({
+          id: "q-q3",
+          job_id: "",
+          kind: "question",
+          agent_id: "h1",
+          agent_name: "Helium-1",
+          issue_id: "i3",
+          issue_key: "KUR-13",
+          question: qDone,
+          created_at: 4_000,
+        }),
+        makeMessage({
+          id: "q-q2",
+          job_id: "",
+          kind: "question",
+          agent_id: "h2",
+          agent_name: "Helium-2",
+          issue_id: "i2",
+          issue_key: "KUR-12",
+          question: q2,
+          created_at: 3_000,
+        }),
+        makeMessage({
+          id: "q-q1",
+          job_id: "",
+          kind: "question",
+          agent_id: "h1",
+          agent_name: "Helium-1",
+          issue_id: "i1",
+          issue_key: "KUR-11",
+          question: q1,
+          created_at: 2_000,
+        }),
+      ],
+      "POST /projects/p1/talks/lead/read": undefined,
+      "POST /questions/q1/answer": { ...q1, state: "answered", answer: "PostgreSQL" },
+      "POST /questions/q2/answer": { ...q2, state: "answered", answer: "Darkness" },
+      "POST /questions/p1/approve": { ...pOpen, state: "answered", approved: true },
+    });
+
+    renderWithClient(
+      <TalkView
+        workspaceId="w1"
+        slug="acme"
+        projectId="p1"
+        node={leadNode}
+        talkJob={null}
+        unread
+        talkUpdatedAt={6_000}
+        highlightQuestionId="q2"
+        canWrite
+        canManage
+        proposals={[]}
+        onOpenRun={vi.fn()}
+      />,
+    );
+
+    expect(await screen.findByText("Which database?")).toBeInTheDocument();
+    expect(screen.getByText("Which theme?")).toBeInTheDocument();
+    expect(screen.getByText("Both are supported.")).toBeInTheDocument();
+    expect(screen.getByAltText("schema")).toHaveAttribute("src", "/api/v1/files/img-1");
+    expect(screen.getByText("Use SQLite")).toBeInTheDocument();
+    expect(await screen.findByText("Answered by Emre")).toBeInTheDocument();
+    expect(screen.getByText("Helium-1 asked")).toBeInTheDocument();
+    expect(screen.getByText("Looks solid")).toBeInTheDocument();
+    expect(screen.getByText("Plan, approved by Emre")).toBeInTheDocument();
+
+    // Unread talk is marked read on view.
+    await waitFor(() => {
+      expect(
+        calls.some((c) => c.method === "POST" && c.path === "/projects/p1/talks/lead/read"),
+      ).toBe(true);
+    });
+
+    const user = userEvent.setup();
+    // Answer q1 with a choice button.
+    await user.click(screen.getByRole("button", { name: "PostgreSQL" }));
+    await waitFor(() => {
+      expect(
+        calls.some(
+          (c) =>
+            c.method === "POST" &&
+            c.path === "/questions/q1/answer" &&
+            (c.body as { answer?: string })?.answer === "PostgreSQL",
+        ),
+      ).toBe(true);
+    });
+
+    // Answer q2 with own words.
+    const ownInputs = screen.getAllByLabelText("Or in your own words");
+    const q2Input = ownInputs[1];
+    if (!q2Input) throw new Error("expected second question input");
+    await user.type(q2Input, "Darkness");
+    const answerButtons = screen.getAllByRole("button", { name: "Answer" });
+    const q2Submit = answerButtons[1];
+    if (!q2Submit) throw new Error("expected second question submit");
+    await user.click(q2Submit);
+    await waitFor(() => {
+      expect(
+        calls.some(
+          (c) =>
+            c.method === "POST" &&
+            c.path === "/questions/q2/answer" &&
+            (c.body as { answer?: string })?.answer === "Darkness",
+        ),
+      ).toBe(true);
+    });
+
+    // Approve open plan.
+    await user.click(screen.getByRole("button", { name: "Approve" }));
+    await waitFor(() => {
+      expect(calls.some((c) => c.method === "POST" && c.path === "/questions/p1/approve")).toBe(
+        true,
+      );
+    });
   });
 });

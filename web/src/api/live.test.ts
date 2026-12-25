@@ -376,6 +376,7 @@ describe("connectLive", () => {
         project_id: "p",
         agent_id: "lead",
         agent_name: "Lead",
+        unread: false,
         created_at: 1,
         updated_at: 2,
         job: null,
