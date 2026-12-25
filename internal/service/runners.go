@@ -175,11 +175,13 @@ func (s *Service) wakeRunners(q *store.Q, ids ...string) {
 // Types
 
 type RunnerProgram struct {
-	Version    string `json:"version"`
-	SignedIn   bool   `json:"signed_in"`
-	Detail     string `json:"detail"`
-	SignedOut  bool   `json:"signed_out,omitempty"`
-	LimitUntil *int64 `json:"limit_until,omitempty"`
+	Version       string `json:"version"`
+	SignedIn      bool   `json:"signed_in"`
+	Detail        string `json:"detail"`
+	SignedOut     bool   `json:"signed_out,omitempty"`
+	LimitUntil    *int64 `json:"limit_until,omitempty"`
+	SandboxOK     *bool  `json:"sandbox_ok,omitempty"`
+	SandboxDetail string `json:"sandbox_detail,omitempty"`
 }
 
 type Runner struct {
@@ -1606,7 +1608,17 @@ func cleanPrograms(in map[string]RunnerProgram) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		out[name] = RunnerProgram{Version: ver, SignedIn: v.SignedIn, Detail: detail}
+		sandboxDetail, err := line("Program sandbox detail", v.SandboxDetail, 0, 240)
+		if err != nil {
+			return "", err
+		}
+		out[name] = RunnerProgram{
+			Version:       ver,
+			SignedIn:      v.SignedIn,
+			Detail:        detail,
+			SandboxOK:     v.SandboxOK,
+			SandboxDetail: sandboxDetail,
+		}
 	}
 	return toJSON(out), nil
 }
@@ -1813,7 +1825,7 @@ func (s *Service) beginPollFull(ctx context.Context, ra RunnerActor, in RunnerPo
 		if hasUnpushed {
 			nextUnpushed = unpushedRaw
 		}
-		if err := q.Exec(ctx, `UPDATE runners SET instance = ?, old_instances = ?, poll_seq = ?, version = ?, platform = ?, programs = ?, disk_used_bytes = ?, disk_low = ?, unpushed_worktrees = ?, memory_bytes = ?, missing_notified_at = NULLbuild_ready = ?, last_seen_at = ? WHERE id = ?`,
+		if err := q.Exec(ctx, `UPDATE runners SET instance = ?, old_instances = ?, poll_seq = ?, version = ?, platform = ?, programs = ?, disk_used_bytes = ?, disk_low = ?, unpushed_worktrees = ?, memory_bytes = ?, missing_notified_at = NULL, build_ready = ?, last_seen_at = ? WHERE id = ?`,
 			in.Instance, toJSON(olds), seq, in.Version, in.Platform, nextPrograms, in.DiskUsedBytes, in.DiskLow, nextUnpushed, in.MemoryBytes, in.BuildReady, now, ra.RunnerID); err != nil {
 			return err
 		}
@@ -2161,6 +2173,9 @@ func (s *Service) reconcileJob(ctx context.Context, ra RunnerActor, seq int64, r
 				return s.endJobRow(ctx, q, systemActor, j, jobCanceled, "Access or setup changed", true)
 			}
 			if err := s.revokeJobKey(ctx, q, systemActor, deref(j.KeyID)); err != nil {
+				return err
+			}
+			if err := s.stopOpenJobBuilds(ctx, q, j, now); err != nil {
 				return err
 			}
 			if j.Interrupts == 0 {
@@ -2946,6 +2961,9 @@ func (s *Service) RunnerEnd(ctx context.Context, ra RunnerActor, jobID string, i
 			}
 		}
 		if err := s.revokeJobKey(ctx, q, systemActor, deref(j.KeyID)); err != nil {
+			return err
+		}
+		if err := s.stopOpenJobBuilds(ctx, q, j, now); err != nil {
 			return err
 		}
 		switch in.Outcome {
@@ -3789,6 +3807,11 @@ func (s *Service) endJobRowCause(ctx context.Context, q *store.Q, a Actor, j Age
 		state, cutRunes(detail, 300), waitCause, endedAt, j.ID); err != nil {
 		return err
 	}
+	if oneOf(state, jobDone, jobFailed, jobStopped, jobCanceled, jobWaiting) {
+		if err := s.stopOpenJobBuilds(ctx, q, j, s.clock().UnixMilli()); err != nil {
+			return err
+		}
+	}
 	s.wakeRunners(q, deref(j.RunnerID))
 	if j.IssueID != nil {
 		if err := s.refreshJobWait(ctx, q, *j.IssueID); err != nil {
@@ -4205,6 +4228,20 @@ func (s *Service) trimJobSteps(ctx context.Context) error {
 	before := s.clock().UnixMilli() - int64(days)*(24*time.Hour).Milliseconds()
 	for {
 		n, err := s.DB.Q().ExecN(ctx, `DELETE FROM agent_job_steps WHERE (job_id, seq) IN (SELECT job_id, seq FROM agent_job_steps WHERE at < ? ORDER BY at, job_id, seq LIMIT ?)`, before, trimBatch)
+		if err != nil {
+			return err
+		}
+		if n < trimBatch {
+			break
+		}
+	}
+	for {
+		n, err := s.DB.Q().ExecN(ctx, `DELETE FROM agent_builds WHERE id IN (
+			SELECT b.id FROM agent_builds b JOIN agent_jobs j ON j.id = b.job_id
+			WHERE b.state NOT IN ('waiting', 'running') AND COALESCE(b.ended_at, j.ended_at, b.queued_at) < ?
+			ORDER BY COALESCE(b.ended_at, j.ended_at, b.queued_at), b.id
+			LIMIT ?
+		)`, before, trimBatch)
 		if err != nil || n < trimBatch {
 			return err
 		}

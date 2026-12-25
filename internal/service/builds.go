@@ -106,18 +106,27 @@ func (s *Service) SetProjectEnv(ctx context.Context, a Actor, projectID, name st
 		if _, err := s.project(ctx, q, a, projectID, canManage); err != nil {
 			return err
 		}
-		var exists bool
-		if err := q.Get(ctx, &exists, `SELECT EXISTS (SELECT 1 FROM project_env WHERE project_id = ? AND name = ?)`, projectID, name); err != nil {
+		var rows []struct {
+			Name  string `db:"name"`
+			Value string `db:"value"`
+		}
+		if err := q.Select(ctx, &rows, `SELECT name, value FROM project_env WHERE project_id = ?`, projectID); err != nil {
 			return err
 		}
-		if !exists {
-			var count int64
-			if err := q.Get(ctx, &count, `SELECT COUNT(*) FROM project_env WHERE project_id = ?`, projectID); err != nil {
-				return err
+		exists := false
+		totalBytes := len(name) + len(in.Value)
+		for _, r := range rows {
+			if r.Name == name {
+				exists = true
+				continue
 			}
-			if count >= buildenv.MaxEntries {
-				return fail(http.StatusConflict, "limit_reached", "At most 100 environment variables per project")
-			}
+			totalBytes += len(r.Name) + len(r.Value)
+		}
+		if !exists && len(rows) >= buildenv.MaxEntries {
+			return fail(http.StatusConflict, "limit_reached", "At most 100 environment variables per project")
+		}
+		if totalBytes > buildenv.MaxTotalBytes {
+			return invalid("Total project environment variables cannot exceed 64 KB (65536 bytes)")
 		}
 		if err := q.Exec(ctx, `INSERT INTO project_env (project_id, name, value, updated_by, updated_at) VALUES (?, ?, ?, ?, ?)
 			ON CONFLICT (project_id, name) DO UPDATE SET value = excluded.value, updated_by = excluded.updated_by, updated_at = excluded.updated_at`,
@@ -170,10 +179,16 @@ func handoffProjectEnv(ctx context.Context, q *store.Q, projectID string) (map[s
 		return nil, nil
 	}
 	out := make(map[string]string, len(rows))
+	total := 0
 	for _, r := range rows {
-		if buildenv.Check(r.Name, r.Value) == nil {
-			out[r.Name] = r.Value
+		if buildenv.Check(r.Name, r.Value) != nil {
+			continue
 		}
+		if total+len(r.Name)+len(r.Value) > buildenv.MaxTotalBytes {
+			break
+		}
+		out[r.Name] = r.Value
+		total += len(r.Name) + len(r.Value)
 	}
 	if len(out) == 0 {
 		return nil, nil
@@ -235,7 +250,7 @@ func (s *Service) RecordRunnerBuilds(ctx context.Context, ra RunnerActor, in Run
 					started_at = COALESCE(excluded.started_at, agent_builds.started_at),
 					ended_at = COALESCE(excluded.ended_at, agent_builds.ended_at),
 					exit_code = COALESCE(excluded.exit_code, agent_builds.exit_code)
-				WHERE agent_builds.runner_id = excluded.runner_id`,
+				WHERE agent_builds.runner_id = excluded.runner_id AND agent_builds.state IN ('waiting', 'running')`,
 				id, job.ID, job.IssueID, job.ProjectID, ra.RunnerID, cmd, b.State, max(b.SortOrder, 0), queuedAt, b.StartedAt, b.EndedAt, b.ExitCode); err != nil {
 				return err
 			}
@@ -306,7 +321,11 @@ func (s *Service) OrderBuilds(ctx context.Context, a Actor, projectID string, ta
 		if err != nil {
 			return err
 		}
-		isTop, err := isTopTeamAgent(ctx, q, projectID, a.UserID)
+		callerMain, err := mainAgent(ctx, q, a.UserID)
+		if err != nil {
+			return err
+		}
+		isTop, err := isTopTeamAgent(ctx, q, projectID, callerMain)
 		if err != nil {
 			return err
 		}
@@ -407,6 +426,17 @@ func (s *Service) publishBuildChanged(ctx context.Context, q *store.Q, projectID
 		return err
 	}
 	s.publish(q, live.Message{Kind: "build.changed", WorkspaceID: wsID, ProjectID: projectID, IssueID: deref(issueID), ID: buildID}, audience)
+	return nil
+}
+
+func (s *Service) stopOpenJobBuilds(ctx context.Context, q *store.Q, j AgentJob, now int64) error {
+	n, err := q.ExecN(ctx, `UPDATE agent_builds SET state = 'stopped', ended_at = COALESCE(ended_at, ?) WHERE job_id = ? AND state IN ('waiting', 'running')`, now, j.ID)
+	if err != nil {
+		return err
+	}
+	if n > 0 {
+		return s.publishBuildChanged(ctx, q, j.ProjectID, j.IssueID, "")
+	}
 	return nil
 }
 

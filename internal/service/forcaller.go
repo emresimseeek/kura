@@ -78,9 +78,9 @@ func setWork(ctx context.Context, q *store.Q, a Actor, issues []Issue) error {
 	if err := q.SelectIn(ctx, &jobIssues, `SELECT DISTINCT j.issue_id FROM agent_jobs j
 		WHERE j.issue_id IN (?) AND (
 			j.state = 'waiting'
-			OR (j.state = 'queued' AND j.wait_cause IN (?, ?))
+			OR (j.state = 'queued' AND j.wait_cause IN (?, ?, ?))
 			OR (j.state = 'failed' AND NOT EXISTS (SELECT 1 FROM agent_jobs j2 WHERE j2.issue_id = j.issue_id AND j2.id > j.id))
-		)`, openIDs, waitCauseSignedOut, waitCauseProgramMissing); err != nil {
+		)`, openIDs, waitCauseSignedOut, waitCauseProgramMissing, waitCauseSandbox); err != nil {
 		return err
 	}
 	for _, id := range jobIssues {

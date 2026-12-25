@@ -22,6 +22,7 @@ const (
 
 	waitCauseSignedOut      = "signed_out"
 	waitCauseProgramMissing = "program_missing"
+	waitCauseSandbox        = "sandbox"
 	waitCauseLimit          = "limit"
 	waitCauseDayLimit       = "day_limit"
 	waitCauseMonthLimit     = "month_limit"
@@ -95,7 +96,7 @@ func waitProgramLimitDetail(program, detail string) string {
 }
 
 func isProgramWaitCause(cause string) bool {
-	return oneOf(cause, waitCauseSignedOut, waitCauseProgramMissing, waitCauseLimit)
+	return oneOf(cause, waitCauseSignedOut, waitCauseProgramMissing, waitCauseSandbox, waitCauseLimit)
 }
 
 func isLimitWaitCause(cause string) bool {
@@ -196,6 +197,10 @@ func programWaitReason(ctx context.Context, q *store.Q, runner Runner, program s
 		}
 		if !p.SignedIn {
 			return waitProgramSignedOutDetail(program), waitCauseSignedOut, 0, !hasState || st.SignedOutNotifiedAt == nil, nil
+		}
+		if p.SandboxOK != nil && !*p.SandboxOK {
+			detail := firstNonEmpty(p.SandboxDetail, "Sandbox is unavailable on this runner; apply runner/seccomp-bwrap.json (and runner/apparmor-kura-runner on Ubuntu 24.04+).")
+			return detail, waitCauseSandbox, 0, false, nil
 		}
 	}
 	if hasState && st.SignedOut {
@@ -356,6 +361,32 @@ func (s *Service) allowSignedInProgram(ctx context.Context, q *store.Q, runnerID
 	return s.clearProgramWaitJobs(ctx, q, runnerID, program)
 }
 
+func (s *Service) clearSandboxWaitJobs(ctx context.Context, q *store.Q, runnerID, program string) error {
+	var jobs []struct {
+		ID        string  `db:"id"`
+		IssueID   *string `db:"issue_id"`
+		TalkID    *string `db:"talk_id"`
+		ProjectID string  `db:"project_id"`
+	}
+	if err := q.Select(ctx, &jobs, `SELECT id, issue_id, talk_id, project_id FROM agent_jobs
+		WHERE runner_id = ? AND program = ? AND state = 'queued' AND wait_cause = ?`,
+		runnerID, program, waitCauseSandbox); err != nil {
+		return err
+	}
+	for _, j := range jobs {
+		if err := q.Exec(ctx, `UPDATE agent_jobs SET detail = '', wait_cause = '' WHERE id = ?`, j.ID); err != nil {
+			return err
+		}
+		if err := s.publishJobTarget(ctx, q, j.ID, j.IssueID, j.TalkID, j.ProjectID, "job.changed", nil); err != nil {
+			return err
+		}
+	}
+	if len(jobs) > 0 {
+		s.wakeRunners(q, runnerID)
+	}
+	return nil
+}
+
 // syncRunnerPollHealth reconciles program sign-in status, disk_low, and unpushed_worktrees
 // reported in a poll, emitting one notice on each new problem transition.
 func (s *Service) syncRunnerPollHealth(ctx context.Context, q *store.Q, prev Runner, in RunnerPollInput, now int64) error {
@@ -369,6 +400,11 @@ func (s *Service) syncRunnerPollHealth(ctx context.Context, q *store.Q, prev Run
 				// The notice counts as told until a job of this program succeeds.
 				if err := s.allowSignedInProgram(ctx, q, prev.ID, name, now); err != nil {
 					return err
+				}
+				if p.SandboxOK == nil || *p.SandboxOK {
+					if err := s.clearSandboxWaitJobs(ctx, q, prev.ID, name); err != nil {
+						return err
+					}
 				}
 			} else if p.Version != "" && !p.SignedIn {
 				// Record signed_out without notifying until a job actually uses this program.
@@ -569,6 +605,9 @@ func jobNeedPresentation(program, runnerName, state, reason, waitCause, detail s
 	}
 	if state == jobQueued && waitCause == waitCauseProgramMissing {
 		return "waiting", fmt.Sprintf("%s is not installed on runner %s", progLabel, runnerLabel), fmt.Sprintf("Install %s on runner %s", progLabel, runnerLabel)
+	}
+	if state == jobQueued && waitCause == waitCauseSandbox {
+		return "waiting", firstNonEmpty(detail, fmt.Sprintf("Sandbox is unavailable for %s on runner %s", progLabel, runnerLabel)), fmt.Sprintf("Fix the sandbox on runner %s and restart it", runnerLabel)
 	}
 	if state == jobWaiting {
 		switch {

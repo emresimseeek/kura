@@ -286,5 +286,5 @@ Added in `0018_runners.sql`:
 | `agent_pulls` | `(repo_id, pr_number)` PK, `issue_id`, `job_id`, `branch`, `opened_by_kura`, `node_id`, `head_sha`, `head_seen_at`, `ready_tried_head`, `merge_claimed_head`, `merge_claimed_at`, `merge_refused_head`, `merge_refused_reason`, `merged_by_rule`, `closed_noticed_at`, `created_at`. |
 | `agent_pr_events.kind` | `ci`, `conflict`, `review`, `limit`, `pr_comment`, `no_checks`. |
 | `runners.build_places`, `runners.build_ready` | Max parallel builds on the runner (`1..8`, default `1`) and whether a separate build worker container is connected. |
-| `agent_builds` | `id`, `job_id`, `issue_id`, `project_id`, `runner_id`, `command`, `state` (`waiting`, `running`, `done`, `failed`, `time`, `stopped`), `sort_order`, `queued_at`, `started_at`, `ended_at`, `exit_code`. Never stores build output. |
-| `project_env` | `(project_id, name)` PK, `value`, `updated_by`, `updated_at`. Non-secret dummy variables sent only to build workers (max 100 entries, 4 KB each). |
+| `agent_builds` | `id`, `job_id`, `issue_id`, `project_id`, `runner_id`, `command`, `state` (`waiting`, `running`, `done`, `failed`, `time`, `stopped`), `sort_order`, `queued_at`, `started_at`, `ended_at`, `exit_code`. Never stores build output. Ended builds follow `job_steps_days` retention; open builds become `stopped` when their job ends. |
+| `project_env` | `(project_id, name)` PK, `value`, `updated_by`, `updated_at`. Non-secret dummy variables sent only to build workers (max 100 entries, 4 KB each, 64 KB total). |
