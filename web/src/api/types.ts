@@ -901,6 +901,15 @@ export interface IssueDetail extends Issue {
   review: IssueReview | null;
   /** Failing check names currently also red on the default branch head. */
   default_red_checks?: string;
+  /** Other open jobs or pull requests in this project touching the same files. */
+  path_overlaps?: {
+    source_kind: "job" | "pull";
+    issue_key?: string;
+    pr_number?: number;
+    agent_name?: string;
+    paths: string[];
+    count: number;
+  }[];
   /** Error tracking counts when the issue came from an error source. */
   error: IssueError | null;
 }

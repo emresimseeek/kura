@@ -272,6 +272,11 @@ func (c *Client) PullRequest(ctx context.Context, jobID string, req PullRequestR
 	return out, err
 }
 
+// ReportPaths sends the git-derived changed paths of the job branch after a turn.
+func (c *Client) ReportPaths(ctx context.Context, jobID string, req PathsRequest) error {
+	return c.post(ctx, "/jobs/"+url.PathEscape(jobID)+"/paths", true, callTimeout, req, nil)
+}
+
 // WorktreeGitToken requests a short-lived push token for a worktree push action.
 func (c *Client) WorktreeGitToken(ctx context.Context, actionID string) (GitTokenResponse, error) {
 	var out GitTokenResponse

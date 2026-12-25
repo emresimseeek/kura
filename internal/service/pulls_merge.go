@@ -653,6 +653,9 @@ func (s *Service) claimAndMergePull(ctx context.Context, actor Actor, rule strin
 			if err := syncURLs(ctx, q, "id = ?", change.ID); err != nil {
 				return err
 			}
+			if err := clearPullWorkPaths(ctx, q, repo.ID, change.ID, &pr.Number); err != nil {
+				return err
+			}
 		} else if !store.NotFound(err) {
 			return err
 		}
@@ -909,6 +912,12 @@ func (s *Service) handleAgentPullTransitions(ctx context.Context, v *gitVisit) e
 					if err := q.Exec(ctx, `UPDATE issues SET agent_state = ?, agent_state_at = ?, updated_at = ? WHERE id = ?`,
 						agentWaiting, now, now, is.ID); err != nil {
 						return err
+					}
+					var changeID string
+					if cErr := q.Get(ctx, &changeID, `SELECT id FROM git_changes WHERE repo_id = ? AND number = ?`, r.RepoID, r.PRNumber); cErr == nil && changeID != "" {
+						if err := clearPullWorkPaths(ctx, q, r.RepoID, changeID, &r.PRNumber); err != nil {
+							return err
+						}
 					}
 					managers, err := projectManagers(ctx, q, p.WorkspaceID, p.ID)
 					if err != nil {

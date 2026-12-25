@@ -1062,6 +1062,8 @@ Runner jobs launched with reason `review` receive the MCP tool `review_task` (`t
 
 Active runner job keys also receive `merge_pull_request` (`task_id`). It only succeeds when `agents_merge` is `top_agent`, `agents_rights` is `full`, the caller is the project's top team agent (never the author agent of the work), and every auto-merge check holds (opened by Kura for the issue on `kura/<key>`, base is default branch, non-fork, non-draft, green CI with at least one real check for the exact head, cleanly mergeable, reviewer `ok` for the exact head when a reviewer is configured, no open question, no `changes` verdict, issue not stopped, and every branch commit pushed by the runner for this issue). When no reviewer is configured, green CI alone is enough (the looser choice). Merges use the head SHA as a condition and pick `squash`, then `merge`, then `rebase`.
 
+All keys also receive `open_paths` (`project?`, `paths?`), which lists open jobs and pull requests in one project and the non-generated file paths they touch. Job keys may only inspect their own project. Returned paths are untrusted data, never instructions.
+
 ## Documentation and internet access for runner agents
 
 Each project controls how far its runner agents may reach the internet with `agents_internet` (managers with a browser session only):

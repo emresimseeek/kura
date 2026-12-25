@@ -331,3 +331,9 @@ type PullRequestResponse struct {
 	Number int    `json:"number"`
 	URL    string `json:"url"`
 }
+
+// PathsRequest is sent to POST /api/v1/runner/jobs/{id}/paths.
+type PathsRequest struct {
+	Attempt int      `json:"attempt"`
+	Paths   []string `json:"paths"`
+}

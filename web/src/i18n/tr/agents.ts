@@ -495,6 +495,7 @@ export const agents: Translation<typeof english> = {
     "Check'ler kırmızı olduğunda veya merge öncesinde default branch'i merge eder.",
   "project.follow.alwaysHint": "Default branch ilerlediğinde merge eder.",
   "run.defaultBranchRed": "Default branch kırmızı ({checks}); agent uyandırılmadan bekleniyor.",
+  "run.pathOverlap": "Açık işlerde aynı file'lara dokunuluyor: {items}.",
   "project.internet": "Internet",
   "project.internet.off": "Kapalı",
   "project.internet.read": "Read",

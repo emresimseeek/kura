@@ -493,6 +493,20 @@ func (f *Fake) asReader(r *http.Request, g *grant, repo *Repo, rest []string) an
 			return notFound
 		}
 		return ok(repo.pullDetailJSON(p))
+	case len(rest) == 3 && rest[0] == "pulls" && rest[2] == "files" && r.Method == http.MethodGet:
+		n, err := strconv.ParseInt(rest[1], 10, 64)
+		if err != nil {
+			return notFound
+		}
+		p := repo.pulls[n]
+		if p == nil {
+			return notFound
+		}
+		files := repo.pullFiles[n]
+		if files == nil {
+			files = []github.PullFile{}
+		}
+		return ok(files)
 	case len(rest) == 3 && rest[0] == "pulls" && rest[2] == "commits" && r.Method == http.MethodGet:
 		n, err := strconv.ParseInt(rest[1], 10, 64)
 		if err != nil {

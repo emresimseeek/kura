@@ -98,6 +98,24 @@ export function Notices({ issue, project, lookup, complete }: NoticesProps) {
         </Notice>
       )}
       <ReminderLine kind="issue" id={issue.id} />
+      {issue.path_overlaps && issue.path_overlaps.length > 0 && (
+        <p className="text-muted-foreground text-xs wrap-anywhere">
+          {t("agents.run.pathOverlap", {
+            items: issue.path_overlaps
+              .map((ov) => {
+                const who = ov.issue_key
+                  ? ov.pr_number
+                    ? `${ov.issue_key} (#${ov.pr_number})`
+                    : ov.issue_key
+                  : ov.pr_number
+                    ? `#${ov.pr_number}`
+                    : "";
+                return `${who} (${ov.count})`;
+              })
+              .join(", "),
+          })}
+        </p>
+      )}
       {issue.question?.state === "open" ? (
         issue.question.kind === "plan" ? (
           <OpenPlan plan={issue.question} lookup={lookup} writable={writable} />

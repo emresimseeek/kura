@@ -29,3 +29,28 @@ CREATE TABLE runner_git_actions (
 );
 CREATE UNIQUE INDEX runner_git_actions_one_queued ON runner_git_actions (repo_id, pr_number, kind) WHERE state = 'queued';
 CREATE INDEX runner_git_actions_runner ON runner_git_actions (runner_id, state, not_before, id);
+
+-- KUR-160: changed file paths for open jobs and pull requests.
+ALTER TABLE git_changes ADD COLUMN paths_head TEXT NOT NULL DEFAULT '';
+
+CREATE TABLE work_paths (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL REFERENCES projects (id) ON DELETE CASCADE,
+  repo_id TEXT REFERENCES git_repos (id) ON DELETE CASCADE,
+  source_kind TEXT NOT NULL CHECK (source_kind IN ('job', 'pull')),
+  source_id TEXT NOT NULL,
+  path TEXT NOT NULL,
+  updated_at BIGINT NOT NULL,
+  UNIQUE (project_id, source_kind, source_id, path)
+);
+CREATE INDEX work_paths_lookup ON work_paths (project_id, path);
+CREATE INDEX work_paths_source ON work_paths (source_kind, source_id);
+
+CREATE TABLE work_path_notices (
+  project_id TEXT NOT NULL REFERENCES projects (id) ON DELETE CASCADE,
+  later_job_id TEXT NOT NULL REFERENCES agent_jobs (id) ON DELETE CASCADE,
+  other_job_id TEXT NOT NULL REFERENCES agent_jobs (id) ON DELETE CASCADE,
+  paths_hash TEXT NOT NULL,
+  created_at BIGINT NOT NULL,
+  PRIMARY KEY (later_job_id, other_job_id, paths_hash)
+);

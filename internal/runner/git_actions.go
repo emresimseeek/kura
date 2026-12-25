@@ -287,3 +287,21 @@ func (j *runningJob) syncTargetBetweenTurns(session program.Session, isFinal boo
 	}
 	return false, nil
 }
+
+func (j *runningJob) reportChangedPaths() {
+	if j.job.Repo == nil || j.isReview() {
+		return
+	}
+	j.stateMu.Lock()
+	baseOID := j.state.BaseOID
+	j.stateMu.Unlock()
+	ctx, cancel := context.WithTimeout(j.ctx, 5*time.Second)
+	defer cancel()
+	paths, err := j.runner.repo.ChangedPaths(ctx, j.job.Repo.Name, j.job.Issue.Key, j.job.Repo.Branch, j.job.Repo.DefaultBranch, baseOID, j.job.Issue.FormerKeys)
+	if err != nil {
+		return
+	}
+	if err := j.runner.client.ReportPaths(ctx, j.job.ID, PathsRequest{Attempt: j.job.Attempt, Paths: paths}); err != nil {
+		_ = j.handleAPIError(err)
+	}
+}

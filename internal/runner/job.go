@@ -1614,6 +1614,7 @@ func (j *runningJob) commitAndMaybePush(isFinal bool) error {
 		j.stateMu.Unlock()
 		j.runner.clearWorktreeConflicts(wtKey)
 		j.recordStep(StepStatus, "Committed "+shortOID(committed.HeadOID), msg, j.runner.now(), 0)
+		j.reportChangedPaths()
 	}
 	// If merge_default was deferred while conflicts were open, merge it now that they are resolved.
 	if isFinal {

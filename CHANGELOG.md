@@ -12,6 +12,8 @@ All notable changes are listed here. The format follows
   `needed` (default for new projects; existing keep `never`), or `always`.
 - Red checks that are also red on the default branch head do not wake the agent; the issue shows a quiet note until the default branch is
   green again.
+- Agents see overlapping file paths of other open jobs and pull requests in their project, via `open_paths`, overlap alerts, and a quiet
+  line on the issue. Lock files and generated files are left out.
 
 ### Fixed
 

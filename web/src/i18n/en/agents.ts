@@ -486,6 +486,7 @@ export const agents = {
     "Merges the default branch when checks are red or right before a merge.",
   "project.follow.alwaysHint": "Merges the default branch whenever it moves forward.",
   "run.defaultBranchRed": "Default branch is red ({checks}); waiting before waking the agent.",
+  "run.pathOverlap": "Same files touched in open work: {items}.",
   "project.internet": "Internet",
   "project.internet.off": "Off",
   "project.internet.read": "Read",

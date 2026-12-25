@@ -4162,6 +4162,11 @@ func (s *Service) endJobRowCause(ctx context.Context, q *store.Q, a Actor, j Age
 			return err
 		}
 	}
+	if oneOf(state, jobDone, jobFailed, jobStopped, jobCanceled) {
+		if err := clearEndedJobWorkPaths(ctx, q, j); err != nil {
+			return err
+		}
+	}
 	s.wakeRunners(q, deref(j.RunnerID))
 	if j.IssueID != nil {
 		if state == jobWaiting {
