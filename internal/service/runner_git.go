@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -17,6 +18,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/emresimseeek/kura/internal/github"
+	"github.com/emresimseeek/kura/internal/refs"
 	"github.com/emresimseeek/kura/internal/store"
 )
 
@@ -44,12 +46,13 @@ type RunnerGitTokenOutput struct {
 
 // RunnerPullRequestInput is sent to POST /runner/jobs/{id}/pull-request.
 type RunnerPullRequestInput struct {
-	Attempt int64    `json:"attempt"`
-	Branch  string   `json:"branch"`
-	Head    string   `json:"head"`
-	Commits []string `json:"commits,omitempty"`
-	Title   string   `json:"title"`
-	Body    string   `json:"body"`
+	Attempt  int64    `json:"attempt"`
+	Branch   string   `json:"branch"`
+	Head     string   `json:"head"`
+	Commits  []string `json:"commits,omitempty"`
+	Title    string   `json:"title"`
+	Body     string   `json:"body"`
+	Explicit *bool    `json:"explicit,omitempty"`
 }
 
 // RunnerPullRequestOutput is returned by POST /runner/jobs/{id}/pull-request.
@@ -749,11 +752,11 @@ func (s *Service) RunnerGitToken(ctx context.Context, ra RunnerActor, jobID stri
 // RunnerPullRequest opens or finds the open pull request for a job's branch and
 // links it to the issue. The server never merges pull requests.
 func (s *Service) RunnerPullRequest(ctx context.Context, ra RunnerActor, jobID string, in RunnerPullRequestInput) (RunnerPullRequestOutput, error) {
-	title, err := line("Title", in.Title, 1, 256)
+	title, err := line("Title", refs.StripRunnerPaths(in.Title), 1, 256)
 	if err != nil {
 		return RunnerPullRequestOutput{}, err
 	}
-	prBody, err := text("Body", strings.ReplaceAll(in.Body, "\r\n", "\n"), 0, 65000)
+	prBody, err := text("Body", refs.StripRunnerPaths(strings.ReplaceAll(in.Body, "\r\n", "\n")), 0, 65000)
 	if err != nil {
 		return RunnerPullRequestOutput{}, err
 	}
@@ -787,6 +790,8 @@ func (s *Service) RunnerPullRequest(ctx context.Context, ra RunnerActor, jobID s
 		prBaseNumber   *int64
 		prBaseHead     string
 		issueID        string
+		issueK         string
+		hasOpenQ       bool
 		projectID      string
 		workspaceID    string
 		agentID        *string
@@ -842,7 +847,10 @@ func (s *Service) RunnerPullRequest(ctx context.Context, ra RunnerActor, jobID s
 		} else if !store.NotFound(err) {
 			return err
 		}
-		issueID, projectID, workspaceID, agentID = is.ID, p.ID, p.WorkspaceID, j.AgentID
+		issueID, issueK, projectID, workspaceID, agentID = is.ID, issueKey(p.Key, is.Number), p.ID, p.WorkspaceID, j.AgentID
+		if err := q.Get(ctx, &hasOpenQ, `SELECT EXISTS (SELECT 1 FROM questions WHERE issue_id = ? AND state = 'open')`, is.ID); err != nil {
+			return err
+		}
 		return nil
 	})
 	if err != nil {
@@ -858,6 +866,7 @@ func (s *Service) RunnerPullRequest(ctx context.Context, ra RunnerActor, jobID s
 	}
 	client := s.github().Token(tok.Token)
 	createBase := firstNonEmpty(prBaseBranch, target.DefaultBranch)
+	prBody = ensureIssueKeyInPRBody(prBody, issueK)
 	if prBaseNumber != nil && !strings.Contains(prBody, fmt.Sprintf("#%d", *prBaseNumber)) {
 		prefix := fmt.Sprintf("Stacked on #%d.", *prBaseNumber)
 		if prBody == "" {
@@ -875,18 +884,30 @@ func (s *Service) RunnerPullRequest(ctx context.Context, ra RunnerActor, jobID s
 		return RunnerPullRequestOutput{}, s.asked(ctx, target.AccountID, err)
 	}
 	openedByKura := false
+	saveTitleHash := ""
+	saveBodyHash := ""
 	if pr == nil {
+		createBody := prBody
+		if hasOpenQ {
+			createBody = "Waiting for an answer on " + issueK + " before finishing this pull request.\n\nRefs " + issueK
+			if prBaseNumber != nil && !strings.Contains(createBody, fmt.Sprintf("#%d", *prBaseNumber)) {
+				createBody = fmt.Sprintf("Stacked on #%d.\n\n%s", *prBaseNumber, createBody)
+			}
+		}
 		created, createErr := client.CreatePull(ctx, target.RepoName, github.CreatePullInput{
 			Title: title,
-			Body:  prBody,
+			Body:  createBody,
 			Head:  expectedBranch,
 			Base:  createBase,
 			Draft: true,
 		})
 		if createErr != nil && isDraftUnsupportedError(createErr) {
+			if hasOpenQ {
+				return RunnerPullRequestOutput{}, fail(http.StatusConflict, "wrong_state", "Waiting for an answer; pull request stays deferred until it is answered")
+			}
 			created, createErr = client.CreatePull(ctx, target.RepoName, github.CreatePullInput{
 				Title: title,
-				Body:  prBody,
+				Body:  createBody,
 				Head:  expectedBranch,
 				Base:  createBase,
 				Draft: false,
@@ -905,6 +926,37 @@ func (s *Service) RunnerPullRequest(ctx context.Context, ra RunnerActor, jobID s
 		} else {
 			pr = &created
 			openedByKura = true
+			saveTitleHash = hashPRText(title)
+			saveBodyHash = hashPRText(createBody)
+		}
+	} else if !hasOpenQ && in.Explicit != nil && *in.Explicit {
+		var ap agentPullRow
+		if err := s.DB.Q().Get(ctx, &ap, `SELECT * FROM agent_pulls WHERE repo_id = ? AND pr_number = ?`, target.RepoID, pr.Number); err == nil && ap.OpenedByKura {
+			wantTitleHash := hashPRText(title)
+			wantBodyHash := hashPRText(prBody)
+			var patch github.UpdatePullInput
+			canTitle := ap.KuraTitleHash != "" && hashPRText(pr.Title) == ap.KuraTitleHash && wantTitleHash != ap.KuraTitleHash
+			canBody := ap.KuraBodyHash != "" && hashPRText(pr.Text) == ap.KuraBodyHash && wantBodyHash != ap.KuraBodyHash
+			if canTitle {
+				patch.Title = &title
+			}
+			if canBody {
+				patch.Body = &prBody
+			}
+			if patch.Title != nil || patch.Body != nil {
+				updated, updErr := client.UpdatePull(ctx, target.RepoName, pr.Number, patch)
+				if updErr != nil {
+					s.Log.Warn("updating pull request text failed", "repo", target.RepoName, "pr", pr.Number, "err", updErr)
+				} else {
+					pr = &updated
+					if patch.Title != nil {
+						saveTitleHash = wantTitleHash
+					}
+					if patch.Body != nil {
+						saveBodyHash = wantBodyHash
+					}
+				}
+			}
 		}
 	}
 	if pr.Fork || pr.Branch != expectedBranch {
@@ -1009,6 +1061,18 @@ func (s *Service) RunnerPullRequest(ctx context.Context, ra RunnerActor, jobID s
 		}
 		if err := recordAgentPull(ctx, q, target.RepoID, pr.Number, issueID, jobID, expectedBranch, pr.NodeID, pushedHead, openedByKura, now); err != nil {
 			return err
+		}
+		if saveTitleHash != "" {
+			if err := q.Exec(ctx, `UPDATE agent_pulls SET kura_title_hash = ? WHERE repo_id = ? AND pr_number = ?`,
+				saveTitleHash, target.RepoID, pr.Number); err != nil {
+				return err
+			}
+		}
+		if saveBodyHash != "" {
+			if err := q.Exec(ctx, `UPDATE agent_pulls SET kura_body_hash = ? WHERE repo_id = ? AND pr_number = ?`,
+				saveBodyHash, target.RepoID, pr.Number); err != nil {
+				return err
+			}
 		}
 		if prBaseNumber != nil && prBaseBranch != "" {
 			if err := q.Exec(ctx, `UPDATE agent_pulls SET base_branch = ?, base_pr_number = ?, base_head_sha = ? WHERE repo_id = ? AND pr_number = ? AND base_pr_number IS NULL`,
@@ -1213,6 +1277,7 @@ func (s *Service) checkAgentPulls(ctx context.Context, v *gitVisit) error {
 			mergeIssue Issue
 			mergeCheck bool
 			mergeGreen bool
+			hasOpenQ   bool
 			noChecksEx bool
 		)
 		// Never overwrite git_changes.build_state or build_url here; readBuilds owns the full rollup.
@@ -1320,6 +1385,9 @@ func (s *Service) checkAgentPulls(ctx context.Context, v *gitVisit) error {
 					}
 				}
 			}
+			if err := q.Get(ctx, &hasOpenQ, `SELECT EXISTS (SELECT 1 FROM questions WHERE issue_id = ? AND state = 'open')`, is.ID); err != nil {
+				return err
+			}
 			mergeProj, mergeIssue, mergeCheck, mergeGreen = p, is, true, isGreen
 			return nil
 		}); err != nil {
@@ -1331,7 +1399,7 @@ func (s *Service) checkAgentPulls(ctx context.Context, v *gitVisit) error {
 		}
 		if hasAP {
 			var promErr error
-			noChecksEx, promErr = s.promoteDraftIfReady(ctx, v, ap, &pr, hasAnyChecks, mergeGreen, suitesOK, nowMs)
+			noChecksEx, promErr = s.promoteDraftIfReady(ctx, v, ap, &pr, hasAnyChecks, mergeGreen, suitesOK, hasOpenQ, nowMs)
 			if promErr != nil {
 				s.Log.Warn("promoting draft pull request failed", "repo", v.repo.Name, "pr", c.Number, "err", promErr)
 			}
@@ -1804,4 +1872,98 @@ func safeCheckURL(raw string) string {
 		return ""
 	}
 	return clean
+}
+
+var (
+	prFallbackHTMLComm = regexp.MustCompile(`(?s)<!--.*?-->`)
+	prFallbackHTMLTag  = regexp.MustCompile(`<[^>]+>`)
+	prFallbackMDImage  = regexp.MustCompile(`!\[([^\]]*)\]\([^)]*\)`)
+	prFallbackMDLink   = regexp.MustCompile(`\[([^\]]*)\]\([^)]*\)`)
+	prFallbackBareURL  = regexp.MustCompile(`(?i)https?://\S+`)
+	prFallbackMention  = regexp.MustCompile(`(^|[^A-Za-z0-9._%+-])@([A-Za-z0-9][A-Za-z0-9._-]*)`)
+)
+
+func hashPRText(s string) string {
+	norm := strings.TrimSpace(strings.ReplaceAll(s, "\r\n", "\n"))
+	sum := sha256.Sum256([]byte(norm))
+	return hex.EncodeToString(sum[:])
+}
+
+func ensureIssueKeyInPRBody(body, issueKey string) string {
+	key := strings.TrimSpace(issueKey)
+	if key == "" {
+		return body
+	}
+	for _, fk := range codeKeys("", "", body) {
+		if strings.EqualFold(fk.Key, key) {
+			return body
+		}
+	}
+	body = strings.TrimSpace(body)
+	if body == "" {
+		return "Refs " + key
+	}
+	return body + "\n\nRefs " + key
+}
+
+func stripControlAndBidi(raw string) string {
+	s := strings.ToValidUTF8(raw, "")
+	s = ansiOSC.ReplaceAllString(s, "")
+	s = ansiCSI.ReplaceAllString(s, "")
+	s = ansiEsc.ReplaceAllString(s, "")
+	s = strings.ReplaceAll(s, "\r\n", "\n")
+	s = strings.ReplaceAll(s, "\r", "\n")
+
+	var out strings.Builder
+	out.Grow(len(s))
+	for _, r := range s {
+		switch {
+		case r == '\n' || r == '\t':
+			out.WriteRune(r)
+		case unicode.IsControl(r), r == 0x200b, r == 0x200c, r == 0x200d, r == 0x200e, r == 0x200f,
+			r >= 0x202a && r <= 0x202e, r >= 0x2066 && r <= 0x2069, r == 0xfeff:
+			continue
+		default:
+			out.WriteRune(r)
+		}
+	}
+	return strings.TrimSpace(out.String())
+}
+
+func fallbackPRDescription(desc string, outside bool) string {
+	if strings.TrimSpace(desc) == "" {
+		return ""
+	}
+	s := refs.StripRunnerPaths(desc)
+	s = prFallbackHTMLComm.ReplaceAllString(s, "")
+	if outside {
+		s = prFallbackMDImage.ReplaceAllString(s, "$1")
+		s = prFallbackMDLink.ReplaceAllString(s, "$1")
+		s = prFallbackHTMLTag.ReplaceAllString(s, "")
+		s = prFallbackBareURL.ReplaceAllString(s, "")
+		s = prFallbackMention.ReplaceAllString(s, "$1$2")
+	}
+	s = stripControlAndBidi(s)
+	maxRunes := 600
+	if outside {
+		maxRunes = 300
+	}
+	runes := []rune(s)
+	if len(runes) <= maxRunes {
+		return s
+	}
+	window := string(runes[:maxRunes])
+	if idx := strings.LastIndex(window, "\n\n"); idx > len(window)/3 {
+		return strings.TrimSpace(window[:idx])
+	}
+	if idx := strings.LastIndexByte(window, '\n'); idx > len(window)/2 {
+		return strings.TrimSpace(window[:idx])
+	}
+	if idx := strings.LastIndexAny(window, ".!?"); idx > len(window)/2 {
+		return strings.TrimSpace(window[:idx+1])
+	}
+	if idx := strings.LastIndexFunc(window, unicode.IsSpace); idx > 0 {
+		return strings.TrimRight(window[:idx], ".,;: ") + "..."
+	}
+	return strings.TrimSpace(window) + "..."
 }

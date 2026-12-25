@@ -39,6 +39,8 @@ type agentPullRow struct {
 	JobID              *string `db:"job_id"`
 	Branch             string  `db:"branch"`
 	OpenedByKura       bool    `db:"opened_by_kura"`
+	KuraTitleHash      string  `db:"kura_title_hash"`
+	KuraBodyHash       string  `db:"kura_body_hash"`
 	NodeID             string  `db:"node_id"`
 	HeadSHA            string  `db:"head_sha"`
 	HeadSeenAt         *int64  `db:"head_seen_at"`
@@ -206,7 +208,10 @@ func (s *Service) inspectPullChecks(ctx context.Context, client *github.Client, 
 	return false, false, false, false
 }
 
-func (s *Service) promoteDraftIfReady(ctx context.Context, v *gitVisit, ap agentPullRow, pr *github.PullDetail, hasAnyChecks, isGreen, checksKnown bool, now int64) (noChecksExpired bool, err error) {
+func (s *Service) promoteDraftIfReady(ctx context.Context, v *gitVisit, ap agentPullRow, pr *github.PullDetail, hasAnyChecks, isGreen, checksKnown, hasOpenQuestion bool, now int64) (noChecksExpired bool, err error) {
+	if hasOpenQuestion {
+		return false, nil
+	}
 	if !hasAnyChecks && checksKnown {
 		seenAt := now
 		if ap.HeadSeenAt != nil {

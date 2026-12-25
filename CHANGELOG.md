@@ -12,6 +12,7 @@ All notable changes are listed here. The format follows
 
 ### Fixed
 
+- Agent pull requests now take their title and body from explicit `PR-Title:` and `PR-Body:` ... `End-PR` blocks (falling back to the issue title and cleaned, shortened description, never the last message to the team), always reference the issue key in the body, rewrite `file://` links and runner paths to repository-relative paths in pull requests, commits, and agent comments/handovers/questions, ask the agent once for a shorter `Commit:`/`PR-Title:` line over 72 characters instead of cutting mid-sentence, defer or keep drafts while an open question is waiting, and update Kura-opened pull requests without overwriting edits made by a person.
 - Plain Enter now sends messages in the full agent chat as well as the compact composer; Shift+Enter inserts a new line, IME composition never sends, and Enter inserts a new line on touch keyboards (Ctrl/Cmd+Enter and the send button still send).
 - A 401 or 403 from a proxy, CDN or firewall in front of Kura no longer stops a paired runner as "token rejected": it retries with pauses growing up to 5 minutes until `proxy_retry_hours` in `runner.json` (default 24, 0 never gives up), then stays running without sending requests until restarted (`kura runner status` shows why).
 

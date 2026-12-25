@@ -21,6 +21,8 @@ import (
 	"strings"
 	"sync"
 	"unicode"
+
+	"github.com/emresimseeek/kura/internal/refs"
 )
 
 var (
@@ -1158,7 +1160,7 @@ func (m *Manager) commitTurnLocked(ctx context.Context, repoPath, wtPath string,
 		return res, err
 	}
 
-	msg := strings.TrimSpace(stripTrailers(req.Message))
+	msg := strings.TrimSpace(stripTrailers(refs.StripRunnerPathsWith(req.Message, []string{wtPath}, []string{filepath.Dir(m.WorkDir)})))
 	if msg == "" {
 		msg = req.IssueKey
 	}
@@ -1801,24 +1803,10 @@ func hasConflictMarkers(wtRoot *os.Root, rel string) (bool, error) {
 }
 
 // FormatCommitMessage extracts the last line beginning with "Commit: " from answer,
-// strips authorship/tool trailers and rejects email addresses or agent-maker links,
-// falling back to "<KEY> <title>".
+// rewrites runner paths, strips authorship/tool trailers, and rejects email addresses
+// or agent-maker links, falling back to "<KEY> <title>".
 func FormatCommitMessage(answer, issueKey, issueTitle string) string {
-	var picked string
-	for _, raw := range strings.Split(answer, "\n") {
-		line := strings.TrimRight(raw, "\r")
-		if strings.HasPrefix(line, "Commit: ") {
-			msg := strings.TrimSpace(strings.TrimPrefix(line, "Commit: "))
-			msg = stripInlineTrailers(msg)
-			if msg != "" && !isTrailerLine(msg) && !hasEmailOrMakerLink(msg) {
-				picked = msg
-			}
-		}
-	}
-	if picked != "" {
-		return clampLine(picked, 512)
-	}
-	return clampLine(strings.TrimSpace(issueKey+" "+issueTitle), 256)
+	return FormatCommitMessageIn(answer, issueKey, issueTitle, nil, nil)
 }
 
 // ProgramCoauthor returns the officially documented Co-authored-by trailer line
@@ -1868,50 +1856,16 @@ func stripTrailers(msg string) string {
 	return strings.TrimSpace(strings.Join(kept, "\n"))
 }
 
-// CleanPRTitle applies commit-message cleaning rules to a pull request title,
+// CleanPRTitle applies path stripping and commit-message cleaning rules to a pull request title,
 // falling back to issueKey when the cleaned title is empty or rejected.
 func CleanPRTitle(title, issueKey string) string {
-	cleaned := strings.TrimSpace(stripInlineTrailers(clampLine(title, 256)))
-	if cleaned != "" && !isTrailerLine(cleaned) && !hasEmailOrMakerLink(cleaned) {
-		return cleaned
-	}
-	return clampLine(strings.TrimSpace(issueKey), 256)
+	return CleanPRTitleIn(title, issueKey, nil, nil)
 }
 
-// CleanPRBody removes "Commit:" lines, authorship/tool trailers, emails, and
-// agent-maker links while keeping Markdown indentation and blank lines.
+// CleanPRBody removes runner paths, "Commit:" lines, PR block markers, authorship/tool trailers,
+// emails, and agent-maker links while keeping Markdown indentation and blank lines.
 func CleanPRBody(msg string) string {
-	var kept []string
-	prevBlank := true
-	for _, raw := range strings.Split(msg, "\n") {
-		line := strings.TrimRight(raw, "\r")
-		if strings.HasPrefix(line, "Commit:") {
-			continue
-		}
-		if strings.TrimSpace(line) == "" {
-			if !prevBlank {
-				kept = append(kept, "")
-				prevBlank = true
-			}
-			continue
-		}
-		if isTrailerLine(line) {
-			continue
-		}
-		cleaned := stripInlineTrailers(line)
-		if cleaned != line && strings.TrimSpace(cleaned) == "" {
-			continue
-		}
-		if hasEmailOrMakerLink(cleaned) {
-			continue
-		}
-		kept = append(kept, cleaned)
-		prevBlank = false
-	}
-	for len(kept) > 0 && kept[len(kept)-1] == "" {
-		kept = kept[:len(kept)-1]
-	}
-	return strings.Join(kept, "\n")
+	return CleanPRBodyIn(msg, nil, nil)
 }
 
 func stripLeadingDecor(s string) string {

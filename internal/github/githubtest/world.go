@@ -498,6 +498,26 @@ func (r *Repo) SetNoDrafts(no bool) {
 	r.noDrafts = no
 }
 
+// PullTitle returns the title of pull request number.
+func (r *Repo) PullTitle(number int64) string {
+	r.f.mu.Lock()
+	defer r.f.mu.Unlock()
+	if p := r.pulls[number]; p != nil {
+		return p.title
+	}
+	return ""
+}
+
+// PullBody returns the body text of pull request number.
+func (r *Repo) PullBody(number int64) string {
+	r.f.mu.Lock()
+	defer r.f.mu.Unlock()
+	if p := r.pulls[number]; p != nil {
+		return p.text
+	}
+	return ""
+}
+
 // SetMergeFailure makes PUT /pulls/{n}/merge return status and message (0 clears it).
 func (r *Repo) SetMergeFailure(status int, msg string) {
 	r.f.mu.Lock()

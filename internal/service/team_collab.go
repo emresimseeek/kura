@@ -677,7 +677,7 @@ func (s *Service) MessageAgent(ctx context.Context, a Actor, in MessageAgentInpu
 	if a.Kind != "agent" {
 		return out, fail(http.StatusForbidden, "forbidden", "Only agents use message_agent")
 	}
-	msg, err := text("Message", lineBreaks.Replace(in.Text), 1, maxAgentMessage)
+	msg, err := text("Message", cleanAgentText(a, lineBreaks.Replace(in.Text)), 1, maxAgentMessage)
 	if err != nil {
 		return out, err
 	}

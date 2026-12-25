@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/emresimseeek/kura/internal/runner/program"
 	"github.com/emresimseeek/kura/internal/runner/repo"
@@ -48,11 +49,46 @@ func conflictTurnPrompt(issueKey, branch string, files []string) string {
 	if list == "" {
 		list = "one or more files"
 	}
-	return fmt.Sprintf("Another commit was pushed to %s for %s while you worked, and merging it produced conflicts in: %s.\nResolve the conflict markers in the working tree carefully without losing the other changes, then answer with a short summary and a Commit: line.", branch, issueKey, list)
+	return fmt.Sprintf("Another commit was pushed to %s for %s while you worked, and merging it produced conflicts in: %s.\nResolve the conflict markers in the working tree carefully without losing the other changes, then answer with a short summary and a Commit: line in the repository's style (at most %d characters).", branch, issueKey, list, repo.MaxCommitSubjectRunes)
 }
 
 func leakRepairPrompt(summary string) string {
-	return summary + "\nNothing was committed or pushed. Remove the secret, sensitive file, or oversized file (for example, replace real credentials with placeholders in .env.example or delete stray files), then answer with a short summary and a Commit: line. Do not commit."
+	return fmt.Sprintf("%s\nNothing was committed or pushed. Remove the secret, sensitive file, or oversized file (for example, replace real credentials with placeholders in .env.example or delete stray files), then answer with a short summary and a Commit: line in the repository's style (at most %d characters). Do not commit.", summary, repo.MaxCommitSubjectRunes)
+}
+
+type longSubjectError struct {
+	commitLine string
+	prTitle    string
+}
+
+func (e *longSubjectError) Error() string {
+	if e.commitLine != "" {
+		return fmt.Sprintf("commit subject exceeds %d characters", repo.MaxCommitSubjectRunes)
+	}
+	return fmt.Sprintf("pull request title exceeds %d characters", repo.MaxCommitSubjectRunes)
+}
+
+func shortSubjectPrompt(e *longSubjectError) string {
+	var b strings.Builder
+	if e.commitLine != "" {
+		fmt.Fprintf(&b, "Your Commit: line is %d characters (limit %d): %q\n", utf8.RuneCountInString(e.commitLine), repo.MaxCommitSubjectRunes, e.commitLine)
+	}
+	if e.prTitle != "" {
+		fmt.Fprintf(&b, "Your PR-Title: line is %d characters (limit %d): %q\n", utf8.RuneCountInString(e.prTitle), repo.MaxCommitSubjectRunes, e.prTitle)
+	}
+	fmt.Fprintf(&b, "Do not cut it in the middle; reply with a shorter single-line %s in the repository's style (at most %d characters). Do not modify repository files or commit.", shortSubjectWhat(e), repo.MaxCommitSubjectRunes)
+	return b.String()
+}
+
+func shortSubjectWhat(e *longSubjectError) string {
+	switch {
+	case e.commitLine != "" && e.prTitle != "":
+		return "Commit: and PR-Title:"
+	case e.prTitle != "":
+		return "PR-Title:"
+	default:
+		return "Commit:"
+	}
 }
 
 type runningJob struct {
@@ -60,6 +96,7 @@ type runningJob struct {
 	job      Job
 	issueKey string
 	wtKey    string
+	workDir  string
 	prog     program.Program
 	state    jobState
 	spool    *stepSpool
@@ -80,22 +117,24 @@ type runningJob struct {
 	buildExtCap   time.Duration
 	moveCh        chan struct{}
 
-	stateMu            sync.Mutex
-	queuedInputs       []queuedInput
-	finishing          bool
-	closingTurn        bool
-	madeCommit         bool
-	conflictTurns      int
-	leakRepairTurns    int
-	waitForLeak        bool
-	deferredDefaultOID string
-	deferredBranch     string
-	pendingSyncNeeded  bool
-	pendingSyncBranch  string
-	pendingSyncSHA     string
-	pendingSyncInputs  []InputItem
-	sentUsage          []program.Usage
-	codexDir           string
+	stateMu              sync.Mutex
+	queuedInputs         []queuedInput
+	finishing            bool
+	closingTurn          bool
+	madeCommit           bool
+	conflictTurns        int
+	leakRepairTurns      int
+	commitSubjectRetries int
+	lastCommitSubject    string
+	waitForLeak          bool
+	deferredDefaultOID   string
+	deferredBranch       string
+	pendingSyncNeeded    bool
+	pendingSyncBranch    string
+	pendingSyncSHA       string
+	pendingSyncInputs    []InputItem
+	sentUsage            []program.Usage
+	codexDir             string
 
 	sessionMu sync.RWMutex
 	session   program.Session
@@ -756,6 +795,7 @@ func (j *runningJob) execute(jobDir string) (EndRequest, bool) {
 			return endReq, false
 		}
 		workDir = wtPath
+		j.workDir = wtPath
 		j.updateWorktreeRecord(false)
 	} else {
 		if err := os.MkdirAll(workDir, 0o700); err != nil {
@@ -997,9 +1037,27 @@ func (j *runningJob) runOneSession(specPtr *program.Spec, prevUsage *[]program.U
 				}
 				if err := j.commitAndMaybePush(isFinalMain); err != nil {
 					var leakErr *repo.LeakError
+					var longErr *longSubjectError
 					if errors.Is(err, repo.ErrTamperedWorktree) {
 						turnPushErr = err
 						j.requestStop(stopServer, err.Error())
+					} else if errors.As(err, &longErr) && isFinalMain && j.commitSubjectRetries < 1 {
+						j.commitSubjectRetries++
+						if reason, _ := j.stopInfo(); reason == stopNone && j.currentDeadline().Sub(j.runner.now()) >= 30*time.Second {
+							sendCtx, sendCancel := context.WithTimeout(j.ctx, 15*time.Second)
+							_, sendErr := session.Send(sendCtx, shortSubjectPrompt(longErr))
+							sendCancel()
+							if sendErr == nil {
+								j.recordStep(StepStatus, "Requested shorter subject line", longErr.Error(), j.runner.now(), 0)
+								continue
+							}
+						}
+						if retryErr := j.commitAndMaybePush(isFinalMain); retryErr != nil {
+							turnPushErr = retryErr
+							startFinish()
+						} else if isFinalMain {
+							mainCommitted = true
+						}
 					} else if errors.As(err, &leakErr) && isFinalMain {
 						if j.leakRepairTurns < 1 {
 							if reason, _ := j.stopInfo(); reason == stopNone && j.currentDeadline().Sub(j.runner.now()) >= 30*time.Second {
@@ -1384,7 +1442,8 @@ func (j *runningJob) commitLocalOnStop() {
 
 	secondParent, conflicts := j.runner.worktreeConflicts(j.worktreeKey())
 
-	msg := repo.FormatCommitMessage(j.textBuf.TakeTurnText(), j.job.Issue.Key, j.job.Issue.Title)
+	workDirs, runnerDirs := j.pathDirs()
+	msg := repo.FormatCommitMessageIn(j.textBuf.TakeTurnText(), j.job.Issue.Key, j.job.Issue.Title, workDirs, runnerDirs)
 	authorName := j.job.Agent.GitName
 	if authorName == "" {
 		authorName = j.job.Agent.Name
@@ -1531,6 +1590,7 @@ func (j *runningJob) handleEvent(ev program.Event) {
 
 	// Non-text event closes any open streaming text message before recording this step.
 	j.emitTextChunks(j.textBuf.FlushAll())
+	j.captureWorkMessages()
 
 	switch ev.Kind {
 	case program.Tool:
@@ -1778,8 +1838,15 @@ func (j *runningJob) commitAndMaybePush(isFinal bool) error {
 	if j.job.Repo == nil {
 		return nil
 	}
+	j.captureWorkMessages()
 	answer := j.textBuf.TakeTurnText()
-	msg := repo.FormatCommitMessage(answer, j.job.Issue.Key, j.job.Issue.Title)
+	workDirs, runnerDirs := j.pathDirs()
+	subject, foundSubject, subjectTooLong := repo.ParseCommitSubjectIn(answer, workDirs, runnerDirs)
+	if foundSubject {
+		j.stateMu.Lock()
+		j.lastCommitSubject = subject
+		j.stateMu.Unlock()
+	}
 
 	wtKey := j.worktreeKey()
 	secondParent, conflicts := j.runner.worktreeConflicts(wtKey)
@@ -1788,7 +1855,7 @@ func (j *runningJob) commitAndMaybePush(isFinal bool) error {
 	if authorName == "" {
 		authorName = j.job.Agent.Name
 	}
-	committed, err := j.runner.repo.CommitTurn(j.ctx, repo.CommitRequest{
+	commitReq := repo.CommitRequest{
 		RepoName:          j.job.Repo.Name,
 		RepoID:            repo.RepoIdentity(j.job.Repo.GitHubID, j.job.Repo.Name),
 		DefaultBranch:     j.job.Repo.DefaultBranch,
@@ -1797,14 +1864,47 @@ func (j *runningJob) commitAndMaybePush(isFinal bool) error {
 		IssueKey:          j.job.Issue.Key,
 		WorktreeKey:       wtKey,
 		FormerKeys:        j.job.Issue.FormerKeys,
-		Message:           msg,
 		Coauthor:          j.commitCoauthor(),
 		AuthorName:        authorName,
 		AuthorEmail:       j.job.Agent.GitEmail,
 		MergeSecondParent: secondParent,
 		ConflictFiles:     conflicts,
 		LeakAllow:         j.job.Project.LeakAllow,
-	})
+	}
+	if isFinal && j.commitSubjectRetries < 1 {
+		j.stateMu.Lock()
+		prTitle := j.state.PRTitle
+		prHasTitle := j.state.PRHasTitle
+		j.stateMu.Unlock()
+		prTitleTooLong := prHasTitle && utf8.RuneCountInString(prTitle) > repo.MaxCommitSubjectRunes
+		if subjectTooLong || prTitleTooLong {
+			hasChanges, _ := j.runner.repo.HasUncommittedChanges(j.ctx, commitReq)
+			if hasChanges || prTitleTooLong {
+				longErr := &longSubjectError{}
+				if subjectTooLong && hasChanges {
+					longErr.commitLine = subject
+				}
+				if prTitleTooLong {
+					longErr.prTitle = prTitle
+				}
+				if longErr.commitLine != "" || longErr.prTitle != "" {
+					return longErr
+				}
+			}
+		}
+	}
+
+	msg := repo.FormatCommitMessageIn(answer, j.job.Issue.Key, j.job.Issue.Title, workDirs, runnerDirs)
+	if !foundSubject {
+		j.stateMu.Lock()
+		savedSubject := j.lastCommitSubject
+		j.stateMu.Unlock()
+		if savedSubject != "" {
+			msg = savedSubject
+		}
+	}
+	commitReq.Message = msg
+	committed, err := j.runner.repo.CommitTurn(j.ctx, commitReq)
 	if err != nil {
 		if j.ctx.Err() != nil {
 			return j.ctx.Err()
@@ -1912,7 +2012,7 @@ func (j *runningJob) pushAndPR(isFinal bool) error {
 		knownOID = remoteOID
 	}
 	if knownOID != "" && headOID == knownOID {
-		if prURL == "" && lastPushed != "" {
+		if (prURL == "" && lastPushed != "") || j.hasUnsentExplicitPR() {
 			return j.openPR(headOID)
 		}
 		return nil
@@ -1994,43 +2094,118 @@ func (j *runningJob) doneWithoutCodeChanges() bool {
 	return true
 }
 
-func (j *runningJob) prCandidateRaw() string {
-	after, before := j.textBuf.PRMessages()
-	if repo.CleanPRBody(after) != "" {
-		return after
+func (j *runningJob) pathDirs() (workDirs, runnerDirs []string) {
+	if j.workDir != "" {
+		workDirs = append(workDirs, j.workDir)
+	} else if j.runner != nil && j.runner.repo != nil && j.job.Repo != nil {
+		if wtPath, err := j.runner.repo.WorktreePath(j.worktreeKey()); err == nil {
+			workDirs = append(workDirs, wtPath)
+		}
 	}
-	if repo.CleanPRBody(before) != "" {
-		return before
+	if j.runner != nil && j.runner.opts.Dir != "" {
+		runnerDirs = append(runnerDirs, j.runner.opts.Dir)
 	}
-	return ""
+	return workDirs, runnerDirs
+}
+
+func (j *runningJob) captureWorkMessages() {
+	msgs := j.textBuf.DrainWorkMessages()
+	if len(msgs) == 0 {
+		return
+	}
+	workDirs, runnerDirs := j.pathDirs()
+	changed := false
+	j.stateMu.Lock()
+	for _, msg := range msgs {
+		parsed := repo.ParsePRTextIn(msg, workDirs, runnerDirs)
+		if parsed.HasTitle {
+			j.state.PRTitle = parsed.Title
+			j.state.PRHasTitle = true
+			changed = true
+		}
+		if parsed.HasBody {
+			j.state.PRBody = parsed.Body
+			j.state.PRHasBody = true
+			changed = true
+		}
+	}
+	j.stateMu.Unlock()
+	if changed {
+		_ = j.saveState()
+	}
+}
+
+func (j *runningJob) hasUnsentExplicitPR() bool {
+	j.captureWorkMessages()
+	j.stateMu.Lock()
+	defer j.stateMu.Unlock()
+	if !j.state.PRHasBody || j.state.PRBody == "" {
+		return false
+	}
+	workDirs, runnerDirs := j.pathDirs()
+	title := j.resolvePRTitleLocked(workDirs, runnerDirs)
+	body := repo.EnsureIssueKeyInPRBody(repo.CleanPRBodyIn(j.state.PRBody, workDirs, runnerDirs), j.job.Issue.Key)
+	return title != j.state.LastSentPRTitle || body != j.state.LastSentPRBody
+}
+
+func (j *runningJob) resolvePRTitleLocked(workDirs, runnerDirs []string) string {
+	switch {
+	case j.state.PRHasTitle && j.state.PRTitle != "":
+		return repo.CleanPRTitleIn(j.state.PRTitle, j.job.Issue.Title, workDirs, runnerDirs)
+	case j.lastCommitSubject != "":
+		return repo.CleanPRTitleIn(j.lastCommitSubject, j.job.Issue.Title, workDirs, runnerDirs)
+	default:
+		return repo.CleanPRTitleIn(j.job.Issue.Title, j.job.Issue.Key, workDirs, runnerDirs)
+	}
+}
+
+func (j *runningJob) hasOpenQuestion(ctx context.Context) bool {
+	if j.job.Issue.Key == "" || j.isReview() {
+		return false
+	}
+	qCtx, qCancel := context.WithTimeout(ctx, 5*time.Second)
+	defer qCancel()
+	ok, err := j.runner.client.HasOpenQuestion(qCtx, j.job.ID, j.job.Attempt)
+	return err == nil && ok
 }
 
 func (j *runningJob) openPR(headOID string) error {
-	after, before := j.textBuf.PRMessages()
-	body := repo.CleanPRBody(after)
-	if body == "" {
-		body = repo.CleanPRBody(before)
-	}
-	if body == "" {
-		j.stateMu.Lock()
-		fallback := j.state.LastAgentText
-		j.stateMu.Unlock()
-		body = repo.CleanPRBody(fallback)
-	}
-
-	title := j.redactor.Scrub(repo.CleanPRTitle(j.job.Issue.Key+" "+j.job.Issue.Title, j.job.Issue.Key))
-	body = j.redactor.Scrub(truncateUTF8(body, 16<<10))
+	j.captureWorkMessages()
 
 	j.stateMu.Lock()
+	hasPR := j.state.PRNumber != 0 || j.state.PRURL != ""
+	j.stateMu.Unlock()
+	if !hasPR && j.hasOpenQuestion(j.ctx) {
+		j.recordStep(StepStatus, "Pull request deferred", "Waiting for an answer on "+j.job.Issue.Key, j.runner.now(), 0)
+		return nil
+	}
+
+	workDirs, runnerDirs := j.pathDirs()
+	j.stateMu.Lock()
+	title := j.resolvePRTitleLocked(workDirs, runnerDirs)
+	explicit := j.state.PRHasBody && j.state.PRBody != ""
+	rawBody := j.state.PRBody
 	commits := slices.Clone(j.state.CreatedCommits)
 	j.stateMu.Unlock()
+
+	var body string
+	if explicit {
+		body = repo.EnsureIssueKeyInPRBody(repo.CleanPRBodyIn(rawBody, workDirs, runnerDirs), j.job.Issue.Key)
+	} else {
+		// Never fall back to the agent's last message; use only cleaned issue metadata.
+		body = repo.FormatFallbackPRBody(j.job.Issue.Key, j.job.Issue.Title, j.job.Issue.Description, j.job.Issue.Outside, workDirs, runnerDirs)
+	}
+	title = j.redactor.Scrub(title)
+	body = j.redactor.Scrub(truncateUTF8(body, 16<<10))
+
 	req := PullRequestRequest{
-		Attempt: j.job.Attempt,
-		Branch:  j.job.Repo.Branch,
-		Head:    headOID,
-		Commits: commits,
-		Title:   title,
-		Body:    body,
+		Attempt:  j.job.Attempt,
+		Branch:   j.job.Repo.Branch,
+		Head:     headOID,
+		Commits:  commits,
+		Title:    title,
+		Body:     body,
+		Explicit: &explicit,
 	}
 	backoff := j.runner.opts.InitialBackoff
 	for {
@@ -2040,9 +2215,15 @@ func (j *runningJob) openPR(headOID string) error {
 			changed := j.state.PRURL != pr.URL || j.state.PRNumber != pr.Number
 			j.state.PRURL = pr.URL
 			j.state.PRNumber = pr.Number
+			if explicit {
+				j.state.LastSentPRTitle = title
+				j.state.LastSentPRBody = body
+			}
 			j.stateMu.Unlock()
-			if changed {
+			if changed || explicit {
 				_ = j.saveState()
+			}
+			if changed {
 				j.recordStep(StepStatus, fmt.Sprintf("Pull request #%d", pr.Number), pr.URL, j.runner.now(), 0)
 			}
 			return nil
@@ -2242,7 +2423,7 @@ func (j *runningJob) flushOnce(ctx context.Context) error {
 	sess := j.state.Session
 	sessSynced := j.state.SessionSynced
 	ackIDs := slices.Clone(j.state.PendingInputsAck)
-	if raw := j.prCandidateRaw(); raw != "" {
+	if raw := j.textBuf.RecentMessages(); raw != "" {
 		j.state.LastAgentText = raw
 	}
 	j.stateMu.Unlock()

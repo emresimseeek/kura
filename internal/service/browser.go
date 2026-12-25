@@ -158,6 +158,7 @@ func (s *Service) RunnerScreenshot(ctx context.Context, ra RunnerActor, jobID st
 		if err := s.record(ctx, q, agentActor, c.updated().changed("files", nil, &f.Name)); err != nil {
 			return err
 		}
+		note = cleanAgentText(agentActor, note)
 		md := f.Markdown()
 		fullBody, err := commentBody(note + "\n\n" + md)
 		if err != nil {
