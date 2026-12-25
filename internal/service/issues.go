@@ -363,6 +363,37 @@ func (s *Service) readableIssues(ctx context.Context, q *store.Q, a Actor, ids [
 	return out, err
 }
 
+// IssueKeys returns the current key for each readable, non-trashed issue in ids.
+func (s *Service) IssueKeys(ctx context.Context, a Actor, ids []string) (map[string]string, error) {
+	out := map[string]string{}
+	if len(ids) == 0 {
+		return out, nil
+	}
+	q := s.DB.Q()
+	f := filter{args: []any{a.UserID}}
+	f.in("i.id", ids)
+	f.add("i.deleted_at IS NULL")
+	f.add(levelSQL + " > 0")
+	if a.limited() {
+		f.in("p.id", a.Projects)
+	}
+	if err := s.outsideIssueFilter(ctx, q, a, &f, "i.id"); err != nil {
+		return nil, err
+	}
+	var rows []struct {
+		ID  string `db:"id"`
+		Key string `db:"key"`
+	}
+	if err := q.Select(ctx, &rows, `SELECT i.id, p.key || '-' || i.number AS key
+		FROM issues i JOIN projects p ON p.id = i.project_id `+projectJoins+` WHERE `+f.String(), f.args...); err != nil {
+		return nil, err
+	}
+	for _, r := range rows {
+		out[r.ID] = r.Key
+	}
+	return out, nil
+}
+
 // anyIssue loads an issue by ID or key, also from the trash. With canWrite an agent that was
 // stopped on it is refused, so whatever changes an issue has to come through here.
 func (s *Service) anyIssue(ctx context.Context, q *store.Q, a Actor, ref string, need level) (Issue, projectAccess, error) {

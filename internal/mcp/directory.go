@@ -54,10 +54,20 @@ type transition struct {
 	Only string `json:"only,omitempty"`
 }
 
+type agentRules struct {
+	Merge        string  `json:"merge"`
+	Rights       string  `json:"rights"`
+	MergeNote    string  `json:"merge_note,omitempty"`
+	Reviewer     *string `json:"reviewer"`
+	ReviewRounds int64   `json:"review_rounds"`
+	CIAttempts   int64   `json:"ci_attempts"`
+}
+
 type projectDetail struct {
 	project
-	Rules    *rules  `json:"for_agents,omitempty"`
-	Statuses []named `json:"statuses"`
+	Rules    *rules      `json:"for_agents,omitempty"`
+	Agents   *agentRules `json:"agents,omitempty"`
+	Statuses []named     `json:"statuses"`
 	// Transitions are there when the project does not allow every change.
 	Transitions []transition `json:"transitions,omitempty"`
 	Types       []named      `json:"types"`
@@ -94,7 +104,25 @@ func rulesOf(text string) *rules {
 }
 
 func (c *call) projectDetail(ctx context.Context, d service.ProjectDetail) (any, error) {
-	out := projectDetail{project: projectView(d.Project), Statuses: []named{}, Types: []named{}, SpaceID: d.SpaceID, ReleaseAuto: d.ReleaseAuto, Rules: rulesOf(d.AgentText)}
+	ar := &agentRules{
+		Merge:        d.AgentsMerge,
+		Rights:       d.AgentsRights,
+		ReviewRounds: d.AgentsReviewRounds,
+		CIAttempts:   d.AgentsCIAttempts,
+	}
+	if d.AgentsRights != "full" {
+		ar.MergeNote = "full rights only"
+	}
+	if d.AgentsReviewerID != nil {
+		people, err := c.peopleFor(ctx, d.WorkspaceID, *d.AgentsReviewerID)
+		if err != nil {
+			return nil, err
+		}
+		if name := people[*d.AgentsReviewerID]; name != "" {
+			ar.Reviewer = &name
+		}
+	}
+	out := projectDetail{project: projectView(d.Project), Agents: ar, Statuses: []named{}, Types: []named{}, SpaceID: d.SpaceID, ReleaseAuto: d.ReleaseAuto, Rules: rulesOf(d.AgentText)}
 	names := map[string]string{}
 	for _, s := range d.Statuses {
 		names[s.ID] = s.Name

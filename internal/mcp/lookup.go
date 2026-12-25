@@ -360,6 +360,34 @@ func authorRole(roles map[string]string, id, imported *string) string {
 	return "outside"
 }
 
+func personMatches(m service.Member, trimmed, normRef string) bool {
+	display := service.PersonName(m.User.Kind, m.User.Name, m.User.OwnerName)
+	emailMatch := service.SameEmail(deref(m.User.Email), trimmed)
+	bareMatch := m.User.Name != "" && strings.EqualFold(m.User.Name, trimmed)
+	longMatch := m.User.Kind == "agent" && m.User.OwnerName != nil && *m.User.OwnerName != "" && service.NormalizePersonRef(display) == normRef
+	return emailMatch || bareMatch || longMatch
+}
+
+// uniquePersonName reports whether display resolves back to userID alone via person lookup.
+func uniquePersonName(members []service.Member, userID, display string) bool {
+	if userID == "" || display == "" {
+		return false
+	}
+	trimmed := strings.TrimSpace(display)
+	normRef := service.NormalizePersonRef(trimmed)
+	count, matchedID := 0, ""
+	for _, m := range members {
+		if personMatches(m, trimmed, normRef) {
+			count++
+			matchedID = m.User.ID
+			if count > 1 {
+				return false
+			}
+		}
+	}
+	return count == 1 && matchedID == userID
+}
+
 // person turns a name, "Name · Owner", email address, ID or "me" into a user ID.
 // "none" and an empty ref are nobody.
 func (c *call) person(ctx context.Context, workspaceID, ref string) (string, error) {
@@ -382,10 +410,7 @@ func (c *call) person(ctx context.Context, workspaceID, ref string) (string, err
 			return m.User.ID, nil
 		}
 		display := service.PersonName(m.User.Kind, m.User.Name, m.User.OwnerName)
-		emailMatch := service.SameEmail(deref(m.User.Email), trimmed)
-		bareMatch := m.User.Name != "" && strings.EqualFold(m.User.Name, trimmed)
-		longMatch := m.User.Kind == "agent" && m.User.OwnerName != nil && *m.User.OwnerName != "" && service.NormalizePersonRef(display) == normRef
-		if emailMatch || bareMatch || longMatch {
+		if personMatches(m, trimmed, normRef) {
 			found = append(found, m)
 		}
 		if display != "" && !slices.Contains(known, display) {

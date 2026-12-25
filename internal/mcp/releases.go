@@ -190,10 +190,11 @@ func (t *toolset) releases() {
 				return nil, err
 			}
 			out.Code = releaseCodeView(code)
-			for _, t := range tasks {
-				v := releaseTask{Key: t.Key, Title: t.Title, Type: t.Type, Status: t.Status, Category: t.Category, NoCode: slices.Contains(code.NoCode, t.ID)}
+			for i, t := range tasks {
+				id := issues[i].ID
+				v := releaseTask{Key: t.Key, Title: t.Title, Type: t.Type, Status: t.Status, Category: t.Category, NoCode: slices.Contains(code.NoCode, id)}
 				for _, sooner := range code.ComesWith {
-					if sooner.IssueID == t.ID {
+					if sooner.IssueID == id {
 						v.ComesWith = sooner.Release.Name
 					}
 				}
