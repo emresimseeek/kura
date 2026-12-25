@@ -35,7 +35,7 @@ func heldView(h *service.Held) *held {
 
 // nameOf is the name of a member, also of one who has left.
 func (c *call) nameOf(ctx context.Context, workspaceID, userID string) (string, error) {
-	people, err := c.people(ctx, workspaceID)
+	people, err := c.peopleFor(ctx, workspaceID, userID)
 	return cmp.Or(people[userID], "A former member"), err
 }
 

@@ -348,6 +348,9 @@ func (s *Service) UsualTimes(ctx context.Context, a Actor, projectID string) ([]
 // finishedRecently counts for each project the issues that were finished in the last 28
 // days, also those that are archived by now.
 func (s *Service) finishedRecently(ctx context.Context, q *store.Q, projects []string) (map[string]int, error) {
+	if len(projects) == 0 {
+		return map[string]int{}, nil
+	}
 	var f filter
 	f.in("i.project_id", projects)
 	f.add("i.resolved_at >= ? AND i.deleted_at IS NULL AND t.level <> 'epic'", s.clock().AddDate(0, 0, -recentDays).UnixMilli())

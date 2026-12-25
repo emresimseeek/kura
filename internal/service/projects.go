@@ -1,6 +1,7 @@
 package service
 
 import (
+	"cmp"
 	"context"
 	"net/url"
 	"regexp"
@@ -133,14 +134,17 @@ type ProjectMember struct {
 
 // Projects
 
-// projectCounts has one row per project with issues.
-const projectCounts = `(SELECT project_id, COUNT(*) AS total, COUNT(resolved_at) AS done,
-	MIN(CASE WHEN resolved_at IS NULL THEN due_date END) AS next_due
-	FROM issues WHERE deleted_at IS NULL AND archived_at IS NULL GROUP BY project_id)`
+// projectCountsSQL has one row per matching project with issues.
+func projectCountsSQL(scope string) string {
+	return `(SELECT project_id, COUNT(*) AS total, COUNT(resolved_at) AS done,
+		MIN(CASE WHEN resolved_at IS NULL THEN due_date END) AS next_due
+		FROM issues WHERE deleted_at IS NULL AND archived_at IS NULL AND ` + scope + ` GROUP BY project_id)`
+}
 
 // loadProjects lists projects p of the caller that match f, whose first
-// argument is the caller.
-func (s *Service) loadProjects(ctx context.Context, q *store.Q, a Actor, f filter) ([]Project, error) {
+// argument is the caller. When withCounts is false, issue counts and
+// finished_recently are skipped. singleID restricts counts to that project.
+func (s *Service) loadProjects(ctx context.Context, q *store.Q, a Actor, f filter, withCounts bool, singleID string) ([]Project, error) {
 	f.add(levelSQL + " > 0")
 	if a.limited() {
 		f.in("p.id", a.Projects)
@@ -149,12 +153,29 @@ func (s *Service) loadProjects(ctx context.Context, q *store.Q, a Actor, f filte
 		Project
 		AccessLevel int `db:"access_level"`
 	}
-	if err := q.Select(ctx, &rows, `SELECT p.*, `+levelSQL+` AS access_level, `+standardsOnSQL+` AS standards_enabled, `+datesFromSQL+` AS dates_from, COALESCE(c.total, 0) AS issue_count, COALESCE(c.done, 0) AS done_count,
-		c.next_due AS next_due_date FROM projects p `+projectJoins+` LEFT JOIN `+projectCounts+` c ON c.project_id = p.id
-		WHERE `+f.String()+` ORDER BY p.rank, p.id`, f.args...); err != nil {
+	var err error
+	if withCounts {
+		var counts filter
+		if singleID != "" {
+			counts.add("project_id = ?", singleID)
+		} else {
+			counts.add("project_id IN (SELECT p.id FROM projects p "+projectJoins+" WHERE "+f.String()+")", f.args...)
+		}
+		args := slices.Concat(f.args[:1], counts.args, f.args[1:])
+		err = q.Select(ctx, &rows, `SELECT p.*, `+levelSQL+` AS access_level, `+standardsOnSQL+` AS standards_enabled, `+datesFromSQL+` AS dates_from, COALESCE(c.total, 0) AS issue_count, COALESCE(c.done, 0) AS done_count,
+			c.next_due AS next_due_date FROM projects p `+projectJoins+` LEFT JOIN `+projectCountsSQL(counts.String())+` c ON c.project_id = p.id
+			WHERE `+f.String()+` ORDER BY p.rank, p.id`, args...)
+	} else {
+		err = q.Select(ctx, &rows, `SELECT p.*, `+levelSQL+` AS access_level, `+standardsOnSQL+` AS standards_enabled, `+datesFromSQL+` AS dates_from
+			FROM projects p `+projectJoins+` WHERE `+f.String()+` ORDER BY p.rank, p.id`, f.args...)
+	}
+	if err != nil {
 		return nil, err
 	}
 	out := make([]Project, len(rows))
+	if len(rows) == 0 {
+		return out, nil
+	}
 	at := make(map[string]*Project, len(rows))
 	ids := make([]string, len(rows))
 	for i, r := range rows {
@@ -163,12 +184,14 @@ func (s *Service) loadProjects(ctx context.Context, q *store.Q, a Actor, f filte
 		out[i], ids[i] = r.Project, r.ID
 		at[r.ID] = &out[i]
 	}
-	finished, err := s.finishedRecently(ctx, q, ids)
-	if err != nil {
-		return nil, err
-	}
-	for id, n := range finished {
-		at[id].FinishedRecently = n
+	if withCounts {
+		finished, err := s.finishedRecently(ctx, q, ids)
+		if err != nil {
+			return nil, err
+		}
+		for id, n := range finished {
+			at[id].FinishedRecently = n
+		}
 	}
 	var in filter
 	in.in("project_id", ids)
@@ -199,7 +222,163 @@ func (s *Service) Projects(ctx context.Context, a Actor, workspaceID string, arc
 	if !archived {
 		f.add("p.archived_at IS NULL")
 	}
-	return s.loadProjects(ctx, q, a, f)
+	return s.loadProjects(ctx, q, a, f, true, "")
+}
+
+// ProjectsSummary lists projects with their statuses and types, without issue counts.
+func (s *Service) ProjectsSummary(ctx context.Context, a Actor, workspaceID string, archived bool) ([]Project, error) {
+	q := s.DB.Q()
+	if _, err := s.workspaceRole(ctx, q, a, workspaceID, canRead); err != nil {
+		return nil, err
+	}
+	f := filter{args: []any{a.UserID}}
+	f.add("p.workspace_id = ?", workspaceID)
+	if !archived {
+		f.add("p.archived_at IS NULL")
+	}
+	return s.loadProjects(ctx, q, a, f, false, "")
+}
+
+// ProjectSummary loads one project with its statuses and types, without issue counts.
+func (s *Service) ProjectSummary(ctx context.Context, a Actor, id string) (Project, error) {
+	if a.UserID == "" {
+		return Project{}, errSignIn
+	}
+	if !a.allows(ScopeRead) {
+		return Project{}, errForbidden
+	}
+	q := s.DB.Q()
+	f := filter{args: []any{a.UserID}}
+	f.add("p.id = ?", id)
+	found, err := s.loadProjects(ctx, q, a, f, false, id)
+	if err != nil {
+		return Project{}, err
+	}
+	if len(found) == 0 {
+		return Project{}, errNotFound
+	}
+	looksAt(ctx, found[0].WorkspaceID, found[0].ID, "", "")
+	return found[0], nil
+}
+
+func isASCII(s string) bool {
+	for i := range len(s) {
+		if s[i] >= 0x80 {
+			return false
+		}
+	}
+	return true
+}
+
+// FindProject finds one readable project in workspaceIDs by ID, key or name in
+// a single query without issue counts, statuses or types. On miss or ambiguity,
+// it produces the same refusal message as picking from the full list.
+func (s *Service) FindProject(ctx context.Context, a Actor, workspaceIDs []string, ref string) (Project, error) {
+	if a.UserID == "" {
+		return Project{}, errSignIn
+	}
+	if !a.allows(ScopeRead) {
+		return Project{}, errForbidden
+	}
+	if ref == "" {
+		return Project{}, invalid("Say which project")
+	}
+	if len(workspaceIDs) == 0 {
+		return Project{}, invalid("There is no project " + QuoteName(ref) + ". Available: none")
+	}
+	trimmed := strings.TrimSpace(ref)
+	order := make(map[string]int, len(workspaceIDs))
+	for i, id := range workspaceIDs {
+		order[id] = i
+	}
+	type projectRow struct {
+		Project
+		AccessLevel int `db:"access_level"`
+	}
+	sortRows := func(rows []projectRow) {
+		slices.SortStableFunc(rows, func(x, y projectRow) int {
+			return cmp.Compare(order[x.WorkspaceID], order[y.WorkspaceID])
+		})
+	}
+	finish := func(r projectRow) Project {
+		r.Access = a.usable(level(r.AccessLevel)).String()
+		r.Statuses, r.Types = []Status{}, []IssueType{}
+		looksAt(ctx, r.WorkspaceID, r.ID, "", "")
+		return r.Project
+	}
+
+	q := s.DB.Q()
+	base := filter{args: []any{a.UserID}}
+	base.in("p.workspace_id", workspaceIDs)
+	base.add(levelSQL + " > 0")
+	if a.limited() {
+		base.in("p.id", a.Projects)
+	}
+	if isASCII(ref) {
+		match := filter{parts: slices.Clone(base.parts), args: slices.Clone(base.args)}
+		match.add("(p.id = ? OR LOWER(p.key) = LOWER(?) OR LOWER(p.name) = LOWER(?))", ref, trimmed, trimmed)
+		var rows []projectRow
+		if err := q.Select(ctx, &rows, `SELECT p.*, `+levelSQL+` AS access_level, `+standardsOnSQL+` AS standards_enabled, `+datesFromSQL+` AS dates_from
+			FROM projects p `+projectJoins+` WHERE `+match.String()+` ORDER BY p.rank, p.id`, match.args...); err != nil {
+			return Project{}, err
+		}
+		sortRows(rows)
+		for _, r := range rows {
+			if r.ID == ref {
+				return finish(r), nil
+			}
+		}
+		if len(rows) == 1 {
+			return finish(rows[0]), nil
+		}
+		if len(rows) > 1 {
+			ids := make([]string, len(rows))
+			for i, r := range rows {
+				ids[i] = r.ID
+			}
+			return Project{}, invalid("Several match the project " + QuoteName(ref) + ". Use an ID: " + strings.Join(ids, ", "))
+		}
+	}
+
+	var known []projectRow
+	if err := q.Select(ctx, &known, `SELECT p.*, `+levelSQL+` AS access_level, `+standardsOnSQL+` AS standards_enabled, `+datesFromSQL+` AS dates_from
+		FROM projects p `+projectJoins+` WHERE `+base.String()+` ORDER BY p.rank, p.id`, base.args...); err != nil {
+		return Project{}, err
+	}
+	sortRows(known)
+	var matched []projectRow
+	var keys []string
+	for _, r := range known {
+		if r.ID == ref {
+			return finish(r), nil
+		}
+		if r.Key != "" && !slices.Contains(keys, r.Key) {
+			keys = append(keys, r.Key)
+		}
+		if (r.Key != "" && strings.EqualFold(r.Key, trimmed)) || (r.Name != "" && strings.EqualFold(r.Name, trimmed)) {
+			matched = append(matched, r)
+		}
+	}
+	if len(matched) == 1 {
+		return finish(matched[0]), nil
+	}
+	if len(matched) > 1 {
+		ids := make([]string, len(matched))
+		for i, r := range matched {
+			ids[i] = r.ID
+		}
+		return Project{}, invalid("Several match the project " + QuoteName(ref) + ". Use an ID: " + strings.Join(ids, ", "))
+	}
+	available := "none"
+	if len(keys) > 0 {
+		shown := keys[:min(len(keys), 50)]
+		quoted := make([]string, len(shown))
+		for i, k := range shown {
+			quoted[i] = QuoteName(k)
+		}
+		available = strings.Join(quoted, ", ")
+	}
+	return Project{}, invalid("There is no project " + QuoteName(ref) + ". Available: " + available)
 }
 
 func (s *Service) Project(ctx context.Context, a Actor, id string) (ProjectDetail, error) {
@@ -209,7 +388,7 @@ func (s *Service) Project(ctx context.Context, a Actor, id string) (ProjectDetai
 	}
 	f := filter{args: []any{a.UserID}}
 	f.add("p.id = ?", id)
-	found, err := s.loadProjects(ctx, q, a, f)
+	found, err := s.loadProjects(ctx, q, a, f, true, id)
 	if err != nil {
 		return ProjectDetail{}, err
 	}

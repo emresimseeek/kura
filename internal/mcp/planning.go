@@ -47,7 +47,7 @@ func (c *call) sprintOf(ctx context.Context, ref sprintRef) (service.Sprint, err
 		}
 		return c.sprint(ctx, p.ID, ref.Sprint)
 	}
-	projects, err := c.allProjects(ctx, ref.Workspace)
+	projects, err := c.allProjectsLite(ctx, ref.Workspace)
 	if err != nil {
 		return service.Sprint{}, err
 	}

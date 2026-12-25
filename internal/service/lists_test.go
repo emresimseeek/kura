@@ -18,16 +18,16 @@ func TestListPaginationEdges(t *testing.T) {
 
 		// SearchPage: limit and limit+1 without and with exact key match.
 		exact := must(e.SearchPage(ctx, e.owner, e.ws.ID, SearchInput{Q: word}, 3, 0))(t)
-		if len(exact.Items) != 3 || exact.HasMore {
-			t.Fatalf("search 3 of 3: len=%d more=%v", len(exact.Items), exact.HasMore)
+		if len(exact.Items) != 3 || exact.HasMore || exact.Total != 3 {
+			t.Fatalf("search 3 of 3: len=%d more=%v total=%d", len(exact.Items), exact.HasMore, exact.Total)
 		}
 		cut := must(e.SearchPage(ctx, e.owner, e.ws.ID, SearchInput{Q: word}, 2, 0))(t)
-		if len(cut.Items) != 2 || !cut.HasMore {
-			t.Fatalf("search 2 of 3: len=%d more=%v", len(cut.Items), cut.HasMore)
+		if len(cut.Items) != 2 || !cut.HasMore || cut.Total != 3 {
+			t.Fatalf("search 2 of 3: len=%d more=%v total=%d", len(cut.Items), cut.HasMore, cut.Total)
 		}
 		tail := must(e.SearchPage(ctx, e.owner, e.ws.ID, SearchInput{Q: word}, 2, 2))(t)
-		if len(tail.Items) != 1 || tail.HasMore {
-			t.Fatalf("search tail offset 2: len=%d more=%v", len(tail.Items), tail.HasMore)
+		if len(tail.Items) != 1 || tail.HasMore || tail.Total != 3 {
+			t.Fatalf("search tail offset 2: len=%d more=%v total=%d", len(tail.Items), tail.HasMore, tail.Total)
 		}
 
 		// With exact key match as slot 0.
@@ -36,16 +36,16 @@ func TestListPaginationEdges(t *testing.T) {
 		_ = keyIssue
 		_ = third
 		keyFull := must(e.SearchPage(ctx, e.owner, e.ws.ID, SearchInput{Q: issue.Key}, 3, 0))(t)
-		if len(keyFull.Items) != 3 || keyFull.HasMore || keyFull.Items[0].ID != issue.ID {
-			t.Fatalf("key search 3 of 3: len=%d more=%v first=%v", len(keyFull.Items), keyFull.HasMore, keyFull.Items)
+		if len(keyFull.Items) != 3 || keyFull.HasMore || keyFull.Total != 3 || keyFull.Items[0].ID != issue.ID {
+			t.Fatalf("key search 3 of 3: len=%d more=%v total=%d first=%v", len(keyFull.Items), keyFull.HasMore, keyFull.Total, keyFull.Items)
 		}
 		keyCut := must(e.SearchPage(ctx, e.owner, e.ws.ID, SearchInput{Q: issue.Key}, 2, 0))(t)
-		if len(keyCut.Items) != 2 || !keyCut.HasMore || keyCut.Items[0].ID != issue.ID {
-			t.Fatalf("key search 2 of 3: len=%d more=%v", len(keyCut.Items), keyCut.HasMore)
+		if len(keyCut.Items) != 2 || !keyCut.HasMore || keyCut.Total != 3 || keyCut.Items[0].ID != issue.ID {
+			t.Fatalf("key search 2 of 3: len=%d more=%v total=%d", len(keyCut.Items), keyCut.HasMore, keyCut.Total)
 		}
 		keyNext := must(e.SearchPage(ctx, e.owner, e.ws.ID, SearchInput{Q: issue.Key}, 2, 2))(t)
-		if len(keyNext.Items) != 1 || keyNext.HasMore {
-			t.Fatalf("key search tail offset 2: len=%d more=%v", len(keyNext.Items), keyNext.HasMore)
+		if len(keyNext.Items) != 1 || keyNext.HasMore || keyNext.Total != 3 {
+			t.Fatalf("key search tail offset 2: len=%d more=%v total=%d", len(keyNext.Items), keyNext.HasMore, keyNext.Total)
 		}
 
 		// CommentsPage on issue and page at limit and limit+1.

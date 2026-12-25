@@ -39,6 +39,22 @@ type DB struct {
 	Path string
 }
 
+const (
+	pgMaxOpenConns           = 10
+	pgMaxIdleConns           = 3
+	pgConnMaxIdleTime        = 15 * time.Minute
+	pgStatementCacheCapacity = 64
+)
+
+func postgresConfig(databaseURL string) (*pgx.ConnConfig, error) {
+	c, err := pgx.ParseConfig(databaseURL)
+	if err != nil {
+		return nil, fmt.Errorf("open postgres: %w", err)
+	}
+	c.StatementCacheCapacity = pgStatementCacheCapacity
+	return c, nil
+}
+
 // Open connects to PostgreSQL when databaseURL is set, otherwise to a SQLite
 // file in dataDir.
 func Open(ctx context.Context, databaseURL, dataDir string) (*DB, error) {
@@ -48,9 +64,9 @@ func Open(ctx context.Context, databaseURL, dataDir string) (*DB, error) {
 	if !strings.HasPrefix(databaseURL, "postgres://") && !strings.HasPrefix(databaseURL, "postgresql://") {
 		return nil, errors.New("KURA_DATABASE_URL must start with postgres://")
 	}
-	c, err := pgx.ParseConfig(databaseURL)
+	c, err := postgresConfig(databaseURL)
 	if err != nil {
-		return nil, fmt.Errorf("open postgres: %w", err)
+		return nil, err
 	}
 	// Compiling the query for a long list takes longer than running it. This is
 	// not a startup parameter, because connection poolers refuse those.
@@ -58,9 +74,9 @@ func Open(ctx context.Context, databaseURL, dataDir string) (*DB, error) {
 		_, err := conn.Exec(ctx, "SET jit = off")
 		return err
 	}), stdlib.OptionShouldPing(maybeClosed))}), "pgx")
-	x.SetMaxOpenConns(10)
-	x.SetMaxIdleConns(10) // Those not needed any more close after a while.
-	x.SetConnMaxIdleTime(5 * time.Minute)
+	x.SetMaxOpenConns(pgMaxOpenConns)
+	x.SetMaxIdleConns(pgMaxIdleConns) // Keeps bursts warm while limiting idle memory.
+	x.SetConnMaxIdleTime(pgConnMaxIdleTime)
 	if err := x.PingContext(ctx); err != nil {
 		x.Close()
 		return nil, fmt.Errorf("connect to postgres: %w", err)
@@ -128,6 +144,7 @@ func private(path string) error {
 
 func (db *DB) Close() error                   { return db.x.Close() }
 func (db *DB) Ping(ctx context.Context) error { return db.x.PingContext(ctx) }
+func (db *DB) Stats() sql.DBStats             { return db.x.Stats() }
 
 // Q runs queries, either directly on the pool or inside a transaction.
 type Q struct {
@@ -170,6 +187,21 @@ func (db *DB) Tx(ctx context.Context, fn func(q *Q) error) error {
 		f()
 	}
 	return nil
+}
+
+// ReadTx runs fn in a read-only transaction with one consistent snapshot on
+// SQLite (WAL) and PostgreSQL (REPEATABLE READ).
+func (db *DB) ReadTx(ctx context.Context, fn func(q *Q) error) error {
+	opts := &sql.TxOptions{ReadOnly: true}
+	if db.Dialect == Postgres {
+		opts.Isolation = sql.LevelRepeatableRead
+	}
+	tx, err := db.x.BeginTxx(ctx, opts)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	return fn(&Q{x: tx, Dialect: db.Dialect})
 }
 
 func (q *Q) AfterCommit(f func()) {

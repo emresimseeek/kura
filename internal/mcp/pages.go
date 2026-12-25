@@ -73,7 +73,7 @@ func (c *call) nodeOf(ctx context.Context, p service.PageNode) (pageNode, error)
 		if err != nil {
 			return pageNode{}, err
 		}
-		if people, err = c.people(ctx, sp.WorkspaceID); err != nil {
+		if people, err = c.peopleFor(ctx, sp.WorkspaceID, deref(p.Confirmed.By)); err != nil {
 			return pageNode{}, err
 		}
 	}
@@ -153,7 +153,11 @@ func (c *call) page(ctx context.Context, p service.PageDetail) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	people, err := c.people(ctx, sp.WorkspaceID)
+	personIDs := []string{deref(p.UpdatedBy)}
+	if p.Confirmed != nil {
+		personIDs = append(personIDs, deref(p.Confirmed.By))
+	}
+	people, err := c.peopleFor(ctx, sp.WorkspaceID, personIDs...)
 	if err != nil {
 		return nil, err
 	}
@@ -268,9 +272,18 @@ func (t *toolset) pages() {
 				if err != nil {
 					return nil, err
 				}
-				people, err := c.people(ctx, sp.WorkspaceID)
-				if err != nil {
-					return nil, err
+				var confirmerIDs []string
+				for _, p := range pages {
+					if p.Confirmed != nil {
+						confirmerIDs = append(confirmerIDs, deref(p.Confirmed.By))
+					}
+				}
+				var people map[string]string
+				if len(confirmerIDs) > 0 {
+					people, err = c.peopleFor(ctx, sp.WorkspaceID, confirmerIDs...)
+					if err != nil {
+						return nil, err
+					}
 				}
 				w := wiki{sp.ID, sp.Name, deref(sp.ProjectID), []pageNode{}}
 				for _, p := range pages {
@@ -431,11 +444,7 @@ func (t *toolset) pages() {
 			if err != nil {
 				return nil, err
 			}
-			people, err := c.people(ctx, sp.WorkspaceID)
-			if err != nil {
-				return nil, err
-			}
-			view := func(r service.Revision) version {
+			view := func(people map[string]string, r service.Revision) version {
 				return version{r.Revision, r.Title, credited(people, r.AuthorID, r.Imported), r.Note, at(r.CreatedAt), deref(r.Body)}
 			}
 			if in.Revision != nil {
@@ -443,15 +452,27 @@ func (t *toolset) pages() {
 				if err != nil {
 					return nil, err
 				}
-				return view(r), nil
+				people, err := c.peopleFor(ctx, sp.WorkspaceID, deref(r.AuthorID))
+				if err != nil {
+					return nil, err
+				}
+				return view(people, r), nil
 			}
 			all, err := c.s.PageRevisions(ctx, c.a, p.ID)
 			if err != nil {
 				return nil, err
 			}
+			ids := make([]string, 0, len(all))
+			for _, r := range all {
+				ids = append(ids, deref(r.AuthorID))
+			}
+			people, err := c.peopleFor(ctx, sp.WorkspaceID, ids...)
+			if err != nil {
+				return nil, err
+			}
 			out := []version{}
 			for _, r := range all {
-				out = append(out, view(r))
+				out = append(out, view(people, r))
 			}
 			return map[string]any{"versions": out}, nil
 		})

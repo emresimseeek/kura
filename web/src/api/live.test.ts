@@ -1,5 +1,5 @@
 import { QueryClient } from "@tanstack/react-query";
-import { makeDetail, makeIssue } from "@/test/fixtures";
+import { makeDetail, makeIssue, makeProject, makeProjectDetail } from "@/test/fixtures";
 import { mockApi } from "@/test/mock-api";
 import * as appBuild from "./app-build";
 import { keys } from "./keys";
@@ -168,6 +168,193 @@ describe("connectLive", () => {
     expect(heard).toHaveBeenCalledWith("b");
     expect(invalidate).not.toHaveBeenCalled();
     disconnect();
+  });
+
+  it("does not refresh project, sprint, or release counts on comments or title edits", async () => {
+    const issue = makeDetail({
+      ...makeIssue({ id: "i", updated_at: 100, sprint_id: "s1" }),
+      release_ids: ["r1"],
+    });
+    mockApi({ "GET /issues/i": { ...issue, comment_count: issue.comment_count + 1 } });
+    const client = new QueryClient();
+    client.setQueryData(keys.issue(issue.id), issue);
+    client.setQueryData(keys.projects("w"), []);
+    client.setQueryData(keys.project(issue.project_id), {});
+    client.setQueryData(keys.sprints(issue.project_id), []);
+    client.setQueryData(keys.releases(issue.project_id), []);
+    const disconnect = connectLive(client);
+    sockets[0]?.onopen?.();
+    const data = JSON.stringify({
+      kind: "comment.created",
+      workspace_id: "w",
+      project_id: issue.project_id,
+      issue_id: issue.id,
+    });
+    sockets[0]?.onmessage?.({ data });
+    await vi.advanceTimersByTimeAsync(200);
+    expect(client.getQueryState(keys.projects("w"))?.isInvalidated).toBe(false);
+    expect(client.getQueryState(keys.project(issue.project_id))?.isInvalidated).toBe(false);
+    expect(client.getQueryState(keys.sprints(issue.project_id))?.isInvalidated).toBe(false);
+    expect(client.getQueryState(keys.releases(issue.project_id))?.isInvalidated).toBe(false);
+    disconnect();
+  });
+
+  it("does not refresh project, sprint, or release counts on comments for uncached issues", async () => {
+    const issue = makeDetail({
+      ...makeIssue({ id: "i-uncached", updated_at: 100, sprint_id: "s1" }),
+      release_ids: ["r1"],
+    });
+    mockApi({ "GET /issues/i-uncached": issue });
+    const client = new QueryClient();
+    client.setQueryData(keys.projects("w"), []);
+    client.setQueryData(keys.project(issue.project_id), {});
+    client.setQueryData(keys.sprints(issue.project_id), []);
+    client.setQueryData(keys.releases(issue.project_id), []);
+    const disconnect = connectLive(client);
+    sockets[0]?.onopen?.();
+    const data = JSON.stringify({
+      kind: "comment.created",
+      workspace_id: "w",
+      project_id: issue.project_id,
+      issue_id: issue.id,
+    });
+    sockets[0]?.onmessage?.({ data });
+    await vi.advanceTimersByTimeAsync(200);
+    expect(client.getQueryState(keys.projects("w"))?.isInvalidated).toBe(false);
+    expect(client.getQueryState(keys.project(issue.project_id))?.isInvalidated).toBe(false);
+    expect(client.getQueryState(keys.sprints(issue.project_id))?.isInvalidated).toBe(false);
+    expect(client.getQueryState(keys.releases(issue.project_id))?.isInvalidated).toBe(false);
+    disconnect();
+  });
+
+  it("skips needs-you, pinned filters, activity, home, and search when the change cannot affect them", async () => {
+    const project = makeProject({ statuses: makeProjectDetail().statuses });
+    const todo = project.statuses.find((item) => item.category === "todo")?.id ?? "";
+    const issue = makeDetail({
+      ...makeIssue({
+        id: "i2",
+        project_id: project.id,
+        status_id: todo,
+        priority: "medium",
+        updated_at: 100,
+        waits_for_you: false,
+      }),
+      release_ids: [],
+      links: [],
+      urls: [],
+      files: [],
+    });
+    mockApi({ "GET /issues/i2": { ...issue, run_line: "step 2" } });
+    const client = new QueryClient();
+    client.setQueryData(keys.projects("w"), [project]);
+    client.setQueryData(keys.issue(issue.id), issue);
+    client.setQueryData(keys.needsYou("w"), { total: 0, items: [], github: [] });
+    client.setQueryData(keys.pinnedFilters("w"), [
+      {
+        id: "f1",
+        workspace_id: "w",
+        project_id: null,
+        owner_id: "u1",
+        name: "Urgent",
+        query: { priority: "urgent" },
+        is_shared: false,
+        count: 0,
+      },
+    ]);
+    client.setQueryData(keys.home("w"), {
+      week_from: "2026-12-21",
+      week_to: "2026-12-27",
+      this_week: [],
+      next: [],
+      activity: [],
+    });
+    client.setQueryData(keys.activity("w"), { pages: [], pageParams: [] });
+    client.setQueryData(keys.search("w", { q: "test" }), []);
+    const disconnect = connectLive(client);
+    sockets[0]?.onopen?.();
+    const data = JSON.stringify({
+      kind: "issue.updated",
+      workspace_id: "w",
+      project_id: issue.project_id,
+      issue_id: issue.id,
+    });
+    sockets[0]?.onmessage?.({ data });
+    await vi.advanceTimersByTimeAsync(200);
+    expect(client.getQueryState(keys.needsYou("w"))?.isInvalidated).toBe(false);
+    expect(client.getQueryState(keys.pinnedFilters("w"))?.isInvalidated).toBe(false);
+    expect(client.getQueryState(keys.home("w"))?.isInvalidated).toBe(false);
+    expect(client.getQueryState(keys.activity("w"))?.isInvalidated).toBe(false);
+    expect(client.getQueryState(keys.search("w", { q: "test" }))?.isInvalidated).toBe(false);
+    disconnect();
+  });
+
+  it("refreshes needs-you and pinned filters when an issue enters or leaves them", async () => {
+    const project = makeProject({ statuses: makeProjectDetail().statuses });
+    const todo = project.statuses.find((item) => item.category === "todo")?.id ?? "";
+    const issue = makeDetail({
+      ...makeIssue({
+        id: "i3",
+        project_id: project.id,
+        status_id: todo,
+        priority: "medium",
+        updated_at: 100,
+        waits_for_you: false,
+      }),
+      release_ids: [],
+      links: [],
+      urls: [],
+      files: [],
+    });
+    mockApi({
+      "GET /issues/i3": {
+        ...issue,
+        priority: "urgent",
+        waits_for_you: true,
+        waits_for: "question",
+        waits_since: 200,
+        updated_at: 200,
+      },
+    });
+    const client = new QueryClient();
+    client.setQueryData(keys.projects("w"), [project]);
+    client.setQueryData(keys.issue(issue.id), issue);
+    client.setQueryData(keys.needsYou("w"), { total: 0, items: [], github: [] });
+    client.setQueryData(keys.pinnedFilters("w"), [
+      {
+        id: "f1",
+        workspace_id: "w",
+        project_id: null,
+        owner_id: "u1",
+        name: "Urgent",
+        query: { priority: "urgent" },
+        is_shared: false,
+        count: 0,
+      },
+    ]);
+    const disconnect = connectLive(client);
+    sockets[0]?.onopen?.();
+    const data = JSON.stringify({
+      kind: "issue.updated",
+      workspace_id: "w",
+      project_id: issue.project_id,
+      issue_id: issue.id,
+    });
+    sockets[0]?.onmessage?.({ data });
+    await vi.advanceTimersByTimeAsync(200);
+    expect(client.getQueryState(keys.needsYou("w"))?.isInvalidated).toBe(true);
+    expect(client.getQueryState(keys.pinnedFilters("w"))?.isInvalidated).toBe(true);
+    expect(client.getQueryState(keys.search("w", { q: "test" }))).toBeUndefined();
+    disconnect();
+  });
+
+  it("does not put pinned filters into staleKeys on issue.moved", () => {
+    const stale = staleKeys({
+      kind: "issue.moved",
+      workspace_id: "w",
+      project_id: "p",
+      issue_id: "i",
+    });
+    expect(stale).not.toContainEqual(keys.pinnedFilters("w"));
   });
 
   it("waits long after having too many connections, though each one opens", () => {

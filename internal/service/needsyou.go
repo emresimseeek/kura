@@ -85,8 +85,18 @@ func (s *Service) NeedsYou(ctx context.Context, a Actor, workspaceID string) (Ne
 			return out, err
 		}
 	}
+	cand, err := needsYouCandidates(ctx, q, visible)
+	if err != nil {
+		return out, err
+	}
+	if len(cand) == 0 {
+		return out, nil
+	}
 	f := filter{args: []any{a.UserID, a.UserID}}
 	f.in("i.project_id", visible)
+	if len(cand) <= 1000 {
+		f.in("i.id", cand)
+	}
 	f.add("p.archived_at IS NULL AND i.resolved_at IS NULL AND i.archived_at IS NULL AND i.deleted_at IS NULL")
 	f.add("i.agent_state IS NOT NULL OR st.waits_for_person")
 	f.add(needsCaller, a.UserID, a.UserID, a.UserID, a.UserID)
@@ -140,6 +150,43 @@ func (s *Service) NeedsYou(ctx context.Context, a Actor, workspaceID string) (Ne
 		}
 		n.Issue = is
 		out.Items = append(out.Items, n)
+	}
+	return out, nil
+}
+
+// needsYouCandidates narrows the query using the partial issues_agent index and
+// waits_for_person statuses so neither database scans all open issues.
+func needsYouCandidates(ctx context.Context, q *store.Q, visible []string) ([]string, error) {
+	if len(visible) == 0 {
+		return nil, nil
+	}
+	var ids []string
+	// Omit project_id here so SQLite chooses the partial issues_agent index.
+	if err := q.Select(ctx, &ids, `SELECT id FROM issues WHERE agent_state IS NOT NULL AND resolved_at IS NULL AND archived_at IS NULL AND deleted_at IS NULL`); err != nil {
+		return nil, err
+	}
+	var waitStatuses []string
+	if err := q.SelectIn(ctx, &waitStatuses, `SELECT id FROM statuses WHERE project_id IN (?) AND waits_for_person`, visible); err != nil {
+		return nil, err
+	}
+	if len(waitStatuses) == 0 {
+		return ids, nil
+	}
+	var waiting []string
+	if err := q.SelectIn(ctx, &waiting, `SELECT id FROM issues WHERE project_id IN (?) AND status_id IN (?) AND resolved_at IS NULL AND archived_at IS NULL AND deleted_at IS NULL`, visible, waitStatuses); err != nil {
+		return nil, err
+	}
+	seen := make(map[string]bool, len(ids)+len(waiting))
+	out := make([]string, 0, len(ids)+len(waiting))
+	for _, id := range ids {
+		if !seen[id] {
+			seen[id], out = true, append(out, id)
+		}
+	}
+	for _, id := range waiting {
+		if !seen[id] {
+			seen[id], out = true, append(out, id)
+		}
 	}
 	return out, nil
 }

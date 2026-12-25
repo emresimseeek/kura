@@ -8,27 +8,39 @@ All notable changes are listed here. The format follows
 
 ### Added
 
-- Agents mark their own unread notifications as read with `mark_notifications_read` (scope `write`, `ids` or `all: true`), never reaching a person's,
-  another agent's, or another program name's notifications.
 - Agents add pictures and other files with `prepare_upload`. It gives an address for one upload that works for ten minutes, and the agent sends
   the file there with `curl`, without its key. The answer has the Markdown that shows the picture in a text.
-- `get_file` gives a one-use download link valid for ten minutes for files it cannot show inline, with a `curl` command that saves the file without
-  a key.
-- `get_task` and `claim_task` report `handover_count`, and `get_task` with `include` `handovers` lists all handover notes newest first within the
-  usual 12 KB limit.
-- Tool descriptions for Markdown text fields point to `create_page`, which lists supported mentions, page and issue links, checklists, tables,
-  callouts, `mermaid` diagrams, `issues` blocks and image widths.
+- `get_file` gives a download link for files that it cannot show, such as PDF, Office files and large pictures. It works once within ten minutes
+  and without a key.
+- Agents mark their own notifications as read with `mark_notifications_read`, some or all of them.
+- `get_task` and `claim_task` say how many handover notes a task has, and `get_task` with `include` `handovers` lists them, newest first.
+- `list_tasks` filters by custom fields and by `agent_state`, takes several values for a filter, and leaves out those that begin with `!`.
+- `get_task` and `claim_task` tell an agent in `assigned_by` when somebody else than its owner gave it the task.
 
 ### Changed
 
-- `search`, `get_release`, `list_tasks`, `list_task_comments`, `list_page_comments`, `list_task_activity`, `list_activity` and `list_notifications`
-  report `cut` with the next `offset`, `before` or `list_tasks` call when truncated; `search`, `list_task_comments` and `list_page_comments` accept `limit` and `offset`.
-- `list_tasks` accepts arrays and a leading `!` to exclude values on its list filters, adds `agent_state`, and filters by `custom_fields` by name or ID
-  (including `null` for empty and `{from, to, empty}`).
-- Panels, sheets, dialogs, menus, buttons, and drag-and-drop share one soft curve and duration set. The issue panel slides in and out from the
-  right, and dragged cards lift, lean with pointer speed, make room smoothly, and glide into place.
+- Panels, dialogs, menus and buttons move softly, with one curve and one set of durations. The issue panel slides in and out. On the board the
+  dragged card lifts and leans, the others make room, and it glides to its place. The system setting for reduced motion switches this off.
 - "Add file" on a wiki page puts pictures into the text. The list of files below a page or an issue has only those that the text does not show;
   on a page, pictures in it are shown and can be put into the text.
+- Lists for agents say in `cut` when they are not complete and how to read on. `search` and the lists of comments take `limit` and `offset`.
+- The tools tell agents once what a text can hold, such as mentions, links, tables, callouts and diagrams, and their descriptions are shorter.
+- `search` for agents gives 10 results and how many there are; `limit` asks for more. Answers name a thing once instead of repeating what the
+  agent asked for, which saves tokens.
+- Kura needs less memory while people and agents work: it gives memory back after each garbage collection. `GOMEMLIMIT` or `GOGC`
+  switch that off, see [Sizing](docs/install.md#sizing).
+- A change of one issue no longer loads whole lists again in open pages, and boards and reports load a fraction of what they did.
+- Notifications, "Needs you" and reports of large workspaces answer at least twice as fast.
+- Exports of large projects need about half the memory. The program is 5 MB smaller.
+- **Breaking:** Questions and plans of agents are answered by people in the web app, and no longer with an API key.
+
+### Security
+
+- Uploads are refused while they would leave too little free space for the database: 1 GiB or 5 % of the volume, whichever is smaller.
+- Names that people chose stand in quotation marks in messages to agents, so that a name is not read as an instruction.
+- Wrong upload and download links no longer keep valid ones from working.
+- Kura sends `Strict-Transport-Security` when its address begins with `https`.
+- The record of calls of a key has its uploads and downloads by link.
 
 ### Fixed
 
