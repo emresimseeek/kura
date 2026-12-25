@@ -105,6 +105,7 @@ function Releases() {
     <>
       <TopBar
         title={t("planning.release.title")}
+        howTo="releases"
         actions={
           writable && (
             <>
