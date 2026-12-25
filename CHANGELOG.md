@@ -9,6 +9,13 @@ All notable changes are listed here. The format follows
 ### Fixed
 
 - `kura runner pair` says when a proxy, CDN or firewall in front of Kura refused the request, instead of only `server answered 403`.
+- Failed CI prompts now extract the failed step and error lines instead of trailing service container logs, capped at 8 KB.
+- Jobs on outside issues can only read or change that issue, its family, and human-linked issues or pages; other items return 403.
+- Untrusted title and CI fences put the random tag on outer lines, keep check names and URLs inside, and warn on mid-job CI inputs.
+- MCP comments, handovers, pages, and versions now show the author's current role (`owner`, `manager`, `member`, `outside`, or `agent`).
+- Brain changes from a job that received a failed CI check log wait for owner approval.
+- Cleaning a worktree also removes Claude Code, Codex, and Antigravity transcripts without touching sign-in files (OpenCode stays shared).
+- When Kura's MCP tools are unreachable, a runner job fails with a clear message and pushes nothing instead of running from the title.
 
 ## [2.1.1] - 2026-12-25
 

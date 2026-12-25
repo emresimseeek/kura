@@ -5,8 +5,15 @@ package program
 
 import (
 	"context"
+	"errors"
 	"time"
 )
+
+// KuraMCPUnreachableDetail is the user-facing detail when Kura's MCP tools cannot be reached.
+const KuraMCPUnreachableDetail = "The Kura tools were not reachable."
+
+// ErrKuraMCPUnreachable is returned when a program cannot connect to Kura's MCP server.
+var ErrKuraMCPUnreachable = errors.New(KuraMCPUnreachableDetail)
 
 // The names of the programs, as agents have them in Kura.
 const (

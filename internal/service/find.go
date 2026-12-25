@@ -347,6 +347,9 @@ func (s *Service) searchPage(ctx context.Context, a Actor, workspaceID string, i
 	// since it was indexed.
 	var issues filter
 	issues.in("i.project_id", visible)
+	if err := s.outsideIssueFilter(ctx, q, a, &issues, "i.id"); err != nil {
+		return res, err
+	}
 
 	pages := filter{args: []any{a.UserID}}
 	pages.add("pg.deleted_at IS NULL")
@@ -358,6 +361,9 @@ func (s *Service) searchPage(ctx context.Context, a Actor, workspaceID string, i
 		var shared filter
 		shared.in("sp.project_id", visible)
 		pages.add("sp.project_id IS NULL OR "+shared.String(), shared.args...)
+	}
+	if err := s.outsidePageFilter(ctx, q, a, &pages, "pg.id"); err != nil {
+		return res, err
 	}
 	f.add("(i.id IS NOT NULL AND i.deleted_at IS NULL AND "+issues.String()+") OR d.page_id IN (SELECT pg.id FROM pages pg "+pageJoins+
 		" WHERE "+pages.String()+")", append(issues.args, pages.args...)...)
@@ -587,6 +593,16 @@ func (s *Service) Notifications(ctx context.Context, a Actor, in NotificationQue
 	if in.WorkspaceID != "" {
 		f.add("e.workspace_id = ?", in.WorkspaceID)
 	}
+	if a.outsideConfined() {
+		var oi, op filter
+		if err := s.outsideIssueFilter(ctx, q, a, &oi, "i.id"); err != nil {
+			return out, err
+		}
+		if err := s.outsidePageFilter(ctx, q, a, &op, "pg.id"); err != nil {
+			return out, err
+		}
+		f.add(oi.String()+" OR "+op.String(), append(oi.args, op.args...)...)
+	}
 	var cf filter
 	cf.add("n.read_at IS NULL")
 	cf.add("n.user_id = ?", a.UserID)
@@ -595,6 +611,16 @@ func (s *Service) Notifications(ctx context.Context, a Actor, in NotificationQue
 	}
 	if in.WorkspaceID != "" {
 		cf.add("e.workspace_id = ?", in.WorkspaceID)
+	}
+	if a.outsideConfined() {
+		var oi, op filter
+		if err := s.outsideIssueFilter(ctx, q, a, &oi, "i.id"); err != nil {
+			return out, err
+		}
+		if err := s.outsidePageFilter(ctx, q, a, &op, "pg.id"); err != nil {
+			return out, err
+		}
+		cf.add(oi.String()+" OR "+op.String(), append(oi.args, op.args...)...)
 	}
 	countSQL := `WITH plvl AS (
 		SELECT p.id, ` + levelSQL + ` AS l

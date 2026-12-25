@@ -566,6 +566,9 @@ func (s *Service) ReleaseNotes(ctx context.Context, a Actor, id string) (string,
 	if _, _, err := s.release(ctx, q, a, id, canRead); err != nil {
 		return "", err
 	}
+	if a.outsideConfined() {
+		return "", errOutsideScope
+	}
 	return draftNotes(ctx, q, id)
 }
 

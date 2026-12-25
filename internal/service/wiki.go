@@ -198,6 +198,9 @@ func (s *Service) anyPage(ctx context.Context, q *store.Q, a Actor, id string, n
 	if p.State == "draft" && sp.access < canWrite {
 		return Page{}, Space{}, errNotFound
 	}
+	if err := s.checkOutsidePage(ctx, q, a, id); err != nil {
+		return Page{}, Space{}, err
+	}
 	looksAt(ctx, sp.WorkspaceID, deref(sp.ProjectID), "", id)
 	return p, sp, nil
 }
@@ -266,6 +269,9 @@ func (s *Service) issuePages(ctx context.Context, q *store.Q, a Actor, issueID s
 	f.add(pageVisible)
 	if a.limited() {
 		f.in("sp.project_id", a.Projects)
+	}
+	if err := s.outsidePageFilter(ctx, q, a, &f, "pg.id"); err != nil {
+		return nil, err
 	}
 	var found []struct {
 		PageRef
@@ -340,6 +346,9 @@ func (s *Service) Pages(ctx context.Context, a Actor, spaceID string, archived b
 	if sp.access < canWrite {
 		f.add("pg.state <> 'draft'")
 	}
+	if err := s.outsidePageFilter(ctx, q, a, &f, "pg.id"); err != nil {
+		return nil, err
+	}
 	var out []PageNode
 	if err := q.Select(ctx, &out, `SELECT `+nodeColumns+` FROM pages pg WHERE `+f.String()+` ORDER BY pg.rank, pg.id`, f.args...); err != nil {
 		return nil, err
@@ -401,6 +410,9 @@ func (s *Service) linkedFrom(ctx context.Context, q *store.Q, a Actor, id string
 	f.add(pageVisible)
 	if a.limited() {
 		f.in("sp.project_id", a.Projects)
+	}
+	if err := s.outsidePageFilter(ctx, q, a, &f, "pg.id"); err != nil {
+		return nil, err
 	}
 	var out []PageNode
 	if err := q.Select(ctx, &out, `SELECT `+nodeColumns+` FROM page_links l JOIN pages pg ON pg.id = l.from_page_id `+pageJoins+
@@ -493,6 +505,9 @@ type NewPageInput struct {
 }
 
 func (s *Service) CreatePage(ctx context.Context, a Actor, spaceID string, in NewPageInput) (PageDetail, error) {
+	if a.outsideConfined() {
+		return PageDetail{}, errOutsideScope
+	}
 	now := s.clock().UnixMilli()
 	p := Page{PageNode: PageNode{ID: store.NewID(), SpaceID: spaceID, State: "published", UpdatedAt: now, Revision: 1},
 		CreatedBy: &a.UserID, UpdatedBy: &a.UserID, CreatedAt: now}
@@ -1247,8 +1262,8 @@ func (s *Service) LinkPageIssue(ctx context.Context, a Actor, id, ref string) er
 		if is.DeletedAt != nil {
 			return fail(409, "deleted", "The issue is in the trash. Restore it first")
 		}
-		return q.Exec(ctx, `INSERT INTO page_issues (page_id, issue_id, origin, created_at) VALUES (?, ?, 'manual', ?)
-			ON CONFLICT (page_id, issue_id) DO UPDATE SET origin = 'manual' WHERE page_issues.origin = 'mention'`, id, is.ID, store.Now())
+		return q.Exec(ctx, `INSERT INTO page_issues (page_id, issue_id, origin, created_by, created_at) VALUES (?, ?, 'manual', ?, ?)
+			ON CONFLICT (page_id, issue_id) DO UPDATE SET origin = 'manual', created_by = ? WHERE page_issues.origin = 'mention'`, id, is.ID, optional(a.UserID), store.Now(), optional(a.UserID))
 	})
 }
 

@@ -68,6 +68,14 @@ func (s *Service) ProjectJobs(ctx context.Context, a Actor, projectID string, qr
 	var where strings.Builder
 	where.WriteString("WHERE j.project_id = ?")
 	args = append(args, projectID)
+	if a.outsideConfined() {
+		var jf filter
+		if err := s.outsideIssueFilter(ctx, q, a, &jf, "j.issue_id"); err != nil {
+			return out, err
+		}
+		where.WriteString(" AND " + jf.String())
+		args = append(args, jf.args...)
+	}
 	if acc.Level < canWrite {
 		// Talk jobs are visible only to writers/managers of the project or the agent owner.
 		where.WriteString(" AND (j.issue_id IS NOT NULL OR EXISTS (SELECT 1 FROM users u WHERE u.id = j.agent_id AND u.owner_id = ?))")

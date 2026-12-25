@@ -107,6 +107,9 @@ func (s *Service) ClaimNext(ctx context.Context, a Actor, projectID string, in C
 		if a.Kind == "agent" {
 			f.add(notOutside)
 		}
+		if err := s.outsideIssueFilter(ctx, q, a, &f, "i.id"); err != nil {
+			return Claim{}, err
+		}
 		if len(tried) > 0 {
 			var again filter
 			again.in("i.id", tried)

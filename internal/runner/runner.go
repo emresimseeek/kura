@@ -1602,6 +1602,14 @@ func (r *Runner) saveWorktreeRecord(rec worktreeRecord) {
 			if rec.RemoteOID == "" {
 				rec.RemoteOID = prev.RemoteOID
 			}
+			if rec.ProjectID == "" {
+				rec.ProjectID = prev.ProjectID
+			}
+			for _, tr := range prev.Transcripts {
+				if !slices.Contains(rec.Transcripts, tr) {
+					rec.Transcripts = append(rec.Transcripts, tr)
+				}
+			}
 			if rec.MergeSecondParent == "" && len(rec.ConflictFiles) == 0 {
 				rec.MergeSecondParent = prev.MergeSecondParent
 				rec.ConflictFiles = slices.Clone(prev.ConflictFiles)
@@ -1611,6 +1619,25 @@ func (r *Runner) saveWorktreeRecord(rec worktreeRecord) {
 	r.worktrees[key] = rec
 	if err := saveWorktrees(r.stateDir, r.worktrees); err != nil {
 		r.log.Warn("could not save worktree index", "err", err)
+	}
+}
+
+func (r *Runner) hasWorktreeRecord(wtKey string) bool {
+	r.wtMu.Lock()
+	defer r.wtMu.Unlock()
+	_, ok := r.worktrees[wtKey]
+	return ok
+}
+
+// removeTranscripts deletes what the programs saved about a removed worktree. Call it before
+// endClean, so that no new job of the same issue has begun yet.
+func (r *Runner) removeTranscripts(rec worktreeRecord) {
+	wtPath, err := r.repo.WorktreePath(rec.storageKey())
+	if err != nil {
+		return
+	}
+	for _, tr := range rec.Transcripts {
+		program.RemoveTranscript(tr.Program, r.opts.Dir, rec.ProjectID, wtPath, tr.SessionID)
 	}
 }
 
@@ -1886,6 +1913,9 @@ func (r *Runner) cleanupWorktreesTo(ctx context.Context, forceLimit bool, limitB
 			continue
 		}
 		removed, _, reason, err := removeRec(rec)
+		if removed {
+			r.removeTranscripts(rec)
+		}
 		r.endClean(key, done)
 		if removed {
 			if !rec.isReview() {
@@ -1953,6 +1983,9 @@ func (r *Runner) cleanupWorktreesTo(ctx context.Context, forceLimit bool, limitB
 				continue
 			}
 			removed, freed, reason, rmErr := removeRec(rec)
+			if removed {
+				r.removeTranscripts(rec)
+			}
 			r.endClean(key, done)
 			if removed {
 				if !rec.isReview() {

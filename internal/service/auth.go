@@ -1415,14 +1415,24 @@ func (s *Service) keyActor(ctx context.Context, where, lookup, via, ip string) (
 			return Actor{}, err
 		}
 		var job struct {
-			ID        string `db:"id"`
-			ProjectID string `db:"project_id"`
+			ID           string  `db:"id"`
+			ProjectID    string  `db:"project_id"`
+			IssueID      *string `db:"issue_id"`
+			OutsideIssue bool    `db:"outside_issue"`
 		}
-		err = q.Get(ctx, &job, `SELECT id, project_id FROM agent_jobs
+		err = q.Get(ctx, &job, `SELECT id, project_id, issue_id, outside_issue FROM agent_jobs
 			WHERE key_id = ? AND agent_id = ? AND (state = 'running' OR (state = 'queued' AND handed_at IS NOT NULL))
 			ORDER BY id DESC LIMIT 1`, row.KeyID, row.ID)
 		if err == nil {
-			a.JobID, a.JobProjectID = job.ID, job.ProjectID
+			a.JobID, a.JobProjectID, a.JobIssueID = job.ID, job.ProjectID, deref(job.IssueID)
+			if a.JobIssueID != "" {
+				a.JobOutside = job.OutsideIssue
+				if !a.JobOutside {
+					if a.JobOutside, err = issueFromOutsideSource(ctx, q, a.JobIssueID); err != nil {
+						return Actor{}, err
+					}
+				}
+			}
 		} else if !store.NotFound(err) {
 			return Actor{}, err
 		}

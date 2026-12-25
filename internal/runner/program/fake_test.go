@@ -243,6 +243,11 @@ func fakeClaudeStream(args []string, mode string) int {
 	mcpServers := []any{
 		map[string]any{"name": "kura", "status": "connected"},
 	}
+	if mode == "broken-kura-mcp" {
+		mcpServers = []any{
+			map[string]any{"name": "kura", "status": "failed"},
+		}
+	}
 	if mode == "broken-doc-mcp" {
 		mcpServers = append(mcpServers, map[string]any{"name": "context7", "status": "failed"})
 	}
@@ -255,6 +260,15 @@ func fakeClaudeStream(args []string, mode string) int {
 
 	switch mode {
 	case "eof-no-result":
+		return 0
+	case "broken-kura-mcp":
+		writeLine(os.Stdout, map[string]any{
+			"type":       "result",
+			"subtype":    "success",
+			"is_error":   false,
+			"result":     "should never run",
+			"session_id": "s-kura-fail",
+		})
 		return 0
 	case "broken-doc-mcp":
 		writeLine(os.Stdout, map[string]any{

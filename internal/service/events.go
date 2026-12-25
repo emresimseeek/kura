@@ -650,7 +650,13 @@ func (s *Service) ActivityPage(ctx context.Context, a Actor, workspaceID string,
 	f.add("e.workspace_id = ?", workspaceID)
 	var issues, pages filter
 	issues.in("i.project_id", visible)
+	if err := s.outsideIssueFilter(ctx, q, a, &issues, "i.id"); err != nil {
+		return nil, false, err
+	}
 	pages.in("sp.project_id", visible)
+	if err := s.outsidePageFilter(ctx, q, a, &pages, "pg.id"); err != nil {
+		return nil, false, err
+	}
 	where := pages.String()
 	if in.ProjectID == "" && !a.limited() {
 		where += " OR sp.project_id IS NULL"

@@ -134,7 +134,7 @@ came back in or from another workspace. With `dates` `on`, `dates_since` counts 
 | `spaces` | id, workspace_id, project_id (nullable, unique), name, vouched (default false), created_at, updated_at |
 | `pages` | id, space_id, parent_id, title, icon, body, state (`draft`, `published`), template_id (null when it had none or the template was deleted), standard_missing (as in `issues`), created_by, updated_by, rank, revision, archived_at, deleted_at, confirmed_at, confirmed_by, confirmed_revision (null with confirmed_at; lower than revision once the title or text changed), replaced_by (a page, never itself), created_at, updated_at |
 | `page_revisions` | (page_id, revision) PK, title, body, author_id, imported_name, note, created_at. Holds every version, the current one included. Of ticked checkboxes that follow each other only the last one stays, so numbers can be missing |
-| `page_issues` | (page_id, issue_id) PK, origin (`mention`, `manual`, `created_from`), created_at. `manual` and `created_from` go before `mention` |
+| `page_issues` | (page_id, issue_id) PK, origin (`mention`, `manual`, `created_from`), created_by (nullable user FK, ON DELETE SET NULL), created_at. `manual` and `created_from` go before `mention` |
 | `page_links` | (from_page_id, to_page_id) PK. Drives the "linked from" list |
 | `page_templates` | id, workspace_id, project_id (null = whole workspace), name, icon, body, required_sections (JSON list of headings), rank, created_by, created_at, updated_at |
 
@@ -143,7 +143,7 @@ project. Whatever moves from there marks the new space too. See moving a project
 
 Every project gets a space, and every workspace has exactly one space without a
 project, for example for a handbook. Mentions in a page body maintain
-`page_issues` and `page_links` when the page is saved.
+`page_issues` and `page_links` when the page is saved. `agent_jobs.outside_issue` records whether a job started on an issue from outside so its job-key confinement stays in effect for the whole job.
 
 Foreign keys remove child pages with their parent. Pages are therefore trashed
 and restored as described in docs/api.md, so that removing a page from the trash

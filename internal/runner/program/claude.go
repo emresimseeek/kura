@@ -577,6 +577,7 @@ type claudeSession struct {
 	lastErrDetail      string
 	lastErrUntil       time.Time
 	lastErrSessionFull bool
+	kuraMCPFailed      bool
 	mcpWarned          map[string]bool
 	readErr            error
 	toolNames          map[string]string
@@ -786,6 +787,13 @@ func (s *claudeSession) handleLine(line []byte) error {
 							At:     now,
 							Failed: true,
 						})
+						if srv.Name == claudeMCPServerName {
+							s.mu.Lock()
+							s.kuraMCPFailed = true
+							s.mu.Unlock()
+							s.proc.Stop(defaultStopGrace)
+							return nil
+						}
 					}
 				}
 			}
@@ -1096,10 +1104,17 @@ func (s *claudeSession) buildResult(waitErr error) Result {
 	lastDetail := s.lastErrDetail
 	lastUntil := s.lastErrUntil
 	lastSessionFull := s.lastErrSessionFull
+	kuraMCPFailed := s.kuraMCPFailed
 	readErr := s.readErr
 	s.mu.Unlock()
 
 	res := Result{Usage: usage}
+
+	if kuraMCPFailed {
+		res.Outcome = Failed
+		res.Detail = KuraMCPUnreachableDetail
+		return res
+	}
 
 	if stopping || s.ctx.Err() != nil {
 		res.Outcome = Stopped

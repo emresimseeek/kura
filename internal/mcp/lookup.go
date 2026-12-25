@@ -23,6 +23,8 @@ type call struct {
 	metaByID     map[string]service.Project
 	names        map[string]map[string]string
 	checkedNames map[string]map[string]bool
+	roles        map[string]map[string]string
+	checkedRoles map[string]map[string]bool
 	labelList    map[string][]service.Label
 	sprintList   map[string][]service.Sprint
 	shipList     map[string][]service.Release
@@ -304,6 +306,58 @@ func (c *call) peopleFor(ctx context.Context, workspaceID string, ids ...string)
 		maps.Copy(c.names[workspaceID], found)
 	}
 	return c.names[workspaceID], nil
+}
+
+// authorRoles maps user IDs to their current role in the workspace/project
+// ("owner", "manager", "member", "outside", or "agent").
+func (c *call) authorRoles(ctx context.Context, workspaceID, projectID string, ids ...string) (map[string]string, error) {
+	key := workspaceID + "\x00" + projectID
+	seen := c.checkedRoles[key]
+	var missing []string
+	for _, id := range ids {
+		if id == "" || seen[id] {
+			continue
+		}
+		if seen == nil {
+			if c.checkedRoles == nil {
+				c.checkedRoles = map[string]map[string]bool{}
+			}
+			seen = map[string]bool{}
+			c.checkedRoles[key] = seen
+		}
+		seen[id] = true
+		missing = append(missing, id)
+	}
+	if len(missing) > 0 {
+		found, err := c.s.AuthorRoles(ctx, c.a, workspaceID, projectID, missing)
+		if err != nil {
+			for _, id := range missing {
+				delete(seen, id)
+			}
+			return nil, err
+		}
+		if c.roles == nil {
+			c.roles = map[string]map[string]string{}
+		}
+		if c.roles[key] == nil {
+			c.roles[key] = map[string]string{}
+		}
+		maps.Copy(c.roles[key], found)
+	}
+	return c.roles[key], nil
+}
+
+func authorRole(roles map[string]string, id, imported *string) string {
+	if id == nil {
+		if imported != nil {
+			return "outside"
+		}
+		return ""
+	}
+	if r := roles[*id]; r != "" {
+		return r
+	}
+	return "outside"
 }
 
 // person turns a name, email address, ID or "me" into a user ID. "none" and

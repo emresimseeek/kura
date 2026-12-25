@@ -55,6 +55,9 @@ func (s *Service) SimilarIssues(ctx context.Context, a Actor, projectID, title s
 	f := filter{args: []any{arg}}
 	f.add("m.kind = 'issue'")
 	f.add(openHere, projectID)
+	if err := s.outsideIssueFilter(ctx, q, a, &f, "i.id"); err != nil {
+		return nil, err
+	}
 	var left filter
 	if except = slices.DeleteFunc(slices.Clone(except), func(id string) bool { return id == "" }); len(except) > 0 {
 		left.in("i.id", except)
@@ -72,6 +75,9 @@ func (s *Service) SimilarIssues(ctx context.Context, a Actor, projectID, title s
 	}
 	others := filter{}
 	others.add(openHere, projectID)
+	if err := s.outsideIssueFilter(ctx, q, a, &others, "i.id"); err != nil {
+		return nil, err
+	}
 	if len(except) > 0 {
 		others.add("NOT ("+left.String()+")", left.args...)
 	}

@@ -153,6 +153,9 @@ func (s *Service) ProjectSkills(ctx context.Context, a Actor, projectID string) 
 	} else {
 		f.add("(sp.project_id = ? OR (sp.workspace_id = ? AND sp.project_id IS NULL))", projectID, acc.Project.WorkspaceID)
 	}
+	if err := s.outsidePageFilter(ctx, q, a, &f, "pg.id"); err != nil {
+		return nil, err
+	}
 	out := []SkillPage{}
 	if err := q.Select(ctx, &out, `SELECT pg.id, pg.space_id, sp.project_id, pg.title, pg.skill_line, pg.revision, pg.skill_approved_revision, pg.updated_at
 		FROM pages pg JOIN spaces sp ON sp.id = pg.space_id

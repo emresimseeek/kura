@@ -141,15 +141,26 @@ type WorkflowRun struct {
 	URL          string `json:"html_url"`
 }
 
+// WorkflowJobStep is one step inside a GitHub Actions workflow job.
+type WorkflowJobStep struct {
+	Name        string `json:"name"`
+	Status      string `json:"status"`
+	Conclusion  string `json:"conclusion"`
+	Number      int    `json:"number"`
+	StartedAt   string `json:"started_at"`
+	CompletedAt string `json:"completed_at"`
+}
+
 // WorkflowJob is one job inside a GitHub Actions workflow run.
 type WorkflowJob struct {
-	ID         int64  `json:"id"`
-	RunID      int64  `json:"run_id"`
-	Name       string `json:"name"`
-	HeadSHA    string `json:"head_sha"`
-	Status     string `json:"status"`
-	Conclusion string `json:"conclusion"`
-	URL        string `json:"html_url"`
+	ID         int64             `json:"id"`
+	RunID      int64             `json:"run_id"`
+	Name       string            `json:"name"`
+	HeadSHA    string            `json:"head_sha"`
+	Status     string            `json:"status"`
+	Conclusion string            `json:"conclusion"`
+	URL        string            `json:"html_url"`
+	Steps      []WorkflowJobStep `json:"steps"`
 }
 
 // CheckSuites lists check suites for ref (a commit SHA, branch, or tag).
@@ -261,18 +272,31 @@ func (c *Client) JobLog(ctx context.Context, repo string, jobID int64, maxTailBy
 	if maxTailBytes <= 0 {
 		return "", nil
 	}
+	var out string
+	err := c.fetchJobLog(ctx, repo, jobID, func(r io.Reader) error {
+		tb := &tailBuffer{cap: maxTailBytes}
+		if _, err := io.Copy(tb, r); err != nil {
+			return err
+		}
+		out = string(tb.buf)
+		return nil
+	})
+	return out, err
+}
+
+func (c *Client) fetchJobLog(ctx context.Context, repo string, jobID int64, read func(io.Reader) error) error {
 	target, err := path(repo, "/actions/jobs/"+strconv.FormatInt(jobID, 10)+"/logs")
 	if err != nil {
-		return "", err
+		return err
 	}
 	c.calls.Lock()
 	defer c.calls.Unlock()
 	if err := c.waiting(restLimit); err != nil {
-		return "", err
+		return err
 	}
 	token, err := c.signer.token(ctx)
 	if err != nil {
-		return "", err
+		return err
 	}
 	httpClient := c.api.client()
 	httpClient.CheckRedirect = func(*http.Request, []*http.Request) error {
@@ -286,7 +310,7 @@ func (c *Client) JobLog(ctx context.Context, repo string, jobID int64, maxTailBy
 	for hops := 0; hops <= maxLogRedirect; hops++ {
 		req, err := http.NewRequestWithContext(timed, http.MethodGet, current, nil)
 		if err != nil {
-			return "", &Error{Kind: Refused, Message: "the address is not valid"}
+			return &Error{Kind: Refused, Message: "the address is not valid"}
 		}
 		req.Header.Set("User-Agent", "Kura")
 		if sendToken {
@@ -299,25 +323,23 @@ func (c *Client) JobLog(ctx context.Context, repo string, jobID int64, maxTailBy
 		res, err := httpClient.Do(req)
 		if err != nil {
 			if ctx.Err() != nil {
-				return "", ctx.Err()
+				return ctx.Err()
 			}
 			if e, ok := errors.AsType[*url.Error](err); ok {
 				err = e.Err
 			}
-			return "", down(short(err.Error()))
+			return down(short(err.Error()))
 		}
-		if sendToken {
-			if res.StatusCode >= 300 && res.StatusCode < 400 {
-				loc := res.Header.Get("Location")
-				_ = res.Body.Close()
-				next, parseErr := url.Parse(loc)
-				if parseErr != nil || !allowedLogURL(next) {
-					return "", &Error{Kind: Refused, Message: "the log redirect address is not allowed"}
-				}
-				current = next.String()
-				sendToken = false
-				continue
+		if sendToken && res.StatusCode >= 300 && res.StatusCode < 400 {
+			loc := res.Header.Get("Location")
+			_ = res.Body.Close()
+			next, parseErr := url.Parse(loc)
+			if parseErr != nil || !allowedLogURL(next) {
+				return &Error{Kind: Refused, Message: "the log redirect address is not allowed"}
 			}
+			current = next.String()
+			sendToken = false
+			continue
 		}
 		defer res.Body.Close()
 		if res.StatusCode < 200 || res.StatusCode > 299 {
@@ -325,16 +347,15 @@ func (c *Client) JobLog(ctx context.Context, repo string, jobID int64, maxTailBy
 			if sendToken {
 				c.note(restLimit, res.Header, err)
 			}
-			return "", err
+			return err
 		}
-		tb := &tailBuffer{cap: maxTailBytes}
-		if _, err := io.Copy(tb, io.LimitReader(res.Body, maxLogDownload)); err != nil {
+		if err := read(io.LimitReader(res.Body, maxLogDownload)); err != nil {
 			if ctx.Err() != nil {
-				return "", ctx.Err()
+				return ctx.Err()
 			}
-			return "", down("the log could not be read")
+			return down("the log could not be read")
 		}
-		return string(tb.buf), nil
+		return nil
 	}
-	return "", &Error{Kind: Refused, Message: "too many log redirects"}
+	return &Error{Kind: Refused, Message: "too many log redirects"}
 }

@@ -57,6 +57,8 @@ type Actor struct {
 	// Set for active runner job keys only.
 	JobID        string
 	JobProjectID string
+	JobIssueID   string
+	JobOutside   bool
 	// forAgent is set where Kura acts because of what an agent did. What a plan or a stop
 	// keeps from the agent, Kura does not do in its place then.
 	forAgent bool

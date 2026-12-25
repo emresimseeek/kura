@@ -82,15 +82,16 @@ func (c *call) nodeOf(ctx context.Context, p service.PageNode) (pageNode, error)
 
 type pageDetail struct {
 	pageNode
-	SpaceID    string    `json:"space_id"`
-	Body       string    `json:"body"`
-	Revision   int64     `json:"revision"`
-	CreatedAt  string    `json:"created_at"`
-	UpdatedBy  string    `json:"updated_by,omitempty"`
-	Labels     []string  `json:"labels,omitempty"`
-	Tasks      []taskRef `json:"tasks,omitempty"`
-	LinkedFrom []pageRef `json:"linked_from,omitempty"`
-	Files      []file    `json:"files,omitempty"`
+	SpaceID       string    `json:"space_id"`
+	Body          string    `json:"body"`
+	Revision      int64     `json:"revision"`
+	CreatedAt     string    `json:"created_at"`
+	UpdatedBy     string    `json:"updated_by,omitempty"`
+	UpdatedByRole string    `json:"updated_by_role,omitempty"`
+	Labels        []string  `json:"labels,omitempty"`
+	Tasks         []taskRef `json:"tasks,omitempty"`
+	LinkedFrom    []pageRef `json:"linked_from,omitempty"`
+	Files         []file    `json:"files,omitempty"`
 }
 
 // space finds a wiki by its ID.
@@ -161,8 +162,12 @@ func (c *call) page(ctx context.Context, p service.PageDetail) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	roles, err := c.authorRoles(ctx, sp.WorkspaceID, deref(sp.ProjectID), deref(p.UpdatedBy))
+	if err != nil {
+		return nil, err
+	}
 	out := pageDetail{pageNode: nodeView(people, p.PageNode), SpaceID: p.SpaceID, Body: p.Body, Revision: p.Revision, CreatedAt: at(p.CreatedAt),
-		UpdatedBy: credited(people, p.UpdatedBy, p.Imported)}
+		UpdatedBy: credited(people, p.UpdatedBy, p.Imported), UpdatedByRole: authorRole(roles, p.UpdatedBy, p.Imported)}
 	out.Note = readInstead(p.ReplacedBy)
 	if len(p.LabelIDs) > 0 {
 		labels, err := c.labels(ctx, sp.WorkspaceID)
@@ -225,12 +230,13 @@ func (p textParts) change() (c service.TextChange) {
 }
 
 type version struct {
-	Revision  int64  `json:"revision"`
-	Title     string `json:"title"`
-	Author    string `json:"author,omitempty"`
-	Note      string `json:"note,omitempty"`
-	CreatedAt string `json:"created_at"`
-	Body      string `json:"body,omitempty"`
+	Revision   int64  `json:"revision"`
+	Title      string `json:"title"`
+	Author     string `json:"author,omitempty"`
+	AuthorRole string `json:"author_role,omitempty"`
+	Note       string `json:"note,omitempty"`
+	CreatedAt  string `json:"created_at"`
+	Body       string `json:"body,omitempty"`
 }
 
 type onePage struct {
@@ -444,8 +450,8 @@ func (t *toolset) pages() {
 			if err != nil {
 				return nil, err
 			}
-			view := func(people map[string]string, r service.Revision) version {
-				return version{r.Revision, r.Title, credited(people, r.AuthorID, r.Imported), r.Note, at(r.CreatedAt), deref(r.Body)}
+			view := func(people, roles map[string]string, r service.Revision) version {
+				return version{r.Revision, r.Title, credited(people, r.AuthorID, r.Imported), authorRole(roles, r.AuthorID, r.Imported), r.Note, at(r.CreatedAt), deref(r.Body)}
 			}
 			if in.Revision != nil {
 				r, err := c.s.PageRevision(ctx, c.a, p.ID, *in.Revision)
@@ -456,7 +462,11 @@ func (t *toolset) pages() {
 				if err != nil {
 					return nil, err
 				}
-				return view(people, r), nil
+				roles, err := c.authorRoles(ctx, sp.WorkspaceID, deref(sp.ProjectID), deref(r.AuthorID))
+				if err != nil {
+					return nil, err
+				}
+				return view(people, roles, r), nil
 			}
 			all, err := c.s.PageRevisions(ctx, c.a, p.ID)
 			if err != nil {
@@ -470,9 +480,13 @@ func (t *toolset) pages() {
 			if err != nil {
 				return nil, err
 			}
+			roles, err := c.authorRoles(ctx, sp.WorkspaceID, deref(sp.ProjectID), ids...)
+			if err != nil {
+				return nil, err
+			}
 			out := []version{}
 			for _, r := range all {
-				out = append(out, view(people, r))
+				out = append(out, view(people, roles, r))
 			}
 			return map[string]any{"versions": out}, nil
 		})
@@ -492,7 +506,7 @@ func (t *toolset) pages() {
 			if err != nil {
 				return nil, err
 			}
-			return c.comments(ctx, sp.WorkspaceID, "", p.ID, in.pageArgs)
+			return c.comments(ctx, sp.WorkspaceID, deref(sp.ProjectID), "", p.ID, in.pageArgs)
 		})
 	type pageComment struct {
 		PageID  string `json:"page_id"`

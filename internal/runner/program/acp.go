@@ -636,6 +636,9 @@ func (s *acpSession) handshake(ctx context.Context) error {
 					s.proc.Stop(defaultStopGrace)
 					return nil
 				}
+				if isKuraMCPError(retryErr) {
+					return fmt.Errorf("%w: %s %s: %v", ErrKuraMCPUnreachable, s.cfg.name, method, retryErr)
+				}
 				return fmt.Errorf("%s %s: %w", s.cfg.name, method, retryErr)
 			}
 			s.mu.Lock()
@@ -648,6 +651,9 @@ func (s *acpSession) handshake(ctx context.Context) error {
 				Failed: true,
 			})
 		} else {
+			if isKuraMCPError(err) {
+				return fmt.Errorf("%w: %s %s: %v", ErrKuraMCPUnreachable, s.cfg.name, method, err)
+			}
 			return fmt.Errorf("%s %s: %w", s.cfg.name, method, err)
 		}
 	}

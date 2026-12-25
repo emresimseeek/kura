@@ -2747,16 +2747,23 @@ func (s *Service) handoffJob(ctx context.Context, ra RunnerActor, seq, now int64
 		if err != nil {
 			return err
 		}
+		outsideIssue := false
+		if j.IssueID != nil {
+			outsideIssue, err = issueFromOutsideSource(ctx, q, *j.IssueID)
+			if err != nil {
+				return err
+			}
+		}
 		brainStats.NewSession = newSession
 		brainStats.Outside = outside
 
 		if err := q.Exec(ctx, `UPDATE agent_jobs SET attempt = ?, program = ?, key_id = ?, repo_id = ?, branch = ?, head_sha = ?, handed_at = ?, handed_seq = ?,
 			brain_role_bytes = ?, brain_common_bytes = ?, brain_project_bytes = ?, brain_task_bytes = ?, brain_skills_bytes = ?,
-			brain_new_session = ?, brain_outside = ?, wait_cause = '',
+			brain_new_session = ?, brain_outside = ?, outside_issue = (outside_issue OR ?), wait_cause = '',
 			detail = CASE WHEN detail IN (?, ?, ?, ?, ?, ?) OR wait_cause IN (?, ?, ?, ?, ?) THEN '' ELSE detail END WHERE id = ?`,
 			attempt, setup.Program, keyID, optional(chosenRepoID), chosenBranch, headSHA, now, seq,
 			brainStats.RoleBytes, brainStats.CommonBytes, brainStats.ProjectBytes, brainStats.TaskBytes, brainStats.SkillsBytes,
-			brainStats.NewSession, brainStats.Outside,
+			brainStats.NewSession, brainStats.Outside, outsideIssue,
 			waitBlocker, waitBacklog, waitIssueBusy, waitDayLimit, waitMonthLimit, waitQuietHours,
 			waitCauseSignedOut, waitCauseProgramMissing, waitCauseLimit, waitCauseDayLimit, waitCauseMonthLimit, j.ID); err != nil {
 			if store.Conflict(err) {
@@ -4636,7 +4643,10 @@ func inputText(kind, issueKey, body, authorName string) string {
 		}
 		return fmt.Sprintf("Message from %s:\n%s", name, body)
 	}
-	if oneOf(kind, "ci", "conflict", "pr_comment") && body != "" {
+	if kind == "ci" && body != "" {
+		return ciInputWarning + "\n\n" + body
+	}
+	if oneOf(kind, "conflict", "pr_comment") && body != "" {
 		return body
 	}
 	switch kind {
