@@ -109,6 +109,7 @@ func claudeEnv(extra []string, key string, ext []MCPServer, buildMCP *LocalMCPSe
 	parts := append(envFromHost("CLAUDE_CONFIG_DIR", claudeOAuthTokenEnvVar),
 		"ENABLE_CLAUDEAI_MCP_SERVERS=false",
 		"CLAUDE_CODE_DISABLE_AUTO_MEMORY=1",
+		"DISABLE_AUTOUPDATER=1",
 		"MCP_TIMEOUT="+claudeMCPTimeoutMs,
 	)
 	groups := [][]string{parts, extra}

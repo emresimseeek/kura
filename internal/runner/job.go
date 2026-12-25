@@ -2037,13 +2037,20 @@ func (j *runningJob) flushOnce(ctx context.Context) error {
 
 func (j *runningJob) touchSessionDir() {
 	projID := program.SessionProjectID(j.job.Project.ID, j.job.Project.Key)
+	if projID == "" {
+		return
+	}
+	now := j.runner.now()
+	homeDir := filepath.Join(j.runner.stateDir, "sessions", projID, "home")
+	if st, err := os.Stat(homeDir); err == nil && st.IsDir() {
+		_ = os.Chtimes(homeDir, now, now)
+	}
 	slug := program.ProgramSlug(j.job.Program)
-	if projID == "" || slug == "" {
+	if slug == "" {
 		return
 	}
 	dir := filepath.Join(j.runner.stateDir, "sessions", projID, slug)
 	if st, err := os.Stat(dir); err == nil && st.IsDir() {
-		now := j.runner.now()
 		_ = os.Chtimes(dir, now, now)
 	}
 }

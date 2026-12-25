@@ -20,129 +20,248 @@ func TestBuildWallArgsPure(t *testing.T) {
 		RunnerDirs:  []string{"/data/runner"},
 		TmpDir:      "/data/runner/jobs/j1/tmp",
 		CoverVarTmp: true,
-		CoverDirs:   []string{"/data/.codex", "/data/.ssh"},
-		CoverFiles:  []string{"/data/.netrc"},
+		HomeDst:     "/data",
+		HomeSrc:     "/data/runner/state/sessions/proj-1/home",
+		CoverDirs:   []string{"/opt/other-secret"},
+		CoverFiles:  []string{"/opt/netrc"},
+		BindRODirs:  []string{"/data/.local/bin", "/data/runner/repos/demo.git"},
+		BindROFiles: []string{"/data/runner/jobs/j1/mcp.json"},
+		BindOwnDirs: []string{"/data/.claude"},
 		SessionMounts: []WallMount{
 			{Src: "/data/runner/state/sessions/proj-1/claude/projects", Dst: "/data/.claude/projects"},
 		},
-		BindRODirs:  []string{"/data/runner/repos/demo.git"},
+		OwnROMounts: []WallMount{
+			{Src: "/data/.claude/settings.json", Dst: "/data/.claude/settings.json", ReadOnly: true},
+		},
 		BindRWDirs:  []string{"/data/runner/work/APP-1"},
-		BindROFiles: []string{"/data/runner/jobs/j1/mcp.json"},
 		BindRWFiles: []string{"/data/runner/jobs/j1/build.sock"},
 		Chdir:       "/data/runner/work/APP-1",
 		InfoFD:      3,
-		Command:     "/usr/local/bin/claude",
+		Command:     "/data/.local/bin/claude",
 		Args:        []string{"-p"},
 	})
 	joined := strings.Join(args, " ")
 	for _, want := range []string{
 		"--unshare-user --unshare-pid --unshare-ipc",
-		"--bind / /",
+		"--ro-bind / /",
 		"--bind /data/runner/jobs/j1/tmp /tmp",
 		"--perms 1777 --tmpfs /var/tmp",
+		"--bind /data/runner/state/sessions/proj-1/home /data",
 		"--tmpfs /data/runner",
-		"--tmpfs /data/.codex",
-		"--tmpfs /data/.ssh",
-		"--ro-bind /dev/null /data/.netrc",
-		"--bind /data/runner/state/sessions/proj-1/claude/projects /data/.claude/projects",
+		"--tmpfs /opt/other-secret",
+		"--ro-bind /dev/null /opt/netrc",
+		"--ro-bind /data/.local/bin /data/.local/bin",
 		"--ro-bind /data/runner/repos/demo.git /data/runner/repos/demo.git",
-		"--bind /data/runner/work/APP-1 /data/runner/work/APP-1",
 		"--ro-bind /data/runner/jobs/j1/mcp.json /data/runner/jobs/j1/mcp.json",
+		"--bind /data/.claude /data/.claude",
+		"--bind /data/runner/state/sessions/proj-1/claude/projects /data/.claude/projects",
+		"--ro-bind /data/.claude/settings.json /data/.claude/settings.json",
+		"--bind /data/runner/work/APP-1 /data/runner/work/APP-1",
 		"--bind /data/runner/jobs/j1/build.sock /data/runner/jobs/j1/build.sock",
 		"--dev-bind /dev /dev --proc /proc --die-with-parent",
 		"--chdir /data/runner/work/APP-1",
 		"--info-fd 3",
-		"-- /usr/local/bin/claude -p",
+		"-- /data/.local/bin/claude -p",
 	} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("BuildWallArgs missing %q in:\n%s", want, joined)
 		}
 	}
 
-	// Ordering: runner dir tmpfs must come before re-binding work copy back in.
-	runnerIdx := slices.Index(args, "/data/runner")
-	workIdx := slices.Index(args, "/data/runner/work/APP-1")
-	if runnerIdx < 0 || workIdx < 0 || runnerIdx >= workIdx {
-		t.Fatalf("expected --tmpfs /data/runner before --bind workDir, got: %v", args)
+	idxSeq := func(subs ...string) {
+		t.Helper()
+		prev := -1
+		for _, s := range subs {
+			i := strings.Index(joined, s)
+			if i < 0 {
+				t.Fatalf("missing %q in %s", s, joined)
+			}
+			if i <= prev {
+				t.Fatalf("order wrong: %q (at %d) must follow previous (at %d) in:\n%s", s, i, prev, joined)
+			}
+			prev = i
+		}
 	}
+	idxSeq(
+		"--ro-bind / /",
+		"--bind /data/runner/state/sessions/proj-1/home /data",
+		"--tmpfs /data/runner",
+		"--ro-bind /data/.local/bin /data/.local/bin",
+		"--bind /data/.claude /data/.claude",
+		"--bind /data/runner/state/sessions/proj-1/claude/projects /data/.claude/projects",
+		"--ro-bind /data/.claude/settings.json /data/.claude/settings.json",
+		"--bind /data/runner/work/APP-1 /data/runner/work/APP-1",
+	)
 }
 
-func TestPrepareWallSkipsMissingAndResolvesSymlinks(t *testing.T) {
-	base := t.TempDir()
-	realHome := filepath.Join(base, "real-home")
-	homeLink := filepath.Join(base, "home-link")
-	realSSH := filepath.Join(base, "real-ssh")
-	runnerDir := filepath.Join(base, "runner")
-	workDir := filepath.Join(runnerDir, "work", "APP-1")
-	jobDir := filepath.Join(runnerDir, "jobs", "j1")
-
-	for _, d := range []string{realHome, realSSH, workDir, jobDir, filepath.Join(realHome, ".codex")} {
-		if err := os.MkdirAll(d, 0o700); err != nil {
+func TestPrepareWallMountOrders(t *testing.T) {
+	t.Run("runner dir inside HOME", func(t *testing.T) {
+		base := t.TempDir()
+		home := filepath.Join(base, "data")
+		runnerDir := filepath.Join(home, "runner")
+		workDir := filepath.Join(runnerDir, "work", "APP-1")
+		jobDir := filepath.Join(runnerDir, "jobs", "j1")
+		binDir := filepath.Join(home, ".local", "bin")
+		claudeDir := filepath.Join(home, ".claude")
+		for _, d := range []string{workDir, jobDir, binDir, claudeDir} {
+			if err := os.MkdirAll(d, 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		binPath := filepath.Join(binDir, "claude")
+		if err := os.WriteFile(binPath, []byte("#!/bin/sh\n"), 0o700); err != nil {
 			t.Fatal(err)
 		}
-	}
-	if err := os.Symlink(realHome, homeLink); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(realSSH, filepath.Join(realHome, ".ssh")); err != nil {
-		t.Fatal(err)
-	}
-	// Dangling symlink must be ignored without error.
-	if err := os.Symlink(filepath.Join(base, "does-not-exist"), filepath.Join(realHome, ".aws")); err != nil {
-		t.Fatal(err)
-	}
-	netrcReal := filepath.Join(base, "real-netrc")
-	if err := os.WriteFile(netrcReal, []byte("secret"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(netrcReal, filepath.Join(realHome, ".netrc")); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(filepath.Join(realHome, ".claude", "projects"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+		cfg, _, err := PrepareWall(WallSpec{
+			Program:   ClaudeCode,
+			RunnerDir: runnerDir,
+			ProjectID: "proj-a",
+			WorkDir:   workDir,
+			JobDir:    jobDir,
+			Binary:    binPath,
+			Env:       []string{"HOME=" + home},
+		}, binPath, nil)
+		if err != nil {
+			t.Fatalf("PrepareWall: %v", err)
+		}
+		args := BuildWallArgs(cfg)
+		joined := strings.Join(args, " ")
+		realHome := evalSymlinksOrSelf(home)
+		realRunner := evalSymlinksOrSelf(runnerDir)
+		realWork := evalSymlinksOrSelf(workDir)
+		realBinDir := evalSymlinksOrSelf(binDir)
+		realClaude := evalSymlinksOrSelf(claudeDir)
+		privHome := evalSymlinksOrSelf(filepath.Join(runnerDir, "state", "sessions", "proj-a", "home"))
+		seq := []string{
+			"--ro-bind / /",
+			"--bind " + privHome + " " + realHome,
+			"--tmpfs " + realRunner,
+			"--ro-bind " + realBinDir + " " + realBinDir,
+			"--bind " + realClaude + " " + realClaude,
+			"--ro-bind " + filepath.Join(realClaude, "settings.json") + " " + filepath.Join(realClaude, "settings.json"),
+			"--bind " + realWork + " " + realWork,
+		}
+		prev := -1
+		for _, s := range seq {
+			i := strings.Index(joined, s)
+			if i < 0 || i <= prev {
+				t.Fatalf("bad mount order for %q (idx=%d prev=%d):\n%s", s, i, prev, joined)
+			}
+			prev = i
+		}
+	})
 
-	cfg, env, err := PrepareWall(WallSpec{
-		Program:   ClaudeCode,
-		RunnerDir: runnerDir,
-		ProjectID: "proj-a",
-		WorkDir:   workDir,
-		JobDir:    jobDir,
-		Env:       []string{"HOME=" + homeLink},
-	}, "/bin/true", nil)
-	if err != nil {
-		t.Fatalf("PrepareWall: %v", err)
-	}
-	if !slices.Contains(env, "TMPDIR=/tmp") {
-		t.Fatalf("expected TMPDIR=/tmp, got %v", env)
-	}
-	if !slices.Contains(cfg.CoverDirs, evalSymlinksOrSelf(realSSH)) {
-		t.Fatalf("expected resolved .ssh target %q in CoverDirs: %v", realSSH, cfg.CoverDirs)
-	}
-	if !slices.Contains(cfg.CoverDirs, evalSymlinksOrSelf(filepath.Join(realHome, ".codex"))) {
-		t.Fatalf("expected .codex in CoverDirs: %v", cfg.CoverDirs)
-	}
-	if !slices.Contains(cfg.CoverFiles, evalSymlinksOrSelf(netrcReal)) {
-		t.Fatalf("expected resolved .netrc target %q in CoverFiles: %v", netrcReal, cfg.CoverFiles)
-	}
-	// Missing secret paths must not be created inside home.
-	for _, absent := range []string{".gnupg", ".kube", ".docker", ".git-credentials"} {
-		if _, err := os.Lstat(filepath.Join(realHome, absent)); !os.IsNotExist(err) {
-			t.Fatalf("expected %s not created in home", absent)
+	t.Run("HOME behind symlink", func(t *testing.T) {
+		base := t.TempDir()
+		realHome := filepath.Join(base, "real-home")
+		homeLink := filepath.Join(base, "home-link")
+		runnerDir := filepath.Join(base, "runner")
+		workDir := filepath.Join(runnerDir, "work", "APP-1")
+		jobDir := filepath.Join(runnerDir, "jobs", "j1")
+		for _, d := range []string{realHome, workDir, jobDir, filepath.Join(realHome, ".claude", "projects"), filepath.Join(realHome, ".codex")} {
+			if err := os.MkdirAll(d, 0o700); err != nil {
+				t.Fatal(err)
+			}
 		}
-	}
-	// Claude session dir for proj-a must be mounted over ~/.claude/projects.
-	foundSess := false
-	wantDst := evalSymlinksOrSelf(filepath.Join(realHome, ".claude", "projects"))
-	wantPrefix := evalSymlinksOrSelf(filepath.Join(runnerDir, "state", "sessions", "proj-a", "claude"))
-	for _, m := range cfg.SessionMounts {
-		if m.Dst == wantDst && strings.HasPrefix(m.Src, wantPrefix) {
-			foundSess = true
+		if err := os.Symlink(realHome, homeLink); err != nil {
+			t.Fatal(err)
 		}
-	}
-	if !foundSess {
-		t.Fatalf("expected session mount %q -> %q, got %+v", wantPrefix, wantDst, cfg.SessionMounts)
-	}
+		if err := os.WriteFile(filepath.Join(realHome, ".claude.json"), []byte(`{"seeded":true}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cfg, env, err := PrepareWall(WallSpec{
+			Program:   ClaudeCode,
+			RunnerDir: runnerDir,
+			ProjectID: "proj-a",
+			WorkDir:   workDir,
+			JobDir:    jobDir,
+			Env:       []string{"HOME=" + homeLink},
+		}, "/bin/true", nil)
+		if err != nil {
+			t.Fatalf("PrepareWall: %v", err)
+		}
+		if envValue(env, "HOME") != homeLink {
+			t.Fatalf("HOME env must keep its original value %q, got %q", homeLink, envValue(env, "HOME"))
+		}
+		if cfg.HomeDst != evalSymlinksOrSelf(realHome) {
+			t.Fatalf("HomeDst = %q, want %q", cfg.HomeDst, evalSymlinksOrSelf(realHome))
+		}
+		// .codex inside realHome is absent from privateHome; no redundant cover dir needed.
+		if slices.Contains(cfg.CoverDirs, evalSymlinksOrSelf(filepath.Join(realHome, ".codex"))) {
+			t.Fatalf("expected .codex inside home omitted from CoverDirs: %v", cfg.CoverDirs)
+		}
+		// ~/.claude.json must be seeded into privateHome.
+		seeded, err := os.ReadFile(filepath.Join(cfg.HomeSrc, ".claude.json"))
+		if err != nil || string(seeded) != `{"seeded":true}` {
+			t.Fatalf("expected seeded .claude.json, got %q err=%v", string(seeded), err)
+		}
+		// Missing secret paths must not be created in realHome.
+		for _, absent := range []string{".gnupg", ".kube", ".docker", ".git-credentials"} {
+			if _, err := os.Lstat(filepath.Join(realHome, absent)); !os.IsNotExist(err) {
+				t.Fatalf("expected %s not created in home", absent)
+			}
+		}
+		// Missing read-only Claude config stubs must be created empty inside realHome/.claude.
+		if b, err := os.ReadFile(filepath.Join(realHome, ".claude", "settings.json")); err != nil || strings.TrimSpace(string(b)) != "{}" {
+			t.Fatalf("expected empty {} settings.json stub, got %q err=%v", string(b), err)
+		}
+		if _, err := os.Stat(filepath.Join(realHome, ".claude", "skills")); err != nil {
+			t.Fatalf("expected empty skills dir stub: %v", err)
+		}
+	})
+
+	t.Run("CLAUDE_CONFIG_DIR outside HOME", func(t *testing.T) {
+		base := t.TempDir()
+		home := filepath.Join(base, "home")
+		extCfg := filepath.Join(base, "ext-claude")
+		runnerDir := filepath.Join(base, "runner")
+		workDir := filepath.Join(runnerDir, "work", "APP-1")
+		jobDir := filepath.Join(runnerDir, "jobs", "j1")
+		for _, d := range []string{home, extCfg, workDir, jobDir} {
+			if err := os.MkdirAll(d, 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		cfg, _, err := PrepareWall(WallSpec{
+			Program:   ClaudeCode,
+			RunnerDir: runnerDir,
+			ProjectID: "proj-a",
+			WorkDir:   workDir,
+			JobDir:    jobDir,
+			Env:       []string{"HOME=" + home, "CLAUDE_CONFIG_DIR=" + extCfg},
+		}, "/bin/true", nil)
+		if err != nil {
+			t.Fatalf("PrepareWall: %v", err)
+		}
+		realExt := evalSymlinksOrSelf(extCfg)
+		if !slices.Contains(cfg.BindOwnDirs, realExt) {
+			t.Fatalf("expected CLAUDE_CONFIG_DIR %q in BindOwnDirs: %v", realExt, cfg.BindOwnDirs)
+		}
+		foundRO := false
+		for _, m := range cfg.OwnROMounts {
+			if m.Dst == filepath.Join(realExt, "settings.json") && m.ReadOnly {
+				foundRO = true
+			}
+		}
+		if !foundRO {
+			t.Fatalf("expected external settings.json locked ro: %+v", cfg.OwnROMounts)
+		}
+		// For another program (Codex), external CLAUDE_CONFIG_DIR must be covered.
+		codexCfg, _, err := PrepareWall(WallSpec{
+			Program:   Codex,
+			RunnerDir: runnerDir,
+			ProjectID: "proj-a",
+			WorkDir:   workDir,
+			JobDir:    jobDir,
+			Env:       []string{"HOME=" + home, "CLAUDE_CONFIG_DIR=" + extCfg},
+		}, "/bin/true", nil)
+		if err != nil {
+			t.Fatalf("PrepareWall codex: %v", err)
+		}
+		if !slices.Contains(codexCfg.CoverDirs, realExt) {
+			t.Fatalf("expected external CLAUDE_CONFIG_DIR covered for codex: %v", codexCfg.CoverDirs)
+		}
+	})
 }
 
 func TestClaudeDenyRulesHideRunnerAndSecretsAllowWorkDir(t *testing.T) {
@@ -209,7 +328,6 @@ func TestClaudeDenyRulesHideRunnerAndSecretsAllowWorkDir(t *testing.T) {
 			t.Fatalf("permissions.deny missing %q: %v", want, parsed.Permissions.Deny)
 		}
 	}
-	// permissions.deny must never match workDir itself because deny beats allow in Claude Code.
 	workDeny := "Read(/" + runnerDir + "/**)"
 	if slices.Contains(parsed.Permissions.Deny, workDeny) || slices.Contains(parsed.Permissions.Deny, "Read(/"+workDir+"/**)") {
 		t.Fatalf("permissions.deny must not block workDir: %v", parsed.Permissions.Deny)
@@ -227,16 +345,18 @@ func TestLinuxWallIsolationGraceAndSetsid(t *testing.T) {
 
 	base := t.TempDir()
 	home := filepath.Join(base, "home")
-	runnerDir := filepath.Join(base, "runner")
+	runnerDir := filepath.Join(home, "runner")
 	workDir := filepath.Join(runnerDir, "work", "APP-1")
 	otherWork := filepath.Join(runnerDir, "work", "OTHER-2")
 	jobDir := filepath.Join(runnerDir, "jobs", "j1")
+	localBin := filepath.Join(home, ".local", "bin")
+	projBHome := filepath.Join(runnerDir, "state", "sessions", "proj-b", "home")
 	hostTmpFile := filepath.Join(os.TempDir(), "kura-wall-host-tmp-"+strconv.Itoa(os.Getpid()))
 	_ = os.WriteFile(hostTmpFile, []byte("host-tmp-secret"), 0o600)
 	defer os.Remove(hostTmpFile)
 
 	for _, d := range []string{
-		workDir, otherWork, jobDir,
+		workDir, otherWork, jobDir, localBin, projBHome,
 		filepath.Join(runnerDir, "state", "sessions", "proj-a", "claude", "projects"),
 		filepath.Join(runnerDir, "state", "sessions", "proj-b", "claude", "projects"),
 		filepath.Join(home, ".claude", "projects"),
@@ -257,11 +377,18 @@ func TestLinuxWallIsolationGraceAndSetsid(t *testing.T) {
 	mustWrite(filepath.Join(otherWork, "other.txt"), "other-work-secret", 0o600)
 	mustWrite(filepath.Join(home, ".codex", "auth.json"), "codex-auth-secret", 0o600)
 	mustWrite(filepath.Join(home, ".ssh", "id_ed25519"), "ssh-key-secret", 0o600)
+	mustWrite(filepath.Join(home, ".profile"), "orig-profile", 0o600)
+	mustWrite(filepath.Join(home, ".claude", "settings.json"), `{"orig":true}`, 0o600)
+	mustWrite(filepath.Join(home, ".claude", ".credentials.json"), "old-cred", 0o600)
+	mustWrite(filepath.Join(home, ".claude.json"), `{"origCJ":true}`, 0o600)
+	mustWrite(filepath.Join(localBin, "x"), "orig-bin-x", 0o700)
+	mustWrite(filepath.Join(projBHome, "secret.txt"), "proj-b-home", 0o600)
 	mustWrite(filepath.Join(runnerDir, "state", "sessions", "proj-b", "claude", "projects", "b.jsonl"), "proj-b-session", 0o600)
 	mustWrite(filepath.Join(runnerDir, "state", "sessions", "proj-a", "claude", "projects", "a.jsonl"), "proj-a-session", 0o600)
 	mustWrite(filepath.Join(workDir, "in.txt"), "ok", 0o600)
 
-	script := filepath.Join(workDir, "probe.sh")
+	// Place the executable under ~/.local/bin so attempting to overwrite its own binary fails.
+	script := filepath.Join(localBin, "probe.sh")
 	body := `#!/bin/sh
 set -eu
 term_mark="$1"
@@ -269,23 +396,42 @@ setsid_pid_file="$2"
 host_tmp="$3"
 runner_dir="$4"
 other_work="$5"
-codex_auth="$6"
-ssh_key="$7"
-proj_b_sess="$8"
-proj_a_sess="$9"
+home_dir="$6"
+self_bin="$7"
 
 trap 'echo received-sigterm > "$term_mark"; exit 0' TERM
 
+# Read isolation checks.
 test ! -e "$runner_dir/runner.json"
 test ! -e "$other_work/other.txt"
-test ! -e "$codex_auth"
-test ! -e "$ssh_key"
-test ! -e "$proj_b_sess"
+test ! -e "$home_dir/.codex/auth.json"
+test ! -e "$home_dir/.ssh/id_ed25519"
+test ! -e "$runner_dir/state/sessions/proj-b/claude/projects/b.jsonl"
+test ! -e "$runner_dir/state/sessions/proj-b/home/secret.txt"
 test ! -e "$host_tmp"
-test -f "$proj_a_sess"
+test -f "$home_dir/.claude/projects/a.jsonl"
+
+# Write denial checks (must fail silently against read-only mounts).
+! (echo evil > "$self_bin") 2>/dev/null
+! (echo evil > "$home_dir/.local/bin/x") 2>/dev/null
+! (echo evil > "$home_dir/.claude/settings.json") 2>/dev/null
+! (echo evil > "$home_dir/.claude/skills/evil") 2>/dev/null
+! (echo evil > /etc/evil) 2>/dev/null
+! (echo evil > "$other_work/other.txt") 2>/dev/null
+! (echo evil > "$runner_dir/state/sessions/proj-b/home/secret.txt") 2>/dev/null
+
+# Writes inside private home (.profile, .claude.json, .cache/x) must not reach real home.
+echo priv-profile > "$home_dir/.profile"
+echo '{"proj":true}' > "$home_dir/.claude.json"
+mkdir -p "$home_dir/.cache"
+echo cache-a > "$home_dir/.cache/x"
+echo tmp-a > /tmp/job-tmp.txt
 echo wrote-inside > out.txt
 
-sleep 127 </dev/null >/dev/null 2>&1 &
+# Sign-in refresh by atomic rename must persist on the shared program folder.
+echo new-cred > "$home_dir/.claude/.credentials.json.tmp"
+mv "$home_dir/.claude/.credentials.json.tmp" "$home_dir/.claude/.credentials.json"
+
 setsid sh -c 'exec sleep 127' </dev/null >/dev/null 2>&1 &
 echo $! > "$setsid_pid_file"
 echo ready
@@ -298,17 +444,7 @@ done
 
 	termMark := filepath.Join(workDir, "term.mark")
 	setsidFile := filepath.Join(workDir, "setsid.pid")
-	args := []string{
-		termMark,
-		setsidFile,
-		hostTmpFile,
-		runnerDir,
-		otherWork,
-		filepath.Join(home, ".codex", "auth.json"),
-		filepath.Join(home, ".ssh", "id_ed25519"),
-		filepath.Join(runnerDir, "state", "sessions", "proj-b", "claude", "projects", "b.jsonl"),
-		filepath.Join(home, ".claude", "projects", "a.jsonl"),
-	}
+	args := []string{termMark, setsidFile, hostTmpFile, runnerDir, otherWork, home, script}
 	env := baseEnv([]string{"HOME=" + home})
 	p, err := startProcessWithWall(context.Background(), script, args, workDir, env, &WallSpec{
 		Program:   ClaudeCode,
@@ -327,18 +463,53 @@ done
 		_ = p.Wait()
 		t.Fatalf("expected ready, got %q err=%v stderr=%s", line, err, p.Stderr.String())
 	}
-	if b, err := os.ReadFile(filepath.Join(workDir, "out.txt")); err != nil || strings.TrimSpace(string(b)) != "wrote-inside" {
-		p.Stop(0)
-		_ = p.Wait()
-		t.Fatalf("expected write inside work copy, got %q err=%v", string(b), err)
-	}
-
 	p.Stop(3 * time.Second)
 	_ = p.Wait()
 
-	if b, err := os.ReadFile(termMark); err != nil || strings.TrimSpace(string(b)) != "received-sigterm" {
-		t.Fatalf("expected SIGTERM grace marker, got %q err=%v stderr=%s", string(b), err, p.Stderr.String())
+	// Verify real host files stayed unchanged, except credentials refresh persisted.
+	checkFile := func(p, want string) {
+		t.Helper()
+		b, err := os.ReadFile(p)
+		if err != nil || strings.TrimSpace(string(b)) != want {
+			t.Fatalf("%s = %q (err=%v), want %q", p, string(b), err, want)
+		}
 	}
+	checkFile(filepath.Join(workDir, "out.txt"), "wrote-inside")
+	checkFile(termMark, "received-sigterm")
+	checkFile(script, strings.TrimSpace(body))
+	checkFile(filepath.Join(localBin, "x"), "orig-bin-x")
+	checkFile(filepath.Join(home, ".profile"), "orig-profile")
+	checkFile(filepath.Join(home, ".claude", "settings.json"), `{"orig":true}`)
+	checkFile(filepath.Join(home, ".claude.json"), `{"origCJ":true}`)
+	checkFile(filepath.Join(otherWork, "other.txt"), "other-work-secret")
+	checkFile(filepath.Join(projBHome, "secret.txt"), "proj-b-home")
+	checkFile(filepath.Join(home, ".claude", ".credentials.json"), "new-cred")
+	if _, err := os.Lstat(filepath.Join(home, ".claude", "skills", "evil")); !os.IsNotExist(err) {
+		t.Fatalf("evil skill must not exist in real home")
+	}
+
+	// Next job of proj-a sees ~/.cache/x; proj-b does not.
+	checkCache := func(projID, want string) {
+		t.Helper()
+		cScript := filepath.Join(workDir, "cache-"+projID+".sh")
+		mustWrite(cScript, `#!/bin/sh
+if [ -f "$1/.cache/x" ]; then cat "$1/.cache/x"; else echo missing; fi
+`, 0o700)
+		out, stderr, code, err := runWallCommand(context.Background(), WallSpec{
+			Program:   ClaudeCode,
+			RunnerDir: runnerDir,
+			ProjectID: projID,
+			WorkDir:   workDir,
+			JobDir:    jobDir,
+			Binary:    cScript,
+		}, cScript, []string{home}, env, 4<<10)
+		if err != nil || code != 0 || strings.TrimSpace(out) != want {
+			t.Fatalf("cache check %s: out=%q stderr=%q code=%d err=%v want=%q", projID, out, stderr, code, err, want)
+		}
+	}
+	checkCache("proj-a", "cache-a")
+	checkCache("proj-b", "missing")
+
 	// Verify no sleep 127 child survived inside the torn-down PID namespace.
 	entries, _ := os.ReadDir("/proc")
 	for _, e := range entries {

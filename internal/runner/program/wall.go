@@ -3,6 +3,7 @@ package program
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -127,13 +128,16 @@ type WallConfig struct {
 	TmpDir        string
 	VarTmpDir     string
 	CoverVarTmp   bool
+	HomeDst       string
+	HomeSrc       string // Empty means mount an empty tmpfs at HomeDst (CheckOnly).
 	CoverDirs     []string
 	CoverFiles    []string
+	BindRODirs    []string
+	BindROFiles   []string
 	BindOwnDirs   []string
 	SessionMounts []WallMount
-	BindRODirs    []string
+	OwnROMounts   []WallMount
 	BindRWDirs    []string
-	BindROFiles   []string
 	BindRWFiles   []string
 	Chdir         string
 	InfoFD        int
@@ -142,13 +146,15 @@ type WallConfig struct {
 }
 
 // BuildWallArgs builds the bubblewrap argument vector for one sandboxed program launch.
-// It performs no filesystem calls; PrepareWall resolves existence and symlinks beforehand.
+// Root is mounted read-only; only the private home, the job temp dir, the working copy,
+// explicitly bound job sockets/files, and the running program's own writable state remain
+// writable. BuildWallArgs performs no filesystem calls.
 func BuildWallArgs(cfg WallConfig) []string {
 	args := []string{
 		"--unshare-user",
 		"--unshare-pid",
 		"--unshare-ipc",
-		"--bind", "/", "/",
+		"--ro-bind", "/", "/",
 	}
 	if cfg.TmpDir != "" {
 		args = append(args, "--bind", cfg.TmpDir, "/tmp")
@@ -160,6 +166,13 @@ func BuildWallArgs(cfg WallConfig) []string {
 	} else if cfg.CoverVarTmp {
 		args = append(args, "--perms", "1777", "--tmpfs", "/var/tmp")
 	}
+	if cfg.HomeDst != "" {
+		if cfg.HomeSrc != "" {
+			args = append(args, "--bind", cfg.HomeSrc, cfg.HomeDst)
+		} else {
+			args = append(args, "--perms", "0700", "--tmpfs", cfg.HomeDst)
+		}
+	}
 	for _, d := range cfg.RunnerDirs {
 		args = append(args, "--tmpfs", d)
 	}
@@ -168,6 +181,12 @@ func BuildWallArgs(cfg WallConfig) []string {
 	}
 	for _, f := range cfg.CoverFiles {
 		args = append(args, "--ro-bind", "/dev/null", f)
+	}
+	for _, d := range cfg.BindRODirs {
+		args = append(args, "--ro-bind", d, d)
+	}
+	for _, f := range cfg.BindROFiles {
+		args = append(args, "--ro-bind", f, f)
 	}
 	for _, d := range cfg.BindOwnDirs {
 		args = append(args, "--bind", d, d)
@@ -179,14 +198,11 @@ func BuildWallArgs(cfg WallConfig) []string {
 		}
 		args = append(args, flag, m.Src, m.Dst)
 	}
-	for _, d := range cfg.BindRODirs {
-		args = append(args, "--ro-bind", d, d)
+	for _, m := range cfg.OwnROMounts {
+		args = append(args, "--ro-bind", m.Src, m.Dst)
 	}
 	for _, d := range cfg.BindRWDirs {
 		args = append(args, "--bind", d, d)
-	}
-	for _, f := range cfg.BindROFiles {
-		args = append(args, "--ro-bind", f, f)
 	}
 	for _, f := range cfg.BindRWFiles {
 		args = append(args, "--bind", f, f)
@@ -214,7 +230,8 @@ type SecretEntry struct {
 }
 
 // SecretEntries is the single list of host credential folders and files hidden on bare
-// Linux machines (via bubblewrap) and in Claude Code deny rules (on Linux and macOS).
+// Linux machines (via bubblewrap for paths outside the private home) and in Claude Code
+// deny rules (on Linux and macOS).
 func SecretEntries(home string, env []string) []SecretEntry {
 	home = strings.TrimSpace(home)
 	if home == "" || !filepath.IsAbs(home) {
@@ -337,13 +354,29 @@ func OtherProgramEntries(progName, home string, env []string) []SecretEntry {
 	return dedupeSecretEntries(out)
 }
 
-// PrepareWall resolves symlinks, filters to existing paths, creates per-project session
-// directories under RunnerDir/state/sessions, and sets TMPDIR=/tmp in the returned env.
+// PrepareWall resolves symlinks, prepares the private per-project home (or empty tmpfs
+// for CheckOnly), isolates session folders and locks executable/config paths read-only,
+// and returns the WallConfig, updated env (TMPDIR=/tmp), and optional cleanup hook.
 func PrepareWall(spec WallSpec, command string, args []string) (WallConfig, []string, error) {
+	cfg, env, _, err := prepareWallWithCleanup(spec, command, args)
+	return cfg, env, err
+}
+
+func prepareWallWithCleanup(spec WallSpec, command string, args []string) (WallConfig, []string, func(), error) {
 	env := slices.Clone(spec.Env)
 	home := envValue(env, "HOME")
 	if home == "" {
 		home, _ = os.UserHomeDir()
+	}
+	var cleanups []func()
+	cleanup := func() {
+		for i := len(cleanups) - 1; i >= 0; i-- {
+			cleanups[i]()
+		}
+	}
+	fail := func(err error) (WallConfig, []string, func(), error) {
+		cleanup()
+		return WallConfig{}, nil, nil, err
 	}
 
 	cfg := WallConfig{
@@ -359,13 +392,8 @@ func PrepareWall(spec WallSpec, command string, args []string) (WallConfig, []st
 		rClean := filepath.Clean(spec.RunnerDir)
 		if st, err := os.Lstat(rClean); err == nil {
 			realR := evalSymlinksOrSelf(rClean)
-			if st.Mode()&os.ModeSymlink != 0 {
-				if rst, err := os.Stat(realR); err == nil && rst.IsDir() {
-					cfg.RunnerDirs = appendUnique(cfg.RunnerDirs, realR)
-					runnerRoots = appendUnique(runnerRoots, realR)
-					coveredRoots = appendUnique(coveredRoots, rClean, realR)
-				}
-			} else if st.IsDir() {
+			if rst, err := os.Stat(realR); err == nil && rst.IsDir() {
+				_ = st
 				cfg.RunnerDirs = appendUnique(cfg.RunnerDirs, realR)
 				runnerRoots = appendUnique(runnerRoots, realR)
 				coveredRoots = appendUnique(coveredRoots, rClean, realR)
@@ -379,7 +407,7 @@ func PrepareWall(spec WallSpec, command string, args []string) (WallConfig, []st
 	if spec.JobDir != "" && !spec.CheckOnly {
 		jobTmp := filepath.Join(spec.JobDir, "tmp")
 		if err := os.MkdirAll(jobTmp, 0o700); err != nil {
-			return WallConfig{}, nil, fmt.Errorf("create job tmp dir: %w", err)
+			return fail(fmt.Errorf("create job tmp dir: %w", err))
 		}
 		_ = os.Chmod(jobTmp, 0o1777)
 		cfg.TmpDir = evalSymlinksOrSelf(jobTmp)
@@ -391,7 +419,7 @@ func PrepareWall(spec WallSpec, command string, args []string) (WallConfig, []st
 		if spec.JobDir != "" && !spec.CheckOnly {
 			jobVarTmp := filepath.Join(spec.JobDir, "vartmp")
 			if err := os.MkdirAll(jobVarTmp, 0o700); err != nil {
-				return WallConfig{}, nil, fmt.Errorf("create job var/tmp dir: %w", err)
+				return fail(fmt.Errorf("create job var/tmp dir: %w", err))
 			}
 			_ = os.Chmod(jobVarTmp, 0o1777)
 			cfg.VarTmpDir = evalSymlinksOrSelf(jobVarTmp)
@@ -400,16 +428,36 @@ func PrepareWall(spec WallSpec, command string, args []string) (WallConfig, []st
 		}
 	}
 
-	// Own program config dirs must never be hidden by cover lists (and must be bound
-	// back if a caller or test placed HOME under /tmp).
-	ownEntries := ProgramEntries(spec.Program, home, env)
-	var ownRoots []string
-	for _, e := range ownEntries {
-		ownRoots = appendUnique(ownRoots, filepath.Clean(e.Path), evalSymlinksOrSelf(e.Path))
-	}
+	// Private per-project home (or empty tmpfs home on CheckOnly). HOME keeps its value.
 	realHome := ""
-	if home != "" {
-		realHome = evalSymlinksOrSelf(home)
+	var homeRoots []string
+	if home != "" && filepath.IsAbs(home) {
+		if r, isDir, ok := resolveExisting(home); ok && isDir && r != "/" {
+			realHome = r
+			homeRoots = appendUnique(homeRoots, filepath.Clean(home), realHome)
+			coveredRoots = appendUnique(coveredRoots, filepath.Clean(home), realHome)
+			cfg.HomeDst = realHome
+			if !spec.CheckOnly && spec.RunnerDir != "" && spec.ProjectID != "" {
+				privHome := filepath.Join(spec.RunnerDir, "state", "sessions", spec.ProjectID, "home")
+				if err := os.MkdirAll(privHome, 0o700); err != nil {
+					return fail(fmt.Errorf("create private home: %w", err))
+				}
+				now := time.Now()
+				_ = os.Chtimes(privHome, now, now)
+				cfg.HomeSrc = evalSymlinksOrSelf(privHome)
+			}
+		}
+	}
+
+	// Writable program config dirs (never locked or hidden by cover lists).
+	ownRWDirs := programWritableDirs(spec.Program, home, env)
+	var ownRoots []string
+	for _, d := range ownRWDirs {
+		ownRoots = appendUnique(ownRoots, filepath.Clean(d), evalSymlinksOrSelf(d))
+	}
+	if spec.Program == ClaudeCode && home != "" {
+		cj := filepath.Join(filepath.Clean(home), ".claude.json")
+		ownRoots = appendUnique(ownRoots, cj, evalSymlinksOrSelf(cj))
 	}
 
 	// Paths that must remain accessible (never covered by secret/other-program rules).
@@ -430,7 +478,7 @@ func PrepareWall(spec WallSpec, command string, args []string) (WallConfig, []st
 		}
 	}
 
-	// Gather secret paths and other programs' paths that exist on disk.
+	// With a private home mounted over realHome, only paths outside realHome need covering.
 	var toCover []SecretEntry
 	toCover = append(toCover, SecretEntries(home, env)...)
 	toCover = append(toCover, OtherProgramEntries(spec.Program, home, env)...)
@@ -440,6 +488,9 @@ func PrepareWall(spec WallSpec, command string, args []string) (WallConfig, []st
 			continue
 		}
 		if realP == "/" || realP == "" || (realHome != "" && realP == realHome) {
+			continue
+		}
+		if realHome != "" && pathUnderAny(realP, []string{realHome}) {
 			continue
 		}
 		if pathUnderAny(realP, runnerRoots) {
@@ -455,48 +506,135 @@ func PrepareWall(spec WallSpec, command string, args []string) (WallConfig, []st
 		}
 	}
 
-	// If own config dir sits under /tmp or /var/tmp (for instance in tests with t.TempDir),
-	// bind it back before overlaying per-project session mounts. Never punch holes in RunnerDir.
-	for _, e := range ownEntries {
-		realP, isDir, ok := resolveExisting(e.Path)
-		if !ok || !isDir {
-			continue
+	// Bind read-only program runtime directories inside realHome (or covered roots).
+	if home != "" {
+		runtimeDirs := []string{
+			filepath.Join(home, ".local", "bin"),
+			filepath.Join(home, ".local", "lib"),
+			filepath.Join(home, ".local", "share", "kura-runner"),
+			filepath.Join(home, ".local", "share", "claude"),
+			filepath.Join(home, ".local", "share", "mise"),
 		}
-		if pathUnderAny(realP, runnerRoots) {
-			continue
-		}
-		if pathUnderAny(realP, coveredRoots) {
-			cfg.BindOwnDirs = appendUnique(cfg.BindOwnDirs, realP)
+		for _, d := range runtimeDirs {
+			if realP, isDir, ok := resolveExisting(d); ok && isDir && !pathUnderAny(realP, runnerRoots) && pathUnderAny(realP, coveredRoots) {
+				cfg.BindRODirs = appendUnique(cfg.BindRODirs, realP)
+			}
 		}
 	}
-
-	// Isolate per-project session transcripts/history under <runnerDir>/state/sessions/<project>/<prog>.
-	if !spec.CheckOnly && spec.RunnerDir != "" && spec.ProjectID != "" {
-		mounts, err := prepareSessionMounts(spec.Program, spec.RunnerDir, spec.ProjectID, home, env)
-		if err != nil {
-			return WallConfig{}, nil, err
-		}
-		cfg.SessionMounts = mounts
-	}
-
-	// Bind back only the working copy, optional borrowed bare repo, and single needed files.
 	if spec.BareRepoDir != "" {
 		if realP, isDir, ok := resolveExisting(spec.BareRepoDir); ok && isDir && pathUnderAny(realP, coveredRoots) {
 			cfg.BindRODirs = appendUnique(cfg.BindRODirs, realP)
 		}
 	}
-	if spec.WorkDir != "" {
-		if realP, isDir, ok := resolveExisting(spec.WorkDir); ok && isDir && pathUnderAny(realP, coveredRoots) {
-			cfg.BindRWDirs = appendUnique(cfg.BindRWDirs, realP)
-		}
-	}
+
+	// Bind read-only executable binary, symlink target, and single needed read-only job files.
 	roFiles := append([]string{command}, spec.ReadOnlyFiles...)
 	for _, f := range roFiles {
 		if f == "" {
 			continue
 		}
-		if realP, isDir, ok := resolveExisting(f); ok && !isDir && pathUnderAny(realP, coveredRoots) {
+		if realP, isDir, ok := resolveExisting(f); ok && !isDir && pathUnderAny(realP, coveredRoots) && !pathUnderAny(realP, cfg.BindRODirs) {
 			cfg.BindROFiles = appendUnique(cfg.BindROFiles, realP)
+		}
+		if filepath.IsAbs(f) {
+			cf := filepath.Clean(f)
+			if st, err := os.Lstat(cf); err == nil && st.Mode()&os.ModeSymlink != 0 {
+				parentReal := evalSymlinksOrSelf(filepath.Dir(cf))
+				dstLink := filepath.Join(parentReal, filepath.Base(cf))
+				if pathUnderAny(parentReal, coveredRoots) && !pathUnderAny(parentReal, cfg.BindRODirs) && !pathUnderAny(parentReal, runnerRoots) {
+					cfg.BindROFiles = appendUnique(cfg.BindROFiles, dstLink)
+				}
+			}
+		}
+	}
+
+	// Bind the running program's own sign-in/state dir(s) read-write (works for both
+	// paths inside HOME and XDG/CLAUDE_CONFIG_DIR/CODEX_HOME outside HOME).
+	for _, d := range ownRWDirs {
+		realP, isDir, ok := resolveExisting(d)
+		if !ok || !isDir || pathUnderAny(realP, runnerRoots) {
+			continue
+		}
+		cfg.BindOwnDirs = appendUnique(cfg.BindOwnDirs, realP)
+	}
+
+	// Per-project session transcripts/history inside the shared program folder.
+	if !spec.CheckOnly && spec.RunnerDir != "" && spec.ProjectID != "" {
+		mounts, err := prepareSessionMounts(spec.Program, spec.RunnerDir, spec.ProjectID, home, env)
+		if err != nil {
+			return fail(err)
+		}
+		cfg.SessionMounts = append(cfg.SessionMounts, mounts...)
+	}
+
+	// Seed per-project ~/.claude.json from the real file on each start; never write back.
+	if spec.Program == ClaudeCode && realHome != "" {
+		realCJ := filepath.Join(realHome, ".claude.json")
+		if spec.CheckOnly {
+			if st, err := os.Stat(realCJ); err == nil && !st.IsDir() {
+				tmpDir, err := os.MkdirTemp("", "kura-claude-json-*")
+				if err != nil {
+					return fail(err)
+				}
+				cleanups = append(cleanups, func() { _ = os.RemoveAll(tmpDir) })
+				dst := filepath.Join(tmpDir, ".claude.json")
+				if err := copyFilePrivate(realCJ, dst); err != nil {
+					return fail(err)
+				}
+				cfg.SessionMounts = append(cfg.SessionMounts, WallMount{Src: evalSymlinksOrSelf(dst), Dst: realCJ})
+			}
+		} else if cfg.HomeSrc != "" {
+			if st, err := os.Stat(realCJ); err == nil && !st.IsDir() {
+				if err := copyFilePrivate(realCJ, filepath.Join(cfg.HomeSrc, ".claude.json")); err != nil {
+					return fail(err)
+				}
+			}
+		}
+	}
+	// If CLAUDE_CONFIG_DIR holds its own .claude.json, keep a per-project copy too.
+	if spec.Program == ClaudeCode {
+		if cd := envValue(env, "CLAUDE_CONFIG_DIR"); filepath.IsAbs(cd) {
+			realCD := evalSymlinksOrSelf(cd)
+			realCfgCJ := filepath.Join(realCD, ".claude.json")
+			if st, err := os.Stat(realCfgCJ); err == nil && !st.IsDir() {
+				if spec.CheckOnly {
+					tmpDir, err := os.MkdirTemp("", "kura-claude-cfgjson-*")
+					if err != nil {
+						return fail(err)
+					}
+					cleanups = append(cleanups, func() { _ = os.RemoveAll(tmpDir) })
+					dst := filepath.Join(tmpDir, ".claude.json")
+					if err := copyFilePrivate(realCfgCJ, dst); err != nil {
+						return fail(err)
+					}
+					cfg.SessionMounts = append(cfg.SessionMounts, WallMount{Src: evalSymlinksOrSelf(dst), Dst: realCfgCJ})
+				} else if spec.RunnerDir != "" && spec.ProjectID != "" {
+					dst := filepath.Join(spec.RunnerDir, "state", "sessions", spec.ProjectID, "claude", ".claude.json")
+					if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
+						return fail(err)
+					}
+					if err := copyFilePrivate(realCfgCJ, dst); err != nil {
+						return fail(err)
+					}
+					cfg.SessionMounts = append(cfg.SessionMounts, WallMount{Src: evalSymlinksOrSelf(dst), Dst: realCfgCJ})
+				}
+			}
+		}
+	}
+
+	// Lock executable/config/hook/skill/plugin/rule/instruction paths read-only.
+	// Missing paths inside the program's own existing dir are created empty first
+	// so an agent cannot create them.
+	roMounts, err := prepareOwnROMounts(spec.Program, home, env, realHome, runnerRoots)
+	if err != nil {
+		return fail(err)
+	}
+	cfg.OwnROMounts = roMounts
+
+	// Bind back the job's working copy and read-write single files/sockets.
+	if spec.WorkDir != "" {
+		if realP, isDir, ok := resolveExisting(spec.WorkDir); ok && isDir && pathUnderAny(realP, coveredRoots) {
+			cfg.BindRWDirs = appendUnique(cfg.BindRWDirs, realP)
 		}
 	}
 	for _, f := range spec.ReadWriteFiles {
@@ -508,7 +646,267 @@ func PrepareWall(spec WallSpec, command string, args []string) (WallConfig, []st
 		}
 	}
 
-	return cfg, env, nil
+	_ = homeRoots
+	return cfg, env, cleanup, nil
+}
+
+// programWritableDirs returns the program's own sign-in/state parent directories that
+// must stay writable so token refreshes by rename persist on the shared home.
+// For OpenCode, ~/.config/opencode and ~/.opencode are intentionally excluded here and
+// mounted read-only by prepareOwnROMounts.
+func programWritableDirs(progName, home string, env []string) []string {
+	var out []string
+	switch progName {
+	case ClaudeCode:
+		if d := envValue(env, "CLAUDE_CONFIG_DIR"); filepath.IsAbs(d) {
+			out = appendUnique(out, filepath.Clean(d))
+		}
+		if home != "" {
+			out = appendUnique(out, filepath.Join(filepath.Clean(home), ".claude"))
+		}
+	case Codex:
+		if d := envValue(env, "CODEX_HOME"); filepath.IsAbs(d) {
+			out = appendUnique(out, filepath.Clean(d))
+		}
+		if home != "" {
+			out = appendUnique(out, filepath.Join(filepath.Clean(home), ".codex"))
+		}
+	case OpenCode:
+		xdgData := absEnvOrDefault(env, "XDG_DATA_HOME", filepath.Join(home, ".local", "share"))
+		xdgState := absEnvOrDefault(env, "XDG_STATE_HOME", filepath.Join(home, ".local", "state"))
+		if xdgData != "" {
+			out = appendUnique(out, filepath.Join(xdgData, "opencode"))
+		}
+		if xdgState != "" {
+			out = appendUnique(out, filepath.Join(xdgState, "opencode"))
+		}
+		if home != "" {
+			out = appendUnique(out,
+				filepath.Join(filepath.Clean(home), ".local", "share", "opencode"),
+				filepath.Join(filepath.Clean(home), ".local", "state", "opencode"),
+			)
+		}
+	case Antigravity:
+		if home != "" {
+			out = appendUnique(out, filepath.Join(filepath.Clean(home), ".gemini"))
+		}
+	}
+	return out
+}
+
+// prepareOwnROMounts creates missing executable/config stubs inside the program's own
+// existing config directory and returns --ro-bind mounts so an agent cannot modify or
+// create config, hooks, plugins, skills, rules, commands, or instruction files.
+func prepareOwnROMounts(progName, home string, env []string, realHome string, runnerRoots []string) ([]WallMount, error) {
+	var mounts []WallMount
+	seen := map[string]bool{}
+	addRO := func(p string) {
+		rp := evalSymlinksOrSelf(p)
+		if rp == "" || rp == "/" || seen[rp] || pathUnderAny(rp, runnerRoots) {
+			return
+		}
+		seen[rp] = true
+		mounts = append(mounts, WallMount{Src: rp, Dst: rp, ReadOnly: true})
+	}
+	ensureROFile := func(path, defaultContent string) error {
+		parent := filepath.Dir(path)
+		if st, err := os.Stat(parent); err != nil || !st.IsDir() {
+			return nil
+		}
+		if _, err := os.Lstat(path); os.IsNotExist(err) {
+			if err := writeFilePrivate(path, []byte(defaultContent)); err != nil {
+				return err
+			}
+		} else if err != nil {
+			return err
+		}
+		if rp, _, ok := resolveExisting(path); ok {
+			addRO(rp)
+		}
+		return nil
+	}
+	ensureRODir := func(path string) error {
+		parent := filepath.Dir(path)
+		if st, err := os.Stat(parent); err != nil || !st.IsDir() {
+			return nil
+		}
+		if _, err := os.Lstat(path); os.IsNotExist(err) {
+			if err := os.Mkdir(path, 0o700); err != nil {
+				return err
+			}
+		} else if err != nil {
+			return err
+		}
+		if rp, isDir, ok := resolveExisting(path); ok && isDir {
+			addRO(rp)
+		}
+		return nil
+	}
+
+	switch progName {
+	case ClaudeCode:
+		var dirs []string
+		if cd := envValue(env, "CLAUDE_CONFIG_DIR"); filepath.IsAbs(cd) {
+			dirs = appendUnique(dirs, evalSymlinksOrSelf(cd))
+		}
+		if realHome != "" {
+			dirs = appendUnique(dirs, filepath.Join(realHome, ".claude"))
+		}
+		for _, cfgDir := range dirs {
+			if st, err := os.Stat(cfgDir); err != nil || !st.IsDir() {
+				continue
+			}
+			for _, f := range []struct{ name, content string }{
+				{"settings.json", "{}\n"},
+				{"settings.local.json", "{}\n"},
+				{".mcp.json", "{}\n"},
+				{"keybindings.json", "{}\n"},
+				{"CLAUDE.md", ""},
+				{"CLAUDE.local.md", ""},
+			} {
+				if err := ensureROFile(filepath.Join(cfgDir, f.name), f.content); err != nil {
+					return nil, err
+				}
+			}
+			for _, d := range []string{"skills", "commands", "agents", "plugins", "hooks", "output-styles", "rules"} {
+				if err := ensureRODir(filepath.Join(cfgDir, d)); err != nil {
+					return nil, err
+				}
+			}
+		}
+
+	case Codex:
+		var dirs []string
+		if cd := envValue(env, "CODEX_HOME"); filepath.IsAbs(cd) {
+			dirs = appendUnique(dirs, evalSymlinksOrSelf(cd))
+		}
+		if realHome != "" {
+			dirs = appendUnique(dirs, filepath.Join(realHome, ".codex"))
+		}
+		for _, codexDir := range dirs {
+			if st, err := os.Stat(codexDir); err != nil || !st.IsDir() {
+				continue
+			}
+			for _, f := range []struct{ name, content string }{
+				{"config.toml", ""},
+				{"AGENTS.md", ""},
+				{"AGENTS.override.md", ""},
+				{"hooks.json", "{}\n"},
+				{"requirements.toml", ""},
+				{"managed_config.toml", ""},
+			} {
+				if err := ensureROFile(filepath.Join(codexDir, f.name), f.content); err != nil {
+					return nil, err
+				}
+			}
+			for _, d := range []string{"rules", "skills", "prompts", "plugins", "managed"} {
+				if err := ensureRODir(filepath.Join(codexDir, d)); err != nil {
+					return nil, err
+				}
+			}
+		}
+
+	case OpenCode:
+		// Whole ~/.config/opencode and ~/.opencode stay read-only. Create them empty
+		// when OpenCode's data dir exists so an agent cannot create config or plugins.
+		xdgData := absEnvOrDefault(env, "XDG_DATA_HOME", filepath.Join(home, ".local", "share"))
+		xdgCfg := absEnvOrDefault(env, "XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+		hasData := false
+		for _, d := range []string{
+			filepath.Join(xdgData, "opencode"),
+			filepath.Join(home, ".local", "share", "opencode"),
+		} {
+			if d != "" {
+				if st, err := os.Stat(d); err == nil && st.IsDir() {
+					hasData = true
+					// Lock opencode's bin subdir read-only if present.
+					binSub := filepath.Join(d, "bin")
+					if bst, err := os.Stat(binSub); err == nil && bst.IsDir() {
+						addRO(binSub)
+					}
+				}
+			}
+		}
+		var roWhole []string
+		if xdgCfg != "" {
+			roWhole = appendUnique(roWhole, filepath.Join(xdgCfg, "opencode"))
+		}
+		if realHome != "" {
+			roWhole = appendUnique(roWhole,
+				filepath.Join(realHome, ".config", "opencode"),
+				filepath.Join(realHome, ".opencode"),
+			)
+		}
+		for _, d := range roWhole {
+			// Outside realHome the root is already read-only, so only create missing empty
+			// stubs under realHome (where the private home would otherwise let the agent create them).
+			if _, err := os.Lstat(d); os.IsNotExist(err) && hasData && realHome != "" && pathUnderAny(d, []string{realHome}) {
+				if err := os.MkdirAll(d, 0o700); err != nil {
+					return nil, err
+				}
+			}
+			if rp, isDir, ok := resolveExisting(d); ok && isDir {
+				addRO(rp)
+			}
+		}
+
+	case Antigravity:
+		if realHome == "" {
+			return nil, nil
+		}
+		gemDir := filepath.Join(realHome, ".gemini")
+		if st, err := os.Stat(gemDir); err != nil || !st.IsDir() {
+			return nil, nil
+		}
+		for _, f := range []struct{ name, content string }{
+			{"GEMINI.md", ""},
+			{"AGENTS.md", ""},
+			{"settings.json", "{}\n"},
+			{"trustedFolders.json", "{}\n"},
+		} {
+			if err := ensureROFile(filepath.Join(gemDir, f.name), f.content); err != nil {
+				return nil, err
+			}
+		}
+		for _, d := range []string{"skills", "plugins", "extensions", "policies", "hooks", "commands"} {
+			if err := ensureRODir(filepath.Join(gemDir, d)); err != nil {
+				return nil, err
+			}
+		}
+		cfgDir := filepath.Join(gemDir, "config")
+		if err := ensureRODir(cfgDir); err == nil {
+			// Ensure mcp_config.json and subdirs inside config/ before locking config/ itself ro.
+			if err := ensureROFile(filepath.Join(cfgDir, "mcp_config.json"), "{}\n"); err != nil {
+				return nil, err
+			}
+			for _, d := range []string{"skills", "plugins", "extensions", "policies"} {
+				if err := ensureRODir(filepath.Join(cfgDir, d)); err != nil {
+					return nil, err
+				}
+			}
+		}
+		for _, subroot := range []string{"antigravity-cli", "antigravity-acp", "antigravity", "antigravity-ide"} {
+			root := filepath.Join(gemDir, subroot)
+			if st, err := os.Stat(root); err != nil || !st.IsDir() {
+				continue
+			}
+			for _, f := range []struct{ name, content string }{
+				{"settings.json", "{}\n"},
+				{"mcp_config.json", "{}\n"},
+				{"trustedFolders.json", "{}\n"},
+			} {
+				if err := ensureROFile(filepath.Join(root, f.name), f.content); err != nil {
+					return nil, err
+				}
+			}
+			for _, d := range []string{"skills", "plugins", "extensions", "policies", "hooks", "updater"} {
+				if err := ensureRODir(filepath.Join(root, d)); err != nil {
+					return nil, err
+				}
+			}
+		}
+	}
+	return mounts, nil
 }
 
 // prepareSessionMounts sets up <runnerDir>/state/sessions/<projectID>/<progSlug>/...
@@ -684,6 +1082,34 @@ func isCodexSessionDB(name string) bool {
 		}
 	}
 	return false
+}
+
+func copyFilePrivate(src, dst string) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	tmp := dst + ".tmp"
+	out, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(out, in); err != nil {
+		_ = out.Close()
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := out.Chmod(0o600); err != nil {
+		_ = out.Close()
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := out.Close(); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return os.Rename(tmp, dst)
 }
 
 // claudeDenyConfig returns sandbox.filesystem.denyRead, sandbox.filesystem.allowRead,
