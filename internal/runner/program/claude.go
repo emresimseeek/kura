@@ -331,6 +331,7 @@ func writeClaudeFiles(spec Spec, internet string, ext []MCPServer) (mcpPath, set
 			"command": spec.BuildMCP.Command,
 			"args":    spec.BuildMCP.Args,
 			"env":     envMap,
+			"timeout": 7200000, // 2 hours in ms; overrides MCP_TOOL_TIMEOUT for the runner server only.
 		}
 		allow = append(allow, "mcp__"+spec.BuildMCP.Name)
 	}

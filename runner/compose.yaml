@@ -28,6 +28,12 @@ x-runner-common: &runner-common
   cap_drop: [ALL]
   security_opt:
     - no-new-privileges:true
+    # Opt-in for nested bubblewrap sandboxes (Claude Code / Codex); see docs/runner.md:
+    # - seccomp:./seccomp-bwrap.json
+    # - apparmor:kura-runner            # Ubuntu 24.04+ after loading runner/apparmor-kura-runner
+    # NOTE: bwrap --proc /proc still fails under Docker's masked /proc unless the
+    # owner explicitly accepts unmasking system paths (systempaths=unconfined).
+    # - systempaths=unconfined
   pids_limit: 512
   cpus: "2.0"
   mem_limit: 4g

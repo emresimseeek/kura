@@ -125,16 +125,32 @@ func runRunnerStatus(ctx context.Context, dir string, args []string, out io.Writ
 		case p.Status.Version == "":
 			fmt.Fprintf(out, "  %s: not installed\n", p.Name)
 		case p.Status.SignedIn:
-			fmt.Fprintf(out, "  %s: %s, signed in\n", p.Name, p.Status.Version)
+			fmt.Fprintf(out, "  %s: %s, signed in%s\n", p.Name, p.Status.Version, formatSandboxStatus(p.Status))
 		default:
 			if p.Status.Detail != "" {
-				fmt.Fprintf(out, "  %s: %s, signed out (%s)\n", p.Name, p.Status.Version, p.Status.Detail)
+				fmt.Fprintf(out, "  %s: %s, signed out (%s)%s\n", p.Name, p.Status.Version, p.Status.Detail, formatSandboxStatus(p.Status))
 			} else {
-				fmt.Fprintf(out, "  %s: %s, signed out\n", p.Name, p.Status.Version)
+				fmt.Fprintf(out, "  %s: %s, signed out%s\n", p.Name, p.Status.Version, formatSandboxStatus(p.Status))
 			}
 		}
 	}
 	return nil
+}
+
+func formatSandboxStatus(st program.Status) string {
+	if st.SandboxOK == nil {
+		return ""
+	}
+	if *st.SandboxOK {
+		if st.SandboxDetail != "" {
+			return ", sandbox: ok (" + st.SandboxDetail + ")"
+		}
+		return ", sandbox: ok"
+	}
+	if st.SandboxDetail != "" {
+		return ", sandbox: unavailable (" + st.SandboxDetail + ")"
+	}
+	return ", sandbox: unavailable"
 }
 
 func runRunnerLoop(ctx context.Context, dir string) error {

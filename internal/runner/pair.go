@@ -113,12 +113,14 @@ func Inspect(ctx context.Context, dir string, programs map[string]program.Progra
 		names = append(names, name)
 	}
 	sort.Strings(names)
+	sandbox := program.CheckSandbox(ctx)
 	for _, name := range names {
 		pr := ProgramReport{Name: name}
 		st, err := programs[name].Check(ctx)
 		if err != nil {
 			pr.Err = singleLine(err.Error(), 200)
 		} else {
+			program.ApplySandbox(name, &st, sandbox)
 			pr.Status = st
 		}
 		rep.Programs = append(rep.Programs, pr)
