@@ -88,8 +88,7 @@ export function HowToButton({ controller }: { controller: HowToController }) {
     <Button
       ref={controller.triggerRef}
       variant="ghost"
-      size="sm"
-      className="text-muted-foreground hover:text-foreground aria-expanded:bg-muted aria-expanded:text-foreground"
+      className="bar-extra text-muted-foreground hover:text-foreground aria-expanded:bg-muted aria-expanded:text-foreground"
       aria-expanded={controller.open}
       aria-controls={controller.open ? controller.panelId : undefined}
       onClick={controller.toggle}
