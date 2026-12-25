@@ -750,14 +750,13 @@ func collectDumpPeople(ctx context.Context, q *store.Q, workspaceID, projectID s
 	var questionUsers []struct {
 		AskedBy    *string `db:"asked_by"`
 		AnsweredBy *string `db:"answered_by"`
-		PassedOnBy *string `db:"passed_on_by"`
 		ToUser     *string `db:"to_user"`
 	}
-	if err := q.Select(ctx, &questionUsers, `SELECT DISTINCT asked_by, answered_by, passed_on_by, to_user FROM questions WHERE issue_id IN (`+liveIssues+`)`, projectID); err != nil {
+	if err := q.Select(ctx, &questionUsers, `SELECT DISTINCT asked_by, answered_by, to_user FROM questions WHERE issue_id IN (`+liveIssues+`)`, projectID); err != nil {
 		return nil, err
 	}
 	for _, r := range questionUsers {
-		add(r.AskedBy, r.AnsweredBy, r.PassedOnBy, r.ToUser)
+		add(r.AskedBy, r.AnsweredBy, r.ToUser)
 	}
 
 	var lastID string
