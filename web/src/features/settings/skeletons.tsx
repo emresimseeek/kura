@@ -617,6 +617,30 @@ export function RunnersScreenSkeleton({ inline = false }: { inline?: boolean } =
   );
 }
 
+export function MCPServersScreenSkeleton() {
+  return (
+    <SettingsPage
+      title={t("agents.mcp.title")}
+      actions={
+        <Button size="sm">
+          <Plus aria-hidden="true" className="bar-icon" />
+          {t("agents.mcp.add")}
+        </Button>
+      }
+    >
+      <RowsSkeleton two rows={2} icons={2} />
+    </SettingsPage>
+  );
+}
+
+export function ProjectErrorSourcesScreenSkeleton() {
+  return (
+    <SettingsPage title={t("agents.errorSources.title")}>
+      <RowsSkeleton two rows={2} icons={2} />
+    </SettingsPage>
+  );
+}
+
 /** What a key did. Compare Record. */
 export function CallsSkeleton() {
   return (

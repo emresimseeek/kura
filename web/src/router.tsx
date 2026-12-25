@@ -73,12 +73,14 @@ import {
   ApiKeyScreenSkeleton,
   ApiKeysScreenSkeleton,
   CalendarFeedScreenSkeleton,
+  MCPServersScreenSkeleton,
   NotificationsScreenSkeleton,
   PreferencesScreenSkeleton,
   ProfileScreenSkeleton,
   ProjectAccessScreenSkeleton,
   ProjectAgentsScreenSkeleton,
   ProjectCodeScreenSkeleton,
+  ProjectErrorSourcesScreenSkeleton,
   ProjectFieldsScreenSkeleton,
   ProjectGeneralScreenSkeleton,
   ProjectIssueTemplatesScreenSkeleton,
@@ -641,6 +643,12 @@ const runnersRoute = createRoute({
   ...screen(RunnersScreenSkeleton, () => import("@/features/settings/routes/runners")),
 });
 
+const mcpServersRoute = createRoute({
+  getParentRoute: () => settingsRoute,
+  path: "/mcp-servers",
+  ...screen(MCPServersScreenSkeleton, () => import("@/features/settings/routes/mcp-servers")),
+});
+
 const workspaceSettingsRoute = createRoute({
   getParentRoute: () => settingsRoute,
   path: "/w/$slug",
@@ -814,6 +822,15 @@ const projectCodeRoute = createRoute({
   ...screen(ProjectCodeScreenSkeleton, () => import("@/features/settings/routes/project-code")),
 });
 
+const projectErrorSourcesRoute = createRoute({
+  getParentRoute: () => projectSettingsRoute,
+  path: "/error-sources",
+  ...screen(
+    ProjectErrorSourcesScreenSkeleton,
+    () => import("@/features/settings/routes/project-error-sources"),
+  ),
+});
+
 const adminRoute = createRoute({
   getParentRoute: () => settingsRoute,
   path: "/admin",
@@ -918,6 +935,7 @@ const routeTree = rootRoute.addChildren([
       apiKeysRoute,
       apiKeyRoute,
       runnersRoute,
+      mcpServersRoute,
       calendarFeedRoute,
       accountSecurityRoute,
       workspaceSettingsRoute.addChildren([
@@ -941,6 +959,7 @@ const routeTree = rootRoute.addChildren([
           projectSprintsRoute,
           projectReleasesRoute,
           projectCodeRoute,
+          projectErrorSourcesRoute,
         ]),
       ]),
       adminRoute.addChildren([
