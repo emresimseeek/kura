@@ -62,12 +62,14 @@ type RunningJob struct {
 
 // PollRequest is sent to POST /api/v1/runner/poll.
 type PollRequest struct {
-	Instance string                    `json:"instance"`
-	Version  string                    `json:"version"`
-	Platform string                    `json:"platform"`
-	Programs map[string]program.Status `json:"programs"`
-	Running  []RunningJob              `json:"running"`
-	Free     int                       `json:"free"`
+	Instance      string                    `json:"instance"`
+	Version       string                    `json:"version"`
+	Platform      string                    `json:"platform"`
+	Programs      map[string]program.Status `json:"programs"`
+	Running       []RunningJob              `json:"running"`
+	Free          int                       `json:"free"`
+	DiskUsedBytes int64                     `json:"disk_used_bytes,omitempty"`
+	MemoryBytes   int64                     `json:"memory_bytes,omitempty"`
 }
 
 // PollResponse is returned by POST /api/v1/runner/poll.
@@ -174,8 +176,9 @@ type Step struct {
 
 // StepsRequest is sent to POST /api/v1/runner/jobs/{id}/steps.
 type StepsRequest struct {
-	Attempt int    `json:"attempt"`
-	Steps   []Step `json:"steps"`
+	Attempt int             `json:"attempt"`
+	Steps   []Step          `json:"steps"`
+	Usage   []program.Usage `json:"usage,omitempty"`
 }
 
 // EndRequest is sent to POST /api/v1/runner/jobs/{id}/end.

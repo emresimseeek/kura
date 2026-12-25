@@ -154,6 +154,7 @@ func newServer(s *service.Service, a service.Actor, schemas *sdk.SchemaCache, se
 	t.filters()
 	t.items()
 	t.uploads()
+	t.team()
 	return t.server
 }
 

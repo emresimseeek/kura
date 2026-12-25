@@ -115,4 +115,6 @@ func registerRunners(r *router) {
 	}) (struct{}, error) {
 		return struct{}{}, r.s.RunnerEnd(ctx, ra, in.ID, in.Body)
 	})
+
+	registerTeam(r)
 }

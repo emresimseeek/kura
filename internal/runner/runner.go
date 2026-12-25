@@ -76,6 +76,8 @@ type Runner struct {
 	programStatuses map[string]program.Status
 	progChecking    atomic.Bool
 	progWake        chan struct{}
+	diskUsedBytes   atomic.Int64
+	diskCheckedAt   atomic.Int64
 
 	mu           sync.Mutex
 	maxJobs      int
@@ -246,6 +248,7 @@ func (r *Runner) Run(ctx context.Context) error {
 	r.checkPrograms(runCtx)
 	r.recoverState(runCtx)
 	r.maybeCleanup()
+	r.refreshDiskUsed(true)
 
 	progDone := make(chan struct{})
 	go func() {
@@ -282,13 +285,16 @@ func (r *Runner) Run(ctx context.Context) error {
 		r.pollCancel = callCancel
 		r.pollMu.Unlock()
 
+		r.refreshDiskUsed(false)
 		req := PollRequest{
-			Instance: r.instance,
-			Version:  r.opts.Version,
-			Platform: platformName(),
-			Programs: r.programStatusesSnapshot(),
-			Running:  r.runningList(),
-			Free:     r.freeSlots(),
+			Instance:      r.instance,
+			Version:       r.opts.Version,
+			Platform:      platformName(),
+			Programs:      r.programStatusesSnapshot(),
+			Running:       r.runningList(),
+			Free:          r.freeSlots(),
+			DiskUsedBytes: r.diskUsedBytes.Load(),
+			MemoryBytes:   memoryBytes(),
 		}
 		resp, err := r.client.Poll(callCtx, req)
 		callCancel()
@@ -705,19 +711,31 @@ func (r *Runner) flushOnePendingEnd(ctx context.Context, jobID string) {
 }
 
 func (r *Runner) flushSpoolSteps(ctx context.Context, jobID string, attempt int, spool *stepSpool) error {
+	_, err := r.flushSpoolStepsWithUsage(ctx, jobID, attempt, spool, nil)
+	return err
+}
+
+func (r *Runner) flushSpoolStepsWithUsage(ctx context.Context, jobID string, attempt int, spool *stepSpool, usage []program.Usage) (bool, error) {
 	stepCap := maxBatchSteps
+	usageSent := len(usage) == 0
 	for spool.Len() > 0 {
 		if ctx.Err() != nil {
-			return ctx.Err()
+			return !usageSent, ctx.Err()
 		}
 		req, count, err := spool.NextBatchMax(attempt, stepCap)
 		if err != nil || count == 0 {
-			return err
+			return !usageSent, err
+		}
+		if !usageSent {
+			req.Usage = usage
 		}
 		err = r.client.SendSteps(ctx, jobID, req)
 		if err == nil {
+			if !usageSent {
+				usageSent = true
+			}
 			if ackErr := spool.Ack(count); ackErr != nil {
-				return ackErr
+				return true, ackErr
 			}
 			stepCap = maxBatchSteps
 			continue
@@ -732,9 +750,9 @@ func (r *Runner) flushSpoolSteps(ctx context.Context, jobID string, attempt int,
 			stepCap = maxBatchSteps
 			continue
 		}
-		return err
+		return false, err
 	}
-	return nil
+	return usageSent && len(usage) > 0, nil
 }
 
 func (r *Runner) handlePendingEndErr(jobID string, pe *pendingEnd, err error) bool {
@@ -814,12 +832,14 @@ func (r *Runner) shutdown(replaced bool) {
 	pollCtx, pollCancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer pollCancel()
 	_, _ = r.client.Poll(pollCtx, PollRequest{
-		Instance: r.instance,
-		Version:  r.opts.Version,
-		Platform: platformName(),
-		Programs: r.programStatusesSnapshot(),
-		Running:  r.pendingEndRunningList(),
-		Free:     0,
+		Instance:      r.instance,
+		Version:       r.opts.Version,
+		Platform:      platformName(),
+		Programs:      r.programStatusesSnapshot(),
+		Running:       r.pendingEndRunningList(),
+		Free:          0,
+		DiskUsedBytes: r.diskUsedBytes.Load(),
+		MemoryBytes:   memoryBytes(),
 	})
 }
 
@@ -1166,6 +1186,20 @@ func (r *Runner) maybeCleanup() {
 	r.cleanupWorktrees(context.Background(), false)
 }
 
+const diskRefreshInterval = 5 * time.Minute
+
+func (r *Runner) refreshDiskUsed(force bool) {
+	now := r.now().UnixMilli()
+	prev := r.diskCheckedAt.Load()
+	if !force && prev > 0 && now-prev < diskRefreshInterval.Milliseconds() {
+		return
+	}
+	if size, err := repo.DirSize(r.opts.Dir); err == nil && size >= 0 {
+		r.diskUsedBytes.Store(size)
+		r.diskCheckedAt.Store(now)
+	}
+}
+
 func (r *Runner) tryBeginClean(issueKey string) (chan struct{}, bool) {
 	r.wtMu.Lock()
 	defer r.wtMu.Unlock()
@@ -1239,6 +1273,10 @@ func (r *Runner) cleanupWorktrees(ctx context.Context, forceLimit bool) {
 
 	// Pass 2: measure folder size once and subtract freed bytes after each removal.
 	size, err := repo.DirSize(r.opts.Dir)
+	if err == nil && size >= 0 {
+		r.diskUsedBytes.Store(size)
+		r.diskCheckedAt.Store(r.now().UnixMilli())
+	}
 	if err == nil && (size >= limitBytes || forceLimit) {
 		var candidates []worktreeRecord
 		for _, rec := range snapshot {
@@ -1282,6 +1320,8 @@ func (r *Runner) cleanupWorktrees(ctx context.Context, forceLimit bool) {
 		if size >= limitBytes {
 			r.log.Warn("runner disk usage is over limit", "bytes", size, "limit_bytes", limitBytes)
 		}
+		r.diskUsedBytes.Store(max(0, size))
+		r.diskCheckedAt.Store(r.now().UnixMilli())
 	}
 
 	if changed {

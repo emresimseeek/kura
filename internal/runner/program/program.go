@@ -72,6 +72,11 @@ type Session interface {
 	Wait() Result
 }
 
+// UsageReporter is optionally implemented by sessions that track running cumulative token totals.
+type UsageReporter interface {
+	CurrentUsage() []Usage
+}
+
 // The kinds of events.
 const (
 	Text = "text"

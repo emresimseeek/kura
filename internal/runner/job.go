@@ -51,6 +51,10 @@ type runningJob struct {
 	queuedInputs       []queuedInput
 	finishing          bool
 	deferredDefaultOID string
+	sentUsage          []program.Usage
+
+	sessionMu sync.RWMutex
+	session   program.Session
 
 	inboxMu sync.Mutex
 	inbox   []InputItem
@@ -573,6 +577,9 @@ func (j *runningJob) execute(jobDir string) (EndRequest, bool) {
 		j.recordStep(StepError, "Program failed to start", endReq.Detail, j.runner.now(), 0)
 		return endReq, false
 	}
+	j.sessionMu.Lock()
+	j.session = session
+	j.sessionMu.Unlock()
 	j.setSession(session.ID())
 
 	watchStop := make(chan struct{})
@@ -645,6 +652,9 @@ func (j *runningJob) execute(jobDir string) (EndRequest, bool) {
 
 	j.emitTextChunks(j.textBuf.FlushAll())
 	res := session.Wait()
+	j.sessionMu.Lock()
+	j.session = nil
+	j.sessionMu.Unlock()
 	j.setSession(session.ID())
 	cancelFinish()
 	if finishDone != nil {
@@ -789,6 +799,8 @@ func (j *runningJob) handleEvent(ev program.Event) {
 	case program.Turn:
 		if ev.Failed {
 			j.recordStep(StepError, ev.Title, ev.Body, ev.At, ev.Took.Milliseconds())
+		} else {
+			j.wakeSync()
 		}
 	}
 }
@@ -1303,10 +1315,32 @@ func (j *runningJob) syncLoop() {
 	}
 }
 
+func (j *runningJob) currentUsage() []program.Usage {
+	j.sessionMu.RLock()
+	sess := j.session
+	j.sessionMu.RUnlock()
+	if sess == nil {
+		return nil
+	}
+	ur, ok := sess.(program.UsageReporter)
+	if !ok {
+		return nil
+	}
+	return slices.Clone(ur.CurrentUsage())
+}
+
 func (j *runningJob) needsImmediateSync() bool {
 	j.stateMu.Lock()
-	defer j.stateMu.Unlock()
-	return (j.state.Session != "" && j.state.Session != j.state.SessionSynced) || len(j.state.PendingInputsAck) > 0
+	need := (j.state.Session != "" && j.state.Session != j.state.SessionSynced) || len(j.state.PendingInputsAck) > 0
+	sent := j.sentUsage
+	j.stateMu.Unlock()
+	if need {
+		return true
+	}
+	if u := j.currentUsage(); len(u) > 0 && !slices.Equal(u, sent) {
+		return true
+	}
+	return false
 }
 
 func (j *runningJob) hasPendingSync() bool {
@@ -1364,7 +1398,37 @@ func (j *runningJob) flushOnce(ctx context.Context) error {
 		}
 	}
 
-	return j.runner.flushSpoolSteps(ctx, j.job.ID, j.job.Attempt, j.spool)
+	usage := j.currentUsage()
+	j.stateMu.Lock()
+	unsentUsage := len(usage) > 0 && !slices.Equal(usage, j.sentUsage)
+	j.stateMu.Unlock()
+	if !unsentUsage {
+		usage = nil
+	}
+	if j.spool.Len() > 0 {
+		sent, err := j.runner.flushSpoolStepsWithUsage(ctx, j.job.ID, j.job.Attempt, j.spool, usage)
+		if sent && len(usage) > 0 {
+			j.stateMu.Lock()
+			j.sentUsage = usage
+			j.stateMu.Unlock()
+		}
+		return err
+	}
+	if len(usage) > 0 {
+		if err := j.runner.client.SendSteps(ctx, j.job.ID, StepsRequest{Attempt: j.job.Attempt, Steps: []Step{}, Usage: usage}); err != nil {
+			if isPermanentClientError(err) {
+				j.stateMu.Lock()
+				j.sentUsage = usage
+				j.stateMu.Unlock()
+				return nil
+			}
+			return err
+		}
+		j.stateMu.Lock()
+		j.sentUsage = usage
+		j.stateMu.Unlock()
+	}
+	return nil
 }
 
 func (j *runningJob) updateWorktreeRecord(finished bool) {

@@ -13,6 +13,7 @@ type Message struct {
 	WorkspaceID string `json:"workspace_id,omitempty"`
 	ProjectID   string `json:"project_id,omitempty"`
 	IssueID     string `json:"issue_id,omitempty"`
+	TalkID      string `json:"talk_id,omitempty"`
 	PageID      string `json:"page_id,omitempty"`
 	ActorID     string `json:"actor_id,omitempty"`
 	// ID and Seq are used by job.changed and job.steps.

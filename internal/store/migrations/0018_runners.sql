@@ -56,7 +56,8 @@ ALTER TABLE api_keys ADD COLUMN hidden BOOLEAN NOT NULL DEFAULT FALSE;
 CREATE TABLE agent_jobs (
   id TEXT PRIMARY KEY,
   agent_id TEXT REFERENCES users (id) ON DELETE SET NULL,
-  issue_id TEXT NOT NULL REFERENCES issues (id) ON DELETE CASCADE,
+  -- Nullable for project talks (KUR-130).
+  issue_id TEXT REFERENCES issues (id) ON DELETE CASCADE,
   project_id TEXT NOT NULL REFERENCES projects (id) ON DELETE CASCADE,
   runner_id TEXT REFERENCES runners (id) ON DELETE SET NULL,
   program TEXT NOT NULL DEFAULT '',
@@ -116,3 +117,110 @@ CREATE TABLE agent_sessions (
 
 -- The projects page counts what was finished lately.
 CREATE INDEX issues_project_resolved ON issues (project_id, resolved_at);
+
+-- Limits, quiet hours, runner metrics, team tree, talks, proposals and planned work (KUR-120, KUR-124, KUR-130, KUR-134).
+ALTER TABLE agent_setups ADD COLUMN max_job_tokens BIGINT NOT NULL DEFAULT 500000 CHECK (max_job_tokens >= 0 AND max_job_tokens <= 1000000000);
+ALTER TABLE agent_setups ADD COLUMN max_day_tokens BIGINT NOT NULL DEFAULT 2000000 CHECK (max_day_tokens >= 0 AND max_day_tokens <= 1000000000);
+ALTER TABLE projects ADD COLUMN agents_month_tokens BIGINT NOT NULL DEFAULT 10000000 CHECK (agents_month_tokens >= 0 AND agents_month_tokens <= 10000000000);
+
+ALTER TABLE runners ADD COLUMN quiet_hours TEXT NOT NULL DEFAULT '{}';
+ALTER TABLE runners ADD COLUMN disk_used_bytes BIGINT NOT NULL DEFAULT 0 CHECK (disk_used_bytes >= 0);
+ALTER TABLE runners ADD COLUMN memory_bytes BIGINT NOT NULL DEFAULT 0 CHECK (memory_bytes >= 0);
+
+CREATE TABLE agent_job_usage (
+  job_id TEXT NOT NULL REFERENCES agent_jobs (id) ON DELETE CASCADE,
+  attempt BIGINT NOT NULL,
+  model TEXT NOT NULL,
+  helper BOOLEAN NOT NULL DEFAULT FALSE,
+  input BIGINT NOT NULL DEFAULT 0 CHECK (input >= 0),
+  cache_write BIGINT NOT NULL DEFAULT 0 CHECK (cache_write >= 0),
+  cache_read BIGINT NOT NULL DEFAULT 0 CHECK (cache_read >= 0),
+  output BIGINT NOT NULL DEFAULT 0 CHECK (output >= 0),
+  updated_at BIGINT NOT NULL,
+  PRIMARY KEY (job_id, attempt, model, helper)
+);
+CREATE INDEX agent_jobs_agent_started ON agent_jobs (agent_id, started_at, created_at);
+CREATE INDEX agent_jobs_project_started ON agent_jobs (project_id, started_at, created_at);
+
+CREATE TABLE team_nodes (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL REFERENCES projects (id) ON DELETE CASCADE,
+  role TEXT NOT NULL,
+  agent_id TEXT NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+  parent_id TEXT REFERENCES team_nodes (id) ON DELETE SET NULL,
+  position BIGINT NOT NULL DEFAULT 0,
+  program TEXT CHECK (program IS NULL OR program IN ('claude code', 'codex', 'antigravity', 'opencode')),
+  model TEXT,
+  effort TEXT,
+  instructions TEXT,
+  added_by TEXT REFERENCES users (id) ON DELETE SET NULL,
+  created_at BIGINT NOT NULL,
+  updated_at BIGINT NOT NULL,
+  UNIQUE (project_id, agent_id)
+);
+CREATE UNIQUE INDEX team_nodes_one_root ON team_nodes (project_id) WHERE parent_id IS NULL;
+CREATE INDEX team_nodes_project ON team_nodes (project_id, parent_id, position, id);
+CREATE INDEX team_nodes_agent ON team_nodes (agent_id);
+
+CREATE TABLE project_talks (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL REFERENCES projects (id) ON DELETE CASCADE,
+  agent_id TEXT NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+  session TEXT NOT NULL DEFAULT '',
+  runner_id TEXT REFERENCES runners (id) ON DELETE SET NULL,
+  program TEXT NOT NULL DEFAULT '',
+  created_at BIGINT NOT NULL,
+  updated_at BIGINT NOT NULL,
+  UNIQUE (project_id, agent_id)
+);
+CREATE INDEX project_talks_project ON project_talks (project_id, updated_at, id);
+
+ALTER TABLE agent_jobs ADD COLUMN talk_id TEXT REFERENCES project_talks (id) ON DELETE CASCADE;
+CREATE UNIQUE INDEX agent_jobs_talk_one_open ON agent_jobs (agent_id, talk_id) WHERE talk_id IS NOT NULL AND state IN ('queued', 'running', 'waiting');
+CREATE UNIQUE INDEX agent_jobs_talk_one_handed ON agent_jobs (talk_id) WHERE talk_id IS NOT NULL AND (state = 'running' OR (state = 'queued' AND handed_at IS NOT NULL));
+CREATE INDEX agent_jobs_talk ON agent_jobs (talk_id, id) WHERE talk_id IS NOT NULL;
+
+ALTER TABLE agent_job_inputs ADD COLUMN author_id TEXT REFERENCES users (id) ON DELETE SET NULL;
+
+CREATE TABLE agent_proposals (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL REFERENCES projects (id) ON DELETE CASCADE,
+  proposed_by TEXT REFERENCES users (id) ON DELETE SET NULL,
+  role TEXT NOT NULL,
+  program TEXT NOT NULL CHECK (program IN ('claude code', 'codex', 'antigravity', 'opencode')),
+  model TEXT NOT NULL DEFAULT '',
+  effort TEXT NOT NULL DEFAULT '',
+  instructions TEXT NOT NULL DEFAULT '',
+  reason TEXT NOT NULL DEFAULT '',
+  state TEXT NOT NULL DEFAULT 'open' CHECK (state IN ('open', 'accepted', 'refused')),
+  decided_by TEXT REFERENCES users (id) ON DELETE SET NULL,
+  decided_at BIGINT,
+  node_id TEXT REFERENCES team_nodes (id) ON DELETE SET NULL,
+  agent_id TEXT REFERENCES users (id) ON DELETE SET NULL,
+  created_at BIGINT NOT NULL
+);
+CREATE INDEX agent_proposals_project ON agent_proposals (project_id, state, id);
+
+CREATE TABLE planned_work (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL REFERENCES projects (id) ON DELETE CASCADE,
+  template_id TEXT REFERENCES issue_templates (id) ON DELETE SET NULL,
+  title TEXT NOT NULL DEFAULT '',
+  description TEXT NOT NULL DEFAULT '',
+  agent_id TEXT REFERENCES users (id) ON DELETE SET NULL,
+  created_by TEXT REFERENCES users (id) ON DELETE SET NULL,
+  time_zone TEXT NOT NULL DEFAULT 'UTC',
+  run_time TEXT NOT NULL DEFAULT '09:00',
+  recurrence TEXT,
+  recurrence_day BIGINT NOT NULL DEFAULT 0,
+  next_run_date TEXT NOT NULL,
+  next_run_at BIGINT NOT NULL,
+  last_issue_id TEXT REFERENCES issues (id) ON DELETE SET NULL,
+  last_run_at BIGINT,
+  last_skipped_at BIGINT,
+  enabled BOOLEAN NOT NULL DEFAULT TRUE,
+  created_at BIGINT NOT NULL,
+  updated_at BIGINT NOT NULL
+);
+CREATE INDEX planned_work_due ON planned_work (enabled, next_run_at, id) WHERE enabled;
+CREATE INDEX planned_work_project ON planned_work (project_id, id);

@@ -64,6 +64,10 @@ func (s *Service) StopAgent(ctx context.Context, a Actor, ref string) (Issue, er
 // stopWork stops the agent that is assigned to an issue. With paused that follows from
 // the stop of all its work, before it could begin, so no person did it just now.
 func (s *Service) stopWork(ctx context.Context, q *store.Q, a Actor, p Project, is *Issue, paused bool) error {
+	return s.stopWorkWithDetail(ctx, q, a, p, is, paused, "Stopped")
+}
+
+func (s *Service) stopWorkWithDetail(ctx context.Context, q *store.Q, a Actor, p Project, is *Issue, paused bool, detail string) error {
 	if err := dropWakes(ctx, q, is.ID); err != nil {
 		return err
 	}
@@ -76,7 +80,7 @@ func (s *Service) stopWork(ctx context.Context, q *store.Q, a Actor, p Project, 
 	if err := releaseAgent(ctx, q, a, is); err != nil {
 		return err
 	}
-	if err := s.stopJobsOfIssue(ctx, q, a, is.ID, deref(is.AssigneeID), jobStopped, "Stopped"); err != nil {
+	if err := s.stopJobsOfIssue(ctx, q, a, is.ID, deref(is.AssigneeID), jobStopped, detail); err != nil {
 		return err
 	}
 	e := issueEvent(p, is.ID, "agent.stopped").changed("", nil, is.AssigneeID)

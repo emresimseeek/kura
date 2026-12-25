@@ -478,6 +478,16 @@ export interface Project {
   agent_quiet_minutes: number;
   /** Takes an issue back by itself after twice that time. */
   agent_take_back: boolean;
+  /** Lets paired runners execute jobs for this project. */
+  agents_run: boolean;
+  /** What a runner may do with git for this project. */
+  agents_rights: "local" | "pull_request" | "full";
+  /** Allows runners to build and test in this project. */
+  agents_build: boolean;
+  /** Allows agent shells to access the network beyond Kura. */
+  agents_network: boolean;
+  /** Monthly counted token budget across all agents (fresh input, cache writes, output). 0 is unlimited. */
+  agents_month_tokens: number;
   /** What happens when the last open child of an issue is finished. */
   parent_done: ParentDone;
   /** Finished issues are archived after so many days. 0 is off. */
@@ -523,6 +533,8 @@ export interface ProjectDetail extends Project {
   transitions: Transition[];
   fields: CustomField[];
   members: ProjectMember[];
+  /** Counted tokens used by runner jobs in this project during the current month. */
+  agents_month_tokens_used: number;
   space_id: string;
   /** What a new issue needs, by the ID of its type. Types that need nothing are left out. */
   required_fields: Record<string, StandardField[]>;
@@ -2365,4 +2377,270 @@ export interface Delivery {
   last_error: string;
   created_at: number;
   delivered_at: number | null;
+}
+
+// Runners, limits, team, talks, proposals and planned work
+
+export type RunnerProgramName = "claude code" | "codex" | "antigravity" | "opencode";
+export type RunnerState = "online" | "offline" | "paused" | "quiet";
+export type QuietWeekday = "mon" | "tue" | "wed" | "thu" | "fri" | "sat" | "sun";
+
+export interface QuietHours {
+  enabled: boolean;
+  days?: QuietWeekday[];
+  from?: string;
+  to?: string;
+}
+
+export interface RunnerProgram {
+  version: string;
+  signed_in: boolean;
+  detail: string;
+}
+
+export interface Runner {
+  id: string;
+  name: string;
+  version: string;
+  platform: string;
+  programs: Record<string, RunnerProgram>;
+  max_jobs: number;
+  paused_at: number | null;
+  quiet_hours: QuietHours;
+  in_quiet_hours: boolean;
+  disk_used_bytes: number;
+  memory_bytes: number;
+  created_at: number;
+  last_seen_at: number | null;
+  online: boolean;
+  state: RunnerState;
+  running_jobs: number;
+}
+
+export interface RunnerInput {
+  name?: string;
+  max_jobs?: number;
+  paused?: boolean;
+  quiet_hours?: QuietHours;
+}
+
+export interface SetupWakes {
+  assigned: boolean;
+  answered: boolean;
+  comment: boolean;
+  mentioned: boolean;
+  ci: boolean;
+}
+
+export interface AgentSetup {
+  agent_id: string;
+  runner_id: string | null;
+  program: RunnerProgramName;
+  model: string;
+  effort: string;
+  instructions: string;
+  wakes: SetupWakes;
+  works_for: "owner" | "managers" | "members";
+  at_once: number;
+  max_minutes: number;
+  max_job_tokens: number;
+  max_day_tokens: number;
+  day_tokens_used: number;
+  git_name: string;
+  git_email: string;
+  enabled: boolean;
+}
+
+export interface AgentSetupInput {
+  runner_id?: string | null;
+  program: RunnerProgramName;
+  model?: string;
+  effort?: string;
+  instructions?: string;
+  wakes?: SetupWakes;
+  works_for?: "owner" | "managers" | "members";
+  at_once?: number;
+  max_minutes?: number;
+  max_job_tokens?: number;
+  max_day_tokens?: number;
+  git_name?: string;
+  git_email?: string;
+  enabled: boolean;
+}
+
+export type AgentJobState = "queued" | "running" | "waiting" | "done" | "failed" | "stopped" | "canceled";
+
+export interface AgentJob {
+  id: string;
+  agent_id: string | null;
+  issue_id: string | null;
+  talk_id: string | null;
+  project_id: string;
+  runner_id: string | null;
+  program: string;
+  reason: string;
+  state: AgentJobState;
+  attempt: number;
+  detail: string;
+  not_before: number | null;
+  created_at: number;
+  started_at: number | null;
+  ended_at: number | null;
+  /** Fresh input + cache writes + output. Cached reads are excluded. */
+  tokens_used: number;
+  cache_read_tokens: number;
+  runner_away: boolean;
+}
+
+export interface JobStep {
+  job_id: string;
+  seq: number;
+  attempt: number;
+  kind: "text" | "tool" | "result" | "message" | "status" | "error";
+  title: string;
+  body: string;
+  at: number;
+  ms: number;
+}
+
+export interface TeamNode {
+  id: string;
+  project_id: string;
+  role: string;
+  agent_id: string;
+  agent_name: string;
+  owner_id: string;
+  parent_id: string | null;
+  position: number;
+  program: RunnerProgramName | null;
+  model: string | null;
+  effort: string | null;
+  instructions: string | null;
+  created_at: number;
+  updated_at: number;
+  effective_program: string;
+  effective_model: string;
+  effective_effort: string;
+  effective_instructions: string;
+  setup_enabled: boolean;
+}
+
+export interface TeamNodeInput {
+  role: string;
+  agent_id: string;
+  parent_id?: string | null;
+  position?: number;
+  program?: RunnerProgramName | null;
+  model?: string | null;
+  effort?: string | null;
+  instructions?: string | null;
+}
+
+export interface TeamNodePatch {
+  role?: string;
+  agent_id?: string;
+  parent_id?: string | null;
+  position?: number;
+  program?: string | null;
+  model?: string | null;
+  effort?: string | null;
+  instructions?: string | null;
+}
+
+export interface ProjectTalk {
+  id: string;
+  project_id: string;
+  agent_id: string;
+  agent_name: string;
+  created_at: number;
+  updated_at: number;
+  job: AgentJob | null;
+}
+
+export interface TalkMessage {
+  id: string;
+  job_id: string;
+  author_id: string | null;
+  body: string;
+  created_at: number;
+  delivered_at: number | null;
+}
+
+export interface AgentProposal {
+  id: string;
+  project_id: string;
+  proposed_by: string | null;
+  role: string;
+  program: RunnerProgramName;
+  model: string;
+  effort: string;
+  instructions: string;
+  reason: string;
+  state: "open" | "accepted" | "refused";
+  decided_by: string | null;
+  decided_at: number | null;
+  node_id: string | null;
+  agent_id: string | null;
+  created_at: number;
+}
+
+export interface AcceptProposalInput {
+  runner_id?: string | null;
+  name?: string;
+  works_for?: "owner" | "managers" | "members";
+  at_once?: number;
+  max_minutes?: number;
+  max_job_tokens?: number;
+  max_day_tokens?: number;
+  enabled?: boolean;
+}
+
+export interface AcceptedProposal {
+  proposal: AgentProposal;
+  agent: Member;
+  setup: AgentSetup;
+  node: TeamNode;
+}
+
+export interface PlannedWork {
+  id: string;
+  project_id: string;
+  template_id: string | null;
+  title: string;
+  description: string;
+  agent_id: string | null;
+  created_by: string | null;
+  time_zone: string;
+  run_time: string;
+  recurrence: string | null;
+  next_run_date: string;
+  next_run_at: number;
+  last_issue_id: string | null;
+  last_run_at: number | null;
+  last_skipped_at: number | null;
+  enabled: boolean;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface PlannedWorkInput {
+  template?: string | null;
+  title?: string;
+  description?: string;
+  agent_id?: string | null;
+  date: string;
+  time: string;
+  recurrence?: string | null;
+  enabled?: boolean;
+}
+
+export interface PlannedWorkPatch {
+  template?: string | null;
+  title?: string;
+  description?: string;
+  agent_id?: string | null;
+  date?: string;
+  time?: string;
+  recurrence?: string | null;
+  enabled?: boolean;
 }
