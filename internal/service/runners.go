@@ -83,10 +83,10 @@ var runnerPrograms = []string{"claude code", "codex", "antigravity", "opencode"}
 
 // RunnerActor identifies a paired runner calling /runner/*.
 type RunnerActor struct {
-	RunnerID string
-	UserID   string
-	Name     string
-	IP       string
+	RunnerID string `db:"runner_id"`
+	UserID   string `db:"user_id"`
+	Name     string `db:"name"`
+	IP       string `db:"-"`
 }
 
 // runnerHub wakes long-polling runner connections in memory without hitting the database.

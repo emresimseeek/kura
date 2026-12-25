@@ -6,22 +6,24 @@ import (
 	"github.com/emresimseeek/kura/internal/service"
 )
 
-type projectNodePath struct {
+// These paths are exported because the router skips embedded types that are not.
+
+type ProjectNodePath struct {
 	ID     string `path:"id"`
 	NodeID string `path:"node_id"`
 }
 
-type projectAgentPath struct {
+type ProjectAgentPath struct {
 	ID      string `path:"id"`
 	AgentID string `path:"agent_id"`
 }
 
-type projectProposalPath struct {
+type ProjectProposalPath struct {
 	ID         string `path:"id"`
 	ProposalID string `path:"proposal_id"`
 }
 
-type projectWorkPath struct {
+type ProjectWorkPath struct {
 	ID     string `path:"id"`
 	WorkID string `path:"work_id"`
 }
@@ -38,12 +40,12 @@ func registerTeam(r *router) {
 		return r.s.CreateTeamNode(ctx, a, in.ID, in.Body)
 	})
 	route(r, "PATCH", "/projects/{id}/team/{node_id}", "Update a team node", func(ctx context.Context, a service.Actor, in *struct {
-		projectNodePath
+		ProjectNodePath
 		Body service.TeamNodePatch
 	}) (service.TeamNode, error) {
 		return r.s.UpdateTeamNode(ctx, a, in.ID, in.NodeID, in.Body)
 	})
-	action(r, "DELETE", "/projects/{id}/team/{node_id}", "Delete a team node", func(ctx context.Context, a service.Actor, in *projectNodePath) error {
+	action(r, "DELETE", "/projects/{id}/team/{node_id}", "Delete a team node", func(ctx context.Context, a service.Actor, in *ProjectNodePath) error {
 		return r.s.DeleteTeamNode(ctx, a, in.ID, in.NodeID)
 	})
 
@@ -51,20 +53,20 @@ func registerTeam(r *router) {
 	route(r, "GET", "/projects/{id}/talks", "List project talks", func(ctx context.Context, a service.Actor, in *IDPath) ([]service.ProjectTalk, error) {
 		return r.s.ProjectTalks(ctx, a, in.ID)
 	})
-	route(r, "GET", "/projects/{id}/talks/{agent_id}", "Get a project talk", func(ctx context.Context, a service.Actor, in *projectAgentPath) (service.ProjectTalk, error) {
+	route(r, "GET", "/projects/{id}/talks/{agent_id}", "Get a project talk", func(ctx context.Context, a service.Actor, in *ProjectAgentPath) (service.ProjectTalk, error) {
 		return r.s.ProjectTalk(ctx, a, in.ID, in.AgentID)
 	})
-	route(r, "GET", "/projects/{id}/talks/{agent_id}/jobs", "List jobs of a talk", func(ctx context.Context, a service.Actor, in *projectAgentPath) ([]service.AgentJob, error) {
+	route(r, "GET", "/projects/{id}/talks/{agent_id}/jobs", "List jobs of a talk", func(ctx context.Context, a service.Actor, in *ProjectAgentPath) ([]service.AgentJob, error) {
 		return r.s.TalkJobs(ctx, a, in.ID, in.AgentID)
 	})
 	route(r, "GET", "/projects/{id}/talks/{agent_id}/messages", "List messages of a talk", func(ctx context.Context, a service.Actor, in *struct {
-		projectAgentPath
+		ProjectAgentPath
 		HistoryQuery
 	}) ([]service.TalkMessage, error) {
 		return r.s.TalkMessages(ctx, a, in.ID, in.AgentID, in.Before, in.Limit)
 	})
 	route(r, "POST", "/projects/{id}/talks/{agent_id}/messages", "Post a message to a talk", func(ctx context.Context, a service.Actor, in *struct {
-		projectAgentPath
+		ProjectAgentPath
 		Body service.JobMessageInput
 	}) (service.AgentJob, error) {
 		return r.s.PostTalkMessage(ctx, a, in.ID, in.AgentID, in.Body.Body)
@@ -78,12 +80,12 @@ func registerTeam(r *router) {
 		return r.s.AgentProposals(ctx, a, in.ID, in.State)
 	})
 	route(r, "POST", "/projects/{id}/proposals/{proposal_id}/accept", "Accept an agent proposal", func(ctx context.Context, a service.Actor, in *struct {
-		projectProposalPath
+		ProjectProposalPath
 		Body service.AcceptProposalInput
 	}) (service.AcceptedProposal, error) {
 		return r.s.AcceptAgentProposal(ctx, a, in.ID, in.ProposalID, in.Body)
 	})
-	route(r, "POST", "/projects/{id}/proposals/{proposal_id}/refuse", "Refuse an agent proposal", func(ctx context.Context, a service.Actor, in *projectProposalPath) (service.AgentProposal, error) {
+	route(r, "POST", "/projects/{id}/proposals/{proposal_id}/refuse", "Refuse an agent proposal", func(ctx context.Context, a service.Actor, in *ProjectProposalPath) (service.AgentProposal, error) {
 		return r.s.RefuseAgentProposal(ctx, a, in.ID, in.ProposalID)
 	})
 
@@ -98,12 +100,12 @@ func registerTeam(r *router) {
 		return r.s.CreatePlannedWork(ctx, a, in.ID, in.Body)
 	})
 	route(r, "PATCH", "/projects/{id}/planned-work/{work_id}", "Update planned work", func(ctx context.Context, a service.Actor, in *struct {
-		projectWorkPath
+		ProjectWorkPath
 		Body service.PlannedWorkPatch
 	}) (service.PlannedWork, error) {
 		return r.s.UpdatePlannedWork(ctx, a, in.ID, in.WorkID, in.Body)
 	})
-	action(r, "DELETE", "/projects/{id}/planned-work/{work_id}", "Delete planned work", func(ctx context.Context, a service.Actor, in *projectWorkPath) error {
+	action(r, "DELETE", "/projects/{id}/planned-work/{work_id}", "Delete planned work", func(ctx context.Context, a service.Actor, in *ProjectWorkPath) error {
 		return r.s.DeletePlannedWork(ctx, a, in.ID, in.WorkID)
 	})
 }
