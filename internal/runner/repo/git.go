@@ -377,6 +377,8 @@ func buildGitEnv(opts gitOpts) []string {
 		{"core.excludesFile", nullDevice},
 		{"core.protectHFS", "true"},
 		{"core.protectNTFS", "true"},
+		{"core.autocrlf", "false"},
+		{"core.longpaths", "true"},
 		{"core.pager", "cat"},
 		{"core.editor", "true"},
 		{"core.askPass", ""},

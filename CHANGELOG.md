@@ -6,6 +6,13 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `kura runner` now runs on Windows with kill-on-close Job Objects, official Windows installs, and `kura runner autostart on|off|status`.
+- Moving an agent to another runner hands over and pushes on an online runner, or continues from the last push when the old runner is away.
+- Runners show system, version, status, away time, and container or own computer; jobs waiting on an away runner say so on the issue.
+- Added [docs/runner-home.md](docs/runner-home.md) for installing, pairing, signing in, and starting a runner on your own computer.
+
 ### Fixed
 
 - `kura runner pair` says when a proxy, CDN or firewall in front of Kura refused the request, instead of only `server answered 403`.

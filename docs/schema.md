@@ -143,7 +143,7 @@ project. Whatever moves from there marks the new space too. See moving a project
 
 Every project gets a space, and every workspace has exactly one space without a
 project, for example for a handbook. Mentions in a page body maintain
-`page_issues` and `page_links` when the page is saved. `agent_jobs.outside_issue` records whether a job started on an issue from outside so its job-key confinement stays in effect for the whole job.
+`page_issues` and `page_links` when the page is saved. `agent_jobs.outside_issue` records whether a job started on an issue from outside so its job-key confinement stays in effect for the whole job. `runners.in_container` records whether a runner runs in a container (`true`), on a person's own computer (`false`), or is unreported (`NULL` from older runners). `agent_jobs.move_to_runner_id` and `agent_jobs.move_to_program` hold the destination while an online runner hands over and pushes before moving.
 
 Foreign keys remove child pages with their parent. Pages are therefore trashed
 and restored as described in docs/api.md, so that removing a page from the trash

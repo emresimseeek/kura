@@ -25,6 +25,13 @@ const (
 	stopTimeout
 	stopOldAttempt
 	stopKuraMCP
+	stopMove
+)
+
+const (
+	defaultSleepCheckInterval = 5 * time.Second
+	defaultSleepGapThreshold  = 30 * time.Second
+	moveHandoverTimeout       = time.Minute
 )
 
 type queuedInput struct {
@@ -67,8 +74,11 @@ type runningJob struct {
 	deadlineMu    sync.Mutex
 	deadline      time.Time
 	deadlineTimer *time.Timer
+	lastWallCheck time.Time
+	sleptTotal    time.Duration
 	buildExtTotal time.Duration
 	buildExtCap   time.Duration
+	moveCh        chan struct{}
 
 	stateMu            sync.Mutex
 	queuedInputs       []queuedInput
@@ -191,29 +201,89 @@ func newRunningJob(r *Runner, job Job, prog program.Program) (*runningJob, error
 		projBuildMin = 10
 	}
 	rj := &runningJob{
-		runner:      r,
-		job:         job,
-		issueKey:    jobIssueLockKey(job),
-		wtKey:       wtKey,
-		prog:        prog,
-		state:       st,
-		spool:       spool,
-		redactor:    red,
-		textBuf:     newTextJoiner(red, r.opts.TextFlushDelay, r.now),
-		ctx:         ctx,
-		cancel:      cancel,
-		deadline:    r.now().Add(time.Duration(minutes) * time.Minute),
-		buildExtCap: time.Duration(projBuildMin*3) * time.Minute,
-		inboxCh:     make(chan struct{}, 1),
-		syncWake:    make(chan struct{}, 1),
-		syncStop:    make(chan struct{}),
-		syncDone:    make(chan struct{}),
-		done:        make(chan struct{}),
+		runner:        r,
+		job:           job,
+		issueKey:      jobIssueLockKey(job),
+		wtKey:         wtKey,
+		prog:          prog,
+		state:         st,
+		spool:         spool,
+		redactor:      red,
+		textBuf:       newTextJoiner(red, r.opts.TextFlushDelay, r.now),
+		ctx:           ctx,
+		cancel:        cancel,
+		deadline:      r.now().Add(time.Duration(minutes) * time.Minute),
+		lastWallCheck: r.now(),
+		buildExtCap:   time.Duration(projBuildMin*3) * time.Minute,
+		moveCh:        make(chan struct{}, 1),
+		inboxCh:       make(chan struct{}, 1),
+		syncWake:      make(chan struct{}, 1),
+		syncStop:      make(chan struct{}),
+		syncDone:      make(chan struct{}),
+		done:          make(chan struct{}),
 	}
 	rj.deadlineTimer = time.AfterFunc(time.Duration(minutes)*time.Minute, func() {
-		rj.requestStop(stopTimeout, "time limit reached")
+		rj.onDeadlineTimer()
 	})
 	return rj, nil
+}
+
+func (j *runningJob) onDeadlineTimer() {
+	slept := j.tickSleepCheck()
+	if slept > 0 {
+		j.recordStep(StepStatus, "System slept; job timer paused", slept.Truncate(time.Second).String(), j.runner.now(), 0)
+	}
+	j.deadlineMu.Lock()
+	rem := j.deadline.Sub(j.runner.now())
+	if rem > 0 {
+		if j.deadlineTimer != nil {
+			j.deadlineTimer.Reset(rem)
+		}
+		j.deadlineMu.Unlock()
+		return
+	}
+	j.deadlineMu.Unlock()
+	j.requestStop(stopTimeout, "time limit reached")
+}
+
+// tickSleepCheck compares wall-clock progress against the expected check interval
+// and extends the job deadline by any detected system sleep duration.
+func (j *runningJob) tickSleepCheck() time.Duration {
+	now := j.runner.now()
+	j.deadlineMu.Lock()
+	defer j.deadlineMu.Unlock()
+	if j.lastWallCheck.IsZero() {
+		j.lastWallCheck = now
+		return 0
+	}
+	elapsed := now.Sub(j.lastWallCheck)
+	j.lastWallCheck = now
+	interval := j.runner.opts.SleepCheckInterval
+	if interval <= 0 {
+		interval = defaultSleepCheckInterval
+	}
+	threshold := j.runner.opts.SleepGapThreshold
+	if threshold <= 0 {
+		threshold = defaultSleepGapThreshold
+	}
+	if elapsed <= interval+threshold {
+		return 0
+	}
+	slept := elapsed - interval
+	j.sleptTotal += slept
+	j.deadline = j.deadline.Add(slept)
+	if j.deadlineTimer != nil {
+		if rem := j.deadline.Sub(now); rem > 0 {
+			j.deadlineTimer.Reset(rem)
+		}
+	}
+	return slept
+}
+
+func (j *runningJob) sleptDuration() time.Duration {
+	j.deadlineMu.Lock()
+	defer j.deadlineMu.Unlock()
+	return j.sleptTotal
 }
 
 func (j *runningJob) extendBuildDeadline(delta time.Duration) {
@@ -245,13 +315,21 @@ func (j *runningJob) currentDeadline() time.Time {
 func (j *runningJob) requestStop(reason stopReason, detail string) bool {
 	j.stopMu.Lock()
 	changed := false
-	// Preserve the strongest/first stop reason, except replaced always wins.
-	if j.reason == stopNone || (reason == stopReplaced && j.reason != stopReplaced) {
+	// Preserve the strongest/first stop reason, except replaced always wins and
+	// harder stops override a graceful move handover.
+	if j.reason == stopNone || (reason == stopReplaced && j.reason != stopReplaced) || (j.reason == stopMove && reason != stopMove) {
 		j.reason = reason
 		j.stopText = detail
 		changed = true
 	}
 	j.stopMu.Unlock()
+	if reason == stopMove {
+		select {
+		case j.moveCh <- struct{}{}:
+		default:
+		}
+		return changed
+	}
 	j.deadlineMu.Lock()
 	if j.deadlineTimer != nil {
 		j.deadlineTimer.Stop()
@@ -786,11 +864,15 @@ func (j *runningJob) runOneSession(specPtr *program.Spec, prevUsage *[]program.U
 			minutes = 1440
 		}
 		j.deadline = startedAt.Add(time.Duration(minutes)*time.Minute + j.buildExtTotal)
+		j.lastWallCheck = startedAt
 		if j.deadlineTimer != nil {
 			j.deadlineTimer.Reset(max(j.deadline.Sub(startedAt), time.Millisecond))
 		}
 		j.deadlineMu.Unlock()
 	}
+
+	sleepTicker := time.NewTicker(j.runner.opts.SleepCheckInterval)
+	defer sleepTicker.Stop()
 
 	watchStop := make(chan struct{})
 	stopWatchDone := make(chan struct{})
@@ -929,7 +1011,7 @@ func (j *runningJob) runOneSession(specPtr *program.Spec, prevUsage *[]program.U
 				}
 				mainDone = true
 				now := j.runner.now()
-				elapsed := now.Sub(startedAt)
+				elapsed := max(0, now.Sub(startedAt)-j.sleptDuration())
 				remaining := j.currentDeadline().Sub(now)
 				openQuestion := false
 				if j.job.Issue.Key != "" && !j.isReview() {
@@ -989,6 +1071,28 @@ func (j *runningJob) runOneSession(specPtr *program.Spec, prevUsage *[]program.U
 				closingTimer = time.NewTimer(turnTimeout)
 				closingTimerC = closingTimer.C
 			}
+		case <-sleepTicker.C:
+			if slept := j.tickSleepCheck(); slept > 0 {
+				j.recordStep(StepStatus, "System slept; job timer paused", slept.Truncate(time.Second).String(), j.runner.now(), 0)
+			}
+		case <-j.moveCh:
+			if !j.isFinishing() && !j.isClosingTurn() && !j.isReview() && j.job.Issue.Key != "" {
+				moveTimeout := min(moveHandoverTimeout, j.runner.opts.BrainTurnTimeout)
+				sendCtx, sendCancel := context.WithTimeout(j.ctx, min(15*time.Second, moveTimeout))
+				_, sendErr := session.Send(sendCtx, handoverMovePrompt(j.job.Issue.Key))
+				sendCancel()
+				if sendErr == nil {
+					j.setClosingTurn(true)
+					closingTurnRan = true
+					closingHandoverOnly = true
+					j.recordStep(StepStatus, "Handover turn before move", j.job.Issue.Key, j.runner.now(), 0)
+					closingTimer = time.NewTimer(moveTimeout)
+					closingTimerC = closingTimer.C
+					continue
+				}
+			}
+			session.Stop(j.runner.opts.StopGrace)
+			startFinish()
 		case <-closingTimerC:
 			closingTimerC = nil
 			closingTurnFailed = true
@@ -1067,6 +1171,16 @@ func (j *runningJob) runOneSession(specPtr *program.Spec, prevUsage *[]program.U
 			}
 		}
 		return EndRequest{Attempt: j.job.Attempt, Outcome: OutcomeTime, Detail: "time limit reached", Usage: mergeUsage(*prevUsage, res.Usage), BrainTurn: brainTurn}, false, false
+	}
+	if reason == stopMove {
+		if j.job.Repo != nil && !mainCommitted {
+			if j.isReview() {
+				j.resetReviewWorktree()
+			} else if err := j.commitAndMaybePush(true); err != nil {
+				j.recordStep(StepError, "Push before move failed", j.redactor.Scrub(err.Error()), j.runner.now(), 0)
+			}
+		}
+		return EndRequest{Attempt: j.job.Attempt, Outcome: OutcomeStopped, Detail: "Moved to another runner", Usage: mergeUsage(*prevUsage, res.Usage), BrainTurn: brainTurn}, false, false
 	}
 	if reason == stopServer {
 		if turnPushErr != nil && errors.Is(turnPushErr, repo.ErrTamperedWorktree) {
@@ -2153,6 +2267,11 @@ const (
 	defaultBrainTurnTimeout      = 2 * time.Minute
 	defaultBrainTurnMinRemaining = time.Minute
 )
+
+func handoverMovePrompt(issueKey string) string {
+	return fmt.Sprintf("This agent is being moved to another runner. Write a brief handover note on %s with update_task (handover: done, not_done, where, watch_out) so the next runner can continue from your pushed branch.\nDo not modify repository files, do not call brain_change, and do not commit anything in this turn.",
+		issueKey)
+}
 
 func handoverOnlyPrompt(issueKey string) string {
 	return fmt.Sprintf("An open question is waiting for a person on %s. Write a brief handover note on %s with update_task (handover: done, not_done, where, watch_out) so the next attempt can continue smoothly after the answer.\nDo not modify repository files, do not call brain_change, and do not commit anything in this turn.",

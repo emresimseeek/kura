@@ -118,6 +118,7 @@ type PollRequest struct {
 	UnpushedWorktrees []UnpushedWorktree        `json:"unpushed_worktrees"`
 	MemoryBytes       int64                     `json:"memory_bytes,omitempty"`
 	BuildReady        bool                      `json:"build_ready"`
+	InContainer       *bool                     `json:"in_container,omitempty"`
 }
 
 // DiskSettings holds optional disk limits and an optional one-shot cleanup

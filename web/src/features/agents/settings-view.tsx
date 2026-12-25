@@ -5,6 +5,7 @@ import { useAgentSetup, useRunners, useSaveAgentSetup, useUpdateTeamNode } from 
 import type { AgentSetupInput, Member, RunnerProgramName, SetupWakes, TeamNode } from "@/api/types";
 import { ProgramLogo } from "@/components/agent-programs";
 import { Choice } from "@/components/choice";
+import { ConfirmDialog } from "@/components/confirm-dialog";
 import { FormError } from "@/components/error-state";
 import { ScrollArea } from "@/components/layout";
 import { Button } from "@/components/ui/button";
@@ -91,6 +92,7 @@ export function AgentSettingsView({
   const [enabled, setEnabled] = useState(() =>
     resolveInitialEnabled(node.has_setup, node.setup_enabled, setupQuery.data),
   );
+  const [confirmMoveOpen, setConfirmMoveOpen] = useState(false);
   const lastAgentIdRef = useRef(node.agent_id);
   const preselectedAgentRef = useRef<string | null>(null);
 
@@ -191,7 +193,12 @@ export function AgentSettingsView({
     if (isPaused) await resumeAgent.mutateAsync({ id: node.agent_id, startIssues: false });
   };
 
-  const handleSave = async () => {
+  const prevRunnerId = setupQuery.data?.runner_id ?? "";
+  const runnerChanged = Boolean(prevRunnerId && runnerId && runnerId !== prevRunnerId);
+  const prevRunner = runners.find((r) => r.id === prevRunnerId);
+  const runningJob = node.active_job?.state === "running" ? node.active_job : null;
+
+  const commitSave = async (stopRunning?: boolean) => {
     if (perms.canEditPlace) {
       const nextParent = parentId === "__root__" ? null : parentId;
       await updateNode.mutateAsync({
@@ -218,10 +225,19 @@ export function AgentSettingsView({
         git_name: gitName.trim(),
         git_email: gitEmail.trim(),
         brain_after_web: brainAfterWeb,
+        ...(stopRunning !== undefined ? { stop_running: stopRunning } : {}),
         enabled,
       };
       await saveSetup.mutateAsync(input);
     }
+  };
+
+  const handleSave = async () => {
+    if (perms.canEditSetup && runnerChanged && runningJob) {
+      setConfirmMoveOpen(true);
+      return;
+    }
+    await commitSave();
   };
 
   const quietDays = (selectedRunner?.quiet_hours.days ?? [])
@@ -552,6 +568,26 @@ export function AgentSettingsView({
           )}
         </div>
       </footer>
+      <ConfirmDialog
+        open={confirmMoveOpen}
+        onOpenChange={setConfirmMoveOpen}
+        title={t("agents.settings.moveTitle", {
+          name: node.agent_name,
+          runner: selectedRunner?.name ?? "",
+        })}
+        description={t(
+          prevRunner?.online
+            ? "agents.settings.moveDescriptionOnline"
+            : "agents.settings.moveDescriptionAway",
+          {
+            oldRunner: prevRunner?.name ?? "",
+            newRunner: selectedRunner?.name ?? "",
+          },
+        )}
+        confirmLabel={t("agents.settings.moveConfirm")}
+        destructive={false}
+        onConfirm={() => commitSave(true)}
+      />
     </div>
   );
 }

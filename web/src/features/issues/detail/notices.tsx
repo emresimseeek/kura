@@ -219,7 +219,11 @@ function AgentNotice({
             <p>{text()}</p>
             {waitText && <p className="text-muted-foreground wrap-anywhere">{waitText}</p>}
             {job?.runner_away && (job.state === "running" || job.state === "queued") && (
-              <p className="text-[var(--tag-amber)]">{t("agents.run.runnerAway")}</p>
+              <p className="text-[var(--tag-amber)]">
+                {t(
+                  job.state === "queued" ? "agents.run.runnerAwayQueued" : "agents.run.runnerAway",
+                )}
+              </p>
             )}
             {run?.line && run.line_at !== null && (state === "working" || state === "quiet") && (
               // The words of a program, so they stand as a quotation with their time.

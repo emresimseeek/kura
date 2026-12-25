@@ -1877,7 +1877,7 @@ Runners execute agents on external machines for a single owner. People endpoints
 | POST `/projects/{id}/leak-allows` | `{pattern}` | ProjectLeakAllow |
 | DELETE `/projects/{id}/leak-allows/{allowId}` | — | 204 |
 | GET `/agents/{id}/setup` | — | AgentSetup \| null |
-| PUT `/agents/{id}/setup` | `{runner_id, program, model, effort, instructions, wakes, works_for, at_once, max_minutes, max_job_tokens?, max_day_tokens?, git_name, git_email, brain_after_web?, enabled}` | AgentSetup |
+| PUT `/agents/{id}/setup` | `{runner_id, program, model, effort, instructions, wakes, works_for, at_once, max_minutes, max_job_tokens?, max_day_tokens?, git_name, git_email, brain_after_web?, stop_running?, enabled}` | AgentSetup |
 | GET `/agents/{id}/jobs?state=&cursor=&limit=` | — | JobsPage |
 | GET `/projects/{id}/jobs?state=&cursor=&limit=` | — | JobsPage |
 | GET `/issues/{issue}/jobs` | — | AgentJob[] |
@@ -1982,7 +1982,7 @@ AgentMCPServer = {id, name, url, has_key: boolean, enabled: boolean, builtin: st
 | Method and path | Body | Answer |
 |---|---|---|
 | POST `/runner/pair` | `{code, name, platform, version}` | `{token, runner}` |
-| POST `/runner/poll` | `{instance, version, restart_due?, restart_version?, platform, programs, running: [{job, attempt, holds?}], free, disk_used_bytes?, disk_runner_bytes?, disk_build_bytes?, disk_free_bytes?, disk_total_bytes?, disk_low?, unpushed_worktrees?, memory_bytes?, build_ready}` | `{jobs, inputs, stop, max_jobs, paused, build_places?, build_order?, worktree_actions?, disk}` |
+| POST `/runner/poll` | `{instance, version, restart_due?, restart_version?, platform, programs, running: [{job, attempt, holds?}], free, disk_used_bytes?, disk_runner_bytes?, disk_build_bytes?, disk_free_bytes?, disk_total_bytes?, disk_low?, unpushed_worktrees?, memory_bytes?, build_ready, in_container?}` | `{jobs, inputs, stop, max_jobs, paused, build_places?, build_order?, worktree_actions?, disk}` |
 | POST `/runner/builds` | `{builds: [{id, job_id, issue_id, command, state, sort_order, queued_at, started_at?, ended_at?, exit_code?}]}` | `{}` |
 | POST `/runner/jobs/{id}/inputs` | `{delivered: [id], attempt?}` | `{}` |
 | POST `/runner/jobs/{id}/session` | `{attempt, session}` | `{}` |

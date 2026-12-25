@@ -2578,7 +2578,7 @@ func (m *Manager) writeBareConfig(repoPath, objFmt string) error {
 	} else {
 		b.WriteString("\trepositoryformatversion = 0\n")
 	}
-	b.WriteString("\tfilemode = true\n\tbare = true\n\tlogallrefupdates = false\n\thooksPath = ")
+	b.WriteString("\tfilemode = true\n\tbare = true\n\tlogallrefupdates = false\n\tautocrlf = false\n\tlongpaths = true\n\thooksPath = ")
 	b.WriteString(nullDevice)
 	b.WriteString("\n\tfsmonitor = false\n")
 	if objFmt == "sha256" {

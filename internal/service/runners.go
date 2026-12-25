@@ -235,6 +235,7 @@ type Runner struct {
 	UnpushedWorktrees []UnpushedWorktree       `db:"-" json:"unpushed_worktrees"`
 	MemoryBytes       int64                    `db:"memory_bytes" json:"memory_bytes"`
 	MissingNotifiedAt *int64                   `db:"missing_notified_at" json:"-"`
+	InContainer       *bool                    `db:"in_container" json:"in_container,omitempty"`
 	CreatedAt         int64                    `db:"created_at" json:"created_at"`
 	LastSeenAt        *int64                   `db:"last_seen_at" json:"last_seen_at"`
 	Online            bool                     `db:"-" json:"online"`
@@ -356,6 +357,7 @@ type AgentSetupInput struct {
 	GitName       string      `json:"git_name,omitempty"`
 	GitEmail      string      `json:"git_email,omitempty"`
 	BrainAfterWeb *bool       `json:"brain_after_web,omitempty" doc:"When true, brain changes from jobs that read web pages (agents_internet = read) wait for owner approval"`
+	StopRunning   *bool       `json:"stop_running,omitempty" doc:"When moving an agent with a running job to another runner, confirm stopping it there first"`
 	Enabled       bool        `json:"enabled"`
 }
 
@@ -400,15 +402,17 @@ type AgentJob struct {
 	BrainTurnCacheRead  int64 `db:"brain_turn_cache_read" json:"-"`
 	BrainTurnOutput     int64 `db:"brain_turn_output" json:"-"`
 
-	RepoID       *string `db:"repo_id" json:"-"`
-	Branch       string  `db:"branch" json:"branch,omitempty"`
-	TalkTitle    string  `db:"talk_title" json:"talk_title,omitempty"`
-	HeadSHA      string  `db:"head_sha" json:"-"`
-	PRNumber     *int64  `db:"pr_number" json:"-"`
-	MergeDefault bool    `db:"merge_default" json:"-"`
-	PromptExtra  string  `db:"prompt_extra" json:"-"`
-	WaitCause    string  `db:"wait_cause" json:"wait_cause,omitempty"`
-	RestartedAt  *int64  `db:"restarted_at" json:"-"`
+	RepoID         *string `db:"repo_id" json:"-"`
+	Branch         string  `db:"branch" json:"branch,omitempty"`
+	TalkTitle      string  `db:"talk_title" json:"talk_title,omitempty"`
+	HeadSHA        string  `db:"head_sha" json:"-"`
+	PRNumber       *int64  `db:"pr_number" json:"-"`
+	MergeDefault   bool    `db:"merge_default" json:"-"`
+	PromptExtra    string  `db:"prompt_extra" json:"-"`
+	WaitCause      string  `db:"wait_cause" json:"wait_cause,omitempty"`
+	RestartedAt    *int64  `db:"restarted_at" json:"-"`
+	MoveToRunnerID *string `db:"move_to_runner_id" json:"-"`
+	MoveToProgram  string  `db:"move_to_program" json:"-"`
 
 	RunnerLastSeenAt *int64 `db:"runner_last_seen_at" json:"-"`
 	RunnerPausedAt   *int64 `db:"runner_paused_at" json:"-"`
@@ -422,7 +426,7 @@ const jobSelect = `SELECT j.id, j.agent_id, j.issue_id, j.talk_id, j.project_id,
 	j.tokens_used, j.cache_read_tokens,
 	j.repo_id, j.branch,
 	CASE WHEN j.talk_id IS NOT NULL THEN COALESCE((SELECT inp.body FROM agent_job_inputs inp WHERE inp.job_id = j.id AND inp.kind = 'message' ORDER BY inp.created_at ASC, inp.id ASC LIMIT 1), '') ELSE '' END AS talk_title,
-	j.head_sha, j.pr_number, j.merge_default, j.prompt_extra, j.wait_cause, j.restarted_at,
+	j.head_sha, j.pr_number, j.merge_default, j.prompt_extra, j.wait_cause, j.restarted_at, j.move_to_runner_id, j.move_to_program,
 	j.brain_role_bytes, j.brain_common_bytes, j.brain_project_bytes, j.brain_task_bytes, j.brain_skills_bytes,
 	j.brain_new_session, j.brain_outside, j.brain_turn_ran, j.brain_turn_input, j.brain_turn_cache_write, j.brain_turn_cache_read, j.brain_turn_output,
 	r.last_seen_at AS runner_last_seen_at, r.paused_at AS runner_paused_at
@@ -501,6 +505,7 @@ type RunnerPollInput struct {
 	UnpushedWorktrees []UnpushedWorktree       `json:"unpushed_worktrees,omitempty"`
 	MemoryBytes       int64                    `json:"memory_bytes,omitempty"`
 	BuildReady        bool                     `json:"build_ready"`
+	InContainer       *bool                    `json:"in_container,omitempty"`
 }
 
 type RunnerJobIssue struct {
@@ -683,7 +688,7 @@ func (s *Service) Runners(ctx context.Context, a Actor) ([]Runner, error) {
 	err := q.Select(ctx, &out, `SELECT r.id, r.user_id, r.name, r.version, r.restart_due, r.restart_version, r.platform, r.programs, r.max_jobs, r.build_places, r.build_ready, r.paused_at,
 		r.quiet_hours, r.disk_used_bytes, r.disk_runner_bytes, r.disk_build_bytes, r.disk_free_bytes, r.disk_total_bytes, r.disk_low,
 		r.disk_limit_gb, r.worktree_days, r.build_disk_limit_gb, r.build_copy_hours, r.min_free_gb, r.clean_request_id, r.clean_requested_at, r.clean_sent_seq,
-		r.unpushed_worktrees, r.memory_bytes, r.missing_notified_at, r.created_at, r.last_seen_at,
+		r.unpushed_worktrees, r.memory_bytes, r.missing_notified_at, r.in_container, r.created_at, r.last_seen_at,
 		r.instance, r.old_instances, r.poll_seq, u.time_zone AS owner_time_zone,
 		(SELECT COUNT(*) FROM agent_jobs j WHERE j.runner_id = r.id AND j.state = 'running') AS running_jobs
 		FROM runners r JOIN users u ON u.id = r.user_id WHERE r.user_id = ? ORDER BY LOWER(r.name), r.id`, a.UserID)
@@ -704,7 +709,7 @@ func (s *Service) loadRunner(ctx context.Context, q *store.Q, id string) (Runner
 	err := q.Get(ctx, &r, `SELECT r.id, r.user_id, r.name, r.version, r.restart_due, r.restart_version, r.platform, r.programs, r.max_jobs, r.build_places, r.build_ready, r.paused_at,
 		r.quiet_hours, r.disk_used_bytes, r.disk_runner_bytes, r.disk_build_bytes, r.disk_free_bytes, r.disk_total_bytes, r.disk_low,
 		r.disk_limit_gb, r.worktree_days, r.build_disk_limit_gb, r.build_copy_hours, r.min_free_gb, r.clean_request_id, r.clean_requested_at, r.clean_sent_seq,
-		r.unpushed_worktrees, r.memory_bytes, r.missing_notified_at, r.created_at, r.last_seen_at,
+		r.unpushed_worktrees, r.memory_bytes, r.missing_notified_at, r.in_container, r.created_at, r.last_seen_at,
 		r.instance, r.old_instances, r.poll_seq, u.time_zone AS owner_time_zone,
 		(SELECT COUNT(*) FROM agent_jobs j WHERE j.runner_id = r.id AND j.state = 'running') AS running_jobs
 		FROM runners r JOIN users u ON u.id = r.user_id WHERE r.id = ?`, id)
@@ -814,6 +819,15 @@ func (s *Service) DeleteRunner(ctx context.Context, a Actor, id string) error {
 		}
 		if err := s.audit(ctx, q, a, "runner.deleted", "runner", id, map[string]any{"name": r.Name}); err != nil {
 			return err
+		}
+		var moving []AgentJob
+		if err := q.Select(ctx, &moving, jobSelect+`WHERE j.runner_id = ? AND j.move_to_runner_id IS NOT NULL ORDER BY j.id`, id); err != nil {
+			return err
+		}
+		for _, mj := range moving {
+			if err := s.finishMoveJobToTarget(ctx, q, mj, *mj.MoveToRunnerID, mj.MoveToProgram, "Moved from a deleted runner; continuing from last push"); err != nil {
+				return err
+			}
 		}
 		if err := s.stopJobsOfRunner(ctx, q, a, id, "The runner was deleted"); err != nil {
 			return err
@@ -1012,7 +1026,7 @@ func (s *Service) SetAgentSetup(ctx context.Context, a Actor, agentID string, in
 				return err
 			}
 		} else if deref(prevRunner) != deref(runnerID) {
-			if err := s.moveAgentJobs(ctx, q, a, agentID, runnerID, program, in.Enabled); err != nil {
+			if err := s.moveAgentJobs(ctx, q, a, agentID, runnerID, program, in.Enabled, in.StopRunning); err != nil {
 				return err
 			}
 		}
@@ -1032,14 +1046,16 @@ func (s *Service) SetAgentSetup(ctx context.Context, a Actor, agentID string, in
 	return out, err
 }
 
-// moveAgentJobs updates queued jobs not yet handed out to the new runner, moves
-// running/handed jobs to waiting while revoking their old keys, and requeues
-// jobs that were waiting only because their runner was deleted.
-func (s *Service) moveAgentJobs(ctx context.Context, q *store.Q, a Actor, agentID string, newRunner *string, program string, enabled bool) error {
+// moveAgentJobs updates queued jobs not yet handed out to the new runner, hands over
+// running jobs on an online runner so they push and continue on the new runner, moves
+// jobs on an away runner immediately (revoking the old key so it cannot push on return),
+// and requeues jobs that were waiting only because their runner was deleted.
+func (s *Service) moveAgentJobs(ctx context.Context, q *store.Q, a Actor, agentID string, newRunner *string, program string, enabled bool, stopRunning *bool) error {
 	var jobs []AgentJob
 	if err := q.Select(ctx, &jobs, jobSelect+`WHERE j.agent_id = ? AND (j.state IN ('queued', 'running') OR (j.state = 'waiting' AND j.wait_cause = ?)) ORDER BY j.id`, agentID, waitCauseRunnerDeleted); err != nil {
 		return err
 	}
+	now := s.clock().UnixMilli()
 	for _, j := range jobs {
 		if j.State == jobWaiting {
 			if !enabled || newRunner == nil {
@@ -1054,7 +1070,7 @@ func (s *Service) moveAgentJobs(ctx context.Context, q *store.Q, a Actor, agentI
 				}
 			}
 			if err := q.Exec(ctx, `UPDATE agent_jobs SET state = 'queued', wait_cause = '', runner_id = ?, program = ?, detail = ?,
-				handed_at = NULL, handed_seq = 0, started_at = NULL, ended_at = NULL WHERE id = ?`, newRunner, program, waitDetail, j.ID); err != nil {
+				move_to_runner_id = NULL, move_to_program = '', handed_at = NULL, handed_seq = 0, started_at = NULL, ended_at = NULL WHERE id = ?`, newRunner, program, waitDetail, j.ID); err != nil {
 				return err
 			}
 			if j.IssueID != nil {
@@ -1068,7 +1084,7 @@ func (s *Service) moveAgentJobs(ctx context.Context, q *store.Q, a Actor, agentI
 			continue
 		}
 		if j.State == jobQueued && j.HandedAt == nil {
-			if err := q.Exec(ctx, `UPDATE agent_jobs SET runner_id = ? WHERE id = ?`, newRunner, j.ID); err != nil {
+			if err := q.Exec(ctx, `UPDATE agent_jobs SET runner_id = ?, program = ?, move_to_runner_id = NULL, move_to_program = '' WHERE id = ?`, newRunner, program, j.ID); err != nil {
 				return err
 			}
 			if err := s.publishJobTarget(ctx, q, j.ID, j.IssueID, j.TalkID, j.ProjectID, "job.changed", nil); err != nil {
@@ -1076,14 +1092,85 @@ func (s *Service) moveAgentJobs(ctx context.Context, q *store.Q, a Actor, agentI
 			}
 			continue
 		}
+		if stopRunning != nil && !*stopRunning {
+			return fail(http.StatusConflict, "job_running", "A job is running on the current runner; confirm stopping it to move the agent")
+		}
+		oldOnline := j.RunnerID != nil && j.RunnerPausedAt == nil && j.RunnerLastSeenAt != nil && now-*j.RunnerLastSeenAt <= runnerOnlineWindow.Milliseconds()
+		if oldOnline && newRunner != nil && enabled {
+			// Let the online old runner finish a brief handover and push before the new runner resumes.
+			if err := q.Exec(ctx, `UPDATE agent_jobs SET move_to_runner_id = ?, move_to_program = ?, wait_cause = '', detail = 'Handing over and moving to another runner' WHERE id = ?`,
+				newRunner, program, j.ID); err != nil {
+				return err
+			}
+			if err := s.publishJobTarget(ctx, q, j.ID, j.IssueID, j.TalkID, j.ProjectID, "job.changed", nil); err != nil {
+				return err
+			}
+			continue
+		}
+		if newRunner != nil && enabled {
+			if err := s.finishMoveJobToTarget(ctx, q, j, *newRunner, program, "Moved from an away runner; continuing from last push"); err != nil {
+				return err
+			}
+			continue
+		}
 		if err := s.endJobRow(ctx, q, a, j, jobWaiting, "Agent was moved to another runner", false); err != nil {
 			return err
 		}
-		if err := q.Exec(ctx, `UPDATE agent_jobs SET runner_id = ? WHERE id = ?`, newRunner, j.ID); err != nil {
+		if err := q.Exec(ctx, `UPDATE agent_jobs SET runner_id = ?, move_to_runner_id = NULL, move_to_program = '' WHERE id = ?`, newRunner, j.ID); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// finishMoveJobToTarget revokes the old runner's key, clears local session IDs,
+// and requeues j on newRunner so it continues from the pushed branch and handover.
+func (s *Service) finishMoveJobToTarget(ctx context.Context, q *store.Q, j AgentJob, newRunner, newProgram, defaultDetail string) error {
+	now := s.clock().UnixMilli()
+	oldRunner := deref(j.RunnerID)
+	if err := s.revokeJobKey(ctx, q, systemActor, deref(j.KeyID)); err != nil {
+		return err
+	}
+	if err := s.stopOpenJobBuilds(ctx, q, j, now); err != nil {
+		return err
+	}
+	if j.AgentID != nil {
+		if j.IssueID != nil {
+			if err := q.Exec(ctx, `DELETE FROM agent_sessions WHERE agent_id = ? AND issue_id = ?`, *j.AgentID, *j.IssueID); err != nil {
+				return err
+			}
+		} else if j.TalkID != nil {
+			if err := q.Exec(ctx, `UPDATE project_talks SET session = '', runner_id = ?, program = ?, updated_at = ? WHERE id = ?`,
+				newRunner, newProgram, now, *j.TalkID); err != nil {
+				return err
+			}
+		}
+	}
+	detail := defaultDetail
+	if j.IssueID != nil {
+		waitDetail, err := jobWaitReasonFor(ctx, q, j.ID, *j.IssueID, "")
+		if err != nil {
+			return err
+		}
+		if waitDetail != "" {
+			detail = waitDetail
+		}
+	}
+	if err := q.Exec(ctx, `UPDATE agent_jobs SET state = 'queued', wait_cause = '', reason = 'resume', runner_id = ?, program = ?,
+		move_to_runner_id = NULL, move_to_program = '', detail = ?, handed_at = NULL, handed_seq = 0, started_at = NULL, ended_at = NULL WHERE id = ?`,
+		newRunner, newProgram, detail, j.ID); err != nil {
+		return err
+	}
+	if j.IssueID != nil {
+		if err := s.setIssueJobState(ctx, q, *j.IssueID, agentQueued, agentWorking, agentWaiting); err != nil {
+			return err
+		}
+		if err := s.refreshJobWait(ctx, q, *j.IssueID); err != nil {
+			return err
+		}
+	}
+	s.wakeRunners(q, oldRunner, newRunner)
+	return s.publishJobTarget(ctx, q, j.ID, j.IssueID, j.TalkID, j.ProjectID, "job.changed", nil)
 }
 
 // People's API: jobs and steps
@@ -2073,8 +2160,12 @@ func (s *Service) beginPollFull(ctx context.Context, ra RunnerActor, in RunnerPo
 		if hasUnpushed {
 			nextUnpushed = unpushedRaw
 		}
-		if err := q.Exec(ctx, `UPDATE runners SET instance = ?, old_instances = ?, poll_seq = ?, version = ?, restart_due = ?, restart_version = ?, platform = ?, programs = ?, disk_used_bytes = ?, disk_runner_bytes = ?, disk_build_bytes = ?, disk_free_bytes = ?, disk_total_bytes = ?, disk_low = ?, unpushed_worktrees = ?, memory_bytes = ?, missing_notified_at = NULL, build_ready = ?, last_seen_at = ? WHERE id = ?`,
-			in.Instance, toJSON(olds), seq, in.Version, in.RestartDue, in.RestartVersion, in.Platform, nextPrograms, in.DiskUsedBytes, in.DiskRunnerBytes, in.DiskBuildBytes, in.DiskFreeBytes, in.DiskTotalBytes, in.DiskLow, nextUnpushed, in.MemoryBytes, in.BuildReady, now, ra.RunnerID); err != nil {
+		nextInContainer := runner.InContainer
+		if in.InContainer != nil {
+			nextInContainer = in.InContainer
+		}
+		if err := q.Exec(ctx, `UPDATE runners SET instance = ?, old_instances = ?, poll_seq = ?, version = ?, restart_due = ?, restart_version = ?, platform = ?, programs = ?, disk_used_bytes = ?, disk_runner_bytes = ?, disk_build_bytes = ?, disk_free_bytes = ?, disk_total_bytes = ?, disk_low = ?, unpushed_worktrees = ?, memory_bytes = ?, missing_notified_at = NULL, build_ready = ?, in_container = ?, last_seen_at = ? WHERE id = ?`,
+			in.Instance, toJSON(olds), seq, in.Version, in.RestartDue, in.RestartVersion, in.Platform, nextPrograms, in.DiskUsedBytes, in.DiskRunnerBytes, in.DiskBuildBytes, in.DiskFreeBytes, in.DiskTotalBytes, in.DiskLow, nextUnpushed, in.MemoryBytes, in.BuildReady, nextInContainer, now, ra.RunnerID); err != nil {
 			return err
 		}
 		return s.syncRunnerPollHealth(ctx, q, runner, in, now)
@@ -2367,6 +2458,10 @@ func (s *Service) reconcileJob(ctx context.Context, ra RunnerActor, seq int64, r
 					stopReason = jobCanceled
 					return nil
 				}
+				if j.MoveToRunnerID != nil {
+					stopReason = "move"
+					return nil
+				}
 				if j.State == jobQueued {
 					var wait string
 					if j.IssueID != nil {
@@ -2433,6 +2528,9 @@ func (s *Service) reconcileJob(ctx context.Context, ra RunnerActor, seq int64, r
 			}
 			if !allowed {
 				return s.endJobRow(ctx, q, systemActor, j, jobCanceled, "Access or setup changed", true)
+			}
+			if j.MoveToRunnerID != nil {
+				return s.finishMoveJobToTarget(ctx, q, j, *j.MoveToRunnerID, j.MoveToProgram, "Continuing after move to another runner")
 			}
 			if err := s.revokeJobKey(ctx, q, systemActor, deref(j.KeyID)); err != nil {
 				return err
@@ -3100,6 +3198,9 @@ func (s *Service) RunnerSteps(ctx context.Context, ra RunnerActor, jobID string,
 				return err
 			}
 			if limitKind == limitKindDay || limitKind == limitKindMonth {
+				if j.MoveToRunnerID != nil {
+					return s.finishMoveJobToTarget(ctx, q, j, *j.MoveToRunnerID, j.MoveToProgram, "Continuing after move to another runner")
+				}
 				if err := s.revokeJobKey(ctx, q, systemActor, deref(j.KeyID)); err != nil {
 					return err
 				}
@@ -3273,6 +3374,9 @@ func (s *Service) RunnerEnd(ctx context.Context, ra RunnerActor, jobID string, i
 		}
 		if err := s.stopOpenJobBuilds(ctx, q, j, now); err != nil {
 			return err
+		}
+		if j.MoveToRunnerID != nil {
+			return s.finishMoveJobToTarget(ctx, q, j, *j.MoveToRunnerID, j.MoveToProgram, "Continuing after move to another runner")
 		}
 		switch in.Outcome {
 		case "done":
@@ -3993,7 +4097,8 @@ func (s *Service) jobAccessOK(ctx context.Context, q *store.Q, runnerID, runnerO
 		return false, AgentSetup{}, Issue{}, Project{}, "", nil
 	}
 	setup, err := loadSetup(ctx, q, *j.AgentID)
-	if store.NotFound(err) || (err == nil && (!setup.Enabled || deref(setup.RunnerID) != runnerID)) {
+	moving := err == nil && j.MoveToRunnerID != nil && (j.State == jobRunning || (j.State == jobQueued && j.HandedAt != nil)) && deref(j.RunnerID) == runnerID && deref(setup.RunnerID) == *j.MoveToRunnerID
+	if store.NotFound(err) || (err == nil && (!setup.Enabled || (deref(setup.RunnerID) != runnerID && !moving))) {
 		return false, AgentSetup{}, Issue{}, Project{}, "", nil
 	}
 	if err != nil {
@@ -4564,6 +4669,9 @@ func (s *Service) waitGoneRunnerJobs(ctx context.Context) error {
 			}
 			if j.State != jobRunning && !(j.State == jobQueued && j.HandedAt != nil) {
 				return nil
+			}
+			if j.MoveToRunnerID != nil {
+				return s.finishMoveJobToTarget(ctx, q, j, *j.MoveToRunnerID, j.MoveToProgram, "Moved from an away runner; continuing from last push")
 			}
 			return s.endJobRowCause(ctx, q, systemActor, j, jobWaiting, "Runner has not been seen for 24 hours", waitCauseRunnerGone, false)
 		}); err != nil {

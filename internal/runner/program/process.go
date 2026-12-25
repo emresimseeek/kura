@@ -64,7 +64,7 @@ var allowedBaseEnv = []string{
 // baseEnv builds the minimal environment for a child program and overlays extra entries.
 // Entries without '=' are ignored; later values win for duplicate keys.
 func baseEnv(extra []string) []string {
-	return mergeEnv(envFromHost(allowedBaseEnv...), extra)
+	return mergeEnv(envFromHost(allowedBaseEnv...), envFromHost(platformBaseEnv...), extra)
 }
 
 // envFromHost returns KEY=VALUE entries from the current environment for the named keys.
@@ -106,7 +106,7 @@ type Process struct {
 	Stdout *os.File
 	Stderr *tailBuffer
 
-	cmd    *exec.Cmd
+	osProc osProcHandle
 	stderr *os.File
 	pid    int
 
@@ -226,18 +226,7 @@ func startProcessCore(ctx context.Context, name string, args []string, dir strin
 		return nil, err
 	}
 
-	cmd := exec.Command(execName, execArgs...)
-	cmd.Dir = execDir
-	cmd.Env = execEnv
-	cmd.Stdin = stdinR
-	cmd.Stdout = stdoutW
-	cmd.Stderr = stderrW
-	if infoW != nil {
-		cmd.ExtraFiles = []*os.File{infoW}
-	}
-	configureCmd(cmd)
-
-	err = cmd.Start()
+	osProc, pid, err := startOSProcess(execName, execArgs, execDir, execEnv, stdinR, stdoutW, stderrW, infoW)
 	// Close child ends in the parent regardless of Start outcome.
 	closeFiles(stdinR, stdoutW, stderrW, infoW)
 	if err != nil {
@@ -253,9 +242,9 @@ func startProcessCore(ctx context.Context, name string, args []string, dir strin
 		Stdin:      stdinW,
 		Stdout:     stdoutR,
 		Stderr:     newTailBuffer(defaultStderrBytes),
-		cmd:        cmd,
+		osProc:     osProc,
 		stderr:     stderrR,
-		pid:        cmd.Process.Pid,
+		pid:        pid,
 		walled:     walled,
 		exited:     make(chan struct{}),
 		stderrDone: make(chan struct{}),
@@ -284,19 +273,15 @@ func startProcessCore(ctx context.Context, name string, args []string, dir strin
 	go func() {
 		// Wait without reaping so the kernel cannot reuse pid/pgid while we kill
 		// any remaining children in the group (both on Stop and after normal exit).
-		waitLeaderExit(p.pid)
+		p.osProc.waitLeader(p.pid)
 		p.mu.Lock()
 		if !p.reaping && !p.reaped {
-			killTree(p.pid, p.preDesc)
+			p.osProc.killTree(p.pid, p.preDesc)
 			p.reaping = true
 		}
 		p.mu.Unlock()
 
-		err := cmd.Wait()
-		code := 0
-		if cmd.ProcessState != nil {
-			code = cmd.ProcessState.ExitCode()
-		}
+		code, err := p.osProc.wait()
 		p.mu.Lock()
 		p.reaped = true
 		p.waitErr = err
@@ -386,7 +371,7 @@ func (p *Process) Stop(grace time.Duration) {
 				case <-timer.C:
 					p.mu.Lock()
 					if !p.reaping && !p.reaped {
-						killTree(p.pid, p.preDesc)
+						p.osProc.killTree(p.pid, p.preDesc)
 					}
 					p.mu.Unlock()
 					return
@@ -396,13 +381,7 @@ func (p *Process) Stop(grace time.Duration) {
 			initPID := p.initPID
 			stillAlive := !p.reaping && !p.reaped
 			if stillAlive {
-				if p.walled {
-					if !signalWallChildren(p.pid, initPID) {
-						_ = signalGroup(p.pid, false)
-					}
-				} else {
-					_ = signalGroup(p.pid, false)
-				}
+				p.osProc.signalGraceful(p.pid, p.walled, initPID)
 			}
 			p.mu.Unlock()
 			if !stillAlive {
@@ -417,10 +396,10 @@ func (p *Process) Stop(grace time.Duration) {
 			}
 		}
 
-		// Hold p.mu across killTree so it cannot race past cmd.Wait() reaping p.pid.
+		// Hold p.mu across killTree so it cannot race past Wait reaping p.pid.
 		p.mu.Lock()
 		if !p.reaping && !p.reaped {
-			killTree(p.pid, p.preDesc)
+			p.osProc.killTree(p.pid, p.preDesc)
 		}
 		p.mu.Unlock()
 	})
