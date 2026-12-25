@@ -63,7 +63,7 @@ describe("formatCompact and grouped integers", () => {
     setLocale("tr");
     expect(formatCompact(337_000)).toBe("337 bin");
     expect(formatCompact(1_200)).toBe("1,2 bin");
-    expect(formatCompact(2_000_000)).toBe("2 Mn");
+    expect(formatCompact(2_000_000)).toBe("2\u00a0Mn");
   });
 
   it("formats and parses grouped integer values across locales", () => {

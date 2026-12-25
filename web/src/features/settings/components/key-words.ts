@@ -92,6 +92,13 @@ const tools: Record<string, Words> = {
   get_release: ["read", "release"],
   save_release: ["change", "release"],
   publish_release: ["publish", "release"],
+  brain_read: ["read", "wiki"],
+  brain_search: ["search", "in"],
+  brain_change: ["change", "item", "page"],
+  order_builds: ["create", "runs"],
+  merge_pull_request: ["change", "item"],
+  review_task: ["change", "item"],
+  propose_agent: ["create", "item"],
 };
 
 /** Paths of the API that a key may call. Others are shown as they are. */

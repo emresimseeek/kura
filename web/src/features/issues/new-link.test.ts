@@ -17,7 +17,8 @@ describe("parseNewIssueLink", () => {
   });
 
   it("knows the names that docs/api.md lists, and no others", () => {
-    const [, table = ""] = api.split("### Links to a filled form");
+    const [, rest = ""] = api.split("### Links to a filled form");
+    const [table = ""] = rest.split("\n##");
     const cells = [...table.matchAll(/^\|([^|]+)\|/gm)].flatMap(([, cell]) => cell ?? []);
     const listed = cells.flatMap((cell) => [...cell.matchAll(/`(\w+)`/g)].map(([, name]) => name));
     expect(listed.sort()).toEqual(Object.keys(parseNewIssueLink({})).sort());
