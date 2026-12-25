@@ -3074,6 +3074,19 @@ export interface TeamNodePatch {
   instructions?: string | null;
 }
 
+export interface TalkWaiter {
+  id: string;
+  agent_id: string;
+  agent_name: string;
+  issue_id: string;
+  issue_key: string;
+  since: number;
+}
+
+export type TalkMessageKind = "message" | "answer" | "agent_answer" | "no_answer";
+
+export type TalkNoAnswerReason = "paused" | "no_runner" | "runner_away" | "job_ended" | "timeout";
+
 export interface ProjectTalk {
   id: string;
   project_id: string;
@@ -3082,12 +3095,20 @@ export interface ProjectTalk {
   created_at: number;
   updated_at: number;
   job: AgentJob | null;
+  waiting_for: TalkWaiter[];
 }
 
 export interface TalkMessage {
   id: string;
   job_id: string;
+  kind: TalkMessageKind;
   author_id: string | null;
+  agent_id?: string;
+  agent_name?: string;
+  issue_id?: string;
+  issue_key?: string;
+  reason?: TalkNoAnswerReason;
+  late?: boolean;
   body: string;
   created_at: number;
   delivered_at: number | null;

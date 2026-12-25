@@ -22,6 +22,12 @@ describe("staleKeys", () => {
     ).toEqual([keys.issueTemplates("p")]);
   });
 
+  it("covers the talks of a project on talk.changed", () => {
+    expect(
+      staleKeys({ kind: "talk.changed", workspace_id: "w", project_id: "p", talk_id: "t1" }),
+    ).toEqual([keys.projectTalks("p")]);
+  });
+
   it("covers what waits from GitHub when a repository was read", () => {
     const stale = staleKeys({ kind: "repository.read", workspace_id: "w", project_id: "p" });
     expect(stale).toContainEqual(["github-box", "p"]);
@@ -355,6 +361,70 @@ describe("connectLive", () => {
       issue_id: "i",
     });
     expect(stale).not.toContainEqual(keys.pinnedFilters("w"));
+  });
+
+  it("refreshes the talk and its messages on talk.changed without job.changed", async () => {
+    const calls = mockApi({});
+    const client = new QueryClient();
+    const talksKey = keys.projectTalks("p");
+    const talkKey = keys.projectTalk("p", "lead");
+    const msgKey = keys.projectTalkMessages("p", "lead");
+    const otherMsgKey = keys.projectTalkMessages("p", "worker");
+    client.setQueryData(talksKey, [
+      {
+        id: "t1",
+        project_id: "p",
+        agent_id: "lead",
+        agent_name: "Lead",
+        created_at: 1,
+        updated_at: 2,
+        job: null,
+        waiting_for: [],
+      },
+    ]);
+    client.setQueryData(talkKey, { id: "t1", waiting_for: [] });
+    client.setQueryData(msgKey, { pages: [[]], pageParams: [undefined] });
+    client.setQueryData(otherMsgKey, { pages: [[]], pageParams: [undefined] });
+    const disconnect = connectLive(client);
+    sockets[0]?.onopen?.();
+    sockets[0]?.onmessage?.({
+      data: JSON.stringify({
+        kind: "talk.changed",
+        workspace_id: "w",
+        project_id: "p",
+        talk_id: "t1",
+      }),
+    });
+    await vi.advanceTimersByTimeAsync(200);
+    expect(client.getQueryState(talksKey)?.isInvalidated).toBe(true);
+    expect(client.getQueryState(talkKey)?.isInvalidated).toBe(true);
+    expect(client.getQueryState(msgKey)?.isInvalidated).toBe(true);
+    expect(client.getQueryState(otherMsgKey)?.isInvalidated).toBe(false);
+    expect(calls).toHaveLength(0);
+    disconnect();
+  });
+
+  it("refreshes all talks of the project when talk.changed names an uncached talk", async () => {
+    mockApi({});
+    const client = new QueryClient();
+    const talksKey = keys.projectTalks("p");
+    const msgKey = keys.projectTalkMessages("p", "lead");
+    client.setQueryData(talksKey, []);
+    client.setQueryData(msgKey, { pages: [[]], pageParams: [undefined] });
+    const disconnect = connectLive(client);
+    sockets[0]?.onopen?.();
+    sockets[0]?.onmessage?.({
+      data: JSON.stringify({
+        kind: "talk.changed",
+        workspace_id: "w",
+        project_id: "p",
+        talk_id: "t-new",
+      }),
+    });
+    await vi.advanceTimersByTimeAsync(200);
+    expect(client.getQueryState(talksKey)?.isInvalidated).toBe(true);
+    expect(client.getQueryState(msgKey)?.isInvalidated).toBe(true);
+    disconnect();
   });
 
   it("waits long after having too many connections, though each one opens", () => {

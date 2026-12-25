@@ -12,7 +12,7 @@ import {
   useProjectTeam,
   useRunners,
 } from "@/api/runners";
-import type { AgentJob, TeamNode } from "@/api/types";
+import type { AgentJob, TalkWaiter, TeamNode } from "@/api/types";
 import { EmptyState } from "@/components/empty-state";
 import { ErrorState } from "@/components/error-state";
 import { IconButton } from "@/components/icon-button";
@@ -82,6 +82,12 @@ export default function ProjectAgentsPageRoute() {
   const talkJobs = useMemo(() => {
     const map = new Map<string, AgentJob | null>();
     for (const talk of talks) map.set(talk.agent_id, talk.job);
+    return map;
+  }, [talks]);
+
+  const talkWaiters = useMemo(() => {
+    const map = new Map<string, readonly TalkWaiter[]>();
+    for (const talk of talks) map.set(talk.agent_id, talk.waiting_for ?? []);
     return map;
   }, [talks]);
 
@@ -257,10 +263,12 @@ export default function ProjectAgentsPageRoute() {
           <div className="flex min-h-0 flex-1 flex-col max-md:hidden">
             <TeamCanvas
               workspaceId={workspace.id}
+              slug={workspace.slug}
               projectId={project.id}
               nodes={nodes}
               statuses={statuses}
               talkJobs={talkJobs}
+              talkWaiters={talkWaiters}
               selectedNode={selectedNode}
               onSelectNode={(node) => selectNode(node, "talk", "canvas")}
               onExpandTalk={() => updateSearch({ view: "list", tab: "talk" })}
@@ -346,9 +354,11 @@ export default function ProjectAgentsPageRoute() {
                 {tab === "talk" && (
                   <TalkView
                     workspaceId={workspace.id}
+                    slug={workspace.slug}
                     projectId={project.id}
                     node={selectedNode}
                     talkJob={talkJobs.get(selectedNode.agent_id) ?? null}
+                    waitingFor={talkWaiters.get(selectedNode.agent_id) ?? []}
                     canWrite={canWrite}
                     canManage={canManage}
                     proposals={proposals}
