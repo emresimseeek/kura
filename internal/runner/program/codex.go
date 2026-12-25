@@ -1,0 +1,1033 @@
+package program
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os/exec"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+const (
+	codexDefaultBin   = "codex"
+	codexCheckTimeout = 10 * time.Second
+	codexRPCTimeout   = 30 * time.Second
+	codexMCPName      = "kura"
+	codexMCPKeyEnvVar = "KURA_API_KEY"
+)
+
+// CodexCLI runs the unmodified Codex CLI through `codex app-server --stdio`.
+//
+// Isolation and limits enforced for each session:
+//   - Hooks, memories, apps, and plugins are disabled both via `--disable` flags and in the
+//     thread config (`features` and `memories` tables).
+//   - Before starting or resuming a thread, `config/read` lists all effective MCP servers
+//     (user and trusted-project layers). Every existing server is explicitly overridden with
+//     `enabled: false`, and only `kura` is enabled with `bearer_token_env_var: "KURA_API_KEY"`
+//     and `default_tools_approval_mode: "approve"` (verified on 0.180.0 so mutating Kura tools
+//     run with approvalPolicy "never" and elicitations declined). The key is never placed on
+//     argv or in config files.
+//   - `shell_environment_policy` excludes KURA_API_KEY (and keeps default secret exclusions)
+//     so agent shell commands do not receive the MCP key while Codex's own MCP client does.
+//   - `approvalPolicy: "never"` prevents terminal prompts; all server-initiated approval,
+//     user-input, and elicitation requests fail closed (declined/denied/empty).
+//   - `sandbox: "workspace-write"` confines shell writes to Dir (plus temp dirs). When
+//     Spec.Network is false, `networkAccess` is false (search via web_search stays); when true,
+//     `networkAccess` is true.
+//
+// What Codex app-server cannot restrict here (verified on 0.180.0):
+//   - `codex app-server` has no `--ignore-user-config` flag; user-level settings outside the
+//     overridden keys (such as provider config or managed requirements.toml) still load.
+//   - There is no `commit_attribution` config key in 0.180.0 (the `codex_git_commit` feature
+//     was removed), so attribution cannot be toggled via config.
+//   - `workspaceWrite` leaves /tmp and $TMPDIR writable so builds work.
+//   - Stable `ConfigReadResponse` has no per-host shell allowlist (`network_proxy` is
+//     experimental), so Spec.Network=false blocks all outbound shell traffic (MCP still works).
+//   - `thread/tokenUsage/updated` reports cumulative totals without a per-model split or a
+//     helper flag; usage is attributed to the thread's active model (`model/rerouted` updates it).
+//
+// Agents do not commit; the runner commits after each turn using its own git folder and index.
+type CodexCLI struct {
+	// Binary overrides the executable name or path (defaults to "codex").
+	Binary string
+	// MaxLineBytes caps a single stdout JSON-RPC line (defaults to DefaultMaxLineBytes).
+	MaxLineBytes int
+	extraEnv     []string
+}
+
+var _ Program = (*CodexCLI)(nil)
+
+// Name returns the program name used in Kura.
+func (c *CodexCLI) Name() string { return Codex }
+
+func (c *CodexCLI) bin() string {
+	if c != nil && c.Binary != "" {
+		return c.Binary
+	}
+	return codexDefaultBin
+}
+
+func (c *CodexCLI) maxLineBytes() int {
+	if c != nil && c.MaxLineBytes > 0 {
+		return c.MaxLineBytes
+	}
+	return DefaultMaxLineBytes
+}
+
+func codexEnv(extra []string, key string) []string {
+	groups := [][]string{envFromHost("CODEX_HOME"), extra}
+	if key != "" {
+		groups = append(groups, []string{codexMCPKeyEnvVar + "=" + key})
+	}
+	return baseEnv(mergeEnv(groups...))
+}
+
+// Check inspects the installed Codex CLI and login status without using tokens.
+// Raw login status output is never echoed in Detail to avoid exposing account info.
+func (c *CodexCLI) Check(ctx context.Context) (Status, error) {
+	if !platformSupported {
+		return Status{Detail: ErrUnsupported.Error()}, nil
+	}
+	path, err := exec.LookPath(c.bin())
+	if err != nil {
+		return Status{Detail: "codex is not installed"}, nil
+	}
+	checkCtx, cancel := context.WithTimeout(ctx, codexCheckTimeout)
+	defer cancel()
+
+	env := codexEnv(c.extraEnv, "")
+	verOut, _, verCode, verErr := runCommand(checkCtx, path, []string{"--version"}, env, 4<<10)
+	if verErr != nil && verCode == -1 {
+		return Status{}, verErr
+	}
+	ver := sanitizeLine(strings.TrimPrefix(firstLine(verOut), "codex-cli "), 120)
+	if ver == "" {
+		ver = "installed"
+	}
+
+	_, _, loginCode, loginErr := runCommand(checkCtx, path, []string{"login", "status"}, env, 4<<10)
+	if checkCtx.Err() != nil {
+		return Status{Version: ver}, checkCtx.Err()
+	}
+	if loginErr == nil && loginCode == 0 {
+		return Status{Version: ver, SignedIn: true}, nil
+	}
+	return Status{Version: ver, SignedIn: false, Detail: "run codex login"}, nil
+}
+
+// Start launches `codex app-server --stdio`, checks sign-in, disables non-Kura MCP servers,
+// starts or resumes a thread, and submits spec.Prompt when non-empty.
+func (c *CodexCLI) Start(ctx context.Context, spec Spec) (Session, error) {
+	if !platformSupported {
+		return nil, ErrUnsupported
+	}
+	if err := validateSpec(spec, false); err != nil {
+		return nil, err
+	}
+	binPath, err := exec.LookPath(c.bin())
+	if err != nil {
+		return nil, err
+	}
+
+	args := []string{
+		"app-server", "--stdio",
+		"--disable", "hooks",
+		"--disable", "memories",
+		"--disable", "apps",
+		"--disable", "plugins",
+		"--disable", "recommended_plugins",
+		"--disable", "remote_plugin",
+		"--disable", "external_agent_memory_import",
+	}
+	proc, err := StartProcess(ctx, binPath, args, spec.Dir, codexEnv(spec.Env, spec.Key))
+	if err != nil {
+		return nil, err
+	}
+
+	s := &codexSession{
+		proc:         proc,
+		ctx:          ctx,
+		spec:         spec,
+		secret:       spec.Key,
+		maxLineBytes: c.maxLineBytes(),
+		events:       make(chan Event, 128),
+		abortEvents:  make(chan struct{}),
+		readDone:     make(chan struct{}),
+		turnChanged:  make(chan struct{}, 1),
+		toolNames:    make(map[string]string),
+		toolStarts:   make(map[string]time.Time),
+	}
+	// Codex app-server omits "jsonrpc": "2.0" on the wire.
+	s.rpc = newRPCClient(proc.Stdin, false, s.onNotify, s.onRequest)
+	go s.readLoop()
+
+	if err := s.handshake(ctx); err != nil {
+		if errors.Is(err, errCodexSignedOut) {
+			s.mu.Lock()
+			s.signedOutEarly = true
+			s.lastErrOutcome = SignedOut
+			s.lastErrDetail = "run codex login"
+			s.mu.Unlock()
+			s.rpc.close(err)
+			s.proc.CloseStdin()
+			s.proc.Stop(defaultStopGrace)
+			return s, nil
+		}
+		s.Stop(0)
+		_ = s.Wait()
+		return nil, err
+	}
+	return s, nil
+}
+
+var errCodexSignedOut = errors.New("codex is signed out")
+
+func (s *codexSession) handshake(ctx context.Context) error {
+	initCtx, cancel := context.WithTimeout(ctx, codexRPCTimeout)
+	defer cancel()
+
+	var initResp json.RawMessage
+	err := s.rpc.call(initCtx, "initialize", map[string]any{
+		"clientInfo": map[string]any{
+			"name":    "kura-runner",
+			"version": "0.1.0",
+		},
+		"capabilities": map[string]any{
+			"experimentalApi": false,
+		},
+	}, &initResp)
+	if err != nil {
+		return fmt.Errorf("codex initialize: %w", err)
+	}
+	if err := s.rpc.notify("initialized", map[string]any{}); err != nil {
+		return fmt.Errorf("codex initialized: %w", err)
+	}
+
+	var acct struct {
+		RequiresOpenAIAuth bool            `json:"requiresOpenaiAuth"`
+		Account            json.RawMessage `json:"account"`
+	}
+	if err := s.rpc.call(initCtx, "account/read", map[string]any{"refreshToken": false}, &acct); err != nil {
+		return fmt.Errorf("codex account/read: %w", err)
+	}
+	if acct.RequiresOpenAIAuth && (len(acct.Account) == 0 || string(acct.Account) == "null") {
+		return errCodexSignedOut
+	}
+
+	var cfgResp struct {
+		Config struct {
+			MCPServers map[string]json.RawMessage `json:"mcp_servers"`
+		} `json:"config"`
+	}
+	if err := s.rpc.call(initCtx, "config/read", map[string]any{
+		"cwd":            s.spec.Dir,
+		"includeLayers":  false,
+		"excludeOrigins": true,
+	}, &cfgResp); err != nil {
+		return fmt.Errorf("codex config/read: %w", err)
+	}
+
+	mcpOverride := make(map[string]any, len(cfgResp.Config.MCPServers)+1)
+	for name := range cfgResp.Config.MCPServers {
+		mcpOverride[name] = map[string]any{"enabled": false}
+	}
+	if s.spec.MCPURL != "" {
+		srv := map[string]any{
+			"url":                         s.spec.MCPURL,
+			"enabled":                     true,
+			"default_tools_approval_mode": "approve",
+		}
+		if s.spec.Key != "" {
+			srv["bearer_token_env_var"] = codexMCPKeyEnvVar
+		}
+		mcpOverride[codexMCPName] = srv
+	}
+
+	cfg := map[string]any{
+		"features": map[string]any{
+			"hooks":                        false,
+			"memories":                     false,
+			"apps":                         false,
+			"plugins":                      false,
+			"remote_plugin":                false,
+			"plugin_sharing":               false,
+			"recommended_plugins":          false,
+			"external_agent_memory_import": false,
+			"in_app_local_automation":      false,
+			"skill_mcp_dependency_install": false,
+			"computer_use":                 false,
+			"browser_use":                  false,
+			"browser_use_external":         false,
+			"in_app_browser":               false,
+		},
+		"memories": map[string]any{
+			"generate_memories": false,
+			"use_memories":      false,
+		},
+		"allow_login_shell":           false,
+		"check_for_update_on_startup": false,
+		"include_apps_instructions":   false,
+		"notify":                      []string{},
+		"analytics": map[string]any{
+			"enabled": false,
+		},
+		"shell_environment_policy": map[string]any{
+			"inherit":                 "all",
+			"ignore_default_excludes": false,
+			"exclude":                 []string{codexMCPKeyEnvVar},
+		},
+		"sandbox_workspace_write": map[string]any{
+			"network_access": s.spec.Network,
+		},
+		"mcp_servers": mcpOverride,
+	}
+	if s.spec.Effort != "" {
+		cfg["model_reasoning_effort"] = s.spec.Effort
+	}
+
+	params := map[string]any{
+		"cwd":            s.spec.Dir,
+		"approvalPolicy": "never",
+		"sandbox":        "workspace-write",
+		"config":         cfg,
+	}
+	if s.spec.Model != "" {
+		params["model"] = s.spec.Model
+	}
+	if s.spec.Instructions != "" {
+		params["developerInstructions"] = s.spec.Instructions
+	}
+
+	method := "thread/start"
+	if s.spec.Resume != "" {
+		method = "thread/resume"
+		params["threadId"] = s.spec.Resume
+	} else {
+		params["ephemeral"] = false
+	}
+
+	var threadResp struct {
+		Thread struct {
+			ID string `json:"id"`
+		} `json:"thread"`
+		Model string `json:"model"`
+	}
+	if err := s.rpc.call(initCtx, method, params, &threadResp); err != nil {
+		return fmt.Errorf("codex %s: %w", method, err)
+	}
+	if threadResp.Thread.ID == "" {
+		return fmt.Errorf("codex %s returned empty thread id", method)
+	}
+	s.id.Store(threadResp.Thread.ID)
+	s.mu.Lock()
+	if threadResp.Model != "" {
+		s.currentModel = threadResp.Model
+	} else if s.spec.Model != "" {
+		s.currentModel = s.spec.Model
+	}
+	s.mu.Unlock()
+
+	if s.spec.Prompt != "" {
+		if err := s.startTurn(ctx, threadResp.Thread.ID, s.spec.Prompt); err != nil {
+			return fmt.Errorf("codex turn/start: %w", err)
+		}
+	}
+	return nil
+}
+
+func (s *codexSession) startTurn(ctx context.Context, threadID, text string) error {
+	params := map[string]any{
+		"threadId":       threadID,
+		"input":          []map[string]any{{"type": "text", "text": text}},
+		"approvalPolicy": "never",
+		"sandboxPolicy": map[string]any{
+			"type":          "workspaceWrite",
+			"networkAccess": s.spec.Network,
+			"writableRoots": []string{},
+		},
+	}
+	if s.spec.Model != "" {
+		params["model"] = s.spec.Model
+	}
+	if s.spec.Effort != "" {
+		params["effort"] = s.spec.Effort
+	}
+
+	var resp struct {
+		Turn struct {
+			ID string `json:"id"`
+		} `json:"turn"`
+	}
+	if err := s.rpc.call(ctx, "turn/start", params, &resp); err != nil {
+		return err
+	}
+	if resp.Turn.ID != "" {
+		s.mu.Lock()
+		if resp.Turn.ID != s.lastCompletedTurnID {
+			s.activeTurnID = resp.Turn.ID
+		}
+		s.mu.Unlock()
+	}
+	return nil
+}
+
+type codexSession struct {
+	proc         *Process
+	ctx          context.Context
+	spec         Spec
+	secret       string
+	maxLineBytes int
+	rpc          *rpcClient
+
+	id          atomic.Value // string
+	events      chan Event
+	abortEvents chan struct{}
+	abortOnce   sync.Once
+	readDone    chan struct{}
+	turnChanged chan struct{}
+
+	// sendMu serializes Send and Finish so a message never races with stdin close.
+	// stopping is atomic so Stop can unblock a stuck Send without waiting on sendMu.
+	sendMu   sync.Mutex
+	finished bool
+	stopping atomic.Bool
+
+	mu                  sync.Mutex
+	signedOutEarly      bool
+	activeTurnID        string
+	lastCompletedTurnID string
+	currentModel        string
+	totalUsage          Usage
+	hasUsage            bool
+	limitUntil          time.Time
+	limitReached        bool
+	lastErrOutcome      Outcome
+	lastErrDetail       string
+	lastErrUntil        time.Time
+	readErr             error
+	toolNames           map[string]string
+	toolStarts          map[string]time.Time
+
+	waitOnce sync.Once
+	result   Result
+}
+
+func (s *codexSession) ID() string {
+	v, _ := s.id.Load().(string)
+	return v
+}
+
+func (s *codexSession) Events() <-chan Event { return s.events }
+
+func (s *codexSession) signalTurnChanged() {
+	select {
+	case s.turnChanged <- struct{}{}:
+	default:
+	}
+}
+
+func (s *codexSession) Send(ctx context.Context, text string) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	s.sendMu.Lock()
+	defer s.sendMu.Unlock()
+	if s.finished || s.stopping.Load() {
+		return false, errors.New("session is closing")
+	}
+	threadID := s.ID()
+	if threadID == "" {
+		return false, errors.New("thread not started")
+	}
+
+	s.mu.Lock()
+	turnID := s.activeTurnID
+	s.mu.Unlock()
+
+	if turnID != "" {
+		var steerResp struct {
+			TurnID string `json:"turnId"`
+		}
+		err := s.rpc.call(ctx, "turn/steer", map[string]any{
+			"threadId":       threadID,
+			"expectedTurnId": turnID,
+			"input":          []map[string]any{{"type": "text", "text": text}},
+		}, &steerResp)
+		if err == nil {
+			return true, nil
+		}
+		// Only fall back to turn/start when the server rejected steering (for example
+		// the turn ended at the last moment or is non-steerable). Transport and context
+		// errors must be surfaced because delivery is unknown or the session is gone.
+		var re *rpcError
+		if !errors.As(err, &re) {
+			return false, err
+		}
+		if s.stopping.Load() {
+			return false, errors.New("session is closing")
+		}
+	}
+
+	if err := s.startTurn(ctx, threadID, text); err != nil {
+		return false, err
+	}
+	return false, nil
+}
+
+func (s *codexSession) Finish(ctx context.Context) error {
+	s.sendMu.Lock()
+	s.finished = true
+	s.sendMu.Unlock()
+
+	for {
+		s.mu.Lock()
+		active := s.activeTurnID != ""
+		s.mu.Unlock()
+		if !active {
+			break
+		}
+		select {
+		case <-s.turnChanged:
+		case <-s.readDone:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+
+	s.proc.CloseStdin()
+	select {
+	case <-s.readDone:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (s *codexSession) Stop(grace time.Duration) {
+	alreadyStopping := s.stopping.Swap(true)
+	s.abortOnce.Do(func() { close(s.abortEvents) })
+	if alreadyStopping {
+		s.proc.Stop(grace)
+		return
+	}
+
+	remaining := grace
+	threadID := s.ID()
+	s.mu.Lock()
+	turnID := s.activeTurnID
+	s.mu.Unlock()
+
+	if threadID != "" && turnID != "" && grace > 0 {
+		wait := min(grace/2, 500*time.Millisecond)
+		start := time.Now()
+		ic, cancel := context.WithTimeout(context.Background(), wait)
+		_ = s.rpc.call(ic, "turn/interrupt", map[string]any{
+			"threadId": threadID,
+			"turnId":   turnID,
+		}, nil)
+		cancel()
+		remaining = max(0, grace-time.Since(start))
+	}
+	s.proc.Stop(remaining)
+}
+
+func (s *codexSession) Wait() Result {
+	s.waitOnce.Do(func() {
+		<-s.proc.Exited()
+		timer := time.NewTimer(postKillDrain)
+		select {
+		case <-s.readDone:
+			timer.Stop()
+		case <-timer.C:
+			s.proc.ReleasePipes()
+			<-s.readDone
+		}
+		waitErr := s.proc.Wait()
+		s.result = s.buildResult(waitErr)
+	})
+	return s.result
+}
+
+func (s *codexSession) readLoop() {
+	defer close(s.readDone)
+	defer close(s.events)
+	err := readLines(s.proc.Stdout, s.maxLineBytes, s.rpc.handleLine)
+	if err == nil {
+		err = errors.New("codex app-server exited")
+	}
+	s.rpc.close(err)
+	if errors.Is(err, ErrLineTooLong) {
+		s.mu.Lock()
+		s.readErr = err
+		s.mu.Unlock()
+		emitEvent(s.events, s.abortEvents, Event{
+			Kind:   Problem,
+			Title:  "output limit exceeded",
+			Body:   err.Error(),
+			Failed: true,
+		})
+		s.proc.Stop(0)
+	}
+}
+
+// onRequest fails closed on every server-initiated approval, input, or elicitation prompt.
+func (s *codexSession) onRequest(id json.RawMessage, method string, _ json.RawMessage) {
+	switch method {
+	case "item/commandExecution/requestApproval", "item/fileChange/requestApproval":
+		_ = s.rpc.reply(id, map[string]any{"decision": "decline"})
+	case "execCommandApproval", "applyPatchApproval":
+		_ = s.rpc.reply(id, map[string]any{"decision": "denied"})
+	case "item/permissions/requestApproval":
+		_ = s.rpc.reply(id, map[string]any{"permissions": map[string]any{}, "scope": "turn"})
+	case "item/tool/requestUserInput":
+		_ = s.rpc.reply(id, map[string]any{"answers": map[string]any{}})
+	case "mcpServer/elicitation/request":
+		_ = s.rpc.reply(id, map[string]any{"action": "decline"})
+	default:
+		_ = s.rpc.replyError(id, -32601, "unsupported in headless runner")
+	}
+}
+
+type codexTurnError struct {
+	Message        string          `json:"message"`
+	CodexErrorInfo json.RawMessage `json:"codexErrorInfo"`
+}
+
+func (s *codexSession) onNotify(method string, params json.RawMessage) {
+	now := time.Now()
+	switch method {
+	case "turn/started":
+		var n struct {
+			Turn struct {
+				ID string `json:"id"`
+			} `json:"turn"`
+		}
+		if json.Unmarshal(params, &n) == nil && n.Turn.ID != "" {
+			s.mu.Lock()
+			if n.Turn.ID != s.lastCompletedTurnID {
+				s.activeTurnID = n.Turn.ID
+			}
+			s.mu.Unlock()
+		}
+
+	case "model/rerouted":
+		var n struct {
+			ToModel string `json:"toModel"`
+		}
+		if json.Unmarshal(params, &n) == nil && n.ToModel != "" {
+			s.mu.Lock()
+			s.currentModel = n.ToModel
+			s.mu.Unlock()
+		}
+
+	case "account/rateLimits/updated":
+		var n struct {
+			RateLimits struct {
+				RateLimitReachedType *string `json:"rateLimitReachedType"`
+				Primary              *struct {
+					UsedPercent int32 `json:"usedPercent"`
+					ResetsAt    int64 `json:"resetsAt"`
+				} `json:"primary"`
+				Secondary *struct {
+					UsedPercent int32 `json:"usedPercent"`
+					ResetsAt    int64 `json:"resetsAt"`
+				} `json:"secondary"`
+			} `json:"rateLimits"`
+		}
+		if json.Unmarshal(params, &n) != nil {
+			return
+		}
+		rl := n.RateLimits
+		reached := rl.RateLimitReachedType != nil
+		var resetsAt int64
+		if rl.Primary != nil && rl.Primary.UsedPercent >= 100 && rl.Primary.ResetsAt > resetsAt {
+			resetsAt = rl.Primary.ResetsAt
+			reached = true
+		}
+		if rl.Secondary != nil && rl.Secondary.UsedPercent >= 100 && rl.Secondary.ResetsAt > resetsAt {
+			resetsAt = rl.Secondary.ResetsAt
+			reached = true
+		}
+		if resetsAt == 0 && rl.Primary != nil && rl.Primary.ResetsAt > 0 {
+			resetsAt = rl.Primary.ResetsAt
+		}
+		if resetsAt == 0 && rl.Secondary != nil && rl.Secondary.ResetsAt > 0 {
+			resetsAt = rl.Secondary.ResetsAt
+		}
+		s.mu.Lock()
+		s.limitReached = reached
+		if resetsAt > 0 {
+			s.limitUntil = time.Unix(resetsAt, 0)
+		}
+		s.mu.Unlock()
+
+	case "thread/tokenUsage/updated":
+		var n struct {
+			TokenUsage struct {
+				Total struct {
+					InputTokens           int64 `json:"inputTokens"`
+					CachedInputTokens     int64 `json:"cachedInputTokens"`
+					CacheWriteInputTokens int64 `json:"cacheWriteInputTokens"`
+					OutputTokens          int64 `json:"outputTokens"`
+				} `json:"total"`
+			} `json:"tokenUsage"`
+		}
+		if json.Unmarshal(params, &n) != nil {
+			return
+		}
+		t := n.TokenUsage.Total
+		// Codex inputTokens includes cachedInputTokens and cacheWriteInputTokens.
+		input := max(0, t.InputTokens-t.CachedInputTokens-t.CacheWriteInputTokens)
+		s.mu.Lock()
+		model := s.currentModel
+		s.totalUsage = Usage{
+			Model:      model,
+			Input:      input,
+			CacheWrite: t.CacheWriteInputTokens,
+			CacheRead:  t.CachedInputTokens,
+			Output:     t.OutputTokens,
+		}
+		s.hasUsage = true
+		s.mu.Unlock()
+
+	case "item/started":
+		s.handleItemStarted(params, now)
+
+	case "item/completed":
+		s.handleItemCompleted(params, now)
+
+	case "error":
+		var n struct {
+			Error     codexTurnError `json:"error"`
+			WillRetry bool           `json:"willRetry"`
+		}
+		if json.Unmarshal(params, &n) != nil {
+			return
+		}
+		detail := redactSecret(sanitizeLine(n.Error.Message, defaultTitleBytes), s.secret)
+		if n.WillRetry {
+			emitEvent(s.events, s.abortEvents, Event{
+				Kind:  Notice,
+				Title: "retrying after error",
+				Body:  detail,
+				At:    now,
+			})
+			return
+		}
+		outcome := classifyCodexError(n.Error)
+		s.mu.Lock()
+		if outcome == Failed && s.limitReached {
+			outcome = Limit
+		}
+		s.lastErrOutcome = outcome
+		s.lastErrDetail = detail
+		if outcome == Limit {
+			s.lastErrUntil = s.limitUntil
+		}
+		s.mu.Unlock()
+		emitEvent(s.events, s.abortEvents, Event{
+			Kind:   Problem,
+			Title:  "program error",
+			Body:   detail,
+			At:     now,
+			Failed: true,
+		})
+
+	case "turn/completed":
+		var n struct {
+			Turn struct {
+				ID     string          `json:"id"`
+				Status string          `json:"status"`
+				Error  *codexTurnError `json:"error"`
+			} `json:"turn"`
+		}
+		if json.Unmarshal(params, &n) != nil {
+			return
+		}
+		var detail string
+		failed := false
+		s.mu.Lock()
+		if n.Turn.ID != "" {
+			s.lastCompletedTurnID = n.Turn.ID
+		}
+		if n.Turn.ID == "" || s.activeTurnID == n.Turn.ID {
+			s.activeTurnID = ""
+		}
+		switch n.Turn.Status {
+		case "completed":
+			s.lastErrOutcome = ""
+			s.lastErrDetail = ""
+			s.lastErrUntil = time.Time{}
+		case "interrupted":
+			failed = true
+			s.lastErrOutcome = Stopped
+			s.lastErrDetail = "interrupted"
+			s.lastErrUntil = time.Time{}
+			detail = "interrupted"
+		case "failed":
+			failed = true
+			var te codexTurnError
+			if n.Turn.Error != nil {
+				te = *n.Turn.Error
+			}
+			outcome := classifyCodexError(te)
+			if outcome == Failed && s.limitReached {
+				outcome = Limit
+			}
+			detail = redactSecret(sanitizeLine(te.Message, defaultTitleBytes), s.secret)
+			s.lastErrOutcome = outcome
+			s.lastErrDetail = detail
+			if outcome == Limit {
+				s.lastErrUntil = s.limitUntil
+			} else {
+				s.lastErrUntil = time.Time{}
+			}
+		}
+		s.mu.Unlock()
+		s.signalTurnChanged()
+
+		emitEvent(s.events, s.abortEvents, Event{
+			Kind:   Turn,
+			Body:   detail,
+			At:     now,
+			Failed: failed,
+		})
+	}
+}
+
+type codexItem struct {
+	ID               string `json:"id"`
+	Type             string `json:"type"`
+	Text             string `json:"text"`
+	Command          string `json:"command"`
+	AggregatedOutput string `json:"aggregatedOutput"`
+	ExitCode         *int   `json:"exitCode"`
+	DurationMs       *int64 `json:"durationMs"`
+	Status           string `json:"status"`
+	Server           string `json:"server"`
+	Tool             string `json:"tool"`
+	Error            *struct {
+		Message string `json:"message"`
+	} `json:"error"`
+	Result *struct {
+		Content []struct {
+			Text string `json:"text"`
+		} `json:"content"`
+	} `json:"result"`
+	Changes []struct {
+		Path string `json:"path"`
+	} `json:"changes"`
+}
+
+func (s *codexSession) handleItemStarted(params json.RawMessage, now time.Time) {
+	var n struct {
+		Item codexItem `json:"item"`
+	}
+	if json.Unmarshal(params, &n) != nil {
+		return
+	}
+	title := codexItemTitle(n.Item)
+	if title == "" {
+		return
+	}
+	title = redactSecret(title, s.secret)
+	s.mu.Lock()
+	if n.Item.ID != "" {
+		s.toolNames[n.Item.ID] = title
+		s.toolStarts[n.Item.ID] = now
+	}
+	s.mu.Unlock()
+	emitEvent(s.events, s.abortEvents, Event{
+		Kind:  Tool,
+		Ref:   n.Item.ID,
+		Title: title,
+		At:    now,
+	})
+}
+
+func (s *codexSession) handleItemCompleted(params json.RawMessage, now time.Time) {
+	var n struct {
+		Item codexItem `json:"item"`
+	}
+	if json.Unmarshal(params, &n) != nil {
+		return
+	}
+	it := n.Item
+	if it.Type == "agentMessage" {
+		if it.Text != "" {
+			emitEvent(s.events, s.abortEvents, Event{
+				Kind: Text,
+				Ref:  it.ID,
+				Body: redactSecret(it.Text, s.secret),
+				At:   now,
+			})
+		}
+		return
+	}
+	title := codexItemTitle(it)
+	if title == "" {
+		return
+	}
+	var took time.Duration
+	s.mu.Lock()
+	if it.ID != "" {
+		if started, ok := s.toolStarts[it.ID]; ok {
+			took = now.Sub(started)
+			delete(s.toolStarts, it.ID)
+		}
+		delete(s.toolNames, it.ID)
+	}
+	s.mu.Unlock()
+	if it.DurationMs != nil && *it.DurationMs > 0 {
+		took = time.Duration(*it.DurationMs) * time.Millisecond
+	}
+
+	var body string
+	failed := it.Status == "failed" || it.Status == "declined"
+	switch it.Type {
+	case "commandExecution":
+		body = it.AggregatedOutput
+		if it.ExitCode != nil && *it.ExitCode != 0 {
+			failed = true
+		}
+	case "fileChange":
+		paths := make([]string, 0, len(it.Changes))
+		for _, ch := range it.Changes {
+			paths = append(paths, ch.Path)
+		}
+		body = strings.Join(paths, "\n")
+	case "mcpToolCall":
+		if it.Error != nil {
+			failed = true
+			body = it.Error.Message
+		} else if it.Result != nil && len(it.Result.Content) > 0 {
+			var sb strings.Builder
+			for _, part := range it.Result.Content {
+				sb.WriteString(part.Text)
+			}
+			body = sb.String()
+		}
+	}
+
+	emitEvent(s.events, s.abortEvents, Event{
+		Kind:   ToolResult,
+		Ref:    it.ID,
+		Title:  redactSecret(title, s.secret),
+		Body:   truncateBytes(redactSecret(body, s.secret), defaultBodyBytes),
+		At:     now,
+		Took:   took,
+		Failed: failed,
+	})
+}
+
+func codexItemTitle(it codexItem) string {
+	switch it.Type {
+	case "commandExecution":
+		if cmd := firstLine(it.Command); cmd != "" {
+			return sanitizeLine("command: "+cmd, defaultTitleBytes)
+		}
+		return "command"
+	case "fileChange":
+		return "edit files"
+	case "mcpToolCall":
+		if it.Server != "" && it.Tool != "" {
+			return sanitizeLine(it.Server+": "+it.Tool, defaultTitleBytes)
+		}
+		return sanitizeLine(it.Tool, defaultTitleBytes)
+	case "dynamicToolCall":
+		return sanitizeLine(it.Tool, defaultTitleBytes)
+	case "webSearch":
+		return "web search"
+	case "collabAgentToolCall":
+		return sanitizeLine("subagent: "+it.Tool, defaultTitleBytes)
+	default:
+		return ""
+	}
+}
+
+func classifyCodexError(te codexTurnError) Outcome {
+	var code string
+	if len(te.CodexErrorInfo) > 0 && json.Unmarshal(te.CodexErrorInfo, &code) == nil {
+		switch code {
+		case "unauthorized":
+			return SignedOut
+		case "usageLimitExceeded",
+			"rateLimitExceeded",
+			"sessionBudgetExceeded",
+			"apiKeySpendLimitExceeded",
+			"projectSpendLimitExceeded",
+			"organizationSpendLimitExceeded",
+			"gatewaySpendLimitExceeded":
+			return Limit
+		}
+	}
+	return classifyText(code + " " + te.Message)
+}
+
+func (s *codexSession) buildResult(waitErr error) Result {
+	stopping := s.stopping.Load()
+
+	s.mu.Lock()
+	var usage []Usage
+	if s.hasUsage && (s.totalUsage.Input > 0 || s.totalUsage.CacheWrite > 0 || s.totalUsage.CacheRead > 0 || s.totalUsage.Output > 0) {
+		usage = []Usage{s.totalUsage}
+	}
+	signedOutEarly := s.signedOutEarly
+	activeTurn := s.activeTurnID != ""
+	lastOutcome := s.lastErrOutcome
+	lastDetail := s.lastErrDetail
+	lastUntil := s.lastErrUntil
+	readErr := s.readErr
+	s.mu.Unlock()
+
+	res := Result{Usage: usage}
+	if stopping || s.ctx.Err() != nil {
+		res.Outcome = Stopped
+		res.Detail = "stopped"
+		return res
+	}
+	if signedOutEarly {
+		res.Outcome = SignedOut
+		res.Detail = lastDetail
+		return res
+	}
+	if readErr != nil {
+		res.Outcome = Failed
+		res.Detail = redactSecret(sanitizeLine(readErr.Error(), defaultTitleBytes), s.secret)
+		return res
+	}
+	if s.proc.Stopping() {
+		res.Outcome = Stopped
+		res.Detail = "stopped"
+		return res
+	}
+	if lastOutcome != "" {
+		res.Outcome = lastOutcome
+		res.Detail = lastDetail
+		res.Until = lastUntil
+		return res
+	}
+	if waitErr != nil {
+		stderr := s.proc.Stderr.String()
+		outcome := classifyText(stderr)
+		res.Outcome = outcome
+		detail := firstLine(stderr)
+		if detail == "" {
+			detail = waitErr.Error()
+		}
+		res.Detail = redactSecret(sanitizeLine(detail, defaultTitleBytes), s.secret)
+		return res
+	}
+	if activeTurn {
+		res.Outcome = Failed
+		res.Detail = "codex exited during an active turn"
+		return res
+	}
+	res.Outcome = Done
+	return res
+}

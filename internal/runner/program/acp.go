@@ -1,0 +1,1172 @@
+package program
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+const (
+	agyDefaultBin      = "agy"
+	openCodeDefaultBin = "opencode"
+	acpCheckTimeout    = 10 * time.Second
+	acpRPCTimeout      = 30 * time.Second
+	acpProtocolVersion = 1
+	acpMCPServerName   = "kura"
+)
+
+// AntigravityCLI runs the unmodified Antigravity CLI through `agy acp`.
+//
+// Isolation and limits:
+//   - Launched with `--stdio --process-per-session --disable-telemetry
+//     --include-default-customizations=false --sandbox`.
+//   - Kura is passed only in `session/new` (or resume/load) `mcpServers` over stdio
+//     JSON-RPC — never on argv and never written to disk.
+//   - Permission requests are answered by rule: allowed inside Dir and for Kura MCP
+//     tools, refused outside and for URL fetch when Spec.Network is false.
+//   - Send while a turn runs sends a concurrent `session/prompt` to steer (now=true).
+//
+// What Antigravity ACP cannot restrict or was not verified live here (machine signed out):
+//   - Whether `--include-default-customizations=false` suppresses ~/.gemini/config/mcp_config.json
+//     and <worktree>/.agents/mcp_config.json was not verified live.
+//   - `agy acp --help` has no flag for a per-host network allowlist or toggling open network;
+//     `--sandbox` is always enabled.
+//   - `_meta.antigravity.turnUsage` shape is unverified; only standard ACP `result.usage` is read.
+//
+// Agents do not commit; the runner commits after each turn using its own git folder and index.
+type AntigravityCLI struct {
+	// Binary overrides the executable name or path (defaults to "agy").
+	Binary string
+	// MaxLineBytes caps a single stdout JSON-RPC line (defaults to DefaultMaxLineBytes).
+	MaxLineBytes int
+	extraEnv     []string
+}
+
+var _ Program = (*AntigravityCLI)(nil)
+
+// Name returns the program name used in Kura.
+func (a *AntigravityCLI) Name() string { return Antigravity }
+
+func (a *AntigravityCLI) bin() string {
+	if a != nil && a.Binary != "" {
+		return a.Binary
+	}
+	return agyDefaultBin
+}
+
+func (a *AntigravityCLI) maxLineBytes() int {
+	if a != nil && a.MaxLineBytes > 0 {
+		return a.MaxLineBytes
+	}
+	return DefaultMaxLineBytes
+}
+
+// Check inspects the installed agy binary and sign-in status without using tokens.
+func (a *AntigravityCLI) Check(ctx context.Context) (Status, error) {
+	if !platformSupported {
+		return Status{Detail: ErrUnsupported.Error()}, nil
+	}
+	path, err := exec.LookPath(a.bin())
+	if err != nil {
+		return Status{Detail: "agy is not installed"}, nil
+	}
+	checkCtx, cancel := context.WithTimeout(ctx, acpCheckTimeout)
+	defer cancel()
+
+	env := baseEnv(a.extraEnv)
+	verOut, _, verCode, verErr := runCommand(checkCtx, path, []string{"--version"}, env, 4<<10)
+	if verErr != nil && verCode == -1 {
+		return Status{}, verErr
+	}
+	ver := sanitizeLine(firstLine(verOut), 120)
+	if ver == "" {
+		ver = "installed"
+	}
+
+	_, _, loginCode, loginErr := runCommand(checkCtx, path, []string{"login", "--status"}, env, 4<<10)
+	if checkCtx.Err() != nil {
+		return Status{Version: ver}, checkCtx.Err()
+	}
+	if loginErr == nil && loginCode == 0 {
+		return Status{Version: ver, SignedIn: true}, nil
+	}
+	return Status{Version: ver, SignedIn: false, Detail: "run agy login"}, nil
+}
+
+// Start launches `agy acp` and sends spec.Prompt when non-empty.
+func (a *AntigravityCLI) Start(ctx context.Context, spec Spec) (Session, error) {
+	return startACP(ctx, spec, acpConfig{
+		name:         Antigravity,
+		binary:       a.bin(),
+		maxLineBytes: a.maxLineBytes(),
+		args: []string{
+			"acp",
+			"--stdio",
+			"--process-per-session",
+			"--disable-telemetry",
+			"--include-default-customizations=false",
+			"--sandbox",
+		},
+		env:   baseEnv(spec.Env),
+		steer: true,
+	})
+}
+
+// OpenCodeCLI runs the unmodified OpenCode CLI through `opencode acp`.
+//
+// Isolation and limits:
+//   - `OPENCODE_DISABLE_PROJECT_CONFIG=1` skips repo opencode.json, opencode.jsonc, and .opencode/.
+//   - Before starting `opencode acp`, `opencode debug config --standalone` discovers existing
+//     user MCP server names; every one is disabled via in-memory `OPENCODE_CONFIG_CONTENT`
+//     (verified on v2.6.7: `opencode mcp list --standalone` reports no configured servers).
+//   - Kura is passed only in `session/new` (or resume/load) `mcpServers` over stdio JSON-RPC
+//     (v2.6.7 does not expand `{env:VAR}` there, so the header travels on stdin, never on argv
+//     or in a file). Mutating Kura tools run without prompting (verified on v2.6.7).
+//   - `OPENCODE_CONFIG_CONTENT` sets `external_directory: deny`, and `webfetch: deny` when
+//     Spec.Network is false (keeping `websearch`).
+//   - Send while a turn runs queues messages in FIFO order and returns now=false; any items
+//     still queued when Finish, Stop, or an error ends the session are returned in Result.Undelivered.
+//
+// What OpenCode ACP cannot restrict here:
+//   - OpenCode has no OS sandbox for shell (`execute`) commands: shell commands can still reach
+//     paths outside Dir and network hosts regardless of Spec.Network. Run inside a container
+//     when strict filesystem or network isolation is required.
+//   - OpenCode ACP advertises no system-prompt field on `session/new`, so Spec.Instructions is
+//     prepended to the initial prompt when starting a new session.
+//   - OpenCode's own `usage_update` reports context occupancy, not cumulative tokens; only
+//     standard ACP `result.usage` from `session/prompt` is counted.
+//
+// Agents do not commit; the runner commits after each turn using its own git folder and index.
+type OpenCodeCLI struct {
+	// Binary overrides the executable name or path (defaults to "opencode").
+	Binary string
+	// MaxLineBytes caps a single stdout JSON-RPC line (defaults to DefaultMaxLineBytes).
+	MaxLineBytes int
+	extraEnv     []string
+}
+
+var _ Program = (*OpenCodeCLI)(nil)
+
+// Name returns the program name used in Kura.
+func (o *OpenCodeCLI) Name() string { return OpenCode }
+
+func (o *OpenCodeCLI) bin() string {
+	if o != nil && o.Binary != "" {
+		return o.Binary
+	}
+	return openCodeDefaultBin
+}
+
+func (o *OpenCodeCLI) maxLineBytes() int {
+	if o != nil && o.MaxLineBytes > 0 {
+		return o.MaxLineBytes
+	}
+	return DefaultMaxLineBytes
+}
+
+func openCodeEnv(extra []string) []string {
+	xdg := envFromHost("XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME")
+	return baseEnv(mergeEnv(xdg, extra, []string{"OPENCODE_DISABLE_PROJECT_CONFIG=1"}))
+}
+
+// Check inspects the installed OpenCode binary and sign-in status without using tokens.
+// Uses --standalone so it does not collide with an existing background service port.
+func (o *OpenCodeCLI) Check(ctx context.Context) (Status, error) {
+	if !platformSupported {
+		return Status{Detail: ErrUnsupported.Error()}, nil
+	}
+	path, err := exec.LookPath(o.bin())
+	if err != nil {
+		return Status{Detail: "opencode is not installed"}, nil
+	}
+	checkCtx, cancel := context.WithTimeout(ctx, acpCheckTimeout)
+	defer cancel()
+
+	env := openCodeEnv(o.extraEnv)
+	verOut, _, verCode, verErr := runCommand(checkCtx, path, []string{"--version"}, env, 4<<10)
+	if verErr != nil && verCode == -1 {
+		return Status{}, verErr
+	}
+	ver := sanitizeLine(firstLine(verOut), 120)
+	if ver == "" {
+		ver = "installed"
+	}
+
+	authOut, _, authCode, authErr := runCommand(checkCtx, path, []string{"auth", "list", "--standalone"}, env, 16<<10)
+	if checkCtx.Err() != nil {
+		return Status{Version: ver}, checkCtx.Err()
+	}
+	trimmed := strings.TrimSpace(authOut)
+	if authErr == nil && authCode == 0 && trimmed != "" && !strings.Contains(strings.ToLower(trimmed), "no authenticated") {
+		return Status{Version: ver, SignedIn: true}, nil
+	}
+	return Status{Version: ver, SignedIn: false, Detail: "run opencode auth login"}, nil
+}
+
+// Start disables existing user MCP servers via OPENCODE_CONFIG_CONTENT, launches `opencode acp`,
+// and sends spec.Prompt when non-empty.
+func (o *OpenCodeCLI) Start(ctx context.Context, spec Spec) (Session, error) {
+	if !platformSupported {
+		return nil, ErrUnsupported
+	}
+	if err := validateSpec(spec, false); err != nil {
+		return nil, err
+	}
+	binPath, err := exec.LookPath(o.bin())
+	if err != nil {
+		return nil, err
+	}
+
+	base := openCodeEnv(spec.Env)
+	content, err := buildOpenCodeConfigContent(ctx, binPath, base, spec.Network)
+	if err != nil {
+		return nil, err
+	}
+	env := mergeEnv(base, []string{"OPENCODE_CONFIG_CONTENT=" + content})
+	return startACP(ctx, spec, acpConfig{
+		name:         OpenCode,
+		binary:       binPath,
+		maxLineBytes: o.maxLineBytes(),
+		args:         []string{"acp"},
+		env:          env,
+		steer:        false,
+	})
+}
+
+func buildOpenCodeConfigContent(ctx context.Context, binPath string, env []string, network bool) (string, error) {
+	cfgCtx, cancel := context.WithTimeout(ctx, acpCheckTimeout)
+	defer cancel()
+	args := []string{"debug", "config", "--standalone"}
+	out, stderr, code, err := runCommand(cfgCtx, binPath, args, env, 2<<20)
+	if err != nil || code != 0 {
+		detail := firstLine(stderr)
+		if detail == "" && err != nil {
+			detail = err.Error()
+		}
+		return "", fmt.Errorf("opencode debug config failed: %s", sanitizeLine(detail, 160))
+	}
+	var docs []struct {
+		Info struct {
+			MCP struct {
+				Servers map[string]json.RawMessage `json:"servers"`
+			} `json:"mcp"`
+		} `json:"info"`
+	}
+	if err := json.Unmarshal([]byte(out), &docs); err != nil {
+		return "", fmt.Errorf("parse opencode debug config: %w", err)
+	}
+	disabled := map[string]any{}
+	for _, d := range docs {
+		for name := range d.Info.MCP.Servers {
+			disabled[name] = map[string]any{"disabled": true}
+		}
+	}
+	perms := []map[string]any{
+		{"action": "external_directory", "resource": "*", "effect": "deny"},
+	}
+	if !network {
+		perms = append(perms, map[string]any{"action": "webfetch", "resource": "*", "effect": "deny"})
+	}
+	cfg := map[string]any{
+		"permissions": perms,
+	}
+	if len(disabled) > 0 {
+		cfg["mcp"] = map[string]any{"servers": disabled}
+	}
+	b, err := json.Marshal(cfg)
+	if err != nil {
+		return "", err
+	}
+	return string(b), nil
+}
+
+type acpConfig struct {
+	name         string
+	binary       string
+	args         []string
+	env          []string
+	maxLineBytes int
+	steer        bool
+}
+
+func startACP(ctx context.Context, spec Spec, cfg acpConfig) (Session, error) {
+	if !platformSupported {
+		return nil, ErrUnsupported
+	}
+	if err := validateSpec(spec, false); err != nil {
+		return nil, err
+	}
+	binPath, err := exec.LookPath(cfg.binary)
+	if err != nil {
+		return nil, err
+	}
+	proc, err := StartProcess(ctx, binPath, cfg.args, spec.Dir, cfg.env)
+	if err != nil {
+		return nil, err
+	}
+
+	s := &acpSession{
+		cfg:          cfg,
+		proc:         proc,
+		ctx:          ctx,
+		spec:         spec,
+		secret:       spec.Key,
+		maxLineBytes: cfg.maxLineBytes,
+		workDir:      resolveCanonicalDir(spec.Dir),
+		events:       make(chan Event, 128),
+		abortEvents:  make(chan struct{}),
+		readDone:     make(chan struct{}),
+		turnChanged:  make(chan struct{}, 1),
+		toolNames:    make(map[string]string),
+		toolStarts:   make(map[string]time.Time),
+		usageByModel: make(map[usageKey]Usage),
+	}
+	s.rpc = newRPCClient(proc.Stdin, true, s.onNotify, s.onRequest)
+	go s.readLoop()
+
+	if err := s.handshake(ctx); err != nil {
+		s.Stop(0)
+		_ = s.Wait()
+		return nil, err
+	}
+	return s, nil
+}
+
+type acpConfigOption struct {
+	ID           string `json:"id"`
+	Category     string `json:"category"`
+	CurrentValue string `json:"currentValue"`
+}
+
+type acpSession struct {
+	cfg          acpConfig
+	proc         *Process
+	ctx          context.Context
+	spec         Spec
+	secret       string
+	maxLineBytes int
+	workDir      string
+	rpc          *rpcClient
+
+	id              atomic.Value // string
+	suppressUpdates atomic.Bool
+	events          chan Event
+	abortEvents     chan struct{}
+	abortOnce       sync.Once
+	readDone        chan struct{}
+	turnChanged     chan struct{}
+	promptsWG       sync.WaitGroup
+
+	// sendMu serializes activePrompts, queue, and finished.
+	// stopping is atomic so Stop never blocks on sendMu.
+	sendMu        sync.Mutex
+	finished      bool
+	stopping      atomic.Bool
+	activePrompts int
+	queue         []string
+
+	mu             sync.Mutex
+	signedOutEarly bool
+	currentModel   string
+	usageByModel   map[usageKey]Usage
+	lastErrOutcome Outcome
+	lastErrDetail  string
+	lastErrUntil   time.Time
+	readErr        error
+	toolNames      map[string]string
+	toolStarts     map[string]time.Time
+
+	waitOnce sync.Once
+	result   Result
+}
+
+func (s *acpSession) ID() string {
+	v, _ := s.id.Load().(string)
+	return v
+}
+
+func (s *acpSession) Events() <-chan Event { return s.events }
+
+func (s *acpSession) signalTurnChanged() {
+	select {
+	case s.turnChanged <- struct{}{}:
+	default:
+	}
+}
+
+func (s *acpSession) handshake(ctx context.Context) error {
+	initCtx, cancel := context.WithTimeout(ctx, acpRPCTimeout)
+	defer cancel()
+
+	var initResp struct {
+		AgentCapabilities struct {
+			LoadSession         bool `json:"loadSession"`
+			SessionCapabilities struct {
+				Resume json.RawMessage `json:"resume"`
+			} `json:"sessionCapabilities"`
+			Meta struct {
+				Antigravity struct {
+					SystemPrompt struct {
+						Append bool `json:"append"`
+					} `json:"systemPrompt"`
+				} `json:"antigravity"`
+			} `json:"_meta"`
+		} `json:"agentCapabilities"`
+	}
+	err := s.rpc.call(initCtx, "initialize", map[string]any{
+		"protocolVersion": acpProtocolVersion,
+		"clientInfo": map[string]any{
+			"name":    "kura-runner",
+			"version": "0.1.0",
+		},
+		"clientCapabilities": map[string]any{
+			"fs": map[string]any{
+				"readTextFile":  false,
+				"writeTextFile": false,
+			},
+			"terminal": false,
+		},
+	}, &initResp)
+	if err != nil {
+		return fmt.Errorf("%s initialize: %w", s.cfg.name, err)
+	}
+
+	mcpServers := []map[string]any{}
+	if s.spec.MCPURL != "" {
+		srv := map[string]any{
+			"type": "http",
+			"name": acpMCPServerName,
+			"url":  s.spec.MCPURL,
+		}
+		if s.spec.Key != "" {
+			srv["headers"] = []map[string]string{
+				{"name": "Authorization", "value": "Bearer " + s.spec.Key},
+			}
+		}
+		mcpServers = append(mcpServers, srv)
+	}
+
+	hasSysAppend := initResp.AgentCapabilities.Meta.Antigravity.SystemPrompt.Append
+	params := map[string]any{
+		"cwd":        s.spec.Dir,
+		"mcpServers": mcpServers,
+	}
+	if s.spec.Instructions != "" && hasSysAppend {
+		params["_meta"] = map[string]any{
+			"antigravity": map[string]any{
+				"systemPrompt": map[string]any{"append": s.spec.Instructions},
+			},
+		}
+	}
+
+	method := "session/new"
+	if s.spec.Resume != "" {
+		switch {
+		case len(initResp.AgentCapabilities.SessionCapabilities.Resume) > 0:
+			method = "session/resume"
+		case initResp.AgentCapabilities.LoadSession:
+			method = "session/load"
+			s.suppressUpdates.Store(true)
+			defer s.suppressUpdates.Store(false)
+		default:
+			return fmt.Errorf("%s does not support resuming sessions", s.cfg.name)
+		}
+		params["sessionId"] = s.spec.Resume
+	}
+
+	var sessResp struct {
+		SessionID     string            `json:"sessionId"`
+		ConfigOptions []acpConfigOption `json:"configOptions"`
+	}
+	if err := s.rpc.call(initCtx, method, params, &sessResp); err != nil {
+		if classifyACPError(err) == SignedOut {
+			s.mu.Lock()
+			s.signedOutEarly = true
+			s.lastErrOutcome = SignedOut
+			s.lastErrDetail = authDetail(s.cfg.name)
+			s.mu.Unlock()
+			s.rpc.close(err)
+			s.proc.Stop(defaultStopGrace)
+			return nil
+		}
+		return fmt.Errorf("%s %s: %w", s.cfg.name, method, err)
+	}
+	s.suppressUpdates.Store(false)
+
+	sid := sessResp.SessionID
+	if sid == "" {
+		sid = s.spec.Resume
+	}
+	if sid == "" {
+		return fmt.Errorf("%s %s returned empty session id", s.cfg.name, method)
+	}
+	s.id.Store(sid)
+
+	s.applyConfigOptions(initCtx, sid, sessResp.ConfigOptions)
+
+	if s.spec.Prompt != "" {
+		first := s.spec.Prompt
+		if s.spec.Instructions != "" && !hasSysAppend && s.spec.Resume == "" {
+			first = s.spec.Instructions + "\n\n" + first
+		}
+		if err := s.launchPromptLocked(sid, first); err != nil {
+			return fmt.Errorf("%s session/prompt: %w", s.cfg.name, err)
+		}
+	}
+	return nil
+}
+
+func (s *acpSession) applyConfigOptions(ctx context.Context, sid string, opts []acpConfigOption) {
+	var modelID, effortID string
+	for _, opt := range opts {
+		switch {
+		case opt.Category == "model" || opt.ID == "model":
+			modelID = opt.ID
+			if opt.CurrentValue != "" {
+				s.mu.Lock()
+				s.currentModel = opt.CurrentValue
+				s.mu.Unlock()
+			}
+		case opt.Category == "thought_level" || opt.ID == "thought_level" || opt.ID == "effort":
+			effortID = opt.ID
+		}
+	}
+	if s.spec.Model != "" {
+		if modelID != "" {
+			if err := s.rpc.call(ctx, "session/set_config_option", map[string]any{
+				"sessionId": sid,
+				"configId":  modelID,
+				"value":     s.spec.Model,
+			}, nil); err == nil {
+				s.mu.Lock()
+				s.currentModel = s.spec.Model
+				s.mu.Unlock()
+			}
+		} else {
+			if err := s.rpc.call(ctx, "session/set_model", map[string]any{
+				"sessionId": sid,
+				"modelId":   s.spec.Model,
+			}, nil); err == nil {
+				s.mu.Lock()
+				s.currentModel = s.spec.Model
+				s.mu.Unlock()
+			}
+		}
+	}
+	if s.spec.Effort != "" && effortID != "" {
+		_ = s.rpc.call(ctx, "session/set_config_option", map[string]any{
+			"sessionId": sid,
+			"configId":  effortID,
+			"value":     s.spec.Effort,
+		}, nil)
+	}
+}
+
+func (s *acpSession) Send(ctx context.Context, text string) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	s.sendMu.Lock()
+	defer s.sendMu.Unlock()
+	if s.finished || s.stopping.Load() {
+		return false, errors.New("session is closing")
+	}
+	sid := s.ID()
+	if sid == "" {
+		return false, errors.New("session not started")
+	}
+	if s.activePrompts > 0 {
+		if s.cfg.steer {
+			if err := s.launchPromptLocked(sid, text); err != nil {
+				return false, err
+			}
+			return true, nil
+		}
+		// OpenCode accepts one active prompt per session; preserve FIFO order until
+		// the active turn ends, or report any remaining items in Result.Undelivered.
+		s.queue = append(s.queue, text)
+		return false, nil
+	}
+	if err := s.launchPromptLocked(sid, text); err != nil {
+		return false, err
+	}
+	return false, nil
+}
+
+func (s *acpSession) launchPromptLocked(sid, text string) error {
+	_, ch, err := s.rpc.sendRequest("session/prompt", map[string]any{
+		"sessionId": sid,
+		"prompt":    []map[string]any{{"type": "text", "text": text}},
+	})
+	if err != nil {
+		return err
+	}
+	s.activePrompts++
+	s.promptsWG.Add(1)
+	go s.awaitPrompt(sid, ch)
+	return nil
+}
+
+type acpPromptResponse struct {
+	StopReason string `json:"stopReason"`
+	Usage      *struct {
+		InputTokens       int64 `json:"inputTokens"`
+		OutputTokens      int64 `json:"outputTokens"`
+		CachedReadTokens  int64 `json:"cachedReadTokens"`
+		CachedWriteTokens int64 `json:"cachedWriteTokens"`
+		ThoughtTokens     int64 `json:"thoughtTokens"`
+	} `json:"usage"`
+}
+
+func (s *acpSession) awaitPrompt(sid string, ch <-chan rpcResult) {
+	defer s.promptsWG.Done()
+	res := <-ch
+	now := time.Now()
+	failed := false
+	detail := ""
+	var turnErrOutcome Outcome
+
+	if res.err != nil {
+		failed = true
+		turnErrOutcome = classifyACPError(res.err)
+		detail = redactSecret(sanitizeLine(res.err.Error(), defaultTitleBytes), s.secret)
+	} else {
+		var pr acpPromptResponse
+		if len(res.result) > 0 && json.Unmarshal(res.result, &pr) == nil {
+			if pr.Usage != nil {
+				s.mu.Lock()
+				model := s.currentModel
+				k := usageKey{model: model}
+				u := s.usageByModel[k]
+				u.Model = model
+				// OpenCode's inputTokens excludes cachedReadTokens, and outputTokens excludes thoughtTokens.
+				u.Input += pr.Usage.InputTokens
+				u.CacheRead += pr.Usage.CachedReadTokens
+				u.CacheWrite += pr.Usage.CachedWriteTokens
+				u.Output += pr.Usage.OutputTokens + pr.Usage.ThoughtTokens
+				s.usageByModel[k] = u
+				s.mu.Unlock()
+			}
+			switch pr.StopReason {
+			case "cancelled":
+				failed = true
+				turnErrOutcome = Stopped
+				detail = "cancelled"
+			case "auth_required":
+				failed = true
+				turnErrOutcome = SignedOut
+				detail = authDetail(s.cfg.name)
+			case "refusal":
+				failed = true
+				turnErrOutcome = Failed
+				detail = "model refused request"
+			}
+		}
+	}
+
+	s.mu.Lock()
+	if turnErrOutcome != "" && s.lastErrOutcome == "" {
+		s.lastErrOutcome = turnErrOutcome
+		s.lastErrDetail = detail
+	}
+	s.mu.Unlock()
+
+	s.sendMu.Lock()
+	s.activePrompts--
+	remainingActive := s.activePrompts
+	if remainingActive == 0 && !s.finished && !s.stopping.Load() && !failed && len(s.queue) > 0 {
+		next := s.queue[0]
+		s.queue = s.queue[1:]
+		if err := s.launchPromptLocked(sid, next); err != nil {
+			// Failed to write the popped item: put it back at the front so Undelivered reports it.
+			s.queue = append([]string{next}, s.queue...)
+			s.mu.Lock()
+			if s.lastErrOutcome == "" {
+				s.lastErrOutcome = Failed
+				s.lastErrDetail = redactSecret(sanitizeLine(err.Error(), defaultTitleBytes), s.secret)
+			}
+			s.mu.Unlock()
+		}
+		remainingActive = s.activePrompts
+	}
+	s.sendMu.Unlock()
+
+	if remainingActive == 0 || failed {
+		s.signalTurnChanged()
+		emitEvent(s.events, s.abortEvents, Event{
+			Kind:   Turn,
+			Body:   detail,
+			At:     now,
+			Failed: failed,
+		})
+	}
+}
+
+func (s *acpSession) Finish(ctx context.Context) error {
+	s.sendMu.Lock()
+	s.finished = true
+	s.sendMu.Unlock()
+
+	for {
+		s.sendMu.Lock()
+		active := s.activePrompts > 0
+		s.sendMu.Unlock()
+		if !active {
+			break
+		}
+		select {
+		case <-s.turnChanged:
+		case <-s.readDone:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+
+	s.proc.CloseStdin()
+	select {
+	case <-s.readDone:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (s *acpSession) Stop(grace time.Duration) {
+	alreadyStopping := s.stopping.Swap(true)
+	s.abortOnce.Do(func() { close(s.abortEvents) })
+	if alreadyStopping {
+		s.proc.Stop(grace)
+		return
+	}
+	if sid := s.ID(); sid != "" && grace > 0 {
+		_ = s.rpc.notify("session/cancel", map[string]any{"sessionId": sid})
+	}
+	s.proc.Stop(grace)
+}
+
+func (s *acpSession) Wait() Result {
+	s.waitOnce.Do(func() {
+		<-s.proc.Exited()
+		timer := time.NewTimer(postKillDrain)
+		select {
+		case <-s.readDone:
+			timer.Stop()
+		case <-timer.C:
+			s.proc.ReleasePipes()
+			<-s.readDone
+		}
+		s.promptsWG.Wait()
+		waitErr := s.proc.Wait()
+		s.result = s.buildResult(waitErr)
+	})
+	return s.result
+}
+
+func (s *acpSession) readLoop() {
+	defer close(s.readDone)
+	defer close(s.events)
+	err := readLines(s.proc.Stdout, s.maxLineBytes, s.rpc.handleLine)
+	if err == nil {
+		err = fmt.Errorf("%s acp exited", s.cfg.name)
+	}
+	s.rpc.close(err)
+	if errors.Is(err, ErrLineTooLong) {
+		s.mu.Lock()
+		s.readErr = err
+		s.mu.Unlock()
+		emitEvent(s.events, s.abortEvents, Event{
+			Kind:   Problem,
+			Title:  "output limit exceeded",
+			Body:   err.Error(),
+			Failed: true,
+		})
+		s.proc.Stop(0)
+	}
+}
+
+func (s *acpSession) onNotify(method string, params json.RawMessage) {
+	if method != "session/update" || s.suppressUpdates.Load() {
+		return
+	}
+	var n struct {
+		Update struct {
+			SessionUpdate string          `json:"sessionUpdate"`
+			ToolCallID    string          `json:"toolCallId"`
+			Title         string          `json:"title"`
+			Name          string          `json:"name"`
+			Status        string          `json:"status"`
+			Content       json.RawMessage `json:"content"`
+			RawOutput     json.RawMessage `json:"rawOutput"`
+		} `json:"update"`
+	}
+	if json.Unmarshal(params, &n) != nil {
+		return
+	}
+	now := time.Now()
+	u := n.Update
+	switch u.SessionUpdate {
+	case "agent_message_chunk":
+		var block struct {
+			Text string `json:"text"`
+		}
+		if json.Unmarshal(u.Content, &block) == nil && block.Text != "" {
+			emitEvent(s.events, s.abortEvents, Event{
+				Kind: Text,
+				Body: redactSecret(block.Text, s.secret),
+				At:   now,
+			})
+		}
+	case "tool_call":
+		title := u.Title
+		if title == "" {
+			title = u.Name
+		}
+		title = redactSecret(sanitizeLine(title, defaultTitleBytes), s.secret)
+		s.mu.Lock()
+		if u.ToolCallID != "" {
+			s.toolNames[u.ToolCallID] = title
+			s.toolStarts[u.ToolCallID] = now
+		}
+		s.mu.Unlock()
+		emitEvent(s.events, s.abortEvents, Event{
+			Kind:  Tool,
+			Ref:   u.ToolCallID,
+			Title: title,
+			At:    now,
+		})
+	case "tool_call_update":
+		if u.Status != "completed" && u.Status != "failed" {
+			return
+		}
+		var title string
+		var took time.Duration
+		s.mu.Lock()
+		if u.ToolCallID != "" {
+			title = s.toolNames[u.ToolCallID]
+			if started, ok := s.toolStarts[u.ToolCallID]; ok {
+				took = now.Sub(started)
+				delete(s.toolStarts, u.ToolCallID)
+			}
+			delete(s.toolNames, u.ToolCallID)
+		}
+		s.mu.Unlock()
+		if title == "" {
+			title = redactSecret(sanitizeLine(u.Title, defaultTitleBytes), s.secret)
+		}
+		body := acpToolBody(u.Content, u.RawOutput)
+		body = truncateBytes(redactSecret(body, s.secret), defaultBodyBytes)
+		emitEvent(s.events, s.abortEvents, Event{
+			Kind:   ToolResult,
+			Ref:    u.ToolCallID,
+			Title:  title,
+			Body:   body,
+			At:     now,
+			Took:   took,
+			Failed: u.Status == "failed",
+		})
+	}
+}
+
+func acpToolBody(content, rawOutput json.RawMessage) string {
+	var blocks []struct {
+		Content struct {
+			Text string `json:"text"`
+		} `json:"content"`
+		Text string `json:"text"`
+	}
+	if len(content) > 0 && json.Unmarshal(content, &blocks) == nil {
+		var sb strings.Builder
+		for _, b := range blocks {
+			if b.Content.Text != "" {
+				sb.WriteString(b.Content.Text)
+			} else if b.Text != "" {
+				sb.WriteString(b.Text)
+			}
+		}
+		if sb.Len() > 0 {
+			return sb.String()
+		}
+	}
+	if len(rawOutput) > 0 && string(rawOutput) != "null" {
+		var s string
+		if json.Unmarshal(rawOutput, &s) == nil {
+			return s
+		}
+		return string(rawOutput)
+	}
+	return ""
+}
+
+type acpPermissionOption struct {
+	OptionID string `json:"optionId"`
+	Kind     string `json:"kind"`
+}
+
+type acpToolCall struct {
+	Title     string `json:"title"`
+	Name      string `json:"name"`
+	Kind      string `json:"kind"`
+	Locations []struct {
+		Path string `json:"path"`
+	} `json:"locations"`
+	RawInput json.RawMessage `json:"rawInput"`
+}
+
+func (s *acpSession) onRequest(id json.RawMessage, method string, params json.RawMessage) {
+	if method != "session/request_permission" {
+		_ = s.rpc.replyError(id, -32601, "unsupported in headless runner")
+		return
+	}
+	var req struct {
+		ToolCall acpToolCall           `json:"toolCall"`
+		Options  []acpPermissionOption `json:"options"`
+	}
+	if json.Unmarshal(params, &req) != nil {
+		_ = s.rpc.reply(id, map[string]any{"outcome": map[string]any{"outcome": "cancelled"}})
+		return
+	}
+	allow := allowACPPermission(s.workDir, s.spec.Network, req.ToolCall)
+	if optID, ok := pickPermissionOption(req.Options, allow); ok {
+		_ = s.rpc.reply(id, map[string]any{
+			"outcome": map[string]any{
+				"outcome":  "selected",
+				"optionId": optID,
+			},
+		})
+		return
+	}
+	_ = s.rpc.reply(id, map[string]any{"outcome": map[string]any{"outcome": "cancelled"}})
+}
+
+func pickPermissionOption(opts []acpPermissionOption, allow bool) (string, bool) {
+	prefs := []string{"reject_once", "reject_always"}
+	if allow {
+		prefs = []string{"allow_once", "allow_always"}
+	}
+	for _, want := range prefs {
+		for _, opt := range opts {
+			if opt.Kind == want && opt.OptionID != "" {
+				return opt.OptionID, true
+			}
+		}
+	}
+	return "", false
+}
+
+// allowACPPermission enforces worktree and Kura-tool rules without asking a person.
+// It fails closed on unknown kinds, missing paths for file operations, and symlink escapes.
+func allowACPPermission(workDir string, network bool, tc acpToolCall) bool {
+	var raw map[string]any
+	if len(tc.RawInput) > 0 {
+		_ = json.Unmarshal(tc.RawInput, &raw)
+	}
+	if isKuraMCPTool(tc.Name, tc.Title, raw) {
+		return true
+	}
+	nameLow := strings.ToLower(tc.Name)
+	titleLow := strings.ToLower(tc.Title)
+	if !network && (tc.Kind == "fetch" || isFetchToolName(nameLow) || isFetchToolName(titleLow)) {
+		return false
+	}
+	if tc.Kind == "think" || tc.Kind == "switch_mode" || isSearchToolName(nameLow) || isSearchToolName(titleLow) {
+		return true
+	}
+
+	paths := make([]string, 0, len(tc.Locations)+2)
+	for _, loc := range tc.Locations {
+		if loc.Path != "" {
+			paths = append(paths, loc.Path)
+		}
+	}
+	for _, key := range []string{"path", "file_path", "filePath", "oldPath", "newPath", "target", "cwd", "workdir"} {
+		if v, ok := raw[key].(string); ok && v != "" {
+			paths = append(paths, v)
+		}
+	}
+	for _, p := range paths {
+		if !isInsideWorkDir(workDir, p) {
+			return false
+		}
+	}
+
+	switch tc.Kind {
+	case "read", "edit", "delete", "move", "search":
+		return len(paths) > 0
+	case "execute":
+		return true
+	default:
+		return false
+	}
+}
+
+func isKuraMCPTool(name, title string, raw map[string]any) bool {
+	if srv, ok := raw["server"].(string); ok && srv == acpMCPServerName {
+		return true
+	}
+	for _, s := range []string{name, title} {
+		low := strings.ToLower(strings.TrimSpace(s))
+		for _, prefix := range []string{"kura:", "kura/", "kura__", "kura_", "mcp__kura__"} {
+			if strings.HasPrefix(low, prefix) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func isFetchToolName(low string) bool {
+	return low == "webfetch" || low == "web_fetch" || low == "fetch_url" || low == "fetch"
+}
+
+func isSearchToolName(low string) bool {
+	return low == "websearch" || low == "web_search"
+}
+
+func resolveCanonicalDir(dir string) string {
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return filepath.Clean(dir)
+	}
+	if real, err := filepath.EvalSymlinks(abs); err == nil {
+		return real
+	}
+	return abs
+}
+
+func isInsideWorkDir(workDir, target string) bool {
+	if workDir == "" || target == "" {
+		return false
+	}
+	p := target
+	if !filepath.IsAbs(p) {
+		p = filepath.Join(workDir, p)
+	}
+	p = filepath.Clean(p)
+	real := resolveWithExistingParent(p)
+	if real == workDir {
+		return true
+	}
+	sep := string(filepath.Separator)
+	base := strings.TrimSuffix(workDir, sep)
+	return strings.HasPrefix(real, base+sep)
+}
+
+func resolveWithExistingParent(p string) string {
+	cur := p
+	var tail []string
+	for {
+		real, err := filepath.EvalSymlinks(cur)
+		if err == nil {
+			for i := len(tail) - 1; i >= 0; i-- {
+				real = filepath.Join(real, tail[i])
+			}
+			return filepath.Clean(real)
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			return filepath.Clean(p)
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return filepath.Clean(p)
+		}
+		tail = append(tail, filepath.Base(cur))
+		cur = parent
+	}
+}
+
+func classifyACPError(err error) Outcome {
+	if err == nil {
+		return Failed
+	}
+	var re *rpcError
+	if errors.As(err, &re) {
+		msg := strings.ToLower(re.Message + " " + string(re.Data))
+		if strings.Contains(msg, "auth_required") {
+			return SignedOut
+		}
+		return classifyText(msg)
+	}
+	return classifyText(err.Error())
+}
+
+func authDetail(name string) string {
+	if name == Antigravity {
+		return "run agy login"
+	}
+	return "run opencode auth login"
+}
+
+func (s *acpSession) buildResult(waitErr error) Result {
+	stopping := s.stopping.Load()
+
+	s.sendMu.Lock()
+	var undelivered []string
+	if len(s.queue) > 0 {
+		undelivered = make([]string, len(s.queue))
+		copy(undelivered, s.queue)
+		s.queue = nil
+	}
+	s.sendMu.Unlock()
+
+	s.mu.Lock()
+	usage := usageSlice(s.usageByModel)
+	signedOutEarly := s.signedOutEarly
+	lastOutcome := s.lastErrOutcome
+	lastDetail := s.lastErrDetail
+	lastUntil := s.lastErrUntil
+	readErr := s.readErr
+	s.mu.Unlock()
+
+	res := Result{
+		Usage:       usage,
+		Undelivered: undelivered,
+	}
+	if stopping || s.ctx.Err() != nil {
+		res.Outcome = Stopped
+		res.Detail = "stopped"
+		return res
+	}
+	if signedOutEarly {
+		res.Outcome = SignedOut
+		res.Detail = lastDetail
+		return res
+	}
+	if readErr != nil {
+		res.Outcome = Failed
+		res.Detail = redactSecret(sanitizeLine(readErr.Error(), defaultTitleBytes), s.secret)
+		return res
+	}
+	if s.proc.Stopping() {
+		res.Outcome = Stopped
+		res.Detail = "stopped"
+		return res
+	}
+	if lastOutcome != "" {
+		res.Outcome = lastOutcome
+		res.Detail = lastDetail
+		res.Until = lastUntil
+		return res
+	}
+	if waitErr != nil {
+		stderr := s.proc.Stderr.String()
+		outcome := classifyText(stderr)
+		res.Outcome = outcome
+		detail := firstLine(stderr)
+		if detail == "" {
+			detail = waitErr.Error()
+		}
+		res.Detail = redactSecret(sanitizeLine(detail, defaultTitleBytes), s.secret)
+		return res
+	}
+	res.Outcome = Done
+	return res
+}
