@@ -16,8 +16,9 @@ type HandoverInput struct {
 
 // addHandover stores a note of the caller. Earlier ones stay.
 func addHandover(ctx context.Context, q *store.Q, a Actor, p Project, issueID string, in HandoverInput) (Event, error) {
-	h := Handover{ID: store.NewID(), IssueID: issueID, AuthorID: &a.UserID, Done: in.Done, NotDone: in.NotDone, Location: in.Location,
-		WatchOut: in.WatchOut, CreatedAt: store.Now()}
+	h := Handover{ID: store.NewID(), IssueID: issueID, AuthorID: &a.UserID,
+		Done: cleanAgentText(a, in.Done), NotDone: cleanAgentText(a, in.NotDone),
+		Location: cleanAgentText(a, in.Location), WatchOut: cleanAgentText(a, in.WatchOut), CreatedAt: store.Now()}
 	if err := h.check(); err != nil {
 		return Event{}, err
 	}
