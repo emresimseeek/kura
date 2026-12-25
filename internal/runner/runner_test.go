@@ -55,6 +55,11 @@ type fakeSession struct {
 	id       string
 	events   chan program.Event
 	sent     []string
+	sendNow  bool
+	sendErr  error
+	finished bool
+	finishCh chan struct{}
+	finOnce  sync.Once
 	stopped  bool
 	res      program.Result
 	stopCh   chan struct{}
@@ -63,9 +68,11 @@ type fakeSession struct {
 
 func newFakeSession(id string) *fakeSession {
 	return &fakeSession{
-		id:     id,
-		events: make(chan program.Event, 32),
-		stopCh: make(chan struct{}),
+		id:       id,
+		events:   make(chan program.Event, 32),
+		sendNow:  true,
+		finishCh: make(chan struct{}),
+		stopCh:   make(chan struct{}),
 	}
 }
 
@@ -79,12 +86,23 @@ func (s *fakeSession) Events() <-chan program.Event { return s.events }
 
 func (s *fakeSession) Send(_ context.Context, text string) (bool, error) {
 	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.sendErr != nil {
+		return false, s.sendErr
+	}
 	s.sent = append(s.sent, text)
-	s.mu.Unlock()
-	return true, nil
+	return s.sendNow, nil
 }
 
-func (s *fakeSession) Finish(context.Context) error { return nil }
+func (s *fakeSession) Finish(context.Context) error {
+	s.finOnce.Do(func() {
+		s.mu.Lock()
+		s.finished = true
+		s.mu.Unlock()
+		close(s.finishCh)
+	})
+	return nil
+}
 
 func (s *fakeSession) Stop(time.Duration) {
 	s.stopOnce.Do(func() {

@@ -207,13 +207,21 @@ func (s *stepSpool) Len() int {
 
 // NextBatch returns up to 100 steps fitting within 256 KiB as JSON.
 func (s *stepSpool) NextBatch(attempt int) (StepsRequest, int, error) {
+	return s.NextBatchMax(attempt, maxBatchSteps)
+}
+
+// NextBatchMax returns up to maxSteps (clamped to 1..100) fitting within 256 KiB as JSON.
+func (s *stepSpool) NextBatchMax(attempt, maxSteps int) (StepsRequest, int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	if len(s.steps) == 0 {
 		return StepsRequest{}, 0, nil
 	}
-	limit := min(len(s.steps), maxBatchSteps)
+	if maxSteps <= 0 || maxSteps > maxBatchSteps {
+		maxSteps = maxBatchSteps
+	}
+	limit := min(len(s.steps), maxSteps)
 	batch := make([]Step, 0, limit)
 	est := 64
 	for i := 0; i < limit; i++ {
@@ -237,6 +245,38 @@ func (s *stepSpool) NextBatch(attempt int) (StepsRequest, int, error) {
 		req.Steps = req.Steps[:len(req.Steps)-1]
 	}
 	return req, len(req.Steps), nil
+}
+
+// DropFrontWithMarker drops the single front step after a permanent server refusal,
+// replacing it with a drop marker unless the front step is already a marker.
+func (s *stepSpool) DropFrontWithMarker(at int64) (Step, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if len(s.steps) == 0 {
+		return Step{}, nil
+	}
+	victim := s.steps[0]
+	s.totalBytes -= stepJSONSize(victim)
+	s.steps = append([]Step(nil), s.steps[1:]...)
+	if victim.Kind == StepStatus && victim.Title == dropMarkerTitle {
+		s.markerSeq = 0
+		s.droppedCount = 0
+		s.droppedOther = false
+	} else {
+		if victim.Kind != StepText {
+			s.droppedOther = true
+		}
+		s.droppedCount++
+		if s.markerSeq == 0 || victim.Seq < s.markerSeq {
+			s.markerSeq = victim.Seq
+		}
+		s.upsertMarkerLocked(at)
+	}
+	if s.totalBytes < 0 {
+		s.totalBytes = 0
+	}
+	return victim, s.rewriteLocked()
 }
 
 // Ack removes n acknowledged steps from the front of the spool.

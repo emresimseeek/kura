@@ -14,9 +14,13 @@ import (
 	"github.com/emresimseeek/kura/internal/runner/program"
 )
 
-// runnerPrograms holds the adapters built into this binary. Empty until the
-// program adapter packages are added.
-var runnerPrograms = map[string]program.Program{}
+// runnerPrograms holds the adapters built into this binary.
+var runnerPrograms = map[string]program.Program{
+	program.ClaudeCode:  &program.ClaudeCLI{},
+	program.Codex:       &program.CodexCLI{},
+	program.Antigravity: &program.AntigravityCLI{},
+	program.OpenCode:    &program.OpenCodeCLI{},
+}
 
 var errRunnerUsage = errors.New("use kura runner, kura runner pair [--name NAME] ADDRESS CODE, or kura runner status")
 

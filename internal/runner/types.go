@@ -55,8 +55,9 @@ type PairResponse struct {
 
 // RunningJob identifies a job attempt held by this runner.
 type RunningJob struct {
-	Job     string `json:"job"`
-	Attempt int    `json:"attempt"`
+	Job     string   `json:"job"`
+	Attempt int      `json:"attempt"`
+	Holds   []string `json:"holds,omitempty"`
 }
 
 // PollRequest is sent to POST /api/v1/runner/poll.
@@ -147,6 +148,7 @@ type JobRepo struct {
 	CloneURL      string `json:"clone_url"`
 	DefaultBranch string `json:"default_branch"`
 	Branch        string `json:"branch"`
+	MergeDefault  bool   `json:"merge_default,omitempty"`
 }
 
 // InputsAckRequest is sent to POST /api/v1/runner/jobs/{id}/inputs.

@@ -80,6 +80,24 @@ func isTransient(err error) bool {
 	return true
 }
 
+// isPermanentClientError reports 4xx responses that must not be repeated unchanged
+// (all 4xx except 401, 403, 408, 409, and 429).
+func isPermanentClientError(err error) bool {
+	var ae *APIError
+	if !errors.As(err, &ae) {
+		return false
+	}
+	if ae.Status < 400 || ae.Status >= 500 {
+		return false
+	}
+	switch ae.Status {
+	case http.StatusUnauthorized, http.StatusForbidden, http.StatusRequestTimeout, http.StatusConflict, http.StatusTooManyRequests:
+		return false
+	default:
+		return true
+	}
+}
+
 // Client calls the server's /api/v1/runner endpoints.
 type Client struct {
 	baseURL string

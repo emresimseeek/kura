@@ -45,6 +45,18 @@ func (r *redactor) Scrub(s string) string {
 	return s
 }
 
+func (r *redactor) MaxLen() int {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	m := 0
+	for _, s := range r.secrets {
+		if len(s) > m {
+			m = len(s)
+		}
+	}
+	return m
+}
+
 func (r *redactor) Clear() {
 	r.mu.Lock()
 	defer r.mu.Unlock()

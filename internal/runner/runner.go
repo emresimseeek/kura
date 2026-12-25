@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	randv2 "math/rand/v2"
 	"os"
 	"path/filepath"
@@ -14,6 +15,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/emresimseeek/kura/internal/runner/program"
@@ -22,28 +24,36 @@ import (
 
 // Options configures a Runner. Zero fields use safe defaults.
 type Options struct {
-	Dir                  string
-	Config               Config
-	Version              string
-	Programs             map[string]program.Program
-	Log                  *slog.Logger
-	Client               *Client
-	Now                  func() time.Time
-	Sleep                func(ctx context.Context, d time.Duration) error
-	Jitter               func(d time.Duration) time.Duration
-	InitialBackoff       time.Duration
-	MaxBackoff           time.Duration
-	StepFlushDelay       time.Duration
-	StopGrace            time.Duration
-	ShutdownFlushTimeout time.Duration
-	SpoolBytes           int
-	SpoolSteps           int
-	MinDiskFreeBytes     uint64
+	Dir                     string
+	Config                  Config
+	Version                 string
+	Programs                map[string]program.Program
+	Log                     *slog.Logger
+	Client                  *Client
+	Now                     func() time.Time
+	Sleep                   func(ctx context.Context, d time.Duration) error
+	Jitter                  func(d time.Duration) time.Duration
+	InitialBackoff          time.Duration
+	MaxBackoff              time.Duration
+	StepFlushDelay          time.Duration
+	TextFlushDelay          time.Duration
+	StopGrace               time.Duration
+	ShutdownFlushTimeout    time.Duration
+	PollWakeMinInterval     time.Duration
+	IdlePollPause           time.Duration
+	MissingProgramInterval  time.Duration
+	SignedInProgramInterval time.Duration
+	SpoolBytes              int
+	SpoolSteps              int
+	MinDiskFreeBytes        uint64
 }
 
 type pendingEnd struct {
-	state jobState
-	spool *stepSpool
+	mu      sync.Mutex
+	jobID   string
+	attempt int
+	state   jobState
+	spool   *stepSpool
 }
 
 // Runner connects outward to Kura, supervises jobs, and manages repositories and disk space.
@@ -62,7 +72,10 @@ type Runner struct {
 	stateDir string
 
 	programs        map[string]program.Program
+	progMu          sync.RWMutex
 	programStatuses map[string]program.Status
+	progChecking    atomic.Bool
+	progWake        chan struct{}
 
 	mu           sync.Mutex
 	maxJobs      int
@@ -77,7 +90,16 @@ type Runner struct {
 	runCtx       context.Context
 	stopRoot     context.CancelFunc
 
-	wtMu   sync.Mutex
+	pollMu       sync.Mutex
+	pollCancel   context.CancelFunc
+	pollWakeDue  bool
+	pollWakeTime time.Time
+	pollTimer    *time.Timer
+
+	wtMu           sync.Mutex
+	inUseIssues    map[string]string
+	cleaningIssues map[string]chan struct{}
+
 	jobsWG sync.WaitGroup
 }
 
@@ -104,11 +126,26 @@ func New(opts Options) (*Runner, error) {
 	if opts.StepFlushDelay <= 0 {
 		opts.StepFlushDelay = 500 * time.Millisecond
 	}
+	if opts.TextFlushDelay <= 0 {
+		opts.TextFlushDelay = defaultTextFlushDelay
+	}
 	if opts.StopGrace <= 0 {
 		opts.StopGrace = 10 * time.Second
 	}
 	if opts.ShutdownFlushTimeout <= 0 {
 		opts.ShutdownFlushTimeout = 5 * time.Second
+	}
+	if opts.PollWakeMinInterval <= 0 {
+		opts.PollWakeMinInterval = time.Second
+	}
+	if opts.IdlePollPause <= 0 {
+		opts.IdlePollPause = time.Second
+	}
+	if opts.MissingProgramInterval <= 0 {
+		opts.MissingProgramInterval = 10 * time.Minute
+	}
+	if opts.SignedInProgramInterval <= 0 {
+		opts.SignedInProgramInterval = 6 * time.Hour
 	}
 	if opts.SpoolBytes <= 0 {
 		opts.SpoolBytes = defaultSpoolBytes
@@ -176,20 +213,26 @@ func New(opts Options) (*Runner, error) {
 		stateDir:        stateDir,
 		programs:        opts.Programs,
 		programStatuses: make(map[string]program.Status, len(opts.Programs)),
+		progWake:        make(chan struct{}, 1),
 		maxJobs:         2,
 		active:          make(map[string]*runningJob),
 		pendingStart:    make(map[string]int),
 		pendingEnds:     make(map[string]*pendingEnd),
 		orphanFlush:     make(map[string]*pendingEnd),
 		worktrees:       wtMap,
+		inUseIssues:     make(map[string]string),
+		cleaningIssues:  make(map[string]chan struct{}),
 	}, nil
 }
 
 // Run executes the runner loop until ctx is canceled, replaced by another process,
-// or an unrecoverable authentication error occurs.
+// git is too old, or an unrecoverable authentication error occurs.
 func (r *Runner) Run(ctx context.Context) error {
 	if !supported {
 		return ErrUnsupported
+	}
+	if err := r.repo.CheckGitVersion(ctx); err != nil {
+		return err
 	}
 
 	runCtx, cancel := context.WithCancel(ctx)
@@ -204,7 +247,13 @@ func (r *Runner) Run(ctx context.Context) error {
 	r.recoverState(runCtx)
 	r.maybeCleanup()
 
-	r.log.Info("runner started", "server", r.cfg.ServerURL, "name", r.cfg.Name, "programs", len(r.programStatuses))
+	progDone := make(chan struct{})
+	go func() {
+		defer close(progDone)
+		r.programRefreshLoop(runCtx)
+	}()
+
+	r.log.Info("runner started", "server", r.cfg.ServerURL, "name", r.cfg.Name, "programs", len(r.programStatusesSnapshot()))
 
 	backoff := time.Duration(0)
 	var loopErr error
@@ -218,7 +267,6 @@ func (r *Runner) Run(ctx context.Context) error {
 			}
 		}
 
-		// Flush any pending ends from previous crashes/outages once the server is reachable.
 		if r.hasPendingEnds() {
 			r.flushPendingEnds(runCtx)
 			if runCtx.Err() != nil {
@@ -226,15 +274,35 @@ func (r *Runner) Run(ctx context.Context) error {
 			}
 		}
 
+		callCtx, callCancel := context.WithCancel(runCtx)
+		r.pollMu.Lock()
+		if r.pollWakeDue {
+			r.pollWakeDue = false
+		}
+		r.pollCancel = callCancel
+		r.pollMu.Unlock()
+
 		req := PollRequest{
 			Instance: r.instance,
 			Version:  r.opts.Version,
 			Platform: platformName(),
-			Programs: r.programStatuses,
+			Programs: r.programStatusesSnapshot(),
 			Running:  r.runningList(),
 			Free:     r.freeSlots(),
 		}
-		resp, err := r.client.Poll(runCtx, req)
+		resp, err := r.client.Poll(callCtx, req)
+		callCancel()
+
+		r.pollMu.Lock()
+		r.pollCancel = nil
+		if r.pollTimer != nil {
+			r.pollTimer.Stop()
+			r.pollTimer = nil
+		}
+		woken := r.pollWakeDue
+		r.pollWakeDue = false
+		r.pollMu.Unlock()
+
 		if err != nil {
 			if errors.Is(err, ErrReplaced) {
 				r.log.Warn("runner was replaced by another process with the same token")
@@ -250,6 +318,11 @@ func (r *Runner) Run(ctx context.Context) error {
 			if runCtx.Err() != nil {
 				break
 			}
+			if errors.Is(err, context.Canceled) && woken {
+				// Poll canceled intentionally by wakePoll; ask again immediately.
+				backoff = 0
+				continue
+			}
 			if backoff == 0 {
 				backoff = r.opts.InitialBackoff
 			} else {
@@ -262,9 +335,17 @@ func (r *Runner) Run(ctx context.Context) error {
 		if r.hasOrphanFlushes() {
 			r.flushOrphans(runCtx)
 		}
-		r.applyPollResponse(runCtx, resp)
+		changed := r.applyPollResponse(runCtx, resp)
+		if !changed && !r.consumePollWake() && runCtx.Err() == nil {
+			// Pause briefly after an answer that brought nothing new to avoid spin loops.
+			if err := r.opts.Sleep(runCtx, r.opts.IdlePollPause); err != nil {
+				break
+			}
+		}
 	}
 
+	cancel()
+	<-progDone
 	r.shutdown(loopErr == ErrReplaced)
 	if loopErr != nil {
 		return loopErr
@@ -272,7 +353,52 @@ func (r *Runner) Run(ctx context.Context) error {
 	return nil
 }
 
-func (r *Runner) applyPollResponse(ctx context.Context, resp PollResponse) {
+func (r *Runner) consumePollWake() bool {
+	r.pollMu.Lock()
+	defer r.pollMu.Unlock()
+	w := r.pollWakeDue
+	r.pollWakeDue = false
+	return w
+}
+
+func (r *Runner) wakePoll() {
+	r.mu.Lock()
+	stopped := r.shuttingDown || r.replaced
+	r.mu.Unlock()
+	if stopped {
+		return
+	}
+
+	now := r.now()
+	r.pollMu.Lock()
+	defer r.pollMu.Unlock()
+	r.pollWakeDue = true
+	if r.pollCancel == nil {
+		return
+	}
+	elapsed := now.Sub(r.pollWakeTime)
+	if r.pollWakeTime.IsZero() || elapsed >= r.opts.PollWakeMinInterval {
+		r.pollWakeTime = now
+		r.pollCancel()
+		return
+	}
+	if r.pollTimer == nil {
+		wait := r.opts.PollWakeMinInterval - elapsed
+		r.pollTimer = time.AfterFunc(wait, func() {
+			r.pollMu.Lock()
+			r.pollTimer = nil
+			if r.pollWakeDue && r.pollCancel != nil {
+				r.pollWakeTime = r.now()
+				r.pollCancel()
+			}
+			r.pollMu.Unlock()
+		})
+	}
+}
+
+func (r *Runner) applyPollResponse(ctx context.Context, resp PollResponse) bool {
+	changed := false
+
 	r.mu.Lock()
 	if resp.MaxJobs >= 1 && resp.MaxJobs <= 32 {
 		r.maxJobs = resp.MaxJobs
@@ -284,8 +410,8 @@ func (r *Runner) applyPollResponse(ctx context.Context, resp PollResponse) {
 		r.mu.Lock()
 		rj := r.active[s.Job]
 		r.mu.Unlock()
-		if rj != nil {
-			rj.requestStop(stopServer, s.Reason)
+		if rj != nil && rj.requestStop(stopServer, s.Reason) {
+			changed = true
 		}
 	}
 
@@ -293,54 +419,58 @@ func (r *Runner) applyPollResponse(ctx context.Context, resp PollResponse) {
 		r.mu.Lock()
 		rj := r.active[in.Job]
 		r.mu.Unlock()
-		if rj != nil {
-			rj.enqueueInputs(in.Items)
+		if rj != nil && rj.enqueueInputs(in.Items) {
+			changed = true
 		}
 	}
 
 	for _, job := range resp.Jobs {
-		r.handleIncomingJob(ctx, job)
+		if r.handleIncomingJob(ctx, job) {
+			changed = true
+		}
 	}
+	return changed
 }
 
-func (r *Runner) handleIncomingJob(ctx context.Context, job Job) {
+func (r *Runner) handleIncomingJob(ctx context.Context, job Job) bool {
 	if err := validateJobID(job.ID); err != nil {
 		r.log.Warn("ignoring job with invalid id", "err", err)
-		return
+		return false
 	}
 	if job.Attempt <= 0 {
 		r.log.Warn("ignoring job with invalid attempt", "job", job.ID, "attempt", job.Attempt)
-		return
+		return false
 	}
 
 	r.mu.Lock()
 	if r.shuttingDown || r.replaced {
 		r.mu.Unlock()
-		return
+		return false
 	}
 	if pe, ok := r.pendingEnds[job.ID]; ok {
-		if job.Attempt <= pe.state.Attempt {
-			// Already finished locally; pending end flusher handles reporting it.
+		if job.Attempt <= pe.attempt {
 			r.mu.Unlock()
-			return
+			return false
 		}
-		// Server moved on to a newer attempt; drop the obsolete pending end.
+		delete(r.pendingEnds, job.ID)
+		r.mu.Unlock()
+		pe.mu.Lock()
 		pe.spool.Remove()
 		removeJobState(r.stateDir, job.ID)
-		delete(r.pendingEnds, job.ID)
+		pe.mu.Unlock()
+		r.mu.Lock()
 	}
 	if cur, ok := r.active[job.ID]; ok {
 		if job.Attempt <= cur.job.Attempt {
 			r.mu.Unlock()
-			return
+			return false
 		}
 		if r.pendingStart[job.ID] >= job.Attempt {
 			r.mu.Unlock()
-			return
+			return false
 		}
 		r.pendingStart[job.ID] = job.Attempt
 		r.mu.Unlock()
-		// Wait for the older attempt to stop cleanly before starting the newer attempt.
 		cur.requestStop(stopOldAttempt, "superseded by newer attempt")
 		r.jobsWG.Add(1)
 		go func() {
@@ -357,32 +487,74 @@ func (r *Runner) handleIncomingJob(ctx context.Context, job Job) {
 				r.startJob(job)
 			}
 		}()
-		return
+		return true
 	}
-	// Remove any obsolete orphan flush record if the server resumed this job.
-	delete(r.orphanFlush, job.ID)
 	r.mu.Unlock()
-	r.startJob(job)
+	return r.startJob(job)
 }
 
-func (r *Runner) startJob(job Job) {
+func (r *Runner) reserveIssue(ctx context.Context, issueKey, jobID string) bool {
+	for {
+		r.wtMu.Lock()
+		if holder, busy := r.inUseIssues[issueKey]; busy && holder != jobID {
+			r.wtMu.Unlock()
+			r.log.Warn("refusing second concurrent job for issue", "issue", issueKey, "job", jobID, "active_job", holder)
+			return false
+		}
+		if doneCh, cleaning := r.cleaningIssues[issueKey]; cleaning {
+			r.wtMu.Unlock()
+			select {
+			case <-doneCh:
+				continue
+			case <-ctx.Done():
+				return false
+			}
+		}
+		r.inUseIssues[issueKey] = jobID
+		r.wtMu.Unlock()
+		return true
+	}
+}
+
+func (r *Runner) releaseIssue(issueKey, jobID string) {
+	r.wtMu.Lock()
+	if r.inUseIssues[issueKey] == jobID {
+		delete(r.inUseIssues, issueKey)
+	}
+	r.wtMu.Unlock()
+}
+
+func (r *Runner) startJob(job Job) bool {
+	issueKey := jobIssueLockKey(job)
+	ctx := r.runCtx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if !r.reserveIssue(ctx, issueKey, job.ID) {
+		return false
+	}
+
 	prog := r.programs[job.Program]
 	rj, err := newRunningJob(r, job, prog)
 	if err != nil {
+		r.releaseIssue(issueKey, job.ID)
 		r.log.Error("cannot initialize job", "job", job.ID, "err", r.scrubRunnerToken(err.Error()))
-		return
+		return false
 	}
 
 	r.mu.Lock()
 	if r.shuttingDown || r.replaced {
 		r.mu.Unlock()
-		return
+		r.releaseIssue(issueKey, job.ID)
+		return false
 	}
 	if _, exists := r.active[job.ID]; exists {
 		r.mu.Unlock()
-		return
+		r.releaseIssue(issueKey, job.ID)
+		return false
 	}
 	r.active[job.ID] = rj
+	delete(r.orphanFlush, job.ID)
 	r.mu.Unlock()
 
 	r.jobsWG.Add(1)
@@ -390,6 +562,7 @@ func (r *Runner) startJob(job Job) {
 		defer r.jobsWG.Done()
 		rj.run()
 	}()
+	return true
 }
 
 func (r *Runner) finishActive(rj *runningJob) {
@@ -398,6 +571,7 @@ func (r *Runner) finishActive(rj *runningJob) {
 		delete(r.active, rj.job.ID)
 	}
 	r.mu.Unlock()
+	r.releaseIssue(rj.issueKey, rj.job.ID)
 }
 
 func (r *Runner) moveToPendingEnd(rj *runningJob, endReq EndRequest) {
@@ -406,20 +580,25 @@ func (r *Runner) moveToPendingEnd(rj *runningJob, endReq EndRequest) {
 	st.PendingEnd = &endReq
 	rj.stateMu.Unlock()
 
+	pe := &pendingEnd{
+		jobID:   rj.job.ID,
+		attempt: st.Attempt,
+		state:   st,
+		spool:   rj.spool,
+	}
+
 	r.mu.Lock()
 	if r.active[rj.job.ID] == rj {
 		delete(r.active, rj.job.ID)
 	}
-	r.pendingEnds[rj.job.ID] = &pendingEnd{state: st, spool: rj.spool}
+	r.pendingEnds[rj.job.ID] = pe
+	baseCtx := r.runCtx
 	r.mu.Unlock()
+	r.releaseIssue(rj.issueKey, rj.job.ID)
 
-	// Try sending immediately without blocking shutdown if the server is slow.
-	baseCtx := context.Background()
-	r.mu.Lock()
-	if r.runCtx != nil {
-		baseCtx = r.runCtx
+	if baseCtx == nil {
+		baseCtx = context.Background()
 	}
-	r.mu.Unlock()
 	ctx, cancel := context.WithTimeout(baseCtx, callTimeout)
 	r.flushOnePendingEnd(ctx, rj.job.ID)
 	cancel()
@@ -451,18 +630,29 @@ func (r *Runner) flushOnePendingEnd(ctx context.Context, jobID string) {
 	r.mu.Lock()
 	pe, ok := r.pendingEnds[jobID]
 	r.mu.Unlock()
-	if !ok || pe.state.PendingEnd == nil {
+	if !ok {
 		return
 	}
 
-	// Flush remaining session, input acks, and steps first.
+	// Serialize all flushes for the same job so state updates and spool Acks never race.
+	pe.mu.Lock()
+	defer pe.mu.Unlock()
+
+	r.mu.Lock()
+	stillCurrent := r.pendingEnds[jobID] == pe
+	r.mu.Unlock()
+	if !stillCurrent || pe.state.PendingEnd == nil {
+		return
+	}
+
 	if pe.state.Session != "" && pe.state.Session != pe.state.SessionSynced {
 		err := r.client.SetSession(ctx, jobID, SessionRequest{Attempt: pe.state.Attempt, Session: pe.state.Session})
 		if err != nil {
-			if r.handlePendingEndErr(jobID, pe, err) {
+			if !isPermanentClientError(err) {
+				r.handlePendingEndErr(jobID, pe, err)
 				return
 			}
-			return
+			r.log.Warn("dropping permanently rejected session update", "job", jobID, "err", r.scrubRunnerToken(err.Error()))
 		}
 		pe.state.SessionSynced = pe.state.Session
 		_ = saveJobState(r.stateDir, pe.state)
@@ -470,35 +660,81 @@ func (r *Runner) flushOnePendingEnd(ctx context.Context, jobID string) {
 	if len(pe.state.PendingInputsAck) > 0 {
 		ackIDs := slices.Clone(pe.state.PendingInputsAck)
 		if err := r.client.AckInputs(ctx, jobID, InputsAckRequest{Delivered: ackIDs}); err != nil {
-			if r.handlePendingEndErr(jobID, pe, err) {
+			if !isPermanentClientError(err) {
+				r.handlePendingEndErr(jobID, pe, err)
 				return
 			}
-			return
+			r.log.Warn("dropping permanently rejected input ack", "job", jobID, "err", r.scrubRunnerToken(err.Error()))
 		}
 		pe.state.PendingInputsAck = nil
 		_ = saveJobState(r.stateDir, pe.state)
 	}
-	for pe.spool.Len() > 0 {
-		req, count, err := pe.spool.NextBatch(pe.state.Attempt)
-		if err != nil || count == 0 {
-			break
-		}
-		if err := r.client.SendSteps(ctx, jobID, req); err != nil {
-			if r.handlePendingEndErr(jobID, pe, err) {
-				return
-			}
-			return
-		}
-		_ = pe.spool.Ack(count)
-	}
-	if err := r.client.EndJob(ctx, jobID, *pe.state.PendingEnd); err != nil {
-		if r.handlePendingEndErr(jobID, pe, err) {
-			return
-		}
+	if err := r.flushSpoolSteps(ctx, jobID, pe.state.Attempt, pe.spool); err != nil {
+		r.handlePendingEndErr(jobID, pe, err)
 		return
 	}
 
-	r.clearPendingEnd(jobID, pe)
+	err := r.client.EndJob(ctx, jobID, *pe.state.PendingEnd)
+	if err != nil && isPermanentClientError(err) {
+		if !pe.state.MinimalEndTried {
+			minimal := EndRequest{
+				Attempt: pe.state.Attempt,
+				Outcome: pe.state.PendingEnd.Outcome,
+				Detail:  singleLine(pe.state.PendingEnd.Detail, 120),
+				Usage:   []program.Usage{},
+			}
+			pe.state.MinimalEndTried = true
+			pe.state.PendingEnd = &minimal
+			_ = saveJobState(r.stateDir, pe.state)
+			err = r.client.EndJob(ctx, jobID, minimal)
+		}
+		if err != nil && isPermanentClientError(err) {
+			r.log.Error("dropping permanently rejected job end", "job", jobID, "attempt", pe.state.Attempt, "err", r.scrubRunnerToken(err.Error()))
+			r.clearPendingEndLocked(jobID, pe)
+			r.wakePoll()
+			return
+		}
+	}
+	if err != nil {
+		r.handlePendingEndErr(jobID, pe, err)
+		return
+	}
+
+	r.clearPendingEndLocked(jobID, pe)
+	r.wakePoll()
+}
+
+func (r *Runner) flushSpoolSteps(ctx context.Context, jobID string, attempt int, spool *stepSpool) error {
+	stepCap := maxBatchSteps
+	for spool.Len() > 0 {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		req, count, err := spool.NextBatchMax(attempt, stepCap)
+		if err != nil || count == 0 {
+			return err
+		}
+		err = r.client.SendSteps(ctx, jobID, req)
+		if err == nil {
+			if ackErr := spool.Ack(count); ackErr != nil {
+				return ackErr
+			}
+			stepCap = maxBatchSteps
+			continue
+		}
+		if isPermanentClientError(err) {
+			if count > 1 {
+				stepCap = max(1, count/2)
+				continue
+			}
+			dropped, _ := spool.DropFrontWithMarker(r.now().UnixMilli())
+			r.log.Warn("dropped permanently rejected step", "job", jobID, "seq", dropped.Seq, "err", r.scrubRunnerToken(err.Error()))
+			stepCap = maxBatchSteps
+			continue
+		}
+		return err
+	}
+	return nil
 }
 
 func (r *Runner) handlePendingEndErr(jobID string, pe *pendingEnd, err error) bool {
@@ -507,13 +743,14 @@ func (r *Runner) handlePendingEndErr(jobID string, pe *pendingEnd, err error) bo
 		return true
 	}
 	if errors.Is(err, ErrStopped) {
-		r.clearPendingEnd(jobID, pe)
+		r.clearPendingEndLocked(jobID, pe)
+		r.wakePoll()
 		return true
 	}
 	return false
 }
 
-func (r *Runner) clearPendingEnd(jobID string, pe *pendingEnd) {
+func (r *Runner) clearPendingEndLocked(jobID string, pe *pendingEnd) {
 	pe.spool.Remove()
 	removeJobState(r.stateDir, jobID)
 	r.mu.Lock()
@@ -550,6 +787,13 @@ func (r *Runner) shutdown(replaced bool) {
 	}
 	r.mu.Unlock()
 
+	r.pollMu.Lock()
+	if r.pollTimer != nil {
+		r.pollTimer.Stop()
+		r.pollTimer = nil
+	}
+	r.pollMu.Unlock()
+
 	reason := stopShutdown
 	if replaced {
 		reason = stopReplaced
@@ -563,8 +807,6 @@ func (r *Runner) shutdown(replaced bool) {
 		return
 	}
 
-	// Best-effort flush of pending ends and a final poll with free=0 so the server
-	// sees interrupted jobs at once and resumes them on restart.
 	ctx, cancel := context.WithTimeout(context.Background(), r.opts.ShutdownFlushTimeout)
 	defer cancel()
 	r.flushPendingEnds(ctx)
@@ -575,7 +817,7 @@ func (r *Runner) shutdown(replaced bool) {
 		Instance: r.instance,
 		Version:  r.opts.Version,
 		Platform: platformName(),
-		Programs: r.programStatuses,
+		Programs: r.programStatusesSnapshot(),
 		Running:  r.pendingEndRunningList(),
 		Free:     0,
 	})
@@ -583,14 +825,25 @@ func (r *Runner) shutdown(replaced bool) {
 
 func (r *Runner) runningList() []RunningJob {
 	r.mu.Lock()
-	defer r.mu.Unlock()
-	out := make([]RunningJob, 0, len(r.active)+len(r.pendingEnds))
+	active := make([]*runningJob, 0, len(r.active))
 	for _, rj := range r.active {
-		out = append(out, RunningJob{Job: rj.job.ID, Attempt: rj.job.Attempt})
+		active = append(active, rj)
 	}
+	ends := make([]RunningJob, 0, len(r.pendingEnds))
 	for _, pe := range r.pendingEnds {
-		out = append(out, RunningJob{Job: pe.state.JobID, Attempt: pe.state.Attempt})
+		ends = append(ends, RunningJob{Job: pe.jobID, Attempt: pe.attempt})
 	}
+	r.mu.Unlock()
+
+	out := make([]RunningJob, 0, len(active)+len(ends))
+	for _, rj := range active {
+		out = append(out, RunningJob{
+			Job:     rj.job.ID,
+			Attempt: rj.job.Attempt,
+			Holds:   rj.heldInputs(),
+		})
+	}
+	out = append(out, ends...)
 	return out
 }
 
@@ -599,7 +852,7 @@ func (r *Runner) pendingEndRunningList() []RunningJob {
 	defer r.mu.Unlock()
 	out := make([]RunningJob, 0, len(r.pendingEnds))
 	for _, pe := range r.pendingEnds {
-		out = append(out, RunningJob{Job: pe.state.JobID, Attempt: pe.state.Attempt})
+		out = append(out, RunningJob{Job: pe.jobID, Attempt: pe.attempt})
 	}
 	return out
 }
@@ -618,13 +871,74 @@ func (r *Runner) freeSlots() int {
 	return free
 }
 
+func (r *Runner) programStatusesSnapshot() map[string]program.Status {
+	r.progMu.RLock()
+	defer r.progMu.RUnlock()
+	return maps.Clone(r.programStatuses)
+}
+
+func (r *Runner) programRefreshInterval() time.Duration {
+	r.progMu.RLock()
+	defer r.progMu.RUnlock()
+	for _, st := range r.programStatuses {
+		if st.Version == "" || !st.SignedIn {
+			return r.opts.MissingProgramInterval
+		}
+	}
+	return r.opts.SignedInProgramInterval
+}
+
+func (r *Runner) triggerProgramCheck() {
+	select {
+	case r.progWake <- struct{}{}:
+	default:
+	}
+}
+
+func (r *Runner) programRefreshLoop(ctx context.Context) {
+	for {
+		interval := r.programRefreshInterval()
+		timer := time.NewTimer(r.jitter(interval))
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-r.progWake:
+			timer.Stop()
+		case <-timer.C:
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		r.checkPrograms(ctx)
+	}
+}
+
 func (r *Runner) checkPrograms(ctx context.Context) {
+	if !r.progChecking.CompareAndSwap(false, true) {
+		return
+	}
+	defer r.progChecking.Store(false)
+
+	next := make(map[string]program.Status, len(r.programs))
 	for name, prog := range r.programs {
+		if ctx.Err() != nil {
+			return
+		}
 		st, err := prog.Check(ctx)
 		if err != nil {
 			st = program.Status{Detail: singleLine(err.Error(), 200)}
 		}
-		r.programStatuses[name] = st
+		next[name] = st
+	}
+
+	r.progMu.Lock()
+	changed := !maps.Equal(r.programStatuses, next)
+	r.programStatuses = next
+	r.progMu.Unlock()
+
+	if changed {
+		r.wakePoll()
 	}
 }
 
@@ -659,28 +973,26 @@ func (r *Runner) recoverState(ctx context.Context) {
 			continue
 		}
 		if st.PendingEnd != nil {
+			pe := &pendingEnd{jobID: st.JobID, attempt: st.Attempt, state: st, spool: spool}
 			r.mu.Lock()
-			r.pendingEnds[st.JobID] = &pendingEnd{state: st, spool: spool}
+			r.pendingEnds[st.JobID] = pe
 			r.mu.Unlock()
 			flushCtx, cancel := context.WithTimeout(ctx, r.opts.ShutdownFlushTimeout)
 			r.flushOnePendingEnd(flushCtx, st.JobID)
 			cancel()
 			continue
 		}
-		// Interrupted job from a prior process: flush session/steps best effort so
-		// the server can resume in the same session after the first poll.
 		if (st.Session != "" && st.Session != st.SessionSynced) || len(st.PendingInputsAck) > 0 || spool.Len() > 0 {
 			flushCtx, cancel := context.WithTimeout(ctx, r.opts.ShutdownFlushTimeout)
 			r.flushOrphan(flushCtx, &st, spool)
 			cancel()
 		}
-		// Keep unsent orphan state to retry after the next successful poll.
 		if spool.Len() == 0 && len(st.PendingInputsAck) == 0 && (st.Session == "" || st.Session == st.SessionSynced) {
 			spool.Remove()
 			removeJobState(r.stateDir, st.JobID)
 		} else {
 			r.mu.Lock()
-			r.orphanFlush[st.JobID] = &pendingEnd{state: st, spool: spool}
+			r.orphanFlush[st.JobID] = &pendingEnd{jobID: st.JobID, attempt: st.Attempt, state: st, spool: spool}
 			r.mu.Unlock()
 		}
 	}
@@ -710,8 +1022,11 @@ func (r *Runner) flushOrphans(ctx context.Context) {
 		if !ok || active {
 			continue
 		}
+		pe.mu.Lock()
 		r.flushOrphan(ctx, &pe.state, pe.spool)
-		if pe.spool.Len() == 0 && len(pe.state.PendingInputsAck) == 0 && (pe.state.Session == "" || pe.state.Session == pe.state.SessionSynced) {
+		done := pe.spool.Len() == 0 && len(pe.state.PendingInputsAck) == 0 && (pe.state.Session == "" || pe.state.Session == pe.state.SessionSynced)
+		pe.mu.Unlock()
+		if done {
 			pe.spool.Remove()
 			removeJobState(r.stateDir, id)
 			r.mu.Lock()
@@ -737,7 +1052,7 @@ func (r *Runner) flushOrphan(ctx context.Context, st *jobState, spool *stepSpool
 			removeJobState(r.stateDir, st.JobID)
 			return
 		}
-		if err == nil {
+		if err == nil || isPermanentClientError(err) {
 			st.SessionSynced = st.Session
 			_ = saveJobState(r.stateDir, *st)
 		}
@@ -755,30 +1070,22 @@ func (r *Runner) flushOrphan(ctx context.Context, st *jobState, spool *stepSpool
 			removeJobState(r.stateDir, st.JobID)
 			return
 		}
-		if err == nil {
+		if err == nil || isPermanentClientError(err) {
 			st.PendingInputsAck = nil
 			_ = saveJobState(r.stateDir, *st)
 		}
 	}
-	for spool.Len() > 0 {
-		req, count, err := spool.NextBatch(st.Attempt)
-		if err != nil || count == 0 {
+	if err := r.flushSpoolSteps(ctx, st.JobID, st.Attempt, spool); err != nil {
+		if errors.Is(err, ErrReplaced) {
+			r.triggerReplaced()
 			return
 		}
-		if err := r.client.SendSteps(ctx, st.JobID, req); err != nil {
-			if errors.Is(err, ErrReplaced) {
-				r.triggerReplaced()
-				return
-			}
-			if errors.Is(err, ErrStopped) {
-				st.SessionSynced = st.Session
-				st.PendingInputsAck = nil
-				spool.Remove()
-				removeJobState(r.stateDir, st.JobID)
-			}
-			return
+		if errors.Is(err, ErrStopped) {
+			st.SessionSynced = st.Session
+			st.PendingInputsAck = nil
+			spool.Remove()
+			removeJobState(r.stateDir, st.JobID)
 		}
-		_ = spool.Ack(count)
 	}
 }
 
@@ -799,16 +1106,6 @@ func (r *Runner) saveWorktreeRecord(rec worktreeRecord) {
 	}
 }
 
-func (r *Runner) activeIssueKeys() map[string]bool {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	keys := make(map[string]bool, len(r.active))
-	for _, rj := range r.active {
-		keys[rj.job.Issue.Key] = true
-	}
-	return keys
-}
-
 func (r *Runner) ensureDiskRoom() {
 	size, err := repo.DirSize(r.opts.Dir)
 	if err != nil || size < r.cfg.diskLimitBytes() {
@@ -821,41 +1118,83 @@ func (r *Runner) maybeCleanup() {
 	r.cleanupWorktrees(context.Background(), false)
 }
 
+func (r *Runner) tryBeginClean(issueKey string) (chan struct{}, bool) {
+	r.wtMu.Lock()
+	defer r.wtMu.Unlock()
+	if r.inUseIssues[issueKey] != "" {
+		return nil, false
+	}
+	if _, already := r.cleaningIssues[issueKey]; already {
+		return nil, false
+	}
+	done := make(chan struct{})
+	r.cleaningIssues[issueKey] = done
+	return done, true
+}
+
+func (r *Runner) endClean(issueKey string, done chan struct{}) {
+	r.wtMu.Lock()
+	if r.cleaningIssues[issueKey] == done {
+		delete(r.cleaningIssues, issueKey)
+	}
+	r.wtMu.Unlock()
+	close(done)
+}
+
 func (r *Runner) cleanupWorktrees(ctx context.Context, forceLimit bool) {
-	activeKeys := r.activeIssueKeys()
 	limitBytes := r.cfg.diskLimitBytes()
 	maxAge := time.Duration(r.cfg.worktreeDays()) * 24 * time.Hour
 	cutoff := r.now().Add(-maxAge).UnixMilli()
 
 	r.wtMu.Lock()
-	defer r.wtMu.Unlock()
+	snapshot := make([]worktreeRecord, 0, len(r.worktrees))
+	for _, rec := range r.worktrees {
+		if rec.FinishedAt != 0 {
+			snapshot = append(snapshot, rec)
+		}
+	}
+	r.wtMu.Unlock()
 
 	changed := false
+	removedKeys := make(map[string]bool)
+
 	// Pass 1: remove finished worktrees older than WorktreeDays.
-	for key, rec := range r.worktrees {
-		if activeKeys[key] || rec.FinishedAt == 0 || rec.FinishedAt > cutoff {
+	for _, rec := range snapshot {
+		if rec.FinishedAt > cutoff {
 			continue
 		}
-		removed, reason, err := r.repo.RemoveWorktree(ctx, rec.RepoName, rec.IssueKey, rec.Branch, rec.DefaultBranch, rec.BaseOID, rec.RemoteOID)
+		done, ok := r.tryBeginClean(rec.IssueKey)
+		if !ok {
+			continue
+		}
+		removed, _, reason, err := r.repo.RemoveWorktree(ctx, rec.RepoName, rec.IssueKey, rec.Branch, rec.DefaultBranch, rec.BaseOID, rec.RemoteOID)
+		r.endClean(rec.IssueKey, done)
 		if removed {
-			delete(r.worktrees, key)
+			r.wtMu.Lock()
+			delete(r.worktrees, rec.IssueKey)
+			r.wtMu.Unlock()
+			removedKeys[rec.IssueKey] = true
 			changed = true
 			continue
 		}
 		if reason != "" && reason != rec.UnpushedReason {
-			rec.UnpushedReason = reason
-			r.worktrees[key] = rec
-			changed = true
-			r.log.Warn("keeping worktree with unsaved work", "issue", key, "reason", reason, "err", err)
+			r.wtMu.Lock()
+			if cur, exists := r.worktrees[rec.IssueKey]; exists {
+				cur.UnpushedReason = reason
+				r.worktrees[rec.IssueKey] = cur
+				changed = true
+			}
+			r.wtMu.Unlock()
+			r.log.Warn("keeping worktree with unsaved work", "issue", rec.IssueKey, "reason", reason, "err", err)
 		}
 	}
 
-	// Pass 2: if disk usage exceeds the limit, remove oldest clean finished worktrees.
+	// Pass 2: measure folder size once and subtract freed bytes after each removal.
 	size, err := repo.DirSize(r.opts.Dir)
 	if err == nil && (size >= limitBytes || forceLimit) {
 		var candidates []worktreeRecord
-		for key, rec := range r.worktrees {
-			if activeKeys[key] || rec.FinishedAt == 0 {
+		for _, rec := range snapshot {
+			if removedKeys[rec.IssueKey] {
 				continue
 			}
 			candidates = append(candidates, rec)
@@ -867,17 +1206,28 @@ func (r *Runner) cleanupWorktrees(ctx context.Context, forceLimit bool) {
 			if size < limitBytes {
 				break
 			}
-			removed, reason, rmErr := r.repo.RemoveWorktree(ctx, rec.RepoName, rec.IssueKey, rec.Branch, rec.DefaultBranch, rec.BaseOID, rec.RemoteOID)
+			done, ok := r.tryBeginClean(rec.IssueKey)
+			if !ok {
+				continue
+			}
+			removed, freed, reason, rmErr := r.repo.RemoveWorktree(ctx, rec.RepoName, rec.IssueKey, rec.Branch, rec.DefaultBranch, rec.BaseOID, rec.RemoteOID)
+			r.endClean(rec.IssueKey, done)
 			if removed {
+				r.wtMu.Lock()
 				delete(r.worktrees, rec.IssueKey)
+				r.wtMu.Unlock()
+				size = max(0, size-freed)
 				changed = true
-				size, _ = repo.DirSize(r.opts.Dir)
 				continue
 			}
 			if reason != "" && reason != rec.UnpushedReason {
-				rec.UnpushedReason = reason
-				r.worktrees[rec.IssueKey] = rec
-				changed = true
+				r.wtMu.Lock()
+				if cur, exists := r.worktrees[rec.IssueKey]; exists {
+					cur.UnpushedReason = reason
+					r.worktrees[rec.IssueKey] = cur
+					changed = true
+				}
+				r.wtMu.Unlock()
 				r.log.Warn("keeping worktree with unsaved work", "issue", rec.IssueKey, "reason", reason, "err", rmErr)
 			}
 		}
@@ -887,7 +1237,10 @@ func (r *Runner) cleanupWorktrees(ctx context.Context, forceLimit bool) {
 	}
 
 	if changed {
-		if err := saveWorktrees(r.stateDir, r.worktrees); err != nil {
+		r.wtMu.Lock()
+		err := saveWorktrees(r.stateDir, r.worktrees)
+		r.wtMu.Unlock()
+		if err != nil {
 			r.log.Warn("could not save worktree index", "err", err)
 		}
 	}

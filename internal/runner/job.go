@@ -26,13 +26,22 @@ const (
 	stopOldAttempt
 )
 
+type queuedInput struct {
+	id            string
+	text          string
+	sentAt        time.Time
+	sentAfterTurn int
+}
+
 type runningJob struct {
 	runner   *Runner
 	job      Job
+	issueKey string
 	prog     program.Program
 	state    jobState
 	spool    *stepSpool
 	redactor *redactor
+	textBuf  *textJoiner
 
 	ctx      context.Context
 	cancel   context.CancelFunc
@@ -40,8 +49,11 @@ type runningJob struct {
 	reason   stopReason
 	stopText string
 
-	stateMu  sync.Mutex
-	turnText string
+	stateMu      sync.Mutex
+	queuedInputs []queuedInput
+	turnsSeen    int
+	afterTurn    bool
+	finishing    bool
 
 	inboxMu sync.Mutex
 	inbox   []InputItem
@@ -51,6 +63,17 @@ type runningJob struct {
 	syncStop chan struct{}
 	syncDone chan struct{}
 	done     chan struct{}
+}
+
+func jobIssueLockKey(job Job) string {
+	if job.Issue.Key != "" {
+		return job.Issue.Key
+	}
+	return "id:" + job.ID
+}
+
+func isACPProgram(name string) bool {
+	return name == program.Antigravity || name == program.OpenCode
 }
 
 func newRunningJob(r *Runner, job Job, prog program.Program) (*runningJob, error) {
@@ -88,6 +111,7 @@ func newRunningJob(r *Runner, job Job, prog program.Program) (*runningJob, error
 			st.NextSeq = 1
 		}
 		st.PendingEnd = nil
+		st.MinimalEndTried = false
 		st.FinishedAt = 0
 	}
 	if job.Repo != nil {
@@ -117,16 +141,17 @@ func newRunningJob(r *Runner, job Job, prog program.Program) (*runningJob, error
 		minutes = 1440
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(minutes)*time.Minute)
-
 	red := newRedactor(r.cfg.Token, job.Key)
 
 	return &runningJob{
 		runner:   r,
 		job:      job,
+		issueKey: jobIssueLockKey(job),
 		prog:     prog,
 		state:    st,
 		spool:    spool,
 		redactor: red,
+		textBuf:  newTextJoiner(red, r.opts.TextFlushDelay, r.now),
 		ctx:      ctx,
 		cancel:   cancel,
 		inboxCh:  make(chan struct{}, 1),
@@ -137,15 +162,18 @@ func newRunningJob(r *Runner, job Job, prog program.Program) (*runningJob, error
 	}, nil
 }
 
-func (j *runningJob) requestStop(reason stopReason, detail string) {
+func (j *runningJob) requestStop(reason stopReason, detail string) bool {
 	j.stopMu.Lock()
+	changed := false
 	// Preserve the strongest/first stop reason, except replaced always wins.
 	if j.reason == stopNone || (reason == stopReplaced && j.reason != stopReplaced) {
 		j.reason = reason
 		j.stopText = detail
+		changed = true
 	}
 	j.stopMu.Unlock()
 	j.cancel()
+	return changed
 }
 
 func (j *runningJob) stopInfo() (stopReason, string) {
@@ -160,17 +188,57 @@ func (j *runningJob) stopInfo() (stopReason, string) {
 	return stopNone, ""
 }
 
-func (j *runningJob) enqueueInputs(items []InputItem) {
+// enqueueInputs adds genuinely new inputs to the inbox and reports whether any were added.
+func (j *runningJob) enqueueInputs(items []InputItem) bool {
 	if len(items) == 0 {
-		return
+		return false
 	}
+	added := false
 	j.inboxMu.Lock()
-	j.inbox = append(j.inbox, items...)
-	j.inboxMu.Unlock()
-	select {
-	case j.inboxCh <- struct{}{}:
-	default:
+	for _, item := range items {
+		if j.knowsInputLocked(item.ID) || j.inInboxLocked(item.ID) {
+			continue
+		}
+		j.inbox = append(j.inbox, item)
+		added = true
 	}
+	j.inboxMu.Unlock()
+	if added {
+		select {
+		case j.inboxCh <- struct{}{}:
+		default:
+		}
+	}
+	return added
+}
+
+func (j *runningJob) inInboxLocked(id string) bool {
+	for _, it := range j.inbox {
+		if it.ID == id {
+			return true
+		}
+	}
+	return false
+}
+
+func (j *runningJob) knowsInputLocked(id string) bool {
+	j.stateMu.Lock()
+	defer j.stateMu.Unlock()
+	if slices.Contains(j.state.DeliveredInputs, id) || slices.Contains(j.state.SentInputs, id) {
+		return true
+	}
+	for _, qi := range j.queuedInputs {
+		if qi.id == id {
+			return true
+		}
+	}
+	return false
+}
+
+func (j *runningJob) hasInbox() bool {
+	j.inboxMu.Lock()
+	defer j.inboxMu.Unlock()
+	return len(j.inbox) > 0
 }
 
 func (j *runningJob) drainInbox() []InputItem {
@@ -182,6 +250,33 @@ func (j *runningJob) drainInbox() []InputItem {
 	out := j.inbox
 	j.inbox = nil
 	j.inboxMu.Unlock()
+	return out
+}
+
+// heldInputs returns input IDs held by this runner that the server has not yet acknowledged.
+func (j *runningJob) heldInputs() []string {
+	seen := make(map[string]bool)
+	var out []string
+	add := func(id string) {
+		if id != "" && !seen[id] {
+			seen[id] = true
+			out = append(out, id)
+		}
+	}
+	j.inboxMu.Lock()
+	for _, it := range j.inbox {
+		add(it.ID)
+	}
+	j.inboxMu.Unlock()
+
+	j.stateMu.Lock()
+	for _, qi := range j.queuedInputs {
+		add(qi.id)
+	}
+	for _, id := range j.state.PendingInputsAck {
+		add(id)
+	}
+	j.stateMu.Unlock()
 	return out
 }
 
@@ -216,6 +311,31 @@ func (j *runningJob) recordStep(kind, title, body string, at time.Time, ms int64
 	j.wakeSync()
 }
 
+func (j *runningJob) emitTextChunks(chunks []textChunk) {
+	for _, c := range chunks {
+		j.stateMu.Lock()
+		seq := j.state.NextSeq
+		j.state.NextSeq++
+		j.state.UpdatedAt = c.at.UnixMilli()
+		j.stateMu.Unlock()
+
+		// c.body is already scrubbed by textJoiner after joining pieces.
+		step := Step{
+			Seq:   seq,
+			Kind:  StepText,
+			Title: j.redactor.Scrub(c.title),
+			Body:  c.body,
+			At:    c.at.UnixMilli(),
+		}
+		if err := j.spool.Append(step); err != nil {
+			j.runner.log.Warn("step spool write failed", "job", j.job.ID, "err", j.redactor.Scrub(err.Error()))
+		}
+	}
+	if len(chunks) > 0 {
+		j.wakeSync()
+	}
+}
+
 func (j *runningJob) saveState() error {
 	j.stateMu.Lock()
 	j.state.UpdatedAt = j.runner.now().UnixMilli()
@@ -240,23 +360,111 @@ func (j *runningJob) setSession(id string) {
 	}
 }
 
-func (j *runningJob) inputDelivered(id string) bool {
-	j.stateMu.Lock()
-	defer j.stateMu.Unlock()
-	return slices.Contains(j.state.DeliveredInputs, id)
-}
-
 func (j *runningJob) markInputDelivered(id string) {
 	j.stateMu.Lock()
+	changed := false
 	if !slices.Contains(j.state.DeliveredInputs, id) {
 		j.state.DeliveredInputs = append(j.state.DeliveredInputs, id)
+		changed = true
 	}
 	if !slices.Contains(j.state.PendingInputsAck, id) {
 		j.state.PendingInputsAck = append(j.state.PendingInputsAck, id)
+		changed = true
+	}
+	j.stateMu.Unlock()
+	if changed {
+		_ = j.saveState()
+		j.wakeSync()
+	}
+}
+
+func (j *runningJob) markInputSent(id string) {
+	j.stateMu.Lock()
+	if !slices.Contains(j.state.SentInputs, id) {
+		j.state.SentInputs = append(j.state.SentInputs, id)
 	}
 	j.stateMu.Unlock()
 	_ = j.saveState()
-	j.wakeSync()
+}
+
+func (j *runningJob) ackQueuedBeforeTurn(curTurn int) {
+	var ids []string
+	j.stateMu.Lock()
+	var remain []queuedInput
+	for _, qi := range j.queuedInputs {
+		if qi.sentAfterTurn < curTurn {
+			ids = append(ids, qi.id)
+		} else {
+			remain = append(remain, qi)
+		}
+	}
+	j.queuedInputs = remain
+	j.stateMu.Unlock()
+	for _, id := range ids {
+		j.markInputDelivered(id)
+	}
+}
+
+func (j *runningJob) ackQueuedACP(turnAt time.Time) {
+	var ids []string
+	j.stateMu.Lock()
+	var remain []queuedInput
+	for _, qi := range j.queuedInputs {
+		if !turnAt.Before(qi.sentAt) {
+			ids = append(ids, qi.id)
+		} else {
+			remain = append(remain, qi)
+		}
+	}
+	j.queuedInputs = remain
+	j.stateMu.Unlock()
+	for _, id := range ids {
+		j.markInputDelivered(id)
+	}
+}
+
+func (j *runningJob) ackQueuedAtEnd(undelivered []string) {
+	counts := make(map[string]int, len(undelivered))
+	for _, txt := range undelivered {
+		counts[txt]++
+	}
+	var ackIDs []string
+	j.stateMu.Lock()
+	queued := j.queuedInputs
+	j.queuedInputs = nil
+	j.stateMu.Unlock()
+	for _, qi := range queued {
+		if counts[qi.text] > 0 {
+			counts[qi.text]--
+			continue
+		}
+		ackIDs = append(ackIDs, qi.id)
+	}
+	for _, id := range ackIDs {
+		j.markInputDelivered(id)
+	}
+}
+
+func (j *runningJob) hasQueuedInputs() bool {
+	j.stateMu.Lock()
+	defer j.stateMu.Unlock()
+	return len(j.queuedInputs) > 0
+}
+
+func (j *runningJob) isFinishing() bool {
+	j.stateMu.Lock()
+	defer j.stateMu.Unlock()
+	return j.finishing
+}
+
+func (j *runningJob) setFinishing() bool {
+	j.stateMu.Lock()
+	defer j.stateMu.Unlock()
+	if j.finishing {
+		return false
+	}
+	j.finishing = true
+	return true
 }
 
 func (j *runningJob) run() {
@@ -273,13 +481,15 @@ func (j *runningJob) run() {
 
 	endReq, interrupted := j.execute(jobDir)
 
+	// Flush any remaining buffered text before stopping syncLoop.
+	j.emitTextChunks(j.textBuf.FlushAll())
+
 	// Stop the background sync loop and flush what remains.
 	close(j.syncStop)
 	<-j.syncDone
 
 	reason, _ := j.stopInfo()
 	if reason == stopOldAttempt {
-		// Server invalidated this attempt; drop local pending state and spool.
 		j.spool.Remove()
 		removeJobState(j.runner.stateDir, j.job.ID)
 		j.runner.finishActive(j)
@@ -291,7 +501,6 @@ func (j *runningJob) run() {
 		return
 	}
 	if interrupted || reason == stopShutdown {
-		// Best-effort flush of session/inputs/steps so resume continues in the same session.
 		ctx, cancel := context.WithTimeout(context.Background(), j.runner.opts.ShutdownFlushTimeout)
 		j.flushOnce(ctx)
 		cancel()
@@ -299,8 +508,6 @@ func (j *runningJob) run() {
 		return
 	}
 
-	// Job finished locally (done, failed, signed_out, limit, time, or user stop).
-	// Record worktree finished time before clearing active status.
 	j.updateWorktreeRecord(true)
 
 	endReq.Detail = j.redactor.Scrub(singleLine(endReq.Detail, 300))
@@ -310,9 +517,12 @@ func (j *runningJob) run() {
 	j.stateMu.Unlock()
 	_ = j.saveState()
 
-	// Move job to pendingEnds BEFORE removing from active so poll always keeps it in running
-	// until /end is acknowledged (prevents duplicate resume if the server returns before /end).
+	// Move job to pendingEnds BEFORE releasing active/issue lock so poll always keeps
+	// it in running until /end is acknowledged.
 	j.runner.moveToPendingEnd(j, endReq)
+	if endReq.Outcome == OutcomeSignedOut {
+		j.runner.triggerProgramCheck()
+	}
 	j.runner.maybeCleanup()
 }
 
@@ -353,7 +563,6 @@ func (j *runningJob) execute(jobDir string) (EndRequest, bool) {
 			return endReq, false
 		}
 
-		// Clean finished worktrees before cloning if disk budget is reached.
 		j.runner.ensureDiskRoom()
 
 		j.recordStep(StepStatus, "Preparing repository", j.job.Repo.Name+" ("+j.job.Repo.Branch+")", j.runner.now(), 0)
@@ -382,7 +591,13 @@ func (j *runningJob) execute(jobDir string) (EndRequest, bool) {
 
 	j.stateMu.Lock()
 	resumeID := j.state.Session
+	conflicts := slices.Clone(j.state.ConflictFiles)
 	j.stateMu.Unlock()
+
+	prompt := j.job.Prompt
+	if len(conflicts) > 0 {
+		prompt = conflictPromptPrefix(conflicts) + prompt
+	}
 
 	spec := program.Spec{
 		Dir:          workDir,
@@ -391,7 +606,7 @@ func (j *runningJob) execute(jobDir string) (EndRequest, bool) {
 		Effort:       j.job.Effort,
 		Resume:       resumeID,
 		Instructions: j.job.Instructions,
-		Prompt:       j.job.Prompt,
+		Prompt:       prompt,
 		MCPURL:       j.job.MCPURL,
 		Key:          j.job.Key,
 		Network:      j.job.Project.Network,
@@ -409,85 +624,118 @@ func (j *runningJob) execute(jobDir string) (EndRequest, bool) {
 	}
 	j.setSession(session.ID())
 
-	// Watch stop signal and ask the session to exit cleanly, then cancel progCtx as backstop.
 	watchStop := make(chan struct{})
 	stopWatchDone := make(chan struct{})
 	go func() {
 		defer close(stopWatchDone)
 		select {
 		case <-j.ctx.Done():
-			grace := j.runner.opts.StopGrace
-			session.Stop(grace)
+			session.Stop(j.runner.opts.StopGrace)
 			cancelProg()
 		case <-watchStop:
 		}
 	}()
 
+	finishCtx, cancelFinish := context.WithCancel(j.ctx)
+	var finishDone chan struct{}
+	startFinish := func() {
+		if !j.setFinishing() {
+			return
+		}
+		finishDone = make(chan struct{})
+		go func(ch chan struct{}) {
+			defer close(ch)
+			_ = session.Finish(finishCtx)
+		}(finishDone)
+	}
+
 	events := session.Events()
 	var turnPushErr error
 	for events != nil {
-		// Check buffered inputs without blocking events.
-		j.deliverPendingInputs(session)
-
 		select {
 		case ev, ok := <-events:
 			if !ok {
+				j.emitTextChunks(j.textBuf.FlushAll())
 				events = nil
 				continue
 			}
 			j.setSession(session.ID())
 			j.handleEvent(ev)
 			if ev.Kind == program.Turn {
-				if err := j.commitAndMaybePush(); err != nil {
+				if err := j.commitAndMaybePush(false); err != nil {
 					if errors.Is(err, repo.ErrTamperedWorktree) {
 						turnPushErr = err
 						j.requestStop(stopServer, err.Error())
-					} else if errors.Is(err, repo.ErrRemoteMoved) || errors.Is(err, repo.ErrPushRejected) {
+					} else if errors.Is(err, repo.ErrConflicts) {
 						turnPushErr = err
+						startFinish()
 					}
+					// ErrRemoteMoved and transient push failures during a job do not stop it.
+				}
+				if ev.Failed {
+					startFinish()
+				} else if !j.hasInbox() && !j.hasQueuedInputs() {
+					startFinish()
 				}
 			}
+		case <-j.textBuf.TimerC():
+			j.emitTextChunks(j.textBuf.FlushTimer())
 		case <-j.inboxCh:
-			j.deliverPendingInputs(session)
+			if !j.isFinishing() {
+				j.deliverPendingInputs(session)
+			}
 		case <-j.ctx.Done():
-			// Drain remaining events until the session closes.
 			for ev := range events {
 				j.setSession(session.ID())
 				j.handleEvent(ev)
 			}
+			j.emitTextChunks(j.textBuf.FlushAll())
 			events = nil
 		}
 	}
 
+	j.emitTextChunks(j.textBuf.FlushAll())
 	res := session.Wait()
 	j.setSession(session.ID())
+	cancelFinish()
+	if finishDone != nil {
+		<-finishDone
+	}
 	close(watchStop)
 	cancelProg()
 	<-stopWatchDone
 
 	reason, detail := j.stopInfo()
 	if reason == stopShutdown || reason == stopReplaced {
+		if reason == stopShutdown {
+			j.commitLocalOnStop()
+		}
 		return EndRequest{Attempt: j.job.Attempt, Outcome: OutcomeStopped, Detail: detail, Usage: res.Usage}, true
 	}
 	if reason == stopOldAttempt {
 		return EndRequest{Attempt: j.job.Attempt, Outcome: OutcomeStopped, Detail: detail, Usage: res.Usage}, false
 	}
 	if reason == stopTimeout {
+		j.commitLocalOnStop()
 		return EndRequest{Attempt: j.job.Attempt, Outcome: OutcomeTime, Detail: "time limit reached", Usage: res.Usage}, false
 	}
 	if reason == stopServer {
 		if turnPushErr != nil && errors.Is(turnPushErr, repo.ErrTamperedWorktree) {
 			return EndRequest{Attempt: j.job.Attempt, Outcome: OutcomeFailed, Detail: turnPushErr.Error(), Usage: res.Usage}, false
 		}
+		j.commitLocalOnStop()
 		if detail == "" {
 			detail = "stopped"
 		}
 		return EndRequest{Attempt: j.job.Attempt, Outcome: OutcomeStopped, Detail: detail, Usage: res.Usage}, false
 	}
 
-	// Final commit + push + PR check in case the last turn ended with edits and no Turn event.
+	// Acknowledge any now=false inputs accepted during the session that were not reported Undelivered.
+	j.ackQueuedAtEnd(res.Undelivered)
+
+	// Final commit + push + PR check (with one integrate-and-retry if remote moved).
 	if j.job.Repo != nil {
-		if err := j.commitAndMaybePush(); err != nil {
+		if err := j.commitAndMaybePush(true); err != nil {
 			if reason, detail := j.stopInfo(); reason != stopNone {
 				return j.stoppedEndWithUsage(reason, detail, res.Usage), reason == stopShutdown || reason == stopReplaced
 			}
@@ -515,6 +763,54 @@ func (j *runningJob) execute(jobDir string) (EndRequest, bool) {
 	}, false
 }
 
+func (j *runningJob) commitLocalOnStop() {
+	if j.job.Repo == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	j.stateMu.Lock()
+	secondParent := j.state.MergeSecondParent
+	conflicts := slices.Clone(j.state.ConflictFiles)
+	j.stateMu.Unlock()
+
+	msg := repo.FormatCommitMessage(j.textBuf.TakeTurnText(), j.job.Issue.Key, j.job.Issue.Title)
+	authorName := j.job.Agent.GitName
+	if authorName == "" {
+		authorName = j.job.Agent.Name
+	}
+	com, err := j.runner.repo.CommitTurn(ctx, repo.CommitRequest{
+		RepoName:          j.job.Repo.Name,
+		DefaultBranch:     j.job.Repo.DefaultBranch,
+		Branch:            j.job.Repo.Branch,
+		IssueKey:          j.job.Issue.Key,
+		Message:           msg,
+		AuthorName:        authorName,
+		AuthorEmail:       j.job.Agent.GitEmail,
+		MergeSecondParent: secondParent,
+		ConflictFiles:     conflicts,
+	})
+	if err != nil {
+		if !errors.Is(err, repo.ErrConflicts) {
+			j.runner.log.Warn("local commit on stop failed", "job", j.job.ID, "err", j.redactor.Scrub(err.Error()))
+		}
+		return
+	}
+	if com.Committed {
+		j.stateMu.Lock()
+		j.state.MergeSecondParent = ""
+		j.state.ConflictFiles = nil
+		j.stateMu.Unlock()
+		_ = j.saveState()
+		short := com.HeadOID
+		if len(short) > 7 {
+			short = short[:7]
+		}
+		j.recordStep(StepStatus, "Committed "+short, msg, j.runner.now(), 0)
+	}
+}
+
 func (j *runningJob) stoppedEnd(reason stopReason, detail string) EndRequest {
 	return j.stoppedEndWithUsage(reason, detail, nil)
 }
@@ -533,16 +829,36 @@ func (j *runningJob) stoppedEndWithUsage(reason stopReason, detail string, usage
 }
 
 func (j *runningJob) handleEvent(ev program.Event) {
-	switch ev.Kind {
-	case program.Text:
-		if strings.TrimSpace(ev.Body) != "" {
-			scrubbed := j.redactor.Scrub(ev.Body)
-			j.stateMu.Lock()
-			j.turnText = tailUTF8(j.turnText+scrubbed, 16<<10)
-			j.state.LastAgentText = tailUTF8(j.turnText, 16<<10)
+	if ev.Kind == program.Text {
+		j.stateMu.Lock()
+		if j.afterTurn {
+			j.afterTurn = false
+			curTurn := j.turnsSeen
+			j.stateMu.Unlock()
+			j.ackQueuedBeforeTurn(curTurn)
+		} else {
 			j.stateMu.Unlock()
 		}
-		j.recordStep(StepText, ev.Title, ev.Body, ev.At, 0)
+		j.emitTextChunks(j.textBuf.Add(ev.Title, ev.Body, ev.At, ev.Part))
+		return
+	}
+
+	// Non-text event closes any open streaming text message before recording this step.
+	j.emitTextChunks(j.textBuf.FlushAll())
+
+	if ev.Kind == program.Tool || ev.Kind == program.ToolResult {
+		j.stateMu.Lock()
+		if j.afterTurn {
+			j.afterTurn = false
+			curTurn := j.turnsSeen
+			j.stateMu.Unlock()
+			j.ackQueuedBeforeTurn(curTurn)
+		} else {
+			j.stateMu.Unlock()
+		}
+	}
+
+	switch ev.Kind {
 	case program.Tool:
 		j.recordStep(StepTool, ev.Title, ev.Body, ev.At, 0)
 	case program.ToolResult:
@@ -552,6 +868,17 @@ func (j *runningJob) handleEvent(ev program.Event) {
 	case program.Problem:
 		j.recordStep(StepError, ev.Title, ev.Body, ev.At, 0)
 	case program.Turn:
+		j.stateMu.Lock()
+		j.turnsSeen++
+		j.afterTurn = true
+		j.stateMu.Unlock()
+		if !ev.Failed && isACPProgram(j.job.Program) {
+			turnAt := ev.At
+			if turnAt.IsZero() {
+				turnAt = j.runner.now()
+			}
+			j.ackQueuedACP(turnAt)
+		}
 		if ev.Failed {
 			j.recordStep(StepError, ev.Title, ev.Body, ev.At, ev.Took.Milliseconds())
 		}
@@ -561,16 +888,38 @@ func (j *runningJob) handleEvent(ev program.Event) {
 func (j *runningJob) deliverPendingInputs(session program.Session) {
 	items := j.drainInbox()
 	for _, item := range items {
-		if j.inputDelivered(item.ID) {
+		if j.isFinishing() {
+			return
+		}
+		j.stateMu.Lock()
+		already := slices.Contains(j.state.DeliveredInputs, item.ID) || slices.Contains(j.state.SentInputs, item.ID)
+		sentForTurn := j.turnsSeen
+		if j.afterTurn && sentForTurn > 0 {
+			sentForTurn--
+		}
+		j.stateMu.Unlock()
+		if already {
 			continue
 		}
-		j.recordStep(StepMessage, item.Kind, item.Text, j.runner.now(), 0)
-		if _, err := session.Send(j.ctx, item.Text); err != nil {
-			// Leave undelivered so the server includes it in the next job.
+		now, err := session.Send(j.ctx, item.Text)
+		if err != nil {
 			j.runner.log.Warn("failed to deliver input to program", "job", j.job.ID, "input", item.ID)
 			return
 		}
-		j.markInputDelivered(item.ID)
+		j.markInputSent(item.ID)
+		if now {
+			j.markInputDelivered(item.ID)
+		} else {
+			j.stateMu.Lock()
+			j.queuedInputs = append(j.queuedInputs, queuedInput{
+				id:            item.ID,
+				text:          item.Text,
+				sentAt:        j.runner.now(),
+				sentAfterTurn: sentForTurn,
+			})
+			j.stateMu.Unlock()
+		}
+		j.recordStep(StepMessage, item.Kind, item.Text, j.runner.now(), 0)
 	}
 }
 
@@ -580,8 +929,6 @@ func (j *runningJob) prepareRepo() (string, error) {
 		if j.ctx.Err() != nil || errors.Is(err, ErrReplaced) || errors.Is(err, ErrStopped) {
 			return "", err
 		}
-		// On resume when an existing local worktree is present and git server token
-		// cannot be fetched, continue locally.
 		if _, reopenErr := j.runner.repo.ReopenExisting(j.ctx, j.job.Repo.Name, j.job.Issue.Key, j.job.Repo.Branch, j.job.Repo.DefaultBranch); reopenErr == nil {
 			wt, _ := j.runner.repo.WorktreePath(j.job.Issue.Key)
 			return wt, nil
@@ -599,8 +946,8 @@ func (j *runningJob) prepareRepo() (string, error) {
 		ReadToken:     readTok,
 	})
 	if err != nil {
-		// If remote fetch failed while reopening an already-valid local working copy, keep going.
-		if !errors.Is(err, repo.ErrTamperedWorktree) && !errors.Is(err, repo.ErrInvalidName) && !errors.Is(err, repo.ErrInvalidURL) && j.ctx.Err() == nil {
+		// Only fall back to ReopenExisting when the remote itself is unreachable.
+		if errors.Is(err, repo.ErrRemoteUnreachable) && j.ctx.Err() == nil {
 			if wt, reopenErr := j.runner.repo.ReopenExisting(j.ctx, j.job.Repo.Name, j.job.Issue.Key, j.job.Repo.Branch, j.job.Repo.DefaultBranch); reopenErr == nil {
 				j.recordStep(StepStatus, "Using existing worktree", "Could not refresh remote; continuing locally", j.runner.now(), 0)
 				return wt, nil
@@ -613,39 +960,108 @@ func (j *runningJob) prepareRepo() (string, error) {
 	if j.state.BaseOID == "" || !res.Reused {
 		j.state.BaseOID = res.BaseOID
 	}
-	if res.RemoteOID != "" && j.state.RemoteOID == "" {
+	if !res.Reused && res.RemoteOID != "" {
 		j.state.RemoteOID = res.RemoteOID
 		j.state.LastPushedOID = res.RemoteOID
-	} else if res.RemoteOID != "" && res.Reused && j.state.RemoteOID == "" {
-		j.state.RemoteOID = res.RemoteOID
 	}
 	j.stateMu.Unlock()
+
+	if res.Reused && res.RemoteOID != "" {
+		if err := j.integrateTarget(res.RemoteOID, j.job.Repo.Branch, true); err != nil {
+			return "", err
+		}
+	}
+	if j.job.Repo.MergeDefault && res.DefaultOID != "" {
+		if err := j.integrateTarget(res.DefaultOID, j.job.Repo.DefaultBranch, false); err != nil {
+			return "", err
+		}
+	}
+
 	_ = j.saveState()
 	return res.WorktreeDir, nil
 }
 
-func (j *runningJob) commitAndMaybePush() error {
+func (j *runningJob) integrateTarget(targetOID, label string, isRemoteJobBranch bool) error {
+	j.stateMu.Lock()
+	secondParent := j.state.MergeSecondParent
+	conflicts := slices.Clone(j.state.ConflictFiles)
+	j.stateMu.Unlock()
+
+	authorName := j.job.Agent.GitName
+	if authorName == "" {
+		authorName = j.job.Agent.Name
+	}
+	intRes, err := j.runner.repo.Integrate(j.ctx, repo.IntegrateRequest{
+		RepoName:          j.job.Repo.Name,
+		DefaultBranch:     j.job.Repo.DefaultBranch,
+		Branch:            j.job.Repo.Branch,
+		IssueKey:          j.job.Issue.Key,
+		TargetOID:         targetOID,
+		CommitMessage:     j.job.Issue.Key + " " + j.job.Issue.Title,
+		MergeMessage:      j.job.Issue.Key + " merge " + label,
+		AuthorName:        authorName,
+		AuthorEmail:       j.job.Agent.GitEmail,
+		MergeSecondParent: secondParent,
+		ConflictFiles:     conflicts,
+	})
+	if err != nil {
+		return err
+	}
+	j.stateMu.Lock()
+	if intRes.Conflicts {
+		j.state.MergeSecondParent = intRes.SecondParent
+		j.state.ConflictFiles = intRes.ConflictFiles
+	} else {
+		if intRes.ResolvedConflicts {
+			j.state.MergeSecondParent = ""
+			j.state.ConflictFiles = nil
+		}
+		if isRemoteJobBranch {
+			j.state.RemoteOID = targetOID
+			if intRes.HeadOID == targetOID {
+				j.state.LastPushedOID = targetOID
+			}
+		}
+	}
+	j.stateMu.Unlock()
+	_ = j.saveState()
+
+	if intRes.Conflicts {
+		j.recordStep(StepStatus, "Merge conflicts in "+label, strings.Join(intRes.ConflictFiles, ", "), j.runner.now(), 0)
+	} else if intRes.Merged {
+		j.recordStep(StepStatus, "Merged "+label, shortOID(intRes.HeadOID), j.runner.now(), 0)
+	} else if intRes.Changed {
+		j.recordStep(StepStatus, "Updated to "+label, shortOID(intRes.HeadOID), j.runner.now(), 0)
+	}
+	return nil
+}
+
+func (j *runningJob) commitAndMaybePush(isFinal bool) error {
 	if j.job.Repo == nil {
 		return nil
 	}
+	answer := j.textBuf.TakeTurnText()
+	msg := repo.FormatCommitMessage(answer, j.job.Issue.Key, j.job.Issue.Title)
+
 	j.stateMu.Lock()
-	answer := j.turnText
-	j.turnText = ""
+	secondParent := j.state.MergeSecondParent
+	conflicts := slices.Clone(j.state.ConflictFiles)
 	j.stateMu.Unlock()
 
-	msg := repo.FormatCommitMessage(answer, j.job.Issue.Key, j.job.Issue.Title)
 	authorName := j.job.Agent.GitName
 	if authorName == "" {
 		authorName = j.job.Agent.Name
 	}
 	committed, err := j.runner.repo.CommitTurn(j.ctx, repo.CommitRequest{
-		RepoName:      j.job.Repo.Name,
-		DefaultBranch: j.job.Repo.DefaultBranch,
-		Branch:        j.job.Repo.Branch,
-		IssueKey:      j.job.Issue.Key,
-		Message:       msg,
-		AuthorName:    authorName,
-		AuthorEmail:   j.job.Agent.GitEmail,
+		RepoName:          j.job.Repo.Name,
+		DefaultBranch:     j.job.Repo.DefaultBranch,
+		Branch:            j.job.Repo.Branch,
+		IssueKey:          j.job.Issue.Key,
+		Message:           msg,
+		AuthorName:        authorName,
+		AuthorEmail:       j.job.Agent.GitEmail,
+		MergeSecondParent: secondParent,
+		ConflictFiles:     conflicts,
 	})
 	if err != nil {
 		if j.ctx.Err() != nil {
@@ -655,19 +1071,62 @@ func (j *runningJob) commitAndMaybePush() error {
 		return err
 	}
 	if committed.Committed {
-		short := committed.HeadOID
-		if len(short) > 7 {
-			short = short[:7]
-		}
-		j.recordStep(StepStatus, "Committed "+short, msg, j.runner.now(), 0)
+		j.stateMu.Lock()
+		j.state.MergeSecondParent = ""
+		j.state.ConflictFiles = nil
+		j.stateMu.Unlock()
+		_ = j.saveState()
+		j.recordStep(StepStatus, "Committed "+shortOID(committed.HeadOID), msg, j.runner.now(), 0)
 	}
 	if j.job.Project.Rights == RightsLocal {
 		return nil
 	}
-	return j.pushAndPR()
+	err = j.pushAndPR(isFinal)
+	if errors.Is(err, repo.ErrRemoteMoved) && isFinal {
+		// At job end, integrate the moved remote branch once and push once more.
+		return j.integrateAndRetryPush()
+	}
+	if errors.Is(err, repo.ErrRemoteMoved) && !isFinal {
+		j.recordStep(StepStatus, "Push deferred", "Remote branch moved; will integrate at job end", j.runner.now(), 0)
+		return nil
+	}
+	return err
 }
 
-func (j *runningJob) pushAndPR() error {
+func (j *runningJob) integrateAndRetryPush() error {
+	tok, err := j.getGitTokenWithRetry("push")
+	if err != nil {
+		return err
+	}
+	j.redactor.Add(tok)
+	remoteOID, exists, err := j.runner.repo.FetchRemoteBranch(
+		j.ctx,
+		j.job.Repo.Name,
+		j.job.Repo.CloneURL,
+		j.job.Repo.DefaultBranch,
+		j.job.Repo.Branch,
+		j.job.Issue.Key,
+		tok,
+	)
+	if err != nil {
+		return err
+	}
+	if !exists {
+		return fmt.Errorf("%w: remote branch was removed", repo.ErrRemoteMoved)
+	}
+	if err := j.integrateTarget(remoteOID, j.job.Repo.Branch, true); err != nil {
+		return err
+	}
+	j.stateMu.Lock()
+	conflicts := slices.Clone(j.state.ConflictFiles)
+	j.stateMu.Unlock()
+	if len(conflicts) > 0 {
+		return fmt.Errorf("%w: %s", repo.ErrConflicts, strings.Join(conflicts, ", "))
+	}
+	return j.pushAndPR(true)
+}
+
+func (j *runningJob) pushAndPR(isFinal bool) error {
 	if j.job.Repo == nil || j.job.Project.Rights == RightsLocal {
 		return nil
 	}
@@ -720,7 +1179,9 @@ func (j *runningJob) pushAndPR() error {
 		if j.ctx.Err() != nil {
 			return j.ctx.Err()
 		}
-		j.recordStep(StepError, "Push failed", j.redactor.Scrub(err.Error()), j.runner.now(), 0)
+		if !errors.Is(err, repo.ErrRemoteMoved) || isFinal {
+			j.recordStep(StepError, "Push failed", j.redactor.Scrub(err.Error()), j.runner.now(), 0)
+		}
 		return err
 	}
 	if !res.Pushed && !res.AlreadyOnRemote {
@@ -734,18 +1195,17 @@ func (j *runningJob) pushAndPR() error {
 	_ = j.saveState()
 	j.updateWorktreeRecord(false)
 
-	short := res.HeadOID
-	if len(short) > 7 {
-		short = short[:7]
-	}
-	j.recordStep(StepStatus, "Pushed "+j.job.Repo.Branch, "Commit "+short, j.runner.now(), 0)
+	j.recordStep(StepStatus, "Pushed "+j.job.Repo.Branch, "Commit "+shortOID(res.HeadOID), j.runner.now(), 0)
 	return j.openPR(res.HeadOID)
 }
 
 func (j *runningJob) openPR(headOID string) error {
-	j.stateMu.Lock()
-	body := j.state.LastAgentText
-	j.stateMu.Unlock()
+	body := j.textBuf.LastAnswer()
+	if body == "" {
+		j.stateMu.Lock()
+		body = j.state.LastAgentText
+		j.stateMu.Unlock()
+	}
 
 	title := singleLine(j.job.Issue.Key+" "+j.job.Issue.Title, 256)
 	body = j.redactor.Scrub(truncateUTF8(body, 16<<10))
@@ -842,7 +1302,9 @@ func (j *runningJob) syncLoop() {
 
 	backoff := time.Duration(0)
 	for {
-		// Wait for work or stop; create a timer only when steps wait for batching or backoff.
+		if j.ctx.Err() != nil {
+			return
+		}
 		if backoff > 0 {
 			if err := j.runner.sleepJitter(sleepCtx, backoff); err != nil {
 				return
@@ -861,6 +1323,9 @@ func (j *runningJob) syncLoop() {
 				case <-j.syncStop:
 					timer.Stop()
 					return
+				case <-j.ctx.Done():
+					timer.Stop()
+					return
 				}
 			}
 		} else if !j.hasPendingSync() {
@@ -868,15 +1333,23 @@ func (j *runningJob) syncLoop() {
 			case <-j.syncWake:
 			case <-j.syncStop:
 				return
+			case <-j.ctx.Done():
+				return
 			}
 		}
 
+		if j.ctx.Err() != nil {
+			return
+		}
 		ctx, cancel := context.WithTimeout(j.ctx, callTimeout)
 		err := j.flushOnce(ctx)
 		cancel()
 		if err == nil {
 			backoff = 0
 			continue
+		}
+		if j.ctx.Err() != nil {
+			return
 		}
 		if j.handleAPIError(err) {
 			return
@@ -889,7 +1362,7 @@ func (j *runningJob) syncLoop() {
 			}
 			continue
 		}
-		backoff = 0
+		backoff = j.runner.opts.InitialBackoff
 	}
 }
 
@@ -908,43 +1381,53 @@ func (j *runningJob) flushOnce(ctx context.Context) error {
 	sess := j.state.Session
 	sessSynced := j.state.SessionSynced
 	ackIDs := slices.Clone(j.state.PendingInputsAck)
+	j.state.LastAgentText = j.textBuf.LastAnswer()
 	j.stateMu.Unlock()
 
 	if sess != "" && sess != sessSynced {
 		if err := j.runner.client.SetSession(ctx, j.job.ID, SessionRequest{Attempt: j.job.Attempt, Session: sess}); err != nil {
-			return err
+			if isPermanentClientError(err) {
+				j.runner.log.Warn("dropping permanently rejected session update", "job", j.job.ID, "err", j.redactor.Scrub(err.Error()))
+				j.stateMu.Lock()
+				j.state.SessionSynced = sess
+				j.stateMu.Unlock()
+				_ = j.saveState()
+			} else {
+				return err
+			}
+		} else {
+			j.stateMu.Lock()
+			j.state.SessionSynced = sess
+			j.stateMu.Unlock()
+			_ = j.saveState()
 		}
-		j.stateMu.Lock()
-		j.state.SessionSynced = sess
-		j.stateMu.Unlock()
-		_ = j.saveState()
 	}
 
 	if len(ackIDs) > 0 {
 		if err := j.runner.client.AckInputs(ctx, j.job.ID, InputsAckRequest{Delivered: ackIDs}); err != nil {
-			return err
+			if isPermanentClientError(err) {
+				j.runner.log.Warn("dropping permanently rejected input ack", "job", j.job.ID, "err", j.redactor.Scrub(err.Error()))
+				j.stateMu.Lock()
+				j.state.PendingInputsAck = slices.DeleteFunc(j.state.PendingInputsAck, func(id string) bool {
+					return slices.Contains(ackIDs, id)
+				})
+				j.stateMu.Unlock()
+				_ = j.saveState()
+			} else {
+				return err
+			}
+		} else {
+			j.stateMu.Lock()
+			j.state.PendingInputsAck = slices.DeleteFunc(j.state.PendingInputsAck, func(id string) bool {
+				return slices.Contains(ackIDs, id)
+			})
+			j.stateMu.Unlock()
+			_ = j.saveState()
+			j.runner.wakePoll()
 		}
-		j.stateMu.Lock()
-		j.state.PendingInputsAck = slices.DeleteFunc(j.state.PendingInputsAck, func(id string) bool {
-			return slices.Contains(ackIDs, id)
-		})
-		j.stateMu.Unlock()
-		_ = j.saveState()
 	}
 
-	for j.spool.Len() > 0 {
-		req, count, err := j.spool.NextBatch(j.job.Attempt)
-		if err != nil || count == 0 {
-			return err
-		}
-		if err := j.runner.client.SendSteps(ctx, j.job.ID, req); err != nil {
-			return err
-		}
-		if err := j.spool.Ack(count); err != nil {
-			return err
-		}
-	}
-	return nil
+	return j.runner.flushSpoolSteps(ctx, j.job.ID, j.job.Attempt, j.spool)
 }
 
 func (j *runningJob) updateWorktreeRecord(finished bool) {
@@ -966,6 +1449,17 @@ func (j *runningJob) updateWorktreeRecord(finished bool) {
 	}
 	j.stateMu.Unlock()
 	j.runner.saveWorktreeRecord(rec)
+}
+
+func conflictPromptPrefix(files []string) string {
+	return fmt.Sprintf("Merge conflicts remain in these files: %s. Resolve every conflict, remove all conflict markers, and keep only the intended changes.\n\n", strings.Join(files, ", "))
+}
+
+func shortOID(oid string) string {
+	if len(oid) > 7 {
+		return oid[:7]
+	}
+	return oid
 }
 
 func mapOutcome(o program.Outcome) string {
