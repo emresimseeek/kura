@@ -67,11 +67,19 @@ func (m *Manager) SnapshotWorktree(ctx context.Context, repoName, worktreeKey st
 	if err != nil {
 		return "", nil, err
 	}
+	if wtRoot, err := m.openWorktreeRoot(worktreeKey); err != nil {
+		return "", nil, err
+	} else {
+		_ = wtRoot.Close()
+	}
 	unlock := m.lockRepo(repoName)
 	defer unlock()
 
 	repoPath, err := m.repoPath(repoName)
 	if err != nil {
+		return "", nil, err
+	}
+	if err := m.checkNoSymlinkChain(m.ReposDir, repoPath); err != nil {
 		return "", nil, err
 	}
 	if err := m.sanitizeBareRepo(repoPath); err != nil {
@@ -159,6 +167,9 @@ func (m *Manager) OpenBlobReader(ctx context.Context, repoName string) (*BlobRea
 	if err != nil {
 		return nil, err
 	}
+	if err := m.checkNoSymlinkChain(m.ReposDir, repoPath); err != nil {
+		return nil, err
+	}
 	if err := m.sanitizeBareRepo(repoPath); err != nil {
 		return nil, err
 	}
@@ -167,6 +178,7 @@ func (m *Manager) OpenBlobReader(ctx context.Context, repoName string) (*BlobRea
 		gitBin = "git"
 	}
 	cmd := exec.CommandContext(ctx, gitBin, "--git-dir="+repoPath, "cat-file", "--batch")
+	configureProc(cmd)
 	cmd.Env = buildGitEnv(gitOpts{gitDir: repoPath, emptyHome: m.emptyHome})
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
@@ -292,8 +304,21 @@ func (m *Manager) CheckIgnored(ctx context.Context, repoName, worktreeKey string
 	if err != nil {
 		return nil, err
 	}
+	if wtRoot, err := m.openWorktreeRoot(worktreeKey); err != nil {
+		return nil, err
+	} else {
+		_ = wtRoot.Close()
+	}
+	unlock := m.lockRepo(repoName)
+	defer unlock()
 	repoPath, err := m.repoPath(repoName)
 	if err != nil {
+		return nil, err
+	}
+	if err := m.checkNoSymlinkChain(m.ReposDir, repoPath); err != nil {
+		return nil, err
+	}
+	if err := m.sanitizeBareRepo(repoPath); err != nil {
 		return nil, err
 	}
 	var stdin strings.Builder
@@ -325,31 +350,37 @@ func (m *Manager) CheckIgnored(ctx context.Context, repoName, worktreeKey string
 }
 
 // WriteBuildFile applies one regular file or safe relative symlink coming back
-// from the build worker into worktreeKey, treating the input as hostile.
+// from the build worker into worktreeKey through os.Root, treating the input as hostile.
 func (m *Manager) WriteBuildFile(worktreeKey string, ent buildproto.FileEntry, data []byte) error {
-	wtPath, err := m.WorktreePath(worktreeKey)
-	if err != nil {
-		return err
-	}
 	if !isSafeRelTreePath(ent.Path) || !buildproto.IsSafeRelPath(ent.Path) {
 		return fmt.Errorf("unsafe path %q from build worker", ent.Path)
 	}
-	if err := ensureNoSymlinkParents(wtPath, ent.Path); err != nil {
+	wtRoot, err := m.openWorktreeRoot(worktreeKey)
+	if err != nil {
 		return err
 	}
-	dst := filepath.Join(wtPath, filepath.FromSlash(ent.Path))
+	defer wtRoot.Close()
+	if err := ensureNoSymlinkParentsRoot(wtRoot, ent.Path); err != nil {
+		return err
+	}
+	if err := ensureDirNoSymlinkRoot(wtRoot, path.Dir(ent.Path)); err != nil {
+		return err
+	}
 	if ent.Mode == "120000" {
 		if err := buildproto.ValidateSymlinkTarget(ent.Path, ent.Target); err != nil {
 			return err
 		}
-		if st, err := os.Lstat(dst); err == nil && st.IsDir() {
-			if err := os.RemoveAll(dst); err != nil {
+		if st, err := wtRoot.Lstat(ent.Path); err == nil && st.Mode()&os.ModeSymlink == 0 && st.IsDir() {
+			if err := removeTreeNoFollow(wtRoot, ent.Path); err != nil {
 				return err
 			}
-		} else {
-			_ = os.Remove(dst)
+		} else if err := removeInRoot(wtRoot, ent.Path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
 		}
-		return os.Symlink(ent.Target, dst)
+		if testBeforeRootWrite != nil {
+			testBeforeRootWrite(ent.Path)
+		}
+		return wtRoot.Symlink(ent.Target, ent.Path)
 	}
 	if ent.Mode != "100644" && ent.Mode != "100755" {
 		return fmt.Errorf("unsupported file mode %q", ent.Mode)
@@ -361,41 +392,41 @@ func (m *Manager) WriteBuildFile(worktreeKey string, ent buildproto.FileEntry, d
 	if ent.Mode == "100755" {
 		mode = 0o755
 	}
-	if st, err := os.Lstat(dst); err == nil && st.IsDir() {
-		if err := os.RemoveAll(dst); err != nil {
+	if st, err := wtRoot.Lstat(ent.Path); err == nil && st.Mode()&os.ModeSymlink == 0 && st.IsDir() {
+		if err := removeTreeNoFollow(wtRoot, ent.Path); err != nil {
 			return err
 		}
 	}
-	return writeFileAtomic(dst, data, mode)
+	return writeFileAtomicInRoot(wtRoot, ent.Path, data, mode)
 }
 
-// DeleteBuildPath removes a non-directory path deleted during a build run.
+// DeleteBuildPath removes a non-directory path deleted during a build run through os.Root.
 func (m *Manager) DeleteBuildPath(worktreeKey, rel string) error {
-	wtPath, err := m.WorktreePath(worktreeKey)
-	if err != nil {
-		return err
-	}
 	if !isSafeRelTreePath(rel) || !buildproto.IsSafeRelPath(rel) {
 		return fmt.Errorf("unsafe delete path %q", rel)
 	}
-	if err := ensureNoSymlinkParents(wtPath, rel); err != nil {
+	wtRoot, err := m.openWorktreeRoot(worktreeKey)
+	if err != nil {
 		return err
 	}
-	dst := filepath.Join(wtPath, filepath.FromSlash(rel))
-	st, err := os.Lstat(dst)
+	defer wtRoot.Close()
+	if err := ensureNoSymlinkParentsRoot(wtRoot, rel); err != nil {
+		return err
+	}
+	st, err := wtRoot.Lstat(rel)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	if st.IsDir() {
+	if st.Mode()&os.ModeSymlink == 0 && st.IsDir() {
 		return nil
 	}
-	if err := os.Remove(dst); err != nil {
+	if err := removeInRoot(wtRoot, rel); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	pruneEmptyParents(wtPath, filepath.Dir(dst))
+	pruneEmptyParentsRoot(wtRoot, path.Dir(rel))
 	return nil
 }
 

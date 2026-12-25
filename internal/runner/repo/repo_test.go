@@ -202,6 +202,9 @@ func newTestManager(t *testing.T) *Manager {
 	if err != nil {
 		t.Fatalf("NewManager: %v", err)
 	}
+	if err := m.SetStateDir(filepath.Join(base, "state")); err != nil {
+		t.Fatalf("SetStateDir: %v", err)
+	}
 	return m
 }
 
@@ -336,20 +339,25 @@ func TestSafeRelTreePathAndConflictMarkers(t *testing.T) {
 	}
 
 	dir := t.TempDir()
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
 	// Markdown heading underline ======= must not count as a conflict marker,
 	// and lines > 1 MiB must scan without error.
 	md := "Title\n=======\n" + strings.Repeat("a", 2<<20) + "\n"
 	if err := os.WriteFile(filepath.Join(dir, "ok.md"), []byte(md), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	has, err := hasConflictMarkers(dir, "ok.md")
+	has, err := hasConflictMarkers(root, "ok.md")
 	if err != nil || has {
 		t.Fatalf("expected no conflict markers on ok.md, got has=%v err=%v", has, err)
 	}
 	if err := os.WriteFile(filepath.Join(dir, "bad.md"), []byte("x\n<<<<<<< ours\ny\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	has, err = hasConflictMarkers(dir, "bad.md")
+	has, err = hasConflictMarkers(root, "bad.md")
 	if err != nil || !has {
 		t.Fatalf("expected conflict marker detected on bad.md, got has=%v err=%v", has, err)
 	}

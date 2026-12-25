@@ -2,6 +2,7 @@ package repo
 
 import (
 	"context"
+	"errors"
 	"os"
 	"strconv"
 	"strings"
@@ -17,19 +18,23 @@ func (m *Manager) CountUnpushedCommits(ctx context.Context, repoName, issueKey, 
 	if err != nil {
 		return 0
 	}
-	base := remoteOID
-	if base == "" {
-		base = baseOID
-	}
-	if !isHexOID(base) {
-		return 0
-	}
 	unlock := m.lockRepo(repoName)
 	defer unlock()
 	if err := m.checkNoSymlinkChain(m.ReposDir, repoPath); err != nil {
 		return 0
 	}
 	if err := m.sanitizeBareRepo(repoPath); err != nil {
+		return 0
+	}
+	return m.countUnpushedCommitsLocked(ctx, repoPath, issueKey, branch, defaultBranch, baseOID, remoteOID, formerKeys)
+}
+
+func (m *Manager) countUnpushedCommitsLocked(ctx context.Context, repoPath, issueKey, branch, defaultBranch, baseOID, remoteOID string, formerKeys []string) int {
+	base := remoteOID
+	if base == "" {
+		base = baseOID
+	}
+	if !isHexOID(base) {
 		return 0
 	}
 	headOID, ok, err := m.revParseCommit(ctx, repoPath, "refs/heads/"+branch)
@@ -51,6 +56,33 @@ func (m *Manager) CountUnpushedCommits(ctx context.Context, repoName, issueKey, 
 // commits or uncommitted changes, and deletes refs/heads/<branch> in repos/<name>.git.
 // Callers must only invoke this after explicit human confirmation.
 func (m *Manager) ForceRemoveWorktreeAt(ctx context.Context, repoName, issueKey, worktreeKey, branch, defaultBranch string, formerKeys []string) (int64, error) {
+	return m.forceRemoveWorktree(ctx, repoName, issueKey, worktreeKey, branch, defaultBranch, formerKeys, false)
+}
+
+// ForceRemoveWorktreeKeepRef removes a worktree directory and its metadata while
+// leaving refs/heads/<branch> intact (used when another worktree still tracks it).
+func (m *Manager) ForceRemoveWorktreeKeepRef(ctx context.Context, repoName, issueKey, worktreeKey, branch, defaultBranch string, formerKeys []string) (int64, error) {
+	return m.forceRemoveWorktree(ctx, repoName, issueKey, worktreeKey, branch, defaultBranch, formerKeys, true)
+}
+
+// RemoveWorktreeDir removes a worktree directory and its metadata without touching
+// any bare repository ref (used for displaced folders whose record is missing).
+func (m *Manager) RemoveWorktreeDir(worktreeKey string) (int64, error) {
+	wtPath, err := m.WorktreePath(worktreeKey)
+	if err != nil {
+		return 0, err
+	}
+	unlockWT := m.lockWorktree(worktreeKey)
+	defer unlockWT()
+	freed, err := m.removeWorktreeInRoot(worktreeKey, wtPath)
+	if err != nil {
+		return 0, err
+	}
+	m.removeWorktreeMeta(worktreeKey)
+	return freed, nil
+}
+
+func (m *Manager) forceRemoveWorktree(ctx context.Context, repoName, issueKey, worktreeKey, branch, defaultBranch string, formerKeys []string, keepRef bool) (int64, error) {
 	if err := ValidateJobBranchAny(branch, issueKey, defaultBranch, formerKeys); err != nil {
 		return 0, err
 	}
@@ -65,22 +97,47 @@ func (m *Manager) ForceRemoveWorktreeAt(ctx context.Context, repoName, issueKey,
 	if err != nil {
 		return 0, err
 	}
-	var freed int64
-	exists, err := pathExistsNoFollow(wtPath)
+	unlockWT := m.lockWorktree(worktreeKey)
+	defer unlockWT()
+	freed, err := m.removeWorktreeInRoot(worktreeKey, wtPath)
 	if err != nil {
 		return 0, err
 	}
-	if exists {
-		freed, _ = DirSize(wtPath)
-		if err := os.RemoveAll(wtPath); err != nil {
-			return 0, err
-		}
-	}
+	m.removeWorktreeMeta(worktreeKey)
 	unlock := m.lockRepo(repoName)
 	defer unlock()
 	m.removeSnapshotIndex(repoName, worktreeKey)
-	if existsRepo, _ := pathExistsNoFollow(repoPath); existsRepo {
-		_, _, _ = m.gitRun(ctx, gitOpts{gitDir: repoPath, emptyHome: m.emptyHome}, "update-ref", "-d", "refs/heads/"+branch)
+	if !keepRef {
+		if existsRepo, _ := pathExistsNoFollow(repoPath); existsRepo {
+			if err := m.checkNoSymlinkChain(m.ReposDir, repoPath); err == nil {
+				if err := m.sanitizeBareRepo(repoPath); err == nil {
+					_, _, _ = m.gitRun(ctx, gitOpts{gitDir: repoPath, emptyHome: m.emptyHome}, "update-ref", "-d", "refs/heads/"+branch)
+				}
+			}
+		}
+	}
+	return freed, nil
+}
+
+func (m *Manager) removeWorktreeInRoot(worktreeKey, wtPath string) (int64, error) {
+	workRoot, err := os.OpenRoot(m.WorkDir)
+	if err != nil {
+		return 0, err
+	}
+	defer workRoot.Close()
+	st, err := workRoot.Lstat(worktreeKey)
+	if errors.Is(err, os.ErrNotExist) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	var freed int64
+	if st.Mode()&os.ModeSymlink == 0 && st.IsDir() {
+		freed, _ = DirSize(wtPath)
+	}
+	if err := removeTreeNoFollow(workRoot, worktreeKey); err != nil {
+		return 0, err
 	}
 	return freed, nil
 }
