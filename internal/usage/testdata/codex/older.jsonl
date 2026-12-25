@@ -1,3 +1,0 @@
-{"timestamp":"2026-01-05T10:00:00.000Z","type":"session_meta","payload":{"id":"thread-3"}}
-{"timestamp":"2026-01-05T10:00:01.000Z","type":"event_msg","payload":{"type":"mcp_tool_call_end","call_id":"call-01","invocation":{"server":"kura","tool":"claim_task","arguments":{}},"result":{"Ok":{"content":[{"type":"text","text":"{\"run\":{\"id\":\"00000000-0000-4000-8000-000000000001\",\"ended\":false},\"key\":\"NOVA-1\"}"}]}}}}
-{"timestamp":"2026-01-05T10:00:02.000Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"total_tokens":113}}}}

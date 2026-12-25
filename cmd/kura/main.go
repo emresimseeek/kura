@@ -58,7 +58,6 @@ Usage: kura [command]
   build-worker                      run the isolated build worker container
   build-proxy                       run the build network allowlist proxy
   build-mcp                         serve local build MCP tools over stdio
-  usage PROGRAM [--dry-run]         report the tokens of a session, from a hook
   update [--check] [--version V]    update kura from a signed release
   update --auto on|off | --undo     toggle automatic updates or restore kura.old
   version                           print the version
@@ -114,7 +113,7 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 	case "build-mcp":
 		return buildMCPCommand(ctx)
 	case "usage":
-		usageCommand(ctx, args, in, out, os.Stderr)
+		// Deprecated no-op until 3.0 so old hooks never fail or disturb programs.
 		return nil
 	case "update":
 		return updateCommand(ctx, args, out)

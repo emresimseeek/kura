@@ -204,7 +204,7 @@ type Result struct {
 	SessionFull bool
 }
 
-// Usage has the same four numbers as internal/usage, which exclude each other.
+// Usage has four token counts that exclude each other.
 type Usage struct {
 	Model      string `json:"model"`
 	Helper     bool   `json:"helper"`

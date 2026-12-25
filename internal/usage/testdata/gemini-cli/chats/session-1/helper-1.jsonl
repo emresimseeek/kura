@@ -1,2 +1,0 @@
-{"sessionId":"helper-1","projectHash":"0","startTime":"2026-01-05T10:00:02.500Z","lastUpdated":"2026-01-05T10:00:02.500Z","kind":"subagent"}
-{"id":"h1","timestamp":"2026-01-05T10:00:08.000Z","type":"gemini","content":"All is well.","model":"model-a","tokens":{"input":808,"output":8,"cached":800,"thoughts":8,"tool":0,"total":824}}
