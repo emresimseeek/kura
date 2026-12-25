@@ -810,23 +810,23 @@ func (c *call) applyFieldFilters(ctx context.Context, p service.Project, f *serv
 		}
 		if obj, ok := raw.(map[string]any); ok {
 			if len(obj) == 0 {
-				return refuse("custom field " + cf.Name + " object needs from, to or empty")
+				return refuse("custom field " + service.QuoteName(cf.Name) + " object needs from, to or empty")
 			}
 			for _, k := range slices.Sorted(maps.Keys(obj)) {
 				switch k {
 				case "empty":
 					b, ok := obj[k].(bool)
 					if !ok {
-						return refuse("custom field " + cf.Name + " empty must be true or false")
+						return refuse("custom field " + service.QuoteName(cf.Name) + " empty must be true or false")
 					}
 					setMap(&f.FieldEmpty, cf.ID, strconv.FormatBool(b))
 				case "from", "to":
-					s, err := scalarText(cf.Name+" "+k, obj[k], false)
+					s, err := scalarText(service.QuoteName(cf.Name)+" "+service.QuoteName(k), obj[k], false)
 					if err != nil {
 						return err
 					}
 					if strings.TrimSpace(s) == "" {
-						return refuse("custom field " + cf.Name + " " + k + " is empty")
+						return refuse("custom field " + service.QuoteName(cf.Name) + " " + service.QuoteName(k) + " is empty")
 					}
 					if k == "from" {
 						setMap(&f.FieldFrom, cf.ID, s)
@@ -834,7 +834,7 @@ func (c *call) applyFieldFilters(ctx context.Context, p service.Project, f *serv
 						setMap(&f.FieldTo, cf.ID, s)
 					}
 				default:
-					return refuse("custom field " + cf.Name + " supports from, to or empty, not " + k)
+					return refuse("custom field " + service.QuoteName(cf.Name) + " supports from, to or empty, not " + service.QuoteName(k))
 				}
 			}
 			continue
@@ -842,23 +842,23 @@ func (c *call) applyFieldFilters(ctx context.Context, p service.Project, f *serv
 		var items terms
 		if arr, ok := raw.([]any); ok {
 			if len(arr) == 0 {
-				return refuse("custom field " + cf.Name + " has an empty list")
+				return refuse("custom field " + service.QuoteName(cf.Name) + " has an empty list")
 			}
 			for _, el := range arr {
-				s, err := scalarText(cf.Name, el, true)
+				s, err := scalarText(service.QuoteName(cf.Name), el, true)
 				if err != nil {
 					return err
 				}
 				items = append(items, s)
 			}
 		} else {
-			s, err := scalarText(cf.Name, raw, true)
+			s, err := scalarText(service.QuoteName(cf.Name), raw, true)
 			if err != nil {
 				return err
 			}
 			items = terms{s}
 		}
-		not, refs, err := splitNeg("custom field "+cf.Name, items)
+		not, refs, err := splitNeg("custom field "+service.QuoteName(cf.Name), items)
 		if err != nil {
 			return err
 		}
@@ -869,7 +869,7 @@ func (c *call) applyFieldFilters(ctx context.Context, p service.Project, f *serv
 			}
 			for i, r := range refs {
 				if strings.EqualFold(r, "none") {
-					return refuse("For an empty " + cf.Name + ", pass null or {\"empty\": true}")
+					return refuse("For an empty " + service.QuoteName(cf.Name) + ", pass null or {\"empty\": true}")
 				}
 				id, err := c.person(ctx, p.WorkspaceID, r)
 				if err != nil {

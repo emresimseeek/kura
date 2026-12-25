@@ -270,8 +270,8 @@ func TestOpenedPullOfAgent(t *testing.T) {
 			is            IssueDetail
 			want, refused string
 		}{
-			{claimed, "In Progress", "Opened, but the issue could not go to In Review. The issue cannot go to In Review before a person has approved a plan for it. Hand one in"},
-			{free, "Todo", "Opened, but the issue could not go to In Review. The issue cannot go to In Review before a person has approved a plan for it. Hand one in"},
+			{claimed, "In Progress", `Opened, but the issue could not go to "In Review". The issue cannot go to "In Review" before a person has approved a plan for it. Hand one in`},
+			{free, "Todo", `Opened, but the issue could not go to "In Review". The issue cannot go to "In Review" before a person has approved a plan for it. Hand one in`},
 			{stopped, "In Progress", "Opened, but the issue could not go to In Review. The work on " + stopped.Key + " was stopped. Only a person can let it go on, in the web app"},
 			{planned, "In Review", ""},
 			{person, "In Review", ""},

@@ -272,7 +272,7 @@ func (is Issue) heldByOther(ctx context.Context, q *store.Q) error {
 	if err != nil {
 		return err
 	}
-	text := name + " has this issue"
+	text := QuoteName(name) + " has this issue"
 	if since != nil {
 		text += " since " + time.UnixMilli(*since).UTC().Format(time.RFC3339)
 	}

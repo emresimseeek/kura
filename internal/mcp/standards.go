@@ -227,13 +227,13 @@ func unmet(tool, message string, missing []service.StandardMissing) error {
 		name := firstOf(m.Label, m.Name)
 		switch {
 		case m.Kind == "section":
-			s := `"` + name + `"`
+			s := service.QuoteName(name)
 			if g := oneLine(m.Guidance); g != "" {
 				s += " (" + g + ")"
 			}
 			sections = append(sections, s)
 		case strings.HasPrefix(m.Name, customField):
-			custom = append(custom, name)
+			custom = append(custom, service.QuoteName(name))
 		default:
 			fields = append(fields, firstOf(inputs[m.Name], name))
 		}

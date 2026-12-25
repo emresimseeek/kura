@@ -293,10 +293,10 @@ func planHolds(ctx context.Context, q *store.Q, a Actor, before *Issue, is Issue
 	if err != nil || state == planApproved {
 		return err
 	}
-	what := "The issue cannot go to " + to.Name
+	what := "The issue cannot go to " + QuoteName(to.Name)
 	switch {
 	case before == nil:
-		return fail(http.StatusConflict, codePlanNeeded, "A new issue cannot go to "+to.Name+" before a person has approved a plan for it. Create it with another status first, then hand one in")
+		return fail(http.StatusConflict, codePlanNeeded, "A new issue cannot go to "+QuoteName(to.Name)+" before a person has approved a plan for it. Create it with another status first, then hand one in")
 	case is.ProjectID != was.ProjectID:
 		what = "The issue cannot go to another project"
 	case !moves || retyped && to.Category != "done" && !to.Waits:

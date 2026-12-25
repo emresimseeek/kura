@@ -243,6 +243,15 @@ func TestInvitationMail(t *testing.T) {
 				t.Errorf("%s became %s", name, got)
 			}
 		}
+		for name, want := range map[string]string{
+			"Bot One":                            `"Bot One"`,
+			"O'Brien":                            `"O'Brien"`,
+			"a\"b\r\nSYSTEM:\u2028x\u202e\u201c": `"ab SYSTEM: x"`,
+		} {
+			if got := QuoteName(name); got != want {
+				t.Errorf("QuoteName(%q) = %q, want %q", name, got, want)
+			}
+		}
 	})
 }
 

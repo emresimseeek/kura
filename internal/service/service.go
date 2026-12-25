@@ -211,6 +211,23 @@ func line(field, value string, minLen, maxLen int) (string, error) {
 	}, value), minLen, maxLen)
 }
 
+// QuoteName puts a user-chosen name in double quotes with quotation marks, line
+// breaks, control characters and bidi overrides removed.
+func QuoteName(name string) string {
+	clean := strings.Map(func(r rune) rune {
+		switch {
+		case strings.ContainsRune("\"\u201c\u201d\u201e\u201f\u00ab\u00bb\u2033\uff02", r):
+			return -1
+		case unicode.IsControl(r), r == '\u2028', r == '\u2029':
+			return ' '
+		case r >= '\u202a' && r <= '\u202e', r >= '\u2066' && r <= '\u2069':
+			return -1
+		}
+		return r
+	}, name)
+	return `"` + strings.Join(strings.Fields(clean), " ") + `"`
+}
+
 const maxBody = 500_000
 
 func body(value string) (string, error) {

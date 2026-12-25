@@ -58,7 +58,7 @@ func TestPlanThroughTools(t *testing.T) {
 			map[string]any{"title": "One", "type": "Bugg", "assignee": "Nobody", "until": "today", "priority": "huge", "due_date": "tomorrow"},
 			map[string]any{"title": "Two", "parent": "none", "type": "Subtask"},
 		}
-		use(wrong, false, `Main issue: There is no status "Tood". Available: `, `Entry 1 ("One"): There is no input until. There is no type "Bugg". Available: `,
+		use(wrong, false, `Main issue: There is no status "Tood". Available: `, `Entry 1 ("One"): There is no input "until". There is no type "Bugg". Available: `,
 			`. There is no person "Nobody". Available: `, `. Unknown priority. Due date must be`, `Entry 2 ("Two"): A subtask needs a parent`)
 		if list, _ := c.call("list_tasks", map[string]any{"project": "NOVA"}); !strings.Contains(list, `total\":6`) {
 			t.Errorf("a refused plan left something: %s", list)
