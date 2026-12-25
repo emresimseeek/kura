@@ -62,6 +62,7 @@ All notable changes are listed here. The format follows
   of the agent instead of a page that only administrators can see.
 - The time fields of the quiet hours of a runner show the whole time on a phone.
 - `browser_act` understands key chords such as `Shift+Enter`, `Control+A` and `Meta+Enter`.
+- Handing an issue over now cancels all waiting and queued jobs of the old agent (not only `assigned`), moves unread human, agent, and pull-request messages once to the new agent's job with their author, order, and outside-text marks intact, notifies waiting chats right away that the old agent's job ended, and keeps `review` jobs and chats untouched.
 
 ## [2.2.1] - 2026-12-25
 

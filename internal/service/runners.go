@@ -3052,17 +3052,8 @@ func (s *Service) handoffJob(ctx context.Context, ra RunnerActor, seq, now int64
 		if !allowed {
 			return s.endJobRow(ctx, q, systemActor, j, jobCanceled, "Access or setup changed", true)
 		}
-		if j.TalkID == nil && j.IssueID != nil && j.Reason == "assigned" {
-			same := false
-			if is.AssigneeID != nil {
-				same, err = sameAgent(ctx, q, *is.AssigneeID, *j.AgentID)
-				if err != nil {
-					return err
-				}
-			}
-			if !same {
-				return s.endJobRow(ctx, q, systemActor, j, jobCanceled, "Given to somebody else", true)
-			}
+		if canceled, err := s.cancelIfReassignedAtHandoff(ctx, q, is, j); err != nil || canceled {
+			return err
 		}
 		if err := applyTeamNodeOverrides(ctx, q, p.ID, *j.AgentID, &setup); err != nil {
 			return err

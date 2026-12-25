@@ -80,7 +80,7 @@ func TestReassignedAssignedJobCanceled(t *testing.T) {
 		})
 	})
 
-	t.Run("handoff allows non-assigned job even after reassignment", func(t *testing.T) {
+	t.Run("handoff cancels non-assigned assignee job after reassignment", func(t *testing.T) {
 		each(t, func(t *testing.T, e *env) {
 			ctx := t.Context()
 			f := e.runnerSetup("VPS", worksForMembers)
@@ -93,8 +93,12 @@ func TestReassignedAssignedJobCanceled(t *testing.T) {
 			e.sql(`UPDATE issues SET assignee_id = ? WHERE id = ?`, ada.UserID, is.ID)
 
 			poll := f.poll("inst-reassign-3", nil, 2)
-			if len(poll.Jobs) != 1 || poll.Jobs[0].ID != j1ID {
-				t.Fatalf("expected answered job %s to keep its own rule and run, got %+v", j1ID, poll.Jobs)
+			if len(poll.Jobs) != 0 {
+				t.Fatalf("expected answered job %s canceled after concurrent reassignment, got %+v", j1ID, poll.Jobs)
+			}
+			j1 := must(e.Job(ctx, e.owner, j1ID))(t)
+			if j1.State != jobCanceled || j1.Detail != jobCanceledReassignedDetail {
+				t.Fatalf("expected j1 canceled with %q on handoff, got state=%s detail=%q", jobCanceledReassignedDetail, j1.State, j1.Detail)
 			}
 		})
 	})
