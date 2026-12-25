@@ -110,6 +110,10 @@ type PollRequest struct {
 	Running           []RunningJob              `json:"running"`
 	Free              int                       `json:"free"`
 	DiskUsedBytes     int64                     `json:"disk_used_bytes,omitempty"`
+	DiskRunnerBytes   *int64                    `json:"disk_runner_bytes,omitempty"`
+	DiskBuildBytes    *int64                    `json:"disk_build_bytes,omitempty"`
+	DiskFreeBytes     *int64                    `json:"disk_free_bytes,omitempty"`
+	DiskTotalBytes    *int64                    `json:"disk_total_bytes,omitempty"`
 	DiskLow           bool                      `json:"disk_low"`
 	UnpushedWorktrees []UnpushedWorktree        `json:"unpushed_worktrees"`
 	MemoryBytes       int64                     `json:"memory_bytes,omitempty"`

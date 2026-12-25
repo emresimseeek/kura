@@ -1,13 +1,72 @@
 package api
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"net/http"
+	"reflect"
 
 	"github.com/danielgtaylor/huma/v2"
 
 	"github.com/emresimseeek/kura/internal/service"
 )
+
+type nullableInt struct {
+	Set   bool
+	Value *int64
+}
+
+func (n *nullableInt) UnmarshalJSON(b []byte) error {
+	n.Set = true
+	trimmed := bytes.TrimSpace(b)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		n.Value = nil
+		return nil
+	}
+	var v int64
+	if err := json.Unmarshal(trimmed, &v); err != nil {
+		return err
+	}
+	n.Value = &v
+	return nil
+}
+
+func (nullableInt) Schema(r huma.Registry) *huma.Schema {
+	s := r.Schema(reflect.TypeFor[int64](), true, "")
+	s.Nullable = true
+	return s
+}
+
+type runnerDiskPatchBody struct {
+	DiskLimitGB      nullableInt `json:"disk_limit_gb,omitempty"`
+	WorktreeDays     nullableInt `json:"worktree_days,omitempty"`
+	BuildDiskLimitGB nullableInt `json:"build_disk_limit_gb,omitempty"`
+	BuildCopyHours   nullableInt `json:"build_copy_hours,omitempty"`
+	MinFreeGB        nullableInt `json:"min_free_gb,omitempty"`
+}
+
+func (b *runnerDiskPatchBody) toService() *service.RunnerDiskInput {
+	if b == nil {
+		return nil
+	}
+	return &service.RunnerDiskInput{
+		DiskLimitGB:      service.OptInt{Set: b.DiskLimitGB.Set, Value: b.DiskLimitGB.Value},
+		WorktreeDays:     service.OptInt{Set: b.WorktreeDays.Set, Value: b.WorktreeDays.Value},
+		BuildDiskLimitGB: service.OptInt{Set: b.BuildDiskLimitGB.Set, Value: b.BuildDiskLimitGB.Value},
+		BuildCopyHours:   service.OptInt{Set: b.BuildCopyHours.Set, Value: b.BuildCopyHours.Value},
+		MinFreeGB:        service.OptInt{Set: b.MinFreeGB.Set, Value: b.MinFreeGB.Value},
+	}
+}
+
+type runnerInputBody struct {
+	Name        *string              `json:"name,omitempty"`
+	MaxJobs     *int64               `json:"max_jobs,omitempty"`
+	BuildPlaces *int64               `json:"build_places,omitempty"`
+	Paused      *bool                `json:"paused,omitempty"`
+	QuietHours  *service.QuietHours  `json:"quiet_hours,omitempty"`
+	Disk        *runnerDiskPatchBody `json:"disk,omitempty"`
+}
 
 const maxRunnerStepsBytes = 256 << 10
 
@@ -35,9 +94,19 @@ func registerRunners(r *router) {
 	})
 	route(r, "PATCH", "/runners/{id}", "Update a runner", func(ctx context.Context, a service.Actor, in *struct {
 		IDPath
-		Body service.RunnerInput
+		Body runnerInputBody
 	}) (service.Runner, error) {
-		return r.s.UpdateRunner(ctx, a, in.ID, in.Body)
+		return r.s.UpdateRunner(ctx, a, in.ID, service.RunnerInput{
+			Name:        in.Body.Name,
+			MaxJobs:     in.Body.MaxJobs,
+			BuildPlaces: in.Body.BuildPlaces,
+			Paused:      in.Body.Paused,
+			QuietHours:  in.Body.QuietHours,
+			Disk:        in.Body.Disk.toService(),
+		})
+	})
+	route(r, "POST", "/runners/{id}/clean", "Request disk cleanup on a runner", func(ctx context.Context, a service.Actor, in *IDPath) (service.Runner, error) {
+		return r.s.CleanRunner(ctx, a, in.ID)
 	})
 	action(r, "DELETE", "/runners/{id}", "Delete a runner", func(ctx context.Context, a service.Actor, in *IDPath) error {
 		return r.s.DeleteRunner(ctx, a, in.ID)

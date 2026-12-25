@@ -1,7 +1,8 @@
 import { Check, Copy, Ellipsis, Pencil, Plus, Server, Trash2 } from "lucide-react";
-import { useState } from "react";
+import { useId, useState } from "react";
 import {
   type RunnerCode,
+  useCleanRunner,
   useCreateRunnerCode,
   useDeleteRunner,
   useDiscardRunnerWorktree,
@@ -15,6 +16,7 @@ import type {
   QuietHours,
   QuietWeekday,
   Runner,
+  RunnerDiskInput,
   RunnerWorktreeAction,
   UnpushedWorktree,
 } from "@/api/types";
@@ -32,6 +34,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
+import { Progress } from "@/components/ui/progress";
 import { Switch } from "@/components/ui/switch";
 import { BuildsList } from "@/features/agents/builds-list";
 import { ProgramTile, programDisplayName, StatusDot } from "@/features/agents/status";
@@ -410,6 +413,8 @@ function RunnerSection({
         </div>
       </div>
 
+      <RunnerDiskSection runner={runner} />
+
       {runner.unpushed_worktrees.length > 0 && (
         <div className="mt-5 border-t pt-4">
           <h3 className="mb-2 font-medium text-sm">{t("agents.runners.unpushed")}</h3>
@@ -498,6 +503,295 @@ function RunnerSection({
         />
       )}
     </section>
+  );
+}
+
+const diskGib = 1024 * 1024 * 1024;
+
+type DiskFieldKey = keyof RunnerDiskInput;
+
+const diskSettingFields = [
+  {
+    key: "disk_limit_gb",
+    labelKey: "agents.runners.diskLimit",
+    hintKey: "agents.runners.diskLimitHint",
+    unitKey: "agents.runners.unitGB",
+    max: 1000,
+  },
+  {
+    key: "worktree_days",
+    labelKey: "agents.runners.worktreeDays",
+    hintKey: "agents.runners.worktreeDaysHint",
+    unitKey: "agents.runners.unitDays",
+    max: 365,
+  },
+  {
+    key: "build_disk_limit_gb",
+    labelKey: "agents.runners.buildDiskLimit",
+    hintKey: "agents.runners.buildDiskLimitHint",
+    unitKey: "agents.runners.unitGB",
+    max: 1000,
+  },
+  {
+    key: "build_copy_hours",
+    labelKey: "agents.runners.buildCopyHours",
+    hintKey: "agents.runners.buildCopyHoursHint",
+    unitKey: "agents.runners.unitHours",
+    max: 8760,
+  },
+  {
+    key: "min_free_gb",
+    labelKey: "agents.runners.minFree",
+    hintKey: "agents.runners.minFreeHint",
+    unitKey: "agents.runners.unitGB",
+    max: 500,
+  },
+] as const;
+
+function RunnerDiskSection({ runner }: { runner: Runner }) {
+  const clean = useCleanRunner();
+  const [confirmClean, setConfirmClean] = useState(false);
+  const [cleanRequested, setCleanRequested] = useState(false);
+
+  const hasRunnerBytes = runner.disk_runner_bytes !== undefined;
+  const hasBuildBytes = runner.disk_build_bytes !== undefined;
+  const hasFreeBytes =
+    runner.disk_free_bytes !== undefined &&
+    runner.disk_total_bytes !== undefined &&
+    runner.disk_total_bytes > 0;
+  const hasUsage = hasRunnerBytes || hasBuildBytes || hasFreeBytes;
+
+  const runnerLimitGB = runner.disk.disk_limit_gb ?? runner.disk.defaults.disk_limit_gb;
+  const buildLimitGB = runner.disk.build_disk_limit_gb ?? runner.disk.defaults.build_disk_limit_gb;
+
+  return (
+    <div className="mt-5 border-t pt-5">
+      <div className="flex items-center justify-between gap-3">
+        <h3 className="font-medium text-sm">{t("agents.runners.diskSection")}</h3>
+        <Button
+          variant="outline"
+          size="sm"
+          disabled={!runner.online || clean.isPending}
+          pending={clean.isPending}
+          onClick={() => setConfirmClean(true)}
+        >
+          {t("agents.runners.cleanNow")}
+        </Button>
+      </div>
+
+      {runner.disk_low && (
+        <p className="mt-2 text-[var(--tag-amber)] text-[13px]">
+          {t("agents.runners.diskLowPause")}
+        </p>
+      )}
+      {!runner.online && (
+        <p className="mt-2 text-muted-foreground text-xs">{t("agents.runners.cleanOffline")}</p>
+      )}
+      {runner.online && cleanRequested && (
+        <p className="mt-2 text-muted-foreground text-xs">{t("agents.runners.cleanRequested")}</p>
+      )}
+
+      {hasUsage && (
+        <div className="mt-4 grid gap-3">
+          {hasRunnerBytes && runner.disk_runner_bytes !== undefined && (
+            <DiskUsageBar
+              label={t("agents.runners.diskWork")}
+              used={runner.disk_runner_bytes}
+              limit={runnerLimitGB * diskGib}
+            />
+          )}
+          {hasBuildBytes && runner.disk_build_bytes !== undefined && (
+            <DiskUsageBar
+              label={t("agents.runners.diskBuilds")}
+              used={runner.disk_build_bytes}
+              limit={buildLimitGB * diskGib}
+            />
+          )}
+          {hasFreeBytes &&
+            runner.disk_free_bytes !== undefined &&
+            runner.disk_total_bytes !== undefined && (
+              <div className="flex items-baseline justify-between gap-3 text-[13px]">
+                <span className="text-muted-foreground">{t("agents.runners.diskFree")}</span>
+                <span
+                  className={cn(
+                    "tabular-nums",
+                    runner.disk_low ? "text-[var(--tag-amber)]" : "text-muted-foreground",
+                  )}
+                >
+                  {t("agents.runners.diskFreeValue", {
+                    free: formatBytes(runner.disk_free_bytes),
+                    total: formatBytes(runner.disk_total_bytes),
+                  })}
+                </span>
+              </div>
+            )}
+        </div>
+      )}
+
+      <div className="mt-5 grid gap-4">
+        {diskSettingFields.map((field) => (
+          <DiskSettingRow
+            key={field.key}
+            runnerId={runner.id}
+            fieldKey={field.key}
+            label={t(field.labelKey)}
+            hint={t(field.hintKey)}
+            unit={t(field.unitKey)}
+            max={field.max}
+            current={runner.disk[field.key]}
+            defaultValue={runner.disk.defaults[field.key]}
+          />
+        ))}
+      </div>
+
+      <ConfirmDialog
+        open={confirmClean}
+        onOpenChange={setConfirmClean}
+        title={t("agents.runners.cleanTitle", { name: runner.name })}
+        description={t("agents.runners.cleanDescription")}
+        confirmLabel={t("agents.runners.cleanConfirm")}
+        destructive={false}
+        onConfirm={async () => {
+          await clean.mutateAsync(runner.id);
+          setCleanRequested(true);
+        }}
+      />
+    </div>
+  );
+}
+
+function DiskUsageBar({ label, used, limit }: { label: string; used: number; limit: number }) {
+  const over = limit > 0 && used > limit;
+  const pct = limit > 0 ? Math.min(100, Math.max(0, Math.round((used / limit) * 100))) : 0;
+  return (
+    <div className="grid gap-1.5">
+      <div className="flex items-baseline justify-between gap-3 text-[13px]">
+        <span className="truncate">{label}</span>
+        <span
+          className={cn(
+            "shrink-0 tabular-nums",
+            over ? "text-[var(--tag-amber)]" : "text-muted-foreground",
+          )}
+        >
+          {t("agents.runners.diskUsage", {
+            used: formatBytes(used),
+            limit: formatBytes(limit),
+          })}
+          {over ? ` ${t("agents.runners.diskOverLimit")}` : ""}
+        </span>
+      </div>
+      <Progress
+        value={pct}
+        aria-label={label}
+        className="h-1.5"
+        indicatorClassName={over ? "bg-[var(--tag-amber)]" : undefined}
+      />
+    </div>
+  );
+}
+
+function DiskSettingRow({
+  runnerId,
+  fieldKey,
+  label,
+  hint,
+  unit,
+  max,
+  current,
+  defaultValue,
+}: {
+  runnerId: string;
+  fieldKey: DiskFieldKey;
+  label: string;
+  hint: string;
+  unit: string;
+  max: number;
+  current: number | null;
+  defaultValue: number;
+}) {
+  const inputId = useId();
+  const update = useUpdateRunner();
+  const [typed, setTyped] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const value = typed ?? (current !== null ? String(current) : "");
+
+  const commit = async () => {
+    if (typed === null) return;
+    const raw = typed.trim();
+    if (raw === "") {
+      if (current === null) {
+        setTyped(null);
+        setError(null);
+        return;
+      }
+      setError(null);
+      try {
+        await update.mutateAsync({ id: runnerId, input: { disk: { [fieldKey]: null } } });
+        setTyped(null);
+      } catch (err) {
+        setError(errorMessage(err));
+      }
+      return;
+    }
+    if (!/^\d+$/.test(raw)) {
+      setError(t("agents.runners.diskRangeError", { min: 1, max }));
+      return;
+    }
+    const parsed = Number(raw);
+    if (!Number.isSafeInteger(parsed) || parsed < 1 || parsed > max) {
+      setError(t("agents.runners.diskRangeError", { min: 1, max }));
+      return;
+    }
+    if (parsed === current) {
+      setTyped(null);
+      setError(null);
+      return;
+    }
+    setError(null);
+    try {
+      await update.mutateAsync({ id: runnerId, input: { disk: { [fieldKey]: parsed } } });
+      setTyped(null);
+    } catch (err) {
+      setError(errorMessage(err));
+    }
+  };
+
+  return (
+    <div className="flex items-start gap-6 max-sm:flex-col max-sm:items-start max-sm:gap-2">
+      <label
+        htmlFor={inputId}
+        className="w-[168px] shrink-0 pt-1.5 text-muted-foreground text-sm max-sm:w-auto max-sm:pt-0"
+      >
+        {label}
+      </label>
+      <div className="grid min-w-0 flex-1 gap-1 max-sm:w-full">
+        <div className="flex items-center gap-2">
+          <Input
+            id={inputId}
+            inputMode="numeric"
+            placeholder={String(defaultValue)}
+            value={value}
+            aria-invalid={Boolean(error)}
+            disabled={update.isPending}
+            onChange={(event) => {
+              setTyped(event.target.value);
+              if (error) setError(null);
+            }}
+            onBlur={() => void commit()}
+            onKeyDown={(event) => {
+              if (event.key === "Enter") {
+                event.preventDefault();
+                event.currentTarget.blur();
+              }
+            }}
+            className="h-[34px] w-40 tabular-nums max-sm:min-w-0 max-sm:flex-1"
+          />
+          <span className="w-12 shrink-0 text-muted-foreground text-[13px]">{unit}</span>
+        </div>
+        <span className="text-muted-foreground text-xs">{hint}</span>
+        {error && <span className="text-[var(--tag-red)] text-xs">{error}</span>}
+      </div>
+    </div>
   );
 }
 

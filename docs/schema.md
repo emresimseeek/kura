@@ -292,3 +292,6 @@ Added in `0018_runners.sql`:
 | `issues.repo_none` | Boolean (default false). Explicitly disables repository cloning and commit instructions for non-code issues. |
 | `agent_setups.brain_after_web` | Boolean (default false). When true, brain changes from jobs with `agents_internet = 'read'` wait for owner approval. |
 | `runner_worktree_actions` | `id`, `runner_id`, `issue_key`, `branch`, `commits`, `action` (`discard`, `push`), `state` (`queued`, `sent`, `done`, `failed`), `detail`, `requested_by`, `created_at`, `updated_at`. Fails after an hour without an answer of the runner. |
+| `runners.disk_limit_gb`, `worktree_days`, `build_disk_limit_gb`, `build_copy_hours`, `min_free_gb` | Nullable per-runner disk overrides with range checks (`1..1000`, `1..365`, `1..1000`, `1..8760`, `1..500`); null uses the runner file or default. |
+| `runners.clean_request_id`, `clean_requested_at`, `clean_sent_seq` | Last manual disk cleanup request ID, request timestamp, and the poll sequence that received it. |
+| `runners.disk_runner_bytes`, `disk_build_bytes`, `disk_free_bytes`, `disk_total_bytes` | Optional split disk usage and volume free/total bytes reported by newer runners (null when unreported). |

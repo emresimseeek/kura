@@ -2643,6 +2643,33 @@ export interface RunnerProgram {
   sandbox_detail?: string;
 }
 
+export interface RunnerDiskDefaults {
+  disk_limit_gb: number;
+  worktree_days: number;
+  build_disk_limit_gb: number;
+  build_copy_hours: number;
+  min_free_gb: number;
+}
+
+export interface RunnerDisk {
+  disk_limit_gb: number | null;
+  worktree_days: number | null;
+  build_disk_limit_gb: number | null;
+  build_copy_hours: number | null;
+  min_free_gb: number | null;
+  defaults: RunnerDiskDefaults;
+  clean_request_id?: string;
+  clean_requested_at?: number;
+}
+
+export interface RunnerDiskInput {
+  disk_limit_gb?: number | null;
+  worktree_days?: number | null;
+  build_disk_limit_gb?: number | null;
+  build_copy_hours?: number | null;
+  min_free_gb?: number | null;
+}
+
 export interface Runner {
   id: string;
   name: string;
@@ -2658,7 +2685,12 @@ export interface Runner {
   quiet_hours: QuietHours;
   in_quiet_hours: boolean;
   disk_used_bytes: number;
+  disk_runner_bytes?: number;
+  disk_build_bytes?: number;
+  disk_free_bytes?: number;
+  disk_total_bytes?: number;
   disk_low: boolean;
+  disk: RunnerDisk;
   unpushed_worktrees: UnpushedWorktree[];
   memory_bytes: number;
   created_at: number;
@@ -2674,6 +2706,7 @@ export interface RunnerInput {
   build_places?: number;
   paused?: boolean;
   quiet_hours?: QuietHours;
+  disk?: RunnerDiskInput;
 }
 
 export type AgentBuildState = "waiting" | "running" | "done" | "failed" | "time" | "stopped";
