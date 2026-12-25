@@ -380,8 +380,8 @@ Label = {id, workspace_id, name, color}   // color: gray red orange amber green 
   and an address may make 30 wrong attempts in 15 minutes.
 - `GET /downloads/{token}` is the link that `get_file` gives an agent for files it cannot show
   inline. It needs no session or key, ignores cookies and sends no CORS headers. It always sends
-  the file as an attachment with `Cache-Control: no-store` and the same safe headers as
-  `GET /files/{id}`. A link is valid for 10 minutes and has one `GET`; `HEAD` checks without
+  the whole file as an attachment with `Cache-Control: no-store`, `Accept-Ranges: none` and the
+  same safe headers as `GET /files/{id}`, ignoring `Range` and conditional request headers. A link is valid for 10 minutes and has one `GET`; `HEAD` checks without
   using it up, and parallel uses are refused. Unknown, used, expired and moved links all answer
   410 `expired`. The rights of the key and its owner are checked again at download time, and
   deleted or moved files are refused. Keys may have 20 open links at once, and an address may
@@ -1958,9 +1958,11 @@ follow the rules of this document and call the same services. `task_id` takes an
   `skipped` lists tasks that are not in the project.
 - `get_file` answers PNG, JPEG, GIF and WebP up to 2 MiB as a picture, text in parts of 100,000 bytes with
   `next_offset`, and for everything else `{title, url, type, size, note, download_url, expires_at, method: "GET", next}`.
-  `next` has a curl example, `curl -sS --fail-with-body -o 'FILE' 'URL'` (`curl.exe` in PowerShell). The link
-  works once within 10 minutes without a key (`HEAD` checks without using it), always sends the file as an
-  attachment, and checks the rights of the key and its owner again when used. A batch can read 5 files.
+  `next` has a curl example, `curl -sS --fail-with-body -o 'FILE' 'URL'` (`curl.exe` in PowerShell), where
+  `FILE` is a new path chosen by the agent (never the file's own name). `note` only says why it is not
+  shown inline; `next` says how to download it once within 10 minutes without a key (`HEAD` checks without
+  using it). The download always sends the whole file as an attachment and checks the rights of the key and
+  its owner again when used. A batch can read 5 files.
 - `prepare_upload` checks the target, the write scope and `size` (more than 0 and at most
   `max_upload_bytes`), and answers `{upload_url, expires_at, method: "POST", next}`. `next` has a curl
   example, `curl -sS --fail-with-body --data-binary "@FILE" 'URL'` (`curl.exe` in PowerShell), and

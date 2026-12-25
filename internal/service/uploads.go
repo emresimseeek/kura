@@ -198,12 +198,8 @@ type DownloadTicket struct {
 	Next        string `json:"next"`
 }
 
-func downloadNext(url, name string) string {
-	out := name
-	if out == "" || out == "-" || out == "." || out == ".." || strings.ContainsRune(out, '\'') {
-		out = "FILE"
-	}
-	return "Save it once with: curl -sS --fail-with-body -o '" + out + "' '" + url + "' (curl.exe in PowerShell). Works once within 10 minutes; HEAD checks without using it."
+func downloadNext(url string) string {
+	return "Save it once with: curl -sS --fail-with-body -o 'FILE' '" + url + "' (curl.exe in PowerShell); FILE is a new path you choose. Works once within 10 minutes without your key; HEAD checks without using it."
 }
 
 type downloadTicket struct {
@@ -240,7 +236,7 @@ func (s *Service) PrepareDownload(ctx context.Context, a Actor, fileID string) (
 		return DownloadTicket{}, err
 	}
 	url := strings.TrimSuffix(s.Cfg.BaseURL, "/") + "/api/v1/downloads/" + token
-	return DownloadTicket{DownloadURL: url, ExpiresAt: expires.UnixMilli(), Method: "GET", Next: downloadNext(url, f.Name)}, nil
+	return DownloadTicket{DownloadURL: url, ExpiresAt: expires.UnixMilli(), Method: "GET", Next: downloadNext(url)}, nil
 }
 
 // ticketActor reloads the key of the caller. Revoked keys, stopped agents and

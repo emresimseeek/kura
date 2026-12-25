@@ -214,7 +214,8 @@ change came through MCP.
   done: `1d`, `2w`, `1m`, `1y`, or `1w:mon,thu` for days of the week.
 - `get_file` shows pictures up to 2 MiB and text. For anything else it gives a
   one-use `download_url` that works for 10 minutes without a key, with a `curl`
-  command to save it. It takes the address that stands in a description, comment or page.
+  command that writes to a new path `'FILE'` of your choice (never the file's name).
+  It takes the address that stands in a description, comment or page.
 
 ### Uploading files
 

@@ -185,7 +185,7 @@ func (c *call) file(ctx context.Context, ref string, offset int64) (any, error) 
 	out.ExpiresAt = at(ticket.ExpiresAt)
 	out.Method = ticket.Method
 	out.Download = ticket.Next
-	out.Note = "This kind or size cannot be shown here. Use download_url once within 10 minutes without your key."
+	out.Note = "This kind or size cannot be shown here."
 	return out, nil
 }
 

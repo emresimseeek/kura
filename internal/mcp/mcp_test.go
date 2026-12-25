@@ -567,7 +567,8 @@ func TestGetFile(t *testing.T) {
 		}
 		must(0, json.Unmarshal([]byte(res.Content[0].(*sdk.TextContent).Text), &dl))(t)
 		if !strings.HasPrefix(dl.DownloadURL, "http://kura.test/api/v1/downloads/") || dl.ExpiresAt == "" || dl.Method != "GET" ||
-			!strings.Contains(dl.Next, "curl -sS --fail-with-body -o 'spec [1].pdf' '"+dl.DownloadURL+"'") || dl.Note == "" {
+			!strings.Contains(dl.Next, "curl -sS --fail-with-body -o 'FILE' '"+dl.DownloadURL+"'") ||
+			dl.Note != "This kind or size cannot be shown here." {
 			t.Errorf("a pdf: %+v", dl)
 		}
 		token := dl.DownloadURL[strings.LastIndex(dl.DownloadURL, "/")+1:]

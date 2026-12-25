@@ -32,13 +32,16 @@ func TestDownloadThroughLink(t *testing.T) {
 		readKey.Via = "mcp"
 		is := e.issue("Task", IssueInput{})
 		const body = "%PDF-1.4\nhello"
-		f := must(e.AddFile(ctx, e.owner, is.ID, "", "spec's.pdf", strings.NewReader(body)))(t)
+		const trickyName = ".envrc\u2019;id.pdf"
+		f := must(e.AddFile(ctx, e.owner, is.ID, "", trickyName, strings.NewReader(body)))(t)
 
 		e.refused(skip(e.PrepareDownload(ctx, e.owner, f.ID)), "forbidden")
 		ticket := must(e.PrepareDownload(ctx, readKey, f.ID))(t)
 		if ticket.Method != "GET" || ticket.ExpiresAt <= 0 || !strings.HasPrefix(ticket.DownloadURL, "http://kura.test/api/v1/downloads/") ||
 			!strings.Contains(ticket.Next, "curl -sS --fail-with-body -o 'FILE' '"+ticket.DownloadURL+"'") ||
-			!strings.Contains(ticket.Next, "PowerShell") {
+			!strings.Contains(ticket.Next, "PowerShell") || !strings.Contains(ticket.Next, "new path") ||
+			strings.Contains(ticket.Next, trickyName) || strings.Contains(ticket.Next, ".envrc") ||
+			strings.ContainsRune(ticket.Next, '\u2019') || strings.Contains(ticket.Next, ";id") {
 			t.Fatalf("the link is %+v", ticket)
 		}
 		token := downloadToken(ticket)

@@ -35,7 +35,7 @@ func TestDownload(t *testing.T) {
 	got := m.use(t, "get_file", obj{"file": str(file, "url")})
 	downloadURL := str(got, "download_url")
 	if !strings.HasPrefix(downloadURL, w.srv.url+"/api/v1/downloads/") || str(got, "method") != "GET" ||
-		!strings.Contains(str(got, "next"), "curl -sS --fail-with-body -o 'spec.pdf' '"+downloadURL+"'") {
+		!strings.Contains(str(got, "next"), "curl -sS --fail-with-body -o 'FILE' '"+downloadURL+"'") {
 		t.Fatalf("get_file answered %v", got)
 	}
 	token := downloadURL[strings.LastIndex(downloadURL, "/")+1:]

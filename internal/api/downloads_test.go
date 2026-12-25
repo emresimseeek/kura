@@ -42,14 +42,16 @@ func TestDownloadEndpoint(t *testing.T) {
 			t.Fatalf("HEAD answered %d headers=%v body=%q", head.Code, head.Header(), head.Body)
 		}
 
-		// Cookies and origins of browsers mean nothing here.
+		// Cookies and origins of browsers mean nothing here, and range/conditional headers do not shorten or skip the body.
 		out := getDownload(w, "GET", token, map[string]string{
 			"Cookie": sessionCookie + "=" + w.tokens["Vera"], "Origin": "http://evil.test", "Sec-Fetch-Site": "cross-site",
+			"Range": "bytes=0-1", "If-None-Match": head.Header().Get("ETag"),
 		})
 		if out.Code != 200 || out.Body.String() != pdf ||
 			out.Header().Get("Content-Type") != "application/octet-stream" ||
 			out.Header().Get("Content-Disposition") != `attachment; filename=report.pdf` ||
-			out.Header().Get("Cache-Control") != "no-store" {
+			out.Header().Get("Cache-Control") != "no-store" ||
+			out.Header().Get("Accept-Ranges") != "none" {
 			t.Fatalf("GET answered %d headers=%v body=%q", out.Code, out.Header(), out.Body)
 		}
 		if out.Header().Get("Access-Control-Allow-Origin") != "" {

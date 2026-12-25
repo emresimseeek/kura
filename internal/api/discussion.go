@@ -7,6 +7,7 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/klauspost/compress/gzhttp"
@@ -195,15 +196,23 @@ func serveFile(w http.ResponseWriter, req *http.Request, f service.File, content
 	h.Set("Content-Disposition", mime.FormatMediaType(disposition, map[string]string{"filename": f.Name}))
 	h.Set("Content-Security-Policy", "default-src 'none'; sandbox")
 	h.Set("X-Content-Type-Options", "nosniff")
-	if oneUse {
-		h.Set("Cache-Control", "no-store")
-	} else {
-		h.Set("Cache-Control", "private, max-age=300")
-		h.Add("Vary", "Cookie")
-	}
 	h.Set("ETag", `"`+f.SHA256+`"`)
 	// Compression would drop the length and the support for ranges.
 	h.Set(gzhttp.HeaderNoCompression, "1")
+	if oneUse {
+		h.Set("Cache-Control", "no-store")
+		h.Set("Accept-Ranges", "none")
+		h.Set("Content-Length", strconv.FormatInt(f.Size, 10))
+		h.Set("Last-Modified", time.UnixMilli(f.CreatedAt).UTC().Format(http.TimeFormat))
+		if req.Method == http.MethodHead {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		_, _ = io.Copy(w, content)
+		return
+	}
+	h.Set("Cache-Control", "private, max-age=300")
+	h.Add("Vary", "Cookie")
 	http.ServeContent(w, req, "", time.UnixMilli(f.CreatedAt), content)
 }
 
