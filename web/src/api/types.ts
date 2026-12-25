@@ -38,6 +38,8 @@ export type ErrorCode =
   | "none_ready"
   | "approval_needed"
   | "stopped"
+  | "pinned"
+  | "limit_reached"
   | "plan_needed"
   | "agent_paused"
   | "last_owner"
@@ -1556,6 +1558,10 @@ export interface PageNode {
   confirmed: Confirmation | null;
   /** null when no other page took its place. */
   replaced_by: Replacement | null;
+  /** One-line trigger when the page is marked as a skill. */
+  skill_line?: string;
+  /** True when the current revision of a skill page is approved by a manager. */
+  skill_approved?: boolean;
 }
 
 /** Who read a page and called it right. */
@@ -2482,7 +2488,14 @@ export interface AgentSetupInput {
   enabled: boolean;
 }
 
-export type AgentJobState = "queued" | "running" | "waiting" | "done" | "failed" | "stopped" | "canceled";
+export type AgentJobState =
+  | "queued"
+  | "running"
+  | "waiting"
+  | "done"
+  | "failed"
+  | "stopped"
+  | "canceled";
 
 export interface AgentJob {
   id: string;
@@ -2504,6 +2517,7 @@ export interface AgentJob {
   tokens_used: number;
   cache_read_tokens: number;
   runner_away: boolean;
+  brain: JobBrainStats;
 }
 
 export interface JobStep {
@@ -2657,4 +2671,166 @@ export interface PlannedWorkPatch {
   time?: string;
   recurrence?: string | null;
   enabled?: boolean;
+}
+
+// Brain, job brain stats, and wiki skills
+
+export interface JobBrainStats {
+  role_bytes: number;
+  common_bytes: number;
+  project_bytes: number;
+  task_bytes: number;
+  skills_bytes: number;
+  total_bytes: number;
+  new_session: boolean;
+  outside: boolean;
+  turn_ran: boolean;
+  turn_input: number;
+  turn_cache_write: number;
+  turn_cache_read: number;
+  turn_output: number;
+  turn_tokens: number;
+}
+
+export type BrainScope = "common" | "project";
+
+export interface BrainNoteRef {
+  id: string;
+  title: string;
+  revision: number;
+  bytes: number;
+  updated_at: number;
+}
+
+export interface BrainNoteDetail {
+  id: string;
+  scope: BrainScope;
+  project_id: string | null;
+  kind: "core" | "note";
+  title: string;
+  body: string;
+  revision: number;
+  bytes: number;
+  updated_at: number;
+  revisions: Revision[];
+}
+
+export interface BrainCore {
+  page_id: string | null;
+  body: string;
+  revision: number;
+  bytes: number;
+  limit: number;
+  updated_at: number;
+}
+
+export interface BrainPin {
+  id: string;
+  agent_id: string;
+  project_id: string | null;
+  rule: string;
+  pinned_by: string | null;
+  created_at: number;
+}
+
+export interface BrainScopeView {
+  scope: BrainScope;
+  project_id: string | null;
+  core: BrainCore;
+  pins: BrainPin[];
+  notes: BrainNoteRef[];
+  pending_count: number;
+}
+
+export interface BrainProjectSummary {
+  project_id: string;
+  project_key: string;
+  project_name: string;
+  note_count: number;
+  pending_count: number;
+}
+
+export interface BrainUsageSummary {
+  jobs: number;
+  turn_jobs: number;
+  total_bytes: number;
+  turn_input: number;
+  turn_cache_write: number;
+  turn_cache_read: number;
+  turn_output: number;
+  turn_tokens: number;
+}
+
+export interface BrainView {
+  agent_id: string;
+  common: BrainScopeView | null;
+  project: BrainScopeView | null;
+  projects: BrainProjectSummary[];
+  usage: BrainUsageSummary | null;
+}
+
+export interface BrainChange {
+  id: string;
+  agent_id: string;
+  project_id: string | null;
+  job_id: string | null;
+  issue_id: string | null;
+  issue_key: string;
+  page_id: string | null;
+  target: "core" | "note";
+  action: "add" | "update" | "remove" | "core";
+  status: "applied" | "pending" | "rejected" | "undone";
+  title: string;
+  reason: string;
+  before_title: string;
+  before_body: string;
+  after_title: string;
+  after_body: string;
+  diff: string;
+  before_revision: number | null;
+  after_revision: number | null;
+  author_id: string | null;
+  decided_by: string | null;
+  decided_at: number | null;
+  created_at: number;
+}
+
+export interface BrainCoreInput {
+  project_id?: string | null;
+  body: string;
+  revision?: number;
+}
+
+export interface BrainNoteInput {
+  project_id?: string | null;
+  title: string;
+  body: string;
+}
+
+export interface BrainNoteUpdateInput {
+  title?: string;
+  body?: string;
+  revision?: number;
+}
+
+export interface BrainPinInput {
+  project_id?: string | null;
+  rule: string;
+}
+
+export interface SkillInput {
+  line: string;
+}
+
+export interface SkillPage {
+  page_id: string;
+  space_id: string;
+  project_id: string | null;
+  title: string;
+  line: string;
+  revision: number;
+  approved_revision: number | null;
+  approved: boolean;
+  needs_approval: boolean;
+  updated_at: number;
 }

@@ -435,9 +435,9 @@ about itself, so it proves nothing and gives no right.
 
 ```ts
 Project = {id, workspace_id, key, name, description, icon, visibility: "workspace"|"private"|"public", sprints_enabled, agent_approval, release_auto,
-  agent_quiet_minutes, agent_take_back, agents_run, agents_rights: "local"|"pull_request"|"full", agents_build, agents_network, agents_ci_attempts: number, agents_month_tokens, parent_done: "off"|"tell"|"finish", archive_after_days: number, sprints_auto: boolean, sprints_auto_by: id|null, standards: "inherit"|"on"|"off", standards_enabled: boolean, dates: "inherit"|"on"|"off", dates_from: number|null, rank, archived_at, created_at, updated_at, access: "read"|"write"|"manage", issue_count, done_count,
+  agent_quiet_minutes, agent_take_back, agents_run: boolean, agents_rights: "local"|"pull_request"|"full", agents_build: boolean, agents_network: boolean, agents_ci_attempts: number, agents_month_tokens: int, parent_done: "off"|"tell"|"finish", archive_after_days: number, sprints_auto: boolean, sprints_auto_by: id|null, standards: "inherit"|"on"|"off", standards_enabled: boolean, dates: "inherit"|"on"|"off", dates_from: number|null, rank, archived_at, created_at, updated_at, access: "read"|"write"|"manage", issue_count, done_count,
   finished_recently: number, next_due_date, statuses: Status[], types: IssueType[]}
-ProjectDetail = Project & {agent_text, transitions: Transition[], fields: CustomField[], members: {user_id, role}[], space_id,
+ProjectDetail = Project & {agent_text, agents_month_tokens_used: int, transitions: Transition[], fields: CustomField[], members: {user_id, role}[], space_id,
   required_fields: {[type_id]: string[]}}
 Status = {id, project_id, name, slug, category: "backlog"|"todo"|"in_progress"|"done", color, icon, waits_for_person, rank}
 IssueType = {id, project_id, name, icon, level: "epic"|"standard"|"subtask", plan_first_at: time|null, rank}
@@ -792,7 +792,7 @@ Issue = {id, project_id, number, key, type_id, parent_id, status_id, sprint_id, 
 IssueDetail = Issue & {description, imported_name: string|null, urls: IssueUrl[], code: IssueCode[], release_ids, links: IssueLink[], children: Issue[], parent: Issue|null,
   pages: {id, title, space_id, origin}[], files: File[], watching: boolean, seconds_spent,
   seconds_taken: number|null, handover: Handover|null, handover_count: number,
-  question: Question|null, plan: Question|null, run: AgentRun|null, run_count: number, stop: {by: id|null, at: time, handover: boolean}|null,
+  question: Question|null, plan: Question|null, run: AgentRun|null, run_count: number, job: AgentJob|null, stop: {by: id|null, at: time, handover: boolean}|null,
   github: IssueGitHub|null, outside: boolean}
 Handover = {id, issue_id, author_id, imported_name: string|null, done: string, not_done: string, location: string, watch_out: string, created_at}
 Question = {id, issue_id, kind: "question"|"plan", asked_by, imported_name: string|null, body: string, explanation: string, options: string[],
@@ -1478,7 +1478,7 @@ written back to GitHub.
 ```ts
 Space = {id, workspace_id, project_id: string|null, name}
 PageNode = {id, space_id, parent_id, title, icon, state: "draft"|"published", rank, archived_at, deleted_at, updated_at, revision,
-  standard_missing: StandardMissing[], confirmed: Confirmation|null, replaced_by: Replacement|null}
+  standard_missing: StandardMissing[], confirmed: Confirmation|null, replaced_by: Replacement|null, skill_line?: string, skill_approved?: boolean}
 Confirmation = {by: id|null, at: time, revision, changed: boolean}
 Replacement = {id: string|null, title: string|null}
 Page = PageNode & {body, template_id, created_by, updated_by, imported_name: string|null, created_at, label_ids, files: File[], watching,
@@ -1728,7 +1728,7 @@ Only administrators, only with a browser session.
 | PUT, DELETE `/admin/workspaces/{id}/members/{user_id}` | `{role}`; Member. PUT also adds someone |
 | GET `/admin/audit?before=&limit=&action=&actor_id=&target_type=&target_id=` | `[{id, actor_id, actor_name, action, target_type, target_id, target_name, details, ip, created_at}]` |
 | GET `/admin/system` | see below |
-| GET, PATCH `/admin/settings` | `{name, registration: "closed"\|"open", google: boolean, github: boolean, workspace_creation: "everyone"\|"admins", require_email_verification: boolean, oidc: boolean, oidc_join: boolean, version_check: boolean}` |
+| GET, PATCH `/admin/settings` | `{name, registration: "closed"\|"open", google: boolean, github: boolean, workspace_creation: "everyone"\|"admins", require_email_verification: boolean, oidc: boolean, oidc_join: boolean, version_check: boolean, job_steps_days: int}` |
 | POST `/admin/test-email` | 204 |
 | GET, POST `/admin/webhooks`; PATCH, DELETE `/admin/webhooks/{id}` | Webhook; POST adds `secret` once |
 | POST `/admin/webhooks/{id}/rotate-secret` | `{secret}`, shown once; the old one stops working |
@@ -1892,7 +1892,9 @@ Runner = {id, name, version, platform, programs: {[name]: {version, signed_in, d
 AgentSetup = {agent_id, runner_id, program: "claude code"|"codex"|"antigravity"|"opencode", model, effort, instructions,
   wakes: {assigned, answered, comment, mentioned, ci}, works_for: "owner"|"managers"|"members", at_once, max_minutes, max_job_tokens, max_day_tokens, day_tokens_used, git_name, git_email, enabled}
 AgentJob = {id, agent_id, issue_id: string|null, talk_id: string|null, project_id, runner_id, program, reason, state: "queued"|"running"|"waiting"|"done"|"failed"|"stopped"|"canceled",
-  attempt, detail, not_before, created_at, started_at, ended_at, tokens_used, cache_read_tokens, runner_away}
+  attempt, detail, not_before, created_at, started_at, ended_at, tokens_used, cache_read_tokens, runner_away, brain: JobBrainStats}
+JobBrainStats = {role_bytes, common_bytes, project_bytes, task_bytes, skills_bytes, total_bytes, new_session, outside,
+  turn_ran, turn_input, turn_cache_write, turn_cache_read, turn_output, turn_tokens}
 JobStep = {job_id, seq, attempt, kind: "text"|"tool"|"result"|"message"|"status"|"error", title, body, at, ms}
 TeamNode = {id, project_id, role, agent_id, agent_name, owner_id, parent_id: string|null, position, program: string|null, model: string|null, effort: string|null, instructions: string|null,
   created_at, updated_at, effective_program, effective_model, effective_effort, effective_instructions, setup_enabled}
@@ -1929,7 +1931,7 @@ PlannedWork = {id, project_id, template_id: string|null, title, description, age
 | POST `/runner/jobs/{id}/inputs` | `{delivered: [id], attempt?}` | `{}` |
 | POST `/runner/jobs/{id}/session` | `{attempt, session}` | `{}` |
 | POST `/runner/jobs/{id}/steps` | `{attempt, steps: [{seq, kind, title, body, at, ms}], usage?: UsageLine[]}` | `{}` |
-| POST `/runner/jobs/{id}/end` | `{attempt, outcome: "done"|"failed"|"signed_out"|"limit"|"time"|"stopped", detail, until?, usage}` | `{}` |
+| POST `/runner/jobs/{id}/end` | `{attempt, outcome: "done"|"failed"|"signed_out"|"limit"|"time"|"stopped", detail, until?, usage, session_full?, brain_turn?}` | `{}` |
 | POST `/runner/jobs/{id}/git` | `{attempt, for: "read"|"push"}` | `{token, expires_at}` |
 | POST `/runner/jobs/{id}/pull-request` | `{attempt, branch, head, title, body}` | `{number, url}` |
 
@@ -1945,8 +1947,53 @@ PlannedWork = {id, project_id, template_id: string|null, title, description, age
 - Undelivered inputs are returned on every poll for a running job until acknowledged via `POST /runner/jobs/{id}/inputs` or listed in `running[].holds` (which suppresses resending and lets the poll keep waiting without marking them delivered).
 - Permanent refusals on runner endpoints return 4xx with a machine-readable `code`, never 5xx.
 - `POST /runner/jobs/{id}/steps` accepts at most 100 steps and 256 KiB (413 `too_large`), truncates each `body` to 4 KB on a UTF-8 boundary, and ignores duplicate `seq` values. Optional `usage` carries cumulative per-model totals for the running attempt (also accepted with an empty `steps` array); totals only grow per `(job_id, attempt, model, helper)`, so repeating a report changes nothing. Exceeding a token limit stops the job immediately through the normal stop and returns 409 `stopped`. Cached reads are stored and never counted against limits.
-- `POST /runner/jobs/{id}/end` is idempotent for the same attempt and outcome. `signed_out` moves the job to `waiting`. `limit` re-queues it with `not_before` set to `until`. Undelivered inputs on a `done` job create the next queued job; on `failed`, `time` or `stopped` they stay noted in `detail` and move to the new job on retry or message.
+- `POST /runner/jobs/{id}/end` is idempotent for the same attempt and outcome. `signed_out` moves the job to `waiting`. `limit` re-queues it with `not_before` set to `until`. `session_full: true` deletes the stored program session so the next job starts fresh. `brain_turn: {ran, input, cache_write, cache_read, output}` records token usage of the closing handover and brain turn. Undelivered inputs on a `done` job create the next queued job; on `failed`, `time` or `stopped` they stay noted in `detail` and move to the new job on retry or message.
 - Calls with an old `attempt`, missing job, wrong runner, or revoked access return 409 `stopped`.
+
+## Agent brain and wiki skills
+
+An agent brain stores a common part and one part per project in its own `brain_pages` table, with history derived from `brain_changes` and no shared wiki search index. The brain never touches `pages`, wiki listings, exports, imports, trash, activity, reminders, standards counts, admin counts, or `/pages/*`; a project's brain part is deleted with the project while the common part does not depend on any workspace. All people endpoints for the brain require a browser session (API keys receive 403 `session_required`).
+
+| Method and path | Body | Answer |
+|---|---|---|
+| GET `/agents/{id}/brain?project_id=` | — | BrainView |
+| GET `/agents/{id}/brain/notes/{noteID}` | — | BrainNoteDetail |
+| PUT `/agents/{id}/brain/core` | `{project_id?, body, revision?}` | BrainCore |
+| POST `/agents/{id}/brain/notes` | `{project_id?, title, body}` | BrainNoteDetail |
+| PATCH `/agents/{id}/brain/notes/{noteID}` | `{title?, body?, revision?}` | BrainNoteDetail |
+| DELETE `/agents/{id}/brain/notes/{noteID}` | — | 204 |
+| POST `/agents/{id}/brain/pins` | `{project_id?, rule}` | BrainPin |
+| DELETE `/agents/{id}/brain/pins/{pinID}` | — | 204 |
+| GET `/agents/{id}/brain/changes?project_id=&job_id=&status=` | — | BrainChange[] |
+| GET `/jobs/{id}/brain-changes` | — | BrainChange[] |
+| POST `/agents/{id}/brain/changes/{changeID}/undo` | — | BrainChange |
+| POST `/agents/{id}/brain/changes/{changeID}/accept` | — | BrainChange |
+| POST `/agents/{id}/brain/changes/{changeID}/reject` | — | BrainChange |
+| PUT `/pages/{id}/skill` | `{line}` | SkillPage |
+| DELETE `/pages/{id}/skill` | — | 204 |
+| POST `/pages/{id}/skill/approve` | — | SkillPage |
+| GET `/projects/{id}/skills` | — | SkillPage[] |
+
+```ts
+BrainNoteRef = {id, title, revision, bytes: int, updated_at}
+BrainNoteDetail = {id, scope: "common"|"project", project_id: id|null, kind: "core"|"note", title, body, revision, bytes: int, updated_at, revisions: Revision[]}
+BrainCore = {page_id: id|null, body, revision, bytes: int, limit: int, updated_at: int}
+BrainPin = {id, agent_id: id, project_id: id|null, rule: string, pinned_by: id|null, created_at}
+BrainScopeView = {scope: "common"|"project", project_id: id|null, core: BrainCore, pins: BrainPin[], notes: BrainNoteRef[], pending_count: int}
+BrainProjectSummary = {project_id: id, project_key: string, project_name: string, note_count: int, pending_count: int}
+BrainUsageSummary = {jobs: int, turn_jobs: int, total_bytes: int, turn_input: int, turn_cache_write: int, turn_cache_read: int, turn_output: int, turn_tokens: int}
+BrainView = {agent_id: id, common: BrainScopeView|null, project: BrainScopeView|null, projects: BrainProjectSummary[], usage: BrainUsageSummary|null}
+BrainChange = {id, agent_id: id, project_id: id|null, job_id: id|null, issue_id: id|null, issue_key: string, page_id: id|null, target: "core"|"note", action: "add"|"update"|"remove"|"core", status: "applied"|"pending"|"rejected"|"undone", title, reason: string, before_title: string, before_body: string, after_title: string, after_body: string, diff: string, before_revision: int|null, after_revision: int|null, author_id: id|null, decided_by: id|null, decided_at: time|null, created_at}
+SkillPage = {page_id: id, space_id: id, project_id: id|null, title, line: string, revision, approved_revision: int|null, approved: boolean, needs_approval: boolean, updated_at}
+```
+
+- The owner of an agent may read and write its common and project brain parts, pin or unpin core rules, undo applied changes, and accept or reject pending changes. A manager of a project may read that project's brain part and changes only (never the common part).
+- At job handoff, the server composes `prompt` in order: role and rules (`<= 4 KB`), common brain core and note list (`<= 4 KB`), project brain core and note list with a line explaining `brain_read`/`brain_search` (`<= 6 KB`), task with key, title, reason, and last handover (`<= 6 KB`), and up to 30 approved wiki skills (`title` and one-line trigger, with a search hint if more exist). Open messages from authorized people are delivered once as runner inputs in the same handoff (`Message from <name>`) rather than repeated in `prompt` as untrusted data. Oversized layers are cut at line ends with a line naming what was omitted and which tool reads the full text. `setup.instructions` stays in `RunnerJob.instructions`.
+- The server resumes `agent_sessions` only for the same agent, issue, program, and runner when updated within 24 hours; otherwise `session` is empty and `brain.new_session` is `true`.
+- Only active job keys receive the MCP tools `brain_read`, `brain_search`, and `brain_change`. They reach only the job agent's common brain and the job's project brain; `brain_search` matches all query words case-insensitively across those two scopes with title matches first. `brain_change` allows at most 3 changes per job (409 `limit_reached`), requires `issue` to belong to the job's project (403 `forbidden`), rejects notes over 8 KB and cores (including note list) over 4 KB common / 6 KB project (422 `too_large`), forbids changing or removing pinned rules (409 `pinned`), and rejects known secret/private-key patterns (422 `invalid`).
+- If the project allows internet access in the agent shell (`agents_network`), or if the job's issue, a comment on it, or a linked page (or its revisions/comments) contains text from outside the team (GitHub, public form, imported author, non-member, or deleted author), changes from that job are stored as `pending`, are not loaded into prompts, `brain_read`, or `brain_search`, and wait for owner approval.
+- After a clean main turn and final commit/push, if the job ran for at least 3 minutes and at least 1 minute remains before timeout, the runner asks one closing handover and brain turn (timeout 2 minutes, no commit, skipped on stopped/failed jobs). After the closing turn exits, any worktree changes it made are reset to the committed branch head (or reported with a step line if reset fails). Failures in the closing turn never leave a job open or change a finished job to failed.
+- Only managers with a browser session may mark, clear, or approve wiki skills. A skill whose revision changed from outside the team (import, non-member, or agent edit) is not listed until a manager calls `/pages/{id}/skill/approve`. `PageNode` includes optional `skill_line` and `skill_approved`.
 
 ## MCP tools
 

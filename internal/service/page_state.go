@@ -31,6 +31,7 @@ func (s *Service) pageStates(ctx context.Context, q *store.Q, a Actor, nodes ...
 	var next []string
 	for _, n := range nodes {
 		n.Confirmed, n.ReplacedBy = nil, nil
+		n.SkillApproved = n.SkillLine != nil && n.SkillApprovedRevision != nil && *n.SkillApprovedRevision == n.Revision
 		if n.ConfirmedAt != nil && n.ConfirmedRevision != nil {
 			n.Confirmed = &Confirmation{By: n.ConfirmedBy, At: *n.ConfirmedAt, Revision: *n.ConfirmedRevision, Changed: n.Revision > *n.ConfirmedRevision}
 		}

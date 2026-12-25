@@ -72,7 +72,8 @@ type Session interface {
 	Wait() Result
 }
 
-// UsageReporter is optionally implemented by sessions that track running cumulative token totals.
+// UsageReporter is optionally implemented by sessions that can snapshot cumulative
+// token usage while running (for example, to enforce token limits and measure a closing turn's delta).
 type UsageReporter interface {
 	UsageSnapshot() []Usage
 }

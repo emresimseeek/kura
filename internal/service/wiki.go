@@ -46,14 +46,18 @@ type PageNode struct {
 	Confirmed  *Confirmation `db:"-" json:"confirmed" doc:"Null when nobody confirmed the page"`
 	ReplacedBy *Replacement  `db:"-" json:"replaced_by" doc:"Null when the page holds"`
 
-	ConfirmedAt       *int64  `db:"confirmed_at" json:"-"`
-	ConfirmedBy       *string `db:"confirmed_by" json:"-"`
-	ConfirmedRevision *int64  `db:"confirmed_revision" json:"-"`
-	ReplacedByID      *string `db:"replaced_by" json:"-"`
+	SkillLine     *string `db:"skill_line" json:"skill_line,omitempty" doc:"One-line trigger description when marked as a skill"`
+	SkillApproved bool    `db:"-" json:"skill_approved,omitempty" doc:"True when the current revision of a skill page is approved by a manager"`
+
+	ConfirmedAt           *int64  `db:"confirmed_at" json:"-"`
+	ConfirmedBy           *string `db:"confirmed_by" json:"-"`
+	ConfirmedRevision     *int64  `db:"confirmed_revision" json:"-"`
+	ReplacedByID          *string `db:"replaced_by" json:"-"`
+	SkillApprovedRevision *int64  `db:"skill_approved_revision" json:"-"`
 }
 
 const nodeColumns = `pg.id, pg.space_id, pg.parent_id, pg.title, pg.icon, pg.state, pg.rank, pg.archived_at, pg.deleted_at, pg.updated_at, pg.revision, pg.standard_missing,
-	pg.confirmed_at, pg.confirmed_by, pg.confirmed_revision, pg.replaced_by`
+	pg.confirmed_at, pg.confirmed_by, pg.confirmed_revision, pg.replaced_by, pg.skill_line, pg.skill_approved_revision`
 
 // Page is a row of pages.
 type Page struct {
@@ -619,9 +623,23 @@ func (s *Service) savePage(ctx context.Context, q *store.Q, a Actor, sp Space, b
 	changed := p.Title != before.Title || p.Body != before.Body
 	if changed {
 		p.Revision++
+		// A previously approved skill stays approved only when edited by a human member
+		// inside the workspace; imports, agents, or unapproved edits require manager approval.
+		if p.SkillLine != nil && p.SkillApprovedRevision != nil && *p.SkillApprovedRevision == before.Revision {
+			if a.Kind == "human" && a.Via != "import" && a.UserID != "" {
+				var member bool
+				if err := q.Get(ctx, &member, `SELECT EXISTS (SELECT 1 FROM workspace_members WHERE workspace_id = ? AND user_id = ?)`, sp.WorkspaceID, a.UserID); err != nil {
+					return false, err
+				}
+				if member {
+					rev := p.Revision
+					p.SkillApprovedRevision = &rev
+				}
+			}
+		}
 	}
-	if err := q.Exec(ctx, `UPDATE pages SET title = ?, icon = ?, body = ?, state = ?, standard_missing = ?, revision = ?, updated_by = ?, updated_at = ? WHERE id = ?`,
-		p.Title, p.Icon, p.Body, p.State, p.StandardMissing, p.Revision, p.UpdatedBy, p.UpdatedAt, p.ID); err != nil {
+	if err := q.Exec(ctx, `UPDATE pages SET title = ?, icon = ?, body = ?, state = ?, standard_missing = ?, revision = ?, updated_by = ?, updated_at = ?, skill_approved_revision = ? WHERE id = ?`,
+		p.Title, p.Icon, p.Body, p.State, p.StandardMissing, p.Revision, p.UpdatedBy, p.UpdatedAt, p.SkillApprovedRevision, p.ID); err != nil {
 		return false, err
 	}
 	if !changed {
