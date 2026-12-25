@@ -1081,7 +1081,7 @@ Each runner job runs with a temporary API key scoped to the job's one project:
 
 - **Allowed**: read and write issues, comments, links, wiki pages, and its own brain in that one project.
 - **Not allowed**: any other project, deleting anything (no `delete` scope), changing project or workspace settings, and managing members.
-- **Creating issues**: at most 10 issues per job through `create_task` (sub-issues, template subtasks, and `plan` entries all count; further calls return 409 `limit_reached`).
+- **Creating issues**: at most `projects.agents_new_issues` issues per job (default 10, range 0..50; 0 disables creating issues) through `create_task` (sub-issues, template subtasks, and `plan` entries all count; further calls return 409 `limit_reached`).
 - **Issues found on the way (`agents_found`)**:
   - `backlog` (default): issues created without a parent chain to the job's own issue and without a status land in the first `backlog` status. The job key cannot move an issue it created itself out of `backlog` or assign it to an agent (403 `forbidden`), except sub-issues of its own issue and the top agent of the team in a talk.
   - `todo`: complete unrelated issues created during an issue job are planned, assigned to the same agent, and queued behind work assigned by a person (reason `found`).

@@ -133,7 +133,7 @@ func (s *Service) ClaimNext(ctx context.Context, a Actor, projectID string, in C
 		status, code, message := StatusOf(err)
 		// Nothing but the date of the request can be invalid in a claim.
 		if onlyDue(err) || (code == "invalid" && deref(in.DueDate) != "") {
-			return Claim{}, &Error{status, code, issueKey(acc.Project.Key, next.Number) + ": " + message, MissingOf(err)}
+			return Claim{}, &Error{Status: status, Code: code, Message: issueKey(acc.Project.Key, next.Number) + ": " + message, Missing: MissingOf(err)}
 		}
 		if status != http.StatusConflict && status != http.StatusUnprocessableEntity && !errors.Is(err, errNotFound) {
 			return Claim{}, err

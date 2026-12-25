@@ -80,8 +80,14 @@ func ValidateBranchName(name string) error {
 }
 
 // ValidateJobBranch checks that branch is valid, not the default branch, and matches
-// the contract format kura/<lower issue key>.
+// kura/<lower issue key> or a numbered fresh retry branch kura/<lower issue key>-<n> (n >= 2).
 func ValidateJobBranch(branch, issueKey, defaultBranch string) error {
+	return ValidateJobBranchAny(branch, issueKey, defaultBranch, nil)
+}
+
+// ValidateJobBranchAny checks that branch is valid, not the default branch, and matches
+// kura/<lower key> or kura/<lower key>-<n> (n >= 2) for issueKey or any former project key.
+func ValidateJobBranchAny(branch, issueKey, defaultBranch string, formerKeys []string) error {
 	if err := ValidateIssueKey(issueKey); err != nil {
 		return err
 	}
@@ -94,11 +100,52 @@ func ValidateJobBranch(branch, issueKey, defaultBranch string) error {
 	if branch == defaultBranch {
 		return fmt.Errorf("%w: job branch cannot be the default branch", ErrInvalidName)
 	}
-	expected := "kura/" + strings.ToLower(issueKey)
-	if branch != expected {
-		return fmt.Errorf("%w: job branch must be %q, got %q", ErrInvalidName, expected, branch)
+	if matchesJobBranchKey(branch, issueKey) {
+		return nil
 	}
-	return nil
+	if num := issueNumberSuffix(issueKey); num != "" {
+		for _, fk := range formerKeys {
+			cand := fk + "-" + num
+			if ValidateIssueKey(cand) == nil && matchesJobBranchKey(branch, cand) {
+				return nil
+			}
+		}
+	}
+	return fmt.Errorf("%w: job branch %q does not match %q", ErrInvalidName, branch, "kura/"+strings.ToLower(issueKey))
+}
+
+func matchesJobBranchKey(branch, key string) bool {
+	base := "kura/" + strings.ToLower(key)
+	if branch == base {
+		return true
+	}
+	rest, ok := strings.CutPrefix(branch, base+"-")
+	if !ok || rest == "" || rest[0] == '0' {
+		return false
+	}
+	if len(rest) == 1 && rest[0] == '1' {
+		return false
+	}
+	for i := 0; i < len(rest); i++ {
+		if rest[i] < '0' || rest[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func issueNumberSuffix(key string) string {
+	idx := strings.LastIndexByte(key, '-')
+	if idx <= 0 || idx+1 >= len(key) {
+		return ""
+	}
+	num := key[idx+1:]
+	for i := 0; i < len(num); i++ {
+		if num[i] < '0' || num[i] > '9' {
+			return ""
+		}
+	}
+	return num
 }
 
 // ValidateCloneURL accepts only clean https URLs (or http for loopback hosts)

@@ -416,20 +416,21 @@ type claudeSession struct {
 	finishKilled atomic.Bool
 	stopping     atomic.Bool
 
-	mu               sync.Mutex
-	seenResult       bool
-	limitRejected    bool
-	limitUntil       time.Time
-	lastErrOutcome   Outcome
-	lastErrDetail    string
-	lastErrUntil     time.Time
-	mcpWarned        map[string]bool
-	readErr          error
-	toolNames        map[string]string
-	toolStarts       map[string]time.Time
-	lastModelUsage   map[usageKey]Usage
-	pendingAssistant map[string]Usage
-	skipFirstReplay  bool
+	mu                 sync.Mutex
+	seenResult         bool
+	limitRejected      bool
+	limitUntil         time.Time
+	lastErrOutcome     Outcome
+	lastErrDetail      string
+	lastErrUntil       time.Time
+	lastErrSessionFull bool
+	mcpWarned          map[string]bool
+	readErr            error
+	toolNames          map[string]string
+	toolStarts         map[string]time.Time
+	lastModelUsage     map[usageKey]Usage
+	pendingAssistant   map[string]Usage
+	skipFirstReplay    bool
 
 	waitOnce sync.Once
 	result   Result
@@ -693,6 +694,7 @@ func (s *claudeSession) handleLine(line []byte) error {
 		}
 		s.lastErrOutcome = outcome
 		s.lastErrDetail = detail
+		s.lastErrSessionFull = isSessionFullText(msg)
 		if outcome == Limit {
 			s.lastErrUntil = s.limitUntil
 		}
@@ -864,6 +866,7 @@ func (s *claudeSession) handleResult(ev claudeStreamLine, now time.Time) {
 		outcome := classifyClaudeError(ev.Error, msg, s.limitRejected)
 		s.lastErrOutcome = outcome
 		s.lastErrDetail = detail
+		s.lastErrSessionFull = isSessionFullText(ev.Error + " " + msg)
 		if outcome == Limit {
 			s.lastErrUntil = s.limitUntil
 		} else {
@@ -873,6 +876,7 @@ func (s *claudeSession) handleResult(ev claudeStreamLine, now time.Time) {
 		s.lastErrOutcome = ""
 		s.lastErrDetail = ""
 		s.lastErrUntil = time.Time{}
+		s.lastErrSessionFull = false
 		s.limitRejected = false
 		s.limitUntil = time.Time{}
 	}
@@ -936,6 +940,7 @@ func (s *claudeSession) buildResult(waitErr error) Result {
 	lastOutcome := s.lastErrOutcome
 	lastDetail := s.lastErrDetail
 	lastUntil := s.lastErrUntil
+	lastSessionFull := s.lastErrSessionFull
 	readErr := s.readErr
 	s.mu.Unlock()
 
@@ -960,6 +965,7 @@ func (s *claudeSession) buildResult(waitErr error) Result {
 		res.Outcome = lastOutcome
 		res.Detail = lastDetail
 		res.Until = lastUntil
+		res.SessionFull = lastSessionFull
 		return res
 	}
 	if waitErr != nil && !s.finishKilled.Load() {
@@ -969,6 +975,7 @@ func (s *claudeSession) buildResult(waitErr error) Result {
 			outcome = Limit
 		}
 		res.Outcome = outcome
+		res.SessionFull = isSessionFullText(stderr)
 		if outcome == Limit {
 			res.Until = limitUntil
 		}

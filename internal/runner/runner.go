@@ -66,13 +66,15 @@ type pendingEnd struct {
 
 // Runner connects outward to Kura, supervises jobs, and manages repositories and disk space.
 type Runner struct {
-	opts     Options
-	cfg      Config
-	client   *Client
-	repo     *repo.Manager
-	builds   *buildManager
-	log      *slog.Logger
-	instance string
+	opts   Options
+	cfg    Config
+	client *Client
+	repo   *repo.Manager
+	builds *buildManager
+	log    *slog.Logger
+	// worktreeActions holds the IDs of the discard and push actions at work.
+	worktreeActions sync.Map
+	instance        string
 
 	reposDir string
 	workDir  string
@@ -455,6 +457,10 @@ func (r *Runner) applyPollResponse(ctx context.Context, resp PollResponse) bool 
 	r.paused = resp.Paused
 	r.mu.Unlock()
 	r.builds.applyPollConfig(resp.BuildPlaces, resp.BuildOrder)
+	if len(resp.WorktreeActions) > 0 {
+		r.handleWorktreeActions(ctx, resp.WorktreeActions)
+		changed = true
+	}
 
 	for _, s := range resp.Stop {
 		r.mu.Lock()
@@ -940,13 +946,18 @@ func (r *Runner) unpushedWorktreesSnapshot() []UnpushedWorktree {
 		}
 		out = append(out, UnpushedWorktree{
 			IssueKey: rec.IssueKey,
+			Branch:   rec.Branch,
 			Reason:   rec.UnpushedReason,
 			Bytes:    max(0, rec.UnpushedBytes),
+			Commits:  max(0, rec.UnpushedCommits),
 		})
 	}
 	r.wtMu.Unlock()
 	sort.Slice(out, func(i, j int) bool {
-		return out[i].IssueKey < out[j].IssueKey
+		if out[i].IssueKey != out[j].IssueKey {
+			return out[i].IssueKey < out[j].IssueKey
+		}
+		return out[i].Branch < out[j].Branch
 	})
 	if len(out) > maxUnpushedWorktrees {
 		out = out[:maxUnpushedWorktrees]
@@ -1233,11 +1244,16 @@ func (r *Runner) worktreeConflicts(issueKey string) (string, []string) {
 	return rec.MergeSecondParent, slices.Clone(rec.ConflictFiles)
 }
 
-func (r *Runner) setWorktreeConflicts(issueKey string, job Job, secondParent string, files []string) {
+func (r *Runner) setWorktreeConflicts(wtKey string, job Job, secondParent string, files []string) {
 	r.wtMu.Lock()
 	defer r.wtMu.Unlock()
-	rec := r.worktrees[issueKey]
-	rec.IssueKey = issueKey
+	rec := r.worktrees[wtKey]
+	rec.IssueID = job.Issue.ID
+	rec.IssueKey = job.Issue.Key
+	rec.FormerKeys = slices.Clone(job.Issue.FormerKeys)
+	if wtKey != job.Issue.Key {
+		rec.WorktreeKey = wtKey
+	}
 	if job.Repo != nil {
 		rec.RepoName = job.Repo.Name
 		rec.Branch = job.Repo.Branch
@@ -1246,7 +1262,7 @@ func (r *Runner) setWorktreeConflicts(issueKey string, job Job, secondParent str
 	rec.LastJobID = job.ID
 	rec.MergeSecondParent = secondParent
 	rec.ConflictFiles = slices.Clone(files)
-	r.worktrees[issueKey] = rec
+	r.worktrees[wtKey] = rec
 	if err := saveWorktrees(r.stateDir, r.worktrees); err != nil {
 		r.log.Warn("could not save worktree index", "err", err)
 	}
@@ -1334,10 +1350,10 @@ func (r *Runner) cleanupWorktrees(ctx context.Context, forceLimit bool) {
 	removedKeys := make(map[string]bool)
 
 	removeRec := func(rec worktreeRecord) (bool, int64, string, error) {
-		if rec.WorktreeKey != "" {
+		if rec.WorktreeKey != "" && rec.IssueKey != "" && rec.WorktreeKey == rec.IssueKey+"-review" {
 			return r.repo.RemoveReadOnlyWorktree(ctx, rec.WorktreeKey)
 		}
-		return r.repo.RemoveWorktree(ctx, rec.RepoName, rec.IssueKey, rec.Branch, rec.DefaultBranch, rec.BaseOID, rec.RemoteOID)
+		return r.repo.RemoveWorktreeAt(ctx, rec.RepoName, rec.IssueKey, rec.storageKey(), rec.Branch, rec.DefaultBranch, rec.BaseOID, rec.RemoteOID, rec.FormerKeys)
 	}
 
 	// Pass 1: remove finished worktrees older than WorktreeDays.
@@ -1370,11 +1386,13 @@ func (r *Runner) cleanupWorktrees(ctx context.Context, forceLimit bool) {
 					size = sz
 				}
 			}
-			if reason != rec.UnpushedReason || size != rec.UnpushedBytes {
+			commits := r.repo.CountUnpushedCommits(ctx, rec.RepoName, rec.IssueKey, rec.Branch, rec.DefaultBranch, rec.BaseOID, rec.RemoteOID, rec.FormerKeys)
+			if reason != rec.UnpushedReason || size != rec.UnpushedBytes || commits != rec.UnpushedCommits {
 				r.wtMu.Lock()
 				if cur, exists := r.worktrees[key]; exists {
 					cur.UnpushedReason = reason
 					cur.UnpushedBytes = size
+					cur.UnpushedCommits = commits
 					r.worktrees[key] = cur
 					changed = true
 				}
@@ -1432,11 +1450,13 @@ func (r *Runner) cleanupWorktrees(ctx context.Context, forceLimit bool) {
 						szBytes = sz
 					}
 				}
-				if reason != rec.UnpushedReason || szBytes != rec.UnpushedBytes {
+				commits := r.repo.CountUnpushedCommits(ctx, rec.RepoName, rec.IssueKey, rec.Branch, rec.DefaultBranch, rec.BaseOID, rec.RemoteOID, rec.FormerKeys)
+				if reason != rec.UnpushedReason || szBytes != rec.UnpushedBytes || commits != rec.UnpushedCommits {
 					r.wtMu.Lock()
 					if cur, exists := r.worktrees[key]; exists {
 						cur.UnpushedReason = reason
 						cur.UnpushedBytes = szBytes
+						cur.UnpushedCommits = commits
 						r.worktrees[key] = cur
 						changed = true
 					}

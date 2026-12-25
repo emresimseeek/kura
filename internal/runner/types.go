@@ -13,6 +13,7 @@ const (
 	OutcomeLimit     = "limit"
 	OutcomeTime      = "time"
 	OutcomeStopped   = "stopped"
+	OutcomeWaiting   = "waiting"
 )
 
 // Project rights levels from the server contract.
@@ -77,8 +78,25 @@ type RunningJob struct {
 // UnpushedWorktree reports a worktree holding local changes or commits not pushed yet.
 type UnpushedWorktree struct {
 	IssueKey string `json:"issue_key"`
+	Branch   string `json:"branch,omitempty"`
 	Reason   string `json:"reason"`
 	Bytes    int64  `json:"bytes"`
+	Commits  int    `json:"commits,omitempty"`
+}
+
+// WorktreeAction requests discarding or pushing an unpushed worktree.
+type WorktreeAction struct {
+	ID       string `json:"id"`
+	IssueKey string `json:"issue_key"`
+	Branch   string `json:"branch,omitempty"`
+	Commits  int    `json:"commits,omitempty"`
+	Action   string `json:"action"`
+}
+
+// WorktreeActionResult reports the outcome of a WorktreeAction.
+type WorktreeActionResult struct {
+	OK     bool   `json:"ok"`
+	Detail string `json:"detail,omitempty"`
 }
 
 // PollRequest is sent to POST /api/v1/runner/poll.
@@ -98,13 +116,14 @@ type PollRequest struct {
 
 // PollResponse is returned by POST /api/v1/runner/poll.
 type PollResponse struct {
-	Jobs        []Job               `json:"jobs"`
-	Inputs      []JobInputs         `json:"inputs"`
-	Stop        []StopItem          `json:"stop"`
-	MaxJobs     int                 `json:"max_jobs"`
-	Paused      bool                `json:"paused"`
-	BuildPlaces int                 `json:"build_places,omitempty"`
-	BuildOrder  map[string][]string `json:"build_order,omitempty"`
+	Jobs            []Job               `json:"jobs"`
+	Inputs          []JobInputs         `json:"inputs"`
+	Stop            []StopItem          `json:"stop"`
+	MaxJobs         int                 `json:"max_jobs"`
+	Paused          bool                `json:"paused"`
+	BuildPlaces     int                 `json:"build_places,omitempty"`
+	BuildOrder      map[string][]string `json:"build_order,omitempty"`
+	WorktreeActions []WorktreeAction    `json:"worktree_actions,omitempty"`
 }
 
 // JobInputs groups pending messages for a running job.
@@ -149,10 +168,11 @@ type Job struct {
 
 // JobIssue describes the issue for a job.
 type JobIssue struct {
-	ID    string `json:"id"`
-	Key   string `json:"key"`
-	Title string `json:"title"`
-	URL   string `json:"url"`
+	ID         string   `json:"id"`
+	Key        string   `json:"key"`
+	FormerKeys []string `json:"former_keys,omitempty"`
+	Title      string   `json:"title"`
+	URL        string   `json:"url"`
 }
 
 // JobProject describes project settings relevant to a job.
@@ -164,6 +184,7 @@ type JobProject struct {
 	BuildSetup   string            `json:"build_setup,omitempty"`
 	BuildEnv     map[string]string `json:"build_env,omitempty"`
 	Internet     string            `json:"internet"`
+	LeakAllow    []string          `json:"leak_allow,omitempty"`
 }
 
 // JobAgent describes the agent identity for a job.
@@ -225,6 +246,7 @@ type EndRequest struct {
 	Attempt     int             `json:"attempt"`
 	Outcome     string          `json:"outcome"`
 	Detail      string          `json:"detail"`
+	WaitCause   string          `json:"wait_cause,omitempty"`
 	Until       *int64          `json:"until,omitempty"`
 	Usage       []program.Usage `json:"usage"`
 	SessionFull bool            `json:"session_full,omitempty"`

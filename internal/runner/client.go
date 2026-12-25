@@ -262,3 +262,53 @@ func (c *Client) PullRequest(ctx context.Context, jobID string, req PullRequestR
 	err := c.post(ctx, "/jobs/"+url.PathEscape(jobID)+"/pull-request", true, callTimeout, req, &out)
 	return out, err
 }
+
+// WorktreeGitToken requests a short-lived push token for a worktree push action.
+func (c *Client) WorktreeGitToken(ctx context.Context, actionID string) (GitTokenResponse, error) {
+	var out GitTokenResponse
+	err := c.post(ctx, "/worktrees/"+url.PathEscape(actionID)+"/git", true, callTimeout, struct{}{}, &out)
+	return out, err
+}
+
+// ReportWorktreeAction sends the result of a worktree discard or push action.
+func (c *Client) ReportWorktreeAction(ctx context.Context, actionID string, req WorktreeActionResult) error {
+	return c.post(ctx, "/worktrees/"+url.PathEscape(actionID)+"/result", true, callTimeout, req, nil)
+}
+
+// HasOpenQuestion reports whether the issue for this job attempt currently has an open question.
+func (c *Client) HasOpenQuestion(ctx context.Context, jobID string, attempt int) (bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	target, err := c.endpoint(fmt.Sprintf("/jobs/%s/open-question?attempt=%d", url.PathEscape(jobID), attempt))
+	if err != nil {
+		return false, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+	if err != nil {
+		return false, err
+	}
+	req.Header.Set("Accept", "application/json")
+	if c.version != "" {
+		req.Header.Set("User-Agent", "kura-runner/"+c.version)
+	}
+	req.Header.Set("Authorization", "Bearer "+c.token)
+	res, err := c.http.Do(req)
+	if err != nil {
+		return false, err
+	}
+	defer res.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(res.Body, maxResponseBytes))
+	if err != nil {
+		return false, err
+	}
+	if res.StatusCode >= 400 {
+		return false, &APIError{Status: res.StatusCode}
+	}
+	var out struct {
+		Open bool `json:"open"`
+	}
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return false, err
+	}
+	return out.Open, nil
+}

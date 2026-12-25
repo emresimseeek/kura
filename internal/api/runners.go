@@ -42,6 +42,27 @@ func registerRunners(r *router) {
 	action(r, "DELETE", "/runners/{id}", "Delete a runner", func(ctx context.Context, a service.Actor, in *IDPath) error {
 		return r.s.DeleteRunner(ctx, a, in.ID)
 	})
+	route(r, "GET", "/runners/{id}/worktrees/actions", "List worktree actions of a runner", func(ctx context.Context, a service.Actor, in *IDPath) ([]service.RunnerWorktreeAction, error) {
+		return r.s.ListRunnerWorktreeActions(ctx, a, in.ID)
+	})
+	route(r, "POST", "/runners/{id}/worktrees/{key}/discard", "Discard an unpushed worktree after confirmation", func(ctx context.Context, a service.Actor, in *struct {
+		ID   string `path:"id"`
+		Key  string `path:"key"`
+		Body service.DiscardWorktreeInput
+	}) (service.RunnerWorktreeAction, error) {
+		return r.s.DiscardRunnerWorktree(ctx, a, in.ID, in.Key, in.Body)
+	})
+	route(r, "POST", "/runners/{id}/worktrees/{key}/push", "Push an unpushed worktree when project rights allow it", func(ctx context.Context, a service.Actor, in *struct {
+		ID   string `path:"id"`
+		Key  string `path:"key"`
+		Body *service.PushWorktreeInput
+	}) (service.RunnerWorktreeAction, error) {
+		var body service.PushWorktreeInput
+		if in.Body != nil {
+			body = *in.Body
+		}
+		return r.s.PushRunnerWorktree(ctx, a, in.ID, in.Key, body)
+	})
 
 	route(r, "GET", "/agents/{id}/setup", "Get the setup of an agent", func(ctx context.Context, a service.Actor, in *IDPath) (*service.AgentSetup, error) {
 		return r.s.AgentSetup(ctx, a, in.ID)
@@ -55,6 +76,22 @@ func registerRunners(r *router) {
 
 	route(r, "GET", "/issues/{issue}/jobs", "List jobs of an issue", func(ctx context.Context, a service.Actor, in *IssuePath) ([]service.AgentJob, error) {
 		return r.s.IssueJobs(ctx, a, in.Issue)
+	})
+	route(r, "GET", "/agents/{id}/jobs", "List jobs of an agent", func(ctx context.Context, a service.Actor, in *struct {
+		IDPath
+		State  string `query:"state" doc:"Optional comma-separated job states"`
+		Cursor string `query:"cursor" doc:"Cursor from the previous page"`
+		Limit  int    `query:"limit" default:"50" doc:"Max jobs to return (1 to 100)"`
+	}) (service.JobsPage, error) {
+		return r.s.AgentJobs(ctx, a, in.ID, service.JobsQuery{State: in.State, Cursor: in.Cursor, Limit: in.Limit})
+	})
+	route(r, "GET", "/projects/{id}/jobs", "List jobs of a project", func(ctx context.Context, a service.Actor, in *struct {
+		IDPath
+		State  string `query:"state" doc:"Optional comma-separated job states"`
+		Cursor string `query:"cursor" doc:"Cursor from the previous page"`
+		Limit  int    `query:"limit" default:"50" doc:"Max jobs to return (1 to 100)"`
+	}) (service.JobsPage, error) {
+		return r.s.ProjectJobs(ctx, a, in.ID, service.JobsQuery{State: in.State, Cursor: in.Cursor, Limit: in.Limit})
 	})
 	route(r, "GET", "/jobs/{id}", "Get a job", func(ctx context.Context, a service.Actor, in *IDPath) (service.AgentJob, error) {
 		return r.s.Job(ctx, a, in.ID)
@@ -74,8 +111,15 @@ func registerRunners(r *router) {
 	route(r, "POST", "/jobs/{id}/stop", "Stop a job", func(ctx context.Context, a service.Actor, in *IDPath) (service.AgentJob, error) {
 		return r.s.StopJob(ctx, a, in.ID)
 	})
-	route(r, "POST", "/jobs/{id}/retry", "Retry a job", func(ctx context.Context, a service.Actor, in *IDPath) (service.AgentJob, error) {
-		return r.s.RetryJob(ctx, a, in.ID)
+	route(r, "POST", "/jobs/{id}/retry", "Retry a job", func(ctx context.Context, a service.Actor, in *struct {
+		IDPath
+		Body *service.RetryJobInput
+	}) (service.AgentJob, error) {
+		var body service.RetryJobInput
+		if in.Body != nil {
+			body = *in.Body
+		}
+		return r.s.RetryJobWith(ctx, a, in.ID, body)
 	})
 
 	// Runner's API.
@@ -126,6 +170,21 @@ func registerRunners(r *router) {
 		Body service.RunnerPullRequestInput
 	}) (service.RunnerPullRequestOutput, error) {
 		return r.s.RunnerPullRequest(ctx, ra, in.ID, in.Body)
+	})
+	runnerRoute(r, http.MethodGet, "/runner/jobs/{id}/open-question", "Check if a job's issue has an open question", 0, func(ctx context.Context, ra service.RunnerActor, in *struct {
+		IDPath
+		Attempt int64 `query:"attempt"`
+	}) (service.RunnerOpenQuestionOutput, error) {
+		return r.s.RunnerHasOpenQuestion(ctx, ra, in.ID, in.Attempt)
+	})
+	runnerRoute(r, http.MethodPost, "/runner/worktrees/{id}/git", "Mint a push token for a worktree action", maxJSON, func(ctx context.Context, ra service.RunnerActor, in *IDPath) (service.RunnerGitTokenOutput, error) {
+		return r.s.RunnerWorktreeGitToken(ctx, ra, in.ID)
+	})
+	runnerRoute(r, http.MethodPost, "/runner/worktrees/{id}/result", "Report the outcome of a worktree action", maxJSON, func(ctx context.Context, ra service.RunnerActor, in *struct {
+		IDPath
+		Body service.RunnerWorktreeActionResultInput
+	}) (struct{}, error) {
+		return struct{}{}, r.s.RunnerWorktreeActionResult(ctx, ra, in.ID, in.Body)
 	})
 
 	registerTeam(r)

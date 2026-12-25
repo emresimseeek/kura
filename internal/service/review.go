@@ -377,7 +377,9 @@ func (s *Service) afterStatusToReview(ctx context.Context, q *store.Q, a Actor, 
 	if err != nil {
 		return err
 	}
-	if branch != "kura/"+strings.ToLower(issueKey(p.Key, is.Number)) {
+	if ok, err := isValidIssueBranch(ctx, q, p, is.Number, branch); err != nil {
+		return err
+	} else if !ok {
 		branch = ""
 	}
 	if err := q.Insert(ctx, "agent_jobs", "id, agent_id, issue_id, project_id, runner_id, program, reason, state, attempt, detail, branch, head_sha, created_at",

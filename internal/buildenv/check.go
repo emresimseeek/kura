@@ -8,6 +8,8 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+
+	"github.com/emresimseeek/kura/internal/leak"
 )
 
 const (
@@ -47,27 +49,6 @@ var blockedPrefixes = []string{
 	"GPG_",
 	"SSL_CERT_",
 	"NPM_CONFIG_",
-}
-
-var secretPatterns = []*regexp.Regexp{
-	regexp.MustCompile(`-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----`),
-	regexp.MustCompile(`\bkura_(?:runner_|pair_)?[A-Za-z0-9_-]{20,}`),
-	regexp.MustCompile(`\bwhsec_[A-Za-z0-9_-]{20,}`),
-	regexp.MustCompile(`\bsk-(?:ant-|proj-|live-|test-)?[A-Za-z0-9_-]{20,}`),
-	regexp.MustCompile(`\brk_live_[A-Za-z0-9]{16,}`),
-	regexp.MustCompile(`\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}`),
-	regexp.MustCompile(`\bgithub_pat_[A-Za-z0-9_]{20,}`),
-	regexp.MustCompile(`\bglpat-[A-Za-z0-9_-]{16,}`),
-	regexp.MustCompile(`\b(?:AKIA|ASIA)[0-9A-Z]{16}\b`),
-	regexp.MustCompile(`\bAIza[0-9A-Za-z_-]{30,}`),
-	regexp.MustCompile(`\bxox[baprs]-[0-9A-Za-z-]{10,}`),
-	regexp.MustCompile(`\bnpm_[A-Za-z0-9]{20,}`),
-	regexp.MustCompile(`\bpypi-[A-Za-z0-9_-]{20,}`),
-	regexp.MustCompile(`\bhf_[A-Za-z0-9]{20,}`),
-	regexp.MustCompile(`\bdop_v1_[a-f0-9]{32,}`),
-	regexp.MustCompile(`\bSG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{20,}`),
-	// Signed web tokens (JWT).
-	regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}`),
 }
 
 var urlRe = regexp.MustCompile(`(?i)\b(?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|redis(?:s)?|sqlserver|amqps?|https?)://[^\s"'` + "`" + `<>]+`)
@@ -121,10 +102,8 @@ func CheckValue(name, value string) error {
 	if strings.ContainsRune(value, 0) {
 		return fmt.Errorf("env variable %q must not contain NUL bytes", name)
 	}
-	for _, re := range secretPatterns {
-		if re.MatchString(value) {
-			return fmt.Errorf("env variable %q looks like a real secret, token or private key; use dummy values only", name)
-		}
+	if leak.ScanText(value) != "" {
+		return fmt.Errorf("env variable %q looks like a real secret, token or private key; use dummy values only", name)
 	}
 	for _, raw := range urlRe.FindAllString(value, -1) {
 		u, err := url.Parse(raw)
