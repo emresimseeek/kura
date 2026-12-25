@@ -27,7 +27,7 @@ type Issue struct {
 	SprintID     *string  `db:"sprint_id" json:"sprint_id"`
 	RepoID       *string  `db:"repo_id" json:"repo_id" doc:"Connected repository chosen for runner jobs. null uses the automatic choice"`
 	RepoNone     bool     `db:"repo_none" json:"repo_none" doc:"True when this issue intentionally uses no repository (research, wiki, decision)"`
-	ActiveBranch string   `db:"active_branch" json:"active_branch" doc:"Branch of the newest job on this issue, or empty"`
+	ActiveBranch string   `db:"active_branch" json:"active_branch" doc:"Branch of the newest job on this issue. Empty without one and in lists"`
 	Title        string   `db:"title" json:"title"`
 	Description  string   `db:"description" json:"-"`
 	Priority     string   `db:"priority" json:"priority" enum:"none,low,medium,high,urgent"`
@@ -178,7 +178,6 @@ const issueColumns = `i.id, i.project_id, i.number, p.key || '-' || i.number AS 
 	(SELECT COUNT(*) FROM comments c WHERE c.issue_id = i.id AND c.body <> '') AS comment_count,
 	(SELECT COUNT(*) FROM issues c WHERE c.parent_id = i.id AND c.deleted_at IS NULL) AS child_count,
 	(SELECT COUNT(c.resolved_at) FROM issues c WHERE c.parent_id = i.id AND c.deleted_at IS NULL) AS child_done_count,
-	COALESCE((SELECT j.branch FROM agent_jobs j WHERE j.issue_id = i.id AND j.branch <> '' ORDER BY j.id DESC LIMIT 1), '') AS active_branch,
 	EXISTS (SELECT 1 FROM issue_links l JOIN issues b ON b.id = l.source_id
 		WHERE l.target_id = i.id AND l.kind = 'blocks' AND b.resolved_at IS NULL AND b.deleted_at IS NULL) AS blocked`
 
@@ -251,7 +250,9 @@ func (s *Service) shownIssue(ctx context.Context, q *store.Q, a Actor, id string
 // loadIssue loads one issue with its description, without checking access.
 func loadIssue(ctx context.Context, q *store.Q, id string) (Issue, error) {
 	var is Issue
-	err := q.Get(ctx, &is, `SELECT `+issueColumns+`, i.description, i.imported_name FROM issues i JOIN projects p ON p.id = i.project_id WHERE i.id = ?`, id)
+	err := q.Get(ctx, &is, `SELECT `+issueColumns+`, i.description, i.imported_name,
+		COALESCE((SELECT j.branch FROM agent_jobs j WHERE j.issue_id = i.id AND j.branch <> '' ORDER BY j.id DESC LIMIT 1), '') AS active_branch
+		FROM issues i JOIN projects p ON p.id = i.project_id WHERE i.id = ?`, id)
 	is.decode()
 	return is, orNotFound(err)
 }

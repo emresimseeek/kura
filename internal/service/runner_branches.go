@@ -61,6 +61,28 @@ func isValidIssueBranch(ctx context.Context, q *store.Q, p Project, issueNum int
 	return false, nil
 }
 
+// lastIssueBranch returns the branch that the newest job of an issue worked on in repoID, or "".
+func lastIssueBranch(ctx context.Context, q *store.Q, projectID, issueID, repoID, issueK string) (string, error) {
+	var branch string
+	if err := q.Get(ctx, &branch, `SELECT branch FROM agent_jobs WHERE issue_id = ? AND branch LIKE 'kura/%' AND (repo_id IS NULL OR repo_id = ?)
+		ORDER BY id DESC LIMIT 1`, issueID, repoID); store.NotFound(err) {
+		return "", nil
+	} else if err != nil {
+		return "", err
+	}
+	_, num, _ := strings.Cut(issueK, "-")
+	number, err := strconv.ParseInt(num, 10, 64)
+	if err != nil {
+		return "", nil
+	}
+	var p Project
+	p.ID, p.Key = projectID, strings.TrimSuffix(issueK, "-"+num)
+	if ok, err := isValidIssueBranch(ctx, q, p, number, branch); err != nil || !ok {
+		return "", err
+	}
+	return branch, nil
+}
+
 func nextIssueBranch(ctx context.Context, q *store.Q, p Project, is Issue) (string, error) {
 	base := "kura/" + strings.ToLower(issueKey(p.Key, is.Number))
 	var existing []string

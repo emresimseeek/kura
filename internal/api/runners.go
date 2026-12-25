@@ -53,10 +53,15 @@ func registerRunners(r *router) {
 		return r.s.DiscardRunnerWorktree(ctx, a, in.ID, in.Key, in.Body)
 	})
 	route(r, "POST", "/runners/{id}/worktrees/{key}/push", "Push an unpushed worktree when project rights allow it", func(ctx context.Context, a service.Actor, in *struct {
-		ID  string `path:"id"`
-		Key string `path:"key"`
+		ID   string `path:"id"`
+		Key  string `path:"key"`
+		Body *service.PushWorktreeInput
 	}) (service.RunnerWorktreeAction, error) {
-		return r.s.PushRunnerWorktree(ctx, a, in.ID, in.Key)
+		var body service.PushWorktreeInput
+		if in.Body != nil {
+			body = *in.Body
+		}
+		return r.s.PushRunnerWorktree(ctx, a, in.ID, in.Key, body)
 	})
 
 	route(r, "GET", "/agents/{id}/setup", "Get the setup of an agent", func(ctx context.Context, a service.Actor, in *IDPath) (*service.AgentSetup, error) {

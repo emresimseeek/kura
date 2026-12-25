@@ -28,13 +28,23 @@ type Finding struct {
 type rule struct {
 	kind string
 	re   *regexp.Regexp
+	// random keeps ordinary names such as kura_backup_before_upgrade or sk-chase-dot-before
+	// out of patterns whose prefix alone is common; nil takes every match.
+	random func(string) bool
+}
+
+func hasDigit(s string) bool { return strings.ContainsAny(s, "0123456789") }
+
+func hasDigitAndUpper(s string) bool {
+	return hasDigit(s) && strings.ContainsAny(s, "ABCDEFGHIJKLMNOPQRSTUVWXYZ")
 }
 
 var valueRules = []rule{
 	{kind: "private key block", re: regexp.MustCompile(`-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----`)},
-	{kind: "kura token", re: regexp.MustCompile(`\bkura_(?:runner_|pair_)?[A-Za-z0-9_-]{20,}`)},
+	{kind: "kura token", re: regexp.MustCompile(`\bkura_(?:runner|pair|err)_[A-Za-z0-9_-]{20,}`), random: hasDigit},
+	{kind: "kura token", re: regexp.MustCompile(`\bkura_[A-Za-z0-9_-]{20,}`), random: hasDigitAndUpper},
 	{kind: "webhook secret", re: regexp.MustCompile(`\bwhsec_[A-Za-z0-9_-]{20,}`)},
-	{kind: "API key", re: regexp.MustCompile(`\bsk-(?:ant-|proj-|live-|test-)?[A-Za-z0-9_-]{20,}`)},
+	{kind: "API key", re: regexp.MustCompile(`\bsk-(?:ant-|proj-|live-|test-)?[A-Za-z0-9_-]{20,}`), random: hasDigit},
 	{kind: "API key", re: regexp.MustCompile(`\brk_live_[A-Za-z0-9]{16,}`)},
 	{kind: "GitHub token", re: regexp.MustCompile(`\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}`)},
 	{kind: "GitHub token", re: regexp.MustCompile(`\bgithub_pat_[A-Za-z0-9_]{20,}`)},
@@ -43,6 +53,7 @@ var valueRules = []rule{
 	{kind: "API key", re: regexp.MustCompile(`\bAIza[0-9A-Za-z_-]{30,}`)},
 	{kind: "Slack token", re: regexp.MustCompile(`\bxox[baprs]-[0-9A-Za-z-]{10,}`)},
 	{kind: "npm token", re: regexp.MustCompile(`\bnpm_[A-Za-z0-9]{20,}`)},
+	{kind: "npm login", re: regexp.MustCompile(`(?i)_(?:authToken|auth|password)\s*=\s*["']?[A-Za-z0-9+/=_-]{16,}`)},
 	{kind: "PyPI token", re: regexp.MustCompile(`\bpypi-[A-Za-z0-9_-]{20,}`)},
 	{kind: "Hugging Face token", re: regexp.MustCompile(`\bhf_[A-Za-z0-9]{20,}`)},
 	{kind: "DigitalOcean token", re: regexp.MustCompile(`\bdop_v1_[a-f0-9]{32,}`)},
@@ -62,8 +73,16 @@ func ScanLine(line string) string {
 		return ""
 	}
 	for _, r := range valueRules {
-		if r.re.MatchString(line) {
-			return r.kind
+		if r.random == nil {
+			if r.re.MatchString(line) {
+				return r.kind
+			}
+			continue
+		}
+		for _, m := range r.re.FindAllString(line, -1) {
+			if r.random(m) {
+				return r.kind
+			}
 		}
 	}
 	return ""
@@ -103,7 +122,6 @@ var sensitiveExactPaths = []string{
 }
 
 var sensitiveBaseNames = map[string]bool{
-	".npmrc":                               true,
 	".netrc":                               true,
 	".pypirc":                              true,
 	".dockercfg":                           true,

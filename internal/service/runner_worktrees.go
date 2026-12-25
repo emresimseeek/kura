@@ -4,8 +4,14 @@ import (
 	"context"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/emresimseeek/kura/internal/store"
+)
+
+const (
+	worktreeActionLife   = time.Hour
+	worktreeActionResend = 2 * time.Minute
 )
 
 // RunnerWorktreeAction records a confirmed owner action on an unpushed worktree.
@@ -13,6 +19,8 @@ type RunnerWorktreeAction struct {
 	ID          string  `db:"id" json:"id"`
 	RunnerID    string  `db:"runner_id" json:"runner_id"`
 	IssueKey    string  `db:"issue_key" json:"issue_key"`
+	Branch      string  `db:"branch" json:"branch"`
+	Commits     int     `db:"commits" json:"commits"`
 	Action      string  `db:"action" json:"action" enum:"discard,push"`
 	State       string  `db:"state" json:"state" enum:"queued,sent,done,failed"`
 	Detail      string  `db:"detail" json:"detail"`
@@ -23,15 +31,23 @@ type RunnerWorktreeAction struct {
 
 // RunnerWorktreeActionRef is delivered to the runner inside /runner/poll.
 type RunnerWorktreeActionRef struct {
-	ID       string `json:"id"`
-	IssueKey string `json:"issue_key"`
-	Action   string `json:"action"`
+	ID       string `db:"id" json:"id"`
+	IssueKey string `db:"issue_key" json:"issue_key"`
+	Branch   string `db:"branch" json:"branch,omitempty"`
+	Commits  int    `db:"commits" json:"commits,omitempty"`
+	Action   string `db:"action" json:"action"`
 }
 
 // DiscardWorktreeInput confirms irreversible deletion of an unpushed worktree.
 type DiscardWorktreeInput struct {
 	ConfirmIssueKey string `json:"confirm_issue_key"`
 	ConfirmCommits  int    `json:"confirm_commits"`
+	Branch          string `json:"branch,omitempty" doc:"Branch of the worktree. Needed when the issue has more than one"`
+}
+
+// PushWorktreeInput names the worktree to push.
+type PushWorktreeInput struct {
+	Branch string `json:"branch,omitempty" doc:"Branch of the worktree. Needed when the issue has more than one"`
 }
 
 // RunnerWorktreeActionResultInput is posted by the runner when an action finishes.
@@ -53,12 +69,12 @@ func (s *Service) ListRunnerWorktreeActions(ctx context.Context, a Actor, runner
 		return nil, err
 	}
 	out := []RunnerWorktreeAction{}
-	err := q.Select(ctx, &out, `SELECT id, runner_id, issue_key, action, state, detail, requested_by, created_at, updated_at
+	err := q.Select(ctx, &out, `SELECT id, runner_id, issue_key, branch, commits, action, state, detail, requested_by, created_at, updated_at
 		FROM runner_worktree_actions WHERE runner_id = ? ORDER BY id DESC LIMIT 50`, runnerID)
 	return out, err
 }
 
-func (s *Service) findRunnerUnpushed(ctx context.Context, q *store.Q, ownerID, runnerID, issueKey string) (Runner, UnpushedWorktree, error) {
+func (s *Service) findRunnerUnpushed(ctx context.Context, q *store.Q, ownerID, runnerID, issueKey, branch string) (Runner, UnpushedWorktree, error) {
 	r, err := s.loadRunner(ctx, q, runnerID)
 	if err != nil {
 		return r, UnpushedWorktree{}, err
@@ -66,12 +82,20 @@ func (s *Service) findRunnerUnpushed(ctx context.Context, q *store.Q, ownerID, r
 	if r.UserID != ownerID {
 		return r, UnpushedWorktree{}, errNotFound
 	}
+	var found []UnpushedWorktree
 	for _, u := range r.UnpushedWorktrees {
-		if strings.EqualFold(u.IssueKey, issueKey) {
-			return r, u, nil
+		if strings.EqualFold(u.IssueKey, issueKey) && (branch == "" || u.Branch == branch) {
+			found = append(found, u)
 		}
 	}
-	return r, UnpushedWorktree{}, errNotFound
+	switch len(found) {
+	case 0:
+		return r, UnpushedWorktree{}, errNotFound
+	case 1:
+		return r, found[0], nil
+	default:
+		return r, UnpushedWorktree{}, invalid("This issue has more than one worktree; name the branch")
+	}
 }
 
 func (s *Service) checkIssueNotRunningOnRunner(ctx context.Context, q *store.Q, runnerID, key string) error {
@@ -106,7 +130,7 @@ func (s *Service) DiscardRunnerWorktree(ctx context.Context, a Actor, runnerID, 
 		if err := q.Lock(ctx, "runners", runnerID); err != nil {
 			return err
 		}
-		_, entry, err := s.findRunnerUnpushed(ctx, q, a.UserID, runnerID, issueKey)
+		_, entry, err := s.findRunnerUnpushed(ctx, q, a.UserID, runnerID, issueKey, in.Branch)
 		if err != nil {
 			return err
 		}
@@ -118,12 +142,12 @@ func (s *Service) DiscardRunnerWorktree(ctx context.Context, a Actor, runnerID, 
 		}
 		now := s.clock().UnixMilli()
 		id := store.NewID()
-		if err := q.Insert(ctx, "runner_worktree_actions", "id, runner_id, issue_key, action, state, detail, requested_by, created_at, updated_at",
-			id, runnerID, entry.IssueKey, "discard", "queued", "", a.UserID, now, now); err != nil {
+		if err := q.Insert(ctx, "runner_worktree_actions", "id, runner_id, issue_key, branch, commits, action, state, detail, requested_by, created_at, updated_at",
+			id, runnerID, entry.IssueKey, entry.Branch, entry.Commits, "discard", "queued", "", a.UserID, now, now); err != nil {
 			return err
 		}
 		out = RunnerWorktreeAction{
-			ID: id, RunnerID: runnerID, IssueKey: entry.IssueKey, Action: "discard",
+			ID: id, RunnerID: runnerID, IssueKey: entry.IssueKey, Branch: entry.Branch, Commits: entry.Commits, Action: "discard",
 			State: "queued", RequestedBy: &a.UserID, CreatedAt: now, UpdatedAt: now,
 		}
 		s.wakeRunners(q, runnerID)
@@ -133,7 +157,7 @@ func (s *Service) DiscardRunnerWorktree(ctx context.Context, a Actor, runnerID, 
 }
 
 // PushRunnerWorktree queues pushing committed local work when project rights allow it.
-func (s *Service) PushRunnerWorktree(ctx context.Context, a Actor, runnerID, issueKey string) (RunnerWorktreeAction, error) {
+func (s *Service) PushRunnerWorktree(ctx context.Context, a Actor, runnerID, issueKey string, in PushWorktreeInput) (RunnerWorktreeAction, error) {
 	var out RunnerWorktreeAction
 	if err := a.Person(); err != nil {
 		return out, err
@@ -143,7 +167,7 @@ func (s *Service) PushRunnerWorktree(ctx context.Context, a Actor, runnerID, iss
 		return out, invalid("Issue key is required")
 	}
 	err := s.DB.Tx(ctx, func(q *store.Q) error {
-		is, acc, err := s.issue(ctx, q, a, issueKey, canWrite)
+		_, acc, err := s.issue(ctx, q, a, issueKey, canWrite)
 		if err != nil {
 			return err
 		}
@@ -153,7 +177,7 @@ func (s *Service) PushRunnerWorktree(ctx context.Context, a Actor, runnerID, iss
 		if err := q.Lock(ctx, "runners", runnerID); err != nil {
 			return err
 		}
-		_, entry, err := s.findRunnerUnpushed(ctx, q, a.UserID, runnerID, issueKey)
+		_, entry, err := s.findRunnerUnpushed(ctx, q, a.UserID, runnerID, issueKey, in.Branch)
 		if err != nil {
 			return err
 		}
@@ -162,28 +186,39 @@ func (s *Service) PushRunnerWorktree(ctx context.Context, a Actor, runnerID, iss
 		}
 		now := s.clock().UnixMilli()
 		id := store.NewID()
-		if err := q.Insert(ctx, "runner_worktree_actions", "id, runner_id, issue_key, action, state, detail, requested_by, created_at, updated_at",
-			id, runnerID, entry.IssueKey, "push", "queued", "", a.UserID, now, now); err != nil {
+		if err := q.Insert(ctx, "runner_worktree_actions", "id, runner_id, issue_key, branch, commits, action, state, detail, requested_by, created_at, updated_at",
+			id, runnerID, entry.IssueKey, entry.Branch, entry.Commits, "push", "queued", "", a.UserID, now, now); err != nil {
 			return err
 		}
 		out = RunnerWorktreeAction{
-			ID: id, RunnerID: runnerID, IssueKey: entry.IssueKey, Action: "push",
+			ID: id, RunnerID: runnerID, IssueKey: entry.IssueKey, Branch: entry.Branch, Commits: entry.Commits, Action: "push",
 			State: "queued", RequestedBy: &a.UserID, CreatedAt: now, UpdatedAt: now,
 		}
-		_ = is
 		s.wakeRunners(q, runnerID)
 		return s.audit(ctx, q, a, "runner.worktree_push", "runner", runnerID, map[string]any{"issue_key": entry.IssueKey, "commits": entry.Commits})
 	})
 	return out, err
 }
 
-func claimQueuedWorktreeActions(ctx context.Context, q *store.Q, runnerID string, now int64) ([]RunnerWorktreeActionRef, error) {
+// claimWorktreeActions hands out waiting actions, and again those that nothing was heard of.
+// An action that no runner took within an hour ends, so that it does not surprise anybody later.
+func claimWorktreeActions(ctx context.Context, q *store.Q, runnerID string, now int64) ([]RunnerWorktreeActionRef, error) {
+	var open bool
+	if err := q.Get(ctx, &open, `SELECT EXISTS (SELECT 1 FROM runner_worktree_actions WHERE runner_id = ? AND state IN ('queued', 'sent'))`, runnerID); err != nil || !open {
+		return nil, err
+	}
+	if err := q.Exec(ctx, `UPDATE runner_worktree_actions SET state = 'failed', detail = 'The runner did not answer in time', updated_at = ?
+		WHERE runner_id = ? AND state IN ('queued', 'sent') AND created_at < ?`, now, runnerID, now-worktreeActionLife.Milliseconds()); err != nil {
+		return nil, err
+	}
 	var rows []RunnerWorktreeActionRef
-	if err := q.Select(ctx, &rows, `SELECT id, issue_key, action FROM runner_worktree_actions WHERE runner_id = ? AND state = 'queued' ORDER BY id LIMIT 20`, runnerID); err != nil {
+	if err := q.Select(ctx, &rows, `SELECT id, issue_key, branch, commits, action FROM runner_worktree_actions
+		WHERE runner_id = ? AND (state = 'queued' OR (state = 'sent' AND updated_at < ?)) ORDER BY id LIMIT 20`,
+		runnerID, now-worktreeActionResend.Milliseconds()); err != nil {
 		return nil, err
 	}
 	for _, row := range rows {
-		if err := q.Exec(ctx, `UPDATE runner_worktree_actions SET state = 'sent', updated_at = ? WHERE id = ? AND state = 'queued'`, now, row.ID); err != nil {
+		if err := q.Exec(ctx, `UPDATE runner_worktree_actions SET state = 'sent', updated_at = ? WHERE id = ?`, now, row.ID); err != nil {
 			return nil, err
 		}
 	}
@@ -198,7 +233,7 @@ func (s *Service) RunnerWorktreeGitToken(ctx context.Context, ra RunnerActor, ac
 	)
 	err := s.DB.Tx(ctx, func(q *store.Q) error {
 		var act RunnerWorktreeAction
-		if err := q.Get(ctx, &act, `SELECT id, runner_id, issue_key, action, state, detail, requested_by, created_at, updated_at
+		if err := q.Get(ctx, &act, `SELECT id, runner_id, issue_key, branch, commits, action, state, detail, requested_by, created_at, updated_at
 			FROM runner_worktree_actions WHERE id = ? AND runner_id = ?`, actionID, ra.RunnerID); err != nil {
 			return orNotFound(err)
 		}
@@ -247,7 +282,7 @@ func (s *Service) RunnerWorktreeActionResult(ctx context.Context, ra RunnerActor
 			return err
 		}
 		var act RunnerWorktreeAction
-		if err := q.Get(ctx, &act, `SELECT id, runner_id, issue_key, action, state, detail, requested_by, created_at, updated_at
+		if err := q.Get(ctx, &act, `SELECT id, runner_id, issue_key, branch, commits, action, state, detail, requested_by, created_at, updated_at
 			FROM runner_worktree_actions WHERE id = ? AND runner_id = ?`, actionID, ra.RunnerID); err != nil {
 			return orNotFound(err)
 		}
@@ -271,7 +306,7 @@ func (s *Service) RunnerWorktreeActionResult(ctx context.Context, ra RunnerActor
 			items := fromJSON[[]UnpushedWorktree](raw)
 			kept := make([]UnpushedWorktree, 0, len(items))
 			for _, u := range items {
-				if !strings.EqualFold(u.IssueKey, act.IssueKey) {
+				if !strings.EqualFold(u.IssueKey, act.IssueKey) || u.Branch != act.Branch {
 					kept = append(kept, u)
 				}
 			}

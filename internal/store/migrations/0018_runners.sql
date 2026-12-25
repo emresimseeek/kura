@@ -519,6 +519,8 @@ CREATE TABLE runner_worktree_actions (
   id TEXT PRIMARY KEY,
   runner_id TEXT NOT NULL REFERENCES runners (id) ON DELETE CASCADE,
   issue_key TEXT NOT NULL,
+  branch TEXT NOT NULL DEFAULT '',
+  commits BIGINT NOT NULL DEFAULT 0,
   action TEXT NOT NULL CHECK (action IN ('discard', 'push')),
   state TEXT NOT NULL DEFAULT 'queued' CHECK (state IN ('queued', 'sent', 'done', 'failed')),
   detail TEXT NOT NULL DEFAULT '',

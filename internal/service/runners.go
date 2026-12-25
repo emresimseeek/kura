@@ -1920,7 +1920,8 @@ func (s *Service) pollStep(ctx context.Context, ra RunnerActor, seq int64, repla
 			}
 		}
 		slices.Sort(checkIDs)
-		return nil
+		out.WorktreeActions, err = claimWorktreeActions(ctx, q, ra.RunnerID, now)
+		return err
 	})
 	if err != nil {
 		return out, 0, false, err
@@ -1931,21 +1932,6 @@ func (s *Service) pollStep(ctx context.Context, ra RunnerActor, seq int64, repla
 
 	// Tx 2 (per job, short): reconcile running/interrupted/unconfirmed jobs.
 	// Lock order everywhere: workspaces -> projects -> users -> issues -> runners -> agent_jobs -> api_keys.
-	_ = s.DB.Tx(ctx, func(q *store.Q) error {
-		if err := q.Lock(ctx, "runners", ra.RunnerID); err != nil {
-			return err
-		}
-		var curSeq int64
-		if err := q.Get(ctx, &curSeq, `SELECT poll_seq FROM runners WHERE id = ?`, ra.RunnerID); err != nil || curSeq != seq {
-			return err
-		}
-		actions, aErr := claimQueuedWorktreeActions(ctx, q, ra.RunnerID, now)
-		if aErr != nil {
-			return aErr
-		}
-		out.WorktreeActions = actions
-		return nil
-	})
 	var confirmedRunning int
 	var nextWake int64
 	for _, jobID := range checkIDs {

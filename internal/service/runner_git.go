@@ -268,6 +268,13 @@ func (s *Service) resolveJobRepo(ctx context.Context, q *store.Q, projectID, iss
 	}
 	branch := jobBranch
 	if branch == "" {
+		// A new job goes on where the last one stopped: on the branch of a fresh start,
+		// or on the one from before the project got another key.
+		if branch, err = lastIssueBranch(ctx, q, projectID, issueID, rr.ID, issueK); err != nil {
+			return nil, "", "", err
+		}
+	}
+	if branch == "" {
 		branch = "kura/" + strings.ToLower(issueK)
 	}
 	return &RunnerJobRepo{

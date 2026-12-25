@@ -2580,6 +2580,7 @@ export interface QuietHours {
 
 export interface UnpushedWorktree {
   issue_key: string;
+  branch?: string;
   reason: string;
   bytes: number;
   commits?: number;
@@ -2589,6 +2590,8 @@ export interface RunnerWorktreeAction {
   id: string;
   runner_id: string;
   issue_key: string;
+  branch: string;
+  commits: number;
   action: "discard" | "push";
   state: "queued" | "sent" | "done" | "failed";
   detail: string;

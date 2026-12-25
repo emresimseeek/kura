@@ -9,7 +9,7 @@ import (
 
 // CountUnpushedCommits returns the number of commits on refs/heads/<branch>
 // that are not reachable from remoteOID (or baseOID when remoteOID is empty).
-func (m *Manager) CountUnpushedCommits(ctx context.Context, repoName, issueKey, worktreeKey, branch, defaultBranch, baseOID, remoteOID string, formerKeys []string) int {
+func (m *Manager) CountUnpushedCommits(ctx context.Context, repoName, issueKey, branch, defaultBranch, baseOID, remoteOID string, formerKeys []string) int {
 	if err := ValidateJobBranchAny(branch, issueKey, defaultBranch, formerKeys); err != nil {
 		return 0
 	}
@@ -17,7 +17,6 @@ func (m *Manager) CountUnpushedCommits(ctx context.Context, repoName, issueKey, 
 	if err != nil {
 		return 0
 	}
-	_ = worktreeKey
 	base := remoteOID
 	if base == "" {
 		base = baseOID

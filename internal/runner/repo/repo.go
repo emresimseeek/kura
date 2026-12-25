@@ -609,7 +609,7 @@ func (m *Manager) commitTurnLocked(ctx context.Context, repoPath, wtPath string,
 		res.HeadOID = parentOID
 		return res, nil
 	}
-	if err := m.checkTreeLeaks(ctx, repoPath, parentTree, newTree, req.LeakAllow); err != nil {
+	if err := m.checkTreeLeaks(ctx, repoPath, parentTree, newTree, req.MergeSecondParent, req.LeakAllow); err != nil {
 		return res, err
 	}
 

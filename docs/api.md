@@ -1864,8 +1864,8 @@ Runners execute agents on external machines for a single owner. People endpoints
 | PATCH `/runners/{id}` | `{name?, max_jobs?, build_places?, paused?, quiet_hours?}` | Runner |
 | DELETE `/runners/{id}` | — | 204 |
 | GET `/runners/{id}/worktrees/actions` | — | RunnerWorktreeAction[] |
-| POST `/runners/{id}/worktrees/{key}/discard` | `{confirm_issue_key, confirm_commits}` | RunnerWorktreeAction |
-| POST `/runners/{id}/worktrees/{key}/push` | — | RunnerWorktreeAction |
+| POST `/runners/{id}/worktrees/{key}/discard` | `{confirm_issue_key, confirm_commits, branch?}` | RunnerWorktreeAction |
+| POST `/runners/{id}/worktrees/{key}/push` | `{branch?}` | RunnerWorktreeAction |
 | GET `/runners/{id}/builds` | — | AgentBuild[] |
 | GET `/projects/{id}/builds` | — | AgentBuild[] |
 | GET `/projects/{id}/env` | — | ProjectEnvVar[] |
@@ -1931,7 +1931,7 @@ PlannedWork = {id, project_id, template_id: string|null, title, description, age
 - `GET /projects/{id}/env` is readable by anyone who can write in the project; `PUT` and `DELETE` require manage rights in a browser session. At most 100 entries, 4 KB each. Secret-like values (private keys, known token prefixes, JWTs, non-local DB URLs) and reserved variable names (`PATH`, `HOME`, `LD_*`, `DYLD_*`, `GIT_*`, `KURA_*`, etc.) are rejected with 400. Values are passed only to the build worker container.
 - `GET /runners/{id}/builds` and `GET /projects/{id}/builds` return waiting, running, and recent finished builds without build output. Live message `build.changed` notifies readers of the project.
 - `GET /projects/{id}/leak-allows` lists secret-guard allowlist patterns (manage rights). `POST` and `DELETE` require manage rights in a browser session (at most 100 relative paths or globs per project).
-- `POST /runners/{id}/worktrees/{key}/discard` requires the runner owner's browser session and matching `confirm_issue_key` and `confirm_commits`; `POST .../push` also requires write access and `agents_rights != "local"`. Both refuse while a job for the issue is running.
+- `POST /runners/{id}/worktrees/{key}/discard` requires the runner owner's browser session and matching `confirm_issue_key` and `confirm_commits`; `POST .../push` also requires write access and `agents_rights != "local"`. Both refuse while a job for the issue is running, need `branch` when the issue has more than one worktree, and end as `failed` when the runner does not take them within an hour.
 - `POST /jobs/{id}/retry` accepts optional `{fresh: true}` to clear saved sessions for the issue and create a new branch (`kura/<key>-2`, `-3`, ...), leaving older branches and pull requests untouched. `Issue.active_branch` shows the branch of the newest job.
 - `GET /agents/{id}/jobs` and `GET /projects/{id}/jobs` return newest-first cursor-paginated `JobsPage` slices filtered by optional comma-separated `state` and caller visibility.
 - `AgentSetup.brain_after_web` (owner only, default `false`) makes brain changes wait for owner approval when `agents_internet` is `read` (`open` always waits).

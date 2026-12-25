@@ -38,3 +38,16 @@ func TestParseDiffTreeRaw(t *testing.T) {
 		t.Fatalf("unexpected entries: %+v", entries)
 	}
 }
+
+func TestSplitDiffFiles(t *testing.T) {
+	raw := "diff --git a/a b/a\n@@ -0,0 +1 @@\n+diff --git a/x b/x\n" +
+		"diff --git a/mode b/mode\nold mode 100644\nnew mode 100755\n" +
+		"diff --git a/z b/z\n@@ -0,0 +1 @@\n+z\n\\ No newline at end of file\n"
+	got := splitDiffFiles([]byte(raw))
+	if len(got) != 3 {
+		t.Fatalf("got %d files, want 3", len(got))
+	}
+	if string(got[0]) != "diff --git a/a b/a\n@@ -0,0 +1 @@\n+diff --git a/x b/x\n" {
+		t.Fatalf("the first file was cut at a line of its content: %q", got[0])
+	}
+}

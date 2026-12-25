@@ -26,14 +26,15 @@ func (r *Runner) isIssueKeyRunning(issueKey string) bool {
 	return false
 }
 
-func (r *Runner) findWorktreeRecord(issueKey string) (string, worktreeRecord, bool) {
+func (r *Runner) findWorktreeRecord(issueKey, branch string) (string, worktreeRecord, bool) {
 	r.wtMu.Lock()
 	defer r.wtMu.Unlock()
 	for k, rec := range r.worktrees {
 		if rec.WorktreeKey != "" && rec.IssueKey != "" && rec.WorktreeKey == rec.IssueKey+"-review" {
 			continue
 		}
-		if strings.EqualFold(rec.IssueKey, issueKey) || strings.EqualFold(k, issueKey) {
+		// An issue has a second worktree after a fresh start; only the branch tells them apart.
+		if strings.EqualFold(rec.IssueKey, issueKey) && rec.Branch == branch {
 			return k, rec, true
 		}
 	}
@@ -52,11 +53,16 @@ func (r *Runner) runWorktreeAction(ctx context.Context, act WorktreeAction) {
 		_ = r.client.ReportWorktreeAction(ctx, act.ID, WorktreeActionResult{OK: ok, Detail: detail})
 		r.wakePoll()
 	}
+	// The server sends an action again when it hears nothing about it.
+	if _, busy := r.worktreeActions.LoadOrStore(act.ID, true); busy {
+		return
+	}
+	defer r.worktreeActions.Delete(act.ID)
 	if r.isIssueKeyRunning(act.IssueKey) {
 		report(false, "A job for this issue is running")
 		return
 	}
-	key, rec, found := r.findWorktreeRecord(act.IssueKey)
+	key, rec, found := r.findWorktreeRecord(act.IssueKey, act.Branch)
 	if !found {
 		report(false, "Worktree not found on this runner")
 		return
@@ -75,6 +81,10 @@ func (r *Runner) runWorktreeAction(ctx context.Context, act WorktreeAction) {
 
 	switch act.Action {
 	case "discard":
+		if n := r.repo.CountUnpushedCommits(ctx, rec.RepoName, rec.IssueKey, rec.Branch, rec.DefaultBranch, rec.BaseOID, rec.RemoteOID, rec.FormerKeys); n > act.Commits {
+			report(false, "The worktree has more unpushed commits than were confirmed")
+			return
+		}
 		if _, err := r.repo.ForceRemoveWorktreeAt(ctx, rec.RepoName, rec.IssueKey, rec.storageKey(), rec.Branch, rec.DefaultBranch, rec.FormerKeys); err != nil {
 			report(false, err.Error())
 			return

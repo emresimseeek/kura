@@ -18,7 +18,6 @@ func TestCheckPath(t *testing.T) {
 		"store.p12",
 		"vault.kdbx",
 		".aws/credentials",
-		".npmrc",
 		".claude/.credentials.json",
 		".codex/auth.json",
 		".local/share/opencode/auth.json",
@@ -37,6 +36,7 @@ func TestCheckPath(t *testing.T) {
 		"ssh/id_rsa.pub",
 		"internal/service/keys.go",
 		"README.md",
+		".npmrc",
 	}
 	for _, p := range allowed {
 		if kind := CheckPath(p); kind != "" {
@@ -58,6 +58,10 @@ func TestScanLineAndFormatNoValue(t *testing.T) {
 		{"auth=" + kuraTok, "kura token"},
 		{priv, "private key block"},
 		{"plain code line", ""},
+		{"//registry.npmjs.org/:_authToken=abcdef0123456789abcd", "npm login"},
+		{"//registry.npmjs.org/:_authToken=${NPM_TOKEN}", ""},
+		{"func kura_backup_before_upgrade_of_database()", ""},
+		{".sk-chase-dot-before-animation {}", ""},
 	}
 	for _, tc := range cases {
 		if got := ScanLine(tc.line); got != tc.want {

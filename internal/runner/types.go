@@ -78,6 +78,7 @@ type RunningJob struct {
 // UnpushedWorktree reports a worktree holding local changes or commits not pushed yet.
 type UnpushedWorktree struct {
 	IssueKey string `json:"issue_key"`
+	Branch   string `json:"branch,omitempty"`
 	Reason   string `json:"reason"`
 	Bytes    int64  `json:"bytes"`
 	Commits  int    `json:"commits,omitempty"`
@@ -87,6 +88,8 @@ type UnpushedWorktree struct {
 type WorktreeAction struct {
 	ID       string `json:"id"`
 	IssueKey string `json:"issue_key"`
+	Branch   string `json:"branch,omitempty"`
+	Commits  int    `json:"commits,omitempty"`
 	Action   string `json:"action"`
 }
 

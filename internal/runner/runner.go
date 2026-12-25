@@ -66,13 +66,15 @@ type pendingEnd struct {
 
 // Runner connects outward to Kura, supervises jobs, and manages repositories and disk space.
 type Runner struct {
-	opts     Options
-	cfg      Config
-	client   *Client
-	repo     *repo.Manager
-	builds   *buildManager
-	log      *slog.Logger
-	instance string
+	opts   Options
+	cfg    Config
+	client *Client
+	repo   *repo.Manager
+	builds *buildManager
+	log    *slog.Logger
+	// worktreeActions holds the IDs of the discard and push actions at work.
+	worktreeActions sync.Map
+	instance        string
 
 	reposDir string
 	workDir  string
@@ -944,6 +946,7 @@ func (r *Runner) unpushedWorktreesSnapshot() []UnpushedWorktree {
 		}
 		out = append(out, UnpushedWorktree{
 			IssueKey: rec.IssueKey,
+			Branch:   rec.Branch,
 			Reason:   rec.UnpushedReason,
 			Bytes:    max(0, rec.UnpushedBytes),
 			Commits:  max(0, rec.UnpushedCommits),
@@ -951,7 +954,10 @@ func (r *Runner) unpushedWorktreesSnapshot() []UnpushedWorktree {
 	}
 	r.wtMu.Unlock()
 	sort.Slice(out, func(i, j int) bool {
-		return out[i].IssueKey < out[j].IssueKey
+		if out[i].IssueKey != out[j].IssueKey {
+			return out[i].IssueKey < out[j].IssueKey
+		}
+		return out[i].Branch < out[j].Branch
 	})
 	if len(out) > maxUnpushedWorktrees {
 		out = out[:maxUnpushedWorktrees]
@@ -1380,7 +1386,7 @@ func (r *Runner) cleanupWorktrees(ctx context.Context, forceLimit bool) {
 					size = sz
 				}
 			}
-			commits := r.repo.CountUnpushedCommits(ctx, rec.RepoName, rec.IssueKey, rec.storageKey(), rec.Branch, rec.DefaultBranch, rec.BaseOID, rec.RemoteOID, rec.FormerKeys)
+			commits := r.repo.CountUnpushedCommits(ctx, rec.RepoName, rec.IssueKey, rec.Branch, rec.DefaultBranch, rec.BaseOID, rec.RemoteOID, rec.FormerKeys)
 			if reason != rec.UnpushedReason || size != rec.UnpushedBytes || commits != rec.UnpushedCommits {
 				r.wtMu.Lock()
 				if cur, exists := r.worktrees[key]; exists {
@@ -1444,7 +1450,7 @@ func (r *Runner) cleanupWorktrees(ctx context.Context, forceLimit bool) {
 						szBytes = sz
 					}
 				}
-				commits := r.repo.CountUnpushedCommits(ctx, rec.RepoName, rec.IssueKey, rec.storageKey(), rec.Branch, rec.DefaultBranch, rec.BaseOID, rec.RemoteOID, rec.FormerKeys)
+				commits := r.repo.CountUnpushedCommits(ctx, rec.RepoName, rec.IssueKey, rec.Branch, rec.DefaultBranch, rec.BaseOID, rec.RemoteOID, rec.FormerKeys)
 				if reason != rec.UnpushedReason || szBytes != rec.UnpushedBytes || commits != rec.UnpushedCommits {
 					r.wtMu.Lock()
 					if cur, exists := r.worktrees[key]; exists {
