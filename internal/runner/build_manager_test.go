@@ -28,14 +28,15 @@ func newTestBuildManager(t *testing.T, places int) *buildManager {
 		opts:     Options{Now: func() time.Time { return now }},
 	}
 	return &buildManager{
-		r:          r,
-		log:        r.log,
-		places:     places,
-		projectOrd: map[string][]string{},
-		running:    map[string]*buildQueueItem{},
-		jobs:       map[string]*buildJobReg{},
-		copyState:  map[string]buildCopyState{},
-		reportWake: make(chan struct{}, 1),
+		r:             r,
+		log:           r.log,
+		places:        places,
+		projectOrd:    map[string][]string{},
+		running:       map[string]*buildQueueItem{},
+		jobs:          map[string]*buildJobReg{},
+		copyState:     map[string]buildCopyState{},
+		knownProjects: map[string]string{},
+		reportWake:    make(chan struct{}, 1),
 	}
 }
 
@@ -223,7 +224,7 @@ func TestBuildManagerReconcileCopies(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer ln.Close()
-	var removed []string
+	var removed []buildproto.BuildCopyRef
 	go func() {
 		for {
 			c, err := ln.Accept()
@@ -237,10 +238,14 @@ func TestBuildManagerReconcileCopies(t *testing.T) {
 			}
 			switch req.Type {
 			case buildproto.MsgList:
-				_ = buildproto.WriteFrame(c, buildproto.WorkerMsg{Type: buildproto.MsgList, WorkCopies: []string{"KUR-1", "KUR-OLD"}})
+				_ = buildproto.WriteFrame(c, buildproto.WorkerMsg{Type: buildproto.MsgList, Copies: []buildproto.BuildCopyRef{
+					{ProjectID: "proj-1", WorkKey: "KUR-1"},
+					{ProjectID: "proj-2", WorkKey: "KUR-1"},
+					{ProjectID: "proj-1", WorkKey: "KUR-OLD"},
+				}})
 				_ = buildproto.WriteFrame(c, buildproto.WorkerMsg{Type: buildproto.MsgDone, OK: true})
 			case buildproto.MsgRemove:
-				removed = append(removed, req.WorkKey)
+				removed = append(removed, buildproto.BuildCopyRef{ProjectID: req.ProjectID, WorkKey: req.WorkKey})
 				_ = buildproto.WriteFrame(c, buildproto.WorkerMsg{Type: buildproto.MsgDone, OK: true})
 			}
 			c.Close()
@@ -250,12 +255,12 @@ func TestBuildManagerReconcileCopies(t *testing.T) {
 	bm := newTestBuildManager(t, 1)
 	bm.r.repo = rm
 	bm.client = &BuildWorkerClient{Socket: sock}
-	bm.copyState["KUR-OLD"] = buildCopyState{Entries: map[string]repo.TreeEntry{"a.go": {Mode: "100644", OID: "1234"}}}
-	bm.copyState["KUR-1"] = buildCopyState{Entries: map[string]repo.TreeEntry{"b.go": {Mode: "100644", OID: "5678"}}}
+	bm.copyState["KUR-OLD"] = buildCopyState{ProjectID: "proj-1", Entries: map[string]repo.TreeEntry{"a.go": {Mode: "100644", OID: "1234"}}}
+	bm.copyState["KUR-1"] = buildCopyState{ProjectID: "proj-1", Entries: map[string]repo.TreeEntry{"b.go": {Mode: "100644", OID: "5678"}}}
 
 	bm.reconcileCopies(context.Background())
-	if len(removed) != 1 || removed[0] != "KUR-OLD" {
-		t.Fatalf("expected KUR-OLD removed, got %v", removed)
+	if len(removed) != 2 || removed[0].ProjectID != "proj-2" || removed[0].WorkKey != "KUR-1" || removed[1].ProjectID != "proj-1" || removed[1].WorkKey != "KUR-OLD" {
+		t.Fatalf("expected proj-2/KUR-1 and proj-1/KUR-OLD removed, got %+v", removed)
 	}
 	if _, gone := bm.copyState["KUR-OLD"]; gone {
 		t.Fatal("expected KUR-OLD pruned from copyState")
@@ -304,6 +309,8 @@ func TestBuildManagerSyncConflictAndCopyState(t *testing.T) {
 	}
 	defer ln.Close()
 	failNext := false
+	var gotProjectID string
+	var gotFullSync bool
 	go func() {
 		for {
 			c, err := ln.Accept()
@@ -315,6 +322,8 @@ func TestBuildManagerSyncConflictAndCopyState(t *testing.T) {
 				c.Close()
 				continue
 			}
+			gotProjectID = req.ProjectID
+			gotFullSync = req.FullSync
 			for {
 				var m buildproto.WorkerMsg
 				if err := buildproto.ReadFrame(c, &m); err != nil {
@@ -362,7 +371,7 @@ func TestBuildManagerSyncConflictAndCopyState(t *testing.T) {
 		job: Job{
 			ID:      "j2",
 			Issue:   JobIssue{ID: "i-2", Key: "KUR-2"},
-			Project: JobProject{Key: "KUR"},
+			Project: JobProject{ID: "proj-kur", Key: "KUR"},
 			Repo:    &JobRepo{Name: repoName},
 		},
 		ctx:    regCtx,
@@ -374,8 +383,8 @@ func TestBuildManagerSyncConflictAndCopyState(t *testing.T) {
 		outputPath: filepath.Join(base, "b-sync.log"),
 	}
 	resp := bm.execOnWorker(it)
-	if !resp.OK || len(resp.KeptFiles) != 2 || resp.KeptFiles[0] != "del.txt" || resp.KeptFiles[1] != "keep.txt" {
-		t.Fatalf("expected del.txt and keep.txt kept, got ok=%v kept=%v err=%q", resp.OK, resp.KeptFiles, resp.Error)
+	if !resp.OK || gotProjectID != "proj-kur" || !gotFullSync || len(resp.KeptFiles) != 2 || resp.KeptFiles[0] != "del.txt" || resp.KeptFiles[1] != "keep.txt" {
+		t.Fatalf("expected proj-kur full sync keeping del.txt and keep.txt, got ok=%v pid=%q full=%v kept=%v err=%q", resp.OK, gotProjectID, gotFullSync, resp.KeptFiles, resp.Error)
 	}
 	wtPath, _ := rm.WorktreePath("KUR-2")
 	gotKeep, _ := os.ReadFile(filepath.Join(wtPath, "keep.txt"))
@@ -411,5 +420,33 @@ func TestBuildManagerSyncConflictAndCopyState(t *testing.T) {
 	}
 	if _, exists := bm.copyState["KUR-2"]; exists {
 		t.Fatal("expected copyState dropped after worker error")
+	}
+
+	// Changing ProjectID for the same workKey forces a full sync.
+	failNext = false
+	bm.copyState["KUR-2"] = buildCopyState{ProjectID: "proj-other", Entries: pre, RepoName: repoName}
+	it3 := &buildQueueItem{
+		id: "b-pid", reg: reg, command: "ok", timeoutSec: 30, state: "running",
+		ready: make(chan struct{}), done: make(chan struct{}),
+		outputPath: filepath.Join(base, "b-pid.log"),
+	}
+	if resp3 := bm.execOnWorker(it3); !resp3.OK || !gotFullSync || gotProjectID != "proj-kur" {
+		t.Fatalf("expected full sync when project ID changes, got ok=%v full=%v pid=%q err=%q", resp3.OK, gotFullSync, gotProjectID, resp3.Error)
+	}
+}
+
+func TestBuildManagerRegisterJobRequiresValidProjectID(t *testing.T) {
+	bm := newTestBuildManager(t, 1)
+	bm.ready = true
+	for _, bad := range []string{"", "../x", "a/b", "a.b"} {
+		_, err := bm.registerJob(Job{
+			ID:      "j-bad",
+			Issue:   JobIssue{ID: "i-1", Key: "KUR-1"},
+			Project: JobProject{ID: bad, Key: "KUR", Build: true},
+			Repo:    &JobRepo{Name: "org/app"},
+		}, "KUR-1", t.TempDir(), nil)
+		if err == nil {
+			t.Fatalf("expected registerJob error for project id %q", bad)
+		}
 	}
 }

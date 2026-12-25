@@ -19,6 +19,19 @@ func TestValidateWorkKey(t *testing.T) {
 	}
 }
 
+func TestValidateProjectID(t *testing.T) {
+	for _, ok := range []string{"01951234-5678-7abc-8def-0123456789ab", "proj_a", "A1"} {
+		if err := ValidateProjectID(ok); err != nil {
+			t.Errorf("expected %q valid: %v", ok, err)
+		}
+	}
+	for _, bad := range []string{"", ".", "..", "a.b", "a/b", "a\\b", ".hidden", "-flag", "a b", strings.Repeat("a", 65)} {
+		if err := ValidateProjectID(bad); err == nil {
+			t.Errorf("expected %q invalid", bad)
+		}
+	}
+}
+
 func TestIsSafeRelPathAndSymlink(t *testing.T) {
 	for _, ok := range []string{"a.go", "dir/sub/file.txt", ".gitignore", "packages/web/package.json"} {
 		if !IsSafeRelPath(ok) {

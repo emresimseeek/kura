@@ -111,7 +111,8 @@ func TestErrorSourcesDedupeReopenAndLimits(t *testing.T) {
 		must(e.UpdateErrorSource(ctx, e.owner, created.Source.ID, ErrorSourceInput{Enabled: ptr(false)}))(t)
 		e.refused(skip(e.ReceiveError(ctx, created.Token, "198.51.100.2", []byte(`{"title":"x"}`))), "unauthenticated")
 
-		// Per-source request rate limit uses controlled clock.
+		// Per-source request rate limit uses controlled clock (advance past r6's window).
+		now = now.Add(61 * time.Second)
 		must(e.UpdateErrorSource(ctx, e.owner, created.Source.ID, ErrorSourceInput{Enabled: ptr(true)}))(t)
 		for i := range maxErrorReqPerMinute {
 			_ = must(e.ReceiveError(ctx, created.Token, "198.51.100.3", []byte(fmt.Sprintf(`{"title":"Disk full","fingerprint":"disk-full","body":"n=%d"}`, i))))(t)
@@ -121,6 +122,30 @@ func TestErrorSourcesDedupeReopenAndLimits(t *testing.T) {
 		rAfter := must(e.ReceiveError(ctx, created.Token, "198.51.100.3", []byte(`{"title":"Disk full","fingerprint":"disk-full"}`)))(t)
 		if rAfter.Status != "updated" {
 			t.Fatalf("expected rate limit reset after 1m, got %+v", rAfter)
+		}
+	})
+}
+
+func TestWrongErrorTokensDoNotBlockValidToken(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		now := time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
+		e.clock = func() time.Time { return now }
+
+		created := must(e.CreateErrorSource(ctx, e.owner, e.p.ID, ErrorSourceInput{Name: ptr("Prod")}))(t)
+		const ip = "192.0.2.88"
+		for i := range 100 {
+			tok := fmt.Sprintf("kura_err_wrong_%024d", i)
+			_, err := e.ReceiveError(ctx, tok, ip, []byte(`{"title":"spam"}`))
+			if i < maxBadErrorPerMinute {
+				e.refused(err, "unauthenticated")
+			} else {
+				e.refused(err, "rate_limited")
+			}
+		}
+		got := must(e.ReceiveError(ctx, created.Token, ip, []byte(`{"title":"real error"}`)))(t)
+		if got.Status != "created" {
+			t.Fatalf("expected valid token accepted after wrong tokens, got %+v", got)
 		}
 	})
 }

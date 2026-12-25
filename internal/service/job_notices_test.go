@@ -11,8 +11,8 @@ func TestRunningJobIssueEditBacklogAndBlockerNotices(t *testing.T) {
 	each(t, func(t *testing.T, e *env) {
 		ctx := t.Context()
 		fake := githubtest.New()
-		e.clock = fake.Now
 		f := e.runnerSetup("Box", worksForOwner)
+		e.clock = fake.Now
 
 		is := e.issue("Original title", IssueInput{AssigneeID: &f.bot.UserID})
 		rj := f.handoffOne("inst-1")
@@ -25,7 +25,7 @@ func TestRunningJobIssueEditBacklogAndBlockerNotices(t *testing.T) {
 		}
 
 		// Agent editing its own issue sends nothing.
-		agentActor := Actor{UserID: f.bot.UserID, Kind: "agent", KeyID: "k-self", JobID: rj.ID, Scopes: []string{ScopeRead, ScopeWrite}}
+		agentActor := Actor{UserID: f.bot.UserID, Kind: "agent", KeyID: "k-self", JobID: rj.ID, Via: "mcp", Scopes: []string{ScopeRead, ScopeWrite}}
 		e.sql(`UPDATE agent_jobs SET key_id = 'k-self' WHERE id = ?`, rj.ID)
 		must(e.UpdateIssue(ctx, agentActor, is.ID, IssueInput{Title: ptr("Agent edit")}))(t)
 		if e.count(`SELECT COUNT(*) FROM agent_job_inputs WHERE job_id = ?`, rj.ID) != 0 {

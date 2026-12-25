@@ -30,6 +30,6 @@ func killProcGroup(pgid int, hard bool) {
 	_ = syscall.Kill(-pgid, sig)
 }
 
-func openFileNoFollow(path string) (*os.File, error) {
-	return os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+func openFileRootNoFollow(root *os.Root, rel string) (*os.File, error) {
+	return root.OpenFile(rel, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
 }

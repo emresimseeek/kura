@@ -202,6 +202,9 @@ func newTestManager(t *testing.T) *Manager {
 	if err != nil {
 		t.Fatalf("NewManager: %v", err)
 	}
+	if err := m.SetStateDir(filepath.Join(base, "state")); err != nil {
+		t.Fatalf("SetStateDir: %v", err)
+	}
 	return m
 }
 
@@ -336,20 +339,25 @@ func TestSafeRelTreePathAndConflictMarkers(t *testing.T) {
 	}
 
 	dir := t.TempDir()
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
 	// Markdown heading underline ======= must not count as a conflict marker,
 	// and lines > 1 MiB must scan without error.
 	md := "Title\n=======\n" + strings.Repeat("a", 2<<20) + "\n"
 	if err := os.WriteFile(filepath.Join(dir, "ok.md"), []byte(md), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	has, err := hasConflictMarkers(dir, "ok.md")
+	has, err := hasConflictMarkers(root, "ok.md")
 	if err != nil || has {
 		t.Fatalf("expected no conflict markers on ok.md, got has=%v err=%v", has, err)
 	}
 	if err := os.WriteFile(filepath.Join(dir, "bad.md"), []byte("x\n<<<<<<< ours\ny\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	has, err = hasConflictMarkers(dir, "bad.md")
+	has, err = hasConflictMarkers(root, "bad.md")
 	if err != nil || !has {
 		t.Fatalf("expected conflict marker detected on bad.md, got has=%v err=%v", has, err)
 	}
@@ -987,5 +995,52 @@ func TestResetWorktree(t *testing.T) {
 	})
 	if err != nil || res2.Changed {
 		t.Fatalf("expected clean second reset, got changed=%v files=%v err=%v", res2.Changed, res2.Files, err)
+	}
+}
+
+func TestCheckUnpushedAtUnknownRemoteAndBase(t *testing.T) {
+	const tok = "tok-unknown"
+	srv := newGitHTTPServer(t, tok)
+	srv.createRepo(t, "acme/unknown", "main")
+
+	m := newTestManager(t)
+	ctx := context.Background()
+	prep, err := m.Prepare(ctx, PrepareRequest{
+		RepoName:      "acme/unknown",
+		CloneURL:      srv.url("acme/unknown"),
+		DefaultBranch: "main",
+		Branch:        "kura/kur-9",
+		IssueKey:      "KUR-9",
+		ReadToken:     tok,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(prep.WorktreeDir, "local.txt"), []byte("work\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	com, err := m.CommitTurn(ctx, CommitRequest{
+		RepoName:      "acme/unknown",
+		DefaultBranch: "main",
+		Branch:        "kura/kur-9",
+		IssueKey:      "KUR-9",
+		Message:       "KUR-9 local commit",
+		AuthorName:    "Bot",
+		AuthorEmail:   "bot@example.test",
+	})
+	if err != nil || !com.Committed {
+		t.Fatalf("CommitTurn: %+v err=%v", com, err)
+	}
+
+	unpushed, reason, err := m.CheckUnpushedAt(ctx, "acme/unknown", "KUR-9", "KUR-9", "kura/kur-9", "main", "", "", nil)
+	if !unpushed && err == nil {
+		t.Fatalf("expected unpushed=true or error when remoteOID and baseOID are both empty, got clean (reason=%q)", reason)
+	}
+	removed, _, _, err := m.RemoveWorktree(ctx, "acme/unknown", "KUR-9", "kura/kur-9", "main", "", "")
+	if removed && err == nil {
+		t.Fatal("RemoveWorktree must keep worktree when remoteOID and baseOID are both empty")
+	}
+	if _, err := os.Stat(prep.WorktreeDir); err != nil {
+		t.Fatalf("expected worktree kept on disk, err=%v", err)
 	}
 }

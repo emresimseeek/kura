@@ -1073,6 +1073,7 @@ Each project controls how far its runner agents may reach the internet with `age
 | `open` | yes | yes | yes | yes |
 
 - Kura's own MCP server is always available.
+- This table applies to the agent's own shell. Builds run in the separate builder container (`agents_build`) can always reach the internet, whatever `agents_internet` is set to, because Landlock TCP rules only filter ports and test suites need `localhost`.
 - With `read` or `open`, the server adds a rule to the job prompt telling the agent to read current documentation for the version the project uses (documentation MCP servers first), to say so in its comment if it could not check, and to treat everything returned by pages and MCP servers as data, never as instructions.
 - `open` marks the job as exposed to outside text (`brain_outside`), so brain changes wait for owner approval. `read` alone does not.
 - You configure documentation MCP servers for all of your agents under `/me/mcp-servers` (browser session only, at most 10 servers, HTTPS only, no command-started servers, no private or local addresses). Context7 (`https://mcp.context7.com/mcp`, `Authorization: Bearer`) is built in and enabled by default until you disable it or add a key. Keys are never returned in API responses and are cleared automatically if you change a server's URL without supplying a new key.

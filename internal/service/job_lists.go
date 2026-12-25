@@ -143,6 +143,18 @@ func (s *Service) AgentJobs(ctx context.Context, a Actor, agentID string, qry Jo
 		}
 	}
 	if len(readIssueProjs) == 0 {
+		if isOwner {
+			return out, nil
+		}
+		// An agent that shares no workspace with the caller does not exist for them.
+		var shared int64
+		if err := q.Get(ctx, &shared, `SELECT COUNT(*) FROM workspace_members m JOIN workspace_members o ON o.workspace_id = m.workspace_id
+			WHERE m.user_id = ? AND o.user_id = ?`, agentID, a.UserID); err != nil {
+			return out, err
+		}
+		if shared == 0 {
+			return out, errNotFound
+		}
 		return out, nil
 	}
 

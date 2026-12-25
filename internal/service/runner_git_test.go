@@ -20,7 +20,7 @@ func (e *env) connectRepoToProject(projectID, accountID string, repo *githubtest
 	e.sql(`INSERT INTO git_repos (id, workspace_id, account_id, external_id, name, default_branch, next_read_at, created_at)
 		VALUES (?, ?, ?, ?, ?, 'main', ?, ?)`,
 		repoID, e.ws.ID, accountID, repo.ID(), repo.Name(), now, now)
-	e.sql(`INSERT INTO project_repos (id, project_id, repo_id, enabled_at, created_at) VALUES (?, ?, ?, ?, ?)`,
+	e.sql(`INSERT INTO project_repos (id, project_id, repo_id, follows_releases, enabled_at, created_at) VALUES (?, ?, ?, FALSE, ?, ?)`,
 		projectRepoID, projectID, repoID, now, now)
 	return repoID, projectRepoID
 }
@@ -123,13 +123,14 @@ func TestRunnerRepoSelectionAndTransfer(t *testing.T) {
 		accountID, repo1ID, _ := e.connected(app, instID, repo1)
 		repo2ID, _ := e.connectRepoToProject(e.p.ID, accountID, repo2, fake.Now().UnixMilli()+1000)
 
-		// Default chooses the first connected repository.
-		is1 := e.issue("First default", IssueInput{AssigneeID: &f.bot.UserID})
-		rj1 := f.handoffOne("inst-1")
-		if rj1.Repo == nil || rj1.Repo.Name != repo1.Name() {
-			t.Fatalf("expected %s, got %+v", repo1.Name(), rj1.Repo)
+		// With two connected repositories and no repo chosen, the job waits for a choice instead of guessing.
+		is1 := e.issue("Ambiguous repo", IssueInput{AssigneeID: &f.bot.UserID})
+		if p := f.poll("inst-1", nil, 2); len(p.Jobs) != 0 {
+			t.Fatalf("expected 0 handed jobs when repo is ambiguous, got %+v", p.Jobs)
 		}
-		e.ok(e.RunnerEnd(ctx, f.ra, rj1.ID, RunnerEndInput{Attempt: rj1.Attempt, Outcome: "done"}))
+		if j := must(e.Job(ctx, e.owner, f.jobID(is1.ID)))(t); j.State != jobWaiting {
+			t.Fatalf("expected waiting job when repo is ambiguous, got %+v", j)
+		}
 
 		// Linked issue chooses the repository it is already linked to.
 		is2 := e.issue("Linked second", IssueInput{})
@@ -182,6 +183,7 @@ func TestRunnerUnapprovedPermissionsWaitWithoutLoop(t *testing.T) {
 		app.SetPermissions(github.ReadPermissions)
 		instID := app.Install(repo)
 		accountID, _, _ := e.connected(app, instID, repo)
+		e.sql(`UPDATE git_accounts SET external_id = ? WHERE id = ?`, ownerIDs(e, accountID)[0], accountID)
 
 		is := e.issue("Needs perms", IssueInput{AssigneeID: &f.bot.UserID})
 		rj := f.handoffOne("inst-1")
@@ -258,7 +260,8 @@ func TestRunnerRetryJobAfterPermissionsApproved(t *testing.T) {
 		app := fake.NewApp("nova-works")
 		app.SetPermissions(github.ReadPermissions)
 		instID := app.Install(repo)
-		e.connected(app, instID, repo)
+		accountID, _, _ := e.connected(app, instID, repo)
+		e.sql(`UPDATE git_accounts SET external_id = ? WHERE id = ?`, ownerIDs(e, accountID)[0], accountID)
 
 		e.issue("Retry after perms", IssueInput{AssigneeID: &f.bot.UserID})
 		rj := f.handoffOne("inst-1")
@@ -581,6 +584,14 @@ func TestRunnerCILimitLeavesRunningJobAndResetsOnMessage(t *testing.T) {
 		e.ok(e.RunnerEnd(ctx, f.ra, running.ID, RunnerEndInput{Attempt: running.Attempt, Outcome: "done"}))
 		must(e.MessageJob(ctx, e.owner, running.ID, "Keep going"))(t)
 		msgJob := f.handoffOne("inst-1")
+		inMsg := f.poll("inst-1", []RunnerRunningRef{{Job: msgJob.ID, Attempt: msgJob.Attempt}}, 0)
+		for _, g := range inMsg.Inputs {
+			var ids []string
+			for _, it := range g.Items {
+				ids = append(ids, it.ID)
+			}
+			e.ok(e.RunnerInputs(ctx, f.ra, g.Job, RunnerInputsAck{Delivered: ids}))
+		}
 		e.ok(e.RunnerEnd(ctx, f.ra, msgJob.ID, RunnerEndInput{Attempt: msgJob.Attempt, Outcome: "done"}))
 
 		head3 := repo.Commit(rj.Repo.Branch, "bot", "Try 3")

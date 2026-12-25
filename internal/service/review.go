@@ -193,18 +193,22 @@ func currentIssueHeadSHA(ctx context.Context, q *store.Q, issueID string) (headS
 	return push.HeadSHA, deref(pr.Branch), err
 }
 
+func reviewStageOf(alias string) string {
+	return `CASE WHEN ` + alias + `.category = '` + inProgress + `' AND (` + alias + `.waits_for_person OR ` + alias + `.slug = 'in-review' OR LOWER(` + alias + `.name) IN ('in review', 'review')) THEN '` + inReview + `' ELSE ` + alias + `.category END`
+}
+
 func authorOfIssueWork(ctx context.Context, q *store.Q, is Issue, headSHA string) (authorMain string, worked []string, err error) {
 	var steps []workStep
 	if err := q.Select(ctx, &steps, `SELECT CASE WHEN e.kind = 'issue.created' THEN e.kind ELSE e.field END AS field, COALESCE(ma.program_of, e.actor_id, '') AS actor_id,
 			COALESCE(mo.program_of, e.old_value, '') AS old_value, COALESCE(mn.program_of, e.new_value, '') AS new_value,
-			COALESCE(`+stageOf("o")+`, '') AS old_stage, COALESCE(`+stageOf("n")+`, '') AS new_stage
+			COALESCE(`+reviewStageOf("o")+`, '') AS old_stage, COALESCE(`+reviewStageOf("n")+`, '') AS new_stage
 		FROM events e LEFT JOIN statuses o ON o.id = e.old_value LEFT JOIN statuses n ON n.id = e.new_value
 		LEFT JOIN users ma ON ma.id = e.actor_id LEFT JOIN users mo ON mo.id = e.old_value LEFT JOIN users mn ON mn.id = e.new_value
 		WHERE e.issue_id = ? AND (e.field IN ('status_id', 'assignee_id', 'project_id') OR e.kind = 'issue.created') ORDER BY e.id`, is.ID); err != nil {
 		return "", nil, err
 	}
-	stage, err := stageOfStatus(ctx, q, is.StatusID)
-	if err != nil {
+	var stage string
+	if err := q.Get(ctx, &stage, `SELECT `+reviewStageOf("st")+` FROM statuses st WHERE st.id = ?`, is.StatusID); err != nil {
 		return "", nil, err
 	}
 	assigneeMain, err := mainAgent(ctx, q, deref(is.AssigneeID))
@@ -241,7 +245,7 @@ func reviewRoundsSince(ctx context.Context, q *store.Q, issueID string) (int64, 
 		return 0, err
 	}
 	var count int64
-	return count, q.Get(ctx, &count, `SELECT COUNT(*) FROM issue_reviews WHERE issue_id = ? AND created_at > ?`, issueID, since)
+	return count, q.Get(ctx, &count, `SELECT COUNT(*) FROM issue_reviews WHERE issue_id = ? AND created_at >= ?`, issueID, since)
 }
 
 func projectManagers(ctx context.Context, q *store.Q, workspaceID, projectID string) ([]string, error) {
@@ -562,6 +566,12 @@ func (s *Service) ReviewIssue(ctx context.Context, a Actor, ref string, in Revie
 				return err
 			}
 			commentID = &cmID
+			// Insert the review row before recording the comment event so queueRunnerJobs
+			// sees it as a review findings comment and lets ReviewIssue handle waking.
+			if err := q.Insert(ctx, "issue_reviews", "id, issue_id, reviewer_id, author_id, job_id, head_sha, verdict, findings, comment_id, created_at",
+				revID, is.ID, reviewerID, optional(authorMain), jobID, headSHA, in.Verdict, toJSON(cleanFindings), commentID, now); err != nil {
+				return err
+			}
 			ce := issueEvent(p, is.ID, "comment.created").changed("", nil, &cmID)
 			ce.Ref, ce.Quiet = cmID, true
 			if err := s.record(ctx, q, a, ce); err != nil {
@@ -589,10 +599,11 @@ func (s *Service) ReviewIssue(ctx context.Context, a Actor, ref string, in Revie
 					return err
 				}
 			}
-		}
-		if err := q.Insert(ctx, "issue_reviews", "id, issue_id, reviewer_id, author_id, job_id, head_sha, verdict, findings, comment_id, created_at",
-			revID, is.ID, reviewerID, optional(authorMain), jobID, headSHA, in.Verdict, toJSON(cleanFindings), commentID, now); err != nil {
-			return err
+		} else {
+			if err := q.Insert(ctx, "issue_reviews", "id, issue_id, reviewer_id, author_id, job_id, head_sha, verdict, findings, comment_id, created_at",
+				revID, is.ID, reviewerID, optional(authorMain), jobID, headSHA, in.Verdict, toJSON(cleanFindings), commentID, now); err != nil {
+				return err
+			}
 		}
 		re := issueEvent(p, is.ID, "issue.reviewed").changed("review", nil, &in.Verdict)
 		re.Quiet = true

@@ -7,17 +7,29 @@ import (
 	"github.com/emresimseeek/kura/internal/runner/repo"
 )
 
-func (r *Runner) isIssueKeyRunning(issueKey string) bool {
+func (r *Runner) isWorktreeRunning(wtKey string, rec worktreeRecord) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for _, rj := range r.active {
-		if strings.EqualFold(rj.job.Issue.Key, issueKey) {
+		if rj.wtKey != "" && rj.wtKey == wtKey {
+			return true
+		}
+		if rec.Displaced {
+			continue
+		}
+		if rec.IssueID != "" && rj.job.Issue.ID != "" {
+			if rj.job.Issue.ID == rec.IssueID {
+				return true
+			}
+			continue
+		}
+		if rec.IssueKey != "" && strings.EqualFold(rj.job.Issue.Key, rec.IssueKey) {
 			return true
 		}
 		if idx := strings.LastIndexByte(rj.job.Issue.Key, '-'); idx > 0 {
 			num := rj.job.Issue.Key[idx+1:]
 			for _, fk := range rj.job.Issue.FormerKeys {
-				if strings.EqualFold(fk+"-"+num, issueKey) {
+				if strings.EqualFold(fk+"-"+num, rec.IssueKey) {
 					return true
 				}
 			}
@@ -26,19 +38,46 @@ func (r *Runner) isIssueKeyRunning(issueKey string) bool {
 	return false
 }
 
-func (r *Runner) findWorktreeRecord(issueKey, branch string) (string, worktreeRecord, bool) {
+func (r *Runner) findWorktreeRecord(issueKey, branch string) (string, worktreeRecord, bool, bool) {
 	r.wtMu.Lock()
 	defer r.wtMu.Unlock()
+	var (
+		foundKey string
+		foundRec worktreeRecord
+		count    int
+	)
 	for k, rec := range r.worktrees {
 		if rec.isReview() {
 			continue
 		}
 		// An issue has a second worktree after a fresh start; only the branch tells them apart.
 		if strings.EqualFold(rec.IssueKey, issueKey) && rec.Branch == branch {
-			return k, rec, true
+			foundKey = k
+			foundRec = rec
+			count++
 		}
 	}
-	return "", worktreeRecord{}, false
+	if count > 1 {
+		return "", worktreeRecord{}, false, true
+	}
+	return foundKey, foundRec, count == 1, false
+}
+
+func (r *Runner) hasOtherWorktreeForBranch(excludeKey, repoName, branch string) bool {
+	if repoName == "" || branch == "" {
+		return false
+	}
+	r.wtMu.Lock()
+	defer r.wtMu.Unlock()
+	for k, rec := range r.worktrees {
+		if k == excludeKey || rec.isReview() {
+			continue
+		}
+		if strings.EqualFold(rec.RepoName, repoName) && rec.Branch == branch {
+			return true
+		}
+	}
+	return false
 }
 
 func (r *Runner) handleWorktreeActions(ctx context.Context, actions []WorktreeAction) {
@@ -58,36 +97,57 @@ func (r *Runner) runWorktreeAction(ctx context.Context, act WorktreeAction) {
 		return
 	}
 	defer r.worktreeActions.Delete(act.ID)
-	if r.isIssueKeyRunning(act.IssueKey) {
-		report(false, "A job for this issue is running")
+	key, rec, found, ambiguous := r.findWorktreeRecord(act.IssueKey, act.Branch)
+	if ambiguous {
+		report(false, "More than one worktree matches this issue key and branch")
 		return
 	}
-	key, rec, found := r.findWorktreeRecord(act.IssueKey, act.Branch)
 	if !found {
 		report(false, "Worktree not found on this runner")
 		return
 	}
-	done, ok := r.tryBeginClean(key)
+	if r.isWorktreeRunning(key, rec) {
+		report(false, "A job for this issue is running")
+		return
+	}
+	done, ok := r.tryBeginCleanFor(rec.lockKey(), key)
 	if !ok {
 		report(false, "Worktree cleanup is already running")
 		return
 	}
 	defer r.endClean(key, done)
 
-	if r.isIssueKeyRunning(act.IssueKey) {
+	if r.isWorktreeRunning(key, rec) {
 		report(false, "A job for this issue is running")
 		return
 	}
 
 	switch act.Action {
 	case "discard":
-		if n := r.repo.CountUnpushedCommits(ctx, rec.RepoName, rec.IssueKey, rec.Branch, rec.DefaultBranch, rec.BaseOID, rec.RemoteOID, rec.FormerKeys); n > act.Commits {
-			report(false, "The worktree has more unpushed commits than were confirmed")
-			return
-		}
-		if _, err := r.repo.ForceRemoveWorktreeAt(ctx, rec.RepoName, rec.IssueKey, rec.storageKey(), rec.Branch, rec.DefaultBranch, rec.FormerKeys); err != nil {
-			report(false, err.Error())
-			return
+		if rec.Displaced && (rec.RepoName == "" || rec.Branch == "") {
+			if act.Commits > 0 {
+				report(false, "The worktree record is incomplete; confirm zero commits to discard")
+				return
+			}
+			if _, err := r.repo.RemoveWorktreeDir(rec.storageKey()); err != nil {
+				report(false, err.Error())
+				return
+			}
+		} else {
+			if n := r.repo.CountUnpushedCommits(ctx, rec.RepoName, rec.IssueKey, rec.Branch, rec.DefaultBranch, rec.BaseOID, rec.RemoteOID, rec.FormerKeys); n > act.Commits {
+				report(false, "The worktree has more unpushed commits than were confirmed")
+				return
+			}
+			var err error
+			if r.hasOtherWorktreeForBranch(key, rec.RepoName, rec.Branch) {
+				_, err = r.repo.ForceRemoveWorktreeKeepRef(ctx, rec.RepoName, rec.IssueKey, rec.storageKey(), rec.Branch, rec.DefaultBranch, rec.FormerKeys)
+			} else {
+				_, err = r.repo.ForceRemoveWorktreeAt(ctx, rec.RepoName, rec.IssueKey, rec.storageKey(), rec.Branch, rec.DefaultBranch, rec.FormerKeys)
+			}
+			if err != nil {
+				report(false, err.Error())
+				return
+			}
 		}
 		r.builds.removeWorkCopy(ctx, key)
 		r.wtMu.Lock()
@@ -98,6 +158,10 @@ func (r *Runner) runWorktreeAction(ctx context.Context, act WorktreeAction) {
 		report(true, "Worktree removed")
 
 	case "push":
+		if rec.UnpushedReason == "missing worktree record" || rec.RepoName == "" || rec.Branch == "" {
+			report(false, "Worktree record is missing or incomplete; only discard is possible")
+			return
+		}
 		if rec.UnpushedReason == "uncommitted changes" {
 			report(false, "Uncommitted changes remain in this worktree; only committed work can be pushed")
 			return

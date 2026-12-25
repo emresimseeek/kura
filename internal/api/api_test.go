@@ -163,8 +163,25 @@ func (w *world) build() {
 	w.sql(`INSERT INTO git_comments (id, git_issue_id, external_id, url, place, waiting_body, outside, changed_at, created_at) VALUES (?, ?, 1, 'https://example.com/issues/2', 'waiting', 'Me too', TRUE, 1, 1)`, w.ids["github-comments"], taken)
 	w.ids["issue-templates"] = store.NewID()
 	w.sql(`INSERT INTO issue_templates (id, project_id, name, name_key, title, rank, created_at, updated_at) VALUES (?, ?, 'Bug', 'bug', 'A bug', 'a', 1, 1)`, w.ids["issue-templates"], p.ID)
+	w.ids["error-sources"] = store.NewID()
+	w.sql(`INSERT INTO error_sources (id, project_id, name, token_hash, token_prefix, created_by, created_at) VALUES (?, ?, 'Prod', 'err-hash', 'kura_err_abc', ?, 1)`, w.ids["error-sources"], p.ID, a.UserID)
+	w.ids["mcp-servers"] = store.NewID()
+	w.sql(`INSERT INTO agent_mcp_servers (id, owner_id, name, url, key_sealed, enabled, created_at, updated_at) VALUES (?, ?, 'docs', 'https://example.com/mcp', '', TRUE, 1, 1)`, w.ids["mcp-servers"], a.UserID)
+	w.ids["worktrees"] = store.NewID()
+	w.sql(`INSERT INTO runner_worktree_actions (id, runner_id, issue_key, branch, commits, action, state, requested_by, created_at, updated_at) VALUES (?, ?, ?, 'kura/NOVA-1', 1, 'push', 'queued', ?, 1, 1)`, w.ids["worktrees"], paired.Runner.ID, one.Key, a.UserID)
+	nodeID, talkID, proposalID, plannedID, allowID, noteID, pinID, changeID := store.NewID(), store.NewID(), store.NewID(), store.NewID(), store.NewID(), store.NewID(), store.NewID(), store.NewID()
+	w.sql(`INSERT INTO team_nodes (id, project_id, role, agent_id, position, added_by, created_at, updated_at) VALUES (?, ?, 'Lead', ?, 0, ?, 1, 1)`, nodeID, p.ID, bot.User.ID, a.UserID)
+	w.sql(`INSERT INTO project_talks (id, project_id, agent_id, session, runner_id, program, created_at, updated_at) VALUES (?, ?, ?, '', ?, 'codex', 1, 1)`, talkID, p.ID, bot.User.ID, paired.Runner.ID)
+	w.sql(`INSERT INTO agent_proposals (id, project_id, proposed_by, role, program, state, node_id, created_at) VALUES (?, ?, ?, 'QA', 'codex', 'open', ?, 1)`, proposalID, p.ID, bot.User.ID, nodeID)
+	w.sql(`INSERT INTO planned_work (id, project_id, title, agent_id, created_by, time_zone, run_time, next_run_date, next_run_at, enabled, created_at, updated_at) VALUES (?, ?, 'Daily', ?, ?, 'UTC', '09:00', '2030-01-01', 1, TRUE, 1, 1)`, plannedID, p.ID, bot.User.ID, a.UserID)
+	w.sql(`INSERT INTO project_leak_allows (id, project_id, pattern, created_by, created_at) VALUES (?, ?, 'testdata/fake.txt', ?, 1)`, allowID, p.ID, a.UserID)
+	w.sql(`INSERT INTO brain_pages (id, agent_id, project_id, kind, title, body, revision, created_by, updated_by, created_at, updated_at) VALUES (?, ?, ?, 'note', 'Note', 'Body', 1, ?, ?, 1, 1)`, noteID, bot.User.ID, p.ID, a.UserID, a.UserID)
+	w.sql(`INSERT INTO brain_pins (id, agent_id, project_id, rule, pinned_by, created_at) VALUES (?, ?, ?, 'Rule', ?, 1)`, pinID, bot.User.ID, p.ID, a.UserID)
+	w.sql(`INSERT INTO brain_changes (id, agent_id, project_id, job_id, issue_id, page_id, target, action, status, title, reason, after_title, after_body, after_revision, author_id, created_at) VALUES (?, ?, ?, ?, ?, ?, 'note', 'add', 'pending', 'Note', 'Learned', 'Note', 'Body', 1, ?, 1)`, changeID, bot.User.ID, p.ID, w.ids["jobs"], one.ID, noteID, bot.User.ID)
 	w.params = map[string]string{"issue": one.ID, "user_id": member.UserID, "type_id": p.Types[1].ID, "key_id": key.ID, "session_id": a.SessionID,
-		"n": "1", "provider": "google", "account": account.ID, "token": invite[strings.LastIndex(invite, "/")+1:]}
+		"n": "1", "provider": "google", "account": account.ID, "token": invite[strings.LastIndex(invite, "/")+1:],
+		"changeID": changeID, "noteID": noteID, "pinID": pinID, "name": "APP_ENV", "allowId": allowID,
+		"work_id": plannedID, "proposal_id": proposalID, "agent_id": bot.User.ID, "node_id": nodeID, "key": one.Key}
 }
 
 // endpoint is an operation with an address and a body that would be accepted.
@@ -181,6 +198,10 @@ func (ep endpoint) String() string { return ep.method + " " + ep.path }
 func (ep endpoint) forGitHub() bool { return strings.HasPrefix(ep.path, "/git/github/") }
 
 func (ep endpoint) forRunner() bool { return strings.HasPrefix(ep.path, "/runner/") }
+
+func (ep endpoint) forErrors() bool {
+	return ep.path == "/errors" || strings.HasPrefix(ep.path, "/errors/")
+}
 
 // ownReminder tells whether it sets or removes a reminder of the caller. Like watching, that
 // is for everybody who can read, and nobody else sees it.
@@ -361,7 +382,7 @@ func TestEveryEndpointRefuses(t *testing.T) {
 		})
 		w.unchanged("an outsider", func() {
 			together(all, func(ep endpoint) {
-				if !strings.Contains(ep.path, "{") || strings.HasPrefix(ep.path, "/auth/") || strings.HasPrefix(ep.path, "/invitations/{token}") || strings.HasPrefix(ep.path, "/uploads/") || strings.HasPrefix(ep.path, "/downloads/") || ep.forGitHub() || ep.forRunner() {
+				if !strings.Contains(ep.path, "{") || strings.HasPrefix(ep.path, "/auth/") || strings.HasPrefix(ep.path, "/invitations/{token}") || strings.HasPrefix(ep.path, "/uploads/") || strings.HasPrefix(ep.path, "/downloads/") || ep.forGitHub() || ep.forRunner() || ep.forErrors() {
 					return
 				}
 				if status, body := w.call(ep, w.session("Oscar")); status != 403 && status != 404 && ep.path != "/me/notification-settings/workspaces/{id}" {
@@ -372,7 +393,7 @@ func TestEveryEndpointRefuses(t *testing.T) {
 		w.unchanged("a viewer", func() {
 			together(all, func(ep endpoint) {
 				if ep.method == "GET" || !strings.Contains(ep.path, "{") || strings.HasPrefix(ep.path, "/auth/") || strings.HasPrefix(ep.path, "/me/") ||
-					strings.HasSuffix(ep.path, "/watch") || strings.HasSuffix(ep.path, "/pin") || strings.HasSuffix(ep.path, "/visit") || ep.ownReminder() || strings.HasPrefix(ep.path, "/invitations/{token}") || strings.HasPrefix(ep.path, "/uploads/") || ep.path == "/workspaces/{id}/filters" || ep.forGitHub() || ep.forRunner() {
+					strings.HasSuffix(ep.path, "/watch") || strings.HasSuffix(ep.path, "/pin") || strings.HasSuffix(ep.path, "/visit") || ep.ownReminder() || strings.HasPrefix(ep.path, "/invitations/{token}") || strings.HasPrefix(ep.path, "/uploads/") || ep.path == "/workspaces/{id}/filters" || ep.forGitHub() || ep.forRunner() || ep.forErrors() {
 					return
 				}
 				if status, body := w.call(ep, w.session("Vera")); status != 403 && status != 404 {
@@ -383,7 +404,7 @@ func TestEveryEndpointRefuses(t *testing.T) {
 		read, write := w.key("read"), w.key("read", "write")
 		w.unchanged("a read key", func() {
 			together(all, func(ep endpoint) {
-				if ep.method == "GET" || strings.HasPrefix(ep.path, "/auth/") || ep.path == "/setup" || strings.HasPrefix(ep.path, "/uploads/") || ep.forGitHub() || ep.forRunner() {
+				if ep.method == "GET" || strings.HasPrefix(ep.path, "/auth/") || ep.path == "/setup" || strings.HasPrefix(ep.path, "/uploads/") || ep.forGitHub() || ep.forRunner() || ep.forErrors() {
 					return
 				}
 				if status, body := w.call(ep, read); status != 403 && status != 404 {
@@ -449,7 +470,7 @@ func TestRequests(t *testing.T) {
 		// form of GitHub needs a repository, and no project of the world has one.
 		noForm := 0
 		for _, ep := range w.endpoints() {
-			if ep.method != "GET" || strings.HasPrefix(ep.path, "/auth/") || strings.HasPrefix(ep.path, "/public/") || strings.HasPrefix(ep.path, "/calendar/") || strings.HasPrefix(ep.path, "/downloads/") || ep.forGitHub() {
+			if ep.method != "GET" || strings.HasPrefix(ep.path, "/auth/") || strings.HasPrefix(ep.path, "/public/") || strings.HasPrefix(ep.path, "/calendar/") || strings.HasPrefix(ep.path, "/downloads/") || ep.forGitHub() || ep.forRunner() {
 				continue
 			}
 			status, body := w.call(ep, w.session("Olga"))

@@ -8,7 +8,10 @@ import (
 	"time"
 )
 
-const nullDevice = "/dev/null"
+const (
+	nullDevice   = "/dev/null"
+	openNoFollow = syscall.O_NOFOLLOW
+)
 
 func configureProc(cmd *exec.Cmd) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}

@@ -7,7 +7,10 @@ import (
 	"time"
 )
 
-const nullDevice = "NUL"
+const (
+	nullDevice   = "NUL"
+	openNoFollow = 0
+)
 
 func configureProc(cmd *exec.Cmd) {
 	cmd.WaitDelay = 5 * time.Second

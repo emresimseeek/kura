@@ -73,6 +73,8 @@ x-builder-common: &builder-common
     - /tmp:size=512m,mode=1777,nosuid,nodev
   cap_drop: [ALL]
   security_opt:
+    # Builds run under Landlock per project (no extra container rights needed).
+    # Builds can always reach the internet; see docs/runner.md.
     - no-new-privileges:true
   pids_limit: 512
   cpus: "2.0"

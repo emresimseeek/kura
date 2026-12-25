@@ -1930,7 +1930,7 @@ PlannedWork = {id, project_id, template_id: string|null, title, description, age
   next_run_date, next_run_at, last_issue_id: string|null, last_run_at: number|null, last_skipped_at: number|null, enabled, created_at, updated_at}
 ```
 
-- Pairing codes work once and expire after 10 minutes. `max_jobs` is 1..32 (default 2). `build_places` is 1..8 (default 1); `build_ready` reports whether a separate build worker container is connected. Each entry in `programs` may include `sandbox_ok` and `sandbox_detail`; when `sandbox_ok` is `false`, queued jobs for that program wait with `wait_cause: "sandbox"` and show `sandbox_detail`. `DELETE /runners/{id}` moves the runner's queued and running jobs to `waiting` and revokes their keys.
+- Pairing codes work once and expire after 10 minutes. `max_jobs` is 1..32 (default 2). `build_places` is 1..8 (default 1); `build_ready` reports whether a separate build worker container is connected. Each entry in `programs` may include `sandbox_ok` and `sandbox_detail`; when `sandbox_ok` is `false`, queued jobs for that program wait with `wait_cause: "sandbox"` and show `sandbox_detail`. `DELETE /runners/{id}` moves the runner's queued and running jobs to `waiting` (`wait_cause: "runner_deleted"`), sets their issues to `waiting`, and revokes their keys; when their agent setup gets a runner again while enabled, those jobs return to `queued`.
 - `PATCH /runners/{id}` accepts an optional `disk` object (owner browser session only, never an API key or agent) where a number sets an override and `null` clears it back to the default: `disk_limit_gb` (`1..1000`, default `20`), `worktree_days` (`1..365`, default `3`), `build_disk_limit_gb` (`1..1000`, default `15`), `build_copy_hours` (`1..8760`, default `24`), and `min_free_gb` (`1..500`, default `5`). `POST /runners/{id}/clean` (owner browser session only, at most once a minute per runner, refused with 409 when offline) stores a new cleanup request ID; the next poll receives `disk.clean_now: true` with `disk.clean_request_id` until the runner polls once after receiving it or 10 minutes pass. `disk_runner_bytes`, `disk_build_bytes`, `disk_free_bytes`, and `disk_total_bytes` are optional fields omitted when the runner does not report them; `disk_used_bytes` stays for compatibility.
 - `GET /projects/{id}/env` is readable by anyone who can write in the project; `PUT` and `DELETE` require manage rights in a browser session. At most 100 entries, 4 KB each, 64 KB total (names plus values). Secret-like values (private keys, known token prefixes, JWTs, non-local DB URLs) and reserved variable names (`PATH`, `HOME`, `LD_*`, `DYLD_*`, `GIT_*`, `KURA_*`, etc.) are rejected with 400. Values are passed only to the build worker container.
 - `GET /runners/{id}/builds` and `GET /projects/{id}/builds` return waiting, running, and recent finished builds without build output. `PUT /projects/{id}/builds/order` (`{task_ids: string[]}`, browser session + project manage rights) sets the waiting build order for issues of the project (returning the resolved issue IDs). Live message `build.changed` carries `project_id`, `issue_id`, `id`, and `runner_id` so clients refresh only the affected runner list.
@@ -1993,7 +1993,7 @@ AgentMCPServer = {id, name, url, has_key: boolean, enabled: boolean, builtin: st
 | POST `/runner/worktrees/{id}/result` | `{ok, detail?}` | `{}` |
 
 - `POST /runner/pair` needs no token and is rate-limited like sign-in. Invalid, used or expired codes return 410 `expired`.
-- `POST /runner/poll` waits up to 25 seconds when there is nothing to return, woken in memory on changes without holding a database transaction (including when a job ends on that runner or when disk settings or a cleanup request change). Each response includes `disk: {disk_limit_gb?, worktree_days?, build_disk_limit_gb?, build_copy_hours?, min_free_gb?, clean_now?, clean_request_id?}` (empty object when all overrides are null and no cleanup is pending; `null` only on stale/superseded empty responses). Each poll takes a single sequence number when it begins; if a newer poll has begun, every transaction of the older poll checks the sequence under the runner lock, changes nothing, and returns an empty answer. Canceling a waiting poll releases its waiting slot immediately, and a newer poll supersedes any older waiting poll for the same runner. A new `instance` replaces the older one; the older process receives 409 `replaced` from then on. Handed-out jobs include `project: {key, rights, build, internet}`, optional `mcp_servers: [{name, url, key?}]` (when `project.internet` is `read` or `open`), `repo.merge_default` (boolean, `true` when the job's pull request conflicts with the default branch), and a prompt asking the agent not to commit and to end with `Commit: <what changed, in one line>` when files changed.
+- `POST /runner/poll` waits up to 25 seconds when there is nothing to return, woken in memory on changes without holding a database transaction (including when a job ends on that runner or when disk settings or a cleanup request change). Each response includes `disk: {disk_limit_gb?, worktree_days?, build_disk_limit_gb?, build_copy_hours?, min_free_gb?, clean_now?, clean_request_id?}` (empty object when all overrides are null and no cleanup is pending; `null` only on stale/superseded empty responses). Each poll takes a single sequence number when it begins; if a newer poll has begun, every transaction of the older poll checks the sequence under the runner lock, changes nothing, and returns an empty answer. Canceling a waiting poll releases its waiting slot immediately, and a newer poll supersedes any older waiting poll for the same runner. A new `instance` replaces the older one; the older process receives 409 `replaced` from then on. Handed-out jobs include `project: {id, key, rights, build, internet}`, optional `mcp_servers: [{name, url, key?}]` (when `project.internet` is `read` or `open`), `repo.merge_default` (boolean, `true` when the job's pull request conflicts with the default branch), and a prompt asking the agent not to commit and to end with `Commit: <what changed, in one line>` when files changed.
 - `POST /runner/jobs/{id}/git` mints a one-hour, single-repository GitHub App installation token with `contents:read` (`for: "read"`) or `contents:write` (`for: "push"`). Projects with `agents_rights: "local"` refuse `push` with 403 `forbidden`. The repository is chosen by `issues.repo_none` (no repository, empty folder, no commit instructions), else `issues.repo_id` (manager-only field; `"none"` sets `repo_none = true`), else the repository of an active link on the issue, else the sole connected enabled repository. When more than one repository is enabled and none is chosen, the job moves to `waiting` (`wait_cause: "repo"`).
 - `POST /runner/jobs/{id}/pull-request` opens pull requests as draft (falling back to non-draft if a private repository refuses drafts) or finds the open pull request for the job's branch, links it to the issue as Kura links pull requests, records whether Kura opened it, and records the pushed head commit plus optional runner-created `commits`. `branch` must match the job's branch; projects with `agents_rights: "local"` receive 403 `forbidden`. Draft pull requests become ready for review when CI is green for the head commit, or after a 2-minute grace period when the repository has no checks.
 - If a GitHub App installation has not approved the required permissions or webhook events (`pull_request_review`, `pull_request_review_comment`) yet, `missing_permissions`, `missing_events`, and `permissions_url` appear on `GitAccount` and `ProjectRepo` (and workspace managers receive a `git.events` notice when events are missing). Missing permissions move jobs to `waiting` and return 409 `git_permissions`; missing events work without extra polling.
@@ -2306,23 +2306,48 @@ Projects expose two reviewer settings on `PATCH /projects/{id}` (signed-in proje
 
 When an agent moves an issue into the review stage (directly or through green CI in `checkAgentPulls`), the reviewer is woken: a human receives an `issue.review_needed` notification, and an agent receives a queued job with reason `review` on the same issue. An author never reviews its own work; project managers are notified instead. Review rounds count per issue since the latest `restarted_at` on `agent_jobs`. When the limit is reached, the issue waits (`agent_state: "waiting"`) and notifies project managers.
 
-| Method | Path | Who | Notes |
-|---|---|---|---|
-| `POST` | `/issues/{issue}/review` | Signed-in writer (web session) or active `review` job key | Body `{verdict: "ok" \| "changes", findings?: [{where, problem}]}` (at most 20 findings; required for `changes`). `ok` leaves the issue in review and records the reviewer and head commit on `IssueDetail.review` (`stale` becomes `true` when the head commit changes). `changes` adds one comment from the reviewer with fenced findings as data, moves the issue back to work, and wakes the author agent with reason `review_changes` in the same session unless rounds are used up. |
+| Method and path | Body | Answer |
+|---|---|---|
+| POST `/issues/{issue}/review` | `{verdict: "ok" \| "changes", findings?: [{where, problem}]}` | IssueReview |
+
+```ts
+ReviewFinding = {where, problem}
+IssueReview = {id, issue_id, reviewer_id: string|null, author_id: string|null, job_id: string|null,
+  head_sha, verdict: "ok"|"changes", findings: ReviewFinding[], comment_id: string|null,
+  stale: boolean, rounds: int, max_rounds: int, created_at}
+```
+
+- `POST /issues/{issue}/review` is allowed for a signed-in writer (browser session) or an active `review` job key. At most 20 findings; required for `changes`. `ok` leaves the issue in review and records the reviewer and head commit on `IssueDetail.review` (`stale` becomes `true` when the head commit changes). `changes` adds one comment from the reviewer with fenced findings as data, moves the issue back to work, and wakes the author agent with reason `review_changes` in the same session unless rounds are used up.
 
 ## Error sources and ingestion
 
 Error sources let monitoring tools create and deduplicate issues in a project. Management endpoints require a signed-in browser session with project `manage` rights.
 
-| Method | Path | Notes |
+| Method and path | Body | Answer |
 |---|---|---|
-| `GET` | `/projects/{id}/error-sources` | Lists sources with `token_prefix`, `dropped_count`, and `dropped_note` when new errors were left out above the hourly limit. Never returns the token or hash. |
-| `POST` | `/projects/{id}/error-sources` | Body `{name, max_per_hour?: 1..100, enabled?: boolean}` (default `max_per_hour`: `10`). Returns `{source, token, url}` with the `kura_err_...` token shown once. |
-| `PATCH` | `/error-sources/{id}` | Updates `name`, `enabled`, or `max_per_hour`. |
-| `DELETE` | `/error-sources/{id}` | Deletes the source; existing error issues remain. |
-| `POST` | `/issues/{issue}/accept` | Signed-in writer (web session only). Clears `outside` on an outside or error issue so agents may work on it. |
-| `POST` | `/errors` | `Authorization: Bearer kura_err_...`. Ignores cookies and regular API keys. |
-| `POST` | `/errors/{token}` | Same as `POST /errors` for monitors that cannot send headers; the token is redacted from logs. |
+| GET `/projects/{id}/error-sources` | — | ErrorSource[] |
+| POST `/projects/{id}/error-sources` | `{name, max_per_hour?: 1..100, enabled?: boolean}` | CreatedErrorSource |
+| PATCH `/error-sources/{id}` | `{name?, enabled?, max_per_hour?}` | ErrorSource |
+| DELETE `/error-sources/{id}` | — | 204 |
+| POST `/issues/{issue}/accept` | — | IssueDetail |
+| POST `/errors` | `{title, fingerprint?, body?, url?, level?: "error" \| "warning"}` | ErrorIngestResult |
+| POST `/errors/{token}` | `{title, fingerprint?, body?, url?, level?: "error" \| "warning"}` | ErrorIngestResult |
+
+```ts
+ErrorSource = {id, project_id, name, token_prefix, enabled: boolean, max_per_hour: int,
+  dropped_count: int, dropped_since: time|null, dropped_note, created_by: string|null,
+  created_at, last_used_at: time|null}
+CreatedErrorSource = {source: ErrorSource, token, url}
+IssueError = {source_id: string|null, source_name, fingerprint, level: "error"|"warning",
+  count: int, first_at, last_at}
+ErrorIngestResult = {status: "created"|"updated"|"reopened"|"limited"|"ignored", id?, key?, count?}
+```
+
+- `GET /projects/{id}/error-sources` returns `token_prefix`, `dropped_count`, and `dropped_note` when new errors were left out above the hourly limit; it never returns the token or hash.
+- `POST /projects/{id}/error-sources` defaults `max_per_hour` to `10` and returns the `kura_err_...` token once.
+- `DELETE /error-sources/{id}` deletes the source; existing error issues remain.
+- `POST /issues/{issue}/accept` requires a signed-in writer (browser session only) and clears `outside` on an outside or error issue so agents may work on it.
+- `POST /errors` uses `Authorization: Bearer kura_err_...` and ignores cookies and regular API keys. `POST /errors/{token}` is the same for monitors that cannot send headers; the token is redacted from logs.
 
 `POST /errors` accepts `{title, fingerprint?, body?, url?, level?: "error" | "warning"}`. Titles are cut to 300 characters, bodies are limited to 64 KB (`413` above the limit), and the full request payload is capped at 128 KB (`413` above the limit). Bodies and URLs are stored inside a backtick code fence longer than any run inside the text so backticks, HTML, mentions, issue keys, and links remain literal. It also maps default webhook JSON from common uptime monitors such as Uptime Kuma and Better Stack, ignoring recovery notices.
 

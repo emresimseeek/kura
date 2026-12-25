@@ -82,6 +82,8 @@ func (e *env) fill() {
 	now := store.Now()
 	account, repo, link, gitIssue, change, run := store.NewID(), store.NewID(), store.NewID(), store.NewID(), store.NewID(), store.NewID()
 	runner, job := store.NewID(), store.NewID()
+	teamRoot, teamChild, talk, brainCore, brainNote := store.NewID(), store.NewID(), store.NewID(), store.NewID(), store.NewID()
+	errSource, issueTpl := store.NewID(), store.NewID()
 	// This row comes before that of the agent that it belongs to.
 	e.sql(`INSERT INTO users (id, kind, owner_id, program_of, name, created_at, updated_at) VALUES ('0tool', 'agent', ?, ?, 'Tool', 1, 1)`, e.owner.UserID, bot.UserID)
 	for _, x := range []struct {
@@ -103,7 +105,7 @@ func (e *env) fill() {
 		{"run_usage", "run_id, session, model, helper, input, output, updated_at", []any{run, "a hash", odd, true, 5, 7, now}},
 		{"agent_programs", "agent_id, program, label, user_id, created_at", []any{bot.UserID, "tool", "Tool", "0tool", now}},
 		{"reminders", "id, user_id, issue_id, note, remind_at, created_at", []any{store.NewID(), e.owner.UserID, first.ID, odd, now, now}},
-		{"issue_templates", "id, project_id, name, name_key, title, description, rank, created_at, updated_at", []any{store.NewID(), e.p.ID, "Bug report", "bug report", "Bug", odd, "a", now, now}},
+		{"issue_templates", "id, project_id, name, name_key, title, description, rank, created_at, updated_at", []any{issueTpl, e.p.ID, "Bug report", "bug report", "Bug", odd, "a", now, now}},
 		{"visits", "user_id, workspace_id, active_at, away_from", []any{e.owner.UserID, e.ws.ID, now, now}},
 		{"pinned_filters", "user_id, filter_id, rank, created_at", []any{e.owner.UserID, saved.ID, "a", now}},
 		{"system_notices", "id, user_id, kind, details, created_at", []any{store.NewID(), e.owner.UserID, noticeBackupGood, `{"place":"disk"}`, now}},
@@ -126,13 +128,37 @@ func (e *env) fill() {
 		{"agent_job_inputs", "id, job_id, kind, body, created_at", []any{store.NewID(), job, "message", odd, now}},
 		{"agent_job_steps", "job_id, seq, attempt, kind, title, body, at, ms", []any{job, 0, 1, "tool", "Read", odd, now, 12}},
 		{"agent_sessions", "agent_id, issue_id, program, runner_id, session, updated_at", []any{bot.UserID, first.ID, "codex", runner, "sess-1", now}},
+		{"agent_job_pushes", "issue_id, repo_id, pr_number, head_sha, agent_id, job_id, created_at", []any{first.ID, repo, 4, "abc1234", bot.UserID, job, now}},
+		{"agent_pr_events", "issue_id, repo_id, pr_number, head_sha, kind, event_key, job_id, created_at", []any{first.ID, repo, 4, "abc1234", "ci", "suite-1", job, now}},
+		{"agent_job_usage", "job_id, attempt, model, helper, input, cache_write, cache_read, output, updated_at", []any{job, 1, "gpt-5", false, 100, 20, 50, 30, now}},
+		{"team_nodes", "id, project_id, role, agent_id, parent_id, position, program, model, effort, instructions, added_by, created_at, updated_at", []any{teamRoot, e.p.ID, "Lead", bot.UserID, nil, 0, "codex", "gpt-5", "high", odd, e.owner.UserID, now, now}},
+		{"team_nodes", "id, project_id, role, agent_id, parent_id, position, program, model, effort, instructions, added_by, created_at, updated_at", []any{teamChild, e.p.ID, "Helper", "0tool", teamRoot, 1, "opencode", nil, nil, nil, e.owner.UserID, now, now}},
+		{"project_talks", "id, project_id, agent_id, session, runner_id, program, created_at, updated_at", []any{talk, e.p.ID, bot.UserID, "talk-sess-1", runner, "codex", now, now}},
+		{"agent_proposals", "id, project_id, proposed_by, role, program, model, effort, instructions, reason, state, decided_by, decided_at, node_id, agent_id, created_at", []any{store.NewID(), e.p.ID, bot.UserID, "QA", "codex", "gpt-5", "medium", odd, "Testing", "open", nil, nil, teamRoot, nil, now}},
+		{"planned_work", "id, project_id, template_id, title, description, agent_id, created_by, time_zone, run_time, recurrence, recurrence_day, next_run_date, next_run_at, last_issue_id, last_run_at, last_skipped_at, enabled, created_at, updated_at", []any{store.NewID(), e.p.ID, issueTpl, "Daily check", odd, bot.UserID, e.owner.UserID, "UTC", "09:00", "1d", 0, day(1), now + 86_400_000, first.ID, now, nil, true, now, now}},
+		{"brain_pages", "id, agent_id, project_id, kind, title, body, revision, created_by, updated_by, created_at, updated_at, deleted_at", []any{brainCore, bot.UserID, e.p.ID, "core", "Core", odd, 2, e.owner.UserID, bot.UserID, now, now, nil}},
+		{"brain_pages", "id, agent_id, project_id, kind, title, body, revision, created_by, updated_by, created_at, updated_at, deleted_at", []any{brainNote, bot.UserID, nil, "note", "Note", odd, 1, bot.UserID, bot.UserID, now, now, nil}},
+		{"brain_pins", "id, agent_id, project_id, rule, pinned_by, created_at", []any{store.NewID(), bot.UserID, e.p.ID, odd, e.owner.UserID, now}},
+		{"brain_changes", "id, agent_id, project_id, job_id, issue_id, page_id, target, action, status, title, reason, before_title, before_body, after_title, after_body, before_revision, after_revision, author_id, decided_by, decided_at, created_at", []any{store.NewID(), bot.UserID, e.p.ID, job, first.ID, brainCore, "core", "core", "applied", "Core", "Learned", "Core", "old", "Core", odd, 1, 2, bot.UserID, e.owner.UserID, now, now}},
+		{"issue_reviews", "id, issue_id, reviewer_id, author_id, job_id, head_sha, verdict, findings, comment_id, created_at", []any{store.NewID(), first.ID, e.owner.UserID, bot.UserID, job, "abc1234", "changes", `[{"where":"a.go:1","problem":"nil check"}]`, question.ID, now}},
+		{"error_sources", "id, project_id, name, token_hash, token_prefix, enabled, max_per_hour, dropped_count, dropped_since, created_by, created_at, last_used_at", []any{errSource, e.p.ID, "Prod", "err-token-hash", "kura_err_abcd", true, 10, 2, now, e.owner.UserID, now, now}},
+		{"error_issues", "issue_id, project_id, source_id, fingerprint, level, count, first_at, last_at", []any{first.ID, e.p.ID, errSource, "fp:deadbeef", "error", 3, now - 1000, now}},
+		{"agent_mcp_servers", "id, owner_id, name, url, key_sealed, enabled, builtin, created_at, updated_at", []any{store.NewID(), e.owner.UserID, "docs", "https://example.com/mcp", "sealed-mcp-key", true, nil, now, now}},
+		{"runner_program_states", "runner_id, program, signed_out, signed_out_at, signed_out_notified_at, signed_out_hits, signed_out_until, limit_until, limit_hits, limit_detail, updated_at", []any{runner, "codex", false, nil, nil, 0, nil, now + 60_000, 1, "rate limit", now}},
+		{"agent_pulls", "repo_id, pr_number, issue_id, job_id, branch, opened_by_kura, node_id, head_sha, head_seen_at, ready_tried_head, merge_claimed_head, merge_claimed_at, merge_refused_head, merge_refused_reason, merged_by_rule, closed_noticed_at, created_at", []any{repo, 4, first.ID, job, "kura/NOVA-1", true, "PR_node_1", "abc1234", now, "", "", nil, "", "", "", nil, now}},
+		{"agent_builds", "id, job_id, issue_id, project_id, runner_id, command, state, sort_order, queued_at, started_at, ended_at, exit_code", []any{store.NewID(), job, first.ID, e.p.ID, runner, "go test ./...", "done", 0, now - 2000, now - 1500, now, 0}},
+		{"project_env", "project_id, name, value, updated_by, updated_at", []any{e.p.ID, "APP_ENV", "test", e.owner.UserID, now}},
+		{"project_leak_allows", "id, project_id, pattern, created_by, created_at", []any{store.NewID(), e.p.ID, "testdata/fake_key.txt", e.owner.UserID, now}},
+		{"runner_worktree_actions", "id, runner_id, issue_key, branch, commits, action, state, detail, requested_by, created_at, updated_at", []any{store.NewID(), runner, first.Key, "kura/NOVA-1", 2, "push", "queued", "", e.owner.UserID, now, now}},
 	} {
-		if e.count(`SELECT COUNT(*) FROM `+x.table) == 0 {
+		if x.table == "team_nodes" || x.table == "brain_pages" || e.count(`SELECT COUNT(*) FROM `+x.table) == 0 {
 			e.ok(e.DB.Q().Insert(ctx, x.table, x.columns, x.values...))
 		}
 	}
-	// This table is older than the one it points at.
+	// These tables are older than the ones they point at.
 	e.sql(`UPDATE issue_urls SET change_id = ? WHERE issue_id = ?`, change, first.ID)
+	e.sql(`UPDATE issues SET repo_id = ?, created_by_job_id = ? WHERE id = ?`, repo, job, first.ID)
+	e.sql(`UPDATE agent_jobs SET talk_id = ?, repo_id = ? WHERE id = ?`, talk, repo, job)
 }
 
 // tables returns the rows of each table, sorted.

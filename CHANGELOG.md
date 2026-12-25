@@ -43,6 +43,9 @@ To upgrade, make a backup and start the new version; there are no new settings o
 
 - Each job of an agent has its own key for one project, which ends with the job. Agents never get a token for GitHub.
 - Text from errors and from strangers never starts an agent before a person accepts it.
+- On Linux every program of an agent runs behind a wall: it sees its own working copy and its own sign-in, but not the runner's token, other
+  projects or other programs. Without a working `bubblewrap` no job starts. On macOS there is no such wall, see [Runner](docs/runner.md).
+- Builds of one project cannot read or change those of another. Builds can always reach the internet.
 
 ## [2.0.0] - 2026-12-25
 

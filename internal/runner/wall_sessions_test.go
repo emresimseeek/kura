@@ -36,9 +36,19 @@ func TestCleanupSessionsRemovesExpiredAndKeepsActiveAndFresh(t *testing.T) {
 		}
 	}
 	// Make a read-only cache file and directory (0444/0555) like Go module cache.
+	oldTime := now.Add(-5 * 24 * time.Hour)
+	freshTime := now.Add(-1 * time.Hour)
 	roFile := filepath.Join(oldRODir, "s.jsonl")
+	if err := os.Chtimes(roFile, oldTime, oldTime); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.Chmod(roFile, 0o444); err != nil {
 		t.Fatal(err)
+	}
+	for cur := oldRODir; cur != filepath.Join(r.stateDir, "sessions", "proj-old"); cur = filepath.Dir(cur) {
+		if err := os.Chtimes(cur, oldTime, oldTime); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if err := os.Chmod(oldRODir, 0o555); err != nil {
 		t.Fatal(err)
@@ -46,13 +56,10 @@ func TestCleanupSessionsRemovesExpiredAndKeepsActiveAndFresh(t *testing.T) {
 	t.Cleanup(func() {
 		_ = os.Chmod(oldRODir, 0o700)
 	})
-	oldTime := now.Add(-5 * 24 * time.Hour)
-	freshTime := now.Add(-1 * time.Hour)
 	for _, d := range []string{oldDir, activeDir, activeHome, activeOtherProg} {
 		_ = os.Chtimes(filepath.Join(d, "s.jsonl"), oldTime, oldTime)
 		_ = os.Chtimes(d, oldTime, oldTime)
 	}
-	_ = os.Chtimes(oldRODir, oldTime, oldTime)
 	_ = os.Chtimes(filepath.Join(freshDir, "s.jsonl"), freshTime, freshTime)
 	_ = os.Chtimes(freshDir, freshTime, freshTime)
 

@@ -124,6 +124,12 @@ func each(t *testing.T, fn func(t *testing.T, w *world)) {
 			"task_ids":      []string{"NOVA-1", two.ID},
 			"file":          must(s.AddFile(ctx, a, one.ID, "", "log.txt", strings.NewReader("All is well")))(t).URL,
 			"kind":          "time_entry",
+			"role":          "Backend",
+			"program":       "codex",
+			"scope":         "common",
+			"action":        "add",
+			"verdict":       "ok",
+			"reason":        "Needed",
 			"id":            must(s.AddTime(ctx, a, one.ID, service.TimeInput{Seconds: ptr(int64(60))}))(t).ID,
 		}
 		fn(t, w)
@@ -192,8 +198,8 @@ func TestEveryTool(t *testing.T) {
 		// With every right, each tool does its work. What deletes comes last.
 		slices.SortStableFunc(all, func(a, b *sdk.Tool) int { return last(a.Name) - last(b.Name) })
 		for _, tool := range all {
-			if tool.Name == "ask_question" || tool.Name == "mark_notifications_read" {
-				continue // For agents only, see TestAskQuestion and TestMarkNotificationsReadThroughTools.
+			if tool.Name == "ask_question" || tool.Name == "mark_notifications_read" || tool.Name == "order_builds" || tool.Name == "propose_agent" {
+				continue // For agents only, see dedicated tests.
 			}
 			if text, ok := full.call(tool.Name, w.argsFor(tool)); !ok {
 				t.Errorf("%s says %s", tool.Name, text)

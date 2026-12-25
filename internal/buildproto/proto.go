@@ -20,7 +20,7 @@ import (
 )
 
 // ProtocolVersion is checked on health and run calls between runner and worker.
-const ProtocolVersion = 1
+const ProtocolVersion = 2
 
 // Socket and sync limits enforced by both sides.
 const (
@@ -73,7 +73,10 @@ func EffectiveMinFreeBytes(totalBytes uint64, manualGB int) uint64 {
 	return def
 }
 
-var workKeyRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+var (
+	workKeyRe   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+	projectIDRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`)
+)
 
 var (
 	// ErrFrameTooLarge is returned when a frame exceeds MaxFrameBytes.
@@ -82,6 +85,8 @@ var (
 	ErrInvalidPath = errors.New("invalid relative path")
 	// ErrInvalidWorkKey is returned when a build copy key is unsafe.
 	ErrInvalidWorkKey = errors.New("invalid build copy key")
+	// ErrInvalidProjectID is returned when a project id is unsafe.
+	ErrInvalidProjectID = errors.New("invalid project id")
 )
 
 // LockFileNames lists dependency/toolchain lock files whose changes re-trigger build_setup.
@@ -108,6 +113,14 @@ var LockFileNames = map[string]bool{
 func ValidateWorkKey(key string) error {
 	if !workKeyRe.MatchString(key) || strings.Contains(key, "..") {
 		return ErrInvalidWorkKey
+	}
+	return nil
+}
+
+// ValidateProjectID validates a project folder identifier used to isolate builds.
+func ValidateProjectID(id string) error {
+	if !projectIDRe.MatchString(id) {
+		return ErrInvalidProjectID
 	}
 	return nil
 }
@@ -308,28 +321,35 @@ type FileEntry struct {
 	Target string `json:"target,omitempty"` // symlink target when mode == "120000"
 }
 
+// BuildCopyRef identifies one build copy inside a project's isolated directory.
+type BuildCopyRef struct {
+	ProjectID string `json:"project_id"`
+	WorkKey   string `json:"work_key"`
+}
+
 // WorkerMsg is the envelope sent between runner and build worker.
 type WorkerMsg struct {
 	Type string `json:"type"`
 
 	// Health / Clean request and response fields.
-	Protocol         int      `json:"protocol,omitempty"`
-	OK               bool     `json:"ok,omitempty"`
-	Version          string   `json:"version,omitempty"`
-	DiskUsed         int64    `json:"disk_used,omitempty"`
-	DiskFree         int64    `json:"disk_free,omitempty"`
-	DiskTotal        int64    `json:"disk_total,omitempty"`
-	Active           int      `json:"active,omitempty"`
-	BuildDiskLimitGB int      `json:"build_disk_limit_gb,omitempty"`
-	BuildCopyHours   int      `json:"build_copy_hours,omitempty"`
-	MinFreeGB        int      `json:"min_free_gb,omitempty"`
-	HasBusyKeys      bool     `json:"has_busy_keys,omitempty"`
-	BusyKeys         []string `json:"busy_keys,omitempty"`
-	RemovedKeys      []string `json:"removed_keys,omitempty"`
-	CleanAll         bool     `json:"clean_all,omitempty"` // also what is below the limits
+	Protocol         int            `json:"protocol,omitempty"`
+	OK               bool           `json:"ok,omitempty"`
+	Version          string         `json:"version,omitempty"`
+	DiskUsed         int64          `json:"disk_used,omitempty"`
+	DiskFree         int64          `json:"disk_free,omitempty"`
+	DiskTotal        int64          `json:"disk_total,omitempty"`
+	Active           int            `json:"active,omitempty"`
+	BuildDiskLimitGB int            `json:"build_disk_limit_gb,omitempty"`
+	BuildCopyHours   int            `json:"build_copy_hours,omitempty"`
+	MinFreeGB        int            `json:"min_free_gb,omitempty"`
+	HasBusyKeys      bool           `json:"has_busy_keys,omitempty"`
+	BusyCopies       []BuildCopyRef `json:"busy_copies,omitempty"`
+	RemovedCopies    []BuildCopyRef `json:"removed_copies,omitempty"`
+	CleanAll         bool           `json:"clean_all,omitempty"` // also what is below the limits
 
 	// Run / Cancel / Remove request fields.
 	ID         string            `json:"id,omitempty"`
+	ProjectID  string            `json:"project_id,omitempty"`
 	WorkKey    string            `json:"work_key,omitempty"`
 	Command    string            `json:"command,omitempty"`
 	Env        map[string]string `json:"env,omitempty"`
@@ -338,7 +358,7 @@ type WorkerMsg struct {
 	RunSetup   bool              `json:"run_setup,omitempty"`
 	FullSync   bool              `json:"full_sync,omitempty"`
 	Deleted    []string          `json:"deleted,omitempty"`
-	WorkCopies []string          `json:"work_copies,omitempty"`
+	Copies     []BuildCopyRef    `json:"copies,omitempty"`
 	Manifest   []FileManifest    `json:"manifest,omitempty"`
 
 	// Streaming file/output chunks.

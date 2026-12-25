@@ -79,7 +79,12 @@ func TestProjectBuildSettingsAndEnv(t *testing.T) {
 		// Handoff carries build settings + dummy env only when agents_build is on.
 		is1 := e.issue("Build one", IssueInput{AssigneeID: &f.bot.UserID})
 		is2 := e.issue("Build two", IssueInput{AssigneeID: &f.bot.UserID})
-		pOut := f.poll("inst-1", nil, 2)
+		pOut := must(e.PollRunner(ctx, f.ra, RunnerPollInput{
+			Instance: "inst-1", Version: "2.1.0", Platform: "linux/arm64",
+			Programs:   map[string]RunnerProgram{"codex": {Version: "1.0", SignedIn: true}},
+			Free:       2,
+			BuildReady: true,
+		}))(t)
 		if len(pOut.Jobs) == 0 {
 			t.Fatal("expected job handed out")
 		}
@@ -186,7 +191,13 @@ func TestProjectBuildSettingsAndEnv(t *testing.T) {
 			Free: 2, BuildReady: true,
 		}))(t)
 		is3 := e.issue("Blocked by sandbox", IssueInput{AssigneeID: &f.bot.UserID})
-		pBlocked := f.poll("inst-1", nil, 2)
+		pBlocked := must(e.PollRunner(ctx, f.ra, RunnerPollInput{
+			Instance: "inst-1", Version: "2.1.0", Platform: "linux/arm64",
+			Programs: map[string]RunnerProgram{
+				"codex": {Version: "1.0", SignedIn: true, SandboxOK: &sbOK, SandboxDetail: sbMsg},
+			},
+			Free: 2, BuildReady: true,
+		}))(t)
 		if len(pBlocked.Jobs) != 0 {
 			t.Fatalf("expected job held when sandbox fails, got %+v", pBlocked.Jobs)
 		}
@@ -203,8 +214,14 @@ func TestProjectBuildSettingsAndEnv(t *testing.T) {
 			Free: 2, BuildReady: true,
 		}))(t)
 		pResumed := f.poll("inst-1", nil, 2)
-		if len(pResumed.Jobs) != 1 || pResumed.Jobs[0].Issue.ID != is3.ID {
-			t.Fatalf("expected job resumed once sandbox ok, got %+v", pResumed.Jobs)
+		if len(pResumed.Jobs) != 1 || pResumed.Jobs[0].Issue.ID != is2.ID {
+			t.Fatalf("expected older queued job resumed once sandbox ok, got %+v", pResumed.Jobs)
+		}
+		f.poll("inst-1", []RunnerRunningRef{{Job: pResumed.Jobs[0].ID, Attempt: pResumed.Jobs[0].Attempt}}, 0)
+		e.ok(e.RunnerEnd(ctx, f.ra, pResumed.Jobs[0].ID, RunnerEndInput{Attempt: pResumed.Jobs[0].Attempt, Outcome: "done"}))
+		pResumed2 := f.poll("inst-1", nil, 2)
+		if len(pResumed2.Jobs) != 1 || pResumed2.Jobs[0].Issue.ID != is3.ID {
+			t.Fatalf("expected job3 resumed once sandbox ok, got %+v", pResumed2.Jobs)
 		}
 	})
 }

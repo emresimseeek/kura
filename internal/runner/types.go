@@ -197,7 +197,7 @@ type JobIssue struct {
 
 // JobProject describes project settings relevant to a job.
 type JobProject struct {
-	ID           string            `json:"id,omitempty"`
+	ID           string            `json:"id"`
 	Key          string            `json:"key"`
 	Rights       string            `json:"rights"`
 	Build        bool              `json:"build"`
@@ -219,6 +219,7 @@ type JobAgent struct {
 // JobRepo describes the repository and branch for a job.
 type JobRepo struct {
 	Name          string `json:"name"`
+	GitHubID      int64  `json:"github_id,omitempty"`
 	CloneURL      string `json:"clone_url"`
 	DefaultBranch string `json:"default_branch"`
 	Branch        string `json:"branch"`

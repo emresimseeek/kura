@@ -12,6 +12,7 @@ import (
 	"io/fs"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -34,7 +35,8 @@ var (
 	// ErrRemoteUnreachable means the remote git server could not be reached.
 	ErrRemoteUnreachable = errors.New("remote unreachable")
 
-	emailRe = regexp.MustCompile(`(?i)[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}`)
+	emailRe      = regexp.MustCompile(`(?i)[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}`)
+	packFileName = regexp.MustCompile(`^pack-[0-9a-f]{40}([0-9a-f]{24})?\.(pack|idx|rev)$`)
 	// Domains of agent program makers blocked from runner-picked commit messages.
 	makerDomains = []string{
 		"anthropic.com",
@@ -97,11 +99,13 @@ type Manager struct {
 	ReposDir  string
 	WorkDir   string
 	SyncDir   string
+	stateDir  string
 	emptyHome string
 	gitPath   string
 
-	mu    sync.Mutex
-	locks map[string]*sync.Mutex
+	mu      sync.Mutex
+	locks   map[string]*sync.Mutex
+	wtLocks map[string]*sync.Mutex
 }
 
 // NewManager creates the runner git directories and returns a Manager.
@@ -118,6 +122,7 @@ func NewManager(reposDir, workDir, syncDir string) (*Manager, error) {
 		SyncDir:   syncDir,
 		emptyHome: emptyHome,
 		locks:     make(map[string]*sync.Mutex),
+		wtLocks:   make(map[string]*sync.Mutex),
 	}, nil
 }
 
@@ -186,25 +191,49 @@ func (m *Manager) ListBareRepos() ([]string, error) {
 }
 
 func (m *Manager) verifyNoWorktreeLinksToBare() error {
-	entries, err := os.ReadDir(m.WorkDir)
+	workRoot, err := os.OpenRoot(m.WorkDir)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
+	defer workRoot.Close()
+	dir, err := workRoot.Open(".")
+	if err != nil {
+		return err
+	}
+	entries, err := dir.ReadDir(-1)
+	_ = dir.Close()
+	if err != nil {
+		return err
+	}
 	for _, e := range entries {
-		if e.Type()&os.ModeSymlink != 0 || !e.IsDir() {
+		if !isRealDirEntry(e) {
 			continue
 		}
-		wtGit := filepath.Join(m.WorkDir, e.Name(), ".git")
+		wtRoot, err := openRegularDirRoot(workRoot, e.Name())
+		if err != nil {
+			continue
+		}
+		gitRoot, err := openRegularDirRoot(wtRoot, ".git")
+		if err != nil {
+			_ = wtRoot.Close()
+			continue
+		}
 		for _, alt := range []string{"objects/info/alternates", "objects/info/http-alternates"} {
-			if _, err := os.Lstat(filepath.Join(wtGit, filepath.FromSlash(alt))); err == nil {
+			if _, err := gitRoot.Lstat(alt); err == nil {
+				_ = gitRoot.Close()
+				_ = wtRoot.Close()
 				return fmt.Errorf("%w: worktree %s has %s", ErrTamperedWorktree, e.Name(), alt)
-			} else if !errors.Is(err, os.ErrNotExist) {
+			} else if !errors.Is(err, os.ErrNotExist) && !errors.Is(err, fs.ErrPermission) {
+				_ = gitRoot.Close()
+				_ = wtRoot.Close()
 				return err
 			}
 		}
+		_ = gitRoot.Close()
+		_ = wtRoot.Close()
 	}
 	return nil
 }
@@ -274,9 +303,11 @@ func (m *Manager) WorktreePath(issueKey string) (string, error) {
 // PrepareRequest describes how to prepare or reopen an issue working copy.
 type PrepareRequest struct {
 	RepoName      string
+	RepoID        string
 	CloneURL      string
 	DefaultBranch string
 	Branch        string
+	IssueID       string
 	IssueKey      string
 	WorktreeKey   string
 	FormerKeys    []string
@@ -287,6 +318,7 @@ type PrepareRequest struct {
 // PrepareResult reports the prepared working copy and its baseline commit IDs.
 type PrepareResult struct {
 	WorktreeDir string
+	WorktreeKey string
 	DefaultOID  string
 	// RemoteOID is non-empty when the job branch already existed on the remote.
 	RemoteOID string
@@ -296,11 +328,17 @@ type PrepareResult struct {
 	// beyond an older default branch commit, so the caller should fast-forward it.
 	FastForwardDefault bool
 	Reused             bool
+	// Replaced is true when an existing folder was removed or moved aside before cloning again.
+	Replaced  bool
+	Displaced *DisplacedWorktree
 }
 
-// Prepare syncs the runner's bare repository safely and creates or validates work/<issueKey>.
+// Prepare syncs the runner's bare repository safely and creates or validates work/<wtKey>.
 // The agent's working copy is a standalone clone with no link or remote back to the runner's
 // repository, so the agent can read git status/diff/log while the runner never trusts its .git.
+// An existing folder whose record in state/worktree-meta/ is missing or names another
+// repository, issue, or branch is never reused: unpushed work is moved aside and reported,
+// otherwise the folder is removed and cloned again.
 func (m *Manager) Prepare(ctx context.Context, req PrepareRequest) (PrepareResult, error) {
 	var res PrepareResult
 	if err := ValidateJobBranchAny(req.Branch, req.IssueKey, req.DefaultBranch, req.FormerKeys); err != nil {
@@ -317,13 +355,62 @@ func (m *Manager) Prepare(ctx context.Context, req PrepareRequest) (PrepareResul
 	if err != nil {
 		return res, err
 	}
-	wtKey := req.IssueKey
-	if req.WorktreeKey != "" {
-		wtKey = req.WorktreeKey
+	wtKey := req.WorktreeKey
+	if wtKey == "" {
+		wtKey = WorktreeKey(req.IssueKey, req.IssueID, req.Branch, req.FormerKeys, req.ReadOnly)
 	}
 	wtPath, err := m.WorktreePath(wtKey)
 	if err != nil {
 		return res, err
+	}
+	repoID := normalizeRepoID(req.RepoID, req.RepoName)
+	res.WorktreeKey = wtKey
+
+	unlockWT := m.lockWorktree(wtKey)
+	defer unlockWT()
+
+	workRoot, err := os.OpenRoot(m.WorkDir)
+	if err != nil {
+		return res, err
+	}
+	defer workRoot.Close()
+
+	var (
+		wtExists       bool
+		prevDefaultOID string
+		existingMeta   WorktreeMeta
+	)
+	if st, err := workRoot.Lstat(wtKey); err == nil {
+		if st.Mode()&os.ModeSymlink != 0 || !st.IsDir() {
+			return res, fmt.Errorf("%w: worktree is not a real directory", ErrTamperedWorktree)
+		}
+		wtExists = true
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return res, err
+	}
+
+	if wtExists {
+		meta, hasMeta, metaErr := m.loadWorktreeMeta(wtKey)
+		switch {
+		case req.ReadOnly && (metaErr != nil || !hasMeta || meta.ReadOnly):
+			if err := removeTreeNoFollow(workRoot, wtKey); err != nil {
+				return res, err
+			}
+			m.removeWorktreeMeta(wtKey)
+			wtExists = false
+			res.Replaced = true
+		case metaErr != nil || !hasMeta || !metaMatches(meta, req.IssueID, repoID, req.RepoName, req.Branch, req.ReadOnly):
+			disp, err := m.handleMismatchedWorktree(ctx, workRoot, wtKey, req, meta, hasMeta && metaErr == nil)
+			if err != nil {
+				return res, err
+			}
+			res.Displaced = disp
+			res.Replaced = true
+			wtExists = false
+		default:
+			existingMeta = meta
+			prevDefaultOID = meta.DefaultOID
+		}
 	}
 
 	unlock := m.lockRepo(req.RepoName)
@@ -331,21 +418,6 @@ func (m *Manager) Prepare(ctx context.Context, req PrepareRequest) (PrepareResul
 
 	if err := m.checkNoSymlinkChain(m.ReposDir, repoPath); err != nil {
 		return res, err
-	}
-	wtExists, err := pathExistsNoFollow(wtPath)
-	if err != nil {
-		return res, err
-	}
-	if wtExists && req.ReadOnly {
-		if err := os.RemoveAll(wtPath); err != nil {
-			return res, err
-		}
-		wtExists = false
-	}
-	if wtExists {
-		if err := validateWorkDir(wtPath); err != nil {
-			return res, err
-		}
 	}
 
 	defaultOID, remoteOID, err := m.syncBare(ctx, repoPath, u, allowHTTP, req.ReadToken, req.DefaultBranch, req.Branch)
@@ -403,11 +475,29 @@ func (m *Manager) Prepare(ctx context.Context, req PrepareRequest) (PrepareResul
 				}
 			}
 		}
-		m.refreshWorktreeDefaultRef(ctx, repoPath, wtPath, req.DefaultBranch)
+		writtenDefOID := m.refreshWorktreeDefaultRef(ctx, repoPath, wtKey, req.DefaultBranch, res.DefaultOID, prevDefaultOID)
+		existingMeta.IssueKey = req.IssueKey
+		existingMeta.FormerKeys = slices.Clone(req.FormerKeys)
+		existingMeta.RepoID = repoID
+		existingMeta.RepoName = req.RepoName
+		existingMeta.DefaultBranch = req.DefaultBranch
+		if writtenDefOID != "" {
+			existingMeta.DefaultOID = writtenDefOID
+		}
+		if existingMeta.BaseOID == "" {
+			existingMeta.BaseOID = res.BaseOID
+		}
+		if remoteOID != "" {
+			existingMeta.RemoteOID = remoteOID
+		}
+		if err := m.saveWorktreeMeta(wtKey, existingMeta); err != nil {
+			return res, err
+		}
 		res.Reused = true
 		return res, nil
 	}
 
+	cloneTipOID := localOID
 	switch {
 	case hasLocal && remoteOID != "":
 		switch {
@@ -416,6 +506,7 @@ func (m *Manager) Prepare(ctx context.Context, req PrepareRequest) (PrepareResul
 			if _, _, err := m.gitRun(ctx, gitOpts{gitDir: repoPath, emptyHome: m.emptyHome}, "update-ref", localBranchRef, remoteOID, localOID); err != nil {
 				return res, err
 			}
+			cloneTipOID = remoteOID
 		case func() bool { ok, _ := m.isAncestor(ctx, repoPath, remoteOID, localOID); return ok }():
 			// Local branch has unpushed commits on top of the remote branch; keep it.
 		default:
@@ -429,6 +520,7 @@ func (m *Manager) Prepare(ctx context.Context, req PrepareRequest) (PrepareResul
 					return res, err
 				}
 				res.BaseOID = defOID
+				cloneTipOID = defOID
 			}
 		}
 	case !hasLocal && remoteOID != "":
@@ -439,6 +531,7 @@ func (m *Manager) Prepare(ctx context.Context, req PrepareRequest) (PrepareResul
 		if _, _, err := m.gitRun(ctx, gitOpts{gitDir: repoPath, emptyHome: m.emptyHome}, "update-ref", localBranchRef, remoteBranchOID); err != nil {
 			return res, err
 		}
+		cloneTipOID = remoteBranchOID
 	case !hasLocal:
 		defOID, ok, err := m.revParseCommit(ctx, repoPath, defaultRef)
 		if err != nil || !ok {
@@ -447,6 +540,7 @@ func (m *Manager) Prepare(ctx context.Context, req PrepareRequest) (PrepareResul
 		if _, _, err := m.gitRun(ctx, gitOpts{gitDir: repoPath, emptyHome: m.emptyHome}, "update-ref", localBranchRef, defOID); err != nil {
 			return res, err
 		}
+		cloneTipOID = defOID
 	}
 
 	// Create a standalone copy with no hardlinks and no common git folder with repos/<name>.git.
@@ -454,26 +548,322 @@ func (m *Manager) Prepare(ctx context.Context, req PrepareRequest) (PrepareResul
 		allowFile: true,
 		emptyHome: m.emptyHome,
 	}, "clone", "--no-hardlinks", "--no-tags", "--no-recurse-submodules", "--single-branch", "--branch", req.Branch, "--", repoPath, wtPath); err != nil {
-		_ = os.RemoveAll(wtPath)
+		_ = removeTreeNoFollow(workRoot, wtKey)
 		return res, err
 	}
-	// Provide the default branch locally in every worktree so git diff <default>...HEAD works offline.
-	m.refreshWorktreeDefaultRef(ctx, repoPath, wtPath, req.DefaultBranch)
-	// Strip the local remote reference so the agent's copy points nowhere.
-	wtGitDir := filepath.Join(wtPath, ".git")
-	_, _, _ = m.gitRun(ctx, gitOpts{gitDir: wtGitDir, emptyHome: m.emptyHome}, "remote", "remove", "origin")
+	// Strip the local remote reference and refresh the default branch without running git in wtPath/.git.
+	m.stripOriginFromWorktree(wtKey)
+	writtenDefOID := m.refreshWorktreeDefaultRef(ctx, repoPath, wtKey, req.DefaultBranch, res.DefaultOID, cloneTipOID)
+	meta := WorktreeMeta{
+		IssueID:       req.IssueID,
+		IssueKey:      req.IssueKey,
+		FormerKeys:    slices.Clone(req.FormerKeys),
+		RepoID:        repoID,
+		RepoName:      req.RepoName,
+		Branch:        req.Branch,
+		DefaultBranch: req.DefaultBranch,
+		DefaultOID:    writtenDefOID,
+		BaseOID:       res.BaseOID,
+		RemoteOID:     res.RemoteOID,
+		ReadOnly:      req.ReadOnly,
+	}
+	if err := m.saveWorktreeMeta(wtKey, meta); err != nil {
+		_ = removeTreeNoFollow(workRoot, wtKey)
+		return res, err
+	}
 	return res, nil
 }
 
-// refreshWorktreeDefaultRef refreshes refs/heads/<defaultBranch> inside wtPath from
-// the runner's bare repository so offline diffs against the default branch stay current.
-func (m *Manager) refreshWorktreeDefaultRef(ctx context.Context, repoPath, wtPath, defaultBranch string) {
-	wtGitDir := filepath.Join(wtPath, ".git")
-	_, _, _ = m.gitRun(ctx, gitOpts{
-		gitDir:    wtGitDir,
-		allowFile: true,
-		emptyHome: m.emptyHome,
-	}, "fetch", "--no-tags", "--", repoPath, "+refs/remotes/origin/"+defaultBranch+":refs/heads/"+defaultBranch)
+// handleMismatchedWorktree removes a clean folder or moves an unpushed or
+// unrecorded folder aside so Prepare never reuses a copy of another repo or issue.
+func (m *Manager) handleMismatchedWorktree(ctx context.Context, workRoot *os.Root, wtKey string, req PrepareRequest, meta WorktreeMeta, hasValidMeta bool) (*DisplacedWorktree, error) {
+	var (
+		unpushed    bool
+		reason      string
+		commits     int
+		metaMissing bool
+	)
+	if !hasValidMeta || meta.RepoName == "" || meta.Branch == "" || meta.DefaultBranch == "" {
+		unpushed = true
+		reason = "missing worktree record"
+		metaMissing = true
+	} else {
+		oldRepoPath, err := m.repoPath(meta.RepoName)
+		if err != nil {
+			unpushed = true
+			reason = "invalid worktree repository"
+		} else {
+			unlockOld := m.lockRepo(meta.RepoName)
+			existsRepo, _ := pathExistsNoFollow(oldRepoPath)
+			if !existsRepo {
+				unpushed = true
+				reason = "missing repository"
+			} else {
+				unpushed, reason, _ = m.checkUnpushedLocked(ctx, oldRepoPath, meta.RepoName, meta.IssueKey, wtKey, meta.Branch, meta.DefaultBranch, meta.BaseOID, meta.RemoteOID, meta.FormerKeys)
+				if unpushed {
+					commits = m.countUnpushedCommitsLocked(ctx, oldRepoPath, meta.IssueKey, meta.Branch, meta.DefaultBranch, meta.BaseOID, meta.RemoteOID, meta.FormerKeys)
+				}
+			}
+			unlockOld()
+		}
+	}
+
+	if !unpushed {
+		if err := removeTreeNoFollow(workRoot, wtKey); err != nil {
+			return nil, err
+		}
+		m.removeWorktreeMeta(wtKey)
+		if meta.RepoName != "" {
+			m.removeSnapshotIndex(meta.RepoName, wtKey)
+		}
+		return nil, nil
+	}
+
+	asideKey, err := displacedWorktreeKey(workRoot, wtKey)
+	if err != nil {
+		return nil, err
+	}
+	if err := workRoot.Rename(wtKey, asideKey); err != nil {
+		return nil, err
+	}
+	m.removeWorktreeMeta(wtKey)
+	if meta.RepoName != "" {
+		m.removeSnapshotIndex(meta.RepoName, wtKey)
+	}
+	asideSize, _ := DirSize(filepath.Join(m.WorkDir, asideKey))
+	dispMeta := meta
+	if metaMissing {
+		dispMeta = WorktreeMeta{
+			IssueID:  req.IssueID,
+			IssueKey: req.IssueKey,
+		}
+	}
+	dispMeta.Displaced = true
+	dispMeta.UnpushedReason = reason
+	if err := m.saveWorktreeMeta(asideKey, dispMeta); err != nil {
+		return nil, err
+	}
+	disp := &DisplacedWorktree{
+		WorktreeKey:   asideKey,
+		IssueID:       dispMeta.IssueID,
+		IssueKey:      dispMeta.IssueKey,
+		FormerKeys:    slices.Clone(dispMeta.FormerKeys),
+		RepoID:        dispMeta.RepoID,
+		RepoName:      dispMeta.RepoName,
+		Branch:        dispMeta.Branch,
+		DefaultBranch: dispMeta.DefaultBranch,
+		BaseOID:       dispMeta.BaseOID,
+		RemoteOID:     dispMeta.RemoteOID,
+		ReadOnly:      dispMeta.ReadOnly,
+		Reason:        reason,
+		Bytes:         asideSize,
+		Commits:       commits,
+		FinishedAt:    dispMeta.FinishedAt,
+		MetaMissing:   metaMissing,
+	}
+	return disp, nil
+}
+
+// stripOriginFromWorktree removes the origin remote, refs/remotes, and FETCH_HEAD
+// through os.Root without ever executing git with wtPath/.git as its git dir.
+func (m *Manager) stripOriginFromWorktree(wtKey string) {
+	wtRoot, err := m.openWorktreeRoot(wtKey)
+	if err != nil {
+		return
+	}
+	defer wtRoot.Close()
+	gitRoot, err := openRegularDirRoot(wtRoot, ".git")
+	if err != nil {
+		return
+	}
+	defer gitRoot.Close()
+
+	if raw, err := readFileNoFollowInRoot(gitRoot, "config", 1<<20); err == nil {
+		cleaned := stripOriginFromGitConfig(string(raw))
+		_ = writeFileAtomicInRoot(gitRoot, "config", []byte(cleaned), 0o644)
+	}
+	_ = removeTreeNoFollow(gitRoot, "refs/remotes")
+	if raw, err := readFileNoFollowInRoot(gitRoot, "packed-refs", 4<<20); err == nil {
+		var kept []string
+		for _, line := range strings.Split(string(raw), "\n") {
+			fields := strings.Fields(line)
+			if len(fields) >= 2 && strings.HasPrefix(fields[1], "refs/remotes/") {
+				continue
+			}
+			kept = append(kept, line)
+		}
+		_ = writeFileAtomicInRoot(gitRoot, "packed-refs", []byte(strings.Join(kept, "\n")), 0o644)
+	}
+	_ = gitRoot.Remove("FETCH_HEAD")
+}
+
+func stripOriginFromGitConfig(cfg string) string {
+	var out []string
+	inOrigin := false
+	inBranch := false
+	for _, line := range strings.Split(cfg, "\n") {
+		trim := strings.TrimSpace(line)
+		if strings.HasPrefix(trim, "[") && strings.HasSuffix(trim, "]") {
+			hdr := strings.ToLower(strings.TrimSpace(trim[1 : len(trim)-1]))
+			inOrigin = hdr == `remote "origin"`
+			inBranch = strings.HasPrefix(hdr, `branch `)
+			if inOrigin {
+				continue
+			}
+			out = append(out, line)
+			continue
+		}
+		if inOrigin {
+			continue
+		}
+		if inBranch {
+			k, _, ok := strings.Cut(trim, "=")
+			if ok {
+				kl := strings.ToLower(strings.TrimSpace(k))
+				if kl == "remote" || kl == "merge" {
+					continue
+				}
+			}
+		}
+		out = append(out, line)
+	}
+	return strings.Join(out, "\n")
+}
+
+// refreshWorktreeDefaultRef packs objects needed for defOID from the runner's bare
+// repository, copies the pack and idx into wtKey/.git/objects/pack through os.Root,
+// and writes refs/heads/<defaultBranch> atomically. Git is never invoked with the
+// agent's .git directory.
+func (m *Manager) refreshWorktreeDefaultRef(ctx context.Context, repoPath, wtKey, defaultBranch, defOID, prevOID string) string {
+	if ValidateBranchName(defaultBranch) != nil || !isHexOID(defOID) {
+		return prevOID
+	}
+	wtRoot, err := m.openWorktreeRoot(wtKey)
+	if err != nil {
+		return prevOID
+	}
+	defer wtRoot.Close()
+	gitRoot, err := openRegularDirRoot(wtRoot, ".git")
+	if err != nil {
+		return prevOID
+	}
+	defer gitRoot.Close()
+
+	if err := ensureRealDirsNoRemove(gitRoot, "objects/pack"); err != nil {
+		return prevOID
+	}
+	refRel := "refs/heads/" + defaultBranch
+	if err := ensureRealDirsNoRemove(gitRoot, path.Dir(refRel)); err != nil {
+		return prevOID
+	}
+
+	if defOID != prevOID {
+		packTmp, err := os.MkdirTemp(m.SyncDir, "pack-*")
+		if err != nil {
+			return prevOID
+		}
+		defer os.RemoveAll(packTmp)
+
+		var revs strings.Builder
+		revs.WriteString(defOID)
+		revs.WriteByte('\n')
+		if isHexOID(prevOID) {
+			if _, ok, err := m.revParseCommit(ctx, repoPath, prevOID); err == nil && ok {
+				revs.WriteByte('^')
+				revs.WriteString(prevOID)
+				revs.WriteByte('\n')
+			}
+		}
+		if _, _, err := m.gitRun(ctx, gitOpts{
+			gitDir:    repoPath,
+			emptyHome: m.emptyHome,
+			stdin:     revs.String(),
+		}, "pack-objects", "-q", "--non-empty", "--revs", filepath.Join(packTmp, "pack")); err != nil {
+			return prevOID
+		}
+		entries, err := os.ReadDir(packTmp)
+		if err != nil {
+			return prevOID
+		}
+		// Copy .pack before .rev and .idx so git never sees an index without its pack.
+		extOrder := func(name string) int {
+			switch {
+			case strings.HasSuffix(name, ".pack"):
+				return 0
+			case strings.HasSuffix(name, ".rev"):
+				return 1
+			default:
+				return 2
+			}
+		}
+		var files []string
+		for _, e := range entries {
+			if e.Type().IsRegular() && packFileName.MatchString(e.Name()) {
+				files = append(files, e.Name())
+			}
+		}
+		sort.Slice(files, func(i, j int) bool {
+			oi, oj := extOrder(files[i]), extOrder(files[j])
+			if oi != oj {
+				return oi < oj
+			}
+			return files[i] < files[j]
+		})
+		for _, name := range files {
+			dstRel := "objects/pack/" + name
+			if st, err := gitRoot.Lstat(dstRel); err == nil {
+				if st.Mode()&os.ModeSymlink != 0 || !st.Mode().IsRegular() {
+					return prevOID
+				}
+				continue
+			} else if !errors.Is(err, os.ErrNotExist) {
+				return prevOID
+			}
+			if err := copyFileAtomicInRoot(gitRoot, filepath.Join(packTmp, name), dstRel, 0o644); err != nil {
+				return prevOID
+			}
+		}
+	}
+
+	if err := writeFileAtomicInRoot(gitRoot, refRel, []byte(defOID+"\n"), 0o644); err != nil {
+		return prevOID
+	}
+	return defOID
+}
+
+func ensureRealDirsNoRemove(root *os.Root, dirRel string) error {
+	dirRel = strings.Trim(dirRel, "/")
+	if dirRel == "" || dirRel == "." {
+		return nil
+	}
+	cur := ""
+	for _, seg := range strings.Split(dirRel, "/") {
+		if seg == "" || seg == "." {
+			continue
+		}
+		if seg == ".." {
+			return fmt.Errorf("%w: directory escapes root", ErrTamperedWorktree)
+		}
+		if cur == "" {
+			cur = seg
+		} else {
+			cur = cur + "/" + seg
+		}
+		st, err := root.Lstat(cur)
+		if errors.Is(err, os.ErrNotExist) {
+			if err := root.Mkdir(cur, 0o755); err != nil {
+				return err
+			}
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if st.Mode()&os.ModeSymlink != 0 || !st.IsDir() {
+			return fmt.Errorf("%w: %s is not a real directory", ErrTamperedWorktree, cur)
+		}
+	}
+	return nil
 }
 
 // ReopenExisting validates an existing work directory on restart when the remote is unreachable.
@@ -488,6 +878,12 @@ func (m *Manager) ReopenExistingAt(ctx context.Context, repoName, issueKey, work
 
 // ReopenExistingAny validates an existing work directory accepting former project keys.
 func (m *Manager) ReopenExistingAny(ctx context.Context, repoName, issueKey, worktreeKey, branch, defaultBranch string, formerKeys []string) (string, error) {
+	return m.ReopenExistingFor(ctx, repoName, "", "", issueKey, worktreeKey, branch, defaultBranch, formerKeys)
+}
+
+// ReopenExistingFor validates an existing work directory against its stored identity
+// record when the remote is unreachable.
+func (m *Manager) ReopenExistingFor(ctx context.Context, repoName, repoID, issueID, issueKey, worktreeKey, branch, defaultBranch string, formerKeys []string) (string, error) {
 	if err := ValidateJobBranchAny(branch, issueKey, defaultBranch, formerKeys); err != nil {
 		return "", err
 	}
@@ -496,24 +892,31 @@ func (m *Manager) ReopenExistingAny(ctx context.Context, repoName, issueKey, wor
 		return "", err
 	}
 	if worktreeKey == "" {
-		worktreeKey = issueKey
+		worktreeKey = WorktreeKey(issueKey, issueID, branch, formerKeys, false)
 	}
 	wtPath, err := m.WorktreePath(worktreeKey)
 	if err != nil {
 		return "", err
 	}
+	unlockWT := m.lockWorktree(worktreeKey)
+	defer unlockWT()
 	unlock := m.lockRepo(repoName)
 	defer unlock()
 
+	if err := m.checkWorktreeMetaMatches(worktreeKey, issueID, normalizeRepoID(repoID, repoName), repoName, branch); err != nil {
+		return "", err
+	}
 	if err := m.checkNoSymlinkChain(m.ReposDir, repoPath); err != nil {
 		return "", err
 	}
 	if err := m.sanitizeBareRepo(repoPath); err != nil {
 		return "", err
 	}
-	if err := validateWorkDir(wtPath); err != nil {
+	wtRoot, err := m.openWorktreeRoot(worktreeKey)
+	if err != nil {
 		return "", err
 	}
+	_ = wtRoot.Close()
 	if _, ok, err := m.revParseCommit(ctx, repoPath, "refs/heads/"+branch); err != nil || !ok {
 		return "", fmt.Errorf("local branch %s is missing", branch)
 	}
@@ -524,8 +927,10 @@ func (m *Manager) ReopenExistingAny(ctx context.Context, repoName, issueKey, wor
 // refs/heads/<branch> using only the runner's bare repository and a private index.
 type CommitRequest struct {
 	RepoName          string
+	RepoID            string
 	DefaultBranch     string
 	Branch            string
+	IssueID           string
 	IssueKey          string
 	WorktreeKey       string
 	FormerKeys        []string
@@ -544,11 +949,13 @@ type CommitResult struct {
 	UnresolvedFiles []string
 }
 
-// ResetRequest describes restoring work/<issueKey> to refs/heads/<branch>.
+// ResetRequest describes restoring work/<wtKey> to refs/heads/<branch>.
 type ResetRequest struct {
 	RepoName      string
+	RepoID        string
 	DefaultBranch string
 	Branch        string
+	IssueID       string
 	IssueKey      string
 	WorktreeKey   string
 	FormerKeys    []string
@@ -561,11 +968,13 @@ type ResetResult struct {
 }
 
 // IntegrateRequest describes integrating target commit X into refs/heads/<branch>
-// and work/<issueKey> while no program is running.
+// and work/<wtKey> while no program is running.
 type IntegrateRequest struct {
 	RepoName          string
+	RepoID            string
 	DefaultBranch     string
 	Branch            string
+	IssueID           string
 	IssueKey          string
 	WorktreeKey       string
 	FormerKeys        []string
@@ -637,9 +1046,9 @@ func (m *Manager) CommitTurn(ctx context.Context, req CommitRequest) (CommitResu
 	if err != nil {
 		return res, err
 	}
-	wtKey := req.IssueKey
-	if req.WorktreeKey != "" {
-		wtKey = req.WorktreeKey
+	wtKey := req.WorktreeKey
+	if wtKey == "" {
+		wtKey = WorktreeKey(req.IssueKey, req.IssueID, req.Branch, req.FormerKeys, false)
 	}
 	wtPath, err := m.WorktreePath(wtKey)
 	if err != nil {
@@ -649,24 +1058,29 @@ func (m *Manager) CommitTurn(ctx context.Context, req CommitRequest) (CommitResu
 	unlock := m.lockRepo(req.RepoName)
 	defer unlock()
 
+	if err := m.checkWorktreeMetaMatches(wtKey, req.IssueID, normalizeRepoID(req.RepoID, req.RepoName), req.RepoName, req.Branch); err != nil {
+		return res, err
+	}
 	if err := m.checkNoSymlinkChain(m.ReposDir, repoPath); err != nil {
 		return res, err
 	}
 	if err := m.sanitizeBareRepo(repoPath); err != nil {
 		return res, err
 	}
-	if err := validateWorkDir(wtPath); err != nil {
+	wtRoot, err := m.openWorktreeRoot(wtKey)
+	if err != nil {
 		return res, err
 	}
-	return m.commitTurnLocked(ctx, repoPath, wtPath, req)
+	defer wtRoot.Close()
+	return m.commitTurnLocked(ctx, repoPath, wtPath, wtRoot, req)
 }
 
-func (m *Manager) commitTurnLocked(ctx context.Context, repoPath, wtPath string, req CommitRequest) (CommitResult, error) {
+func (m *Manager) commitTurnLocked(ctx context.Context, repoPath, wtPath string, wtRoot *os.Root, req CommitRequest) (CommitResult, error) {
 	var res CommitResult
 	if len(req.ConflictFiles) > 0 {
 		var remaining []string
 		for _, rel := range req.ConflictFiles {
-			has, err := hasConflictMarkers(wtPath, rel)
+			has, err := hasConflictMarkers(wtRoot, rel)
 			if err != nil {
 				return res, err
 			}
@@ -789,9 +1203,9 @@ func (m *Manager) ResetWorktree(ctx context.Context, req ResetRequest) (ResetRes
 	if err != nil {
 		return res, err
 	}
-	wtKey := req.IssueKey
-	if req.WorktreeKey != "" {
-		wtKey = req.WorktreeKey
+	wtKey := req.WorktreeKey
+	if wtKey == "" {
+		wtKey = WorktreeKey(req.IssueKey, req.IssueID, req.Branch, req.FormerKeys, false)
 	}
 	wtPath, err := m.WorktreePath(wtKey)
 	if err != nil {
@@ -801,15 +1215,20 @@ func (m *Manager) ResetWorktree(ctx context.Context, req ResetRequest) (ResetRes
 	unlock := m.lockRepo(req.RepoName)
 	defer unlock()
 
+	if err := m.checkWorktreeMetaMatches(wtKey, req.IssueID, normalizeRepoID(req.RepoID, req.RepoName), req.RepoName, req.Branch); err != nil {
+		return res, err
+	}
 	if err := m.checkNoSymlinkChain(m.ReposDir, repoPath); err != nil {
 		return res, err
 	}
 	if err := m.sanitizeBareRepo(repoPath); err != nil {
 		return res, err
 	}
-	if err := validateWorkDir(wtPath); err != nil {
+	wtRoot, err := m.openWorktreeRoot(wtKey)
+	if err != nil {
 		return res, err
 	}
+	defer wtRoot.Close()
 
 	branchRef := "refs/heads/" + req.Branch
 	headOID, ok, err := m.revParseCommit(ctx, repoPath, branchRef)
@@ -883,14 +1302,13 @@ func (m *Manager) ResetWorktree(ctx context.Context, req ResetRequest) (ResetRes
 	// Remove untracked files/symlinks first so a conflicting file or symlink cannot block restores.
 	seen := make(map[string]bool, len(removes)+len(restores))
 	for _, rel := range removes {
-		if err := ensureNoSymlinkParents(wtPath, rel); err != nil {
+		if err := ensureNoSymlinkParentsRoot(wtRoot, rel); err != nil {
 			return res, err
 		}
-		dest := filepath.Join(wtPath, filepath.FromSlash(rel))
-		if err := os.Remove(dest); err != nil && !errors.Is(err, os.ErrNotExist) {
+		if err := removeInRoot(wtRoot, rel); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return res, err
 		}
-		pruneEmptyParents(wtPath, filepath.Dir(dest))
+		pruneEmptyParentsRoot(wtRoot, path.Dir(rel))
 		if !seen[rel] {
 			seen[rel] = true
 			res.Files = append(res.Files, rel)
@@ -904,7 +1322,7 @@ func (m *Manager) ResetWorktree(ctx context.Context, req ResetRequest) (ResetRes
 		}
 		var targets []blobTarget
 		for _, rel := range restores {
-			if err := ensureNoSymlinkParents(wtPath, rel); err != nil {
+			if err := ensureNoSymlinkParentsRoot(wtRoot, rel); err != nil {
 				return res, err
 			}
 			e, ok := entries[rel]
@@ -914,14 +1332,14 @@ func (m *Manager) ResetWorktree(ctx context.Context, req ResetRequest) (ResetRes
 			targets = append(targets, blobTarget{
 				oid:  e.oid,
 				mode: e.mode,
-				dest: filepath.Join(wtPath, filepath.FromSlash(rel)),
+				rel:  rel,
 			})
 			if !seen[rel] {
 				seen[rel] = true
 				res.Files = append(res.Files, rel)
 			}
 		}
-		if err := m.streamBlobsToFiles(ctx, repoPath, wtPath, targets); err != nil {
+		if err := m.streamBlobsToFiles(ctx, repoPath, wtRoot, targets); err != nil {
 			return res, err
 		}
 	}
@@ -946,9 +1364,9 @@ func (m *Manager) Integrate(ctx context.Context, req IntegrateRequest) (Integrat
 	if err != nil {
 		return res, err
 	}
-	wtKey := req.IssueKey
-	if req.WorktreeKey != "" {
-		wtKey = req.WorktreeKey
+	wtKey := req.WorktreeKey
+	if wtKey == "" {
+		wtKey = WorktreeKey(req.IssueKey, req.IssueID, req.Branch, req.FormerKeys, false)
 	}
 	wtPath, err := m.WorktreePath(wtKey)
 	if err != nil {
@@ -958,26 +1376,34 @@ func (m *Manager) Integrate(ctx context.Context, req IntegrateRequest) (Integrat
 	unlock := m.lockRepo(req.RepoName)
 	defer unlock()
 
+	if err := m.checkWorktreeMetaMatches(wtKey, req.IssueID, normalizeRepoID(req.RepoID, req.RepoName), req.RepoName, req.Branch); err != nil {
+		return res, err
+	}
 	if err := m.checkNoSymlinkChain(m.ReposDir, repoPath); err != nil {
 		return res, err
 	}
 	if err := m.sanitizeBareRepo(repoPath); err != nil {
 		return res, err
 	}
-	if err := validateWorkDir(wtPath); err != nil {
+	wtRoot, err := m.openWorktreeRoot(wtKey)
+	if err != nil {
 		return res, err
 	}
+	defer wtRoot.Close()
 
 	if _, ok, err := m.revParseCommit(ctx, repoPath, req.TargetOID); err != nil || !ok {
 		return res, fmt.Errorf("target commit %s not found", req.TargetOID)
 	}
 
 	// Commit any uncommitted edits left in the working copy before integrating.
-	comRes, err := m.commitTurnLocked(ctx, repoPath, wtPath, CommitRequest{
+	comRes, err := m.commitTurnLocked(ctx, repoPath, wtPath, wtRoot, CommitRequest{
 		RepoName:          req.RepoName,
+		RepoID:            req.RepoID,
 		DefaultBranch:     req.DefaultBranch,
 		Branch:            req.Branch,
+		IssueID:           req.IssueID,
 		IssueKey:          req.IssueKey,
+		WorktreeKey:       wtKey,
 		Message:           req.CommitMessage,
 		AuthorName:        req.AuthorName,
 		AuthorEmail:       req.AuthorEmail,
@@ -1008,7 +1434,7 @@ func (m *Manager) Integrate(ctx context.Context, req IntegrateRequest) (Integrat
 		return res, err
 	}
 	if localInTarget {
-		if err := m.materializeTreeDiff(ctx, repoPath, wtPath, localOID, req.TargetOID); err != nil {
+		if err := m.materializeTreeDiff(ctx, repoPath, wtRoot, localOID, req.TargetOID); err != nil {
 			return res, err
 		}
 		if _, _, err := m.gitRun(ctx, gitOpts{gitDir: repoPath, emptyHome: m.emptyHome}, "update-ref", branchRef, req.TargetOID, localOID); err != nil {
@@ -1059,7 +1485,7 @@ func (m *Manager) Integrate(ctx context.Context, req IntegrateRequest) (Integrat
 		if !isHexOID(mergeOID) {
 			return res, fmt.Errorf("unexpected merge commit id")
 		}
-		if err := m.materializeTreeDiff(ctx, repoPath, wtPath, localOID, treeOID); err != nil {
+		if err := m.materializeTreeDiff(ctx, repoPath, wtRoot, localOID, treeOID); err != nil {
 			return res, err
 		}
 		if _, _, err := m.gitRun(ctx, gitOpts{gitDir: repoPath, emptyHome: m.emptyHome}, "update-ref", branchRef, mergeOID, localOID); err != nil {
@@ -1075,7 +1501,7 @@ func (m *Manager) Integrate(ctx context.Context, req IntegrateRequest) (Integrat
 		if !isHexOID(treeOID) {
 			return res, fmt.Errorf("unexpected merge-tree conflict result")
 		}
-		if err := m.materializeTreeDiff(ctx, repoPath, wtPath, localOID, treeOID); err != nil {
+		if err := m.materializeTreeDiff(ctx, repoPath, wtRoot, localOID, treeOID); err != nil {
 			return res, err
 		}
 		res.HeadOID = localOID
@@ -1121,7 +1547,7 @@ type treeEntry struct {
 	oid  string
 }
 
-func (m *Manager) materializeTreeDiff(ctx context.Context, repoPath, wtPath, oldOID, newTreeish string) error {
+func (m *Manager) materializeTreeDiff(ctx context.Context, repoPath string, wtRoot *os.Root, oldOID, newTreeish string) error {
 	raw, errStr, _, err := m.gitRunBytes(ctx, gitOpts{
 		gitDir:    repoPath,
 		emptyHome: m.emptyHome,
@@ -1144,7 +1570,7 @@ func (m *Manager) materializeTreeDiff(ctx context.Context, repoPath, wtPath, old
 		if !isSafeRelTreePath(rel) {
 			return fmt.Errorf("%w: unsafe path %q in tree diff", ErrTamperedWorktree, rel)
 		}
-		if err := ensureNoSymlinkParents(wtPath, rel); err != nil {
+		if err := ensureNoSymlinkParentsRoot(wtRoot, rel); err != nil {
 			return err
 		}
 		if status == "D" {
@@ -1168,20 +1594,19 @@ func (m *Manager) materializeTreeDiff(ctx context.Context, repoPath, wtPath, old
 			targets = append(targets, blobTarget{
 				oid:  e.oid,
 				mode: e.mode,
-				dest: filepath.Join(wtPath, filepath.FromSlash(rel)),
+				rel:  rel,
 			})
 		}
 	}
 
 	for _, rel := range deletes {
-		dest := filepath.Join(wtPath, filepath.FromSlash(rel))
-		if err := os.Remove(dest); err != nil && !errors.Is(err, os.ErrNotExist) {
+		if err := removeInRoot(wtRoot, rel); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
-		pruneEmptyParents(wtPath, filepath.Dir(dest))
+		pruneEmptyParentsRoot(wtRoot, path.Dir(rel))
 	}
 
-	if err := m.streamBlobsToFiles(ctx, repoPath, wtPath, targets); err != nil {
+	if err := m.streamBlobsToFiles(ctx, repoPath, wtRoot, targets); err != nil {
 		return err
 	}
 	return nil
@@ -1303,85 +1728,14 @@ func isNTFSDotGit(seg string) bool {
 	return false
 }
 
-func ensureNoSymlinkParents(wtPath, rel string) error {
-	parts := strings.Split(rel, "/")
-	cur := wtPath
-	for _, seg := range parts[:len(parts)-1] {
-		cur = filepath.Join(cur, seg)
-		st, err := os.Lstat(cur)
-		if errors.Is(err, os.ErrNotExist) {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		if st.Mode()&os.ModeSymlink != 0 {
-			return fmt.Errorf("%w: symlink parent %s blocks write", ErrTamperedWorktree, seg)
-		}
-	}
-	return nil
-}
-
-func ensureDirNoSymlink(wtPath, dir string) error {
-	rel, err := filepath.Rel(wtPath, dir)
-	if err != nil {
-		return err
-	}
-	if rel == "." {
-		return nil
-	}
-	if strings.HasPrefix(rel, "..") || filepath.IsAbs(rel) {
-		return fmt.Errorf("%w: directory escapes worktree", ErrTamperedWorktree)
-	}
-	cur := wtPath
-	for _, seg := range strings.Split(rel, string(filepath.Separator)) {
-		if seg == "" || seg == "." {
-			continue
-		}
-		cur = filepath.Join(cur, seg)
-		st, err := os.Lstat(cur)
-		if errors.Is(err, os.ErrNotExist) {
-			if err := os.Mkdir(cur, 0o755); err != nil {
-				return err
-			}
-			continue
-		}
-		if err != nil {
-			return err
-		}
-		if st.Mode()&os.ModeSymlink != 0 {
-			return fmt.Errorf("%w: symlink directory %s blocks write", ErrTamperedWorktree, seg)
-		}
-		if !st.IsDir() {
-			if err := os.Remove(cur); err != nil {
-				return err
-			}
-			if err := os.Mkdir(cur, 0o755); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
-}
-
-func pruneEmptyParents(root, dir string) {
-	for dir != root && isWithin(root, dir) {
-		if err := os.Remove(dir); err != nil {
-			return
-		}
-		dir = filepath.Dir(dir)
-	}
-}
-
-func hasConflictMarkers(wtPath, rel string) (bool, error) {
+func hasConflictMarkers(wtRoot *os.Root, rel string) (bool, error) {
 	if !isSafeRelTreePath(rel) {
 		return false, fmt.Errorf("%w: unsafe conflict path %q", ErrTamperedWorktree, rel)
 	}
-	if err := ensureNoSymlinkParents(wtPath, rel); err != nil {
+	if err := ensureNoSymlinkParentsRoot(wtRoot, rel); err != nil {
 		return false, err
 	}
-	full := filepath.Join(wtPath, filepath.FromSlash(rel))
-	st, err := os.Lstat(full)
+	st, err := wtRoot.Lstat(rel)
 	if errors.Is(err, os.ErrNotExist) {
 		// Deleted during conflict resolution.
 		return false, nil
@@ -1392,11 +1746,18 @@ func hasConflictMarkers(wtPath, rel string) (bool, error) {
 	if st.Mode()&os.ModeSymlink != 0 || !st.Mode().IsRegular() {
 		return false, nil
 	}
-	f, err := os.Open(full)
+	f, err := wtRoot.OpenFile(rel, os.O_RDONLY|openNoFollow, 0)
 	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return false, nil
+		}
 		return false, err
 	}
 	defer f.Close()
+	fst, err := f.Stat()
+	if err != nil || !fst.Mode().IsRegular() {
+		return false, err
+	}
 	// Use ReadSlice with a fixed buffer so lines longer than 1 MiB never fail.
 	r := bufio.NewReaderSize(f, 16<<10)
 	startOfLine := true
@@ -1575,11 +1936,17 @@ func (m *Manager) syncBare(ctx context.Context, repoPath string, u *url.URL, all
 	if exists {
 		// Borrow objects read-only so incremental fetches download only deltas,
 		// while never running token-bearing git inside repos/<name>.git.
-		altFile := filepath.Join(syncDir, "objects", "info", "alternates")
-		if err := os.MkdirAll(filepath.Dir(altFile), 0o700); err != nil {
+		syncRoot, err := os.OpenRoot(syncDir)
+		if err != nil {
 			return "", "", err
 		}
-		if err := os.WriteFile(altFile, []byte(filepath.Join(repoPath, "objects")+"\n"), 0o600); err != nil {
+		if err := syncRoot.MkdirAll("objects/info", 0o700); err != nil {
+			_ = syncRoot.Close()
+			return "", "", err
+		}
+		err = writeFileAtomicInRoot(syncRoot, "objects/info/alternates", []byte(filepath.Join(repoPath, "objects")+"\n"), 0o600)
+		_ = syncRoot.Close()
+		if err != nil {
 			return "", "", err
 		}
 		if prevDefaultOID != "" {
@@ -1887,15 +2254,24 @@ func (m *Manager) CheckUnpushedAt(ctx context.Context, repoName, issueKey, workt
 
 	unlock := m.lockRepo(repoName)
 	defer unlock()
+	return m.checkUnpushedLocked(ctx, repoPath, repoName, issueKey, worktreeKey, branch, defaultBranch, baseOID, remoteOID, formerKeys)
+}
 
+func (m *Manager) checkUnpushedLocked(ctx context.Context, repoPath, repoName, issueKey, worktreeKey, branch, defaultBranch, baseOID, remoteOID string, formerKeys []string) (bool, string, error) {
 	if err := m.checkNoSymlinkChain(m.ReposDir, repoPath); err != nil {
 		return true, "repository path tampered", err
 	}
 	if err := m.sanitizeBareRepo(repoPath); err != nil {
 		return true, "repository metadata tampered", err
 	}
-	if err := validateWorkDir(wtPath); err != nil {
+	wtRoot, err := m.openWorktreeRoot(worktreeKey)
+	if err != nil {
 		return true, "worktree metadata tampered", err
+	}
+	_ = wtRoot.Close()
+	wtPath, err := m.WorktreePath(worktreeKey)
+	if err != nil {
+		return true, "invalid worktree metadata", err
 	}
 
 	headOID, ok, err := m.revParseCommit(ctx, repoPath, "refs/heads/"+branch)
@@ -1947,7 +2323,10 @@ func (m *Manager) CheckUnpushedAt(ctx context.Context, repoName, issueKey, workt
 		}
 		return false, "", nil
 	}
-	if baseOID != "" && headOID != baseOID {
+	if baseOID == "" {
+		return true, "unknown remote and base commit", nil
+	}
+	if headOID != baseOID {
 		return true, "unpushed commits", nil
 	}
 	return false, "", nil
@@ -1960,17 +2339,13 @@ func (m *Manager) RemoveReadOnlyWorktree(ctx context.Context, worktreeKey string
 	if err != nil {
 		return false, 0, "invalid worktree", err
 	}
-	exists, err := pathExistsNoFollow(wtPath)
+	unlockWT := m.lockWorktree(worktreeKey)
+	defer unlockWT()
+	freed, err := m.removeWorktreeInRoot(worktreeKey, wtPath)
 	if err != nil {
-		return false, 0, "cannot inspect worktree", err
+		return false, 0, "worktree remove failed", err
 	}
-	var freed int64
-	if exists {
-		freed, _ = DirSize(wtPath)
-		if err := os.RemoveAll(wtPath); err != nil {
-			return false, 0, "worktree remove failed", err
-		}
-	}
+	m.removeWorktreeMeta(worktreeKey)
 	_ = ctx
 	return true, freed, "", nil
 }
@@ -1983,6 +2358,15 @@ func (m *Manager) RemoveWorktree(ctx context.Context, repoName, issueKey, branch
 
 // RemoveWorktreeAt removes a clean finished working copy at work/<worktreeKey>.
 func (m *Manager) RemoveWorktreeAt(ctx context.Context, repoName, issueKey, worktreeKey, branch, defaultBranch, baseOID, remoteOID string, formerKeys []string) (bool, int64, string, error) {
+	return m.removeWorktree(ctx, repoName, issueKey, worktreeKey, branch, defaultBranch, baseOID, remoteOID, formerKeys, false)
+}
+
+// RemoveWorktreeKeepRef removes a clean finished working copy while keeping refs/heads/<branch>.
+func (m *Manager) RemoveWorktreeKeepRef(ctx context.Context, repoName, issueKey, worktreeKey, branch, defaultBranch, baseOID, remoteOID string, formerKeys []string) (bool, int64, string, error) {
+	return m.removeWorktree(ctx, repoName, issueKey, worktreeKey, branch, defaultBranch, baseOID, remoteOID, formerKeys, true)
+}
+
+func (m *Manager) removeWorktree(ctx context.Context, repoName, issueKey, worktreeKey, branch, defaultBranch, baseOID, remoteOID string, formerKeys []string, keepRef bool) (bool, int64, string, error) {
 	if worktreeKey == "" {
 		worktreeKey = issueKey
 	}
@@ -2001,30 +2385,35 @@ func (m *Manager) RemoveWorktreeAt(ctx context.Context, repoName, issueKey, work
 	if err != nil {
 		return false, 0, "invalid worktree", err
 	}
-	var freed int64
-	exists, err := pathExistsNoFollow(wtPath)
+	unlockWT := m.lockWorktree(worktreeKey)
+	defer unlockWT()
+	freed, err := m.removeWorktreeInRoot(worktreeKey, wtPath)
 	if err != nil {
-		return false, 0, "cannot inspect worktree", err
+		return false, 0, "worktree remove failed", err
 	}
-	if exists {
-		freed, _ = DirSize(wtPath)
-		if err := os.RemoveAll(wtPath); err != nil {
-			return false, 0, "worktree remove failed", err
-		}
-	}
+	m.removeWorktreeMeta(worktreeKey)
 	unlock := m.lockRepo(repoName)
 	defer unlock()
 	m.removeSnapshotIndex(repoName, worktreeKey)
-	if existsRepo, _ := pathExistsNoFollow(repoPath); existsRepo {
-		_, _, _ = m.gitRun(ctx, gitOpts{gitDir: repoPath, emptyHome: m.emptyHome}, "update-ref", "-d", "refs/heads/"+branch)
+	if !keepRef {
+		if existsRepo, _ := pathExistsNoFollow(repoPath); existsRepo {
+			_, _, _ = m.gitRun(ctx, gitOpts{gitDir: repoPath, emptyHome: m.emptyHome}, "update-ref", "-d", "refs/heads/"+branch)
+		}
 	}
 	return true, freed, "", nil
 }
 
 // DirSize returns total regular-file bytes beneath root, skipping symlinks.
 func DirSize(root string) (int64, error) {
+	st, err := os.Lstat(root)
+	if err != nil {
+		return 0, err
+	}
+	if st.Mode()&os.ModeSymlink != 0 || !st.IsDir() {
+		return 0, fmt.Errorf("%w: %s is not a real directory", ErrTamperedWorktree, filepath.Base(root))
+	}
 	var total int64
-	err := filepath.WalkDir(root, func(_ string, d fs.DirEntry, err error) error {
+	err = filepath.WalkDir(root, func(_ string, d fs.DirEntry, err error) error {
 		if err != nil {
 			if errors.Is(err, os.ErrNotExist) {
 				return nil
@@ -2113,7 +2502,12 @@ func (m *Manager) writeBareConfig(repoPath, objFmt string) error {
 	if objFmt == "sha256" {
 		b.WriteString("[extensions]\n\tobjectformat = sha256\n")
 	}
-	return writeFileAtomic(filepath.Join(repoPath, "config"), []byte(b.String()), 0o600)
+	root, err := os.OpenRoot(repoPath)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	return writeFileAtomicInRoot(root, "config", []byte(b.String()), 0o600)
 }
 
 func (m *Manager) sanitizeBareRepo(repoPath string) error {
@@ -2124,7 +2518,7 @@ func (m *Manager) sanitizeBareRepo(repoPath string) error {
 	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
 		return fmt.Errorf("%w: repo dir is not a real directory", ErrTamperedWorktree)
 	}
-	for _, sub := range []string{"objects", "objects/info", "refs", "hooks", "refs/replace", "config.worktree"} {
+	for _, sub := range []string{"config", "info", "info/attributes", "info/exclude", "objects", "objects/info", "refs", "hooks", "refs/replace", "config.worktree"} {
 		p := filepath.Join(repoPath, filepath.FromSlash(sub))
 		st, err := os.Lstat(p)
 		if errors.Is(err, os.ErrNotExist) {
@@ -2158,17 +2552,6 @@ func (m *Manager) sanitizeBareRepo(repoPath string) error {
 	}
 	objFmt := detectObjectFormat(filepath.Join(repoPath, "config"))
 	return m.writeBareConfig(repoPath, objFmt)
-}
-
-func validateWorkDir(wtPath string) error {
-	info, err := os.Lstat(wtPath)
-	if err != nil {
-		return err
-	}
-	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
-		return fmt.Errorf("%w: worktree is not a real directory", ErrTamperedWorktree)
-	}
-	return nil
 }
 
 func (m *Manager) checkNoSymlinkChain(base, target string) error {
@@ -2227,37 +2610,4 @@ func detectObjectFormat(configPath string) string {
 		}
 	}
 	return "sha1"
-}
-
-func writeFileAtomic(path string, data []byte, mode os.FileMode) error {
-	dir := filepath.Dir(path)
-	tmp, err := os.CreateTemp(dir, ".tmp-*")
-	if err != nil {
-		return err
-	}
-	tmpName := tmp.Name()
-	ok := false
-	defer func() {
-		if !ok {
-			_ = tmp.Close()
-			_ = os.Remove(tmpName)
-		}
-	}()
-	if err := tmp.Chmod(mode); err != nil {
-		return err
-	}
-	if _, err := tmp.Write(data); err != nil {
-		return err
-	}
-	if err := tmp.Sync(); err != nil {
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(tmpName, path); err != nil {
-		return err
-	}
-	ok = true
-	return nil
 }

@@ -801,9 +801,9 @@ func TestStopCommitsLocallyWithoutPush(t *testing.T) {
 	}
 	fs.mu.Unlock()
 	r.wtMu.Lock()
-	baseOID := r.worktrees["KUR-31"].BaseOID
+	baseOID := r.worktrees["KUR-31-i1"].BaseOID
 	r.wtMu.Unlock()
-	unpushed, reason, err := r.repo.CheckUnpushed(context.Background(), "acme/stopcom", "KUR-31", "kura/kur-31", "main", baseOID, "")
+	unpushed, reason, err := r.repo.CheckUnpushedAt(context.Background(), "acme/stopcom", "KUR-31", "KUR-31-i1", "kura/kur-31", "main", baseOID, "", nil)
 	if err != nil {
 		t.Fatalf("CheckUnpushed: %v", err)
 	}
@@ -823,8 +823,10 @@ func TestConflictPromptPersistsAcrossJobsAndSkipsIntegration(t *testing.T) {
 	// Conflicts belong to the issue's worktreeRecord, so a different job ID on the
 	// same issue picks them up and skips integrating remote/default until resolved.
 	if err := saveWorktrees(stateDir, map[string]worktreeRecord{
-		"KUR-32": {
+		"KUR-32-i1": {
+			IssueID:           "i1",
 			IssueKey:          "KUR-32",
+			WorktreeKey:       "KUR-32-i1",
 			RepoName:          "acme/conf",
 			Branch:            "kura/kur-32",
 			DefaultBranch:     "main",

@@ -420,12 +420,14 @@ var errBadErrorToken = fail(http.StatusUnauthorized, "unauthenticated", "The err
 func (s *Service) ReceiveError(ctx context.Context, token, ip string, raw []byte) (ErrorIngestResult, error) {
 	nowTime := s.clock()
 	badKey := limit{key: "err:bad:" + addressKey(ip), max: maxBadErrorPerMinute}
-	if s.errorLimits.fullAt(nowTime, badKey) {
-		return ErrorIngestResult{}, fail(http.StatusTooManyRequests, "rate_limited", "Too many attempts. Try again in a minute")
+	badAttempt := func() (ErrorIngestResult, error) {
+		if _, limitErr := s.errorLimits.takeAt(nowTime, badKey); limitErr != nil {
+			return ErrorIngestResult{}, limitErr
+		}
+		return ErrorIngestResult{}, errBadErrorToken
 	}
 	if !strings.HasPrefix(token, errorTokenPrefix) || len(token) < len(errorTokenPrefix)+16 || len(token) > 128 {
-		_, _ = s.errorLimits.takeAt(nowTime, badKey)
-		return ErrorIngestResult{}, errBadErrorToken
+		return badAttempt()
 	}
 	hash := hashToken(token)
 	var src struct {
@@ -440,14 +442,12 @@ func (s *Service) ReceiveError(ctx context.Context, token, ip string, raw []byte
 	if err := s.DB.Q().Get(ctx, &src, `SELECT es.id, es.project_id, p.workspace_id, es.name, es.enabled, es.max_per_hour, p.archived_at
 		FROM error_sources es JOIN projects p ON p.id = es.project_id
 		WHERE es.token_hash = ?`, hash); store.NotFound(err) {
-		_, _ = s.errorLimits.takeAt(nowTime, badKey)
-		return ErrorIngestResult{}, errBadErrorToken
+		return badAttempt()
 	} else if err != nil {
 		return ErrorIngestResult{}, err
 	}
 	if !src.Enabled || src.ArchivedAt != nil {
-		_, _ = s.errorLimits.takeAt(nowTime, badKey)
-		return ErrorIngestResult{}, errBadErrorToken
+		return badAttempt()
 	}
 	if _, err := s.errorLimits.takeAt(nowTime, limit{key: "err:src:" + src.ID, max: maxErrorReqPerMinute}); err != nil {
 		return ErrorIngestResult{}, err
