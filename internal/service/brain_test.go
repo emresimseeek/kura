@@ -101,7 +101,7 @@ func TestBrainIsolationAndPermissions(t *testing.T) {
 		if strings.Contains(jsonBuf.String(), "ProjBrainNeedle") {
 			t.Fatalf("brain page leaked into project JSON export")
 		}
-		ov := must(e.Overview(ctx, e.owner))(t)
+		ov := must(e.Overview(ctx, e.admin()))(t)
 		if ov.Pages != 0 {
 			t.Fatalf("brain pages counted in Overview: got %d", ov.Pages)
 		}
@@ -122,7 +122,7 @@ func TestBrainIsolationAndPermissions(t *testing.T) {
 		e.refused(skip(e.BrainNote(ctx, manager, f.bot.UserID, commonNote.ID)), "not_found")
 		e.refused(skip(e.CreateBrainNote(ctx, manager, f.bot.UserID, BrainNoteInput{ProjectID: &e.p.ID, Title: "x", Body: "y"})), "not_found")
 		e.refused(skip(e.Brain(ctx, member, f.bot.UserID, e.p.ID)), "forbidden")
-		ownerKey := e.key(e.owner, ScopeRead+","+ScopeWrite, nil)
+		ownerKey := e.key(e.owner, "", []string{ScopeRead, ScopeWrite})
 		e.refused(skip(e.Brain(ctx, ownerKey, f.bot.UserID, e.p.ID)), "session_required")
 
 		// Job key reads/searches ONLY own agent's common + job project.
@@ -171,6 +171,7 @@ func TestBrainChangeLimitsPinsSecretsAndUndo(t *testing.T) {
 	each(t, func(t *testing.T, e *env) {
 		ctx := t.Context()
 		f := e.runnerSetup("Box", worksForOwner)
+		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{AgentsInternet: ptr(internetRead)}))(t)
 
 		pin := must(e.PinBrainRule(ctx, e.owner, f.bot.UserID, BrainPinInput{
 			ProjectID: &e.p.ID, Rule: "Always run go test -p 5.",
@@ -280,6 +281,7 @@ func TestBrainOutsidePendingApproval(t *testing.T) {
 	each(t, func(t *testing.T, e *env) {
 		ctx := t.Context()
 		f := e.runnerSetup("Box", worksForOwner)
+		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{AgentsInternet: ptr(internetRead)}))(t)
 
 		is, rj, jobKey := f.startJob("External issue", IssueInput{})
 		e.sql(`UPDATE issues SET outside = TRUE WHERE id = ?`, is.ID)
@@ -320,7 +322,7 @@ func TestBrainOutsidePendingApproval(t *testing.T) {
 		}
 
 		// Reject flow.
-		_, _, jobKey2 := f.startJob("Another external issue", IssueInput{})
+		_, rj2, jobKey2 := f.startJob("Another external issue", IssueInput{})
 		e.sql(`UPDATE issues SET outside = TRUE WHERE id = (SELECT issue_id FROM agent_jobs WHERE id = ?)`, jobKey2.JobID)
 		res2 := must(e.BrainChange(ctx, jobKey2, BrainChangeInput{
 			Action: brainActionAdd, Scope: brainScopeCommon, Issue: is.Key, Reason: "bad idea",
@@ -330,6 +332,7 @@ func TestBrainOutsidePendingApproval(t *testing.T) {
 		if rej.Status != brainStatusRejected {
 			t.Fatalf("expected rejected, got %+v", rej)
 		}
+		e.ok(e.RunnerEnd(ctx, f.ra, rj2.ID, RunnerEndInput{Attempt: rj2.Attempt, Outcome: "done"}))
 
 		// projects.agents_internet = 'read' does NOT mark jobs as brain_outside.
 		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{AgentsInternet: ptr(internetRead)}))(t)
@@ -345,6 +348,7 @@ func TestBrainOutsidePendingApproval(t *testing.T) {
 		if resRead.Status != brainStatusApplied {
 			t.Fatalf("expected applied status when agents_internet is read, got %+v", resRead)
 		}
+		e.ok(e.RunnerEnd(ctx, f.ra, rjRead.ID, RunnerEndInput{Attempt: rjRead.Attempt, Outcome: "done"}))
 
 		// projects.agents_internet = 'open' marks jobs as brain_outside and queues changes for approval.
 		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{AgentsInternet: ptr(internetOpen)}))(t)
@@ -439,6 +443,7 @@ func TestBrainPromptOrderSessionRuleAndSkills(t *testing.T) {
 		if got := p2.Inputs[0].Items[0].Text; got != "Message from Olga Owner:\nFollow up message" {
 			t.Fatalf("unexpected message input text: %q", got)
 		}
+		e.ok(e.RunnerInputs(ctx, f.ra, rj2.ID, RunnerInputsAck{Attempt: &rj2.Attempt, Delivered: []string{p2.Inputs[0].Items[0].ID}}))
 		f.poll("inst-1", []RunnerRunningRef{{Job: rj2.ID, Attempt: rj2.Attempt}}, 1)
 		e.ok(e.RunnerEnd(ctx, f.ra, rj2.ID, RunnerEndInput{Attempt: rj2.Attempt, Outcome: "done"}))
 
@@ -450,6 +455,7 @@ func TestBrainPromptOrderSessionRuleAndSkills(t *testing.T) {
 			t.Fatalf("expected fresh session after 24h, got %+v", p3.Jobs)
 		}
 		rj3 := p3.Jobs[0]
+		e.ok(e.RunnerInputs(ctx, f.ra, rj3.ID, RunnerInputsAck{Attempt: &rj3.Attempt, Delivered: []string{p3.Inputs[0].Items[0].ID}}))
 		f.poll("inst-1", []RunnerRunningRef{{Job: rj3.ID, Attempt: rj3.Attempt}}, 1)
 		e.ok(e.RunnerSession(ctx, f.ra, rj3.ID, RunnerSessionInput{Attempt: rj3.Attempt, Session: "sess-3"}))
 		e.ok(e.RunnerEnd(ctx, f.ra, rj3.ID, RunnerEndInput{Attempt: rj3.Attempt, Outcome: "done", SessionFull: true}))
@@ -460,7 +466,9 @@ func TestBrainPromptOrderSessionRuleAndSkills(t *testing.T) {
 		if len(p4.Jobs) != 1 || p4.Jobs[0].Session != "" {
 			t.Fatalf("expected fresh session after session_full, got %+v", p4.Jobs)
 		}
-		e.ok(e.RunnerEnd(ctx, f.ra, p4.Jobs[0].ID, RunnerEndInput{Attempt: p4.Jobs[0].Attempt, Outcome: "done"}))
+		rj4 := p4.Jobs[0]
+		e.ok(e.RunnerInputs(ctx, f.ra, rj4.ID, RunnerInputsAck{Attempt: &rj4.Attempt, Delivered: []string{p4.Inputs[0].Items[0].ID}}))
+		e.ok(e.RunnerEnd(ctx, f.ra, rj4.ID, RunnerEndInput{Attempt: rj4.Attempt, Outcome: "done"}))
 
 		// Multi-byte for_agents within maxAgentText runes but longer than brainRoleMaxBytes bytes
 		// cuts at a line end and names get_project.
@@ -498,7 +506,7 @@ func TestBrainTruncateLines(t *testing.T) {
 	if got := truncateLines("a\nb\nc", 100, hint); got != "a\nb\nc" {
 		t.Fatalf("expected unchanged string, got %q", got)
 	}
-	in := "line one\nline two\nline three"
+	in := "line one\nline two that exceeds max\nline three"
 	got := truncateLines(in, len("line one\n")+len(hint), hint)
 	if got != "line one\n"+hint {
 		t.Fatalf("expected line-boundary cut with hint, got %q", got)
