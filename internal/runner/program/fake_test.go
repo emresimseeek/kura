@@ -37,6 +37,16 @@ func runFakeProgram(kind string, args []string) int {
 		return fakeCodexCheck(args, false)
 	case "codex-app":
 		return fakeCodexApp(args, os.Getenv("KURA_TEST_MODE"))
+	case "agy-ok":
+		return fakeAgyCheck(args, true)
+	case "agy-signedout":
+		return fakeAgyCheck(args, false)
+	case "opencode-ok":
+		return fakeOpenCodeCheck(args, true)
+	case "opencode-signedout":
+		return fakeOpenCodeCheck(args, false)
+	case "acp-agent":
+		return fakeACPAgent(args, os.Getenv("KURA_TEST_MODE"))
 	case "stubborn-tree":
 		return fakeStubbornTree()
 	case "leader-obeys-child-ignores":

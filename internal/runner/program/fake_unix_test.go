@@ -62,3 +62,16 @@ func killPID(pid int) {
 		_ = syscall.Kill(pid, syscall.SIGKILL)
 	}
 }
+
+func makeFIFO(path string) error {
+	return syscall.Mkfifo(path, 0o600)
+}
+
+func releaseFIFO(path string) error {
+	f, err := os.OpenFile(path, os.O_WRONLY, 0)
+	if err != nil {
+		return err
+	}
+	_, _ = f.Write([]byte("x"))
+	return f.Close()
+}
