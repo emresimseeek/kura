@@ -91,7 +91,7 @@ function JobRow({
   const detailText = jobWaitText(job);
   return (
     <li className="flex min-h-10 items-center gap-3 py-1.5 text-sm">
-      <StatusDot tone={jobStateTone(job.state)} />
+      <StatusDot tone={jobStateTone(job.state, job.runner_away)} />
       <UserAvatar user={agent} size="sm" decorative />
       <span className="min-w-0 flex-1 truncate">
         {agent?.name ?? t("common.agent")}

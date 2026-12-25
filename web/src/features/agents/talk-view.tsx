@@ -17,7 +17,7 @@ import { cn } from "@/lib/utils";
 import { AgentComposer } from "./composer";
 import { formatStepDuration, parseDiffStat } from "./logic";
 import { ProposalCard } from "./proposal-card";
-import { type AgentLiveStatus, jobWaitText, ProgramTile, StatusDot } from "./status";
+import { type AgentLiveStatus, jobStateTone, jobWaitText, ProgramTile, StatusDot } from "./status";
 
 interface TalkViewProps {
   workspaceId: string;
@@ -215,14 +215,7 @@ function FoldedJobSteps({
   const [open, setOpen] = useState(job.state === "running");
   const stepsQuery = useJobSteps(job.id, open);
   const recent = (stepsQuery.data ?? []).slice(-3);
-  const tone =
-    job.state === "running"
-      ? "running"
-      : job.state === "queued" || job.state === "waiting"
-        ? "waiting"
-        : job.state === "failed"
-          ? "error"
-          : "idle";
+  const tone = jobStateTone(job.state, job.runner_away);
 
   return (
     <div className="overflow-hidden rounded-[14px] border bg-background">

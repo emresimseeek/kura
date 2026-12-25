@@ -68,7 +68,8 @@ export function programDisplayName(program: string | null | undefined): string {
   return findAgentProgram(program)?.label ?? program ?? t("common.agent");
 }
 
-export function jobStateTone(state: AgentJob["state"]): LiveTone {
+export function jobStateTone(state: AgentJob["state"], runnerAway?: boolean): LiveTone {
+  if (runnerAway && (state === "running" || state === "queued")) return "waiting";
   if (state === "running") return "running";
   if (state === "queued" || state === "waiting") return "waiting";
   if (state === "failed") return "error";
@@ -164,7 +165,7 @@ export function deriveAgentStatus(
   ) {
     const waitText = jobWaitText(talkJob);
     return {
-      tone: jobStateTone(talkJob.state),
+      tone: jobStateTone(talkJob.state, talkJob.runner_away),
       line: waitText || jobStateLabel(talkJob, now),
       job: talkJob,
       issue: activeIssue ?? null,

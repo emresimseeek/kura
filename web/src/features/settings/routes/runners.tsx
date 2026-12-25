@@ -260,8 +260,10 @@ function RunnerSection({
             const repairCmd = isSignedOut ? signInCommands[name.toLowerCase()] : undefined;
             const sandboxBroken = info.sandbox_ok === false;
             const statusText = isSignedOut
-              ? info.signed_out_at && now - info.signed_out_at >= 60_000
-                ? t("agents.runners.signedOutSince", { when: formatRelative(info.signed_out_at) })
+              ? info.signed_out_at
+                ? now - info.signed_out_at < 60_000
+                  ? t("agents.runners.signedOutJustNow")
+                  : t("agents.runners.signedOutSince", { when: formatRelative(info.signed_out_at) })
                 : t("agents.runners.signedOut")
               : isLimited && info.limit_until
                 ? t("agents.runners.limitedUntil", { time: formatClockTime(info.limit_until, now) })
@@ -419,58 +421,59 @@ function RunnerSection({
               const busy = action?.state === "queued" || action?.state === "sent";
               const commits = wt.commits ?? 0;
               return (
-                <li key={worktreeKey(wt)} className="grid gap-1 py-2.5 text-[13px]">
-                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-                    <span className="shrink-0 font-medium tabular-nums">{wt.issue_key}</span>
-                    {wt.branch && (
-                      <code className="shrink-0 truncate rounded bg-muted px-1.5 py-0.5 font-mono text-xs">
-                        {wt.branch}
-                      </code>
-                    )}
-                    <span className="min-w-0 flex-1 truncate text-muted-foreground">
-                      {commits > 0
-                        ? t("agents.runners.unpushedCommits", { count: commits })
-                        : !wt.reason || wt.reason.toLowerCase() === "local changes"
-                          ? t("agents.runners.unpushedLocal")
-                          : wt.reason}
-                    </span>
-                    <span className="shrink-0 text-muted-foreground tabular-nums">
-                      {formatBytes(wt.bytes)}
-                    </span>
-                    <div className="flex shrink-0 items-center gap-1.5">
-                      {commits > 0 && (
-                        <Button
-                          variant="outline"
-                          size="xs"
-                          disabled={busy}
-                          onClick={() => setPushTarget(wt)}
-                        >
-                          {t("agents.runners.unpushedPush")}
-                        </Button>
-                      )}
-                      <Button
-                        variant="outline"
-                        size="xs"
-                        disabled={busy}
-                        onClick={() => setDiscardTarget(wt)}
-                      >
-                        {t("agents.runners.unpushedRemove")}
-                      </Button>
-                    </div>
-                  </div>
+                <li
+                  key={worktreeKey(wt)}
+                  className="flex min-h-11 flex-wrap items-center gap-x-3 gap-y-1 py-2 text-[13px]"
+                >
+                  <span className="shrink-0 font-medium tabular-nums">{wt.issue_key}</span>
+                  {wt.branch && (
+                    <code className="shrink-0 truncate rounded bg-muted px-1.5 py-0.5 font-mono text-xs">
+                      {wt.branch}
+                    </code>
+                  )}
+                  <span className="min-w-0 flex-1 truncate text-muted-foreground">
+                    {commits > 0
+                      ? t("agents.runners.unpushedCommits", { count: commits })
+                      : !wt.reason || wt.reason.toLowerCase() === "local changes"
+                        ? t("agents.runners.unpushedLocal")
+                        : wt.reason}
+                  </span>
                   {action && (
-                    <p
+                    <span
+                      title={action.detail || undefined}
                       className={cn(
-                        "text-xs",
+                        "shrink-0 text-xs",
                         action.state === "failed"
                           ? "text-[var(--tag-red)]"
                           : "text-muted-foreground",
                       )}
                     >
                       {t(`agents.runners.actionState.${action.state}`)}
-                      {action.detail ? ` · ${action.detail}` : ""}
-                    </p>
+                    </span>
                   )}
+                  <span className="shrink-0 text-muted-foreground tabular-nums">
+                    {formatBytes(wt.bytes)}
+                  </span>
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    {commits > 0 && (
+                      <Button
+                        variant="outline"
+                        size="xs"
+                        disabled={busy}
+                        onClick={() => setPushTarget(wt)}
+                      >
+                        {t("agents.runners.unpushedPush")}
+                      </Button>
+                    )}
+                    <Button
+                      variant="outline"
+                      size="xs"
+                      disabled={busy}
+                      onClick={() => setDiscardTarget(wt)}
+                    >
+                      {t("agents.runners.unpushedRemove")}
+                    </Button>
+                  </div>
                 </li>
               );
             })}

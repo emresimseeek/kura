@@ -4,8 +4,11 @@ import { limits } from "@/api/limits";
 import { useMembers } from "@/api/members";
 import { useSaveIssueType, useUpdateProject } from "@/api/projects";
 import type { ProjectDetail } from "@/api/types";
+import { FormError } from "@/components/error-state";
 import { Section } from "@/components/layout";
 import { TextAreaField, TextField } from "@/components/text-field";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { useProject, useWorkspace } from "@/features/shell";
 import { t } from "@/i18n";
 import { formatCompact, formatGroupedInt, formatNumber, parseGroupedInt } from "@/lib/format";
@@ -232,32 +235,43 @@ function NewIssuesForm({ project, locked }: { project: ProjectDetail; locked: bo
   const update = useUpdateProject(project.id);
   const [typed, setTyped] = useState<string | null>(null);
   const value = typed ?? String(project.agents_new_issues ?? 10);
-  const save = async () => {
+  const dirty = typed !== null && Number(value) !== (project.agents_new_issues ?? 10);
+  const save = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (locked || !dirty) return;
     const next = Math.max(0, Math.min(50, Number(value) || 0));
     await update.mutateAsync({ agents_new_issues: next });
     setTyped((curr) => (curr === typed ? null : curr));
   };
   return (
-    <Form
-      inline
-      submitLabel={t("settings.save")}
-      pending={update.isPending}
-      error={update.error}
-      disabled={locked || typed === null || Number(value) === (project.agents_new_issues ?? 10)}
-      onSubmit={save}
-    >
-      <TextField
-        type="number"
-        min={0}
-        max={50}
-        label={t("agents.project.newIssues")}
-        description={t("agents.project.newIssuesHint")}
-        disabled={locked}
-        value={value}
-        onChange={(event) => setTyped(event.target.value)}
-        className="max-w-xs tabular-nums"
-      />
-    </Form>
+    <form onSubmit={(e) => void save(e)} className="grid gap-1">
+      <div className="flex items-start justify-between gap-4">
+        <div className="min-w-0">
+          <label htmlFor="project-agents-new-issues" className="font-medium">
+            {t("agents.project.newIssues")}
+          </label>
+          <p className="text-muted-foreground">{t("agents.project.newIssuesHint")}</p>
+        </div>
+        <div className="flex shrink-0 items-center gap-2">
+          {dirty && !locked && (
+            <Button type="submit" size="sm" pending={update.isPending}>
+              {t("settings.save")}
+            </Button>
+          )}
+          <Input
+            id="project-agents-new-issues"
+            type="number"
+            min={0}
+            max={50}
+            disabled={locked}
+            value={value}
+            onChange={(event) => setTyped(event.target.value)}
+            className="w-40 shrink-0 tabular-nums"
+          />
+        </div>
+      </div>
+      {update.error && <FormError error={update.error} />}
+    </form>
   );
 }
 
@@ -267,43 +281,66 @@ function BuildSettingsForm({ project, locked }: { project: ProjectDetail; locked
   const [setupTyped, setSetupTyped] = useState<string | null>(null);
   const minutes = minutesTyped ?? String(project.build_minutes ?? 10);
   const setup = setupTyped ?? project.build_setup ?? "";
-  const save = async () => {
-    await update.mutateAsync({
-      build_minutes: Math.max(1, Math.min(60, Number(minutes) || 10)),
-      build_setup: setup,
-    });
+  const minutesDirty = minutesTyped !== null && Number(minutes) !== (project.build_minutes ?? 10);
+  const saveMinutes = async () => {
+    await update.mutateAsync({ build_minutes: Math.max(1, Math.min(60, Number(minutes) || 10)) });
     setMinutesTyped((curr) => (curr === minutesTyped ? null : curr));
+  };
+  const saveSetup = async () => {
+    await update.mutateAsync({ build_setup: setup });
     setSetupTyped((curr) => (curr === setupTyped ? null : curr));
   };
   return (
-    <Form
-      inline
-      submitLabel={t("settings.save")}
-      pending={update.isPending}
-      error={update.error}
-      disabled={locked}
-      onSubmit={save}
-    >
-      <TextField
-        type="number"
-        min={1}
-        max={60}
-        label={t("agents.project.buildMinutes")}
+    <div className="grid gap-4">
+      <div className="flex items-start justify-between gap-4">
+        <div className="min-w-0">
+          <label htmlFor="project-build-minutes" className="font-medium">
+            {t("agents.project.buildMinutes")}
+          </label>
+          <p className="text-muted-foreground">{t("agents.project.buildHint")}</p>
+        </div>
+        <div className="flex shrink-0 items-center gap-2">
+          {minutesDirty && !locked && (
+            <Button
+              type="button"
+              size="sm"
+              pending={update.isPending}
+              onClick={() => void saveMinutes()}
+            >
+              {t("settings.save")}
+            </Button>
+          )}
+          <Input
+            id="project-build-minutes"
+            type="number"
+            min={1}
+            max={60}
+            disabled={locked}
+            value={minutes}
+            onChange={(event) => setMinutesTyped(event.target.value)}
+            className="w-40 shrink-0 tabular-nums"
+          />
+        </div>
+      </div>
+      <Form
+        inline
+        submitLabel={t("settings.save")}
+        pending={update.isPending}
+        error={update.error}
         disabled={locked}
-        value={minutes}
-        onChange={(event) => setMinutesTyped(event.target.value)}
-        className="max-w-xs tabular-nums"
-      />
-      <TextAreaField
-        label={t("agents.project.buildSetup")}
-        description={t("agents.project.buildSetupHint")}
-        placeholder="pnpm install --frozen-lockfile"
-        className="min-h-24 font-mono text-[12.5px]"
-        disabled={locked}
-        value={setup}
-        onChange={(event) => setSetupTyped(event.target.value)}
-      />
-    </Form>
+        onSubmit={saveSetup}
+      >
+        <TextAreaField
+          label={t("agents.project.buildSetup")}
+          description={t("agents.project.buildSetupHint")}
+          placeholder="pnpm install --frozen-lockfile"
+          className="min-h-24 font-mono text-[12.5px]"
+          disabled={locked}
+          value={setup}
+          onChange={(event) => setSetupTyped(event.target.value)}
+        />
+      </Form>
+    </div>
   );
 }
 

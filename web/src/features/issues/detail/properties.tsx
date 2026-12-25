@@ -1,12 +1,11 @@
 import { Link } from "@tanstack/react-router";
-import { ArrowRight } from "lucide-react";
+import { ArrowRight, CircleSlash } from "lucide-react";
 import { Fragment, type ReactNode, useState } from "react";
 import { useProjectRepos } from "@/api/git";
 import type { IssueUpdate } from "@/api/issues";
 import { useReleases, useSprints } from "@/api/planning";
 import { checksIssues, useProjectStandards } from "@/api/standards";
 import type { IssueDetail, IssueInput, ProjectDetail } from "@/api/types";
-import { Choice } from "@/components/choice";
 import { DatePicker } from "@/components/date-picker";
 import { IssueTypeIcon, PriorityIcon, StatusIcon } from "@/components/issue-icons";
 import { LabelBadge } from "@/components/label-badge";
@@ -24,6 +23,7 @@ import { cn } from "@/lib/utils";
 import { formatElapsed } from "../duration";
 import type { Lookup } from "../lookup";
 import { factGroupClass, factsClass } from "../measures";
+import { OptionPicker } from "../picker";
 import {
   type IssueChoice,
   IssuePicker,
@@ -378,35 +378,48 @@ export function Properties({ issue, project, lookup, editable, onUpdate }: Prope
     };
   });
   if (repos.length > 0 || issue.repo_id || issue.repo_none) {
-    const repoValue = issue.repo_none ? "__none__" : (issue.repo_id ?? "__unset__");
+    const repoValue = issue.repo_none ? "__none__" : (issue.repo_id ?? "");
     const repoName = issue.repo_none
       ? t("issues.field.repoNone")
-      : (repos.find((r) => r.repo_id === issue.repo_id)?.name ?? t("issues.field.repoUnset"));
+      : (repos.find((r) => r.repo_id === issue.repo_id)?.name ?? null);
+    const repoTrigger = (
+      <Value
+        label={t("issues.field.repo")}
+        text={repoName || t("issues.field.repoUnset")}
+        icon={
+          issue.repo_none ? (
+            <CircleSlash aria-hidden="true" className="size-3.5 text-muted-foreground" />
+          ) : undefined
+        }
+        editable={editable}
+      />
+    );
     planning.push({
       name: "repo_id",
       empty: !issue.repo_id && !issue.repo_none && repos.length <= 1,
       content: (
         <Property label={t("issues.field.repo")}>
           {editable ? (
-            <Choice
+            <OptionPicker
               label={t("issues.field.repo")}
-              value={repoValue}
-              className="h-8 w-full data-[size=default]:h-8"
+              value={repoValue ? [repoValue] : []}
               options={[
-                ...(repos.length > 1 && !issue.repo_id && !issue.repo_none
-                  ? [{ value: "__unset__", label: t("issues.field.repoUnset") }]
-                  : []),
                 ...repos.map((r) => ({ value: r.repo_id, label: r.name })),
-                { value: "__none__", label: t("issues.field.repoNone") },
+                {
+                  value: "__none__",
+                  label: t("issues.field.repoNone"),
+                  icon: <CircleSlash aria-hidden="true" className="text-muted-foreground" />,
+                },
               ]}
-              onChange={(val) => {
-                if (val === "__unset__") return;
-                if (val === "__none__") change({ repo_none: true });
-                else change({ repo_id: val, repo_none: false });
+              onChange={([next]) => {
+                if (!next) return;
+                if (next === "__none__") change({ repo_none: true });
+                else change({ repo_id: next, repo_none: false });
               }}
+              trigger={repoTrigger}
             />
           ) : (
-            <Value label={t("issues.field.repo")} text={repoName} editable={false} />
+            repoTrigger
           )}
         </Property>
       ),

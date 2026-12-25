@@ -206,57 +206,23 @@ export function RunView({
     <div className="flex min-h-0 flex-1 flex-col">
       {/* Header + timeline */}
       <div className="shrink-0 px-6 pt-3.5 max-md:px-4">
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
           <h1 className="min-w-0 flex-1 truncate font-semibold text-lg leading-[26px]">
             {linkedIssue?.title ?? waitText ?? t("agents.run.titleFallback")}
           </h1>
-          {jobs.length > 1 && (
-            <Choice
-              label={t("agents.run.chooseJob")}
-              className="w-40 shrink-0 max-md:hidden"
-              value={activeJob.id}
-              options={jobs.map((job) => ({
-                value: job.id,
-                label: `${formatClockTime(job.created_at)} · ${t(`agents.state.${job.state}`)}`,
-              }))}
-              onChange={onSelectJob}
-            />
-          )}
-        </div>
-
-        <div className="mt-1 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-muted-foreground text-[13px]">
-          {linkedIssue && (
-            <Link
-              to="/w/$slug/issue/$key"
-              params={{ slug, key: linkedIssue.key }}
-              className="tabular-nums underline-offset-4 hover:text-foreground hover:underline"
-            >
-              {linkedIssue.key}
-            </Link>
-          )}
-          {activeJob.branch && (
-            <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-[11.5px] text-foreground">
-              {activeJob.branch}
-            </code>
-          )}
-          {activeJob.reason && (
-            <span>{t("agents.run.reason", { reason: jobReasonLabel(activeJob.reason) })}</span>
-          )}
-          <span className="inline-flex items-center gap-2 text-foreground">
-            <StatusDot tone={jobStateTone(activeJob.state)} />
-            {jobStateLabel(activeJob, now)}
-          </span>
-          {activeJob.tokens_used > 0 && (
-            <span className="tabular-nums">
-              {t("agents.run.tokens", { tokens: formatCompact(activeJob.tokens_used) })}
-            </span>
-          )}
-          {steps.length > virtualizeThreshold && (
-            <span className="tabular-nums">
-              {t("agents.run.virtualized", { count: steps.length })}
-            </span>
-          )}
           <div className="ml-auto flex shrink-0 items-center gap-2">
+            {jobs.length > 1 && (
+              <Choice
+                label={t("agents.run.chooseJob")}
+                className="h-8 w-40 shrink-0 data-[size=default]:h-8 max-md:hidden"
+                value={activeJob.id}
+                options={jobs.map((job) => ({
+                  value: job.id,
+                  label: `${formatClockTime(job.created_at)} · ${t(`agents.state.${job.state}`)}`,
+                }))}
+                onChange={onSelectJob}
+              />
+            )}
             {activeJob.wait_cause === "leak" && canManage && (
               <Button
                 variant="outline"
@@ -313,6 +279,40 @@ export function RunView({
               </Button>
             )}
           </div>
+        </div>
+
+        <div className="mt-1 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-muted-foreground text-[13px]">
+          {linkedIssue && (
+            <Link
+              to="/w/$slug/issue/$key"
+              params={{ slug, key: linkedIssue.key }}
+              className="tabular-nums underline-offset-4 hover:text-foreground hover:underline"
+            >
+              {linkedIssue.key}
+            </Link>
+          )}
+          {activeJob.branch && (
+            <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-[11.5px] text-foreground">
+              {activeJob.branch}
+            </code>
+          )}
+          {activeJob.reason && (
+            <span>{t("agents.run.reason", { reason: jobReasonLabel(activeJob.reason) })}</span>
+          )}
+          <span className="inline-flex items-center gap-2 text-foreground">
+            <StatusDot tone={jobStateTone(activeJob.state, activeJob.runner_away)} />
+            {jobStateLabel(activeJob, now)}
+          </span>
+          {activeJob.tokens_used > 0 && (
+            <span className="tabular-nums">
+              {t("agents.run.tokens", { tokens: formatCompact(activeJob.tokens_used) })}
+            </span>
+          )}
+          {steps.length > virtualizeThreshold && (
+            <span className="tabular-nums">
+              {t("agents.run.virtualized", { count: steps.length })}
+            </span>
+          )}
         </div>
 
         {activeJob.runner_away && (
@@ -516,7 +516,7 @@ export function RunView({
                           job.id === activeJob.id && "bg-muted",
                         )}
                       >
-                        <StatusDot tone={jobStateTone(job.state)} />
+                        <StatusDot tone={jobStateTone(job.state, job.runner_away)} />
                         <span className="shrink-0 tabular-nums text-muted-foreground">
                           {iss?.key ?? (job.talk_id ? t("agents.tab.talk") : "—")}
                         </span>

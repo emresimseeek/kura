@@ -356,7 +356,13 @@ function About({
           const localized = jobWaitText({ wait_cause: waitCause, detail: detail ?? "" });
           if (localized) return localized;
         }
-        return [detail || t(`issues.needs.${reason}`, { name }), nextStep]
+        const localizedNext =
+          nextStep === "Retry"
+            ? t("issues.needs.next.retry")
+            : nextStep === "Look at the pull request"
+              ? t("issues.needs.next.lookAtPR")
+              : nextStep;
+        return [detail || t(`issues.needs.${reason}`, { name }), localizedNext]
           .filter(Boolean)
           .join(" · ");
       }

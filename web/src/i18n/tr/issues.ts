@@ -223,6 +223,8 @@ export const issues: Translation<typeof english> = {
   "needs.failed": "{name} fail oldu",
   "needs.not_started": "{name} başlamadı",
   "needs.quiet": "{name}: son haber {when}",
+  "needs.next.retry": "Tekrar dene",
+  "needs.next.lookAtPR": "Pull request'e bak",
   "needs.open": "Aç",
   "needs.empty": "Bekleyen iş yok",
   "needs.emptyDescription":
