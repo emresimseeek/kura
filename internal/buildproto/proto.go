@@ -1,0 +1,386 @@
+// Package buildproto defines the wire protocol and path/limit rules shared by
+// the Kura runner, the isolated build worker, and the local build MCP server.
+package buildproto
+
+import (
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"path"
+	"regexp"
+	"sort"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+)
+
+// ProtocolVersion is checked on health and run calls between runner and worker.
+const ProtocolVersion = 1
+
+// Socket and sync limits enforced by both sides.
+const (
+	DefaultWorkerSocket = "/run/kura-build/build.sock"
+
+	MaxFrameBytes       = 256 << 10
+	MaxChunkBytes       = 64 << 10
+	MaxCommandBytes     = 16 << 10
+	MaxSetupBytes       = 16 << 10
+	MaxSyncInFiles      = 20000
+	MaxSyncInFileBytes  = 50 << 20
+	MaxSyncInTotal      = 512 << 20
+	MaxSyncOutFiles     = 2000
+	MaxSyncOutFileBytes = 20 << 20
+	MaxSyncOutTotal     = 100 << 20
+	MaxDeletedFiles     = 500
+	MaxOutputBytes      = 4 << 20
+	MaxTailBytes        = 16 << 10
+	MaxTailLines        = 80
+	MaxQueueWaiting     = 20
+	MaxBuildPlaces      = 8
+	MaxBuildMinutes     = 60
+	MaxConcurrentRuns   = 8
+)
+
+var workKeyRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+
+var (
+	// ErrFrameTooLarge is returned when a frame exceeds MaxFrameBytes.
+	ErrFrameTooLarge = errors.New("protocol frame exceeds limit")
+	// ErrInvalidPath is returned when a relative path fails safety checks.
+	ErrInvalidPath = errors.New("invalid relative path")
+	// ErrInvalidWorkKey is returned when a build copy key is unsafe.
+	ErrInvalidWorkKey = errors.New("invalid build copy key")
+)
+
+// LockFileNames lists dependency/toolchain lock files whose changes re-trigger build_setup.
+var LockFileNames = map[string]bool{
+	"go.sum":            true,
+	"package-lock.json": true,
+	"pnpm-lock.yaml":    true,
+	"yarn.lock":         true,
+	"bun.lock":          true,
+	"bun.lockb":         true,
+	"Cargo.lock":        true,
+	"uv.lock":           true,
+	"poetry.lock":       true,
+	"Pipfile.lock":      true,
+	"requirements.txt":  true,
+	"Gemfile.lock":      true,
+	"composer.lock":     true,
+	"mise.toml":         true,
+	".mise.toml":        true,
+	".tool-versions":    true,
+}
+
+// ValidateWorkKey validates a build copy folder name (e.g. an issue key).
+func ValidateWorkKey(key string) error {
+	if !workKeyRe.MatchString(key) || strings.Contains(key, "..") {
+		return ErrInvalidWorkKey
+	}
+	return nil
+}
+
+// IsSafeRelPath rejects empty paths, absolute paths, backslashes, traversal,
+// control chars, NUL bytes, and any .git segment (including HFS+/NTFS variants).
+func IsSafeRelPath(rel string) bool {
+	if rel == "" || strings.HasPrefix(rel, "/") || strings.ContainsRune(rel, 0) || strings.ContainsRune(rel, '\\') {
+		return false
+	}
+	if !utf8.ValidString(rel) || len(rel) > 1024 {
+		return false
+	}
+	cleaned := path.Clean(rel)
+	if cleaned != rel || cleaned == "." || cleaned == ".." || strings.HasPrefix(cleaned, "../") {
+		return false
+	}
+	for _, seg := range strings.Split(rel, "/") {
+		if seg == "" || seg == "." || seg == ".." || isDotGitSegment(seg) {
+			return false
+		}
+		for _, r := range seg {
+			if r < 0x20 || r == 0x7f {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// ValidateSymlinkTarget ensures a symlink at rel never resolves outside the repo root.
+func ValidateSymlinkTarget(rel, target string) error {
+	if !IsSafeRelPath(rel) {
+		return ErrInvalidPath
+	}
+	if target == "" || strings.HasPrefix(target, "/") || strings.ContainsRune(target, 0) || strings.ContainsRune(target, '\\') {
+		return fmt.Errorf("symlink %q points outside build copy", rel)
+	}
+	if len(target) > 1024 || !utf8.ValidString(target) {
+		return fmt.Errorf("symlink %q target is invalid", rel)
+	}
+	base := path.Dir(rel)
+	if base == "." {
+		base = ""
+	}
+	resolved := path.Clean(path.Join(base, target))
+	if resolved == ".." || strings.HasPrefix(resolved, "../") || strings.HasPrefix(resolved, "/") {
+		return fmt.Errorf("symlink %q escapes build copy", rel)
+	}
+	if isDotGitTarget(resolved) {
+		return fmt.Errorf("symlink %q targets .git", rel)
+	}
+	return nil
+}
+
+func isDotGitTarget(resolved string) bool {
+	if resolved == "." {
+		return false
+	}
+	for _, seg := range strings.Split(resolved, "/") {
+		if isDotGitSegment(seg) {
+			return true
+		}
+	}
+	return false
+}
+
+func isDotGitSegment(seg string) bool {
+	if strings.EqualFold(seg, ".git") {
+		return true
+	}
+	return isHFSDotGit(seg) || isNTFSDotGit(seg)
+}
+
+func isHFSDotGit(seg string) bool {
+	var b strings.Builder
+	for _, r := range seg {
+		if isHFSIgnorable(r) {
+			continue
+		}
+		b.WriteRune(unicode.ToLower(r))
+	}
+	return b.String() == ".git"
+}
+
+func isHFSIgnorable(r rune) bool {
+	switch {
+	case r >= 0x200c && r <= 0x200f:
+		return true
+	case r >= 0x202a && r <= 0x202e:
+		return true
+	case r >= 0x206a && r <= 0x206f:
+		return true
+	case r == 0xfeff:
+		return true
+	case r == 0x00ad || r == 0x034f || r == 0x115f || r == 0x1160 || r == 0x17b4 || r == 0x17b5:
+		return true
+	case r >= 0x180b && r <= 0x180d:
+		return true
+	case r >= 0x2060 && r <= 0x2064:
+		return true
+	case r >= 0xfe00 && r <= 0xfe0f:
+		return true
+	case r >= 0xe0100 && r <= 0xe01ef:
+		return true
+	}
+	return false
+}
+
+func isNTFSDotGit(seg string) bool {
+	s := strings.ToLower(seg)
+	if i := strings.IndexByte(s, ':'); i >= 0 {
+		s = s[:i]
+	}
+	s = strings.TrimRight(s, ". ")
+	if s == ".git" {
+		return true
+	}
+	if strings.HasPrefix(s, "git~") {
+		rest := s[4:]
+		if rest != "" {
+			allDigits := true
+			for _, r := range rest {
+				if r < '0' || r > '9' {
+					allDigits = false
+					break
+				}
+			}
+			if allDigits {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// SetupHash hashes build_setup together with sorted lockfile (path, oid) pairs.
+func SetupHash(setupCmd string, lockFiles map[string]string) string {
+	h := sha256.New()
+	h.Write([]byte("cmd\x00"))
+	h.Write([]byte(setupCmd))
+	h.Write([]byte("\x00locks\x00"))
+	keys := make([]string, 0, len(lockFiles))
+	for k := range lockFiles {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		h.Write([]byte(k))
+		h.Write([]byte("="))
+		h.Write([]byte(lockFiles[k]))
+		h.Write([]byte("\x00"))
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+// WriteFrame writes a length-prefixed JSON frame with a hard cap.
+func WriteFrame(w io.Writer, v any) error {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	if len(raw) > MaxFrameBytes {
+		return ErrFrameTooLarge
+	}
+	var hdr [4]byte
+	binary.BigEndian.PutUint32(hdr[:], uint32(len(raw)))
+	if _, err := w.Write(hdr[:]); err != nil {
+		return err
+	}
+	_, err = w.Write(raw)
+	return err
+}
+
+// ReadFrame reads a length-prefixed JSON frame, rejecting oversized payloads.
+func ReadFrame(r io.Reader, out any) error {
+	var hdr [4]byte
+	if _, err := io.ReadFull(r, hdr[:]); err != nil {
+		return err
+	}
+	n := binary.BigEndian.Uint32(hdr[:])
+	if n == 0 || n > MaxFrameBytes {
+		return ErrFrameTooLarge
+	}
+	buf := make([]byte, n)
+	if _, err := io.ReadFull(r, buf); err != nil {
+		return err
+	}
+	return json.Unmarshal(buf, out)
+}
+
+// FileEntry describes a file or symlink streamed over the runner-worker socket.
+// Mode is one of "100644", "100755", or "120000".
+type FileEntry struct {
+	Path   string `json:"path"`
+	Mode   string `json:"mode"`
+	Size   int64  `json:"size,omitempty"`
+	Target string `json:"target,omitempty"` // symlink target when mode == "120000"
+}
+
+// WorkerMsg is the envelope sent between runner and build worker.
+type WorkerMsg struct {
+	Type string `json:"type"`
+
+	// Health request/response fields.
+	Protocol int    `json:"protocol,omitempty"`
+	OK       bool   `json:"ok,omitempty"`
+	Version  string `json:"version,omitempty"`
+	DiskUsed int64  `json:"disk_used,omitempty"`
+	Active   int    `json:"active,omitempty"`
+
+	// Run / Cancel / Remove request fields.
+	ID         string            `json:"id,omitempty"`
+	WorkKey    string            `json:"work_key,omitempty"`
+	Command    string            `json:"command,omitempty"`
+	Env        map[string]string `json:"env,omitempty"`
+	TimeoutSec int               `json:"timeout_sec,omitempty"`
+	SetupCmd   string            `json:"setup_cmd,omitempty"`
+	RunSetup   bool              `json:"run_setup,omitempty"`
+	FullSync   bool              `json:"full_sync,omitempty"`
+	Deleted    []string          `json:"deleted,omitempty"`
+	Manifest   []FileManifest    `json:"manifest,omitempty"`
+
+	// Streaming file/output chunks.
+	File *FileEntry `json:"file,omitempty"`
+	Data []byte     `json:"data,omitempty"`
+
+	// Result fields.
+	ExitCode   int    `json:"exit_code,omitempty"`
+	DurationMS int64  `json:"duration_ms,omitempty"`
+	TimedOut   bool   `json:"timed_out,omitempty"`
+	Canceled   bool   `json:"canceled,omitempty"`
+	SetupRan   bool   `json:"setup_ran,omitempty"`
+	SetupOK    bool   `json:"setup_ok,omitempty"`
+	NeedFull   bool   `json:"need_full,omitempty"`
+	Error      string `json:"error,omitempty"`
+}
+
+// FileManifest records pre-run (path, oid) pairs for diffing on the worker.
+type FileManifest struct {
+	Path   string `json:"path"`
+	Mode   string `json:"mode"`
+	SHA256 string `json:"sha256"`
+}
+
+// Worker message types.
+const (
+	MsgHealth     = "health"
+	MsgRun        = "run"
+	MsgFileStart  = "file_start"
+	MsgFileData   = "file_data"
+	MsgFileEnd    = "file_end"
+	MsgRunStart   = "run_start"
+	MsgCancel     = "cancel"
+	MsgRemove     = "remove"
+	MsgOutput     = "output"
+	MsgSyncStart  = "sync_start"
+	MsgSyncDelete = "sync_delete"
+	MsgDone       = "done"
+	MsgError      = "error"
+	MsgNeedFull   = "need_full"
+)
+
+// JobRPCRequest is sent from kura build-mcp to the runner's per-job socket.
+type JobRPCRequest struct {
+	Token          string `json:"token"`
+	Method         string `json:"method"` // "run_build", "build_output", "build_queue"
+	Command        string `json:"command,omitempty"`
+	TimeoutMinutes int    `json:"timeout_minutes,omitempty"`
+	BuildID        string `json:"build_id,omitempty"`
+	From           int    `json:"from,omitempty"`
+	Lines          int    `json:"lines,omitempty"`
+}
+
+// JobRPCResponse is returned from the runner's per-job socket to kura build-mcp.
+type JobRPCResponse struct {
+	OK          bool         `json:"ok"`
+	Error       string       `json:"error,omitempty"`
+	BuildID     string       `json:"build_id,omitempty"`
+	State       string       `json:"state,omitempty"`
+	ExitCode    *int         `json:"exit_code,omitempty"`
+	DurationMS  int64        `json:"duration_ms,omitempty"`
+	TimedOut    bool         `json:"timed_out,omitempty"`
+	OutputTail  string       `json:"output_tail,omitempty"`
+	TotalLines  int          `json:"total_lines,omitempty"`
+	From        int          `json:"from,omitempty"`
+	Lines       []string     `json:"lines,omitempty"`
+	Truncated   bool         `json:"truncated,omitempty"`
+	OutputFile  string       `json:"output_file,omitempty"`
+	Queue       []QueueEntry `json:"queue,omitempty"`
+	BuildPlaces int          `json:"build_places,omitempty"`
+}
+
+// QueueEntry describes one build in the runner queue.
+type QueueEntry struct {
+	ID         string `json:"id"`
+	IssueKey   string `json:"issue_key"`
+	ProjectKey string `json:"project_key"`
+	Command    string `json:"command"`
+	State      string `json:"state"`
+	Position   int    `json:"position"`
+	QueuedAt   int64  `json:"queued_at"`
+	StartedAt  *int64 `json:"started_at,omitempty"`
+}
