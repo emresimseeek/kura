@@ -8,7 +8,7 @@ func (t *toolset) builds() {
 	add(t, "order_builds", changes, "Reorder waiting builds in one project (top agent only).", func(ctx context.Context, c *call, in struct {
 		Project   string   `json:"project" jsonschema:"Project ID, key or name"`
 		Workspace string   `json:"workspace,omitempty" jsonschema:"Workspace if key is ambiguous"`
-		TaskIDs   []string `json:"task_ids" jsonschema:"ordered issue IDs or keys"`
+		TaskIDs   []string `json:"task_ids" jsonschema:"issue IDs or keys, first one builds first"`
 	}) (any, error) {
 		p, err := c.project(ctx, in.Project, in.Workspace)
 		if err != nil {

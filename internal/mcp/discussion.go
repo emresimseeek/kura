@@ -561,7 +561,7 @@ func (t *toolset) discussion() {
 		IDs []string `json:"ids,omitempty" jsonschema:"from list_notifications"`
 		All bool     `json:"all,omitempty" jsonschema:"mark all unread"`
 	}
-	add(t, "mark_notifications_read", changes, "Mark unread notifications read.",
+	add(t, "mark_notifications_read", changes, "Mark your unread notifications read (agents, write scope).",
 		func(ctx context.Context, c *call, in markRead) (any, error) {
 			if in.All == (len(in.IDs) > 0) {
 				return nil, refuse("Give either ids or all: true")
@@ -578,7 +578,7 @@ func (t *toolset) discussion() {
 		Limit     int    `json:"limit,omitempty" jsonschema:"default 10, max 200"`
 		Offset    int    `json:"offset,omitempty"`
 	}
-	add(t, "search", reads, "Search tasks, wiki pages and comments (default 10, max 200).",
+	add(t, "search", reads, "Search tasks, wiki pages and comments (matches in passage). Returns up to 10 results by default with total; pass limit (max 200) and offset to get more.",
 		func(ctx context.Context, c *call, in search) (any, error) {
 			query := service.SearchInput{Q: in.Query, Kind: in.Kind}
 			switch in.Kind {

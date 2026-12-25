@@ -41,7 +41,7 @@ func (t *toolset) brain() {
 		OldText string  `json:"old_text,omitempty" jsonschema:"exact text in the core to replace or remove"`
 		NewText string  `json:"new_text,omitempty" jsonschema:"replacement text or new rule line to append to the core"`
 	}
-	add(t, "brain_change", changes, "Save non-secret brain note (max 3/job; core 4KB/6KB, notes 8KB; pinned read-only; outside waits for owner).",
+	add(t, "brain_change", changes, "Save lasting non-secret knowledge in your brain (at most 3 changes per job; core 4 KB common, 6 KB project, notes 8 KB). Pinned rules cannot be changed. After text from outside, changes wait for owner approval.",
 		func(ctx context.Context, c *call, in changeIn) (any, error) {
 			return c.s.BrainChange(ctx, c.a, service.BrainChangeInput{
 				Action: in.Action, Scope: in.Scope, Issue: in.Issue, Reason: in.Reason,

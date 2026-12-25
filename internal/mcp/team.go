@@ -52,7 +52,7 @@ func (t *toolset) team() {
 			Summary string `json:"summary"`
 		}{Summary: summary}, nil
 	})
-	add(t, "stop_agent_job", changes, "Stop an agent job you may direct.", func(ctx context.Context, c *call, in struct {
+	add(t, "stop_agent_job", changes, "Stop the job of an agent below you, or of one that works for you.", func(ctx context.Context, c *call, in struct {
 		TaskRef
 	}) (any, error) {
 		d, _, err := c.task(ctx, in.TaskRef)
@@ -68,11 +68,11 @@ func (t *toolset) team() {
 			AgentState string `json:"agent_state"`
 		}{is.Key, deref(is.AgentState)}, nil
 	})
-	add(t, "message_agent", adds, "Message an agent above, below, or sibling (when agents_side is on).", func(ctx context.Context, c *call, in struct {
+	add(t, "message_agent", adds, "Message an agent above or below you, or a sibling when agents_side is on. It is a comment on the issue and reaches or starts the receiver's job.", func(ctx context.Context, c *call, in struct {
 		To    string `json:"to" jsonschema:"Receiver name or ID"`
 		Task  string `json:"task" jsonschema:"Issue key or ID"`
 		Text  string `json:"text" jsonschema:"Message (max 4,000 chars)"`
-		Waits bool   `json:"waits,omitempty" jsonschema:"Wait for reply"`
+		Waits bool   `json:"waits,omitempty" jsonschema:"you need a reply"`
 	}) (any, error) {
 		return c.s.MessageAgent(ctx, c.a, service.MessageAgentInput{
 			To:    in.To,

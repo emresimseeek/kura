@@ -248,7 +248,7 @@ func (t *toolset) pages() {
 		inWiki
 		Archived bool `json:"include_archived,omitempty"`
 	}
-	add(t, "list_pages", reads, "Wiki tree (all workspace wikis if no space_id/project). Use search for words.",
+	add(t, "list_pages", reads, "The tree of a wiki, to see what there is and where a new page belongs. Without space_id or project, every wiki of the workspace. By words use search.",
 		func(ctx context.Context, c *call, in list) (any, error) {
 			var spaces []service.Space
 			if in.SpaceID != "" || in.Project != "" {
@@ -304,7 +304,7 @@ func (t *toolset) pages() {
 		Outline bool   `json:"outline,omitempty" jsonschema:"only the headings"`
 		Section string `json:"section,omitempty" jsonschema:"only what stands below this heading"`
 	}
-	add(t, "get_page", reads, "Read wiki page with links, files and revision.",
+	add(t, "get_page", reads, "Read wiki page with links, files and revision; use outline then section for long pages.",
 		func(ctx context.Context, c *call, in read) (any, error) {
 			p, err := c.s.Page(ctx, c.a, in.PageID)
 			if err != nil {
@@ -339,7 +339,7 @@ func (t *toolset) pages() {
 		State    *string `json:"state,omitempty" jsonschema:"draft/published"`
 		Template *string `json:"template,omitempty" jsonschema:"template name/ID"`
 	}
-	add(t, "create_page", adds, "Write a wiki page (starts draft if required sections missing).",
+	add(t, "create_page", adds, "Write lasting knowledge. Without state, pages lacking required template sections start as draft (missing lists them).",
 		func(ctx context.Context, c *call, in create) (any, error) {
 			if deref(in.ParentID) != "" && in.SpaceID == "" && in.Project == "" {
 				parent, err := c.s.Page(ctx, c.a, *in.ParentID)
@@ -379,7 +379,7 @@ func (t *toolset) pages() {
 		Replaced *string   `json:"replaced_by,omitempty" jsonschema:"replacement ID; empty clears"`
 		textParts
 	}
-	add(t, "update_page", changes, "Update a wiki page (send revision; use edits/section or body).",
+	add(t, "update_page", changes, "Update a wiki page. Read first and send revision. Use edits/section for parts, body for all.",
 		func(ctx context.Context, c *call, in update) (any, error) {
 			input := service.PageInput{Title: in.Title, Body: in.Body, State: in.State, Archived: in.Archived, Revision: in.Revision, Note: in.Note, Parts: in.change(), ReplacedBy: in.Replaced}
 			if in.Labels != nil {
@@ -440,7 +440,7 @@ func (t *toolset) pages() {
 		PageID   string `json:"page_id"`
 		Revision *int64 `json:"revision,omitempty" jsonschema:"read this version"`
 	}
-	add(t, "list_page_versions", reads, "Page history (pass revision for text).",
+	add(t, "list_page_versions", reads, "Page history; pass revision for its text. restore_item restores one.",
 		func(ctx context.Context, c *call, in versions) (any, error) {
 			p, err := c.s.Page(ctx, c.a, in.PageID)
 			if err != nil {
