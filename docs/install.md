@@ -718,6 +718,20 @@ nothing to do with signing in through GitHub, and there is nothing to configure 
 
 Where an organization allows no apps, connect a fine-grained token instead. It gives no build results and stays read-only.
 
+**App logo**
+
+GitHub does not let an app manifest or the REST API set an app's logo, so new apps start with a default identicon
+and existing apps keep whatever picture they have. To show the Kura logo next to the app and its pull requests,
+open Settings, GitHub, open the menu (`…`) of the app, and choose **Add the Kura logo**. In the dialog, download
+the logo file (`kura-logo.png`, 512×512 PNG, under 1 MB; GitHub recommends at least 200×200 px) and open the
+app's settings page on GitHub:
+
+- Personal account: `https://github.com/settings/apps/<app-slug>` (or Settings, Developer settings, GitHub Apps, Edit)
+- Organization: `https://github.com/organizations/<org>/settings/apps/<app-slug>` (or organization Settings, Developer settings, GitHub Apps, Edit)
+
+Under **Display information**, choose **Upload a logo**, select the downloaded PNG, and click **Set new avatar**.
+The **Badge background color** field appears after uploading if you want to set one (for example `#000000`).
+
 **What the server needs**
 
 - Kura has to reach `https://api.github.com`. It calls no other address for this.

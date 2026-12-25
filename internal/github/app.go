@@ -78,11 +78,15 @@ func MissingEvents(have, want []string) []string {
 // the others, and what they are about is found a few minutes later.
 var Events = []string{"release", "create", "push", "pull_request", "pull_request_review", "pull_request_review_comment", "check_suite", "issues", "issue_comment"}
 
+// ProjectURL is the public repository address of Kura, used as the homepage URL
+// of newly created GitHub Apps.
+const ProjectURL = "https://github.com/emresimseeek/kura"
+
 // ManifestInput is what a new app is made of. Its rights and messages are fixed.
 type ManifestInput struct {
 	// Name can be changed on the page of GitHub. It has to be a new one there.
 	Name string
-	// URL is the address of this server.
+	// URL is the homepage address of the app.
 	URL string
 	// EventsURL receives messages, unless Quiet. GitHub wants one in any case.
 	EventsURL string

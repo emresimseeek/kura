@@ -29,6 +29,13 @@ export const git = {
   approveOnGitHub: "Review on GitHub",
   chooseRepos: "Choose repositories",
   openApp: "Open the app on GitHub",
+  "logo.add": "Add the Kura logo",
+  "logo.hint":
+    "GitHub lets no program set the logo. Download it, then upload it under Display information.",
+  "logo.download": "Download Kura logo (PNG)",
+  "logo.settings": "App settings on GitHub",
+  "logo.personalSettings": "Personal app settings",
+  "logo.organizationSettings": "Organization app settings",
   disconnect: "Disconnect",
   disconnectAccount: "Disconnect {name}",
   disconnectHint:

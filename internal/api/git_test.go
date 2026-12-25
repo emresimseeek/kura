@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -27,6 +28,16 @@ func TestCreateGitApp(t *testing.T) {
 		form, cookie, err := w.s.StartGitApp(t.Context(), w.owner, w.ws, service.GitAppInput{Organization: "orbit-labs"})
 		if err != nil || !strings.HasPrefix(form.Action, "https://github.com/organizations/orbit-labs/settings/apps/new?state=") {
 			t.Fatalf("the form: %q %v", form.Action, err)
+		}
+		var manifest struct {
+			URL         string `json:"url"`
+			Description string `json:"description"`
+		}
+		if err := json.Unmarshal([]byte(form.Manifest), &manifest); err != nil {
+			t.Fatal(err)
+		}
+		if manifest.URL != github.ProjectURL || strings.TrimSpace(manifest.Description) == "" {
+			t.Fatalf("unexpected manifest metadata: %+v", manifest)
 		}
 		address, err := url.Parse(form.Action)
 		if err != nil {
