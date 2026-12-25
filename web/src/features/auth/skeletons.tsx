@@ -5,6 +5,7 @@ import { Blank, Line, Loading, Waiting } from "@/components/skeletons";
 import { TextField } from "@/components/text-field";
 import { Button } from "@/components/ui/button";
 import { t } from "@/i18n";
+import { OAuthCard } from "./oauth-card";
 import { ProviderButtons } from "./providers";
 import { AuthShell, linkClass } from "./shell";
 
@@ -148,5 +149,39 @@ export function InviteScreenSkeleton() {
       </Blank>
       <Middle small width={160} />
     </AuthShell>
+  );
+}
+
+export function OAuthAuthorizeScreenSkeleton() {
+  return (
+    <OAuthCard>
+      <div className="mb-6 flex items-center gap-3.5">
+        <Waiting className="size-[30px] shrink-0 rounded-lg bg-muted" />
+        <Waiting className="grid min-w-0">
+          <Line width={240} className="h-[26px]" />
+          <Line width={180} className="h-5" />
+        </Waiting>
+      </div>
+      <div className="mb-6 divide-y divide-border border-y border-border">
+        {[t("auth.oauth.workspace"), t("auth.oauth.access"), t("auth.oauth.computer")].map(
+          (label) => (
+            <div key={label} className="flex min-h-12 items-center justify-between gap-4 py-2">
+              <span className="shrink-0 text-muted-foreground">{label}</span>
+              <Waiting>
+                <Line width={120} />
+              </Waiting>
+            </div>
+          ),
+        )}
+      </div>
+      <div className="grid grid-cols-2 gap-3">
+        <Blank className="grid">
+          <Button className="h-9">{t("auth.oauth.cancel")}</Button>
+        </Blank>
+        <Blank className="grid">
+          <Button className="h-9">{t("auth.oauth.allow")}</Button>
+        </Blank>
+      </div>
+    </OAuthCard>
   );
 }

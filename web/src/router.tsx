@@ -28,6 +28,7 @@ import { takeReturnPath } from "@/features/auth/return-path";
 import {
   ForgotPasswordScreenSkeleton,
   InviteScreenSkeleton,
+  OAuthAuthorizeScreenSkeleton,
   RegisterScreenSkeleton,
   ResetPasswordScreenSkeleton,
   SetupScreenSkeleton,
@@ -247,8 +248,7 @@ const oauthAuthorizeRoute = createRoute({
     }
     return { account };
   },
-  component: layout(() => import("@/features/auth/routes/oauth-authorize")),
-  staticData: { skeleton: PendingScreen },
+  ...screen(OAuthAuthorizeScreenSkeleton, () => import("@/features/auth/routes/oauth-authorize")),
 });
 
 const resetPasswordRoute = createRoute({

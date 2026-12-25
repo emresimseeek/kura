@@ -1,13 +1,12 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link, useLocation } from "@tanstack/react-router";
 import { Plug } from "lucide-react";
-import { type ReactNode, useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { useAccount } from "@/api/account";
 import { api } from "@/api/client";
 import { useInstance } from "@/api/instance";
 import type { ApiKeyScope, OAuthDecisionResult, OAuthRequest } from "@/api/types";
 import { findAgentProgram, ProgramLogo } from "@/components/agent-programs";
-import { ScrollArea } from "@/components/layout";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
@@ -17,9 +16,11 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { PendingScreen } from "@/features/shell/pending";
 import { useDocumentTitle } from "@/hooks/use-document-title";
 import { t } from "@/i18n";
 import { errorMessage } from "@/lib/errors";
+import { OAuthCard } from "../oauth-card";
 import { linkClass } from "../shell";
 
 type AccessLevel = "read" | "write" | "delete";
@@ -68,15 +69,7 @@ export default function OAuthAuthorizeRoute() {
     refetchOnWindowFocus: false,
   });
 
-  if (request.isPending) {
-    return (
-      <OAuthCard>
-        <div role="status" className="py-6 text-center text-muted-foreground">
-          {t("common.loading")}
-        </div>
-      </OAuthCard>
-    );
-  }
+  if (request.isPending) return <PendingScreen />;
 
   if (request.isError || !request.data) {
     return (
@@ -332,17 +325,5 @@ function OAuthConsentForm({
         </Button>
       </div>
     </OAuthCard>
-  );
-}
-
-function OAuthCard({ children }: { children: ReactNode }) {
-  return (
-    <main className="flex h-full flex-col bg-background">
-      <ScrollArea tabIndex={-1}>
-        <div className="m-auto w-full max-w-[472px] p-4 sm:max-w-[488px] sm:p-6">
-          <div className="w-full rounded-2xl border bg-card p-6 sm:p-8">{children}</div>
-        </div>
-      </ScrollArea>
-    </main>
   );
 }

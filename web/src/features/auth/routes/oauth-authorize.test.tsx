@@ -69,6 +69,25 @@ describe("/oauth/authorize", () => {
     );
   });
 
+  it("shows a card that loads while the session is not known yet", async () => {
+    let answerSession: (account: unknown) => void = () => {};
+    mockApi({
+      "GET /instance": instance,
+      "GET /me": () =>
+        new Promise((resolve) => {
+          answerSession = resolve;
+        }),
+      "GET /oauth/request": makeRequest(),
+    });
+    renderApp(`/oauth/authorize?${query}`);
+
+    expect(await screen.findByRole("status")).toHaveTextContent("Loading");
+    answerSession(makeAccount({ name: "Nora" }));
+    expect(
+      await screen.findByRole("heading", { name: "Connect Claude Code to Kura?" }),
+    ).toBeInTheDocument();
+  });
+
   it("renders a known local request, hides the query from the tab title, and stores nothing", async () => {
     mockApi({
       ...signedIn,
