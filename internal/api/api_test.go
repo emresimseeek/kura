@@ -171,7 +171,7 @@ func (w *world) build() {
 	w.sql(`INSERT INTO runner_worktree_actions (id, runner_id, issue_key, branch, commits, action, state, requested_by, created_at, updated_at) VALUES (?, ?, ?, 'kura/NOVA-1', 1, 'push', 'queued', ?, 1, 1)`, w.ids["worktrees"], paired.Runner.ID, one.Key, a.UserID)
 	w.ids["git-actions"] = store.NewID()
 	nodeID, talkID, proposalID, plannedID, allowID, noteID, pinID, changeID := store.NewID(), store.NewID(), store.NewID(), store.NewID(), store.NewID(), store.NewID(), store.NewID(), store.NewID()
-	w.sql(`INSERT INTO team_nodes (id, project_id, role, agent_id, position, added_by, created_at, updated_at) VALUES (?, ?, 'Lead', ?, 0, ?, 1, 1)`, nodeID, p.ID, bot.User.ID, a.UserID)
+	w.sql(`INSERT INTO team_nodes (id, project_id, team_of, role, agent_id, position, added_by, created_at, updated_at) VALUES (?, ?, ?, 'Lead', ?, 0, ?, 1, 1)`, nodeID, p.ID, a.UserID, bot.User.ID, a.UserID)
 	w.sql(`INSERT INTO project_talks (id, project_id, agent_id, session, runner_id, program, created_at, updated_at) VALUES (?, ?, ?, '', ?, 'codex', 1, 1)`, talkID, p.ID, bot.User.ID, paired.Runner.ID)
 	w.sql(`INSERT INTO agent_proposals (id, project_id, proposed_by, role, program, state, node_id, created_at) VALUES (?, ?, ?, 'QA', 'codex', 'open', ?, 1)`, proposalID, p.ID, bot.User.ID, nodeID)
 	w.sql(`INSERT INTO planned_work (id, project_id, title, agent_id, created_by, time_zone, run_time, next_run_date, next_run_at, enabled, created_at, updated_at) VALUES (?, ?, 'Daily', ?, ?, 'UTC', '09:00', '2030-01-01', 1, TRUE, 1, 1)`, plannedID, p.ID, bot.User.ID, a.UserID)

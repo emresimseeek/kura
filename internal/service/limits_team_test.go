@@ -257,70 +257,63 @@ func TestTeamTreePermissionsOverridesAndWithdrawal(t *testing.T) {
 		p2 := e.project("Second", "SEC")
 		must(e.CreateTeamNode(ctx, e.owner, p2.ID, TeamNodeInput{Role: "Lead2", AgentID: f.bot.UserID}))(t)
 
-		// Another person's agent with works_for=owner cannot be added; allowed once managers is enabled.
+		// Another person's agent cannot be added to owner's team even with works_for=managers.
 		e.refused(skip(e.CreateTeamNode(ctx, e.owner, e.p.ID, TeamNodeInput{Role: "Ext", AgentID: otherAgent.UserID, ParentID: &root.ID})), "forbidden")
 		must(e.SetAgentSetup(ctx, other, otherAgent.UserID, AgentSetupInput{
 			RunnerID: &otherRunner.Runner.ID, Program: "codex", WorksFor: worksForManagers, MaxMinutes: 60, Enabled: true,
 		}))(t)
-		extNode := must(e.CreateTeamNode(ctx, e.owner, e.p.ID, TeamNodeInput{Role: "Ext", AgentID: otherAgent.UserID, ParentID: &root.ID}))(t)
-		childNode := must(e.CreateTeamNode(ctx, e.owner, e.p.ID, TeamNodeInput{Role: "Worker", AgentID: worker.UserID, ParentID: &extNode.ID}))(t)
-
-		// Manager may not set program/model/effort/instructions on another person's agent node.
+		e.refused(skip(e.CreateTeamNode(ctx, e.owner, e.p.ID, TeamNodeInput{Role: "Ext", AgentID: otherAgent.UserID, ParentID: &root.ID})), "forbidden")
 		e.refused(skip(e.CreateTeamNode(ctx, e.owner, p2.ID, TeamNodeInput{Role: "Ext2", AgentID: otherAgent.UserID, Model: ptr("m")})), "forbidden")
-		e.refused(skip(e.UpdateTeamNode(ctx, e.owner, e.p.ID, extNode.ID, TeamNodePatch{Instructions: ptr("nope")})), "forbidden")
-		e.refused(skip(e.UpdateTeamNode(ctx, e.owner, e.p.ID, extNode.ID, TeamNodePatch{Program: ptr("claude code")})), "forbidden")
-		e.refused(skip(e.UpdateTeamNode(ctx, e.owner, e.p.ID, extNode.ID, TeamNodePatch{Effort: ptr("low")})), "forbidden")
-		// Manager still updates role and place.
-		extNode = must(e.UpdateTeamNode(ctx, e.owner, e.p.ID, extNode.ID, TeamNodePatch{Role: ptr("External"), Position: ptr(int64(2))}))(t)
-		if extNode.Role != "External" || extNode.Position != 2 {
-			t.Fatalf("expected manager to update role/position, got %+v", extNode)
+
+		// Writer sets up their own team with their own agent and overrides.
+		e.refused(skip(e.CreateTeamNode(ctx, other, e.p.ID, TeamNodeInput{Role: "Nope", AgentID: otherAgent.UserID, ParentID: &root.ID})), "invalid")
+		otherRoot := must(e.CreateTeamNode(ctx, other, e.p.ID, TeamNodeInput{Role: "MiaLead", AgentID: otherAgent.UserID, Model: ptr("owner-model"), Instructions: ptr("Owner secret")}))(t)
+		if otherRoot.TeamOf != other.UserID || otherRoot.EffectiveModel != "owner-model" {
+			t.Fatalf("expected own team root for other, got %+v", otherRoot)
 		}
-		// Non-manager owner updates overrides on their own agent node, but cannot change role/place.
-		extNode = must(e.UpdateTeamNode(ctx, other, e.p.ID, extNode.ID, TeamNodePatch{Model: ptr("owner-model"), Instructions: ptr("Owner secret")}))(t)
-		if extNode.Model == nil || *extNode.Model != "owner-model" || extNode.EffectiveInstructions != "Owner secret" {
-			t.Fatalf("expected owner to set overrides, got %+v", extNode)
-		}
-		e.refused(skip(e.UpdateTeamNode(ctx, other, e.p.ID, extNode.ID, TeamNodePatch{Role: ptr("Hijack")})), "forbidden")
-		e.refused(skip(e.UpdateTeamNode(ctx, other, e.p.ID, extNode.ID, TeamNodePatch{Position: ptr(int64(9))})), "forbidden")
-		// Manager cannot swap root's agent (which has overrides) to another person's agent.
+		// Manager cannot update another person's team node (role, place, or overrides).
+		e.refused(skip(e.UpdateTeamNode(ctx, e.owner, e.p.ID, otherRoot.ID, TeamNodePatch{Instructions: ptr("nope")})), "forbidden")
+		e.refused(skip(e.UpdateTeamNode(ctx, e.owner, e.p.ID, otherRoot.ID, TeamNodePatch{Role: ptr("Hijack")})), "forbidden")
+		e.refused(skip(e.UpdateTeamNode(ctx, e.owner, e.p.ID, otherRoot.ID, TeamNodePatch{Position: ptr(int64(9))})), "forbidden")
+		// Manager cannot swap root's agent to another person's agent.
 		e.refused(skip(e.UpdateTeamNode(ctx, e.owner, e.p.ID, root.ID, TeamNodePatch{AgentID: &otherAgent.UserID})), "forbidden")
 
-		// Non-manager reader sees only role, agent, program and place on nodes they do not own.
-		otherNodes := must(e.TeamNodes(ctx, other, e.p.ID))(t)
-		for _, n := range otherNodes {
-			if n.ID == root.ID {
-				if n.Model != nil || n.Effort != nil || n.Instructions != nil || n.EffectiveModel != "" || n.EffectiveEffort != "" || n.EffectiveInstructions != "" {
-					t.Fatalf("expected non-manager reader not to see overrides on root, got %+v", n)
-				}
-				if n.Role != "Lead" || n.AgentID != f.bot.UserID || n.EffectiveProgram == "" {
-					t.Fatalf("expected role, agent and program visible, got %+v", n)
-				}
-			}
-			if n.ID == extNode.ID && (n.EffectiveInstructions != "Owner secret" || n.EffectiveModel != "owner-model") {
-				t.Fatalf("expected agent owner to see own node overrides, got %+v", n)
-			}
+		// Non-owner reader (even a manager) sees role, agent, program and place without overrides.
+		otherReadsOwner := must(e.TeamNodes(ctx, other, e.p.ID, e.owner.UserID))(t)
+		if len(otherReadsOwner) != 1 || otherReadsOwner[0].ID != root.ID {
+			t.Fatalf("expected 1 node in owner team, got %+v", otherReadsOwner)
+		}
+		n := otherReadsOwner[0]
+		if n.Model != nil || n.Effort != nil || n.Instructions != nil || n.EffectiveModel != "" || n.EffectiveEffort != "" || n.EffectiveInstructions != "" {
+			t.Fatalf("expected non-owner reader not to see overrides on root, got %+v", n)
+		}
+		if n.Role != "Lead" || n.AgentID != f.bot.UserID || n.EffectiveProgram == "" {
+			t.Fatalf("expected role, agent and program visible, got %+v", n)
+		}
+		ownerReadsOther := must(e.TeamNodes(ctx, e.owner, e.p.ID, other.UserID))(t)
+		if len(ownerReadsOther) != 1 || ownerReadsOther[0].EffectiveInstructions != "" || ownerReadsOther[0].EffectiveModel != "" {
+			t.Fatalf("expected manager not to see overrides on another person's team, got %+v", ownerReadsOther)
+		}
+		otherOwn := must(e.TeamNodes(ctx, other, e.p.ID, ""))(t)
+		if len(otherOwn) != 1 || otherOwn[0].EffectiveInstructions != "Owner secret" || otherOwn[0].EffectiveModel != "owner-model" {
+			t.Fatalf("expected agent owner to see own node overrides, got %+v", otherOwn)
 		}
 
-		// Cycle rejected.
+		// Child in owner's team and cycle rejected.
+		childNode := must(e.CreateTeamNode(ctx, e.owner, e.p.ID, TeamNodeInput{Role: "Worker", AgentID: worker.UserID, ParentID: &root.ID}))(t)
 		e.refused(skip(e.UpdateTeamNode(ctx, e.owner, e.p.ID, root.ID, TeamNodePatch{ParentID: &childNode.ID})), "invalid")
-		// Non-manager cannot create team nodes.
-		e.refused(skip(e.CreateTeamNode(ctx, other, e.p.ID, TeamNodeInput{Role: "Nope", AgentID: otherAgent.UserID, ParentID: &root.ID})), "forbidden")
 
-		// Withdrawing works_for removes extNode from the project team and reparents childNode to root.
-		must(e.SetAgentSetup(ctx, other, otherAgent.UserID, AgentSetupInput{
-			RunnerID: &otherRunner.Runner.ID, Program: "codex", WorksFor: worksForOwner, MaxMinutes: 60, Enabled: true,
-		}))(t)
-		nodes := must(e.TeamNodes(ctx, e.owner, e.p.ID))(t)
+		// Manager may delete another person's team node.
+		e.ok(e.DeleteTeamNode(ctx, e.owner, e.p.ID, otherRoot.ID))
+		if got := must(e.TeamNodes(ctx, other, e.p.ID, ""))(t); len(got) != 0 {
+			t.Fatalf("expected other team empty after manager removal, got %+v", got)
+		}
+
+		// Verify owner's tree intact and node override applies on handoff.
+		nodes := must(e.TeamNodes(ctx, e.owner, e.p.ID, ""))(t)
 		if len(nodes) != 2 {
-			t.Fatalf("expected 2 nodes after withdrawal, got %d: %+v", len(nodes), nodes)
+			t.Fatalf("expected 2 nodes in owner team, got %d: %+v", len(nodes), nodes)
 		}
-		for _, n := range nodes {
-			if n.ID == childNode.ID && deref(n.ParentID) != root.ID {
-				t.Fatalf("expected child reparented to root %s, got %q", root.ID, deref(n.ParentID))
-			}
-		}
-
-		// Verify node override applies on handoff.
 		e.issue("Override test", IssueInput{AssigneeID: &f.bot.UserID})
 		poll := f.poll("i1", nil, 1)
 		if len(poll.Jobs) != 1 || poll.Jobs[0].Model != "override-model" || poll.Jobs[0].Instructions != "Lead instructions" {
@@ -411,7 +404,7 @@ func TestRemoveTopTeamNodeWithThreeChildrenAndDeletes(t *testing.T) {
 		e.ok(e.DB.Tx(ctx, func(q *store.Q) error {
 			return removeTeamNodeRow(ctx, q, root)
 		}))
-		nodes := must(e.TeamNodes(ctx, e.owner, e.p.ID))(t)
+		nodes := must(e.TeamNodes(ctx, e.owner, e.p.ID, ""))(t)
 		if len(nodes) != 3 {
 			t.Fatalf("expected 3 nodes left, got %d: %+v", len(nodes), nodes)
 		}
@@ -432,26 +425,24 @@ func TestRemoveTopTeamNodeWithThreeChildrenAndDeletes(t *testing.T) {
 			}
 		}
 
-		// Delete a human owner whose agent is the top node with 3 children belonging to another user.
+		// Delete a human owner whose agent is the top node with 3 children of the same owner.
 		p2 := e.project("DelProj", "DL")
 		mia := e.join("Mia", "member")
 		miaCode := must(e.CreateRunnerCode(ctx, mia))(t)
 		miaRunner := must(e.PairRunner(ctx, PairRunnerInput{Code: miaCode.Code, Name: "MiaDelBox"}, "192.0.2.5"))(t)
 		miaRoot := e.agent(mia, "MiaRoot")
+		m2, m3, m4 := e.agent(mia, "MiaC1"), e.agent(mia, "MiaC2"), e.agent(mia, "MiaC3")
 		must(e.SetAgentSetup(ctx, mia, miaRoot.UserID, AgentSetupInput{
-			RunnerID: &miaRunner.Runner.ID, Program: "codex", WorksFor: worksForMembers, MaxMinutes: 60, Enabled: true,
+			RunnerID: &miaRunner.Runner.ID, Program: "codex", WorksFor: worksForOwner, MaxMinutes: 60, Enabled: true,
 		}))(t)
-		r2 := must(e.CreateTeamNode(ctx, e.owner, p2.ID, TeamNodeInput{Role: "Lead", AgentID: miaRoot.UserID}))(t)
-		must(e.CreateTeamNode(ctx, e.owner, p2.ID, TeamNodeInput{Role: "C1", AgentID: b2.UserID, ParentID: &r2.ID}))(t)
-		must(e.CreateTeamNode(ctx, e.owner, p2.ID, TeamNodeInput{Role: "C2", AgentID: b3.UserID, ParentID: &r2.ID}))(t)
-		must(e.CreateTeamNode(ctx, e.owner, p2.ID, TeamNodeInput{Role: "C3", AgentID: b4.UserID, ParentID: &r2.ID}))(t)
-
-		e.ok(e.DB.Tx(ctx, func(q *store.Q) error {
-			return e.removeUser(ctx, q, e.owner, mia.UserID)
-		}))
-		p2Nodes := must(e.TeamNodes(ctx, e.owner, p2.ID))(t)
+		r2 := must(e.CreateTeamNode(ctx, mia, p2.ID, TeamNodeInput{Role: "Lead", AgentID: miaRoot.UserID}))(t)
+		must(e.CreateTeamNode(ctx, mia, p2.ID, TeamNodeInput{Role: "C1", AgentID: m2.UserID, ParentID: &r2.ID}))(t)
+		must(e.CreateTeamNode(ctx, mia, p2.ID, TeamNodeInput{Role: "C2", AgentID: m3.UserID, ParentID: &r2.ID}))(t)
+		must(e.CreateTeamNode(ctx, mia, p2.ID, TeamNodeInput{Role: "C3", AgentID: m4.UserID, ParentID: &r2.ID}))(t)
+		e.ok(e.DeleteTeamNode(ctx, e.owner, p2.ID, r2.ID))
+		p2Nodes := must(e.TeamNodes(ctx, e.owner, p2.ID, mia.UserID))(t)
 		if len(p2Nodes) != 3 {
-			t.Fatalf("expected 3 nodes left after deleting top agent owner, got %d: %+v", len(p2Nodes), p2Nodes)
+			t.Fatalf("expected 3 nodes left after manager removing Mia root, got %d: %+v", len(p2Nodes), p2Nodes)
 		}
 		p2Roots := 0
 		for _, n := range p2Nodes {
@@ -460,35 +451,33 @@ func TestRemoveTopTeamNodeWithThreeChildrenAndDeletes(t *testing.T) {
 			}
 		}
 		if p2Roots != 1 {
-			t.Fatalf("expected 1 root after deleting top agent owner, got %d: %+v", p2Roots, p2Nodes)
+			t.Fatalf("expected 1 root after removing Mia root, got %d: %+v", p2Roots, p2Nodes)
+		}
+		e.ok(e.DB.Tx(ctx, func(q *store.Q) error {
+			return e.removeUser(ctx, q, e.owner, mia.UserID)
+		}))
+		if left := must(e.TeamNodes(ctx, e.owner, p2.ID, mia.UserID))(t); len(left) != 0 {
+			t.Fatalf("expected Mia's team removed after deleting Mia, got %+v", left)
 		}
 
-		// Removing an agent from the workspace drops its root node with remaining children cleanly.
+		// Removing an agent owner from the workspace drops their team cleanly.
 		p3 := e.project("LeaveProj", "LV")
 		gus := e.join("Gus", "member")
 		gusCode := must(e.CreateRunnerCode(ctx, gus))(t)
 		gusRunner := must(e.PairRunner(ctx, PairRunnerInput{Code: gusCode.Code, Name: "GusBox"}, "192.0.2.6"))(t)
 		gusRoot := e.agent(gus, "GusRoot")
+		g2, g3, g4 := e.agent(gus, "GusC1"), e.agent(gus, "GusC2"), e.agent(gus, "GusC3")
 		must(e.SetAgentSetup(ctx, gus, gusRoot.UserID, AgentSetupInput{
-			RunnerID: &gusRunner.Runner.ID, Program: "codex", WorksFor: worksForMembers, MaxMinutes: 60, Enabled: true,
+			RunnerID: &gusRunner.Runner.ID, Program: "codex", WorksFor: worksForOwner, MaxMinutes: 60, Enabled: true,
 		}))(t)
-		r3 := must(e.CreateTeamNode(ctx, e.owner, p3.ID, TeamNodeInput{Role: "Lead", AgentID: gusRoot.UserID}))(t)
-		must(e.CreateTeamNode(ctx, e.owner, p3.ID, TeamNodeInput{Role: "C1", AgentID: b2.UserID, ParentID: &r3.ID}))(t)
-		must(e.CreateTeamNode(ctx, e.owner, p3.ID, TeamNodeInput{Role: "C2", AgentID: b3.UserID, ParentID: &r3.ID}))(t)
-		must(e.CreateTeamNode(ctx, e.owner, p3.ID, TeamNodeInput{Role: "C3", AgentID: b4.UserID, ParentID: &r3.ID}))(t)
+		r3 := must(e.CreateTeamNode(ctx, gus, p3.ID, TeamNodeInput{Role: "Lead", AgentID: gusRoot.UserID}))(t)
+		must(e.CreateTeamNode(ctx, gus, p3.ID, TeamNodeInput{Role: "C1", AgentID: g2.UserID, ParentID: &r3.ID}))(t)
+		must(e.CreateTeamNode(ctx, gus, p3.ID, TeamNodeInput{Role: "C2", AgentID: g3.UserID, ParentID: &r3.ID}))(t)
+		must(e.CreateTeamNode(ctx, gus, p3.ID, TeamNodeInput{Role: "C3", AgentID: g4.UserID, ParentID: &r3.ID}))(t)
 		e.ok(e.RemoveMember(ctx, e.owner, e.ws.ID, gus.UserID))
-		p3Nodes := must(e.TeamNodes(ctx, e.owner, p3.ID))(t)
-		if len(p3Nodes) != 3 {
-			t.Fatalf("expected 3 nodes left after removing top agent owner from workspace, got %d: %+v", len(p3Nodes), p3Nodes)
-		}
-		p3Roots := 0
-		for _, n := range p3Nodes {
-			if n.ParentID == nil {
-				p3Roots++
-			}
-		}
-		if p3Roots != 1 {
-			t.Fatalf("expected 1 root after workspace removal, got %d: %+v", p3Roots, p3Nodes)
+		p3Nodes := must(e.TeamNodes(ctx, e.owner, p3.ID, gus.UserID))(t)
+		if len(p3Nodes) != 0 {
+			t.Fatalf("expected Gus's team removed after workspace removal, got %d: %+v", len(p3Nodes), p3Nodes)
 		}
 	})
 }
@@ -514,21 +503,27 @@ func TestProjectTalkReadOnlyAndAccess(t *testing.T) {
 			t.Fatalf("expected talk job with nil issue_id, got %+v", j)
 		}
 
-		// Writer sees talk, jobs and messages; viewer does not.
-		msgs := must(e.TalkMessages(ctx, member, e.p.ID, f.bot.UserID, "", 50))(t)
+		// Non-owner writer, viewer, and admin may not read or write the owner's talk.
+		msgs := must(e.TalkMessages(ctx, e.owner, e.p.ID, f.bot.UserID, "", 50))(t)
 		if len(msgs) != 1 || msgs[0].Body != "What is open?" {
 			t.Fatalf("unexpected talk messages: %+v", msgs)
 		}
-		if talks := must(e.ProjectTalks(ctx, viewer, e.p.ID))(t); len(talks) != 0 {
-			t.Fatalf("expected viewer to see no talks, got %d", len(talks))
+		admin := e.join("Ada Admin", "admin")
+		for _, nonOwner := range []Actor{member, viewer, admin} {
+			if talks := must(e.ProjectTalks(ctx, nonOwner, e.p.ID))(t); len(talks) != 0 {
+				t.Fatalf("expected non-owner to see no talks, got %d", len(talks))
+			}
+			e.refused(skip(e.ProjectTalk(ctx, nonOwner, e.p.ID, f.bot.UserID)), "forbidden")
+			e.refused(skip(e.TalkJobs(ctx, nonOwner, e.p.ID, f.bot.UserID)), "forbidden")
+			e.refused(skip(e.TalkMessages(ctx, nonOwner, e.p.ID, f.bot.UserID, "", 50)), "forbidden")
+			e.refused(skip(e.PostTalkMessage(ctx, nonOwner, e.p.ID, f.bot.UserID, "Nope")), "forbidden")
+			e.refused(skip(e.Job(ctx, nonOwner, j.ID)), "forbidden")
+			e.refused(skip(e.JobSteps(ctx, nonOwner, j.ID, 0)), "forbidden")
+			e.refused(skip(e.JobSummary(ctx, nonOwner, j.ID)), "forbidden")
+			e.refused(skip(e.MessageJob(ctx, nonOwner, j.ID, "Nope")), "forbidden")
+			e.refused(skip(e.RetryJob(ctx, nonOwner, j.ID)), "forbidden")
+			e.refused(skip(e.StopJob(ctx, nonOwner, j.ID)), "forbidden")
 		}
-		e.refused(skip(e.ProjectTalk(ctx, viewer, e.p.ID, f.bot.UserID)), "forbidden")
-		e.refused(skip(e.TalkJobs(ctx, viewer, e.p.ID, f.bot.UserID)), "forbidden")
-		e.refused(skip(e.TalkMessages(ctx, viewer, e.p.ID, f.bot.UserID, "", 50)), "forbidden")
-		e.refused(skip(e.Job(ctx, viewer, j.ID)), "forbidden")
-		e.refused(skip(e.JobSteps(ctx, viewer, j.ID, 0)), "forbidden")
-		e.refused(skip(e.MessageJob(ctx, viewer, j.ID, "Nope")), "forbidden")
-		e.refused(skip(e.RetryJob(ctx, viewer, j.ID)), "forbidden")
 
 		// Runner handoff gives no repo, local rights, and a project-limited read+write API key (no delete).
 		poll := f.poll("i1", nil, 1)
@@ -550,17 +545,14 @@ func TestProjectTalkReadOnlyAndAccess(t *testing.T) {
 			Attempt: rj.Attempt,
 			Steps:   []RunnerStepInput{{Seq: 1, Kind: "text", Body: "Two issues are open."}},
 		}))
-		steps := must(e.JobSteps(ctx, member, rj.ID, 0))(t)
+		steps := must(e.JobSteps(ctx, e.owner, rj.ID, 0))(t)
 		if len(steps) != 1 || steps[0].Body != "Two issues are open." {
 			t.Fatalf("unexpected talk steps: %+v", steps)
 		}
 		select {
 		case m := <-memberSub.C:
-			if m.TalkID != *j.TalkID {
-				t.Fatalf("expected live message with talk_id %s, got %+v", *j.TalkID, m)
-			}
+			t.Fatalf("non-owner writer must not receive talk live message, got %+v", m)
 		default:
-			t.Fatalf("expected live message for project writer")
 		}
 		select {
 		case m := <-viewerSub.C:
@@ -577,11 +569,12 @@ func TestProjectTalkReadOnlyAndAccess(t *testing.T) {
 		must(e.SetAgentSetup(ctx, viewerOwner, voBot.UserID, AgentSetupInput{
 			RunnerID: &voRunner.Runner.ID, Program: "codex", WorksFor: worksForMembers, MaxMinutes: 60, Enabled: true,
 		}))(t)
+		voJob := must(e.PostTalkMessage(ctx, viewerOwner, e.p.ID, voBot.UserID, "Hello VeraBot"))(t)
 		must(e.UpdateMember(ctx, e.owner, e.ws.ID, viewerOwner.UserID, MemberInput{Role: ptr("viewer")}))(t)
 		voSub := e.Live.Subscribe(viewerOwner.UserID, 0)
 		defer e.Live.Unsubscribe(voSub)
 		e.refused(skip(e.PostTalkMessage(ctx, viewerOwner, e.p.ID, voBot.UserID, "No write")), "forbidden")
-		voJob := must(e.PostTalkMessage(ctx, member, e.p.ID, voBot.UserID, "Hello VeraBot"))(t)
+		e.refused(skip(e.PostTalkMessage(ctx, member, e.p.ID, voBot.UserID, "Not owner")), "forbidden")
 		if talks := must(e.ProjectTalks(ctx, viewerOwner, e.p.ID))(t); len(talks) != 1 || talks[0].AgentID != voBot.UserID {
 			t.Fatalf("expected agent owner viewer to see own agent talk, got %+v", talks)
 		}
@@ -590,6 +583,9 @@ func TestProjectTalkReadOnlyAndAccess(t *testing.T) {
 		}
 		_ = must(e.Job(ctx, viewerOwner, voJob.ID))(t)
 		_ = must(e.JobSteps(ctx, viewerOwner, voJob.ID, 0))(t)
+		e.ok(e.DB.Tx(ctx, func(q *store.Q) error {
+			return e.publishJobTarget(ctx, q, voJob.ID, nil, voJob.TalkID, e.p.ID, "job.changed", nil)
+		}))
 		select {
 		case m := <-voSub.C:
 			if m.TalkID != *voJob.TalkID {
@@ -606,11 +602,11 @@ func TestProjectTalkReadOnlyAndAccess(t *testing.T) {
 			e.ok(e.DB.Q().Insert(ctx, "agent_job_inputs", "id, job_id, kind, author_id, body, created_at",
 				id, j.ID, "message", e.owner.UserID, fmt.Sprintf("msg-%03d", i), now+int64(i)))
 		}
-		page1 := must(e.TalkMessages(ctx, member, e.p.ID, f.bot.UserID, "", 200))(t)
+		page1 := must(e.TalkMessages(ctx, e.owner, e.p.ID, f.bot.UserID, "", 200))(t)
 		if len(page1) != 200 || page1[0].Body != "msg-205" || page1[199].Body != "msg-006" {
 			t.Fatalf("unexpected newest page of talk messages: len=%d first=%q last=%q", len(page1), page1[0].Body, page1[len(page1)-1].Body)
 		}
-		page2 := must(e.TalkMessages(ctx, member, e.p.ID, f.bot.UserID, page1[len(page1)-1].ID, 200))(t)
+		page2 := must(e.TalkMessages(ctx, e.owner, e.p.ID, f.bot.UserID, page1[len(page1)-1].ID, 200))(t)
 		if len(page2) != 6 || page2[0].Body != "msg-005" || page2[5].Body != "What is open?" {
 			t.Fatalf("unexpected older page of talk messages: len=%d first=%q last=%q", len(page2), page2[0].Body, page2[len(page2)-1].Body)
 		}
@@ -641,17 +637,20 @@ func TestProposalsLimitAcceptAndRefuse(t *testing.T) {
 				first = p
 			}
 		}
-		// Non-manager reader who does not own the proposing/created agent gets no proposal instructions.
+		// Non-owner does not see another person's proposals.
 		memberProps := must(e.AgentProposals(ctx, member, e.p.ID, "open"))(t)
-		if len(memberProps) != 5 || memberProps[0].Instructions != "" {
-			t.Fatalf("expected proposal instructions hidden from non-manager, got %+v", memberProps[0])
+		if len(memberProps) != 0 {
+			t.Fatalf("expected non-owner not to see owner proposals, got %+v", memberProps)
 		}
 		ownerProps := must(e.AgentProposals(ctx, e.owner, e.p.ID, "open"))(t)
 		if len(ownerProps) != 5 || ownerProps[0].Instructions != "Secret instructions" {
-			t.Fatalf("expected proposal instructions visible to manager, got %+v", ownerProps[0])
+			t.Fatalf("expected proposal instructions visible to owner, got %+v", ownerProps[0])
 		}
-		// 6th open proposal refused.
+		// 6th open proposal refused for owner's team.
 		e.refused(skip(e.ProposeAgent(ctx, writeKey, e.p.ID, AgentProposalInput{Role: "Sixth", Program: "codex"})), "wrong_state")
+		// Non-owner cannot accept or refuse owner's proposal.
+		e.refused(skip(e.AcceptAgentProposal(ctx, member, e.p.ID, first.ID, AcceptProposalInput{})), "forbidden")
+		e.refused(skip(e.RefuseAgentProposal(ctx, member, e.p.ID, first.ID)), "forbidden")
 
 		// Accepting creates agent, setup and child node under root with acceptor's runner.
 		accepted := must(e.AcceptAgentProposal(ctx, e.owner, e.p.ID, first.ID, AcceptProposalInput{}))(t)
@@ -765,7 +764,7 @@ func TestTeamNodeHasSetupAndFirstSaveEnabled(t *testing.T) {
 		must(e.SetAgentSetup(ctx, e.owner, bot.UserID, AgentSetupInput{
 			Program: "claude code", WorksFor: worksForOwner, MaxMinutes: 60, Enabled: true,
 		}))(t)
-		nodes := must(e.TeamNodes(ctx, e.owner, e.p.ID))(t)
+		nodes := must(e.TeamNodes(ctx, e.owner, e.p.ID, ""))(t)
 		if len(nodes) != 1 || !nodes[0].HasSetup || !nodes[0].SetupEnabled {
 			t.Fatalf("expected enabled setup on node after first save, got %+v", nodes)
 		}
@@ -773,7 +772,7 @@ func TestTeamNodeHasSetupAndFirstSaveEnabled(t *testing.T) {
 		must(e.SetAgentSetup(ctx, e.owner, bot.UserID, AgentSetupInput{
 			Program: "claude code", WorksFor: worksForOwner, MaxMinutes: 60, Enabled: false,
 		}))(t)
-		nodes = must(e.TeamNodes(ctx, e.owner, e.p.ID))(t)
+		nodes = must(e.TeamNodes(ctx, e.owner, e.p.ID, ""))(t)
 		if len(nodes) != 1 || !nodes[0].HasSetup || nodes[0].SetupEnabled {
 			t.Fatalf("disabled existing setup must remain has_setup=true, setup_enabled=false, got %+v", nodes)
 		}
@@ -810,21 +809,20 @@ func TestTalkMessagesEmptyAndNotFound(t *testing.T) {
 		}))(t)
 		e.ok(e.DB.Q().Exec(ctx, `DELETE FROM workspace_members WHERE workspace_id = ? AND user_id = ?`, e.ws.ID, outsider.UserID))
 
-		// Team agent before the first message returns an empty list for readers who can see its talk.
-		if got := must(e.TalkMessages(ctx, member, e.p.ID, f.bot.UserID, "", 50))(t); len(got) != 0 {
-			t.Fatalf("expected empty talk list for writer, got %+v", got)
-		}
+		// Team agent before the first message returns an empty list only for its owner.
+		e.refused(skip(e.TalkMessages(ctx, member, e.p.ID, f.bot.UserID, "", 50)), "forbidden")
+		e.refused(skip(e.TalkJobs(ctx, member, e.p.ID, f.bot.UserID)), "forbidden")
 		if got := must(e.TalkMessages(ctx, e.owner, e.p.ID, f.bot.UserID, "", 50))(t); len(got) != 0 {
 			t.Fatalf("expected empty talk list for agent owner, got %+v", got)
 		}
-		if got := must(e.TalkJobs(ctx, member, e.p.ID, f.bot.UserID))(t); len(got) != 0 {
+		if got := must(e.TalkJobs(ctx, e.owner, e.p.ID, f.bot.UserID))(t); len(got) != 0 {
 			t.Fatalf("expected no talk jobs, got %+v", got)
 		}
-		e.refused(skip(e.TalkJobs(ctx, member, e.p.ID, other.UserID)), "not_found")
+		e.refused(skip(e.TalkJobs(ctx, e.owner, e.p.ID, other.UserID)), "not_found")
 		// Viewer who does not own the agent is still refused.
 		e.refused(skip(e.TalkMessages(ctx, viewer, e.p.ID, f.bot.UserID, "", 50)), "forbidden")
 		// Agent outside the team and callers without project access stay 404.
-		e.refused(skip(e.TalkMessages(ctx, member, e.p.ID, other.UserID, "", 50)), "not_found")
+		e.refused(skip(e.TalkMessages(ctx, e.owner, e.p.ID, other.UserID, "", 50)), "not_found")
 		e.refused(skip(e.TalkMessages(ctx, outsider, e.p.ID, f.bot.UserID, "", 50)), "not_found")
 	})
 }
@@ -874,7 +872,7 @@ func TestTalkAnswerStoredAndSurvivesStepTrim(t *testing.T) {
 		member := e.join("Ana Member", "member")
 		viewer := e.join("Val Viewer", "viewer")
 
-		j1 := must(e.PostTalkMessage(ctx, member, e.p.ID, f.bot.UserID, "First line\nSecond line"))(t)
+		j1 := must(e.PostTalkMessage(ctx, e.owner, e.p.ID, f.bot.UserID, "First line\nSecond line"))(t)
 		if j1.TalkTitle != "First line" {
 			t.Fatalf("expected talk_title %q, got %q", "First line", j1.TalkTitle)
 		}
@@ -885,7 +883,7 @@ func TestTalkAnswerStoredAndSurvivesStepTrim(t *testing.T) {
 		rj := poll.Jobs[0]
 		// Send a second message while the first job runs; it must stay ordered before the final answer.
 		f.now = f.now.Add(5 * time.Second)
-		_ = must(e.PostTalkMessage(ctx, member, e.p.ID, f.bot.UserID, "Follow-up while running"))(t)
+		_ = must(e.PostTalkMessage(ctx, e.owner, e.p.ID, f.bot.UserID, "Follow-up while running"))(t)
 
 		e.ok(e.RunnerSteps(ctx, f.ra, rj.ID, RunnerStepsInput{
 			Attempt: rj.Attempt,
@@ -910,7 +908,7 @@ func TestTalkAnswerStoredAndSurvivesStepTrim(t *testing.T) {
 		// Delete all steps; the answer must survive.
 		e.sql(`DELETE FROM agent_job_steps WHERE job_id = ?`, rj.ID)
 
-		msgs := must(e.TalkMessages(ctx, member, e.p.ID, f.bot.UserID, "", 50))(t)
+		msgs := must(e.TalkMessages(ctx, e.owner, e.p.ID, f.bot.UserID, "", 50))(t)
 		if len(msgs) != 3 {
 			t.Fatalf("expected 3 talk messages (2 human + 1 answer), got %+v", msgs)
 		}
@@ -918,12 +916,13 @@ func TestTalkAnswerStoredAndSurvivesStepTrim(t *testing.T) {
 		if msgs[0].AuthorID != nil || msgs[0].Body != "Part 1 and Part 2." {
 			t.Fatalf("unexpected newest message (answer): %+v", msgs[0])
 		}
-		if deref(msgs[1].AuthorID) != member.UserID || msgs[1].Body != "Follow-up while running" {
+		if deref(msgs[1].AuthorID) != e.owner.UserID || msgs[1].Body != "Follow-up while running" {
 			t.Fatalf("unexpected second message: %+v", msgs[1])
 		}
-		if deref(msgs[2].AuthorID) != member.UserID || msgs[2].Body != "First line\nSecond line" {
+		if deref(msgs[2].AuthorID) != e.owner.UserID || msgs[2].Body != "First line\nSecond line" {
 			t.Fatalf("unexpected oldest message: %+v", msgs[2])
 		}
+		e.refused(skip(e.TalkMessages(ctx, member, e.p.ID, f.bot.UserID, "", 50)), "forbidden")
 		e.refused(skip(e.TalkMessages(ctx, viewer, e.p.ID, f.bot.UserID, "", 50)), "forbidden")
 	})
 }
@@ -932,9 +931,7 @@ func TestTalkAnswerLegacyStepsAndPaging(t *testing.T) {
 	each(t, func(t *testing.T, e *env) {
 		ctx := t.Context()
 		f := e.runnerSetup("LegacyTalkBox", worksForMembers)
-		member := e.join("Leo Member", "member")
-
-		j := must(e.PostTalkMessage(ctx, member, e.p.ID, f.bot.UserID, "Legacy question"))(t)
+		j := must(e.PostTalkMessage(ctx, e.owner, e.p.ID, f.bot.UserID, "Legacy question"))(t)
 		endedAt := f.now.Add(15 * time.Second).UnixMilli()
 		e.sql(`UPDATE agent_jobs SET state = 'done', attempt = 1, ended_at = ? WHERE id = ?`, endedAt, j.ID)
 		e.sql(`INSERT INTO agent_job_steps (job_id, seq, attempt, kind, title, body, at, ms) VALUES
@@ -942,11 +939,11 @@ func TestTalkAnswerLegacyStepsAndPaging(t *testing.T) {
 			(?, 2, 1, 'tool', 'Read', '', ?, 10)`, j.ID, endedAt-200, j.ID, endedAt-100)
 
 		// Empty text after last tool falls back to the text before it.
-		page1 := must(e.TalkMessages(ctx, member, e.p.ID, f.bot.UserID, "", 1))(t)
+		page1 := must(e.TalkMessages(ctx, e.owner, e.p.ID, f.bot.UserID, "", 1))(t)
 		if len(page1) != 1 || page1[0].AuthorID != nil || page1[0].Body != "Before tool" {
 			t.Fatalf("expected legacy answer fallback on page 1, got %+v", page1)
 		}
-		page2 := must(e.TalkMessages(ctx, member, e.p.ID, f.bot.UserID, page1[0].ID, 10))(t)
+		page2 := must(e.TalkMessages(ctx, e.owner, e.p.ID, f.bot.UserID, page1[0].ID, 10))(t)
 		if len(page2) != 1 || page2[0].Body != "Legacy question" {
 			t.Fatalf("expected human message on page 2 after legacy anchor, got %+v", page2)
 		}
@@ -957,10 +954,9 @@ func TestTalkAnswerFailedAndStopped(t *testing.T) {
 	each(t, func(t *testing.T, e *env) {
 		ctx := t.Context()
 		f := e.runnerSetup("FailStopTalkBox", worksForMembers)
-		member := e.join("Sam Member", "member")
 
 		// Failed job records a one-line answer.
-		j1 := must(e.PostTalkMessage(ctx, member, e.p.ID, f.bot.UserID, "Do fail"))(t)
+		j1 := must(e.PostTalkMessage(ctx, e.owner, e.p.ID, f.bot.UserID, "Do fail"))(t)
 		poll := f.poll("i-fail", nil, 1)
 		if len(poll.Jobs) != 1 || poll.Jobs[0].ID != j1.ID {
 			t.Fatalf("expected j1 handed, got %+v", poll.Jobs)
@@ -976,11 +972,11 @@ func TestTalkAnswerFailedAndStopped(t *testing.T) {
 
 		// Stopped job records a one-line answer.
 		f.now = f.now.Add(5 * time.Second)
-		j2 := must(e.PostTalkMessage(ctx, member, e.p.ID, f.bot.UserID, "Do stop"))(t)
+		j2 := must(e.PostTalkMessage(ctx, e.owner, e.p.ID, f.bot.UserID, "Do stop"))(t)
 		f.now = f.now.Add(2 * time.Second)
-		_ = must(e.StopJob(ctx, member, j2.ID))(t)
+		_ = must(e.StopJob(ctx, e.owner, j2.ID))(t)
 
-		msgs := must(e.TalkMessages(ctx, member, e.p.ID, f.bot.UserID, "", 10))(t)
+		msgs := must(e.TalkMessages(ctx, e.owner, e.p.ID, f.bot.UserID, "", 10))(t)
 		if len(msgs) != 4 {
 			t.Fatalf("expected 4 messages, got %+v", msgs)
 		}
@@ -1022,7 +1018,7 @@ func TestTeamNodesStatusAndTokensToday(t *testing.T) {
 			VALUES (?, ?, ?, ?, ?, 'codex', 'assigned', 'done', 1, '', 10000, ?, ?, ?)`,
 			store.NewID(), f.bot.UserID, is.ID, e.p.ID, f.runner.ID, yesterdayMs, yesterdayMs, yesterdayMs+1000)
 
-		nodes := must(e.TeamNodes(ctx, e.owner, e.p.ID))(t)
+		nodes := must(e.TeamNodes(ctx, e.owner, e.p.ID, ""))(t)
 		var lead, man *TeamNode
 		for i := range nodes {
 			if nodes[i].AgentID == f.bot.UserID {
@@ -1044,13 +1040,166 @@ func TestTeamNodesStatusAndTokensToday(t *testing.T) {
 		e.sql(`INSERT INTO agent_jobs (id, agent_id, issue_id, project_id, runner_id, program, reason, state, attempt, detail, created_at, started_at)
 			VALUES (?, ?, ?, ?, ?, 'codex', 'assigned', 'running', 1, '', ?, ?)`,
 			openID, f.bot.UserID, is.ID, e.p.ID, f.runner.ID, nowMs, nowMs)
-		nodes = must(e.TeamNodes(ctx, e.owner, e.p.ID))(t)
+		nodes = must(e.TeamNodes(ctx, e.owner, e.p.ID, ""))(t)
 		for i := range nodes {
 			if nodes[i].AgentID == f.bot.UserID {
 				if nodes[i].ActiveJob == nil || nodes[i].ActiveJob.ID != openID {
 					t.Fatalf("expected active_job %s, got %+v", openID, nodes[i].ActiveJob)
 				}
 			}
+		}
+	})
+}
+
+func TestPersonalTeamsIsolationAndLimits(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		nora := e.join("Nora", "member")
+		ada := e.join("Ada", "member")
+		mia := e.join("Mia", "admin")
+
+		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{
+			AgentsRun:    ptr(true),
+			AgentsAnswer: ptr(answerAbove),
+			AgentsPlans:  ptr(answerAbove),
+			AgentsSide:   ptr(true),
+			AgentsAtOnce: ptr(int64(1)),
+		}))(t)
+
+		setupPerson := func(p Actor, name string) (Actor, Actor, Runner, RunnerActor) {
+			code := must(e.CreateRunnerCode(ctx, p))(t)
+			paired := must(e.PairRunner(ctx, PairRunnerInput{Code: code.Code, Name: name + "Box"}, "192.0.2.10"))(t)
+			lead := e.agent(p, name+"Lead")
+			worker := e.agent(p, name+"Worker")
+			for _, ag := range []Actor{lead, worker} {
+				must(e.SetAgentSetup(ctx, p, ag.UserID, AgentSetupInput{
+					RunnerID: &paired.Runner.ID, Program: "codex", WorksFor: worksForMembers, AtOnce: 4, MaxMinutes: 60, Enabled: true,
+				}))(t)
+			}
+			must(e.UpdateRunner(ctx, p, paired.Runner.ID, RunnerInput{MaxJobs: ptr(int64(4))}))(t)
+			return lead, worker, paired.Runner, RunnerActor{RunnerID: paired.Runner.ID, UserID: p.UserID}
+		}
+
+		noraLead, noraWorker, noraRunner, noraRA := setupPerson(nora, "Nora")
+		adaLead, adaWorker, adaRunner, adaRA := setupPerson(ada, "Ada")
+
+		noraTop := must(e.CreateTeamNode(ctx, nora, e.p.ID, TeamNodeInput{Role: "Lead", AgentID: noraLead.UserID, Instructions: ptr("nora secret")}))(t)
+		must(e.CreateTeamNode(ctx, nora, e.p.ID, TeamNodeInput{Role: "Worker", AgentID: noraWorker.UserID, ParentID: &noraTop.ID}))(t)
+		adaTop := must(e.CreateTeamNode(ctx, ada, e.p.ID, TeamNodeInput{Role: "Lead", AgentID: adaLead.UserID, Instructions: ptr("ada secret")}))(t)
+		must(e.CreateTeamNode(ctx, ada, e.p.ID, TeamNodeInput{Role: "Worker", AgentID: adaWorker.UserID, ParentID: &adaTop.ID}))(t)
+
+		// Each person has their own root; ProjectTeams lists caller first, then by name.
+		teamsForNora := must(e.ProjectTeams(ctx, nora, e.p.ID))(t)
+		if len(teamsForNora) != 2 || teamsForNora[0].UserID != nora.UserID || teamsForNora[1].UserID != ada.UserID || teamsForNora[0].AgentCount != 2 {
+			t.Fatalf("unexpected ProjectTeams for Nora: %+v", teamsForNora)
+		}
+		teamsForMia := must(e.ProjectTeams(ctx, mia, e.p.ID))(t)
+		if len(teamsForMia) != 2 || teamsForMia[0].UserID != ada.UserID || teamsForMia[1].UserID != nora.UserID {
+			t.Fatalf("unexpected ProjectTeams order for Mia: %+v", teamsForMia)
+		}
+
+		// Agent key cannot inspect another person's team.
+		e.refused(skip(e.TeamNodes(ctx, noraLead, e.p.ID, ada.UserID)), "forbidden")
+		if got := must(e.TeamNodes(ctx, noraLead, e.p.ID, ""))(t); len(got) != 2 || got[0].TeamOf != nora.UserID {
+			t.Fatalf("expected agent default team to be owner's team, got %+v", got)
+		}
+
+		// TeamStatus contains only the calling agent owner's team.
+		st := must(e.TeamStatus(ctx, noraLead, e.p.ID))(t)
+		if len(st.Members) != 2 {
+			t.Fatalf("expected 2 members in Nora team_status, got %+v", st.Members)
+		}
+		for _, m := range st.Members {
+			if m.AgentID == adaLead.UserID || m.AgentID == adaWorker.UserID {
+				t.Fatalf("Nora team_status leaked Ada agent: %+v", st.Members)
+			}
+		}
+
+		// Cross-team talk is refused to non-owner admin (Mia) and hidden from ProjectJobs/TeamNodes.
+		talkJob := must(e.PostTalkMessage(ctx, ada, e.p.ID, adaLead.UserID, "Private plan"))(t)
+		e.ok(e.DB.Q().Exec(ctx, `UPDATE agent_jobs SET state = 'running', tokens_used = 1234 WHERE id = ?`, talkJob.ID))
+		e.refused(skip(e.ProjectTalk(ctx, mia, e.p.ID, adaLead.UserID)), "forbidden")
+		e.refused(skip(e.TalkJobs(ctx, mia, e.p.ID, adaLead.UserID)), "forbidden")
+		e.refused(skip(e.TalkMessages(ctx, mia, e.p.ID, adaLead.UserID, "", 20)), "forbidden")
+		e.refused(skip(e.Job(ctx, mia, talkJob.ID)), "forbidden")
+		e.refused(skip(e.JobSteps(ctx, mia, talkJob.ID, 0)), "forbidden")
+		e.refused(skip(e.JobSummary(ctx, mia, talkJob.ID)), "forbidden")
+		if page := must(e.ProjectJobs(ctx, mia, e.p.ID, JobsQuery{}))(t); len(page.Jobs) != 0 {
+			t.Fatalf("expected Ada talk job hidden from ProjectJobs for Mia, got %+v", page.Jobs)
+		}
+		if page := must(e.AgentJobs(ctx, mia, adaLead.UserID, JobsQuery{}))(t); len(page.Jobs) != 0 {
+			t.Fatalf("expected Ada talk job hidden from AgentJobs for Mia, got %+v", page.Jobs)
+		}
+		adaSeenByMia := must(e.TeamNodes(ctx, mia, e.p.ID, ada.UserID))(t)
+		for _, n := range adaSeenByMia {
+			if n.ID == adaTop.ID && (n.ActiveJob != nil || n.TokensToday != 0 || n.EffectiveInstructions != "") {
+				t.Fatalf("expected talk active_job, talk tokens, and instructions hidden from Mia: %+v", n)
+			}
+		}
+		e.ok(e.DB.Q().Exec(ctx, `UPDATE agent_jobs SET state = 'done' WHERE id = ?`, talkJob.ID))
+
+		// agents_at_once=1 is per team: Nora's 2nd issue waits, Ada's issue starts concurrently.
+		n1 := e.issue("Nora 1", IssueInput{StatusID: ptr(e.p.status("Todo"))})
+		n2 := e.issue("Nora 2", IssueInput{StatusID: ptr(e.p.status("Todo"))})
+		a1 := e.issue("Ada 1", IssueInput{StatusID: ptr(e.p.status("Todo"))})
+		must(e.UpdateIssue(ctx, nora, n1.ID, IssueInput{AssigneeID: &noraLead.UserID}))(t)
+		must(e.UpdateIssue(ctx, nora, n2.ID, IssueInput{AssigneeID: &noraWorker.UserID}))(t)
+		must(e.UpdateIssue(ctx, ada, a1.ID, IssueInput{AssigneeID: &adaWorker.UserID}))(t)
+
+		nPoll := must(e.PollRunner(ctx, noraRA, RunnerPollInput{Instance: "n1", Free: 4}))(t)
+		if len(nPoll.Jobs) != 1 || nPoll.Jobs[0].Issue.ID != n1.ID {
+			t.Fatalf("expected exactly 1 job started for Nora under agents_at_once=1, got %+v", nPoll.Jobs)
+		}
+		aPoll := must(e.PollRunner(ctx, adaRA, RunnerPollInput{Instance: "a1", Free: 4}))(t)
+		if len(aPoll.Jobs) != 1 || aPoll.Jobs[0].Issue.ID != a1.ID {
+			t.Fatalf("expected Ada's job to start independently of Nora's limit, got %+v", aPoll.Jobs)
+		}
+		var n2Detail string
+		e.ok(e.DB.Q().Get(ctx, &n2Detail, `SELECT detail FROM agent_jobs WHERE issue_id = ? AND state = 'queued'`, n2.ID))
+		if n2Detail != waitProjectLimit {
+			t.Fatalf("expected Nora's 2nd job waiting with %q, got %q", waitProjectLimit, n2Detail)
+		}
+
+		var nKeyID, aKeyID string
+		e.ok(e.DB.Q().Get(ctx, &nKeyID, `SELECT key_id FROM agent_jobs WHERE id = ?`, nPoll.Jobs[0].ID))
+		e.ok(e.DB.Q().Get(ctx, &aKeyID, `SELECT key_id FROM agent_jobs WHERE id = ?`, aPoll.Jobs[0].ID))
+		nKey := Actor{UserID: noraLead.UserID, Kind: "agent", KeyID: nKeyID, Via: "mcp", AgentID: noraLead.UserID, JobID: nPoll.Jobs[0].ID, JobProjectID: e.p.ID, Scopes: []string{ScopeRead, ScopeWrite}}
+		aKey := Actor{UserID: adaWorker.UserID, Kind: "agent", KeyID: aKeyID, Via: "mcp", AgentID: adaWorker.UserID, JobID: aPoll.Jobs[0].ID, JobProjectID: e.p.ID, Scopes: []string{ScopeRead, ScopeWrite}}
+		_ = noraRunner
+		_ = adaRunner
+
+		// Cross-team assignment, comment wake, message, question answer, plan decision, stop, and parent summary never cross.
+		crossAssign := e.issue("Cross assign", IssueInput{StatusID: ptr(e.p.status("Todo"))})
+		must(e.UpdateIssue(ctx, nKey, crossAssign.ID, IssueInput{AssigneeID: &adaWorker.UserID}))(t)
+		if jobs := must(e.IssueJobs(ctx, ada, crossAssign.ID))(t); len(jobs) != 0 {
+			t.Fatalf("expected cross-team agent assignment not to wake Ada's agent, got %+v", jobs)
+		}
+		must(e.AddComment(ctx, nKey, a1.ID, "", "Hey @AdaWorker", ""))(t)
+		if n := e.count(`SELECT COUNT(*) FROM agent_job_inputs WHERE job_id = ? AND kind IN ('comment', 'mentioned')`, aPoll.Jobs[0].ID); n != 0 {
+			t.Fatalf("expected cross-team comment not to wake Ada's agent, got %d inputs", n)
+		}
+		e.refused(skip(e.MessageAgent(ctx, nKey, MessageAgentInput{To: adaWorker.UserID, Task: a1.ID, Text: "Cross"})), "forbidden")
+		q := must(e.AskQuestion(ctx, aKey, a1.ID, QuestionInput{Body: "Pick?", Options: []string{"A", "B"}}))(t)
+		e.refused(skip(e.AnswerQuestionByIDAsAgent(ctx, nKey, q.ID, "A", false)), "forbidden")
+		planIss := e.issue("Ada plan", IssueInput{StatusID: ptr(e.p.status("Todo")), AssigneeID: &adaWorker.UserID})
+		pl := must(e.AskQuestion(ctx, adaWorker, planIss.ID, QuestionInput{Plan: "Plan body"}))(t)
+		e.refused(skip(e.DecidePlanByIDAsAgent(ctx, nKey, pl.ID, "approve", "")), "forbidden")
+		e.refused(skip(e.StopAgent(ctx, nKey, a1.ID)), "forbidden")
+
+		// Sub-issue owned by Ada finishing does not notify Nora's parent issue.
+		sub := e.issue("Cross child", IssueInput{StatusID: ptr(e.p.status("Todo")), ParentID: &n1.ID, AssigneeID: &adaWorker.UserID})
+		doneStatus := e.p.status("Done")
+		must(e.UpdateIssue(ctx, ada, sub.ID, IssueInput{StatusID: &doneStatus}))(t)
+		if n := e.count(`SELECT COUNT(*) FROM agent_job_inputs WHERE job_id = ? AND kind = 'child_done'`, nPoll.Jobs[0].ID); n != 0 {
+			t.Fatalf("expected cross-team child completion not to wake Nora parent job, got %d", n)
+		}
+
+		// Manager cannot edit Ada's node, but can remove it (reparenting Ada's child to root).
+		e.refused(skip(e.UpdateTeamNode(ctx, mia, e.p.ID, adaTop.ID, TeamNodePatch{Role: ptr("No")})), "forbidden")
+		e.ok(e.DeleteTeamNode(ctx, mia, e.p.ID, adaTop.ID))
+		adaLeft := must(e.TeamNodes(ctx, mia, e.p.ID, ada.UserID))(t)
+		if len(adaLeft) != 1 || adaLeft[0].ParentID != nil || adaLeft[0].AgentID != adaWorker.UserID {
+			t.Fatalf("expected Ada's worker promoted to root after manager removal, got %+v", adaLeft)
 		}
 	})
 }

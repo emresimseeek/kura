@@ -30,6 +30,7 @@ func TestRunnersAndBrain(t *testing.T) {
 		{"POST", "/jobs/" + unknownID + "/message", obj{"body": "hi"}},
 		{"POST", "/jobs/" + unknownID + "/stop", nil},
 		{"POST", "/jobs/" + unknownID + "/retry", nil},
+		{"GET", project + "/teams", nil},
 		{"GET", project + "/team", nil},
 		{"POST", project + "/team", obj{"role": "Lead", "agent_id": unknownID}},
 		{"PATCH", project + "/team/" + unknownID, obj{"role": "Lead"}},

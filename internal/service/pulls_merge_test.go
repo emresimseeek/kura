@@ -208,11 +208,11 @@ func TestTopAgentMergeAndStaleReviewRequeue(t *testing.T) {
 		lead := e.agent(e.owner, "Lead")
 		e.sql(`INSERT INTO agent_setups (agent_id, runner_id, program, enabled) VALUES (?, ?, 'codex', TRUE)`, lead.UserID, f.runner.ID)
 		must(e.SetProjectMember(ctx, e.owner, e.p.ID, lead.UserID, "member"))(t)
-		e.sql(`INSERT INTO team_nodes (id, project_id, role, agent_id, parent_id, created_at, updated_at) VALUES (?, ?, 'Lead', ?, NULL, ?, ?)`,
-			storeID(), e.p.ID, lead.UserID, fake.Now().UnixMilli(), fake.Now().UnixMilli())
-		e.sql(`INSERT INTO team_nodes (id, project_id, role, agent_id, parent_id, created_at, updated_at)
-			SELECT ?, ?, 'Worker', ?, id, ?, ? FROM team_nodes WHERE project_id = ? AND parent_id IS NULL`,
-			storeID(), e.p.ID, f.bot.UserID, fake.Now().UnixMilli(), fake.Now().UnixMilli(), e.p.ID)
+		e.sql(`INSERT INTO team_nodes (id, project_id, team_of, role, agent_id, parent_id, created_at, updated_at) VALUES (?, ?, ?, 'Lead', ?, NULL, ?, ?)`,
+			storeID(), e.p.ID, e.owner.UserID, lead.UserID, fake.Now().UnixMilli(), fake.Now().UnixMilli())
+		e.sql(`INSERT INTO team_nodes (id, project_id, team_of, role, agent_id, parent_id, created_at, updated_at)
+			SELECT ?, ?, team_of, 'Worker', ?, id, ?, ? FROM team_nodes WHERE project_id = ? AND team_of = ? AND parent_id IS NULL`,
+			storeID(), e.p.ID, f.bot.UserID, fake.Now().UnixMilli(), fake.Now().UnixMilli(), e.p.ID, e.owner.UserID)
 
 		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{
 			AgentsRights: ptr(rightsFull),

@@ -16,6 +16,7 @@ import {
 function makeNode(overrides: Partial<TeamNode> & { id: string; role: string }): TeamNode {
   return {
     project_id: "p1",
+    team_of: "u1",
     agent_id: `a-${overrides.id}`,
     purpose: "",
     duty: "auto",
@@ -159,8 +160,8 @@ describe("agent field permissions", () => {
     expect(perms.canEditOverrides).toBe(true);
     expect(perms.canEditBrain).toBe(true);
     expect(perms.canReadCommonBrain).toBe(true);
-    expect(perms.canEditPlace).toBe(false);
-    expect(perms.canRemove).toBe(false);
+    expect(perms.canEditPlace).toBe(true);
+    expect(perms.canRemove).toBe(true);
   });
 
   it("gives non-owner manager place, remove, override-read and project-brain-read only", () => {
@@ -170,9 +171,9 @@ describe("agent field permissions", () => {
       projectAccess: "manage",
       projectArchived: false,
     });
-    expect(perms.canEditPlace).toBe(true);
+    expect(perms.canEditPlace).toBe(false);
     expect(perms.canRemove).toBe(true);
-    expect(perms.canReadOverrides).toBe(true);
+    expect(perms.canReadOverrides).toBe(false);
     expect(perms.canReadProjectBrain).toBe(true);
     expect(perms.canReadCommonBrain).toBe(false);
     expect(perms.canEditSetup).toBe(false);

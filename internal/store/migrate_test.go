@@ -482,6 +482,133 @@ func TestMigrateDates(t *testing.T) {
 	}
 }
 
+// Splitting the old shared project team into personal trees sets team_of to the agent owner,
+// drops cross-owner parent links, collapses extra roots under the first by position then id,
+// and keeps roles, purpose, duty, overrides, and agent_proposals.node_id intact.
+func TestMigratePersonalTeams(t *testing.T) {
+	for _, d := range []store.Dialect{store.SQLite, store.Postgres} {
+		t.Run(string(d), func(t *testing.T) {
+			t.Parallel()
+			ctx, db := t.Context(), storetest.Empty(t, d)
+			if err := db.MigrateTo(ctx, "0027_job_summary"); err != nil {
+				t.Fatal(err)
+			}
+			q := db.Q()
+			run := func(query string, args ...any) {
+				t.Helper()
+				if err := q.Exec(ctx, query, args...); err != nil {
+					t.Fatalf("%s: %v", query, err)
+				}
+			}
+			run(`INSERT INTO users (id, kind, name, email, created_at, updated_at) VALUES
+				('nora', 'human', 'Nora', 'nora@example.com', 1, 1),
+				('ada', 'human', 'Ada', 'ada@example.com', 1, 1),
+				('mia', 'human', 'Mia', 'mia@example.com', 1, 1)`)
+			run(`INSERT INTO users (id, kind, owner_id, name, created_at, updated_at) VALUES
+				('a1', 'agent', 'ada', 'Ada Lead', 1, 1),
+				('a2', 'agent', 'ada', 'Ada Worker', 1, 1),
+				('n1', 'agent', 'nora', 'Nora One', 1, 1),
+				('n2', 'agent', 'nora', 'Nora Two', 1, 1),
+				('n3', 'agent', 'nora', 'Nora Three', 1, 1),
+				('n4', 'agent', 'nora', 'Nora Four', 1, 1),
+				('m1', 'agent', 'mia', 'Mia One', 1, 1),
+				('m2', 'agent', 'mia', 'Mia Two', 1, 1)`)
+			run(`INSERT INTO workspaces (id, slug, name, created_at, updated_at) VALUES ('w', 'w', 'W', 1, 1)`)
+			run(`INSERT INTO projects (id, workspace_id, key, name, rank, created_at, updated_at) VALUES ('p', 'w', 'P', 'P', 'a', 1, 1)`)
+
+			// Mixed 3-person tree:
+			// a1 (ada, root, pos 0)
+			//   n_b (nora, pos 1)
+			//     m1 (mia, pos 0)
+			//       n_a (nora, pos 0)  -> becomes Nora's root (pos 0 < pos 1)
+			//     n_child (nora, pos 2) -> stays under n_b
+			//   a2 (ada, pos 1)
+			//     m2 (mia, pos 0)
+			//     n_c (nora, pos 1)    -> tie on pos 1 with n_b; id 'n_b' < 'n_c' so n_b stays before n_c
+			insertNode := func(id, role, agentID string, parent any, pos int, purpose, duty string, model, instr any) {
+				run(`INSERT INTO team_nodes (id, project_id, role, agent_id, parent_id, position, purpose, duty, model, instructions, created_at, updated_at)
+					VALUES (?, 'p', ?, ?, ?, ?, ?, ?, ?, ?, 1, 1)`, id, role, agentID, parent, pos, purpose, duty, model, instr)
+			}
+			insertNode("a1", "AdaTop", "a1", nil, 0, "Ada lead", "divides", "m-ada", "keep ada")
+			insertNode("n_b", "NoraB", "n1", "a1", 1, "Nora mid", "auto", "m-n1", "keep n1")
+			insertNode("m1", "MiaTop", "m1", "n_b", 0, "Mia lead", "works", "m-m1", "keep m1")
+			insertNode("n_a", "NoraA", "n2", "m1", 0, "Nora first", "works", "m-n2", "keep n2")
+			insertNode("n_child", "NoraChild", "n3", "n_b", 2, "Nora sub", "works", nil, nil)
+			insertNode("a2", "AdaSub", "a2", "a1", 1, "Ada worker", "works", nil, nil)
+			insertNode("m2", "MiaSub", "m2", "a2", 0, "Mia worker", "works", nil, nil)
+			insertNode("n_c", "NoraC", "n4", "a2", 1, "Nora tied", "works", "m-n4", "keep n4")
+
+			run(`INSERT INTO agent_proposals (id, project_id, proposed_by, role, program, state, node_id, created_at)
+				VALUES ('prop1', 'p', 'a1', 'QA', 'codex', 'accepted', 'n_b', 1)`)
+
+			if err := db.Migrate(ctx); err != nil {
+				t.Fatal(err)
+			}
+
+			var rows []struct {
+				ID           string  `db:"id"`
+				TeamOf       string  `db:"team_of"`
+				ParentID     *string `db:"parent_id"`
+				Role         string  `db:"role"`
+				Purpose      string  `db:"purpose"`
+				Duty         string  `db:"duty"`
+				Model        *string `db:"model"`
+				Instructions *string `db:"instructions"`
+			}
+			if err := q.Select(ctx, &rows, `SELECT id, team_of, parent_id, role, purpose, duty, model, instructions FROM team_nodes ORDER BY id`); err != nil {
+				t.Fatal(err)
+			}
+			if len(rows) != 8 {
+				t.Fatalf("expected 8 rows kept, got %d", len(rows))
+			}
+			byID := map[string]struct {
+				teamOf, parent, role, purpose, duty, model, instr string
+			}{}
+			for _, r := range rows {
+				p, m, ins := "", "", ""
+				if r.ParentID != nil {
+					p = *r.ParentID
+				}
+				if r.Model != nil {
+					m = *r.Model
+				}
+				if r.Instructions != nil {
+					ins = *r.Instructions
+				}
+				byID[r.ID] = struct{ teamOf, parent, role, purpose, duty, model, instr string }{
+					r.TeamOf, p, r.Role, r.Purpose, r.Duty, m, ins,
+				}
+			}
+			want := map[string]struct {
+				teamOf, parent, role, purpose, duty, model, instr string
+			}{
+				"a1":      {"ada", "", "AdaTop", "Ada lead", "divides", "m-ada", "keep ada"},
+				"a2":      {"ada", "a1", "AdaSub", "Ada worker", "works", "", ""},
+				"m1":      {"mia", "", "MiaTop", "Mia lead", "works", "m-m1", "keep m1"},
+				"m2":      {"mia", "m1", "MiaSub", "Mia worker", "works", "", ""},
+				"n_a":     {"nora", "", "NoraA", "Nora first", "works", "m-n2", "keep n2"},
+				"n_b":     {"nora", "n_a", "NoraB", "Nora mid", "auto", "m-n1", "keep n1"},
+				"n_c":     {"nora", "n_a", "NoraC", "Nora tied", "works", "m-n4", "keep n4"},
+				"n_child": {"nora", "n_b", "NoraChild", "Nora sub", "works", "", ""},
+			}
+			for id, w := range want {
+				if byID[id] != w {
+					t.Errorf("node %s: got %+v, want %+v", id, byID[id], w)
+				}
+			}
+			var propNode *string
+			if err := q.Get(ctx, &propNode, `SELECT node_id FROM agent_proposals WHERE id = 'prop1'`); err != nil || propNode == nil || *propNode != "n_b" {
+				t.Errorf("agent_proposals.node_id = %v, %v; want n_b", propNode, err)
+			}
+			// Unique root per (project_id, team_of) holds.
+			if err := q.Exec(ctx, `INSERT INTO team_nodes (id, project_id, team_of, role, agent_id, parent_id, position, created_at, updated_at)
+				VALUES ('dup_root', 'p', 'ada', 'Dup', 'm1', NULL, 0, 1, 1)`); !store.Broken(err) {
+				t.Errorf("second root for ada should fail: %v", err)
+			}
+		})
+	}
+}
+
 func TestDropRunUsage(t *testing.T) {
 	for _, d := range []store.Dialect{store.SQLite, store.Postgres} {
 		t.Run(string(d), func(t *testing.T) {
@@ -506,7 +633,6 @@ func TestDropRunUsage(t *testing.T) {
 					t.Fatalf("%s: %v", query, err)
 				}
 			}
-			// Gap between 0027 and 0029 must be accepted.
 			if err := db.Migrate(ctx); err != nil {
 				t.Fatal(err)
 			}

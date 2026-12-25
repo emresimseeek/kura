@@ -48,6 +48,7 @@ function makeNode(overrides: Partial<TeamNode> = {}): TeamNode {
   return {
     id: "n1",
     project_id: "p1",
+    team_of: "u1",
     role: "Developer",
     purpose: "",
     duty: "auto",

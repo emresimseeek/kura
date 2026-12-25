@@ -666,12 +666,15 @@ var fieldTypes = map[string]string{
 	"JobStep.job_id": "id", "JobStep.seq": "int", "JobStep.attempt": "int",
 	"JobStep.at": "time", "JobStep.ms": "int",
 
-	"TeamNode.project_id": "id", "TeamNode.role": "string", "TeamNode.agent_id": "id",
+	"TeamNode.project_id": "id", "TeamNode.team_of": "id", "TeamNode.role": "string", "TeamNode.agent_id": "id",
 	"TeamNode.agent_name": "string", "TeamNode.owner_id": "id", "TeamNode.position": "int",
 	"TeamNode.program": "string|null", "TeamNode.model": "string|null", "TeamNode.effort": "string|null",
 	"TeamNode.instructions": "string|null", "TeamNode.effective_program": "string",
 	"TeamNode.effective_model": "string", "TeamNode.effective_effort": "string",
 	"TeamNode.effective_instructions": "string", "TeamNode.setup_enabled": "boolean",
+
+	"ProjectTeamSummary.user_id": "id", "ProjectTeamSummary.name": "string",
+	"ProjectTeamSummary.agent_count": "int", "ProjectTeamSummary.working": "int",
 
 	"ProjectTalk.project_id": "id", "ProjectTalk.agent_id": "id", "ProjectTalk.agent_name": "string",
 	"TalkMessage.job_id": "id",
