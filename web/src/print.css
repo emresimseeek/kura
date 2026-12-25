@@ -93,21 +93,6 @@ table[data-print-table] {
     text-align: start;
   }
 
-  [data-grows] .rich-text > *,
-  [data-grows]
-    .rich-text
-    :is(ul, ol, li, li > div, blockquote, .fold, [data-type="detailsContent"])
-    > * {
-    contain: none;
-    max-width: none;
-  }
-
-  [data-grows] {
-    width: 100%;
-    max-width: none;
-    min-width: 0;
-  }
-
   #root,
   #root > div {
     display: block;

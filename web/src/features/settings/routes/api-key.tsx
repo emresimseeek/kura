@@ -58,7 +58,6 @@ export default function ApiKeyRoute() {
 
   return (
     <SettingsPage
-      wide="very"
       fill="beside"
       title={key?.name ?? t("settings.page.apiKeys")}
       crumbs={key && [{ id: "keys", node: listed }]}

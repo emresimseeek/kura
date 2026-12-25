@@ -36,7 +36,6 @@ import {
   BlockHead,
   issueCountClass,
   releaseBody,
-  releaseColumn,
   releasedRowClass,
   touchable,
   versionDayClass,
@@ -132,7 +131,7 @@ function Releases() {
         {failed && <ErrorState error={failed.error} onRetry={() => void failed.refetch()} />}
         {!failed && !ready && <ReleasesSkeleton writable={writable} />}
         {ready && releases.data && finished.data && (
-          <Column className={releaseColumn}>
+          <Column>
             {next ? (
               <div className={releaseBody}>
                 <ReleaseHead

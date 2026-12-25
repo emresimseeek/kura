@@ -31,7 +31,7 @@ export function AgentsScreenSkeleton() {
             ))}
           </div>
         </div>
-        <div className="mx-auto flex w-full max-w-[640px] flex-1 flex-col gap-5 px-6 pt-6">
+        <div className="flex w-full flex-1 flex-col gap-5 px-6 pt-6">
           <Skeleton className="ml-auto h-10 w-64 rounded-[14px]" />
           <div className="grid gap-2">
             <Line width="92%" />

@@ -211,22 +211,23 @@ export function Section({
           )}
           {actions && <Actions>{actions}</Actions>}
         </div>
-        {description && (
-          <p className="max-w-prose text-muted-foreground empty:hidden">{description}</p>
-        )}
+        {description && <p className="text-muted-foreground empty:hidden">{description}</p>}
       </div>
       {children}
     </section>
   );
 }
 
-/** A page to read or to fill in: one centered column whose parts share both edges. */
+/**
+ * A page to read or to fill in. It is as wide as its area, like the lists, and its parts share both
+ * edges with the bar above.
+ */
 export function Column({ className, ...props }: ComponentProps<"div">) {
   return (
     <div
       data-edges=""
       className={cn(
-        "mx-auto grid w-full max-w-[calc(48rem+2*var(--gutter))] grid-cols-1 content-start gap-8 p-(--gutter) *:[--gutter:0px] *:data-[slot=button]:justify-self-start",
+        "grid w-full grid-cols-1 content-start gap-8 p-(--gutter) *:[--gutter:0px] *:data-[slot=button]:justify-self-start",
         className,
       )}
       {...props}
@@ -241,36 +242,27 @@ interface SplitPageProps extends ComponentProps<"div"> {
   side?: ReactNode;
   /** The side only helps beside the text, such as its outline, and is left out below that. */
   sideWhenWide?: boolean;
-  /**
-   * The text may be wider than it is good to read, for its tables. Whatever in it does not take the
-   * room says so with contain-inline-size.
-   */
-  grows?: boolean;
 }
 
 /**
  * Text with a column of facts beside it. Where there is no room for both, the facts stand between
  * the head and the text. It scrolls by itself, and the facts beside the text stay in place.
  *
- * --readable is the width of a text. A page that grows is as wide as what is in it, from there up to
- * all the room there is, and always in the middle. The side gives up some of its width before a table
- * has to scroll.
+ * Both are as wide as the area lets them be, and the facts take their share of a large window.
  */
-export function SplitPage({ head, side, sideWhenWide, grows, children, ...props }: SplitPageProps) {
+export function SplitPage({ head, side, sideWhenWide, children, ...props }: SplitPageProps) {
   return (
     <ScrollArea>
       <div
-        data-grows={grows || undefined}
         data-split-page=""
         className={cn(
-          "mx-auto grid grid-cols-1 gap-x-8 gap-y-6 p-(--gutter) [--page:calc(var(--readable)+2*var(--gutter))] [--readable:72ch] *:[--gutter:0px]",
-          grows ? "w-fit min-w-[min(100%,var(--page))] max-w-full" : "w-full max-w-(--page)",
+          "grid w-full grid-cols-1 gap-x-8 gap-y-6 p-(--gutter) *:[--gutter:0px]",
+          side && "@4xl:grid-rows-[auto_1fr]",
+          // An outline is short and leaves more room to the tables of the text.
           side &&
-            "@4xl:grid-rows-[auto_1fr] @4xl:[--page:calc(var(--readable)+20rem+2*var(--gutter))]",
-          side &&
-            (grows
-              ? "@4xl:grid-cols-[1fr_minmax(11rem,18rem)]"
-              : "@4xl:grid-cols-[minmax(0,1fr)_18rem]"),
+            (sideWhenWide
+              ? "@4xl:grid-cols-[minmax(0,1fr)_clamp(11rem,18cqw,24rem)]"
+              : "@4xl:grid-cols-[minmax(0,1fr)_clamp(18rem,20cqw,26rem)]"),
         )}
         {...props}
       >
@@ -288,20 +280,12 @@ export function SplitPage({ head, side, sideWhenWide, grows, children, ...props 
               sideWhenWide && "@max-4xl:hidden",
             )}
           >
-            <div data-edges="" className={cn(!grows && "@4xl:w-72")}>
-              {side}
-            </div>
+            <div data-edges="">{side}</div>
           </div>
         )}
         <div
           data-edges=""
-          className={cn(
-            "@4xl:col-start-1",
-            // Never wider than the room beside the narrowest side: 2 gutters of 2rem, a gap and 11rem.
-            grows
-              ? side && "@4xl:max-w-[calc(100cqw-17rem)]"
-              : "grid grid-cols-1 content-start gap-8",
-          )}
+          className="grid min-w-0 grid-cols-1 content-start gap-8 @4xl:col-start-1"
         >
           {children}
         </div>

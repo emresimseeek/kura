@@ -97,14 +97,14 @@ async function pagesWithTables(page: Page, api: Api) {
   };
 }
 
-/** The free room at both sides of a page. It is the same, but for what is lost by rounding. */
-function expectInTheMiddle({ area }: ReturnType<typeof tablePlaces>, left: number, right: number) {
+/** A page fills its area up to the gutter, which is the same at both sides, but for rounding. */
+function expectToFill({ area }: ReturnType<typeof tablePlaces>, left: number, right: number) {
   const [before, after] = [left - area.left, area.right - right];
   expect(Math.abs(before - after), `${before} px left, ${after} px right`).toBeLessThanOrEqual(1);
-  expect(before, "the usual gutter").toBeGreaterThanOrEqual(31);
+  expect(Math.abs(before - 32), "the usual gutter").toBeLessThanOrEqual(1);
 }
 
-test("a page grows with its widest table and stays in the middle", { tag: "@layout" }, async ({
+test("a page is as wide as its area, whatever is in it", { tag: "@layout" }, async ({
   page,
   api,
 }) => {
@@ -120,19 +120,18 @@ test("a page grows with its widest table and stays in the middle", { tag: "@layo
         width,
       );
       await test.step(`${width} px wide`, () => {
-        expectInTheMiddle(usual, usual.text.left, usual.text.right);
+        expectToFill(usual, usual.text.left, usual.text.right);
         expect(usual.table.left).toBe(usual.text.left);
         for (const { left, right } of [usual.title, usual.comments]) {
           expect({ left, right }).toEqual({ left: usual.text.left, right: usual.text.right });
         }
 
         expect(table.right, "nothing is cut off").toBe(box.right);
-        expect(table.width).toBeGreaterThan(usual.text.width);
-        expectInTheMiddle({ ...usual, area }, table.left, table.right);
-        expect(text.left).toBe(table.left);
-        expect(text.width, "a text is not wider than it is good to read").toBe(usual.text.width);
+        expect(table.left).toBe(text.left);
+        expect(table.right).toBeLessThanOrEqual(text.right);
+        expectToFill({ ...usual, area }, text.left, text.right);
         for (const { left, right } of [title, code, comments]) {
-          expect({ left, right }).toEqual({ left: table.left, right: table.right });
+          expect({ left, right }).toEqual({ left: text.left, right: text.right });
         }
         expect(state.width).toBeLessThan(sentence.width);
       });
@@ -153,18 +152,18 @@ test("a wide table and the outline of a page share its room", { tag: "@layout" }
   const small = await create("Small", text + smallTable);
   const wide = await create("Wide", text + wideHead + wideRow.repeat(40));
   const usual = await show(small.id, 2560);
-  expectInTheMiddle(usual, usual.text.left, usual.outline.right);
+  expectToFill(usual, usual.text.left, usual.outline.right);
   expect(usual.outline.left - usual.text.right).toBe(32);
 
   const check = async () => {
     for (const width of [1500, 2560]) {
       const places = await show(wide.id, width);
-      const { table, box, outline } = places;
-      expectInTheMiddle(places, table.left, outline.right);
+      const { table, box, text, outline } = places;
+      expectToFill(places, text.left, outline.right);
       expect(table.right, "nothing is cut off").toBe(box.right);
-      expect(outline.left - table.right).toBe(32);
-      // It gives up some of its room before a table has to scroll.
-      if (width > 1500) expect(outline.width).toBe(288);
+      expect(outline.left - text.right).toBe(32);
+      // The outline is narrow where a table needs the room, and wider in a large window.
+      if (width > 1500) expect(outline.width).toBeGreaterThan(288);
       else expect(outline.width).toBeLessThan(288);
     }
 
@@ -191,7 +190,7 @@ test("a page keeps its left edge while one types in a table", { tag: "@layout" }
   const row = `| ${sentence} | ${sentence} | Tea |\n`;
   const { id } = await create("Teas", `| Before | After | Name |\n| --- | --- | --- |\n${row}`);
   const before = await show(id, 2560);
-  expectInTheMiddle(before, before.table.left, before.table.right);
+  expectToFill(before, before.text.left, before.text.right);
   await page.locator(".rich-text td", { hasText: /^Tea$/ }).click();
   await page.keyboard.press("End");
   // Each letter alone, because the first one counts too.
@@ -206,7 +205,7 @@ test("a page keeps its left edge while one types in a table", { tag: "@layout" }
   await expect(page.getByRole("button", { name: "Save page" })).toHaveCount(0);
   const saved = await page.evaluate(tablePlaces);
   expect(saved.table.width).toBe(typed.table.width);
-  expectInTheMiddle(saved, saved.table.left, saved.table.right);
+  expectToFill(saved, saved.text.left, saved.text.right);
 });
 
 test("the list of pages is wider in a large window", { tag: "@layout" }, async ({ page, api }) => {

@@ -14,7 +14,7 @@ import { t } from "@/i18n";
 import { ReleaseHead } from "../release-head";
 import { ReleaseIssues } from "../release-issues";
 import { ReleaseNotes } from "../release-notes";
-import { readingColumn, releaseBody, releaseColumn } from "../release-parts";
+import { releaseBody } from "../release-parts";
 import { ReleasePageSkeleton } from "../skeletons";
 
 export default function ReleaseRoute() {
@@ -89,7 +89,7 @@ function ReleasePage({ release, releases }: { release: Release; releases: Releas
         ]}
       />
       <ScrollArea>
-        <Column className={planned ? releaseColumn : readingColumn}>
+        <Column>
           <div className={releaseBody}>
             <ReleaseHead
               release={release}

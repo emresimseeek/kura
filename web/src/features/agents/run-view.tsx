@@ -627,7 +627,7 @@ export function RunView({
         </div>
 
         {(selectedRow || activeIsEnded) && (
-          <aside className="w-[372px] shrink-0 overflow-y-auto border-l px-5 py-3.5 max-lg:hidden">
+          <aside className="w-[clamp(320px,26vw,520px)] shrink-0 overflow-y-auto border-l px-5 py-3.5 max-lg:hidden">
             {selectedRow ? (
               <StepDetail
                 workspaceId={workspaceId}

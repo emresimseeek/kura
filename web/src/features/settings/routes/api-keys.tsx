@@ -31,7 +31,6 @@ export default function ApiKeysRoute() {
 
   return (
     <SettingsPage
-      wide="very"
       fill
       title={t("settings.page.apiKeys")}
       description={<AgentsHint />}

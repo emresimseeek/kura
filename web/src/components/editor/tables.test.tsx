@@ -32,8 +32,8 @@ function openEditor(value: string) {
 test("a column with a long line asks for room, the same while reading and while editing", () => {
   const { container } = renderWithClient(<Markdown value={text} />);
   const editor = openEditor(text);
-  expect(columns(container)).toEqual([null, "43", null, null]);
-  expect(columns(editor.view.dom)).toEqual([null, "43", null, null]);
+  expect(columns(container)).toEqual([null, "56", null, null]);
+  expect(columns(editor.view.dom)).toEqual([null, "56", null, null]);
   editor.destroy();
 });
 
@@ -45,8 +45,8 @@ test("a column asks for room as soon as a text in it gets long, and no longer wi
     if (node.isText && node.text === "Sort") place = position + 4;
   });
   editor.commands.insertContentAt(place, ` ${added}`);
-  expect(columns(editor.view.dom)).toEqual(["28", "43", null, null]);
+  expect(columns(editor.view.dom)).toEqual(["28", "56", null, null]);
   editor.commands.deleteRange({ from: place, to: place + added.length + 1 });
-  expect(columns(editor.view.dom)).toEqual([null, "43", null, null]);
+  expect(columns(editor.view.dom)).toEqual([null, "56", null, null]);
   editor.destroy();
 });

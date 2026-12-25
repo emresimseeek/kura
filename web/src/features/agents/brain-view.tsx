@@ -343,7 +343,7 @@ function CorePane({
   };
 
   return (
-    <div className="max-w-[720px]">
+    <div>
       <div className="flex items-center gap-1">
         <h1 className="min-w-0 flex-1 font-semibold text-xl leading-7">{t("agents.brain.core")}</h1>
         {canEdit && (
@@ -530,7 +530,7 @@ function NotePane({
   };
 
   return (
-    <div className="max-w-[720px]">
+    <div>
       <div className="flex items-center gap-1">
         <h1 className="min-w-0 flex-1 truncate font-semibold text-xl leading-7">{note.title}</h1>
         {canEdit && (
@@ -623,7 +623,7 @@ function PendingChangePane({
   }
 
   return (
-    <div className="max-w-[720px] grid gap-4">
+    <div className="grid gap-4">
       <div>
         <h1 className="font-semibold text-xl leading-7">{change.title}</h1>
         <p className="mt-1 text-muted-foreground text-[13px] tabular-nums">

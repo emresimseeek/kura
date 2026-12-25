@@ -45,6 +45,8 @@ All notable changes are listed here. The format follows
   merges of the default branch; such jobs wait and say so.
 - `runner/compose.yaml` has a new container `proxy-<person>` for builds. Take the new file with this version: without it, builds of
   projects with the address list fail. With it, all builds go through an HTTP proxy, and ports other than 80 and 443 are closed.
+- Every page is as wide as the window lets it be: talks, issues, the wiki, releases and settings no longer stop at a fixed width, and
+  columns of tables grow with the window.
 
 ### Fixed
 

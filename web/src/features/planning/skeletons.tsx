@@ -81,9 +81,7 @@ import {
   issueCountClass,
   issueRowClass,
   mainAction,
-  readingColumn,
   releaseBody,
-  releaseColumn,
   releasedRowClass,
   versionDayClass,
 } from "./release-parts";
@@ -592,7 +590,7 @@ export function ReleaseIssuesSkeleton() {
 /** The next version and what was before it. */
 export function ReleasesSkeleton({ writable }: { writable: boolean | undefined }) {
   return (
-    <Column className={releaseColumn}>
+    <Column>
       <div className={releaseBody}>
         <ReleaseHeadSkeleton canWrite={writable} />
         <ReleaseIssuesSkeleton />
@@ -677,7 +675,7 @@ export function ReleasePageSkeleton({
         ]}
       />
       <ScrollArea>
-        <Column className={planned ? releaseColumn : readingColumn}>
+        <Column>
           <div className={releaseBody}>
             <ReleaseHeadSkeleton release={release} canWrite={canWrite} />
             {planned ? <ReleaseIssuesSkeleton /> : <TextSkeleton lines={10} />}

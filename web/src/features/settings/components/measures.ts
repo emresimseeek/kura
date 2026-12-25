@@ -21,11 +21,11 @@ export const entryTextClass = "min-w-0 @max-xl:w-full @xl:flex-1";
 
 /** The choices of the look, each with a picture above its name. */
 export const tileGrids = {
-  mode: "grid-cols-3",
-  ground: "grid-cols-4",
-  accent: "grid-cols-2 @xl:grid-cols-7",
-  font: "grid-cols-3",
-  codeFont: "grid-cols-2 @xl:grid-cols-4",
+  mode: "grid-cols-3 @7xl:grid-cols-6",
+  ground: "grid-cols-4 @7xl:grid-cols-8",
+  accent: "grid-cols-2 @xl:grid-cols-7 @7xl:grid-cols-14",
+  font: "grid-cols-3 @7xl:grid-cols-9",
+  codeFont: "grid-cols-2 @xl:grid-cols-4 @7xl:grid-cols-6",
 };
 export const tileClass = "grid min-w-0 grid-cols-1 gap-1 rounded-lg border p-1";
 export const accentTileClass =

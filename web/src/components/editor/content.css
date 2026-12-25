@@ -7,6 +7,12 @@
   initial-value: 0px;
 }
 
+@property --cell-text {
+  syntax: "<length>";
+  inherits: true;
+  initial-value: 0px;
+}
+
 @property --cell-first {
   syntax: "<length>";
   inherits: true;
@@ -19,29 +25,6 @@
     > *
     + * {
     margin-top: 0.75em;
-  }
-
-  /*
-   * In a page that grows with its tables, see SplitPage, only they ask for room. All else takes what
-   * is there: a text as much as is good to read, and what has a frame or a line all of it, so that it
-   * ends where the tables do.
-   */
-  [data-grows]
-    :where(
-      .rich-text,
-      .rich-text :is(ul, ol, li, li > div, blockquote, .fold, [data-type="detailsContent"])
-    )
-    > :not(.table-box, :has(.table-box), label, button) {
-    contain: inline-size;
-
-    &:is(p, [data-level], ul, ol, li, li > div, blockquote, .fold) {
-      max-width: var(--readable);
-    }
-  }
-
-  /* Further in, beside a table. It ends where the text around it does. */
-  [data-grows] .rich-text :is(li, li > div, [data-type="detailsContent"]) > :is(p, ul, ol) {
-    max-width: calc(var(--readable) - 1.5rem);
   }
 
   .rich-text {
@@ -231,11 +214,14 @@
       /* Numbers below each other stay in line, in every font. */
       font-variant-numeric: tabular-nums;
       overflow-wrap: break-word;
-      /* A text wraps at about 45 characters. With little room it goes down to about 22. */
-      --cell-text: 24em;
+      /*
+       * A text wraps at about 45 characters, and later where the area is large. With little room it
+       * goes down to about 22.
+       */
+      --cell-text: max(24em, 45cqw);
       --cell-least: min(9rem, 40cqw);
       /* The first column leaves room for the others, because it stays while they scroll. */
-      --cell-first: min(24em, 40cqw);
+      --cell-first: min(max(24em, 30cqw), 40cqw);
     }
 
     & :is(th, td) {
@@ -920,12 +906,12 @@
       }
 
       table &[data-title]::after {
-        max-width: 10rem;
+        max-width: max(10rem, 14cqw);
       }
 
       /* The rest of the first column, which is narrow on a phone. */
       :is(th, td):first-child &[data-title]::after {
-        max-width: clamp(0px, var(--cell-first) - 6.5rem, 10rem);
+        max-width: clamp(0px, var(--cell-first) - 6.5rem, max(10rem, 20cqw));
       }
     }
 
