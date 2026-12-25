@@ -52,6 +52,7 @@ Usage: kura [command]
   mcp                               serve MCP over stdio for a remote server
   runner                            run paired agent jobs on this machine
   runner pair [--name N] URL CODE   pair this machine with a Kura server
+  runner install [--version V] P    install or update one agent program
   runner status                     show pairing, disk use and program sign-ins
   usage PROGRAM [--dry-run]         report the tokens of a session, from a hook
   version                           print the version

@@ -1,25 +1,58 @@
 # Runner
 
-`kura runner` runs your Kura agents on a machine you control. It connects outward to the Kura server over HTTPS (long polling) and runs only the agents that belong to the person who paired it.
+`kura runner` runs your Kura agents on a machine or container you control.
+It connects outward to your Kura server over HTTPS long polling.
+It runs only agents owned by the person who paired it.
 
-Built-in program adapters cover `claude code`, `codex`, `antigravity`, and `opencode`.
+Supported program adapters: `claude code`, `codex`, `antigravity`, and `opencode`.
 
 ## Requirements and platforms
 
 - Linux and macOS are supported.
 - On Windows the `kura` binary builds, and `kura runner` reports that it is not supported yet.
-- `git` 2.38 or newer is required (checked at startup for `git merge-tree --write-tree`).
+- `git` 2.38 or newer is required for `git merge-tree --write-tree`.
+- The `kura-runner` container image uses Debian 13.7 (glibc) because Antigravity CLI rejects musl libc (Alpine).
+- None of the four agent programs require Node.js; all four ship native Linux binaries.
+- The `kura-runner` image contains `kura`, `git`, `ca-certificates`, `/bin/sh`, `bubblewrap`, and `socat`.
+- It does not contain the four agent programs. Their licences do not allow redistributing them.
+
+## Installing the agent programs
+
+Install each program you use into your user home directory (or the container volume `/data`):
+
+```sh
+kura runner install claude
+kura runner install codex
+kura runner install antigravity
+kura runner install opencode
+```
+
+Pass `--version VERSION` to pin an exact release (for Claude Code, `stable` is also accepted).
+Pass `--dir DIR` to change the target binary directory (default: `$HOME/.local/bin`).
+
+What each install downloads and verifies (HTTPS only, host-allowlisted, never during a job):
+
+- **Claude Code (`claude`)**: downloads from `downloads.claude.ai` and verifies SHA-256 and exact byte size from `manifest.json`. Anthropic also publishes `manifest.json.sig` (PGP fingerprint `31DD DE24 DDFA B679 F42D 7BD2 BAA9 29FF 1A7E CACE`); verify it externally with `gpg` if required.
+- **Codex (`codex`)**: downloads from `releases.openai.com` (fallback: GitHub Releases `openai/codex`) and cross-checks SHA-256 against both release metadata and `codex-package_SHA256SUMS`. Extracts into `$XDG_DATA_HOME/kura-runner/codex/<version>/` and symlinks `codex` (and companion binaries) into `$HOME/.local/bin`. Releases also include `.sigstore` bundles for optional `cosign` verification.
+- **Antigravity (`agy`)**: downloads from the official Antigravity manifest host and `storage.googleapis.com`, verifies SHA-512, and rejects musl Linux. Its manifest serves only the current version, so pinning an older version is refused.
+- **OpenCode (`opencode`)**: resolves the version from `opencode.ai`, selects `-baseline` on x86-64 CPUs without AVX2 (and refuses CPUs without SSE4.2 and POPCNT), downloads the tarball from `registry.npmjs.org`, and verifies SHA-512 SRI integrity from npm metadata.
+
+`kura runner` never updates agent programs automatically while running jobs.
+Note that Antigravity's official installer states that `agy` self-updates in the background during regular runs.
 
 ## Pairing and running
 
+### On a machine
+
 1. Create a one-time pairing code in Kura (valid for 10 minutes, usable once).
-2. Pair the machine:
+2. Pair the runner:
 
    ```sh
-   kura runner pair https://kura.example.com CODE
+   kura runner pair <server-url> <CODE>
    ```
 
-   Pass `--name NAME` before the address to choose a custom runner name (defaults to the hostname). HTTP is accepted only for `localhost`, `127.0.0.1`, and `::1`.
+   Pass `--name NAME` before the address to set a custom name (defaults to the hostname).
+   HTTP is accepted only for `localhost`, `127.0.0.1`, and `::1`.
 3. Check status:
 
    ```sh
@@ -32,66 +65,154 @@ Built-in program adapters cover `claude code`, `codex`, `antigravity`, and `open
    kura runner
    ```
 
-A second `kura runner` started with the same token replaces the first one. The replaced process stops its running programs and exits.
+### With containers (several people on one server)
 
-At most one job per issue runs at a time. When a job ends (after `/end`), an input acknowledgement succeeds, or a program's install/sign-in status changes, the runner wakes the waiting poll at most about once per second so queued work starts promptly. After an answer that brings nothing new, the runner waits one second before polling again.
+Copy `runner/compose.yaml` to the server.
+Give each person one service, one named volume, one bridge network, and CPU, memory, and PID limits.
+Set `KURA_VERSION` in `.env` next to the file.
 
-On `SIGTERM` or `SIGINT`, the runner stops its active programs, commits any uncommitted changes locally without pushing, flushes buffered steps best effort, and sends a final poll so a restarted runner can resume interrupted jobs.
+```sh
+docker compose -f runner/compose.yaml up -d runner-alice
+docker compose -f runner/compose.yaml exec runner-alice kura runner install claude
+docker compose -f runner/compose.yaml exec runner-alice kura runner pair <server-url> <CODE>
+docker compose -f runner/compose.yaml exec runner-alice kura runner status
+docker compose -f runner/compose.yaml restart runner-alice
+```
 
-## Sign-in of programs
+All runner state, clones, installed agent binaries, and sign-in files live inside the single volume mounted at `/data`.
+No ports are published and no container engine socket is mounted.
 
-Sign in to each coding agent program directly with its own command on the runner machine (or inside its container). Kura and `kura runner` never read, copy, or send a program's sign-in files.
+A second `kura runner` started with the same token replaces the first one.
+The replaced process stops its running programs and exits.
 
-`kura runner status` checks installed programs and sign-in state without spending model tokens. While running, the runner checks again after any `signed_out` job end, every 10 minutes (with jitter) while any program is missing or signed out, and every 6 hours otherwise.
+At most one job per issue runs at a time.
+On `SIGTERM` or `SIGINT`, the runner stops active programs, commits uncommitted work locally without pushing, flushes buffered steps best effort, and sends a final poll.
+
+## Signing in without a browser
+
+Sign in directly inside the runner machine or container.
+Kura and `kura runner` never read, copy, or send a program's sign-in files.
+
+- **Claude Code**:
+  - Run `claude auth login` (or `docker compose -f runner/compose.yaml exec -it runner-alice claude auth login`).
+  - Open the printed URL in a browser on another device, sign in, and paste the verification code back into the terminal.
+  - Note on `claude setup-token`: it prints a long-lived `CLAUDE_CODE_OAUTH_TOKEN` after a browser sign-in on another machine. The current `kura runner` adapter forwards only `CLAUDE_CONFIG_DIR` from the host environment and does not forward `CLAUDE_CODE_OAUTH_TOKEN` or `ANTHROPIC_API_KEY` to `claude`, so use `claude auth login` until the adapter forwards token variables.
+- **Codex**:
+  - Run `codex login --device-auth`.
+  - Open the printed URL in a browser on another device and enter the one-time code.
+  - Alternatively, pipe a key via stdin: `codex login --with-api-key` or `codex login --with-access-token`.
+- **Antigravity**:
+  - Run `agy login --no-browser`.
+  - Open the printed URL in a browser on another device and paste the authorization code back into the terminal.
+  - Check status with `agy login --status`.
+- **OpenCode**:
+  - Run `opencode auth login` for an interactive provider picker, or `opencode auth login <target> --method <id> --answer key=value`.
+  - List saved accounts with `opencode auth list --standalone`.
+  - See `opencode auth --help` for `logout`, `switch`, `export`, and `import`.
+
+`kura runner status` checks installed programs and sign-in state without spending model tokens.
+While running, the runner re-checks after any `signed_out` job end, every 10 minutes (with jitter) while any program is missing or signed out, and every 6 hours otherwise.
 
 ## Folders
 
-The runner uses `KURA_RUNNER_DIR` when set, otherwise `<user config directory>/kura/runner`:
+The runner uses `KURA_RUNNER_DIR` when set (in the container: `/data/runner`), otherwise `<user config directory>/kura/runner`:
 
 - `runner.json` (mode `0600`): server address, runner token, name, and local limits (`disk_limit_gb`, `worktree_days`).
-- `repos/<name>.git`: bare clones owned by the runner; the agent's working copy never links to them.
-- `work/<issue-key>`: standalone git clone of the job branch with no remote configured, so the agent can read `git status`, `git diff`, and `git log` while the runner never trusts its `.git` directory.
-- `jobs/<id>` (mode `0700`): per-job private directory removed when the job finishes.
-- `state/`: non-secret job state (including pending merge conflict info and held/delivered input IDs), worktree cleanup index, and bounded offline step spool files (mode `0600`). No runner tokens, API keys, or git tokens are stored here.
-- `sync/`: temporary isolated bare repositories and index files used for commits, merges, and token-bearing git fetch/push, removed immediately after each operation.
+- `repos/<name>.git`: bare clones owned by the runner; agent working copies never link to them.
+- `work/<issue-key>`: standalone git clone of the job branch with no remote configured.
+- `jobs/<id>` (mode `0700`): per-job private directory removed when the job ends.
+- `state/`: non-secret job state, worktree cleanup index, and bounded offline step spool files (mode `0600`).
+- `sync/`: temporary isolated bare repositories and index files used for commits, merges, and token-bearing fetch/push.
 
-## Limits and lifecycle
+In the container, `HOME=/data` places installed binaries in `/data/.local/bin`, Codex packages in `/data/.local/share/kura-runner`, and program sign-in files under `/data/.claude*`, `/data/.codex`, `/data/.gemini`, and `/data/.local/share/opencode` (or `/data/.config/opencode`).
+
+## Disk limit and cleanup
 
 Set optional limits in `runner.json`:
 
-- `disk_limit_gb` (default `20`, measured in GiB): when the runner folder reaches this size, clean worktrees of finished issues are removed oldest first.
+- `disk_limit_gb` (default `20`, measured in GiB): when `KURA_RUNNER_DIR` reaches this logical size, clean worktrees of finished issues are removed oldest first.
 - `worktree_days` (default `3`): clean worktrees of finished issues older than this are removed at startup and after jobs end.
 
-Worktrees with uncommitted changes, tampered metadata, or unpushed commits are never deleted automatically; the runner keeps them and logs a warning. Worktrees currently in use by a job are skipped during cleanup.
+Worktrees with uncommitted changes, tampered metadata, or unpushed commits are never deleted automatically; the runner keeps them and logs a warning.
+Worktrees currently in use by a job are skipped.
+New jobs are paused (`free: 0`) when free disk space drops below 256 MiB.
 
-Other limits and behavior:
+In the container, `KURA_RUNNER_DIR` is `/data/runner`. Installed binaries in `/data/.local` are outside that limit calculation.
 
-- Concurrency (`max_jobs`) and per-job time limits (`minutes`) come from the server.
-- After a turn completes with no waiting or queued inputs (or after a failed turn), the runner asks the program to finish cleanly instead of waiting until the time limit.
-- Inputs are acknowledged only once the program reads them (immediately for `now=true`, when a later turn starts, at ACP turn completion, or at exit when absent from `Undelivered`). Inputs held by the runner before the program reads them are reported in `holds` on each poll so the server does not keep resending them.
-- Streaming text chunks (`Part=true`) are joined before creating steps and flushed when the message ends, at another event, at 4,000 bytes, or after 2 seconds. Secrets are scrubbed across chunk boundaries using a trailing holdback window, and texts longer than 4,096 bytes are split into multiple steps instead of truncated.
-- When a program compacts its own context, the adapter reports a `Context compacted` status notice. Kura never triggers or alters compaction settings.
-- Offline step spools are bounded (4 MiB / 2,000 steps per job). When full, the oldest text steps are dropped and replaced by a single marker step; job completion data is kept separately and never evicted by steps.
-- Permanent 4xx refusals (except 401, 403, 408, 409, and 429) are not retried unchanged: step batches are halved down to one step and dropped with a marker if still refused; a refused `/end` is retried once in minimal form (no usage or `until`) and then dropped with an error log.
-- New jobs are paused (`free: 0`) when free disk space drops below 256 MiB.
+## Updating
+
+Stop the runner before updating so running jobs are not interrupted.
+
+Update the runner binary/image:
+
+```sh
+docker compose -f runner/compose.yaml pull runner-alice
+docker compose -f runner/compose.yaml up -d runner-alice
+```
+
+Update an agent program:
+
+```sh
+docker compose -f runner/compose.yaml stop runner-alice
+docker compose -f runner/compose.yaml run --rm --entrypoint kura runner-alice runner install claude
+docker compose -f runner/compose.yaml up -d runner-alice
+```
+
+Pass `--version VERSION` to move to a specific release.
+Single binaries are replaced atomically by rename; Codex extracts to a new version directory and swaps the symlink atomically.
+On a bare machine, replace the `kura` binary and restart `kura runner`.
+
+## Moving to another machine
+
+1. Stop the old runner (`docker compose -f runner/compose.yaml stop runner-alice` or `SIGTERM`).
+2. Copy the `/data` volume (or `KURA_RUNNER_DIR` and your program config folders) over an encrypted channel. Keep owner `65532:65532` and mode `0700` on `/data`, and mode `0600` on `runner.json`.
+3. Start the runner on the new machine. Do not run both copies at the same time; the second replaces the first.
+4. Run `kura runner status` to verify pairing and sign-ins. Sign in again if a program rejects credentials moved between hosts.
+
+Alternatively, skip copying `runner.json`, delete the old runner in Kura, and pair a new one.
+
+## Removal
+
+1. Stop and remove the container: `docker compose -f runner/compose.yaml rm -s -f runner-alice`.
+2. Delete the runner in Kura so its token is revoked and running jobs move to `waiting`.
+3. Optionally log out of each program before deleting the volume.
+4. Remove the volume and network: `docker volume rm kura-runners_alice-data` and `docker network rm kura-runners_alice-net`.
 
 ## Security and limits of protection
 
-What the runner protects against:
+### What the container protects from
 
-- Outward HTTPS only (no inbound port); redirects are refused on API and git requests so tokens never follow redirects to another host.
-- Each git command runs with minimal environment, system and global config disabled, `core.hooksPath` disabled, `fsmonitor` disabled, attributes and filter programs disabled, submodule recursion disabled, `fsckObjects` enabled, and `GIT_CONFIG_COUNT` overriding repository-local config.
-- Agents do not commit. After each turn (and locally on stop or timeout, without pushing), the runner stages all non-ignored files from `work/<issue-key>` using its own bare repository and temporary index (`--git-dir`, `--work-tree`, `GIT_INDEX_FILE`), ignoring `work/<issue-key>/.git`. Any changes—including files committed locally by the agent—become one commit on top of the job branch with the setup's `git_name` and `git_email`. The message comes from the last line starting with `Commit: ` (otherwise `<KEY> <title>`), with trailer lines (`Co-authored-by:`, `Signed-off-by:`, `Generated with`, `Made-by:`, `Assisted-by:`, `Reviewed-by:`), email addresses, and agent-maker links rejected or stripped. No changes means no commit.
-- When reusing a working copy whose remote branch moved, or when `repo.merge_default` is set, the runner integrates the target commit before starting the program using `git merge-tree --write-tree` (preserving ignored files and blocking writes through symlinked parent directories). Clean merges get a two-parent commit; conflicts write markers into the working copy, persist the conflict list across restarts, and prepend resolution instructions to the prompt. Unresolved conflict markers block commits/pushes and fail the job naming the files.
-- At job end, if pushing fails because the remote branch moved, the runner integrates the remote branch once and retries pushing once; during a job, a refused push is deferred without stopping the run.
-- Token-bearing git fetch and push never execute inside the agent's working copy or shared bare clone; the runner fetches only `refs/heads/<branch>` into a fresh isolated bare repository in `sync/` with no token, then talks to the remote only from that isolated repository.
-- Git credentials are passed through a scoped credential helper (`credential.useHttpPath=true`) reading from the single git process environment—never in command arguments or config files—and tokens are scrubbed from logs, steps, errors, and pull request bodies.
-- Only the job branch (`kura/<lower issue key>`) is pushed, with a lease check and ancestry verification so a branch moved or created by someone else is never overwritten.
-- Repository names, issue keys, branch names, and clone URLs are validated against path traversal, symlinks, and option injection. Repository `objects/info/alternates`, `refs/replace`, and `config.worktree` tampering are rejected.
-- Project setting `network: false` is passed to the program adapter so the agent's shell is restricted to Kura at most.
-- Project rights `local` still commit locally after turns, but never push or open a pull request. `rights: full` currently behaves the same as `pull_request` on the runner so no git push token is ever placed in an agent process environment.
+- One container, fixed non-root UID/GID (`65532:65532`), volume, bridge network, and CPU/memory/PID limit per person.
+- Read-only root filesystem with a size-limited `tmpfs` at `/tmp`.
+- `cap_drop: [ALL]`, `no-new-privileges:true`, no published ports, no container engine socket.
+- Separate bridge networks block container-to-container traffic between people on default Docker networking.
+- Hard `SIGKILL` leaves no orphaned agent processes once the container stops.
 
-What the runner cannot protect against:
+### What the container does not protect from
 
-- An unsandboxed agent running as the same OS user can read or modify files outside its worktree, including `runner.json` and other repositories. Run one container or OS user per person, with CPU and memory limits and no access to other users' volumes.
-- After a hard `SIGKILL` of `kura runner` (unlike `SIGTERM`/`SIGINT`), the runner cannot terminate already-spawned adapter child processes whose PIDs are not exposed by the `program.Session` interface. Running the runner in a dedicated container/PID namespace ensures orphaned processes are reaped when the container stops.
+- The server administrator (root on the host) can read every volume, including `runner.json` and every program's sign-in files.
+- Inside a container, an unsandboxed agent runs as the same UID (`65532`) as `runner.json` and its own sign-in files.
+- Separate bridge networks do not block outbound access to host services, private RFC1918 ranges, or cloud metadata endpoints. Add host firewall rules allowing only outbound HTTPS (443) to public addresses if needed.
+- On hosts with Docker `iptables` disabled, separate bridge networks do not isolate containers from each other.
+
+### Programs' own sandboxes inside a container
+
+- **OpenCode**: has no OS sandbox for shell commands. The container is its wall.
+- **Claude Code**: requires `bubblewrap` and `socat` (installed in the image), and the runner sets `failIfUnavailable: true`. Under `cap_drop: ALL`, `no-new-privileges:true`, and Docker's default seccomp profile, `bubblewrap` typically fails because `unshare(CLONE_NEWUSER)` is blocked. Running nested `bubblewrap` requires relaxing the container's seccomp or AppArmor policy, which weakens the outer container boundary.
+- **Codex**: uses `bubblewrap` and `seccomp` (`workspace-write`). It hits the same nested user-namespace limit under hardened container flags unless the runtime permits unprivileged user namespaces inside the container.
+- **Antigravity**: launched with `--sandbox`. Linux sandbox isolation relies on kernel user namespaces and faces the same container restriction. Live behavior of signed-in `agy acp --sandbox` inside this image was not tested here.
+
+### Runner protections
+
+- Outward HTTPS only; redirects are refused on API and git requests so tokens never follow redirects to another host.
+- Git runs with minimal environment, system and global config disabled, `core.hooksPath` disabled, `fsmonitor` disabled, attributes and filter programs disabled, submodule recursion disabled, `fsckObjects` enabled, and `GIT_CONFIG_COUNT` overriding repository-local config.
+- Agents do not commit. After each turn (and locally on stop or timeout, without pushing), the runner stages all non-ignored files from `work/<issue-key>` using its own bare repository and temporary index, ignoring `work/<issue-key>/.git`. Changes become one commit on top of the job branch with the setup's `git_name` and `git_email`. Trailer lines (`Co-authored-by:`, `Signed-off-by:`, `Generated with`, `Made-by:`, `Assisted-by:`, `Reviewed-by:`), email addresses, and agent-maker links are stripped or rejected.
+- Clean merges use `git merge-tree --write-tree`; conflicts write markers, persist across restarts, and prepend resolution instructions to the prompt. Unresolved markers block commits and pushes.
+- Token-bearing git fetch and push run only from an isolated temporary bare repository in `sync/`, never inside the agent's working copy.
+- Git credentials pass through a scoped credential helper reading from the single process environment, never in arguments or config files.
+- Only the job branch (`kura/<lower issue key>`) is pushed, with a lease check and ancestry verification.
+- Repository names, issue keys, branch names, and clone URLs are validated against path traversal, symlinks, and option injection. `objects/info/alternates`, `refs/replace`, and `config.worktree` tampering are rejected.
+- `network: false` is passed to the program adapter so supported sandboxes restrict the agent's shell to Kura at most.
+- `rights: local` commits locally without pushing or opening a pull request. `rights: full` currently behaves like `pull_request` on the runner so no git push token enters an agent process environment.
+- Offline step spools are bounded (4 MiB / 2,000 steps per job). Permanent 4xx refusals (except 401, 403, 408, 409, and 429) are not retried unchanged.
+- Streaming text chunks are joined and secrets are scrubbed across chunk boundaries using a trailing holdback window.
