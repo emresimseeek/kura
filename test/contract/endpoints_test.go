@@ -202,7 +202,7 @@ var endpoints = []endpoint{
 	{method: "POST", path: "/issues/{issue}/agent/take-back", area: project, level: write, answer: "Issue", flow: "TestAgentApproval"},
 	// Only the agent of an issue asks and takes back, and only people answer.
 	{method: "POST", path: "/issues/{issue}/questions", area: project, level: write, answer: "Question", flow: "TestQuestion"},
-	{method: "POST", path: "/questions/{id}/answer", area: project, level: write, answer: "Question", flow: "TestQuestion"},
+	{method: "POST", path: "/questions/{id}/answer", area: project, level: write, session: true, answer: "Question", flow: "TestQuestion"},
 	{method: "POST", path: "/questions/{id}/withdraw", area: project, level: write, answer: "Question", flow: "TestQuestion"},
 	{method: "POST", path: "/questions/{id}/approve", area: project, level: write, session: true, answer: "Question"},
 	{method: "POST", path: "/questions/{id}/send-back", area: project, level: write, session: true, answer: "Question"},
@@ -241,7 +241,7 @@ var endpoints = []endpoint{
 	{method: "DELETE", path: "/comments/{id}", area: project, level: write},
 	{method: "POST", path: "/issues/{issue}/files", area: project, level: write, answer: "File"},
 	{method: "POST", path: "/pages/{id}/files", area: project, level: write, answer: "File"},
-	{method: "POST", path: "/uploads/{token}", area: open, answer: "File & {markdown}", flow: "TestUpload"},
+	{method: "POST", path: "/uploads/{token}", area: open, answer: "File & {markdown: string}", flow: "TestUpload"},
 	{method: "GET", path: "/downloads/{token}", area: open, answer: file, flow: "TestDownload"},
 	{method: "POST", path: "/me/avatar", area: account, answer: "Account"},
 	{method: "GET", path: "/files/{id}", area: project, answer: file},

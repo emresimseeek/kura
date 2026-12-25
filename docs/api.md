@@ -1055,7 +1055,7 @@ Each works for issues and pages: `/issues/{issue}/...` and `/pages/{id}/...`.
 | GET, POST `.../comments` | `{body, parent_id?}` | Comment[] |
 | PATCH, DELETE `/comments/{id}` | `{body, resolved}` | Comment |
 | POST `.../files` | multipart field `file` | File |
-| POST `/uploads/{token}` | raw bytes, no session or key | File & {markdown} |
+| POST `/uploads/{token}` | raw bytes, no session or key | File & {markdown: string} |
 | GET `/downloads/{token}` | no session or key; HEAD checks without using it | bytes |
 | POST `/me/avatar` | multipart field `file` | Account |
 | GET `/files/{id}`, DELETE `/files/{id}` | `?download=1` | bytes |
