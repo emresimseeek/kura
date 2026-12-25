@@ -75,11 +75,18 @@ func TestIssueOrderFixture(t *testing.T) {
 		}
 		used := make(map[string]int, len(fix.Projects))
 		aliasByID := make(map[string]string, len(fix.Issues))
-		for _, is := range fix.Issues {
+		for i, is := range fix.Issues {
 			idx := used[is.ProjectID]
 			used[is.ProjectID] = idx + 1
 			realID := byProject[is.ProjectID][idx]
 			aliasByID[realID] = is.ID
+			e.sql(`UPDATE issues SET number = ? WHERE id = ?`, -(i + 1), realID)
+		}
+		used = make(map[string]int, len(fix.Projects))
+		for _, is := range fix.Issues {
+			idx := used[is.ProjectID]
+			used[is.ProjectID] = idx + 1
+			realID := byProject[is.ProjectID][idx]
 			e.sql(`UPDATE issues SET rank = ?, number = ?, priority = ?, due_date = ?, created_at = ?, updated_at = ?, title = ? WHERE id = ?`,
 				is.Rank, is.Number, is.Priority, is.DueDate, is.CreatedAt, is.UpdatedAt, is.Title, realID)
 		}

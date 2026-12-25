@@ -23,16 +23,16 @@ func TestCheckPlan(t *testing.T) {
 		want []string
 	}{
 		{"in order", []PlannedIssue{{Ref: "a"}, {Ref: "b", Parent: ptr("a"), BlockedBy: []string{"c", "a", "a"}}, {Ref: "c", Parent: ptr("none")}, {Parent: ptr("")}}, nil},
-		{"the same ref", []PlannedIssue{{Ref: "a"}, {Ref: " a "}}, []string{"Entry 2 (ref a): Another entry has the same ref"}},
+		{"the same ref", []PlannedIssue{{Ref: "a"}, {Ref: " a "}}, []string{`Entry 2 (ref "a"): Another entry has the same ref`}},
 		{"reserved", []PlannedIssue{{Ref: "None"}}, []string{"Choose another one"}},
-		{"parent below", []PlannedIssue{{Parent: ptr("b")}, {Ref: "b", Parent: ptr("b")}}, []string{`Entry 1: Its parent "b" has to stand above`, `Entry 2 (ref b): Its parent "b"`}},
+		{"parent below", []PlannedIssue{{Parent: ptr("b")}, {Ref: "b", Parent: ptr("b")}}, []string{`Entry 1: Its parent "b" has to stand above`, `Entry 2 (ref "b"): Its parent "b"`}},
 		{"parent_id", []PlannedIssue{{IssueInput: IssueInput{ParentID: ptr("NOVA-1")}}}, []string{"Use parent"}},
 		{"itself", []PlannedIssue{{Ref: "a", BlockedBy: []string{"a"}}}, []string{"block itself"}},
 		{"a circle beside others", []PlannedIssue{
 			entry("First", PlannedIssue{Ref: "a", BlockedBy: []string{"b"}}), {Ref: "b", BlockedBy: []string{"c"}}, {Ref: "c", BlockedBy: []string{"b", "d"}}, {Ref: "d"},
-		}, []string{"These block each other in a circle: Entry 2 (ref b), Entry 3 (ref c)"}},
+		}, []string{`These block each other in a circle: Entry 2 (ref "b"), Entry 3 (ref "c")`}},
 		{"all at once", []PlannedIssue{{Ref: "a", Problem: "There is no type Bugg."}, {Ref: "a", BlockedBy: []string{"a"}}},
-			[]string{"Entry 1 (ref a): There is no type Bugg\n", "Entry 2 (ref a): Another"}},
+			[]string{`Entry 1 (ref "a"): There is no type Bugg` + "\n", `Entry 2 (ref "a"): Another`}},
 	} {
 		err := checkPlan(IssuePlanInput{Plan: c.plan}).err()
 		if (err == nil) != (c.want == nil) {
