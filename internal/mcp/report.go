@@ -84,10 +84,6 @@ func (c *call) report(ctx context.Context, workspace, project, since string, lim
 	if err != nil {
 		return nil, err
 	}
-	people, err := c.people(ctx, workspaceID)
-	if err != nil {
-		return nil, err
-	}
 	out := report{Since: at(r.Since), Until: at(r.Until), Projects: make([]reportProject, len(r.Projects))}
 	statuses := map[string]string{}
 	all, shown := 0, 0
@@ -110,6 +106,13 @@ func (c *call) report(ctx context.Context, workspace, project, since string, lim
 		limit = 50
 	}
 	limit = min(limit, 200)
+	type picked struct {
+		proj  int
+		group string
+		item  service.ReportItem
+	}
+	var chosen []picked
+	var personIDs []string
 	for _, group := range []struct {
 		name  string
 		items func(service.ReportGroups) []service.ReportItem
@@ -122,10 +125,21 @@ func (c *call) report(ctx context.Context, workspace, project, since string, lim
 		for i, rp := range r.Projects {
 			items := group.items(rp.Groups)
 			for _, is := range items[:min(len(items), limit-shown)] {
-				out.Projects[i].Groups[group.name] = append(out.Projects[i].Groups[group.name], reportView(people, statuses, is))
+				chosen = append(chosen, picked{i, group.name, is})
+				personIDs = append(personIDs, deref(is.AssigneeID), deref(is.By))
+				if is.Comment != nil {
+					personIDs = append(personIDs, deref(is.Comment.AuthorID))
+				}
 				shown++
 			}
 		}
+	}
+	people, err := c.peopleFor(ctx, workspaceID, personIDs...)
+	if err != nil {
+		return nil, err
+	}
+	for _, ch := range chosen {
+		out.Projects[ch.proj].Groups[ch.group] = append(out.Projects[ch.proj].Groups[ch.group], reportView(people, statuses, ch.item))
 	}
 	if shown < all {
 		out.Cut = fmt.Sprintf("%d of %d tasks, counts are whole. Give project, a later since or a higher limit for the others", shown, all)

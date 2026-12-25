@@ -17,9 +17,10 @@ import (
 func (t *toolset) recorded(next sdk.MethodHandler) sdk.MethodHandler {
 	return func(ctx context.Context, method string, req sdk.Request) (sdk.Result, error) {
 		ctx = service.WithCall(ctx)
-		client, a := t.client(req), t.actor
+		ri := requestOf(ctx)
+		client, a := t.client(ri, req), ri.actor
 		if a.Program = client.String(); client.Name == "" {
-			a.Program = service.ProgramOf(t.agent)
+			a.Program = service.ProgramOf(ri.agent)
 		}
 		call, ok := req.(*sdk.CallToolRequest)
 		if !ok || !sdk.HasParams(req) {
@@ -86,25 +87,25 @@ func hello(body []byte) (service.Client, bool) {
 
 // client is the program that sent req, as it says itself: in the request, when it
 // connected, or in its user agent. It is empty when nobody knows.
-func (t *toolset) client(req sdk.Request) service.Client {
+func (t *toolset) client(ri requestInfo, req sdk.Request) service.Client {
 	if r, ok := req.(interface{ ClientInfo() *sdk.Implementation }); ok {
 		if info := r.ClientInfo(); info != nil && info.Name != "" {
 			return service.Client{Name: info.Name, Version: info.Version}
 		}
 	}
-	if c, ok := t.s.OpenClient(t.actor, t.session); ok {
+	if c, ok := t.s.OpenClient(ri.actor, ri.session); ok {
 		return c
 	}
-	c, _ := service.ClientOf(t.agent)
+	c, _ := service.ClientOf(ri.agent)
 	return c
 }
 
 type signedKey struct{}
 
 // signed is the caller under the name of its program.
-func (t *toolset) signed(ctx context.Context) service.Actor {
+func signed(ctx context.Context) service.Actor {
 	if a, ok := ctx.Value(signedKey{}).(service.Actor); ok {
 		return a
 	}
-	return t.actor
+	return requestOf(ctx).actor
 }

@@ -154,7 +154,11 @@ func (c *call) projectDetail(ctx context.Context, d service.ProjectDetail) (any,
 		out.Fields = append(out.Fields, v)
 	}
 	if len(d.Members) > 0 {
-		people, err := c.people(ctx, d.WorkspaceID)
+		ids := make([]string, len(d.Members))
+		for i, m := range d.Members {
+			ids[i] = m.UserID
+		}
+		people, err := c.peopleFor(ctx, d.WorkspaceID, ids...)
 		if err != nil {
 			return nil, err
 		}

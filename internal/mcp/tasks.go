@@ -168,16 +168,27 @@ func linkView(u service.IssueURL) taskLink {
 
 // view writes issues with names instead of IDs.
 func (c *call) view(ctx context.Context, issues []service.Issue) ([]task, error) {
-	out := []task{}
-	for _, is := range issues {
+	projects := make([]service.Project, len(issues))
+	byWS := map[string][]string{}
+	for i, is := range issues {
 		p, err := c.projectByID(ctx, is.ProjectID)
 		if err != nil {
 			return nil, err
 		}
-		people, err := c.people(ctx, p.WorkspaceID)
-		if err != nil {
+		projects[i] = p
+		if id := deref(is.AssigneeID); id != "" {
+			byWS[p.WorkspaceID] = append(byWS[p.WorkspaceID], id)
+		}
+	}
+	for wsID, ids := range byWS {
+		if _, err := c.peopleFor(ctx, wsID, ids...); err != nil {
 			return nil, err
 		}
+	}
+	out := []task{}
+	for i, is := range issues {
+		p := projects[i]
+		people := c.names[p.WorkspaceID]
 		v := task{ID: is.ID, Key: is.Key, Title: is.Title, ProjectID: is.ProjectID, Priority: is.Priority,
 			AssigneeID: deref(is.AssigneeID), Assignee: people[deref(is.AssigneeID)], ParentID: deref(is.ParentID), Estimate: is.Estimate,
 			StartDate: deref(is.StartDate), DueDate: deref(is.DueDate), Recurrence: deref(is.Recurrence), Blocked: is.Blocked, AgentState: deref(is.AgentState),
@@ -208,6 +219,7 @@ func (c *call) view(ctx context.Context, issues []service.Issue) ([]task, error)
 				v.Sprint = sprints[i].Name
 			}
 		}
+		var err error
 		if v.Missing, err = c.gaps(ctx, is.ProjectID, is.StandardMissing); err != nil {
 			return nil, err
 		}
@@ -309,27 +321,71 @@ func (c *call) releaseNames(ctx context.Context, projectID string, ids []string)
 }
 
 func (c *call) relations(ctx context.Context, links []service.IssueLink) ([]relation, error) {
-	out := []relation{}
-	for _, l := range links {
-		t, err := c.one(ctx, l.Issue)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, relation{l.ID, l.Kind, t})
+	if len(links) == 0 {
+		return []relation{}, nil
+	}
+	issues := make([]service.Issue, len(links))
+	for i, l := range links {
+		issues[i] = l.Issue
+	}
+	tasks, err := c.view(ctx, issues)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]relation, len(links))
+	for i, l := range links {
+		out[i] = relation{l.ID, l.Kind, tasks[i]}
 	}
 	return out, nil
 }
 
 func (c *call) detail(ctx context.Context, d service.IssueDetail, include []string) (out taskDetail, err error) {
-	v, err := c.one(ctx, d.Issue)
-	if err != nil {
-		return out, err
-	}
 	p, err := c.projectByID(ctx, d.ProjectID)
 	if err != nil {
 		return out, err
 	}
-	people, err := c.people(ctx, p.WorkspaceID)
+	asked := d.Question
+	if asked != nil && asked.Kind == kindPlan {
+		// What was answered before the plan is still of use.
+		if asked, err = c.s.LastQuestion(ctx, d.Issue); err != nil {
+			return out, err
+		}
+	}
+	var full service.ProjectDetail
+	personIDs := []string{deref(d.AssigneeID), deref(d.ReporterID)}
+	for _, ch := range d.Children {
+		personIDs = append(personIDs, deref(ch.AssigneeID))
+	}
+	for _, l := range d.Links {
+		if l.Issue.ProjectID == d.ProjectID {
+			personIDs = append(personIDs, deref(l.Issue.AssigneeID))
+		}
+	}
+	if asked != nil {
+		personIDs = append(personIDs, deref(asked.AskedBy), deref(asked.AnsweredBy))
+	}
+	if d.Plan != nil {
+		personIDs = append(personIDs, deref(d.Plan.AskedBy), deref(d.Plan.AnsweredBy))
+	}
+	if d.Stop != nil {
+		personIDs = append(personIDs, deref(d.Stop.By))
+	}
+	if len(d.Fields) > 0 {
+		full, err = c.fullProject(ctx, d.ProjectID)
+		if err != nil {
+			return out, err
+		}
+		for _, f := range full.Fields {
+			if id, isText := d.Fields[f.ID].(string); isText && f.Type == "user" && id != "" {
+				personIDs = append(personIDs, id)
+			}
+		}
+	}
+	people, err := c.peopleFor(ctx, p.WorkspaceID, personIDs...)
+	if err != nil {
+		return out, err
+	}
+	v, err := c.one(ctx, d.Issue)
 	if err != nil {
 		return out, err
 	}
@@ -346,13 +402,6 @@ func (c *call) detail(ctx context.Context, d service.IssueDetail, include []stri
 	}
 	if d.HandoverCount > 0 {
 		out.HandoverCount = d.HandoverCount
-	}
-	asked := d.Question
-	if asked != nil && asked.Kind == kindPlan {
-		// What was answered before the plan is still of use.
-		if asked, err = c.s.LastQuestion(ctx, d.Issue); err != nil {
-			return out, err
-		}
 	}
 	if asked != nil {
 		out.Question = questionView(people, *asked)
@@ -382,10 +431,6 @@ func (c *call) detail(ctx context.Context, d service.IssueDetail, include []stri
 		out.Files = append(out.Files, fileView(f))
 	}
 	if len(d.Fields) > 0 {
-		full, err := c.fullProject(ctx, d.ProjectID)
-		if err != nil {
-			return out, err
-		}
 		out.Fields = map[string]any{}
 		for _, f := range full.Fields {
 			value, ok := d.Fields[f.ID]
@@ -897,23 +942,24 @@ func (c *call) applyFieldFilters(ctx context.Context, p service.Project, f *serv
 
 func (c *call) listTasks(ctx context.Context, in listTasks) (any, error) {
 	var workspaceID, projectID string
+	var projects []service.Project
 	if in.Project != "" {
-		p, err := c.project(ctx, in.Project, in.Workspace)
+		p, err := c.projectMeta(ctx, in.Project, in.Workspace)
 		if err != nil {
 			return nil, err
 		}
-		workspaceID, projectID = p.WorkspaceID, p.ID
+		workspaceID, projectID, projects = p.WorkspaceID, p.ID, []service.Project{p}
 	} else {
 		w, err := c.workspace(ctx, in.Workspace)
 		if err != nil {
 			return nil, err
 		}
 		workspaceID = w.ID
+		if projects, err = c.projectsLite(ctx, workspaceID); err != nil {
+			return nil, err
+		}
 	}
-	projects, err := c.projects(ctx, workspaceID)
-	if err != nil {
-		return nil, err
-	}
+	var err error
 	var f service.IssueFilter
 	if in.Filter != "" {
 		if f, err = c.savedFilter(ctx, workspaceID, projectID, in.Filter); err != nil {
@@ -1261,7 +1307,7 @@ func (t *toolset) tasks() {
 	}
 	add(t, "create_task", adds, "Create a task (search first). Give start_date, due_date, and required fields from get_project. Without status, complete=planned, incomplete=backlog (next says what to add). similar lists possible duplicates.",
 		func(ctx context.Context, c *call, in create) (any, error) {
-			p, err := c.project(ctx, in.Project, in.Workspace)
+			p, err := c.projectMeta(ctx, in.Project, in.Workspace)
 			if err != nil {
 				return nil, err
 			}
@@ -1488,7 +1534,7 @@ func (t *toolset) tasks() {
 			}
 			to := from
 			if in.Project != "" {
-				if to, err = c.project(ctx, in.Project, from.WorkspaceID); err != nil {
+				if to, err = c.projectMeta(ctx, in.Project, from.WorkspaceID); err != nil {
 					return nil, err
 				}
 			}
