@@ -126,8 +126,7 @@ func TestRunnerJobsWithoutWebhooksAndWorksFor(t *testing.T) {
 		mgr := e.join("Max Manager", "admin")
 
 		// Member cannot start owner-only agent; issue gets needs_approval and no job is created.
-		is1 := e.issue("Member assigned", IssueInput{AssigneeID: &f.bot.UserID})
-		e.ok(skip(e.UpdateIssue(ctx, e.owner, is1.ID, IssueInput{AssigneeID: new("")})))
+		is1 := e.issue("Member assigned", IssueInput{})
 		must(e.UpdateIssue(ctx, mia, is1.ID, IssueInput{AssigneeID: &f.bot.UserID}))(t)
 		if got := deref(e.load(is1.ID).AgentState); got != agentNeedsApproval {
 			t.Fatalf("expected needs_approval, got %q", got)
@@ -684,8 +683,18 @@ func TestRunnerOrderBlockersAndReopen(t *testing.T) {
 			got = append(got, j.Issue.ID)
 			f.poll("ord-1", []RunnerRunningRef{{Job: j.ID, Attempt: j.Attempt}}, 7)
 			// While running, no second job may be handed out even with free=7.
-			if pBusy := f.poll("ord-1", []RunnerRunningRef{{Job: j.ID, Attempt: j.Attempt}}, 7); len(pBusy.Jobs) != 0 {
+			pBusy := f.poll("ord-1", []RunnerRunningRef{{Job: j.ID, Attempt: j.Attempt}}, 7)
+			if len(pBusy.Jobs) != 0 {
 				t.Fatalf("step %d: handed out second job while at_once=1 busy", i)
+			}
+			for _, group := range pBusy.Inputs {
+				var ids []string
+				for _, item := range group.Items {
+					ids = append(ids, item.ID)
+				}
+				if len(ids) > 0 {
+					e.ok(e.RunnerInputs(ctx, f.ra, group.Job, RunnerInputsAck{Delivered: ids}))
+				}
 			}
 			e.ok(e.RunnerEnd(ctx, f.ra, j.ID, RunnerEndInput{Attempt: j.Attempt, Outcome: "done"}))
 		}
