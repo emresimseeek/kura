@@ -28,6 +28,8 @@ export const keys = {
   notificationSettings: ["account", "notification-settings"],
   calendarFeed: ["account", "calendar-feed"],
   runners: ["account", "runners"],
+  runnerBuildsAll: ["runner-builds"],
+  runnerBuilds: (runnerId: string) => ["runner-builds", runnerId],
 
   /** Isolated roots so runner setups, brains, talks and jobs stay out of browser persistence. */
   agentSetup: (agentId: string) => ["agent-setup", agentId],
@@ -48,6 +50,9 @@ export const keys = {
     "messages",
   ],
   projectProposals: (projectId: string, state?: string) => ["proposals", projectId, state ?? "all"],
+  projectBuilds: (projectId: string) => ["project-builds", projectId],
+  projectEnv: (projectId: string) => ["project-env", projectId],
+  projectErrorSources: (projectId: string) => ["project-error-sources", projectId],
   job: (jobId: string) => ["job", jobId],
   jobSteps: (jobId: string) => ["job", jobId, "steps"],
   jobBrainChanges: (jobId: string) => ["job", jobId, "brain-changes"],

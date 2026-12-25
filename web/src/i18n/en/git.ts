@@ -21,6 +21,11 @@ export const git = {
   "state.noAccessToken":
     "GitHub gives this token no access. Connect a new one and everything goes on.",
   "state.paused": "The app is suspended at GitHub. Allow it there and everything goes on.",
+  missingEvents:
+    "Missing webhook events: {events}. Review comments are not delivered until approved on GitHub.",
+  missingPermissions:
+    "Missing app permissions: {permissions}. Runner jobs wait until approved on GitHub.",
+  approveOnGitHub: "Review on GitHub",
   chooseRepos: "Choose repositories",
   openApp: "Open the app on GitHub",
   disconnect: "Disconnect",

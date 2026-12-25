@@ -90,6 +90,10 @@ export interface ProjectInput extends Partial<Omit<ProjectCreate, "copy_from">> 
   agents_run?: boolean;
   agents_rights?: "local" | "pull_request" | "full";
   agents_build?: boolean;
+  build_minutes?: number;
+  build_setup?: string;
+  agents_internet?: "off" | "read" | "open";
+  agents_found?: "backlog" | "todo";
   agents_ci_attempts?: number;
   agents_merge?: "person" | "auto" | "top_agent";
   agents_reviewer_id?: string;

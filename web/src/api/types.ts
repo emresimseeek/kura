@@ -1841,12 +1841,14 @@ export interface ReminderInput {
   note?: string;
 }
 
-/** What a notice about a GitHub account says, such as git.expires. */
+/** What a notice about a GitHub account says, such as git.expires or git.events. */
 export interface GitNotice {
   name: string;
   workspace_id: string;
   workspace: string;
   expires_at?: number | null;
+  missing_events?: string[];
+  permissions_url?: string | null;
 }
 
 /** What a notice of the kind version.security is about: the newest version. */

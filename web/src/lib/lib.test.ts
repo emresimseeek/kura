@@ -1,5 +1,14 @@
 import { setLocale } from "@/i18n";
-import { formatBytes, formatRelative, parseDay, toDay, today } from "./format";
+import {
+  formatBytes,
+  formatCompact,
+  formatGroupedInt,
+  formatRelative,
+  parseDay,
+  parseGroupedInt,
+  toDay,
+  today,
+} from "./format";
 import { persisted } from "./persisted";
 import { commandFilter, fold, initials } from "./text";
 
@@ -40,6 +49,32 @@ describe("formatBytes", () => {
   it("scales the unit", () => {
     expect(formatBytes(512)).toBe("512 bytes");
     expect(formatBytes(25 * 1024 * 1024)).toBe("25 MB");
+  });
+});
+
+describe("formatCompact and grouped integers", () => {
+  afterEach(() => {
+    setLocale("en");
+  });
+
+  it("formats Turkish thousands with bin instead of ambiguous B", () => {
+    setLocale("en");
+    expect(formatCompact(337_000)).toBe("337K");
+    setLocale("tr");
+    expect(formatCompact(337_000)).toBe("337 bin");
+    expect(formatCompact(1_200)).toBe("1,2 bin");
+    expect(formatCompact(2_000_000)).toBe("2 Mn");
+  });
+
+  it("formats and parses grouped integer values across locales", () => {
+    setLocale("en");
+    expect(formatGroupedInt(2_000_000)).toBe("2,000,000");
+    expect(parseGroupedInt("2,000,000")).toBe(2_000_000);
+    setLocale("tr");
+    expect(formatGroupedInt(2_000_000)).toBe("2.000.000");
+    expect(parseGroupedInt("2.000.000")).toBe(2_000_000);
+    expect(parseGroupedInt("0")).toBe(0);
+    expect(parseGroupedInt("")).toBe(0);
   });
 });
 
