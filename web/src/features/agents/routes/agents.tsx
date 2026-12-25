@@ -288,7 +288,7 @@ export default function ProjectAgentsPageRoute() {
           <div className={cn("flex min-w-0 flex-1 flex-col", !mobilePaneOpen && "max-md:hidden")}>
             {selectedNode && perms ? (
               <>
-                <header className="flex h-[52px] shrink-0 items-center gap-1 pr-3.5 pl-6 max-md:h-14 max-md:px-2">
+                <header className="flex h-[52px] shrink-0 items-center gap-1 border-b pr-3.5 pl-6 max-md:h-14 max-md:px-2">
                   <IconButton
                     label={t("agents.team.backToList")}
                     onClick={() => updateSearch({ agent: undefined, view: "list" })}

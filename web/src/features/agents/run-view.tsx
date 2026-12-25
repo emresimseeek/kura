@@ -6,6 +6,7 @@ import {
   useJob,
   useJobSteps,
   useMessageJob,
+  useProjectBuilds,
   useRetryJob,
   useStopJob,
   useTalkJobs,
@@ -28,6 +29,7 @@ import { t } from "@/i18n";
 import { copyText } from "@/lib/clipboard";
 import { formatClockTime, formatCompact } from "@/lib/format";
 import { cn } from "@/lib/utils";
+import { BuildsList } from "./builds-list";
 import { AgentComposer } from "./composer";
 import {
   buildTimelineSegments,
@@ -67,6 +69,7 @@ export function RunView({
   useMinute();
   const talkJobs = useTalkJobs(projectId, node.agent_id);
   const explicitJob = useJob(selectedJobId);
+  const buildsQuery = useProjectBuilds(projectId);
   const stop = useStopJob();
   const retry = useRetryJob();
   const sendMsg = useMessageJob();
@@ -89,6 +92,10 @@ export function RunView({
 
   const stepsQuery = useJobSteps(activeJob?.id, Boolean(activeJob));
   const steps = stepsQuery.data ?? [];
+  const jobBuilds = useMemo(
+    () => (activeJob ? (buildsQuery.data ?? []).filter((b) => b.job_id === activeJob.id) : []),
+    [activeJob, buildsQuery.data],
+  );
 
   const linkedIssue = activeJob?.issue_id
     ? issues.find((item) => item.id === activeJob.issue_id)
@@ -255,6 +262,12 @@ export function RunView({
             {activeJob.ended_at ? formatClockTime(activeJob.ended_at) : t("agents.run.now")}
           </span>
         </div>
+        {jobBuilds.length > 0 && (
+          <div className="mt-3">
+            <div className="mb-1 text-muted-foreground text-xs">{t("agents.runners.builds")}</div>
+            <BuildsList builds={jobBuilds} showIssueKey={false} now={now} />
+          </div>
+        )}
       </div>
 
       {/* Steps list + right detail pane */}
