@@ -14,9 +14,9 @@ export function useHome(workspaceId: string) {
   return useQuery(homeQuery(workspaceId));
 }
 
-/** The newest unread notifications of one workspace. */
+/** The newest unread notifications of one workspace, and notices without one. */
 export function unreadHereQuery(workspaceId: string) {
-  const query = { unread: true, workspace_id: workspaceId, limit: 5 };
+  const query = { unread: true, workspace_id: workspaceId, include_system: true, limit: 5 };
   return queryOptions({
     queryKey: keys.notificationList(query),
     queryFn: ({ signal }) => api.get<NotificationList>("/me/notifications", query, signal),

@@ -19,7 +19,7 @@ import { personName } from "@/lib/person";
 import { cn } from "@/lib/utils";
 import { useActivityText } from "../activity-text";
 import { EntryRow } from "../entry-row";
-import { noticeTime, notificationText } from "../notification-text";
+import { noticeText, noticeTime, notificationText, notificationTitle } from "../notification-text";
 import {
   HomeEntriesSkeleton,
   HomeIssuesSkeleton,
@@ -129,13 +129,15 @@ function Overview({ data }: { data: ReturnType<typeof useHome>["data"] }) {
                   className={cn(innerRowClass, "py-2")}
                 >
                   <span className="min-w-0 flex-1">
-                    <span className="block truncate">{item.title}</span>
+                    <span className="block truncate">{notificationTitle(item)}</span>
                     <span className="block truncate text-muted-foreground text-xs tabular-nums">
                       {[
                         item.key,
-                        [item.actor && personName(item.actor), notificationText(item)]
-                          .filter(Boolean)
-                          .join(" "),
+                        item.details
+                          ? noticeText(item.details)
+                          : [item.actor && personName(item.actor), notificationText(item)]
+                              .filter(Boolean)
+                              .join(" "),
                       ]
                         .filter(Boolean)
                         .join(" · ")}

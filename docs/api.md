@@ -1538,7 +1538,7 @@ Template = {id, workspace_id, project_id, name, icon, body, sections: {heading, 
 | Method and path | Answer |
 |---|---|
 | GET `/workspaces/{id}/search?q=&project_id=&kind=` | `[{kind: "issue"\|"page"\|"comment", id, title, key?, issue_id?, page_id?, project_id?, status_id?, title_parts?: TextPart[], passage?: TextPart[], state?: "draft"\|"published", confirmed?: Confirmation, replaced_by?: Replacement}]` |
-| GET `/me/notifications?unread=&workspace_id=&kind=&before=&limit=` | `{unread, items: [{id, event: Event, actor: Person\|null, title, key?, read_at, created_at, details?, note?, status_id?}]}` |
+| GET `/me/notifications?unread=&workspace_id=&include_system=&kind=&before=&limit=` | `{unread, unread_by_workspace, unread_system, items: [{id, event: Event, actor: Person\|null, title, key?, read_at, created_at, details?, note?, status_id?}]}` |
 | POST `/me/notifications/read` | body `{ids}` or `{all: true}`, with `read: false` to mark as unread; 204. Agent keys with `write` scope may mark their own visible notifications only |
 | DELETE `/me/notifications?ids=&read=&all=` | the given ones, those already read (`read=true`) or all (`all=true`); 204 |
 | GET `/me/reminders` | Reminder[], the next one first |
@@ -1582,7 +1582,7 @@ a person gets at most one mail an hour; the next one tells of everything that ca
 meantime and is still unread.
 
 Administrators also find notices about the installation here, and people who manage a workspace those about
-its GitHub accounts, in a browser session and without `workspace_id` or `kind`. They have `details`, and an `event` whose kind is `backup.failed` or
+its GitHub accounts, in a browser session and without `workspace_id` or `kind` (or with `workspace_id` and `include_system=true`, without `kind`). They have `details`, and an `event` whose kind is `backup.failed` or
 `backup.good`, `version.security`, or `git.expires`, `git.expired`, `git.no_access` or `git.paused`, and whose `workspace_id` is empty. `details` is `{place, name, problem?, error?}` as in
 `System`, `{version, url}` of the newest version, or `{name, workspace_id, workspace, expires_at}` of the account. They are marked and deleted like
 notifications.
@@ -1594,13 +1594,16 @@ page, which the next one replaces, and at most 200 in all. At that time it is an
 when it was meant to, which is earlier when the server was off. It is marked and deleted like the others, has no `kind` to
 ask for, and is mailed to those who get mail. What is in the trash at that time comes after it is restored, and what the
 person cannot read any more never comes. A time that clocks skip becomes the next one they show. Reminders are private. They are in no history, webhook or export, and a key never gets one, neither in the
-list nor in `unread` (403 `session_required` for the addresses above).
+list nor in `unread` or `unread_by_workspace` (403 `session_required` for the addresses above).
 
 A notification with the event `repository.moved` is about a project: `title` is its name and `key` its key. It counts as `status`.
 
 `kind` of `/me/notifications` is one or more of `assigned`, `mentioned`, `commented`, `status` and `due`, comma
-separated, with the meaning they have in the notification settings. `unread` always counts all
-kinds.
+separated, with the meaning they have in the notification settings. `unread`, `unread_by_workspace` and `unread_system`
+always count all kinds. `unread_by_workspace` maps each workspace ID with unread entries (including private reminders
+for browser sessions) to its count, and `unread_system` counts unread notices without a workspace (always 0 for API
+keys), regardless of `workspace_id`. `unread` counts the matching scope (plus `unread_system` when `workspace_id` is
+empty or `include_system=true`).
 
 A change of many issues at once, such as closing a sprint, sends one message for the project, without `issue_id`.
 A client can keep what it has loaded for as long as the connection is open, because each change
