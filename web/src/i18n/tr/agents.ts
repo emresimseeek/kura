@@ -26,7 +26,7 @@ export const agents: Translation<typeof english> = {
   "state.paused": "Duraklatıldı",
   "state.notSetUp": "Setup yapılmadı",
   "state.runnerAway": "Runner ulaşılamıyor",
-  "state.workingFor": "{time} süredir çalışıyor",
+  "state.workingFor": "Çalışıyor, {time}",
   "state.waitsFor": "{key} bekleniyor",
 
   "empty.runner.title": "Önce bir runner bağla",
@@ -70,7 +70,7 @@ export const agents: Translation<typeof english> = {
 
   "live.sending": "Gönderiliyor…",
   "live.waitingForPlace": "Yer bekliyor",
-  "live.workingFor": "{time} çalışıyor",
+  "live.workingFor": "Çalışıyor, {time}",
   "live.started": "Agent çalışmaya başladı.",
   "live.finished": "Agent bitirdi.",
 

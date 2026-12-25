@@ -3,6 +3,7 @@ package service
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -1408,7 +1409,7 @@ func (s *Service) TalkJobs(ctx context.Context, a Actor, projectID, agentID stri
 		return nil, err
 	}
 	t, err := loadTalkByAgent(ctx, q, projectID, main)
-	if store.NotFound(err) {
+	if errors.Is(err, errNotFound) {
 		return noTalkYet[AgentJob](ctx, q, projectID, main)
 	}
 	if err != nil {
@@ -1551,7 +1552,7 @@ func (s *Service) TalkMessages(ctx context.Context, a Actor, projectID, agentID,
 		return nil, err
 	}
 	t, err := loadTalkByAgent(ctx, q, projectID, main)
-	if store.NotFound(err) {
+	if errors.Is(err, errNotFound) {
 		return noTalkYet[TalkMessage](ctx, q, projectID, main)
 	}
 	if err != nil {

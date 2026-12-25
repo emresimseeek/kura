@@ -790,7 +790,8 @@ func TestGitAppRenamed(t *testing.T) {
 		repo := fake.NewRepo("nova-works/rocket", true)
 		app := fake.NewApp("nova-works")
 		accountID, _, _ := e.connected(app, app.Install(repo), repo)
-		e.sql(`UPDATE git_accounts SET bot_user_id = 1 WHERE id = ?`, accountID)
+		owner := must(must(e.gitApp(ctx, accountID))(t).Installations(ctx))(t)[0].Account.ID
+		e.sql(`UPDATE git_accounts SET external_id = ?, bot_user_id = 1 WHERE id = ?`, owner, accountID)
 
 		app.Rename("nova-agents")
 		e.ok(e.WatchGitAccounts(ctx))
