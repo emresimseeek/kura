@@ -110,6 +110,12 @@ services:
       - "kura.example.com:host-gateway"
 ```
 
+If something in front of Kura answers a running runner with `401` or `403` (without a Kura error code), the runner logs that something in front of Kura answered and keeps retrying with pauses growing up to 5 minutes.
+Running jobs continue and keep unsent steps on disk.
+`proxy_retry_hours` in `runner.json` (default `24`, range `0..8760`; `0` means never give up) limits how long the runner retries without a good answer from Kura.
+After that time it records `state/proxy_block.json`, writes once to the log what happened and what to do, and stays running without sending requests so a container restart policy does not loop; `kura runner status` shows the same message.
+One good answer from Kura resets the timer, and restarting `kura runner` by hand begins again.
+
 All runner state, clones, installed agent binaries, and sign-in files live inside the single volume mounted at `/data`.
 `builder-alice` holds only build copies and toolchain caches in `/work`, connects to `runner-alice` over `/run/kura-build`, and sits only on the internal network `alice-build-net`.
 `proxy-alice` runs `kura build-proxy` from the same image, mounts `/run/kura-proxy` shared only with `runner-alice`, and bridges `alice-build-net` (`internal: true`) to `alice-build-egress-net`.
@@ -151,7 +157,7 @@ While running, the runner re-checks after any `signed_out` job end, every 10 min
 
 The runner uses `KURA_RUNNER_DIR` when set (in the container: `/data/runner`), otherwise `<user config directory>/kura/runner`:
 
-- `runner.json` (mode `0600`): server address, runner token, name, runner ID (`runner_id`), optional `build_socket` (overrides `KURA_BUILD_SOCKET`), and local limits (`disk_limit_gb`, `worktree_days`, `build_disk_limit_gb`, `build_copy_hours`, `min_free_gb`).
+- `runner.json` (mode `0600`): server address, runner token, name, runner ID (`runner_id`), optional `build_socket` (overrides `KURA_BUILD_SOCKET`), and local limits (`disk_limit_gb`, `worktree_days`, `build_disk_limit_gb`, `build_copy_hours`, `min_free_gb`, `proxy_retry_hours`).
 - `repos/<name>.git`: bare clones owned by the runner; agent working copies never link to them.
 - `work/<KEY>-<id12>`: standalone git clone of the job branch with no remote configured, named by the issue key and the last 12 characters of the issue ID (talks use `talk-<id12>`; numbered retries append `-2`, `-3`, ...; review jobs append `-review`; unpushed folders moved aside because their identity record was missing or mismatched append `-old-<hex>`). The server and web interface show the issue key, never the folder name.
 - `jobs/<id>` (mode `0700`): per-job private directory removed when the job ends.
