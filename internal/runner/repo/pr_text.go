@@ -415,8 +415,8 @@ func CleanFallbackDescription(desc string, outside bool, workDirs, runnerDirs []
 		s = mdLinkRe.ReplaceAllString(s, "$1")
 		s = htmlTagRe.ReplaceAllString(s, "")
 		s = bareURLRe.ReplaceAllString(s, "")
-		s = mentionRe.ReplaceAllString(s, "$1$2")
 	}
+	s = mentionRe.ReplaceAllString(s, "$1$2")
 
 	s = CleanPRBodyIn(s, workDirs, runnerDirs)
 	s = strings.TrimSpace(s)

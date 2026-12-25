@@ -1156,6 +1156,17 @@ func TestRunnerPullRequestTextUpdateWaitingAndPaths(t *testing.T) {
 				e.ok(e.RunnerInputs(ctx, f.ra, rjQ.ID, RunnerInputsAck{Attempt: &rjQ.Attempt, Delivered: ids}))
 			}
 		}
+		// Without a text of the agent the sentence about waiting still has to go.
+		must(e.RunnerPullRequest(ctx, f.ra, rjQ.ID, RunnerPullRequestInput{
+			Attempt: rjQ.Attempt,
+			Branch:  rjQ.Repo.Branch,
+			Head:    headQ,
+			Title:   "fix: wip",
+			Body:    "Short text from the issue.",
+		}))(t)
+		if got := repo.PullBody(prQ.Number); got != "Short text from the issue.\n\nRefs "+isQ.Key {
+			t.Fatalf("waiting text stayed after the answer: %q", got)
+		}
 		must(e.RunnerPullRequest(ctx, f.ra, rjQ.ID, RunnerPullRequestInput{
 			Attempt:  rjQ.Attempt,
 			Branch:   rjQ.Repo.Branch,
@@ -1235,4 +1246,12 @@ func TestRunnerPullRequestTextUpdateWaitingAndPaths(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestFallbackPRDescriptionNotifiesNobody(t *testing.T) {
+	for _, outside := range []bool{false, true} {
+		if got := fallbackPRDescription("Asked by @ada, mail a@b.test", outside); got != "Asked by ada, mail a@b.test" {
+			t.Errorf("outside %v: got %q", outside, got)
+		}
+	}
 }

@@ -884,15 +884,16 @@ func (s *Service) RunnerPullRequest(ctx context.Context, ra RunnerActor, jobID s
 		return RunnerPullRequestOutput{}, s.asked(ctx, target.AccountID, err)
 	}
 	openedByKura := false
+	waitingBody := "Waiting for an answer on " + issueK + " before finishing this pull request.\n\nRefs " + issueK
+	if prBaseNumber != nil {
+		waitingBody = fmt.Sprintf("Stacked on #%d.\n\n%s", *prBaseNumber, waitingBody)
+	}
 	saveTitleHash := ""
 	saveBodyHash := ""
 	if pr == nil {
 		createBody := prBody
 		if hasOpenQ {
-			createBody = "Waiting for an answer on " + issueK + " before finishing this pull request.\n\nRefs " + issueK
-			if prBaseNumber != nil && !strings.Contains(createBody, fmt.Sprintf("#%d", *prBaseNumber)) {
-				createBody = fmt.Sprintf("Stacked on #%d.\n\n%s", *prBaseNumber, createBody)
-			}
+			createBody = waitingBody
 		}
 		created, createErr := client.CreatePull(ctx, target.RepoName, github.CreatePullInput{
 			Title: title,
@@ -929,7 +930,7 @@ func (s *Service) RunnerPullRequest(ctx context.Context, ra RunnerActor, jobID s
 			saveTitleHash = hashPRText(title)
 			saveBodyHash = hashPRText(createBody)
 		}
-	} else if !hasOpenQ && in.Explicit != nil && *in.Explicit {
+	} else if explicit := in.Explicit != nil && *in.Explicit; !hasOpenQ && (explicit || hashPRText(pr.Text) == hashPRText(waitingBody)) {
 		var ap agentPullRow
 		if err := s.DB.Q().Get(ctx, &ap, `SELECT * FROM agent_pulls WHERE repo_id = ? AND pr_number = ?`, target.RepoID, pr.Number); err == nil && ap.OpenedByKura {
 			wantTitleHash := hashPRText(title)
@@ -937,7 +938,7 @@ func (s *Service) RunnerPullRequest(ctx context.Context, ra RunnerActor, jobID s
 			var patch github.UpdatePullInput
 			canTitle := ap.KuraTitleHash != "" && hashPRText(pr.Title) == ap.KuraTitleHash && wantTitleHash != ap.KuraTitleHash
 			canBody := ap.KuraBodyHash != "" && hashPRText(pr.Text) == ap.KuraBodyHash && wantBodyHash != ap.KuraBodyHash
-			if canTitle {
+			if canTitle && explicit {
 				patch.Title = &title
 			}
 			if canBody {
@@ -1941,8 +1942,9 @@ func fallbackPRDescription(desc string, outside bool) string {
 		s = prFallbackMDLink.ReplaceAllString(s, "$1")
 		s = prFallbackHTMLTag.ReplaceAllString(s, "")
 		s = prFallbackBareURL.ReplaceAllString(s, "")
-		s = prFallbackMention.ReplaceAllString(s, "$1$2")
 	}
+	// Names of Kura users are logins of strangers on GitHub, which would notify them.
+	s = prFallbackMention.ReplaceAllString(s, "$1$2")
 	s = stripControlAndBidi(s)
 	maxRunes := 600
 	if outside {
