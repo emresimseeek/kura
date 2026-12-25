@@ -353,6 +353,8 @@ type AgentJob struct {
 	ProjectID       string  `db:"project_id" json:"project_id"`
 	RunnerID        *string `db:"runner_id" json:"runner_id"`
 	Program         string  `db:"program" json:"program"`
+	Model           string  `db:"model" json:"model,omitempty"`
+	Effort          string  `db:"effort" json:"effort,omitempty"`
 	Reason          string  `db:"reason" json:"reason"`
 	State           string  `db:"state" json:"state" enum:"queued,running,waiting,done,failed,stopped,canceled"`
 	Attempt         int64   `db:"attempt" json:"attempt"`
@@ -397,7 +399,10 @@ type AgentJob struct {
 	RunnerPausedAt   *int64 `db:"runner_paused_at" json:"-"`
 }
 
-const jobSelect = `SELECT j.id, j.agent_id, j.issue_id, j.talk_id, j.project_id, j.runner_id, j.program, j.reason, j.state,
+const jobSelect = `SELECT j.id, j.agent_id, j.issue_id, j.talk_id, j.project_id, j.runner_id, j.program,
+	COALESCE((SELECT u.model FROM agent_job_usage u WHERE u.job_id = j.id AND u.helper = FALSE AND u.model <> '' ORDER BY u.attempt DESC, (u.input + u.cache_write + u.cache_read + u.output) DESC, u.updated_at DESC, u.model ASC LIMIT 1), '') AS model,
+	COALESCE((SELECT tn.effort FROM team_nodes tn WHERE tn.project_id = j.project_id AND tn.agent_id = j.agent_id), (SELECT s.effort FROM agent_setups s WHERE s.agent_id = j.agent_id), '') AS effort,
+	j.reason, j.state,
 	j.attempt, j.interrupts, j.detail, j.key_id, j.handed_at, j.handed_seq, j.not_before, j.created_at, j.started_at, j.ended_at,
 	j.tokens_used, j.cache_read_tokens,
 	j.repo_id, j.branch, j.head_sha, j.pr_number, j.merge_default, j.prompt_extra, j.wait_cause, j.restarted_at,

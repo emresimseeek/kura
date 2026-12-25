@@ -139,11 +139,14 @@ export function TalkView({
             <ErrorState error={messages.error} onRetry={() => void messages.refetch()} />
           )}
 
-          {!messages.isPending && ordered.length === 0 && showProposals.length === 0 && (
-            <p className="py-12 text-center text-muted-foreground text-sm">
-              {t("agents.empty.talk", { name: node.role })}
-            </p>
-          )}
+          {!messages.isPending &&
+            !messages.isError &&
+            ordered.length === 0 &&
+            showProposals.length === 0 && (
+              <p className="py-12 text-center text-muted-foreground text-sm">
+                {t("agents.empty.talk", { name: node.role })}
+              </p>
+            )}
 
           {ordered.map((message) =>
             message.author_id ? (

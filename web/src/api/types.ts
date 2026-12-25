@@ -2798,6 +2798,8 @@ export interface AgentJob {
   project_id: string;
   runner_id: string | null;
   program: string;
+  model?: string;
+  effort?: string;
   reason: string;
   state: AgentJobState;
   attempt: number;

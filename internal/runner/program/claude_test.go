@@ -447,3 +447,47 @@ func TestClaudeReplayEmitsInputReadAndSkipsFirstPrompt(t *testing.T) {
 		t.Fatalf("expected single InputRead(mid-turn note), got %+v", got)
 	}
 }
+
+func TestClaudeToolInputCompactedAndRedacted(t *testing.T) {
+	secret := "kura_secret_mcp_input_12345"
+	s := &claudeSession{
+		events:           newEventStream(8),
+		secrets:          []string{secret},
+		toolNames:        make(map[string]string),
+		toolStarts:       make(map[string]time.Time),
+		lastModelUsage:   make(map[usageKey]Usage),
+		pendingAssistant: make(map[string]Usage),
+	}
+	line := `{"type":"assistant","message":{"id":"m1","content":[` +
+		`{"type":"tool_use","id":"t1","name":"mcp__kura__create_task_comment","input":{"task_id":"KUR-145","body":"token ` + secret + `"}},` +
+		`{"type":"tool_use","id":"t2","name":"ToolSearch","input":{ "query": "select:mcp__kura__get_task" }},` +
+		`{"type":"tool_use","id":"t3","name":"mcp__kura__whoami","input":{}},` +
+		`{"type":"tool_use","id":"t4","name":"mcp__kura__update_task","input":{"description":"` + strings.Repeat("a", defaultBodyBytes+200) + `"}}` +
+		`]}}`
+	if err := s.handleLine([]byte(line)); err != nil {
+		t.Fatalf("handleLine: %v", err)
+	}
+	s.events.close()
+	var got []Event
+	for ev := range s.events.events() {
+		got = append(got, ev)
+	}
+	if len(got) != 4 {
+		t.Fatalf("expected 4 tool events, got %d: %+v", len(got), got)
+	}
+	if got[0].Kind != Tool || got[0].Title != "mcp__kura__create_task_comment" {
+		t.Fatalf("unexpected tool 0: %+v", got[0])
+	}
+	if strings.Contains(got[0].Body, secret) || !strings.Contains(got[0].Body, "[redacted]") || !strings.Contains(got[0].Body, `"task_id":"KUR-145"`) {
+		t.Fatalf("unexpected redacted compact input for tool 0: %q", got[0].Body)
+	}
+	if got[1].Title != "ToolSearch" || got[1].Body != `{"query":"select:mcp__kura__get_task"}` {
+		t.Fatalf("unexpected compact input for tool 1: %+v", got[1])
+	}
+	if got[2].Body != "" {
+		t.Fatalf("expected empty body for empty input object, got %q", got[2].Body)
+	}
+	if len(got[3].Body) > defaultBodyBytes {
+		t.Fatalf("expected truncated input <= %d bytes, got %d", defaultBodyBytes, len(got[3].Body))
+	}
+}

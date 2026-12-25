@@ -426,3 +426,37 @@ func TestCodexContextCompactionNoticeDeduplicated(t *testing.T) {
 		}
 	}
 }
+
+func TestCodexToolInputCompactedAndRedacted(t *testing.T) {
+	secret := "kura_secret_codex_input_67890"
+	s := &codexSession{
+		events:     newEventStream(8),
+		secrets:    []string{secret},
+		toolNames:  make(map[string]string),
+		toolStarts: make(map[string]time.Time),
+	}
+	s.onNotify("item/started", []byte(`{"item":{"type":"mcpToolCall","id":"m1","server":"kura","tool":"create_task_comment","arguments":{ "task_id": "KUR-145", "body": "`+secret+`" }}}`))
+	s.onNotify("item/started", []byte(`{"item":{"type":"webSearch","id":"w1","query":"deploy guide"}}`))
+	s.onNotify("item/started", []byte(`{"item":{"type":"commandExecution","id":"c1","command":"echo `+secret+`"}}`))
+	s.onNotify("item/started", []byte(`{"item":{"type":"fileChange","id":"f1","changes":[{"path":"a.go"}]}}`))
+	s.events.close()
+	var got []Event
+	for ev := range s.events.events() {
+		got = append(got, ev)
+	}
+	if len(got) != 4 {
+		t.Fatalf("expected 4 tool events, got %d: %+v", len(got), got)
+	}
+	if strings.Contains(got[0].Body, secret) || !strings.Contains(got[0].Body, "[redacted]") || !strings.Contains(got[0].Body, `"task_id":"KUR-145"`) {
+		t.Fatalf("unexpected mcpToolCall body: %q", got[0].Body)
+	}
+	if got[1].Body != `{"query":"deploy guide"}` {
+		t.Fatalf("unexpected webSearch body: %q", got[1].Body)
+	}
+	if strings.Contains(got[2].Body, secret) || !strings.Contains(got[2].Body, "[redacted]") {
+		t.Fatalf("unexpected commandExecution body: %q", got[2].Body)
+	}
+	if got[3].Body != `{"paths":["a.go"]}` {
+		t.Fatalf("unexpected fileChange body: %q", got[3].Body)
+	}
+}

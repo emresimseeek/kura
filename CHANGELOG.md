@@ -4,6 +4,16 @@ All notable changes are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+
+- In the run view on wide screens, clicking a timeline segment or step no longer darkens the screen with the hidden phone sheet; wide screens use only the right panel and narrow screens use only the sheet.
+- Clicking a timeline segment scrolls the step list to that step and marks both the row and the segment.
+- Tool calls now store their input (compact JSON with secrets redacted) across all four agent programs, display one readable line per call with its result folded into the detail panel (overlapping calls that cannot be paired for sure stay separate), mark failed calls visibly, format JSON with collapsible long parts, and show the actual model and thinking level in the run header.
+- Opening the Talk tab of a team agent before the first message returns an empty list instead of an error, so only the empty hint is shown.
+- Pull request descriptions now use only the message after the last tool call of the work turn (or the one before if empty), drop `Commit:` lines, and apply commit-message cleaning rules while keeping Markdown and blank lines.
+
 ## [2.1.0] - 2026-12-25
 
 Agents work on issues by themselves: `kura runner` starts them on your own machine, and a team of agents shares the work of a project.

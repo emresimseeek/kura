@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 func fakeAgyCheck(args []string, signedIn bool) int {
@@ -948,5 +949,27 @@ func TestACPInternetModesStdioBridgeAndBrokenMCP(t *testing.T) {
 	_ = sess.Wait()
 	if !sawSkipped {
 		t.Fatalf("expected notice event when ACP retried without broken MCP server")
+	}
+}
+
+func TestACPToolInputCompactedAndRedacted(t *testing.T) {
+	secret := "kura_secret_acp_input_54321"
+	s := &acpSession{
+		events:     newEventStream(4),
+		secrets:    []string{secret},
+		toolNames:  make(map[string]string),
+		toolStarts: make(map[string]time.Time),
+	}
+	s.onNotify("session/update", []byte(`{"update":{"sessionUpdate":"tool_call","toolCallId":"tc1","title":"kura:create_task_comment","rawInput":{ "task_id": "KUR-145", "body": "hdr `+secret+`" }}}`))
+	s.events.close()
+	var got []Event
+	for ev := range s.events.events() {
+		got = append(got, ev)
+	}
+	if len(got) != 1 || got[0].Kind != Tool {
+		t.Fatalf("expected 1 Tool event, got %+v", got)
+	}
+	if strings.Contains(got[0].Body, secret) || !strings.Contains(got[0].Body, "[redacted]") || !strings.Contains(got[0].Body, `"task_id":"KUR-145"`) {
+		t.Fatalf("unexpected redacted ACP tool input: %q", got[0].Body)
 	}
 }

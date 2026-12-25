@@ -1817,6 +1817,52 @@ func stripTrailers(msg string) string {
 	return strings.TrimSpace(strings.Join(kept, "\n"))
 }
 
+// CleanPRTitle applies commit-message cleaning rules to a pull request title,
+// falling back to issueKey when the cleaned title is empty or rejected.
+func CleanPRTitle(title, issueKey string) string {
+	cleaned := strings.TrimSpace(stripInlineTrailers(clampLine(title, 256)))
+	if cleaned != "" && !isTrailerLine(cleaned) && !hasEmailOrMakerLink(cleaned) {
+		return cleaned
+	}
+	return clampLine(strings.TrimSpace(issueKey), 256)
+}
+
+// CleanPRBody removes "Commit:" lines, authorship/tool trailers, emails, and
+// agent-maker links while keeping Markdown indentation and blank lines.
+func CleanPRBody(msg string) string {
+	var kept []string
+	prevBlank := true
+	for _, raw := range strings.Split(msg, "\n") {
+		line := strings.TrimRight(raw, "\r")
+		if strings.HasPrefix(line, "Commit:") {
+			continue
+		}
+		if strings.TrimSpace(line) == "" {
+			if !prevBlank {
+				kept = append(kept, "")
+				prevBlank = true
+			}
+			continue
+		}
+		if isTrailerLine(line) {
+			continue
+		}
+		cleaned := stripInlineTrailers(line)
+		if cleaned != line && strings.TrimSpace(cleaned) == "" {
+			continue
+		}
+		if hasEmailOrMakerLink(cleaned) {
+			continue
+		}
+		kept = append(kept, cleaned)
+		prevBlank = false
+	}
+	for len(kept) > 0 && kept[len(kept)-1] == "" {
+		kept = kept[:len(kept)-1]
+	}
+	return strings.Join(kept, "\n")
+}
+
 func stripLeadingDecor(s string) string {
 	return strings.TrimLeftFunc(s, func(r rune) bool {
 		if unicode.IsSpace(r) || unicode.IsPunct(r) || unicode.IsSymbol(r) {

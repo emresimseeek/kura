@@ -810,6 +810,7 @@ func (s *claudeSession) handleAssistant(ev claudeStreamLine, now time.Time) {
 			}
 		case "tool_use":
 			title := redactSecrets(claudeToolTitle(b.Name, b.Input), s.secrets)
+			body := formatToolInput(b.Input, s.secrets)
 			s.mu.Lock()
 			if b.ID != "" {
 				s.toolNames[b.ID] = title
@@ -820,6 +821,7 @@ func (s *claudeSession) handleAssistant(ev claudeStreamLine, now time.Time) {
 				Kind:  Tool,
 				Ref:   b.ID,
 				Title: title,
+				Body:  body,
 				At:    now,
 			})
 		}

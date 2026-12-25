@@ -519,6 +519,7 @@ func (j *runningJob) setClosingTurn(v bool) {
 	j.stateMu.Lock()
 	j.closingTurn = v
 	j.stateMu.Unlock()
+	j.textBuf.SetClosingTurn(v)
 }
 
 func (j *runningJob) run() {
@@ -1075,6 +1076,7 @@ func (j *runningJob) runOneSession(specPtr *program.Spec, prevUsage *[]program.U
 		j.finishing = false
 		j.closingTurn = false
 		j.stateMu.Unlock()
+		j.textBuf.SetClosingTurn(false)
 		_ = j.saveState()
 		nextPrompt := "The previous session filled its context window and was replaced by a fresh session. Continue from the handover and current branch state."
 		if lastNote != "" {
@@ -1299,9 +1301,14 @@ func (j *runningJob) handleEvent(ev program.Event) {
 
 	switch ev.Kind {
 	case program.Tool:
+		j.textBuf.MarkTool()
 		j.recordStep(StepTool, ev.Title, ev.Body, ev.At, 0)
 	case program.ToolResult:
-		j.recordStep(StepResult, ev.Title, ev.Body, ev.At, ev.Took.Milliseconds())
+		kind := StepResult
+		if ev.Failed {
+			kind = StepError
+		}
+		j.recordStep(kind, ev.Title, ev.Body, ev.At, ev.Took.Milliseconds())
 	case program.Notice:
 		j.recordStep(StepStatus, ev.Title, ev.Body, ev.At, 0)
 	case program.Problem:
@@ -1730,15 +1737,31 @@ func (j *runningJob) doneWithoutCodeChanges() bool {
 	return true
 }
 
+func (j *runningJob) prCandidateRaw() string {
+	after, before := j.textBuf.PRMessages()
+	if repo.CleanPRBody(after) != "" {
+		return after
+	}
+	if repo.CleanPRBody(before) != "" {
+		return before
+	}
+	return ""
+}
+
 func (j *runningJob) openPR(headOID string) error {
-	body := j.textBuf.LastAnswer()
+	after, before := j.textBuf.PRMessages()
+	body := repo.CleanPRBody(after)
+	if body == "" {
+		body = repo.CleanPRBody(before)
+	}
 	if body == "" {
 		j.stateMu.Lock()
-		body = j.state.LastAgentText
+		fallback := j.state.LastAgentText
 		j.stateMu.Unlock()
+		body = repo.CleanPRBody(fallback)
 	}
 
-	title := singleLine(j.job.Issue.Key+" "+j.job.Issue.Title, 256)
+	title := j.redactor.Scrub(repo.CleanPRTitle(j.job.Issue.Key+" "+j.job.Issue.Title, j.job.Issue.Key))
 	body = j.redactor.Scrub(truncateUTF8(body, 16<<10))
 
 	j.stateMu.Lock()
@@ -1954,7 +1977,9 @@ func (j *runningJob) flushOnce(ctx context.Context) error {
 	sess := j.state.Session
 	sessSynced := j.state.SessionSynced
 	ackIDs := slices.Clone(j.state.PendingInputsAck)
-	j.state.LastAgentText = j.textBuf.LastAnswer()
+	if raw := j.prCandidateRaw(); raw != "" {
+		j.state.LastAgentText = raw
+	}
 	j.stateMu.Unlock()
 
 	if sess != "" && sess != sessSynced {

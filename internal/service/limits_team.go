@@ -1366,6 +1366,16 @@ func (s *Service) TalkMessages(ctx context.Context, a Actor, projectID, agentID,
 		return nil, err
 	}
 	t, err := loadTalkByAgent(ctx, q, projectID, main)
+	if store.NotFound(err) {
+		var inTeam bool
+		if err := q.Get(ctx, &inTeam, `SELECT EXISTS (SELECT 1 FROM team_nodes WHERE project_id = ? AND agent_id = ?)`, projectID, main); err != nil {
+			return nil, err
+		}
+		if inTeam {
+			return []TalkMessage{}, nil
+		}
+		return nil, errNotFound
+	}
 	if err != nil {
 		return nil, err
 	}

@@ -966,16 +966,18 @@ func (s *codexSession) onNotify(method string, params json.RawMessage) {
 }
 
 type codexItem struct {
-	ID               string `json:"id"`
-	Type             string `json:"type"`
-	Text             string `json:"text"`
-	Command          string `json:"command"`
-	AggregatedOutput string `json:"aggregatedOutput"`
-	ExitCode         *int   `json:"exitCode"`
-	DurationMs       *int64 `json:"durationMs"`
-	Status           string `json:"status"`
-	Server           string `json:"server"`
-	Tool             string `json:"tool"`
+	ID               string          `json:"id"`
+	Type             string          `json:"type"`
+	Text             string          `json:"text"`
+	Command          string          `json:"command"`
+	AggregatedOutput string          `json:"aggregatedOutput"`
+	ExitCode         *int            `json:"exitCode"`
+	DurationMs       *int64          `json:"durationMs"`
+	Status           string          `json:"status"`
+	Server           string          `json:"server"`
+	Tool             string          `json:"tool"`
+	Arguments        json.RawMessage `json:"arguments"`
+	Query            string          `json:"query"`
 	Error            *struct {
 		Message string `json:"message"`
 	} `json:"error"`
@@ -1011,6 +1013,7 @@ func (s *codexSession) handleItemStarted(params json.RawMessage, now time.Time) 
 		Kind:  Tool,
 		Ref:   n.Item.ID,
 		Title: title,
+		Body:  codexItemInput(n.Item, s.secrets),
 		At:    now,
 	})
 }
@@ -1135,6 +1138,46 @@ func codexItemTitle(it codexItem) string {
 		return "web search"
 	case "collabAgentToolCall":
 		return sanitizeLine("subagent: "+it.Tool, defaultTitleBytes)
+	default:
+		return ""
+	}
+}
+
+func codexItemInput(it codexItem, secrets []string) string {
+	switch it.Type {
+	case "mcpToolCall", "dynamicToolCall", "collabAgentToolCall":
+		return formatToolInput(it.Arguments, secrets)
+	case "webSearch":
+		if it.Query == "" {
+			return ""
+		}
+		raw, err := json.Marshal(map[string]string{"query": it.Query})
+		if err != nil {
+			return ""
+		}
+		return formatToolInput(raw, secrets)
+	case "commandExecution":
+		if it.Command == "" {
+			return ""
+		}
+		raw, err := json.Marshal(map[string]string{"command": it.Command})
+		if err != nil {
+			return ""
+		}
+		return formatToolInput(raw, secrets)
+	case "fileChange":
+		if len(it.Changes) == 0 {
+			return ""
+		}
+		paths := make([]string, 0, len(it.Changes))
+		for _, ch := range it.Changes {
+			paths = append(paths, ch.Path)
+		}
+		raw, err := json.Marshal(map[string][]string{"paths": paths})
+		if err != nil {
+			return ""
+		}
+		return formatToolInput(raw, secrets)
 	default:
 		return ""
 	}

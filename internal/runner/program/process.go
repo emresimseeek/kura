@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -736,6 +737,21 @@ func truncateBytes(s string, maxBytes int) string {
 		cut--
 	}
 	return s[:cut]
+}
+
+// formatToolInput encodes a tool call's input as compact JSON (dropping empty/null values),
+// redacts known secrets, and truncates to defaultBodyBytes.
+func formatToolInput(raw json.RawMessage, secrets []string) string {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) || bytes.Equal(trimmed, []byte("{}")) {
+		return ""
+	}
+	var buf bytes.Buffer
+	s := string(trimmed)
+	if json.Compact(&buf, trimmed) == nil {
+		s = buf.String()
+	}
+	return truncateBytes(redactSecrets(s, secrets), defaultBodyBytes)
 }
 
 func redactSecret(s, secret string) string {

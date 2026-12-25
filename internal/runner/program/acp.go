@@ -1074,6 +1074,7 @@ func (s *acpSession) onNotify(method string, params json.RawMessage) {
 			Name          string          `json:"name"`
 			Status        string          `json:"status"`
 			Content       json.RawMessage `json:"content"`
+			RawInput      json.RawMessage `json:"rawInput"`
 			RawOutput     json.RawMessage `json:"rawOutput"`
 		} `json:"update"`
 	}
@@ -1119,6 +1120,7 @@ func (s *acpSession) onNotify(method string, params json.RawMessage) {
 			Kind:  Tool,
 			Ref:   u.ToolCallID,
 			Title: title,
+			Body:  formatToolInput(u.RawInput, s.secrets),
 			At:    now,
 		})
 	case "tool_call_update":

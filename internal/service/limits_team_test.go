@@ -749,3 +749,70 @@ func TestPlannedWorkRecurrenceAndSkipWhenOpen(t *testing.T) {
 		}
 	})
 }
+
+func TestTalkMessagesEmptyAndNotFound(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		f := e.runnerSetup("EmptyTalkBox", worksForOwner)
+		member := e.join("Mia Writer", "member")
+		viewer := e.join("Vik Viewer", "viewer")
+		outsider := e.join("Oto Outsider", "member")
+		other := e.agent(e.owner, "OutsideBot")
+
+		must(e.CreateTeamNode(ctx, e.owner, e.p.ID, TeamNodeInput{
+			Role: "Lead", AgentID: f.bot.UserID,
+		}))(t)
+		e.ok(e.DB.Q().Exec(ctx, `DELETE FROM workspace_members WHERE workspace_id = ? AND user_id = ?`, e.ws.ID, outsider.UserID))
+
+		// Team agent before the first message returns an empty list for readers who can see its talk.
+		if got := must(e.TalkMessages(ctx, member, e.p.ID, f.bot.UserID, "", 50))(t); len(got) != 0 {
+			t.Fatalf("expected empty talk list for writer, got %+v", got)
+		}
+		if got := must(e.TalkMessages(ctx, e.owner, e.p.ID, f.bot.UserID, "", 50))(t); len(got) != 0 {
+			t.Fatalf("expected empty talk list for agent owner, got %+v", got)
+		}
+		// Viewer who does not own the agent is still refused.
+		e.refused(skip(e.TalkMessages(ctx, viewer, e.p.ID, f.bot.UserID, "", 50)), "forbidden")
+		// Agent outside the team and callers without project access stay 404.
+		e.refused(skip(e.TalkMessages(ctx, member, e.p.ID, other.UserID, "", 50)), "not_found")
+		e.refused(skip(e.TalkMessages(ctx, outsider, e.p.ID, f.bot.UserID, "", 50)), "not_found")
+	})
+}
+
+func TestAgentJobModelAndEffort(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		f := e.runnerSetup("ModelEffortBox", worksForMembers)
+		must(e.SetAgentSetup(ctx, e.owner, f.bot.UserID, AgentSetupInput{
+			RunnerID: &f.runner.ID, Program: "claude code", Model: "configured-model", Effort: "high", WorksFor: worksForMembers, MaxMinutes: 60, Enabled: true,
+		}))(t)
+		j := must(e.PostTalkMessage(ctx, e.owner, e.p.ID, f.bot.UserID, "Check status"))(t)
+		if j.Model != "" || j.Effort != "high" {
+			t.Fatalf("expected empty actual model and setup effort high, got model=%q effort=%q", j.Model, j.Effort)
+		}
+
+		// Record helper and main usage rows; model must come from helper=false only.
+		now := f.now.UnixMilli()
+		e.ok(e.DB.Tx(ctx, func(q *store.Q) error {
+			_, err := saveAgentJobUsage(ctx, q, j.ID, 1, []UsageLine{
+				{Model: "helper-model", Helper: true, Input: 5000, Output: 500},
+				{Model: "claude-opus-4-6", Helper: false, Input: 100, Output: 50},
+			}, now)
+			return err
+		}))
+		loaded := must(e.Job(ctx, e.owner, j.ID))(t)
+		if loaded.Model != "claude-opus-4-6" || loaded.Effort != "high" {
+			t.Fatalf("expected model=claude-opus-4-6 effort=high, got model=%q effort=%q", loaded.Model, loaded.Effort)
+		}
+
+		// Team node effort overrides the setup effort.
+		xhigh := "xhigh"
+		must(e.CreateTeamNode(ctx, e.owner, e.p.ID, TeamNodeInput{
+			Role: "Lead", AgentID: f.bot.UserID, Effort: &xhigh,
+		}))(t)
+		loaded = must(e.Job(ctx, e.owner, j.ID))(t)
+		if loaded.Effort != "xhigh" {
+			t.Fatalf("expected team node effort override xhigh, got %q", loaded.Effort)
+		}
+	})
+}
