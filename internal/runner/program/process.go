@@ -735,3 +735,26 @@ func classifyText(msg string) Outcome {
 		return Failed
 	}
 }
+
+// isSessionFullText reports whether a program error message or code indicates
+// the session exceeded the model's context window. Call only on program errors,
+// never on tool output.
+func isSessionFullText(msg string) bool {
+	low := strings.ToLower(msg)
+	switch {
+	case strings.Contains(low, "prompt is too long"),
+		strings.Contains(low, "prompt_too_long"),
+		strings.Contains(low, "context_length_exceeded"),
+		strings.Contains(low, "context_window_exceeded"),
+		strings.Contains(low, "context window exceeded"),
+		strings.Contains(low, "contextwindowexceeded"),
+		strings.Contains(low, "maximum context length"),
+		strings.Contains(low, "input is too long"),
+		strings.Contains(low, "input token count exceeds"),
+		strings.Contains(low, "exceeds the maximum number of tokens"),
+		strings.Contains(low, "exceeds the context window"):
+		return true
+	default:
+		return false
+	}
+}

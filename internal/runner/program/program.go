@@ -162,6 +162,8 @@ type Result struct {
 	// Undelivered lists messages accepted by Send (now=false) that were never sent
 	// to the program before the session ended, in order.
 	Undelivered []string
+	// SessionFull is true when the program failed because the session exceeded its context window.
+	SessionFull bool
 }
 
 // Usage has the same four numbers as internal/usage, which exclude each other.

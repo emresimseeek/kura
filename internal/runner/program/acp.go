@@ -410,9 +410,10 @@ type acpSession struct {
 	signedOutEarly bool
 	currentModel   string
 	usageByModel   map[usageKey]Usage
-	lastErrOutcome Outcome
-	lastErrDetail  string
-	lastErrUntil   time.Time
+	lastErrOutcome     Outcome
+	lastErrDetail      string
+	lastErrUntil       time.Time
+	lastErrSessionFull bool
 	readErr        error
 	toolNames      map[string]string
 	toolStarts     map[string]time.Time
@@ -783,10 +784,12 @@ func (s *acpSession) awaitPrompt(sid string, ch <-chan rpcResult) {
 	failed := false
 	detail := ""
 	var turnErrOutcome Outcome
+	var turnErrSessionFull bool
 
 	if res.err != nil {
 		failed = true
 		turnErrOutcome = classifyACPError(res.err)
+		turnErrSessionFull = isACPSessionFull(res.err)
 		detail = redactSecrets(sanitizeLine(res.err.Error(), defaultTitleBytes), s.secrets)
 	} else {
 		var pr acpPromptResponse
@@ -858,12 +861,14 @@ func (s *acpSession) awaitPrompt(sid string, ch <-chan rpcResult) {
 		if turnErrOutcome != "" && s.lastErrOutcome == "" {
 			s.lastErrOutcome = turnErrOutcome
 			s.lastErrDetail = detail
+			s.lastErrSessionFull = turnErrSessionFull
 		}
 	} else if remainingActive == 0 {
 		// Clear an earlier failed turn once a subsequent turn finishes cleanly.
 		s.lastErrOutcome = ""
 		s.lastErrDetail = ""
 		s.lastErrUntil = time.Time{}
+		s.lastErrSessionFull = false
 	}
 	s.mu.Unlock()
 
@@ -1315,6 +1320,17 @@ func classifyACPError(err error) Outcome {
 	return classifyText(err.Error())
 }
 
+func isACPSessionFull(err error) bool {
+	if err == nil {
+		return false
+	}
+	var re *rpcError
+	if errors.As(err, &re) {
+		return isSessionFullText(re.Message + " " + string(re.Data))
+	}
+	return isSessionFullText(err.Error())
+}
+
 func authDetail(name string) string {
 	if name == Antigravity {
 		return "run agy login"
@@ -1340,6 +1356,7 @@ func (s *acpSession) buildResult(waitErr error) Result {
 	lastOutcome := s.lastErrOutcome
 	lastDetail := s.lastErrDetail
 	lastUntil := s.lastErrUntil
+	lastSessionFull := s.lastErrSessionFull
 	readErr := s.readErr
 	s.mu.Unlock()
 
@@ -1371,12 +1388,14 @@ func (s *acpSession) buildResult(waitErr error) Result {
 		res.Outcome = lastOutcome
 		res.Detail = lastDetail
 		res.Until = lastUntil
+		res.SessionFull = lastSessionFull
 		return res
 	}
 	if waitErr != nil && !s.finishKilled.Load() {
 		stderr := s.proc.Stderr.String()
 		outcome := classifyText(stderr)
 		res.Outcome = outcome
+		res.SessionFull = isSessionFullText(stderr)
 		detail := firstLine(stderr)
 		if detail == "" {
 			detail = waitErr.Error()

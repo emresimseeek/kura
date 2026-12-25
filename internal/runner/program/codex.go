@@ -509,6 +509,7 @@ type codexSession struct {
 	lastErrOutcome      Outcome
 	lastErrDetail       string
 	lastErrUntil        time.Time
+	lastErrSessionFull  bool
 	readErr             error
 	toolNames           map[string]string
 	toolStarts          map[string]time.Time
@@ -846,6 +847,7 @@ func (s *codexSession) onNotify(method string, params json.RawMessage) {
 		}
 		s.lastErrOutcome = outcome
 		s.lastErrDetail = detail
+		s.lastErrSessionFull = isCodexSessionFull(n.Error)
 		if outcome == Limit {
 			s.lastErrUntil = s.limitUntil
 		}
@@ -883,11 +885,13 @@ func (s *codexSession) onNotify(method string, params json.RawMessage) {
 			s.lastErrOutcome = ""
 			s.lastErrDetail = ""
 			s.lastErrUntil = time.Time{}
+			s.lastErrSessionFull = false
 		case "interrupted":
 			failed = true
 			s.lastErrOutcome = Stopped
 			s.lastErrDetail = "interrupted"
 			s.lastErrUntil = time.Time{}
+			s.lastErrSessionFull = false
 			detail = "interrupted"
 		case "failed":
 			failed = true
@@ -902,6 +906,7 @@ func (s *codexSession) onNotify(method string, params json.RawMessage) {
 			detail = redactSecrets(sanitizeLine(te.Message, defaultTitleBytes), s.secrets)
 			s.lastErrOutcome = outcome
 			s.lastErrDetail = detail
+			s.lastErrSessionFull = isCodexSessionFull(te)
 			if outcome == Limit {
 				s.lastErrUntil = s.limitUntil
 			} else {
@@ -1122,6 +1127,16 @@ func classifyCodexError(te codexTurnError) Outcome {
 	return classifyText(code + " " + te.Message)
 }
 
+func isCodexSessionFull(te codexTurnError) bool {
+	var code string
+	if len(te.CodexErrorInfo) > 0 && json.Unmarshal(te.CodexErrorInfo, &code) == nil {
+		if code == "contextWindowExceeded" {
+			return true
+		}
+	}
+	return isSessionFullText(code + " " + te.Message)
+}
+
 // UsageSnapshot returns the cumulative token totals known so far for this session.
 func (s *codexSession) UsageSnapshot() []Usage {
 	s.mu.Lock()
@@ -1145,6 +1160,7 @@ func (s *codexSession) buildResult(waitErr error) Result {
 	lastOutcome := s.lastErrOutcome
 	lastDetail := s.lastErrDetail
 	lastUntil := s.lastErrUntil
+	lastSessionFull := s.lastErrSessionFull
 	readErr := s.readErr
 	s.mu.Unlock()
 
@@ -1173,12 +1189,14 @@ func (s *codexSession) buildResult(waitErr error) Result {
 		res.Outcome = lastOutcome
 		res.Detail = lastDetail
 		res.Until = lastUntil
+		res.SessionFull = lastSessionFull
 		return res
 	}
 	if waitErr != nil && !s.finishKilled.Load() {
 		stderr := s.proc.Stderr.String()
 		outcome := classifyText(stderr)
 		res.Outcome = outcome
+		res.SessionFull = isSessionFullText(stderr)
 		detail := firstLine(stderr)
 		if detail == "" {
 			detail = waitErr.Error()

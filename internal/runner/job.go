@@ -691,6 +691,22 @@ func (j *runningJob) execute(jobDir string) (EndRequest, bool) {
 		Env:          gitIdentityEnv(j.job.Agent),
 	}
 
+	var sessionFullRetried bool
+	var prevUsage []program.Usage
+	for {
+		endRes, retryLater, rotate := j.runOneSession(&spec, &prevUsage, &sessionFullRetried)
+		if !rotate {
+			return endRes, retryLater
+		}
+	}
+}
+
+func (j *runningJob) runOneSession(specPtr *program.Spec, prevUsage *[]program.Usage, sessionFullRetried *bool) (EndRequest, bool, bool) {
+	spec := *specPtr
+	var endReq EndRequest
+	endReq.Attempt = j.job.Attempt
+	endReq.Outcome = OutcomeFailed
+
 	progCtx, cancelProg := context.WithCancel(context.Background())
 	defer cancelProg()
 
@@ -698,26 +714,28 @@ func (j *runningJob) execute(jobDir string) (EndRequest, bool) {
 	if err != nil {
 		endReq.Detail = j.redactor.Scrub(err.Error())
 		j.recordStep(StepError, "Program failed to start", endReq.Detail, j.runner.now(), 0)
-		return endReq, false
+		return endReq, false, false
 	}
 	j.sessionMu.Lock()
 	j.session = session
 	j.sessionMu.Unlock()
 	j.setSession(session.ID())
 	startedAt := j.runner.now()
-	j.deadlineMu.Lock()
-	minutes := j.job.Minutes
-	if minutes <= 0 {
-		minutes = 120
+	if !*sessionFullRetried {
+		j.deadlineMu.Lock()
+		minutes := j.job.Minutes
+		if minutes <= 0 {
+			minutes = 120
+		}
+		if minutes > 1440 {
+			minutes = 1440
+		}
+		j.deadline = startedAt.Add(time.Duration(minutes)*time.Minute + j.buildExtTotal)
+		if j.deadlineTimer != nil {
+			j.deadlineTimer.Reset(max(j.deadline.Sub(startedAt), time.Millisecond))
+		}
+		j.deadlineMu.Unlock()
 	}
-	if minutes > 1440 {
-		minutes = 1440
-	}
-	j.deadline = startedAt.Add(time.Duration(minutes)*time.Minute + j.buildExtTotal)
-	if j.deadlineTimer != nil {
-		j.deadlineTimer.Reset(max(j.deadline.Sub(startedAt), time.Millisecond))
-	}
-	j.deadlineMu.Unlock()
 
 	watchStop := make(chan struct{})
 	stopWatchDone := make(chan struct{})
@@ -957,10 +975,10 @@ func (j *runningJob) execute(jobDir string) (EndRequest, bool) {
 				j.commitLocalOnStop()
 			}
 		}
-		return EndRequest{Attempt: j.job.Attempt, Outcome: OutcomeStopped, Detail: detail, Usage: res.Usage, BrainTurn: brainTurn}, true
+		return EndRequest{Attempt: j.job.Attempt, Outcome: OutcomeStopped, Detail: detail, Usage: mergeUsage(*prevUsage, res.Usage), BrainTurn: brainTurn}, true, false
 	}
 	if reason == stopOldAttempt {
-		return EndRequest{Attempt: j.job.Attempt, Outcome: OutcomeStopped, Detail: detail, Usage: res.Usage, BrainTurn: brainTurn}, false
+		return EndRequest{Attempt: j.job.Attempt, Outcome: OutcomeStopped, Detail: detail, Usage: mergeUsage(*prevUsage, res.Usage), BrainTurn: brainTurn}, false, false
 	}
 	if reason == stopTimeout {
 		if !mainCommitted && !closingTurnRan {
@@ -970,11 +988,11 @@ func (j *runningJob) execute(jobDir string) (EndRequest, bool) {
 				j.commitLocalOnStop()
 			}
 		}
-		return EndRequest{Attempt: j.job.Attempt, Outcome: OutcomeTime, Detail: "time limit reached", Usage: res.Usage, BrainTurn: brainTurn}, false
+		return EndRequest{Attempt: j.job.Attempt, Outcome: OutcomeTime, Detail: "time limit reached", Usage: mergeUsage(*prevUsage, res.Usage), BrainTurn: brainTurn}, false, false
 	}
 	if reason == stopServer {
 		if turnPushErr != nil && errors.Is(turnPushErr, repo.ErrTamperedWorktree) {
-			return EndRequest{Attempt: j.job.Attempt, Outcome: OutcomeFailed, Detail: turnPushErr.Error(), Usage: res.Usage, BrainTurn: brainTurn}, false
+			return EndRequest{Attempt: j.job.Attempt, Outcome: OutcomeFailed, Detail: turnPushErr.Error(), Usage: mergeUsage(*prevUsage, res.Usage), BrainTurn: brainTurn}, false, false
 		}
 		if !mainCommitted && !closingTurnRan {
 			if j.isReview() {
@@ -986,7 +1004,29 @@ func (j *runningJob) execute(jobDir string) (EndRequest, bool) {
 		if detail == "" {
 			detail = "stopped"
 		}
-		return EndRequest{Attempt: j.job.Attempt, Outcome: OutcomeStopped, Detail: detail, Usage: res.Usage, BrainTurn: brainTurn}, false
+		return EndRequest{Attempt: j.job.Attempt, Outcome: OutcomeStopped, Detail: detail, Usage: mergeUsage(*prevUsage, res.Usage), BrainTurn: brainTurn}, false, false
+	}
+
+	if res.SessionFull && !*sessionFullRetried && j.currentDeadline().Sub(j.runner.now()) >= time.Minute {
+		*sessionFullRetried = true
+		*prevUsage = mergeUsage(*prevUsage, res.Usage)
+		lastNote := truncateUTF8(j.redactor.Scrub(j.textBuf.LastAnswer()), 2000)
+		j.stateMu.Lock()
+		j.state.Session = ""
+		j.state.SessionSynced = ""
+		j.finishing = false
+		j.closingTurn = false
+		j.stateMu.Unlock()
+		_ = j.saveState()
+		nextPrompt := "The previous session filled its context window and was replaced by a fresh session. Continue from the handover and current branch state."
+		if lastNote != "" {
+			nextPrompt += "\n\nLast message before rotation (summary):\n" + lastNote
+		}
+		nextPrompt += "\n\n" + j.job.Prompt
+		specPtr.Resume = ""
+		specPtr.Prompt = nextPrompt
+		j.recordStep(StepStatus, "Session full; starting fresh session", j.redactor.Scrub(res.Detail), j.runner.now(), 0)
+		return EndRequest{}, false, true
 	}
 
 	// Unread queued inputs stay unacknowledged so the server hands them to the next job.
@@ -996,7 +1036,7 @@ func (j *runningJob) execute(jobDir string) (EndRequest, bool) {
 			j.resetReviewWorktree()
 		} else if err := j.commitAndMaybePush(true); err != nil {
 			if reason, detail := j.stopInfo(); reason != stopNone {
-				return j.stoppedEndWithUsage(reason, detail, res.Usage), reason == stopShutdown || reason == stopReplaced
+				return j.stoppedEndWithUsage(reason, detail, mergeUsage(*prevUsage, res.Usage)), reason == stopShutdown || reason == stopReplaced, false
 			}
 			var leakErr *repo.LeakError
 			if errors.As(err, &leakErr) {
@@ -1036,14 +1076,15 @@ func (j *runningJob) execute(jobDir string) (EndRequest, bool) {
 		}
 	}
 	return EndRequest{
-		Attempt:   j.job.Attempt,
-		Outcome:   outcome,
-		Detail:    endDetail,
-		WaitCause: waitCause,
-		Until:     until,
-		Usage:     res.Usage,
-		BrainTurn: brainTurn,
-	}, false
+		Attempt:     j.job.Attempt,
+		Outcome:     outcome,
+		Detail:      endDetail,
+		WaitCause:   waitCause,
+		Until:       until,
+		Usage:       mergeUsage(*prevUsage, res.Usage),
+		SessionFull: res.SessionFull,
+		BrainTurn:   brainTurn,
+	}, false, false
 }
 
 func (j *runningJob) commitLocalOnStop() {
@@ -2013,6 +2054,44 @@ func usageSnapshot(s program.Session) []program.Usage {
 		return r.UsageSnapshot()
 	}
 	return nil
+}
+
+func mergeUsage(a, b []program.Usage) []program.Usage {
+	if len(a) == 0 {
+		return b
+	}
+	if len(b) == 0 {
+		return a
+	}
+	type key struct {
+		model  string
+		helper bool
+	}
+	totals := make(map[key]program.Usage, len(a)+len(b))
+	order := make([]key, 0, len(a)+len(b))
+	add := func(list []program.Usage) {
+		for _, u := range list {
+			k := key{model: u.Model, helper: u.Helper}
+			cur, ok := totals[k]
+			if !ok {
+				order = append(order, k)
+				cur.Model = u.Model
+				cur.Helper = u.Helper
+			}
+			cur.Input += u.Input
+			cur.CacheWrite += u.CacheWrite
+			cur.CacheRead += u.CacheRead
+			cur.Output += u.Output
+			totals[k] = cur
+		}
+	}
+	add(a)
+	add(b)
+	out := make([]program.Usage, 0, len(order))
+	for _, k := range order {
+		out = append(out, totals[k])
+	}
+	return out
 }
 
 func usageDelta(before, after []program.Usage) program.Usage {
