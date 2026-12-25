@@ -16,6 +16,7 @@ All notable changes are listed here. The format follows
 - Your connected programs may give work to your own new agents without a further setting. For present agents it can be switched on.
 - Work that waits says why, with numbers, and leads to the setting that decides it.
 - A job that waits ends when its issue is given to somebody else.
+- A runner notices a new sign-in of a program within seconds, without a restart. The Runners page shows when the programs were last checked and has "Check again".
 
 ### Changed
 
@@ -36,6 +37,10 @@ All notable changes are listed here. The format follows
 
 - `kura usage` no longer reports tokens, and the table `run_usage` is gone. Hooks that still call it stay harmless until 3.0: the command ends
   well without doing anything, and the deprecated `PUT /usage` stores nothing.
+
+### Fixed
+
+- A 401 or 403 from a proxy, CDN or firewall in front of Kura no longer stops a paired runner as "token rejected": it retries with pauses growing up to 5 minutes until `proxy_retry_hours` in `runner.json` (default 24, 0 never gives up), then stays running without sending requests until restarted (`kura runner status` shows why).
 
 ## [2.2.1] - 2026-12-25
 

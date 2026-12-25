@@ -506,6 +506,7 @@ export const details: Record<string, string> = {
   "Invalid held input ID": "Geçersiz tutulan input ID",
   "disk_used_bytes must not be negative": "disk_used_bytes negatif olamaz",
   "disk_runner_bytes must not be negative": "disk_runner_bytes negatif olamaz",
+  "programs_checked_at must not be negative": "programs_checked_at negatif olamaz",
   "disk_build_bytes must not be negative": "disk_build_bytes negatif olamaz",
   "disk_free_bytes must not be negative": "disk_free_bytes negatif olamaz",
   "disk_total_bytes must not be negative": "disk_total_bytes negatif olamaz",

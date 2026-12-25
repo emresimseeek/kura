@@ -215,6 +215,10 @@ type Runner struct {
 	Platform          string                   `db:"platform" json:"platform"`
 	ProgramsRaw       string                   `db:"programs" json:"-"`
 	Programs          map[string]RunnerProgram `db:"-" json:"programs"`
+	ProgramsCheckedAt *int64                   `db:"programs_checked_at" json:"programs_checked_at,omitempty"`
+	CheckRequestID    string                   `db:"check_request_id" json:"check_request_id,omitempty"`
+	CheckRequestedAt  *int64                   `db:"check_requested_at" json:"check_requested_at,omitempty"`
+	CheckSentSeq      int64                    `db:"check_sent_seq" json:"-"`
 	MaxJobs           int64                    `db:"max_jobs" json:"max_jobs"`
 	BuildPlaces       int64                    `db:"build_places" json:"build_places"`
 	BuildReady        bool                     `db:"build_ready" json:"build_ready"`
@@ -716,6 +720,7 @@ type RunnerPollInput struct {
 	RestartVersion    string                   `json:"restart_version,omitempty"`
 	Platform          string                   `json:"platform,omitempty"`
 	Programs          map[string]RunnerProgram `json:"programs,omitempty"`
+	ProgramsCheckedAt *int64                   `json:"programs_checked_at,omitempty"`
 	Running           []RunnerRunningRef       `json:"running,omitempty"`
 	Free              int                      `json:"free"`
 	DiskUsedBytes     int64                    `json:"disk_used_bytes,omitempty"`
@@ -818,6 +823,8 @@ type RunnerPollOutput struct {
 	BuildOrder      map[string][]string       `json:"build_order,omitempty"`
 	WorktreeActions []RunnerWorktreeActionRef `json:"worktree_actions,omitempty"`
 	GitActions      []RunnerGitActionRef      `json:"git_actions,omitempty"`
+	CheckPrograms   bool                      `json:"check_programs,omitempty"`
+	CheckRequestID  string                    `json:"check_request_id,omitempty"`
 	Disk            *RunnerDiskSettings       `json:"disk"`
 }
 
@@ -920,7 +927,7 @@ func (s *Service) Runners(ctx context.Context, a Actor) ([]Runner, error) {
 	out := []Runner{}
 	now := s.clock().UnixMilli()
 	q := s.DB.Q()
-	err := q.Select(ctx, &out, `SELECT r.id, r.user_id, r.name, r.version, r.restart_due, r.restart_version, r.platform, r.programs, r.max_jobs, r.build_places, r.build_ready, r.browser_ready, r.paused_at,
+	err := q.Select(ctx, &out, `SELECT r.id, r.user_id, r.name, r.version, r.restart_due, r.restart_version, r.platform, r.programs, r.programs_checked_at, r.check_request_id, r.check_requested_at, r.check_sent_seq, r.max_jobs, r.build_places, r.build_ready, r.browser_ready, r.paused_at,
 		r.quiet_hours, r.disk_used_bytes, r.disk_runner_bytes, r.disk_build_bytes, r.disk_free_bytes, r.disk_total_bytes, r.disk_low,
 		r.disk_limit_gb, r.worktree_days, r.build_disk_limit_gb, r.build_copy_hours, r.min_free_gb, r.clean_request_id, r.clean_requested_at, r.clean_sent_seq,
 		r.unpushed_worktrees, r.memory_bytes, r.missing_notified_at, r.in_container, r.created_at, r.last_seen_at,
@@ -941,7 +948,7 @@ func (s *Service) Runners(ctx context.Context, a Actor) ([]Runner, error) {
 
 func (s *Service) loadRunner(ctx context.Context, q *store.Q, id string) (Runner, error) {
 	var r Runner
-	err := q.Get(ctx, &r, `SELECT r.id, r.user_id, r.name, r.version, r.restart_due, r.restart_version, r.platform, r.programs, r.max_jobs, r.build_places, r.build_ready, r.browser_ready, r.paused_at,
+	err := q.Get(ctx, &r, `SELECT r.id, r.user_id, r.name, r.version, r.restart_due, r.restart_version, r.platform, r.programs, r.programs_checked_at, r.check_request_id, r.check_requested_at, r.check_sent_seq, r.max_jobs, r.build_places, r.build_ready, r.browser_ready, r.paused_at,
 		r.quiet_hours, r.disk_used_bytes, r.disk_runner_bytes, r.disk_build_bytes, r.disk_free_bytes, r.disk_total_bytes, r.disk_low,
 		r.disk_limit_gb, r.worktree_days, r.build_disk_limit_gb, r.build_copy_hours, r.min_free_gb, r.clean_request_id, r.clean_requested_at, r.clean_sent_seq,
 		r.unpushed_worktrees, r.memory_bytes, r.missing_notified_at, r.in_container, r.created_at, r.last_seen_at,
@@ -2334,6 +2341,9 @@ func (s *Service) PollRunner(ctx context.Context, ra RunnerActor, in RunnerPollI
 	}
 	in.Instance, in.Version, in.RestartVersion, in.Platform = instance, version, restartVersion, platform
 	in.Free = min(max(in.Free, 0), maxRunnerJobsLimit)
+	if in.ProgramsCheckedAt != nil && *in.ProgramsCheckedAt < 0 {
+		return RunnerPollOutput{}, invalid("programs_checked_at must not be negative")
+	}
 	if in.DiskUsedBytes < 0 {
 		return RunnerPollOutput{}, invalid("disk_used_bytes must not be negative")
 	}
@@ -2389,7 +2399,7 @@ func (s *Service) PollRunner(ctx context.Context, ra RunnerActor, in RunnerPollI
 		if stale {
 			return emptyPollOutput(out.MaxJobs, out.Paused), nil
 		}
-		if len(out.Jobs) > 0 || len(out.Inputs) > 0 || len(out.Stop) > 0 || len(out.WorktreeActions) > 0 || out.MaxJobs != baseMaxJobs || out.Paused != basePaused || out.BuildPlaces != baseBuildPlaces || !buildOrdersEqual(out.BuildOrder, baseBuildOrder) || (out.Disk != nil && (out.Disk.CleanNow || !runnerDiskLimitsEqual(out.Disk, baseDisk))) {
+		if len(out.Jobs) > 0 || len(out.Inputs) > 0 || len(out.Stop) > 0 || len(out.WorktreeActions) > 0 || out.MaxJobs != baseMaxJobs || out.Paused != basePaused || out.BuildPlaces != baseBuildPlaces || !buildOrdersEqual(out.BuildOrder, baseBuildOrder) || out.CheckPrograms || (out.Disk != nil && (out.Disk.CleanNow || !runnerDiskLimitsEqual(out.Disk, baseDisk))) {
 			return out, nil
 		}
 		if s.runners.genOf(ra.RunnerID) != gen {
@@ -2483,12 +2493,16 @@ func (s *Service) beginPollFull(ctx context.Context, ra RunnerActor, in RunnerPo
 		if hasUnpushed {
 			nextUnpushed = unpushedRaw
 		}
+		nextProgramsCheckedAt := runner.ProgramsCheckedAt
+		if in.ProgramsCheckedAt != nil {
+			nextProgramsCheckedAt = in.ProgramsCheckedAt
+		}
 		nextInContainer := runner.InContainer
 		if in.InContainer != nil {
 			nextInContainer = in.InContainer
 		}
-		if err := q.Exec(ctx, `UPDATE runners SET instance = ?, old_instances = ?, poll_seq = ?, version = ?, restart_due = ?, restart_version = ?, platform = ?, programs = ?, disk_used_bytes = ?, disk_runner_bytes = ?, disk_build_bytes = ?, disk_free_bytes = ?, disk_total_bytes = ?, disk_low = ?, unpushed_worktrees = ?, memory_bytes = ?, missing_notified_at = NULL, build_ready = ?, in_container = ?, browser_ready = ?, last_seen_at = ? WHERE id = ?`,
-			in.Instance, toJSON(olds), seq, in.Version, in.RestartDue, in.RestartVersion, in.Platform, nextPrograms, in.DiskUsedBytes, in.DiskRunnerBytes, in.DiskBuildBytes, in.DiskFreeBytes, in.DiskTotalBytes, in.DiskLow, nextUnpushed, in.MemoryBytes, in.BuildReady, nextInContainer, in.BrowserReady, now, ra.RunnerID); err != nil {
+		if err := q.Exec(ctx, `UPDATE runners SET instance = ?, old_instances = ?, poll_seq = ?, version = ?, restart_due = ?, restart_version = ?, platform = ?, programs = ?, programs_checked_at = ?, disk_used_bytes = ?, disk_runner_bytes = ?, disk_build_bytes = ?, disk_free_bytes = ?, disk_total_bytes = ?, disk_low = ?, unpushed_worktrees = ?, memory_bytes = ?, missing_notified_at = NULL, build_ready = ?, in_container = ?, browser_ready = ?, last_seen_at = ? WHERE id = ?`,
+			in.Instance, toJSON(olds), seq, in.Version, in.RestartDue, in.RestartVersion, in.Platform, nextPrograms, nextProgramsCheckedAt, in.DiskUsedBytes, in.DiskRunnerBytes, in.DiskBuildBytes, in.DiskFreeBytes, in.DiskTotalBytes, in.DiskLow, nextUnpushed, in.MemoryBytes, in.BuildReady, nextInContainer, in.BrowserReady, now, ra.RunnerID); err != nil {
 			return err
 		}
 		return s.syncRunnerPollHealth(ctx, q, runner, in, now)
@@ -2537,6 +2551,14 @@ func (s *Service) pollStep(ctx context.Context, ra RunnerActor, seq int64, repla
 		cleanID, err := preparePollClean(ctx, q, runner, seq, now)
 		if err != nil {
 			return err
+		}
+		checkID, err := preparePollCheck(ctx, q, runner, seq, now)
+		if err != nil {
+			return err
+		}
+		if checkID != "" {
+			out.CheckPrograms = true
+			out.CheckRequestID = checkID
 		}
 		out.Disk = runner.pollDiskSettings(cleanID)
 		if err := q.Exec(ctx, `UPDATE runners SET last_seen_at = ? WHERE id = ?`, now, ra.RunnerID); err != nil {
@@ -2691,6 +2713,13 @@ func (s *Service) pollStep(ctx context.Context, ra RunnerActor, seq int64, repla
 		if cleanStale, err := s.markPollCleanSent(ctx, ra.RunnerID, out.Disk.CleanRequestID, seq); err != nil {
 			return out, 0, false, err
 		} else if cleanStale {
+			return emptyPollOutput(out.MaxJobs, out.Paused), 0, true, nil
+		}
+	}
+	if out.CheckPrograms {
+		if checkStale, err := s.markPollCheckSent(ctx, ra.RunnerID, out.CheckRequestID, seq); err != nil {
+			return out, 0, false, err
+		} else if checkStale {
 			return emptyPollOutput(out.MaxJobs, out.Paused), 0, true, nil
 		}
 	}

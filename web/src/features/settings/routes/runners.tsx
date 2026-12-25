@@ -1,8 +1,11 @@
+import { useQueryClient } from "@tanstack/react-query";
 import { Link, useSearch } from "@tanstack/react-router";
 import { Check, Copy, Ellipsis, Pencil, Plus, Server, Trash2 } from "lucide-react";
 import { useEffect, useId, useState } from "react";
+import { keys } from "@/api/keys";
 import {
   type RunnerCode,
+  useCheckRunner,
   useCleanRunner,
   useCreateRunnerCode,
   useDeleteRunner,
@@ -42,7 +45,7 @@ import { ProgramTile, programDisplayName, StatusDot } from "@/features/agents/st
 import { t } from "@/i18n";
 import { copyText } from "@/lib/clipboard";
 import { errorMessage } from "@/lib/errors";
-import { formatBytes, formatClockTime, formatRelative } from "@/lib/format";
+import { formatBytes, formatClockTime, formatDateTime, formatRelative } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { CopyField, DoneFooter, Form, Modal } from "../components/form";
 import { Loaded } from "../components/layout";
@@ -322,8 +325,10 @@ function RunnerSection({
         </DropdownMenu>
       </div>
 
+      <RunnerProgramsHeader runner={runner} now={now} />
+
       {programEntries.length > 0 && (
-        <ul className="mt-4">
+        <ul className="mt-2">
           {programEntries.map(([name, info]) => {
             const isSignedOut = info.signed_out || !info.signed_in;
             const isLimited = Boolean(info.limit_until && info.limit_until > now);
@@ -646,6 +651,84 @@ const diskSettingFields = [
     max: 500,
   },
 ] as const;
+
+function RunnerProgramsHeader({ runner, now }: { runner: Runner; now: number }) {
+  const queryClient = useQueryClient();
+  const check = useCheckRunner();
+  const [checkRequestedAt, setCheckRequestedAt] = useState<number | null>(null);
+  const [checkError, setCheckError] = useState<string | null>(null);
+  const checkedAt = runner.programs_checked_at;
+  const waitingForCheck =
+    checkRequestedAt !== null && (checkedAt === undefined || checkedAt <= checkRequestedAt);
+
+  useEffect(() => {
+    if (!waitingForCheck || !runner.online) return;
+    let tries = 0;
+    const id = window.setInterval(() => {
+      tries += 1;
+      void queryClient.invalidateQueries({ queryKey: keys.runners });
+      if (tries >= 8) {
+        window.clearInterval(id);
+      }
+    }, 2000);
+    return () => window.clearInterval(id);
+  }, [waitingForCheck, runner.online, queryClient]);
+
+  const handleCheck = async () => {
+    setCheckError(null);
+    const before = runner.programs_checked_at ?? 0;
+    try {
+      await check.mutateAsync(runner.id);
+      setCheckRequestedAt(before);
+    } catch (err) {
+      setCheckError(
+        errorMessage(err, {
+          rate_limited: t("agents.runners.checkCooldown"),
+        }),
+      );
+    }
+  };
+
+  return (
+    <div className="mt-4 border-t pt-4">
+      <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
+        <div className="flex min-w-0 flex-wrap items-baseline gap-x-2.5 gap-y-0.5">
+          <h3 className="font-medium text-sm">{t("agents.runners.programs")}</h3>
+          {checkedAt !== undefined && (
+            <span
+              className="text-muted-foreground text-xs tabular-nums"
+              title={formatDateTime(checkedAt)}
+            >
+              {now - checkedAt < 60_000
+                ? t("agents.runners.lastCheckedJustNow")
+                : t("agents.runners.lastChecked", { when: formatRelative(checkedAt, now) })}
+            </span>
+          )}
+        </div>
+        <Button
+          variant="outline"
+          size="sm"
+          disabled={!runner.online || check.isPending}
+          pending={check.isPending}
+          onClick={() => void handleCheck()}
+        >
+          {t("agents.runners.checkAgain")}
+        </Button>
+      </div>
+      {checkError ? (
+        <p className="mt-1.5 text-[var(--tag-red)] text-xs">{checkError}</p>
+      ) : !runner.online ? (
+        <p className="mt-1.5 text-muted-foreground text-xs">{t("agents.runners.checkOffline")}</p>
+      ) : (
+        waitingForCheck && (
+          <p className="mt-1.5 text-muted-foreground text-xs">
+            {t("agents.runners.checkRequested")}
+          </p>
+        )
+      )}
+    </div>
+  );
+}
 
 function RunnerDiskSection({ runner }: { runner: Runner }) {
   const clean = useCleanRunner();

@@ -110,6 +110,12 @@ services:
       - "kura.example.com:host-gateway"
 ```
 
+If something in front of Kura answers a running runner with `401` or `403` (without a Kura error code), the runner logs that something in front of Kura answered and keeps retrying with pauses growing up to 5 minutes.
+Running jobs continue and keep unsent steps on disk.
+`proxy_retry_hours` in `runner.json` (default `24`, range `0..8760`; `0` means never give up) limits how long the runner retries without a good answer from Kura.
+After that time it records `state/proxy_block.json`, writes once to the log what happened and what to do, and stays running without sending requests so a container restart policy does not loop; `kura runner status` shows the same message.
+One good answer from Kura resets the timer, and restarting `kura runner` by hand begins again.
+
 All runner state, clones, installed agent binaries, and sign-in files live inside the single volume mounted at `/data`.
 `builder-alice` holds only build copies and toolchain caches in `/work`, connects to `runner-alice` over `/run/kura-build`, and sits only on the internal network `alice-build-net`.
 `proxy-alice` runs `kura build-proxy` from the same image, mounts `/run/kura-proxy` shared only with `runner-alice`, and bridges `alice-build-net` (`internal: true`) to `alice-build-egress-net`.
@@ -145,13 +151,16 @@ Kura and `kura runner` never read, copy, or send a program's sign-in files.
 
 `kura runner status` checks installed programs and sign-in state without spending model tokens.
 When a program is installed and signed in, the runner also reads its available models without spending model tokens (Claude Code `stream-json` `initialize` control handshake, Codex app-server `model/list`, Antigravity `agy models`, OpenCode `opencode models --standalone`) and reports them with the program status (up to 200 entries, refreshed on the same sign-in check schedule rather than on every poll). An empty or broken model answer never marks the program as signed out.
-While running, the runner re-checks after any `signed_out` job end, every 10 minutes (with jitter) while any program is missing or signed out, and every 6 hours otherwise.
+While running, no restart is needed after signing in (including inside a container via `docker compose exec`).
+While any installed program is signed out, the runner watches for a change every few seconds—checking only file modification time and size without opening sign-in files, or running that program's own light status command where a system keychain may hold the sign-in—and runs the full check as soon as it sees a sign-in.
+You can also choose **Check again** on the Runners page in Kura, which shows when the runner last checked.
+Otherwise, the runner re-checks after any `signed_out` job end, every 10 minutes (with jitter) while a program is not installed or signed out, and every 6 hours when all programs are signed in.
 
 ## Folders
 
 The runner uses `KURA_RUNNER_DIR` when set (in the container: `/data/runner`), otherwise `<user config directory>/kura/runner`:
 
-- `runner.json` (mode `0600`): server address, runner token, name, runner ID (`runner_id`), optional `build_socket` (overrides `KURA_BUILD_SOCKET`), and local limits (`disk_limit_gb`, `worktree_days`, `build_disk_limit_gb`, `build_copy_hours`, `min_free_gb`).
+- `runner.json` (mode `0600`): server address, runner token, name, runner ID (`runner_id`), optional `build_socket` (overrides `KURA_BUILD_SOCKET`), and local limits (`disk_limit_gb`, `worktree_days`, `build_disk_limit_gb`, `build_copy_hours`, `min_free_gb`, `proxy_retry_hours`).
 - `repos/<name>.git`: bare clones owned by the runner; agent working copies never link to them.
 - `work/<KEY>-<id12>`: standalone git clone of the job branch with no remote configured, named by the issue key and the last 12 characters of the issue ID (talks use `talk-<id12>`; numbered retries append `-2`, `-3`, ...; review jobs append `-review`; unpushed folders moved aside because their identity record was missing or mismatched append `-old-<hex>`). The server and web interface show the issue key, never the folder name.
 - `jobs/<id>` (mode `0700`): per-job private directory removed when the job ends.
