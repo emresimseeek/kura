@@ -11,7 +11,7 @@ func (t *toolset) review() {
 	type reviewIn struct {
 		TaskID   string                  `json:"task_id" jsonschema:"key or ID of the task under review"`
 		Verdict  string                  `json:"verdict" jsonschema:"ok or changes"`
-		Findings []service.ReviewFinding `json:"findings,omitempty" jsonschema:"at most 20 items of {where, problem}; required when verdict is changes"`
+		Findings []service.ReviewFinding `json:"findings,omitempty" jsonschema:"{where, problem} (max 20, required for changes)"`
 	}
 	add(t, "review_task", changes, "Record the review verdict for the active review job. Only an active job key with reason review for this issue may call it.",
 		func(ctx context.Context, c *call, in reviewIn) (any, error) {

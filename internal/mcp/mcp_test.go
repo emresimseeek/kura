@@ -130,6 +130,11 @@ func each(t *testing.T, fn func(t *testing.T, w *world)) {
 			"action":        "add",
 			"verdict":       "ok",
 			"reason":        "Needed",
+			"to":            "agent",
+			"task":          "NOVA-1",
+			"text":          "Hello",
+			"answer":        "Yes",
+			"decision":      "approve",
 			"id":            must(s.AddTime(ctx, a, one.ID, service.TimeInput{Seconds: ptr(int64(60))}))(t).ID,
 		}
 		fn(t, w)
@@ -198,8 +203,10 @@ func TestEveryTool(t *testing.T) {
 		// With every right, each tool does its work. What deletes comes last.
 		slices.SortStableFunc(all, func(a, b *sdk.Tool) int { return last(a.Name) - last(b.Name) })
 		for _, tool := range all {
-			if tool.Name == "ask_question" || tool.Name == "mark_notifications_read" || tool.Name == "order_builds" || tool.Name == "propose_agent" {
-				continue // For agents only, see dedicated tests.
+			switch tool.Name {
+			case "ask_question", "mark_notifications_read", "order_builds", "propose_agent",
+				"answer_question", "decide_plan", "get_job_summary", "message_agent", "open_paths", "stop_agent_job":
+				continue // For agents or jobs only, see dedicated tests.
 			}
 			if text, ok := full.call(tool.Name, w.argsFor(tool)); !ok {
 				t.Errorf("%s says %s", tool.Name, text)
@@ -217,14 +224,14 @@ func (w *world) refuses(t *testing.T, tool *sdk.Tool, read, limited client) {
 		if strings.HasPrefix(tool.Name, "delete_") {
 			return // Not offered.
 		}
-		if text, ok := read.call(tool.Name, args); ok || !strings.Contains(text, "forbidden") {
+		if text, ok := read.call(tool.Name, args); ok || !strings.Contains(text, "forbidden") && !strings.Contains(text, "session_required") {
 			t.Errorf("a read key: %s says %s", tool.Name, text)
 		}
 	}
 	if len(args) > 0 && tool.Name != "search" && tool.Name != "mark_notifications_read" && !strings.HasSuffix(tool.Name, "_label") && tool.Name != "create_project" {
 		text, ok := limited.call(tool.Name, args)
 		// A change of several tasks says for each what is wrong with it.
-		if ok && tool.Name != "update_tasks" || !strings.Contains(text, "not_found") && !strings.Contains(text, "There is no project") && !strings.Contains(text, "No sprint has this ID") {
+		if ok && tool.Name != "update_tasks" || !strings.Contains(text, "not_found") && !strings.Contains(text, "There is no project") && !strings.Contains(text, "No sprint has this ID") && !(tool.Name == "message_agent" && strings.Contains(text, "forbidden")) {
 			t.Errorf("a key for another project: %s says %s", tool.Name, text)
 		}
 	}

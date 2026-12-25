@@ -101,7 +101,7 @@ func (t *toolset) asking() {
 		ForPerson   bool     `json:"for_person,omitempty" jsonschema:"only a person may answer this question"`
 		Withdraw    bool     `json:"withdraw,omitempty" jsonschema:"withdraw open one"`
 	}
-	add(t, "ask_question", adds, "Ask for a decision or plan approval (one open per task; answer appears in get_task).",
+	add(t, "ask_question", adds, "Ask for a decision or plan approval (one open per task).",
 		func(ctx context.Context, c *call, in ask) (any, error) {
 			d, p, err := c.task(ctx, in.TaskRef)
 			if err != nil {
@@ -143,10 +143,10 @@ func (t *toolset) asking() {
 		})
 	type ans struct {
 		TaskRef
-		Answer   string `json:"answer" jsonschema:"Answer text, or your opinion when passing on to a person"`
-		ToPerson bool   `json:"to_person,omitempty" jsonschema:"Pass this question on to a person with your opinion"`
+		Answer   string `json:"answer" jsonschema:"Answer or opinion"`
+		ToPerson bool   `json:"to_person,omitempty" jsonschema:"Pass on to a person"`
 	}
-	add(t, "answer_question", adds, "Answer an open question of an agent below you, or pass it on to a person with your opinion (to_person=true).",
+	add(t, "answer_question", adds, "Answer a lower agent's question, or pass it to a person.",
 		func(ctx context.Context, c *call, in ans) (any, error) {
 			d, p, err := c.task(ctx, in.TaskRef)
 			if err != nil {
@@ -165,9 +165,9 @@ func (t *toolset) asking() {
 	type planDec struct {
 		TaskRef
 		Decision string `json:"decision" jsonschema:"approve, send_back or pass_on"`
-		Note     string `json:"note,omitempty" jsonschema:"Optional note for approve; required for send_back and pass_on"`
+		Note     string `json:"note,omitempty" jsonschema:"Note (required for send_back/pass_on)"`
 	}
-	add(t, "decide_plan", adds, "Approve, send back, or pass on an open plan of an agent below you when the project sets agents_plans=above.",
+	add(t, "decide_plan", adds, "Decide a lower agent's plan (agents_plans=above).",
 		func(ctx context.Context, c *call, in planDec) (any, error) {
 			d, p, err := c.task(ctx, in.TaskRef)
 			if err != nil {

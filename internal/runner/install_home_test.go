@@ -71,7 +71,7 @@ func TestInstallWindowsPrograms(t *testing.T) {
 				"version":  "2.6.7",
 				"metadata": map[string]any{"package": "@opencode/cli"},
 			})
-		case "/npm/@opencode%2fcli-windows-x64/2.6.7":
+		case "/npm/@opencode%2fcli-windows-x64/2.6.7", "/npm/@opencode/cli-windows-x64/2.6.7":
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"dist": map[string]any{
 					"tarball":   srvURL + "/npm/opencode-win.tgz",

@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"net/http"
 
 	"github.com/emresimseeek/kura/internal/service"
 )
@@ -63,6 +64,9 @@ func registerTeam(r *router) {
 			Waits bool   `json:"waits,omitempty" doc:"Whether sender waits for a reply"`
 		}
 	}) (service.MessageAgentResult, error) {
+		if a.UserID == "" {
+			return service.MessageAgentResult{}, &service.Error{Status: http.StatusUnauthorized, Code: "unauthenticated", Message: "Sign in first"}
+		}
 		return r.s.MessageAgent(ctx, a, service.MessageAgentInput{To: in.Body.To, Task: in.Issue, Text: in.Body.Text, Waits: in.Body.Waits})
 	})
 

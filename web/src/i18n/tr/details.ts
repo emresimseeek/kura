@@ -511,4 +511,27 @@ export const details: Record<string, string> = {
     "Yalnızca yayımlanmış wiki sayfaları skill olarak işaretlenebilir",
   "Only published wiki pages can be approved as skills":
     "Yalnızca yayımlanmış wiki sayfaları skill olarak onaylanabilir",
+  "Could not read screenshot bytes": "Screenshot verisi okunamadı",
+  "Screenshot must be a valid PNG or JPEG image within size limits":
+    "Screenshot, boyut sınırları içinde geçerli bir PNG veya JPEG olmalı",
+  "Xyz must be between 0 and 1,000,000,000": "Xyz 0 ile 1.000.000.000 arasında olmalı",
+  "decision must be approve, send_back or pass_on":
+    "decision, approve, send_back ya da pass_on olmalı",
+  "Fallback program must be one of claude code, codex, antigravity or opencode":
+    "Fallback program, claude code, codex, antigravity ya da opencode olmalı",
+  "Fallback program and model must differ from the primary program and model":
+    "Fallback program ve model, birincil program ve modelden farklı olmalı",
+  "head_oid must be a commit SHA": "head_oid bir commit SHA olmalı",
+  "target_oid must be a commit SHA": "target_oid bir commit SHA olmalı",
+  "At most 50 agents may be listed in works_for_agents":
+    "works_for_agents içinde en fazla 50 agent listelenebilir",
+  "An agent cannot list itself in works_for_agents":
+    "Bir agent works_for_agents içinde kendini listeleyemez",
+  "Select active agents only": "Yalnızca aktif agent'ları seç",
+  "Duty must be auto, divides or works": "Duty, auto, divides ya da works olmalı",
+  "At most 500 paths may be reported": "En fazla 500 path bildirilebilir",
+  "Waiting: the runner needs Kura 2.2 or newer for this job, update it":
+    "Bekliyor: runner bu job için Kura 2.2 veya üzeri gerektiriyor, güncelleyin",
+  "The agent may not change this pull request now":
+    "Agent şu anda bu pull request'i değiştiremez",
 };

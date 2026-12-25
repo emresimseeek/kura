@@ -169,6 +169,7 @@ func (w *world) build() {
 	w.sql(`INSERT INTO agent_mcp_servers (id, owner_id, name, url, key_sealed, enabled, created_at, updated_at) VALUES (?, ?, 'docs', 'https://example.com/mcp', '', TRUE, 1, 1)`, w.ids["mcp-servers"], a.UserID)
 	w.ids["worktrees"] = store.NewID()
 	w.sql(`INSERT INTO runner_worktree_actions (id, runner_id, issue_key, branch, commits, action, state, requested_by, created_at, updated_at) VALUES (?, ?, ?, 'kura/NOVA-1', 1, 'push', 'queued', ?, 1, 1)`, w.ids["worktrees"], paired.Runner.ID, one.Key, a.UserID)
+	w.ids["git-actions"] = store.NewID()
 	nodeID, talkID, proposalID, plannedID, allowID, noteID, pinID, changeID := store.NewID(), store.NewID(), store.NewID(), store.NewID(), store.NewID(), store.NewID(), store.NewID(), store.NewID()
 	w.sql(`INSERT INTO team_nodes (id, project_id, role, agent_id, position, added_by, created_at, updated_at) VALUES (?, ?, 'Lead', ?, 0, ?, 1, 1)`, nodeID, p.ID, bot.User.ID, a.UserID)
 	w.sql(`INSERT INTO project_talks (id, project_id, agent_id, session, runner_id, program, created_at, updated_at) VALUES (?, ?, ?, '', ?, 'codex', 1, 1)`, talkID, p.ID, bot.User.ID, paired.Runner.ID)

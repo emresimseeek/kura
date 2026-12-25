@@ -99,6 +99,13 @@ const tools: Record<string, Words> = {
   merge_pull_request: ["change", "item"],
   review_task: ["change", "item"],
   propose_agent: ["create", "item"],
+  open_paths: ["change", "item"],
+  answer_question: ["write", "answer"],
+  decide_plan: ["change", "item"],
+  team_status: ["read", "issues"],
+  get_job_summary: ["read", "runs"],
+  stop_agent_job: ["stop", "agent"],
+  message_agent: ["write", "comment"],
 };
 
 /** Paths of the API that a key may call. Others are shown as they are. */
@@ -186,6 +193,7 @@ const paths: Record<string, Words> = {
   "PUT /usage": ["report", "tokens"],
   "POST /issues/{issue}/questions": ["write", "question"],
   "POST /questions/{id}/answer": ["write", "answer"],
+  "POST /issues/{issue}/agent-messages": ["write", "comment"],
   "POST /issues/{issue}/move": ["move", "item"],
   "POST /issues/{issue}/transfer": ["move", "item"],
   "POST /issues/{issue}/restore": ["restore", "item"],

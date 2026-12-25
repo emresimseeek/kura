@@ -679,7 +679,7 @@ type listTasks struct {
 	Release    terms          `json:"release,omitempty" jsonschema:"none/name/ID (needs project)"`
 	Parent     terms          `json:"parent,omitempty" jsonschema:"key/ID/none"`
 	AgentState terms          `json:"agent_state,omitempty" jsonschema:"needs_approval, queued, working, not_started, quiet, waiting, stopped, none"`
-	Fields     map[string]any `json:"custom_fields,omitempty" jsonschema:"name/ID: val/[]/null/{from,to,empty}; needs project"`
+	Fields     map[string]any `json:"custom_fields,omitempty" jsonschema:"name/ID filter; needs project"`
 	DueFrom    string         `json:"due_from,omitempty" jsonschema:"YYYY-MM-DD"`
 	DueTo      string         `json:"due_to,omitempty"`
 	NoDue      bool           `json:"no_due_date,omitempty"`
@@ -1283,7 +1283,7 @@ func (t *toolset) tasks() {
 
 	type getTask struct {
 		TaskRef
-		Include []string `json:"include,omitempty" jsonschema:"handover (newest note), handovers (all, newest first), comments, blockers, pages, code (pull requests, commits, builds)"`
+		Include []string `json:"include,omitempty" jsonschema:"handover, handovers, comments, blockers, pages, code"`
 	}
 	get := func(ctx context.Context, c *call, in getTask) (any, error) {
 		d, _, err := c.task(ctx, in.TaskRef)
@@ -1301,9 +1301,9 @@ func (t *toolset) tasks() {
 		Workspace string `json:"workspace,omitempty"`
 		Title     string `json:"title"`
 		PageID    string `json:"page_id,omitempty" jsonschema:"source wiki page"`
-		Template  string `json:"template,omitempty" jsonschema:"name/ID from get_project_standards; fills defaults and subtasks"`
+		Template  string `json:"template,omitempty" jsonschema:"template name/ID"`
 		taskFields
-		Plan []map[string]any `json:"plan,omitempty" jsonschema:"up to 50 subtasks below this, all or none; fields except project plus ref, parent (ref/key/none; default this), blocked_by (refs/keys)"`
+		Plan []map[string]any `json:"plan,omitempty" jsonschema:"max 50 subtasks: fields + ref, parent, blocked_by"`
 	}
 	add(t, "create_task", adds, "Create a task (search first). Give start_date, due_date, and required fields from get_project. Without status, complete=planned, incomplete=backlog (next says what to add). similar lists possible duplicates.",
 		func(ctx context.Context, c *call, in create) (any, error) {
@@ -1608,7 +1608,7 @@ func (t *toolset) tasks() {
 
 	type relate struct {
 		TaskRef
-		Relation string `json:"relation" jsonschema:"blocks, blocked_by, relates, duplicates, duplicated_by, subtask (target becomes child)"`
+		Relation string `json:"relation" jsonschema:"blocks, blocked_by, relates, duplicates, duplicated_by, subtask"`
 		Target   string `json:"target_task_id" jsonschema:"key/ID"`
 	}
 	add(t, "create_task_relation", changes, "Relate task_id <relation> target_task_id. duplicates finishes task_id; duplicated_by finishes target.",

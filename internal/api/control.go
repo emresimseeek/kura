@@ -3,6 +3,7 @@ package api
 import (
 	"cmp"
 	"context"
+	"net/http"
 
 	"github.com/emresimseeek/kura/internal/service"
 )
@@ -44,6 +45,9 @@ func registerControl(r *router) {
 			Note     string `json:"note,omitempty" doc:"Optional for approve; required for send_back and pass_on"`
 		}
 	}) (service.Question, error) {
+		if a.UserID == "" {
+			return service.Question{}, &service.Error{Status: http.StatusUnauthorized, Code: "unauthenticated", Message: "Sign in first"}
+		}
 		return r.s.DecidePlanByIDAsAgent(ctx, a, in.ID, in.Body.Decision, in.Body.Note)
 	})
 

@@ -696,4 +696,28 @@ var fieldTypes = map[string]string{
 
 	"IssueError.source_id": "id|null", "IssueError.source_name": "string", "IssueError.fingerprint": "string",
 	"IssueError.count": "int", "IssueError.first_at": "time", "IssueError.last_at": "time",
+
+	"AgentSetup.fallback_model": "string", "AgentSetup.fallback_effort": "string", "AgentSetup.fallback_signed_out": "boolean",
+
+	"AgentProposal.fallback_program": "string", "AgentProposal.fallback_model": "string",
+	"AgentProposal.fallback_effort": "string", "AgentProposal.fallback_signed_out": "boolean",
+
+	"JobSummary.job_id": "id", "JobSummary.state": "string", "JobSummary.empty": "boolean",
+	"JobSummary.pull_request.state": "string", "JobSummary.pull_request.build_state": "string",
+	"JobSummary.code.commits": "int", "JobSummary.code.files_changed": "int",
+	"JobSummary.code.lines_added": "int", "JobSummary.code.lines_removed": "int",
+	"JobSummary.issues.items.status_from": "string", "JobSummary.issues.items.status_to": "string",
+	"JobSummary.issues.total": "int", "JobSummary.issues.more": "int", "JobSummary.issues.hidden": "int",
+	"JobSummary.comments.items.target_key": "string", "JobSummary.comments.items.target_text": "string",
+	"JobSummary.comments.items.project_key": "string",
+	"JobSummary.comments.total": "int", "JobSummary.comments.more": "int", "JobSummary.comments.hidden": "int",
+	"JobSummary.pages.items.project_key": "string",
+	"JobSummary.pages.total": "int", "JobSummary.pages.more": "int", "JobSummary.pages.hidden": "int",
+	"JobSummary.brain.items.target": "string",
+	"JobSummary.brain.total": "int", "JobSummary.brain.more": "int", "JobSummary.brain.hidden": "int",
+	"JobSummary.builds.total": "int", "JobSummary.builds.items.command": "string",
+	"JobSummary.builds.items.state": "string", "JobSummary.builds.items.exit_code": "int|null",
+	"JobSummary.builds.more": "int",
+	"JobSummary.tokens_used": "int", "JobSummary.cache_read_tokens": "int", "JobSummary.work_ms": "int",
+	"JobSummary.open_ends.count": "int", "JobSummary.open_ends.detail": "string",
 }

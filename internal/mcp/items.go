@@ -289,7 +289,7 @@ func (t *toolset) items() {
 		either
 		Stop bool `json:"stop,omitempty"`
 	}
-	add(t, "watch", adds, "Watch or unwatch task/page notifications (created, commented, assigned already watched).",
+	add(t, "watch", adds, "Watch or unwatch task/page notifications.",
 		func(ctx context.Context, c *call, in follow) (any, error) {
 			if err := c.taskOrPage(ctx, in.either); err != nil {
 				return nil, err
@@ -301,7 +301,7 @@ func (t *toolset) items() {
 		Kind string `json:"kind" jsonschema:"page, sprint, release, filter, page_template, time_entry, file"`
 		ID   string `json:"id" jsonschema:"ID"`
 	}
-	add(t, "delete_item", deletes, "Delete item (only when asked). Pages go to trash with children; others delete permanently (sprint/release tasks stay).",
+	add(t, "delete_item", deletes, "Delete item (pages go to trash; others permanent).",
 		func(ctx context.Context, c *call, in remove) (any, error) {
 			fn := removals[in.Kind]
 			if fn == nil {

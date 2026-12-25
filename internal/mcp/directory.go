@@ -284,7 +284,7 @@ func (t *toolset) directory() {
 		Project   string `json:"project" jsonschema:"key/name/ID"`
 		Workspace string `json:"workspace,omitempty"`
 	}
-	add(t, "get_project", reads, "Project details: for_agents, statuses, transitions, types/requirements, custom fields, members, open sprints, planned releases.",
+	add(t, "get_project", reads, "Project details, statuses, types, fields, members, sprints, releases.",
 		func(ctx context.Context, c *call, in get) (any, error) {
 			p, err := c.project(ctx, in.Project, in.Workspace)
 			if err != nil {
@@ -379,7 +379,7 @@ func (t *toolset) directory() {
 		inWorkspace
 		Label string `json:"label" jsonschema:"name/ID"`
 	}
-	add(t, "delete_label", deletes, "Delete workspace label from all tasks/pages (use detach_label_from_task for one).",
+	add(t, "delete_label", deletes, "Delete label from all tasks/pages.",
 		func(ctx context.Context, c *call, in dropLabel) (any, error) {
 			w, err := c.workspace(ctx, in.Workspace)
 			if err != nil {

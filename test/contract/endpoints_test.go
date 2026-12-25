@@ -420,6 +420,7 @@ var endpoints = []endpoint{
 	{method: "GET", path: "/projects/{id}/jobs", area: open, answer: "JobsPage", flow: "TestRunnersAndBrain"},
 	{method: "GET", path: "/issues/{issue}/jobs", area: open, answer: "AgentJob[]", flow: "TestRunnersAndBrain"},
 	{method: "GET", path: "/jobs/{id}", area: open, answer: "AgentJob", flow: "TestRunnersAndBrain"},
+	{method: "GET", path: "/jobs/{id}/summary", area: open, answer: "JobSummary", flow: "TestRunnersAndBrain"},
 	{method: "GET", path: "/jobs/{id}/steps", area: open, answer: "JobStep[]", flow: "TestRunnersAndBrain"},
 	{method: "POST", path: "/jobs/{id}/message", area: open, answer: "AgentJob", flow: "TestRunnersAndBrain"},
 	{method: "POST", path: "/jobs/{id}/stop", area: open, answer: "AgentJob", flow: "TestRunnersAndBrain"},
@@ -458,6 +459,7 @@ var endpoints = []endpoint{
 	{method: "POST", path: "/runner/jobs/{id}/end", area: open, answer: "{}", flow: "TestRunnersAndBrain"},
 	{method: "POST", path: "/runner/jobs/{id}/git", area: open, answer: "{token: id, expires_at: time}", flow: "TestRunnersAndBrain"},
 	{method: "POST", path: "/runner/jobs/{id}/pull-request", area: open, answer: "{number: int, url: id}", flow: "TestRunnersAndBrain"},
+	{method: "POST", path: "/runner/jobs/{id}/screenshot", area: open, answer: "{}", flow: "TestRunnersAndBrain"},
 	{method: "POST", path: "/runner/worktrees/{id}/git", area: open, answer: "{token: id, expires_at: time}", flow: "TestRunnersAndBrain"},
 	{method: "POST", path: "/runner/worktrees/{id}/result", area: open, answer: "{}", flow: "TestRunnersAndBrain"},
 

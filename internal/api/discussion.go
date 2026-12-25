@@ -313,6 +313,9 @@ func registerIssueActions(r *router) {
 			ToPerson bool   `json:"to_person,omitempty" doc:"Pass the question on to a person"`
 		}
 	}) (service.Question, error) {
+		if a.UserID == "" {
+			return service.Question{}, &service.Error{Status: http.StatusUnauthorized, Code: "unauthenticated", Message: "Sign in first"}
+		}
 		return r.s.AnswerQuestionByIDAsAgent(ctx, a, in.ID, in.Body.Answer, in.Body.ToPerson)
 	})
 	route(r, "POST", "/questions/{id}/withdraw", "Take a question back", func(ctx context.Context, a service.Actor, in *IDPath) (service.Question, error) {
