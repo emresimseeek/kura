@@ -153,9 +153,25 @@ type reminder struct {
 	RuleEnabled *bool   `db:"rule_enabled"`
 	RuleProject *string `db:"rule_projects"`
 	// Changed is when the issue last got a due date or an assignee.
-	Changed  int64 `db:"changed"`
-	Reminded bool  `db:"reminded"`
-	Overdue  bool  `db:"overdue"`
+	Changed int64 `db:"changed"`
+}
+
+const remindDueSQL = `SELECT i.id AS issue_id, i.project_id, p.workspace_id, i.due_date, u.id AS user_id, u.time_zone,
+			COALESCE(n.due_reminder_minutes, ?) AS minutes, n.kinds, r.enabled AS rule_enabled, r.project_ids AS rule_projects,
+			COALESCE((SELECT MAX(c.created_at) FROM events c WHERE c.issue_id = i.id AND c.via <> 'import'
+				AND (c.kind = 'issue.created' OR c.field IN ('due_date', 'assignee_id'))), 0) AS changed
+		FROM issues i JOIN projects p ON p.id = i.project_id
+		JOIN workspace_members wm ON wm.workspace_id = p.workspace_id
+		JOIN users u ON u.id = wm.user_id
+		LEFT JOIN notification_settings n ON n.user_id = u.id
+		LEFT JOIN notification_rules r ON r.user_id = u.id AND r.workspace_id = p.workspace_id
+		WHERE i.due_date >= ? AND i.due_date <= ? AND i.resolved_at IS NULL AND i.archived_at IS NULL AND i.deleted_at IS NULL AND p.archived_at IS NULL
+			AND u.kind = 'human' AND u.disabled_at IS NULL
+			AND (i.assignee_id = u.id OR EXISTS (SELECT 1 FROM watchers w WHERE w.user_id = u.id AND w.issue_id = i.id))
+		ORDER BY i.id, u.id`
+
+func remindDueArgs(first, last string) []any {
+	return []any{defaultDueReminder, first, last}
 }
 
 // RemindDue tells the assignee and the watchers of open issues that the due
@@ -179,23 +195,8 @@ func (s *Service) RemindDue(ctx context.Context) error {
 	}
 	first := now.Add(-overdueWindow - 48*time.Hour).UTC().Format(time.DateOnly)
 	last := now.Add(time.Duration(max(lead, defaultDueReminder))*time.Minute + 24*time.Hour).UTC().Format(time.DateOnly)
-	const told = `EXISTS (SELECT 1 FROM events e JOIN notifications x ON x.event_id = e.id
-		WHERE e.issue_id = i.id AND e.kind = ? AND e.new_value = i.due_date AND x.user_id = u.id)`
 	var rows []reminder
-	if err := q.Select(ctx, &rows, `SELECT i.id AS issue_id, i.project_id, p.workspace_id, i.due_date, u.id AS user_id, u.time_zone,
-			COALESCE(n.due_reminder_minutes, ?) AS minutes, n.kinds, r.enabled AS rule_enabled, r.project_ids AS rule_projects,
-			COALESCE((SELECT MAX(c.created_at) FROM events c WHERE c.issue_id = i.id AND c.via <> 'import'
-				AND (c.kind = 'issue.created' OR c.field IN ('due_date', 'assignee_id'))), 0) AS changed,
-			`+told+` AS reminded, `+told+` AS overdue
-		FROM issues i JOIN projects p ON p.id = i.project_id
-		JOIN workspace_members wm ON wm.workspace_id = p.workspace_id
-		JOIN users u ON u.id = wm.user_id
-		LEFT JOIN notification_settings n ON n.user_id = u.id
-		LEFT JOIN notification_rules r ON r.user_id = u.id AND r.workspace_id = p.workspace_id
-		WHERE i.due_date >= ? AND i.due_date <= ? AND i.resolved_at IS NULL AND i.archived_at IS NULL AND i.deleted_at IS NULL AND p.archived_at IS NULL
-			AND u.kind = 'human' AND u.disabled_at IS NULL
-			AND (i.assignee_id = u.id OR EXISTS (SELECT 1 FROM watchers w WHERE w.user_id = u.id AND w.issue_id = i.id))
-		ORDER BY i.id, u.id`, defaultDueReminder, "issue.due", "issue.overdue", first, last); err != nil {
+	if err := q.Select(ctx, &rows, remindDueSQL, remindDueArgs(first, last)...); err != nil {
 		return err
 	}
 	audiences := map[string]map[string]bool{}
@@ -239,10 +240,10 @@ func (r reminder) due(now time.Time, since int64) string {
 	isNew := func(from time.Time) bool { return max(from.UnixMilli(), r.Changed) > since }
 	switch {
 	case !now.Before(end):
-		if !r.Overdue && isNew(end) && now.Before(end.Add(overdueWindow)) {
+		if isNew(end) && now.Before(end.Add(overdueWindow)) {
 			return "issue.overdue"
 		}
-	case !now.Before(begin) && !r.Reminded && isNew(begin):
+	case !now.Before(begin) && isNew(begin):
 		return "issue.due"
 	}
 	return ""
