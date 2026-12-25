@@ -31,6 +31,18 @@ type queuedInput struct {
 	text string
 }
 
+const maxConflictTurns = 2
+
+const emptyDoneDetail = "Done without changes to code"
+
+func conflictTurnPrompt(issueKey, branch string, files []string) string {
+	list := strings.Join(files, ", ")
+	if list == "" {
+		list = "one or more files"
+	}
+	return fmt.Sprintf("Another commit was pushed to %s for %s while you worked, and merging it produced conflicts in: %s.\nResolve the conflict markers in the working tree carefully without losing the other changes, then answer with a short summary and a Commit: line.", branch, issueKey, list)
+}
+
 type runningJob struct {
 	runner   *Runner
 	job      Job
@@ -51,6 +63,8 @@ type runningJob struct {
 	queuedInputs       []queuedInput
 	finishing          bool
 	closingTurn        bool
+	madeCommit         bool
+	conflictTurns      int
 	deferredDefaultOID string
 	sentUsage          []program.Usage
 
@@ -711,6 +725,20 @@ func (j *runningJob) execute(jobDir string) (EndRequest, bool) {
 					if errors.Is(err, repo.ErrTamperedWorktree) {
 						turnPushErr = err
 						j.requestStop(stopServer, err.Error())
+					} else if isFinalMain && errors.Is(err, repo.ErrConflicts) && j.conflictTurns < maxConflictTurns {
+						if reason, _ := j.stopInfo(); reason == stopNone && jobDeadline.Sub(j.runner.now()) >= 30*time.Second {
+							_, files := j.runner.worktreeConflicts(j.job.Issue.Key)
+							sendCtx, sendCancel := context.WithTimeout(j.ctx, 15*time.Second)
+							_, sendErr := session.Send(sendCtx, conflictTurnPrompt(j.job.Issue.Key, j.job.Repo.Branch, files))
+							sendCancel()
+							if sendErr == nil {
+								j.conflictTurns++
+								j.recordStep(StepStatus, "Conflict turn started", strings.Join(files, ", "), j.runner.now(), 0)
+								continue
+							}
+						}
+						turnPushErr = err
+						startFinish()
 					} else if errors.Is(err, repo.ErrConflicts) || isFinalMain {
 						turnPushErr = err
 						startFinish()
@@ -897,6 +925,11 @@ func (j *runningJob) execute(jobDir string) (EndRequest, bool) {
 		outcome = OutcomeFailed
 		endDetail = turnPushErr.Error()
 	}
+	if outcome == OutcomeDone && j.job.Repo != nil && !j.isReview() && endDetail == "" {
+		if j.doneWithoutCodeChanges() {
+			endDetail = emptyDoneDetail
+		}
+	}
 	return EndRequest{
 		Attempt:   j.job.Attempt,
 		Outcome:   outcome,
@@ -939,6 +972,10 @@ func (j *runningJob) commitLocalOnStop() {
 		return
 	}
 	if com.Committed {
+		j.stateMu.Lock()
+		j.madeCommit = true
+		j.recordCreatedCommitLocked(com.HeadOID)
+		j.stateMu.Unlock()
 		j.runner.clearWorktreeConflicts(j.job.Issue.Key)
 		j.recordStep(StepStatus, "Committed "+shortOID(com.HeadOID), msg, j.runner.now(), 0)
 	}
@@ -1157,6 +1194,10 @@ func (j *runningJob) prepareRepo() (string, error) {
 		if err := j.integrateTarget(res.RemoteOID, j.job.Repo.Branch, true); err != nil {
 			return "", err
 		}
+	} else if res.Reused && res.FastForwardDefault && res.DefaultOID != "" {
+		if err := j.integrateTarget(res.DefaultOID, j.job.Repo.DefaultBranch, false); err != nil {
+			return "", err
+		}
 	}
 	if _, openConflicts := j.runner.worktreeConflicts(j.job.Issue.Key); len(openConflicts) > 0 {
 		if j.job.Repo.MergeDefault && res.DefaultOID != "" {
@@ -1205,6 +1246,12 @@ func (j *runningJob) integrateTarget(targetOID, label string, isRemoteJobBranch 
 	} else {
 		if intRes.ResolvedConflicts {
 			j.runner.clearWorktreeConflicts(j.job.Issue.Key)
+		}
+		if intRes.Merged && !isRemoteJobBranch {
+			j.stateMu.Lock()
+			j.madeCommit = true
+			j.recordCreatedCommitLocked(intRes.HeadOID)
+			j.stateMu.Unlock()
 		}
 		if isRemoteJobBranch {
 			j.stateMu.Lock()
@@ -1259,6 +1306,10 @@ func (j *runningJob) commitAndMaybePush(isFinal bool) error {
 		return err
 	}
 	if committed.Committed {
+		j.stateMu.Lock()
+		j.madeCommit = true
+		j.recordCreatedCommitLocked(committed.HeadOID)
+		j.stateMu.Unlock()
 		j.runner.clearWorktreeConflicts(j.job.Issue.Key)
 		j.recordStep(StepStatus, "Committed "+shortOID(committed.HeadOID), msg, j.runner.now(), 0)
 	}
@@ -1396,6 +1447,38 @@ func (j *runningJob) pushAndPR(isFinal bool) error {
 	return j.openPR(res.HeadOID)
 }
 
+func (j *runningJob) recordCreatedCommitLocked(oid string) {
+	if oid == "" || slices.Contains(j.state.CreatedCommits, oid) {
+		return
+	}
+	j.state.CreatedCommits = append(j.state.CreatedCommits, oid)
+	if len(j.state.CreatedCommits) > 100 {
+		j.state.CreatedCommits = j.state.CreatedCommits[len(j.state.CreatedCommits)-100:]
+	}
+}
+
+func (j *runningJob) doneWithoutCodeChanges() bool {
+	j.stateMu.Lock()
+	made := j.madeCommit
+	prNum := j.state.PRNumber
+	prURL := j.state.PRURL
+	lastPushed := j.state.LastPushedOID
+	baseOID := j.state.BaseOID
+	j.stateMu.Unlock()
+	if made || prNum != 0 || prURL != "" || lastPushed != "" {
+		return false
+	}
+	if j.job.Repo != nil && baseOID != "" {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		headOID, err := j.runner.repo.BranchHead(ctx, j.job.Repo.Name, j.job.Issue.Key, j.job.Repo.Branch, j.job.Repo.DefaultBranch)
+		if err != nil || headOID != baseOID {
+			return false
+		}
+	}
+	return true
+}
+
 func (j *runningJob) openPR(headOID string) error {
 	body := j.textBuf.LastAnswer()
 	if body == "" {
@@ -1407,10 +1490,14 @@ func (j *runningJob) openPR(headOID string) error {
 	title := singleLine(j.job.Issue.Key+" "+j.job.Issue.Title, 256)
 	body = j.redactor.Scrub(truncateUTF8(body, 16<<10))
 
+	j.stateMu.Lock()
+	commits := slices.Clone(j.state.CreatedCommits)
+	j.stateMu.Unlock()
 	req := PullRequestRequest{
 		Attempt: j.job.Attempt,
 		Branch:  j.job.Repo.Branch,
 		Head:    headOID,
+		Commits: commits,
 		Title:   title,
 		Body:    body,
 	}

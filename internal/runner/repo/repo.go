@@ -176,7 +176,10 @@ type PrepareResult struct {
 	RemoteOID string
 	// BaseOID is the commit the branch started from (RemoteOID if remote existed, else DefaultOID).
 	BaseOID string
-	Reused  bool
+	// FastForwardDefault is true when a reused branch has no remote branch and no commits
+	// beyond an older default branch commit, so the caller should fast-forward it.
+	FastForwardDefault bool
+	Reused             bool
 }
 
 // Prepare syncs the runner's bare repository safely and creates or validates work/<issueKey>.
@@ -277,7 +280,14 @@ func (m *Manager) Prepare(ctx context.Context, req PrepareRequest) (PrepareResul
 					return res, err
 				}
 			}
+		} else if remoteOID == "" {
+			if defOID, ok, err := m.revParseCommit(ctx, repoPath, defaultRef); err == nil && ok && localOID != defOID {
+				if anc, err := m.isAncestor(ctx, repoPath, localOID, defOID); err == nil && anc {
+					res.FastForwardDefault = true
+				}
+			}
 		}
+		m.refreshWorktreeDefaultRef(ctx, repoPath, wtPath, req.DefaultBranch)
 		res.Reused = true
 		return res, nil
 	}
@@ -294,6 +304,16 @@ func (m *Manager) Prepare(ctx context.Context, req PrepareRequest) (PrepareResul
 			// Local branch has unpushed commits on top of the remote branch; keep it.
 		default:
 			return res, fmt.Errorf("%w: local and remote %s have diverged", ErrRemoteMoved, req.Branch)
+		}
+	case hasLocal && remoteOID == "":
+		// A branch with no own commits starts on the newest default branch commit.
+		if defOID, ok, err := m.revParseCommit(ctx, repoPath, defaultRef); err == nil && ok && localOID != defOID {
+			if anc, err := m.isAncestor(ctx, repoPath, localOID, defOID); err == nil && anc {
+				if _, _, err := m.gitRun(ctx, gitOpts{gitDir: repoPath, emptyHome: m.emptyHome}, "update-ref", localBranchRef, defOID, localOID); err != nil {
+					return res, err
+				}
+				res.BaseOID = defOID
+			}
 		}
 	case !hasLocal && remoteOID != "":
 		remoteBranchOID, ok, err := m.revParseCommit(ctx, repoPath, remoteRef)
@@ -321,18 +341,23 @@ func (m *Manager) Prepare(ctx context.Context, req PrepareRequest) (PrepareResul
 		_ = os.RemoveAll(wtPath)
 		return res, err
 	}
+	// Provide the default branch locally in every worktree so git diff <default>...HEAD works offline.
+	m.refreshWorktreeDefaultRef(ctx, repoPath, wtPath, req.DefaultBranch)
 	// Strip the local remote reference so the agent's copy points nowhere.
 	wtGitDir := filepath.Join(wtPath, ".git")
-	if req.ReadOnly {
-		// Provide the default branch locally so diffs work offline without keeping origin.
-		_, _, _ = m.gitRun(ctx, gitOpts{
-			gitDir:    wtGitDir,
-			allowFile: true,
-			emptyHome: m.emptyHome,
-		}, "fetch", "--no-tags", "--", repoPath, "refs/remotes/origin/"+req.DefaultBranch+":refs/heads/"+req.DefaultBranch)
-	}
 	_, _, _ = m.gitRun(ctx, gitOpts{gitDir: wtGitDir, emptyHome: m.emptyHome}, "remote", "remove", "origin")
 	return res, nil
+}
+
+// refreshWorktreeDefaultRef refreshes refs/heads/<defaultBranch> inside wtPath from
+// the runner's bare repository so offline diffs against the default branch stay current.
+func (m *Manager) refreshWorktreeDefaultRef(ctx context.Context, repoPath, wtPath, defaultBranch string) {
+	wtGitDir := filepath.Join(wtPath, ".git")
+	_, _, _ = m.gitRun(ctx, gitOpts{
+		gitDir:    wtGitDir,
+		allowFile: true,
+		emptyHome: m.emptyHome,
+	}, "fetch", "--no-tags", "--", repoPath, "+refs/remotes/origin/"+defaultBranch+":refs/heads/"+defaultBranch)
 }
 
 // ReopenExisting validates an existing work directory on restart when the remote is unreachable.

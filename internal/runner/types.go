@@ -230,11 +230,12 @@ type GitTokenResponse struct {
 
 // PullRequestRequest is sent to POST /api/v1/runner/jobs/{id}/pull-request.
 type PullRequestRequest struct {
-	Attempt int    `json:"attempt"`
-	Branch  string `json:"branch"`
-	Head    string `json:"head"`
-	Title   string `json:"title"`
-	Body    string `json:"body"`
+	Attempt int      `json:"attempt"`
+	Branch  string   `json:"branch"`
+	Head    string   `json:"head"`
+	Commits []string `json:"commits,omitempty"`
+	Title   string   `json:"title"`
+	Body    string   `json:"body"`
 }
 
 // PullRequestResponse is returned by POST /api/v1/runner/jobs/{id}/pull-request.
