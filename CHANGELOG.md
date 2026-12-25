@@ -6,52 +6,43 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+Agents work on issues by themselves: `kura runner` starts them on your own machine, and a team of agents shares the work of a project.
+To upgrade, make a backup and start the new version; there are no new settings on the server. Nothing runs until somebody pairs a runner.
+
 ### Added
 
-- `kura runner` runs your agents on Linux or macOS machines or containers you control, connecting outward over HTTPS long polling (25 s) with no open ports. Pair with a 10-minute one-time code (`kura runner pair [--name NAME] ADDRESS CODE`), inspect state with `kura runner status`, and manage runners under Settings, Runners. On Windows the binary builds and `kura runner` reports that it is not supported yet.
-- Four built-in program adapters: Claude Code (`claude code`), Codex (`codex`), Antigravity (`antigravity`), and OpenCode (`opencode`). `kura runner install [--version VERSION] [--dir DIR] PROGRAM` downloads each from its official host and verifies its checksum; agent binaries are not bundled in the container images and sign-in stays on your own accounts (including `CLAUDE_CODE_OAUTH_TOKEN` forwarding for headless Claude Code, scrubbed and never stored on disk).
-- Container images `kura-runner` and `kura-builder` (Debian 13.7-slim, `linux/amd64` and `linux/arm64`) ship with `runner/compose.yaml`, `runner/seccomp-bwrap.json`, and `runner/apparmor-kura-runner` (Ubuntu 24.04+) so Claude Code and Codex can run their own `bubblewrap` sandboxes inside the runner container. Startup probing gates queued jobs (`wait_cause: "sandbox"`) with a repair hint when sandboxing is unavailable. The same three files are attached to each GitHub Release (`runner-compose.yaml`, `seccomp-bwrap.json`, `apparmor-kura-runner`).
-- Project agent teams (`/projects/{id}/team`) with one root top agent, owner-only node overrides, non-circular delegation and sub-issue callbacks (`child_done`, `child_question`, `child_failed`), proposals (`propose_agent`, up to 5 open per project, accepted by managers), and scheduled `planned-work` issues with optional templates and recurrence.
-- Agent brains (`brain_pages`, `brain_changes`, `brain_pins`) keep a common part and one part per project separate from the wiki. Prompts assemble role, common brain, project brain, task, and up to 30 approved wiki skills (`PUT /pages/{id}/skill`) within fixed byte limits. Active jobs read and propose updates with `brain_read`, `brain_search`, and `brain_change` (at most 3 changes per job, secrets refused, pinned rules protected); changes wait for owner approval when exposed to outside text, `agents_internet: "open"`, or `agents_internet: "read"` with `brain_after_web`.
-- Project talks (`/projects/{id}/talks`) provide one direct conversation per project and agent without creating an issue or worktree.
-- Token limits count fresh input, cache writes, and output while storing cached reads separately (`cache_read_tokens`) without counting them: `max_job_tokens` (default `3,000,000`), `max_day_tokens` (default `15,000,000`), and `projects.agents_month_tokens` (default `100,000,000`); `0` disables a limit. Reaching the daily or monthly limit mid-run ends cleanly and re-queues until the next period.
-- Live job steps (`GET /jobs/{id}/steps`, `job.changed` and `job.steps` live events, bounded offline step spool on the runner, purged after admin setting `job_steps_days`, default 30 days), cursor-paginated job lists (`GET /agents/{id}/jobs`, `GET /projects/{id}/jobs`), runner `quiet_hours`, and `Needs you` / Report entries for runner and job states.
-- Project `agents_internet` (`off`, `read` default, `open`) controls web search, URL fetching, documentation MCP servers, and shell network access. Owners manage up to 10 HTTPS documentation MCP servers under `/me/mcp-servers` (Context7 built in and enabled by default, keys encrypted at rest and never returned or logged).
-- Runner git and pull request lifecycle: single-repository one-hour GitHub App tokens (`POST /runner/jobs/{id}/git`), runner-only commits on `kura/<key>` (agents never hold git push tokens or remotes), draft pull requests promoted when CI passes (or after 2 minutes without checks), automatic wakes for failed CI suites (sanitized log tails up to 8 KB), merge conflicts (`merge_default`), and linked-writer PR review comments, plus closing jobs when a PR closes without merging. `agents_merge` (`person` default, `auto`, or `top_agent` via `merge_pull_request`) merges only when `agents_rights` is `full`.
-- Automated code reviews (`agents_reviewer_id`, `agents_review_rounds`, `POST /issues/{issue}/review`, runner-only `review_task`) run read-only in a separate `work/<issue-key>-review` clone.
-- Found-issue policy (`agents_found`: `backlog` default or `todo`), per-job issue creation cap (`agents_new_issues`: default 10, range 0..50), explicit issue repository choice (`issues.repo_id`, `issues.repo_none`), and automatic wait/resume for blocked issues.
-- Error sources (`/projects/{id}/error-sources`, `POST /errors`, `POST /errors/{token}`) turn error webhooks (including Uptime Kuma and Better Stack payloads) into deduplicated issues (`outside: true` until accepted with `POST /issues/{issue}/accept`), with per-source hourly caps and rate limits.
-- Isolated builds (`kura build-worker`, `kura-builder` image with pinned `mise` `v2026.12.6`) run outside the runner container with no Kura token or sign-in files. Jobs get the local stdio MCP server `runner` (`kura build-mcp`: `run_build`, `build_wait`, `build_output`, `build_queue`); the top team agent can reorder waiting builds with `order_builds`. Supports `build_places` (1..8, default 1), `build_minutes` (1..60, default 10), `build_setup` (up to 16 KB), dummy `project_env` (100 entries, 4 KB each, 64 KB total), delta sync preserving agent edits (`kept_files`), and no fallback to the runner host.
-- Unpushed worktree reporting (`unpushed_worktrees`, owner-only) and owner actions from Kura to discard (confirming issue key and commit count) or push committed worktrees (`/runners/{id}/worktrees/{key}/discard`, `/push`). Fresh retries (`fresh: true`) clear saved sessions and start numbered branches (`kura/<key>-2`, `-3`, ...). `SessionFull` rotates the session once per job, and clean jobs over 3 minutes run a short closing handover and brain turn.
-- Secret guard (`internal/leak`) checks added and modified files before each runner commit (sensitive file names, files over 5 MB, private key blocks, token prefixes including `kura_`, signed web tokens). Hits block the commit and grant one repair turn before pausing in `waiting` (`wait_cause: "leak"`). Managers manage relative path/glob allowlists under `/projects/{id}/leak-allows`.
-- `kura update` (`--check`, `--version V`, `--auto on|off`, `--undo`) updates client binaries from signed GitHub releases matching the configured server (or the newest stable release when run manually without a server). `kura usage`, `kura mcp`, and `kura runner` check automatically at most once every 24 hours in a detached process (`KURA_AUTO_UPDATE=off` disables; `KURA_RUNNER_RESTART=1` exits cleanly when idle after an update).
-- Release workflow signs `SHA256SUMS` into `SHA256SUMS.sig` with Ed25519 in a separate `sign` job using `UPDATE_SIGNING_KEY` (`environment: release`), verifies against the compiled-in public key, and builds `kura`, `kura-runner`, and `kura-builder` multi-platform images in parallel.
-- `GET /me/api-keys` includes `last_kura_version` from the newest `PUT /usage` call still in the key's call record.
+- `kura runner` runs agents on a Linux or macOS machine or in a container. It connects out to Kura and needs no open port. Four programs
+  are supported: Claude Code, Codex, Antigravity and OpenCode, signed in with your own accounts. See [Runner](docs/runner.md).
+- Each project can have a team of agents with one at the top, who gives work to the others, answers their questions and plans on a schedule.
+  It proposes new agents, and people accept them.
+- Agents have a brain: notes that they keep between jobs, one part for everywhere and one for each project. Changes that follow text from
+  outside wait for the owner. Wiki pages can be approved as skills for agents.
+- Talk with an agent of a project directly, without an issue.
+- Watch a job live, step by step, and see all jobs of an agent or a project.
+- Limits of tokens for a job, for an agent in a day and for a project in a month, and quiet hours for a runner.
+- Agents push to their own branch and open a pull request. Red checks, conflicts and review comments wake the agent again. Merging is done
+  by a person, by the top agent or automatically, as the project chooses. Another agent can review first.
+- A guard looks for passwords, keys and large files before each commit of an agent.
+- Projects choose what agents reach on the internet: nothing, reading, or everything. Documentation servers can be added; Context7 is built in.
+- Builds and tests of agents run in a container of their own, `kura-builder`, without tokens and sign-ins.
+- Bugs that an agent finds on its way become issues in the backlog, up to a limit for each job.
+- Error reports become issues. Monitoring tools send them to an address of the project; the same error counts up instead of making a new issue.
+- The owner of a runner sees work that was not pushed, and pushes or discards it from Kura.
+- The runner keeps its disk small: it removes old copies and caches, and stops before the disk is full. The owner sets the limits in Kura.
+- `kura update` updates the program on a computer from signed releases. `kura mcp`, `kura usage` and `kura runner` look for updates once a
+  day; `kura update --auto off` switches that off.
+- Settings show with which version of `kura` a key was last used.
 
 ### Changed
 
-- **Upgrading — GitHub App permissions and events:** new GitHub Apps created from Settings, GitHub request `contents: write`, `pull_requests: write`, and `actions: read` (in addition to `metadata`, `checks`, `statuses`, and `issues` read), plus the `pull_request_review` and `pull_request_review_comment` webhook events. Existing apps keep following repositories without changes; approve the new permissions and events in the app's settings at GitHub to let runners push, open or merge pull requests, read failed CI logs, and wake on review comments. Reader tokens remain read-only.
-- **Upgrading — settings and database:** no new server environment variables are required. New runner, build worker, client, and update settings are listed in [Configuration](docs/configuration.md). Migration `0018_runners.sql` runs automatically at startup; back up first.
-- `POST /projects/{id}/move` preserves runner, team, and agent settings where members remain in the target workspace and reports cleared items (`reviewer`, `members`, `repos`, `webhooks`, `jobs`, `team_nodes`) in `dropped`.
-- `GET /projects/{id}` reports `agents_merge_note` when `agents_merge` is set while `agents_rights` is not `full`, and `build_no_worker` when `agents_build` is enabled without a connected build worker.
-- Issues report `active_branch` on detail views and `repo_none`, `review`, and `error`.
-- Long-polling `/api/v1/runner/poll` is excluded from response compression alongside `/api/v1/live`.
+- New GitHub Apps ask for the rights to write contents and pull requests and to read actions, and for the events of reviews. An app that you
+  already have keeps working as before. Approve the new rights at GitHub when agents shall push and open pull requests.
+- Moving a project to another workspace says what of its agents and settings was left behind.
 
 ### Security
 
-- Each runner job receives a hidden ephemeral API key (`read,write`, single project, no delete, no manage or settings) revoked when the job ends, stops, is canceled, or its runner is deleted.
-- Git runs with minimal environment, disabled hooks/filters/attributes/submodules, `fsckObjects` enabled, and token-bearing fetch/push isolated to temporary bare repositories in `sync/`.
-- Error bodies and URLs are stored inside code fences longer than any internal backtick run, and error issues stay `outside: true` until accepted by a person.
-- External MCP keys and `CLAUDE_CODE_OAUTH_TOKEN` are redacted from logs, steps, and errors, and never passed in command arguments.
-
-### Fixed
-
-- `UndoBrainChange` refuses stale edits when the page revision changed (`409 stale`) and never deletes pinned brain rules.
-- Runner polls use monotonic sequence numbers so stale polls cannot mutate state.
-- Jobs ending `done` without commits or a pull request report `"Done without changes to code"`.
-- A conflict when pushing the final turn after someone pushed to the branch runs up to two conflict resolution turns instead of failing immediately.
-- A program whose login is refused repeatedly pauses its queue for that runner instead of failing queued jobs one by one.
-- Runner `build-worker` cleans up child process groups, caches disk usage in the background, prunes deleted files on full sync, and streams blobs via a single `git cat-file --batch` process.
+- Each job of an agent has its own key for one project, which ends with the job. Agents never get a token for GitHub.
+- Text from errors and from strangers never starts an agent before a person accepts it.
 
 ## [2.0.0] - 2026-12-25
 
