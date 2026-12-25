@@ -1,4 +1,4 @@
-import { screen } from "@testing-library/react";
+import { screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { expect, it, vi } from "vitest";
@@ -44,15 +44,29 @@ it("has the browser ask while a form holds what is not saved", async () => {
   await user.type(screen.getByLabelText("Name"), "s");
   expect(asks()).toBe(true);
   await press();
-  expect(asks()).toBe(false);
+  await waitFor(() => expect(asks()).toBe(false));
 
   await user.click(screen.getByRole("checkbox", { name: "On" }));
   expect(asks()).toBe(true);
-  save.mockRejectedValueOnce(new Error("offline"));
+  let rejectSave!: (reason?: unknown) => void;
+  let settled = false;
+  save.mockImplementationOnce(() => {
+    const promise = new Promise((_, reject) => {
+      rejectSave = reject;
+    });
+    void promise.catch(() => {
+      settled = true;
+    });
+    return promise;
+  });
   await press();
+  // Still asks while the refused save is settling.
+  expect(asks()).toBe(true);
+  rejectSave(new Error("offline"));
+  await waitFor(() => expect(settled).toBe(true));
   expect(asks()).toBe(true);
   await press();
-  expect(asks()).toBe(false);
+  await waitFor(() => expect(asks()).toBe(false));
 
   await user.click(screen.getByRole("combobox", { name: "Icon" }));
   await user.click(screen.getByRole("option", { name: "Bug" }));

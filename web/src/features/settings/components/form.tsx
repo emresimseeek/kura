@@ -1,5 +1,12 @@
 import { Check, Copy } from "lucide-react";
-import { type ComponentProps, type FormEvent, type ReactNode, useId, useState } from "react";
+import {
+  type ComponentProps,
+  type FormEvent,
+  type ReactNode,
+  useId,
+  useRef,
+  useState,
+} from "react";
 import { Choice } from "@/components/choice";
 import { FormError } from "@/components/error-state";
 import { Button } from "@/components/ui/button";
@@ -286,12 +293,20 @@ export function Form({
   children,
 }: FormProps) {
   const [changed, setChanged] = useState(false);
+  const revision = useRef(0);
   useUnsaved(changed);
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    setChanged(false);
-    // The failure is kept by the mutation and shown below.
-    onSubmit(new FormData(event.currentTarget)).catch(() => setChanged(true));
+    const at = revision.current;
+    // Stay marked unsaved until the save finishes, so a pending or refused save still asks.
+    onSubmit(new FormData(event.currentTarget)).then(
+      () => {
+        if (revision.current === at) setChanged(false);
+      },
+      () => {
+        // The failure is kept by the mutation and shown below.
+      },
+    );
   };
   const button = (
     <Button type="submit" pending={pending} disabled={disabled}>
@@ -301,7 +316,10 @@ export function Form({
   return (
     <form
       onSubmit={submit}
-      onChange={() => setChanged(true)}
+      onChange={() => {
+        revision.current += 1;
+        setChanged(true);
+      }}
       className={inline ? "grid gap-4" : "contents"}
     >
       {inline ? children : <DialogBody>{children}</DialogBody>}
