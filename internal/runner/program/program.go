@@ -27,6 +27,14 @@ type Program interface {
 	Start(ctx context.Context, spec Spec) (Session, error)
 }
 
+// Model describes one model advertised by an installed and signed-in program.
+type Model struct {
+	ID      string   `json:"id"`
+	Label   string   `json:"label,omitempty"`
+	Efforts []string `json:"efforts,omitempty"`
+	Default bool     `json:"default,omitempty"`
+}
+
 // Status is what a machine has of a program.
 type Status struct {
 	Version  string `json:"version"`
@@ -38,6 +46,8 @@ type Status struct {
 	SandboxOK *bool `json:"sandbox_ok,omitempty"`
 	// SandboxDetail is one sentence explaining a failed sandbox check and how to fix it.
 	SandboxDetail string `json:"sandbox_detail,omitempty"`
+	// Models lists the models this program offers when signed in. Omitted when unknown.
+	Models []Model `json:"models,omitempty"`
 }
 
 // Internet levels accepted in Spec.Internet.

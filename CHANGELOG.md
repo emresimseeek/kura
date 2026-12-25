@@ -4,6 +4,16 @@ All notable changes are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+
+- Saving a new agent's settings for the first time now enables it instead of leaving it disabled, agents without a setup show "Not set up" instead of "Paused", and a single paired runner is preselected.
+
+### Added
+
+- Agent settings now let you pick a model and matching thinking levels from the models reported by the chosen program and runner, with search for long lists and a manual entry option.
+
 ## [2.1.0] - 2026-12-25
 
 Agents work on issues by themselves: `kura runner` starts them on your own machine, and a team of agents shares the work of a project.

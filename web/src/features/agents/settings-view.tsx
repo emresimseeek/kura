@@ -1,5 +1,5 @@
 import { Link } from "@tanstack/react-router";
-import { type ReactNode, useEffect, useId, useState } from "react";
+import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { usePauseAgent, useResumeAgent } from "@/api/agents";
 import { useAgentSetup, useRunners, useSaveAgentSetup, useUpdateTeamNode } from "@/api/runners";
 import type { AgentSetupInput, Member, RunnerProgramName, SetupWakes, TeamNode } from "@/api/types";
@@ -14,6 +14,15 @@ import { Textarea } from "@/components/ui/textarea";
 import { t } from "@/i18n";
 import { formatCompact, formatGroupedInt, parseGroupedInt } from "@/lib/format";
 import { type AgentFieldPermissions, canReparent } from "./logic";
+import {
+  effortLabel,
+  getModelEfforts,
+  getModelListEmptyReason,
+  getRunnerModels,
+  ModelPicker,
+  resolveInitialEnabled,
+  shouldPreselectRunner,
+} from "./model-picker";
 
 const controlHeight = "h-[34px] data-[size=default]:h-[34px]";
 
@@ -79,21 +88,34 @@ export function AgentSettingsView({
   const [gitName, setGitName] = useState(node.agent_name);
   const [gitEmail, setGitEmail] = useState("");
   const [brainAfterWeb, setBrainAfterWeb] = useState(false);
-  const [enabled, setEnabled] = useState(node.setup_enabled);
+  const [enabled, setEnabled] = useState(() =>
+    resolveInitialEnabled(node.has_setup, node.setup_enabled, setupQuery.data),
+  );
+  const lastAgentIdRef = useRef(node.agent_id);
+  const preselectedAgentRef = useRef<string | null>(null);
 
   useEffect(() => {
+    if (lastAgentIdRef.current !== node.agent_id) {
+      lastAgentIdRef.current = node.agent_id;
+      preselectedAgentRef.current = null;
+      setRunnerId("");
+    }
     setRole(node.role);
     setParentId(node.parent_id ?? "__root__");
     setProgram((node.effective_program as RunnerProgramName) || "claude code");
     setModel(node.effective_model);
     setEffort(node.effective_effort || "high");
     setInstructions(node.effective_instructions);
-    setEnabled(node.setup_enabled);
-  }, [node]);
+    setEnabled(resolveInitialEnabled(node.has_setup, node.setup_enabled, setupQuery.data));
+  }, [node, setupQuery.data]);
 
   useEffect(() => {
+    if (setupQuery.data === undefined) return;
+    if (setupQuery.data === null) {
+      setEnabled(true);
+      return;
+    }
     const setup = setupQuery.data;
-    if (!setup) return;
     setProgram(setup.program);
     setRunnerId(setup.runner_id ?? "");
     setModel(setup.model);
@@ -113,6 +135,37 @@ export function AgentSettingsView({
 
   const runners = runnersQuery.data ?? [];
   const selectedRunner = runners.find((r) => r.id === runnerId);
+  const programModels = getRunnerModels(selectedRunner, program);
+  const modelListEmptyReason = getModelListEmptyReason(selectedRunner, program);
+  const modelEfforts = getModelEfforts(programModels, model);
+  const effortOptions = modelEfforts.includes(effort) ? modelEfforts : [effort, ...modelEfforts];
+
+  useEffect(() => {
+    if (!perms.canEditSetup || preselectedAgentRef.current === node.agent_id) return;
+    const picked = shouldPreselectRunner(setupQuery.isSuccess, setupQuery.data, runners);
+    if (!picked) return;
+    preselectedAgentRef.current = node.agent_id;
+    setRunnerId((current) => current || picked);
+  }, [perms.canEditSetup, node.agent_id, setupQuery.isSuccess, setupQuery.data, runners]);
+
+  const handleProgramChange = (nextProgram: RunnerProgramName) => {
+    if (nextProgram === program) return;
+    setProgram(nextProgram);
+    setModel("");
+    const nextModels = getRunnerModels(selectedRunner, nextProgram);
+    const nextEfforts = getModelEfforts(nextModels, "");
+    if (!nextEfforts.includes(effort)) {
+      setEffort(nextEfforts.includes("high") ? "high" : (nextEfforts[0] ?? "high"));
+    }
+  };
+
+  const handleModelChange = (nextModel: string) => {
+    setModel(nextModel);
+    const nextEfforts = getModelEfforts(programModels, nextModel);
+    if (!nextEfforts.includes(effort)) {
+      setEffort(nextEfforts.includes("high") ? "high" : (nextEfforts[0] ?? "high"));
+    }
+  };
 
   const parentOptions = [
     ...(canReparent(nodes, node.id, null)
@@ -217,7 +270,7 @@ export function AgentSettingsView({
                     </span>
                   ),
                 }))}
-                onChange={setProgram}
+                onChange={handleProgramChange}
               />
               <Choice
                 label={t("agents.settings.runner")}
@@ -234,28 +287,33 @@ export function AgentSettingsView({
           </FormRow>
 
           <FormRow label={t("agents.settings.modelAndEffort")}>
-            <div className="grid grid-cols-2 gap-3 max-sm:grid-cols-1">
-              <Input
-                value={model}
-                disabled={!perms.canEditSetup}
-                placeholder={t("agents.settings.model")}
-                aria-label={t("agents.settings.model")}
-                onChange={(event) => setModel(event.target.value)}
-                className={controlHeight}
-              />
-              <Choice
-                label={t("agents.settings.effort")}
-                className={`${controlHeight} w-full`}
-                disabled={!perms.canEditSetup}
-                value={effort}
-                options={[
-                  { value: "low", label: t("agents.settings.effort.low") },
-                  { value: "medium", label: t("agents.settings.effort.medium") },
-                  { value: "high", label: t("agents.settings.effort.high") },
-                  { value: "xhigh", label: t("agents.settings.effort.xhigh") },
-                ]}
-                onChange={setEffort}
-              />
+            <div className="grid gap-1.5">
+              <div className="grid grid-cols-2 gap-3 max-sm:grid-cols-1">
+                <ModelPicker
+                  value={model}
+                  onChange={handleModelChange}
+                  models={programModels}
+                  disabled={!perms.canEditSetup}
+                  className={controlHeight}
+                  resetKey={`${node.agent_id}:${runnerId}:${program}`}
+                />
+                <Choice
+                  label={t("agents.settings.effort")}
+                  className={`${controlHeight} w-full`}
+                  disabled={!perms.canEditSetup}
+                  value={effort}
+                  options={effortOptions.map((level) => ({
+                    value: level,
+                    label: effortLabel(level),
+                  }))}
+                  onChange={setEffort}
+                />
+              </div>
+              {perms.canEditSetup && modelListEmptyReason && (
+                <p className="text-muted-foreground text-xs leading-4">
+                  {t(`agents.settings.modelList.${modelListEmptyReason}`)}
+                </p>
+              )}
             </div>
           </FormRow>
 

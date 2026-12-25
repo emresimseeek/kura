@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/emresimseeek/kura/internal/github"
@@ -28,6 +29,11 @@ const (
 	runnerMissingAfter    = 15 * time.Minute
 	runnerGoneAfter       = 24 * time.Hour
 	maxRunnerPrograms     = 20
+	maxRunnerModels       = 200
+	maxRunnerModelID      = 120
+	maxRunnerModelLabel   = 120
+	maxRunnerModelEfforts = 16
+	maxRunnerModelEffort  = 40
 	maxRunnerInstructions = 20_000
 	maxJobMessage         = 20_000
 	maxJobSteps           = 100
@@ -174,15 +180,23 @@ func (s *Service) wakeRunners(q *store.Q, ids ...string) {
 
 // Types
 
+type RunnerModel struct {
+	ID      string   `json:"id"`
+	Label   string   `json:"label,omitempty"`
+	Efforts []string `json:"efforts,omitempty"`
+	Default bool     `json:"default,omitempty"`
+}
+
 type RunnerProgram struct {
-	Version       string `json:"version"`
-	SignedIn      bool   `json:"signed_in"`
-	Detail        string `json:"detail"`
-	SignedOut     bool   `json:"signed_out,omitempty"`
-	SignedOutAt   *int64 `json:"signed_out_at,omitempty"`
-	LimitUntil    *int64 `json:"limit_until,omitempty"`
-	SandboxOK     *bool  `json:"sandbox_ok,omitempty"`
-	SandboxDetail string `json:"sandbox_detail,omitempty"`
+	Version       string        `json:"version"`
+	SignedIn      bool          `json:"signed_in"`
+	Detail        string        `json:"detail"`
+	SignedOut     bool          `json:"signed_out,omitempty"`
+	SignedOutAt   *int64        `json:"signed_out_at,omitempty"`
+	LimitUntil    *int64        `json:"limit_until,omitempty"`
+	SandboxOK     *bool         `json:"sandbox_ok,omitempty"`
+	SandboxDetail string        `json:"sandbox_detail,omitempty"`
+	Models        []RunnerModel `json:"models,omitempty"`
 }
 
 type Runner struct {
@@ -1710,6 +1724,80 @@ func (s *Service) PairRunner(ctx context.Context, in PairRunnerInput, ip string)
 
 // Runner's API: poll
 
+func stripControlChars(s string, replaceWithSpace bool) string {
+	return strings.Map(func(r rune) rune {
+		switch {
+		case unicode.IsControl(r), r == '\u2028', r == '\u2029':
+			if replaceWithSpace {
+				return ' '
+			}
+			return -1
+		case r >= '\u202a' && r <= '\u202e', r >= '\u2066' && r <= '\u2069':
+			return -1
+		}
+		return r
+	}, s)
+}
+
+func cleanRunnerModels(in []RunnerModel) []RunnerModel {
+	if len(in) == 0 {
+		return nil
+	}
+	idxByID := make(map[string]int, min(len(in), maxRunnerModels))
+	out := make([]RunnerModel, 0, min(len(in), maxRunnerModels))
+	hasDefault := false
+	for _, raw := range in {
+		id := strings.TrimSpace(stripControlChars(raw.ID, false))
+		if id == "" || len(id) > maxRunnerModelID || strings.ContainsFunc(id, unicode.IsSpace) {
+			continue
+		}
+		if idx, exists := idxByID[id]; exists {
+			if raw.Default && !hasDefault {
+				out[idx].Default = true
+				hasDefault = true
+			}
+			continue
+		}
+		if len(out) >= maxRunnerModels {
+			continue
+		}
+		label := truncateUTF8(strings.Join(strings.Fields(stripControlChars(raw.Label, true)), " "), maxRunnerModelLabel)
+		if label == id {
+			label = ""
+		}
+		var efforts []string
+		if len(raw.Efforts) > 0 {
+			seenEff := make(map[string]bool, min(len(raw.Efforts), maxRunnerModelEfforts))
+			for _, rawEff := range raw.Efforts {
+				ef := strings.ToLower(strings.TrimSpace(stripControlChars(rawEff, false)))
+				if ef == "" || len(ef) > maxRunnerModelEffort || strings.ContainsFunc(ef, unicode.IsSpace) || seenEff[ef] {
+					continue
+				}
+				seenEff[ef] = true
+				efforts = append(efforts, ef)
+				if len(efforts) >= maxRunnerModelEfforts {
+					break
+				}
+			}
+		}
+		isDefault := raw.Default && !hasDefault
+		if isDefault {
+			hasDefault = true
+		}
+		idxByID[id] = len(out)
+		out = append(out, RunnerModel{
+			ID:      id,
+			Label:   label,
+			Efforts: efforts,
+			Default: isDefault,
+		})
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
 func cleanPrograms(in map[string]RunnerProgram) (string, error) {
 	if len(in) > maxRunnerPrograms {
 		return "", invalid("Too many programs reported")
@@ -1738,6 +1826,7 @@ func cleanPrograms(in map[string]RunnerProgram) (string, error) {
 			Detail:        detail,
 			SandboxOK:     v.SandboxOK,
 			SandboxDetail: sandboxDetail,
+			Models:        cleanRunnerModels(v.Models),
 		}
 	}
 	return toJSON(out), nil

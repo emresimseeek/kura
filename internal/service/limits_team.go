@@ -437,6 +437,7 @@ type TeamNode struct {
 	EffectiveModel        string `db:"effective_model" json:"effective_model"`
 	EffectiveEffort       string `db:"effective_effort" json:"effective_effort"`
 	EffectiveInstructions string `db:"effective_instructions" json:"effective_instructions"`
+	HasSetup              bool   `db:"has_setup" json:"has_setup"`
 	SetupEnabled          bool   `db:"setup_enabled" json:"setup_enabled"`
 }
 
@@ -468,6 +469,7 @@ const teamNodeSelect = `SELECT n.id, n.project_id, n.role, n.agent_id, u.name AS
 	COALESCE(n.model, s.model, '') AS effective_model,
 	COALESCE(n.effort, s.effort, '') AS effective_effort,
 	COALESCE(n.instructions, s.instructions, '') AS effective_instructions,
+	CASE WHEN s.agent_id IS NOT NULL THEN TRUE ELSE FALSE END AS has_setup,
 	COALESCE(s.enabled, FALSE) AS setup_enabled
 	FROM team_nodes n
 	JOIN users u ON u.id = n.agent_id

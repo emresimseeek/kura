@@ -2633,6 +2633,13 @@ export interface JobsPage {
   next_cursor: string | null;
 }
 
+export interface RunnerModel {
+  id: string;
+  label?: string;
+  efforts?: string[];
+  default?: boolean;
+}
+
 export interface RunnerProgram {
   version: string;
   signed_in: boolean;
@@ -2642,6 +2649,7 @@ export interface RunnerProgram {
   limit_until?: number;
   sandbox_ok?: boolean;
   sandbox_detail?: string;
+  models?: RunnerModel[];
 }
 
 export interface RunnerDiskDefaults {
@@ -2845,6 +2853,7 @@ export interface TeamNode {
   effective_model: string;
   effective_effort: string;
   effective_instructions: string;
+  has_setup: boolean;
   setup_enabled: boolean;
 }
 

@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -1374,5 +1375,53 @@ func TestRunnerMissingAndGoneRunner(t *testing.T) {
 			t.Fatalf("expected waiting job after 24h cleanup, got %+v", got24)
 		}
 		e.refused(skip(e.KeyActor(ctx, k, "mcp", "")), "bad_key")
+	})
+}
+
+func TestRunnerProgramModelsSanitizedAndOldRunnerCompatible(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		f := e.runnerSetup("ModelBox", worksForOwner)
+
+		many := make([]RunnerModel, 0, maxRunnerModels+10)
+		many = append(many,
+			RunnerModel{ID: strings.Repeat("x", maxRunnerModelID+5), Label: "too long"},
+			RunnerModel{ID: "opus\x00\u202e", Label: "Opus\n5.6\x07", Efforts: []string{"LOW", "low", "max"}, Default: true},
+		)
+		for i := range maxRunnerModels + 5 {
+			many = append(many, RunnerModel{ID: fmt.Sprintf("m-%d", i), Label: strings.Repeat("L", maxRunnerModelLabel+20)})
+		}
+		must(e.PollRunner(ctx, f.ra, RunnerPollInput{
+			Instance: "inst-models",
+			Platform: "linux/amd64",
+			Programs: map[string]RunnerProgram{
+				"claude code": {Version: "2.1.358", SignedIn: true, Models: many},
+				"codex":       {Version: "0.180.0", SignedIn: true},
+			},
+			Free: 1,
+		}))(t)
+
+		runners := must(e.Runners(ctx, e.owner))(t)
+		var got Runner
+		for _, r := range runners {
+			if r.ID == f.runner.ID {
+				got = r
+				break
+			}
+		}
+		cc := got.Programs["claude code"]
+		if !cc.SignedIn || len(cc.Models) != maxRunnerModels {
+			t.Fatalf("expected signed in with %d capped models, got %d (%+v)", maxRunnerModels, len(cc.Models), cc)
+		}
+		if cc.Models[0].ID != "opus" || cc.Models[0].Label != "Opus 5.6" || !cc.Models[0].Default {
+			t.Fatalf("expected sanitized first model, got %+v", cc.Models[0])
+		}
+		if len(cc.Models[1].Label) > maxRunnerModelLabel {
+			t.Fatalf("expected truncated label, got len=%d", len(cc.Models[1].Label))
+		}
+		codex := got.Programs["codex"]
+		if !codex.SignedIn || len(codex.Models) != 0 {
+			t.Fatalf("older runner without models should keep working: %+v", codex)
+		}
 	})
 }

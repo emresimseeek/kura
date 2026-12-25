@@ -140,6 +140,14 @@ export function deriveAgentStatus(
   paused: boolean,
   now = Date.now(),
 ): AgentLiveStatus {
+  if (!node.has_setup) {
+    return {
+      tone: "idle",
+      line: t("agents.state.notSetUp"),
+      job: null,
+      issue: null,
+    };
+  }
   if (paused || !node.setup_enabled) {
     return {
       tone: "idle",

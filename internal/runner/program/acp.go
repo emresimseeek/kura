@@ -123,7 +123,11 @@ func (a *AntigravityCLI) Check(ctx context.Context) (Status, error) {
 		return Status{Version: ver}, checkCtx.Err()
 	}
 	if loginErr == nil && loginCode == 0 {
-		return Status{Version: ver, SignedIn: true}, nil
+		var models []Model
+		if out, _, code, err := runWallCommand(checkCtx, wall, path, []string{"models"}, env, modelListMaxBytes); err == nil && code == 0 {
+			models = parseAgyModels(out)
+		}
+		return Status{Version: ver, SignedIn: true, Models: models}, nil
 	}
 	return Status{Version: ver, SignedIn: false, Detail: "run agy login"}, nil
 }
@@ -263,7 +267,11 @@ func (o *OpenCodeCLI) Check(ctx context.Context) (Status, error) {
 	}
 	trimmed := strings.TrimSpace(authOut)
 	if authErr == nil && authCode == 0 && trimmed != "" && !strings.Contains(strings.ToLower(trimmed), "no authenticated") {
-		return Status{Version: ver, SignedIn: true}, nil
+		var models []Model
+		if out, _, code, err := runWallCommand(checkCtx, wall, path, []string{"models", "--standalone"}, env, modelListMaxBytes); err == nil && code == 0 {
+			models = parseOpenCodeModels(out)
+		}
+		return Status{Version: ver, SignedIn: true, Models: models}, nil
 	}
 	return Status{Version: ver, SignedIn: false, Detail: "run opencode auth login"}, nil
 }

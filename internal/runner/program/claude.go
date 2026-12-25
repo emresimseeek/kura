@@ -204,12 +204,97 @@ func (c *ClaudeCLI) Check(ctx context.Context) (Status, error) {
 		AuthMethod string `json:"authMethod"`
 	}
 	if json.Unmarshal([]byte(authOut), &auth) == nil && (auth.LoggedIn || (auth.AuthMethod != "" && auth.AuthMethod != "none")) {
-		return Status{Version: ver, SignedIn: true}, nil
+		return Status{
+			Version:  ver,
+			SignedIn: true,
+			Models:   c.listModels(checkCtx, wall, path, env),
+		}, nil
 	}
 	if authErr != nil && authOut == "" {
 		return Status{Version: ver, SignedIn: false, Detail: "run claude auth login"}, nil
 	}
 	return Status{Version: ver, SignedIn: false, Detail: "run claude auth login"}, nil
+}
+
+// listModels queries Claude Code's stream-json initialize control handshake without sending
+// a prompt or spending tokens. Any failure returns nil so sign-in status is unaffected.
+func (c *ClaudeCLI) listModels(ctx context.Context, wall WallSpec, binPath string, env []string) []Model {
+	args := []string{
+		"-p",
+		"--input-format", "stream-json",
+		"--output-format", "stream-json",
+		"--verbose",
+		"--setting-sources", "",
+		"--strict-mcp-config",
+		"--mcp-config", `{"mcpServers":{}}`,
+		"--permission-prompts", "none",
+		"--disable-slash-commands",
+	}
+	proc, err := startProcessWithWall(ctx, binPath, args, "", env, &wall)
+	if err != nil {
+		return nil
+	}
+
+	rawCh := make(chan json.RawMessage, 1)
+	readDone := make(chan struct{})
+	go func() {
+		defer close(readDone)
+		lines := 0
+		errStop := errors.New("done")
+		_ = readLines(proc.Stdout, claudeInitMaxBytes, func(line []byte) error {
+			lines++
+			var msg struct {
+				Type     string `json:"type"`
+				Response struct {
+					Subtype   string `json:"subtype"`
+					RequestID string `json:"request_id"`
+					Response  struct {
+						Models json.RawMessage `json:"models"`
+					} `json:"response"`
+				} `json:"response"`
+			}
+			if json.Unmarshal(line, &msg) == nil && msg.Type == "control_response" && msg.Response.RequestID == "models" {
+				if msg.Response.Subtype == "success" {
+					rawCh <- msg.Response.Response.Models
+				}
+				return errStop
+			}
+			if lines >= claudeInitMaxLines {
+				return errStop
+			}
+			return nil
+		})
+	}()
+
+	defer func() {
+		proc.CloseStdin()
+		proc.Stop(0)
+		select {
+		case <-readDone:
+		case <-time.After(postKillDrain):
+			proc.ReleasePipes()
+			<-readDone
+		}
+		_ = proc.Wait()
+	}()
+
+	req := `{"type":"control_request","request_id":"models","request":{"subtype":"initialize"}}` + "\n"
+	if _, err := proc.Stdin.Write([]byte(req)); err != nil {
+		return nil
+	}
+	select {
+	case raw := <-rawCh:
+		return parseClaudeModels(raw)
+	case <-readDone:
+		select {
+		case raw := <-rawCh:
+			return parseClaudeModels(raw)
+		default:
+			return nil
+		}
+	case <-ctx.Done():
+		return nil
+	}
 }
 
 // Start launches Claude Code in stream-json mode and sends spec.Prompt when non-empty.

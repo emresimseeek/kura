@@ -749,3 +749,33 @@ func TestPlannedWorkRecurrenceAndSkipWhenOpen(t *testing.T) {
 		}
 	})
 }
+
+func TestTeamNodeHasSetupAndFirstSaveEnabled(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		bot := e.agent(e.owner, "Fresh Bot")
+		node := must(e.CreateTeamNode(ctx, e.owner, e.p.ID, TeamNodeInput{
+			Role:    "Fresh",
+			AgentID: bot.UserID,
+		}))(t)
+		if node.HasSetup || node.SetupEnabled {
+			t.Fatalf("new team node must have has_setup=false and setup_enabled=false, got %+v", node)
+		}
+
+		must(e.SetAgentSetup(ctx, e.owner, bot.UserID, AgentSetupInput{
+			Program: "claude code", WorksFor: worksForOwner, MaxMinutes: 60, Enabled: true,
+		}))(t)
+		nodes := must(e.TeamNodes(ctx, e.owner, e.p.ID))(t)
+		if len(nodes) != 1 || !nodes[0].HasSetup || !nodes[0].SetupEnabled {
+			t.Fatalf("expected enabled setup on node after first save, got %+v", nodes)
+		}
+
+		must(e.SetAgentSetup(ctx, e.owner, bot.UserID, AgentSetupInput{
+			Program: "claude code", WorksFor: worksForOwner, MaxMinutes: 60, Enabled: false,
+		}))(t)
+		nodes = must(e.TeamNodes(ctx, e.owner, e.p.ID))(t)
+		if len(nodes) != 1 || !nodes[0].HasSetup || nodes[0].SetupEnabled {
+			t.Fatalf("disabled existing setup must remain has_setup=true, setup_enabled=false, got %+v", nodes)
+		}
+	})
+}

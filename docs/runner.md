@@ -130,6 +130,7 @@ Kura and `kura runner` never read, copy, or send a program's sign-in files.
   - See `opencode auth --help` for `logout`, `switch`, `export`, and `import`.
 
 `kura runner status` checks installed programs and sign-in state without spending model tokens.
+When a program is installed and signed in, the runner also reads its available models without spending model tokens (Claude Code `stream-json` `initialize` control handshake, Codex app-server `model/list`, Antigravity `agy models`, OpenCode `opencode models --standalone`) and reports them with the program status (up to 200 entries, refreshed on the same sign-in check schedule rather than on every poll). An empty or broken model answer never marks the program as signed out.
 While running, the runner re-checks after any `signed_out` job end, every 10 minutes (with jitter) while any program is missing or signed out, and every 6 hours otherwise.
 
 ## Folders

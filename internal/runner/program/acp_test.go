@@ -25,6 +25,20 @@ func fakeAgyCheck(args []string, signedIn bool) int {
 		fmt.Fprintln(os.Stderr, "Error: not signed in")
 		return 1
 	}
+	if len(args) == 1 && args[0] == "models" {
+		switch os.Getenv("KURA_TEST_MODELS_MODE") {
+		case "good":
+			fmt.Fprintln(os.Stderr, "Fetching available models...")
+			fmt.Println("gemini-4-argon-high   Gemini 4 Argon (High)")
+			fmt.Println("gemini-neon           Gemini Neon")
+			return 0
+		case "empty":
+			return 0
+		case "broken":
+			fmt.Fprintln(os.Stderr, "Error: failed")
+			return 1
+		}
+	}
 	return 2
 }
 
@@ -40,6 +54,19 @@ func fakeOpenCodeCheck(args []string, signedIn bool) int {
 		}
 		fmt.Println("No authenticated integrations")
 		return 0
+	}
+	if len(args) >= 2 && args[0] == "models" && args[1] == "--standalone" {
+		switch os.Getenv("KURA_TEST_MODELS_MODE") {
+		case "good":
+			fmt.Println("opencode/deepseek-v4.1-flash-free")
+			fmt.Println("anthropic/claude-sonnet-5")
+			return 0
+		case "empty":
+			return 0
+		case "broken":
+			fmt.Println("Error: unavailable")
+			return 1
+		}
 	}
 	return 2
 }
