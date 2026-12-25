@@ -292,12 +292,11 @@ function BuildSettingsForm({ project, locked }: { project: ProjectDetail; locked
   };
   return (
     <div className="grid gap-4">
-      <div className="flex items-start justify-between gap-4">
+      <div className="flex items-center justify-between gap-4">
         <div className="min-w-0">
           <label htmlFor="project-build-minutes" className="font-medium">
             {t("agents.project.buildMinutes")}
           </label>
-          <p className="text-muted-foreground">{t("agents.project.buildHint")}</p>
         </div>
         <div className="flex shrink-0 items-center gap-2">
           {minutesDirty && !locked && (
