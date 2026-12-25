@@ -79,7 +79,10 @@ func TestJobSleepDoesNotCountAsWorkTime(t *testing.T) {
 	}
 
 	// Once real work time passes the extended deadline, timeout triggers.
-	advance(75 * time.Minute)
+	for range 225 { // 225 * 20s = 75m, each step below SleepGapThreshold
+		advance(20 * time.Second)
+		rj.tickSleepCheck()
+	}
 	rj.onDeadlineTimer()
 	if reason, _ := rj.stopInfo(); reason != stopTimeout {
 		t.Fatalf("expected timeout after real work time elapsed, got reason=%v", reason)

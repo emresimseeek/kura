@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -168,7 +169,12 @@ func TestProxyAllowlistAuthAndIPGuards(t *testing.T) {
 		defer nowMu.Unlock()
 		return now
 	}
-	ctrlSock := filepath.Join(t.TempDir(), "proxy.sock")
+	sockDir, err := os.MkdirTemp("/tmp", "kp-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
+	ctrlSock := filepath.Join(sockDir, "p.sock")
 	ready := make(chan struct{})
 	srv, err := New(Options{
 		ListenAddr:    "127.0.0.1:0",
@@ -189,7 +195,11 @@ func TestProxyAllowlistAuthAndIPGuards(t *testing.T) {
 	defer cancel()
 	done := make(chan error, 1)
 	go func() { done <- srv.Run(ctx) }()
-	<-ready
+	select {
+	case <-ready:
+	case err := <-done:
+		t.Fatalf("srv.Run failed before ready: %v", err)
+	}
 
 	client := &Client{Socket: ctrlSock}
 	if err := client.Health(ctx); err != nil {

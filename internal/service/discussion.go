@@ -69,6 +69,7 @@ type Comment struct {
 	PageID       *string `db:"page_id" json:"page_id"`
 	ParentID     *string `db:"parent_id" json:"parent_id"`
 	AuthorID     *string `db:"author_id" json:"author_id"`
+	JobID        *string `db:"job_id" json:"-"`
 	Imported     *string `db:"imported_name" json:"imported_name" doc:"The author in an imported file, when author_id is null"`
 	AgentMessage bool    `db:"agent_message" json:"agent_message"`
 	ToAgentID    *string `db:"to_agent_id" json:"to_agent_id,omitempty"`
