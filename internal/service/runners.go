@@ -1813,7 +1813,7 @@ func (s *Service) beginPollFull(ctx context.Context, ra RunnerActor, in RunnerPo
 		if hasUnpushed {
 			nextUnpushed = unpushedRaw
 		}
-		if err := q.Exec(ctx, `UPDATE runners SET instance = ?, old_instances = ?, poll_seq = ?, version = ?, platform = ?, programs = ?, disk_used_bytes = ?, disk_low = ?, unpushed_worktrees = ?, memory_bytes = ?, missing_notified_at = NULLbuild_ready = ?, last_seen_at = ? WHERE id = ?`,
+		if err := q.Exec(ctx, `UPDATE runners SET instance = ?, old_instances = ?, poll_seq = ?, version = ?, platform = ?, programs = ?, disk_used_bytes = ?, disk_low = ?, unpushed_worktrees = ?, memory_bytes = ?, missing_notified_at = NULL, build_ready = ?, last_seen_at = ? WHERE id = ?`,
 			in.Instance, toJSON(olds), seq, in.Version, in.Platform, nextPrograms, in.DiskUsedBytes, in.DiskLow, nextUnpushed, in.MemoryBytes, in.BuildReady, now, ra.RunnerID); err != nil {
 			return err
 		}

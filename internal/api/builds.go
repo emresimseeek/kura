@@ -7,7 +7,7 @@ import (
 	"github.com/emresimseeek/kura/internal/service"
 )
 
-type projectEnvPath struct {
+type ProjectEnvPath struct {
 	ID   string `path:"id"`
 	Name string `path:"name"`
 }
@@ -17,12 +17,12 @@ func registerBuilds(r *router) {
 		return r.s.ListProjectEnv(ctx, a, in.ID)
 	})
 	route(r, "PUT", "/projects/{id}/env/{name}", "Set a project dummy environment variable", func(ctx context.Context, a service.Actor, in *struct {
-		projectEnvPath
+		ProjectEnvPath
 		Body service.ProjectEnvInput
 	}) (service.ProjectEnvVar, error) {
 		return r.s.SetProjectEnv(ctx, a, in.ID, in.Name, in.Body)
 	})
-	action(r, "DELETE", "/projects/{id}/env/{name}", "Delete a project dummy environment variable", func(ctx context.Context, a service.Actor, in *projectEnvPath) error {
+	action(r, "DELETE", "/projects/{id}/env/{name}", "Delete a project dummy environment variable", func(ctx context.Context, a service.Actor, in *ProjectEnvPath) error {
 		return r.s.DeleteProjectEnv(ctx, a, in.ID, in.Name)
 	})
 
