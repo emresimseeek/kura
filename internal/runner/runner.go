@@ -1603,15 +1603,28 @@ func (r *Runner) recordDisplacedWorktree(wtKey string, disp *repo.DisplacedWorkt
 }
 
 func (r *Runner) dropWorktreeRecord(wtKey string) {
+	r.dropWorktreeRecordExcept(wtKey, "")
+}
+
+func (r *Runner) dropWorktreeRecordExcept(wtKey, keepSession string) {
 	r.wtMu.Lock()
-	defer r.wtMu.Unlock()
-	if _, ok := r.worktrees[wtKey]; !ok {
+	prev, ok := r.worktrees[wtKey]
+	if ok {
+		delete(r.worktrees, wtKey)
+		if err := saveWorktrees(r.stateDir, r.worktrees); err != nil {
+			r.log.Warn("could not save worktree index", "err", err)
+		}
+	}
+	r.wtMu.Unlock()
+	if !ok {
 		return
 	}
-	delete(r.worktrees, wtKey)
-	if err := saveWorktrees(r.stateDir, r.worktrees); err != nil {
-		r.log.Warn("could not save worktree index", "err", err)
+	if keepSession != "" {
+		prev.Transcripts = slices.DeleteFunc(slices.Clone(prev.Transcripts), func(tr transcriptRef) bool {
+			return tr.SessionID == keepSession
+		})
 	}
+	r.removeTranscripts(prev)
 }
 
 func (r *Runner) saveWorktreeRecord(rec worktreeRecord) {
@@ -1922,7 +1935,7 @@ func (r *Runner) cleanupWorktreesTo(ctx context.Context, forceLimit bool, limitB
 			return false, 0, rec.UnpushedReason, nil
 		}
 		if rec.isReview() {
-			return r.repo.RemoveReadOnlyWorktree(ctx, rec.WorktreeKey)
+			return r.repo.RemoveReadOnlyWorktree(ctx, rec.storageKey())
 		}
 		if r.hasOtherWorktreeForBranch(rec.storageKey(), rec.RepoName, rec.Branch) {
 			return r.repo.RemoveWorktreeKeepRef(ctx, rec.RepoName, rec.IssueKey, rec.storageKey(), rec.Branch, rec.DefaultBranch, rec.BaseOID, rec.RemoteOID, rec.FormerKeys)

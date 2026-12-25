@@ -66,6 +66,7 @@ now also works on Windows and on your own computer. To upgrade, make a backup, s
 - Cleaning a worktree also removes Claude Code, Codex, and Antigravity transcripts without touching sign-in files (OpenCode stays shared).
 - When Kura's MCP tools are unreachable, a runner job fails with a clear message and pushes nothing instead of running from the title.
 - A review stays read-only when its job goes on after a usage limit, an interruption or a move to another runner.
+- Tightened outside-job confinement, origin tracking, reports, job lists, untrusted fences, and review transcript cleanup.
 
 ## [2.1.1] - 2026-12-25
 

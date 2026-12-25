@@ -1645,7 +1645,10 @@ func (j *runningJob) prepareRepo() (string, error) {
 		j.runner.builds.removeWorkCopy(j.ctx, wtKey)
 		j.recordStep(StepStatus, "Previous worktree moved aside", res.Displaced.Reason, j.runner.now(), 0)
 	} else if res.Replaced {
-		j.runner.dropWorktreeRecord(wtKey)
+		j.stateMu.Lock()
+		keepSession := j.state.Session
+		j.stateMu.Unlock()
+		j.runner.dropWorktreeRecordExcept(wtKey, keepSession)
 		j.runner.builds.removeWorkCopy(j.ctx, wtKey)
 	}
 

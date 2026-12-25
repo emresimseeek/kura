@@ -54,6 +54,83 @@ func TestRemoveTranscriptsCleansSessionFile(t *testing.T) {
 	}
 }
 
+func TestRemoveTranscriptsCleansReviewWorktreeAndReplacedRecords(t *testing.T) {
+	dir := t.TempDir()
+	mgr, err := repo.NewManager(filepath.Join(dir, "work"), filepath.Join(dir, "bare"), filepath.Join(dir, "empty"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := &Runner{
+		opts:      Options{Dir: dir},
+		repo:      mgr,
+		stateDir:  filepath.Join(dir, "state"),
+		worktrees: map[string]worktreeRecord{},
+	}
+	if err := os.MkdirAll(r.stateDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	const wtKey = "ROC-25-3546be5d2907-review"
+	rec := worktreeRecord{
+		IssueKey:    "ROC-25",
+		WorktreeKey: wtKey,
+		ProjectID:   "proj-1",
+		Review:      true,
+		Transcripts: []transcriptRef{
+			{Program: program.ClaudeCode, SessionID: "sess-old-1"},
+			{Program: program.ClaudeCode, SessionID: "sess-keep-2"},
+		},
+	}
+	wtPath, err := mgr.WorktreePath(rec.storageKey())
+	if err != nil {
+		t.Fatal(err)
+	}
+	claudeDir := filepath.Join(dir, ".claude")
+	t.Setenv("CLAUDE_CONFIG_DIR", claudeDir)
+	credFile := filepath.Join(claudeDir, ".credentials.json")
+	if err := os.MkdirAll(claudeDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(credFile, []byte(`{"token":"keep"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	enc := strings.NewReplacer("/", "-", "\\", "-", ":", "-").Replace(wtPath)
+	transcriptDir := filepath.Join(claudeDir, "projects", enc)
+	if err := os.MkdirAll(transcriptDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	oldFile := filepath.Join(transcriptDir, "sess-old-1.jsonl")
+	keepFile := filepath.Join(transcriptDir, "sess-keep-2.jsonl")
+	for _, p := range []string{oldFile, keepFile} {
+		if err := os.WriteFile(p, []byte("{}\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Replacing a review worktree removes prior session transcripts while preserving keepSession and sign-in files.
+	r.worktrees[wtKey] = rec
+	r.dropWorktreeRecordExcept(wtKey, "sess-keep-2")
+	if _, err := os.Stat(oldFile); !os.IsNotExist(err) {
+		t.Fatalf("expected replaced review transcript %s removed, err=%v", oldFile, err)
+	}
+	if _, err := os.Stat(keepFile); err != nil {
+		t.Fatalf("expected active review transcript %s preserved, err=%v", keepFile, err)
+	}
+	if _, err := os.Stat(credFile); err != nil {
+		t.Fatalf("expected sign-in file %s untouched, err=%v", credFile, err)
+	}
+
+	// Final clean removes the remaining review transcript too.
+	rec.Transcripts = []transcriptRef{{Program: program.ClaudeCode, SessionID: "sess-keep-2"}}
+	r.removeTranscripts(rec)
+	if _, err := os.Stat(keepFile); !os.IsNotExist(err) {
+		t.Fatalf("expected final review transcript %s removed, err=%v", keepFile, err)
+	}
+	if _, err := os.Stat(credFile); err != nil {
+		t.Fatalf("expected sign-in file %s untouched after final clean, err=%v", credFile, err)
+	}
+}
+
 func TestTalkWithoutRepoResumesTranscript(t *testing.T) {
 	dir := t.TempDir()
 	fs := newFakeServer(t, "kura_runner_talk")
