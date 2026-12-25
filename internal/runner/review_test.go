@@ -1,0 +1,952 @@
+package runner
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/emresimseeek/kura/internal/runner/program"
+	"github.com/emresimseeek/kura/internal/runner/repo"
+)
+
+func TestFinishCalledAfterTurnAndLateInputUnacked(t *testing.T) {
+	fs := newFakeServer(t, "kura_runner_fin")
+	sess := newFakeSession("s-fin")
+	prog := &fakeProgram{
+		name: program.Codex,
+		onStart: func(context.Context, program.Spec) (*fakeSession, error) {
+			go func() {
+				sess.events <- program.Event{Kind: program.Text, Body: "done", At: time.UnixMilli(1)}
+				sess.events <- program.Event{Kind: program.Turn, At: time.UnixMilli(2)}
+				<-sess.finishCh
+				sess.res = program.Result{Outcome: program.Done}
+				close(sess.events)
+			}()
+			return sess, nil
+		},
+	}
+
+	var polls atomic.Int32
+	fs.pollHook = func(w http.ResponseWriter, r *http.Request, _ PollRequest) bool {
+		switch polls.Add(1) {
+		case 1:
+			_ = json.NewEncoder(w).Encode(PollResponse{
+				Jobs: []Job{{
+					ID: "job-fin", Attempt: 1, Key: "k", MCPURL: fs.srv.URL + "/mcp",
+					Issue: JobIssue{ID: "i1", Key: "KUR-20", Title: "Finish"}, Program: program.Codex,
+				}},
+			})
+			return true
+		case 2:
+			<-sess.finishCh
+			// Late input arriving after Finish began must stay unacknowledged.
+			_ = json.NewEncoder(w).Encode(PollResponse{
+				Inputs: []JobInputs{{Job: "job-fin", Items: []InputItem{{ID: "late-1", Kind: "message", Text: "too late"}}}},
+			})
+			return true
+		default:
+			<-r.Context().Done()
+			return true
+		}
+	}
+
+	r, err := New(Options{
+		Dir: t.TempDir(), Config: Config{ServerURL: fs.srv.URL, Token: "kura_runner_fin", Name: "r"},
+		Programs:       map[string]program.Program{program.Codex: prog},
+		StepFlushDelay: time.Millisecond,
+		IdlePollPause:  time.Millisecond,
+		Sleep:          func(context.Context, time.Duration) error { return nil },
+		Jitter:         func(d time.Duration) time.Duration { return d },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- r.Run(ctx) }()
+
+	end := <-fs.endCh
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if end.Outcome != OutcomeDone {
+		t.Fatalf("expected done, got %+v", end)
+	}
+	fs.mu.Lock()
+	acks := len(fs.acks)
+	fs.mu.Unlock()
+	if acks != 0 {
+		t.Fatalf("late input after Finish must stay unacked, got %d acks", acks)
+	}
+}
+
+func TestFailedTurnFinishes(t *testing.T) {
+	fs := newFakeServer(t, "kura_runner_failturn")
+	sess := newFakeSession("s-ft")
+	prog := &fakeProgram{
+		name: program.Codex,
+		onStart: func(context.Context, program.Spec) (*fakeSession, error) {
+			go func() {
+				sess.events <- program.Event{Kind: program.Turn, Failed: true, Title: "boom", At: time.UnixMilli(1)}
+				<-sess.finishCh
+				sess.res = program.Result{Outcome: program.Failed, Detail: "turn failed"}
+				close(sess.events)
+			}()
+			return sess, nil
+		},
+	}
+	var polls atomic.Int32
+	fs.pollHook = func(w http.ResponseWriter, r *http.Request, _ PollRequest) bool {
+		if polls.Add(1) == 1 {
+			_ = json.NewEncoder(w).Encode(PollResponse{
+				Jobs: []Job{{
+					ID: "job-ft", Attempt: 1, Key: "k", MCPURL: fs.srv.URL + "/mcp",
+					Issue: JobIssue{ID: "i1", Key: "KUR-21", Title: "Fail"}, Program: program.Codex,
+				}},
+			})
+			return true
+		}
+		<-r.Context().Done()
+		return true
+	}
+	r, err := New(Options{
+		Dir: t.TempDir(), Config: Config{ServerURL: fs.srv.URL, Token: "kura_runner_failturn", Name: "r"},
+		Programs:       map[string]program.Program{program.Codex: prog},
+		StepFlushDelay: time.Millisecond,
+		IdlePollPause:  time.Millisecond,
+		Sleep:          func(context.Context, time.Duration) error { return nil },
+		Jitter:         func(d time.Duration) time.Duration { return d },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- r.Run(ctx) }()
+
+	end := <-fs.endCh
+	cancel()
+	_ = <-done
+	if end.Outcome != OutcomeFailed {
+		t.Fatalf("expected failed outcome, got %+v", end)
+	}
+}
+
+func TestFlushOnePendingEndSerialized(t *testing.T) {
+	fs := newFakeServer(t, "kura_runner_ser")
+	var stepCalls atomic.Int32
+	blockStep := make(chan struct{})
+	releaseStep := make(chan struct{})
+	oldHook := fs.srv.Config.Handler
+	fs.srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/steps") {
+			if stepCalls.Add(1) == 1 {
+				close(blockStep)
+				<-releaseStep
+			}
+		}
+		oldHook.ServeHTTP(w, r)
+	})
+
+	dir := t.TempDir()
+	r, err := New(Options{
+		Dir: dir, Config: Config{ServerURL: fs.srv.URL, Token: "kura_runner_ser", Name: "r"},
+		Sleep:  func(context.Context, time.Duration) error { return nil },
+		Jitter: func(d time.Duration) time.Duration { return d },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	spoolPath, _ := jobSpoolPath(r.stateDir, "job-ser")
+	sp, _, err := newStepSpool(spoolPath, defaultSpoolBytes, defaultSpoolSteps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = sp.Append(Step{Seq: 1, Kind: StepText, Body: "one", At: 1})
+	endReq := EndRequest{Attempt: 1, Outcome: OutcomeDone}
+	st := jobState{JobID: "job-ser", Attempt: 1, IssueKey: "KUR-22", NextSeq: 2, PendingEnd: &endReq}
+	r.pendingEnds["job-ser"] = &pendingEnd{jobID: "job-ser", attempt: 1, state: st, spool: sp}
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() { defer wg.Done(); r.flushOnePendingEnd(context.Background(), "job-ser") }()
+	<-blockStep
+	go func() { defer wg.Done(); r.flushOnePendingEnd(context.Background(), "job-ser") }()
+	close(releaseStep)
+	wg.Wait()
+
+	if stepCalls.Load() != 1 {
+		t.Fatalf("expected serialized single /steps call, got %d", stepCalls.Load())
+	}
+	fs.mu.Lock()
+	ends := len(fs.ends)
+	fs.mu.Unlock()
+	if ends != 1 {
+		t.Fatalf("expected 1 /end call, got %d", ends)
+	}
+}
+
+func TestSyncLoopPermanentRefusalAndCanceledCtx(t *testing.T) {
+	fs := newFakeServer(t, "kura_runner_perm")
+	var mu sync.Mutex
+	var batchSizes []int
+	oldHook := fs.srv.Config.Handler
+	fs.srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/steps") {
+			var req StepsRequest
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			mu.Lock()
+			batchSizes = append(batchSizes, len(req.Steps))
+			mu.Unlock()
+			if len(req.Steps) > 1 {
+				fs.writeProblem(w, 413, "too_large", "split")
+				return
+			}
+			if req.Steps[0].Seq == 2 {
+				fs.writeProblem(w, 422, "invalid", "bad step")
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{})
+			return
+		}
+		oldHook.ServeHTTP(w, r)
+	})
+
+	r, err := New(Options{
+		Dir: t.TempDir(), Config: Config{ServerURL: fs.srv.URL, Token: "kura_runner_perm", Name: "r"},
+		Sleep:  func(context.Context, time.Duration) error { return nil },
+		Jitter: func(d time.Duration) time.Duration { return d },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	spoolPath, _ := jobSpoolPath(r.stateDir, "job-perm")
+	sp, _, _ := newStepSpool(spoolPath, defaultSpoolBytes, defaultSpoolSteps)
+	for seq := int64(1); seq <= 4; seq++ {
+		_ = sp.Append(Step{Seq: seq, Kind: StepText, Body: "ok", At: seq})
+	}
+	if err := r.flushSpoolSteps(context.Background(), "job-perm", 1, sp); err != nil {
+		t.Fatalf("flushSpoolSteps: %v", err)
+	}
+	if sp.Len() != 0 {
+		t.Fatalf("expected spool drained after halving/dropping bad step, left %d", sp.Len())
+	}
+	mu.Lock()
+	sawHalve := slices.Contains(batchSizes, 4) && slices.Contains(batchSizes, 2) && slices.Contains(batchSizes, 1)
+	mu.Unlock()
+	if !sawHalve {
+		t.Fatalf("expected batch halving (4->2->1), got %v", batchSizes)
+	}
+
+	// Canceled j.ctx must make syncLoop return immediately without spinning.
+	rj, err := newRunningJob(r, Job{ID: "job-ctx", Attempt: 1, Issue: JobIssue{Key: "KUR-23"}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rj.cancel()
+	go rj.syncLoop()
+	<-rj.syncDone
+}
+
+func TestPendingEndPermanentRefusalMinimalThenDrops(t *testing.T) {
+	fs := newFakeServer(t, "kura_runner_endperm")
+	var attempts []EndRequest
+	oldHook := fs.srv.Config.Handler
+	fs.srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/end") {
+			var req EndRequest
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			attempts = append(attempts, req)
+			fs.writeProblem(w, 422, "invalid", "bad end")
+			return
+		}
+		oldHook.ServeHTTP(w, r)
+	})
+	r, err := New(Options{
+		Dir: t.TempDir(), Config: Config{ServerURL: fs.srv.URL, Token: "kura_runner_endperm", Name: "r"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	spoolPath, _ := jobSpoolPath(r.stateDir, "job-ep")
+	sp, _, _ := newStepSpool(spoolPath, defaultSpoolBytes, defaultSpoolSteps)
+	endReq := EndRequest{Attempt: 1, Outcome: OutcomeDone, Detail: strings.Repeat("d", 200), Usage: []program.Usage{{Model: "m", Input: 10}}}
+	st := jobState{JobID: "job-ep", Attempt: 1, IssueKey: "KUR-24", NextSeq: 1, PendingEnd: &endReq}
+	r.pendingEnds["job-ep"] = &pendingEnd{jobID: "job-ep", attempt: 1, state: st, spool: sp}
+
+	r.flushOnePendingEnd(context.Background(), "job-ep")
+	if len(attempts) != 2 {
+		t.Fatalf("expected original + 1 minimal retry, got %d", len(attempts))
+	}
+	if len(attempts[1].Usage) != 0 || len(attempts[1].Detail) > 120 {
+		t.Fatalf("second attempt was not minimal: %+v", attempts[1])
+	}
+	if r.hasPendingEnds() {
+		t.Fatal("expected permanently refused pending end to be dropped")
+	}
+}
+
+func TestTextPartJoiningSecretTailSplittingAndBlankLine(t *testing.T) {
+	red := newRedactor("SECRET_KEY_SPLIT_12345")
+	tj := newTextJoiner(red, time.Hour, func() time.Time { return time.UnixMilli(100) })
+
+	// Secret split across two Part=true pieces must be redacted after joining.
+	if out := tj.Add("msg", strings.Repeat("x", 3995)+"SECRET_KEY_", time.UnixMilli(100), true); len(out) == 0 {
+		t.Fatal("expected early safe prefix flushed at 4000 bytes")
+	} else {
+		for _, c := range out {
+			if strings.Contains(c.body, "SECRET_KEY_") {
+				t.Fatalf("partial secret leaked in early flush: %q", c.body[max(0, len(c.body)-20):])
+			}
+		}
+	}
+	endChunks := tj.Add("msg", "SPLIT_12345 tail "+strings.Repeat("y", 4200), time.UnixMilli(101), false)
+	if len(endChunks) < 2 {
+		t.Fatalf("expected text > 4096 bytes split into multiple steps, got %d", len(endChunks))
+	}
+	for _, c := range endChunks {
+		if strings.Contains(c.body, "SECRET_KEY_SPLIT_12345") {
+			t.Fatalf("secret leaked across chunk boundary")
+		}
+		if len(c.body) > maxStepBodyBytes {
+			t.Fatalf("chunk exceeded %d bytes: %d", maxStepBodyBytes, len(c.body))
+		}
+	}
+
+	// Whole messages are separated by a blank line so Commit: stays at start of line.
+	_ = tj.Add("msg", "Commit: KUR-25 final fix", time.UnixMilli(200), false)
+	turnText := tj.TakeTurnText()
+	if got := repo.FormatCommitMessage(turnText, "KUR-25", "Fallback"); got != "KUR-25 final fix" {
+		t.Fatalf("expected Commit: parsed after blank line, got %q", got)
+	}
+}
+
+func TestSameTurnInputReadFinishesAndAcks(t *testing.T) {
+	fs := newFakeServer(t, "kura_runner_inread")
+	sess := newFakeSession("s-in1")
+	sess.sendNow = false
+	turn1Ready := make(chan struct{})
+	in1SentCh := make(chan struct{})
+	in1Ready := make(chan struct{})
+	prog := &fakeProgram{
+		name: program.ClaudeCode,
+		onStart: func(context.Context, program.Spec) (*fakeSession, error) {
+			go func() {
+				sess.events <- program.Event{Kind: program.Text, Body: "working", At: time.UnixMilli(5)}
+				close(turn1Ready)
+				<-in1Ready
+				// Message read during the same turn before the single Turn event.
+				sess.events <- program.Event{Kind: program.InputRead, Body: "read-me", At: time.UnixMilli(10)}
+				sess.events <- program.Event{Kind: program.Turn, At: time.UnixMilli(20)}
+				<-sess.finishCh
+				sess.res = program.Result{Outcome: program.Done}
+				close(sess.events)
+			}()
+			return sess, nil
+		},
+	}
+
+	var polls atomic.Int32
+	fs.pollHook = func(w http.ResponseWriter, r *http.Request, _ PollRequest) bool {
+		switch polls.Add(1) {
+		case 1:
+			_ = json.NewEncoder(w).Encode(PollResponse{
+				Jobs: []Job{{
+					ID: "job-in1", Attempt: 1, Key: "k", MCPURL: fs.srv.URL + "/mcp",
+					Issue: JobIssue{ID: "i1", Key: "KUR-26", Title: "Inputs"}, Program: program.ClaudeCode,
+				}},
+			})
+			return true
+		case 2:
+			<-turn1Ready
+			_ = json.NewEncoder(w).Encode(PollResponse{
+				Inputs: []JobInputs{{Job: "job-in1", Items: []InputItem{
+					{ID: "in-1", Kind: "message", Text: "read-me"},
+				}}},
+			})
+			return true
+		default:
+			<-r.Context().Done()
+			return true
+		}
+	}
+
+	wrapProg := &sendHookProgram{
+		inner:  prog,
+		onSend: func() { close(in1SentCh) },
+	}
+	r, err := New(Options{
+		Dir: t.TempDir(), Config: Config{ServerURL: fs.srv.URL, Token: "kura_runner_inread", Name: "r"},
+		Programs:       map[string]program.Program{program.ClaudeCode: wrapProg},
+		StepFlushDelay: time.Millisecond,
+		IdlePollPause:  time.Millisecond,
+		Sleep:          func(context.Context, time.Duration) error { return nil },
+		Jitter:         func(d time.Duration) time.Duration { return d },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- r.Run(ctx) }()
+
+	<-in1SentCh
+	for {
+		batch := <-fs.stepCh
+		found := false
+		for _, s := range batch.Steps {
+			if s.Kind == StepMessage && s.Body == "read-me" {
+				found = true
+				break
+			}
+		}
+		if found {
+			break
+		}
+	}
+	close(in1Ready)
+	ack := <-fs.ackCh
+	if !slices.Contains(ack.Delivered, "in-1") {
+		t.Fatalf("expected in-1 acknowledged after InputRead, got %+v", ack)
+	}
+	end := <-fs.endCh
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if end.Outcome != OutcomeDone {
+		t.Fatalf("expected job done via Finish at single Turn, got %+v", end)
+	}
+}
+
+func TestUnreadInputStaysUnackedAndHeld(t *testing.T) {
+	fs := newFakeServer(t, "kura_runner_unread")
+	sess := newFakeSession("s-unread")
+	sess.sendNow = false
+	turn1Ready := make(chan struct{})
+	in1SentCh := make(chan struct{})
+	in1Ready := make(chan struct{})
+	turnChecked := make(chan struct{})
+	prog := &fakeProgram{
+		name: program.Codex,
+		onStart: func(context.Context, program.Spec) (*fakeSession, error) {
+			go func() {
+				sess.events <- program.Event{Kind: program.Text, Body: "working", At: time.UnixMilli(5)}
+				close(turn1Ready)
+				<-in1Ready
+				sess.events <- program.Event{Kind: program.Turn, At: time.UnixMilli(10)}
+				// Sentinel step proves eventLoop already processed Turn before we inspect finished.
+				sess.events <- program.Event{Kind: program.Notice, Title: "after-turn", At: time.UnixMilli(11)}
+				<-turnChecked
+				sess.res = program.Result{Outcome: program.Done}
+				close(sess.events)
+			}()
+			return sess, nil
+		},
+	}
+
+	var polls atomic.Int32
+	sawHolds := make(chan []string, 1)
+	poll3Ch := make(chan struct{})
+	fs.pollHook = func(w http.ResponseWriter, r *http.Request, req PollRequest) bool {
+		switch polls.Add(1) {
+		case 1:
+			_ = json.NewEncoder(w).Encode(PollResponse{
+				Jobs: []Job{{
+					ID: "job-un", Attempt: 1, Key: "k", MCPURL: fs.srv.URL + "/mcp",
+					Issue: JobIssue{ID: "i1", Key: "KUR-27", Title: "Unread"}, Program: program.Codex,
+				}},
+			})
+			return true
+		case 2:
+			<-turn1Ready
+			_ = json.NewEncoder(w).Encode(PollResponse{
+				Inputs: []JobInputs{{Job: "job-un", Items: []InputItem{
+					{ID: "in-u1", Kind: "message", Text: "never-read"},
+				}}},
+			})
+			return true
+		case 3:
+			for _, rj := range req.Running {
+				if rj.Job == "job-un" && slices.Contains(rj.Holds, "in-u1") {
+					select {
+					case sawHolds <- rj.Holds:
+					default:
+					}
+				}
+			}
+			close(poll3Ch)
+			<-r.Context().Done()
+			return true
+		default:
+			<-r.Context().Done()
+			return true
+		}
+	}
+
+	wrapProg := &sendHookProgram{
+		inner:  prog,
+		onSend: func() { close(in1SentCh) },
+	}
+	r, err := New(Options{
+		Dir: t.TempDir(), Config: Config{ServerURL: fs.srv.URL, Token: "kura_runner_unread", Name: "r"},
+		Programs:       map[string]program.Program{program.Codex: wrapProg},
+		StepFlushDelay: time.Millisecond,
+		IdlePollPause:  time.Millisecond,
+		Sleep:          func(context.Context, time.Duration) error { return nil },
+		Jitter:         func(d time.Duration) time.Duration { return d },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- r.Run(ctx) }()
+
+	<-poll3Ch
+	<-in1SentCh
+	holds := <-sawHolds
+	if !slices.Contains(holds, "in-u1") {
+		t.Fatalf("expected holds to contain in-u1, got %v", holds)
+	}
+	for {
+		batch := <-fs.stepCh
+		found := false
+		for _, s := range batch.Steps {
+			if s.Kind == StepMessage && s.Body == "never-read" {
+				found = true
+				break
+			}
+		}
+		if found {
+			break
+		}
+	}
+	close(in1Ready)
+	for {
+		batch := <-fs.stepCh
+		found := false
+		for _, s := range batch.Steps {
+			if s.Kind == StepStatus && s.Title == "after-turn" {
+				found = true
+				break
+			}
+		}
+		if found {
+			break
+		}
+	}
+	sess.mu.Lock()
+	finished := sess.finished
+	sess.mu.Unlock()
+	if finished {
+		t.Fatal("Finish must not be called while unread input in-u1 is still queued")
+	}
+	close(turnChecked)
+	<-fs.endCh
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	fs.mu.Lock()
+	acks := len(fs.acks)
+	fs.mu.Unlock()
+	if acks != 0 {
+		t.Fatalf("unread input in-u1 must stay unacknowledged, got %d ack calls", acks)
+	}
+}
+
+type sendHookProgram struct {
+	inner  *fakeProgram
+	onSend func()
+}
+
+func (p *sendHookProgram) Name() string { return p.inner.Name() }
+func (p *sendHookProgram) Check(ctx context.Context) (program.Status, error) {
+	return p.inner.Check(ctx)
+}
+func (p *sendHookProgram) Start(ctx context.Context, spec program.Spec) (program.Session, error) {
+	s, err := p.inner.Start(ctx, spec)
+	if err != nil {
+		return nil, err
+	}
+	return &sendHookSession{Session: s, onSend: p.onSend}, nil
+}
+
+type sendHookSession struct {
+	program.Session
+	onSend func()
+}
+
+func (s *sendHookSession) Send(ctx context.Context, text string) (bool, error) {
+	now, err := s.Session.Send(ctx, text)
+	if err == nil && s.onSend != nil {
+		s.onSend()
+	}
+	return now, err
+}
+
+func TestWakePollOnEndAndIdlePollPause(t *testing.T) {
+	fs := newFakeServer(t, "kura_runner_wake")
+	var pauses atomic.Int32
+	pausedCh := make(chan time.Duration, 4)
+
+	var polls atomic.Int32
+	fs.pollHook = func(w http.ResponseWriter, r *http.Request, _ PollRequest) bool {
+		if polls.Add(1) == 1 {
+			// Empty answer that brought nothing new must trigger IdlePollPause.
+			_ = json.NewEncoder(w).Encode(PollResponse{MaxJobs: 2})
+			return true
+		}
+		<-r.Context().Done()
+		return true
+	}
+
+	r, err := New(Options{
+		Dir:           t.TempDir(),
+		Config:        Config{ServerURL: fs.srv.URL, Token: "kura_runner_wake", Name: "r"},
+		IdlePollPause: time.Second,
+		Sleep: func(ctx context.Context, d time.Duration) error {
+			if pauses.Add(1) == 1 {
+				pausedCh <- d
+			}
+			<-ctx.Done()
+			return ctx.Err()
+		},
+		Jitter: func(d time.Duration) time.Duration { return d },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- r.Run(ctx) }()
+
+	if d := <-pausedCh; d != time.Second {
+		t.Fatalf("expected 1s idle poll pause, got %v", d)
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+
+	// Verify wakePoll cancels a waiting poll immediately when PollWakeMinInterval elapsed.
+	fs2 := newFakeServer(t, "kura_runner_wake2")
+	pollStarted := make(chan struct{})
+	pollCanceled := make(chan struct{}, 2)
+	var p2 atomic.Int32
+	fs2.pollHook = func(w http.ResponseWriter, r *http.Request, _ PollRequest) bool {
+		if p2.Add(1) == 1 {
+			close(pollStarted)
+			<-r.Context().Done()
+			pollCanceled <- struct{}{}
+			return true
+		}
+		<-r.Context().Done()
+		return true
+	}
+	r2, err := New(Options{
+		Dir:                 t.TempDir(),
+		Config:              Config{ServerURL: fs2.srv.URL, Token: "kura_runner_wake2", Name: "r2"},
+		PollWakeMinInterval: time.Millisecond,
+		IdlePollPause:       time.Millisecond,
+		Sleep:               func(context.Context, time.Duration) error { return nil },
+		Jitter:              func(d time.Duration) time.Duration { return d },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx2, cancel2 := context.WithCancel(context.Background())
+	done2 := make(chan error, 1)
+	go func() { done2 <- r2.Run(ctx2) }()
+	<-pollStarted
+	r2.wakePoll()
+	<-pollCanceled
+	cancel2()
+	if err := <-done2; err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestProgramRefreshUpdatesStatus(t *testing.T) {
+	fs := newFakeServer(t, "kura_runner_prog")
+	var signedIn atomic.Bool
+	prog := &fakeProgram{name: program.Codex}
+	r, err := New(Options{
+		Dir:      t.TempDir(),
+		Config:   Config{ServerURL: fs.srv.URL, Token: "kura_runner_prog", Name: "r"},
+		Programs: map[string]program.Program{program.Codex: prog},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	prog.status = program.Status{Version: "1.0", SignedIn: false}
+	r.checkPrograms(context.Background())
+	if r.programStatusesSnapshot()[program.Codex].SignedIn {
+		t.Fatal("expected signed out")
+	}
+	signedIn.Store(true)
+	prog.status = program.Status{Version: "1.0", SignedIn: signedIn.Load()}
+	r.checkPrograms(context.Background())
+	if !r.programStatusesSnapshot()[program.Codex].SignedIn {
+		t.Fatal("expected refreshed signed in status")
+	}
+}
+
+func TestOneJobPerIssueBackstopAndCleanupInUse(t *testing.T) {
+	fs := newFakeServer(t, "kura_runner_one")
+	r, err := New(Options{
+		Dir:    t.TempDir(),
+		Config: Config{ServerURL: fs.srv.URL, Token: "kura_runner_one", Name: "r"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !r.reserveIssue(context.Background(), "KUR-30", "job-a") {
+		t.Fatal("first reservation should succeed")
+	}
+	if r.reserveIssue(context.Background(), "KUR-30", "job-b") {
+		t.Fatal("second concurrent job for same issue must be refused")
+	}
+	if _, ok := r.tryBeginClean("KUR-30"); ok {
+		t.Fatal("cleanup must not begin while issue is in use")
+	}
+	r.releaseIssue("KUR-30", "job-a")
+	done, ok := r.tryBeginClean("KUR-30")
+	if !ok {
+		t.Fatal("cleanup should proceed once issue is released")
+	}
+	r.endClean("KUR-30", done)
+}
+
+func TestStopCommitsLocallyWithoutPush(t *testing.T) {
+	fs := newFakeServer(t, "kura_runner_stopcom")
+	cloneURL := startLocalGitRemote(t, fs.gitToken, "acme/stopcom")
+	sess := newFakeSession("s-sc")
+	wrote := make(chan struct{})
+	prog := &fakeProgram{
+		name: program.Codex,
+		onStart: func(_ context.Context, spec program.Spec) (*fakeSession, error) {
+			go func() {
+				_ = os.WriteFile(filepath.Join(spec.Dir, "wip.txt"), []byte("saved\n"), 0o600)
+				close(wrote)
+				<-sess.stopCh
+				close(sess.events)
+			}()
+			return sess, nil
+		},
+	}
+
+	var polls atomic.Int32
+	fs.pollHook = func(w http.ResponseWriter, r *http.Request, _ PollRequest) bool {
+		switch polls.Add(1) {
+		case 1:
+			_ = json.NewEncoder(w).Encode(PollResponse{
+				Jobs: []Job{{
+					ID: "job-sc", Attempt: 1, Key: "k", MCPURL: fs.srv.URL + "/mcp",
+					Issue:   JobIssue{ID: "i1", Key: "KUR-31", Title: "WIP"},
+					Project: JobProject{Key: "KUR", Rights: RightsPullRequest},
+					Program: program.Codex,
+					Repo: &JobRepo{
+						Name: "acme/stopcom", CloneURL: cloneURL, DefaultBranch: "main", Branch: "kura/kur-31",
+					},
+				}},
+			})
+			return true
+		case 2:
+			<-wrote
+			_ = json.NewEncoder(w).Encode(PollResponse{Stop: []StopItem{{Job: "job-sc", Reason: "stop"}}})
+			return true
+		default:
+			<-r.Context().Done()
+			return true
+		}
+	}
+
+	r, err := New(Options{
+		Dir: t.TempDir(), Config: Config{ServerURL: fs.srv.URL, Token: "kura_runner_stopcom", Name: "r"},
+		Programs:       map[string]program.Program{program.Codex: prog},
+		StepFlushDelay: time.Millisecond,
+		IdlePollPause:  time.Millisecond,
+		Sleep:          func(context.Context, time.Duration) error { return nil },
+		Jitter:         func(d time.Duration) time.Duration { return d },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- r.Run(ctx) }()
+
+	end := <-fs.endCh
+	cancel()
+	_ = <-done
+	if end.Outcome != OutcomeStopped {
+		t.Fatalf("expected stopped, got %+v", end)
+	}
+	fs.mu.Lock()
+	for _, g := range fs.gitReqs {
+		if g.For == "push" {
+			t.Fatal("stop must commit locally without pushing")
+		}
+	}
+	fs.mu.Unlock()
+	r.wtMu.Lock()
+	baseOID := r.worktrees["KUR-31"].BaseOID
+	r.wtMu.Unlock()
+	unpushed, reason, err := r.repo.CheckUnpushed(context.Background(), "acme/stopcom", "KUR-31", "kura/kur-31", "main", baseOID, "")
+	if err != nil {
+		t.Fatalf("CheckUnpushed: %v", err)
+	}
+	if !unpushed || reason != "unpushed commits" {
+		t.Fatalf("expected local commit reported as unpushed commits, got unpushed=%v reason=%q", unpushed, reason)
+	}
+}
+
+func TestConflictPromptPersistsAcrossJobsAndSkipsIntegration(t *testing.T) {
+	fs := newFakeServer(t, "kura_runner_conf")
+	cloneURL := startLocalGitRemote(t, fs.gitToken, "acme/conf")
+	dir := t.TempDir()
+	stateDir := filepath.Join(dir, "state")
+	if err := os.MkdirAll(stateDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// Conflicts belong to the issue's worktreeRecord, so a different job ID on the
+	// same issue picks them up and skips integrating remote/default until resolved.
+	if err := saveWorktrees(stateDir, map[string]worktreeRecord{
+		"KUR-32": {
+			IssueKey:          "KUR-32",
+			RepoName:          "acme/conf",
+			Branch:            "kura/kur-32",
+			DefaultBranch:     "main",
+			MergeSecondParent: strings.Repeat("a", 40),
+			ConflictFiles:     []string{"README.md"},
+			LastJobID:         "job-c1",
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	gotPrompt := make(chan string, 1)
+	prog := &fakeProgram{
+		name: program.Codex,
+		onStart: func(_ context.Context, spec program.Spec) (*fakeSession, error) {
+			gotPrompt <- spec.Prompt
+			s := newFakeSession("s-c")
+			// Leave conflict markers untouched -> Turn must fail commit and end failed naming README.md.
+			_ = os.WriteFile(filepath.Join(spec.Dir, "README.md"), []byte("<<<<<<< ours\na\n=======\nb\n>>>>>>> theirs\n"), 0o600)
+			go func() {
+				s.events <- program.Event{Kind: program.Turn, At: time.UnixMilli(1)}
+				<-s.finishCh
+				s.res = program.Result{Outcome: program.Done}
+				close(s.events)
+			}()
+			return s, nil
+		},
+	}
+
+	var polls atomic.Int32
+	fs.pollHook = func(w http.ResponseWriter, r *http.Request, _ PollRequest) bool {
+		if polls.Add(1) == 1 {
+			_ = json.NewEncoder(w).Encode(PollResponse{
+				Jobs: []Job{{
+					ID: "job-c2", Attempt: 1, Key: "k", MCPURL: fs.srv.URL + "/mcp",
+					Issue:   JobIssue{ID: "i1", Key: "KUR-32", Title: "Conf"},
+					Project: JobProject{Key: "KUR", Rights: RightsPullRequest},
+					Program: program.Codex,
+					Prompt:  "original prompt",
+					Repo: &JobRepo{
+						Name: "acme/conf", CloneURL: cloneURL, DefaultBranch: "main", Branch: "kura/kur-32", MergeDefault: true,
+					},
+				}},
+			})
+			return true
+		}
+		<-r.Context().Done()
+		return true
+	}
+
+	r, err := New(Options{
+		Dir: dir, Config: Config{ServerURL: fs.srv.URL, Token: "kura_runner_conf", Name: "r"},
+		Programs:       map[string]program.Program{program.Codex: prog},
+		StepFlushDelay: time.Millisecond,
+		IdlePollPause:  time.Millisecond,
+		Sleep:          func(context.Context, time.Duration) error { return nil },
+		Jitter:         func(d time.Duration) time.Duration { return d },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- r.Run(ctx) }()
+
+	prompt := <-gotPrompt
+	if !strings.Contains(prompt, "README.md") || !strings.Contains(prompt, "original prompt") {
+		t.Fatalf("expected conflict prefix prepended to prompt, got %q", prompt)
+	}
+	end := <-fs.endCh
+	cancel()
+	_ = <-done
+	if end.Outcome != OutcomeFailed || !strings.Contains(end.Detail, "README.md") {
+		t.Fatalf("expected failed end naming README.md, got %+v", end)
+	}
+	fs.mu.Lock()
+	for _, g := range fs.gitReqs {
+		if g.For == "push" {
+			t.Fatal("unresolved conflict must not push")
+		}
+	}
+	fs.mu.Unlock()
+}
+
+func TestSyncLoopDoesNotResetFlushDelay(t *testing.T) {
+	fs := newFakeServer(t, "kura_runner_delay")
+	r, err := New(Options{
+		Dir:            t.TempDir(),
+		Config:         Config{ServerURL: fs.srv.URL, Token: "kura_runner_delay", Name: "r"},
+		StepFlushDelay: 50 * time.Millisecond,
+		Sleep:          func(context.Context, time.Duration) error { return nil },
+		Jitter:         func(d time.Duration) time.Duration { return d },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rj, err := newRunningJob(r, Job{ID: "job-delay", Attempt: 1, Issue: JobIssue{Key: "KUR-33"}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	go rj.syncLoop()
+
+	rj.recordStep(StepText, "t", "s1", time.UnixMilli(1), 0)
+	stopFeed := make(chan struct{})
+	go func() {
+		tk := time.NewTicker(10 * time.Millisecond)
+		defer tk.Stop()
+		for {
+			select {
+			case <-tk.C:
+				rj.recordStep(StepText, "t", "more", time.UnixMilli(2), 0)
+			case <-stopFeed:
+				return
+			}
+		}
+	}()
+
+	batch := <-fs.stepCh
+	close(stopFeed)
+	close(rj.syncStop)
+	<-rj.syncDone
+	if len(batch.Steps) == 0 || len(batch.Steps) >= maxBatchSteps {
+		t.Fatalf("expected partial batch flushed on first-step delay, got %d steps", len(batch.Steps))
+	}
+}

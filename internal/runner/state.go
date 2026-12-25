@@ -1,0 +1,223 @@
+package runner
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+)
+
+var safeJobIDRe = regexp.MustCompile(`^[A-Za-z0-9._-]{1,128}$`)
+
+// jobState persists durable non-secret state for one job across restarts.
+// Runner tokens, API keys, and git tokens are never stored here.
+type jobState struct {
+	JobID            string      `json:"job_id"`
+	Attempt          int         `json:"attempt"`
+	IssueKey         string      `json:"issue_key"`
+	RepoName         string      `json:"repo_name,omitempty"`
+	CloneURL         string      `json:"clone_url,omitempty"`
+	DefaultBranch    string      `json:"default_branch,omitempty"`
+	Branch           string      `json:"branch,omitempty"`
+	BaseOID          string      `json:"base_oid,omitempty"`
+	RemoteOID        string      `json:"remote_oid,omitempty"`
+	LastPushedOID    string      `json:"last_pushed_oid,omitempty"`
+	PRNumber         int         `json:"pr_number,omitempty"`
+	PRURL            string      `json:"pr_url,omitempty"`
+	Session          string      `json:"session,omitempty"`
+	SessionSynced    string      `json:"session_synced,omitempty"`
+	LastAgentText    string      `json:"last_agent_text,omitempty"`
+	NextSeq          int64       `json:"next_seq"`
+	SentInputs       []string    `json:"sent_inputs,omitempty"`
+	DeliveredInputs  []string    `json:"delivered_inputs,omitempty"`
+	PendingInputsAck []string    `json:"pending_inputs_ack,omitempty"`
+	PendingEnd       *EndRequest `json:"pending_end,omitempty"`
+	MinimalEndTried  bool        `json:"minimal_end_tried,omitempty"`
+	UpdatedAt        int64       `json:"updated_at"`
+	FinishedAt       int64       `json:"finished_at,omitempty"`
+}
+
+// worktreeRecord tracks a working copy across jobs for merge conflict state and cleanup.
+type worktreeRecord struct {
+	IssueKey          string   `json:"issue_key"`
+	RepoName          string   `json:"repo_name"`
+	Branch            string   `json:"branch"`
+	DefaultBranch     string   `json:"default_branch"`
+	BaseOID           string   `json:"base_oid,omitempty"`
+	RemoteOID         string   `json:"remote_oid,omitempty"`
+	MergeSecondParent string   `json:"merge_second_parent,omitempty"`
+	ConflictFiles     []string `json:"conflict_files,omitempty"`
+	LastJobID         string   `json:"last_job_id,omitempty"`
+	FinishedAt        int64    `json:"finished_at"`
+	UnpushedReason    string   `json:"unpushed_reason,omitempty"`
+}
+
+func validateJobID(id string) error {
+	if id == "" || id == "." || id == ".." || !safeJobIDRe.MatchString(id) {
+		return fmt.Errorf("invalid job id %q", id)
+	}
+	return nil
+}
+
+func jobStatePath(stateDir, jobID string) (string, error) {
+	if err := validateJobID(jobID); err != nil {
+		return "", err
+	}
+	return filepath.Join(stateDir, jobID+".json"), nil
+}
+
+func jobSpoolPath(stateDir, jobID string) (string, error) {
+	if err := validateJobID(jobID); err != nil {
+		return "", err
+	}
+	return filepath.Join(stateDir, jobID+".spool"), nil
+}
+
+func loadJobState(stateDir, jobID string) (jobState, bool, error) {
+	p, err := jobStatePath(stateDir, jobID)
+	if err != nil {
+		return jobState{}, false, err
+	}
+	raw, err := readFileNoSymlink(p, 2<<20)
+	if errors.Is(err, os.ErrNotExist) {
+		return jobState{}, false, nil
+	}
+	if err != nil {
+		return jobState{}, false, err
+	}
+	var st jobState
+	if err := json.Unmarshal(raw, &st); err != nil {
+		return jobState{}, false, err
+	}
+	return st, true, nil
+}
+
+func saveJobState(stateDir string, st jobState) error {
+	p, err := jobStatePath(stateDir, st.JobID)
+	if err != nil {
+		return err
+	}
+	raw, err := json.Marshal(st)
+	if err != nil {
+		return err
+	}
+	return writeFileAtomic(p, raw, 0o600)
+}
+
+func removeJobState(stateDir, jobID string) {
+	if p, err := jobStatePath(stateDir, jobID); err == nil {
+		_ = os.Remove(p)
+	}
+	if p, err := jobSpoolPath(stateDir, jobID); err == nil {
+		_ = os.Remove(p)
+	}
+}
+
+func listJobStates(stateDir string) ([]jobState, error) {
+	entries, err := os.ReadDir(stateDir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var out []jobState
+	for _, e := range entries {
+		name := e.Name()
+		if filepath.Ext(name) != ".json" || name == "worktrees.json" {
+			continue
+		}
+		id := name[:len(name)-len(".json")]
+		if validateJobID(id) != nil {
+			continue
+		}
+		st, ok, err := loadJobState(stateDir, id)
+		if err != nil || !ok {
+			continue
+		}
+		out = append(out, st)
+	}
+	return out, nil
+}
+
+func worktreesPath(stateDir string) string {
+	return filepath.Join(stateDir, "worktrees.json")
+}
+
+func loadWorktrees(stateDir string) (map[string]worktreeRecord, error) {
+	raw, err := readFileNoSymlink(worktreesPath(stateDir), 4<<20)
+	if errors.Is(err, os.ErrNotExist) {
+		return make(map[string]worktreeRecord), nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var list map[string]worktreeRecord
+	if err := json.Unmarshal(raw, &list); err != nil {
+		return nil, err
+	}
+	if list == nil {
+		list = make(map[string]worktreeRecord)
+	}
+	return list, nil
+}
+
+func saveWorktrees(stateDir string, list map[string]worktreeRecord) error {
+	raw, err := json.Marshal(list)
+	if err != nil {
+		return err
+	}
+	return writeFileAtomic(worktreesPath(stateDir), raw, 0o600)
+}
+
+func readFileNoSymlink(path string, maxBytes int64) ([]byte, error) {
+	st, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	if st.Mode()&os.ModeSymlink != 0 || !st.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s is not a regular file", filepath.Base(path))
+	}
+	if maxBytes > 0 && st.Size() > maxBytes {
+		return nil, fmt.Errorf("%s exceeds size limit", filepath.Base(path))
+	}
+	return os.ReadFile(path)
+}
+
+func writeFileAtomic(path string, data []byte, mode os.FileMode) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, ".tmp-*")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	ok := false
+	defer func() {
+		if !ok {
+			_ = tmp.Close()
+			_ = os.Remove(tmpName)
+		}
+	}()
+	if err := tmp.Chmod(mode); err != nil {
+		return err
+	}
+	if _, err := tmp.Write(data); err != nil {
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		return err
+	}
+	ok = true
+	return nil
+}

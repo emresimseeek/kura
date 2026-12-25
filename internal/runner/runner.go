@@ -1,0 +1,1356 @@
+package runner
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"log/slog"
+	"maps"
+	randv2 "math/rand/v2"
+	"os"
+	"path/filepath"
+	"slices"
+	"sort"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/emresimseeek/kura/internal/runner/program"
+	"github.com/emresimseeek/kura/internal/runner/repo"
+)
+
+// Options configures a Runner. Zero fields use safe defaults.
+type Options struct {
+	Dir                     string
+	Config                  Config
+	Version                 string
+	Programs                map[string]program.Program
+	Log                     *slog.Logger
+	Client                  *Client
+	Now                     func() time.Time
+	Sleep                   func(ctx context.Context, d time.Duration) error
+	Jitter                  func(d time.Duration) time.Duration
+	InitialBackoff          time.Duration
+	MaxBackoff              time.Duration
+	StepFlushDelay          time.Duration
+	TextFlushDelay          time.Duration
+	StopGrace               time.Duration
+	ShutdownFlushTimeout    time.Duration
+	PollWakeMinInterval     time.Duration
+	IdlePollPause           time.Duration
+	MissingProgramInterval  time.Duration
+	SignedInProgramInterval time.Duration
+	SpoolBytes              int
+	SpoolSteps              int
+	MinDiskFreeBytes        uint64
+}
+
+type pendingEnd struct {
+	mu      sync.Mutex
+	jobID   string
+	attempt int
+	state   jobState
+	spool   *stepSpool
+}
+
+// Runner connects outward to Kura, supervises jobs, and manages repositories and disk space.
+type Runner struct {
+	opts     Options
+	cfg      Config
+	client   *Client
+	repo     *repo.Manager
+	log      *slog.Logger
+	instance string
+
+	reposDir string
+	workDir  string
+	jobsDir  string
+	syncDir  string
+	stateDir string
+
+	programs        map[string]program.Program
+	progMu          sync.RWMutex
+	programStatuses map[string]program.Status
+	progChecking    atomic.Bool
+	progWake        chan struct{}
+
+	mu           sync.Mutex
+	maxJobs      int
+	paused       bool
+	active       map[string]*runningJob
+	pendingStart map[string]int
+	pendingEnds  map[string]*pendingEnd
+	orphanFlush  map[string]*pendingEnd
+	worktrees    map[string]worktreeRecord
+	shuttingDown bool
+	replaced     bool
+	runCtx       context.Context
+	stopRoot     context.CancelFunc
+
+	pollMu       sync.Mutex
+	pollCancel   context.CancelFunc
+	pollWakeDue  bool
+	pollWakeTime time.Time
+	pollTimer    *time.Timer
+
+	wtMu           sync.Mutex
+	inUseIssues    map[string]string
+	cleaningIssues map[string]chan struct{}
+
+	jobsWG sync.WaitGroup
+}
+
+// New builds a Runner ready for Run.
+func New(opts Options) (*Runner, error) {
+	if opts.Dir == "" {
+		return nil, errors.New("runner directory is required")
+	}
+	if opts.Now == nil {
+		opts.Now = time.Now
+	}
+	if opts.Sleep == nil {
+		opts.Sleep = defaultSleep
+	}
+	if opts.Jitter == nil {
+		opts.Jitter = defaultJitter
+	}
+	if opts.InitialBackoff <= 0 {
+		opts.InitialBackoff = time.Second
+	}
+	if opts.MaxBackoff <= 0 {
+		opts.MaxBackoff = 30 * time.Second
+	}
+	if opts.StepFlushDelay <= 0 {
+		opts.StepFlushDelay = 500 * time.Millisecond
+	}
+	if opts.TextFlushDelay <= 0 {
+		opts.TextFlushDelay = defaultTextFlushDelay
+	}
+	if opts.StopGrace <= 0 {
+		opts.StopGrace = 10 * time.Second
+	}
+	if opts.ShutdownFlushTimeout <= 0 {
+		opts.ShutdownFlushTimeout = 5 * time.Second
+	}
+	if opts.PollWakeMinInterval <= 0 {
+		opts.PollWakeMinInterval = time.Second
+	}
+	if opts.IdlePollPause <= 0 {
+		opts.IdlePollPause = time.Second
+	}
+	if opts.MissingProgramInterval <= 0 {
+		opts.MissingProgramInterval = 10 * time.Minute
+	}
+	if opts.SignedInProgramInterval <= 0 {
+		opts.SignedInProgramInterval = 6 * time.Hour
+	}
+	if opts.SpoolBytes <= 0 {
+		opts.SpoolBytes = defaultSpoolBytes
+	}
+	if opts.SpoolSteps <= 0 {
+		opts.SpoolSteps = defaultSpoolSteps
+	}
+	if opts.MinDiskFreeBytes == 0 {
+		opts.MinDiskFreeBytes = 256 << 20
+	}
+	if opts.Log == nil {
+		opts.Log = slog.New(slog.NewTextHandler(os.Stderr, nil))
+	}
+	if opts.Programs == nil {
+		opts.Programs = map[string]program.Program{}
+	}
+
+	client := opts.Client
+	if client == nil {
+		var err error
+		client, err = NewClient(opts.Config.ServerURL, opts.Config.Token, opts.Version)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	reposDir := filepath.Join(opts.Dir, "repos")
+	workDir := filepath.Join(opts.Dir, "work")
+	jobsDir := filepath.Join(opts.Dir, "jobs")
+	syncDir := filepath.Join(opts.Dir, "sync")
+	stateDir := filepath.Join(opts.Dir, "state")
+	for _, d := range []string{opts.Dir, reposDir, workDir, jobsDir, syncDir, stateDir} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			return nil, err
+		}
+	}
+
+	rm, err := repo.NewManager(reposDir, workDir, syncDir)
+	if err != nil {
+		return nil, err
+	}
+
+	var rawID [16]byte
+	if _, err := rand.Read(rawID[:]); err != nil {
+		return nil, err
+	}
+
+	wtMap, err := loadWorktrees(stateDir)
+	if err != nil {
+		opts.Log.Warn("could not load worktree index, starting empty", "err", err)
+		wtMap = make(map[string]worktreeRecord)
+	}
+
+	return &Runner{
+		opts:            opts,
+		cfg:             opts.Config,
+		client:          client,
+		repo:            rm,
+		log:             opts.Log,
+		instance:        hex.EncodeToString(rawID[:]),
+		reposDir:        reposDir,
+		workDir:         workDir,
+		jobsDir:         jobsDir,
+		syncDir:         syncDir,
+		stateDir:        stateDir,
+		programs:        opts.Programs,
+		programStatuses: make(map[string]program.Status, len(opts.Programs)),
+		progWake:        make(chan struct{}, 1),
+		maxJobs:         2,
+		active:          make(map[string]*runningJob),
+		pendingStart:    make(map[string]int),
+		pendingEnds:     make(map[string]*pendingEnd),
+		orphanFlush:     make(map[string]*pendingEnd),
+		worktrees:       wtMap,
+		inUseIssues:     make(map[string]string),
+		cleaningIssues:  make(map[string]chan struct{}),
+	}, nil
+}
+
+// Run executes the runner loop until ctx is canceled, replaced by another process,
+// git is too old, or an unrecoverable authentication error occurs.
+func (r *Runner) Run(ctx context.Context) error {
+	if !supported {
+		return ErrUnsupported
+	}
+	if err := r.repo.CheckGitVersion(ctx); err != nil {
+		return err
+	}
+
+	runCtx, cancel := context.WithCancel(ctx)
+	r.mu.Lock()
+	r.runCtx = runCtx
+	r.stopRoot = cancel
+	r.mu.Unlock()
+	defer cancel()
+
+	r.cleanTempDirs()
+	r.checkPrograms(runCtx)
+	r.recoverState(runCtx)
+	r.maybeCleanup()
+
+	progDone := make(chan struct{})
+	go func() {
+		defer close(progDone)
+		r.programRefreshLoop(runCtx)
+	}()
+
+	r.log.Info("runner started", "server", r.cfg.ServerURL, "name", r.cfg.Name, "programs", len(r.programStatusesSnapshot()))
+
+	backoff := time.Duration(0)
+	var loopErr error
+	for {
+		if runCtx.Err() != nil {
+			break
+		}
+		if backoff > 0 {
+			if err := r.sleepJitter(runCtx, backoff); err != nil {
+				break
+			}
+		}
+
+		if r.hasPendingEnds() {
+			r.flushPendingEnds(runCtx)
+			if runCtx.Err() != nil {
+				break
+			}
+		}
+
+		callCtx, callCancel := context.WithCancel(runCtx)
+		r.pollMu.Lock()
+		if r.pollWakeDue {
+			r.pollWakeDue = false
+		}
+		r.pollCancel = callCancel
+		r.pollMu.Unlock()
+
+		req := PollRequest{
+			Instance: r.instance,
+			Version:  r.opts.Version,
+			Platform: platformName(),
+			Programs: r.programStatusesSnapshot(),
+			Running:  r.runningList(),
+			Free:     r.freeSlots(),
+		}
+		resp, err := r.client.Poll(callCtx, req)
+		callCancel()
+
+		r.pollMu.Lock()
+		r.pollCancel = nil
+		if r.pollTimer != nil {
+			r.pollTimer.Stop()
+			r.pollTimer = nil
+		}
+		woken := r.pollWakeDue
+		r.pollWakeDue = false
+		r.pollMu.Unlock()
+
+		if err != nil {
+			if errors.Is(err, ErrReplaced) {
+				r.log.Warn("runner was replaced by another process with the same token")
+				loopErr = ErrReplaced
+				r.triggerReplaced()
+				break
+			}
+			if errors.Is(err, ErrUnauthorized) {
+				loopErr = ErrUnauthorized
+				r.log.Error("runner token rejected")
+				break
+			}
+			if runCtx.Err() != nil {
+				break
+			}
+			if errors.Is(err, context.Canceled) && woken {
+				// Poll canceled intentionally by wakePoll; ask again immediately.
+				backoff = 0
+				continue
+			}
+			if backoff == 0 {
+				backoff = r.opts.InitialBackoff
+			} else {
+				backoff = nextBackoff(backoff, r.opts.MaxBackoff)
+			}
+			r.log.Warn("poll failed", "err", r.scrubRunnerToken(err.Error()))
+			continue
+		}
+		backoff = 0
+		if r.hasOrphanFlushes() {
+			r.flushOrphans(runCtx)
+		}
+		changed := r.applyPollResponse(runCtx, resp)
+		if !changed && !r.consumePollWake() && runCtx.Err() == nil {
+			// Pause briefly after an answer that brought nothing new to avoid spin loops.
+			if err := r.opts.Sleep(runCtx, r.opts.IdlePollPause); err != nil {
+				break
+			}
+		}
+	}
+
+	cancel()
+	<-progDone
+	r.shutdown(loopErr == ErrReplaced)
+	if loopErr != nil {
+		return loopErr
+	}
+	return nil
+}
+
+func (r *Runner) consumePollWake() bool {
+	r.pollMu.Lock()
+	defer r.pollMu.Unlock()
+	w := r.pollWakeDue
+	r.pollWakeDue = false
+	return w
+}
+
+func (r *Runner) wakePoll() {
+	r.mu.Lock()
+	stopped := r.shuttingDown || r.replaced
+	r.mu.Unlock()
+	if stopped {
+		return
+	}
+
+	now := r.now()
+	r.pollMu.Lock()
+	defer r.pollMu.Unlock()
+	r.pollWakeDue = true
+	if r.pollCancel == nil {
+		return
+	}
+	elapsed := now.Sub(r.pollWakeTime)
+	if r.pollWakeTime.IsZero() || elapsed >= r.opts.PollWakeMinInterval {
+		r.pollWakeTime = now
+		r.pollCancel()
+		return
+	}
+	if r.pollTimer == nil {
+		wait := r.opts.PollWakeMinInterval - elapsed
+		r.pollTimer = time.AfterFunc(wait, func() {
+			r.pollMu.Lock()
+			r.pollTimer = nil
+			if r.pollWakeDue && r.pollCancel != nil {
+				r.pollWakeTime = r.now()
+				r.pollCancel()
+			}
+			r.pollMu.Unlock()
+		})
+	}
+}
+
+func (r *Runner) applyPollResponse(ctx context.Context, resp PollResponse) bool {
+	changed := false
+
+	r.mu.Lock()
+	if resp.MaxJobs >= 1 && resp.MaxJobs <= 32 {
+		r.maxJobs = resp.MaxJobs
+	}
+	r.paused = resp.Paused
+	r.mu.Unlock()
+
+	for _, s := range resp.Stop {
+		r.mu.Lock()
+		rj := r.active[s.Job]
+		r.mu.Unlock()
+		if rj != nil && rj.requestStop(stopServer, s.Reason) {
+			changed = true
+		}
+	}
+
+	for _, in := range resp.Inputs {
+		r.mu.Lock()
+		rj := r.active[in.Job]
+		r.mu.Unlock()
+		if rj != nil && rj.enqueueInputs(in.Items) {
+			changed = true
+		}
+	}
+
+	for _, job := range resp.Jobs {
+		if r.handleIncomingJob(ctx, job) {
+			changed = true
+		}
+	}
+	return changed
+}
+
+func (r *Runner) handleIncomingJob(ctx context.Context, job Job) bool {
+	if err := validateJobID(job.ID); err != nil {
+		r.log.Warn("ignoring job with invalid id", "err", err)
+		return false
+	}
+	if job.Attempt <= 0 {
+		r.log.Warn("ignoring job with invalid attempt", "job", job.ID, "attempt", job.Attempt)
+		return false
+	}
+
+	r.mu.Lock()
+	if r.shuttingDown || r.replaced {
+		r.mu.Unlock()
+		return false
+	}
+	if pe, ok := r.pendingEnds[job.ID]; ok {
+		if job.Attempt <= pe.attempt {
+			r.mu.Unlock()
+			return false
+		}
+		delete(r.pendingEnds, job.ID)
+		r.mu.Unlock()
+		pe.mu.Lock()
+		pe.spool.Remove()
+		removeJobState(r.stateDir, job.ID)
+		pe.mu.Unlock()
+		r.mu.Lock()
+	}
+	if cur, ok := r.active[job.ID]; ok {
+		if job.Attempt <= cur.job.Attempt {
+			r.mu.Unlock()
+			return false
+		}
+		if r.pendingStart[job.ID] >= job.Attempt {
+			r.mu.Unlock()
+			return false
+		}
+		r.pendingStart[job.ID] = job.Attempt
+		r.mu.Unlock()
+		cur.requestStop(stopOldAttempt, "superseded by newer attempt")
+		r.jobsWG.Add(1)
+		go func() {
+			defer r.jobsWG.Done()
+			<-cur.done
+			r.mu.Lock()
+			wanted := r.pendingStart[job.ID]
+			if wanted == job.Attempt {
+				delete(r.pendingStart, job.ID)
+			}
+			stop := r.shuttingDown || r.replaced || wanted != job.Attempt
+			r.mu.Unlock()
+			if !stop && ctx.Err() == nil {
+				r.startJob(job)
+			}
+		}()
+		return true
+	}
+	r.mu.Unlock()
+	return r.startJob(job)
+}
+
+func (r *Runner) reserveIssue(ctx context.Context, issueKey, jobID string) bool {
+	for {
+		r.wtMu.Lock()
+		if holder, busy := r.inUseIssues[issueKey]; busy && holder != jobID {
+			r.wtMu.Unlock()
+			r.log.Warn("refusing second concurrent job for issue", "issue", issueKey, "job", jobID, "active_job", holder)
+			return false
+		}
+		if doneCh, cleaning := r.cleaningIssues[issueKey]; cleaning {
+			r.wtMu.Unlock()
+			select {
+			case <-doneCh:
+				continue
+			case <-ctx.Done():
+				return false
+			}
+		}
+		r.inUseIssues[issueKey] = jobID
+		r.wtMu.Unlock()
+		return true
+	}
+}
+
+func (r *Runner) releaseIssue(issueKey, jobID string) {
+	r.wtMu.Lock()
+	if r.inUseIssues[issueKey] == jobID {
+		delete(r.inUseIssues, issueKey)
+	}
+	r.wtMu.Unlock()
+}
+
+func (r *Runner) startJob(job Job) bool {
+	issueKey := jobIssueLockKey(job)
+	ctx := r.runCtx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if !r.reserveIssue(ctx, issueKey, job.ID) {
+		return false
+	}
+
+	prog := r.programs[job.Program]
+	rj, err := newRunningJob(r, job, prog)
+	if err != nil {
+		r.releaseIssue(issueKey, job.ID)
+		r.log.Error("cannot initialize job", "job", job.ID, "err", r.scrubRunnerToken(err.Error()))
+		return false
+	}
+
+	r.mu.Lock()
+	if r.shuttingDown || r.replaced {
+		r.mu.Unlock()
+		r.releaseIssue(issueKey, job.ID)
+		return false
+	}
+	if _, exists := r.active[job.ID]; exists {
+		r.mu.Unlock()
+		r.releaseIssue(issueKey, job.ID)
+		return false
+	}
+	r.active[job.ID] = rj
+	delete(r.orphanFlush, job.ID)
+	r.mu.Unlock()
+
+	r.jobsWG.Add(1)
+	go func() {
+		defer r.jobsWG.Done()
+		rj.run()
+	}()
+	return true
+}
+
+func (r *Runner) finishActive(rj *runningJob) {
+	r.mu.Lock()
+	if r.active[rj.job.ID] == rj {
+		delete(r.active, rj.job.ID)
+	}
+	r.mu.Unlock()
+	r.releaseIssue(rj.issueKey, rj.job.ID)
+}
+
+func (r *Runner) moveToPendingEnd(rj *runningJob, endReq EndRequest) {
+	rj.stateMu.Lock()
+	st := rj.state
+	st.PendingEnd = &endReq
+	rj.stateMu.Unlock()
+
+	pe := &pendingEnd{
+		jobID:   rj.job.ID,
+		attempt: st.Attempt,
+		state:   st,
+		spool:   rj.spool,
+	}
+
+	r.mu.Lock()
+	if r.active[rj.job.ID] == rj {
+		delete(r.active, rj.job.ID)
+	}
+	r.pendingEnds[rj.job.ID] = pe
+	baseCtx := r.runCtx
+	r.mu.Unlock()
+	r.releaseIssue(rj.issueKey, rj.job.ID)
+
+	if baseCtx == nil {
+		baseCtx = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(baseCtx, callTimeout)
+	r.flushOnePendingEnd(ctx, rj.job.ID)
+	cancel()
+}
+
+func (r *Runner) hasPendingEnds() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return len(r.pendingEnds) > 0
+}
+
+func (r *Runner) flushPendingEnds(ctx context.Context) {
+	r.mu.Lock()
+	ids := make([]string, 0, len(r.pendingEnds))
+	for id := range r.pendingEnds {
+		ids = append(ids, id)
+	}
+	r.mu.Unlock()
+
+	for _, id := range ids {
+		if ctx.Err() != nil {
+			return
+		}
+		r.flushOnePendingEnd(ctx, id)
+	}
+}
+
+func (r *Runner) flushOnePendingEnd(ctx context.Context, jobID string) {
+	r.mu.Lock()
+	pe, ok := r.pendingEnds[jobID]
+	r.mu.Unlock()
+	if !ok {
+		return
+	}
+
+	// Serialize all flushes for the same job so state updates and spool Acks never race.
+	pe.mu.Lock()
+	defer pe.mu.Unlock()
+
+	r.mu.Lock()
+	stillCurrent := r.pendingEnds[jobID] == pe
+	r.mu.Unlock()
+	if !stillCurrent || pe.state.PendingEnd == nil {
+		return
+	}
+
+	if pe.state.Session != "" && pe.state.Session != pe.state.SessionSynced {
+		err := r.client.SetSession(ctx, jobID, SessionRequest{Attempt: pe.state.Attempt, Session: pe.state.Session})
+		if err != nil {
+			if !isPermanentClientError(err) {
+				r.handlePendingEndErr(jobID, pe, err)
+				return
+			}
+			r.log.Warn("dropping permanently rejected session update", "job", jobID, "err", r.scrubRunnerToken(err.Error()))
+		}
+		pe.state.SessionSynced = pe.state.Session
+		_ = saveJobState(r.stateDir, pe.state)
+	}
+	if len(pe.state.PendingInputsAck) > 0 {
+		ackIDs := slices.Clone(pe.state.PendingInputsAck)
+		if err := r.client.AckInputs(ctx, jobID, InputsAckRequest{Delivered: ackIDs}); err != nil {
+			if !isPermanentClientError(err) {
+				r.handlePendingEndErr(jobID, pe, err)
+				return
+			}
+			r.log.Warn("dropping permanently rejected input ack", "job", jobID, "err", r.scrubRunnerToken(err.Error()))
+		}
+		pe.state.PendingInputsAck = nil
+		_ = saveJobState(r.stateDir, pe.state)
+	}
+	if err := r.flushSpoolSteps(ctx, jobID, pe.state.Attempt, pe.spool); err != nil {
+		r.handlePendingEndErr(jobID, pe, err)
+		return
+	}
+
+	err := r.client.EndJob(ctx, jobID, *pe.state.PendingEnd)
+	if err != nil && isPermanentClientError(err) {
+		if !pe.state.MinimalEndTried {
+			minimal := EndRequest{
+				Attempt: pe.state.Attempt,
+				Outcome: pe.state.PendingEnd.Outcome,
+				Detail:  singleLine(pe.state.PendingEnd.Detail, 120),
+				Usage:   []program.Usage{},
+			}
+			pe.state.MinimalEndTried = true
+			pe.state.PendingEnd = &minimal
+			_ = saveJobState(r.stateDir, pe.state)
+			err = r.client.EndJob(ctx, jobID, minimal)
+		}
+		if err != nil && isPermanentClientError(err) {
+			r.log.Error("dropping permanently rejected job end", "job", jobID, "attempt", pe.state.Attempt, "err", r.scrubRunnerToken(err.Error()))
+			r.clearPendingEndLocked(jobID, pe)
+			r.wakePoll()
+			return
+		}
+	}
+	if err != nil {
+		r.handlePendingEndErr(jobID, pe, err)
+		return
+	}
+
+	r.clearPendingEndLocked(jobID, pe)
+	r.wakePoll()
+}
+
+func (r *Runner) flushSpoolSteps(ctx context.Context, jobID string, attempt int, spool *stepSpool) error {
+	stepCap := maxBatchSteps
+	for spool.Len() > 0 {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		req, count, err := spool.NextBatchMax(attempt, stepCap)
+		if err != nil || count == 0 {
+			return err
+		}
+		err = r.client.SendSteps(ctx, jobID, req)
+		if err == nil {
+			if ackErr := spool.Ack(count); ackErr != nil {
+				return ackErr
+			}
+			stepCap = maxBatchSteps
+			continue
+		}
+		if isPermanentClientError(err) {
+			if count > 1 {
+				stepCap = max(1, count/2)
+				continue
+			}
+			dropped, _ := spool.DropFrontWithMarker(r.now().UnixMilli())
+			r.log.Warn("dropped permanently rejected step", "job", jobID, "seq", dropped.Seq, "err", r.scrubRunnerToken(err.Error()))
+			stepCap = maxBatchSteps
+			continue
+		}
+		return err
+	}
+	return nil
+}
+
+func (r *Runner) handlePendingEndErr(jobID string, pe *pendingEnd, err error) bool {
+	if errors.Is(err, ErrReplaced) {
+		r.triggerReplaced()
+		return true
+	}
+	if errors.Is(err, ErrStopped) {
+		r.clearPendingEndLocked(jobID, pe)
+		r.wakePoll()
+		return true
+	}
+	return false
+}
+
+func (r *Runner) clearPendingEndLocked(jobID string, pe *pendingEnd) {
+	pe.spool.Remove()
+	removeJobState(r.stateDir, jobID)
+	r.mu.Lock()
+	if r.pendingEnds[jobID] == pe {
+		delete(r.pendingEnds, jobID)
+	}
+	r.mu.Unlock()
+}
+
+func (r *Runner) triggerReplaced() {
+	r.mu.Lock()
+	r.replaced = true
+	cancel := r.stopRoot
+	jobs := make([]*runningJob, 0, len(r.active))
+	for _, rj := range r.active {
+		jobs = append(jobs, rj)
+	}
+	r.mu.Unlock()
+
+	for _, rj := range jobs {
+		rj.requestStop(stopReplaced, "replaced")
+	}
+	if cancel != nil {
+		cancel()
+	}
+}
+
+func (r *Runner) shutdown(replaced bool) {
+	r.mu.Lock()
+	r.shuttingDown = true
+	jobs := make([]*runningJob, 0, len(r.active))
+	for _, rj := range r.active {
+		jobs = append(jobs, rj)
+	}
+	r.mu.Unlock()
+
+	r.pollMu.Lock()
+	if r.pollTimer != nil {
+		r.pollTimer.Stop()
+		r.pollTimer = nil
+	}
+	r.pollMu.Unlock()
+
+	reason := stopShutdown
+	if replaced {
+		reason = stopReplaced
+	}
+	for _, rj := range jobs {
+		rj.requestStop(reason, "runner stopped")
+	}
+	r.jobsWG.Wait()
+
+	if replaced {
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), r.opts.ShutdownFlushTimeout)
+	defer cancel()
+	r.flushPendingEnds(ctx)
+
+	pollCtx, pollCancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer pollCancel()
+	_, _ = r.client.Poll(pollCtx, PollRequest{
+		Instance: r.instance,
+		Version:  r.opts.Version,
+		Platform: platformName(),
+		Programs: r.programStatusesSnapshot(),
+		Running:  r.pendingEndRunningList(),
+		Free:     0,
+	})
+}
+
+func (r *Runner) runningList() []RunningJob {
+	r.mu.Lock()
+	active := make([]*runningJob, 0, len(r.active))
+	for _, rj := range r.active {
+		active = append(active, rj)
+	}
+	ends := make([]RunningJob, 0, len(r.pendingEnds))
+	for _, pe := range r.pendingEnds {
+		ends = append(ends, RunningJob{Job: pe.jobID, Attempt: pe.attempt})
+	}
+	r.mu.Unlock()
+
+	out := make([]RunningJob, 0, len(active)+len(ends))
+	for _, rj := range active {
+		out = append(out, RunningJob{
+			Job:     rj.job.ID,
+			Attempt: rj.job.Attempt,
+			Holds:   rj.heldInputs(),
+		})
+	}
+	out = append(out, ends...)
+	return out
+}
+
+func (r *Runner) pendingEndRunningList() []RunningJob {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := make([]RunningJob, 0, len(r.pendingEnds))
+	for _, pe := range r.pendingEnds {
+		out = append(out, RunningJob{Job: pe.jobID, Attempt: pe.attempt})
+	}
+	return out
+}
+
+func (r *Runner) freeSlots() int {
+	r.mu.Lock()
+	paused := r.paused || r.shuttingDown || r.replaced
+	free := r.maxJobs - len(r.active)
+	r.mu.Unlock()
+	if paused || free <= 0 {
+		return 0
+	}
+	if freeBytes, err := diskFreeBytes(r.opts.Dir); err == nil && freeBytes > 0 && freeBytes < r.opts.MinDiskFreeBytes {
+		return 0
+	}
+	return free
+}
+
+func (r *Runner) programStatusesSnapshot() map[string]program.Status {
+	r.progMu.RLock()
+	defer r.progMu.RUnlock()
+	return maps.Clone(r.programStatuses)
+}
+
+func (r *Runner) programRefreshInterval() time.Duration {
+	r.progMu.RLock()
+	defer r.progMu.RUnlock()
+	for _, st := range r.programStatuses {
+		if st.Version == "" || !st.SignedIn {
+			return r.opts.MissingProgramInterval
+		}
+	}
+	return r.opts.SignedInProgramInterval
+}
+
+func (r *Runner) triggerProgramCheck() {
+	select {
+	case r.progWake <- struct{}{}:
+	default:
+	}
+}
+
+func (r *Runner) programRefreshLoop(ctx context.Context) {
+	for {
+		interval := r.programRefreshInterval()
+		timer := time.NewTimer(r.jitter(interval))
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-r.progWake:
+			timer.Stop()
+		case <-timer.C:
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		r.checkPrograms(ctx)
+	}
+}
+
+func (r *Runner) checkPrograms(ctx context.Context) {
+	if !r.progChecking.CompareAndSwap(false, true) {
+		return
+	}
+	defer r.progChecking.Store(false)
+
+	next := make(map[string]program.Status, len(r.programs))
+	for name, prog := range r.programs {
+		if ctx.Err() != nil {
+			return
+		}
+		st, err := prog.Check(ctx)
+		if err != nil {
+			st = program.Status{Detail: singleLine(err.Error(), 200)}
+		}
+		next[name] = st
+	}
+
+	r.progMu.Lock()
+	changed := !maps.Equal(r.programStatuses, next)
+	r.programStatuses = next
+	r.progMu.Unlock()
+
+	if changed {
+		r.wakePoll()
+	}
+}
+
+func (r *Runner) cleanTempDirs() {
+	for _, dir := range []string{r.jobsDir, r.syncDir} {
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			continue
+		}
+		for _, e := range entries {
+			if dir == r.syncDir && e.Name() == ".empty-home" {
+				continue
+			}
+			_ = os.RemoveAll(filepath.Join(dir, e.Name()))
+		}
+	}
+}
+
+func (r *Runner) recoverState(ctx context.Context) {
+	states, err := listJobStates(r.stateDir)
+	if err != nil {
+		r.log.Warn("could not list saved job states", "err", err)
+		return
+	}
+	for _, st := range states {
+		spoolPath, err := jobSpoolPath(r.stateDir, st.JobID)
+		if err != nil {
+			continue
+		}
+		spool, _, err := newStepSpool(spoolPath, r.opts.SpoolBytes, r.opts.SpoolSteps)
+		if err != nil {
+			continue
+		}
+		if st.PendingEnd != nil {
+			pe := &pendingEnd{jobID: st.JobID, attempt: st.Attempt, state: st, spool: spool}
+			r.mu.Lock()
+			r.pendingEnds[st.JobID] = pe
+			r.mu.Unlock()
+			flushCtx, cancel := context.WithTimeout(ctx, r.opts.ShutdownFlushTimeout)
+			r.flushOnePendingEnd(flushCtx, st.JobID)
+			cancel()
+			continue
+		}
+		if (st.Session != "" && st.Session != st.SessionSynced) || len(st.PendingInputsAck) > 0 || spool.Len() > 0 {
+			flushCtx, cancel := context.WithTimeout(ctx, r.opts.ShutdownFlushTimeout)
+			r.flushOrphan(flushCtx, &st, spool)
+			cancel()
+		}
+		if spool.Len() == 0 && len(st.PendingInputsAck) == 0 && (st.Session == "" || st.Session == st.SessionSynced) {
+			spool.Remove()
+			removeJobState(r.stateDir, st.JobID)
+		} else {
+			r.mu.Lock()
+			r.orphanFlush[st.JobID] = &pendingEnd{jobID: st.JobID, attempt: st.Attempt, state: st, spool: spool}
+			r.mu.Unlock()
+		}
+	}
+}
+
+func (r *Runner) hasOrphanFlushes() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return len(r.orphanFlush) > 0
+}
+
+func (r *Runner) flushOrphans(ctx context.Context) {
+	r.mu.Lock()
+	ids := make([]string, 0, len(r.orphanFlush))
+	for id := range r.orphanFlush {
+		ids = append(ids, id)
+	}
+	r.mu.Unlock()
+	for _, id := range ids {
+		if ctx.Err() != nil {
+			return
+		}
+		r.mu.Lock()
+		pe, ok := r.orphanFlush[id]
+		_, active := r.active[id]
+		r.mu.Unlock()
+		if !ok || active {
+			continue
+		}
+		pe.mu.Lock()
+		r.flushOrphan(ctx, &pe.state, pe.spool)
+		done := pe.spool.Len() == 0 && len(pe.state.PendingInputsAck) == 0 && (pe.state.Session == "" || pe.state.Session == pe.state.SessionSynced)
+		pe.mu.Unlock()
+		if done {
+			pe.spool.Remove()
+			removeJobState(r.stateDir, id)
+			r.mu.Lock()
+			if r.orphanFlush[id] == pe {
+				delete(r.orphanFlush, id)
+			}
+			r.mu.Unlock()
+		}
+	}
+}
+
+func (r *Runner) flushOrphan(ctx context.Context, st *jobState, spool *stepSpool) {
+	if st.Session != "" && st.Session != st.SessionSynced {
+		err := r.client.SetSession(ctx, st.JobID, SessionRequest{Attempt: st.Attempt, Session: st.Session})
+		if errors.Is(err, ErrReplaced) {
+			r.triggerReplaced()
+			return
+		}
+		if errors.Is(err, ErrStopped) {
+			st.SessionSynced = st.Session
+			st.PendingInputsAck = nil
+			spool.Remove()
+			removeJobState(r.stateDir, st.JobID)
+			return
+		}
+		if err == nil || isPermanentClientError(err) {
+			st.SessionSynced = st.Session
+			_ = saveJobState(r.stateDir, *st)
+		}
+	}
+	if len(st.PendingInputsAck) > 0 {
+		err := r.client.AckInputs(ctx, st.JobID, InputsAckRequest{Delivered: slices.Clone(st.PendingInputsAck)})
+		if errors.Is(err, ErrReplaced) {
+			r.triggerReplaced()
+			return
+		}
+		if errors.Is(err, ErrStopped) {
+			st.SessionSynced = st.Session
+			st.PendingInputsAck = nil
+			spool.Remove()
+			removeJobState(r.stateDir, st.JobID)
+			return
+		}
+		if err == nil || isPermanentClientError(err) {
+			st.PendingInputsAck = nil
+			_ = saveJobState(r.stateDir, *st)
+		}
+	}
+	if err := r.flushSpoolSteps(ctx, st.JobID, st.Attempt, spool); err != nil {
+		if errors.Is(err, ErrReplaced) {
+			r.triggerReplaced()
+			return
+		}
+		if errors.Is(err, ErrStopped) {
+			st.SessionSynced = st.Session
+			st.PendingInputsAck = nil
+			spool.Remove()
+			removeJobState(r.stateDir, st.JobID)
+		}
+	}
+}
+
+func (r *Runner) saveWorktreeRecord(rec worktreeRecord) {
+	r.wtMu.Lock()
+	defer r.wtMu.Unlock()
+	if prev, ok := r.worktrees[rec.IssueKey]; ok {
+		if rec.BaseOID == "" {
+			rec.BaseOID = prev.BaseOID
+		}
+		if rec.RemoteOID == "" {
+			rec.RemoteOID = prev.RemoteOID
+		}
+		if rec.MergeSecondParent == "" && len(rec.ConflictFiles) == 0 {
+			rec.MergeSecondParent = prev.MergeSecondParent
+			rec.ConflictFiles = slices.Clone(prev.ConflictFiles)
+		}
+	}
+	r.worktrees[rec.IssueKey] = rec
+	if err := saveWorktrees(r.stateDir, r.worktrees); err != nil {
+		r.log.Warn("could not save worktree index", "err", err)
+	}
+}
+
+func (r *Runner) worktreeConflicts(issueKey string) (string, []string) {
+	r.wtMu.Lock()
+	defer r.wtMu.Unlock()
+	rec, ok := r.worktrees[issueKey]
+	if !ok {
+		return "", nil
+	}
+	return rec.MergeSecondParent, slices.Clone(rec.ConflictFiles)
+}
+
+func (r *Runner) setWorktreeConflicts(issueKey string, job Job, secondParent string, files []string) {
+	r.wtMu.Lock()
+	defer r.wtMu.Unlock()
+	rec := r.worktrees[issueKey]
+	rec.IssueKey = issueKey
+	if job.Repo != nil {
+		rec.RepoName = job.Repo.Name
+		rec.Branch = job.Repo.Branch
+		rec.DefaultBranch = job.Repo.DefaultBranch
+	}
+	rec.LastJobID = job.ID
+	rec.MergeSecondParent = secondParent
+	rec.ConflictFiles = slices.Clone(files)
+	r.worktrees[issueKey] = rec
+	if err := saveWorktrees(r.stateDir, r.worktrees); err != nil {
+		r.log.Warn("could not save worktree index", "err", err)
+	}
+}
+
+func (r *Runner) clearWorktreeConflicts(issueKey string) {
+	r.wtMu.Lock()
+	defer r.wtMu.Unlock()
+	rec, ok := r.worktrees[issueKey]
+	if !ok || (rec.MergeSecondParent == "" && len(rec.ConflictFiles) == 0) {
+		return
+	}
+	rec.MergeSecondParent = ""
+	rec.ConflictFiles = nil
+	r.worktrees[issueKey] = rec
+	if err := saveWorktrees(r.stateDir, r.worktrees); err != nil {
+		r.log.Warn("could not save worktree index", "err", err)
+	}
+}
+
+func (r *Runner) ensureDiskRoom() {
+	size, err := repo.DirSize(r.opts.Dir)
+	if err != nil || size < r.cfg.diskLimitBytes() {
+		return
+	}
+	r.cleanupWorktrees(context.Background(), true)
+}
+
+func (r *Runner) maybeCleanup() {
+	r.cleanupWorktrees(context.Background(), false)
+}
+
+func (r *Runner) tryBeginClean(issueKey string) (chan struct{}, bool) {
+	r.wtMu.Lock()
+	defer r.wtMu.Unlock()
+	if r.inUseIssues[issueKey] != "" {
+		return nil, false
+	}
+	if _, already := r.cleaningIssues[issueKey]; already {
+		return nil, false
+	}
+	done := make(chan struct{})
+	r.cleaningIssues[issueKey] = done
+	return done, true
+}
+
+func (r *Runner) endClean(issueKey string, done chan struct{}) {
+	r.wtMu.Lock()
+	if r.cleaningIssues[issueKey] == done {
+		delete(r.cleaningIssues, issueKey)
+	}
+	r.wtMu.Unlock()
+	close(done)
+}
+
+func (r *Runner) cleanupWorktrees(ctx context.Context, forceLimit bool) {
+	limitBytes := r.cfg.diskLimitBytes()
+	maxAge := time.Duration(r.cfg.worktreeDays()) * 24 * time.Hour
+	cutoff := r.now().Add(-maxAge).UnixMilli()
+
+	r.wtMu.Lock()
+	snapshot := make([]worktreeRecord, 0, len(r.worktrees))
+	for _, rec := range r.worktrees {
+		if rec.FinishedAt != 0 {
+			snapshot = append(snapshot, rec)
+		}
+	}
+	r.wtMu.Unlock()
+
+	changed := false
+	removedKeys := make(map[string]bool)
+
+	// Pass 1: remove finished worktrees older than WorktreeDays.
+	for _, rec := range snapshot {
+		if rec.FinishedAt > cutoff {
+			continue
+		}
+		done, ok := r.tryBeginClean(rec.IssueKey)
+		if !ok {
+			continue
+		}
+		removed, _, reason, err := r.repo.RemoveWorktree(ctx, rec.RepoName, rec.IssueKey, rec.Branch, rec.DefaultBranch, rec.BaseOID, rec.RemoteOID)
+		r.endClean(rec.IssueKey, done)
+		if removed {
+			r.wtMu.Lock()
+			delete(r.worktrees, rec.IssueKey)
+			r.wtMu.Unlock()
+			removedKeys[rec.IssueKey] = true
+			changed = true
+			continue
+		}
+		if reason != "" && reason != rec.UnpushedReason {
+			r.wtMu.Lock()
+			if cur, exists := r.worktrees[rec.IssueKey]; exists {
+				cur.UnpushedReason = reason
+				r.worktrees[rec.IssueKey] = cur
+				changed = true
+			}
+			r.wtMu.Unlock()
+			r.log.Warn("keeping worktree with unsaved work", "issue", rec.IssueKey, "reason", reason, "err", err)
+		}
+	}
+
+	// Pass 2: measure folder size once and subtract freed bytes after each removal.
+	size, err := repo.DirSize(r.opts.Dir)
+	if err == nil && (size >= limitBytes || forceLimit) {
+		var candidates []worktreeRecord
+		for _, rec := range snapshot {
+			if removedKeys[rec.IssueKey] {
+				continue
+			}
+			candidates = append(candidates, rec)
+		}
+		sort.Slice(candidates, func(i, j int) bool {
+			return candidates[i].FinishedAt < candidates[j].FinishedAt
+		})
+		for _, rec := range candidates {
+			if size < limitBytes {
+				break
+			}
+			done, ok := r.tryBeginClean(rec.IssueKey)
+			if !ok {
+				continue
+			}
+			removed, freed, reason, rmErr := r.repo.RemoveWorktree(ctx, rec.RepoName, rec.IssueKey, rec.Branch, rec.DefaultBranch, rec.BaseOID, rec.RemoteOID)
+			r.endClean(rec.IssueKey, done)
+			if removed {
+				r.wtMu.Lock()
+				delete(r.worktrees, rec.IssueKey)
+				r.wtMu.Unlock()
+				size = max(0, size-freed)
+				changed = true
+				continue
+			}
+			if reason != "" && reason != rec.UnpushedReason {
+				r.wtMu.Lock()
+				if cur, exists := r.worktrees[rec.IssueKey]; exists {
+					cur.UnpushedReason = reason
+					r.worktrees[rec.IssueKey] = cur
+					changed = true
+				}
+				r.wtMu.Unlock()
+				r.log.Warn("keeping worktree with unsaved work", "issue", rec.IssueKey, "reason", reason, "err", rmErr)
+			}
+		}
+		if size >= limitBytes {
+			r.log.Warn("runner disk usage is over limit", "bytes", size, "limit_bytes", limitBytes)
+		}
+	}
+
+	if changed {
+		r.wtMu.Lock()
+		err := saveWorktrees(r.stateDir, r.worktrees)
+		r.wtMu.Unlock()
+		if err != nil {
+			r.log.Warn("could not save worktree index", "err", err)
+		}
+	}
+}
+
+func (r *Runner) now() time.Time {
+	return r.opts.Now()
+}
+
+func (r *Runner) jitter(d time.Duration) time.Duration {
+	return r.opts.Jitter(d)
+}
+
+func (r *Runner) sleepJitter(ctx context.Context, d time.Duration) error {
+	return r.opts.Sleep(ctx, r.opts.Jitter(d))
+}
+
+func (r *Runner) scrubRunnerToken(s string) string {
+	if r.cfg.Token == "" {
+		return s
+	}
+	return singleLine(redactToken(s, r.cfg.Token), 300)
+}
+
+func redactToken(s, token string) string {
+	if token == "" {
+		return s
+	}
+	return strings.ReplaceAll(s, token, "[redacted]")
+}
+
+func defaultSleep(ctx context.Context, d time.Duration) error {
+	if d <= 0 {
+		return ctx.Err()
+	}
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-t.C:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func defaultJitter(d time.Duration) time.Duration {
+	if d <= 0 {
+		return 0
+	}
+	half := d / 2
+	return half + time.Duration(randv2.Int64N(int64(half)+1))
+}
+
+func nextBackoff(cur, maxD time.Duration) time.Duration {
+	next := cur * 2
+	if next > maxD || next <= 0 {
+		return maxD
+	}
+	return next
+}
+
+// String formats a concise summary for logs.
+func (c Config) String() string {
+	return fmt.Sprintf("%s (%s)", c.Name, c.ServerURL)
+}

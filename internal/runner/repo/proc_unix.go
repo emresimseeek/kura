@@ -1,0 +1,31 @@
+//go:build !windows
+
+package repo
+
+import (
+	"os/exec"
+	"syscall"
+	"time"
+)
+
+const nullDevice = "/dev/null"
+
+func configureProc(cmd *exec.Cmd) {
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.WaitDelay = 5 * time.Second
+	cmd.Cancel = func() error {
+		if cmd.Process == nil {
+			return nil
+		}
+		pgid := -cmd.Process.Pid
+		err := syscall.Kill(pgid, syscall.SIGTERM)
+		// Escalate to SIGKILL if a child ignores SIGTERM.
+		go func() {
+			t := time.NewTimer(2 * time.Second)
+			defer t.Stop()
+			<-t.C
+			_ = syscall.Kill(pgid, syscall.SIGKILL)
+		}()
+		return err
+	}
+}

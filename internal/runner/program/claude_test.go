@@ -1,0 +1,356 @@
+package program
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestClaudeCheck(t *testing.T) {
+	if !platformSupported {
+		st, err := (&ClaudeCLI{}).Check(context.Background())
+		if err != nil || st.SignedIn || st.Version != "" {
+			t.Fatalf("unexpected Windows status: %+v err=%v", st, err)
+		}
+		return
+	}
+
+	c := &ClaudeCLI{Binary: os.Args[0], extraEnv: []string{"KURA_TEST_FAKE_PROGRAM=claude-ok"}}
+	st, err := c.Check(context.Background())
+	if err != nil {
+		t.Fatalf("Check: %v", err)
+	}
+	if st.Version != "2.1.358 (Claude Code)" || !st.SignedIn || st.Detail != "" {
+		t.Fatalf("unexpected status: %+v", st)
+	}
+
+	c.extraEnv = []string{"KURA_TEST_FAKE_PROGRAM=claude-signedout"}
+	st, err = c.Check(context.Background())
+	if err != nil {
+		t.Fatalf("Check signed out: %v", err)
+	}
+	if st.SignedIn || st.Detail == "" {
+		t.Fatalf("expected signed out status, got %+v", st)
+	}
+
+	st, err = (&ClaudeCLI{Binary: filepath.Join(t.TempDir(), "missing-claude")}).Check(context.Background())
+	if err != nil || st.Version != "" {
+		t.Fatalf("expected missing status without error, got %+v err=%v", st, err)
+	}
+}
+
+func TestClaudeSessionIsolationAndTwoTurns(t *testing.T) {
+	if !platformSupported {
+		t.Skip(ErrUnsupported.Error())
+	}
+	dir := t.TempDir()
+	jobDir := t.TempDir()
+	recFile := filepath.Join(t.TempDir(), "rec.json")
+	secret := "kura_secret_claude_test"
+	t.Setenv("KURA_RUNNER_TOKEN", "must-not-leak")
+
+	c := &ClaudeCLI{Binary: os.Args[0]}
+	sess, err := c.Start(context.Background(), Spec{
+		Dir:          dir,
+		JobDir:       jobDir,
+		Model:        "claude-test",
+		Effort:       "high",
+		Resume:       "resume-id",
+		Instructions: "stay safe",
+		Prompt:       "first prompt",
+		MCPURL:       "http://127.0.0.1:9999/mcp",
+		Key:          secret,
+		Env: []string{
+			"KURA_TEST_FAKE_PROGRAM=claude-stream",
+			"KURA_TEST_RECORD=" + recFile,
+		},
+	})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+
+	var events []Event
+	sentSecond := false
+	for ev := range sess.Events() {
+		events = append(events, ev)
+		if ev.Kind == Turn && !sentSecond {
+			sentSecond = true
+			if sess.ID() != "sess-fake-1" {
+				t.Fatalf("ID() = %q, want sess-fake-1", sess.ID())
+			}
+			// Sending right as turn 1 finishes must report now=false and arrive in turn 2.
+			now, err := sess.Send(context.Background(), "second prompt")
+			if err != nil || now {
+				t.Fatalf("Send: now=%v err=%v, want false, nil", now, err)
+			}
+			if err := sess.Finish(context.Background()); err != nil {
+				t.Fatalf("Finish: %v", err)
+			}
+		}
+	}
+
+	res := sess.Wait()
+	if res.Outcome != Done {
+		t.Fatalf("Outcome = %q (%s), want done", res.Outcome, res.Detail)
+	}
+	if len(res.Usage) != 1 || res.Usage[0].Input != 6 || res.Usage[0].CacheWrite != 7 || res.Usage[0].CacheRead != 30 || res.Usage[0].Output != 10 {
+		t.Fatalf("unexpected usage: %+v", res.Usage)
+	}
+	sawSecond := false
+	for _, ev := range events {
+		if ev.Kind == Text && strings.Contains(ev.Body, "GOT:second prompt") {
+			sawSecond = true
+		}
+	}
+	if !sawSecond {
+		t.Fatalf("second message did not arrive: %+v", events)
+	}
+
+	rawRec, err := os.ReadFile(recFile)
+	if err != nil {
+		t.Fatalf("read record: %v", err)
+	}
+	var rec fakeRecord
+	if err := json.Unmarshal(rawRec, &rec); err != nil {
+		t.Fatalf("unmarshal record: %v", err)
+	}
+	for _, flag := range []string{"--setting-sources", "--strict-mcp-config", "--mcp-config", "--settings", "--permission-prompts", "--disallowedTools", "--append-system-prompt-file"} {
+		if !slices.Contains(rec.Args, flag) {
+			t.Fatalf("missing flag %s in args %v", flag, rec.Args)
+		}
+	}
+	if slices.Contains(rec.Args, "--bare") {
+		t.Fatalf("--bare must not be passed: %v", rec.Args)
+	}
+	if strings.Contains(strings.Join(rec.Args, " "), secret) {
+		t.Fatalf("secret leaked into argv")
+	}
+	if strings.Contains(strings.Join(rec.Env, "\n"), "must-not-leak") {
+		t.Fatalf("runner token leaked into child env")
+	}
+	for _, kv := range []string{"ENABLE_CLAUDEAI_MCP_SERVERS=false", "CLAUDE_CODE_DISABLE_AUTO_MEMORY=1", "KURA_API_KEY=" + secret} {
+		if !slices.Contains(rec.Env, kv) {
+			t.Fatalf("missing env %q", kv)
+		}
+	}
+	mcpFile := rec.Files["--mcp-config"]
+	if !strings.HasPrefix(mcpFile, "0600:") || !strings.Contains(mcpFile, "${KURA_API_KEY}") || strings.Contains(mcpFile, secret) {
+		t.Fatalf("bad mcp.json: %q", mcpFile)
+	}
+	settingsFile := rec.Files["--settings"]
+	for _, want := range []string{"0600:", `"disableAllHooks":true`, `"disableClaudeAiConnectors":true`, `"autoMemoryEnabled":false`, `"blockWritesOutsideWorkingDirectories":true`, `"failIfUnavailable":true`, `"sessionUrl":false`, `"allowedDomains":["127.0.0.1"]`} {
+		if !strings.Contains(settingsFile, want) {
+			t.Fatalf("settings.json missing %q: %s", want, settingsFile)
+		}
+	}
+	if strings.Contains(settingsFile, `"allowLocalBinding":true`) {
+		t.Fatalf("allowLocalBinding must stay off when Network=false: %s", settingsFile)
+	}
+	if !strings.Contains(strings.Join(rec.Args, " "), "AskUserQuestion,WebFetch") {
+		t.Fatalf("WebFetch must be disallowed when Network=false: %v", rec.Args)
+	}
+	if !strings.Contains(rec.Files["--append-system-prompt-file"], "stay safe") {
+		t.Fatalf("missing instructions file: %q", rec.Files["--append-system-prompt-file"])
+	}
+}
+
+func TestClaudeNetworkOpen(t *testing.T) {
+	if !platformSupported {
+		t.Skip(ErrUnsupported.Error())
+	}
+	recFile := filepath.Join(t.TempDir(), "rec.json")
+	c := &ClaudeCLI{Binary: os.Args[0]}
+	sess, err := c.Start(context.Background(), Spec{
+		Dir:     t.TempDir(),
+		JobDir:  t.TempDir(),
+		Prompt:  "hi",
+		Network: true,
+		Env: []string{
+			"KURA_TEST_FAKE_PROGRAM=claude-stream",
+			"KURA_TEST_MODE=eof-no-result",
+			"KURA_TEST_RECORD=" + recFile,
+		},
+	})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	for range sess.Events() {
+	}
+	_ = sess.Wait()
+	rawRec, err := os.ReadFile(recFile)
+	if err != nil {
+		t.Fatalf("read record: %v", err)
+	}
+	var rec fakeRecord
+	if err := json.Unmarshal(rawRec, &rec); err != nil {
+		t.Fatalf("unmarshal record: %v", err)
+	}
+	if strings.Contains(strings.Join(rec.Args, " "), "WebFetch") {
+		t.Fatalf("WebFetch must stay enabled when Network=true: %v", rec.Args)
+	}
+	if !strings.Contains(rec.Files["--settings"], `"allowLocalBinding":true`) {
+		t.Fatalf("expected allowLocalBinding=true when Network=true: %s", rec.Files["--settings"])
+	}
+}
+
+func TestClaudeOutcomes(t *testing.T) {
+	if !platformSupported {
+		t.Skip(ErrUnsupported.Error())
+	}
+	cases := []struct {
+		name      string
+		mode      string
+		maxLine   int
+		want      Outcome
+		wantUntil time.Time
+		crashSend bool
+	}{
+		{name: "signed_out", mode: "signedout", want: SignedOut},
+		{name: "limit", mode: "limit", want: Limit, wantUntil: time.Unix(1798761600, 0)},
+		{name: "eof_no_result", mode: "eof-no-result", want: Failed},
+		{name: "long_line", mode: "longline", maxLine: 1024, want: Failed},
+		{name: "crash_usage", mode: "crash-usage", want: Failed, crashSend: true},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c := &ClaudeCLI{Binary: os.Args[0], MaxLineBytes: tc.maxLine}
+			sess, err := c.Start(context.Background(), Spec{
+				Dir:    t.TempDir(),
+				JobDir: t.TempDir(),
+				Prompt: "hi",
+				Env: []string{
+					"KURA_TEST_FAKE_PROGRAM=claude-stream",
+					"KURA_TEST_MODE=" + tc.mode,
+				},
+			})
+			if err != nil {
+				t.Fatalf("Start: %v", err)
+			}
+			sent := false
+			for ev := range sess.Events() {
+				if tc.crashSend && ev.Kind == Turn && !sent {
+					sent = true
+					_, _ = sess.Send(context.Background(), "turn-2")
+				}
+			}
+			res := sess.Wait()
+			if res.Outcome != tc.want {
+				t.Fatalf("Outcome = %q (%s), want %q", res.Outcome, res.Detail, tc.want)
+			}
+			if !tc.wantUntil.IsZero() && !res.Until.Equal(tc.wantUntil) {
+				t.Fatalf("Until = %v, want %v", res.Until, tc.wantUntil)
+			}
+			if tc.mode == "crash-usage" {
+				if len(res.Usage) != 2 || res.Usage[0].Model != "claude-helper" || !res.Usage[0].Helper || res.Usage[1].Model != "claude-test" || res.Usage[1].Output != 40 {
+					t.Fatalf("unexpected merged crash usage: %+v", res.Usage)
+				}
+			}
+		})
+	}
+}
+
+func TestClaudeStopStubborn(t *testing.T) {
+	if !platformSupported {
+		t.Skip(ErrUnsupported.Error())
+	}
+	c := &ClaudeCLI{Binary: os.Args[0]}
+	sess, err := c.Start(context.Background(), Spec{
+		Dir:    t.TempDir(),
+		JobDir: t.TempDir(),
+		Prompt: "hi",
+		Env: []string{
+			"KURA_TEST_FAKE_PROGRAM=claude-stream",
+			"KURA_TEST_MODE=hang",
+		},
+	})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	for ev := range sess.Events() {
+		if ev.Kind == Text {
+			sess.Stop(50 * time.Millisecond)
+		}
+	}
+	res := sess.Wait()
+	if res.Outcome != Stopped {
+		t.Fatalf("Outcome = %q, want stopped", res.Outcome)
+	}
+}
+
+func TestClaudeFinishBoundsLingeringProcessKeepsDone(t *testing.T) {
+	if !platformSupported {
+		t.Skip(ErrUnsupported.Error())
+	}
+	c := &ClaudeCLI{Binary: os.Args[0], finishGrace: 50 * time.Millisecond}
+	sess, err := c.Start(context.Background(), Spec{
+		Dir:    t.TempDir(),
+		JobDir: t.TempDir(),
+		Prompt: "hi",
+		Env: []string{
+			"KURA_TEST_FAKE_PROGRAM=claude-stream",
+			"KURA_TEST_MODE=linger-after-turn",
+		},
+	})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	for ev := range sess.Events() {
+		if ev.Kind == Turn {
+			if err := sess.Finish(context.Background()); err != nil {
+				t.Fatalf("Finish: %v", err)
+			}
+		}
+	}
+	res := sess.Wait()
+	if res.Outcome != Done {
+		t.Fatalf("Outcome = %q (%s), want done", res.Outcome, res.Detail)
+	}
+}
+
+func TestClaudeCompactBoundaryNotice(t *testing.T) {
+	s := &claudeSession{
+		events:      make(chan Event, 4),
+		abortEvents: make(chan struct{}),
+	}
+	if err := s.handleLine([]byte(`{"type":"system","subtype":"compact_boundary","session_id":"s1"}`)); err != nil {
+		t.Fatalf("handleLine: %v", err)
+	}
+	select {
+	case ev := <-s.events:
+		if ev.Kind != Notice || ev.Title != "Context compacted" {
+			t.Fatalf("unexpected event: %+v", ev)
+		}
+	default:
+		t.Fatal("expected Context compacted Notice event")
+	}
+}
+
+func TestClaudeReplayEmitsInputReadAndSkipsFirstPrompt(t *testing.T) {
+	s := &claudeSession{
+		events:          make(chan Event, 4),
+		abortEvents:     make(chan struct{}),
+		skipFirstReplay: true,
+	}
+	// First prompt replay must be skipped.
+	if err := s.handleLine([]byte(`{"type":"user","isReplay":true,"message":{"content":"initial prompt"}}`)); err != nil {
+		t.Fatalf("handleLine 1: %v", err)
+	}
+	// Subsequent replay emits InputRead, never ToolResult.
+	if err := s.handleLine([]byte(`{"type":"user","isReplay":true,"message":{"content":"mid-turn note"}}`)); err != nil {
+		t.Fatalf("handleLine 2: %v", err)
+	}
+	close(s.events)
+	var got []Event
+	for ev := range s.events {
+		got = append(got, ev)
+	}
+	if len(got) != 1 || got[0].Kind != InputRead || got[0].Body != "mid-turn note" {
+		t.Fatalf("expected single InputRead(mid-turn note), got %+v", got)
+	}
+}

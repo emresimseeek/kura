@@ -1,0 +1,215 @@
+// Package runner implements the client side of the Kura runner protocol:
+// pairing, long polling, per-job program supervision, bounded offline step
+// spooling, isolated git operations, and disk cleanup.
+package runner
+
+import "github.com/emresimseeek/kura/internal/runner/program"
+
+// Outcomes accepted by POST /api/v1/runner/jobs/{id}/end.
+const (
+	OutcomeDone      = "done"
+	OutcomeFailed    = "failed"
+	OutcomeSignedOut = "signed_out"
+	OutcomeLimit     = "limit"
+	OutcomeTime      = "time"
+	OutcomeStopped   = "stopped"
+)
+
+// Project rights levels from the server contract.
+const (
+	RightsLocal       = "local"
+	RightsPullRequest = "pull_request"
+	RightsFull        = "full"
+)
+
+// Step kinds accepted by POST /api/v1/runner/jobs/{id}/steps.
+const (
+	StepText    = "text"
+	StepTool    = "tool"
+	StepResult  = "result"
+	StepMessage = "message"
+	StepStatus  = "status"
+	StepError   = "error"
+)
+
+// PairRequest is sent to POST /api/v1/runner/pair.
+type PairRequest struct {
+	Code     string `json:"code"`
+	Name     string `json:"name"`
+	Platform string `json:"platform"`
+	Version  string `json:"version"`
+}
+
+// PairedRunner is the runner summary returned on pairing.
+type PairedRunner struct {
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	MaxJobs int    `json:"max_jobs"`
+}
+
+// PairResponse is returned by POST /api/v1/runner/pair.
+type PairResponse struct {
+	Token  string       `json:"token"`
+	Runner PairedRunner `json:"runner"`
+}
+
+// RunningJob identifies a job attempt held by this runner.
+type RunningJob struct {
+	Job     string   `json:"job"`
+	Attempt int      `json:"attempt"`
+	Holds   []string `json:"holds,omitempty"`
+}
+
+// PollRequest is sent to POST /api/v1/runner/poll.
+type PollRequest struct {
+	Instance string                    `json:"instance"`
+	Version  string                    `json:"version"`
+	Platform string                    `json:"platform"`
+	Programs map[string]program.Status `json:"programs"`
+	Running  []RunningJob              `json:"running"`
+	Free     int                       `json:"free"`
+}
+
+// PollResponse is returned by POST /api/v1/runner/poll.
+type PollResponse struct {
+	Jobs    []Job       `json:"jobs"`
+	Inputs  []JobInputs `json:"inputs"`
+	Stop    []StopItem  `json:"stop"`
+	MaxJobs int         `json:"max_jobs"`
+	Paused  bool        `json:"paused"`
+}
+
+// JobInputs groups pending messages for a running job.
+type JobInputs struct {
+	Job   string      `json:"job"`
+	Items []InputItem `json:"items"`
+}
+
+// InputItem is one message or wake item for a job.
+type InputItem struct {
+	ID   string `json:"id"`
+	Kind string `json:"kind"`
+	Text string `json:"text"`
+}
+
+// StopItem asks the runner to stop a job.
+type StopItem struct {
+	Job    string `json:"job"`
+	Reason string `json:"reason"`
+}
+
+// Job is one piece of work handed out by the server.
+type Job struct {
+	ID           string     `json:"id"`
+	Attempt      int        `json:"attempt"`
+	Reason       string     `json:"reason"`
+	Key          string     `json:"key"`
+	MCPURL       string     `json:"mcp_url"`
+	Issue        JobIssue   `json:"issue"`
+	Project      JobProject `json:"project"`
+	Agent        JobAgent   `json:"agent"`
+	Program      string     `json:"program"`
+	Model        string     `json:"model"`
+	Effort       string     `json:"effort"`
+	Instructions string     `json:"instructions"`
+	Prompt       string     `json:"prompt"`
+	Session      string     `json:"session"`
+	Minutes      int        `json:"minutes"`
+	Repo         *JobRepo   `json:"repo"`
+}
+
+// JobIssue describes the issue for a job.
+type JobIssue struct {
+	ID    string `json:"id"`
+	Key   string `json:"key"`
+	Title string `json:"title"`
+	URL   string `json:"url"`
+}
+
+// JobProject describes project settings relevant to a job.
+type JobProject struct {
+	Key     string `json:"key"`
+	Rights  string `json:"rights"`
+	Build   bool   `json:"build"`
+	Network bool   `json:"network"`
+}
+
+// JobAgent describes the agent identity for a job.
+type JobAgent struct {
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	GitName  string `json:"git_name"`
+	GitEmail string `json:"git_email"`
+}
+
+// JobRepo describes the repository and branch for a job.
+type JobRepo struct {
+	Name          string `json:"name"`
+	CloneURL      string `json:"clone_url"`
+	DefaultBranch string `json:"default_branch"`
+	Branch        string `json:"branch"`
+	MergeDefault  bool   `json:"merge_default,omitempty"`
+}
+
+// InputsAckRequest is sent to POST /api/v1/runner/jobs/{id}/inputs.
+type InputsAckRequest struct {
+	Delivered []string `json:"delivered"`
+}
+
+// SessionRequest is sent to POST /api/v1/runner/jobs/{id}/session.
+type SessionRequest struct {
+	Attempt int    `json:"attempt"`
+	Session string `json:"session"`
+}
+
+// Step is one timeline entry for a job.
+type Step struct {
+	Seq   int64  `json:"seq"`
+	Kind  string `json:"kind"`
+	Title string `json:"title"`
+	Body  string `json:"body"`
+	At    int64  `json:"at"`
+	Ms    int64  `json:"ms"`
+}
+
+// StepsRequest is sent to POST /api/v1/runner/jobs/{id}/steps.
+type StepsRequest struct {
+	Attempt int    `json:"attempt"`
+	Steps   []Step `json:"steps"`
+}
+
+// EndRequest is sent to POST /api/v1/runner/jobs/{id}/end.
+type EndRequest struct {
+	Attempt int             `json:"attempt"`
+	Outcome string          `json:"outcome"`
+	Detail  string          `json:"detail"`
+	Until   *int64          `json:"until,omitempty"`
+	Usage   []program.Usage `json:"usage"`
+}
+
+// GitTokenRequest is sent to POST /api/v1/runner/jobs/{id}/git.
+type GitTokenRequest struct {
+	Attempt int    `json:"attempt"`
+	For     string `json:"for"`
+}
+
+// GitTokenResponse is returned by POST /api/v1/runner/jobs/{id}/git.
+type GitTokenResponse struct {
+	Token     string `json:"token"`
+	ExpiresAt int64  `json:"expires_at"`
+}
+
+// PullRequestRequest is sent to POST /api/v1/runner/jobs/{id}/pull-request.
+type PullRequestRequest struct {
+	Attempt int    `json:"attempt"`
+	Branch  string `json:"branch"`
+	Head    string `json:"head"`
+	Title   string `json:"title"`
+	Body    string `json:"body"`
+}
+
+// PullRequestResponse is returned by POST /api/v1/runner/jobs/{id}/pull-request.
+type PullRequestResponse struct {
+	Number int    `json:"number"`
+	URL    string `json:"url"`
+}

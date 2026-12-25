@@ -50,6 +50,9 @@ Usage: kura [command]
   files copy --to s3|disk           copy all files to or from the S3 bucket
   health                            check that the server answers
   mcp                               serve MCP over stdio for a remote server
+  runner                            run paired agent jobs on this machine
+  runner pair [--name N] URL CODE   pair this machine with a Kura server
+  runner status                     show pairing, disk use and program sign-ins
   usage PROGRAM [--dry-run]         report the tokens of a session, from a hook
   version                           print the version
 
@@ -93,6 +96,8 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 		return healthCommand(ctx)
 	case "mcp":
 		return mcpCommand(ctx)
+	case "runner":
+		return runnerCommand(ctx, args, out)
 	case "usage":
 		usageCommand(ctx, args, in, out, os.Stderr)
 		return nil

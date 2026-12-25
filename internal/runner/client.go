@@ -1,0 +1,264 @@
+package runner
+
+import (
+	"bytes"
+	"context"
+	"crypto/tls"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+
+	"github.com/emresimseeek/kura/internal/runner/program"
+)
+
+const (
+	maxResponseBytes = 4 << 20
+	callTimeout      = 30 * time.Second
+	pollTimeout      = 45 * time.Second
+)
+
+var (
+	// ErrReplaced means another runner process connected with the same token.
+	ErrReplaced = errors.New("runner was replaced by another process")
+	// ErrStopped means the job or attempt is no longer active on the server.
+	ErrStopped = errors.New("job stopped on server")
+	// ErrUnauthorized means the runner token was rejected.
+	ErrUnauthorized = errors.New("runner token was rejected")
+	// ErrUnsupported is returned on platforms where kura runner does not run yet.
+	ErrUnsupported = errors.New("kura runner is not supported on Windows yet")
+)
+
+// APIError is an error returned by the Kura runner HTTP API.
+type APIError struct {
+	Status int
+	Code   string
+	Detail string
+}
+
+func (e *APIError) Error() string {
+	if e.Detail != "" {
+		return fmt.Sprintf("server answered %d %s: %s", e.Status, e.Code, e.Detail)
+	}
+	if e.Code != "" {
+		return fmt.Sprintf("server answered %d %s", e.Status, e.Code)
+	}
+	return fmt.Sprintf("server answered %d", e.Status)
+}
+
+func (e *APIError) Unwrap() error {
+	switch {
+	case e.Status == http.StatusConflict && e.Code == "replaced":
+		return ErrReplaced
+	case e.Status == http.StatusConflict:
+		return ErrStopped
+	case e.Status == http.StatusUnauthorized || e.Status == http.StatusForbidden:
+		return ErrUnauthorized
+	default:
+		return nil
+	}
+}
+
+func isTransient(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, ErrReplaced) || errors.Is(err, ErrStopped) || errors.Is(err, ErrUnauthorized) {
+		return false
+	}
+	if errors.Is(err, context.Canceled) {
+		return false
+	}
+	var ae *APIError
+	if errors.As(err, &ae) {
+		return ae.Status == http.StatusTooManyRequests || ae.Status == http.StatusRequestTimeout || ae.Status >= 500
+	}
+	return true
+}
+
+// isPermanentClientError reports 4xx responses that must not be repeated unchanged
+// (all 4xx except 401, 403, 408, 409, and 429).
+func isPermanentClientError(err error) bool {
+	var ae *APIError
+	if !errors.As(err, &ae) {
+		return false
+	}
+	if ae.Status < 400 || ae.Status >= 500 {
+		return false
+	}
+	switch ae.Status {
+	case http.StatusUnauthorized, http.StatusForbidden, http.StatusRequestTimeout, http.StatusConflict, http.StatusTooManyRequests:
+		return false
+	default:
+		return true
+	}
+}
+
+// Client calls the server's /api/v1/runner endpoints.
+type Client struct {
+	baseURL string
+	token   string
+	version string
+	http    *http.Client
+}
+
+// NewClient creates a Client targeting baseURL (validated HTTPS or loopback HTTP).
+func NewClient(baseURL, token, version string) (*Client, error) {
+	norm, err := ValidateServerURL(baseURL)
+	if err != nil {
+		return nil, err
+	}
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.IdleConnTimeout = 90 * time.Second
+	if tr.TLSClientConfig == nil {
+		tr.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12}
+	} else if tr.TLSClientConfig.MinVersion < tls.VersionTLS12 {
+		tr.TLSClientConfig.MinVersion = tls.VersionTLS12
+	}
+	return &Client{
+		baseURL: norm,
+		token:   token,
+		version: version,
+		http: &http.Client{
+			Transport: tr,
+			// Never follow redirects when sending bearer tokens.
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		},
+	}, nil
+}
+
+func (c *Client) endpoint(path string) (string, error) {
+	u, err := url.Parse(c.baseURL)
+	if err != nil {
+		return "", err
+	}
+	u.Path = strings.TrimRight(u.Path, "/") + "/api/v1/runner" + path
+	u.RawPath = ""
+	return u.String(), nil
+}
+
+func (c *Client) post(ctx context.Context, path string, auth bool, timeout time.Duration, reqBody, out any) error {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	target, err := c.endpoint(path)
+	if err != nil {
+		return err
+	}
+	var bodyReader io.Reader
+	if reqBody != nil {
+		raw, err := json.Marshal(reqBody)
+		if err != nil {
+			return err
+		}
+		bodyReader = bytes.NewReader(raw)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, target, bodyReader)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
+	if c.version != "" {
+		req.Header.Set("User-Agent", "kura-runner/"+c.version)
+	}
+	if auth {
+		req.Header.Set("Authorization", "Bearer "+c.token)
+	}
+
+	res, err := c.http.Do(req)
+	if err != nil {
+		return err
+	}
+	defer res.Body.Close()
+
+	raw, err := io.ReadAll(io.LimitReader(res.Body, maxResponseBytes))
+	if err != nil {
+		return err
+	}
+	if res.StatusCode >= 300 && res.StatusCode < 400 {
+		return &APIError{Status: res.StatusCode, Code: "redirect", Detail: "unexpected redirect from server"}
+	}
+	if res.StatusCode >= 400 {
+		var p struct {
+			Code   string `json:"code"`
+			Error  string `json:"error"`
+			Detail string `json:"detail"`
+		}
+		_ = json.Unmarshal(raw, &p)
+		code := p.Code
+		if code == "" {
+			code = p.Error
+		}
+		detail := singleLine(p.Detail, 300)
+		if c.token != "" {
+			detail = strings.ReplaceAll(detail, c.token, "[redacted]")
+		}
+		return &APIError{Status: res.StatusCode, Code: code, Detail: detail}
+	}
+	if out == nil || len(bytes.TrimSpace(raw)) == 0 {
+		return nil
+	}
+	if err := json.Unmarshal(raw, out); err != nil {
+		return fmt.Errorf("invalid response from %s: %w", path, err)
+	}
+	return nil
+}
+
+// Pair exchanges a one-time pairing code for a runner token.
+func (c *Client) Pair(ctx context.Context, req PairRequest) (PairResponse, error) {
+	var out PairResponse
+	err := c.post(ctx, "/pair", false, callTimeout, req, &out)
+	return out, err
+}
+
+// Poll reports runner state and waits for jobs, inputs, and stop commands.
+func (c *Client) Poll(ctx context.Context, req PollRequest) (PollResponse, error) {
+	var out PollResponse
+	if req.Running == nil {
+		req.Running = []RunningJob{}
+	}
+	err := c.post(ctx, "/poll", true, pollTimeout, req, &out)
+	return out, err
+}
+
+// AckInputs confirms delivery of input items for a job.
+func (c *Client) AckInputs(ctx context.Context, jobID string, req InputsAckRequest) error {
+	return c.post(ctx, "/jobs/"+url.PathEscape(jobID)+"/inputs", true, callTimeout, req, nil)
+}
+
+// SetSession records the program session ID for a job attempt.
+func (c *Client) SetSession(ctx context.Context, jobID string, req SessionRequest) error {
+	return c.post(ctx, "/jobs/"+url.PathEscape(jobID)+"/session", true, callTimeout, req, nil)
+}
+
+// SendSteps uploads a batch of timeline steps for a job attempt.
+func (c *Client) SendSteps(ctx context.Context, jobID string, req StepsRequest) error {
+	return c.post(ctx, "/jobs/"+url.PathEscape(jobID)+"/steps", true, callTimeout, req, nil)
+}
+
+// EndJob reports job completion for an attempt.
+func (c *Client) EndJob(ctx context.Context, jobID string, req EndRequest) error {
+	if req.Usage == nil {
+		req.Usage = []program.Usage{}
+	}
+	return c.post(ctx, "/jobs/"+url.PathEscape(jobID)+"/end", true, callTimeout, req, nil)
+}
+
+// GitToken requests a short-lived repository token for one job attempt.
+func (c *Client) GitToken(ctx context.Context, jobID string, req GitTokenRequest) (GitTokenResponse, error) {
+	var out GitTokenResponse
+	err := c.post(ctx, "/jobs/"+url.PathEscape(jobID)+"/git", true, callTimeout, req, &out)
+	return out, err
+}
+
+// PullRequest opens or finds the pull request for the pushed branch.
+func (c *Client) PullRequest(ctx context.Context, jobID string, req PullRequestRequest) (PullRequestResponse, error) {
+	var out PullRequestResponse
+	err := c.post(ctx, "/jobs/"+url.PathEscape(jobID)+"/pull-request", true, callTimeout, req, &out)
+	return out, err
+}

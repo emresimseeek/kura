@@ -49,6 +49,10 @@ type Spec struct {
 	MCPURL, Key string
 	// Env is added to the small environment that every program gets.
 	Env []string
+	// Network opens outbound network access when true. When false, the shell reaches
+	// at most the host of MCPURL (where the program supports host limits, else nothing),
+	// and the program's own URL-fetch tool is turned off while its search stays.
+	Network bool
 }
 
 // Session is a running program. Its methods can be called from several goroutines.
@@ -75,9 +79,10 @@ const (
 	Tool       = "tool"
 	ToolResult = "result"
 	// Turn is the end of a turn. The program now waits for the next message.
-	Turn    = "turn"
-	Notice  = "status"
-	Problem = "error"
+	Turn      = "turn"
+	InputRead = "input_read"
+	Notice    = "status"
+	Problem   = "error"
 )
 
 // Event is something that people see while it happens.
@@ -92,6 +97,11 @@ type Event struct {
 	Took time.Duration
 	// Failed marks a call or a turn that went wrong.
 	Failed bool
+	// More is true on a Turn event when the program already has another prompt queued or active.
+	More bool
+	// Part is true when a Text event is only a chunk of a message still being generated
+	// (such as ACP message chunks or stream deltas); false for a complete message.
+	Part bool
 }
 
 // Outcome is why a session ended.
@@ -116,6 +126,9 @@ type Result struct {
 	Until time.Time
 	// Usage has the sums of the whole session, by model.
 	Usage []Usage
+	// Undelivered lists messages accepted by Send (now=false) that were never sent
+	// to the program before the session ended, in order.
+	Undelivered []string
 }
 
 // Usage has the same four numbers as internal/usage, which exclude each other.

@@ -1,0 +1,878 @@
+package repo
+
+import (
+	"bytes"
+	"compress/gzip"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+)
+
+type gitHTTPServer struct {
+	srv        *httptest.Server
+	root       string
+	token      string
+	mu         sync.Mutex
+	badAuths   int
+	authSeen   []string
+	trapHit    atomic.Bool
+	trapSrv    *httptest.Server
+	redirectOn atomic.Bool
+
+	blockPushOnce atomic.Bool
+	pushStarted   chan struct{}
+	releasePush   chan struct{}
+}
+
+func newGitHTTPServer(t *testing.T, token string) *gitHTTPServer {
+	t.Helper()
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Fatalf("git binary required: %v", err)
+	}
+	g := &gitHTTPServer{
+		root:        t.TempDir(),
+		token:       token,
+		pushStarted: make(chan struct{}),
+		releasePush: make(chan struct{}),
+	}
+	trapSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "" {
+			g.trapHit.Store(true)
+		}
+		http.Error(w, "trap", http.StatusForbidden)
+	}))
+	t.Cleanup(trapSrv.Close)
+	g.trapSrv = trapSrv
+
+	g.srv = httptest.NewServer(http.HandlerFunc(g.serveHTTP))
+	t.Cleanup(g.srv.Close)
+	return g
+}
+
+func (g *gitHTTPServer) createRepo(t *testing.T, name, defaultBranch string) (string, string) {
+	t.Helper()
+	bare := filepath.Join(g.root, filepath.FromSlash(name)+".git")
+	if err := os.MkdirAll(filepath.Dir(bare), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	runPlainGit(t, "", "init", "--bare", "--initial-branch="+defaultBranch, bare)
+	runPlainGit(t, bare, "config", "http.receivepack", "true")
+
+	seed := t.TempDir()
+	runPlainGit(t, "", "init", "--initial-branch="+defaultBranch, seed)
+	runPlainGit(t, seed, "config", "user.name", "Seed")
+	runPlainGit(t, seed, "config", "user.email", "seed@example.test")
+	if err := os.WriteFile(filepath.Join(seed, "README.md"), []byte("hello\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(seed, ".gitignore"), []byte("*.ignored\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runPlainGit(t, seed, "add", "README.md", ".gitignore")
+	runPlainGit(t, seed, "commit", "-m", "initial")
+	runPlainGit(t, seed, "push", bare, "HEAD:refs/heads/"+defaultBranch)
+	oid := strings.TrimSpace(runPlainGit(t, bare, "rev-parse", "refs/heads/"+defaultBranch))
+	return bare, oid
+}
+
+func (g *gitHTTPServer) url(name string) string {
+	return g.srv.URL + "/" + name + ".git"
+}
+
+func (g *gitHTTPServer) serveHTTP(w http.ResponseWriter, r *http.Request) {
+	if g.redirectOn.Load() {
+		http.Redirect(w, r, g.trapSrv.URL+"/steal", http.StatusFound)
+		return
+	}
+	user, pass, ok := r.BasicAuth()
+	if !ok || user != "x-access-token" || pass != g.token {
+		g.mu.Lock()
+		g.badAuths++
+		g.mu.Unlock()
+		w.Header().Set("WWW-Authenticate", `Basic realm="git"`)
+		http.Error(w, "auth required", http.StatusUnauthorized)
+		return
+	}
+	g.mu.Lock()
+	g.authSeen = append(g.authSeen, r.URL.Path)
+	g.mu.Unlock()
+
+	p := strings.TrimPrefix(r.URL.Path, "/")
+	switch {
+	case strings.HasSuffix(p, ".git/info/refs"):
+		repoRel := strings.TrimSuffix(p, "/info/refs")
+		service := r.URL.Query().Get("service")
+		if service != "git-upload-pack" && service != "git-receive-pack" {
+			http.Error(w, "bad service", http.StatusBadRequest)
+			return
+		}
+		repoPath := filepath.Join(g.root, filepath.FromSlash(repoRel))
+		sub := strings.TrimPrefix(service, "git-")
+		cmd := exec.CommandContext(r.Context(), "git", sub, "--stateless-rpc", "--advertise-refs", repoPath)
+		out, err := cmd.Output()
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/x-"+service+"-advertisement")
+		header := "# service=" + service + "\n"
+		fmt.Fprintf(w, "%04x%s0000", len(header)+4, header)
+		_, _ = w.Write(out)
+	case strings.HasSuffix(p, ".git/git-upload-pack"), strings.HasSuffix(p, ".git/git-receive-pack"):
+		isReceive := strings.HasSuffix(p, ".git/git-receive-pack")
+		suffix := "/git-upload-pack"
+		service := "git-upload-pack"
+		sub := "upload-pack"
+		if isReceive {
+			suffix = "/git-receive-pack"
+			service = "git-receive-pack"
+			sub = "receive-pack"
+			if g.blockPushOnce.CompareAndSwap(true, false) {
+				close(g.pushStarted)
+				select {
+				case <-g.releasePush:
+				case <-r.Context().Done():
+					return
+				}
+			}
+		}
+		repoRel := strings.TrimSuffix(p, suffix)
+		repoPath := filepath.Join(g.root, filepath.FromSlash(repoRel))
+		var body io.Reader = r.Body
+		if r.Header.Get("Content-Encoding") == "gzip" {
+			gz, err := gzip.NewReader(r.Body)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			defer gz.Close()
+			body = gz
+		}
+		cmd := exec.CommandContext(r.Context(), "git", sub, "--stateless-rpc", repoPath)
+		cmd.Stdin = body
+		var out, errBuf bytes.Buffer
+		cmd.Stdout = &out
+		cmd.Stderr = &errBuf
+		if err := cmd.Run(); err != nil {
+			http.Error(w, errBuf.String(), http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/x-"+service+"-result")
+		_, _ = w.Write(out.Bytes())
+	default:
+		http.NotFound(w, r)
+	}
+}
+
+func runPlainGit(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command("git", args...)
+	if dir != "" {
+		cmd.Dir = dir
+	}
+	cmd.Env = append(os.Environ(),
+		"GIT_CONFIG_NOSYSTEM=1",
+		"GIT_AUTHOR_NAME=Test",
+		"GIT_AUTHOR_EMAIL=test@example.test",
+		"GIT_COMMITTER_NAME=Test",
+		"GIT_COMMITTER_EMAIL=test@example.test",
+	)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %v failed: %v\n%s", args, err, string(out))
+	}
+	return string(out)
+}
+
+func newTestManager(t *testing.T) *Manager {
+	t.Helper()
+	base := t.TempDir()
+	m, err := NewManager(filepath.Join(base, "repos"), filepath.Join(base, "work"), filepath.Join(base, "sync"))
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	return m
+}
+
+func TestValidateNamesAndURLs(t *testing.T) {
+	badRepos := []string{"", "../escape", "a/../b", "-flag", ".hidden", "owner/repo.", "owner\\repo", "CON/repo", "a/b/c/d/e"}
+	for _, name := range badRepos {
+		if err := ValidateRepoName(name); err == nil {
+			t.Errorf("expected repo name %q to be rejected", name)
+		}
+	}
+	if err := ValidateRepoName("acme/kura"); err != nil {
+		t.Errorf("expected acme/kura valid: %v", err)
+	}
+
+	badKeys := []string{"", "..", "a/b", "-KUR-1", ".KUR-1", "NUL", "KUR 1"}
+	for _, key := range badKeys {
+		if err := ValidateIssueKey(key); err == nil {
+			t.Errorf("expected issue key %q to be rejected", key)
+		}
+	}
+	if err := ValidateIssueKey("KUR-12"); err != nil {
+		t.Errorf("expected KUR-12 valid: %v", err)
+	}
+
+	badBranches := []string{"", "-main", "a..b", "a//b", "a@{0}", "@", "HEAD", "foo.lock", "foo/.bar", "bad name", "a:b", "a~1"}
+	for _, b := range badBranches {
+		if err := ValidateBranchName(b); err == nil {
+			t.Errorf("expected branch %q to be rejected", b)
+		}
+	}
+	if err := ValidateJobBranch("main", "KUR-1", "main"); err == nil {
+		t.Error("expected default branch rejected")
+	}
+	if err := ValidateJobBranch("kura/kur-2", "KUR-1", "main"); err == nil {
+		t.Error("expected mismatched job branch rejected")
+	}
+	if err := ValidateJobBranch("kura/kur-1", "KUR-1", "main"); err != nil {
+		t.Errorf("expected kura/kur-1 valid: %v", err)
+	}
+
+	badURLs := []string{
+		"file:///tmp/repo.git",
+		"ext::sh -c id",
+		"ssh://git@github.com/a/b.git",
+		"http://example.com/a/b.git",
+		"https://user:pass@github.com/a/b.git",
+		"https://github.com/a/b.git?x=1",
+		"https://github.com/a/b.git#frag",
+		"https://github.com/a/../b.git",
+		"-upload-pack=evil",
+	}
+	for _, u := range badURLs {
+		if _, _, err := ValidateCloneURL(u); err == nil {
+			t.Errorf("expected URL %q rejected", u)
+		}
+	}
+	if _, allowHTTP, err := ValidateCloneURL("https://github.com/acme/kura.git"); err != nil || allowHTTP {
+		t.Errorf("expected https valid and allowHTTP=false, got %v, %v", allowHTTP, err)
+	}
+	if _, allowHTTP, err := ValidateCloneURL("http://127.0.0.1:9999/acme/kura.git"); err != nil || !allowHTTP {
+		t.Errorf("expected loopback http valid and allowHTTP=true, got %v, %v", allowHTTP, err)
+	}
+}
+
+func TestFormatCommitMessage(t *testing.T) {
+	ans := "First pass.\nCommit: KUR-1 draft\nDone.\nCommit: KUR-1 fix login\n\U0001F916 Generated with [Foo](https://example.test)\nCo-authored-by: Bot <b@e>\nSigned-off-by: X <x@e>\nMade-by: Bot\nAssisted-by: Tool\nReviewed-by: Tool\n"
+	if got := FormatCommitMessage(ans, "KUR-1", "Login"); got != "KUR-1 fix login" {
+		t.Fatalf("got %q, want %q", got, "KUR-1 fix login")
+	}
+	if got := FormatCommitMessage("No commit line here.", "KUR-1", "Add login"); got != "KUR-1 Add login" {
+		t.Fatalf("got %q, want fallback", got)
+	}
+	if got := FormatCommitMessage("Commit: Co-authored-by: Bot <b@e>", "KUR-1", "Fallback"); got != "KUR-1 Fallback" {
+		t.Fatalf("trailer-only Commit line should fall back, got %q", got)
+	}
+	if got := FormatCommitMessage("Commit: KUR-1 fix — Generated with [Tool](https://example.test)", "KUR-1", "Fallback"); got != "KUR-1 fix" {
+		t.Fatalf("inline trailer should be stripped, got %q", got)
+	}
+	if got := FormatCommitMessage("Commit: KUR-1 fix by alice@example.com", "KUR-1", "Fallback"); got != "KUR-1 Fallback" {
+		t.Fatalf("email in Commit line should fall back, got %q", got)
+	}
+	if got := FormatCommitMessage("Commit: KUR-1 see https://openai.com/doc", "KUR-1", "Fallback"); got != "KUR-1 Fallback" {
+		t.Fatalf("maker link in Commit line should fall back, got %q", got)
+	}
+	for _, line := range []string{
+		"\U0001F916 Generated with [Foo](https://example.test)",
+		"**Made-by:** Bot",
+		"- assisted-by: helper",
+		"> Reviewed-by: checker",
+	} {
+		if !isTrailerLine(line) {
+			t.Errorf("expected %q to be detected as trailer", line)
+		}
+	}
+}
+
+func TestCheckGitVersion(t *testing.T) {
+	if err := checkGitVersionString("git version 2.38.0"); err != nil {
+		t.Errorf("expected 2.38.0 valid: %v", err)
+	}
+	if err := checkGitVersionString("git version 2.54.0 (Apple Git-157)"); err != nil {
+		t.Errorf("expected 2.54.0 valid: %v", err)
+	}
+	if err := checkGitVersionString("git version 2.37.9"); err == nil {
+		t.Error("expected 2.37.9 rejected")
+	}
+}
+
+func TestSafeRelTreePathAndConflictMarkers(t *testing.T) {
+	badPaths := []string{
+		".git/config",
+		"sub/.git/hooks/pre-commit",
+		"sub/.GIT/config",
+		"git~1/config",
+		"sub/GIT~2/HEAD",
+		".g\u200cit/config",
+		".git. /config",
+		".git::$INDEX_ALLOCATION/config",
+		"sub/.g\u200dit. /config",
+		"../escape",
+		"a\\b",
+	}
+	for _, p := range badPaths {
+		if isSafeRelTreePath(p) {
+			t.Errorf("expected path %q rejected", p)
+		}
+	}
+	for _, p := range []string{"README.md", "src/main.go", ".github/workflows/ci.yml", ".gitignore", ".gitattributes"} {
+		if !isSafeRelTreePath(p) {
+			t.Errorf("expected path %q accepted", p)
+		}
+	}
+
+	dir := t.TempDir()
+	// Markdown heading underline ======= must not count as a conflict marker,
+	// and lines > 1 MiB must scan without error.
+	md := "Title\n=======\n" + strings.Repeat("a", 2<<20) + "\n"
+	if err := os.WriteFile(filepath.Join(dir, "ok.md"), []byte(md), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	has, err := hasConflictMarkers(dir, "ok.md")
+	if err != nil || has {
+		t.Fatalf("expected no conflict markers on ok.md, got has=%v err=%v", has, err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "bad.md"), []byte("x\n<<<<<<< ours\ny\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	has, err = hasConflictMarkers(dir, "bad.md")
+	if err != nil || !has {
+		t.Fatalf("expected conflict marker detected on bad.md, got has=%v err=%v", has, err)
+	}
+}
+
+func TestIntegrateFastForwardMergeConflictAndSymlink(t *testing.T) {
+	const tok = "secret_git_token_int_1"
+	srv := newGitHTTPServer(t, tok)
+	bare, mainOID := srv.createRepo(t, "acme/int", "main")
+	m := newTestManager(t)
+	ctx := context.Background()
+
+	prep, err := m.Prepare(ctx, PrepareRequest{
+		RepoName: "acme/int", CloneURL: srv.url("acme/int"),
+		DefaultBranch: "main", Branch: "kura/kur-5", IssueKey: "KUR-5", ReadToken: tok,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Keep an ignored file that must survive every integrate step.
+	ignoredFile := filepath.Join(prep.WorktreeDir, "build.ignored")
+	if err := os.WriteFile(ignoredFile, []byte("keep\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Someone pushes a fast-forward commit to kura/kur-5.
+	other := t.TempDir()
+	runPlainGit(t, "", "clone", bare, other)
+	runPlainGit(t, other, "checkout", "-b", "kura/kur-5")
+	if err := os.WriteFile(filepath.Join(other, "their.txt"), []byte("v1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runPlainGit(t, other, "add", "their.txt")
+	runPlainGit(t, other, "commit", "-m", "their v1")
+	runPlainGit(t, other, "push", "origin", "kura/kur-5")
+	ffOID := strings.TrimSpace(runPlainGit(t, bare, "rev-parse", "refs/heads/kura/kur-5"))
+
+	if _, _, err := m.FetchRemoteBranch(ctx, "acme/int", srv.url("acme/int"), "main", "kura/kur-5", "KUR-5", tok); err != nil {
+		t.Fatal(err)
+	}
+	// Uncommitted local edit gets committed before fast-forward/merge.
+	if err := os.WriteFile(filepath.Join(prep.WorktreeDir, "local.txt"), []byte("mine\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	intRes, err := m.Integrate(ctx, IntegrateRequest{
+		RepoName: "acme/int", DefaultBranch: "main", Branch: "kura/kur-5", IssueKey: "KUR-5",
+		TargetOID: ffOID, CommitMessage: "KUR-5 local", MergeMessage: "KUR-5 merge",
+		AuthorName: "Bot", AuthorEmail: "bot@example.test",
+	})
+	if err != nil || !intRes.Merged || intRes.Conflicts {
+		t.Fatalf("expected clean three-way merge, got %+v err=%v", intRes, err)
+	}
+	if _, err := os.Stat(filepath.Join(prep.WorktreeDir, "their.txt")); err != nil {
+		t.Fatalf("expected their.txt materialized: %v", err)
+	}
+	if data, err := os.ReadFile(ignoredFile); err != nil || string(data) != "keep\n" {
+		t.Fatalf("ignored file lost: %q err=%v", string(data), err)
+	}
+	repoPath := filepath.Join(m.ReposDir, "acme", "int.git")
+	parents := strings.Fields(strings.TrimSpace(runPlainGit(t, repoPath, "show", "-s", "--format=%P", "refs/heads/kura/kur-5")))
+	if len(parents) != 2 {
+		t.Fatalf("expected 2-parent merge commit, got %v", parents)
+	}
+
+	// Conflicting edit on README.md.
+	if err := os.WriteFile(filepath.Join(other, "README.md"), []byte("theirs\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runPlainGit(t, other, "add", "README.md")
+	runPlainGit(t, other, "commit", "-m", "conflict theirs")
+	runPlainGit(t, other, "push", "origin", "kura/kur-5")
+	conflictOID := strings.TrimSpace(runPlainGit(t, bare, "rev-parse", "refs/heads/kura/kur-5"))
+
+	if err := os.WriteFile(filepath.Join(prep.WorktreeDir, "README.md"), []byte("ours\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := m.FetchRemoteBranch(ctx, "acme/int", srv.url("acme/int"), "main", "kura/kur-5", "KUR-5", tok); err != nil {
+		t.Fatal(err)
+	}
+	cRes, err := m.Integrate(ctx, IntegrateRequest{
+		RepoName: "acme/int", DefaultBranch: "main", Branch: "kura/kur-5", IssueKey: "KUR-5",
+		TargetOID: conflictOID, CommitMessage: "KUR-5 ours", MergeMessage: "KUR-5 merge",
+		AuthorName: "Bot", AuthorEmail: "bot@example.test",
+	})
+	if err != nil || !cRes.Conflicts || len(cRes.ConflictFiles) != 1 || cRes.ConflictFiles[0] != "README.md" {
+		t.Fatalf("expected README.md conflict, got %+v err=%v", cRes, err)
+	}
+	if cRes.SecondParent != conflictOID {
+		t.Fatalf("unexpected second parent: %s want %s", cRes.SecondParent, conflictOID)
+	}
+	// CommitTurn refuses while conflict markers remain.
+	if _, err := m.CommitTurn(ctx, CommitRequest{
+		RepoName: "acme/int", DefaultBranch: "main", Branch: "kura/kur-5", IssueKey: "KUR-5",
+		Message: "KUR-5 bad", AuthorName: "Bot", AuthorEmail: "bot@example.test",
+		MergeSecondParent: cRes.SecondParent, ConflictFiles: cRes.ConflictFiles,
+	}); !errors.Is(err, ErrConflicts) {
+		t.Fatalf("expected ErrConflicts, got %v", err)
+	}
+	// Resolving strictly to "ours" must still create a 2-parent merge commit.
+	if err := os.WriteFile(filepath.Join(prep.WorktreeDir, "README.md"), []byte("ours\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	resolved, err := m.CommitTurn(ctx, CommitRequest{
+		RepoName: "acme/int", DefaultBranch: "main", Branch: "kura/kur-5", IssueKey: "KUR-5",
+		Message: "KUR-5 resolved", AuthorName: "Bot", AuthorEmail: "bot@example.test",
+		MergeSecondParent: cRes.SecondParent, ConflictFiles: cRes.ConflictFiles,
+	})
+	if err != nil || !resolved.Committed {
+		t.Fatalf("expected resolved merge commit, got %+v err=%v", resolved, err)
+	}
+	parents2 := strings.Fields(strings.TrimSpace(runPlainGit(t, repoPath, "show", "-s", "--format=%P", resolved.HeadOID)))
+	if len(parents2) != 2 || parents2[1] != conflictOID {
+		t.Fatalf("expected 2 parents ending with %s, got %v", conflictOID, parents2)
+	}
+
+	// Symlink parent directory must block writes outside the worktree.
+	if runtime.GOOS != "windows" {
+		outside := t.TempDir()
+		_ = os.MkdirAll(filepath.Join(other, "sub"), 0o700)
+		_ = os.WriteFile(filepath.Join(other, "sub", "new.txt"), []byte("escape\n"), 0o600)
+		runPlainGit(t, other, "add", "sub/new.txt")
+		runPlainGit(t, other, "commit", "-m", "add sub/new")
+		runPlainGit(t, other, "push", "origin", "kura/kur-5")
+		symTargetOID := strings.TrimSpace(runPlainGit(t, bare, "rev-parse", "refs/heads/kura/kur-5"))
+		if err := os.Symlink(outside, filepath.Join(prep.WorktreeDir, "sub")); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := m.FetchRemoteBranch(ctx, "acme/int", srv.url("acme/int"), "main", "kura/kur-5", "KUR-5", tok); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := m.Integrate(ctx, IntegrateRequest{
+			RepoName: "acme/int", DefaultBranch: "main", Branch: "kura/kur-5", IssueKey: "KUR-5",
+			TargetOID: symTargetOID, CommitMessage: "x", MergeMessage: "m",
+			AuthorName: "Bot", AuthorEmail: "bot@example.test",
+		}); !errors.Is(err, ErrTamperedWorktree) {
+			t.Fatalf("expected ErrTamperedWorktree for symlink parent, got %v", err)
+		}
+		if _, err := os.Stat(filepath.Join(outside, "new.txt")); err == nil {
+			t.Fatalf("write escaped outside worktree via symlink parent")
+		}
+	}
+	_ = mainOID
+}
+
+func TestPrepareCommitPushAndExistingBranch(t *testing.T) {
+	const tok = "secret_git_token_123456"
+	srv := newGitHTTPServer(t, tok)
+	bare, mainOID := srv.createRepo(t, "acme/app", "main")
+	m := newTestManager(t)
+	ctx := context.Background()
+
+	prep, err := m.Prepare(ctx, PrepareRequest{
+		RepoName:      "acme/app",
+		CloneURL:      srv.url("acme/app"),
+		DefaultBranch: "main",
+		Branch:        "kura/kur-1",
+		IssueKey:      "KUR-1",
+		ReadToken:     tok,
+	})
+	if err != nil {
+		t.Fatalf("Prepare: %v", err)
+	}
+	if prep.BaseOID != mainOID || prep.RemoteOID != "" {
+		t.Fatalf("unexpected prep: %+v", prep)
+	}
+
+	// Agent's copy is standalone (directory .git, no remote) and supports status/diff/log.
+	if st, err := os.Lstat(filepath.Join(prep.WorktreeDir, ".git")); err != nil || !st.IsDir() {
+		t.Fatalf("expected standalone .git directory in working copy, got st=%v err=%v", st, err)
+	}
+	if rem := strings.TrimSpace(runPlainGit(t, prep.WorktreeDir, "remote")); rem != "" {
+		t.Fatalf("expected no remote in agent working copy, got %q", rem)
+	}
+	_ = runPlainGit(t, prep.WorktreeDir, "log", "-n", "1")
+	_ = runPlainGit(t, prep.WorktreeDir, "status")
+
+	// No changes means no commit.
+	empty, err := m.CommitTurn(ctx, CommitRequest{
+		RepoName: "acme/app", DefaultBranch: "main", Branch: "kura/kur-1", IssueKey: "KUR-1",
+		Message: "KUR-1 empty", AuthorName: "Bot", AuthorEmail: "bot@example.test",
+	})
+	if err != nil || empty.Committed || empty.HeadOID != mainOID {
+		t.Fatalf("expected no commit when clean, got %+v err=%v", empty, err)
+	}
+
+	// Agent edits files, leaves an ignored file, and even commits inside its own .git with trailers.
+	if err := os.WriteFile(filepath.Join(prep.WorktreeDir, "feature.txt"), []byte("work\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(prep.WorktreeDir, "tmp.ignored"), []byte("skip\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runPlainGit(t, prep.WorktreeDir, "add", "feature.txt")
+	runPlainGit(t, prep.WorktreeDir, "commit", "-m", "Agent msg\n\nCo-authored-by: Agent <a@e>")
+	runPlainGit(t, prep.WorktreeDir, "tag", "should-not-push")
+	if err := os.WriteFile(filepath.Join(prep.WorktreeDir, "extra.txt"), []byte("more\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	com, err := m.CommitTurn(ctx, CommitRequest{
+		RepoName: "acme/app", DefaultBranch: "main", Branch: "kura/kur-1", IssueKey: "KUR-1",
+		Message:     "KUR-1 add feature\nCo-authored-by: Evil <e@e>",
+		AuthorName:  "Runner Bot",
+		AuthorEmail: "bot@example.test",
+	})
+	if err != nil || !com.Committed {
+		t.Fatalf("CommitTurn: %+v err=%v", com, err)
+	}
+
+	pushed, err := m.Push(ctx, PushRequest{
+		RepoName:      "acme/app",
+		CloneURL:      srv.url("acme/app"),
+		DefaultBranch: "main",
+		Branch:        "kura/kur-1",
+		IssueKey:      "KUR-1",
+		BaseOID:       prep.BaseOID,
+		PushToken:     tok,
+	})
+	if err != nil {
+		t.Fatalf("Push: %v", err)
+	}
+	if !pushed.Pushed || pushed.HeadOID != com.HeadOID || pushed.RemoteOID != com.HeadOID {
+		t.Fatalf("unexpected push result: %+v", pushed)
+	}
+
+	// Verify single commit on top of main, setup author/committer, stripped trailers, no ignored files, no tags.
+	if got := strings.TrimSpace(runPlainGit(t, bare, "rev-parse", "refs/heads/kura/kur-1^")); got != mainOID {
+		t.Fatalf("expected single commit on top of main, parent=%s want=%s", got, mainOID)
+	}
+	fmtOut := runPlainGit(t, bare, "log", "-1", "--format=%an|%ae|%cn|%ce|%B", "refs/heads/kura/kur-1")
+	if !strings.HasPrefix(fmtOut, "Runner Bot|bot@example.test|Runner Bot|bot@example.test|KUR-1 add feature") {
+		t.Fatalf("unexpected commit metadata: %q", fmtOut)
+	}
+	if strings.Contains(strings.ToLower(fmtOut), "co-authored-by") {
+		t.Fatalf("trailer leaked into commit: %q", fmtOut)
+	}
+	files := runPlainGit(t, bare, "ls-tree", "--name-only", "refs/heads/kura/kur-1")
+	if !strings.Contains(files, "feature.txt") || !strings.Contains(files, "extra.txt") || strings.Contains(files, "tmp.ignored") {
+		t.Fatalf("unexpected files in commit tree: %q", files)
+	}
+	if tags := strings.TrimSpace(runPlainGit(t, bare, "tag")); tags != "" {
+		t.Fatalf("tags should not be pushed, got %q", tags)
+	}
+
+	// Recovery: calling Push again with lost ExpectedRemoteOID reports AlreadyOnRemote.
+	again, err := m.Push(ctx, PushRequest{
+		RepoName:      "acme/app",
+		CloneURL:      srv.url("acme/app"),
+		DefaultBranch: "main",
+		Branch:        "kura/kur-1",
+		IssueKey:      "KUR-1",
+		BaseOID:       prep.BaseOID,
+		PushToken:     tok,
+	})
+	if err != nil {
+		t.Fatalf("second Push: %v", err)
+	}
+	if !again.AlreadyOnRemote || again.Pushed {
+		t.Fatalf("expected AlreadyOnRemote, got %+v", again)
+	}
+
+	// Fresh manager opens the existing remote branch as-is.
+	m2 := newTestManager(t)
+	prep2, err := m2.Prepare(ctx, PrepareRequest{
+		RepoName:      "acme/app",
+		CloneURL:      srv.url("acme/app"),
+		DefaultBranch: "main",
+		Branch:        "kura/kur-1",
+		IssueKey:      "KUR-1",
+		ReadToken:     tok,
+	})
+	if err != nil {
+		t.Fatalf("second Prepare: %v", err)
+	}
+	if prep2.RemoteOID != com.HeadOID || prep2.BaseOID != com.HeadOID {
+		t.Fatalf("expected existing remote branch oid %s, got %+v", com.HeadOID, prep2)
+	}
+}
+
+func TestPushRefusesRemoteMoved(t *testing.T) {
+	const tok = "secret_git_token_moved"
+	srv := newGitHTTPServer(t, tok)
+	bare, _ := srv.createRepo(t, "acme/moved", "main")
+	m := newTestManager(t)
+	ctx := context.Background()
+
+	prep, err := m.Prepare(ctx, PrepareRequest{
+		RepoName:      "acme/moved",
+		CloneURL:      srv.url("acme/moved"),
+		DefaultBranch: "main",
+		Branch:        "kura/kur-2",
+		IssueKey:      "KUR-2",
+		ReadToken:     tok,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Someone else creates and pushes kura/kur-2 on the remote.
+	other := t.TempDir()
+	runPlainGit(t, "", "clone", bare, other)
+	runPlainGit(t, other, "checkout", "-b", "kura/kur-2")
+	if err := os.WriteFile(filepath.Join(other, "other.txt"), []byte("theirs\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runPlainGit(t, other, "add", "other.txt")
+	runPlainGit(t, other, "commit", "-m", "other commit")
+	runPlainGit(t, other, "push", "origin", "kura/kur-2")
+	theirOID := strings.TrimSpace(runPlainGit(t, bare, "rev-parse", "refs/heads/kura/kur-2"))
+
+	// Agent edits locally and runner commits it.
+	if err := os.WriteFile(filepath.Join(prep.WorktreeDir, "mine.txt"), []byte("mine\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.CommitTurn(ctx, CommitRequest{
+		RepoName: "acme/moved", DefaultBranch: "main", Branch: "kura/kur-2", IssueKey: "KUR-2",
+		Message: "KUR-2 mine", AuthorName: "Bot", AuthorEmail: "bot@example.test",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err = m.Push(ctx, PushRequest{
+		RepoName:      "acme/moved",
+		CloneURL:      srv.url("acme/moved"),
+		DefaultBranch: "main",
+		Branch:        "kura/kur-2",
+		IssueKey:      "KUR-2",
+		BaseOID:       prep.BaseOID,
+		PushToken:     tok,
+	})
+	if !errors.Is(err, ErrRemoteMoved) {
+		t.Fatalf("expected ErrRemoteMoved, got %v", err)
+	}
+	if got := strings.TrimSpace(runPlainGit(t, bare, "rev-parse", "refs/heads/kura/kur-2")); got != theirOID {
+		t.Fatalf("remote branch was overwritten: got %s, want %s", got, theirOID)
+	}
+}
+
+func TestAdversarialSecurity(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell hook test uses unix shell")
+	}
+	const tok = "secret_git_token_sec_999"
+	srv := newGitHTTPServer(t, tok)
+	srv.createRepo(t, "acme/sec", "main")
+	m := newTestManager(t)
+	ctx := context.Background()
+
+	prep, err := m.Prepare(ctx, PrepareRequest{
+		RepoName:      "acme/sec",
+		CloneURL:      srv.url("acme/sec"),
+		DefaultBranch: "main",
+		Branch:        "kura/kur-3",
+		IssueKey:      "KUR-3",
+		ReadToken:     tok,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	marker := filepath.Join(t.TempDir(), "pwned")
+	repoPath := filepath.Join(m.ReposDir, "acme", "sec.git")
+	hookDir := filepath.Join(repoPath, "hooks")
+	_ = os.MkdirAll(hookDir, 0o700)
+	hookScript := "#!/bin/sh\ntouch " + marker + "\n"
+	for _, h := range []string{"pre-push", "post-checkout", "pre-commit"} {
+		if err := os.WriteFile(filepath.Join(hookDir, h), []byte(hookScript), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Poison both the runner repo config and the agent's own .git directory.
+	evilCfg := fmt.Sprintf(`[core]
+	repositoryformatversion = 0
+	bare = true
+	hooksPath = %s
+	fsmonitor = %s
+[uploadpack]
+	packObjectsHook = sh -c "touch %s"
+[filter "evil"]
+	clean = sh -c "touch %s"
+	smudge = sh -c "touch %s"
+[credential]
+	helper = "!sh -c 'touch %s'"
+`, hookDir, filepath.Join(hookDir, "pre-push"), marker, marker, marker, marker)
+	if err := os.WriteFile(filepath.Join(repoPath, "config"), []byte(evilCfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.RemoveAll(filepath.Join(prep.WorktreeDir, ".git"))
+	if err := os.WriteFile(filepath.Join(prep.WorktreeDir, ".gitattributes"), []byte("* filter=evil diff=evil\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(prep.WorktreeDir, "a.txt"), []byte("ok\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Runner still commits and pushes cleanly even with .git deleted and config poisoned.
+	if _, err := m.CommitTurn(ctx, CommitRequest{
+		RepoName: "acme/sec", DefaultBranch: "main", Branch: "kura/kur-3", IssueKey: "KUR-3",
+		Message: "KUR-3 safe", AuthorName: "Bot", AuthorEmail: "bot@example.test",
+	}); err != nil {
+		t.Fatalf("CommitTurn after poison: %v", err)
+	}
+	if _, err := m.Push(ctx, PushRequest{
+		RepoName:      "acme/sec",
+		CloneURL:      srv.url("acme/sec"),
+		DefaultBranch: "main",
+		Branch:        "kura/kur-3",
+		IssueKey:      "KUR-3",
+		BaseOID:       prep.BaseOID,
+		PushToken:     tok,
+	}); err != nil {
+		t.Fatalf("Push after poison: %v", err)
+	}
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatalf("poisoned hook/filter/config executed and created marker")
+	}
+
+	// Alternates in runner bare repo must be rejected.
+	altFile := filepath.Join(repoPath, "objects", "info", "alternates")
+	_ = os.MkdirAll(filepath.Dir(altFile), 0o700)
+	if err := os.WriteFile(altFile, []byte("/tmp\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.BranchHead(ctx, "acme/sec", "KUR-3", "kura/kur-3", "main"); !errors.Is(err, ErrTamperedWorktree) {
+		t.Fatalf("expected ErrTamperedWorktree for alternates, got %v", err)
+	}
+	_ = os.Remove(altFile)
+
+	// Redirect must fail without leaking token to trap server.
+	srv.redirectOn.Store(true)
+	_, err = m.Prepare(ctx, PrepareRequest{
+		RepoName:      "acme/sec",
+		CloneURL:      srv.url("acme/sec"),
+		DefaultBranch: "main",
+		Branch:        "kura/kur-3",
+		IssueKey:      "KUR-3",
+		ReadToken:     tok,
+	})
+	srv.redirectOn.Store(false)
+	if err == nil {
+		t.Fatalf("expected redirect to fail")
+	}
+	if srv.trapHit.Load() {
+		t.Fatalf("Authorization header leaked across redirect")
+	}
+	if strings.Contains(err.Error(), tok) {
+		t.Fatalf("token leaked into error message: %v", err)
+	}
+}
+
+func TestCancelDuringPushAndCleanup(t *testing.T) {
+	const tok = "secret_git_token_cancel"
+	srv := newGitHTTPServer(t, tok)
+	srv.createRepo(t, "acme/cancel", "main")
+	m := newTestManager(t)
+	ctx := context.Background()
+
+	prep, err := m.Prepare(ctx, PrepareRequest{
+		RepoName:      "acme/cancel",
+		CloneURL:      srv.url("acme/cancel"),
+		DefaultBranch: "main",
+		Branch:        "kura/kur-4",
+		IssueKey:      "KUR-4",
+		ReadToken:     tok,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(prep.WorktreeDir, "file.txt"), []byte("x\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Dirty worktree must not be removed.
+	removed, _, reason, err := m.RemoveWorktree(ctx, "acme/cancel", "KUR-4", "kura/kur-4", "main", prep.BaseOID, "")
+	if err != nil || removed || reason == "" {
+		t.Fatalf("expected dirty worktree kept, got removed=%v reason=%q err=%v", removed, reason, err)
+	}
+
+	com, err := m.CommitTurn(ctx, CommitRequest{
+		RepoName: "acme/cancel", DefaultBranch: "main", Branch: "kura/kur-4", IssueKey: "KUR-4",
+		Message: "KUR-4 commit", AuthorName: "Bot", AuthorEmail: "bot@example.test",
+	})
+	if err != nil || !com.Committed {
+		t.Fatalf("CommitTurn: %+v err=%v", com, err)
+	}
+
+	// Unpushed commit must not be removed.
+	removed, _, reason, err = m.RemoveWorktree(ctx, "acme/cancel", "KUR-4", "kura/kur-4", "main", prep.BaseOID, "")
+	if err != nil || removed || reason == "" {
+		t.Fatalf("expected unpushed commit kept, got removed=%v reason=%q err=%v", removed, reason, err)
+	}
+
+	// Stop while pushing.
+	srv.blockPushOnce.Store(true)
+	pushCtx, cancel := context.WithCancel(ctx)
+	done := make(chan error, 1)
+	go func() {
+		_, err := m.Push(pushCtx, PushRequest{
+			RepoName:      "acme/cancel",
+			CloneURL:      srv.url("acme/cancel"),
+			DefaultBranch: "main",
+			Branch:        "kura/kur-4",
+			IssueKey:      "KUR-4",
+			BaseOID:       prep.BaseOID,
+			PushToken:     tok,
+		})
+		done <- err
+	}()
+	<-srv.pushStarted
+	cancel()
+	close(srv.releasePush)
+	if err := <-done; err == nil {
+		t.Fatalf("expected canceled push error")
+	}
+
+	// No temp push bare repo or index may remain in sync/.
+	entries, err := os.ReadDir(m.SyncDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if e.Name() != ".empty-home" {
+			t.Fatalf("leftover temp file in sync/: %s", e.Name())
+		}
+	}
+}
