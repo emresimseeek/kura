@@ -98,6 +98,7 @@ export const details: Record<string, string> = {
   "Unknown color": "Tanınmayan renk",
   "Unknown event kind {x}": "Tanınmayan olay türü: {x}",
   "Unknown field type": "Tanınmayan alan türü",
+  "Select a runner agent": "Bir runner agent seç",
   "Unknown field {x}": "Tanınmayan alan: {x}",
   "Unknown first day of the week": "Haftanın ilk günü tanınmıyor",
   "Unknown kind of address": "Tanınmayan adres türü",

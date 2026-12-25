@@ -22,11 +22,18 @@ it("offers people and agents as members, but not the names of an agent's program
     "GET /admin/workspaces/ws": { id: "ws", name: "Studio", members: [], projects: [] },
     "GET /admin/users": [
       makeUser({ id: "ada", name: "Ada" }),
-      makeUser({ id: "bot", name: "Build bot", kind: "agent", owner_id: "ada" }),
+      makeUser({
+        id: "bot",
+        name: "Build bot",
+        kind: "agent",
+        agent_type: "runner",
+        owner_id: "ada",
+      }),
       makeUser({
         id: "bot-owned",
         name: "Helper",
         kind: "agent",
+        agent_type: "runner",
         owner_id: "ada",
         owner_name: "Ada",
       }),
@@ -40,8 +47,7 @@ it("offers people and agents as members, but not the names of an agent's program
 
   await actor.click(await dialog.findByRole("combobox", { name: "Person or agent" }));
   expect(await screen.findByRole("option", { name: "Ada" })).toBeVisible();
-  expect(screen.getByRole("option", { name: "Helper · Ada" })).toBeVisible();
-  expect(screen.queryByRole("option", { name: "Helper · Ada · Agent" })).toBeNull();
+  expect(screen.getByRole("option", { name: "Helper · Ada · Agent" })).toBeVisible();
   expect(screen.queryByRole("option", { name: /Quill/ })).toBeNull();
   await actor.click(screen.getByRole("option", { name: "Build bot · Agent" }));
 

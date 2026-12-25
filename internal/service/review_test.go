@@ -10,7 +10,7 @@ func TestReviewWorkflowAndGuards(t *testing.T) {
 	each(t, func(t *testing.T, e *env) {
 		ctx := t.Context()
 		f := e.runnerSetup("Box", worksForOwner)
-		reviewer := e.agent(e.owner, "ReviewerBot")
+		reviewer := e.runnerAgent(e.owner, "ReviewerBot")
 		member := e.join("Mia", "member")
 		must(e.SetAgentSetup(ctx, e.owner, reviewer.UserID, AgentSetupInput{
 			RunnerID: &f.runner.ID, Program: "codex", WorksFor: worksForOwner, MaxMinutes: 60, Enabled: true,

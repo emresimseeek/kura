@@ -22,7 +22,7 @@ func TestWorkPathsOverlapRenameMergeIsolationAndHostile(t *testing.T) {
 		_, repoID, _ := e.connected(app, instID, repo)
 
 		// Second agent and parent issue to verify notifyParentTeamAgent receives path_overlap.
-		bot2 := e.agent(e.owner, "Bot Two")
+		bot2 := e.runnerAgent(e.owner, "Bot Two")
 		must(e.SetProjectMember(ctx, e.owner, e.p.ID, bot2.UserID, "member"))(t)
 		must(e.SetAgentSetup(ctx, e.owner, f.bot.UserID, AgentSetupInput{
 			RunnerID: &f.runner.ID, Program: "codex", Enabled: true, WorksFor: worksForOwner, AtOnce: 2, MaxMinutes: 60,
@@ -222,7 +222,7 @@ func TestWorkPathsRandomOuterFenceAndTruncation(t *testing.T) {
 	each(t, func(t *testing.T, e *env) {
 		ctx := t.Context()
 		f := e.runnerSetup("Box", worksForOwner)
-		bot2 := e.agent(e.owner, "Bot Two")
+		bot2 := e.runnerAgent(e.owner, "Bot Two")
 		must(e.SetProjectMember(ctx, e.owner, e.p.ID, bot2.UserID, "member"))(t)
 		must(e.SetAgentSetup(ctx, e.owner, f.bot.UserID, AgentSetupInput{
 			RunnerID: &f.runner.ID, Program: "codex", Enabled: true, WorksFor: worksForOwner, AtOnce: 2, MaxMinutes: 60,

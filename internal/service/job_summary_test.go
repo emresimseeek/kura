@@ -21,7 +21,7 @@ func TestJobSummaryFullEmptyStoppedHiddenAndParentMessage(t *testing.T) {
 		must(e.SetProjectMember(ctx, e.owner, other.ID, f.bot.UserID, "member"))(t)
 
 		// Team tree: lead above RunnerBot.
-		lead := e.agent(e.owner, "LeadBot")
+		lead := e.runnerAgent(e.owner, "LeadBot")
 		must(e.SetProjectMember(ctx, e.owner, e.p.ID, lead.UserID, "member"))(t)
 		must(e.SetAgentSetup(ctx, e.owner, lead.UserID, AgentSetupInput{
 			RunnerID: &f.runner.ID, Program: "codex", Enabled: true, WorksFor: worksForOwner, AtOnce: 1, MaxMinutes: 60,

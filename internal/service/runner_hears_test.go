@@ -15,7 +15,7 @@ func TestRunnerProgramQueueStateAndBackoff(t *testing.T) {
 		f := e.runnerSetup("box-a", worksForOwner)
 
 		// Add a second agent using claude code on the same runner.
-		claudeBot := e.agent(e.owner, "ClaudeBot")
+		claudeBot := e.runnerAgent(e.owner, "ClaudeBot")
 		must(e.SetAgentSetup(ctx, e.owner, claudeBot.UserID, AgentSetupInput{
 			RunnerID: &f.runner.ID, Program: "claude code",
 			WorksFor: worksForOwner, MaxMinutes: 60, Enabled: true,
@@ -187,7 +187,7 @@ func TestRunnerNoticesNeedsYouAndReport(t *testing.T) {
 		ctx := t.Context()
 		// Non-admin member owns a runner and must see their own runner.* notices, not install notices.
 		member := e.join("Mina", "member")
-		mBot := e.agent(member, "MinaBot")
+		mBot := e.runnerAgent(member, "MinaBot")
 		mCode := must(e.CreateRunnerCode(ctx, member))(t)
 		mPair := must(e.PairRunner(ctx, PairRunnerInput{Code: mCode.Code, Name: "mina-box"}, "192.0.2.2"))(t)
 		mRA := must(e.RunnerActor(ctx, mPair.Token, "192.0.2.2"))(t)
@@ -415,7 +415,9 @@ func TestProposalAndBrainPendingNoticesAndNeedsYou(t *testing.T) {
 		must(e.CreateTeamNode(ctx, e.owner, e.p.ID, TeamNodeInput{Role: "Lead", AgentID: f.bot.UserID}))(t)
 
 		// Proposal notifies project managers and appears in NeedsYou.Agents until refused.
-		agentKey := e.key(e.owner, f.bot.UserID, []string{ScopeRead, ScopeWrite}, e.p.ID)
+		agentKey := f.bot
+		agentKey.KeyID = "test-key"
+		agentKey.Scopes = []string{ScopeRead, ScopeWrite}
 		prop := must(e.ProposeAgent(ctx, agentKey, e.p.ID, AgentProposalInput{
 			Role: "Tester", Program: "codex", Reason: "Need tests",
 		}))(t)
@@ -502,7 +504,7 @@ func TestDeleteRunnerRequeuesOnlyDeletedRunnerJobs(t *testing.T) {
 			{"running", j2.ID, is2.ID},
 		} {
 			gotJob := must(e.Job(ctx, e.owner, tc.jobID))(t)
-			if gotJob.State != jobQueued || gotJob.WaitCause != "" || deref(gotJob.RunnerID) != r2.Runner.ID {
+			if gotJob.State != jobQueued || gotJob.WaitCause != waitCauseRunnerAway || deref(gotJob.RunnerID) != r2.Runner.ID {
 				t.Fatalf("%s job after reassign: %+v", tc.name, gotJob)
 			}
 			gotIssue := must(e.Issue(ctx, e.owner, tc.issueID))(t)

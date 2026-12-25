@@ -215,11 +215,7 @@ export default function ConnectRoute() {
               stopped={stopped}
               programId={selected}
               programName={programName}
-              connectedProgramsHref={
-                targetWorkspace
-                  ? `/settings/w/${encodeURIComponent(targetWorkspace.slug)}/connected-programs`
-                  : undefined
-              }
+              connectedProgramsSlug={targetWorkspace?.slug}
               onCheckAgain={checkAgain}
             />
           </div>
@@ -361,14 +357,14 @@ function StatusLine({
   stopped,
   programId,
   programName,
-  connectedProgramsHref,
+  connectedProgramsSlug,
   onCheckAgain,
 }: {
   state: "waiting" | "allowed" | "connected";
   stopped: boolean;
   programId: ConnectProgramId;
   programName: string;
-  connectedProgramsHref?: string;
+  connectedProgramsSlug?: string;
   onCheckAgain: () => void;
 }) {
   if (state === "connected") {
@@ -383,13 +379,14 @@ function StatusLine({
             ? t("settings.connect.connectedOther")
             : t("settings.connect.connected", { program: programName })}
         </span>
-        {connectedProgramsHref && (
-          <a
-            href={connectedProgramsHref}
+        {connectedProgramsSlug && (
+          <Link
+            to="/settings/w/$slug/connected-programs"
+            params={{ slug: connectedProgramsSlug }}
             className="rounded-sm text-foreground underline underline-offset-4 outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
             {t("settings.connect.connectedPrograms")}
-          </a>
+          </Link>
         )}
       </div>
     );
