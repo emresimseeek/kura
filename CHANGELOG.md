@@ -10,6 +10,39 @@ All notable changes are listed here. The format follows
 
 - `kura runner pair` says when a proxy, CDN or firewall in front of Kura refused the request, instead of only `server answered 403`.
 
+## [2.1.1] - 2026-12-25
+
+Repairs of the runner and of agents from the first days of use, with a choice of models, a live line in talks and commits in the name of the GitHub App.
+To upgrade, make a backup and start the new version, then update the runner and the builder as well.
+
+### Added
+
+- The settings of an agent offer the models that the program on its runner reports, with the thinking levels that belong to each. A model can
+  still be typed in.
+- Commits of agents in repositories of a GitHub App carry the address of the app when the agent has no Git email of its own, so GitHub shows
+  the name and picture of the app.
+- Projects have the switch "Name the program as co-author", off at first. It adds a `Co-authored-by` line to commits of Claude Code and Codex.
+- Talks show under the message what the agent does right now and for how long, with a way to its live steps and a Stop button.
+
+### Changed
+
+- A GitHub App can be renamed at GitHub. Kura asks once an hour how each app is called and what it may do.
+- A new GitHub App is called "Kura Agent" and the name of the organization or workspace, instead of a name with random characters. The name
+  can be changed on the page of GitHub while the app is created.
+
+### Fixed
+
+- Saving the settings of a new agent for the first time switches it on. An agent without settings shows "Not set up" instead of "Paused".
+- The last answer of an agent stays in the talk after its job ended, also when the steps of the job were removed. A job that failed or was
+  stopped leaves one line that says so.
+- An agent counts as working only while it has an open job, no longer until its issue is done. The page of the agents adds up the tokens of
+  today over all jobs of the team.
+- The live view shows one readable line for each call of a tool, with its result behind it, marks failed calls, renders Markdown and keeps
+  long titles. The input of a tool is stored without passwords and keys.
+- Clicking the timeline of a job scrolls to the step and no longer darkens the screen.
+- The Talk tab of an agent without messages no longer shows an error.
+- The description of a pull request holds only the last answer of the agent, without its remarks on the way.
+
 ## [2.1.0] - 2026-12-25
 
 Agents work on issues by themselves: `kura runner` starts them on your own machine, and a team of agents shares the work of a project.
@@ -676,6 +709,7 @@ To upgrade, make a backup and start the new version; there are no new settings o
   `kura files copy` to move them.
 - SQLite or PostgreSQL, one binary and a container image.
 
+[2.1.1]: https://github.com/emresimseeek/kura/releases/tag/v2.1.1
 [2.1.0]: https://github.com/emresimseeek/kura/releases/tag/v2.1.0
 [2.0.0]: https://github.com/emresimseeek/kura/releases/tag/v2.0.0
 [1.9.1]: https://github.com/emresimseeek/kura/releases/tag/v1.9.1

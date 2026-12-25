@@ -293,6 +293,7 @@ export type TimelineTone = "text" | "tool" | "error" | "active";
 
 export interface TimelineSegment {
   seq: number;
+  seqs: number[];
   tone: TimelineTone;
   weight: number;
   title: string;
@@ -325,7 +326,13 @@ export function buildTimelineSegments(
             : "text";
     // Keep very short steps visible next to multi-minute ones.
     const weight = Math.max(1, Math.min(20, Math.round(span / 3000) || 1));
-    segments.push({ seq: step.seq, tone, weight, title: step.title || step.kind });
+    segments.push({
+      seq: step.seq,
+      seqs: [step.seq],
+      tone,
+      weight,
+      title: step.title || step.kind,
+    });
   }
   // Cap visual segments for very long runs while keeping all errors and active end visible.
   if (segments.length <= 48) return segments;
@@ -343,6 +350,7 @@ export function buildTimelineSegments(
     const weight = slice.reduce((sum, s) => sum + s.weight, 0);
     compacted.push({
       seq: last.seq,
+      seqs: slice.flatMap((s) => s.seqs),
       tone: hasActive ? "active" : hasError ? "error" : hasTool ? "tool" : "text",
       weight,
       title: last.title,

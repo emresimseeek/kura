@@ -1357,6 +1357,11 @@ func programStatusesEqual(a, b map[string]program.Status) bool {
 		if va.SandboxOK != nil && *va.SandboxOK != *vb.SandboxOK {
 			return false
 		}
+		if !slices.EqualFunc(va.Models, vb.Models, func(x, y program.Model) bool {
+			return x.ID == y.ID && x.Label == y.Label && x.Default == y.Default && slices.Equal(x.Efforts, y.Efforts)
+		}) {
+			return false
+		}
 	}
 	return true
 }

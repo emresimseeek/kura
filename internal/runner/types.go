@@ -201,6 +201,7 @@ type JobProject struct {
 	Key          string            `json:"key"`
 	Rights       string            `json:"rights"`
 	Build        bool              `json:"build"`
+	Coauthor     bool              `json:"coauthor,omitempty"`
 	BuildMinutes int               `json:"build_minutes,omitempty"`
 	BuildSetup   string            `json:"build_setup,omitempty"`
 	BuildEnv     map[string]string `json:"build_env,omitempty"`

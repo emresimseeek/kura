@@ -139,6 +139,49 @@ func fakeClaudeCheck(args []string, loggedIn bool) int {
 		fmt.Println(`{"loggedIn":false}`)
 		return 1
 	}
+	if slices.Contains(args, "-p") && slices.Contains(args, "stream-json") {
+		mode := os.Getenv("KURA_TEST_MODELS_MODE")
+		if mode == "" {
+			return 2
+		}
+		br := bufio.NewReaderSize(os.Stdin, 16<<10)
+		line, err := br.ReadBytes('\n')
+		if err != nil && len(line) == 0 {
+			return 1
+		}
+		switch mode {
+		case "good":
+			writeLine(os.Stdout, map[string]any{"type": "system", "subtype": "init"})
+			writeLine(os.Stdout, map[string]any{
+				"type": "control_response",
+				"response": map[string]any{
+					"subtype":    "success",
+					"request_id": "models",
+					"response": map[string]any{
+						"models": []any{
+							map[string]any{"value": "default", "resolvedModel": "claude-opus-5-6", "displayName": "Default", "supportedEffortLevels": []string{"low", "medium", "high", "xhigh", "max"}},
+							map[string]any{"value": "opus", "resolvedModel": "claude-opus-5-6", "displayName": "Opus 5.6", "supportedEffortLevels": []string{"low", "medium", "high", "xhigh", "max"}},
+							map[string]any{"value": "claude-haiku-4-5-20251001", "resolvedModel": "claude-haiku-4-5-20251001", "displayName": "Haiku 4.5"},
+						},
+					},
+				},
+			})
+			return 0
+		case "empty":
+			writeLine(os.Stdout, map[string]any{
+				"type": "control_response",
+				"response": map[string]any{
+					"subtype":    "success",
+					"request_id": "models",
+					"response":   map[string]any{"models": []any{}},
+				},
+			})
+			return 0
+		case "broken":
+			fmt.Println("not-json{{{")
+			return 1
+		}
+	}
 	return 2
 }
 
@@ -394,6 +437,70 @@ func fakeCodexCheck(args []string, loggedIn bool) int {
 		}
 		fmt.Fprintln(os.Stderr, "Not logged in")
 		return 1
+	}
+	if len(args) >= 2 && args[0] == "app-server" && args[1] == "--stdio" {
+		mode := os.Getenv("KURA_TEST_MODELS_MODE")
+		if mode == "" {
+			return 2
+		}
+		if mode == "broken" {
+			fmt.Println("{bad-json")
+			return 1
+		}
+		br := bufio.NewReaderSize(os.Stdin, 16<<10)
+		for {
+			line, err := br.ReadBytes('\n')
+			if len(line) == 0 && err != nil {
+				return 0
+			}
+			var msg rpcMessage
+			if json.Unmarshal(line, &msg) != nil {
+				return 1
+			}
+			switch msg.Method {
+			case "initialize":
+				writeLine(os.Stdout, map[string]any{"id": msg.ID, "result": map[string]any{}})
+			case "model/list":
+				var params struct {
+					Cursor string `json:"cursor"`
+				}
+				_ = json.Unmarshal(msg.Params, &params)
+				if mode == "empty" {
+					writeLine(os.Stdout, map[string]any{"id": msg.ID, "result": map[string]any{"data": []any{}, "nextCursor": nil}})
+					continue
+				}
+				if params.Cursor == "" {
+					writeLine(os.Stdout, map[string]any{
+						"id": msg.ID,
+						"result": map[string]any{
+							"data": []any{
+								map[string]any{
+									"id": "gpt-6.3-astra", "model": "gpt-6.3-astra", "displayName": "GPT-6.3-Astra",
+									"hidden": false, "isDefault": true,
+									"supportedReasoningEfforts": []any{
+										map[string]any{"reasoningEffort": "low"},
+										map[string]any{"reasoningEffort": "high"},
+										map[string]any{"reasoningEffort": "max"},
+									},
+								},
+								map[string]any{"id": "hidden-m", "model": "hidden-m", "hidden": true},
+							},
+							"nextCursor": "page-2",
+						},
+					})
+				} else {
+					writeLine(os.Stdout, map[string]any{
+						"id": msg.ID,
+						"result": map[string]any{
+							"data": []any{
+								map[string]any{"id": "gpt-6-luna", "model": "gpt-6-luna", "displayName": "GPT-6-Luna", "hidden": false, "isDefault": false},
+							},
+							"nextCursor": nil,
+						},
+					})
+				}
+			}
+		}
 	}
 	return 2
 }

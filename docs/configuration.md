@@ -34,7 +34,7 @@ and similar choices, such as the daily look for a
 | `KURA_BACKUP_S3_ENDPOINT`, `KURA_BACKUP_S3_BUCKET` | empty, meaning none | URL and private bucket of an S3-compatible storage for [nightly backups](install.md#backups-in-a-bucket), besides or instead of the folder |
 | `KURA_BACKUP_S3_ACCESS_KEY_ID`, `KURA_BACKUP_S3_SECRET_ACCESS_KEY` | empty | Access to that bucket, needed with it |
 | `KURA_BACKUP_S3_REGION`, `KURA_BACKUP_S3_PREFIX`, `KURA_BACKUP_S3_PATH_STYLE` | empty | Same meaning as the `KURA_S3_` settings |
-| `KURA_VERSION` | `2.1.0` | Compose only: the version to run |
+| `KURA_VERSION` | `2.1.1` | Compose only: the version to run |
 
 When neither `GOMEMLIMIT` nor `GOGC` is set, `kura serve` adjusts Go's soft memory limit after each garbage collection to `max(30 MiB, non-heap runtime memory + 1.6 * live heap)`; setting either variable leaves Go's runtime tuning unchanged.
 
@@ -58,4 +58,4 @@ These variables apply to `kura runner`, `kura build-worker`, `kura build-mcp`, `
 | `KURA_APPARMOR` | `docker-default` | `runner/compose.yaml` only: set to `kura-runner` on Ubuntu 24.04+ after loading `runner/apparmor-kura-runner` |
 | `CLAUDE_CODE_OAUTH_TOKEN` | empty | Optional headless token forwarded by `kura runner` only to `claude`, scrubbed from logs and never stored |
 
-Runner job step retention (`job_steps_days`, default `30`, range `1..3650`) is configured under Settings, Administration. Project runner policies (`agents_run`, `agents_rights`, `agents_build`, `build_minutes`, `build_setup`, `agents_internet`, `agents_found`, `agents_new_issues`, `agents_merge`, `agents_ci_attempts`, `agents_month_tokens`, `agents_reviewer_id`, `agents_review_rounds`) and per-agent limits (`max_job_tokens`, `max_day_tokens`, `brain_after_web`, `at_once`, `max_minutes`) are configured in the web app or [API](api.md).
+Runner job step retention (`job_steps_days`, default `30`, range `1..3650`) is configured under Settings, Administration. Project runner policies (`agents_run`, `agents_rights`, `agents_build`, `agents_coauthor`, `build_minutes`, `build_setup`, `agents_internet`, `agents_found`, `agents_new_issues`, `agents_merge`, `agents_ci_attempts`, `agents_month_tokens`, `agents_reviewer_id`, `agents_review_rounds`) and per-agent limits (`max_job_tokens`, `max_day_tokens`, `brain_after_web`, `at_once`, `max_minutes`) are configured in the web app or [API](api.md).

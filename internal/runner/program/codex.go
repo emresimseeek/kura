@@ -168,9 +168,92 @@ func (c *CodexCLI) Check(ctx context.Context) (Status, error) {
 		return Status{Version: ver}, checkCtx.Err()
 	}
 	if loginErr == nil && loginCode == 0 {
-		return Status{Version: ver, SignedIn: true}, nil
+		return Status{
+			Version:  ver,
+			SignedIn: true,
+			Models:   c.listModels(checkCtx, wall, path, env),
+		}, nil
 	}
 	return Status{Version: ver, SignedIn: false, Detail: "run codex login"}, nil
+}
+
+// listModels queries Codex app-server's model/list endpoint without starting a thread or
+// spending tokens. Any failure returns nil so sign-in status is unaffected.
+func (c *CodexCLI) listModels(ctx context.Context, wall WallSpec, binPath string, env []string) []Model {
+	args := []string{
+		"app-server", "--stdio",
+		"--disable", "hooks",
+		"--disable", "memories",
+		"--disable", "apps",
+		"--disable", "plugins",
+		"--disable", "recommended_plugins",
+		"--disable", "remote_plugin",
+		"--disable", "external_agent_memory_import",
+	}
+	proc, err := startProcessWithWall(ctx, binPath, args, "", env, &wall)
+	if err != nil {
+		return nil
+	}
+	rpc := newRPCClient(proc.Stdin, false, nil, nil)
+	readDone := make(chan struct{})
+	go func() {
+		defer close(readDone)
+		err := readLines(proc.Stdout, c.maxLineBytes(), rpc.handleLine)
+		rpc.close(err)
+	}()
+	defer func() {
+		rpc.close(errors.New("model list finished"))
+		proc.CloseStdin()
+		proc.Stop(0)
+		select {
+		case <-readDone:
+		case <-time.After(postKillDrain):
+			proc.ReleasePipes()
+			<-readDone
+		}
+		_ = proc.Wait()
+	}()
+
+	var initResp json.RawMessage
+	if err := rpc.call(ctx, "initialize", map[string]any{
+		"clientInfo": map[string]any{
+			"name":    "kura-runner",
+			"version": "0.1.0",
+		},
+		"capabilities": map[string]any{
+			"experimentalApi": false,
+		},
+	}, &initResp); err != nil {
+		return nil
+	}
+	if err := rpc.notify("initialized", map[string]any{}); err != nil {
+		return nil
+	}
+
+	var items []codexModelItem
+	cursor := ""
+	for range codexModelListMaxPage {
+		params := map[string]any{
+			"limit":         codexModelListLimit,
+			"includeHidden": false,
+		}
+		if cursor != "" {
+			params["cursor"] = cursor
+		}
+		var page struct {
+			Data       []codexModelItem `json:"data"`
+			NextCursor *string          `json:"nextCursor"`
+		}
+		if err := rpc.call(ctx, "model/list", params, &page); err != nil {
+			break
+		}
+		items = append(items, page.Data...)
+		if len(items) >= maxModels || page.NextCursor == nil || *page.NextCursor == "" || *page.NextCursor == cursor {
+			break
+		}
+		cursor = *page.NextCursor
+	}
+	return parseCodexModels(items)
 }
 
 // Start launches `codex app-server --stdio`, checks sign-in, disables non-Kura MCP servers,
@@ -966,16 +1049,18 @@ func (s *codexSession) onNotify(method string, params json.RawMessage) {
 }
 
 type codexItem struct {
-	ID               string `json:"id"`
-	Type             string `json:"type"`
-	Text             string `json:"text"`
-	Command          string `json:"command"`
-	AggregatedOutput string `json:"aggregatedOutput"`
-	ExitCode         *int   `json:"exitCode"`
-	DurationMs       *int64 `json:"durationMs"`
-	Status           string `json:"status"`
-	Server           string `json:"server"`
-	Tool             string `json:"tool"`
+	ID               string          `json:"id"`
+	Type             string          `json:"type"`
+	Text             string          `json:"text"`
+	Command          string          `json:"command"`
+	AggregatedOutput string          `json:"aggregatedOutput"`
+	ExitCode         *int            `json:"exitCode"`
+	DurationMs       *int64          `json:"durationMs"`
+	Status           string          `json:"status"`
+	Server           string          `json:"server"`
+	Tool             string          `json:"tool"`
+	Arguments        json.RawMessage `json:"arguments"`
+	Query            string          `json:"query"`
 	Error            *struct {
 		Message string `json:"message"`
 	} `json:"error"`
@@ -1011,6 +1096,7 @@ func (s *codexSession) handleItemStarted(params json.RawMessage, now time.Time) 
 		Kind:  Tool,
 		Ref:   n.Item.ID,
 		Title: title,
+		Body:  codexItemInput(n.Item, s.secrets),
 		At:    now,
 	})
 }
@@ -1135,6 +1221,46 @@ func codexItemTitle(it codexItem) string {
 		return "web search"
 	case "collabAgentToolCall":
 		return sanitizeLine("subagent: "+it.Tool, defaultTitleBytes)
+	default:
+		return ""
+	}
+}
+
+func codexItemInput(it codexItem, secrets []string) string {
+	switch it.Type {
+	case "mcpToolCall", "dynamicToolCall", "collabAgentToolCall":
+		return formatToolInput(it.Arguments, secrets)
+	case "webSearch":
+		if it.Query == "" {
+			return ""
+		}
+		raw, err := json.Marshal(map[string]string{"query": it.Query})
+		if err != nil {
+			return ""
+		}
+		return formatToolInput(raw, secrets)
+	case "commandExecution":
+		if it.Command == "" {
+			return ""
+		}
+		raw, err := json.Marshal(map[string]string{"command": it.Command})
+		if err != nil {
+			return ""
+		}
+		return formatToolInput(raw, secrets)
+	case "fileChange":
+		if len(it.Changes) == 0 {
+			return ""
+		}
+		paths := make([]string, 0, len(it.Changes))
+		for _, ch := range it.Changes {
+			paths = append(paths, ch.Path)
+		}
+		raw, err := json.Marshal(map[string][]string{"paths": paths})
+		if err != nil {
+			return ""
+		}
+		return formatToolInput(raw, secrets)
 	default:
 		return ""
 	}

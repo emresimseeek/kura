@@ -935,6 +935,7 @@ type CommitRequest struct {
 	WorktreeKey       string
 	FormerKeys        []string
 	Message           string
+	Coauthor          string
 	AuthorName        string
 	AuthorEmail       string
 	MergeSecondParent string
@@ -1145,6 +1146,9 @@ func (m *Manager) commitTurnLocked(ctx context.Context, repoPath, wtPath string,
 	msg := strings.TrimSpace(stripTrailers(req.Message))
 	if msg == "" {
 		msg = req.IssueKey
+	}
+	if coauthor := cleanCoauthorLine(req.Coauthor); coauthor != "" && req.MergeSecondParent == "" {
+		msg += "\n\n" + coauthor
 	}
 	name := cleanGitIdent(req.AuthorName)
 	if name == "" {
@@ -1802,6 +1806,38 @@ func FormatCommitMessage(answer, issueKey, issueTitle string) string {
 	return clampLine(strings.TrimSpace(issueKey+" "+issueTitle), 256)
 }
 
+// ProgramCoauthor returns the officially documented Co-authored-by trailer line
+// for prog, or "" when the program has none documented in its current official
+// documentation or source.
+func ProgramCoauthor(prog string) string {
+	switch strings.ToLower(strings.TrimSpace(prog)) {
+	case "claude code":
+		return "Co-authored-by: Claude Code <noreply@anthropic.com>"
+	case "codex":
+		return "Co-authored-by: Codex <noreply@openai.com>"
+	default:
+		// Antigravity and OpenCode do not document a co-author trailer in their
+		// current official docs or source (OpenCode removed its early bash.txt
+		// trailer by v1.0.0).
+		return ""
+	}
+}
+
+func cleanCoauthorLine(s string) string {
+	var b strings.Builder
+	for _, r := range strings.TrimSpace(s) {
+		if r < 0x20 || r == 0x7f {
+			continue
+		}
+		b.WriteRune(r)
+	}
+	line := strings.TrimSpace(b.String())
+	if !strings.HasPrefix(line, "Co-authored-by: ") || !strings.Contains(line, "<") || !strings.Contains(line, ">") {
+		return ""
+	}
+	return line
+}
+
 func stripTrailers(msg string) string {
 	var kept []string
 	for _, raw := range strings.Split(msg, "\n") {
@@ -1815,6 +1851,52 @@ func stripTrailers(msg string) string {
 		}
 	}
 	return strings.TrimSpace(strings.Join(kept, "\n"))
+}
+
+// CleanPRTitle applies commit-message cleaning rules to a pull request title,
+// falling back to issueKey when the cleaned title is empty or rejected.
+func CleanPRTitle(title, issueKey string) string {
+	cleaned := strings.TrimSpace(stripInlineTrailers(clampLine(title, 256)))
+	if cleaned != "" && !isTrailerLine(cleaned) && !hasEmailOrMakerLink(cleaned) {
+		return cleaned
+	}
+	return clampLine(strings.TrimSpace(issueKey), 256)
+}
+
+// CleanPRBody removes "Commit:" lines, authorship/tool trailers, emails, and
+// agent-maker links while keeping Markdown indentation and blank lines.
+func CleanPRBody(msg string) string {
+	var kept []string
+	prevBlank := true
+	for _, raw := range strings.Split(msg, "\n") {
+		line := strings.TrimRight(raw, "\r")
+		if strings.HasPrefix(line, "Commit:") {
+			continue
+		}
+		if strings.TrimSpace(line) == "" {
+			if !prevBlank {
+				kept = append(kept, "")
+				prevBlank = true
+			}
+			continue
+		}
+		if isTrailerLine(line) {
+			continue
+		}
+		cleaned := stripInlineTrailers(line)
+		if cleaned != line && strings.TrimSpace(cleaned) == "" {
+			continue
+		}
+		if hasEmailOrMakerLink(cleaned) {
+			continue
+		}
+		kept = append(kept, cleaned)
+		prevBlank = false
+	}
+	for len(kept) > 0 && kept[len(kept)-1] == "" {
+		kept = kept[:len(kept)-1]
+	}
+	return strings.Join(kept, "\n")
 }
 
 func stripLeadingDecor(s string) string {

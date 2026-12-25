@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/emresimseeek/kura/internal/github"
@@ -28,6 +29,11 @@ const (
 	runnerMissingAfter    = 15 * time.Minute
 	runnerGoneAfter       = 24 * time.Hour
 	maxRunnerPrograms     = 20
+	maxRunnerModels       = 200
+	maxRunnerModelID      = 120
+	maxRunnerModelLabel   = 120
+	maxRunnerModelEfforts = 16
+	maxRunnerModelEffort  = 40
 	maxRunnerInstructions = 20_000
 	maxJobMessage         = 20_000
 	maxJobSteps           = 100
@@ -174,15 +180,23 @@ func (s *Service) wakeRunners(q *store.Q, ids ...string) {
 
 // Types
 
+type RunnerModel struct {
+	ID      string   `json:"id"`
+	Label   string   `json:"label,omitempty"`
+	Efforts []string `json:"efforts,omitempty"`
+	Default bool     `json:"default,omitempty"`
+}
+
 type RunnerProgram struct {
-	Version       string `json:"version"`
-	SignedIn      bool   `json:"signed_in"`
-	Detail        string `json:"detail"`
-	SignedOut     bool   `json:"signed_out,omitempty"`
-	SignedOutAt   *int64 `json:"signed_out_at,omitempty"`
-	LimitUntil    *int64 `json:"limit_until,omitempty"`
-	SandboxOK     *bool  `json:"sandbox_ok,omitempty"`
-	SandboxDetail string `json:"sandbox_detail,omitempty"`
+	Version       string        `json:"version"`
+	SignedIn      bool          `json:"signed_in"`
+	Detail        string        `json:"detail"`
+	SignedOut     bool          `json:"signed_out,omitempty"`
+	SignedOutAt   *int64        `json:"signed_out_at,omitempty"`
+	LimitUntil    *int64        `json:"limit_until,omitempty"`
+	SandboxOK     *bool         `json:"sandbox_ok,omitempty"`
+	SandboxDetail string        `json:"sandbox_detail,omitempty"`
+	Models        []RunnerModel `json:"models,omitempty"`
 }
 
 type Runner struct {
@@ -353,6 +367,8 @@ type AgentJob struct {
 	ProjectID       string  `db:"project_id" json:"project_id"`
 	RunnerID        *string `db:"runner_id" json:"runner_id"`
 	Program         string  `db:"program" json:"program"`
+	Model           string  `db:"model" json:"model,omitempty"`
+	Effort          string  `db:"effort" json:"effort,omitempty"`
 	Reason          string  `db:"reason" json:"reason"`
 	State           string  `db:"state" json:"state" enum:"queued,running,waiting,done,failed,stopped,canceled"`
 	Attempt         int64   `db:"attempt" json:"attempt"`
@@ -386,6 +402,7 @@ type AgentJob struct {
 
 	RepoID       *string `db:"repo_id" json:"-"`
 	Branch       string  `db:"branch" json:"branch,omitempty"`
+	TalkTitle    string  `db:"talk_title" json:"talk_title,omitempty"`
 	HeadSHA      string  `db:"head_sha" json:"-"`
 	PRNumber     *int64  `db:"pr_number" json:"-"`
 	MergeDefault bool    `db:"merge_default" json:"-"`
@@ -397,10 +414,15 @@ type AgentJob struct {
 	RunnerPausedAt   *int64 `db:"runner_paused_at" json:"-"`
 }
 
-const jobSelect = `SELECT j.id, j.agent_id, j.issue_id, j.talk_id, j.project_id, j.runner_id, j.program, j.reason, j.state,
+const jobSelect = `SELECT j.id, j.agent_id, j.issue_id, j.talk_id, j.project_id, j.runner_id, j.program,
+	COALESCE((SELECT u.model FROM agent_job_usage u WHERE u.job_id = j.id AND u.helper = FALSE AND u.model <> '' ORDER BY u.attempt DESC, (u.input + u.cache_write + u.cache_read + u.output) DESC, u.updated_at DESC, u.model ASC LIMIT 1), '') AS model,
+	COALESCE((SELECT tn.effort FROM team_nodes tn WHERE tn.project_id = j.project_id AND tn.agent_id = j.agent_id), (SELECT s.effort FROM agent_setups s WHERE s.agent_id = j.agent_id), '') AS effort,
+	j.reason, j.state,
 	j.attempt, j.interrupts, j.detail, j.key_id, j.handed_at, j.handed_seq, j.not_before, j.created_at, j.started_at, j.ended_at,
 	j.tokens_used, j.cache_read_tokens,
-	j.repo_id, j.branch, j.head_sha, j.pr_number, j.merge_default, j.prompt_extra, j.wait_cause, j.restarted_at,
+	j.repo_id, j.branch,
+	CASE WHEN j.talk_id IS NOT NULL THEN COALESCE((SELECT inp.body FROM agent_job_inputs inp WHERE inp.job_id = j.id AND inp.kind = 'message' ORDER BY inp.created_at ASC, inp.id ASC LIMIT 1), '') ELSE '' END AS talk_title,
+	j.head_sha, j.pr_number, j.merge_default, j.prompt_extra, j.wait_cause, j.restarted_at,
 	j.brain_role_bytes, j.brain_common_bytes, j.brain_project_bytes, j.brain_task_bytes, j.brain_skills_bytes,
 	j.brain_new_session, j.brain_outside, j.brain_turn_ran, j.brain_turn_input, j.brain_turn_cache_write, j.brain_turn_cache_read, j.brain_turn_output,
 	r.last_seen_at AS runner_last_seen_at, r.paused_at AS runner_paused_at
@@ -428,6 +450,9 @@ func (j *AgentJob) fill(now int64) {
 		TurnOutput:     j.BrainTurnOutput,
 	}
 	j.Brain.fill()
+	if j.TalkTitle != "" {
+		j.TalkTitle = firstNonEmptyLine(j.TalkTitle, 160)
+	}
 }
 
 type JobStep struct {
@@ -491,6 +516,7 @@ type RunnerJobProject struct {
 	Key          string            `json:"key"`
 	Rights       string            `json:"rights"`
 	Build        bool              `json:"build"`
+	Coauthor     bool              `json:"coauthor,omitempty"`
 	BuildMinutes int64             `json:"build_minutes,omitempty"`
 	BuildSetup   string            `json:"build_setup,omitempty"`
 	BuildEnv     map[string]string `json:"build_env,omitempty"`
@@ -1298,6 +1324,11 @@ func (s *Service) StopJob(ctx context.Context, a Actor, id string) (AgentJob, er
 				}
 			}
 		}
+		if talkID != "" {
+			if err := s.saveTalkJobAnswer(ctx, q, j, j.Attempt, jobStopped, "Stopped", s.clock().UnixMilli()); err != nil {
+				return err
+			}
+		}
 		if err := s.endJobRow(ctx, q, a, j, jobStopped, "Stopped", true); err != nil {
 			return err
 		}
@@ -1710,6 +1741,80 @@ func (s *Service) PairRunner(ctx context.Context, in PairRunnerInput, ip string)
 
 // Runner's API: poll
 
+func stripControlChars(s string, replaceWithSpace bool) string {
+	return strings.Map(func(r rune) rune {
+		switch {
+		case unicode.IsControl(r), r == '\u2028', r == '\u2029':
+			if replaceWithSpace {
+				return ' '
+			}
+			return -1
+		case r >= '\u202a' && r <= '\u202e', r >= '\u2066' && r <= '\u2069':
+			return -1
+		}
+		return r
+	}, s)
+}
+
+func cleanRunnerModels(in []RunnerModel) []RunnerModel {
+	if len(in) == 0 {
+		return nil
+	}
+	idxByID := make(map[string]int, min(len(in), maxRunnerModels))
+	out := make([]RunnerModel, 0, min(len(in), maxRunnerModels))
+	hasDefault := false
+	for _, raw := range in {
+		id := strings.TrimSpace(stripControlChars(raw.ID, false))
+		if id == "" || len(id) > maxRunnerModelID || strings.ContainsFunc(id, unicode.IsSpace) {
+			continue
+		}
+		if idx, exists := idxByID[id]; exists {
+			if raw.Default && !hasDefault {
+				out[idx].Default = true
+				hasDefault = true
+			}
+			continue
+		}
+		if len(out) >= maxRunnerModels {
+			continue
+		}
+		label := truncateUTF8(strings.Join(strings.Fields(stripControlChars(raw.Label, true)), " "), maxRunnerModelLabel)
+		if label == id {
+			label = ""
+		}
+		var efforts []string
+		if len(raw.Efforts) > 0 {
+			seenEff := make(map[string]bool, min(len(raw.Efforts), maxRunnerModelEfforts))
+			for _, rawEff := range raw.Efforts {
+				ef := strings.ToLower(strings.TrimSpace(stripControlChars(rawEff, false)))
+				if ef == "" || len(ef) > maxRunnerModelEffort || strings.ContainsFunc(ef, unicode.IsSpace) || seenEff[ef] {
+					continue
+				}
+				seenEff[ef] = true
+				efforts = append(efforts, ef)
+				if len(efforts) >= maxRunnerModelEfforts {
+					break
+				}
+			}
+		}
+		isDefault := raw.Default && !hasDefault
+		if isDefault {
+			hasDefault = true
+		}
+		idxByID[id] = len(out)
+		out = append(out, RunnerModel{
+			ID:      id,
+			Label:   label,
+			Efforts: efforts,
+			Default: isDefault,
+		})
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
 func cleanPrograms(in map[string]RunnerProgram) (string, error) {
 	if len(in) > maxRunnerPrograms {
 		return "", invalid("Too many programs reported")
@@ -1738,6 +1843,7 @@ func cleanPrograms(in map[string]RunnerProgram) (string, error) {
 			Detail:        detail,
 			SandboxOK:     v.SandboxOK,
 			SandboxDetail: sandboxDetail,
+			Models:        cleanRunnerModels(v.Models),
 		}
 	}
 	return toJSON(out), nil
@@ -2118,6 +2224,7 @@ func (s *Service) pollStep(ctx context.Context, ra RunnerActor, seq int64, repla
 				break
 			}
 			// Do not immediately re-hand a job already handed in this same poll sequence.
+			s.prepareJobBotEmail(ctx, jobID)
 			rj, hi, handed, limitWake, jobStale, err := s.handoffJob(ctx, ra, seq, now, jobID, runner.MaxJobs, runningMap)
 			if err != nil {
 				return out, 0, false, err
@@ -2720,6 +2827,16 @@ func (s *Service) handoffJob(ctx context.Context, ra RunnerActor, seq, now int64
 		if err != nil {
 			return err
 		}
+		gitEmail := setup.GitEmail
+		if strings.TrimSpace(gitEmail) == "" && chosenRepoID != "" {
+			botEmail, err := repoBotEmail(ctx, q, chosenRepoID)
+			if err != nil {
+				return err
+			}
+			if botEmail != "" {
+				gitEmail = botEmail
+			}
+		}
 		out = RunnerJob{
 			ID:           j.ID,
 			Attempt:      attempt,
@@ -2727,8 +2844,8 @@ func (s *Service) handoffJob(ctx context.Context, ra RunnerActor, seq, now int64
 			Key:          keyToken,
 			MCPURL:       s.Cfg.BaseURL + "/mcp",
 			Issue:        RunnerJobIssue{ID: is.ID, Key: issueK, FormerKeys: formerKeys, Title: is.Title, URL: s.Cfg.BaseURL + "/i/" + is.ID},
-			Project:      RunnerJobProject{ID: p.ID, Key: p.Key, Rights: projectRights, Build: p.AgentsBuild, BuildMinutes: p.BuildMinutes, BuildSetup: buildSetup, BuildEnv: buildEnv, Internet: p.AgentsInternet, LeakAllow: leakAllows},
-			Agent:        RunnerJobAgent{ID: *j.AgentID, Name: agName, GitName: setup.GitName, GitEmail: setup.GitEmail},
+			Project:      RunnerJobProject{ID: p.ID, Key: p.Key, Rights: projectRights, Build: p.AgentsBuild, Coauthor: p.AgentsCoauthor, BuildMinutes: p.BuildMinutes, BuildSetup: buildSetup, BuildEnv: buildEnv, Internet: p.AgentsInternet, LeakAllow: leakAllows},
+			Agent:        RunnerJobAgent{ID: *j.AgentID, Name: agName, GitName: setup.GitName, GitEmail: gitEmail},
 			Program:      setup.Program,
 			Model:        setup.Model,
 			Effort:       setup.Effort,
@@ -2928,8 +3045,8 @@ func (s *Service) RunnerSteps(ctx context.Context, ra RunnerActor, jobID string,
 		if !oneOf(st.Kind, "text", "tool", "result", "message", "status", "error") {
 			return invalid("Unknown step kind")
 		}
-		title, _ := line("Title", st.Title, 0, 200)
-		title = cutRunes(title, 200)
+		// Cut first: a title that is too long would be refused and end up empty.
+		title, _ := line("Title", cutRunes(st.Title, 200), 0, 200)
 		at := st.At
 		if at == 0 {
 			at = now
@@ -3164,6 +3281,11 @@ func (s *Service) RunnerEnd(ctx context.Context, ra RunnerActor, jobID string, i
 			if err := resetProgramAfterSuccess(ctx, q, ra.RunnerID, j.Program, now); err != nil {
 				return err
 			}
+			if j.TalkID != nil {
+				if err := s.saveTalkJobAnswer(ctx, q, j, in.Attempt, jobDone, detail, now); err != nil {
+					return err
+				}
+			}
 			if err := s.publishJobTarget(ctx, q, j.ID, j.IssueID, j.TalkID, j.ProjectID, "job.changed", nil); err != nil {
 				return err
 			}
@@ -3183,6 +3305,11 @@ func (s *Service) RunnerEnd(ctx context.Context, ra RunnerActor, jobID string, i
 				detail, now, j.ID); err != nil {
 				return err
 			}
+			if j.TalkID != nil {
+				if err := s.saveTalkJobAnswer(ctx, q, j, in.Attempt, jobFailed, detail, now); err != nil {
+					return err
+				}
+			}
 			if j.IssueID != nil {
 				if err := s.notifyFailedJob(ctx, q, j, in.Outcome, detail); err != nil {
 					return err
@@ -3200,6 +3327,11 @@ func (s *Service) RunnerEnd(ctx context.Context, ra RunnerActor, jobID string, i
 				detail, now, j.ID); err != nil {
 				return err
 			}
+			if j.TalkID != nil {
+				if err := s.saveTalkJobAnswer(ctx, q, j, in.Attempt, "time", detail, now); err != nil {
+					return err
+				}
+			}
 			if j.IssueID != nil {
 				if err := s.notifyFailedJob(ctx, q, j, in.Outcome, detail); err != nil {
 					return err
@@ -3213,6 +3345,11 @@ func (s *Service) RunnerEnd(ctx context.Context, ra RunnerActor, jobID string, i
 			if err := q.Exec(ctx, `UPDATE agent_jobs SET state = 'stopped', wait_cause = '', detail = ?, handed_at = NULL, handed_seq = 0, ended_at = ? WHERE id = ?`,
 				detail, now, j.ID); err != nil {
 				return err
+			}
+			if j.TalkID != nil {
+				if err := s.saveTalkJobAnswer(ctx, q, j, in.Attempt, jobStopped, detail, now); err != nil {
+					return err
+				}
 			}
 		case "waiting":
 			cause := firstNonEmpty(waitCause, waitCauseLeak)

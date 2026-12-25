@@ -502,6 +502,8 @@ export interface Project {
   agents_rights: "local" | "pull_request" | "full";
   /** Allows runners to build and test in this project. */
   agents_build: boolean;
+  /** Adds a Co-authored-by trailer with the job program to agent commits. */
+  agents_coauthor: boolean;
   /** Time limit per build run in minutes (1 to 60, default 10). */
   build_minutes: number;
   /** Setup command run before the first build and when lock files change. */
@@ -2633,6 +2635,13 @@ export interface JobsPage {
   next_cursor: string | null;
 }
 
+export interface RunnerModel {
+  id: string;
+  label?: string;
+  efforts?: string[];
+  default?: boolean;
+}
+
 export interface RunnerProgram {
   version: string;
   signed_in: boolean;
@@ -2642,6 +2651,7 @@ export interface RunnerProgram {
   limit_until?: number;
   sandbox_ok?: boolean;
   sandbox_detail?: string;
+  models?: RunnerModel[];
 }
 
 export interface RunnerDiskDefaults {
@@ -2798,12 +2808,15 @@ export interface AgentJob {
   project_id: string;
   runner_id: string | null;
   program: string;
+  model?: string;
+  effort?: string;
   reason: string;
   state: AgentJobState;
   attempt: number;
   detail: string;
   wait_cause?: string;
   branch?: string;
+  talk_title?: string;
   not_before: number | null;
   created_at: number;
   started_at: number | null;
@@ -2845,7 +2858,11 @@ export interface TeamNode {
   effective_model: string;
   effective_effort: string;
   effective_instructions: string;
+  has_setup: boolean;
   setup_enabled: boolean;
+  has_runner: boolean;
+  active_job?: AgentJob;
+  tokens_today: number;
 }
 
 export interface TeamNodeInput {

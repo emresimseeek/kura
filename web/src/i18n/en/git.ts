@@ -48,7 +48,9 @@ export const git = {
   "form.name": "Name of the organization",
   "form.nameHint": "As in its address, github.com/NAME. An owner has to do this.",
   "form.rights":
-    "GitHub creates an app that belongs to you and can only read: code, pull requests, build results and issues. Issues are for a later version, so that GitHub does not have to ask again.",
+    "GitHub creates an app that belongs to you. It reads code, pull requests, build results and issues. Agents of a project push their branches and open pull requests with it, only where you switch agents on.",
+  "form.appName":
+    "GitHub shows a name for the app that you can change there. Commits and pull requests of your agents appear under it.",
   "form.go": "Continue at GitHub",
   "form.useToken": "Use a token instead",
   "form.useApp": "Use an app instead",

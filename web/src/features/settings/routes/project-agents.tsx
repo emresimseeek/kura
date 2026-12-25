@@ -164,6 +164,13 @@ function RunnerProjectSettings({ project, locked }: { project: ProjectDetail; lo
                 onChange={(agents_found) => update.mutate({ agents_found })}
               />
               <NewIssuesForm project={project} locked={locked} />
+              <SwitchRow
+                label={t("agents.project.coauthor")}
+                description={t("agents.project.coauthorHint")}
+                checked={project.agents_coauthor}
+                disabled={locked || update.isPending}
+                onChange={(agents_coauthor) => update.mutate({ agents_coauthor })}
+              />
               <div className="border-t pt-4">
                 <LeakAllowsSection projectId={project.id} locked={locked} />
               </div>

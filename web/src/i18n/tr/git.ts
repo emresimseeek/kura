@@ -48,7 +48,9 @@ export const git: Translation<typeof english> = {
   "form.name": "Organizasyonun adı",
   "form.nameHint": "Adresindeki gibi, github.com/AD. Bunu bir owner yapmalı.",
   "form.rights":
-    "GitHub sana ait ve yalnızca okuyabilen bir app oluşturur: kod, pull request, build sonuçları ve issue'lar. Issue'lar sonraki bir sürüm için, böylece GitHub'ın yeniden sorması gerekmez.",
+    "GitHub sana ait bir app oluşturur. Kod, pull request, build sonuçları ve issue'ları okur. Projelerin agent'ları branch'lerini onunla push eder ve pull request açar, yalnızca agent'ları açtığın yerde.",
+  "form.appName":
+    "GitHub, app için değiştirebileceğin bir ad gösterir. Agent'larının commit'leri ve pull request'leri bu adla görünür.",
   "form.go": "GitHub'da devam et",
   "form.useToken": "Bunun yerine token kullan",
   "form.useApp": "Bunun yerine app kullan",
