@@ -170,7 +170,7 @@ sprints, releases and people. `me` is the agent itself, under the name that its 
 | Sprints | `list_sprints`, `create_sprint`, `update_sprint`, `start_sprint`, `close_sprint`, `get_sprint_report` |
 | Releases | `list_releases`, `get_release`, `save_release`, `publish_release` |
 | Wiki | `list_pages`, `get_page`, `create_page`, `update_page`, `move_page`, `list_page_versions`, `link_page_to_task`, `list_page_comments`, `create_page_comment` |
-| Finding | `search`, `list_filters`, `save_filter`, `list_activity`, `list_notifications`, `watch` |
+| Finding | `search`, `list_filters`, `save_filter`, `list_activity`, `list_notifications`, `mark_notifications_read`, `watch` |
 | Files, trash, deleting | `get_file`, `prepare_upload`, `list_trash`, `restore_item`, `delete_item` |
 
 The tools follow the same permissions as the web app, and history shows that a
@@ -203,10 +203,18 @@ change came through MCP.
 - `list_tasks` can look for what needs attention: `incomplete`, `no_due_date`,
   `no_start_date`, or a range with `due_from`, `due_to`, `start_from` and `start_to`. With `created_from`, `finished_from`,
   `finished_to` and `reporter` it says what is new, what was finished and what somebody asked for.
+  List fields (`status`, `category`, `type`, `priority`, `assignee`, `reporter`, `label`, `sprint`, `release`, `parent`, `agent_state`)
+  take a single string or an array, and a leading `!` on the first value excludes the listed ones.
+  `custom_fields` (with `project`) matches by field name or ID: a value, an array (`!` excludes), `null` for empty, or `{from, to, empty}`.
   `filter` starts from a filter that somebody saved in the web app.
 - `search` gives the sentence that matched as `passage`, with the words in `**`. An asterisk of the text itself has
   a backslash. Often that is enough
   to know which result to open. It is missing when only the title matched.
+  It takes `limit` (default 50, max 200) and `offset`. Every bounded list tool (`list_tasks`, `list_task_comments`,
+  `list_page_comments`, `list_task_activity`, `list_activity`, `list_notifications`, `search`, `get_release`) adds
+  `cut` saying when more items exist and which `offset`, `before` or `list_tasks` call reads the rest.
+- `mark_notifications_read` (scope `write`, agents only) marks some (`ids`) or all (`all: true`) of the caller's own unread notifications as read.
+  It never touches those of a person, another agent, or another program name under the same key.
 - `get_task` always reports `handover_count` when there are handover notes. With `include` it adds the newest handover note (`handover`) or all of them newest first (`handovers`), the comments, the open tasks that
   block it, the start of the linked pages, and its pull requests and commits with their build results. The whole answer then stays within about 12
   KB, and `cut` says what was shortened and which tool reads the rest.

@@ -342,7 +342,8 @@ var endpoints = []endpoint{
 			state?: "draft"|"published", confirmed?: Confirmation, replaced_by?: Replacement}[]`},
 	{method: "GET", path: "/me/notifications", area: account, keys: true,
 		answer: "{unread: int, items: {id, event: Event, actor: Person|null, title, key?, read_at, created_at, note?, status_id?}[]}"},
-	{method: "POST", path: "/me/notifications/read", area: account},
+	{method: "POST", path: "/me/notifications/read", area: account,
+		except: except(allowed, agentKey, weakAgent)},
 	{method: "DELETE", path: "/me/notifications", area: account},
 	// Everybody has reminders of their own, and only for what they can read. No key has any.
 	{method: "GET", path: "/me/reminders", area: account, answer: "Reminder[]"},

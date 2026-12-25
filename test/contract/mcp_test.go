@@ -341,6 +341,7 @@ func (w *world) everyTool(t *testing.T, way string) {
 	w.callers[wsAdmin].must(t, "PATCH", issuePath(two), obj{"assignee_id": boss.id})
 	news := objects(m.use(t, "list_notifications", obj{"kind": "assigned"})["notifications"])
 	same(t, "newest notification", str(news[0], "key"), two["key"])
+	m.refused(t, "session_required", "mark_notifications_read", obj{"all": true})
 	same(t, "standards", m.use(t, "get_project_standards", obj{"project": key})["enabled"], false)
 	activity := objects(m.use(t, "list_task_activity", obj{"task_id": ref})["activity"])
 	same(t, "oldest activity", []any{activity[len(activity)-1]["kind"], activity[len(activity)-1]["via"]}, []any{"issue.created", "mcp"})
@@ -479,5 +480,164 @@ func TestToolsRepair(t *testing.T) {
 				t.Errorf("no next step in bulk: %v", failed)
 			}
 		})
+	}
+}
+
+func TestTaskFiltersThroughMCP(t *testing.T) {
+	t.Parallel()
+	w := getWorld(t)
+	p := w.newProject(t, nil)
+	tier := w.admin.object(t, "POST", "/projects/"+str(p, "id")+"/fields", obj{"name": "Tier", "type": "select", "options": []string{"gold", "silver"}}, "CustomField")
+	one := w.admin.issue(t, p, obj{"priority": "high", "fields": obj{str(tier, "id"): "gold"}})
+	two := w.admin.issue(t, p, obj{"priority": "low", "fields": obj{str(tier, "id"): "silver"}})
+	three := w.admin.issue(t, p, obj{"priority": "urgent"})
+	for way := range ways {
+		t.Run(way, func(t *testing.T) {
+			m := w.callers[readKey].tools(t, way)
+			keys := func(args obj) []string {
+				t.Helper()
+				args["project"] = p["key"]
+				return pluck(objects(m.use(t, "list_tasks", args)["tasks"]), "key")
+			}
+			sameSet(t, "single priority", keys(obj{"priority": "high"}), []string{str(one, "key")})
+			sameSet(t, "several priorities", keys(obj{"priority": []string{"high", "urgent"}}), []string{str(one, "key"), str(three, "key")})
+			sameSet(t, "negated priority", keys(obj{"priority": []string{"!low", "urgent"}}), []string{str(one, "key")})
+			sameSet(t, "custom field by name", keys(obj{"custom_fields": obj{"Tier": "gold"}}), []string{str(one, "key")})
+			sameSet(t, "custom field empty", keys(obj{"custom_fields": obj{"Tier": nil}}), []string{str(three, "key")})
+			sameSet(t, "custom field negated", keys(obj{"custom_fields": obj{"Tier": "!gold"}}), []string{str(two, "key"), str(three, "key")})
+			text := m.refused(t, "invalid", "list_tasks", obj{"project": p["key"], "custom_fields": obj{"Nope": "x"}})
+			if !strings.Contains(text, "Tier") {
+				t.Errorf("unknown custom field error does not list Tier: %s", text)
+			}
+		})
+	}
+}
+
+func TestListsSayWhenCut(t *testing.T) {
+	t.Parallel()
+	w := getWorld(t)
+	p := w.newProject(t, nil)
+	issue := w.admin.issue(t, p, obj{"title": "nebulaanchor 0"})
+	page := w.admin.page(t, p, obj{"title": "Comments"})
+	for i := range 50 {
+		w.admin.comment(t, "/issues/"+str(issue, "id"), "ic "+letters(4))
+		w.admin.comment(t, "/pages/"+str(page, "id"), "pc "+letters(4))
+		if i > 0 {
+			w.admin.issue(t, p, obj{"title": "nebulaanchor " + letters(4)})
+		}
+	}
+	for way := range ways {
+		t.Run(way+"/exact", func(t *testing.T) {
+			m := w.callers[readKey].tools(t, way)
+			if _, cut := m.use(t, "list_task_comments", obj{"task_id": issue["key"]})["cut"]; cut {
+				t.Error("50 task comments should not report cut")
+			}
+			if _, cut := m.use(t, "list_page_comments", obj{"page_id": page["id"]})["cut"]; cut {
+				t.Error("50 page comments should not report cut")
+			}
+			if _, cut := m.use(t, "search", obj{"query": "nebulaanchor", "project": p["key"]})["cut"]; cut {
+				t.Error("50 search hits should not report cut")
+			}
+		})
+	}
+	w.admin.comment(t, "/issues/"+str(issue, "id"), "ic extra")
+	w.admin.comment(t, "/pages/"+str(page, "id"), "pc extra")
+	w.admin.issue(t, p, obj{"title": "nebulaanchor extra"})
+	for way := range ways {
+		t.Run(way+"/cut", func(t *testing.T) {
+			m := w.callers[readKey].tools(t, way)
+			tc := m.use(t, "list_task_comments", obj{"task_id": issue["key"]})
+			if !strings.Contains(str(tc, "cut"), "offset 50") || num(tc, "total") != 51 {
+				t.Errorf("51 task comments: %v", tc)
+			}
+			pc := m.use(t, "list_page_comments", obj{"page_id": page["id"]})
+			if !strings.Contains(str(pc, "cut"), "offset 50") || num(pc, "total") != 51 {
+				t.Errorf("51 page comments: %v", pc)
+			}
+			sc := m.use(t, "search", obj{"query": "nebulaanchor", "project": p["key"]})
+			if !strings.Contains(str(sc, "cut"), "offset 50") {
+				t.Errorf("51 search hits: %v", sc)
+			}
+			if !strings.Contains(str(m.use(t, "list_activity", obj{"project": p["key"], "limit": 1}), "cut"), "before ") {
+				t.Error("list_activity did not report cut")
+			}
+			if !strings.Contains(str(m.use(t, "list_task_activity", obj{"task_id": issue["key"], "limit": 1}), "cut"), "before ") {
+				t.Error("list_task_activity did not report cut")
+			}
+		})
+	}
+}
+
+func TestMarkNotificationsRead(t *testing.T) {
+	t.Parallel()
+	w := getWorld(t)
+	p := w.newProject(t, nil)
+	agentOne := str(w.admin.object(t, "POST", "/workspaces/"+w.ws+"/agents", obj{"name": "Bot One " + letters(4)}, "Member"), "user", "id")
+	agentTwo := str(w.admin.object(t, "POST", "/workspaces/"+w.ws+"/agents", obj{"name": "Bot Two " + letters(4)}, "Member"), "user", "id")
+	oneWrite := w.admin.key(t, "bot1-write", obj{"user_id": agentOne, "scopes": []string{"read", "write"}})
+	oneRead := w.admin.key(t, "bot1-read", obj{"user_id": agentOne, "scopes": []string{"read"}})
+	twoWrite := w.admin.key(t, "bot2-write", obj{"user_id": agentTwo, "scopes": []string{"read", "write"}})
+
+	// Notify bot1 (via two tasks), bot2, and admin.
+	t1 := w.admin.issue(t, p, obj{"assignee_id": agentOne})
+	t2 := w.admin.issue(t, p, obj{"assignee_id": agentOne})
+	w.admin.issue(t, p, obj{"assignee_id": agentTwo})
+	w.callers[member].issue(t, p, obj{"assignee_id": w.admin.id})
+	_ = t1
+	_ = t2
+	otherID := str(objects(twoWrite.object(t, "GET", "/me/notifications", nil, "")["items"])[0], "id")
+	adminID := str(objects(w.admin.object(t, "GET", "/me/notifications", nil, "")["items"])[0], "id")
+
+	for way := range ways {
+		t.Run(way, func(t *testing.T) {
+			readM := oneRead.tools(t, way)
+			readM.refused(t, "forbidden", "mark_notifications_read", obj{"all": true})
+			w.callers[hereKey].tools(t, way).refused(t, "session_required", "mark_notifications_read", obj{"all": true})
+			m := oneWrite.tools(t, way)
+			m.refused(t, "invalid", "mark_notifications_read", obj{})
+			m.refused(t, "invalid", "mark_notifications_read", obj{"all": true, "ids": []string{"x"}})
+
+			// Program isolation with one shared key: claude-code and codex get separate accounts.
+			claude := oneWrite.toolsOf(t, way, "claude-code")
+			codex := oneWrite.toolsOf(t, way, "codex-mcp-client")
+			claudeID := str(claude.use(t, "whoami", nil), "id")
+			codexID := str(codex.use(t, "whoami", nil), "id")
+			if claudeID != codexID {
+				w.admin.issue(t, p, obj{"assignee_id": claudeID})
+				w.admin.issue(t, p, obj{"assignee_id": codexID})
+				codexNews := objects(codex.use(t, "list_notifications", obj{"unread": true})["notifications"])
+				if len(codexNews) > 0 {
+					codexNoteID := str(codexNews[0], "id")
+					claude.use(t, "mark_notifications_read", obj{"ids": []string{codexNoteID}})
+					same(t, "codex notification still unread", num(codex.use(t, "list_notifications", obj{"unread": true}), "unread"), len(codexNews))
+				}
+			}
+
+			// Passing other agent's and admin's IDs leaves them untouched.
+			m.use(t, "mark_notifications_read", obj{"ids": []string{otherID, adminID}})
+			if num(twoWrite.object(t, "GET", "/me/notifications", nil, ""), "unread") == 0 {
+				t.Error("agent marked another agent's notification read")
+			}
+			if num(w.admin.object(t, "GET", "/me/notifications", nil, ""), "unread") == 0 {
+				t.Error("agent marked a person's notification read")
+			}
+		})
+	}
+	// Mark bot1's own notifications read by ID then all.
+	m := oneWrite.tools(t, "http")
+	inbox := m.use(t, "list_notifications", obj{"unread": true})
+	items := objects(inbox["notifications"])
+	if len(items) < 2 {
+		t.Fatalf("expected at least 2 notifications for bot1, got %d", len(items))
+	}
+	m.use(t, "mark_notifications_read", obj{"ids": []string{str(items[0], "id")}})
+	same(t, "unread after reading one", num(m.use(t, "list_notifications", obj{"unread": true}), "unread"), len(items)-1)
+	m.use(t, "mark_notifications_read", obj{"all": true})
+	same(t, "unread after reading all", num(m.use(t, "list_notifications", obj{"unread": true}), "unread"), 0)
+	if num(twoWrite.object(t, "GET", "/me/notifications", nil, ""), "unread") == 0 {
+		t.Error("all: true marked another agent's notification read")
+	}
+	if num(w.admin.object(t, "GET", "/me/notifications", nil, ""), "unread") == 0 {
+		t.Error("all: true marked a person's notification read")
 	}
 }

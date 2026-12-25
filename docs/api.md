@@ -1528,7 +1528,7 @@ Template = {id, workspace_id, project_id, name, icon, body, sections: {heading, 
 |---|---|
 | GET `/workspaces/{id}/search?q=&project_id=&kind=` | `[{kind: "issue"\|"page"\|"comment", id, title, key?, issue_id?, page_id?, project_id?, status_id?, title_parts?: TextPart[], passage?: TextPart[], state?: "draft"\|"published", confirmed?: Confirmation, replaced_by?: Replacement}]` |
 | GET `/me/notifications?unread=&workspace_id=&kind=&before=&limit=` | `{unread, items: [{id, event: Event, actor: Person\|null, title, key?, read_at, created_at, details?, note?, status_id?}]}` |
-| POST `/me/notifications/read` | body `{ids}` or `{all: true}`, with `read: false` to mark as unread; 204 |
+| POST `/me/notifications/read` | body `{ids}` or `{all: true}`, with `read: false` to mark as unread; 204. Agent keys with `write` scope may mark their own visible notifications only |
 | DELETE `/me/notifications?ids=&read=&all=` | the given ones, those already read (`read=true`) or all (`all=true`); 204 |
 | GET `/me/reminders` | Reminder[], the next one first |
 | PUT `/issues/{issue}/reminder`, `/pages/{id}/reminder` | body `{date, time, note?}`; Reminder |
@@ -1878,6 +1878,7 @@ follow the rules of this document and call the same services. `task_id` takes an
 | `list_filters` | `project?, workspace?` | read |
 | `save_filter` | `project?, workspace?, filter?, name?, shared?, query?` | write |
 | `list_activity` | `project?, workspace?, page_id?, before?, limit?` or `since, project?, workspace?, limit?` | read |
+| `mark_notifications_read` | `ids?` or `all?` (agents only; own visible notifications) | write |
 | `watch` | `task_id?` or `page_id?`, `workspace?, stop?` | write |
 | `get_file` | `file` (address or ID), `offset?` | read |
 | `prepare_upload` | `task_id?`, `page_id?`, `workspace?`, `name`, `size` | write |
@@ -1919,7 +1920,13 @@ follow the rules of this document and call the same services. `task_id` takes an
 - An answer to a write of one task has `next` when something is missing: a sentence that says which
   inputs of `update_task` to fill, and for dates how to choose them.
 - `list_tasks` takes `incomplete`, `no_due_date`, `no_start_date` (booleans), `start_from`, `start_to`, `created_from`, `finished_from`,
-  `finished_to` (days, included), `reporter`, `release`, `updated_since` and `filter`, a saved filter whose values hold where the call has none.
+  `finished_to` (days, included), `reporter`, `release`, `agent_state`, `updated_since` and `filter`, a saved filter whose values hold where the call has none.
+  Its list fields (`status`, `category`, `type`, `priority`, `assignee`, `reporter`, `label`, `sprint`, `release`, `parent`, `agent_state`) accept a string or
+  an array of strings; a leading `!` on the first value excludes all listed values, matching the API's issue list. `custom_fields` (with `project`) maps a
+  field name or ID to a value, an array (leading `!` excludes), `null` (empty), or `{from?, to?, empty?}`.
+  `search`, `list_task_comments` and `list_page_comments` take `limit` (default 50, at most 200) and `offset`. Comments include `total` when paged or cut,
+  and all bounded list tools (`list_tasks`, `list_task_comments`, `list_page_comments`, `list_task_activity`, `list_activity`, `list_notifications`,
+  `search`, `get_release`) add `cut` when more items exist with the `offset`, `before` or `list_tasks` call to fetch the rest.
   `list_notifications` takes `kind`: assigned, mentioned, commented, status or due. An item of the kind `repository.moved`
   has the name and key of a project, and in `tasks` how many of its tasks pull requests moved at once.
 - `get_project` has `transitions` when the project does not allow every change of status, each

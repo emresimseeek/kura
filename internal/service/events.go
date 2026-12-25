@@ -602,18 +602,24 @@ type ActivityQuery struct {
 // Activity lists what happened to the issues and pages the caller can read,
 // newest first.
 func (s *Service) Activity(ctx context.Context, a Actor, workspaceID string, in ActivityQuery) ([]Activity, error) {
+	items, _, err := s.ActivityPage(ctx, a, workspaceID, in)
+	return items, err
+}
+
+// ActivityPage is Activity and reports whether older entries follow.
+func (s *Service) ActivityPage(ctx context.Context, a Actor, workspaceID string, in ActivityQuery) ([]Activity, bool, error) {
 	q := s.DB.Q()
 	if _, err := s.workspaceRole(ctx, q, a, workspaceID, canRead); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	visible, err := s.visibleProjects(ctx, q, a, workspaceID)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	readable := visible
 	if in.ProjectID != "" {
 		if !slices.Contains(visible, in.ProjectID) {
-			return nil, errNotFound
+			return nil, false, errNotFound
 		}
 		visible = []string{in.ProjectID}
 	}
@@ -640,6 +646,7 @@ func (s *Service) Activity(ctx context.Context, a Actor, workspaceID string, in 
 	if in.Limit <= 0 {
 		in.Limit = 50
 	}
+	limit := min(in.Limit, 200)
 	var rows []struct {
 		Event
 		Title string `db:"title"`
@@ -653,14 +660,18 @@ func (s *Service) Activity(ctx context.Context, a Actor, workspaceID string, in 
 		LEFT JOIN pages pg ON pg.id = e.page_id
 		LEFT JOIN spaces sp ON sp.id = pg.space_id
 		LEFT JOIN projects p ON p.id = sp.project_id
-		WHERE `+f.String()+` ORDER BY e.id DESC LIMIT ?`, append(f.args, min(in.Limit, 200))...); err != nil {
-		return nil, err
+		WHERE `+f.String()+` ORDER BY e.id DESC LIMIT ?`, append(f.args, limit+1)...); err != nil {
+		return nil, false, err
+	}
+	more := len(rows) > limit
+	if more {
+		rows = rows[:limit]
 	}
 	out := make([]Activity, len(rows))
 	for i, r := range rows {
 		out[i] = Activity{Event: r.Event, Title: r.Title, Key: r.Key}
 	}
-	return out, nameValues(ctx, q, readable, out)
+	return out, more, nameValues(ctx, q, readable, out)
 }
 
 // namedFields are the fields whose values are IDs of a project, and where their names are.

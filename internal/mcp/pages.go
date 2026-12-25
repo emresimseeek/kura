@@ -457,8 +457,12 @@ func (t *toolset) pages() {
 		})
 
 	// comments need the workspace of the page for the names of their authors.
+	type pageComments struct {
+		onePage
+		pageArgs
+	}
 	add(t, "list_page_comments", reads, "Read the comments of a wiki page, oldest first.",
-		func(ctx context.Context, c *call, in onePage) (any, error) {
+		func(ctx context.Context, c *call, in pageComments) (any, error) {
 			p, err := c.s.Page(ctx, c.a, in.PageID)
 			if err != nil {
 				return nil, err
@@ -467,7 +471,7 @@ func (t *toolset) pages() {
 			if err != nil {
 				return nil, err
 			}
-			return c.comments(ctx, sp.WorkspaceID, "", p.ID)
+			return c.comments(ctx, sp.WorkspaceID, "", p.ID, in.pageArgs)
 		})
 	type pageComment struct {
 		PageID  string `json:"page_id"`

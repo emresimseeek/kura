@@ -84,6 +84,11 @@ func commentBody(value string) (string, error) {
 	return body(value)
 }
 
+type CommentList struct {
+	Items []Comment `json:"items"`
+	Total int       `json:"total"`
+}
+
 // Comments lists the comments of an issue or a page, whichever ID is given.
 func (s *Service) Comments(ctx context.Context, a Actor, issueID, pageID string) ([]Comment, error) {
 	q := s.DB.Q()
@@ -95,6 +100,30 @@ func (s *Service) Comments(ctx context.Context, a Actor, issueID, pageID string)
 	column, id := c.column()
 	err = q.Select(ctx, &out, "SELECT * FROM comments WHERE "+column+" = ? ORDER BY created_at, id", id)
 	return orEmpty(out), err
+}
+
+// CommentsPage lists one page of comments of an issue or a page, oldest first.
+func (s *Service) CommentsPage(ctx context.Context, a Actor, issueID, pageID string, limit, offset int) (CommentList, error) {
+	out := CommentList{Items: []Comment{}}
+	q := s.DB.Q()
+	c, err := s.target(ctx, q, a, issueID, pageID, canRead)
+	if err != nil {
+		return out, err
+	}
+	if limit <= 0 {
+		limit = 50
+	}
+	limit, offset = min(limit, 200), max(offset, 0)
+	column, id := c.column()
+	if err := q.Select(ctx, &out.Items, "SELECT * FROM comments WHERE "+column+" = ? ORDER BY created_at, id LIMIT ? OFFSET ?", id, limit, offset); err != nil {
+		return out, err
+	}
+	out.Items = orEmpty(out.Items)
+	out.Total = offset + len(out.Items)
+	if len(out.Items) == limit || (len(out.Items) == 0 && offset > 0) {
+		err = q.Get(ctx, &out.Total, "SELECT COUNT(*) FROM comments WHERE "+column+" = ?", id)
+	}
+	return out, err
 }
 
 // comment loads a comment with the place it belongs to.
@@ -558,14 +587,21 @@ func (s *Service) SetAvatar(ctx context.Context, a Actor, name string, r io.Read
 // History lists events of an issue or page, newest first. before is the ID of
 // the last event the caller already has.
 func (s *Service) History(ctx context.Context, a Actor, issueID, pageID, before string, limit int) ([]Event, error) {
+	items, _, err := s.HistoryPage(ctx, a, issueID, pageID, before, limit)
+	return items, err
+}
+
+// HistoryPage is History and reports whether older events follow.
+func (s *Service) HistoryPage(ctx context.Context, a Actor, issueID, pageID, before string, limit int) ([]Event, bool, error) {
 	q := s.DB.Q()
 	c, err := s.target(ctx, q, a, issueID, pageID, canRead)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if limit <= 0 {
 		limit = 50
 	}
+	limit = min(limit, 200)
 	var f filter
 	column, id := c.column()
 	f.add(column+" = ?", id)
@@ -573,8 +609,12 @@ func (s *Service) History(ctx context.Context, a Actor, issueID, pageID, before 
 		f.add("id < ?", before)
 	}
 	var out []Event
-	err = q.Select(ctx, &out, `SELECT * FROM events WHERE `+f.String()+` ORDER BY id DESC LIMIT ?`, append(f.args, min(limit, 200))...)
-	return orEmpty(out), err
+	err = q.Select(ctx, &out, `SELECT * FROM events WHERE `+f.String()+` ORDER BY id DESC LIMIT ?`, append(f.args, limit+1)...)
+	more := len(out) > limit
+	if more {
+		out = out[:limit]
+	}
+	return orEmpty(out), more, err
 }
 
 // SetWatching subscribes the caller to an issue or page, or ends that.

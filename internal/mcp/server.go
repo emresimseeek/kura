@@ -173,6 +173,11 @@ func (t *toolset) offers(k kind) bool {
 
 // add registers a tool. Tools that delete are offered only to keys that may.
 func add[In any](t *toolset, name string, k kind, description string, fn func(ctx context.Context, c *call, in In) (any, error)) {
+	addSchema(t, name, k, description, nil, fn)
+}
+
+// addSchema registers a tool with an explicit JSON Schema when Go reflection cannot express it.
+func addSchema[In any](t *toolset, name string, k kind, description string, schema any, fn func(ctx context.Context, c *call, in In) (any, error)) {
 	t.kinds[name] = k
 	if !t.offers(k) {
 		return
@@ -183,7 +188,7 @@ func add[In any](t *toolset, name string, k kind, description string, fn func(ct
 		hints.DestructiveHint = new(k >= changes)
 	}
 	sdk.AddTool(t.server, &sdk.Tool{
-		Name: name, Description: description, Annotations: hints,
+		Name: name, Description: description, Annotations: hints, InputSchema: schema,
 	}, func(ctx context.Context, _ *sdk.CallToolRequest, in In) (res *sdk.CallToolResult, out any, err error) {
 		// Tools run outside the HTTP middleware, so a panic would end the server.
 		defer func() {

@@ -513,6 +513,100 @@ func TestIssueFilters(t *testing.T) {
 	})
 }
 
+// TestIssueFilterAllFields covers multi-value, negation, every custom field kind,
+// empty checks, invalid enum values, and fields belonging to another project.
+func TestIssueFilterAllFields(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		other := must(e.CreateProject(ctx, e.owner, e.ws.ID, ProjectInput{Name: ptr("Other"), Key: ptr("OTH")}))(t)
+		hidden := must(e.CreateProject(ctx, e.owner, e.ws.ID, ProjectInput{Name: ptr("Hidden"), Key: ptr("HID"), Visibility: ptr("private")}))(t)
+		field := func(projectID, name, kind string, options ...string) string {
+			return must(e.CreateField(ctx, e.owner, projectID, FieldInput{Name: &name, Type: &kind, Options: &options}))(t).ID
+		}
+		text := field(e.p.ID, "Text", "text")
+		link := field(e.p.ID, "URL", "url")
+		num := field(e.p.ID, "Number", "number")
+		day := field(e.p.ID, "Date", "date")
+		check := field(e.p.ID, "Check", "checkbox")
+		single := field(e.p.ID, "Select", "select", "alpha", "beta")
+		multi := field(e.p.ID, "Multi", "multi_select", "a,b", "c")
+		user := field(e.p.ID, "User", "user")
+		otherField := field(other.ID, "OtherField", "text")
+		hiddenField := field(hidden.ID, "HiddenField", "text")
+		viewer := e.join("Viewer One", "viewer")
+
+		e.issue("First", IssueInput{Priority: ptr("high"), StatusID: ptr(e.p.status("In Progress")), Fields: map[string]any{
+			text: "Hello world", link: "https://example.com/docs", num: 5.0, day: "2026-06-10",
+			check: true, single: "alpha", multi: []any{"a,b", "c"}, user: e.owner.UserID,
+		}})
+		e.issue("Second", IssueInput{Priority: ptr("low"), StatusID: ptr(e.p.status("Todo")), Fields: map[string]any{
+			text: "Goodbye", link: "https://other.test", num: 12.0, day: "2026-06-20",
+			check: false, single: "beta", multi: []any{"c"}, user: viewer.UserID,
+		}})
+		e.issue("Third", IssueInput{Priority: ptr("urgent"), StatusID: ptr(e.p.status("Done"))})
+		must(e.CreateIssue(ctx, e.owner, other.ID, IssueInput{Title: ptr("Other"), Fields: map[string]any{otherField: "yes"}}))(t)
+		must(e.CreateIssue(ctx, e.owner, hidden.ID, IssueInput{Title: ptr("Hidden"), Fields: map[string]any{hiddenField: "secret"}}))(t)
+
+		for i, tc := range []struct {
+			actor Actor
+			in    IssueFilter
+			want  string
+		}{
+			{e.owner, IssueFilter{ProjectID: []string{e.p.ID}, Priority: []string{"high", "urgent"}}, "1 3"},
+			{e.owner, IssueFilter{ProjectID: []string{e.p.ID}, Priority: []string{"!low", "urgent"}}, "1"},
+			{e.owner, IssueFilter{ProjectID: []string{e.p.ID}, Category: []string{"in_progress", "done"}}, "1 3"},
+			{e.owner, IssueFilter{ProjectID: []string{e.p.ID}, Fields: map[string]string{text: "hello"}}, "1"},
+			{e.owner, IssueFilter{ProjectID: []string{e.p.ID}, Fields: map[string]string{text: "!hello"}}, "2 3"},
+			{e.owner, IssueFilter{ProjectID: []string{e.p.ID}, Fields: map[string]string{link: "EXAMPLE.COM"}}, "1"},
+			{e.owner, IssueFilter{ProjectID: []string{e.p.ID}, Fields: map[string]string{num: "5,12"}}, "1 2"},
+			{e.owner, IssueFilter{ProjectID: []string{e.p.ID}, FieldFrom: map[string]string{num: "10"}}, "2"},
+			{e.owner, IssueFilter{ProjectID: []string{e.p.ID}, FieldTo: map[string]string{num: "5"}}, "1"},
+			{e.owner, IssueFilter{ProjectID: []string{e.p.ID}, Fields: map[string]string{day: "2026-06-10"}}, "1"},
+			{e.owner, IssueFilter{ProjectID: []string{e.p.ID}, FieldFrom: map[string]string{day: "2026-06-15"}}, "2"},
+			{e.owner, IssueFilter{ProjectID: []string{e.p.ID}, FieldTo: map[string]string{day: "2026-06-10"}}, "1"},
+			{e.owner, IssueFilter{ProjectID: []string{e.p.ID}, Fields: map[string]string{check: "true"}}, "1"},
+			{e.owner, IssueFilter{ProjectID: []string{e.p.ID}, Fields: map[string]string{check: "false"}}, "2 3"},
+			{e.owner, IssueFilter{ProjectID: []string{e.p.ID}, Fields: map[string]string{single: "alpha"}}, "1"},
+			{e.owner, IssueFilter{ProjectID: []string{e.p.ID}, Fields: map[string]string{single: "!alpha"}}, "2 3"},
+			{e.owner, IssueFilter{ProjectID: []string{e.p.ID}, Fields: map[string]string{multi: `a\,b`}}, "1"},
+			{e.owner, IssueFilter{ProjectID: []string{e.p.ID}, Fields: map[string]string{multi: "!c"}}, "3"},
+			{e.owner, IssueFilter{ProjectID: []string{e.p.ID}, Fields: map[string]string{user: "me"}}, "1"},
+			{e.owner, IssueFilter{ProjectID: []string{e.p.ID}, Fields: map[string]string{user: "!me"}}, "2 3"},
+			{e.owner, IssueFilter{ProjectID: []string{e.p.ID}, Fields: map[string]string{user: e.owner.UserID + "," + viewer.UserID}}, "1 2"},
+			{e.owner, IssueFilter{ProjectID: []string{e.p.ID}, FieldEmpty: map[string]string{text: "true"}}, "3"},
+			{e.owner, IssueFilter{ProjectID: []string{e.p.ID}, FieldEmpty: map[string]string{text: "false"}}, "1 2"},
+			{e.owner, IssueFilter{ProjectID: []string{e.p.ID}, FieldEmpty: map[string]string{user: "true"}}, "3"},
+			{e.owner, IssueFilter{ProjectID: []string{e.p.ID}, FieldEmpty: map[string]string{day: "false"}}, "1 2"},
+			// A field from another project matches nothing inside e.p (visible or hidden).
+			{e.owner, IssueFilter{ProjectID: []string{e.p.ID}, Fields: map[string]string{otherField: "yes"}}, ""},
+			{viewer, IssueFilter{Fields: map[string]string{hiddenField: "secret"}}, ""},
+		} {
+			got, err := e.Issues(ctx, tc.actor, e.ws.ID, tc.in)
+			if err != nil {
+				t.Errorf("case %d: %v", i, err)
+				continue
+			}
+			var numbers []string
+			for _, is := range got.Items {
+				numbers = append(numbers, fmt.Sprint(is.Number))
+			}
+			if s := strings.Join(numbers, " "); s != tc.want {
+				t.Errorf("case %d found %q, want %q", i, s, tc.want)
+			}
+		}
+		for _, bad := range []IssueFilter{
+			{Category: []string{"nope"}},
+			{Priority: []string{"critical"}},
+			{AgentState: []string{"sleeping"}},
+			{FieldEmpty: map[string]string{text: "maybe"}},
+		} {
+			if _, err := e.Issues(ctx, e.owner, e.ws.ID, bad); err == nil {
+				t.Errorf("expected error for %+v", bad)
+			}
+		}
+	})
+}
+
 // A request that is given up leaves nothing behind.
 func TestCancelled(t *testing.T) {
 	each(t, func(t *testing.T, e *env) {

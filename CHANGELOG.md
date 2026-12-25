@@ -8,6 +8,8 @@ All notable changes are listed here. The format follows
 
 ### Added
 
+- Agents mark their own unread notifications as read with `mark_notifications_read` (scope `write`, `ids` or `all: true`), never reaching a person's,
+  another agent's, or another program name's notifications.
 - Agents add pictures and other files with `prepare_upload`. It gives an address for one upload that works for ten minutes, and the agent sends
   the file there with `curl`, without its key. The answer has the Markdown that shows the picture in a text.
 - `get_file` gives a one-use download link valid for ten minutes for files it cannot show inline, with a `curl` command that saves the file without
@@ -19,6 +21,10 @@ All notable changes are listed here. The format follows
 
 ### Changed
 
+- `search`, `get_release`, `list_tasks`, `list_task_comments`, `list_page_comments`, `list_task_activity`, `list_activity` and `list_notifications`
+  report `cut` with the next `offset`, `before` or `list_tasks` call when truncated; `search`, `list_task_comments` and `list_page_comments` accept `limit` and `offset`.
+- `list_tasks` accepts arrays and a leading `!` to exclude values on its list filters, adds `agent_state`, and filters by `custom_fields` by name or ID
+  (including `null` for empty and `{from, to, empty}`).
 - "Add file" on a wiki page puts pictures into the text. The list of files below a page or an issue has only those that the text does not show;
   on a page, pictures in it are shown and can be put into the text.
 
