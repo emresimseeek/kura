@@ -48,6 +48,7 @@ type Options struct {
 	DiskInterval      time.Duration
 	FreeCheckInterval time.Duration
 	Statfs            func(path string) (freeBytes, totalBytes uint64, err error)
+	Ready             chan struct{} // closed once the unix socket is listening
 }
 
 // Worker accepts build commands from the paired runner over a unix socket.
@@ -59,6 +60,7 @@ type Worker struct {
 	version string
 	log     *slog.Logger
 	now     func() time.Time
+	ready   chan struct{}
 
 	mu                sync.Mutex
 	active            map[string]*activeRun
@@ -220,6 +222,7 @@ func New(opts Options) (*Worker, error) {
 		waitDelay:         defaultStopGrace,
 		sizeFn:            dirSizeCtx,
 		statfsFn:          statfsFn,
+		ready:             opts.Ready,
 	}
 	w.diskMeta = w.loadDiskState()
 	return w, nil
@@ -246,6 +249,9 @@ func (w *Worker) Run(ctx context.Context) error {
 		ln.Close()
 		os.Remove(w.sock)
 		return err
+	}
+	if w.ready != nil {
+		close(w.ready)
 	}
 	defer func() {
 		ln.Close()

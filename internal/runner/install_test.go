@@ -212,7 +212,7 @@ func TestInstallAntigravityChecksSHA512MuslAndVersion(t *testing.T) {
 
 	var srv *httptest.Server
 	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
+		switch r.URL.EscapedPath() {
 		case "/agy/manifests/linux_arm64.json":
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"version": "1.6.4",
@@ -284,7 +284,7 @@ func TestInstallOpenCodeVerifiesSRIIntegrityAndBaseline(t *testing.T) {
 
 	var srv *httptest.Server
 	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
+		switch r.URL.EscapedPath() {
 		case "/opencode/latest":
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"version":  "2.6.7",

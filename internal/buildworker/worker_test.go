@@ -14,7 +14,8 @@ import (
 func TestWorkerHealthRunAndSyncBack(t *testing.T) {
 	dir := t.TempDir()
 	sock := shortSockPath(t)
-	w, err := New(Options{Dir: filepath.Join(dir, "work"), Socket: sock, Version: "test"})
+	ready := make(chan struct{})
+	w, err := New(Options{Dir: filepath.Join(dir, "work"), Socket: sock, Version: "test", Ready: ready})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -22,15 +23,9 @@ func TestWorkerHealthRunAndSyncBack(t *testing.T) {
 	defer cancel()
 	done := make(chan error, 1)
 	go func() { done <- w.Run(ctx) }()
+	<-ready
 
-	// Wait until socket exists by polling dial cleanly.
-	var conn net.Conn
-	for range 200 {
-		conn, err = net.Dial("unix", sock)
-		if err == nil {
-			break
-		}
-	}
+	conn, err := net.Dial("unix", sock)
 	if err != nil {
 		t.Fatalf("dial worker: %v", err)
 	}

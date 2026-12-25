@@ -25,16 +25,11 @@ func shortSockPath(t *testing.T) string {
 
 func dialWorker(t *testing.T, sock string) net.Conn {
 	t.Helper()
-	var err error
-	for range 500 {
-		var conn net.Conn
-		conn, err = net.Dial("unix", sock)
-		if err == nil {
-			return conn
-		}
+	conn, err := net.Dial("unix", sock)
+	if err != nil {
+		t.Fatalf("dial worker %s: %v", sock, err)
 	}
-	t.Fatalf("dial worker %s: %v", sock, err)
-	return nil
+	return conn
 }
 
 func makeFile(t *testing.T, path string, size int) {
@@ -297,6 +292,7 @@ func TestLowFreeSpaceStopsRunAndRemovesCopy(t *testing.T) {
 	freeGB.Store(20 << 30)
 	var watchMarker atomic.Pointer[string]
 
+	ready := make(chan struct{})
 	w, err := New(Options{
 		Dir:               dir,
 		Socket:            sock,
@@ -304,6 +300,7 @@ func TestLowFreeSpaceStopsRunAndRemovesCopy(t *testing.T) {
 		MinFreeGB:         5,
 		FreeCheckInterval: 5 * time.Millisecond,
 		DiskInterval:      time.Hour,
+		Ready:             ready,
 		Statfs: func(string) (uint64, uint64, error) {
 			if mp := watchMarker.Load(); mp != nil && pathExists(*mp) {
 				return 1 << 30, 50 << 30, nil
@@ -318,6 +315,7 @@ func TestLowFreeSpaceStopsRunAndRemovesCopy(t *testing.T) {
 	defer cancel()
 	done := make(chan error, 1)
 	go func() { done <- w.Run(ctx) }()
+	<-ready
 
 	// Pre-run low space fails before running command with clear error.
 	freeGB.Store(2 << 30)
@@ -381,12 +379,14 @@ func TestDoubleLimitStopsRunningBuild(t *testing.T) {
 	sock := shortSockPath(t)
 	var wRef atomic.Pointer[Worker]
 	marker := filepath.Join(dir, "builds", "KUR-BIG", "started.flag")
+	ready := make(chan struct{})
 	w, err := New(Options{
 		Dir:               dir,
 		Socket:            sock,
 		BuildDiskLimitGB:  1,
 		FreeCheckInterval: 5 * time.Millisecond,
 		DiskInterval:      time.Hour,
+		Ready:             ready,
 		Statfs: func(string) (uint64, uint64, error) {
 			if wp := wRef.Load(); wp != nil && pathExists(marker) {
 				wp.diskUsed.Store((2 << 30) + 1)
@@ -402,6 +402,7 @@ func TestDoubleLimitStopsRunningBuild(t *testing.T) {
 	defer cancel()
 	done := make(chan error, 1)
 	go func() { done <- w.Run(ctx) }()
+	<-ready
 
 	conn := dialWorker(t, sock)
 	_ = buildproto.WriteFrame(conn, buildproto.WorkerMsg{
@@ -437,10 +438,12 @@ func TestDoubleLimitStopsRunningBuild(t *testing.T) {
 func TestMissingCopyReturnsNeedFull(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "work")
 	sock := shortSockPath(t)
+	ready := make(chan struct{})
 	w, err := New(Options{
 		Dir:          dir,
 		Socket:       sock,
 		DiskInterval: time.Hour,
+		Ready:        ready,
 		Statfs:       func(string) (uint64, uint64, error) { return 20 << 30, 50 << 30, nil },
 	})
 	if err != nil {
@@ -450,6 +453,7 @@ func TestMissingCopyReturnsNeedFull(t *testing.T) {
 	defer cancel()
 	done := make(chan error, 1)
 	go func() { done <- w.Run(ctx) }()
+	<-ready
 
 	conn := dialWorker(t, sock)
 	_ = buildproto.WriteFrame(conn, buildproto.WorkerMsg{
@@ -583,12 +587,14 @@ func TestCleanFreeBelowLimitWithEnoughFreeSpaceRemovesNothing(t *testing.T) {
 func TestRefusedLowSpaceRunSendsErrorWhileSyncFramesArrive(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "work")
 	sock := shortSockPath(t)
+	ready := make(chan struct{})
 	w, err := New(Options{
 		Dir:              dir,
 		Socket:           sock,
 		BuildDiskLimitGB: 15,
 		MinFreeGB:        5,
 		DiskInterval:     time.Hour,
+		Ready:            ready,
 		Statfs:           func(string) (uint64, uint64, error) { return 1 << 30, 50 << 30, nil },
 	})
 	if err != nil {
@@ -598,6 +604,7 @@ func TestRefusedLowSpaceRunSendsErrorWhileSyncFramesArrive(t *testing.T) {
 	defer cancel()
 	done := make(chan error, 1)
 	go func() { done <- w.Run(ctx) }()
+	<-ready
 
 	conn := dialWorker(t, sock)
 	_ = buildproto.WriteFrame(conn, buildproto.WorkerMsg{

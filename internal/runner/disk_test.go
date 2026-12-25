@@ -287,6 +287,9 @@ func TestNeedFullTriggersExactlyOneFullSyncAndDoubleNeedFullFails(t *testing.T) 
 	if out, err := exec.Command("git", "init", "--bare", repoPath).CombinedOutput(); err != nil {
 		t.Fatalf("git init --bare: %v: %s", err, out)
 	}
+	if err := os.MkdirAll(filepath.Join(rm.WorkDir, "KUR-NF"), 0o700); err != nil {
+		t.Fatal(err)
+	}
 	if err := rm.WriteBuildFile("KUR-NF", buildproto.FileEntry{Path: "a.go", Mode: "100644"}, []byte("package a\n")); err != nil {
 		t.Fatal(err)
 	}
