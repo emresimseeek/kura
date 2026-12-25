@@ -47,13 +47,13 @@ type Issue struct {
 	ClaimedAt      *int64  `db:"claimed_at" json:"-"`
 	ClaimedKeyID   *string `db:"claimed_key_id" json:"-"`
 	CreatedByJobID *string `db:"created_by_job_id" json:"-"`
-	Rank         string  `db:"rank" json:"rank"`
-	Revision     int64   `db:"revision" json:"revision"`
-	ResolvedAt   *int64  `db:"resolved_at" json:"resolved_at"`
-	ArchivedAt   *int64  `db:"archived_at" json:"archived_at"`
-	DeletedAt    *int64  `db:"deleted_at" json:"deleted_at"`
-	CreatedAt    int64   `db:"created_at" json:"created_at"`
-	UpdatedAt    int64   `db:"updated_at" json:"updated_at"`
+	Rank           string  `db:"rank" json:"rank"`
+	Revision       int64   `db:"revision" json:"revision"`
+	ResolvedAt     *int64  `db:"resolved_at" json:"resolved_at"`
+	ArchivedAt     *int64  `db:"archived_at" json:"archived_at"`
+	DeletedAt      *int64  `db:"deleted_at" json:"deleted_at"`
+	CreatedAt      int64   `db:"created_at" json:"created_at"`
+	UpdatedAt      int64   `db:"updated_at" json:"updated_at"`
 
 	LabelsRaw        string         `db:"labels_raw" json:"-"`
 	LabelIDs         []string       `db:"-" json:"label_ids"`

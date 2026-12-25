@@ -116,20 +116,20 @@ type StopItem struct {
 
 // Job is one piece of work handed out by the server.
 type Job struct {
-	ID           string     `json:"id"`
-	Attempt      int        `json:"attempt"`
-	Reason       string     `json:"reason"`
-	Key          string     `json:"key"`
-	MCPURL       string     `json:"mcp_url"`
-	Issue        JobIssue   `json:"issue"`
-	Project      JobProject `json:"project"`
-	Agent        JobAgent   `json:"agent"`
-	Program      string     `json:"program"`
-	Model        string     `json:"model"`
-	Effort       string     `json:"effort"`
-	Instructions string     `json:"instructions"`
-	Prompt       string     `json:"prompt"`
-	Session      string     `json:"session"`
+	ID           string      `json:"id"`
+	Attempt      int         `json:"attempt"`
+	Reason       string      `json:"reason"`
+	Key          string      `json:"key"`
+	MCPURL       string      `json:"mcp_url"`
+	Issue        JobIssue    `json:"issue"`
+	Project      JobProject  `json:"project"`
+	Agent        JobAgent    `json:"agent"`
+	Program      string      `json:"program"`
+	Model        string      `json:"model"`
+	Effort       string      `json:"effort"`
+	Instructions string      `json:"instructions"`
+	Prompt       string      `json:"prompt"`
+	Session      string      `json:"session"`
 	Minutes      int         `json:"minutes"`
 	Repo         *JobRepo    `json:"repo"`
 	MCPServers   []MCPServer `json:"mcp_servers,omitempty"`

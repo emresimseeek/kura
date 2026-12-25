@@ -353,7 +353,7 @@ type claudeSession struct {
 	secrets      []string
 	mcpNames     map[string]bool
 	maxLineBytes int
-	finishGrace   time.Duration
+	finishGrace  time.Duration
 
 	id          atomic.Value // string
 	events      chan Event

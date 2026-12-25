@@ -344,11 +344,11 @@ func startACP(ctx context.Context, spec Spec, cfg acpConfig) (Session, error) {
 		cfg:          cfg,
 		proc:         proc,
 		ctx:          ctx,
-		spec:          spec,
-		internet:      normalizeInternet(spec.Internet),
-		extMCP:        externalMCPServers(spec),
-		secrets:       specSecrets(spec),
-		maxLineBytes:  cfg.maxLineBytes,
+		spec:         spec,
+		internet:     normalizeInternet(spec.Internet),
+		extMCP:       externalMCPServers(spec),
+		secrets:      specSecrets(spec),
+		maxLineBytes: cfg.maxLineBytes,
 		workDir:      resolveCanonicalDir(spec.Dir),
 		events:       make(chan Event, 128),
 		abortEvents:  make(chan struct{}),
@@ -376,17 +376,17 @@ type acpConfigOption struct {
 }
 
 type acpSession struct {
-	cfg          acpConfig
-	proc         *Process
-	ctx          context.Context
+	cfg           acpConfig
+	proc          *Process
+	ctx           context.Context
 	spec          Spec
 	internet      string
 	extMCP        []MCPServer
 	secrets       []string
 	allowedExtMCP map[string]bool
 	maxLineBytes  int
-	workDir      string
-	rpc          *rpcClient
+	workDir       string
+	rpc           *rpcClient
 
 	id              atomic.Value // string
 	suppressUpdates atomic.Bool

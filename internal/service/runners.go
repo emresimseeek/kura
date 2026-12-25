@@ -464,20 +464,20 @@ type RunnerJobRepo struct {
 }
 
 type RunnerJob struct {
-	ID           string           `json:"id"`
-	Attempt      int64            `json:"attempt"`
-	Reason       string           `json:"reason"`
-	Key          string           `json:"key"`
-	MCPURL       string           `json:"mcp_url"`
-	Issue        RunnerJobIssue   `json:"issue"`
-	Project      RunnerJobProject `json:"project"`
-	Agent        RunnerJobAgent   `json:"agent"`
-	Program      string           `json:"program"`
-	Model        string           `json:"model"`
-	Effort       string           `json:"effort"`
-	Instructions string           `json:"instructions"`
-	Prompt       string           `json:"prompt"`
-	Session      string           `json:"session"`
+	ID           string            `json:"id"`
+	Attempt      int64             `json:"attempt"`
+	Reason       string            `json:"reason"`
+	Key          string            `json:"key"`
+	MCPURL       string            `json:"mcp_url"`
+	Issue        RunnerJobIssue    `json:"issue"`
+	Project      RunnerJobProject  `json:"project"`
+	Agent        RunnerJobAgent    `json:"agent"`
+	Program      string            `json:"program"`
+	Model        string            `json:"model"`
+	Effort       string            `json:"effort"`
+	Instructions string            `json:"instructions"`
+	Prompt       string            `json:"prompt"`
+	Session      string            `json:"session"`
 	Minutes      int64             `json:"minutes"`
 	Repo         *RunnerJobRepo    `json:"repo"`
 	MCPServers   []RunnerMCPServer `json:"mcp_servers,omitempty"`
