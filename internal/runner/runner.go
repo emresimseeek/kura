@@ -1099,8 +1099,56 @@ func (r *Runner) saveWorktreeRecord(rec worktreeRecord) {
 		if rec.RemoteOID == "" {
 			rec.RemoteOID = prev.RemoteOID
 		}
+		if rec.MergeSecondParent == "" && len(rec.ConflictFiles) == 0 {
+			rec.MergeSecondParent = prev.MergeSecondParent
+			rec.ConflictFiles = slices.Clone(prev.ConflictFiles)
+		}
 	}
 	r.worktrees[rec.IssueKey] = rec
+	if err := saveWorktrees(r.stateDir, r.worktrees); err != nil {
+		r.log.Warn("could not save worktree index", "err", err)
+	}
+}
+
+func (r *Runner) worktreeConflicts(issueKey string) (string, []string) {
+	r.wtMu.Lock()
+	defer r.wtMu.Unlock()
+	rec, ok := r.worktrees[issueKey]
+	if !ok {
+		return "", nil
+	}
+	return rec.MergeSecondParent, slices.Clone(rec.ConflictFiles)
+}
+
+func (r *Runner) setWorktreeConflicts(issueKey string, job Job, secondParent string, files []string) {
+	r.wtMu.Lock()
+	defer r.wtMu.Unlock()
+	rec := r.worktrees[issueKey]
+	rec.IssueKey = issueKey
+	if job.Repo != nil {
+		rec.RepoName = job.Repo.Name
+		rec.Branch = job.Repo.Branch
+		rec.DefaultBranch = job.Repo.DefaultBranch
+	}
+	rec.LastJobID = job.ID
+	rec.MergeSecondParent = secondParent
+	rec.ConflictFiles = slices.Clone(files)
+	r.worktrees[issueKey] = rec
+	if err := saveWorktrees(r.stateDir, r.worktrees); err != nil {
+		r.log.Warn("could not save worktree index", "err", err)
+	}
+}
+
+func (r *Runner) clearWorktreeConflicts(issueKey string) {
+	r.wtMu.Lock()
+	defer r.wtMu.Unlock()
+	rec, ok := r.worktrees[issueKey]
+	if !ok || (rec.MergeSecondParent == "" && len(rec.ConflictFiles) == 0) {
+		return
+	}
+	rec.MergeSecondParent = ""
+	rec.ConflictFiles = nil
+	r.worktrees[issueKey] = rec
 	if err := saveWorktrees(r.stateDir, r.worktrees); err != nil {
 		r.log.Warn("could not save worktree index", "err", err)
 	}

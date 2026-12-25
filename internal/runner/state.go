@@ -14,44 +14,44 @@ var safeJobIDRe = regexp.MustCompile(`^[A-Za-z0-9._-]{1,128}$`)
 // jobState persists durable non-secret state for one job across restarts.
 // Runner tokens, API keys, and git tokens are never stored here.
 type jobState struct {
-	JobID             string      `json:"job_id"`
-	Attempt           int         `json:"attempt"`
-	IssueKey          string      `json:"issue_key"`
-	RepoName          string      `json:"repo_name,omitempty"`
-	CloneURL          string      `json:"clone_url,omitempty"`
-	DefaultBranch     string      `json:"default_branch,omitempty"`
-	Branch            string      `json:"branch,omitempty"`
-	BaseOID           string      `json:"base_oid,omitempty"`
-	RemoteOID         string      `json:"remote_oid,omitempty"`
-	LastPushedOID     string      `json:"last_pushed_oid,omitempty"`
-	PRNumber          int         `json:"pr_number,omitempty"`
-	PRURL             string      `json:"pr_url,omitempty"`
-	Session           string      `json:"session,omitempty"`
-	SessionSynced     string      `json:"session_synced,omitempty"`
-	LastAgentText     string      `json:"last_agent_text,omitempty"`
-	MergeSecondParent string      `json:"merge_second_parent,omitempty"`
-	ConflictFiles     []string    `json:"conflict_files,omitempty"`
-	NextSeq           int64       `json:"next_seq"`
-	SentInputs        []string    `json:"sent_inputs,omitempty"`
-	DeliveredInputs   []string    `json:"delivered_inputs,omitempty"`
-	PendingInputsAck  []string    `json:"pending_inputs_ack,omitempty"`
-	PendingEnd        *EndRequest `json:"pending_end,omitempty"`
-	MinimalEndTried   bool        `json:"minimal_end_tried,omitempty"`
-	UpdatedAt         int64       `json:"updated_at"`
-	FinishedAt        int64       `json:"finished_at,omitempty"`
+	JobID            string      `json:"job_id"`
+	Attempt          int         `json:"attempt"`
+	IssueKey         string      `json:"issue_key"`
+	RepoName         string      `json:"repo_name,omitempty"`
+	CloneURL         string      `json:"clone_url,omitempty"`
+	DefaultBranch    string      `json:"default_branch,omitempty"`
+	Branch           string      `json:"branch,omitempty"`
+	BaseOID          string      `json:"base_oid,omitempty"`
+	RemoteOID        string      `json:"remote_oid,omitempty"`
+	LastPushedOID    string      `json:"last_pushed_oid,omitempty"`
+	PRNumber         int         `json:"pr_number,omitempty"`
+	PRURL            string      `json:"pr_url,omitempty"`
+	Session          string      `json:"session,omitempty"`
+	SessionSynced    string      `json:"session_synced,omitempty"`
+	LastAgentText    string      `json:"last_agent_text,omitempty"`
+	NextSeq          int64       `json:"next_seq"`
+	SentInputs       []string    `json:"sent_inputs,omitempty"`
+	DeliveredInputs  []string    `json:"delivered_inputs,omitempty"`
+	PendingInputsAck []string    `json:"pending_inputs_ack,omitempty"`
+	PendingEnd       *EndRequest `json:"pending_end,omitempty"`
+	MinimalEndTried  bool        `json:"minimal_end_tried,omitempty"`
+	UpdatedAt        int64       `json:"updated_at"`
+	FinishedAt       int64       `json:"finished_at,omitempty"`
 }
 
-// worktreeRecord tracks a finished issue's worktree for delayed and disk-limit cleanup.
+// worktreeRecord tracks a working copy across jobs for merge conflict state and cleanup.
 type worktreeRecord struct {
-	IssueKey       string `json:"issue_key"`
-	RepoName       string `json:"repo_name"`
-	Branch         string `json:"branch"`
-	DefaultBranch  string `json:"default_branch"`
-	BaseOID        string `json:"base_oid,omitempty"`
-	RemoteOID      string `json:"remote_oid,omitempty"`
-	LastJobID      string `json:"last_job_id,omitempty"`
-	FinishedAt     int64  `json:"finished_at"`
-	UnpushedReason string `json:"unpushed_reason,omitempty"`
+	IssueKey          string   `json:"issue_key"`
+	RepoName          string   `json:"repo_name"`
+	Branch            string   `json:"branch"`
+	DefaultBranch     string   `json:"default_branch"`
+	BaseOID           string   `json:"base_oid,omitempty"`
+	RemoteOID         string   `json:"remote_oid,omitempty"`
+	MergeSecondParent string   `json:"merge_second_parent,omitempty"`
+	ConflictFiles     []string `json:"conflict_files,omitempty"`
+	LastJobID         string   `json:"last_job_id,omitempty"`
+	FinishedAt        int64    `json:"finished_at"`
+	UnpushedReason    string   `json:"unpushed_reason,omitempty"`
 }
 
 func validateJobID(id string) error {

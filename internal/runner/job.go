@@ -27,10 +27,8 @@ const (
 )
 
 type queuedInput struct {
-	id            string
-	text          string
-	sentAt        time.Time
-	sentAfterTurn int
+	id   string
+	text string
 }
 
 type runningJob struct {
@@ -49,11 +47,10 @@ type runningJob struct {
 	reason   stopReason
 	stopText string
 
-	stateMu      sync.Mutex
-	queuedInputs []queuedInput
-	turnsSeen    int
-	afterTurn    bool
-	finishing    bool
+	stateMu            sync.Mutex
+	queuedInputs       []queuedInput
+	finishing          bool
+	deferredDefaultOID string
 
 	inboxMu sync.Mutex
 	inbox   []InputItem
@@ -70,10 +67,6 @@ func jobIssueLockKey(job Job) string {
 		return job.Issue.Key
 	}
 	return "id:" + job.ID
-}
-
-func isACPProgram(name string) bool {
-	return name == program.Antigravity || name == program.OpenCode
 }
 
 func newRunningJob(r *Runner, job Job, prog program.Program) (*runningJob, error) {
@@ -387,61 +380,19 @@ func (j *runningJob) markInputSent(id string) {
 	_ = j.saveState()
 }
 
-func (j *runningJob) ackQueuedBeforeTurn(curTurn int) {
-	var ids []string
+func (j *runningJob) handleInputRead(body string) {
+	var ackID string
 	j.stateMu.Lock()
-	var remain []queuedInput
-	for _, qi := range j.queuedInputs {
-		if qi.sentAfterTurn < curTurn {
-			ids = append(ids, qi.id)
-		} else {
-			remain = append(remain, qi)
+	for i, qi := range j.queuedInputs {
+		if qi.text == body || j.redactor.Scrub(qi.text) == body {
+			ackID = qi.id
+			j.queuedInputs = append(j.queuedInputs[:i], j.queuedInputs[i+1:]...)
+			break
 		}
 	}
-	j.queuedInputs = remain
 	j.stateMu.Unlock()
-	for _, id := range ids {
-		j.markInputDelivered(id)
-	}
-}
-
-func (j *runningJob) ackQueuedACP(turnAt time.Time) {
-	var ids []string
-	j.stateMu.Lock()
-	var remain []queuedInput
-	for _, qi := range j.queuedInputs {
-		if !turnAt.Before(qi.sentAt) {
-			ids = append(ids, qi.id)
-		} else {
-			remain = append(remain, qi)
-		}
-	}
-	j.queuedInputs = remain
-	j.stateMu.Unlock()
-	for _, id := range ids {
-		j.markInputDelivered(id)
-	}
-}
-
-func (j *runningJob) ackQueuedAtEnd(undelivered []string) {
-	counts := make(map[string]int, len(undelivered))
-	for _, txt := range undelivered {
-		counts[txt]++
-	}
-	var ackIDs []string
-	j.stateMu.Lock()
-	queued := j.queuedInputs
-	j.queuedInputs = nil
-	j.stateMu.Unlock()
-	for _, qi := range queued {
-		if counts[qi.text] > 0 {
-			counts[qi.text]--
-			continue
-		}
-		ackIDs = append(ackIDs, qi.id)
-	}
-	for _, id := range ackIDs {
-		j.markInputDelivered(id)
+	if ackID != "" {
+		j.markInputDelivered(ackID)
 	}
 }
 
@@ -591,8 +542,8 @@ func (j *runningJob) execute(jobDir string) (EndRequest, bool) {
 
 	j.stateMu.Lock()
 	resumeID := j.state.Session
-	conflicts := slices.Clone(j.state.ConflictFiles)
 	j.stateMu.Unlock()
+	_, conflicts := j.runner.worktreeConflicts(j.job.Issue.Key)
 
 	prompt := j.job.Prompt
 	if len(conflicts) > 0 {
@@ -672,9 +623,7 @@ func (j *runningJob) execute(jobDir string) (EndRequest, bool) {
 					}
 					// ErrRemoteMoved and transient push failures during a job do not stop it.
 				}
-				if ev.Failed {
-					startFinish()
-				} else if !j.hasInbox() && !j.hasQueuedInputs() {
+				if !ev.More && (ev.Failed || (!j.hasInbox() && !j.hasQueuedInputs())) {
 					startFinish()
 				}
 			}
@@ -730,9 +679,7 @@ func (j *runningJob) execute(jobDir string) (EndRequest, bool) {
 		return EndRequest{Attempt: j.job.Attempt, Outcome: OutcomeStopped, Detail: detail, Usage: res.Usage}, false
 	}
 
-	// Acknowledge any now=false inputs accepted during the session that were not reported Undelivered.
-	j.ackQueuedAtEnd(res.Undelivered)
-
+	// Unread queued inputs stay unacknowledged so the server hands them to the next job.
 	// Final commit + push + PR check (with one integrate-and-retry if remote moved).
 	if j.job.Repo != nil {
 		if err := j.commitAndMaybePush(true); err != nil {
@@ -770,10 +717,7 @@ func (j *runningJob) commitLocalOnStop() {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
-	j.stateMu.Lock()
-	secondParent := j.state.MergeSecondParent
-	conflicts := slices.Clone(j.state.ConflictFiles)
-	j.stateMu.Unlock()
+	secondParent, conflicts := j.runner.worktreeConflicts(j.job.Issue.Key)
 
 	msg := repo.FormatCommitMessage(j.textBuf.TakeTurnText(), j.job.Issue.Key, j.job.Issue.Title)
 	authorName := j.job.Agent.GitName
@@ -798,16 +742,8 @@ func (j *runningJob) commitLocalOnStop() {
 		return
 	}
 	if com.Committed {
-		j.stateMu.Lock()
-		j.state.MergeSecondParent = ""
-		j.state.ConflictFiles = nil
-		j.stateMu.Unlock()
-		_ = j.saveState()
-		short := com.HeadOID
-		if len(short) > 7 {
-			short = short[:7]
-		}
-		j.recordStep(StepStatus, "Committed "+short, msg, j.runner.now(), 0)
+		j.runner.clearWorktreeConflicts(j.job.Issue.Key)
+		j.recordStep(StepStatus, "Committed "+shortOID(com.HeadOID), msg, j.runner.now(), 0)
 	}
 }
 
@@ -829,34 +765,17 @@ func (j *runningJob) stoppedEndWithUsage(reason stopReason, detail string, usage
 }
 
 func (j *runningJob) handleEvent(ev program.Event) {
-	if ev.Kind == program.Text {
-		j.stateMu.Lock()
-		if j.afterTurn {
-			j.afterTurn = false
-			curTurn := j.turnsSeen
-			j.stateMu.Unlock()
-			j.ackQueuedBeforeTurn(curTurn)
-		} else {
-			j.stateMu.Unlock()
-		}
+	switch ev.Kind {
+	case program.Text:
 		j.emitTextChunks(j.textBuf.Add(ev.Title, ev.Body, ev.At, ev.Part))
+		return
+	case program.InputRead:
+		j.handleInputRead(ev.Body)
 		return
 	}
 
 	// Non-text event closes any open streaming text message before recording this step.
 	j.emitTextChunks(j.textBuf.FlushAll())
-
-	if ev.Kind == program.Tool || ev.Kind == program.ToolResult {
-		j.stateMu.Lock()
-		if j.afterTurn {
-			j.afterTurn = false
-			curTurn := j.turnsSeen
-			j.stateMu.Unlock()
-			j.ackQueuedBeforeTurn(curTurn)
-		} else {
-			j.stateMu.Unlock()
-		}
-	}
 
 	switch ev.Kind {
 	case program.Tool:
@@ -868,17 +787,6 @@ func (j *runningJob) handleEvent(ev program.Event) {
 	case program.Problem:
 		j.recordStep(StepError, ev.Title, ev.Body, ev.At, 0)
 	case program.Turn:
-		j.stateMu.Lock()
-		j.turnsSeen++
-		j.afterTurn = true
-		j.stateMu.Unlock()
-		if !ev.Failed && isACPProgram(j.job.Program) {
-			turnAt := ev.At
-			if turnAt.IsZero() {
-				turnAt = j.runner.now()
-			}
-			j.ackQueuedACP(turnAt)
-		}
 		if ev.Failed {
 			j.recordStep(StepError, ev.Title, ev.Body, ev.At, ev.Took.Milliseconds())
 		}
@@ -893,10 +801,6 @@ func (j *runningJob) deliverPendingInputs(session program.Session) {
 		}
 		j.stateMu.Lock()
 		already := slices.Contains(j.state.DeliveredInputs, item.ID) || slices.Contains(j.state.SentInputs, item.ID)
-		sentForTurn := j.turnsSeen
-		if j.afterTurn && sentForTurn > 0 {
-			sentForTurn--
-		}
 		j.stateMu.Unlock()
 		if already {
 			continue
@@ -912,10 +816,8 @@ func (j *runningJob) deliverPendingInputs(session program.Session) {
 		} else {
 			j.stateMu.Lock()
 			j.queuedInputs = append(j.queuedInputs, queuedInput{
-				id:            item.ID,
-				text:          item.Text,
-				sentAt:        j.runner.now(),
-				sentAfterTurn: sentForTurn,
+				id:   item.ID,
+				text: item.Text,
 			})
 			j.stateMu.Unlock()
 		}
@@ -966,10 +868,31 @@ func (j *runningJob) prepareRepo() (string, error) {
 	}
 	j.stateMu.Unlock()
 
+	// While unresolved conflicts remain open for this issue, integrate nothing more;
+	// let the agent start with the conflict prompt and merge default later once resolved.
+	if _, openConflicts := j.runner.worktreeConflicts(j.job.Issue.Key); len(openConflicts) > 0 {
+		if j.job.Repo.MergeDefault && res.DefaultOID != "" {
+			j.stateMu.Lock()
+			j.deferredDefaultOID = res.DefaultOID
+			j.stateMu.Unlock()
+		}
+		_ = j.saveState()
+		return res.WorktreeDir, nil
+	}
+
 	if res.Reused && res.RemoteOID != "" {
 		if err := j.integrateTarget(res.RemoteOID, j.job.Repo.Branch, true); err != nil {
 			return "", err
 		}
+	}
+	if _, openConflicts := j.runner.worktreeConflicts(j.job.Issue.Key); len(openConflicts) > 0 {
+		if j.job.Repo.MergeDefault && res.DefaultOID != "" {
+			j.stateMu.Lock()
+			j.deferredDefaultOID = res.DefaultOID
+			j.stateMu.Unlock()
+		}
+		_ = j.saveState()
+		return res.WorktreeDir, nil
 	}
 	if j.job.Repo.MergeDefault && res.DefaultOID != "" {
 		if err := j.integrateTarget(res.DefaultOID, j.job.Repo.DefaultBranch, false); err != nil {
@@ -982,10 +905,7 @@ func (j *runningJob) prepareRepo() (string, error) {
 }
 
 func (j *runningJob) integrateTarget(targetOID, label string, isRemoteJobBranch bool) error {
-	j.stateMu.Lock()
-	secondParent := j.state.MergeSecondParent
-	conflicts := slices.Clone(j.state.ConflictFiles)
-	j.stateMu.Unlock()
+	secondParent, conflicts := j.runner.worktreeConflicts(j.job.Issue.Key)
 
 	authorName := j.job.Agent.GitName
 	if authorName == "" {
@@ -1007,24 +927,22 @@ func (j *runningJob) integrateTarget(targetOID, label string, isRemoteJobBranch 
 	if err != nil {
 		return err
 	}
-	j.stateMu.Lock()
 	if intRes.Conflicts {
-		j.state.MergeSecondParent = intRes.SecondParent
-		j.state.ConflictFiles = intRes.ConflictFiles
+		j.runner.setWorktreeConflicts(j.job.Issue.Key, j.job, intRes.SecondParent, intRes.ConflictFiles)
 	} else {
 		if intRes.ResolvedConflicts {
-			j.state.MergeSecondParent = ""
-			j.state.ConflictFiles = nil
+			j.runner.clearWorktreeConflicts(j.job.Issue.Key)
 		}
 		if isRemoteJobBranch {
+			j.stateMu.Lock()
 			j.state.RemoteOID = targetOID
 			if intRes.HeadOID == targetOID {
 				j.state.LastPushedOID = targetOID
 			}
+			j.stateMu.Unlock()
+			_ = j.saveState()
 		}
 	}
-	j.stateMu.Unlock()
-	_ = j.saveState()
 
 	if intRes.Conflicts {
 		j.recordStep(StepStatus, "Merge conflicts in "+label, strings.Join(intRes.ConflictFiles, ", "), j.runner.now(), 0)
@@ -1043,10 +961,7 @@ func (j *runningJob) commitAndMaybePush(isFinal bool) error {
 	answer := j.textBuf.TakeTurnText()
 	msg := repo.FormatCommitMessage(answer, j.job.Issue.Key, j.job.Issue.Title)
 
-	j.stateMu.Lock()
-	secondParent := j.state.MergeSecondParent
-	conflicts := slices.Clone(j.state.ConflictFiles)
-	j.stateMu.Unlock()
+	secondParent, conflicts := j.runner.worktreeConflicts(j.job.Issue.Key)
 
 	authorName := j.job.Agent.GitName
 	if authorName == "" {
@@ -1071,19 +986,31 @@ func (j *runningJob) commitAndMaybePush(isFinal bool) error {
 		return err
 	}
 	if committed.Committed {
-		j.stateMu.Lock()
-		j.state.MergeSecondParent = ""
-		j.state.ConflictFiles = nil
-		j.stateMu.Unlock()
-		_ = j.saveState()
+		j.runner.clearWorktreeConflicts(j.job.Issue.Key)
 		j.recordStep(StepStatus, "Committed "+shortOID(committed.HeadOID), msg, j.runner.now(), 0)
+	}
+	// If merge_default was deferred while conflicts were open, merge it now that they are resolved.
+	if isFinal {
+		j.stateMu.Lock()
+		defOID := j.deferredDefaultOID
+		if defOID != "" {
+			j.deferredDefaultOID = ""
+		}
+		j.stateMu.Unlock()
+		if defOID != "" {
+			if err := j.integrateTarget(defOID, j.job.Repo.DefaultBranch, false); err != nil {
+				return err
+			}
+			if _, open := j.runner.worktreeConflicts(j.job.Issue.Key); len(open) > 0 {
+				return fmt.Errorf("%w: %s", repo.ErrConflicts, strings.Join(open, ", "))
+			}
+		}
 	}
 	if j.job.Project.Rights == RightsLocal {
 		return nil
 	}
 	err = j.pushAndPR(isFinal)
 	if errors.Is(err, repo.ErrRemoteMoved) && isFinal {
-		// At job end, integrate the moved remote branch once and push once more.
 		return j.integrateAndRetryPush()
 	}
 	if errors.Is(err, repo.ErrRemoteMoved) && !isFinal {
@@ -1117,10 +1044,7 @@ func (j *runningJob) integrateAndRetryPush() error {
 	if err := j.integrateTarget(remoteOID, j.job.Repo.Branch, true); err != nil {
 		return err
 	}
-	j.stateMu.Lock()
-	conflicts := slices.Clone(j.state.ConflictFiles)
-	j.stateMu.Unlock()
-	if len(conflicts) > 0 {
+	if _, conflicts := j.runner.worktreeConflicts(j.job.Issue.Key); len(conflicts) > 0 {
 		return fmt.Errorf("%w: %s", repo.ErrConflicts, strings.Join(conflicts, ", "))
 	}
 	return j.pushAndPR(true)
@@ -1300,41 +1224,54 @@ func (j *runningJob) syncLoop() {
 		}
 	}()
 
+	var flushTimer *time.Timer
+	var flushTimerCh <-chan time.Time
+	stopFlushTimer := func() {
+		if flushTimer != nil {
+			flushTimer.Stop()
+			flushTimer = nil
+			flushTimerCh = nil
+		}
+	}
+	defer stopFlushTimer()
+
 	backoff := time.Duration(0)
 	for {
 		if j.ctx.Err() != nil {
 			return
 		}
 		if backoff > 0 {
+			stopFlushTimer()
 			if err := j.runner.sleepJitter(sleepCtx, backoff); err != nil {
 				return
 			}
-		} else if j.hasPendingSync() && j.spool.Len() < maxBatchSteps {
-			delay := j.runner.opts.StepFlushDelay
-			if delay > 0 && j.spool.Len() > 0 && !j.needsImmediateSync() {
-				timer := time.NewTimer(delay)
-				select {
-				case <-timer.C:
-				case <-j.syncWake:
-					timer.Stop()
-					if j.spool.Len() < maxBatchSteps && !j.needsImmediateSync() {
-						continue
+		} else {
+			immediate := j.needsImmediateSync() || j.spool.Len() >= maxBatchSteps
+			if !immediate {
+				if j.spool.Len() > 0 && j.runner.opts.StepFlushDelay > 0 {
+					// Start delay from the first unsent step; do not reset it on subsequent wakes.
+					if flushTimer == nil {
+						flushTimer = time.NewTimer(j.runner.opts.StepFlushDelay)
+						flushTimerCh = flushTimer.C
 					}
-				case <-j.syncStop:
-					timer.Stop()
-					return
-				case <-j.ctx.Done():
-					timer.Stop()
-					return
+				} else if j.spool.Len() == 0 {
+					stopFlushTimer()
 				}
-			}
-		} else if !j.hasPendingSync() {
-			select {
-			case <-j.syncWake:
-			case <-j.syncStop:
-				return
-			case <-j.ctx.Done():
-				return
+				if j.spool.Len() == 0 || flushTimer != nil {
+					select {
+					case <-flushTimerCh:
+						flushTimer = nil
+						flushTimerCh = nil
+					case <-j.syncWake:
+						continue
+					case <-j.syncStop:
+						return
+					case <-j.ctx.Done():
+						return
+					}
+				}
+			} else {
+				stopFlushTimer()
 			}
 		}
 
