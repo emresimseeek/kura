@@ -318,6 +318,12 @@ function CorePane({
   const [bodyDraft, setBodyDraft] = useState(scopeView.core.body);
   const [addingPin, setAddingPin] = useState(false);
   const [pinText, setPinText] = useState("");
+  const pinnedSet = new Set(scopeView.pins.map((item) => item.rule.trim()));
+  const bodyWithoutPins = scopeView.core.body
+    .split("\n")
+    .filter((line) => !pinnedSet.has(line.trim()))
+    .join("\n")
+    .trim();
 
   const saveCore = async () => {
     await setCore.mutateAsync({
@@ -436,9 +442,9 @@ function CorePane({
             </div>
           </div>
         ) : (
-          scopeView.core.body && (
+          bodyWithoutPins && (
             <div className="pt-2 pl-7">
-              <Markdown value={scopeView.core.body} workspaceId={workspaceId} />
+              <Markdown value={bodyWithoutPins} workspaceId={workspaceId} />
             </div>
           )
         )}
@@ -467,7 +473,7 @@ function CorePane({
                     {change.issue_key}
                   </span>
                 )}
-                <span className="w-16 shrink-0 text-right text-muted-foreground text-[13px] tabular-nums">
+                <span className="shrink-0 whitespace-nowrap text-right text-muted-foreground text-[13px] tabular-nums">
                   {formatClockTime(change.created_at)}
                 </span>
                 {canEdit && change.status === "applied" && (

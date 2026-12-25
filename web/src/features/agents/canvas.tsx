@@ -74,12 +74,12 @@ export function TeamCanvas({
     if (!el) return;
     centeredRef.current = true;
     const w = el.clientWidth;
-    const h = el.clientHeight - 220;
+    const h = el.clientHeight - 280;
     const fitZoom = clampZoom(
       Math.min(
         1,
         (w - 48) / Math.max(1, layout.width),
-        Math.max(0.65, h / Math.max(1, layout.height)),
+        Math.max(0.62, h / Math.max(1, layout.height)),
       ),
     );
     setZoom(fitZoom);
@@ -97,12 +97,12 @@ export function TeamCanvas({
       return;
     }
     const w = el.clientWidth;
-    const h = el.clientHeight - 220;
+    const h = el.clientHeight - 280;
     const fitZoom = clampZoom(Math.min(1, (w - 48) / Math.max(1, layout.width)));
     setZoom(fitZoom);
     setPan({
       x: (w - layout.width * fitZoom) / 2,
-      y: Math.max(24, (Math.max(h, 240) - layout.height * fitZoom) / 2),
+      y: Math.max(20, (Math.max(h, 240) - layout.height * fitZoom) / 2),
     });
   };
 
@@ -446,9 +446,9 @@ function FloatingTalkCard({
   const latest = useMemo(() => {
     const pages = messagesQuery.data?.pages ?? [];
     const flat = pages.flat();
-    // API returns newest first; show last 2 in chronological order.
-    return flat.slice(0, 2).reverse();
-  }, [messagesQuery.data]);
+    // API returns newest first; show fewer messages when an open proposal card is shown.
+    return flat.slice(0, proposal ? 1 : 2).reverse();
+  }, [messagesQuery.data, proposal]);
 
   const handleSend = async () => {
     const body = text.trim();
@@ -483,7 +483,7 @@ function FloatingTalkCard({
       </div>
 
       {(latest.length > 0 || proposal) && (
-        <div className="flex max-h-48 flex-col gap-3 overflow-y-auto px-3 pt-2 pb-3 text-sm leading-5">
+        <div className="flex max-h-72 flex-col gap-3 overflow-y-auto px-3 pt-2 pb-3 text-sm leading-5">
           {latest.map((message) =>
             message.author_id ? (
               <div

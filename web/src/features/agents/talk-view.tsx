@@ -1,5 +1,5 @@
 import { ChevronDown, ChevronUp, FileText, Pencil, Terminal } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   useJobSteps,
   useMessageJob,
@@ -42,6 +42,7 @@ export function TalkView({
   onOpenRun,
 }: TalkViewProps) {
   const [draft, setDraft] = useState("");
+  const scrollRef = useRef<HTMLDivElement>(null);
   const messages = useTalkMessages(projectId, node.agent_id);
   const post = usePostTalkMessage(projectId, node.agent_id);
   const sendToJob = useMessageJob();
@@ -51,6 +52,16 @@ export function TalkView({
     const pages = messages.data?.pages ?? [];
     return pages.flat().slice().reverse();
   }, [messages.data]);
+
+  const scrolledNodeRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (messages.isPending) return;
+    if (scrolledNodeRef.current === node.id) return;
+    const el = scrollRef.current;
+    if (!el) return;
+    scrolledNodeRef.current = node.id;
+    el.scrollTop = el.scrollHeight;
+  }, [messages.isPending, node.id]);
 
   const activeJob =
     status?.job && (status.job.state === "running" || status.job.state === "queued")
@@ -72,7 +83,7 @@ export function TalkView({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <ScrollArea>
+      <ScrollArea ref={scrollRef}>
         <div className="mx-auto flex w-full max-w-[640px] flex-col gap-[22px] px-6 py-5 text-[15px] leading-6 max-md:px-4">
           {messages.hasNextPage && (
             <div className="flex justify-center">
@@ -133,7 +144,7 @@ export function TalkView({
         </div>
       </ScrollArea>
 
-      <div className="mx-auto w-full max-w-[640px] shrink-0 px-6 pb-6 max-md:px-4 max-md:pb-5">
+      <div className="mx-auto w-full max-w-[640px] shrink-0 bg-background px-6 pt-3 pb-6 max-md:px-4 max-md:pb-5">
         <AgentComposer
           workspaceId={workspaceId}
           placeholder={t(
@@ -236,6 +247,7 @@ function FoldedJobSteps({
 function CompactStepRow({ step }: { step: JobStep }) {
   const diff = parseDiffStat(`${step.title} ${step.body}`);
   const meta = diff ? `+${diff.added} −${diff.removed}` : formatStepDuration(step.ms);
+  const label = (step.title || step.body).replace(/\s+\+\d+\s+[-−]\d+$/, "");
   const Icon =
     step.kind === "tool"
       ? /edit|change|write|patch/i.test(step.title)
@@ -251,7 +263,7 @@ function CompactStepRow({ step }: { step: JobStep }) {
       <span
         className={cn("min-w-0 flex-1 truncate", step.kind === "error" && "text-[var(--tag-red)]")}
       >
-        {step.title || step.body}
+        {label}
       </span>
       {meta && <span className="shrink-0 text-muted-foreground text-xs tabular-nums">{meta}</span>}
     </li>

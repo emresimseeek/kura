@@ -118,7 +118,7 @@ export function AgentSettingsView({
       .filter((other) => other.id !== node.id && canReparent(nodes, node.id, other.id))
       .map((other) => ({
         value: other.id,
-        label: `${t("agents.settings.reportsTo")} ${other.role}`,
+        label: other.role,
       })),
   ];
   const canSave = perms.canEditPlace || perms.canEditSetup || perms.canEditOverrides;
@@ -155,8 +155,11 @@ export function AgentSettingsView({
     }
   };
 
+  const quietDays = (selectedRunner?.quiet_hours.days ?? [])
+    .map((day) => t(`agents.runners.day.${day}`))
+    .join(", ");
   const quietSummary = selectedRunner?.quiet_hours.enabled
-    ? `${(selectedRunner.quiet_hours.days ?? []).join(", ")} ${selectedRunner.quiet_hours.from ?? ""}–${selectedRunner.quiet_hours.to ?? ""}`.trim()
+    ? `${quietDays} ${selectedRunner.quiet_hours.from ?? ""}–${selectedRunner.quiet_hours.to ?? ""}`.trim()
     : t("agents.settings.quietHoursOff");
 
   return (
@@ -264,10 +267,11 @@ export function AgentSettingsView({
                     <label
                       key={key}
                       htmlFor={`${idPrefix}-wake-${key}`}
-                      className="flex min-h-[26px] cursor-pointer items-center gap-2.5 text-sm"
+                      className="flex min-h-[26px] cursor-pointer items-start gap-2.5 text-sm leading-5"
                     >
                       <Checkbox
                         id={`${idPrefix}-wake-${key}`}
+                        className="mt-0.5"
                         checked={wakes[key]}
                         disabled={!perms.canEditSetup}
                         onCheckedChange={(checked) =>

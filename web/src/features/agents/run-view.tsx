@@ -422,7 +422,8 @@ function StepRow({
   const rightMeta = diff ? `+${diff.added} −${diff.removed}` : formatStepDuration(step.ms);
   const offset = formatOffset(step.at - startedAt);
   const isText = step.kind === "text" || step.kind === "result" || step.kind === "status";
-  const { verb, target } = splitStepTitle(step.title);
+  const cleanedTitle = diff ? step.title.replace(/\s+\+\d+\s+[-−]\d+$/, "") : step.title;
+  const { verb, target } = splitStepTitle(cleanedTitle);
 
   return (
     <button
@@ -503,7 +504,7 @@ function StepDetail({ step, onClose }: { step: JobStep; onClose: () => void }) {
         {formatClockTime(step.at)}
         {step.ms > 0 ? `, ${formatStepDuration(step.ms)}` : ""}
       </p>
-      {step.title && (
+      {step.title && !step.body && (
         <pre className="whitespace-pre-wrap break-words rounded-[10px] bg-[color-mix(in_oklab,var(--muted)_45%,var(--background))] px-3.5 py-3 font-mono text-[12.5px] leading-5">
           {step.title}
         </pre>

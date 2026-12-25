@@ -55,7 +55,7 @@ export function TeamList({
         )}
       </div>
       <ScrollArea>
-        <ul className="grid gap-0.5 px-2.5 pt-1.5 pb-4 max-md:px-2">
+        <ul className="grid min-w-0 grid-cols-1 gap-0.5 px-2.5 pt-1.5 pb-4 max-md:px-2">
           {flat.map(({ node, depth }) => {
             const status = statuses.get(node.agent_id) ?? {
               tone: "idle" as const,
@@ -65,14 +65,14 @@ export function TeamList({
             };
             const selected = node.id === selectedId;
             return (
-              <li key={node.id}>
+              <li key={node.id} className="min-w-0">
                 <button
                   type="button"
                   onClick={() => onSelect(node)}
                   aria-current={selected ? "true" : undefined}
-                  style={{ paddingLeft: `${10 + Math.min(depth, 4) * 22}px` }}
+                  style={{ paddingLeft: `${10 + Math.min(depth, 4) * 20}px` }}
                   className={cn(
-                    "flex h-14 w-full items-center gap-2.5 rounded-[10px] pr-3 text-left transition-colors max-md:h-16",
+                    "flex h-14 w-full min-w-0 items-center gap-2.5 overflow-hidden rounded-[10px] pr-3 text-left transition-colors max-md:h-16",
                     selected ? "bg-muted" : "hover:bg-muted/50",
                   )}
                 >
@@ -81,7 +81,7 @@ export function TeamList({
                     size={32}
                     className={cn(selected && "bg-background")}
                   />
-                  <div className="min-w-0 flex-1">
+                  <div className="min-w-0 flex-1 overflow-hidden">
                     <div className="truncate font-medium text-sm leading-5">{node.role}</div>
                     <div className="truncate text-muted-foreground text-[13px] leading-[18px]">
                       {status.line}

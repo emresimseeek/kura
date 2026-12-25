@@ -159,7 +159,7 @@ export const agents: Translation<typeof english> = {
   "settings.worksFor.members": "Burada yazabilen herkes",
   "settings.limits": "Limitler",
   "settings.atOnce": "Aynı anda {count}",
-  "settings.maxMinutes": "En fazla {count} dk",
+  "settings.maxMinutes": "{count} dk",
   "settings.maxDayTokens": "Günlük token",
   "settings.maxJobTokens": "Job başına token",
   "settings.unlimited": "Limitsiz",
