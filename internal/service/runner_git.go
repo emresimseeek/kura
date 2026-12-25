@@ -847,7 +847,7 @@ func (s *Service) RunnerPullRequest(ctx context.Context, ra RunnerActor, jobID s
 			return err
 		}
 		issueID, projectID, workspaceID, agentID = is.ID, p.ID, p.WorkspaceID, j.AgentID
-		if err := q.Get(ctx, &hasOpenQ, `SELECT EXISTS (SELECT 1 FROM questions WHERE issue_id = ? AND state = 'open')`, is.ID); err != nil {
+		if err := q.Get(ctx, &hasOpenQ, `SELECT EXISTS (SELECT 1 FROM questions WHERE issue_id = ? AND state = 'open' AND holds)`, is.ID); err != nil {
 			return err
 		}
 		return nil
@@ -1384,7 +1384,7 @@ func (s *Service) checkAgentPulls(ctx context.Context, v *gitVisit) error {
 					}
 				}
 			}
-			if err := q.Get(ctx, &hasOpenQ, `SELECT EXISTS (SELECT 1 FROM questions WHERE issue_id = ? AND state = 'open')`, is.ID); err != nil {
+			if err := q.Get(ctx, &hasOpenQ, `SELECT EXISTS (SELECT 1 FROM questions WHERE issue_id = ? AND state = 'open' AND holds)`, is.ID); err != nil {
 				return err
 			}
 			mergeProj, mergeIssue, mergeCheck, mergeGreen = p, is, true, isGreen

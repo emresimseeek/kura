@@ -191,15 +191,21 @@ func TestWaitingQuestionsClockSessionsAndDuplicates(t *testing.T) {
 			t.Fatalf("unexpected initial notice: %q", got)
 		}
 
-		// Ask first DUP-1 question.
+		// Ask first DUP-1 question: mailArrived drops Nora's cache right after commit.
 		is1 := must(e.CreateIssue(ctx, e.owner, p1.ID, IssueInput{Title: ptr("First DUP")}))(t)
 		must(e.ClaimIssue(ctx, asker, is1.ID, ClaimInput{}))(t)
-		must(e.AskQuestion(ctx, asker, is1.ID, QuestionInput{Body: "First?", Options: twoWays, ToUserID: nora.UserID}))(t)
+		q1 := must(e.AskQuestion(ctx, asker, is1.ID, QuestionInput{Body: "First?", Options: twoWays, ToUserID: nora.UserID}))(t)
 
-		// Before 1 minute elapses, cache prevents DB query.
+		// Direct SQL changes bypass mailArrived, so the 1-minute cache hides them until expiry.
+		e.sql(`UPDATE questions SET state = 'withdrawn', closed_at = 1 WHERE id = ?`, q1.ID)
+		// Populate cache with empty state, then flip back via SQL without mailArrived.
+		if got := e.WaitingQuestionsNotice(ctx, noraBot, s1, "codex 1"); got != "" {
+			t.Fatalf("unexpected notice for withdrawn question: %q", got)
+		}
+		e.sql(`UPDATE questions SET state = 'open', closed_at = NULL WHERE id = ?`, q1.ID)
 		now = now.Add(59 * time.Second)
 		if got := e.WaitingQuestionsNotice(ctx, noraBot, s1, "codex 1"); got != "" {
-			t.Fatalf("told before 1 minute: %q", got)
+			t.Fatalf("told before 1 minute cache expiry: %q", got)
 		}
 
 		// At exactly 1 minute, s1 hears DUP-1 once; second call stays silent.

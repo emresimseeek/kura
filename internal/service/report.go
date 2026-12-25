@@ -395,7 +395,7 @@ func reportRows(ctx context.Context, q *store.Q, projects []string, since int64,
 			x.kind AS asked, x.asked_by, x.created_at AS asked_at,
 			i.outside OR EXISTS (SELECT 1 FROM git_issues gi WHERE gi.issue_id = i.id AND gi.title_from = 'github') AS github
 		FROM issues i JOIN projects p ON p.id = i.project_id JOIN statuses st ON st.id = i.status_id
-		LEFT JOIN questions x ON x.issue_id = i.id AND x.state = 'open'
+		LEFT JOIN questions x ON x.issue_id = i.id AND x.state = 'open' AND x.holds
 		WHERE `+f.String(), f.args...)
 }
 

@@ -582,7 +582,7 @@ var fieldTypes = map[string]string{
 	"Sprint.started_at":          "time|null",
 	"Release.project_id":         "id",
 	"Handover.issue_id":          "id",
-	"Question.issue_id":          "id",
+	"Question.issue_id":          "id|null",
 	"Question.asked_by":          "id|null",
 	"Question.answered_by":       "id|null",
 	"Question.comment_id":        "id|null",

@@ -238,6 +238,15 @@ func TestQuestion(t *testing.T) {
 	same(t, "the issue", []any{issue["agent_state"], issue["question"].(obj)["id"], issue["comment_count"]}, []any{"working", one, 1})
 	two := agent.object(t, "POST", path+"/questions", whichOne, "Question")
 	same(t, "taken back", agent.object(t, "POST", "/questions/"+str(two, "id")+"/withdraw", nil, "Question")["state"], "withdrawn")
+	// Standalone question endpoints: ask without an issue, read, and mark seen.
+	projID := str(w.proj, "id")
+	alone := agent.object(t, "POST", "/projects/"+projID+"/questions", obj{"body": "Standalone?", "options": []string{"Red", "Blue"}, "to_user_id": person.id}, "Question")
+	aloneID := str(alone, "id")
+	same(t, "standalone question read", person.object(t, "GET", "/questions/"+aloneID, nil, "Question")["id"], aloneID)
+	seen := person.object(t, "POST", "/questions/"+aloneID+"/seen", nil, "Question")
+	if seen["seen_at"] == nil || seen["seen_by"] != person.id {
+		t.Errorf("expected seen_at/seen_by set for %s, got %+v", person.id, seen)
+	}
 }
 
 // TestPlanOfAgent covers an agent that has to hand in a plan first, with the tools that it uses.

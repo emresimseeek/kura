@@ -684,3 +684,91 @@ func TestMigrateAgentTypes(t *testing.T) {
 		})
 	}
 }
+
+func TestMigrateQuestionsMailbox(t *testing.T) {
+	for _, d := range []store.Dialect{store.SQLite, store.Postgres} {
+		t.Run(string(d), func(t *testing.T) {
+			t.Parallel()
+			ctx, db := t.Context(), storetest.Empty(t, d)
+			if err := db.MigrateTo(ctx, "0038_talk_questions"); err != nil {
+				t.Fatal(err)
+			}
+			q := db.Q()
+			for _, query := range []string{
+				`INSERT INTO users (id, kind, email, name, created_at, updated_at) VALUES ('nora', 'human', 'nora@example.com', 'Nora', 1, 1)`,
+				`INSERT INTO users (id, kind, owner_id, agent_type, name, created_at, updated_at) VALUES ('bot', 'agent', 'nora', 'runner', 'Bot', 1, 1)`,
+				`INSERT INTO workspaces (id, name, slug, created_at, updated_at) VALUES ('w', 'W', 'w', 1, 1)`,
+				`INSERT INTO projects (id, workspace_id, key, name, rank, created_at, updated_at) VALUES ('p', 'w', 'P', 'P', 'a', 1, 1)`,
+				`INSERT INTO statuses (id, project_id, name, slug, category, rank) VALUES ('s', 'p', 'Todo', 'todo', 'todo', 'a')`,
+				`INSERT INTO issue_types (id, project_id, name, level, rank) VALUES ('t', 'p', 'Task', 'standard', 'a')`,
+				`INSERT INTO issues (id, project_id, number, type_id, status_id, title, rank, created_at, updated_at) VALUES ('i1', 'p', 1, 't', 's', 'One', 'a', 1, 1)`,
+				`INSERT INTO issues (id, project_id, number, type_id, status_id, title, rank, created_at, updated_at) VALUES ('i2', 'p', 2, 't', 's', 'Two', 'b', 1, 1)`,
+				`INSERT INTO project_talks (id, project_id, agent_id, created_at, updated_at) VALUES ('talk1', 'p', 'bot', 1, 1)`,
+				`INSERT INTO questions (id, issue_id, kind, asked_by, body, options, state, created_at) VALUES ('q-open', 'i1', 'question', 'bot', 'Open?', '["A","B"]', 'open', 10)`,
+				`INSERT INTO questions (id, issue_id, kind, asked_by, body, options, state, answer, answered_by, created_at, closed_at) VALUES ('q-ans', 'i2', 'question', 'bot', 'Done?', '["A","B"]', 'answered', 'A', 'nora', 5, 6)`,
+				`INSERT INTO talk_questions (question_id, talk_id, project_id, issue_id, created_at) VALUES ('q-open', 'talk1', 'p', 'i1', 10)`,
+			} {
+				if err := q.Exec(ctx, query); err != nil {
+					t.Fatalf("%s: %v", query, err)
+				}
+			}
+			if err := db.Migrate(ctx); err != nil {
+				t.Fatal(err)
+			}
+			var checks []struct {
+				name, sql string
+				want      int
+			}
+			checks = append(checks,
+				struct {
+					name, sql string
+					want      int
+				}{"open question preserved with holds=true", `SELECT COUNT(*) FROM questions WHERE id = 'q-open' AND state = 'open' AND holds = TRUE AND waits_for_asker = FALSE AND project_id IS NULL`, 1},
+				struct {
+					name, sql string
+					want      int
+				}{"answered question preserved", `SELECT COUNT(*) FROM questions WHERE id = 'q-ans' AND state = 'answered' AND answer = 'A'`, 1},
+				struct {
+					name, sql string
+					want      int
+				}{"talk_questions row survived SQLite rebuild", `SELECT COUNT(*) FROM talk_questions WHERE question_id = 'q-open' AND talk_id = 'talk1' AND issue_id = 'i1'`, 1},
+			)
+			for _, c := range checks {
+				var got int
+				if err := q.Get(ctx, &got, c.sql); err != nil || got != c.want {
+					t.Errorf("%s: got %d (%v), want %d", c.name, got, err, c.want)
+				}
+			}
+
+			// Allowed inserts: standalone question, two non-holding open questions on i1, standalone talk_questions, mailbox_items.
+			for _, good := range []string{
+				`INSERT INTO questions (id, issue_id, project_id, kind, asked_by, to_user, body, options, state, for_person, holds, created_at) VALUES ('q-alone', NULL, 'p', 'question', 'bot', 'nora', 'Alone?', '["A","B"]', 'open', TRUE, FALSE, 11)`,
+				`INSERT INTO questions (id, issue_id, project_id, kind, asked_by, to_user, body, options, state, for_person, holds, created_at) VALUES ('q-nh1', 'i1', NULL, 'question', 'bot', 'nora', 'NH1?', '["A","B"]', 'open', TRUE, FALSE, 12)`,
+				`INSERT INTO questions (id, issue_id, project_id, kind, asked_by, to_user, body, options, state, for_person, holds, created_at) VALUES ('q-nh2', 'i1', NULL, 'question', 'bot', 'nora', 'NH2?', '["A","B"]', 'open', TRUE, FALSE, 13)`,
+				`INSERT INTO talk_questions (question_id, talk_id, project_id, issue_id, created_at) VALUES ('q-alone', 'talk1', 'p', NULL, 11)`,
+				`INSERT INTO question_texts (id, question_id, author_id, body, created_at) VALUES ('qt1', 'q-alone', 'nora', 'Which?', 12)`,
+				`INSERT INTO mailbox_items (user_id, item, session, held_until, woken_at) VALUES ('nora', 'q-alone:0', 's1', 100, 50)`,
+				`INSERT INTO mailbox_items (user_id, item, session, held_until, woken_at) VALUES ('nora', 'q-alone:1', 's1', 100, 60)`,
+			} {
+				if err := q.Exec(ctx, good); err != nil {
+					t.Errorf("good SQL failed (%s): %v", good, err)
+				}
+			}
+
+			// Rejected inserts/constraints.
+			for name, bad := range map[string]string{
+				"both issue and project":       `INSERT INTO questions (id, issue_id, project_id, kind, body, options, state, holds, created_at) VALUES ('b1', 'i1', 'p', 'question', '?', '[]', 'open', FALSE, 1)`,
+				"neither issue nor project":    `INSERT INTO questions (id, issue_id, project_id, kind, body, options, state, holds, created_at) VALUES ('b2', NULL, NULL, 'question', '?', '[]', 'open', FALSE, 1)`,
+				"standalone holds":             `INSERT INTO questions (id, issue_id, project_id, kind, body, options, state, holds, created_at) VALUES ('b3', NULL, 'p', 'question', '?', '[]', 'open', TRUE, 1)`,
+				"standalone plan":              `INSERT INTO questions (id, issue_id, project_id, kind, body, options, state, holds, created_at) VALUES ('b4', NULL, 'p', 'plan', 'Plan', '[]', 'open', FALSE, 1)`,
+				"second open holding question": `INSERT INTO questions (id, issue_id, project_id, kind, body, options, state, holds, created_at) VALUES ('b5', 'i1', NULL, 'question', '?', '[]', 'open', TRUE, 1)`,
+				"waits_for_asker on answered":  `INSERT INTO questions (id, issue_id, project_id, kind, body, options, state, answer, holds, waits_for_asker, created_at, closed_at) VALUES ('b6', 'i2', NULL, 'question', '?', '[]', 'answered', 'Yes', FALSE, TRUE, 1, 2)`,
+				"duplicate mailbox item":       `INSERT INTO mailbox_items (user_id, item, session, woken_at) VALUES ('nora', 'q-alone:0', 's2', 70)`,
+			} {
+				if err := q.Exec(ctx, bad); !store.Broken(err) {
+					t.Errorf("%s: expected constraint error, got %v", name, err)
+				}
+			}
+		})
+	}
+}

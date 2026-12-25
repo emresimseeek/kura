@@ -18,6 +18,8 @@ All notable changes are listed here. The format follows
 - A job that waits ends when its issue is given to somebody else.
 - An agent that asks other agents from its chat gets their answers back in that chat, and says who did not answer and why.
 - Agents can name the person a question or plan waits for (when asking or passing it on), so only that person is notified and sees it in Needs you while they can still write in the project.
+- Questions can now be asked without an issue (visible only to the two people and their agents, with no email or webhook), without holding another agent's issue when `to` is named, with follow-up ask-back exchanges (up to 10 texts by agents), seen tracking (`POST /questions/{id}/seen` and MCP reads), and close reasons (`closed_reason`).
+- A person's connected program or non-confined chat agent can answer questions and decide plans that wait for its owner (including `for_person` questions and `plan_person` plans), and an agent above may answer `for_person` questions for its own owner. The MCP waiting notice asks agents to answer what they know and ask their owner only when they do not know.
 - A person's own MCP client hears when open questions or plans in projects its key reaches wait for its owner: once in the connect instructions and once after the next tool call for new ones, by key and count only.
 - A plain "Star on GitHub" link at the foot of the sidebar opens the repository in a new tab without loading anything from GitHub. Each person can hide it for good from the row itself and turn it back on in Preferences.
 - A runner notices a new sign-in of a program within seconds, without a restart. The Runners page shows when the programs were last checked and has "Check again".

@@ -123,16 +123,23 @@ func (s *Service) record(ctx context.Context, q *store.Q, a Actor, events ...Eve
 	sent := map[live.Message]bool{}
 	for _, e := range events {
 		e.Quiet = e.Quiet || a.Quiet
+		privateQ := isStandaloneQuestionEvent(e)
 		about := subject{e.WorkspaceID, deref(e.ProjectID), deref(e.PageID), ""}
 		if about.project == "" && about.page == "" {
 			about.kind = e.Kind
 		}
-		audience, ok := known[about]
+		var audience map[string]bool
+		var ok bool
+		if !privateQ {
+			audience, ok = known[about]
+		}
 		if !ok {
 			if audience, err = s.readers(ctx, q, e); err != nil {
 				return err
 			}
-			known[about] = audience
+			if !privateQ {
+				known[about] = audience
+			}
 		}
 		by := a
 		if e.BySystem {
@@ -141,8 +148,10 @@ func (s *Service) record(ctx context.Context, q *store.Q, a Actor, events ...Eve
 		if e, err = insertEvent(ctx, q, by, e); err != nil {
 			return err
 		}
-		if err := s.collect(ctx, q, a, e); err != nil {
-			return err
+		if !privateQ {
+			if err := s.collect(ctx, q, a, e); err != nil {
+				return err
+			}
 		}
 		if err := s.notify(ctx, q, a, e, audience); err != nil {
 			return err
@@ -238,11 +247,27 @@ func (s *Service) notify(ctx context.Context, q *store.Q, a Actor, e Event, audi
 		}
 		if len(to) > 0 {
 			users = to
-		} else {
+		} else if e.IssueID != nil {
 			users, err = responsibleFor(ctx, q, *e.IssueID, audience)
+		}
+		if err == nil && len(users) > 0 {
+			s.mailArrived(q, users...)
 		}
 	case e.Kind == "agent.passed_question", e.Kind == "agent.passed_plan":
 		err = q.Select(ctx, &users, `SELECT to_user FROM questions WHERE id = ? AND to_user IS NOT NULL`, e.NewValue)
+		if err == nil && len(users) > 0 {
+			s.mailArrived(q, users...)
+		}
+	case e.Kind == "agent.answered" && isStandaloneQuestionEvent(e):
+		users = e.Tell
+		if len(users) > 0 {
+			s.mailArrived(q, users...)
+		}
+	case e.Kind == "agent.withdrew" && isStandaloneQuestionEvent(e):
+		users = e.Tell
+		if len(users) > 0 {
+			s.mailArrived(q, users...)
+		}
 	case e.Kind == "agent.quiet", e.Kind == "agent.job_failed", e.Kind == "agent.ci_exhausted":
 		users, err = responsibleFor(ctx, q, *e.IssueID, audience)
 	case oneOf(e.Kind, "issue.children_done", "issue.planned", "issue.review_needed"):
@@ -336,7 +361,7 @@ func (s *Service) addNotifications(ctx context.Context, q *store.Q, e Event, kin
 		if !p.wants(kind, deref(e.ProjectID)) {
 			continue
 		}
-		mail := p.ByEmail && p.Address != nil && s.Cfg.SMTPURL != ""
+		mail := !noMailEvent(e) && p.ByEmail && p.Address != nil && s.Cfg.SMTPURL != ""
 		if mail {
 			// Before the entry, in the order of mailWaiting, or the two could wait for each other.
 			if err := s.planMail(ctx, q, p.ID, e.subject()); err != nil {

@@ -7,27 +7,80 @@ import (
 	"github.com/emresimseeek/kura/internal/service"
 )
 
-// question is the newest one of a task. What it was asked with is only of use
-// while it is open.
-type question struct {
-	State       string   `json:"state"`
-	By          string   `json:"by,omitempty"`
-	At          string   `json:"at"`
-	Question    string   `json:"question"`
-	Explanation string   `json:"explanation,omitempty"`
-	Options     []string `json:"options,omitempty"`
-	ForPerson   bool     `json:"for_person,omitempty"`
-	For         string   `json:"for,omitempty"`
-	PassedOnBy  string   `json:"passed_on_by,omitempty"`
-	Answer      string   `json:"answer,omitempty"`
-	AnsweredBy  string   `json:"answered_by,omitempty"`
-	AnsweredAt  string   `json:"answered_at,omitempty"`
+type questionText struct {
+	ID   string `json:"id"`
+	By   string `json:"by,omitempty"`
+	At   string `json:"at"`
+	Body string `json:"body"`
 }
 
-func (x *question) texts() []*string { return []*string{&x.Question, &x.Explanation, &x.Answer} }
+// question is a question of a task or project. What it was asked with is only of use
+// while it is open.
+type question struct {
+	ID            string         `json:"id,omitempty"`
+	ProjectID     string         `json:"project_id,omitempty"`
+	State         string         `json:"state"`
+	By            string         `json:"by,omitempty"`
+	At            string         `json:"at"`
+	Question      string         `json:"question"`
+	Explanation   string         `json:"explanation,omitempty"`
+	Options       []string       `json:"options,omitempty"`
+	ForPerson     bool           `json:"for_person,omitempty"`
+	For           string         `json:"for,omitempty"`
+	PassedOnBy    string         `json:"passed_on_by,omitempty"`
+	Holds         bool           `json:"holds,omitempty"`
+	WaitsForAsker bool           `json:"waits_for_asker,omitempty"`
+	SeenAt        string         `json:"seen_at,omitempty"`
+	SeenBy        string         `json:"seen_by,omitempty"`
+	ClosedReason  string         `json:"closed_reason,omitempty"`
+	Texts         []questionText `json:"texts,omitempty"`
+	Answer        string         `json:"answer,omitempty"`
+	AnsweredBy    string         `json:"answered_by,omitempty"`
+	AnsweredAt    string         `json:"answered_at,omitempty"`
+}
+
+func (x *question) texts() []*string {
+	out := []*string{&x.Question, &x.Explanation, &x.Answer}
+	for i := range x.Texts {
+		out = append(out, &x.Texts[i].Body)
+	}
+	return out
+}
+
+func questionPersonIDs(qs ...service.Question) []string {
+	var ids []string
+	for _, x := range qs {
+		ids = append(ids, deref(x.AskedBy), deref(x.AnsweredBy), deref(x.ToUserID), deref(x.PassedOnBy), deref(x.SeenBy))
+		for _, qt := range x.Texts {
+			ids = append(ids, deref(qt.AuthorID))
+		}
+	}
+	return ids
+}
 
 func questionView(people map[string]string, x service.Question) *question {
-	v := &question{State: x.State, By: credited(people, x.AskedBy, x.Imported), At: at(x.CreatedAt), Question: x.Body, ForPerson: x.ForPerson, For: credited(people, x.ToUserID, nil), PassedOnBy: credited(people, x.PassedOnBy, nil)}
+	v := &question{
+		ID:            x.ID,
+		ProjectID:     deref(x.ProjectID),
+		State:         x.State,
+		By:            credited(people, x.AskedBy, x.Imported),
+		At:            at(x.CreatedAt),
+		Question:      x.Body,
+		ForPerson:     x.ForPerson,
+		For:           credited(people, x.ToUserID, nil),
+		PassedOnBy:    credited(people, x.PassedOnBy, nil),
+		Holds:         x.Holds,
+		WaitsForAsker: x.WaitsForAsker,
+		SeenAt:        atPtr(x.SeenAt),
+		SeenBy:        credited(people, x.SeenBy, nil),
+		ClosedReason:  deref(x.ClosedReason),
+	}
+	if len(x.Texts) > 0 {
+		v.Texts = make([]questionText, len(x.Texts))
+		for i, qt := range x.Texts {
+			v.Texts[i] = questionText{ID: qt.ID, By: credited(people, qt.AuthorID, qt.Imported), At: at(qt.CreatedAt), Body: qt.Body}
+		}
+	}
 	switch x.State {
 	case "open":
 		v.Explanation, v.Options = x.Explanation, x.Options
@@ -39,6 +92,7 @@ func questionView(people map[string]string, x service.Question) *question {
 
 // plan is what an agent wants to do on a task, and what people said about it.
 type plan struct {
+	ID         string `json:"id,omitempty"`
 	State      string `json:"state"`
 	By         string `json:"by,omitempty"`
 	At         string `json:"at,omitempty"`
@@ -46,6 +100,8 @@ type plan struct {
 	ForPerson  bool   `json:"for_person,omitempty"`
 	For        string `json:"for,omitempty"`
 	PassedOnBy string `json:"passed_on_by,omitempty"`
+	SeenAt     string `json:"seen_at,omitempty"`
+	SeenBy     string `json:"seen_by,omitempty"`
 	Answer     string `json:"answer,omitempty"`
 	AnsweredBy string `json:"answered_by,omitempty"`
 	AnsweredAt string `json:"answered_at,omitempty"`
@@ -62,7 +118,17 @@ const (
 
 // planView shows a plan that waits or that someone decided about.
 func planView(people map[string]string, x service.Question) *plan {
-	v := &plan{By: credited(people, x.AskedBy, x.Imported), At: at(x.CreatedAt), Plan: x.Body, ForPerson: x.ForPerson, For: credited(people, x.ToUserID, nil), PassedOnBy: credited(people, x.PassedOnBy, nil)}
+	v := &plan{
+		ID:         x.ID,
+		By:         credited(people, x.AskedBy, x.Imported),
+		At:         at(x.CreatedAt),
+		Plan:       x.Body,
+		ForPerson:  x.ForPerson,
+		For:        credited(people, x.ToUserID, nil),
+		PassedOnBy: credited(people, x.PassedOnBy, nil),
+		SeenAt:     atPtr(x.SeenAt),
+		SeenBy:     credited(people, x.SeenBy, nil),
+	}
 	if x.State == "open" {
 		v.State = "waiting"
 		return v
@@ -87,7 +153,7 @@ func (c *call) planOf(ctx context.Context, people map[string]string, d service.I
 	return &plan{State: planNeeded, Next: nextPlan}, nil
 }
 
-// asked is the answer to a question or plan that was put on a task.
+// asked is the answer to a question or plan.
 type asked struct {
 	Question *question `json:"question,omitempty"`
 	Plan     *plan     `json:"plan,omitempty"`
@@ -108,108 +174,238 @@ func (c *call) questionTo(ctx context.Context, workspaceID, ref string) (string,
 	return c.person(ctx, workspaceID, trimmed)
 }
 
+func (c *call) questionProject(ctx context.Context, x service.Question) (service.Project, error) {
+	if x.ProjectID != nil && *x.ProjectID != "" {
+		return c.projectByID(ctx, *x.ProjectID)
+	}
+	if x.IssueID != nil && *x.IssueID != "" {
+		d, err := c.s.Issue(ctx, c.a, *x.IssueID)
+		if err != nil {
+			return service.Project{}, err
+		}
+		return c.projectByID(ctx, d.ProjectID)
+	}
+	return service.Project{}, refuse("Question has no project")
+}
+
 func (t *toolset) asking() {
 	type ask struct {
-		TaskRef
+		TaskID      string   `json:"task_id,omitempty" jsonschema:"key/ID (omit with project+to)"`
+		Project     string   `json:"project,omitempty" jsonschema:"key/name/ID if no task"`
+		QuestionID  string   `json:"question_id,omitempty" jsonschema:"for withdraw"`
+		Workspace   string   `json:"workspace,omitempty"`
 		Question    string   `json:"question,omitempty"`
-		Explanation string   `json:"explanation,omitempty" jsonschema:"context for answer"`
-		Options     []string `json:"options,omitempty" jsonschema:"2-4 ready answers"`
-		Plan        string   `json:"plan,omitempty" jsonschema:"Markdown plan for approval (instead of question)"`
-		ForPerson   bool     `json:"for_person,omitempty" jsonschema:"only a person may answer this question"`
+		Explanation string   `json:"explanation,omitempty" jsonschema:"context"`
+		Options     []string `json:"options,omitempty" jsonschema:"2-4 answers"`
+		Plan        string   `json:"plan,omitempty" jsonschema:"plan for approval"`
+		ForPerson   bool     `json:"for_person,omitempty" jsonschema:"person only"`
 		To          string   `json:"to,omitempty" jsonschema:"person to answer"`
 		Withdraw    bool     `json:"withdraw,omitempty" jsonschema:"withdraw open one"`
 	}
-	add(t, "ask_question", adds, "Ask for a decision or plan approval (one open per task; answer appears in get_task).",
+	add(t, "ask_question", adds, "Ask a question or plan approval (with to: any writable task or project alone).",
 		func(ctx context.Context, c *call, in ask) (any, error) {
-			d, p, err := c.task(ctx, in.TaskRef)
-			if err != nil {
-				return nil, err
-			}
 			if in.Withdraw {
 				if in.Question != "" || in.Plan != "" {
 					return nil, refuse("Take back what is open first, then ask the new one in a second call")
 				}
-				if d.Question == nil {
-					return nil, refuse("This task has no question or plan")
+				var (
+					x   service.Question
+					p   service.Project
+					err error
+				)
+				if in.QuestionID != "" {
+					x, err = c.s.Question(ctx, c.a, in.QuestionID)
+					if err != nil {
+						return nil, err
+					}
+					p, err = c.questionProject(ctx, x)
+					if err != nil {
+						return nil, err
+					}
+					x, err = c.s.WithdrawQuestion(ctx, c.a, x.ID)
+				} else {
+					if in.TaskID == "" {
+						return nil, refuse("Give task_id or question_id to withdraw")
+					}
+					var d service.IssueDetail
+					d, p, err = c.task(ctx, TaskRef{TaskID: in.TaskID, Workspace: in.Workspace})
+					if err != nil {
+						return nil, err
+					}
+					targetID := ""
+					if d.Question != nil {
+						targetID = d.Question.ID
+					}
+					if openQs, oErr := c.s.OpenQuestions(ctx, c.a, d.ID); oErr == nil && len(openQs) > 0 {
+						for _, oq := range openQs {
+							if oq.AskedBy != nil && *oq.AskedBy == c.a.UserID {
+								targetID = oq.ID
+								break
+							}
+						}
+					}
+					if targetID == "" {
+						return nil, refuse("This task has no question or plan")
+					}
+					x, err = c.s.WithdrawQuestion(ctx, c.a, targetID)
 				}
-				x, err := c.s.WithdrawQuestion(ctx, c.a, d.Question.ID)
 				if err != nil {
 					return nil, err
 				}
 				if x.Kind == kindPlan {
-					return asked{Plan: &plan{State: x.State}}, nil
+					return asked{Plan: &plan{ID: x.ID, State: x.State}}, nil
 				}
-				people, err := c.peopleFor(ctx, p.WorkspaceID, deref(x.AskedBy), deref(x.AnsweredBy), deref(x.ToUserID), deref(x.PassedOnBy))
+				people, err := c.peopleFor(ctx, p.WorkspaceID, questionPersonIDs(x)...)
 				if err != nil {
 					return nil, err
 				}
 				return asked{Question: questionView(people, x)}, nil
 			}
-			toID, err := c.questionTo(ctx, p.WorkspaceID, in.To)
+			var (
+				x   service.Question
+				p   service.Project
+				err error
+			)
+			switch {
+			case in.TaskID != "" && in.Project != "":
+				return nil, refuse("Give task_id or project, not both")
+			case in.TaskID != "":
+				var d service.IssueDetail
+				d, p, err = c.task(ctx, TaskRef{TaskID: in.TaskID, Workspace: in.Workspace})
+				if err != nil {
+					return nil, err
+				}
+				var toID string
+				if toID, err = c.questionTo(ctx, p.WorkspaceID, in.To); err != nil {
+					return nil, err
+				}
+				x, err = c.s.AskQuestion(ctx, c.a, d.ID, service.QuestionInput{Body: in.Question, Explanation: in.Explanation, Options: in.Options, Plan: in.Plan, ForPerson: in.ForPerson, ToUserID: toID})
+			case in.Project != "":
+				p, err = c.projectMeta(ctx, in.Project, in.Workspace)
+				if err != nil {
+					return nil, err
+				}
+				c.a.WorkspaceID = p.WorkspaceID
+				var toID string
+				if toID, err = c.questionTo(ctx, p.WorkspaceID, in.To); err != nil {
+					return nil, err
+				}
+				x, err = c.s.AskProjectQuestion(ctx, c.a, p.ID, service.QuestionInput{Body: in.Question, Explanation: in.Explanation, Options: in.Options, Plan: in.Plan, ForPerson: in.ForPerson, ToUserID: toID})
+			default:
+				return nil, refuse("Give task_id or project")
+			}
 			if err != nil {
 				return nil, err
 			}
-			x, err := c.s.AskQuestion(ctx, c.a, d.ID, service.QuestionInput{Body: in.Question, Explanation: in.Explanation, Options: in.Options, Plan: in.Plan, ForPerson: in.ForPerson, ToUserID: toID})
-			if err != nil {
-				return nil, err
-			}
-			people, err := c.peopleFor(ctx, p.WorkspaceID, deref(x.AskedBy), deref(x.AnsweredBy), deref(x.ToUserID), deref(x.PassedOnBy))
+			people, err := c.peopleFor(ctx, p.WorkspaceID, questionPersonIDs(x)...)
 			if err != nil {
 				return nil, err
 			}
 			if x.Kind == kindPlan {
 				// The agent knows what it wrote.
-				return asked{Plan: &plan{State: "waiting", At: at(x.CreatedAt), ForPerson: x.ForPerson, For: credited(people, x.ToUserID, nil)}, Next: "Nobody wakes you: Kura cannot reach this session. Look again later with get_task until plan has the state approved or sent_back, with what to change in answer, or until it is gone because the task was taken back. Do not begin before that. The task stays yours; you can take another one meanwhile."}, nil
+				return asked{Plan: &plan{ID: x.ID, State: "waiting", At: at(x.CreatedAt), ForPerson: x.ForPerson, For: credited(people, x.ToUserID, nil)}, Next: "Nobody wakes you: Kura cannot reach this session. Look again later with get_task until plan has the state approved or sent_back, with what to change in answer, or until it is gone because the task was taken back. Do not begin before that. The task stays yours; you can take another one meanwhile."}, nil
 			}
 			return asked{Question: questionView(people, x), Next: "Nobody wakes you: Kura cannot reach this session. Look again later with get_task until question has the state answered, or closed when the task was taken back or finished. Until then do what does not depend on it, or take another task. This one stays yours. Leave a handover if you stop before the answer comes."}, nil
 		})
 	type ans struct {
-		TaskRef
-		Answer   string `json:"answer" jsonschema:"Answer or opinion"`
-		ToPerson bool   `json:"to_person,omitempty" jsonschema:"Pass on to a person"`
-		To       string `json:"to,omitempty" jsonschema:"person when passing on"`
+		TaskID     string `json:"task_id,omitempty" jsonschema:"key/ID"`
+		QuestionID string `json:"question_id,omitempty" jsonschema:"question ID"`
+		Workspace  string `json:"workspace,omitempty"`
+		Answer     string `json:"answer" jsonschema:"answer or follow-up"`
+		AskBack    bool   `json:"ask_back,omitempty" jsonschema:"ask back"`
+		ToPerson   bool   `json:"to_person,omitempty" jsonschema:"pass on"`
+		To         string `json:"to,omitempty" jsonschema:"person if passing on"`
 	}
-	add(t, "answer_question", adds, "Answer the question of an agent below you, or pass it on to a person with your opinion.",
+	add(t, "answer_question", adds, "Answer, ask back, or pass on an open question.",
 		func(ctx context.Context, c *call, in ans) (any, error) {
-			d, p, err := c.task(ctx, in.TaskRef)
-			if err != nil {
-				return nil, err
+			var (
+				ref string
+				p   service.Project
+				err error
+			)
+			if in.QuestionID != "" {
+				q, qErr := c.s.Question(ctx, c.a, in.QuestionID)
+				if qErr != nil {
+					return nil, qErr
+				}
+				p, err = c.questionProject(ctx, q)
+				if err != nil {
+					return nil, err
+				}
+			} else {
+				if in.TaskID == "" {
+					return nil, refuse("Give question_id or task_id")
+				}
+				var d service.IssueDetail
+				d, p, err = c.task(ctx, TaskRef{TaskID: in.TaskID, Workspace: in.Workspace})
+				if err != nil {
+					return nil, err
+				}
+				ref = d.ID
 			}
 			toID, err := c.questionTo(ctx, p.WorkspaceID, in.To)
 			if err != nil {
 				return nil, err
 			}
-			x, err := c.s.AnswerQuestionAsAgent(ctx, c.a, d.ID, in.Answer, in.ToPerson, toID)
+			x, err := c.s.AnswerOrAskBackAsAgent(ctx, c.a, ref, in.QuestionID, in.Answer, in.ToPerson, toID, in.AskBack)
 			if err != nil {
 				return nil, err
 			}
-			people, err := c.peopleFor(ctx, p.WorkspaceID, deref(x.AskedBy), deref(x.AnsweredBy), deref(x.PassedOnBy), deref(x.ToUserID))
+			people, err := c.peopleFor(ctx, p.WorkspaceID, questionPersonIDs(x)...)
 			if err != nil {
 				return nil, err
 			}
 			return asked{Question: questionView(people, x)}, nil
 		})
 	type planDec struct {
-		TaskRef
-		Decision string `json:"decision" jsonschema:"approve, send_back or pass_on"`
-		Note     string `json:"note,omitempty" jsonschema:"Note (required for send_back/pass_on)"`
-		To       string `json:"to,omitempty" jsonschema:"person when passing on"`
+		TaskID     string `json:"task_id,omitempty" jsonschema:"key/ID"`
+		QuestionID string `json:"question_id,omitempty" jsonschema:"plan ID"`
+		Workspace  string `json:"workspace,omitempty"`
+		Decision   string `json:"decision" jsonschema:"approve, send_back or pass_on"`
+		Note       string `json:"note,omitempty" jsonschema:"required for send_back/pass_on"`
+		To         string `json:"to,omitempty" jsonschema:"person if passing on"`
 	}
-	add(t, "decide_plan", adds, "Approve, send back or pass on the plan of an agent below you (agents_plans=above).",
+	add(t, "decide_plan", adds, "Approve, send back or pass on an open plan.",
 		func(ctx context.Context, c *call, in planDec) (any, error) {
-			d, p, err := c.task(ctx, in.TaskRef)
-			if err != nil {
-				return nil, err
+			var (
+				ref string
+				p   service.Project
+				err error
+			)
+			if in.QuestionID != "" {
+				q, qErr := c.s.Question(ctx, c.a, in.QuestionID)
+				if qErr != nil {
+					return nil, qErr
+				}
+				p, err = c.questionProject(ctx, q)
+				if err != nil {
+					return nil, err
+				}
+			} else {
+				if in.TaskID == "" {
+					return nil, refuse("Give question_id or task_id")
+				}
+				var d service.IssueDetail
+				d, p, err = c.task(ctx, TaskRef{TaskID: in.TaskID, Workspace: in.Workspace})
+				if err != nil {
+					return nil, err
+				}
+				ref = d.ID
 			}
 			toID, err := c.questionTo(ctx, p.WorkspaceID, in.To)
 			if err != nil {
 				return nil, err
 			}
-			x, err := c.s.DecidePlanAsAgent(ctx, c.a, d.ID, in.Decision, in.Note, toID)
+			var x service.Question
+			if in.QuestionID != "" {
+				x, err = c.s.DecidePlanByIDAsAgent(ctx, c.a, in.QuestionID, in.Decision, in.Note, toID)
+			} else {
+				x, err = c.s.DecidePlanAsAgent(ctx, c.a, ref, in.Decision, in.Note, toID)
+			}
 			if err != nil {
 				return nil, err
 			}
-			people, err := c.peopleFor(ctx, p.WorkspaceID, deref(x.AskedBy), deref(x.AnsweredBy), deref(x.PassedOnBy), deref(x.ToUserID))
+			people, err := c.peopleFor(ctx, p.WorkspaceID, questionPersonIDs(x)...)
 			if err != nil {
 				return nil, err
 			}

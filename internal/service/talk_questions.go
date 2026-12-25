@@ -17,9 +17,9 @@ const talkQuestionOwnerJoins = `
 	LEFT JOIN users ow ON u.kind = 'agent' AND ow.id = COALESCE(u.owner_id, m.owner_id)`
 
 // talkQuestionVisibleSQL holds when a linked question still belongs in its chat:
-// the issue is live in the same project and does not name a person other than the
-// asking agent's owner.
-const talkQuestionVisibleSQL = `i.deleted_at IS NULL AND i.project_id = tq.project_id AND (x.to_user IS NULL OR x.to_user = ow.id)`
+// either standalone in the same project, or on a live issue in the same project,
+// and not naming a person other than the asking agent's owner.
+const talkQuestionVisibleSQL = `((x.issue_id IS NULL AND x.project_id = tq.project_id) OR (i.deleted_at IS NULL AND i.project_id = tq.project_id)) AND (x.to_user IS NULL OR x.to_user = ow.id)`
 
 func prefixedColumns(alias, cols string) string {
 	parts := strings.Split(cols, ",")
@@ -30,8 +30,8 @@ func prefixedColumns(alias, cols string) string {
 }
 
 // questionNeedsPerson reports whether x currently waits only for a person.
-func questionNeedsPerson(p Project, is Issue, x Question, hasAbove bool) bool {
-	if x.ForPerson {
+func questionNeedsPerson(p Project, is *Issue, x Question, hasAbove bool) bool {
+	if x.ForPerson || is == nil {
 		return true
 	}
 	if x.Kind == kindPlan {
@@ -44,7 +44,7 @@ func questionNeedsPerson(p Project, is Issue, x Question, hasAbove bool) bool {
 // or plan waiting for a person: the direct parent in the owner's project team tree
 // when one exists, otherwise the asking agent itself. Returns ok=false when no chat
 // applies (no owner, no asking agent, or an agent above may still answer or decide).
-func chooseQuestionTalkAgent(ctx context.Context, q *store.Q, p Project, is Issue, x Question) (agentID string, ok bool, err error) {
+func chooseQuestionTalkAgent(ctx context.Context, q *store.Q, p Project, is *Issue, x Question) (agentID string, ok bool, err error) {
 	if x.AskedBy == nil || *x.AskedBy == "" {
 		return "", false, nil
 	}
@@ -115,7 +115,7 @@ func ensureTalkRow(ctx context.Context, q *store.Q, projectID, agentID string, n
 
 // syncQuestionTalkEntry links an open question or plan to the chosen chat when it
 // waits for a person. It never stores a copy of the text or starts an agent job.
-func (s *Service) syncQuestionTalkEntry(ctx context.Context, q *store.Q, p Project, is Issue, x Question) error {
+func (s *Service) syncQuestionTalkEntry(ctx context.Context, q *store.Q, p Project, is *Issue, x Question) error {
 	if x.State != "open" {
 		return nil
 	}
@@ -132,8 +132,12 @@ func (s *Service) syncQuestionTalkEntry(ctx context.Context, q *store.Q, p Proje
 	if err != nil {
 		return err
 	}
+	var issueID *string
+	if is != nil {
+		issueID = &is.ID
+	}
 	n, err := q.ExecN(ctx, `INSERT INTO talk_questions (question_id, talk_id, project_id, issue_id, created_at)
-		VALUES (?, ?, ?, ?, ?) ON CONFLICT (question_id) DO NOTHING`, x.ID, talkID, p.ID, is.ID, now)
+		VALUES (?, ?, ?, ?, ?) ON CONFLICT (question_id) DO NOTHING`, x.ID, talkID, p.ID, issueID, now)
 	if err != nil || n == 0 {
 		return err
 	}
@@ -149,11 +153,11 @@ func (s *Service) syncOpenPlanTalkEntry(ctx context.Context, q *store.Q, p Proje
 	if !is.PlanPerson {
 		return nil
 	}
-	open, err := selectQuestions(ctx, q, `WHERE issue_id = ? AND kind = ? AND state = 'open'`, is.ID, kindPlan)
+	open, err := selectQuestions(ctx, q, `WHERE issue_id = ? AND kind = ? AND state = 'open' AND holds`, is.ID, kindPlan)
 	if err != nil || len(open) == 0 {
 		return err
 	}
-	return s.syncQuestionTalkEntry(ctx, q, p, is, open[0])
+	return s.syncQuestionTalkEntry(ctx, q, p, &is, open[0])
 }
 
 type talkRef struct {
@@ -184,17 +188,39 @@ func (s *Service) publishQuestionTalksChanged(ctx context.Context, q *store.Q, q
 	return s.publishTalkRefs(ctx, q, refs)
 }
 
-// closeQuestionsAndPublish ends open questions for issues matching where and notifies their chats.
-func (s *Service) closeQuestionsAndPublish(ctx context.Context, q *store.Q, where string, args ...any) error {
+// closeQuestionsAndPublish ends open questions for issues matching where, notifies their chats,
+// and wakes mailbox waiters on both sides.
+func (s *Service) closeQuestionsAndPublish(ctx context.Context, q *store.Q, reason, where string, args ...any) error {
+	holdSQL := ""
+	if reason != closedIssueFinished {
+		holdSQL = " AND x.holds"
+	}
 	var refs []talkRef
 	if err := q.Select(ctx, &refs, `SELECT tq.project_id, tq.talk_id FROM talk_questions tq
 		JOIN questions x ON x.id = tq.question_id
-		WHERE x.state = 'open' AND x.issue_id IN (SELECT id FROM issues WHERE `+where+`)`, args...); err != nil {
+		WHERE x.state = 'open'`+holdSQL+` AND x.issue_id IN (SELECT id FROM issues WHERE `+where+`)`, args...); err != nil {
 		return err
 	}
-	if err := closeQuestions(ctx, q, where, args...); err != nil {
+	var users []struct {
+		ToUser     *string `db:"to_user"`
+		AskerOwner *string `db:"asker_owner"`
+	}
+	if err := q.Select(ctx, &users, `SELECT x.to_user,
+		CASE WHEN u.id IS NOT NULL THEN COALESCE(u.owner_id, m.owner_id, u.id) END AS asker_owner
+		FROM questions x
+		LEFT JOIN users u ON u.id = x.asked_by
+		LEFT JOIN users m ON m.id = u.program_of
+		WHERE x.state = 'open'`+holdSQL+` AND x.issue_id IN (SELECT id FROM issues WHERE `+where+`)`, args...); err != nil {
 		return err
 	}
+	if err := closeQuestions(ctx, q, reason, where, args...); err != nil {
+		return err
+	}
+	var wake []string
+	for _, u := range users {
+		wake = append(wake, deref(u.ToUser), deref(u.AskerOwner))
+	}
+	s.mailArrived(q, wake...)
 	return s.publishTalkRefs(ctx, q, refs)
 }
 
@@ -251,7 +277,7 @@ func loadTalkOpenQuestionsMap(ctx context.Context, q *store.Q, talkIDs []string)
 	if err := q.Select(ctx, &rows, `SELECT tq.talk_id, COUNT(*) AS n
 		FROM talk_questions tq
 		JOIN questions x ON x.id = tq.question_id
-		JOIN issues i ON i.id = x.issue_id`+talkQuestionOwnerJoins+`
+		LEFT JOIN issues i ON i.id = x.issue_id`+talkQuestionOwnerJoins+`
 		WHERE `+f.String()+`
 		GROUP BY tq.talk_id`, f.args...); err != nil {
 		return nil, err
@@ -286,7 +312,7 @@ func fillNeedTalkAgents(ctx context.Context, q *store.Q, callerID string, items 
 		JOIN project_talks t ON t.id = tq.talk_id
 		JOIN users ag ON ag.id = t.agent_id
 		JOIN questions x ON x.id = tq.question_id
-		JOIN issues i ON i.id = x.issue_id`+talkQuestionOwnerJoins+`
+		LEFT JOIN issues i ON i.id = x.issue_id`+talkQuestionOwnerJoins+`
 		WHERE `+f.String(), f.args...); err != nil {
 		return err
 	}
@@ -319,20 +345,21 @@ func loadTalkQuestionMessages(ctx context.Context, q *store.Q, talkID, before st
 		Question
 	}
 	err := q.Select(ctx, &rows, `SELECT tq.created_at AS entry_at,
-		p.key || '-' || i.number AS issue_key,
+		COALESCE(p.key || '-' || i.number, '') AS issue_key,
 		COALESCE(u.kind, '') AS asked_kind, COALESCE(u.name, '') AS asked_name,
 		CASE WHEN u.kind = 'agent' THEN ow.name END AS asked_owner_name,
 		`+prefixedColumns("x", questionColumns)+`
 		FROM talk_questions tq
 		JOIN questions x ON x.id = tq.question_id
-		JOIN issues i ON i.id = x.issue_id
-		JOIN projects p ON p.id = i.project_id`+talkQuestionOwnerJoins+`
+		LEFT JOIN issues i ON i.id = x.issue_id
+		LEFT JOIN projects p ON p.id = COALESCE(i.project_id, x.project_id)`+talkQuestionOwnerJoins+`
 		WHERE `+f.String()+`
 		ORDER BY tq.created_at DESC, tq.question_id DESC LIMIT 200`, f.args...)
 	if err != nil {
 		return nil, err
 	}
 	out := make([]TalkMessage, 0, len(rows))
+	var qs []*Question
 	for _, r := range rows {
 		msgID := talkQuestionIDPrefix + r.ID
 		if before != "" {
@@ -346,17 +373,20 @@ func loadTalkQuestionMessages(ctx context.Context, q *store.Q, talkID, before st
 		}
 		x := r.Question
 		x.Options = orEmpty(fromJSON[[]string](x.OptionsRaw))
-		issueID := x.IssueID
 		out = append(out, TalkMessage{
 			ID:        msgID,
 			Kind:      x.Kind,
 			AgentID:   x.AskedBy,
 			AgentName: PersonName(r.AskedKind, r.AskedName, r.AskedOwnerName),
-			IssueID:   &issueID,
+			IssueID:   x.IssueID,
 			IssueKey:  r.IssueKey,
 			Question:  &x,
 			CreatedAt: r.EntryAt,
 		})
+		qs = append(qs, out[len(out)-1].Question)
+	}
+	if err := loadQuestionTexts(ctx, q, qs); err != nil {
+		return nil, err
 	}
 	return out, nil
 }

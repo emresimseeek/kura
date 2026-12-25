@@ -34,11 +34,37 @@ type waitingQuestions struct {
 }
 
 type waitingKeyEntry struct {
+	ownerID    string
+	gen        uint64
 	checkedAt  time.Time
 	lastUsed   time.Time
 	refreshing bool
 	items      []waitingQuestion
 	sessions   map[[32]byte]*waitingSession
+}
+
+func (w *waitingQuestions) dropOwners(userIDs ...string) {
+	if len(userIDs) == 0 {
+		return
+	}
+	want := make(map[string]bool, len(userIDs))
+	for _, id := range userIDs {
+		if id != "" {
+			want[id] = true
+		}
+	}
+	if len(want) == 0 {
+		return
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	for _, entry := range w.keys {
+		if want[entry.ownerID] {
+			entry.gen++
+			entry.checkedAt = time.Time{}
+			entry.items = nil
+		}
+	}
 }
 
 type waitingSession struct {
@@ -239,10 +265,12 @@ func (s *Service) waitingItems(ctx context.Context, a Actor, now time.Time) ([]w
 	}
 	entry.refreshing = true
 	entry.lastUsed = now
+	startGen := entry.gen
 	w.mu.Unlock()
 
 	var (
 		fetched []waitingQuestion
+		ownerID string
 		err     error
 		done    bool
 	)
@@ -250,18 +278,24 @@ func (s *Service) waitingItems(ctx context.Context, a Actor, now time.Time) ([]w
 		defer func() {
 			w.mu.Lock()
 			entry.refreshing = false
-			entry.checkedAt = now
 			entry.lastUsed = now
-			if done && err == nil {
-				entry.items = fetched
-				if len(fetched) == 0 {
-					w.sessionCount -= len(entry.sessions)
-					clear(entry.sessions)
+			if ownerID != "" {
+				entry.ownerID = ownerID
+			}
+			// Do not overwrite a concurrent dropOwners invalidation with stale data.
+			if entry.gen == startGen {
+				entry.checkedAt = now
+				if done && err == nil {
+					entry.items = fetched
+					if len(fetched) == 0 {
+						w.sessionCount -= len(entry.sessions)
+						clear(entry.sessions)
+					}
 				}
 			}
 			w.mu.Unlock()
 		}()
-		fetched, err = s.waitingQuestionsFor(ctx, a)
+		fetched, ownerID, err = s.waitingQuestionsFor(ctx, a)
 		done = true
 	}()
 	if !done || err != nil {
@@ -273,9 +307,9 @@ func (s *Service) waitingItems(ctx context.Context, a Actor, now time.Time) ([]w
 	return fetched, true
 }
 
-func (s *Service) waitingQuestionsFor(ctx context.Context, a Actor) ([]waitingQuestion, error) {
+func (s *Service) waitingQuestionsFor(ctx context.Context, a Actor) ([]waitingQuestion, string, error) {
 	if a.KeyID == "" || a.JobID != "" || a.UserID == "" || !a.allows(ScopeRead) {
-		return nil, nil
+		return nil, "", nil
 	}
 	ctx = withoutSubject(ctx)
 	q := s.DB.Q()
@@ -284,25 +318,25 @@ func (s *Service) waitingQuestionsFor(ctx context.Context, a Actor) ([]waitingQu
 		JOIN users u ON u.id = CASE WHEN me.kind = 'human' THEN me.id ELSE me.owner_id END
 		WHERE me.id = ? AND me.disabled_at IS NULL AND u.kind = 'human' AND u.disabled_at IS NULL`, firstNonEmpty(a.AgentID, a.UserID))
 	if store.NotFound(err) {
-		return nil, nil
+		return nil, "", nil
 	}
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	workspaces, err := s.Workspaces(ctx, a)
 	if err != nil {
-		return nil, err
+		return nil, ownerID, err
 	}
 	var visible []string
 	for _, ws := range workspaces {
 		ids, err := s.visibleProjects(ctx, q, a, ws.ID)
 		if err != nil {
-			return nil, err
+			return nil, ownerID, err
 		}
 		visible = append(visible, ids...)
 	}
 	if len(visible) == 0 {
-		return nil, nil
+		return nil, ownerID, nil
 	}
 	f := filter{args: []any{ownerID}}
 	f.in("i.project_id", visible)
@@ -316,9 +350,9 @@ func (s *Service) waitingQuestionsFor(ctx context.Context, a Actor) ([]waitingQu
 		FROM issues i `+needJoins+`
 		WHERE `+f.String()+`
 		ORDER BY CASE x.kind WHEN 'question' THEN 0 ELSE 1 END, x.created_at, i.rank, i.id, x.id`, f.args...); err != nil {
-		return nil, err
+		return nil, ownerID, err
 	}
-	return out, nil
+	return out, ownerID, nil
 }
 
 func formatWaitingNotice(items []waitingQuestion) string {
@@ -366,5 +400,5 @@ func formatWaitingNotice(items []waitingQuestion) string {
 	if len(items) == 1 {
 		show = "get_task shows it."
 	}
-	return fmt.Sprintf("%s for your owner: %s. Tell your owner in this chat before other work. %s Only your owner decides; do not answer on your own.", what, list, show)
+	return fmt.Sprintf("%s for your owner: %s. Answer what you know from this conversation, the issue or the wiki with answer_question or decide_plan; if you do not know, ask your owner in this chat and hand in what they say. Never guess. %s", what, list, show)
 }

@@ -579,13 +579,15 @@ var notificationEvents = map[string]string{
 }
 
 const (
+	standaloneQuestionEventKinds = `'agent.asked', 'agent.answered', 'agent.passed_question', 'agent.withdrew'`
+
 	notificationJoins = `FROM notifications n
 		JOIN events e ON e.id = n.event_id
 		JOIN workspace_members wm ON wm.workspace_id = e.workspace_id AND wm.user_id = n.user_id
 		LEFT JOIN issues i ON i.id = e.issue_id
 		LEFT JOIN pages pg ON pg.id = e.page_id
 		LEFT JOIN spaces sp ON sp.id = pg.space_id
-		LEFT JOIN projects p ON p.id = CASE WHEN e.kind IN ('repository.moved', 'agent.proposal_created') THEN e.project_id ELSE COALESCE(i.project_id, sp.project_id) END
+		LEFT JOIN projects p ON p.id = CASE WHEN e.kind IN ('repository.moved', 'agent.proposal_created') OR (e.issue_id IS NULL AND e.page_id IS NULL AND e.kind IN (` + standaloneQuestionEventKinds + `)) THEN e.project_id ELSE COALESCE(i.project_id, sp.project_id) END
 		LEFT JOIN project_members pm ON pm.project_id = p.id AND pm.user_id = wm.user_id
 		LEFT JOIN users u ON u.id = e.actor_id
 		LEFT JOIN users o ON u.kind = 'agent' AND o.id = u.owner_id`
@@ -597,8 +599,18 @@ const (
 	// subjectVisible is true for an issue or page that the receiver can read.
 	subjectVisible = "(i.id IS NOT NULL AND " + levelSQL + " > 0) OR (pg.id IS NOT NULL AND (" + pageVisible + ") AND (" + draftVisible + "))"
 
+	standaloneQuestionMatch = `e.issue_id IS NULL AND e.page_id IS NULL AND e.kind IN (` + standaloneQuestionEventKinds + `) AND EXISTS (
+		SELECT 1 FROM questions qx
+		LEFT JOIN users qau ON qau.id = qx.asked_by
+		LEFT JOIN users qam ON qam.id = qau.program_of
+		JOIN users me ON me.id = n.user_id
+		LEFT JOIN users mem ON mem.id = me.program_of
+		WHERE qx.id = e.new_value AND qx.issue_id IS NULL AND qx.project_id = e.project_id
+		AND COALESCE(me.owner_id, mem.owner_id, me.id) IN (qx.to_user, COALESCE(qau.owner_id, qam.owner_id, qx.asked_by))
+	)`
+
 	// notificationVisible is true for what the receiver can read.
-	notificationVisible = subjectVisible + " OR (e.kind IN ('repository.moved', 'agent.proposal_created') AND " + levelSQL + " > 0)"
+	notificationVisible = subjectVisible + " OR (e.kind IN ('repository.moved', 'agent.proposal_created') AND " + levelSQL + " > 0) OR (" + levelSQL + " > 0 AND " + standaloneQuestionMatch + ")"
 )
 
 // sharedLevelSQL matches levelSQL when there is no project (such as a shared wiki page).
@@ -671,11 +683,12 @@ func (s *Service) Notifications(ctx context.Context, a Actor, in NotificationQue
 		LEFT JOIN issues i ON i.id = e.issue_id
 		LEFT JOIN pages pg ON pg.id = e.page_id
 		LEFT JOIN spaces sp ON sp.id = pg.space_id
-		LEFT JOIN plvl ON plvl.id = CASE WHEN e.kind IN ('repository.moved', 'agent.proposal_created') THEN e.project_id ELSE COALESCE(i.project_id, sp.project_id) END
+		LEFT JOIN plvl ON plvl.id = CASE WHEN e.kind IN ('repository.moved', 'agent.proposal_created') OR (e.issue_id IS NULL AND e.page_id IS NULL AND e.kind IN (` + standaloneQuestionEventKinds + `)) THEN e.project_id ELSE COALESCE(i.project_id, sp.project_id) END
 		WHERE ` + cf.String() + ` AND (
 			(i.id IS NOT NULL AND plvl.l > 0)
 			OR (pg.id IS NOT NULL AND COALESCE(plvl.l, wlvl.l) >= CASE WHEN pg.state = 'draft' THEN 2 ELSE 1 END AND (pg.state = 'published' OR COALESCE(plvl.l, wlvl.l) >= 2))
 			OR (e.kind IN ('repository.moved', 'agent.proposal_created') AND plvl.l > 0)
+			OR (plvl.l > 0 AND ` + standaloneQuestionMatch + `)
 		)
 		GROUP BY e.workspace_id`
 	var counts []struct {
