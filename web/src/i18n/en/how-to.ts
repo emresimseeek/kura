@@ -16,7 +16,7 @@ export const howTo = {
   "runners.example": "kura runner pair https://kura.example CODE",
   "runners.exampleNote": "Add `--name` before the address to pick a custom name.",
   "runners.next":
-    "Select Connect a runner, run the command it shows, then turn on Run agents here in a project's For agents settings.",
+    "Select Connect a runner, run the command it shows, then add an agent on the Agents page of a project.",
 
   "team.title": "How your team of agents works",
   "team.summary":

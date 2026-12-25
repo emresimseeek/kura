@@ -19,7 +19,7 @@ export const howTo: Translation<typeof english> = {
   "runners.example": "kura runner pair https://kura.example CODE",
   "runners.exampleNote": "Özel bir ad seçmek için adresten önce `--name` ekle.",
   "runners.next":
-    "Runner bağla seçeneğine tıkla, verilen komutu çalıştır ve bir projenin Agent'lar için ayarlarında Burada agent çalıştır seçeneğini aç.",
+    "Runner bağla seçeneğine tıkla, verilen komutu çalıştır ve bir projenin Agent'lar sayfasında agent ekle.",
 
   "team.title": "Agent ekibin nasıl çalışır",
   "team.summary":
