@@ -136,14 +136,14 @@ func TestAgentOwnerNames(t *testing.T) {
 		admin := e.owner
 		admin.IsAdmin = true
 		e.sql(`UPDATE users SET is_admin = TRUE WHERE id = ?`, admin.UserID)
-		emre := e.join("Nora Reed", "admin")
+		nora := e.join("Nora Reed", "admin")
 		ada := e.join("Ada Stone", "member")
-		botEmre := e.agent(emre, "Claude Code")
+		botNora := e.agent(nora, "Claude Code")
 		botAda := e.agent(ada, "Claude Code")
 
 		// Program name below an agent inherits its agent's owner.
 		subID := store.NewID()
-		e.sql(`INSERT INTO users (id, kind, owner_id, program_of, name, created_at, updated_at) VALUES (?, 'agent', ?, ?, 'Codex', 1, 1)`, subID, emre.UserID, botEmre.UserID)
+		e.sql(`INSERT INTO users (id, kind, owner_id, program_of, name, created_at, updated_at) VALUES (?, 'agent', ?, ?, 'Codex', 1, 1)`, subID, nora.UserID, botNora.UserID)
 		e.sql(`INSERT INTO workspace_members (workspace_id, user_id, role, joined_at) VALUES (?, ?, 'member', 1)`, e.ws.ID, subID)
 
 		// Missing owner name leaves an agent name bare.
@@ -151,16 +151,16 @@ func TestAgentOwnerNames(t *testing.T) {
 			t.Errorf("PersonName without owner = %q, want %q", got, "Orphan Bot")
 		}
 
-		checkNames := func(emreName, adaName string) {
+		checkNames := func(noraName, adaName string) {
 			t.Helper()
-			names := must(e.PeopleNames(ctx, e.owner, e.ws.ID, []string{emre.UserID, botEmre.UserID, botAda.UserID, subID}))(t)
+			names := must(e.PeopleNames(ctx, e.owner, e.ws.ID, []string{nora.UserID, botNora.UserID, botAda.UserID, subID}))(t)
 			cases := []struct {
 				id, want string
 			}{
-				{emre.UserID, emreName},
-				{botEmre.UserID, "Claude Code · " + emreName},
+				{nora.UserID, noraName},
+				{botNora.UserID, "Claude Code · " + noraName},
 				{botAda.UserID, "Claude Code · " + adaName},
-				{subID, "Codex · " + emreName},
+				{subID, "Codex · " + noraName},
 			}
 			for _, tc := range cases {
 				if names[tc.id] != tc.want {
@@ -173,17 +173,17 @@ func TestAgentOwnerNames(t *testing.T) {
 			for _, p := range people {
 				byID[p.ID] = p
 			}
-			if byID[emre.UserID].OwnerName != nil {
-				t.Errorf("human owner_name = %v, want nil", *byID[emre.UserID].OwnerName)
+			if byID[nora.UserID].OwnerName != nil {
+				t.Errorf("human owner_name = %v, want nil", *byID[nora.UserID].OwnerName)
 			}
-			if got := deref(byID[botEmre.UserID].OwnerName); got != emreName {
-				t.Errorf("botEmre owner_name = %q, want %q", got, emreName)
+			if got := deref(byID[botNora.UserID].OwnerName); got != noraName {
+				t.Errorf("botNora owner_name = %q, want %q", got, noraName)
 			}
 			if got := deref(byID[botAda.UserID].OwnerName); got != adaName {
 				t.Errorf("botAda owner_name = %q, want %q", got, adaName)
 			}
-			if got := deref(byID[subID].OwnerName); got != emreName {
-				t.Errorf("sub owner_name = %q, want %q", got, emreName)
+			if got := deref(byID[subID].OwnerName); got != noraName {
+				t.Errorf("sub owner_name = %q, want %q", got, noraName)
 			}
 
 			members := must(e.Members(ctx, e.owner, e.ws.ID))(t)
@@ -191,30 +191,30 @@ func TestAgentOwnerNames(t *testing.T) {
 			for _, m := range members {
 				mByID[m.User.ID] = m.User
 			}
-			if got := deref(mByID[botEmre.UserID].OwnerName); got != emreName {
-				t.Errorf("member botEmre owner_name = %q, want %q", got, emreName)
+			if got := deref(mByID[botNora.UserID].OwnerName); got != noraName {
+				t.Errorf("member botNora owner_name = %q, want %q", got, noraName)
 			}
-			if got := deref(mByID[subID].OwnerName); got != emreName {
-				t.Errorf("member sub owner_name = %q, want %q", got, emreName)
+			if got := deref(mByID[subID].OwnerName); got != noraName {
+				t.Errorf("member sub owner_name = %q, want %q", got, noraName)
 			}
-			if mByID[emre.UserID].OwnerName != nil {
-				t.Errorf("member human owner_name = %v, want nil", *mByID[emre.UserID].OwnerName)
+			if mByID[nora.UserID].OwnerName != nil {
+				t.Errorf("member human owner_name = %v, want nil", *mByID[nora.UserID].OwnerName)
 			}
 
 			admins := must(e.AdminUsers(ctx, admin, ""))(t)
 			for _, u := range admins {
-				if u.ID == botEmre.UserID && deref(u.OwnerName) != emreName {
-					t.Errorf("AdminUsers botEmre owner_name = %q, want %q", deref(u.OwnerName), emreName)
+				if u.ID == botNora.UserID && deref(u.OwnerName) != noraName {
+					t.Errorf("AdminUsers botNora owner_name = %q, want %q", deref(u.OwnerName), noraName)
 				}
-				if u.ID == emre.UserID && u.OwnerName != nil {
+				if u.ID == nora.UserID && u.OwnerName != nil {
 					t.Errorf("AdminUsers human owner_name = %v, want nil", *u.OwnerName)
 				}
 			}
 
 			// Notification actor carries owner_name.
-			is := must(e.CreateIssue(ctx, emre, e.p.ID, IssueInput{Title: ptr("Ping")}))(t)
-			must(e.AddComment(ctx, botAda, is.ID, "", "Hello from "+emreName, ""))(t)
-			notifs := must(e.Notifications(ctx, emre, NotificationQuery{Limit: 10}))(t)
+			is := must(e.CreateIssue(ctx, nora, e.p.ID, IssueInput{Title: ptr("Ping")}))(t)
+			must(e.AddComment(ctx, botAda, is.ID, "", "Hello from "+noraName, ""))(t)
+			notifs := must(e.Notifications(ctx, nora, NotificationQuery{Limit: 10}))(t)
 			found := false
 			for _, n := range notifs.Items {
 				if n.Actor != nil && n.Actor.ID == botAda.UserID {
@@ -229,26 +229,26 @@ func TestAgentOwnerNames(t *testing.T) {
 			}
 
 			// UpdateAgent returns owner_name on User.
-			updated := must(e.UpdateAgent(ctx, emre, botEmre.UserID, AgentInput{Name: ptr("Claude Code")}))(t)
-			if got := deref(updated.OwnerName); got != emreName {
-				t.Errorf("UpdateAgent owner_name = %q, want %q", got, emreName)
+			updated := must(e.UpdateAgent(ctx, nora, botNora.UserID, AgentInput{Name: ptr("Claude Code")}))(t)
+			if got := deref(updated.OwnerName); got != noraName {
+				t.Errorf("UpdateAgent owner_name = %q, want %q", got, noraName)
 			}
 		}
 
 		checkNames("Nora Reed", "Ada Stone")
 
 		// Rename owner and confirm every read reflects the new owner name immediately.
-		e.ok(skip(e.AdminUpdateUser(ctx, admin, emre.UserID, AdminUserInput{Name: ptr("Nora Renamed")})))
+		e.ok(skip(e.AdminUpdateUser(ctx, admin, nora.UserID, AdminUserInput{Name: ptr("Nora Renamed")})))
 		checkNames("Nora Renamed", "Ada Stone")
 
 		// TeamNode and ProjectTalk format agent_name with owner.
-		node := must(e.CreateTeamNode(ctx, emre, e.p.ID, TeamNodeInput{Role: "Lead", AgentID: botEmre.UserID}))(t)
+		node := must(e.CreateTeamNode(ctx, nora, e.p.ID, TeamNodeInput{Role: "Lead", AgentID: botNora.UserID}))(t)
 		if node.AgentName != "Claude Code · Nora Renamed" {
 			t.Errorf("TeamNode agent_name = %q", node.AgentName)
 		}
 		talkID := store.NewID()
-		e.sql(`INSERT INTO project_talks (id, project_id, agent_id, created_at, updated_at) VALUES (?, ?, ?, 1, 1)`, talkID, e.p.ID, botEmre.UserID)
-		talk := must(e.ProjectTalk(ctx, emre, e.p.ID, botEmre.UserID))(t)
+		e.sql(`INSERT INTO project_talks (id, project_id, agent_id, created_at, updated_at) VALUES (?, ?, ?, 1, 1)`, talkID, e.p.ID, botNora.UserID)
+		talk := must(e.ProjectTalk(ctx, nora, e.p.ID, botNora.UserID))(t)
 		if talk.AgentName != "Claude Code · Nora Renamed" {
 			t.Errorf("ProjectTalk agent_name = %q", talk.AgentName)
 		}

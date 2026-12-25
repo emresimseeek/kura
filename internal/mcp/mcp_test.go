@@ -846,32 +846,32 @@ func TestPersonByEmail(t *testing.T) {
 func TestPersonOwnerNames(t *testing.T) {
 	each(t, func(t *testing.T, w *world) {
 		ctx := t.Context()
-		emre := must(w.AddUser(ctx, "Nora Reed", "emre@example.com", "correct horse battery", false))(t)
+		nora := must(w.AddUser(ctx, "Nora Reed", "nora@example.com", "correct horse battery", false))(t)
 		ada := must(w.AddUser(ctx, "Ada Stone", "ada@example.com", "correct horse battery", false))(t)
-		must(0, w.DB.Q().Exec(ctx, `INSERT INTO workspace_members (workspace_id, user_id, role, joined_at) VALUES (?, ?, 'member', 1), (?, ?, 'member', 1)`, w.ws, emre.ID, w.ws, ada.ID))(t)
-		emreActor := service.Actor{UserID: emre.ID, Name: emre.Name, Kind: "human", Via: "web", SessionID: "s-emre"}
+		must(0, w.DB.Q().Exec(ctx, `INSERT INTO workspace_members (workspace_id, user_id, role, joined_at) VALUES (?, ?, 'member', 1), (?, ?, 'member', 1)`, w.ws, nora.ID, w.ws, ada.ID))(t)
+		noraActor := service.Actor{UserID: nora.ID, Name: nora.Name, Kind: "human", Via: "web", SessionID: "s-nora"}
 		adaActor := service.Actor{UserID: ada.ID, Name: ada.Name, Kind: "human", Via: "web", SessionID: "s-ada"}
-		emreBot := must(w.CreateAgent(ctx, emreActor, w.ws, "Claude Code"))(t)
+		noraBot := must(w.CreateAgent(ctx, noraActor, w.ws, "Claude Code"))(t)
 		adaBot := must(w.CreateAgent(ctx, adaActor, w.ws, "Claude Code"))(t)
-		uniqueBot := must(w.CreateAgent(ctx, emreActor, w.ws, "Codex"))(t)
+		uniqueBot := must(w.CreateAgent(ctx, noraActor, w.ws, "Codex"))(t)
 
-		c := &call{s: w.Service, a: emreActor}
+		c := &call{s: w.Service, a: noraActor}
 		// Bare unique name works.
 		if id := must(c.person(ctx, w.ws, "Codex"))(t); id != uniqueBot.User.ID {
 			t.Errorf("unique bare = %s, want %s", id, uniqueBot.User.ID)
 		}
 		// Long form works regardless of case and spaces around the dot.
 		for _, ref := range []string{"Claude Code · Nora Reed", "claude code·nora reed", "Claude Code  ·  Nora Reed"} {
-			if id := must(c.person(ctx, w.ws, ref))(t); id != emreBot.User.ID {
-				t.Errorf("%q = %s, want %s", ref, id, emreBot.User.ID)
+			if id := must(c.person(ctx, w.ws, ref))(t); id != noraBot.User.ID {
+				t.Errorf("%q = %s, want %s", ref, id, noraBot.User.ID)
 			}
 		}
 		// Ambiguous bare name is refused even when one belongs to the caller.
 		_, err := c.person(ctx, w.ws, "Claude Code")
-		wantErr := `Several match the person "Claude Code": "Claude Code · Ada Stone" (` + adaBot.User.ID + `), "Claude Code · Nora Reed" (` + emreBot.User.ID + `)`
+		wantErr := `Several match the person "Claude Code": "Claude Code · Ada Stone" (` + adaBot.User.ID + `), "Claude Code · Nora Reed" (` + noraBot.User.ID + `)`
 		if err == nil || err.Error() != wantErr {
 			// Order depends on IDs, so check both entries when order differs.
-			alt := `Several match the person "Claude Code": "Claude Code · Nora Reed" (` + emreBot.User.ID + `), "Claude Code · Ada Stone" (` + adaBot.User.ID + `)`
+			alt := `Several match the person "Claude Code": "Claude Code · Nora Reed" (` + noraBot.User.ID + `), "Claude Code · Ada Stone" (` + adaBot.User.ID + `)`
 			if err == nil || err.Error() != alt {
 				t.Errorf("ambiguous error = %v, want %s", err, wantErr)
 			}
@@ -881,16 +881,16 @@ func TestPersonOwnerNames(t *testing.T) {
 			t.Errorf("available error = %v", err)
 		}
 		// Two agents with the same name and owner are distinguished by ID.
-		emreBot2 := must(w.CreateAgent(ctx, emreActor, w.ws, "Claude Code"))(t)
-		if _, err := c.person(ctx, w.ws, "Claude Code · Nora Reed"); err == nil || !strings.Contains(err.Error(), emreBot.User.ID) || !strings.Contains(err.Error(), emreBot2.User.ID) {
+		noraBot2 := must(w.CreateAgent(ctx, noraActor, w.ws, "Claude Code"))(t)
+		if _, err := c.person(ctx, w.ws, "Claude Code · Nora Reed"); err == nil || !strings.Contains(err.Error(), noraBot.User.ID) || !strings.Contains(err.Error(), noraBot2.User.ID) {
 			t.Errorf("same-owner duplicate error = %v", err)
 		}
-		if id := must(c.person(ctx, w.ws, emreBot2.User.ID))(t); id != emreBot2.User.ID {
-			t.Errorf("id lookup = %s, want %s", id, emreBot2.User.ID)
+		if id := must(c.person(ctx, w.ws, noraBot2.User.ID))(t); id != noraBot2.User.ID {
+			t.Errorf("id lookup = %s, want %s", id, noraBot2.User.ID)
 		}
 
 		// list_workspace_members keeps name bare and adds owner for agents.
-		client := connect(t, w.Service, emreActor, service.APIKeyInput{Scopes: []string{"read"}})
+		client := connect(t, w.Service, noraActor, service.APIKeyInput{Scopes: []string{"read"}})
 		toolRes := must(client.CallTool(ctx, &sdk.CallToolParams{Name: "list_workspace_members", Arguments: map[string]any{}}))(t)
 		if toolRes.IsError {
 			t.Fatalf("list_workspace_members failed: %+v", toolRes.Content)
@@ -909,13 +909,13 @@ func TestPersonOwnerNames(t *testing.T) {
 		}
 		sawAgent, sawHuman := false, false
 		for _, m := range res.Members {
-			if m.UserID == emreBot.User.ID {
+			if m.UserID == noraBot.User.ID {
 				sawAgent = true
 				if m.Name != "Claude Code" || m.Owner != "Nora Reed" {
 					t.Errorf("agent member = %+v", m)
 				}
 			}
-			if m.UserID == emre.ID {
+			if m.UserID == nora.ID {
 				sawHuman = true
 				if m.Owner != "" {
 					t.Errorf("human member has owner = %+v", m)
