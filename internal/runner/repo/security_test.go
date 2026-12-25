@@ -328,8 +328,8 @@ func TestWorktreeConfigNeverRunsCommandAndIgnoresAlternates(t *testing.T) {
 	}
 }
 
+// Not parallel: testBeforeRootWrite is one for the whole package, and other tests write too.
 func TestRootBlocksSymlinkSwapOnWrite(t *testing.T) {
-	t.Parallel()
 	if runtime.GOOS == "windows" {
 		t.Skip("unix symlink swap test")
 	}
