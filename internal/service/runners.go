@@ -3519,6 +3519,13 @@ func (s *Service) queueRunnerJobs(ctx context.Context, q *store.Q, notices []*no
 				if fromGit {
 					continue
 				}
+				var fromReview bool
+				if err := q.Get(ctx, &fromReview, `SELECT EXISTS (SELECT 1 FROM issue_reviews WHERE comment_id = ?)`, n.Event.Ref); err != nil {
+					return err
+				}
+				if fromReview {
+					continue
+				}
 			}
 			p, ok := places[n]
 			if !ok {
