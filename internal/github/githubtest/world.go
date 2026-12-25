@@ -13,6 +13,7 @@ import (
 	"encoding/pem"
 	"fmt"
 	"iter"
+	"maps"
 	"net/http"
 	"slices"
 	"strconv"
@@ -55,8 +56,30 @@ type grant struct {
 	repos []*Repo
 	// app is set for the token of an installation.
 	app     *App
+	perms   map[string]string
 	expires time.Time
 	ends    bool
+}
+
+func (g *grant) allows(perm, level string) bool {
+	if len(g.perms) == 0 {
+		return level == "read"
+	}
+	return github.CoversPermissions(g.perms, map[string]string{perm: level})
+}
+
+// TokenInfo returns the scope, permissions and expiry of a minted token.
+func (f *Fake) TokenInfo(token string) (repos []int64, perms map[string]string, expires time.Time, ok bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	g := f.tokens[token]
+	if g == nil {
+		return nil, nil, time.Time{}, false
+	}
+	for _, r := range g.repos {
+		repos = append(repos, r.id)
+	}
+	return repos, maps.Clone(g.perms), g.expires, true
 }
 
 func (f *Fake) id() int64 {
@@ -154,8 +177,29 @@ type App struct {
 
 	installation int64
 	paused       bool
+	perms        map[string]string
 	repos        []*Repo
 	all          bool
+}
+
+func (a *App) grantedPerms() map[string]string {
+	if a.perms == nil {
+		return maps.Clone(github.Permissions)
+	}
+	return maps.Clone(a.perms)
+}
+
+// SetPermissions sets the permissions granted to the app's installation.
+func (a *App) SetPermissions(perms map[string]string) {
+	a.f.mu.Lock()
+	defer a.f.mu.Unlock()
+	a.perms = maps.Clone(perms)
+	if a.perms == nil {
+		a.perms = map[string]string{}
+	}
+	if a.installation != 0 {
+		a.tell("installation", map[string]any{"action": "new_permissions_accepted"})
+	}
 }
 
 // Code plays that somebody created an app from a manifest. The result is what
@@ -301,10 +345,54 @@ type pull struct {
 	association              string
 	branch, base, head       string
 	state                    string
+	mergeable                *bool
+	mergeableState           string
 	created, updated, merged time.Time
 	// forkID is the repository of a fork, and from the commit where the work began.
 	forkID int64
 	from   string
+}
+
+type checkSuite struct {
+	id         int64
+	headSHA    string
+	status     string
+	conclusion string
+	appSlug    string
+}
+
+type checkRun struct {
+	id         int64
+	suiteID    int64
+	name       string
+	headSHA    string
+	status     string
+	conclusion string
+	url        string
+	detailsURL string
+	appSlug    string
+}
+
+type workflowRun struct {
+	id         int64
+	suiteID    int64
+	name       string
+	headSHA    string
+	status     string
+	conclusion string
+	url        string
+}
+
+type workflowJob struct {
+	id         int64
+	runID      int64
+	name       string
+	headSHA    string
+	status     string
+	conclusion string
+	url        string
+	log        string
+	logStatus  int
 }
 
 type release struct {
@@ -336,6 +424,12 @@ type Repo struct {
 	// rights are what somebody may do, by name.
 	rights   map[string]string
 	noIssues bool
+
+	checkSuites  []*checkSuite
+	checkRuns    []*checkRun
+	workflowRuns []*workflowRun
+	workflowJobs []*workflowJob
+	logRedirect  bool
 }
 
 // NewRepo makes a repository such as nova-works/rocket.
@@ -456,6 +550,142 @@ func (r *Repo) Build(at, state string) {
 	r.commits[r.resolve(at)].build = state
 	r.f.tick()
 	r.tell("check_suite", map[string]any{"action": "completed"})
+}
+
+// LogRedirect makes job log downloads return a 302 redirect to a hostless URL
+// that rejects requests carrying an Authorization header.
+func (r *Repo) LogRedirect(on bool) {
+	r.f.mu.Lock()
+	defer r.f.mu.Unlock()
+	r.logRedirect = on
+}
+
+// SetMergeable sets mergeability on a pull request.
+func (r *Repo) SetMergeable(number int64, mergeable *bool, state string) {
+	r.f.mu.Lock()
+	defer r.f.mu.Unlock()
+	p := r.pull(number)
+	if mergeable != nil {
+		v := *mergeable
+		p.mergeable = &v
+	} else {
+		p.mergeable = nil
+	}
+	p.mergeableState = state
+	p.updated = r.f.tick()
+	r.tellPull("synchronize", p)
+}
+
+// SetPullHead updates the head SHA of a pull request (for example after a human push).
+func (r *Repo) SetPullHead(number int64, sha string) {
+	r.f.mu.Lock()
+	defer r.f.mu.Unlock()
+	p := r.pull(number)
+	p.head = sha
+	if !p.fork {
+		r.branches[p.branch] = sha
+	}
+	p.updated = r.f.tick()
+	r.tellPull("synchronize", p)
+}
+
+// PullHead returns the current head SHA of pull request number.
+func (r *Repo) PullHead(number int64) string {
+	r.f.mu.Lock()
+	defer r.f.mu.Unlock()
+	return r.pull(number).head
+}
+
+// BranchHead returns the current commit SHA of branch.
+func (r *Repo) BranchHead(branch string) string {
+	r.f.mu.Lock()
+	defer r.f.mu.Unlock()
+	return r.branches[branch]
+}
+
+// AddCheckSuite adds a check suite for headSHA and emits a check_suite webhook when completed.
+func (r *Repo) AddCheckSuite(headSHA, status, conclusion string) int64 {
+	r.f.mu.Lock()
+	defer r.f.mu.Unlock()
+	s := &checkSuite{
+		id:         r.f.id(),
+		headSHA:    headSHA,
+		status:     status,
+		conclusion: conclusion,
+		appSlug:    "github-actions",
+	}
+	r.checkSuites = append(r.checkSuites, s)
+	r.f.tick()
+	if status == "completed" {
+		r.tell("check_suite", map[string]any{"action": "completed"})
+	}
+	return s.id
+}
+
+// AddCheckRun adds a check run inside suiteID.
+func (r *Repo) AddCheckRun(suiteID int64, name, status, conclusion, rawURL string) int64 {
+	r.f.mu.Lock()
+	defer r.f.mu.Unlock()
+	var headSHA string
+	for _, s := range r.checkSuites {
+		if s.id == suiteID {
+			headSHA = s.headSHA
+			break
+		}
+	}
+	id := r.f.id()
+	if rawURL == "" {
+		rawURL = fmt.Sprintf("%s/runs/%d", github.RepoURL(r.name), id)
+	}
+	r.checkRuns = append(r.checkRuns, &checkRun{
+		id: id, suiteID: suiteID, name: name, headSHA: headSHA,
+		status: status, conclusion: conclusion, url: rawURL, appSlug: "github-actions",
+	})
+	return id
+}
+
+// AddWorkflowRun adds a GitHub Actions workflow run linked to suiteID.
+func (r *Repo) AddWorkflowRun(suiteID int64, headSHA, status, conclusion string) int64 {
+	r.f.mu.Lock()
+	defer r.f.mu.Unlock()
+	id := r.f.id()
+	r.workflowRuns = append(r.workflowRuns, &workflowRun{
+		id: id, suiteID: suiteID, name: "CI", headSHA: headSHA,
+		status: status, conclusion: conclusion, url: fmt.Sprintf("%s/actions/runs/%d", github.RepoURL(r.name), id),
+	})
+	return id
+}
+
+// AddWorkflowJob adds a job with plain-text log content to runID.
+func (r *Repo) AddWorkflowJob(runID int64, name, status, conclusion, log string) int64 {
+	r.f.mu.Lock()
+	defer r.f.mu.Unlock()
+	var headSHA string
+	for _, wr := range r.workflowRuns {
+		if wr.id == runID {
+			headSHA = wr.headSHA
+			break
+		}
+	}
+	id := r.f.id()
+	r.workflowJobs = append(r.workflowJobs, &workflowJob{
+		id: id, runID: runID, name: name, headSHA: headSHA,
+		status: status, conclusion: conclusion, url: fmt.Sprintf("%s/actions/runs/%d/job/%d", github.RepoURL(r.name), runID, id),
+		log: log,
+	})
+	return id
+}
+
+// SetWorkflowJobLogStatus makes the log endpoint for jobID return an HTTP error status.
+func (r *Repo) SetWorkflowJobLogStatus(jobID int64, status int) {
+	r.f.mu.Lock()
+	defer r.f.mu.Unlock()
+	for _, j := range r.workflowJobs {
+		if j.id == jobID {
+			j.logStatus = status
+			return
+		}
+	}
 }
 
 // resolve finds the commit of a revision, as git does for the forms used here.

@@ -115,4 +115,16 @@ func registerRunners(r *router) {
 	}) (struct{}, error) {
 		return struct{}{}, r.s.RunnerEnd(ctx, ra, in.ID, in.Body)
 	})
+	runnerRoute(r, http.MethodPost, "/runner/jobs/{id}/git", "Mint a repository git token for a job", maxJSON, func(ctx context.Context, ra service.RunnerActor, in *struct {
+		IDPath
+		Body service.RunnerGitTokenInput
+	}) (service.RunnerGitTokenOutput, error) {
+		return r.s.RunnerGitToken(ctx, ra, in.ID, in.Body)
+	})
+	runnerRoute(r, http.MethodPost, "/runner/jobs/{id}/pull-request", "Open or find the pull request for a job", maxJSON, func(ctx context.Context, ra service.RunnerActor, in *struct {
+		IDPath
+		Body service.RunnerPullRequestInput
+	}) (service.RunnerPullRequestOutput, error) {
+		return r.s.RunnerPullRequest(ctx, ra, in.ID, in.Body)
+	})
 }

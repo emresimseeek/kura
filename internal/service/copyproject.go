@@ -44,7 +44,7 @@ func (s *Service) settingsOf(ctx context.Context, q *store.Q, a Actor, from stri
 	}
 	p.SprintsEnabled, p.AgentApproval, p.ReleaseAuto = src.SprintsEnabled, src.AgentApproval, src.ReleaseAuto
 	p.AgentQuietMinutes, p.AgentTakeBack, p.AgentText = src.AgentQuietMinutes, src.AgentTakeBack, src.AgentText
-	p.AgentsRun, p.AgentsRights, p.AgentsBuild, p.AgentsNetwork = src.AgentsRun, src.AgentsRights, src.AgentsBuild, src.AgentsNetwork
+	p.AgentsRun, p.AgentsRights, p.AgentsBuild, p.AgentsNetwork, p.AgentsCIAttempts = src.AgentsRun, src.AgentsRights, src.AgentsBuild, src.AgentsNetwork, src.AgentsCIAttempts
 	p.ParentDone, p.ArchiveAfterDays, p.SprintsAuto = src.ParentDone, src.ArchiveAfterDays, src.SprintsAuto
 	p.Standards, p.Dates = src.Standards, src.Dates
 	if p.Dates == "on" {

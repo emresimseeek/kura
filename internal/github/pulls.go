@@ -1,0 +1,333 @@
+package github
+
+import (
+	"context"
+	"errors"
+	"io"
+	"net/http"
+	"net/url"
+	"regexp"
+	"strconv"
+	"strings"
+)
+
+const (
+	maxLogDownload = 16 << 20
+	maxLogRedirect = 2
+)
+
+// PullDetail extends Pull with mergeability state returned by single-PR endpoints.
+type PullDetail struct {
+	Pull
+	Mergeable      *bool
+	MergeableState string
+}
+
+type restPullDetail struct {
+	restPull
+	Mergeable      *bool  `json:"mergeable"`
+	MergeableState string `json:"mergeable_state"`
+}
+
+func (p restPullDetail) detail() PullDetail {
+	return PullDetail{
+		Pull:           p.restPull.pull(),
+		Mergeable:      p.Mergeable,
+		MergeableState: p.MergeableState,
+	}
+}
+
+// CreatePullInput describes a pull request to open.
+type CreatePullInput struct {
+	Title string `json:"title"`
+	Body  string `json:"body"`
+	Head  string `json:"head"`
+	Base  string `json:"base"`
+}
+
+// Pull reads one pull request by number, including its mergeability fields.
+func (c *Client) Pull(ctx context.Context, repo string, number int64) (PullDetail, error) {
+	target, err := path(repo, "/pulls/"+strconv.FormatInt(number, 10))
+	if err != nil {
+		return PullDetail{}, err
+	}
+	var out restPullDetail
+	_, err = c.get(ctx, target, "", &out)
+	return out.detail(), err
+}
+
+// FindOpenPull returns the open pull request for head branch targeting base, or nil.
+func (c *Client) FindOpenPull(ctx context.Context, repo, head, base string) (*PullDetail, error) {
+	owner, _, ok := SplitName(repo)
+	if !ok {
+		return nil, &Error{Kind: Refused, Message: "this is not the name of a repository"}
+	}
+	q := url.Values{
+		"state":    {"open"},
+		"head":     {owner + ":" + head},
+		"per_page": {"10"},
+	}
+	if base != "" {
+		q.Set("base", base)
+	}
+	target, err := path(repo, "/pulls?"+q.Encode())
+	if err != nil {
+		return nil, err
+	}
+	var list []restPullDetail
+	if _, err := c.get(ctx, target, "", &list); err != nil {
+		return nil, err
+	}
+	for _, raw := range list {
+		d := raw.detail()
+		if !d.Fork && d.Branch == head && (base == "" || d.Base == base) {
+			return &d, nil
+		}
+	}
+	return nil, nil
+}
+
+// CreatePull opens a pull request in repo. It never merges pull requests.
+func (c *Client) CreatePull(ctx context.Context, repo string, in CreatePullInput) (PullDetail, error) {
+	target, err := path(repo, "/pulls")
+	if err != nil {
+		return PullDetail{}, err
+	}
+	var out restPullDetail
+	_, err = c.do(ctx, http.MethodPost, target, "", in, &out)
+	return out.detail(), err
+}
+
+// CheckSuite is a GitHub check suite on a commit.
+type CheckSuite struct {
+	ID         int64  `json:"id"`
+	HeadSHA    string `json:"head_sha"`
+	Status     string `json:"status"`
+	Conclusion string `json:"conclusion"`
+	App        *struct {
+		Slug string `json:"slug"`
+	} `json:"app"`
+}
+
+// CheckRun is one check inside a check suite.
+type CheckRun struct {
+	ID         int64  `json:"id"`
+	Name       string `json:"name"`
+	HeadSHA    string `json:"head_sha"`
+	Status     string `json:"status"`
+	Conclusion string `json:"conclusion"`
+	URL        string `json:"html_url"`
+	DetailsURL string `json:"details_url"`
+	App        *struct {
+		Slug string `json:"slug"`
+	} `json:"app"`
+}
+
+// WorkflowRun is a GitHub Actions workflow run linked to a check suite.
+type WorkflowRun struct {
+	ID           int64  `json:"id"`
+	Name         string `json:"name"`
+	CheckSuiteID int64  `json:"check_suite_id"`
+	HeadSHA      string `json:"head_sha"`
+	Status       string `json:"status"`
+	Conclusion   string `json:"conclusion"`
+	URL          string `json:"html_url"`
+}
+
+// WorkflowJob is one job inside a GitHub Actions workflow run.
+type WorkflowJob struct {
+	ID         int64  `json:"id"`
+	RunID      int64  `json:"run_id"`
+	Name       string `json:"name"`
+	HeadSHA    string `json:"head_sha"`
+	Status     string `json:"status"`
+	Conclusion string `json:"conclusion"`
+	URL        string `json:"html_url"`
+}
+
+// CheckSuites lists check suites for ref (a commit SHA, branch, or tag).
+func (c *Client) CheckSuites(ctx context.Context, repo, ref string) ([]CheckSuite, error) {
+	target, err := path(repo, "/commits/"+url.PathEscape(ref)+"/check-suites?per_page="+strconv.Itoa(perPage))
+	if err != nil {
+		return nil, err
+	}
+	type page struct {
+		CheckSuites []CheckSuite `json:"check_suites"`
+	}
+	var out []CheckSuite
+	_, err = each(ctx, c, target, "", func(p page) bool {
+		out = append(out, p.CheckSuites...)
+		return true
+	})
+	return out, err
+}
+
+// CheckRuns lists check runs belonging to a check suite.
+func (c *Client) CheckRuns(ctx context.Context, repo string, suiteID int64) ([]CheckRun, error) {
+	target, err := path(repo, "/check-suites/"+strconv.FormatInt(suiteID, 10)+"/check-runs?per_page="+strconv.Itoa(perPage))
+	if err != nil {
+		return nil, err
+	}
+	type page struct {
+		CheckRuns []CheckRun `json:"check_runs"`
+	}
+	var out []CheckRun
+	_, err = each(ctx, c, target, "", func(p page) bool {
+		out = append(out, p.CheckRuns...)
+		return true
+	})
+	return out, err
+}
+
+// WorkflowRunsForSuite lists GitHub Actions workflow runs for one check suite.
+func (c *Client) WorkflowRunsForSuite(ctx context.Context, repo string, suiteID int64) ([]WorkflowRun, error) {
+	target, err := path(repo, "/actions/runs?check_suite_id="+strconv.FormatInt(suiteID, 10)+"&per_page="+strconv.Itoa(perPage))
+	if err != nil {
+		return nil, err
+	}
+	type page struct {
+		WorkflowRuns []WorkflowRun `json:"workflow_runs"`
+	}
+	var out []WorkflowRun
+	_, err = each(ctx, c, target, "", func(p page) bool {
+		out = append(out, p.WorkflowRuns...)
+		return true
+	})
+	return out, err
+}
+
+// WorkflowJobs lists the latest jobs of a GitHub Actions workflow run.
+func (c *Client) WorkflowJobs(ctx context.Context, repo string, runID int64) ([]WorkflowJob, error) {
+	target, err := path(repo, "/actions/runs/"+strconv.FormatInt(runID, 10)+"/jobs?filter=latest&per_page="+strconv.Itoa(perPage))
+	if err != nil {
+		return nil, err
+	}
+	type page struct {
+		Jobs []WorkflowJob `json:"jobs"`
+	}
+	var out []WorkflowJob
+	_, err = each(ctx, c, target, "", func(p page) bool {
+		out = append(out, p.Jobs...)
+		return true
+	})
+	return out, err
+}
+
+var azureLogHost = regexp.MustCompile(`^(?:production)?resultssa[0-9]+\.blob\.core\.windows\.net$`)
+
+func allowedLogURL(u *url.URL) bool {
+	if u == nil || u.Scheme != "https" || u.User != nil {
+		return false
+	}
+	host := strings.ToLower(u.Hostname())
+	return host == "api.github.com" ||
+		host == "github.com" ||
+		strings.HasSuffix(host, ".actions.githubusercontent.com") ||
+		azureLogHost.MatchString(host)
+}
+
+// tailBuffer keeps only the last cap bytes written to it.
+type tailBuffer struct {
+	cap int
+	buf []byte
+}
+
+func (t *tailBuffer) Write(p []byte) (int, error) {
+	if t.cap <= 0 {
+		return len(p), nil
+	}
+	if len(p) >= t.cap {
+		t.buf = append(t.buf[:0], p[len(p)-t.cap:]...)
+		return len(p), nil
+	}
+	if overflow := len(t.buf) + len(p) - t.cap; overflow > 0 {
+		copy(t.buf, t.buf[overflow:])
+		t.buf = t.buf[:len(t.buf)-overflow]
+	}
+	t.buf = append(t.buf, p...)
+	return len(p), nil
+}
+
+// JobLog downloads the plain-text log of a GitHub Actions job and keeps at most
+// maxTailBytes from the end. Redirects are followed without forwarding the token.
+func (c *Client) JobLog(ctx context.Context, repo string, jobID int64, maxTailBytes int) (string, error) {
+	if maxTailBytes <= 0 {
+		return "", nil
+	}
+	target, err := path(repo, "/actions/jobs/"+strconv.FormatInt(jobID, 10)+"/logs")
+	if err != nil {
+		return "", err
+	}
+	c.calls.Lock()
+	defer c.calls.Unlock()
+	if err := c.waiting(restLimit); err != nil {
+		return "", err
+	}
+	token, err := c.signer.token(ctx)
+	if err != nil {
+		return "", err
+	}
+	httpClient := c.api.client()
+	httpClient.CheckRedirect = func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}
+	timed, cancel := context.WithTimeout(ctx, callTime)
+	defer cancel()
+
+	current := Host + target
+	sendToken := true
+	for hops := 0; hops <= maxLogRedirect; hops++ {
+		req, err := http.NewRequestWithContext(timed, http.MethodGet, current, nil)
+		if err != nil {
+			return "", &Error{Kind: Refused, Message: "the address is not valid"}
+		}
+		req.Header.Set("User-Agent", "Kura")
+		if sendToken {
+			req.Header.Set("Accept", "application/vnd.github+json")
+			req.Header.Set("X-GitHub-Api-Version", apiVersion)
+			if token != "" {
+				req.Header.Set("Authorization", "Bearer "+token)
+			}
+		}
+		res, err := httpClient.Do(req)
+		if err != nil {
+			if ctx.Err() != nil {
+				return "", ctx.Err()
+			}
+			if e, ok := errors.AsType[*url.Error](err); ok {
+				err = e.Err
+			}
+			return "", down(short(err.Error()))
+		}
+		if sendToken {
+			if res.StatusCode >= 300 && res.StatusCode < 400 {
+				loc := res.Header.Get("Location")
+				_ = res.Body.Close()
+				next, parseErr := url.Parse(loc)
+				if parseErr != nil || !allowedLogURL(next) {
+					return "", &Error{Kind: Refused, Message: "the log redirect address is not allowed"}
+				}
+				current = next.String()
+				sendToken = false
+				continue
+			}
+		}
+		defer res.Body.Close()
+		if res.StatusCode < 200 || res.StatusCode > 299 {
+			err := failure(res.StatusCode, res.Header, res.Status, c.api.now())
+			if sendToken {
+				c.note(restLimit, res.Header, err)
+			}
+			return "", err
+		}
+		tb := &tailBuffer{cap: maxTailBytes}
+		if _, err := io.Copy(tb, io.LimitReader(res.Body, maxLogDownload)); err != nil {
+			if ctx.Err() != nil {
+				return "", ctx.Err()
+			}
+			return "", down("the log could not be read")
+		}
+		return string(tb.buf), nil
+	}
+	return "", &Error{Kind: Refused, Message: "too many log redirects"}
+}

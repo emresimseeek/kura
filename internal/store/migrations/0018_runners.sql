@@ -116,3 +116,45 @@ CREATE TABLE agent_sessions (
 
 -- The projects page counts what was finished lately.
 CREATE INDEX issues_project_resolved ON issues (project_id, resolved_at);
+
+-- KUR-116, KUR-122, KUR-133: GitHub writes, unapproved installation permissions, CI and conflict wakes.
+ALTER TABLE git_accounts ADD COLUMN missing_permissions TEXT NOT NULL DEFAULT '[]';
+ALTER TABLE git_accounts ADD COLUMN permissions_url TEXT;
+
+ALTER TABLE git_changes ADD COLUMN fork BOOLEAN NOT NULL DEFAULT FALSE;
+
+ALTER TABLE projects ADD COLUMN agents_ci_attempts BIGINT NOT NULL DEFAULT 3 CHECK (agents_ci_attempts >= 0 AND agents_ci_attempts <= 20);
+
+ALTER TABLE issues ADD COLUMN repo_id TEXT REFERENCES git_repos (id) ON DELETE SET NULL;
+
+ALTER TABLE agent_jobs ADD COLUMN repo_id TEXT REFERENCES git_repos (id) ON DELETE SET NULL;
+ALTER TABLE agent_jobs ADD COLUMN branch TEXT NOT NULL DEFAULT '';
+ALTER TABLE agent_jobs ADD COLUMN head_sha TEXT NOT NULL DEFAULT '';
+ALTER TABLE agent_jobs ADD COLUMN pr_number BIGINT;
+ALTER TABLE agent_jobs ADD COLUMN merge_default BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE agent_jobs ADD COLUMN prompt_extra TEXT NOT NULL DEFAULT '';
+
+CREATE TABLE agent_job_pushes (
+  issue_id TEXT NOT NULL REFERENCES issues (id) ON DELETE CASCADE,
+  repo_id TEXT NOT NULL REFERENCES git_repos (id) ON DELETE CASCADE,
+  pr_number BIGINT NOT NULL,
+  head_sha TEXT NOT NULL,
+  agent_id TEXT REFERENCES users (id) ON DELETE SET NULL,
+  job_id TEXT REFERENCES agent_jobs (id) ON DELETE SET NULL,
+  created_at BIGINT NOT NULL,
+  PRIMARY KEY (repo_id, pr_number, head_sha)
+);
+CREATE INDEX agent_job_pushes_issue ON agent_job_pushes (issue_id);
+
+CREATE TABLE agent_pr_events (
+  issue_id TEXT NOT NULL REFERENCES issues (id) ON DELETE CASCADE,
+  repo_id TEXT NOT NULL REFERENCES git_repos (id) ON DELETE CASCADE,
+  pr_number BIGINT NOT NULL,
+  head_sha TEXT NOT NULL,
+  kind TEXT NOT NULL CHECK (kind IN ('ci', 'conflict', 'review', 'limit')),
+  event_key TEXT NOT NULL,
+  job_id TEXT REFERENCES agent_jobs (id) ON DELETE SET NULL,
+  created_at BIGINT NOT NULL,
+  PRIMARY KEY (repo_id, pr_number, head_sha, kind, event_key)
+);
+CREATE INDEX agent_pr_events_issue ON agent_pr_events (issue_id, kind);

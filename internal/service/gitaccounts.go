@@ -560,6 +560,11 @@ func (s *Service) checkGitAccount(ctx context.Context, id string, again bool) (s
 	if list[i].Paused() {
 		state = "paused"
 	}
+	if len(list[i].Permissions) > 0 {
+		if err := s.syncInstallationPermissions(ctx, account, list[i]); err != nil {
+			return state, err
+		}
+	}
 	if err := s.setGitAccount(ctx, account, state, &list[i]); err != nil || state != "ok" {
 		return state, err
 	}
@@ -725,7 +730,7 @@ func (s *Service) WatchGitAccounts(ctx context.Context) error {
 			return err
 		}
 	}
-	apps, err := selectGitAccounts(ctx, q, `WHERE ga.kind = 'app' AND ga.state <> 'ok' ORDER BY ga.id`)
+	apps, err := selectGitAccounts(ctx, q, `WHERE ga.kind = 'app' AND (ga.state <> 'ok' OR ga.missing_permissions <> '[]') ORDER BY ga.id`)
 	if err != nil {
 		return err
 	}
@@ -909,6 +914,7 @@ func (s *Service) ProjectRepos(ctx context.Context, a Actor, projectID string) (
 	if acc.Level < canManage {
 		for i := range out {
 			out[i].LastError = ""
+			out[i].PermissionsURL = nil
 		}
 	}
 	return out, err

@@ -61,7 +61,7 @@ session is over.
 | 401 | `unauthenticated`, `two_factor_required`, `bad_credentials`, `bad_code`, `bad_key` |
 | 403 | `forbidden`, `session_required` (not possible with a key), `bad_origin`, `bad_password`, `registration_closed`, `email_unverified`, `wrong_email`, `not_linked`, `disabled`, `imported_work` (see moving a project) |
 | 404 | `not_found`, also for things the caller may not know about |
-| 409 | `stale`, `exists`, `ambiguous`, `archived` (the project is read-only), `deleted` (in the trash), `not_deleted`, `parent_deleted`, `in_use`, `needed` (the last one of its kind), `transition`, `wrong_state`, `duplicate_circle`, `from_github`, `not_on_github`, `not_connected`, `git_connected`, `git_sign_in`, `git_no_access`, `git_missing`, `git_account_gone`, `git_releases_taken`, `git_issues_taken`, `git_issues_off`, `git_issues_running` (see GitHub), `last_owner`, `last_admin`, `last_sign_in`, `already_on`, `already_linked`, `already_set_up`, `no_email`, and for a claim or a question `held`, `none_ready`, `approval_needed`, `question_open`, and for an agent or runner `stopped`, `agent_paused`, `plan_needed`, `replaced` (see Issues and Runners) |
+| 409 | `stale`, `exists`, `ambiguous`, `archived` (the project is read-only), `deleted` (in the trash), `not_deleted`, `parent_deleted`, `in_use`, `needed` (the last one of its kind), `transition`, `wrong_state`, `duplicate_circle`, `from_github`, `not_on_github`, `not_connected`, `git_connected`, `git_sign_in`, `git_no_access`, `git_missing`, `git_account_gone`, `git_permissions`, `git_releases_taken`, `git_issues_taken`, `git_issues_off`, `git_issues_running` (see GitHub), `last_owner`, `last_admin`, `last_sign_in`, `already_on`, `already_linked`, `already_set_up`, `no_email`, and for a claim or a question `held`, `none_ready`, `approval_needed`, `question_open`, and for an agent or runner `stopped`, `agent_paused`, `plan_needed`, `replaced` (see Issues and Runners) |
 | 410 | `expired`, for any link that is unknown, used, withdrawn or too old, and for an upload link that is unknown, used or expired |
 | 413 | `too_large` |
 | 422 | `invalid`, `standard_unmet`, `done_unmet` (both with `missing`, see Standards), `git_token`, `git_token_classic`, `git_no_repos`, `git_branch` |
@@ -424,7 +424,7 @@ about itself, so it proves nothing and gives no right.
 | Method and path | Body | Answer |
 |---|---|---|
 | GET, POST `/workspaces/{id}/projects` | `{name, key?, description, icon, copy_from?}` | Project[] (`?archived=true` includes archived) |
-| GET, PATCH, DELETE `/projects/{id}` | `{name, key, description, icon, visibility, sprints_enabled, agent_approval, agent_quiet_minutes, agent_take_back, agents_run, agents_rights, agents_build, agents_network, release_auto, agent_text, parent_done, archive_after_days, sprints_auto, standards, archived, after_id}` | ProjectDetail |
+| GET, PATCH, DELETE `/projects/{id}` | `{name, key, description, icon, visibility, sprints_enabled, agent_approval, agent_quiet_minutes, agent_take_back, agents_run, agents_rights, agents_build, agents_network, agents_ci_attempts, release_auto, agent_text, parent_done, archive_after_days, sprints_auto, standards, archived, after_id}` | ProjectDetail |
 | POST `/projects/{id}/move` | `{workspace_id, key?}` | `{project: ProjectDetail, unassigned: number}` |
 | PUT, DELETE `/projects/{id}/members/{user_id}` | `{role}` | `{user_id, role}` |
 | POST `/projects/{id}/statuses` | `{name, category, color, icon, waits_for_person}` | Status |
@@ -435,7 +435,7 @@ about itself, so it proves nothing and gives no right.
 
 ```ts
 Project = {id, workspace_id, key, name, description, icon, visibility: "workspace"|"private"|"public", sprints_enabled, agent_approval, release_auto,
-  agent_quiet_minutes, agent_take_back, agents_run, agents_rights: "local"|"pull_request"|"full", agents_build, agents_network, parent_done: "off"|"tell"|"finish", archive_after_days: number, sprints_auto: boolean, sprints_auto_by: id|null, standards: "inherit"|"on"|"off", standards_enabled: boolean, dates: "inherit"|"on"|"off", dates_from: number|null, rank, archived_at, created_at, updated_at, access: "read"|"write"|"manage", issue_count, done_count,
+  agent_quiet_minutes, agent_take_back, agents_run, agents_rights: "local"|"pull_request"|"full", agents_build, agents_network, agents_ci_attempts: number, parent_done: "off"|"tell"|"finish", archive_after_days: number, sprints_auto: boolean, sprints_auto_by: id|null, standards: "inherit"|"on"|"off", standards_enabled: boolean, dates: "inherit"|"on"|"off", dates_from: number|null, rank, archived_at, created_at, updated_at, access: "read"|"write"|"manage", issue_count, done_count,
   finished_recently: number, next_due_date, statuses: Status[], types: IssueType[]}
 ProjectDetail = Project & {agent_text, transitions: Transition[], fields: CustomField[], members: {user_id, role}[], space_id,
   required_fields: {[type_id]: string[]}}
@@ -459,7 +459,7 @@ CustomField = {id, project_id, name, type, options: string[], hidden_options: st
   repository stay behind, and rules that count from a day count from now. The caller is the lead. A copy of a private
   project is private, and one of a public project is not public. What the request says itself wins. Nothing connects
   the two after that. Not with an API key (403 `session_required`).
-- `agents_run` enables runner jobs for the project (default `false`), `agents_rights` sets runner git rights (`local`, `pull_request` default, or `full`), `agents_build` allows runners to build and test (default `false`), and `agents_network` allows agent shells to access the network beyond Kura (default `false`). Turning `agents_run` off cancels open jobs in the project.
+- `agents_run` enables runner jobs for the project (default `false`), `agents_rights` sets runner git rights (`local`, `pull_request` default, or `full`), `agents_build` allows runners to build and test (default `false`), `agents_network` allows agent shells to access the network beyond Kura (default `false`), and `agents_ci_attempts` limits automatic CI and merge-conflict wakes per issue (default `3`, range `0..20`). Turning `agents_run` off cancels open jobs in the project.
 - `agent_quiet_minutes` is how long an agent may work without a sign of life, 60 at first and 0 for
   no limit. With `agent_take_back` its issue is taken back after twice that time. `agent_text` is what
   people tell the agents of the project. Only somebody who manages the project and is signed in can write
@@ -778,10 +778,10 @@ Multi-value filters are comma separated.
   Ties go by `rank`, then ID.
 
 ```ts
-IssueInput = {title, description, type_id, status_id, priority, assignee_id, parent_id, sprint_id, estimate, start_date, due_date,
+IssueInput = {title, description, type_id, status_id, priority, assignee_id, parent_id, sprint_id, repo_id, estimate, start_date, due_date,
   recurrence, label_ids: string[], add_label_ids: string[], remove_label_ids: string[], fields: {[field_id]: value},
   release_ids: string[], archived: boolean, revision, page_id, handover: {done, not_done, location, watch_out}, done_reason}
-Issue = {id, project_id, number, key, type_id, parent_id, status_id, sprint_id, title, priority: "none"|"low"|"medium"|"high"|"urgent",
+Issue = {id, project_id, number, key, type_id, parent_id, status_id, sprint_id, repo_id: id|null, title, priority: "none"|"low"|"medium"|"high"|"urgent",
   assignee_id, reporter_id, estimate, start_date, due_date, recurrence, agent_state: null|"needs_approval"|"queued"|"working"|"not_started"|"quiet"|"waiting"|"stopped",
   open_question: null|"question"|"plan", agent_seen_at, rank, revision, resolved_at, archived_at, deleted_at, created_at, updated_at,
   label_ids: string[], fields: {[field_id]: value}, comment_count, blocked: boolean, child_count, child_done_count,
@@ -1270,7 +1270,7 @@ The release settings of a project have a complete GitHub Actions workflow with t
 
 ### GitHub
 
-A workspace connects GitHub accounts, and a project then follows repositories of them. Kura only reads there.
+A workspace connects GitHub accounts, and a project then follows repositories of them. Existing reader tokens stay read-only; the GitHub App manifest asks for `contents: write`, `pull_requests: write`, and `actions: read` for runner jobs and CI failure logs.
 
 | Method and path | Body | Answer |
 |---|---|---|
@@ -1302,7 +1302,7 @@ A workspace connects GitHub accounts, and a project then follows repositories of
 
 ```ts
 GitAccount = {id, workspace_id, kind: "app"|"token", name, state: "pending"|"ok"|"expired"|"no_access"|"paused", state_at: number, expires_at: number|null,
-  messages: boolean, last_message_at: number|null, repo_count: number, url: string|null, install_url: string|null, created_by, created_at}
+  messages: boolean, last_message_at: number|null, repo_count: number, url: string|null, install_url: string|null, missing_permissions: string[], permissions_url: string|null, created_by, created_at}
 GitRepoChoice = {external_id: number, name, private: boolean, archived: boolean, default_branch: string}
 RepoPreview = {release_source: "releases"|"tags", releases: number, matched: number, added: number, drafts: number, prereleases: number,
   wider_readers: boolean, opened_status_id: string|null}
@@ -1311,6 +1311,7 @@ ProjectRepo = {id, project_id, repo_id: string, connected_at: number, name, url,
   opened_status_gone: boolean, merged_status_gone: boolean, past: "off"|"waiting"|"running"|"done", past_done: number, past_total: number,
   follows_issues: boolean, issues_past: "off"|"waiting"|"running"|"done", issues_done: number, issues_total: number,
   state: "ok"|"no_access", account_state: "pending"|"ok"|"expired"|"no_access"|"paused"|null, account_kind: "app"|"token"|null,
+  missing_permissions: string[], permissions_url: string|null,
   messages: boolean, last_message_at: number|null, read_at, failing_since: number|null, last_error: string,
   build_state: "running"|"passed"|"failed"|null, build_url: string|null}
 GitIssuePreview = {issues: number, open: number, closed: number, known: number, comments: number, outside: number,
@@ -1897,9 +1898,15 @@ JobStep = {job_id, seq, attempt, kind: "text"|"tool"|"result"|"message"|"status"
 | POST `/runner/jobs/{id}/session` | `{attempt, session}` | `{}` |
 | POST `/runner/jobs/{id}/steps` | `{attempt, steps: [{seq, kind, title, body, at, ms}]}` | `{}` |
 | POST `/runner/jobs/{id}/end` | `{attempt, outcome: "done"|"failed"|"signed_out"|"limit"|"time"|"stopped", detail, until?, usage}` | `{}` |
+| POST `/runner/jobs/{id}/git` | `{attempt, for: "read"|"push"}` | `{token, expires_at}` |
+| POST `/runner/jobs/{id}/pull-request` | `{attempt, branch, head, title, body}` | `{number, url}` |
 
 - `POST /runner/pair` needs no token and is rate-limited like sign-in. Invalid, used or expired codes return 410 `expired`.
-- `POST /runner/poll` waits up to 25 seconds when there is nothing to return, woken in memory on changes without holding a database transaction (including when a job ends on that runner). Each poll takes a single sequence number when it begins; if a newer poll has begun, every transaction of the older poll checks the sequence under the runner lock, changes nothing, and returns an empty answer. Canceling a waiting poll releases its waiting slot immediately, and a newer poll supersedes any older waiting poll for the same runner. A new `instance` replaces the older one; the older process receives 409 `replaced` from then on. Handed-out jobs include `project: {key, rights, build, network}`, `repo.merge_default` (boolean, currently `false`), and a prompt asking the agent not to commit and to end with `Commit: <what changed, in one line>` when files changed.
+- `POST /runner/poll` waits up to 25 seconds when there is nothing to return, woken in memory on changes without holding a database transaction (including when a job ends on that runner). Each poll takes a single sequence number when it begins; if a newer poll has begun, every transaction of the older poll checks the sequence under the runner lock, changes nothing, and returns an empty answer. Canceling a waiting poll releases its waiting slot immediately, and a newer poll supersedes any older waiting poll for the same runner. A new `instance` replaces the older one; the older process receives 409 `replaced` from then on. Handed-out jobs include `project: {key, rights, build, network}`, `repo.merge_default` (boolean, `true` when the job's pull request conflicts with the default branch), and a prompt asking the agent not to commit and to end with `Commit: <what changed, in one line>` when files changed.
+- `POST /runner/jobs/{id}/git` mints a one-hour, single-repository GitHub App installation token with `contents:read` (`for: "read"`) or `contents:write` (`for: "push"`). Projects with `agents_rights: "local"` refuse `push` with 403 `forbidden`. The repository is chosen by `issues.repo_id` (manager-only field), else the repository of an active link on the issue, else the first connected enabled repository.
+- `POST /runner/jobs/{id}/pull-request` opens or finds the open pull request for the job's branch (never merging it), links it to the issue as Kura links pull requests, and records the pushed head commit. `branch` must match the job's branch; projects with `agents_rights: "local"` receive 403 `forbidden`.
+- If a GitHub App installation has not approved the required permissions yet, `missing_permissions` and `permissions_url` appear on `GitAccount` and `ProjectRepo`, jobs move to `waiting` with the reason in `detail`, and the call returns 409 `git_permissions` without retrying in a loop.
+- Completed failing CI suites and merge conflicts on open non-fork pull requests whose head commit was pushed by a runner job wake the same agent in the same session (reasons `ci` and `conflict`, `repo.merge_default: true` for conflicts), once per `(head, check_suite)` and `(head, conflict)`, up to `agents_ci_attempts` per issue (then the issue and job move to `waiting`). Failed CI prompts carry check names, URLs, and sanitized log tails (at most 8 KB, cut from the front, control characters stripped) marked as untrusted external data. Green CI moves the issue to review once per head commit.
 - At most one job of an issue is handed out at a time across all agents and runners; other queued jobs of that issue wait with `detail` explaining why and wake automatically when the handed-out job ends, stops, or is canceled.
 - A handed-out job counts as `running` only when the next poll names it in `running`; otherwise (including after a canceled poll response) it is handed out again with the same `attempt` and a new key (revoking the old one). A running job absent from `running` is re-queued once with reason `resume`, and moved to `waiting` on the second interruption.
 - Changes made with the key of a running or handed-out job (such as resolving the issue or reassigning it to a reviewer) never end that job; it stays active until `/runner/jobs/{id}/end`. Changes by anyone else, trash, lost access, and pause still end it.
