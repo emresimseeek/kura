@@ -13,15 +13,53 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 )
 
-// Permissions are the rights an app or token asks for. All of them only read.
+// Permissions are the rights the GitHub App asks for in its manifest.
 var Permissions = map[string]string{
+	"metadata": "read", "contents": "write", "pull_requests": "write", "checks": "read", "statuses": "read", "issues": "read", "actions": "read",
+}
+
+// ReadPermissions are the read-only rights minted for reader tokens and suggested
+// for personal access tokens.
+var ReadPermissions = map[string]string{
 	"metadata": "read", "contents": "read", "pull_requests": "read", "checks": "read", "statuses": "read", "issues": "read",
+}
+
+// permissionCovers reports whether granted satisfies wanted ("write" covers "read").
+func permissionCovers(granted, wanted string) bool {
+	if wanted == "" {
+		return true
+	}
+	return granted == wanted || (granted == "write" && wanted == "read")
+}
+
+// CoversPermissions reports whether have grants every permission in want at least
+// at the requested level.
+func CoversPermissions(have, want map[string]string) bool {
+	for name, level := range want {
+		if !permissionCovers(have[name], level) {
+			return false
+		}
+	}
+	return true
+}
+
+// MissingPermissions returns sorted "name:level" entries that have does not grant.
+func MissingPermissions(have, want map[string]string) []string {
+	var missing []string
+	for name, level := range want {
+		if !permissionCovers(have[name], level) {
+			missing = append(missing, name+":"+level)
+		}
+	}
+	slices.Sort(missing)
+	return missing
 }
 
 // Events are the messages an app asks for. One that was made with fewer goes on without
@@ -145,14 +183,64 @@ func (a *App) token(context.Context) (string, error) {
 
 func (a *App) forget(string) bool { return false }
 
-// Installation is the place where an app may read.
+// Installation is the place where an app is installed.
 type Installation struct {
 	ID      int64  `json:"id"`
 	Account Owner  `json:"account"`
 	URL     string `json:"html_url"`
 	// Repos is all or selected.
-	Repos       string    `json:"repository_selection"`
-	SuspendedAt time.Time `json:"suspended_at"`
+	Repos       string            `json:"repository_selection"`
+	Permissions map[string]string `json:"permissions"`
+	Events      []string          `json:"events"`
+	SuspendedAt time.Time         `json:"suspended_at"`
+}
+
+// InstallationURL returns the page where an account owner manages an installation
+// and approves requested permissions.
+func InstallationURL(owner Owner, id int64) string {
+	num := strconv.FormatInt(id, 10)
+	if strings.EqualFold(owner.Type, "Organization") && ownerName.MatchString(owner.Login) {
+		return Web + "/organizations/" + url.PathEscape(owner.Login) + "/settings/installations/" + num
+	}
+	return Web + "/settings/installations/" + num
+}
+
+// RepoToken is an installation token scoped to one repository and exact permissions.
+type RepoToken struct {
+	Token       string
+	ExpiresAt   time.Time
+	Permissions map[string]string
+}
+
+// RepoToken mints a one-hour installation token limited to repoID and permissions.
+// The token is never cached by the client.
+func (a *App) RepoToken(ctx context.Context, installation, repoID int64, permissions map[string]string) (RepoToken, error) {
+	if installation == 0 || repoID == 0 || len(permissions) == 0 {
+		return RepoToken{}, &Error{Kind: Refused, Message: "repository and permissions are required"}
+	}
+	body := map[string]any{
+		"repository_ids": []int64{repoID},
+		"permissions":    permissions,
+	}
+	var out struct {
+		Token       string            `json:"token"`
+		ExpiresAt   time.Time         `json:"expires_at"`
+		Permissions map[string]string `json:"permissions"`
+	}
+	_, err := a.c.do(ctx, http.MethodPost, "/app/installations/"+strconv.FormatInt(installation, 10)+"/access_tokens", "", body, &out)
+	if KindOf(err) == Gone {
+		return RepoToken{}, &Error{Kind: SignIn, Status: http.StatusNotFound, Message: "the app is not installed"}
+	}
+	if err != nil {
+		return RepoToken{}, err
+	}
+	if out.Token == "" {
+		return RepoToken{}, down("the answer lacks the token")
+	}
+	if len(out.Permissions) > 0 && !CoversPermissions(out.Permissions, permissions) {
+		return RepoToken{}, &Error{Kind: NoAccess, Status: http.StatusForbidden, Message: "the requested permissions are not granted to this installation"}
+	}
+	return RepoToken{Token: out.Token, ExpiresAt: out.ExpiresAt, Permissions: out.Permissions}, nil
 }
 
 // Paused tells whether somebody suspended the app.
@@ -192,6 +280,17 @@ type installed struct {
 	until   time.Time
 }
 
+// readSubset returns the subset of ReadPermissions covered by have.
+func readSubset(have map[string]string) map[string]string {
+	out := map[string]string{}
+	for name, level := range ReadPermissions {
+		if permissionCovers(have[name], level) {
+			out[name] = level
+		}
+	}
+	return out
+}
+
 func (i *installed) token(ctx context.Context) (string, error) {
 	i.mu.Lock()
 	defer i.mu.Unlock()
@@ -199,22 +298,43 @@ func (i *installed) token(ctx context.Context) (string, error) {
 	if i.current != "" && i.until.After(i.app.c.api.now().Add(5*time.Minute)) {
 		return i.current, nil
 	}
-	var out struct {
-		Token     string    `json:"token"`
-		ExpiresAt time.Time `json:"expires_at"`
+	mint := func(perms map[string]string) (string, time.Time, error) {
+		var out struct {
+			Token     string    `json:"token"`
+			ExpiresAt time.Time `json:"expires_at"`
+		}
+		// Reader tokens are always minted with strictly read-only permissions.
+		body := map[string]any{"permissions": perms}
+		_, err := i.app.c.do(ctx, http.MethodPost, "/app/installations/"+strconv.FormatInt(i.id, 10)+"/access_tokens", "", body, &out)
+		if KindOf(err) == Gone {
+			// Here it has only one meaning: the app is not installed any more.
+			return "", time.Time{}, &Error{Kind: SignIn, Status: http.StatusNotFound, Message: "the app is not installed"}
+		}
+		if err != nil {
+			return "", time.Time{}, err
+		}
+		if out.Token == "" {
+			return "", time.Time{}, down("the answer lacks the token")
+		}
+		return out.Token, out.ExpiresAt, nil
 	}
-	_, err := i.app.c.do(ctx, http.MethodPost, "/app/installations/"+strconv.FormatInt(i.id, 10)+"/access_tokens", "", nil, &out)
-	if KindOf(err) == Gone {
-		// Here it has only one meaning: the app is not installed any more.
-		return "", &Error{Kind: SignIn, Status: http.StatusNotFound, Message: "the app is not installed"}
+	tok, until, err := mint(ReadPermissions)
+	if err != nil {
+		var ge *Error
+		if errors.As(err, &ge) && ge.Kind == Refused && ge.Status == http.StatusUnprocessableEntity {
+			inst, instErr := i.app.Installation(ctx, i.id)
+			if instErr == nil {
+				subset := readSubset(inst.Permissions)
+				if len(subset) > 0 && len(subset) < len(ReadPermissions) {
+					tok, until, err = mint(subset)
+				}
+			}
+		}
 	}
 	if err != nil {
 		return "", err
 	}
-	if out.Token == "" {
-		return "", down("the answer lacks the token")
-	}
-	i.current, i.until = out.Token, out.ExpiresAt
+	i.current, i.until = tok, until
 	return i.current, nil
 }
 
@@ -255,7 +375,7 @@ func TokenFormURL(owner string) string {
 	}
 	// Metadata comes along by itself, and tokens cannot read build results.
 	for _, right := range []string{"contents", "pull_requests", "issues"} {
-		q.Set(right, Permissions[right])
+		q.Set(right, ReadPermissions[right])
 	}
 	return Web + "/settings/personal-access-tokens/new?" + q.Encode()
 }

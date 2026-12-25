@@ -60,7 +60,10 @@ func (s *Service) readChanges(ctx context.Context, v *gitVisit) (err error) {
 	if err := s.changeCode(ctx, v, func(q *store.Q) error { return syncURLs(ctx, q, "repo_id = ?", v.repo.ID) }); err != nil {
 		return err
 	}
-	return s.readBuilds(ctx, v)
+	if err := s.readBuilds(ctx, v); err != nil {
+		return err
+	}
+	return s.checkAgentPulls(ctx, v)
 }
 
 // changeCode runs fn in a transaction that writes what was read. It has the workspace
@@ -115,7 +118,7 @@ func (s *Service) readPulls(ctx context.Context, v *gitVisit) error {
 // storePull saves a pull request and returns its ID, or nothing when it is not shown.
 func (s *Service) storePull(ctx context.Context, v *gitVisit, p github.Pull) (id string, err error) {
 	now := seenChange{Text: p.Text, Change: Change{RepoID: v.repo.ID, Number: &p.Number, Title: gitLine(p.Title, 500), URL: p.URL, Author: gitLine(p.Author, 100), Bot: p.Bot,
-		Outside: p.Outside(), Branch: p.Branch, Base: p.Base, Head: optional(p.Head), State: p.State, ChangedAt: unixMilli(p.UpdatedAt), CreatedAt: unixMilli(p.CreatedAt)}}
+		Outside: p.Outside(), Fork: p.Fork, Branch: p.Branch, Base: p.Base, Head: optional(p.Head), State: p.State, ChangedAt: unixMilli(p.UpdatedAt), CreatedAt: unixMilli(p.CreatedAt)}}
 	if p.State == github.Merged {
 		now.MergedAt = new(unixMilli(p.MergedAt))
 	}
@@ -147,11 +150,11 @@ func (s *Service) storePull(ctx context.Context, v *gitVisit, p github.Pull) (id
 				now.BuildState, now.BuildURL = known.BuildState, known.BuildURL
 			}
 			if toJSON(known) == toJSON(now.Change) && known.ChangedAt == now.ChangedAt && known.Branch == now.Branch && known.Base == now.Base &&
-				known.Outside == now.Outside && deref(known.Head) == p.Head && !v.renewed {
+				known.Outside == now.Outside && known.Fork == now.Fork && deref(known.Head) == p.Head && !v.renewed {
 				return nil
 			}
-			err = q.Exec(ctx, `UPDATE git_changes SET title = ?, url = ?, author = ?, bot = ?, outside = ?, branch = ?, base = ?, head = ?, state = ?, build_state = ?, build_url = ?, merged_at = ?, changed_at = ? WHERE id = ?`,
-				now.Title, now.URL, now.Author, now.Bot, now.Outside, now.Branch, now.Base, now.Head, now.State, now.BuildState, now.BuildURL, now.MergedAt, now.ChangedAt, now.ID)
+			err = q.Exec(ctx, `UPDATE git_changes SET title = ?, url = ?, author = ?, bot = ?, outside = ?, fork = ?, branch = ?, base = ?, head = ?, state = ?, build_state = ?, build_url = ?, merged_at = ?, changed_at = ? WHERE id = ?`,
+				now.Title, now.URL, now.Author, now.Bot, now.Outside, now.Fork, now.Branch, now.Base, now.Head, now.State, now.BuildState, now.BuildURL, now.MergedAt, now.ChangedAt, now.ID)
 		}
 		if err != nil {
 			return err
@@ -191,8 +194,8 @@ func forgetHead(ctx context.Context, q *store.Q, repoID string) error {
 }
 
 func insertChange(ctx context.Context, q *store.Q, c Change) error {
-	return q.Insert(ctx, "git_changes", "id, repo_id, number, sha, title, url, author, bot, outside, branch, base, head, state, build_state, build_url, merged_at, changed_at, created_at",
-		c.ID, c.RepoID, c.Number, c.SHA, c.Title, c.URL, c.Author, c.Bot, c.Outside, c.Branch, c.Base, c.Head, c.State, c.BuildState, c.BuildURL, c.MergedAt, c.ChangedAt, c.CreatedAt)
+	return q.Insert(ctx, "git_changes", "id, repo_id, number, sha, title, url, author, bot, outside, fork, branch, base, head, state, build_state, build_url, merged_at, changed_at, created_at",
+		c.ID, c.RepoID, c.Number, c.SHA, c.Title, c.URL, c.Author, c.Bot, c.Outside, c.Fork, c.Branch, c.Base, c.Head, c.State, c.BuildState, c.BuildURL, c.MergedAt, c.ChangedAt, c.CreatedAt)
 }
 
 // Commits

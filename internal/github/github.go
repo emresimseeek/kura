@@ -1,6 +1,6 @@
-// Package github reads repositories at GitHub: releases, tags, pull requests,
-// commits, build results and issues. It never writes there, apart from the two calls
-// that an app needs to sign in.
+// Package github talks to GitHub: releases, tags, pull requests, commits, build
+// results, check logs and issues. Existing reader tokens stay read-only; scoped
+// single-repository tokens and pull request creation are explicit app calls.
 package github
 
 import (

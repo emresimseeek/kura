@@ -75,6 +75,7 @@ export type ErrorCode =
   | "git_issues_off"
   | "git_issues_running"
   | "git_account_gone"
+  | "git_permissions"
   | "from_github"
   | "not_on_github"
   | "not_connected"
@@ -478,6 +479,8 @@ export interface Project {
   agent_quiet_minutes: number;
   /** Takes an issue back by itself after twice that time. */
   agent_take_back: boolean;
+  /** Max automatic CI and conflict wake attempts per issue. */
+  agents_ci_attempts?: number;
   /** What happens when the last open child of an issue is finished. */
   parent_done: ParentDone;
   /** Finished issues are archived after so many days. 0 is off. */
@@ -718,6 +721,8 @@ export interface Issue {
   parent_id: string | null;
   status_id: string;
   sprint_id: string | null;
+  /** Connected repository chosen for runner jobs. null uses the automatic choice. */
+  repo_id?: string | null;
   title: string;
   priority: Priority;
   assignee_id: string | null;
@@ -1003,6 +1008,7 @@ export interface IssueInput {
   assignee_id?: string;
   parent_id?: string;
   sprint_id?: string;
+  repo_id?: string;
   estimate?: number;
   start_date?: string;
   due_date?: string;
@@ -1761,6 +1767,10 @@ export interface GitAccount {
   url: string | null;
   /** Where repositories are chosen for the app. null for a token. */
   install_url: string | null;
+  /** Permissions the GitHub App installation has not approved yet. */
+  missing_permissions: string[];
+  /** Where the owner approves requested permissions at GitHub. null when none are missing. */
+  permissions_url: string | null;
   created_by: string | null;
   created_at: number;
 }
@@ -1828,6 +1838,10 @@ export interface ProjectRepo {
   /** null when the account is disconnected. */
   account_state: GitState | null;
   account_kind: "app" | "token" | null;
+  /** Permissions the GitHub App installation has not approved yet. */
+  missing_permissions: string[];
+  /** Where the owner approves requested permissions at GitHub. null when none are missing. */
+  permissions_url: string | null;
   messages: boolean;
   last_message_at: number | null;
   /** The last time that everything was read. */

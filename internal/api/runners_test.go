@@ -62,6 +62,8 @@ func TestRunnerAuthIsolationAndEndpoints(t *testing.T) {
 			{"POST", prefix + "/runner/jobs/" + w.ids["jobs"] + "/session", `{"attempt":1,"session":"s"}`},
 			{"POST", prefix + "/runner/jobs/" + w.ids["jobs"] + "/steps", `{"attempt":1,"steps":[]}`},
 			{"POST", prefix + "/runner/jobs/" + w.ids["jobs"] + "/end", `{"attempt":1,"outcome":"done"}`},
+			{"POST", prefix + "/runner/jobs/" + w.ids["jobs"] + "/git", `{"attempt":1,"for":"read"}`},
+			{"POST", prefix + "/runner/jobs/" + w.ids["jobs"] + "/pull-request", `{"attempt":1,"branch":"kura/kur-1","head":"abcdef1","title":"T","body":""}`},
 		} {
 			for name, hdr := range map[string]map[string]string{"session": w.session("Olga"), "api_key": apiKey} {
 				r := httptest.NewRequest(ep.method, ep.path, strings.NewReader(ep.body))

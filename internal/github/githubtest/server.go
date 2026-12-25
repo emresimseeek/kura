@@ -9,6 +9,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -64,6 +66,11 @@ type answer struct {
 	header map[string]string
 }
 
+type rawPayload struct {
+	body        []byte
+	contentType string
+}
+
 func ok(value any) answer { return answer{status: http.StatusOK, value: value} }
 
 func refuse(status int, message string) answer {
@@ -107,17 +114,19 @@ func (f *Fake) serve(w http.ResponseWriter, r *http.Request) bool {
 	}
 	out := f.rest(r)
 	if r.Method == http.MethodGet && out.status == http.StatusOK {
-		raw, err := json.Marshal(out.value)
-		if err != nil {
-			panic(err)
-		}
-		sum := sha256.Sum256(append(raw, out.header["Link"]...))
-		etag := `W/"` + hex.EncodeToString(sum[:16]) + `"`
-		h.Set("Etag", etag)
-		if r.Header.Get("If-None-Match") == etag {
-			f.calls = append(f.calls, call+" 304")
-			w.WriteHeader(http.StatusNotModified)
-			return true
+		if _, isRaw := out.value.(rawPayload); !isRaw {
+			raw, err := json.Marshal(out.value)
+			if err != nil {
+				panic(err)
+			}
+			sum := sha256.Sum256(append(raw, out.header["Link"]...))
+			etag := `W/"` + hex.EncodeToString(sum[:16]) + `"`
+			h.Set("Etag", etag)
+			if r.Header.Get("If-None-Match") == etag {
+				f.calls = append(f.calls, call+" 304")
+				w.WriteHeader(http.StatusNotModified)
+				return true
+			}
 		}
 	}
 	f.calls = append(f.calls, call)
@@ -128,6 +137,20 @@ func (f *Fake) serve(w http.ResponseWriter, r *http.Request) bool {
 func write(w http.ResponseWriter, a answer) {
 	for name, value := range a.header {
 		w.Header().Set(name, value)
+	}
+	if rp, ok := a.value.(rawPayload); ok {
+		ct := rp.contentType
+		if ct == "" {
+			ct = "text/plain; charset=utf-8"
+		}
+		w.Header().Set("Content-Type", ct)
+		w.WriteHeader(a.status)
+		_, _ = w.Write(rp.body)
+		return
+	}
+	if a.value == nil && a.status >= 300 && a.status < 400 {
+		w.WriteHeader(a.status)
+		return
 	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(a.status)
@@ -189,6 +212,9 @@ func (g *grant) lists(r *Repo) bool {
 		return false
 	}
 	if g.app != nil {
+		if len(g.repos) > 0 && !slices.Contains(g.repos, r) {
+			return false
+		}
 		return g.app.sees(r)
 	}
 	return slices.Contains(g.repos, r)
@@ -206,6 +232,23 @@ func (f *Fake) rest(r *http.Request) answer {
 			return refuse(http.StatusBadRequest, "Bad Request")
 		}
 		parts[i] = plain
+	}
+	if parts[0] == "_logs" && len(parts) == 2 && r.Method == http.MethodGet {
+		if r.Header.Get("Authorization") != "" {
+			return refuse(http.StatusBadRequest, "Authorization header must not be forwarded to log download")
+		}
+		id, err := strconv.ParseInt(parts[1], 10, 64)
+		if err != nil {
+			return notFound
+		}
+		for _, repo := range f.repos {
+			for _, j := range repo.workflowJobs {
+				if j.id == id {
+					return answer{status: http.StatusOK, value: rawPayload{body: []byte(j.log), contentType: "text/plain; charset=utf-8"}}
+				}
+			}
+		}
+		return notFound
 	}
 	if r.Header.Get("X-GitHub-Api-Version") != "2026-03-10" {
 		return refuse(http.StatusBadRequest, "The test expects another version of the API")
@@ -227,7 +270,8 @@ func (f *Fake) rest(r *http.Request) answer {
 	if g.app != nil && g.app.paused {
 		return refuse(http.StatusForbidden, "This installation has been suspended")
 	}
-	if r.Method != http.MethodGet {
+	isCreatePull := r.Method == http.MethodPost && len(parts) == 4 && parts[0] == "repos" && parts[3] == "pulls"
+	if r.Method != http.MethodGet && !isCreatePull {
 		return refuse(http.StatusForbidden, "Resource not accessible by integration")
 	}
 	switch strings.Join(parts, "/") {
@@ -324,7 +368,7 @@ func (f *Fake) convert(code string) answer {
 func (f *Fake) asApp(r *http.Request, a *App, parts []string) answer {
 	installation := func() map[string]any {
 		out := map[string]any{"id": a.installation, "account": ownerJSON(a.owner), "app_id": a.id, "app_slug": a.slug, "repository_selection": "selected",
-			"html_url": fmt.Sprintf("%s/settings/installations/%d", github.Web, a.installation), "suspended_at": nil}
+			"html_url": fmt.Sprintf("%s/settings/installations/%d", github.Web, a.installation), "permissions": a.grantedPerms(), "events": github.Events, "suspended_at": nil}
 		if a.all {
 			out["repository_selection"] = "all"
 		}
@@ -348,10 +392,47 @@ func (f *Fake) asApp(r *http.Request, a *App, parts []string) answer {
 		if a.paused {
 			return refuse(http.StatusForbidden, "This installation has been suspended")
 		}
+		var req struct {
+			RepositoryIDs []int64           `json:"repository_ids"`
+			Repositories  []string          `json:"repositories"`
+			Permissions   map[string]string `json:"permissions"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+			return refuse(http.StatusBadRequest, "Problems parsing JSON")
+		}
+		have := a.grantedPerms()
+		perms := have
+		if len(req.Permissions) > 0 {
+			if !github.CoversPermissions(have, req.Permissions) {
+				return refuse(http.StatusUnprocessableEntity, "The permissions requested are not granted to this installation.")
+			}
+			perms = maps.Clone(req.Permissions)
+		}
+		var scoped []*Repo
+		for _, id := range req.RepositoryIDs {
+			i := slices.IndexFunc(f.repos, func(repo *Repo) bool { return repo.id == id && a.sees(repo) })
+			if i < 0 {
+				return refuse(http.StatusUnprocessableEntity, "Repository does not exist or is not accessible to the parent installation.")
+			}
+			scoped = append(scoped, f.repos[i])
+		}
+		for _, name := range req.Repositories {
+			if strings.Contains(name, "/") {
+				return refuse(http.StatusUnprocessableEntity, "Repository names must not include the owner prefix.")
+			}
+			i := slices.IndexFunc(f.repos, func(repo *Repo) bool {
+				_, shortName, _ := strings.Cut(repo.name, "/")
+				return strings.EqualFold(shortName, name) && a.sees(repo)
+			})
+			if i < 0 {
+				return refuse(http.StatusUnprocessableEntity, "Repository does not exist or is not accessible to the parent installation.")
+			}
+			scoped = append(scoped, f.repos[i])
+		}
 		token := fmt.Sprintf("installation-token-%d", f.id())
 		until := f.now.Add(time.Hour)
-		f.tokens[token] = &grant{owner: a.owner, app: a, expires: until, ends: true}
-		return answer{status: http.StatusCreated, value: map[string]any{"token": token, "expires_at": until, "permissions": github.Permissions}}
+		f.tokens[token] = &grant{owner: a.owner, app: a, repos: scoped, perms: perms, expires: until, ends: true}
+		return answer{status: http.StatusCreated, value: map[string]any{"token": token, "expires_at": until, "permissions": perms}}
 	}
 	return notFound
 }
@@ -387,19 +468,187 @@ func (f *Fake) asReader(r *http.Request, g *grant, repo *Repo, rest []string) an
 		}
 		return ok(map[string]any{"name": rest[1], "commit": map[string]any{"sha": sha}, "protected": false})
 	case len(rest) == 1 && rest[0] == "pulls":
+		if r.Method == http.MethodPost {
+			return f.createPull(r, g, repo)
+		}
 		return f.pullList(r, repo)
+	case len(rest) == 2 && rest[0] == "pulls" && r.Method == http.MethodGet:
+		n, err := strconv.ParseInt(rest[1], 10, 64)
+		if err != nil {
+			return notFound
+		}
+		p := repo.pulls[n]
+		if p == nil {
+			return notFound
+		}
+		return ok(repo.pullDetailJSON(p))
+	case len(rest) == 3 && rest[0] == "commits" && rest[2] == "check-suites" && r.Method == http.MethodGet:
+		if !g.allows("checks", "read") {
+			return refuse(http.StatusForbidden, "Resource not accessible by integration")
+		}
+		sha := repo.resolve(rest[1])
+		list := []map[string]any{}
+		for _, s := range repo.checkSuites {
+			if s.headSHA == sha || s.headSHA == rest[1] {
+				count := 0
+				for _, cr := range repo.checkRuns {
+					if cr.suiteID == s.id {
+						count++
+					}
+				}
+				list = append(list, map[string]any{
+					"id": s.id, "head_sha": s.headSHA, "status": s.status, "conclusion": s.conclusion,
+					"latest_check_runs_count": count,
+					"app":                     map[string]any{"slug": s.appSlug},
+				})
+			}
+		}
+		return ok(map[string]any{"total_count": len(list), "check_suites": list})
+	case len(rest) == 3 && rest[0] == "check-suites" && rest[2] == "check-runs" && r.Method == http.MethodGet:
+		if !g.allows("checks", "read") {
+			return refuse(http.StatusForbidden, "Resource not accessible by integration")
+		}
+		suiteID, err := strconv.ParseInt(rest[1], 10, 64)
+		if err != nil {
+			return notFound
+		}
+		list := []map[string]any{}
+		for _, cr := range repo.checkRuns {
+			if cr.suiteID == suiteID {
+				list = append(list, map[string]any{
+					"id": cr.id, "name": cr.name, "head_sha": cr.headSHA, "status": cr.status,
+					"conclusion": cr.conclusion, "html_url": cr.url, "details_url": cr.detailsURL,
+					"app": map[string]any{"slug": cr.appSlug},
+				})
+			}
+		}
+		return ok(map[string]any{"total_count": len(list), "check_runs": list})
+	case len(rest) == 2 && rest[0] == "actions" && rest[1] == "runs" && r.Method == http.MethodGet:
+		if !g.allows("actions", "read") {
+			return refuse(http.StatusForbidden, "Resource not accessible by integration")
+		}
+		suiteFilter, _ := strconv.ParseInt(r.URL.Query().Get("check_suite_id"), 10, 64)
+		list := []map[string]any{}
+		for _, wr := range repo.workflowRuns {
+			if suiteFilter != 0 && wr.suiteID != suiteFilter {
+				continue
+			}
+			list = append(list, map[string]any{
+				"id": wr.id, "name": wr.name, "check_suite_id": wr.suiteID, "head_sha": wr.headSHA,
+				"status": wr.status, "conclusion": wr.conclusion, "html_url": wr.url,
+			})
+		}
+		return ok(map[string]any{"total_count": len(list), "workflow_runs": list})
+	case len(rest) == 4 && rest[0] == "actions" && rest[1] == "runs" && rest[3] == "jobs" && r.Method == http.MethodGet:
+		if !g.allows("actions", "read") {
+			return refuse(http.StatusForbidden, "Resource not accessible by integration")
+		}
+		runID, err := strconv.ParseInt(rest[2], 10, 64)
+		if err != nil {
+			return notFound
+		}
+		list := []map[string]any{}
+		for _, j := range repo.workflowJobs {
+			if j.runID == runID {
+				list = append(list, map[string]any{
+					"id": j.id, "run_id": j.runID, "name": j.name, "head_sha": j.headSHA,
+					"status": j.status, "conclusion": j.conclusion, "html_url": j.url,
+				})
+			}
+		}
+		return ok(map[string]any{"total_count": len(list), "jobs": list})
+	case len(rest) == 4 && rest[0] == "actions" && rest[1] == "jobs" && rest[3] == "logs" && r.Method == http.MethodGet:
+		if !g.allows("actions", "read") {
+			return refuse(http.StatusForbidden, "Resource not accessible by integration")
+		}
+		jobID, err := strconv.ParseInt(rest[2], 10, 64)
+		if err != nil {
+			return notFound
+		}
+		for _, j := range repo.workflowJobs {
+			if j.id == jobID {
+				if j.logStatus != 0 {
+					return refuse(j.logStatus, "Log unavailable")
+				}
+				if repo.logRedirect {
+					return answer{status: http.StatusFound, header: map[string]string{"Location": fmt.Sprintf("%s/_logs/%d", github.Host, j.id)}}
+				}
+				return answer{status: http.StatusOK, value: rawPayload{body: []byte(j.log), contentType: "text/plain; charset=utf-8"}}
+			}
+		}
+		return notFound
 	}
 	return notFound
 }
 
+func (f *Fake) createPull(r *http.Request, g *grant, repo *Repo) answer {
+	if !g.allows("pull_requests", "write") {
+		return refuse(http.StatusForbidden, "Resource not accessible by integration")
+	}
+	var in struct {
+		Title string `json:"title"`
+		Body  string `json:"body"`
+		Head  string `json:"head"`
+		Base  string `json:"base"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+		return refuse(http.StatusBadRequest, "Problems parsing JSON")
+	}
+	if in.Base == "" {
+		in.Base = "main"
+	}
+	if in.Head == "" || in.Title == "" {
+		return refuse(http.StatusUnprocessableEntity, "Validation Failed")
+	}
+	for _, p := range repo.pulls {
+		if p.state == github.Open && !p.fork && p.branch == in.Head && p.base == in.Base {
+			return refuse(http.StatusUnprocessableEntity, "A pull request already exists for "+repo.owner()+":"+in.Head)
+		}
+	}
+	headSHA := repo.branches[in.Head]
+	if headSHA == "" {
+		headSHA = repo.commit(in.Title, "bot", []string{repo.branches[in.Base]}).sha
+		repo.branches[in.Head] = headSHA
+	}
+	repo.number++
+	now := f.tick()
+	mergeable := true
+	p := &pull{
+		number: repo.number, title: in.Title, text: in.Body, author: "kura", bot: true,
+		association: "NONE", branch: in.Head, base: in.Base, head: headSHA, state: github.Open,
+		mergeable: &mergeable, mergeableState: "clean", created: now, updated: now, from: repo.branches[in.Base],
+	}
+	repo.pulls[p.number] = p
+	repo.tellPull("opened", p)
+	return answer{status: http.StatusCreated, value: repo.pullDetailJSON(p)}
+}
+
 func (f *Fake) pullList(r *http.Request, repo *Repo) answer {
 	q := r.URL.Query()
+	headFilter := q.Get("head")
+	baseFilter := q.Get("base")
 	var found []*pull
 	for _, p := range repo.pulls {
 		open := p.state == github.Open
-		if state := q.Get("state"); state == "all" || (state == "closed") != open {
-			found = append(found, p)
+		if state := q.Get("state"); state != "all" && (state == "closed") == open {
+			continue
 		}
+		if headFilter != "" {
+			wantBranch := headFilter
+			if owner, branch, ok := strings.Cut(headFilter, ":"); ok {
+				if !strings.EqualFold(owner, repo.owner()) || p.fork {
+					continue
+				}
+				wantBranch = branch
+			}
+			if p.branch != wantBranch {
+				continue
+			}
+		}
+		if baseFilter != "" && p.base != baseFilter {
+			continue
+		}
+		found = append(found, p)
 	}
 	slices.SortFunc(found, func(a, b *pull) int {
 		n := a.created.Compare(b.created)
@@ -510,6 +759,15 @@ func (r *Repo) pullJSON(p *pull) map[string]any {
 		"head":               map[string]any{"ref": p.branch, "sha": p.head, "repo": map[string]any{"id": from}},
 		"base":               map[string]any{"ref": p.base, "sha": r.branches[p.base], "repo": map[string]any{"id": r.id}},
 		"author_association": p.association, "created_at": moment(p.created), "updated_at": moment(p.updated), "merged_at": moment(p.merged)}
+}
+
+func (r *Repo) pullDetailJSON(p *pull) map[string]any {
+	out := r.pullJSON(p)
+	out["mergeable"] = p.mergeable
+	if p.mergeableState != "" {
+		out["mergeable_state"] = p.mergeableState
+	}
+	return out
 }
 
 func (r *Repo) pullURL(p *pull) string {
