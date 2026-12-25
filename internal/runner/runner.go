@@ -97,6 +97,7 @@ type Runner struct {
 	progMu            sync.RWMutex
 	programStatuses   map[string]program.Status
 	authStamps        map[string]string
+	authRecheck       map[string]bool // used only by programRefreshLoop
 	programsCheckedAt atomic.Int64
 	progChecking      atomic.Bool
 	progCheckPending  atomic.Bool
@@ -298,6 +299,7 @@ func New(opts Options) (*Runner, error) {
 		programs:        opts.Programs,
 		programStatuses: make(map[string]program.Status, len(opts.Programs)),
 		authStamps:      make(map[string]string, len(opts.Programs)),
+		authRecheck:     make(map[string]bool, len(opts.Programs)),
 		progWake:        make(chan struct{}, 1),
 		maxJobs:         2,
 		active:          make(map[string]*runningJob),
@@ -1480,17 +1482,27 @@ func (r *Runner) watchSignedOutPrograms(ctx context.Context, lastProbe map[strin
 		curStamp := c.watcher.AuthStamp()
 		stampChanged := curStamp != c.prevStamp
 		last := lastProbe[c.name]
-		probeDue := c.watcher.MayUseKeychain() && (last.IsZero() || now.Sub(last) >= r.opts.SignedOutProbeInterval)
+		probeDue := (c.watcher.MayUseKeychain() || r.authRecheck[c.name]) && (last.IsZero() || now.Sub(last) >= r.opts.SignedOutProbeInterval)
 		if !stampChanged && !probeDue {
 			continue
 		}
-		r.progMu.Lock()
-		r.authStamps[c.name] = curStamp
-		r.progMu.Unlock()
 		lastProbe[c.name] = now
 		signedIn, err := c.watcher.CheckSignedIn(watchCtx)
 		if err == nil && signedIn {
+			delete(r.authRecheck, c.name)
 			return true
+		}
+		// A status command may write the watched files itself (OpenCode touches its
+		// database on every start), so the stamp that counts is the one after it. A
+		// sign-in that ended during the command is found by one more look later on.
+		after := c.watcher.AuthStamp()
+		r.progMu.Lock()
+		r.authStamps[c.name] = after
+		r.progMu.Unlock()
+		if stampChanged && after != curStamp {
+			r.authRecheck[c.name] = true
+		} else {
+			delete(r.authRecheck, c.name)
 		}
 	}
 	return false

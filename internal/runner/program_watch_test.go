@@ -2,6 +2,7 @@ package runner
 
 import (
 	"context"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -89,7 +90,7 @@ func TestSignedOutProgramBecomesSignedInWithoutRestart(t *testing.T) {
 		stamp:  "v0",
 	}
 	quickSawFalse := make(chan struct{}, 1)
-	signedInDone := make(chan struct{}, 1)
+	signedInDone := make(chan struct{}, 1) // the loop took the result over and plans the next round in 6 hours
 	prog.onQuick = func() {
 		prog.mu.Lock()
 		ok := prog.quickSignedIn
@@ -101,26 +102,23 @@ func TestSignedOutProgramBecomesSignedInWithoutRestart(t *testing.T) {
 			}
 		}
 	}
-	prog.onCheck = func() {
-		prog.mu.Lock()
-		ok := prog.status.SignedIn
-		prog.mu.Unlock()
-		if ok {
-			select {
-			case signedInDone <- struct{}{}:
-			default:
-			}
-		}
-	}
 
 	now := time.Unix(1_700_000_000, 0)
 	var nowMu sync.Mutex
 	r, err := New(Options{
-		Dir:                     t.TempDir(),
-		Config:                  Config{ServerURL: fs.srv.URL, Token: "kura_runner_watch", Name: "r"},
-		Programs:                map[string]program.Program{program.Antigravity: prog},
-		Now:                     func() time.Time { nowMu.Lock(); defer nowMu.Unlock(); return now },
-		Jitter:                  func(d time.Duration) time.Duration { return d },
+		Dir:      t.TempDir(),
+		Config:   Config{ServerURL: fs.srv.URL, Token: "kura_runner_watch", Name: "r"},
+		Programs: map[string]program.Program{program.Antigravity: prog},
+		Now:      func() time.Time { nowMu.Lock(); defer nowMu.Unlock(); return now },
+		Jitter: func(d time.Duration) time.Duration {
+			if d == 6*time.Hour {
+				select {
+				case signedInDone <- struct{}{}:
+				default:
+				}
+			}
+			return d
+		},
 		MissingProgramInterval:  10 * time.Minute,
 		SignedInProgramInterval: 6 * time.Hour,
 		SignedOutWatchInterval:  10 * time.Millisecond,
@@ -146,11 +144,7 @@ func TestSignedOutProgramBecomesSignedInWithoutRestart(t *testing.T) {
 	prog.mu.Lock()
 	prog.stamp = "v1"
 	prog.mu.Unlock()
-	select {
-	case <-quickSawFalse:
-	case <-time.After(2 * time.Second):
-		t.Fatal("timed out waiting for light sign-in check after stamp change")
-	}
+	<-quickSawFalse
 	if checks, quicks, _ := prog.counts(); checks != 1 || quicks != 1 {
 		t.Fatalf("expected 1 full check and 1 light check after non-auth change, got checks=%d quicks=%d", checks, quicks)
 	}
@@ -165,17 +159,88 @@ func TestSignedOutProgramBecomesSignedInWithoutRestart(t *testing.T) {
 		Models:   []program.Model{{ID: "m1", Default: true}},
 	}
 	prog.mu.Unlock()
-	select {
-	case <-signedInDone:
-	case <-time.After(2 * time.Second):
-		t.Fatal("timed out waiting for full check after sign-in")
-	}
+	// The light check may still be running; then only the later look finds the sign-in.
+	nowMu.Lock()
+	now = now.Add(10 * time.Second)
+	nowMu.Unlock()
+	<-signedInDone
 	cancel()
 	<-loopDone
 
 	st := r.programStatusesSnapshot()[program.Antigravity]
 	if !st.SignedIn || len(st.Models) != 1 || st.Models[0].ID != "m1" {
 		t.Fatalf("expected signed-in status with models, got %+v", st)
+	}
+}
+
+// A status command that writes its own watched files must not start itself again and again.
+func TestLightCheckThatTouchesItsFilesDoesNotRepeat(t *testing.T) {
+	fs := newFakeServer(t, "kura_runner_touch")
+	prog := &watchableFakeProgram{
+		name:   program.OpenCode,
+		status: program.Status{Version: "2.6.7", SignedIn: false},
+		stamp:  "v0",
+	}
+	writes := 0
+	prog.onQuick = func() {
+		prog.mu.Lock()
+		defer prog.mu.Unlock()
+		writes++
+		prog.stamp = "own-write-" + strconv.Itoa(writes)
+	}
+	now := time.Unix(1_700_000_000, 0)
+	r, err := New(Options{
+		Dir:                    t.TempDir(),
+		Config:                 Config{ServerURL: fs.srv.URL, Token: "kura_runner_touch", Name: "r"},
+		Programs:               map[string]program.Program{program.OpenCode: prog},
+		Now:                    func() time.Time { return now },
+		SignedOutWatchInterval: 3 * time.Second,
+		SignedOutProbeInterval: 15 * time.Second,
+		CheckSandbox: func(context.Context) program.SandboxProbe {
+			return program.SandboxProbe{OK: true, HasSocat: true, Checked: true}
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	r.checkPrograms(ctx)
+	lastProbe := map[string]time.Time{}
+	r.seedSignedOutProbeTimes(lastProbe, now)
+	ticks := func(n int) (found bool) {
+		for range n {
+			now = now.Add(3 * time.Second)
+			found = r.watchSignedOutPrograms(ctx, lastProbe) || found
+		}
+		return found
+	}
+
+	prog.mu.Lock()
+	prog.stamp = "v1"
+	prog.mu.Unlock()
+	if ticks(100) {
+		t.Fatal("found a sign-in that never happened")
+	}
+	if _, quicks, _ := prog.counts(); quicks != 2 {
+		t.Fatalf("one change started %d light checks, want the check and one later look", quicks)
+	}
+
+	// A sign-in that ends while the command runs is found by the later look.
+	prog.mu.Lock()
+	prog.stamp = "v2"
+	own := prog.onQuick
+	prog.onQuick = func() {
+		own()
+		prog.mu.Lock()
+		defer prog.mu.Unlock()
+		prog.quickSignedIn = true
+	}
+	prog.mu.Unlock()
+	if ticks(1) {
+		t.Fatal("the running command cannot know the sign-in yet")
+	}
+	if !ticks(5) {
+		t.Fatal("the later look did not find the sign-in")
 	}
 }
 
@@ -187,27 +252,24 @@ func TestKeychainSignedOutProgramUsesLightProbe(t *testing.T) {
 		stamp:    "unchanged",
 		keychain: true,
 	}
-	signedInDone := make(chan struct{}, 1)
-	prog.onCheck = func() {
-		prog.mu.Lock()
-		ok := prog.status.SignedIn
-		prog.mu.Unlock()
-		if ok {
-			select {
-			case signedInDone <- struct{}{}:
-			default:
-			}
-		}
-	}
+	signedInDone := make(chan struct{}, 1) // the loop took the result over and plans the next round in 6 hours
 
 	now := time.Unix(1_700_000_000, 0)
 	var nowMu sync.Mutex
 	r, err := New(Options{
-		Dir:                     t.TempDir(),
-		Config:                  Config{ServerURL: fs.srv.URL, Token: "kura_runner_kc", Name: "r"},
-		Programs:                map[string]program.Program{program.Antigravity: prog},
-		Now:                     func() time.Time { nowMu.Lock(); defer nowMu.Unlock(); return now },
-		Jitter:                  func(d time.Duration) time.Duration { return d },
+		Dir:      t.TempDir(),
+		Config:   Config{ServerURL: fs.srv.URL, Token: "kura_runner_kc", Name: "r"},
+		Programs: map[string]program.Program{program.Antigravity: prog},
+		Now:      func() time.Time { nowMu.Lock(); defer nowMu.Unlock(); return now },
+		Jitter: func(d time.Duration) time.Duration {
+			if d == 6*time.Hour {
+				select {
+				case signedInDone <- struct{}{}:
+				default:
+				}
+			}
+			return d
+		},
 		MissingProgramInterval:  10 * time.Minute,
 		SignedInProgramInterval: 6 * time.Hour,
 		SignedOutWatchInterval:  10 * time.Millisecond,
@@ -240,11 +302,7 @@ func TestKeychainSignedOutProgramUsesLightProbe(t *testing.T) {
 	}()
 
 	// Wait until the loop has seeded lastProbe and entered watchSignedOutPrograms.
-	select {
-	case <-firstWatchTick:
-	case <-time.After(2 * time.Second):
-		t.Fatal("timed out waiting for first watch tick")
-	}
+	<-firstWatchTick
 
 	// Sign in via keychain (stamp never changes); advance controlled clock past probe interval.
 	prog.mu.Lock()
@@ -255,11 +313,7 @@ func TestKeychainSignedOutProgramUsesLightProbe(t *testing.T) {
 	now = now.Add(30 * time.Millisecond)
 	nowMu.Unlock()
 
-	select {
-	case <-signedInDone:
-	case <-time.After(2 * time.Second):
-		t.Fatal("timed out waiting for keychain probe to trigger full check")
-	}
+	<-signedInDone
 	cancel()
 	<-loopDone
 	if !r.programStatusesSnapshot()[program.Antigravity].SignedIn {
