@@ -76,7 +76,7 @@ func TestTeamKnownPromptAndBounds(t *testing.T) {
 		for _, m := range st.Members {
 			byName[m.Name] = m
 		}
-		if byName["ScreenBot"].State != "free" || byName["PausedBot"].State != "paused" || byName["AwayBot"].State != "runner away" {
+		if byName["ScreenBot · Olga Owner"].State != "free" || byName["PausedBot · Olga Owner"].State != "paused" || byName["AwayBot · Olga Owner"].State != "runner away" {
 			t.Fatalf("unexpected team_status states: %+v", st.Members)
 		}
 

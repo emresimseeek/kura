@@ -299,7 +299,7 @@ func TestUsageOfProjects(t *testing.T) {
 		if len(r.Weeks) != flowWeeks || r.Weeks[flowWeeks-1].Output != 353 || r.Weeks[flowWeeks-1].Runs != 4 || r.Projects != nil {
 			t.Errorf("the report is %+v", r)
 		}
-		if got := show(r.Models) + "; " + show(r.Agents) + "; " + show(r.Epics); got != "m 3 of 3: 353; Bot 3 of 4: 353; Import 2 of 3: 302,  1 of 1: 51" {
+		if got := show(r.Models) + "; " + show(r.Agents) + "; " + show(r.Epics); got != "m 3 of 3: 353; Bot · Olga Owner 3 of 4: 353; Import 2 of 3: 302,  1 of 1: 51" {
 			t.Errorf("the parts are %s", got)
 		}
 		for name, tt := range map[string]struct {

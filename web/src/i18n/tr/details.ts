@@ -220,6 +220,8 @@ export const details: Record<string, string> = {
     "{x} projesine birden fazla sonuç uyuyor. Bir ID kullan: {x}, {x}",
   "The project is not in this workspace": "Proje bu workspace'te yok",
   "The agent is not in this workspace": "Agent bu workspace'te yok",
+  "Several match the agent {x}: {x}, {x}":
+    "{x} agent'ına birden fazla sonuç uyuyor: {x}, {x}",
 
   "The filter is too large": "Filtre çok büyük",
   "Unknown kind {x}": "Tanınmayan tür: {x}",
