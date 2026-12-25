@@ -487,6 +487,10 @@ export interface Project {
   agents_rights: "local" | "pull_request" | "full";
   /** Allows runners to build and test in this project. */
   agents_build: boolean;
+  /** Time limit per build run in minutes (1 to 60, default 10). */
+  build_minutes: number;
+  /** Setup command run before the first build and when lock files change. */
+  build_setup: string;
   /** How far agents may reach the internet: off, read (search, page fetch, MCP docs), or open (also shell). */
   agents_internet: "off" | "read" | "open";
   /** Where bugs and unrelated issues created by an agent job land: backlog or todo. */
@@ -546,6 +550,8 @@ export interface ProjectDetail extends Project {
   members: ProjectMember[];
   /** Counted tokens used by runner jobs in this project during the current month. */
   agents_month_tokens_used: number;
+  /** True when agents_build is enabled but no linked runner has a connected build worker. */
+  build_no_worker: boolean;
   space_id: string;
   /** What a new issue needs, by the ID of its type. Types that need nothing are left out. */
   required_fields: Record<string, StandardField[]>;
@@ -2512,6 +2518,8 @@ export interface Runner {
   platform: string;
   programs: Record<string, RunnerProgram>;
   max_jobs: number;
+  build_places: number;
+  build_ready: boolean;
   paused_at: number | null;
   quiet_hours: QuietHours;
   in_quiet_hours: boolean;
@@ -2527,8 +2535,34 @@ export interface Runner {
 export interface RunnerInput {
   name?: string;
   max_jobs?: number;
+  build_places?: number;
   paused?: boolean;
   quiet_hours?: QuietHours;
+}
+
+export type AgentBuildState = "waiting" | "running" | "done" | "failed" | "time" | "stopped";
+
+export interface AgentBuild {
+  id: string;
+  job_id: string;
+  issue_id: string | null;
+  issue_key: string;
+  project_id: string;
+  runner_id: string | null;
+  command: string;
+  state: AgentBuildState;
+  sort_order: number;
+  queued_at: number;
+  started_at: number | null;
+  ended_at: number | null;
+  exit_code: number | null;
+}
+
+export interface ProjectEnvVar {
+  name: string;
+  value: string;
+  updated_by: string | null;
+  updated_at: number;
 }
 
 export interface SetupWakes {

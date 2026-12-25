@@ -607,6 +607,12 @@ var fieldTypes = map[string]string{
 
 	// Runners, jobs, team, talks, proposals, planned work, brain
 	"Runner.platform": "string", "Runner.programs.signed_in": "boolean", "Runner.programs.detail": "string", "Runner.max_jobs": "int",
+	"Runner.build_places": "int", "Runner.build_ready": "boolean",
+	"AgentBuild.id": "id", "AgentBuild.job_id": "id", "AgentBuild.issue_id": "id|null", "AgentBuild.issue_key": "string",
+	"AgentBuild.project_id": "id", "AgentBuild.runner_id": "id|null", "AgentBuild.command": "string",
+	"AgentBuild.state": `"waiting"|"running"|"done"|"failed"|"time"|"stopped"`, "AgentBuild.sort_order": "int",
+	"AgentBuild.queued_at": "time", "AgentBuild.started_at": "time|null", "AgentBuild.ended_at": "time|null", "AgentBuild.exit_code": "int|null",
+	"ProjectEnvVar.name": "string", "ProjectEnvVar.value": "string", "ProjectEnvVar.updated_by": "id|null", "ProjectEnvVar.updated_at": "time",
 	"Runner.paused_at": "time|null", "Runner.in_quiet_hours": "boolean", "Runner.disk_used_bytes": "int",
 	"Runner.last_seen_at": "time|null", "Runner.online": "boolean", "Runner.running_jobs": "int",
 

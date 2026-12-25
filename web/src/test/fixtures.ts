@@ -97,6 +97,8 @@ export function makeProject(values: Partial<Project> = {}): Project {
     agents_run: false,
     agents_rights: "pull_request",
     agents_build: false,
+    build_minutes: 10,
+    build_setup: "",
     agents_internet: "read",
     agents_found: "backlog",
     agents_month_tokens: 100_000_000,
@@ -142,6 +144,7 @@ export function makeProjectDetail(values: Partial<ProjectDetail> = {}): ProjectD
     ...makeProject(),
     agent_text: "",
     agents_month_tokens_used: 0,
+    build_no_worker: false,
     statuses: [
       status("backlog", "Backlog", "backlog", "gray"),
       status("todo", "Todo", "todo", "gray"),
