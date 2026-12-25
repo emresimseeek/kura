@@ -171,6 +171,19 @@ export function useCleanRunner() {
   });
 }
 
+export function useCheckRunner() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) => api.post<Runner>(`/runners/${id}/check`),
+    onSuccess: (updated) => {
+      queryClient.setQueryData<Runner[]>(keys.runners, (old) =>
+        old ? old.map((r) => (r.id === updated.id ? updated : r)) : [updated],
+      );
+    },
+    meta: { silent: true },
+  });
+}
+
 export function useDeleteRunner() {
   const queryClient = useQueryClient();
   return useMutation({
