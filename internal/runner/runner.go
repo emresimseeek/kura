@@ -46,6 +46,7 @@ type Options struct {
 	SpoolBytes              int
 	SpoolSteps              int
 	MinDiskFreeBytes        uint64
+	DiskSpace               func(path string) (freeBytes, totalBytes uint64, err error)
 	BrainTurnMinDuration    time.Duration
 	BrainTurnTimeout        time.Duration
 	BrainTurnMinRemaining   time.Duration
@@ -89,6 +90,17 @@ type Runner struct {
 	progWake        chan struct{}
 	diskUsedBytes   atomic.Int64
 	diskCheckedAt   atomic.Int64
+	diskLow         atomic.Bool
+	diskLowCleanAt  atomic.Int64
+	gcRunning       atomic.Bool
+	cleanNowRunning atomic.Bool
+
+	diskSettingsMu sync.Mutex
+	diskSettings   diskSettingsState
+	repoGCMu       sync.Mutex
+	repoGC         map[string]int64
+	codexShareDir  string
+	codexBinDir    string
 
 	mu           sync.Mutex
 	maxJobs      int
@@ -170,8 +182,8 @@ func New(opts Options) (*Runner, error) {
 	if opts.SpoolSteps <= 0 {
 		opts.SpoolSteps = defaultSpoolSteps
 	}
-	if opts.MinDiskFreeBytes == 0 {
-		opts.MinDiskFreeBytes = 256 << 20
+	if opts.DiskSpace == nil {
+		opts.DiskSpace = diskSpaceBytes
 	}
 	if opts.BrainTurnMinDuration <= 0 {
 		opts.BrainTurnMinDuration = defaultBrainTurnMinDuration
@@ -252,6 +264,8 @@ func New(opts Options) (*Runner, error) {
 		pendingEnds:     make(map[string]*pendingEnd),
 		orphanFlush:     make(map[string]*pendingEnd),
 		worktrees:       wtMap,
+		diskSettings:    loadDiskSettingsState(stateDir),
+		repoGC:          loadRepoGCState(stateDir),
 		inUseIssues:     make(map[string]string),
 		cleaningIssues:  make(map[string]chan struct{}),
 	}
@@ -327,6 +341,7 @@ func (r *Runner) Run(ctx context.Context) error {
 		r.pollMu.Unlock()
 
 		r.refreshDiskUsed(false)
+		r.checkDiskLow(runCtx)
 		req := PollRequest{
 			Instance:          r.instance,
 			Version:           r.opts.Version,
@@ -457,6 +472,9 @@ func (r *Runner) applyPollResponse(ctx context.Context, resp PollResponse) bool 
 	r.paused = resp.Paused
 	r.mu.Unlock()
 	r.builds.applyPollConfig(resp.BuildPlaces, resp.BuildOrder)
+	if r.applyRemoteDiskSettings(ctx, resp.Disk) {
+		changed = true
+	}
 	if len(resp.WorktreeActions) > 0 {
 		r.handleWorktreeActions(ctx, resp.WorktreeActions)
 		changed = true
@@ -930,11 +948,166 @@ func (r *Runner) pendingEndRunningList() []RunningJob {
 	return out
 }
 
-const maxUnpushedWorktrees = 50
+const (
+	maxUnpushedWorktrees = 50
+	diskLowCleanCooldown = 5 * time.Minute
+	repoGCInterval       = 24 * time.Hour
+)
+
+func (r *Runner) effectiveCfg() Config {
+	r.diskSettingsMu.Lock()
+	remote := r.diskSettings.Remote
+	has := r.diskSettings.HasRemote
+	r.diskSettingsMu.Unlock()
+	if !has {
+		return r.cfg
+	}
+	eff, _ := mergeDiskSettings(r.cfg, remote)
+	return eff
+}
+
+func (r *Runner) applyRemoteDiskSettings(ctx context.Context, ds *DiskSettings) bool {
+	if ds == nil {
+		return false
+	}
+	clean, warnings := sanitizeRemoteDiskSettings(*ds)
+	for _, w := range warnings {
+		r.log.Warn("invalid server disk setting", "detail", w)
+	}
+
+	r.diskSettingsMu.Lock()
+	prev := r.diskSettings.Remote
+	hadRemote := r.diskSettings.HasRemote
+	limitsChanged := !hadRemote || !diskSettingsLimitsEqual(prev, clean)
+	r.diskSettings.Remote = clean
+	r.diskSettings.HasRemote = true
+
+	triggerClean := false
+	if ds.CleanNow && ds.CleanRequestID != "" && len(ds.CleanRequestID) <= 128 && safeJobIDRe.MatchString(ds.CleanRequestID) {
+		if !slices.Contains(r.diskSettings.SeenCleanIDs, ds.CleanRequestID) {
+			r.diskSettings.SeenCleanIDs = append(r.diskSettings.SeenCleanIDs, ds.CleanRequestID)
+			if len(r.diskSettings.SeenCleanIDs) > maxSeenCleanIDs {
+				r.diskSettings.SeenCleanIDs = r.diskSettings.SeenCleanIDs[len(r.diskSettings.SeenCleanIDs)-maxSeenCleanIDs:]
+			}
+			triggerClean = true
+		}
+	}
+	stCopy := r.diskSettings
+	r.diskSettingsMu.Unlock()
+
+	if limitsChanged || triggerClean {
+		if err := saveDiskSettingsState(r.stateDir, stCopy); err != nil {
+			r.log.Warn("could not save server disk settings", "err", err)
+		}
+	}
+	if limitsChanged {
+		if r.runCtx != nil {
+			r.jobsWG.Add(1)
+			go func() {
+				defer r.jobsWG.Done()
+				r.builds.pushLimits(r.runCtx)
+			}()
+		} else {
+			r.builds.pushLimits(ctx)
+		}
+	}
+	if triggerClean {
+		if r.runCtx != nil {
+			r.jobsWG.Add(1)
+			go func() {
+				defer r.jobsWG.Done()
+				r.runManualClean(r.runCtx)
+			}()
+		} else {
+			r.runManualClean(ctx)
+		}
+	}
+	return limitsChanged || triggerClean
+}
+
+func diskSettingsLimitsEqual(a, b DiskSettings) bool {
+	eq := func(x, y *int) bool {
+		if (x == nil) != (y == nil) {
+			return false
+		}
+		return x == nil || *x == *y
+	}
+	return eq(a.DiskLimitGB, b.DiskLimitGB) &&
+		eq(a.WorktreeDays, b.WorktreeDays) &&
+		eq(a.BuildDiskLimitGB, b.BuildDiskLimitGB) &&
+		eq(a.BuildCopyHours, b.BuildCopyHours) &&
+		eq(a.MinFreeGB, b.MinFreeGB)
+}
+
+func (r *Runner) runManualClean(ctx context.Context) {
+	if !r.cleanNowRunning.CompareAndSwap(false, true) {
+		return
+	}
+	defer r.cleanNowRunning.Store(false)
+	r.cleanupWorktrees(ctx, false)
+	r.builds.cleanNow(ctx)
+	r.pruneCodexPackages()
+	r.gcIdleRepos(ctx)
+	r.checkDiskLow(ctx)
+}
+
+func (r *Runner) checkDiskLow(ctx context.Context) bool {
+	diskSpace := r.opts.DiskSpace
+	if diskSpace == nil {
+		diskSpace = diskSpaceBytes
+	}
+	free, total, err := diskSpace(r.opts.Dir)
+	if err != nil || (free == 0 && total == 0) {
+		return r.diskLow.Load()
+	}
+	eff := r.effectiveCfg()
+	low := effectiveMinFreeBytes(total, eff.MinFreeGB)
+	if eff.MinFreeGB == 0 && r.opts.MinDiskFreeBytes > 0 {
+		low = r.opts.MinDiskFreeBytes
+	}
+	resume := resumeFreeThreshold(low, total, eff.MinFreeGB)
+
+	if r.diskLow.Load() {
+		if free >= resume {
+			r.diskLow.Store(false)
+			r.log.Info("disk space recovered, resuming new jobs", "free_bytes", free, "resume_bytes", resume)
+			r.wakePoll()
+			return false
+		}
+		nowMS := r.now().UnixMilli()
+		prev := r.diskLowCleanAt.Load()
+		if free < low && (prev == 0 || nowMS-prev >= diskLowCleanCooldown.Milliseconds()) {
+			r.diskLowCleanAt.Store(nowMS)
+			r.cleanupWorktrees(ctx, true)
+			r.builds.cleanNow(ctx)
+			if free2, total2, err2 := diskSpace(r.opts.Dir); err2 == nil && (free2 > 0 || total2 > 0) && free2 >= resume {
+				r.diskLow.Store(false)
+				r.log.Info("disk space recovered after cleanup, resuming new jobs", "free_bytes", free2, "resume_bytes", resume)
+				r.wakePoll()
+				return false
+			}
+		}
+		return true
+	}
+
+	if free < low {
+		r.diskLowCleanAt.Store(r.now().UnixMilli())
+		r.cleanupWorktrees(ctx, true)
+		r.builds.cleanNow(ctx)
+		if free2, total2, err2 := diskSpace(r.opts.Dir); err2 == nil && (free2 > 0 || total2 > 0) {
+			free = free2
+		}
+		if free < low {
+			r.diskLow.Store(true)
+			r.log.Warn("disk space low, pausing new jobs", "free_bytes", free, "min_free_bytes", low)
+			return true
+		}
+	}
+	return false
+}
 
 func (r *Runner) isDiskLow() bool {
-	freeBytes, err := diskFreeBytes(r.opts.Dir)
-	return err == nil && freeBytes > 0 && freeBytes < r.opts.MinDiskFreeBytes
+	return r.diskLow.Load()
 }
 
 func (r *Runner) unpushedWorktreesSnapshot() []UnpushedWorktree {
@@ -1307,14 +1480,122 @@ func (r *Runner) clearWorktreeConflicts(issueKey string) {
 
 func (r *Runner) ensureDiskRoom() {
 	size, err := repo.DirSize(r.opts.Dir)
-	if err != nil || size < r.cfg.diskLimitBytes() {
+	if err != nil || size < r.effectiveCfg().diskLimitBytes() {
 		return
 	}
 	r.cleanupWorktrees(context.Background(), true)
 }
 
 func (r *Runner) maybeCleanup() {
-	r.cleanupWorktrees(context.Background(), false)
+	ctx := r.runCtx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	r.cleanupWorktrees(ctx, false)
+	r.builds.cleanNow(ctx)
+	r.pruneCodexPackages()
+	r.gcIdleRepos(ctx)
+}
+
+func (r *Runner) isRepoInUse(repoName string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, rj := range r.active {
+		if rj.job.Repo != nil && rj.job.Repo.Name == repoName {
+			return true
+		}
+	}
+	return false
+}
+
+func (r *Runner) gcIdleRepos(ctx context.Context) {
+	if ctx.Err() != nil || r.repo == nil {
+		return
+	}
+	if !r.gcRunning.CompareAndSwap(false, true) {
+		return
+	}
+	defer r.gcRunning.Store(false)
+
+	repos, err := r.repo.ListBareRepos()
+	if err != nil || len(repos) == 0 {
+		return
+	}
+	nowMS := r.now().UnixMilli()
+	cutoff := nowMS - repoGCInterval.Milliseconds()
+	changed := false
+	for _, name := range repos {
+		if ctx.Err() != nil {
+			break
+		}
+		r.repoGCMu.Lock()
+		last := r.repoGC[name]
+		r.repoGCMu.Unlock()
+		if last > 0 && last > cutoff {
+			continue
+		}
+		if r.isRepoInUse(name) {
+			continue
+		}
+		ran, err := r.repo.GCBareRepo(ctx, name)
+		if err != nil {
+			r.log.Warn("git gc failed for bare repository", "repo", name, "err", err)
+			continue
+		}
+		if ran {
+			r.repoGCMu.Lock()
+			r.repoGC[name] = r.now().UnixMilli()
+			changed = true
+			r.repoGCMu.Unlock()
+		}
+	}
+	if changed {
+		r.repoGCMu.Lock()
+		err := saveRepoGCState(r.stateDir, r.repoGC)
+		r.repoGCMu.Unlock()
+		if err != nil {
+			r.log.Warn("could not save repo gc state", "err", err)
+		}
+	}
+}
+
+func (r *Runner) pruneCodexPackages() {
+	shareDir := r.codexShareDir
+	if shareDir == "" {
+		var err error
+		shareDir, err = DefaultShareDir()
+		if err != nil {
+			return
+		}
+	}
+	binDir := r.codexBinDir
+	if binDir == "" {
+		var err error
+		binDir, err = DefaultBinDir()
+		if err != nil {
+			return
+		}
+	}
+	keepDirs := map[string]bool{}
+	r.mu.Lock()
+	for _, rj := range r.active {
+		if rj.job.Program != program.Codex {
+			continue
+		}
+		rj.stateMu.Lock()
+		dir := rj.codexDir
+		rj.stateMu.Unlock()
+		if dir == "" {
+			// Skip pruning when an active Codex job's package directory is unknown.
+			r.mu.Unlock()
+			return
+		}
+		keepDirs[dir] = true
+	}
+	r.mu.Unlock()
+	if removed := pruneOldCodexVersions(shareDir, binDir, keepDirs); len(removed) > 0 {
+		r.log.Info("removed old codex packages", "count", len(removed))
+	}
 }
 
 const diskRefreshInterval = 5 * time.Minute
@@ -1355,9 +1636,13 @@ func (r *Runner) endClean(issueKey string, done chan struct{}) {
 }
 
 func (r *Runner) cleanupWorktrees(ctx context.Context, forceLimit bool) {
-	limitBytes := r.cfg.diskLimitBytes()
-	maxAge := time.Duration(r.cfg.worktreeDays()) * 24 * time.Hour
-	cutoff := r.now().Add(-maxAge).UnixMilli()
+	eff := r.effectiveCfg()
+	limitBytes := eff.diskLimitBytes()
+	maxAge := time.Duration(eff.worktreeDays()) * 24 * time.Hour
+	copyMaxAge := time.Duration(eff.buildCopyHours()) * time.Hour
+	now := r.now()
+	cutoff := now.Add(-maxAge).UnixMilli()
+	copyCutoff := now.Add(-copyMaxAge).UnixMilli()
 
 	r.wtMu.Lock()
 	snapshot := make([]worktreeRecord, 0, len(r.worktrees))
@@ -1372,7 +1657,7 @@ func (r *Runner) cleanupWorktrees(ctx context.Context, forceLimit bool) {
 	removedKeys := make(map[string]bool)
 
 	removeRec := func(rec worktreeRecord) (bool, int64, string, error) {
-		if rec.WorktreeKey != "" && rec.IssueKey != "" && rec.WorktreeKey == rec.IssueKey+"-review" {
+		if rec.isReview() {
 			return r.repo.RemoveReadOnlyWorktree(ctx, rec.WorktreeKey)
 		}
 		return r.repo.RemoveWorktreeAt(ctx, rec.RepoName, rec.IssueKey, rec.storageKey(), rec.Branch, rec.DefaultBranch, rec.BaseOID, rec.RemoteOID, rec.FormerKeys)
@@ -1391,7 +1676,7 @@ func (r *Runner) cleanupWorktrees(ctx context.Context, forceLimit bool) {
 		removed, _, reason, err := removeRec(rec)
 		r.endClean(key, done)
 		if removed {
-			if rec.WorktreeKey == "" {
+			if !rec.isReview() {
 				r.builds.removeWorkCopy(ctx, key)
 			}
 			r.wtMu.Lock()
@@ -1402,6 +1687,9 @@ func (r *Runner) cleanupWorktrees(ctx context.Context, forceLimit bool) {
 			continue
 		}
 		if reason != "" {
+			if !rec.isReview() && !r.builds.hasJobOrBuild(key) && rec.FinishedAt <= copyCutoff {
+				r.builds.removeWorkCopy(ctx, key)
+			}
 			var size int64
 			if wtPath, pathErr := r.repo.WorktreePath(key); pathErr == nil {
 				if sz, szErr := repo.DirSize(wtPath); szErr == nil && sz >= 0 {
@@ -1455,7 +1743,7 @@ func (r *Runner) cleanupWorktrees(ctx context.Context, forceLimit bool) {
 			removed, freed, reason, rmErr := removeRec(rec)
 			r.endClean(key, done)
 			if removed {
-				if rec.WorktreeKey == "" {
+				if !rec.isReview() {
 					r.builds.removeWorkCopy(ctx, key)
 				}
 				r.wtMu.Lock()
@@ -1466,6 +1754,9 @@ func (r *Runner) cleanupWorktrees(ctx context.Context, forceLimit bool) {
 				continue
 			}
 			if reason != "" {
+				if !rec.isReview() && !r.builds.hasJobOrBuild(key) {
+					r.builds.removeWorkCopy(ctx, key)
+				}
 				var szBytes int64
 				if wtPath, pathErr := r.repo.WorktreePath(key); pathErr == nil {
 					if sz, szErr := repo.DirSize(wtPath); szErr == nil && sz >= 0 {

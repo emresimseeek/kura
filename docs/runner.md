@@ -121,7 +121,7 @@ While running, the runner re-checks after any `signed_out` job end, every 10 min
 
 The runner uses `KURA_RUNNER_DIR` when set (in the container: `/data/runner`), otherwise `<user config directory>/kura/runner`:
 
-- `runner.json` (mode `0600`): server address, runner token, name, and local limits (`disk_limit_gb`, `worktree_days`).
+- `runner.json` (mode `0600`): server address, runner token, name, and local limits (`disk_limit_gb`, `worktree_days`, `build_disk_limit_gb`, `build_copy_hours`, `min_free_gb`).
 - `repos/<name>.git`: bare clones owned by the runner; agent working copies never link to them.
 - `work/<issue-key>`: standalone git clone of the job branch with no remote configured.
 - `jobs/<id>` (mode `0700`): per-job private directory removed when the job ends.
@@ -132,16 +132,30 @@ In the container, `HOME=/data` places installed binaries in `/data/.local/bin`, 
 
 ## Disk limit and cleanup
 
-Set optional limits in `runner.json`:
+Limits can be set in `runner.json` (and overridden at runtime by the server's optional `disk` object in the poll response, persisted in `state/disk_settings.json` for offline periods):
 
-- `disk_limit_gb` (default `20`, measured in GiB): when `KURA_RUNNER_DIR` reaches this logical size, clean worktrees of finished issues are removed oldest first.
-- `worktree_days` (default `3`): clean worktrees of finished issues older than this are removed at startup and after jobs end.
+- `disk_limit_gb` (default `20`, range `1..1000`, GiB): limit for `KURA_RUNNER_DIR`.
+- `worktree_days` (default `3`, range `1..365`): age limit for clean worktrees of finished issues.
+- `build_disk_limit_gb` (default `15`, range `1..1000`, GiB): limit for the builder volume `/work`. Measured by allocated blocks (`st_blocks * 512`) with hard links counted once.
+- `build_copy_hours` (default `24`, range `1..8760`): age limit for build copies in `/work/builds/<key>`, tracked by build start/end time outside the copy.
+- `min_free_gb` (default `5`, range `1..500`, GiB): free-space guard floor. When unset, small disks use `min(5 GiB, 10% of total disk)`.
 
-Worktrees with uncommitted changes, tampered metadata, or unpushed commits are never deleted automatically; the runner keeps them, records their reason, byte size, and unpushed commit count, and reports up to 50 entries in `unpushed_worktrees` on each poll so the runner owner sees them in Kura. From Kura, the owner can discard an unpushed worktree after confirming the issue key and commit count, or push committed work when project rights allow it; both actions run only when no job of the issue is active.
-Worktrees currently in use by a job are skipped.
-New jobs are paused (`free: 0`, `disk_low: true` reported on each poll) when free disk space drops below 256 MiB.
+These limits apply per person. On a shared host, two people with the defaults can use `2 x (20 + 15) = 70 GB` across their runner and builder volumes, plus container images, installed binaries in `/data/.local`, and logs.
 
-In the container, `KURA_RUNNER_DIR` is `/data/runner`. Installed binaries in `/data/.local` are outside that limit calculation.
+What is cleaned and when:
+
+- **Runner folder** (startup, after each job, and when low on space): clean worktrees of finished issues older than `worktree_days`, then oldest first until under `disk_limit_gb`. Old Codex package directories under `$XDG_DATA_HOME/kura-runner/codex/` are pruned while keeping the current symlink target and any version used by a running job. Bare repositories run `git gc --prune=2.weeks.ago` at most once every 24 hours per repository when no job or fetch holds them (low priority, isolated git environment, time-limited, and only after verifying no worktree links to the bare repo).
+- **Builder volume** (`/work`, every 60 s, before a build if over limit or low on space, and on cleanup requests): expired copies older than `build_copy_hours` are removed even below the limit. When usage exceeds `build_disk_limit_gb`, it cleans down to 80% in order: leftovers in `/work/tmp` belonging to no running build, build copies of finished issues (oldest last use first), idle copies of issues with active jobs (oldest last use first), shared caches (`.cache/go-build`, `.cache/cargo/registry/src`, `.cache/cargo/git/checkouts`, `.cache/npm`, `.cache/pip`, `.cache/uv`, then `.cache/go/pkg/mod` with chmod before delete and `.cache/cargo/registry/cache`, then `.cache/mise` and `.local/share/mise/downloads`), and finally installed `mise` tools unused for 30 days. Caches and `mise` tools are removed only while no build runs; new builds wait until running ones end when cache cleanup is due.
+- **What is never deleted automatically**: worktrees with uncommitted changes, tampered metadata, or unpushed commits (the runner keeps them, records their reason, byte size, and unpushed commit count, and reports up to 50 entries in `unpushed_worktrees`; from Kura, the owner can discard or push them when no job of the issue is active). Their build copies are still removed like any other copy because a build copy can always be rebuilt from the worktree. Worktrees and build copies of running jobs or running builds are never touched.
+- **Low-space pause and active guard**: when free space falls below `min_free_gb`, the runner cleans first and pauses new jobs (`free: 0`, `disk_low: true`) if still low, resuming automatically at `min_free_gb + 1 GiB` (smaller margin on tiny disks) to avoid flapping. On the builder, a build fails before starting if free space remains below `min_free_gb` after cleanup. While running, free space is checked every 2 s (`statfs`): dropping below half of `min_free_gb`, or a volume walk exceeding twice `build_disk_limit_gb`, stops the build's process group, fails the build with the free-space error, and removes its build copy.
+- **Cost**: the first build after a copy or cache cleanup is slower because the runner sends a full sync, `build_setup` runs again, and dependencies/build artifacts are downloaded or compiled again.
+- **Status**: `kura runner status` prints runner disk used/limit, builds disk used/limit, and free space/minimum.
+
+In the container, `KURA_RUNNER_DIR` is `/data/runner`; installed binaries in `/data/.local` are outside `disk_limit_gb`. `runner/compose.yaml` configures `json-file` log rotation (`max-size: "10m"`, `max-file: "3"`) on runner and builder containers. After updating container images, remove old unused images with:
+
+```sh
+docker image prune
+```
 
 ## Updating
 
@@ -152,6 +166,7 @@ Update the runner binary/image:
 ```sh
 docker compose -f runner/compose.yaml pull runner-alice
 docker compose -f runner/compose.yaml up -d runner-alice
+docker image prune
 ```
 
 Update an agent program:

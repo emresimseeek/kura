@@ -1,0 +1,465 @@
+package buildworker
+
+import (
+	"context"
+	"net"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/emresimseeek/kura/internal/buildproto"
+)
+
+func dialWorker(t *testing.T, sock string) net.Conn {
+	t.Helper()
+	var err error
+	for range 500 {
+		var conn net.Conn
+		conn, err = net.Dial("unix", sock)
+		if err == nil {
+			return conn
+		}
+	}
+	t.Fatalf("dial worker %s: %v", sock, err)
+	return nil
+}
+
+func makeFile(t *testing.T, path string, size int) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, make([]byte, size), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func pathExists(p string) bool {
+	_, err := os.Lstat(p)
+	return err == nil
+}
+
+func TestCleanOrderRunningProtectedCachesAndMise(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "work")
+	sock := filepath.Join(t.TempDir(), "sock", "build.sock")
+	now := time.Unix(1_700_000_000, 0)
+	w, err := New(Options{
+		Dir:              dir,
+		Socket:           sock,
+		BuildDiskLimitGB: 1,
+		BuildCopyHours:   24,
+		Now:              func() time.Time { return now },
+		Statfs:           func(string) (uint64, uint64, error) { return 20 << 30, 50 << 30, nil },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Use logical sizes scaled up via sizeFn so the 1 GiB limit triggers on small temp files.
+	const scale = int64(200 << 20) // each "unit" file counts as 200 MiB
+	w.sizeFn = func(_ context.Context, root string) int64 {
+		var n int64
+		_ = filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
+			if err != nil || d.Type()&os.ModeSymlink != 0 || d.IsDir() {
+				return nil
+			}
+			if strings.HasSuffix(p, "unit.bin") {
+				n += scale
+			}
+			return nil
+		})
+		return n
+	}
+
+	// Populate: tmp leftover (200), finished old (200), finished new (200), idle (200),
+	// running (200), tier A go-build (200), tier B go/pkg/mod read-only (200),
+	// mise old 31d (200), mise fresh 5d (200). Total = 9 * 200 MiB = 1800 MiB > 1024 MiB.
+	// Target 80% = ~819 MiB -> must drop tmp + finished old + finished new + idle + go-build
+	// while keeping running copy and both mise tools.
+	makeFile(t, filepath.Join(dir, "tmp", "stale", "unit.bin"), 1)
+	makeFile(t, filepath.Join(dir, "builds", "FIN-OLD", "unit.bin"), 1)
+	makeFile(t, filepath.Join(dir, "builds", "FIN-NEW", "unit.bin"), 1)
+	makeFile(t, filepath.Join(dir, "builds", "IDLE-1", "unit.bin"), 1)
+	makeFile(t, filepath.Join(dir, "builds", "RUN-1", "unit.bin"), 1)
+	makeFile(t, filepath.Join(dir, ".cache", "go-build", "unit.bin"), 1)
+	makeFile(t, filepath.Join(dir, ".cache", "go", "pkg", "mod", "ro", "unit.bin"), 1)
+	makeFile(t, filepath.Join(dir, ".local", "share", "mise", "installs", "node", "22.0.0", "unit.bin"), 1)
+	makeFile(t, filepath.Join(dir, ".local", "share", "mise", "installs", "ruby", "3.3.0", "unit.bin"), 1)
+
+	// Mark go/pkg/mod/ro read-only to confirm chmod-before-remove.
+	roDir := filepath.Join(dir, ".cache", "go", "pkg", "mod", "ro")
+	if err := os.Chmod(roDir, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(roDir, 0o700) })
+
+	w.diskMeta.CopyUsed["FIN-OLD"] = now.Add(-5 * time.Hour).UnixMilli()
+	w.diskMeta.CopyUsed["FIN-NEW"] = now.Add(-1 * time.Hour).UnixMilli()
+	w.diskMeta.CopyUsed["IDLE-1"] = now.Add(-4 * time.Hour).UnixMilli()
+	w.diskMeta.CopyUsed["RUN-1"] = now.Add(-10 * time.Hour).UnixMilli()
+	w.diskMeta.MiseUsed["node/22.0.0"] = now.Add(-31 * 24 * time.Hour).UnixMilli()
+	w.diskMeta.MiseUsed["ruby/3.3.0"] = now.Add(-5 * 24 * time.Hour).UnixMilli()
+	w.applyLimits(1, 24, 5, true, []string{"IDLE-1", "RUN-1"})
+
+	// While RUN-1 is active, caches must NOT be removed; drainForClean must be set.
+	w.mu.Lock()
+	w.active["run-1"] = &activeRun{workKey: "RUN-1", cancel: func() {}}
+	w.mu.Unlock()
+
+	removed := w.cleanVolume(context.Background(), "", false)
+	if len(removed) != 3 || removed[0] != "FIN-OLD" || removed[1] != "FIN-NEW" || removed[2] != "IDLE-1" {
+		t.Fatalf("unexpected removal order: %v", removed)
+	}
+	if pathExists(filepath.Join(dir, "tmp", "stale")) {
+		t.Fatal("expected tmp leftover removed")
+	}
+	if !pathExists(filepath.Join(dir, "builds", "RUN-1")) {
+		t.Fatal("running copy must never be removed")
+	}
+	if !pathExists(filepath.Join(dir, ".cache", "go-build", "unit.bin")) {
+		t.Fatal("cache must not be removed while a build runs")
+	}
+	w.mu.Lock()
+	draining := w.drainForClean
+	w.mu.Unlock()
+	if !draining {
+		t.Fatal("expected drainForClean set while running build blocks cache cleanup")
+	}
+
+	// End the running build: drain clean runs caches, removes go-build, leaves read-only go/pkg/mod if <= 80%.
+	w.mu.Lock()
+	delete(w.active, "run-1")
+	w.mu.Unlock()
+	w.maybeDrainClean(context.Background())
+
+	if pathExists(filepath.Join(dir, ".cache", "go-build", "unit.bin")) {
+		t.Fatal("expected go-build cleared after active build ended")
+	}
+	if !pathExists(filepath.Join(dir, ".local", "share", "mise", "installs", "node", "22.0.0", "unit.bin")) {
+		t.Fatal("mise tool should stay when target already met")
+	}
+
+	// Force-clean caches directly to verify read-only go/pkg/mod removal works.
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	if err := clearDirNoFollow(context.Background(), root, ".cache/go/pkg/mod", true); err != nil {
+		t.Fatalf("clearDirNoFollow read-only modcache failed: %v", err)
+	}
+	if pathExists(filepath.Join(dir, ".cache", "go", "pkg", "mod", "ro")) {
+		t.Fatal("expected read-only go module dir removed")
+	}
+}
+
+func TestMiseToolsRemovedLastAndOnlyAfter30Days(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "work")
+	sock := filepath.Join(t.TempDir(), "sock", "build.sock")
+	now := time.Unix(1_700_000_000, 0)
+	w, err := New(Options{
+		Dir:              dir,
+		Socket:           sock,
+		BuildDiskLimitGB: 1,
+		BuildCopyHours:   24,
+		Now:              func() time.Time { return now },
+		Statfs:           func(string) (uint64, uint64, error) { return 20 << 30, 50 << 30, nil },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const scale = int64(600 << 20)
+	w.sizeFn = func(_ context.Context, root string) int64 {
+		var n int64
+		_ = filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
+			if err != nil || d.Type()&os.ModeSymlink != 0 || d.IsDir() {
+				return nil
+			}
+			if strings.HasSuffix(p, "unit.bin") {
+				n += scale
+			}
+			return nil
+		})
+		return n
+	}
+
+	oldTool := filepath.Join(dir, ".local", "share", "mise", "installs", "node", "20.0.0", "unit.bin")
+	newTool := filepath.Join(dir, ".local", "share", "mise", "installs", "go", "1.27.5", "unit.bin")
+	makeFile(t, oldTool, 1)
+	makeFile(t, newTool, 1)
+	w.diskMeta.MiseUsed["node/20.0.0"] = now.Add(-31 * 24 * time.Hour).UnixMilli()
+	w.diskMeta.MiseUsed["go/1.27.5"] = now.Add(-10 * 24 * time.Hour).UnixMilli()
+
+	w.cleanVolume(context.Background(), "", false)
+	if pathExists(filepath.Join(dir, ".local", "share", "mise", "installs", "node", "20.0.0")) {
+		t.Fatal("expected 31-day unused mise tool removed")
+	}
+	if !pathExists(newTool) {
+		t.Fatal("expected 10-day mise tool kept")
+	}
+}
+
+func TestBuildCopyAgeUsesPersistedMetadataNotMtime(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "work")
+	sock := filepath.Join(t.TempDir(), "sock", "build.sock")
+	now := time.Unix(1_700_000_000, 0)
+	w, err := New(Options{
+		Dir:              dir,
+		Socket:           sock,
+		BuildDiskLimitGB: 15,
+		BuildCopyHours:   24,
+		Now:              func() time.Time { return now },
+		Statfs:           func(string) (uint64, uint64, error) { return 20 << 30, 50 << 30, nil },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	makeFile(t, filepath.Join(dir, "builds", "OLD-COPY", "a.txt"), 1)
+	makeFile(t, filepath.Join(dir, "builds", "FRESH-COPY", "a.txt"), 1)
+
+	// Set OLD-COPY's last use to 25h ago, and FRESH-COPY's mtime to 100h ago while last use is recent.
+	w.diskMeta.CopyUsed["OLD-COPY"] = now.Add(-25 * time.Hour).UnixMilli()
+	w.diskMeta.CopyUsed["FRESH-COPY"] = now.Add(-1 * time.Hour).UnixMilli()
+	w.mu.Lock()
+	w.saveDiskStateLocked()
+	w.mu.Unlock()
+	veryOld := now.Add(-100 * time.Hour)
+	_ = os.Chtimes(filepath.Join(dir, "builds", "FRESH-COPY"), veryOld, veryOld)
+
+	// Reload worker to verify metadata survives restart.
+	w2, err := New(Options{
+		Dir:              dir,
+		Socket:           sock,
+		BuildDiskLimitGB: 15,
+		BuildCopyHours:   24,
+		Now:              func() time.Time { return now },
+		Statfs:           func(string) (uint64, uint64, error) { return 20 << 30, 50 << 30, nil },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w2.sizeFn = func(context.Context, string) int64 { return 1024 }
+	removed := w2.cleanVolume(context.Background(), "", false)
+	if len(removed) != 1 || removed[0] != "OLD-COPY" {
+		t.Fatalf("expected only OLD-COPY removed, got %v", removed)
+	}
+	if !pathExists(filepath.Join(dir, "builds", "FRESH-COPY")) {
+		t.Fatal("FRESH-COPY must not be removed based on tree mtime")
+	}
+}
+
+func TestRemoveTreeDoesNotFollowSymlinkOutsideWork(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "work")
+	outside := t.TempDir()
+	keepFile := filepath.Join(outside, "keep.txt")
+	makeFile(t, keepFile, 16)
+
+	if err := os.MkdirAll(filepath.Join(dir, "builds", "SYM-1"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	linkPath := filepath.Join(dir, "builds", "SYM-1", "out-link")
+	if err := os.Symlink(outside, linkPath); err != nil {
+		t.Fatal(err)
+	}
+
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	if err := removeTreeNoFollow(context.Background(), root, "builds/SYM-1", true); err != nil {
+		t.Fatalf("removeTreeNoFollow: %v", err)
+	}
+	if pathExists(filepath.Join(dir, "builds", "SYM-1")) {
+		t.Fatal("expected build copy removed")
+	}
+	if !pathExists(keepFile) {
+		t.Fatal("symlink target outside /work must never be deleted")
+	}
+}
+
+func TestLowFreeSpaceStopsRunAndRemovesCopy(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "work")
+	sock := filepath.Join(t.TempDir(), "sock", "build.sock")
+	var freeGB atomic.Int64
+	freeGB.Store(20 << 30)
+	var watchMarker atomic.Pointer[string]
+
+	w, err := New(Options{
+		Dir:               dir,
+		Socket:            sock,
+		BuildDiskLimitGB:  15,
+		MinFreeGB:         5,
+		FreeCheckInterval: 5 * time.Millisecond,
+		DiskInterval:      time.Hour,
+		Statfs: func(string) (uint64, uint64, error) {
+			if mp := watchMarker.Load(); mp != nil && pathExists(*mp) {
+				return 1 << 30, 50 << 30, nil
+			}
+			return uint64(freeGB.Load()), 50 << 30, nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- w.Run(ctx) }()
+
+	// Pre-run low space fails before running command with clear error.
+	freeGB.Store(2 << 30)
+	conn := dialWorker(t, sock)
+	_ = buildproto.WriteFrame(conn, buildproto.WorkerMsg{
+		Type:       buildproto.MsgRun,
+		Protocol:   buildproto.ProtocolVersion,
+		ID:         "low-pre",
+		WorkKey:    "KUR-PRE",
+		Command:    "echo should-not-run",
+		TimeoutSec: 30,
+		FullSync:   true,
+	})
+	var preResp buildproto.WorkerMsg
+	if err := buildproto.ReadFrame(conn, &preResp); err != nil {
+		t.Fatalf("read preResp: %v", err)
+	}
+	conn.Close()
+	if preResp.Type != buildproto.MsgError || !strings.Contains(preResp.Error, "not enough disk space on the builder:") {
+		t.Fatalf("expected clear low-space error, got %+v", preResp)
+	}
+
+	// While running: start with 20 GB free, drop to 1 GB once marker exists, verify stop + copy removed.
+	freeGB.Store(20 << 30)
+	marker := filepath.Join(dir, "builds", "KUR-LOW", "started.flag")
+	watchMarker.Store(&marker)
+	conn = dialWorker(t, sock)
+	_ = buildproto.WriteFrame(conn, buildproto.WorkerMsg{
+		Type:       buildproto.MsgRun,
+		Protocol:   buildproto.ProtocolVersion,
+		ID:         "low-run",
+		WorkKey:    "KUR-LOW",
+		Command:    "touch started.flag && while true; do :; done",
+		TimeoutSec: 60,
+		FullSync:   true,
+	})
+	_ = buildproto.WriteFrame(conn, buildproto.WorkerMsg{Type: buildproto.MsgRunStart, ID: "low-run"})
+	var runResp buildproto.WorkerMsg
+	for {
+		if err := buildproto.ReadFrame(conn, &runResp); err != nil {
+			t.Fatalf("read runResp: %v", err)
+		}
+		if runResp.Type == buildproto.MsgError || runResp.Type == buildproto.MsgDone {
+			break
+		}
+	}
+	conn.Close()
+	if runResp.Type != buildproto.MsgError || !strings.Contains(runResp.Error, "not enough disk space on the builder:") {
+		t.Fatalf("expected low-space error during run, got %+v", runResp)
+	}
+	if pathExists(filepath.Join(dir, "builds", "KUR-LOW")) {
+		t.Fatal("expected build copy removed after low-space stop")
+	}
+
+	cancel()
+	<-done
+}
+
+func TestDoubleLimitStopsRunningBuild(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "work")
+	sock := filepath.Join(t.TempDir(), "sock", "build.sock")
+	var wRef atomic.Pointer[Worker]
+	marker := filepath.Join(dir, "builds", "KUR-BIG", "started.flag")
+	w, err := New(Options{
+		Dir:               dir,
+		Socket:            sock,
+		BuildDiskLimitGB:  1,
+		FreeCheckInterval: 5 * time.Millisecond,
+		DiskInterval:      time.Hour,
+		Statfs: func(string) (uint64, uint64, error) {
+			if wp := wRef.Load(); wp != nil && pathExists(marker) {
+				wp.diskUsed.Store((2 << 30) + 1)
+			}
+			return 20 << 30, 50 << 30, nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wRef.Store(w)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- w.Run(ctx) }()
+
+	conn := dialWorker(t, sock)
+	_ = buildproto.WriteFrame(conn, buildproto.WorkerMsg{
+		Type:       buildproto.MsgRun,
+		Protocol:   buildproto.ProtocolVersion,
+		ID:         "big-run",
+		WorkKey:    "KUR-BIG",
+		Command:    "touch started.flag && while true; do :; done",
+		TimeoutSec: 60,
+		FullSync:   true,
+	})
+	_ = buildproto.WriteFrame(conn, buildproto.WorkerMsg{Type: buildproto.MsgRunStart, ID: "big-run"})
+	var runResp buildproto.WorkerMsg
+	for {
+		if err := buildproto.ReadFrame(conn, &runResp); err != nil {
+			t.Fatalf("read big-run: %v", err)
+		}
+		if runResp.Type == buildproto.MsgError || runResp.Type == buildproto.MsgDone {
+			break
+		}
+	}
+	conn.Close()
+	if runResp.Type != buildproto.MsgError || !strings.Contains(runResp.Error, "exceeded twice the limit") {
+		t.Fatalf("expected double-limit error, got %+v", runResp)
+	}
+	if pathExists(filepath.Join(dir, "builds", "KUR-BIG")) {
+		t.Fatal("expected build copy removed after double-limit stop")
+	}
+	cancel()
+	<-done
+}
+
+func TestMissingCopyReturnsNeedFull(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "work")
+	sock := filepath.Join(t.TempDir(), "sock", "build.sock")
+	w, err := New(Options{
+		Dir:          dir,
+		Socket:       sock,
+		DiskInterval: time.Hour,
+		Statfs:       func(string) (uint64, uint64, error) { return 20 << 30, 50 << 30, nil },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- w.Run(ctx) }()
+
+	conn := dialWorker(t, sock)
+	_ = buildproto.WriteFrame(conn, buildproto.WorkerMsg{
+		Type:       buildproto.MsgRun,
+		Protocol:   buildproto.ProtocolVersion,
+		ID:         "nf-1",
+		WorkKey:    "KUR-MISS",
+		Command:    "echo hi",
+		TimeoutSec: 30,
+		FullSync:   false,
+	})
+	_ = buildproto.WriteFrame(conn, buildproto.WorkerMsg{Type: buildproto.MsgRunStart, ID: "nf-1"})
+	var resp buildproto.WorkerMsg
+	if err := buildproto.ReadFrame(conn, &resp); err != nil {
+		t.Fatalf("read need_full: %v", err)
+	}
+	conn.Close()
+	if resp.Type != buildproto.MsgNeedFull || !resp.NeedFull {
+		t.Fatalf("expected MsgNeedFull, got %+v", resp)
+	}
+	cancel()
+	<-done
+}

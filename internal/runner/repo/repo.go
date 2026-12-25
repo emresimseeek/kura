@@ -133,6 +133,121 @@ func (m *Manager) lockRepo(name string) func() {
 	return rm.Unlock
 }
 
+func (m *Manager) tryLockRepo(name string) (func(), bool) {
+	m.mu.Lock()
+	rm, ok := m.locks[name]
+	if !ok {
+		rm = &sync.Mutex{}
+		m.locks[name] = rm
+	}
+	m.mu.Unlock()
+	if !rm.TryLock() {
+		return nil, false
+	}
+	return rm.Unlock, true
+}
+
+// ListBareRepos returns validated repository names stored under ReposDir.
+func (m *Manager) ListBareRepos() ([]string, error) {
+	var out []string
+	err := filepath.WalkDir(m.ReposDir, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				return nil
+			}
+			return err
+		}
+		if p == m.ReposDir {
+			return nil
+		}
+		if d.Type()&os.ModeSymlink != 0 {
+			if d.IsDir() {
+				return fs.SkipDir
+			}
+			return nil
+		}
+		if !d.IsDir() {
+			return nil
+		}
+		if strings.HasSuffix(d.Name(), ".git") {
+			rel, rErr := filepath.Rel(m.ReposDir, p)
+			if rErr == nil {
+				name := strings.TrimSuffix(filepath.ToSlash(rel), ".git")
+				if ValidateRepoName(name) == nil {
+					out = append(out, name)
+				}
+			}
+			return fs.SkipDir
+		}
+		return nil
+	})
+	sort.Strings(out)
+	return out, err
+}
+
+func (m *Manager) verifyNoWorktreeLinksToBare() error {
+	entries, err := os.ReadDir(m.WorkDir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		if e.Type()&os.ModeSymlink != 0 || !e.IsDir() {
+			continue
+		}
+		wtGit := filepath.Join(m.WorkDir, e.Name(), ".git")
+		for _, alt := range []string{"objects/info/alternates", "objects/info/http-alternates"} {
+			if _, err := os.Lstat(filepath.Join(wtGit, filepath.FromSlash(alt))); err == nil {
+				return fmt.Errorf("%w: worktree %s has %s", ErrTamperedWorktree, e.Name(), alt)
+			} else if !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// GCBareRepo packs and prunes loose objects older than 2 weeks inside a bare
+// repository using the same lock as fetches. Returns ran=false when the repo is
+// busy or missing.
+func (m *Manager) GCBareRepo(ctx context.Context, repoName string) (bool, error) {
+	if ctx.Err() != nil {
+		return false, ctx.Err()
+	}
+	repoPath, err := m.repoPath(repoName)
+	if err != nil {
+		return false, err
+	}
+	unlock, ok := m.tryLockRepo(repoName)
+	if !ok {
+		return false, nil
+	}
+	defer unlock()
+
+	exists, err := pathExistsNoFollow(repoPath)
+	if err != nil || !exists {
+		return false, err
+	}
+	if err := m.sanitizeBareRepo(repoPath); err != nil {
+		return false, err
+	}
+	// Confirm worktrees remain standalone clones before pruning bare objects.
+	if err := m.verifyNoWorktreeLinksToBare(); err != nil {
+		return false, err
+	}
+	if _, _, err := m.gitRun(ctx, gitOpts{
+		gitDir:      repoPath,
+		emptyHome:   m.emptyHome,
+		timeout:     gcGitTimeout,
+		lowPriority: true,
+	}, "gc", "--prune=2.weeks.ago"); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
 func (m *Manager) repoPath(name string) (string, error) {
 	if err := ValidateRepoName(name); err != nil {
 		return "", err

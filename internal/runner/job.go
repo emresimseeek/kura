@@ -78,6 +78,7 @@ type runningJob struct {
 	waitForLeak        bool
 	deferredDefaultOID string
 	sentUsage          []program.Usage
+	codexDir           string
 
 	sessionMu sync.RWMutex
 	session   program.Session
@@ -710,6 +711,21 @@ func (j *runningJob) runOneSession(specPtr *program.Spec, prevUsage *[]program.U
 	progCtx, cancelProg := context.WithCancel(context.Background())
 	defer cancelProg()
 
+	if j.job.Program == program.Codex {
+		shareDir := j.runner.codexShareDir
+		if shareDir == "" {
+			shareDir, _ = DefaultShareDir()
+		}
+		binDir := j.runner.codexBinDir
+		if binDir == "" {
+			binDir, _ = DefaultBinDir()
+		}
+		if shareDir != "" && binDir != "" {
+			j.stateMu.Lock()
+			j.codexDir = resolveCodexVersionDir(shareDir, binDir)
+			j.stateMu.Unlock()
+		}
+	}
 	session, err := j.prog.Start(progCtx, spec)
 	if err != nil {
 		endReq.Detail = j.redactor.Scrub(err.Error())

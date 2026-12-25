@@ -49,6 +49,7 @@ type BuildReport struct {
 type buildCopyState struct {
 	Entries   map[string]repo.TreeEntry `json:"entries"`
 	SetupHash string                    `json:"setup_hash"`
+	RepoName  string                    `json:"repo_name,omitempty"`
 }
 
 type buildJobReg struct {
@@ -157,11 +158,79 @@ func (m *buildManager) saveCopyStatesLocked() {
 	_ = writeFileAtomic(m.copyStatePath(), raw, 0o600)
 }
 
+func (m *buildManager) workerLimits() WorkerLimits {
+	if m == nil || m.r == nil {
+		return WorkerLimits{}
+	}
+	eff := m.r.effectiveCfg()
+	return WorkerLimits{
+		BuildDiskLimitGB: eff.buildDiskLimitGB(),
+		BuildCopyHours:   eff.buildCopyHours(),
+		MinFreeGB:        eff.MinFreeGB,
+		HasBusyKeys:      true,
+		BusyKeys:         m.busyKeys(),
+	}
+}
+
+func (m *buildManager) busyKeys() []string {
+	if m == nil {
+		return nil
+	}
+	seen := map[string]bool{}
+	m.mu.Lock()
+	for _, it := range m.running {
+		if it.reg.workKey != "" {
+			seen[it.reg.workKey] = true
+		}
+	}
+	for _, it := range m.waiting {
+		if it.reg.workKey != "" {
+			seen[it.reg.workKey] = true
+		}
+	}
+	for _, reg := range m.jobs {
+		if reg.workKey != "" {
+			seen[reg.workKey] = true
+		}
+	}
+	m.mu.Unlock()
+	out := make([]string, 0, len(seen))
+	for k := range seen {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
+}
+
+func (m *buildManager) hasJobOrBuild(workKey string) bool {
+	if m == nil || workKey == "" {
+		return false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, it := range m.running {
+		if it.reg.workKey == workKey {
+			return true
+		}
+	}
+	for _, it := range m.waiting {
+		if it.reg.workKey == workKey {
+			return true
+		}
+	}
+	for _, reg := range m.jobs {
+		if reg.workKey == workKey {
+			return true
+		}
+	}
+	return false
+}
+
 func (m *buildManager) checkHealth(ctx context.Context) bool {
 	if m == nil || m.client == nil {
 		return false
 	}
-	resp, err := m.client.Health(ctx)
+	resp, err := m.client.Health(ctx, m.workerLimits())
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if err != nil {
@@ -172,6 +241,76 @@ func (m *buildManager) checkHealth(ctx context.Context) bool {
 	m.ready = true
 	m.diskUsed = resp.DiskUsed
 	return true
+}
+
+func (m *buildManager) pushLimits(ctx context.Context) {
+	if !m.isReady() {
+		return
+	}
+	_ = m.checkHealth(ctx)
+}
+
+func (m *buildManager) cleanNow(ctx context.Context) {
+	if m == nil || m.client == nil || !m.isReady() {
+		return
+	}
+	res, err := m.client.Clean(ctx, m.workerLimits())
+	if err != nil {
+		m.log.Warn("could not clean builder volume", "err", err)
+		return
+	}
+	m.mu.Lock()
+	if res.DiskUsed >= 0 {
+		m.diskUsed = res.DiskUsed
+	}
+	m.mu.Unlock()
+	if len(res.RemovedKeys) > 0 {
+		m.markCopiesRemoved(res.RemovedKeys)
+	}
+}
+
+func (m *buildManager) markCopiesRemoved(keys []string) {
+	if m == nil || len(keys) == 0 {
+		return
+	}
+	type idxDrop struct{ repoName, workKey string }
+	var drops []idxDrop
+	m.mu.Lock()
+	changed := false
+	for _, k := range keys {
+		if st, ok := m.copyState[k]; ok {
+			if st.RepoName != "" {
+				drops = append(drops, idxDrop{repoName: st.RepoName, workKey: k})
+			}
+			delete(m.copyState, k)
+			changed = true
+		}
+	}
+	if changed {
+		m.saveCopyStatesLocked()
+	}
+	m.mu.Unlock()
+	if m.r != nil && m.r.repo != nil {
+		for _, k := range keys {
+			repoName := ""
+			for _, d := range drops {
+				if d.workKey == k {
+					repoName = d.repoName
+					break
+				}
+			}
+			if repoName == "" {
+				m.r.wtMu.Lock()
+				if rec, ok := m.r.worktrees[k]; ok {
+					repoName = rec.RepoName
+				}
+				m.r.wtMu.Unlock()
+			}
+			if repoName != "" {
+				m.r.repo.RemoveSnapshotIndex(repoName, k)
+			}
+		}
+	}
 }
 
 func (m *buildManager) isReady() bool {
@@ -216,9 +355,8 @@ func (m *buildManager) removeWorkCopy(ctx context.Context, workKey string) {
 	if m == nil {
 		return
 	}
+	m.markCopiesRemoved([]string{workKey})
 	m.mu.Lock()
-	delete(m.copyState, workKey)
-	m.saveCopyStatesLocked()
 	ready := m.ready
 	m.mu.Unlock()
 	if ready {
@@ -271,26 +409,27 @@ func (m *buildManager) reconcileCopies(ctx context.Context) {
 		}
 	}
 	changed := false
+	var droppedKeys []string
 	for _, k := range copies {
 		if existing[k] || activeKeys[k] {
 			continue
 		}
 		toRemove = append(toRemove, k)
 		if _, ok := m.copyState[k]; ok {
-			delete(m.copyState, k)
+			droppedKeys = append(droppedKeys, k)
 			changed = true
 		}
 	}
 	for k := range m.copyState {
 		if !activeKeys[k] && (!onWorker[k] || !existing[k]) {
-			delete(m.copyState, k)
+			droppedKeys = append(droppedKeys, k)
 			changed = true
 		}
 	}
-	if changed {
-		m.saveCopyStatesLocked()
-	}
 	m.mu.Unlock()
+	if changed {
+		m.markCopiesRemoved(droppedKeys)
+	}
 
 	for _, k := range toRemove {
 		if err := m.client.Remove(ctx, k); err != nil {
@@ -1028,6 +1167,7 @@ func (m *buildManager) execOnWorker(it *buildQueueItem) buildproto.JobRPCRespons
 		allTail.write(chunk)
 	}
 
+	limits := m.workerLimits()
 	wRes, err := m.client.RunBuild(runCtx, m.r.repo, workerRunParams{
 		ID:         it.id,
 		WorkKey:    workKey,
@@ -1038,12 +1178,17 @@ func (m *buildManager) execOnWorker(it *buildQueueItem) buildproto.JobRPCRespons
 		SetupCmd:   setupCmd,
 		RunSetup:   runSetup,
 		FullSync:   full,
+		Limits:     limits,
 		ToSend:     toSend,
 		Deleted:    deleted,
 		PreEntries: entries,
 		OnOutput:   onOut,
 	})
 	if err == nil && wRes.NeedFull {
+		m.dropCopyState(workKey)
+		if m.r != nil && m.r.repo != nil {
+			m.r.repo.RemoveSnapshotIndex(repoName, workKey)
+		}
 		toSend, deleted, full = diffSnapshots(entries, nil, true)
 		runSetup = setupCmd != ""
 		wRes, err = m.client.RunBuild(runCtx, m.r.repo, workerRunParams{
@@ -1056,11 +1201,16 @@ func (m *buildManager) execOnWorker(it *buildQueueItem) buildproto.JobRPCRespons
 			SetupCmd:   setupCmd,
 			RunSetup:   runSetup,
 			FullSync:   full,
+			Limits:     limits,
 			ToSend:     toSend,
 			Deleted:    deleted,
 			PreEntries: entries,
 			OnOutput:   onOut,
 		})
+		if err == nil && wRes.NeedFull {
+			m.dropCopyState(workKey)
+			return m.finishItem(it, "failed", nil, 0, false, "build copy missing on builder after full sync", &allTail, nil)
+		}
 	}
 	m.mu.Lock()
 	itCanceled := it.canceled
@@ -1108,7 +1258,7 @@ func (m *buildManager) execOnWorker(it *buildQueueItem) buildproto.JobRPCRespons
 			savedHash = setupHash
 		}
 		m.mu.Lock()
-		m.copyState[workKey] = buildCopyState{Entries: nextEntries, SetupHash: savedHash}
+		m.copyState[workKey] = buildCopyState{Entries: nextEntries, SetupHash: savedHash, RepoName: repoName}
 		m.saveCopyStatesLocked()
 		m.mu.Unlock()
 	}

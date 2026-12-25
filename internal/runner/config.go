@@ -11,33 +11,56 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/emresimseeek/kura/internal/buildproto"
 	"github.com/emresimseeek/kura/internal/webhook"
 )
 
 const (
 	// DefaultDiskLimitGB is the default disk budget for the runner folder (GiB).
 	DefaultDiskLimitGB = 20
+	// MaxDiskLimitGB is the upper bound for disk_limit_gb.
+	MaxDiskLimitGB = 1000
 	// DefaultWorktreeDays is how long clean worktrees of finished issues are kept.
 	DefaultWorktreeDays = 3
+	// MaxWorktreeDays is the upper bound for worktree_days.
+	MaxWorktreeDays = 365
+	// DefaultBuildDiskLimitGB is the default disk budget for the builder volume (GiB).
+	DefaultBuildDiskLimitGB = buildproto.DefaultBuildDiskLimitGB
+	// MaxBuildDiskLimitGB is the upper bound for build_disk_limit_gb.
+	MaxBuildDiskLimitGB = buildproto.MaxBuildDiskLimitGB
+	// DefaultBuildCopyHours is how long unused builder copies are kept.
+	DefaultBuildCopyHours = buildproto.DefaultBuildCopyHours
+	// MaxBuildCopyHours is the upper bound for build_copy_hours.
+	MaxBuildCopyHours = buildproto.MaxBuildCopyHours
+	// DefaultMinFreeGB is the default minimum free space floor (GiB) on large disks.
+	DefaultMinFreeGB = buildproto.DefaultMinFreeGB
+	// MaxMinFreeGB is the upper bound for min_free_gb.
+	MaxMinFreeGB = buildproto.MaxMinFreeGB
 )
 
 // Config is persisted in runner.json with mode 0600.
 type Config struct {
-	ServerURL    string `json:"server_url"`
-	Token        string `json:"token"`
-	Name         string `json:"name"`
-	RunnerID     string `json:"runner_id,omitempty"`
-	DiskLimitGB  int    `json:"disk_limit_gb,omitempty"`
-	WorktreeDays int    `json:"worktree_days,omitempty"`
-	BuildSocket  string `json:"build_socket,omitempty"`
+	ServerURL        string `json:"server_url"`
+	Token            string `json:"token"`
+	Name             string `json:"name"`
+	RunnerID         string `json:"runner_id,omitempty"`
+	DiskLimitGB      int    `json:"disk_limit_gb,omitempty"`
+	WorktreeDays     int    `json:"worktree_days,omitempty"`
+	BuildDiskLimitGB int    `json:"build_disk_limit_gb,omitempty"`
+	BuildCopyHours   int    `json:"build_copy_hours,omitempty"`
+	MinFreeGB        int    `json:"min_free_gb,omitempty"`
+	BuildSocket      string `json:"build_socket,omitempty"`
+}
+
+func (c Config) diskLimitGB() int {
+	if c.DiskLimitGB <= 0 {
+		return DefaultDiskLimitGB
+	}
+	return c.DiskLimitGB
 }
 
 func (c Config) diskLimitBytes() int64 {
-	gb := c.DiskLimitGB
-	if gb <= 0 {
-		gb = DefaultDiskLimitGB
-	}
-	return int64(gb) << 30
+	return int64(c.diskLimitGB()) << 30
 }
 
 func (c Config) worktreeDays() int {
@@ -45,6 +68,107 @@ func (c Config) worktreeDays() int {
 		return DefaultWorktreeDays
 	}
 	return c.WorktreeDays
+}
+
+func (c Config) buildDiskLimitGB() int {
+	if c.BuildDiskLimitGB <= 0 {
+		return DefaultBuildDiskLimitGB
+	}
+	return c.BuildDiskLimitGB
+}
+
+func (c Config) buildCopyHours() int {
+	if c.BuildCopyHours <= 0 {
+		return DefaultBuildCopyHours
+	}
+	return c.BuildCopyHours
+}
+
+func validateDiskField(name string, v, maxV int) error {
+	if v == 0 {
+		return nil
+	}
+	if v < 0 || v > maxV {
+		return fmt.Errorf("%s must be between 1 and %d (got %d)", name, maxV, v)
+	}
+	return nil
+}
+
+// ValidateDiskConfig checks disk limit fields in runner.json. Zero means unset/default.
+func ValidateDiskConfig(cfg Config) error {
+	for _, f := range []struct {
+		name string
+		val  int
+		max  int
+	}{
+		{"disk_limit_gb", cfg.DiskLimitGB, MaxDiskLimitGB},
+		{"worktree_days", cfg.WorktreeDays, MaxWorktreeDays},
+		{"build_disk_limit_gb", cfg.BuildDiskLimitGB, MaxBuildDiskLimitGB},
+		{"build_copy_hours", cfg.BuildCopyHours, MaxBuildCopyHours},
+		{"min_free_gb", cfg.MinFreeGB, MaxMinFreeGB},
+	} {
+		if err := validateDiskField(f.name, f.val, f.max); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func mergeDiskSettings(base Config, ov DiskSettings) (Config, []string) {
+	out := base
+	var warnings []string
+	apply := func(name string, p *int, maxV int, dst *int) {
+		if p == nil {
+			return
+		}
+		if *p < 1 || *p > maxV {
+			warnings = append(warnings, fmt.Sprintf("ignoring invalid %s=%d (must be 1..%d)", name, *p, maxV))
+			return
+		}
+		*dst = *p
+	}
+	apply("disk_limit_gb", ov.DiskLimitGB, MaxDiskLimitGB, &out.DiskLimitGB)
+	apply("worktree_days", ov.WorktreeDays, MaxWorktreeDays, &out.WorktreeDays)
+	apply("build_disk_limit_gb", ov.BuildDiskLimitGB, MaxBuildDiskLimitGB, &out.BuildDiskLimitGB)
+	apply("build_copy_hours", ov.BuildCopyHours, MaxBuildCopyHours, &out.BuildCopyHours)
+	apply("min_free_gb", ov.MinFreeGB, MaxMinFreeGB, &out.MinFreeGB)
+	return out, warnings
+}
+
+func sanitizeRemoteDiskSettings(in DiskSettings) (DiskSettings, []string) {
+	var clean DiskSettings
+	var warnings []string
+	keep := func(name string, p *int, maxV int, dst **int) {
+		if p == nil {
+			return
+		}
+		if *p < 1 || *p > maxV {
+			warnings = append(warnings, fmt.Sprintf("ignoring invalid %s=%d (must be 1..%d)", name, *p, maxV))
+			return
+		}
+		v := *p
+		*dst = &v
+	}
+	keep("disk_limit_gb", in.DiskLimitGB, MaxDiskLimitGB, &clean.DiskLimitGB)
+	keep("worktree_days", in.WorktreeDays, MaxWorktreeDays, &clean.WorktreeDays)
+	keep("build_disk_limit_gb", in.BuildDiskLimitGB, MaxBuildDiskLimitGB, &clean.BuildDiskLimitGB)
+	keep("build_copy_hours", in.BuildCopyHours, MaxBuildCopyHours, &clean.BuildCopyHours)
+	keep("min_free_gb", in.MinFreeGB, MaxMinFreeGB, &clean.MinFreeGB)
+	return clean, warnings
+}
+
+func effectiveMinFreeBytes(totalBytes uint64, manualGB int) uint64 {
+	return buildproto.EffectiveMinFreeBytes(totalBytes, manualGB)
+}
+
+func resumeFreeThreshold(lowThreshold, totalBytes uint64, manualGB int) uint64 {
+	margin := uint64(1 << 30)
+	if manualGB <= 0 && totalBytes > 0 {
+		if capMargin := totalBytes / 20; capMargin < margin {
+			margin = capMargin
+		}
+	}
+	return lowThreshold + margin
 }
 
 // DefaultDir returns KURA_RUNNER_DIR or <user config dir>/kura/runner.
@@ -164,6 +288,9 @@ func LoadConfig(dir string) (Config, error) {
 	if cfg.Token == "" {
 		return Config{}, errors.New("runner.json has no token")
 	}
+	if err := ValidateDiskConfig(cfg); err != nil {
+		return Config{}, err
+	}
 	return cfg, nil
 }
 
@@ -171,6 +298,9 @@ func LoadConfig(dir string) (Config, error) {
 func SaveConfig(dir string, cfg Config) error {
 	norm, err := ValidateServerURL(cfg.ServerURL)
 	if err != nil {
+		return err
+	}
+	if err := ValidateDiskConfig(cfg); err != nil {
 		return err
 	}
 	cfg.ServerURL = norm
