@@ -129,7 +129,8 @@ type KuraToolKey =
   | "run.tool.build_output"
   | "run.tool.build_queue"
   | "run.tool.whoami"
-  | "run.tool.propose_agent";
+  | "run.tool.propose_agent"
+  | "run.tool.team_status";
 
 const kuraToolMap: Readonly<Record<string, KuraToolKey>> = {
   get_task: "run.tool.get_task",
@@ -176,6 +177,7 @@ const kuraToolMap: Readonly<Record<string, KuraToolKey>> = {
   build_queue: "run.tool.build_queue",
   whoami: "run.tool.whoami",
   propose_agent: "run.tool.propose_agent",
+  team_status: "run.tool.team_status",
 };
 
 const priorityInputKeys = [
@@ -507,7 +509,8 @@ type KuraToolActiveKey =
   | "run.toolActive.build_output"
   | "run.toolActive.build_queue"
   | "run.toolActive.whoami"
-  | "run.toolActive.propose_agent";
+  | "run.toolActive.propose_agent"
+  | "run.toolActive.team_status";
 
 const kuraToolActiveMap: Readonly<Record<string, KuraToolActiveKey>> = {
   get_task: "run.toolActive.get_task",
@@ -554,6 +557,7 @@ const kuraToolActiveMap: Readonly<Record<string, KuraToolActiveKey>> = {
   build_queue: "run.toolActive.build_queue",
   whoami: "run.toolActive.whoami",
   propose_agent: "run.toolActive.propose_agent",
+  team_status: "run.toolActive.team_status",
 };
 
 const prepToolNames = new Set([

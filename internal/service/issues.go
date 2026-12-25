@@ -2826,14 +2826,21 @@ func (s *Service) assignAgent(ctx context.Context, q *store.Q, a Actor, p Projec
 	if err != nil {
 		return err
 	}
-	if outside {
+	if outside && u.Kind == "agent" {
 		if isErr, err := unacceptedErrorIssue(ctx, q, is.ID); err != nil {
 			return err
-		} else if isErr && u.Kind == "agent" {
+		} else if isErr {
 			if a.Kind == "agent" {
 				return errOutside
 			}
 			return s.askApproval(ctx, q, a, p, is)
+		}
+		if a.Kind == "agent" {
+			if same, err := sameAgent(ctx, q, a.UserID, u.ID); err != nil {
+				return err
+			} else if !same {
+				return errOutside
+			}
 		}
 	}
 	switch {

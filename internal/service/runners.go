@@ -515,6 +515,7 @@ type RunnerJobProject struct {
 	ID           string            `json:"id"`
 	Key          string            `json:"key"`
 	Rights       string            `json:"rights"`
+	ReadOnly     bool              `json:"read_only,omitempty"`
 	Build        bool              `json:"build"`
 	Coauthor     bool              `json:"coauthor,omitempty"`
 	BuildMinutes int64             `json:"build_minutes,omitempty"`
@@ -2301,6 +2302,9 @@ func (s *Service) reconcileJob(ctx context.Context, ra RunnerActor, seq int64, r
 			return err
 		}
 		if ref.IssueID != nil {
+			if err := q.Lock(ctx, "projects", ref.ProjectID); err != nil {
+				return err
+			}
 			if err := q.Lock(ctx, "issues", *ref.IssueID); err != nil {
 				return err
 			}
@@ -2395,7 +2399,7 @@ func (s *Service) reconcileJob(ctx context.Context, ra RunnerActor, seq int64, r
 					}
 					// Confirm handoff: previous poll answer reached the runner.
 					if err := q.Exec(ctx, `UPDATE agent_jobs SET state = 'running', wait_cause = '', started_at = ?, detail = CASE WHEN detail IN (?, ?, ?, ?, ?, ?) OR wait_cause IN (?, ?, ?, ?, ?) THEN '' ELSE detail END WHERE id = ?`,
-						now, waitBlocker, waitBacklog, waitIssueBusy, waitDayLimit, waitMonthLimit, waitQuietHours,
+						now, waitBlocker, waitBacklog, waitIssueBusy, waitProjectLimit, waitDayLimit, waitMonthLimit, waitQuietHours,
 						waitCauseSignedOut, waitCauseProgramMissing, waitCauseLimit, waitCauseDayLimit, waitCauseMonthLimit, j.ID); err != nil {
 						return err
 					}
@@ -2510,6 +2514,9 @@ func (s *Service) handoffJob(ctx context.Context, ra RunnerActor, seq, now int64
 			return err
 		}
 		if ref.IssueID != nil {
+			if err := q.Lock(ctx, "projects", ref.ProjectID); err != nil {
+				return err
+			}
 			if err := q.Lock(ctx, "issues", *ref.IssueID); err != nil {
 				return err
 			}
@@ -2633,6 +2640,10 @@ func (s *Service) handoffJob(ctx context.Context, ra RunnerActor, seq, now int64
 			return nil
 		}
 
+		readOnly, err := jobIsReadOnly(ctx, q, j)
+		if err != nil {
+			return err
+		}
 		isTalk := j.TalkID != nil
 		var (
 			repo         *RunnerJobRepo
@@ -2652,7 +2663,7 @@ func (s *Service) handoffJob(ctx context.Context, ra RunnerActor, seq, now int64
 			if err != nil {
 				return err
 			}
-			if repo != nil && p.AgentsRights != rightsLocal {
+			if repo != nil && p.AgentsRights != rightsLocal && !readOnly {
 				if missing, _, err := s.repoMissingWritePerms(ctx, q, chosenRepoID, p.AgentsRights); err != nil {
 					return err
 				} else if len(missing) > 0 {
@@ -2699,7 +2710,7 @@ func (s *Service) handoffJob(ctx context.Context, ra RunnerActor, seq, now int64
 				return err
 			}
 			newSession = session == ""
-			prompt, brainStats, err = composeTalkJobPrompt(ctx, q, j, p, agName)
+			prompt, brainStats, err = composeTalkJobPrompt(ctx, q, j, p, agName, now)
 			if err != nil {
 				return err
 			}
@@ -2731,7 +2742,7 @@ func (s *Service) handoffJob(ctx context.Context, ra RunnerActor, seq, now int64
 					return err
 				}
 			}
-			prompt, brainStats, err = composeJobPrompt(ctx, q, j, is, p, agName, issueK, repo != nil)
+			prompt, brainStats, err = composeJobPrompt(ctx, q, j, is, p, agName, issueK, repo != nil, now)
 			if err != nil {
 				return err
 			}
@@ -2753,11 +2764,11 @@ func (s *Service) handoffJob(ctx context.Context, ra RunnerActor, seq, now int64
 		if err := q.Exec(ctx, `UPDATE agent_jobs SET attempt = ?, program = ?, key_id = ?, repo_id = ?, branch = ?, head_sha = ?, handed_at = ?, handed_seq = ?,
 			brain_role_bytes = ?, brain_common_bytes = ?, brain_project_bytes = ?, brain_task_bytes = ?, brain_skills_bytes = ?,
 			brain_new_session = ?, brain_outside = ?, wait_cause = '',
-			detail = CASE WHEN detail IN (?, ?, ?, ?, ?, ?) OR wait_cause IN (?, ?, ?, ?, ?) THEN '' ELSE detail END WHERE id = ?`,
+			detail = CASE WHEN detail IN (?, ?, ?, ?, ?, ?, ?) OR wait_cause IN (?, ?, ?, ?, ?) THEN '' ELSE detail END WHERE id = ?`,
 			attempt, setup.Program, keyID, optional(chosenRepoID), chosenBranch, headSHA, now, seq,
 			brainStats.RoleBytes, brainStats.CommonBytes, brainStats.ProjectBytes, brainStats.TaskBytes, brainStats.SkillsBytes,
 			brainStats.NewSession, brainStats.Outside,
-			waitBlocker, waitBacklog, waitIssueBusy, waitDayLimit, waitMonthLimit, waitQuietHours,
+			waitBlocker, waitBacklog, waitIssueBusy, waitProjectLimit, waitDayLimit, waitMonthLimit, waitQuietHours,
 			waitCauseSignedOut, waitCauseProgramMissing, waitCauseLimit, waitCauseDayLimit, waitCauseMonthLimit, j.ID); err != nil {
 			if store.Conflict(err) {
 				// Another job on the same issue or talk won the unique index; roll back the minted key.
@@ -2797,7 +2808,7 @@ func (s *Service) handoffJob(ctx context.Context, ra RunnerActor, seq, now int64
 			return s.publishJobTarget(ctx, q, j.ID, nil, j.TalkID, p.ID, "job.changed", nil)
 		}
 		projectRights := p.AgentsRights
-		if j.Reason == jobReasonReview {
+		if readOnly {
 			projectRights = rightsLocal
 			if repo != nil {
 				repo.MergeDefault = false
@@ -2812,7 +2823,7 @@ func (s *Service) handoffJob(ctx context.Context, ra RunnerActor, seq, now int64
 		}
 		var buildEnv map[string]string
 		var buildSetup string
-		if p.AgentsBuild && j.Reason != jobReasonReview {
+		if p.AgentsBuild && !readOnly {
 			buildSetup = p.BuildSetup
 			buildEnv, err = handoffProjectEnv(ctx, q, p.ID)
 			if err != nil {
@@ -2844,7 +2855,7 @@ func (s *Service) handoffJob(ctx context.Context, ra RunnerActor, seq, now int64
 			Key:          keyToken,
 			MCPURL:       s.Cfg.BaseURL + "/mcp",
 			Issue:        RunnerJobIssue{ID: is.ID, Key: issueK, FormerKeys: formerKeys, Title: is.Title, URL: s.Cfg.BaseURL + "/i/" + is.ID},
-			Project:      RunnerJobProject{ID: p.ID, Key: p.Key, Rights: projectRights, Build: p.AgentsBuild, Coauthor: p.AgentsCoauthor, BuildMinutes: p.BuildMinutes, BuildSetup: buildSetup, BuildEnv: buildEnv, Internet: p.AgentsInternet, LeakAllow: leakAllows},
+			Project:      RunnerJobProject{ID: p.ID, Key: p.Key, Rights: projectRights, ReadOnly: readOnly, Build: p.AgentsBuild, Coauthor: p.AgentsCoauthor, BuildMinutes: p.BuildMinutes, BuildSetup: buildSetup, BuildEnv: buildEnv, Internet: p.AgentsInternet, LeakAllow: leakAllows},
 			Agent:        RunnerJobAgent{ID: *j.AgentID, Name: agName, GitName: setup.GitName, GitEmail: gitEmail},
 			Program:      setup.Program,
 			Model:        setup.Model,
@@ -4162,6 +4173,11 @@ func (s *Service) endJobRowCause(ctx context.Context, q *store.Q, a Actor, j Age
 		if err := s.refreshJobWait(ctx, q, *j.IssueID); err != nil {
 			return err
 		}
+		if oneOf(state, jobDone, jobFailed, jobStopped, jobCanceled, jobWaiting) {
+			if err := s.wakeProjectAtOnceJobs(ctx, q, j.ProjectID); err != nil {
+				return err
+			}
+		}
 	}
 	return s.publishJobTarget(ctx, q, j.ID, j.IssueID, j.TalkID, j.ProjectID, "job.changed", nil)
 }
@@ -4320,7 +4336,7 @@ func (s *Service) moveIssueJobs(ctx context.Context, q *store.Q, a Actor, to Pro
 }
 
 func isWaitDetailText(detail string) bool {
-	return oneOf(detail, waitBlocker, waitBacklog, waitIssueBusy, waitDayLimit, waitMonthLimit, waitQuietHours)
+	return oneOf(detail, waitBlocker, waitBacklog, waitIssueBusy, waitProjectLimit, waitDayLimit, waitMonthLimit, waitQuietHours)
 }
 
 // jobWaitReasonFor returns why a queued job for issueID must wait, or "" if it may start.
@@ -4356,6 +4372,11 @@ func jobWaitReasonFor(ctx context.Context, q *store.Q, jobID, issueID, statusID 
 	}
 	if busy {
 		return waitIssueBusy, nil
+	}
+	if limited, err := projectAgentsAtOnceWait(ctx, q, issueID); err != nil {
+		return "", err
+	} else if limited {
+		return waitProjectLimit, nil
 	}
 	return "", nil
 }

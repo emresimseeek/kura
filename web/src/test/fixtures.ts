@@ -104,6 +104,7 @@ export function makeProject(values: Partial<Project> = {}): Project {
     agents_found: "backlog",
     agents_new_issues: 10,
     agents_merge: "person",
+    agents_at_once: 5,
     agents_month_tokens: 100_000_000,
     agents_reviewer_id: null,
     agents_review_rounds: 3,

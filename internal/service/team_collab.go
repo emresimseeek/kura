@@ -1,0 +1,404 @@
+package service
+
+import (
+	"context"
+	"fmt"
+	"slices"
+	"strings"
+
+	"github.com/emresimseeek/kura/internal/store"
+)
+
+const (
+	dutyAuto    = "auto"
+	dutyDivides = "divides"
+	dutyWorks   = "works"
+
+	maxNodePurpose               = 200
+	defaultProjectAgentsAtOnce   = int64(5)
+	maxProjectAgentsAtOnce       = int64(50)
+	teamPromptMaxBytes           = 3 * 1024
+	waitProjectLimit             = "Waiting: project concurrency limit reached"
+	teamStatusMaxDescendantLines = 128
+)
+
+const dividingRulesPrompt = `Dividing work:
+- Your role here is to divide work; this repository is read-only (no push, no pull request).
+- An issue that fits one agent: assign it as it is, without creating sub-issues.
+- An issue for several agents: split it into sub-issues with a clear result each, add blocked_by where order matters, and write one line saying why each agent fits.
+- An unclear issue: ask instead of assigning or guessing.
+- When nobody in the team fits: say so and you may propose a new agent with propose_agent.
+- When all sub-issues finish: check the results against the parent issue, send back what is missing, and write a short summary for the person.
+- When asked to give out the backlog: read the backlog, skip unclear issues, blocked issues, and unaccepted outside issues, plan the rest by priority and dependencies, move each chosen issue to planned and assign it below (the project concurrency limit holds back extras), then answer in the talk listing who got what, what was left and why.`
+
+func effectiveNodeDuty(duty string, hasChildren bool) string {
+	switch duty {
+	case dutyDivides, dutyWorks:
+		return duty
+	default:
+		if hasChildren {
+			return dutyDivides
+		}
+		return dutyWorks
+	}
+}
+
+func validateNodePurpose(s string) (string, error) {
+	return line("Purpose", s, 0, maxNodePurpose)
+}
+
+func validateNodeDuty(s string) (string, error) {
+	v := strings.ToLower(strings.TrimSpace(s))
+	if v == "" {
+		return dutyAuto, nil
+	}
+	if !oneOf(v, dutyAuto, dutyDivides, dutyWorks) {
+		return "", invalid("Duty must be auto, divides or works")
+	}
+	return v, nil
+}
+
+func isNodeDividesOnly(ctx context.Context, q *store.Q, projectID, agentID string) (bool, error) {
+	if projectID == "" || agentID == "" {
+		return false, nil
+	}
+	var row struct {
+		Duty        string `db:"duty"`
+		HasChildren bool   `db:"has_children"`
+	}
+	err := q.Get(ctx, &row, `SELECT n.duty,
+		EXISTS (SELECT 1 FROM team_nodes c WHERE c.parent_id = n.id AND c.project_id = n.project_id) AS has_children
+		FROM team_nodes n WHERE n.project_id = ? AND n.agent_id = ?`, projectID, agentID)
+	if store.NotFound(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return effectiveNodeDuty(row.Duty, row.HasChildren) == dutyDivides, nil
+}
+
+func jobIsReadOnly(ctx context.Context, q *store.Q, j AgentJob) (bool, error) {
+	if j.Reason == jobReasonReview {
+		return true, nil
+	}
+	if j.IssueID == nil || j.AgentID == nil {
+		return false, nil
+	}
+	return isNodeDividesOnly(ctx, q, j.ProjectID, *j.AgentID)
+}
+
+func projectAgentsAtOnceWait(ctx context.Context, q *store.Q, issueID string) (bool, error) {
+	var row struct {
+		ProjectID string `db:"project_id"`
+		Limit     int64  `db:"agents_at_once"`
+	}
+	if err := q.Get(ctx, &row, `SELECT p.id AS project_id, p.agents_at_once
+		FROM issues i JOIN projects p ON p.id = i.project_id WHERE i.id = ?`, issueID); store.NotFound(err) {
+		return false, nil
+	} else if err != nil {
+		return false, err
+	}
+	if row.Limit <= 0 {
+		return false, nil
+	}
+	var active int64
+	if err := q.Get(ctx, &active, `SELECT COUNT(DISTINCT issue_id) FROM agent_jobs
+		WHERE project_id = ? AND issue_id IS NOT NULL AND issue_id <> ?
+			AND (state = 'running' OR (state = 'queued' AND handed_at IS NOT NULL))`, row.ProjectID, issueID); err != nil {
+		return false, err
+	}
+	return active >= row.Limit, nil
+}
+
+func (s *Service) wakeProjectAtOnceJobs(ctx context.Context, q *store.Q, projectID string) error {
+	var runners []string
+	if err := q.Select(ctx, &runners, `SELECT DISTINCT runner_id FROM agent_jobs
+		WHERE project_id = ? AND state = 'queued' AND detail = ? AND runner_id IS NOT NULL`, projectID, waitProjectLimit); err != nil {
+		return err
+	}
+	s.wakeRunners(q, runners...)
+	return nil
+}
+
+// TeamMemberStatus is the fresh state of one team member returned by TeamStatus / team_status.
+type TeamMemberStatus struct {
+	AgentID       string  `json:"agent_id"`
+	Name          string  `json:"name"`
+	Role          string  `json:"role"`
+	Purpose       string  `json:"purpose"`
+	Duty          string  `json:"duty" enum:"auto,divides,works"`
+	EffectiveDuty string  `json:"effective_duty" enum:"divides,works"`
+	Program       string  `json:"program"`
+	Model         string  `json:"model,omitempty"`
+	State         string  `json:"state"`
+	IssueKey      string  `json:"issue_key,omitempty"`
+	Waiting       int     `json:"waiting"`
+	ParentID      *string `json:"parent_id,omitempty"`
+	HasChildren   bool    `json:"has_children"`
+}
+
+// TeamStatusResult is returned by TeamStatus / team_status.
+type TeamStatusResult struct {
+	ProjectKey string             `json:"project_key"`
+	Members    []TeamMemberStatus `json:"members"`
+}
+
+type teamStatusRow struct {
+	ID            string  `db:"id"`
+	AgentID       string  `db:"agent_id"`
+	AgentName     string  `db:"agent_name"`
+	OwnerID       string  `db:"owner_id"`
+	Role          string  `db:"role"`
+	Purpose       string  `db:"purpose"`
+	Duty          string  `db:"duty"`
+	ParentID      *string `db:"parent_id"`
+	Position      int64   `db:"position"`
+	Program       string  `db:"effective_program"`
+	Model         string  `db:"effective_model"`
+	PausedAt      *int64  `db:"agent_paused_at"`
+	HasRunner     bool    `db:"has_runner"`
+	RunnerPaused  *int64  `db:"runner_paused_at"`
+	RunnerSeenAt  *int64  `db:"runner_last_seen_at"`
+	ActiveIssueK  string  `db:"active_issue_key"`
+	ActiveTalk    bool    `db:"active_talk"`
+	WaitingCount  int     `db:"waiting_count"`
+	SetupEnabled  bool    `db:"setup_enabled"`
+	HasSetup      bool    `db:"has_setup"`
+	HasChildren   bool    `db:"has_children"`
+	EffectiveDuty string  `db:"-"`
+	State         string  `db:"-"`
+}
+
+func (r *teamStatusRow) fill(nowMs int64) {
+	r.EffectiveDuty = effectiveNodeDuty(r.Duty, r.HasChildren)
+	online := r.HasRunner && r.RunnerPaused == nil && r.RunnerSeenAt != nil && nowMs-*(r.RunnerSeenAt) <= runnerOnlineWindow.Milliseconds()
+	switch {
+	case r.PausedAt != nil:
+		r.State = "paused"
+	case r.ActiveIssueK != "":
+		r.State = "works on " + r.ActiveIssueK
+	case r.ActiveTalk:
+		r.State = "works on talk"
+	case !r.HasSetup || !r.SetupEnabled || !online:
+		r.State = "runner away"
+	default:
+		r.State = "free"
+	}
+}
+
+func loadTeamStatusRows(ctx context.Context, q *store.Q, projectID string, nowMs int64) ([]teamStatusRow, error) {
+	var rows []teamStatusRow
+	err := q.Select(ctx, &rows, `SELECT n.id, n.agent_id, u.name AS agent_name, COALESCE(u.owner_id, '') AS owner_id,
+		n.role, n.purpose, n.duty, n.parent_id, n.position,
+		COALESCE(n.program, s.program, '') AS effective_program,
+		COALESCE(n.model, s.model, '') AS effective_model,
+		u.agent_paused_at,
+		CASE WHEN s.runner_id IS NOT NULL THEN TRUE ELSE FALSE END AS has_runner,
+		CASE WHEN s.agent_id IS NOT NULL THEN TRUE ELSE FALSE END AS has_setup,
+		COALESCE(s.enabled, FALSE) AS setup_enabled,
+		r.paused_at AS runner_paused_at, r.last_seen_at AS runner_last_seen_at,
+		COALESCE((SELECT p.key || '-' || i.number FROM agent_jobs j
+			JOIN issues i ON i.id = j.issue_id
+			JOIN projects p ON p.id = i.project_id
+			WHERE j.project_id = n.project_id AND j.agent_id = n.agent_id AND j.state = 'running'
+			ORDER BY j.started_at DESC, j.id DESC LIMIT 1), '') AS active_issue_key,
+		EXISTS (SELECT 1 FROM agent_jobs j
+			WHERE j.project_id = n.project_id AND j.agent_id = n.agent_id AND j.talk_id IS NOT NULL AND j.state = 'running') AS active_talk,
+		(SELECT COUNT(*) FROM agent_jobs j
+			WHERE j.project_id = n.project_id AND j.agent_id = n.agent_id AND j.state IN ('queued', 'waiting')) AS waiting_count,
+		EXISTS (SELECT 1 FROM team_nodes c WHERE c.parent_id = n.id AND c.project_id = n.project_id) AS has_children
+		FROM team_nodes n
+		JOIN users u ON u.id = n.agent_id
+		LEFT JOIN agent_setups s ON s.agent_id = n.agent_id
+		LEFT JOIN runners r ON r.id = s.runner_id
+		WHERE n.project_id = ?
+		ORDER BY CASE WHEN n.parent_id IS NULL THEN 0 ELSE 1 END, n.position, n.id`, projectID)
+	if err != nil {
+		return nil, err
+	}
+	for i := range rows {
+		rows[i].fill(nowMs)
+	}
+	return rows, nil
+}
+
+// TeamStatus returns a fresh view of the project's team tree for agents and people.
+func (s *Service) TeamStatus(ctx context.Context, a Actor, projectID string) (TeamStatusResult, error) {
+	q := s.DB.Q()
+	acc, err := s.project(ctx, q, a, projectID, canRead)
+	if err != nil {
+		return TeamStatusResult{}, err
+	}
+	rows, err := loadTeamStatusRows(ctx, q, projectID, s.clock().UnixMilli())
+	if err != nil {
+		return TeamStatusResult{}, err
+	}
+	out := TeamStatusResult{
+		ProjectKey: acc.Project.Key,
+		Members:    make([]TeamMemberStatus, 0, len(rows)),
+	}
+	for _, r := range rows {
+		model := r.Model
+		if acc.Level < canManage && r.OwnerID != a.UserID {
+			model = ""
+		}
+		out.Members = append(out.Members, TeamMemberStatus{
+			AgentID:       r.AgentID,
+			Name:          r.AgentName,
+			Role:          r.Role,
+			Purpose:       r.Purpose,
+			Duty:          r.Duty,
+			EffectiveDuty: r.EffectiveDuty,
+			Program:       r.Program,
+			Model:         model,
+			State:         r.State,
+			IssueKey:      r.ActiveIssueK,
+			Waiting:       r.WaitingCount,
+			ParentID:      r.ParentID,
+			HasChildren:   r.HasChildren,
+		})
+	}
+	return out, nil
+}
+
+func formatTeamMemberLine(r teamStatusRow, depth int) string {
+	name := singleLineFold(r.AgentName, 60)
+	role := singleLineFold(r.Role, 60)
+	purpose := singleLineFold(r.Purpose, maxNodePurpose)
+	parts := []string{fmt.Sprintf("- %s (%s", name, role)}
+	if purpose != "" {
+		parts[0] += ": " + purpose
+	}
+	parts[0] += ")"
+	var meta []string
+	if r.Program != "" {
+		if r.Model != "" {
+			meta = append(meta, r.Program+"/"+singleLineFold(r.Model, 60))
+		} else {
+			meta = append(meta, r.Program)
+		}
+	}
+	meta = append(meta, r.State)
+	if r.WaitingCount > 0 {
+		meta = append(meta, fmt.Sprintf("%d waiting", r.WaitingCount))
+	}
+	prefix := strings.Repeat("  ", min(max(depth-1, 0), 3))
+	return prefix + parts[0] + " [" + strings.Join(meta, ", ") + "]"
+}
+
+func bfsDescendants(rows []teamStatusRow, rootNodeID string) []struct {
+	row   teamStatusRow
+	depth int
+} {
+	children := map[string][]teamStatusRow{}
+	for _, r := range rows {
+		if r.ParentID != nil {
+			children[*r.ParentID] = append(children[*r.ParentID], r)
+		}
+	}
+	for k := range children {
+		slices.SortFunc(children[k], func(a, b teamStatusRow) int {
+			if a.Position != b.Position {
+				if a.Position < b.Position {
+					return -1
+				}
+				return 1
+			}
+			return strings.Compare(a.ID, b.ID)
+		})
+	}
+	type item struct {
+		row   teamStatusRow
+		depth int
+	}
+	var out []struct {
+		row   teamStatusRow
+		depth int
+	}
+	queue := make([]item, 0)
+	for _, c := range children[rootNodeID] {
+		queue = append(queue, item{row: c, depth: 1})
+	}
+	seen := map[string]bool{rootNodeID: true}
+	for len(queue) > 0 && len(out) < teamStatusMaxDescendantLines {
+		cur := queue[0]
+		queue = queue[1:]
+		if seen[cur.row.ID] {
+			continue
+		}
+		seen[cur.row.ID] = true
+		out = append(out, struct {
+			row   teamStatusRow
+			depth int
+		}(cur))
+		for _, c := range children[cur.row.ID] {
+			if !seen[c.ID] {
+				queue = append(queue, item{row: c, depth: cur.depth + 1})
+			}
+		}
+	}
+	return out
+}
+
+// composeTeamPromptSection builds the team context section for a team agent's prompt,
+// bounded to 3 KB. Descendants are listed nearest level first.
+func composeTeamPromptSection(ctx context.Context, q *store.Q, projectID, agentID string, nowMs int64) (string, bool, error) {
+	if projectID == "" || agentID == "" {
+		return "", false, nil
+	}
+	rows, err := loadTeamStatusRows(ctx, q, projectID, nowMs)
+	if err != nil || len(rows) == 0 {
+		return "", false, err
+	}
+	byID := make(map[string]teamStatusRow, len(rows))
+	var me *teamStatusRow
+	for i := range rows {
+		byID[rows[i].ID] = rows[i]
+		if rows[i].AgentID == agentID {
+			me = &rows[i]
+		}
+	}
+	if me == nil {
+		return "", false, nil
+	}
+
+	var b strings.Builder
+	b.WriteString("Your place in the team:\n")
+	fmt.Fprintf(&b, "- Role: %s", singleLineFold(me.Role, 80))
+	if me.Purpose != "" {
+		fmt.Fprintf(&b, " (%s)", singleLineFold(me.Purpose, maxNodePurpose))
+	}
+	fmt.Fprintf(&b, "\n- Duty: %s", me.EffectiveDuty)
+	if me.ParentID != nil {
+		if parent, ok := byID[*me.ParentID]; ok {
+			fmt.Fprintf(&b, "\n- Reports to: %s (%s)", singleLineFold(parent.AgentName, 60), singleLineFold(parent.Role, 60))
+		}
+	} else {
+		b.WriteString("\n- Reports to: project owner (top of team)")
+	}
+
+	desc := bfsDescendants(rows, me.ID)
+	if len(desc) > 0 {
+		hint := "[Team list truncated; call team_status for the full, fresh list.]"
+		b.WriteString("\nAgents below you (call team_status for a fresh list):")
+		written := 0
+		for _, d := range desc {
+			lineStr := "\n" + formatTeamMemberLine(d.row, d.depth)
+			if b.Len()+len(lineStr)+len("\n"+hint) > teamPromptMaxBytes {
+				if written < len(desc) {
+					b.WriteByte('\n')
+					b.WriteString(hint)
+				}
+				break
+			}
+			b.WriteString(lineStr)
+			written++
+		}
+	}
+	if me.EffectiveDuty == dutyDivides {
+		b.WriteString("\n\n")
+		b.WriteString(dividingRulesPrompt)
+	}
+	return truncateLines(b.String(), teamPromptMaxBytes, "[Team list truncated; call team_status for the full, fresh list.]"), me.EffectiveDuty == dutyDivides, nil
+}

@@ -33,6 +33,9 @@ func registerTeam(r *router) {
 	route(r, "GET", "/projects/{id}/team", "List team nodes", func(ctx context.Context, a service.Actor, in *IDPath) ([]service.TeamNode, error) {
 		return r.s.TeamNodes(ctx, a, in.ID)
 	})
+	route(r, "GET", "/projects/{id}/team/status", "Get fresh team status", func(ctx context.Context, a service.Actor, in *IDPath) (service.TeamStatusResult, error) {
+		return r.s.TeamStatus(ctx, a, in.ID)
+	})
 	route(r, "POST", "/projects/{id}/team", "Create a team node", func(ctx context.Context, a service.Actor, in *struct {
 		IDPath
 		Body service.TeamNodeInput

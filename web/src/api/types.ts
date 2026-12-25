@@ -518,6 +518,8 @@ export interface Project {
   agents_merge: "person" | "auto" | "top_agent";
   /** Max automatic CI and conflict wake attempts per issue. */
   agents_ci_attempts?: number;
+  /** Max issues of this project running concurrently (1 to 50, default 5). */
+  agents_at_once: number;
   /** User or agent that reviews work moved to review by an agent. */
   agents_reviewer_id: string | null;
   /** Max automated review rounds before waiting for a person (1 to 10). */
@@ -2843,6 +2845,10 @@ export interface TeamNode {
   id: string;
   project_id: string;
   role: string;
+  purpose: string;
+  duty: "auto" | "divides" | "works";
+  effective_duty: "divides" | "works";
+  has_children: boolean;
   agent_id: string;
   agent_name: string;
   owner_id: string;
@@ -2867,6 +2873,8 @@ export interface TeamNode {
 
 export interface TeamNodeInput {
   role: string;
+  purpose?: string;
+  duty?: "auto" | "divides" | "works";
   agent_id: string;
   parent_id?: string | null;
   position?: number;
@@ -2878,6 +2886,8 @@ export interface TeamNodeInput {
 
 export interface TeamNodePatch {
   role?: string;
+  purpose?: string;
+  duty?: "auto" | "divides" | "works";
   agent_id?: string;
   parent_id?: string | null;
   position?: number;

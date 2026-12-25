@@ -65,6 +65,8 @@ export function AgentSettingsView({
   const isPaused = Boolean(agentMember?.paused_at);
 
   const [role, setRole] = useState(node.role);
+  const [purpose, setPurpose] = useState(node.purpose);
+  const [duty, setDuty] = useState<"auto" | "divides" | "works">(node.duty);
   const [parentId, setParentId] = useState(node.parent_id ?? "__root__");
   const [program, setProgram] = useState<RunnerProgramName>(
     (node.effective_program as RunnerProgramName) || "claude code",
@@ -101,6 +103,8 @@ export function AgentSettingsView({
       setRunnerId("");
     }
     setRole(node.role);
+    setPurpose(node.purpose);
+    setDuty(node.duty);
     setParentId(node.parent_id ?? "__root__");
     setProgram((node.effective_program as RunnerProgramName) || "claude code");
     setModel(node.effective_model);
@@ -198,6 +202,8 @@ export function AgentSettingsView({
         nodeId: node.id,
         patch: {
           role: role.trim() || node.role,
+          purpose: purpose.trim(),
+          duty,
           ...(nextParent !== node.parent_id ? { parent_id: nextParent } : {}),
         },
       });
@@ -261,6 +267,32 @@ export function AgentSettingsView({
                     : [{ value: parentId, label: t("agents.team.root") }]
                 }
                 onChange={setParentId}
+              />
+            </div>
+          </FormRow>
+
+          <FormRow label={t("agents.team.purpose")}>
+            <div className="grid grid-cols-2 gap-3 max-sm:grid-cols-1">
+              <Input
+                value={purpose}
+                disabled={!perms.canEditPlace}
+                maxLength={200}
+                placeholder={t("agents.team.purposePlaceholder")}
+                aria-label={t("agents.team.purpose")}
+                onChange={(event) => setPurpose(event.target.value)}
+                className={controlHeight}
+              />
+              <Choice
+                label={t("agents.team.duty")}
+                className={`${controlHeight} w-full`}
+                disabled={!perms.canEditPlace}
+                value={duty}
+                options={[
+                  { value: "auto", label: t("agents.team.duty.auto") },
+                  { value: "divides", label: t("agents.team.duty.divides") },
+                  { value: "works", label: t("agents.team.duty.works") },
+                ]}
+                onChange={setDuty}
               />
             </div>
           </FormRow>

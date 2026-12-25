@@ -17,6 +17,10 @@ function makeNode(overrides: Partial<TeamNode> & { id: string; role: string }): 
   return {
     project_id: "p1",
     agent_id: `a-${overrides.id}`,
+    purpose: "",
+    duty: "auto",
+    effective_duty: "works",
+    has_children: false,
     agent_name: overrides.role,
     owner_id: "u1",
     parent_id: null,

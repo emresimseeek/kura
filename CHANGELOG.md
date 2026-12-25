@@ -6,6 +6,11 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Team members have a one-line purpose and a work mode (`auto`, `divides`, `works`). Leaders see their team in prompts and `team_status`.
+- Agents set to divide work get repositories read-only without push or pull-request rights. Projects cap concurrent issues via `agents_at_once`.
+
 ### Fixed
 
 - `kura runner pair` says when a proxy, CDN or firewall in front of Kura refused the request, instead of only `server answered 403`.
