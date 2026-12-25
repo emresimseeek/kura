@@ -82,6 +82,8 @@ func (e *env) fill() {
 	now := store.Now()
 	account, repo, link, gitIssue, change, run := store.NewID(), store.NewID(), store.NewID(), store.NewID(), store.NewID(), store.NewID()
 	runner, job := store.NewID(), store.NewID()
+	oauthKey := store.NewID()
+	e.sql(`INSERT INTO api_keys (id, user_id, kind, name, prefix, key_hash, scopes, limited, own_names, created_at) VALUES (?, ?, 'browser', 'Mac', 'oauth', 'oauth-no-key-hash', 'read,write', FALSE, FALSE, ?)`, oauthKey, bot.UserID, now)
 	teamRoot, teamChild, talk, brainCore, brainNote := store.NewID(), store.NewID(), store.NewID(), store.NewID(), store.NewID()
 	errSource, issueTpl := store.NewID(), store.NewID()
 	// This row comes before that of the agent that it belongs to.
@@ -153,6 +155,8 @@ func (e *env) fill() {
 		{"work_paths", "id, project_id, repo_id, source_kind, source_id, path, updated_at", []any{store.NewID(), e.p.ID, repo, "job", job, "internal/service/backup.go", now}},
 		{"work_path_notices", "project_id, later_job_id, other_job_id, paths_hash, created_at", []any{e.p.ID, job, job, "hash-1", now}},
 		{"runner_model_limits", "runner_id, program, model, limit_until, limit_hits, limit_detail, updated_at", []any{runner, "codex", "gpt-5", now + 60_000, 1, "rate limit", now}},
+		{"oauth_codes", "code_hash, user_id, workspace_id, scopes, client_id, client_name, client_program, redirect_uri, code_challenge, computer, expires_at, used_at, api_key_id, created_at", []any{"oauth-code-hash", e.owner.UserID, e.ws.ID, "read,write", "kura_oc_test", "Claude Code", "claude code", "http://127.0.0.1:8080/cb", strings.Repeat("a", 43), "Mac", now + 300_000, nil, oauthKey, now}},
+		{"oauth_tokens", "token_hash, api_key_id, kind, client_id, expires_at, replaced_at, created_at", []any{"oauth-tok-hash", oauthKey, "refresh", "kura_oc_test", now + 60_000, nil, now}},
 	} {
 		if x.table == "team_nodes" || x.table == "brain_pages" || e.count(`SELECT COUNT(*) FROM `+x.table) == 0 {
 			e.ok(e.DB.Q().Insert(ctx, x.table, x.columns, x.values...))
@@ -299,7 +303,7 @@ func TestBackupAndRestore(t *testing.T) {
 						t.Fatal(err)
 					}
 					got := tables(t, db)
-					for _, name := range []string{"jobs", "sessions", "password_resets", "email_verifications", "notification_mails", "runner_codes"} {
+					for _, name := range []string{"jobs", "sessions", "oauth_codes", "oauth_tokens", "password_resets", "email_verifications", "notification_mails", "runner_codes"} {
 						if len(got[name]) != 1 {
 							t.Errorf("%d rows of %s came back", len(got[name])-1, name)
 						}

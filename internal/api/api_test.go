@@ -247,6 +247,10 @@ func (w *world) endpoints() []endpoint {
 			if ep.String() == "GET /projects/{id}/issues/archive-done" {
 				ep.url += "?after_days=7"
 			}
+			if ep.String() == "GET /oauth/request" {
+				reg := must(w.s.RegisterOAuthClient(service.OAuthRegisterInput{ClientName: "Claude Code", RedirectURIs: []string{"http://127.0.0.1:4100/cb"}}, "192.0.2.1"))(w.t)
+				ep.url += "?client_id=" + reg.ClientID + "&redirect_uri=http%3A%2F%2F127.0.0.1%3A4100%2Fcb&response_type=code&code_challenge=" + oauthPKCE(strings.Repeat("v", 43)) + "&code_challenge_method=S256"
+			}
 			if op.RequestBody != nil {
 				raw, err := json.Marshal(example(doc.Components.Schemas, op.RequestBody.Content["application/json"].Schema))
 				must(raw, err)(w.t)
