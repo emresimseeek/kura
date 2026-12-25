@@ -66,7 +66,10 @@ Commit messages follow
 [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/):
 `type(scope): description` in lower case, for example
 `fix(wiki): keep manual links on save`. A breaking change gets `!` before the
-colon and a `BREAKING CHANGE:` footer. Older commits have no type. Do not put
+colon and a `BREAKING CHANGE:` footer. Older commits have no type. Leave out the
+keys of issues on somebody's board, such as `NOVA-12`: readers here cannot open
+them. The number of an issue on GitHub is fine. The same holds for the title and
+the text of a pull request. Do not put
 private names, addresses, hosts or project names in files, tests, screenshots or
 history.
 
