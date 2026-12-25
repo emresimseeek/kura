@@ -81,3 +81,18 @@ func TestCheckValue(t *testing.T) {
 		}
 	}
 }
+
+func TestCheckTotal(t *testing.T) {
+	okVars := map[string]string{}
+	for i := range 16 {
+		k := "VAR_" + string(rune('A'+i))
+		okVars[k] = strings.Repeat("x", MaxValueBytes-len(k))
+	}
+	if err := CheckTotal(okVars); err != nil {
+		t.Fatalf("expected exactly 64 KB allowed, got %v", err)
+	}
+	okVars["EXTRA"] = "1"
+	if err := CheckTotal(okVars); err == nil {
+		t.Fatal("expected > 64 KB rejected")
+	}
+}

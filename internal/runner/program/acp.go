@@ -127,6 +127,7 @@ func (a *AntigravityCLI) Start(ctx context.Context, spec Spec) (Session, error) 
 		env:          baseEnv(spec.Env),
 		steer:        true,
 		bridgeBinary: a.bridgeBinary,
+		buildWaitSec: "120", // Return before Antigravity's 180s MCP tool timeout.
 	})
 }
 
@@ -258,6 +259,7 @@ func (o *OpenCodeCLI) Start(ctx context.Context, spec Spec) (Session, error) {
 		env:          env,
 		steer:        false,
 		bridgeBinary: o.bridgeBinary,
+		buildWaitSec: "20", // Return before OpenCode's 30s default MCP tool timeout.
 	})
 }
 
@@ -322,6 +324,7 @@ type acpConfig struct {
 	finishGrace  time.Duration
 	steer        bool
 	bridgeBinary string
+	buildWaitSec string
 }
 
 func startACP(ctx context.Context, spec Spec, cfg acpConfig) (Session, error) {
@@ -484,8 +487,8 @@ func (s *acpSession) handshake(ctx context.Context) error {
 			bridgeBin = exe
 		}
 	}
-	baseMCP := buildACPMCPServers(s.spec, nil, useHTTP, bridgeBin)
-	allMCP := buildACPMCPServers(s.spec, s.extMCP, useHTTP, bridgeBin)
+	baseMCP := buildACPMCPServers(s.spec, nil, useHTTP, bridgeBin, s.cfg.buildWaitSec)
+	allMCP := buildACPMCPServers(s.spec, s.extMCP, useHTTP, bridgeBin, s.cfg.buildWaitSec)
 	if !useHTTP && bridgeBin == "" && s.spec.MCPURL != "" {
 		return fmt.Errorf("%s does not support HTTP MCP and runner executable could not be resolved for stdio bridge", s.cfg.name)
 	}
@@ -598,7 +601,7 @@ func (s *acpSession) handshake(ctx context.Context) error {
 	return nil
 }
 
-func buildACPMCPServers(spec Spec, ext []MCPServer, useHTTP bool, bridgeBin string) []map[string]any {
+func buildACPMCPServers(spec Spec, ext []MCPServer, useHTTP bool, bridgeBin, buildWaitSec string) []map[string]any {
 	out := []map[string]any{}
 	add := func(name, endpoint, key string) {
 		if useHTTP {
@@ -638,9 +641,16 @@ func buildACPMCPServers(spec Spec, ext []MCPServer, useHTTP bool, bridgeBin stri
 		add(srv.Name, srv.URL, srv.Key)
 	}
 	if spec.BuildMCP != nil && spec.BuildMCP.Name != "" && spec.BuildMCP.Command != "" {
-		env := make([]map[string]string, 0, len(spec.BuildMCP.Env))
+		env := make([]map[string]string, 0, len(spec.BuildMCP.Env)+1)
+		hasWait := false
 		for k, v := range spec.BuildMCP.Env {
+			if k == "KURA_BUILD_WAIT_SEC" {
+				hasWait = true
+			}
 			env = append(env, map[string]string{"name": k, "value": v})
+		}
+		if !hasWait && buildWaitSec != "" {
+			env = append(env, map[string]string{"name": "KURA_BUILD_WAIT_SEC", "value": buildWaitSec})
 		}
 		out = append(out, map[string]any{
 			"name":    spec.BuildMCP.Name,

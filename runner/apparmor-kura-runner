@@ -1,0 +1,81 @@
+# Named AppArmor profile for kura-runner containers on Ubuntu 24.04+ hosts.
+# Based on github.com/moby/profiles/apparmor baseTemplate, with ABI 4.0 rules
+# narrowed to allow bubblewrap unprivileged user namespaces and sandbox mounts
+# without changing host-wide sysctl settings (kernel.apparmor_restrict_unprivileged_userns).
+#
+# NOT tested on macOS (Docker Desktop lacks AppArmor). Verify on an Ubuntu host
+# before relying on it in production; see docs/runner.md for exact commands.
+abi <abi/4.0>,
+include <tunables/global>
+
+profile kura-runner flags=(attach_disconnected,mediate_deleted) {
+  network,
+  # In ABI 4.0 "network" excludes AF_UNIX; bubblewrap and kura build sockets need it.
+  network unix,
+
+  # Disallow obsolete and high-risk socket families (matches docker-default).
+  deny network ax25,
+  deny network ipx,
+  deny network appletalk,
+  deny network netrom,
+  deny network rose,
+  deny network econet,
+  deny network atmsvc,
+  deny network irda,
+  deny network wanpipe,
+  deny network isdn,
+  deny network caif,
+  deny network alg,
+  deny network vsock,
+
+  capability,
+  file,
+
+  # Allow unprivileged user namespaces and the mount operations bubblewrap performs
+  # inside its own private mount namespace (no arbitrary filesystem types).
+  userns,
+  mount fstype=proc,
+  mount fstype=tmpfs,
+  mount fstype=devpts,
+  mount options=(rw, bind),
+  mount options=(ro, bind),
+  mount options=(rw, rbind),
+  mount options=(ro, rbind),
+  mount options=(rw, remount, bind),
+  mount options=(ro, remount, bind),
+  mount options=(rw, rslave),
+  mount options=(rw, rprivate),
+  mount options=(ro, rprivate),
+  umount,
+  pivot_root,
+
+  # Keep sensitive /proc and /sys protections even if systempaths=unconfined is enabled.
+  deny @{PROC}/* w,
+  deny @{PROC}/{[^1-9/],[^1-9/][^0-9/],[^1-9s/][^0-9y/][^0-9s/],[^1-9/][^0-9/][^0-9/][^0-9/]*}/** w,
+  deny @{PROC}/sys/[^k]** w,
+  deny @{PROC}/sys/kernel/{?,??,[^s][^h][^m]**} w,
+  deny @{PROC}/sysrq-trigger rwklx,
+  deny @{PROC}/kcore rwklx,
+  deny @{PROC}/keys r,
+  deny @{PROC}/timer_list r,
+  deny @{PROC}/interrupts r,
+
+  deny /sys/[^f]*/** wklx,
+  deny /sys/f[^s]*/** wklx,
+  deny /sys/fs/[^c]*/** wklx,
+  deny /sys/fs/c[^g]*/** wklx,
+  deny /sys/fs/cg[^r]*/** wklx,
+  deny /sys/firmware/** rwklx,
+  deny /sys/devices/virtual/powercap/** rwklx,
+  deny /sys/kernel/security/** rwklx,
+
+  # Signals and ptrace restricted to the container and runtime (matches docker-default).
+  signal (receive) peer=unconfined,
+  signal (receive) peer=runc,
+  signal (receive) peer=crun,
+  signal (receive) peer=docker-default,
+  signal (send,receive) peer=kura-runner,
+  signal (send,receive) peer=kura-runner//&unconfined,
+  ptrace (trace,tracedby,read,readby) peer=kura-runner,
+  ptrace (trace,tracedby,read,readby) peer=kura-runner//&unconfined,
+}

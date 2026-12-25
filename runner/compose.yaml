@@ -28,6 +28,14 @@ x-runner-common: &runner-common
   cap_drop: [ALL]
   security_opt:
     - no-new-privileges:true
+    # Claude Code and Codex put every shell command into a sandbox of their own inside
+    # this container. That needs user namespaces and an unmasked /proc; see docs/runner.md
+    # for what it costs. Without these lines jobs of both programs wait.
+    - seccomp:./seccomp-bwrap.json
+    - systempaths=unconfined
+    # Ubuntu 24.04+: load runner/apparmor-kura-runner and set KURA_APPARMOR=kura-runner.
+    # It also closes the files of /proc again that the line above opens.
+    - apparmor:${KURA_APPARMOR:-docker-default}
   pids_limit: 512
   cpus: "2.0"
   mem_limit: 4g

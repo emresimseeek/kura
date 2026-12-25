@@ -17,6 +17,8 @@ const (
 	MaxEntries = 100
 	// MaxValueBytes is the maximum byte length of a single dummy env value.
 	MaxValueBytes = 4096
+	// MaxTotalBytes is the maximum combined byte length of all dummy env names and values per project.
+	MaxTotalBytes = 64 << 10
 )
 
 var validNameRe = regexp.MustCompile(`^[A-Z_][A-Z0-9_]{0,63}$`)
@@ -131,6 +133,18 @@ func Check(name, value string) error {
 		return err
 	}
 	return CheckValue(name, value)
+}
+
+// CheckTotal enforces the combined size limit across all variables in a project.
+func CheckTotal(vars map[string]string) error {
+	total := 0
+	for k, v := range vars {
+		total += len(k) + len(v)
+		if total > MaxTotalBytes {
+			return fmt.Errorf("total project environment variables exceed %d bytes (64 KB)", MaxTotalBytes)
+		}
+	}
+	return nil
 }
 
 func isLocalOrExampleHost(host string) bool {

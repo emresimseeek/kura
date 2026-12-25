@@ -2633,6 +2633,8 @@ export interface RunnerProgram {
   detail: string;
   signed_out?: boolean;
   limit_until?: number;
+  sandbox_ok?: boolean;
+  sandbox_detail?: string;
 }
 
 export interface Runner {

@@ -1044,6 +1044,7 @@ func (r *Runner) checkPrograms(ctx context.Context) {
 	defer r.progChecking.Store(false)
 
 	next := make(map[string]program.Status, len(r.programs))
+	sandbox := program.CheckSandbox(ctx)
 	for name, prog := range r.programs {
 		if ctx.Err() != nil {
 			return
@@ -1051,18 +1052,39 @@ func (r *Runner) checkPrograms(ctx context.Context) {
 		st, err := prog.Check(ctx)
 		if err != nil {
 			st = program.Status{Detail: singleLine(err.Error(), 200)}
+		} else {
+			program.ApplySandbox(name, &st, sandbox)
 		}
 		next[name] = st
 	}
 
 	r.progMu.Lock()
-	changed := !maps.Equal(r.programStatuses, next)
+	changed := !programStatusesEqual(r.programStatuses, next)
 	r.programStatuses = next
 	r.progMu.Unlock()
 
 	if changed {
 		r.wakePoll()
 	}
+}
+
+func programStatusesEqual(a, b map[string]program.Status) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for k, va := range a {
+		vb, ok := b[k]
+		if !ok || va.Version != vb.Version || va.SignedIn != vb.SignedIn || va.Detail != vb.Detail || va.SandboxDetail != vb.SandboxDetail {
+			return false
+		}
+		if (va.SandboxOK == nil) != (vb.SandboxOK == nil) {
+			return false
+		}
+		if va.SandboxOK != nil && *va.SandboxOK != *vb.SandboxOK {
+			return false
+		}
+	}
+	return true
 }
 
 func (r *Runner) cleanTempDirs() {

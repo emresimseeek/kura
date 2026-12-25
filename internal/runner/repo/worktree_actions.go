@@ -78,6 +78,7 @@ func (m *Manager) ForceRemoveWorktreeAt(ctx context.Context, repoName, issueKey,
 	}
 	unlock := m.lockRepo(repoName)
 	defer unlock()
+	m.removeSnapshotIndex(repoName, worktreeKey)
 	if existsRepo, _ := pathExistsNoFollow(repoPath); existsRepo {
 		_, _, _ = m.gitRun(ctx, gitOpts{gitDir: repoPath, emptyHome: m.emptyHome}, "update-ref", "-d", "refs/heads/"+branch)
 	}

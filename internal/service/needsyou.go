@@ -41,7 +41,7 @@ type Need struct {
 	IssueID string `db:"id" json:"-"`
 }
 
-const jobWaitingSQL = `EXISTS (SELECT 1 FROM agent_jobs jw WHERE jw.issue_id = i.id AND (jw.state = 'waiting' OR (jw.state = 'queued' AND jw.wait_cause IN ('signed_out', 'program_missing'))))`
+const jobWaitingSQL = `EXISTS (SELECT 1 FROM agent_jobs jw WHERE jw.issue_id = i.id AND (jw.state = 'waiting' OR (jw.state = 'queued' AND jw.wait_cause IN ('signed_out', 'program_missing', 'sandbox'))))`
 const jobFailedSQL = `EXISTS (SELECT 1 FROM agent_jobs jf WHERE jf.issue_id = i.id AND jf.state = 'failed' AND NOT EXISTS (SELECT 1 FROM agent_jobs jf2 WHERE jf2.issue_id = i.id AND jf2.id > jf.id))`
 
 // needReason is why an issue waits, null when it does not. An issue in a status
@@ -67,7 +67,7 @@ const needsCaller = `(` + levelSQL + ` > 1 AND (i.assignee_id = ? OR i.reporter_
 // needSince is when an issue began to wait for its reason. It reads a part of a query
 // that is called needs.
 const needSince = `CASE WHEN asked_at IS NOT NULL THEN asked_at
-	WHEN reason = 'waiting' THEN COALESCE((SELECT MAX(COALESCE(jw.ended_at, jw.started_at, jw.created_at)) FROM agent_jobs jw WHERE jw.issue_id = needs.id AND (jw.state = 'waiting' OR (jw.state = 'queued' AND jw.wait_cause IN ('signed_out', 'program_missing')))), agent_state_at, created_at)
+	WHEN reason = 'waiting' THEN COALESCE((SELECT MAX(COALESCE(jw.ended_at, jw.started_at, jw.created_at)) FROM agent_jobs jw WHERE jw.issue_id = needs.id AND (jw.state = 'waiting' OR (jw.state = 'queued' AND jw.wait_cause IN ('signed_out', 'program_missing', 'sandbox')))), agent_state_at, created_at)
 	WHEN reason = 'failed' THEN COALESCE((SELECT MAX(COALESCE(jf.ended_at, jf.created_at)) FROM agent_jobs jf WHERE jf.issue_id = needs.id AND jf.state = 'failed' AND NOT EXISTS (SELECT 1 FROM agent_jobs jf2 WHERE jf2.issue_id = needs.id AND jf2.id > jf.id)), agent_state_at, created_at)
 	WHEN reason = 'status' THEN COALESCE((SELECT MAX(ev.created_at) FROM events ev WHERE ev.issue_id = needs.id AND ev.field = 'status_id'), created_at)
 	ELSE COALESCE(agent_state_at, created_at) END`
@@ -195,9 +195,9 @@ func needsYouCandidates(ctx context.Context, q *store.Q, visible []string) ([]st
 	if err := q.SelectIn(ctx, &jobIssues, `SELECT DISTINCT j.issue_id FROM agent_jobs j
 		WHERE j.issue_id IS NOT NULL AND j.project_id IN (?) AND (
 			j.state = 'waiting'
-			OR (j.state = 'queued' AND j.wait_cause IN (?, ?))
+			OR (j.state = 'queued' AND j.wait_cause IN (?, ?, ?))
 			OR (j.state = 'failed' AND NOT EXISTS (SELECT 1 FROM agent_jobs j2 WHERE j2.issue_id = j.issue_id AND j2.id > j.id))
-		)`, visible, waitCauseSignedOut, waitCauseProgramMissing); err != nil {
+		)`, visible, waitCauseSignedOut, waitCauseProgramMissing, waitCauseSandbox); err != nil {
 		return nil, err
 	}
 	var waitStatuses []string

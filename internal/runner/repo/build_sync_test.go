@@ -81,4 +81,44 @@ func TestBuildSyncSnapshotAndHostileApply(t *testing.T) {
 	if h1 == h2 {
 		t.Fatal("expected setup hash to change on lockfile OID change")
 	}
+
+	// Persistent snapshot index reuses cached entries, drops newly ignored files,
+	// and OpenBlobReader reads multiple blobs in one git cat-file --batch process.
+	if err := os.WriteFile(filepath.Join(wtPath, "extra.log"), []byte("tmp\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, withLog, err := mgr.SnapshotWorktree(ctx, repoName, "KUR-140")
+	if err != nil || withLog["extra.log"].OID == "" {
+		t.Fatalf("expected extra.log in snapshot: %+v err=%v", withLog, err)
+	}
+	if err := os.WriteFile(filepath.Join(wtPath, ".gitignore"), []byte("node_modules/\n*.log\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, afterIgn, err := mgr.SnapshotWorktree(ctx, repoName, "KUR-140")
+	if err != nil {
+		t.Fatalf("SnapshotWorktree after gitignore: %v", err)
+	}
+	if _, leaked := afterIgn["extra.log"]; leaked {
+		t.Fatalf("newly ignored file stayed in persistent index: %+v", afterIgn)
+	}
+	br, err := mgr.OpenBlobReader(ctx, repoName)
+	if err != nil {
+		t.Fatalf("OpenBlobReader: %v", err)
+	}
+	defer br.Close()
+	mainData, err := br.Read(afterIgn["main.go"].OID, 1024)
+	if err != nil || string(mainData) != "package main\n" {
+		t.Fatalf("Read main.go: %q err=%v", mainData, err)
+	}
+	ignData, err := br.Read(afterIgn[".gitignore"].OID, 1024)
+	if err != nil || string(ignData) != "node_modules/\n*.log\n" {
+		t.Fatalf("Read .gitignore: %q err=%v", ignData, err)
+	}
+	if _, err := br.Read(afterIgn["main.go"].OID, 4); err == nil {
+		t.Fatal("expected size limit enforced in BlobReader.Read")
+	}
+	wantOID, err := mgr.HashBlob(repoName, mainData)
+	if err != nil || wantOID != afterIgn["main.go"].OID {
+		t.Fatalf("HashBlob mismatch: got %q want %q err=%v", wantOID, afterIgn["main.go"].OID, err)
+	}
 }

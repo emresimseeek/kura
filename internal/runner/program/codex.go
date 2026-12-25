@@ -316,6 +316,7 @@ func (s *codexSession) handshake(ctx context.Context) error {
 			"command":                     s.spec.BuildMCP.Command,
 			"args":                        s.spec.BuildMCP.Args,
 			"env_vars":                    envVars,
+			"tool_timeout_sec":            7200,
 			"enabled":                     true,
 			"default_tools_approval_mode": "approve",
 		}

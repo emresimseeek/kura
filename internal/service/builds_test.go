@@ -127,5 +127,84 @@ func TestProjectBuildSettingsAndEnv(t *testing.T) {
 		if len(must(e.ListProjectEnv(ctx, e.owner, e.p.ID))(t)) != 1 {
 			t.Fatal("expected 1 env var left after delete")
 		}
+
+		// Total project_env size is capped at 64 KB (65536 bytes).
+		for i := range 16 {
+			k := "BIG_" + string(rune('A'+i))
+			val := strings.Repeat("x", 4096-len(k))
+			if i == 15 {
+				// TEST_DB already uses len("TEST_DB")+len(url) bytes, so adding full 4096 pushes past 64 KB.
+				if _, err := e.SetProjectEnv(ctx, e.owner, e.p.ID, k, ProjectEnvInput{Value: val}); err == nil {
+					t.Fatal("expected total project_env > 64 KB refused")
+				}
+				break
+			}
+			must(e.SetProjectEnv(ctx, e.owner, e.p.ID, k, ProjectEnvInput{Value: val}))(t)
+		}
+
+		// Ending a job marks open agent_builds rows as stopped, and late stale reports do not revert them.
+		must(func() (struct{}, error) {
+			return struct{}{}, e.RecordRunnerBuilds(ctx, f.ra, RunnerBuildsInput{Builds: []RunnerBuildReport{{
+				ID: "b-open", JobID: j.ID, IssueID: j.Issue.ID, Command: "go test ./...",
+				State: "running", SortOrder: 0, QueuedAt: f.now.UnixMilli(),
+			}}})
+		}())(t)
+		e.ok(e.RunnerEnd(ctx, f.ra, j.ID, RunnerEndInput{Attempt: j.Attempt, Outcome: "done"}))
+		var openState string
+		if err := e.DB.Q().Get(ctx, &openState, `SELECT state FROM agent_builds WHERE id = 'b-open'`); err != nil || openState != "stopped" {
+			t.Fatalf("expected b-open marked stopped after job end, got %q err=%v", openState, err)
+		}
+		must(func() (struct{}, error) {
+			return struct{}{}, e.RecordRunnerBuilds(ctx, f.ra, RunnerBuildsInput{Builds: []RunnerBuildReport{{
+				ID: "b-open", JobID: j.ID, IssueID: j.Issue.ID, Command: "go test ./...",
+				State: "running", SortOrder: 0, QueuedAt: f.now.UnixMilli(),
+			}}})
+		}())(t)
+		if err := e.DB.Q().Get(ctx, &openState, `SELECT state FROM agent_builds WHERE id = 'b-open'`); err != nil || openState != "stopped" {
+			t.Fatalf("expected late running report ignored on stopped build, got %q err=%v", openState, err)
+		}
+
+		// Retention cleanup deletes old ended agent_builds rows using job_steps_days.
+		oldMS := f.now.UnixMilli() - 40*24*3600*1000
+		e.sql(`UPDATE agent_builds SET ended_at = ? WHERE id = 'b-1'`, oldMS)
+		e.ok(e.trimJobSteps(ctx))
+		if n := e.count(`SELECT COUNT(*) FROM agent_builds WHERE id = 'b-1'`); n != 0 {
+			t.Fatalf("expected old agent_builds row pruned, got %d", n)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM agent_builds WHERE id = 'b-open'`); n != 1 {
+			t.Fatalf("expected recent agent_builds row kept, got %d", n)
+		}
+
+		// Sandbox failure prevents handing out jobs for that program and surfaces detail.
+		sbOK := false
+		sbMsg := "Sandbox cannot create unprivileged user namespaces; apply runner/seccomp-bwrap.json."
+		must(e.PollRunner(ctx, f.ra, RunnerPollInput{
+			Instance: "inst-1", Version: "2.1.0", Platform: "linux/arm64",
+			Programs: map[string]RunnerProgram{
+				"codex": {Version: "1.0", SignedIn: true, SandboxOK: &sbOK, SandboxDetail: sbMsg},
+			},
+			Free: 2, BuildReady: true,
+		}))(t)
+		is3 := e.issue("Blocked by sandbox", IssueInput{AssigneeID: &f.bot.UserID})
+		pBlocked := f.poll("inst-1", nil, 2)
+		if len(pBlocked.Jobs) != 0 {
+			t.Fatalf("expected job held when sandbox fails, got %+v", pBlocked.Jobs)
+		}
+		j3 := must(e.Job(ctx, e.owner, f.jobID(is3.ID)))(t)
+		if j3.State != jobQueued || j3.WaitCause != waitCauseSandbox || j3.Detail != sbMsg {
+			t.Fatalf("unexpected sandbox wait state: %+v", j3)
+		}
+		sbFixed := true
+		must(e.PollRunner(ctx, f.ra, RunnerPollInput{
+			Instance: "inst-1", Version: "2.1.0", Platform: "linux/arm64",
+			Programs: map[string]RunnerProgram{
+				"codex": {Version: "1.0", SignedIn: true, SandboxOK: &sbFixed},
+			},
+			Free: 2, BuildReady: true,
+		}))(t)
+		pResumed := f.poll("inst-1", nil, 2)
+		if len(pResumed.Jobs) != 1 || pResumed.Jobs[0].Issue.ID != is3.ID {
+			t.Fatalf("expected job resumed once sandbox ok, got %+v", pResumed.Jobs)
+		}
 	})
 }

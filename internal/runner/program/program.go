@@ -33,6 +33,11 @@ type Status struct {
 	SignedIn bool   `json:"signed_in"`
 	// Detail is one line for people, such as the command that signs in. No account name.
 	Detail string `json:"detail"`
+	// SandboxOK reports whether the OS sandbox needed by this program works here.
+	// Nil means the runner did not report a sandbox check.
+	SandboxOK *bool `json:"sandbox_ok,omitempty"`
+	// SandboxDetail is one sentence explaining a failed sandbox check and how to fix it.
+	SandboxDetail string `json:"sandbox_detail,omitempty"`
 }
 
 // Internet levels accepted in Spec.Internet.

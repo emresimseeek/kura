@@ -80,6 +80,46 @@ func (c *BuildWorkerClient) Remove(ctx context.Context, workKey string) error {
 	return nil
 }
 
+// ListCopies returns all build copy keys currently present on the build worker.
+func (c *BuildWorkerClient) ListCopies(ctx context.Context) ([]string, error) {
+	if c == nil || c.Socket == "" {
+		return nil, nil
+	}
+	var d net.Dialer
+	dialCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	conn, err := d.DialContext(dialCtx, "unix", c.Socket)
+	if err != nil {
+		return nil, err
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(15 * time.Second))
+	if err := buildproto.WriteFrame(conn, buildproto.WorkerMsg{Type: buildproto.MsgList}); err != nil {
+		return nil, err
+	}
+	var out []string
+	for {
+		var resp buildproto.WorkerMsg
+		if err := buildproto.ReadFrame(conn, &resp); err != nil {
+			return nil, err
+		}
+		switch resp.Type {
+		case buildproto.MsgList:
+			for _, k := range resp.WorkCopies {
+				if buildproto.ValidateWorkKey(k) == nil {
+					out = append(out, k)
+				}
+			}
+		case buildproto.MsgDone:
+			return out, nil
+		case buildproto.MsgError:
+			return nil, errors.New(resp.Error)
+		default:
+			return nil, fmt.Errorf("unexpected list response %q", resp.Type)
+		}
+	}
+}
+
 // Cancel asks the worker to terminate an active run's process group.
 func (c *BuildWorkerClient) Cancel(ctx context.Context, runID string) error {
 	if c == nil || c.Socket == "" || runID == "" {
@@ -114,6 +154,7 @@ type workerRunParams struct {
 	FullSync   bool
 	ToSend     []syncFileRef
 	Deleted    []string
+	PreEntries map[string]repo.TreeEntry
 	OnOutput   func([]byte)
 }
 
@@ -123,15 +164,21 @@ type syncFileRef struct {
 }
 
 type workerRunResult struct {
-	ExitCode   int
-	DurationMS int64
-	TimedOut   bool
-	Canceled   bool
-	SetupRan   bool
-	SetupOK    bool
-	NeedFull   bool
-	SyncedBack int
-	SyncErr    string
+	ExitCode       int
+	DurationMS     int64
+	TimedOut       bool
+	Canceled       bool
+	SetupRan       bool
+	SetupOK        bool
+	NeedFull       bool
+	SyncedBack     int
+	SyncErr        string
+	SentFiles      []syncFileRef
+	SentDeletes    []string
+	AppliedFiles   map[string]repo.TreeEntry
+	AppliedDeletes []string
+	DroppedBack    []string
+	Conflicts      []string
 }
 
 func (c *BuildWorkerClient) RunBuild(ctx context.Context, rm *repo.Manager, p workerRunParams) (workerRunResult, error) {
@@ -172,17 +219,27 @@ func (c *BuildWorkerClient) RunBuild(ctx context.Context, rm *repo.Manager, p wo
 	// Stream deletions and changed/added files from runner's bare repository.
 	for i := 0; i < len(p.Deleted); i += 100 {
 		end := min(i+100, len(p.Deleted))
+		chunk := p.Deleted[i:end]
 		if err := buildproto.WriteFrame(conn, buildproto.WorkerMsg{
 			Type:    buildproto.MsgSyncDelete,
 			ID:      p.ID,
-			Deleted: p.Deleted[i:end],
+			Deleted: chunk,
 		}); err != nil {
 			return res, err
 		}
+		res.SentDeletes = append(res.SentDeletes, chunk...)
+	}
+	var br *repo.BlobReader
+	if len(p.ToSend) > 0 {
+		br, err = rm.OpenBlobReader(ctx, p.RepoName)
+		if err != nil {
+			return res, err
+		}
+		defer br.Close()
 	}
 	var totalBytes int64
 	for _, ref := range p.ToSend {
-		data, err := rm.ReadBlob(ctx, p.RepoName, ref.Entry.OID, buildproto.MaxSyncInFileBytes)
+		data, err := br.Read(ref.Entry.OID, buildproto.MaxSyncInFileBytes)
 		if err != nil {
 			return res, err
 		}
@@ -198,6 +255,7 @@ func (c *BuildWorkerClient) RunBuild(ctx context.Context, rm *repo.Manager, p wo
 			}); err != nil {
 				return res, err
 			}
+			res.SentFiles = append(res.SentFiles, ref)
 			continue
 		}
 		totalBytes += int64(len(data))
@@ -222,6 +280,12 @@ func (c *BuildWorkerClient) RunBuild(ctx context.Context, rm *repo.Manager, p wo
 			}
 		}
 		if err := buildproto.WriteFrame(conn, buildproto.WorkerMsg{Type: buildproto.MsgFileEnd, ID: p.ID}); err != nil {
+			return res, err
+		}
+		res.SentFiles = append(res.SentFiles, ref)
+	}
+	if br != nil {
+		if err := br.Close(); err != nil {
 			return res, err
 		}
 	}
@@ -342,23 +406,72 @@ applyBack:
 			res.SyncErr = "could not check .gitignore for synced files: " + err.Error()
 			return res, nil
 		}
+		_, nowEntries, err := rm.SnapshotWorktree(ctx, p.RepoName, p.WorkKey)
+		if err != nil {
+			res.SyncErr = "could not compare worktree before syncing back: " + err.Error()
+			return res, nil
+		}
+		res.AppliedFiles = make(map[string]repo.TreeEntry, len(backFiles))
 		for _, f := range backFiles {
-			if ignored[f.entry.Path] {
+			rel := f.entry.Path
+			if ignored[rel] {
+				continue
+			}
+			preEnt, preExists := p.PreEntries[rel]
+			nowEnt, nowExists := nowEntries[rel]
+			if (preExists && (!nowExists || nowEnt != preEnt)) || (!preExists && nowExists) {
+				res.Conflicts = append(res.Conflicts, rel)
+				res.DroppedBack = append(res.DroppedBack, rel)
 				continue
 			}
 			if err := rm.WriteBuildFile(p.WorkKey, f.entry, f.data); err != nil {
 				res.SyncErr = err.Error()
+				res.DroppedBack = append(res.DroppedBack, rel)
 				continue
 			}
+			var hashInput []byte
+			if f.entry.Mode == "120000" {
+				hashInput = []byte(f.entry.Target)
+			} else {
+				hashInput = f.data
+			}
+			oid, hErr := rm.HashBlob(p.RepoName, hashInput)
+			if hErr != nil {
+				res.SyncErr = hErr.Error()
+				res.DroppedBack = append(res.DroppedBack, rel)
+				continue
+			}
+			res.AppliedFiles[rel] = repo.TreeEntry{Mode: f.entry.Mode, OID: oid}
 			res.SyncedBack++
 		}
 		for _, rel := range backDel {
 			if ignored[rel] {
 				continue
 			}
-			if err := rm.DeleteBuildPath(p.WorkKey, rel); err != nil {
-				res.SyncErr = err.Error()
+			preEnt, preExists := p.PreEntries[rel]
+			nowEnt, nowExists := nowEntries[rel]
+			if !preExists {
+				if nowExists {
+					res.Conflicts = append(res.Conflicts, rel)
+					res.DroppedBack = append(res.DroppedBack, rel)
+				} else {
+					res.AppliedDeletes = append(res.AppliedDeletes, rel)
+				}
+				continue
 			}
+			if nowExists && nowEnt != preEnt {
+				res.Conflicts = append(res.Conflicts, rel)
+				res.DroppedBack = append(res.DroppedBack, rel)
+				continue
+			}
+			if nowExists {
+				if err := rm.DeleteBuildPath(p.WorkKey, rel); err != nil {
+					res.SyncErr = err.Error()
+					res.DroppedBack = append(res.DroppedBack, rel)
+					continue
+				}
+			}
+			res.AppliedDeletes = append(res.AppliedDeletes, rel)
 		}
 	}
 	return res, nil
