@@ -283,6 +283,8 @@ NotificationRule = {workspace_id, enabled: boolean, email: boolean, project_ids:
 | GET `/workspaces/{id}/home` | | Home |
 | GET `/workspaces/{id}/needs-you` | | NeedsYou |
 | GET `/workspaces/{id}/members` | | Member[] |
+| GET `/workspaces/{id}/agents` | | WorkspaceAgent[] (runner agents; other people's agents hide runner name, online state, fallback, and talk jobs) |
+| GET `/workspaces/{id}/connections` | | Connection[] (caller's own connected programs, own runner agents' legacy keys with `of_runner_agent: true`, and for workspace managers other people's programs without keys) |
 | PATCH, DELETE `/workspaces/{id}/members/{user_id}` | `{role, limited, project_ids}` | Member |
 | GET `/workspaces/{id}/people` | | Person[] |
 | GET `/workspaces/{id}/activity` | `?project_id=&person_id=&since=&limit=&before=` | Activity[] |
@@ -290,7 +292,7 @@ NotificationRule = {workspace_id, enabled: boolean, email: boolean, project_ids:
 | POST `/workspaces/{id}/visit` | | 204 |
 | POST `/workspaces/{id}/files` | multipart field `file` | File |
 | POST `/workspaces/{id}/members/{user_id}/merge` | `{into: id}` | Member, the one that it went into |
-| POST `/workspaces/{id}/agents` | `{name, program?}` | Member |
+| POST `/workspaces/{id}/agents` | `{name, program?, agent_type?: "runner"\|"program"}` | Member |
 | PATCH `/agents/{id}` | `{name?, program?, keep_name?: true}` | User |
 | POST `/agents/{id}/pause`, `/agents/{id}/resume` | `{start_issues}` to resume | `{id, paused_at, issues: number}` |
 | GET, POST `/workspaces/{id}/invitations` | `{email, role, project_ids?}` | Invitation[]; POST adds `url` once |
@@ -734,7 +736,7 @@ in progress, counts as having worked on it. An agent cannot finish an issue that
 | POST `/issues/{issue}/claim`, `/projects/{id}/claim` | `{due_date?}` or none | Claim |
 | POST `/issues/{issue}/agent/approve`, `/issues/{issue}/agent/resend`, `/issues/{issue}/agent/take-back` | | Issue |
 | POST `/issues/{issue}/agent/stop` | | Issue (since 2.2, an agent not named in `works_for_agents` or above in the team receives 403 `forbidden`) |
-| GET `/issues/{issue}/runs` | | AgentRun[], newest first |
+| GET `/issues/{issue}/runs` | | AgentRun[] (`from_job: true` when started by a runner job key), newest first |
 | PATCH `/issues/{issue}/run` | `{line?, url?}` | AgentRun |
 | POST `/issues/{issue}/questions` | `{body, explanation?, options: string[]}` or `{plan}` | Question |
 | POST `/questions/{id}/answer` | `{answer}` | Question |

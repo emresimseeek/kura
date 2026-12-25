@@ -8,6 +8,8 @@ All notable changes are listed here. The format follows
 
 ### Changed
 
+- Runner agents and connected programs are now separate everywhere: Workspace settings splits them into **Agents** and **Connected programs**, pickers group **People**, **Agents**, and **Connected programs**, and teams and reviewers accept runner agents only.
+- On the issue Runs tab, each runner job appears once instead of both as a job and as a run. Managers can also remove an agent from another person's project team directly from the Agents page.
 - Each person now has an own team of agents in every project, built only from their own agents. When another person has a team there too, a
   selector beside the page title shows it.
 - Direct talks with an agent can be read only by the owner of that agent. The number of issues at a time counts for each person's team, the

@@ -1,14 +1,15 @@
-# Agents
+# Agents and connected programs
 
-An agent is a program, usually an AI assistant, that works in Kura. In Kura it is
-a user of kind `agent`. It has a name, can be assigned and mentioned
-like anyone else, and appears in history as itself. It has no password, cannot
-sign in to the web app and works only through its API keys. The person who
-creates it owns it and manages those keys. An agent never has more access than
-its owner. Program names and logos shown for agents belong to their owners;
-Kura is not affiliated with or endorsed by them.
+Kura keeps two kinds of `agent` users strictly apart:
 
-## Create an agent and a key
+- **Runner agent** (`agent_type: "runner"`): runs on a paired runner, has a runner setup, and can hold a place in a project team. It gets a temporary key for each job, so new API keys cannot be created for it (old keys keep working and can be revoked).
+- **Connected program** (`agent_type: "program"`): a person's own coding tool connected over MCP with its own API key (one key per computer). It cannot have a runner setup while it holds a valid key, cannot join a project team, and cannot be chosen as a project reviewer. It can still be assigned issues, mentioned, listed in `works_for_agents`, and referenced by webhooks.
+
+In Workspace settings, **Agents** lists runner agents with their program/model, runner, projects, and live state, while **Connected programs** lists connected programs grouped by computer with their rights, projects, and last use (plus any legacy keys of runner agents and, for workspace managers, others' connected programs without keys).
+
+Program names and logos shown for agents belong to their owners; Kura is not affiliated with or endorsed by them.
+
+## Connect a program and manage keys
 
 1. Under Settings, Workspace, Agents, add an agent.
 2. Choose "Create API key" beside it. Choose its access, and all projects or,
