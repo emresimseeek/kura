@@ -636,6 +636,18 @@ func buildACPMCPServers(spec Spec, ext []MCPServer, useHTTP bool, bridgeBin stri
 	for _, srv := range ext {
 		add(srv.Name, srv.URL, srv.Key)
 	}
+	if spec.BuildMCP != nil && spec.BuildMCP.Name != "" && spec.BuildMCP.Command != "" {
+		env := make([]map[string]string, 0, len(spec.BuildMCP.Env))
+		for k, v := range spec.BuildMCP.Env {
+			env = append(env, map[string]string{"name": k, "value": v})
+		}
+		out = append(out, map[string]any{
+			"name":    spec.BuildMCP.Name,
+			"command": spec.BuildMCP.Command,
+			"args":    spec.BuildMCP.Args,
+			"env":     env,
+		})
+	}
 	return out
 }
 

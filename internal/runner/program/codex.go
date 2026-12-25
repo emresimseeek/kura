@@ -98,7 +98,7 @@ func (c *CodexCLI) maxLineBytes() int {
 
 const codexMCPStartupTimeoutSec = 10
 
-func codexEnv(extra []string, key string, ext []MCPServer) []string {
+func codexEnv(extra []string, key string, ext []MCPServer, buildMCP *LocalMCPServer) []string {
 	groups := [][]string{envFromHost("CODEX_HOME"), extra}
 	var keys []string
 	if key != "" {
@@ -107,6 +107,11 @@ func codexEnv(extra []string, key string, ext []MCPServer) []string {
 	for _, srv := range ext {
 		if srv.Key != "" {
 			keys = append(keys, mcpEnvVarName(srv.Name)+"="+srv.Key)
+		}
+	}
+	if buildMCP != nil {
+		for k, v := range buildMCP.Env {
+			keys = append(keys, k+"="+v)
 		}
 	}
 	if len(keys) > 0 {
@@ -128,7 +133,7 @@ func (c *CodexCLI) Check(ctx context.Context) (Status, error) {
 	checkCtx, cancel := context.WithTimeout(ctx, codexCheckTimeout)
 	defer cancel()
 
-	env := codexEnv(c.extraEnv, "", nil)
+	env := codexEnv(c.extraEnv, "", nil, nil)
 	verOut, _, verCode, verErr := runCommand(checkCtx, path, []string{"--version"}, env, 4<<10)
 	if verErr != nil && verCode == -1 {
 		return Status{}, verErr
@@ -173,7 +178,7 @@ func (c *CodexCLI) Start(ctx context.Context, spec Spec) (Session, error) {
 		"--disable", "external_agent_memory_import",
 	}
 	ext := externalMCPServers(spec)
-	proc, err := StartProcess(ctx, binPath, args, spec.Dir, codexEnv(spec.Env, spec.Key, ext))
+	proc, err := StartProcess(ctx, binPath, args, spec.Dir, codexEnv(spec.Env, spec.Key, ext, spec.BuildMCP))
 	if err != nil {
 		return nil, err
 	}
@@ -297,6 +302,23 @@ func (s *codexSession) handshake(ctx context.Context) error {
 			excludedEnv = append(excludedEnv, envName)
 		}
 		mcpOverride[extSrv.Name] = srv
+	}
+
+	if s.spec.BuildMCP != nil && s.spec.BuildMCP.Name != "" && s.spec.BuildMCP.Command != "" {
+		envVars := make([]string, 0, len(s.spec.BuildMCP.Env))
+		for k := range s.spec.BuildMCP.Env {
+			envVars = append(envVars, k)
+			if strings.Contains(k, "TOKEN") {
+				excludedEnv = append(excludedEnv, k)
+			}
+		}
+		mcpOverride[s.spec.BuildMCP.Name] = map[string]any{
+			"command":                     s.spec.BuildMCP.Command,
+			"args":                        s.spec.BuildMCP.Args,
+			"env_vars":                    envVars,
+			"enabled":                     true,
+			"default_tools_approval_mode": "approve",
+		}
 	}
 
 	internet := normalizeInternet(s.spec.Internet)

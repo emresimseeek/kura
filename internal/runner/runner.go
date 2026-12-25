@@ -65,6 +65,7 @@ type Runner struct {
 	cfg      Config
 	client   *Client
 	repo     *repo.Manager
+	builds   *buildManager
 	log      *slog.Logger
 	instance string
 
@@ -213,7 +214,7 @@ func New(opts Options) (*Runner, error) {
 		wtMap = make(map[string]worktreeRecord)
 	}
 
-	return &Runner{
+	r := &Runner{
 		opts:            opts,
 		cfg:             opts.Config,
 		client:          client,
@@ -236,7 +237,9 @@ func New(opts Options) (*Runner, error) {
 		worktrees:       wtMap,
 		inUseIssues:     make(map[string]string),
 		cleaningIssues:  make(map[string]chan struct{}),
-	}, nil
+	}
+	r.builds = newBuildManager(r)
+	return r, nil
 }
 
 // Run executes the runner loop until ctx is canceled, replaced by another process,
@@ -266,6 +269,11 @@ func (r *Runner) Run(ctx context.Context) error {
 	go func() {
 		defer close(progDone)
 		r.programRefreshLoop(runCtx)
+	}()
+	buildsDone := make(chan struct{})
+	go func() {
+		defer close(buildsDone)
+		r.builds.runLoops(runCtx)
 	}()
 
 	r.log.Info("runner started", "server", r.cfg.ServerURL, "name", r.cfg.Name, "programs", len(r.programStatusesSnapshot()))
@@ -305,8 +313,9 @@ func (r *Runner) Run(ctx context.Context) error {
 			Programs:      r.programStatusesSnapshot(),
 			Running:       r.runningList(),
 			Free:          r.freeSlots(),
-			DiskUsedBytes: r.diskUsedBytes.Load(),
+			DiskUsedBytes: r.diskUsedBytes.Load() + r.builds.diskUsedBytes(),
 			MemoryBytes:   memoryBytes(),
+			BuildReady:    r.builds.isReady(),
 		}
 		resp, err := r.client.Poll(callCtx, req)
 		callCancel()
@@ -364,6 +373,7 @@ func (r *Runner) Run(ctx context.Context) error {
 
 	cancel()
 	<-progDone
+	<-buildsDone
 	r.shutdown(loopErr == ErrReplaced)
 	if loopErr != nil {
 		return loopErr
@@ -423,6 +433,7 @@ func (r *Runner) applyPollResponse(ctx context.Context, resp PollResponse) bool 
 	}
 	r.paused = resp.Paused
 	r.mu.Unlock()
+	r.builds.applyPollConfig(resp.BuildPlaces, resp.BuildOrder)
 
 	for _, s := range resp.Stop {
 		r.mu.Lock()
@@ -1274,6 +1285,9 @@ func (r *Runner) cleanupWorktrees(ctx context.Context, forceLimit bool) {
 		removed, _, reason, err := removeRec(rec)
 		r.endClean(key, done)
 		if removed {
+			if rec.WorktreeKey == "" {
+				r.builds.removeWorkCopy(ctx, key)
+			}
 			r.wtMu.Lock()
 			delete(r.worktrees, key)
 			r.wtMu.Unlock()
@@ -1322,6 +1336,9 @@ func (r *Runner) cleanupWorktrees(ctx context.Context, forceLimit bool) {
 			removed, freed, reason, rmErr := removeRec(rec)
 			r.endClean(key, done)
 			if removed {
+				if rec.WorktreeKey == "" {
+					r.builds.removeWorkCopy(ctx, key)
+				}
 				r.wtMu.Lock()
 				delete(r.worktrees, key)
 				r.wtMu.Unlock()

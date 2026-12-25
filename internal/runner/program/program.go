@@ -49,6 +49,14 @@ type MCPServer struct {
 	Key  string
 }
 
+// LocalMCPServer describes a local stdio MCP server launched beside Kura.
+type LocalMCPServer struct {
+	Name    string
+	Command string
+	Args    []string
+	Env     map[string]string
+}
+
 // Spec is what a session is started with.
 type Spec struct {
 	// Dir is the worktree, and JobDir a private folder for config files of this job.
@@ -70,6 +78,8 @@ type Spec struct {
 	Internet string
 	// MCPServers are optional external HTTPS MCP servers enabled when Internet is not "off".
 	MCPServers []MCPServer
+	// BuildMCP is the optional local stdio "runner" MCP server when builds are enabled and a worker is connected.
+	BuildMCP *LocalMCPServer
 }
 
 // Session is a running program. Its methods can be called from several goroutines.

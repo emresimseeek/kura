@@ -100,7 +100,7 @@ func (c *ClaudeCLI) maxLineBytes() int {
 
 const claudeMCPTimeoutMs = "10000"
 
-func claudeEnv(extra []string, key string, ext []MCPServer) []string {
+func claudeEnv(extra []string, key string, ext []MCPServer, buildMCP *LocalMCPServer) []string {
 	parts := append(envFromHost("CLAUDE_CONFIG_DIR"),
 		"ENABLE_CLAUDEAI_MCP_SERVERS=false",
 		"CLAUDE_CODE_DISABLE_AUTO_MEMORY=1",
@@ -114,6 +114,11 @@ func claudeEnv(extra []string, key string, ext []MCPServer) []string {
 	for _, srv := range ext {
 		if srv.Key != "" {
 			keys = append(keys, mcpEnvVarName(srv.Name)+"="+srv.Key)
+		}
+	}
+	if buildMCP != nil {
+		for k, v := range buildMCP.Env {
+			keys = append(keys, k+"="+v)
 		}
 	}
 	if len(keys) > 0 {
@@ -135,7 +140,7 @@ func (c *ClaudeCLI) Check(ctx context.Context) (Status, error) {
 	checkCtx, cancel := context.WithTimeout(ctx, claudeCheckTimeout)
 	defer cancel()
 
-	env := claudeEnv(c.extraEnv, "", nil)
+	env := claudeEnv(c.extraEnv, "", nil, nil)
 	verOut, _, verCode, verErr := runCommand(checkCtx, path, []string{"--version"}, env, 4<<10)
 	if verErr != nil && verCode == -1 {
 		return Status{}, verErr
@@ -213,18 +218,21 @@ func (c *ClaudeCLI) Start(ctx context.Context, spec Spec) (Session, error) {
 		args = append(args, "--append-system-prompt-file", instrPath)
 	}
 
-	env := claudeEnv(spec.Env, spec.Key, ext)
+	env := claudeEnv(spec.Env, spec.Key, ext, spec.BuildMCP)
 	proc, err := StartProcess(ctx, binPath, args, spec.Dir, env)
 	if err != nil {
 		return nil, err
 	}
 
-	mcpNames := make(map[string]bool, len(ext)+1)
+	mcpNames := make(map[string]bool, len(ext)+2)
 	if spec.MCPURL != "" {
 		mcpNames[claudeMCPServerName] = true
 	}
 	for _, srv := range ext {
 		mcpNames[srv.Name] = true
+	}
+	if spec.BuildMCP != nil && spec.BuildMCP.Name != "" {
+		mcpNames[spec.BuildMCP.Name] = true
 	}
 
 	s := &claudeSession{
@@ -285,6 +293,19 @@ func writeClaudeFiles(spec Spec, internet string, ext []MCPServer) (mcpPath, set
 		}
 		servers[extSrv.Name] = entry
 		allow = append(allow, "mcp__"+extSrv.Name)
+	}
+	if spec.BuildMCP != nil && spec.BuildMCP.Name != "" && spec.BuildMCP.Command != "" {
+		envMap := map[string]string{}
+		for k := range spec.BuildMCP.Env {
+			envMap[k] = "${" + k + "}"
+		}
+		servers[spec.BuildMCP.Name] = map[string]any{
+			"type":    "stdio",
+			"command": spec.BuildMCP.Command,
+			"args":    spec.BuildMCP.Args,
+			"env":     envMap,
+		}
+		allow = append(allow, "mcp__"+spec.BuildMCP.Name)
 	}
 	mcpData, err := json.Marshal(map[string]any{"mcpServers": servers})
 	if err != nil {
