@@ -15,8 +15,7 @@ import {
   useTalkMessages,
   useUpdateTeamNode,
 } from "@/api/runners";
-import type { AgentJob, AgentProposal, TeamNode } from "@/api/types";
-import { Markdown } from "@/components/editor";
+import type { AgentJob, AgentProposal, TalkWaiter, TeamNode } from "@/api/types";
 import { IconButton } from "@/components/icon-button";
 import { Button } from "@/components/ui/button";
 import { t } from "@/i18n";
@@ -26,14 +25,17 @@ import { canReparent, canvasNodeHeight, canvasNodeWidth, computeMove, layoutTree
 import { ProposalCard } from "./proposal-card";
 import { type AgentLiveStatus, ProgramTile, StatusDot } from "./status";
 import { isTalkJobOpen, TalkLiveLine } from "./talk-live-line";
+import { TalkMessageItem } from "./talk-message";
 import { useStickToEnd } from "./use-stick-to-end";
 
 interface TeamCanvasProps {
   workspaceId: string;
+  slug: string;
   projectId: string;
   nodes: readonly TeamNode[];
   statuses: ReadonlyMap<string, AgentLiveStatus>;
   talkJobs: ReadonlyMap<string, AgentJob | null>;
+  talkWaiters: ReadonlyMap<string, readonly TalkWaiter[]>;
   selectedNode: TeamNode | null;
   onSelectNode: (node: TeamNode) => void;
   onExpandTalk: () => void;
@@ -50,10 +52,12 @@ const clampZoom = (z: number) => Math.max(minZoom, Math.min(maxZoom, z));
 /** Dotted team tree canvas with zoom, pan, drag-to-reparent and floating talk card. */
 export function TeamCanvas({
   workspaceId,
+  slug,
   projectId,
   nodes,
   statuses,
   talkJobs,
+  talkWaiters,
   selectedNode,
   onSelectNode,
   onExpandTalk,
@@ -433,9 +437,11 @@ export function TeamCanvas({
       {selectedNode && (
         <FloatingTalkCard
           workspaceId={workspaceId}
+          slug={slug}
           projectId={projectId}
           node={selectedNode}
           talkJob={talkJobs.get(selectedNode.agent_id) ?? null}
+          waitingFor={talkWaiters.get(selectedNode.agent_id) ?? []}
           canWrite={canWrite}
           canManage={canManage}
           proposal={selectedNode.parent_id === null ? proposals[0] : undefined}
@@ -449,9 +455,11 @@ export function TeamCanvas({
 
 function FloatingTalkCard({
   workspaceId,
+  slug,
   projectId,
   node,
   talkJob,
+  waitingFor,
   canWrite,
   canManage,
   proposal,
@@ -459,9 +467,11 @@ function FloatingTalkCard({
   onOpenRun,
 }: {
   workspaceId: string;
+  slug: string;
   projectId: string;
   node: TeamNode;
   talkJob: AgentJob | null;
+  waitingFor: readonly TalkWaiter[];
   canWrite: boolean;
   canManage: boolean;
   proposal?: AgentProposal;
@@ -482,7 +492,12 @@ function FloatingTalkCard({
 
   const activeJob = isTalkJobOpen(talkJob) ? talkJob : null;
   const sending = send.isPending || sendToJob.isPending;
-  const shown = latest.length > 0 || Boolean(proposal) || Boolean(activeJob) || sending;
+  const shown =
+    latest.length > 0 ||
+    Boolean(proposal) ||
+    Boolean(activeJob) ||
+    sending ||
+    waitingFor.length > 0;
   const scrollRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
   useStickToEnd(scrollRef, contentRef, node.id, shown);
@@ -521,24 +536,20 @@ function FloatingTalkCard({
       {shown && (
         <div ref={scrollRef} className="max-h-72 overflow-y-auto px-3 pt-2 pb-3">
           <div ref={contentRef} className="flex flex-col gap-3 text-sm leading-5">
-            {latest.map((message) =>
-              message.author_id ? (
-                <div
-                  key={message.id}
-                  className="min-w-0 max-w-[85%] self-end rounded-[14px] bg-muted px-3.5 py-2"
-                >
-                  <Markdown value={message.body} workspaceId={workspaceId} />
-                </div>
-              ) : (
-                <div key={message.id} className="min-w-0 max-w-full">
-                  <Markdown value={message.body} workspaceId={workspaceId} />
-                </div>
-              ),
-            )}
+            {latest.map((message) => (
+              <TalkMessageItem
+                key={message.id}
+                message={message}
+                slug={slug}
+                workspaceId={workspaceId}
+                compact
+              />
+            ))}
             <TalkLiveLine
               workspaceId={workspaceId}
               job={activeJob}
               sending={sending}
+              waitingFor={waitingFor}
               onStop={activeJob ? () => stop.mutate(activeJob.id) : undefined}
               stopping={stop.isPending}
               onOpenRun={onOpenRun}
