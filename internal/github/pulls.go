@@ -100,11 +100,12 @@ func (c *Client) CreatePull(ctx context.Context, repo string, in CreatePullInput
 
 // CheckSuite is a GitHub check suite on a commit.
 type CheckSuite struct {
-	ID         int64  `json:"id"`
-	HeadSHA    string `json:"head_sha"`
-	Status     string `json:"status"`
-	Conclusion string `json:"conclusion"`
-	App        *struct {
+	ID                   int64  `json:"id"`
+	HeadSHA              string `json:"head_sha"`
+	Status               string `json:"status"`
+	Conclusion           string `json:"conclusion"`
+	LatestCheckRunsCount int    `json:"latest_check_runs_count"`
+	App                  *struct {
 		Slug string `json:"slug"`
 	} `json:"app"`
 }

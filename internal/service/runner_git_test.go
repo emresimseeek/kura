@@ -1,6 +1,8 @@
 package service
 
 import (
+	"fmt"
+	"net/http"
 	"slices"
 	"strings"
 	"testing"
@@ -217,7 +219,11 @@ func TestRunnerUnapprovedPermissionsWaitWithoutLoop(t *testing.T) {
 			}
 		}
 
-		// Approving permissions clears missing_permissions via checkGitAccount.
+		// Approving permissions clears missing_permissions and requeues only permission-waiting jobs in the same tx.
+		isOther := e.issue("Signed out", IssueInput{AssigneeID: &f.bot.UserID})
+		jOther := must(e.IssueJobs(ctx, e.owner, isOther.ID))(t)[0]
+		e.sql(`UPDATE agent_jobs SET state = 'waiting', wait_cause = '', detail = 'Program is signed out', repo_id = ? WHERE id = ?`, deref(j2.RepoID), jOther.ID)
+
 		app.SetPermissions(github.Permissions)
 		state := must(e.checkGitAccount(ctx, accountID, false))(t)
 		if state != "ok" {
@@ -227,7 +233,42 @@ func TestRunnerUnapprovedPermissionsWaitWithoutLoop(t *testing.T) {
 		if len(accounts[0].MissingPermissions) != 0 || accounts[0].PermissionsURL != nil {
 			t.Fatalf("expected cleared missing_permissions, got %+v", accounts[0])
 		}
+		if got := must(e.Job(ctx, e.owner, rj.ID))(t); got.State != jobQueued || got.WaitCause != "" {
+			t.Fatalf("expected permission-waiting job requeued, got %+v", got)
+		}
+		if got := must(e.Job(ctx, e.owner, j2.ID))(t); got.State != jobQueued || got.WaitCause != "" {
+			t.Fatalf("expected second permission-waiting job requeued, got %+v", got)
+		}
+		if got := must(e.Job(ctx, e.owner, jOther.ID))(t); got.State != jobWaiting {
+			t.Fatalf("expected non-permission waiting job to stay waiting, got %+v", got)
+		}
 		_ = is
+	})
+}
+
+func TestRunnerRetryJobAfterPermissionsApproved(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		fake := githubtest.New()
+		e.HTTP = fake.Client()
+		f := e.runnerSetup("Box", worksForOwner)
+		e.clock = fake.Now
+
+		repo := fake.NewRepo("nova-works/rocket", true)
+		app := fake.NewApp("nova-works")
+		app.SetPermissions(github.ReadPermissions)
+		instID := app.Install(repo)
+		e.connected(app, instID, repo)
+
+		e.issue("Retry after perms", IssueInput{AssigneeID: &f.bot.UserID})
+		rj := f.handoffOne("inst-1")
+		e.refused(skip(e.RunnerGitToken(ctx, f.ra, rj.ID, RunnerGitTokenInput{Attempt: rj.Attempt, For: "push"})), codeGitPermissions)
+
+		app.SetPermissions(github.Permissions)
+		got := must(e.RetryJob(ctx, e.owner, rj.ID))(t)
+		if got.State != jobQueued {
+			t.Fatalf("expected RetryJob to return queued job after auto-requeue, got %+v", got)
+		}
 	})
 }
 
@@ -256,12 +297,14 @@ func TestRunnerCIWakeLimitAndGreenReview(t *testing.T) {
 		}))(t)
 		e.ok(e.RunnerEnd(ctx, f.ra, rj.ID, RunnerEndInput{Attempt: rj.Attempt, Outcome: "done"}))
 
-		// Attempt 1: failed CI with ANSI/control chars and >8 KB log wakes same agent in same session.
+		// Attempt 1: two failed suites on head1 count as one attempt; second suite becomes an input on the same job.
 		suite1 := repo.AddCheckSuite(head1, "completed", "failure")
 		repo.AddCheckRun(suite1, "unit\x07tests", "completed", "failure", "")
 		wrun1 := repo.AddWorkflowRun(suite1, head1, "completed", "failure")
 		noisyLog := strings.Repeat("prefix\n", 2000) + "\x1b[31mFAIL\x1b[0m\x00\u202eEND-OF-LOG"
 		repo.AddWorkflowJob(wrun1, "unit tests", "completed", "failure", noisyLog)
+		suite1b := repo.AddCheckSuite(head1, "completed", "failure")
+		repo.AddCheckRun(suite1b, "lint", "completed", "failure", "")
 
 		e.sql(`UPDATE git_repos SET next_read_at = 0`)
 		e.ok(e.ReadGitRepos(ctx))
@@ -269,7 +312,16 @@ func TestRunnerCIWakeLimitAndGreenReview(t *testing.T) {
 		e.sql(`UPDATE git_repos SET next_read_at = 0`)
 		e.ok(e.ReadGitRepos(ctx))
 
-		ci1 := f.handoffOne("inst-1")
+		p1 := f.poll("inst-1", nil, 2)
+		if len(p1.Jobs) != 1 {
+			t.Fatalf("expected 1 job for two failed suites on same head, got %d", len(p1.Jobs))
+		}
+		ci1 := p1.Jobs[0]
+		p1In := f.poll("inst-1", []RunnerRunningRef{{Job: ci1.ID, Attempt: ci1.Attempt}}, 1)
+		if len(p1In.Inputs) != 1 || len(p1In.Inputs[0].Items) != 1 || p1In.Inputs[0].Items[0].Kind != "ci" {
+			t.Fatalf("expected second failed suite on same head as input of same job, got %+v", p1In.Inputs)
+		}
+		e.ok(e.RunnerInputs(ctx, f.ra, ci1.ID, RunnerInputsAck{Attempt: &ci1.Attempt, Delivered: []string{p1In.Inputs[0].Items[0].ID}}))
 		if ci1.Reason != "ci" || ci1.Session != "sess-1" {
 			t.Fatalf("expected ci wake in sess-1, got reason=%q session=%q", ci1.Reason, ci1.Session)
 		}
@@ -297,7 +349,7 @@ func TestRunnerCIWakeLimitAndGreenReview(t *testing.T) {
 			t.Fatalf("null mergeable must not wake agent, got %d jobs: %+v", len(jobs), jobs)
 		}
 
-		// Attempt 2: merge conflict on head1 wakes same agent in same session with merge_default = true.
+		// Merge conflict on head1 shares the same attempt (still 1 distinct head) and sets merge_default = true.
 		mergeableFalse := false
 		repo.SetMergeable(pr.Number, &mergeableFalse, "dirty")
 		e.sql(`UPDATE git_repos SET next_read_at = 0`)
@@ -308,12 +360,26 @@ func TestRunnerCIWakeLimitAndGreenReview(t *testing.T) {
 		}
 		e.ok(e.RunnerEnd(ctx, f.ra, conf.ID, RunnerEndInput{Attempt: conf.Attempt, Outcome: "done"}))
 
-		// Attempt 3 exceeds limit (2): issue and job wait for a person.
+		// Attempt 2: failure on head2 is still within limit (2 distinct heads: head1, head2).
+		repo.SetMergeable(pr.Number, nil, "unknown")
 		head2 := repo.Commit(rj.Repo.Branch, "bot", "Second try")
 		repo.SetPullHead(pr.Number, head2)
 		e.sql(`INSERT INTO agent_job_pushes (issue_id, repo_id, pr_number, head_sha, agent_id, created_at)
 			SELECT ?, id, ?, ?, ?, ? FROM git_repos WHERE external_id = ?`, is.ID, pr.Number, head2, f.bot.UserID, fake.Now().UnixMilli(), repo.ID())
-		repo.AddCheckSuite(head2, "completed", "failure")
+		suite2 := repo.AddCheckSuite(head2, "completed", "failure")
+		repo.AddCheckRun(suite2, "ci", "completed", "failure", "")
+		e.sql(`UPDATE git_repos SET next_read_at = 0`)
+		e.ok(e.ReadGitRepos(ctx))
+		ci2 := f.handoffOne("inst-1")
+		e.ok(e.RunnerEnd(ctx, f.ra, ci2.ID, RunnerEndInput{Attempt: ci2.Attempt, Outcome: "done"}))
+
+		// Attempt 3 on head3 exceeds limit (2): issue and job wait for a person.
+		head3 := repo.Commit(rj.Repo.Branch, "bot", "Third try")
+		repo.SetPullHead(pr.Number, head3)
+		e.sql(`INSERT INTO agent_job_pushes (issue_id, repo_id, pr_number, head_sha, agent_id, created_at)
+			SELECT ?, id, ?, ?, ?, ? FROM git_repos WHERE external_id = ?`, is.ID, pr.Number, head3, f.bot.UserID, fake.Now().UnixMilli(), repo.ID())
+		suite3 := repo.AddCheckSuite(head3, "completed", "failure")
+		repo.AddCheckRun(suite3, "ci", "completed", "failure", "")
 		e.sql(`UPDATE git_repos SET next_read_at = 0`)
 		e.ok(e.ReadGitRepos(ctx))
 
@@ -326,10 +392,33 @@ func TestRunnerCIWakeLimitAndGreenReview(t *testing.T) {
 			t.Fatalf("expected waiting job mentioning 2/2 limit, got %+v", jobs[0])
 		}
 
+		// Retrying resets the automatic CI attempt count.
+		retried := must(e.RetryJob(ctx, e.owner, jobs[0].ID))(t)
+		if retried.State != jobQueued {
+			t.Fatalf("expected retried job queued, got %+v", retried)
+		}
+		rjRetry := f.handoffOne("inst-1")
+		e.ok(e.RunnerEnd(ctx, f.ra, rjRetry.ID, RunnerEndInput{Attempt: rjRetry.Attempt, Outcome: "done"}))
+		head4 := repo.Commit(rj.Repo.Branch, "bot", "Fourth try after retry")
+		repo.SetPullHead(pr.Number, head4)
+		e.sql(`INSERT INTO agent_job_pushes (issue_id, repo_id, pr_number, head_sha, agent_id, created_at)
+			SELECT ?, id, ?, ?, ?, ? FROM git_repos WHERE external_id = ?`, is.ID, pr.Number, head4, f.bot.UserID, fake.Now().UnixMilli(), repo.ID())
+		suite4 := repo.AddCheckSuite(head4, "completed", "failure")
+		repo.AddCheckRun(suite4, "ci", "completed", "failure", "")
+		e.sql(`UPDATE git_repos SET next_read_at = 0`)
+		e.ok(e.ReadGitRepos(ctx))
+		ciAfterRetry := f.handoffOne("inst-1")
+		if ciAfterRetry.Reason != "ci" {
+			t.Fatalf("expected fresh ci wake after retry reset, got %+v", ciAfterRetry)
+		}
+		e.ok(e.RunnerEnd(ctx, f.ra, ciAfterRetry.ID, RunnerEndInput{Attempt: ciAfterRetry.Attempt, Outcome: "done"}))
+
 		// Non-agent-pushed head commit never wakes the agent.
+		jobs = must(e.IssueJobs(ctx, e.owner, is.ID))(t)
 		humanHead := repo.Commit(rj.Repo.Branch, "ada", "Human commit")
 		repo.SetPullHead(pr.Number, humanHead)
-		repo.AddCheckSuite(humanHead, "completed", "failure")
+		humanSuite := repo.AddCheckSuite(humanHead, "completed", "failure")
+		repo.AddCheckRun(humanSuite, "ci", "completed", "failure", "")
 		e.sql(`UPDATE git_repos SET next_read_at = 0`)
 		e.ok(e.ReadGitRepos(ctx))
 		if len(must(e.IssueJobs(ctx, e.owner, is.ID))(t)) != len(jobs) {
@@ -364,15 +453,16 @@ func TestRunnerGreenCIMovesToReviewOnceAndIgnoresForkAndMissingLog(t *testing.T)
 		}))(t)
 		e.ok(e.RunnerEnd(ctx, f.ra, rj.ID, RunnerEndInput{Attempt: rj.Attempt, Outcome: "done"}))
 
-		// Pending suite must not move to review.
-		repo.AddCheckSuite(head, "in_progress", "")
+		// Pending suite with runs must not move to review.
+		pendingSuite := repo.AddCheckSuite(head, "in_progress", "")
+		repo.AddCheckRun(pendingSuite, "ci", "in_progress", "", "")
 		e.sql(`UPDATE git_repos SET next_read_at = 0`)
 		e.ok(e.ReadGitRepos(ctx))
 		if e.load(is.ID).StatusID != inProgress {
 			t.Fatal("pending CI must not move issue to review")
 		}
 
-		// Replace with completed green suite -> moves to In Review.
+		// Completed green suite + passing rollup -> moves to In Review.
 		is2 := e.issue("Green PR 2", IssueInput{AssigneeID: &f.bot.UserID})
 		must(e.UpdateIssue(ctx, e.owner, is2.ID, IssueInput{StatusID: &inProgress}))(t)
 		rj2 := f.handoffOne("inst-1")
@@ -383,7 +473,9 @@ func TestRunnerGreenCIMovesToReviewOnceAndIgnoresForkAndMissingLog(t *testing.T)
 		}))(t)
 		e.ok(e.RunnerEnd(ctx, f.ra, rj2.ID, RunnerEndInput{Attempt: rj2.Attempt, Outcome: "done"}))
 
-		repo.AddCheckSuite(head2, "completed", "success")
+		greenSuite := repo.AddCheckSuite(head2, "completed", "success")
+		repo.AddCheckRun(greenSuite, "ci", "completed", "success", "")
+		repo.Build(head2, "SUCCESS")
 		e.sql(`UPDATE git_repos SET next_read_at = 0`)
 		e.ok(e.ReadGitRepos(ctx))
 		if e.load(is2.ID).StatusID != review {
@@ -426,11 +518,230 @@ func TestRunnerGreenCIMovesToReviewOnceAndIgnoresForkAndMissingLog(t *testing.T)
 		forkHead := repo.PullHead(forkNum)
 		e.sql(`INSERT INTO agent_job_pushes (issue_id, repo_id, pr_number, head_sha, agent_id, created_at)
 			SELECT ?, id, ?, ?, ?, ? FROM git_repos WHERE external_id = ?`, is4.ID, forkNum, forkHead, f.bot.UserID, fake.Now().UnixMilli(), repo.ID())
-		repo.AddCheckSuite(forkHead, "completed", "failure")
+		forkSuite := repo.AddCheckSuite(forkHead, "completed", "failure")
+		repo.AddCheckRun(forkSuite, "ci", "completed", "failure", "")
 		e.sql(`UPDATE git_repos SET next_read_at = 0`)
 		e.ok(e.ReadGitRepos(ctx))
 		if jobs := must(e.IssueJobs(ctx, e.owner, is4.ID))(t); len(jobs) != 0 {
 			t.Fatalf("fork PR must never wake agent, got %+v", jobs)
+		}
+	})
+}
+
+func TestRunnerCILimitLeavesRunningJobAndResetsOnMessage(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		fake := githubtest.New()
+		e.HTTP = fake.Client()
+		f := e.runnerSetup("Box", worksForOwner)
+		e.clock = fake.Now
+		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{AgentsCIAttempts: ptr(int64(1))}))(t)
+
+		repo := fake.NewRepo("nova-works/rocket", true)
+		app := fake.NewApp("nova-works")
+		instID := app.Install(repo)
+		e.connected(app, instID, repo)
+
+		is := e.issue("Running limit", IssueInput{AssigneeID: &f.bot.UserID})
+		rj := f.handoffOne("inst-1")
+		repo.Branch(rj.Repo.Branch, "main")
+		head1 := repo.Commit(rj.Repo.Branch, "bot", "Try 1")
+		pr := must(e.RunnerPullRequest(ctx, f.ra, rj.ID, RunnerPullRequestInput{
+			Attempt: rj.Attempt, Branch: rj.Repo.Branch, Head: head1, Title: is.Key + " Running limit", Body: "",
+		}))(t)
+		e.ok(e.RunnerEnd(ctx, f.ra, rj.ID, RunnerEndInput{Attempt: rj.Attempt, Outcome: "done"}))
+
+		suite1 := repo.AddCheckSuite(head1, "completed", "failure")
+		repo.AddCheckRun(suite1, "ci", "completed", "failure", "")
+		e.sql(`UPDATE git_repos SET next_read_at = 0`)
+		e.ok(e.ReadGitRepos(ctx))
+		running := f.handoffOne("inst-1")
+
+		// While running, a failure on a second head records a limit event without ending the running job.
+		head2 := repo.Commit(rj.Repo.Branch, "bot", "Try 2")
+		repo.SetPullHead(pr.Number, head2)
+		e.sql(`INSERT INTO agent_job_pushes (issue_id, repo_id, pr_number, head_sha, agent_id, created_at)
+			SELECT ?, id, ?, ?, ?, ? FROM git_repos WHERE external_id = ?`, is.ID, pr.Number, head2, f.bot.UserID, fake.Now().UnixMilli(), repo.ID())
+		suite2 := repo.AddCheckSuite(head2, "completed", "failure")
+		repo.AddCheckRun(suite2, "ci", "completed", "failure", "")
+		e.sql(`UPDATE git_repos SET next_read_at = 0`)
+		e.ok(e.ReadGitRepos(ctx))
+
+		if got := must(e.Job(ctx, e.owner, running.ID))(t); got.State != jobRunning {
+			t.Fatalf("limit must not end running job, got %+v", got)
+		}
+		if deref(e.load(is.ID).AgentState) == agentWaiting {
+			t.Fatal("issue must not be set waiting while a job is running")
+		}
+		if e.count(`SELECT COUNT(*) FROM agent_pr_events WHERE issue_id = ? AND kind = 'limit'`, is.ID) != 1 {
+			t.Fatal("expected limit event recorded while job is running")
+		}
+
+		// Finish running job and send a human message; count resets for the next head failure.
+		e.ok(e.RunnerEnd(ctx, f.ra, running.ID, RunnerEndInput{Attempt: running.Attempt, Outcome: "done"}))
+		must(e.MessageJob(ctx, e.owner, running.ID, "Keep going"))(t)
+		msgJob := f.handoffOne("inst-1")
+		e.ok(e.RunnerEnd(ctx, f.ra, msgJob.ID, RunnerEndInput{Attempt: msgJob.Attempt, Outcome: "done"}))
+
+		head3 := repo.Commit(rj.Repo.Branch, "bot", "Try 3")
+		repo.SetPullHead(pr.Number, head3)
+		e.sql(`INSERT INTO agent_job_pushes (issue_id, repo_id, pr_number, head_sha, agent_id, created_at)
+			SELECT ?, id, ?, ?, ?, ? FROM git_repos WHERE external_id = ?`, is.ID, pr.Number, head3, f.bot.UserID, fake.Now().UnixMilli(), repo.ID())
+		suite3 := repo.AddCheckSuite(head3, "completed", "failure")
+		repo.AddCheckRun(suite3, "ci", "completed", "failure", "")
+		e.sql(`UPDATE git_repos SET next_read_at = 0`)
+		e.ok(e.ReadGitRepos(ctx))
+		ciAfterMsg := f.handoffOne("inst-1")
+		if ciAfterMsg.Reason != "ci" {
+			t.Fatalf("expected fresh ci wake after human message reset, got %+v", ciAfterMsg)
+		}
+	})
+}
+
+func TestRunnerCheckSuitesEmptyCancelledAndRollup(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		fake := githubtest.New()
+		e.HTTP = fake.Client()
+		f := e.runnerSetup("Box", worksForOwner)
+		e.clock = fake.Now
+
+		repo := fake.NewRepo("nova-works/rocket", true)
+		app := fake.NewApp("nova-works")
+		instID := app.Install(repo)
+		e.connected(app, instID, repo)
+		inProgress, review := e.p.status("In Progress"), e.p.status("In Review")
+
+		makePR := func(title string) (IssueDetail, string, int64) {
+			is := e.issue(title, IssueInput{AssigneeID: &f.bot.UserID})
+			must(e.UpdateIssue(ctx, e.owner, is.ID, IssueInput{StatusID: &inProgress}))(t)
+			rj := f.handoffOne("inst-1")
+			repo.Branch(rj.Repo.Branch, "main")
+			head := repo.Commit(rj.Repo.Branch, "bot", title)
+			pr := must(e.RunnerPullRequest(ctx, f.ra, rj.ID, RunnerPullRequestInput{
+				Attempt: rj.Attempt, Branch: rj.Repo.Branch, Head: head, Title: is.Key + " " + title, Body: "",
+			}))(t)
+			e.ok(e.RunnerEnd(ctx, f.ra, rj.ID, RunnerEndInput{Attempt: rj.Attempt, Outcome: "done"}))
+			return is, head, pr.Number
+		}
+
+		// Empty queued suite (latest_check_runs_count == 0) is ignored when rollup passes.
+		isEmpty, headEmpty, _ := makePR("Empty suite")
+		repo.AddCheckSuite(headEmpty, "queued", "")
+		repo.Build(headEmpty, "SUCCESS")
+
+		// Cancelled and stale suites are neither green nor failed and never overwrite build_state to running.
+		isCancel, headCancel, prCancel := makePR("Cancelled suite")
+		cancelSuite := repo.AddCheckSuite(headCancel, "completed", "cancelled")
+		repo.AddCheckRun(cancelSuite, "ci", "completed", "cancelled", "")
+		repo.Build(headCancel, "SUCCESS")
+
+		isStale, headStale, prStale := makePR("Stale suite")
+		staleSuite := repo.AddCheckSuite(headStale, "completed", "stale")
+		repo.AddCheckRun(staleSuite, "ci", "completed", "stale", "")
+		repo.Build(headStale, "SUCCESS")
+
+		// Passing suite with pending rollup keeps build_state=running and stays In Progress.
+		isRollup, headRollup, prRollup := makePR("Pending rollup")
+		passSuite := repo.AddCheckSuite(headRollup, "completed", "success")
+		repo.AddCheckRun(passSuite, "ci", "completed", "success", "")
+		repo.Build(headRollup, "PENDING")
+
+		// No suites at all with passing rollup (e.g. commit status CI) moves to In Review.
+		isStatusOnly, headStatusOnly, _ := makePR("Status only")
+		repo.Build(headStatusOnly, "SUCCESS")
+
+		e.sql(`UPDATE git_repos SET next_read_at = 0`)
+		e.ok(e.ReadGitRepos(ctx))
+
+		if e.load(isEmpty.ID).StatusID != review {
+			t.Fatal("empty queued suite must be ignored when rollup passes")
+		}
+		if e.load(isStatusOnly.ID).StatusID != review {
+			t.Fatal("passing rollup without check suites must move to review")
+		}
+		if e.load(isCancel.ID).StatusID != inProgress || len(must(e.IssueJobs(ctx, e.owner, isCancel.ID))(t)) != 1 {
+			t.Fatal("cancelled suite must neither move to review nor wake agent")
+		}
+		if e.load(isStale.ID).StatusID != inProgress || len(must(e.IssueJobs(ctx, e.owner, isStale.ID))(t)) != 1 {
+			t.Fatal("stale suite must neither move to review nor wake agent")
+		}
+		if e.load(isRollup.ID).StatusID != inProgress {
+			t.Fatal("pending rollup must not move issue to review even when check suites pass")
+		}
+		var stateCancel, stateStale, stateRollup string
+		e.ok(e.DB.Q().Get(ctx, &stateCancel, `SELECT build_state FROM git_changes WHERE number = ?`, prCancel))
+		e.ok(e.DB.Q().Get(ctx, &stateStale, `SELECT build_state FROM git_changes WHERE number = ?`, prStale))
+		e.ok(e.DB.Q().Get(ctx, &stateRollup, `SELECT build_state FROM git_changes WHERE number = ?`, prRollup))
+		if stateCancel != "passed" || stateStale != "passed" || stateRollup != "running" {
+			t.Fatalf("checkAgentPulls must not overwrite rollup build_state: cancel=%q stale=%q rollup=%q", stateCancel, stateStale, stateRollup)
+		}
+	})
+}
+
+type failingPRTransport struct {
+	base   http.RoundTripper
+	failPR int64
+}
+
+func (rt failingPRTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if strings.HasSuffix(req.URL.Path, fmt.Sprintf("/pulls/%d", rt.failPR)) && req.Method == http.MethodGet {
+		return &http.Response{
+			StatusCode: http.StatusInternalServerError,
+			Status:     "500 Internal Server Error",
+			Header:     http.Header{"Content-Type": {"application/json"}},
+			Body:       http.NoBody,
+			Request:    req,
+		}, nil
+	}
+	return rt.base.RoundTrip(req)
+}
+
+func TestRunnerCheckAgentPullsContinuesAfterPRFailure(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		fake := githubtest.New()
+		e.HTTP = fake.Client()
+		f := e.runnerSetup("Box", worksForOwner)
+		e.clock = fake.Now
+
+		repo := fake.NewRepo("nova-works/rocket", true)
+		app := fake.NewApp("nova-works")
+		instID := app.Install(repo)
+		e.connected(app, instID, repo)
+		inProgress, review := e.p.status("In Progress"), e.p.status("In Review")
+
+		makePR := func(title string) (IssueDetail, string, int64) {
+			is := e.issue(title, IssueInput{AssigneeID: &f.bot.UserID})
+			must(e.UpdateIssue(ctx, e.owner, is.ID, IssueInput{StatusID: &inProgress}))(t)
+			rj := f.handoffOne("inst-1")
+			repo.Branch(rj.Repo.Branch, "main")
+			head := repo.Commit(rj.Repo.Branch, "bot", title)
+			pr := must(e.RunnerPullRequest(ctx, f.ra, rj.ID, RunnerPullRequestInput{
+				Attempt: rj.Attempt, Branch: rj.Repo.Branch, Head: head, Title: is.Key + " " + title, Body: "",
+			}))(t)
+			e.ok(e.RunnerEnd(ctx, f.ra, rj.ID, RunnerEndInput{Attempt: rj.Attempt, Outcome: "done"}))
+			return is, head, pr.Number
+		}
+
+		isFail, headFail, prFail := makePR("Failing PR")
+		isOK, headOK, _ := makePR("Healthy PR")
+		repo.Build(headFail, "SUCCESS")
+		repo.Build(headOK, "SUCCESS")
+
+		base := e.HTTP.Transport
+		if base == nil {
+			base = http.DefaultTransport
+		}
+		e.HTTP = &http.Client{Transport: failingPRTransport{base: base, failPR: prFail}}
+		e.sql(`UPDATE git_repos SET next_read_at = 0`)
+		e.ok(e.ReadGitRepos(ctx))
+
+		if e.load(isFail.ID).StatusID != inProgress {
+			t.Fatal("PR whose GET failed should remain In Progress")
+		}
+		if e.load(isOK.ID).StatusID != review {
+			t.Fatal("failing PR must not prevent healthy PR from advancing in the same visit")
 		}
 	})
 }

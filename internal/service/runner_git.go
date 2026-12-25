@@ -337,7 +337,9 @@ func (s *Service) loadJobGitTarget(ctx context.Context, q *store.Q, p Project, j
 }
 
 // syncInstallationPermissions updates missing_permissions and permissions_url
-// from an installation object returned by GitHub.
+// from an installation object returned by GitHub. When nothing is missing any
+// more, jobs waiting for permissions on that account are requeued in the same
+// transaction.
 func (s *Service) syncInstallationPermissions(ctx context.Context, account GitAccount, inst github.Installation) error {
 	missing := orEmpty(github.MissingPermissions(inst.Permissions, github.Permissions))
 	var permsURL *string
@@ -345,16 +347,109 @@ func (s *Service) syncInstallationPermissions(ctx context.Context, account GitAc
 		u := firstNonEmpty(inst.URL, github.InstallationURL(inst.Account, inst.ID))
 		permsURL = &u
 	}
-	if slices.Equal(missing, account.MissingPermissions) && deref(permsURL) == deref(account.PermissionsURL) {
+	changed := !slices.Equal(missing, account.MissingPermissions) || deref(permsURL) != deref(account.PermissionsURL)
+	if !changed && len(missing) > 0 {
 		return nil
 	}
 	return s.DB.Tx(ctx, func(q *store.Q) error {
-		if err := q.Exec(ctx, `UPDATE git_accounts SET missing_permissions = ?, permissions_url = ? WHERE id = ?`,
-			toJSON(missing), permsURL, account.ID); err != nil {
+		if len(missing) == 0 && !changed {
+			var hasWaiting bool
+			if err := q.Get(ctx, &hasWaiting, `SELECT EXISTS (SELECT 1 FROM agent_jobs j JOIN git_repos gr ON gr.id = j.repo_id
+				WHERE gr.account_id = ? AND j.state = ? AND j.wait_cause = ?)`,
+				account.ID, jobWaiting, waitCausePermissions); err != nil || !hasWaiting {
+				return err
+			}
+		}
+		if err := q.Share(ctx, "workspaces", account.WorkspaceID); err != nil {
 			return err
 		}
-		return s.gitChanged(ctx, q, account.WorkspaceID, "")
+		if changed {
+			if err := q.Exec(ctx, `UPDATE git_accounts SET missing_permissions = ?, permissions_url = ? WHERE id = ?`,
+				toJSON(missing), permsURL, account.ID); err != nil {
+				return err
+			}
+			if err := s.gitChanged(ctx, q, account.WorkspaceID, ""); err != nil {
+				return err
+			}
+		}
+		if len(missing) > 0 {
+			return nil
+		}
+		return s.requeuePermissionJobs(ctx, q, account.ID)
 	})
+}
+
+func (s *Service) requeuePermissionJobs(ctx context.Context, q *store.Q, accountID string) error {
+	var rows []struct {
+		ID       string  `db:"id"`
+		IssueID  string  `db:"issue_id"`
+		RunnerID *string `db:"runner_id"`
+	}
+	if err := q.Select(ctx, &rows, `SELECT j.id, j.issue_id, j.runner_id
+		FROM agent_jobs j
+		JOIN git_repos gr ON gr.id = j.repo_id
+		WHERE gr.account_id = ? AND j.state = ? AND j.wait_cause = ?
+		ORDER BY j.issue_id, j.id`, accountID, jobWaiting, waitCausePermissions); err != nil || len(rows) == 0 {
+		return err
+	}
+	// Follow the global lock order: workspaces (held) -> issues -> runners -> agent_jobs.
+	var issueIDs, runnerIDs, jobIDs []string
+	for _, r := range rows {
+		issueIDs = append(issueIDs, r.IssueID)
+		if r.RunnerID != nil && *r.RunnerID != "" {
+			runnerIDs = append(runnerIDs, *r.RunnerID)
+		}
+		jobIDs = append(jobIDs, r.ID)
+	}
+	slices.Sort(issueIDs)
+	issueIDs = slices.Compact(issueIDs)
+	slices.Sort(runnerIDs)
+	runnerIDs = slices.Compact(runnerIDs)
+	slices.Sort(jobIDs)
+	for _, id := range issueIDs {
+		if err := q.Lock(ctx, "issues", id); err != nil {
+			return err
+		}
+	}
+	for _, id := range runnerIDs {
+		if err := q.Share(ctx, "runners", id); err != nil {
+			return err
+		}
+	}
+	for _, id := range jobIDs {
+		if err := q.Lock(ctx, "agent_jobs", id); err != nil {
+			return err
+		}
+		j, err := loadJob(ctx, q, id)
+		if store.NotFound(err) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if j.State != jobWaiting || j.WaitCause != waitCausePermissions {
+			continue
+		}
+		waitDetail, err := jobWaitReasonFor(ctx, q, j.ID, j.IssueID, "")
+		if err != nil {
+			return err
+		}
+		if err := q.Exec(ctx, `UPDATE agent_jobs SET state = ?, wait_cause = '', detail = ?,
+			handed_at = NULL, handed_seq = 0, not_before = NULL, started_at = NULL, ended_at = NULL
+			WHERE id = ?`, jobQueued, waitDetail, j.ID); err != nil {
+			return err
+		}
+		if err := s.setIssueJobState(ctx, q, j.IssueID, agentQueued, agentWaiting); err != nil {
+			return err
+		}
+		if err := s.publishJob(ctx, q, j.ID, j.IssueID, j.ProjectID, "job.changed", nil); err != nil {
+			return err
+		}
+		if !isWaitDetailText(waitDetail) {
+			s.wakeRunners(q, deref(j.RunnerID))
+		}
+	}
+	return nil
 }
 
 func (s *Service) recordMissingPermissions(ctx context.Context, accountID string, missing []string, permsURL *string) error {
@@ -374,14 +469,19 @@ func (s *Service) recordMissingPermissions(ctx context.Context, accountID string
 	})
 }
 
-func (s *Service) waitJobForPermissions(ctx context.Context, ra RunnerActor, jobID string, attempt int64, missing []string, permsURL *string) error {
+func (s *Service) waitJobForPermissions(ctx context.Context, ra RunnerActor, jobID string, attempt int64, repoID string, missing []string, permsURL *string) error {
 	detail := permissionWaitDetail(missing)
 	if err := s.DB.Tx(ctx, func(q *store.Q) error {
 		j, err := s.lockRunnerJob(ctx, q, ra, jobID, &attempt, false)
 		if err != nil {
 			return err
 		}
-		return s.endJobRow(ctx, q, systemActor, j, jobWaiting, detail, false)
+		if repoID != "" && deref(j.RepoID) == "" {
+			if err := q.Exec(ctx, `UPDATE agent_jobs SET repo_id = ? WHERE id = ?`, repoID, j.ID); err != nil {
+				return err
+			}
+		}
+		return s.endJobRowCause(ctx, q, systemActor, j, jobWaiting, detail, waitCausePermissions, false)
 	}); err != nil {
 		return err
 	}
@@ -393,7 +493,7 @@ func (s *Service) waitJobForPermissions(ctx context.Context, ra RunnerActor, job
 // on the account, moves the job to waiting, and returns 409 git_permissions.
 func (s *Service) mintScopedJobToken(ctx context.Context, ra RunnerActor, jobID string, attempt int64, target jobGitTarget, perms map[string]string) (github.RepoToken, error) {
 	if missing := filterMissingPerms(target.MissingPerms, perms); len(missing) > 0 {
-		return github.RepoToken{}, s.waitJobForPermissions(ctx, ra, jobID, attempt, missing, target.PermissionsURL)
+		return github.RepoToken{}, s.waitJobForPermissions(ctx, ra, jobID, attempt, target.RepoID, missing, target.PermissionsURL)
 	}
 	app, err := s.gitApp(ctx, target.AccountID)
 	if err != nil {
@@ -413,7 +513,7 @@ func (s *Service) mintScopedJobToken(ctx context.Context, ra RunnerActor, jobID 
 				if recErr := s.recordMissingPermissions(ctx, target.AccountID, missing, permsURL); recErr != nil {
 					return github.RepoToken{}, recErr
 				}
-				return github.RepoToken{}, s.waitJobForPermissions(ctx, ra, jobID, attempt, needed, permsURL)
+				return github.RepoToken{}, s.waitJobForPermissions(ctx, ra, jobID, attempt, target.RepoID, needed, permsURL)
 			}
 		}
 		if kind == github.NoAccess && strings.Contains(strings.ToLower(err.Error()), "permissions") {
@@ -426,7 +526,7 @@ func (s *Service) mintScopedJobToken(ctx context.Context, ra RunnerActor, jobID 
 			if recErr := s.recordMissingPermissions(ctx, target.AccountID, merged, permsURL); recErr != nil {
 				return github.RepoToken{}, recErr
 			}
-			return github.RepoToken{}, s.waitJobForPermissions(ctx, ra, jobID, attempt, needed, permsURL)
+			return github.RepoToken{}, s.waitJobForPermissions(ctx, ra, jobID, attempt, target.RepoID, needed, permsURL)
 		}
 	}
 	return github.RepoToken{}, s.asked(ctx, target.AccountID, err)
@@ -704,16 +804,14 @@ func (s *Service) RunnerPullRequest(ctx context.Context, ra RunnerActor, jobID s
 // CI and conflict evaluation (KUR-116, KUR-122)
 
 type agentPullCandidate struct {
-	ChangeID   string  `db:"change_id"`
-	Number     int64   `db:"number"`
-	Head       string  `db:"head"`
-	Branch     string  `db:"branch"`
-	Base       string  `db:"base"`
-	IssueID    string  `db:"issue_id"`
-	ProjectID  string  `db:"project_id"`
-	AgentID    string  `db:"agent_id"`
-	BuildState *string `db:"build_state"`
-	BuildURL   *string `db:"build_url"`
+	ChangeID  string `db:"change_id"`
+	Number    int64  `db:"number"`
+	Head      string `db:"head"`
+	Branch    string `db:"branch"`
+	Base      string `db:"base"`
+	IssueID   string `db:"issue_id"`
+	ProjectID string `db:"project_id"`
+	AgentID   string `db:"agent_id"`
 }
 
 func isFailureConclusion(conclusion string) bool {
@@ -727,14 +825,15 @@ func isGreenConclusion(conclusion string) bool {
 // checkAgentPulls inspects open non-fork pull requests whose current head commit
 // was pushed by a runner job, waking the same agent in the same session on failed
 // CI or merge conflicts (within projects.agents_ci_attempts), and moving the issue
-// to review once when CI passes.
+// to review once when the stored rollup passes with no failing, pending, or
+// inconclusive check suites and no conflict.
 func (s *Service) checkAgentPulls(ctx context.Context, v *gitVisit) error {
 	if !v.client.HasBuilds() || v.repo.AccountID == nil {
 		return nil
 	}
 	var candidates []agentPullCandidate
 	if err := s.DB.Q().Select(ctx, &candidates, `SELECT gc.id AS change_id, gc.number, gc.head, gc.branch, gc.base,
-		ajp.issue_id, i.project_id, ajp.agent_id, gc.build_state, gc.build_url
+		ajp.issue_id, i.project_id, ajp.agent_id
 		FROM git_changes gc
 		JOIN agent_job_pushes ajp ON ajp.repo_id = gc.repo_id AND ajp.pr_number = gc.number AND ajp.head_sha = gc.head
 		JOIN issues i ON i.id = ajp.issue_id
@@ -769,6 +868,7 @@ func (s *Service) checkAgentPulls(ctx context.Context, v *gitVisit) error {
 		}
 		hasConflict := pr.Base == v.repo.branch() && ((pr.Mergeable != nil && !*pr.Mergeable) || strings.EqualFold(pr.MergeableState, "dirty"))
 
+		suitesOK := true
 		suites, err := v.client.CheckSuites(ctx, v.repo.Name, pr.Head)
 		if github.KindOf(err) == github.Limited || github.KindOf(err) == github.SignIn || github.KindOf(err) == github.NoAccess {
 			return err
@@ -776,6 +876,7 @@ func (s *Service) checkAgentPulls(ctx context.Context, v *gitVisit) error {
 		if err != nil {
 			s.Log.Warn("reading check suites failed", "repo", v.repo.Name, "pr", c.Number, "err", err)
 			suites = nil
+			suitesOK = false
 		}
 
 		// Collect completed failing suites that have not already been processed.
@@ -787,19 +888,24 @@ func (s *Service) checkAgentPulls(ctx context.Context, v *gitVisit) error {
 		var failedSuites []failedSuite
 		anyPending := false
 		anyFailed := false
-		anyCompleted := false
+		anyInconclusive := false
+		seenErr := false
 		for _, suite := range suites {
 			if suite.HeadSHA != "" && suite.HeadSHA != pr.Head {
+				continue
+			}
+			// Ignore suites with no check runs; apps installed with checks permission often leave them queued forever.
+			if suite.LatestCheckRunsCount == 0 {
 				continue
 			}
 			if suite.Status != "completed" {
 				anyPending = true
 				continue
 			}
-			anyCompleted = true
 			if !isFailureConclusion(suite.Conclusion) {
+				// Completed suites such as cancelled or stale are neither green nor failed and never appear as running.
 				if !isGreenConclusion(suite.Conclusion) {
-					anyPending = true
+					anyInconclusive = true
 				}
 				continue
 			}
@@ -809,7 +915,9 @@ func (s *Service) checkAgentPulls(ctx context.Context, v *gitVisit) error {
 			if err := s.DB.Q().Get(ctx, &seen, `SELECT EXISTS (SELECT 1 FROM agent_pr_events
 				WHERE repo_id = ? AND pr_number = ? AND head_sha = ? AND kind = 'ci' AND event_key = ?)`,
 				v.repo.ID, c.Number, pr.Head, suiteKey); err != nil {
-				return err
+				s.Log.Warn("checking seen check suite failed", "repo", v.repo.Name, "pr", c.Number, "suite", suite.ID, "err", err)
+				seenErr = true
+				break
 			}
 			if seen {
 				continue
@@ -818,30 +926,11 @@ func (s *Service) checkAgentPulls(ctx context.Context, v *gitVisit) error {
 			accountMissing, accountPermsURL = updatedMissing, updatedURL
 			failedSuites = append(failedSuites, failedSuite{suiteID: suite.ID, key: suiteKey, prompt: prompt})
 		}
-
-		isGreen := false
-		switch {
-		case len(suites) > 0:
-			isGreen = anyCompleted && !anyPending && !anyFailed && !hasConflict
-		case deref(c.BuildState) == "passed" || pr.Build.State == "passed":
-			isGreen = !hasConflict
+		if seenErr {
+			continue
 		}
 
-		// Commit fork/build state update together with every event/job transition in one transaction.
-		buildState := c.BuildState
-		buildURL := c.BuildURL
-		switch {
-		case len(suites) > 0 && anyFailed:
-			buildState = new("failed")
-		case len(suites) > 0 && anyPending:
-			buildState = new("running")
-		case len(suites) > 0 && isGreen:
-			buildState = new("passed")
-		case pr.Build.State != "":
-			buildState = &pr.Build.State
-			buildURL = optional(pr.Build.URL)
-		}
-
+		// Never overwrite git_changes.build_state or build_url here; readBuilds owns the full rollup.
 		if err := s.DB.Tx(ctx, func(q *store.Q) error {
 			if err := q.Share(ctx, "workspaces", v.repo.WorkspaceID); err != nil {
 				return err
@@ -864,13 +953,7 @@ func (s *Service) checkAgentPulls(ctx context.Context, v *gitVisit) error {
 				v.repo.ID, c.Number, pr.Head, c.IssueID, c.AgentID); err != nil || !pushed {
 				return err
 			}
-			if liveChange.Fork != pr.Fork || deref(liveChange.BuildState) != deref(buildState) || deref(liveChange.BuildURL) != deref(buildURL) {
-				if err := q.Exec(ctx, `UPDATE git_changes SET fork = ?, build_state = ?, build_url = ? WHERE id = ?`,
-					pr.Fork, buildState, buildURL, liveChange.ID); err != nil {
-					return err
-				}
-				v.touch(c.ProjectID)
-			}
+			isGreen := suitesOK && deref(liveChange.BuildState) == "passed" && !anyFailed && !anyPending && !anyInconclusive && !hasConflict
 
 			var is Issue
 			if is, err = loadIssue(ctx, q, c.IssueID); store.NotFound(err) {
@@ -904,7 +987,8 @@ func (s *Service) checkAgentPulls(ctx context.Context, v *gitVisit) error {
 			}
 			return nil
 		}); err != nil {
-			return err
+			s.Log.Warn("updating pull request agent state failed", "repo", v.repo.Name, "pr", c.Number, "err", err)
+			continue
 		}
 	}
 	return nil
@@ -955,15 +1039,55 @@ func (s *Service) wakeAgentForPRIssue(ctx context.Context, q *store.Q, p Project
 	}
 	now := s.clock().UnixMilli()
 
-	var attempts int64
-	if err := q.Get(ctx, &attempts, `SELECT COUNT(*) FROM agent_pr_events WHERE issue_id = ? AND kind IN ('ci', 'conflict')`, is.ID); err != nil {
+	var since int64
+	if err := q.Get(ctx, &since, `SELECT COALESCE(MAX(restarted_at), 0) FROM agent_jobs WHERE issue_id = ? AND agent_id = ?`, is.ID, agentID); err != nil {
 		return err
 	}
-	if attempts >= p.AgentsCIAttempts {
+	var sameHead bool
+	if err := q.Get(ctx, &sameHead, `SELECT EXISTS (SELECT 1 FROM agent_pr_events
+		WHERE issue_id = ? AND repo_id = ? AND pr_number = ? AND head_sha = ?
+			AND kind IN ('ci', 'conflict') AND created_at > ?)`,
+		is.ID, repoID, prNumber, headSHA, since); err != nil {
+		return err
+	}
+	var attempts int64
+	if err := q.Get(ctx, &attempts, `SELECT COUNT(*) FROM (
+		SELECT DISTINCT repo_id, pr_number, head_sha FROM agent_pr_events
+		WHERE issue_id = ? AND kind IN ('ci', 'conflict') AND created_at > ?
+	) t`, is.ID, since); err != nil {
+		return err
+	}
+	if !sameHead && attempts >= p.AgentsCIAttempts {
 		limitKey := kind + ":" + eventKey
-		n, err := q.ExecN(ctx, `INSERT INTO agent_pr_events (issue_id, repo_id, pr_number, head_sha, kind, event_key, created_at)
-			VALUES (?, ?, ?, ?, 'limit', ?, ?) ON CONFLICT (repo_id, pr_number, head_sha, kind, event_key) DO NOTHING`,
-			is.ID, repoID, prNumber, headSHA, limitKey, now)
+		if err := q.Share(ctx, "runners", *setup.RunnerID); err != nil {
+			return err
+		}
+		var open []AgentJob
+		if err := q.Select(ctx, &open, jobSelect+`WHERE j.agent_id = ? AND j.issue_id = ? AND j.state IN ('queued', 'running', 'waiting') LIMIT 1`, agentID, is.ID); err != nil {
+			return err
+		}
+		var jobRef *string
+		if len(open) > 0 {
+			if err := q.Lock(ctx, "agent_jobs", open[0].ID); err != nil {
+				return err
+			}
+			live, err := loadJob(ctx, q, open[0].ID)
+			if err != nil {
+				return err
+			}
+			open[0] = live
+			jobRef = &open[0].ID
+			active := live.State == jobRunning || (live.State == jobQueued && live.HandedAt != nil)
+			queuedForOther := live.State == jobQueued && !oneOf(live.Reason, "ci", "conflict")
+			if active || queuedForOther || live.State == jobWaiting {
+				return q.Exec(ctx, `INSERT INTO agent_pr_events (issue_id, repo_id, pr_number, head_sha, kind, event_key, job_id, created_at)
+					VALUES (?, ?, ?, ?, 'limit', ?, ?, ?) ON CONFLICT (repo_id, pr_number, head_sha, kind, event_key) DO NOTHING`,
+					is.ID, repoID, prNumber, headSHA, limitKey, jobRef, now)
+			}
+		}
+		n, err := q.ExecN(ctx, `INSERT INTO agent_pr_events (issue_id, repo_id, pr_number, head_sha, kind, event_key, job_id, created_at)
+			VALUES (?, ?, ?, ?, 'limit', ?, ?, ?) ON CONFLICT (repo_id, pr_number, head_sha, kind, event_key) DO NOTHING`,
+			is.ID, repoID, prNumber, headSHA, limitKey, jobRef, now)
 		if err != nil || n == 0 {
 			return err
 		}
@@ -972,17 +1096,7 @@ func (s *Service) wakeAgentForPRIssue(ctx context.Context, q *store.Q, p Project
 			reasonLabel = "Merge conflict with the default branch"
 		}
 		detail := cutRunes(fmt.Sprintf("%s after %d/%d automatic attempts; waiting for a person", reasonLabel, attempts, p.AgentsCIAttempts), 300)
-		if err := q.Share(ctx, "runners", *setup.RunnerID); err != nil {
-			return err
-		}
-		var open []AgentJob
-		if err := q.Select(ctx, &open, jobSelect+`WHERE j.agent_id = ? AND j.issue_id = ? AND j.state IN ('queued', 'running', 'waiting') LIMIT 1`, agentID, is.ID); err != nil {
-			return err
-		}
 		if len(open) > 0 {
-			if err := q.Lock(ctx, "agent_jobs", open[0].ID); err != nil {
-				return err
-			}
 			if err := s.endJobRow(ctx, q, systemActor, open[0], jobWaiting, detail, false); err != nil {
 				return err
 			}
@@ -990,6 +1104,10 @@ func (s *Service) wakeAgentForPRIssue(ctx context.Context, q *store.Q, p Project
 			jobID := store.NewID()
 			if err := q.Insert(ctx, "agent_jobs", "id, agent_id, issue_id, project_id, runner_id, program, reason, state, attempt, detail, repo_id, branch, pr_number, head_sha, created_at",
 				jobID, agentID, is.ID, p.ID, setup.RunnerID, setup.Program, kind, jobWaiting, 0, detail, repoID, branch, prNumber, headSHA, now); err != nil {
+				return err
+			}
+			if err := q.Exec(ctx, `UPDATE agent_pr_events SET job_id = ? WHERE repo_id = ? AND pr_number = ? AND head_sha = ? AND kind = 'limit' AND event_key = ?`,
+				jobID, repoID, prNumber, headSHA, limitKey); err != nil {
 				return err
 			}
 			if err := s.publishJob(ctx, q, jobID, is.ID, p.ID, "job.changed", nil); err != nil {

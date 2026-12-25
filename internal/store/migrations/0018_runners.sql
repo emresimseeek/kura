@@ -133,6 +133,8 @@ ALTER TABLE agent_jobs ADD COLUMN head_sha TEXT NOT NULL DEFAULT '';
 ALTER TABLE agent_jobs ADD COLUMN pr_number BIGINT;
 ALTER TABLE agent_jobs ADD COLUMN merge_default BOOLEAN NOT NULL DEFAULT FALSE;
 ALTER TABLE agent_jobs ADD COLUMN prompt_extra TEXT NOT NULL DEFAULT '';
+ALTER TABLE agent_jobs ADD COLUMN wait_cause TEXT NOT NULL DEFAULT '';
+ALTER TABLE agent_jobs ADD COLUMN restarted_at BIGINT;
 
 CREATE TABLE agent_job_pushes (
   issue_id TEXT NOT NULL REFERENCES issues (id) ON DELETE CASCADE,

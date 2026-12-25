@@ -55,9 +55,10 @@ const (
 )
 
 const (
-	waitBlocker   = "Waiting for open blocker"
-	waitBacklog   = "Waiting in backlog"
-	waitIssueBusy = "Waiting for another job on this issue"
+	waitBlocker          = "Waiting for open blocker"
+	waitBacklog          = "Waiting in backlog"
+	waitIssueBusy        = "Waiting for another job on this issue"
+	waitCausePermissions = "permissions"
 )
 
 const (
@@ -312,6 +313,8 @@ type AgentJob struct {
 	PRNumber     *int64  `db:"pr_number" json:"-"`
 	MergeDefault bool    `db:"merge_default" json:"-"`
 	PromptExtra  string  `db:"prompt_extra" json:"-"`
+	WaitCause    string  `db:"wait_cause" json:"-"`
+	RestartedAt  *int64  `db:"restarted_at" json:"-"`
 
 	RunnerLastSeenAt *int64 `db:"runner_last_seen_at" json:"-"`
 	RunnerPausedAt   *int64 `db:"runner_paused_at" json:"-"`
@@ -319,7 +322,7 @@ type AgentJob struct {
 
 const jobSelect = `SELECT j.id, j.agent_id, j.issue_id, j.project_id, j.runner_id, j.program, j.reason, j.state,
 	j.attempt, j.interrupts, j.detail, j.key_id, j.handed_at, j.handed_seq, j.not_before, j.created_at, j.started_at, j.ended_at,
-	j.repo_id, j.branch, j.head_sha, j.pr_number, j.merge_default, j.prompt_extra,
+	j.repo_id, j.branch, j.head_sha, j.pr_number, j.merge_default, j.prompt_extra, j.wait_cause, j.restarted_at,
 	r.last_seen_at AS runner_last_seen_at, r.paused_at AS runner_paused_at
 	FROM agent_jobs j LEFT JOIN runners r ON r.id = j.runner_id `
 
@@ -937,8 +940,8 @@ func (s *Service) MessageJob(ctx context.Context, a Actor, id string, body strin
 			if err != nil {
 				return err
 			}
-			if err := q.Insert(ctx, "agent_jobs", "id, agent_id, issue_id, project_id, runner_id, program, reason, state, attempt, detail, created_at",
-				newID, *j.AgentID, is.ID, is.ProjectID, setup.RunnerID, setup.Program, "message", jobQueued, 0, waitDetail, now); err != nil {
+			if err := q.Insert(ctx, "agent_jobs", "id, agent_id, issue_id, project_id, runner_id, program, reason, state, attempt, detail, created_at, restarted_at",
+				newID, *j.AgentID, is.ID, is.ProjectID, setup.RunnerID, setup.Program, "message", jobQueued, 0, waitDetail, now, now); err != nil {
 				return orConflict(err, "Another job is already open for this agent on this issue")
 			}
 			if target, err = loadJob(ctx, q, newID); err != nil {
@@ -1017,6 +1020,36 @@ func (s *Service) RetryJob(ctx context.Context, a Actor, id string) (AgentJob, e
 		} else if len(missing) > 0 {
 			return out, errMissingPermissions(missing, permsURL)
 		}
+		err = s.DB.Tx(ctx, func(q *store.Q) error {
+			j, is, acc, err := s.lockJobIssue(ctx, q, a, id, canWrite)
+			if err != nil {
+				return err
+			}
+			if j.State != jobQueued || j.AgentID == nil {
+				return nil
+			}
+			setup, err := loadSetup(ctx, q, *j.AgentID)
+			if err != nil {
+				return nil
+			}
+			owner, err := agentOwner(ctx, q, *j.AgentID)
+			if err != nil {
+				return err
+			}
+			ok, err := mayStartAgentSetup(ctx, q, a, is.ProjectID, setup, owner, acc.Level)
+			if err != nil {
+				return err
+			}
+			if !ok {
+				return errForbidden
+			}
+			j.fill(s.clock().UnixMilli())
+			out = j
+			return nil
+		})
+		if err != nil || out.ID != "" {
+			return out, err
+		}
 	}
 	err := s.DB.Tx(ctx, func(q *store.Q) error {
 		j, is, acc, err := s.lockJobIssue(ctx, q, a, id, canWrite)
@@ -1080,9 +1113,9 @@ func (s *Service) RetryJob(ctx context.Context, a Actor, id string) (AgentJob, e
 			if err := s.revokeJobKey(ctx, q, a, deref(j.KeyID)); err != nil {
 				return err
 			}
-			if err := q.Exec(ctx, `UPDATE agent_jobs SET state = 'queued', reason = 'retry', runner_id = ?, program = ?, detail = ?,
-				handed_at = NULL, handed_seq = 0, not_before = NULL, started_at = NULL, ended_at = NULL, interrupts = 0 WHERE id = ?`,
-				setup.RunnerID, setup.Program, waitDetail, j.ID); err != nil {
+			if err := q.Exec(ctx, `UPDATE agent_jobs SET state = 'queued', wait_cause = '', reason = 'retry', runner_id = ?, program = ?, detail = ?,
+				handed_at = NULL, handed_seq = 0, not_before = NULL, started_at = NULL, ended_at = NULL, interrupts = 0, restarted_at = ? WHERE id = ?`,
+				setup.RunnerID, setup.Program, waitDetail, now, j.ID); err != nil {
 				return err
 			}
 		} else {
@@ -1098,8 +1131,8 @@ func (s *Service) RetryJob(ctx context.Context, a Actor, id string) (AgentJob, e
 			if err != nil {
 				return err
 			}
-			if err := q.Insert(ctx, "agent_jobs", "id, agent_id, issue_id, project_id, runner_id, program, reason, state, attempt, detail, created_at",
-				targetID, *j.AgentID, is.ID, is.ProjectID, setup.RunnerID, setup.Program, "retry", jobQueued, 0, waitDetail, now); err != nil {
+			if err := q.Insert(ctx, "agent_jobs", "id, agent_id, issue_id, project_id, runner_id, program, reason, state, attempt, detail, created_at, restarted_at",
+				targetID, *j.AgentID, is.ID, is.ProjectID, setup.RunnerID, setup.Program, "retry", jobQueued, 0, waitDetail, now, now); err != nil {
 				return orConflict(err, "Another job is already open for this agent on this issue")
 			}
 			// Carry over undelivered inputs left on the ended job.
@@ -1709,7 +1742,7 @@ func (s *Service) reconcileJob(ctx context.Context, ra RunnerActor, seq int64, r
 						return nil
 					}
 					// Confirm handoff: previous poll answer reached the runner.
-					if err := q.Exec(ctx, `UPDATE agent_jobs SET state = 'running', started_at = ?, detail = CASE WHEN detail IN (?, ?, ?) THEN '' ELSE detail END WHERE id = ?`,
+					if err := q.Exec(ctx, `UPDATE agent_jobs SET state = 'running', wait_cause = '', started_at = ?, detail = CASE WHEN detail IN (?, ?, ?) THEN '' ELSE detail END WHERE id = ?`,
 						now, waitBlocker, waitBacklog, waitIssueBusy, j.ID); err != nil {
 						return err
 					}
@@ -1758,7 +1791,7 @@ func (s *Service) reconcileJob(ctx context.Context, ra RunnerActor, seq int64, r
 					return err
 				}
 			} else {
-				if err := q.Exec(ctx, `UPDATE agent_jobs SET state = 'waiting', interrupts = interrupts + 1,
+				if err := q.Exec(ctx, `UPDATE agent_jobs SET state = 'waiting', wait_cause = '', interrupts = interrupts + 1,
 					detail = 'Interrupted twice', handed_at = NULL, handed_seq = 0 WHERE id = ?`, j.ID); err != nil {
 					return err
 				}
@@ -1900,7 +1933,7 @@ func (s *Service) handoffJob(ctx context.Context, ra RunnerActor, seq, now int64
 				if err := q.Exec(ctx, `UPDATE agent_jobs SET repo_id = ?, branch = ? WHERE id = ?`, optional(chosenRepoID), chosenBranch, j.ID); err != nil {
 					return err
 				}
-				if err := s.endJobRow(ctx, q, systemActor, j, jobWaiting, permissionWaitDetail(missing), false); err != nil {
+				if err := s.endJobRowCause(ctx, q, systemActor, j, jobWaiting, permissionWaitDetail(missing), waitCausePermissions, false); err != nil {
 					return err
 				}
 				return nil
@@ -2265,7 +2298,7 @@ func (s *Service) RunnerEnd(ctx context.Context, ra RunnerActor, jobID string, i
 				return err
 			}
 		case "signed_out":
-			if err := q.Exec(ctx, `UPDATE agent_jobs SET state = 'waiting', detail = ?, handed_at = NULL, handed_seq = 0, started_at = NULL WHERE id = ?`,
+			if err := q.Exec(ctx, `UPDATE agent_jobs SET state = 'waiting', wait_cause = '', detail = ?, handed_at = NULL, handed_seq = 0, started_at = NULL WHERE id = ?`,
 				firstNonEmpty(detail, "Program is signed out"), j.ID); err != nil {
 				return err
 			}
@@ -2339,8 +2372,12 @@ func (s *Service) followUpJob(ctx context.Context, q *store.Q, ra RunnerActor, e
 	if err != nil {
 		return err
 	}
-	if err := q.Insert(ctx, "agent_jobs", "id, agent_id, issue_id, project_id, runner_id, program, reason, state, attempt, detail, repo_id, branch, merge_default, created_at",
-		nextID, *ended.AgentID, ended.IssueID, ended.ProjectID, setup.RunnerID, setup.Program, reason, jobQueued, 0, waitDetail, ended.RepoID, ended.Branch, mergeDefault, now); err != nil {
+	var restartedAt *int64
+	if oneOf(reason, "assigned", "answered", "message") {
+		restartedAt = &now
+	}
+	if err := q.Insert(ctx, "agent_jobs", "id, agent_id, issue_id, project_id, runner_id, program, reason, state, attempt, detail, repo_id, branch, merge_default, created_at, restarted_at",
+		nextID, *ended.AgentID, ended.IssueID, ended.ProjectID, setup.RunnerID, setup.Program, reason, jobQueued, 0, waitDetail, ended.RepoID, ended.Branch, mergeDefault, now, restartedAt); err != nil {
 		if store.Conflict(err) {
 			return nil
 		}
@@ -2626,8 +2663,12 @@ func (s *Service) queueRunnerJobs(ctx context.Context, q *store.Q, notices []*no
 			if err != nil {
 				return err
 			}
-			if err := q.Insert(ctx, "agent_jobs", "id, agent_id, issue_id, project_id, runner_id, program, reason, state, attempt, detail, created_at",
-				jobID, agentID, is.ID, proj.ID, setup.RunnerID, setup.Program, reason, jobQueued, 0, waitDetail, now); err != nil {
+			var restartedAt *int64
+			if n.by.Kind == "human" && oneOf(reason, "assigned", "answered") {
+				restartedAt = &now
+			}
+			if err := q.Insert(ctx, "agent_jobs", "id, agent_id, issue_id, project_id, runner_id, program, reason, state, attempt, detail, created_at, restarted_at",
+				jobID, agentID, is.ID, proj.ID, setup.RunnerID, setup.Program, reason, jobQueued, 0, waitDetail, now, restartedAt); err != nil {
 				return err
 			}
 			if err := s.publishJob(ctx, q, jobID, is.ID, proj.ID, "job.changed", nil); err != nil {
@@ -2833,6 +2874,10 @@ func isOwnActiveJob(a Actor, j AgentJob) bool {
 }
 
 func (s *Service) endJobRow(ctx context.Context, q *store.Q, a Actor, j AgentJob, state, detail string, clearEnded bool) error {
+	return s.endJobRowCause(ctx, q, a, j, state, detail, "", clearEnded)
+}
+
+func (s *Service) endJobRowCause(ctx context.Context, q *store.Q, a Actor, j AgentJob, state, detail, waitCause string, clearEnded bool) error {
 	if err := s.revokeJobKey(ctx, q, a, deref(j.KeyID)); err != nil {
 		return err
 	}
@@ -2846,8 +2891,8 @@ func (s *Service) endJobRow(ctx context.Context, q *store.Q, a Actor, j AgentJob
 	if oneOf(state, jobDone, jobFailed, jobStopped, jobCanceled) && clearEnded {
 		endedAt = new(s.clock().UnixMilli())
 	}
-	if err := q.Exec(ctx, `UPDATE agent_jobs SET state = ?, detail = ?, handed_at = NULL, handed_seq = 0, ended_at = ? WHERE id = ?`,
-		state, cutRunes(detail, 300), endedAt, j.ID); err != nil {
+	if err := q.Exec(ctx, `UPDATE agent_jobs SET state = ?, detail = ?, wait_cause = ?, handed_at = NULL, handed_seq = 0, ended_at = ? WHERE id = ?`,
+		state, cutRunes(detail, 300), waitCause, endedAt, j.ID); err != nil {
 		return err
 	}
 	s.wakeRunners(q, deref(j.RunnerID))

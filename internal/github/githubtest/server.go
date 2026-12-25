@@ -490,9 +490,16 @@ func (f *Fake) asReader(r *http.Request, g *grant, repo *Repo, rest []string) an
 		list := []map[string]any{}
 		for _, s := range repo.checkSuites {
 			if s.headSHA == sha || s.headSHA == rest[1] {
+				count := 0
+				for _, cr := range repo.checkRuns {
+					if cr.suiteID == s.id {
+						count++
+					}
+				}
 				list = append(list, map[string]any{
 					"id": s.id, "head_sha": s.headSHA, "status": s.status, "conclusion": s.conclusion,
-					"app": map[string]any{"slug": s.appSlug},
+					"latest_check_runs_count": count,
+					"app":                     map[string]any{"slug": s.appSlug},
 				})
 			}
 		}

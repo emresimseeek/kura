@@ -280,6 +280,17 @@ type installed struct {
 	until   time.Time
 }
 
+// readSubset returns the subset of ReadPermissions covered by have.
+func readSubset(have map[string]string) map[string]string {
+	out := map[string]string{}
+	for name, level := range ReadPermissions {
+		if permissionCovers(have[name], level) {
+			out[name] = level
+		}
+	}
+	return out
+}
+
 func (i *installed) token(ctx context.Context) (string, error) {
 	i.mu.Lock()
 	defer i.mu.Unlock()
@@ -287,24 +298,43 @@ func (i *installed) token(ctx context.Context) (string, error) {
 	if i.current != "" && i.until.After(i.app.c.api.now().Add(5*time.Minute)) {
 		return i.current, nil
 	}
-	var out struct {
-		Token     string    `json:"token"`
-		ExpiresAt time.Time `json:"expires_at"`
+	mint := func(perms map[string]string) (string, time.Time, error) {
+		var out struct {
+			Token     string    `json:"token"`
+			ExpiresAt time.Time `json:"expires_at"`
+		}
+		// Reader tokens are always minted with strictly read-only permissions.
+		body := map[string]any{"permissions": perms}
+		_, err := i.app.c.do(ctx, http.MethodPost, "/app/installations/"+strconv.FormatInt(i.id, 10)+"/access_tokens", "", body, &out)
+		if KindOf(err) == Gone {
+			// Here it has only one meaning: the app is not installed any more.
+			return "", time.Time{}, &Error{Kind: SignIn, Status: http.StatusNotFound, Message: "the app is not installed"}
+		}
+		if err != nil {
+			return "", time.Time{}, err
+		}
+		if out.Token == "" {
+			return "", time.Time{}, down("the answer lacks the token")
+		}
+		return out.Token, out.ExpiresAt, nil
 	}
-	// Reader tokens are always minted with strictly read-only permissions.
-	body := map[string]any{"permissions": ReadPermissions}
-	_, err := i.app.c.do(ctx, http.MethodPost, "/app/installations/"+strconv.FormatInt(i.id, 10)+"/access_tokens", "", body, &out)
-	if KindOf(err) == Gone {
-		// Here it has only one meaning: the app is not installed any more.
-		return "", &Error{Kind: SignIn, Status: http.StatusNotFound, Message: "the app is not installed"}
+	tok, until, err := mint(ReadPermissions)
+	if err != nil {
+		var ge *Error
+		if errors.As(err, &ge) && ge.Kind == Refused && ge.Status == http.StatusUnprocessableEntity {
+			inst, instErr := i.app.Installation(ctx, i.id)
+			if instErr == nil {
+				subset := readSubset(inst.Permissions)
+				if len(subset) > 0 && len(subset) < len(ReadPermissions) {
+					tok, until, err = mint(subset)
+				}
+			}
+		}
 	}
 	if err != nil {
 		return "", err
 	}
-	if out.Token == "" {
-		return "", down("the answer lacks the token")
-	}
-	i.current, i.until = out.Token, out.ExpiresAt
+	i.current, i.until = tok, until
 	return i.current, nil
 }
 

@@ -151,3 +151,66 @@ func TestPullCreateFindAndJobLogRedirect(t *testing.T) {
 	_, err = actClient.JobLog(ctx, repo.Name(), jobID, 64)
 	kind(t, err, github.Gone)
 }
+
+func TestReaderTokenSubsetFallbackAndCheckSuiteRunCount(t *testing.T) {
+	f, ctx := githubtest.New(), t.Context()
+	repo := f.NewRepo("nova-works/rocket", true)
+	a := f.NewApp("nova-works")
+	instID := a.Install(repo)
+	app := must(f.API().App(a.ID(), a.ClientID(), a.Key()))(t)
+
+	// Missing checks/statuses/actions falls back once to the granted read-only subset.
+	subset := map[string]string{"metadata": "read", "contents": "read", "pull_requests": "read", "issues": "read"}
+	a.SetPermissions(subset)
+	f.Calls()
+	c := app.Client(instID)
+	repos := must(c.Repos(ctx))(t)
+	if len(repos) != 1 || repos[0].Name != repo.Name() {
+		t.Fatalf("unexpected repos: %+v", repos)
+	}
+	var tokenCalls, instCalls int
+	for _, call := range f.Calls() {
+		if strings.Contains(call, "/access_tokens") {
+			tokenCalls++
+		}
+		if strings.Contains(call, "/app/installations/") && !strings.Contains(call, "/access_tokens") {
+			instCalls++
+		}
+	}
+	if tokenCalls != 2 || instCalls != 1 {
+		t.Fatalf("expected 2 access_tokens and 1 installation call, got tokens=%d inst=%d", tokenCalls, instCalls)
+	}
+
+	// No granted read permissions never retries access_tokens with an empty permissions body.
+	a.SetPermissions(map[string]string{})
+	f.Calls()
+	_, err := app.Client(instID).Repos(ctx)
+	kind(t, err, github.Refused)
+	tokenCalls, instCalls = 0, 0
+	for _, call := range f.Calls() {
+		if strings.Contains(call, "/access_tokens") {
+			tokenCalls++
+		}
+		if strings.Contains(call, "/app/installations/") && !strings.Contains(call, "/access_tokens") {
+			instCalls++
+		}
+	}
+	if tokenCalls != 1 || instCalls != 1 {
+		t.Fatalf("expected 1 access_tokens and 1 installation call when no read perms granted, got tokens=%d inst=%d", tokenCalls, instCalls)
+	}
+
+	// CheckSuites exposes latest_check_runs_count.
+	a.SetPermissions(github.Permissions)
+	head := repo.BranchHead("main")
+	emptySuite := repo.AddCheckSuite(head, "queued", "")
+	runSuite := repo.AddCheckSuite(head, "completed", "success")
+	repo.AddCheckRun(runSuite, "test", "completed", "success", "")
+	suites := must(app.Client(instID).CheckSuites(ctx, repo.Name(), head))(t)
+	got := map[int64]int{}
+	for _, s := range suites {
+		got[s.ID] = s.LatestCheckRunsCount
+	}
+	if got[emptySuite] != 0 || got[runSuite] != 1 {
+		t.Fatalf("unexpected latest_check_runs_count: %+v", got)
+	}
+}
