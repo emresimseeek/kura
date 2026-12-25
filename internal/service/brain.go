@@ -1499,6 +1499,9 @@ func loadBrainScopeView(ctx context.Context, q *store.Q, agentID string, project
 }
 
 func (s *Service) BrainNote(ctx context.Context, a Actor, agentID, noteID string) (BrainNoteDetail, error) {
+	if a.UserID == "" {
+		return BrainNoteDetail{}, errSignIn
+	}
 	q := s.DB.Q()
 	var pg brainPage
 	err := q.Get(ctx, &pg, `SELECT id, agent_id, project_id, kind, title, body, revision, created_by, updated_by, created_at, updated_at, deleted_at

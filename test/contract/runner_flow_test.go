@@ -76,6 +76,7 @@ func TestRunnersAndBrain(t *testing.T) {
 		{"POST", "/issues/" + unknownID + "/review", obj{"verdict": "ok"}},
 		{"POST", "/issues/" + unknownID + "/accept", nil},
 		{"GET", project + "/error-sources", nil},
+		{"PUT", project + "/builds/order", obj{"task_ids": []string{}}},
 		{"POST", project + "/error-sources", obj{"name": "Prod"}},
 		{"PATCH", "/error-sources/" + unknownID, obj{"enabled": false}},
 		{"DELETE", "/error-sources/" + unknownID, nil},
