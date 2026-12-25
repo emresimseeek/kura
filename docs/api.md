@@ -1869,6 +1869,7 @@ Runners execute agents on external machines for a single owner. People endpoints
 | POST `/runners/{id}/worktrees/{key}/push` | `{branch?}` | RunnerWorktreeAction |
 | GET `/runners/{id}/builds` | — | AgentBuild[] |
 | GET `/projects/{id}/builds` | — | AgentBuild[] |
+| PUT `/projects/{id}/builds/order` | `{task_ids: string[]}` | string[] |
 | GET `/projects/{id}/env` | — | ProjectEnvVar[] |
 | PUT `/projects/{id}/env/{name}` | `{value}` | ProjectEnvVar |
 | DELETE `/projects/{id}/env/{name}` | — | 204 |

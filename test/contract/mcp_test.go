@@ -343,6 +343,8 @@ func (w *world) everyTool(t *testing.T, way string) {
 	news := objects(m.use(t, "list_notifications", obj{"kind": "assigned"})["notifications"])
 	same(t, "newest notification", str(news[0], "key"), two["key"])
 	m.refused(t, "session_required", "mark_notifications_read", obj{"all": true})
+	m.refused(t, "forbidden", "order_builds", obj{"project": key, "task_ids": []string{}})
+	m.refused(t, "forbidden", "propose_agent", obj{"project": key, "role": "Helper", "program": "codex"})
 	same(t, "standards", m.use(t, "get_project_standards", obj{"project": key})["enabled"], false)
 	activity := objects(m.use(t, "list_task_activity", obj{"task_id": ref})["activity"])
 	same(t, "oldest activity", []any{activity[len(activity)-1]["kind"], activity[len(activity)-1]["via"]}, []any{"issue.created", "mcp"})

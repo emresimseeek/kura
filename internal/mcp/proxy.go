@@ -69,7 +69,10 @@ func proxyEndpoint(ctx context.Context, endpoint, key, version string, noRedirec
 		Endpoint: endpoint, HTTPClient: httpClient, DisableStandaloneSSE: true,
 	}, nil)
 	if err != nil {
-		return fmt.Errorf("cannot reach MCP server: %w", err)
+		if noRedirect {
+			return fmt.Errorf("cannot reach MCP server: %w", err)
+		}
+		return fmt.Errorf("cannot reach Kura, check KURA_URL and KURA_API_KEY: %w", err)
 	}
 	defer session.Close()
 

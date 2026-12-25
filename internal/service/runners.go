@@ -1080,6 +1080,9 @@ func (s *Service) IssueJobs(ctx context.Context, a Actor, ref string) ([]AgentJo
 }
 
 func (s *Service) Job(ctx context.Context, a Actor, id string) (AgentJob, error) {
+	if a.UserID == "" {
+		return AgentJob{}, errSignIn
+	}
 	q := s.DB.Q()
 	var j AgentJob
 	if err := q.Get(ctx, &j, jobSelect+`WHERE j.id = ?`, id); err != nil {
@@ -1103,6 +1106,9 @@ func (s *Service) Job(ctx context.Context, a Actor, id string) (AgentJob, error)
 }
 
 func (s *Service) JobSteps(ctx context.Context, a Actor, id string, after int64) ([]JobStep, error) {
+	if a.UserID == "" {
+		return nil, errSignIn
+	}
 	q := s.DB.Q()
 	var ref struct {
 		IssueID   *string `db:"issue_id"`

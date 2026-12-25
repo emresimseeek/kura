@@ -407,6 +407,7 @@ var endpoints = []endpoint{
 	{method: "POST", path: "/runners/{id}/worktrees/{key}/push", area: open, answer: "RunnerWorktreeAction", flow: "TestRunnersAndBrain"},
 	{method: "GET", path: "/runners/{id}/builds", area: open, answer: "AgentBuild[]", flow: "TestRunnersAndBrain"},
 	{method: "GET", path: "/projects/{id}/builds", area: open, answer: "AgentBuild[]", flow: "TestRunnersAndBrain"},
+	{method: "PUT", path: "/projects/{id}/builds/order", area: open, answer: "string[]", flow: "TestRunnersAndBrain"},
 	{method: "GET", path: "/projects/{id}/env", area: open, answer: "ProjectEnvVar[]", flow: "TestRunnersAndBrain"},
 	{method: "PUT", path: "/projects/{id}/env/{name}", area: open, answer: "ProjectEnvVar", flow: "TestRunnersAndBrain"},
 	{method: "DELETE", path: "/projects/{id}/env/{name}", area: open, flow: "TestRunnersAndBrain"},
