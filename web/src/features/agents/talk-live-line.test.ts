@@ -117,7 +117,7 @@ describe("liveLineText", () => {
         now: 22_000,
         translate: t,
       }),
-    ).toBe("Runner is not responding.");
+    ).toBe("Runner away");
     expect(
       liveLineText({
         job: makeJob({ state: "running", started_at: 10_000 }),

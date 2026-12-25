@@ -1761,6 +1761,9 @@ func (s *Service) PostTalkMessage(ctx context.Context, a Actor, projectID, agent
 		if err := q.Insert(ctx, "agent_job_inputs", "id, job_id, kind, author_id, body, created_at", store.NewID(), target.ID, "message", a.UserID, msg, now); err != nil {
 			return err
 		}
+		if target.TalkTitle == "" {
+			target.TalkTitle = firstNonEmptyLine(msg, 160)
+		}
 		if err := s.publishJobTarget(ctx, q, target.ID, nil, &talkID, projectID, "job.changed", nil); err != nil {
 			return err
 		}

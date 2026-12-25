@@ -542,7 +542,7 @@ var fieldTypes = map[string]string{
 	"last_error": "string|null", "version": "string", "go_version": "string", "engine": "string",
 	"kind": "id", "field": "string|null", "old_value": "value", "new_value": "value", "token": "id", "secret": "id",
 
-	"is_admin": "boolean", "has_password": "boolean", "two_factor": "boolean", "current": "boolean",
+	"is_admin": "boolean", "has_password": "boolean", "has_setup": "boolean", "has_runner": "boolean", "tokens_today": "int", "two_factor": "boolean", "current": "boolean",
 	"sprints_enabled": "boolean", "agent_approval": "boolean", "release_auto": "boolean", "agent_quiet_minutes": "int",
 	"agent_take_back": "boolean", "agent_text": "string", "waits_for_person": "boolean", "required": "boolean", "watching": "boolean",
 	"is_shared": "boolean", "ok": "boolean", "configured": "boolean", "password": "boolean", "google": "boolean",

@@ -992,12 +992,12 @@ func TestTeamNodesStatusAndTokensToday(t *testing.T) {
 		ctx := t.Context()
 		f := e.runnerSetup("TeamLiveBox", worksForMembers)
 		e.sql(`UPDATE users SET time_zone = 'UTC' WHERE id = ?`, e.owner.UserID)
-		must(e.CreateTeamNode(ctx, e.owner, e.p.ID, TeamNodeInput{
+		leadNode := must(e.CreateTeamNode(ctx, e.owner, e.p.ID, TeamNodeInput{
 			Role: "Lead", AgentID: f.bot.UserID,
 		}))(t)
 		manual := e.agent(e.owner, "ManualBot")
 		must(e.CreateTeamNode(ctx, e.owner, e.p.ID, TeamNodeInput{
-			Role: "Manual", AgentID: manual.UserID,
+			Role: "Manual", AgentID: manual.UserID, ParentID: &leadNode.ID,
 		}))(t)
 
 		nowMs := f.now.UnixMilli()

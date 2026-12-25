@@ -882,6 +882,7 @@ func TestRunnerBotEmailAndRetry(t *testing.T) {
 		}))(t)
 		rt := &failingUsersTransport{base: fake.Client().Transport, fail: true}
 		e.HTTP = &http.Client{Transport: rt}
+		e.dropGitClient(accountID)
 		e.issue("Failed lookup job", IssueInput{AssigneeID: &f.bot.UserID})
 		rj4 := f.handoffOne("inst-1")
 		if rj4.Agent.GitEmail != "" {
@@ -915,11 +916,11 @@ func TestRunnerBotEmailAndRetry(t *testing.T) {
 		// Token account keeps empty email and makes no user lookup.
 		tokAcc := store.NewID()
 		now := fake.Now().UnixMilli()
-		e.sql(`UPDATE git_repos SET account_id = ? WHERE external_id = ?`, tokAcc, repo.ID())
-		e.sql(`DELETE FROM git_accounts WHERE id = ?`, accountID)
 		e.sql(`INSERT INTO git_accounts (id, workspace_id, kind, external_id, name, secret, state_at, created_at)
 			VALUES (?, ?, 'token', 99, 'tok-owner', ?, ?, ?)`,
 			tokAcc, e.ws.ID, e.sealGitKey(tokAcc, "github_pat_test"), now, now)
+		e.sql(`UPDATE git_repos SET account_id = ? WHERE external_id = ?`, tokAcc, repo.ID())
+		e.sql(`DELETE FROM git_accounts WHERE id = ?`, accountID)
 		fake.Calls()
 		e.issue("Token repo job", IssueInput{AssigneeID: &f.bot.UserID})
 		rj7 := f.handoffOne("inst-1")
