@@ -448,6 +448,7 @@ export const settings: Translation<typeof english> = {
   "workspaces.projects": "{count} proje",
   "workspaces.owners": "Sahipler: {names}",
   "workspaces.manage": "{name} üyeleri",
+  "workspaces.personOrAgent": "Kişi veya agent",
   "workspaces.addMember": "Üye ekle",
   "workspaces.empty": "Workspace yok",
   "audit.empty": "Kayıt yok",

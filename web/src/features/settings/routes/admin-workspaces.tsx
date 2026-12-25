@@ -114,10 +114,13 @@ function MemberList({ workspace }: { workspace: AdminWorkspaceDetail }) {
   const [userId, setUserId] = useState("");
   const [role, setRole] = useState<WorkspaceRole>("member");
   const [removing, setRemoving] = useState<{ id: string; name: string } | null>(null);
+  // The names of an agent's programs come along with the agent.
   const others = users.filter(
     (user) =>
-      user.kind === "human" && !workspace.members.some((member) => member.user.id === user.id),
+      user.program_of === null && !workspace.members.some((member) => member.user.id === user.id),
   );
+  const kind = others.find((user) => user.id === userId)?.kind;
+  const roles = roleOptions(kind);
 
   return (
     <div className="grid grid-cols-1 gap-6">
@@ -160,18 +163,24 @@ function MemberList({ workspace }: { workspace: AdminWorkspaceDetail }) {
         disabled={!userId}
       >
         <SelectField
-          label={t("settings.access.person")}
+          label={t("settings.workspaces.personOrAgent")}
           value={userId}
-          onChange={setUserId}
+          onChange={(next) => {
+            setUserId(next);
+            if (others.find((user) => user.id === next)?.kind === "agent") setRole("member");
+          }}
           options={[
             { value: "", label: t("common.none") },
-            ...others.map((user) => ({ value: user.id, label: user.name })),
+            ...others.map((user) => ({
+              value: user.id,
+              label: user.kind === "agent" ? `${user.name} · ${t("common.agent")}` : user.name,
+            })),
           ]}
         />
         <SelectField
           label={t("settings.role")}
           value={role}
-          options={roleOptions()}
+          options={roles}
           onChange={(next) => setRole(next as WorkspaceRole)}
         />
       </Form>

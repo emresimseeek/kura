@@ -451,6 +451,7 @@ export const settings = {
   "workspaces.projects": { one: "{count} project", other: "{count} projects" },
   "workspaces.owners": "Owners: {names}",
   "workspaces.manage": "Members of {name}",
+  "workspaces.personOrAgent": "Person or agent",
   "workspaces.addMember": "Add member",
   "workspaces.empty": "No workspaces",
   "audit.empty": "No entries",

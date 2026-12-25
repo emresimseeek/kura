@@ -56,6 +56,7 @@ now also works on Windows and on your own computer. To upgrade, make a backup, s
 
 ### Fixed
 
+- Administrators can add an agent to another workspace, so that its issues stay with it when a project moves there.
 - `WebSearch` and `WebFetch` are now explicitly allowed for Claude Code when the project internet level permits them.
 - `kura runner pair` says when a proxy, CDN or firewall in front of Kura refused the request, instead of only `server answered 403`.
 - Failed CI prompts now extract the failed step and error lines instead of trailing service container logs, capped at 8 KB.
