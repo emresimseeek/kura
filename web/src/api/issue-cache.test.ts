@@ -112,7 +112,7 @@ describe("placeInList", () => {
     expect(placeInList(cut, sorted, { ...p1, priority: "low" }, true)).toBeUndefined();
     // Moving above the first item of an offset slice could cross the lower boundary.
     expect(
-      placeInList(cut, { ...sorted, offset: 3 }, { ...p2, priority: "urgent" }, true),
+      placeInList(cut, { ...sorted, offset: 3 }, { ...p2, priority: "urgent", rank: "0" }, true),
     ).toBeUndefined();
     // Missing project rank across projects asks the server.
     const other = issueIn("todo", { id: "4", project_id: "other", priority: "high", rank: "a" });

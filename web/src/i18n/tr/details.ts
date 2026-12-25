@@ -211,6 +211,11 @@ export const details: Record<string, string> = {
     "Agent webhook'u yalnızca agent.assigned, agent.stopped, comment.created ve mentioned olaylarını bildirebilir",
   "A webhook needs a name and a URL": "Webhook'un adı ve URL'si olmalı",
   "There is no such workspace": "Böyle bir workspace yok",
+  "Say which project": "Hangi proje olduğunu belirt",
+  "There is no project {x}. Available: none": "{x} adlı bir proje yok. Mevcut: yok",
+  "There is no project {x}. Available: {x}": "{x} adlı bir proje yok. Mevcut: {x}",
+  "Several match the project {x}. Use an ID: {x}, {x}":
+    "{x} projesine birden fazla sonuç uyuyor. Bir ID kullan: {x}, {x}",
   "The project is not in this workspace": "Proje bu workspace'te yok",
   "The agent is not in this workspace": "Agent bu workspace'te yok",
 
