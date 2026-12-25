@@ -364,7 +364,8 @@ export const agents = {
   "project.found.backlogHint": "Unrelated issues stay unassigned in backlog until planned.",
   "project.found.todoHint": "Complete issues are queued for the same agent after assigned work.",
   "project.build": "Build and test",
-  "project.buildHint": "Allows runners to build and test in this project.",
+  "project.buildHint":
+    "Allows runners to build and test in this project. Builds can always reach the internet, whatever the agents may.",
   "project.buildNoWorker": "No runner in this project has a connected build worker.",
   "project.buildMinutes": "Build time limit (minutes)",
   "project.buildSetup": "Setup command",

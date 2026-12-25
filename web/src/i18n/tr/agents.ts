@@ -373,7 +373,8 @@ export const agents: Translation<typeof english> = {
   "project.found.backlogHint": "İlgisiz issue'lar planlanana kadar backlog'da atanmadan kalır.",
   "project.found.todoHint": "Tam issue'lar atanan işten sonra aynı agent için sıraya girer.",
   "project.build": "Build ve test",
-  "project.buildHint": "Runner'ların bu projede build ve test çalıştırmasına izin verir.",
+  "project.buildHint":
+    "Runner'ların bu projede build ve test çalıştırmasına izin verir. Build'ler, agent'ların izni ne olursa olsun her zaman internet'e erişebilir.",
   "project.buildNoWorker": "Bu projedeki hiçbir runner'da bağlı build worker yok.",
   "project.buildMinutes": "Build süre limiti (dakika)",
   "project.buildSetup": "Setup komutu",
