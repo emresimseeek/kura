@@ -10,6 +10,7 @@ import (
 const (
 	textFlushBytes        = 4000
 	defaultTextFlushDelay = 2 * time.Second
+	maxLastMessagesBytes  = 4096
 )
 
 // textChunk is a scrubbed piece of text ready to be recorded as one step.
@@ -28,19 +29,20 @@ type textJoiner struct {
 	flushDelay time.Duration
 	now        func() time.Time
 
-	buf         string
-	title       string
-	startedAt   time.Time
-	hasMsg      bool
-	msgScrub    strings.Builder // accumulates scrubbed text for the current whole message
-	timer       *time.Timer
-	timerCh     <-chan time.Time
-	turnText    string
-	mu          sync.Mutex
-	lastAnswer  string
-	beforeTool  string
-	afterTool   string
-	closingTurn bool
+	buf            string
+	title          string
+	startedAt      time.Time
+	hasMsg         bool
+	msgScrub       strings.Builder // accumulates scrubbed text for the current whole message
+	timer          *time.Timer
+	timerCh        <-chan time.Time
+	turnText       string
+	mu             sync.Mutex
+	lastAnswer     string
+	recentMessages string
+	beforeTool     string
+	afterTool      string
+	closingTurn    bool
 }
 
 func newTextJoiner(red *redactor, flushDelay time.Duration, now func() time.Time) *textJoiner {
@@ -142,6 +144,10 @@ func (tj *textJoiner) FlushAll() []textChunk {
 		ans := tailUTF8(tj.turnText, 16<<10)
 		tj.mu.Lock()
 		tj.lastAnswer = ans
+		if tj.recentMessages != "" {
+			tj.recentMessages += "\n\n"
+		}
+		tj.recentMessages = tailUTF8(tj.recentMessages+msg, maxLastMessagesBytes)
 		if !tj.closingTurn {
 			if tj.afterTool != "" {
 				tj.afterTool += "\n\n"
@@ -193,6 +199,13 @@ func (tj *textJoiner) LastAnswer() string {
 	tj.mu.Lock()
 	defer tj.mu.Unlock()
 	return tj.lastAnswer
+}
+
+// RecentMessages returns the trailing scrubbed messages from the current job, bounded to 4 KB.
+func (tj *textJoiner) RecentMessages() string {
+	tj.mu.Lock()
+	defer tj.mu.Unlock()
+	return tj.recentMessages
 }
 
 // MarkTool remembers non-empty text written before this tool call and starts a

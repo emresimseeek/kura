@@ -53,7 +53,14 @@ import {
   type StepDisplayRow,
   toolKind,
 } from "./run-steps";
-import { jobReasonLabel, jobStateLabel, jobStateTone, jobWaitText, StatusDot } from "./status";
+import {
+  jobReasonLabel,
+  jobStateLabel,
+  jobStateTone,
+  jobWaitText,
+  programDisplayName,
+  StatusDot,
+} from "./status";
 import { toolIcons } from "./tool-icons";
 import { AllowPathDialog, ChooseRepoDialog, FreshRetryDialog } from "./wait-cause-actions";
 
@@ -297,7 +304,11 @@ export function RunView({
     if (!isWide) setDetailOpen(true);
   };
 
-  const modelEffort = [activeJob.model, activeJob.effort ? formatEffortLabel(activeJob.effort) : ""]
+  const modelEffort = [
+    activeJob.program ? programDisplayName(activeJob.program) : "",
+    activeJob.model,
+    activeJob.effort ? formatEffortLabel(activeJob.effort) : "",
+  ]
     .filter(Boolean)
     .join(" · ");
 
@@ -665,6 +676,11 @@ export function RunView({
                             jobWaitText(job) ||
                             t("agents.run.titleFallback")}
                         </span>
+                        {job.program && (
+                          <span className="shrink-0 text-muted-foreground max-sm:hidden">
+                            {programDisplayName(job.program)}
+                          </span>
+                        )}
                         <span className="shrink-0 text-muted-foreground">
                           {t(`agents.state.${job.state}`)}
                         </span>

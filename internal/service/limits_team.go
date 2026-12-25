@@ -254,7 +254,8 @@ func projectZone(ctx context.Context, q *store.Q, projectID string) (*time.Locat
 	return location(z), nil
 }
 
-// jobCountedTokens returns fresh input + cache writes + output across all attempts of jobID.
+// jobCountedTokens returns fresh input + cache writes + output across all attempts of jobID,
+// also those with another program.
 // Cached reads are stored separately and not counted against limits.
 func jobCountedTokens(ctx context.Context, q *store.Q, jobID string) (int64, error) {
 	var n int64
@@ -1859,44 +1860,56 @@ func (s *Service) checkCanStartTalk(ctx context.Context, q *store.Q, setup Agent
 // Agent proposals (KUR-130)
 
 type AgentProposal struct {
-	ID              string  `db:"id" json:"id"`
-	ProjectID       string  `db:"project_id" json:"project_id"`
-	ProposedBy      *string `db:"proposed_by" json:"proposed_by"`
-	Role            string  `db:"role" json:"role"`
-	Program         string  `db:"program" json:"program" enum:"claude code,codex,antigravity,opencode"`
-	Model           string  `db:"model" json:"model"`
-	Effort          string  `db:"effort" json:"effort"`
-	Instructions    string  `db:"instructions" json:"instructions"`
-	Reason          string  `db:"reason" json:"reason"`
-	State           string  `db:"state" json:"state" enum:"open,accepted,refused"`
-	DecidedBy       *string `db:"decided_by" json:"decided_by"`
-	DecidedAt       *int64  `db:"decided_at" json:"decided_at"`
-	NodeID          *string `db:"node_id" json:"node_id"`
-	AgentID         *string `db:"agent_id" json:"agent_id"`
-	CreatedAt       int64   `db:"created_at" json:"created_at"`
-	ProposedOwnerID string  `db:"proposed_owner_id" json:"-"`
-	AgentOwnerID    string  `db:"agent_owner_id" json:"-"`
+	ID                string  `db:"id" json:"id"`
+	ProjectID         string  `db:"project_id" json:"project_id"`
+	ProposedBy        *string `db:"proposed_by" json:"proposed_by"`
+	Role              string  `db:"role" json:"role"`
+	Program           string  `db:"program" json:"program" enum:"claude code,codex,antigravity,opencode"`
+	Model             string  `db:"model" json:"model"`
+	Effort            string  `db:"effort" json:"effort"`
+	FallbackProgram   string  `db:"fallback_program" json:"fallback_program"`
+	FallbackModel     string  `db:"fallback_model" json:"fallback_model"`
+	FallbackEffort    string  `db:"fallback_effort" json:"fallback_effort"`
+	FallbackSignedOut bool    `db:"fallback_signed_out" json:"fallback_signed_out"`
+	Instructions      string  `db:"instructions" json:"instructions"`
+	Reason            string  `db:"reason" json:"reason"`
+	State             string  `db:"state" json:"state" enum:"open,accepted,refused"`
+	DecidedBy         *string `db:"decided_by" json:"decided_by"`
+	DecidedAt         *int64  `db:"decided_at" json:"decided_at"`
+	NodeID            *string `db:"node_id" json:"node_id"`
+	AgentID           *string `db:"agent_id" json:"agent_id"`
+	CreatedAt         int64   `db:"created_at" json:"created_at"`
+	ProposedOwnerID   string  `db:"proposed_owner_id" json:"-"`
+	AgentOwnerID      string  `db:"agent_owner_id" json:"-"`
 }
 
 type AgentProposalInput struct {
-	Project      string `json:"project"`
-	Role         string `json:"role"`
-	Program      string `json:"program" enum:"claude code,codex,antigravity,opencode"`
-	Model        string `json:"model,omitempty"`
-	Effort       string `json:"effort,omitempty"`
-	Instructions string `json:"instructions,omitempty"`
-	Reason       string `json:"reason,omitempty"`
+	Project           string `json:"project"`
+	Role              string `json:"role"`
+	Program           string `json:"program" enum:"claude code,codex,antigravity,opencode"`
+	Model             string `json:"model,omitempty"`
+	Effort            string `json:"effort,omitempty"`
+	FallbackProgram   string `json:"fallback_program,omitempty" enum:",claude code,codex,antigravity,opencode"`
+	FallbackModel     string `json:"fallback_model,omitempty"`
+	FallbackEffort    string `json:"fallback_effort,omitempty"`
+	FallbackSignedOut bool   `json:"fallback_signed_out,omitempty"`
+	Instructions      string `json:"instructions,omitempty"`
+	Reason            string `json:"reason,omitempty"`
 }
 
 type AcceptProposalInput struct {
-	RunnerID     *string `json:"runner_id,omitempty"`
-	Name         *string `json:"name,omitempty"`
-	WorksFor     string  `json:"works_for,omitempty" enum:"owner,managers,members"`
-	AtOnce       int64   `json:"at_once,omitempty"`
-	MaxMinutes   int64   `json:"max_minutes,omitempty"`
-	MaxJobTokens *int64  `json:"max_job_tokens,omitempty"`
-	MaxDayTokens *int64  `json:"max_day_tokens,omitempty"`
-	Enabled      *bool   `json:"enabled,omitempty"`
+	RunnerID          *string `json:"runner_id,omitempty"`
+	Name              *string `json:"name,omitempty"`
+	FallbackProgram   *string `json:"fallback_program,omitempty" enum:",claude code,codex,antigravity,opencode"`
+	FallbackModel     *string `json:"fallback_model,omitempty"`
+	FallbackEffort    *string `json:"fallback_effort,omitempty"`
+	FallbackSignedOut *bool   `json:"fallback_signed_out,omitempty"`
+	WorksFor          string  `json:"works_for,omitempty" enum:"owner,managers,members"`
+	AtOnce            int64   `json:"at_once,omitempty"`
+	MaxMinutes        int64   `json:"max_minutes,omitempty"`
+	MaxJobTokens      *int64  `json:"max_job_tokens,omitempty"`
+	MaxDayTokens      *int64  `json:"max_day_tokens,omitempty"`
+	Enabled           *bool   `json:"enabled,omitempty"`
 }
 
 type AcceptedProposal struct {
@@ -1906,7 +1919,7 @@ type AcceptedProposal struct {
 	Node     TeamNode      `json:"node"`
 }
 
-const proposalSelect = `SELECT pr.id, pr.project_id, pr.proposed_by, pr.role, pr.program, pr.model, pr.effort, pr.instructions, pr.reason,
+const proposalSelect = `SELECT pr.id, pr.project_id, pr.proposed_by, pr.role, pr.program, pr.model, pr.effort, pr.fallback_program, pr.fallback_model, pr.fallback_effort, pr.fallback_signed_out, pr.instructions, pr.reason,
 	pr.state, pr.decided_by, pr.decided_at, pr.node_id, pr.agent_id, pr.created_at,
 	COALESCE(up.owner_id, '') AS proposed_owner_id, COALESCE(ua.owner_id, '') AS agent_owner_id
 	FROM agent_proposals pr
@@ -1942,6 +1955,10 @@ func (s *Service) ProposeAgent(ctx context.Context, a Actor, projectID string, i
 		return out, err
 	}
 	effort, err := line("Effort", in.Effort, 0, 40)
+	if err != nil {
+		return out, err
+	}
+	fallbackProgram, fallbackModel, fallbackEffort, fallbackSignedOut, err := cleanFallbackFields(program, model, in.FallbackProgram, in.FallbackModel, in.FallbackEffort, in.FallbackSignedOut)
 	if err != nil {
 		return out, err
 	}
@@ -1983,8 +2000,8 @@ func (s *Service) ProposeAgent(ctx context.Context, a Actor, projectID string, i
 			return fail(http.StatusConflict, "wrong_state", "This project already has 5 open agent proposals")
 		}
 		id, now := store.NewID(), s.clock().UnixMilli()
-		if err := q.Insert(ctx, "agent_proposals", "id, project_id, proposed_by, role, program, model, effort, instructions, reason, state, created_at",
-			id, projectID, callerMain, role, program, model, effort, instructions, reason, "open", now); err != nil {
+		if err := q.Insert(ctx, "agent_proposals", "id, project_id, proposed_by, role, program, model, effort, fallback_program, fallback_model, fallback_effort, fallback_signed_out, instructions, reason, state, created_at",
+			id, projectID, callerMain, role, program, model, effort, fallbackProgram, fallbackModel, fallbackEffort, fallbackSignedOut, instructions, reason, "open", now); err != nil {
 			return err
 		}
 		out, err = loadProposal(ctx, q, id)
@@ -2130,10 +2147,27 @@ func (s *Service) AcceptAgentProposal(ctx context.Context, a Actor, projectID, p
 				return err
 			}
 		}
+		rawFBProg, rawFBModel, rawFBEffort, rawFBSignedOut := prop.FallbackProgram, prop.FallbackModel, prop.FallbackEffort, prop.FallbackSignedOut
+		if in.FallbackProgram != nil {
+			rawFBProg = *in.FallbackProgram
+		}
+		if in.FallbackModel != nil {
+			rawFBModel = *in.FallbackModel
+		}
+		if in.FallbackEffort != nil {
+			rawFBEffort = *in.FallbackEffort
+		}
+		if in.FallbackSignedOut != nil {
+			rawFBSignedOut = *in.FallbackSignedOut
+		}
+		fbProg, fbModel, fbEffort, fbSignedOut, err := cleanFallbackFields(prop.Program, prop.Model, rawFBProg, rawFBModel, rawFBEffort, rawFBSignedOut)
+		if err != nil {
+			return err
+		}
 		wakes := defaultWakes()
 		if err := q.Insert(ctx, "agent_setups",
-			"agent_id, runner_id, program, model, effort, instructions, wakes, works_for, at_once, max_minutes, max_job_tokens, max_day_tokens, git_name, git_email, enabled",
-			agentID, runnerID, prop.Program, prop.Model, prop.Effort, prop.Instructions, toJSON(wakes), worksFor, atOnce, maxMinutes, maxJobTokens, maxDayTokens, "", "", enabled); err != nil {
+			"agent_id, runner_id, program, model, effort, fallback_program, fallback_model, fallback_effort, fallback_signed_out, instructions, wakes, works_for, at_once, max_minutes, max_job_tokens, max_day_tokens, git_name, git_email, enabled",
+			agentID, runnerID, prop.Program, prop.Model, prop.Effort, fbProg, fbModel, fbEffort, fbSignedOut, prop.Instructions, toJSON(wakes), worksFor, atOnce, maxMinutes, maxJobTokens, maxDayTokens, "", "", enabled); err != nil {
 			return err
 		}
 		var rootID string
@@ -2168,6 +2202,7 @@ func (s *Service) AcceptAgentProposal(ctx context.Context, a Actor, projectID, p
 		}
 		setup := AgentSetup{
 			AgentID: agentID, RunnerID: &runnerID, Program: prop.Program, Model: prop.Model, Effort: prop.Effort,
+			FallbackProgram: fbProg, FallbackModel: fbModel, FallbackEffort: fbEffort, FallbackSignedOut: fbSignedOut,
 			Instructions: prop.Instructions, Wakes: wakes, WorksFor: worksFor, AtOnce: atOnce, MaxMinutes: maxMinutes,
 			MaxJobTokens: maxJobTokens, MaxDayTokens: maxDayTokens, Enabled: enabled,
 		}

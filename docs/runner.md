@@ -239,6 +239,8 @@ Alternatively, skip copying `runner.json`, delete the old runner in Kura, and pa
 - Separate bridge networks block container-to-container traffic between people on default Docker networking.
 - Hard `SIGKILL` leaves no orphaned agent processes once the container stops.
 
+When the server decides to fall back to another program on the same runner after `limit` or `signed_out`, the runner sends up to 4 KB of scrubbed trailing messages (`last_messages`) in `/runner/jobs/{id}/end`, leaves the worktree and any unpushed commits in place, and runs the next attempt of the same job in a fresh session in that same worktree. The runner itself never chooses a fallback program.
+
 ### What the container does not protect from
 
 - The server administrator (root on the host) can read every volume, including `runner.json` and every program's sign-in files.

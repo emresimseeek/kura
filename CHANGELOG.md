@@ -33,6 +33,8 @@ All notable changes are listed here. The format follows
 - Runners show system, version, status, away time, and container or own computer; jobs waiting on an away runner say so on the issue.
 - Added [docs/runner-home.md](docs/runner-home.md) for installing, pairing, signing in, and starting a runner on your own computer.
 - Agents can start their app and inspect rendered screens in the builder container with headless Chromium, and post pictures on the issue.
+- Agents can configure a second program/model/effort on the same owner's runner to continue at provider limits (and optionally on sign-out).
+  Issues, talks, runs, and lists show the program that worked, with one quiet line on the issue when it changes.
 
 ### Changed
 
@@ -50,6 +52,7 @@ All notable changes are listed here. The format follows
 - Brain changes from a job that received a failed CI check log wait for owner approval.
 - Cleaning a worktree also removes Claude Code, Codex, and Antigravity transcripts without touching sign-in files (OpenCode stays shared).
 - When Kura's MCP tools are unreachable, a runner job fails with a clear message and pushes nothing instead of running from the title.
+- A review stays read-only when its job goes on after a usage limit, an interruption or a move to another runner.
 
 ## [2.1.1] - 2026-12-25
 

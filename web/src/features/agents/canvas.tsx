@@ -384,7 +384,7 @@ export function TeamCanvas({
                   "z-20 cursor-grabbing opacity-90 shadow-[0_14px_30px_rgb(0_0_0/0.24)]",
               )}
             >
-              <ProgramTile program={node.effective_program} size={40} />
+              <ProgramTile program={status.job?.program || node.effective_program} size={40} />
               <div className="min-w-0 flex-1">
                 <div className="truncate font-semibold text-[15px] leading-5">{node.role}</div>
                 <div className="mt-0.5 flex items-center gap-2 text-muted-foreground text-[13px] leading-[18px]">
@@ -507,7 +507,7 @@ function FloatingTalkCard({
       )}
     >
       <div className="flex items-center gap-2.5 px-3 pt-2 pb-1 pr-1.5">
-        <ProgramTile program={node.effective_program} size={24} />
+        <ProgramTile program={activeJob?.program || node.effective_program} size={24} />
         <span className="min-w-0 flex-1 truncate font-semibold text-sm">{node.role}</span>
         <IconButton
           label={t("agents.talk.expand")}

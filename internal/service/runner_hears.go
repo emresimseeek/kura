@@ -336,25 +336,45 @@ func resetProgramAfterSuccess(ctx context.Context, q *store.Q, runnerID, program
 		WHERE runner_id = ? AND program = ?`, now, runnerID, program)
 }
 
-func (s *Service) clearProgramWaitJobs(ctx context.Context, q *store.Q, runnerID, program string) error {
+func (s *Service) clearProgramWaitJobs(ctx context.Context, q *store.Q, runnerID, program string, fallbackReady bool) error {
 	var jobs []struct {
 		ID        string  `db:"id"`
 		IssueID   *string `db:"issue_id"`
 		TalkID    *string `db:"talk_id"`
 		ProjectID string  `db:"project_id"`
 	}
-	if err := q.Select(ctx, &jobs, `SELECT id, issue_id, talk_id, project_id FROM agent_jobs
-		WHERE runner_id = ? AND program = ? AND state = 'queued' AND wait_cause IN (?, ?)`,
-		runnerID, program, waitCauseSignedOut, waitCauseProgramMissing); err != nil {
-		return err
+	if fallbackReady {
+		if err := q.Select(ctx, &jobs, `SELECT id, issue_id, talk_id, project_id FROM agent_jobs
+			WHERE runner_id = ? AND state = 'queued' AND (
+				(program = ? AND wait_cause IN (?, ?))
+				OR (wait_cause IN (?, ?, ?) AND EXISTS (
+					SELECT 1 FROM agent_setups st WHERE st.agent_id = agent_jobs.agent_id AND st.fallback_program = ?
+				))
+			)`,
+			runnerID, program, waitCauseSignedOut, waitCauseProgramMissing, waitCauseSignedOut, waitCauseProgramMissing, waitCauseLimit, program); err != nil {
+			return err
+		}
+	} else {
+		if err := q.Select(ctx, &jobs, `SELECT id, issue_id, talk_id, project_id FROM agent_jobs
+			WHERE runner_id = ? AND state = 'queued' AND wait_cause IN (?, ?) AND (
+				program = ? OR EXISTS (
+					SELECT 1 FROM agent_setups st WHERE st.agent_id = agent_jobs.agent_id AND st.fallback_program = ?
+				)
+			)`,
+			runnerID, waitCauseSignedOut, waitCauseProgramMissing, program, program); err != nil {
+			return err
+		}
 	}
 	for _, j := range jobs {
-		if err := q.Exec(ctx, `UPDATE agent_jobs SET detail = '', wait_cause = '' WHERE id = ?`, j.ID); err != nil {
+		if err := q.Exec(ctx, `UPDATE agent_jobs SET detail = '', wait_cause = '', not_before = NULL WHERE id = ?`, j.ID); err != nil {
 			return err
 		}
 		if err := s.publishJobTarget(ctx, q, j.ID, j.IssueID, j.TalkID, j.ProjectID, "job.changed", nil); err != nil {
 			return err
 		}
+	}
+	if len(jobs) > 0 {
+		s.wakeRunners(q, runnerID)
 	}
 	return nil
 }
@@ -376,7 +396,7 @@ func (s *Service) allowSignedInProgram(ctx context.Context, q *store.Q, runnerID
 	if err != nil || st.SignedOut {
 		return err
 	}
-	return s.clearProgramWaitJobs(ctx, q, runnerID, program)
+	return s.clearProgramWaitJobs(ctx, q, runnerID, program, n > 0)
 }
 
 func (s *Service) clearSandboxWaitJobs(ctx context.Context, q *store.Q, runnerID, program string) error {
@@ -387,8 +407,12 @@ func (s *Service) clearSandboxWaitJobs(ctx context.Context, q *store.Q, runnerID
 		ProjectID string  `db:"project_id"`
 	}
 	if err := q.Select(ctx, &jobs, `SELECT id, issue_id, talk_id, project_id FROM agent_jobs
-		WHERE runner_id = ? AND program = ? AND state = 'queued' AND wait_cause = ?`,
-		runnerID, program, waitCauseSandbox); err != nil {
+		WHERE runner_id = ? AND state = 'queued' AND wait_cause = ? AND (
+			program = ? OR EXISTS (
+				SELECT 1 FROM agent_setups st WHERE st.agent_id = agent_jobs.agent_id AND st.fallback_program = ?
+			)
+		)`,
+		runnerID, waitCauseSandbox, program, program); err != nil {
 		return err
 	}
 	for _, j := range jobs {
@@ -415,9 +439,16 @@ func (s *Service) syncRunnerPollHealth(ctx context.Context, q *store.Q, prev Run
 				continue
 			}
 			if p.Version != "" && p.SignedIn {
+				prevProg := prev.Programs[name]
+				justInstalled := prevProg.Version == ""
 				// The notice counts as told until a job of this program succeeds.
 				if err := s.allowSignedInProgram(ctx, q, prev.ID, name, now); err != nil {
 					return err
+				}
+				if justInstalled {
+					if err := s.clearProgramWaitJobs(ctx, q, prev.ID, name, true); err != nil {
+						return err
+					}
 				}
 				if p.SandboxOK == nil || *p.SandboxOK {
 					if err := s.clearSandboxWaitJobs(ctx, q, prev.ID, name); err != nil {
@@ -473,14 +504,30 @@ func earliestProgramLimitWake(ctx context.Context, q *store.Q, runnerID string, 
 	var earliest *int64
 	if err := q.Get(ctx, &earliest, `SELECT MIN(ps.limit_until) FROM runner_program_states ps
 		WHERE ps.runner_id = ? AND ps.limit_until > ?
-			AND EXISTS (SELECT 1 FROM agent_jobs j WHERE j.runner_id = ps.runner_id AND j.state = 'queued' AND j.program = ps.program)`,
+			AND EXISTS (SELECT 1 FROM agent_jobs j
+				LEFT JOIN agent_setups st ON st.agent_id = j.agent_id
+				WHERE j.runner_id = ps.runner_id AND j.state = 'queued' AND (j.program = ps.program OR st.fallback_program = ps.program))`,
 		runnerID, now); err != nil {
 		return 0, err
 	}
-	if earliest == nil {
-		return 0, nil
+	var modelEarliest *int64
+	if err := q.Get(ctx, &modelEarliest, `SELECT MIN(ml.limit_until) FROM runner_model_limits ml
+		WHERE ml.runner_id = ? AND ml.limit_until > ?
+			AND EXISTS (SELECT 1 FROM agent_jobs j
+				LEFT JOIN agent_setups st ON st.agent_id = j.agent_id
+				WHERE j.runner_id = ml.runner_id AND j.state = 'queued'
+					AND ((j.program = ml.program AND j.model = ml.model) OR (st.fallback_program = ml.program AND st.fallback_model = ml.model)))`,
+		runnerID, now); err != nil {
+		return 0, err
 	}
-	return *earliest, nil
+	var best int64
+	if earliest != nil {
+		best = *earliest
+	}
+	if modelEarliest != nil && (best == 0 || *modelEarliest < best) {
+		best = *modelEarliest
+	}
+	return best, nil
 }
 
 // CheckMissingRunners notifies the owner once when a runner has not been seen for

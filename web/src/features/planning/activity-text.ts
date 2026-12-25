@@ -1,5 +1,6 @@
 import { useFindUser } from "@/api/members";
 import type { ActivityEntry, Priority } from "@/api/types";
+import { findAgentProgram } from "@/components/agent-programs";
 import { t } from "@/i18n";
 import { formatDay } from "@/lib/format";
 
@@ -168,6 +169,22 @@ export function useActivityText(workspaceId: string): (entry: Happened) => strin
         return t("planning.activity.approval", { name: person(event.new_value) });
       case "agent.quiet":
         return t("planning.activity.quiet", { name: person(event.new_value) });
+      case "agent.program_changed": {
+        const formatProg = (raw: string | null) => {
+          if (!raw) return "";
+          const paren = raw.indexOf(" (");
+          if (paren === -1) return findAgentProgram(raw)?.label ?? raw;
+          const base = raw.slice(0, paren);
+          return `${findAgentProgram(base)?.label ?? base}${raw.slice(paren)}`;
+        };
+        const from = formatProg(event.old_value);
+        const to = formatProg(event.new_value);
+        if (event.field === "limit")
+          return t("planning.activity.programChangedLimit", { from, to });
+        if (event.field === "signed_out")
+          return t("planning.activity.programChangedSignedOut", { from, to });
+        return t("planning.activity.programChanged", { from, to });
+      }
       case "agent.asked":
         return t(isPlan ? "planning.activity.planned" : "planning.activity.asked", { actor });
       case "agent.answered":

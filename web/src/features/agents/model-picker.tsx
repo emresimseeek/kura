@@ -100,6 +100,7 @@ export function shouldPreselectRunner(
 
 interface ModelPickerProps {
   id?: string;
+  label?: string;
   value: string;
   onChange: (value: string) => void;
   models: readonly RunnerModel[];
@@ -111,6 +112,7 @@ interface ModelPickerProps {
 /** Model selector matching Choice height and edges, with search on long lists and manual entry. */
 export function ModelPicker({
   id,
+  label,
   value,
   onChange,
   models,
@@ -118,6 +120,7 @@ export function ModelPicker({
   className,
   resetKey,
 }: ModelPickerProps) {
+  const ariaLabel = label ?? t("agents.settings.model");
   const [open, setOpen] = useState(false);
   const [manual, setManual] = useState(false);
 
@@ -142,7 +145,7 @@ export function ModelPicker({
           value={value}
           disabled={disabled}
           placeholder={defaultLabel}
-          aria-label={t("agents.settings.model")}
+          aria-label={ariaLabel}
           onChange={(event) => onChange(event.target.value)}
           className={className}
         />
@@ -172,7 +175,7 @@ export function ModelPicker({
           type="button"
           role="combobox"
           aria-expanded={open}
-          aria-label={t("agents.settings.model")}
+          aria-label={ariaLabel}
           disabled={disabled}
           className={cn(selectTriggerClass, "w-full font-normal", className)}
         >
@@ -183,7 +186,7 @@ export function ModelPicker({
       <PopoverContent
         align="start"
         className="w-(--radix-popover-trigger-width) min-w-56 p-0"
-        aria-label={t("agents.settings.model")}
+        aria-label={ariaLabel}
       >
         <Command filter={commandFilter}>
           {models.length > modelSearchThreshold && (

@@ -2798,6 +2798,10 @@ export interface AgentSetup {
   program: RunnerProgramName;
   model: string;
   effort: string;
+  fallback_program: RunnerProgramName | "";
+  fallback_model: string;
+  fallback_effort: string;
+  fallback_signed_out: boolean;
   instructions: string;
   wakes: SetupWakes;
   works_for: "owner" | "managers" | "members";
@@ -2818,6 +2822,10 @@ export interface AgentSetupInput {
   program: RunnerProgramName;
   model?: string;
   effort?: string;
+  fallback_program?: RunnerProgramName | "";
+  fallback_model?: string;
+  fallback_effort?: string;
+  fallback_signed_out?: boolean;
   instructions?: string;
   wakes?: SetupWakes;
   works_for?: "owner" | "managers" | "members";
@@ -2852,6 +2860,7 @@ export interface AgentJob {
   program: string;
   model?: string;
   effort?: string;
+  fallback_reason?: "limit" | "signed_out" | "";
   reason: string;
   state: AgentJobState;
   attempt: number;
@@ -2965,6 +2974,10 @@ export interface AgentProposal {
   program: RunnerProgramName;
   model: string;
   effort: string;
+  fallback_program: RunnerProgramName | "";
+  fallback_model: string;
+  fallback_effort: string;
+  fallback_signed_out: boolean;
   instructions: string;
   reason: string;
   state: "open" | "accepted" | "refused";
@@ -2978,6 +2991,10 @@ export interface AgentProposal {
 export interface AcceptProposalInput {
   runner_id?: string | null;
   name?: string;
+  fallback_program?: RunnerProgramName | "";
+  fallback_model?: string;
+  fallback_effort?: string;
+  fallback_signed_out?: boolean;
   works_for?: "owner" | "managers" | "members";
   at_once?: number;
   max_minutes?: number;
