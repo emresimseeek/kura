@@ -2075,7 +2075,7 @@ func (s *Service) pollStep(ctx context.Context, ra RunnerActor, seq int64, repla
 					OR (j.issue_id IS NOT NULL AND EXISTS (SELECT 1 FROM agent_sessions ss WHERE ss.agent_id = j.agent_id AND ss.issue_id = j.issue_id AND ss.program = j.program))
 					THEN 0 ELSE 1 END,
 				CASE WHEN j.issue_id IS NULL THEN 0 ELSE `+urgency+` END DESC,
-				COALESCE(i.rank, ''), COALESCE(i.id, ''),
+				COALESCE(i.rank, ''),
 				j.created_at, j.id`, ra.RunnerID, now); err != nil {
 			return out, 0, false, err
 		}

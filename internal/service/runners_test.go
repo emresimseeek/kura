@@ -722,21 +722,21 @@ func TestRunnerOrderBlockersAndReopen(t *testing.T) {
 			t.Fatalf("expected only unblocked A, got %+v", pA.Jobs)
 		}
 		f.poll("ord-1", []RunnerRunningRef{{Job: pA.Jobs[0].ID, Attempt: 1}}, 7)
-		must(e.UpdateIssue(ctx, e.owner, iA.ID, IssueInput{StatusID: &done}))(t)
+		must(e.UpdateIssue(ctx, must(e.KeyActor(ctx, pA.Jobs[0].Key, "mcp", ""))(t), iA.ID, IssueInput{StatusID: &done}))(t)
 		e.ok(e.RunnerEnd(ctx, f.ra, pA.Jobs[0].ID, RunnerEndInput{Attempt: 1, Outcome: "done"}))
 		pB := f.poll("ord-1", nil, 8)
 		if len(pB.Jobs) != 1 || pB.Jobs[0].Issue.ID != iB.ID {
 			t.Fatalf("expected B after A finished, got %+v", pB.Jobs)
 		}
 		f.poll("ord-1", []RunnerRunningRef{{Job: pB.Jobs[0].ID, Attempt: 1}}, 7)
-		must(e.UpdateIssue(ctx, e.owner, iB.ID, IssueInput{StatusID: &done}))(t)
+		must(e.UpdateIssue(ctx, must(e.KeyActor(ctx, pB.Jobs[0].Key, "mcp", ""))(t), iB.ID, IssueInput{StatusID: &done}))(t)
 		e.ok(e.RunnerEnd(ctx, f.ra, pB.Jobs[0].ID, RunnerEndInput{Attempt: 1, Outcome: "done"}))
 		pC := f.poll("ord-1", nil, 8)
 		if len(pC.Jobs) != 1 || pC.Jobs[0].Issue.ID != iC.ID {
 			t.Fatalf("expected C after B finished, got %+v", pC.Jobs)
 		}
 		f.poll("ord-1", []RunnerRunningRef{{Job: pC.Jobs[0].ID, Attempt: 1}}, 7)
-		must(e.UpdateIssue(ctx, e.owner, iC.ID, IssueInput{StatusID: &done}))(t)
+		must(e.UpdateIssue(ctx, must(e.KeyActor(ctx, pC.Jobs[0].Key, "mcp", ""))(t), iC.ID, IssueInput{StatusID: &done}))(t)
 		e.ok(e.RunnerEnd(ctx, f.ra, pC.Jobs[0].ID, RunnerEndInput{Attempt: 1, Outcome: "done"}))
 
 		// D stays waiting until moved out of backlog.
@@ -778,6 +778,8 @@ func TestRunnerOrderBlockersAndReopen(t *testing.T) {
 		}
 
 		// Bulk status change out of backlog and Undo back into backlog update wait state cleanly.
+		// Undo compares events.created_at (wall clock) against s.clock().
+		e.clock = time.Now
 		iBulk := e.issue("bulk-backlog", IssueInput{StatusID: &backlog, AssigneeID: &f.bot.UserID})
 		jBulkID := f.jobID(iBulk.ID)
 		if d := must(e.Job(ctx, e.owner, jBulkID))(t).Detail; d != waitBacklog {
