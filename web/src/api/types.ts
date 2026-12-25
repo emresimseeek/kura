@@ -510,6 +510,8 @@ export interface Project {
   agents_internet: "off" | "read" | "open";
   /** Where bugs and unrelated issues created by an agent job land: backlog or todo. */
   agents_found: "backlog" | "todo";
+  /** Max new issues an agent job may create (0 to 50, default 10; 0 disables creating issues). */
+  agents_new_issues: number;
   /** Who merges agent pull requests: person (default), auto, or top_agent. Only works when agents_rights is full. */
   agents_merge: "person" | "auto" | "top_agent";
   /** Max automatic CI and conflict wake attempts per issue. */
@@ -580,6 +582,8 @@ export interface ProjectMoveResult {
   project: ProjectDetail;
   /** How many issues lost their assignee. */
   unassigned: number;
+  /** Settings, links, or people that could not move to the target workspace. */
+  dropped?: string[];
 }
 
 export type StatusCategory = "backlog" | "todo" | "in_progress" | "done";
@@ -768,6 +772,10 @@ export interface Issue {
   sprint_id: string | null;
   /** Connected repository chosen for runner jobs. null uses the automatic choice. */
   repo_id?: string | null;
+  /** True when this issue intentionally uses no repository. */
+  repo_none: boolean;
+  /** Branch of the newest job on this issue, or empty. */
+  active_branch: string;
   title: string;
   priority: Priority;
   assignee_id: string | null;
@@ -1137,6 +1145,7 @@ export interface IssueInput {
   parent_id?: string;
   sprint_id?: string;
   repo_id?: string;
+  repo_none?: boolean;
   estimate?: number;
   start_date?: string;
   due_date?: string;
@@ -2573,6 +2582,44 @@ export interface UnpushedWorktree {
   issue_key: string;
   reason: string;
   bytes: number;
+  commits?: number;
+}
+
+export interface RunnerWorktreeAction {
+  id: string;
+  runner_id: string;
+  issue_key: string;
+  action: "discard" | "push";
+  state: "queued" | "sent" | "done" | "failed";
+  detail: string;
+  requested_by: string | null;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface ProjectLeakAllow {
+  id: string;
+  project_id: string;
+  pattern: string;
+  created_by: string | null;
+  created_at: number;
+}
+
+export interface BrainUndoConflict {
+  page_id: string;
+  expected_revision: number;
+  current_revision: number;
+  current_title: string;
+  current_body: string;
+  before_title: string;
+  before_body: string;
+  after_title: string;
+  after_body: string;
+}
+
+export interface JobsPage {
+  jobs: AgentJob[];
+  next_cursor: string | null;
 }
 
 export interface RunnerProgram {
@@ -2663,6 +2710,7 @@ export interface AgentSetup {
   day_tokens_used: number;
   git_name: string;
   git_email: string;
+  brain_after_web: boolean;
   enabled: boolean;
 }
 
@@ -2680,6 +2728,7 @@ export interface AgentSetupInput {
   max_day_tokens?: number;
   git_name?: string;
   git_email?: string;
+  brain_after_web?: boolean;
   enabled: boolean;
 }
 
@@ -2704,6 +2753,7 @@ export interface AgentJob {
   state: AgentJobState;
   attempt: number;
   detail: string;
+  branch?: string;
   not_before: number | null;
   created_at: number;
   started_at: number | null;
