@@ -206,7 +206,7 @@ func TestDownloadChecksRightsAgain(t *testing.T) {
 		must(btok, err)(t)
 		ba := must(e.KeyActor(ctx, btok, "mcp", ""))(t)
 		tb := must(e.PrepareDownload(ctx, ba, f.ID))(t)
-		must(e.AdminUpdateUser(ctx, e.owner, lee.UserID, AdminUserInput{Disabled: ptr(true)}))(t)
+		must(e.AdminUpdateUser(ctx, e.admin(), lee.UserID, AdminUserInput{Disabled: ptr(true)}))(t)
 		_, _, err = readDownload(t, e, downloadToken(tb), "192.0.2.43", true)
 		e.refused(err, "bad_key")
 

@@ -193,7 +193,7 @@ func TestAgentMarksNotificationsRead(t *testing.T) {
 		e.refused(e.DeleteNotifications(ctx, actorA, nil, false, true), "session_required")
 		paused := actorA
 		paused.paused = true
-		e.refused(e.MarkNotifications(ctx, paused, nil, true, true), "agent_paused")
+		e.refused(e.MarkNotifications(ctx, paused, nil, true, true), "stopped")
 
 		// Limited key cannot mark hidden project's notification read (by id or all).
 		e.ok(e.MarkNotifications(ctx, actorALimited, []string{hiddenID}, false, true))

@@ -37,10 +37,10 @@ func TestDueSteps(t *testing.T) {
 
 func TestRefusedMove(t *testing.T) {
 	rules := &Error{Status: 409, Code: "transition", Message: "The project's rules do not allow this status change"}
-	if got := refusedMove(moveMerged, "Review", "Done", rules); got != "Merged, but the rules of the project do not allow Done from Review" {
+	if got := refusedMove(moveMerged, "Review", "Done", rules); got != `Merged, but the rules of the project do not allow "Done" from "Review"` {
 		t.Error(got)
 	}
-	if got := refusedMove(moveOpened, "Todo", "Doing", &Error{Status: 422, Message: "A description is missing"}); got != "Opened, but the issue could not go to Doing. A description is missing" {
+	if got := refusedMove(moveOpened, "Todo", "Doing", &Error{Status: 422, Message: "A description is missing"}); got != `Opened, but the issue could not go to "Doing". A description is missing` {
 		t.Error(got)
 	}
 }
@@ -222,7 +222,7 @@ func TestCodeMovesOnlyForward(t *testing.T) {
 		must(e.SetTransitions(ctx, e.owner, e.p.ID, []TransitionInput{}))(t)
 		r.look()
 		is := r.load(held.ID)
-		if got := r.status(held.ID); got != "In Progress" || deref(is.Code[0].Refused) != "Merged, but the rules of the project do not allow Done from In Progress" {
+		if got := r.status(held.ID); got != "In Progress" || deref(is.Code[0].Refused) != `Merged, but the rules of the project do not allow "Done" from "In Progress"` {
 			t.Errorf("held is %s, %+v", got, is.Code)
 		}
 		if n := e.count(`SELECT COUNT(*) FROM events WHERE issue_id = ? AND field = 'pull_opened' AND via = 'system' AND actor_id IS NULL`, held.ID); n != 1 {
@@ -272,7 +272,7 @@ func TestOpenedPullOfAgent(t *testing.T) {
 		}{
 			{claimed, "In Progress", `Opened, but the issue could not go to "In Review". The issue cannot go to "In Review" before a person has approved a plan for it. Hand one in`},
 			{free, "Todo", `Opened, but the issue could not go to "In Review". The issue cannot go to "In Review" before a person has approved a plan for it. Hand one in`},
-			{stopped, "In Progress", "Opened, but the issue could not go to In Review. The work on " + stopped.Key + " was stopped. Only a person can let it go on, in the web app"},
+			{stopped, "In Progress", `Opened, but the issue could not go to "In Review". The work on ` + stopped.Key + " was stopped. Only a person can let it go on, in the web app"},
 			{planned, "In Review", ""},
 			{person, "In Review", ""},
 		} {
