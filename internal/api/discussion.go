@@ -311,12 +311,13 @@ func registerIssueActions(r *router) {
 		Body struct {
 			Answer   string `json:"answer" doc:"Answer text, or opinion when passing on"`
 			ToPerson bool   `json:"to_person,omitempty" doc:"Pass the question on to a person"`
+			ToUserID string `json:"to_user_id,omitempty" doc:"ID of a human project member who can write when passing on"`
 		}
 	}) (service.Question, error) {
 		if a.UserID == "" {
 			return service.Question{}, &service.Error{Status: http.StatusUnauthorized, Code: "unauthenticated", Message: "Sign in first"}
 		}
-		return r.s.AnswerQuestionByIDAsAgent(ctx, a, in.ID, in.Body.Answer, in.Body.ToPerson)
+		return r.s.AnswerQuestionByIDAsAgent(ctx, a, in.ID, in.Body.Answer, in.Body.ToPerson, in.Body.ToUserID)
 	})
 	route(r, "POST", "/questions/{id}/withdraw", "Take a question back", func(ctx context.Context, a service.Actor, in *IDPath) (service.Question, error) {
 		return r.s.WithdrawQuestion(ctx, a, in.ID)

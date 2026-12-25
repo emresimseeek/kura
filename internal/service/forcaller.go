@@ -92,7 +92,7 @@ func setWork(ctx context.Context, q *store.Q, a Actor, issues []Issue) error {
 	if len(ids) == 0 {
 		return nil
 	}
-	f := filter{args: []any{a.UserID, a.UserID, a.UserID, a.UserID, a.UserID, a.UserID}}
+	f := filter{args: []any{a.UserID, a.UserID, a.UserID, a.UserID, a.UserID, a.UserID, a.UserID}}
 	f.in("i.id", ids)
 	f.add("p.archived_at IS NULL")
 	var found []struct {

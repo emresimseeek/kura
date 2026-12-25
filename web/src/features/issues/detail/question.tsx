@@ -1,5 +1,6 @@
 import { Bot } from "lucide-react";
 import { type FormEvent, useId } from "react";
+import { useAccount } from "@/api/account";
 import { useAnswerQuestion } from "@/api/issues";
 import { limits } from "@/api/limits";
 import type { Question } from "@/api/types";
@@ -13,11 +14,40 @@ import { Textarea } from "@/components/ui/textarea";
 import { useDraft } from "@/hooks/use-draft";
 import { t } from "@/i18n";
 import { creditName } from "@/lib/credit";
+import { personName } from "@/lib/person";
 import { cn } from "@/lib/utils";
 import type { Lookup } from "../lookup";
 import { touchAnswerClass } from "../measures";
 
 export const cardClass = "grid grid-cols-1 gap-3 rounded-lg border bg-muted/50 p-3";
+
+/** Quiet line telling whom a question or plan waits for, and who passed it on if an agent did. */
+export function ForPersonLine({
+  question,
+  lookup,
+}: {
+  question: Pick<Question, "for_person" | "passed_on_by" | "to_user_id">;
+  lookup: Lookup;
+}) {
+  const account = useAccount();
+  if (!question.for_person && !question.to_user_id) return null;
+  const from = question.passed_on_by ? creditName(lookup.user(question.passed_on_by), null) : null;
+  let text: string;
+  if (question.to_user_id && question.to_user_id === account.id) {
+    text = from ? t("issues.question.passedOnForYou", { from }) : t("issues.question.waitsForYou");
+  } else {
+    const target = question.to_user_id ? lookup.user(question.to_user_id) : undefined;
+    if (target) {
+      const name = personName(target);
+      text = from
+        ? t("issues.question.passedOnFor", { name, from })
+        : t("issues.question.waitsFor", { name });
+    } else {
+      text = from ? t("issues.question.passedOn", { name: from }) : t("issues.question.forPerson");
+    }
+  }
+  return <p className="text-muted-foreground text-xs">{text}</p>;
+}
 
 /** What the agent of an issue asks. It waits until a person answers here. */
 export function OpenQuestion({
@@ -44,15 +74,7 @@ export function OpenQuestion({
       <div className="font-medium">
         <Markdown value={question.body} workspaceId={workspaceId} />
       </div>
-      {question.for_person && (
-        <p className="text-muted-foreground text-xs">
-          {question.passed_on_by
-            ? t("issues.question.passedOn", {
-                name: creditName(lookup.user(question.passed_on_by), null),
-              })
-            : t("issues.question.forPerson")}
-        </p>
-      )}
+      <ForPersonLine question={question} lookup={lookup} />
       {question.explanation && <Markdown value={question.explanation} workspaceId={workspaceId} />}
       {writable ? (
         // Another question starts with an empty field.

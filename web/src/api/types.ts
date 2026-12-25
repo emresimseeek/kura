@@ -1049,6 +1049,7 @@ export interface Question {
   answered_by: string | null;
   for_person?: boolean;
   passed_on_by?: string | null;
+  to_user_id?: string | null;
   answered_name: string | null;
   /** The answer in the thread. */
   comment_id: string | null;

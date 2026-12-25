@@ -313,7 +313,7 @@ func TestAnswerQuestionRightsAndCorrection(t *testing.T) {
 		}
 
 		// Answer from above wakes asker once.
-		ans := must(e.AnswerQuestionAsAgent(ctx, aboveKey, is.ID, "Use A", false))(t)
+		ans := must(e.AnswerQuestionAsAgent(ctx, aboveKey, is.ID, "Use A", false, ""))(t)
 		if ans.State != "answered" || deref(ans.AnsweredBy) != above.UserID {
 			t.Fatalf("unexpected answered question: %+v", ans)
 		}
@@ -334,11 +334,11 @@ func TestAnswerQuestionRightsAndCorrection(t *testing.T) {
 		is2 := e.issue("Pass on", IssueInput{StatusID: ptr(e.p.status("Todo"))})
 		must(e.UpdateIssue(ctx, e.owner, is2.ID, IssueInput{AssigneeID: &mid.UserID}))(t)
 		must(e.AskQuestion(ctx, mid, is2.ID, QuestionInput{Body: "Pricing?", Options: []string{"Free", "Paid"}}))(t)
-		passed := must(e.AnswerQuestionAsAgent(ctx, aboveKey, is2.ID, "Lean toward Paid", true))(t)
+		passed := must(e.AnswerQuestionAsAgent(ctx, aboveKey, is2.ID, "Lean toward Paid", true, ""))(t)
 		if !passed.ForPerson || deref(passed.PassedOnBy) != above.UserID || passed.State != "open" {
 			t.Fatalf("unexpected passed question: %+v", passed)
 		}
-		e.refused(skip(e.AnswerQuestionAsAgent(ctx, aboveKey, is2.ID, "Paid", false)), "forbidden")
+		e.refused(skip(e.AnswerQuestionAsAgent(ctx, aboveKey, is2.ID, "Paid", false, "")), "forbidden")
 	})
 }
 
@@ -524,7 +524,7 @@ func TestDecidePlanRightsAndHumanSendBack(t *testing.T) {
 		e.refused(skip(e.UpdateIssue(ctx, topKey, is.ID, IssueInput{PlanPerson: ptr(true)})), "session_required")
 
 		// Agent approves plan.
-		approved := must(e.DecidePlanAsAgent(ctx, topKey, is.ID, "approve", "Looks good"))(t)
+		approved := must(e.DecidePlanAsAgent(ctx, topKey, is.ID, "approve", "Looks good", ""))(t)
 		if approved.Approved == nil || !*approved.Approved || deref(approved.AnsweredBy) != top.UserID {
 			t.Fatalf("unexpected approved plan: %+v", approved)
 		}
@@ -541,7 +541,7 @@ func TestDecidePlanRightsAndHumanSendBack(t *testing.T) {
 		// Re-approve as agent, then mark PR merged: human send-back is now refused.
 		plan2 := must(e.AskQuestion(ctx, mid, is.ID, QuestionInput{Plan: "Updated plan."}))(t)
 		_ = plan2
-		approved2 := must(e.DecidePlanAsAgent(ctx, topKey, is.ID, "approve", "OK"))(t)
+		approved2 := must(e.DecidePlanAsAgent(ctx, topKey, is.ID, "approve", "OK", ""))(t)
 		e.sql(`INSERT INTO issue_urls (id, issue_id, kind, url, title, state, created_at) VALUES (?, ?, 'pull_request', 'https://github.com/o/r/pull/1', 'PR', 'merged', 1)`, store.NewID(), is.ID)
 		e.refused(skip(e.SendBackPlan(ctx, e.owner, approved2.ID, "Too late")), "wrong_state")
 	})
@@ -752,7 +752,7 @@ func TestTeamStatusOutsideConfinementAndCorrectionLeavesState(t *testing.T) {
 			is := e.issue("Corr "+tc.name, IssueInput{StatusID: ptr(e.p.status("Todo"))})
 			must(e.UpdateIssue(ctx, e.owner, is.ID, IssueInput{AssigneeID: &f.bot.UserID}))(t)
 			q := must(e.AskQuestion(ctx, f.bot, is.ID, QuestionInput{Body: "Pick?", Options: []string{"1", "2"}}))(t)
-			ans := must(e.AnswerQuestionAsAgent(ctx, leadKey, is.ID, "1", false))(t)
+			ans := must(e.AnswerQuestionAsAgent(ctx, leadKey, is.ID, "1", false, ""))(t)
 			if tc.finish {
 				must(e.UpdateIssue(ctx, e.owner, is.ID, IssueInput{StatusID: ptr(e.p.status("Done"))}))(t)
 				e.sql(`UPDATE issues SET agent_state = ? WHERE id = ?`, tc.state, is.ID)

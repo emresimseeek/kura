@@ -345,10 +345,10 @@ func (c *call) detail(ctx context.Context, d service.IssueDetail, include []stri
 		}
 	}
 	if asked != nil {
-		personIDs = append(personIDs, deref(asked.AskedBy), deref(asked.AnsweredBy))
+		personIDs = append(personIDs, deref(asked.AskedBy), deref(asked.AnsweredBy), deref(asked.ToUserID), deref(asked.PassedOnBy))
 	}
 	if d.Plan != nil {
-		personIDs = append(personIDs, deref(d.Plan.AskedBy), deref(d.Plan.AnsweredBy))
+		personIDs = append(personIDs, deref(d.Plan.AskedBy), deref(d.Plan.AnsweredBy), deref(d.Plan.ToUserID), deref(d.Plan.PassedOnBy))
 	}
 	if d.Stop != nil {
 		personIDs = append(personIDs, deref(d.Stop.By))

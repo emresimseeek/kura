@@ -4,6 +4,7 @@ import (
 	"context"
 	"math"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/emresimseeek/kura/internal/store"
@@ -19,6 +20,43 @@ type QuestionInput struct {
 	Options     []string `json:"options,omitempty" maxItems:"4" doc:"Two to four ready answers. People can also write one of their own"`
 	Plan        string   `json:"plan,omitempty" doc:"What the agent is going to do, in Markdown, for a person to approve. Instead of a question"`
 	ForPerson   bool     `json:"for_person,omitempty" doc:"When true, only a person may answer this question"`
+	ToUserID    string   `json:"to_user_id,omitempty" doc:"ID of a human project member who can write and has to answer; sets for_person"`
+}
+
+// resolveQuestionTarget validates an optional person named on a question or plan.
+// Users outside the workspace or without project access receive the same error as missing IDs.
+func resolveQuestionTarget(ctx context.Context, q *store.Q, p Project, raw string) (*string, error) {
+	id := strings.TrimSpace(raw)
+	if id == "" {
+		return nil, nil
+	}
+	var target struct {
+		Kind       string `db:"kind"`
+		DisabledAt *int64 `db:"disabled_at"`
+		Level      int    `db:"level"`
+	}
+	err := q.Get(ctx, &target, `SELECT u.kind, u.disabled_at, `+levelSQL+` AS level
+		FROM users u
+		JOIN workspace_members wm ON wm.workspace_id = ? AND wm.user_id = u.id
+		JOIN projects p ON p.id = ?
+		LEFT JOIN project_members pm ON pm.project_id = p.id AND pm.user_id = wm.user_id
+		WHERE u.id = ?`, p.WorkspaceID, p.ID, id)
+	if store.NotFound(err) || (err == nil && target.Level == 0) {
+		return nil, invalid("The named person cannot answer in this project")
+	}
+	if err != nil {
+		return nil, err
+	}
+	if target.Kind != "human" {
+		return nil, invalid("Only a person can be named here, not an agent")
+	}
+	if target.DisabledAt != nil {
+		return nil, invalid("The named person is disabled")
+	}
+	if target.Level < int(canWrite) {
+		return nil, invalid("The named person can only read this project")
+	}
+	return &id, nil
 }
 
 // AskQuestion puts a question on the issue that the calling agent has. The agent
@@ -56,6 +94,14 @@ func (s *Service) AskQuestion(ctx context.Context, a Actor, ref string, in Quest
 		if err := x.check(); err != nil {
 			return err
 		}
+		toUser, err := resolveQuestionTarget(ctx, q, acc.Project, in.ToUserID)
+		if err != nil {
+			return err
+		}
+		if toUser != nil {
+			x.ForPerson = true
+			x.ToUserID = toUser
+		}
 		if open, err := selectQuestions(ctx, q, `WHERE issue_id = ? AND state = 'open'`, is.ID); err != nil {
 			return err
 		} else if len(open) > 0 {
@@ -75,6 +121,9 @@ func (s *Service) AskQuestion(ctx context.Context, a Actor, ref string, in Quest
 		}
 		e := issueEvent(acc.Project, is.ID, "agent.asked").changed("", kind, &x.ID)
 		e.Mentions = newMentions("", x.Body+"\n"+x.Explanation)
+		if x.ToUserID != nil {
+			e.Mentions = slices.DeleteFunc(e.Mentions, func(id string) bool { return id == *x.ToUserID })
+		}
 		if err := s.record(ctx, q, a, e); err != nil {
 			return err
 		}
@@ -150,9 +199,12 @@ func (s *Service) AnswerQuestion(ctx context.Context, a Actor, id, answer string
 }
 
 // AnswerQuestionAsAgent lets an authorized agent answer an open question or pass it on to a person.
-func (s *Service) AnswerQuestionAsAgent(ctx context.Context, a Actor, ref, answer string, toPerson bool) (Question, error) {
+func (s *Service) AnswerQuestionAsAgent(ctx context.Context, a Actor, ref, answer string, toPerson bool, toUserID string) (Question, error) {
 	if a.Kind != "agent" {
 		return Question{}, fail(http.StatusForbidden, "forbidden", "Only agents use this call")
+	}
+	if !toPerson && strings.TrimSpace(toUserID) != "" {
+		return Question{}, invalid("to_user_id can only be used when passing on to a person")
 	}
 	var x Question
 	err := s.DB.Tx(ctx, func(q *store.Q) error {
@@ -191,9 +243,14 @@ func (s *Service) AnswerQuestionAsAgent(ctx context.Context, a Actor, ref, answe
 		}
 		c := container{WorkspaceID: acc.Project.WorkspaceID, ProjectID: acc.Project.ID, IssueID: &x.IssueID}
 		if toPerson {
+			toUser, err := resolveQuestionTarget(ctx, q, acc.Project, toUserID)
+			if err != nil {
+				return err
+			}
 			x.ForPerson = true
 			x.PassedOnBy = &callerMain
-			if err := q.Exec(ctx, `UPDATE questions SET for_person = TRUE, passed_on_by = ? WHERE id = ?`, callerMain, x.ID); err != nil {
+			x.ToUserID = toUser
+			if err := q.Exec(ctx, `UPDATE questions SET for_person = TRUE, passed_on_by = ?, to_user = ? WHERE id = ?`, callerMain, toUser, x.ID); err != nil {
 				return err
 			}
 			cm := Comment{ID: store.NewID(), IssueID: &x.IssueID, AuthorID: &callerMain, CreatedAt: store.Now(),
@@ -201,7 +258,7 @@ func (s *Service) AnswerQuestionAsAgent(ctx context.Context, a Actor, ref, answe
 			if err := s.record(ctx, q, a, issueEvent(acc.Project, x.IssueID, "agent.passed_question").changed("", nil, &x.ID)); err != nil {
 				return err
 			}
-			return s.insertComment(ctx, q, a, c, cm, words)
+			return s.insertCommentSkip(ctx, q, a, c, cm, words, deref(toUser))
 		}
 		if deref(is.AgentState) == agentStopped {
 			return fail(http.StatusConflict, codeStopped, "The work on "+is.Key+" was stopped")
@@ -229,12 +286,12 @@ func (s *Service) AnswerQuestionAsAgent(ctx context.Context, a Actor, ref, answe
 }
 
 // AnswerQuestionByIDAsAgent answers or passes on a specific question ID as an agent.
-func (s *Service) AnswerQuestionByIDAsAgent(ctx context.Context, a Actor, questionID, answer string, toPerson bool) (Question, error) {
+func (s *Service) AnswerQuestionByIDAsAgent(ctx context.Context, a Actor, questionID, answer string, toPerson bool, toUserID string) (Question, error) {
 	var issueID string
 	if err := s.DB.Q().Get(ctx, &issueID, `SELECT issue_id FROM questions WHERE id = ?`, questionID); err != nil {
 		return Question{}, orNotFound(err)
 	}
-	return s.AnswerQuestionAsAgent(ctx, a, issueID, answer, toPerson)
+	return s.AnswerQuestionAsAgent(ctx, a, issueID, answer, toPerson, toUserID)
 }
 
 // recordAnswer writes that the agent can go on. what says how it went with a plan.
@@ -318,12 +375,15 @@ func (s *Service) decidePlan(ctx context.Context, a Actor, id string, approved b
 }
 
 // DecidePlanAsAgent lets an agent strictly above approve, send back, or pass on an open plan.
-func (s *Service) DecidePlanAsAgent(ctx context.Context, a Actor, ref, decision, words string) (Question, error) {
+func (s *Service) DecidePlanAsAgent(ctx context.Context, a Actor, ref, decision, words, toUserID string) (Question, error) {
 	if a.Kind != "agent" {
 		return Question{}, fail(http.StatusForbidden, "forbidden", "Only agents use this call")
 	}
 	if !oneOf(decision, "approve", "send_back", "pass_on") {
 		return Question{}, invalid("decision must be approve, send_back or pass_on")
+	}
+	if decision != "pass_on" && strings.TrimSpace(toUserID) != "" {
+		return Question{}, invalid("to_user_id can only be used when passing on a plan")
 	}
 	var x Question
 	err := s.DB.Tx(ctx, func(q *store.Q) error {
@@ -369,9 +429,14 @@ func (s *Service) DecidePlanAsAgent(ctx context.Context, a Actor, ref, decision,
 		}
 		c := container{WorkspaceID: acc.Project.WorkspaceID, ProjectID: acc.Project.ID, IssueID: &x.IssueID}
 		if decision == "pass_on" {
+			toUser, err := resolveQuestionTarget(ctx, q, acc.Project, toUserID)
+			if err != nil {
+				return err
+			}
 			x.ForPerson = true
 			x.PassedOnBy = &callerMain
-			if err := q.Exec(ctx, `UPDATE questions SET for_person = TRUE, passed_on_by = ? WHERE id = ?`, callerMain, x.ID); err != nil {
+			x.ToUserID = toUser
+			if err := q.Exec(ctx, `UPDATE questions SET for_person = TRUE, passed_on_by = ?, to_user = ? WHERE id = ?`, callerMain, toUser, x.ID); err != nil {
 				return err
 			}
 			cm := Comment{ID: store.NewID(), IssueID: &x.IssueID, AuthorID: &callerMain, CreatedAt: store.Now(),
@@ -379,7 +444,7 @@ func (s *Service) DecidePlanAsAgent(ctx context.Context, a Actor, ref, decision,
 			if err := s.record(ctx, q, a, issueEvent(acc.Project, x.IssueID, "agent.passed_plan").changed("", nil, &x.ID)); err != nil {
 				return err
 			}
-			return s.insertComment(ctx, q, a, c, cm, cleanWords)
+			return s.insertCommentSkip(ctx, q, a, c, cm, cleanWords, deref(toUser))
 		}
 		approved := decision == "approve"
 		what := "sent_back"
@@ -410,12 +475,12 @@ func (s *Service) DecidePlanAsAgent(ctx context.Context, a Actor, ref, decision,
 }
 
 // DecidePlanByIDAsAgent decides on a specific plan ID as an authorized agent.
-func (s *Service) DecidePlanByIDAsAgent(ctx context.Context, a Actor, questionID, decision, words string) (Question, error) {
+func (s *Service) DecidePlanByIDAsAgent(ctx context.Context, a Actor, questionID, decision, words, toUserID string) (Question, error) {
 	var issueID string
 	if err := s.DB.Q().Get(ctx, &issueID, `SELECT issue_id FROM questions WHERE id = ?`, questionID); err != nil {
 		return Question{}, orNotFound(err)
 	}
-	return s.DecidePlanAsAgent(ctx, a, issueID, decision, words)
+	return s.DecidePlanAsAgent(ctx, a, issueID, decision, words, toUserID)
 }
 
 // What became of the plan that an issue needs, or has anyway.

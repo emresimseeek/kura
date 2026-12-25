@@ -819,7 +819,7 @@ IssueDetail = Issue & {description, imported_name: string|null, urls: IssueUrl[]
   github: IssueGitHub|null, outside: boolean}
 Handover = {id, issue_id, author_id, imported_name: string|null, done: string, not_done: string, location: string, watch_out: string, created_at}
 Question = {id, issue_id, kind: "question"|"plan", asked_by, imported_name: string|null, body: string, explanation: string, options: string[],
-  state: "open"|"answered"|"withdrawn"|"closed", answer: string|null, approved: boolean|null, answered_by, answered_name: string|null, for_person: boolean, passed_on_by: id|null, comment_id, created_at, closed_at}
+  state: "open"|"answered"|"withdrawn"|"closed", answer: string|null, approved: boolean|null, answered_by, answered_name: string|null, for_person: boolean, passed_on_by: id|null, to_user_id: id|null, comment_id, created_at, closed_at}
 AgentRun = {id, issue_id, agent_id, program: string, started_at, last_seen_at: time|null, ended_at,
   result: null|"done"|"review"|"given_back"|"taken_back"|"stopped"|"replaced", line: string, line_at: time|null, url: string, usage: RunUsage|null, from_job: boolean}
 RunUsage = {tokens: number, input: number, cache_write: number, cache_read: number, output: number, lines: UsageLine[]}
@@ -956,7 +956,7 @@ TimeEntry = {id, issue_id, user_id, imported_name: string|null, note, started_at
 - An agent that needs a decision asks one question on the issue it has, with two to four ready answers
   (`options`, 200 characters each), up to 1,000 characters for the question and 4,000 for the `explanation`, both in Markdown.
   Its state becomes `waiting`, `agent.asked` is written, and those hear of it who are told about a quiet
-  agent, and whoever the question mentions.
+  agent, and whoever the question mentions. An optional `to_user_id` names an active human member who can write in the project; it sets `for_person`, sends `agent.asked` only to that person (without a duplicate notification if mentioned), and restricts `needs-you` to them while they can still write in the project (falling back to the usual rule if disabled, deleted, or downgraded). Passing on a question (`agent-answer` with `to_person: true`) or plan (`agent-plan` with `decision: "pass_on"`) accepts `to_user_id` too, recording `agent.passed_question` or `agent.passed_plan` and notifying only the named person. Anyone who may answer a question for a person can still answer so absences do not block work.
   - Only agents ask, and only the assignee; else 403 `forbidden`, 409 `held` or `wrong_state`. While a question is open
     another one is 409 `question_open`.
   - Only people with write access answer, and not with a key (403 `session_required`), with one of the `options` or any other text of up to 4,000 characters. The
@@ -2120,7 +2120,7 @@ follow the rules of this document and call the same services. `task_id` takes an
 | `update_task_link` | `link_id, title?, state?` | write |
 | `delete_task_link` | `link_id` | delete |
 | `claim_task` | `task_id?, project?, workspace?, due_date?`; without `task_id` the next ready task of `project` | write |
-| `ask_question` | `task_id, workspace?, question, explanation?, options`, `task_id, workspace?, plan` or `task_id, workspace?, withdraw` | write |
+| `ask_question` | `task_id, workspace?, question, explanation?, options`, `task_id, workspace?, plan` or `task_id, workspace?, withdraw`; optional `for_person?, to?` (human member with write access; `"me"` refused for agents) | write |
 | `duplicate_task` | `task_id, workspace?, title?` | write |
 | `update_tasks` | `task_ids` (at most 100), `workspace?, status?, priority?, assignee?, sprint?, parent?, start_date?, due_date?, add_labels?, remove_labels?, archived?` | write |
 | `update_project` | `project, workspace?, name?, description?, icon?` | write |
@@ -2142,10 +2142,10 @@ follow the rules of this document and call the same services. `task_id` takes an
 | `list_activity` | `project?, workspace?, page_id?, before?, limit?` or `since, project?, workspace?, limit?` | read |
 | `mark_notifications_read` | `ids?` or `all?` (agents only; own visible notifications) | write |
 | `watch` | `task_id?` or `page_id?`, `workspace?, stop?` | write |
-| `team_status` | `project, workspace?, since?` (fresh team states, waiting counts, finished work since ISO timestamp, waiting items, ready PRs) | read |
+| `team_status` | `project, workspace?, since?` (fresh team states, waiting counts, finished work since ISO timestamp, waiting items with optional `for`, ready PRs) | read |
 | `stop_agent_job` | `task_id, workspace?` (external agent in `works_for_agents` or team ancestor) | write |
-| `answer_question` | `task_id, workspace?, answer, to_person?` (agent strictly above on active job when `agents_answer=above`, or pass on to a person) | write |
-| `decide_plan` | `task_id, workspace?, decision: approve\|send_back\|pass_on, note?` (agent strictly above on active job when `agents_plans=above`, unless `plan_person`) | write |
+| `answer_question` | `task_id, workspace?, answer, to_person?, to?` (agent strictly above on active job when `agents_answer=above`, or pass on to a person, optionally naming one with `to`) | write |
+| `decide_plan` | `task_id, workspace?, decision: approve\|send_back\|pass_on, note?, to?` (agent strictly above on active job when `agents_plans=above`, unless `plan_person`; `to` only with `pass_on`) | write |
 | `message_agent` | `to, task, text (<=4000), waits?` (marked comment + fenced input; above/below, or siblings when `agents_side=true`; replies to messages from a talk return to that talk; 20/h, 60/d per issue) | write |
 | `propose_agent` | `project, workspace?, role, program, model?, effort?, instructions?, reason?` (top team agent only, max 5 open) | write |
 | `order_builds` | `project, workspace?, task_ids: string[]` (top team agent only; project issues only) | write |
@@ -2165,9 +2165,9 @@ follow the rules of this document and call the same services. `task_id` takes an
   12 KB at most, its description included. `cut` says for each part that did not fit how much is there
   and which tool reads the rest. Without `include` nothing is cut, and `handover_at` and `handover_count` say when there are notes.
 - `update_task` takes `handover: {done, not_done, where, watch_out}`, a new note.
-- `get_task` has `question: {state, by, at, question, explanation?, options?, answer?, answered_by?, answered_at?}`, the newest
+- `get_task` has `question: {state, by, at, question, explanation?, options?, for_person?, for?, passed_on_by?, answer?, answered_by?, answered_at?}`, the newest
   one of the task, also when a plan came after it. `ask_question` answers `{question?, plan?, next?}`; `next` says how to read the answer later.
-- `get_task` and `claim_task` have `plan: {state: "needed"|"waiting"|"approved"|"sent_back", by?, at?, plan?, answer?, answered_by?, answered_at?,
+- `get_task` and `claim_task` have `plan: {state: "needed"|"waiting"|"approved"|"sent_back", by?, at?, plan?, for_person?, for?, passed_on_by?, answer?, answered_by?, answered_at?,
   next?}` when there is one or an agent has to hand one in, and not one that was taken back, and `stopped: {by?, at, note}` when a person stopped the agent.
 - `update_task` takes `doing`, the `line` of the run. Alone it answers `{key, doing}`. When it could not be kept beside another change, `next` says why.
 - `create_task` takes `plan`, a list of up to 50 more tasks: the inputs of `create_task` without `project` and `workspace`, and `ref`, `parent` and `blocked_by` as in

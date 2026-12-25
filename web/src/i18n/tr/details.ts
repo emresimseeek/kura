@@ -551,4 +551,14 @@ export const details: Record<string, string> = {
   "code_challenge_method must be S256": "code_challenge_method, S256 olmalı",
   "code_challenge must be a valid S256 challenge": "code_challenge geçerli bir S256 değeri olmalı",
   "The requested resource does not match this server": "İstenen resource bu server'a ait değil",
+  "The named person cannot answer in this project": "Belirtilen kişi bu projede yanıt veremez",
+  "Only a person can be named here, not an agent":
+    "Burada bir agent değil, yalnızca bir kişi belirtilebilir",
+  "The named person is disabled": "Belirtilen kişi devre dışı",
+  "The named person can only read this project":
+    "Belirtilen kişi bu projede yalnızca okuma yetkisine sahip",
+  "to_user_id can only be used when passing on to a person":
+    "to_user_id yalnızca bir kişiye aktarırken kullanılabilir",
+  "to_user_id can only be used when passing on a plan":
+    "to_user_id yalnızca bir plan aktarılırken kullanılabilir",
 };

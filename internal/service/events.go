@@ -58,6 +58,8 @@ type Event struct {
 	BySystem bool `db:"-" json:"-"`
 	// Tell are the users to notify, for kinds that do not find them on their own.
 	Tell []string `db:"-" json:"-"`
+	// Skip are users who must not be notified for this event (already told by a companion event).
+	Skip []string `db:"-" json:"-"`
 	// CanUndo events are changes that their author can take back.
 	CanUndo bool `db:"-" json:"-"`
 	// Rejoins are the releases that an issue is in again which Undo finishes again. It
@@ -197,7 +199,7 @@ func (s *Service) notify(ctx context.Context, q *store.Q, a Actor, e Event, audi
 		return nil
 	}
 	reachable := func(users []string) []string {
-		return slices.DeleteFunc(slices.Clone(users), func(id string) bool { return id == a.UserID || !audience[id] })
+		return slices.DeleteFunc(slices.Clone(users), func(id string) bool { return id == a.UserID || !audience[id] || slices.Contains(e.Skip, id) })
 	}
 	mentioned := reachable(e.Mentions)
 	for _, id := range mentioned {
@@ -229,7 +231,19 @@ func (s *Service) notify(ctx context.Context, q *store.Q, a Actor, e Event, audi
 		err = q.Select(ctx, &users, `SELECT owner_id FROM users WHERE id = ? AND owner_id IS NOT NULL`, e.OldValue)
 	case e.Kind == "agent.proposal_created":
 		err = q.Select(ctx, &users, `SELECT owner_id FROM users WHERE id = ? AND owner_id IS NOT NULL`, e.OldValue)
-	case e.Kind == "agent.quiet", e.Kind == "agent.asked", e.Kind == "agent.job_failed", e.Kind == "agent.ci_exhausted":
+	case e.Kind == "agent.asked":
+		var to []string
+		if err = q.Select(ctx, &to, `SELECT to_user FROM questions WHERE id = ? AND to_user IS NOT NULL`, e.NewValue); err != nil {
+			return err
+		}
+		if len(to) > 0 {
+			users = to
+		} else {
+			users, err = responsibleFor(ctx, q, *e.IssueID, audience)
+		}
+	case e.Kind == "agent.passed_question", e.Kind == "agent.passed_plan":
+		err = q.Select(ctx, &users, `SELECT to_user FROM questions WHERE id = ? AND to_user IS NOT NULL`, e.NewValue)
+	case e.Kind == "agent.quiet", e.Kind == "agent.job_failed", e.Kind == "agent.ci_exhausted":
 		users, err = responsibleFor(ctx, q, *e.IssueID, audience)
 	case oneOf(e.Kind, "issue.children_done", "issue.planned", "issue.review_needed"):
 		users = e.Tell
@@ -255,7 +269,7 @@ func (e Event) notificationKind() string {
 	switch {
 	case e.Kind == "mentioned":
 		return "mentioned"
-	case e.Field == "assignee_id" && e.NewValue != nil, oneOf(e.Kind, "agent.approval_needed", "agent.quiet", "agent.asked", "agent.job_failed", "agent.ci_exhausted", "agent.proposal_created", "agent.brain_pending", "issue.planned", "issue.review_needed"):
+	case e.Field == "assignee_id" && e.NewValue != nil, oneOf(e.Kind, "agent.approval_needed", "agent.quiet", "agent.asked", "agent.passed_question", "agent.passed_plan", "agent.job_failed", "agent.ci_exhausted", "agent.proposal_created", "agent.brain_pending", "issue.planned", "issue.review_needed"):
 		return "assigned"
 	case e.Kind == "comment.created":
 		return "commented"
@@ -495,6 +509,10 @@ func (e Event) mailReason(locale string) string {
 		if deref(e.OldValue) == kindPlan {
 			kind = "plan"
 		}
+	case "agent.passed_question":
+		kind = "asked"
+	case "agent.passed_plan":
+		kind = "plan"
 	case "agent.job_failed":
 		kind = "job_failed"
 	case "agent.ci_exhausted":
