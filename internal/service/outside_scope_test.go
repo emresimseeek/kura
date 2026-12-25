@@ -378,22 +378,6 @@ func TestOutsideInjectFixes1To4And6(t *testing.T) {
 			t.Fatal("expected sub-issue queued job from confined agent to have outside_issue=true")
 		}
 
-		// Confined comment going into an open non-team job marks agent_job_inputs.outside=true.
-		solo := e.agent(e.owner, "SoloBot")
-		must(e.SetProjectMember(ctx, e.owner, e.p.ID, solo.UserID, "member"))(t)
-		must(e.SetAgentSetup(ctx, e.owner, solo.UserID, AgentSetupInput{
-			RunnerID: &f.runner.ID, Program: "codex", Enabled: true, WorksFor: worksForOwner,
-			AtOnce: 1, MaxMinutes: 60, Wakes: &SetupWakes{Assigned: true, Comment: true, Mentioned: true},
-		}))(t)
-		soloIssue := e.issue("Solo issue", IssueInput{AssigneeID: &solo.UserID})
-		must(e.LinkIssue(ctx, e.owner, ev.ID, "relates", soloIssue.ID))(t)
-		must(e.AddComment(ctx, jobKey, soloIssue.ID, "", "note from confined job", ""))(t)
-		var soloInOut bool
-		e.ok(e.DB.Q().Get(ctx, &soloInOut, `SELECT outside FROM agent_job_inputs WHERE job_id = (SELECT id FROM agent_jobs WHERE issue_id = ? ORDER BY id DESC LIMIT 1) ORDER BY created_at DESC LIMIT 1`, soloIssue.ID))
-		if !soloInOut {
-			t.Fatal("expected comment input from confined job to have outside=true")
-		}
-
 		// Inside issue with an undelivered outside input gets confined on handoff.
 		insideWake := e.issue("Inside wake target", IssueInput{AssigneeID: &bot2.UserID})
 		must(e.LinkIssue(ctx, e.owner, ev.ID, "relates", insideWake.ID))(t)
@@ -451,5 +435,56 @@ func TestOutsideInjectFixes1To4And6(t *testing.T) {
 		wantOutsideScope("Job talk", func() error { _, e := e.Job(ctx, jobKey, talkJob.ID); return e }())
 		wantOutsideScope("JobSteps talk", func() error { _, e := e.JobSteps(ctx, jobKey, talkJob.ID, 0); return e }())
 		wantOutsideScope("JobSummary talk", func() error { _, e := e.JobSummary(ctx, jobKey, talkJob.ID); return e }())
+	})
+}
+
+func TestConfinedNonTeamMentionMarksInputOutside(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		f := e.runnerSetup("Box", worksForOwner)
+		must(e.SetProjectMember(ctx, e.owner, e.p.ID, f.bot.UserID, "member"))(t)
+		solo := e.agent(e.owner, "SoloBot")
+		must(e.SetProjectMember(ctx, e.owner, e.p.ID, solo.UserID, "member"))(t)
+		must(e.SetAgentSetup(ctx, e.owner, solo.UserID, AgentSetupInput{
+			RunnerID: &f.runner.ID, Program: "codex", Enabled: true, WorksFor: worksForMembers,
+			AtOnce: 1, MaxMinutes: 60, Wakes: &SetupWakes{Assigned: true, Comment: true, Mentioned: true},
+		}))(t)
+
+		src := must(e.CreateErrorSource(ctx, e.owner, e.p.ID, ErrorSourceInput{Name: ptr("Prod")}))(t)
+		ev := must(e.ReceiveError(ctx, src.Token, "198.51.100.78", []byte(`{"title":"Crash","body":"boom"}`)))(t)
+		must(e.AcceptOutsideIssue(ctx, e.owner, ev.ID))(t)
+		must(e.UpdateIssue(ctx, e.owner, ev.ID, IssueInput{AssigneeID: &f.bot.UserID}))(t)
+
+		p := f.poll("inst-1", nil, 1)
+		if len(p.Jobs) != 1 {
+			t.Fatalf("expected 1 job, got %d", len(p.Jobs))
+		}
+		rj := p.Jobs[0]
+		f.poll("inst-1", []RunnerRunningRef{{Job: rj.ID, Attempt: rj.Attempt}}, 1)
+		jobKey := must(f.KeyActor(ctx, rj.Key, "mcp", ""))(f.t)
+
+		soloIssue := e.issue("Solo issue", IssueInput{AssigneeID: &solo.UserID})
+		must(e.LinkIssue(ctx, e.owner, ev.ID, "relates", soloIssue.ID))(t)
+		var soloJobID string
+		e.ok(e.DB.Q().Get(ctx, &soloJobID, `SELECT id FROM agent_jobs WHERE issue_id = ? ORDER BY id DESC LIMIT 1`, soloIssue.ID))
+
+		// Plain agent comments never wake another agent (hooks.go:wakes).
+		must(e.AddComment(ctx, jobKey, soloIssue.ID, "", "note from confined job", ""))(t)
+		if n := e.count(`SELECT COUNT(*) FROM agent_job_inputs WHERE job_id = ?`, soloJobID); n != 0 {
+			t.Fatalf("expected no input from plain agent comment, got %d", n)
+		}
+
+		// A comment mentioning a non-team receiver queues a confined input.
+		mention := "[@" + solo.Name + "](/u/" + solo.UserID + ") note from confined job"
+		must(e.AddComment(ctx, jobKey, soloIssue.ID, "", mention, ""))(t)
+		var got struct {
+			Kind       string `db:"kind"`
+			Outside    bool   `db:"outside"`
+			OutsideJob bool   `db:"outside_job"`
+		}
+		e.ok(e.DB.Q().Get(ctx, &got, `SELECT kind, outside, outside_job FROM agent_job_inputs WHERE job_id = ? ORDER BY created_at DESC LIMIT 1`, soloJobID))
+		if got.Kind != "mentioned" || !got.Outside || !got.OutsideJob {
+			t.Fatalf("expected confined mention input, got %+v", got)
+		}
 	})
 }
