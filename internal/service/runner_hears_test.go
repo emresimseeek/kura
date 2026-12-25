@@ -409,7 +409,7 @@ func TestProposalAndBrainPendingNoticesAndNeedsYou(t *testing.T) {
 		must(e.CreateTeamNode(ctx, e.owner, e.p.ID, TeamNodeInput{Role: "Lead", AgentID: f.bot.UserID}))(t)
 
 		// Proposal notifies project managers and appears in NeedsYou.Agents until refused.
-		agentKey := e.key(f.bot, "prop", []string{ScopeRead, ScopeWrite}, e.p.ID)
+		agentKey := e.key(e.owner, f.bot.UserID, []string{ScopeRead, ScopeWrite}, e.p.ID)
 		prop := must(e.ProposeAgent(ctx, agentKey, e.p.ID, AgentProposalInput{
 			Role: "Tester", Program: "codex", Reason: "Need tests",
 		}))(t)
