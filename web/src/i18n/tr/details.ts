@@ -532,6 +532,5 @@ export const details: Record<string, string> = {
   "At most 500 paths may be reported": "En fazla 500 path bildirilebilir",
   "Waiting: the runner needs Kura 2.2 or newer for this job, update it":
     "Bekliyor: runner bu job için Kura 2.2 veya üzeri gerektiriyor, güncelleyin",
-  "The agent may not change this pull request now":
-    "Agent şu anda bu pull request'i değiştiremez",
+  "The agent may not change this pull request now": "Agent şu anda bu pull request'i değiştiremez",
 };
