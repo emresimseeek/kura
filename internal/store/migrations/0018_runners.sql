@@ -48,7 +48,7 @@ CREATE INDEX agent_setups_runner ON agent_setups (runner_id) WHERE runner_id IS 
 ALTER TABLE projects ADD COLUMN agents_run BOOLEAN NOT NULL DEFAULT FALSE;
 ALTER TABLE projects ADD COLUMN agents_rights TEXT NOT NULL DEFAULT 'pull_request' CHECK (agents_rights IN ('local', 'pull_request', 'full'));
 ALTER TABLE projects ADD COLUMN agents_build BOOLEAN NOT NULL DEFAULT FALSE;
-ALTER TABLE projects ADD COLUMN agents_network BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE projects ADD COLUMN agents_internet TEXT NOT NULL DEFAULT 'read' CHECK (agents_internet IN ('off', 'read', 'open'));
 
 -- Ephemeral job keys stay out of the list of keys.
 ALTER TABLE api_keys ADD COLUMN hidden BOOLEAN NOT NULL DEFAULT FALSE;
@@ -345,3 +345,18 @@ CREATE TABLE brain_changes (
 CREATE INDEX brain_changes_agent ON brain_changes (agent_id, project_id, created_at);
 CREATE INDEX brain_changes_job ON brain_changes (job_id, created_at);
 CREATE INDEX brain_changes_status ON brain_changes (agent_id, status, created_at);
+
+-- Per-owner external documentation MCP servers for agent jobs (KUR-138).
+CREATE TABLE agent_mcp_servers (
+  id TEXT PRIMARY KEY,
+  owner_id TEXT NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  url TEXT NOT NULL,
+  key_sealed TEXT NOT NULL DEFAULT '',
+  enabled BOOLEAN NOT NULL DEFAULT TRUE,
+  builtin TEXT,
+  created_at BIGINT NOT NULL,
+  updated_at BIGINT NOT NULL,
+  UNIQUE (owner_id, name)
+);
+CREATE INDEX agent_mcp_servers_owner ON agent_mcp_servers (owner_id);

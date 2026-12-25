@@ -73,6 +73,12 @@ const (
 	rightsFull        = "full"
 )
 
+const (
+	internetOff  = "off"
+	internetRead = "read"
+	internetOpen = "open"
+)
+
 var runnerPrograms = []string{"claude code", "codex", "antigravity", "opencode"}
 
 // RunnerActor identifies a paired runner calling /runner/*.
@@ -436,10 +442,10 @@ type RunnerJobIssue struct {
 }
 
 type RunnerJobProject struct {
-	Key     string `json:"key"`
-	Rights  string `json:"rights"`
-	Build   bool   `json:"build"`
-	Network bool   `json:"network"`
+	Key      string `json:"key"`
+	Rights   string `json:"rights"`
+	Build    bool   `json:"build"`
+	Internet string `json:"internet"`
 }
 
 type RunnerJobAgent struct {
@@ -472,8 +478,9 @@ type RunnerJob struct {
 	Instructions string           `json:"instructions"`
 	Prompt       string           `json:"prompt"`
 	Session      string           `json:"session"`
-	Minutes      int64            `json:"minutes"`
-	Repo         *RunnerJobRepo   `json:"repo"`
+	Minutes      int64             `json:"minutes"`
+	Repo         *RunnerJobRepo    `json:"repo"`
+	MCPServers   []RunnerMCPServer `json:"mcp_servers,omitempty"`
 }
 
 type RunnerInputItem struct {
@@ -2353,7 +2360,7 @@ func (s *Service) handoffJob(ctx context.Context, ra RunnerActor, seq, now int64
 				Key:          keyToken,
 				MCPURL:       s.Cfg.BaseURL + "/mcp",
 				Issue:        RunnerJobIssue{ID: *j.TalkID, Key: "", Title: "Talk with " + agName, URL: s.Cfg.BaseURL + "/projects/" + p.ID + "/talks/" + *j.TalkID},
-				Project:      RunnerJobProject{Key: p.Key, Rights: rightsLocal, Build: false, Network: false},
+				Project:      RunnerJobProject{Key: p.Key, Rights: rightsLocal, Build: false, Internet: internetOff},
 				Agent:        RunnerJobAgent{ID: *j.AgentID, Name: agName, GitName: setup.GitName, GitEmail: setup.GitEmail},
 				Program:      setup.Program,
 				Model:        setup.Model,
@@ -2367,6 +2374,13 @@ func (s *Service) handoffJob(ctx context.Context, ra RunnerActor, seq, now int64
 			handed = true
 			return s.publishJobTarget(ctx, q, j.ID, nil, j.TalkID, p.ID, "job.changed", nil)
 		}
+		var mcpServers []RunnerMCPServer
+		if p.AgentsInternet != internetOff {
+			mcpServers, err = s.handoffMCPServers(ctx, q, ra.UserID)
+			if err != nil {
+				return err
+			}
+		}
 		out = RunnerJob{
 			ID:           j.ID,
 			Attempt:      attempt,
@@ -2374,7 +2388,7 @@ func (s *Service) handoffJob(ctx context.Context, ra RunnerActor, seq, now int64
 			Key:          keyToken,
 			MCPURL:       s.Cfg.BaseURL + "/mcp",
 			Issue:        RunnerJobIssue{ID: is.ID, Key: issueK, Title: is.Title, URL: s.Cfg.BaseURL + "/i/" + is.ID},
-			Project:      RunnerJobProject{Key: p.Key, Rights: p.AgentsRights, Build: p.AgentsBuild, Network: p.AgentsNetwork},
+			Project:      RunnerJobProject{Key: p.Key, Rights: p.AgentsRights, Build: p.AgentsBuild, Internet: p.AgentsInternet},
 			Agent:        RunnerJobAgent{ID: *j.AgentID, Name: agName, GitName: setup.GitName, GitEmail: setup.GitEmail},
 			Program:      setup.Program,
 			Model:        setup.Model,
@@ -2384,6 +2398,7 @@ func (s *Service) handoffJob(ctx context.Context, ra RunnerActor, seq, now int64
 			Session:      session,
 			Minutes:      setup.MaxMinutes,
 			Repo:         repo,
+			MCPServers:   mcpServers,
 		}
 		handed = true
 		return s.publishJobTarget(ctx, q, j.ID, &is.ID, nil, p.ID, "job.changed", nil)

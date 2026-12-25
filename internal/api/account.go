@@ -210,6 +210,22 @@ func registerSecurity(r *router) {
 	action(r, "DELETE", "/me/api-keys/{id}", "Revoke an API key", func(ctx context.Context, a service.Actor, in *IDPath) error {
 		return r.s.RevokeAPIKey(ctx, a, in.ID)
 	})
+
+	route(r, "GET", "/me/mcp-servers", "List my MCP servers", func(ctx context.Context, a service.Actor, _ *struct{}) ([]service.AgentMCPServer, error) {
+		return r.s.MCPServers(ctx, a)
+	})
+	route(r, "POST", "/me/mcp-servers", "Create an MCP server", func(ctx context.Context, a service.Actor, in *struct{ Body service.AgentMCPServerInput }) (service.AgentMCPServer, error) {
+		return r.s.CreateMCPServer(ctx, a, in.Body)
+	})
+	route(r, "PATCH", "/me/mcp-servers/{id}", "Update an MCP server", func(ctx context.Context, a service.Actor, in *struct {
+		IDPath
+		Body service.AgentMCPServerPatch
+	}) (service.AgentMCPServer, error) {
+		return r.s.UpdateMCPServer(ctx, a, in.ID, in.Body)
+	})
+	action(r, "DELETE", "/me/mcp-servers/{id}", "Delete an MCP server", func(ctx context.Context, a service.Actor, in *IDPath) error {
+		return r.s.DeleteMCPServer(ctx, a, in.ID)
+	})
 }
 
 // signedIn sets the session cookie and answers with the account.
