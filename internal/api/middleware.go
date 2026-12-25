@@ -81,13 +81,21 @@ func (srv *Server) logged(next http.Handler) http.Handler {
 					writeError(sw, http.StatusInternalServerError, "internal", "Something went wrong on the server")
 				}
 			}
-			if isAPI(r.URL.Path) {
+			if isAPI(r.URL.Path) && !isQuietHealthCheck(r, sw.status) {
 				srv.s.Log.Info("request", "method", r.Method, "path", safePath(r.URL.Path), "status", sw.status,
 					"ms", time.Since(start).Milliseconds(), "user", x.actor.UserID, "ip", x.ip)
 			}
 		}()
 		next.ServeHTTP(sw, r.WithContext(context.WithValue(r.Context(), exchangeKey{}, x)))
 	})
+}
+
+func isQuietHealthCheck(r *http.Request, status int) bool {
+	return status == http.StatusOK &&
+		(r.Method == http.MethodGet || r.Method == http.MethodHead) &&
+		r.URL.Path == prefix+"/instance" &&
+		r.Header.Get("Authorization") == "" &&
+		r.Header.Get("Cookie") == ""
 }
 
 func isAPI(path string) bool {

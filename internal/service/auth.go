@@ -138,9 +138,9 @@ func SameEmail(account, v string) bool { return account != "" && lowerEmail(v) =
 // First run and sign-in
 
 func (s *Service) NeedsSetup(ctx context.Context) (bool, error) {
-	var n int
-	err := s.DB.Q().Get(ctx, &n, `SELECT COUNT(*) FROM users WHERE kind = 'human'`)
-	return n == 0, err
+	var hasHuman bool
+	err := s.DB.Q().Get(ctx, &hasHuman, `SELECT EXISTS (SELECT 1 FROM users WHERE kind = 'human')`)
+	return !hasHuman, err
 }
 
 type SetupInput struct{ Name, Email, Password, Workspace, Locale, TimeZone string }

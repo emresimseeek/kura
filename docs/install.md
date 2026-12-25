@@ -85,13 +85,15 @@ kura.example.com {
         lb_try_duration 30s
         fail_duration 1s
         health_uri /api/v1/instance
-        health_interval 1s
+        health_interval 5s
     }
 }
 ```
 
 With these four lines requests wait while Kura restarts during an update instead
-of failing; this needs Caddy 2.11.4 or newer.
+of failing; this needs Caddy 2.11.4 or newer. A five-second health interval
+keeps repeated checks off the database while `lb_try_duration 30s` covers
+restarts.
 
 ### nginx
 
