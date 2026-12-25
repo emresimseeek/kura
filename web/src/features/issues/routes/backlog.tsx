@@ -165,7 +165,7 @@ function Backlog({
   create: NewIssueOptions | null;
 }) {
   const area = useRef<DragAreaHandle>(null);
-  const move = useMoveIssue();
+  const move = useMoveIssue({ onBeforeRollback: (id) => area.current?.revert?.(id) });
   const bulk = useBulkIssues();
   const [emptying, setEmptying] = useState<BacklogSection | null>(null);
   const [movingAll, setMovingAll] = useState(false);

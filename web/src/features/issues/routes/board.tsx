@@ -272,8 +272,9 @@ function Board({
 }: BoardProps) {
   const workspace = useWorkspace();
   const area = useRef<DragAreaHandle>(null);
-  const move = useMoveIssue();
-  const update = useUpdateIssue();
+  const onBeforeRollback = (id: string) => area.current?.revert?.(id);
+  const move = useMoveIssue({ onBeforeRollback });
+  const update = useUpdateIssue({ onBeforeRollback });
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(
     () => foldedLanes.get(name) ?? new Set(),
   );

@@ -100,14 +100,34 @@ export function PageTree({ currentId }: { currentId?: string }) {
   const allowed = (dragged: string, next: Target | null) =>
     next && !isWithin(list, next.id, dragged) ? next : null;
 
-  const glidePage = (pageId: string, morph: "exact" | "fade" = "exact") => {
+  const glidePage = (
+    pageId: string,
+    options: {
+      kind: "drop" | "cancel" | "unchanged";
+      expectedParent: string;
+      expectedAfter?: string;
+      morph?: "exact" | "fade";
+    },
+  ) => {
     const snapshot = overlayMotion.current?.read();
     if (!snapshot) return;
     glideDroppedCard({
+      id: pageId,
       snapshot,
+      kind: options.kind,
       findTarget: () =>
         document.querySelector<HTMLElement>(`[data-page-id="${CSS.escape(pageId)}"]`),
-      morph,
+      isInExpectedCell: (el) => {
+        if (el.getAttribute("data-parent-id") !== options.expectedParent) return false;
+        if (
+          options.expectedAfter !== undefined &&
+          el.getAttribute("data-after-id") !== options.expectedAfter
+        ) {
+          return false;
+        }
+        return true;
+      },
+      morph: options.morph ?? "exact",
     });
   };
 
@@ -117,7 +137,12 @@ export function PageTree({ currentId }: { currentId?: string }) {
   };
 
   const cancel = () => {
-    if (activePage) glidePage(activePage.id);
+    if (activePage) {
+      glidePage(activePage.id, {
+        kind: "cancel",
+        expectedParent: activePage.parent_id ?? "",
+      });
+    }
     setTarget(null);
     setActivePage(null);
   };
@@ -125,17 +150,25 @@ export function PageTree({ currentId }: { currentId?: string }) {
   const drop = (event: DragEndEvent) => {
     setTarget(null);
     const dragged = String(event.active.id);
+    const movedPage = list.find((page) => page.id === dragged);
     const next = allowed(dragged, dropTarget(event));
     const over = list.find((page) => page.id === next?.id);
     if (!next || !over) {
-      glidePage(dragged);
+      glidePage(dragged, {
+        kind: "cancel",
+        expectedParent: movedPage?.parent_id ?? "",
+      });
       setActivePage(null);
       return;
     }
     if (next.zone === "inside") {
       expandedPages.set({ ...expandedPages.get(), [over.id]: true });
       move.mutate({ id: dragged, parent_id: over.id });
-      glidePage(dragged, "fade");
+      glidePage(dragged, {
+        kind: "drop",
+        expectedParent: over.id,
+        morph: "fade",
+      });
       setActivePage(null);
       return;
     }
@@ -143,12 +176,17 @@ export function PageTree({ currentId }: { currentId?: string }) {
       (page) => page.parent_id === over.parent_id && page.id !== dragged,
     );
     const index = siblings.findIndex((page) => page.id === over.id);
+    const afterId = next.zone === "after" ? over.id : (siblings[index - 1]?.id ?? "");
     move.mutate({
       id: dragged,
       parent_id: over.parent_id ?? "",
-      after_id: next.zone === "after" ? over.id : (siblings[index - 1]?.id ?? ""),
+      after_id: afterId,
     });
-    glidePage(dragged);
+    glidePage(dragged, {
+      kind: "drop",
+      expectedParent: over.parent_id ?? "",
+      expectedAfter: afterId,
+    });
     setActivePage(null);
   };
 
@@ -196,10 +234,11 @@ export function PageTree({ currentId }: { currentId?: string }) {
             onDragEnd={drop}
           >
             <ul className={treeListClass}>
-              {tree.map((node) => (
+              {tree.map((node, index) => (
                 <TreeItem
                   key={node.page.id}
                   node={node}
+                  afterId={tree[index - 1]?.page.id ?? ""}
                   currentId={currentId}
                   openByDefault={openByDefault}
                   target={target}
@@ -271,12 +310,13 @@ function TreeOption({
 
 interface TreeItemProps {
   node: TreeNode;
+  afterId: string;
   currentId?: string;
   openByDefault: Set<string>;
   target: Target | null;
 }
 
-function TreeItem({ node, currentId, openByDefault, target }: TreeItemProps) {
+function TreeItem({ node, afterId, currentId, openByDefault, target }: TreeItemProps) {
   const { page, children } = node;
   const wiki = useWiki();
   const link = usePageLink();
@@ -294,6 +334,8 @@ function TreeItem({ node, currentId, openByDefault, target }: TreeItemProps) {
           drop.setNodeRef(element);
         }}
         data-page-id={page.id}
+        data-parent-id={page.parent_id ?? ""}
+        data-after-id={afterId}
         {...drag.listeners}
         className={cn(
           treeRowClass,
@@ -372,10 +414,11 @@ function TreeItem({ node, currentId, openByDefault, target }: TreeItemProps) {
       {open && children.length > 0 && (
         // 24 px for each level, with a line below the middle of the arrow.
         <ul className="relative grid grid-cols-1 gap-px pl-6 before:absolute before:inset-y-0 before:left-4 before:w-px before:bg-border">
-          {children.map((child) => (
+          {children.map((child, index) => (
             <TreeItem
               key={child.page.id}
               node={child}
+              afterId={children[index - 1]?.page.id ?? ""}
               currentId={currentId}
               openByDefault={openByDefault}
               target={target}

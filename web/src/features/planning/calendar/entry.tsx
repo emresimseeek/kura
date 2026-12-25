@@ -90,6 +90,8 @@ function useEntry(issue: Issue, id: string, context: EntryContext) {
     props: {
       type: "button" as const,
       "data-drag-id": dragId,
+      "data-start": issue.start_date ?? "",
+      "data-due": issue.due_date ?? "",
       ref: (element: HTMLButtonElement | null) => {
         setNodeRef(element);
         if (element && focus.current === focusName(issue)) {

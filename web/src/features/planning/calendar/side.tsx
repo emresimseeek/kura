@@ -163,6 +163,8 @@ function UndatedRow({
         type="button"
         ref={setNodeRef}
         data-drag-id={dragId}
+        data-start={issue.start_date ?? ""}
+        data-due={issue.due_date ?? ""}
         {...listeners}
         title={`${issue.key} ${issue.title}`}
         onClick={() => openIssue(issue.key)}

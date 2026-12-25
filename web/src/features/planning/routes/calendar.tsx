@@ -631,7 +631,9 @@ export default function CalendarRoute() {
           if (drag && snapshot) {
             const dragId = drag.id;
             glideDroppedCard({
+              id: dragId,
               snapshot,
+              kind: "cancel",
               findTarget: () =>
                 document.querySelector<HTMLElement>(`[data-drag-id="${CSS.escape(dragId)}"]`),
             });
@@ -647,13 +649,29 @@ export default function CalendarRoute() {
             const dragId = drag.id;
             const issueId = drag.issue.id;
             const moved = Boolean(next);
+            const expectedStart = next
+              ? next.start_date === ""
+                ? ""
+                : (next.start_date ?? drag.issue.start_date ?? "")
+              : (drag.issue.start_date ?? "");
+            const expectedDue = next
+              ? next.due_date === ""
+                ? ""
+                : (next.due_date ?? drag.issue.due_date ?? "")
+              : (drag.issue.due_date ?? "");
             glideDroppedCard({
+              id: dragId,
               snapshot,
+              kind: moved ? "drop" : "unchanged",
               findTarget: () =>
-                document.querySelector<HTMLElement>(`[data-drag-id="${CSS.escape(dragId)}"]`) ??
-                (moved
-                  ? document.querySelector<HTMLElement>(`[data-drag-id^="${CSS.escape(issueId)}:"]`)
-                  : null),
+                moved
+                  ? document.querySelector<HTMLElement>(
+                      `[data-drag-id^="${CSS.escape(issueId)}:"][data-start="${CSS.escape(expectedStart)}"][data-due="${CSS.escape(expectedDue)}"]`,
+                    )
+                  : document.querySelector<HTMLElement>(`[data-drag-id="${CSS.escape(dragId)}"]`),
+              isInExpectedCell: (el) =>
+                el.getAttribute("data-start") === expectedStart &&
+                el.getAttribute("data-due") === expectedDue,
               morph: moved && drag.loose ? "fade" : "exact",
             });
           }

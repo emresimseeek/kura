@@ -1,5 +1,13 @@
 import { type ReactNode, type RefObject, useEffect, useRef } from "react";
-import { CARD_FLAT_SHADOW, CARD_LIFT_SCALE, CARD_LIFT_SHADOW, nextLean } from "@/lib/drag-motion";
+import {
+  CARD_FLAT_SHADOW,
+  CARD_LIFT_SCALE,
+  CARD_LIFT_SHADOW,
+  type GlideKind,
+  MAX_GLIDE_WAIT_FRAMES,
+  nextLean,
+  resolveGlideTarget,
+} from "@/lib/drag-motion";
 import { motionDuration, motionEase, motionLiftShadow, prefersReducedMotion } from "@/lib/motion";
 import { cn } from "@/lib/utils";
 
@@ -15,7 +23,14 @@ export interface OverlayMotionHandle {
 }
 
 interface ActiveGlide {
+  id?: string;
   cancel: () => void;
+  redirect: (spec: {
+    findTarget: () => HTMLElement | null;
+    isInExpectedCell: (node: HTMLElement) => boolean;
+    morph: "exact" | "fade";
+    onSettled?: () => void;
+  }) => void;
 }
 
 let activeGlide: ActiveGlide | null = null;
@@ -28,12 +43,34 @@ export function cancelActiveGlide() {
   current.cancel();
 }
 
+/**
+ * Redirects an in-flight glide for `id` back toward its original cell from its live position.
+ * Returns true if an active glide was found and redirected.
+ */
+export function revertActiveGlide(
+  id: string,
+  spec: {
+    findTarget: () => HTMLElement | null;
+    isInExpectedCell: (node: HTMLElement) => boolean;
+    morph: "exact" | "fade";
+    onSettled?: () => void;
+  },
+): boolean {
+  if (!activeGlide || activeGlide.id !== id) return false;
+  activeGlide.redirect(spec);
+  return true;
+}
+
 export interface GlideSpec {
+  id?: string;
   snapshot: OverlaySnapshot;
-  /** Locates the destination DOM node after optimistic updates commit. */
+  kind: GlideKind;
+  /** Exact rect of the soft field placeholder captured before ending the drag (no fade). */
+  placeholderRect?: DOMRect | null;
+  /** Locates the destination DOM node. Paired with `isInExpectedCell` to reject stale old nodes. */
   findTarget: () => HTMLElement | null;
-  /** Optional rect to glide toward when the target is offscreen or collapsed. */
-  fallbackRect?: DOMRect | null;
+  /** Returns true only when `node` stands in the cell/parent/day expected for this glide. */
+  isInExpectedCell?: (node: HTMLElement) => boolean;
   /** "exact" glides cleanly to matching shapes; "fade" tapers into differently shaped targets. */
   morph?: "exact" | "fade";
   /** Set false when the caller hides the destination node via state to avoid a 1-frame flash. */
@@ -42,13 +79,16 @@ export interface GlideSpec {
 }
 
 /**
- * Glides a snapshot of the released drag overlay to its destination (or back on cancel),
+ * Glides a snapshot of the released drag overlay to its destination (or back on cancel/revert),
  * straightening its tilt and flattening its shadow with the shared motion tokens.
  */
 export function glideDroppedCard({
+  id,
   snapshot,
+  kind,
+  placeholderRect,
   findTarget,
-  fallbackRect,
+  isInExpectedCell,
   morph = "exact",
   hideTarget = true,
   onSettled,
@@ -70,7 +110,8 @@ export function glideDroppedCard({
   }
 
   const startScale = snapshot.lifted ? CARD_LIFT_SCALE : 1;
-  const startTransform = `translate(0px, 0px) rotate(${snapshot.tilt.toFixed(2)}deg) scale(${startScale})`;
+  let startTransform = `translate(0px, 0px) rotate(${snapshot.tilt.toFixed(2)}deg) scale(${startScale})`;
+  let currentShadow = snapshot.lifted ? liftShadow : CARD_FLAT_SHADOW;
 
   const clone = snapshot.node.cloneNode(true) as HTMLElement;
   for (const element of clone.querySelectorAll("[id]")) element.removeAttribute("id");
@@ -84,14 +125,16 @@ export function glideDroppedCard({
     width: `${startRect.width}px`,
     height: `${startRect.height}px`,
     margin: "0",
-    zIndex: "999",
+    zIndex: kind === "cancel" ? "45" : "999",
     pointerEvents: "none",
+    visibility: "visible",
     animation: "none",
     rotate: "0deg",
     scale: "1",
+    opacity: "1",
     transformOrigin: "center",
     transform: startTransform,
-    boxShadow: liftShadow,
+    boxShadow: currentShadow,
   });
   document.body.append(clone);
 
@@ -100,6 +143,7 @@ export function glideDroppedCard({
   let hiddenTarget: HTMLElement | null = null;
   let previousVisibility = "";
   let done = false;
+  let activeSettled = onSettled;
 
   const finish = () => {
     if (done) return;
@@ -112,57 +156,196 @@ export function glideDroppedCard({
     }
     animation?.cancel();
     clone.remove();
-    onSettled?.();
+    activeSettled?.();
   };
 
-  const handle: ActiveGlide = { cancel: finish };
-  activeGlide = handle;
+  const revealHidden = () => {
+    if (!hiddenTarget) return;
+    hiddenTarget.style.visibility = previousVisibility;
+    hiddenTarget = null;
+  };
 
-  // Wait one frame so optimistic updates commit the target into its new slot before measuring.
-  frame = requestAnimationFrame(() => {
+  const runFadeInPlace = () => {
     if (done) return;
-    const target = findTarget();
-    let endTransform = "translate(0px, 0px) rotate(0deg) scale(1)";
-    let fade = false;
+    animation = clone.animate(
+      [
+        { transform: startTransform, opacity: 1, boxShadow: currentShadow },
+        { transform: startTransform, opacity: 0, boxShadow: CARD_FLAT_SHADOW },
+      ],
+      { duration, easing: ease, fill: "forwards" },
+    );
+    animation.onfinish = finish;
+    animation.oncancel = finish;
+  };
 
-    if (target) {
-      const dest = target.getBoundingClientRect();
-      const dx = dest.left - startRect.left;
-      const dy = dest.top - startRect.top;
-      if (hideTarget) {
-        hiddenTarget = target;
-        previousVisibility = target.style.visibility;
-        target.style.visibility = "hidden";
-      }
-      if (morph === "fade") {
-        endTransform = `translate(${dx}px, ${dy}px) rotate(0deg) scale(0.96)`;
-        fade = true;
-      } else {
-        endTransform = `translate(${dx}px, ${dy}px) rotate(0deg) scale(1)`;
-      }
-    } else if (fallbackRect) {
-      const dx = fallbackRect.left - startRect.left;
-      const dy = fallbackRect.top - startRect.top;
-      endTransform = `translate(${dx}px, ${dy}px) rotate(0deg) scale(0.96)`;
-      fade = true;
-    } else {
-      fade = true;
-    }
-
+  const runAnimation = (
+    dest: DOMRect,
+    fade: boolean,
+    waitAfterForTarget: () => HTMLElement | null,
+    checkExpected: ((node: HTMLElement) => boolean) | undefined,
+    waitAfter: boolean,
+  ) => {
+    if (done) return;
+    const dx = dest.left - startRect.left;
+    const dy = dest.top - startRect.top;
+    const endTransform = fade
+      ? `translate(${dx}px, ${dy}px) rotate(0deg) scale(0.96)`
+      : `translate(${dx}px, ${dy}px) rotate(0deg) scale(1)`;
     const keyframes: Keyframe[] = fade
       ? [
-          { transform: startTransform, opacity: 1, boxShadow: liftShadow },
+          { transform: startTransform, opacity: 1, boxShadow: currentShadow },
           { transform: endTransform, opacity: 0, boxShadow: CARD_FLAT_SHADOW },
         ]
       : [
-          { transform: startTransform, boxShadow: liftShadow },
+          { transform: startTransform, boxShadow: currentShadow },
           { transform: endTransform, boxShadow: CARD_FLAT_SHADOW },
         ];
+    const anim = clone.animate(keyframes, { duration, easing: ease, fill: "forwards" });
+    animation = anim;
+    anim.oncancel = () => {
+      if (animation === anim) finish();
+    };
+    anim.onfinish = () => {
+      if (done || animation !== anim) return;
+      if (!waitAfter) {
+        finish();
+        return;
+      }
+      // Keep the landed clone parked until the card stands in its new cell (bounded frames).
+      let settledFrames = 0;
+      const waitForCommit = () => {
+        if (done || animation !== anim) return;
+        const target = waitAfterForTarget();
+        const ready = target ? (checkExpected ? checkExpected(target) : true) : false;
+        if (ready || settledFrames >= MAX_GLIDE_WAIT_FRAMES) {
+          finish();
+          return;
+        }
+        settledFrames += 1;
+        frame = requestAnimationFrame(waitForCommit);
+      };
+      waitForCommit();
+    };
+  };
 
-    animation = clone.animate(keyframes, { duration, easing: ease, fill: "forwards" });
-    animation.onfinish = finish;
-    animation.oncancel = finish;
-  });
+  const startLoop = (params: {
+    loopKind: GlideKind;
+    loopPlaceholder: DOMRect | null | undefined;
+    loopFindTarget: () => HTMLElement | null;
+    loopCheckExpected?: (node: HTMLElement) => boolean;
+    loopMorph: "exact" | "fade";
+    loopHideTarget: boolean;
+  }) => {
+    let framesWaited = 0;
+    const step = () => {
+      if (done) return;
+      const target = params.loopFindTarget();
+      const inExpected = target
+        ? params.loopCheckExpected
+          ? params.loopCheckExpected(target)
+          : true
+        : false;
+      const decision = resolveGlideTarget({
+        kind: params.loopKind,
+        hasPlaceholder: Boolean(params.loopPlaceholder),
+        hasTargetNode: Boolean(target),
+        targetInExpectedCell: inExpected,
+        framesWaited,
+      });
+      if (decision.action === "wait") {
+        framesWaited += 1;
+        frame = requestAnimationFrame(step);
+        return;
+      }
+      if (decision.action === "glide-placeholder" && params.loopPlaceholder) {
+        runAnimation(
+          params.loopPlaceholder,
+          false,
+          params.loopFindTarget,
+          params.loopCheckExpected,
+          true,
+        );
+        return;
+      }
+      if (decision.action === "glide-node" && target) {
+        if (params.loopHideTarget) {
+          hiddenTarget = target;
+          previousVisibility = target.style.visibility;
+          target.style.visibility = "hidden";
+        }
+        runAnimation(
+          target.getBoundingClientRect(),
+          params.loopMorph === "fade",
+          params.loopFindTarget,
+          params.loopCheckExpected,
+          false,
+        );
+        return;
+      }
+      runFadeInPlace();
+    };
+    step();
+  };
+
+  const handle: ActiveGlide = {
+    id,
+    cancel: finish,
+    redirect: ({
+      findTarget: nextFind,
+      isInExpectedCell: nextCheck,
+      morph: nextMorph,
+      onSettled: nextSettled,
+    }) => {
+      if (done) return;
+      cancelAnimationFrame(frame);
+      revealHidden();
+      const computed = getComputedStyle(clone);
+      startTransform =
+        computed.transform && computed.transform !== "none" ? computed.transform : "none";
+      currentShadow = computed.boxShadow || liftShadow;
+      const oldAnimation = animation;
+      animation = null;
+      oldAnimation?.cancel();
+      clone.style.transform = startTransform;
+      clone.style.boxShadow = currentShadow;
+      clone.style.opacity = "1";
+      clone.style.zIndex = "45";
+      activeSettled = nextSettled ?? activeSettled;
+      startLoop({
+        loopKind: "cancel",
+        loopPlaceholder: null,
+        loopFindTarget: nextFind,
+        loopCheckExpected: nextCheck,
+        loopMorph: nextMorph,
+        loopHideTarget: false,
+      });
+    },
+  };
+  activeGlide = handle;
+
+  // Placeholder glides start immediately without waiting for React to commit the new list.
+  if (kind === "drop" && placeholderRect) {
+    startLoop({
+      loopKind: kind,
+      loopPlaceholder: placeholderRect,
+      loopFindTarget: findTarget,
+      loopCheckExpected: isInExpectedCell,
+      loopMorph: morph,
+      loopHideTarget: hideTarget,
+    });
+    return;
+  }
+
+  frame = requestAnimationFrame(() =>
+    startLoop({
+      loopKind: kind,
+      loopPlaceholder: placeholderRect,
+      loopFindTarget: findTarget,
+      loopCheckExpected: isInExpectedCell,
+      loopMorph: morph,
+      loopHideTarget: hideTarget,
+    }),
+  );
 }
 
 function pointerX(event: Event): number | null {

@@ -79,6 +79,8 @@ export function WorkRow({
         }}
         {...listeners}
         data-drag-id={dragId}
+        data-start={issue.start_date ?? ""}
+        data-due={issue.due_date ?? ""}
         data-line={`issue:${issue.id}`}
         data-stop={stop || undefined}
         tabIndex={stop ? 0 : -1}

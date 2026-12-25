@@ -3,9 +3,11 @@ import {
   cardShift,
   cellHeightDelta,
   MAX_CARD_TILT,
+  MAX_GLIDE_WAIT_FRAMES,
   nextLean,
   placeholderTop,
   removedBefore,
+  resolveGlideTarget,
 } from "./drag-motion";
 
 const frameMs = 1000 / 60;
@@ -261,5 +263,115 @@ describe("placeholderTop and cellHeightDelta", () => {
         keepSourceInPlace: false,
       }),
     ).toBe(0);
+  });
+});
+
+describe("resolveGlideTarget", () => {
+  it("glides straight to the captured placeholder after a real drop even if the node is still old", () => {
+    expect(
+      resolveGlideTarget({
+        kind: "drop",
+        hasPlaceholder: true,
+        hasTargetNode: true,
+        targetInExpectedCell: false,
+        framesWaited: 0,
+      }),
+    ).toEqual({ action: "glide-placeholder" });
+  });
+
+  it("glides to the target node immediately when rendered in the new cell before the first frame", () => {
+    expect(
+      resolveGlideTarget({
+        kind: "drop",
+        hasPlaceholder: false,
+        hasTargetNode: true,
+        targetInExpectedCell: true,
+        framesWaited: 0,
+      }),
+    ).toEqual({ action: "glide-node" });
+  });
+
+  it("waits until the target moves to the new cell three frames later", () => {
+    for (let framesWaited = 0; framesWaited < 3; framesWaited += 1) {
+      expect(
+        resolveGlideTarget({
+          kind: "drop",
+          hasPlaceholder: false,
+          hasTargetNode: true,
+          targetInExpectedCell: false,
+          framesWaited,
+        }),
+      ).toEqual({ action: "wait" });
+    }
+    expect(
+      resolveGlideTarget({
+        kind: "drop",
+        hasPlaceholder: false,
+        hasTargetNode: true,
+        targetInExpectedCell: true,
+        framesWaited: 3,
+      }),
+    ).toEqual({ action: "glide-node" });
+  });
+
+  it("fades out in place when the new place is never rendered within the frame bound", () => {
+    expect(
+      resolveGlideTarget({
+        kind: "drop",
+        hasPlaceholder: false,
+        hasTargetNode: true,
+        targetInExpectedCell: false,
+        framesWaited: MAX_GLIDE_WAIT_FRAMES - 1,
+      }),
+    ).toEqual({ action: "wait" });
+    expect(
+      resolveGlideTarget({
+        kind: "drop",
+        hasPlaceholder: false,
+        hasTargetNode: true,
+        targetInExpectedCell: false,
+        framesWaited: MAX_GLIDE_WAIT_FRAMES,
+      }),
+    ).toEqual({ action: "fade-in-place" });
+    expect(
+      resolveGlideTarget({
+        kind: "drop",
+        hasPlaceholder: false,
+        hasTargetNode: false,
+        targetInExpectedCell: false,
+        framesWaited: MAX_GLIDE_WAIT_FRAMES,
+      }),
+    ).toEqual({ action: "fade-in-place" });
+  });
+
+  it("returns to the original place on cancel or unchanged drop", () => {
+    expect(
+      resolveGlideTarget({
+        kind: "cancel",
+        hasPlaceholder: false,
+        hasTargetNode: true,
+        targetInExpectedCell: true,
+        framesWaited: 0,
+      }),
+    ).toEqual({ action: "glide-node" });
+    expect(
+      resolveGlideTarget({
+        kind: "unchanged",
+        hasPlaceholder: false,
+        hasTargetNode: true,
+        targetInExpectedCell: true,
+        framesWaited: 0,
+      }),
+    ).toEqual({ action: "glide-node" });
+    // While rolling back a refused move, wait until the card sits in its old cell again.
+    expect(
+      resolveGlideTarget({
+        kind: "cancel",
+        hasPlaceholder: false,
+        hasTargetNode: true,
+        targetInExpectedCell: false,
+        framesWaited: 0,
+      }),
+    ).toEqual({ action: "wait" });
   });
 });

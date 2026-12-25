@@ -192,6 +192,8 @@ function useIssueWrite<Input extends object, Answer>(options: {
   unchanged?: (answer: Answer) => string[];
   /** What to say about it, so that it can be taken back. */
   told?: (answer: Answer, input: Input, open: string[]) => Told;
+  /** Runs right before a failed optimistic write is rolled back in the cache. */
+  onBeforeRollback?: (id: string) => void;
   silent?: boolean;
 }) {
   const queryClient = useQueryClient();
@@ -224,6 +226,9 @@ function useIssueWrite<Input extends object, Answer>(options: {
       return { patches, undo, open, same };
     },
     onError: (error, input, written) => {
+      if (written && options.onBeforeRollback) {
+        for (const { id } of written.undo) options.onBeforeRollback(id);
+      }
       if (written) settle(written, written.undo);
       if (options.refused) askToComplete(error, options.refused(input));
       void queryClient.invalidateQueries({ queryKey: ["issues"] });
@@ -444,8 +449,9 @@ async function afterFilling<Answer>(
 }
 
 /** Send the revision along with the title. For longer texts there is useSaveIssueTexts. */
-export function useUpdateIssue() {
+export function useUpdateIssue(options?: { onBeforeRollback?: (id: string) => void }) {
   return useIssueWrite({
+    onBeforeRollback: options?.onBeforeRollback,
     mutationFn: ({ id, ...input }: IssueUpdate, change) => sendUpdate(id, input, undefined, change),
     patches: ({ id, ...input }, queryClient) => [
       patchFrom(id, input, cachedIssue(queryClient, id)),
@@ -495,8 +501,9 @@ function sendMove({ id, after, ...input }: IssuePlacement, change?: Change) {
 }
 
 /** Status, sprint and place in one step. */
-export function useMoveIssue() {
+export function useMoveIssue(options?: { onBeforeRollback?: (id: string) => void }) {
   return useIssueWrite({
+    onBeforeRollback: options?.onBeforeRollback,
     mutationFn: sendMove,
     patches: ({ id, after, ...change }, queryClient) => {
       const patch = patchFrom(id, change);

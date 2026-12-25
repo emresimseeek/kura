@@ -127,3 +127,48 @@ export function cellHeightDelta({
   for (const height of movingHeights) removed += height + gap;
   return Math.max(0, fieldHeight + gap - removed);
 }
+
+/** Maximum animation frames to wait for an optimistic target to commit into its expected place. */
+export const MAX_GLIDE_WAIT_FRAMES = 12;
+
+export type GlideKind = "drop" | "cancel" | "unchanged";
+
+export interface GlideTargetState {
+  kind: GlideKind;
+  /** Whether an exact placeholder field rect was captured before ending the drag. */
+  hasPlaceholder: boolean;
+  /** Whether the target element currently exists in the DOM. */
+  hasTargetNode: boolean;
+  /**
+   * Whether the target element stands inside its destination place (for "drop"),
+   * or inside its original place (for "cancel" / "unchanged").
+   */
+  targetInExpectedCell: boolean;
+  /** Number of animation frames already waited (0 on the first check). */
+  framesWaited: number;
+  maxWaitFrames?: number;
+}
+
+export type GlideDecision =
+  | { action: "glide-placeholder" }
+  | { action: "glide-node" }
+  | { action: "wait" }
+  | { action: "fade-in-place" };
+
+/**
+ * Decides where a released drag overlay should glide on the current frame.
+ * Never aims at a stale node in the old place after a real drop.
+ */
+export function resolveGlideTarget({
+  kind,
+  hasPlaceholder,
+  hasTargetNode,
+  targetInExpectedCell,
+  framesWaited,
+  maxWaitFrames = MAX_GLIDE_WAIT_FRAMES,
+}: GlideTargetState): GlideDecision {
+  if (kind === "drop" && hasPlaceholder) return { action: "glide-placeholder" };
+  if (hasTargetNode && targetInExpectedCell) return { action: "glide-node" };
+  if (framesWaited < maxWaitFrames) return { action: "wait" };
+  return { action: "fade-in-place" };
+}

@@ -39,10 +39,11 @@ import {
   glideDroppedCard,
   LiftedOverlay,
   type OverlayMotionHandle,
+  revertActiveGlide,
 } from "@/components/lifted-overlay";
 import { useShortcut } from "@/hooks/use-shortcut";
 import { t } from "@/i18n";
-import { cardShift, cellHeightDelta, placeholderTop } from "@/lib/drag-motion";
+import { cardShift, cellHeightDelta, type GlideKind, placeholderTop } from "@/lib/drag-motion";
 import { prefersReducedMotion } from "@/lib/motion";
 import { scrollbarWidth } from "@/lib/scrollbar";
 import { cn } from "@/lib/utils";
@@ -101,6 +102,8 @@ const kept = new Map<string, { left: number; top: number; items: VirtualItem[] }
 export interface DragAreaHandle {
   /** Scrolls until the issue is rendered. */
   reveal: (id: string) => void;
+  /** Glides a recently dropped issue calmly back to its source cell when a write is refused. */
+  revert?: (id: string) => void;
 }
 
 interface DragAreaProps {
@@ -309,6 +312,10 @@ function findIssueNode(id: string): HTMLElement | null {
   );
 }
 
+function cellOfNode(node: HTMLElement | null): string | null {
+  return node?.closest("[data-cell]")?.getAttribute("data-cell") ?? null;
+}
+
 function contains(box: DOMRect | undefined, x: number, y: number): boolean {
   return box !== undefined && x >= box.left && x <= box.right && y >= box.top && y <= box.bottom;
 }
@@ -350,6 +357,12 @@ export function DragArea({
   const [moving, setMoving] = useState<Issue[]>([]);
   const [target, setTarget] = useState<Target | null>(null);
   const overlayMotion = useRef<OverlayMotionHandle>(null);
+  const lastDrop = useRef<{
+    id: string;
+    sourceCell: string;
+    targetCell: string;
+    at: number;
+  } | null>(null);
   // Drag events and announcements arrive before the next render, so they read the target here.
   const latest = useRef<Target | null>(null);
   // The keyboard asks the functions of the render in which the drag began.
@@ -391,7 +404,53 @@ export function DragArea({
       if (index >= 0) cell.scrollTo(index);
     }
   };
-  useImperativeHandle(ref, () => ({ reveal }));
+  const sourceCellOf = (id: string): string | null => {
+    for (const [cellId, cell] of cells) {
+      if (cell.items.some((item) => item.id === id)) return cellId;
+    }
+    return null;
+  };
+
+  const clearSettling = (issueId: string) =>
+    setSettlingId((current) => (current === issueId ? null : current));
+
+  const revert = (id: string) => {
+    const last = lastDrop.current;
+    if (!last || last.id !== id) return;
+    lastDrop.current = null;
+    if (performance.now() - last.at > 10_000) return;
+    if (prefersReducedMotion()) {
+      clearSettling(id);
+      return;
+    }
+    const isInSource = (el: HTMLElement) => cellOfNode(el) === last.sourceCell;
+    if (
+      revertActiveGlide(id, {
+        findTarget: () => findIssueNode(id),
+        isInExpectedCell: isInSource,
+        morph: overlayMorph,
+        onSettled: () => clearSettling(id),
+      })
+    ) {
+      return;
+    }
+    const landed = findIssueNode(id);
+    if (!landed || cellOfNode(landed) === last.sourceCell) return;
+    const hideViaState = overlayMorph === "exact";
+    if (hideViaState) setSettlingId(id);
+    glideDroppedCard({
+      id,
+      snapshot: { node: landed, wrapper: null, tilt: 0, lifted: false },
+      kind: "cancel",
+      findTarget: () => findIssueNode(id),
+      isInExpectedCell: isInSource,
+      morph: overlayMorph,
+      hideTarget: !hideViaState,
+      onSettled: hideViaState ? () => clearSettling(id) : undefined,
+    });
+  };
+
+  useImperativeHandle(ref, () => ({ reveal, revert }));
 
   /**
    * Gives the focus back to an issue that a key let go of. It may be far away from the place the
@@ -412,6 +471,7 @@ export function DragArea({
 
   const start = (event: DragStartEvent) => {
     cancelActiveGlide();
+    lastDrop.current = null;
     const issue = issueOf(event.active);
     if (!issue) return;
     taken.current = selection.has(issue.id) ? selection.issues : [issue];
@@ -530,24 +590,44 @@ export function DragArea({
     };
   }, [grip, scroller]);
 
-  const glideCurrent = (issueId: string) => {
+  const glideCurrent = ({
+    issueId,
+    kind,
+    expectedCell,
+    placeholderRect,
+    sameCell,
+  }: {
+    issueId: string;
+    kind: GlideKind;
+    expectedCell: string | null;
+    placeholderRect: DOMRect | null;
+    sameCell: boolean;
+  }) => {
     if (keys.current || prefersReducedMotion()) return;
     const snapshot = overlayMotion.current?.read();
     if (!snapshot) return;
-    const fallbackRect =
-      document.querySelector<HTMLElement>("[data-drop-placeholder]")?.getBoundingClientRect() ??
-      null;
     const hideViaState = overlayMorph === "exact";
     if (hideViaState) setSettlingId(issueId);
+    const isInExpectedCell = expectedCell
+      ? (el: HTMLElement) => {
+          if (cellOfNode(el) !== expectedCell) return false;
+          // Within the same column, wait until the node actually sits near the dropped slot.
+          if (sameCell && placeholderRect) {
+            return Math.abs(el.getBoundingClientRect().top - placeholderRect.top) <= 8;
+          }
+          return true;
+        }
+      : undefined;
     glideDroppedCard({
+      id: issueId,
       snapshot,
+      kind,
+      placeholderRect,
       findTarget: () => findIssueNode(issueId),
-      fallbackRect,
+      isInExpectedCell,
       morph: overlayMorph,
       hideTarget: !hideViaState,
-      onSettled: hideViaState
-        ? () => setSettlingId((current) => (current === issueId ? null : current))
-        : undefined,
+      onSettled: hideViaState ? () => clearSettling(issueId) : undefined,
     });
   };
 
@@ -568,27 +648,61 @@ export function DragArea({
   };
 
   const cancel = () => {
-    if (active) glideCurrent(active.id);
+    if (active) {
+      const sourceCell = sourceCellOf(active.id);
+      glideCurrent({
+        issueId: active.id,
+        kind: "cancel",
+        expectedCell: sourceCell,
+        placeholderRect: null,
+        sameCell: false,
+      });
+    }
     stop();
   };
 
   const drop = ({ delta }: DragEndEvent) => {
     const droppedId = active?.id;
+    const sourceCell = droppedId ? sourceCellOf(droppedId) : null;
     // Letting go without a move opens the menu of the issue on touch screens.
     const still = Math.hypot(delta.x, delta.y) <= holdTolerance;
     const place = still ? null : latest.current;
     const cell = place && cells.get(place.cell);
+    let didMove = false;
+    let placeholderRect: DOMRect | null = null;
     if (place && cell) {
       const ids = new Set(moving.map((issue) => issue.id));
       const after = cell.items.slice(0, place.slot).findLast((issue) => !ids.has(issue.id));
       const from = cell.items.findIndex((issue) => ids.has(issue.id));
       const unmoved = moving.length === 1 && from >= 0 && cell.items[from - 1] === after;
       if (!ordered || !unmoved) {
+        didMove = true;
+        // Read the soft field rect before stop() clears the drag state; never use thin 2 px lines.
+        placeholderRect =
+          document
+            .querySelector<HTMLElement>('[data-drop-placeholder="field"]')
+            ?.getBoundingClientRect() ?? null;
+        if (droppedId && sourceCell && !keys.current) {
+          lastDrop.current = {
+            id: droppedId,
+            sourceCell,
+            targetCell: place.cell,
+            at: performance.now(),
+          };
+        }
         if (keys.current && active) followIssue(active.id);
         onDrop(place.cell, moving, after ?? null);
       }
     }
-    if (droppedId) glideCurrent(droppedId);
+    if (droppedId) {
+      glideCurrent({
+        issueId: droppedId,
+        kind: didMove ? "drop" : "unchanged",
+        expectedCell: didMove && place ? place.cell : sourceCell,
+        placeholderRect,
+        sameCell: Boolean(didMove && place && sourceCell === place.cell),
+      });
+    }
     stop();
   };
 
@@ -1162,7 +1276,7 @@ export function IssueCell({
         (fieldMode ? (
           <li
             aria-hidden="true"
-            data-drop-placeholder=""
+            data-drop-placeholder="field"
             className="pointer-events-none absolute inset-x-0 top-0 rounded-lg bg-foreground/7"
             style={{
               height: fieldHeight,
@@ -1172,7 +1286,7 @@ export function IssueCell({
         ) : (
           <li
             aria-hidden="true"
-            data-drop-placeholder=""
+            data-drop-placeholder="line"
             className="pointer-events-none absolute inset-x-0 z-20 h-0.5 rounded-full bg-primary"
             style={{ top: beforeSlot ? beforeSlot.start - first - gap / 2 - 1 : end + gap / 2 - 1 }}
           />
@@ -1183,7 +1297,7 @@ export function IssueCell({
   return (
     <div
       ref={boxRef}
-      data-cell=""
+      data-cell={id}
       // Without an order the whole cell is the target, unless the issue is in it already.
       data-over={(over && !area.ordered && activeIndex < 0) || undefined}
       className={cn(scrolls && "flex flex-col", className)}
