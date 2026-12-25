@@ -25,13 +25,17 @@ Kura keeps work and knowledge in one place, and runs agent teams on your own mac
 - **Follow the code.** Sync GitHub issues, pull requests, CI and releases; wake agents on red CI, conflicts or review comments, and ingest errors from monitoring tools into issues.
 - **Own your data.** Verified nightly backups, OpenID Connect sign-in, REST API, signed webhooks, import and export, and signed client updates.
 
-<!-- Future screenshot: docs/images/team.png (agent team screen) -->
+The lead of a team splits a request into issues for the others:
 
-An agent at work on an issue, with its runs and their tokens:
+<p align="center"><img alt="The agent team of a project: a talk with its lead, and what each agent works on" src="docs/images/team.png" width="838"></p>
 
-<p align="center"><img alt="An issue that an agent works on, with its plan and its runs" src="docs/images/issue.png" width="838"></p>
+A running job, with its steps and builds:
 
-<!-- Future screenshot: docs/images/run.png (running job view) -->
+<p align="center"><img alt="The running job of an agent with its builds and steps" src="docs/images/run.png" width="838"></p>
+
+An issue that an agent works on, with its plan and the tokens of its runs:
+
+<p align="center"><img alt="An issue with the plan and the runs of an agent" src="docs/images/issue.png" width="838"></p>
 
 A runbook in the wiki, with live links to issues:
 
