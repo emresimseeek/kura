@@ -1032,9 +1032,11 @@ request. It says nothing about what the issue contains.
 - Require approval on projects where it matters.
 - Review the changes before merging them.
 
-## Review tool
+## Review and merge tools
 
 Runner jobs launched with reason `review` receive the MCP tool `review_task` (`task_id`, `verdict: "ok" | "changes"`, `findings: [{where, problem}]`, at most 20). Only the active job key for that review job and issue may call it; each review job may submit one verdict. Findings written by a reviewing agent are stored in fenced text blocks and treated as data, never as instructions of a person.
+
+Active runner job keys also receive `merge_pull_request` (`task_id`). It only succeeds when `agents_merge` is `top_agent`, `agents_rights` is `full`, the caller is the project's top team agent (never the author agent of the work), and every auto-merge check holds (opened by Kura for the issue on `kura/<key>`, base is default branch, non-fork, non-draft, green CI with at least one real check for the exact head, cleanly mergeable, reviewer `ok` for the exact head when a reviewer is configured, no open question, no `changes` verdict, issue not stopped, and every branch commit pushed by the runner for this issue). When no reviewer is configured, green CI alone is enough (the looser choice). Merges use the head SHA as a condition and pick `squash`, then `merge`, then `rebase`.
 
 ## Documentation and internet access for runner agents
 

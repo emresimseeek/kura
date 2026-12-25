@@ -16,15 +16,18 @@ const (
 	maxLogRedirect = 2
 )
 
-// PullDetail extends Pull with mergeability state returned by single-PR endpoints.
+// PullDetail extends Pull with mergeability and draft metadata returned by single-PR endpoints.
 type PullDetail struct {
 	Pull
+	NodeID         string
+	Draft          bool
 	Mergeable      *bool
 	MergeableState string
 }
 
 type restPullDetail struct {
 	restPull
+	NodeID         string `json:"node_id"`
 	Mergeable      *bool  `json:"mergeable"`
 	MergeableState string `json:"mergeable_state"`
 }
@@ -32,6 +35,8 @@ type restPullDetail struct {
 func (p restPullDetail) detail() PullDetail {
 	return PullDetail{
 		Pull:           p.restPull.pull(),
+		NodeID:         p.NodeID,
+		Draft:          p.Draft,
 		Mergeable:      p.Mergeable,
 		MergeableState: p.MergeableState,
 	}
@@ -43,6 +48,7 @@ type CreatePullInput struct {
 	Body  string `json:"body"`
 	Head  string `json:"head"`
 	Base  string `json:"base"`
+	Draft bool   `json:"draft,omitempty"`
 }
 
 // Pull reads one pull request by number, including its mergeability fields.
@@ -87,7 +93,7 @@ func (c *Client) FindOpenPull(ctx context.Context, repo, head, base string) (*Pu
 	return nil, nil
 }
 
-// CreatePull opens a pull request in repo. It never merges pull requests.
+// CreatePull opens a pull request in repo.
 func (c *Client) CreatePull(ctx context.Context, repo string, in CreatePullInput) (PullDetail, error) {
 	target, err := path(repo, "/pulls")
 	if err != nil {

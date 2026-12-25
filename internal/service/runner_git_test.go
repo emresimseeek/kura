@@ -91,8 +91,8 @@ func TestRunnerGitTokenAndPullRequest(t *testing.T) {
 			t.Fatalf("expected idempotent PR: %+v vs %+v", pr1, pr2)
 		}
 		d := e.load(is.ID)
-		if len(d.Code) != 1 || d.Code[0].Number == nil || *d.Code[0].Number != pr1.Number || d.Code[0].State != github.Open {
-			t.Fatalf("expected linked open PR, got %+v", d.Code)
+		if len(d.Code) != 1 || d.Code[0].Number == nil || *d.Code[0].Number != pr1.Number || d.Code[0].State != github.Draft {
+			t.Fatalf("expected linked draft PR, got %+v", d.Code)
 		}
 		if len(d.URLs) != 1 || d.URLs[0].Kind != "pull_request" || d.URLs[0].URL != pr1.URL {
 			t.Fatalf("expected issue PR URL, got %+v", d.URLs)

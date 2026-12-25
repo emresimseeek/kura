@@ -157,7 +157,7 @@ CREATE TABLE agent_pr_events (
   repo_id TEXT NOT NULL REFERENCES git_repos (id) ON DELETE CASCADE,
   pr_number BIGINT NOT NULL,
   head_sha TEXT NOT NULL,
-  kind TEXT NOT NULL CHECK (kind IN ('ci', 'conflict', 'review', 'limit')),
+  kind TEXT NOT NULL CHECK (kind IN ('ci', 'conflict', 'review', 'limit', 'pr_comment', 'no_checks')),
   event_key TEXT NOT NULL,
   job_id TEXT REFERENCES agent_jobs (id) ON DELETE SET NULL,
   created_at BIGINT NOT NULL,
@@ -435,3 +435,32 @@ CREATE TABLE runner_program_states (
   updated_at BIGINT NOT NULL,
   PRIMARY KEY (runner_id, program)
 );
+
+-- Pull request merge policy, draft promotion, PR comments, and delayed job inputs (KUR-141).
+ALTER TABLE projects ADD COLUMN agents_merge TEXT NOT NULL DEFAULT 'person' CHECK (agents_merge IN ('person', 'auto', 'top_agent'));
+ALTER TABLE git_accounts ADD COLUMN missing_events TEXT NOT NULL DEFAULT '[]';
+ALTER TABLE agent_job_inputs ADD COLUMN available_at BIGINT;
+ALTER TABLE agent_job_inputs ADD COLUMN group_key TEXT;
+CREATE INDEX agent_job_inputs_group ON agent_job_inputs (job_id, kind, group_key) WHERE delivered_at IS NULL AND group_key IS NOT NULL;
+
+CREATE TABLE agent_pulls (
+  repo_id TEXT NOT NULL REFERENCES git_repos (id) ON DELETE CASCADE,
+  pr_number BIGINT NOT NULL,
+  issue_id TEXT NOT NULL REFERENCES issues (id) ON DELETE CASCADE,
+  job_id TEXT REFERENCES agent_jobs (id) ON DELETE SET NULL,
+  branch TEXT NOT NULL,
+  opened_by_kura BOOLEAN NOT NULL DEFAULT FALSE,
+  node_id TEXT NOT NULL DEFAULT '',
+  head_sha TEXT NOT NULL DEFAULT '',
+  head_seen_at BIGINT,
+  ready_tried_head TEXT NOT NULL DEFAULT '',
+  merge_claimed_head TEXT NOT NULL DEFAULT '',
+  merge_claimed_at BIGINT,
+  merge_refused_head TEXT NOT NULL DEFAULT '',
+  merge_refused_reason TEXT NOT NULL DEFAULT '',
+  merged_by_rule TEXT NOT NULL DEFAULT '',
+  closed_noticed_at BIGINT,
+  created_at BIGINT NOT NULL,
+  PRIMARY KEY (repo_id, pr_number)
+);
+CREATE INDEX agent_pulls_issue ON agent_pulls (issue_id);

@@ -63,6 +63,9 @@ func (s *Service) readChanges(ctx context.Context, v *gitVisit) (err error) {
 	if err := s.readBuilds(ctx, v); err != nil {
 		return err
 	}
+	if err := s.handleAgentPullTransitions(ctx, v); err != nil {
+		return err
+	}
 	return s.checkAgentPulls(ctx, v)
 }
 

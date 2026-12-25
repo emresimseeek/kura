@@ -504,6 +504,8 @@ export interface Project {
   agents_internet: "off" | "read" | "open";
   /** Where bugs and unrelated issues created by an agent job land: backlog or todo. */
   agents_found: "backlog" | "todo";
+  /** Who merges agent pull requests: person (default), auto, or top_agent. Only works when agents_rights is full. */
+  agents_merge: "person" | "auto" | "top_agent";
   /** Max automatic CI and conflict wake attempts per issue. */
   agents_ci_attempts?: number;
   /** User or agent that reviews work moved to review by an agent. */
@@ -559,6 +561,8 @@ export interface ProjectDetail extends Project {
   members: ProjectMember[];
   /** Counted tokens used by runner jobs in this project during the current month. */
   agents_month_tokens_used: number;
+  /** Set when agents_merge is not person while agents_rights is not full. */
+  agents_merge_note?: string;
   space_id: string;
   /** What a new issue needs, by the ID of its type. Types that need nothing are left out. */
   required_fields: Record<string, StandardField[]>;
@@ -1889,6 +1893,8 @@ export interface GitAccount {
   install_url: string | null;
   /** Permissions the GitHub App installation has not approved yet. */
   missing_permissions: string[];
+  /** Webhook events the GitHub App installation is not subscribed to yet. */
+  missing_events: string[];
   /** Where the owner approves requested permissions at GitHub. null when none are missing. */
   permissions_url: string | null;
   created_by: string | null;
@@ -1960,6 +1966,8 @@ export interface ProjectRepo {
   account_kind: "app" | "token" | null;
   /** Permissions the GitHub App installation has not approved yet. */
   missing_permissions: string[];
+  /** Webhook events the GitHub App installation is not subscribed to yet. */
+  missing_events: string[];
   /** Where the owner approves requested permissions at GitHub. null when none are missing. */
   permissions_url: string | null;
   messages: boolean;

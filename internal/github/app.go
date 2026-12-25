@@ -62,9 +62,21 @@ func MissingPermissions(have, want map[string]string) []string {
 	return missing
 }
 
+// MissingEvents returns sorted event names in want that have does not subscribe to.
+func MissingEvents(have, want []string) []string {
+	var missing []string
+	for _, ev := range want {
+		if !slices.Contains(have, ev) {
+			missing = append(missing, ev)
+		}
+	}
+	slices.Sort(missing)
+	return missing
+}
+
 // Events are the messages an app asks for. One that was made with fewer goes on without
 // the others, and what they are about is found a few minutes later.
-var Events = []string{"release", "create", "push", "pull_request", "check_suite", "issues", "issue_comment"}
+var Events = []string{"release", "create", "push", "pull_request", "pull_request_review", "pull_request_review_comment", "check_suite", "issues", "issue_comment"}
 
 // ManifestInput is what a new app is made of. Its rights and messages are fixed.
 type ManifestInput struct {

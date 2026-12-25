@@ -49,6 +49,8 @@ type gitVisit struct {
 	relist bool
 	// again says that there is more to do, so the next round follows directly.
 	again bool
+	// againAt schedules the next round early (Unix millis), e.g. for a grace timer.
+	againAt int64
 	// found says that the repository itself could be read.
 	found bool
 
@@ -75,6 +77,12 @@ func (v *gitVisit) following() []ProjectRepo {
 }
 
 func (v *gitVisit) touch(projectID string) { v.touched[projectID] = true }
+
+func (v *gitVisit) wakeAt(ms int64) {
+	if ms > 0 && (v.againAt == 0 || ms < v.againAt) {
+		v.againAt = ms
+	}
+}
 
 func (v *gitVisit) touchAll() {
 	for _, p := range v.projects {
@@ -303,6 +311,9 @@ func (s *Service) finishGitRound(ctx context.Context, v *gitVisit, failure error
 				// It may be about something that was read already, or that the lists did not
 				// have yet.
 				next = now.Add(gitPause)
+			}
+			if v.againAt > 0 && v.againAt < next.UnixMilli() {
+				next = time.UnixMilli(max(v.againAt, now.UnixMilli()))
 			}
 			if v.again {
 				next = now

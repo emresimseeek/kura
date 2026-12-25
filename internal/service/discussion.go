@@ -916,6 +916,15 @@ func (s *Service) link(ctx context.Context, q *store.Q, a Actor, is Issue, acc p
 		if err := s.refreshJobWait(ctx, q, dest); err != nil {
 			return "", err
 		}
+		var blockerOpen bool
+		if err := q.Get(ctx, &blockerOpen, `SELECT EXISTS (SELECT 1 FROM issues WHERE id = ? AND resolved_at IS NULL AND deleted_at IS NULL)`, source); err != nil {
+			return "", err
+		}
+		if blockerOpen {
+			if err := s.notifyRunningJobsOfIssue(ctx, q, a, dest, inputKindIssueBlocked, 0); err != nil {
+				return "", err
+			}
+		}
 	}
 	return id, s.recordLink(ctx, q, a, issueEvent(acc.Project, is.ID, "issue.updated"), issueEvent(otherAcc.Project, other.ID, "issue.updated"), true)
 }

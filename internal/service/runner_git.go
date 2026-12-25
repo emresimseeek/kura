@@ -40,11 +40,12 @@ type RunnerGitTokenOutput struct {
 
 // RunnerPullRequestInput is sent to POST /runner/jobs/{id}/pull-request.
 type RunnerPullRequestInput struct {
-	Attempt int64  `json:"attempt"`
-	Branch  string `json:"branch"`
-	Head    string `json:"head"`
-	Title   string `json:"title"`
-	Body    string `json:"body"`
+	Attempt int64    `json:"attempt"`
+	Branch  string   `json:"branch"`
+	Head    string   `json:"head"`
+	Commits []string `json:"commits,omitempty"`
+	Title   string   `json:"title"`
+	Body    string   `json:"body"`
 }
 
 // RunnerPullRequestOutput is returned by POST /runner/jobs/{id}/pull-request.
@@ -341,6 +342,9 @@ func (s *Service) loadJobGitTarget(ctx context.Context, q *store.Q, p Project, j
 // more, jobs waiting for permissions on that account are requeued in the same
 // transaction.
 func (s *Service) syncInstallationPermissions(ctx context.Context, account GitAccount, inst github.Installation) error {
+	if err := s.syncInstallationEvents(ctx, account, inst); err != nil {
+		return err
+	}
 	missing := orEmpty(github.MissingPermissions(inst.Permissions, github.Permissions))
 	var permsURL *string
 	if len(missing) > 0 {
@@ -605,6 +609,20 @@ func (s *Service) RunnerPullRequest(ctx context.Context, ra RunnerActor, jobID s
 	if head != "" && !github.CommitID.MatchString(head) {
 		return RunnerPullRequestOutput{}, invalid("head must be a commit SHA")
 	}
+	if len(in.Commits) > 100 {
+		return RunnerPullRequestOutput{}, invalid("at most 100 commits may be listed")
+	}
+	extraCommits := make([]string, 0, len(in.Commits))
+	for _, raw := range in.Commits {
+		sha := strings.ToLower(strings.TrimSpace(raw))
+		if sha == "" {
+			continue
+		}
+		if !github.CommitID.MatchString(sha) {
+			return RunnerPullRequestOutput{}, invalid("commits must contain commit SHAs")
+		}
+		extraCommits = append(extraCommits, sha)
+	}
 
 	var (
 		target         jobGitTarget
@@ -663,13 +681,24 @@ func (s *Service) RunnerPullRequest(ctx context.Context, ra RunnerActor, jobID s
 	if err != nil {
 		return RunnerPullRequestOutput{}, s.asked(ctx, target.AccountID, err)
 	}
+	openedByKura := false
 	if pr == nil {
 		created, createErr := client.CreatePull(ctx, target.RepoName, github.CreatePullInput{
 			Title: title,
 			Body:  prBody,
 			Head:  expectedBranch,
 			Base:  target.DefaultBranch,
+			Draft: true,
 		})
+		if createErr != nil && isDraftUnsupportedError(createErr) {
+			created, createErr = client.CreatePull(ctx, target.RepoName, github.CreatePullInput{
+				Title: title,
+				Body:  prBody,
+				Head:  expectedBranch,
+				Base:  target.DefaultBranch,
+				Draft: false,
+			})
+		}
 		if createErr != nil {
 			if github.KindOf(createErr) == github.Refused {
 				// Race: another call opened the PR just before ours.
@@ -682,6 +711,7 @@ func (s *Service) RunnerPullRequest(ctx context.Context, ra RunnerActor, jobID s
 			}
 		} else {
 			pr = &created
+			openedByKura = true
 		}
 	}
 	if pr.Fork || pr.Branch != expectedBranch {
@@ -784,11 +814,18 @@ func (s *Service) RunnerPullRequest(ctx context.Context, ra RunnerActor, jobID s
 				return err
 			}
 		}
-		if pushedHead != "" {
+		if err := recordAgentPull(ctx, q, target.RepoID, pr.Number, issueID, jobID, expectedBranch, pr.NodeID, pushedHead, openedByKura, now); err != nil {
+			return err
+		}
+		allPushed := append([]string{pushedHead}, extraCommits...)
+		for _, sha := range slices.Compact(slices.Sorted(slices.Values(allPushed))) {
+			if sha == "" {
+				continue
+			}
 			if err := q.Exec(ctx, `INSERT INTO agent_job_pushes (issue_id, repo_id, pr_number, head_sha, agent_id, job_id, created_at)
 				VALUES (?, ?, ?, ?, ?, ?, ?)
 				ON CONFLICT (repo_id, pr_number, head_sha) DO NOTHING`,
-				issueID, target.RepoID, pr.Number, pushedHead, agentID, jobID, now); err != nil {
+				issueID, target.RepoID, pr.Number, sha, agentID, jobID, now); err != nil {
 				return err
 			}
 		}
@@ -938,7 +975,23 @@ func (s *Service) checkAgentPulls(ctx context.Context, v *gitVisit) error {
 		if seenErr {
 			continue
 		}
+		nowMs := s.clock().UnixMilli()
+		hasAnyChecks, csPending, csFailed, csInconclusive := s.inspectPullChecks(ctx, v.client, v.repo.Name, pr.Head, suites, suitesOK)
+		anyPending = anyPending || csPending
+		anyFailed = anyFailed || csFailed
+		anyInconclusive = anyInconclusive || csInconclusive
+		ap, hasAP, apErr := s.syncAgentPullHead(ctx, v.repo.ID, c.Number, c.IssueID, c.Branch, pr.NodeID, pr.Head, nowMs)
+		if apErr != nil {
+			s.Log.Warn("syncing agent pull metadata failed", "repo", v.repo.Name, "pr", c.Number, "err", apErr)
+		}
 
+		var (
+			mergeProj  Project
+			mergeIssue Issue
+			mergeCheck bool
+			mergeGreen bool
+			noChecksEx bool
+		)
 		// Never overwrite git_changes.build_state or build_url here; readBuilds owns the full rollup.
 		if err := s.DB.Tx(ctx, func(q *store.Q) error {
 			if err := q.Share(ctx, "workspaces", v.repo.WorkspaceID); err != nil {
@@ -962,7 +1015,7 @@ func (s *Service) checkAgentPulls(ctx context.Context, v *gitVisit) error {
 				v.repo.ID, c.Number, pr.Head, c.IssueID, c.AgentID); err != nil || !pushed {
 				return err
 			}
-			isGreen := suitesOK && deref(liveChange.BuildState) == "passed" && !anyFailed && !anyPending && !anyInconclusive && !hasConflict
+			isGreen := suitesOK && hasAnyChecks && deref(liveChange.BuildState) == "passed" && !anyFailed && !anyPending && !anyInconclusive && !hasConflict
 
 			var is Issue
 			if is, err = loadIssue(ctx, q, c.IssueID); store.NotFound(err) {
@@ -989,15 +1042,59 @@ func (s *Service) checkAgentPulls(ctx context.Context, v *gitVisit) error {
 					return err
 				}
 			}
-			if isGreen {
-				if err := s.moveIssueToReviewOnce(ctx, q, p, is, v.repo.ID, c.Number, pr.Head); err != nil {
-					return err
-				}
-			}
+			mergeProj, mergeIssue, mergeCheck, mergeGreen = p, is, true, isGreen
 			return nil
 		}); err != nil {
 			s.Log.Warn("updating pull request agent state failed", "repo", v.repo.Name, "pr", c.Number, "err", err)
 			continue
+		}
+		if !mergeCheck {
+			continue
+		}
+		if hasAP {
+			var promErr error
+			noChecksEx, promErr = s.promoteDraftIfReady(ctx, v, ap, &pr, hasAnyChecks, mergeGreen, suitesOK, nowMs)
+			if promErr != nil {
+				s.Log.Warn("promoting draft pull request failed", "repo", v.repo.Name, "pr", c.Number, "err", promErr)
+			}
+		}
+		if mergeGreen {
+			if err := s.DB.Tx(ctx, func(q *store.Q) error {
+				if err := q.Share(ctx, "workspaces", v.repo.WorkspaceID); err != nil {
+					return err
+				}
+				if err := q.Lock(ctx, "issues", mergeIssue.ID); err != nil {
+					return err
+				}
+				is, err := loadIssue(ctx, q, mergeIssue.ID)
+				if store.NotFound(err) {
+					return nil
+				}
+				if err != nil {
+					return err
+				}
+				var p Project
+				if err := q.Get(ctx, &p, `SELECT * FROM projects WHERE id = ?`, is.ProjectID); store.NotFound(err) {
+					return nil
+				} else if err != nil {
+					return err
+				}
+				if err := s.moveIssueToReviewOnce(ctx, q, p, is, v.repo.ID, c.Number, pr.Head); err != nil {
+					return err
+				}
+				is, err = loadIssue(ctx, q, mergeIssue.ID)
+				if err != nil {
+					return err
+				}
+				mergeIssue = is
+				return s.requeueStaleReviewOnce(ctx, q, p, is, v.repo.ID, c.Number, pr.Head, c.Branch)
+			}); err != nil {
+				s.Log.Warn("moving pull request issue to review failed", "repo", v.repo.Name, "pr", c.Number, "err", err)
+				continue
+			}
+		}
+		if err := s.tryAutoMergePull(ctx, v, mergeProj, mergeIssue, pr, hasAnyChecks, mergeGreen, suitesOK, noChecksEx); err != nil {
+			s.Log.Warn("auto-merging pull request failed", "repo", v.repo.Name, "pr", c.Number, "err", err)
 		}
 	}
 	return nil

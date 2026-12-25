@@ -1,0 +1,977 @@
+package service
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/emresimseeek/kura/internal/github"
+	"github.com/emresimseeek/kura/internal/store"
+)
+
+const (
+	mergePerson           = "person"
+	mergeAuto             = "auto"
+	mergeTopAgent         = "top_agent"
+	noChecksGrace         = 2 * time.Minute
+	mergeClaimLease       = 2 * time.Minute
+	maxPullCommitsCheck   = 250
+	pullClosedDetail      = "The pull request was closed without merging"
+	emptyDoneDetailText   = "Done without changes to code"
+	agentsMergeRightsNote = "agents_merge only works when agents_rights is full; with other rights only a person merges pull requests"
+)
+
+// MergePullResult is returned by merge_pull_request when a merge succeeds.
+type MergePullResult struct {
+	Number int64  `json:"number"`
+	SHA    string `json:"sha"`
+	Method string `json:"method"`
+	Rule   string `json:"rule"`
+}
+
+type agentPullRow struct {
+	RepoID             string  `db:"repo_id"`
+	PRNumber           int64   `db:"pr_number"`
+	IssueID            string  `db:"issue_id"`
+	JobID              *string `db:"job_id"`
+	Branch             string  `db:"branch"`
+	OpenedByKura       bool    `db:"opened_by_kura"`
+	NodeID             string  `db:"node_id"`
+	HeadSHA            string  `db:"head_sha"`
+	HeadSeenAt         *int64  `db:"head_seen_at"`
+	ReadyTriedHead     string  `db:"ready_tried_head"`
+	MergeClaimedHead   string  `db:"merge_claimed_head"`
+	MergeClaimedAt     *int64  `db:"merge_claimed_at"`
+	MergeRefusedHead   string  `db:"merge_refused_head"`
+	MergeRefusedReason string  `db:"merge_refused_reason"`
+	MergedByRule       string  `db:"merged_by_rule"`
+	ClosedNoticedAt    *int64  `db:"closed_noticed_at"`
+	CreatedAt          int64   `db:"created_at"`
+}
+
+func agentsMergeNote(p Project) *string {
+	if p.AgentsMerge != mergePerson && p.AgentsRights != rightsFull {
+		return new(agentsMergeRightsNote)
+	}
+	return nil
+}
+
+func isDraftUnsupportedError(err error) bool {
+	if github.KindOf(err) != github.Refused {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "draft")
+}
+
+func recordAgentPull(ctx context.Context, q *store.Q, repoID string, prNumber int64, issueID, jobID, branch, nodeID, headSHA string, openedByKura bool, now int64) error {
+	var row agentPullRow
+	err := q.Get(ctx, &row, `SELECT * FROM agent_pulls WHERE repo_id = ? AND pr_number = ?`, repoID, prNumber)
+	if store.NotFound(err) {
+		var seenAt *int64
+		if headSHA != "" {
+			seenAt = &now
+		}
+		return q.Insert(ctx, "agent_pulls",
+			"repo_id, pr_number, issue_id, job_id, branch, opened_by_kura, node_id, head_sha, head_seen_at, created_at",
+			repoID, prNumber, issueID, optional(jobID), branch, openedByKura, nodeID, headSHA, seenAt, now)
+	}
+	if err != nil {
+		return err
+	}
+	nextOpened := row.OpenedByKura || openedByKura
+	nextNode := firstNonEmpty(nodeID, row.NodeID)
+	nextHead := row.HeadSHA
+	nextSeen := row.HeadSeenAt
+	if headSHA != "" && headSHA != row.HeadSHA {
+		nextHead = headSHA
+		nextSeen = &now
+	}
+	return q.Exec(ctx, `UPDATE agent_pulls SET opened_by_kura = ?, node_id = ?, head_sha = ?, head_seen_at = ?, job_id = COALESCE(?, job_id) WHERE repo_id = ? AND pr_number = ?`,
+		nextOpened, nextNode, nextHead, nextSeen, optional(jobID), repoID, prNumber)
+}
+
+func (s *Service) mintRepoToken(ctx context.Context, repo gitRepo, perms map[string]string) (string, error) {
+	if repo.AccountID == nil {
+		return "", errGitAccount
+	}
+	ga, err := gitAccount(ctx, s.DB.Q(), *repo.AccountID)
+	if err != nil {
+		return "", err
+	}
+	if ga.Kind != "app" || ga.InstallationID == nil {
+		return "", fail(http.StatusConflict, "git_no_access", "A connected GitHub App is required")
+	}
+	if ga.State == "paused" {
+		return "", fail(http.StatusConflict, "git_no_access", "The GitHub App installation is suspended")
+	}
+	if missing := filterMissingPerms(ga.MissingPermissions, perms); len(missing) > 0 {
+		return "", errMissingPermissions(missing, ga.PermissionsURL)
+	}
+	app, err := s.gitApp(ctx, ga.ID)
+	if err != nil {
+		return "", gitProblem(err)
+	}
+	tok, err := app.RepoToken(ctx, *ga.InstallationID, repo.ExternalID, perms)
+	if err == nil {
+		return tok.Token, nil
+	}
+	if kind := github.KindOf(err); kind == github.Refused || kind == github.NoAccess {
+		inst, instErr := app.Installation(ctx, *ga.InstallationID)
+		if instErr == nil && len(inst.Permissions) > 0 {
+			missing := github.MissingPermissions(inst.Permissions, github.Permissions)
+			needed := filterMissingPerms(missing, perms)
+			if len(needed) > 0 {
+				permsURL := new(firstNonEmpty(inst.URL, github.InstallationURL(inst.Account, *ga.InstallationID)))
+				_ = s.recordMissingPermissions(ctx, ga.ID, missing, permsURL)
+				return "", errMissingPermissions(needed, permsURL)
+			}
+		}
+	}
+	return "", s.asked(ctx, ga.ID, err)
+}
+
+func (s *Service) syncAgentPullHead(ctx context.Context, repoID string, prNumber int64, issueID, branch, nodeID, headSHA string, now int64) (agentPullRow, bool, error) {
+	var row agentPullRow
+	err := s.DB.Q().Get(ctx, &row, `SELECT * FROM agent_pulls WHERE repo_id = ? AND pr_number = ?`, repoID, prNumber)
+	if store.NotFound(err) {
+		return agentPullRow{}, false, nil
+	}
+	if err != nil {
+		return agentPullRow{}, false, err
+	}
+	changed := (nodeID != "" && row.NodeID != nodeID) || (headSHA != "" && row.HeadSHA != headSHA) || (headSHA != "" && row.HeadSeenAt == nil)
+	if changed {
+		if err := s.DB.Tx(ctx, func(q *store.Q) error {
+			return recordAgentPull(ctx, q, repoID, prNumber, issueID, "", branch, nodeID, headSHA, false, now)
+		}); err != nil {
+			return row, false, err
+		}
+		if err := s.DB.Q().Get(ctx, &row, `SELECT * FROM agent_pulls WHERE repo_id = ? AND pr_number = ?`, repoID, prNumber); err != nil {
+			return row, false, err
+		}
+	}
+	return row, true, nil
+}
+
+func (s *Service) inspectPullChecks(ctx context.Context, client *github.Client, repoName, headSHA string, suites []github.CheckSuite, suitesOK bool) (hasAnyChecks, anyPending, anyFailed, anyInconclusive bool) {
+	nonEmptySuites := 0
+	for _, suite := range suites {
+		if suite.HeadSHA != "" && suite.HeadSHA != headSHA {
+			continue
+		}
+		if suite.LatestCheckRunsCount == 0 {
+			continue
+		}
+		nonEmptySuites++
+		if suite.Status != "completed" {
+			anyPending = true
+			continue
+		}
+		if isFailureConclusion(suite.Conclusion) {
+			anyFailed = true
+		} else if !isGreenConclusion(suite.Conclusion) {
+			anyInconclusive = true
+		}
+	}
+	if nonEmptySuites > 0 {
+		return true, anyPending, anyFailed, anyInconclusive
+	}
+	if !suitesOK {
+		return false, false, false, false
+	}
+	cs, err := client.CommitStatus(ctx, repoName, headSHA)
+	if err != nil {
+		return false, false, false, true
+	}
+	if cs.TotalCount > 0 {
+		switch strings.ToLower(cs.State) {
+		case "success":
+			return true, false, false, false
+		case "failure", "error":
+			return true, false, true, false
+		default:
+			return true, true, false, false
+		}
+	}
+	return false, false, false, false
+}
+
+func (s *Service) promoteDraftIfReady(ctx context.Context, v *gitVisit, ap agentPullRow, pr *github.PullDetail, hasAnyChecks, isGreen, checksKnown bool, now int64) (noChecksExpired bool, err error) {
+	if !hasAnyChecks && checksKnown {
+		seenAt := now
+		if ap.HeadSeenAt != nil {
+			seenAt = *ap.HeadSeenAt
+		}
+		graceEnd := seenAt + noChecksGrace.Milliseconds()
+		if now < graceEnd {
+			v.wakeAt(graceEnd)
+			return false, nil
+		}
+		noChecksExpired = true
+	}
+	shouldPromote := pr.State == github.Draft && (isGreen || noChecksExpired) && ap.ReadyTriedHead != pr.Head && pr.NodeID != ""
+	if !shouldPromote {
+		return noChecksExpired, nil
+	}
+	tok, err := s.mintRepoToken(ctx, v.repo, map[string]string{"pull_requests": "write"})
+	if err != nil {
+		if _, isPerm := err.(*Error); isPerm {
+			return noChecksExpired, nil
+		}
+		return noChecksExpired, err
+	}
+	if err := s.github().Token(tok).MarkPullReady(ctx, pr.NodeID); err != nil {
+		kind := github.KindOf(err)
+		if kind == github.Down || kind == github.Limited {
+			return noChecksExpired, err
+		}
+		_ = s.DB.Q().Exec(ctx, `UPDATE agent_pulls SET ready_tried_head = ? WHERE repo_id = ? AND pr_number = ?`, pr.Head, v.repo.ID, pr.Number)
+		return noChecksExpired, nil
+	}
+	pr.State = github.Open
+	pr.Draft = false
+	v.touchAll()
+	if err := s.changeCode(ctx, v, func(q *store.Q) error {
+		if err := q.Exec(ctx, `UPDATE agent_pulls SET ready_tried_head = ? WHERE repo_id = ? AND pr_number = ?`, pr.Head, v.repo.ID, pr.Number); err != nil {
+			return err
+		}
+		return q.Exec(ctx, `UPDATE git_changes SET state = ?, changed_at = CASE WHEN changed_at < ? THEN ? ELSE changed_at END WHERE repo_id = ? AND number = ? AND state = ?`,
+			github.Open, now, now, v.repo.ID, pr.Number, github.Draft)
+	}); err != nil {
+		return noChecksExpired, err
+	}
+	return noChecksExpired, nil
+}
+
+func (s *Service) requeueStaleReviewOnce(ctx context.Context, q *store.Q, p Project, is Issue, repoID string, prNumber int64, headSHA, branch string) error {
+	if p.AgentsReviewerID == nil || *p.AgentsReviewerID == "" {
+		return nil
+	}
+	curSt, err := loadStatus(ctx, q, p.ID, is.StatusID)
+	if err != nil || !isReviewStatus(curSt) {
+		return err
+	}
+	latest, err := s.latestIssueReview(ctx, q, p, is.ID)
+	if err != nil || latest == nil || latest.Verdict != "ok" || latest.HeadSHA == headSHA {
+		return err
+	}
+	now := s.clock().UnixMilli()
+	eventKey := "requeue:" + headSHA
+	n, err := q.ExecN(ctx, `INSERT INTO agent_pr_events (issue_id, repo_id, pr_number, head_sha, kind, event_key, created_at)
+		VALUES (?, ?, ?, ?, 'review', ?, ?) ON CONFLICT (repo_id, pr_number, head_sha, kind, event_key) DO NOTHING`,
+		is.ID, repoID, prNumber, headSHA, eventKey, now)
+	if err != nil || n == 0 {
+		return err
+	}
+	reviewerMain, err := mainAgent(ctx, q, *p.AgentsReviewerID)
+	if err != nil {
+		return err
+	}
+	authorMain, worked, err := authorOfIssueWork(ctx, q, is, headSHA)
+	if err != nil {
+		return err
+	}
+	if reviewerMain == authorMain || slices.Contains(worked, reviewerMain) {
+		managers, err := projectManagers(ctx, q, p.WorkspaceID, p.ID)
+		if err != nil {
+			return err
+		}
+		managers = slices.DeleteFunc(managers, func(id string) bool { return id == authorMain })
+		if len(managers) == 0 {
+			managers, err = projectManagers(ctx, q, p.WorkspaceID, p.ID)
+			if err != nil {
+				return err
+			}
+		}
+		return s.notifyReviewNeeded(ctx, q, p, is.ID, managers, "The configured reviewer authored this work; a manager needs to review the new push")
+	}
+	rounds, err := reviewRoundsSince(ctx, q, is.ID)
+	if err != nil {
+		return err
+	}
+	if rounds >= p.AgentsReviewRounds {
+		detail := fmt.Sprintf("Review limit reached (%d/%d rounds); waiting for a person", rounds, p.AgentsReviewRounds)
+		return s.waitForReviewPerson(ctx, q, p, is, detail)
+	}
+	var reviewer struct {
+		ID         string `db:"id"`
+		Kind       string `db:"kind"`
+		DisabledAt *int64 `db:"disabled_at"`
+	}
+	if err := q.Get(ctx, &reviewer, `SELECT id, kind, disabled_at FROM users WHERE id = ?`, reviewerMain); store.NotFound(err) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	if reviewer.DisabledAt != nil {
+		managers, err := projectManagers(ctx, q, p.WorkspaceID, p.ID)
+		if err != nil {
+			return err
+		}
+		return s.notifyReviewNeeded(ctx, q, p, is.ID, managers, "The configured reviewer is disabled")
+	}
+	if reviewer.Kind != "agent" {
+		return s.notifyReviewNeeded(ctx, q, p, is.ID, []string{reviewer.ID}, "New commits pushed; ready for another review")
+	}
+	setup, ok, err := s.reviewerCanStart(ctx, q, p, reviewerMain)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		managers, err := projectManagers(ctx, q, p.WorkspaceID, p.ID)
+		if err != nil {
+			return err
+		}
+		return s.notifyReviewNeeded(ctx, q, p, is.ID, managers, "The reviewer agent cannot start with current permissions; a manager needs to review the new push")
+	}
+	if err := q.Share(ctx, "runners", *setup.RunnerID); err != nil {
+		return err
+	}
+	var open int
+	if err := q.Get(ctx, &open, `SELECT COUNT(*) FROM agent_jobs WHERE agent_id = ? AND issue_id = ? AND state IN ('queued', 'running', 'waiting')`, reviewerMain, is.ID); err != nil || open > 0 {
+		return err
+	}
+	jobID := store.NewID()
+	waitDetail, err := jobWaitReasonFor(ctx, q, jobID, is.ID, is.StatusID)
+	if err != nil {
+		return err
+	}
+	if branch != "kura/"+strings.ToLower(issueKey(p.Key, is.Number)) {
+		branch = ""
+	}
+	if err := q.Insert(ctx, "agent_jobs", "id, agent_id, issue_id, project_id, runner_id, program, reason, state, attempt, detail, branch, head_sha, created_at",
+		jobID, reviewerMain, is.ID, p.ID, setup.RunnerID, setup.Program, jobReasonReview, jobQueued, 0, waitDetail, branch, headSHA, now); err != nil {
+		if store.Conflict(err) {
+			return nil
+		}
+		return err
+	}
+	if err := s.setIssueJobState(ctx, q, is.ID, agentQueued, agentWaiting, agentNotStarted, agentQuiet, agentWorking); err != nil {
+		return err
+	}
+	if err := s.publishJob(ctx, q, jobID, is.ID, p.ID, "job.changed", nil); err != nil {
+		return err
+	}
+	if waitDetail == "" {
+		s.wakeRunners(q, deref(setup.RunnerID))
+	}
+	return nil
+}
+
+func isMergeableStateOK(state string) bool {
+	switch strings.ToLower(strings.TrimSpace(state)) {
+	case "", "clean", "has_hooks":
+		return true
+	default:
+		return false
+	}
+}
+
+func (s *Service) checkPullMergeConditions(ctx context.Context, q *store.Q, p Project, is Issue, repoID, defaultBranch string, pr github.PullDetail, hasAnyChecks, isGreen, checksKnown bool) (ok bool, reason string, refuseOnce bool, err error) {
+	if !p.AgentsRun || p.ArchivedAt != nil {
+		return false, "Automated merging is unavailable for this project", false, nil
+	}
+	if p.AgentsRights != rightsFull {
+		return false, agentsMergeRightsNote, false, nil
+	}
+	if is.ResolvedAt != nil || is.ArchivedAt != nil || is.DeletedAt != nil {
+		return false, "The issue is not open", false, nil
+	}
+	if oneOf(deref(is.AgentState), agentStopped, agentNeedsApproval) {
+		return false, "The issue is stopped or waiting for approval", false, nil
+	}
+	var ap agentPullRow
+	if err := q.Get(ctx, &ap, `SELECT * FROM agent_pulls WHERE repo_id = ? AND pr_number = ?`, repoID, pr.Number); store.NotFound(err) {
+		return false, "The pull request was not opened by Kura for this issue", false, nil
+	} else if err != nil {
+		return false, "", false, err
+	}
+	if !ap.OpenedByKura || ap.IssueID != is.ID {
+		return false, "The pull request was not opened by Kura for this issue", false, nil
+	}
+	expectedBranch := "kura/" + strings.ToLower(issueKey(p.Key, is.Number))
+	if pr.Branch != expectedBranch {
+		return false, "The pull request branch does not match kura/<key>", false, nil
+	}
+	if pr.Base != defaultBranch {
+		return false, "The pull request does not target the default branch", false, nil
+	}
+	if pr.Fork {
+		return false, "Fork pull requests cannot be merged automatically", false, nil
+	}
+	if pr.State != github.Open || pr.Draft {
+		return false, "The pull request is still a draft or not open", false, nil
+	}
+	if !checksKnown {
+		return false, "CI status could not be verified", false, nil
+	}
+	if !hasAnyChecks {
+		return false, "No CI checks ran on this pull request; a person must merge it", true, nil
+	}
+	if !isGreen {
+		return false, "CI is not green for the current head commit", false, nil
+	}
+	if pr.Mergeable == nil {
+		return false, "Mergeability has not been computed yet", false, nil
+	}
+	if !*pr.Mergeable || !isMergeableStateOK(pr.MergeableState) {
+		return false, "The pull request is not cleanly mergeable", false, nil
+	}
+	var openQ bool
+	if err := q.Get(ctx, &openQ, `SELECT EXISTS (SELECT 1 FROM questions WHERE issue_id = ? AND state = 'open')`, is.ID); err != nil {
+		return false, "", false, err
+	}
+	if openQ {
+		return false, "The issue has an open question or plan", false, nil
+	}
+	var latestRev struct {
+		Verdict string `db:"verdict"`
+		HeadSHA string `db:"head_sha"`
+	}
+	revErr := q.Get(ctx, &latestRev, `SELECT verdict, head_sha FROM issue_reviews WHERE issue_id = ? ORDER BY id DESC LIMIT 1`, is.ID)
+	if revErr != nil && !store.NotFound(revErr) {
+		return false, "", false, revErr
+	}
+	if revErr == nil && latestRev.Verdict == "changes" {
+		return false, "The latest review requested changes", false, nil
+	}
+	if p.AgentsReviewerID != nil && *p.AgentsReviewerID != "" {
+		if store.NotFound(revErr) || latestRev.Verdict != "ok" || latestRev.HeadSHA != pr.Head {
+			return false, "The configured reviewer has not approved the current head commit", false, nil
+		}
+	}
+	return true, "", false, nil
+}
+
+func (s *Service) recordMergeRefusalOnce(ctx context.Context, p Project, issueID, repoID string, prNumber int64, headSHA, reason string) error {
+	return s.DB.Tx(ctx, func(q *store.Q) error {
+		if err := q.Share(ctx, "workspaces", p.WorkspaceID); err != nil {
+			return err
+		}
+		if err := q.Lock(ctx, "issues", issueID); err != nil {
+			return err
+		}
+		n, err := q.ExecN(ctx, `UPDATE agent_pulls SET merge_refused_head = ?, merge_refused_reason = ?, merge_claimed_head = '', merge_claimed_at = NULL
+			WHERE repo_id = ? AND pr_number = ? AND merge_refused_head <> ?`,
+			headSHA, cutRunes(reason, 300), repoID, prNumber, headSHA)
+		if err != nil || n == 0 {
+			return err
+		}
+		managers, err := projectManagers(ctx, q, p.WorkspaceID, p.ID)
+		if err != nil {
+			return err
+		}
+		e := issueEvent(p, issueID, "issue.merge_refused").changed("merge", nil, optional(cutRunes(reason, 300)))
+		e.Tell = managers
+		return s.record(ctx, q, systemActor, e)
+	})
+}
+
+func (s *Service) checkPullCommitsFromRunner(ctx context.Context, client *github.Client, repoName, repoID string, prNumber int64, issueID string) (bool, string, error) {
+	commits, truncated, err := client.PullCommits(ctx, repoName, prNumber, maxPullCommitsCheck)
+	if err != nil {
+		return false, "", err
+	}
+	if truncated {
+		return false, "Too many commits on this pull request to verify runner origin; a person must merge it", nil
+	}
+	if len(commits) == 0 {
+		return false, "No commits were found on this pull request", nil
+	}
+	var pushed []string
+	if err := s.DB.Q().Select(ctx, &pushed, `SELECT head_sha FROM agent_job_pushes WHERE repo_id = ? AND pr_number = ? AND issue_id = ?`, repoID, prNumber, issueID); err != nil {
+		return false, "", err
+	}
+	allowed := make(map[string]bool, len(pushed))
+	for _, sha := range pushed {
+		allowed[sha] = true
+	}
+	for _, cm := range commits {
+		if !allowed[cm.SHA] {
+			return false, "A commit on this pull request was not pushed by the runner for this issue; a person must merge it", nil
+		}
+	}
+	return true, "", nil
+}
+
+func (s *Service) claimAndMergePull(ctx context.Context, actor Actor, rule string, p Project, is Issue, repo gitRepo, pr github.PullDetail) (MergePullResult, bool, error) {
+	now := s.clock().UnixMilli()
+	var claimed bool
+	err := s.DB.Tx(ctx, func(q *store.Q) error {
+		if err := q.Share(ctx, "workspaces", p.WorkspaceID); err != nil {
+			return err
+		}
+		if err := q.Lock(ctx, "issues", is.ID); err != nil {
+			return err
+		}
+		var ap agentPullRow
+		if err := q.Get(ctx, &ap, `SELECT * FROM agent_pulls WHERE repo_id = ? AND pr_number = ?`, repo.ID, pr.Number); store.NotFound(err) {
+			return nil
+		} else if err != nil {
+			return err
+		}
+		if ap.MergedByRule != "" || ap.MergeRefusedHead == pr.Head {
+			return nil
+		}
+		if ap.MergeClaimedHead == pr.Head && ap.MergeClaimedAt != nil && now-*ap.MergeClaimedAt < mergeClaimLease.Milliseconds() {
+			return nil
+		}
+		if err := q.Exec(ctx, `UPDATE agent_pulls SET merge_claimed_head = ?, merge_claimed_at = ? WHERE repo_id = ? AND pr_number = ?`,
+			pr.Head, now, repo.ID, pr.Number); err != nil {
+			return err
+		}
+		claimed = true
+		return nil
+	})
+	if err != nil || !claimed {
+		return MergePullResult{}, false, err
+	}
+	releaseClaim := func() {
+		_ = s.DB.Q().Exec(ctx, `UPDATE agent_pulls SET merge_claimed_head = '', merge_claimed_at = NULL WHERE repo_id = ? AND pr_number = ? AND merge_claimed_head = ?`,
+			repo.ID, pr.Number, pr.Head)
+	}
+
+	tok, err := s.mintRepoToken(ctx, repo, map[string]string{"pull_requests": "write", "contents": "write"})
+	if err != nil {
+		if e, ok := err.(*Error); ok {
+			if e.Code == codeGitPermissions {
+				_ = s.recordMergeRefusalOnce(ctx, p, is.ID, repo.ID, pr.Number, pr.Head, e.Message)
+			} else {
+				releaseClaim()
+			}
+			return MergePullResult{}, false, err
+		}
+		releaseClaim()
+		return MergePullResult{}, false, err
+	}
+	writeClient := s.github().Token(tok)
+
+	commitsOK, commitReason, err := s.checkPullCommitsFromRunner(ctx, writeClient, repo.Name, repo.ID, pr.Number, is.ID)
+	if err != nil {
+		releaseClaim()
+		return MergePullResult{}, false, err
+	}
+	if !commitsOK {
+		if recErr := s.recordMergeRefusalOnce(ctx, p, is.ID, repo.ID, pr.Number, pr.Head, commitReason); recErr != nil {
+			return MergePullResult{}, false, recErr
+		}
+		return MergePullResult{}, false, fail(http.StatusConflict, "merge_refused", commitReason)
+	}
+
+	settings, err := writeClient.RepoMergeSettings(ctx, repo.Name)
+	if err != nil {
+		releaseClaim()
+		return MergePullResult{}, false, err
+	}
+	method := settings.PreferredMergeMethod()
+	if method == "" {
+		msg := "No allowed merge method (squash, merge, rebase) is enabled on the repository"
+		if recErr := s.recordMergeRefusalOnce(ctx, p, is.ID, repo.ID, pr.Number, pr.Head, msg); recErr != nil {
+			return MergePullResult{}, false, recErr
+		}
+		return MergePullResult{}, false, fail(http.StatusConflict, "merge_refused", msg)
+	}
+
+	res, err := writeClient.MergePull(ctx, repo.Name, pr.Number, github.MergePullInput{SHA: pr.Head, MergeMethod: method})
+	if err != nil {
+		kind := github.KindOf(err)
+		if kind == github.Down || kind == github.Limited {
+			releaseClaim()
+			return MergePullResult{}, false, err
+		}
+		msg := "GitHub refused to merge the pull request: " + cutRunes(err.Error(), 220)
+		if kind == github.Refused || kind == github.NoAccess {
+			_ = s.recordMergeRefusalOnce(ctx, p, is.ID, repo.ID, pr.Number, pr.Head, msg)
+		} else {
+			releaseClaim()
+		}
+		return MergePullResult{}, false, fail(http.StatusConflict, "merge_refused", msg)
+	}
+	if !res.Merged {
+		msg := firstNonEmpty(res.Message, "GitHub did not merge the pull request")
+		_ = s.recordMergeRefusalOnce(ctx, p, is.ID, repo.ID, pr.Number, pr.Head, msg)
+		return MergePullResult{}, false, fail(http.StatusConflict, "merge_refused", msg)
+	}
+
+	doneAt := s.clock().UnixMilli()
+	var visit gitVisit
+	if err := s.DB.Tx(ctx, func(q *store.Q) error {
+		if err := q.Share(ctx, "workspaces", p.WorkspaceID); err != nil {
+			return err
+		}
+		if err := q.Lock(ctx, "issues", is.ID); err != nil {
+			return err
+		}
+		if err := q.Exec(ctx, `UPDATE agent_pulls SET merged_by_rule = ?, merge_claimed_head = '', merge_claimed_at = NULL WHERE repo_id = ? AND pr_number = ?`,
+			rule, repo.ID, pr.Number); err != nil {
+			return err
+		}
+		ev := issueEvent(p, is.ID, "issue.pull_merged").changed("merge", optional(pr.Head), optional(rule))
+		if err := s.record(ctx, q, actor, ev); err != nil {
+			return err
+		}
+		var change Change
+		if err := q.Get(ctx, &change, `SELECT * FROM git_changes WHERE repo_id = ? AND number = ?`, repo.ID, pr.Number); err == nil {
+			was := change.State
+			change.State = github.Merged
+			change.MergedAt = &doneAt
+			if change.ChangedAt < doneAt {
+				change.ChangedAt = doneAt
+			}
+			if err := q.Exec(ctx, `UPDATE git_changes SET state = ?, merged_at = ?, changed_at = ? WHERE id = ?`,
+				change.State, change.MergedAt, change.ChangedAt, change.ID); err != nil {
+				return err
+			}
+			prs, err := selectProjectRepos(ctx, q, `WHERE pr.project_id = ? AND pr.repo_id = ? AND pr.enabled`, p.ID, repo.ID)
+			if err != nil {
+				return err
+			}
+			if len(prs) > 0 {
+				visit = gitVisit{repo: repo, projects: prs, since: map[string]int64{}, touched: map[string]bool{}}
+				old, err := loadLink(ctx, q, change.ID, is.ID)
+				if err != nil {
+					return err
+				}
+				if old != nil {
+					since, err := movesSince(ctx, q, prs[0])
+					if err != nil {
+						return err
+					}
+					l := linkOf(old, is.ID, change, old.FoundIn, old.Moves, was, repo.branch(), since)
+					if err := l.save(ctx, q); err != nil {
+						return err
+					}
+				}
+			}
+			if err := syncURLs(ctx, q, "id = ?", change.ID); err != nil {
+				return err
+			}
+		} else if !store.NotFound(err) {
+			return err
+		}
+		if err := forgetHead(ctx, q, repo.ID); err != nil {
+			return err
+		}
+		return s.askGitRepo(ctx, q, repo.ID, true)
+	}); err != nil {
+		return MergePullResult{}, false, err
+	}
+	if len(visit.projects) > 0 {
+		_ = s.moveIssues(ctx, &visit)
+	}
+	return MergePullResult{Number: pr.Number, SHA: pr.Head, Method: method, Rule: rule}, true, nil
+}
+
+func (s *Service) tryAutoMergePull(ctx context.Context, v *gitVisit, p Project, is Issue, pr github.PullDetail, hasAnyChecks, isGreen, checksKnown, noChecksExpired bool) error {
+	if p.AgentsMerge != mergeAuto || p.AgentsRights != rightsFull {
+		return nil
+	}
+	ok, reason, refuseOnce, err := s.checkPullMergeConditions(ctx, s.DB.Q(), p, is, v.repo.ID, v.repo.branch(), pr, hasAnyChecks, isGreen, checksKnown)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		if refuseOnce && noChecksExpired {
+			return s.recordMergeRefusalOnce(ctx, p, is.ID, v.repo.ID, pr.Number, pr.Head, reason)
+		}
+		return nil
+	}
+	_, _, err = s.claimAndMergePull(ctx, systemActor, mergeAuto, p, is, v.repo, pr)
+	if err != nil {
+		if _, isAppErr := err.(*Error); isAppErr {
+			return nil
+		}
+		return err
+	}
+	v.touch(p.ID)
+	return nil
+}
+
+// MergeIssuePullRequest merges an issue's pull request on behalf of the project's
+// top team agent when agents_merge is top_agent and agents_rights is full.
+func (s *Service) MergeIssuePullRequest(ctx context.Context, a Actor, ref string) (MergePullResult, error) {
+	if a.KeyID == "" || a.JobID == "" {
+		return MergePullResult{}, errForbidden
+	}
+	var (
+		p      Project
+		is     Issue
+		repo   gitRepo
+		prNum  int64
+		caller string
+	)
+	if err := s.DB.Tx(ctx, func(q *store.Q) error {
+		var err error
+		var acc projectAccess
+		is, acc, err = s.issue(ctx, q, a, ref, canWrite)
+		if err != nil {
+			return err
+		}
+		p = acc.Project
+		j, err := loadJob(ctx, q, a.JobID)
+		if store.NotFound(err) {
+			return errForbidden
+		}
+		if err != nil {
+			return err
+		}
+		active := j.State == jobRunning || (j.State == jobQueued && j.HandedAt != nil)
+		caller, err = mainAgent(ctx, q, a.UserID)
+		if err != nil {
+			return err
+		}
+		if !active || deref(j.KeyID) != a.KeyID || j.ProjectID != p.ID || deref(j.AgentID) != caller {
+			return errForbidden
+		}
+		top, err := isTopTeamAgent(ctx, q, p.ID, caller)
+		if err != nil {
+			return err
+		}
+		if !top {
+			return fail(http.StatusForbidden, "forbidden", "Only the top agent of the project team may call merge_pull_request")
+		}
+		if p.AgentsRights != rightsFull {
+			return fail(http.StatusForbidden, "forbidden", agentsMergeRightsNote)
+		}
+		if p.AgentsMerge != mergeTopAgent {
+			return fail(http.StatusForbidden, "forbidden", "This project does not allow the top agent to merge pull requests")
+		}
+		var ap agentPullRow
+		if err := q.Get(ctx, &ap, `SELECT ap.* FROM agent_pulls ap
+			JOIN git_changes gc ON gc.repo_id = ap.repo_id AND gc.number = ap.pr_number
+			WHERE ap.issue_id = ? AND gc.state IN ('open', 'draft') AND NOT gc.fork
+			ORDER BY gc.changed_at DESC, gc.id DESC LIMIT 1`, is.ID); store.NotFound(err) {
+			return fail(http.StatusConflict, "wrong_state", "No open pull request opened by Kura was found for this issue")
+		} else if err != nil {
+			return err
+		}
+		if !ap.OpenedByKura {
+			return fail(http.StatusConflict, "wrong_state", "The pull request was not opened by Kura for this issue")
+		}
+		prNum = ap.PRNumber
+		if err := q.Get(ctx, &repo, `SELECT * FROM git_repos WHERE id = ?`, ap.RepoID); err != nil {
+			return orNotFound(err)
+		}
+		return nil
+	}); err != nil {
+		return MergePullResult{}, err
+	}
+
+	if repo.AccountID == nil {
+		return MergePullResult{}, errGitAccount
+	}
+	readClient, err := s.gitClient(ctx, *repo.AccountID)
+	if err != nil {
+		return MergePullResult{}, gitProblem(err)
+	}
+	pr, err := readClient.Pull(ctx, repo.Name, prNum)
+	if err != nil {
+		return MergePullResult{}, s.asked(ctx, *repo.AccountID, err)
+	}
+
+	authorMain, worked, err := authorOfIssueWork(ctx, s.DB.Q(), is, pr.Head)
+	if err != nil {
+		return MergePullResult{}, err
+	}
+	if caller == authorMain || slices.Contains(worked, caller) {
+		return MergePullResult{}, fail(http.StatusForbidden, "forbidden", "The author agent cannot merge its own pull request")
+	}
+
+	suitesOK := true
+	suites, err := readClient.CheckSuites(ctx, repo.Name, pr.Head)
+	if err != nil {
+		suitesOK = false
+	}
+	hasAnyChecks, anyPending, anyFailed, anyInconclusive := s.inspectPullChecks(ctx, readClient, repo.Name, pr.Head, suites, suitesOK)
+	buildPassed := false
+	if readClient.HasBuilds() {
+		if builds, bErr := readClient.Builds(ctx, repo.Name, []string{pr.Head}); bErr == nil {
+			buildPassed = builds[pr.Head].State == "passed"
+		}
+	}
+	isGreen := suitesOK && buildPassed && hasAnyChecks && !anyFailed && !anyPending && !anyInconclusive
+
+	ok, reason, _, err := s.checkPullMergeConditions(ctx, s.DB.Q(), p, is, repo.ID, repo.branch(), pr, hasAnyChecks, isGreen, suitesOK)
+	if err != nil {
+		return MergePullResult{}, err
+	}
+	if !ok {
+		return MergePullResult{}, fail(http.StatusConflict, "wrong_state", reason)
+	}
+	res, merged, err := s.claimAndMergePull(ctx, a, mergeTopAgent, p, is, repo, pr)
+	if err != nil {
+		return MergePullResult{}, err
+	}
+	if !merged {
+		return MergePullResult{}, fail(http.StatusConflict, "wrong_state", "The pull request merge is already in progress or was refused")
+	}
+	return res, nil
+}
+
+// handleAgentPullTransitions processes pull requests opened for agent jobs that
+// were closed without merging or reopened afterwards.
+func (s *Service) handleAgentPullTransitions(ctx context.Context, v *gitVisit) error {
+	type row struct {
+		RepoID          string `db:"repo_id"`
+		PRNumber        int64  `db:"pr_number"`
+		IssueID         string `db:"issue_id"`
+		Branch          string `db:"branch"`
+		State           string `db:"state"`
+		Head            string `db:"head"`
+		ClosedNoticedAt *int64 `db:"closed_noticed_at"`
+	}
+	var rows []row
+	if err := s.DB.Q().Select(ctx, &rows, `SELECT ap.repo_id, ap.pr_number, ap.issue_id, ap.branch, gc.state, COALESCE(gc.head, '') AS head, ap.closed_noticed_at
+		FROM agent_pulls ap
+		JOIN git_changes gc ON gc.repo_id = ap.repo_id AND gc.number = ap.pr_number
+		WHERE ap.repo_id = ? AND ((gc.state = 'closed' AND ap.closed_noticed_at IS NULL) OR (gc.state IN ('open', 'draft') AND ap.closed_noticed_at IS NOT NULL))
+		ORDER BY ap.pr_number`, v.repo.ID); err != nil || len(rows) == 0 {
+		return err
+	}
+	now := s.clock().UnixMilli()
+	for _, r := range rows {
+		if err := s.DB.Tx(ctx, func(q *store.Q) error {
+			if err := q.Share(ctx, "workspaces", v.repo.WorkspaceID); err != nil {
+				return err
+			}
+			if err := q.Lock(ctx, "issues", r.IssueID); err != nil {
+				return err
+			}
+			is, err := loadIssue(ctx, q, r.IssueID)
+			if store.NotFound(err) {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			{
+				var p Project
+				if err := q.Get(ctx, &p, `SELECT * FROM projects WHERE id = ?`, is.ProjectID); store.NotFound(err) {
+					return nil
+				} else if err != nil {
+					return err
+				}
+				if r.State == github.Closed {
+					n, err := q.ExecN(ctx, `UPDATE agent_pulls SET closed_noticed_at = ? WHERE repo_id = ? AND pr_number = ? AND closed_noticed_at IS NULL`,
+						now, r.RepoID, r.PRNumber)
+					if err != nil || n == 0 {
+						return err
+					}
+					if is.ResolvedAt != nil || is.ArchivedAt != nil || is.DeletedAt != nil {
+						return nil
+					}
+					if err := s.stopJobsOfIssue(ctx, q, systemActor, is.ID, "", jobStopped, pullClosedDetail); err != nil {
+						return err
+					}
+					if err := q.Exec(ctx, `UPDATE issues SET agent_state = ?, agent_state_at = ?, updated_at = ? WHERE id = ?`,
+						agentWaiting, now, now, is.ID); err != nil {
+						return err
+					}
+					managers, err := projectManagers(ctx, q, p.WorkspaceID, p.ID)
+					if err != nil {
+						return err
+					}
+					e := issueEvent(p, is.ID, "issue.pull_closed").changed("pull_request", nil, new(pullClosedDetail))
+					e.Tell = managers
+					v.touch(p.ID)
+					return s.record(ctx, q, systemActor, e)
+				}
+				// Reopened after being closed without merging.
+				n, err := q.ExecN(ctx, `UPDATE agent_pulls SET closed_noticed_at = NULL WHERE repo_id = ? AND pr_number = ? AND closed_noticed_at IS NOT NULL`,
+					r.RepoID, r.PRNumber)
+				if err != nil || n == 0 {
+					return err
+				}
+				e := issueEvent(p, is.ID, "issue.pull_reopened").changed("pull_request", new(github.Closed), new(r.State))
+				if err := s.record(ctx, q, systemActor, e); err != nil {
+					return err
+				}
+				v.touch(p.ID)
+				if is.ResolvedAt != nil || is.ArchivedAt != nil || is.DeletedAt != nil || p.ArchivedAt != nil || !p.AgentsRun {
+					return nil
+				}
+				if deref(is.AgentState) != agentWaiting {
+					return nil
+				}
+				var last struct {
+					ID      string  `db:"id"`
+					AgentID *string `db:"agent_id"`
+					State   string  `db:"state"`
+					Detail  string  `db:"detail"`
+				}
+				if err := q.Get(ctx, &last, `SELECT id, agent_id, state, detail FROM agent_jobs WHERE issue_id = ? ORDER BY created_at DESC, id DESC LIMIT 1`, is.ID); store.NotFound(err) {
+					return nil
+				} else if err != nil {
+					return err
+				}
+				if last.State != jobStopped || last.Detail != pullClosedDetail || last.AgentID == nil {
+					return nil
+				}
+				setup, err := loadSetup(ctx, q, *last.AgentID)
+				if store.NotFound(err) || (err == nil && (!setup.Enabled || setup.RunnerID == nil)) {
+					return nil
+				}
+				if err != nil {
+					return err
+				}
+				if err := q.Share(ctx, "runners", *setup.RunnerID); err != nil {
+					return err
+				}
+				jobID := store.NewID()
+				waitDetail, err := jobWaitReasonFor(ctx, q, jobID, is.ID, is.StatusID)
+				if err != nil {
+					return err
+				}
+				if err := q.Insert(ctx, "agent_jobs", "id, agent_id, issue_id, project_id, runner_id, program, reason, state, attempt, detail, repo_id, branch, pr_number, head_sha, created_at",
+					jobID, *last.AgentID, is.ID, p.ID, setup.RunnerID, setup.Program, "resume", jobQueued, 0, waitDetail, r.RepoID, r.Branch, r.PRNumber, r.Head, now); err != nil {
+					if store.Conflict(err) {
+						return nil
+					}
+					return err
+				}
+				if err := s.setIssueJobState(ctx, q, is.ID, agentQueued, agentWaiting); err != nil {
+					return err
+				}
+				if err := s.publishJob(ctx, q, jobID, is.ID, p.ID, "job.changed", nil); err != nil {
+					return err
+				}
+				if waitDetail == "" {
+					s.wakeRunners(q, deref(setup.RunnerID))
+				}
+				return nil
+			}
+		}); err != nil {
+			s.Log.Warn("handling agent pull transition failed", "repo", v.repo.Name, "pr", r.PRNumber, "err", err)
+		}
+	}
+	return nil
+}
+
+func (s *Service) emptyDoneDetail(ctx context.Context, q *store.Q, j AgentJob) (string, error) {
+	if j.IssueID == nil || j.RepoID == nil || j.Reason == jobReasonReview || j.PRNumber != nil || j.HeadSHA != "" {
+		return "", nil
+	}
+	var rights string
+	if err := q.Get(ctx, &rights, `SELECT agents_rights FROM projects WHERE id = ?`, j.ProjectID); store.NotFound(err) {
+		return "", nil
+	} else if err != nil {
+		return "", err
+	}
+	if rights == rightsLocal {
+		return "", nil
+	}
+	var hasPush bool
+	if err := q.Get(ctx, &hasPush, `SELECT EXISTS (SELECT 1 FROM agent_job_pushes WHERE issue_id = ? AND repo_id = ?)`, *j.IssueID, *j.RepoID); err != nil || hasPush {
+		return "", err
+	}
+	var hasPR bool
+	if err := q.Get(ctx, &hasPR, `SELECT EXISTS (SELECT 1 FROM git_change_issues ci JOIN git_changes gc ON gc.id = ci.change_id
+		WHERE ci.issue_id = ? AND gc.repo_id = ? AND NOT ci.removed AND gc.state IN ('open', 'draft', 'merged'))`, *j.IssueID, *j.RepoID); err != nil || hasPR {
+		return "", err
+	}
+	return emptyDoneDetailText, nil
+}

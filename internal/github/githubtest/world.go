@@ -178,6 +178,7 @@ type App struct {
 	installation int64
 	paused       bool
 	perms        map[string]string
+	events       []string
 	repos        []*Repo
 	all          bool
 }
@@ -187,6 +188,24 @@ func (a *App) grantedPerms() map[string]string {
 		return maps.Clone(github.Permissions)
 	}
 	return maps.Clone(a.perms)
+}
+
+func (a *App) subscribedEvents() []string {
+	if a.events == nil {
+		return slices.Clone(github.Events)
+	}
+	return slices.Clone(a.events)
+}
+
+// SetEvents sets the webhook events the app installation is subscribed to.
+func (a *App) SetEvents(events []string) {
+	a.f.mu.Lock()
+	defer a.f.mu.Unlock()
+	if events == nil {
+		a.events = []string{}
+		return
+	}
+	a.events = slices.Clone(events)
 }
 
 // SetPermissions sets the permissions granted to the app's installation.
@@ -425,11 +444,97 @@ type Repo struct {
 	rights   map[string]string
 	noIssues bool
 
-	checkSuites  []*checkSuite
-	checkRuns    []*checkRun
-	workflowRuns []*workflowRun
-	workflowJobs []*workflowJob
-	logRedirect  bool
+	checkSuites    []*checkSuite
+	checkRuns      []*checkRun
+	workflowRuns   []*workflowRun
+	workflowJobs   []*workflowJob
+	logRedirect    bool
+	noSquash       bool
+	noMergeCommit  bool
+	noRebase       bool
+	noDrafts       bool
+	mergeStatus    int
+	mergeMsg       string
+	mergedMethod   map[int64]string
+	commitStatuses map[string]string
+}
+
+// SetMergeMethods configures which merge methods the repository allows.
+func (r *Repo) SetMergeMethods(squash, merge, rebase bool) {
+	r.f.mu.Lock()
+	defer r.f.mu.Unlock()
+	r.noSquash = !squash
+	r.noMergeCommit = !merge
+	r.noRebase = !rebase
+}
+
+// SetNoDrafts makes draft pull request creation fail with HTTP 422.
+func (r *Repo) SetNoDrafts(no bool) {
+	r.f.mu.Lock()
+	defer r.f.mu.Unlock()
+	r.noDrafts = no
+}
+
+// SetMergeFailure makes PUT /pulls/{n}/merge return status and message (0 clears it).
+func (r *Repo) SetMergeFailure(status int, msg string) {
+	r.f.mu.Lock()
+	defer r.f.mu.Unlock()
+	r.mergeStatus = status
+	r.mergeMsg = msg
+}
+
+// SetCommitStatus sets a legacy combined commit status for sha (empty clears it).
+func (r *Repo) SetCommitStatus(sha, state string) {
+	r.f.mu.Lock()
+	defer r.f.mu.Unlock()
+	if r.commitStatuses == nil {
+		r.commitStatuses = map[string]string{}
+	}
+	if state == "" {
+		delete(r.commitStatuses, sha)
+		return
+	}
+	r.commitStatuses[sha] = state
+}
+
+// MergedMethod returns the merge method recorded when PR number was merged via API.
+func (r *Repo) MergedMethod(number int64) string {
+	r.f.mu.Lock()
+	defer r.f.mu.Unlock()
+	return r.mergedMethod[number]
+}
+
+// IsPullDraft reports whether PR number is currently a draft.
+func (r *Repo) IsPullDraft(number int64) bool {
+	r.f.mu.Lock()
+	defer r.f.mu.Unlock()
+	p := r.pulls[number]
+	return p != nil && p.draft
+}
+
+// PullNodeID returns the deterministic GraphQL node ID for PR number.
+func (r *Repo) PullNodeID(number int64) string {
+	return fmt.Sprintf("PR_%d_%d", r.id, number)
+}
+
+// Tell sends a raw signed webhook event for this repository to subscribed apps.
+func (r *Repo) Tell(event string, body map[string]any) {
+	r.f.mu.Lock()
+	defer r.f.mu.Unlock()
+	r.tell(event, body)
+}
+
+// ReopenPull reopens a closed non-merged pull request.
+func (r *Repo) ReopenPull(number int64) {
+	r.f.mu.Lock()
+	defer r.f.mu.Unlock()
+	p := r.pulls[number]
+	if p == nil || p.state == github.Merged {
+		return
+	}
+	p.state = github.Open
+	p.updated = r.f.tick()
+	r.tellPull("reopened", p)
 }
 
 // NewRepo makes a repository such as nova-works/rocket.

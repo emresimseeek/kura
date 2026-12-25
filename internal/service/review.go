@@ -612,6 +612,13 @@ func (s *Service) ReviewIssue(ctx context.Context, a Actor, ref string, in Revie
 					return err
 				}
 			}
+		} else if in.Verdict == "ok" && p.AgentsMerge == mergeAuto && p.AgentsRights == rightsFull {
+			var repoID string
+			if err := q.Get(ctx, &repoID, `SELECT repo_id FROM agent_pulls WHERE issue_id = ? ORDER BY created_at DESC LIMIT 1`, is.ID); err == nil && repoID != "" {
+				if err := s.askGitRepo(ctx, q, repoID, false); err != nil {
+					return err
+				}
+			}
 		}
 		out = IssueReview{
 			ID: revID, IssueID: is.ID, ReviewerID: &reviewerID, AuthorID: optional(authorMain), JobID: jobID,
