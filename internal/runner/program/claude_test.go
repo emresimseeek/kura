@@ -330,3 +330,27 @@ func TestClaudeCompactBoundaryNotice(t *testing.T) {
 		t.Fatal("expected Context compacted Notice event")
 	}
 }
+
+func TestClaudeReplayEmitsInputReadAndSkipsFirstPrompt(t *testing.T) {
+	s := &claudeSession{
+		events:          make(chan Event, 4),
+		abortEvents:     make(chan struct{}),
+		skipFirstReplay: true,
+	}
+	// First prompt replay must be skipped.
+	if err := s.handleLine([]byte(`{"type":"user","isReplay":true,"message":{"content":"initial prompt"}}`)); err != nil {
+		t.Fatalf("handleLine 1: %v", err)
+	}
+	// Subsequent replay emits InputRead, never ToolResult.
+	if err := s.handleLine([]byte(`{"type":"user","isReplay":true,"message":{"content":"mid-turn note"}}`)); err != nil {
+		t.Fatalf("handleLine 2: %v", err)
+	}
+	close(s.events)
+	var got []Event
+	for ev := range s.events {
+		got = append(got, ev)
+	}
+	if len(got) != 1 || got[0].Kind != InputRead || got[0].Body != "mid-turn note" {
+		t.Fatalf("expected single InputRead(mid-turn note), got %+v", got)
+	}
+}

@@ -448,12 +448,13 @@ func (s *codexSession) Send(ctx context.Context, text string) (bool, error) {
 		return false, err
 	}
 	s.sendMu.Lock()
-	defer s.sendMu.Unlock()
 	if s.finished || s.stopping.Load() {
+		s.sendMu.Unlock()
 		return false, errors.New("session is closing")
 	}
 	threadID := s.ID()
 	if threadID == "" {
+		s.sendMu.Unlock()
 		return false, errors.New("thread not started")
 	}
 
@@ -471,6 +472,7 @@ func (s *codexSession) Send(ctx context.Context, text string) (bool, error) {
 			"input":          []map[string]any{{"type": "text", "text": text}},
 		}, &steerResp)
 		if err == nil {
+			s.sendMu.Unlock()
 			return true, nil
 		}
 		// Only fall back to turn/start when the server rejected steering (for example
@@ -478,16 +480,25 @@ func (s *codexSession) Send(ctx context.Context, text string) (bool, error) {
 		// errors must be surfaced because delivery is unknown or the session is gone.
 		var re *rpcError
 		if !errors.As(err, &re) {
+			s.sendMu.Unlock()
 			return false, err
 		}
 		if s.stopping.Load() {
+			s.sendMu.Unlock()
 			return false, errors.New("session is closing")
 		}
 	}
 
 	if err := s.startTurn(ctx, threadID, text); err != nil {
+		s.sendMu.Unlock()
 		return false, err
 	}
+	s.sendMu.Unlock()
+	emitEvent(s.events, s.abortEvents, Event{
+		Kind: InputRead,
+		Body: redactSecret(text, s.secret),
+		At:   time.Now(),
+	})
 	return false, nil
 }
 

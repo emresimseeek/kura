@@ -79,9 +79,10 @@ const (
 	Tool       = "tool"
 	ToolResult = "result"
 	// Turn is the end of a turn. The program now waits for the next message.
-	Turn    = "turn"
-	Notice  = "status"
-	Problem = "error"
+	Turn      = "turn"
+	InputRead = "input_read"
+	Notice    = "status"
+	Problem   = "error"
 )
 
 // Event is something that people see while it happens.
@@ -96,6 +97,8 @@ type Event struct {
 	Took time.Duration
 	// Failed marks a call or a turn that went wrong.
 	Failed bool
+	// More is true on a Turn event when the program already has another prompt queued or active.
+	More bool
 	// Part is true when a Text event is only a chunk of a message still being generated
 	// (such as ACP message chunks or stream deltas); false for a complete message.
 	Part bool

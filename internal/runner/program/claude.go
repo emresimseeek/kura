@@ -169,6 +169,7 @@ func (c *ClaudeCLI) Start(ctx context.Context, spec Spec) (Session, error) {
 		"--input-format", "stream-json",
 		"--output-format", "stream-json",
 		"--verbose",
+		"--replay-user-messages",
 		"--setting-sources", "",
 		"--settings", settingsPath,
 		"--strict-mcp-config",
@@ -211,6 +212,7 @@ func (c *ClaudeCLI) Start(ctx context.Context, spec Spec) (Session, error) {
 		toolStarts:       make(map[string]time.Time),
 		lastModelUsage:   make(map[usageKey]Usage),
 		pendingAssistant: make(map[string]Usage),
+		skipFirstReplay:  spec.Prompt != "",
 	}
 
 	go s.readLoop()
@@ -334,6 +336,7 @@ type claudeSession struct {
 	toolStarts       map[string]time.Time
 	lastModelUsage   map[usageKey]Usage
 	pendingAssistant map[string]Usage
+	skipFirstReplay  bool
 
 	waitOnce sync.Once
 	result   Result
@@ -456,6 +459,7 @@ type claudeStreamLine struct {
 	Type            string          `json:"type"`
 	Subtype         string          `json:"subtype"`
 	SessionID       string          `json:"session_id"`
+	IsReplay        bool            `json:"isReplay"`
 	ParentToolUseID *string         `json:"parent_tool_use_id"`
 	Message         json.RawMessage `json:"message"`
 	MCPServers      []struct {
@@ -544,6 +548,10 @@ func (s *claudeSession) handleLine(line []byte) error {
 		s.handleAssistant(ev, now)
 
 	case "user":
+		if ev.IsReplay {
+			s.handleReplay(ev.Message, now)
+			return nil
+		}
 		s.handleUser(ev.Message, now)
 
 	case "rate_limit_event":
@@ -653,6 +661,45 @@ func (s *claudeSession) handleAssistant(ev claudeStreamLine, now time.Time) {
 			})
 		}
 	}
+}
+
+func (s *claudeSession) handleReplay(raw json.RawMessage, now time.Time) {
+	s.mu.Lock()
+	skip := s.skipFirstReplay
+	if skip {
+		s.skipFirstReplay = false
+	}
+	s.mu.Unlock()
+	if skip {
+		return
+	}
+	text := claudeReplayText(raw)
+	if text == "" {
+		return
+	}
+	emitEvent(s.events, s.abortEvents, Event{
+		Kind: InputRead,
+		Body: redactSecret(text, s.secret),
+		At:   now,
+	})
+}
+
+func claudeReplayText(raw json.RawMessage) string {
+	var msg claudeMsg
+	if len(raw) == 0 || json.Unmarshal(raw, &msg) != nil || len(msg.Content) == 0 {
+		return ""
+	}
+	var s string
+	if json.Unmarshal(msg.Content, &s) == nil {
+		return s
+	}
+	var b strings.Builder
+	for _, blk := range decodeClaudeBlocks(msg.Content) {
+		if blk.Type == "text" {
+			b.WriteString(blk.Text)
+		}
+	}
+	return b.String()
 }
 
 func (s *claudeSession) handleUser(raw json.RawMessage, now time.Time) {

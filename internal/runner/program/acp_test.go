@@ -768,3 +768,49 @@ func TestACPCompactionUpdateNotice(t *testing.T) {
 		t.Fatalf("expected 1 Context compacted notice on completed status, got %+v", got)
 	}
 }
+
+func TestACPQueueEmitsInputReadWhenLaunched(t *testing.T) {
+	if !platformSupported {
+		t.Skip(ErrUnsupported.Error())
+	}
+	gatePath := filepath.Join(t.TempDir(), "gate.fifo")
+	if err := makeFIFO(gatePath); err != nil {
+		t.Fatalf("makeFIFO: %v", err)
+	}
+	oc := &OpenCodeCLI{Binary: os.Args[0]}
+	sess, err := oc.Start(context.Background(), Spec{
+		Dir:    t.TempDir(),
+		Prompt: "p1",
+		Env: []string{
+			"KURA_TEST_FAKE_PROGRAM=acp-agent",
+			"KURA_TEST_MODE=oc-queue",
+			"KURA_TEST_GATE=" + gatePath,
+		},
+	})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	var reads []string
+	queued := false
+	for ev := range sess.Events() {
+		if ev.Kind == InputRead {
+			reads = append(reads, ev.Body)
+		}
+		if ev.Kind == Tool && !queued {
+			queued = true
+			if now, err := sess.Send(context.Background(), "p2"); err != nil || now {
+				t.Fatalf("Send p2: now=%v err=%v", now, err)
+			}
+			if err := releaseFIFO(gatePath); err != nil {
+				t.Fatalf("releaseFIFO: %v", err)
+			}
+		}
+		if ev.Kind == Turn && !ev.More {
+			_ = sess.Finish(context.Background())
+		}
+	}
+	_ = sess.Wait()
+	if !slices.Equal(reads, []string{"p2"}) {
+		t.Fatalf("expected InputRead [p2], got %v", reads)
+	}
+}

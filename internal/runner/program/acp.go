@@ -595,17 +595,20 @@ func (s *acpSession) Send(ctx context.Context, text string) (bool, error) {
 		return false, err
 	}
 	s.sendMu.Lock()
-	defer s.sendMu.Unlock()
 	if s.finished || s.stopping.Load() {
+		s.sendMu.Unlock()
 		return false, errors.New("session is closing")
 	}
 	sid := s.ID()
 	if sid == "" {
+		s.sendMu.Unlock()
 		return false, errors.New("session not started")
 	}
 	if s.activePrompts > 0 {
 		if s.cfg.steer {
-			if err := s.launchPromptLocked(sid, text); err != nil {
+			err := s.launchPromptLocked(sid, text)
+			s.sendMu.Unlock()
+			if err != nil {
 				return false, err
 			}
 			return true, nil
@@ -613,11 +616,19 @@ func (s *acpSession) Send(ctx context.Context, text string) (bool, error) {
 		// OpenCode accepts one active prompt per session; preserve FIFO order until
 		// the active turn ends, or report any remaining items in Result.Undelivered.
 		s.queue = append(s.queue, text)
+		s.sendMu.Unlock()
 		return false, nil
 	}
 	if err := s.launchPromptLocked(sid, text); err != nil {
+		s.sendMu.Unlock()
 		return false, err
 	}
+	s.sendMu.Unlock()
+	emitEvent(s.events, s.abortEvents, Event{
+		Kind: InputRead,
+		Body: redactSecret(text, s.secret),
+		At:   time.Now(),
+	})
 	return false, nil
 }
 
@@ -695,6 +706,7 @@ func (s *acpSession) awaitPrompt(sid string, ch <-chan rpcResult) {
 	s.sendMu.Lock()
 	s.activePrompts--
 	remainingActive := s.activePrompts
+	var launchedText string
 	if remainingActive == 0 && !s.finished && !s.stopping.Load() && !failed && len(s.queue) > 0 {
 		next := s.queue[0]
 		s.queue = s.queue[1:]
@@ -707,10 +719,20 @@ func (s *acpSession) awaitPrompt(sid string, ch <-chan rpcResult) {
 				s.lastErrDetail = redactSecret(sanitizeLine(err.Error(), defaultTitleBytes), s.secret)
 			}
 			s.mu.Unlock()
+		} else {
+			launchedText = next
 		}
 		remainingActive = s.activePrompts
 	}
 	s.sendMu.Unlock()
+
+	if launchedText != "" {
+		emitEvent(s.events, s.abortEvents, Event{
+			Kind: InputRead,
+			Body: redactSecret(launchedText, s.secret),
+			At:   now,
+		})
+	}
 
 	s.mu.Lock()
 	if failed {
@@ -733,6 +755,7 @@ func (s *acpSession) awaitPrompt(sid string, ch <-chan rpcResult) {
 			Body:   detail,
 			At:     now,
 			Failed: failed,
+			More:   remainingActive > 0,
 		})
 	}
 }
