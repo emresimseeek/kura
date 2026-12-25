@@ -234,7 +234,10 @@ takes 59 MB on the disk. Its memory, as `docker stats` shows it, with SQLite:
 
 A client loaded whole boards and lists, searched, opened, changed and moved issues,
 with a pause of 0.1 seconds on average, for 40 seconds. Unused memory goes back
-to the system over the following minutes.
+to the system over the following minutes. By default, `kura serve` moves Go's
+soft memory limit after each garbage collection to
+`max(30 MiB, non-heap runtime memory + 1.6 * live heap)`; set `GOMEMLIMIT` or
+`GOGC` to override it.
 
 Times until the whole answer has arrived, median of 21 requests one after
 another, in milliseconds:

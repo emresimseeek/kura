@@ -148,6 +148,8 @@ func connect(ctx context.Context) (*service.Service, error) {
 }
 
 func serve(ctx context.Context) error {
+	stopMemoryLimit := startMemoryLimit()
+	defer stopMemoryLimit()
 	s, err := open(ctx)
 	if err != nil {
 		return err
