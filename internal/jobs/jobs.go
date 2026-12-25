@@ -71,6 +71,9 @@ func upkeep(ctx context.Context, s *service.Service) {
 	defer tick.Stop()
 	var cleaned time.Time
 	for ctx.Err() == nil {
+		// The hour counts from the start of a round. Otherwise the work before the
+		// cleaning takes a moment of it, and the cleaning waits for one more round.
+		round := time.Now()
 		try(ctx, s, "agents", s.MarkIdleAgents)
 		try(ctx, s, "quiet agents", func(ctx context.Context) error { return s.MarkQuietAgents(ctx, time.Now()) })
 		try(ctx, s, "missing runners", func(ctx context.Context) error { return s.CheckMissingRunners(ctx, time.Now()) })
@@ -80,8 +83,8 @@ func upkeep(ctx context.Context, s *service.Service) {
 		try(ctx, s, "sprints", func(ctx context.Context) error { return s.StartSprints(ctx, time.Now()) })
 		try(ctx, s, "finished issues", func(ctx context.Context) error { return s.ArchiveFinished(ctx, time.Now()) })
 		try(ctx, s, "planned work", func(ctx context.Context) error { return s.RunPlannedWork(ctx, time.Now()) })
-		if time.Since(cleaned) >= cleanEvery {
-			cleaned = time.Now()
+		if round.Sub(cleaned) >= cleanEvery {
+			cleaned = round
 			try(ctx, s, "cleaning", s.CleanUp)
 			try(ctx, s, "backup", s.NightlyBackup)
 		}
