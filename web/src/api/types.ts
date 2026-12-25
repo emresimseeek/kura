@@ -1919,12 +1919,15 @@ export interface BackupNotice {
 
 export interface NotificationList {
   unread: number;
+  unread_by_workspace?: Record<string, number>;
+  unread_system?: number;
   items: Notification[];
 }
 
 export interface NotificationQuery {
   unread?: boolean;
   workspace_id?: string;
+  include_system?: boolean;
   kind?: NotificationKind[];
   before?: string;
   limit?: number;

@@ -6,6 +6,10 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- The Inbox count in the sidebar and Home now agree by counting the open workspace plus notices without a workspace (`include_system=true`), while unread counts for other workspaces appear as a mark on the workspace switcher button and beside each workspace in its menu.
+
 ## [2.2.1] - 2026-12-25
 
 Agents of a team answer, message and plan with each other, see the screens they build, and go on with a second program at a limit. A runner
