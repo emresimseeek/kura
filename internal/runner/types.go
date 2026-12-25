@@ -74,16 +74,25 @@ type RunningJob struct {
 	Holds   []string `json:"holds,omitempty"`
 }
 
+// UnpushedWorktree reports a worktree holding local changes or commits not pushed yet.
+type UnpushedWorktree struct {
+	IssueKey string `json:"issue_key"`
+	Reason   string `json:"reason"`
+	Bytes    int64  `json:"bytes"`
+}
+
 // PollRequest is sent to POST /api/v1/runner/poll.
 type PollRequest struct {
-	Instance      string                    `json:"instance"`
-	Version       string                    `json:"version"`
-	Platform      string                    `json:"platform"`
-	Programs      map[string]program.Status `json:"programs"`
-	Running       []RunningJob              `json:"running"`
-	Free          int                       `json:"free"`
-	DiskUsedBytes int64                     `json:"disk_used_bytes,omitempty"`
-	MemoryBytes   int64                     `json:"memory_bytes,omitempty"`
+	Instance          string                    `json:"instance"`
+	Version           string                    `json:"version"`
+	Platform          string                    `json:"platform"`
+	Programs          map[string]program.Status `json:"programs"`
+	Running           []RunningJob              `json:"running"`
+	Free              int                       `json:"free"`
+	DiskUsedBytes     int64                     `json:"disk_used_bytes,omitempty"`
+	DiskLow           bool                      `json:"disk_low"`
+	UnpushedWorktrees []UnpushedWorktree        `json:"unpushed_worktrees"`
+	MemoryBytes       int64                     `json:"memory_bytes,omitempty"`
 }
 
 // PollResponse is returned by POST /api/v1/runner/poll.
