@@ -8,15 +8,17 @@ All notable changes are listed here. The format follows
 
 ### Changed
 
-- Project and workspace token reports and issue runs now count only tokens measured for runner jobs (`agent_job_usage`), including helper
-  work and fallback models; talks count toward the project, not an epic. Runs of programs connected over MCP show no tokens and no "not
-  known".
+- Each person now has an own team of agents in every project, built only from their own agents. When another person has a team there too, a
+  selector beside the page title shows it.
+- Direct talks with an agent can be read only by the owner of that agent. The number of issues at a time counts for each person's team, the
+  monthly token limit still for the whole project.
+- Token reports and the runs of an issue count only what runner jobs used, helpers and fallback models included. Talks count for the project,
+  not for an epic. Runs of programs connected over MCP show no tokens.
 
 ### Removed
 
-- Removed `kura usage` token reporting, its local session readers, hook setup docs, `shared` and "reported / not known" report fields, and the
-  `run_usage` table (migration `0029`). Existing hooks keep working harmlessly until 3.0: `kura usage` exits 0 without reading or printing,
-  and deprecated `PUT /usage` stores nothing and returns `{saved: 0, refused: []}`.
+- `kura usage` no longer reports tokens, and the table `run_usage` is gone. Hooks that still call it stay harmless until 3.0: the command ends
+  well without doing anything, and the deprecated `PUT /usage` stores nothing.
 
 ## [2.2.1] - 2026-12-25
 
