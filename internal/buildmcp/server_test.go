@@ -2,8 +2,10 @@ package buildmcp
 
 import (
 	"context"
+	"encoding/json"
 	"net"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
@@ -36,13 +38,24 @@ func TestBuildMCPTools(t *testing.T) {
 			}
 			switch req.Method {
 			case "run_build":
+				if req.WaitSeconds != 20 {
+					_ = buildproto.WriteFrame(c, buildproto.JobRPCResponse{OK: false, Error: "expected wait_seconds 20"})
+					c.Close()
+					continue
+				}
+				_ = buildproto.WriteFrame(c, buildproto.JobRPCResponse{
+					OK: true, BuildID: "b-1", State: "running", StillRunning: true,
+					Message: "still running; call build_wait",
+				})
+			case "build_wait":
 				code := 0
 				_ = buildproto.WriteFrame(c, buildproto.JobRPCResponse{
-					OK: true, BuildID: "b-1", State: "done", ExitCode: &code, OutputTail: "PASS", TotalLines: 1,
+					OK: true, BuildID: req.BuildID, State: "done", ExitCode: &code, OutputTail: "PASS", TotalLines: 1,
 				})
 			case "build_output":
 				_ = buildproto.WriteFrame(c, buildproto.JobRPCResponse{
-					OK: true, BuildID: req.BuildID, From: 1, TotalLines: 1, Lines: []string{"PASS"},
+					OK: true, BuildID: req.BuildID, State: "done", From: 1, TotalLines: 10, NextFrom: 2, Truncated: true,
+					Lines: []string{"PASS"}, Message: "output capped; call build_output with from=2",
 				})
 			case "build_queue":
 				_ = buildproto.WriteFrame(c, buildproto.JobRPCResponse{
@@ -53,7 +66,7 @@ func TestBuildMCPTools(t *testing.T) {
 		}
 	}()
 
-	srv := NewServer("test", Client{Socket: sock, Token: "secret-job-tok"})
+	srv := NewServer("test", Client{Socket: sock, Token: "secret-job-tok", WaitSeconds: 20})
 	st, ct := sdk.NewInMemoryTransports()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -67,16 +80,28 @@ func TestBuildMCPTools(t *testing.T) {
 	defer sess.Close()
 
 	tools, err := sess.ListTools(ctx, nil)
-	if err != nil || len(tools.Tools) != 3 {
-		t.Fatalf("expected 3 tools, got %v err=%v", tools, err)
+	if err != nil || len(tools.Tools) != 4 {
+		t.Fatalf("expected 4 tools, got %v err=%v", tools, err)
 	}
 	res, err := sess.CallTool(ctx, &sdk.CallToolParams{Name: "run_build", Arguments: map[string]any{"command": "go test ./..."}})
 	if err != nil || res.IsError {
 		t.Fatalf("run_build failed: res=%+v err=%v", res, err)
 	}
+	raw, _ := json.Marshal(res.StructuredContent)
+	if strings.Contains(string(raw), "output_file") || !strings.Contains(string(raw), `"still_running":true`) {
+		t.Fatalf("unexpected run_build result: %s", raw)
+	}
+	resWait, err := sess.CallTool(ctx, &sdk.CallToolParams{Name: "build_wait", Arguments: map[string]any{"id": "b-1"}})
+	if err != nil || resWait.IsError {
+		t.Fatalf("build_wait failed: res=%+v err=%v", resWait, err)
+	}
 	res2, err := sess.CallTool(ctx, &sdk.CallToolParams{Name: "build_output", Arguments: map[string]any{"id": "b-1"}})
 	if err != nil || res2.IsError {
 		t.Fatalf("build_output failed: res=%+v err=%v", res2, err)
+	}
+	raw2, _ := json.Marshal(res2.StructuredContent)
+	if !strings.Contains(string(raw2), `"next_from":2`) || !strings.Contains(string(raw2), `"truncated":true`) {
+		t.Fatalf("unexpected build_output result: %s", raw2)
 	}
 	res3, err := sess.CallTool(ctx, &sdk.CallToolParams{Name: "build_queue"})
 	if err != nil || res3.IsError {

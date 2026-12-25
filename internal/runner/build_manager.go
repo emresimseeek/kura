@@ -17,9 +17,19 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/emresimseeek/kura/internal/buildproto"
 	"github.com/emresimseeek/kura/internal/runner/repo"
+)
+
+const (
+	maxBuildReportBatch = 100
+	maxBuildReportBuf   = 200
+	maxOutputSliceBytes = 128 << 10
+	maxOutputFrameBytes = buildproto.MaxFrameBytes - 1024
+	defaultBuildWaitSec = 1200
+	maxBuildWaitSec     = 7200
 )
 
 // BuildReport describes one build lifecycle snapshot sent to Kura (never includes output).
@@ -37,7 +47,6 @@ type BuildReport struct {
 }
 
 type buildCopyState struct {
-	TreeOID   string                    `json:"tree_oid"`
 	Entries   map[string]repo.TreeEntry `json:"entries"`
 	SetupHash string                    `json:"setup_hash"`
 }
@@ -52,7 +61,8 @@ type buildJobReg struct {
 	cancel    context.CancelFunc
 	pauseCB   func(delta time.Duration)
 	outputDir string
-	builds    map[string]string // buildID -> output file path (scoped to this job)
+	builds    map[string]string          // buildID -> output file path (scoped to this job)
+	items     map[string]*buildQueueItem // buildID -> queue item (scoped to this job)
 	mu        sync.Mutex
 }
 
@@ -61,15 +71,22 @@ type buildQueueItem struct {
 	reg        *buildJobReg
 	command    string
 	timeoutSec int
-	state      string // waiting, running, done, failed, time, stopped
+	state      string // waiting, running, done, failed, time, stopped (guarded by m.mu)
 	queuedAt   int64
 	startedAt  *int64
 	endedAt    *int64
 	exitCode   *int
 	ready      chan struct{}
-	canceled   bool
-	cancelFn   context.CancelFunc
+	done       chan struct{}
+	doneOnce   sync.Once
+	canceled   bool                      // guarded by m.mu
+	cancelFn   context.CancelFunc        // guarded by m.mu
+	result     buildproto.JobRPCResponse // guarded by m.mu
 	outputPath string
+}
+
+func (it *buildQueueItem) closeDone() {
+	it.doneOnce.Do(func() { close(it.done) })
 }
 
 // buildManager owns build worker health, queue places, ordering, sync state, and reporting.
@@ -90,6 +107,7 @@ type buildManager struct {
 	reportBuf  []BuildReport
 	reportWake chan struct{}
 	seqCounter int64
+	wg         sync.WaitGroup
 }
 
 func newBuildManager(r *Runner) *buildManager {
@@ -209,25 +227,106 @@ func (m *buildManager) removeWorkCopy(ctx context.Context, workKey string) {
 	}
 }
 
+// reconcileCopies compares the worker's build copy list against existing worktrees
+// and removes orphaned copies left behind while the worker was unavailable.
+func (m *buildManager) reconcileCopies(ctx context.Context) {
+	if m == nil || m.client == nil || m.r == nil || m.r.repo == nil {
+		return
+	}
+	copies, err := m.client.ListCopies(ctx)
+	if err != nil {
+		m.log.Warn("could not list build copies for reconcile", "err", err)
+		return
+	}
+	existing := map[string]bool{}
+	if entries, readErr := os.ReadDir(m.r.repo.WorkDir); readErr == nil {
+		for _, e := range entries {
+			existing[e.Name()] = true
+		}
+	}
+	m.r.wtMu.Lock()
+	for k, rec := range m.r.worktrees {
+		if rec.WorktreeKey == "" {
+			existing[k] = true
+		}
+	}
+	m.r.wtMu.Unlock()
+
+	onWorker := make(map[string]bool, len(copies))
+	for _, k := range copies {
+		onWorker[k] = true
+	}
+
+	var toRemove []string
+	m.mu.Lock()
+	activeKeys := map[string]bool{}
+	for _, it := range m.running {
+		activeKeys[it.reg.job.Issue.Key] = true
+	}
+	for _, it := range m.waiting {
+		activeKeys[it.reg.job.Issue.Key] = true
+	}
+	for _, reg := range m.jobs {
+		if reg.job.Issue.Key != "" {
+			activeKeys[reg.job.Issue.Key] = true
+		}
+	}
+	changed := false
+	for _, k := range copies {
+		if existing[k] || activeKeys[k] {
+			continue
+		}
+		toRemove = append(toRemove, k)
+		if _, ok := m.copyState[k]; ok {
+			delete(m.copyState, k)
+			changed = true
+		}
+	}
+	for k := range m.copyState {
+		if !activeKeys[k] && (!onWorker[k] || !existing[k]) {
+			delete(m.copyState, k)
+			changed = true
+		}
+	}
+	if changed {
+		m.saveCopyStatesLocked()
+	}
+	m.mu.Unlock()
+
+	for _, k := range toRemove {
+		if err := m.client.Remove(ctx, k); err != nil {
+			m.log.Warn("could not remove orphaned build copy", "work_key", k, "err", err)
+		}
+	}
+}
+
 func (m *buildManager) runLoops(ctx context.Context) {
 	if m == nil {
 		return
 	}
-	m.checkHealth(ctx)
+	if m.checkHealth(ctx) {
+		m.reconcileCopies(ctx)
+	}
 	healthTick := time.NewTicker(30 * time.Second)
 	defer healthTick.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			m.cancelAll()
+			m.wg.Wait()
 			m.flushReports(context.Background())
 			return
 		case <-healthTick.C:
 			prev := m.isReady()
 			now := m.checkHealth(ctx)
+			if !prev && now {
+				m.reconcileCopies(ctx)
+			}
 			if prev != now {
 				m.r.wakePoll()
 			}
+			// Retry any unsent buffered reports on each tick.
+			m.flushReports(ctx)
 		case <-m.reportWake:
 			m.flushReports(ctx)
 		}
@@ -235,27 +334,39 @@ func (m *buildManager) runLoops(ctx context.Context) {
 }
 
 func (m *buildManager) cancelAll() {
+	nowMS := m.r.now().UnixMilli()
 	m.mu.Lock()
+	var stoppedReports []BuildReport
 	for _, it := range m.waiting {
 		it.canceled = true
 		it.state = "stopped"
+		it.endedAt = &nowMS
+		it.result = buildproto.JobRPCResponse{OK: false, BuildID: it.id, State: "stopped", Error: "runner is stopping"}
+		stoppedReports = append(stoppedReports, m.snapshotReportLocked(it, 0))
 		select {
 		case <-it.ready:
 		default:
 			close(it.ready)
 		}
+		it.closeDone()
 	}
 	m.waiting = nil
 	active := make([]*buildQueueItem, 0, len(m.running))
+	cancels := make([]context.CancelFunc, 0, len(m.running))
 	for _, it := range m.running {
 		it.canceled = true
 		active = append(active, it)
-	}
-	m.mu.Unlock()
-	for _, it := range active {
 		if it.cancelFn != nil {
-			it.cancelFn()
+			cancels = append(cancels, it.cancelFn)
 		}
+	}
+	m.queueReportsLocked(stoppedReports...)
+	m.mu.Unlock()
+
+	for _, fn := range cancels {
+		fn()
+	}
+	for _, it := range active {
 		_ = m.client.Cancel(context.Background(), it.id)
 	}
 }
@@ -293,6 +404,7 @@ func (m *buildManager) registerJob(job Job, jobDir string, pauseCB func(delta ti
 		pauseCB:   pauseCB,
 		outputDir: outDir,
 		builds:    map[string]string{},
+		items:     map[string]*buildQueueItem{},
 	}
 	m.mu.Lock()
 	m.jobs[job.ID] = reg
@@ -320,27 +432,37 @@ func (m *buildManager) unregisterJob(reg *buildJobReg) {
 			it.canceled = true
 			it.state = "stopped"
 			it.endedAt = &nowMS
+			it.result = buildproto.JobRPCResponse{OK: false, BuildID: it.id, State: "stopped", Error: "job stopped while waiting for a build place"}
 			stoppedReports = append(stoppedReports, m.snapshotReportLocked(it, 0))
-			close(it.ready)
+			select {
+			case <-it.ready:
+			default:
+				close(it.ready)
+			}
+			it.closeDone()
 			continue
 		}
 		kept = append(kept, it)
 	}
 	m.waiting = kept
 	var cancelRun []*buildQueueItem
+	var cancels []context.CancelFunc
 	for _, it := range m.running {
 		if it.reg == reg {
 			it.canceled = true
 			cancelRun = append(cancelRun, it)
+			if it.cancelFn != nil {
+				cancels = append(cancels, it.cancelFn)
+			}
 		}
 	}
 	m.queueReportsLocked(stoppedReports...)
 	m.mu.Unlock()
 
+	for _, fn := range cancels {
+		fn()
+	}
 	for _, it := range cancelRun {
-		if it.cancelFn != nil {
-			it.cancelFn()
-		}
 		_ = m.client.Cancel(context.Background(), it.id)
 	}
 }
@@ -374,8 +496,10 @@ func (m *buildManager) handleJobRPC(reg *buildJobReg, req buildproto.JobRPCReque
 		return m.queueSnapshot()
 	case "build_output":
 		return m.readOutput(reg, req.BuildID, req.From, req.Lines)
+	case "build_wait":
+		return m.waitForBuild(reg, req.BuildID, req.WaitSeconds)
 	case "run_build":
-		return m.runBuildForJob(reg, req.Command, req.TimeoutMinutes)
+		return m.runBuildForJob(reg, req.Command, req.TimeoutMinutes, req.WaitSeconds)
 	default:
 		return buildproto.JobRPCResponse{OK: false, Error: "unknown method"}
 	}
@@ -423,9 +547,29 @@ func (m *buildManager) queueSnapshot() buildproto.JobRPCResponse {
 func (m *buildManager) readOutput(reg *buildJobReg, buildID string, from, lines int) buildproto.JobRPCResponse {
 	reg.mu.Lock()
 	p, ok := reg.builds[buildID]
+	it := reg.items[buildID]
 	reg.mu.Unlock()
 	if !ok {
 		return buildproto.JobRPCResponse{OK: false, Error: "build not found for this job"}
+	}
+	var (
+		state      string
+		exitCode   *int
+		durationMS int64
+		timedOut   bool
+		stillRun   bool
+	)
+	if it != nil {
+		m.mu.Lock()
+		state = it.state
+		stillRun = state == "waiting" || state == "running"
+		if it.exitCode != nil {
+			ec := *it.exitCode
+			exitCode = &ec
+		}
+		durationMS = it.result.DurationMS
+		timedOut = it.result.TimedOut
+		m.mu.Unlock()
 	}
 	if from < 1 {
 		from = 1
@@ -438,32 +582,104 @@ func (m *buildManager) readOutput(reg *buildJobReg, buildID string, from, lines 
 	}
 	f, err := os.Open(p)
 	if err != nil {
+		if stillRun {
+			return buildproto.JobRPCResponse{
+				OK:           true,
+				BuildID:      buildID,
+				State:        state,
+				StillRunning: true,
+				From:         from,
+				Lines:        []string{},
+				Message:      "build has not written output yet; call build_wait or build_output again",
+			}
+		}
 		return buildproto.JobRPCResponse{OK: false, Error: "output file unavailable"}
 	}
 	defer f.Close()
 	sc := bufio.NewScanner(f)
 	sc.Buffer(make([]byte, 64<<10), 1<<20)
 	total := 0
+	rawBytes := 0
+	truncated := false
 	var out []string
 	for sc.Scan() {
 		total++
-		if total >= from && len(out) < lines {
-			out = append(out, sc.Text())
+		if total < from || len(out) >= lines || truncated {
+			continue
 		}
+		line := sc.Text()
+		if rawBytes+len(line)+1 > maxOutputSliceBytes {
+			if len(out) == 0 {
+				line = cutBytesUTF8(line, maxOutputSliceBytes)
+				out = append(out, line)
+				rawBytes += len(line)
+			}
+			truncated = true
+			continue
+		}
+		out = append(out, line)
+		rawBytes += len(line) + 1
 	}
 	if out == nil {
 		out = []string{}
 	}
-	return buildproto.JobRPCResponse{
-		OK:         true,
-		BuildID:    buildID,
-		From:       from,
-		TotalLines: total,
-		Lines:      out,
+	resp := buildproto.JobRPCResponse{
+		OK:           true,
+		BuildID:      buildID,
+		State:        state,
+		StillRunning: stillRun,
+		ExitCode:     exitCode,
+		DurationMS:   durationMS,
+		TimedOut:     timedOut,
+		From:         from,
+		TotalLines:   total,
+		Lines:        out,
+		Truncated:    truncated,
 	}
+	// Guarantee the serialized JSON frame never exceeds buildproto.MaxFrameBytes,
+	// even with heavy JSON escaping (e.g. ANSI control codes or quotes).
+	for {
+		if truncated && from+len(resp.Lines) <= total {
+			resp.NextFrom = from + len(resp.Lines)
+			resp.Message = fmt.Sprintf("output capped to fit protocol frame; call build_output with id=%s and from=%d to read on", buildID, resp.NextFrom)
+		} else if !truncated && from+len(resp.Lines) <= total {
+			resp.NextFrom = from + len(resp.Lines)
+		} else if truncated {
+			resp.Message = "line was truncated to fit protocol frame"
+		}
+		b, mErr := json.Marshal(resp)
+		if mErr == nil && len(b) <= maxOutputFrameBytes {
+			break
+		}
+		truncated = true
+		resp.Truncated = true
+		if len(resp.Lines) > 1 {
+			resp.Lines = resp.Lines[:len(resp.Lines)-1]
+			continue
+		}
+		if len(resp.Lines) == 1 && len(resp.Lines[0]) > 256 {
+			resp.Lines[0] = cutBytesUTF8(resp.Lines[0], len(resp.Lines[0])/2)
+			continue
+		}
+		resp.Lines = []string{}
+		resp.NextFrom = from
+		resp.Message = "output line exceeded protocol frame limit"
+		break
+	}
+	return resp
 }
 
-func (m *buildManager) runBuildForJob(reg *buildJobReg, command string, timeoutMinutes int) buildproto.JobRPCResponse {
+func clampWaitSec(waitSec int) int {
+	if waitSec <= 0 {
+		return defaultBuildWaitSec
+	}
+	if waitSec > maxBuildWaitSec {
+		return maxBuildWaitSec
+	}
+	return waitSec
+}
+
+func (m *buildManager) runBuildForJob(reg *buildJobReg, command string, timeoutMinutes, waitSeconds int) buildproto.JobRPCResponse {
 	command = strings.TrimSpace(command)
 	if command == "" || len(command) > buildproto.MaxCommandBytes {
 		return buildproto.JobRPCResponse{OK: false, Error: "command must be 1 to 16384 bytes"}
@@ -498,10 +714,12 @@ func (m *buildManager) runBuildForJob(reg *buildJobReg, command string, timeoutM
 		state:      "waiting",
 		queuedAt:   now.UnixMilli(),
 		ready:      make(chan struct{}),
+		done:       make(chan struct{}),
 		outputPath: outPath,
 	}
 	reg.mu.Lock()
 	reg.builds[id] = outPath
+	reg.items[id] = it
 	reg.mu.Unlock()
 
 	m.waiting = append(m.waiting, it)
@@ -511,41 +729,132 @@ func (m *buildManager) runBuildForJob(reg *buildJobReg, command string, timeoutM
 	m.dispatchLocked()
 	m.mu.Unlock()
 
-	// Wait for a build place or cancellation.
-	waitStart := m.r.now()
+	m.wg.Add(1)
+	go func() {
+		defer m.wg.Done()
+		m.runItem(it, projMin, timeoutMinutes)
+	}()
+
+	return m.waitForResult(reg, it, waitSeconds)
+}
+
+func (m *buildManager) waitForBuild(reg *buildJobReg, buildID string, waitSeconds int) buildproto.JobRPCResponse {
+	reg.mu.Lock()
+	it := reg.items[buildID]
+	reg.mu.Unlock()
+	if it == nil {
+		return buildproto.JobRPCResponse{OK: false, Error: "build not found for this job"}
+	}
+	return m.waitForResult(reg, it, waitSeconds)
+}
+
+func (m *buildManager) waitForResult(reg *buildJobReg, it *buildQueueItem, waitSeconds int) buildproto.JobRPCResponse {
+	timer := time.NewTimer(time.Duration(clampWaitSec(waitSeconds)) * time.Second)
+	defer timer.Stop()
 	select {
-	case <-it.ready:
+	case <-it.done:
+		m.mu.Lock()
+		res := it.result
+		m.mu.Unlock()
+		return res
 	case <-reg.ctx.Done():
-		m.removeWaiting(it)
-		return buildproto.JobRPCResponse{OK: false, Error: "job stopped while waiting for a build place"}
+		return buildproto.JobRPCResponse{OK: false, BuildID: it.id, State: "stopped", Error: "job stopped while build was active"}
+	case <-timer.C:
+		m.mu.Lock()
+		select {
+		case <-it.done:
+			res := it.result
+			m.mu.Unlock()
+			return res
+		default:
+		}
+		state := it.state
+		pos := m.positionLocked(it.id)
+		m.mu.Unlock()
+		return buildproto.JobRPCResponse{
+			OK:           true,
+			BuildID:      it.id,
+			State:        state,
+			Position:     pos,
+			StillRunning: true,
+			Message:      fmt.Sprintf("build is still %s; do NOT call run_build again for this command—call build_wait with id=%s or build_output to inspect progress", state, it.id),
+		}
+	}
+}
+
+func (m *buildManager) runItem(it *buildQueueItem, projMin, timeoutMinutes int) {
+	waitStart := m.r.now()
+	if !m.waitForPlace(it, it.reg.ctx.Done()) {
+		return
 	}
 	waitDur := max(m.r.now().Sub(waitStart), 0)
-	if it.canceled {
-		return buildproto.JobRPCResponse{OK: false, Error: "build canceled while waiting for a place"}
-	}
-	if reg.pauseCB != nil {
+	if it.reg.pauseCB != nil {
 		// Pause deadline during queue wait, capped at one project build limit per build.
-		reg.pauseCB(min(waitDur, time.Duration(projMin)*time.Minute))
+		it.reg.pauseCB(min(waitDur, time.Duration(projMin)*time.Minute))
 	}
 
 	// Execute on the isolated build worker.
 	runStart := m.r.now()
-	resp := m.execOnWorker(it, projMin)
+	resp := m.execOnWorker(it)
 	runDur := max(m.r.now().Sub(runStart), 0)
-	if reg.pauseCB != nil {
-		reg.pauseCB(min(runDur, time.Duration(timeoutMinutes)*time.Minute))
+	if it.reg.pauseCB != nil {
+		it.reg.pauseCB(min(runDur, time.Duration(timeoutMinutes)*time.Minute))
 	}
-	return resp
+
+	m.mu.Lock()
+	it.result = resp
+	m.mu.Unlock()
+	it.closeDone()
 }
 
-func (m *buildManager) removeWaiting(it *buildQueueItem) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+// waitForPlace waits until it is dispatched into m.running or canceled.
+// If canceled races with dispatchLocked placing it into m.running, it releases
+// the running slot and dispatches the next eligible waiter so no place leaks.
+func (m *buildManager) waitForPlace(it *buildQueueItem, ctxDone <-chan struct{}) bool {
+	select {
+	case <-it.ready:
+		m.mu.Lock()
+		canceled := it.canceled
+		if canceled {
+			m.releaseCanceledItemLocked(it, "build canceled while waiting for a place")
+			m.mu.Unlock()
+			it.closeDone()
+			return false
+		}
+		m.mu.Unlock()
+		return true
+	case <-ctxDone:
+		m.mu.Lock()
+		m.releaseCanceledItemLocked(it, "job stopped while waiting for a build place")
+		m.mu.Unlock()
+		it.closeDone()
+		return false
+	}
+}
+
+func (m *buildManager) releaseCanceledItemLocked(it *buildQueueItem, reason string) {
+	changed := false
 	for i, w := range m.waiting {
 		if w == it {
 			m.waiting = append(m.waiting[:i], m.waiting[i+1:]...)
+			changed = true
 			break
 		}
+	}
+	if _, inRun := m.running[it.id]; inRun {
+		delete(m.running, it.id)
+		changed = true
+	}
+	it.canceled = true
+	if it.endedAt == nil {
+		nowMS := m.r.now().UnixMilli()
+		it.state = "stopped"
+		it.endedAt = &nowMS
+		it.result = buildproto.JobRPCResponse{OK: false, BuildID: it.id, State: "stopped", Error: reason}
+		m.queueReportsLocked(m.snapshotReportLocked(it, 0))
+	}
+	if changed {
+		m.dispatchLocked()
 	}
 }
 
@@ -614,11 +923,29 @@ func (m *buildManager) positionLocked(id string) int {
 	return 0
 }
 
+func (m *buildManager) workKeyRunningLocked(workKey string) bool {
+	for _, r := range m.running {
+		if r.reg.job.Issue.Key == workKey {
+			return true
+		}
+	}
+	return false
+}
+
+// dispatchLocked starts eligible waiting builds up to m.places, keeping at most
+// one running build per work key so parallel calls never share the same build copy.
 func (m *buildManager) dispatchLocked() {
 	m.sortWaitingLocked()
-	for len(m.running) < m.places && len(m.waiting) > 0 {
-		it := m.waiting[0]
-		m.waiting = m.waiting[1:]
+	if len(m.running) >= m.places || len(m.waiting) == 0 {
+		return
+	}
+	remaining := m.waiting[:0]
+	for _, it := range m.waiting {
+		workKey := it.reg.job.Issue.Key
+		if len(m.running) >= m.places || m.workKeyRunningLocked(workKey) {
+			remaining = append(remaining, it)
+			continue
+		}
 		nowMS := m.r.now().UnixMilli()
 		it.state = "running"
 		it.startedAt = &nowMS
@@ -626,28 +953,44 @@ func (m *buildManager) dispatchLocked() {
 		m.queueReportsLocked(m.snapshotReportLocked(it, 0))
 		close(it.ready)
 	}
+	m.waiting = remaining
 }
 
-func (m *buildManager) execOnWorker(it *buildQueueItem, projMin int) buildproto.JobRPCResponse {
+func (m *buildManager) dropCopyState(workKey string) {
+	m.mu.Lock()
+	if _, ok := m.copyState[workKey]; ok {
+		delete(m.copyState, workKey)
+		m.saveCopyStatesLocked()
+	}
+	m.mu.Unlock()
+}
+
+func (m *buildManager) execOnWorker(it *buildQueueItem) buildproto.JobRPCResponse {
 	workKey := it.reg.job.Issue.Key
 	repoName := it.reg.job.Repo.Name
 
 	runCtx, cancel := context.WithTimeout(it.reg.ctx, time.Duration(it.timeoutSec+30)*time.Second)
 	m.mu.Lock()
 	it.cancelFn = cancel
+	alreadyCanceled := it.canceled
 	m.mu.Unlock()
 	defer func() {
 		cancel()
 		m.mu.Lock()
+		it.cancelFn = nil
 		delete(m.running, it.id)
 		m.dispatchLocked()
 		m.mu.Unlock()
 	}()
 
-	// Snapshot runner worktree with bare repo + temp index.
-	treeOID, entries, err := m.r.repo.SnapshotWorktree(runCtx, repoName, workKey)
+	if alreadyCanceled {
+		return m.finishItem(it, "stopped", nil, 0, false, "build canceled", nil, nil)
+	}
+
+	// Snapshot runner worktree with bare repo + persistent per-worktree index.
+	_, entries, err := m.r.repo.SnapshotWorktree(runCtx, repoName, workKey)
 	if err != nil {
-		return m.finishItem(it, "failed", nil, 0, false, "snapshot failed: "+err.Error(), nil)
+		return m.finishItem(it, "failed", nil, 0, false, "snapshot failed: "+err.Error(), nil, nil)
 	}
 
 	m.mu.Lock()
@@ -661,7 +1004,7 @@ func (m *buildManager) execOnWorker(it *buildQueueItem, projMin int) buildproto.
 	toSend, deleted, full := diffSnapshots(entries, prev.Entries, !hasPrev)
 	outFile, err := os.OpenFile(it.outputPath, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
 	if err != nil {
-		return m.finishItem(it, "failed", nil, 0, false, "cannot open build log: "+err.Error(), nil)
+		return m.finishItem(it, "failed", nil, 0, false, "cannot open build log: "+err.Error(), nil, nil)
 	}
 	defer outFile.Close()
 
@@ -697,6 +1040,7 @@ func (m *buildManager) execOnWorker(it *buildQueueItem, projMin int) buildproto.
 		FullSync:   full,
 		ToSend:     toSend,
 		Deleted:    deleted,
+		PreEntries: entries,
 		OnOutput:   onOut,
 	})
 	if err == nil && wRes.NeedFull {
@@ -714,43 +1058,76 @@ func (m *buildManager) execOnWorker(it *buildQueueItem, projMin int) buildproto.
 			FullSync:   full,
 			ToSend:     toSend,
 			Deleted:    deleted,
+			PreEntries: entries,
 			OnOutput:   onOut,
 		})
 	}
+	m.mu.Lock()
+	itCanceled := it.canceled
+	m.mu.Unlock()
 	if err != nil {
+		m.dropCopyState(workKey)
 		state := "failed"
-		if it.canceled || errors.Is(it.reg.ctx.Err(), context.Canceled) {
+		if itCanceled || errors.Is(it.reg.ctx.Err(), context.Canceled) {
 			state = "stopped"
 		}
-		return m.finishItem(it, state, nil, 0, false, err.Error(), &allTail)
+		return m.finishItem(it, state, nil, 0, false, err.Error(), &allTail, nil)
 	}
 
-	// Update sync/setup state on success (refresh snapshot after any files synced back).
-	if !wRes.Canceled {
-		newTree, newEntries := treeOID, entries
-		if wRes.SyncedBack > 0 {
-			if t, e, sErr := m.r.repo.SnapshotWorktree(context.Background(), repoName, workKey); sErr == nil {
-				newTree, newEntries = t, e
+	if wRes.Canceled || itCanceled || wRes.SyncErr != "" {
+		// Worker state is unknown after error, cancel, or failed sync-back; force full sync next time.
+		m.dropCopyState(workKey)
+	} else {
+		// Build the next copy state strictly from what was actually sent and received.
+		nextEntries := map[string]repo.TreeEntry{}
+		if !full && prev.Entries != nil {
+			for k, v := range prev.Entries {
+				nextEntries[k] = v
 			}
 		}
+		for _, rel := range wRes.SentDeletes {
+			delete(nextEntries, rel)
+		}
+		for _, ref := range wRes.SentFiles {
+			nextEntries[ref.Path] = ref.Entry
+		}
+		for rel, ent := range wRes.AppliedFiles {
+			nextEntries[rel] = ent
+		}
+		for _, rel := range wRes.AppliedDeletes {
+			delete(nextEntries, rel)
+		}
+		for _, rel := range wRes.DroppedBack {
+			delete(nextEntries, rel)
+		}
 		savedHash := prev.SetupHash
-		if wRes.SetupRan && wRes.SetupOK {
-			savedHash = setupHash
-		} else if setupCmd == "" {
+		if full {
+			savedHash = ""
+		}
+		if (wRes.SetupRan && wRes.SetupOK) || setupCmd == "" {
 			savedHash = setupHash
 		}
 		m.mu.Lock()
-		m.copyState[workKey] = buildCopyState{TreeOID: newTree, Entries: newEntries, SetupHash: savedHash}
+		m.copyState[workKey] = buildCopyState{Entries: nextEntries, SetupHash: savedHash}
 		m.saveCopyStatesLocked()
 		m.mu.Unlock()
 	}
 
+	var kept []string
+	if len(wRes.Conflicts) > 0 {
+		sort.Strings(wRes.Conflicts)
+		kept = wRes.Conflicts
+		if len(kept) > 100 {
+			kept = kept[:100]
+		}
+		onOut([]byte("\n[sync kept local edits] " + strings.Join(kept, ", ") + "\n"))
+	}
 	if wRes.SyncErr != "" {
 		onOut([]byte("\n[sync warning] " + wRes.SyncErr + "\n"))
 	}
 	state := "done"
 	switch {
-	case wRes.Canceled:
+	case wRes.Canceled || itCanceled:
 		state = "stopped"
 	case wRes.TimedOut:
 		state = "time"
@@ -758,7 +1135,6 @@ func (m *buildManager) execOnWorker(it *buildQueueItem, projMin int) buildproto.
 		state = "failed"
 	}
 	exitCode := wRes.ExitCode
-	_ = projMin
 	tailText, totalLines := allTail.finish()
 	return buildproto.JobRPCResponse{
 		OK:         true,
@@ -770,10 +1146,11 @@ func (m *buildManager) execOnWorker(it *buildQueueItem, projMin int) buildproto.
 		OutputTail: tailText,
 		TotalLines: totalLines,
 		Truncated:  truncated,
+		KeptFiles:  kept,
 	}
 }
 
-func (m *buildManager) finishItem(it *buildQueueItem, state string, exitCode *int, dur int64, timedOut bool, errMsg string, tail *tailCollector) buildproto.JobRPCResponse {
+func (m *buildManager) finishItem(it *buildQueueItem, state string, exitCode *int, dur int64, timedOut bool, errMsg string, tail *tailCollector, kept []string) buildproto.JobRPCResponse {
 	m.recordDone(it, state, exitCode)
 	tailText := ""
 	total := 0
@@ -790,6 +1167,7 @@ func (m *buildManager) finishItem(it *buildQueueItem, state string, exitCode *in
 		TimedOut:   timedOut,
 		OutputTail: tailText,
 		TotalLines: total,
+		KeptFiles:  kept,
 	}
 }
 
@@ -805,15 +1183,11 @@ func (m *buildManager) recordDone(it *buildQueueItem, state string, exitCode *in
 }
 
 func (m *buildManager) snapshotReportLocked(it *buildQueueItem, pos int) BuildReport {
-	cmd := it.command
-	if len(cmd) > 500 {
-		cmd = cmd[:500]
-	}
 	return BuildReport{
 		ID:        it.id,
 		JobID:     it.reg.job.ID,
 		IssueID:   it.reg.job.Issue.ID,
-		Command:   cmd,
+		Command:   cutRunesUTF8(it.command, 500),
 		State:     it.state,
 		SortOrder: pos,
 		QueuedAt:  it.queuedAt,
@@ -827,10 +1201,10 @@ func (m *buildManager) queueReportsLocked(reps ...BuildReport) {
 	if len(reps) == 0 {
 		return
 	}
-	if len(m.reportBuf) > 200 {
-		m.reportBuf = m.reportBuf[len(m.reportBuf)-200:]
-	}
 	m.reportBuf = append(m.reportBuf, reps...)
+	if len(m.reportBuf) > maxBuildReportBuf {
+		m.reportBuf = m.reportBuf[len(m.reportBuf)-maxBuildReportBuf:]
+	}
 	select {
 	case m.reportWake <- struct{}{}:
 	default:
@@ -838,6 +1212,10 @@ func (m *buildManager) queueReportsLocked(reps ...BuildReport) {
 }
 
 func (m *buildManager) flushReports(ctx context.Context) {
+	m.flushReportsWith(ctx, m.r.client.ReportBuilds)
+}
+
+func (m *buildManager) flushReportsWith(ctx context.Context, send func(context.Context, []BuildReport) error) {
 	m.mu.Lock()
 	if len(m.reportBuf) == 0 {
 		m.mu.Unlock()
@@ -847,8 +1225,29 @@ func (m *buildManager) flushReports(ctx context.Context) {
 	copy(batch, m.reportBuf)
 	m.reportBuf = m.reportBuf[:0]
 	m.mu.Unlock()
-	if err := m.r.client.ReportBuilds(ctx, batch); err != nil {
-		m.log.Warn("could not report builds to server", "count", len(batch), "err", err)
+
+	for i := 0; i < len(batch); i += maxBuildReportBatch {
+		end := min(i+maxBuildReportBatch, len(batch))
+		chunk := batch[i:end]
+		if err := send(ctx, chunk); err != nil {
+			m.log.Warn("could not report builds to server", "count", len(chunk), "err", err)
+			if isPermanentClientError(err) {
+				// Permanent 4xx refusal: never retry the rejected chunk unchanged.
+				continue
+			}
+			// Keep the failed chunk and remaining unsent chunks ahead of newly queued reports.
+			unsent := batch[i:]
+			m.mu.Lock()
+			combined := make([]BuildReport, 0, len(unsent)+len(m.reportBuf))
+			combined = append(combined, unsent...)
+			combined = append(combined, m.reportBuf...)
+			if len(combined) > maxBuildReportBuf {
+				combined = combined[len(combined)-maxBuildReportBuf:]
+			}
+			m.reportBuf = combined
+			m.mu.Unlock()
+			return
+		}
 	}
 }
 
@@ -872,6 +1271,31 @@ func diffSnapshots(cur, prev map[string]repo.TreeEntry, forceFull bool) (toSend 
 		sort.Strings(deleted)
 	}
 	return toSend, deleted, full
+}
+
+func cutRunesUTF8(s string, maxRunes int) string {
+	if maxRunes <= 0 {
+		return ""
+	}
+	n := 0
+	for i := range s {
+		if n == maxRunes {
+			return s[:i]
+		}
+		n++
+	}
+	return s
+}
+
+func cutBytesUTF8(s string, maxBytes int) string {
+	if maxBytes <= 0 || len(s) <= maxBytes {
+		return s
+	}
+	cut := maxBytes
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut]
 }
 
 type tailCollector struct {

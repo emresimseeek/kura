@@ -1,36 +1,55 @@
 package runner
 
 import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
 	"log/slog"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
+
+	"github.com/emresimseeek/kura/internal/buildproto"
+	"github.com/emresimseeek/kura/internal/runner/repo"
 )
 
-func TestBuildManagerQueueOrdering(t *testing.T) {
+func newTestBuildManager(t *testing.T, places int) *buildManager {
+	t.Helper()
 	now := time.UnixMilli(1_000_000)
 	r := &Runner{
 		log:      slog.New(slog.DiscardHandler),
 		stateDir: t.TempDir(),
 		opts:     Options{Now: func() time.Time { return now }},
 	}
-	bm := &buildManager{
+	return &buildManager{
 		r:          r,
 		log:        r.log,
-		places:     1,
-		projectOrd: map[string][]string{"KURA": {"i-2", "i-1"}},
+		places:     places,
+		projectOrd: map[string][]string{},
 		running:    map[string]*buildQueueItem{},
 		jobs:       map[string]*buildJobReg{},
 		copyState:  map[string]buildCopyState{},
 		reportWake: make(chan struct{}, 1),
 	}
+}
+
+func TestBuildManagerQueueOrdering(t *testing.T) {
+	bm := newTestBuildManager(t, 1)
+	bm.projectOrd = map[string][]string{"KURA": {"i-2", "i-1"}}
 	regA := &buildJobReg{job: Job{ID: "j1", Issue: JobIssue{ID: "i-1", Key: "KURA-1"}, Project: JobProject{Key: "KURA"}}}
 	regB := &buildJobReg{job: Job{ID: "j2", Issue: JobIssue{ID: "i-2", Key: "KURA-2"}, Project: JobProject{Key: "KURA"}}}
 	regC := &buildJobReg{job: Job{ID: "j3", Issue: JobIssue{ID: "i-3", Key: "OTHER-1"}, Project: JobProject{Key: "OTHER"}}}
 
 	bm.waiting = []*buildQueueItem{
-		{id: "b1", reg: regA, queuedAt: 100},
-		{id: "b2", reg: regB, queuedAt: 200},
-		{id: "b3", reg: regC, queuedAt: 50},
+		{id: "b1", reg: regA, queuedAt: 100, ready: make(chan struct{}), done: make(chan struct{})},
+		{id: "b2", reg: regB, queuedAt: 200, ready: make(chan struct{}), done: make(chan struct{})},
+		{id: "b3", reg: regC, queuedAt: 50, ready: make(chan struct{}), done: make(chan struct{})},
 	}
 	bm.sortWaitingLocked()
 	// Within KURA, i-2 precedes i-1; across projects, age keeps OTHER (50) first.
@@ -42,5 +61,341 @@ func TestBuildManagerQueueOrdering(t *testing.T) {
 	bm.sortWaitingLocked()
 	if bm.waiting[0].id != "b3" || bm.waiting[1].id != "b1" || bm.waiting[2].id != "b2" {
 		t.Fatalf("unexpected age order: %s, %s, %s", bm.waiting[0].id, bm.waiting[1].id, bm.waiting[2].id)
+	}
+}
+
+func TestBuildManagerSerializesSameWorkKey(t *testing.T) {
+	bm := newTestBuildManager(t, 2)
+	reg1 := &buildJobReg{job: Job{ID: "j1", Issue: JobIssue{ID: "i-1", Key: "KURA-1"}, Project: JobProject{Key: "KURA"}}}
+	reg2 := &buildJobReg{job: Job{ID: "j2", Issue: JobIssue{ID: "i-2", Key: "KURA-2"}, Project: JobProject{Key: "KURA"}}}
+	it1 := &buildQueueItem{id: "b1", reg: reg1, queuedAt: 10, state: "waiting", ready: make(chan struct{}), done: make(chan struct{})}
+	it2 := &buildQueueItem{id: "b2", reg: reg1, queuedAt: 20, state: "waiting", ready: make(chan struct{}), done: make(chan struct{})}
+	it3 := &buildQueueItem{id: "b3", reg: reg2, queuedAt: 30, state: "waiting", ready: make(chan struct{}), done: make(chan struct{})}
+
+	bm.mu.Lock()
+	bm.waiting = []*buildQueueItem{it1, it2, it3}
+	bm.dispatchLocked()
+	if len(bm.running) != 2 || bm.running["b1"] == nil || bm.running["b3"] == nil {
+		bm.mu.Unlock()
+		t.Fatalf("expected b1 and b3 running, got running=%v waiting=%v", bm.running, bm.waiting)
+	}
+	if len(bm.waiting) != 1 || bm.waiting[0].id != "b2" {
+		bm.mu.Unlock()
+		t.Fatalf("expected b2 waiting behind b1, got %v", bm.waiting)
+	}
+	delete(bm.running, "b1")
+	bm.dispatchLocked()
+	if bm.running["b2"] == nil || len(bm.waiting) != 0 {
+		bm.mu.Unlock()
+		t.Fatalf("expected b2 dispatched after b1 finished, running=%v waiting=%v", bm.running, bm.waiting)
+	}
+	bm.mu.Unlock()
+}
+
+func TestBuildManagerWaitCancelBothOrdersNoLeak(t *testing.T) {
+	reg := &buildJobReg{job: Job{ID: "j1", Issue: JobIssue{ID: "i-1", Key: "KURA-1"}, Project: JobProject{Key: "KURA"}}}
+
+	// Order 1: canceled while still in m.waiting.
+	bm := newTestBuildManager(t, 1)
+	it1 := &buildQueueItem{id: "b1", reg: reg, state: "waiting", ready: make(chan struct{}), done: make(chan struct{})}
+	bm.waiting = []*buildQueueItem{it1}
+	closed := make(chan struct{})
+	close(closed)
+	if ok := bm.waitForPlace(it1, closed); ok {
+		t.Fatal("expected waitForPlace false when canceled while waiting")
+	}
+	if len(bm.waiting) != 0 || len(bm.running) != 0 {
+		t.Fatalf("expected empty queue, waiting=%d running=%d", len(bm.waiting), len(bm.running))
+	}
+
+	// Order 2: dispatched into m.running right as ctx.Done is selected.
+	bm2 := newTestBuildManager(t, 1)
+	it2 := &buildQueueItem{id: "b2", reg: reg, queuedAt: 1, state: "waiting", ready: make(chan struct{}), done: make(chan struct{})}
+	it3 := &buildQueueItem{id: "b3", reg: reg, queuedAt: 2, state: "waiting", ready: make(chan struct{}), done: make(chan struct{})}
+	bm2.mu.Lock()
+	bm2.waiting = []*buildQueueItem{it2, it3}
+	bm2.dispatchLocked()
+	bm2.mu.Unlock()
+	if bm2.running["b2"] == nil {
+		t.Fatal("expected b2 in running")
+	}
+	bm2.mu.Lock()
+	bm2.releaseCanceledItemLocked(it2, "canceled racing with ready")
+	bm2.mu.Unlock()
+	it2.closeDone()
+	if bm2.running["b2"] != nil {
+		t.Fatal("leaked b2 in m.running")
+	}
+	if bm2.running["b3"] == nil {
+		t.Fatal("expected b3 dispatched into released place")
+	}
+}
+
+func TestBuildManagerReportChunksRetryAndRuneCut(t *testing.T) {
+	bm := newTestBuildManager(t, 1)
+	reg := &buildJobReg{job: Job{ID: "j1", Issue: JobIssue{ID: "i-1", Key: "KURA-1"}, Project: JobProject{Key: "KURA"}}}
+	utf8Cmd := strings.Repeat("é", 600)
+	rep := bm.snapshotReportLocked(&buildQueueItem{id: "b-utf8", reg: reg, command: utf8Cmd, state: "waiting"}, 0)
+	if !utf8.ValidString(rep.Command) || len([]rune(rep.Command)) != 500 {
+		t.Fatalf("expected valid 500-rune command, got len=%d valid=%v", len([]rune(rep.Command)), utf8.ValidString(rep.Command))
+	}
+
+	var batch []BuildReport
+	for i := range 150 {
+		batch = append(batch, BuildReport{ID: fmt.Sprintf("b-%d", i), JobID: "j1", IssueID: "i-1", Command: "ok", State: "done"})
+	}
+	bm.reportBuf = batch
+	var sentSizes []int
+	calls := 0
+	bm.flushReportsWith(context.Background(), func(_ context.Context, chunk []BuildReport) error {
+		calls++
+		sentSizes = append(sentSizes, len(chunk))
+		if calls == 2 {
+			return errors.New("temporary outage")
+		}
+		return nil
+	})
+	if len(sentSizes) != 2 || sentSizes[0] != 100 || sentSizes[1] != 50 {
+		t.Fatalf("unexpected chunk sizes: %v", sentSizes)
+	}
+	if len(bm.reportBuf) != 50 || bm.reportBuf[0].ID != "b-100" {
+		t.Fatalf("expected 50 failed reports kept starting at b-100, got len=%d", len(bm.reportBuf))
+	}
+	bm.flushReportsWith(context.Background(), func(_ context.Context, chunk []BuildReport) error {
+		if len(chunk) != 50 || chunk[0].ID != "b-100" {
+			t.Fatalf("unexpected retry chunk: len=%d first=%s", len(chunk), chunk[0].ID)
+		}
+		return nil
+	})
+	if len(bm.reportBuf) != 0 {
+		t.Fatalf("expected empty reportBuf after retry, got %d", len(bm.reportBuf))
+	}
+}
+
+func TestBuildManagerReadOutputFrameCap(t *testing.T) {
+	bm := newTestBuildManager(t, 1)
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "b1.log")
+	var b strings.Builder
+	for i := range 300 {
+		fmt.Fprintf(&b, "line-%03d %s\n", i+1, strings.Repeat("\x1b", 200))
+	}
+	if err := os.WriteFile(logPath, []byte(b.String()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	reg := &buildJobReg{
+		job:    Job{ID: "j1"},
+		builds: map[string]string{"b1": logPath},
+		items:  map[string]*buildQueueItem{"b1": {id: "b1", state: "done"}},
+	}
+	resp := bm.readOutput(reg, "b1", 1, 300)
+	if !resp.OK || !resp.Truncated || resp.NextFrom <= 1 || resp.Message == "" {
+		t.Fatalf("expected truncated output with next_from and message, got ok=%v trunc=%v next=%d msg=%q", resp.OK, resp.Truncated, resp.NextFrom, resp.Message)
+	}
+	raw, err := json.Marshal(resp)
+	if err != nil || len(raw) > buildproto.MaxFrameBytes {
+		t.Fatalf("output frame exceeds cap: len=%d err=%v", len(raw), err)
+	}
+}
+
+func TestBuildManagerReconcileCopies(t *testing.T) {
+	base := t.TempDir()
+	rm, err := repo.NewManager(filepath.Join(base, "repos"), filepath.Join(base, "work"), filepath.Join(base, "sync"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(rm.WorkDir, "KUR-1"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	sock := filepath.Join(base, "worker.sock")
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	var removed []string
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			var req buildproto.WorkerMsg
+			if err := buildproto.ReadFrame(c, &req); err != nil {
+				c.Close()
+				continue
+			}
+			switch req.Type {
+			case buildproto.MsgList:
+				_ = buildproto.WriteFrame(c, buildproto.WorkerMsg{Type: buildproto.MsgList, WorkCopies: []string{"KUR-1", "KUR-OLD"}})
+				_ = buildproto.WriteFrame(c, buildproto.WorkerMsg{Type: buildproto.MsgDone, OK: true})
+			case buildproto.MsgRemove:
+				removed = append(removed, req.WorkKey)
+				_ = buildproto.WriteFrame(c, buildproto.WorkerMsg{Type: buildproto.MsgDone, OK: true})
+			}
+			c.Close()
+		}
+	}()
+
+	bm := newTestBuildManager(t, 1)
+	bm.r.repo = rm
+	bm.client = &BuildWorkerClient{Socket: sock}
+	bm.copyState["KUR-OLD"] = buildCopyState{Entries: map[string]repo.TreeEntry{"a.go": {Mode: "100644", OID: "1234"}}}
+	bm.copyState["KUR-1"] = buildCopyState{Entries: map[string]repo.TreeEntry{"b.go": {Mode: "100644", OID: "5678"}}}
+
+	bm.reconcileCopies(context.Background())
+	if len(removed) != 1 || removed[0] != "KUR-OLD" {
+		t.Fatalf("expected KUR-OLD removed, got %v", removed)
+	}
+	if _, gone := bm.copyState["KUR-OLD"]; gone {
+		t.Fatal("expected KUR-OLD pruned from copyState")
+	}
+	if _, kept := bm.copyState["KUR-1"]; !kept {
+		t.Fatal("expected KUR-1 kept in copyState")
+	}
+}
+
+func TestBuildManagerSyncConflictAndCopyState(t *testing.T) {
+	ctx := context.Background()
+	base := t.TempDir()
+	rm, err := repo.NewManager(filepath.Join(base, "repos"), filepath.Join(base, "work"), filepath.Join(base, "sync"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	repoName := "org/app"
+	repoPath := filepath.Join(rm.ReposDir, "org", "app.git")
+	if err := os.MkdirAll(repoPath, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command("git", "init", "--bare", repoPath).CombinedOutput(); err != nil {
+		t.Fatalf("git init --bare: %v: %s", err, out)
+	}
+	for _, f := range []struct{ name, body string }{
+		{"keep.txt", "v1"},
+		{"del.txt", "d1"},
+		{"unchanged.txt", "u1"},
+	} {
+		if err := rm.WriteBuildFile("KUR-2", buildproto.FileEntry{Path: f.name, Mode: "100644"}, []byte(f.body)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, pre, err := rm.SnapshotWorktree(ctx, repoName, "KUR-2")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	sock := filepath.Join(base, "worker.sock")
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	failNext := false
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			var req buildproto.WorkerMsg
+			if err := buildproto.ReadFrame(c, &req); err != nil {
+				c.Close()
+				continue
+			}
+			for {
+				var m buildproto.WorkerMsg
+				if err := buildproto.ReadFrame(c, &m); err != nil {
+					break
+				}
+				if m.Type == buildproto.MsgRunStart {
+					break
+				}
+			}
+			if failNext {
+				_ = buildproto.WriteFrame(c, buildproto.WorkerMsg{Type: buildproto.MsgError, ID: req.ID, Error: "boom"})
+				c.Close()
+				continue
+			}
+			// Simulate the agent changing keep.txt and del.txt while the build runs.
+			_ = rm.WriteBuildFile("KUR-2", buildproto.FileEntry{Path: "keep.txt", Mode: "100644"}, []byte("agent-edit"))
+			_ = rm.WriteBuildFile("KUR-2", buildproto.FileEntry{Path: "del.txt", Mode: "100644"}, []byte("agent-del-edit"))
+
+			// Worker tries to overwrite keep.txt, delete del.txt, and return gen.txt.
+			_ = buildproto.WriteFrame(c, buildproto.WorkerMsg{Type: buildproto.MsgSyncStart, ID: req.ID})
+			for _, f := range []struct{ name, body string }{
+				{"keep.txt", "worker-edit"},
+				{"gen.txt", "generated"},
+			} {
+				_ = buildproto.WriteFrame(c, buildproto.WorkerMsg{
+					Type: buildproto.MsgFileStart, ID: req.ID,
+					File: &buildproto.FileEntry{Path: f.name, Mode: "100644", Size: int64(len(f.body))},
+				})
+				_ = buildproto.WriteFrame(c, buildproto.WorkerMsg{Type: buildproto.MsgFileData, ID: req.ID, Data: []byte(f.body)})
+				_ = buildproto.WriteFrame(c, buildproto.WorkerMsg{Type: buildproto.MsgFileEnd, ID: req.ID})
+			}
+			_ = buildproto.WriteFrame(c, buildproto.WorkerMsg{Type: buildproto.MsgSyncDelete, ID: req.ID, Deleted: []string{"del.txt"}})
+			_ = buildproto.WriteFrame(c, buildproto.WorkerMsg{Type: buildproto.MsgDone, ID: req.ID, ExitCode: 0})
+			c.Close()
+		}
+	}()
+
+	bm := newTestBuildManager(t, 1)
+	bm.r.repo = rm
+	bm.client = &BuildWorkerClient{Socket: sock}
+	regCtx, regCancel := context.WithCancel(ctx)
+	defer regCancel()
+	reg := &buildJobReg{
+		job: Job{
+			ID:      "j2",
+			Issue:   JobIssue{ID: "i-2", Key: "KUR-2"},
+			Project: JobProject{Key: "KUR"},
+			Repo:    &JobRepo{Name: repoName},
+		},
+		ctx:    regCtx,
+		cancel: regCancel,
+	}
+	it := &buildQueueItem{
+		id: "b-sync", reg: reg, command: "ok", timeoutSec: 30, state: "running",
+		ready: make(chan struct{}), done: make(chan struct{}),
+		outputPath: filepath.Join(base, "b-sync.log"),
+	}
+	resp := bm.execOnWorker(it)
+	if !resp.OK || len(resp.KeptFiles) != 2 || resp.KeptFiles[0] != "del.txt" || resp.KeptFiles[1] != "keep.txt" {
+		t.Fatalf("expected del.txt and keep.txt kept, got ok=%v kept=%v err=%q", resp.OK, resp.KeptFiles, resp.Error)
+	}
+	wtPath, _ := rm.WorktreePath("KUR-2")
+	gotKeep, _ := os.ReadFile(filepath.Join(wtPath, "keep.txt"))
+	gotDel, _ := os.ReadFile(filepath.Join(wtPath, "del.txt"))
+	gotGen, _ := os.ReadFile(filepath.Join(wtPath, "gen.txt"))
+	if string(gotKeep) != "agent-edit" || string(gotDel) != "agent-del-edit" || string(gotGen) != "generated" {
+		t.Fatalf("unexpected worktree files: keep=%q del=%q gen=%q", gotKeep, gotDel, gotGen)
+	}
+	st, ok := bm.copyState["KUR-2"]
+	if !ok {
+		t.Fatal("expected copyState recorded after successful build")
+	}
+	if _, exists := st.Entries["keep.txt"]; exists {
+		t.Fatalf("conflicted keep.txt must be dropped from copyState: %+v", st.Entries)
+	}
+	if _, exists := st.Entries["del.txt"]; exists {
+		t.Fatalf("conflicted del.txt must be dropped from copyState: %+v", st.Entries)
+	}
+	if st.Entries["unchanged.txt"].OID != pre["unchanged.txt"].OID || st.Entries["gen.txt"].OID == "" {
+		t.Fatalf("unexpected copyState entries: %+v", st.Entries)
+	}
+
+	// On worker error, copyState is dropped so the next build performs a full sync.
+	failNext = true
+	it2 := &buildQueueItem{
+		id: "b-err", reg: reg, command: "fail", timeoutSec: 30, state: "running",
+		ready: make(chan struct{}), done: make(chan struct{}),
+		outputPath: filepath.Join(base, "b-err.log"),
+	}
+	resp2 := bm.execOnWorker(it2)
+	if resp2.OK {
+		t.Fatal("expected worker error response")
+	}
+	if _, exists := bm.copyState["KUR-2"]; exists {
+		t.Fatal("expected copyState dropped after worker error")
 	}
 }
