@@ -189,6 +189,8 @@ type Runner struct {
 	ProgramsRaw   string                   `db:"programs" json:"-"`
 	Programs      map[string]RunnerProgram `db:"-" json:"programs"`
 	MaxJobs       int64                    `db:"max_jobs" json:"max_jobs"`
+	BuildPlaces   int64                    `db:"build_places" json:"build_places"`
+	BuildReady    bool                     `db:"build_ready" json:"build_ready"`
 	PausedAt      *int64                   `db:"paused_at" json:"paused_at"`
 	QuietHoursRaw string                   `db:"quiet_hours" json:"-"`
 	QuietHours    QuietHours               `db:"-" json:"quiet_hours"`
@@ -227,10 +229,11 @@ type RunnerCode struct {
 }
 
 type RunnerInput struct {
-	Name       *string     `json:"name,omitempty"`
-	MaxJobs    *int64      `json:"max_jobs,omitempty"`
-	Paused     *bool       `json:"paused,omitempty"`
-	QuietHours *QuietHours `json:"quiet_hours,omitempty"`
+	Name        *string     `json:"name,omitempty"`
+	MaxJobs     *int64      `json:"max_jobs,omitempty"`
+	BuildPlaces *int64      `json:"build_places,omitempty"`
+	Paused      *bool       `json:"paused,omitempty"`
+	QuietHours  *QuietHours `json:"quiet_hours,omitempty"`
 }
 
 type PairRunnerInput struct {
@@ -432,6 +435,7 @@ type RunnerPollInput struct {
 	Free          int                      `json:"free"`
 	DiskUsedBytes int64                    `json:"disk_used_bytes,omitempty"`
 	MemoryBytes   int64                    `json:"memory_bytes,omitempty"`
+	BuildReady    bool                     `json:"build_ready"`
 }
 
 type RunnerJobIssue struct {
@@ -442,10 +446,13 @@ type RunnerJobIssue struct {
 }
 
 type RunnerJobProject struct {
-	Key      string `json:"key"`
-	Rights   string `json:"rights"`
-	Build    bool   `json:"build"`
-	Internet string `json:"internet"`
+	Key          string            `json:"key"`
+	Rights       string            `json:"rights"`
+	Build        bool              `json:"build"`
+	BuildMinutes int64             `json:"build_minutes,omitempty"`
+	BuildSetup   string            `json:"build_setup,omitempty"`
+	BuildEnv     map[string]string `json:"build_env,omitempty"`
+	Internet     string            `json:"internet"`
 }
 
 type RunnerJobAgent struct {
@@ -500,11 +507,13 @@ type RunnerStopOrder struct {
 }
 
 type RunnerPollOutput struct {
-	Jobs    []RunnerJob       `json:"jobs"`
-	Inputs  []RunnerJobInputs `json:"inputs"`
-	Stop    []RunnerStopOrder `json:"stop"`
-	MaxJobs int64             `json:"max_jobs"`
-	Paused  bool              `json:"paused"`
+	Jobs        []RunnerJob         `json:"jobs"`
+	Inputs      []RunnerJobInputs   `json:"inputs"`
+	Stop        []RunnerStopOrder   `json:"stop"`
+	MaxJobs     int64               `json:"max_jobs"`
+	Paused      bool                `json:"paused"`
+	BuildPlaces int64               `json:"build_places,omitempty"`
+	BuildOrder  map[string][]string `json:"build_order,omitempty"`
 }
 
 type RunnerInputsAck struct {
@@ -598,7 +607,7 @@ func (s *Service) Runners(ctx context.Context, a Actor) ([]Runner, error) {
 	}
 	out := []Runner{}
 	now := s.clock().UnixMilli()
-	err := s.DB.Q().Select(ctx, &out, `SELECT r.id, r.user_id, r.name, r.version, r.platform, r.programs, r.max_jobs, r.paused_at,
+	err := s.DB.Q().Select(ctx, &out, `SELECT r.id, r.user_id, r.name, r.version, r.platform, r.programs, r.max_jobs, r.build_places, r.build_ready, r.paused_at,
 		r.quiet_hours, r.disk_used_bytes, r.memory_bytes, r.created_at, r.last_seen_at,
 		r.instance, r.old_instances, r.poll_seq, u.time_zone AS owner_time_zone,
 		(SELECT COUNT(*) FROM agent_jobs j WHERE j.runner_id = r.id AND j.state = 'running') AS running_jobs
@@ -611,7 +620,7 @@ func (s *Service) Runners(ctx context.Context, a Actor) ([]Runner, error) {
 
 func (s *Service) loadRunner(ctx context.Context, q *store.Q, id string) (Runner, error) {
 	var r Runner
-	err := q.Get(ctx, &r, `SELECT r.id, r.user_id, r.name, r.version, r.platform, r.programs, r.max_jobs, r.paused_at,
+	err := q.Get(ctx, &r, `SELECT r.id, r.user_id, r.name, r.version, r.platform, r.programs, r.max_jobs, r.build_places, r.build_ready, r.paused_at,
 		r.quiet_hours, r.disk_used_bytes, r.memory_bytes, r.created_at, r.last_seen_at,
 		r.instance, r.old_instances, r.poll_seq, u.time_zone AS owner_time_zone,
 		(SELECT COUNT(*) FROM agent_jobs j WHERE j.runner_id = r.id AND j.state = 'running') AS running_jobs
@@ -650,6 +659,12 @@ func (s *Service) UpdateRunner(ctx context.Context, a Actor, id string, in Runne
 			}
 			r.MaxJobs = *in.MaxJobs
 		}
+		if in.BuildPlaces != nil {
+			if *in.BuildPlaces < 1 || *in.BuildPlaces > maxBuildPlacesLimit {
+				return invalid("Build places must be between 1 and 8")
+			}
+			r.BuildPlaces = *in.BuildPlaces
+		}
 		if in.Paused != nil {
 			if *in.Paused {
 				if r.PausedAt == nil {
@@ -667,13 +682,13 @@ func (s *Service) UpdateRunner(ctx context.Context, a Actor, id string, in Runne
 			r.QuietHours = qh
 			r.QuietHoursRaw = toJSON(qh)
 		}
-		if err := q.Exec(ctx, `UPDATE runners SET name = ?, max_jobs = ?, paused_at = ?, quiet_hours = ? WHERE id = ?`, r.Name, r.MaxJobs, r.PausedAt, r.QuietHoursRaw, id); err != nil {
+		if err := q.Exec(ctx, `UPDATE runners SET name = ?, max_jobs = ?, build_places = ?, paused_at = ?, quiet_hours = ? WHERE id = ?`, r.Name, r.MaxJobs, r.BuildPlaces, r.PausedAt, r.QuietHoursRaw, id); err != nil {
 			return err
 		}
 		r.fill(s.clock().UnixMilli())
 		out = r
 		s.wakeRunners(q, id)
-		return s.audit(ctx, q, a, "runner.updated", "runner", id, map[string]any{"name": r.Name, "max_jobs": r.MaxJobs, "paused": r.PausedAt != nil})
+		return s.audit(ctx, q, a, "runner.updated", "runner", id, map[string]any{"name": r.Name, "max_jobs": r.MaxJobs, "build_places": r.BuildPlaces, "paused": r.PausedAt != nil})
 	})
 	return out, err
 }
@@ -1621,7 +1636,8 @@ func (s *Service) PollRunner(ctx context.Context, ra RunnerActor, in RunnerPollI
 	if err != nil {
 		return RunnerPollOutput{}, err
 	}
-	baseMaxJobs, basePaused := runner.MaxJobs, runner.PausedAt != nil
+	baseMaxJobs, basePaused, baseBuildPlaces := runner.MaxJobs, runner.PausedAt != nil, runner.BuildPlaces
+	baseBuildOrder, _ := buildOrderForRunner(ctx, s.DB.Q(), ra.RunnerID)
 
 	w := s.runners.register(ra.RunnerID, seq)
 	defer s.runners.unregister(ra.RunnerID, w)
@@ -1649,7 +1665,7 @@ func (s *Service) PollRunner(ctx context.Context, ra RunnerActor, in RunnerPollI
 		if stale {
 			return emptyPollOutput(out.MaxJobs, out.Paused), nil
 		}
-		if len(out.Jobs) > 0 || len(out.Inputs) > 0 || len(out.Stop) > 0 || out.MaxJobs != baseMaxJobs || out.Paused != basePaused {
+		if len(out.Jobs) > 0 || len(out.Inputs) > 0 || len(out.Stop) > 0 || out.MaxJobs != baseMaxJobs || out.Paused != basePaused || out.BuildPlaces != baseBuildPlaces || !buildOrdersEqual(out.BuildOrder, baseBuildOrder) {
 			return out, nil
 		}
 		if s.runners.genOf(ra.RunnerID) != gen {
@@ -1725,8 +1741,8 @@ func (s *Service) beginPoll(ctx context.Context, ra RunnerActor, in RunnerPollIn
 			s.wakeRunners(q, ra.RunnerID)
 		}
 		seq = runner.PollSeq + 1
-		if err := q.Exec(ctx, `UPDATE runners SET instance = ?, old_instances = ?, poll_seq = ?, version = ?, platform = ?, programs = ?, disk_used_bytes = ?, memory_bytes = ?, last_seen_at = ? WHERE id = ?`,
-			in.Instance, toJSON(olds), seq, in.Version, in.Platform, programsJSON, in.DiskUsedBytes, in.MemoryBytes, now, ra.RunnerID); err != nil {
+		if err := q.Exec(ctx, `UPDATE runners SET instance = ?, old_instances = ?, poll_seq = ?, version = ?, platform = ?, programs = ?, disk_used_bytes = ?, memory_bytes = ?, build_ready = ?, last_seen_at = ? WHERE id = ?`,
+			in.Instance, toJSON(olds), seq, in.Version, in.Platform, programsJSON, in.DiskUsedBytes, in.MemoryBytes, in.BuildReady, now, ra.RunnerID); err != nil {
 			return err
 		}
 		return nil
@@ -1766,7 +1782,8 @@ func (s *Service) pollStep(ctx context.Context, ra RunnerActor, seq int64, repla
 		if err != nil || runner.UserID != ra.UserID {
 			return fail(http.StatusUnauthorized, "bad_key", "The runner token is not valid")
 		}
-		out.MaxJobs, out.Paused = runner.MaxJobs, runner.PausedAt != nil
+		out.MaxJobs, out.Paused, out.BuildPlaces = runner.MaxJobs, runner.PausedAt != nil, runner.BuildPlaces
+		out.BuildOrder, _ = buildOrderForRunner(ctx, q, ra.RunnerID)
 		if runner.PollSeq != seq {
 			stale = true
 			return nil
@@ -2399,6 +2416,15 @@ func (s *Service) handoffJob(ctx context.Context, ra RunnerActor, seq, now int64
 				return err
 			}
 		}
+		var buildEnv map[string]string
+		var buildSetup string
+		if p.AgentsBuild && j.Reason != jobReasonReview {
+			buildSetup = p.BuildSetup
+			buildEnv, err = handoffProjectEnv(ctx, q, p.ID)
+			if err != nil {
+				return err
+			}
+		}
 		out = RunnerJob{
 			ID:           j.ID,
 			Attempt:      attempt,
@@ -2406,7 +2432,7 @@ func (s *Service) handoffJob(ctx context.Context, ra RunnerActor, seq, now int64
 			Key:          keyToken,
 			MCPURL:       s.Cfg.BaseURL + "/mcp",
 			Issue:        RunnerJobIssue{ID: is.ID, Key: issueK, Title: is.Title, URL: s.Cfg.BaseURL + "/i/" + is.ID},
-			Project:      RunnerJobProject{Key: p.Key, Rights: projectRights, Build: p.AgentsBuild, Internet: p.AgentsInternet},
+			Project:      RunnerJobProject{Key: p.Key, Rights: projectRights, Build: p.AgentsBuild, BuildMinutes: p.BuildMinutes, BuildSetup: buildSetup, BuildEnv: buildEnv, Internet: p.AgentsInternet},
 			Agent:        RunnerJobAgent{ID: *j.AgentID, Name: agName, GitName: setup.GitName, GitEmail: setup.GitEmail},
 			Program:      setup.Program,
 			Model:        setup.Model,

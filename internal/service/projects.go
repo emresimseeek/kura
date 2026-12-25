@@ -33,6 +33,9 @@ type Project struct {
 	AgentsRun           bool    `db:"agents_run" json:"agents_run"`
 	AgentsRights        string  `db:"agents_rights" json:"agents_rights" enum:"local,pull_request,full"`
 	AgentsBuild         bool    `db:"agents_build" json:"agents_build"`
+	BuildMinutes        int64   `db:"build_minutes" json:"build_minutes"`
+	BuildSetup          string  `db:"build_setup" json:"build_setup"`
+	BuildOrderRaw       string  `db:"build_order" json:"-"`
 	AgentsInternet      string  `db:"agents_internet" json:"agents_internet" enum:"off,read,open"`
 	AgentsFound         string  `db:"agents_found" json:"agents_found" enum:"backlog,todo"`
 	AgentsCIAttempts    int64   `db:"agents_ci_attempts" json:"agents_ci_attempts"`
@@ -86,6 +89,8 @@ type ProjectDetail struct {
 	RequiredFields map[string][]string `json:"required_fields" doc:"What a new issue of a type needs, by the ID of the type and named as in standards. Without types that need nothing"`
 	// AgentsMonthTokensUsed counts fresh input, cache writes and output for this month in the project's time zone.
 	AgentsMonthTokensUsed int64 `json:"agents_month_tokens_used" doc:"Counted tokens used by runner jobs in this project during the current month"`
+	// BuildNoWorker is true when agents_build is enabled but no runner linked to this project has a connected build worker.
+	BuildNoWorker bool `json:"build_no_worker" doc:"True when builds are enabled but no linked runner has a connected build worker"`
 }
 
 type Status struct {
@@ -427,6 +432,7 @@ func (s *Service) Project(ctx context.Context, a Actor, id string) (ProjectDetai
 	if pZone, zErr := projectZone(ctx, q, id); zErr == nil {
 		d.AgentsMonthTokensUsed, _ = projectMonthTokens(ctx, q, id, pZone, s.clock())
 	}
+	d.BuildNoWorker = projectBuildNoWorker(ctx, q, d.Project)
 	return d, q.Get(ctx, &d.SpaceID, `SELECT id FROM spaces WHERE project_id = ?`, id)
 }
 
@@ -445,6 +451,8 @@ type ProjectInput struct {
 	AgentsRun          *bool   `json:"agents_run,omitempty" doc:"Lets paired runners execute jobs for this project"`
 	AgentsRights       *string `json:"agents_rights,omitempty" enum:"local,pull_request,full" doc:"What a runner may do with git for this project"`
 	AgentsBuild        *bool   `json:"agents_build,omitempty" doc:"Allows runners to build and test in this project"`
+	BuildMinutes       *int64  `json:"build_minutes,omitempty" doc:"Time limit per build run in minutes (1 to 60, default 10)"`
+	BuildSetup         *string `json:"build_setup,omitempty" doc:"Setup command run before the first build and when lock files change (up to 16 KB)"`
 	AgentsInternet     *string `json:"agents_internet,omitempty" enum:"off,read,open" doc:"How far agents may reach the internet: off, read (search, page fetch, MCP docs), or open (also shell)"`
 	AgentsFound        *string `json:"agents_found,omitempty" enum:"backlog,todo" doc:"Where bugs and unrelated issues created by an agent job land: backlog or todo"`
 	AgentsCIAttempts   *int64  `json:"agents_ci_attempts,omitempty" doc:"Max automatic CI and conflict wake attempts per issue (0 to 20, default 3)"`
@@ -533,6 +541,19 @@ func (in ProjectInput) apply(p *Project) (err error) {
 	}
 	if in.AgentsBuild != nil {
 		p.AgentsBuild = *in.AgentsBuild
+	}
+	if in.BuildMinutes != nil {
+		if *in.BuildMinutes < 1 || *in.BuildMinutes > maxBuildMinutes {
+			return invalid("Build time limit must be between 1 and 60 minutes")
+		}
+		p.BuildMinutes = *in.BuildMinutes
+	}
+	if in.BuildSetup != nil {
+		v := strings.ReplaceAll(*in.BuildSetup, "\r\n", "\n")
+		if len(v) > maxBuildSetupBytes {
+			return invalid("Build setup command must be at most 16 KB")
+		}
+		p.BuildSetup = strings.TrimSpace(v)
 	}
 	if in.AgentsInternet != nil {
 		if !oneOf(*in.AgentsInternet, internetOff, internetRead, internetOpen) {
@@ -663,7 +684,7 @@ func (s *Service) CreateProject(ctx context.Context, a Actor, workspaceID string
 // those that every new one has.
 func (s *Service) createProject(ctx context.Context, a Actor, workspaceID string, in ProjectInput, from string) (ProjectDetail, error) {
 	now := store.Now()
-	p := Project{ID: store.NewID(), WorkspaceID: workspaceID, Visibility: "workspace", Standards: "inherit", Dates: "inherit", ParentDone: parentOff, AgentQuietMinutes: defaultQuietMinutes, AgentsRights: rightsPullRequest, AgentsInternet: internetRead, AgentsFound: foundBacklog, AgentsCIAttempts: defaultCIAttempts, AgentsMonthTokens: defaultProjectMonthTokens, AgentsReviewRounds: defaultReviewRounds, CreatedAt: now, UpdatedAt: now}
+	p := Project{ID: store.NewID(), WorkspaceID: workspaceID, Visibility: "workspace", Standards: "inherit", Dates: "inherit", ParentDone: parentOff, AgentQuietMinutes: defaultQuietMinutes, AgentsRights: rightsPullRequest, BuildMinutes: defaultBuildMinutes, AgentsInternet: internetRead, AgentsFound: foundBacklog, AgentsCIAttempts: defaultCIAttempts, AgentsMonthTokens: defaultProjectMonthTokens, AgentsReviewRounds: defaultReviewRounds, CreatedAt: now, UpdatedAt: now}
 	err := s.DB.Tx(ctx, func(q *store.Q) error {
 		if _, err := s.workspaceRole(ctx, q, a, workspaceID, canWrite); err != nil {
 			return err
@@ -700,7 +721,7 @@ func (s *Service) createProject(ctx context.Context, a Actor, workspaceID string
 				return err
 			}
 		}
-		if in.AgentsReviewerID != nil || in.AgentsReviewRounds != nil || in.AgentsInternet != nil || in.AgentsFound != nil {
+		if in.AgentsReviewerID != nil || in.AgentsReviewRounds != nil || in.AgentsInternet != nil || in.AgentsFound != nil || in.BuildMinutes != nil || in.BuildSetup != nil {
 			if err := a.Person(); err != nil {
 				return err
 			}
@@ -720,8 +741,8 @@ func (s *Service) createProject(ctx context.Context, a Actor, workspaceID string
 		if p.Rank, err = nextRank(ctx, q, "projects", "workspace_id = ?", workspaceID); err != nil {
 			return err
 		}
-		if err := q.Insert(ctx, "projects", "id, workspace_id, key, name, description, icon, visibility, sprints_enabled, agent_approval, release_auto, agent_quiet_minutes, agent_take_back, agents_run, agents_rights, agents_build, agents_internet, agents_found, agents_ci_attempts, agents_month_tokens, agents_reviewer_id, agents_reviewer_set_by, agents_review_rounds, parent_done, archive_after_days, sprints_auto, sprints_auto_by, agent_text, standards, dates, dates_since, rank, archived_at, created_at, updated_at",
-			p.ID, p.WorkspaceID, p.Key, p.Name, p.Description, p.Icon, p.Visibility, p.SprintsEnabled, p.AgentApproval, p.ReleaseAuto, p.AgentQuietMinutes, p.AgentTakeBack, p.AgentsRun, p.AgentsRights, p.AgentsBuild, p.AgentsInternet, p.AgentsFound, p.AgentsCIAttempts, p.AgentsMonthTokens, p.AgentsReviewerID, p.AgentsReviewerSetBy, p.AgentsReviewRounds, p.ParentDone, p.ArchiveAfterDays, p.SprintsAuto, p.SprintsAutoBy, p.AgentText, p.Standards, p.Dates, p.DatesSince, p.Rank, p.ArchivedAt, now, now); err != nil {
+		if err := q.Insert(ctx, "projects", "id, workspace_id, key, name, description, icon, visibility, sprints_enabled, agent_approval, release_auto, agent_quiet_minutes, agent_take_back, agents_run, agents_rights, agents_build, build_minutes, build_setup, agents_internet, agents_found, agents_ci_attempts, agents_month_tokens, agents_reviewer_id, agents_reviewer_set_by, agents_review_rounds, parent_done, archive_after_days, sprints_auto, sprints_auto_by, agent_text, standards, dates, dates_since, rank, archived_at, created_at, updated_at",
+			p.ID, p.WorkspaceID, p.Key, p.Name, p.Description, p.Icon, p.Visibility, p.SprintsEnabled, p.AgentApproval, p.ReleaseAuto, p.AgentQuietMinutes, p.AgentTakeBack, p.AgentsRun, p.AgentsRights, p.AgentsBuild, p.BuildMinutes, p.BuildSetup, p.AgentsInternet, p.AgentsFound, p.AgentsCIAttempts, p.AgentsMonthTokens, p.AgentsReviewerID, p.AgentsReviewerSetBy, p.AgentsReviewRounds, p.ParentDone, p.ArchiveAfterDays, p.SprintsAuto, p.SprintsAutoBy, p.AgentText, p.Standards, p.Dates, p.DatesSince, p.Rank, p.ArchivedAt, now, now); err != nil {
 			return orConflict(err, keyTaken)
 		}
 		if err := q.Insert(ctx, "spaces", "id, workspace_id, project_id, name, created_at, updated_at", store.NewID(), workspaceID, p.ID, p.Name, now, now); err != nil {
@@ -853,7 +874,7 @@ func (s *Service) UpdateProject(ctx context.Context, a Actor, id string, in Proj
 		if err := in.apply(&p); err != nil {
 			return err
 		}
-		if in.AgentsReviewerID != nil || in.AgentsReviewRounds != nil {
+		if in.AgentsReviewerID != nil || in.AgentsReviewRounds != nil || in.BuildMinutes != nil || in.BuildSetup != nil {
 			if err := a.Person(); err != nil {
 				return err
 			}
@@ -892,6 +913,8 @@ func (s *Service) UpdateProject(ctx context.Context, a Actor, id string, in Proj
 		events.add(e, "agents_run", strconv.FormatBool(before.AgentsRun), strconv.FormatBool(p.AgentsRun))
 		events.add(e, "agents_rights", before.AgentsRights, p.AgentsRights)
 		events.add(e, "agents_build", strconv.FormatBool(before.AgentsBuild), strconv.FormatBool(p.AgentsBuild))
+		events.add(e, "build_minutes", strconv.FormatInt(before.BuildMinutes, 10), strconv.FormatInt(p.BuildMinutes, 10))
+		events.addText(e, "build_setup", before.BuildSetup, p.BuildSetup)
 		events.add(e, "agents_internet", before.AgentsInternet, p.AgentsInternet)
 		events.add(e, "agents_found", before.AgentsFound, p.AgentsFound)
 		events.add(e, "agents_ci_attempts", strconv.FormatInt(before.AgentsCIAttempts, 10), strconv.FormatInt(p.AgentsCIAttempts, 10))
@@ -926,9 +949,9 @@ func (s *Service) UpdateProject(ctx context.Context, a Actor, id string, in Proj
 		}
 		now := store.Now()
 		if err := q.Exec(ctx, `UPDATE projects SET key = ?, name = ?, description = ?, icon = ?, visibility = ?, sprints_enabled = ?, agent_approval = ?,
-			release_auto = ?, agent_quiet_minutes = ?, agent_take_back = ?, agents_run = ?, agents_rights = ?, agents_build = ?, agents_internet = ?, agents_found = ?, agents_ci_attempts = ?, agents_month_tokens = ?, agents_reviewer_id = ?, agents_reviewer_set_by = ?, agents_review_rounds = ?, parent_done = ?, archive_after_days = ?, sprints_auto = ?, sprints_auto_by = ?,
+			release_auto = ?, agent_quiet_minutes = ?, agent_take_back = ?, agents_run = ?, agents_rights = ?, agents_build = ?, build_minutes = ?, build_setup = ?, agents_internet = ?, agents_found = ?, agents_ci_attempts = ?, agents_month_tokens = ?, agents_reviewer_id = ?, agents_reviewer_set_by = ?, agents_review_rounds = ?, parent_done = ?, archive_after_days = ?, sprints_auto = ?, sprints_auto_by = ?,
 			agent_text = ?, standards = ?, rank = ?, archived_at = ?, updated_at = ? WHERE id = ?`,
-			p.Key, p.Name, p.Description, p.Icon, p.Visibility, p.SprintsEnabled, p.AgentApproval, p.ReleaseAuto, p.AgentQuietMinutes, p.AgentTakeBack, p.AgentsRun, p.AgentsRights, p.AgentsBuild, p.AgentsInternet, p.AgentsFound, p.AgentsCIAttempts, p.AgentsMonthTokens, p.AgentsReviewerID, p.AgentsReviewerSetBy, p.AgentsReviewRounds, p.ParentDone, p.ArchiveAfterDays, p.SprintsAuto, p.SprintsAutoBy,
+			p.Key, p.Name, p.Description, p.Icon, p.Visibility, p.SprintsEnabled, p.AgentApproval, p.ReleaseAuto, p.AgentQuietMinutes, p.AgentTakeBack, p.AgentsRun, p.AgentsRights, p.AgentsBuild, p.BuildMinutes, p.BuildSetup, p.AgentsInternet, p.AgentsFound, p.AgentsCIAttempts, p.AgentsMonthTokens, p.AgentsReviewerID, p.AgentsReviewerSetBy, p.AgentsReviewRounds, p.ParentDone, p.ArchiveAfterDays, p.SprintsAuto, p.SprintsAutoBy,
 			p.AgentText, p.Standards, p.Rank, p.ArchivedAt, now, id); err != nil {
 			return orConflict(err, keyTaken)
 		}

@@ -656,6 +656,16 @@ func composeJobPrompt(ctx context.Context, q *store.Q, j AgentJob, is Issue, p P
 	// handoff ("Message from <name>") rather than repeated here as untrusted data.
 	taskB := strings.Builder{}
 	taskB.WriteString(composeTaskPrompt(issueK, is.Title, j.Reason))
+	if j.Reason != jobReasonReview {
+		switch {
+		case p.AgentsBuild && runnerBuildReady(ctx, q, j.RunnerID):
+			taskB.WriteString("\nTests and builds only through run_build; run the tests of what you changed, the full round is for CI.")
+		case p.AgentsBuild:
+			taskB.WriteString("\nThis runner has no build place; do not build or test here, push and let CI check, say what you did not check.")
+		default:
+			taskB.WriteString("\nDo not build or test here, push and let CI check, say what you did not check.")
+		}
+	}
 	if oneOf(j.Reason, "child_done", "child_question", "child_failed") {
 		if summary, sErr := subIssueSummary(ctx, q, is.ID); sErr == nil && summary != "" {
 			taskB.WriteByte('\n')
