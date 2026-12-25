@@ -449,6 +449,16 @@ function createUpdater(queryClient: QueryClient) {
       for (const key of staleKeys(message)) stale.set(JSON.stringify(key), key);
     };
     for (const message of messages) {
+      if (message.kind === "build.changed") {
+        if (message.project_id) {
+          void queryClient.invalidateQueries({
+            queryKey: keys.projectBuilds(message.project_id),
+            exact: true,
+          });
+        }
+        void queryClient.invalidateQueries({ queryKey: keys.runnerBuildsAll });
+        continue;
+      }
       if (message.kind === "job.steps") {
         if (message.id) void fetchNewJobSteps(queryClient, message.id, message.seq);
         continue;

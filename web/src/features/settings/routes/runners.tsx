@@ -1,9 +1,10 @@
-import { Ellipsis, Pencil, Plus, Server, Trash2 } from "lucide-react";
+import { Check, Copy, Ellipsis, Pencil, Plus, Server, Trash2 } from "lucide-react";
 import { useState } from "react";
 import {
   type RunnerCode,
   useCreateRunnerCode,
   useDeleteRunner,
+  useRunnerBuilds,
   useRunners,
   useUpdateRunner,
 } from "@/api/runners";
@@ -23,8 +24,10 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
+import { BuildsList } from "@/features/agents/builds-list";
 import { ProgramTile, programDisplayName, StatusDot } from "@/features/agents/status";
 import { t } from "@/i18n";
+import { copyText } from "@/lib/clipboard";
 import { formatBytes, formatClockTime, formatRelative } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { CopyField, DoneFooter, Form, Modal } from "../components/form";
@@ -33,6 +36,13 @@ import { SettingsPage } from "../settings-page";
 import { RunnersScreenSkeleton } from "../skeletons";
 
 const weekdays: readonly QuietWeekday[] = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
+
+const signInCommands: Record<string, string> = {
+  "claude code": "claude auth login",
+  codex: "codex login --device-auth",
+  antigravity: "agy login --no-browser",
+  opencode: "opencode auth login",
+};
 
 /** Runners in personal settings, matching D-runner-dark.png / D-runner-light.png. */
 export default function RunnersRoute() {
@@ -100,12 +110,15 @@ function RunnerSection({
   onRemove: () => void;
 }) {
   const update = useUpdateRunner();
+  const buildsQuery = useRunnerBuilds(runner.id);
   const [from, setFrom] = useState(runner.quiet_hours.from ?? "01:00");
   const [to, setTo] = useState(runner.quiet_hours.to ?? "08:00");
   const isPaused = runner.paused_at !== null;
   const programEntries = Object.entries(runner.programs ?? {});
   const dotTone =
     runner.state === "online" ? "running" : runner.state === "quiet" ? "waiting" : "idle";
+  const now = Date.now();
+  const builds = buildsQuery.data ?? [];
 
   const metaLine = runner.online
     ? t("agents.runners.meta", {
@@ -153,6 +166,12 @@ function RunnerSection({
             {runner.disk_used_bytes > 0
               ? ` · ${t("agents.runners.disk", { size: formatBytes(runner.disk_used_bytes) })}`
               : ""}
+            {runner.disk_low && (
+              <>
+                {" · "}
+                <span className="text-[var(--tag-amber)]">{t("agents.runners.diskLow")}</span>
+              </>
+            )}
             {runner.memory_bytes > 0
               ? ` · ${t("agents.runners.memory", { size: formatBytes(runner.memory_bytes) })}`
               : ""}
@@ -188,27 +207,43 @@ function RunnerSection({
 
       {programEntries.length > 0 && (
         <ul className="mt-4">
-          {programEntries.map(([name, info]) => (
-            <li key={name} className="flex h-14 items-center gap-3 border-t text-sm">
-              <ProgramTile program={name} size={32} />
-              <div className="min-w-0 flex-1">
-                <div className="truncate font-medium">{programDisplayName(name)}</div>
-                <div className="truncate text-muted-foreground text-[13px] tabular-nums">
-                  {info.version || "—"}
+          {programEntries.map(([name, info]) => {
+            const isSignedOut = info.signed_out || !info.signed_in;
+            const isLimited = Boolean(info.limit_until && info.limit_until > now);
+            const repairCmd = isSignedOut ? signInCommands[name.toLowerCase()] : undefined;
+            return (
+              <li key={name} className="border-t py-2.5 text-sm">
+                <div className="flex min-h-9 items-center gap-3">
+                  <ProgramTile program={name} size={32} />
+                  <div className="min-w-0 flex-1">
+                    <div className="truncate font-medium">{programDisplayName(name)}</div>
+                    <div className="truncate text-muted-foreground text-[13px] tabular-nums">
+                      {info.version || "—"}
+                    </div>
+                  </div>
+                  <span
+                    className={cn(
+                      "flex shrink-0 items-center gap-2 text-[13px]",
+                      info.detail || isSignedOut || isLimited
+                        ? "text-foreground"
+                        : "text-muted-foreground",
+                    )}
+                  >
+                    {(info.detail || isSignedOut || isLimited) && <StatusDot tone="waiting" />}
+                    {info.detail ||
+                      (isLimited && info.limit_until
+                        ? formatClockTime(info.limit_until, now)
+                        : t(
+                            info.signed_in && !info.signed_out
+                              ? "agents.runners.signedIn"
+                              : "agents.runners.signedOut",
+                          ))}
+                  </span>
                 </div>
-              </div>
-              <span
-                className={cn(
-                  "flex shrink-0 items-center gap-2 text-[13px]",
-                  info.detail ? "text-foreground" : "text-muted-foreground",
-                )}
-              >
-                {info.detail && <StatusDot tone="waiting" />}
-                {info.detail ||
-                  t(info.signed_in ? "agents.runners.signedIn" : "agents.runners.signedOut")}
-              </span>
-            </li>
-          ))}
+                {repairCmd && <RepairCommandRow command={repairCmd} />}
+              </li>
+            );
+          })}
         </ul>
       )}
 
@@ -219,7 +254,7 @@ function RunnerSection({
           </span>
           <Choice
             label={t("agents.runners.maxJobs")}
-            className="h-[34px] w-40"
+            className="h-[34px] w-40 data-[size=default]:h-[34px]"
             value={String(runner.max_jobs)}
             options={[1, 2, 3, 4, 6, 8, 12, 16, 32].map((n) => ({
               value: String(n),
@@ -229,6 +264,29 @@ function RunnerSection({
               update.mutate({ id: runner.id, input: { max_jobs: Number(value) } })
             }
           />
+        </div>
+
+        <div className="flex items-start gap-6 max-sm:flex-col max-sm:items-start max-sm:gap-2">
+          <span className="w-[168px] shrink-0 pt-1.5 text-muted-foreground text-sm max-sm:w-auto max-sm:pt-0">
+            {t("agents.runners.buildPlaces")}
+          </span>
+          <div className="grid gap-1">
+            <Choice
+              label={t("agents.runners.buildPlaces")}
+              className="h-[34px] w-40 data-[size=default]:h-[34px]"
+              value={String(runner.build_places || 1)}
+              options={[1, 2, 3, 4, 5, 6, 7, 8].map((n) => ({
+                value: String(n),
+                label: String(n),
+              }))}
+              onChange={(value) =>
+                update.mutate({ id: runner.id, input: { build_places: Number(value) } })
+              }
+            />
+            <span className="text-muted-foreground text-xs">
+              {t(runner.build_ready ? "agents.runners.buildReady" : "agents.runners.buildNotReady")}
+            </span>
+          </div>
         </div>
 
         <div className="flex items-start gap-6 max-sm:flex-col max-sm:gap-2">
@@ -286,7 +344,53 @@ function RunnerSection({
           </div>
         </div>
       </div>
+
+      {runner.unpushed_worktrees.length > 0 && (
+        <div className="mt-5 border-t pt-4">
+          <h3 className="mb-2 font-medium text-sm">{t("agents.runners.unpushed")}</h3>
+          <ul className="divide-y border-t">
+            {runner.unpushed_worktrees.map((wt) => (
+              <li
+                key={wt.issue_key}
+                className="flex min-h-10 items-center gap-3 py-2 text-[13px] max-sm:flex-wrap max-sm:gap-y-0.5"
+              >
+                <span className="shrink-0 font-medium tabular-nums">{wt.issue_key}</span>
+                <span className="min-w-0 flex-1 truncate text-muted-foreground">
+                  {wt.reason || "—"}
+                </span>
+                <span className="shrink-0 text-muted-foreground tabular-nums">
+                  {formatBytes(wt.bytes)}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      {builds.length > 0 && (
+        <div className="mt-5 border-t pt-4">
+          <h3 className="mb-2 font-medium text-sm">{t("agents.runners.builds")}</h3>
+          <BuildsList builds={builds} now={now} />
+        </div>
+      )}
     </section>
+  );
+}
+
+function RepairCommandRow({ command }: { command: string }) {
+  const [copied, setCopied] = useState(false);
+  return (
+    <div className="mt-1.5 flex items-center gap-2 pl-11 max-sm:pl-0">
+      <span className="text-muted-foreground text-xs">{t("agents.runners.repairCommand")}</span>
+      <code className="truncate rounded bg-muted px-1.5 py-0.5 font-mono text-xs">{command}</code>
+      <IconButton
+        label={copied ? t("agents.run.copied") : t("agents.run.copy")}
+        className="size-7"
+        onClick={() => void copyText(command).then(setCopied)}
+      >
+        {copied ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}
+      </IconButton>
+    </div>
   );
 }
 

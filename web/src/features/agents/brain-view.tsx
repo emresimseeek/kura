@@ -110,7 +110,7 @@ export function BrainView({
   };
 
   return (
-    <div className="flex min-h-0 flex-1 border-t">
+    <div className="flex min-h-0 flex-1">
       {/* Left notes list */}
       <aside
         className={cn(

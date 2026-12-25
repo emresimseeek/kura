@@ -24,6 +24,11 @@ export const git: Translation<typeof english> = {
   "state.noAccessToken":
     "GitHub bu token'a erişim vermiyor. Yenisini bağlayınca her şey devam eder.",
   "state.paused": "App GitHub'da askıya alınmış. Orada izin verince her şey devam eder.",
+  missingEvents:
+    "Eksik webhook event'leri: {events}. GitHub'da onaylanana kadar review yorumları gelmez.",
+  missingPermissions:
+    "Eksik app izinleri: {permissions}. GitHub'da onaylanana kadar runner job'ları bekler.",
+  approveOnGitHub: "GitHub'da incele",
   chooseRepos: "Repository seç",
   openApp: "App'i GitHub'da aç",
   disconnect: "Bağlantıyı kes",

@@ -91,9 +91,29 @@ export function formatNumber(value: number): string {
   return value.toLocaleString(getLocale());
 }
 
-/** "1.2M", for numbers whose size says enough. The words follow the language: "1,2 Mn". */
+/** "1.2M", for numbers whose size says enough. Turkish uses "bin" instead of ambiguous "B". */
 export function formatCompact(value: number): string {
-  return value.toLocaleString(getLocale(), { notation: "compact", maximumFractionDigits: 1 });
+  const locale = getLocale();
+  if (locale === "tr" && Math.abs(value) >= 1_000 && Math.abs(value) < 1_000_000) {
+    const thousands = (value / 1_000).toLocaleString(locale, { maximumFractionDigits: 1 });
+    return `${thousands} bin`;
+  }
+  return value.toLocaleString(locale, { notation: "compact", maximumFractionDigits: 1 });
+}
+
+/** Formats a non-negative integer string with locale grouping ("2,000,000" / "2.000.000"). */
+export function formatGroupedInt(value: number | string): string {
+  const num = typeof value === "number" ? value : parseGroupedInt(value);
+  if (!Number.isFinite(num)) return "";
+  return Math.max(0, Math.trunc(num)).toLocaleString(getLocale(), { maximumFractionDigits: 0 });
+}
+
+/** Parses digits from a grouped integer input string, ignoring locale separators and spaces. */
+export function parseGroupedInt(raw: string): number {
+  const digits = raw.replace(/\D/g, "");
+  if (!digits) return 0;
+  const num = Number(digits);
+  return Number.isFinite(num) ? Math.trunc(num) : 0;
 }
 
 export function formatBytes(bytes: number): string {

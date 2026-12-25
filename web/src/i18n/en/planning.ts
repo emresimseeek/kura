@@ -265,6 +265,8 @@ export const planning = {
   "inbox.gitExpired": "A GitHub account has to be connected again",
   "inbox.gitNoAccess": "GitHub gives an account no access any more",
   "inbox.gitPaused": "GitHub has paused the access of an account",
+  "inbox.gitEvents": "A GitHub App needs webhook events approved",
+  "inbox.gitMissingEvents": "Missing events: {events}",
   "inbox.gitEnds": "Ends on {date}",
   "inbox.versionSecurity": "A new version repairs a security fault",
   "inbox.versionOut": "Version {version} is out",

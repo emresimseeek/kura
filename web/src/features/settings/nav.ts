@@ -10,6 +10,7 @@ import {
   FolderTree,
   Gauge,
   GitBranch,
+  Globe,
   IterationCw,
   KeyRound,
   LayoutTemplate,
@@ -24,6 +25,7 @@ import {
   SlidersHorizontal,
   Tag,
   TextCursorInput,
+  TriangleAlert,
   UserRound,
   Users,
   Webhook,
@@ -38,6 +40,7 @@ export const accountPages = [
   { to: "/settings/security", label: "settings.page.security", icon: ShieldCheck },
   { to: "/settings/api-keys", label: "settings.page.apiKeys", icon: KeyRound },
   { to: "/settings/runners", label: "settings.page.runners", icon: Server },
+  { to: "/settings/mcp-servers", label: "settings.page.mcpServers", icon: Globe },
   { to: "/settings/calendar", label: "settings.page.calendar", icon: CalendarDays },
 ] as const;
 
@@ -92,6 +95,11 @@ export const projectPages = [
     icon: Package,
   },
   { to: "/settings/w/$slug/p/$projectKey/code", label: "settings.page.code", icon: GitBranch },
+  {
+    to: "/settings/w/$slug/p/$projectKey/error-sources",
+    label: "settings.page.errorSources",
+    icon: TriangleAlert,
+  },
 ] as const;
 
 export const adminPages = [

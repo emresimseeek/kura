@@ -1,13 +1,16 @@
-import { useState } from "react";
+import { Link } from "@tanstack/react-router";
+import { useEffect, useState } from "react";
 import { limits } from "@/api/limits";
+import { useMembers } from "@/api/members";
 import { useSaveIssueType, useUpdateProject } from "@/api/projects";
 import type { ProjectDetail } from "@/api/types";
 import { Section } from "@/components/layout";
 import { TextAreaField, TextField } from "@/components/text-field";
-import { useProject } from "@/features/shell";
+import { useProject, useWorkspace } from "@/features/shell";
 import { t } from "@/i18n";
-import { formatCompact, formatNumber } from "@/lib/format";
+import { formatCompact, formatGroupedInt, formatNumber, parseGroupedInt } from "@/lib/format";
 import { ChoiceRow, Form, SwitchRow } from "../components/form";
+import { DummyEnvSection } from "../project/dummy-env";
 import { QuietAgents } from "../project/quiet-agents";
 import { useManage } from "../project/use-manage";
 import { SettingsPage } from "../settings-page";
@@ -29,20 +32,76 @@ export default function ProjectAgentsRoute() {
       />
       <PlanFirst project={project} locked={locked} />
       <QuietAgents project={project} locked={locked} />
-      <RunnerProjectSettings project={project} locked={locked} />
+      <RunnerProjectSettings key={project.id} project={project} locked={locked} />
     </SettingsPage>
   );
 }
 
-/** Runner execution rules and budgets for the project. */
+/** Runner execution rules grouped into permissions, builds, review, and monthly limits. */
 function RunnerProjectSettings({ project, locked }: { project: ProjectDetail; locked: boolean }) {
+  const workspace = useWorkspace();
   const update = useUpdateProject(project.id);
-  const [ciAttempts, setCiAttempts] = useState(String(project.agents_ci_attempts ?? 2));
-  const [monthTokens, setMonthTokens] = useState(String(project.agents_month_tokens ?? 100000000));
+  const membersQuery = useMembers(workspace.id);
+  const members = membersQuery.data ?? [];
+
+  const [buildMinutes, setBuildMinutes] = useState(String(project.build_minutes ?? 10));
+  const [buildSetup, setBuildSetup] = useState(project.build_setup ?? "");
+  const [reviewRounds, setReviewRounds] = useState(String(project.agents_review_rounds ?? 3));
+  const [ciAttempts, setCiAttempts] = useState(String(project.agents_ci_attempts ?? 3));
+  const [monthTokens, setMonthTokens] = useState(() =>
+    formatGroupedInt(project.agents_month_tokens ?? 100_000_000),
+  );
+
+  useEffect(() => {
+    setBuildMinutes(String(project.build_minutes ?? 10));
+    setBuildSetup(project.build_setup ?? "");
+    setReviewRounds(String(project.agents_review_rounds ?? 3));
+    setCiAttempts(String(project.agents_ci_attempts ?? 3));
+    setMonthTokens(formatGroupedInt(project.agents_month_tokens ?? 100_000_000));
+  }, [
+    project.agents_ci_attempts,
+    project.agents_month_tokens,
+    project.agents_review_rounds,
+    project.build_minutes,
+    project.build_setup,
+  ]);
+
+  const showMerge = project.agents_rights === "full" || project.agents_merge !== "person";
+  const showCiAttempts = project.agents_rights !== "local";
+  const hasReviewer = Boolean(project.agents_reviewer_id);
+  const reviewerOptions = [
+    { value: "", label: t("agents.project.reviewerNone") },
+    ...members
+      .filter((m) => !m.user.program_of && m.user.disabled_at === null)
+      .map((m) => ({ value: m.user.id, label: m.user.name })),
+  ];
+
+  const internetHint =
+    project.agents_internet === "read" ? (
+      <>
+        {t("agents.project.internet.readHint")}{" "}
+        <Link
+          to="/settings/mcp-servers"
+          className="underline underline-offset-4 hover:text-foreground"
+        >
+          {t("agents.project.mcpLink")}
+        </Link>
+      </>
+    ) : project.agents_internet === "open" ? (
+      <>
+        {t("agents.project.internet.openHint")}{" "}
+        <Link
+          to="/settings/mcp-servers"
+          className="underline underline-offset-4 hover:text-foreground"
+        >
+          {t("agents.project.mcpLink")}
+        </Link>
+      </>
+    ) : undefined;
 
   return (
     <Section title={t("agents.project.section")}>
-      <div className="grid gap-5 pt-2">
+      <div className="grid gap-6 pt-2">
         <SwitchRow
           label={t("agents.project.run")}
           description={t("agents.project.runHint")}
@@ -50,60 +109,236 @@ function RunnerProjectSettings({ project, locked }: { project: ProjectDetail; lo
           disabled={locked || update.isPending}
           onChange={(agents_run) => update.mutate({ agents_run })}
         />
-        <ChoiceRow
-          label={t("agents.project.rights")}
-          value={project.agents_rights}
-          disabled={locked || update.isPending}
-          options={[
-            { value: "local", label: t("agents.project.rights.local") },
-            { value: "pull_request", label: t("agents.project.rights.pull_request") },
-            { value: "full", label: t("agents.project.rights.full") },
-          ]}
-          onChange={(agents_rights) => update.mutate({ agents_rights })}
-        />
-        <SwitchRow
-          label={t("agents.project.build")}
-          description={t("agents.project.buildHint")}
-          checked={project.agents_build}
-          disabled={locked || update.isPending}
-          onChange={(agents_build) => update.mutate({ agents_build })}
-        />
-        <Form
-          inline
-          submitLabel={t("settings.save")}
-          pending={update.isPending}
-          error={update.error}
-          disabled={locked}
-          onSubmit={() =>
-            update.mutateAsync({
-              agents_ci_attempts: Math.max(0, Number(ciAttempts) || 0),
-              agents_month_tokens: Math.max(0, Number(monthTokens) || 0),
-            })
-          }
-        >
-          <div className="grid grid-cols-2 gap-4 max-sm:grid-cols-1">
-            <TextField
-              type="number"
-              min={0}
-              label={t("agents.project.ciAttempts")}
-              disabled={locked}
-              value={ciAttempts}
-              onChange={(event) => setCiAttempts(event.target.value)}
-            />
-            <TextField
-              type="number"
-              min={0}
-              label={t("agents.project.monthTokens")}
-              description={t("agents.project.monthTokensHint", {
-                used: formatCompact(project.agents_month_tokens_used),
-              })}
-              disabled={locked}
-              value={monthTokens}
-              onChange={(event) => setMonthTokens(event.target.value)}
-            />
-          </div>
-        </Form>
-        {/* Reserved slot: agents_internet (Off, Reading, Open), personal MCP servers, agents_found, reviewer and review rounds. */}
+
+        {project.agents_run && (
+          <>
+            <div className="grid gap-4 border-t pt-5">
+              <h3 className="font-medium text-muted-foreground text-xs">
+                {t("agents.project.group.permissions")}
+              </h3>
+              <ChoiceRow
+                label={t("agents.project.rights")}
+                value={project.agents_rights}
+                disabled={locked || update.isPending}
+                options={[
+                  { value: "local", label: t("agents.project.rights.local") },
+                  { value: "pull_request", label: t("agents.project.rights.pull_request") },
+                  { value: "full", label: t("agents.project.rights.full") },
+                ]}
+                onChange={(agents_rights) => update.mutate({ agents_rights })}
+              />
+              {showMerge && (
+                <div className="grid gap-1">
+                  <ChoiceRow
+                    label={t("agents.project.merge")}
+                    description={
+                      project.agents_merge === "auto"
+                        ? t("agents.project.merge.autoHint")
+                        : project.agents_merge === "top_agent"
+                          ? t("agents.project.merge.topAgentHint")
+                          : undefined
+                    }
+                    value={project.agents_merge}
+                    disabled={locked || update.isPending}
+                    options={[
+                      { value: "person", label: t("agents.project.merge.person") },
+                      { value: "auto", label: t("agents.project.merge.auto") },
+                      { value: "top_agent", label: t("agents.project.merge.top_agent") },
+                    ]}
+                    onChange={(agents_merge) => update.mutate({ agents_merge })}
+                  />
+                  {project.agents_merge_note && (
+                    <p className="text-[var(--tag-amber)] text-xs">{project.agents_merge_note}</p>
+                  )}
+                </div>
+              )}
+              <ChoiceRow
+                label={t("agents.project.internet")}
+                description={internetHint}
+                value={project.agents_internet}
+                disabled={locked || update.isPending}
+                options={[
+                  { value: "off", label: t("agents.project.internet.off") },
+                  { value: "read", label: t("agents.project.internet.read") },
+                  { value: "open", label: t("agents.project.internet.open") },
+                ]}
+                onChange={(agents_internet) => update.mutate({ agents_internet })}
+              />
+              <ChoiceRow
+                label={t("agents.project.found")}
+                description={
+                  project.agents_found === "backlog"
+                    ? t("agents.project.found.backlogHint")
+                    : t("agents.project.found.todoHint")
+                }
+                value={project.agents_found}
+                disabled={locked || update.isPending}
+                options={[
+                  { value: "backlog", label: t("agents.project.found.backlog") },
+                  { value: "todo", label: t("agents.project.found.todo") },
+                ]}
+                onChange={(agents_found) => update.mutate({ agents_found })}
+              />
+            </div>
+
+            <div className="grid gap-4 border-t pt-5">
+              <h3 className="font-medium text-muted-foreground text-xs">
+                {t("agents.project.group.builds")}
+              </h3>
+              <div className="grid gap-1">
+                <SwitchRow
+                  label={t("agents.project.build")}
+                  description={t("agents.project.buildHint")}
+                  checked={project.agents_build}
+                  disabled={locked || update.isPending}
+                  onChange={(agents_build) => update.mutate({ agents_build })}
+                />
+                {project.build_no_worker && (
+                  <p className="text-[var(--tag-amber)] text-xs">
+                    {t("agents.project.buildNoWorker")}
+                  </p>
+                )}
+              </div>
+              {project.agents_build && (
+                <>
+                  <Form
+                    inline
+                    submitLabel={t("settings.save")}
+                    pending={update.isPending}
+                    error={update.error}
+                    disabled={locked}
+                    onSubmit={() =>
+                      update.mutateAsync({
+                        build_minutes: Math.max(1, Math.min(60, Number(buildMinutes) || 10)),
+                        build_setup: buildSetup,
+                      })
+                    }
+                  >
+                    <TextField
+                      type="number"
+                      min={1}
+                      max={60}
+                      label={t("agents.project.buildMinutes")}
+                      disabled={locked}
+                      value={buildMinutes}
+                      onChange={(event) => setBuildMinutes(event.target.value)}
+                      className="max-w-xs tabular-nums"
+                    />
+                    <TextAreaField
+                      label={t("agents.project.buildSetup")}
+                      description={t("agents.project.buildSetupHint")}
+                      placeholder="pnpm install --frozen-lockfile"
+                      className="min-h-24 font-mono text-[12.5px]"
+                      disabled={locked}
+                      value={buildSetup}
+                      onChange={(event) => setBuildSetup(event.target.value)}
+                    />
+                  </Form>
+                  <div className="border-t pt-4">
+                    <DummyEnvSection projectId={project.id} locked={locked} />
+                  </div>
+                </>
+              )}
+            </div>
+
+            <div className="grid gap-4 border-t pt-5">
+              <h3 className="font-medium text-muted-foreground text-xs">
+                {t("agents.project.group.review")}
+              </h3>
+              <ChoiceRow
+                label={t("agents.project.reviewer")}
+                value={project.agents_reviewer_id ?? ""}
+                disabled={locked || update.isPending}
+                options={reviewerOptions}
+                onChange={(agents_reviewer_id) => update.mutate({ agents_reviewer_id })}
+              />
+              {(hasReviewer || showCiAttempts) && (
+                <Form
+                  inline
+                  submitLabel={t("settings.save")}
+                  pending={update.isPending}
+                  error={update.error}
+                  disabled={locked}
+                  onSubmit={() =>
+                    update.mutateAsync({
+                      ...(hasReviewer
+                        ? {
+                            agents_review_rounds: Math.max(
+                              1,
+                              Math.min(10, Number(reviewRounds) || 3),
+                            ),
+                          }
+                        : {}),
+                      ...(showCiAttempts
+                        ? {
+                            agents_ci_attempts: Math.max(0, Math.min(20, Number(ciAttempts) || 0)),
+                          }
+                        : {}),
+                    })
+                  }
+                >
+                  <div className="grid grid-cols-2 gap-4 max-sm:grid-cols-1">
+                    {hasReviewer && (
+                      <TextField
+                        type="number"
+                        min={1}
+                        max={10}
+                        label={t("agents.project.reviewRounds")}
+                        disabled={locked}
+                        value={reviewRounds}
+                        onChange={(event) => setReviewRounds(event.target.value)}
+                        className="tabular-nums"
+                      />
+                    )}
+                    {showCiAttempts && (
+                      <TextField
+                        type="number"
+                        min={0}
+                        max={20}
+                        label={t("agents.project.ciAttempts")}
+                        disabled={locked}
+                        value={ciAttempts}
+                        onChange={(event) => setCiAttempts(event.target.value)}
+                        className="tabular-nums"
+                      />
+                    )}
+                  </div>
+                </Form>
+              )}
+            </div>
+
+            <div className="grid gap-4 border-t pt-5">
+              <h3 className="font-medium text-muted-foreground text-xs">
+                {t("agents.project.group.limits")}
+              </h3>
+              <Form
+                inline
+                submitLabel={t("settings.save")}
+                pending={update.isPending}
+                error={update.error}
+                disabled={locked}
+                onSubmit={() =>
+                  update.mutateAsync({
+                    agents_month_tokens: parseGroupedInt(monthTokens),
+                  })
+                }
+              >
+                <TextField
+                  inputMode="numeric"
+                  label={t("agents.project.monthTokens")}
+                  description={t("agents.project.monthTokensHint", {
+                    used: formatCompact(project.agents_month_tokens_used),
+                  })}
+                  disabled={locked}
+                  value={monthTokens}
+                  onChange={(event) => setMonthTokens(event.target.value)}
+                  onBlur={() => setMonthTokens(formatGroupedInt(monthTokens))}
+                  className="max-w-xs tabular-nums"
+                />
+              </Form>
+            </div>
+          </>
+        )}
       </div>
     </Section>
   );

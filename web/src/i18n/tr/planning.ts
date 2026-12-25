@@ -237,6 +237,8 @@ export const planning: Translation<typeof english> = {
   "inbox.gitExpired": "Bir GitHub hesabının yeniden bağlanması gerekiyor",
   "inbox.gitNoAccess": "GitHub bir hesaba artık erişim vermiyor",
   "inbox.gitPaused": "GitHub bir hesabın erişimini durdurdu",
+  "inbox.gitEvents": "Bir GitHub App için webhook event onayı gerekiyor",
+  "inbox.gitMissingEvents": "Eksik event'ler: {events}",
   "inbox.gitEnds": "{date} tarihinde bitiyor",
   "inbox.versionSecurity": "Yeni bir sürüm bir güvenlik açığını kapatıyor",
   "inbox.versionOut": "{version} sürümü çıktı",

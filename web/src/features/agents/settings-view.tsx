@@ -12,8 +12,10 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { t } from "@/i18n";
-import { formatCompact } from "@/lib/format";
+import { formatCompact, formatGroupedInt, parseGroupedInt } from "@/lib/format";
 import { type AgentFieldPermissions, canReparent } from "./logic";
+
+const controlHeight = "h-[34px] data-[size=default]:h-[34px]";
 
 const runnerPrograms: readonly { value: RunnerProgramName; label: string }[] = [
   { value: "claude code", label: "Claude Code" },
@@ -72,8 +74,8 @@ export function AgentSettingsView({
   const [worksFor, setWorksFor] = useState<"owner" | "managers" | "members">("owner");
   const [atOnce, setAtOnce] = useState("1");
   const [maxMinutes, setMaxMinutes] = useState("120");
-  const [maxDayTokens, setMaxDayTokens] = useState("15000000");
-  const [maxJobTokens, setMaxJobTokens] = useState("3000000");
+  const [maxDayTokens, setMaxDayTokens] = useState(() => formatGroupedInt(15_000_000));
+  const [maxJobTokens, setMaxJobTokens] = useState(() => formatGroupedInt(3_000_000));
   const [gitName, setGitName] = useState(node.agent_name);
   const [gitEmail, setGitEmail] = useState("");
   const [enabled, setEnabled] = useState(node.setup_enabled);
@@ -100,8 +102,8 @@ export function AgentSettingsView({
     setWorksFor(setup.works_for);
     setAtOnce(String(setup.at_once));
     setMaxMinutes(String(setup.max_minutes));
-    setMaxDayTokens(String(setup.max_day_tokens));
-    setMaxJobTokens(String(setup.max_job_tokens));
+    setMaxDayTokens(formatGroupedInt(setup.max_day_tokens));
+    setMaxJobTokens(formatGroupedInt(setup.max_job_tokens));
     setGitName(setup.git_name);
     setGitEmail(setup.git_email);
     setEnabled(setup.enabled);
@@ -145,8 +147,8 @@ export function AgentSettingsView({
         works_for: worksFor,
         at_once: Math.max(1, Math.min(8, Number(atOnce) || 1)),
         max_minutes: Math.max(1, Math.min(1440, Number(maxMinutes) || 120)),
-        max_job_tokens: Math.max(0, Number(maxJobTokens) || 0),
-        max_day_tokens: Math.max(0, Number(maxDayTokens) || 0),
+        max_job_tokens: parseGroupedInt(maxJobTokens),
+        max_day_tokens: parseGroupedInt(maxDayTokens),
         git_name: gitName.trim(),
         git_email: gitEmail.trim(),
         enabled,
@@ -163,7 +165,7 @@ export function AgentSettingsView({
     : t("agents.settings.quietHoursOff");
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col border-t">
+    <div className="flex min-h-0 flex-1 flex-col">
       <ScrollArea>
         <div className="mx-auto w-full max-w-[680px] px-6 py-4 max-md:px-4">
           {!perms.isOwner && (
@@ -179,11 +181,11 @@ export function AgentSettingsView({
                 disabled={!perms.canEditPlace}
                 aria-label={t("agents.settings.role")}
                 onChange={(event) => setRole(event.target.value)}
-                className="h-[34px]"
+                className={controlHeight}
               />
               <Choice
                 label={t("agents.settings.reportsTo")}
-                className="h-[34px] w-full"
+                className={`${controlHeight} w-full`}
                 disabled={!perms.canEditPlace}
                 value={parentId}
                 options={
@@ -200,19 +202,23 @@ export function AgentSettingsView({
             <div className="grid grid-cols-2 gap-3 max-sm:grid-cols-1">
               <Choice
                 label={t("agents.settings.program")}
-                className="h-[34px] w-full"
+                className={`${controlHeight} w-full`}
                 disabled={!perms.canEditSetup}
                 value={program}
                 options={runnerPrograms.map((item) => ({
                   value: item.value,
-                  label: item.label,
-                  icon: <ProgramLogo program={item.value} className="size-4" />,
+                  label: (
+                    <span className="flex items-center gap-2 truncate">
+                      <ProgramLogo program={item.value} className="size-4 shrink-0" />
+                      <span className="truncate">{item.label}</span>
+                    </span>
+                  ),
                 }))}
                 onChange={setProgram}
               />
               <Choice
                 label={t("agents.settings.runner")}
-                className="h-[34px] w-full"
+                className={`${controlHeight} w-full`}
                 disabled={!perms.canEditSetup}
                 value={runnerId || "__none__"}
                 options={[
@@ -232,11 +238,11 @@ export function AgentSettingsView({
                 placeholder={t("agents.settings.model")}
                 aria-label={t("agents.settings.model")}
                 onChange={(event) => setModel(event.target.value)}
-                className="h-[34px]"
+                className={controlHeight}
               />
               <Choice
                 label={t("agents.settings.effort")}
-                className="h-[34px] w-full"
+                className={`${controlHeight} w-full`}
                 disabled={!perms.canEditSetup}
                 value={effort}
                 options={[
@@ -287,7 +293,7 @@ export function AgentSettingsView({
               <FormRow label={t("agents.settings.worksFor")}>
                 <Choice
                   label={t("agents.settings.worksFor")}
-                  className="h-[34px] w-full"
+                  className={`${controlHeight} w-full`}
                   disabled={!perms.canEditSetup}
                   value={worksFor}
                   options={[
@@ -301,61 +307,76 @@ export function AgentSettingsView({
 
               <FormRow label={t("agents.settings.limits")}>
                 <div className="grid gap-2">
-                  <div className="grid grid-cols-3 gap-3 max-sm:grid-cols-1">
-                    <Choice
-                      label={t("agents.settings.limits")}
-                      className="h-[34px] w-full"
-                      disabled={!perms.canEditSetup}
-                      value={atOnce}
-                      options={[1, 2, 3, 4, 8].map((n) => ({
-                        value: String(n),
-                        label: t("agents.settings.atOnce", { count: n }),
-                      }))}
-                      onChange={setAtOnce}
-                    />
-                    <Choice
-                      label={t("agents.settings.limits")}
-                      className="h-[34px] w-full"
-                      disabled={!perms.canEditSetup}
-                      value={maxMinutes}
-                      options={[30, 60, 120, 240, 480].map((n) => ({
-                        value: String(n),
-                        label: t("agents.settings.maxMinutes", { count: n }),
-                      }))}
-                      onChange={setMaxMinutes}
-                    />
-                    <Input
-                      type="number"
-                      min={0}
-                      value={maxDayTokens}
-                      disabled={!perms.canEditSetup}
-                      aria-label={t("agents.settings.maxDayTokens")}
-                      onChange={(event) => setMaxDayTokens(event.target.value)}
-                      className="h-[34px] tabular-nums"
-                    />
-                  </div>
-                  <div className="flex flex-wrap items-center justify-between gap-2 text-muted-foreground text-xs tabular-nums">
-                    <label htmlFor={`${idPrefix}-max-job`} className="flex items-center gap-2">
-                      <span>{t("agents.settings.maxJobTokens")}</span>
+                  <div className="grid grid-cols-2 gap-x-3 gap-y-2.5 max-sm:grid-cols-1">
+                    <label htmlFor={`${idPrefix}-at-once`} className="grid gap-1">
+                      <span className="text-muted-foreground text-xs">
+                        {t("agents.settings.atOnceLabel")}
+                      </span>
+                      <Choice
+                        id={`${idPrefix}-at-once`}
+                        className={`${controlHeight} w-full`}
+                        disabled={!perms.canEditSetup}
+                        value={atOnce}
+                        options={[1, 2, 3, 4, 8].map((n) => ({
+                          value: String(n),
+                          label: t("agents.settings.atOnce", { count: n }),
+                        }))}
+                        onChange={setAtOnce}
+                      />
+                    </label>
+                    <label htmlFor={`${idPrefix}-max-min`} className="grid gap-1">
+                      <span className="text-muted-foreground text-xs">
+                        {t("agents.settings.maxMinutesLabel")}
+                      </span>
+                      <Choice
+                        id={`${idPrefix}-max-min`}
+                        className={`${controlHeight} w-full`}
+                        disabled={!perms.canEditSetup}
+                        value={maxMinutes}
+                        options={[30, 60, 120, 240, 480].map((n) => ({
+                          value: String(n),
+                          label: t("agents.settings.maxMinutes", { count: n }),
+                        }))}
+                        onChange={setMaxMinutes}
+                      />
+                    </label>
+                    <label htmlFor={`${idPrefix}-max-day`} className="grid gap-1">
+                      <span className="text-muted-foreground text-xs">
+                        {t("agents.settings.maxDayTokens")}
+                      </span>
+                      <Input
+                        id={`${idPrefix}-max-day`}
+                        inputMode="numeric"
+                        value={maxDayTokens}
+                        disabled={!perms.canEditSetup}
+                        onChange={(event) => setMaxDayTokens(event.target.value)}
+                        onBlur={() => setMaxDayTokens(formatGroupedInt(maxDayTokens))}
+                        className={`${controlHeight} tabular-nums`}
+                      />
+                    </label>
+                    <label htmlFor={`${idPrefix}-max-job`} className="grid gap-1">
+                      <span className="text-muted-foreground text-xs">
+                        {t("agents.settings.maxJobTokens")}
+                      </span>
                       <Input
                         id={`${idPrefix}-max-job`}
-                        type="number"
-                        min={0}
+                        inputMode="numeric"
                         value={maxJobTokens}
                         disabled={!perms.canEditSetup}
                         onChange={(event) => setMaxJobTokens(event.target.value)}
-                        className="h-7 w-28 text-xs tabular-nums"
+                        onBlur={() => setMaxJobTokens(formatGroupedInt(maxJobTokens))}
+                        className={`${controlHeight} tabular-nums`}
                       />
                     </label>
-                    {setupQuery.data && setupQuery.data.max_day_tokens > 0 && (
-                      <span>
-                        {t("agents.settings.dayUsed", {
-                          used: formatCompact(setupQuery.data.day_tokens_used),
-                          limit: formatCompact(setupQuery.data.max_day_tokens),
-                        })}
-                      </span>
-                    )}
                   </div>
+                  {setupQuery.data && setupQuery.data.max_day_tokens > 0 && (
+                    <p className="text-muted-foreground text-xs tabular-nums">
+                      {t("agents.settings.dayUsed", {
+                        used: formatCompact(setupQuery.data.day_tokens_used),
+                        limit: formatCompact(setupQuery.data.max_day_tokens),
+                      })}
+                    </p>
+                  )}
                 </div>
               </FormRow>
 
@@ -367,7 +388,7 @@ export function AgentSettingsView({
                     placeholder={t("agents.settings.gitName")}
                     aria-label={t("agents.settings.gitName")}
                     onChange={(event) => setGitName(event.target.value)}
-                    className="h-[34px]"
+                    className={controlHeight}
                   />
                   <Input
                     value={gitEmail}
@@ -375,7 +396,7 @@ export function AgentSettingsView({
                     placeholder={t("agents.settings.gitEmail")}
                     aria-label={t("agents.settings.gitEmail")}
                     onChange={(event) => setGitEmail(event.target.value)}
-                    className="h-[34px]"
+                    className={controlHeight}
                   />
                 </div>
               </FormRow>
@@ -405,8 +426,8 @@ export function AgentSettingsView({
       </ScrollArea>
 
       {/* Fixed bottom bar matching D-settings-dark.png / D-settings-light.png */}
-      <footer className="flex h-16 shrink-0 items-center justify-center border-t px-6 max-md:px-4">
-        <div className="flex w-full max-w-[680px] items-center gap-2">
+      <footer className="flex h-16 shrink-0 items-center border-t">
+        <div className="mx-auto flex w-full max-w-[680px] items-center gap-2 px-6 max-md:px-4">
           {perms.canRemove && (
             <Button
               type="button"

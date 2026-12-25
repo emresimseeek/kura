@@ -12,6 +12,7 @@ import { keys } from "./keys";
 import type {
   AcceptedProposal,
   AcceptProposalInput,
+  AgentBuild,
   AgentJob,
   AgentProposal,
   AgentSetup,
@@ -27,6 +28,7 @@ import type {
   BrainView,
   IssueDetail,
   JobStep,
+  ProjectEnvVar,
   ProjectTalk,
   Runner,
   RunnerInput,
@@ -162,6 +164,83 @@ export function useDeleteRunner() {
       );
       void queryClient.invalidateQueries({ queryKey: keys.runners });
     },
+  });
+}
+
+// Builds and dummy environment
+
+export function runnerBuildsQuery(runnerId: string) {
+  return queryOptions({
+    queryKey: keys.runnerBuilds(runnerId),
+    queryFn: ({ signal }) =>
+      api.get<AgentBuild[]>(`/runners/${runnerId}/builds`, undefined, signal),
+  });
+}
+
+export function useRunnerBuilds(runnerId: string | undefined, enabled = true) {
+  return useQuery({ ...runnerBuildsQuery(runnerId ?? ""), enabled: Boolean(runnerId) && enabled });
+}
+
+export function projectBuildsQuery(projectId: string) {
+  return queryOptions({
+    queryKey: keys.projectBuilds(projectId),
+    queryFn: ({ signal }) =>
+      api.get<AgentBuild[]>(`/projects/${projectId}/builds`, undefined, signal),
+  });
+}
+
+export function useProjectBuilds(projectId: string | undefined, enabled = true) {
+  return useQuery({
+    ...projectBuildsQuery(projectId ?? ""),
+    enabled: Boolean(projectId) && enabled,
+  });
+}
+
+export function projectEnvQuery(projectId: string) {
+  return queryOptions({
+    queryKey: keys.projectEnv(projectId),
+    queryFn: ({ signal }) =>
+      api.get<ProjectEnvVar[]>(`/projects/${projectId}/env`, undefined, signal),
+  });
+}
+
+export function useProjectEnv(projectId: string | undefined, enabled = true) {
+  return useQuery({
+    ...projectEnvQuery(projectId ?? ""),
+    enabled: Boolean(projectId) && enabled,
+  });
+}
+
+export function useSetProjectEnv(projectId: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ name, value }: { name: string; value: string }) =>
+      api.put<ProjectEnvVar>(`/projects/${projectId}/env/${encodeURIComponent(name)}`, { value }),
+    onSuccess: (saved) => {
+      queryClient.setQueryData<ProjectEnvVar[]>(keys.projectEnv(projectId), (old) => {
+        if (!old) return [saved];
+        const idx = old.findIndex((item) => item.name === saved.name);
+        if (idx === -1) return [...old, saved].sort((a, b) => a.name.localeCompare(b.name));
+        const next = old.slice();
+        next[idx] = saved;
+        return next;
+      });
+    },
+    meta: { silent: true },
+  });
+}
+
+export function useDeleteProjectEnv(projectId: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (name: string) =>
+      api.delete<void>(`/projects/${projectId}/env/${encodeURIComponent(name)}`),
+    onSuccess: (_data, name) => {
+      queryClient.setQueryData<ProjectEnvVar[]>(keys.projectEnv(projectId), (old) =>
+        old ? old.filter((item) => item.name !== name) : old,
+      );
+    },
+    meta: { silent: true },
   });
 }
 

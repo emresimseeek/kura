@@ -23,6 +23,7 @@ const gitTitles: Record<string, MessageKey> = {
   "git.expired": "planning.inbox.gitExpired",
   "git.no_access": "planning.inbox.gitNoAccess",
   "git.paused": "planning.inbox.gitPaused",
+  "git.events": "planning.inbox.gitEvents",
 };
 
 /** The notice about a GitHub account, or undefined for one about backups. */
@@ -46,12 +47,16 @@ export function noticeText(details: BackupNotice | GitNotice | VersionNotice): s
   if ("version" in details) {
     return t("planning.inbox.versionOut", { version: details.version });
   }
-  const { name, workspace, expires_at: end } = details;
+  const { name, workspace, expires_at: end, missing_events: missingEvents } = details;
   const when =
     end &&
     end > Date.now() &&
     t("planning.inbox.gitEnds", { date: formatDay(toDay(new Date(end))) });
-  return [name, when, workspace].filter(Boolean).join(" · ");
+  const events =
+    missingEvents &&
+    missingEvents.length > 0 &&
+    t("planning.inbox.gitMissingEvents", { events: missingEvents.join(", ") });
+  return [name, events, when, workspace].filter(Boolean).join(" · ");
 }
 
 /** What is wrong with the nightly backups of a place, if anything, and which place it is. */

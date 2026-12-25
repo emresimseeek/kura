@@ -43,6 +43,7 @@ export function TalkView({
 }: TalkViewProps) {
   const [draft, setDraft] = useState("");
   const scrollRef = useRef<HTMLDivElement>(null);
+  const contentRef = useRef<HTMLDivElement>(null);
   const messages = useTalkMessages(projectId, node.agent_id);
   const post = usePostTalkMessage(projectId, node.agent_id);
   const sendToJob = useMessageJob();
@@ -53,14 +54,47 @@ export function TalkView({
     return pages.flat().slice().reverse();
   }, [messages.data]);
 
+  const stickToBottomRef = useRef(true);
   const scrolledNodeRef = useRef<string | null>(null);
+
   useEffect(() => {
-    if (messages.isPending) return;
-    if (scrolledNodeRef.current === node.id) return;
+    if (scrolledNodeRef.current !== node.id) {
+      stickToBottomRef.current = true;
+      scrolledNodeRef.current = null;
+    }
     const el = scrollRef.current;
     if (!el) return;
-    scrolledNodeRef.current = node.id;
-    el.scrollTop = el.scrollHeight;
+    const onScroll = () => {
+      const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
+      stickToBottomRef.current = distance <= 48;
+    };
+    el.addEventListener("scroll", onScroll, { passive: true });
+    return () => el.removeEventListener("scroll", onScroll);
+  }, [node.id]);
+
+  // Keep pinned to the end when messages, job cards, or proposals load late unless scrolled up.
+  useEffect(() => {
+    const el = scrollRef.current;
+    const content = contentRef.current;
+    if (!el || !content || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => {
+      if (stickToBottomRef.current) el.scrollTop = el.scrollHeight;
+    });
+    observer.observe(content);
+    return () => observer.disconnect();
+  }, []);
+
+  useEffect(() => {
+    if (messages.isPending) return;
+    const el = scrollRef.current;
+    if (!el) return;
+    if (scrolledNodeRef.current !== node.id) {
+      scrolledNodeRef.current = node.id;
+      stickToBottomRef.current = true;
+      el.scrollTop = el.scrollHeight;
+      return;
+    }
+    if (stickToBottomRef.current) el.scrollTop = el.scrollHeight;
   }, [messages.isPending, node.id]);
 
   const activeJob =
@@ -84,7 +118,10 @@ export function TalkView({
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <ScrollArea ref={scrollRef}>
-        <div className="mx-auto flex w-full max-w-[640px] flex-col gap-[22px] px-6 py-5 text-[15px] leading-6 max-md:px-4">
+        <div
+          ref={contentRef}
+          className="mx-auto flex w-full max-w-[640px] flex-col gap-[22px] px-6 py-5 text-[15px] leading-6 max-md:px-4"
+        >
           {messages.hasNextPage && (
             <div className="flex justify-center">
               <Button
