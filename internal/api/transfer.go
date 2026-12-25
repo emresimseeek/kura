@@ -108,7 +108,31 @@ type publicIssuesInput struct {
 
 func registerTransfer(r *router) {
 	raw(r, "GET", "/projects/{id}/export", "Export a project", func(w http.ResponseWriter, req *http.Request, a service.Actor) error {
-		d, err := r.s.ExportProject(req.Context(), a, req.PathValue("id"), req.URL.Query().Get("format"))
+		format := req.URL.Query().Get("format")
+		if format == "json" || format == "csv" {
+			ef, err := r.s.ExportProjectFile(req.Context(), a, req.PathValue("id"), format, acceptsGzip(req))
+			if err != nil {
+				return err
+			}
+			defer ef.File.Close()
+			h := w.Header()
+			h.Set("Content-Type", ef.Type)
+			h.Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": ef.Name}))
+			h.Set("Vary", "Accept-Encoding")
+			h.Set("Content-Length", strconv.FormatInt(ef.Size, 10))
+			if ef.Encoding != "" {
+				h.Set("Content-Encoding", ef.Encoding)
+			}
+			if req.Method == http.MethodHead {
+				w.WriteHeader(http.StatusOK)
+				return nil
+			}
+			if _, err := io.Copy(w, ef.File.File); err != nil {
+				r.s.Log.Error("download failed", "name", ef.Name, "err", err)
+			}
+			return nil
+		}
+		d, err := r.s.ExportProject(req.Context(), a, req.PathValue("id"), format)
 		if err != nil {
 			return err
 		}

@@ -3,10 +3,17 @@
 package api
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
+	"errors"
+	"io"
 	"io/fs"
+	"mime"
 	"net/http"
+	"path"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -14,6 +21,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/danielgtaylor/huma/v2/adapters/humago"
 	"github.com/klauspost/compress/gzhttp"
+	kpgzip "github.com/klauspost/compress/gzip"
 
 	"github.com/emresimseeek/kura/internal/service"
 )
@@ -122,11 +130,22 @@ func (srv *Server) openAPI() http.HandlerFunc {
 	}
 }
 
+const jsonGzipLevel = kpgzip.BestSpeed
+
+func isExport(path string) bool {
+	return strings.HasPrefix(path, prefix+"/projects/") && strings.HasSuffix(path, "/export")
+}
+
 func compressed(next http.Handler) http.Handler {
-	zipped := gzhttp.GzipHandler(next)
+	wrap, err := gzhttp.NewWrapper(gzhttp.CompressionLevel(jsonGzipLevel))
+	if err != nil {
+		panic(err)
+	}
+	zipped := wrap(next)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Messages are answered before their work is done, and compressing holds an answer back.
-		if r.URL.Path == prefix+"/live" || isGitMessage(r.URL.Path) {
+		// Project exports are already prepared on disk (optionally gzipped) with Content-Length set.
+		if r.URL.Path == prefix+"/live" || isGitMessage(r.URL.Path) || isExport(r.URL.Path) {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -202,11 +221,124 @@ var buildName = regexp.MustCompile(`<meta name="app-build" content="(\w+)"`)
 // buildOf returns the name that the web build wrote into index.html. An open
 // page compares it with its own to notice that the server has another one.
 func buildOf(app fs.FS) string {
-	index, _ := fs.ReadFile(app, "index.html")
+	index, err := fs.ReadFile(app, "index.html")
+	if errors.Is(err, fs.ErrNotExist) {
+		if gz, gzErr := fs.ReadFile(app, "index.html.gz"); gzErr == nil {
+			index, _ = gunzipBytes(gz)
+		}
+	}
 	if found := buildName.FindSubmatch(index); found != nil {
 		return string(found[1])
 	}
 	return ""
+}
+
+var gzipReaders = sync.Pool{New: func() any { return new(gzip.Reader) }}
+
+func gunzipBytes(gz []byte) ([]byte, error) {
+	gr := gzipReaders.Get().(*gzip.Reader)
+	defer gzipReaders.Put(gr)
+	if err := gr.Reset(bytes.NewReader(gz)); err != nil {
+		return nil, err
+	}
+	raw, err := io.ReadAll(gr)
+	closeErr := gr.Close()
+	if err != nil {
+		return nil, err
+	}
+	return raw, closeErr
+}
+
+// acceptsGzip reports whether the request accepts gzip encoding with q > 0.
+func acceptsGzip(r *http.Request) bool {
+	wildcard := false
+	for _, header := range r.Header.Values("Accept-Encoding") {
+		for part := range strings.SplitSeq(header, ",") {
+			name, params, _ := strings.Cut(part, ";")
+			enc := strings.ToLower(strings.TrimSpace(name))
+			if enc != "gzip" && enc != "*" {
+				continue
+			}
+			q := 1.0
+			for param := range strings.SplitSeq(params, ";") {
+				k, v, ok := strings.Cut(param, "=")
+				if ok && strings.EqualFold(strings.TrimSpace(k), "q") {
+					if parsed, err := strconv.ParseFloat(strings.TrimSpace(v), 64); err == nil {
+						q = parsed
+					} else {
+						q = 0
+					}
+				}
+			}
+			if enc == "gzip" {
+				return q > 0
+			}
+			wildcard = q > 0
+		}
+	}
+	return wildcard
+}
+
+func contentTypeOf(name string) string {
+	ext := strings.ToLower(path.Ext(name))
+	switch ext {
+	case ".html":
+		return "text/html; charset=utf-8"
+	case ".js", ".mjs":
+		return "text/javascript; charset=utf-8"
+	case ".css":
+		return "text/css; charset=utf-8"
+	case ".svg":
+		return "image/svg+xml"
+	case ".json":
+		return "application/json"
+	case ".webmanifest":
+		return "application/manifest+json"
+	case ".wasm":
+		return "application/wasm"
+	case ".ico":
+		return "image/x-icon"
+	case ".xml":
+		return "application/xml"
+	case ".txt":
+		return "text/plain; charset=utf-8"
+	}
+	return mime.TypeByExtension(ext)
+}
+
+func servePrecompressed(w http.ResponseWriter, r *http.Request, name, contentType string, gz []byte) {
+	h := w.Header()
+	h.Set("Vary", "Accept-Encoding")
+	if contentType != "" {
+		h.Set("Content-Type", contentType)
+	}
+	if acceptsGzip(r) && r.Header.Get("Range") == "" {
+		h.Set("Content-Encoding", "gzip")
+		h.Set("Content-Length", strconv.Itoa(len(gz)))
+		if r.Method == http.MethodHead {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		_, _ = w.Write(gz)
+		return
+	}
+	plain, err := gunzipBytes(gz)
+	if err != nil {
+		http.Error(w, "Invalid compressed asset", http.StatusInternalServerError)
+		return
+	}
+	if contentType == "" {
+		h.Set("Content-Type", http.DetectContentType(plain))
+	}
+	http.ServeContent(w, r, name, time.Time{}, bytes.NewReader(plain))
+}
+
+func cacheControlOf(name string) string {
+	if strings.HasPrefix(name, "assets/") {
+		// The build puts a content hash into these names.
+		return "public, max-age=31536000, immutable"
+	}
+	return "no-cache"
 }
 
 func webApp(app fs.FS) http.Handler {
@@ -217,26 +349,37 @@ func webApp(app fs.FS) http.Handler {
 			return
 		}
 		name := strings.TrimPrefix(r.URL.Path, "/")
-		if info, err := fs.Stat(app, name); err == nil && !info.IsDir() && name != "index.html" && name != ".gitkeep" {
-			w.Header().Set("Cache-Control", "no-cache")
-			if strings.HasPrefix(name, "assets/") {
-				// The build puts a content hash into these names.
-				w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
-			}
-			files.ServeHTTP(w, r)
+		if strings.HasSuffix(name, ".gz") {
+			http.NotFound(w, r)
 			return
+		}
+		if name != "" && name != "index.html" && name != ".gitkeep" && fs.ValidPath(name) {
+			if info, err := fs.Stat(app, name); err == nil && !info.IsDir() {
+				w.Header().Set("Cache-Control", cacheControlOf(name))
+				files.ServeHTTP(w, r)
+				return
+			}
+			if gz, err := fs.ReadFile(app, name+".gz"); err == nil {
+				w.Header().Set("Cache-Control", cacheControlOf(name))
+				servePrecompressed(w, r, name, contentTypeOf(name), gz)
+				return
+			}
 		}
 		if strings.HasPrefix(name, "assets/") {
 			http.NotFound(w, r)
 			return
 		}
-		index, err := fs.ReadFile(app, "index.html")
-		if err != nil {
-			http.Error(w, "The web app is not part of this build. Run the web build first.", http.StatusNotFound)
+		if index, err := fs.ReadFile(app, "index.html"); err == nil {
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			w.Header().Set("Cache-Control", "no-cache")
+			_, _ = w.Write(index)
 			return
 		}
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		w.Header().Set("Cache-Control", "no-cache")
-		_, _ = w.Write(index)
+		if gz, err := fs.ReadFile(app, "index.html.gz"); err == nil {
+			w.Header().Set("Cache-Control", "no-cache")
+			servePrecompressed(w, r, "index.html", "text/html; charset=utf-8", gz)
+			return
+		}
+		http.Error(w, "The web app is not part of this build. Run the web build first.", http.StatusNotFound)
 	})
 }

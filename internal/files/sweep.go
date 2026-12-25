@@ -53,3 +53,17 @@ func (s *Store) Sweep(ctx context.Context, before time.Time, used func(sha strin
 	}
 	return removed, err
 }
+
+// RemoveTemp removes leftover temporary files in the store directory. Call it
+// at startup before requests begin.
+func (s *Store) RemoveTemp() {
+	entries, err := os.ReadDir(s.dir)
+	if errors.Is(err, fs.ErrNotExist) || err != nil {
+		return
+	}
+	for _, e := range entries {
+		if e.Type().IsRegular() && strings.HasPrefix(e.Name(), tempPrefix) {
+			_ = os.Remove(filepath.Join(s.dir, e.Name()))
+		}
+	}
+}

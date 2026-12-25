@@ -556,6 +556,17 @@ const (
 	notificationVisible = subjectVisible + " OR (e.kind = 'repository.moved' AND " + levelSQL + " > 0)"
 )
 
+// sharedLevelSQL matches levelSQL when there is no project (such as a shared wiki page).
+const sharedLevelSQL = `(SELECT MIN(CASE
+	WHEN lm.user_id IS NULL THEN 0
+	WHEN lm.role IN ('owner', 'admin') THEN 3
+	WHEN lm.limited THEN 0
+	WHEN lm.role = 'viewer' THEN 1
+	ELSE 2 END)
+	FROM users la JOIN users lu ON lu.id IN (COALESCE(la.program_of, la.id), la.owner_id)
+	LEFT JOIN workspace_members lm ON lm.workspace_id = wm.workspace_id AND lm.user_id = lu.id
+	WHERE la.id = wm.user_id)`
+
 // Notifications lists the caller's inbox, newest first. What they can no longer
 // read is left out and not counted.
 func (s *Service) Notifications(ctx context.Context, a Actor, in NotificationQuery) (NotificationList, error) {
@@ -576,7 +587,35 @@ func (s *Service) Notifications(ctx context.Context, a Actor, in NotificationQue
 	if in.WorkspaceID != "" {
 		f.add("e.workspace_id = ?", in.WorkspaceID)
 	}
-	if err := q.Get(ctx, &out.Unread, `SELECT COUNT(*) `+notificationJoins+` WHERE n.read_at IS NULL AND `+f.String(), f.args...); err != nil {
+	var cf filter
+	cf.add("n.read_at IS NULL")
+	cf.add("n.user_id = ?", a.UserID)
+	if a.limited() {
+		cf.in("plvl.id", a.Projects)
+	}
+	if in.WorkspaceID != "" {
+		cf.add("e.workspace_id = ?", in.WorkspaceID)
+	}
+	countSQL := `WITH plvl AS (
+		SELECT p.id, ` + levelSQL + ` AS l
+		FROM projects p JOIN workspace_members wm ON wm.workspace_id = p.workspace_id AND wm.user_id = ?
+	), wlvl AS (
+		SELECT wm.workspace_id, ` + sharedLevelSQL + ` AS l
+		FROM workspace_members wm WHERE wm.user_id = ?
+	)
+	SELECT COUNT(*) FROM notifications n
+		JOIN events e ON e.id = n.event_id
+		JOIN wlvl ON wlvl.workspace_id = e.workspace_id
+		LEFT JOIN issues i ON i.id = e.issue_id
+		LEFT JOIN pages pg ON pg.id = e.page_id
+		LEFT JOIN spaces sp ON sp.id = pg.space_id
+		LEFT JOIN plvl ON plvl.id = CASE WHEN e.kind = 'repository.moved' THEN e.project_id ELSE COALESCE(i.project_id, sp.project_id) END
+		WHERE ` + cf.String() + ` AND (
+			(i.id IS NOT NULL AND plvl.l > 0)
+			OR (pg.id IS NOT NULL AND COALESCE(plvl.l, wlvl.l) >= CASE WHEN pg.state = 'draft' THEN 2 ELSE 1 END AND (pg.state = 'published' OR COALESCE(plvl.l, wlvl.l) >= 2))
+			OR (e.kind = 'repository.moved' AND plvl.l > 0)
+		)`
+	if err := q.Get(ctx, &out.Unread, countSQL, append([]any{a.UserID, a.UserID}, cf.args...)...); err != nil {
 		return out, err
 	}
 	// Only for administrators in a browser, like the state of the installation.
