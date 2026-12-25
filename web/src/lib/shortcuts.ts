@@ -39,6 +39,7 @@ const catalog = {
   goList: { keys: "g l", group: "go" },
   goBacklog: { keys: "g k", group: "go" },
   goCalendar: { keys: "g c", group: "go" },
+  goAgents: { keys: "g j", group: "go" },
   goTimeline: { keys: "g t", group: "go" },
   goSprints: { keys: "g s", group: "go" },
   goReleases: { keys: "g v", group: "go" },

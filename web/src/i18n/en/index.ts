@@ -1,3 +1,4 @@
+import { agents } from "./agents";
 import { auth } from "./auth";
 import { common } from "./common";
 import { editor } from "./editor";
@@ -14,6 +15,7 @@ import { wiki } from "./wiki";
 
 export const en = {
   common,
+  agents,
   auth,
   settings,
   editor,

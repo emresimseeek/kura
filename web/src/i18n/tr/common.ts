@@ -131,6 +131,7 @@ export const common: Translation<typeof english> = {
   "nav.list": "Liste",
   "nav.backlog": "Backlog",
   "nav.calendar": "Takvim",
+  "nav.agents": "Agent'lar",
   "nav.timeline": "Zaman çizelgesi",
   "nav.sprints": "Sprint'ler",
   "nav.reports": "Raporlar",

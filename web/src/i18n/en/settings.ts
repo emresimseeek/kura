@@ -12,6 +12,7 @@ export const settings = {
   "page.notifications": "Notifications",
   "page.security": "Security",
   "page.apiKeys": "API keys",
+  "page.runners": "Runners",
   "page.general": "General",
   "page.members": "Members",
   "page.agents": "Agents",

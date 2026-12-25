@@ -33,6 +33,7 @@ export const shortcuts = {
   goList: "List",
   goBacklog: "Backlog",
   goCalendar: "Calendar",
+  goAgents: "Agents",
   goTimeline: "Timeline",
   goSprints: "Sprints",
   goReleases: "Releases",
