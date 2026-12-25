@@ -595,7 +595,7 @@ func TestMarkNotificationsRead(t *testing.T) {
 	w.callers[member].issue(t, p, obj{"assignee_id": w.admin.id})
 	_ = t1
 	_ = t2
-	const notifShape = "{unread: int, items: {id, event: Event, actor: Person|null, title, key?, read_at, created_at, note?, status_id?}[]}"
+	notifShape := answerOf("GET /me/notifications")
 	otherID := str(objects(twoWrite.object(t, "GET", "/me/notifications", nil, notifShape)["items"])[0], "id")
 	adminID := str(objects(w.admin.object(t, "GET", "/me/notifications", nil, notifShape)["items"])[0], "id")
 

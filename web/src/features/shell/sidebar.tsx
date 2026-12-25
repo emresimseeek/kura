@@ -3,7 +3,7 @@ import { Plus, SquarePen, Trash2 } from "lucide-react";
 import { useState } from "react";
 import { useWorkspaceAccess } from "@/api/members";
 import { useNeedsYouCount } from "@/api/needs-you";
-import { useUnreadCount } from "@/api/notifications";
+import { useUnreadHereCount } from "@/api/notifications";
 import { useProjects } from "@/api/projects";
 import { ErrorState } from "@/components/error-state";
 import { IconButton } from "@/components/icon-button";
@@ -34,7 +34,7 @@ export function Sidebar({ onSearch, onNewIssue }: SidebarProps) {
   const workspace = useWorkspace();
   const access = useWorkspaceAccess(workspace);
   const params = { slug: workspace.slug };
-  const unread = useUnreadCount();
+  const unread = useUnreadHereCount(workspace.id);
   const waiting = useNeedsYouCount(workspace.id);
   const isPinOpen = useIsPinOpen();
 
