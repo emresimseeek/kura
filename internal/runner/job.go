@@ -553,6 +553,7 @@ func (j *runningJob) run() {
 	}
 
 	j.updateWorktreeRecord(true)
+	j.touchSessionDir()
 
 	endReq.Detail = j.redactor.Scrub(singleLine(endReq.Detail, 300))
 	j.stateMu.Lock()
@@ -676,20 +677,32 @@ func (j *runningJob) execute(jobDir string) (EndRequest, bool) {
 		}
 	}
 
+	var buildReadWrite, buildReadOnly []string
+	if buildReg != nil {
+		buildReadWrite = append(buildReadWrite, buildReg.sockPath)
+	}
+	if buildMCP != nil && buildMCP.Command != "" {
+		buildReadOnly = append(buildReadOnly, buildMCP.Command)
+	}
+
 	spec := program.Spec{
-		Dir:          workDir,
-		JobDir:       jobDir,
-		Model:        j.job.Model,
-		Effort:       j.job.Effort,
-		Resume:       resumeID,
-		Instructions: j.job.Instructions,
-		Prompt:       prompt,
-		MCPURL:       j.job.MCPURL,
-		Key:          j.job.Key,
-		Internet:     internet,
-		MCPServers:   mcpServers,
-		BuildMCP:     buildMCP,
-		Env:          gitIdentityEnv(j.job.Agent),
+		Dir:            workDir,
+		JobDir:         jobDir,
+		RunnerDir:      j.runner.opts.Dir,
+		ProjectID:      program.SessionProjectID(j.job.Project.ID, j.job.Project.Key),
+		ReadOnlyFiles:  buildReadOnly,
+		ReadWriteFiles: buildReadWrite,
+		Model:          j.job.Model,
+		Effort:         j.job.Effort,
+		Resume:         resumeID,
+		Instructions:   j.job.Instructions,
+		Prompt:         prompt,
+		MCPURL:         j.job.MCPURL,
+		Key:            j.job.Key,
+		Internet:       internet,
+		MCPServers:     mcpServers,
+		BuildMCP:       buildMCP,
+		Env:            gitIdentityEnv(j.job.Agent),
 	}
 
 	var sessionFullRetried bool
@@ -2020,6 +2033,19 @@ func (j *runningJob) flushOnce(ctx context.Context) error {
 		j.stateMu.Unlock()
 	}
 	return nil
+}
+
+func (j *runningJob) touchSessionDir() {
+	projID := program.SessionProjectID(j.job.Project.ID, j.job.Project.Key)
+	slug := program.ProgramSlug(j.job.Program)
+	if projID == "" || slug == "" {
+		return
+	}
+	dir := filepath.Join(j.runner.stateDir, "sessions", projID, slug)
+	if st, err := os.Stat(dir); err == nil && st.IsDir() {
+		now := j.runner.now()
+		_ = os.Chtimes(dir, now, now)
+	}
 }
 
 func (j *runningJob) updateWorktreeRecord(finished bool) {

@@ -1282,11 +1282,12 @@ func (r *Runner) checkPrograms(ctx context.Context) {
 
 	next := make(map[string]program.Status, len(r.programs))
 	sandbox := program.CheckSandbox(ctx)
+	checkCtx := program.WithWallProbe(program.WithWallRunnerDir(ctx, r.opts.Dir), sandbox)
 	for name, prog := range r.programs {
 		if ctx.Err() != nil {
 			return
 		}
-		st, err := prog.Check(ctx)
+		st, err := prog.Check(checkCtx)
 		if err != nil {
 			st = program.Status{Detail: singleLine(err.Error(), 200)}
 		} else {
@@ -1863,6 +1864,8 @@ func (r *Runner) cleanupWorktreesTo(ctx context.Context, forceLimit bool, limitB
 		r.diskCheckedAt.Store(r.now().UnixMilli())
 	}
 
+	r.cleanupSessions(ctx, cutoff, &size, limitBytes)
+
 	if changed {
 		r.wtMu.Lock()
 		err := saveWorktrees(r.stateDir, r.worktrees)
@@ -1871,6 +1874,112 @@ func (r *Runner) cleanupWorktreesTo(ctx context.Context, forceLimit bool, limitB
 			r.log.Warn("could not save worktree index", "err", err)
 		}
 	}
+}
+
+// cleanupSessions removes per-project program session folders under state/sessions
+// older than the worktree age limit, and oldest inactive ones when still over limitBytes.
+func (r *Runner) cleanupSessions(ctx context.Context, cutoffMS int64, size *int64, limitBytes int64) {
+	root := filepath.Join(r.stateDir, "sessions")
+	projEntries, err := os.ReadDir(root)
+	if err != nil {
+		return
+	}
+	activeProjects := map[string]bool{}
+	r.mu.Lock()
+	for _, rj := range r.active {
+		if pid := program.SessionProjectID(rj.job.Project.ID, rj.job.Project.Key); pid != "" {
+			activeProjects[pid] = true
+		}
+	}
+	r.mu.Unlock()
+
+	type sessCandidate struct {
+		path      string
+		projPath  string
+		newestMS  int64
+		sizeBytes int64
+	}
+	var remaining []sessCandidate
+	freedAny := false
+	for _, pe := range projEntries {
+		if ctx.Err() != nil {
+			return
+		}
+		if !pe.IsDir() || activeProjects[pe.Name()] {
+			continue
+		}
+		projPath := filepath.Join(root, pe.Name())
+		progEntries, err := os.ReadDir(projPath)
+		if err != nil {
+			continue
+		}
+		for _, pge := range progEntries {
+			if !pge.IsDir() {
+				continue
+			}
+			pPath := filepath.Join(projPath, pge.Name())
+			newestMS, bytes := dirNewestMtimeAndSize(pPath)
+			if newestMS > 0 && newestMS <= cutoffMS {
+				if os.RemoveAll(pPath) == nil {
+					if size != nil && *size >= 0 {
+						*size = max(0, *size-bytes)
+					}
+					freedAny = true
+				}
+				continue
+			}
+			remaining = append(remaining, sessCandidate{
+				path:      pPath,
+				projPath:  projPath,
+				newestMS:  newestMS,
+				sizeBytes: bytes,
+			})
+		}
+		_ = os.Remove(projPath) // Removes project dir only if now empty.
+	}
+
+	if size != nil && limitBytes > 0 && *size >= limitBytes {
+		sort.Slice(remaining, func(i, j int) bool {
+			return remaining[i].newestMS < remaining[j].newestMS
+		})
+		for _, c := range remaining {
+			if *size < limitBytes || ctx.Err() != nil {
+				break
+			}
+			if os.RemoveAll(c.path) == nil {
+				*size = max(0, *size-c.sizeBytes)
+				freedAny = true
+				_ = os.Remove(c.projPath)
+			}
+		}
+	}
+	if freedAny && size != nil {
+		r.diskUsedBytes.Store(max(0, *size))
+		r.diskCheckedAt.Store(r.now().UnixMilli())
+	}
+}
+
+func dirNewestMtimeAndSize(root string) (newestMS, totalBytes int64) {
+	if st, err := os.Lstat(root); err == nil {
+		newestMS = st.ModTime().UnixMilli()
+	}
+	_ = filepath.WalkDir(root, func(_ string, d os.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		info, err := d.Info()
+		if err != nil {
+			return nil
+		}
+		if ms := info.ModTime().UnixMilli(); ms > newestMS {
+			newestMS = ms
+		}
+		if info.Mode().IsRegular() {
+			totalBytes += info.Size()
+		}
+		return nil
+	})
+	return newestMS, totalBytes
 }
 
 func (r *Runner) now() time.Time {

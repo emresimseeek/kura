@@ -151,9 +151,10 @@ func Inspect(ctx context.Context, dir string, programs map[string]program.Progra
 	}
 	sort.Strings(names)
 	sandbox := program.CheckSandbox(ctx)
+	checkCtx := program.WithWallProbe(program.WithWallRunnerDir(ctx, dir), sandbox)
 	for _, name := range names {
 		pr := ProgramReport{Name: name}
-		st, err := programs[name].Check(ctx)
+		st, err := programs[name].Check(checkCtx)
 		if err != nil {
 			pr.Err = singleLine(err.Error(), 200)
 		} else {

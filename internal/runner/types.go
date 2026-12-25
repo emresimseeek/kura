@@ -197,6 +197,7 @@ type JobIssue struct {
 
 // JobProject describes project settings relevant to a job.
 type JobProject struct {
+	ID           string            `json:"id,omitempty"`
 	Key          string            `json:"key"`
 	Rights       string            `json:"rights"`
 	Build        bool              `json:"build"`
