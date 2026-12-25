@@ -2323,7 +2323,10 @@ func (m *Manager) checkUnpushedLocked(ctx context.Context, repoPath, repoName, i
 		}
 		return false, "", nil
 	}
-	if baseOID != "" && headOID != baseOID {
+	if baseOID == "" {
+		return true, "unknown remote and base commit", nil
+	}
+	if headOID != baseOID {
 		return true, "unpushed commits", nil
 	}
 	return false, "", nil
