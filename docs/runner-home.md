@@ -47,6 +47,9 @@ Kura never reads, copies, or uploads your sign-in files.
 - **Antigravity**: `agy login --no-browser` (or `agy login`)
 - **OpenCode**: `opencode auth login`
 
+No restart is needed after signing in.
+A running runner notices the new sign-in within a few seconds, and you can also select **Check again** on the **Runners** page in Kura (which shows when it last checked).
+
 ## 4. Start with the computer
 
 Run `kura runner autostart on` to register the runner for your user account, show the exact definition written, and start it:

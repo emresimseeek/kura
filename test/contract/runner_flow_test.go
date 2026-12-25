@@ -17,6 +17,7 @@ func TestRunnersAndBrain(t *testing.T) {
 		{"GET", "/runners", nil},
 		{"PATCH", "/runners/" + unknownID, obj{"name": "box"}},
 		{"POST", "/runners/" + unknownID + "/clean", nil},
+		{"POST", "/runners/" + unknownID + "/check", nil},
 		{"DELETE", "/runners/" + unknownID, nil},
 		{"GET", "/me/mcp-servers", nil},
 		{"POST", "/me/mcp-servers", obj{"name": "docs", "url": "https://example.com/mcp"}},
@@ -86,4 +87,110 @@ func TestRunnersAndBrain(t *testing.T) {
 		nobody.send(t, r.method, r.path, r.body).refused(t, 401, "unauthenticated")
 	}
 	nobody.send(t, "POST", "/runner/pair", obj{"code": "made-up", "name": "box"}).refused(t, 410, "expired")
+}
+
+// TestRunnerProgramCheckFlow checks POST /runners/{id}/check authorization,
+// offline refusal, cooldown, one-shot delivery, and programs_checked_at reporting.
+func TestRunnerProgramCheckFlow(t *testing.T) {
+	t.Parallel()
+	w := getWorld(t)
+	owner := w.callers[member]
+	other := w.callers[admin]
+	key := w.callers[adminKey]
+
+	code := owner.object(t, "POST", "/runners/code", nil, answerOf("POST /runners/code"))
+	paired := w.callers[signedOut].object(t, "POST", "/runner/pair", obj{
+		"code":     str(code, "code"),
+		"name":     "CheckBox-" + str(code, "code"),
+		"platform": "linux/amd64",
+		"version":  "2.2.1",
+	}, answerOf("POST /runner/pair"))
+	runnerID := str(paired, "runner", "id")
+	runnerToken := str(paired, "token")
+	runnerClient := &client{srv: w.srv, name: "runner", token: runnerToken, ip: "10.99.99.1"}
+
+	// Another person, an API key, and an offline runner are refused.
+	other.send(t, "POST", "/runners/"+runnerID+"/check", nil).refused(t, 404, "not_found")
+	key.send(t, "POST", "/runners/"+runnerID+"/check", nil).refused(t, 403, "session_required")
+	owner.send(t, "POST", "/runners/"+runnerID+"/check", nil).refused(t, 409, "wrong_state")
+
+	// Start a poll omitting programs_checked_at (older runner format).
+	pollDone := make(chan *response, 1)
+	go func() {
+		pollDone <- runnerClient.send(t, "POST", "/runner/poll", obj{"instance": "chk-i1", "free": 1, "build_ready": false})
+	}()
+	var online bool
+	var lastList []obj
+	for range 400 {
+		select {
+		case early := <-pollDone:
+			t.Fatalf("poll returned early before check request: %s\nserver log:\n%s", early, w.srv.log.tail(20))
+		default:
+		}
+		lastList = owner.list(t, "/runners", "Runner[]")
+		for _, item := range lastList {
+			if str(item, "id") == runnerID && item["online"] == true {
+				online = true
+				if _, exists := item["programs_checked_at"]; exists {
+					t.Fatalf("expected programs_checked_at omitted before first report, got %v", item["programs_checked_at"])
+				}
+			}
+		}
+		if online {
+			break
+		}
+	}
+	if !online {
+		t.Fatalf("runner %s did not become online after starting poll; list=%v\nserver log:\n%s", runnerID, lastList, w.srv.log.tail(20))
+	}
+
+	// Owner requests a program check; it wakes the waiting poll immediately and refuses cooldown repeats.
+	checked := owner.object(t, "POST", "/runners/"+runnerID+"/check", nil, "Runner")
+	reqID := str(checked, "check_request_id")
+	if reqID == "" {
+		t.Fatalf("expected check_request_id in response, got %v", checked)
+	}
+	owner.send(t, "POST", "/runners/"+runnerID+"/check", nil).refused(t, 429, "rate_limited")
+
+	p1Resp := <-pollDone
+	p1Resp.want(t, 200)
+	p1, _ := p1Resp.decode(t, answerOf("POST /runner/poll")).(obj)
+	if p1["check_programs"] != true || str(p1, "check_request_id") != reqID {
+		t.Fatalf("expected check_programs=true and matching id on woken poll, got %v", p1)
+	}
+
+	// Second poll clears check_programs and stores programs_checked_at even with no program changes.
+	const checkedAt int64 = 1_760_000_000_000
+	poll2Done := make(chan *response, 1)
+	go func() {
+		poll2Done <- runnerClient.send(t, "POST", "/runner/poll", obj{
+			"instance":            "chk-i1",
+			"free":                1,
+			"build_ready":         false,
+			"programs_checked_at": checkedAt,
+		})
+	}()
+	// Wait until programs_checked_at is persisted, then wake poll2 via a paused toggle.
+	var stored bool
+	for range 400 {
+		list := owner.list(t, "/runners", "Runner[]")
+		for _, item := range list {
+			if str(item, "id") == runnerID && num(item, "programs_checked_at") == checkedAt {
+				stored = true
+			}
+		}
+		if stored {
+			break
+		}
+	}
+	if !stored {
+		t.Fatalf("programs_checked_at=%d not stored after poll2 began", checkedAt)
+	}
+	owner.must(t, "PATCH", "/runners/"+runnerID, obj{"paused": true})
+	p2Resp := <-poll2Done
+	p2Resp.want(t, 200)
+	p2, _ := p2Resp.decode(t, answerOf("POST /runner/poll")).(obj)
+	if p2["check_programs"] == true {
+		t.Fatalf("expected check_programs cleared on second poll, got %v", p2)
+	}
 }

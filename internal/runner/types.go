@@ -135,6 +135,7 @@ type PollRequest struct {
 	RestartVersion    string                    `json:"restart_version,omitempty"`
 	Platform          string                    `json:"platform"`
 	Programs          map[string]program.Status `json:"programs"`
+	ProgramsCheckedAt *int64                    `json:"programs_checked_at,omitempty"`
 	Running           []RunningJob              `json:"running"`
 	Free              int                       `json:"free"`
 	DiskUsedBytes     int64                     `json:"disk_used_bytes,omitempty"`
@@ -174,6 +175,8 @@ type PollResponse struct {
 	BuildOrder      map[string][]string `json:"build_order,omitempty"`
 	WorktreeActions []WorktreeAction    `json:"worktree_actions,omitempty"`
 	GitActions      []GitAction         `json:"git_actions,omitempty"`
+	CheckPrograms   bool                `json:"check_programs,omitempty"`
+	CheckRequestID  string              `json:"check_request_id,omitempty"`
 	Disk            *DiskSettings       `json:"disk,omitempty"`
 }
 
