@@ -482,12 +482,17 @@ func (s *Service) OpenFile(ctx context.Context, a Actor, id string) (File, files
 	if err != nil {
 		return File{}, nil, err
 	}
+	content, err := s.openStoredFile(ctx, f)
+	return f, content, err
+}
+
+func (s *Service) openStoredFile(ctx context.Context, f File) (files.Content, error) {
 	content, err := s.Files.Open(ctx, f.SHA256)
 	if errors.Is(err, fs.ErrNotExist) {
 		s.Log.Error("the content of a file is missing", "file", f.ID, "sha256", f.SHA256)
-		return File{}, nil, fail(404, "not_found", "The content of this file is missing on the server")
+		return nil, fail(404, "not_found", "The content of this file is missing on the server")
 	}
-	return f, content, err
+	return content, err
 }
 
 // DeleteFile removes the row. The content can be shared with other files, so

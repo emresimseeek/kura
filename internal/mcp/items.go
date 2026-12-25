@@ -131,8 +131,12 @@ type fileContent struct {
 	file
 	Text string `json:"text,omitempty"`
 	// Next is the offset to read on from.
-	Next int64  `json:"next_offset,omitempty"`
-	Note string `json:"note,omitempty"`
+	Next        int64  `json:"next_offset,omitempty"`
+	Note        string `json:"note,omitempty"`
+	DownloadURL string `json:"download_url,omitempty"`
+	ExpiresAt   string `json:"expires_at,omitempty"`
+	Method      string `json:"method,omitempty"`
+	Download    string `json:"next,omitempty"`
 }
 
 func (c *call) file(ctx context.Context, ref string, offset int64) (any, error) {
@@ -173,7 +177,15 @@ func (c *call) file(ctx context.Context, ref string, offset int64) (any, error) 
 		out.Text = strings.ToValidUTF8(string(data), "")
 		return out, nil
 	}
-	out.Note = "This kind or size cannot be shown here. Its url on this server answers a GET with your key as bearer token."
+	ticket, err := c.s.PrepareDownload(ctx, c.a, f.ID)
+	if err != nil {
+		return nil, err
+	}
+	out.DownloadURL = ticket.DownloadURL
+	out.ExpiresAt = at(ticket.ExpiresAt)
+	out.Method = ticket.Method
+	out.Download = ticket.Next
+	out.Note = "This kind or size cannot be shown here. Use download_url once within 10 minutes without your key."
 	return out, nil
 }
 
@@ -241,7 +253,7 @@ func (t *toolset) items() {
 		File   string `json:"file" jsonschema:"url or ID"`
 		Offset int64  `json:"offset,omitempty" jsonschema:"next_offset of the part before"`
 	}
-	add(t, getFile, reads, "Look at a file: a screenshot, log or other text that is attached to a task or page or shown in its text as /api/v1/files/ID.",
+	add(t, getFile, reads, "Look at a file (/api/v1/files/ID or ID): pictures up to 2 MiB, text in parts, or a one-use download_url.",
 		func(ctx context.Context, c *call, in open) (any, error) { return c.file(ctx, in.File, in.Offset) })
 
 	add(t, "list_trash", reads, "Deleted tasks and pages that can still be restored, last deleted first. count is how many come back together.",

@@ -1,0 +1,80 @@
+package api
+
+import (
+	"bytes"
+	"log/slog"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/emresimseeek/kura/internal/service"
+)
+
+func getDownload(w *world, method, token string, headers map[string]string) *httptest.ResponseRecorder {
+	req := httptest.NewRequestWithContext(w.t.Context(), method, "http://kura.test"+prefix+"/downloads/"+token, nil)
+	for name, value := range headers {
+		req.Header.Set(name, value)
+	}
+	out := httptest.NewRecorder()
+	w.ServeHTTP(out, req)
+	return out
+}
+
+func TestDownloadEndpoint(t *testing.T) {
+	each(t, func(w *world) {
+		var log bytes.Buffer
+		w.s.Log = slog.New(slog.NewTextHandler(&log, nil))
+		key := w.uploadKey(service.ScopeRead)
+		const pdf = "%PDF-1.4\nsecret"
+		file := must(w.s.AddFile(w.t.Context(), w.owner, w.ids["issues"], "", "report.pdf", strings.NewReader(pdf)))(w.t)
+		ticket := must(w.s.PrepareDownload(w.t.Context(), key, file.ID))(w.t)
+		token := ticket.DownloadURL[strings.LastIndex(ticket.DownloadURL, "/")+1:]
+
+		// HEAD does not consume the link and returns safe attachment headers.
+		head := getDownload(w, "HEAD", token, nil)
+		if head.Code != 200 || head.Body.Len() != 0 ||
+			head.Header().Get("Content-Type") != "application/octet-stream" ||
+			head.Header().Get("Content-Disposition") != `attachment; filename=report.pdf` ||
+			head.Header().Get("Content-Security-Policy") != "default-src 'none'; sandbox" ||
+			head.Header().Get("X-Content-Type-Options") != "nosniff" ||
+			head.Header().Get("Cache-Control") != "no-store" ||
+			head.Header().Get("ETag") == "" {
+			t.Fatalf("HEAD answered %d headers=%v body=%q", head.Code, head.Header(), head.Body)
+		}
+
+		// Cookies and origins of browsers mean nothing here.
+		out := getDownload(w, "GET", token, map[string]string{
+			"Cookie": sessionCookie + "=" + w.tokens["Vera"], "Origin": "http://evil.test", "Sec-Fetch-Site": "cross-site",
+		})
+		if out.Code != 200 || out.Body.String() != pdf ||
+			out.Header().Get("Content-Type") != "application/octet-stream" ||
+			out.Header().Get("Content-Disposition") != `attachment; filename=report.pdf` ||
+			out.Header().Get("Cache-Control") != "no-store" {
+			t.Fatalf("GET answered %d headers=%v body=%q", out.Code, out.Header(), out.Body)
+		}
+		if out.Header().Get("Access-Control-Allow-Origin") != "" {
+			t.Error("the download endpoint opened CORS")
+		}
+
+		again := getDownload(w, "GET", token, nil)
+		unknown := getDownload(w, "GET", "not-a-real-token", nil)
+		if again.Code != 410 || unknown.Code != 410 || again.Body.String() != unknown.Body.String() {
+			t.Errorf("used: %d %s; unknown: %d %s", again.Code, again.Body, unknown.Code, unknown.Body)
+		}
+
+		// Inline image types are still forced to download as attachment.
+		pngBytes := append([]byte("\x89PNG\r\n\x1a\n"), "picture"...)
+		img := must(w.s.AddFile(w.t.Context(), w.owner, w.ids["issues"], "", "big.png", bytes.NewReader(pngBytes)))(w.t)
+		imgTicket := must(w.s.PrepareDownload(w.t.Context(), key, img.ID))(w.t)
+		imgToken := imgTicket.DownloadURL[strings.LastIndex(imgTicket.DownloadURL, "/")+1:]
+		imgResp := getDownload(w, "GET", imgToken+"?download=0", nil)
+		if imgResp.Code != 200 || imgResp.Header().Get("Content-Type") != "image/png" ||
+			imgResp.Header().Get("Content-Disposition") != `attachment; filename=big.png` ||
+			!bytes.Equal(imgResp.Body.Bytes(), pngBytes) {
+			t.Fatalf("image GET answered %d headers=%v", imgResp.Code, imgResp.Header())
+		}
+		if strings.Contains(log.String(), token) || strings.Contains(log.String(), imgToken) {
+			t.Errorf("a token appears in the log: %s", log.String())
+		}
+	})
+}

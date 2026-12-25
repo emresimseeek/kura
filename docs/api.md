@@ -378,6 +378,14 @@ Label = {id, workspace_id, name, color}   // color: gray red orange amber green 
   `![name](url)` for pictures and `[name](url)` for other files, the name escaped for Markdown.
   The rights of the key are checked again at upload time. Keys may have 20 open links at once,
   and an address may make 30 wrong attempts in 15 minutes.
+- `GET /downloads/{token}` is the link that `get_file` gives an agent for files it cannot show
+  inline. It needs no session or key, ignores cookies and sends no CORS headers. It always sends
+  the file as an attachment with `Cache-Control: no-store` and the same safe headers as
+  `GET /files/{id}`. A link is valid for 10 minutes and has one `GET`; `HEAD` checks without
+  using it up, and parallel uses are refused. Unknown, used, expired and moved links all answer
+  410 `expired`. The rights of the key and its owner are checked again at download time, and
+  deleted or moved files are refused. Keys may have 20 open links at once, and an address may
+  make 30 wrong attempts in 15 minutes.
 - A file of a template or standard stays as long as that does. It can be read by whoever can read
   the template, or the standard in any project. When the text of an issue, comment or page is
   saved with its address, the server gives that text its own copy and changes the address.
@@ -1047,6 +1055,7 @@ Each works for issues and pages: `/issues/{issue}/...` and `/pages/{id}/...`.
 | PATCH, DELETE `/comments/{id}` | `{body, resolved}` | Comment |
 | POST `.../files` | multipart field `file` | File |
 | POST `/uploads/{token}` | raw bytes, no session or key | File & {markdown} |
+| GET `/downloads/{token}` | no session or key; HEAD checks without using it | bytes |
 | POST `/me/avatar` | multipart field `file` | Account |
 | GET `/files/{id}`, DELETE `/files/{id}` | `?download=1` | bytes |
 | GET `.../history` | `?limit=&before=` | Event[] newest first |
@@ -1947,7 +1956,10 @@ follow the rules of this document and call the same services. `task_id` takes an
   those of GitHub and no longer follow them. `move_open_to` is a planned release or `none`.
   `skipped` lists tasks that are not in the project.
 - `get_file` answers PNG, JPEG, GIF and WebP up to 2 MiB as a picture, text in parts of 100,000 bytes with
-  `next_offset`, and of everything else only name, type, size and address. A batch can read 5 files.
+  `next_offset`, and for everything else `{title, url, type, size, note, download_url, expires_at, method: "GET", next}`.
+  `next` has a curl example, `curl -sS --fail-with-body -o 'FILE' 'URL'` (`curl.exe` in PowerShell). The link
+  works once within 10 minutes without a key (`HEAD` checks without using it), always sends the file as an
+  attachment, and checks the rights of the key and its owner again when used. A batch can read 5 files.
 - `prepare_upload` checks the target, the write scope and `size` (more than 0 and at most
   `max_upload_bytes`), and answers `{upload_url, expires_at, method: "POST", next}`. `next` has a curl
   example, `curl -sS --fail-with-body --data-binary "@FILE" 'URL'` (`curl.exe` in PowerShell), and

@@ -12,6 +12,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/emresimseeek/kura/internal/files"
 )
 
 const (
@@ -21,10 +23,17 @@ const (
 	maxOpenUploads = 20
 	// maxWrongUploads is how many unknown, used or expired links an address may try in 15 minutes.
 	maxWrongUploads = 30
+	// downloadLifetime is how long a link from get_file works.
+	downloadLifetime = 10 * time.Minute
+	// maxOpenDownloads is how many download links one key can have waiting at once.
+	maxOpenDownloads = 20
+	// maxWrongDownloads is how many unknown, used or expired download links an address may try in 15 minutes.
+	maxWrongDownloads = 30
 )
 
 var (
 	errUploadGone   = fail(http.StatusGone, "expired", "This upload link is not valid any more")
+	errDownloadGone = fail(http.StatusGone, "expired", "This download link is not valid any more")
 	errUploadSize   = errors.New("upload size does not match")
 	errUploadBroken = errors.New("upload did not arrive completely")
 )
@@ -43,25 +52,20 @@ func uploadNext(url string) string {
 		"' (curl.exe in PowerShell). Then put markdown from the answer where the picture or file should show: in a description, comment or page."
 }
 
-type uploadTicket struct {
-	keyID       string
-	actor       Actor
-	issueID     string
-	pageID      string
-	workspaceID string
-	name        string
-	size        int64
-	expiresAt   time.Time
-	busy        bool
+type ticketEntry[T any] struct {
+	keyID     string
+	expiresAt time.Time
+	busy      bool
+	data      T
 }
 
-type uploadStore struct {
+type ticketStore[T any] struct {
 	mu      sync.Mutex
-	tickets map[string]*uploadTicket
+	tickets map[string]*ticketEntry[T]
 }
 
 // sweep deletes expired tickets. The caller holds the lock.
-func (u *uploadStore) sweep(now time.Time) {
+func (u *ticketStore[T]) sweep(now time.Time) {
 	for hash, t := range u.tickets {
 		if !now.Before(t.expiresAt) {
 			delete(u.tickets, hash)
@@ -69,9 +73,38 @@ func (u *uploadStore) sweep(now time.Time) {
 	}
 }
 
-// claim marks a ticket busy, so that only one upload can use it. Unknown, used
-// and expired tickets all fail the same way.
-func (u *uploadStore) claim(token string, now time.Time) (string, uploadTicket, error) {
+// put stores a random-token ticket by hash, enforcing maxOpen per key.
+func (u *ticketStore[T]) put(keyID string, data T, now time.Time, lifetime time.Duration, maxOpen int, tooMany string) (string, time.Time, error) {
+	raw := make([]byte, 32)
+	if _, err := rand.Read(raw); err != nil {
+		return "", time.Time{}, err
+	}
+	token := base64.RawURLEncoding.EncodeToString(raw)
+	hash := hashToken(token)
+	expires := now.Add(lifetime)
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if u.tickets == nil {
+		u.tickets = map[string]*ticketEntry[T]{}
+	}
+	u.sweep(now)
+	open := 0
+	for _, t := range u.tickets {
+		if t.keyID == keyID {
+			open++
+		}
+	}
+	if open >= maxOpen {
+		return "", time.Time{}, fail(http.StatusTooManyRequests, "rate_limited", tooMany)
+	}
+	u.tickets[hash] = &ticketEntry[T]{keyID: keyID, expiresAt: expires, data: data}
+	return token, expires, nil
+}
+
+// lookup finds a valid ticket. With take, it marks it busy so only one use can
+// proceed. Unknown, used and expired tickets all fail with gone.
+func (u *ticketStore[T]) lookup(token string, now time.Time, gone error, take bool) (string, T, error) {
+	var zero T
 	hash := hashToken(token)
 	u.mu.Lock()
 	defer u.mu.Unlock()
@@ -80,14 +113,16 @@ func (u *uploadStore) claim(token string, now time.Time) (string, uploadTicket, 
 		if found != nil && !now.Before(found.expiresAt) {
 			delete(u.tickets, hash)
 		}
-		return "", uploadTicket{}, errUploadGone
+		return "", zero, gone
 	}
-	found.busy = true
-	return hash, *found, nil
+	if take {
+		found.busy = true
+	}
+	return hash, found.data, nil
 }
 
 // release makes a claimed ticket usable again after a failed transfer.
-func (u *uploadStore) release(hash string) {
+func (u *ticketStore[T]) release(hash string) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	if found := u.tickets[hash]; found != nil {
@@ -96,10 +131,19 @@ func (u *uploadStore) release(hash string) {
 }
 
 // finish uses a ticket up for good.
-func (u *uploadStore) finish(hash string) {
+func (u *ticketStore[T]) finish(hash string) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	delete(u.tickets, hash)
+}
+
+type uploadTicket struct {
+	actor       Actor
+	issueID     string
+	pageID      string
+	workspaceID string
+	name        string
+	size        int64
 }
 
 // PrepareUpload checks the target and the size and gives a one-use link. The
@@ -135,41 +179,74 @@ func (s *Service) PrepareUpload(ctx context.Context, a Actor, issueID, pageID, w
 	if size > s.Cfg.MaxUploadBytes {
 		return UploadTicket{}, fail(http.StatusRequestEntityTooLarge, "too_large", "The file is too large")
 	}
-	raw := make([]byte, 24)
-	if _, err := rand.Read(raw); err != nil {
+	token, expires, err := s.uploads.put(a.KeyID, uploadTicket{
+		actor: a, issueID: issueID, pageID: pageID, workspaceID: workspaceID, name: clean, size: size,
+	}, s.clock(), uploadLifetime, maxOpenUploads, "Too many upload links are open for this key. Wait for one to expire or use it")
+	if err != nil {
 		return UploadTicket{}, err
 	}
-	token := base64.RawURLEncoding.EncodeToString(raw)
-	hash := hashToken(token)
-	now := s.clock()
-	expires := now.Add(uploadLifetime)
-	u := &s.uploads
-	u.mu.Lock()
-	if u.tickets == nil {
-		u.tickets = map[string]*uploadTicket{}
-	}
-	u.sweep(now)
-	open := 0
-	for _, t := range u.tickets {
-		if t.keyID == a.KeyID {
-			open++
-		}
-	}
-	if open >= maxOpenUploads {
-		u.mu.Unlock()
-		return UploadTicket{}, fail(http.StatusTooManyRequests, "rate_limited", "Too many upload links are open for this key. Wait for one to expire or use it")
-	}
-	u.tickets[hash] = &uploadTicket{keyID: a.KeyID, actor: a, issueID: issueID, pageID: pageID, workspaceID: workspaceID,
-		name: clean, size: size, expiresAt: expires}
-	u.mu.Unlock()
 	url := strings.TrimSuffix(s.Cfg.BaseURL, "/") + "/api/v1/uploads/" + token
 	return UploadTicket{UploadURL: url, ExpiresAt: expires.UnixMilli(), Method: "POST", Next: uploadNext(url)}, nil
 }
 
-// uploadActor reloads the key of the caller. Revoked keys, stopped agents and
-// rights that changed since prepare_upload are noticed here, and the file
+// DownloadTicket is what get_file answers for files it cannot show inline. The
+// token is in DownloadURL and is never stored, only its hash is.
+type DownloadTicket struct {
+	DownloadURL string `json:"download_url"`
+	ExpiresAt   int64  `json:"expires_at"`
+	Method      string `json:"method"`
+	Next        string `json:"next"`
+}
+
+func downloadNext(url, name string) string {
+	out := name
+	if out == "" || out == "-" || out == "." || out == ".." || strings.ContainsRune(out, '\'') {
+		out = "FILE"
+	}
+	return "Save it once with: curl -sS --fail-with-body -o '" + out + "' '" + url + "' (curl.exe in PowerShell). Works once within 10 minutes; HEAD checks without using it."
+}
+
+type downloadTicket struct {
+	actor       Actor
+	fileID      string
+	workspaceID string
+	projectID   string
+	issueID     string
+	pageID      string
+	templateID  string
+	standardID  string
+}
+
+// PrepareDownload checks read access to fileID and returns a one-use link.
+func (s *Service) PrepareDownload(ctx context.Context, a Actor, fileID string) (DownloadTicket, error) {
+	if a.KeyID == "" || a.UserID == "" || !a.allows(ScopeRead) {
+		return DownloadTicket{}, errForbidden
+	}
+	q := s.DB.Q()
+	f, c, err := s.file(ctx, q, a, fileID, canRead)
+	if err != nil {
+		return DownloadTicket{}, err
+	}
+	if f.WorkspaceID != nil && f.IssueID == nil && f.PageID == nil && f.TemplateID == nil && f.StandardID == nil {
+		if _, err := s.workspaceRole(ctx, q, a, *f.WorkspaceID, canRead); err != nil {
+			return DownloadTicket{}, err
+		}
+	}
+	token, expires, err := s.downloads.put(a.KeyID, downloadTicket{
+		actor: a, fileID: f.ID, workspaceID: deref(f.WorkspaceID), projectID: c.ProjectID,
+		issueID: deref(f.IssueID), pageID: deref(f.PageID), templateID: deref(f.TemplateID), standardID: deref(f.StandardID),
+	}, s.clock(), downloadLifetime, maxOpenDownloads, "Too many download links are open for this key. Wait for one to expire or use it")
+	if err != nil {
+		return DownloadTicket{}, err
+	}
+	url := strings.TrimSuffix(s.Cfg.BaseURL, "/") + "/api/v1/downloads/" + token
+	return DownloadTicket{DownloadURL: url, ExpiresAt: expires.UnixMilli(), Method: "GET", Next: downloadNext(url, f.Name)}, nil
+}
+
+// ticketActor reloads the key of the caller. Revoked keys, stopped agents and
+// rights that changed since the link was issued are noticed here, and the file
 // methods check the target again.
-func (s *Service) uploadActor(ctx context.Context, saved Actor, ip string) (Actor, error) {
+func (s *Service) ticketActor(ctx context.Context, saved Actor, ip string) (Actor, error) {
 	a, err := s.KeyActorByID(ctx, saved.KeyID, "mcp", ip)
 	if err != nil {
 		return Actor{}, err
@@ -183,7 +260,68 @@ func (s *Service) uploadActor(ctx context.Context, saved Actor, ip string) (Acto
 	return a, nil
 }
 
-func wrongUploads(ip string) limit { return limit{"upload:" + addressKey(ip), maxWrongUploads} }
+func wrongUploads(ip string) limit   { return limit{"upload:" + addressKey(ip), maxWrongUploads} }
+func wrongDownloads(ip string) limit { return limit{"download:" + addressKey(ip), maxWrongDownloads} }
+
+// DownloadFile opens a file for a link from get_file. consume is false for
+// HEAD so it checks without using the link up. Unknown, used, expired and moved
+// links fail the same way.
+func (s *Service) DownloadFile(ctx context.Context, token, ip string, consume bool) (File, files.Content, error) {
+	if token == "" {
+		return File{}, nil, errDownloadGone
+	}
+	undo, err := s.limits.take(wrongDownloads(ip))
+	if err != nil {
+		return File{}, nil, err
+	}
+	hash, ticket, err := s.downloads.lookup(token, s.clock(), errDownloadGone, consume)
+	if err != nil {
+		return File{}, nil, err
+	}
+	undo()
+	failUse := func(err error) {
+		if !consume {
+			return
+		}
+		if status, _, _ := StatusOf(err); status >= http.StatusInternalServerError {
+			s.downloads.release(hash)
+		} else {
+			s.downloads.finish(hash)
+		}
+	}
+	actor, err := s.ticketActor(ctx, ticket.actor, ip)
+	if err != nil {
+		failUse(err)
+		return File{}, nil, err
+	}
+	q := s.DB.Q()
+	f, c, err := s.file(ctx, q, actor, ticket.fileID, canRead)
+	if err != nil {
+		failUse(err)
+		return File{}, nil, err
+	}
+	if f.WorkspaceID != nil && f.IssueID == nil && f.PageID == nil && f.TemplateID == nil && f.StandardID == nil {
+		if _, err := s.workspaceRole(ctx, q, actor, *f.WorkspaceID, canRead); err != nil {
+			failUse(err)
+			return File{}, nil, err
+		}
+	}
+	if deref(f.WorkspaceID) != ticket.workspaceID || c.ProjectID != ticket.projectID ||
+		deref(f.IssueID) != ticket.issueID || deref(f.PageID) != ticket.pageID ||
+		deref(f.TemplateID) != ticket.templateID || deref(f.StandardID) != ticket.standardID {
+		failUse(errDownloadGone)
+		return File{}, nil, errDownloadGone
+	}
+	content, err := s.openStoredFile(ctx, f)
+	if err != nil {
+		failUse(err)
+		return File{}, nil, err
+	}
+	if consume {
+		s.downloads.finish(hash)
+	}
+	return f, content, nil
+}
 
 // UploadFile stores a file that prepare_upload announced. token is the right
 // to do so. Unknown, used and expired tokens get the same answer.
@@ -195,7 +333,7 @@ func (s *Service) UploadFile(ctx context.Context, token, ip string, contentLengt
 	if err != nil {
 		return File{}, err
 	}
-	hash, ticket, err := s.uploads.claim(token, s.clock())
+	hash, ticket, err := s.uploads.lookup(token, s.clock(), errUploadGone, true)
 	if err != nil {
 		return File{}, err
 	}
@@ -204,7 +342,7 @@ func (s *Service) UploadFile(ctx context.Context, token, ip string, contentLengt
 		s.uploads.release(hash)
 		return File{}, invalid("The body must be exactly the size that prepare_upload was told")
 	}
-	actor, err := s.uploadActor(ctx, ticket.actor, ip)
+	actor, err := s.ticketActor(ctx, ticket.actor, ip)
 	if err != nil {
 		s.uploads.release(hash)
 		return File{}, err

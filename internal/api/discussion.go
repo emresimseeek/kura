@@ -178,10 +178,15 @@ func (r *router) download(w http.ResponseWriter, req *http.Request, a service.Ac
 		return err
 	}
 	defer content.Close()
+	serveFile(w, req, f, content, false)
+	return nil
+}
+
+func serveFile(w http.ResponseWriter, req *http.Request, f service.File, content io.ReadSeeker, oneUse bool) {
 	kind, disposition := "application/octet-stream", "attachment"
 	if f.Inline() {
 		kind = f.MimeType
-		if req.URL.Query().Get("download") != "1" {
+		if !oneUse && req.URL.Query().Get("download") != "1" {
 			disposition = "inline"
 		}
 	}
@@ -190,13 +195,16 @@ func (r *router) download(w http.ResponseWriter, req *http.Request, a service.Ac
 	h.Set("Content-Disposition", mime.FormatMediaType(disposition, map[string]string{"filename": f.Name}))
 	h.Set("Content-Security-Policy", "default-src 'none'; sandbox")
 	h.Set("X-Content-Type-Options", "nosniff")
-	h.Set("Cache-Control", "private, max-age=300")
-	h.Add("Vary", "Cookie")
+	if oneUse {
+		h.Set("Cache-Control", "no-store")
+	} else {
+		h.Set("Cache-Control", "private, max-age=300")
+		h.Add("Vary", "Cookie")
+	}
 	h.Set("ETag", `"`+f.SHA256+`"`)
 	// Compression would drop the length and the support for ranges.
 	h.Set(gzhttp.HeaderNoCompression, "1")
 	http.ServeContent(w, req, "", time.UnixMilli(f.CreatedAt), content)
-	return nil
 }
 
 // Labels, links, bulk changes, transfer, agents

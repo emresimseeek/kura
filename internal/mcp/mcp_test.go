@@ -515,6 +515,29 @@ func TestGetFile(t *testing.T) {
 		if text, _ := c.call("get_file", map[string]any{"file": large.ID, "offset": maxFileText}); !strings.Contains(text, `text\":\"end`) || strings.Contains(text, "next_offset") {
 			t.Errorf("the last part is %s", text)
 		}
+		pdf := must(w.AddFile(t.Context(), w.owner, "NOVA-1", "", "spec [1].pdf", strings.NewReader("%PDF-1.4\nhello")))(t)
+		res = must(c.CallTool(t.Context(), &sdk.CallToolParams{Name: "get_file", Arguments: map[string]any{"file": pdf.URL}}))(t)
+		var dl struct {
+			DownloadURL string `json:"download_url"`
+			ExpiresAt   string `json:"expires_at"`
+			Method      string `json:"method"`
+			Next        string `json:"next"`
+			Note        string `json:"note"`
+		}
+		must(0, json.Unmarshal([]byte(res.Content[0].(*sdk.TextContent).Text), &dl))(t)
+		if !strings.HasPrefix(dl.DownloadURL, "http://kura.test/api/v1/downloads/") || dl.ExpiresAt == "" || dl.Method != "GET" ||
+			!strings.Contains(dl.Next, "curl -sS --fail-with-body -o 'spec [1].pdf' '"+dl.DownloadURL+"'") || dl.Note == "" {
+			t.Errorf("a pdf: %+v", dl)
+		}
+		token := dl.DownloadURL[strings.LastIndex(dl.DownloadURL, "/")+1:]
+		_, content, err := w.DownloadFile(t.Context(), token, "192.0.2.30", true)
+		if err != nil {
+			t.Fatalf("DownloadFile: %v", err)
+		}
+		defer content.Close()
+		if got := must(io.ReadAll(content))(t); string(got) != "%PDF-1.4\nhello" {
+			t.Errorf("downloaded %q", got)
+		}
 	})
 }
 

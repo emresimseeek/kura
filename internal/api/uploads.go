@@ -23,4 +23,13 @@ func registerUploads(r *router) {
 		w.Header().Set("Content-Type", "application/json")
 		return json.NewEncoder(w).Encode(uploadedFile{f, f.Markdown()})
 	})
+	raw(r, "GET", "/downloads/{token}", "Download a file for a link from get_file", func(w http.ResponseWriter, req *http.Request, _ service.Actor) error {
+		f, content, err := r.s.DownloadFile(req.Context(), req.PathValue("token"), exchangeOf(req.Context()).ip, req.Method != http.MethodHead)
+		if err != nil {
+			return err
+		}
+		defer content.Close()
+		serveFile(w, req, f, content, true)
+		return nil
+	})
 }

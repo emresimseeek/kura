@@ -344,7 +344,7 @@ func TestEveryEndpointRefuses(t *testing.T) {
 		w.unchanged("nobody", func() {
 			together(all, func(ep endpoint) {
 				open := strings.HasPrefix(ep.path, "/auth/") || strings.HasPrefix(ep.path, "/public/") || strings.HasPrefix(ep.path, "/calendar/") || ep.forGitHub() ||
-					slices.Contains([]string{"GET /instance", "POST /setup", "GET /invitations/{token}", "POST /uploads/{token}"}, ep.String())
+					slices.Contains([]string{"GET /instance", "POST /setup", "GET /invitations/{token}", "POST /uploads/{token}", "GET /downloads/{token}"}, ep.String())
 				if status, body := w.call(ep, nil); !open && status != 401 {
 					w.t.Errorf("nobody: %s answers %d %.150s", ep, status, body)
 				} else if strings.HasPrefix(ep.path, "/public/") && status != 404 {
@@ -354,7 +354,7 @@ func TestEveryEndpointRefuses(t *testing.T) {
 		})
 		w.unchanged("an outsider", func() {
 			together(all, func(ep endpoint) {
-				if !strings.Contains(ep.path, "{") || strings.HasPrefix(ep.path, "/auth/") || strings.HasPrefix(ep.path, "/invitations/{token}") || strings.HasPrefix(ep.path, "/uploads/") || ep.forGitHub() {
+				if !strings.Contains(ep.path, "{") || strings.HasPrefix(ep.path, "/auth/") || strings.HasPrefix(ep.path, "/invitations/{token}") || strings.HasPrefix(ep.path, "/uploads/") || strings.HasPrefix(ep.path, "/downloads/") || ep.forGitHub() {
 					return
 				}
 				if status, body := w.call(ep, w.session("Oscar")); status != 403 && status != 404 && ep.path != "/me/notification-settings/workspaces/{id}" {
@@ -442,7 +442,7 @@ func TestRequests(t *testing.T) {
 		// form of GitHub needs a repository, and no project of the world has one.
 		noForm := 0
 		for _, ep := range w.endpoints() {
-			if ep.method != "GET" || strings.HasPrefix(ep.path, "/auth/") || strings.HasPrefix(ep.path, "/public/") || strings.HasPrefix(ep.path, "/calendar/") || ep.forGitHub() {
+			if ep.method != "GET" || strings.HasPrefix(ep.path, "/auth/") || strings.HasPrefix(ep.path, "/public/") || strings.HasPrefix(ep.path, "/calendar/") || strings.HasPrefix(ep.path, "/downloads/") || ep.forGitHub() {
 				continue
 			}
 			status, body := w.call(ep, w.session("Olga"))

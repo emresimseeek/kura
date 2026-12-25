@@ -10,6 +10,8 @@ All notable changes are listed here. The format follows
 
 - Agents add pictures and other files with `prepare_upload`. It gives an address for one upload that works for ten minutes, and the agent sends
   the file there with `curl`, without its key. The answer has the Markdown that shows the picture in a text.
+- `get_file` gives a one-use download link valid for ten minutes for files it cannot show inline, with a `curl` command that saves the file without
+  a key.
 
 ### Changed
 

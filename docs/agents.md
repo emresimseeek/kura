@@ -212,8 +212,9 @@ change came through MCP.
   KB, and `cut` says what was shortened and which tool reads the rest.
 - `recurrence` of `create_task` and `update_task` repeats a task after it is
   done: `1d`, `2w`, `1m`, `1y`, or `1w:mon,thu` for days of the week.
-- `get_file` shows pictures up to 2 MiB and text. It takes the address that stands in
-  a description, comment or page.
+- `get_file` shows pictures up to 2 MiB and text. For anything else it gives a
+  one-use `download_url` that works for 10 minutes without a key, with a `curl`
+  command to save it. It takes the address that stands in a description, comment or page.
 
 ### Uploading files
 

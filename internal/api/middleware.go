@@ -96,7 +96,7 @@ func isAPI(path string) bool {
 
 // safePath hides tokens that are part of a path. Queries are never logged.
 func safePath(path string) string {
-	for _, p := range []string{prefix + "/invitations/", prefix + "/calendar/", prefix + "/uploads/", gitPath} {
+	for _, p := range []string{prefix + "/invitations/", prefix + "/calendar/", prefix + "/uploads/", prefix + "/downloads/", gitPath} {
 		if strings.HasPrefix(path, p) {
 			return p + "..."
 		}
@@ -164,9 +164,13 @@ func (srv *Server) authenticated(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		if strings.HasPrefix(r.URL.Path, prefix+"/uploads/") {
+		if strings.HasPrefix(r.URL.Path, prefix+"/uploads/") || strings.HasPrefix(r.URL.Path, prefix+"/downloads/") {
 			// The token in the path is the right. Cookies and keys mean nothing here.
-			r.Body = http.MaxBytesReader(w, r.Body, srv.s.Cfg.MaxUploadBytes+1)
+			limit := srv.s.Cfg.MaxUploadBytes + 1
+			if strings.HasPrefix(r.URL.Path, prefix+"/downloads/") {
+				limit = 0
+			}
+			r.Body = http.MaxBytesReader(w, r.Body, limit)
 			next.ServeHTTP(w, r)
 			return
 		}
