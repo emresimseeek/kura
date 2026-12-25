@@ -13,8 +13,10 @@ import {
   takeBeforeWrite,
 } from "./issue-cache";
 import { keys } from "./keys";
+import { fetchNewJobSteps, patchJobInCache } from "./runners";
 import type {
   Account,
+  AgentJob,
   Home,
   Issue,
   IssueDetail,
@@ -447,6 +449,28 @@ function createUpdater(queryClient: QueryClient) {
       for (const key of staleKeys(message)) stale.set(JSON.stringify(key), key);
     };
     for (const message of messages) {
+      if (message.kind === "job.steps") {
+        if (message.id) void fetchNewJobSteps(queryClient, message.id, message.seq);
+        continue;
+      }
+      if (message.kind === "job.changed") {
+        if (message.id) {
+          const id = message.id;
+          void api
+            .get<AgentJob>(`/jobs/${id}`)
+            .then((job) => {
+              patchJobInCache(queryClient, job);
+              if (job.talk_id && job.agent_id) {
+                const msgKey = keys.projectTalkMessages(job.project_id, job.agent_id);
+                if (queryClient.getQueryCache().find({ queryKey: msgKey, type: "active" })) {
+                  void queryClient.invalidateQueries({ queryKey: msgKey, exact: true });
+                }
+              }
+            })
+            .catch(() => {});
+        }
+        continue;
+      }
       // A notification names the issue it is about, which has a message of its own.
       const alone = message.kind === "notification" || message.kind === "issue.usage";
       const about = alone ? undefined : message.issue_id;

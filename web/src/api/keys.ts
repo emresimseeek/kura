@@ -26,6 +26,30 @@ export const keys = {
   apiKeyCalls: (id: string, only?: ApiKeyCallFilter) => ["account", "api-key-calls", id, { only }],
   notificationSettings: ["account", "notification-settings"],
   calendarFeed: ["account", "calendar-feed"],
+  runners: ["account", "runners"],
+
+  /** Isolated roots so runner setups, brains, talks and jobs stay out of browser persistence. */
+  agentSetup: (agentId: string) => ["agent-setup", agentId],
+  agentBrain: (agentId: string, projectId?: string) => ["agent-brain", agentId, projectId ?? ""],
+  agentBrainNote: (agentId: string, noteId: string) => ["agent-brain", agentId, "note", noteId],
+  agentBrainChanges: (
+    agentId: string,
+    query: { project_id?: string; job_id?: string; status?: string } = {},
+  ) => ["agent-brain", agentId, "changes", query],
+  projectTeam: (projectId: string) => ["team", projectId],
+  projectTalks: (projectId: string) => ["talks", projectId],
+  projectTalk: (projectId: string, agentId: string) => ["talks", projectId, agentId],
+  projectTalkJobs: (projectId: string, agentId: string) => ["talks", projectId, agentId, "jobs"],
+  projectTalkMessages: (projectId: string, agentId: string) => [
+    "talks",
+    projectId,
+    agentId,
+    "messages",
+  ],
+  projectProposals: (projectId: string, state?: string) => ["proposals", projectId, state ?? "all"],
+  job: (jobId: string) => ["job", jobId],
+  jobSteps: (jobId: string) => ["job", jobId, "steps"],
+  jobBrainChanges: (jobId: string) => ["job", jobId, "brain-changes"],
 
   notifications: ["notifications"],
   notificationList: (query: NotificationQuery = {}) => ["notifications", "list", query],
@@ -145,6 +169,7 @@ export const keys = {
   issueTime: (id: string) => ["issue", id, "time"],
   issueHandovers: (id: string) => ["issue", id, "handovers"],
   issueRuns: (id: string) => ["issue", id, "runs"],
+  issueJobs: (id: string) => ["issue", id, "jobs"],
 
   pages: (spaceId: string) => ["pages", spaceId],
   archivedPages: (spaceId: string) => ["pages", spaceId, "archived"],
