@@ -116,6 +116,7 @@ vi.mock("@/api/runners", () => ({
   useProjectJobs: () => ({ data: { pages: [{ jobs: [] }] }, isLoading: false }),
   useUpdateTeamNode: () => ({ mutate: vi.fn() }),
   useCreateTeamNode: () => ({ mutateAsync: vi.fn(), isPending: false, error: null }),
+  useCreateQuickTeamAgent: () => ({ mutateAsync: vi.fn(), isPending: false, error: null }),
   useAttachWorkspaceFile: () => vi.fn(),
   useJobSteps: () => ({ data: [], isLoading: false, isError: false }),
   useJobSummary: () => ({ data: undefined, isLoading: false, isError: false }),

@@ -56,6 +56,7 @@ const setupData: AgentSetup = {
   wakes: { assigned: true, answered: true, comment: false, mentioned: true, ci: true },
   works_for: "owner",
   works_for_agents: [],
+  own_programs: false,
   at_once: 1,
   max_minutes: 60,
   max_day_tokens: 1_000_000,
