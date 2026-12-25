@@ -206,3 +206,95 @@ func TestFollowMergeKeepsIdleWorktree(t *testing.T) {
 		t.Fatalf("the branch is at %s, want the merge %s", head, followed.HeadOID)
 	}
 }
+
+func TestFollowMergeOldBaseSHA(t *testing.T) {
+	const tok = "ghs_oldbase_tok"
+	ctx := context.Background()
+	srv := newGitHTTPServer(t, tok)
+	bare, _ := srv.createRepo(t, "acme/stackbase", "main")
+	m := newTestManager(t)
+
+	seed := t.TempDir()
+	runPlainGit(t, "", "clone", "--branch", "main", bare, seed)
+	runPlainGit(t, seed, "config", "user.name", "Author")
+	runPlainGit(t, seed, "config", "user.email", "author@example.test")
+	if err := os.WriteFile(filepath.Join(seed, "shared.txt"), []byte("line 0\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runPlainGit(t, seed, "add", "shared.txt")
+	runPlainGit(t, seed, "commit", "-m", "base")
+	runPlainGit(t, seed, "push", bare, "HEAD:refs/heads/main")
+
+	// Lower branch L1.
+	runPlainGit(t, seed, "checkout", "-b", "kura/kur-1")
+	if err := os.WriteFile(filepath.Join(seed, "shared.txt"), []byte("line 1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runPlainGit(t, seed, "add", "shared.txt")
+	runPlainGit(t, seed, "commit", "-m", "L1")
+	runPlainGit(t, seed, "push", bare, "HEAD:refs/heads/kura/kur-1")
+	l1 := strings.TrimSpace(runPlainGit(t, seed, "rev-parse", "HEAD"))
+
+	// Upper branch from L1 with one commit on another file.
+	runPlainGit(t, seed, "checkout", "-b", "kura/kur-2")
+	if err := os.WriteFile(filepath.Join(seed, "upper.txt"), []byte("upper\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runPlainGit(t, seed, "add", "upper.txt")
+	runPlainGit(t, seed, "commit", "-m", "upper")
+	runPlainGit(t, seed, "push", bare, "HEAD:refs/heads/kura/kur-2")
+	upperHead := strings.TrimSpace(runPlainGit(t, seed, "rev-parse", "HEAD"))
+
+	// Lower gets L2 changing shared.txt.
+	runPlainGit(t, seed, "checkout", "kura/kur-1")
+	if err := os.WriteFile(filepath.Join(seed, "shared.txt"), []byte("line 2\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runPlainGit(t, seed, "add", "shared.txt")
+	runPlainGit(t, seed, "commit", "-m", "L2")
+	runPlainGit(t, seed, "push", bare, "HEAD:refs/heads/kura/kur-1")
+	l2 := strings.TrimSpace(runPlainGit(t, seed, "rev-parse", "HEAD"))
+
+	// Default branch = squash of L2.
+	runPlainGit(t, seed, "checkout", "main")
+	if err := os.WriteFile(filepath.Join(seed, "shared.txt"), []byte("line 2\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runPlainGit(t, seed, "add", "shared.txt")
+	runPlainGit(t, seed, "commit", "-m", "squash L2")
+	runPlainGit(t, seed, "push", bare, "HEAD:refs/heads/main")
+
+	// With OldBaseSHA = L2: keeps line 2 (or reports conflict), never reverts to line 1.
+	resL2, err := m.FollowMerge(ctx, FollowRequest{
+		RepoName: "acme/stackbase", CloneURL: srv.url("acme/stackbase"), DefaultBranch: "main", TargetBranch: "main",
+		Branch: "kura/kur-2", IssueKey: "KUR-2", ExpectedHead: upperHead, OldBaseSHA: l2, ReadToken: tok,
+		GetPushToken: func(context.Context) (string, error) { return tok, nil },
+	})
+	if err != nil {
+		t.Fatalf("FollowMerge(L2) failed: %v", err)
+	}
+	if resL2.Status == "merged" {
+		got := runPlainGit(t, bare, "show", resL2.HeadOID+":shared.txt")
+		if strings.TrimSpace(got) != "line 2" {
+			t.Fatalf("OldBaseSHA=L2 reverted shared.txt to %q, want line 2", got)
+		}
+		// Reset remote branch back to upperHead for the L1 check.
+		runPlainGit(t, bare, "update-ref", "refs/heads/kura/kur-2", upperHead)
+	} else if resL2.Status != "conflict" {
+		t.Fatalf("FollowMerge(L2) unexpected status: %+v", resL2)
+	}
+
+	// With OldBaseSHA = L1: merges cleanly and gets line 2.
+	resL1, err := m.FollowMerge(ctx, FollowRequest{
+		RepoName: "acme/stackbase", CloneURL: srv.url("acme/stackbase"), DefaultBranch: "main", TargetBranch: "main",
+		Branch: "kura/kur-2", IssueKey: "KUR-2", ExpectedHead: upperHead, OldBaseSHA: l1, ReadToken: tok,
+		GetPushToken: func(context.Context) (string, error) { return tok, nil },
+	})
+	if err != nil || resL1.Status != "merged" {
+		t.Fatalf("FollowMerge(L1) failed: %+v, err=%v", resL1, err)
+	}
+	got := runPlainGit(t, bare, "show", resL1.HeadOID+":shared.txt")
+	if strings.TrimSpace(got) != "line 2" {
+		t.Fatalf("OldBaseSHA=L1 shared.txt = %q, want line 2", got)
+	}
+}
