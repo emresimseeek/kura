@@ -164,6 +164,7 @@ func TestCIInputWarningAndBrainOutside(t *testing.T) {
 		}
 
 		// A job with a CI log in prompt_extra marks jobHasOutside true; without a log stays false.
+		e.sql(`UPDATE projects SET agents_internet = 'off' WHERE id = ?`, e.p.ID)
 		_, rj, _ := f.startJob("Clean issue", IssueInput{})
 		e.sql(`UPDATE agent_jobs SET prompt_extra = ? WHERE id = ?`, noLogBlock, rj.ID)
 		var j AgentJob

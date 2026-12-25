@@ -363,7 +363,7 @@ func TestRunnerLifecycleAccessAndReassign(t *testing.T) {
 
 		// Reassign agent to runner B while job runs on runner A -> revokes A's key, moves to waiting, A gets stop.
 		must(e.SetAgentSetup(ctx, e.owner, f.bot.UserID, AgentSetupInput{
-			RunnerID: &rB.Runner.ID, Program: "codex", WorksFor: worksForOwner, MaxMinutes: 60, Enabled: true,
+			RunnerID: &rB.Runner.ID, Program: "codex", WorksFor: worksForOwner, MaxMinutes: 60, Enabled: true, StopRunning: ptr(true),
 		}))(t)
 		e.refused(skip(e.KeyActor(ctx, p1.Jobs[0].Key, "mcp", "")), "bad_key")
 		e.refused(e.RunnerSteps(ctx, f.ra, jID, RunnerStepsInput{Attempt: 1, Steps: []RunnerStepInput{{Seq: 0, Kind: "text", Body: "x"}}}), "stopped")

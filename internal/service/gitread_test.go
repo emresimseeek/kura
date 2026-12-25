@@ -219,6 +219,9 @@ type breaking struct {
 }
 
 func (b *breaking) RoundTrip(r *http.Request) (*http.Response, error) {
+	if strings.HasSuffix(r.URL.Path, "/files") {
+		return b.RoundTripper.RoundTrip(r)
+	}
 	if b.calls++; b.calls == b.at {
 		return nil, errors.New("broken off")
 	}

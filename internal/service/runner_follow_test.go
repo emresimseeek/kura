@@ -59,18 +59,17 @@ func TestFollowPullNeededAndAlways(t *testing.T) {
 			t.Fatal("expected 1 queued follow action")
 		}
 
+		// Not handed out before debounce expires.
+		pBefore := f.poll("inst-1", nil, 1)
+		if len(pBefore.GitActions) != 0 {
+			t.Fatalf("expected debounced action not ready yet, got %+v", pBefore.GitActions)
+		}
 		// A second move of main within the debounce window coalesces into the same queued action.
 		main2 := repo.Commit("main", "alice", "Follow-up fix")
 		e.sql(`UPDATE git_repos SET next_read_at = 0`)
 		e.ok(e.ReadGitRepos(ctx))
 		if e.count(`SELECT COUNT(*) FROM runner_git_actions WHERE pr_number = ? AND state = 'queued'`, pr.Number) != 1 {
 			t.Fatal("expected rapid moves to coalesce into 1 queued follow action")
-		}
-
-		// Not handed out before debounce expires; handed out once the controlled clock advances.
-		pBefore := f.poll("inst-1", nil, 1)
-		if len(pBefore.GitActions) != 0 {
-			t.Fatalf("expected debounced action not ready yet, got %+v", pBefore.GitActions)
 		}
 		fake.Pass(followDebounce + time.Second)
 		pAfter := f.poll("inst-1", nil, 1)

@@ -24,6 +24,9 @@ func TestWorkPathsOverlapRenameMergeIsolationAndHostile(t *testing.T) {
 		// Second agent and parent issue to verify notifyParentTeamAgent receives path_overlap.
 		bot2 := e.agent(e.owner, "Bot Two")
 		must(e.SetProjectMember(ctx, e.owner, e.p.ID, bot2.UserID, "member"))(t)
+		must(e.SetAgentSetup(ctx, e.owner, f.bot.UserID, AgentSetupInput{
+			RunnerID: &f.runner.ID, Program: "codex", Enabled: true, WorksFor: worksForOwner, AtOnce: 2, MaxMinutes: 60,
+		}))(t)
 		must(e.SetAgentSetup(ctx, e.owner, bot2.UserID, AgentSetupInput{
 			RunnerID: &f.runner.ID, Program: "codex", Enabled: true, WorksFor: worksForOwner, AtOnce: 2, MaxMinutes: 60,
 		}))(t)

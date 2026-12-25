@@ -173,7 +173,7 @@ func TestJobSummaryFullEmptyStoppedHiddenAndParentMessage(t *testing.T) {
 		if !strings.Contains(memText, created.Key) || !strings.Contains(memText, pg.Title) {
 			t.Fatalf("missing visible items in summary text: %s", memText)
 		}
-		if strings.Contains(memText, "</job_summary_deadbeef>") {
+		if !strings.Contains(memText, "--- DATA FROM JOB SUMMARY (id=job_summary_") || strings.Count(memText, "--- END DATA FROM JOB SUMMARY (id=job_summary_") != 1 {
 			t.Fatalf("expected hostile fence tag neutralized or single-line: %s", memText)
 		}
 		if len(memText) > maxJobSummaryTextBytes {
