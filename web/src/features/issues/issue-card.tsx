@@ -31,9 +31,9 @@ interface IssueCardProps {
 }
 
 export const IssueCard = memo(function IssueCard(props: IssueCardProps) {
-  const { item, link, moving } = useIssueDrag(props.issue, props.lookup.canWrite(props.issue));
+  const { item, link } = useIssueDrag(props.issue, props.lookup.canWrite(props.issue));
   return (
-    <div {...item} className={cn(moving && "opacity-50")}>
+    <div {...item}>
       <CardFace {...props} link={link} />
     </div>
   );

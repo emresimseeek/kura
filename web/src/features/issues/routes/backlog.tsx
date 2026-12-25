@@ -246,6 +246,7 @@ function Backlog({
             <CardFace {...itemProps(issue)} />
           </div>
         )}
+        overlayMorph="fade"
         className="scroll-pt-9 scroll-pb-16 @max-3xl:scroll-pb-27 overflow-x-hidden"
       >
         <div className="beside-scrollbar pb-16 @max-3xl:pb-27">

@@ -630,6 +630,7 @@ function BoardCell({ id, itemProps, head, scrolls = true, ...cell }: BoardCellPr
       scrolls={scrolls}
       estimate={cardHeight}
       gap={8}
+      placeholder="field"
       // Lanes show many cells at once, and only few cards of each.
       overscan={head ? 6 : 3}
       render={(issue) => <IssueCard {...itemProps(issue)} />}

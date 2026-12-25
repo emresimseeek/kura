@@ -185,6 +185,11 @@
   --motion-panel-out: 220ms;
   --motion-card-move: 220ms;
   --motion-card-drop: 240ms;
+  --motion-lift-shadow: 0 14px 30px rgb(0 0 0 / 0.24);
+}
+
+.dark {
+  --motion-lift-shadow: 0 16px 34px rgb(0 0 0 / 0.5);
 }
 
 @media (width >= 48rem) {

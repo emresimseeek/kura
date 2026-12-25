@@ -60,8 +60,9 @@ export function WorkRow({
   const person = context.user(issue.assignee_id);
   const finished = group === "done";
   const movable = context.writable && !finished;
+  const dragId = `${issue.id}:line`;
   const { setNodeRef, listeners, isDragging } = useDraggable({
-    id: `${issue.id}:line`,
+    id: dragId,
     data: { issue, mode: "move", loose: true } satisfies DragData,
     disabled: !movable,
   });
@@ -77,6 +78,7 @@ export function WorkRow({
           }
         }}
         {...listeners}
+        data-drag-id={dragId}
         data-line={`issue:${issue.id}`}
         data-stop={stop || undefined}
         tabIndex={stop ? 0 : -1}

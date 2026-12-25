@@ -13,6 +13,8 @@ All notable changes are listed here. The format follows
 
 ### Changed
 
+- Panels, sheets, dialogs, menus, buttons, and drag-and-drop share one soft curve and duration set. The issue panel slides in and out from the
+  right, and dragged cards lift, lean with pointer speed, make room smoothly, and glide into place.
 - "Add file" on a wiki page puts pictures into the text. The list of files below a page or an issue has only those that the text does not show;
   on a page, pictures in it are shown and can be put into the text.
 

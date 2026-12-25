@@ -19,6 +19,10 @@ export function motionEase(): string {
   return readToken("--motion-ease") || defaultEase;
 }
 
+export function motionLiftShadow(fallback: string): string {
+  return readToken("--motion-lift-shadow") || fallback;
+}
+
 /** Reads a CSS time token (`120ms`, `0.2s`) in milliseconds. Returns 0 under reduced motion. */
 export function motionDuration(name: string, fallback: number): number {
   if (prefersReducedMotion()) return 0;

@@ -78,8 +78,9 @@ function OverdueMark() {
 
 function useEntry(issue: Issue, id: string, context: EntryContext) {
   const { writable, today, keysId, onKeyDown, focus } = context;
+  const dragId = `${issue.id}:${id}`;
   const { setNodeRef, listeners, isDragging } = useDraggable({
-    id: `${issue.id}:${id}`,
+    id: dragId,
     data: { issue, mode: "move" } satisfies DragData,
     disabled: !writable,
   });
@@ -88,6 +89,7 @@ function useEntry(issue: Issue, id: string, context: EntryContext) {
     isDragging,
     props: {
       type: "button" as const,
+      "data-drag-id": dragId,
       ref: (element: HTMLButtonElement | null) => {
         setNodeRef(element);
         if (element && focus.current === focusName(issue)) {
@@ -206,7 +208,7 @@ export function DraggedEntry({
       className={cn(
         surface,
         statusSurface(issue),
-        "flex h-7 w-full cursor-grabbing items-center gap-1.5 rounded-sm px-1.5 shadow-md",
+        "flex h-7 w-full cursor-grabbing items-center gap-1.5 rounded-sm px-1.5",
         loose && "w-fit max-w-72",
       )}
       style={statusTint(status)}
