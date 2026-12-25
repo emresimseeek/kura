@@ -385,6 +385,13 @@ type workStep struct {
 // somebody else who has it until it comes into review again: before that the work could be
 // anybody's.
 func workedOn(steps []workStep, stage, assignee string) (who []string, reviewed bool) {
+	return workedOnFor(steps, stage, assignee, nil)
+}
+
+// workedOnFor is workedOn, except that IDs in agents are not counted as workers when they
+// give the issue away before it is in progress (in backlog or todo). People stay governed
+// by the strict rule, and DoneOther passes nil so finishing rules are unchanged.
+func workedOnFor(steps []workStep, stage, assignee string, agents map[string]bool) (who []string, reviewed bool) {
 	// A move to another project did not always tell of the status there, so each knows what
 	// it led to.
 	led := make([]string, len(steps))
@@ -433,7 +440,7 @@ func workedOn(steps []workStep, stage, assignee string) (who []string, reviewed 
 					enter(st.Actor, led[i])
 				}
 			case "assignee_id":
-				if st.Actor == st.Old && stage != inReview {
+				if st.Actor == st.Old && stage != inReview && !(agents[st.Old] && oneOf(stage, "backlog", "todo")) {
 					add(st.Old)
 				}
 				if assignee = st.New; assignee == "" {

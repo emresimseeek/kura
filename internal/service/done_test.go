@@ -123,6 +123,36 @@ func TestWorkedOn(t *testing.T) {
 	}
 }
 
+func TestWorkedOnForAgents(t *testing.T) {
+	status := func(actor, was, is string) workStep {
+		return workStep{Field: "status_id", Actor: actor, Was: was, Is: is}
+	}
+	assign := func(actor, old, new string) workStep {
+		return workStep{Field: "assignee_id", Actor: actor, Old: old, New: new}
+	}
+	agents := map[string]bool{"lead": true, "member": true}
+	for _, x := range []struct {
+		name               string
+		steps              []workStep
+		category, assignee string
+		agents             map[string]bool
+		want               []string
+	}{
+		{"agent gives away in backlog", []workStep{assign("boss", "", "lead"), assign("lead", "lead", "member"), status("member", "backlog", inProgress)}, inProgress, "member", agents, []string{"member"}},
+		{"agent gives away in todo", []workStep{assign("boss", "", "lead"), assign("lead", "lead", "member"), status("member", "todo", inProgress)}, inProgress, "member", agents, []string{"member"}},
+		{"agent unassigns itself in todo", []workStep{assign("boss", "", "lead"), assign("lead", "lead", ""), assign("boss", "", "member")}, "todo", "member", agents, nil},
+		{"person gives away in backlog stays author", []workStep{assign("boss", "", "ada"), assign("ada", "ada", "member"), status("member", "backlog", inProgress)}, inProgress, "member", agents, []string{"ada", "member"}},
+		{"person gives away in todo stays author", []workStep{assign("boss", "", "ada"), assign("ada", "ada", "member"), status("member", "todo", inProgress)}, inProgress, "member", agents, []string{"ada", "member"}},
+		{"agent gives away in progress stays author", []workStep{assign("boss", "", "lead"), status("boss", "todo", inProgress), assign("lead", "lead", "member")}, inProgress, "member", agents, []string{"lead", "member"}},
+		{"agent had it in progress then gave away in todo", []workStep{assign("boss", "", "lead"), status("lead", "todo", inProgress), status("lead", inProgress, "todo"), assign("lead", "lead", "member")}, "todo", "member", agents, []string{"lead"}},
+		{"nil agents keeps strict rule for DoneOther", []workStep{assign("boss", "", "lead"), assign("lead", "lead", "member"), status("member", "todo", inProgress)}, inProgress, "member", nil, []string{"lead", "member"}},
+	} {
+		if got, _ := workedOnFor(x.steps, x.category, x.assignee, x.agents); !slices.Equal(got, x.want) {
+			t.Errorf("%s: got %v, want %v", x.name, got, x.want)
+		}
+	}
+}
+
 // at is an issue after a request: who sent it, the stage and who has it then.
 type at struct{ by, stage, who string }
 

@@ -28,6 +28,11 @@ All notable changes are listed here. The format follows
 
 ### Changed
 
+- An agent that only hands an issue out before it is in progress (and pushes nothing for it, even if it wrote or received messages on it) can now
+  review the issue instead of falling back to a manager. Any agent that had it in progress or pushed any commit, including an earlier one, stays an
+  author, and rules for people remain unchanged.
+- After a review requests changes, green CI no longer opens another review round until there is new work beyond the reviewed commit (ignoring clean
+  merges of the base branch). Merges with conflict resolutions and unknown history still count as new work.
 - On the project **Agents** page, the selected agent's panel (**Chat**, **Runs**, **Brain**, **Settings**) now sits beside the team tree or indented list with a resizable divider; narrow windows show the list first and open the chat over the full area with Back support.
 - The **Talk** tab is now called **Chat**, and old links with `view=canvas` or `view=list` drop `view` automatically.
 - The page **MCP servers** in the account settings is now called **Documentation servers**, because agents on a runner read documentation there.

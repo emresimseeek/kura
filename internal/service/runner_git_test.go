@@ -1255,3 +1255,296 @@ func TestFallbackPRDescriptionNotifiesNobody(t *testing.T) {
 		}
 	}
 }
+
+func TestSameMergeFiles(t *testing.T) {
+	base := github.CommitFile{
+		SHA: "blob1", Filename: "a.go", Status: "modified",
+		Additions: 1, Deletions: 1, Changes: 2,
+		Patch: "@@ -10,3 +10,3 @@ func run()\n ctx\n-old\n+new",
+	}
+	shifted := base
+	shifted.SHA = "blob2"
+	shifted.Patch = "@@ -22,3 +25,3 @@ func run()\n ctx\n-old\n+new"
+	conflict := base
+	conflict.SHA = "blob3"
+	conflict.Patch = "@@ -10,3 +10,3 @@ func run()\n ctx\n-ours\n+new"
+	binary := github.CommitFile{SHA: "bin1", Filename: "img.png", Status: "added", Additions: 0, Deletions: 0, Changes: 0}
+	binaryChanged := binary
+	binaryChanged.SHA = "bin2"
+	renamed := github.CommitFile{SHA: "ren1", Filename: "new.go", PreviousFilename: "old.go", Status: "renamed"}
+	renamedDiff := renamed
+	renamedDiff.PreviousFilename = "other.go"
+	extra := github.CommitFile{SHA: "x1", Filename: "extra.go", Status: "added", Additions: 1, Changes: 1}
+	tooMany := make([]github.CommitFile, maxCompareFiles)
+	for i := range tooMany {
+		tooMany[i] = github.CommitFile{SHA: fmt.Sprintf("s%d", i), Filename: fmt.Sprintf("f%d.go", i), Status: "added"}
+	}
+	for _, x := range []struct {
+		name  string
+		merge []github.CommitFile
+		base  []github.CommitFile
+		want  bool
+	}{
+		{"empty", []github.CommitFile{}, []github.CommitFile{}, true},
+		{"matching disjoint", []github.CommitFile{base}, []github.CommitFile{base}, true},
+		{"shifted hunk headers", []github.CommitFile{shifted}, []github.CommitFile{base}, true},
+		{"conflict resolution patch", []github.CommitFile{conflict}, []github.CommitFile{base}, false},
+		{"dropped base change", []github.CommitFile{}, []github.CommitFile{base}, false},
+		{"extra file in merge", []github.CommitFile{base, extra}, []github.CommitFile{base}, false},
+		{"binary same sha", []github.CommitFile{binary}, []github.CommitFile{binary}, true},
+		{"binary diff sha", []github.CommitFile{binaryChanged}, []github.CommitFile{binary}, false},
+		{"rename prev mismatch", []github.CommitFile{renamedDiff}, []github.CommitFile{renamed}, false},
+		{"duplicate filename in merge", []github.CommitFile{base, base}, []github.CommitFile{base, extra}, false},
+		{"nil merge files", nil, []github.CommitFile{}, false},
+		{"nil base files", []github.CommitFile{}, nil, false},
+		{"truncated files", tooMany, tooMany, false},
+	} {
+		if got := sameMergeFiles(x.merge, x.base); got != x.want {
+			t.Errorf("%s: got %v, want %v", x.name, got, x.want)
+		}
+	}
+}
+
+type failPathTransport struct {
+	base   http.RoundTripper
+	sub    string
+	suffix bool
+	status int
+}
+
+func (rt failPathTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	match := strings.Contains(req.URL.Path, rt.sub)
+	if rt.suffix {
+		match = strings.HasSuffix(req.URL.Path, rt.sub)
+	}
+	if match && req.Method == http.MethodGet {
+		return &http.Response{
+			StatusCode: rt.status,
+			Status:     fmt.Sprintf("%d Error", rt.status),
+			Header:     http.Header{"Content-Type": {"application/json"}},
+			Body:       http.NoBody,
+			Request:    req,
+		}, nil
+	}
+	return rt.base.RoundTrip(req)
+}
+
+func TestGreenCIAfterChangesRequiresNewWork(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		fake := githubtest.New()
+		e.HTTP = fake.Client()
+		f := e.runnerSetup("Box", worksForOwner)
+		e.clock = fake.Now
+		reviewer := e.runnerAgent(e.owner, "ReviewerBot")
+		must(e.SetAgentSetup(ctx, e.owner, reviewer.UserID, AgentSetupInput{
+			RunnerID: &f.runner.ID, Program: "codex", WorksFor: worksForOwner, MaxMinutes: 60, Enabled: true,
+		}))(t)
+		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{
+			AgentsReviewerID: &reviewer.UserID, AgentsReviewRounds: ptr(int64(3)), AgentsFollow: ptr(followNever),
+		}))(t)
+
+		repo := fake.NewRepo("nova-works/rocket", true)
+		app := fake.NewApp("nova-works")
+		instID := app.Install(repo)
+		accID, repoID, _ := e.connected(app, instID, repo)
+		inProgress, review := e.p.status("In Progress"), e.p.status("In Review")
+
+		passCI := func(sha string) {
+			t.Helper()
+			s := repo.AddCheckSuite(sha, "completed", "success")
+			repo.AddCheckRun(s, "ci", "completed", "success", "")
+			repo.Build(sha, "SUCCESS")
+			e.sql(`UPDATE git_repos SET next_read_at = 0`)
+			e.ok(e.ReadGitRepos(ctx))
+		}
+		recordPush := func(isID string, prNum int64, sha string, jobID *string) {
+			t.Helper()
+			e.sql(`INSERT INTO agent_job_pushes (issue_id, repo_id, pr_number, head_sha, agent_id, job_id, created_at)
+				VALUES (?, ?, ?, ?, ?, ?, ?)`, isID, repoID, prNum, sha, f.bot.UserID, jobID, fake.Now().UnixMilli())
+		}
+		openWithChanges := func(title string) (IssueDetail, int64, string, string) {
+			t.Helper()
+			is := e.issue(title, IssueInput{AssigneeID: &f.bot.UserID})
+			rj := f.handoffOne("inst-1")
+			repo.Branch(rj.Repo.Branch, "main")
+			head1 := repo.CommitWithFiles(rj.Repo.Branch, "bot", title, github.CommitFile{SHA: "w1", Filename: "work.go", Status: "modified", Additions: 1, Changes: 1, Patch: "@@ -1 +1 @@\n-a\n+b"})
+			pr := must(e.RunnerPullRequest(ctx, f.ra, rj.ID, RunnerPullRequestInput{
+				Attempt: rj.Attempt, Branch: rj.Repo.Branch, Head: head1, Title: is.Key + " " + title, Body: "",
+			}))(t)
+			e.ok(e.RunnerEnd(ctx, f.ra, rj.ID, RunnerEndInput{Attempt: rj.Attempt, Outcome: "done"}))
+			passCI(head1)
+			if e.load(is.ID).StatusID != review {
+				t.Fatalf("%s: expected move to review on initial green CI", title)
+			}
+			revJob := f.handoffOne("inst-1")
+			revKey := ""
+			e.ok(e.DB.Q().Get(ctx, &revKey, `SELECT key_id FROM agent_jobs WHERE id = ?`, revJob.ID))
+			revActor := Actor{UserID: reviewer.UserID, Kind: "agent", KeyID: revKey, JobID: revJob.ID, Via: "mcp", Scopes: []string{ScopeRead, ScopeWrite}}
+			must(e.ReviewIssue(ctx, revActor, is.ID, ReviewInput{
+				Verdict:  "changes",
+				Findings: []ReviewFinding{{Where: "work.go:1", Problem: "fix it"}},
+			}))(t)
+			e.ok(e.RunnerEnd(ctx, f.ra, revJob.ID, RunnerEndInput{Attempt: revJob.Attempt, Outcome: "done"}))
+			// Finish the woke review_changes job so subsequent polls only show new review jobs.
+			fixJob := f.handoffOne("inst-1")
+			e.ok(e.RunnerEnd(ctx, f.ra, fixJob.ID, RunnerEndInput{Attempt: fixJob.Attempt, Outcome: "done"}))
+			return is, pr.Number, rj.Repo.Branch, head1
+		}
+		reviewJobCount := func(isID string) int {
+			return e.count(`SELECT COUNT(*) FROM agent_jobs WHERE issue_id = ? AND reason = 'review'`, isID)
+		}
+
+		// Main scenario: same commit, clean base merge, clean runner follow merge, then one real commit.
+		is, prNum, branch, h1 := openWithChanges("Main flow")
+		if e.load(is.ID).StatusID != inProgress || reviewJobCount(is.ID) != 1 {
+			t.Fatalf("expected In Progress and 1 review job after changes")
+		}
+		// 1. Same commit with green CI (even without agent_pr_events row): no review, no round counted.
+		e.sql(`DELETE FROM agent_pr_events WHERE issue_id = ? AND kind = 'review'`, is.ID)
+		passCI(h1)
+		if e.load(is.ID).StatusID != inProgress || reviewJobCount(is.ID) != 1 || e.count(`SELECT COUNT(*) FROM issue_reviews WHERE issue_id = ?`, is.ID) != 1 {
+			t.Fatalf("same commit after changes must not reopen review")
+		}
+		// 2. Clean manual merge of main: no review, no round counted.
+		mainFile := github.CommitFile{SHA: "m1", Filename: "main.go", Status: "modified", Additions: 1, Changes: 1, Patch: "@@ -1 +1 @@\n-x\n+y"}
+		repo.CommitWithFiles("main", "alice", "Advance main", mainFile)
+		m1 := repo.MergeBranch(branch, "main", "bot", "Merge main")
+		repo.SetPullHead(prNum, m1)
+		recordPush(is.ID, prNum, m1, nil)
+		passCI(m1)
+		if e.load(is.ID).StatusID != inProgress || reviewJobCount(is.ID) != 1 || e.count(`SELECT COUNT(*) FROM issue_reviews WHERE issue_id = ?`, is.ID) != 1 {
+			t.Fatalf("clean base merge after changes must not reopen review")
+		}
+		// 3. Clean runner follow merge (issue.pull_followed event): no review, no round counted.
+		repo.CommitWithFiles("main", "alice", "Advance main again", github.CommitFile{SHA: "m2", Filename: "other.go", Status: "added", Additions: 1, Changes: 1})
+		mFollow := repo.MergeBranch(branch, "main", "bot", "Merge main")
+		repo.SetPullHead(prNum, mFollow)
+		recordPush(is.ID, prNum, mFollow, nil)
+		e.sql(`INSERT INTO events (id, workspace_id, project_id, issue_id, via, kind, field, old_value, new_value, created_at)
+			VALUES (?, ?, ?, ?, 'system', 'issue.pull_followed', 'head', ?, ?, ?)`, store.NewID(), e.ws.ID, e.p.ID, is.ID, m1, mFollow, fake.Now().UnixMilli())
+		passCI(mFollow)
+		if e.load(is.ID).StatusID != inProgress || reviewJobCount(is.ID) != 1 || e.count(`SELECT COUNT(*) FROM issue_reviews WHERE issue_id = ?`, is.ID) != 1 {
+			t.Fatalf("clean follow merge after changes must not reopen review")
+		}
+		// 4. One new commit of work opens ONE review.
+		h2 := repo.CommitWithFiles(branch, "bot", "Real fix", github.CommitFile{SHA: "w2", Filename: "work.go", Status: "modified", Additions: 1, Deletions: 1, Changes: 2, Patch: "@@ -1 +1 @@\n-b\n+c"})
+		repo.SetPullHead(prNum, h2)
+		recordPush(is.ID, prNum, h2, nil)
+		passCI(h2)
+		if e.load(is.ID).StatusID != review || reviewJobCount(is.ID) != 2 {
+			t.Fatalf("one new commit after changes must open one review, status=%s jobs=%d", e.load(is.ID).StatusID, reviewJobCount(is.ID))
+		}
+		rj2 := f.handoffOne("inst-1")
+		e.ok(e.RunnerEnd(ctx, f.ra, rj2.ID, RunnerEndInput{Attempt: rj2.Attempt, Outcome: "done"}))
+
+		// Conflict-resolved merge counts as new work.
+		isConf, prConf, brConf, _ := openWithChanges("Conflict merge")
+		repo.CommitWithFiles("main", "alice", "Base edit", mainFile)
+		resolved := mainFile
+		resolved.SHA = "resolved-sha"
+		resolved.Patch = "@@ -1 +1 @@\n-ours\n+combined"
+		mConf := repo.MergeBranch(brConf, "main", "bot", "Merge main with conflict resolution", resolved)
+		repo.SetPullHead(prConf, mConf)
+		recordPush(isConf.ID, prConf, mConf, nil)
+		passCI(mConf)
+		if e.load(isConf.ID).StatusID != review || reviewJobCount(isConf.ID) != 2 {
+			t.Fatalf("conflict-resolved merge must open review")
+		}
+		rjConf := f.handoffOne("inst-1")
+		e.ok(e.RunnerEnd(ctx, f.ra, rjConf.ID, RunnerEndInput{Attempt: rjConf.Attempt, Outcome: "done"}))
+
+		// Merge of a non-base branch counts as new work.
+		isSide, prSide, brSide, _ := openWithChanges("Side branch merge")
+		repo.Branch("side", "main")
+		repo.CommitWithFiles("side", "alice", "Side change", github.CommitFile{SHA: "sd1", Filename: "side.go", Status: "added", Additions: 1, Changes: 1})
+		mSide := repo.MergeBranch(brSide, "side", "bot", "Merge side")
+		repo.SetPullHead(prSide, mSide)
+		recordPush(isSide.ID, prSide, mSide, nil)
+		passCI(mSide)
+		if e.load(isSide.ID).StatusID != review || reviewJobCount(isSide.ID) != 2 {
+			t.Fatalf("merge of non-base branch must open review")
+		}
+		rjSide := f.handoffOne("inst-1")
+		e.ok(e.RunnerEnd(ctx, f.ra, rjSide.ID, RunnerEndInput{Attempt: rjSide.Attempt, Outcome: "done"}))
+
+		// Octopus merge (3 parents) counts as new work.
+		isOct, prOct, brOct, hOct := openWithChanges("Octopus merge")
+		mainOct := repo.Commit("main", "alice", "Oct base")
+		repo.Branch("side2", "main")
+		sideOct := repo.Commit("side2", "alice", "Oct side")
+		mOct := repo.MultiParentCommit(brOct, "bot", "Octopus", hOct, mainOct, sideOct)
+		repo.SetPullHead(prOct, mOct)
+		recordPush(isOct.ID, prOct, mOct, nil)
+		passCI(mOct)
+		if e.load(isOct.ID).StatusID != review || reviewJobCount(isOct.ID) != 2 {
+			t.Fatalf("octopus merge must open review")
+		}
+		rjOct := f.handoffOne("inst-1")
+		e.ok(e.RunnerEnd(ctx, f.ra, rjOct.ID, RunnerEndInput{Attempt: rjOct.Attempt, Outcome: "done"}))
+
+		// Too many merges (> maxMergeOnlyCommits) counts as new work.
+		isMany, prMany, brMany, _ := openWithChanges("Too many merges")
+		var lastMany string
+		for i := 0; i <= maxMergeOnlyCommits; i++ {
+			repo.Commit("main", "alice", fmt.Sprintf("Main %d", i))
+			lastMany = repo.MergeBranch(brMany, "main", "bot", fmt.Sprintf("Merge %d", i))
+		}
+		repo.SetPullHead(prMany, lastMany)
+		recordPush(isMany.ID, prMany, lastMany, nil)
+		passCI(lastMany)
+		if e.load(isMany.ID).StatusID != review || reviewJobCount(isMany.ID) != 2 {
+			t.Fatalf("more than %d merges must be treated as new work", maxMergeOnlyCommits)
+		}
+		rjMany := f.handoffOne("inst-1")
+		e.ok(e.RunnerEnd(ctx, f.ra, rjMany.ID, RunnerEndInput{Attempt: rjMany.Attempt, Outcome: "done"}))
+
+		// Work commit followed by clean base merge opens review.
+		isWM, prWM, brWM, _ := openWithChanges("Work then merge")
+		repo.CommitWithFiles(brWM, "bot", "Fix before merge", github.CommitFile{SHA: "w3", Filename: "work.go", Status: "modified", Additions: 1, Changes: 1})
+		repo.Commit("main", "alice", "Main move")
+		mWM := repo.MergeBranch(brWM, "main", "bot", "Merge main")
+		repo.SetPullHead(prWM, mWM)
+		recordPush(isWM.ID, prWM, mWM, nil)
+		passCI(mWM)
+		if e.load(isWM.ID).StatusID != review || reviewJobCount(isWM.ID) != 2 {
+			t.Fatalf("work commit followed by base merge must open review")
+		}
+		rjWM := f.handoffOne("inst-1")
+		e.ok(e.RunnerEnd(ctx, f.ra, rjWM.ID, RunnerEndInput{Attempt: rjWM.Attempt, Outcome: "done"}))
+
+		// GitHub error (500 on /commits/) and gone old head (404 on /compare/) both count as new work.
+		for _, tc := range []struct {
+			name   string
+			sub    string
+			status int
+		}{
+			{"github 500 on commit", "/commits/", http.StatusInternalServerError},
+			{"github 404 on compare", "/compare/", http.StatusNotFound},
+		} {
+			isErr, prErr, brErr, _ := openWithChanges(tc.name)
+			repo.Commit("main", "alice", "Move for "+tc.name)
+			mErr := repo.MergeBranch(brErr, "main", "bot", "Merge main")
+			repo.SetPullHead(prErr, mErr)
+			recordPush(isErr.ID, prErr, mErr, nil)
+			baseClient := fake.Client()
+			// Only fail /commits/{mErr} or /compare/ so Pull and CheckSuites still succeed.
+			sub := tc.sub
+			suffix := false
+			if sub == "/commits/" {
+				sub = "/commits/" + mErr
+				suffix = true
+			}
+			e.HTTP = &http.Client{Transport: failPathTransport{base: baseClient.Transport, sub: sub, suffix: suffix, status: tc.status}}
+			e.dropGitClient(accID)
+			passCI(mErr)
+			e.HTTP = baseClient
+			e.dropGitClient(accID)
+			if e.load(isErr.ID).StatusID != review || reviewJobCount(isErr.ID) != 2 {
+				t.Fatalf("%s must be treated as new work", tc.name)
+			}
+			rjErr := f.handoffOne("inst-1")
+			e.ok(e.RunnerEnd(ctx, f.ra, rjErr.ID, RunnerEndInput{Attempt: rjErr.Attempt, Outcome: "done"}))
+		}
+	})
+}
