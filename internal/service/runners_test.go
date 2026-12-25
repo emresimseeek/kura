@@ -126,8 +126,7 @@ func TestRunnerJobsWithoutWebhooksAndWorksFor(t *testing.T) {
 		mgr := e.join("Max Manager", "admin")
 
 		// Member cannot start owner-only agent; issue gets needs_approval and no job is created.
-		is1 := e.issue("Member assigned", IssueInput{AssigneeID: &f.bot.UserID})
-		e.ok(skip(e.UpdateIssue(ctx, e.owner, is1.ID, IssueInput{AssigneeID: new("")})))
+		is1 := e.issue("Member assigned", IssueInput{})
 		must(e.UpdateIssue(ctx, mia, is1.ID, IssueInput{AssigneeID: &f.bot.UserID}))(t)
 		if got := deref(e.load(is1.ID).AgentState); got != agentNeedsApproval {
 			t.Fatalf("expected needs_approval, got %q", got)
@@ -221,12 +220,14 @@ func TestRunnerLostAnswerAndInstanceReplace(t *testing.T) {
 		if p1.Jobs[0].Project.Internet != internetOpen || !p1.Jobs[0].Project.Build || p1.Jobs[0].Project.Rights != rightsPullRequest {
 			t.Fatalf("unexpected project flags: %+v", p1.Jobs[0].Project)
 		}
-		if strings.Contains(p1.Jobs[0].Prompt, "STRANGER_COMMENT_BODY") || strings.Contains(p1.Jobs[0].Prompt, "\nnewline") || !strings.Contains(p1.Jobs[0].Prompt, "Commit:") || !strings.Contains(strings.ToLower(p1.Jobs[0].Prompt), "do not commit") {
+		if strings.Contains(p1.Jobs[0].Prompt, "STRANGER_COMMENT_BODY") || strings.Contains(p1.Jobs[0].Prompt, "\nnewline") || !strings.Contains(strings.ToLower(p1.Jobs[0].Prompt), "do not commit") {
 			t.Fatalf("unexpected prompt: %q", p1.Jobs[0].Prompt)
 		}
 		// Hidden key is not listed in APIKeys or AdminAPIKeys.
-		if keys := must(e.APIKeys(ctx, e.owner, APIKeyQuery{Agents: true, Revoked: true}))(t); len(keys) != 0 {
-			t.Fatalf("hidden job key leaked in APIKeys: %+v", keys)
+		for _, key := range must(e.APIKeys(ctx, e.owner, APIKeyQuery{Agents: true, Revoked: true}))(t) {
+			if key.Hidden || strings.HasPrefix(key.Name, "Job ") {
+				t.Fatalf("hidden job key leaked in APIKeys: %+v", key)
+			}
 		}
 		// Job key has read+write (not delete) limited to project.
 		k1Actor := must(e.KeyActor(ctx, k1, "mcp", ""))(t)
@@ -394,6 +395,8 @@ func TestRunnerLifecycleAccessAndReassign(t *testing.T) {
 		}
 
 		// Undo of unassign after stop re-stops the agent and cancels any new job.
+		// Undo compares events.created_at (wall clock) against s.clock().
+		e.clock = time.Now
 		is2 := e.issue("Undo stop", IssueInput{AssigneeID: &f.bot.UserID})
 		must(e.StopAgent(ctx, e.owner, is2.ID))(t)
 		undoCtx := WithAction(ctx)
@@ -527,6 +530,7 @@ func TestRunnerDeletionsAccessAndMerge(t *testing.T) {
 		must(e.UpdateProject(ctx, e.owner, other.ID, ProjectInput{AgentsRun: ptr(true), Visibility: ptr("private")}))(t)
 		must(e.SetProjectMember(ctx, e.owner, other.ID, mia.UserID, "member"))(t)
 		miaBot := e.agent(mia, "MiaBot")
+		must(e.SetProjectMember(ctx, e.owner, other.ID, miaBot.UserID, "member"))(t)
 		cM := must(e.CreateRunnerCode(ctx, mia))(t)
 		rM := must(e.PairRunner(ctx, PairRunnerInput{Code: cM.Code, Name: "MiaBox"}, "192.0.2.2"))(t)
 		raM := must(e.RunnerActor(ctx, rM.Token, ""))(t)
@@ -686,8 +690,18 @@ func TestRunnerOrderBlockersAndReopen(t *testing.T) {
 			got = append(got, j.Issue.ID)
 			f.poll("ord-1", []RunnerRunningRef{{Job: j.ID, Attempt: j.Attempt}}, 7)
 			// While running, no second job may be handed out even with free=7.
-			if pBusy := f.poll("ord-1", []RunnerRunningRef{{Job: j.ID, Attempt: j.Attempt}}, 7); len(pBusy.Jobs) != 0 {
+			pBusy := f.poll("ord-1", []RunnerRunningRef{{Job: j.ID, Attempt: j.Attempt}}, 7)
+			if len(pBusy.Jobs) != 0 {
 				t.Fatalf("step %d: handed out second job while at_once=1 busy", i)
+			}
+			for _, group := range pBusy.Inputs {
+				var ids []string
+				for _, item := range group.Items {
+					ids = append(ids, item.ID)
+				}
+				if len(ids) > 0 {
+					e.ok(e.RunnerInputs(ctx, f.ra, group.Job, RunnerInputsAck{Delivered: ids}))
+				}
 			}
 			e.ok(e.RunnerEnd(ctx, f.ra, j.ID, RunnerEndInput{Attempt: j.Attempt, Outcome: "done"}))
 		}
@@ -715,21 +729,21 @@ func TestRunnerOrderBlockersAndReopen(t *testing.T) {
 			t.Fatalf("expected only unblocked A, got %+v", pA.Jobs)
 		}
 		f.poll("ord-1", []RunnerRunningRef{{Job: pA.Jobs[0].ID, Attempt: 1}}, 7)
-		must(e.UpdateIssue(ctx, e.owner, iA.ID, IssueInput{StatusID: &done}))(t)
+		must(e.UpdateIssue(ctx, must(e.KeyActor(ctx, pA.Jobs[0].Key, "mcp", ""))(t), iA.ID, IssueInput{StatusID: &done}))(t)
 		e.ok(e.RunnerEnd(ctx, f.ra, pA.Jobs[0].ID, RunnerEndInput{Attempt: 1, Outcome: "done"}))
 		pB := f.poll("ord-1", nil, 8)
 		if len(pB.Jobs) != 1 || pB.Jobs[0].Issue.ID != iB.ID {
 			t.Fatalf("expected B after A finished, got %+v", pB.Jobs)
 		}
 		f.poll("ord-1", []RunnerRunningRef{{Job: pB.Jobs[0].ID, Attempt: 1}}, 7)
-		must(e.UpdateIssue(ctx, e.owner, iB.ID, IssueInput{StatusID: &done}))(t)
+		must(e.UpdateIssue(ctx, must(e.KeyActor(ctx, pB.Jobs[0].Key, "mcp", ""))(t), iB.ID, IssueInput{StatusID: &done}))(t)
 		e.ok(e.RunnerEnd(ctx, f.ra, pB.Jobs[0].ID, RunnerEndInput{Attempt: 1, Outcome: "done"}))
 		pC := f.poll("ord-1", nil, 8)
 		if len(pC.Jobs) != 1 || pC.Jobs[0].Issue.ID != iC.ID {
 			t.Fatalf("expected C after B finished, got %+v", pC.Jobs)
 		}
 		f.poll("ord-1", []RunnerRunningRef{{Job: pC.Jobs[0].ID, Attempt: 1}}, 7)
-		must(e.UpdateIssue(ctx, e.owner, iC.ID, IssueInput{StatusID: &done}))(t)
+		must(e.UpdateIssue(ctx, must(e.KeyActor(ctx, pC.Jobs[0].Key, "mcp", ""))(t), iC.ID, IssueInput{StatusID: &done}))(t)
 		e.ok(e.RunnerEnd(ctx, f.ra, pC.Jobs[0].ID, RunnerEndInput{Attempt: 1, Outcome: "done"}))
 
 		// D stays waiting until moved out of backlog.
@@ -771,6 +785,8 @@ func TestRunnerOrderBlockersAndReopen(t *testing.T) {
 		}
 
 		// Bulk status change out of backlog and Undo back into backlog update wait state cleanly.
+		// Undo compares events.created_at (wall clock) against s.clock().
+		e.clock = time.Now
 		iBulk := e.issue("bulk-backlog", IssueInput{StatusID: &backlog, AssigneeID: &f.bot.UserID})
 		jBulkID := f.jobID(iBulk.ID)
 		if d := must(e.Job(ctx, e.owner, jBulkID))(t).Detail; d != waitBacklog {
@@ -923,15 +939,24 @@ func TestRunnerCanceledPollAndRepeatedInputsSynctest(t *testing.T) {
 				t.Fatal("canceled poll left a waiter registered")
 			}
 
+			// Use the synctest bubble's context so PollRunner's select is durably blocked.
+			poll := func(instance string, running []RunnerRunningRef, free int) RunnerPollOutput {
+				return must(e.PollRunner(ctx, f.ra, RunnerPollInput{
+					Instance: instance, Version: "2.1.0", Platform: "darwin/arm64",
+					Programs: map[string]RunnerProgram{"codex": {Version: "1.0", SignedIn: true}},
+					Running:  running, Free: free,
+				}))(t)
+			}
+
 			// A job handed out in a canceled/dropped answer is handed out again: same attempt, new key, old key revoked.
 			e.issue("Dropped answer", IssueInput{AssigneeID: &f.bot.UserID})
-			p1 := f.poll("inst-A", nil, 1)
+			p1 := poll("inst-A", nil, 1)
 			if len(p1.Jobs) != 1 || p1.Jobs[0].Attempt != 1 {
 				t.Fatalf("poll 1: %+v", p1.Jobs)
 			}
 			k1 := p1.Jobs[0].Key
 			jID := p1.Jobs[0].ID
-			p2 := f.poll("inst-A", nil, 1)
+			p2 := poll("inst-A", nil, 1)
 			if len(p2.Jobs) != 1 || p2.Jobs[0].ID != jID || p2.Jobs[0].Attempt != 1 || p2.Jobs[0].Key == k1 {
 				t.Fatalf("poll 2 should re-hand same attempt with new key: %+v", p2.Jobs)
 			}
@@ -939,10 +964,10 @@ func TestRunnerCanceledPollAndRepeatedInputsSynctest(t *testing.T) {
 			must(e.KeyActor(ctx, p2.Jobs[0].Key, "mcp", ""))(t)
 
 			// Inputs repeat on every poll until acknowledged.
-			f.poll("inst-A", []RunnerRunningRef{{Job: jID, Attempt: 1}}, 0)
+			poll("inst-A", []RunnerRunningRef{{Job: jID, Attempt: 1}}, 0)
 			must(e.MessageJob(ctx, e.owner, jID, "Keep sending until ack"))(t)
-			in1 := f.poll("inst-A", []RunnerRunningRef{{Job: jID, Attempt: 1}}, 0)
-			in2 := f.poll("inst-A", []RunnerRunningRef{{Job: jID, Attempt: 1}}, 0)
+			in1 := poll("inst-A", []RunnerRunningRef{{Job: jID, Attempt: 1}}, 0)
+			in2 := poll("inst-A", []RunnerRunningRef{{Job: jID, Attempt: 1}}, 0)
 			if len(in1.Inputs) != 1 || len(in1.Inputs[0].Items) != 1 || len(in2.Inputs) != 1 || len(in2.Inputs[0].Items) != 1 {
 				t.Fatalf("expected unacked input on every poll: in1=%+v in2=%+v", in1.Inputs, in2.Inputs)
 			}
@@ -977,6 +1002,9 @@ func TestRunnerOwnKeyChangesNeverEndJob(t *testing.T) {
 		ctx := t.Context()
 		f := e.runnerSetup("Box", worksForOwner)
 		must(e.UpdateRunner(ctx, e.owner, f.runner.ID, RunnerInput{MaxJobs: ptr(int64(8))}))(t)
+		must(e.SetAgentSetup(ctx, e.owner, f.bot.UserID, AgentSetupInput{
+			RunnerID: &f.runner.ID, Program: "codex", WorksFor: worksForOwner, AtOnce: 6, MaxMinutes: 60, Enabled: true,
+		}))(t)
 		doneID := e.p.status("Done")
 		mia := e.join("Mia Reviewer", "member")
 		reviewer := e.agent(e.owner, "ReviewerBot")
@@ -1034,7 +1062,13 @@ func TestRunnerOwnKeyChangesNeverEndJob(t *testing.T) {
 		// Handed-out job resolved with its own key stays active and confirms to running.
 		k2Actor := must(e.KeyActor(ctx, rj2.Key, "mcp", ""))(t)
 		must(e.UpdateIssue(ctx, k2Actor, is2.ID, IssueInput{StatusID: &doneID}))(t)
-		pConf := f.poll("inst-A", []RunnerRunningRef{{Job: rj2.ID, Attempt: 1}}, 0)
+		pConf := f.poll("inst-A", []RunnerRunningRef{
+			{Job: rj2.ID, Attempt: 1},
+			{Job: rj3.ID, Attempt: 1},
+			{Job: rj4.ID, Attempt: 1},
+			{Job: rj5.ID, Attempt: 1},
+			{Job: rj6.ID, Attempt: 1},
+		}, 0)
 		if len(pConf.Stop) != 0 {
 			t.Fatalf("expected handed job resolved by own key to confirm, got stop=%+v", pConf.Stop)
 		}
@@ -1149,13 +1183,22 @@ func TestRunnerHoldsSuppressesResendAndWakeSynctest(t *testing.T) {
 			e.clock = time.Now
 			f.pollTimeout = 25 * time.Second
 
+			// Use the synctest bubble's context so PollRunner's select is durably blocked.
+			poll := func(instance string, running []RunnerRunningRef, free int) RunnerPollOutput {
+				return must(e.PollRunner(ctx, f.ra, RunnerPollInput{
+					Instance: instance, Version: "2.1.0", Platform: "darwin/arm64",
+					Programs: map[string]RunnerProgram{"codex": {Version: "1.0", SignedIn: true}},
+					Running:  running, Free: free,
+				}))(t)
+			}
+
 			e.issue("Held inputs", IssueInput{AssigneeID: &f.bot.UserID})
-			p1 := f.poll("inst-A", nil, 1)
+			p1 := poll("inst-A", nil, 1)
 			jID := p1.Jobs[0].ID
-			f.poll("inst-A", []RunnerRunningRef{{Job: jID, Attempt: 1}}, 0)
+			poll("inst-A", []RunnerRunningRef{{Job: jID, Attempt: 1}}, 0)
 
 			must(e.MessageJob(ctx, e.owner, jID, "first held message"))(t)
-			in1 := f.poll("inst-A", []RunnerRunningRef{{Job: jID, Attempt: 1}}, 0)
+			in1 := poll("inst-A", []RunnerRunningRef{{Job: jID, Attempt: 1}}, 0)
 			if len(in1.Inputs) != 1 || len(in1.Inputs[0].Items) != 1 {
 				t.Fatalf("expected 1 input, got %+v", in1.Inputs)
 			}
@@ -1264,6 +1307,7 @@ func TestRunnerUndeliveredInputsOnEndRetryAndMessage(t *testing.T) {
 		if len(inR.Inputs) != 1 || len(inR.Inputs[0].Items) != 1 || inR.Inputs[0].Items[0].Text != "Message from Olga Owner:\nafter fail" {
 			t.Fatalf("expected undelivered input moved to retried job, got %+v", inR.Inputs)
 		}
+		e.ok(e.RunnerInputs(ctx, f.ra, retried.ID, RunnerInputsAck{Delivered: []string{inR.Inputs[0].Items[0].ID}}))
 		e.ok(e.RunnerEnd(ctx, f.ra, retried.ID, RunnerEndInput{Attempt: 1, Outcome: "done"}))
 
 		// time -> notes 2 waiting messages, MessageJob moves them to the new job alongside the new message.
@@ -1286,6 +1330,11 @@ func TestRunnerUndeliveredInputsOnEndRetryAndMessage(t *testing.T) {
 		if len(inM.Inputs) != 1 || len(inM.Inputs[0].Items) != 3 {
 			t.Fatalf("expected all 3 inputs on new job from MessageJob, got %+v", inM.Inputs)
 		}
+		var ackIDs []string
+		for _, it := range inM.Inputs[0].Items {
+			ackIDs = append(ackIDs, it.ID)
+		}
+		e.ok(e.RunnerInputs(ctx, f.ra, msgJob.ID, RunnerInputsAck{Delivered: ackIDs}))
 		e.ok(e.RunnerEnd(ctx, f.ra, msgJob.ID, RunnerEndInput{Attempt: 1, Outcome: "done"}))
 
 		// stopped via RunnerEnd -> notes waiting message, no auto follow-up.

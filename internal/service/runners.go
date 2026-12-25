@@ -1848,6 +1848,7 @@ func (s *Service) PollRunner(ctx context.Context, ra RunnerActor, in RunnerPollI
 		wait = runnerPollTimeout
 	}
 	deadline := s.clock().Add(wait)
+	var waited time.Duration
 	for {
 		if err := ctx.Err(); err != nil {
 			return RunnerPollOutput{}, err
@@ -1894,7 +1895,8 @@ func (s *Service) PollRunner(ctx context.Context, ra RunnerActor, in RunnerPollI
 		case <-timer.C:
 			// The timer ran the whole wait, so the poll ends here even when
 			// the service clock stands still.
-			if !until.Before(deadline) {
+			waited += remaining
+			if !until.Before(deadline) || waited >= wait {
 				return out, nil
 			}
 		}
@@ -2101,7 +2103,7 @@ func (s *Service) pollStep(ctx context.Context, ra RunnerActor, seq int64, repla
 					OR (j.issue_id IS NOT NULL AND EXISTS (SELECT 1 FROM agent_sessions ss WHERE ss.agent_id = j.agent_id AND ss.issue_id = j.issue_id AND ss.program = j.program))
 					THEN 0 ELSE 1 END,
 				CASE WHEN j.issue_id IS NULL THEN 0 ELSE `+urgency+` END DESC,
-				COALESCE(i.rank, ''), COALESCE(i.id, ''),
+				COALESCE(i.rank, ''),
 				j.created_at, j.id`, ra.RunnerID, now); err != nil {
 			return out, 0, false, err
 		}
@@ -3545,6 +3547,13 @@ func (s *Service) queueRunnerJobs(ctx context.Context, q *store.Q, notices []*no
 				if fromGit {
 					continue
 				}
+				var fromReview bool
+				if err := q.Get(ctx, &fromReview, `SELECT EXISTS (SELECT 1 FROM issue_reviews WHERE comment_id = ?)`, n.Event.Ref); err != nil {
+					return err
+				}
+				if fromReview {
+					continue
+				}
 			}
 			p, ok := places[n]
 			if !ok {
@@ -4258,7 +4267,7 @@ func (s *Service) refreshJobWait(ctx context.Context, q *store.Q, issueID string
 					return err
 				}
 			}
-		case isWaitDetailText(j.Detail):
+		case isWaitDetailText(j.Detail) && !oneOf(j.WaitCause, waitCauseDayLimit, waitCauseMonthLimit):
 			if err := q.Exec(ctx, `UPDATE agent_jobs SET detail = '' WHERE id = ?`, j.ID); err != nil {
 				return err
 			}

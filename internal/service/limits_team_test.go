@@ -89,8 +89,8 @@ func TestTokenLimitsAndMonotonicUsage(t *testing.T) {
 		})
 		e.refused(err, codeStopped)
 		got2 := must(e.Job(ctx, e.owner, j2.ID))(t)
-		if got2.State != jobStopped || !strings.Contains(got2.Detail, "Daily token limit reached") {
-			t.Fatalf("expected daily limit stop on job2, got state=%s detail=%q", got2.State, got2.Detail)
+		if got2.State != jobQueued || got2.WaitCause != waitCauseDayLimit || got2.Detail != waitDayLimit {
+			t.Fatalf("expected daily limit requeue on job2, got state=%s cause=%s detail=%q", got2.State, got2.WaitCause, got2.Detail)
 		}
 
 		is3 := e.issue("Third job", IssueInput{AssigneeID: &f.bot.UserID})
@@ -105,8 +105,15 @@ func TestTokenLimitsAndMonotonicUsage(t *testing.T) {
 			t.Fatalf("expected waitDayLimit detail, got %q", got3.Detail)
 		}
 
-		// Advancing past midnight in Europe/Istanbul (UTC+3: 20:59Z -> 21:01Z) unblocks job3 without changing UTC day.
+		// Advancing past midnight in Europe/Istanbul (UTC+3: 20:59Z -> 21:01Z) unblocks resumed job2, then job3.
 		f.now = time.Date(2026, 12, 25, 21, 1, 0, 0, time.UTC)
+		poll = f.poll("i1", nil, 1)
+		if len(poll.Jobs) != 1 || poll.Jobs[0].Issue.ID != is2.ID {
+			t.Fatalf("expected job2 resumed after Istanbul midnight, got %+v", poll.Jobs)
+		}
+		j2 = poll.Jobs[0]
+		f.poll("i1", []RunnerRunningRef{{Job: j2.ID, Attempt: j2.Attempt}}, 0)
+		e.ok(e.RunnerEnd(ctx, f.ra, j2.ID, RunnerEndInput{Attempt: j2.Attempt, Outcome: "done"}))
 		poll = f.poll("i1", nil, 1)
 		if len(poll.Jobs) != 1 || poll.Jobs[0].Issue.ID != is3.ID {
 			t.Fatalf("expected job3 unblocked after Istanbul midnight, got %d jobs", len(poll.Jobs))
@@ -120,11 +127,11 @@ func TestTokenLimitsAndMonotonicUsage(t *testing.T) {
 		})
 		e.refused(err, codeStopped)
 		got3 = must(e.Job(ctx, e.owner, j3.ID))(t)
-		if got3.State != jobStopped || !strings.Contains(got3.Detail, "Monthly token limit reached") {
-			t.Fatalf("expected monthly limit stop on job3, got state=%s detail=%q", got3.State, got3.Detail)
+		if got3.State != jobQueued || got3.WaitCause != waitCauseMonthLimit || got3.Detail != waitMonthLimit {
+			t.Fatalf("expected monthly limit requeue on job3, got state=%s cause=%s detail=%q", got3.State, got3.WaitCause, got3.Detail)
 		}
 
-		// 3. Raising the monthly limit unblocks job4 immediately.
+		// 3. Raising the monthly limit unblocks resumed job3, then job4 immediately.
 		is4 := e.issue("Fourth job", IssueInput{AssigneeID: &f.bot.UserID})
 		j4ID := f.jobID(is4.ID)
 		poll = f.poll("i1", nil, 1)
@@ -136,6 +143,13 @@ func TestTokenLimitsAndMonotonicUsage(t *testing.T) {
 		}
 		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{AgentsMonthTokens: ptr(int64(500))}))(t)
 		poll = f.poll("i1", nil, 1)
+		if len(poll.Jobs) != 1 || poll.Jobs[0].Issue.ID != is3.ID {
+			t.Fatalf("expected job3 resumed after raising monthly limit, got %+v", poll.Jobs)
+		}
+		j3 = poll.Jobs[0]
+		f.poll("i1", []RunnerRunningRef{{Job: j3.ID, Attempt: j3.Attempt}}, 0)
+		e.ok(e.RunnerEnd(ctx, f.ra, j3.ID, RunnerEndInput{Attempt: j3.Attempt, Outcome: "done"}))
+		poll = f.poll("i1", nil, 1)
 		if len(poll.Jobs) != 1 || poll.Jobs[0].Issue.ID != is4.ID {
 			t.Fatalf("expected job4 unblocked after raising monthly limit, got %d jobs", len(poll.Jobs))
 		}
@@ -146,6 +160,9 @@ func TestQuietHoursAndRunnerMetrics(t *testing.T) {
 	each(t, func(t *testing.T, e *env) {
 		ctx := t.Context()
 		f := e.runnerSetup("QuietBox", worksForOwner)
+		must(e.SetAgentSetup(ctx, e.owner, f.bot.UserID, AgentSetupInput{
+			RunnerID: &f.runner.ID, Program: "codex", WorksFor: worksForOwner, AtOnce: 2, MaxMinutes: 60, Enabled: true,
+		}))(t)
 		e.sql(`UPDATE users SET time_zone = 'Europe/Istanbul' WHERE id = ?`, e.owner.UserID)
 
 		// Overnight quiet hours: Friday 22:00 to Saturday 07:00 Istanbul time.
@@ -172,7 +189,16 @@ func TestQuietHoursAndRunnerMetrics(t *testing.T) {
 		f.now = time.Date(2026, 12, 26, 3, 30, 0, 0, time.UTC)
 		e.issue("Queued during quiet", IssueInput{AssigneeID: &f.bot.UserID})
 		e.pollTimeout = 5 * time.Millisecond
-		pollResp = f.poll("i1", []RunnerRunningRef{{Job: j1.ID, Attempt: j1.Attempt}}, 1)
+		pollResp = must(e.PollRunner(ctx, f.ra, RunnerPollInput{
+			Instance:      "i1",
+			Version:       "2.1.0",
+			Platform:      "darwin/arm64",
+			Programs:      map[string]RunnerProgram{"codex": {Version: "1.0", SignedIn: true}},
+			Running:       []RunnerRunningRef{{Job: j1.ID, Attempt: j1.Attempt}},
+			Free:          1,
+			DiskUsedBytes: 123456,
+			MemoryBytes:   654321,
+		}))(t)
 		if len(pollResp.Jobs) != 0 || len(pollResp.Stop) != 0 {
 			t.Fatalf("expected running job kept and new job blocked during quiet hours, got jobs=%d stop=%d", len(pollResp.Jobs), len(pollResp.Stop))
 		}
@@ -183,7 +209,16 @@ func TestQuietHoursAndRunnerMetrics(t *testing.T) {
 
 		// Move to Saturday 07:01 Istanbul (04:01Z): quiet hours ended, new job starts.
 		f.now = time.Date(2026, 12, 26, 4, 1, 0, 0, time.UTC)
-		pollResp = f.poll("i1", []RunnerRunningRef{{Job: j1.ID, Attempt: j1.Attempt}}, 1)
+		pollResp = must(e.PollRunner(ctx, f.ra, RunnerPollInput{
+			Instance:      "i1",
+			Version:       "2.1.0",
+			Platform:      "darwin/arm64",
+			Programs:      map[string]RunnerProgram{"codex": {Version: "1.0", SignedIn: true}},
+			Running:       []RunnerRunningRef{{Job: j1.ID, Attempt: j1.Attempt}},
+			Free:          1,
+			DiskUsedBytes: 123456,
+			MemoryBytes:   654321,
+		}))(t)
 		if len(pollResp.Jobs) != 1 {
 			t.Fatalf("expected queued job handed out after quiet hours, got %d", len(pollResp.Jobs))
 		}
@@ -592,11 +627,11 @@ func TestProposalsLimitAcceptAndRefuse(t *testing.T) {
 
 		// Non-root agent and read-only key cannot propose.
 		e.refused(skip(e.ProposeAgent(ctx, worker, e.p.ID, AgentProposalInput{Role: "QA", Program: "codex"})), "forbidden")
-		readKey := e.key(f.bot, e.p.ID, []string{ScopeRead})
+		readKey := e.key(e.owner, f.bot.UserID, []string{ScopeRead}, e.p.ID)
 		e.refused(skip(e.ProposeAgent(ctx, readKey, e.p.ID, AgentProposalInput{Role: "QA", Program: "codex"})), "forbidden")
 
 		member := e.join("Mia Member", "member")
-		writeKey := e.key(f.bot, e.p.ID, []string{ScopeRead, ScopeWrite})
+		writeKey := e.key(e.owner, f.bot.UserID, []string{ScopeRead, ScopeWrite}, e.p.ID)
 		var first AgentProposal
 		for i := 0; i < 5; i++ {
 			p := must(e.ProposeAgent(ctx, writeKey, e.p.ID, AgentProposalInput{

@@ -446,10 +446,12 @@ func projectBuildNoWorker(ctx context.Context, q *store.Q, p Project) bool {
 	err := q.Get(ctx, &hasReady, `SELECT EXISTS (
 		SELECT 1 FROM runners r
 		JOIN agent_setups st ON st.runner_id = r.id
-		LEFT JOIN team_nodes tn ON tn.project_id = ? AND tn.agent_id = st.agent_id
+		JOIN projects p ON p.id = ?
+		JOIN workspace_members wm ON wm.workspace_id = p.workspace_id AND wm.user_id = st.agent_id
+		LEFT JOIN team_nodes tn ON tn.project_id = p.id AND tn.agent_id = st.agent_id
 		WHERE st.enabled AND r.build_ready
-			AND (tn.id IS NOT NULL OR EXISTS (SELECT 1 FROM project_members pm WHERE pm.project_id = ? AND pm.user_id = st.agent_id))
-	)`, p.ID, p.ID)
+			AND (tn.id IS NOT NULL OR `+levelSQL+` >= ?)
+	)`, p.ID, canWrite)
 	if err != nil {
 		return false
 	}

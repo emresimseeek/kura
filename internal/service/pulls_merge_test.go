@@ -16,7 +16,7 @@ func TestAgentsMergeSettingAndRightsNote(t *testing.T) {
 		keyActor := e.key(e.owner, "", []string{ScopeRead, ScopeWrite}, e.p.ID)
 
 		// Requires manage rights in a browser session.
-		e.refused(skip(e.UpdateProject(ctx, keyActor, e.p.ID, ProjectInput{AgentsMerge: ptr(mergeAuto)})), "forbidden")
+		e.refused(skip(e.UpdateProject(ctx, keyActor, e.p.ID, ProjectInput{AgentsMerge: ptr(mergeAuto)})), "session_required")
 		e.refused(skip(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{AgentsMerge: ptr("invalid")})), "invalid")
 
 		// Combining agents_merge != person with agents_rights != full returns agents_merge_note.
@@ -50,8 +50,8 @@ func TestAutoMergeDraftReadyAndRefusal(t *testing.T) {
 		ctx := t.Context()
 		fake := githubtest.New()
 		e.HTTP = fake.Client()
-		e.clock = fake.Now
 		f := e.runnerSetup("Box", worksForOwner)
+		e.clock = fake.Now
 		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{
 			AgentsRights: ptr(rightsFull),
 			AgentsMerge:  ptr(mergeAuto),
@@ -144,8 +144,8 @@ func TestDraftFallbackClosedPullAndEmptyDone(t *testing.T) {
 		ctx := t.Context()
 		fake := githubtest.New()
 		e.HTTP = fake.Client()
-		e.clock = fake.Now
 		f := e.runnerSetup("Box", worksForOwner)
+		e.clock = fake.Now
 		repo := fake.NewRepo("nova-works/rocket", true)
 		repo.SetNoDrafts(true)
 		app := fake.NewApp("nova-works")
@@ -203,10 +203,10 @@ func TestTopAgentMergeAndStaleReviewRequeue(t *testing.T) {
 		ctx := t.Context()
 		fake := githubtest.New()
 		e.HTTP = fake.Client()
-		e.clock = fake.Now
 		f := e.runnerSetup("Box", worksForOwner)
+		e.clock = fake.Now
 		lead := e.agent(e.owner, "Lead")
-		e.sql(`INSERT INTO agent_setups (agent_id, runner_id, program, enabled) VALUES (?, ?, 'claude code', TRUE)`, lead.UserID, f.runner.ID)
+		e.sql(`INSERT INTO agent_setups (agent_id, runner_id, program, enabled) VALUES (?, ?, 'codex', TRUE)`, lead.UserID, f.runner.ID)
 		must(e.SetProjectMember(ctx, e.owner, e.p.ID, lead.UserID, "member"))(t)
 		e.sql(`INSERT INTO team_nodes (id, project_id, role, agent_id, parent_id, created_at, updated_at) VALUES (?, ?, 'Lead', ?, NULL, ?, ?)`,
 			storeID(), e.p.ID, lead.UserID, fake.Now().UnixMilli(), fake.Now().UnixMilli())
@@ -235,16 +235,25 @@ func TestTopAgentMergeAndStaleReviewRequeue(t *testing.T) {
 		repo.Build(head, "SUCCESS")
 
 		// Author agent cannot merge its own PR.
-		workerActor := Actor{UserID: f.bot.UserID, Kind: "agent", KeyID: "k-worker", JobID: rjWorker.ID, Scopes: []string{ScopeRead, ScopeWrite}}
+		workerActor := Actor{UserID: f.bot.UserID, Kind: "agent", KeyID: "k-worker", JobID: rjWorker.ID, Via: "mcp", Scopes: []string{ScopeRead, ScopeWrite}}
 		e.sql(`UPDATE agent_jobs SET key_id = 'k-worker' WHERE id = ?`, rjWorker.ID)
 		e.refused(skip(e.MergeIssuePullRequest(ctx, workerActor, is.ID)), "forbidden")
 		e.ok(e.RunnerEnd(ctx, f.ra, rjWorker.ID, RunnerEndInput{Attempt: rjWorker.Attempt, Outcome: "done"}))
 
-		// Top team agent in a talk job merges cleanly.
+		// Top team agent in a talk job merges cleanly once PR is ready for review.
+		repo.EditPull(pr.Number, is.Key+" Top merge", "", false)
 		must(e.PostTalkMessage(ctx, e.owner, e.p.ID, lead.UserID, "Merge it if green"))(t)
 		rjLead := f.handoffOne("inst-1")
+		inLead := f.poll("inst-1", []RunnerRunningRef{{Job: rjLead.ID, Attempt: rjLead.Attempt}}, 0)
+		for _, g := range inLead.Inputs {
+			var ids []string
+			for _, it := range g.Items {
+				ids = append(ids, it.ID)
+			}
+			e.ok(e.RunnerInputs(ctx, f.ra, g.Job, RunnerInputsAck{Delivered: ids}))
+		}
 		e.sql(`UPDATE agent_jobs SET key_id = 'k-lead' WHERE id = ?`, rjLead.ID)
-		leadActor := Actor{UserID: lead.UserID, Kind: "agent", KeyID: "k-lead", JobID: rjLead.ID, Scopes: []string{ScopeRead, ScopeWrite}}
+		leadActor := Actor{UserID: lead.UserID, Kind: "agent", KeyID: "k-lead", JobID: rjLead.ID, Via: "mcp", Scopes: []string{ScopeRead, ScopeWrite}}
 		res := must(e.MergeIssuePullRequest(ctx, leadActor, is.ID))(t)
 		if res.Number != pr.Number || res.Rule != mergeTopAgent || repo.MergedMethod(pr.Number) != "squash" {
 			t.Fatalf("unexpected top_agent merge result: %+v method=%q", res, repo.MergedMethod(pr.Number))
@@ -262,12 +271,13 @@ func TestTopAgentMergeAndStaleReviewRequeue(t *testing.T) {
 		rjRev1 := f.handoffOne("inst-1")
 		repo.Branch(rjRev1.Repo.Branch, "main")
 		h1 := repo.Commit(rjRev1.Repo.Branch, "bot", "First head")
-		must(e.RunnerPullRequest(ctx, f.ra, rjRev1.ID, RunnerPullRequestInput{
+		pr2 := must(e.RunnerPullRequest(ctx, f.ra, rjRev1.ID, RunnerPullRequestInput{
 			Attempt: rjRev1.Attempt, Branch: rjRev1.Repo.Branch, Head: h1, Title: isRev.Key + " Stale review", Body: "",
 		}))(t)
 		e.ok(e.RunnerEnd(ctx, f.ra, rjRev1.ID, RunnerEndInput{Attempt: rjRev1.Attempt, Outcome: "done"}))
 		must(e.ReviewIssue(ctx, e.owner, isRev.ID, ReviewInput{Verdict: "ok"}))(t)
 		h2 := repo.Commit(rjRev1.Repo.Branch, "bot", "Second head")
+		repo.SetPullHead(pr2.Number, h2)
 		e.sql(`INSERT INTO agent_job_pushes (issue_id, repo_id, pr_number, head_sha, agent_id, job_id, created_at)
 			SELECT issue_id, repo_id, pr_number, ?, agent_id, job_id, ? FROM agent_job_pushes WHERE head_sha = ?`,
 			h2, fake.Now().UnixMilli(), h1)
