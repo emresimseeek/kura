@@ -730,7 +730,7 @@ func (s *Service) WatchGitAccounts(ctx context.Context) error {
 			return err
 		}
 	}
-	apps, err := selectGitAccounts(ctx, q, `WHERE ga.kind = 'app' AND (ga.state <> 'ok' OR ga.missing_permissions <> '[]') ORDER BY ga.id`)
+	apps, err := selectGitAccounts(ctx, q, `WHERE ga.kind = 'app' AND (ga.state <> 'ok' OR ga.missing_permissions <> '[]' OR ga.missing_events <> '[]') ORDER BY ga.id`)
 	if err != nil {
 		return err
 	}
@@ -1372,8 +1372,14 @@ func (s *Service) ReceiveGitMessage(ctx context.Context, ip, accountID, event, s
 		}
 		return s.askGitRepo(ctx, q, repoID, false)
 	})
-	if err != nil || repoID == "" || m.Release == nil {
+	if err != nil || repoID == "" {
 		return nil, err
+	}
+	if m.PRComment != nil {
+		return nil, s.handlePRCommentMessage(ctx, repoID, m)
+	}
+	if m.Release == nil {
+		return nil, nil
 	}
 	return nil, s.takeDraftMessage(ctx, repoID, *m.Release, m.Action == "deleted")
 }

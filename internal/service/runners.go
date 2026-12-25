@@ -1888,11 +1888,18 @@ func (s *Service) pollStep(ctx context.Context, ra RunnerActor, seq int64, repla
 			}
 		}
 	}
-	// Check earliest delayed (limit) job so PollRunner wakes right on time.
+	// Check earliest delayed (limit) job or coalesced input so PollRunner wakes right on time.
 	var earliest *int64
 	if err := s.DB.Q().Get(ctx, &earliest, `SELECT MIN(not_before) FROM agent_jobs WHERE runner_id = ? AND state = 'queued' AND not_before > ?`, ra.RunnerID, now); err == nil && earliest != nil {
 		if nextWake == 0 || *earliest < nextWake {
 			nextWake = *earliest
+		}
+	}
+	var earliestInput *int64
+	if err := s.DB.Q().Get(ctx, &earliestInput, `SELECT MIN(inp.available_at) FROM agent_job_inputs inp JOIN agent_jobs j ON j.id = inp.job_id
+		WHERE j.runner_id = ? AND j.state IN ('queued', 'running') AND inp.delivered_at IS NULL AND inp.available_at > ?`, ra.RunnerID, now); err == nil && earliestInput != nil {
+		if nextWake == 0 || *earliestInput < nextWake {
+			nextWake = *earliestInput
 		}
 	}
 	return out, nextWake, false, nil
@@ -2033,7 +2040,7 @@ func (s *Service) reconcileJob(ctx context.Context, ra RunnerActor, seq int64, r
 					}
 				}
 				stillRunning = true
-				inputs, err = undeliveredInputs(ctx, q, j.ID, j.IssueID, holds)
+				inputs, err = undeliveredInputs(ctx, q, j.ID, j.IssueID, holds, now)
 				return err
 			}
 			switch j.State {
@@ -2359,7 +2366,7 @@ func (s *Service) handoffJob(ctx context.Context, ra RunnerActor, seq, now int64
 				return err
 			}
 		}
-		if handoffInputs, err = undeliveredInputs(ctx, q, j.ID, j.IssueID, nil); err != nil {
+		if handoffInputs, err = undeliveredInputs(ctx, q, j.ID, j.IssueID, nil, now); err != nil {
 			return err
 		}
 
@@ -2452,7 +2459,7 @@ func (s *Service) revokeJobKey(ctx context.Context, q *store.Q, _ Actor, keyID s
 	return q.Exec(ctx, `UPDATE api_keys SET revoked_at = COALESCE(revoked_at, ?) WHERE id = ?`, s.clock().UnixMilli(), keyID)
 }
 
-func undeliveredInputs(ctx context.Context, q *store.Q, jobID string, issueID *string, holds map[string]bool) (*RunnerJobInputs, error) {
+func undeliveredInputs(ctx context.Context, q *store.Q, jobID string, issueID *string, holds map[string]bool, now int64) (*RunnerJobInputs, error) {
 	var rows []struct {
 		ID         string `db:"id"`
 		Kind       string `db:"kind"`
@@ -2462,7 +2469,7 @@ func undeliveredInputs(ctx context.Context, q *store.Q, jobID string, issueID *s
 	if err := q.Select(ctx, &rows, `SELECT inp.id, inp.kind, inp.body, COALESCE(u.name, '') AS author_name
 		FROM agent_job_inputs inp
 		LEFT JOIN users u ON u.id = inp.author_id
-		WHERE inp.job_id = ? AND inp.delivered_at IS NULL ORDER BY inp.id`, jobID); err != nil {
+		WHERE inp.job_id = ? AND inp.delivered_at IS NULL AND (inp.available_at IS NULL OR inp.available_at <= ?) ORDER BY inp.id`, jobID, now); err != nil {
 		return nil, err
 	}
 	if len(rows) == 0 {
@@ -2791,6 +2798,11 @@ func (s *Service) RunnerEnd(ctx context.Context, ra RunnerActor, jobID string, i
 		}
 		switch in.Outcome {
 		case "done":
+			if detail == "" {
+				if emptyDetail, emptyErr := s.emptyDoneDetail(ctx, q, j); emptyErr == nil && emptyDetail != "" {
+					detail = emptyDetail
+				}
+			}
 			if err := q.Exec(ctx, `UPDATE agent_jobs SET state = 'done', detail = ?, handed_at = NULL, handed_seq = 0, ended_at = ? WHERE id = ?`,
 				detail, now, j.ID); err != nil {
 				return err
@@ -2950,7 +2962,7 @@ func (s *Service) followUpJob(ctx context.Context, q *store.Q, ra RunnerActor, e
 			mergeDefault = true
 		}
 	}
-	for _, want := range []string{"assigned", "answered", "message", "review_changes", "review", "conflict", "ci", "child_done", "child_question", "child_failed", "mentioned", "comment"} {
+	for _, want := range []string{"assigned", "answered", "message", "review_changes", "review", "pr_comment", "conflict", "ci", "child_done", "child_question", "child_failed", "mentioned", "comment"} {
 		if slices.ContainsFunc(inputs, func(in struct {
 			ID   string `db:"id"`
 			Kind string `db:"kind"`
@@ -2973,8 +2985,16 @@ func (s *Service) followUpJob(ctx context.Context, q *store.Q, ra RunnerActor, e
 	if ended.IssueID != nil && oneOf(reason, "assigned", "answered", "message") {
 		restartedAt = &now
 	}
-	if err := q.Insert(ctx, "agent_jobs", "id, agent_id, issue_id, talk_id, project_id, runner_id, program, reason, state, attempt, detail, repo_id, branch, merge_default, created_at, restarted_at",
-		nextID, *ended.AgentID, ended.IssueID, ended.TalkID, ended.ProjectID, setup.RunnerID, setup.Program, reason, jobQueued, 0, waitDetail, ended.RepoID, ended.Branch, mergeDefault, now, restartedAt); err != nil {
+	var notBefore *int64
+	var readyNow bool
+	if err := q.Get(ctx, &readyNow, `SELECT EXISTS (SELECT 1 FROM agent_job_inputs WHERE job_id = ? AND delivered_at IS NULL AND (available_at IS NULL OR available_at <= ?))`, ended.ID, now); err != nil {
+		return err
+	}
+	if !readyNow {
+		_ = q.Get(ctx, &notBefore, `SELECT MIN(available_at) FROM agent_job_inputs WHERE job_id = ? AND delivered_at IS NULL AND available_at > ?`, ended.ID, now)
+	}
+	if err := q.Insert(ctx, "agent_jobs", "id, agent_id, issue_id, talk_id, project_id, runner_id, program, reason, state, attempt, detail, repo_id, branch, merge_default, not_before, created_at, restarted_at",
+		nextID, *ended.AgentID, ended.IssueID, ended.TalkID, ended.ProjectID, setup.RunnerID, setup.Program, reason, jobQueued, 0, waitDetail, ended.RepoID, ended.Branch, mergeDefault, notBefore, now, restartedAt); err != nil {
 		if store.Conflict(err) {
 			return nil
 		}
@@ -3306,6 +3326,9 @@ func (s *Service) queueRunnerJobs(ctx context.Context, q *store.Q, notices []*no
 			}
 			if err := q.Insert(ctx, "agent_jobs", "id, agent_id, issue_id, project_id, runner_id, program, reason, state, attempt, detail, created_at, restarted_at",
 				jobID, agentID, is.ID, proj.ID, setup.RunnerID, setup.Program, reason, jobQueued, 0, waitDetail, now, restartedAt); err != nil {
+				return err
+			}
+			if err := s.setIssueJobState(ctx, q, is.ID, agentQueued, agentWaiting, agentNotStarted, agentQuiet); err != nil {
 				return err
 			}
 			if err := s.publishJob(ctx, q, jobID, is.ID, proj.ID, "job.changed", nil); err != nil {
@@ -4032,10 +4055,18 @@ func inputText(kind, issueKey, body, authorName string) string {
 		}
 		return fmt.Sprintf("Message from %s:\n%s", name, body)
 	}
-	if oneOf(kind, "ci", "conflict") && body != "" {
+	if oneOf(kind, "ci", "conflict", "pr_comment") && body != "" {
 		return body
 	}
 	switch kind {
+	case "pr_comment":
+		return fmt.Sprintf("New pull request review comment on %s. Read it with your Kura tools.", issueKey)
+	case "issue_changed":
+		return fmt.Sprintf("The issue %s was changed. Read it again with your Kura tools.", issueKey)
+	case "issue_backlog":
+		return fmt.Sprintf("The issue %s was moved to backlog. Read it again with your Kura tools before continuing.", issueKey)
+	case "issue_blocked":
+		return fmt.Sprintf("A blocker was added to %s. Read the blockers with your Kura tools before continuing.", issueKey)
 	case "child_done":
 		return fmt.Sprintf("Sub-issue %s finished. Read the sub-issues of %s with your Kura tools.", body, issueKey)
 	case "child_question":

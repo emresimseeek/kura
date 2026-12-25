@@ -2090,12 +2090,24 @@ func (s *Service) changeIssue(ctx context.Context, q *store.Q, a Actor, acc proj
 	if err != nil {
 		return err
 	}
+	if is.Title != before.Title || is.Description != before.Description {
+		if err := s.notifyRunningJobsOfIssue(ctx, q, a, is.ID, inputKindIssueChanged, issueEditCollectWindow); err != nil {
+			return err
+		}
+	}
 	if is.StatusID != before.StatusID {
 		if err := followRun(ctx, q, a, *is); err != nil {
 			return err
 		}
 		if err := s.refreshJobWait(ctx, q, is.ID); err != nil {
 			return err
+		}
+		if fromSt, err := loadStatus(ctx, q, p.ID, before.StatusID); err == nil {
+			if toSt, err := loadStatus(ctx, q, p.ID, is.StatusID); err == nil && toSt.Category == "backlog" && fromSt.Category != "backlog" {
+				if err := s.notifyRunningJobsOfIssue(ctx, q, a, is.ID, inputKindIssueBacklog, 0); err != nil {
+					return err
+				}
+			}
 		}
 		if err := s.afterStatusToReview(ctx, q, a, p, before, *is); err != nil {
 			return err
