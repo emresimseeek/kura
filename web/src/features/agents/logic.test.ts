@@ -33,6 +33,8 @@ function makeNode(overrides: Partial<TeamNode> & { id: string; role: string }): 
     effective_instructions: "",
     has_setup: true,
     setup_enabled: true,
+    has_runner: true,
+    tokens_today: 0,
     ...overrides,
   };
 }

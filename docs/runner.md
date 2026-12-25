@@ -330,6 +330,8 @@ On an Ubuntu host, verify with `sudo aa-status | grep kura-runner` and `sudo dme
 - Jobs ending `done` without any commit and without a pull request report `"Done without changes to code"` in `detail`.
 - Jobs with reason `review` run read-only in a separate `work/<issue-key>-review` clone with `rights: local`, no merge of the default branch, and no push token or pull request rights on the server. Any edits made by the reviewer are discarded with `ResetWorktree` after each turn and at job end, and cleanup deletes only the review directory without touching the author's branch ref.
 - Offline step spools are bounded (4 MiB / 2,000 steps per job). Permanent 4xx refusals (except 401, 403, 408, 409, and 429) are not retried unchanged.
+- Tool call steps record compact JSON input (redacted and capped to the step body limit) across Claude Code, Codex, Antigravity, and OpenCode, and failed tool results are recorded as `error` steps.
+- Pull request titles and bodies use the work-turn text after the last tool call (or the message before it when empty), remove `Commit:` lines, and apply the same trailer, email, and agent-maker link rules as commit messages while keeping Markdown indentation and blank lines.
 - Streaming text chunks are joined and secrets are scrubbed across chunk boundaries using a trailing holdback window.
 
 ## Isolated build worker (`kura build-worker`)

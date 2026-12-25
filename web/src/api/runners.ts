@@ -486,6 +486,8 @@ export function useMessageJob() {
         void queryClient.invalidateQueries({
           queryKey: keys.projectTalkMessages(job.project_id, job.agent_id),
         });
+        void queryClient.invalidateQueries({ queryKey: keys.projectTalks(job.project_id) });
+        void queryClient.invalidateQueries({ queryKey: keys.projectTeam(job.project_id) });
       }
     },
   });
@@ -624,6 +626,8 @@ export function usePostTalkMessage(projectId: string, agentId: string) {
       void queryClient.invalidateQueries({
         queryKey: keys.projectTalkJobs(projectId, agentId),
       });
+      void queryClient.invalidateQueries({ queryKey: keys.projectTalks(projectId) });
+      void queryClient.invalidateQueries({ queryKey: keys.projectTeam(projectId) });
     },
   });
 }

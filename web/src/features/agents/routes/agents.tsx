@@ -12,7 +12,7 @@ import {
   useProjectTeam,
   useRunners,
 } from "@/api/runners";
-import type { TeamNode } from "@/api/types";
+import type { AgentJob, TeamNode } from "@/api/types";
 import { EmptyState } from "@/components/empty-state";
 import { ErrorState } from "@/components/error-state";
 import { IconButton } from "@/components/icon-button";
@@ -79,18 +79,27 @@ export default function ProjectAgentsPageRoute() {
     return map;
   }, [issues, members, nodes, talks]);
 
+  const talkJobs = useMemo(() => {
+    const map = new Map<string, AgentJob | null>();
+    for (const talk of talks) map.set(talk.agent_id, talk.job);
+    return map;
+  }, [talks]);
+
   const tab: AgentTab = search.tab ?? "talk";
   // Canvas is the default Talk view on desktop; list/tabs use the split frame (and phone starts with list).
   const showCanvas = tab === "talk" && search.view !== "list";
   const mobilePaneOpen = Boolean(search.agent && search.view === "list");
 
   const workingCount = useMemo(
-    () => [...statuses.values()].filter((s) => s.tone === "running").length,
+    () =>
+      [...statuses.values()].filter((s) =>
+        s.job ? s.job.state === "running" && !s.job.runner_away : s.tone === "running",
+      ).length,
     [statuses],
   );
   const tokensToday = useMemo(
-    () => talks.reduce((sum, talk) => sum + (talk.job?.tokens_used ?? 0), 0),
-    [talks],
+    () => nodes.reduce((sum, node) => sum + (node.tokens_today ?? 0), 0),
+    [nodes],
   );
 
   const updateSearch = (patch: Partial<AgentsSearch>) => {
@@ -251,9 +260,11 @@ export default function ProjectAgentsPageRoute() {
               projectId={project.id}
               nodes={nodes}
               statuses={statuses}
+              talkJobs={talkJobs}
               selectedNode={selectedNode}
               onSelectNode={(node) => selectNode(node, "talk", "canvas")}
               onExpandTalk={() => updateSearch({ view: "list", tab: "talk" })}
+              onOpenRun={(jobId) => updateSearch({ tab: "runs", job: jobId, view: "list" })}
               canManage={canManage}
               canWrite={canWrite}
               proposals={proposals}
@@ -334,7 +345,7 @@ export default function ProjectAgentsPageRoute() {
                     workspaceId={workspace.id}
                     projectId={project.id}
                     node={selectedNode}
-                    status={statuses.get(selectedNode.agent_id)}
+                    talkJob={talkJobs.get(selectedNode.agent_id) ?? null}
                     canWrite={canWrite}
                     canManage={canManage}
                     proposals={proposals}

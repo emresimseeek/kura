@@ -301,6 +301,26 @@ func TestFormatCommitMessage(t *testing.T) {
 	}
 }
 
+func TestCleanPRTitleAndBody(t *testing.T) {
+	raw := "\n\nFixed the login check.\n\n\n## Changes\n- Updated auth\n  - Kept indentation\n\nCommit: KUR-152 fix login\n\U0001F916 Generated with [Foo](https://example.test)\nCo-authored-by: Bot <b@e>\nContact alice@example.com for details\nSee https://openai.com/doc\nDone — Assisted-by: Helper\n\n"
+	want := "Fixed the login check.\n\n## Changes\n- Updated auth\n  - Kept indentation\n\nDone"
+	if got := CleanPRBody(raw); got != want {
+		t.Fatalf("CleanPRBody mismatch:\ngot:\n%q\nwant:\n%q", got, want)
+	}
+	if got := CleanPRBody("Commit: KUR-152 only commit line\nCo-authored-by: Bot <b@e>"); got != "" {
+		t.Fatalf("expected empty body after stripping Commit and trailer, got %q", got)
+	}
+	if got := CleanPRTitle("KUR-152 Fix login — Generated with Tool", "KUR-152"); got != "KUR-152 Fix login" {
+		t.Fatalf("CleanPRTitle inline trailer mismatch: %q", got)
+	}
+	if got := CleanPRTitle("KUR-152 Fix alice@example.com", "KUR-152"); got != "KUR-152" {
+		t.Fatalf("CleanPRTitle email fallback mismatch: %q", got)
+	}
+	if got := CleanPRTitle("KUR-152 See https://claude.ai", "KUR-152"); got != "KUR-152" {
+		t.Fatalf("CleanPRTitle maker link fallback mismatch: %q", got)
+	}
+}
+
 func TestCheckGitVersion(t *testing.T) {
 	if err := checkGitVersionString("git version 2.38.0"); err != nil {
 		t.Errorf("expected 2.38.0 valid: %v", err)

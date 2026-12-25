@@ -1,13 +1,14 @@
 import { Link } from "@tanstack/react-router";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { Check, Copy, FileText, MessageSquare, Pencil, Search, Terminal, X } from "lucide-react";
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   useAgentJobs,
   useJob,
   useJobSteps,
   useMessageJob,
   useOrderProjectBuilds,
+  usePostTalkMessage,
   useProjectBuilds,
   useProjectJobs,
   useRetryJob,
@@ -16,6 +17,7 @@ import {
 } from "@/api/runners";
 import type { AgentBuild, AgentJob, AgentJobState, Issue, JobStep, TeamNode } from "@/api/types";
 import { Choice } from "@/components/choice";
+import { Markdown } from "@/components/editor";
 import { ErrorState } from "@/components/error-state";
 import { IconButton } from "@/components/icon-button";
 import { ScrollArea } from "@/components/layout";
@@ -41,6 +43,15 @@ import {
   parseDiffStat,
   splitStepTitle,
 } from "./logic";
+import {
+  type DisplayEntry,
+  foldPrepRows,
+  formatEffortLabel,
+  formatToolCall,
+  pairSteps,
+  parseJsonValue,
+  type StepDisplayRow,
+} from "./run-steps";
 import { jobReasonLabel, jobStateLabel, jobStateTone, jobWaitText, StatusDot } from "./status";
 import { AllowPathDialog, ChooseRepoDialog, FreshRetryDialog } from "./wait-cause-actions";
 
@@ -58,6 +69,24 @@ interface RunViewProps {
 }
 
 const virtualizeThreshold = 200;
+const wideMediaQuery = "(min-width: 64rem)";
+
+function useIsWide(): boolean {
+  const [isWide, setIsWide] = useState(() =>
+    typeof window !== "undefined" && typeof window.matchMedia === "function"
+      ? window.matchMedia(wideMediaQuery).matches
+      : true,
+  );
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
+    const media = window.matchMedia(wideMediaQuery);
+    const onChange = () => setIsWide(media.matches);
+    onChange();
+    media.addEventListener("change", onChange);
+    return () => media.removeEventListener("change", onChange);
+  }, []);
+  return isWide;
+}
 
 /** Run screen matching D-run-dark.png / D-run-light.png with live steps and virtualization. */
 export function RunView({
@@ -73,6 +102,7 @@ export function RunView({
   canManage,
 }: RunViewProps) {
   useMinute();
+  const isWide = useIsWide();
   const talkJobs = useTalkJobs(projectId, node.agent_id);
   const explicitJob = useJob(selectedJobId);
   const buildsQuery = useProjectBuilds(projectId);
@@ -80,14 +110,22 @@ export function RunView({
   const stop = useStopJob();
   const retry = useRetryJob();
   const sendMsg = useMessageJob();
+  const postTalk = usePostTalkMessage(projectId, node.agent_id);
   const [draft, setDraft] = useState("");
   const [selectedSeq, setSelectedSeq] = useState<number | null>(null);
   const [detailOpen, setDetailOpen] = useState(false);
+  const [expandedPreps, setExpandedPreps] = useState<ReadonlySet<number>>(() => new Set());
+  const [scrollRequest, setScrollRequest] = useState<{ seq: number; nonce: number } | null>(null);
   const [freshOpen, setFreshOpen] = useState(false);
   const [allowPathOpen, setAllowPathOpen] = useState(false);
   const [chooseRepoOpen, setChooseRepoOpen] = useState(false);
   const [jobsScope, setJobsScope] = useState<"agent" | "project">("agent");
   const [jobsState, setJobsState] = useState<string>("");
+  const listContainerRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (isWide) setDetailOpen(false);
+  }, [isWide]);
 
   const agentJobsQuery = useAgentJobs(node.agent_id, jobsState || undefined, jobsScope === "agent");
   const projectJobsQuery = useProjectJobs(
@@ -152,11 +190,35 @@ export function RunView({
     ? issues.find((item) => item.id === activeJob.issue_id)
     : undefined;
 
-  const selectedStep = useMemo(() => {
-    if (selectedSeq !== null) return steps.find((item) => item.seq === selectedSeq) ?? null;
-    // Match D-run drawing: pick the newest error by default on desktop when one exists.
-    return [...steps].reverse().find((item) => item.kind === "error") ?? null;
-  }, [selectedSeq, steps]);
+  const { rows, seqToRowSeq } = useMemo(() => pairSteps(steps), [steps]);
+  const displayEntries = useMemo(() => foldPrepRows(rows), [rows]);
+  const rowSeqToPrepSeq = useMemo(() => {
+    const map = new Map<number, number>();
+    for (const entry of displayEntries) {
+      if (entry.kind === "prep") {
+        for (const r of entry.rows) map.set(r.seq, entry.seq);
+      }
+    }
+    return map;
+  }, [displayEntries]);
+
+  const selectedRow = useMemo(() => {
+    if (selectedSeq !== null) {
+      const mapped = seqToRowSeq.get(selectedSeq) ?? selectedSeq;
+      const found = rows.find((item) => item.seq === mapped);
+      if (found) return found;
+    }
+    // Match D-run drawing: pick the newest failed row or error by default on desktop when one exists.
+    return [...rows].reverse().find((item) => item.failed) ?? null;
+  }, [rows, selectedSeq, seqToRowSeq]);
+
+  useEffect(() => {
+    if (!scrollRequest || displayEntries.length > virtualizeThreshold) return;
+    const container = listContainerRef.current;
+    if (!container) return;
+    const target = container.querySelector<HTMLElement>(`[data-step-seq="${scrollRequest.seq}"]`);
+    target?.scrollIntoView({ block: "nearest" });
+  }, [displayEntries.length, scrollRequest]);
 
   const now = Date.now();
   const segments = useMemo(
@@ -181,11 +243,19 @@ export function RunView({
   const startAt = activeJob.started_at ?? activeJob.created_at;
   const endAt = activeJob.ended_at ?? now;
   const midAt = startAt + Math.round((endAt - startAt) / 2);
-  const canStop =
-    canWrite &&
-    (activeJob.state === "running" ||
-      activeJob.state === "queued" ||
-      activeJob.state === "waiting");
+  const startLabel = formatClockTime(startAt);
+  const midLabel = formatClockTime(midAt);
+  const endLabel = activeJob.ended_at ? formatClockTime(activeJob.ended_at) : t("agents.run.now");
+  const sameMinuteRun = Boolean(activeJob.ended_at && startLabel === endLabel);
+  const isJobOpen =
+    activeJob.state === "running" || activeJob.state === "queued" || activeJob.state === "waiting";
+  const canStop = canWrite && isJobOpen;
+  const canSendMessage = canWrite && (isJobOpen || Boolean(activeJob.talk_id));
+  const composerPlaceholder = isJobOpen
+    ? t("agents.composer.placeholderWorking", { name: node.role })
+    : activeJob.talk_id
+      ? t("agents.composer.placeholder", { name: node.role })
+      : t("agents.composer.placeholderEnded");
   const canRetry =
     canWrite &&
     (activeJob.state === "waiting" ||
@@ -195,10 +265,51 @@ export function RunView({
   const canFreshRetry = canRetry && Boolean(activeJob.issue_id);
   const waitText = jobWaitText(activeJob);
 
+  const selectFromBar = (rawSeq: number) => {
+    const rowSeq = seqToRowSeq.get(rawSeq) ?? rawSeq;
+    const prepSeq = rowSeqToPrepSeq.get(rowSeq);
+    if (prepSeq !== undefined) {
+      setExpandedPreps((prev) => {
+        if (prev.has(prepSeq)) return prev;
+        const next = new Set(prev);
+        next.add(prepSeq);
+        return next;
+      });
+    }
+    setSelectedSeq(rowSeq);
+    if (!isWide) setDetailOpen(true);
+    setScrollRequest((prev) => ({ seq: rowSeq, nonce: (prev?.nonce ?? 0) + 1 }));
+  };
+
+  const togglePrep = (prepSeq: number) => {
+    setExpandedPreps((prev) => {
+      const next = new Set(prev);
+      if (next.has(prepSeq)) next.delete(prepSeq);
+      else next.add(prepSeq);
+      return next;
+    });
+  };
+
+  const selectFromList = (rowSeq: number) => {
+    setSelectedSeq(rowSeq);
+    if (!isWide) setDetailOpen(true);
+  };
+
+  const modelEffort = [activeJob.model, activeJob.effort ? formatEffortLabel(activeJob.effort) : ""]
+    .filter(Boolean)
+    .join(" · ");
+
   const handleSend = async () => {
     const body = draft.trim();
     if (!body) return;
-    await sendMsg.mutateAsync({ id: activeJob.id, body });
+    if (isJobOpen) {
+      await sendMsg.mutateAsync({ id: activeJob.id, body });
+    } else if (activeJob.talk_id) {
+      const nextJob = await postTalk.mutateAsync(body);
+      onSelectJob(nextJob.id);
+    } else {
+      return;
+    }
     setDraft("");
   };
 
@@ -208,7 +319,10 @@ export function RunView({
       <div className="shrink-0 px-6 pt-3.5 max-md:px-4">
         <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
           <h1 className="min-w-0 flex-1 truncate font-semibold text-lg leading-[26px]">
-            {linkedIssue?.title ?? waitText ?? t("agents.run.titleFallback")}
+            {linkedIssue?.title ||
+              activeJob.talk_title ||
+              waitText ||
+              t("agents.run.titleFallback")}
           </h1>
           <div className="ml-auto flex shrink-0 items-center gap-2">
             {jobs.length > 1 && (
@@ -303,14 +417,15 @@ export function RunView({
             <StatusDot tone={jobStateTone(activeJob.state, activeJob.runner_away)} />
             {jobStateLabel(activeJob, now)}
           </span>
+          {modelEffort && <span className="truncate">{modelEffort}</span>}
           {activeJob.tokens_used > 0 && (
             <span className="tabular-nums">
               {t("agents.run.tokens", { tokens: formatCompact(activeJob.tokens_used) })}
             </span>
           )}
-          {steps.length > virtualizeThreshold && (
+          {rows.length > virtualizeThreshold && (
             <span className="tabular-nums">
-              {t("agents.run.virtualized", { count: steps.length })}
+              {t("agents.run.virtualized", { count: rows.length })}
             </span>
           )}
         </div>
@@ -324,40 +439,49 @@ export function RunView({
 
         <fieldset
           aria-label={t("agents.run.timelineLabel")}
-          className="mt-4 mb-1.5 flex h-3.5 min-w-0 gap-0.5 border-0 p-0"
+          className="mt-4 mb-2 flex h-3.5 min-w-0 gap-0.5 border-0 p-0"
         >
           {segments.length === 0 ? (
             <span className="h-full flex-1 rounded-[3px] bg-[color-mix(in_oklab,var(--foreground)_10%,transparent)]" />
           ) : (
-            segments.map((seg) => (
-              <button
-                key={seg.seq}
-                type="button"
-                title={seg.title}
-                onClick={() => {
-                  setSelectedSeq(seg.seq);
-                  setDetailOpen(true);
-                }}
-                style={{ flex: seg.weight }}
-                className={cn(
-                  "h-full rounded-[3px] transition-opacity hover:opacity-80",
-                  seg.tone === "text" &&
-                    "bg-[color-mix(in_oklab,var(--foreground)_16%,transparent)]",
-                  seg.tone === "tool" &&
-                    "bg-[color-mix(in_oklab,var(--foreground)_46%,transparent)]",
-                  seg.tone === "error" && "bg-[var(--tag-red)]",
-                  seg.tone === "active" && "bg-[var(--tag-green)]",
-                )}
-              />
-            ))
+            segments.map((seg) => {
+              const isSelected =
+                selectedRow !== null &&
+                seg.seqs.some((s) => (seqToRowSeq.get(s) ?? s) === selectedRow.seq);
+              return (
+                <button
+                  key={seg.seq}
+                  type="button"
+                  title={seg.title}
+                  aria-pressed={isSelected}
+                  onClick={() => selectFromBar(seg.seq)}
+                  style={{ flex: seg.weight }}
+                  className={cn(
+                    "h-full rounded-[3px] transition-opacity hover:opacity-80",
+                    seg.tone === "text" &&
+                      "bg-[color-mix(in_oklab,var(--foreground)_16%,transparent)]",
+                    seg.tone === "tool" &&
+                      "bg-[color-mix(in_oklab,var(--foreground)_46%,transparent)]",
+                    seg.tone === "error" && "bg-[var(--tag-red)]",
+                    seg.tone === "active" && "bg-[var(--tag-green)]",
+                    isSelected &&
+                      "relative z-10 ring-2 ring-foreground ring-offset-1 ring-offset-background",
+                  )}
+                />
+              );
+            })
           )}
         </fieldset>
         <div className="flex justify-between text-muted-foreground text-xs tabular-nums">
-          <span>{formatClockTime(startAt)}</span>
-          <span className="max-sm:hidden">{formatClockTime(midAt)}</span>
-          <span>
-            {activeJob.ended_at ? formatClockTime(activeJob.ended_at) : t("agents.run.now")}
-          </span>
+          <span>{startLabel}</span>
+          {sameMinuteRun && activeJob.ended_at ? (
+            <span>{formatStepDuration(Math.max(1000, activeJob.ended_at - startAt))}</span>
+          ) : (
+            <>
+              <span className="max-sm:hidden">{midLabel}</span>
+              <span>{endLabel}</span>
+            </>
+          )}
         </div>
         {visibleBuilds.length > 0 && (
           <div className="mt-3">
@@ -383,44 +507,56 @@ export function RunView({
               onRetry={() => void stepsQuery.refetch()}
               className="py-8"
             />
-          ) : steps.length === 0 ? (
+          ) : rows.length === 0 ? (
             <p className="px-6 py-8 text-muted-foreground text-sm">
               {stepsQuery.isPending ? t("common.loading") : t("agents.empty.steps")}
             </p>
-          ) : steps.length > virtualizeThreshold ? (
+          ) : displayEntries.length > virtualizeThreshold ? (
             <VirtualizedStepList
-              steps={steps}
+              workspaceId={workspaceId}
+              entries={displayEntries}
+              expandedPreps={expandedPreps}
+              onTogglePrep={togglePrep}
               startedAt={startAt}
-              selectedSeq={selectedStep?.seq ?? null}
-              onSelect={(seq) => {
-                setSelectedSeq(seq);
-                setDetailOpen(true);
-              }}
+              selectedSeq={selectedRow?.seq ?? null}
+              scrollRequest={scrollRequest}
+              onSelect={selectFromList}
             />
           ) : (
             <ScrollArea>
-              <div className="px-2.5 py-2 max-md:px-1">
-                {steps.map((step) => (
-                  <StepRow
-                    key={`${step.seq}-${step.attempt}`}
-                    step={step}
-                    startedAt={startAt}
-                    selected={selectedStep?.seq === step.seq}
-                    onSelect={() => {
-                      setSelectedSeq(step.seq);
-                      setDetailOpen(true);
-                    }}
-                  />
-                ))}
+              <div ref={listContainerRef} className="px-2.5 py-2 max-md:px-1">
+                {displayEntries.map((entry) =>
+                  entry.kind === "prep" ? (
+                    <PrepGroupRows
+                      key={`prep-${entry.seq}`}
+                      workspaceId={workspaceId}
+                      entry={entry}
+                      expanded={expandedPreps.has(entry.seq)}
+                      onToggle={() => togglePrep(entry.seq)}
+                      startedAt={startAt}
+                      selectedSeq={selectedRow?.seq ?? null}
+                      onSelect={selectFromList}
+                    />
+                  ) : (
+                    <StepRow
+                      key={`${entry.row.seq}-${entry.row.step.attempt}`}
+                      workspaceId={workspaceId}
+                      row={entry.row}
+                      startedAt={startAt}
+                      selected={selectedRow?.seq === entry.row.seq}
+                      onSelect={() => selectFromList(entry.row.seq)}
+                    />
+                  ),
+                )}
               </div>
             </ScrollArea>
           )}
         </div>
 
-        {selectedStep && (
+        {selectedRow && (
           <aside className="w-[372px] shrink-0 overflow-y-auto border-l px-5 py-3.5 max-lg:hidden">
             <StepDetail
-              step={selectedStep}
+              row={selectedRow}
               onClose={() => {
                 setSelectedSeq(null);
                 setDetailOpen(false);
@@ -435,13 +571,13 @@ export function RunView({
         <AgentComposer
           workspaceId={workspaceId}
           compact
-          placeholder={t("agents.composer.placeholderWorking", { name: node.role })}
+          placeholder={composerPlaceholder}
           value={draft}
           onChange={setDraft}
           onSend={handleSend}
-          pending={sendMsg.isPending}
-          disabled={!canWrite}
-          error={sendMsg.error}
+          pending={sendMsg.isPending || postTalk.isPending}
+          disabled={!canSendMessage}
+          error={sendMsg.error ?? postTalk.error}
         />
 
         <details className="mt-3 border-t pt-2.5">
@@ -521,7 +657,10 @@ export function RunView({
                           {iss?.key ?? (job.talk_id ? t("agents.tab.talk") : "—")}
                         </span>
                         <span className="min-w-0 flex-1 truncate">
-                          {iss?.title ?? jobWaitText(job) ?? t("agents.run.titleFallback")}
+                          {iss?.title ||
+                            job.talk_title ||
+                            jobWaitText(job) ||
+                            t("agents.run.titleFallback")}
                         </span>
                         <span className="shrink-0 text-muted-foreground">
                           {t(`agents.state.${job.state}`)}
@@ -575,49 +714,119 @@ export function RunView({
       )}
 
       {/* Mobile step detail sheet */}
-      <Sheet open={detailOpen && selectedStep !== null} onOpenChange={setDetailOpen}>
+      <Sheet open={!isWide && detailOpen && selectedRow !== null} onOpenChange={setDetailOpen}>
         <SheetContent
           side="right"
           showCloseButton={false}
-          className="w-[min(372px,92vw)] p-5 lg:hidden"
+          className="w-[min(372px,92vw)] overflow-y-auto p-5 lg:hidden"
         >
           <SheetHeader className="sr-only">
             <SheetTitle>{t("agents.run.detail")}</SheetTitle>
-            <SheetDescription>{selectedStep?.title}</SheetDescription>
+            <SheetDescription>{selectedRow ? stepRowHeading(selectedRow) : ""}</SheetDescription>
           </SheetHeader>
-          {selectedStep && <StepDetail step={selectedStep} onClose={() => setDetailOpen(false)} />}
+          {selectedRow && <StepDetail row={selectedRow} onClose={() => setDetailOpen(false)} />}
         </SheetContent>
       </Sheet>
     </div>
   );
 }
 
-function VirtualizedStepList({
-  steps,
+function PrepGroupRows({
+  workspaceId,
+  entry,
+  expanded,
+  onToggle,
   startedAt,
   selectedSeq,
   onSelect,
 }: {
-  steps: readonly JobStep[];
+  workspaceId: string;
+  entry: Extract<DisplayEntry, { kind: "prep" }>;
+  expanded: boolean;
+  onToggle: () => void;
   startedAt: number;
   selectedSeq: number | null;
   onSelect: (seq: number) => void;
 }) {
+  const first = entry.rows[0];
+  const offset = first ? formatOffset(first.step.at - startedAt) : "";
+  const rightMeta = formatStepDuration(entry.ms);
+  return (
+    <div>
+      <button
+        type="button"
+        aria-expanded={expanded}
+        onClick={onToggle}
+        className="flex min-h-[34px] w-full items-start gap-3 rounded-lg px-3.5 py-[7px] text-left text-muted-foreground transition-colors hover:bg-muted/50 hover:text-foreground max-md:gap-2.5 max-md:py-2"
+      >
+        <span className="w-[34px] shrink-0 pt-0.5 text-xs tabular-nums">{offset}</span>
+        <span className="min-w-0 flex-1 truncate text-sm leading-5">
+          {t("agents.run.prepared", { count: entry.rows.length })}
+        </span>
+        {rightMeta && <span className="shrink-0 pt-0.5 text-[13px] tabular-nums">{rightMeta}</span>}
+      </button>
+      {expanded &&
+        entry.rows.map((row) => (
+          <StepRow
+            key={`${row.seq}-${row.step.attempt}`}
+            workspaceId={workspaceId}
+            row={row}
+            startedAt={startedAt}
+            selected={selectedSeq === row.seq}
+            onSelect={() => onSelect(row.seq)}
+          />
+        ))}
+    </div>
+  );
+}
+
+function VirtualizedStepList({
+  workspaceId,
+  entries,
+  expandedPreps,
+  onTogglePrep,
+  startedAt,
+  selectedSeq,
+  scrollRequest,
+  onSelect,
+}: {
+  workspaceId: string;
+  entries: readonly DisplayEntry[];
+  expandedPreps: ReadonlySet<number>;
+  onTogglePrep: (prepSeq: number) => void;
+  startedAt: number;
+  selectedSeq: number | null;
+  scrollRequest: { seq: number; nonce: number } | null;
+  onSelect: (seq: number) => void;
+}) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const virtualizer = useVirtualizer({
-    count: steps.length,
+    count: entries.length,
     getScrollElement: () => scrollRef.current,
     estimateSize: () => 36,
-    getItemKey: (index) => steps[index]?.seq ?? index,
+    getItemKey: (index) => {
+      const e = entries[index];
+      return e ? `${e.kind}-${e.seq}` : index;
+    },
     overscan: 12,
   });
+
+  useEffect(() => {
+    if (!scrollRequest) return;
+    const index = entries.findIndex((entry) =>
+      entry.kind === "prep"
+        ? entry.seq === scrollRequest.seq || entry.rows.some((r) => r.seq === scrollRequest.seq)
+        : entry.seq === scrollRequest.seq,
+    );
+    if (index >= 0) virtualizer.scrollToIndex(index, { align: "center" });
+  }, [entries, scrollRequest, virtualizer]);
 
   return (
     <div ref={scrollRef} className="h-full overflow-y-auto px-2.5 py-2 max-md:px-1">
       <div className="relative w-full" style={{ height: virtualizer.getTotalSize() }}>
         {virtualizer.getVirtualItems().map((item) => {
-          const step = steps[item.index];
-          if (!step) return null;
+          const entry = entries[item.index];
+          if (!entry) return null;
           return (
             <div
               key={item.key}
@@ -626,12 +835,25 @@ function VirtualizedStepList({
               className="absolute top-0 left-0 w-full"
               style={{ transform: `translateY(${item.start}px)` }}
             >
-              <StepRow
-                step={step}
-                startedAt={startedAt}
-                selected={selectedSeq === step.seq}
-                onSelect={() => onSelect(step.seq)}
-              />
+              {entry.kind === "prep" ? (
+                <PrepGroupRows
+                  workspaceId={workspaceId}
+                  entry={entry}
+                  expanded={expandedPreps.has(entry.seq)}
+                  onToggle={() => onTogglePrep(entry.seq)}
+                  startedAt={startedAt}
+                  selectedSeq={selectedSeq}
+                  onSelect={onSelect}
+                />
+              ) : (
+                <StepRow
+                  workspaceId={workspaceId}
+                  row={entry.row}
+                  startedAt={startedAt}
+                  selected={selectedSeq === entry.row.seq}
+                  onSelect={() => onSelect(entry.row.seq)}
+                />
+              )}
             </div>
           );
         })}
@@ -640,40 +862,105 @@ function VirtualizedStepList({
   );
 }
 
-function stepIcon(step: JobStep) {
-  if (step.kind === "error") return X;
+function stepRowHeading(row: StepDisplayRow): string {
+  if (row.step.kind === "tool") {
+    return formatToolCall(row.step.title, row.step.body).label;
+  }
+  return row.step.title || t("agents.run.detail");
+}
+
+function stepIcon(step: JobStep, label: string, failed: boolean) {
+  if (failed || step.kind === "error") return X;
   if (step.kind === "message") return MessageSquare;
   if (step.kind === "tool") {
-    if (/search|grep|rg|find/i.test(step.title)) return Search;
-    if (/edit|change|write|patch/i.test(step.title)) return Pencil;
-    if (/run|test|pnpm|go |npm|build/i.test(step.title)) return Terminal;
+    if (/search|grep|rg|find|ara/i.test(label) || /search|grep|rg|find/i.test(step.title)) {
+      return Search;
+    }
+    if (
+      /edit|change|write|patch|update|create|güncelle|oluştur/i.test(label) ||
+      /edit|change|write|patch/i.test(step.title)
+    ) {
+      return Pencil;
+    }
+    if (
+      /run|test|pnpm|go |npm|build|command/i.test(label) ||
+      /run|test|pnpm|go |npm|build/i.test(step.title)
+    ) {
+      return Terminal;
+    }
     return FileText;
   }
   return null;
 }
 
 function StepRow({
-  step,
+  workspaceId,
+  row,
   startedAt,
   selected,
   onSelect,
 }: {
-  step: JobStep;
+  workspaceId: string;
+  row: StepDisplayRow;
   startedAt: number;
   selected: boolean;
   onSelect: () => void;
 }) {
-  const Icon = stepIcon(step);
-  const diff = parseDiffStat(`${step.title} ${step.body}`);
-  const rightMeta = diff ? `+${diff.added} −${diff.removed}` : formatStepDuration(step.ms);
+  const { step, result, failed, ms } = row;
+  const isTool = step.kind === "tool";
+  const toolDisplay = isTool ? formatToolCall(step.title, step.body) : null;
+  const diffSource = isTool ? `${step.title} ${result?.body ?? ""}` : `${step.title} ${step.body}`;
+  const diff = parseDiffStat(diffSource);
+  const rightMeta = diff ? `+${diff.added} −${diff.removed}` : formatStepDuration(ms);
   const offset = formatOffset(step.at - startedAt);
-  const isText = step.kind === "text" || step.kind === "result" || step.kind === "status";
+  const isMarkdownText = step.kind === "text";
+  const isText = isMarkdownText || step.kind === "result" || step.kind === "status";
   const cleanedTitle = diff ? step.title.replace(/\s+\+\d+\s+[-−]\d+$/, "") : step.title;
-  const { verb, target } = splitStepTitle(cleanedTitle);
+  const { verb, target } = toolDisplay ?? splitStepTitle(cleanedTitle);
+  const Icon = stepIcon(step, toolDisplay?.label ?? step.title, failed);
+
+  if (isMarkdownText) {
+    return (
+      // biome-ignore lint/a11y/useSemanticElements: Markdown output contains blocks and interactive links/buttons
+      <div
+        role="button"
+        tabIndex={0}
+        data-step-seq={row.seq}
+        onClick={(event) => {
+          if ((event.target as HTMLElement).closest("a, button, summary, .table-bar")) return;
+          onSelect();
+        }}
+        onKeyDown={(event) => {
+          if (event.target !== event.currentTarget) return;
+          if (event.key === "Enter" || event.key === " ") {
+            event.preventDefault();
+            onSelect();
+          }
+        }}
+        className={cn(
+          "flex min-h-[34px] w-full cursor-pointer items-start gap-3 rounded-lg px-3.5 py-2 text-left transition-colors max-md:gap-2.5",
+          selected ? "bg-muted" : "hover:bg-muted/50",
+        )}
+      >
+        <span className="w-[34px] shrink-0 pt-0.5 text-muted-foreground text-xs tabular-nums">
+          {offset}
+        </span>
+        <div className="min-w-0 flex-1 text-sm leading-[21px]">
+          <Markdown value={step.body || step.title} workspaceId={workspaceId} />
+        </div>
+        {rightMeta && (
+          <span className="shrink-0 pt-0.5 text-muted-foreground text-[13px] tabular-nums">
+            {rightMeta}
+          </span>
+        )}
+      </div>
+    );
+  }
 
   return (
     <button
       type="button"
+      data-step-seq={row.seq}
       onClick={onSelect}
       className={cn(
         "flex min-h-[34px] w-full items-start gap-3 rounded-lg px-3.5 py-[7px] text-left transition-colors max-md:gap-2.5 max-md:py-2",
@@ -692,23 +979,21 @@ function StepRow({
               aria-hidden="true"
               className={cn(
                 "mt-0.5 size-4 shrink-0",
-                step.kind === "error" ? "text-[var(--tag-red)]" : "text-muted-foreground",
+                failed ? "text-[var(--tag-red)]" : "text-muted-foreground",
               )}
             />
           )}
           <span
             className={cn(
               "min-w-0 flex-1 truncate text-sm leading-5",
-              step.kind === "error" && "text-[var(--tag-red)]",
+              failed && "text-[var(--tag-red)]",
             )}
           >
             <span className="font-medium">{verb}</span>
             {target && (
               <>
                 {" "}
-                <span className={step.kind === "error" ? undefined : "text-muted-foreground"}>
-                  {target}
-                </span>
+                <span className={failed ? undefined : "text-muted-foreground"}>{target}</span>
               </>
             )}
           </span>
@@ -723,19 +1008,35 @@ function StepRow({
   );
 }
 
-function StepDetail({ step, onClose }: { step: JobStep; onClose: () => void }) {
+function formatCopyText(text: string): string {
+  const parsed = parseJsonValue(text);
+  return parsed !== undefined ? JSON.stringify(parsed, null, 2) : text;
+}
+
+function StepDetail({ row, onClose }: { row: StepDisplayRow; onClose: () => void }) {
+  const { step, result, failed, ms } = row;
   const [copied, setCopied] = useState(false);
-  const copyValue = [step.title, step.body].filter(Boolean).join("\n\n");
+  const isTool = step.kind === "tool";
+  const heading = stepRowHeading(row);
+
+  const copyValue = isTool
+    ? [
+        heading,
+        step.body ? `${t("agents.run.input")}\n${formatCopyText(step.body)}` : "",
+        result?.body ? `${t("agents.run.result")}\n${formatCopyText(result.body)}` : "",
+      ]
+        .filter(Boolean)
+        .join("\n\n")
+    : [step.title, step.body ? formatCopyText(step.body) : ""].filter(Boolean).join("\n\n");
+
   const copy = async () => {
     setCopied(await copyText(copyValue));
   };
 
   return (
-    <div className="grid gap-2.5">
+    <div className="grid gap-3">
       <div className="flex items-center gap-1">
-        <h2 className="min-w-0 flex-1 truncate font-semibold text-sm">
-          {step.title || t(`agents.run.detail`)}
-        </h2>
+        <h2 className="min-w-0 flex-1 truncate font-semibold text-sm">{heading}</h2>
         <IconButton
           label={copied ? t("agents.run.copied") : t("agents.run.copy")}
           onClick={() => void copy()}
@@ -748,18 +1049,175 @@ function StepDetail({ step, onClose }: { step: JobStep; onClose: () => void }) {
       </div>
       <p className="text-muted-foreground text-[13px] tabular-nums">
         {formatClockTime(step.at)}
-        {step.ms > 0 ? `, ${formatStepDuration(step.ms)}` : ""}
+        {ms > 0 ? `, ${formatStepDuration(ms)}` : ""}
+        {isTool && failed && (
+          <span className="text-[var(--tag-red)]">, {t("agents.state.failed")}</span>
+        )}
       </p>
-      {step.title && !step.body && (
-        <pre className="whitespace-pre-wrap break-words rounded-[10px] bg-[color-mix(in_oklab,var(--muted)_45%,var(--background))] px-3.5 py-3 font-mono text-[12.5px] leading-5">
-          {step.title}
-        </pre>
-      )}
-      {step.body && (
-        <pre className="whitespace-pre-wrap break-words rounded-[10px] bg-[color-mix(in_oklab,var(--muted)_45%,var(--background))] px-3.5 py-3 font-mono text-[12.5px] leading-5">
-          {step.body}
-        </pre>
+
+      {isTool ? (
+        <>
+          {step.body && (
+            <div className="grid gap-1.5">
+              <div className="text-muted-foreground text-xs">{t("agents.run.input")}</div>
+              <FormattedBody text={step.body} />
+            </div>
+          )}
+          {result?.body && (
+            <div className="grid gap-1.5">
+              <div className="text-muted-foreground text-xs">{t("agents.run.result")}</div>
+              <FormattedBody text={result.body} />
+            </div>
+          )}
+          {!step.body && !result?.body && step.title && (
+            <pre className="whitespace-pre-wrap break-words rounded-[10px] bg-[color-mix(in_oklab,var(--muted)_45%,var(--background))] px-3.5 py-3 font-mono text-[12.5px] leading-5">
+              {step.title}
+            </pre>
+          )}
+        </>
+      ) : (
+        <FormattedBody text={step.body || step.title} />
       )}
     </div>
+  );
+}
+
+const textFoldLines = 20;
+const textPreviewLines = 12;
+const textFoldChars = 1500;
+const jsonStringFoldChars = 240;
+const jsonStringFoldLines = 6;
+const jsonInlineMaxChars = 160;
+const jsonInlineMaxEntries = 8;
+
+function FormattedBody({ text }: { text: string }) {
+  const parsed = useMemo(() => parseJsonValue(text), [text]);
+  const boxClass =
+    "whitespace-pre-wrap break-words rounded-[10px] bg-[color-mix(in_oklab,var(--muted)_45%,var(--background))] px-3.5 py-3 font-mono text-[12.5px] leading-5";
+
+  if (parsed !== undefined && typeof parsed === "object" && parsed !== null) {
+    return (
+      <div className={boxClass}>
+        <JsonNode value={parsed} depth={0} />
+      </div>
+    );
+  }
+
+  const lines = text.split("\n");
+  if (lines.length > textFoldLines || text.length > textFoldChars) {
+    const preview =
+      lines.length > textPreviewLines
+        ? lines.slice(0, textPreviewLines).join("\n")
+        : `${text.slice(0, 600)}…`;
+    const rest = lines.length > textPreviewLines ? lines.slice(textPreviewLines).join("\n") : text;
+    return (
+      <div className={boxClass}>
+        <pre className="whitespace-pre-wrap break-words">{preview}</pre>
+        <details className="mt-2">
+          <summary className="cursor-pointer select-none text-muted-foreground text-xs hover:text-foreground">
+            {t("agents.run.showMore", { count: lines.length })}
+          </summary>
+          <pre className="mt-1.5 whitespace-pre-wrap break-words">{rest}</pre>
+        </details>
+      </div>
+    );
+  }
+
+  return <pre className={boxClass}>{text}</pre>;
+}
+
+function isShortInlineJson(value: unknown): boolean {
+  try {
+    const encoded = JSON.stringify(value);
+    return encoded !== undefined && encoded.length <= jsonInlineMaxChars;
+  } catch {
+    return false;
+  }
+}
+
+function JsonNode({ value, depth }: { value: unknown; depth: number }) {
+  if (typeof value === "string") {
+    const lines = value.split("\n");
+    if (value.length > jsonStringFoldChars || lines.length > jsonStringFoldLines) {
+      const preview = JSON.stringify(`${lines[0]?.slice(0, 120) ?? ""}…`);
+      return (
+        <details className="inline-block max-w-full align-top">
+          <summary className="cursor-pointer select-none break-words text-muted-foreground hover:text-foreground">
+            {preview}
+          </summary>
+          <div className="mt-1 whitespace-pre-wrap break-words pl-3 text-foreground">{value}</div>
+        </details>
+      );
+    }
+    return <span>{JSON.stringify(value)}</span>;
+  }
+
+  if (value === null || typeof value !== "object") {
+    return <span>{JSON.stringify(value)}</span>;
+  }
+
+  if (Array.isArray(value)) {
+    if (value.length === 0) return <span>[]</span>;
+    if (depth > 0 && isShortInlineJson(value)) {
+      return <span>{JSON.stringify(value)}</span>;
+    }
+    const entries = (
+      <div className="pl-4">
+        {value.map((item, idx) => (
+          // biome-ignore lint/suspicious/noArrayIndexKey: JSON array items have no stable ID.
+          <div key={idx}>
+            <JsonNode value={item} depth={depth + 1} />
+            {idx < value.length - 1 ? "," : ""}
+          </div>
+        ))}
+      </div>
+    );
+    if (depth > 0 && (value.length > jsonInlineMaxEntries || !isShortInlineJson(value))) {
+      return (
+        <details className="inline-block max-w-full align-top">
+          <summary className="cursor-pointer select-none text-muted-foreground hover:text-foreground">
+            [{t("agents.run.jsonItems", { count: value.length })}]
+          </summary>
+          {entries}
+          <span>]</span>
+        </details>
+      );
+    }
+    return <span>[{entries}]</span>;
+  }
+
+  const pairs = Object.entries(value as Record<string, unknown>);
+  if (pairs.length === 0) return <span>{"{}"}</span>;
+  if (depth > 0 && isShortInlineJson(value)) {
+    return <span>{JSON.stringify(value)}</span>;
+  }
+  const entries = (
+    <div className="pl-4">
+      {pairs.map(([k, v], idx) => (
+        <div key={k}>
+          <span className="text-muted-foreground">{JSON.stringify(k)}:</span>{" "}
+          <JsonNode value={v} depth={depth + 1} />
+          {idx < pairs.length - 1 ? "," : ""}
+        </div>
+      ))}
+    </div>
+  );
+  if (depth > 0 && (pairs.length > jsonInlineMaxEntries || !isShortInlineJson(value))) {
+    return (
+      <details className="inline-block max-w-full align-top">
+        <summary className="cursor-pointer select-none text-muted-foreground hover:text-foreground">
+          {`{${t("agents.run.jsonKeys", { count: pairs.length })}}`}
+        </summary>
+        {entries}
+        <span>{"}"}</span>
+      </details>
+    );
+  }
+  return (
+    <span>
+      {"{"}
+      {entries}
+      {"}"}
+    </span>
   );
 }

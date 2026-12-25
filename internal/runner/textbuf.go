@@ -28,16 +28,19 @@ type textJoiner struct {
 	flushDelay time.Duration
 	now        func() time.Time
 
-	buf        string
-	title      string
-	startedAt  time.Time
-	hasMsg     bool
-	msgScrub   strings.Builder // accumulates scrubbed text for the current whole message
-	timer      *time.Timer
-	timerCh    <-chan time.Time
-	turnText   string
-	mu         sync.Mutex
-	lastAnswer string
+	buf         string
+	title       string
+	startedAt   time.Time
+	hasMsg      bool
+	msgScrub    strings.Builder // accumulates scrubbed text for the current whole message
+	timer       *time.Timer
+	timerCh     <-chan time.Time
+	turnText    string
+	mu          sync.Mutex
+	lastAnswer  string
+	beforeTool  string
+	afterTool   string
+	closingTurn bool
 }
 
 func newTextJoiner(red *redactor, flushDelay time.Duration, now func() time.Time) *textJoiner {
@@ -139,6 +142,12 @@ func (tj *textJoiner) FlushAll() []textChunk {
 		ans := tailUTF8(tj.turnText, 16<<10)
 		tj.mu.Lock()
 		tj.lastAnswer = ans
+		if !tj.closingTurn {
+			if tj.afterTool != "" {
+				tj.afterTool += "\n\n"
+			}
+			tj.afterTool = tailUTF8(tj.afterTool+msg, 16<<10)
+		}
 		tj.mu.Unlock()
 	}
 	return out
@@ -184,6 +193,35 @@ func (tj *textJoiner) LastAnswer() string {
 	tj.mu.Lock()
 	defer tj.mu.Unlock()
 	return tj.lastAnswer
+}
+
+// MarkTool remembers non-empty text written before this tool call and starts a
+// fresh slot for text written after the last tool call of the work turn.
+func (tj *textJoiner) MarkTool() {
+	tj.mu.Lock()
+	defer tj.mu.Unlock()
+	if tj.closingTurn {
+		return
+	}
+	if strings.TrimSpace(tj.afterTool) != "" {
+		tj.beforeTool = tj.afterTool
+		tj.afterTool = ""
+	}
+}
+
+// SetClosingTurn freezes work-turn PR answer tracking during closing turns.
+func (tj *textJoiner) SetClosingTurn(v bool) {
+	tj.mu.Lock()
+	tj.closingTurn = v
+	tj.mu.Unlock()
+}
+
+// PRMessages returns text written after the last work-turn tool call and the
+// last non-empty text before it.
+func (tj *textJoiner) PRMessages() (after, before string) {
+	tj.mu.Lock()
+	defer tj.mu.Unlock()
+	return tj.afterTool, tj.beforeTool
 }
 
 func splitTextChunks(title, s string, at time.Time) []textChunk {

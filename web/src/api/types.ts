@@ -2808,12 +2808,15 @@ export interface AgentJob {
   project_id: string;
   runner_id: string | null;
   program: string;
+  model?: string;
+  effort?: string;
   reason: string;
   state: AgentJobState;
   attempt: number;
   detail: string;
   wait_cause?: string;
   branch?: string;
+  talk_title?: string;
   not_before: number | null;
   created_at: number;
   started_at: number | null;
@@ -2857,6 +2860,9 @@ export interface TeamNode {
   effective_instructions: string;
   has_setup: boolean;
   setup_enabled: boolean;
+  has_runner: boolean;
+  active_job?: AgentJob;
+  tokens_today: number;
 }
 
 export interface TeamNodeInput {
