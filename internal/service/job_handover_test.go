@@ -64,7 +64,7 @@ func TestHandoverCancelsAllWaitingJobReasons(t *testing.T) {
 			ctx := t.Context()
 			f := e.runnerSetup("Box", worksForMembers)
 			aliasID := store.NewID()
-			e.sql(`INSERT INTO users (id, kind, owner_id, program_of, program, name, created_at, updated_at) VALUES (?, 'agent', ?, ?, 'claude code', 'Claude Alias', 1, 1)`, aliasID, e.owner.UserID, f.bot.UserID)
+			e.sql(`INSERT INTO users (id, kind, owner_id, program_of, program, name, created_at, updated_at) VALUES (?, 'agent', ?, ?, 'codex', 'Codex Alias', 1, 1)`, aliasID, e.owner.UserID, f.bot.UserID)
 			e.sql(`INSERT INTO workspace_members (workspace_id, user_id, role, limited, joined_at) VALUES (?, ?, 'member', FALSE, 1)`, e.ws.ID, aliasID)
 			bot2 := e.runnerAgent(e.owner, "Bot2")
 			must(e.SetAgentSetup(ctx, e.owner, bot2.UserID, AgentSetupInput{
@@ -182,7 +182,7 @@ func TestHandoverMovesUnreadMessagesAndPreservesMarks(t *testing.T) {
 				{revChangesID, jobReasonReviewChanges, ""},
 				{commentID, "comment", ""},
 				{mentionedID, "mentioned", ""},
-				{childDoneID, "child_done", "KUR-9"},
+				{childDoneID, "child_done", "NOVA-9"},
 				{overlapID, "overlap", "old overlap"},
 				{issueChangedID, inputKindIssueChanged, ""},
 			} {
