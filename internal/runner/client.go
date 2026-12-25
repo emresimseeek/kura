@@ -38,9 +38,14 @@ type APIError struct {
 	Status int
 	Code   string
 	Detail string
+	// notKura means that the body was not an error of Kura, so something in front of it answered.
+	notKura bool
 }
 
 func (e *APIError) Error() string {
+	if e.notKura {
+		return fmt.Sprintf("something in front of Kura answered %d, not Kura itself: a proxy, CDN or firewall may refuse the address of this machine", e.Status)
+	}
 	if e.Detail != "" {
 		return fmt.Sprintf("server answered %d %s: %s", e.Status, e.Code, e.Detail)
 	}
@@ -193,6 +198,10 @@ func (c *Client) post(ctx context.Context, path string, auth bool, timeout time.
 		code := p.Code
 		if code == "" {
 			code = p.Error
+		}
+		if code == "" {
+			// Every error of Kura has a code. Nothing of a foreign body is shown.
+			return &APIError{Status: res.StatusCode, notKura: true}
 		}
 		detail := singleLine(p.Detail, 300)
 		if c.token != "" {
