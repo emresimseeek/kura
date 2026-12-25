@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -107,12 +108,13 @@ func (m *Manager) gitRunBytes(ctx context.Context, opts gitOpts, args ...string)
 type blobTarget struct {
 	oid  string
 	mode string
-	dest string
+	rel  string
 }
 
 // streamBlobsToFiles streams requested git blobs straight into temporary files and
-// renames them atomically, keeping memory constant regardless of file count or size.
-func (m *Manager) streamBlobsToFiles(ctx context.Context, gitDir, wtPath string, targets []blobTarget) error {
+// renames them atomically inside wtRoot, keeping memory constant regardless of file
+// count or size and preventing symlink escapes outside the working copy.
+func (m *Manager) streamBlobsToFiles(ctx context.Context, gitDir string, wtRoot *os.Root, targets []blobTarget) error {
 	if len(targets) == 0 {
 		return nil
 	}
@@ -185,13 +187,18 @@ func (m *Manager) streamBlobsToFiles(ctx context.Context, gitDir, wtPath string,
 			streamErr = fmt.Errorf("invalid object size for %s", t.oid)
 			break
 		}
-		if err := ensureDirNoSymlink(wtPath, filepath.Dir(t.dest)); err != nil {
+		if err := ensureDirNoSymlinkRoot(wtRoot, path.Dir(t.rel)); err != nil {
 			streamErr = err
 			break
 		}
-		if st, err := os.Lstat(t.dest); err == nil {
-			if st.Mode()&os.ModeSymlink != 0 || st.IsDir() {
-				if err := os.RemoveAll(t.dest); err != nil {
+		if st, err := wtRoot.Lstat(t.rel); err == nil {
+			if st.Mode()&os.ModeSymlink != 0 {
+				if err := removeInRoot(wtRoot, t.rel); err != nil {
+					streamErr = err
+					break
+				}
+			} else if st.IsDir() {
+				if err := removeTreeNoFollow(wtRoot, t.rel); err != nil {
 					streamErr = err
 					break
 				}
@@ -207,8 +214,11 @@ func (m *Manager) streamBlobsToFiles(ctx context.Context, gitDir, wtPath string,
 				streamErr = err
 				break
 			}
-			_ = os.Remove(t.dest)
-			if err := os.Symlink(string(data), t.dest); err != nil {
+			if err := removeInRoot(wtRoot, t.rel); err != nil && !errors.Is(err, os.ErrNotExist) {
+				streamErr = err
+				break
+			}
+			if err := wtRoot.Symlink(string(data), t.rel); err != nil {
 				streamErr = err
 				break
 			}
@@ -217,7 +227,7 @@ func (m *Manager) streamBlobsToFiles(ctx context.Context, gitDir, wtPath string,
 			if t.mode == "100755" {
 				mode = 0o755
 			}
-			if err := writeStreamAtomic(t.dest, r, sz, mode); err != nil {
+			if err := writeStreamAtomicInRoot(wtRoot, t.rel, r, sz, mode); err != nil {
 				streamErr = err
 				break
 			}
@@ -247,38 +257,6 @@ func (m *Manager) streamBlobsToFiles(ctx context.Context, gitDir, wtPath string,
 		return fmt.Errorf("git cat-file: %w", waitErr)
 	}
 	return wErr
-}
-
-func writeStreamAtomic(path string, r io.Reader, n int64, mode os.FileMode) error {
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".tmp-*")
-	if err != nil {
-		return err
-	}
-	tmpName := tmp.Name()
-	ok := false
-	defer func() {
-		if !ok {
-			_ = tmp.Close()
-			_ = os.Remove(tmpName)
-		}
-	}()
-	if err := tmp.Chmod(mode); err != nil {
-		return err
-	}
-	if _, err := io.CopyN(tmp, r, n); err != nil {
-		return err
-	}
-	if err := tmp.Sync(); err != nil {
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(tmpName, path); err != nil {
-		return err
-	}
-	ok = true
-	return nil
 }
 
 type limitedBuf struct {
