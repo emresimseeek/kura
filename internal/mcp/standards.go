@@ -434,7 +434,7 @@ func (t *toolset) standards() {
 	}
 	add(t, "get_project_standards", reads, "Task/page requirements (text, sections, required fields, before_done, templates). Read before writing. enabled=false is advisory; older tasks than for_tasks_created_from are unchecked.",
 		func(ctx context.Context, c *call, in ask) (any, error) {
-			p, err := c.project(ctx, in.Project, in.Workspace)
+			p, err := c.projectMeta(ctx, in.Project, in.Workspace)
 			if err != nil {
 				return nil, err
 			}

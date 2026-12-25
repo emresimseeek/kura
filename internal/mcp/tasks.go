@@ -942,23 +942,24 @@ func (c *call) applyFieldFilters(ctx context.Context, p service.Project, f *serv
 
 func (c *call) listTasks(ctx context.Context, in listTasks) (any, error) {
 	var workspaceID, projectID string
+	var projects []service.Project
 	if in.Project != "" {
-		p, err := c.project(ctx, in.Project, in.Workspace)
+		p, err := c.projectMeta(ctx, in.Project, in.Workspace)
 		if err != nil {
 			return nil, err
 		}
-		workspaceID, projectID = p.WorkspaceID, p.ID
+		workspaceID, projectID, projects = p.WorkspaceID, p.ID, []service.Project{p}
 	} else {
 		w, err := c.workspace(ctx, in.Workspace)
 		if err != nil {
 			return nil, err
 		}
 		workspaceID = w.ID
+		if projects, err = c.projectsLite(ctx, workspaceID); err != nil {
+			return nil, err
+		}
 	}
-	projects, err := c.projects(ctx, workspaceID)
-	if err != nil {
-		return nil, err
-	}
+	var err error
 	var f service.IssueFilter
 	if in.Filter != "" {
 		if f, err = c.savedFilter(ctx, workspaceID, projectID, in.Filter); err != nil {
@@ -1306,7 +1307,7 @@ func (t *toolset) tasks() {
 	}
 	add(t, "create_task", adds, "Create a task (search first). Give start_date, due_date, and required fields from get_project. Without status, complete=planned, incomplete=backlog (next says what to add). similar lists possible duplicates.",
 		func(ctx context.Context, c *call, in create) (any, error) {
-			p, err := c.project(ctx, in.Project, in.Workspace)
+			p, err := c.projectMeta(ctx, in.Project, in.Workspace)
 			if err != nil {
 				return nil, err
 			}
@@ -1533,7 +1534,7 @@ func (t *toolset) tasks() {
 			}
 			to := from
 			if in.Project != "" {
-				if to, err = c.project(ctx, in.Project, from.WorkspaceID); err != nil {
+				if to, err = c.projectMeta(ctx, in.Project, from.WorkspaceID); err != nil {
 					return nil, err
 				}
 			}

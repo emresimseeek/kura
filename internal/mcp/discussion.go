@@ -252,7 +252,7 @@ func (c *call) feed(ctx context.Context, workspace, project, pageID, before stri
 	var workspaceID string
 	var projects []service.Project
 	if project != "" {
-		p, err := c.project(ctx, project, workspace)
+		p, err := c.projectMeta(ctx, project, workspace)
 		if err != nil {
 			return nil, err
 		}
@@ -263,7 +263,7 @@ func (c *call) feed(ctx context.Context, workspace, project, pageID, before stri
 			return nil, err
 		}
 		workspaceID = w.ID
-		if projects, err = c.projects(ctx, w.ID); err != nil {
+		if projects, err = c.projectsLite(ctx, w.ID); err != nil {
 			return nil, err
 		}
 	}
