@@ -22,6 +22,7 @@ export default function ProjectReleasesRoute() {
   return (
     <SettingsPage
       title={t("settings.page.releases")}
+      howTo="releasesSettings"
       description={notice}
       actions={
         <Button variant="outline" asChild>

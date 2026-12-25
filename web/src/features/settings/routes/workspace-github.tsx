@@ -46,6 +46,7 @@ export default function WorkspaceGithubRoute() {
   return (
     <SettingsPage
       title={t("settings.page.github")}
+      howTo="github"
       actions={
         <Button onClick={() => connect("app")}>
           <Plus aria-hidden="true" className="bar-icon" />

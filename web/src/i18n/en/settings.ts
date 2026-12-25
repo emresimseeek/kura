@@ -215,7 +215,8 @@ export const settings = {
   "keys.revokeItem": "Revoke {name}",
   "keys.revokeTitle": "Revoke {name}?",
   "keys.revokeHint": "Programs using this key stop working.",
-  "calendar.hint": "A private address your calendar app can subscribe to. It lists due dates.",
+  "calendar.hint":
+    "A private address your calendar app can subscribe to for due dates. Shown only once when created.",
   "calendar.scope": "What it lists",
   "calendar.mine": "Issues assigned to me",
   "calendar.create": "Create feed address",
@@ -433,7 +434,8 @@ export const settings = {
   "fields.add": "Add field",
   "fields.save": "Save field",
   "fields.empty": "No custom fields",
-  "fields.emptyHint": "A custom field adds a value to every issue of the project.",
+  "fields.emptyHint":
+    "Add a custom value to every issue in this project. Required fields are checked with standards and dialogs.",
   "fields.options": "Options, one per line",
   "fields.hidden": "Hidden options, kept on issues but not offered",
   "fields.default": "Default value",
@@ -592,7 +594,7 @@ export const settings = {
   "webhooks.save": "Save webhook",
   "webhooks.empty": "No webhooks",
   "webhooks.emptyHint":
-    "A webhook tells another program about changes, such as an issue assigned to an agent.",
+    "Create a webhook to send signed events (IDs and keys only) to another HTTPS service.",
   "webhooks.url": "Address",
   "webhooks.allProjects": "All projects",
   "webhooks.anyAgent": "Any agent",

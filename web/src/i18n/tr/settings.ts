@@ -219,7 +219,7 @@ export const settings: Translation<typeof english> = {
   "keys.revokeTitle": "{name} iptal edilsin mi?",
   "keys.revokeHint": "Bu key'i kullanan programlar çalışmayı bırakır.",
   "calendar.hint":
-    "Takvim uygulamanın abone olabileceği gizli bir adres. Bitiş tarihlerini listeler.",
+    "Takvim uygulamanın bitiş tarihleri için abone olabileceği özel bir adres. Oluşturulduğunda yalnızca bir kez gösterilir.",
   "calendar.scope": "Neyi listeler",
   "calendar.mine": "Bana atanan issue'lar",
   "calendar.create": "Akış adresi oluştur",
@@ -428,7 +428,8 @@ export const settings: Translation<typeof english> = {
   "fields.add": "Alan ekle",
   "fields.save": "Alanı kaydet",
   "fields.empty": "Özel alan yok",
-  "fields.emptyHint": "Özel alan, projedeki her issue'ya bir değer ekler.",
+  "fields.emptyHint":
+    "Bu projedeki her issue'ya özel bir alan ekle. Zorunlu alanlar standart ve diyaloglarda kontrol edilir.",
   "fields.options": "Seçenekler, her satıra bir tane",
   "fields.hidden": "Gizli seçenekler, issue'larda kalır ama sunulmaz",
   "fields.default": "Varsayılan değer",
@@ -588,7 +589,7 @@ export const settings: Translation<typeof english> = {
   "webhooks.save": "Webhook'u kaydet",
   "webhooks.empty": "Webhook yok",
   "webhooks.emptyHint":
-    "Webhook, değişiklikleri başka bir programa haber verir, örneğin bir issue agent'a atandığında.",
+    "Başka bir HTTPS servisine imzalı event'ler (yalnızca ID ve key) göndermek için bir webhook oluştur.",
   "webhooks.url": "Adres",
   "webhooks.allProjects": "Tüm projeler",
   "webhooks.anyAgent": "Herhangi bir agent",

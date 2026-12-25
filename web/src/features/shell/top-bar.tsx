@@ -3,6 +3,7 @@ import { ChevronLeft, ChevronRight } from "lucide-react";
 import { createContext, type ReactNode, use } from "react";
 import { createPortal } from "react-dom";
 import type { Project } from "@/api/types";
+import { HowToButton, HowToPanel, type HowToTopic, useHowTo } from "@/components/how-to";
 import { Actions } from "@/components/layout";
 import { ProjectIcon } from "@/components/project-icon";
 import { Line, Waiting } from "@/components/skeletons";
@@ -14,10 +15,11 @@ import { useKnownProject, useOptionalProject } from "./scope";
 export interface TopBarSlots {
   breadcrumb: HTMLElement | null;
   actions: HTMLElement | null;
+  howTo: HTMLElement | null;
 }
 
 /** What a screen without the frame finds, such as a link that has yet to find its workspace. */
-export const noTopBar: TopBarSlots = { breadcrumb: null, actions: null };
+export const noTopBar: TopBarSlots = { breadcrumb: null, actions: null, howTo: null };
 
 export const TopBarContext = createContext(noTopBar);
 
@@ -46,6 +48,8 @@ interface TopBarProps {
   beside?: ReactNode;
   /** Buttons on the right. */
   actions?: ReactNode;
+  /** Optional short guide opened from the quiet "How it works" link beside actions. */
+  howTo?: HowToTopic;
   /** What is open has a name that is not known yet. The title says what kind of thing it is. */
   unnamed?: boolean;
   /** Not all of the path is known yet. The title waits with it, so that it does not move. */
@@ -61,11 +65,13 @@ export function TopBar({
   back = false,
   beside,
   actions,
+  howTo,
   unnamed = false,
   unplaced = false,
 }: TopBarProps) {
   const slots = use(TopBarContext);
   const loading = use(LoadingContext);
+  const guide = useHowTo(howTo);
   const { projectKey } = useParams({ strict: false });
   const open = useOptionalProject();
   const known = useKnownProject();
@@ -126,18 +132,26 @@ export function TopBar({
           slots.breadcrumb,
         )}
       {slots.actions &&
-        actions &&
+        (guide || actions) &&
         createPortal(
           loading ? (
             // Outside of the screen that waits, so it does not get this from there.
             <Actions inert aria-hidden="true">
+              {guide && <HowToButton controller={guide} />}
               {actions}
             </Actions>
           ) : (
-            actions
+            <>
+              {guide && <HowToButton controller={guide} />}
+              {actions}
+            </>
           ),
           slots.actions,
         )}
+      {slots.howTo &&
+        guide &&
+        !loading &&
+        createPortal(<HowToPanel controller={guide} />, slots.howTo)}
     </>
   );
 }

@@ -30,6 +30,7 @@ export default function MCPServersRoute() {
   return (
     <SettingsPage
       title={t("agents.mcp.title")}
+      howTo="docsServers"
       description={t("agents.mcp.hint")}
       actions={
         <Button size="sm" onClick={() => setEditing("new")}>

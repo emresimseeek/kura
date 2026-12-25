@@ -38,6 +38,7 @@ export default function ProjectErrorSourcesRoute() {
   return (
     <SettingsPage
       title={t("agents.errorSources.title")}
+      howTo="errorSources"
       description={notice}
       actions={
         manage && !locked ? (

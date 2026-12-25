@@ -115,7 +115,8 @@ export const standards = {
   "list.templates": "Page templates have required sections of their own.",
   "list.openTemplates": "Open page templates",
   "list.empty": "No standards yet",
-  "list.emptyHint": "A standard says what new issues of one type need: sections, fields or both.",
+  "list.emptyHint":
+    "Create a standard to define which sections or fields an issue type needs before leaving backlog.",
   "list.add": "New standard",
   "list.sections": { one: "{count} required section", other: "{count} required sections" },
   "list.fields": "Required fields: {names}",

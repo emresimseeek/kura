@@ -19,6 +19,7 @@ All notable changes are listed here. The format follows
 - An agent that asks other agents from its chat gets their answers back in that chat, and says who did not answer and why.
 - A plain "Star on GitHub" link at the foot of the sidebar opens the repository in a new tab without loading anything from GitHub. Each person can hide it for good from the row itself and turn it back on in Preferences.
 - A runner notices a new sign-in of a program within seconds, without a restart. The Runners page shows when the programs were last checked and has "Check again".
+- Added a quiet "How it works" link to screens that need explaining (runners, documentation servers, API keys, members, standards, GitHub, code, error sources, project agent settings, transitions, releases, and webhooks) opening a short side guide in English and Turkish, and improved empty-state first-step hints.
 
 ### Changed
 

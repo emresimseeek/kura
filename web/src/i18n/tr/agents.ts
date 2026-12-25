@@ -476,7 +476,7 @@ export const agents: Translation<typeof english> = {
 
   "runners.title": "Runner'lar",
   "runners.connect": "Runner bağla",
-  "runners.empty": "Agent'ları çalıştırmak için bilgisayarında bir runner bağla.",
+  "runners.empty": "Agent'ları çalıştırmak için bilgisayarında veya container'da bir runner bağla.",
   "runners.meta": "{details}, {state}, {running} / {max} job çalışıyor",
   "runners.metaOffline": "{details}, {state}, {when} itibarıyla ulaşılamıyor",
   "runners.kind.container": "Container",
@@ -754,7 +754,7 @@ export const agents: Translation<typeof english> = {
   "errorSources.add": "Source ekle",
   "errorSources.empty": "Henüz error source yok.",
   "errorSources.emptyHint":
-    "Monitoring tool'larının hataları issue olarak iletmesi için bir webhook source oluştur.",
+    "Monitoring tool'larının otomatik issue açabilmesi için webhook URL ve token almak üzere bir source ekle.",
   "errorSources.name": "Ad",
   "errorSources.maxPerHour": "Saatlik en fazla yeni issue",
   "errorSources.enabled": "Açık",

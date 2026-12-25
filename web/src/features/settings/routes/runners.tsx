@@ -105,7 +105,7 @@ export default function RunnersRoute() {
   );
 
   return (
-    <SettingsPage title={t("agents.runners.title")} actions={connectButton}>
+    <SettingsPage title={t("agents.runners.title")} howTo="runners" actions={connectButton}>
       {backPath && signInDone && (
         <div className="mb-4 flex items-center justify-between gap-3 rounded-lg border px-4 py-2.5 text-sm">
           <span>

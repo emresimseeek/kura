@@ -362,7 +362,12 @@ export default function ProjectAgentsPageRoute() {
     const needsRunner = !runnersQuery.isPending && runners.length === 0;
     return (
       <>
-        <TopBar title={t("agents.title")} beside={teamSelect} actions={addAgentButton} />
+        <TopBar
+          title={t("agents.title")}
+          howTo="team"
+          beside={teamSelect}
+          actions={addAgentButton}
+        />
         <div className="flex flex-1 items-center justify-center p-6">
           {needsRunner ? (
             <EmptyState
@@ -490,6 +495,7 @@ export default function ProjectAgentsPageRoute() {
     <>
       <TopBar
         title={t("agents.title")}
+        howTo="team"
         beside={teamSelect}
         actions={
           <div className="flex items-center gap-3">

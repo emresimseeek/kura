@@ -2,7 +2,8 @@ export const git = {
   connect: "Connect GitHub",
   managersOnly: "Only people who manage the workspace see its GitHub accounts.",
   empty: "No GitHub account",
-  emptyHint: "Projects can then show releases, pull requests and commits from their repositories.",
+  emptyHint:
+    "Connect a GitHub App (or fine-grained token) so projects can link repositories, pull requests, and releases.",
   app: "App",
   token: "Token",
   repos: { one: "{count} connected repository", other: "{count} connected repositories" },
@@ -63,7 +64,7 @@ export const git = {
   "repo.connect": "Connect repository",
   "repo.empty": "No repository",
   "repo.emptyHint":
-    "Its releases, pull requests and commits then appear beside the issues they belong to.",
+    "Connect a repository to show its pull requests, commits, and releases beside issues.",
   "repo.noAccount": "Connect GitHub to the workspace first.",
   "repo.toWorkspace": "GitHub settings",
   "repo.ask": "Somebody who manages the workspace can connect one.",
@@ -232,7 +233,7 @@ export const git = {
   },
   "box.empty": "Nothing waits",
   "box.emptyHint":
-    "Issues and comments by people who may not write to the repository wait here until somebody lets them in.",
+    "Issues and comments from outside contributors wait here once you turn on Issues from GitHub under Code settings.",
   "box.noDeclined": "Nothing declined",
   "box.newText": "Newer text",
   "box.newComments": { one: "{count} comment", other: "{count} comments" },

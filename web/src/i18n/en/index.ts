@@ -3,6 +3,7 @@ import { auth } from "./auth";
 import { common } from "./common";
 import { editor } from "./editor";
 import { git } from "./git";
+import { howTo } from "./how-to";
 import { imports } from "./import";
 import { extras } from "./issue-extras";
 import { issues } from "./issues";
@@ -27,5 +28,6 @@ export const en = {
   shortcuts,
   standards,
   git,
+  howTo,
   imports,
 };

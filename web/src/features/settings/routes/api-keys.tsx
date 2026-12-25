@@ -34,6 +34,7 @@ export default function ApiKeysRoute() {
     <SettingsPage
       fill
       title={t("settings.page.apiKeys")}
+      howTo="apiKeys"
       description={
         <div className="grid gap-1">
           <p>

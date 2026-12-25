@@ -142,6 +142,15 @@
   }
 }
 
+/** For a button in the top bar that can be missed: on a phone it makes room while a timer runs. */
+@utility bar-extra {
+  @container (width < 36rem) {
+    header:has([data-slot="running-timer"]) & {
+      display: none;
+    }
+  }
+}
+
 @utility no-scrollbar {
   scrollbar-width: none;
 
