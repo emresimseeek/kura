@@ -145,7 +145,10 @@ Kura and `kura runner` never read, copy, or send a program's sign-in files.
 
 `kura runner status` checks installed programs and sign-in state without spending model tokens.
 When a program is installed and signed in, the runner also reads its available models without spending model tokens (Claude Code `stream-json` `initialize` control handshake, Codex app-server `model/list`, Antigravity `agy models`, OpenCode `opencode models --standalone`) and reports them with the program status (up to 200 entries, refreshed on the same sign-in check schedule rather than on every poll). An empty or broken model answer never marks the program as signed out.
-While running, the runner re-checks after any `signed_out` job end, every 10 minutes (with jitter) while any program is missing or signed out, and every 6 hours otherwise.
+While running, no restart is needed after signing in (including inside a container via `docker compose exec`).
+While any installed program is signed out, the runner watches for a change every few seconds—checking only file modification time and size without opening sign-in files, or running that program's own light status command where a system keychain may hold the sign-in—and runs the full check as soon as it sees a sign-in.
+You can also choose **Check again** on the Runners page in Kura, which shows when the runner last checked.
+Otherwise, the runner re-checks after any `signed_out` job end, every 10 minutes (with jitter) while a program is not installed or signed out, and every 6 hours when all programs are signed in.
 
 ## Folders
 
