@@ -427,3 +427,97 @@ func TestProposalAndBrainPendingNoticesAndNeedsYou(t *testing.T) {
 		}
 	})
 }
+
+func TestDeleteRunnerRequeuesOnlyDeletedRunnerJobs(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		f := e.runnerSetup("box-del-1", worksForOwner)
+		must(e.SetAgentSetup(ctx, e.owner, f.bot.UserID, AgentSetupInput{
+			RunnerID: &f.runner.ID, Program: "codex", WorksFor: worksForOwner, AtOnce: 2, MaxMinutes: 60, Enabled: true,
+		}))(t)
+
+		// is1 stays queued (never started). is2 is running. is3 waits for a different cause.
+		is1 := e.issue("Queued before delete", IssueInput{AssigneeID: &f.bot.UserID})
+		j1 := must(e.IssueJobs(ctx, e.owner, is1.ID))(t)[0]
+
+		is2 := e.issue("Running before delete", IssueInput{AssigneeID: &f.bot.UserID})
+		j2 := must(e.IssueJobs(ctx, e.owner, is2.ID))(t)[0]
+		pStart := f.poll("d1", nil, 1)
+		if len(pStart.Jobs) != 1 {
+			t.Fatalf("expected 1 started job, got %d", len(pStart.Jobs))
+		}
+		if pStart.Jobs[0].ID == j1.ID {
+			j1, j2 = j2, j1
+			is1, is2 = is2, is1
+		}
+		f.poll("d1", []RunnerRunningRef{{Job: j2.ID, Attempt: pStart.Jobs[0].Attempt}}, 0)
+
+		is3 := e.issue("Waiting for repo", IssueInput{AssigneeID: &f.bot.UserID})
+		j3 := must(e.IssueJobs(ctx, e.owner, is3.ID))(t)[0]
+		e.sql(`UPDATE agent_jobs SET state = 'waiting', wait_cause = ?, detail = 'Choose a repo' WHERE id = ?`, waitCauseRepo, j3.ID)
+		e.sql(`UPDATE issues SET agent_state = ? WHERE id = ?`, agentWaiting, is3.ID)
+
+		// Delete the runner: queued and running jobs become waiting with runner_deleted; issue agent_state matches.
+		e.ok(e.DeleteRunner(ctx, e.owner, f.runner.ID))
+		for _, tc := range []struct {
+			name    string
+			jobID   string
+			issueID string
+			cause   string
+		}{
+			{"queued", j1.ID, is1.ID, waitCauseRunnerDeleted},
+			{"running", j2.ID, is2.ID, waitCauseRunnerDeleted},
+			{"other", j3.ID, is3.ID, waitCauseRepo},
+		} {
+			gotJob := must(e.Job(ctx, e.owner, tc.jobID))(t)
+			if gotJob.State != jobWaiting || gotJob.WaitCause != tc.cause {
+				t.Fatalf("%s job: got state=%s wait_cause=%q, want waiting/%q", tc.name, gotJob.State, gotJob.WaitCause, tc.cause)
+			}
+			gotIssue := must(e.Issue(ctx, e.owner, tc.issueID))(t)
+			if deref(gotIssue.AgentState) != agentWaiting {
+				t.Fatalf("%s issue: got agent_state=%q, want %q", tc.name, deref(gotIssue.AgentState), agentWaiting)
+			}
+		}
+
+		// Pair a replacement runner and assign it to the agent setup.
+		code := must(e.CreateRunnerCode(ctx, e.owner))(t)
+		r2 := must(e.PairRunner(ctx, PairRunnerInput{Code: code.Code, Name: "box-del-2"}, "192.0.2.9"))(t)
+		must(e.SetAgentSetup(ctx, e.owner, f.bot.UserID, AgentSetupInput{
+			RunnerID: &r2.Runner.ID, Program: "codex", WorksFor: worksForOwner, AtOnce: 2, MaxMinutes: 60, Enabled: true,
+		}))(t)
+
+		// Only runner_deleted jobs return to queued; other waiting jobs stay waiting.
+		for _, tc := range []struct {
+			name    string
+			jobID   string
+			issueID string
+		}{
+			{"queued", j1.ID, is1.ID},
+			{"running", j2.ID, is2.ID},
+		} {
+			gotJob := must(e.Job(ctx, e.owner, tc.jobID))(t)
+			if gotJob.State != jobQueued || gotJob.WaitCause != "" || deref(gotJob.RunnerID) != r2.Runner.ID {
+				t.Fatalf("%s job after reassign: %+v", tc.name, gotJob)
+			}
+			gotIssue := must(e.Issue(ctx, e.owner, tc.issueID))(t)
+			if deref(gotIssue.AgentState) != agentQueued {
+				t.Fatalf("%s issue after reassign: got agent_state=%q, want %q", tc.name, deref(gotIssue.AgentState), agentQueued)
+			}
+		}
+		gotOther := must(e.Job(ctx, e.owner, j3.ID))(t)
+		if gotOther.State != jobWaiting || gotOther.WaitCause != waitCauseRepo {
+			t.Fatalf("unrelated waiting job must stay waiting/repo, got state=%s wait_cause=%q", gotOther.State, gotOther.WaitCause)
+		}
+
+		// Both requeued jobs are handed out on the new runner's poll.
+		ra2 := must(e.RunnerActor(ctx, r2.Token, "192.0.2.9"))(t)
+		poll2 := must(e.PollRunner(ctx, ra2, RunnerPollInput{
+			Instance: "d2",
+			Programs: map[string]RunnerProgram{"codex": {Version: "1.0", SignedIn: true}},
+			Free:     2,
+		}))(t)
+		if len(poll2.Jobs) != 2 {
+			t.Fatalf("expected 2 requeued jobs handed out on new runner poll, got %d", len(poll2.Jobs))
+		}
+	})
+}

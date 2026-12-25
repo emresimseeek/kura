@@ -986,7 +986,7 @@ func (s *Service) SetAgentSetup(ctx context.Context, a Actor, agentID string, in
 				return err
 			}
 		} else if deref(prevRunner) != deref(runnerID) {
-			if err := s.moveAgentJobs(ctx, q, a, agentID, runnerID); err != nil {
+			if err := s.moveAgentJobs(ctx, q, a, agentID, runnerID, program, in.Enabled); err != nil {
 				return err
 			}
 		}
@@ -1006,14 +1006,41 @@ func (s *Service) SetAgentSetup(ctx context.Context, a Actor, agentID string, in
 	return out, err
 }
 
-// moveAgentJobs updates queued jobs not yet handed out to the new runner, and moves
-// running/handed jobs to waiting while revoking their old keys.
-func (s *Service) moveAgentJobs(ctx context.Context, q *store.Q, a Actor, agentID string, newRunner *string) error {
+// moveAgentJobs updates queued jobs not yet handed out to the new runner, moves
+// running/handed jobs to waiting while revoking their old keys, and requeues
+// jobs that were waiting only because their runner was deleted.
+func (s *Service) moveAgentJobs(ctx context.Context, q *store.Q, a Actor, agentID string, newRunner *string, program string, enabled bool) error {
 	var jobs []AgentJob
-	if err := q.Select(ctx, &jobs, jobSelect+`WHERE j.agent_id = ? AND j.state IN ('queued', 'running') ORDER BY j.id`, agentID); err != nil {
+	if err := q.Select(ctx, &jobs, jobSelect+`WHERE j.agent_id = ? AND (j.state IN ('queued', 'running') OR (j.state = 'waiting' AND j.wait_cause = ?)) ORDER BY j.id`, agentID, waitCauseRunnerDeleted); err != nil {
 		return err
 	}
 	for _, j := range jobs {
+		if j.State == jobWaiting {
+			if !enabled || newRunner == nil {
+				continue
+			}
+			waitDetail := ""
+			if j.IssueID != nil {
+				var err error
+				waitDetail, err = jobWaitReasonFor(ctx, q, j.ID, *j.IssueID, "")
+				if err != nil {
+					return err
+				}
+			}
+			if err := q.Exec(ctx, `UPDATE agent_jobs SET state = 'queued', wait_cause = '', runner_id = ?, program = ?, detail = ?,
+				handed_at = NULL, handed_seq = 0, started_at = NULL, ended_at = NULL WHERE id = ?`, newRunner, program, waitDetail, j.ID); err != nil {
+				return err
+			}
+			if j.IssueID != nil {
+				if err := s.setIssueJobState(ctx, q, *j.IssueID, agentQueued, agentWaiting); err != nil {
+					return err
+				}
+			}
+			if err := s.publishJobTarget(ctx, q, j.ID, j.IssueID, j.TalkID, j.ProjectID, "job.changed", nil); err != nil {
+				return err
+			}
+			continue
+		}
 		if j.State == jobQueued && j.HandedAt == nil {
 			if err := q.Exec(ctx, `UPDATE agent_jobs SET runner_id = ? WHERE id = ?`, newRunner, j.ID); err != nil {
 				return err
@@ -3975,6 +4002,11 @@ func (s *Service) endJobRowCause(ctx context.Context, q *store.Q, a Actor, j Age
 	}
 	s.wakeRunners(q, deref(j.RunnerID))
 	if j.IssueID != nil {
+		if state == jobWaiting {
+			if err := s.setIssueJobState(ctx, q, *j.IssueID, agentWaiting, agentQueued, agentWorking, agentNotStarted, agentQuiet); err != nil {
+				return err
+			}
+		}
 		if err := s.refreshJobWait(ctx, q, *j.IssueID); err != nil {
 			return err
 		}
@@ -3983,10 +4015,14 @@ func (s *Service) endJobRowCause(ctx context.Context, q *store.Q, a Actor, j Age
 }
 
 func (s *Service) stopJobsWhere(ctx context.Context, q *store.Q, a Actor, state, detail, where string, args ...any) error {
-	return s.stopJobsWhereSkip(ctx, q, a, state, detail, nil, where, args...)
+	return s.stopJobsWhereSkipCause(ctx, q, a, state, detail, "", nil, where, args...)
 }
 
 func (s *Service) stopJobsWhereSkip(ctx context.Context, q *store.Q, a Actor, state, detail string, skip func(AgentJob) bool, where string, args ...any) error {
+	return s.stopJobsWhereSkipCause(ctx, q, a, state, detail, "", skip, where, args...)
+}
+
+func (s *Service) stopJobsWhereSkipCause(ctx context.Context, q *store.Q, a Actor, state, detail, waitCause string, skip func(AgentJob) bool, where string, args ...any) error {
 	var jobs []AgentJob
 	if err := q.Select(ctx, &jobs, jobSelect+`WHERE j.state IN ('queued', 'running', 'waiting') AND `+where+` ORDER BY j.id`, args...); err != nil {
 		return err
@@ -3998,7 +4034,7 @@ func (s *Service) stopJobsWhereSkip(ctx context.Context, q *store.Q, a Actor, st
 		if skip != nil && skip(j) {
 			continue
 		}
-		if err := s.endJobRow(ctx, q, a, j, state, detail, state != jobWaiting); err != nil {
+		if err := s.endJobRowCause(ctx, q, a, j, state, detail, waitCause, state != jobWaiting); err != nil {
 			return err
 		}
 	}
@@ -4038,7 +4074,7 @@ func (s *Service) stopJobsOfProject(ctx context.Context, q *store.Q, a Actor, pr
 }
 
 func (s *Service) stopJobsOfRunner(ctx context.Context, q *store.Q, a Actor, runnerID, detail string) error {
-	return s.stopJobsWhere(ctx, q, a, jobWaiting, detail, `j.runner_id = ? AND j.state IN ('queued', 'running')`, runnerID)
+	return s.stopJobsWhereSkipCause(ctx, q, a, jobWaiting, detail, waitCauseRunnerDeleted, nil, `j.runner_id = ? AND j.state IN ('queued', 'running')`, runnerID)
 }
 
 func (s *Service) stopJobsOfUser(ctx context.Context, q *store.Q, a Actor, userID, state, detail string) error {
