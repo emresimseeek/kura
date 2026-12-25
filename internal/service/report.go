@@ -23,6 +23,7 @@ type Report struct {
 	Since    int64           `json:"since"`
 	Until    int64           `json:"until"`
 	Projects []ReportProject `json:"projects" doc:"Without those in which nothing happened"`
+	Agents   []AgentNeed     `json:"agents" doc:"Runner, program, proposal, and brain items waiting for the caller. Empty for API keys"`
 }
 
 type ReportProject struct {
@@ -70,7 +71,9 @@ type ReportItem struct {
 	StatusID   string  `json:"status_id"`
 	AssigneeID *string `json:"assignee_id"`
 	// Reason is why an issue is stuck, and empty in the other groups.
-	Reason string `json:"reason" enum:",question,plan,not_started,quiet,stopped,approval"`
+	Reason   string `json:"reason" enum:",question,plan,not_started,quiet,stopped,approval,waiting,failed"`
+	Detail   string `json:"detail,omitempty"`
+	NextStep string `json:"next_step,omitempty"`
 	// By is who brought it into its group. Null when Kura or nobody did.
 	By      *string        `json:"by"`
 	At      int64          `json:"at"`
@@ -108,12 +111,16 @@ type reportRow struct {
 	AskedBy *string `db:"asked_by"`
 	AskedAt *int64  `db:"asked_at"`
 	// The last change of the status. MovedAt is null when there was none.
-	MovedBy    *string `db:"moved_by"`
-	MovedAt    *int64  `db:"moved_at"`
-	FinishedBy *string `db:"finished_by"`
-	StoppedBy  *string `db:"stopped_by"`
-	CreatedBy  *string `db:"created_by"`
-	Imported   bool    `db:"imported"`
+	MovedBy     *string `db:"moved_by"`
+	MovedAt     *int64  `db:"moved_at"`
+	FinishedBy  *string `db:"finished_by"`
+	StoppedBy   *string `db:"stopped_by"`
+	CreatedBy   *string `db:"created_by"`
+	Imported    bool    `db:"imported"`
+	JobReason   string  `db:"-"`
+	JobDetail   string  `db:"-"`
+	JobNextStep string  `db:"-"`
+	JobAt       int64   `db:"-"`
 }
 
 const (
@@ -152,6 +159,10 @@ func (r reportRow) group(since int64) (group int, reason string, by *string, at 
 		return groupStuck, "approval", nil, stateAt
 	case state == agentStopped:
 		return groupStuck, state, r.StoppedBy, stateAt
+	case r.JobReason == "waiting":
+		return groupStuck, "waiting", nil, r.JobAt
+	case r.JobReason == "failed":
+		return groupStuck, "failed", nil, r.JobAt
 	case !r.Waits && oneOf(state, agentNotStarted, agentQuiet):
 		// Where a person has to look, the agent did its part.
 		return groupStuck, state, nil, stateAt
@@ -185,9 +196,14 @@ func (s *Service) Report(ctx context.Context, a Actor, workspaceID string, in Re
 			return Report{}, err
 		}
 	}
-	out := Report{Since: min(max(since, now.Add(-maxReportAge).UnixMilli()), now.UnixMilli()), Until: now.UnixMilli()}
+	out := Report{Since: min(max(since, now.Add(-maxReportAge).UnixMilli()), now.UnixMilli()), Until: now.UnixMilli(), Agents: []AgentNeed{}}
 	if out.Projects, err = reportProjects(ctx, q, workspaceID, visible, out.Since, in.PersonID); err != nil {
 		return Report{}, err
+	}
+	if a.Person() == nil {
+		if out.Agents, err = agentNeeds(ctx, q, a, visible, in.ProjectID, now.UnixMilli()); err != nil {
+			return Report{}, err
+		}
 	}
 	return out, addLastComments(ctx, q, out.Projects)
 }
@@ -228,7 +244,7 @@ func reportProjects(ctx context.Context, q *store.Q, workspaceID string, visible
 	if err != nil {
 		return nil, err
 	}
-	var waitIDs, finishedNeedBy []string
+	var waitIDs, finishedNeedBy, openIDs []string
 	needImported := false
 	for i := range rows {
 		r := &rows[i]
@@ -241,11 +257,26 @@ func reportProjects(ctx context.Context, q *store.Q, workspaceID string, visible
 		if r.ArchivedAt != nil {
 			continue
 		}
+		openIDs = append(openIDs, r.ID)
 		if r.Waits {
 			waitIDs = append(waitIDs, r.ID)
 			needImported = true
 		} else if r.CreatedAt >= since {
 			needImported = true
+		}
+	}
+	if len(openIDs) > 0 {
+		jobDetails, err := issueJobNeedDetails(ctx, q, openIDs)
+		if err != nil {
+			return nil, err
+		}
+		for i := range rows {
+			if jd, ok := jobDetails[rows[i].ID]; ok {
+				rows[i].JobReason = jd.Reason
+				rows[i].JobDetail = jd.Detail
+				rows[i].JobNextStep = jd.NextStep
+				rows[i].JobAt = jd.Since
+			}
 		}
 	}
 	if len(waitIDs) > 0 {
@@ -297,9 +328,13 @@ func reportProjects(ctx context.Context, q *store.Q, workspaceID string, visible
 		if group < 0 || personID != "" && deref(r.AssigneeID) != personID && (group != groupFinished || deref(by) != personID) {
 			continue
 		}
+		detail, nextStep := "", ""
+		if group == groupStuck && oneOf(reason, "waiting", "failed") {
+			detail, nextStep = r.JobDetail, r.JobNextStep
+		}
 		list := &found[at[r.ProjectID]][group]
 		*list = append(*list, ReportItem{ID: r.ID, Key: r.Key, Title: r.Title, StatusID: r.StatusID, AssigneeID: r.AssigneeID,
-			Reason: reason, By: by, At: when, GitHub: r.GitHub})
+			Reason: reason, Detail: detail, NextStep: nextStep, By: by, At: when, GitHub: r.GitHub})
 	}
 	// What asks for something gets its place before the rest, in all projects.
 	left := maxReportItems
@@ -344,7 +379,7 @@ func reportRows(ctx context.Context, q *store.Q, projects []string, since int64)
 	var f filter
 	f.in("i.project_id", projects)
 	f.add("i.deleted_at IS NULL")
-	f.add(`i.resolved_at >= ? OR (i.resolved_at IS NULL AND i.archived_at IS NULL AND (st.waits_for_person OR i.agent_state IS NOT NULL OR x.id IS NOT NULL OR i.created_at >= ?))`, since, since)
+	f.add(`i.resolved_at >= ? OR (i.resolved_at IS NULL AND i.archived_at IS NULL AND (st.waits_for_person OR i.agent_state IS NOT NULL OR x.id IS NOT NULL OR i.created_at >= ? OR `+jobWaitingSQL+` OR `+jobFailedSQL+`))`, since, since)
 	var rows []reportRow
 	return rows, q.Select(ctx, &rows, `SELECT i.id, i.project_id, p.key || '-' || i.number AS issue_key, i.title, i.status_id, st.waits_for_person, i.assignee_id,
 			i.agent_state, i.agent_state_at, i.created_at, i.resolved_at, i.archived_at,
