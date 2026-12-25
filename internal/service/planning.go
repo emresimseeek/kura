@@ -56,6 +56,9 @@ func loadSprint(ctx context.Context, q *store.Q, id string) (Sprint, error) {
 // sprint loads a sprint and checks access to its project. For writing, the
 // project is locked so that starting and closing cannot overlap.
 func (s *Service) sprint(ctx context.Context, q *store.Q, a Actor, id string, need level) (Sprint, Project, error) {
+	if need > canRead && a.outsideConfined() {
+		return Sprint{}, Project{}, errOutsideScope
+	}
 	projectID, err := projectOf(ctx, q, "sprints", id)
 	if err != nil {
 		return Sprint{}, Project{}, err
@@ -126,6 +129,9 @@ func (s *Service) Sprints(ctx context.Context, a Actor, projectID string) ([]Spr
 }
 
 func (s *Service) CreateSprint(ctx context.Context, a Actor, projectID string, in SprintInput) (Sprint, error) {
+	if a.outsideConfined() {
+		return Sprint{}, errOutsideScope
+	}
 	var sp Sprint
 	err := s.DB.Tx(ctx, func(q *store.Q) error {
 		acc, err := s.project(ctx, q, a, projectID, canWrite)

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"maps"
 	"net/http"
 	"reflect"
@@ -175,6 +176,9 @@ func (c *planCheck) wrong(i int, problem string) {
 
 // refused is wrong for the answer of a rule. Other failures come back.
 func (c *planCheck) refused(i int, err error) error {
+	if errors.Is(err, errOutsideScope) {
+		return err
+	}
 	status, _, message := StatusOf(err)
 	if err != nil && status >= http.StatusInternalServerError {
 		return err
@@ -512,6 +516,9 @@ func (s *Service) outsidePlan(ctx context.Context, q *store.Q, a Actor, acc proj
 		parent := strings.TrimSpace(deref(e.Parent))
 		if _, known := c.refs[parent]; c.parents[i] == belowOther && !known && !strings.EqualFold(parent, noParent) {
 			is, _, err := s.issue(ctx, q, a, parent, canRead)
+			if errors.Is(err, errOutsideScope) {
+				return nil, err
+			}
 			if status, _, _ := StatusOf(err); err != nil && status >= http.StatusInternalServerError {
 				return nil, err
 			}
@@ -526,6 +533,9 @@ func (s *Service) outsidePlan(ctx context.Context, q *store.Q, a Actor, acc proj
 				continue
 			}
 			is, other, err := s.issue(ctx, q, a, ref, canRead)
+			if errors.Is(err, errOutsideScope) {
+				return nil, err
+			}
 			if status, _, _ := StatusOf(err); err != nil && status >= http.StatusInternalServerError {
 				return nil, err
 			}

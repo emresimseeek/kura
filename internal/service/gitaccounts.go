@@ -127,6 +127,9 @@ func (s *Service) GitAccounts(ctx context.Context, a Actor, workspaceID string) 
 
 // DeleteGitAccount deletes the secrets of an account at once. What was read stays.
 func (s *Service) DeleteGitAccount(ctx context.Context, a Actor, id string) error {
+	if a.outsideConfined() {
+		return errOutsideScope
+	}
 	return s.DB.Tx(ctx, func(q *store.Q) error {
 		account, err := s.managedGitAccount(ctx, q, a, id)
 		if err != nil {
@@ -362,6 +365,9 @@ var (
 // the repositories of the old one.
 func (s *Service) AddGitToken(ctx context.Context, a Actor, workspaceID string, in GitTokenInput) (GitAccount, error) {
 	var out GitAccount
+	if a.outsideConfined() {
+		return out, errOutsideScope
+	}
 	if _, err := s.workspaceRole(ctx, s.DB.Q(), a, workspaceID, canManage); err != nil {
 		return out, err
 	}
@@ -1007,6 +1013,9 @@ func setGitBranch(ctx context.Context, q *store.Q, repoID string, before, branch
 // ConnectProjectRepo connects a repository and has it read at once.
 func (s *Service) ConnectProjectRepo(ctx context.Context, a Actor, projectID string, in ProjectRepoInput) (ProjectRepo, error) {
 	var out ProjectRepo
+	if a.outsideConfined() {
+		return out, errOutsideScope
+	}
 	if _, err := s.mayChooseRepo(ctx, s.DB.Q(), a, projectID, in.AccountID); err != nil {
 		return out, err
 	}
@@ -1138,6 +1147,9 @@ func (s *Service) ConnectProjectRepo(ctx context.Context, a Actor, projectID str
 // to all its projects, and it decides whose commits are shown. Like the repository it is
 // chosen by somebody who manages the workspace.
 func (s *Service) UpdateProjectRepo(ctx context.Context, a Actor, id string, in ProjectRepoChange) (ProjectRepo, error) {
+	if a.outsideConfined() {
+		return ProjectRepo{}, errOutsideScope
+	}
 	var branch *string
 	q := s.DB.Q()
 	was, workspaceID, err := s.managedRepo(ctx, q, a, id, true)
@@ -1263,6 +1275,9 @@ func (s *Service) managedRepo(ctx context.Context, q *store.Q, a Actor, id strin
 
 // DisconnectProjectRepo ends a connection. Releases, links and code lists stay.
 func (s *Service) DisconnectProjectRepo(ctx context.Context, a Actor, id string) error {
+	if a.outsideConfined() {
+		return errOutsideScope
+	}
 	return s.DB.Tx(ctx, func(q *store.Q) error {
 		repo, workspaceID, err := s.managedRepo(ctx, q, a, id, false)
 		if err != nil {

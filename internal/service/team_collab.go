@@ -699,11 +699,17 @@ func (s *Service) MessageAgent(ctx context.Context, a Actor, in MessageAgentInpu
 			if senderOutside, err = jobHasOutside(ctx, q, senderJob, acc.Project.WorkspaceID); err != nil {
 				return err
 			}
+			if senderJob.OutsideIssue {
+				senderOutside = true
+			}
 			if senderJob.IssueID != nil && *senderJob.IssueID != is.ID {
 				if err := q.Get(ctx, &fromIssueKey, `SELECT p.key || '-' || i.number FROM issues i JOIN projects p ON p.id = i.project_id WHERE i.id = ?`, *senderJob.IssueID); err != nil {
 					return err
 				}
 			}
+		}
+		if a.outsideConfined() {
+			senderOutside = true
 		}
 
 		commentBody := msg

@@ -738,6 +738,9 @@ func (s *Service) Labels(ctx context.Context, a Actor, workspaceID string) ([]La
 
 // changeLabel runs fn for a label and tells open browsers.
 func (s *Service) changeLabel(ctx context.Context, a Actor, id string, need level, fn func(q *store.Q, l *Label) error) error {
+	if a.outsideConfined() {
+		return errOutsideScope
+	}
 	return s.DB.Tx(ctx, func(q *store.Q) error {
 		var l Label
 		if err := q.Get(ctx, &l, `SELECT * FROM labels WHERE id = ?`, id); err != nil {
@@ -754,6 +757,9 @@ func (s *Service) changeLabel(ctx context.Context, a Actor, id string, need leve
 }
 
 func (s *Service) CreateLabel(ctx context.Context, a Actor, workspaceID string, in LabelInput) (Label, error) {
+	if a.outsideConfined() {
+		return Label{}, errOutsideScope
+	}
 	l := Label{ID: store.NewID(), WorkspaceID: workspaceID, Color: "gray"}
 	err := s.DB.Tx(ctx, func(q *store.Q) error {
 		if _, err := s.workspaceRole(ctx, q, a, workspaceID, canWrite); err != nil {
@@ -1444,6 +1450,9 @@ func (t transfer) issueType(old IssueType, unfit string) IssueType {
 // workspace. Its old key keeps working.
 func (s *Service) TransferIssue(ctx context.Context, a Actor, ref string, in TransferInput) (Issue, error) {
 	var is Issue
+	if a.outsideConfined() {
+		return is, errOutsideScope
+	}
 	if _, err := doneReason(a, in.DoneReason); err != nil {
 		return is, err
 	}

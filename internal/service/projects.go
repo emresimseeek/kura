@@ -771,6 +771,9 @@ func (s *Service) CreateProject(ctx context.Context, a Actor, workspaceID string
 // createProject makes a project with the settings of the one called from, or without it with
 // those that every new one has.
 func (s *Service) createProject(ctx context.Context, a Actor, workspaceID string, in ProjectInput, from string) (ProjectDetail, error) {
+	if a.outsideConfined() {
+		return ProjectDetail{}, errOutsideScope
+	}
 	now := store.Now()
 	p := Project{ID: store.NewID(), WorkspaceID: workspaceID, Visibility: "workspace", Standards: "inherit", Dates: "inherit", ParentDone: parentOff, AgentQuietMinutes: defaultQuietMinutes, AgentsRights: rightsPullRequest, BuildMinutes: defaultBuildMinutes, BuildNetList: true, BuildNetHostsRaw: "[]", AgentsInternet: internetDocs, AgentsFound: foundBacklog, AgentsNewIssues: defaultAgentsNewIssues, AgentsMerge: mergePerson, AgentsFollow: followNeeded, AgentsCIAttempts: defaultCIAttempts, AgentsAtOnce: defaultProjectAgentsAtOnce, AgentsAnswer: answerAbove, AgentsPlans: answerPeople, AgentsMonthTokens: defaultProjectMonthTokens, AgentsReviewRounds: defaultReviewRounds, CreatedAt: now, UpdatedAt: now}
 	err := s.DB.Tx(ctx, func(q *store.Q) error {
@@ -942,6 +945,9 @@ func lockWork(ctx context.Context, q *store.Q, workspaceID string, projectIDs ..
 }
 
 func (s *Service) UpdateProject(ctx context.Context, a Actor, id string, in ProjectInput) (ProjectDetail, error) {
+	if a.outsideConfined() {
+		return ProjectDetail{}, errOutsideScope
+	}
 	err := s.DB.Tx(ctx, func(q *store.Q) error {
 		// Locked before it is read, because the update writes every column.
 		if err := lockProject(ctx, q, id); err != nil {
@@ -1141,6 +1147,9 @@ func (s *Service) disconnectLost(ctx context.Context, q *store.Q, p Project, saw
 }
 
 func (s *Service) DeleteProject(ctx context.Context, a Actor, id string) error {
+	if a.outsideConfined() {
+		return errOutsideScope
+	}
 	return s.DB.Tx(ctx, func(q *store.Q) error {
 		if err := lockProject(ctx, q, id); err != nil {
 			return err
@@ -1185,6 +1194,9 @@ type MovedProject struct {
 // left behind.
 func (s *Service) MoveProject(ctx context.Context, a Actor, id string, in MoveProjectInput) (MovedProject, error) {
 	var out MovedProject
+	if a.outsideConfined() {
+		return out, errOutsideScope
+	}
 	err := s.DB.Tx(ctx, func(q *store.Q) error {
 		// Locked before it is read, because its old key and workspace are used below.
 		if err := lockProject(ctx, q, id, in.WorkspaceID); err != nil {
@@ -1507,6 +1519,9 @@ func (s *Service) unassignOthers(ctx context.Context, q *store.Q, a Actor, p Pro
 // changeProject runs fn for a project the caller manages and records the events
 // fn returns.
 func (s *Service) changeProject(ctx context.Context, a Actor, id string, fn func(q *store.Q, p Project) (changes, error)) error {
+	if a.outsideConfined() {
+		return errOutsideScope
+	}
 	return s.DB.Tx(ctx, func(q *store.Q) error {
 		if err := lockProject(ctx, q, id); err != nil {
 			return err

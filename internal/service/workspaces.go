@@ -252,6 +252,9 @@ func (s *Service) workspace(ctx context.Context, q *store.Q, a Actor, id string,
 }
 
 func (s *Service) UpdateWorkspace(ctx context.Context, a Actor, id string, in WorkspaceInput) (Workspace, error) {
+	if a.outsideConfined() {
+		return Workspace{}, errOutsideScope
+	}
 	var w Workspace
 	err := s.DB.Tx(ctx, func(q *store.Q) (err error) {
 		if err := q.Lock(ctx, "workspaces", id); err != nil {
@@ -302,6 +305,9 @@ func (s *Service) UpdateWorkspace(ctx context.Context, a Actor, id string, in Wo
 }
 
 func (s *Service) DeleteWorkspace(ctx context.Context, a Actor, id string) error {
+	if a.outsideConfined() {
+		return errOutsideScope
+	}
 	return s.DB.Tx(ctx, func(q *store.Q) error {
 		w, err := s.workspace(ctx, q, a, id, canManage)
 		if err != nil {
@@ -917,6 +923,9 @@ type AgentInput struct {
 // keeps the name that it has. Renaming or keeping the name ends any offer for one.
 func (s *Service) UpdateAgent(ctx context.Context, a Actor, id string, in AgentInput) (User, error) {
 	var u User
+	if a.outsideConfined() {
+		return u, errOutsideScope
+	}
 	if in.Name == nil && in.Program == nil && !in.KeepName {
 		return u, invalid("Name or program is required")
 	}
@@ -1051,6 +1060,9 @@ func (s *Service) invitationLink(ctx context.Context, q *store.Q, a Actor, w Wor
 // Invite returns the invitation and its link. A new invitation replaces an open
 // one for the same address.
 func (s *Service) Invite(ctx context.Context, a Actor, workspaceID string, in InvitationInput) (Invitation, string, error) {
+	if a.outsideConfined() {
+		return Invitation{}, "", errOutsideScope
+	}
 	inv := Invitation{ID: store.NewID(), WorkspaceID: workspaceID, Role: in.Role, InvitedBy: &a.UserID, CreatedAt: store.Now()}
 	var link string
 	err := s.DB.Tx(ctx, func(q *store.Q) error {
@@ -1118,6 +1130,9 @@ func (s *Service) managedInvitation(ctx context.Context, q *store.Q, a Actor, id
 // RenewInvitation makes a new link that lasts as long as a new invitation. The
 // old one stops working.
 func (s *Service) RenewInvitation(ctx context.Context, a Actor, id string) (Invitation, string, error) {
+	if a.outsideConfined() {
+		return Invitation{}, "", errOutsideScope
+	}
 	var inv Invitation
 	var link string
 	err := s.DB.Tx(ctx, func(q *store.Q) error {
@@ -1135,6 +1150,9 @@ func (s *Service) RenewInvitation(ctx context.Context, a Actor, id string) (Invi
 }
 
 func (s *Service) DeleteInvitation(ctx context.Context, a Actor, id string) error {
+	if a.outsideConfined() {
+		return errOutsideScope
+	}
 	return s.DB.Tx(ctx, func(q *store.Q) error {
 		inv, w, err := s.managedInvitation(ctx, q, a, id)
 		if err != nil {

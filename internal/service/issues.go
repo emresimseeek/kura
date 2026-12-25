@@ -5,6 +5,7 @@ import (
 	"errors"
 	"maps"
 	"math"
+	"net/http"
 	"net/url"
 	"slices"
 	"strconv"
@@ -50,6 +51,7 @@ type Issue struct {
 	ClaimedAt      *int64  `db:"claimed_at" json:"-"`
 	ClaimedKeyID   *string `db:"claimed_key_id" json:"-"`
 	CreatedByJobID *string `db:"created_by_job_id" json:"-"`
+	FromOutsideJob bool    `db:"from_outside_job" json:"-"`
 	Rank           string  `db:"rank" json:"rank"`
 	Revision       int64   `db:"revision" json:"revision"`
 	ResolvedAt     *int64  `db:"resolved_at" json:"resolved_at"`
@@ -1443,9 +1445,26 @@ func (s *Service) editIssue(ctx context.Context, q *store.Q, a Actor, acc projec
 		if *in.ParentID != "" {
 			id, err := s.issueID(ctx, q, a, acc.Project.WorkspaceID, *in.ParentID)
 			if err != nil {
+				if status, _, _ := StatusOf(err); status >= http.StatusInternalServerError {
+					return err
+				}
+				if a.outsideConfined() {
+					return errOutsideScope
+				}
 				return invalid("The parent is not in this project")
 			}
 			is.ParentID = &id
+		}
+		if a.outsideConfined() {
+			if isNew {
+				if is.ParentID != nil {
+					if err := s.checkOutsideIssue(ctx, q, a, *is.ParentID); err != nil {
+						return err
+					}
+				}
+			} else if deref(is.ParentID) != deref(before.ParentID) {
+				return errOutsideScope
+			}
 		}
 	}
 	if isNew || is.TypeID != before.TypeID || deref(is.ParentID) != deref(before.ParentID) {
@@ -1776,6 +1795,7 @@ func insertIssue(ctx context.Context, q *store.Q, a Actor, p Project, is *Issue)
 	now := store.Now()
 	is.ID, is.ProjectID, is.Revision, is.CreatedAt, is.UpdatedAt = firstNonEmpty(is.ID, store.NewID()), p.ID, 1, now, now
 	is.CreatedByJobID = optional(a.JobID)
+	is.FromOutsideJob = is.FromOutsideJob || a.outsideConfined()
 	err := q.Get(ctx, &is.Number, `UPDATE projects SET next_issue_number = next_issue_number + 1 WHERE id = ? RETURNING next_issue_number - 1`, p.ID)
 	if err != nil {
 		return err
@@ -1786,9 +1806,9 @@ func insertIssue(ctx context.Context, q *store.Q, a Actor, p Project, is *Issue)
 	}
 	is.ChecklistTotal, is.ChecklistDone = refs.Checklist(is.Description)
 	return q.Insert(ctx, "issues", `id, project_id, number, type_id, parent_id, status_id, sprint_id, repo_id, repo_none, plan_person, title, description, priority, assignee_id, reporter_id,
-		estimate, start_date, due_date, recurrence, recurrence_day, rank, revision, resolved_at, archived_at, created_at, updated_at, checklist_total, checklist_done, created_by_job_id`,
+		estimate, start_date, due_date, recurrence, recurrence_day, rank, revision, resolved_at, archived_at, created_at, updated_at, checklist_total, checklist_done, created_by_job_id, from_outside_job`,
 		is.ID, is.ProjectID, is.Number, is.TypeID, is.ParentID, is.StatusID, is.SprintID, is.RepoID, is.RepoNone, is.PlanPerson, is.Title, is.Description, is.Priority, is.AssigneeID, is.ReporterID,
-		is.Estimate, is.StartDate, is.DueDate, is.Recurrence, is.RecurrenceDay, is.Rank, is.Revision, is.ResolvedAt, is.ArchivedAt, now, now, is.ChecklistTotal, is.ChecklistDone, is.CreatedByJobID)
+		is.Estimate, is.StartDate, is.DueDate, is.Recurrence, is.RecurrenceDay, is.Rank, is.Revision, is.ResolvedAt, is.ArchivedAt, now, now, is.ChecklistTotal, is.ChecklistDone, is.CreatedByJobID, is.FromOutsideJob)
 }
 
 func indexIssue(ctx context.Context, q *store.Q, p Project, is Issue) error {
@@ -2330,6 +2350,11 @@ func (s *Service) DuplicateIssue(ctx context.Context, a Actor, ref string, title
 		}
 		is := Issue{ID: id, Title: from.Title, Description: from.Description, Priority: from.Priority, TypeID: from.TypeID, StatusID: from.StatusID,
 			ParentID: from.ParentID, AssigneeID: from.AssigneeID, ReporterID: &a.UserID, Estimate: from.Estimate, StartDate: from.StartDate, DueDate: from.DueDate}
+		if a.outsideConfined() && is.ParentID != nil {
+			if err := s.checkOutsideIssue(ctx, q, a, *is.ParentID); err != nil {
+				return err
+			}
+		}
 		if title != nil && *title != "" {
 			if is.Title, err = issueTitle(*title); err != nil {
 				return err
@@ -2394,6 +2419,11 @@ func (s *Service) copyIssue(ctx context.Context, q *store.Q, a Actor, p Project,
 		f.ID, f.IssueID, f.CreatedAt = store.NewID(), &is.ID, store.Now()
 		is.Description = strings.ReplaceAll(is.Description, filesPath+old, filesPath+f.ID)
 	}
+	var fromOutsideJob bool
+	if err := q.Get(ctx, &fromOutsideJob, `SELECT from_outside_job FROM issues WHERE id = ?`, from); err != nil {
+		return err
+	}
+	is.FromOutsideJob = is.FromOutsideJob || fromOutsideJob || a.outsideConfined()
 	if err := insertIssue(ctx, q, a, p, is); err != nil {
 		return err
 	}

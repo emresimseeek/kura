@@ -313,6 +313,9 @@ func (s *Service) OrderBuilds(ctx context.Context, a Actor, projectID string, ta
 	if a.UserID == "" {
 		return nil, errSignIn
 	}
+	if a.outsideConfined() {
+		return nil, errOutsideScope
+	}
 	if len(taskRefs) > maxBuildOrderItems {
 		return nil, invalid("At most 100 task IDs allowed")
 	}

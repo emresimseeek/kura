@@ -326,6 +326,9 @@ func (s *Service) knownWriters(ctx context.Context, repoID string) (map[int64]bo
 // TakeGitIssues has the project follow the issues of a repository, and takes over the
 // chosen ones from before in the rounds of the reader.
 func (s *Service) TakeGitIssues(ctx context.Context, a Actor, id string, in GitIssueChoice) (out ProjectRepo, err error) {
+	if a.outsideConfined() {
+		return out, errOutsideScope
+	}
 	pr, _, err := s.managedRepo(ctx, s.DB.Q(), a, id, true)
 	if err != nil {
 		return out, err

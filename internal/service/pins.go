@@ -136,6 +136,9 @@ func countPinned(ctx context.Context, q *store.Q, a Actor, f SavedFilter, visibl
 // PinFilter puts a saved filter into the sidebar of the caller, or moves it
 // there.
 func (s *Service) PinFilter(ctx context.Context, a Actor, id string, in PinInput) error {
+	if a.outsideConfined() {
+		return errOutsideScope
+	}
 	return s.DB.Tx(ctx, func(q *store.Q) error {
 		f, _, err := s.filterByID(ctx, q, a, id)
 		if err != nil {
@@ -175,6 +178,9 @@ func (s *Service) PinFilter(ctx context.Context, a Actor, id string, in PinInput
 }
 
 func (s *Service) UnpinFilter(ctx context.Context, a Actor, id string) error {
+	if a.outsideConfined() {
+		return errOutsideScope
+	}
 	return s.DB.Tx(ctx, func(q *store.Q) error {
 		f, _, err := s.filterByID(ctx, q, a, id)
 		if err != nil {

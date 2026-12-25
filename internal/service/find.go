@@ -122,6 +122,9 @@ func (s *Service) filterChanged(ctx context.Context, q *store.Q, a Actor, f Save
 }
 
 func (s *Service) CreateFilter(ctx context.Context, a Actor, workspaceID string, in FilterInput) (SavedFilter, error) {
+	if a.outsideConfined() {
+		return SavedFilter{}, errOutsideScope
+	}
 	var f SavedFilter
 	err := s.DB.Tx(ctx, func(q *store.Q) error {
 		if _, err := s.workspaceRole(ctx, q, a, workspaceID, canRead); err != nil {
@@ -166,6 +169,9 @@ func (s *Service) filterByID(ctx context.Context, q *store.Q, a Actor, id string
 }
 
 func (s *Service) UpdateFilter(ctx context.Context, a Actor, id string, in FilterInput) (SavedFilter, error) {
+	if a.outsideConfined() {
+		return SavedFilter{}, errOutsideScope
+	}
 	var f SavedFilter
 	err := s.DB.Tx(ctx, func(q *store.Q) error {
 		var err error
@@ -201,6 +207,9 @@ func (s *Service) UpdateFilter(ctx context.Context, a Actor, id string, in Filte
 }
 
 func (s *Service) DeleteFilter(ctx context.Context, a Actor, id string) error {
+	if a.outsideConfined() {
+		return errOutsideScope
+	}
 	return s.DB.Tx(ctx, func(q *store.Q) error {
 		f, got, err := s.filterByID(ctx, q, a, id)
 		if err != nil {

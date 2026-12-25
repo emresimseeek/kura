@@ -50,6 +50,9 @@ func (s *Service) MoveAll(ctx context.Context, a Actor, projectID string, in Mov
 // trashed issues are left out. statuses must belong to the project.
 func (s *Service) changeAll(ctx context.Context, a Actor, projectID string, statuses []string, f filter, change IssueInput) (BulkResult, error) {
 	out := BulkResult{Failed: []BulkFailure{}}
+	if a.outsideConfined() {
+		return out, errOutsideScope
+	}
 	aboutMany(ctx)
 	q := s.DB.Q()
 	if _, err := s.project(ctx, q, a, projectID, canWrite); err != nil {

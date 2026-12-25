@@ -178,6 +178,14 @@ func (s *Service) AgentJobs(ctx context.Context, a Actor, agentID string, qry Jo
 		args = append(args, pid)
 	}
 	where.WriteByte(')')
+	if a.outsideConfined() {
+		var jf filter
+		if err := s.outsideIssueFilter(ctx, q, a, &jf, "j.issue_id"); err != nil {
+			return out, err
+		}
+		where.WriteString(" AND " + jf.String())
+		args = append(args, jf.args...)
+	}
 	if len(readTalkProjs) == 0 {
 		where.WriteString(" AND j.issue_id IS NOT NULL")
 	} else if len(readTalkProjs) < len(readIssueProjs) {

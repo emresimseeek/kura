@@ -334,6 +334,9 @@ func (r *templateRow) rename(name string) (err error) {
 // SaveIssueTemplate makes a template from an issue and what stands below it. One with the
 // same name is replaced, and keeps its ID and its place.
 func (s *Service) SaveIssueTemplate(ctx context.Context, a Actor, ref, name string) (IssueTemplate, error) {
+	if a.outsideConfined() {
+		return IssueTemplate{}, errOutsideScope
+	}
 	var out IssueTemplate
 	err := s.DB.Tx(ctx, func(q *store.Q) error {
 		id, err := s.lockOrder(ctx, q, a, ref)
@@ -539,6 +542,9 @@ func (s *Service) ownIssueTemplate(ctx context.Context, q *store.Q, a Actor, id 
 
 // UpdateIssueTemplate renames a template or makes it the default, which needs manage.
 func (s *Service) UpdateIssueTemplate(ctx context.Context, a Actor, id string, in IssueTemplateInput) (IssueTemplate, error) {
+	if a.outsideConfined() {
+		return IssueTemplate{}, errOutsideScope
+	}
 	var out IssueTemplate
 	err := s.DB.Tx(ctx, func(q *store.Q) error {
 		need := canWrite
@@ -579,6 +585,9 @@ func (s *Service) UpdateIssueTemplate(ctx context.Context, a Actor, id string, i
 }
 
 func (s *Service) DeleteIssueTemplate(ctx context.Context, a Actor, id string) error {
+	if a.outsideConfined() {
+		return errOutsideScope
+	}
 	return s.DB.Tx(ctx, func(q *store.Q) error {
 		_, acc, err := s.ownIssueTemplate(ctx, q, a, id, canWrite)
 		if err != nil {

@@ -170,11 +170,12 @@ type dumpIssue struct {
 	CreatedAt   int64    `db:"created_at" json:"created_at"`
 	UpdatedAt   int64    `db:"updated_at" json:"updated_at"`
 	// Outside says that the text is by a stranger, so that no agent chooses the copy itself.
-	Outside    bool           `db:"outside" json:"outside"`
-	LabelIDs   []string       `db:"-" json:"label_ids"`
-	ReleaseIDs []string       `db:"-" json:"release_ids"`
-	Fields     map[string]any `db:"-" json:"fields"`
-	URLs       []IssueURL     `db:"-" json:"urls"`
+	Outside        bool           `db:"outside" json:"outside"`
+	FromOutsideJob bool           `db:"from_outside_job" json:"from_outside_job,omitempty"`
+	LabelIDs       []string       `db:"-" json:"label_ids"`
+	ReleaseIDs     []string       `db:"-" json:"release_ids"`
+	Fields         map[string]any `db:"-" json:"fields"`
+	URLs           []IssueURL     `db:"-" json:"urls"`
 }
 
 type dumpLink struct {
@@ -859,7 +860,7 @@ func streamDumpIssues(ctx context.Context, q *store.Q, js *jsonStream, projectID
 	for {
 		var batch []dumpIssue
 		query := `SELECT i.id, i.number, i.type_id, parent.id AS parent_id, i.status_id, i.sprint_id, i.title, i.description, i.priority, i.assignee_id, i.reporter_id, i.imported_name, i.estimate,
-			i.start_date, i.due_date, i.recurrence, i.rank, i.revision, i.resolved_at, i.archived_at, i.created_at, i.updated_at, NOT (` + notOutside + `) AS outside
+			i.start_date, i.due_date, i.recurrence, i.rank, i.revision, i.resolved_at, i.archived_at, i.created_at, i.updated_at, NOT (` + notOutside + `) AS outside, i.from_outside_job
 			FROM issues i LEFT JOIN issues parent ON parent.id = i.parent_id AND parent.project_id = i.project_id AND parent.deleted_at IS NULL
 			WHERE i.project_id = ? AND i.deleted_at IS NULL`
 		args := []any{projectID}
@@ -1500,6 +1501,9 @@ func (s *Service) MayImport(ctx context.Context, a Actor, workspaceID string) er
 // Import makes a new project from a JSON export, or adds the issues of a CSV
 // file to a project. It notifies nobody and starts no agent.
 func (s *Service) Import(ctx context.Context, a Actor, workspaceID string, in ImportInput) (ImportResult, error) {
+	if a.outsideConfined() {
+		return ImportResult{}, errOutsideScope
+	}
 	a.Via = "import"
 	aboutMany(ctx)
 	in.Data = bytes.TrimPrefix(in.Data, []byte("\ufeff"))
@@ -2302,9 +2306,9 @@ func (m *importer) issues(ctx context.Context) error {
 		}
 		checks, checked := refs.Checklist(desc)
 		if err := m.q.Insert(ctx, "issues", `id, project_id, number, type_id, status_id, sprint_id, title, description, priority, assignee_id, reporter_id, imported_name,
-			estimate, start_date, due_date, recurrence, rank, revision, resolved_at, archived_at, created_at, updated_at, checklist_total, checklist_done, outside`,
+			estimate, start_date, due_date, recurrence, rank, revision, resolved_at, archived_at, created_at, updated_at, checklist_total, checklist_done, outside, from_outside_job`,
 			id, m.p.ID, is.Number, typeID, statusID, sprintID, title, desc, is.Priority, assignee, reporter, imported,
-			is.Estimate, is.StartDate, is.DueDate, is.Recurrence, is.Rank, max(is.Revision, 1), resolved, is.ArchivedAt, is.CreatedAt, is.UpdatedAt, checks, checked, is.Outside); err != nil {
+			is.Estimate, is.StartDate, is.DueDate, is.Recurrence, is.Rank, max(is.Revision, 1), resolved, is.ArchivedAt, is.CreatedAt, is.UpdatedAt, checks, checked, is.Outside, is.FromOutsideJob); err != nil {
 			return err
 		}
 		for _, l := range is.LabelIDs {

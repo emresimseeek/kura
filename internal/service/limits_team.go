@@ -1962,6 +1962,9 @@ func loadProposal(ctx context.Context, q *store.Q, id string) (AgentProposal, er
 // with a write-scoped API key may propose new agents.
 func (s *Service) ProposeAgent(ctx context.Context, a Actor, projectID string, in AgentProposalInput) (AgentProposal, error) {
 	var out AgentProposal
+	if a.outsideConfined() {
+		return out, errOutsideScope
+	}
 	if a.Kind != "agent" || a.UserID == "" {
 		return out, fail(http.StatusForbidden, "forbidden", "Only the top agent of a project team may propose a new agent")
 	}

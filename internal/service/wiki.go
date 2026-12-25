@@ -1423,6 +1423,9 @@ func (s *Service) Templates(ctx context.Context, a Actor, workspaceID string) ([
 }
 
 func (s *Service) CreateTemplate(ctx context.Context, a Actor, workspaceID string, in TemplateInput) (Template, error) {
+	if a.outsideConfined() {
+		return Template{}, errOutsideScope
+	}
 	t := Template{ID: store.NewID(), WorkspaceID: workspaceID}
 	err := s.DB.Tx(ctx, func(q *store.Q) error {
 		t.ProjectID = optional(deref(in.ProjectID))
@@ -1461,6 +1464,9 @@ func (s *Service) CreateTemplate(ctx context.Context, a Actor, workspaceID strin
 // UpdateTemplate changes a template. With afterID it moves directly after that
 // one, or to the front when afterID is empty.
 func (s *Service) UpdateTemplate(ctx context.Context, a Actor, id string, in TemplateInput, afterID *string) (Template, error) {
+	if a.outsideConfined() {
+		return Template{}, errOutsideScope
+	}
 	var t Template
 	err := s.DB.Tx(ctx, func(q *store.Q) error {
 		var err error
@@ -1513,6 +1519,9 @@ func (s *Service) UpdateTemplate(ctx context.Context, a Actor, id string, in Tem
 }
 
 func (s *Service) DeleteTemplate(ctx context.Context, a Actor, id string) error {
+	if a.outsideConfined() {
+		return errOutsideScope
+	}
 	return s.DB.Tx(ctx, func(q *store.Q) error {
 		t, err := s.ownTemplate(ctx, q, a, id)
 		if err != nil {

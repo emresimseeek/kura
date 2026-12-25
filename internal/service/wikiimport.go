@@ -162,6 +162,9 @@ func (s *Service) MayImportPages(ctx context.Context, a Actor, spaceID string) e
 
 // ImportPages makes pages from a ZIP of Markdown files, all or none. It notifies nobody.
 func (s *Service) ImportPages(ctx context.Context, a Actor, spaceID string, in WikiImportInput) (WikiImport, error) {
+	if a.outsideConfined() {
+		return WikiImport{}, errOutsideScope
+	}
 	a.Via = "import"
 	aboutMany(ctx)
 	if err := s.mayImportBelow(ctx, s.DB.Q(), a, spaceID, in.ParentID); err != nil {

@@ -1213,6 +1213,9 @@ func saveStandard(ctx context.Context, q *store.Q, r standardRow) error {
 }
 
 func (s *Service) CreateStandard(ctx context.Context, a Actor, workspaceID string, in WorkspaceStandardInput) (WorkspaceStandard, error) {
+	if a.outsideConfined() {
+		return WorkspaceStandard{}, errOutsideScope
+	}
 	now := store.Now()
 	r := standardRow{ID: store.NewID(), WorkspaceID: &workspaceID, SectionsRaw: "[]", FieldsRaw: "[]", DoneRaw: "[]", CreatedAt: now, UpdatedAt: now}
 	err := s.DB.Tx(ctx, func(q *store.Q) error {
@@ -1269,6 +1272,9 @@ func (s *Service) changeStandard(ctx context.Context, a Actor, id string, fn fun
 }
 
 func (s *Service) UpdateStandard(ctx context.Context, a Actor, id string, in WorkspaceStandardInput) (WorkspaceStandard, error) {
+	if a.outsideConfined() {
+		return WorkspaceStandard{}, errOutsideScope
+	}
 	var out WorkspaceStandard
 	err := s.changeStandard(ctx, a, id, func(q *store.Q, r standardRow) (err error) {
 		before := r
@@ -1304,6 +1310,9 @@ func (r standardRow) same(o standardRow) bool {
 }
 
 func (s *Service) DeleteStandard(ctx context.Context, a Actor, id string) error {
+	if a.outsideConfined() {
+		return errOutsideScope
+	}
 	return s.changeStandard(ctx, a, id, func(q *store.Q, r standardRow) error {
 		if err := q.Exec(ctx, `DELETE FROM issue_standards WHERE id = ?`, id); err != nil {
 			return err

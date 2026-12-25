@@ -152,6 +152,9 @@ func (s *Service) JobSummary(ctx context.Context, a Actor, id string) (JobSummar
 			return JobSummary{}, err
 		}
 	} else {
+		if a.outsideConfined() {
+			return JobSummary{}, errOutsideScope
+		}
 		acc, err := s.project(ctx, q, a, j.ProjectID, canRead)
 		if err != nil {
 			return JobSummary{}, err

@@ -1274,6 +1274,9 @@ func (s *Service) Job(ctx context.Context, a Actor, id string) (AgentJob, error)
 			return AgentJob{}, err
 		}
 	} else {
+		if a.outsideConfined() {
+			return AgentJob{}, errOutsideScope
+		}
 		acc, err := s.project(ctx, q, a, j.ProjectID, canRead)
 		if err != nil {
 			return AgentJob{}, err
@@ -1305,6 +1308,9 @@ func (s *Service) JobSteps(ctx context.Context, a Actor, id string, after int64)
 			return nil, err
 		}
 	} else {
+		if a.outsideConfined() {
+			return nil, errOutsideScope
+		}
 		acc, err := s.project(ctx, q, a, ref.ProjectID, canRead)
 		if err != nil {
 			return nil, err
@@ -2992,6 +2998,11 @@ func (s *Service) handoffJob(ctx context.Context, ra RunnerActor, seq, now int64
 				return err
 			}
 		}
+		if !outsideIssue {
+			if err := q.Get(ctx, &outsideIssue, `SELECT EXISTS (SELECT 1 FROM agent_job_inputs WHERE job_id = ? AND delivered_at IS NULL AND outside)`, j.ID); err != nil {
+				return err
+			}
+		}
 		brainStats.NewSession = newSession
 		brainStats.Outside = outside
 
@@ -4106,8 +4117,14 @@ func (s *Service) queueRunnerJobs(ctx context.Context, q *store.Q, notices []*no
 				continue
 			}
 			woken[once] = true
+			inputOutside := n.by.outsideConfined()
+			if !inputOutside && n.Event.JobID != nil && *n.Event.JobID != "" {
+				if err := q.Get(ctx, &inputOutside, `SELECT COALESCE(outside_issue, FALSE) FROM agent_jobs WHERE id = ?`, *n.Event.JobID); err != nil && !store.NotFound(err) {
+					return err
+				}
+			}
 			if len(open) > 0 {
-				if err := q.Insert(ctx, "agent_job_inputs", "id, job_id, kind, event_id, created_at", store.NewID(), open[0].ID, reason, n.ID, now); err != nil {
+				if err := q.Insert(ctx, "agent_job_inputs", "id, job_id, kind, event_id, outside, created_at", store.NewID(), open[0].ID, reason, n.ID, inputOutside, now); err != nil {
 					return err
 				}
 				if err := s.publishJob(ctx, q, open[0].ID, is.ID, proj.ID, "job.changed", nil); err != nil {
@@ -4125,8 +4142,8 @@ func (s *Service) queueRunnerJobs(ctx context.Context, q *store.Q, notices []*no
 			if n.by.Kind == "human" && oneOf(reason, "assigned", "answered") {
 				restartedAt = &now
 			}
-			if err := q.Insert(ctx, "agent_jobs", "id, agent_id, issue_id, project_id, runner_id, program, reason, state, attempt, detail, started_by, created_at, restarted_at",
-				jobID, agentID, is.ID, proj.ID, setup.RunnerID, setup.Program, reason, jobQueued, 0, waitDetail, optional(n.by.UserID), now, restartedAt); err != nil {
+			if err := q.Insert(ctx, "agent_jobs", "id, agent_id, issue_id, project_id, runner_id, program, reason, state, attempt, detail, started_by, outside_issue, created_at, restarted_at",
+				jobID, agentID, is.ID, proj.ID, setup.RunnerID, setup.Program, reason, jobQueued, 0, waitDetail, optional(n.by.UserID), inputOutside, now, restartedAt); err != nil {
 				return err
 			}
 			if err := s.setIssueJobState(ctx, q, is.ID, agentQueued, agentWaiting, agentNotStarted, agentQuiet); err != nil {

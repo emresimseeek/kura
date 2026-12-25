@@ -279,6 +279,9 @@ func (s *Service) CreateRelease(ctx context.Context, a Actor, projectID string, 
 // CreateFilledRelease creates a release and puts issues into it in one step.
 func (s *Service) CreateFilledRelease(ctx context.Context, a Actor, projectID string, in NewReleaseInput) (ChangedRelease, error) {
 	out := ChangedRelease{Skipped: []string{}}
+	if a.outsideConfined() {
+		return out, errOutsideScope
+	}
 	err := s.DB.Tx(ctx, func(q *store.Q) error {
 		acc, err := s.project(ctx, q, a, projectID, canWrite)
 		if err != nil {
@@ -326,6 +329,9 @@ func (s *Service) UpdateRelease(ctx context.Context, a Actor, id string, in Rele
 // changeRelease runs change for a release, records what it returns and answers
 // with the release as it is then.
 func (s *Service) changeRelease(ctx context.Context, a Actor, id string, change func(q *store.Q, p Project, r *Release) ([]Event, error)) (Release, error) {
+	if a.outsideConfined() {
+		return Release{}, errOutsideScope
+	}
 	var out Release
 	err := s.DB.Tx(ctx, func(q *store.Q) error {
 		r, p, err := s.release(ctx, q, a, id, canWrite)
@@ -346,6 +352,9 @@ func (s *Service) changeRelease(ctx context.Context, a Actor, id string, change 
 }
 
 func (s *Service) DeleteRelease(ctx context.Context, a Actor, id string) error {
+	if a.outsideConfined() {
+		return errOutsideScope
+	}
 	return s.DB.Tx(ctx, func(q *store.Q) error {
 		r, p, err := s.release(ctx, q, a, id, canWrite)
 		if err != nil {
@@ -441,6 +450,9 @@ type PublishedRelease struct {
 // it changes nothing.
 func (s *Service) PublishRelease(ctx context.Context, a Actor, projectID string, in PublishInput) (PublishedRelease, error) {
 	out := PublishedRelease{Skipped: []string{}}
+	if a.outsideConfined() {
+		return out, errOutsideScope
+	}
 	err := s.DB.Tx(ctx, func(q *store.Q) error {
 		acc, err := s.project(ctx, q, a, projectID, canWrite)
 		if err != nil {

@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestOutsideJobKeyConfinementAndAuthorRoles(t *testing.T) {
@@ -183,5 +184,259 @@ func TestCIInputWarningAndBrainOutside(t *testing.T) {
 		if strings.Count(wrapped, "--- END UNTRUSTED EXTERNAL DATA untrusted_ci_log_01020304 ---") != 1 {
 			t.Fatalf("unexpected outer end line count in %q", wrapped)
 		}
+	})
+}
+
+func TestOutsideInjectFixes1To4And6(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		f := e.runnerSetup("Box", worksForOwner)
+		bot2 := e.agent(e.owner, "Bot Two")
+		must(e.SetProjectMember(ctx, e.owner, e.p.ID, bot2.UserID, "member"))(t)
+		must(e.SetAgentSetup(ctx, e.owner, f.bot.UserID, AgentSetupInput{
+			RunnerID: &f.runner.ID, Program: "codex", Enabled: true, WorksFor: worksForOwner, AtOnce: 2, MaxMinutes: 60,
+		}))(t)
+		must(e.SetAgentSetup(ctx, e.owner, bot2.UserID, AgentSetupInput{
+			RunnerID: &f.runner.ID, Program: "codex", Enabled: true, WorksFor: worksForOwner, AtOnce: 2, MaxMinutes: 60,
+		}))(t)
+		must(e.UpdateRunner(ctx, e.owner, f.runner.ID, RunnerInput{MaxJobs: ptr(int64(4))}))(t)
+		leadNode := must(e.CreateTeamNode(ctx, e.owner, e.p.ID, TeamNodeInput{Role: "Lead", AgentID: f.bot.UserID}))(t)
+		must(e.CreateTeamNode(ctx, e.owner, e.p.ID, TeamNodeInput{Role: "Worker", AgentID: bot2.UserID, ParentID: &leadNode.ID}))(t)
+
+		wantOutsideScope := func(label string, err error) {
+			t.Helper()
+			if st, code, _ := StatusOf(err); st != http.StatusForbidden || code != "outside_scope" {
+				t.Fatalf("%s: want 403 outside_scope, got status=%d code=%q err=%v", label, st, code, err)
+			}
+		}
+
+		foreign := e.issue("Foreign secret", IssueInput{Description: ptr("CANARY-SECRET-1")})
+		must(e.AddComment(ctx, e.owner, foreign.ID, "", "CANARY-COMMENT-1", ""))(t)
+		foreignParent := e.issue("Foreign parent", IssueInput{})
+		relatedWithForeignParent := e.issue("Related child", IssueInput{ParentID: &foreignParent.ID})
+		allowedParent := e.issue("Allowed parent", IssueInput{})
+		allowedRel := e.issue("Allowed related", IssueInput{})
+		otherProj := must(e.CreateProject(ctx, e.owner, e.ws.ID, ProjectInput{Name: ptr("Other"), Key: ptr("OTH")}))(t)
+		rel := must(e.CreateRelease(ctx, e.owner, e.p.ID, ReleaseInput{Name: ptr("2.2.0")}))(t)
+		done := e.issue("Done issue", IssueInput{StatusID: ptr(e.p.status("Done"))})
+		_ = done
+
+		// Accept an error-source issue and assign it to Lead (f.bot).
+		src := must(e.CreateErrorSource(ctx, e.owner, e.p.ID, ErrorSourceInput{Name: ptr("Prod")}))(t)
+		ev := must(e.ReceiveError(ctx, src.Token, "198.51.100.77", []byte(`{"title":"Crash","body":"boom"}`)))(t)
+		must(e.AcceptOutsideIssue(ctx, e.owner, ev.ID))(t)
+		must(e.UpdateIssue(ctx, e.owner, ev.ID, IssueInput{ParentID: &allowedParent.ID}))(t)
+		must(e.LinkIssue(ctx, e.owner, ev.ID, "relates", allowedRel.ID))(t)
+		must(e.LinkIssue(ctx, e.owner, ev.ID, "relates", relatedWithForeignParent.ID))(t)
+		must(e.UpdateIssue(ctx, e.owner, ev.ID, IssueInput{AssigneeID: &f.bot.UserID}))(t)
+
+		p := f.poll("inst-1", nil, 1)
+		if len(p.Jobs) != 1 {
+			t.Fatalf("expected 1 job, got %d", len(p.Jobs))
+		}
+		rj := p.Jobs[0]
+		f.poll("inst-1", []RunnerRunningRef{{Job: rj.ID, Attempt: rj.Attempt}}, 1)
+		jobKey := must(f.KeyActor(ctx, rj.Key, "mcp", ""))(f.t)
+
+		// Finding 1: confined job cannot change parent_id of existing issues (foreign, allowed, or none).
+		_, err := e.UpdateIssue(ctx, jobKey, ev.ID, IssueInput{ParentID: &foreign.ID})
+		wantOutsideScope("reparent own to foreign", err)
+		wantOutsideScope("read foreign after refused reparent", func() error { _, e := e.Issue(ctx, jobKey, foreign.ID); return e }())
+		_, err = e.UpdateIssue(ctx, jobKey, ev.ID, IssueInput{ParentID: &allowedRel.ID})
+		wantOutsideScope("reparent own to allowed", err)
+		_, err = e.UpdateIssue(ctx, jobKey, ev.ID, IssueInput{ParentID: ptr("")})
+		wantOutsideScope("clear own parent", err)
+		// Keeping the same parent is a no-op and succeeds.
+		must(e.UpdateIssue(ctx, jobKey, ev.ID, IssueInput{ParentID: &allowedParent.ID}))(t)
+
+		bulk := must(e.BulkIssues(ctx, jobKey, BulkInput{IDs: []string{ev.ID}, Change: &IssueInput{ParentID: &foreign.ID}}))(t)
+		if len(bulk.Failed) != 1 || bulk.Failed[0].Code != "outside_scope" {
+			t.Fatalf("bulk reparent: want outside_scope failure, got %+v", bulk)
+		}
+		_, err = e.TransferIssue(ctx, jobKey, ev.ID, TransferInput{ProjectID: otherProj.ID})
+		wantOutsideScope("transfer issue", err)
+
+		// Finding 1 & 4 on create/plan/copy.
+		_, err = e.CreateIssue(ctx, jobKey, e.p.ID, IssueInput{Title: ptr("Bad child"), ParentID: &foreign.ID})
+		wantOutsideScope("create with foreign parent", err)
+		_, err = e.CreateIssuePlan(ctx, jobKey, e.p.ID, IssuePlanInput{
+			Issue: IssueInput{Title: ptr("Main"), ParentID: &foreign.ID},
+			Plan:  []PlannedIssue{{IssueInput: IssueInput{Title: ptr("Sub")}}},
+		})
+		wantOutsideScope("plan main with foreign parent", err)
+		_, err = e.CreateIssuePlan(ctx, jobKey, e.p.ID, IssuePlanInput{
+			Issue: IssueInput{Title: ptr("Main")},
+			Plan:  []PlannedIssue{{IssueInput: IssueInput{Title: ptr("Sub")}, Parent: &foreign.Key}},
+		})
+		wantOutsideScope("plan entry with foreign parent", err)
+		_, err = e.CreateIssuePlan(ctx, jobKey, e.p.ID, IssuePlanInput{
+			Issue: IssueInput{Title: ptr("Main")},
+			Plan:  []PlannedIssue{{IssueInput: IssueInput{Title: ptr("Sub")}, BlockedBy: []string{foreign.Key}}},
+		})
+		wantOutsideScope("plan entry with foreign blocked_by", err)
+		_, err = e.DuplicateIssue(ctx, jobKey, relatedWithForeignParent.ID, nil)
+		wantOutsideScope("duplicate related issue with foreign parent", err)
+
+		// Finding 3: Report filters foreign issues, releases, and agent needs.
+		rep := must(e.Report(ctx, jobKey, e.ws.ID, ReportQuery{Since: e.clock().Add(-time.Hour).UnixMilli()}))(t)
+		if len(rep.Agents) != 0 {
+			t.Fatalf("expected empty agent needs in confined report, got %+v", rep.Agents)
+		}
+		for _, rp := range rep.Projects {
+			if len(rp.Released) != 0 {
+				t.Fatalf("expected no releases in confined report, got %+v", rp.Released)
+			}
+			for _, list := range [][]ReportItem{rp.Groups.Review, rp.Groups.Stuck, rp.Groups.Finished, rp.Groups.New} {
+				for _, it := range list {
+					if it.ID == foreign.ID || it.ID == done.ID || strings.Contains(it.Title, "Foreign") {
+						t.Fatalf("report leaked foreign issue: %+v", it)
+					}
+				}
+			}
+		}
+
+		// Finding 4: project-wide and workspace-wide writes are refused with outside_scope.
+		_, err = e.ArchiveDone(ctx, jobKey, e.p.ID, ArchiveDone{})
+		wantOutsideScope("archive done", err)
+		_, err = e.MoveAll(ctx, jobKey, e.p.ID, MoveAll{FromStatusID: e.p.status("Todo"), ToStatusID: e.p.status("Done")})
+		wantOutsideScope("move all", err)
+		_, err = e.CreateRelease(ctx, jobKey, e.p.ID, ReleaseInput{Name: ptr("9.9.9")})
+		wantOutsideScope("create release", err)
+		_, err = e.UpdateRelease(ctx, jobKey, rel.ID, ReleaseInput{Name: ptr("2.2.1")})
+		wantOutsideScope("update release", err)
+		wantOutsideScope("delete release", e.DeleteRelease(ctx, jobKey, rel.ID))
+		_, err = e.ShipRelease(ctx, jobKey, rel.ID, "")
+		wantOutsideScope("ship release", err)
+		_, err = e.PublishRelease(ctx, jobKey, e.p.ID, PublishInput{Name: "2.2.0"})
+		wantOutsideScope("publish release", err)
+		_, err = e.SetReleaseIssues(ctx, jobKey, rel.ID, ReleaseIssuesInput{Add: []string{ev.ID}})
+		wantOutsideScope("set release issues", err)
+		_, err = e.ProposeAgent(ctx, jobKey, e.p.ID, AgentProposalInput{Role: "Helper", Program: "codex"})
+		wantOutsideScope("propose agent", err)
+		_, err = e.CreateSprint(ctx, jobKey, e.p.ID, SprintInput{Name: ptr("S1")})
+		wantOutsideScope("create sprint", err)
+		_, err = e.SaveIssueTemplate(ctx, jobKey, ev.ID, "Tpl")
+		wantOutsideScope("save issue template", err)
+		_, err = e.CreateTemplate(ctx, jobKey, e.ws.ID, TemplateInput{Name: ptr("Wiki Tpl")})
+		wantOutsideScope("create wiki template", err)
+		_, err = e.CreateLabel(ctx, jobKey, e.ws.ID, LabelInput{Name: ptr("lbl")})
+		wantOutsideScope("create label", err)
+		_, err = e.OrderBuilds(ctx, jobKey, e.p.ID, []string{ev.ID})
+		wantOutsideScope("order builds", err)
+		_, err = e.Import(ctx, jobKey, e.ws.ID, ImportInput{Data: []byte("{}")})
+		wantOutsideScope("import", err)
+		_, err = e.ImportPages(ctx, jobKey, e.space(e.p.ID), WikiImportInput{})
+		wantOutsideScope("import pages", err)
+		_, err = e.CreateFilter(ctx, jobKey, e.ws.ID, FilterInput{Name: ptr("F")})
+		wantOutsideScope("create filter", err)
+		wantOutsideScope("pin filter", e.PinFilter(ctx, jobKey, "missing", PinInput{}))
+
+		// Finding 2: origin goes along to created issues (single, plan, copy), messages, and comments.
+		sub := must(e.CreateIssue(ctx, jobKey, e.p.ID, IssueInput{Title: ptr("Sub for bot2"), ParentID: &ev.ID, AssigneeID: &bot2.UserID}))(t)
+		planRes := must(e.CreateIssuePlan(ctx, jobKey, e.p.ID, IssuePlanInput{
+			Issue: IssueInput{Title: ptr("Plan main")},
+			Plan:  []PlannedIssue{{IssueInput: IssueInput{Title: ptr("Plan sub")}}},
+		}))(t)
+		copiedByOwner := must(e.DuplicateIssue(ctx, e.owner, sub.ID, nil))(t)
+		for _, id := range []string{sub.ID, planRes.Issues[0].ID, planRes.Issues[1].ID, copiedByOwner.ID} {
+			var flag, outFlag bool
+			e.ok(e.DB.Q().Get(ctx, &flag, `SELECT from_outside_job FROM issues WHERE id = ?`, id))
+			e.ok(e.DB.Q().Get(ctx, &outFlag, `SELECT outside FROM issues WHERE id = ?`, id))
+			if !flag || outFlag {
+				t.Fatalf("issue %s: want from_outside_job=true outside=false, got %v/%v", id, flag, outFlag)
+			}
+			if srcFlag, err := issueFromOutsideSource(ctx, e.DB.Q(), id); err != nil || !srcFlag {
+				t.Fatalf("issue %s: issueFromOutsideSource=%v err=%v", id, srcFlag, err)
+			}
+			if fo, err := fromOutside(ctx, e.DB.Q(), id); err != nil || fo {
+				t.Fatalf("issue %s: fromOutside must stay false, got %v err=%v", id, fo, err)
+			}
+		}
+
+		// Export/import keeps from_outside_job while outside remains false.
+		exported := e.export(e.p.ID)
+		imp := must(e.Import(ctx, e.owner, e.ws.ID, ImportInput{Data: []byte(exported), Key: "IMP"}))(t)
+		var impFromOut, impOut bool
+		e.ok(e.DB.Q().Get(ctx, &impFromOut, `SELECT from_outside_job FROM issues WHERE project_id = ? AND title = ?`, imp.ProjectID, "Sub for bot2"))
+		e.ok(e.DB.Q().Get(ctx, &impOut, `SELECT outside FROM issues WHERE project_id = ? AND title = ?`, imp.ProjectID, "Sub for bot2"))
+		if !impFromOut || impOut {
+			t.Fatalf("imported issue: want from_outside_job=true outside=false, got %v/%v", impFromOut, impOut)
+		}
+
+		// Confined message_agent marks the input outside=true.
+		msgRes := must(e.MessageAgent(ctx, jobKey, MessageAgentInput{To: bot2.UserID, Task: sub.ID, Text: "Do this"}))(t)
+		var msgOut bool
+		e.ok(e.DB.Q().Get(ctx, &msgOut, `SELECT outside FROM agent_job_inputs WHERE job_id = ? AND kind = 'agent_message'`, msgRes.JobID))
+		if !msgOut {
+			t.Fatal("expected agent_message input from confined job to have outside=true")
+		}
+
+		// Confined agent.assigned in queueRunnerJobs sets outside_issue=true on the queued job.
+		var subJobOutside bool
+		e.ok(e.DB.Q().Get(ctx, &subJobOutside, `SELECT outside_issue FROM agent_jobs WHERE issue_id = ? ORDER BY id DESC LIMIT 1`, sub.ID))
+		if !subJobOutside {
+			t.Fatal("expected sub-issue queued job from confined agent to have outside_issue=true")
+		}
+
+		// Confined comment going into an open non-team job marks agent_job_inputs.outside=true.
+		solo := e.agent(e.owner, "SoloBot")
+		must(e.SetProjectMember(ctx, e.owner, e.p.ID, solo.UserID, "member"))(t)
+		must(e.SetAgentSetup(ctx, e.owner, solo.UserID, AgentSetupInput{
+			RunnerID: &f.runner.ID, Program: "codex", Enabled: true, WorksFor: worksForOwner,
+			AtOnce: 1, MaxMinutes: 60, Wakes: &SetupWakes{Assigned: true, Comment: true, Mentioned: true},
+		}))(t)
+		soloIssue := e.issue("Solo issue", IssueInput{AssigneeID: &solo.UserID})
+		must(e.LinkIssue(ctx, e.owner, ev.ID, "relates", soloIssue.ID))(t)
+		must(e.AddComment(ctx, jobKey, soloIssue.ID, "", "note from confined job", ""))(t)
+		var soloInOut bool
+		e.ok(e.DB.Q().Get(ctx, &soloInOut, `SELECT outside FROM agent_job_inputs WHERE job_id = (SELECT id FROM agent_jobs WHERE issue_id = ? ORDER BY id DESC LIMIT 1) ORDER BY created_at DESC LIMIT 1`, soloIssue.ID))
+		if !soloInOut {
+			t.Fatal("expected comment input from confined job to have outside=true")
+		}
+
+		// Inside issue with an undelivered outside input gets confined on handoff.
+		insideWake := e.issue("Inside wake target", IssueInput{AssigneeID: &bot2.UserID})
+		must(e.LinkIssue(ctx, e.owner, ev.ID, "relates", insideWake.ID))(t)
+		var insideJobID string
+		e.ok(e.DB.Q().Get(ctx, &insideJobID, `SELECT id FROM agent_jobs WHERE issue_id = ? ORDER BY id DESC LIMIT 1`, insideWake.ID))
+		e.sql(`INSERT INTO agent_job_inputs (id, job_id, kind, body, outside, created_at) VALUES ('in-ext', ?, 'agent_message', 'ext', TRUE, 1)`, insideJobID)
+
+		// Poll hands out both sub's job and insideWake's job; both must be confined.
+		p2 := f.poll("inst-1", []RunnerRunningRef{{Job: rj.ID, Attempt: rj.Attempt}}, 4)
+		var subKey, insideKey Actor
+		for _, j := range p2.Jobs {
+			switch j.Issue.ID {
+			case sub.ID:
+				subKey = must(f.KeyActor(ctx, j.Key, "mcp", ""))(f.t)
+			case insideWake.ID:
+				insideKey = must(f.KeyActor(ctx, j.Key, "mcp", ""))(f.t)
+			}
+		}
+		if subKey.JobID == "" || !subKey.JobOutside {
+			t.Fatalf("expected sub-issue job confined, got %+v", subKey)
+		}
+		wantOutsideScope("sub job reads foreign", func() error { _, e := e.Issue(ctx, subKey, foreign.ID); return e }())
+		if insideKey.JobID == "" || !insideKey.JobOutside {
+			t.Fatalf("expected inside job with undelivered outside input confined, got %+v", insideKey)
+		}
+		wantOutsideScope("inside job with outside input reads foreign", func() error { _, e := e.Issue(ctx, insideKey, foreign.ID); return e }())
+
+		// Finding 6: AgentJobs, Job, JobSteps, and JobSummary hide foreign issue and talk jobs.
+		must(e.UpdateIssue(ctx, e.owner, foreign.ID, IssueInput{AssigneeID: &bot2.UserID}))(t)
+		var foreignJobID string
+		e.ok(e.DB.Q().Get(ctx, &foreignJobID, `SELECT id FROM agent_jobs WHERE issue_id = ? ORDER BY id DESC LIMIT 1`, foreign.ID))
+		talkJob := must(e.PostTalkMessage(ctx, e.owner, e.p.ID, bot2.UserID, "secret talk"))(t)
+		aj := must(e.AgentJobs(ctx, jobKey, bot2.UserID, JobsQuery{}))(t)
+		for _, j := range aj.Jobs {
+			if j.ID == foreignJobID || j.ID == talkJob.ID || j.IssueID == nil {
+				t.Fatalf("AgentJobs leaked disallowed job: %+v", j)
+			}
+		}
+		wantOutsideScope("Job foreign", func() error { _, e := e.Job(ctx, jobKey, foreignJobID); return e }())
+		wantOutsideScope("JobSteps foreign", func() error { _, e := e.JobSteps(ctx, jobKey, foreignJobID, 0); return e }())
+		wantOutsideScope("JobSummary foreign", func() error { _, e := e.JobSummary(ctx, jobKey, foreignJobID); return e }())
+		wantOutsideScope("Job talk", func() error { _, e := e.Job(ctx, jobKey, talkJob.ID); return e }())
+		wantOutsideScope("JobSteps talk", func() error { _, e := e.JobSteps(ctx, jobKey, talkJob.ID, 0); return e }())
+		wantOutsideScope("JobSummary talk", func() error { _, e := e.JobSummary(ctx, jobKey, talkJob.ID); return e }())
 	})
 }

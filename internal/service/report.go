@@ -196,11 +196,17 @@ func (s *Service) Report(ctx context.Context, a Actor, workspaceID string, in Re
 			return Report{}, err
 		}
 	}
+	var allowedIDs []string
+	if a.outsideConfined() {
+		if _, allowedIDs, err = s.outsideAllowedIssues(ctx, q, a); err != nil {
+			return Report{}, err
+		}
+	}
 	out := Report{Since: min(max(since, now.Add(-maxReportAge).UnixMilli()), now.UnixMilli()), Until: now.UnixMilli(), Agents: []AgentNeed{}}
-	if out.Projects, err = reportProjects(ctx, q, workspaceID, visible, out.Since, in.PersonID); err != nil {
+	if out.Projects, err = reportProjects(ctx, q, workspaceID, visible, out.Since, in.PersonID, allowedIDs); err != nil {
 		return Report{}, err
 	}
-	if a.Person() == nil {
+	if a.Person() == nil && !a.outsideConfined() {
 		if out.Agents, err = agentNeeds(ctx, q, a, visible, in.ProjectID, now.UnixMilli()); err != nil {
 			return Report{}, err
 		}
@@ -208,7 +214,7 @@ func (s *Service) Report(ctx context.Context, a Actor, workspaceID string, in Re
 	return out, addLastComments(ctx, q, out.Projects)
 }
 
-func reportProjects(ctx context.Context, q *store.Q, workspaceID string, visible []string, since int64, personID string) ([]ReportProject, error) {
+func reportProjects(ctx context.Context, q *store.Q, workspaceID string, visible []string, since int64, personID string, allowedIDs []string) ([]ReportProject, error) {
 	var ids []string
 	var here filter
 	here.in("id", visible)
@@ -223,7 +229,7 @@ func reportProjects(ctx context.Context, q *store.Q, workspaceID string, visible
 			Groups: ReportGroups{Review: []ReportItem{}, Stuck: []ReportItem{}, Finished: []ReportItem{}, New: []ReportItem{}}}
 	}
 	// A release is the work of many.
-	if personID == "" {
+	if personID == "" && allowedIDs == nil {
 		var released []struct {
 			ReportRelease
 			ProjectID string `db:"project_id"`
@@ -240,7 +246,7 @@ func reportProjects(ctx context.Context, q *store.Q, workspaceID string, visible
 		}
 	}
 
-	rows, err := reportRows(ctx, q, ids, since)
+	rows, err := reportRows(ctx, q, ids, since, allowedIDs)
 	if err != nil {
 		return nil, err
 	}
@@ -375,9 +381,12 @@ func (p *ReportProject) place(group int) (*int, *[]ReportItem) {
 
 // reportRows loads all issues that can stand in a report. Event actors are
 // loaded afterwards only for the items that need them.
-func reportRows(ctx context.Context, q *store.Q, projects []string, since int64) ([]reportRow, error) {
+func reportRows(ctx context.Context, q *store.Q, projects []string, since int64, allowedIDs []string) ([]reportRow, error) {
 	var f filter
 	f.in("i.project_id", projects)
+	if allowedIDs != nil {
+		f.in("i.id", allowedIDs)
+	}
 	f.add("i.deleted_at IS NULL")
 	f.add(`i.resolved_at >= ? OR (i.resolved_at IS NULL AND i.archived_at IS NULL AND (st.waits_for_person OR i.agent_state IS NOT NULL OR x.id IS NOT NULL OR i.created_at >= ? OR `+jobWaitingSQL+` OR `+jobFailedSQL+`))`, since, since)
 	var rows []reportRow
