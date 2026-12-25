@@ -14,6 +14,7 @@ import { issuePanelClass, issuePanelHeadClass } from "./measures";
 import { type NewIssueRequest, serveNewIssue } from "./new-issue";
 import { serveOpenIssue } from "./open-issue";
 import { useIssueAhead } from "./panel-ahead";
+import { useIssuePanelMotion } from "./panel-motion";
 import { IssuePanelSkeleton } from "./skeletons";
 
 /** The side panel, the "new issue" dialog and the actions of issues. The shell renders it once per workspace. */
@@ -89,9 +90,15 @@ function FailedPanel({
   onRetry: () => void;
   onClose: () => void;
 }) {
+  const panel = useRef<HTMLElement>(null);
+  useIssuePanelMotion(panel);
   useShortcut("close", onClose);
   return (
-    <aside aria-label={t("issues.panel.label", { key: issueRef })} className={issuePanelClass}>
+    <aside
+      ref={panel}
+      aria-label={t("issues.panel.label", { key: issueRef })}
+      className={issuePanelClass}
+    >
       <div className={issuePanelHeadClass}>
         <Actions>
           <IconButton label={t("common.close")} shortcut="close" onClick={onClose}>

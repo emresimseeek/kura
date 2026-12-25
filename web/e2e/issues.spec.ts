@@ -359,6 +359,20 @@ test("opens an issue in the panel and closes it", async ({ page, api }) => {
   await expect(panel.getByRole("textbox", { name: "Title" })).toHaveValue("Look closer");
   await panel.getByRole("button", { name: "Close" }).click();
   await expect(panel).toHaveCount(0);
+  await expect(page.locator("[data-panel-exit]")).toHaveCount(0);
+  await expect(page).toHaveURL(view(project, "board"));
+});
+
+test("removes the panel after closing with Escape", async ({ page, api }) => {
+  const project = await api.createProject();
+  const { key } = await api.createIssue(project, "Close by key");
+  await page.goto(view(project, "board"));
+  await card(page, "Close by key").click();
+  const panel = page.getByRole("complementary", { name: new RegExp(key) });
+  await expect(panel.getByRole("textbox", { name: "Title" })).toHaveValue("Close by key");
+  await page.keyboard.press("Escape");
+  await expect(panel).toHaveCount(0);
+  await expect(page.locator("[data-panel-exit]")).toHaveCount(0);
   await expect(page).toHaveURL(view(project, "board"));
 });
 
