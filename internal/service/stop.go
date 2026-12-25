@@ -310,12 +310,26 @@ func heldBackOn(ctx context.Context, q *store.Q, a Actor, ids []string) error {
 	return nil
 }
 
-// goesOn checks that a may end the stop of an issue, which is for people. What Kura does
+// goesOn checks that a may end the stop of an issue. The stop of a person is ended by people
+// only. What an agent stopped goes on with any agent that may stop it as well. What Kura does
 // for merged code goes on all the same. The code is not that of heldBack, because nobody
 // stopped a.
-func (is Issue) goesOn(a Actor) error {
+func (is Issue) goesOn(ctx context.Context, q *store.Q, a Actor) error {
 	if deref(is.AgentState) != agentStopped || !a.forAgent && (a.UserID == "" || a.KeyID == "" && a.Kind != "agent") {
 		return nil
+	}
+	if a.Kind == "agent" && !a.forAgent {
+		var byAgent bool
+		if err := q.Get(ctx, &byAgent, `SELECT EXISTS (SELECT 1 FROM events e JOIN users u ON u.id = e.actor_id
+			WHERE e.id = (SELECT MAX(id) FROM events WHERE issue_id = ? AND kind = 'agent.stopped') AND e.via <> 'system' AND u.kind = 'agent')`, is.ID); err != nil {
+			return err
+		}
+		if byAgent {
+			if ok, err := mayStopAgentJob(ctx, q, a, is.ProjectID, deref(is.AssigneeID), &is); err != nil || ok {
+				return err
+			}
+			return fail(http.StatusConflict, "held", "The work on "+is.Key+" was stopped. Only a person, or an agent that may stop it, can let it go on")
+		}
 	}
 	return fail(http.StatusConflict, "held", "The work on "+is.Key+" was stopped. Only a person can let it go on, in the web app")
 }

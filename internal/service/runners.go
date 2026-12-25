@@ -1890,7 +1890,7 @@ func (s *Service) RetryJobWith(ctx context.Context, a Actor, id string, in Retry
 				if same, err := sameAgent(ctx, q, *is.AssigneeID, *j.AgentID); err != nil {
 					return err
 				} else if same && deref(is.AgentState) == agentStopped {
-					if err := is.goesOn(a); err != nil {
+					if err := is.goesOn(ctx, q, a); err != nil {
 						return err
 					}
 					if err := releaseAgent(ctx, q, a, &is); err != nil {

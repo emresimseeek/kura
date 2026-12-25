@@ -2058,7 +2058,7 @@ func (s *Service) changeIssue(ctx context.Context, q *store.Q, a Actor, acc proj
 		return err
 	}
 	if is.StatusID != before.StatusID || deref(is.AssigneeID) != deref(before.AssigneeID) {
-		if err := before.goesOn(a); err != nil {
+		if err := before.goesOn(ctx, q, a); err != nil {
 			return err
 		}
 	}

@@ -302,6 +302,18 @@ func TestOwnProgramsWorksForAgent(t *testing.T) {
 		must(e.MessageAgent(ctx, connWrite, MessageAgentInput{To: f.bot.UserID, Task: is.ID, Text: "status check"}))(t)
 		must(e.StopJob(ctx, connWrite, jID))(t)
 
+		// What an agent stopped goes on with one that may stop it, and with nobody else's agent.
+		done := IssueInput{StatusID: ptr(e.p.status("Done"))}
+		e.refused(skip(e.UpdateIssue(ctx, otherRunnerActor, is.ID, done)), "held")
+		must(e.UpdateIssue(ctx, connWrite, is.ID, done))(t)
+
+		// The stop of a person stays with people.
+		byPerson := e.issue("Stopped by a person", IssueInput{StatusID: ptr(e.p.status("Todo"))})
+		must(e.UpdateIssue(ctx, connWrite, byPerson.ID, IssueInput{AssigneeID: &f.bot.UserID}))(t)
+		must(e.StopJob(ctx, e.owner, f.jobID(byPerson.ID)))(t)
+		e.refused(skip(e.UpdateIssue(ctx, connWrite, byPerson.ID, done)), "held")
+		e.refused(skip(e.ResendAgent(ctx, connWrite, byPerson.ID)), "held")
+
 		outside := e.issue("Outside", IssueInput{StatusID: ptr(e.p.status("Todo"))})
 		e.sql(`UPDATE issues SET outside = TRUE WHERE id = ?`, outside.ID)
 		e.refused(skip(e.UpdateIssue(ctx, connWrite, outside.ID, IssueInput{AssigneeID: &f.bot.UserID})), "approval_needed")

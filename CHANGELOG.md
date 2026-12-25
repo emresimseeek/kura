@@ -41,6 +41,8 @@ All notable changes are listed here. The format follows
 
 ### Fixed
 
+- An issue whose agent was stopped by another agent no longer waits for a person: whoever may stop the agent can also finish the issue or
+  start it again. What a person stopped still goes on only with a person.
 - The job that sends reminders no longer reads all events and notifications every minute on PostgreSQL.
 - Plain Enter now sends messages in the full agent chat as well as the compact composer; Shift+Enter inserts a new line, IME composition never sends, and Enter inserts a new line on touch keyboards (Ctrl/Cmd+Enter and the send button still send).
 - A 401 or 403 from a proxy, CDN or firewall in front of Kura no longer stops a paired runner as "token rejected": it retries with pauses growing up to 5 minutes until `proxy_retry_hours` in `runner.json` (default 24, 0 never gives up), then stays running without sending requests until restarted (`kura runner status` shows why).

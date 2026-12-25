@@ -1677,7 +1677,7 @@ func (s *Service) relocate(ctx context.Context, q *store.Q, a Actor, t transfer,
 		return err
 	}
 	if is.AssigneeID == nil || (before.ResolvedAt == nil && is.ResolvedAt != nil) {
-		if err := before.goesOn(a); err != nil {
+		if err := before.goesOn(ctx, q, a); err != nil {
 			return err
 		}
 	}
@@ -1819,7 +1819,7 @@ func (s *Service) ResendAgent(ctx context.Context, a Actor, ref string) (Issue, 
 		if is.AssigneeID == nil || !oneOf(deref(is.AgentState), agentQueued, agentNotStarted, agentQuiet, agentStopped) {
 			return fail(409, "wrong_state", "No agent is waiting to start, quiet or stopped on this issue")
 		}
-		return is.goesOn(a)
+		return is.goesOn(ctx, q, a)
 	})
 }
 

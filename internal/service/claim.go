@@ -316,7 +316,7 @@ func (s *Service) TakeBackAgent(ctx context.Context, a Actor, ref string) (Issue
 		if is.AssigneeID == nil || is.AgentState == nil {
 			return fail(http.StatusConflict, "wrong_state", "No agent has this issue")
 		}
-		if err := is.goesOn(a); err != nil {
+		if err := is.goesOn(ctx, q, a); err != nil {
 			return err
 		}
 		if err := s.takeBack(ctx, q, a, acc.Project, &is, nil); err != nil {
