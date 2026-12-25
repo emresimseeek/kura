@@ -157,6 +157,7 @@ func (e *env) fill() {
 		{"runner_model_limits", "runner_id, program, model, limit_until, limit_hits, limit_detail, updated_at", []any{runner, "codex", "gpt-5", now + 60_000, 1, "rate limit", now}},
 		{"oauth_codes", "code_hash, user_id, workspace_id, scopes, client_id, client_name, client_program, redirect_uri, code_challenge, computer, expires_at, used_at, api_key_id, created_at", []any{"oauth-code-hash", e.owner.UserID, e.ws.ID, "read,write", "kura_oc_test", "Claude Code", "claude code", "http://127.0.0.1:8080/cb", strings.Repeat("a", 43), "Mac", now + 300_000, nil, oauthKey, now}},
 		{"oauth_tokens", "token_hash, api_key_id, kind, client_id, expires_at, replaced_at, created_at", []any{"oauth-tok-hash", oauthKey, "refresh", "kura_oc_test", now + 60_000, nil, now}},
+		{"talk_waiters", "id, talk_id, project_id, issue_id, asker_agent_id, asked_agent_id, target_job_id, question_input_id, comment_id, state, reason, created_at, closed_at, deadline_at, notice_sent_at", []any{store.NewID(), talk, e.p.ID, first.ID, bot.UserID, "0tool", job, nil, question.ID, "waiting", "", now, nil, now + 900_000, nil}},
 	} {
 		if x.table == "team_nodes" || x.table == "brain_pages" || e.count(`SELECT COUNT(*) FROM `+x.table) == 0 {
 			e.ok(e.DB.Q().Insert(ctx, x.table, x.columns, x.values...))

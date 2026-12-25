@@ -1453,12 +1453,10 @@ func (s *Service) keyActorQ(ctx context.Context, q *store.Q, where, lookup, via,
 			ORDER BY id DESC LIMIT 1`, row.KeyID, row.ID)
 		if err == nil {
 			a.JobID, a.JobProjectID, a.JobIssueID = job.ID, job.ProjectID, deref(job.IssueID)
-			if a.JobIssueID != "" {
-				a.JobOutside = job.OutsideIssue
-				if !a.JobOutside {
-					if a.JobOutside, err = issueFromOutsideSource(ctx, q, a.JobIssueID); err != nil {
-						return Actor{}, err
-					}
+			a.JobOutside = job.OutsideIssue
+			if !a.JobOutside && a.JobIssueID != "" {
+				if a.JobOutside, err = issueFromOutsideSource(ctx, q, a.JobIssueID); err != nil {
+					return Actor{}, err
 				}
 			}
 		} else if !store.NotFound(err) {
