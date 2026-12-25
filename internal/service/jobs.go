@@ -153,19 +153,13 @@ type reminder struct {
 	RuleEnabled *bool   `db:"rule_enabled"`
 	RuleProject *string `db:"rule_projects"`
 	// Changed is when the issue last got a due date or an assignee.
-	Changed  int64 `db:"changed"`
-	Reminded bool  `db:"reminded"`
-	Overdue  bool  `db:"overdue"`
+	Changed int64 `db:"changed"`
 }
-
-const remindDueTold = `EXISTS (SELECT 1 FROM events e JOIN notifications x ON x.event_id = e.id
-		WHERE e.issue_id = i.id AND e.kind = ? AND e.new_value = i.due_date AND x.user_id = u.id)`
 
 const remindDueSQL = `SELECT i.id AS issue_id, i.project_id, p.workspace_id, i.due_date, u.id AS user_id, u.time_zone,
 			COALESCE(n.due_reminder_minutes, ?) AS minutes, n.kinds, r.enabled AS rule_enabled, r.project_ids AS rule_projects,
 			COALESCE((SELECT MAX(c.created_at) FROM events c WHERE c.issue_id = i.id AND c.via <> 'import'
-				AND (c.kind = 'issue.created' OR c.field IN ('due_date', 'assignee_id'))), 0) AS changed,
-			` + remindDueTold + ` AS reminded, ` + remindDueTold + ` AS overdue
+				AND (c.kind = 'issue.created' OR c.field IN ('due_date', 'assignee_id'))), 0) AS changed
 		FROM issues i JOIN projects p ON p.id = i.project_id
 		JOIN workspace_members wm ON wm.workspace_id = p.workspace_id
 		JOIN users u ON u.id = wm.user_id
@@ -177,7 +171,7 @@ const remindDueSQL = `SELECT i.id AS issue_id, i.project_id, p.workspace_id, i.d
 		ORDER BY i.id, u.id`
 
 func remindDueArgs(first, last string) []any {
-	return []any{defaultDueReminder, "issue.due", "issue.overdue", first, last}
+	return []any{defaultDueReminder, first, last}
 }
 
 // RemindDue tells the assignee and the watchers of open issues that the due
@@ -246,10 +240,10 @@ func (r reminder) due(now time.Time, since int64) string {
 	isNew := func(from time.Time) bool { return max(from.UnixMilli(), r.Changed) > since }
 	switch {
 	case !now.Before(end):
-		if !r.Overdue && isNew(end) && now.Before(end.Add(overdueWindow)) {
+		if isNew(end) && now.Before(end.Add(overdueWindow)) {
 			return "issue.overdue"
 		}
-	case !now.Before(begin) && !r.Reminded && isNew(begin):
+	case !now.Before(begin) && isNew(begin):
 		return "issue.due"
 	}
 	return ""
