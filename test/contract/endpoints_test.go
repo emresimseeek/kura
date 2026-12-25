@@ -400,6 +400,7 @@ var endpoints = []endpoint{
 	{method: "POST", path: "/runners/code", area: open, answer: "{code: id, command: id, expires_at: time}", flow: "TestRunnersAndBrain"},
 	{method: "GET", path: "/runners", area: open, answer: "Runner[]", flow: "TestRunnersAndBrain"},
 	{method: "PATCH", path: "/runners/{id}", area: open, answer: "Runner", flow: "TestRunnersAndBrain"},
+	{method: "POST", path: "/runners/{id}/clean", area: open, answer: "Runner", flow: "TestRunnersAndBrain"},
 	{method: "DELETE", path: "/runners/{id}", area: open, flow: "TestRunnersAndBrain"},
 	{method: "GET", path: "/runners/{id}/worktrees/actions", area: open, answer: "RunnerWorktreeAction[]", flow: "TestRunnersAndBrain"},
 	{method: "POST", path: "/runners/{id}/worktrees/{key}/discard", area: open, answer: "RunnerWorktreeAction", flow: "TestRunnersAndBrain"},
@@ -439,16 +440,25 @@ var endpoints = []endpoint{
 	{method: "PATCH", path: "/projects/{id}/planned-work/{work_id}", area: open, answer: "PlannedWork", flow: "TestRunnersAndBrain"},
 	{method: "DELETE", path: "/projects/{id}/planned-work/{work_id}", area: open, flow: "TestRunnersAndBrain"},
 
+	// Documentation MCP servers
+	{method: "GET", path: "/me/mcp-servers", area: open, answer: "AgentMCPServer[]", flow: "TestRunnersAndBrain"},
+	{method: "POST", path: "/me/mcp-servers", area: open, answer: "AgentMCPServer", flow: "TestRunnersAndBrain"},
+	{method: "PATCH", path: "/me/mcp-servers/{id}", area: open, answer: "AgentMCPServer", flow: "TestRunnersAndBrain"},
+	{method: "DELETE", path: "/me/mcp-servers/{id}", area: open, flow: "TestRunnersAndBrain"},
+
 	// Runner protocol
 	{method: "POST", path: "/runner/pair", area: open, answer: "{token: id, runner: Runner}", flow: "TestRunnersAndBrain"},
-	{method: "POST", path: "/runner/poll", area: open, answer: "{jobs: value, inputs: value, stop: value, max_jobs: int, paused: boolean, build_places: int, build_order: value}", flow: "TestRunnersAndBrain"},
+	{method: "POST", path: "/runner/poll", area: open, answer: "{jobs: value, inputs: value, stop: value, max_jobs: int, paused: boolean, build_places?: int, build_order?: value, worktree_actions?: value, disk: value}", flow: "TestRunnersAndBrain"},
 	{method: "POST", path: "/runner/builds", area: open, answer: "{}", flow: "TestRunnersAndBrain"},
 	{method: "POST", path: "/runner/jobs/{id}/inputs", area: open, answer: "{}", flow: "TestRunnersAndBrain"},
 	{method: "POST", path: "/runner/jobs/{id}/session", area: open, answer: "{}", flow: "TestRunnersAndBrain"},
 	{method: "POST", path: "/runner/jobs/{id}/steps", area: open, answer: "{}", flow: "TestRunnersAndBrain"},
+	{method: "GET", path: "/runner/jobs/{id}/open-question", area: open, answer: "{open: boolean}", flow: "TestRunnersAndBrain"},
 	{method: "POST", path: "/runner/jobs/{id}/end", area: open, answer: "{}", flow: "TestRunnersAndBrain"},
 	{method: "POST", path: "/runner/jobs/{id}/git", area: open, answer: "{token: id, expires_at: time}", flow: "TestRunnersAndBrain"},
 	{method: "POST", path: "/runner/jobs/{id}/pull-request", area: open, answer: "{number: int, url: id}", flow: "TestRunnersAndBrain"},
+	{method: "POST", path: "/runner/worktrees/{id}/git", area: open, answer: "{token: id, expires_at: time}", flow: "TestRunnersAndBrain"},
+	{method: "POST", path: "/runner/worktrees/{id}/result", area: open, answer: "{}", flow: "TestRunnersAndBrain"},
 
 	// Agent brain and wiki skills
 	{method: "GET", path: "/agents/{id}/brain", area: open, answer: "BrainView", flow: "TestRunnersAndBrain"},
@@ -476,8 +486,8 @@ var endpoints = []endpoint{
 	{method: "POST", path: "/projects/{id}/error-sources", area: open, answer: "CreatedErrorSource", flow: "TestRunnersAndBrain"},
 	{method: "PATCH", path: "/error-sources/{id}", area: open, answer: "ErrorSource", flow: "TestRunnersAndBrain"},
 	{method: "DELETE", path: "/error-sources/{id}", area: open, flow: "TestRunnersAndBrain"},
-	{method: "POST", path: "/errors", area: open, flow: "TestRunnersAndBrain"},
-	{method: "POST", path: "/errors/{token}", area: open, flow: "TestRunnersAndBrain"},
+	{method: "POST", path: "/errors", area: open, answer: "ErrorIngestResult", flow: "TestRunnersAndBrain"},
+	{method: "POST", path: "/errors/{token}", area: open, answer: "ErrorIngestResult", flow: "TestRunnersAndBrain"},
 }
 
 func findEndpoint(key string) *endpoint {
