@@ -508,8 +508,12 @@ export interface Project {
   build_minutes: number;
   /** Setup command run before the first build and when lock files change. */
   build_setup: string;
-  /** How far agents may reach the internet: off, read (search, page fetch, MCP docs), or open (also shell). */
-  agents_internet: "off" | "read" | "open";
+  /** Restrict builds to the built-in package server list plus build_net_hosts. */
+  build_net_list: boolean;
+  /** Custom host names added to the build network allowlist (at most 100). */
+  build_net_hosts: string[];
+  /** How far agents may reach the internet: off, docs (search and MCP docs, no page fetch), read (also page fetch), or open (also shell). */
+  agents_internet: "off" | "docs" | "read" | "open";
   /** Where bugs and unrelated issues created by an agent job land: backlog or todo. */
   agents_found: "backlog" | "todo";
   /** Max new issues an agent job may create (0 to 50, default 10; 0 disables creating issues). */

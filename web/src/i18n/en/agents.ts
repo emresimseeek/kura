@@ -335,7 +335,7 @@ export const agents = {
   "settings.quietHoursOff": "Off",
   "settings.brainAfterWeb": "Wait for approval after web reads",
   "settings.brainAfterWebHint":
-    "Brain changes from jobs with Internet set to Read wait for your approval.",
+    "Brain changes from jobs with Internet set to Docs or Read wait for your approval.",
   "settings.ownerOnly": "Only {owner} can change these settings.",
   "settings.overrideHint": "Overrides this agent's default setup in this project.",
   "settings.pause": "Pause",
@@ -480,12 +480,26 @@ export const agents = {
     "Only takes effect when Git rights is Full. Until then only a person merges pull requests.",
   "project.internet": "Internet",
   "project.internet.off": "Off",
+  "project.internet.docs": "Docs",
   "project.internet.read": "Read",
   "project.internet.open": "Open",
+  "project.internet.offHint":
+    "Blocks web search, page fetch, external MCP docs servers, and shell network.",
+  "project.internet.docsHint":
+    "Allows web search and your MCP docs servers, while blocking page fetch and shell network. Search can still return untrusted text.",
   "project.internet.readHint":
-    "Allows search, page fetch, and your MCP docs servers. With Read, an agent can also send text out through a page address or a search; Off closes that.",
-  "project.internet.openHint": "Also opens the shell to the internet.",
+    "Allows search, page fetch, and your MCP docs servers with a closed shell sandbox. An agent can send text out through a page address or search.",
+  "project.internet.openHint":
+    "Allows search, page fetch, MCP docs servers, and shell internet access. Brain changes wait for your approval.",
+  "project.internet.opencodeNote":
+    "OpenCode has no sandbox of its own for its shell, so shell network restrictions rely on the container or firewall.",
   "project.mcpLink": "Manage MCP servers",
+  "project.buildNetList": "Limit builds to package servers",
+  "project.buildNetListHint":
+    "Builds reach only the known package servers and the addresses below. What was refused stands in the build output. GitHub and npm stay reachable, and both take uploads.",
+  "project.buildNetHosts": "Extra build addresses",
+  "project.buildNetHostsHint":
+    "One host name per line (at most 100). No scheme; optional :443 or :80 port. Leading *. wildcards require at least two domain labels.",
   "project.found": "Where found issues land",
   "project.found.backlog": "Backlog",
   "project.found.todo": "To do",
@@ -493,7 +507,7 @@ export const agents = {
   "project.found.todoHint": "Complete issues are queued for the same agent after assigned work.",
   "project.build": "Build and test",
   "project.buildHint":
-    "Allows runners to build and test in this project. Builds can always reach the internet, whatever the agents may.",
+    "Allows runners to build and test in this project. Use the build address list above to restrict which hosts builds may reach.",
   "project.buildNoWorker": "No runner in this project has a connected build worker.",
   "project.buildMinutes": "Build time limit (minutes)",
   "project.buildSetup": "Setup command",
@@ -537,7 +551,7 @@ export const agents = {
 
   "mcp.title": "MCP servers",
   "mcp.hint":
-    "Documentation servers passed to all agents you own when project internet is Read or Open.",
+    "Documentation servers passed to all agents you own when project internet is Docs, Read, or Open.",
   "mcp.add": "Add server",
   "mcp.empty": "No MCP servers.",
   "mcp.name": "Name",

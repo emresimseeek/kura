@@ -50,6 +50,8 @@ type Config struct {
 	BuildCopyHours   int    `json:"build_copy_hours,omitempty"`
 	MinFreeGB        int    `json:"min_free_gb,omitempty"`
 	BuildSocket      string `json:"build_socket,omitempty"`
+	BuildProxySocket string `json:"build_proxy_socket,omitempty"`
+	BuildProxyAddr   string `json:"build_proxy_addr,omitempty"`
 }
 
 func (c Config) diskLimitGB() int {

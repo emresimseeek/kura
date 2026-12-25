@@ -35,8 +35,9 @@ const (
 //     to disk.
 //   - Permission requests are answered by rule: allowed inside Dir and for Kura (plus
 //     configured external MCP servers when Spec.Internet is not "off"); fetch and web search
-//     are refused when Spec.Internet is "off" and allowed for "read" and "open" (with fetch
-//     URLs to localhost, private, and link-local hosts refused in "read" mode).
+//     are refused when Spec.Internet is "off"; "docs" allows web search while refusing fetch;
+//     "read" and "open" allow both (with fetch URLs to localhost, private, and link-local
+//     hosts refused in "read" mode).
 //   - If `session/new`, `session/resume`, or `session/load` fails (non-auth) while external MCP
 //     servers are present, the adapter retries with Kura only and emits a notice step.
 //   - Send while a turn runs sends a concurrent `session/prompt` to steer (now=true).
@@ -167,7 +168,8 @@ func (a *AntigravityCLI) Start(ctx context.Context, spec Spec) (Session, error) 
 //     so headers travel on stdin or bridge env, never on argv or in a file). Mutating Kura
 //     tools run without prompting (verified on v2.6.7).
 //   - `OPENCODE_CONFIG_CONTENT` sets `external_directory: deny`; when Spec.Internet is "off" it
-//     also sets `webfetch: deny`, `websearch: deny`, and `"websearch": false`.
+//     also sets `webfetch: deny`, `websearch: deny`, and `"websearch": false`; when "docs" it
+//     sets `webfetch: deny` while keeping websearch enabled.
 //   - If `session/new`, `session/resume`, or `session/load` fails (non-auth) while external MCP
 //     servers are present, the adapter retries with Kura only and emits a notice step.
 //   - Send while a turn runs queues messages in FIFO order and returns now=false; any items
@@ -351,13 +353,19 @@ func buildOpenCodeConfigContent(ctx context.Context, binPath string, env []strin
 	cfg := map[string]any{
 		"permissions": perms,
 	}
-	if normalizeInternet(internet) == InternetOff {
+	switch normalizeInternet(internet) {
+	case InternetOff:
 		perms = append(perms,
 			map[string]any{"action": "webfetch", "resource": "*", "effect": "deny"},
 			map[string]any{"action": "websearch", "resource": "*", "effect": "deny"},
 		)
 		cfg["permissions"] = perms
 		cfg["websearch"] = false
+	case InternetDocs:
+		perms = append(perms,
+			map[string]any{"action": "webfetch", "resource": "*", "effect": "deny"},
+		)
+		cfg["permissions"] = perms
 	}
 	if len(disabled) > 0 {
 		cfg["mcp"] = map[string]any{"servers": disabled}
@@ -1294,13 +1302,17 @@ func allowACPPermission(workDir, internet string, extMCP map[string]bool, tc acp
 	isFetch := tc.Kind == "fetch" || isFetchToolName(nameLow) || isFetchToolName(titleLow)
 	isWebSearch := isSearchToolName(nameLow) || isSearchToolName(titleLow)
 	if isFetch || isWebSearch {
-		if internet == InternetOff {
+		switch internet {
+		case InternetOff:
 			return false
-		}
-		if internet == InternetRead && isFetch {
-			for _, key := range []string{"url", "uri", "href", "target"} {
-				if v, ok := raw[key].(string); ok && v != "" && isBlockedFetchURL(v) {
-					return false
+		case InternetDocs:
+			return !isFetch
+		case InternetRead:
+			if isFetch {
+				for _, key := range []string{"url", "uri", "href", "target"} {
+					if v, ok := raw[key].(string); ok && v != "" && isBlockedFetchURL(v) {
+						return false
+					}
 				}
 			}
 		}
@@ -1350,7 +1362,13 @@ func isAllowedMCPTool(tc acpToolCall, hasPath bool, serverName string) bool {
 }
 
 func isFetchToolName(low string) bool {
-	return low == "webfetch" || low == "web_fetch" || low == "fetch_url" || low == "fetch"
+	switch low {
+	case "webfetch", "web_fetch", "web_fetch_url", "fetch_url", "fetch", "fetch_webpage",
+		"read_url_content", "read_url", "open_browser_url", "open_url":
+		return true
+	default:
+		return false
+	}
 }
 
 func isSearchToolName(low string) bool {

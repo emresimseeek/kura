@@ -58,28 +58,26 @@ function RunnerProjectSettings({ project, locked }: { project: ProjectDetail; lo
       .map((m) => ({ value: m.user.id, label: m.user.name })),
   ];
 
-  const internetHint =
-    project.agents_internet === "read" ? (
-      <>
-        {t("agents.project.internet.readHint")}{" "}
+  const internetHint = (
+    <>
+      {project.agents_internet === "off"
+        ? t("agents.project.internet.offHint")
+        : project.agents_internet === "docs"
+          ? t("agents.project.internet.docsHint")
+          : project.agents_internet === "read"
+            ? t("agents.project.internet.readHint")
+            : t("agents.project.internet.openHint")}{" "}
+      {project.agents_internet !== "open" && <>{t("agents.project.internet.opencodeNote")} </>}
+      {project.agents_internet !== "off" && (
         <Link
           to="/settings/mcp-servers"
           className="underline underline-offset-4 hover:text-foreground"
         >
           {t("agents.project.mcpLink")}
         </Link>
-      </>
-    ) : project.agents_internet === "open" ? (
-      <>
-        {t("agents.project.internet.openHint")}{" "}
-        <Link
-          to="/settings/mcp-servers"
-          className="underline underline-offset-4 hover:text-foreground"
-        >
-          {t("agents.project.mcpLink")}
-        </Link>
-      </>
-    ) : undefined;
+      )}
+    </>
+  );
 
   return (
     <Section title={t("agents.project.section")}>
@@ -143,11 +141,13 @@ function RunnerProjectSettings({ project, locked }: { project: ProjectDetail; lo
                 disabled={locked || update.isPending}
                 options={[
                   { value: "off", label: t("agents.project.internet.off") },
+                  { value: "docs", label: t("agents.project.internet.docs") },
                   { value: "read", label: t("agents.project.internet.read") },
                   { value: "open", label: t("agents.project.internet.open") },
                 ]}
                 onChange={(agents_internet) => update.mutate({ agents_internet })}
               />
+              <BuildNetworkForm project={project} locked={locked} />
               <ChoiceRow
                 label={t("agents.project.found")}
                 description={
@@ -235,6 +235,56 @@ function RunnerProjectSettings({ project, locked }: { project: ProjectDetail; lo
         )}
       </div>
     </Section>
+  );
+}
+
+function BuildNetworkForm({ project, locked }: { project: ProjectDetail; locked: boolean }) {
+  const update = useUpdateProject(project.id);
+  const savedHosts = project.build_net_hosts ?? [];
+  const savedText = savedHosts.join("\n");
+  const [typed, setTyped] = useState<string | null>(null);
+  const text = typed ?? savedText;
+  const parsed = text
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  const dirty = typed !== null && parsed.join("\n") !== savedText;
+
+  const saveHosts = async () => {
+    await update.mutateAsync({ build_net_hosts: parsed });
+    setTyped((curr) => (curr === typed ? null : curr));
+  };
+
+  return (
+    <div className="grid gap-3 border-t pt-4">
+      <SwitchRow
+        label={t("agents.project.buildNetList")}
+        description={t("agents.project.buildNetListHint")}
+        checked={project.build_net_list}
+        disabled={locked || update.isPending}
+        onChange={(build_net_list) => update.mutate({ build_net_list })}
+      />
+      {project.build_net_list && (
+        <Form
+          inline
+          submitLabel={t("settings.save")}
+          pending={update.isPending}
+          error={update.error}
+          disabled={locked || !dirty}
+          onSubmit={saveHosts}
+        >
+          <TextAreaField
+            label={t("agents.project.buildNetHosts")}
+            description={t("agents.project.buildNetHostsHint")}
+            placeholder="packages.example.com"
+            className="min-h-24 font-mono text-[12.5px]"
+            disabled={locked}
+            value={text}
+            onChange={(event) => setTyped(event.target.value)}
+          />
+        </Form>
+      )}
+    </div>
   );
 }
 

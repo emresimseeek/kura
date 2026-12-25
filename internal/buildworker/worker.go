@@ -657,6 +657,10 @@ func (w *Worker) handleRun(parentCtx context.Context, conn net.Conn, req buildpr
 		failMsg(err)
 		return
 	}
+	if req.ProxyURL != "" && (!strings.HasPrefix(req.ProxyURL, "http://") || strings.ContainsAny(req.ProxyURL, "\r\n\x00")) {
+		failMsg(errors.New("invalid proxy url"))
+		return
+	}
 	timeoutSec := req.TimeoutSec
 	if timeoutSec <= 0 {
 		timeoutSec = 600
@@ -855,7 +859,7 @@ func (w *Worker) handleRun(parentCtx context.Context, conn net.Conn, req buildpr
 	}()
 
 	start := w.now()
-	env := w.buildEnv(projDir, req.Env, runTmpDir, runToken)
+	env := w.buildEnv(projDir, req.Env, runTmpDir, runToken, req.ProxyURL)
 	streamWriter := &frameLogWriter{send: send, id: req.ID}
 
 	setupRan := false
@@ -1078,7 +1082,7 @@ func (w *Worker) receiveSync(conn net.Conn, copyRoot *os.Root) (map[string]bool,
 	}
 }
 
-func (w *Worker) buildEnv(projDir string, extra map[string]string, tmpDir, runToken string) []string {
+func (w *Worker) buildEnv(projDir string, extra map[string]string, tmpDir, runToken, proxyURL string) []string {
 	if tmpDir == "" {
 		tmpDir = w.tmpDir
 	}
@@ -1127,6 +1131,18 @@ func (w *Worker) buildEnv(projDir string, extra map[string]string, tmpDir, runTo
 		"PATH="+filepath.Join(miseData, "shims")+":/usr/local/bin:/usr/bin:/bin",
 		runIDEnvKey+"="+runToken,
 	)
+	if proxyURL != "" {
+		env = append(env,
+			"HTTP_PROXY="+proxyURL,
+			"HTTPS_PROXY="+proxyURL,
+			"http_proxy="+proxyURL,
+			"https_proxy="+proxyURL,
+			"ALL_PROXY="+proxyURL,
+			"all_proxy="+proxyURL,
+			"NO_PROXY=localhost,127.0.0.1,::1",
+			"no_proxy=localhost,127.0.0.1,::1",
+		)
+	}
 	return env
 }
 

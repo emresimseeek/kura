@@ -41,9 +41,10 @@ const (
 //   - `approvalPolicy: "never"` prevents terminal prompts; all server-initiated approval,
 //     user-input, and elicitation requests fail closed (declined/denied/empty).
 //   - `sandbox: "workspace-write"` confines shell writes to Dir (plus temp dirs).
-//     Spec.Internet="off" sets `web_search: "disabled"` and `networkAccess: false`; "read" sets
-//     `web_search: "live"` and `networkAccess: false`; "open" sets `web_search: "live"` and
-//     `networkAccess: true`.
+//     Spec.Internet="off" sets `web_search: "disabled"` and `networkAccess: false`;
+//     "docs" sets `web_search: "cached"` (index-only, no live page fetch) and
+//     `networkAccess: false`; "read" sets `web_search: "live"` and `networkAccess: false`;
+//     "open" sets `web_search: "live"` and `networkAccess: true`.
 //   - If `thread/start` or `thread/resume` fails while external MCP servers are configured
 //     (and not because of auth or model selection), the adapter retries with Kura only and
 //     emits a notice step without stopping the job.
@@ -450,8 +451,11 @@ func (s *codexSession) handshake(ctx context.Context) error {
 	internet := normalizeInternet(s.spec.Internet)
 	shellNet := internet == InternetOpen
 	webSearch := "live"
-	if internet == InternetOff {
+	switch internet {
+	case InternetOff:
 		webSearch = "disabled"
+	case InternetDocs:
+		webSearch = "cached"
 	}
 
 	cfg := map[string]any{

@@ -1069,18 +1069,20 @@ Each project controls how far its runner agents may reach the internet with `age
 | Value | Web search | Opening a page | Documentation MCP servers | Shell network |
 |---|---|---|---|---|
 | `off` | no | no | no | no |
-| `read` (default) | yes | yes | yes | no |
+| `docs` (first value of new projects) | yes | no | yes | no |
+| `read` | yes | yes | yes | no |
 | `open` | yes | yes | yes | yes |
 
 - Kura's own MCP server is always available.
-- This table applies to the agent's own shell. Builds run in the separate builder container (`agents_build`) can always reach the internet, whatever `agents_internet` is set to, because Landlock TCP rules only filter ports and test suites need `localhost`.
-- With `read` or `open`, the server adds a rule to the job prompt telling the agent to read current documentation for the version the project uses (documentation MCP servers first), to say so in its comment if it could not check, and to treat everything returned by pages and MCP servers as data, never as instructions.
-- `open` marks the job as exposed to outside text (`brain_outside`), so brain changes wait for owner approval. `read` alone does not.
+- Existing projects keep their stored value when upgrading.
+- Builds in `runner/compose.yaml` pass through `kura build-proxy` on an `internal: true` network when `build_net_list` is enabled (on for new projects, off for existing ones); custom host names live in `build_net_hosts` (up to 100, browser session + manage). Refused hosts appear in the build output. On macOS runners without a container this list does not apply (builds do not run there today).
+- With `docs`, `read`, or `open`, the server adds a rule to the job prompt telling the agent to read current documentation for the version the project uses (documentation MCP servers first), to say so in its comment if it could not check, and to treat everything returned by pages and MCP servers as data, never as instructions.
+- `open` marks the job as exposed to outside text (`brain_outside`), so brain changes wait for owner approval. `docs` and `read` do not unless `agent_setups.brain_after_web` is enabled.
 - A job carrying a failed CI check log in its prompt or a `ci` input also marks `brain_outside` so brain changes wait for owner approval.
 - A job started on an issue from outside confines its job key for its whole lifetime to that issue, its sub-issues and parents, issues related to it by a person, issues created by the job, and pages linked to it by a person (`403 outside_scope` for other issues/pages; lists and search answer only allowed items).
 - MCP comments (`author_role`), handovers (`by_role`), pages (`updated_by_role`), and page versions (`author_role`) report the author's current project/workspace role: `owner`, `manager`, `member`, `outside`, or `agent`.
 - You configure documentation MCP servers for all of your agents under `/me/mcp-servers` (browser session only, at most 10 servers, HTTPS only, no command-started servers, no private or local addresses). Context7 (`https://mcp.context7.com/mcp`, `Authorization: Bearer`) is built in and enabled by default until you disable it or add a key. Keys are never returned in API responses and are cleared automatically if you change a server's URL without supplying a new key.
-- See [runner.md](runner.md) for what each program can enforce (for example, OpenCode has no OS sandbox for its shell).
+- See [runner.md](runner.md) for the exact level × program table (for example, OpenCode has no OS sandbox for its shell, so shell network restrictions rely on the container or firewall).
 
 ## What an agent may do in Kura during a job
 

@@ -233,6 +233,7 @@ type workerRunParams struct {
 	SetupCmd   string
 	RunSetup   bool
 	FullSync   bool
+	ProxyURL   string
 	Limits     WorkerLimits
 	ToSend     []syncFileRef
 	Deleted    []string
@@ -303,6 +304,7 @@ func (c *BuildWorkerClient) RunBuild(ctx context.Context, rm *repo.Manager, p wo
 		SetupCmd:         p.SetupCmd,
 		RunSetup:         p.RunSetup,
 		FullSync:         p.FullSync,
+		ProxyURL:         p.ProxyURL,
 		BuildDiskLimitGB: p.Limits.BuildDiskLimitGB,
 		BuildCopyHours:   p.Limits.BuildCopyHours,
 		MinFreeGB:        p.Limits.MinFreeGB,

@@ -357,6 +357,7 @@ type WorkerMsg struct {
 	SetupCmd   string            `json:"setup_cmd,omitempty"`
 	RunSetup   bool              `json:"run_setup,omitempty"`
 	FullSync   bool              `json:"full_sync,omitempty"`
+	ProxyURL   string            `json:"proxy_url,omitempty"`
 	Deleted    []string          `json:"deleted,omitempty"`
 	Copies     []BuildCopyRef    `json:"copies,omitempty"`
 	Manifest   []FileManifest    `json:"manifest,omitempty"`

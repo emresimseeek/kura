@@ -6,8 +6,19 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Projects gain a `Docs` internet level between `Off` and `Read` (first value of new projects): search and MCP docs, no page fetch.
+- Builds pass through `kura build-proxy` on an internal network. New projects reach only package servers and up to 100 own hosts.
+
+### Changed
+
+- `runner/compose.yaml` has a new container `proxy-<person>` for builds. Take the new file with this version: without it, builds of
+  projects with the address list fail. With it, all builds go through an HTTP proxy, and ports other than 80 and 443 are closed.
+
 ### Fixed
 
+- `WebSearch` and `WebFetch` are now explicitly allowed for Claude Code when the project internet level permits them.
 - `kura runner pair` says when a proxy, CDN or firewall in front of Kura refused the request, instead of only `server answered 403`.
 - Failed CI prompts now extract the failed step and error lines instead of trailing service container logs, capped at 8 KB.
 - Jobs on outside issues can only read or change that issue, its family, and human-linked issues or pages; other items return 403.

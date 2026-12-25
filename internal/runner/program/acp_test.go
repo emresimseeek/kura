@@ -597,6 +597,17 @@ func TestOpenCodeQueueAndConfigIsolation(t *testing.T) {
 			t.Fatalf("missing %s in env:\n%s", want, envJoined)
 		}
 	}
+
+	docsCfg, err := buildOpenCodeConfigContent(context.Background(), os.Args[0], []string{"KURA_TEST_FAKE_PROGRAM=acp-agent"}, InternetDocs, "", "", "")
+	if err != nil {
+		t.Fatalf("buildOpenCodeConfigContent docs: %v", err)
+	}
+	if !strings.Contains(docsCfg, `"action":"webfetch","effect":"deny","resource":"*"`) {
+		t.Fatalf("docs config must deny webfetch: %s", docsCfg)
+	}
+	if strings.Contains(docsCfg, `"websearch"`) {
+		t.Fatalf("docs config must leave websearch enabled: %s", docsCfg)
+	}
 }
 
 func TestOpenCodeUndeliveredOnFinishAndAuthError(t *testing.T) {
@@ -886,6 +897,28 @@ func TestACPInternetModesStdioBridgeAndBrokenMCP(t *testing.T) {
 	}
 	if !allowACPPermission(workDir, InternetOff, ext, acpToolCall{Name: "grep", Kind: "search"}) {
 		t.Fatalf("expected local workspace search allowed when Internet=off")
+	}
+
+	// docs: web search and external MCP allowed; page fetch refused (including Antigravity names).
+	for _, fetchCall := range []acpToolCall{
+		{Title: "webfetch", Kind: "fetch"},
+		{Name: "read_url_content", Kind: "other", RawInput: json.RawMessage(`{"url":"https://go.dev/doc/"}`)},
+		{Name: "open_browser_url", Kind: "other", RawInput: json.RawMessage(`{"url":"https://go.dev/doc/"}`)},
+	} {
+		if allowACPPermission(workDir, InternetDocs, ext, fetchCall) {
+			t.Fatalf("expected fetch tool %+v refused when Internet=docs", fetchCall)
+		}
+	}
+	for _, searchCall := range []acpToolCall{
+		{Name: "web_search", Kind: "search"},
+		{Name: "search_web", Kind: "other"},
+	} {
+		if !allowACPPermission(workDir, InternetDocs, ext, searchCall) {
+			t.Fatalf("expected search tool %+v allowed when Internet=docs", searchCall)
+		}
+	}
+	if !allowACPPermission(workDir, InternetDocs, ext, acpToolCall{Name: "context7_resolve-library-id", Kind: "other"}) {
+		t.Fatalf("expected external MCP allowed when Internet=docs")
 	}
 
 	// read: public fetch, web search, and external MCP allowed; localhost/private/link-local fetch refused.

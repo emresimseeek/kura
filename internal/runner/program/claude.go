@@ -43,8 +43,12 @@ const (
 //     commands without asking a person in the terminal.
 //   - Spec.Internet="off" disallows `WebSearch` and `WebFetch`, omits external MCP servers, and
 //     keeps `sandbox.network.allowedDomains` restricted to MCPURL without `allowLocalBinding`.
-//     "read" allows `WebSearch`, `WebFetch`, and external MCP servers while keeping the Bash
-//     sandbox closed. "open" also enables `allowLocalBinding` and `allowedDomains: ["*"]`.
+//     "docs" disallows `WebFetch`, allows `WebSearch` and external MCP servers, and keeps the
+//     Bash sandbox closed. "read" allows `WebSearch`, `WebFetch`, and external MCP servers
+//     while keeping the Bash sandbox closed. "open" also enables `allowLocalBinding` and
+//     `allowedDomains: ["*"]`.
+//     (`WebSearch` and `WebFetch` must appear in `permissions.allow` so `--permission-prompts
+//     none` does not silently deny them.)
 //   - `MCP_TIMEOUT=10000` bounds MCP startup; failed servers reported in `system init` emit a
 //     notice without stopping the session.
 //
@@ -318,8 +322,11 @@ func (c *ClaudeCLI) Start(ctx context.Context, spec Spec) (Session, error) {
 	}
 
 	disallowed := "AskUserQuestion"
-	if internet == InternetOff {
+	switch internet {
+	case InternetOff:
 		disallowed += ",WebSearch,WebFetch"
+	case InternetDocs:
+		disallowed += ",WebFetch"
 	}
 	args := []string{
 		"-p",
@@ -459,6 +466,14 @@ func writeClaudeFiles(spec Spec, internet string, ext []MCPServer) (mcpPath, set
 			"timeout": 7200000, // 2 hours in ms; overrides MCP_TOOL_TIMEOUT for the runner server only.
 		}
 		allow = append(allow, "mcp__"+spec.BuildMCP.Name)
+	}
+	// Explicitly allow web tools matching the project level; otherwise
+	// --permission-prompts none denies them automatically.
+	switch internet {
+	case InternetDocs:
+		allow = append(allow, "WebSearch")
+	case InternetRead, InternetOpen:
+		allow = append(allow, "WebSearch", "WebFetch")
 	}
 	mcpData, err := json.Marshal(map[string]any{"mcpServers": servers})
 	if err != nil {

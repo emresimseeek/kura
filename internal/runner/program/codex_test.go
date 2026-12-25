@@ -195,6 +195,39 @@ func TestCodexInternetModesAndBrokenMCP(t *testing.T) {
 		t.Fatalf("external MCP must be omitted when Internet=off:\n%s", sOff)
 	}
 
+	// docs: web_search cached (index only), shell network closed, external MCP enabled.
+	docsDir := t.TempDir()
+	recDocs := filepath.Join(docsDir, "rec-docs.json")
+	sess, err = c.Start(context.Background(), Spec{
+		Dir:        docsDir,
+		Prompt:     "go",
+		MCPURL:     "http://127.0.0.1:9999/mcp",
+		Key:        "kura_codex_key",
+		Internet:   InternetDocs,
+		MCPServers: []MCPServer{{Name: "context7", URL: "https://mcp.context7.com/mcp", Key: docKey}},
+		Env: []string{
+			"KURA_TEST_FAKE_PROGRAM=codex-app",
+			"KURA_TEST_MODE=exit-mid-turn",
+			"KURA_TEST_RECORD=" + recDocs,
+		},
+	})
+	if err != nil {
+		t.Fatalf("Start docs: %v", err)
+	}
+	for range sess.Events() {
+	}
+	_ = sess.Wait()
+	rawDocs, err := os.ReadFile(recDocs)
+	if err != nil {
+		t.Fatalf("read docs record: %v", err)
+	}
+	sDocs := string(rawDocs)
+	for _, want := range []string{`"web_search":"cached"`, `"network_access":false`, `"networkAccess":false`, `"bearer_token_env_var":"KURA_MCP_KEY_CONTEXT7"`} {
+		if !strings.Contains(sDocs, want) {
+			t.Fatalf("missing %s in docs traffic:\n%s", want, sDocs)
+		}
+	}
+
 	// read: web_search live, shell network closed, external MCP env var excluded from shell, broken server retried.
 	readDir := t.TempDir()
 	recRead := filepath.Join(readDir, "rec-read.json")

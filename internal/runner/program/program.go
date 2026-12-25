@@ -60,6 +60,7 @@ type Status struct {
 // Internet levels accepted in Spec.Internet.
 const (
 	InternetOff  = "off"
+	InternetDocs = "docs"
 	InternetRead = "read"
 	InternetOpen = "open"
 )
@@ -108,8 +109,9 @@ type Spec struct {
 	// Env is added to the small environment that every program gets.
 	Env []string
 	// Internet controls outbound access: "off" blocks web search, URL fetch, external MCP
-	// servers, and shell network; "read" enables web search, URL fetch, and MCPServers
-	// while keeping the shell sandbox closed where supported; "open" also opens the shell.
+	// servers, and shell network; "docs" enables web search and MCPServers while blocking
+	// URL fetch and shell network; "read" also enables URL fetch while keeping the shell
+	// sandbox closed where supported; "open" also opens the shell.
 	// Empty or unknown values fail closed to "off".
 	Internet string
 	// MCPServers are optional external HTTPS MCP servers enabled when Internet is not "off".

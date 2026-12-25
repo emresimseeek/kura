@@ -139,10 +139,10 @@ func TestProjectInternetAndHandoffMCPServers(t *testing.T) {
 		e.refused(skip(e.UpdateProject(ctx, keyActor, e.p.ID, ProjectInput{AgentsInternet: ptr(internetOff)})), "session_required")
 		e.refused(skip(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{AgentsInternet: ptr("invalid")})), "invalid")
 
-		// Default for a new project is read.
+		// Default for a new project is docs (repository unknown).
 		np := must(e.CreateProject(ctx, e.owner, e.p.WorkspaceID, ProjectInput{Name: ptr("Fresh"), Key: ptr("FRSH")}))(t)
-		if np.AgentsInternet != internetRead {
-			t.Fatalf("expected default agents_internet=%q, got %q", internetRead, np.AgentsInternet)
+		if np.AgentsInternet != internetDocs {
+			t.Fatalf("expected default agents_internet=%q, got %q", internetDocs, np.AgentsInternet)
 		}
 		e.refused(skip(e.CreateProject(ctx, keyActor, e.p.WorkspaceID, ProjectInput{Name: ptr("ByKey"), AgentsInternet: ptr(internetOpen)})), "session_required")
 

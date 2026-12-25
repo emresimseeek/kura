@@ -2,6 +2,7 @@ package runner
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/subtle"
@@ -20,6 +21,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/emresimseeek/kura/internal/buildproto"
+	"github.com/emresimseeek/kura/internal/buildproxy"
 	"github.com/emresimseeek/kura/internal/runner/repo"
 )
 
@@ -94,9 +96,11 @@ func (it *buildQueueItem) closeDone() {
 
 // buildManager owns build worker health, queue places, ordering, sync state, and reporting.
 type buildManager struct {
-	r      *Runner
-	client *BuildWorkerClient
-	log    *slog.Logger
+	r           *Runner
+	client      *BuildWorkerClient
+	proxyClient *buildproxy.Client
+	proxyAddr   string
+	log         *slog.Logger
 
 	mu            sync.Mutex
 	ready         bool
@@ -122,9 +126,23 @@ func newBuildManager(r *Runner) *buildManager {
 	if sock == "" {
 		sock = buildproto.DefaultWorkerSocket
 	}
+	proxySock := strings.TrimSpace(r.cfg.BuildProxySocket)
+	if proxySock == "" {
+		proxySock = strings.TrimSpace(os.Getenv("KURA_BUILD_PROXY_SOCKET"))
+	}
+	proxyAddr := strings.TrimSpace(r.cfg.BuildProxyAddr)
+	if proxyAddr == "" {
+		proxyAddr = strings.TrimSpace(os.Getenv("KURA_BUILD_PROXY_ADDR"))
+	}
+	var proxyClient *buildproxy.Client
+	if proxySock != "" {
+		proxyClient = &buildproxy.Client{Socket: proxySock}
+	}
 	bm := &buildManager{
 		r:             r,
 		client:        &BuildWorkerClient{Socket: sock},
+		proxyClient:   proxyClient,
+		proxyAddr:     proxyAddr,
 		log:           r.log,
 		places:        1,
 		projectOrd:    map[string][]string{},
@@ -1186,11 +1204,17 @@ func (m *buildManager) execOnWorker(it *buildQueueItem) buildproto.JobRPCRespons
 	defer outFile.Close()
 
 	var (
-		outBytes  int
-		truncated bool
-		allTail   tailCollector
+		outBytes   int
+		truncated  bool
+		allTail    tailCollector
+		proxyURL   string
+		proxyPass  string
+		proxyBound bool
 	)
 	onOut := func(chunk []byte) {
+		if proxyPass != "" {
+			chunk = bytes.ReplaceAll(chunk, []byte(proxyPass), []byte("[redacted]"))
+		}
 		if outBytes >= buildproto.MaxOutputBytes {
 			truncated = true
 			return
@@ -1205,6 +1229,49 @@ func (m *buildManager) execOnWorker(it *buildQueueItem) buildproto.JobRPCRespons
 		allTail.write(chunk)
 	}
 
+	proj := it.reg.job.Project
+	if proj.BuildNetList && (m.proxyClient == nil || m.proxyAddr == "") {
+		return m.finishItem(it, "failed", nil, 0, false, "build proxy is not configured; cannot enforce project build address list", nil, nil)
+	}
+	if m.proxyClient != nil && m.proxyAddr != "" {
+		user, pass, credErr := buildproxy.NewCredentials()
+		if credErr != nil {
+			return m.finishItem(it, "failed", nil, 0, false, "build proxy credentials: "+credErr.Error(), nil, nil)
+		}
+		regErr := m.proxyClient.Register(runCtx, buildproxy.RegisterRequest{
+			ID:       it.id,
+			User:     user,
+			Pass:     pass,
+			AllowAll: !proj.BuildNetList,
+			Hosts:    proj.BuildNetHosts,
+			TTLSec:   it.timeoutSec + 120,
+		})
+		if regErr != nil {
+			if proj.BuildNetList {
+				return m.finishItem(it, "failed", nil, 0, false, "build proxy unavailable: "+regErr.Error(), nil, nil)
+			}
+			// When proxyAddr is explicitly configured (compose.yaml internal network),
+			// fail clearly instead of letting the build hang with no route out.
+			return m.finishItem(it, "failed", nil, 0, false, "build proxy unavailable: "+regErr.Error(), nil, nil)
+		}
+		proxyURL = buildproxy.ProxyURL(m.proxyAddr, user, pass)
+		proxyPass = pass
+		proxyBound = true
+	}
+	releaseProxy := func() []string {
+		if !proxyBound {
+			return nil
+		}
+		proxyBound = false
+		uCtx, uCancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer uCancel()
+		blocked, _ := m.proxyClient.Unregister(uCtx, it.id)
+		return blocked
+	}
+	defer func() {
+		releaseProxy()
+	}()
+
 	limits := m.workerLimits()
 	wRes, err := m.client.RunBuild(runCtx, m.r.repo, workerRunParams{
 		ID:         it.id,
@@ -1212,11 +1279,12 @@ func (m *buildManager) execOnWorker(it *buildQueueItem) buildproto.JobRPCRespons
 		WorkKey:    workKey,
 		RepoName:   repoName,
 		Command:    it.command,
-		Env:        it.reg.job.Project.BuildEnv,
+		Env:        proj.BuildEnv,
 		TimeoutSec: it.timeoutSec,
 		SetupCmd:   setupCmd,
 		RunSetup:   runSetup,
 		FullSync:   full,
+		ProxyURL:   proxyURL,
 		Limits:     limits,
 		ToSend:     toSend,
 		Deleted:    deleted,
@@ -1236,11 +1304,12 @@ func (m *buildManager) execOnWorker(it *buildQueueItem) buildproto.JobRPCRespons
 			WorkKey:    workKey,
 			RepoName:   repoName,
 			Command:    it.command,
-			Env:        it.reg.job.Project.BuildEnv,
+			Env:        proj.BuildEnv,
 			TimeoutSec: it.timeoutSec,
 			SetupCmd:   setupCmd,
 			RunSetup:   runSetup,
 			FullSync:   full,
+			ProxyURL:   proxyURL,
 			Limits:     limits,
 			ToSend:     toSend,
 			Deleted:    deleted,
@@ -1248,9 +1317,15 @@ func (m *buildManager) execOnWorker(it *buildQueueItem) buildproto.JobRPCRespons
 			OnOutput:   onOut,
 		})
 		if err == nil && wRes.NeedFull {
+			for _, h := range releaseProxy() {
+				onOut([]byte("\n" + buildproxy.FormatRefused(h) + "\n"))
+			}
 			m.dropCopyState(workKey)
 			return m.finishItem(it, "failed", nil, 0, false, "build copy missing on builder after full sync", &allTail, nil)
 		}
+	}
+	for _, h := range releaseProxy() {
+		onOut([]byte("\n" + buildproxy.FormatRefused(h) + "\n"))
 	}
 	m.mu.Lock()
 	itCanceled := it.canceled

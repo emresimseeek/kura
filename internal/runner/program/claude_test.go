@@ -192,11 +192,55 @@ func TestClaudeInternetModesAndBrokenMCP(t *testing.T) {
 	withoutWallIfUnavailable(t)
 	docKey := "ctx7_secret_claude_12345"
 
+	// docs: WebSearch allowed, WebFetch disallowed, external MCP enabled, Bash sandbox closed.
+	docsDir := t.TempDir()
+	recDocsFile := filepath.Join(docsDir, "rec-docs.json")
+	c := &ClaudeCLI{Binary: os.Args[0]}
+	sess, err := c.Start(context.Background(), Spec{
+		Dir:        docsDir,
+		JobDir:     t.TempDir(),
+		Prompt:     "hi",
+		MCPURL:     "http://127.0.0.1:9999/mcp",
+		Key:        "kura_secret_docs",
+		Internet:   InternetDocs,
+		MCPServers: []MCPServer{{Name: "context7", URL: "https://mcp.context7.com/mcp", Key: docKey}},
+		Env: []string{
+			"KURA_TEST_FAKE_PROGRAM=claude-stream",
+			"KURA_TEST_MODE=eof-no-result",
+			"KURA_TEST_RECORD=" + recDocsFile,
+		},
+	})
+	if err != nil {
+		t.Fatalf("Start docs: %v", err)
+	}
+	for range sess.Events() {
+	}
+	_ = sess.Wait()
+	rawDocs, err := os.ReadFile(recDocsFile)
+	if err != nil {
+		t.Fatalf("read docs record: %v", err)
+	}
+	var recDocs fakeRecord
+	if err := json.Unmarshal(rawDocs, &recDocs); err != nil {
+		t.Fatalf("unmarshal docs record: %v", err)
+	}
+	docsArgs := strings.Join(recDocs.Args, " ")
+	if !strings.Contains(docsArgs, "WebFetch") || strings.Contains(docsArgs, "WebSearch") {
+		t.Fatalf("docs must disallow WebFetch and not WebSearch: %v", recDocs.Args)
+	}
+	for _, want := range []string{`"WebSearch"`, `"mcp__context7"`} {
+		if !strings.Contains(recDocs.Files["--settings"], want) {
+			t.Fatalf("missing %s in docs permissions.allow: %s", want, recDocs.Files["--settings"])
+		}
+	}
+	if strings.Contains(recDocs.Files["--settings"], `"WebFetch"`) || strings.Contains(recDocs.Files["--settings"], `"allowLocalBinding":true`) {
+		t.Fatalf("docs must not allow WebFetch or open Bash sandbox: %s", recDocs.Files["--settings"])
+	}
+
 	// read: WebSearch and WebFetch allowed, Bash sandbox stays closed, external MCP via env var.
 	readDir := t.TempDir()
 	recReadFile := filepath.Join(readDir, "rec-read.json")
-	c := &ClaudeCLI{Binary: os.Args[0]}
-	sess, err := c.Start(context.Background(), Spec{
+	sess, err = c.Start(context.Background(), Spec{
 		Dir:        readDir,
 		JobDir:     t.TempDir(),
 		Prompt:     "hi",
@@ -247,8 +291,8 @@ func TestClaudeInternetModesAndBrokenMCP(t *testing.T) {
 	if !strings.Contains(mcpFile, "${KURA_MCP_KEY_CONTEXT7}") || strings.Contains(mcpFile, docKey) {
 		t.Fatalf("bad external MCP config in mcp.json: %q", mcpFile)
 	}
-	if !strings.Contains(recRead.Files["--settings"], `"mcp__context7"`) {
-		t.Fatalf("missing mcp__context7 permission allow: %s", recRead.Files["--settings"])
+	if !strings.Contains(recRead.Files["--settings"], `"mcp__context7"`) || !strings.Contains(recRead.Files["--settings"], `"WebSearch"`) || !strings.Contains(recRead.Files["--settings"], `"WebFetch"`) {
+		t.Fatalf("missing mcp__context7/WebSearch/WebFetch permission allow: %s", recRead.Files["--settings"])
 	}
 	if strings.Contains(recRead.Files["--settings"], `"allowLocalBinding":true`) {
 		t.Fatalf("Bash sandbox must stay closed when Internet=read: %s", recRead.Files["--settings"])
@@ -285,8 +329,8 @@ func TestClaudeInternetModesAndBrokenMCP(t *testing.T) {
 	if strings.Contains(strings.Join(rec.Args, " "), "WebFetch") || strings.Contains(strings.Join(rec.Args, " "), "WebSearch") {
 		t.Fatalf("WebFetch and WebSearch must stay enabled when Internet=open: %v", rec.Args)
 	}
-	if !strings.Contains(rec.Files["--settings"], `"allowLocalBinding":true`) {
-		t.Fatalf("expected allowLocalBinding=true when Internet=open: %s", rec.Files["--settings"])
+	if !strings.Contains(rec.Files["--settings"], `"allowLocalBinding":true`) || !strings.Contains(rec.Files["--settings"], `"WebSearch"`) || !strings.Contains(rec.Files["--settings"], `"WebFetch"`) {
+		t.Fatalf("expected allowLocalBinding=true and WebSearch/WebFetch allowed when Internet=open: %s", rec.Files["--settings"])
 	}
 }
 
