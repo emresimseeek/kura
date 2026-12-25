@@ -10,6 +10,7 @@ import (
 )
 
 func TestChangedPathsRenamesAndIgnores(t *testing.T) {
+	t.Parallel()
 	const tok = "ghs_paths_tok"
 	ctx := context.Background()
 	srv := newGitHTTPServer(t, tok)
@@ -87,6 +88,7 @@ func TestChangedPathsRenamesAndIgnores(t *testing.T) {
 }
 
 func TestParseNumstatZ(t *testing.T) {
+	t.Parallel()
 	raw := []byte("12\t3\tapp.go\x00-\t-\tlogo.png\x004\t1\t\x00old.go\x00new.go\x00")
 	st := parseNumstatZ(raw)
 	if st.FilesChanged != 3 || st.LinesAdded != 16 || st.LinesRemoved != 4 {
@@ -95,6 +97,7 @@ func TestParseNumstatZ(t *testing.T) {
 }
 
 func TestDiffStatsCases(t *testing.T) {
+	t.Parallel()
 	const tok = "ghs_diffstats_tok"
 	ctx := context.Background()
 	srv := newGitHTTPServer(t, tok)

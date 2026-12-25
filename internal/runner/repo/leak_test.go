@@ -5,6 +5,7 @@ import (
 )
 
 func TestScanAddedDiffLines(t *testing.T) {
+	t.Parallel()
 	tok := "kura_runner_abcdefghijklmnopqrstuvwxyz12"
 	diff := []byte("diff --git a/app.go b/app.go\n" +
 		"index 1111111..2222222 100644\n" +
@@ -26,6 +27,7 @@ func TestScanAddedDiffLines(t *testing.T) {
 }
 
 func TestParseDiffTreeRaw(t *testing.T) {
+	t.Parallel()
 	raw := append([]byte(":000000 100644 0000000 aaaaaaa A\x00new.env\x00"),
 		[]byte(":100644 000000 bbbbbbb 0000000 D\x00gone.key\x00")...)
 	raw = append(raw, []byte(":100644 100644 ccccccc ddddddd M\x00dir/file.go\x00")...)
@@ -40,6 +42,7 @@ func TestParseDiffTreeRaw(t *testing.T) {
 }
 
 func TestSplitDiffFiles(t *testing.T) {
+	t.Parallel()
 	raw := "diff --git a/a b/a\n@@ -0,0 +1 @@\n+diff --git a/x b/x\n" +
 		"diff --git a/mode b/mode\nold mode 100644\nnew mode 100755\n" +
 		"diff --git a/z b/z\n@@ -0,0 +1 @@\n+z\n\\ No newline at end of file\n"

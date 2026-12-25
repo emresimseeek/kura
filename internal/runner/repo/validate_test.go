@@ -3,6 +3,7 @@ package repo
 import "testing"
 
 func TestValidateJobBranchAny(t *testing.T) {
+	t.Parallel()
 	ok := []struct {
 		branch, key string
 		former      []string

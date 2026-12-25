@@ -10,6 +10,7 @@ import (
 )
 
 func TestBuildSyncSnapshotAndHostileApply(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	base := t.TempDir()
 	mgr, err := NewManager(filepath.Join(base, "repos"), filepath.Join(base, "work"), filepath.Join(base, "sync"))

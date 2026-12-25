@@ -9,6 +9,7 @@ import (
 )
 
 func TestFollowMergeCleanAndConflict(t *testing.T) {
+	t.Parallel()
 	const tok = "ghs_follow_tok"
 	ctx := context.Background()
 	srv := newGitHTTPServer(t, tok)
@@ -135,6 +136,7 @@ func TestFollowMergeCleanAndConflict(t *testing.T) {
 // The work directory of the issue stays after its job. A merge made meanwhile must reach its files
 // before anything is committed there, or the next job would take the merge back.
 func TestFollowMergeKeepsIdleWorktree(t *testing.T) {
+	t.Parallel()
 	const tok = "ghs_follow_tok"
 	ctx := context.Background()
 	srv := newGitHTTPServer(t, tok)
@@ -208,6 +210,7 @@ func TestFollowMergeKeepsIdleWorktree(t *testing.T) {
 }
 
 func TestFollowMergeOldBaseSHA(t *testing.T) {
+	t.Parallel()
 	const tok = "ghs_oldbase_tok"
 	ctx := context.Background()
 	srv := newGitHTTPServer(t, tok)

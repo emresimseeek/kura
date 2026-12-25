@@ -209,6 +209,7 @@ func newTestManager(t *testing.T) *Manager {
 }
 
 func TestValidateNamesAndURLs(t *testing.T) {
+	t.Parallel()
 	badRepos := []string{"", "../escape", "a/../b", "-flag", ".hidden", "owner/repo.", "owner\\repo", "CON/repo", "a/b/c/d/e"}
 	for _, name := range badRepos {
 		if err := ValidateRepoName(name); err == nil {
@@ -270,6 +271,7 @@ func TestValidateNamesAndURLs(t *testing.T) {
 }
 
 func TestFormatCommitMessage(t *testing.T) {
+	t.Parallel()
 	ans := "First pass.\nCommit: KUR-1 draft\nDone.\nCommit: KUR-1 fix login\n\U0001F916 Generated with [Foo](https://example.test)\nCo-authored-by: Bot <b@e>\nSigned-off-by: X <x@e>\nMade-by: Bot\nAssisted-by: Tool\nReviewed-by: Tool\n"
 	if got := FormatCommitMessage(ans, "KUR-1", "Login"); got != "KUR-1 fix login" {
 		t.Fatalf("got %q, want %q", got, "KUR-1 fix login")
@@ -302,6 +304,7 @@ func TestFormatCommitMessage(t *testing.T) {
 }
 
 func TestCleanPRTitleAndBody(t *testing.T) {
+	t.Parallel()
 	raw := "\n\nFixed the login check.\n\n\n## Changes\n- Updated auth\n  - Kept indentation\n\nCommit: KUR-152 fix login\n\U0001F916 Generated with [Foo](https://example.test)\nCo-authored-by: Bot <b@e>\nContact alice@example.com for details\nSee https://openai.com/doc\nDone — Assisted-by: Helper\n\n"
 	want := "Fixed the login check.\n\n## Changes\n- Updated auth\n  - Kept indentation\n\nDone"
 	if got := CleanPRBody(raw); got != want {
@@ -322,6 +325,7 @@ func TestCleanPRTitleAndBody(t *testing.T) {
 }
 
 func TestCheckGitVersion(t *testing.T) {
+	t.Parallel()
 	if err := checkGitVersionString("git version 2.38.0"); err != nil {
 		t.Errorf("expected 2.38.0 valid: %v", err)
 	}
@@ -334,6 +338,7 @@ func TestCheckGitVersion(t *testing.T) {
 }
 
 func TestSafeRelTreePathAndConflictMarkers(t *testing.T) {
+	t.Parallel()
 	badPaths := []string{
 		".git/config",
 		"sub/.git/hooks/pre-commit",
@@ -384,6 +389,7 @@ func TestSafeRelTreePathAndConflictMarkers(t *testing.T) {
 }
 
 func TestIntegrateFastForwardMergeConflictAndSymlink(t *testing.T) {
+	t.Parallel()
 	const tok = "secret_git_token_int_1"
 	srv := newGitHTTPServer(t, tok)
 	bare, mainOID := srv.createRepo(t, "acme/int", "main")
@@ -523,6 +529,7 @@ func TestIntegrateFastForwardMergeConflictAndSymlink(t *testing.T) {
 }
 
 func TestPrepareCommitPushAndExistingBranch(t *testing.T) {
+	t.Parallel()
 	const tok = "secret_git_token_123456"
 	srv := newGitHTTPServer(t, tok)
 	bare, mainOID := srv.createRepo(t, "acme/app", "main")
@@ -658,6 +665,7 @@ func TestPrepareCommitPushAndExistingBranch(t *testing.T) {
 }
 
 func TestPushRefusesRemoteMoved(t *testing.T) {
+	t.Parallel()
 	const tok = "secret_git_token_moved"
 	srv := newGitHTTPServer(t, tok)
 	bare, _ := srv.createRepo(t, "acme/moved", "main")
@@ -717,6 +725,7 @@ func TestPushRefusesRemoteMoved(t *testing.T) {
 }
 
 func TestAdversarialSecurity(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS == "windows" {
 		t.Skip("shell hook test uses unix shell")
 	}
@@ -829,6 +838,7 @@ func TestAdversarialSecurity(t *testing.T) {
 }
 
 func TestCancelDuringPushAndCleanup(t *testing.T) {
+	t.Parallel()
 	const tok = "secret_git_token_cancel"
 	srv := newGitHTTPServer(t, tok)
 	srv.createRepo(t, "acme/cancel", "main")
@@ -906,6 +916,7 @@ func TestCancelDuringPushAndCleanup(t *testing.T) {
 }
 
 func TestResetWorktree(t *testing.T) {
+	t.Parallel()
 	const tok = "ghs_reset_token_123"
 	srv := newGitHTTPServer(t, tok)
 	srv.createRepo(t, "acme/reset", "main")
@@ -1019,6 +1030,7 @@ func TestResetWorktree(t *testing.T) {
 }
 
 func TestCheckUnpushedAtUnknownRemoteAndBase(t *testing.T) {
+	t.Parallel()
 	const tok = "tok-unknown"
 	srv := newGitHTTPServer(t, tok)
 	srv.createRepo(t, "acme/unknown", "main")
@@ -1066,6 +1078,7 @@ func TestCheckUnpushedAtUnknownRemoteAndBase(t *testing.T) {
 }
 
 func TestProgramCoauthorAndCommitTrailers(t *testing.T) {
+	t.Parallel()
 	cases := map[string]string{
 		"claude code": "Co-authored-by: Claude Code <noreply@anthropic.com>",
 		"codex":       "Co-authored-by: Codex <noreply@openai.com>",

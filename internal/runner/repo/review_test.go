@@ -7,6 +7,7 @@ import (
 )
 
 func TestReviewWorktreeSeparateAndReset(t *testing.T) {
+	t.Parallel()
 	const tok = "ghs_review_token_123"
 	srv := newGitHTTPServer(t, tok)
 	srv.createRepo(t, "acme/review", "main")

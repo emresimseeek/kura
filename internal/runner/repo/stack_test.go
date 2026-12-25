@@ -20,6 +20,7 @@ func writeCommitPush(t *testing.T, work, bare, branch, file, content, msg string
 }
 
 func TestStackFollowAndRetargetModes(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name         string
 		mergeMode    string // "merge", "squash", "rebase"
@@ -183,6 +184,7 @@ func TestStackFollowAndRetargetModes(t *testing.T) {
 }
 
 func TestStackThreeSteps(t *testing.T) {
+	t.Parallel()
 	const tok = "ghs_stack3_tok"
 	ctx := context.Background()
 	srv := newGitHTTPServer(t, tok)

@@ -7,6 +7,7 @@ import (
 )
 
 func TestRemoveTreeReadOnlyAndSymlink(t *testing.T) {
+	t.Parallel()
 	base := t.TempDir()
 	outside := filepath.Join(base, "outside")
 	sentinel := filepath.Join(outside, "keep.txt")

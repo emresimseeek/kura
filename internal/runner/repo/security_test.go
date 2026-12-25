@@ -14,6 +14,7 @@ import (
 )
 
 func TestSameKeyOtherRepositoryNotReused(t *testing.T) {
+	t.Parallel()
 	const tok = "secret_git_token_f1"
 	srv := newGitHTTPServer(t, tok)
 	bareX, _ := srv.createRepo(t, "alpha/private", "main")
@@ -117,6 +118,7 @@ func runPlainGitErr(dir string, args ...string) (string, error) {
 }
 
 func TestMissingRecordAndChangedIssueIDNotReused(t *testing.T) {
+	t.Parallel()
 	const tok = "secret_git_token_meta"
 	srv := newGitHTTPServer(t, tok)
 	srv.createRepo(t, "acme/one", "main")
@@ -187,6 +189,7 @@ func TestMissingRecordAndChangedIssueIDNotReused(t *testing.T) {
 }
 
 func TestRepoIdentityAndWorktreeKeyNaming(t *testing.T) {
+	t.Parallel()
 	if got := WorktreeKey("APP-1", "01941234-5678-7abc-8def-1234567890ab", "kura/app-1", nil, false); got != "APP-1-1234567890ab" {
 		t.Fatalf("unexpected normal key: %q", got)
 	}
@@ -219,6 +222,7 @@ func TestRepoIdentityAndWorktreeKeyNaming(t *testing.T) {
 }
 
 func TestWorktreeConfigNeverRunsCommandAndIgnoresAlternates(t *testing.T) {
+	t.Parallel()
 	const tok = "secret_git_token_f2"
 	srv := newGitHTTPServer(t, tok)
 	bare, _ := srv.createRepo(t, "acme/sec", "main")
@@ -325,6 +329,7 @@ func TestWorktreeConfigNeverRunsCommandAndIgnoresAlternates(t *testing.T) {
 }
 
 func TestRootBlocksSymlinkSwapOnWrite(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS == "windows" {
 		t.Skip("unix symlink swap test")
 	}

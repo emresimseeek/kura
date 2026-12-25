@@ -8,6 +8,7 @@ import (
 )
 
 func TestWorktreeDefaultBranchRefAndFreshBase(t *testing.T) {
+	t.Parallel()
 	const tok = "ghs_default_ref_tok"
 	srv := newGitHTTPServer(t, tok)
 	bare, _ := srv.createRepo(t, "acme/ref", "main")
