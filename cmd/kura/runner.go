@@ -12,6 +12,7 @@ import (
 
 	"github.com/emresimseeek/kura/internal/runner"
 	"github.com/emresimseeek/kura/internal/runner/program"
+	"github.com/emresimseeek/kura/internal/update"
 )
 
 // runnerPrograms holds the adapters built into this binary.
@@ -108,6 +109,9 @@ func runRunnerStatus(ctx context.Context, dir string, args []string, out io.Writ
 		fmt.Fprintln(out, "Paired: no")
 	}
 	fmt.Fprintf(out, "Disk: %.1f MB / %d GB\n", float64(rep.DiskUsed)/(1<<20), rep.DiskLimitGB)
+	if next, due := update.PendingRestart("", versionName()); due {
+		fmt.Fprintf(out, "Update: kura %s installed; restart runner to use it\n", next)
+	}
 
 	if len(rep.Programs) == 0 {
 		fmt.Fprintln(out, "Programs: none built into this version")
@@ -134,6 +138,8 @@ func runRunnerStatus(ctx context.Context, dir string, args []string, out io.Writ
 }
 
 func runRunnerLoop(ctx context.Context, dir string) error {
+	ver := versionName()
+	update.ConfirmRunning("", ver, "")
 	cfg, err := runner.LoadConfig(dir)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -144,9 +150,26 @@ func runRunnerLoop(ctx context.Context, dir string) error {
 	r, err := runner.New(runner.Options{
 		Dir:      dir,
 		Config:   cfg,
-		Version:  versionName(),
+		Version:  ver,
 		Programs: runnerPrograms,
 		Log:      slog.New(slog.NewTextHandler(os.Stderr, nil)),
+		CheckUpdate: func(serverURL, curVer string) {
+			update.MaybeSpawnAutoUpdate(update.AutoCheckOptions{
+				RunningVersion: curVer,
+				ServerURL:      serverURL,
+			})
+		},
+		CheckRestart: func(curVer string) (string, bool) {
+			return update.PendingRestart("", curVer)
+		},
+		VerifyBinary: func(ctx context.Context, wantVer string) bool {
+			exe, err := update.ResolveExecutable("")
+			if err != nil {
+				return false
+			}
+			got, err := update.ProbeVersion(ctx, exe)
+			return err == nil && got == wantVer
+		},
 	})
 	if err != nil {
 		return err

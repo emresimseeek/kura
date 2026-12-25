@@ -55,6 +55,8 @@ Usage: kura [command]
   runner install [--version V] P    install or update one agent program
   runner status                     show pairing, disk use and program sign-ins
   usage PROGRAM [--dry-run]         report the tokens of a session, from a hook
+  update [--check] [--version V]    update kura from a signed release
+  update --auto on|off | --undo     toggle automatic updates or restore kura.old
   version                           print the version
 
 Settings are read from the environment, see the documentation.
@@ -102,6 +104,8 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 	case "usage":
 		usageCommand(ctx, args, in, out, os.Stderr)
 		return nil
+	case "update":
+		return updateCommand(ctx, args, out)
 	case "version", "--version":
 		fmt.Fprintln(out, "kura", versionName())
 		return nil

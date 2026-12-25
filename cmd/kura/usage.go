@@ -14,6 +14,7 @@ import (
 	"golang.org/x/term"
 
 	"github.com/emresimseeek/kura/internal/service"
+	"github.com/emresimseeek/kura/internal/update"
 	"github.com/emresimseeek/kura/internal/usage"
 )
 
@@ -78,10 +79,17 @@ func reportUsage(ctx context.Context, args []string, in io.Reader) (string, erro
 	if dry {
 		return usageTable(report), nil
 	}
+	address, key := os.Getenv("KURA_URL"), os.Getenv("KURA_API_KEY")
+	update.ConfirmRunning("", versionName(), "")
+	if address != "" {
+		update.MaybeSpawnAutoUpdate(update.AutoCheckOptions{
+			RunningVersion: versionName(),
+			ServerURL:      address,
+		})
+	}
 	if len(report.Runs) == 0 {
 		return "", nil
 	}
-	address, key := os.Getenv("KURA_URL"), os.Getenv("KURA_API_KEY")
 	if address == "" || key == "" {
 		return "", errors.New("set KURA_URL to the address of your Kura and KURA_API_KEY to the key that the program uses")
 	}
