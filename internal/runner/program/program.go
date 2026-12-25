@@ -1,0 +1,129 @@
+// Package program starts the coding agents that a runner works with. Each of them
+// is the unmodified program of its maker, with the sign-in that its own command made.
+// Nothing here reads the files of a sign-in.
+package program
+
+import (
+	"context"
+	"time"
+)
+
+// The names of the programs, as agents have them in Kura.
+const (
+	ClaudeCode  = "claude code"
+	Codex       = "codex"
+	Antigravity = "antigravity"
+	OpenCode    = "opencode"
+)
+
+// Program is one that is installed on this machine, or could be.
+type Program interface {
+	Name() string
+	// Check looks for the program and its sign-in. It uses no tokens. A program that is
+	// not there is no error but a Status without a Version.
+	Check(ctx context.Context) (Status, error)
+	// Start begins or resumes a session and sends the first prompt. The session outlives
+	// ctx only until ctx is canceled, which ends all its processes.
+	Start(ctx context.Context, spec Spec) (Session, error)
+}
+
+// Status is what a machine has of a program.
+type Status struct {
+	Version  string `json:"version"`
+	SignedIn bool   `json:"signed_in"`
+	// Detail is one line for people, such as the command that signs in. No account name.
+	Detail string `json:"detail"`
+}
+
+// Spec is what a session is started with.
+type Spec struct {
+	// Dir is the worktree, and JobDir a private folder for config files of this job.
+	Dir, JobDir string
+	// Model and Effort are left to the program when empty.
+	Model, Effort string
+	// Resume is the session to go on with, or empty.
+	Resume string
+	// Instructions stay the same for every turn, Prompt is the first one.
+	Instructions, Prompt string
+	// MCPURL is Kura, the only MCP server of the session, and Key the key for it.
+	MCPURL, Key string
+	// Env is added to the small environment that every program gets.
+	Env []string
+}
+
+// Session is a running program. Its methods can be called from several goroutines.
+type Session interface {
+	// ID is what Resume takes. It is empty until the program has said it.
+	ID() string
+	// Events is closed after the last one, when the program is gone.
+	Events() <-chan Event
+	// Send gives the agent a message. now reports whether it reaches the running turn;
+	// otherwise the program reads it when that turn is over.
+	Send(ctx context.Context, text string) (now bool, err error)
+	// Finish lets the running turn end and then ends the program.
+	Finish(ctx context.Context) error
+	// Stop asks the program to end, and ends all its processes when it does not.
+	Stop(grace time.Duration)
+	// Wait returns once all processes are gone.
+	Wait() Result
+}
+
+// The kinds of events.
+const (
+	Text = "text"
+	// Tool is the start of a call and ToolResult its end, with the same Ref.
+	Tool       = "tool"
+	ToolResult = "result"
+	// Turn is the end of a turn. The program now waits for the next message.
+	Turn    = "turn"
+	Notice  = "status"
+	Problem = "error"
+)
+
+// Event is something that people see while it happens.
+type Event struct {
+	Kind string
+	Ref  string
+	// Title is short, such as the name of a tool and what it works on.
+	Title string
+	Body  string
+	At    time.Time
+	// Took is known at the end of a call.
+	Took time.Duration
+	// Failed marks a call or a turn that went wrong.
+	Failed bool
+}
+
+// Outcome is why a session ended.
+type Outcome string
+
+// The outcomes that the server knows, too.
+const (
+	Done      Outcome = "done"
+	Failed    Outcome = "failed"
+	SignedOut Outcome = "signed_out"
+	// Limit means that the account has nothing left for now.
+	Limit   Outcome = "limit"
+	Stopped Outcome = "stopped"
+)
+
+// Result is what a session came to.
+type Result struct {
+	Outcome Outcome
+	// Detail is one line for people.
+	Detail string
+	// Until is when the account can go on, if the program told that.
+	Until time.Time
+	// Usage has the sums of the whole session, by model.
+	Usage []Usage
+}
+
+// Usage has the same four numbers as internal/usage, which exclude each other.
+type Usage struct {
+	Model      string `json:"model"`
+	Helper     bool   `json:"helper"`
+	Input      int64  `json:"input"`
+	CacheWrite int64  `json:"cache_write"`
+	CacheRead  int64  `json:"cache_read"`
+	Output     int64  `json:"output"`
+}
