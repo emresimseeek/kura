@@ -47,6 +47,7 @@ type BuildReport struct {
 }
 
 type buildCopyState struct {
+	ProjectID string                    `json:"project_id,omitempty"`
 	Entries   map[string]repo.TreeEntry `json:"entries"`
 	SetupHash string                    `json:"setup_hash"`
 	RepoName  string                    `json:"repo_name,omitempty"`
@@ -97,19 +98,20 @@ type buildManager struct {
 	client *BuildWorkerClient
 	log    *slog.Logger
 
-	mu         sync.Mutex
-	ready      bool
-	diskUsed   int64
-	places     int
-	projectOrd map[string][]string // projectKey -> ordered issue IDs
-	waiting    []*buildQueueItem
-	running    map[string]*buildQueueItem
-	jobs       map[string]*buildJobReg
-	copyState  map[string]buildCopyState
-	reportBuf  []BuildReport
-	reportWake chan struct{}
-	seqCounter int64
-	wg         sync.WaitGroup
+	mu            sync.Mutex
+	ready         bool
+	diskUsed      int64
+	places        int
+	projectOrd    map[string][]string // projectKey -> ordered issue IDs
+	waiting       []*buildQueueItem
+	running       map[string]*buildQueueItem
+	jobs          map[string]*buildJobReg
+	copyState     map[string]buildCopyState
+	knownProjects map[string]string // workKey -> projectID, kept across dropCopyState
+	reportBuf     []BuildReport
+	reportWake    chan struct{}
+	seqCounter    int64
+	wg            sync.WaitGroup
 }
 
 func newBuildManager(r *Runner) *buildManager {
@@ -121,17 +123,23 @@ func newBuildManager(r *Runner) *buildManager {
 		sock = buildproto.DefaultWorkerSocket
 	}
 	bm := &buildManager{
-		r:          r,
-		client:     &BuildWorkerClient{Socket: sock},
-		log:        r.log,
-		places:     1,
-		projectOrd: map[string][]string{},
-		running:    map[string]*buildQueueItem{},
-		jobs:       map[string]*buildJobReg{},
-		copyState:  map[string]buildCopyState{},
-		reportWake: make(chan struct{}, 1),
+		r:             r,
+		client:        &BuildWorkerClient{Socket: sock},
+		log:           r.log,
+		places:        1,
+		projectOrd:    map[string][]string{},
+		running:       map[string]*buildQueueItem{},
+		jobs:          map[string]*buildJobReg{},
+		copyState:     map[string]buildCopyState{},
+		knownProjects: map[string]string{},
+		reportWake:    make(chan struct{}, 1),
 	}
 	bm.loadCopyStates()
+	for k, st := range bm.copyState {
+		if st.ProjectID != "" {
+			bm.knownProjects[k] = st.ProjectID
+		}
+	}
 	return bm
 }
 
@@ -168,37 +176,42 @@ func (m *buildManager) workerLimits() WorkerLimits {
 		BuildCopyHours:   eff.buildCopyHours(),
 		MinFreeGB:        eff.MinFreeGB,
 		HasBusyKeys:      true,
-		BusyKeys:         m.busyKeys(),
+		BusyCopies:       m.busyCopies(),
 	}
 }
 
-func (m *buildManager) busyKeys() []string {
+func (m *buildManager) busyCopies() []buildproto.BuildCopyRef {
 	if m == nil {
 		return nil
 	}
-	seen := map[string]bool{}
+	seen := map[buildproto.BuildCopyRef]bool{}
+	add := func(reg *buildJobReg) {
+		pid, wk := reg.job.Project.ID, reg.workKey
+		if buildproto.ValidateProjectID(pid) == nil && buildproto.ValidateWorkKey(wk) == nil {
+			seen[buildproto.BuildCopyRef{ProjectID: pid, WorkKey: wk}] = true
+		}
+	}
 	m.mu.Lock()
 	for _, it := range m.running {
-		if it.reg.workKey != "" {
-			seen[it.reg.workKey] = true
-		}
+		add(it.reg)
 	}
 	for _, it := range m.waiting {
-		if it.reg.workKey != "" {
-			seen[it.reg.workKey] = true
-		}
+		add(it.reg)
 	}
 	for _, reg := range m.jobs {
-		if reg.workKey != "" {
-			seen[reg.workKey] = true
-		}
+		add(reg)
 	}
 	m.mu.Unlock()
-	out := make([]string, 0, len(seen))
-	for k := range seen {
-		out = append(out, k)
+	out := make([]buildproto.BuildCopyRef, 0, len(seen))
+	for ref := range seen {
+		out = append(out, ref)
 	}
-	sort.Strings(out)
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].ProjectID != out[j].ProjectID {
+			return out[i].ProjectID < out[j].ProjectID
+		}
+		return out[i].WorkKey < out[j].WorkKey
+	})
 	return out
 }
 
@@ -266,26 +279,29 @@ func (m *buildManager) cleanNow(ctx context.Context, all bool) {
 		m.diskUsed = res.DiskUsed
 	}
 	m.mu.Unlock()
-	if len(res.RemovedKeys) > 0 {
-		m.markCopiesRemoved(res.RemovedKeys)
+	if len(res.RemovedCopies) > 0 {
+		m.markCopiesRemoved(res.RemovedCopies)
 	}
 }
 
-func (m *buildManager) markCopiesRemoved(keys []string) {
-	if m == nil || len(keys) == 0 {
+func (m *buildManager) markCopiesRemoved(refs []buildproto.BuildCopyRef) {
+	if m == nil || len(refs) == 0 {
 		return
 	}
 	type idxDrop struct{ repoName, workKey string }
 	var drops []idxDrop
 	m.mu.Lock()
 	changed := false
-	for _, k := range keys {
-		if st, ok := m.copyState[k]; ok {
+	for _, ref := range refs {
+		if st, ok := m.copyState[ref.WorkKey]; ok && (st.ProjectID == "" || st.ProjectID == ref.ProjectID) {
 			if st.RepoName != "" {
-				drops = append(drops, idxDrop{repoName: st.RepoName, workKey: k})
+				drops = append(drops, idxDrop{repoName: st.RepoName, workKey: ref.WorkKey})
 			}
-			delete(m.copyState, k)
+			delete(m.copyState, ref.WorkKey)
 			changed = true
+		}
+		if pid, ok := m.knownProjects[ref.WorkKey]; ok && (pid == "" || pid == ref.ProjectID) {
+			delete(m.knownProjects, ref.WorkKey)
 		}
 	}
 	if changed {
@@ -293,24 +309,8 @@ func (m *buildManager) markCopiesRemoved(keys []string) {
 	}
 	m.mu.Unlock()
 	if m.r != nil && m.r.repo != nil {
-		for _, k := range keys {
-			repoName := ""
-			for _, d := range drops {
-				if d.workKey == k {
-					repoName = d.repoName
-					break
-				}
-			}
-			if repoName == "" {
-				m.r.wtMu.Lock()
-				if rec, ok := m.r.worktrees[k]; ok {
-					repoName = rec.RepoName
-				}
-				m.r.wtMu.Unlock()
-			}
-			if repoName != "" {
-				m.r.repo.RemoveSnapshotIndex(repoName, k)
-			}
+		for _, d := range drops {
+			m.r.repo.RemoveSnapshotIndex(d.repoName, d.workKey)
 		}
 	}
 }
@@ -362,13 +362,26 @@ func (m *buildManager) removeWorkCopy(ctx context.Context, workKey string) {
 	if m == nil {
 		return
 	}
-	m.markCopiesRemoved([]string{workKey})
 	m.mu.Lock()
+	projectID := m.copyState[workKey].ProjectID
+	if projectID == "" {
+		projectID = m.knownProjects[workKey]
+	}
 	ready := m.ready
+	if projectID == "" {
+		if _, ok := m.copyState[workKey]; ok {
+			delete(m.copyState, workKey)
+			m.saveCopyStatesLocked()
+		}
+		delete(m.knownProjects, workKey)
+	}
 	m.mu.Unlock()
-	if ready {
-		if err := m.client.Remove(ctx, workKey); err != nil {
-			m.log.Warn("could not remove build copy", "work_key", workKey, "err", err)
+	if projectID != "" {
+		m.markCopiesRemoved([]buildproto.BuildCopyRef{{ProjectID: projectID, WorkKey: workKey}})
+	}
+	if ready && projectID != "" {
+		if err := m.client.Remove(ctx, projectID, workKey); err != nil {
+			m.log.Warn("could not remove build copy", "project_id", projectID, "work_key", workKey, "err", err)
 		}
 	}
 }
@@ -396,51 +409,56 @@ func (m *buildManager) reconcileCopies(ctx context.Context) {
 	}
 	m.r.wtMu.Unlock()
 
-	onWorker := make(map[string]bool, len(copies))
-	for _, k := range copies {
-		onWorker[k] = true
+	onWorker := make(map[buildproto.BuildCopyRef]bool, len(copies))
+	for _, ref := range copies {
+		onWorker[ref] = true
 	}
 
-	var toRemove []string
+	var toRemove []buildproto.BuildCopyRef
 	m.mu.Lock()
-	activeKeys := map[string]bool{}
+	activeRefs := map[buildproto.BuildCopyRef]bool{}
+	addActive := func(reg *buildJobReg) {
+		if reg.job.Project.ID != "" && reg.workKey != "" {
+			activeRefs[buildproto.BuildCopyRef{ProjectID: reg.job.Project.ID, WorkKey: reg.workKey}] = true
+		}
+	}
 	for _, it := range m.running {
-		activeKeys[it.reg.workKey] = true
+		addActive(it.reg)
 	}
 	for _, it := range m.waiting {
-		activeKeys[it.reg.workKey] = true
+		addActive(it.reg)
 	}
 	for _, reg := range m.jobs {
-		if reg.workKey != "" {
-			activeKeys[reg.workKey] = true
-		}
+		addActive(reg)
 	}
-	changed := false
-	var droppedKeys []string
-	for _, k := range copies {
-		if existing[k] || activeKeys[k] {
+	var dropped []buildproto.BuildCopyRef
+	for _, ref := range copies {
+		knownPID := m.copyState[ref.WorkKey].ProjectID
+		if knownPID == "" {
+			knownPID = m.knownProjects[ref.WorkKey]
+		}
+		if activeRefs[ref] || (existing[ref.WorkKey] && (knownPID == "" || knownPID == ref.ProjectID)) {
 			continue
 		}
-		toRemove = append(toRemove, k)
-		if _, ok := m.copyState[k]; ok {
-			droppedKeys = append(droppedKeys, k)
-			changed = true
+		toRemove = append(toRemove, ref)
+		if st, ok := m.copyState[ref.WorkKey]; ok && (st.ProjectID == "" || st.ProjectID == ref.ProjectID) {
+			dropped = append(dropped, ref)
 		}
 	}
-	for k := range m.copyState {
-		if !activeKeys[k] && (!onWorker[k] || !existing[k]) {
-			droppedKeys = append(droppedKeys, k)
-			changed = true
+	for k, st := range m.copyState {
+		ref := buildproto.BuildCopyRef{ProjectID: st.ProjectID, WorkKey: k}
+		if !activeRefs[ref] && (!onWorker[ref] || !existing[k]) {
+			dropped = append(dropped, ref)
 		}
 	}
 	m.mu.Unlock()
-	if changed {
-		m.markCopiesRemoved(droppedKeys)
+	if len(dropped) > 0 {
+		m.markCopiesRemoved(dropped)
 	}
 
-	for _, k := range toRemove {
-		if err := m.client.Remove(ctx, k); err != nil {
-			m.log.Warn("could not remove orphaned build copy", "work_key", k, "err", err)
+	for _, ref := range toRemove {
+		if err := m.client.Remove(ctx, ref.ProjectID, ref.WorkKey); err != nil {
+			m.log.Warn("could not remove orphaned build copy", "project_id", ref.ProjectID, "work_key", ref.WorkKey, "err", err)
 		}
 	}
 }
@@ -520,6 +538,9 @@ func (m *buildManager) cancelAll() {
 func (m *buildManager) registerJob(job Job, workKey, jobDir string, pauseCB func(delta time.Duration)) (*buildJobReg, error) {
 	if m == nil || !m.isReady() || !job.Project.Build || job.Repo == nil || job.Reason == "review" {
 		return nil, nil
+	}
+	if err := buildproto.ValidateProjectID(job.Project.ID); err != nil {
+		return nil, err
 	}
 	tokBytes := make([]byte, 32)
 	if _, err := rand.Read(tokBytes); err != nil {
@@ -1112,6 +1133,10 @@ func (m *buildManager) dropCopyState(workKey string) {
 }
 
 func (m *buildManager) execOnWorker(it *buildQueueItem) buildproto.JobRPCResponse {
+	projectID := it.reg.job.Project.ID
+	if err := buildproto.ValidateProjectID(projectID); err != nil {
+		return m.finishItem(it, "failed", nil, 0, false, err.Error(), nil, nil)
+	}
 	workKey := it.reg.workKey
 	repoName := it.reg.job.Repo.Name
 
@@ -1119,6 +1144,7 @@ func (m *buildManager) execOnWorker(it *buildQueueItem) buildproto.JobRPCRespons
 	m.mu.Lock()
 	it.cancelFn = cancel
 	alreadyCanceled := it.canceled
+	m.knownProjects[workKey] = projectID
 	m.mu.Unlock()
 	defer func() {
 		cancel()
@@ -1142,6 +1168,11 @@ func (m *buildManager) execOnWorker(it *buildQueueItem) buildproto.JobRPCRespons
 	m.mu.Lock()
 	prev, hasPrev := m.copyState[workKey]
 	m.mu.Unlock()
+	// A copy cached under a different project ID cannot be reused for deltas.
+	if hasPrev && prev.ProjectID != projectID {
+		prev = buildCopyState{}
+		hasPrev = false
+	}
 
 	setupCmd := it.reg.job.Project.BuildSetup
 	setupHash := repo.ComputeSetupHash(setupCmd, entries)
@@ -1177,6 +1208,7 @@ func (m *buildManager) execOnWorker(it *buildQueueItem) buildproto.JobRPCRespons
 	limits := m.workerLimits()
 	wRes, err := m.client.RunBuild(runCtx, m.r.repo, workerRunParams{
 		ID:         it.id,
+		ProjectID:  projectID,
 		WorkKey:    workKey,
 		RepoName:   repoName,
 		Command:    it.command,
@@ -1200,6 +1232,7 @@ func (m *buildManager) execOnWorker(it *buildQueueItem) buildproto.JobRPCRespons
 		runSetup = setupCmd != ""
 		wRes, err = m.client.RunBuild(runCtx, m.r.repo, workerRunParams{
 			ID:         it.id,
+			ProjectID:  projectID,
 			WorkKey:    workKey,
 			RepoName:   repoName,
 			Command:    it.command,
@@ -1265,7 +1298,7 @@ func (m *buildManager) execOnWorker(it *buildQueueItem) buildproto.JobRPCRespons
 			savedHash = setupHash
 		}
 		m.mu.Lock()
-		m.copyState[workKey] = buildCopyState{Entries: nextEntries, SetupHash: savedHash, RepoName: repoName}
+		m.copyState[workKey] = buildCopyState{ProjectID: projectID, Entries: nextEntries, SetupHash: savedHash, RepoName: repoName}
 		m.saveCopyStatesLocked()
 		m.mu.Unlock()
 	}
