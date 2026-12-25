@@ -393,6 +393,8 @@ func TestRunnerLifecycleAccessAndReassign(t *testing.T) {
 		}
 
 		// Undo of unassign after stop re-stops the agent and cancels any new job.
+		// Undo compares events.created_at (wall clock) against s.clock().
+		e.clock = time.Now
 		is2 := e.issue("Undo stop", IssueInput{AssigneeID: &f.bot.UserID})
 		must(e.StopAgent(ctx, e.owner, is2.ID))(t)
 		undoCtx := WithAction(ctx)
@@ -995,6 +997,9 @@ func TestRunnerOwnKeyChangesNeverEndJob(t *testing.T) {
 		ctx := t.Context()
 		f := e.runnerSetup("Box", worksForOwner)
 		must(e.UpdateRunner(ctx, e.owner, f.runner.ID, RunnerInput{MaxJobs: ptr(int64(8))}))(t)
+		must(e.SetAgentSetup(ctx, e.owner, f.bot.UserID, AgentSetupInput{
+			RunnerID: &f.runner.ID, Program: "codex", WorksFor: worksForOwner, AtOnce: 6, MaxMinutes: 60, Enabled: true,
+		}))(t)
 		doneID := e.p.status("Done")
 		mia := e.join("Mia Reviewer", "member")
 		reviewer := e.agent(e.owner, "ReviewerBot")
@@ -1052,7 +1057,13 @@ func TestRunnerOwnKeyChangesNeverEndJob(t *testing.T) {
 		// Handed-out job resolved with its own key stays active and confirms to running.
 		k2Actor := must(e.KeyActor(ctx, rj2.Key, "mcp", ""))(t)
 		must(e.UpdateIssue(ctx, k2Actor, is2.ID, IssueInput{StatusID: &doneID}))(t)
-		pConf := f.poll("inst-A", []RunnerRunningRef{{Job: rj2.ID, Attempt: 1}}, 0)
+		pConf := f.poll("inst-A", []RunnerRunningRef{
+			{Job: rj2.ID, Attempt: 1},
+			{Job: rj3.ID, Attempt: 1},
+			{Job: rj4.ID, Attempt: 1},
+			{Job: rj5.ID, Attempt: 1},
+			{Job: rj6.ID, Attempt: 1},
+		}, 0)
 		if len(pConf.Stop) != 0 {
 			t.Fatalf("expected handed job resolved by own key to confirm, got stop=%+v", pConf.Stop)
 		}
