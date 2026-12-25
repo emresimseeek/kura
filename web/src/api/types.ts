@@ -489,6 +489,8 @@ export interface Project {
   agents_build: boolean;
   /** How far agents may reach the internet: off, read (search, page fetch, MCP docs), or open (also shell). */
   agents_internet: "off" | "read" | "open";
+  /** Where bugs and unrelated issues created by an agent job land: backlog or todo. */
+  agents_found: "backlog" | "todo";
   /** Max automatic CI and conflict wake attempts per issue. */
   agents_ci_attempts?: number;
   /** Monthly counted token budget across all agents (fresh input, cache writes, output). 0 is unlimited. */

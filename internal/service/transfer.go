@@ -2922,7 +2922,7 @@ func (s *Service) importRow(ctx context.Context, a Actor, projectID string, t cs
 		if err := planHolds(ctx, q, a, nil, is); err != nil {
 			return err
 		}
-		if err := insertIssue(ctx, q, acc.Project, &is); err != nil {
+		if err := insertIssue(ctx, q, a, acc.Project, &is); err != nil {
 			return err
 		}
 		if _, err := s.setIssueParts(ctx, q, acc.Project, is, in, true); err != nil {

@@ -1852,6 +1852,9 @@ func (s *Service) pollStep(ctx context.Context, ra RunnerActor, seq int64, repla
 				CASE WHEN j.reason IN ('message', 'answered') OR j.talk_id IS NOT NULL
 					OR EXISTS (SELECT 1 FROM agent_job_inputs inp WHERE inp.job_id = j.id AND inp.delivered_at IS NULL AND inp.kind IN ('message', 'answered'))
 					THEN 0 ELSE 1 END,
+				CASE WHEN j.reason = 'found'
+					AND NOT EXISTS (SELECT 1 FROM agent_job_inputs inp WHERE inp.job_id = j.id AND inp.delivered_at IS NULL AND inp.kind IN ('message', 'answered'))
+					THEN 1 ELSE 0 END,
 				CASE WHEN j.attempt > 0 OR j.reason IN ('resume', 'limit') OR j.handed_at IS NOT NULL
 					OR (j.issue_id IS NOT NULL AND EXISTS (SELECT 1 FROM agent_runs r WHERE r.issue_id = j.issue_id AND r.agent_id = j.agent_id AND r.ended_at IS NULL))
 					OR (j.issue_id IS NOT NULL AND EXISTS (SELECT 1 FROM agent_sessions ss WHERE ss.agent_id = j.agent_id AND ss.issue_id = j.issue_id AND ss.program = j.program))
@@ -2881,12 +2884,14 @@ func (s *Service) notifyFailedSubIssue(ctx context.Context, q *store.Q, j AgentJ
 }
 
 // followUpJob turns undelivered inputs left on a completed job into the next queued job.
+// If no inputs wait but the issue still has an open blocker and remains assigned to this agent,
+// it queues a resume job waiting on the blocker so work resumes once the blocker is done.
 func (s *Service) followUpJob(ctx context.Context, q *store.Q, ra RunnerActor, ended AgentJob, now int64) error {
 	var inputs []struct {
 		ID   string `db:"id"`
 		Kind string `db:"kind"`
 	}
-	if err := q.Select(ctx, &inputs, `SELECT id, kind FROM agent_job_inputs WHERE job_id = ? AND delivered_at IS NULL ORDER BY id`, ended.ID); err != nil || len(inputs) == 0 {
+	if err := q.Select(ctx, &inputs, `SELECT id, kind FROM agent_job_inputs WHERE job_id = ? AND delivered_at IS NULL ORDER BY id`, ended.ID); err != nil {
 		return err
 	}
 	if ended.AgentID == nil {
@@ -2894,9 +2899,34 @@ func (s *Service) followUpJob(ctx context.Context, q *store.Q, ra RunnerActor, e
 	}
 	// The job has ended; check access as non-active so resolved issues do not spawn follow-up jobs.
 	ended.State, ended.HandedAt = jobDone, nil
-	allowed, setup, _, _, _, err := s.jobAccessOK(ctx, q, ra.RunnerID, ra.UserID, ended)
+	allowed, setup, is, _, _, err := s.jobAccessOK(ctx, q, ra.RunnerID, ra.UserID, ended)
 	if err != nil || !allowed {
 		return err
+	}
+	if len(inputs) == 0 {
+		if ended.IssueID == nil || ended.TalkID != nil || is.AssigneeID == nil {
+			return nil
+		}
+		same, err := sameAgent(ctx, q, *is.AssigneeID, *ended.AgentID)
+		if err != nil || !same {
+			return err
+		}
+		nextID := store.NewID()
+		waitDetail, err := jobWaitReasonFor(ctx, q, nextID, *ended.IssueID, "")
+		if err != nil || waitDetail != waitBlocker {
+			return err
+		}
+		if err := q.Insert(ctx, "agent_jobs", "id, agent_id, issue_id, talk_id, project_id, runner_id, program, reason, state, attempt, detail, repo_id, branch, merge_default, created_at",
+			nextID, *ended.AgentID, ended.IssueID, nil, ended.ProjectID, setup.RunnerID, setup.Program, "resume", jobQueued, 0, waitDetail, ended.RepoID, ended.Branch, false, now); err != nil {
+			if store.Conflict(err) {
+				return nil
+			}
+			return err
+		}
+		if err := s.setIssueJobState(ctx, q, *ended.IssueID, agentQueued, agentWorking); err != nil {
+			return err
+		}
+		return s.publishJobTarget(ctx, q, nextID, ended.IssueID, nil, ended.ProjectID, "job.changed", nil)
 	}
 	reason := inputs[0].Kind
 	mergeDefault := false

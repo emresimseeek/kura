@@ -277,6 +277,9 @@ func (s *Service) CreateIssuePlan(ctx context.Context, a Actor, projectID string
 				return err
 			}
 		}
+		if err := reserveJobIssues(ctx, q, a, 1+len(in.Plan)); err != nil {
+			return err
+		}
 		out, err = s.createPlan(ctx, q, a, acc, hash, in)
 		return err
 	})
@@ -443,7 +446,7 @@ func (s *Service) eachInput(ctx context.Context, q *store.Q, a Actor, acc projec
 	if err != nil {
 		return err
 	}
-	if err := insertIssue(ctx, q, acc.Project, &plain); err != nil {
+	if err := insertIssue(ctx, q, a, acc.Project, &plain); err != nil {
 		return err
 	}
 	alone := []IssueInput{{Title: in.Title}, {Description: in.Description}, {Priority: in.Priority}, {Estimate: in.Estimate},

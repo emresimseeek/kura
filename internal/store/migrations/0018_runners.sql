@@ -360,3 +360,9 @@ CREATE TABLE agent_mcp_servers (
   UNIQUE (owner_id, name)
 );
 CREATE INDEX agent_mcp_servers_owner ON agent_mcp_servers (owner_id);
+
+-- Handling of issues discovered by agents during a job (KUR-138 part 2).
+ALTER TABLE projects ADD COLUMN agents_found TEXT NOT NULL DEFAULT 'backlog' CHECK (agents_found IN ('backlog', 'todo'));
+ALTER TABLE agent_jobs ADD COLUMN issues_created BIGINT NOT NULL DEFAULT 0 CHECK (issues_created >= 0);
+ALTER TABLE issues ADD COLUMN created_by_job_id TEXT REFERENCES agent_jobs (id) ON DELETE SET NULL;
+CREATE INDEX issues_created_by_job ON issues (created_by_job_id) WHERE created_by_job_id IS NOT NULL;

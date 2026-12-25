@@ -44,8 +44,9 @@ type Issue struct {
 	AgentSeenAt   *int64  `db:"agent_seen_at" json:"agent_seen_at" doc:"The last sign of life of the agent that has the issue. null is unknown"`
 	// ClaimedAt and ClaimedKeyID say since when an agent has the issue and with
 	// which key, which can be gone.
-	ClaimedAt    *int64  `db:"claimed_at" json:"-"`
-	ClaimedKeyID *string `db:"claimed_key_id" json:"-"`
+	ClaimedAt      *int64  `db:"claimed_at" json:"-"`
+	ClaimedKeyID   *string `db:"claimed_key_id" json:"-"`
+	CreatedByJobID *string `db:"created_by_job_id" json:"-"`
 	Rank         string  `db:"rank" json:"rank"`
 	Revision     int64   `db:"revision" json:"revision"`
 	ResolvedAt   *int64  `db:"resolved_at" json:"resolved_at"`
@@ -159,7 +160,7 @@ func (is Issue) shown() Issue {
 }
 
 const issueColumns = `i.id, i.project_id, i.number, p.key || '-' || i.number AS key, i.type_id, ` + parentColumn + ` AS parent_id, i.status_id, i.sprint_id, i.repo_id, i.title,
-	i.priority, i.assignee_id, i.reporter_id, i.estimate, i.start_date, i.due_date, i.recurrence, i.recurrence_day, i.agent_state, i.agent_state_at, i.agent_seen_at, i.claimed_at, i.claimed_key_id,
+	i.priority, i.assignee_id, i.reporter_id, i.estimate, i.start_date, i.due_date, i.recurrence, i.recurrence_day, i.agent_state, i.agent_state_at, i.agent_seen_at, i.claimed_at, i.claimed_key_id, i.created_by_job_id,
 	EXISTS (SELECT 1 FROM statuses w WHERE w.id = i.status_id AND w.waits_for_person) AS status_waits,
 	CASE WHEN i.agent_state = 'waiting' THEN (SELECT x.kind FROM questions x WHERE x.issue_id = i.id AND x.state = 'open') END AS open_question, i.rank, i.revision,
 	i.resolved_at, i.archived_at, i.deleted_at, i.created_at, i.updated_at, i.checklist_total, i.checklist_done, i.standard_missing,
@@ -1670,9 +1671,10 @@ func issueChanges(p Project, before, after Issue) []Event {
 }
 
 // insertIssue numbers, ranks and stores a new issue.
-func insertIssue(ctx context.Context, q *store.Q, p Project, is *Issue) error {
+func insertIssue(ctx context.Context, q *store.Q, a Actor, p Project, is *Issue) error {
 	now := store.Now()
 	is.ID, is.ProjectID, is.Revision, is.CreatedAt, is.UpdatedAt = firstNonEmpty(is.ID, store.NewID()), p.ID, 1, now, now
+	is.CreatedByJobID = optional(a.JobID)
 	err := q.Get(ctx, &is.Number, `UPDATE projects SET next_issue_number = next_issue_number + 1 WHERE id = ? RETURNING next_issue_number - 1`, p.ID)
 	if err != nil {
 		return err
@@ -1683,9 +1685,9 @@ func insertIssue(ctx context.Context, q *store.Q, p Project, is *Issue) error {
 	}
 	is.ChecklistTotal, is.ChecklistDone = refs.Checklist(is.Description)
 	return q.Insert(ctx, "issues", `id, project_id, number, type_id, parent_id, status_id, sprint_id, repo_id, title, description, priority, assignee_id, reporter_id,
-		estimate, start_date, due_date, recurrence, recurrence_day, rank, revision, resolved_at, archived_at, created_at, updated_at, checklist_total, checklist_done`,
+		estimate, start_date, due_date, recurrence, recurrence_day, rank, revision, resolved_at, archived_at, created_at, updated_at, checklist_total, checklist_done, created_by_job_id`,
 		is.ID, is.ProjectID, is.Number, is.TypeID, is.ParentID, is.StatusID, is.SprintID, is.RepoID, is.Title, is.Description, is.Priority, is.AssigneeID, is.ReporterID,
-		is.Estimate, is.StartDate, is.DueDate, is.Recurrence, is.RecurrenceDay, is.Rank, is.Revision, is.ResolvedAt, is.ArchivedAt, now, now, is.ChecklistTotal, is.ChecklistDone)
+		is.Estimate, is.StartDate, is.DueDate, is.Recurrence, is.RecurrenceDay, is.Rank, is.Revision, is.ResolvedAt, is.ArchivedAt, now, now, is.ChecklistTotal, is.ChecklistDone, is.CreatedByJobID)
 }
 
 func indexIssue(ctx context.Context, q *store.Q, p Project, is Issue) error {
@@ -1711,6 +1713,9 @@ func (s *Service) CreateIssue(ctx context.Context, a Actor, projectID string, in
 		if err := q.Share(ctx, "workspaces", acc.Project.WorkspaceID); err != nil {
 			return err
 		}
+		if err := reserveJobIssues(ctx, q, a, 1); err != nil {
+			return err
+		}
 		is, err := s.newIssue(ctx, q, a, acc, in)
 		id = is.ID
 		return err
@@ -1730,7 +1735,17 @@ func (s *Service) newIssue(ctx context.Context, q *store.Q, a Actor, acc project
 	if err != nil {
 		return is, err
 	}
+	if in.StatusID == nil {
+		if bid, bErr := s.foundBacklogStatus(ctx, q, a, acc.Project, deref(in.ParentID)); bErr != nil {
+			return is, bErr
+		} else if bid != "" {
+			is.StatusID = bid
+		}
+	}
 	if err := s.editIssue(ctx, q, a, acc, &is, in, true); err != nil {
+		return is, err
+	}
+	if err := checkFoundIssueChange(ctx, q, a, acc.Project, Issue{}, is, true); err != nil {
 		return is, err
 	}
 	return is, s.addIssue(ctx, q, a, acc.Project, &is, in)
@@ -1760,7 +1775,7 @@ func (s *Service) addIssue(ctx context.Context, q *store.Q, a Actor, p Project, 
 	if err := planHolds(ctx, q, a, nil, *is); err != nil {
 		return err
 	}
-	if err := insertIssue(ctx, q, p, is); err != nil {
+	if err := insertIssue(ctx, q, a, p, is); err != nil {
 		return err
 	}
 	if _, err := s.setIssueParts(ctx, q, p, *is, in, true); err != nil {
@@ -1818,8 +1833,46 @@ func (s *Service) addIssue(ctx context.Context, q *store.Q, a Actor, p Project, 
 			}
 		}
 	}
+	var foundAgentID string
+	if a.JobID != "" && p.AgentsFound == foundTodo && is.ResolvedAt == nil && is.ArchivedAt == nil {
+		jc, ok, jcErr := loadActorJobContext(ctx, q, a.JobID)
+		if jcErr != nil {
+			return jcErr
+		}
+		if ok && jc.IssueID != nil && jc.AgentID != nil {
+			sub, subErr := isParentChainTo(ctx, q, deref(is.ParentID), *jc.IssueID)
+			if subErr != nil {
+				return subErr
+			}
+			if !sub && len(is.StandardMissing) == 0 {
+				cat, catErr := statusCategory(ctx, q, is.StatusID)
+				if catErr != nil {
+					return catErr
+				}
+				if cat != "backlog" {
+					if is.AssigneeID == nil {
+						is.AssigneeID = jc.AgentID
+						if err := q.Exec(ctx, `UPDATE issues SET assignee_id = ? WHERE id = ?`, is.AssigneeID, is.ID); err != nil {
+							return err
+						}
+					}
+					if same, sameErr := sameAgent(ctx, q, deref(is.AssigneeID), *jc.AgentID); sameErr != nil {
+						return sameErr
+					} else if same {
+						foundAgentID = *jc.AgentID
+					}
+				}
+			}
+		}
+	}
 	if err := s.record(ctx, q, a, events...); err != nil {
 		return err
+	}
+	if foundAgentID != "" {
+		if err := s.setAgentState(ctx, q, a, is, agentQueued); err != nil {
+			return err
+		}
+		return s.queueFoundJob(ctx, q, p, *is, foundAgentID)
 	}
 	return s.assignAgent(ctx, q, a, p, is)
 }
@@ -1878,6 +1931,9 @@ func (s *Service) issueToChange(ctx context.Context, q *store.Q, a Actor, ref st
 func (s *Service) changeIssue(ctx context.Context, q *store.Q, a Actor, acc projectAccess, is *Issue, in IssueInput) error {
 	p, before := acc.Project, *is
 	if err := s.editIssue(ctx, q, a, acc, is, in, false); err != nil {
+		return err
+	}
+	if err := checkFoundIssueChange(ctx, q, a, p, before, *is, false); err != nil {
 		return err
 	}
 	if is.StatusID != before.StatusID || deref(is.AssigneeID) != deref(before.AssigneeID) {
@@ -2222,7 +2278,7 @@ func (s *Service) copyIssue(ctx context.Context, q *store.Q, a Actor, p Project,
 		f.ID, f.IssueID, f.CreatedAt = store.NewID(), &is.ID, store.Now()
 		is.Description = strings.ReplaceAll(is.Description, filesPath+old, filesPath+f.ID)
 	}
-	if err := insertIssue(ctx, q, p, is); err != nil {
+	if err := insertIssue(ctx, q, a, p, is); err != nil {
 		return err
 	}
 	if outside, err := fromOutside(ctx, q, from); err != nil {
