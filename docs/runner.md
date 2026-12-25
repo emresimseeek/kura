@@ -226,6 +226,7 @@ Alternatively, skip copying `runner.json`, delete the old runner in Kura, and pa
 - All external MCP server keys are added to the job redactor and cleared when the job exits. They never appear in logs, steps, error details, or process arguments.
 - Servers that fail URL validation (`https` only, no userinfo, no private/local addresses) are skipped with a status step line before starting the program.
 - External MCP servers are passed per job from the runner owner's settings (`/me/mcp-servers`), and keys are sent only to that owner's runner.
+- While running a job, the agent's temporary Kura key may read and write in that one project only: no other project, no delete, no settings, and no members. It can create at most 10 issues per job (including sub-issues and `plan` entries). See [agents.md](agents.md#what-an-agent-may-do-in-kura-during-a-job) for `agents_found` and blocked-job resume behavior.
 - `rights: local` commits locally without pushing or opening a pull request. `rights: full` currently behaves like `pull_request` on the runner so no git push token enters an agent process environment.
 - Offline step spools are bounded (4 MiB / 2,000 steps per job). Permanent 4xx refusals (except 401, 403, 408, 409, and 429) are not retried unchanged.
 - Streaming text chunks are joined and secrets are scrubbed across chunk boundaries using a trailing holdback window.
