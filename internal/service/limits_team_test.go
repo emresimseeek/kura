@@ -780,6 +780,22 @@ func TestTeamNodeHasSetupAndFirstSaveEnabled(t *testing.T) {
 	})
 }
 
+func TestLongStepTitleIsCut(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		f := e.runnerSetup("LongTitleBox", worksForOwner)
+		must(e.PostTalkMessage(ctx, e.owner, e.p.ID, f.bot.UserID, "Hello"))(t)
+		job := f.poll("i-title", nil, 1).Jobs[0]
+		e.ok(e.RunnerSteps(ctx, f.ra, job.ID, RunnerStepsInput{Attempt: job.Attempt, Steps: []RunnerStepInput{
+			{Seq: 1, Kind: "tool", Title: "Bash: " + strings.Repeat("é", 230)},
+		}}))
+		steps := must(e.JobSteps(ctx, e.owner, job.ID, 0))(t)
+		if len(steps) != 1 || len([]rune(steps[0].Title)) != 200 || !strings.HasPrefix(steps[0].Title, "Bash: é") {
+			t.Fatalf("a long title must be cut, not dropped: %+v", steps)
+		}
+	})
+}
+
 func TestTalkMessagesEmptyAndNotFound(t *testing.T) {
 	each(t, func(t *testing.T, e *env) {
 		ctx := t.Context()

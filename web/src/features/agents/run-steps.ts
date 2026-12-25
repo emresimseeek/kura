@@ -294,6 +294,11 @@ function pickUsefulInputValue(parsed: unknown, rawBody: string, titleTarget: str
   return titleTarget.trim();
 }
 
+/** Tools of Kura itself and those that the runner gives to an agent. */
+function isOwnServer(server: string): boolean {
+  return server === "kura" || server === "runner";
+}
+
 function parseToolTitle(rawTitle: string): {
   server: string;
   name: string;
@@ -310,7 +315,7 @@ function parseToolTitle(rawTitle: string): {
     const right = trimmed.slice(colonSpace + 2).trim();
     // Codex emits MCP tools as "server: tool_name".
     if (/^[a-z0-9-]+$/.test(left) && /^[a-zA-Z0-9_-]+$/.test(right)) {
-      return { server: left, name: right, titleTarget: "", isKura: left === "kura" };
+      return { server: left, name: right, titleTarget: "", isKura: isOwnServer(left) };
     }
     head = left;
     titleTarget = right;
@@ -319,7 +324,7 @@ function parseToolTitle(rawTitle: string): {
     const idx = trimmed.indexOf(":");
     const server = trimmed.slice(0, idx);
     const name = trimmed.slice(idx + 1);
-    return { server, name, titleTarget: "", isKura: server === "kura" };
+    return { server, name, titleTarget: "", isKura: isOwnServer(server) };
   }
 
   const mcpMatch = /^mcp__([^_]+(?:_[^_]+)*?)__(.+)$/.exec(head);
@@ -328,7 +333,7 @@ function parseToolTitle(rawTitle: string): {
       server: mcpMatch[1],
       name: mcpMatch[2],
       titleTarget,
-      isKura: mcpMatch[1] === "kura",
+      isKura: isOwnServer(mcpMatch[1]),
     };
   }
 

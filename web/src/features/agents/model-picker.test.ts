@@ -31,6 +31,8 @@ function makeNode(overrides: Partial<TeamNode> = {}): TeamNode {
     effective_effort: "high",
     effective_instructions: "",
     has_setup: false,
+    has_runner: false,
+    tokens_today: 0,
     setup_enabled: false,
     ...overrides,
   };

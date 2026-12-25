@@ -3045,8 +3045,8 @@ func (s *Service) RunnerSteps(ctx context.Context, ra RunnerActor, jobID string,
 		if !oneOf(st.Kind, "text", "tool", "result", "message", "status", "error") {
 			return invalid("Unknown step kind")
 		}
-		title, _ := line("Title", st.Title, 0, 200)
-		title = cutRunes(title, 200)
+		// Cut first: a title that is too long would be refused and end up empty.
+		title, _ := line("Title", cutRunes(st.Title, 200), 0, 200)
 		at := st.At
 		if at == 0 {
 			at = now

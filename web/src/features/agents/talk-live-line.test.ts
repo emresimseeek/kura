@@ -64,6 +64,7 @@ function makeNode(overrides: Partial<TeamNode> = {}): TeamNode {
     effective_model: "opus",
     effective_effort: "high",
     effective_instructions: "",
+    has_setup: true,
     setup_enabled: true,
     has_runner: true,
     tokens_today: 0,
