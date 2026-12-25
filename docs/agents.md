@@ -203,6 +203,9 @@ change came through MCP.
 - `list_tasks` can look for what needs attention: `incomplete`, `no_due_date`,
   `no_start_date`, or a range with `due_from`, `due_to`, `start_from` and `start_to`. With `created_from`, `finished_from`,
   `finished_to` and `reporter` it says what is new, what was finished and what somebody asked for.
+  List fields (`status`, `category`, `type`, `priority`, `assignee`, `reporter`, `label`, `sprint`, `release`, `parent`, `agent_state`)
+  take a single string or an array, and a leading `!` on the first value excludes the listed ones.
+  `custom_fields` (with `project`) matches by field name or ID: a value, an array (`!` excludes), `null` for empty, or `{from, to, empty}`.
   `filter` starts from a filter that somebody saved in the web app.
 - `search` gives the sentence that matched as `passage`, with the words in `**`. An asterisk of the text itself has
   a backslash. Often that is enough

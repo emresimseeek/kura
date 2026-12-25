@@ -3,11 +3,13 @@ package mcp
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"maps"
 	"net/http"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/emresimseeek/kura/internal/service"
@@ -585,39 +587,95 @@ func (c *call) set(ctx context.Context, ref TaskRef, f taskFields) (any, error) 
 	})
 }
 
+// terms accepts a single string or a list of strings, matching IssueFilter's multi-value fields.
+type terms []string
+
+func (t *terms) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		*t = nil
+		return nil
+	}
+	var one string
+	if err := json.Unmarshal(data, &one); err == nil {
+		if one == "" {
+			*t = nil
+		} else {
+			*t = terms{one}
+		}
+		return nil
+	}
+	var many []string
+	if err := json.Unmarshal(data, &many); err != nil {
+		return errors.New("expected a string or an array of strings")
+	}
+	*t = many
+	return nil
+}
+
 type listTasks struct {
-	Workspace string `json:"workspace,omitempty" jsonschema:"if there are several and no project"`
-	Project   string `json:"project,omitempty" jsonschema:"key, name or ID"`
-	Filter    string `json:"filter,omitempty" jsonschema:"saved filter to start from, name or ID; what you give here replaces its values"`
-	Query     string `json:"query,omitempty" jsonschema:"words from the title or description, or a key"`
-	Status    string `json:"status,omitempty" jsonschema:"name or ID"`
-	Category  string `json:"category,omitempty" jsonschema:"backlog, todo, in_progress or done"`
-	Type      string `json:"type,omitempty" jsonschema:"name or ID"`
-	Priority  string `json:"priority,omitempty" jsonschema:"none, low, medium, high or urgent"`
-	Assignee  string `json:"assignee,omitempty" jsonschema:"name, email, ID, me or none"`
-	Reporter  string `json:"reporter,omitempty" jsonschema:"as assignee"`
-	Label     string `json:"label,omitempty" jsonschema:"name or ID"`
-	Sprint    string `json:"sprint,omitempty" jsonschema:"active, none, or with a project a name or ID"`
-	Release   string `json:"release,omitempty" jsonschema:"none, or with a project a name or ID"`
-	Parent    string `json:"parent,omitempty" jsonschema:"key or ID of the epic or task above, or none"`
-	DueFrom   string `json:"due_from,omitempty" jsonschema:"YYYY-MM-DD"`
-	DueTo     string `json:"due_to,omitempty"`
-	NoDue     bool   `json:"no_due_date,omitempty"`
-	StartFrom string `json:"start_from,omitempty"`
-	StartTo   string `json:"start_to,omitempty"`
-	NoStart   bool   `json:"no_start_date,omitempty"`
-	Created   string `json:"created_from,omitempty" jsonschema:"YYYY-MM-DD"`
-	DoneFrom  string `json:"finished_from,omitempty"`
-	DoneTo    string `json:"finished_to,omitempty"`
-	Updated   string `json:"updated_since,omitempty" jsonschema:"time such as 2026-01-31T14:00:00Z"`
-	Missing   bool   `json:"incomplete,omitempty" jsonschema:"only tasks that lack what their project asks for"`
-	Ready     bool   `json:"ready,omitempty" jsonschema:"only what claim_task can take: planned, complete, not blocked, nobody on it"`
-	Blocked   bool   `json:"blocked,omitempty" jsonschema:"only what an open task blocks"`
-	Archived  bool   `json:"archived,omitempty" jsonschema:"only archived tasks"`
-	Sort      string `json:"sort,omitempty" jsonschema:"rank, created, updated, due, priority, title or number"`
-	Order     string `json:"order,omitempty" jsonschema:"asc or desc"`
-	Limit     int    `json:"limit,omitempty" jsonschema:"default 50, at most 200"`
-	Offset    int    `json:"offset,omitempty"`
+	Workspace  string         `json:"workspace,omitempty" jsonschema:"if there are several and no project"`
+	Project    string         `json:"project,omitempty" jsonschema:"key, name or ID"`
+	Filter     string         `json:"filter,omitempty" jsonschema:"saved filter name/ID; values here replace its own"`
+	Query      string         `json:"query,omitempty" jsonschema:"words from title/description, or a key"`
+	Status     terms          `json:"status,omitempty" jsonschema:"name or ID"`
+	Category   terms          `json:"category,omitempty" jsonschema:"backlog, todo, in_progress, done"`
+	Type       terms          `json:"type,omitempty" jsonschema:"name or ID"`
+	Priority   terms          `json:"priority,omitempty" jsonschema:"none, low, medium, high, urgent"`
+	Assignee   terms          `json:"assignee,omitempty" jsonschema:"name, email, ID, me, none"`
+	Reporter   terms          `json:"reporter,omitempty" jsonschema:"as assignee"`
+	Label      terms          `json:"label,omitempty" jsonschema:"name or ID"`
+	Sprint     terms          `json:"sprint,omitempty" jsonschema:"active, none, or name/ID (needs project)"`
+	Release    terms          `json:"release,omitempty" jsonschema:"none, or name/ID (needs project)"`
+	Parent     terms          `json:"parent,omitempty" jsonschema:"key/ID or none"`
+	AgentState terms          `json:"agent_state,omitempty" jsonschema:"needs_approval, queued, working, not_started, quiet, waiting, stopped, none"`
+	Fields     map[string]any `json:"custom_fields,omitempty" jsonschema:"name/ID: value, array, null=empty, or {from,to,empty}; needs project"`
+	DueFrom    string         `json:"due_from,omitempty" jsonschema:"YYYY-MM-DD"`
+	DueTo      string         `json:"due_to,omitempty"`
+	NoDue      bool           `json:"no_due_date,omitempty"`
+	StartFrom  string         `json:"start_from,omitempty"`
+	StartTo    string         `json:"start_to,omitempty"`
+	NoStart    bool           `json:"no_start_date,omitempty"`
+	Created    string         `json:"created_from,omitempty" jsonschema:"YYYY-MM-DD"`
+	DoneFrom   string         `json:"finished_from,omitempty"`
+	DoneTo     string         `json:"finished_to,omitempty"`
+	Updated    string         `json:"updated_since,omitempty" jsonschema:"such as 2026-01-31T14:00:00Z"`
+	Missing    bool           `json:"incomplete,omitempty" jsonschema:"lacks what project asks for"`
+	Ready      bool           `json:"ready,omitempty" jsonschema:"what claim_task can take"`
+	Blocked    bool           `json:"blocked,omitempty" jsonschema:"blocked by an open task"`
+	Archived   bool           `json:"archived,omitempty" jsonschema:"only archived tasks"`
+	Sort       string         `json:"sort,omitempty" jsonschema:"rank, created, updated, due, priority, title, number"`
+	Order      string         `json:"order,omitempty" jsonschema:"asc or desc"`
+	Limit      int            `json:"limit,omitempty" jsonschema:"default 50, max 200"`
+	Offset     int            `json:"offset,omitempty"`
+}
+
+func listTasksSchema() map[string]any {
+	props := map[string]any{}
+	rt := reflect.TypeFor[listTasks]()
+	for i := range rt.NumField() {
+		f := rt.Field(i)
+		name, _, _ := strings.Cut(f.Tag.Get("json"), ",")
+		p := map[string]any{}
+		switch f.Type {
+		case reflect.TypeFor[terms]():
+			p["type"] = []string{"string", "array"}
+			p["items"] = map[string]any{"type": "string"}
+		case reflect.TypeFor[bool]():
+			p["type"] = "boolean"
+		case reflect.TypeFor[int]():
+			p["type"] = "integer"
+		case reflect.TypeFor[map[string]any]():
+			p["type"] = "object"
+			p["additionalProperties"] = true
+		default:
+			p["type"] = "string"
+		}
+		if desc := f.Tag.Get("jsonschema"); desc != "" {
+			p["description"] = desc
+		}
+		props[name] = p
+	}
+	return map[string]any{"type": "object", "properties": props, "additionalProperties": false}
 }
 
 func one(value string) []string {
@@ -625,6 +683,47 @@ func one(value string) []string {
 		return nil
 	}
 	return []string{value}
+}
+
+// splitNeg separates a leading "!" on the first value (which negates the whole list,
+// matching IssueFilter) from the references to look up.
+func splitNeg(field string, t terms) (not bool, refs []string, err error) {
+	if len(t) == 0 {
+		return false, nil, nil
+	}
+	refs = make([]string, len(t))
+	for i, v := range t {
+		if i == 0 {
+			v, not = strings.CutPrefix(v, "!")
+		} else if strings.HasPrefix(v, "!") {
+			return false, nil, refuse("Put ! only on the first value of " + field + " to exclude all listed values")
+		}
+		if strings.TrimSpace(v) == "" {
+			return false, nil, refuse(field + " has an empty value")
+		}
+		refs[i] = v
+	}
+	return not, refs, nil
+}
+
+func negate(ids []string, not bool) []string {
+	if not && len(ids) > 0 {
+		ids = slices.Clone(ids)
+		ids[0] = "!" + ids[0]
+	}
+	return ids
+}
+
+func pickAllowed(what string, refs, allowed []string) ([]string, error) {
+	out := make([]string, len(refs))
+	for i, ref := range refs {
+		v, err := pick(what, ref, allowed, func(s string) (string, []string) { return s, []string{s} })
+		if err != nil {
+			return nil, err
+		}
+		out[i] = v
+	}
+	return out, nil
 }
 
 // matching returns the IDs of the items with this name in any of the projects.
@@ -645,6 +744,140 @@ func matching[T any](what, ref string, projects []service.Project, items func(se
 		return nil, err
 	}
 	return out, nil
+}
+
+func matchingMany[T any](what string, refs []string, projects []service.Project, items func(service.Project) []T, keys func(T) (string, []string)) ([]string, error) {
+	var out []string
+	for _, ref := range refs {
+		ids, err := matching(what, ref, projects, items, keys)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, ids...)
+	}
+	return out, nil
+}
+
+func setMap(m *map[string]string, k, v string) {
+	if *m == nil {
+		*m = map[string]string{}
+	}
+	(*m)[k] = v
+}
+
+func scalarText(field string, v any, allowBool bool) (string, error) {
+	switch x := v.(type) {
+	case string:
+		return x, nil
+	case float64:
+		return strconv.FormatFloat(x, 'f', -1, 64), nil
+	case bool:
+		if allowBool {
+			return strconv.FormatBool(x), nil
+		}
+	}
+	if allowBool {
+		return "", refuse(field + " value must be a string, number or boolean")
+	}
+	return "", refuse(field + " must be a string or number")
+}
+
+// applyFieldFilters maps custom_fields entries onto IssueFilter's Fields/FieldFrom/FieldTo/FieldEmpty.
+func (c *call) applyFieldFilters(ctx context.Context, p service.Project, f *service.IssueFilter, values map[string]any) error {
+	full, err := c.fullProject(ctx, p.ID)
+	if err != nil {
+		return err
+	}
+	for _, ref := range slices.Sorted(maps.Keys(values)) {
+		cf, err := pick("custom field", ref, full.Fields, func(cf service.CustomField) (string, []string) { return cf.ID, []string{cf.Name} })
+		if err != nil {
+			return err
+		}
+		delete(f.Fields, cf.ID)
+		delete(f.FieldFrom, cf.ID)
+		delete(f.FieldTo, cf.ID)
+		delete(f.FieldEmpty, cf.ID)
+		raw := values[ref]
+		if raw == nil {
+			setMap(&f.FieldEmpty, cf.ID, "true")
+			continue
+		}
+		if obj, ok := raw.(map[string]any); ok {
+			if len(obj) == 0 {
+				return refuse("custom field " + cf.Name + " object needs from, to or empty")
+			}
+			for _, k := range slices.Sorted(maps.Keys(obj)) {
+				switch k {
+				case "empty":
+					b, ok := obj[k].(bool)
+					if !ok {
+						return refuse("custom field " + cf.Name + " empty must be true or false")
+					}
+					setMap(&f.FieldEmpty, cf.ID, strconv.FormatBool(b))
+				case "from", "to":
+					s, err := scalarText(cf.Name+" "+k, obj[k], false)
+					if err != nil {
+						return err
+					}
+					if strings.TrimSpace(s) == "" {
+						return refuse("custom field " + cf.Name + " " + k + " is empty")
+					}
+					if k == "from" {
+						setMap(&f.FieldFrom, cf.ID, s)
+					} else {
+						setMap(&f.FieldTo, cf.ID, s)
+					}
+				default:
+					return refuse("custom field " + cf.Name + " supports from, to or empty, not " + k)
+				}
+			}
+			continue
+		}
+		var items terms
+		if arr, ok := raw.([]any); ok {
+			if len(arr) == 0 {
+				return refuse("custom field " + cf.Name + " has an empty list")
+			}
+			for _, el := range arr {
+				s, err := scalarText(cf.Name, el, true)
+				if err != nil {
+					return err
+				}
+				items = append(items, s)
+			}
+		} else {
+			s, err := scalarText(cf.Name, raw, true)
+			if err != nil {
+				return err
+			}
+			items = terms{s}
+		}
+		not, refs, err := splitNeg("custom field "+cf.Name, items)
+		if err != nil {
+			return err
+		}
+		if cf.Type == "user" {
+			if len(refs) == 1 && strings.EqualFold(refs[0], "none") {
+				setMap(&f.FieldEmpty, cf.ID, strconv.FormatBool(!not))
+				continue
+			}
+			for i, r := range refs {
+				if strings.EqualFold(r, "none") {
+					return refuse("For an empty " + cf.Name + ", pass null or {\"empty\": true}")
+				}
+				id, err := c.person(ctx, p.WorkspaceID, r)
+				if err != nil {
+					return err
+				}
+				refs[i] = id
+			}
+		}
+		for i, r := range refs {
+			refs[i] = strings.ReplaceAll(r, ",", `\,`)
+		}
+		setMap(&f.Fields, cf.ID, strings.Join(negate(refs, not), ","))
+	}
+	return nil
 }
 
 func (c *call) listTasks(ctx context.Context, in listTasks) (any, error) {
@@ -679,13 +912,32 @@ func (c *call) listTasks(ctx context.Context, in listTasks) (any, error) {
 		// Names count only where they are looked for.
 		projects = slices.DeleteFunc(slices.Clone(projects), func(p service.Project) bool { return !slices.Contains(f.ProjectID, p.ID) })
 	}
+	singleProject := projectID
+	if singleProject == "" && len(f.ProjectID) == 1 {
+		singleProject = f.ProjectID[0]
+	}
 	for _, v := range []struct {
-		value string
-		into  *[]string
-	}{{in.Category, &f.Category}, {in.Priority, &f.Priority}, {in.Parent, &f.ParentID}} {
-		if v.value != "" {
-			*v.into = []string{v.value}
+		field   string
+		value   terms
+		allowed []string
+		into    *[]string
+	}{
+		{"category", in.Category, []string{"backlog", "todo", "in_progress", "done"}, &f.Category},
+		{"priority", in.Priority, []string{"none", "low", "medium", "high", "urgent"}, &f.Priority},
+		{"agent_state", in.AgentState, []string{"needs_approval", "queued", "working", "not_started", "quiet", "waiting", "stopped", "none"}, &f.AgentState},
+	} {
+		not, refs, err := splitNeg(v.field, v.value)
+		if err != nil {
+			return nil, err
 		}
+		if len(refs) == 0 {
+			continue
+		}
+		ids, err := pickAllowed(v.field, refs, v.allowed)
+		if err != nil {
+			return nil, err
+		}
+		*v.into = negate(ids, not)
 	}
 	for _, v := range []struct {
 		value string
@@ -696,7 +948,7 @@ func (c *call) listTasks(ctx context.Context, in listTasks) (any, error) {
 			*v.into = v.value
 		}
 	}
-	f.Limit, f.Offset = min(max(in.Limit, 0), 200), in.Offset
+	f.Limit, f.Offset = min(max(in.Limit, 0), 200), max(in.Offset, 0)
 	if f.Limit == 0 {
 		f.Limit = 50
 	}
@@ -723,65 +975,124 @@ func (c *call) listTasks(ctx context.Context, in listTasks) (any, error) {
 			return nil, err
 		}
 	}
-	if in.Status != "" {
-		if f.StatusID, err = matching("status", in.Status, projects, func(p service.Project) []service.Status { return p.Statuses }, statusKeys); err != nil {
-			return nil, err
-		}
-	}
-	if in.Type != "" {
-		if f.TypeID, err = matching("type", in.Type, projects, func(p service.Project) []service.IssueType { return p.Types }, typeKeys); err != nil {
-			return nil, err
-		}
-	}
-	for _, v := range []struct {
-		value string
-		into  *[]string
-	}{{in.Assignee, &f.AssigneeID}, {in.Reporter, &f.ReporterID}} {
-		if v.value == "" {
-			continue
-		}
-		id, err := c.person(ctx, workspaceID, v.value)
+	if not, refs, err := splitNeg("status", in.Status); err != nil {
+		return nil, err
+	} else if len(refs) > 0 {
+		ids, err := matchingMany("status", refs, projects, func(p service.Project) []service.Status { return p.Statuses }, statusKeys)
 		if err != nil {
 			return nil, err
 		}
-		*v.into = []string{cmp.Or(id, "none")}
+		f.StatusID = negate(ids, not)
 	}
-	if in.Label != "" {
-		if f.LabelID, err = c.labelIDs(ctx, workspaceID, []string{in.Label}); err != nil {
+	if not, refs, err := splitNeg("type", in.Type); err != nil {
+		return nil, err
+	} else if len(refs) > 0 {
+		ids, err := matchingMany("type", refs, projects, func(p service.Project) []service.IssueType { return p.Types }, typeKeys)
+		if err != nil {
 			return nil, err
 		}
+		f.TypeID = negate(ids, not)
 	}
-	if in.Sprint != "" {
-		f.SprintID = []string{in.Sprint}
-		if in.Sprint != "active" && in.Sprint != "none" {
-			if projectID == "" {
-				return nil, refuse("Say which project the sprint is in")
-			}
-			id, err := c.sprintID(ctx, projectID, in.Sprint)
+	for _, v := range []struct {
+		field string
+		value terms
+		into  *[]string
+	}{{"assignee", in.Assignee, &f.AssigneeID}, {"reporter", in.Reporter, &f.ReporterID}} {
+		not, refs, err := splitNeg(v.field, v.value)
+		if err != nil {
+			return nil, err
+		}
+		if len(refs) == 0 {
+			continue
+		}
+		ids := make([]string, len(refs))
+		for i, r := range refs {
+			id, err := c.person(ctx, workspaceID, r)
 			if err != nil {
 				return nil, err
 			}
-			f.SprintID = []string{id}
+			ids[i] = cmp.Or(id, "none")
 		}
+		*v.into = negate(ids, not)
 	}
-	if in.Release != "" {
-		f.ReleaseID = []string{in.Release}
-		if in.Release != "none" {
-			if projectID == "" {
-				return nil, refuse("Say which project the release is in")
-			}
-			if f.ReleaseID, err = c.releaseIDs(ctx, projectID, []string{in.Release}); err != nil {
-				return nil, err
-			}
-		}
-	}
-	if in.Parent != "" && in.Parent != "none" {
-		c.a.WorkspaceID = workspaceID
-		d, err := c.s.Issue(ctx, c.a, in.Parent)
+	if not, refs, err := splitNeg("label", in.Label); err != nil {
+		return nil, err
+	} else if len(refs) > 0 {
+		ids, err := c.labelIDs(ctx, workspaceID, refs)
 		if err != nil {
 			return nil, err
 		}
-		f.ParentID = []string{d.ID}
+		f.LabelID = negate(ids, not)
+	}
+	if not, refs, err := splitNeg("sprint", in.Sprint); err != nil {
+		return nil, err
+	} else if len(refs) > 0 {
+		ids := make([]string, len(refs))
+		for i, r := range refs {
+			if strings.EqualFold(r, "active") || strings.EqualFold(r, "none") {
+				ids[i] = strings.ToLower(r)
+				continue
+			}
+			if singleProject == "" {
+				return nil, refuse("Say which project the sprint is in")
+			}
+			id, err := c.sprintID(ctx, singleProject, r)
+			if err != nil {
+				return nil, err
+			}
+			ids[i] = id
+		}
+		f.SprintID = negate(ids, not)
+	}
+	if not, refs, err := splitNeg("release", in.Release); err != nil {
+		return nil, err
+	} else if len(refs) > 0 {
+		ids := make([]string, len(refs))
+		for i, r := range refs {
+			if strings.EqualFold(r, "none") {
+				ids[i] = "none"
+				continue
+			}
+			if singleProject == "" {
+				return nil, refuse("Say which project the release is in")
+			}
+			found, err := c.releaseIDs(ctx, singleProject, []string{r})
+			if err != nil {
+				return nil, err
+			}
+			ids[i] = found[0]
+		}
+		f.ReleaseID = negate(ids, not)
+	}
+	if not, refs, err := splitNeg("parent", in.Parent); err != nil {
+		return nil, err
+	} else if len(refs) > 0 {
+		c.a.WorkspaceID = workspaceID
+		ids := make([]string, len(refs))
+		for i, r := range refs {
+			if strings.EqualFold(r, "none") {
+				ids[i] = "none"
+				continue
+			}
+			d, err := c.s.Issue(ctx, c.a, r)
+			if err != nil {
+				return nil, err
+			}
+			ids[i] = d.ID
+		}
+		f.ParentID = negate(ids, not)
+	}
+	if len(in.Fields) > 0 {
+		if singleProject == "" {
+			return nil, refuse("Say which project the custom fields are in")
+		}
+		p, err := c.projectByID(ctx, singleProject)
+		if err != nil {
+			return nil, err
+		}
+		if err := c.applyFieldFilters(ctx, p, &f, in.Fields); err != nil {
+			return nil, err
+		}
 	}
 	list, err := c.s.Issues(ctx, c.a, workspaceID, f)
 	if err != nil {
@@ -903,7 +1214,7 @@ func (c *call) updateMany(ctx context.Context, workspace string, refs []string, 
 }
 
 func (t *toolset) tasks() {
-	add(t, "list_tasks", reads, "Find tasks by status, assignee, sprint, release, dates and more: your own with assignee me, what to plan with category backlog.",
+	addSchema(t, "list_tasks", reads, "Find tasks; list fields take string or array, leading ! excludes. assignee me for yours, category backlog to plan.", listTasksSchema(),
 		func(ctx context.Context, c *call, in listTasks) (any, error) { return c.listTasks(ctx, in) })
 
 	type getTask struct {

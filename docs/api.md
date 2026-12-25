@@ -1909,7 +1909,10 @@ follow the rules of this document and call the same services. `task_id` takes an
 - An answer to a write of one task has `next` when something is missing: a sentence that says which
   inputs of `update_task` to fill, and for dates how to choose them.
 - `list_tasks` takes `incomplete`, `no_due_date`, `no_start_date` (booleans), `start_from`, `start_to`, `created_from`, `finished_from`,
-  `finished_to` (days, included), `reporter`, `release`, `updated_since` and `filter`, a saved filter whose values hold where the call has none.
+  `finished_to` (days, included), `reporter`, `release`, `agent_state`, `updated_since` and `filter`, a saved filter whose values hold where the call has none.
+  Its list fields (`status`, `category`, `type`, `priority`, `assignee`, `reporter`, `label`, `sprint`, `release`, `parent`, `agent_state`) accept a string or
+  an array of strings; a leading `!` on the first value excludes all listed values, matching the API's issue list. `custom_fields` (with `project`) maps a
+  field name or ID to a value, an array (leading `!` excludes), `null` (empty), or `{from?, to?, empty?}`.
   `list_notifications` takes `kind`: assigned, mentioned, commented, status or due. An item of the kind `repository.moved`
   has the name and key of a project, and in `tasks` how many of its tasks pull requests moved at once.
 - `get_project` has `transitions` when the project does not allow every change of status, each

@@ -13,6 +13,8 @@ All notable changes are listed here. The format follows
 
 ### Changed
 
+- `list_tasks` accepts arrays and a leading `!` to exclude values on its list filters, adds `agent_state`, and filters by `custom_fields` by name or ID
+  (including `null` for empty and `{from, to, empty}`).
 - "Add file" on a wiki page puts pictures into the text. The list of files below a page or an issue has only those that the text does not show;
   on a page, pictures in it are shown and can be put into the text.
 

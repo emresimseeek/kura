@@ -481,3 +481,33 @@ func TestToolsRepair(t *testing.T) {
 		})
 	}
 }
+
+func TestTaskFiltersThroughMCP(t *testing.T) {
+	t.Parallel()
+	w := getWorld(t)
+	p := w.newProject(t, nil)
+	tier := w.admin.object(t, "POST", "/projects/"+str(p, "id")+"/fields", obj{"name": "Tier", "type": "select", "options": []string{"gold", "silver"}}, "CustomField")
+	one := w.admin.issue(t, p, obj{"priority": "high", "fields": obj{str(tier, "id"): "gold"}})
+	two := w.admin.issue(t, p, obj{"priority": "low", "fields": obj{str(tier, "id"): "silver"}})
+	three := w.admin.issue(t, p, obj{"priority": "urgent"})
+	for way := range ways {
+		t.Run(way, func(t *testing.T) {
+			m := w.callers[readKey].tools(t, way)
+			keys := func(args obj) []string {
+				t.Helper()
+				args["project"] = p["key"]
+				return pluck(objects(m.use(t, "list_tasks", args)["tasks"]), "key")
+			}
+			sameSet(t, "single priority", keys(obj{"priority": "high"}), []string{str(one, "key")})
+			sameSet(t, "several priorities", keys(obj{"priority": []string{"high", "urgent"}}), []string{str(one, "key"), str(three, "key")})
+			sameSet(t, "negated priority", keys(obj{"priority": []string{"!low", "urgent"}}), []string{str(one, "key")})
+			sameSet(t, "custom field by name", keys(obj{"custom_fields": obj{"Tier": "gold"}}), []string{str(one, "key")})
+			sameSet(t, "custom field empty", keys(obj{"custom_fields": obj{"Tier": nil}}), []string{str(three, "key")})
+			sameSet(t, "custom field negated", keys(obj{"custom_fields": obj{"Tier": "!gold"}}), []string{str(two, "key"), str(three, "key")})
+			text := m.refused(t, "invalid", "list_tasks", obj{"project": p["key"], "custom_fields": obj{"Nope": "x"}})
+			if !strings.Contains(text, "Tier") {
+				t.Errorf("unknown custom field error does not list Tier: %s", text)
+			}
+		})
+	}
+}
