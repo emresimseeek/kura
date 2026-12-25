@@ -91,6 +91,7 @@ func New(s *service.Service, app fs.FS) *Server {
 	registerLeakAllows(r)
 	registerBrain(r)
 	registerErrorSources(r)
+	registerOAuth(r, app)
 
 	srv.Mux.HandleFunc("GET /api/openapi.json", srv.openAPI())
 	srv.Mux.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) {
@@ -374,17 +375,25 @@ func webApp(app fs.FS) http.Handler {
 			http.NotFound(w, r)
 			return
 		}
-		if index, err := fs.ReadFile(app, "index.html"); err == nil {
-			w.Header().Set("Content-Type", "text/html; charset=utf-8")
-			w.Header().Set("Cache-Control", "no-cache")
-			_, _ = w.Write(index)
-			return
-		}
-		if gz, err := fs.ReadFile(app, "index.html.gz"); err == nil {
-			w.Header().Set("Cache-Control", "no-cache")
-			servePrecompressed(w, r, "index.html", "text/html; charset=utf-8", gz)
-			return
-		}
-		http.Error(w, "The web app is not part of this build. Run the web build first.", http.StatusNotFound)
+		serveIndex(w, r, app)
 	})
+}
+
+func serveIndex(w http.ResponseWriter, r *http.Request, app fs.FS) {
+	if index, err := fs.ReadFile(app, "index.html"); err == nil {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		if w.Header().Get("Cache-Control") == "" {
+			w.Header().Set("Cache-Control", "no-cache")
+		}
+		_, _ = w.Write(index)
+		return
+	}
+	if gz, err := fs.ReadFile(app, "index.html.gz"); err == nil {
+		if w.Header().Get("Cache-Control") == "" {
+			w.Header().Set("Cache-Control", "no-cache")
+		}
+		servePrecompressed(w, r, "index.html", "text/html; charset=utf-8", gz)
+		return
+	}
+	http.Error(w, "The web app is not part of this build. Run the web build first.", http.StatusNotFound)
 }

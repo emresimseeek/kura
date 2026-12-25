@@ -312,6 +312,8 @@ func (s *Service) CleanUp(ctx context.Context) error {
 			{`DELETE FROM issues WHERE deleted_at < ?`, ago(trashLifetime)},
 			{`DELETE FROM pages WHERE deleted_at < ?`, ago(trashLifetime)},
 			{`DELETE FROM sessions WHERE expires_at < ?`, now},
+			{`DELETE FROM oauth_codes WHERE expires_at < ?`, now},
+			{`DELETE FROM oauth_tokens WHERE expires_at < ?`, now},
 			{`DELETE FROM password_resets WHERE expires_at < ?`, now},
 			{`DELETE FROM email_verifications WHERE expires_at < ?`, now},
 			// Expired ones stay in the list for a while, to be renewed.

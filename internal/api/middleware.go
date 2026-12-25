@@ -85,7 +85,7 @@ func (srv *Server) logged(next http.Handler) http.Handler {
 					writeError(sw, http.StatusInternalServerError, "internal", "Something went wrong on the server")
 				}
 			}
-			if isAPI(r.URL.Path) && !isQuietHealthCheck(r, sw.status) {
+			if (isAPI(r.URL.Path) || strings.HasPrefix(r.URL.Path, "/oauth/")) && !isQuietHealthCheck(r, sw.status) {
 				srv.s.Log.Info("request", "method", r.Method, "path", safePath(r.URL.Path), "status", sw.status,
 					"ms", time.Since(start).Milliseconds(), "user", x.actor.UserID, "ip", x.ip)
 			}
@@ -102,8 +102,12 @@ func isQuietHealthCheck(r *http.Request, status int) bool {
 		r.Header.Get("Cookie") == ""
 }
 
+func isMCP(path string) bool {
+	return path == "/mcp" || strings.HasPrefix(path, "/mcp/")
+}
+
 func isAPI(path string) bool {
-	return strings.HasPrefix(path, "/api/") || path == "/mcp" || strings.HasPrefix(path, "/mcp/")
+	return strings.HasPrefix(path, "/api/") || isMCP(path)
 }
 
 // safePath hides tokens that are part of a path. Queries are never logged.
@@ -231,16 +235,34 @@ func (srv *Server) authenticated(next http.Handler) http.Handler {
 		x.actor = service.Actor{Via: "web", IP: x.ip}
 		if header := r.Header.Get("Authorization"); header != "" {
 			scheme, token, _ := strings.Cut(header, " ")
+			mcpReq := isMCP(r.URL.Path)
 			if !strings.EqualFold(scheme, "Bearer") {
+				if mcpReq {
+					w.Header().Set("WWW-Authenticate", service.MCPChallenge(srv.s.Cfg.BaseURL, true))
+				}
 				writeError(w, http.StatusUnauthorized, "unauthenticated", "Use Authorization: Bearer with an API key")
 				return
 			}
-			via := "api"
-			if !strings.HasPrefix(r.URL.Path, "/api/") {
-				via = "mcp"
+			token = strings.TrimSpace(token)
+			var (
+				a   service.Actor
+				err error
+			)
+			if mcpReq {
+				if strings.HasPrefix(token, service.OAuthAccessPrefix) {
+					a, err = srv.s.OAuthAccessActor(r.Context(), token, x.ip)
+				} else {
+					a, err = srv.s.KeyActor(r.Context(), token, "mcp", x.ip)
+				}
+			} else {
+				a, err = srv.s.KeyActor(r.Context(), token, "api", x.ip)
 			}
-			a, err := srv.s.KeyActor(r.Context(), strings.TrimSpace(token), via, x.ip)
 			if err != nil {
+				if mcpReq {
+					if status, _, _ := service.StatusOf(err); status == http.StatusUnauthorized {
+						w.Header().Set("WWW-Authenticate", service.MCPChallenge(srv.s.Cfg.BaseURL, true))
+					}
+				}
 				srv.writeFailure(w, err)
 				return
 			}
