@@ -197,6 +197,7 @@ export function TalkView({
           onStop={activeJob ? () => stop.mutate(activeJob.id) : undefined}
           stopping={stop.isPending}
         />
+        <p className="mt-2 text-muted-foreground text-xs">{t("agents.talk.sharedHint")}</p>
       </div>
     </div>
   );

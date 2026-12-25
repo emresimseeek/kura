@@ -119,6 +119,7 @@ const knownWaitCauses = new Set([
   "day_limit",
   "month_limit",
   "runner_gone",
+  "runner_deleted",
   "permissions",
   "leak",
   "repo",
