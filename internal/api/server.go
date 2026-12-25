@@ -87,6 +87,7 @@ func New(s *service.Service, app fs.FS) *Server {
 	registerLive(r)
 	registerGit(r)
 	registerRunners(r)
+	registerBuilds(r)
 	registerBrain(r)
 	registerErrorSources(r)
 

@@ -575,6 +575,11 @@ func specSecrets(spec Spec) []string {
 			out = append(out, srv.Key)
 		}
 	}
+	if spec.BuildMCP != nil {
+		if tok := spec.BuildMCP.Env["KURA_BUILD_JOB_TOKEN"]; tok != "" && !slices.Contains(out, tok) {
+			out = append(out, tok)
+		}
+	}
 	return out
 }
 

@@ -49,7 +49,7 @@ func TestClaudeOAuthTokenForwardedAndRedacted(t *testing.T) {
 	t.Setenv("CLAUDE_CODE_OAUTH_TOKEN", tok)
 	t.Setenv("ANTHROPIC_API_KEY", "sk-ant-api03-should-not-forward")
 
-	env := claudeEnv(nil, "kura_key_123456", nil)
+	env := claudeEnv(nil, "kura_key_123456", nil, nil)
 	if !slices.Contains(env, "CLAUDE_CODE_OAUTH_TOKEN="+tok) {
 		t.Fatalf("expected CLAUDE_CODE_OAUTH_TOKEN forwarded in claudeEnv")
 	}

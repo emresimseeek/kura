@@ -464,3 +464,38 @@ CREATE TABLE agent_pulls (
   PRIMARY KEY (repo_id, pr_number)
 );
 CREATE INDEX agent_pulls_issue ON agent_pulls (issue_id);
+
+-- Isolated build worker places, project build settings, build queue history, and dummy env vars (KUR-140).
+ALTER TABLE runners ADD COLUMN build_places BIGINT NOT NULL DEFAULT 1 CHECK (build_places >= 1 AND build_places <= 8);
+ALTER TABLE runners ADD COLUMN build_ready BOOLEAN NOT NULL DEFAULT FALSE;
+
+ALTER TABLE projects ADD COLUMN build_minutes BIGINT NOT NULL DEFAULT 10 CHECK (build_minutes >= 1 AND build_minutes <= 60);
+ALTER TABLE projects ADD COLUMN build_setup TEXT NOT NULL DEFAULT '';
+ALTER TABLE projects ADD COLUMN build_order TEXT NOT NULL DEFAULT '[]';
+
+CREATE TABLE agent_builds (
+  id TEXT PRIMARY KEY,
+  job_id TEXT NOT NULL REFERENCES agent_jobs (id) ON DELETE CASCADE,
+  issue_id TEXT REFERENCES issues (id) ON DELETE CASCADE,
+  project_id TEXT NOT NULL REFERENCES projects (id) ON DELETE CASCADE,
+  runner_id TEXT REFERENCES runners (id) ON DELETE SET NULL,
+  command TEXT NOT NULL,
+  state TEXT NOT NULL CHECK (state IN ('waiting', 'running', 'done', 'failed', 'time', 'stopped')),
+  sort_order BIGINT NOT NULL DEFAULT 0,
+  queued_at BIGINT NOT NULL,
+  started_at BIGINT,
+  ended_at BIGINT,
+  exit_code BIGINT
+);
+CREATE INDEX agent_builds_runner ON agent_builds (runner_id, queued_at, id);
+CREATE INDEX agent_builds_project ON agent_builds (project_id, queued_at, id);
+CREATE INDEX agent_builds_job ON agent_builds (job_id, queued_at, id);
+
+CREATE TABLE project_env (
+  project_id TEXT NOT NULL REFERENCES projects (id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  value TEXT NOT NULL,
+  updated_by TEXT REFERENCES users (id) ON DELETE SET NULL,
+  updated_at BIGINT NOT NULL,
+  PRIMARY KEY (project_id, name)
+);

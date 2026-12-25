@@ -54,6 +54,8 @@ Usage: kura [command]
   runner pair [--name N] URL CODE   pair this machine with a Kura server
   runner install [--version V] P    install or update one agent program
   runner status                     show pairing, disk use and program sign-ins
+  build-worker                      run the isolated build worker container
+  build-mcp                         serve local build MCP tools over stdio
   usage PROGRAM [--dry-run]         report the tokens of a session, from a hook
   version                           print the version
 
@@ -99,6 +101,10 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 		return mcpCommand(ctx)
 	case "runner":
 		return runnerCommand(ctx, args, out)
+	case "build-worker":
+		return buildWorkerCommand(ctx)
+	case "build-mcp":
+		return buildMCPCommand(ctx)
 	case "usage":
 		usageCommand(ctx, args, in, out, os.Stderr)
 		return nil

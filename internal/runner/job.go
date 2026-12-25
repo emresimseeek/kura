@@ -53,11 +53,16 @@ type runningJob struct {
 	redactor *redactor
 	textBuf  *textJoiner
 
-	ctx      context.Context
-	cancel   context.CancelFunc
-	stopMu   sync.Mutex
-	reason   stopReason
-	stopText string
+	ctx           context.Context
+	cancel        context.CancelFunc
+	stopMu        sync.Mutex
+	reason        stopReason
+	stopText      string
+	deadlineMu    sync.Mutex
+	deadline      time.Time
+	deadlineTimer *time.Timer
+	buildExtTotal time.Duration
+	buildExtCap   time.Duration
 
 	stateMu            sync.Mutex
 	queuedInputs       []queuedInput
@@ -156,29 +161,64 @@ func newRunningJob(r *Runner, job Job, prog program.Program) (*runningJob, error
 	if minutes > 1440 {
 		minutes = 1440
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(minutes)*time.Minute)
+	ctx, cancel := context.WithCancel(context.Background())
 	red := newRedactor(r.cfg.Token, job.Key, os.Getenv("CLAUDE_CODE_OAUTH_TOKEN"))
 	for _, srv := range job.MCPServers {
 		red.Add(srv.Key)
 	}
+	projBuildMin := job.Project.BuildMinutes
+	if projBuildMin <= 0 {
+		projBuildMin = 10
+	}
+	rj := &runningJob{
+		runner:      r,
+		job:         job,
+		issueKey:    jobIssueLockKey(job),
+		prog:        prog,
+		state:       st,
+		spool:       spool,
+		redactor:    red,
+		textBuf:     newTextJoiner(red, r.opts.TextFlushDelay, r.now),
+		ctx:         ctx,
+		cancel:      cancel,
+		deadline:    r.now().Add(time.Duration(minutes) * time.Minute),
+		buildExtCap: time.Duration(projBuildMin*3) * time.Minute,
+		inboxCh:     make(chan struct{}, 1),
+		syncWake:    make(chan struct{}, 1),
+		syncStop:    make(chan struct{}),
+		syncDone:    make(chan struct{}),
+		done:        make(chan struct{}),
+	}
+	rj.deadlineTimer = time.AfterFunc(time.Duration(minutes)*time.Minute, func() {
+		rj.requestStop(stopTimeout, "time limit reached")
+	})
+	return rj, nil
+}
 
-	return &runningJob{
-		runner:   r,
-		job:      job,
-		issueKey: jobIssueLockKey(job),
-		prog:     prog,
-		state:    st,
-		spool:    spool,
-		redactor: red,
-		textBuf:  newTextJoiner(red, r.opts.TextFlushDelay, r.now),
-		ctx:      ctx,
-		cancel:   cancel,
-		inboxCh:  make(chan struct{}, 1),
-		syncWake: make(chan struct{}, 1),
-		syncStop: make(chan struct{}),
-		syncDone: make(chan struct{}),
-		done:     make(chan struct{}),
-	}, nil
+func (j *runningJob) extendBuildDeadline(delta time.Duration) {
+	if delta <= 0 {
+		return
+	}
+	j.deadlineMu.Lock()
+	defer j.deadlineMu.Unlock()
+	remainCap := j.buildExtCap - j.buildExtTotal
+	if remainCap <= 0 {
+		return
+	}
+	add := min(delta, remainCap)
+	j.buildExtTotal += add
+	j.deadline = j.deadline.Add(add)
+	if j.deadlineTimer != nil {
+		if d := j.deadline.Sub(j.runner.now()); d > 0 {
+			j.deadlineTimer.Reset(d)
+		}
+	}
+}
+
+func (j *runningJob) currentDeadline() time.Time {
+	j.deadlineMu.Lock()
+	defer j.deadlineMu.Unlock()
+	return j.deadline
 }
 
 func (j *runningJob) requestStop(reason stopReason, detail string) bool {
@@ -191,6 +231,11 @@ func (j *runningJob) requestStop(reason stopReason, detail string) bool {
 		changed = true
 	}
 	j.stopMu.Unlock()
+	j.deadlineMu.Lock()
+	if j.deadlineTimer != nil {
+		j.deadlineTimer.Stop()
+	}
+	j.deadlineMu.Unlock()
 	j.cancel()
 	return changed
 }
@@ -604,6 +649,26 @@ func (j *runningJob) execute(jobDir string) (EndRequest, bool) {
 		}
 	}
 
+	var buildMCP *program.LocalMCPServer
+	buildReg, regErr := j.runner.builds.registerJob(j.job, jobDir, j.extendBuildDeadline)
+	if regErr != nil {
+		j.recordStep(StepStatus, "Build tool unavailable", j.redactor.Scrub(regErr.Error()), j.runner.now(), 0)
+	} else if buildReg != nil {
+		defer j.runner.builds.unregisterJob(buildReg)
+		j.redactor.Add(buildReg.token)
+		if exe, exeErr := os.Executable(); exeErr == nil {
+			buildMCP = &program.LocalMCPServer{
+				Name:    "runner",
+				Command: exe,
+				Args:    []string{"build-mcp"},
+				Env: map[string]string{
+					"KURA_BUILD_JOB_SOCKET": buildReg.sockPath,
+					"KURA_BUILD_JOB_TOKEN":  buildReg.token,
+				},
+			}
+		}
+	}
+
 	spec := program.Spec{
 		Dir:          workDir,
 		JobDir:       jobDir,
@@ -616,6 +681,7 @@ func (j *runningJob) execute(jobDir string) (EndRequest, bool) {
 		Key:          j.job.Key,
 		Internet:     internet,
 		MCPServers:   mcpServers,
+		BuildMCP:     buildMCP,
 		Env:          gitIdentityEnv(j.job.Agent),
 	}
 
@@ -633,6 +699,7 @@ func (j *runningJob) execute(jobDir string) (EndRequest, bool) {
 	j.sessionMu.Unlock()
 	j.setSession(session.ID())
 	startedAt := j.runner.now()
+	j.deadlineMu.Lock()
 	minutes := j.job.Minutes
 	if minutes <= 0 {
 		minutes = 120
@@ -640,7 +707,11 @@ func (j *runningJob) execute(jobDir string) (EndRequest, bool) {
 	if minutes > 1440 {
 		minutes = 1440
 	}
-	jobDeadline := startedAt.Add(time.Duration(minutes) * time.Minute)
+	j.deadline = startedAt.Add(time.Duration(minutes)*time.Minute + j.buildExtTotal)
+	if j.deadlineTimer != nil {
+		j.deadlineTimer.Reset(max(j.deadline.Sub(startedAt), time.Millisecond))
+	}
+	j.deadlineMu.Unlock()
 
 	watchStop := make(chan struct{})
 	stopWatchDone := make(chan struct{})
@@ -727,7 +798,7 @@ func (j *runningJob) execute(jobDir string) (EndRequest, bool) {
 						turnPushErr = err
 						j.requestStop(stopServer, err.Error())
 					} else if isFinalMain && errors.Is(err, repo.ErrConflicts) && j.conflictTurns < maxConflictTurns {
-						if reason, _ := j.stopInfo(); reason == stopNone && jobDeadline.Sub(j.runner.now()) >= 30*time.Second {
+						if reason, _ := j.stopInfo(); reason == stopNone && j.currentDeadline().Sub(j.runner.now()) >= 30*time.Second {
 							_, files := j.runner.worktreeConflicts(j.job.Issue.Key)
 							sendCtx, sendCancel := context.WithTimeout(j.ctx, 15*time.Second)
 							_, sendErr := session.Send(sendCtx, conflictTurnPrompt(j.job.Issue.Key, j.job.Repo.Branch, files))
@@ -758,7 +829,7 @@ func (j *runningJob) execute(jobDir string) (EndRequest, bool) {
 				mainDone = true
 				now := j.runner.now()
 				elapsed := now.Sub(startedAt)
-				remaining := jobDeadline.Sub(now)
+				remaining := j.currentDeadline().Sub(now)
 				if reason, _ := j.stopInfo(); reason != stopNone || closingTurnRan || elapsed < j.runner.opts.BrainTurnMinDuration || remaining < j.runner.opts.BrainTurnMinRemaining {
 					startFinish()
 					continue
@@ -776,7 +847,7 @@ func (j *runningJob) execute(jobDir string) (EndRequest, bool) {
 					continue
 				}
 				now = j.runner.now()
-				remaining = jobDeadline.Sub(now)
+				remaining = j.currentDeadline().Sub(now)
 				if remaining < j.runner.opts.BrainTurnMinRemaining {
 					startFinish()
 					continue

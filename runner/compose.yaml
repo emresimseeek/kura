@@ -1,5 +1,8 @@
-# Example setup for running one isolated kura-runner container per person on one server.
+# Example setup for running one isolated kura-runner container and one secret-free
+# kura-builder container per person on one server.
 # Set KURA_VERSION in a .env file next to this one, or pass it in the environment.
+# Optionally set KURA_BUILDER_IMAGE to use your own builder image (it must ship kura
+# at /usr/local/bin/kura or override entrypoint/command accordingly).
 # No ports are published and no container engine socket is mounted.
 # Outbound HTTPS (443) is the only network access required. Restrict egress to
 # private/RFC1918 and link-local ranges with host firewall rules when needed.
@@ -21,7 +24,6 @@ x-runner-common: &runner-common
   user: "65532:65532"
   read_only: true
   tmpfs:
-    # Add ,noexec if agent builds do not execute scripts from /tmp.
     - /tmp:size=1g,mode=1777,nosuid,nodev
   cap_drop: [ALL]
   security_opt:
@@ -33,33 +35,95 @@ x-runner-common: &runner-common
   environment:
     HOME: /data
     KURA_RUNNER_DIR: /data/runner
+    KURA_BUILD_SOCKET: /run/kura-build/build.sock
     TMPDIR: /tmp
+
+x-builder-common: &builder-common
+  image: ${KURA_BUILDER_IMAGE:-ghcr.io/emresimseeek/kura-builder:${KURA_VERSION:?set KURA_VERSION}}
+  # To build from a source checkout instead:
+  # build:
+  #   context: ..
+  #   dockerfile: runner/builder.Dockerfile
+  #   args:
+  #     VERSION: ${KURA_VERSION}
+  restart: unless-stopped
+  init: true
+  stop_grace_period: 15s
+  user: "65532:65532"
+  read_only: true
+  tmpfs:
+    # /tmp stays noexec; builds use TMPDIR=/work/tmp on the build volume.
+    - /tmp:size=512m,mode=1777,nosuid,nodev
+  cap_drop: [ALL]
+  security_opt:
+    - no-new-privileges:true
+  pids_limit: 512
+  cpus: "2.0"
+  mem_limit: 4g
+  memswap_limit: 4g
+  environment:
+    HOME: /work
+    KURA_BUILD_DIR: /work
+    KURA_BUILD_SOCKET: /run/kura-build/build.sock
+    TMPDIR: /work/tmp
+    GOTMPDIR: /work/tmp
+    MISE_DISABLE_UPDATE_WARNING: "1"
 
 services:
   runner-alice:
     <<: *runner-common
     volumes:
       - alice-data:/data
+      - alice-build-sock:/run/kura-build
     networks:
       - alice-net
+
+  builder-alice:
+    <<: *builder-common
+    volumes:
+      - alice-build:/work
+      - alice-build-sock:/run/kura-build
+    networks:
+      - alice-build-net
 
   runner-bob:
     <<: *runner-common
     volumes:
       - bob-data:/data
+      - bob-build-sock:/run/kura-build
     networks:
       - bob-net
 
+  builder-bob:
+    <<: *builder-common
+    volumes:
+      - bob-build:/work
+      - bob-build-sock:/run/kura-build
+    networks:
+      - bob-build-net
+
 volumes:
   alice-data:
+  alice-build:
+  alice-build-sock:
   bob-data:
+  bob-build:
+  bob-build-sock:
 
 networks:
   alice-net:
     driver: bridge
     driver_opts:
       com.docker.network.bridge.enable_icc: "false"
+  alice-build-net:
+    driver: bridge
+    driver_opts:
+      com.docker.network.bridge.enable_icc: "false"
   bob-net:
+    driver: bridge
+    driver_opts:
+      com.docker.network.bridge.enable_icc: "false"
+  bob-build-net:
     driver: bridge
     driver_opts:
       com.docker.network.bridge.enable_icc: "false"

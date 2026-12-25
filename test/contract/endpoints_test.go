@@ -401,6 +401,11 @@ var endpoints = []endpoint{
 	{method: "GET", path: "/runners", area: open, answer: "Runner[]", flow: "TestRunnersAndBrain"},
 	{method: "PATCH", path: "/runners/{id}", area: open, answer: "Runner", flow: "TestRunnersAndBrain"},
 	{method: "DELETE", path: "/runners/{id}", area: open, flow: "TestRunnersAndBrain"},
+	{method: "GET", path: "/runners/{id}/builds", area: open, answer: "AgentBuild[]", flow: "TestRunnersAndBrain"},
+	{method: "GET", path: "/projects/{id}/builds", area: open, answer: "AgentBuild[]", flow: "TestRunnersAndBrain"},
+	{method: "GET", path: "/projects/{id}/env", area: open, answer: "ProjectEnvVar[]", flow: "TestRunnersAndBrain"},
+	{method: "PUT", path: "/projects/{id}/env/{name}", area: open, answer: "ProjectEnvVar", flow: "TestRunnersAndBrain"},
+	{method: "DELETE", path: "/projects/{id}/env/{name}", area: open, flow: "TestRunnersAndBrain"},
 	{method: "GET", path: "/agents/{id}/setup", area: open, answer: "AgentSetup|null", flow: "TestRunnersAndBrain"},
 	{method: "PUT", path: "/agents/{id}/setup", area: open, answer: "AgentSetup", flow: "TestRunnersAndBrain"},
 	{method: "GET", path: "/issues/{issue}/jobs", area: open, answer: "AgentJob[]", flow: "TestRunnersAndBrain"},
@@ -428,7 +433,8 @@ var endpoints = []endpoint{
 
 	// Runner protocol
 	{method: "POST", path: "/runner/pair", area: open, answer: "{token: id, runner: Runner}", flow: "TestRunnersAndBrain"},
-	{method: "POST", path: "/runner/poll", area: open, answer: "{jobs: value, inputs: value, stop: value, max_jobs: int, paused: boolean}", flow: "TestRunnersAndBrain"},
+	{method: "POST", path: "/runner/poll", area: open, answer: "{jobs: value, inputs: value, stop: value, max_jobs: int, paused: boolean, build_places: int, build_order: value}", flow: "TestRunnersAndBrain"},
+	{method: "POST", path: "/runner/builds", area: open, answer: "{}", flow: "TestRunnersAndBrain"},
 	{method: "POST", path: "/runner/jobs/{id}/inputs", area: open, answer: "{}", flow: "TestRunnersAndBrain"},
 	{method: "POST", path: "/runner/jobs/{id}/session", area: open, answer: "{}", flow: "TestRunnersAndBrain"},
 	{method: "POST", path: "/runner/jobs/{id}/steps", area: open, answer: "{}", flow: "TestRunnersAndBrain"},

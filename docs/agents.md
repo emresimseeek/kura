@@ -162,7 +162,7 @@ sprints, releases and people. `me` is the agent itself, under the name that its 
 
 | Area | Tools |
 |---|---|
-| Who and where | `whoami`, `list_workspaces`, `list_workspace_members`, `list_projects`, `get_project`, `create_project`, `update_project`, `propose_agent` |
+| Who and where | `whoami`, `list_workspaces`, `list_workspace_members`, `list_projects`, `get_project`, `create_project`, `update_project`, `propose_agent`, `order_builds` |
 | Tasks | `list_tasks`, `claim_task`, `ask_question`, `get_task`, `create_task`, `duplicate_task`, `update_task`, `update_tasks`, `update_task_status`, `update_task_assignee`, `move_task`, `delete_task`, `list_task_activity` |
 | Relations, links and labels | `create_task_relation`, `get_task_relations`, `delete_task_relation`, `add_task_link`, `update_task_link`, `delete_task_link`, `list_workspace_labels`, `create_label`, `update_label`, `delete_label`, `attach_label_to_task`, `detach_label_from_task` |
 | Comments and time | `create_task_comment`, `list_task_comments`, `update_task_comment`, `delete_task_comment`, `create_time_entry`, `update_time_entry`, `list_task_time_entries` |
@@ -1065,3 +1065,4 @@ Each runner job runs with a temporary API key scoped to the job's one project:
   - `backlog` (default): issues created without a parent chain to the job's own issue and without a status land in the first `backlog` status. The job key cannot move an issue it created itself out of `backlog` or assign it to an agent (403 `forbidden`), except sub-issues of its own issue and the top agent of the team in a talk.
   - `todo`: complete unrelated issues created during an issue job are planned, assigned to the same agent, and queued behind work assigned by a person (reason `found`).
 - **Blocked jobs**: when a job finishes cleanly while its issue has an open `blocked_by` relation and stays assigned to the same agent, Kura queues a `resume` job waiting on that blocker; it starts automatically once the last blocker is resolved, unlinked, or deleted.
+- **Builds (`runner` local MCP server)**: when `agents_build` is on and a separate build worker container is connected to the runner, each job receives a local stdio MCP server named `runner` (`kura build-mcp`) with `run_build` `{command, timeout_minutes?}`, `build_output` `{id, from?, lines?}`, and `build_queue`. It talks over a private per-job unix socket with a random token so one job cannot act for another. The top team agent of a project can call `order_builds` `{project, task_ids}` on the Kura MCP server to reorder waiting builds for issues of that project; builds across projects run by age.

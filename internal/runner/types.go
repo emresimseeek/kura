@@ -93,15 +93,18 @@ type PollRequest struct {
 	DiskLow           bool                      `json:"disk_low"`
 	UnpushedWorktrees []UnpushedWorktree        `json:"unpushed_worktrees"`
 	MemoryBytes       int64                     `json:"memory_bytes,omitempty"`
+	BuildReady        bool                      `json:"build_ready"`
 }
 
 // PollResponse is returned by POST /api/v1/runner/poll.
 type PollResponse struct {
-	Jobs    []Job       `json:"jobs"`
-	Inputs  []JobInputs `json:"inputs"`
-	Stop    []StopItem  `json:"stop"`
-	MaxJobs int         `json:"max_jobs"`
-	Paused  bool        `json:"paused"`
+	Jobs        []Job               `json:"jobs"`
+	Inputs      []JobInputs         `json:"inputs"`
+	Stop        []StopItem          `json:"stop"`
+	MaxJobs     int                 `json:"max_jobs"`
+	Paused      bool                `json:"paused"`
+	BuildPlaces int                 `json:"build_places,omitempty"`
+	BuildOrder  map[string][]string `json:"build_order,omitempty"`
 }
 
 // JobInputs groups pending messages for a running job.
@@ -154,10 +157,13 @@ type JobIssue struct {
 
 // JobProject describes project settings relevant to a job.
 type JobProject struct {
-	Key      string `json:"key"`
-	Rights   string `json:"rights"`
-	Build    bool   `json:"build"`
-	Internet string `json:"internet"`
+	Key          string            `json:"key"`
+	Rights       string            `json:"rights"`
+	Build        bool              `json:"build"`
+	BuildMinutes int               `json:"build_minutes,omitempty"`
+	BuildSetup   string            `json:"build_setup,omitempty"`
+	BuildEnv     map[string]string `json:"build_env,omitempty"`
+	Internet     string            `json:"internet"`
 }
 
 // JobAgent describes the agent identity for a job.

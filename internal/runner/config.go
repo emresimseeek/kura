@@ -29,6 +29,7 @@ type Config struct {
 	RunnerID     string `json:"runner_id,omitempty"`
 	DiskLimitGB  int    `json:"disk_limit_gb,omitempty"`
 	WorktreeDays int    `json:"worktree_days,omitempty"`
+	BuildSocket  string `json:"build_socket,omitempty"`
 }
 
 func (c Config) diskLimitBytes() int64 {
