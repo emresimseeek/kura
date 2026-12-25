@@ -1,6 +1,7 @@
 import { Link } from "@tanstack/react-router";
-import { Plus, SquarePen, Trash2 } from "lucide-react";
+import { Plus, SquarePen, Star, Trash2, XIcon } from "lucide-react";
 import { useState } from "react";
+import { useAccount, useUpdateAccount } from "@/api/account";
 import { useWorkspaceAccess } from "@/api/members";
 import { useNeedsYouCount } from "@/api/needs-you";
 import { useUnreadHereCount } from "@/api/notifications";
@@ -30,7 +31,10 @@ interface SidebarProps {
   onNewIssue: () => void;
 }
 
+const githubRepoUrl = "https://github.com/emresimseeek/kura";
+
 export function Sidebar({ onSearch, onNewIssue }: SidebarProps) {
+  const account = useAccount();
   const workspace = useWorkspace();
   const access = useWorkspaceAccess(workspace);
   const params = { slug: workspace.slug };
@@ -73,9 +77,36 @@ export function Sidebar({ onSearch, onNewIssue }: SidebarProps) {
           <Trash2 aria-hidden="true" />
           {t("common.nav.trash")}
         </Link>
+        {account.show_github_star && <GitHubStarRow />}
         <UserMenu />
       </div>
     </>
+  );
+}
+
+function GitHubStarRow() {
+  const update = useUpdateAccount();
+  return (
+    <div className="flex h-8 min-w-0 items-center gap-0.5 rounded-md transition-colors hover:bg-sidebar-accent">
+      <a
+        href={githubRepoUrl}
+        target="_blank"
+        rel="noopener noreferrer"
+        className="flex h-full min-w-0 flex-1 items-center gap-2 rounded-md px-2 text-muted-foreground outline-none transition-colors hover:text-foreground active:bg-foreground/10 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset [&>svg]:size-4 [&>svg]:shrink-0"
+      >
+        <Star aria-hidden="true" />
+        <span className="truncate">{t("common.nav.starOnGitHub")}</span>
+      </a>
+      <IconButton
+        size="icon-xs"
+        className="mr-1 text-muted-foreground/70 hover:bg-foreground/10 hover:text-foreground"
+        label={t("common.nav.hideStarOnGitHub")}
+        disabled={update.isPending}
+        onClick={() => update.mutate({ show_github_star: false })}
+      >
+        <XIcon aria-hidden="true" className="size-3.5" />
+      </IconButton>
+    </div>
   );
 }
 

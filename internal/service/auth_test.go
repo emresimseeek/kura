@@ -287,6 +287,28 @@ func TestTheme(t *testing.T) {
 	})
 }
 
+func TestShowGitHubStar(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		acc := must(e.Me(ctx, e.owner))(t)
+		if !acc.StarLink {
+			t.Fatal("a new account should show the GitHub star link by default")
+		}
+		acc = must(e.UpdateMe(ctx, e.owner, ProfileInput{ShowGitHubStar: ptr(false)}))(t)
+		if acc.StarLink {
+			t.Fatal("expected show_github_star to be false after hiding")
+		}
+		acc = must(e.UpdateMe(ctx, e.owner, ProfileInput{Name: ptr("Ada")}))(t)
+		if acc.StarLink {
+			t.Fatal("expected another account change to keep show_github_star false")
+		}
+		acc = must(e.UpdateMe(ctx, e.owner, ProfileInput{ShowGitHubStar: ptr(true)}))(t)
+		if !acc.StarLink {
+			t.Fatal("expected show_github_star to be true after turning it back on")
+		}
+	})
+}
+
 func TestInvitations(t *testing.T) {
 	each(t, func(t *testing.T, e *env) {
 		ctx := t.Context()
