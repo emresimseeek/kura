@@ -1,0 +1,36 @@
+{
+  "projects": [
+    { "id": "p1", "key": "PA", "rank": "m" },
+    { "id": "p2", "key": "PB", "rank": "m" },
+    { "id": "p3", "key": "PC", "rank": "a" }
+  ],
+  "issues": [
+    { "id": "i1", "project_id": "p1", "rank": "a", "number": 1, "priority": "high", "due_date": "2026-03-01", "created_at": 100, "updated_at": 500, "title": "Beta" },
+    { "id": "i2", "project_id": "p1", "rank": "a", "number": 3, "priority": "high", "due_date": "2026-03-01", "created_at": 100, "updated_at": 500, "title": "Eta" },
+    { "id": "i3", "project_id": "p1", "rank": "A", "number": 2, "priority": "urgent", "due_date": null, "created_at": 200, "updated_at": 400, "title": "alpha" },
+    { "id": "i4", "project_id": "p1", "rank": "9", "number": 10, "priority": "none", "due_date": "2026-03-01", "created_at": 200, "updated_at": 500, "title": "Gamma" },
+    { "id": "i5", "project_id": "p2", "rank": "a", "number": 1, "priority": "high", "due_date": "2026-02-01", "created_at": 100, "updated_at": 300, "title": "Delta" },
+    { "id": "i6", "project_id": "p2", "rank": "b", "number": 2, "priority": "medium", "due_date": null, "created_at": 300, "updated_at": 500, "title": "Epsilon" },
+    { "id": "i7", "project_id": "p3", "rank": "a", "number": 1, "priority": "low", "due_date": "2026-04-01", "created_at": 100, "updated_at": 500, "title": "Zeta" }
+  ],
+  "cases": [
+    { "name": "default", "sort": "", "order": "", "expected": ["i7", "i4", "i3", "i1", "i2", "i5", "i6"] },
+    { "name": "rank asc", "sort": "rank", "order": "asc", "expected": ["i7", "i4", "i3", "i1", "i2", "i5", "i6"] },
+    { "name": "rank desc", "sort": "rank", "order": "desc", "expected": ["i6", "i5", "i2", "i1", "i3", "i4", "i7"] },
+    { "name": "priority default", "sort": "priority", "order": "", "expected": ["i3", "i1", "i2", "i5", "i6", "i7", "i4"] },
+    { "name": "priority desc", "sort": "priority", "order": "desc", "expected": ["i3", "i1", "i2", "i5", "i6", "i7", "i4"] },
+    { "name": "priority asc", "sort": "priority", "order": "asc", "expected": ["i4", "i7", "i6", "i1", "i2", "i5", "i3"] },
+    { "name": "due default", "sort": "due", "order": "", "expected": ["i5", "i4", "i1", "i2", "i7", "i3", "i6"] },
+    { "name": "due asc", "sort": "due", "order": "asc", "expected": ["i5", "i4", "i1", "i2", "i7", "i3", "i6"] },
+    { "name": "due desc", "sort": "due", "order": "desc", "expected": ["i7", "i4", "i1", "i2", "i5", "i3", "i6"] },
+    { "name": "created default", "sort": "created", "order": "", "expected": ["i6", "i4", "i3", "i7", "i1", "i2", "i5"] },
+    { "name": "created desc", "sort": "created", "order": "desc", "expected": ["i6", "i4", "i3", "i7", "i1", "i2", "i5"] },
+    { "name": "created asc", "sort": "created", "order": "asc", "expected": ["i7", "i1", "i2", "i5", "i4", "i3", "i6"] },
+    { "name": "updated default", "sort": "updated", "order": "", "expected": ["i7", "i4", "i1", "i2", "i6", "i3", "i5"] },
+    { "name": "updated desc", "sort": "updated", "order": "desc", "expected": ["i7", "i4", "i1", "i2", "i6", "i3", "i5"] },
+    { "name": "updated asc", "sort": "updated", "order": "asc", "expected": ["i5", "i3", "i7", "i4", "i1", "i2", "i6"] },
+    { "name": "number default", "sort": "number", "order": "", "expected": ["i7", "i1", "i5", "i3", "i6", "i2", "i4"] },
+    { "name": "number asc", "sort": "number", "order": "asc", "expected": ["i7", "i1", "i5", "i3", "i6", "i2", "i4"] },
+    { "name": "number desc", "sort": "number", "order": "desc", "expected": ["i4", "i2", "i3", "i6", "i7", "i1", "i5"] }
+  ]
+}

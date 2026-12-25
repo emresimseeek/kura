@@ -6,7 +6,10 @@ import type {
   IssueDetail,
   IssueList,
   IssueQuery,
+  IssueSort,
+  Priority,
   Project,
+  SortOrder,
   Sprint,
   StatusCategory,
 } from "./types";
@@ -330,8 +333,81 @@ export function belongs(
   return answers.includes(undefined) ? undefined : true;
 }
 
+/** Byte-wise string order matching SQLite BINARY and PostgreSQL COLLATE "C" for ASCII values. */
+const compareText = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
+
+const priorityRank: Record<Priority, number> = {
+  none: 0,
+  low: 1,
+  medium: 2,
+  high: 3,
+  urgent: 4,
+};
+
+const defaultOrder: Record<IssueSort, SortOrder> = {
+  rank: "asc",
+  created: "desc",
+  updated: "desc",
+  due: "asc",
+  priority: "desc",
+  title: "asc",
+  number: "asc",
+};
+
+/** Tie-break order: p.rank, p.id, i.rank, i.id. Undefined when a project rank is missing. */
+function comparePlace(
+  a: Issue,
+  b: Issue,
+  projectRanks: ReadonlyMap<string, string> | undefined,
+  dir: 1 | -1,
+): number | undefined {
+  if (a.project_id !== b.project_id) {
+    const rankA = projectRanks?.get(a.project_id);
+    const rankB = projectRanks?.get(b.project_id);
+    if (rankA === undefined || rankB === undefined) return undefined;
+    if (rankA !== rankB) return compareText(rankA, rankB) * dir;
+    return compareText(a.project_id, b.project_id) * dir;
+  }
+  if (a.rank !== b.rank) return compareText(a.rank, b.rank) * dir;
+  if (a.id !== b.id) return compareText(a.id, b.id) * dir;
+  return 0;
+}
+
+/**
+ * Compares two issues as the server's issueOrder does. Returns undefined when the order cannot be
+ * guaranteed in the browser (title under database collation, or missing project rank across projects).
+ */
+export function compareIssue(
+  a: Issue,
+  b: Issue,
+  sort: IssueSort = "rank",
+  order?: SortOrder,
+  projectRanks?: ReadonlyMap<string, string>,
+): number | undefined {
+  const dir: 1 | -1 = (order ?? defaultOrder[sort]) === "desc" ? -1 : 1;
+  if (sort === "rank") return comparePlace(a, b, projectRanks, dir);
+  if (sort === "title") return undefined;
+  let primary = 0;
+  if (sort === "due") {
+    if (a.due_date === null && b.due_date === null) primary = 0;
+    else if (a.due_date === null) return 1;
+    else if (b.due_date === null) return -1;
+    else primary = compareText(a.due_date, b.due_date) * dir;
+  } else if (sort === "created") {
+    primary = (a.created_at - b.created_at) * dir;
+  } else if (sort === "updated") {
+    primary = (a.updated_at - b.updated_at) * dir;
+  } else if (sort === "priority") {
+    primary = (priorityRank[a.priority] - priorityRank[b.priority]) * dir;
+  } else {
+    primary = (a.number - b.number) * dir;
+  }
+  if (primary !== 0) return primary;
+  return comparePlace(a, b, projectRanks, 1);
+}
+
 /** What a list is sorted by. While it stays the same, the issue keeps its place. */
-const sortValues: { [sort in NonNullable<IssueQuery["sort"]>]: (issue: Issue) => unknown } = {
+const sortValues: { [sort in IssueSort]: (issue: Issue) => unknown } = {
   rank: (issue) => issue.rank,
   created: (issue) => issue.created_at,
   updated: (issue) => issue.updated_at,
@@ -347,6 +423,7 @@ export function placeInList(
   query: IssueQuery,
   issue: Issue,
   member: Answer,
+  projectRanks?: ReadonlyMap<string, string>,
 ): IssueList | undefined {
   const current = list.items.find((item) => item.id === issue.id);
   if (member === undefined) return undefined;
@@ -366,12 +443,36 @@ export function placeInList(
     if (same(current, issue)) return list;
     return { ...list, items: list.items.map((item) => (item === current ? issue : item)) };
   }
-  const ranked = sort === "rank" && query.order !== "desc" && typeof query.project_id === "string";
-  if (!ranked || !complete) return undefined;
   const items = list.items.filter((item) => item !== current);
-  const before = items.findIndex((item) => compareRank(item, issue) > 0);
-  items.splice(before < 0 ? items.length : before, 0, issue);
-  return { items, total: items.length };
+  if (items.length === 0) {
+    return complete ? { items: [issue], total: 1 } : undefined;
+  }
+  if (sort === "title") return undefined;
+  const compare = (a: Issue, b: Issue) => compareIssue(a, b, sort, query.order, projectRanks);
+  if (!complete) {
+    if (!current) return undefined;
+    const last = items.at(-1);
+    const cmpLast = last ? compare(issue, last) : undefined;
+    if (cmpLast === undefined || cmpLast >= 0) return undefined;
+    if ((query.offset ?? 0) > 0) {
+      const first = items[0];
+      const cmpFirst = first ? compare(issue, first) : undefined;
+      if (cmpFirst === undefined || cmpFirst <= 0) return undefined;
+    }
+  }
+  let before = items.length;
+  for (let index = 0; index < items.length; index += 1) {
+    const item = items[index];
+    if (!item) continue;
+    const cmp = compare(item, issue);
+    if (cmp === undefined) return undefined;
+    if (cmp > 0) {
+      before = index;
+      break;
+    }
+  }
+  items.splice(before, 0, issue);
+  return { items, total: current ? list.total : list.total + 1 };
 }
 
 const issueNames = (issue: IssueDetail): Issue => {
@@ -386,10 +487,21 @@ const issueNames = (issue: IssueDetail): Issue => {
 function place(queryClient: QueryClient, workspaceId: string, issue: Issue | IssueDetail) {
   const unsure: QueryKey[] = [];
   const base = "description" in issue ? issueNames(issue) : issue;
+  const projectRanks = new Map(
+    queryClient
+      .getQueryData<Project[]>(keys.projects(workspaceId))
+      ?.map((item) => [item.id, item.rank]) ?? [],
+  );
   eachList(queryClient, (key, list) => {
     if (key[1] !== workspaceId) return;
     const query = key[2] as IssueQuery;
-    const next = placeInList(list, query, base, belongs(queryClient, workspaceId, query, issue));
+    const next = placeInList(
+      list,
+      query,
+      base,
+      belongs(queryClient, workspaceId, query, issue),
+      projectRanks,
+    );
     if (!next) unsure.push(key);
     else if (next !== list) queryClient.setQueryData(key, next);
   });

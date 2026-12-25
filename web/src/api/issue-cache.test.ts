@@ -6,9 +6,10 @@ import {
   makeProject,
   makeProjectDetail,
 } from "@/test/fixtures";
+import orderFixture from "../../../internal/service/testdata/issue-order.json";
 import { belongs, placeInList, placeIssue } from "./issue-cache";
 import { keys } from "./keys";
-import type { IssueList, IssueQuery } from "./types";
+import type { Issue, IssueList, IssueQuery, IssueSort, Priority, SortOrder } from "./types";
 
 const project = makeProject({ statuses: makeProjectDetail().statuses });
 const status = (category: string) =>
@@ -70,11 +71,70 @@ describe("placeInList", () => {
     expect(ids(placeInList(list, query, first, false))).toEqual(["2"]);
   });
 
-  it("does not guess the place in a list that is cut off or sorted by a value", () => {
+  it("does not guess the place in a list that is cut off or sorted by title", () => {
     const issue = issueIn("todo", { id: "3", rank: "b" });
     expect(placeInList({ ...list, total: 9 }, query, issue, true)).toBeUndefined();
     expect(placeInList(list, { ...query, sort: "title" }, issue, true)).toBeUndefined();
-    expect(placeInList(list, { project_id: [project.id] }, issue, true)).toBeUndefined();
+    expect(
+      placeInList(list, { ...query, sort: "title" }, { ...first, title: "Other" }, true),
+    ).toBeUndefined();
+    expect(
+      placeInList(list, { ...query, sort: "title" }, { ...first, priority: "urgent" }, true)
+        ?.items[0]?.priority,
+    ).toBe("urgent");
+    expect(placeInList(list, { project_id: [project.id] }, issue, true)).toEqual({
+      items: [first, issue, last],
+      total: 3,
+    });
+  });
+
+  it("re-sorts an existing issue in an incomplete list only when it stays inside the loaded slice", () => {
+    const p1 = issueIn("todo", { id: "1", priority: "urgent", rank: "a" });
+    const p2 = issueIn("todo", { id: "2", priority: "high", rank: "b" });
+    const p3 = issueIn("todo", { id: "3", priority: "medium", rank: "c" });
+    const cut: IssueList = { items: [p1, p2, p3], total: 9 };
+    const sorted: IssueQuery = { project_id: project.id, sort: "priority" };
+    // Moving from urgent to high keeps it strictly ahead of p3 (medium), so page 1 is intact.
+    expect(ids(placeInList(cut, sorted, { ...p1, priority: "high" }, true))).toEqual([
+      "1",
+      "2",
+      "3",
+    ]);
+    // Moving to low falls past the loaded tail, so an unloaded item could enter.
+    expect(placeInList(cut, sorted, { ...p1, priority: "low" }, true)).toBeUndefined();
+    // Moving above the first item of an offset slice could cross the lower boundary.
+    expect(
+      placeInList(cut, { ...sorted, offset: 3 }, { ...p2, priority: "urgent" }, true),
+    ).toBeUndefined();
+    // Missing project rank across projects asks the server.
+    const other = issueIn("todo", { id: "4", project_id: "other", priority: "high", rank: "a" });
+    expect(
+      placeInList({ items: [p2], total: 1 }, { sort: "priority" }, other, true),
+    ).toBeUndefined();
+  });
+
+  it("matches the shared server order cases", () => {
+    const ranks = new Map(orderFixture.projects.map((item) => [item.id, item.rank]));
+    const issues: Issue[] = orderFixture.issues.map((item) =>
+      makeIssue({
+        ...item,
+        priority: item.priority as Priority,
+        status_id: status("todo"),
+      }),
+    );
+    for (const tc of orderFixture.cases) {
+      const q: IssueQuery = {
+        ...(tc.sort ? { sort: tc.sort as IssueSort } : {}),
+        ...(tc.order ? { order: tc.order as SortOrder } : {}),
+      };
+      let built: IssueList = { items: [], total: 0 };
+      for (const issue of issues) {
+        const next = placeInList(built, q, issue, true, ranks);
+        expect(next, tc.name).toBeDefined();
+        if (next) built = next;
+      }
+      expect(ids(built), tc.name).toEqual(tc.expected);
+    }
   });
 
   it("keeps the other issues as they are", () => {
