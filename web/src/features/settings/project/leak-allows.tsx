@@ -87,6 +87,7 @@ export function LeakAllowsSection({ projectId, locked }: { projectId: string; lo
               </code>
               <IconButton
                 label={t("agents.project.leakAllows.remove", { pattern: item.pattern })}
+                edge="end"
                 disabled={deleteAllow.isPending}
                 onClick={() => void handleRemove(item.id)}
               >

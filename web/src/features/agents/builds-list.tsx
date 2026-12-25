@@ -117,7 +117,7 @@ export function BuildsList({
                     {t("agents.runners.buildQueuePos", { pos })}
                   </span>
                 )}
-                <code className="min-w-0 flex-1 truncate font-mono text-[12.5px] max-sm:whitespace-normal max-sm:break-all">
+                <code className="min-w-0 flex-1 truncate font-mono text-[12.5px] max-sm:whitespace-normal max-sm:break-words">
                   {build.command}
                 </code>
               </div>

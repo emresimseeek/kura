@@ -31,10 +31,11 @@ type GitNeed struct {
 type Need struct {
 	Reason string `db:"reason" json:"reason" enum:"question,plan,approval,waiting,failed,not_started,quiet,status"`
 	// Since is when it began to wait.
-	Since    int64  `db:"since" json:"since"`
-	Detail   string `db:"-" json:"detail,omitempty"`
-	NextStep string `db:"-" json:"next_step,omitempty"`
-	Issue    Issue  `db:"-" json:"issue"`
+	Since     int64  `db:"since" json:"since"`
+	WaitCause string `db:"-" json:"wait_cause,omitempty"`
+	Detail    string `db:"-" json:"detail,omitempty"`
+	NextStep  string `db:"-" json:"next_step,omitempty"`
+	Issue     Issue  `db:"-" json:"issue"`
 	// Question is what to answer or to approve, with the reasons question and plan only.
 	Question *Question `db:"-" json:"question"`
 
@@ -172,6 +173,7 @@ func (s *Service) NeedsYou(ctx context.Context, a Actor, workspaceID string) (Ne
 			continue
 		}
 		if jd, ok := jobDetails[n.IssueID]; ok && oneOf(n.Reason, "waiting", "failed") {
+			n.WaitCause = jd.WaitCause
 			n.Detail = jd.Detail
 			n.NextStep = jd.NextStep
 		}

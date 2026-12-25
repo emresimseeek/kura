@@ -2206,6 +2206,7 @@ export interface Need {
   reason: NeedReason;
   /** When it began to wait. */
   since: number;
+  wait_cause?: string;
   detail?: string;
   next_step?: string;
   issue: Issue;

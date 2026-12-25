@@ -13,7 +13,7 @@ import { GroupHeader, ScrollArea } from "@/components/layout";
 import { ProjectIcon } from "@/components/project-icon";
 import { RelativeTime } from "@/components/relative-time";
 import { Button } from "@/components/ui/button";
-import { programDisplayName } from "@/features/agents/status";
+import { jobWaitText, programDisplayName } from "@/features/agents/status";
 import { waitingText } from "@/features/github-issues/box-line";
 import { TopBar, useWorkspace } from "@/features/shell";
 import { t } from "@/i18n";
@@ -224,14 +224,16 @@ function agentNeedText(item: AgentNeed): { title: string; subtitle: string } {
         title: t("issues.needs.agent.disk_low", { runner }),
         subtitle: t("issues.needs.agent.disk_low_sub"),
       };
-    case "unpushed":
+    case "unpushed": {
+      const commits =
+        item.commits && item.commits > 0
+          ? t("issues.needs.agent.unpushed_commits", { count: item.commits })
+          : t("issues.needs.agent.unpushed_sub");
       return {
         title: t("issues.needs.agent.unpushed", { key: item.issue_key || "—", runner }),
-        subtitle:
-          item.commits && item.commits > 0
-            ? t("issues.needs.agent.unpushed_commits", { count: item.commits })
-            : t("issues.needs.agent.unpushed_sub"),
+        subtitle: item.title ? `${item.title} · ${commits}` : commits,
       };
+    }
     case "proposal":
       return {
         title: item.title
@@ -331,7 +333,11 @@ function BoxRow({ box: { project_id, issues, later } }: { box: GitNeed }) {
 }
 
 /** Who it is about: the agent, or for a status its name and who has the issue. */
-function About({ need: { reason, issue, question, detail, next_step: nextStep } }: { need: Need }) {
+function About({
+  need: { reason, issue, question, wait_cause: waitCause, detail, next_step: nextStep },
+}: {
+  need: Need;
+}) {
   const workspace = useWorkspace();
   const findUser = useFindUser(workspace.id);
   const project = useProjects(workspace.id).data?.find(({ id }) => id === issue.project_id);
@@ -345,10 +351,15 @@ function About({ need: { reason, issue, question, detail, next_step: nextStep } 
           name: creditName(findUser(question?.asked_by), question?.imported_name ?? null),
         });
       case "waiting":
-      case "failed":
+      case "failed": {
+        if (waitCause) {
+          const localized = jobWaitText({ wait_cause: waitCause, detail: detail ?? "" });
+          if (localized) return localized;
+        }
         return [detail || t(`issues.needs.${reason}`, { name }), nextStep]
           .filter(Boolean)
           .join(" · ");
+      }
       case "quiet":
         return t("issues.needs.quiet", {
           name,

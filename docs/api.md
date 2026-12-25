@@ -310,7 +310,7 @@ Report = {since: time, until: time, projects: {project_id: id, released: {id, na
   counts: {review: number, stuck: number, finished: number, new: number}}[], agents: AgentNeed[]}
 ReportItem = {id, key, title, status_id, assignee_id, reason: ""|"question"|"plan"|"not_started"|"quiet"|"stopped"|"approval"|"waiting"|"failed",
   detail?: string, next_step?: string, by: id|null, at: time, comment: {author_id, imported_name: string|null, text: string, created_at, github: boolean}|null, github: boolean}
-NeedsYou = {total: number, items: {reason: "question"|"plan"|"approval"|"waiting"|"failed"|"not_started"|"quiet"|"status", since: time, detail?: string, next_step?: string, issue: Issue, question: Question|null}[],
+NeedsYou = {total: number, items: {reason: "question"|"plan"|"approval"|"waiting"|"failed"|"not_started"|"quiet"|"status", since: time, wait_cause?: string, detail?: string, next_step?: string, issue: Issue, question: Question|null}[],
   github: {project_id, issues: number, later: number}[], agents: AgentNeed[]}
 AgentNeed = {kind: "signed_out"|"runner_away"|"disk_low"|"unpushed"|"proposal"|"brain_change", id, project_id?: id, runner_id?: id, runner_name?: string, agent_id?: id, issue_id?: id, issue_key?: string, program?: string, title?: string, commits?: number, reason: string, next_step: string, since: time}
 Label = {id, workspace_id, name, color}   // color: gray red orange amber green teal blue indigo purple pink

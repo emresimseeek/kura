@@ -79,10 +79,11 @@ type runnerProgramState struct {
 }
 
 type jobNeedInfo struct {
-	Reason   string
-	Detail   string
-	NextStep string
-	Since    int64
+	Reason    string
+	WaitCause string
+	Detail    string
+	NextStep  string
+	Since     int64
 }
 
 func waitProgramMissingDetail(program string) string {
@@ -685,7 +686,7 @@ func issueJobNeedDetails(ctx context.Context, q *store.Q, issueIDs []string) (ma
 			} else if r.StartedAt != nil {
 				since = *r.StartedAt
 			}
-			out[r.IssueID] = jobNeedInfo{Reason: nr, Detail: detail, NextStep: next, Since: since}
+			out[r.IssueID] = jobNeedInfo{Reason: nr, WaitCause: r.WaitCause, Detail: detail, NextStep: next, Since: since}
 		}
 	}
 	return out, nil

@@ -260,7 +260,7 @@ function RunnerSection({
             const repairCmd = isSignedOut ? signInCommands[name.toLowerCase()] : undefined;
             const sandboxBroken = info.sandbox_ok === false;
             const statusText = isSignedOut
-              ? info.signed_out_at
+              ? info.signed_out_at && now - info.signed_out_at >= 60_000
                 ? t("agents.runners.signedOutSince", { when: formatRelative(info.signed_out_at) })
                 : t("agents.runners.signedOut")
               : isLimited && info.limit_until
@@ -430,7 +430,9 @@ function RunnerSection({
                     <span className="min-w-0 flex-1 truncate text-muted-foreground">
                       {commits > 0
                         ? t("agents.runners.unpushedCommits", { count: commits })
-                        : wt.reason || t("agents.runners.unpushedLocal")}
+                        : !wt.reason || wt.reason.toLowerCase() === "local changes"
+                          ? t("agents.runners.unpushedLocal")
+                          : wt.reason}
                     </span>
                     <span className="shrink-0 text-muted-foreground tabular-nums">
                       {formatBytes(wt.bytes)}
