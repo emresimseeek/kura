@@ -145,8 +145,9 @@ function UndatedRow({
   draggable: boolean;
   onPlan: (issue: Issue) => void;
 }) {
+  const dragId = `${issue.id}:undated`;
   const { setNodeRef, listeners, isDragging } = useDraggable({
-    id: `${issue.id}:undated`,
+    id: dragId,
     data: { issue, mode: "move" } satisfies DragData,
     disabled: !draggable,
   });
@@ -161,6 +162,7 @@ function UndatedRow({
       <button
         type="button"
         ref={setNodeRef}
+        data-drag-id={dragId}
         {...listeners}
         title={`${issue.key} ${issue.title}`}
         onClick={() => openIssue(issue.key)}

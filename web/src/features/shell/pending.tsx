@@ -73,7 +73,7 @@ export function PendingScreen() {
                 )}
               </>
             }
-            aside={issue && <IssuePanelSkeleton issueRef={issue} />}
+            aside={issue && <IssuePanelSkeleton issueRef={issue} exit={false} />}
           >
             <Screen />
           </FrameBox>

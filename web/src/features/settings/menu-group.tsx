@@ -111,7 +111,10 @@ export function MenuGroup({ id, pages, params, children }: GroupProps) {
             {title}
             <ChevronRight
               aria-hidden="true"
-              className={cn("size-4 transition-transform", open && "rotate-90")}
+              className={cn(
+                "size-4 transition-transform duration-(--motion-menu) ease-(--motion-ease)",
+                open && "rotate-90",
+              )}
             />
           </button>
         )}

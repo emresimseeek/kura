@@ -306,7 +306,7 @@ function RowLabels({
               size="xs"
               label={`${name}: ${names}`}
               shortcut="labels"
-              className="group/labels rounded-md border-0 px-0 focus-visible:ring-2 font-normal hover:bg-transparent data-[state=open]:bg-transparent dark:hover:bg-transparent"
+              className="group/labels rounded-md border-0 px-0 focus-visible:ring-2 font-normal active:scale-100 hover:bg-transparent data-[state=open]:bg-transparent dark:hover:bg-transparent"
             >
               {badges}
             </IconButton>

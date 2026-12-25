@@ -25,6 +25,8 @@ All notable changes are listed here. The format follows
   report `cut` with the next `offset`, `before` or `list_tasks` call when truncated; `search`, `list_task_comments` and `list_page_comments` accept `limit` and `offset`.
 - `list_tasks` accepts arrays and a leading `!` to exclude values on its list filters, adds `agent_state`, and filters by `custom_fields` by name or ID
   (including `null` for empty and `{from, to, empty}`).
+- Panels, sheets, dialogs, menus, buttons, and drag-and-drop share one soft curve and duration set. The issue panel slides in and out from the
+  right, and dragged cards lift, lean with pointer speed, make room smoothly, and glide into place.
 - "Add file" on a wiki page puts pictures into the text. The list of files below a page or an issue has only those that the text does not show;
   on a page, pictures in it are shown and can be put into the text.
 

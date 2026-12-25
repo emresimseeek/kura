@@ -28,6 +28,12 @@ import { useReleases, useSprints } from "@/api/planning";
 import { canWriteProject } from "@/api/projects";
 import type { Issue } from "@/api/types";
 import { ErrorState } from "@/components/error-state";
+import {
+  cancelActiveGlide,
+  glideDroppedCard,
+  LiftedOverlay,
+  type OverlayMotionHandle,
+} from "@/components/lifted-overlay";
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import {
@@ -98,6 +104,7 @@ const showEpics = persisted("calendar-epics", false);
 const steps: Record<string, number> = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -7, ArrowDown: 7 };
 
 interface Drag extends DragData {
+  id: string;
   /** The day the pointer was on when the drag began. */
   origin: string | undefined;
 }
@@ -171,6 +178,7 @@ export default function CalendarRoute() {
   const [announcement, setAnnouncement] = useState("");
   const [drag, setDrag] = useState<Drag | null>(null);
   const [over, setOver] = useState<string>();
+  const overlayMotion = useRef<OverlayMotionHandle>(null);
   const focusDay = useRef(false);
   const focusEntry = useRef<string | null>(null);
   const keysId = useId();
@@ -612,18 +620,43 @@ export default function CalendarRoute() {
         sensors={sensors}
         collisionDetection={pointerWithin}
         onDragStart={(event) => {
+          cancelActiveGlide();
           const data = event.active.data.current as DragData;
           setListed(null);
-          setDrag({ ...data, origin: dayUnder(event) });
+          setDrag({ ...data, id: String(event.active.id), origin: dayUnder(event) });
         }}
         onDragOver={(event) => setOver(event.over ? String(event.over.id) : undefined)}
         onDragCancel={() => {
+          const snapshot = drag?.mode === "move" ? overlayMotion.current?.read() : null;
+          if (drag && snapshot) {
+            const dragId = drag.id;
+            glideDroppedCard({
+              snapshot,
+              findTarget: () =>
+                document.querySelector<HTMLElement>(`[data-drag-id="${CSS.escape(dragId)}"]`),
+            });
+          }
           setDrag(null);
           setOver(undefined);
         }}
         onDragEnd={(event: DragEndEvent) => {
           const next = drag && event.over ? droppedOn(drag, String(event.over.id)) : null;
+          const snapshot = drag?.mode === "move" ? overlayMotion.current?.read() : null;
           if (drag && next) save(drag.issue, next);
+          if (drag && snapshot) {
+            const dragId = drag.id;
+            const issueId = drag.issue.id;
+            const moved = Boolean(next);
+            glideDroppedCard({
+              snapshot,
+              findTarget: () =>
+                document.querySelector<HTMLElement>(`[data-drag-id="${CSS.escape(dragId)}"]`) ??
+                (moved
+                  ? document.querySelector<HTMLElement>(`[data-drag-id^="${CSS.escape(issueId)}:"]`)
+                  : null),
+              morph: moved && drag.loose ? "fade" : "exact",
+            });
+          }
           setDrag(null);
           setOver(undefined);
         }}
@@ -678,9 +711,11 @@ export default function CalendarRoute() {
           )}
         </div>
         {createPortal(
-          <DragOverlay dropAnimation={null} modifiers={[besidePointer]}>
+          <DragOverlay dropAnimation={null} transition="none" modifiers={[besidePointer]}>
             {drag?.mode === "move" && (
-              <DraggedEntry issue={drag.issue} status={status(drag.issue)} loose={drag.loose} />
+              <LiftedOverlay motionRef={overlayMotion} className="rounded-sm">
+                <DraggedEntry issue={drag.issue} status={status(drag.issue)} loose={drag.loose} />
+              </LiftedOverlay>
             )}
           </DragOverlay>,
           document.body,

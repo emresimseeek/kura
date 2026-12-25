@@ -13,6 +13,7 @@ import { t } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { surfaceOf } from "../actions/current";
 import { issuePanelClass, issuePanelHeadClass } from "../measures";
+import { useIssuePanelMotion } from "../panel-motion";
 import { focusIssue } from "../selection";
 import { issuePanelEntry, panelWaited } from "../skeletons";
 import { IssueActions } from "./issue-actions";
@@ -36,6 +37,7 @@ export default function IssuePanel({
   // It stands already, only grey, so it does not come in once more.
   const [waited] = useState(panelWaited);
   const panel = useRef<HTMLElement>(null);
+  useIssuePanelMotion(panel);
   const opened = useRef<string>(undefined);
   useEffect(() => {
     opened.current = issue?.id;

@@ -32,7 +32,7 @@ function SheetOverlay({
     <SheetPrimitive.Overlay
       data-slot="sheet-overlay"
       className={cn(
-        "fixed inset-0 z-50 bg-black/40 duration-100 data-open:animate-in data-open:fade-in-0 data-closed:animate-out data-closed:fade-out-0",
+        "fixed inset-0 z-50 bg-black/40 ease-(--motion-ease) data-open:duration-(--motion-panel-in) data-closed:duration-(--motion-panel-out) data-open:animate-in data-open:fade-in-0 data-closed:animate-out data-closed:fade-out-0 data-closed:fill-mode-forwards",
         className,
       )}
       {...props}
@@ -60,7 +60,7 @@ function SheetContent({
         data-slot="sheet-content"
         data-side={side}
         className={cn(
-          "fixed z-50 flex flex-col gap-4 [--gutter:1rem] sm:[--gutter:1.5rem] bg-popover bg-clip-padding text-sm text-popover-foreground shadow-lg duration-150 ease-out data-[side=bottom]:inset-x-0 data-[side=bottom]:bottom-0 data-[side=bottom]:h-auto data-[side=bottom]:border-t data-[side=left]:inset-y-(--frame) data-[side=left]:left-(--frame) data-[side=left]:w-3/4 max-md:data-[side=left]:border-r md:data-[side=left]:rounded-xl md:data-[side=left]:border data-[side=right]:inset-y-(--frame) data-[side=right]:right-(--frame) data-[side=right]:w-3/4 max-md:data-[side=right]:border-l md:data-[side=right]:rounded-xl md:data-[side=right]:border data-[side=top]:inset-x-0 data-[side=top]:top-0 data-[side=top]:h-auto data-[side=top]:border-b data-[side=left]:sm:max-w-sm data-[side=right]:sm:max-w-sm data-open:animate-in data-open:fade-in-0 data-[side=bottom]:data-open:slide-in-from-bottom-10 data-[side=left]:data-open:slide-in-from-left-10 data-[side=right]:data-open:slide-in-from-right-10 data-[side=top]:data-open:slide-in-from-top-10 data-closed:animate-out data-closed:fade-out-0 data-[side=bottom]:data-closed:slide-out-to-bottom-10 data-[side=left]:data-closed:slide-out-to-left-10 data-[side=right]:data-closed:slide-out-to-right-10 data-[side=top]:data-closed:slide-out-to-top-10",
+          "fixed z-50 flex flex-col gap-4 [--gutter:1rem] sm:[--gutter:1.5rem] bg-popover bg-clip-padding text-sm text-popover-foreground shadow-lg ease-(--motion-ease) data-open:duration-(--motion-panel-in) data-closed:duration-(--motion-panel-out) data-closed:fill-mode-forwards data-[side=bottom]:inset-x-0 data-[side=bottom]:bottom-0 data-[side=bottom]:h-auto data-[side=bottom]:border-t data-[side=left]:inset-y-(--frame) data-[side=left]:left-(--frame) data-[side=left]:w-3/4 max-md:data-[side=left]:border-r md:data-[side=left]:rounded-xl md:data-[side=left]:border data-[side=right]:inset-y-(--frame) data-[side=right]:right-(--frame) data-[side=right]:w-3/4 max-md:data-[side=right]:border-l md:data-[side=right]:rounded-xl md:data-[side=right]:border data-[side=top]:inset-x-0 data-[side=top]:top-0 data-[side=top]:h-auto data-[side=top]:border-b data-[side=left]:sm:max-w-sm data-[side=right]:sm:max-w-sm data-open:animate-in data-[side=bottom]:data-open:slide-in-from-bottom data-[side=left]:data-open:slide-in-from-left-[calc(100%+var(--frame))] data-[side=right]:data-open:slide-in-from-right-[calc(100%+var(--frame))] data-[side=top]:data-open:slide-in-from-top data-closed:animate-out data-[side=bottom]:data-closed:slide-out-to-bottom data-[side=left]:data-closed:slide-out-to-left-[calc(100%+var(--frame))] data-[side=right]:data-closed:slide-out-to-right-[calc(100%+var(--frame))] data-[side=top]:data-closed:slide-out-to-top",
           className,
         )}
         {...props}

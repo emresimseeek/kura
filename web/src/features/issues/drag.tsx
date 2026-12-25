@@ -34,8 +34,16 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import type { Issue } from "@/api/types";
+import {
+  cancelActiveGlide,
+  glideDroppedCard,
+  LiftedOverlay,
+  type OverlayMotionHandle,
+} from "@/components/lifted-overlay";
 import { useShortcut } from "@/hooks/use-shortcut";
 import { t } from "@/i18n";
+import { cardShift, cellHeightDelta, placeholderTop } from "@/lib/drag-motion";
+import { prefersReducedMotion } from "@/lib/motion";
 import { scrollbarWidth } from "@/lib/scrollbar";
 import { cn } from "@/lib/utils";
 import { followIssue } from "./actions/current";
@@ -73,6 +81,10 @@ interface Area {
   cells: Map<string, Cell>;
   target: Target | null;
   active: string | null;
+  activeHeight: number;
+  keyboardDrag: boolean;
+  movingIds: ReadonlySet<string>;
+  settlingId: string | null;
   allowed: (cell: string) => boolean;
   ordered: boolean;
 }
@@ -107,6 +119,10 @@ interface DragAreaProps {
   cellName: (cell: string) => string;
   /** What follows the pointer. */
   renderOverlay: (issue: Issue) => ReactNode;
+  /** "exact" glides into matching cards; "fade" tapers into differently shaped rows. */
+  overlayMorph?: "exact" | "fade";
+  /** Rounded corner class for the lifted overlay shadow. */
+  overlayClassName?: string;
   className?: string;
   children: ReactNode;
 }
@@ -285,6 +301,14 @@ const afterRender = (run: () => void) => requestAnimationFrame(() => requestAnim
 
 const issueOf = (active: Active) => active.data.current?.issue as Issue | undefined;
 
+function findIssueNode(id: string): HTMLElement | null {
+  return (
+    document
+      .querySelector<HTMLElement>(`[data-issue="${CSS.escape(id)}"]`)
+      ?.closest<HTMLElement>("[data-issue-item]") ?? null
+  );
+}
+
 function contains(box: DOMRect | undefined, x: number, y: number): boolean {
   return box !== undefined && x >= box.left && x <= box.right && y >= box.top && y <= box.bottom;
 }
@@ -303,6 +327,8 @@ export function DragArea({
   onDrop,
   cellName,
   renderOverlay,
+  overlayMorph = "exact",
+  overlayClassName = "rounded-lg",
   className,
   children,
 }: DragAreaProps) {
@@ -318,8 +344,12 @@ export function DragArea({
       }),
   );
   const [active, setActive] = useState<Issue | null>(null);
+  const [activeHeight, setActiveHeight] = useState(98);
+  const [keyboardDrag, setKeyboardDrag] = useState(false);
+  const [settlingId, setSettlingId] = useState<string | null>(null);
   const [moving, setMoving] = useState<Issue[]>([]);
   const [target, setTarget] = useState<Target | null>(null);
+  const overlayMotion = useRef<OverlayMotionHandle>(null);
   // Drag events and announcements arrive before the next render, so they read the target here.
   const latest = useRef<Target | null>(null);
   // The keyboard asks the functions of the render in which the drag began.
@@ -381,13 +411,17 @@ export function DragArea({
   };
 
   const start = (event: DragStartEvent) => {
+    cancelActiveGlide();
     const issue = issueOf(event.active);
     if (!issue) return;
     taken.current = selection.has(issue.id) ? selection.issues : [issue];
+    const isKeyboard = event.activatorEvent instanceof KeyboardEvent;
     setActive(issue);
+    setActiveHeight(event.active.rect.current.initial?.height ?? 98);
+    setKeyboardDrag(isKeyboard);
     setMoving(taken.current);
     dragged.current = event.active.rect;
-    if (event.activatorEvent instanceof KeyboardEvent) keys.current = queueKeys();
+    if (isKeyboard) keys.current = queueKeys();
     else setGrip(pointerAt(event.activatorEvent));
     for (const [id, cell] of cells) {
       const slot = cell.items.findIndex((item) => item.id === issue.id);
@@ -496,6 +530,27 @@ export function DragArea({
     };
   }, [grip, scroller]);
 
+  const glideCurrent = (issueId: string) => {
+    if (keys.current || prefersReducedMotion()) return;
+    const snapshot = overlayMotion.current?.read();
+    if (!snapshot) return;
+    const fallbackRect =
+      document.querySelector<HTMLElement>("[data-drop-placeholder]")?.getBoundingClientRect() ??
+      null;
+    const hideViaState = overlayMorph === "exact";
+    if (hideViaState) setSettlingId(issueId);
+    glideDroppedCard({
+      snapshot,
+      findTarget: () => findIssueNode(issueId),
+      fallbackRect,
+      morph: overlayMorph,
+      hideTarget: !hideViaState,
+      onSettled: hideViaState
+        ? () => setSettlingId((current) => (current === issueId ? null : current))
+        : undefined,
+    });
+  };
+
   const stop = () => {
     if (keys.current && active) {
       const { id } = active;
@@ -507,11 +562,18 @@ export function DragArea({
     setGrip(null);
     setAnnouncement("");
     setActive(null);
+    setKeyboardDrag(false);
     setMoving([]);
     aim(null);
   };
 
+  const cancel = () => {
+    if (active) glideCurrent(active.id);
+    stop();
+  };
+
   const drop = ({ delta }: DragEndEvent) => {
+    const droppedId = active?.id;
     // Letting go without a move opens the menu of the issue on touch screens.
     const still = Math.hypot(delta.x, delta.y) <= holdTolerance;
     const place = still ? null : latest.current;
@@ -526,6 +588,7 @@ export function DragArea({
         onDrop(place.cell, moving, after ?? null);
       }
     }
+    if (droppedId) glideCurrent(droppedId);
     stop();
   };
 
@@ -661,6 +724,7 @@ export function DragArea({
   };
 
   const activeId = active?.id ?? null;
+  const movingIds = useMemo(() => new Set(moving.map((issue) => issue.id)), [moving]);
   const area: Area = {
     name,
     scroller,
@@ -669,10 +733,13 @@ export function DragArea({
     cells,
     target,
     active: activeId,
+    activeHeight,
+    keyboardDrag,
+    movingIds,
+    settlingId,
     allowed: (cell) => activeId === null || canDrop(cell, moving),
     ordered,
   };
-  const movingIds = useMemo(() => new Set(moving.map((issue) => issue.id)), [moving]);
 
   return (
     <DndContext
@@ -686,7 +753,7 @@ export function DragArea({
       // It would scroll only what is around the place the issue came from.
       autoScroll={false}
       onDragEnd={drop}
-      onDragCancel={stop}
+      onDragCancel={cancel}
     >
       <WhenMeasured run={() => keys.current?.ready()} />
       <AreaContext value={area}>
@@ -704,16 +771,20 @@ export function DragArea({
       </p>
       {/* In the body, because the content area is a container and would move what is fixed. */}
       {createPortal(
-        <DragOverlay dropAnimation={null}>
+        <DragOverlay dropAnimation={null} transition="none">
           {active && (
-            <div className="relative cursor-grabbing">
+            <LiftedOverlay
+              motionRef={overlayMotion}
+              keyboard={keyboardDrag}
+              className={overlayClassName}
+            >
               {renderOverlay(active)}
               {moving.length > 1 && (
                 <span className="absolute -top-2 -right-2 rounded-md bg-primary px-1.5 text-primary-foreground text-xs tabular-nums">
                   {moving.length}
                 </span>
               )}
-            </div>
+            </LiftedOverlay>
           )}
         </DragOverlay>,
         document.body,
@@ -838,6 +909,8 @@ interface IssueCellProps {
   contentClassName?: string;
   /** Out of sight: the cell keeps its height but renders no issues. */
   idle?: boolean;
+  /** "field" opens an empty soft slot between cards; "line" keeps a thin marker for compact rows. */
+  placeholder?: "field" | "line";
 }
 
 /** A list of issues that takes dropped ones and renders only what is visible. */
@@ -857,6 +930,7 @@ export function IssueCell({
   scrollerClassName,
   contentClassName,
   idle = false,
+  placeholder = "line",
 }: IssueCellProps) {
   const area = useArea();
   const { cells, observer, scroller } = area;
@@ -978,32 +1052,131 @@ export function IssueCell({
   const end = virtualizer.getTotalSize();
   const beforeSlot = slot === null ? undefined : virtualizer.measurementsCache[slot];
   const first = scrolls ? 0 : margin;
+  const fieldMode = placeholder === "field";
+  const dragging = area.active !== null;
+  const keepSourceInPlace = !area.ordered || area.target === null;
+  const animateShift = fieldMode && dragging && !area.keyboardDrag && !prefersReducedMotion();
+
+  const movingIndices = useMemo(() => {
+    if (!fieldMode || area.movingIds.size === 0) return [];
+    const found: number[] = [];
+    for (let index = 0; index < items.length; index += 1) {
+      const issue = items[index];
+      if (issue && area.movingIds.has(issue.id)) found.push(index);
+    }
+    return found;
+  }, [fieldMode, area.movingIds, items]);
+
+  const movingHeights = movingIndices.map(
+    (index) => virtualizer.measurementsCache[index]?.size ?? estimate,
+  );
+  const fieldHeight = area.activeHeight || estimate;
+  const heightDelta =
+    fieldMode && dragging && area.ordered
+      ? cellHeightDelta({
+          count: items.length,
+          isTarget: over,
+          movingHeights,
+          gap,
+          fieldHeight,
+          keepSourceInPlace,
+        })
+      : 0;
+  const fieldTop =
+    slot !== null && fieldMode
+      ? placeholderTop({
+          count: items.length,
+          slot,
+          slotStart: beforeSlot ? beforeSlot.start - first : undefined,
+          end,
+          movingIndices,
+          movingHeights,
+          gap,
+        })
+      : 0;
 
   const list = (
-    <ul ref={listRef} aria-label={label} className="relative" style={{ height: Math.max(end, 1) }}>
+    <ul
+      ref={listRef}
+      aria-label={label}
+      className="relative"
+      style={{ height: Math.max(end + heightDelta, 1) }}
+    >
       {virtualizer.getVirtualItems().map((item) => {
         const issue = items[item.index];
+        if (!issue) return null;
+        const isMoving = area.movingIds.has(issue.id);
+        const isSettling = area.settlingId === issue.id;
+        const showHole = fieldMode && dragging && keepSourceInPlace && isMoving;
+        const hideMoving = fieldMode && dragging && !keepSourceInPlace && isMoving;
+        const shift =
+          fieldMode && dragging && slot !== null
+            ? cardShift({
+                index: item.index,
+                movingIndices,
+                movingHeights,
+                gap,
+                isTarget: over,
+                slot,
+                fieldHeight,
+                keepSourceInPlace,
+              })
+            : fieldMode && dragging && !over && !keepSourceInPlace
+              ? cardShift({
+                  index: item.index,
+                  movingIndices,
+                  movingHeights,
+                  gap,
+                  isTarget: false,
+                  slot: 0,
+                  fieldHeight,
+                  keepSourceInPlace,
+                })
+              : 0;
         return (
-          issue && (
-            <li
-              key={item.key}
-              ref={virtualizer.measureElement}
-              data-index={item.index}
-              className="absolute inset-x-0 top-0"
-              style={{ transform: `translateY(${item.start - first}px)` }}
+          <li
+            key={item.key}
+            ref={virtualizer.measureElement}
+            data-index={item.index}
+            className="absolute inset-x-0 top-0"
+            style={{ transform: `translateY(${item.start - first}px)` }}
+          >
+            <div
+              className={cn(
+                showHole && "rounded-lg bg-foreground/7 [&>*]:invisible",
+                (hideMoving || isSettling) && "invisible",
+              )}
+              style={{
+                transform: shift !== 0 ? `translateY(${shift}px)` : undefined,
+                transition: animateShift
+                  ? "transform var(--motion-card-move) var(--motion-ease)"
+                  : undefined,
+              }}
             >
               {render(issue)}
-            </li>
-          )
+            </div>
+          </li>
         );
       })}
-      {slot !== null && (
-        <li
-          aria-hidden="true"
-          className="pointer-events-none absolute inset-x-0 z-20 h-0.5 rounded-full bg-primary"
-          style={{ top: beforeSlot ? beforeSlot.start - first - gap / 2 - 1 : end + gap / 2 - 1 }}
-        />
-      )}
+      {slot !== null &&
+        (fieldMode ? (
+          <li
+            aria-hidden="true"
+            data-drop-placeholder=""
+            className="pointer-events-none absolute inset-x-0 top-0 rounded-lg bg-foreground/7"
+            style={{
+              height: fieldHeight,
+              transform: `translateY(${fieldTop}px)`,
+            }}
+          />
+        ) : (
+          <li
+            aria-hidden="true"
+            data-drop-placeholder=""
+            className="pointer-events-none absolute inset-x-0 z-20 h-0.5 rounded-full bg-primary"
+            style={{ top: beforeSlot ? beforeSlot.start - first - gap / 2 - 1 : end + gap / 2 - 1 }}
+          />
+        ))}
     </ul>
   );
 

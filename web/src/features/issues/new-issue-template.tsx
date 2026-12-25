@@ -71,7 +71,13 @@ export function AlsoCreates({ titles }: { titles: string[] }) {
         onClick={() => setOpen(!open)}
       >
         {t("issues.template.alsoCreates", { count: titles.length })}
-        <ChevronDown aria-hidden="true" className={cn(open && "rotate-180")} />
+        <ChevronDown
+          aria-hidden="true"
+          className={cn(
+            "transition-transform duration-(--motion-menu) ease-(--motion-ease)",
+            open && "rotate-180",
+          )}
+        />
       </Button>
       {/* The names of several can be the same, and their order never changes. */}
       <ul id={id} hidden={!open} className="mt-1 max-h-32 overflow-y-auto">

@@ -210,7 +210,13 @@ export function DecidedPlan({ plan, lookup }: { plan: Question; lookup: Lookup }
           aria-controls={open ? textId : undefined}
           onClick={() => setOpen(!open)}
         >
-          <ChevronRight aria-hidden="true" className={cn(open && "rotate-90")} />
+          <ChevronRight
+            aria-hidden="true"
+            className={cn(
+              "transition-transform duration-(--motion-menu) ease-(--motion-ease)",
+              open && "rotate-90",
+            )}
+          />
           <span className="truncate">
             {t(plan.approved ? "issues.plan.approvedBy" : "issues.plan.sentBackBy", { name })}
           </span>

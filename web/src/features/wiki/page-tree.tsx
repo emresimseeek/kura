@@ -2,6 +2,8 @@ import {
   DndContext,
   type DragEndEvent,
   type DragMoveEvent,
+  DragOverlay,
+  type DragStartEvent,
   MouseSensor,
   pointerWithin,
   TouchSensor,
@@ -13,12 +15,19 @@ import {
 import { Link } from "@tanstack/react-router";
 import { Archive, ChevronRight, ListX, PencilLine, Plus } from "lucide-react";
 import { type ReactElement, useId, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import type { PageNode } from "@/api/types";
 import { useMovePage, usePages } from "@/api/wiki";
 import { EmptyState } from "@/components/empty-state";
 import { ErrorState } from "@/components/error-state";
 import { IconButton } from "@/components/icon-button";
 import { ScrollArea } from "@/components/layout";
+import {
+  cancelActiveGlide,
+  glideDroppedCard,
+  LiftedOverlay,
+  type OverlayMotionHandle,
+} from "@/components/lifted-overlay";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Label } from "@/components/ui/label";
@@ -72,6 +81,8 @@ export function PageTree({ currentId }: { currentId?: string }) {
   const pages = usePages(wiki.spaceId, true);
   const move = useMovePage();
   const [target, setTarget] = useState<Target | null>(null);
+  const [activePage, setActivePage] = useState<PageNode | null>(null);
+  const overlayMotion = useRef<OverlayMotionHandle>(null);
   // Mouse and touch only. The keyboard uses "Move to" in the menu of a page.
   const sensors = useSensors(
     useSensor(MouseSensor, { activationConstraint: { distance: 6 } }),
@@ -89,15 +100,43 @@ export function PageTree({ currentId }: { currentId?: string }) {
   const allowed = (dragged: string, next: Target | null) =>
     next && !isWithin(list, next.id, dragged) ? next : null;
 
+  const glidePage = (pageId: string, morph: "exact" | "fade" = "exact") => {
+    const snapshot = overlayMotion.current?.read();
+    if (!snapshot) return;
+    glideDroppedCard({
+      snapshot,
+      findTarget: () =>
+        document.querySelector<HTMLElement>(`[data-page-id="${CSS.escape(pageId)}"]`),
+      morph,
+    });
+  };
+
+  const start = (event: DragStartEvent) => {
+    cancelActiveGlide();
+    setActivePage(list.find((page) => page.id === String(event.active.id)) ?? null);
+  };
+
+  const cancel = () => {
+    if (activePage) glidePage(activePage.id);
+    setTarget(null);
+    setActivePage(null);
+  };
+
   const drop = (event: DragEndEvent) => {
     setTarget(null);
     const dragged = String(event.active.id);
     const next = allowed(dragged, dropTarget(event));
     const over = list.find((page) => page.id === next?.id);
-    if (!next || !over) return;
+    if (!next || !over) {
+      glidePage(dragged);
+      setActivePage(null);
+      return;
+    }
     if (next.zone === "inside") {
       expandedPages.set({ ...expandedPages.get(), [over.id]: true });
       move.mutate({ id: dragged, parent_id: over.id });
+      glidePage(dragged, "fade");
+      setActivePage(null);
       return;
     }
     const siblings = list.filter(
@@ -109,6 +148,8 @@ export function PageTree({ currentId }: { currentId?: string }) {
       parent_id: over.parent_id ?? "",
       after_id: next.zone === "after" ? over.id : (siblings[index - 1]?.id ?? ""),
     });
+    glidePage(dragged);
+    setActivePage(null);
   };
 
   return (
@@ -149,8 +190,9 @@ export function PageTree({ currentId }: { currentId?: string }) {
           <DndContext
             sensors={sensors}
             collisionDetection={pointerWithin}
+            onDragStart={start}
             onDragMove={(event) => setTarget(allowed(String(event.active.id), dropTarget(event)))}
-            onDragCancel={() => setTarget(null)}
+            onDragCancel={cancel}
             onDragEnd={drop}
           >
             <ul className={treeListClass}>
@@ -164,6 +206,19 @@ export function PageTree({ currentId }: { currentId?: string }) {
                 />
               ))}
             </ul>
+            {createPortal(
+              <DragOverlay dropAnimation={null} transition="none">
+                {activePage && (
+                  <LiftedOverlay motionRef={overlayMotion} className="rounded-md">
+                    <div className="flex h-8 max-w-60 items-center gap-2 rounded-md border bg-popover px-2 text-popover-foreground text-sm">
+                      <PageIcon icon={activePage.icon} />
+                      <span className="truncate">{activePage.title}</span>
+                    </div>
+                  </LiftedOverlay>
+                )}
+              </DragOverlay>,
+              document.body,
+            )}
           </DndContext>
         </nav>
       </ScrollArea>
@@ -238,6 +293,7 @@ function TreeItem({ node, currentId, openByDefault, target }: TreeItemProps) {
           drag.setNodeRef(element);
           drop.setNodeRef(element);
         }}
+        data-page-id={page.id}
         {...drag.listeners}
         className={cn(
           treeRowClass,
@@ -265,7 +321,13 @@ function TreeItem({ node, currentId, openByDefault, target }: TreeItemProps) {
             aria-label={t("wiki.tree.expand", { title: page.title })}
             onClick={() => expandedPages.set({ ...states, [page.id]: !open })}
           >
-            <ChevronRight aria-hidden="true" className={cn(open && "rotate-90")} />
+            <ChevronRight
+              aria-hidden="true"
+              className={cn(
+                "transition-transform duration-(--motion-menu) ease-(--motion-ease)",
+                open && "rotate-90",
+              )}
+            />
           </Button>
         ) : (
           <span className="size-6 shrink-0" />

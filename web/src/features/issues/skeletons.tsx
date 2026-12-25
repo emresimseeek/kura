@@ -10,7 +10,7 @@ import {
   Search,
   SlidersHorizontal,
 } from "lucide-react";
-import { type CSSProperties, type ReactNode, useLayoutEffect, useState } from "react";
+import { type CSSProperties, type ReactNode, useLayoutEffect, useRef, useState } from "react";
 import { canWriteProject } from "@/api/projects";
 import { markedAccount } from "@/api/session";
 import type { Project, Status } from "@/api/types";
@@ -66,6 +66,7 @@ import {
   rowKeyClass,
   rowLeadClass,
 } from "./measures";
+import { useIssuePanelMotion } from "./panel-motion";
 import {
   leadBarClass,
   leadToolsClass,
@@ -618,11 +619,19 @@ let panels = 0;
 /** Whether a panel stands already that only waits for its code. */
 export const panelWaited = () => panels > 0;
 /** How a panel comes in. */
-export const issuePanelEntry = "fade-in slide-in-from-right-2 animate-in duration-150";
+export const issuePanelEntry = "panel-in";
 
 /** An issue beside the screen, before the code of the panel is there. Compare IssuePanel. */
-export function IssuePanelSkeleton({ issueRef }: { issueRef: string }) {
+export function IssuePanelSkeleton({
+  issueRef,
+  exit = true,
+}: {
+  issueRef: string;
+  exit?: boolean;
+}) {
   const [waited] = useState(panelWaited);
+  const panel = useRef<HTMLElement>(null);
+  useIssuePanelMotion(panel, exit);
   // Before the panel itself is rendered for the first time, which asks for it.
   useLayoutEffect(() => {
     panels += 1;
@@ -632,6 +641,7 @@ export function IssuePanelSkeleton({ issueRef }: { issueRef: string }) {
   }, []);
   return (
     <aside
+      ref={panel}
       inert
       aria-label={t("issues.panel.label", { key: issueRef })}
       className={cn(issuePanelClass, !waited && issuePanelEntry)}

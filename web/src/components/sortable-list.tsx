@@ -20,6 +20,7 @@ import { CSS } from "@dnd-kit/utilities";
 import { GripVertical } from "lucide-react";
 import { type ReactNode, useState } from "react";
 import { t } from "@/i18n";
+import { motionDuration, motionEase, prefersReducedMotion } from "@/lib/motion";
 import { cn } from "@/lib/utils";
 
 interface Item {
@@ -121,7 +122,12 @@ function SortableItem({
   className?: string;
   children: (handle: ReactNode) => ReactNode;
 }) {
-  const sortable = useSortable({ id: item.id, disabled });
+  const [transition] = useState(() =>
+    prefersReducedMotion()
+      ? null
+      : { duration: motionDuration("--motion-card-move", 220), easing: motionEase() },
+  );
+  const sortable = useSortable({ id: item.id, disabled, transition });
   const handle = disabled ? null : (
     <button
       type="button"
