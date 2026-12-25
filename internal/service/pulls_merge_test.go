@@ -50,8 +50,8 @@ func TestAutoMergeDraftReadyAndRefusal(t *testing.T) {
 		ctx := t.Context()
 		fake := githubtest.New()
 		e.HTTP = fake.Client()
-		e.clock = fake.Now
 		f := e.runnerSetup("Box", worksForOwner)
+		e.clock = fake.Now
 		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{
 			AgentsRights: ptr(rightsFull),
 			AgentsMerge:  ptr(mergeAuto),
@@ -144,8 +144,8 @@ func TestDraftFallbackClosedPullAndEmptyDone(t *testing.T) {
 		ctx := t.Context()
 		fake := githubtest.New()
 		e.HTTP = fake.Client()
-		e.clock = fake.Now
 		f := e.runnerSetup("Box", worksForOwner)
+		e.clock = fake.Now
 		repo := fake.NewRepo("nova-works/rocket", true)
 		repo.SetNoDrafts(true)
 		app := fake.NewApp("nova-works")
@@ -203,8 +203,8 @@ func TestTopAgentMergeAndStaleReviewRequeue(t *testing.T) {
 		ctx := t.Context()
 		fake := githubtest.New()
 		e.HTTP = fake.Client()
-		e.clock = fake.Now
 		f := e.runnerSetup("Box", worksForOwner)
+		e.clock = fake.Now
 		lead := e.agent(e.owner, "Lead")
 		e.sql(`INSERT INTO agent_setups (agent_id, runner_id, program, enabled) VALUES (?, ?, 'claude code', TRUE)`, lead.UserID, f.runner.ID)
 		must(e.SetProjectMember(ctx, e.owner, e.p.ID, lead.UserID, "member"))(t)
