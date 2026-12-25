@@ -62,9 +62,13 @@ keep to.
 
 ## Commits and pull requests
 
-Write commit subjects as `scope: summary` in lower case, for example
-`wiki: keep manual links on save`. Do not put private names, addresses, hosts or
-project names in files, tests, screenshots or history.
+Commit messages follow
+[Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/):
+`type(scope): description` in lower case, for example
+`fix(wiki): keep manual links on save`. A breaking change gets `!` before the
+colon and a `BREAKING CHANGE:` footer. Older commits have no type. Do not put
+private names, addresses, hosts or project names in files, tests, screenshots or
+history.
 
 ## Releasing
 
