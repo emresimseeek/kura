@@ -615,7 +615,7 @@ func (s *Service) OpenPaths(ctx context.Context, a Actor, in OpenPathsInput) (Op
 		if len(ids) == 1 {
 			acc, err = s.project(ctx, q, a, ids[0], canWrite)
 		} else if len(ids) > 1 {
-			return OpenPathsOutput{}, invalid("Several match the project " + QuoteName(ref) + ". Use an ID")
+			return OpenPathsOutput{}, invalid("Several match the project " + QuoteName(ref) + ". Use an ID: " + strings.Join(ids, ", "))
 		}
 	}
 	if err != nil {
