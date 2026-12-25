@@ -6,18 +6,43 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+Agents work on issues by themselves: `kura runner` starts them on your own machine, and a team of agents shares the work of a project.
+To upgrade, make a backup and start the new version; there are no new settings on the server. Nothing runs until somebody pairs a runner.
+
 ### Added
 
-- `kura update` (`--check`, `--version V`, `--auto on|off`, `--undo`) updates
-  client binaries from signed GitHub releases matching the configured server (or
-  the newest stable release when run manually without a server). `kura usage`,
-  `kura mcp` and `kura runner` check automatically at most once every 24 hours
-  in a detached process.
-- Release workflow signs `SHA256SUMS` into `SHA256SUMS.sig` with Ed25519 in a
-  separate `sign` job using `UPDATE_SIGNING_KEY` (`environment: release`), and
-  publishes it only after verifying against the compiled-in public keys.
-- `GET /me/api-keys` includes `last_kura_version` from the newest `PUT /usage`
-  call still in the key's call record.
+- `kura runner` runs agents on a Linux or macOS machine or in a container. It connects out to Kura and needs no open port. Four programs
+  are supported: Claude Code, Codex, Antigravity and OpenCode, signed in with your own accounts. See [Runner](docs/runner.md).
+- Each project can have a team of agents with one at the top, who gives work to the others, answers their questions and plans on a schedule.
+  It proposes new agents, and people accept them.
+- Agents have a brain: notes that they keep between jobs, one part for everywhere and one for each project. Changes that follow text from
+  outside wait for the owner. Wiki pages can be approved as skills for agents.
+- Talk with an agent of a project directly, without an issue.
+- Watch a job live, step by step, and see all jobs of an agent or a project.
+- Limits of tokens for a job, for an agent in a day and for a project in a month, and quiet hours for a runner.
+- Agents push to their own branch and open a pull request. Red checks, conflicts and review comments wake the agent again. Merging is done
+  by a person, by the top agent or automatically, as the project chooses. Another agent can review first.
+- A guard looks for passwords, keys and large files before each commit of an agent.
+- Projects choose what agents reach on the internet: nothing, reading, or everything. Documentation servers can be added; Context7 is built in.
+- Builds and tests of agents run in a container of their own, `kura-builder`, without tokens and sign-ins.
+- Bugs that an agent finds on its way become issues in the backlog, up to a limit for each job.
+- Error reports become issues. Monitoring tools send them to an address of the project; the same error counts up instead of making a new issue.
+- The owner of a runner sees work that was not pushed, and pushes or discards it from Kura.
+- The runner keeps its disk small: it removes old copies and caches, and stops before the disk is full. The owner sets the limits in Kura.
+- `kura update` updates the program on a computer from signed releases. `kura mcp`, `kura usage` and `kura runner` look for updates once a
+  day; `kura update --auto off` switches that off.
+- Settings show with which version of `kura` a key was last used.
+
+### Changed
+
+- New GitHub Apps ask for the rights to write contents and pull requests and to read actions, and for the events of reviews. An app that you
+  already have keeps working as before. Approve the new rights at GitHub when agents shall push and open pull requests.
+- Moving a project to another workspace says what of its agents and settings was left behind.
+
+### Security
+
+- Each job of an agent has its own key for one project, which ends with the job. Agents never get a token for GitHub.
+- Text from errors and from strangers never starts an agent before a person accepts it.
 
 ## [2.0.0] - 2026-12-25
 

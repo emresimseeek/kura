@@ -14,7 +14,8 @@ Supported program adapters: `claude code`, `codex`, `antigravity`, and `opencode
 - The `kura-runner` container image uses Debian 13.7 (glibc) because Antigravity CLI rejects musl libc (Alpine).
 - None of the four agent programs require Node.js; all four ship native Linux binaries.
 - The `kura-runner` image contains `kura`, `git`, `ca-certificates`, `/bin/sh`, `bubblewrap`, and `socat`.
-- It does not contain the four agent programs. Their licences do not allow redistributing them.
+- The companion `kura-builder` image uses Debian 13.7-slim and contains `kura`, `build-essential`, `pkg-config`, `git`, `python3`, `curl`, `xz-utils`, `ca-certificates`, and pinned `mise` (`v2026.12.6`).
+- Neither image contains the four agent programs. Their licences do not allow redistributing them.
 
 ## Installing the agent programs
 
@@ -71,19 +72,32 @@ Because neither systemd nor launchd exposes its restart policy in the child envi
 
 ### With containers (several people on one server)
 
-Copy `runner/compose.yaml` to the server.
-Give each person one service, one named volume, one bridge network, and CPU, memory, and PID limits.
-Set `KURA_VERSION` in `.env` next to the file.
+Download `runner/compose.yaml`, `runner/seccomp-bwrap.json`, and `runner/apparmor-kura-runner` for your Kura version into one directory on the server (the same three files are also attached to each GitHub Release as `runner-compose.yaml`, `seccomp-bwrap.json`, and `apparmor-kura-runner`):
 
 ```sh
-docker compose -f runner/compose.yaml up -d runner-alice
-docker compose -f runner/compose.yaml exec runner-alice kura runner install claude
-docker compose -f runner/compose.yaml exec runner-alice kura runner pair <server-url> <CODE>
-docker compose -f runner/compose.yaml exec runner-alice kura runner status
-docker compose -f runner/compose.yaml restart runner-alice
+VERSION=2.1.0
+mkdir -p kura-runner && cd kura-runner
+curl -fsSLO "https://raw.githubusercontent.com/emresimseeek/kura/v${VERSION}/runner/compose.yaml"
+curl -fsSLO "https://raw.githubusercontent.com/emresimseeek/kura/v${VERSION}/runner/seccomp-bwrap.json"
+curl -fsSLO "https://raw.githubusercontent.com/emresimseeek/kura/v${VERSION}/runner/apparmor-kura-runner"
+printf 'KURA_VERSION=%s\n' "$VERSION" > .env
+```
+
+On Ubuntu 24.04+, install and load `apparmor-kura-runner` and add `KURA_APPARMOR=kura-runner` to `.env` (see [Container profiles](#container-profiles-runnerseccomp-bwrapjson-runnerapparmor-kura-runner) below).
+Give each person one runner service, one optional builder service (needed when `agents_build` is on), separate named volumes, separate bridge networks, and CPU, memory, and PID limits.
+
+From that directory (or pass `-f runner/compose.yaml` from a source clone):
+
+```sh
+docker compose up -d runner-alice builder-alice
+docker compose exec runner-alice kura runner install claude
+docker compose exec runner-alice kura runner pair <server-url> <CODE>
+docker compose exec runner-alice kura runner status
+docker compose restart runner-alice
 ```
 
 All runner state, clones, installed agent binaries, and sign-in files live inside the single volume mounted at `/data`.
+`builder-alice` holds only build copies and toolchain caches in `/work` and connects to `runner-alice` over a shared socket volume at `/run/kura-build`.
 No ports are published and no container engine socket is mounted.
 
 A second `kura runner` started with the same token replaces the first one.
@@ -121,9 +135,9 @@ While running, the runner re-checks after any `signed_out` job end, every 10 min
 
 The runner uses `KURA_RUNNER_DIR` when set (in the container: `/data/runner`), otherwise `<user config directory>/kura/runner`:
 
-- `runner.json` (mode `0600`): server address, runner token, name, and local limits (`disk_limit_gb`, `worktree_days`, `build_disk_limit_gb`, `build_copy_hours`, `min_free_gb`).
+- `runner.json` (mode `0600`): server address, runner token, name, runner ID (`runner_id`), optional `build_socket` (overrides `KURA_BUILD_SOCKET`), and local limits (`disk_limit_gb`, `worktree_days`, `build_disk_limit_gb`, `build_copy_hours`, `min_free_gb`).
 - `repos/<name>.git`: bare clones owned by the runner; agent working copies never link to them.
-- `work/<issue-key>`: standalone git clone of the job branch with no remote configured.
+- `work/<issue-key>`: standalone git clone of the job branch with no remote configured (numbered retries use `work/<issue-key>-2`, `-3`, ...; review jobs use `work/<issue-key>-review`).
 - `jobs/<id>` (mode `0700`): per-job private directory removed when the job ends.
 - `state/`: non-secret job state, worktree cleanup index, and bounded offline step spool files (mode `0600`).
 - `sync/`: temporary isolated bare repositories and index files used for commits, merges, and token-bearing fetch/push.
@@ -161,13 +175,15 @@ docker image prune
 
 Stop the runner before updating so running jobs are not interrupted.
 
-Update the runner binary/image:
+Update the runner and builder images:
 
 ```sh
-docker compose -f runner/compose.yaml pull runner-alice
-docker compose -f runner/compose.yaml up -d runner-alice
+docker compose -f runner/compose.yaml pull runner-alice builder-alice
+docker compose -f runner/compose.yaml up -d runner-alice builder-alice
 docker image prune
 ```
+
+(Drop `-f runner/compose.yaml` when running from the folder where you downloaded `compose.yaml`.)
 
 Update an agent program:
 
@@ -295,6 +311,7 @@ When `projects.agents_build` is enabled, builds and tests never run inside the r
 - **Isolation**: `builder-<person>` has no `/data` volume, no `runner.json`, no Kura token, and no sign-in files. It mounts only its own build/cache volume (`/work`) and a small socket volume (`/run/kura-build`) shared with its runner, on its own bridge network with `enable_icc: "false"`, `cap_drop: [ALL]`, `no-new-privileges:true`, `read_only: true`, `init: true`, PID/CPU/memory limits, and UID/GID `65532:65532`.
 - **Image (`runner/builder.Dockerfile`)**: Debian 13.7-slim with `build-essential`, `pkg-config`, `git`, `python3`, `curl`, `xz-utils`, `ca-certificates`, `mise` (`v2026.12.6`, released 2026-12-09, SHA-256 verified), and `kura`. Go and Node are not baked in; `build_setup` fetches needed toolchains into `/work` via `mise`. Measured unpacked image sizes (`linux/arm64`): `kura-runner` ~347 MB, `kura-builder` ~1.02 GB (`mise` binary 169 MB). Set `KURA_BUILDER_IMAGE` in `.env` to use a custom image that provides `/usr/local/bin/kura`.
 - **Temp directory**: Docker `--tmpfs /tmp` defaults to `noexec`, which blocks compiled test binaries (`fork/exec ... permission denied`). The builder sets `TMPDIR=/work/tmp` and `GOTMPDIR=/work/tmp` on the `/work` volume so `/tmp` stays `noexec`.
+- **Worker settings**: `kura build-worker` reads `KURA_BUILD_DIR` (default `/work`) and `KURA_BUILD_SOCKET` (default `/run/kura-build/build.sock`). On the runner side, `build_socket` in `runner.json` or `KURA_BUILD_SOCKET` sets the same socket path.
 - **No fallback**: if no worker is connected (for example a runner without Docker), nothing is built on the runner host; the project reports `build_no_worker: true` and the prompt tells the agent to push and let CI check.
 - **Syncing**: the runner never shares its worktree with the worker. Before a build, it snapshots non-ignored files (without `.git`) from its bare repository using a persistent per-worktree index, streams blobs through one `git cat-file --batch` process, and sends deltas to `/work/builds/<issue-key>`. On a full sync the worker removes non-ignored files that were not sent. After the build, changed non-ignored files (lock files, generated code, snapshots) come back with path, `.git`, symlink-escape, `.gitignore`, count (2,000 files), and size (20 MiB/file, 100 MiB total) checks; if the agent changed, created, or deleted a file while the build ran, the agent's copy is kept and named in `kept_files`. The build copy state reflects only what was really sent and received and is dropped on error, cancel, or sync failure. `node_modules`, `target`, and caches stay on `/work` and count toward reported disk usage (cached in the background, not walked during health checks). Build copies are removed when their issue worktree is cleaned up, and orphaned copies left while the worker was unavailable are reconciled on reconnect.
 - **Queue and deadline rule**: `build_places` is 1..8 (default 1), `build_minutes` is 1..60 (default 10), and at most 20 builds may wait. Within a project, waiting builds follow `order_builds`; across projects, slots are assigned strictly by age (including when the server is unreachable). Builds for the same issue work key never run concurrently on the same copy. While a job waits for a place or builds, its deadline pauses by `min(wait, build_minutes) + min(run, timeout_minutes)`, capped at `3 * build_minutes` total extension per job. Stopping a job, ending a job, or shutting down the runner cancels its waiting/active builds and kills their process groups. Program MCP tool timeouts are set per server for Claude Code (`timeout: 7200000` ms) and Codex (`tool_timeout_sec: 7200`); OpenCode (`KURA_BUILD_WAIT_SEC=20`) and Antigravity (`KURA_BUILD_WAIT_SEC=120`) return `still_running: true` before their MCP timeout so the agent uses `build_wait` instead of restarting the build.

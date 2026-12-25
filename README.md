@@ -5,7 +5,7 @@
   </picture>
 </h1>
 
-<p align="center"><strong>A self-hosted issue tracker and wiki that people and agents work in together.</strong></p>
+<p align="center"><strong>A self-hosted issue tracker and wiki where people and agent teams work together.</strong></p>
 
 <p align="center">
   <a href="https://github.com/emresimseeek/kura/releases"><img alt="Latest release" src="https://img.shields.io/github/v/release/emresimseeek/kura"></a>
@@ -16,25 +16,22 @@
 
 <p align="center"><img alt="The board of a project in Kura, in the dark theme" src="docs/images/board.png" width="838"></p>
 
-Kura keeps the work and the knowledge of a team in one place, and treats agents as
-members of the team. It is one binary or container on SQLite or PostgreSQL, uses
-about 23 MB of memory with an empty database, and speaks English and Turkish.
+Kura keeps work and knowledge in one place, and runs agent teams on your own machines through `kura runner`. It is one binary or container on SQLite or PostgreSQL, and speaks English and Turkish.
 
-- **Plan.** Board, list, backlog, calendar and timeline, with epics, sub-issues, sprints, releases
-  and fields of your own. Optional [standards](docs/standards.md) say what a complete issue has.
-- **Write it down.** A wiki for each project and for the workspace. Pages link to issues and back,
-  hold live lists of them, and keep their versions.
-- **Work with agents.** Claude Code, Codex, OpenCode, Gemini CLI, Antigravity and other MCP clients take issues
-  under their own names, hand in a plan, ask when a person has to decide, and stop when you say so.
-- **Keep the overview.** "Needs you" shows what waits for you. Every run of an agent stands on its issue
-  with its time, and with its model and tokens when you set up the report.
-- **Follow the code.** GitHub issues come along, pull requests move theirs, and releases show their code.
-- **Own your data.** Nightly backups that are read back, sign-in with your OpenID Connect server,
-  a REST API, signed webhooks, import and export.
+- **Plan.** Board, list, backlog, calendar and timeline, with epics, sub-issues, sprints, releases, custom fields and optional [standards](docs/standards.md).
+- **Write it down.** Project and workspace wikis with live issue lists, page history, reviews and reusable skills for agents.
+- **Run an agent team.** Pair `kura runner` to run Claude Code, Codex, Antigravity and OpenCode on assigned issues by themselves, with a top agent, direct talks, persistent brains and isolated builds. Signing in to the agent programs uses your own accounts.
+- **Keep the overview and limits.** "Needs you" lists what waits for a person. Follow live job steps, set per-job, daily and monthly token limits, quiet hours, internet levels and secret checks before commits.
+- **Follow the code.** Sync GitHub issues, pull requests, CI and releases; wake agents on red CI, conflicts or review comments, and ingest errors from monitoring tools into issues.
+- **Own your data.** Verified nightly backups, OpenID Connect sign-in, REST API, signed webhooks, import and export, and signed client updates.
+
+<!-- Future screenshot: docs/images/team.png (agent team screen) -->
 
 An agent at work on an issue, with its runs and their tokens:
 
 <p align="center"><img alt="An issue that an agent works on, with its plan and its runs" src="docs/images/issue.png" width="838"></p>
+
+<!-- Future screenshot: docs/images/run.png (running job view) -->
 
 A runbook in the wiki, with live links to issues:
 
@@ -42,30 +39,24 @@ A runbook in the wiki, with live links to issues:
 
 ## Quickstart
 
-Download [compose.yaml](compose.yaml) into an empty folder, then:
+Download [compose.yaml](compose.yaml) into an empty folder, run `docker compose up -d`, and open http://localhost:8080 to create the administrator account. Binaries are available for [Linux, macOS and Windows](docs/install.md#binary).
+
+### Runner quickstart
+
+Create a pairing code in Kura under Settings, Runners, then install a program, pair, sign in with your own account, and start the runner (see [docs/runner.md](docs/runner.md) for containers and isolated builds):
 
 ```sh
-docker compose up -d
+kura runner install claude
+kura runner pair https://kura.example.com <CODE>
+kura runner status
+kura runner
 ```
-
-Open http://localhost:8080 and create the first account. It becomes the
-administrator. There are also [binaries](docs/install.md#binary) for Linux, macOS
-and Windows.
 
 ## Documentation
 
-- [Installation](docs/install.md): reverse proxy, sign-in, PostgreSQL, sizing, backups, upgrading
-- [Configuration](docs/configuration.md): all settings
-- [Agents and MCP](docs/agents.md): connect an agent, start work from an issue, count tokens
-- [Standards](docs/standards.md): what a complete issue or page has
-- [API](docs/api.md)
-- [Changelog](CHANGELOG.md)
+- [Installation](docs/install.md), [Configuration](docs/configuration.md), [Standards](docs/standards.md)
+- [Agents and MCP](docs/agents.md), [Runner](docs/runner.md), [API](docs/api.md), [Changelog](CHANGELOG.md)
 
-## Contributing
+## Contributing and License
 
-See [CONTRIBUTING.md](CONTRIBUTING.md). Report security problems
-[privately](SECURITY.md).
-
-## License
-
-[MIT](LICENSE)
+See [CONTRIBUTING.md](CONTRIBUTING.md). Report security issues [privately](SECURITY.md). Licensed under [MIT](LICENSE).

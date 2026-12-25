@@ -174,7 +174,10 @@ sprints, releases and people. `me` is the agent itself, under the name that its 
 | Files, trash, deleting | `get_file`, `prepare_upload`, `list_trash`, `restore_item`, `delete_item` |
 
 The tools follow the same permissions as the web app, and history shows that a
-change came through MCP.
+change came through MCP. Active runner jobs also receive `brain_read`,
+`brain_search`, `brain_change`, `review_task` (review jobs only), and
+`merge_pull_request` (top team agent when configured); see [api.md](api.md#agent-brain-and-wiki-skills)
+and [Review and merge tools](#review-and-merge-tools).
 
 - `get_task_by_ticket_id` and `update_task_due_date` are old names. They are no longer in the list, but still work:
   `get_task` takes a key too, and `update_task` sets a due date.
