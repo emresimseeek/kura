@@ -197,16 +197,18 @@ type JobIssue struct {
 
 // JobProject describes project settings relevant to a job.
 type JobProject struct {
-	ID           string            `json:"id"`
-	Key          string            `json:"key"`
-	Rights       string            `json:"rights"`
-	Build        bool              `json:"build"`
-	Coauthor     bool              `json:"coauthor,omitempty"`
-	BuildMinutes int               `json:"build_minutes,omitempty"`
-	BuildSetup   string            `json:"build_setup,omitempty"`
-	BuildEnv     map[string]string `json:"build_env,omitempty"`
-	Internet     string            `json:"internet"`
-	LeakAllow    []string          `json:"leak_allow,omitempty"`
+	ID            string            `json:"id"`
+	Key           string            `json:"key"`
+	Rights        string            `json:"rights"`
+	Build         bool              `json:"build"`
+	Coauthor      bool              `json:"coauthor,omitempty"`
+	BuildMinutes  int               `json:"build_minutes,omitempty"`
+	BuildSetup    string            `json:"build_setup,omitempty"`
+	BuildEnv      map[string]string `json:"build_env,omitempty"`
+	BuildNetList  bool              `json:"build_net_list,omitempty"`
+	BuildNetHosts []string          `json:"build_net_hosts,omitempty"`
+	Internet      string            `json:"internet"`
+	LeakAllow     []string          `json:"leak_allow,omitempty"`
 }
 
 // JobAgent describes the agent identity for a job.

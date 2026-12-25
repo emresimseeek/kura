@@ -8,6 +8,7 @@ import (
 
 	"github.com/emresimseeek/kura/internal/buildmcp"
 	"github.com/emresimseeek/kura/internal/buildproto"
+	"github.com/emresimseeek/kura/internal/buildproxy"
 	"github.com/emresimseeek/kura/internal/buildworker"
 )
 
@@ -31,6 +32,26 @@ func buildWorkerCommand(ctx context.Context) error {
 		return err
 	}
 	return w.Run(ctx)
+}
+
+func buildProxyCommand(ctx context.Context) error {
+	listen := strings.TrimSpace(os.Getenv("KURA_BUILD_PROXY_LISTEN"))
+	if listen == "" {
+		listen = buildproxy.DefaultListenAddr
+	}
+	ctrl := strings.TrimSpace(os.Getenv("KURA_BUILD_PROXY_CONTROL"))
+	if ctrl == "" {
+		ctrl = buildproxy.DefaultControlSocket
+	}
+	srv, err := buildproxy.New(buildproxy.Options{
+		ListenAddr:    listen,
+		ControlSocket: ctrl,
+		Log:           slog.New(slog.NewTextHandler(os.Stderr, nil)),
+	})
+	if err != nil {
+		return err
+	}
+	return srv.Run(ctx)
 }
 
 func buildExecCommand(args []string) error {

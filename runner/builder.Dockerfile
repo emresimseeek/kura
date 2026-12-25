@@ -12,8 +12,8 @@ ARG TARGETOS
 ARG TARGETARCH
 RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH \
     go build -trimpath -ldflags "-s -w -X main.version=$VERSION" -o /out/kura ./cmd/kura
-RUN mkdir -p /out/work/projects /out/work/tmp /out/run/kura-build \
-    && chmod 0700 /out/work /out/work/projects /out/work/tmp /out/run/kura-build
+RUN mkdir -p /out/work/projects /out/work/tmp /out/run/kura-build /out/run/kura-proxy \
+    && chmod 0700 /out/work /out/work/projects /out/work/tmp /out/run/kura-build /out/run/kura-proxy
 
 # Debian 13.7 (released 2026-11-05), matching runner/Dockerfile.
 # Ships git, a C toolchain, python3, curl, and pinned mise (v2026.12.6, released 2026-12-09).
@@ -51,7 +51,8 @@ COPY --from=build /out/kura /usr/local/bin/kura
 # New named volumes take their owner and mode from these directories.
 COPY --from=build --chown=65532:65532 /out/work /work
 COPY --from=build --chown=65532:65532 /out/run/kura-build /run/kura-build
-RUN chmod 0700 /work /work/projects /work/tmp /run/kura-build
+COPY --from=build --chown=65532:65532 /out/run/kura-proxy /run/kura-proxy
+RUN chmod 0700 /work /work/projects /work/tmp /run/kura-build /run/kura-proxy
 COPY LICENSE THIRD_PARTY_NOTICES.md /
 
 ENV HOME=/work \

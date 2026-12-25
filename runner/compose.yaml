@@ -53,6 +53,7 @@ x-runner-common: &runner-common
     HOME: /data
     KURA_RUNNER_DIR: /data/runner
     KURA_BUILD_SOCKET: /run/kura-build/build.sock
+    KURA_BUILD_PROXY_SOCKET: /run/kura-proxy/proxy.sock
     TMPDIR: /tmp
 
 x-builder-common: &builder-common
@@ -74,7 +75,7 @@ x-builder-common: &builder-common
   cap_drop: [ALL]
   security_opt:
     # Builds run under Landlock per project (no extra container rights needed).
-    # Builds can always reach the internet; see docs/runner.md.
+    # Outbound build traffic goes only through the per-person build-proxy container.
     - no-new-privileges:true
   pids_limit: 512
   cpus: "2.0"
@@ -93,12 +94,44 @@ x-builder-common: &builder-common
     GOTMPDIR: /work/tmp
     MISE_DISABLE_UPDATE_WARNING: "1"
 
+x-proxy-common: &proxy-common
+  image: ${KURA_BUILDER_IMAGE:-ghcr.io/emresimseeek/kura-builder:${KURA_VERSION:?set KURA_VERSION}}
+  command: ["build-proxy"]
+  restart: unless-stopped
+  init: true
+  stop_grace_period: 10s
+  user: "65532:65532"
+  read_only: true
+  cap_drop: [ALL]
+  security_opt:
+    - no-new-privileges:true
+  pids_limit: 128
+  cpus: "0.5"
+  mem_limit: 128m
+  memswap_limit: 128m
+  logging:
+    driver: json-file
+    options:
+      max-size: "10m"
+      max-file: "3"
+  environment:
+    KURA_BUILD_PROXY_LISTEN: ":3128"
+    KURA_BUILD_PROXY_CONTROL: /run/kura-proxy/proxy.sock
+
 services:
   runner-alice:
     <<: *runner-common
+    environment:
+      HOME: /data
+      KURA_RUNNER_DIR: /data/runner
+      KURA_BUILD_SOCKET: /run/kura-build/build.sock
+      KURA_BUILD_PROXY_SOCKET: /run/kura-proxy/proxy.sock
+      KURA_BUILD_PROXY_ADDR: proxy-alice:3128
+      TMPDIR: /tmp
     volumes:
       - alice-data:/data
       - alice-build-sock:/run/kura-build
+      - alice-proxy-sock:/run/kura-proxy
     networks:
       - alice-net
 
@@ -110,11 +143,27 @@ services:
     networks:
       - alice-build-net
 
+  proxy-alice:
+    <<: *proxy-common
+    volumes:
+      - alice-proxy-sock:/run/kura-proxy
+    networks:
+      - alice-build-net
+      - alice-build-egress-net
+
   runner-bob:
     <<: *runner-common
+    environment:
+      HOME: /data
+      KURA_RUNNER_DIR: /data/runner
+      KURA_BUILD_SOCKET: /run/kura-build/build.sock
+      KURA_BUILD_PROXY_SOCKET: /run/kura-proxy/proxy.sock
+      KURA_BUILD_PROXY_ADDR: proxy-bob:3128
+      TMPDIR: /tmp
     volumes:
       - bob-data:/data
       - bob-build-sock:/run/kura-build
+      - bob-proxy-sock:/run/kura-proxy
     networks:
       - bob-net
 
@@ -126,13 +175,23 @@ services:
     networks:
       - bob-build-net
 
+  proxy-bob:
+    <<: *proxy-common
+    volumes:
+      - bob-proxy-sock:/run/kura-proxy
+    networks:
+      - bob-build-net
+      - bob-build-egress-net
+
 volumes:
   alice-data:
   alice-build:
   alice-build-sock:
+  alice-proxy-sock:
   bob-data:
   bob-build:
   bob-build-sock:
+  bob-proxy-sock:
 
 networks:
   alice-net:
@@ -141,6 +200,9 @@ networks:
       com.docker.network.bridge.enable_icc: "false"
   alice-build-net:
     driver: bridge
+    internal: true
+  alice-build-egress-net:
+    driver: bridge
     driver_opts:
       com.docker.network.bridge.enable_icc: "false"
   bob-net:
@@ -148,6 +210,9 @@ networks:
     driver_opts:
       com.docker.network.bridge.enable_icc: "false"
   bob-build-net:
+    driver: bridge
+    internal: true
+  bob-build-egress-net:
     driver: bridge
     driver_opts:
       com.docker.network.bridge.enable_icc: "false"

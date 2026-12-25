@@ -81,6 +81,7 @@ const (
 
 const (
 	internetOff  = "off"
+	internetDocs = "docs"
 	internetRead = "read"
 	internetOpen = "open"
 )
@@ -355,7 +356,7 @@ type AgentSetupInput struct {
 	MaxDayTokens  *int64      `json:"max_day_tokens,omitempty" doc:"Max counted tokens per agent per day (0 is unlimited, default 15,000,000)"`
 	GitName       string      `json:"git_name,omitempty"`
 	GitEmail      string      `json:"git_email,omitempty"`
-	BrainAfterWeb *bool       `json:"brain_after_web,omitempty" doc:"When true, brain changes from jobs that read web pages (agents_internet = read) wait for owner approval"`
+	BrainAfterWeb *bool       `json:"brain_after_web,omitempty" doc:"When true, brain changes from jobs with agents_internet set to docs or read wait for owner approval"`
 	Enabled       bool        `json:"enabled"`
 }
 
@@ -512,16 +513,18 @@ type RunnerJobIssue struct {
 }
 
 type RunnerJobProject struct {
-	ID           string            `json:"id"`
-	Key          string            `json:"key"`
-	Rights       string            `json:"rights"`
-	Build        bool              `json:"build"`
-	Coauthor     bool              `json:"coauthor,omitempty"`
-	BuildMinutes int64             `json:"build_minutes,omitempty"`
-	BuildSetup   string            `json:"build_setup,omitempty"`
-	BuildEnv     map[string]string `json:"build_env,omitempty"`
-	Internet     string            `json:"internet"`
-	LeakAllow    []string          `json:"leak_allow,omitempty"`
+	ID            string            `json:"id"`
+	Key           string            `json:"key"`
+	Rights        string            `json:"rights"`
+	Build         bool              `json:"build"`
+	Coauthor      bool              `json:"coauthor,omitempty"`
+	BuildMinutes  int64             `json:"build_minutes,omitempty"`
+	BuildSetup    string            `json:"build_setup,omitempty"`
+	BuildEnv      map[string]string `json:"build_env,omitempty"`
+	BuildNetList  bool              `json:"build_net_list,omitempty"`
+	BuildNetHosts []string          `json:"build_net_hosts,omitempty"`
+	Internet      string            `json:"internet"`
+	LeakAllow     []string          `json:"leak_allow,omitempty"`
 }
 
 type RunnerJobAgent struct {
@@ -2812,8 +2815,12 @@ func (s *Service) handoffJob(ctx context.Context, ra RunnerActor, seq, now int64
 		}
 		var buildEnv map[string]string
 		var buildSetup string
+		var buildNetList bool
+		var buildNetHosts []string
 		if p.AgentsBuild && j.Reason != jobReasonReview {
 			buildSetup = p.BuildSetup
+			buildNetList = p.BuildNetList
+			buildNetHosts = fromJSON[[]string](p.BuildNetHostsRaw)
 			buildEnv, err = handoffProjectEnv(ctx, q, p.ID)
 			if err != nil {
 				return err
@@ -2844,7 +2851,7 @@ func (s *Service) handoffJob(ctx context.Context, ra RunnerActor, seq, now int64
 			Key:          keyToken,
 			MCPURL:       s.Cfg.BaseURL + "/mcp",
 			Issue:        RunnerJobIssue{ID: is.ID, Key: issueK, FormerKeys: formerKeys, Title: is.Title, URL: s.Cfg.BaseURL + "/i/" + is.ID},
-			Project:      RunnerJobProject{ID: p.ID, Key: p.Key, Rights: projectRights, Build: p.AgentsBuild, Coauthor: p.AgentsCoauthor, BuildMinutes: p.BuildMinutes, BuildSetup: buildSetup, BuildEnv: buildEnv, Internet: p.AgentsInternet, LeakAllow: leakAllows},
+			Project:      RunnerJobProject{ID: p.ID, Key: p.Key, Rights: projectRights, Build: p.AgentsBuild, Coauthor: p.AgentsCoauthor, BuildMinutes: p.BuildMinutes, BuildSetup: buildSetup, BuildEnv: buildEnv, BuildNetList: buildNetList, BuildNetHosts: buildNetHosts, Internet: p.AgentsInternet, LeakAllow: leakAllows},
 			Agent:        RunnerJobAgent{ID: *j.AgentID, Name: agName, GitName: setup.GitName, GitEmail: gitEmail},
 			Program:      setup.Program,
 			Model:        setup.Model,

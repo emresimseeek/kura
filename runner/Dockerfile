@@ -12,8 +12,8 @@ ARG TARGETOS
 ARG TARGETARCH
 RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH \
     go build -trimpath -ldflags "-s -w -X main.version=$VERSION" -o /out/kura ./cmd/kura
-RUN mkdir -p /out/data/runner /out/data/.local/bin /out/data/.local/share /out/data/.local/state /out/data/.config /out/data/.cache /out/run/kura-build \
-    && chmod 0700 /out/data /out/data/runner /out/run/kura-build
+RUN mkdir -p /out/data/runner /out/data/.local/bin /out/data/.local/share /out/data/.local/state /out/data/.config /out/data/.cache /out/run/kura-build /out/run/kura-proxy \
+    && chmod 0700 /out/data /out/data/runner /out/run/kura-build /out/run/kura-proxy
 
 # Debian 13.7 (released 2026-11-05) provides glibc, required by Antigravity CLI.
 # All four agent programs distribute native Linux binaries and are NOT included
@@ -35,7 +35,8 @@ COPY --from=build /out/kura /usr/local/bin/kura
 # A new named volume takes its owner and mode from /data and /run/kura-build.
 COPY --from=build --chown=65532:65532 /out/data /data
 COPY --from=build --chown=65532:65532 /out/run/kura-build /run/kura-build
-RUN chmod 0700 /data /data/runner /run/kura-build
+COPY --from=build --chown=65532:65532 /out/run/kura-proxy /run/kura-proxy
+RUN chmod 0700 /data /data/runner /run/kura-build /run/kura-proxy
 COPY LICENSE THIRD_PARTY_NOTICES.md /
 
 ENV HOME=/data \

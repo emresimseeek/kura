@@ -93,7 +93,9 @@ export interface ProjectInput extends Partial<Omit<ProjectCreate, "copy_from">> 
   agents_coauthor?: boolean;
   build_minutes?: number;
   build_setup?: string;
-  agents_internet?: "off" | "read" | "open";
+  build_net_list?: boolean;
+  build_net_hosts?: string[];
+  agents_internet?: "off" | "docs" | "read" | "open";
   agents_found?: "backlog" | "todo";
   agents_new_issues?: number;
   agents_ci_attempts?: number;

@@ -55,6 +55,7 @@ Usage: kura [command]
   runner install [--version V] P    install or update one agent program
   runner status                     show pairing, disk use and program sign-ins
   build-worker                      run the isolated build worker container
+  build-proxy                       run the build network allowlist proxy
   build-mcp                         serve local build MCP tools over stdio
   usage PROGRAM [--dry-run]         report the tokens of a session, from a hook
   update [--check] [--version V]    update kura from a signed release
@@ -105,6 +106,8 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 		return runnerCommand(ctx, args, out)
 	case "build-worker":
 		return buildWorkerCommand(ctx)
+	case "build-proxy":
+		return buildProxyCommand(ctx)
 	case "build-exec":
 		return buildExecCommand(args)
 	case "build-mcp":

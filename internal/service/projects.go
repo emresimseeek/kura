@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/emresimseeek/kura/internal/buildproxy"
 	"github.com/emresimseeek/kura/internal/store"
 )
 
@@ -37,7 +38,9 @@ type Project struct {
 	BuildMinutes        int64   `db:"build_minutes" json:"build_minutes"`
 	BuildSetup          string  `db:"build_setup" json:"build_setup"`
 	BuildOrderRaw       string  `db:"build_order" json:"-"`
-	AgentsInternet      string  `db:"agents_internet" json:"agents_internet" enum:"off,read,open"`
+	BuildNetList        bool    `db:"build_net_list" json:"build_net_list"`
+	BuildNetHostsRaw    string  `db:"build_net_hosts" json:"-"`
+	AgentsInternet      string  `db:"agents_internet" json:"agents_internet" enum:"off,docs,read,open"`
 	AgentsFound         string  `db:"agents_found" json:"agents_found" enum:"backlog,todo"`
 	AgentsNewIssues     int64   `db:"agents_new_issues" json:"agents_new_issues"`
 	AgentsMerge         string  `db:"agents_merge" json:"agents_merge" enum:"person,auto,top_agent"`
@@ -95,6 +98,8 @@ type ProjectDetail struct {
 	AgentsMergeNote       *string `json:"agents_merge_note,omitempty" doc:"Set when agents_merge is not person while agents_rights is not full"`
 	// BuildNoWorker is true when agents_build is enabled but no runner linked to this project has a connected build worker.
 	BuildNoWorker bool `json:"build_no_worker" doc:"True when builds are enabled but no linked runner has a connected build worker"`
+	// BuildNetHosts lists custom host names allowed in addition to the built-in package server list.
+	BuildNetHosts []string `json:"build_net_hosts" doc:"Custom host names added to the build network allowlist (at most 100)"`
 }
 
 type Status struct {
@@ -438,42 +443,45 @@ func (s *Service) Project(ctx context.Context, a Actor, id string) (ProjectDetai
 	}
 	d.AgentsMergeNote = agentsMergeNote(d.Project)
 	d.BuildNoWorker = projectBuildNoWorker(ctx, q, d.Project)
+	d.BuildNetHosts = orEmpty(fromJSON[[]string](d.BuildNetHostsRaw))
 	return d, q.Get(ctx, &d.SpaceID, `SELECT id FROM spaces WHERE project_id = ?`, id)
 }
 
 // ProjectInput creates or changes a project.
 type ProjectInput struct {
-	Name               *string `json:"name,omitempty"`
-	Key                *string `json:"key,omitempty"`
-	Description        *string `json:"description,omitempty"`
-	Icon               *string `json:"icon,omitempty"`
-	Visibility         *string `json:"visibility,omitempty" enum:"workspace,private,public"`
-	SprintsEnabled     *bool   `json:"sprints_enabled,omitempty"`
-	AgentApproval      *bool   `json:"agent_approval,omitempty"`
-	ReleaseAuto        *bool   `json:"release_auto,omitempty" doc:"Finished issues that are in no release join the next planned one"`
-	QuietMinutes       *int64  `json:"agent_quiet_minutes,omitempty" enum:"0,30,60,120,240" doc:"How long an agent may work without a sign of life. 0 is off"`
-	TakeBack           *bool   `json:"agent_take_back,omitempty" doc:"Takes an issue back from its agent after twice that time"`
-	AgentsRun          *bool   `json:"agents_run,omitempty" doc:"Lets paired runners execute jobs for this project"`
-	AgentsRights       *string `json:"agents_rights,omitempty" enum:"local,pull_request,full" doc:"What a runner may do with git for this project"`
-	AgentsBuild        *bool   `json:"agents_build,omitempty" doc:"Allows runners to build and test in this project"`
-	AgentsCoauthor     *bool   `json:"agents_coauthor,omitempty" doc:"Adds a Co-authored-by trailer with the job program to agent commits"`
-	BuildMinutes       *int64  `json:"build_minutes,omitempty" doc:"Time limit per build run in minutes (1 to 60, default 10)"`
-	BuildSetup         *string `json:"build_setup,omitempty" doc:"Setup command run before the first build and when lock files change (up to 16 KB)"`
-	AgentsInternet     *string `json:"agents_internet,omitempty" enum:"off,read,open" doc:"How far agents may reach the internet: off, read (search, page fetch, MCP docs), or open (also shell)"`
-	AgentsFound        *string `json:"agents_found,omitempty" enum:"backlog,todo" doc:"Where bugs and unrelated issues created by an agent job land: backlog or todo"`
-	AgentsNewIssues    *int64  `json:"agents_new_issues,omitempty" doc:"Max new issues an agent job may create (0 to 50, default 10; 0 disables creating issues)"`
-	AgentsMerge        *string `json:"agents_merge,omitempty" enum:"person,auto,top_agent" doc:"Who merges agent pull requests: person (default), auto, or top_agent. Only works when agents_rights is full"`
-	AgentsCIAttempts   *int64  `json:"agents_ci_attempts,omitempty" doc:"Max automatic CI and conflict wake attempts per issue (0 to 20, default 3)"`
-	AgentsMonthTokens  *int64  `json:"agents_month_tokens,omitempty" doc:"Monthly token budget across all agents in the project (0 is unlimited, default 100,000,000)"`
-	AgentsReviewerID   *string `json:"agents_reviewer_id,omitempty" doc:"User or agent that reviews finished agent work (empty clears it)"`
-	AgentsReviewRounds *int64  `json:"agents_review_rounds,omitempty" doc:"Max automated review rounds before waiting for a person (1 to 10, default 3)"`
-	ParentDone         *string `json:"parent_done,omitempty" enum:"off,tell,finish" doc:"What happens when the last open child of an issue is finished"`
-	ArchiveAfter       *int64  `json:"archive_after_days,omitempty" enum:"0,7,14,30,90" doc:"Archives issues this long after they were finished. 0 is off"`
-	SprintsAuto        *bool   `json:"sprints_auto,omitempty" doc:"The next sprint begins by itself on its first day, and the one before it is closed"`
-	Standards          *string `json:"standards,omitempty" enum:"inherit,on,off"`
-	Archived           *bool   `json:"archived,omitempty"`
-	AgentText          *string `json:"agent_text,omitempty" doc:"What agents have to know about the project. Never with an API key"`
-	AfterID            *string `json:"after_id,omitempty"`
+	Name               *string   `json:"name,omitempty"`
+	Key                *string   `json:"key,omitempty"`
+	Description        *string   `json:"description,omitempty"`
+	Icon               *string   `json:"icon,omitempty"`
+	Visibility         *string   `json:"visibility,omitempty" enum:"workspace,private,public"`
+	SprintsEnabled     *bool     `json:"sprints_enabled,omitempty"`
+	AgentApproval      *bool     `json:"agent_approval,omitempty"`
+	ReleaseAuto        *bool     `json:"release_auto,omitempty" doc:"Finished issues that are in no release join the next planned one"`
+	QuietMinutes       *int64    `json:"agent_quiet_minutes,omitempty" enum:"0,30,60,120,240" doc:"How long an agent may work without a sign of life. 0 is off"`
+	TakeBack           *bool     `json:"agent_take_back,omitempty" doc:"Takes an issue back from its agent after twice that time"`
+	AgentsRun          *bool     `json:"agents_run,omitempty" doc:"Lets paired runners execute jobs for this project"`
+	AgentsRights       *string   `json:"agents_rights,omitempty" enum:"local,pull_request,full" doc:"What a runner may do with git for this project"`
+	AgentsBuild        *bool     `json:"agents_build,omitempty" doc:"Allows runners to build and test in this project"`
+	AgentsCoauthor     *bool     `json:"agents_coauthor,omitempty" doc:"Adds a Co-authored-by trailer with the job program to agent commits"`
+	BuildMinutes       *int64    `json:"build_minutes,omitempty" doc:"Time limit per build run in minutes (1 to 60, default 10)"`
+	BuildSetup         *string   `json:"build_setup,omitempty" doc:"Setup command run before the first build and when lock files change (up to 16 KB)"`
+	BuildNetList       *bool     `json:"build_net_list,omitempty" doc:"Restrict builds to the built-in package server list plus build_net_hosts"`
+	BuildNetHosts      *[]string `json:"build_net_hosts,omitempty" doc:"Custom host names added to the build network allowlist (at most 100, no scheme, optional :443 or :80)"`
+	AgentsInternet     *string   `json:"agents_internet,omitempty" enum:"off,docs,read,open" doc:"How far agents may reach the internet: off, docs (search and MCP docs, no page fetch), read (also page fetch), or open (also shell)"`
+	AgentsFound        *string   `json:"agents_found,omitempty" enum:"backlog,todo" doc:"Where bugs and unrelated issues created by an agent job land: backlog or todo"`
+	AgentsNewIssues    *int64    `json:"agents_new_issues,omitempty" doc:"Max new issues an agent job may create (0 to 50, default 10; 0 disables creating issues)"`
+	AgentsMerge        *string   `json:"agents_merge,omitempty" enum:"person,auto,top_agent" doc:"Who merges agent pull requests: person (default), auto, or top_agent. Only works when agents_rights is full"`
+	AgentsCIAttempts   *int64    `json:"agents_ci_attempts,omitempty" doc:"Max automatic CI and conflict wake attempts per issue (0 to 20, default 3)"`
+	AgentsMonthTokens  *int64    `json:"agents_month_tokens,omitempty" doc:"Monthly token budget across all agents in the project (0 is unlimited, default 100,000,000)"`
+	AgentsReviewerID   *string   `json:"agents_reviewer_id,omitempty" doc:"User or agent that reviews finished agent work (empty clears it)"`
+	AgentsReviewRounds *int64    `json:"agents_review_rounds,omitempty" doc:"Max automated review rounds before waiting for a person (1 to 10, default 3)"`
+	ParentDone         *string   `json:"parent_done,omitempty" enum:"off,tell,finish" doc:"What happens when the last open child of an issue is finished"`
+	ArchiveAfter       *int64    `json:"archive_after_days,omitempty" enum:"0,7,14,30,90" doc:"Archives issues this long after they were finished. 0 is off"`
+	SprintsAuto        *bool     `json:"sprints_auto,omitempty" doc:"The next sprint begins by itself on its first day, and the one before it is closed"`
+	Standards          *string   `json:"standards,omitempty" enum:"inherit,on,off"`
+	Archived           *bool     `json:"archived,omitempty"`
+	AgentText          *string   `json:"agent_text,omitempty" doc:"What agents have to know about the project. Never with an API key"`
+	AfterID            *string   `json:"after_id,omitempty"`
 }
 
 // onlyDetails reports whether in changes nothing but what describes a project,
@@ -566,8 +574,18 @@ func (in ProjectInput) apply(p *Project) (err error) {
 		}
 		p.BuildSetup = strings.TrimSpace(v)
 	}
+	if in.BuildNetList != nil {
+		p.BuildNetList = *in.BuildNetList
+	}
+	if in.BuildNetHosts != nil {
+		hosts, err := buildproxy.ValidateHosts(*in.BuildNetHosts)
+		if err != nil {
+			return invalid(err.Error())
+		}
+		p.BuildNetHostsRaw = toJSON(hosts)
+	}
 	if in.AgentsInternet != nil {
-		if !oneOf(*in.AgentsInternet, internetOff, internetRead, internetOpen) {
+		if !oneOf(*in.AgentsInternet, internetOff, internetDocs, internetRead, internetOpen) {
 			return invalid("Unknown internet setting")
 		}
 		p.AgentsInternet = *in.AgentsInternet
@@ -707,7 +725,7 @@ func (s *Service) CreateProject(ctx context.Context, a Actor, workspaceID string
 // those that every new one has.
 func (s *Service) createProject(ctx context.Context, a Actor, workspaceID string, in ProjectInput, from string) (ProjectDetail, error) {
 	now := store.Now()
-	p := Project{ID: store.NewID(), WorkspaceID: workspaceID, Visibility: "workspace", Standards: "inherit", Dates: "inherit", ParentDone: parentOff, AgentQuietMinutes: defaultQuietMinutes, AgentsRights: rightsPullRequest, BuildMinutes: defaultBuildMinutes, AgentsInternet: internetRead, AgentsFound: foundBacklog, AgentsNewIssues: defaultAgentsNewIssues, AgentsMerge: mergePerson, AgentsCIAttempts: defaultCIAttempts, AgentsMonthTokens: defaultProjectMonthTokens, AgentsReviewRounds: defaultReviewRounds, CreatedAt: now, UpdatedAt: now}
+	p := Project{ID: store.NewID(), WorkspaceID: workspaceID, Visibility: "workspace", Standards: "inherit", Dates: "inherit", ParentDone: parentOff, AgentQuietMinutes: defaultQuietMinutes, AgentsRights: rightsPullRequest, BuildMinutes: defaultBuildMinutes, BuildNetList: true, BuildNetHostsRaw: "[]", AgentsInternet: internetDocs, AgentsFound: foundBacklog, AgentsNewIssues: defaultAgentsNewIssues, AgentsMerge: mergePerson, AgentsCIAttempts: defaultCIAttempts, AgentsMonthTokens: defaultProjectMonthTokens, AgentsReviewRounds: defaultReviewRounds, CreatedAt: now, UpdatedAt: now}
 	err := s.DB.Tx(ctx, func(q *store.Q) error {
 		if _, err := s.workspaceRole(ctx, q, a, workspaceID, canWrite); err != nil {
 			return err
@@ -744,7 +762,7 @@ func (s *Service) createProject(ctx context.Context, a Actor, workspaceID string
 				return err
 			}
 		}
-		if in.AgentsReviewerID != nil || in.AgentsReviewRounds != nil || in.AgentsInternet != nil || in.AgentsFound != nil || in.AgentsNewIssues != nil || in.AgentsMerge != nil || in.AgentsCoauthor != nil || in.BuildMinutes != nil || in.BuildSetup != nil {
+		if in.AgentsReviewerID != nil || in.AgentsReviewRounds != nil || in.AgentsInternet != nil || in.AgentsFound != nil || in.AgentsNewIssues != nil || in.AgentsMerge != nil || in.AgentsCoauthor != nil || in.BuildMinutes != nil || in.BuildSetup != nil || in.BuildNetList != nil || in.BuildNetHosts != nil {
 			if err := a.Person(); err != nil {
 				return err
 			}
@@ -764,8 +782,8 @@ func (s *Service) createProject(ctx context.Context, a Actor, workspaceID string
 		if p.Rank, err = nextRank(ctx, q, "projects", "workspace_id = ?", workspaceID); err != nil {
 			return err
 		}
-		if err := q.Insert(ctx, "projects", "id, workspace_id, key, name, description, icon, visibility, sprints_enabled, agent_approval, release_auto, agent_quiet_minutes, agent_take_back, agents_run, agents_rights, agents_build, agents_coauthor, build_minutes, build_setup, agents_internet, agents_found, agents_new_issues, agents_merge, agents_ci_attempts, agents_month_tokens, agents_reviewer_id, agents_reviewer_set_by, agents_review_rounds, parent_done, archive_after_days, sprints_auto, sprints_auto_by, agent_text, standards, dates, dates_since, rank, archived_at, created_at, updated_at",
-			p.ID, p.WorkspaceID, p.Key, p.Name, p.Description, p.Icon, p.Visibility, p.SprintsEnabled, p.AgentApproval, p.ReleaseAuto, p.AgentQuietMinutes, p.AgentTakeBack, p.AgentsRun, p.AgentsRights, p.AgentsBuild, p.AgentsCoauthor, p.BuildMinutes, p.BuildSetup, p.AgentsInternet, p.AgentsFound, p.AgentsNewIssues, p.AgentsMerge, p.AgentsCIAttempts, p.AgentsMonthTokens, p.AgentsReviewerID, p.AgentsReviewerSetBy, p.AgentsReviewRounds, p.ParentDone, p.ArchiveAfterDays, p.SprintsAuto, p.SprintsAutoBy, p.AgentText, p.Standards, p.Dates, p.DatesSince, p.Rank, p.ArchivedAt, now, now); err != nil {
+		if err := q.Insert(ctx, "projects", "id, workspace_id, key, name, description, icon, visibility, sprints_enabled, agent_approval, release_auto, agent_quiet_minutes, agent_take_back, agents_run, agents_rights, agents_build, agents_coauthor, build_minutes, build_setup, build_net_list, build_net_hosts, agents_internet, agents_found, agents_new_issues, agents_merge, agents_ci_attempts, agents_month_tokens, agents_reviewer_id, agents_reviewer_set_by, agents_review_rounds, parent_done, archive_after_days, sprints_auto, sprints_auto_by, agent_text, standards, dates, dates_since, rank, archived_at, created_at, updated_at",
+			p.ID, p.WorkspaceID, p.Key, p.Name, p.Description, p.Icon, p.Visibility, p.SprintsEnabled, p.AgentApproval, p.ReleaseAuto, p.AgentQuietMinutes, p.AgentTakeBack, p.AgentsRun, p.AgentsRights, p.AgentsBuild, p.AgentsCoauthor, p.BuildMinutes, p.BuildSetup, p.BuildNetList, p.BuildNetHostsRaw, p.AgentsInternet, p.AgentsFound, p.AgentsNewIssues, p.AgentsMerge, p.AgentsCIAttempts, p.AgentsMonthTokens, p.AgentsReviewerID, p.AgentsReviewerSetBy, p.AgentsReviewRounds, p.ParentDone, p.ArchiveAfterDays, p.SprintsAuto, p.SprintsAutoBy, p.AgentText, p.Standards, p.Dates, p.DatesSince, p.Rank, p.ArchivedAt, now, now); err != nil {
 			return orConflict(err, keyTaken)
 		}
 		if err := q.Insert(ctx, "spaces", "id, workspace_id, project_id, name, created_at, updated_at", store.NewID(), workspaceID, p.ID, p.Name, now, now); err != nil {
@@ -897,7 +915,7 @@ func (s *Service) UpdateProject(ctx context.Context, a Actor, id string, in Proj
 		if err := in.apply(&p); err != nil {
 			return err
 		}
-		if in.AgentsReviewerID != nil || in.AgentsReviewRounds != nil || in.AgentsNewIssues != nil || in.AgentsMerge != nil || in.AgentsCoauthor != nil || in.BuildMinutes != nil || in.BuildSetup != nil {
+		if in.AgentsReviewerID != nil || in.AgentsReviewRounds != nil || in.AgentsInternet != nil || in.AgentsNewIssues != nil || in.AgentsMerge != nil || in.AgentsCoauthor != nil || in.BuildMinutes != nil || in.BuildSetup != nil || in.BuildNetList != nil || in.BuildNetHosts != nil {
 			if err := a.Person(); err != nil {
 				return err
 			}
@@ -939,6 +957,8 @@ func (s *Service) UpdateProject(ctx context.Context, a Actor, id string, in Proj
 		events.add(e, "agents_coauthor", strconv.FormatBool(before.AgentsCoauthor), strconv.FormatBool(p.AgentsCoauthor))
 		events.add(e, "build_minutes", strconv.FormatInt(before.BuildMinutes, 10), strconv.FormatInt(p.BuildMinutes, 10))
 		events.addText(e, "build_setup", before.BuildSetup, p.BuildSetup)
+		events.add(e, "build_net_list", strconv.FormatBool(before.BuildNetList), strconv.FormatBool(p.BuildNetList))
+		events.addText(e, "build_net_hosts", before.BuildNetHostsRaw, p.BuildNetHostsRaw)
 		events.add(e, "agents_internet", before.AgentsInternet, p.AgentsInternet)
 		events.add(e, "agents_found", before.AgentsFound, p.AgentsFound)
 		events.add(e, "agents_new_issues", strconv.FormatInt(before.AgentsNewIssues, 10), strconv.FormatInt(p.AgentsNewIssues, 10))
@@ -975,9 +995,9 @@ func (s *Service) UpdateProject(ctx context.Context, a Actor, id string, in Proj
 		}
 		now := store.Now()
 		if err := q.Exec(ctx, `UPDATE projects SET key = ?, name = ?, description = ?, icon = ?, visibility = ?, sprints_enabled = ?, agent_approval = ?,
-			release_auto = ?, agent_quiet_minutes = ?, agent_take_back = ?, agents_run = ?, agents_rights = ?, agents_build = ?, agents_coauthor = ?, build_minutes = ?, build_setup = ?, agents_internet = ?, agents_found = ?, agents_new_issues = ?, agents_merge = ?, agents_ci_attempts = ?, agents_month_tokens = ?, agents_reviewer_id = ?, agents_reviewer_set_by = ?, agents_review_rounds = ?, parent_done = ?, archive_after_days = ?, sprints_auto = ?, sprints_auto_by = ?,
+			release_auto = ?, agent_quiet_minutes = ?, agent_take_back = ?, agents_run = ?, agents_rights = ?, agents_build = ?, agents_coauthor = ?, build_minutes = ?, build_setup = ?, build_net_list = ?, build_net_hosts = ?, agents_internet = ?, agents_found = ?, agents_new_issues = ?, agents_merge = ?, agents_ci_attempts = ?, agents_month_tokens = ?, agents_reviewer_id = ?, agents_reviewer_set_by = ?, agents_review_rounds = ?, parent_done = ?, archive_after_days = ?, sprints_auto = ?, sprints_auto_by = ?,
 			agent_text = ?, standards = ?, rank = ?, archived_at = ?, updated_at = ? WHERE id = ?`,
-			p.Key, p.Name, p.Description, p.Icon, p.Visibility, p.SprintsEnabled, p.AgentApproval, p.ReleaseAuto, p.AgentQuietMinutes, p.AgentTakeBack, p.AgentsRun, p.AgentsRights, p.AgentsBuild, p.AgentsCoauthor, p.BuildMinutes, p.BuildSetup, p.AgentsInternet, p.AgentsFound, p.AgentsNewIssues, p.AgentsMerge, p.AgentsCIAttempts, p.AgentsMonthTokens, p.AgentsReviewerID, p.AgentsReviewerSetBy, p.AgentsReviewRounds, p.ParentDone, p.ArchiveAfterDays, p.SprintsAuto, p.SprintsAutoBy,
+			p.Key, p.Name, p.Description, p.Icon, p.Visibility, p.SprintsEnabled, p.AgentApproval, p.ReleaseAuto, p.AgentQuietMinutes, p.AgentTakeBack, p.AgentsRun, p.AgentsRights, p.AgentsBuild, p.AgentsCoauthor, p.BuildMinutes, p.BuildSetup, p.BuildNetList, p.BuildNetHostsRaw, p.AgentsInternet, p.AgentsFound, p.AgentsNewIssues, p.AgentsMerge, p.AgentsCIAttempts, p.AgentsMonthTokens, p.AgentsReviewerID, p.AgentsReviewerSetBy, p.AgentsReviewRounds, p.ParentDone, p.ArchiveAfterDays, p.SprintsAuto, p.SprintsAutoBy,
 			p.AgentText, p.Standards, p.Rank, p.ArchivedAt, now, id); err != nil {
 			return orConflict(err, keyTaken)
 		}

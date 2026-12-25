@@ -338,7 +338,7 @@ export const agents: Translation<typeof english> = {
   "settings.quietHoursOff": "Kapalı",
   "settings.brainAfterWeb": "Web okuma sonrası onay bekle",
   "settings.brainAfterWebHint":
-    "Internet ayarı Read olan job'lardaki brain değişiklikleri onayını bekler.",
+    "Internet ayarı Docs veya Read olan job'lardaki brain değişiklikleri onayını bekler.",
   "settings.ownerOnly": "Bu ayarları yalnızca {owner} değiştirebilir.",
   "settings.overrideHint": "Bu projede agent'ın varsayılan setup'ını ezer.",
   "settings.pause": "Duraklat",
@@ -489,12 +489,26 @@ export const agents: Translation<typeof english> = {
     "Yalnızca Git yetkisi Tam yetki olduğunda çalışır. O zamana kadar pull request'leri sadece bir kişi merge eder.",
   "project.internet": "Internet",
   "project.internet.off": "Kapalı",
+  "project.internet.docs": "Docs",
   "project.internet.read": "Read",
   "project.internet.open": "Open",
+  "project.internet.offHint":
+    "Web search, sayfa açma, harici MCP docs server'ları ve shell network'ü kapatır.",
+  "project.internet.docsHint":
+    "Web search ve MCP docs server'larına izin verir; sayfa açmayı ve shell network'ü kapatır. Search sonuçları güvenilmeyen metin içerebilir.",
   "project.internet.readHint":
-    "Arama, sayfa okuma ve MCP docs server'larına izin verir. Read ile bir agent sayfa adresi veya arama üzerinden dışarı metin gönderebilir; Kapalı bunu kapatır.",
-  "project.internet.openHint": "Shell'i de internet'e açar.",
+    "Search, sayfa açma ve MCP docs server'larına izin verir; shell sandbox kapalı kalır. Bir agent sayfa adresi veya search üzerinden dışarı metin gönderebilir.",
+  "project.internet.openHint":
+    "Search, sayfa açma, MCP docs server'ları ve shell network'e izin verir. Brain değişiklikleri onayını bekler.",
+  "project.internet.opencodeNote":
+    "OpenCode'un shell için kendi sandbox'ı yoktur; shell network sınırı container veya firewall'a bağlıdır.",
   "project.mcpLink": "MCP server'larını yönet",
+  "project.buildNetList": "Build'leri package server'larıyla sınırla",
+  "project.buildNetListHint":
+    "Build trafiğini build-proxy üzerinden geçirir ve yalnızca yerleşik package server'larıyla aşağıdaki adreslere izin verir. Reddedilen host'lar build çıktısında görünür. Container olmadan çalışan macOS runner'larda geçerli değildir (orada build zaten çalışmıyor). GitHub ve npm gibi herkesin yükleme yapabildiği host'lar açık kalır.",
+  "project.buildNetHosts": "Ek build adresleri",
+  "project.buildNetHostsHint":
+    "Her satıra bir host adı (en fazla 100). Scheme yok; isteğe bağlı :443 veya :80 port. Baştaki *. wildcard için en az iki domain label gerekir.",
   "project.found": "Bulunan issue'ların gideceği yer",
   "project.found.backlog": "Backlog",
   "project.found.todo": "To do",
@@ -502,7 +516,7 @@ export const agents: Translation<typeof english> = {
   "project.found.todoHint": "Tam issue'lar atanan işten sonra aynı agent için sıraya girer.",
   "project.build": "Build ve test",
   "project.buildHint":
-    "Runner'ların bu projede build ve test çalıştırmasına izin verir. Build'ler, agent'ların izni ne olursa olsun her zaman internet'e erişebilir.",
+    "Runner'ların bu projede build ve test çalıştırmasına izin verir. Build'lerin erişebileceği host'ları yukarıdaki build adres listesinden sınırla.",
   "project.buildNoWorker": "Bu projedeki hiçbir runner'da bağlı build worker yok.",
   "project.buildMinutes": "Build süre limiti (dakika)",
   "project.buildSetup": "Setup komutu",
@@ -544,7 +558,7 @@ export const agents: Translation<typeof english> = {
 
   "mcp.title": "MCP server'lar",
   "mcp.hint":
-    "Proje internet ayarı Read ya da Open olduğunda sahip olduğun tüm agent'lara verilen docs server'ları.",
+    "Proje internet ayarı Docs, Read ya da Open olduğunda sahip olduğun tüm agent'lara verilen docs server'ları.",
   "mcp.add": "Server ekle",
   "mcp.empty": "MCP server yok.",
   "mcp.name": "Ad",

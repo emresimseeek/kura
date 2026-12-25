@@ -6,8 +6,14 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Projects gain a `Docs` internet level between `Off` and `Read` (default for private or unknown repos): search and MCP docs, no page fetch.
+- Builds pass through `kura build-proxy` on an internal network, allowing only package servers plus up to 100 project hosts.
+
 ### Fixed
 
+- `WebSearch` and `WebFetch` are now explicitly allowed for Claude Code when the project internet level permits them.
 - `kura runner pair` says when a proxy, CDN or firewall in front of Kura refused the request, instead of only `server answered 403`.
 
 ## [2.1.1] - 2026-12-25

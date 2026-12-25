@@ -793,6 +793,8 @@ func specSecrets(spec Spec) []string {
 
 func normalizeInternet(v string) string {
 	switch v {
+	case InternetDocs:
+		return InternetDocs
 	case InternetRead:
 		return InternetRead
 	case InternetOpen:

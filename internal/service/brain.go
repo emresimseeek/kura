@@ -509,7 +509,7 @@ func jobHasOutside(ctx context.Context, q *store.Q, j AgentJob, workspaceID stri
 	if agentsInternet == internetOpen {
 		return true, nil
 	}
-	if agentsInternet == internetRead && j.AgentID != nil {
+	if (agentsInternet == internetDocs || agentsInternet == internetRead) && j.AgentID != nil {
 		var afterWeb bool
 		if err := q.Get(ctx, &afterWeb, `SELECT brain_after_web FROM agent_setups WHERE agent_id = ?`, *j.AgentID); err != nil && !store.NotFound(err) {
 			return false, err
@@ -666,7 +666,7 @@ func composeTalkJobPrompt(ctx context.Context, q *store.Q, j AgentJob, p Project
 
 func composeJobPrompt(ctx context.Context, q *store.Q, j AgentJob, is Issue, p Project, agentName, issueK string, hasRepo bool) (string, JobBrainStats, error) {
 	var stats JobBrainStats
-	includeDocs := p.AgentsInternet == internetRead || p.AgentsInternet == internetOpen
+	includeDocs := p.AgentsInternet != internetOff
 	parts, roleBytes, commonBytes, projectBytes, err := composeBrainLayers(ctx, q, j.AgentID, p, agentName, includeDocs)
 	if err != nil {
 		return "", stats, err
