@@ -213,12 +213,12 @@ func programWaitReason(ctx context.Context, q *store.Q, runner Runner, program s
 		if !ok || p.Version == "" {
 			return waitProgramMissingDetail(program), waitCauseProgramMissing, 0, false, nil
 		}
-		if !p.SignedIn {
-			return waitProgramSignedOutDetail(program), waitCauseSignedOut, 0, !hasState || st.SignedOutNotifiedAt == nil, nil
-		}
 		if p.SandboxOK != nil && !*p.SandboxOK {
 			detail := firstNonEmpty(p.SandboxDetail, "Sandbox is unavailable on this runner; apply runner/seccomp-bwrap.json (and runner/apparmor-kura-runner on Ubuntu 24.04+).")
 			return detail, waitCauseSandbox, 0, false, nil
+		}
+		if !p.SignedIn {
+			return waitProgramSignedOutDetail(program), waitCauseSignedOut, 0, !hasState || st.SignedOutNotifiedAt == nil, nil
 		}
 	}
 	if hasState && st.SignedOut {

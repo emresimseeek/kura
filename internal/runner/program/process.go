@@ -98,7 +98,8 @@ func mergeEnv(groups ...[]string) []string {
 	return out
 }
 
-// Process manages one subprocess in its own process group with bounded pipes.
+// Process manages one subprocess in its own process group (and outer bwrap PID
+// namespace on Linux when launched through startProcessWithWall) with bounded pipes.
 type Process struct {
 	Stdin  *os.File
 	Stdout *os.File
@@ -107,6 +108,10 @@ type Process struct {
 	cmd    *exec.Cmd
 	stderr *os.File
 	pid    int
+
+	walled   bool
+	infoDone chan struct{}
+	initPID  int // guarded by mu; namespace init PID reported by bwrap --info-fd
 
 	exited   chan struct{}
 	waitErr  error
@@ -118,6 +123,7 @@ type Process struct {
 	mu         sync.Mutex
 	stopOnce   sync.Once
 	stopping   bool
+	preDesc    []procEntry
 	stopCancel context.CancelFunc
 	stderrDone chan struct{}
 	closeOnce  sync.Once
@@ -126,6 +132,24 @@ type Process struct {
 // StartProcess launches name with args in dir and env inside a new process group.
 // Canceling ctx stops the whole process group with defaultStopGrace.
 func StartProcess(ctx context.Context, name string, args []string, dir string, env []string) (*Process, error) {
+	return startProcessCore(ctx, name, args, dir, env, nil)
+}
+
+// startProcessWithWall launches name inside the outer bubblewrap wall on Linux.
+// On non-Linux platforms it behaves like StartProcess.
+func startProcessWithWall(ctx context.Context, name string, args []string, dir string, env []string, wall *WallSpec) (*Process, error) {
+	if wall != nil && wallEnabled() {
+		w := *wall
+		w.Env = env
+		if w.WorkDir == "" && !w.CheckOnly {
+			w.WorkDir = dir
+		}
+		return startProcessCore(ctx, name, args, dir, env, &w)
+	}
+	return startProcessCore(ctx, name, args, dir, env, nil)
+}
+
+func startProcessCore(ctx context.Context, name string, args []string, dir string, env []string, wall *WallSpec) (*Process, error) {
 	if !platformSupported {
 		return nil, ErrUnsupported
 	}
@@ -133,42 +157,93 @@ func StartProcess(ctx context.Context, name string, args []string, dir string, e
 		return nil, err
 	}
 
+	var (
+		execName    string
+		execArgs    []string
+		execDir     string
+		execEnv     []string
+		infoR       *os.File
+		infoW       *os.File
+		walled      bool
+		wallCleanup func()
+	)
+	if wall != nil && wallEnabled() {
+		bwrapPath, err := exec.LookPath("bwrap")
+		if err != nil {
+			return nil, errors.New("bubblewrap (bwrap) is required on Linux; install bwrap to run agent programs")
+		}
+		wallCfg, wallEnv, cleanup, err := prepareWallWithCleanup(*wall, name, args)
+		if err != nil {
+			return nil, err
+		}
+		wallCleanup = cleanup
+		if wall.CheckOnly && dir != "" && wallCfg.Chdir == "" {
+			wallCfg.Chdir = dir
+		}
+		infoR, infoW, err = os.Pipe()
+		if err != nil {
+			if wallCleanup != nil {
+				wallCleanup()
+			}
+			return nil, err
+		}
+		wallCfg.InfoFD = 3
+		execName = bwrapPath
+		execArgs = BuildWallArgs(wallCfg)
+		execDir = ""
+		execEnv = wallEnv
+		walled = true
+	} else {
+		execName = name
+		execArgs = args
+		execDir = dir
+		execEnv = env
+	}
+
 	stdinR, stdinW, err := os.Pipe()
 	if err != nil {
+		closeFiles(infoR, infoW)
+		if wallCleanup != nil {
+			wallCleanup()
+		}
 		return nil, err
 	}
 	stdoutR, stdoutW, err := os.Pipe()
 	if err != nil {
-		stdinR.Close()
-		stdinW.Close()
+		closeFiles(infoR, infoW, stdinR, stdinW)
+		if wallCleanup != nil {
+			wallCleanup()
+		}
 		return nil, err
 	}
 	stderrR, stderrW, err := os.Pipe()
 	if err != nil {
-		stdinR.Close()
-		stdinW.Close()
-		stdoutR.Close()
-		stdoutW.Close()
+		closeFiles(infoR, infoW, stdinR, stdinW, stdoutR, stdoutW)
+		if wallCleanup != nil {
+			wallCleanup()
+		}
 		return nil, err
 	}
 
-	cmd := exec.Command(name, args...)
-	cmd.Dir = dir
-	cmd.Env = env
+	cmd := exec.Command(execName, execArgs...)
+	cmd.Dir = execDir
+	cmd.Env = execEnv
 	cmd.Stdin = stdinR
 	cmd.Stdout = stdoutW
 	cmd.Stderr = stderrW
+	if infoW != nil {
+		cmd.ExtraFiles = []*os.File{infoW}
+	}
 	configureCmd(cmd)
 
 	err = cmd.Start()
 	// Close child ends in the parent regardless of Start outcome.
-	stdinR.Close()
-	stdoutW.Close()
-	stderrW.Close()
+	closeFiles(stdinR, stdoutW, stderrW, infoW)
 	if err != nil {
-		stdinW.Close()
-		stdoutR.Close()
-		stderrR.Close()
+		closeFiles(infoR, stdinW, stdoutR, stderrR)
+		if wallCleanup != nil {
+			wallCleanup()
+		}
 		return nil, err
 	}
 
@@ -180,9 +255,23 @@ func StartProcess(ctx context.Context, name string, args []string, dir string, e
 		cmd:        cmd,
 		stderr:     stderrR,
 		pid:        cmd.Process.Pid,
+		walled:     walled,
 		exited:     make(chan struct{}),
 		stderrDone: make(chan struct{}),
 		stopCancel: watchCancel,
+	}
+	if infoR != nil {
+		p.infoDone = make(chan struct{})
+		go func() {
+			defer close(p.infoDone)
+			defer infoR.Close()
+			childPID := readBwrapChildPID(infoR)
+			if childPID > 0 {
+				p.mu.Lock()
+				p.initPID = childPID
+				p.mu.Unlock()
+			}
+		}()
 	}
 
 	go func() {
@@ -197,7 +286,7 @@ func StartProcess(ctx context.Context, name string, args []string, dir string, e
 		waitLeaderExit(p.pid)
 		p.mu.Lock()
 		if !p.reaping && !p.reaped {
-			_ = signalGroup(p.pid, true)
+			killTree(p.pid, p.preDesc)
 			p.reaping = true
 		}
 		p.mu.Unlock()
@@ -212,6 +301,9 @@ func StartProcess(ctx context.Context, name string, args []string, dir string, e
 		p.waitErr = err
 		p.exitCode = code
 		p.mu.Unlock()
+		if wallCleanup != nil {
+			wallCleanup()
+		}
 		watchCancel()
 		close(p.exited)
 	}()
@@ -226,6 +318,14 @@ func StartProcess(ctx context.Context, name string, args []string, dir string, e
 	}()
 
 	return p, nil
+}
+
+func closeFiles(files ...*os.File) {
+	for _, f := range files {
+		if f != nil {
+			_ = f.Close()
+		}
+	}
 }
 
 // Exited is closed once the leader process has been reaped.
@@ -252,14 +352,19 @@ func (p *Process) CloseStdin() {
 	})
 }
 
-// Stop asks the entire process group to exit, waits grace, then kills the group.
+// Stop asks the entire process group (or the program inside the outer bwrap PID
+// namespace on Linux) to exit, waits grace, then kills the group and any captured tree.
 // If grace <= 0, the group is killed immediately. Even when the leader exits on SIGTERM,
-// the exit goroutine kills the rest of the process group before closing Exited.
+// the exit goroutine kills the rest of the process group/tree before closing Exited.
 func (p *Process) Stop(grace time.Duration) {
 	p.stopOnce.Do(func() {
 		p.mu.Lock()
 		p.stopping = true
 		canSignal := !p.reaping && !p.reaped
+		if canSignal && !p.walled {
+			// Hold p.mu so waitLeaderExit cannot reap p.pid or run killTree with an empty snapshot.
+			p.preDesc = captureDescendants(p.pid)
+		}
 		p.mu.Unlock()
 
 		p.CloseStdin()
@@ -268,8 +373,41 @@ func (p *Process) Stop(grace time.Duration) {
 		}
 
 		if grace > 0 {
-			_ = signalGroup(p.pid, false)
 			timer := time.NewTimer(grace)
+			if p.walled && p.infoDone != nil {
+				// Wait for bwrap --info-fd so SIGTERM reaches the real program
+				// inside the PID namespace rather than killing bwrap immediately.
+				select {
+				case <-p.infoDone:
+				case <-p.exited:
+					timer.Stop()
+					return
+				case <-timer.C:
+					p.mu.Lock()
+					if !p.reaping && !p.reaped {
+						killTree(p.pid, p.preDesc)
+					}
+					p.mu.Unlock()
+					return
+				}
+			}
+			p.mu.Lock()
+			initPID := p.initPID
+			stillAlive := !p.reaping && !p.reaped
+			if stillAlive {
+				if p.walled {
+					if !signalWallChildren(p.pid, initPID) {
+						_ = signalGroup(p.pid, false)
+					}
+				} else {
+					_ = signalGroup(p.pid, false)
+				}
+			}
+			p.mu.Unlock()
+			if !stillAlive {
+				timer.Stop()
+				return
+			}
 			select {
 			case <-p.exited:
 				timer.Stop()
@@ -278,10 +416,10 @@ func (p *Process) Stop(grace time.Duration) {
 			}
 		}
 
-		// Hold p.mu across signalGroup so it cannot race past cmd.Wait() reaping p.pid.
+		// Hold p.mu across killTree so it cannot race past cmd.Wait() reaping p.pid.
 		p.mu.Lock()
 		if !p.reaping && !p.reaped {
-			_ = signalGroup(p.pid, true)
+			killTree(p.pid, p.preDesc)
 		}
 		p.mu.Unlock()
 	})
@@ -348,10 +486,19 @@ func waitCloseAfterFinish(ctx context.Context, proc *Process, readDone <-chan st
 // runCommand runs a short helper command (such as --version or auth status) in its own
 // process group with bounded output.
 func runCommand(ctx context.Context, name string, args []string, env []string, maxOut int) (stdout, stderr string, exitCode int, err error) {
+	return runCommandCore(ctx, name, args, env, maxOut, nil)
+}
+
+// runWallCommand runs a short helper command inside the outer bubblewrap wall on Linux.
+func runWallCommand(ctx context.Context, wall WallSpec, name string, args []string, env []string, maxOut int) (stdout, stderr string, exitCode int, err error) {
+	return runCommandCore(ctx, name, args, env, maxOut, &wall)
+}
+
+func runCommandCore(ctx context.Context, name string, args []string, env []string, maxOut int, wall *WallSpec) (stdout, stderr string, exitCode int, err error) {
 	if !platformSupported {
 		return "", "", -1, ErrUnsupported
 	}
-	p, err := StartProcess(ctx, name, args, "", env)
+	p, err := startProcessWithWall(ctx, name, args, "", env, wall)
 	if err != nil {
 		return "", "", -1, err
 	}
@@ -518,6 +665,11 @@ func writeFilePrivate(path string, data []byte) error {
 // emitEvent delivers ev on ch unless abort is closed (used only on forced Stop so
 // Wait cannot deadlock if the consumer stopped draining Events).
 func emitEvent(ch chan<- Event, abort <-chan struct{}, ev Event) {
+	select {
+	case <-abort:
+		return
+	default:
+	}
 	if ev.At.IsZero() {
 		ev.At = time.Now()
 	}

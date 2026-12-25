@@ -66,6 +66,20 @@ type LocalMCPServer struct {
 type Spec struct {
 	// Dir is the worktree, and JobDir a private folder for config files of this job.
 	Dir, JobDir string
+	// RunnerDir is KURA_RUNNER_DIR, covered by the outer bwrap wall on Linux and
+	// deny rules where supported.
+	RunnerDir string
+	// ProjectID scopes per-project session folders under RunnerDir/state/sessions.
+	ProjectID string
+	// BareRepoDir, if non-empty, is the single bare repository bound read-only back
+	// into RunnerDir on Linux (only when the worktree borrows objects from it).
+	BareRepoDir string
+	// ReadOnlyFiles lists extra files under RunnerDir or temp dirs bound read-only
+	// into the outer bwrap wall on Linux.
+	ReadOnlyFiles []string
+	// ReadWriteFiles lists extra files or sockets under RunnerDir or temp dirs bound
+	// read-write into the outer bwrap wall on Linux.
+	ReadWriteFiles []string
 	// Model and Effort are left to the program when empty.
 	Model, Effort string
 	// Resume is the session to go on with, or empty.

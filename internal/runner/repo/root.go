@@ -255,6 +255,9 @@ func removeTreeSlow(root *os.Root, rel string) error {
 	if st.Mode()&os.ModeSymlink != 0 || !st.IsDir() {
 		return root.Remove(rel)
 	}
+	if st.Mode().Perm()&0o700 != 0o700 {
+		_ = root.Chmod(rel, st.Mode().Perm()|0o700)
+	}
 	f, err := root.OpenFile(rel, os.O_RDONLY|openNoFollow, 0)
 	if err != nil {
 		return err

@@ -109,6 +109,7 @@ func claudeEnv(extra []string, key string, ext []MCPServer, buildMCP *LocalMCPSe
 	parts := append(envFromHost("CLAUDE_CONFIG_DIR", claudeOAuthTokenEnvVar),
 		"ENABLE_CLAUDEAI_MCP_SERVERS=false",
 		"CLAUDE_CODE_DISABLE_AUTO_MEMORY=1",
+		"DISABLE_AUTOUPDATER=1",
 		"MCP_TIMEOUT="+claudeMCPTimeoutMs,
 	)
 	groups := [][]string{parts, extra}
@@ -163,11 +164,29 @@ func (c *ClaudeCLI) Check(ctx context.Context) (Status, error) {
 	if err != nil {
 		return Status{Detail: "claude is not installed"}, nil
 	}
+	if hint := hiddenNodeManagerHint(ClaudeCode, path, os.Getenv("HOME")); hint != "" {
+		return Status{Detail: hint}, nil
+	}
+	if wallEnabled() {
+		probe, ok := probeFromContext(ctx)
+		if !ok {
+			probe = CheckSandbox(ctx)
+		}
+		if !probe.OK {
+			return Status{Version: "installed", Detail: "sandbox unavailable"}, nil
+		}
+	}
 	checkCtx, cancel := context.WithTimeout(ctx, claudeCheckTimeout)
 	defer cancel()
 
 	env := claudeEnv(c.extraEnv, "", nil, nil)
-	verOut, _, verCode, verErr := runCommand(checkCtx, path, []string{"--version"}, env, 4<<10)
+	wall := WallSpec{
+		Program:   ClaudeCode,
+		RunnerDir: runnerDirFromContext(ctx),
+		Binary:    path,
+		CheckOnly: true,
+	}
+	verOut, _, verCode, verErr := runWallCommand(checkCtx, wall, path, []string{"--version"}, env, 4<<10)
 	if verErr != nil && verCode == -1 {
 		return Status{}, verErr
 	}
@@ -176,7 +195,7 @@ func (c *ClaudeCLI) Check(ctx context.Context) (Status, error) {
 		ver = "installed"
 	}
 
-	authOut, _, _, authErr := runCommand(checkCtx, path, []string{"auth", "status", "--json"}, env, 16<<10)
+	authOut, _, _, authErr := runWallCommand(checkCtx, wall, path, []string{"auth", "status", "--json"}, env, 16<<10)
 	if checkCtx.Err() != nil {
 		return Status{Version: ver}, checkCtx.Err()
 	}
@@ -246,7 +265,29 @@ func (c *ClaudeCLI) Start(ctx context.Context, spec Spec) (Session, error) {
 	}
 
 	env := claudeEnv(spec.Env, spec.Key, ext, spec.BuildMCP)
-	proc, err := StartProcess(ctx, binPath, args, spec.Dir, env)
+	roFiles := slices.Clone(spec.ReadOnlyFiles)
+	roFiles = appendUnique(roFiles, mcpPath, settingsPath, instrPath)
+	rwFiles := slices.Clone(spec.ReadWriteFiles)
+	if spec.BuildMCP != nil {
+		if spec.BuildMCP.Command != "" {
+			roFiles = appendUnique(roFiles, spec.BuildMCP.Command)
+		}
+		if sock := spec.BuildMCP.Env["KURA_BUILD_JOB_SOCKET"]; sock != "" {
+			rwFiles = appendUnique(rwFiles, sock)
+		}
+	}
+	wall := &WallSpec{
+		Program:        ClaudeCode,
+		RunnerDir:      spec.RunnerDir,
+		ProjectID:      spec.ProjectID,
+		WorkDir:        spec.Dir,
+		JobDir:         spec.JobDir,
+		BareRepoDir:    spec.BareRepoDir,
+		Binary:         binPath,
+		ReadOnlyFiles:  roFiles,
+		ReadWriteFiles: rwFiles,
+	}
+	proc, err := startProcessWithWall(ctx, binPath, args, spec.Dir, env, wall)
 	if err != nil {
 		return nil, err
 	}
@@ -343,12 +384,38 @@ func writeClaudeFiles(spec Spec, internet string, ext []MCPServer) (mcpPath, set
 	if err := writeFilePrivate(mcpPath, mcpData); err != nil {
 		return "", "", "", err
 	}
+	settingsPath = filepath.Join(spec.JobDir, "settings.json")
+	if spec.Instructions != "" {
+		instrPath = filepath.Join(spec.JobDir, "instructions.txt")
+		if err := writeFilePrivate(instrPath, []byte(spec.Instructions)); err != nil {
+			return "", "", "", err
+		}
+	}
+
+	home := envValue(spec.Env, "HOME")
+	if home == "" {
+		home, _ = os.UserHomeDir()
+	}
+	envForDeny := claudeEnv(spec.Env, "", nil, nil)
+	extraAllow := []string{mcpPath, settingsPath}
+	if instrPath != "" {
+		extraAllow = append(extraAllow, instrPath)
+	}
+	if spec.BuildMCP != nil {
+		if sock := spec.BuildMCP.Env["KURA_BUILD_JOB_SOCKET"]; sock != "" {
+			extraAllow = append(extraAllow, sock)
+		}
+	}
+	denyRead, allowRead, permDeny := claudeDenyConfig(spec, home, envForDeny, extraAllow)
 
 	perms := map[string]any{
 		"blockWritesOutsideWorkingDirectories": true,
 	}
 	if len(allow) > 0 {
 		perms["allow"] = allow
+	}
+	if len(permDeny) > 0 {
+		perms["deny"] = permDeny
 	}
 	netCfg := map[string]any{}
 	if internet == InternetOpen {
@@ -361,6 +428,22 @@ func writeClaudeFiles(spec Spec, internet string, ext []MCPServer) (mcpPath, set
 		}
 		netCfg["allowedDomains"] = domains
 	}
+	sandboxCfg := map[string]any{
+		"enabled":                  true,
+		"failIfUnavailable":        true,
+		"autoAllowBashIfSandboxed": true,
+		"network":                  netCfg,
+	}
+	if len(denyRead) > 0 || len(allowRead) > 0 {
+		fsCfg := map[string]any{}
+		if len(denyRead) > 0 {
+			fsCfg["denyRead"] = denyRead
+		}
+		if len(allowRead) > 0 {
+			fsCfg["allowRead"] = allowRead
+		}
+		sandboxCfg["filesystem"] = fsCfg
+	}
 	settings := map[string]any{
 		"disableAllHooks":           true,
 		"disableClaudeAiConnectors": true,
@@ -371,27 +454,14 @@ func writeClaudeFiles(spec Spec, internet string, ext []MCPServer) (mcpPath, set
 			"sessionUrl": false,
 		},
 		"permissions": perms,
-		"sandbox": map[string]any{
-			"enabled":                  true,
-			"failIfUnavailable":        true,
-			"autoAllowBashIfSandboxed": true,
-			"network":                  netCfg,
-		},
+		"sandbox":     sandboxCfg,
 	}
 	settingsData, err := json.Marshal(settings)
 	if err != nil {
 		return "", "", "", err
 	}
-	settingsPath = filepath.Join(spec.JobDir, "settings.json")
 	if err := writeFilePrivate(settingsPath, settingsData); err != nil {
 		return "", "", "", err
-	}
-
-	if spec.Instructions != "" {
-		instrPath = filepath.Join(spec.JobDir, "instructions.txt")
-		if err := writeFilePrivate(instrPath, []byte(spec.Instructions)); err != nil {
-			return "", "", "", err
-		}
 	}
 	return mcpPath, settingsPath, instrPath, nil
 }

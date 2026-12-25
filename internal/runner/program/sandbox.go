@@ -1,8 +1,12 @@
 package program
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"time"
@@ -19,8 +23,9 @@ type SandboxProbe struct {
 	NotRequire bool
 }
 
-// CheckSandbox tests once whether bubblewrap can create unprivileged user, PID,
-// mount, IPC, UTS, and network namespaces with a fresh /proc mount.
+// CheckSandbox tests once on Linux whether the outer bubblewrap wall we actually use
+// works (user/PID/IPC namespaces, --tmpfs hiding, /tmp, --info-fd, /dev, /proc, and
+// a nested bubblewrap matching the programs' own sandboxes).
 func CheckSandbox(ctx context.Context) SandboxProbe {
 	if runtime.GOOS != "linux" {
 		return SandboxProbe{OK: true, Checked: true}
@@ -32,37 +37,109 @@ func CheckSandbox(ctx context.Context) SandboxProbe {
 	if err != nil {
 		return SandboxProbe{
 			OK:       false,
-			Detail:   "Install bubblewrap (bwrap) so agent shell commands can run inside a sandbox.",
+			Detail:   "Install bubblewrap (bwrap) so agent programs can run inside a sandbox.",
 			HasSocat: hasSocat,
 			Checked:  true,
 		}
 	}
+	probeDir, err := os.MkdirTemp("", "kura-bwrap-probe-*")
+	if err != nil {
+		return SandboxProbe{
+			OK:       false,
+			Detail:   classifySandboxFailure(err.Error(), err),
+			HasSocat: hasSocat,
+			Checked:  true,
+		}
+	}
+	defer os.RemoveAll(probeDir)
+	secretPath := filepath.Join(probeDir, "secret")
+	if err := os.WriteFile(secretPath, []byte("x"), 0o600); err != nil {
+		return SandboxProbe{
+			OK:       false,
+			Detail:   classifySandboxFailure(err.Error(), err),
+			HasSocat: hasSocat,
+			Checked:  true,
+		}
+	}
+
+	infoR, infoW, err := os.Pipe()
+	if err != nil {
+		return SandboxProbe{
+			OK:       false,
+			Detail:   classifySandboxFailure(err.Error(), err),
+			HasSocat: hasSocat,
+			Checked:  true,
+		}
+	}
+	defer infoR.Close()
+
 	probeCtx, cancel := context.WithTimeout(ctx, sandboxCheckTimeout)
 	defer cancel()
-	args := []string{
-		"--unshare-user",
-		"--unshare-pid",
-		"--unshare-net",
-		"--unshare-ipc",
-		"--unshare-uts",
-		"--ro-bind", "/", "/",
-		"--dev", "/dev",
-		"--proc", "/proc",
-		"--tmpfs", "/tmp",
-		"--die-with-parent",
-		"--new-session",
-		"--", "/bin/true",
+	realProbe := evalSymlinksOrSelf(probeDir)
+	realSecret := filepath.Join(realProbe, "secret")
+	args := BuildWallArgs(WallConfig{
+		RunnerDirs: []string{realProbe},
+		InfoFD:     3,
+		Command:    "/bin/sh",
+		Args: []string{
+			"-c",
+			`test ! -e "$1" && exec "$2" --unshare-user --unshare-pid --unshare-net --unshare-ipc --unshare-uts --ro-bind / / --dev /dev --proc /proc --tmpfs /tmp --die-with-parent --new-session -- /bin/true`,
+			"kura-probe",
+			realSecret,
+			bwrapPath,
+		},
+	})
+	cmd := exec.CommandContext(probeCtx, bwrapPath, args...)
+	cmd.Env = baseEnv(nil)
+	cmd.ExtraFiles = []*os.File{infoW}
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	runErr := cmd.Start()
+	_ = infoW.Close()
+	if runErr != nil {
+		return SandboxProbe{
+			OK:       false,
+			Detail:   classifySandboxFailure(runErr.Error(), runErr),
+			HasSocat: hasSocat,
+			Checked:  true,
+		}
 	}
-	_, stderr, code, runErr := runCommand(probeCtx, bwrapPath, args, baseEnv(nil), 4<<10)
-	if runErr == nil && code == 0 {
+	infoPID := readBwrapChildPID(infoR)
+	waitErr := cmd.Wait()
+	if waitErr == nil && infoPID > 0 {
 		return SandboxProbe{OK: true, HasSocat: hasSocat, Checked: true}
+	}
+	msg := stderr.String()
+	if strings.TrimSpace(msg) == "" && waitErr == nil && infoPID <= 0 {
+		msg = "bwrap --info-fd did not return child-pid"
 	}
 	return SandboxProbe{
 		OK:       false,
-		Detail:   classifySandboxFailure(stderr, runErr),
+		Detail:   classifySandboxFailure(msg, waitErr),
 		HasSocat: hasSocat,
 		Checked:  true,
 	}
+}
+
+func readBwrapChildPID(r *os.File) int {
+	buf := make([]byte, 4096)
+	var data []byte
+	for len(data) < 16<<10 {
+		n, err := r.Read(buf)
+		if n > 0 {
+			data = append(data, buf[:n]...)
+		}
+		if err != nil {
+			break
+		}
+	}
+	var info struct {
+		ChildPID int `json:"child-pid"`
+	}
+	if json.Unmarshal(data, &info) != nil || info.ChildPID <= 0 {
+		return 0
+	}
+	return info.ChildPID
 }
 
 func classifySandboxFailure(stderr string, runErr error) string {
@@ -91,31 +168,28 @@ func classifySandboxFailure(stderr string, runErr error) string {
 }
 
 // ApplySandbox sets SandboxOK and SandboxDetail on st for the named program.
+// On Linux, all four programs fail closed when bubblewrap does not work.
 func ApplySandbox(name string, st *Status, probe SandboxProbe) {
 	if st == nil || !probe.Checked || st.Version == "" {
 		return
 	}
-	if name == OpenCode {
-		ok := true
+	if !probe.OK {
+		ok := false
 		st.SandboxOK = &ok
-		if runtime.GOOS == "linux" {
-			st.SandboxDetail = "No shell sandbox; the container isolates commands."
-		} else {
-			st.SandboxDetail = ""
-		}
+		st.SandboxDetail = probe.Detail
 		return
 	}
-	if runtime.GOOS == "linux" && name == ClaudeCode && probe.OK && !probe.HasSocat {
+	if runtime.GOOS == "linux" && name == ClaudeCode && !probe.HasSocat {
 		ok := false
 		st.SandboxOK = &ok
 		st.SandboxDetail = "Install socat so Claude Code's sandbox network proxy can run."
 		return
 	}
-	ok := probe.OK
+	ok := true
 	st.SandboxOK = &ok
-	if !ok {
-		st.SandboxDetail = probe.Detail
-	} else {
-		st.SandboxDetail = ""
+	if runtime.GOOS == "linux" && name == OpenCode {
+		st.SandboxDetail = "No inner shell sandbox; bubblewrap hides runner and other programs' files, and the container isolates commands."
+		return
 	}
+	st.SandboxDetail = ""
 }

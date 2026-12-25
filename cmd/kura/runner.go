@@ -131,7 +131,11 @@ func runRunnerStatus(ctx context.Context, dir string, args []string, out io.Writ
 		case p.Err != "":
 			fmt.Fprintf(out, "  %s: error (%s)\n", p.Name, p.Err)
 		case p.Status.Version == "":
-			fmt.Fprintf(out, "  %s: not installed\n", p.Name)
+			if p.Status.Detail != "" && p.Status.Detail != "claude is not installed" && p.Status.Detail != "codex is not installed" && p.Status.Detail != "agy is not installed" && p.Status.Detail != "opencode is not installed" {
+				fmt.Fprintf(out, "  %s: unavailable (%s)\n", p.Name, p.Status.Detail)
+			} else {
+				fmt.Fprintf(out, "  %s: not installed\n", p.Name)
+			}
 		case p.Status.SignedIn:
 			fmt.Fprintf(out, "  %s: %s, signed in%s\n", p.Name, p.Status.Version, formatSandboxStatus(p.Status))
 		default:

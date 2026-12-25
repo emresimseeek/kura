@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -130,11 +132,29 @@ func (c *CodexCLI) Check(ctx context.Context) (Status, error) {
 	if err != nil {
 		return Status{Detail: "codex is not installed"}, nil
 	}
+	if hint := hiddenNodeManagerHint(Codex, path, os.Getenv("HOME")); hint != "" {
+		return Status{Detail: hint}, nil
+	}
+	if wallEnabled() {
+		probe, ok := probeFromContext(ctx)
+		if !ok {
+			probe = CheckSandbox(ctx)
+		}
+		if !probe.OK {
+			return Status{Version: "installed", Detail: "sandbox unavailable"}, nil
+		}
+	}
 	checkCtx, cancel := context.WithTimeout(ctx, codexCheckTimeout)
 	defer cancel()
 
 	env := codexEnv(c.extraEnv, "", nil, nil)
-	verOut, _, verCode, verErr := runCommand(checkCtx, path, []string{"--version"}, env, 4<<10)
+	wall := WallSpec{
+		Program:   Codex,
+		RunnerDir: runnerDirFromContext(ctx),
+		Binary:    path,
+		CheckOnly: true,
+	}
+	verOut, _, verCode, verErr := runWallCommand(checkCtx, wall, path, []string{"--version"}, env, 4<<10)
 	if verErr != nil && verCode == -1 {
 		return Status{}, verErr
 	}
@@ -143,7 +163,7 @@ func (c *CodexCLI) Check(ctx context.Context) (Status, error) {
 		ver = "installed"
 	}
 
-	_, _, loginCode, loginErr := runCommand(checkCtx, path, []string{"login", "status"}, env, 4<<10)
+	_, _, loginCode, loginErr := runWallCommand(checkCtx, wall, path, []string{"login", "status"}, env, 4<<10)
 	if checkCtx.Err() != nil {
 		return Status{Version: ver}, checkCtx.Err()
 	}
@@ -178,7 +198,29 @@ func (c *CodexCLI) Start(ctx context.Context, spec Spec) (Session, error) {
 		"--disable", "external_agent_memory_import",
 	}
 	ext := externalMCPServers(spec)
-	proc, err := StartProcess(ctx, binPath, args, spec.Dir, codexEnv(spec.Env, spec.Key, ext, spec.BuildMCP))
+	env := codexEnv(spec.Env, spec.Key, ext, spec.BuildMCP)
+	roFiles := slices.Clone(spec.ReadOnlyFiles)
+	rwFiles := slices.Clone(spec.ReadWriteFiles)
+	if spec.BuildMCP != nil {
+		if spec.BuildMCP.Command != "" {
+			roFiles = appendUnique(roFiles, spec.BuildMCP.Command)
+		}
+		if sock := spec.BuildMCP.Env["KURA_BUILD_JOB_SOCKET"]; sock != "" {
+			rwFiles = appendUnique(rwFiles, sock)
+		}
+	}
+	wall := &WallSpec{
+		Program:        Codex,
+		RunnerDir:      spec.RunnerDir,
+		ProjectID:      spec.ProjectID,
+		WorkDir:        spec.Dir,
+		JobDir:         spec.JobDir,
+		BareRepoDir:    spec.BareRepoDir,
+		Binary:         binPath,
+		ReadOnlyFiles:  roFiles,
+		ReadWriteFiles: rwFiles,
+	}
+	proc, err := startProcessWithWall(ctx, binPath, args, spec.Dir, env, wall)
 	if err != nil {
 		return nil, err
 	}
