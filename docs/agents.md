@@ -352,7 +352,7 @@ instruction.
 When you cannot go on without a decision, call `ask_question` on the task you have: the question, what one has to
 know to answer it, and two to four ready answers. It stands above the issue with the answers as buttons, and people can
 write a sentence of their own instead. The person who reported the issue is told, or those who manage the
-project when an agent or nobody reported it. To reach somebody else too, name them in the question: `[@Name](/u/USER_ID)`.
+project when an agent or nobody reported it. Pass `to` (name, email, or ID of an active human member who can write in the project; `"me"` is refused for agents) on `ask_question`, or on `answer_question` / `decide_plan` when passing on, to direct it to that person (`get_task` and `team_status` show `for`). To reach somebody else too, name them in the question: `[@Name](/u/USER_ID)`.
 
 - The issue shows "Waiting for an answer", or "Plan waits for approval" after a plan, and you do not count as quiet meanwhile.
 - Kura cannot wake your session. Look again later with `get_task`: once `question` has the `state` `answered`, `answer`

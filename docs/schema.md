@@ -302,7 +302,7 @@ Added in `0018_runners.sql`:
 | `runners.disk_runner_bytes`, `disk_build_bytes`, `disk_free_bytes`, `disk_total_bytes` | Optional split disk usage and volume free/total bytes reported by newer runners (null when unreported). |
 | `team_nodes.purpose`, `team_nodes.duty`, `team_nodes.team_of` | One-line team purpose (up to 200 chars), work mode (`auto` default, `divides`, `works`), and `team_of` (owner user ID, NOT NULL, `ON DELETE CASCADE`). `team_nodes_one_root` is unique on `(project_id, team_of) WHERE parent_id IS NULL`. |
 | `projects.agents_at_once`, `agents_answer`, `agents_side`, `agents_plans` | Max concurrent issues per person's team (`1..50`, default `5`), question answer policy (`people` DB default for existing, `above` for new), sideways agent messages (default false), and plan approval policy (`people` default, `above`). |
-| `questions.for_person`, `questions.passed_on_by` | Marks a question or plan for people only and records the agent that passed it on. |
+| `questions.for_person`, `questions.passed_on_by`, `questions.to_user` | Marks a question or plan for people only, records the agent that passed it on, and optionally names the person who has to answer (`REFERENCES users (id) ON DELETE SET NULL`). |
 | `comments.agent_message`, `to_agent_id`, `message_waits` | Marks inter-agent messages, recipient agent ID, and whether the sender waits for a reply. |
 | `agent_job_inputs.outside`, `agent_job_inputs.meta` | Marks inputs whose sender job saw outside text, plus JSON metadata (`from_issue`, `waits`). |
 | `agent_job_inputs.outside_job` | The input comes from a confined job, so the job that starts with it is confined too. |
