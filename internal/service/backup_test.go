@@ -81,6 +81,7 @@ func (e *env) fill() {
 
 	now := store.Now()
 	account, repo, link, gitIssue, change, run := store.NewID(), store.NewID(), store.NewID(), store.NewID(), store.NewID(), store.NewID()
+	runner, job := store.NewID(), store.NewID()
 	// This row comes before that of the agent that it belongs to.
 	e.sql(`INSERT INTO users (id, kind, owner_id, program_of, name, created_at, updated_at) VALUES ('0tool', 'agent', ?, ?, 'Tool', 1, 1)`, e.owner.UserID, bot.UserID)
 	for _, x := range []struct {
@@ -118,6 +119,13 @@ func (e *env) fill() {
 		{"git_change_issues", "change_id, issue_id, found_in, created_at", []any{change, first.ID, "title", now}},
 		{"release_changes", "release_id, change_id", []any{release.ID, change}},
 		{"unreleased_changes", "project_repo_id, change_id", []any{link, change}},
+		{"runners", "id, user_id, name, token_hash, instance, old_instances, poll_seq, version, platform, programs, max_jobs, created_at, last_seen_at", []any{runner, e.owner.UserID, "Box", "runner-hash", "inst-1", `["inst-0"]`, 3, "2.1.0", "darwin/arm64", `{"codex":{"version":"1.0","signed_in":true,"detail":""}}`, 4, now, now}},
+		{"runner_codes", "code_hash, user_id, expires_at", []any{"code-hash", e.owner.UserID, now + 60_000}},
+		{"agent_setups", "agent_id, runner_id, program, model, effort, instructions, wakes, works_for, at_once, max_minutes, git_name, git_email, enabled", []any{bot.UserID, runner, "codex", "gpt-5", "high", odd, `{"assigned":true,"answered":true,"comment":true,"mentioned":true,"ci":true}`, "owner", 2, 120, "Bot", "bot@example.com", true}},
+		{"agent_jobs", "id, agent_id, issue_id, project_id, runner_id, program, reason, state, attempt, detail, created_at", []any{job, bot.UserID, first.ID, e.p.ID, runner, "codex", "assigned", "queued", 0, odd, now}},
+		{"agent_job_inputs", "id, job_id, kind, body, created_at", []any{store.NewID(), job, "message", odd, now}},
+		{"agent_job_steps", "job_id, seq, attempt, kind, title, body, at, ms", []any{job, 0, 1, "tool", "Read", odd, now, 12}},
+		{"agent_sessions", "agent_id, issue_id, program, runner_id, session, updated_at", []any{bot.UserID, first.ID, "codex", runner, "sess-1", now}},
 	} {
 		if e.count(`SELECT COUNT(*) FROM `+x.table) == 0 {
 			e.ok(e.DB.Q().Insert(ctx, x.table, x.columns, x.values...))
@@ -262,7 +270,7 @@ func TestBackupAndRestore(t *testing.T) {
 						t.Fatal(err)
 					}
 					got := tables(t, db)
-					for _, name := range []string{"jobs", "sessions", "password_resets", "email_verifications", "notification_mails"} {
+					for _, name := range []string{"jobs", "sessions", "password_resets", "email_verifications", "notification_mails", "runner_codes"} {
 						if len(got[name]) != 1 {
 							t.Errorf("%d rows of %s came back", len(got[name])-1, name)
 						}
