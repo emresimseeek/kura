@@ -10,7 +10,7 @@ import { Button } from "@/components/ui/button";
 import { UserAvatar } from "@/components/user-avatar";
 import { useProject, useWorkspace } from "@/features/shell";
 import { t } from "@/i18n";
-import { personName } from "@/lib/person";
+import { isProgramAgent, isRunnerAgent, personName } from "@/lib/person";
 import { CopyField, Form, Modal, SelectField } from "../components/form";
 import { Rows, RowText } from "../components/layout";
 import { RoleChoice } from "../components/role";
@@ -76,34 +76,43 @@ export default function ProjectAccessRoute() {
             rowKey={(member) => member.user_id}
             empty={{ title: t("settings.access.noMembers") }}
           >
-            {(member) => (
-              <>
-                <UserAvatar user={userOf(member.user_id)} size="sm" decorative />
-                <RowText title={nameOf(member.user_id)} />
-                {manage ? (
-                  <Actions className="text-muted-foreground">
-                    <RoleChoice
-                      label={t("settings.members.roleFor", { name: nameOf(member.user_id) })}
-                      value={member.role}
-                      options={roleOptions()}
-                      onChange={(role) =>
-                        setRole.mutate({ userId: member.user_id, role: role as ProjectRole })
-                      }
-                    />
-                    <IconButton
-                      label={t("settings.removeItem", { name: nameOf(member.user_id) })}
-                      onClick={() => setRemoving(member)}
-                    >
-                      <Trash2 aria-hidden="true" />
-                    </IconButton>
-                  </Actions>
-                ) : (
-                  <span className="text-muted-foreground">
-                    {t(`settings.projectRole.${member.role}`)}
-                  </span>
-                )}
-              </>
-            )}
+            {(member) => {
+              const user = userOf(member.user_id);
+              const kind =
+                user && isRunnerAgent(user)
+                  ? t("common.agent")
+                  : user && isProgramAgent(user)
+                    ? t("common.program")
+                    : undefined;
+              return (
+                <>
+                  <UserAvatar user={user} size="sm" decorative />
+                  <RowText title={nameOf(member.user_id)} meta={kind} />
+                  {manage ? (
+                    <Actions className="text-muted-foreground">
+                      <RoleChoice
+                        label={t("settings.members.roleFor", { name: nameOf(member.user_id) })}
+                        value={member.role}
+                        options={roleOptions()}
+                        onChange={(role) =>
+                          setRole.mutate({ userId: member.user_id, role: role as ProjectRole })
+                        }
+                      />
+                      <IconButton
+                        label={t("settings.removeItem", { name: nameOf(member.user_id) })}
+                        onClick={() => setRemoving(member)}
+                      >
+                        <Trash2 aria-hidden="true" />
+                      </IconButton>
+                    </Actions>
+                  ) : (
+                    <span className="text-muted-foreground">
+                      {t(`settings.projectRole.${member.role}`)}
+                    </span>
+                  )}
+                </>
+              );
+            }}
           </Rows>
         )}
       </Section>
@@ -158,7 +167,14 @@ function AddForm({ onDone }: { onDone: () => void }) {
         onChange={setUserId}
         options={[
           { value: "", label: t("common.none") },
-          ...others.map((member) => ({ value: member.user.id, label: personName(member.user) })),
+          ...others.map((member) => ({
+            value: member.user.id,
+            label: isRunnerAgent(member.user)
+              ? `${personName(member.user)} · ${t("common.agent")}`
+              : isProgramAgent(member.user)
+                ? `${personName(member.user)} · ${t("common.program")}`
+                : personName(member.user),
+          })),
         ]}
       />
       <SelectField

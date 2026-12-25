@@ -282,12 +282,25 @@ export interface ApiKeyInput {
   own_names?: boolean;
 }
 
+function useInvalidateKeyLists() {
+  const queryClient = useQueryClient();
+  return () =>
+    Promise.all([
+      queryClient.invalidateQueries({ queryKey: keys.apiKeys }),
+      queryClient.invalidateQueries({
+        predicate: (query) =>
+          query.queryKey[0] === "workspace" && query.queryKey[2] === "connections",
+      }),
+    ]);
+}
+
 /** The answer holds the token. The server shows it only this once. */
 export function useCreateApiKey() {
-  return useAction(
-    (input: ApiKeyInput) => api.post<NewApiKey>("/me/api-keys", input),
-    [keys.apiKeys],
-  );
+  const invalidate = useInvalidateKeyLists();
+  return useMutation({
+    mutationFn: (input: ApiKeyInput) => api.post<NewApiKey>("/me/api-keys", input),
+    onSuccess: () => invalidate(),
+  });
 }
 
 export interface ApiKeyChange {
@@ -303,11 +316,12 @@ export interface ApiKeyChange {
 
 /** Changes a key without a new token. Its scopes stay. */
 export function useUpdateApiKey() {
-  return useAction(
-    ({ id, ...change }: ApiKeyChange & { id: string }) =>
+  const invalidate = useInvalidateKeyLists();
+  return useMutation({
+    mutationFn: ({ id, ...change }: ApiKeyChange & { id: string }) =>
       api.patch<ApiKey>(`/me/api-keys/${id}`, change),
-    [keys.apiKeys],
-  );
+    onSuccess: () => invalidate(),
+  });
 }
 
 const callPage = 100;
@@ -333,7 +347,11 @@ export function useApiKeyCalls(id: string, only?: ApiKeyCallFilter) {
 }
 
 export function useRevokeApiKey() {
-  return useAction((id: string) => api.delete(`/me/api-keys/${id}`), [keys.apiKeys]);
+  const invalidate = useInvalidateKeyLists();
+  return useMutation({
+    mutationFn: (id: string) => api.delete(`/me/api-keys/${id}`),
+    onSuccess: () => invalidate(),
+  });
 }
 
 export function useNotificationSettings() {

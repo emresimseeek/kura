@@ -94,6 +94,7 @@ import {
   SecurityScreenSkeleton,
   SettingsSidebarSkeleton,
   WorkspaceAgentsScreenSkeleton,
+  WorkspaceConnectedProgramsScreenSkeleton,
   WorkspaceGeneralScreenSkeleton,
   WorkspaceGithubScreenSkeleton,
   WorkspaceLabelsScreenSkeleton,
@@ -712,6 +713,15 @@ const workspaceAgentsRoute = createRoute({
   ),
 });
 
+const workspaceConnectedProgramsRoute = createRoute({
+  getParentRoute: () => workspaceSettingsRoute,
+  path: "/connected-programs",
+  ...screen(
+    WorkspaceConnectedProgramsScreenSkeleton,
+    () => import("@/features/settings/routes/workspace-connected-programs"),
+  ),
+});
+
 const workspaceLabelsRoute = createRoute({
   getParentRoute: () => workspaceSettingsRoute,
   path: "/labels",
@@ -973,6 +983,7 @@ const routeTree = rootRoute.addChildren([
         workspaceGeneralRoute,
         workspaceMembersRoute,
         workspaceAgentsRoute,
+        workspaceConnectedProgramsRoute,
         workspaceLabelsRoute,
         workspaceStandardsRoute,
         workspaceTemplatesRoute,

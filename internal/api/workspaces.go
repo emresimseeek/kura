@@ -38,6 +38,12 @@ func registerWorkspaces(r *router) {
 	route(r, "GET", "/workspaces/{id}/members", "List members", func(ctx context.Context, a service.Actor, in *IDPath) ([]service.Member, error) {
 		return r.s.Members(ctx, a, in.ID)
 	})
+	route(r, "GET", "/workspaces/{id}/agents", "List runner agents", func(ctx context.Context, a service.Actor, in *IDPath) ([]service.WorkspaceAgent, error) {
+		return r.s.WorkspaceAgents(ctx, a, in.ID)
+	})
+	route(r, "GET", "/workspaces/{id}/connections", "List connected programs", func(ctx context.Context, a service.Actor, in *IDPath) ([]service.Connection, error) {
+		return r.s.WorkspaceConnections(ctx, a, in.ID)
+	})
 	route(r, "PATCH", "/workspaces/{id}/members/{user_id}", "Update a member", func(ctx context.Context, a service.Actor, in *struct {
 		MemberPath
 		Body service.MemberInput

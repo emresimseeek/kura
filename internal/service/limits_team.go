@@ -696,16 +696,20 @@ func validateNodeOverrides(program, model, effort, instructions *string) (p, m, 
 func checkTeamAgentAllowed(ctx context.Context, q *store.Q, a Actor, projectID, agentID string) error {
 	var ag struct {
 		Kind       string  `db:"kind"`
+		AgentType  string  `db:"agent_type"`
 		ProgramOf  *string `db:"program_of"`
 		DisabledAt *int64  `db:"disabled_at"`
 		OwnerID    string  `db:"owner_id"`
 	}
-	err := q.Get(ctx, &ag, `SELECT kind, program_of, disabled_at, COALESCE(owner_id, '') AS owner_id FROM users WHERE id = ?`, agentID)
+	err := q.Get(ctx, &ag, `SELECT kind, COALESCE(agent_type, '') AS agent_type, program_of, disabled_at, COALESCE(owner_id, '') AS owner_id FROM users WHERE id = ?`, agentID)
 	if store.NotFound(err) || ag.Kind != "agent" || ag.ProgramOf != nil || ag.DisabledAt != nil {
 		return invalid("Select an active agent")
 	}
 	if err != nil {
 		return err
+	}
+	if ag.AgentType != agentRunner {
+		return invalid("Select a runner agent")
 	}
 	if ag.OwnerID != a.UserID {
 		return fail(http.StatusForbidden, "forbidden", "Your team may only contain agents that you own")

@@ -21,6 +21,10 @@ export const common = {
   copied: "Copied",
   copyFailed: "Could not copy. Select the text and copy it yourself.",
   agent: "Agent",
+  program: "Connected program",
+  "group.people": "People",
+  "group.agents": "Agents",
+  "group.programs": "Connected programs",
 
   "update.ready": "A new version is ready",
   "update.reload": "Reload",

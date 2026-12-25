@@ -87,9 +87,10 @@ func (s *Service) validateReviewer(ctx context.Context, q *store.Q, a Actor, pro
 	var u struct {
 		ID         string `db:"id"`
 		Kind       string `db:"kind"`
+		AgentType  string `db:"agent_type"`
 		DisabledAt *int64 `db:"disabled_at"`
 	}
-	if err := q.Get(ctx, &u, `SELECT id, kind, disabled_at FROM users WHERE id = ?`, reviewerID); store.NotFound(err) {
+	if err := q.Get(ctx, &u, `SELECT id, kind, COALESCE(agent_type, '') AS agent_type, disabled_at FROM users WHERE id = ?`, reviewerID); store.NotFound(err) {
 		return nil, nil, invalid("Reviewer not found")
 	} else if err != nil {
 		return nil, nil, err
@@ -105,6 +106,9 @@ func (s *Service) validateReviewer(ctx context.Context, q *store.Q, a Actor, pro
 		return nil, nil, invalid("Reviewer must have write access to this project")
 	}
 	if u.Kind == "agent" {
+		if u.AgentType != agentRunner {
+			return nil, nil, invalid("Select a runner agent")
+		}
 		setup, err := loadSetup(ctx, q, u.ID)
 		if store.NotFound(err) || (err == nil && (!setup.Enabled || setup.RunnerID == nil)) {
 			return nil, nil, fail(http.StatusConflict, "wrong_state", "The reviewer agent has no enabled runner setup")

@@ -24,6 +24,10 @@ export const common: Translation<typeof english> = {
   copied: "Kopyalandı",
   copyFailed: "Kopyalanamadı. Metni seçip kendin kopyala.",
   agent: "Agent",
+  program: "Bağlı program",
+  "group.people": "Kişiler",
+  "group.agents": "Agent'lar",
+  "group.programs": "Bağlı programlar",
 
   "update.ready": "Yeni sürüm hazır",
   "update.reload": "Yenile",

@@ -263,7 +263,7 @@ func (s *Service) Sign(ctx context.Context, a Actor, c Client) (Actor, error) {
 		return a, nil
 	}
 	id, label := c.program()
-	if a.program == nil && id != "" && isKnownProgram(id) {
+	if a.agentType != agentRunner && a.program == nil && id != "" && isKnownProgram(id) {
 		if err := s.setAgentProgram(ctx, a.AgentID, id); err != nil {
 			return a, err
 		}
@@ -274,7 +274,7 @@ func (s *Service) Sign(ctx context.Context, a Actor, c Client) (Actor, error) {
 	}
 	// A name is for a program that people know. A script or a test that calls itself something
 	// would only fill the list of agents, so it gets none; one from an earlier version stays.
-	if named, ok := a.as(id); ok || !isKnownProgram(id) {
+	if named, ok := a.as(id); ok || !isKnownProgram(id) || label == "" || a.agentType == agentRunner {
 		return named, nil
 	}
 	return s.newProgram(ctx, a, c, id, label)
@@ -322,6 +322,9 @@ func lockAgent(ctx context.Context, q *store.Q, agentID string) ([]string, error
 
 // newProgram finds out which account a program works with that has not called before.
 func (s *Service) newProgram(ctx context.Context, a Actor, c Client, id, label string) (Actor, error) {
+	if !isKnownProgram(id) || label == "" || a.agentType == agentRunner {
+		return a, nil
+	}
 	// The call is about something else.
 	ctx = withoutSubject(withoutAction(ctx))
 	named := a

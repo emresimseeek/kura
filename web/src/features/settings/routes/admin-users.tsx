@@ -22,7 +22,7 @@ import { UserAvatar } from "@/components/user-avatar";
 import { useDebounced } from "@/hooks/use-debounced";
 import { t } from "@/i18n";
 import { formatRelative } from "@/lib/format";
-import { personName } from "@/lib/person";
+import { isProgramAgent, isRunnerAgent, personName } from "@/lib/person";
 import { UserAccess } from "../admin/user-access";
 import { AgentKeysLink } from "../components/agents";
 import { AgentsHint } from "../components/agents-hint";
@@ -75,7 +75,7 @@ export default function AdminUsersRoute() {
                       .join(" · ")}
                   />
                   <Actions className="text-muted-foreground">
-                    {user.owner_id === account.id && !user.program_of && (
+                    {user.owner_id === account.id && !user.program_of && isProgramAgent(user) && (
                       <AgentKeysLink agent={user} />
                     )}
                     <IconButton
@@ -120,7 +120,9 @@ const agentOf = (user: AdminUser, users: AdminUser[] = []) =>
   users.find((other) => other.id === user.program_of);
 
 const kindOf = (user: AdminUser, agent?: AdminUser) => {
-  if (user.program_of === null) return t("common.agent");
+  if (user.program_of === null) {
+    return isRunnerAgent(user) ? t("common.agent") : t("common.program");
+  }
   return agent ? t("settings.users.programOf", { agent: agent.name }) : t("settings.users.program");
 };
 

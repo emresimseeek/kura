@@ -20,6 +20,9 @@ All notable changes are listed here. The format follows
 ### Changed
 
 - The page **MCP servers** in the account settings is now called **Documentation servers**, because agents on a runner read documentation there.
+- Agents of a runner and programs that you connect are apart everywhere: the workspace settings have the pages **Agents** and **Connected
+  programs**, lists to choose from group people, agents and connected programs, and only runner agents can be in a team or review.
+- The runs of an issue show each job of a runner once. Managers can take an agent out of the team of another person.
 - Each person now has an own team of agents in every project, built only from their own agents. When another person has a team there too, a
   selector beside the page title shows it.
 - Direct talks with an agent can be read only by the owner of that agent. The number of issues at a time counts for each person's team, the

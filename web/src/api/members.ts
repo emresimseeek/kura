@@ -10,6 +10,7 @@ import { useAccount } from "./account";
 import { api } from "./client";
 import { keys } from "./keys";
 import type {
+  Connection,
   Invitation,
   InvitationRole,
   Member,
@@ -18,6 +19,7 @@ import type {
   Person,
   User,
   Workspace,
+  WorkspaceAgent,
   WorkspaceRole,
 } from "./types";
 import { canManageWorkspace, canWriteWorkspace, useWorkspaces } from "./workspaces";
@@ -33,6 +35,30 @@ export function membersQuery(workspaceId: string) {
 /** People and agents of a workspace. */
 export function useMembers(workspaceId: string) {
   return useQuery(membersQuery(workspaceId));
+}
+
+export function workspaceAgentsQuery(workspaceId: string) {
+  return queryOptions({
+    queryKey: keys.agents(workspaceId),
+    queryFn: ({ signal }) =>
+      api.get<WorkspaceAgent[]>(`/workspaces/${workspaceId}/agents`, undefined, signal),
+  });
+}
+
+export function useWorkspaceAgents(workspaceId: string) {
+  return useQuery(workspaceAgentsQuery(workspaceId));
+}
+
+export function workspaceConnectionsQuery(workspaceId: string) {
+  return queryOptions({
+    queryKey: keys.connections(workspaceId),
+    queryFn: ({ signal }) =>
+      api.get<Connection[]>(`/workspaces/${workspaceId}/connections`, undefined, signal),
+  });
+}
+
+export function useWorkspaceConnections(workspaceId: string) {
+  return useQuery(workspaceConnectionsQuery(workspaceId));
 }
 
 export function peopleQuery(workspaceId: string) {
@@ -111,6 +137,8 @@ function useMembersChange<Input, Result>(
     onSuccess: () =>
       Promise.all([
         queryClient.invalidateQueries({ queryKey: keys.members(workspaceId) }),
+        queryClient.invalidateQueries({ queryKey: keys.agents(workspaceId) }),
+        queryClient.invalidateQueries({ queryKey: keys.connections(workspaceId) }),
         queryClient.invalidateQueries({ queryKey: keys.people(workspaceId) }),
         queryClient.invalidateQueries({ queryKey: keys.workspaces }),
         queryClient.invalidateQueries({ queryKey: ["project"] }),

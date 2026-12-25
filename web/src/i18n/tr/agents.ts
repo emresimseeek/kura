@@ -101,6 +101,7 @@ export const agents: Translation<typeof english> = {
   "team.root": "Ekibin başı",
   "team.add": "Ekibe ekle",
   "team.removeTitle": "{role} ekipten çıkarılsın mı?",
+  "team.removeFromProject": "Projeden çıkar",
   "team.removeDescription": "Altındaki agent'lar bir üst düğüme taşınır.",
   "team.remove": "Agent'ı kaldır",
   "team.move": "Taşı",

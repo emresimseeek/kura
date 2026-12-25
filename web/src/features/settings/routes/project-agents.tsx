@@ -1,5 +1,7 @@
+import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useState } from "react";
+import { accountQuery } from "@/api/account";
 import { limits } from "@/api/limits";
 import { useMembers } from "@/api/members";
 import { useSaveIssueType, useUpdateProject } from "@/api/projects";
@@ -9,10 +11,19 @@ import { Section } from "@/components/layout";
 import { TextAreaField, TextField } from "@/components/text-field";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import {
+  Select,
+  SelectContent,
+  SelectGroup,
+  SelectItem,
+  SelectLabel,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { useProject, useWorkspace } from "@/features/shell";
 import { t } from "@/i18n";
 import { formatCompact, formatGroupedInt, formatNumber, parseGroupedInt } from "@/lib/format";
-import { personName } from "@/lib/person";
+import { groupUsers, isRunnerAgent, personName } from "@/lib/person";
 import { ChoiceRow, Form, SwitchRow } from "../components/form";
 import { DummyEnvSection } from "../project/dummy-env";
 import { LeakAllowsSection } from "../project/leak-allows";
@@ -44,6 +55,7 @@ export default function ProjectAgentsRoute() {
 
 /** Runner execution rules grouped into permissions, builds, review, and monthly limits. */
 function RunnerProjectSettings({ project, locked }: { project: ProjectDetail; locked: boolean }) {
+  const ownUserId = useQuery({ ...accountQuery, enabled: false }).data?.id;
   const workspace = useWorkspace();
   const update = useUpdateProject(project.id);
   const membersQuery = useMembers(workspace.id);
@@ -52,12 +64,19 @@ function RunnerProjectSettings({ project, locked }: { project: ProjectDetail; lo
   const showMerge = project.agents_rights === "full" || project.agents_merge !== "person";
   const showCiAttempts = project.agents_rights !== "local";
   const hasReviewer = Boolean(project.agents_reviewer_id);
-  const reviewerOptions = [
-    { value: "", label: t("agents.project.reviewerNone") },
-    ...members
-      .filter((m) => !m.user.program_of && m.user.disabled_at === null)
-      .map((m) => ({ value: m.user.id, label: personName(m.user) })),
-  ];
+  const reviewerUsers = members
+    .map((m) => m.user)
+    .filter(
+      (u) =>
+        u.id === project.agents_reviewer_id ||
+        (!u.program_of && u.disabled_at === null && (u.kind === "human" || isRunnerAgent(u))),
+    );
+  const groupedReviewers = groupUsers(reviewerUsers, ownUserId);
+  const reviewerGroups = [
+    { key: "people", heading: t("common.group.people"), items: groupedReviewers.people },
+    { key: "agents", heading: t("common.group.agents"), items: groupedReviewers.agents },
+    { key: "programs", heading: t("common.group.programs"), items: groupedReviewers.programs },
+  ].filter((group) => group.items.length > 0);
 
   const internetHint = (
     <>
@@ -272,13 +291,37 @@ function RunnerProjectSettings({ project, locked }: { project: ProjectDetail; lo
               <h3 className="font-medium text-muted-foreground text-xs">
                 {t("agents.project.group.review")}
               </h3>
-              <ChoiceRow
-                label={t("agents.project.reviewer")}
-                value={project.agents_reviewer_id ?? ""}
-                disabled={locked || update.isPending}
-                options={reviewerOptions}
-                onChange={(agents_reviewer_id) => update.mutate({ agents_reviewer_id })}
-              />
+              <div className="flex min-h-9 flex-wrap items-center justify-between gap-x-6 gap-y-2 @max-xl:flex-col @max-xl:items-stretch">
+                <label htmlFor="project-reviewer" className="text-sm font-medium">
+                  {t("agents.project.reviewer")}
+                </label>
+                <Select
+                  value={project.agents_reviewer_id ?? "__empty__"}
+                  disabled={locked || update.isPending}
+                  onValueChange={(next) =>
+                    update.mutate({ agents_reviewer_id: next === "__empty__" ? "" : next })
+                  }
+                >
+                  <SelectTrigger id="project-reviewer" className="w-60 max-w-full @max-xl:w-full">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent position="popper" align="start">
+                    <SelectItem value="__empty__">
+                      <span className="truncate">{t("agents.project.reviewerNone")}</span>
+                    </SelectItem>
+                    {reviewerGroups.map((group) => (
+                      <SelectGroup key={group.key}>
+                        <SelectLabel>{group.heading}</SelectLabel>
+                        {group.items.map((u) => (
+                          <SelectItem key={u.id} value={u.id}>
+                            <span className="truncate">{personName(u)}</span>
+                          </SelectItem>
+                        ))}
+                      </SelectGroup>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
               {(hasReviewer || showCiAttempts) && (
                 <ReviewSettingsForm
                   project={project}

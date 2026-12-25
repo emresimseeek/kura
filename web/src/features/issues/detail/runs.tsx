@@ -44,7 +44,7 @@ export function Runs({
     return <ErrorState error={runs.error} onRetry={() => void runs.refetch()} className="py-6" />;
   }
   const jobList = jobs.data ?? [];
-  const runList = runs.data ?? [];
+  const runList = (runs.data ?? []).filter((run) => !run.from_job);
   const linked = runList.some((run) => run.url);
   return (
     // Its own width counts, not that of the area, where the facts can stand beside it.

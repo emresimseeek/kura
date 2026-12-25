@@ -507,6 +507,7 @@ type Person struct {
 	OwnerName    *string `json:"owner_name" doc:"Name of the owner of an agent. null for people and when missing"`
 	AvatarFileID *string `json:"avatar_file_id"`
 	Program      *string `json:"program"`
+	AgentType    *string `json:"agent_type" enum:"runner,program" doc:"runner works on a runner, program connects with a key. null for people"`
 }
 
 // PersonName returns "Name · Owner" for an agent with an owner, and the bare

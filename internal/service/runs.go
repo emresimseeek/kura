@@ -39,11 +39,14 @@ type AgentRun struct {
 	Line   string `db:"line" json:"line"`
 	LineAt *int64 `db:"line_at" json:"line_at"`
 	URL    string `db:"url" json:"url" doc:"The session, when the program gave its address"`
+	// FromJob marks a run started by a runner job's ephemeral key, so the UI does not duplicate the job row.
+	FromJob bool `db:"from_job" json:"from_job" doc:"True when this run belongs to a runner job"`
 	// Usage is only in the list of runs.
 	Usage *RunUsage `db:"-" json:"usage" doc:"What it used, when its program told that"`
 }
 
-const runColumns = "id, issue_id, agent_id, api_key_id, program, started_at, last_seen_at, ended_at, result, line, line_at, url"
+const runColumns = "id, issue_id, agent_id, api_key_id, program, started_at, last_seen_at, ended_at, result, line, line_at, url, " +
+	"(EXISTS (SELECT 1 FROM api_keys k WHERE k.id = agent_runs.api_key_id AND k.hidden) OR (agent_runs.api_key_id IS NOT NULL AND EXISTS (SELECT 1 FROM agent_jobs j WHERE j.key_id = agent_runs.api_key_id))) AS from_job"
 
 // RunInput is what the program of an agent says about the open run. Absent fields stay
 // as they are, and "" clears one.

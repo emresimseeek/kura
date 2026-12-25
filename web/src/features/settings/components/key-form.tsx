@@ -373,7 +373,9 @@ function EditKey({ apiKey, onDone }: { apiKey: ApiKey; onDone: () => void }) {
         <p className="text-muted-foreground">{t("keys.scopesStay")}</p>
       </div>
       <ProjectsField projects={projects} value={places} onChange={setPlaces} />
-      {owner?.kind === "agent" && <OwnNamesRow checked={ownNames} onChange={setOwnNames} />}
+      {owner?.kind === "agent" && apiKey.kind !== "browser" && (
+        <OwnNamesRow checked={ownNames} onChange={setOwnNames} />
+      )}
       <SelectField
         label={t("settings.keys.expiry")}
         value={days}

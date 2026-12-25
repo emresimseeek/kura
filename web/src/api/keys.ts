@@ -72,6 +72,8 @@ export const keys = {
   workspaces: ["workspaces"],
   workspace: (id: string) => ["workspace", id],
   members: (workspaceId: string) => ["workspace", workspaceId, "members"],
+  agents: (workspaceId: string) => ["workspace", workspaceId, "agents"],
+  connections: (workspaceId: string) => ["workspace", workspaceId, "connections"],
   people: (workspaceId: string) => ["workspace", workspaceId, "people"],
   /** Leave projectId out for the whole workspace. */
   activity: (workspaceId: string, projectId?: string, personId?: string) => [

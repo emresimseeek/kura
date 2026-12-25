@@ -594,6 +594,21 @@ export function AgentSettingsView({
                       u.owner_id === node.owner_id &&
                       u.id !== node.agent_id,
                   );
+                const groups = [
+                  {
+                    key: "agents",
+                    heading: t("common.group.agents"),
+                    items: sameOwnerAgents.filter((u) => u.agent_type === "runner"),
+                  },
+                  {
+                    key: "programs",
+                    heading: t("common.group.programs"),
+                    // The switch above allows all of them.
+                    items: ownPrograms
+                      ? []
+                      : sameOwnerAgents.filter((u) => u.agent_type !== "runner"),
+                  },
+                ].filter((group) => group.items.length > 0);
                 return (
                   <FormRow label={t("agents.settings.worksForAgents")}>
                     <div className="grid gap-3 pt-1">
@@ -614,13 +629,16 @@ export function AgentSettingsView({
                           onCheckedChange={setOwnPrograms}
                         />
                       </label>
-                      {sameOwnerAgents.length > 0 && (
-                        <>
-                          <p className="border-t pt-2.5 text-muted-foreground text-xs">
-                            {t("agents.settings.worksForAgentsHint")}
-                          </p>
+                      {groups.length > 0 && (
+                        <p className="border-t pt-2.5 text-muted-foreground text-xs">
+                          {t("agents.settings.worksForAgentsHint")}
+                        </p>
+                      )}
+                      {groups.map((group) => (
+                        <div key={group.key} className="grid gap-1.5">
+                          <span className="text-muted-foreground text-xs">{group.heading}</span>
                           <div className="grid grid-cols-2 gap-x-3 gap-y-2 max-sm:grid-cols-1">
-                            {sameOwnerAgents.map((other) => (
+                            {group.items.map((other) => (
                               <label
                                 key={other.id}
                                 htmlFor={`${idPrefix}-wfa-${other.id}`}
@@ -645,8 +663,8 @@ export function AgentSettingsView({
                               </label>
                             ))}
                           </div>
-                        </>
-                      )}
+                        </div>
+                      ))}
                     </div>
                   </FormRow>
                 );

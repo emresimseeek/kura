@@ -826,10 +826,56 @@ export function WorkspaceMembersScreenSkeleton() {
 
 export const AgentsSkeleton = () => (
   <Loading inert className="@container min-w-0">
-    <GroupedKeyHead />
+    <div className="grid h-9 grid-cols-[minmax(0,1.1fr)_minmax(0,1.5fr)_minmax(0,0.8fr)_minmax(0,1fr)_minmax(0,1.3fr)_2rem] items-center gap-4 border-b @max-xl:hidden">
+      {range(5).map((i) => (
+        <Skeleton key={i} className="h-3 w-16" />
+      ))}
+    </div>
     <div className="divide-y">
-      <KeyGroupSkeleton rows={2} role />
-      <KeyGroupSkeleton rows={1} role />
+      {range(3).map((i) => (
+        <div
+          key={i}
+          className="grid min-h-14 grid-cols-[minmax(0,1.1fr)_minmax(0,1.5fr)_minmax(0,0.8fr)_minmax(0,1fr)_minmax(0,1.3fr)_2rem] items-center gap-4 py-2 @max-xl:grid-cols-1"
+        >
+          <div className="flex items-center gap-3">
+            <Skeleton className="size-[18px] shrink-0 rounded-sm" />
+            <Skeleton className="h-3.5 w-24" />
+          </div>
+          <Skeleton className="h-3.5 w-32 @max-xl:hidden" />
+          <Skeleton className="h-3.5 w-16 @max-xl:hidden" />
+          <Skeleton className="h-3.5 w-20 @max-xl:hidden" />
+          <Skeleton className="h-3.5 w-24 @max-xl:hidden" />
+          <Skeleton className="size-4 justify-self-end @max-xl:hidden" />
+        </div>
+      ))}
+    </div>
+  </Loading>
+);
+
+export const ConnectedProgramsSkeleton = () => (
+  <Loading inert className="@container min-w-0">
+    <div className="grid h-9 grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)_2rem] items-center gap-4 border-b @max-xl:hidden">
+      {range(5).map((i) => (
+        <Skeleton key={i} className="h-3 w-16" />
+      ))}
+    </div>
+    <div className="divide-y">
+      {range(4).map((i) => (
+        <div
+          key={i}
+          className="grid min-h-12 grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)_2rem] items-center gap-4 py-2 @max-xl:grid-cols-1"
+        >
+          <div className="flex items-center gap-3">
+            <Skeleton className="size-[18px] shrink-0 rounded-sm" />
+            <Skeleton className="h-3.5 w-24" />
+          </div>
+          <Skeleton className="h-3.5 w-16 @max-xl:hidden" />
+          <Skeleton className="h-3.5 w-20 @max-xl:hidden" />
+          <Skeleton className="h-3.5 w-20 @max-xl:hidden" />
+          <Skeleton className="h-3.5 w-20 @max-xl:hidden" />
+          <Skeleton className="size-4 justify-self-end @max-xl:hidden" />
+        </div>
+      ))}
     </div>
   </Loading>
 );
@@ -849,12 +895,30 @@ export function WorkspaceAgentsScreenSkeleton() {
         <Allowed when={useWritesShared()}>
           <Button>
             <Plus aria-hidden="true" className="bar-icon" />
-            {t("settings.agents.create")}
+            {t("settings.agents.new")}
           </Button>
         </Allowed>
       }
     >
       <AgentsSkeleton />
+    </SettingsPage>
+  );
+}
+
+export function WorkspaceConnectedProgramsScreenSkeleton() {
+  return (
+    <SettingsPage
+      title={t("settings.page.connectedPrograms")}
+      actions={
+        <Allowed when={useWritesShared()}>
+          <Button>
+            <Plus aria-hidden="true" className="bar-icon" />
+            {t("settings.programs.connect")}
+          </Button>
+        </Allowed>
+      }
+    >
+      <ConnectedProgramsSkeleton />
     </SettingsPage>
   );
 }

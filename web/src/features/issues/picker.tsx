@@ -18,6 +18,7 @@ export interface Option {
   value: string;
   label: string;
   icon?: ReactNode;
+  group?: string;
 }
 
 interface OptionPickerProps extends PopupProps {
@@ -86,6 +87,35 @@ export function OptionList({
     onChange(value.includes(chosen) ? value.filter((item) => item !== chosen) : [...value, chosen]);
   };
 
+  const renderOption = (option: Option) => {
+    const checked = value.includes(option.value);
+    return (
+      <CommandItem
+        key={option.value}
+        value={option.value || "none"}
+        keywords={[option.label]}
+        data-checked={checked}
+        onSelect={() => choose(option.value)}
+      >
+        {option.icon}
+        <span className="truncate">{option.label}</span>
+        {checked && <span className="sr-only">{t("issues.picker.chosen")}</span>}
+      </CommandItem>
+    );
+  };
+
+  const hasGroups = options.some((option) => option.group);
+  const grouped: { heading?: string; items: Option[] }[] = [];
+  if (hasGroups) {
+    for (const option of options) {
+      const last = grouped.at(-1);
+      if (last && last.heading === option.group) last.items.push(option);
+      else grouped.push({ heading: option.group, items: [option] });
+    }
+  } else {
+    grouped.push({ items: options });
+  }
+
   return (
     <Command filter={commandFilter} loop>
       <CommandInput value={text} onValueChange={setText} placeholder={label} aria-label={label} />
@@ -93,24 +123,11 @@ export function OptionList({
         {!(onCreate && isNew) && (
           <CommandEmpty>{(!name && emptyText) || t("common.noResults")}</CommandEmpty>
         )}
-        <CommandGroup>
-          {options.map((option) => {
-            const checked = value.includes(option.value);
-            return (
-              <CommandItem
-                key={option.value}
-                value={option.value || "none"}
-                keywords={[option.label]}
-                data-checked={checked}
-                onSelect={() => choose(option.value)}
-              >
-                {option.icon}
-                <span className="truncate">{option.label}</span>
-                {checked && <span className="sr-only">{t("issues.picker.chosen")}</span>}
-              </CommandItem>
-            );
-          })}
-        </CommandGroup>
+        {grouped.map((section, index) => (
+          <CommandGroup key={section.heading ?? `__ungrouped_${index}`} heading={section.heading}>
+            {section.items.map(renderOption)}
+          </CommandGroup>
+        ))}
         {onCreate && isNew && (
           // A group of its own: one without a match is hidden, whatever its items say.
           <CommandGroup forceMount>

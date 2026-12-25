@@ -19,6 +19,7 @@ interface ChoiceProps<Value extends string> {
   onChange: (value: Value) => void;
   options: readonly { value: Value; label: ReactNode }[];
   size?: "sm" | "default";
+  align?: "start" | "center" | "end";
   className?: string;
   id?: string;
   disabled?: boolean;
@@ -31,6 +32,7 @@ export function Choice<Value extends string>({
   onChange,
   options,
   size,
+  align = "start",
   className,
   id,
   disabled,
@@ -49,7 +51,7 @@ export function Choice<Value extends string>({
       >
         <SelectValue />
       </SelectTrigger>
-      <SelectContent position="popper">
+      <SelectContent position="popper" align={align}>
         {options.map((option) => (
           <SelectItem key={option.value} value={option.value || empty}>
             {typeof option.label === "string" ? (
