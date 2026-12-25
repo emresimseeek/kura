@@ -335,10 +335,7 @@ func TestBuildManagerSyncConflictAndCopyState(t *testing.T) {
 
 			// Worker tries to overwrite keep.txt, delete del.txt, and return gen.txt.
 			_ = buildproto.WriteFrame(c, buildproto.WorkerMsg{Type: buildproto.MsgSyncStart, ID: req.ID})
-			if err := os.MkdirAll(filepath.Join(rm.WorkDir, "KUR-2"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	for _, f := range []struct{ name, body string }{
+			for _, f := range []struct{ name, body string }{
 				{"keep.txt", "worker-edit"},
 				{"gen.txt", "generated"},
 			} {
