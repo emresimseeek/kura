@@ -112,6 +112,9 @@ func registerRunners(r *router) {
 	route(r, "POST", "/runners/{id}/clean", "Request disk cleanup on a runner", func(ctx context.Context, a service.Actor, in *IDPath) (service.Runner, error) {
 		return r.s.CleanRunner(ctx, a, in.ID)
 	})
+	route(r, "POST", "/runners/{id}/check", "Request a program check on a runner", func(ctx context.Context, a service.Actor, in *IDPath) (service.Runner, error) {
+		return r.s.CheckRunner(ctx, a, in.ID)
+	})
 	action(r, "DELETE", "/runners/{id}", "Delete a runner", func(ctx context.Context, a service.Actor, in *IDPath) error {
 		return r.s.DeleteRunner(ctx, a, in.ID)
 	})
