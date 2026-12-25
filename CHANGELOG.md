@@ -30,6 +30,9 @@ All notable changes are listed here. The format follows
 
 ### Changed
 
+- `get_task` with `include` (and `claim_task`) now shortens blockers, comments, pages and other supporting lists first so the whole description, newest handover, question and plan stay intact unless they exceed the 12 KB limit on their own.
+- `get_project` over MCP now includes `agents` with `merge`, `rights` (noting `full rights only` when not `full`), `reviewer` name (or `null`), `review_rounds`, and `ci_attempts`.
+- Lists of tasks over MCP now omit `id` (use `key`), replace `parent_id` with `parent` (the parent's key), and omit `assignee_id` when `assignee` uniquely identifies that member in the workspace. The REST API is unchanged.
 - An agent that only hands an issue out before it is in progress (and pushes nothing for it, even if it wrote or received messages on it) can now
   review the issue instead of falling back to a manager. Any agent that had it in progress or pushed any commit, including an earlier one, stays an
   author, and rules for people remain unchanged.

@@ -16,7 +16,7 @@ import (
 )
 
 type task struct {
-	ID         string   `json:"id"`
+	ID         string   `json:"id,omitempty"`
 	Key        string   `json:"key"`
 	Title      string   `json:"title"`
 	ProjectID  string   `json:"project_id"`
@@ -27,7 +27,7 @@ type task struct {
 	Assignee   string   `json:"assignee,omitempty"`
 	AssigneeID string   `json:"assignee_id,omitempty"`
 	Labels     []string `json:"labels,omitempty"`
-	ParentID   string   `json:"parent_id,omitempty"`
+	Parent     string   `json:"parent,omitempty"`
 	Sprint     string   `json:"sprint,omitempty"`
 	// Releases are only known where one task was asked for or changed.
 	Releases   []string `json:"releases,omitempty"`
@@ -165,10 +165,11 @@ func linkView(u service.IssueURL) taskLink {
 	return v
 }
 
-// view writes issues with names instead of IDs.
+// view writes issues with names and keys instead of repeated IDs.
 func (c *call) view(ctx context.Context, issues []service.Issue) ([]task, error) {
 	projects := make([]service.Project, len(issues))
 	byWS := map[string][]string{}
+	var parentIDs []string
 	for i, is := range issues {
 		p, err := c.projectByID(ctx, is.ProjectID)
 		if err != nil {
@@ -178,18 +179,36 @@ func (c *call) view(ctx context.Context, issues []service.Issue) ([]task, error)
 		if id := deref(is.AssigneeID); id != "" {
 			byWS[p.WorkspaceID] = append(byWS[p.WorkspaceID], id)
 		}
+		if id := deref(is.ParentID); id != "" {
+			parentIDs = append(parentIDs, id)
+		}
 	}
+	membersByWS := map[string][]service.Member{}
 	for wsID, ids := range byWS {
 		if _, err := c.peopleFor(ctx, wsID, ids...); err != nil {
 			return nil, err
 		}
+		members, err := c.s.Members(ctx, c.a, wsID)
+		if err != nil {
+			return nil, err
+		}
+		membersByWS[wsID] = members
+	}
+	parentKeys, err := c.s.IssueKeys(ctx, c.a, parentIDs)
+	if err != nil {
+		return nil, err
 	}
 	out := []task{}
 	for i, is := range issues {
 		p := projects[i]
 		people := c.names[p.WorkspaceID]
-		v := task{ID: is.ID, Key: is.Key, Title: is.Title, ProjectID: is.ProjectID, Priority: is.Priority,
-			AssigneeID: deref(is.AssigneeID), Assignee: people[deref(is.AssigneeID)], ParentID: deref(is.ParentID), Estimate: is.Estimate,
+		assigneeID := deref(is.AssigneeID)
+		assignee := people[assigneeID]
+		if assigneeID != "" && uniquePersonName(membersByWS[p.WorkspaceID], assigneeID, assignee) {
+			assigneeID = ""
+		}
+		v := task{Key: is.Key, Title: is.Title, ProjectID: is.ProjectID, Priority: is.Priority,
+			AssigneeID: assigneeID, Assignee: assignee, Parent: parentKeys[deref(is.ParentID)], Estimate: is.Estimate,
 			StartDate: deref(is.StartDate), DueDate: deref(is.DueDate), Recurrence: deref(is.Recurrence), Blocked: is.Blocked, AgentState: deref(is.AgentState),
 			Revision: is.Revision, UpdatedAt: at(is.UpdatedAt), ResolvedAt: atPtr(is.ResolvedAt), ArchivedAt: atPtr(is.ArchivedAt)}
 		if i := slices.IndexFunc(p.Statuses, func(s service.Status) bool { return s.ID == is.StatusID }); i >= 0 {
@@ -232,6 +251,7 @@ func (c *call) one(ctx context.Context, is service.Issue) (task, error) {
 	if err != nil {
 		return task{}, err
 	}
+	out[0].ID = is.ID
 	return out[0], nil
 }
 
