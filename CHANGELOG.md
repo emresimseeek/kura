@@ -8,6 +8,7 @@ All notable changes are listed here. The format follows
 
 ### Fixed
 
+- A 401 or 403 from a proxy, CDN or firewall in front of Kura no longer stops a paired runner as "token rejected": it retries with pauses growing up to 5 minutes until `proxy_retry_hours` in `runner.json` (default 24, 0 never gives up), then stays running without sending requests until restarted (`kura runner status` shows why).
 - The Inbox count in the sidebar and Home now agree by counting the open workspace plus notices without a workspace (`include_system=true`), while unread counts for other workspaces appear as a mark on the workspace switcher button and beside each workspace in its menu.
 
 ## [2.2.1] - 2026-12-25

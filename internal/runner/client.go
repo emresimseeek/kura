@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/emresimseeek/kura/internal/runner/program"
@@ -31,6 +32,9 @@ var (
 	ErrUnauthorized = errors.New("runner token was rejected")
 	// ErrUnsupported is returned on platforms where kura runner does not run yet.
 	ErrUnsupported = errors.New("kura runner is not supported on Windows yet")
+	// errProxyBlocked is returned once the runner stops sending requests after repeated
+	// 401/403 answers from something in front of Kura.
+	errProxyBlocked = errors.New("runner stopped sending requests after repeated 401/403 answers from something in front of Kura")
 )
 
 // APIError is an error returned by the Kura runner HTTP API.
@@ -61,22 +65,30 @@ func (e *APIError) Unwrap() error {
 		return ErrReplaced
 	case e.Status == http.StatusConflict:
 		return ErrStopped
-	case e.Status == http.StatusUnauthorized || e.Status == http.StatusForbidden:
+	case (e.Status == http.StatusUnauthorized || e.Status == http.StatusForbidden) && !e.notKura:
 		return ErrUnauthorized
 	default:
 		return nil
 	}
 }
 
+func isProxyAuthError(err error) bool {
+	var ae *APIError
+	return errors.As(err, &ae) && ae.notKura && (ae.Status == http.StatusUnauthorized || ae.Status == http.StatusForbidden)
+}
+
 func isTransient(err error) bool {
 	if err == nil {
 		return false
 	}
-	if errors.Is(err, ErrReplaced) || errors.Is(err, ErrStopped) || errors.Is(err, ErrUnauthorized) {
+	if errors.Is(err, ErrReplaced) || errors.Is(err, ErrStopped) || errors.Is(err, ErrUnauthorized) || errors.Is(err, errProxyBlocked) {
 		return false
 	}
 	if errors.Is(err, context.Canceled) {
 		return false
+	}
+	if isProxyAuthError(err) {
+		return true
 	}
 	var ae *APIError
 	if errors.As(err, &ae) {
@@ -109,6 +121,37 @@ type Client struct {
 	token   string
 	version string
 	http    *http.Client
+	halted  atomic.Bool
+}
+
+func (c *Client) halt() {
+	c.halted.Store(true)
+}
+
+func (c *Client) unhalt() {
+	c.halted.Store(false)
+}
+
+func (c *Client) apiError(status int, raw []byte) *APIError {
+	var p struct {
+		Code   string `json:"code"`
+		Error  string `json:"error"`
+		Detail string `json:"detail"`
+	}
+	_ = json.Unmarshal(raw, &p)
+	code := p.Code
+	if code == "" {
+		code = p.Error
+	}
+	if code == "" {
+		// Every error of Kura has a code. Nothing of a foreign body is shown.
+		return &APIError{Status: status, notKura: true}
+	}
+	detail := singleLine(p.Detail, 300)
+	if c.token != "" {
+		detail = strings.ReplaceAll(detail, c.token, "[redacted]")
+	}
+	return &APIError{Status: status, Code: code, Detail: detail}
 }
 
 // NewClient creates a Client targeting baseURL (validated HTTPS or loopback HTTP).
@@ -147,6 +190,9 @@ func (c *Client) endpoint(path string) (string, error) {
 }
 
 func (c *Client) post(ctx context.Context, path string, auth bool, timeout time.Duration, reqBody, out any) error {
+	if c.halted.Load() {
+		return errProxyBlocked
+	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
@@ -189,25 +235,7 @@ func (c *Client) post(ctx context.Context, path string, auth bool, timeout time.
 		return &APIError{Status: res.StatusCode, Code: "redirect", Detail: "unexpected redirect from server"}
 	}
 	if res.StatusCode >= 400 {
-		var p struct {
-			Code   string `json:"code"`
-			Error  string `json:"error"`
-			Detail string `json:"detail"`
-		}
-		_ = json.Unmarshal(raw, &p)
-		code := p.Code
-		if code == "" {
-			code = p.Error
-		}
-		if code == "" {
-			// Every error of Kura has a code. Nothing of a foreign body is shown.
-			return &APIError{Status: res.StatusCode, notKura: true}
-		}
-		detail := singleLine(p.Detail, 300)
-		if c.token != "" {
-			detail = strings.ReplaceAll(detail, c.token, "[redacted]")
-		}
-		return &APIError{Status: res.StatusCode, Code: code, Detail: detail}
+		return c.apiError(res.StatusCode, raw)
 	}
 	if out == nil || len(bytes.TrimSpace(raw)) == 0 {
 		return nil
@@ -303,6 +331,9 @@ func (c *Client) ReportGitAction(ctx context.Context, actionID string, req GitAc
 
 // HasOpenQuestion reports whether the issue for this job attempt currently has an open question.
 func (c *Client) HasOpenQuestion(ctx context.Context, jobID string, attempt int) (bool, error) {
+	if c.halted.Load() {
+		return false, errProxyBlocked
+	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	target, err := c.endpoint(fmt.Sprintf("/jobs/%s/open-question?attempt=%d", url.PathEscape(jobID), attempt))
@@ -328,7 +359,7 @@ func (c *Client) HasOpenQuestion(ctx context.Context, jobID string, attempt int)
 		return false, err
 	}
 	if res.StatusCode >= 400 {
-		return false, &APIError{Status: res.StatusCode}
+		return false, c.apiError(res.StatusCode, raw)
 	}
 	var out struct {
 		Open bool `json:"open"`

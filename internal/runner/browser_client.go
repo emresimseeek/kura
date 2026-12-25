@@ -11,7 +11,6 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"strings"
 	"sync"
 	"time"
 
@@ -24,6 +23,9 @@ import (
 // POST /api/v1/runner/jobs/{id}/screenshot as multipart/form-data.
 func (c *Client) UploadScreenshot(ctx context.Context, jobID string, attempt int, name, text string, data []byte) (ScreenshotResponse, error) {
 	var out ScreenshotResponse
+	if c.halted.Load() {
+		return out, errProxyBlocked
+	}
 	mimeType, _, _, err := browser.CheckImage(data, browser.MaxUploadImageBytes, browser.MaxUploadImageDim)
 	if err != nil {
 		return out, fmt.Errorf("invalid screenshot: %w", err)
@@ -83,24 +85,7 @@ func (c *Client) UploadScreenshot(ctx context.Context, jobID string, attempt int
 		return out, &APIError{Status: res.StatusCode, Code: "redirect", Detail: "unexpected redirect from server"}
 	}
 	if res.StatusCode >= 400 {
-		var p struct {
-			Code   string `json:"code"`
-			Error  string `json:"error"`
-			Detail string `json:"detail"`
-		}
-		_ = json.Unmarshal(raw, &p)
-		code := p.Code
-		if code == "" {
-			code = p.Error
-		}
-		if code == "" {
-			return out, &APIError{Status: res.StatusCode, notKura: true}
-		}
-		detail := singleLine(p.Detail, 300)
-		if c.token != "" {
-			detail = strings.ReplaceAll(detail, c.token, "[redacted]")
-		}
-		return out, &APIError{Status: res.StatusCode, Code: code, Detail: detail}
+		return out, c.apiError(res.StatusCode, raw)
 	}
 	if len(bytes.TrimSpace(raw)) == 0 {
 		return out, nil

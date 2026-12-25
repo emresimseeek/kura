@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 )
 
 var safeJobIDRe = regexp.MustCompile(`^[A-Za-z0-9._-]{1,128}$`)
@@ -168,7 +169,7 @@ func listJobStates(stateDir string) ([]jobState, error) {
 	var out []jobState
 	for _, e := range entries {
 		name := e.Name()
-		if filepath.Ext(name) != ".json" || name == "worktrees.json" || name == "disk_settings.json" || name == "repo_gc.json" || name == "build_copies.json" {
+		if filepath.Ext(name) != ".json" || name == "worktrees.json" || name == "disk_settings.json" || name == "repo_gc.json" || name == "build_copies.json" || name == "proxy_block.json" {
 			continue
 		}
 		id := name[:len(name)-len(".json")]
@@ -275,6 +276,56 @@ func saveRepoGCState(stateDir string, st map[string]int64) error {
 		return err
 	}
 	return writeFileAtomic(repoGCStatePath(stateDir), raw, 0o600)
+}
+
+type proxyBlockState struct {
+	Status     int    `json:"status"`
+	Since      int64  `json:"since"`
+	GaveUpAt   int64  `json:"gave_up_at"`
+	LimitHours int    `json:"limit_hours"`
+	Message    string `json:"message"`
+}
+
+func proxyBlockStatePath(stateDir string) string {
+	return filepath.Join(stateDir, "proxy_block.json")
+}
+
+func formatProxyBlockMessage(status int, since time.Time, limitHours int) string {
+	dur := fmt.Sprintf("%d hours", limitHours)
+	if limitHours == 1 {
+		dur = "1 hour"
+	}
+	return fmt.Sprintf(
+		"something in front of Kura (a proxy, CDN or firewall) answered %d for %s since %s; stopped sending requests to avoid looping. Fix the proxy, CDN or firewall (or let the runner reach Kura directly, see docs/runner.md), then restart kura runner (or set proxy_retry_hours to 0 in runner.json to never give up).",
+		status, dur, since.UTC().Format(time.RFC3339),
+	)
+}
+
+func loadProxyBlockState(stateDir string) (proxyBlockState, bool) {
+	raw, err := readFileNoSymlink(proxyBlockStatePath(stateDir), 64<<10)
+	if err != nil {
+		return proxyBlockState{}, false
+	}
+	var st proxyBlockState
+	if json.Unmarshal(raw, &st) != nil {
+		return proxyBlockState{}, false
+	}
+	if st.Message == "" && st.Status != 0 {
+		st.Message = formatProxyBlockMessage(st.Status, time.UnixMilli(st.Since), st.LimitHours)
+	}
+	return st, st.Message != ""
+}
+
+func saveProxyBlockState(stateDir string, st proxyBlockState) error {
+	raw, err := json.Marshal(st)
+	if err != nil {
+		return err
+	}
+	return writeFileAtomic(proxyBlockStatePath(stateDir), raw, 0o600)
+}
+
+func removeProxyBlockState(stateDir string) {
+	_ = os.Remove(proxyBlockStatePath(stateDir))
 }
 
 func readFileNoSymlink(path string, maxBytes int64) ([]byte, error) {

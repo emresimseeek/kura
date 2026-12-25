@@ -1516,6 +1516,9 @@ func (m *buildManager) queueReportsLocked(reps ...BuildReport) {
 }
 
 func (m *buildManager) flushReports(ctx context.Context) {
+	if m.r != nil && m.r.isProxyBlocked() {
+		return
+	}
 	m.flushReportsWith(ctx, m.r.client.ReportBuilds)
 }
 
