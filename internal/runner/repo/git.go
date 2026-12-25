@@ -101,48 +101,181 @@ func (m *Manager) gitRunBytes(ctx context.Context, opts gitOpts, args ...string)
 	return stdout.Bytes(), errStr, code, err
 }
 
-func (m *Manager) readBlobsBatch(ctx context.Context, gitDir string, oids []string) (map[string][]byte, error) {
-	out := make(map[string][]byte, len(oids))
-	if len(oids) == 0 {
-		return out, nil
+type blobTarget struct {
+	oid  string
+	mode string
+	dest string
+}
+
+// streamBlobsToFiles streams requested git blobs straight into temporary files and
+// renames them atomically, keeping memory constant regardless of file count or size.
+func (m *Manager) streamBlobsToFiles(ctx context.Context, gitDir, wtPath string, targets []blobTarget) error {
+	if len(targets) == 0 {
+		return nil
 	}
-	var in strings.Builder
-	for _, oid := range oids {
-		in.WriteString(oid)
-		in.WriteByte('\n')
+	ctx, cancel := context.WithTimeout(ctx, localGitTimeout)
+	defer cancel()
+
+	gitPath := m.gitPath
+	if gitPath == "" {
+		var err error
+		gitPath, err = exec.LookPath("git")
+		if err != nil {
+			return fmt.Errorf("git not found: %w", err)
+		}
 	}
-	raw, errStr, _, err := m.gitRunBytes(ctx, gitOpts{
-		gitDir:    gitDir,
-		emptyHome: m.emptyHome,
-		stdin:     in.String(),
-	}, "cat-file", "--batch")
+
+	cmd := exec.CommandContext(ctx, gitPath, "--git-dir="+gitDir, "cat-file", "--batch")
+	configureProc(cmd)
+	cmd.Env = buildGitEnv(gitOpts{gitDir: gitDir, emptyHome: m.emptyHome})
+
+	stdin, err := cmd.StdinPipe()
 	if err != nil {
-		return nil, fmt.Errorf("git cat-file --batch: %w: %s", err, strings.TrimSpace(errStr))
+		return err
 	}
-	r := bufio.NewReader(bytes.NewReader(raw))
-	for _, want := range oids {
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		_ = stdin.Close()
+		return err
+	}
+	stderr := &limitedBuf{limit: maxGitOutput}
+	cmd.Stderr = stderr
+
+	if err := cmd.Start(); err != nil {
+		_ = stdin.Close()
+		_ = stdout.Close()
+		return err
+	}
+
+	writeErrCh := make(chan error, 1)
+	go func() {
+		var wErr error
+		for _, t := range targets {
+			if ctx.Err() != nil {
+				wErr = ctx.Err()
+				break
+			}
+			if _, err := io.WriteString(stdin, t.oid+"\n"); err != nil {
+				wErr = err
+				break
+			}
+		}
+		_ = stdin.Close()
+		writeErrCh <- wErr
+	}()
+
+	r := bufio.NewReaderSize(stdout, 32<<10)
+	var streamErr error
+	for _, t := range targets {
 		hdr, err := r.ReadString('\n')
 		if err != nil {
-			return nil, fmt.Errorf("git cat-file header for %s: %w", want, err)
+			streamErr = fmt.Errorf("git cat-file header for %s: %w", t.oid, err)
+			break
 		}
 		fields := strings.Fields(hdr)
 		if len(fields) < 3 || fields[1] == "missing" {
-			return nil, fmt.Errorf("git object %s missing", want)
+			streamErr = fmt.Errorf("git object %s missing", t.oid)
+			break
 		}
 		sz, err := strconv.ParseInt(fields[2], 10, 64)
-		if err != nil || sz < 0 || sz > 64<<20 {
-			return nil, fmt.Errorf("invalid object size for %s", want)
+		if err != nil || sz < 0 {
+			streamErr = fmt.Errorf("invalid object size for %s", t.oid)
+			break
 		}
-		data := make([]byte, sz)
-		if _, err := io.ReadFull(r, data); err != nil {
-			return nil, fmt.Errorf("git cat-file body for %s: %w", want, err)
+		if err := ensureDirNoSymlink(wtPath, filepath.Dir(t.dest)); err != nil {
+			streamErr = err
+			break
+		}
+		if st, err := os.Lstat(t.dest); err == nil {
+			if st.Mode()&os.ModeSymlink != 0 || st.IsDir() {
+				if err := os.RemoveAll(t.dest); err != nil {
+					streamErr = err
+					break
+				}
+			}
+		}
+		if t.mode == "120000" {
+			if sz > 64<<10 {
+				streamErr = fmt.Errorf("symlink target too large for %s", t.oid)
+				break
+			}
+			data := make([]byte, sz)
+			if _, err := io.ReadFull(r, data); err != nil {
+				streamErr = err
+				break
+			}
+			_ = os.Remove(t.dest)
+			if err := os.Symlink(string(data), t.dest); err != nil {
+				streamErr = err
+				break
+			}
+		} else {
+			mode := os.FileMode(0o644)
+			if t.mode == "100755" {
+				mode = 0o755
+			}
+			if err := writeStreamAtomic(t.dest, r, sz, mode); err != nil {
+				streamErr = err
+				break
+			}
 		}
 		if b, err := r.ReadByte(); err != nil || b != '\n' {
-			return nil, fmt.Errorf("git cat-file terminator for %s", want)
+			streamErr = fmt.Errorf("git cat-file terminator for %s", t.oid)
+			break
 		}
-		out[want] = data
 	}
-	return out, nil
+
+	if streamErr != nil {
+		cancel()
+	}
+	wErr := <-writeErrCh
+	waitErr := cmd.Wait()
+	if streamErr != nil {
+		return streamErr
+	}
+	if waitErr != nil {
+		if ctx.Err() != nil {
+			return fmt.Errorf("git cat-file: %w", ctx.Err())
+		}
+		msg := strings.TrimSpace(stderr.String())
+		if msg != "" {
+			return fmt.Errorf("git cat-file: %w: %s", waitErr, msg)
+		}
+		return fmt.Errorf("git cat-file: %w", waitErr)
+	}
+	return wErr
+}
+
+func writeStreamAtomic(path string, r io.Reader, n int64, mode os.FileMode) error {
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".tmp-*")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	ok := false
+	defer func() {
+		if !ok {
+			_ = tmp.Close()
+			_ = os.Remove(tmpName)
+		}
+	}()
+	if err := tmp.Chmod(mode); err != nil {
+		return err
+	}
+	if _, err := io.CopyN(tmp, r, n); err != nil {
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		return err
+	}
+	ok = true
+	return nil
 }
 
 type limitedBuf struct {
@@ -249,6 +382,8 @@ func buildGitEnv(opts gitOpts) []string {
 		{"core.fsmonitor", "false"},
 		{"core.attributesFile", nullDevice},
 		{"core.excludesFile", nullDevice},
+		{"core.protectHFS", "true"},
+		{"core.protectNTFS", "true"},
 		{"core.pager", "cat"},
 		{"core.editor", "true"},
 		{"core.askPass", ""},

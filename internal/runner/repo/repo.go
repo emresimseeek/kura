@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"net/url"
 	"os"
@@ -786,29 +787,22 @@ func (m *Manager) materializeTreeDiff(ctx context.Context, repoPath, wtPath, old
 		}
 	}
 
-	var entries map[string]treeEntry
-	var blobs map[string][]byte
+	var targets []blobTarget
 	if len(updates) > 0 {
-		var err error
-		entries, err = m.readTreeEntries(ctx, repoPath, newTreeish)
+		entries, err := m.readTreeEntries(ctx, repoPath, newTreeish)
 		if err != nil {
 			return err
 		}
-		var oids []string
-		seenOID := make(map[string]bool)
 		for _, rel := range updates {
 			e, ok := entries[rel]
 			if !ok || e.mode == "160000" {
 				continue
 			}
-			if !seenOID[e.oid] {
-				seenOID[e.oid] = true
-				oids = append(oids, e.oid)
-			}
-		}
-		blobs, err = m.readBlobsBatch(ctx, repoPath, oids)
-		if err != nil {
-			return err
+			targets = append(targets, blobTarget{
+				oid:  e.oid,
+				mode: e.mode,
+				dest: filepath.Join(wtPath, filepath.FromSlash(rel)),
+			})
 		}
 	}
 
@@ -820,37 +814,8 @@ func (m *Manager) materializeTreeDiff(ctx context.Context, repoPath, wtPath, old
 		pruneEmptyParents(wtPath, filepath.Dir(dest))
 	}
 
-	for _, rel := range updates {
-		e, ok := entries[rel]
-		if !ok || e.mode == "160000" {
-			continue
-		}
-		data := blobs[e.oid]
-		dest := filepath.Join(wtPath, filepath.FromSlash(rel))
-		if err := ensureDirNoSymlink(wtPath, filepath.Dir(dest)); err != nil {
-			return err
-		}
-		if st, err := os.Lstat(dest); err == nil {
-			if st.Mode()&os.ModeSymlink != 0 || st.IsDir() {
-				if err := os.RemoveAll(dest); err != nil {
-					return err
-				}
-			}
-		}
-		if e.mode == "120000" {
-			_ = os.Remove(dest)
-			if err := os.Symlink(string(data), dest); err != nil {
-				return err
-			}
-			continue
-		}
-		mode := os.FileMode(0o644)
-		if e.mode == "100755" {
-			mode = 0o755
-		}
-		if err := writeFileAtomic(dest, data, mode); err != nil {
-			return err
-		}
+	if err := m.streamBlobsToFiles(ctx, repoPath, wtPath, targets); err != nil {
+		return err
 	}
 	return nil
 }
@@ -882,18 +847,93 @@ func (m *Manager) readTreeEntries(ctx context.Context, repoPath, treeish string)
 }
 
 func isSafeRelTreePath(rel string) bool {
-	if rel == "" || strings.HasPrefix(rel, "/") || strings.ContainsRune(rel, '\\') || strings.ContainsRune(rel, 0) {
-		return false
-	}
-	if rel == ".git" || strings.HasPrefix(rel, ".git/") {
+	if rel == "" || strings.HasPrefix(rel, "/") || strings.HasSuffix(rel, "/") || strings.ContainsRune(rel, '\\') || strings.ContainsRune(rel, 0) {
 		return false
 	}
 	for _, seg := range strings.Split(rel, "/") {
 		if seg == "" || seg == "." || seg == ".." {
 			return false
 		}
+		if isDotGitSegment(seg) {
+			return false
+		}
 	}
 	return true
+}
+
+// isDotGitSegment matches Git's verify_path, is_hfs_dotgit, and is_ntfs_dotgit checks
+// so spoofed .git segments cannot be written at any depth in the working tree.
+func isDotGitSegment(seg string) bool {
+	if strings.EqualFold(seg, ".git") {
+		return true
+	}
+	if isHFSDotGit(seg) || isNTFSDotGit(seg) {
+		return true
+	}
+	return false
+}
+
+func isHFSDotGit(seg string) bool {
+	var b strings.Builder
+	b.Grow(len(seg))
+	for _, r := range seg {
+		if isHFSIgnorable(r) {
+			continue
+		}
+		b.WriteRune(r)
+	}
+	stripped := strings.TrimRight(b.String(), ". ")
+	if strings.EqualFold(stripped, ".git") {
+		return true
+	}
+	return isNTFSDotGit(stripped)
+}
+
+func isHFSIgnorable(r rune) bool {
+	switch {
+	case r == 0x00AD, r == 0x034F, r == 0x061C, r == 0x115F, r == 0x1160,
+		r == 0x17B4, r == 0x17B5, r == 0x180E, r == 0x3164, r == 0xFEFF, r == 0xFFA0:
+		return true
+	case r >= 0x200C && r <= 0x200F,
+		r >= 0x202A && r <= 0x202E,
+		r >= 0x2060 && r <= 0x206F,
+		r >= 0xFE00 && r <= 0xFE0F,
+		r >= 0x1D173 && r <= 0x1D17A,
+		r >= 0xE0100 && r <= 0xE01EF:
+		return true
+	default:
+		return unicode.Is(unicode.Cf, r)
+	}
+}
+
+func isNTFSDotGit(seg string) bool {
+	if idx := strings.IndexByte(seg, ':'); idx >= 0 {
+		seg = seg[:idx]
+	}
+	seg = strings.TrimRight(seg, ". ")
+	if strings.EqualFold(seg, ".git") {
+		return true
+	}
+	low := strings.ToLower(seg)
+	if strings.HasPrefix(low, "git~") {
+		rest := low[len("git~"):]
+		if dot := strings.IndexByte(rest, '.'); dot >= 0 {
+			rest = rest[:dot]
+		}
+		if len(rest) > 0 {
+			allDigits := true
+			for i := 0; i < len(rest); i++ {
+				if rest[i] < '0' || rest[i] > '9' {
+					allDigits = false
+					break
+				}
+			}
+			if allDigits {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func ensureNoSymlinkParents(wtPath, rel string) error {
@@ -990,17 +1030,27 @@ func hasConflictMarkers(wtPath, rel string) (bool, error) {
 		return false, err
 	}
 	defer f.Close()
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 0, 16<<10), 1<<20)
-	for sc.Scan() {
-		line := strings.TrimRight(sc.Text(), "\r")
-		if line == "=======" ||
-			line == "<<<<<<<" || strings.HasPrefix(line, "<<<<<<< ") ||
-			line == ">>>>>>>" || strings.HasPrefix(line, ">>>>>>> ") {
-			return true, nil
+	// Use ReadSlice with a fixed buffer so lines longer than 1 MiB never fail.
+	r := bufio.NewReaderSize(f, 16<<10)
+	startOfLine := true
+	for {
+		chunk, err := r.ReadSlice('\n')
+		if startOfLine && len(chunk) > 0 {
+			if bytes.HasPrefix(chunk, []byte("<<<<<<< ")) || bytes.HasPrefix(chunk, []byte(">>>>>>> ")) {
+				return true, nil
+			}
+		}
+		switch {
+		case errors.Is(err, bufio.ErrBufferFull):
+			startOfLine = false
+		case err == nil:
+			startOfLine = true
+		case errors.Is(err, io.EOF):
+			return false, nil
+		default:
+			return false, err
 		}
 	}
-	return false, sc.Err()
 }
 
 // FormatCommitMessage extracts the last line beginning with "Commit: " from answer,

@@ -310,6 +310,51 @@ func TestCheckGitVersion(t *testing.T) {
 	}
 }
 
+func TestSafeRelTreePathAndConflictMarkers(t *testing.T) {
+	badPaths := []string{
+		".git/config",
+		"sub/.git/hooks/pre-commit",
+		"sub/.GIT/config",
+		"git~1/config",
+		"sub/GIT~2/HEAD",
+		".g\u200cit/config",
+		".git. /config",
+		".git::$INDEX_ALLOCATION/config",
+		"sub/.g\u200dit. /config",
+		"../escape",
+		"a\\b",
+	}
+	for _, p := range badPaths {
+		if isSafeRelTreePath(p) {
+			t.Errorf("expected path %q rejected", p)
+		}
+	}
+	for _, p := range []string{"README.md", "src/main.go", ".github/workflows/ci.yml", ".gitignore", ".gitattributes"} {
+		if !isSafeRelTreePath(p) {
+			t.Errorf("expected path %q accepted", p)
+		}
+	}
+
+	dir := t.TempDir()
+	// Markdown heading underline ======= must not count as a conflict marker,
+	// and lines > 1 MiB must scan without error.
+	md := "Title\n=======\n" + strings.Repeat("a", 2<<20) + "\n"
+	if err := os.WriteFile(filepath.Join(dir, "ok.md"), []byte(md), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	has, err := hasConflictMarkers(dir, "ok.md")
+	if err != nil || has {
+		t.Fatalf("expected no conflict markers on ok.md, got has=%v err=%v", has, err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "bad.md"), []byte("x\n<<<<<<< ours\ny\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	has, err = hasConflictMarkers(dir, "bad.md")
+	if err != nil || !has {
+		t.Fatalf("expected conflict marker detected on bad.md, got has=%v err=%v", has, err)
+	}
+}
+
 func TestIntegrateFastForwardMergeConflictAndSymlink(t *testing.T) {
 	const tok = "secret_git_token_int_1"
 	srv := newGitHTTPServer(t, tok)
