@@ -472,6 +472,9 @@ func ValidateSteps(steps []Step) error {
 			if strings.TrimSpace(st.Key) == "" {
 				return fmt.Errorf("step %d: key requires key name", i+1)
 			}
+			if _, _, err := parseKeyChord(st.Key); err != nil {
+				return fmt.Errorf("step %d: %w", i+1, err)
+			}
 		case "scroll":
 			// Optional selector, x, y.
 		case "select":
@@ -1141,15 +1144,15 @@ func (s *Session) runStep(ctx context.Context, st Step) error {
 				return errors.New(msg)
 			}
 		} else if st.Clear {
-			_ = s.dispatchKey(ctx, "a", true)
-			_ = s.dispatchKey(ctx, "Backspace", false)
+			_ = s.dispatchKey(ctx, "Control+a")
+			_ = s.dispatchKey(ctx, "Backspace")
 		}
 		if st.Text != "" {
 			return s.cdp.Call(ctx, s.sessionID, "Input.insertText", map[string]any{"text": st.Text}, nil)
 		}
 		return nil
 	case "key":
-		return s.dispatchKey(ctx, st.Key, false)
+		return s.dispatchKey(ctx, st.Key)
 	case "scroll":
 		if strings.TrimSpace(st.Selector) != "" {
 			selJSON, _ := json.Marshal(st.Selector)
@@ -1226,22 +1229,72 @@ func (s *Session) runStep(ctx context.Context, st Step) error {
 	}
 }
 
-func (s *Session) dispatchKey(ctx context.Context, key string, ctrl bool) error {
-	mods := 0
-	if ctrl {
-		mods = 2
+const (
+	modAlt   = 1
+	modCtrl  = 2
+	modMeta  = 4
+	modShift = 8
+)
+
+func parseKeyChord(spec string) (string, int, error) {
+	if strings.TrimSpace(spec) == "" {
+		return "", 0, errors.New("key requires key name")
 	}
+	if spec == "+" {
+		return "+", 0, nil
+	}
+	var modPart, key string
+	if strings.HasSuffix(spec, "++") {
+		modPart = strings.TrimSuffix(spec, "++")
+		key = "+"
+		if modPart == "" {
+			return "", 0, fmt.Errorf("invalid key %q", spec)
+		}
+	} else {
+		idx := strings.LastIndexByte(spec, '+')
+		if idx < 0 {
+			return spec, 0, nil
+		}
+		modPart = spec[:idx]
+		key = spec[idx+1:]
+	}
+	if strings.TrimSpace(key) == "" {
+		return "", 0, fmt.Errorf("invalid key %q: missing key after '+'", spec)
+	}
+	mods := 0
+	for _, part := range strings.Split(modPart, "+") {
+		switch strings.ToLower(part) {
+		case "alt":
+			mods |= modAlt
+		case "control", "ctrl":
+			mods |= modCtrl
+		case "meta", "command":
+			mods |= modMeta
+		case "shift":
+			mods |= modShift
+		default:
+			return "", 0, fmt.Errorf("unknown key modifier %q in %q", part, spec)
+		}
+	}
+	return key, mods, nil
+}
+
+func buildKeyParams(key string, mods int) map[string]any {
+	noTextMod := mods&(modAlt|modCtrl|modMeta) != 0
 	params := map[string]any{
 		"key":       key,
 		"modifiers": mods,
 	}
-	if len(key) == 1 && !ctrl {
+	if utf8.RuneCountInString(key) == 1 && !noTextMod {
 		params["text"] = key
 	}
 	switch key {
 	case "Enter":
 		params["windowsVirtualKeyCode"] = 13
 		params["code"] = "Enter"
+		if !noTextMod {
+			params["text"] = "\r"
+		}
 	case "Escape":
 		params["windowsVirtualKeyCode"] = 27
 		params["code"] = "Escape"
@@ -1263,7 +1316,30 @@ func (s *Session) dispatchKey(ctx context.Context, key string, ctrl bool) error 
 	case "ArrowRight":
 		params["windowsVirtualKeyCode"] = 39
 		params["code"] = "ArrowRight"
+	default:
+		if len(key) == 1 {
+			c := key[0]
+			if c >= 'a' && c <= 'z' {
+				c -= 'a' - 'A'
+			}
+			if c >= 'A' && c <= 'Z' {
+				params["windowsVirtualKeyCode"] = int(c)
+				params["code"] = "Key" + string(c)
+			} else if c >= '0' && c <= '9' {
+				params["windowsVirtualKeyCode"] = int(c)
+				params["code"] = "Digit" + string(c)
+			}
+		}
 	}
+	return params
+}
+
+func (s *Session) dispatchKey(ctx context.Context, spec string) error {
+	key, mods, err := parseKeyChord(spec)
+	if err != nil {
+		return err
+	}
+	params := buildKeyParams(key, mods)
 	down := map[string]any{"type": "keyDown"}
 	up := map[string]any{"type": "keyUp"}
 	for k, v := range params {
