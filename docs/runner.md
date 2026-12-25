@@ -96,7 +96,7 @@ Kura and `kura runner` never read, copy, or send a program's sign-in files.
 - **Claude Code**:
   - Run `claude auth login` (or `docker compose -f runner/compose.yaml exec -it runner-alice claude auth login`).
   - Open the printed URL in a browser on another device, sign in, and paste the verification code back into the terminal.
-  - Note on `claude setup-token`: it prints a long-lived `CLAUDE_CODE_OAUTH_TOKEN` after a browser sign-in on another machine. The current `kura runner` adapter forwards only `CLAUDE_CONFIG_DIR` from the host environment and does not forward `CLAUDE_CODE_OAUTH_TOKEN` or `ANTHROPIC_API_KEY` to `claude`, so use `claude auth login` until the adapter forwards token variables.
+  - For headless servers, `claude setup-token` prints a long-lived `CLAUDE_CODE_OAUTH_TOKEN` after a browser sign-in on another machine. Export `CLAUDE_CODE_OAUTH_TOKEN` in the runner's own environment; `kura runner` forwards it only to the `claude` process, scrubs it from logs/steps/errors, never reads or stores it on disk, and never sends it to the server. `claude auth status --json` sees such a sign-in as signed in (`loggedIn: true` or `authMethod: "oauth_token"`). If `ANTHROPIC_API_KEY` is also set in the host environment it is not forwarded.
 - **Codex**:
   - Run `codex login --device-auth`.
   - Open the printed URL in a browser on another device and enter the one-time code.
@@ -133,9 +133,9 @@ Set optional limits in `runner.json`:
 - `disk_limit_gb` (default `20`, measured in GiB): when `KURA_RUNNER_DIR` reaches this logical size, clean worktrees of finished issues are removed oldest first.
 - `worktree_days` (default `3`): clean worktrees of finished issues older than this are removed at startup and after jobs end.
 
-Worktrees with uncommitted changes, tampered metadata, or unpushed commits are never deleted automatically; the runner keeps them and logs a warning.
+Worktrees with uncommitted changes, tampered metadata, or unpushed commits are never deleted automatically; the runner keeps them, records their reason and byte size, and reports up to 50 entries in `unpushed_worktrees` on each poll so the runner owner sees them in Kura.
 Worktrees currently in use by a job are skipped.
-New jobs are paused (`free: 0`) when free disk space drops below 256 MiB.
+New jobs are paused (`free: 0`, `disk_low: true` reported on each poll) when free disk space drops below 256 MiB.
 
 In the container, `KURA_RUNNER_DIR` is `/data/runner`. Installed binaries in `/data/.local` are outside that limit calculation.
 

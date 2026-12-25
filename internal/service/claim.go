@@ -527,6 +527,12 @@ func silent(state string, times int64, now int64) filter {
 		AND ev.created_at + p.agent_quiet_minutes * ? > ?)`, times*time.Minute.Milliseconds(), now)
 	f.add(`NOT EXISTS (SELECT 1 FROM events ev WHERE ev.workspace_id = p.workspace_id AND ev.project_id = p.id AND ev.issue_id IS NULL
 		AND ev.field = 'waits_for_person' AND ev.new_value = 'false' AND ev.created_at + p.agent_quiet_minutes * ? > ?)`, times*time.Minute.Milliseconds(), now)
+	if times == 1 {
+		f.add(`NOT EXISTS (SELECT 1 FROM agent_jobs j WHERE j.issue_id = i.id AND j.state IN ('queued', 'waiting'))`)
+		f.add(`NOT EXISTS (SELECT 1 FROM agent_jobs j JOIN runners r ON r.id = j.runner_id WHERE j.issue_id = i.id AND j.state = 'running' AND r.last_seen_at >= ?)`, now-runnerMissingAfter.Milliseconds())
+	} else {
+		f.add(`NOT EXISTS (SELECT 1 FROM agent_jobs j WHERE j.issue_id = i.id AND j.state IN ('queued', 'running', 'waiting'))`)
+	}
 	return f
 }
 

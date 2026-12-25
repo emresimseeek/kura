@@ -193,6 +193,8 @@ export const issues: Translation<typeof english> = {
   "needs.question": "{name} soruyor",
   "needs.plan": "{name} bir plan sundu",
   "needs.approval": "{name} onay bekliyor",
+  "needs.waiting": "{name} bekliyor",
+  "needs.failed": "{name} fail oldu",
   "needs.not_started": "{name} başlamadı",
   "needs.quiet": "{name}: son haber {when}",
   "needs.open": "Aç",

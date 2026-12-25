@@ -405,6 +405,8 @@ export interface Report {
   until: number;
   /** Without those in which nothing happened. */
   projects: ReportProject[];
+  /** Runner, program, proposal, and brain items waiting for the caller. Empty for API keys. */
+  agents: AgentNeed[];
 }
 
 export interface ReportProject {
@@ -422,7 +424,18 @@ export interface ReportItem {
   status_id: string;
   assignee_id: string | null;
   /** Why it is stuck. Empty in the other groups. */
-  reason: "" | "question" | "plan" | "not_started" | "quiet" | "stopped" | "approval";
+  reason:
+    | ""
+    | "question"
+    | "plan"
+    | "not_started"
+    | "quiet"
+    | "stopped"
+    | "approval"
+    | "waiting"
+    | "failed";
+  detail?: string;
+  next_step?: string;
   /** Who brought it into its group. Null when Kura or nobody did. */
   by: string | null;
   at: number;
@@ -2126,13 +2139,45 @@ export interface Home {
 }
 
 /** Why an issue waits for the signed-in person. */
-export type NeedReason = "question" | "plan" | "approval" | "not_started" | "quiet" | "status";
+export type NeedReason =
+  | "question"
+  | "plan"
+  | "approval"
+  | "waiting"
+  | "failed"
+  | "not_started"
+  | "quiet"
+  | "status";
+
+export type AgentNeedKind =
+  | "signed_out"
+  | "runner_away"
+  | "disk_low"
+  | "unpushed"
+  | "proposal"
+  | "brain_change";
+
+export interface AgentNeed {
+  kind: AgentNeedKind;
+  id: string;
+  project_id?: string;
+  runner_id?: string;
+  agent_id?: string;
+  issue_id?: string;
+  issue_key?: string;
+  program?: string;
+  reason: string;
+  next_step: string;
+  since: number;
+}
 
 /** An issue that cannot go on without the signed-in person. */
 export interface Need {
   reason: NeedReason;
   /** When it began to wait. */
   since: number;
+  detail?: string;
+  next_step?: string;
   issue: Issue;
   /** Only with the reasons "question" and "plan". */
   question: Question | null;
@@ -2144,6 +2189,8 @@ export interface NeedsYou {
   items: Need[];
   /** Projects with a box in which something waits. Not in the total. A stored answer may lack it. */
   github?: GitNeed[];
+  /** Runner, program, proposal, and brain items waiting for the caller. Not in the total. */
+  agents?: AgentNeed[];
 }
 
 export interface GitNeed {
@@ -2506,10 +2553,18 @@ export interface QuietHours {
   to?: string;
 }
 
+export interface UnpushedWorktree {
+  issue_key: string;
+  reason: string;
+  bytes: number;
+}
+
 export interface RunnerProgram {
   version: string;
   signed_in: boolean;
   detail: string;
+  signed_out?: boolean;
+  limit_until?: number;
 }
 
 export interface Runner {
@@ -2523,6 +2578,8 @@ export interface Runner {
   quiet_hours: QuietHours;
   in_quiet_hours: boolean;
   disk_used_bytes: number;
+  disk_low: boolean;
+  unpushed_worktrees: UnpushedWorktree[];
   memory_bytes: number;
   created_at: number;
   last_seen_at: number | null;

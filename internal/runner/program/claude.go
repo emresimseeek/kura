@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -98,10 +100,13 @@ func (c *ClaudeCLI) maxLineBytes() int {
 	return DefaultMaxLineBytes
 }
 
-const claudeMCPTimeoutMs = "10000"
+const (
+	claudeMCPTimeoutMs     = "10000"
+	claudeOAuthTokenEnvVar = "CLAUDE_CODE_OAUTH_TOKEN"
+)
 
 func claudeEnv(extra []string, key string, ext []MCPServer) []string {
-	parts := append(envFromHost("CLAUDE_CONFIG_DIR"),
+	parts := append(envFromHost("CLAUDE_CONFIG_DIR", claudeOAuthTokenEnvVar),
 		"ENABLE_CLAUDEAI_MCP_SERVERS=false",
 		"CLAUDE_CODE_DISABLE_AUTO_MEMORY=1",
 		"MCP_TIMEOUT="+claudeMCPTimeoutMs,
@@ -120,6 +125,27 @@ func claudeEnv(extra []string, key string, ext []MCPServer) []string {
 		groups = append(groups, keys)
 	}
 	return baseEnv(mergeEnv(groups...))
+}
+
+func claudeSecrets(spec Spec, extra []string) []string {
+	out := specSecrets(spec)
+	add := func(v string) {
+		if len(v) >= 8 && !slices.Contains(out, v) {
+			out = append(out, v)
+		}
+	}
+	add(os.Getenv(claudeOAuthTokenEnvVar))
+	for _, kv := range extra {
+		if k, v, ok := strings.Cut(kv, "="); ok && k == claudeOAuthTokenEnvVar {
+			add(v)
+		}
+	}
+	for _, kv := range spec.Env {
+		if k, v, ok := strings.Cut(kv, "="); ok && k == claudeOAuthTokenEnvVar {
+			add(v)
+		}
+	}
+	return out
 }
 
 // Check inspects the installed Claude Code binary and sign-in status without using tokens.
@@ -150,9 +176,10 @@ func (c *ClaudeCLI) Check(ctx context.Context) (Status, error) {
 		return Status{Version: ver}, checkCtx.Err()
 	}
 	var auth struct {
-		LoggedIn bool `json:"loggedIn"`
+		LoggedIn   bool   `json:"loggedIn"`
+		AuthMethod string `json:"authMethod"`
 	}
-	if json.Unmarshal([]byte(authOut), &auth) == nil && auth.LoggedIn {
+	if json.Unmarshal([]byte(authOut), &auth) == nil && (auth.LoggedIn || (auth.AuthMethod != "" && auth.AuthMethod != "none")) {
 		return Status{Version: ver, SignedIn: true}, nil
 	}
 	if authErr != nil && authOut == "" {
@@ -230,7 +257,7 @@ func (c *ClaudeCLI) Start(ctx context.Context, spec Spec) (Session, error) {
 	s := &claudeSession{
 		proc:             proc,
 		ctx:              ctx,
-		secrets:          specSecrets(spec),
+		secrets:          claudeSecrets(spec, c.extraEnv),
 		mcpNames:         mcpNames,
 		mcpWarned:        make(map[string]bool),
 		events:           make(chan Event, 128),

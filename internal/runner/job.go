@@ -143,7 +143,7 @@ func newRunningJob(r *Runner, job Job, prog program.Program) (*runningJob, error
 		minutes = 1440
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(minutes)*time.Minute)
-	red := newRedactor(r.cfg.Token, job.Key)
+	red := newRedactor(r.cfg.Token, job.Key, os.Getenv("CLAUDE_CODE_OAUTH_TOKEN"))
 	for _, srv := range job.MCPServers {
 		red.Add(srv.Key)
 	}
@@ -499,6 +499,7 @@ func (j *runningJob) run() {
 	// it in running until /end is acknowledged.
 	j.runner.moveToPendingEnd(j, endReq)
 	if endReq.Outcome == OutcomeSignedOut {
+		j.runner.markProgramSignedOut(j.job.Program, endReq.Detail)
 		j.runner.triggerProgramCheck()
 	}
 	j.runner.maybeCleanup()
@@ -1714,6 +1715,19 @@ func (j *runningJob) updateWorktreeRecord(finished bool) {
 	}
 	if finished {
 		rec.FinishedAt = j.runner.now().UnixMilli()
+		if !j.isReview() {
+			checkCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			unpushed, reason, _ := j.runner.repo.CheckUnpushed(checkCtx, rec.RepoName, rec.IssueKey, rec.Branch, rec.DefaultBranch, rec.BaseOID, rec.RemoteOID)
+			cancel()
+			if unpushed {
+				rec.UnpushedReason = reason
+				if wtPath, pathErr := j.runner.repo.WorktreePath(rec.IssueKey); pathErr == nil {
+					if sz, szErr := repo.DirSize(wtPath); szErr == nil && sz >= 0 {
+						rec.UnpushedBytes = sz
+					}
+				}
+			}
+		}
 	}
 	j.stateMu.Unlock()
 	j.runner.saveWorktreeRecord(rec)

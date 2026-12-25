@@ -53,6 +53,7 @@ type worktreeRecord struct {
 	LastJobID         string   `json:"last_job_id,omitempty"`
 	FinishedAt        int64    `json:"finished_at"`
 	UnpushedReason    string   `json:"unpushed_reason,omitempty"`
+	UnpushedBytes     int64    `json:"unpushed_bytes,omitempty"`
 }
 
 func (w worktreeRecord) storageKey() string {

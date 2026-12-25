@@ -222,7 +222,11 @@ func (s *Service) notify(ctx context.Context, q *store.Q, a Actor, e Event, audi
 		return nil
 	case e.Kind == "agent.approval_needed":
 		err = q.Select(ctx, &users, `SELECT owner_id FROM users WHERE id = ? AND owner_id IS NOT NULL`, e.NewValue)
-	case e.Kind == "agent.quiet", e.Kind == "agent.asked":
+	case e.Kind == "agent.brain_pending":
+		err = q.Select(ctx, &users, `SELECT owner_id FROM users WHERE id = ? AND owner_id IS NOT NULL`, e.OldValue)
+	case e.Kind == "agent.proposal_created":
+		users, err = projectManagers(ctx, q, e.WorkspaceID, *e.ProjectID)
+	case e.Kind == "agent.quiet", e.Kind == "agent.asked", e.Kind == "agent.job_failed", e.Kind == "agent.ci_exhausted":
 		users, err = responsibleFor(ctx, q, *e.IssueID, audience)
 	case oneOf(e.Kind, "issue.children_done", "issue.planned", "issue.review_needed"):
 		users = e.Tell
@@ -248,7 +252,7 @@ func (e Event) notificationKind() string {
 	switch {
 	case e.Kind == "mentioned":
 		return "mentioned"
-	case e.Field == "assignee_id" && e.NewValue != nil, oneOf(e.Kind, "agent.approval_needed", "agent.quiet", "agent.asked", "issue.planned", "issue.review_needed"):
+	case e.Field == "assignee_id" && e.NewValue != nil, oneOf(e.Kind, "agent.approval_needed", "agent.quiet", "agent.asked", "agent.job_failed", "agent.ci_exhausted", "agent.proposal_created", "agent.brain_pending", "issue.planned", "issue.review_needed"):
 		return "assigned"
 	case e.Kind == "comment.created":
 		return "commented"
@@ -452,15 +456,23 @@ func (s *Service) mailWaiting(ctx context.Context, n plannedMail) error {
 var mailReasons = map[string]map[string]string{
 	"en": {"assigned": "This was assigned to you.", "mentioned": "You were mentioned.", "commented": "There is a new comment.",
 		"status": "The status changed.", "due": "This is due soon.", "overdue": "This is overdue.", "quiet": "The agent on this has gone quiet.",
-		"asked":   "The agent on this has a question and waits for the answer.",
-		"plan":    "The agent on this has a plan and waits for your approval.",
-		"planned": "This was assigned to you together with other new issues.", "children": "The last open issue below this is finished.",
+		"asked":        "The agent on this has a question and waits for the answer.",
+		"plan":         "The agent on this has a plan and waits for your approval.",
+		"job_failed":   "An agent job failed or reached its time limit.",
+		"ci_exhausted": "Automatic pull request attempts were used up and the issue waits for a person.",
+		"proposal":     "An agent proposed a new team member that waits for a decision.",
+		"brain_change": "A brain change from an agent waits for approval.",
+		"planned":      "This was assigned to you together with other new issues.", "children": "The last open issue below this is finished.",
 		"moved": "Pull requests moved many issues of this project.", "reminder": "You wanted to be reminded of this."},
 	"tr": {"assigned": "Bu iş sana atandı.", "mentioned": "Senden bahsedildi.", "commented": "Yeni bir yorum var.",
 		"status": "Durum değişti.", "due": "Son tarih yaklaşıyor.", "overdue": "Son tarih geçti.", "quiet": "Bunun üzerindeki agent'tan ses çıkmıyor.",
-		"asked":   "Bunun üzerindeki agent'ın bir sorusu var, cevabını bekliyor.",
-		"plan":    "Bunun üzerindeki agent'ın bir planı var, onayını bekliyor.",
-		"planned": "Bu, başka yeni işlerle birlikte sana atandı.", "children": "Bunun altındaki son açık iş de bitti.",
+		"asked":        "Bunun üzerindeki agent'ın bir sorusu var, cevabını bekliyor.",
+		"plan":         "Bunun üzerindeki agent'ın bir planı var, onayını bekliyor.",
+		"job_failed":   "Bir agent job'ı fail oldu veya süre limitine ulaştı.",
+		"ci_exhausted": "Otomatik pull request denemeleri bitti; issue karar bekliyor.",
+		"proposal":     "Bir agent yeni bir takım üyesi önerdi ve onay bekliyor.",
+		"brain_change": "Bir agent'ın brain değişikliği onay bekliyor.",
+		"planned":      "Bu, başka yeni işlerle birlikte sana atandı.", "children": "Bunun altındaki son açık iş de bitti.",
 		"moved": "Pull request'ler bu projede çok sayıda issue'nun durumunu değiştirdi.", "reminder": "Bunun sana hatırlatılmasını istemiştin."},
 }
 
@@ -477,6 +489,14 @@ func (e Event) mailReason(locale string) string {
 		if deref(e.OldValue) == kindPlan {
 			kind = "plan"
 		}
+	case "agent.job_failed":
+		kind = "job_failed"
+	case "agent.ci_exhausted":
+		kind = "ci_exhausted"
+	case "agent.proposal_created":
+		kind = "proposal"
+	case "agent.brain_pending":
+		kind = "brain_change"
 	case "issue.planned":
 		kind = "planned"
 	case "issue.review_needed":

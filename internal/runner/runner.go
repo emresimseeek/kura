@@ -299,14 +299,16 @@ func (r *Runner) Run(ctx context.Context) error {
 
 		r.refreshDiskUsed(false)
 		req := PollRequest{
-			Instance:      r.instance,
-			Version:       r.opts.Version,
-			Platform:      platformName(),
-			Programs:      r.programStatusesSnapshot(),
-			Running:       r.runningList(),
-			Free:          r.freeSlots(),
-			DiskUsedBytes: r.diskUsedBytes.Load(),
-			MemoryBytes:   memoryBytes(),
+			Instance:          r.instance,
+			Version:           r.opts.Version,
+			Platform:          platformName(),
+			Programs:          r.programStatusesSnapshot(),
+			Running:           r.runningList(),
+			Free:              r.freeSlots(),
+			DiskUsedBytes:     r.diskUsedBytes.Load(),
+			DiskLow:           r.isDiskLow(),
+			UnpushedWorktrees: r.unpushedWorktreesSnapshot(),
+			MemoryBytes:       memoryBytes(),
 		}
 		resp, err := r.client.Poll(callCtx, req)
 		callCancel()
@@ -845,14 +847,16 @@ func (r *Runner) shutdown(replaced bool) {
 	pollCtx, pollCancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer pollCancel()
 	_, _ = r.client.Poll(pollCtx, PollRequest{
-		Instance:      r.instance,
-		Version:       r.opts.Version,
-		Platform:      platformName(),
-		Programs:      r.programStatusesSnapshot(),
-		Running:       r.pendingEndRunningList(),
-		Free:          0,
-		DiskUsedBytes: r.diskUsedBytes.Load(),
-		MemoryBytes:   memoryBytes(),
+		Instance:          r.instance,
+		Version:           r.opts.Version,
+		Platform:          platformName(),
+		Programs:          r.programStatusesSnapshot(),
+		Running:           r.pendingEndRunningList(),
+		Free:              0,
+		DiskUsedBytes:     r.diskUsedBytes.Load(),
+		DiskLow:           r.isDiskLow(),
+		UnpushedWorktrees: r.unpushedWorktreesSnapshot(),
+		MemoryBytes:       memoryBytes(),
 	})
 }
 
@@ -890,18 +894,63 @@ func (r *Runner) pendingEndRunningList() []RunningJob {
 	return out
 }
 
+const maxUnpushedWorktrees = 50
+
+func (r *Runner) isDiskLow() bool {
+	freeBytes, err := diskFreeBytes(r.opts.Dir)
+	return err == nil && freeBytes > 0 && freeBytes < r.opts.MinDiskFreeBytes
+}
+
+func (r *Runner) unpushedWorktreesSnapshot() []UnpushedWorktree {
+	r.wtMu.Lock()
+	out := make([]UnpushedWorktree, 0, min(len(r.worktrees), maxUnpushedWorktrees))
+	for _, rec := range r.worktrees {
+		if rec.UnpushedReason == "" {
+			continue
+		}
+		out = append(out, UnpushedWorktree{
+			IssueKey: rec.IssueKey,
+			Reason:   rec.UnpushedReason,
+			Bytes:    max(0, rec.UnpushedBytes),
+		})
+	}
+	r.wtMu.Unlock()
+	sort.Slice(out, func(i, j int) bool {
+		return out[i].IssueKey < out[j].IssueKey
+	})
+	if len(out) > maxUnpushedWorktrees {
+		out = out[:maxUnpushedWorktrees]
+	}
+	return out
+}
+
 func (r *Runner) freeSlots() int {
 	r.mu.Lock()
 	paused := r.paused || r.shuttingDown || r.replaced
 	free := r.maxJobs - len(r.active)
 	r.mu.Unlock()
-	if paused || free <= 0 {
-		return 0
-	}
-	if freeBytes, err := diskFreeBytes(r.opts.Dir); err == nil && freeBytes > 0 && freeBytes < r.opts.MinDiskFreeBytes {
+	if paused || free <= 0 || r.isDiskLow() {
 		return 0
 	}
 	return free
+}
+
+// markProgramSignedOut clears cached signed_in immediately after a signed_out job end
+// so the next poll cannot heal the server with a stale pre-check value.
+func (r *Runner) markProgramSignedOut(name, detail string) {
+	if name == "" {
+		return
+	}
+	r.progMu.Lock()
+	st, ok := r.programStatuses[name]
+	if ok && st.SignedIn {
+		st.SignedIn = false
+		if detail != "" {
+			st.Detail = singleLine(detail, 200)
+		}
+		r.programStatuses[name] = st
+	}
+	r.progMu.Unlock()
 }
 
 func (r *Runner) programStatusesSnapshot() map[string]program.Status {
@@ -1281,15 +1330,26 @@ func (r *Runner) cleanupWorktrees(ctx context.Context, forceLimit bool) {
 			changed = true
 			continue
 		}
-		if reason != "" && reason != rec.UnpushedReason {
-			r.wtMu.Lock()
-			if cur, exists := r.worktrees[key]; exists {
-				cur.UnpushedReason = reason
-				r.worktrees[key] = cur
-				changed = true
+		if reason != "" {
+			var size int64
+			if wtPath, pathErr := r.repo.WorktreePath(key); pathErr == nil {
+				if sz, szErr := repo.DirSize(wtPath); szErr == nil && sz >= 0 {
+					size = sz
+				}
 			}
-			r.wtMu.Unlock()
-			r.log.Warn("keeping worktree with unsaved work", "issue", key, "reason", reason, "err", err)
+			if reason != rec.UnpushedReason || size != rec.UnpushedBytes {
+				r.wtMu.Lock()
+				if cur, exists := r.worktrees[key]; exists {
+					cur.UnpushedReason = reason
+					cur.UnpushedBytes = size
+					r.worktrees[key] = cur
+					changed = true
+				}
+				r.wtMu.Unlock()
+			}
+			if reason != rec.UnpushedReason {
+				r.log.Warn("keeping worktree with unsaved work", "issue", key, "reason", reason, "bytes", size, "err", err)
+			}
 		}
 	}
 
@@ -1329,15 +1389,26 @@ func (r *Runner) cleanupWorktrees(ctx context.Context, forceLimit bool) {
 				changed = true
 				continue
 			}
-			if reason != "" && reason != rec.UnpushedReason {
-				r.wtMu.Lock()
-				if cur, exists := r.worktrees[key]; exists {
-					cur.UnpushedReason = reason
-					r.worktrees[key] = cur
-					changed = true
+			if reason != "" {
+				var szBytes int64
+				if wtPath, pathErr := r.repo.WorktreePath(key); pathErr == nil {
+					if sz, szErr := repo.DirSize(wtPath); szErr == nil && sz >= 0 {
+						szBytes = sz
+					}
 				}
-				r.wtMu.Unlock()
-				r.log.Warn("keeping worktree with unsaved work", "issue", key, "reason", reason, "err", rmErr)
+				if reason != rec.UnpushedReason || szBytes != rec.UnpushedBytes {
+					r.wtMu.Lock()
+					if cur, exists := r.worktrees[key]; exists {
+						cur.UnpushedReason = reason
+						cur.UnpushedBytes = szBytes
+						r.worktrees[key] = cur
+						changed = true
+					}
+					r.wtMu.Unlock()
+				}
+				if reason != rec.UnpushedReason {
+					r.log.Warn("keeping worktree with unsaved work", "issue", key, "reason", reason, "bytes", szBytes, "err", rmErr)
+				}
 			}
 		}
 		if size >= limitBytes {
@@ -1370,10 +1441,11 @@ func (r *Runner) sleepJitter(ctx context.Context, d time.Duration) error {
 }
 
 func (r *Runner) scrubRunnerToken(s string) string {
-	if r.cfg.Token == "" {
-		return s
+	s = redactToken(s, r.cfg.Token)
+	if tok := os.Getenv("CLAUDE_CODE_OAUTH_TOKEN"); len(tok) >= 8 {
+		s = redactToken(s, tok)
 	}
-	return singleLine(redactToken(s, r.cfg.Token), 300)
+	return singleLine(s, 300)
 }
 
 func redactToken(s, token string) string {

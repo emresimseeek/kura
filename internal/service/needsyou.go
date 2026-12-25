@@ -15,6 +15,8 @@ type NeedsYou struct {
 	Items []Need `json:"items"`
 	// GitHub is not in the total, because it is about no issue of the caller.
 	GitHub []GitNeed `json:"github" doc:"Projects in which something that strangers wrote at GitHub waits for a look. Empty for API keys"`
+	// Agents is not in the total, because it covers runners, programs, proposals, and brain changes.
+	Agents []AgentNeed `json:"agents" doc:"Runner, program, proposal, and brain items waiting for the caller. Empty for API keys"`
 }
 
 // GitNeed is what strangers wrote at GitHub and nobody decided about.
@@ -27,20 +29,27 @@ type GitNeed struct {
 // Need is an issue that waits for the caller. It leaves the list when that is
 // settled, not when somebody has seen it.
 type Need struct {
-	Reason string `db:"reason" json:"reason" enum:"question,plan,approval,not_started,quiet,status"`
+	Reason string `db:"reason" json:"reason" enum:"question,plan,approval,waiting,failed,not_started,quiet,status"`
 	// Since is when it began to wait.
-	Since int64 `db:"since" json:"since"`
-	Issue Issue `db:"-" json:"issue"`
+	Since    int64  `db:"since" json:"since"`
+	Detail   string `db:"-" json:"detail,omitempty"`
+	NextStep string `db:"-" json:"next_step,omitempty"`
+	Issue    Issue  `db:"-" json:"issue"`
 	// Question is what to answer or to approve, with the reasons question and plan only.
 	Question *Question `db:"-" json:"question"`
 
 	IssueID string `db:"id" json:"-"`
 }
 
+const jobWaitingSQL = `EXISTS (SELECT 1 FROM agent_jobs jw WHERE jw.issue_id = i.id AND (jw.state = 'waiting' OR (jw.state = 'queued' AND jw.wait_cause IN ('signed_out', 'program_missing'))))`
+const jobFailedSQL = `EXISTS (SELECT 1 FROM agent_jobs jf WHERE jf.issue_id = i.id AND jf.state = 'failed' AND NOT EXISTS (SELECT 1 FROM agent_jobs jf2 WHERE jf2.issue_id = i.id AND jf2.id > jf.id))`
+
 // needReason is why an issue waits, null when it does not. An issue in a status
 // that waits for a person is not one whose agent has stopped: it did its part.
 const needReason = `CASE WHEN x.id IS NOT NULL THEN x.kind
 	WHEN i.agent_state = 'needs_approval' AND ag.owner_id = ? THEN 'approval'
+	WHEN ` + jobWaitingSQL + ` THEN 'waiting'
+	WHEN ` + jobFailedSQL + ` THEN 'failed'
 	WHEN st.waits_for_person THEN 'status'
 	WHEN i.agent_state IN ('not_started', 'quiet') THEN i.agent_state END`
 
@@ -58,6 +67,8 @@ const needsCaller = `(` + levelSQL + ` > 1 AND (i.assignee_id = ? OR i.reporter_
 // needSince is when an issue began to wait for its reason. It reads a part of a query
 // that is called needs.
 const needSince = `CASE WHEN asked_at IS NOT NULL THEN asked_at
+	WHEN reason = 'waiting' THEN COALESCE((SELECT MAX(COALESCE(jw.ended_at, jw.started_at, jw.created_at)) FROM agent_jobs jw WHERE jw.issue_id = needs.id AND (jw.state = 'waiting' OR (jw.state = 'queued' AND jw.wait_cause IN ('signed_out', 'program_missing')))), agent_state_at, created_at)
+	WHEN reason = 'failed' THEN COALESCE((SELECT MAX(COALESCE(jf.ended_at, jf.created_at)) FROM agent_jobs jf WHERE jf.issue_id = needs.id AND jf.state = 'failed' AND NOT EXISTS (SELECT 1 FROM agent_jobs jf2 WHERE jf2.issue_id = needs.id AND jf2.id > jf.id)), agent_state_at, created_at)
 	WHEN reason = 'status' THEN COALESCE((SELECT MAX(ev.created_at) FROM events ev WHERE ev.issue_id = needs.id AND ev.field = 'status_id'), created_at)
 	ELSE COALESCE(agent_state_at, created_at) END`
 
@@ -71,7 +82,7 @@ const needJoins = `JOIN projects p ON p.id = i.project_id JOIN statuses st ON st
 // of the reasons, the most urgent and the longest waiting first. docs/api.md,
 // "Workspaces", says which ones these are.
 func (s *Service) NeedsYou(ctx context.Context, a Actor, workspaceID string) (NeedsYou, error) {
-	out := NeedsYou{Items: []Need{}, GitHub: []GitNeed{}}
+	out := NeedsYou{Items: []Need{}, GitHub: []GitNeed{}, Agents: []AgentNeed{}}
 	q := s.DB.Q()
 	if _, err := s.workspaceRole(ctx, q, a, workspaceID, canRead); err != nil {
 		return out, err
@@ -82,6 +93,9 @@ func (s *Service) NeedsYou(ctx context.Context, a Actor, workspaceID string) (Ne
 	}
 	if a.Person() == nil {
 		if out.GitHub, err = gitNeeds(ctx, q, a, visible); err != nil {
+			return out, err
+		}
+		if out.Agents, err = agentNeeds(ctx, q, a, visible, "", s.clock().UnixMilli()); err != nil {
 			return out, err
 		}
 	}
@@ -98,7 +112,7 @@ func (s *Service) NeedsYou(ctx context.Context, a Actor, workspaceID string) (Ne
 		f.in("i.id", cand)
 	}
 	f.add("p.archived_at IS NULL AND i.resolved_at IS NULL AND i.archived_at IS NULL AND i.deleted_at IS NULL")
-	f.add("i.agent_state IS NOT NULL OR st.waits_for_person")
+	f.add("i.agent_state IS NOT NULL OR st.waits_for_person OR " + jobWaitingSQL + " OR " + jobFailedSQL)
 	f.add(needsCaller, a.UserID, a.UserID, a.UserID, a.UserID)
 	var all []Need
 	if err := q.Select(ctx, &all, `SELECT id, reason, `+needSince+` AS since
@@ -116,10 +130,18 @@ func (s *Service) NeedsYou(ctx context.Context, a Actor, workspaceID string) (Ne
 	}
 
 	ids := make([]string, len(all))
+	var jobIDs []string
 	for i, n := range all {
 		ids[i] = n.IssueID
+		if oneOf(n.Reason, "waiting", "failed") {
+			jobIDs = append(jobIDs, n.IssueID)
+		}
 	}
 	issues, err := s.visibleIssues(ctx, q, a, ids)
+	if err != nil {
+		return out, err
+	}
+	jobDetails, err := issueJobNeedDetails(ctx, q, jobIDs)
 	if err != nil {
 		return out, err
 	}
@@ -148,14 +170,18 @@ func (s *Service) NeedsYou(ctx context.Context, a Actor, workspaceID string) (Ne
 			out.Total--
 			continue
 		}
+		if jd, ok := jobDetails[n.IssueID]; ok && oneOf(n.Reason, "waiting", "failed") {
+			n.Detail = jd.Detail
+			n.NextStep = jd.NextStep
+		}
 		n.Issue = is
 		out.Items = append(out.Items, n)
 	}
 	return out, nil
 }
 
-// needsYouCandidates narrows the query using the partial issues_agent index and
-// waits_for_person statuses so neither database scans all open issues.
+// needsYouCandidates narrows the query using the partial issues_agent index,
+// waits_for_person statuses, and waiting/failed agent jobs so neither database scans all open issues.
 func needsYouCandidates(ctx context.Context, q *store.Q, visible []string) ([]string, error) {
 	if len(visible) == 0 {
 		return nil, nil
@@ -165,27 +191,32 @@ func needsYouCandidates(ctx context.Context, q *store.Q, visible []string) ([]st
 	if err := q.Select(ctx, &ids, `SELECT id FROM issues WHERE agent_state IS NOT NULL AND resolved_at IS NULL AND archived_at IS NULL AND deleted_at IS NULL`); err != nil {
 		return nil, err
 	}
+	var jobIssues []string
+	if err := q.SelectIn(ctx, &jobIssues, `SELECT DISTINCT j.issue_id FROM agent_jobs j
+		WHERE j.issue_id IS NOT NULL AND j.project_id IN (?) AND (
+			j.state = 'waiting'
+			OR (j.state = 'queued' AND j.wait_cause IN (?, ?))
+			OR (j.state = 'failed' AND NOT EXISTS (SELECT 1 FROM agent_jobs j2 WHERE j2.issue_id = j.issue_id AND j2.id > j.id))
+		)`, visible, waitCauseSignedOut, waitCauseProgramMissing); err != nil {
+		return nil, err
+	}
 	var waitStatuses []string
 	if err := q.SelectIn(ctx, &waitStatuses, `SELECT id FROM statuses WHERE project_id IN (?) AND waits_for_person`, visible); err != nil {
 		return nil, err
 	}
-	if len(waitStatuses) == 0 {
-		return ids, nil
-	}
 	var waiting []string
-	if err := q.SelectIn(ctx, &waiting, `SELECT id FROM issues WHERE project_id IN (?) AND status_id IN (?) AND resolved_at IS NULL AND archived_at IS NULL AND deleted_at IS NULL`, visible, waitStatuses); err != nil {
-		return nil, err
-	}
-	seen := make(map[string]bool, len(ids)+len(waiting))
-	out := make([]string, 0, len(ids)+len(waiting))
-	for _, id := range ids {
-		if !seen[id] {
-			seen[id], out = true, append(out, id)
+	if len(waitStatuses) > 0 {
+		if err := q.SelectIn(ctx, &waiting, `SELECT id FROM issues WHERE project_id IN (?) AND status_id IN (?) AND resolved_at IS NULL AND archived_at IS NULL AND deleted_at IS NULL`, visible, waitStatuses); err != nil {
+			return nil, err
 		}
 	}
-	for _, id := range waiting {
-		if !seen[id] {
-			seen[id], out = true, append(out, id)
+	seen := make(map[string]bool, len(ids)+len(jobIssues)+len(waiting))
+	out := make([]string, 0, len(ids)+len(jobIssues)+len(waiting))
+	for _, group := range [][]string{ids, jobIssues, waiting} {
+		for _, id := range group {
+			if !seen[id] {
+				seen[id], out = true, append(out, id)
+			}
 		}
 	}
 	return out, nil

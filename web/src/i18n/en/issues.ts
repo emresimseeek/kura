@@ -193,6 +193,8 @@ export const issues = {
   "needs.question": "{name} asks",
   "needs.plan": "{name} handed in a plan",
   "needs.approval": "{name} waits for approval",
+  "needs.waiting": "{name} waits for a person",
+  "needs.failed": "{name} failed",
   "needs.not_started": "{name} did not start",
   "needs.quiet": "{name} was last heard of {when}",
   "needs.open": "Open",

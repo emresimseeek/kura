@@ -1105,23 +1105,28 @@ func (s *Service) wakeAgentForPRIssue(ctx context.Context, q *store.Q, p Project
 			reasonLabel = "Merge conflict with the default branch"
 		}
 		detail := cutRunes(fmt.Sprintf("%s after %d/%d automatic attempts; waiting for a person", reasonLabel, attempts, p.AgentsCIAttempts), 300)
+		var ciJobID string
 		if len(open) > 0 {
+			ciJobID = open[0].ID
 			if err := s.endJobRow(ctx, q, systemActor, open[0], jobWaiting, detail, false); err != nil {
 				return err
 			}
 		} else {
-			jobID := store.NewID()
+			ciJobID = store.NewID()
 			if err := q.Insert(ctx, "agent_jobs", "id, agent_id, issue_id, project_id, runner_id, program, reason, state, attempt, detail, repo_id, branch, pr_number, head_sha, created_at",
-				jobID, agentID, is.ID, p.ID, setup.RunnerID, setup.Program, kind, jobWaiting, 0, detail, repoID, branch, prNumber, headSHA, now); err != nil {
+				ciJobID, agentID, is.ID, p.ID, setup.RunnerID, setup.Program, kind, jobWaiting, 0, detail, repoID, branch, prNumber, headSHA, now); err != nil {
 				return err
 			}
 			if err := q.Exec(ctx, `UPDATE agent_pr_events SET job_id = ? WHERE repo_id = ? AND pr_number = ? AND head_sha = ? AND kind = 'limit' AND event_key = ?`,
-				jobID, repoID, prNumber, headSHA, limitKey); err != nil {
+				ciJobID, repoID, prNumber, headSHA, limitKey); err != nil {
 				return err
 			}
-			if err := s.publishJob(ctx, q, jobID, is.ID, p.ID, "job.changed", nil); err != nil {
+			if err := s.publishJob(ctx, q, ciJobID, is.ID, p.ID, "job.changed", nil); err != nil {
 				return err
 			}
+		}
+		if err := s.record(ctx, q, systemActor, issueEvent(p, is.ID, "agent.ci_exhausted").changed("", &kind, &ciJobID)); err != nil {
+			return err
 		}
 		if deref(is.AgentState) != agentWaiting {
 			if err := q.Exec(ctx, `UPDATE issues SET agent_state = ?, agent_state_at = ?, updated_at = ? WHERE id = ?`, agentWaiting, now, now, is.ID); err != nil {

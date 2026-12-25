@@ -527,7 +527,7 @@ type NotificationQuery struct {
 // notificationEvents tells the events behind each kind of notification, as
 // notify sorts them.
 var notificationEvents = map[string]string{
-	"assigned":  "e.field = 'assignee_id' OR e.kind IN ('agent.approval_needed', 'agent.quiet', 'agent.asked', 'issue.planned', 'issue.review_needed')",
+	"assigned":  "e.field = 'assignee_id' OR e.kind IN ('agent.approval_needed', 'agent.quiet', 'agent.asked', 'agent.job_failed', 'agent.ci_exhausted', 'agent.proposal_created', 'agent.brain_pending', 'issue.planned', 'issue.review_needed')",
 	"mentioned": "e.kind = 'mentioned'",
 	"commented": "e.kind = 'comment.created'",
 	"status":    "e.field = 'status_id' OR e.kind IN ('issue.children_done', 'repository.moved')",
@@ -541,19 +541,19 @@ const (
 		LEFT JOIN issues i ON i.id = e.issue_id
 		LEFT JOIN pages pg ON pg.id = e.page_id
 		LEFT JOIN spaces sp ON sp.id = pg.space_id
-		LEFT JOIN projects p ON p.id = CASE WHEN e.kind = 'repository.moved' THEN e.project_id ELSE COALESCE(i.project_id, sp.project_id) END
+		LEFT JOIN projects p ON p.id = CASE WHEN e.kind IN ('repository.moved', 'agent.proposal_created') THEN e.project_id ELSE COALESCE(i.project_id, sp.project_id) END
 		LEFT JOIN project_members pm ON pm.project_id = p.id AND pm.user_id = wm.user_id
 		LEFT JOIN users u ON u.id = e.actor_id`
 
 	// notificationSubject names the issue or page, or the project when it is about that.
 	notificationSubject = `COALESCE(i.title, pg.title, p.name) AS title,
-		COALESCE(p.key || '-' || i.number, CASE WHEN e.kind = 'repository.moved' THEN p.key END, '') AS subject_key`
+		COALESCE(p.key || '-' || i.number, CASE WHEN e.kind IN ('repository.moved', 'agent.proposal_created') THEN p.key END, '') AS subject_key`
 
 	// subjectVisible is true for an issue or page that the receiver can read.
 	subjectVisible = "(i.id IS NOT NULL AND " + levelSQL + " > 0) OR (pg.id IS NOT NULL AND (" + pageVisible + ") AND (" + draftVisible + "))"
 
 	// notificationVisible is true for what the receiver can read.
-	notificationVisible = subjectVisible + " OR (e.kind = 'repository.moved' AND " + levelSQL + " > 0)"
+	notificationVisible = subjectVisible + " OR (e.kind IN ('repository.moved', 'agent.proposal_created') AND " + levelSQL + " > 0)"
 )
 
 // sharedLevelSQL matches levelSQL when there is no project (such as a shared wiki page).
@@ -609,20 +609,25 @@ func (s *Service) Notifications(ctx context.Context, a Actor, in NotificationQue
 		LEFT JOIN issues i ON i.id = e.issue_id
 		LEFT JOIN pages pg ON pg.id = e.page_id
 		LEFT JOIN spaces sp ON sp.id = pg.space_id
-		LEFT JOIN plvl ON plvl.id = CASE WHEN e.kind = 'repository.moved' THEN e.project_id ELSE COALESCE(i.project_id, sp.project_id) END
+		LEFT JOIN plvl ON plvl.id = CASE WHEN e.kind IN ('repository.moved', 'agent.proposal_created') THEN e.project_id ELSE COALESCE(i.project_id, sp.project_id) END
 		WHERE ` + cf.String() + ` AND (
 			(i.id IS NOT NULL AND plvl.l > 0)
 			OR (pg.id IS NOT NULL AND COALESCE(plvl.l, wlvl.l) >= CASE WHEN pg.state = 'draft' THEN 2 ELSE 1 END AND (pg.state = 'published' OR COALESCE(plvl.l, wlvl.l) >= 2))
-			OR (e.kind = 'repository.moved' AND plvl.l > 0)
+			OR (e.kind IN ('repository.moved', 'agent.proposal_created') AND plvl.l > 0)
 		)`
 	if err := q.Get(ctx, &out.Unread, countSQL, append([]any{a.UserID, a.UserID}, cf.args...)...); err != nil {
 		return out, err
 	}
-	// Only for administrators in a browser, like the state of the installation.
-	notices := a.admin() == nil && in.WorkspaceID == ""
+	// Installation notices are for administrators; personal runner notices are for every human in a browser.
+	isAdmin := a.admin() == nil
+	notices := a.Person() == nil && in.WorkspaceID == ""
 	if notices {
 		var n int
-		if err := q.Get(ctx, &n, `SELECT COUNT(*) FROM system_notices WHERE read_at IS NULL AND user_id = ?`, a.UserID); err != nil {
+		query := `SELECT COUNT(*) FROM system_notices WHERE read_at IS NULL AND user_id = ?`
+		if !isAdmin {
+			query += ` AND kind LIKE 'runner.%'`
+		}
+		if err := q.Get(ctx, &n, query, a.UserID); err != nil {
 			return out, err
 		}
 		out.Unread += n
@@ -693,7 +698,7 @@ func (s *Service) Notifications(ctx context.Context, a Actor, in NotificationQue
 	}
 	found := len(out.Items)
 	if notices {
-		about, err := systemNotices(ctx, q, a.UserID, look)
+		about, err := systemNotices(ctx, q, a.UserID, isAdmin, look)
 		if err != nil {
 			return out, err
 		}
@@ -726,6 +731,11 @@ var noticeTitles = map[string]string{
 	noticeGitPaused:    "The GitHub app is paused",
 
 	noticeVersionSecurity: "A new version repairs a security fault",
+	noticeRunnerSignedOut: "A program on a runner is signed out",
+	noticeRunnerAway:      "A runner has not been seen for 15 minutes",
+	noticeRunnerDiskLow:   "Disk space is low on a runner",
+	noticeRunnerUnpushed:  "Work on a runner has not been pushed",
+	noticeBrainPending:    "A brain change waits for approval",
 }
 
 func (n SystemNotice) notification() Notification {
@@ -733,9 +743,12 @@ func (n SystemNotice) notification() Notification {
 		ReadAt: n.ReadAt, CreatedAt: n.CreatedAt, Details: n.Details}
 }
 
-func systemNotices(ctx context.Context, q *store.Q, userID string, in NotificationQuery) ([]Notification, error) {
+func systemNotices(ctx context.Context, q *store.Q, userID string, includeInstall bool, in NotificationQuery) ([]Notification, error) {
 	var f filter
 	f.add("user_id = ?", userID)
+	if !includeInstall {
+		f.add("kind LIKE 'runner.%'")
+	}
 	if in.Unread {
 		f.add("read_at IS NULL")
 	}

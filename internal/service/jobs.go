@@ -117,13 +117,13 @@ func (s *Service) MarkIdleAgents(ctx context.Context) error {
 	var ids []string
 	before := ago(agentPatience)
 	if err := s.DB.Q().Select(ctx, &ids, `SELECT id FROM issues WHERE agent_state = 'queued' AND agent_state_at <= ?
-		AND NOT EXISTS (SELECT 1 FROM agent_jobs j WHERE j.issue_id = issues.id AND j.state = 'queued')`, before); err != nil {
+		AND NOT EXISTS (SELECT 1 FROM agent_jobs j WHERE j.issue_id = issues.id AND j.state IN ('queued', 'waiting', 'running'))`, before); err != nil {
 		return err
 	}
 	for _, id := range ids {
 		err := s.DB.Tx(ctx, func(q *store.Q) error {
 			n, err := q.ExecN(ctx, `UPDATE issues SET agent_state = 'not_started', agent_state_at = ? WHERE id = ? AND agent_state = 'queued' AND agent_state_at <= ?
-				AND NOT EXISTS (SELECT 1 FROM agent_jobs j WHERE j.issue_id = issues.id AND j.state = 'queued')`,
+				AND NOT EXISTS (SELECT 1 FROM agent_jobs j WHERE j.issue_id = issues.id AND j.state IN ('queued', 'waiting', 'running'))`,
 				store.Now(), id, before)
 			if err != nil || n == 0 {
 				return err

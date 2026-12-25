@@ -59,10 +59,34 @@ func setEpics(ctx context.Context, q *store.Q, issues []Issue) error {
 // cannot give it.
 func setWork(ctx context.Context, q *store.Q, a Actor, issues []Issue) error {
 	at := map[string]int{}
-	var ids []string
+	var openIDs, ids []string
+	seen := map[string]bool{}
 	for i, is := range issues {
-		if is.ResolvedAt == nil && is.ArchivedAt == nil && is.DeletedAt == nil && (is.AgentState != nil || is.StatusWaits) {
-			at[is.ID], ids = i, append(ids, is.ID)
+		if is.ResolvedAt == nil && is.ArchivedAt == nil && is.DeletedAt == nil {
+			at[is.ID] = i
+			openIDs = append(openIDs, is.ID)
+			if is.AgentState != nil || is.StatusWaits {
+				seen[is.ID] = true
+				ids = append(ids, is.ID)
+			}
+		}
+	}
+	if len(openIDs) == 0 {
+		return nil
+	}
+	var jobIssues []string
+	if err := q.SelectIn(ctx, &jobIssues, `SELECT DISTINCT j.issue_id FROM agent_jobs j
+		WHERE j.issue_id IN (?) AND (
+			j.state = 'waiting'
+			OR (j.state = 'queued' AND j.wait_cause IN (?, ?))
+			OR (j.state = 'failed' AND NOT EXISTS (SELECT 1 FROM agent_jobs j2 WHERE j2.issue_id = j.issue_id AND j2.id > j.id))
+		)`, openIDs, waitCauseSignedOut, waitCauseProgramMissing); err != nil {
+		return err
+	}
+	for _, id := range jobIssues {
+		if !seen[id] {
+			seen[id] = true
+			ids = append(ids, id)
 		}
 	}
 	if len(ids) == 0 {

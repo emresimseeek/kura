@@ -415,3 +415,23 @@ ALTER TABLE projects ADD COLUMN agents_found TEXT NOT NULL DEFAULT 'backlog' CHE
 ALTER TABLE agent_jobs ADD COLUMN issues_created BIGINT NOT NULL DEFAULT 0 CHECK (issues_created >= 0);
 ALTER TABLE issues ADD COLUMN created_by_job_id TEXT REFERENCES agent_jobs (id) ON DELETE SET NULL;
 CREATE INDEX issues_created_by_job ON issues (created_by_job_id) WHERE created_by_job_id IS NOT NULL;
+
+-- Runner program state, disk/unpushed reporting, and offline notices (KUR-139).
+ALTER TABLE runners ADD COLUMN disk_low BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE runners ADD COLUMN unpushed_worktrees TEXT NOT NULL DEFAULT '[]';
+ALTER TABLE runners ADD COLUMN missing_notified_at BIGINT;
+
+CREATE TABLE runner_program_states (
+  runner_id TEXT NOT NULL REFERENCES runners (id) ON DELETE CASCADE,
+  program TEXT NOT NULL CHECK (program IN ('claude code', 'codex', 'antigravity', 'opencode')),
+  signed_out BOOLEAN NOT NULL DEFAULT FALSE,
+  signed_out_at BIGINT,
+  signed_out_notified_at BIGINT,
+  signed_out_hits BIGINT NOT NULL DEFAULT 0 CHECK (signed_out_hits >= 0),
+  signed_out_until BIGINT,
+  limit_until BIGINT,
+  limit_hits BIGINT NOT NULL DEFAULT 0 CHECK (limit_hits >= 0),
+  limit_detail TEXT NOT NULL DEFAULT '',
+  updated_at BIGINT NOT NULL,
+  PRIMARY KEY (runner_id, program)
+);
