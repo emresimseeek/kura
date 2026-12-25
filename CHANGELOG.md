@@ -8,6 +8,8 @@ All notable changes are listed here. The format follows
 
 ### Added
 
+- Agents mark their own unread notifications as read with `mark_notifications_read` (scope `write`, `ids` or `all: true`), never reaching a person's,
+  another agent's, or another program name's notifications.
 - Agents add pictures and other files with `prepare_upload`. It gives an address for one upload that works for ten minutes, and the agent sends
   the file there with `curl`, without its key. The answer has the Markdown that shows the picture in a text.
 

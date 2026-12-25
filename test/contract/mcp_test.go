@@ -341,6 +341,7 @@ func (w *world) everyTool(t *testing.T, way string) {
 	w.callers[wsAdmin].must(t, "PATCH", issuePath(two), obj{"assignee_id": boss.id})
 	news := objects(m.use(t, "list_notifications", obj{"kind": "assigned"})["notifications"])
 	same(t, "newest notification", str(news[0], "key"), two["key"])
+	m.refused(t, "session_required", "mark_notifications_read", obj{"all": true})
 	same(t, "standards", m.use(t, "get_project_standards", obj{"project": key})["enabled"], false)
 	activity := objects(m.use(t, "list_task_activity", obj{"task_id": ref})["activity"])
 	same(t, "oldest activity", []any{activity[len(activity)-1]["kind"], activity[len(activity)-1]["via"]}, []any{"issue.created", "mcp"})
@@ -564,5 +565,79 @@ func TestListsSayWhenCut(t *testing.T) {
 				t.Error("list_task_activity did not report cut")
 			}
 		})
+	}
+}
+
+func TestMarkNotificationsRead(t *testing.T) {
+	t.Parallel()
+	w := getWorld(t)
+	p := w.newProject(t, nil)
+	agentOne := str(w.admin.object(t, "POST", "/workspaces/"+w.ws+"/agents", obj{"name": "Bot One " + letters(4)}, "Member"), "user", "id")
+	agentTwo := str(w.admin.object(t, "POST", "/workspaces/"+w.ws+"/agents", obj{"name": "Bot Two " + letters(4)}, "Member"), "user", "id")
+	oneWrite := w.admin.key(t, "bot1-write", obj{"user_id": agentOne, "scopes": []string{"read", "write"}})
+	oneRead := w.admin.key(t, "bot1-read", obj{"user_id": agentOne, "scopes": []string{"read"}})
+	twoWrite := w.admin.key(t, "bot2-write", obj{"user_id": agentTwo, "scopes": []string{"read", "write"}})
+
+	// Notify bot1 (via two tasks), bot2, and admin.
+	t1 := w.admin.issue(t, p, obj{"assignee_id": agentOne})
+	t2 := w.admin.issue(t, p, obj{"assignee_id": agentOne})
+	w.admin.issue(t, p, obj{"assignee_id": agentTwo})
+	w.callers[member].issue(t, p, obj{"assignee_id": w.admin.id})
+	_ = t1
+	_ = t2
+	otherID := str(objects(twoWrite.object(t, "GET", "/me/notifications", nil, "")["items"])[0], "id")
+	adminID := str(objects(w.admin.object(t, "GET", "/me/notifications", nil, "")["items"])[0], "id")
+
+	for way := range ways {
+		t.Run(way, func(t *testing.T) {
+			readM := oneRead.tools(t, way)
+			readM.refused(t, "forbidden", "mark_notifications_read", obj{"all": true})
+			w.callers[hereKey].tools(t, way).refused(t, "session_required", "mark_notifications_read", obj{"all": true})
+			m := oneWrite.tools(t, way)
+			m.refused(t, "invalid", "mark_notifications_read", obj{})
+			m.refused(t, "invalid", "mark_notifications_read", obj{"all": true, "ids": []string{"x"}})
+
+			// Program isolation with one shared key: claude-code and codex get separate accounts.
+			claude := oneWrite.toolsOf(t, way, "claude-code")
+			codex := oneWrite.toolsOf(t, way, "codex-mcp-client")
+			claudeID := str(claude.use(t, "whoami", nil), "id")
+			codexID := str(codex.use(t, "whoami", nil), "id")
+			if claudeID != codexID {
+				w.admin.issue(t, p, obj{"assignee_id": claudeID})
+				w.admin.issue(t, p, obj{"assignee_id": codexID})
+				codexNews := objects(codex.use(t, "list_notifications", obj{"unread": true})["notifications"])
+				if len(codexNews) > 0 {
+					codexNoteID := str(codexNews[0], "id")
+					claude.use(t, "mark_notifications_read", obj{"ids": []string{codexNoteID}})
+					same(t, "codex notification still unread", num(codex.use(t, "list_notifications", obj{"unread": true}), "unread"), len(codexNews))
+				}
+			}
+
+			// Passing other agent's and admin's IDs leaves them untouched.
+			m.use(t, "mark_notifications_read", obj{"ids": []string{otherID, adminID}})
+			if num(twoWrite.object(t, "GET", "/me/notifications", nil, ""), "unread") == 0 {
+				t.Error("agent marked another agent's notification read")
+			}
+			if num(w.admin.object(t, "GET", "/me/notifications", nil, ""), "unread") == 0 {
+				t.Error("agent marked a person's notification read")
+			}
+		})
+	}
+	// Mark bot1's own notifications read by ID then all.
+	m := oneWrite.tools(t, "http")
+	inbox := m.use(t, "list_notifications", obj{"unread": true})
+	items := objects(inbox["notifications"])
+	if len(items) < 2 {
+		t.Fatalf("expected at least 2 notifications for bot1, got %d", len(items))
+	}
+	m.use(t, "mark_notifications_read", obj{"ids": []string{str(items[0], "id")}})
+	same(t, "unread after reading one", num(m.use(t, "list_notifications", obj{"unread": true}), "unread"), len(items)-1)
+	m.use(t, "mark_notifications_read", obj{"all": true})
+	same(t, "unread after reading all", num(m.use(t, "list_notifications", obj{"unread": true}), "unread"), 0)
+	if num(twoWrite.object(t, "GET", "/me/notifications", nil, ""), "unread") == 0 {
+		t.Error("all: true marked another agent's notification read")
+	}
+	if num(w.admin.object(t, "GET", "/me/notifications", nil, ""), "unread") == 0 {
+		t.Error("all: true marked a person's notification read")
 	}
 }

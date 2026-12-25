@@ -138,6 +138,7 @@ var extra = map[string]map[string]any{
 	"update_tasks": {"priority": "high"}, "update_label": {"color": "red"}, "update_sprint": {"goal": "Changed"}, "save_release": {"name": "2.0"},
 	"save_filter": {"project": "NOVA", "name": "Mine"}, "save_page_template": {"project": "NOVA", "name": "Meeting"},
 	"watch": {"task_id": "NOVA-1"}, "restore_item": {"task_id": "NOVA-1"}, "prepare_upload": {"task_id": "NOVA-1"},
+	"mark_notifications_read": {"all": true},
 }
 
 func (w *world) argsFor(tool *sdk.Tool) map[string]any {
@@ -191,8 +192,8 @@ func TestEveryTool(t *testing.T) {
 		// With every right, each tool does its work. What deletes comes last.
 		slices.SortStableFunc(all, func(a, b *sdk.Tool) int { return last(a.Name) - last(b.Name) })
 		for _, tool := range all {
-			if tool.Name == "ask_question" {
-				continue // For agents only, see TestAskQuestion.
+			if tool.Name == "ask_question" || tool.Name == "mark_notifications_read" {
+				continue // For agents only, see TestAskQuestion and TestMarkNotificationsReadThroughTools.
 			}
 			if text, ok := full.call(tool.Name, w.argsFor(tool)); !ok {
 				t.Errorf("%s says %s", tool.Name, text)
@@ -214,7 +215,7 @@ func (w *world) refuses(t *testing.T, tool *sdk.Tool, read, limited client) {
 			t.Errorf("a read key: %s says %s", tool.Name, text)
 		}
 	}
-	if len(args) > 0 && tool.Name != "search" && !strings.HasSuffix(tool.Name, "_label") && tool.Name != "create_project" {
+	if len(args) > 0 && tool.Name != "search" && tool.Name != "mark_notifications_read" && !strings.HasSuffix(tool.Name, "_label") && tool.Name != "create_project" {
 		text, ok := limited.call(tool.Name, args)
 		// A change of several tasks says for each what is wrong with it.
 		if ok && tool.Name != "update_tasks" || !strings.Contains(text, "not_found") && !strings.Contains(text, "There is no project") && !strings.Contains(text, "No sprint has this ID") {

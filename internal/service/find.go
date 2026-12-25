@@ -706,10 +706,30 @@ func (s *Service) inboxChanged(userID string) {
 
 // changeNotifications runs a statement on some or all of the caller's
 // notifications, notices and reminders that have come, and tells their other windows. The statement has
-// %s for the table.
-func (s *Service) changeNotifications(ctx context.Context, a Actor, statement string, f filter, ids []string, all bool) error {
-	if err := a.Person(); err != nil {
-		return err
+// %s for the table. When agentOK is true, an agent key may change only its own visible notifications.
+func (s *Service) changeNotifications(ctx context.Context, a Actor, statement string, f filter, ids []string, all, agentOK bool) error {
+	if a.UserID == "" {
+		return errSignIn
+	}
+	tables := []string{"notifications", "system_notices", "reminders"}
+	switch {
+	case !agentOK, a.KeyID == "":
+		if err := a.Person(); err != nil {
+			return err
+		}
+	case a.Kind != "agent":
+		// A person's API key never changes a person's inbox.
+		if !a.allows(ScopeWrite) {
+			return errForbidden
+		}
+		return errSession
+	default:
+		if err := a.mayKeep(); err != nil {
+			return err
+		}
+		// Agents reach only their own visible notifications, never notices, reminders,
+		// or those of another program name below the same agent.
+		tables = []string{"notifications"}
 	}
 	if len(ids) > 1000 {
 		return invalid("Too many notifications at once")
@@ -718,8 +738,17 @@ func (s *Service) changeNotifications(ctx context.Context, a Actor, statement st
 		f.in("id", ids)
 	}
 	f.add("user_id = ?", a.UserID)
+	if a.KeyID != "" {
+		var vis filter
+		vis.add("n.user_id = ?", a.UserID)
+		vis.add(notificationVisible)
+		if a.limited() {
+			vis.in("p.id", a.Projects)
+		}
+		f.add("id IN (SELECT n.id "+notificationJoins+" WHERE "+vis.String()+")", vis.args...)
+	}
 	return s.DB.Tx(ctx, func(q *store.Q) error {
-		for _, table := range []string{"notifications", "system_notices", "reminders"} {
+		for _, table := range tables {
 			where := f.String()
 			if table == "reminders" {
 				// Those still to come are not in the inbox.
@@ -734,7 +763,8 @@ func (s *Service) changeNotifications(ctx context.Context, a Actor, statement st
 	})
 }
 
-// MarkNotifications marks notifications as read, or as unread.
+// MarkNotifications marks notifications as read, or as unread. An agent key may do this
+// for its own visible notifications only.
 func (s *Service) MarkNotifications(ctx context.Context, a Actor, ids []string, all, read bool) error {
 	var f filter
 	statement := "UPDATE %s SET read_at = NULL"
@@ -743,7 +773,7 @@ func (s *Service) MarkNotifications(ctx context.Context, a Actor, ids []string, 
 		statement = "UPDATE %s SET read_at = COALESCE(read_at, ?)"
 		f.args = []any{store.Now()}
 	}
-	return s.changeNotifications(ctx, a, statement, f, ids, all)
+	return s.changeNotifications(ctx, a, statement, f, ids, all, true)
 }
 
 // DeleteNotifications removes the given notifications, those already read, or
@@ -753,7 +783,7 @@ func (s *Service) DeleteNotifications(ctx context.Context, a Actor, ids []string
 	if read {
 		f.add("read_at IS NOT NULL")
 	}
-	return s.changeNotifications(ctx, a, "DELETE FROM %s", f, ids, all || read)
+	return s.changeNotifications(ctx, a, "DELETE FROM %s", f, ids, all || read, false)
 }
 
 // Trash

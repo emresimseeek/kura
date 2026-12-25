@@ -134,3 +134,89 @@ func TestListPaginationEdges(t *testing.T) {
 		}
 	})
 }
+
+func TestAgentMarksNotificationsRead(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		other := must(e.CreateProject(ctx, e.owner, e.ws.ID, ProjectInput{Name: ptr("Other"), Key: ptr("OTH")}))(t)
+		botA := must(e.CreateAgent(ctx, e.owner, e.ws.ID, "Bot A"))(t).User
+		botB := must(e.CreateAgent(ctx, e.owner, e.ws.ID, "Bot B"))(t).User
+
+		tokenA, _ := e.newKey(botA.ID, ScopeRead, ScopeWrite)
+		readOnlyToken, _ := e.newKey(botA.ID, ScopeRead)
+		_, limitedToken, err := e.CreateAPIKey(ctx, e.owner, APIKeyInput{UserID: botA.ID, Name: "Limited", Scopes: []string{ScopeRead, ScopeWrite}, ProjectIDs: []string{e.p.ID}})
+		e.ok(err)
+		_, ownerWriteToken, err := e.CreateAPIKey(ctx, e.owner, APIKeyInput{Name: "OwnerWrite", Scopes: []string{ScopeRead, ScopeWrite}})
+		e.ok(err)
+		_, ownerReadToken, err := e.CreateAPIKey(ctx, e.owner, APIKeyInput{Name: "OwnerRead", Scopes: []string{ScopeRead}})
+		e.ok(err)
+
+		actorA := e.as(tokenA, "claude-code")
+		actorACodex := e.as(tokenA, "codex-mcp-client")
+		actorARead := must(e.KeyActor(ctx, readOnlyToken, "mcp", ""))(t)
+		actorALimited := must(e.KeyActor(ctx, limitedToken, "mcp", ""))(t)
+		actorALimited.UserID = actorA.UserID
+		actorALimited.Kind = actorA.Kind
+		actorOwnerWrite := must(e.KeyActor(ctx, ownerWriteToken, "mcp", ""))(t)
+		actorOwnerRead := must(e.KeyActor(ctx, ownerReadToken, "mcp", ""))(t)
+
+		// Create notifications for botA (claude-code), botA's codex name, botA hidden project, botB, and owner.
+		e.issue("A1", IssueInput{AssigneeID: &actorA.UserID})
+		e.issue("A2", IssueInput{AssigneeID: &actorA.UserID})
+		e.issue("ACodex", IssueInput{AssigneeID: &actorACodex.UserID})
+		e.issue("B1", IssueInput{AssigneeID: &botB.ID})
+		must(e.CreateIssue(ctx, e.owner, other.ID, IssueInput{Title: ptr("Hidden"), AssigneeID: &actorA.UserID}))(t)
+		peer := e.join("Peer One", "member")
+		must(e.CreateIssue(ctx, peer, e.p.ID, IssueInput{Title: ptr("ForOwner"), AssigneeID: &e.owner.UserID}))(t)
+		e.ok(e.DB.Tx(ctx, func(q *store.Q) error {
+			return e.addNotice(ctx, q, e.owner.UserID, noticeBackupFailed, map[string]any{"name": "nightly"})
+		}))
+
+		aNews := must(e.Notifications(ctx, actorA, NotificationQuery{Unread: true}))(t)
+		codexNews := must(e.Notifications(ctx, actorACodex, NotificationQuery{Unread: true}))(t)
+		bNews := must(e.Notifications(ctx, Actor{UserID: botB.ID, Kind: "agent", Via: "web"}, NotificationQuery{Unread: true}))(t)
+		ownerNews := must(e.Notifications(ctx, e.owner, NotificationQuery{Unread: true}))(t)
+		var hiddenID string
+		for _, n := range aNews.Items {
+			if n.Title == "Hidden" {
+				hiddenID = n.ID
+			}
+		}
+		if hiddenID == "" || len(codexNews.Items) != 1 || len(bNews.Items) != 1 || len(ownerNews.Items) < 1 {
+			t.Fatalf("unexpected fixture counts: a=%d codex=%d b=%d owner=%d", len(aNews.Items), len(codexNews.Items), len(bNews.Items), len(ownerNews.Items))
+		}
+
+		// Refusals for wrong scopes and callers.
+		e.refused(e.MarkNotifications(ctx, actorARead, nil, true, true), "forbidden")
+		e.refused(e.MarkNotifications(ctx, actorOwnerRead, nil, true, true), "forbidden")
+		e.refused(e.MarkNotifications(ctx, actorOwnerWrite, nil, true, true), "session_required")
+		e.refused(e.DeleteNotifications(ctx, actorA, nil, false, true), "session_required")
+		paused := actorA
+		paused.paused = true
+		e.refused(e.MarkNotifications(ctx, paused, nil, true, true), "agent_paused")
+
+		// Limited key cannot mark hidden project's notification read (by id or all).
+		e.ok(e.MarkNotifications(ctx, actorALimited, []string{hiddenID}, false, true))
+		e.ok(e.MarkNotifications(ctx, actorALimited, nil, true, true))
+		stillUnread := must(e.Notifications(ctx, actorA, NotificationQuery{Unread: true}))(t)
+		if stillUnread.Unread != 1 || stillUnread.Items[0].ID != hiddenID {
+			t.Fatalf("limited key marked hidden notification read: %+v", stillUnread)
+		}
+
+		// Passing foreign IDs (codex sibling name, botB, owner) leaves all of them unread.
+		e.ok(e.MarkNotifications(ctx, actorA, []string{codexNews.Items[0].ID, bNews.Items[0].ID, ownerNews.Items[0].ID}, false, true))
+		e.ok(e.MarkNotifications(ctx, actorA, nil, true, true))
+		if n := must(e.Notifications(ctx, actorACodex, NotificationQuery{Unread: true}))(t).Unread; n != 1 {
+			t.Fatalf("codex sibling unread=%d, want 1", n)
+		}
+		if n := must(e.Notifications(ctx, Actor{UserID: botB.ID, Kind: "agent", Via: "web"}, NotificationQuery{Unread: true}))(t).Unread; n != 1 {
+			t.Fatalf("botB unread=%d, want 1", n)
+		}
+		if n := must(e.Notifications(ctx, e.owner, NotificationQuery{Unread: true}))(t).Unread; n != ownerNews.Unread {
+			t.Fatalf("owner unread=%d, want %d", n, ownerNews.Unread)
+		}
+		if n := must(e.Notifications(ctx, actorA, NotificationQuery{Unread: true}))(t).Unread; n != 0 {
+			t.Fatalf("botA unread=%d, want 0", n)
+		}
+	})
+}

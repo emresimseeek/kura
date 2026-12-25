@@ -2,9 +2,12 @@ package mcp
 
 import (
 	"fmt"
+	"net/http"
 	"slices"
 	"strings"
 	"testing"
+
+	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/emresimseeek/kura/internal/service"
 )
@@ -168,4 +171,71 @@ func TestListsSayWhenCut(t *testing.T) {
 		must(w.CreateIssue(ctx, w.owner, w.p.ID, service.IssueInput{Title: ptr("rel 200"), ReleaseIDs: &[]string{rel.ID}}))(t)
 		use("get_release", map[string]any{"project": "NOVA", "release": "3.0"}, true, `"total":201`, "list_tasks", "offset 200")
 	})
+}
+
+func TestMarkNotificationsReadThroughTools(t *testing.T) {
+	each(t, func(t *testing.T, w *world) {
+		ctx := t.Context()
+		bot := must(w.CreateAgent(ctx, w.owner, w.ws, "Helper"))(t).User
+		readBot := connect(t, w.Service, w.owner, service.APIKeyInput{UserID: bot.ID, Scopes: []string{"read"}})
+		writeBot := connect(t, w.Service, w.owner, service.APIKeyInput{UserID: bot.ID, Scopes: []string{"read", "write"}})
+		personKey := connect(t, w.Service, w.owner, service.APIKeyInput{Scopes: []string{"read", "write"}})
+
+		must(w.CreateIssue(ctx, w.owner, w.p.ID, service.IssueInput{Title: ptr("One"), AssigneeID: &bot.ID}))(t)
+		must(w.CreateIssue(ctx, w.owner, w.p.ID, service.IssueInput{Title: ptr("Two"), AssigneeID: &bot.ID}))(t)
+
+		uses(t, readBot)("mark_notifications_read", map[string]any{"all": true}, false, "forbidden")
+		uses(t, personKey)("mark_notifications_read", map[string]any{"all": true}, false, "session_required")
+		uses(t, writeBot)("mark_notifications_read", map[string]any{}, false, "invalid")
+		uses(t, writeBot)("mark_notifications_read", map[string]any{"all": true, "ids": []string{"x"}}, false, "invalid")
+
+		items := must(w.Notifications(ctx, service.Actor{UserID: bot.ID, Kind: "agent", Via: "web"}, service.NotificationQuery{Unread: true}))(t).Items
+		if len(items) != 2 {
+			t.Fatalf("expected 2 unread notifications, got %d", len(items))
+		}
+		uses(t, writeBot)("mark_notifications_read", map[string]any{"ids": []string{items[0].ID}}, true, `"ok":true`)
+		uses(t, writeBot)("list_notifications", map[string]any{"unread": true}, true, `"unread":1`)
+		uses(t, writeBot)("mark_notifications_read", map[string]any{"all": true}, true, `"ok":true`)
+		uses(t, writeBot)("list_notifications", map[string]any{"unread": true}, true, `"unread":0`)
+
+		// Separate program names under one key do not touch each other's notifications.
+		url := w.serve()
+		token := w.agentKey("SharedBot")
+		dial := func(name string) client {
+			tr := &sdk.StreamableClientTransport{Endpoint: url, HTTPClient: &http.Client{Transport: bearerToken(token)}}
+			s := must(sdk.NewClient(&sdk.Implementation{Name: name, Version: "1.0"}, nil).Connect(ctx, tr, nil))(t)
+			t.Cleanup(func() { _ = s.Close() })
+			return client{t, s}
+		}
+		claude := dial("claude-code")
+		codex := dial("codex-mcp-client")
+		cName := claude.whoami().Name
+		xName := codex.whoami().Name
+		var cID, xID string
+		for _, m := range must(w.Members(ctx, w.owner, w.ws))(t) {
+			if m.User.Name == cName {
+				cID = m.User.ID
+			}
+			if m.User.Name == xName {
+				xID = m.User.ID
+			}
+		}
+		must(w.CreateIssue(ctx, w.owner, w.p.ID, service.IssueInput{Title: ptr("ForC"), AssigneeID: &cID}))(t)
+		must(w.CreateIssue(ctx, w.owner, w.p.ID, service.IssueInput{Title: ptr("ForX"), AssigneeID: &xID}))(t)
+		xItems := must(w.Notifications(ctx, service.Actor{UserID: xID, Kind: "agent", Via: "web"}, service.NotificationQuery{Unread: true}))(t).Items
+		if len(xItems) != 1 {
+			t.Fatalf("expected 1 codex notification, got %d", len(xItems))
+		}
+		uses(t, claude)("mark_notifications_read", map[string]any{"ids": []string{xItems[0].ID}}, true)
+		uses(t, claude)("mark_notifications_read", map[string]any{"all": true}, true)
+		uses(t, codex)("list_notifications", map[string]any{"unread": true}, true, `"unread":1`)
+	})
+}
+
+type bearerToken string
+
+func (b bearerToken) RoundTrip(r *http.Request) (*http.Response, error) {
+	r = r.Clone(r.Context())
+	r.Header.Set("Authorization", "Bearer "+string(b))
+	return http.DefaultTransport.RoundTrip(r)
 }

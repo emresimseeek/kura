@@ -1519,7 +1519,7 @@ Template = {id, workspace_id, project_id, name, icon, body, sections: {heading, 
 |---|---|
 | GET `/workspaces/{id}/search?q=&project_id=&kind=` | `[{kind: "issue"\|"page"\|"comment", id, title, key?, issue_id?, page_id?, project_id?, status_id?, title_parts?: TextPart[], passage?: TextPart[], state?: "draft"\|"published", confirmed?: Confirmation, replaced_by?: Replacement}]` |
 | GET `/me/notifications?unread=&workspace_id=&kind=&before=&limit=` | `{unread, items: [{id, event: Event, actor: Person\|null, title, key?, read_at, created_at, details?, note?, status_id?}]}` |
-| POST `/me/notifications/read` | body `{ids}` or `{all: true}`, with `read: false` to mark as unread; 204 |
+| POST `/me/notifications/read` | body `{ids}` or `{all: true}`, with `read: false` to mark as unread; 204. Agent keys with `write` scope may mark their own visible notifications only |
 | DELETE `/me/notifications?ids=&read=&all=` | the given ones, those already read (`read=true`) or all (`all=true`); 204 |
 | GET `/me/reminders` | Reminder[], the next one first |
 | PUT `/issues/{issue}/reminder`, `/pages/{id}/reminder` | body `{date, time, note?}`; Reminder |
@@ -1869,6 +1869,7 @@ follow the rules of this document and call the same services. `task_id` takes an
 | `list_filters` | `project?, workspace?` | read |
 | `save_filter` | `project?, workspace?, filter?, name?, shared?, query?` | write |
 | `list_activity` | `project?, workspace?, page_id?, before?, limit?` or `since, project?, workspace?, limit?` | read |
+| `mark_notifications_read` | `ids?` or `all?` (agents only; own visible notifications) | write |
 | `watch` | `task_id?` or `page_id?`, `workspace?, stop?` | write |
 | `get_file` | `file` (address or ID), `offset?` | read |
 | `prepare_upload` | `task_id?`, `page_id?`, `workspace?`, `name`, `size` | write |
