@@ -330,30 +330,124 @@ func TestTextPartJoiningSecretTailSplittingAndBlankLine(t *testing.T) {
 	}
 }
 
-func TestInputAckTimingUndeliveredAndHolds(t *testing.T) {
-	fs := newFakeServer(t, "kura_runner_in")
-	sess := newFakeSession("s-in")
+func TestSameTurnInputReadFinishesAndAcks(t *testing.T) {
+	fs := newFakeServer(t, "kura_runner_inread")
+	sess := newFakeSession("s-in1")
 	sess.sendNow = false
 	turn1Ready := make(chan struct{})
-	turn2Started := make(chan struct{})
+	in1SentCh := make(chan struct{})
 	in1Ready := make(chan struct{})
-	in2Ready := make(chan struct{})
-	var sendCalls atomic.Int32
+	prog := &fakeProgram{
+		name: program.ClaudeCode,
+		onStart: func(context.Context, program.Spec) (*fakeSession, error) {
+			go func() {
+				sess.events <- program.Event{Kind: program.Text, Body: "working", At: time.UnixMilli(5)}
+				close(turn1Ready)
+				<-in1Ready
+				// Message read during the same turn before the single Turn event.
+				sess.events <- program.Event{Kind: program.InputRead, Body: "read-me", At: time.UnixMilli(10)}
+				sess.events <- program.Event{Kind: program.Turn, At: time.UnixMilli(20)}
+				<-sess.finishCh
+				sess.res = program.Result{Outcome: program.Done}
+				close(sess.events)
+			}()
+			return sess, nil
+		},
+	}
+
+	var polls atomic.Int32
+	fs.pollHook = func(w http.ResponseWriter, r *http.Request, _ PollRequest) bool {
+		switch polls.Add(1) {
+		case 1:
+			_ = json.NewEncoder(w).Encode(PollResponse{
+				Jobs: []Job{{
+					ID: "job-in1", Attempt: 1, Key: "k", MCPURL: fs.srv.URL + "/mcp",
+					Issue: JobIssue{ID: "i1", Key: "KUR-26", Title: "Inputs"}, Program: program.ClaudeCode,
+				}},
+			})
+			return true
+		case 2:
+			<-turn1Ready
+			_ = json.NewEncoder(w).Encode(PollResponse{
+				Inputs: []JobInputs{{Job: "job-in1", Items: []InputItem{
+					{ID: "in-1", Kind: "message", Text: "read-me"},
+				}}},
+			})
+			return true
+		default:
+			<-r.Context().Done()
+			return true
+		}
+	}
+
+	wrapProg := &sendHookProgram{
+		inner:  prog,
+		onSend: func() { close(in1SentCh) },
+	}
+	r, err := New(Options{
+		Dir: t.TempDir(), Config: Config{ServerURL: fs.srv.URL, Token: "kura_runner_inread", Name: "r"},
+		Programs:       map[string]program.Program{program.ClaudeCode: wrapProg},
+		StepFlushDelay: time.Millisecond,
+		IdlePollPause:  time.Millisecond,
+		Sleep:          func(context.Context, time.Duration) error { return nil },
+		Jitter:         func(d time.Duration) time.Duration { return d },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- r.Run(ctx) }()
+
+	<-in1SentCh
+	for {
+		batch := <-fs.stepCh
+		found := false
+		for _, s := range batch.Steps {
+			if s.Kind == StepMessage && s.Body == "read-me" {
+				found = true
+				break
+			}
+		}
+		if found {
+			break
+		}
+	}
+	close(in1Ready)
+	ack := <-fs.ackCh
+	if !slices.Contains(ack.Delivered, "in-1") {
+		t.Fatalf("expected in-1 acknowledged after InputRead, got %+v", ack)
+	}
+	end := <-fs.endCh
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if end.Outcome != OutcomeDone {
+		t.Fatalf("expected job done via Finish at single Turn, got %+v", end)
+	}
+}
+
+func TestUnreadInputStaysUnackedAndHeld(t *testing.T) {
+	fs := newFakeServer(t, "kura_runner_unread")
+	sess := newFakeSession("s-unread")
+	sess.sendNow = false
+	turn1Ready := make(chan struct{})
+	in1SentCh := make(chan struct{})
+	in1Ready := make(chan struct{})
+	turnChecked := make(chan struct{})
 	prog := &fakeProgram{
 		name: program.Codex,
 		onStart: func(context.Context, program.Spec) (*fakeSession, error) {
 			go func() {
-				sess.events <- program.Event{Kind: program.Text, Body: "turn-1", At: time.UnixMilli(5)}
+				sess.events <- program.Event{Kind: program.Text, Body: "working", At: time.UnixMilli(5)}
 				close(turn1Ready)
 				<-in1Ready
 				sess.events <- program.Event{Kind: program.Turn, At: time.UnixMilli(10)}
-				// Turn 2 starts -> queued in-1 is read.
-				sess.events <- program.Event{Kind: program.Text, Body: "reading", At: time.UnixMilli(20)}
-				close(turn2Started)
-				<-in2Ready
-				sess.events <- program.Event{Kind: program.Turn, At: time.UnixMilli(30)}
-				// Session ends before reading in-2.
-				sess.res = program.Result{Outcome: program.Done, Undelivered: []string{"never-read"}}
+				// Sentinel step proves eventLoop already processed Turn before we inspect finished.
+				sess.events <- program.Event{Kind: program.Notice, Title: "after-turn", At: time.UnixMilli(11)}
+				<-turnChecked
+				sess.res = program.Result{Outcome: program.Done}
 				close(sess.events)
 			}()
 			return sess, nil
@@ -368,22 +462,22 @@ func TestInputAckTimingUndeliveredAndHolds(t *testing.T) {
 		case 1:
 			_ = json.NewEncoder(w).Encode(PollResponse{
 				Jobs: []Job{{
-					ID: "job-in", Attempt: 1, Key: "k", MCPURL: fs.srv.URL + "/mcp",
-					Issue: JobIssue{ID: "i1", Key: "KUR-26", Title: "Inputs"}, Program: program.Codex,
+					ID: "job-un", Attempt: 1, Key: "k", MCPURL: fs.srv.URL + "/mcp",
+					Issue: JobIssue{ID: "i1", Key: "KUR-27", Title: "Unread"}, Program: program.Codex,
 				}},
 			})
 			return true
 		case 2:
 			<-turn1Ready
 			_ = json.NewEncoder(w).Encode(PollResponse{
-				Inputs: []JobInputs{{Job: "job-in", Items: []InputItem{
-					{ID: "in-1", Kind: "message", Text: "read-me"},
+				Inputs: []JobInputs{{Job: "job-un", Items: []InputItem{
+					{ID: "in-u1", Kind: "message", Text: "never-read"},
 				}}},
 			})
 			return true
 		case 3:
 			for _, rj := range req.Running {
-				if rj.Job == "job-in" && slices.Contains(rj.Holds, "in-1") {
+				if rj.Job == "job-un" && slices.Contains(rj.Holds, "in-u1") {
 					select {
 					case sawHolds <- rj.Holds:
 					default:
@@ -391,12 +485,7 @@ func TestInputAckTimingUndeliveredAndHolds(t *testing.T) {
 				}
 			}
 			close(poll3Ch)
-			<-turn2Started
-			_ = json.NewEncoder(w).Encode(PollResponse{
-				Inputs: []JobInputs{{Job: "job-in", Items: []InputItem{
-					{ID: "in-2", Kind: "message", Text: "never-read"},
-				}}},
-			})
+			<-r.Context().Done()
 			return true
 		default:
 			<-r.Context().Done()
@@ -404,23 +493,12 @@ func TestInputAckTimingUndeliveredAndHolds(t *testing.T) {
 		}
 	}
 
-	// Hook Send through a thin wrapper so turn progression waits on real Send completion.
-	in1SentCh := make(chan struct{})
-	in2SentCh := make(chan struct{})
 	wrapProg := &sendHookProgram{
-		inner: prog,
-		onSend: func() {
-			switch sendCalls.Add(1) {
-			case 1:
-				close(in1SentCh)
-			case 2:
-				close(in2SentCh)
-			}
-		},
+		inner:  prog,
+		onSend: func() { close(in1SentCh) },
 	}
-
 	r, err := New(Options{
-		Dir: t.TempDir(), Config: Config{ServerURL: fs.srv.URL, Token: "kura_runner_in", Name: "r"},
+		Dir: t.TempDir(), Config: Config{ServerURL: fs.srv.URL, Token: "kura_runner_unread", Name: "r"},
 		Programs:       map[string]program.Program{program.Codex: wrapProg},
 		StepFlushDelay: time.Millisecond,
 		IdlePollPause:  time.Millisecond,
@@ -437,12 +515,9 @@ func TestInputAckTimingUndeliveredAndHolds(t *testing.T) {
 	<-poll3Ch
 	<-in1SentCh
 	holds := <-sawHolds
-	if !slices.Contains(holds, "in-1") {
-		t.Fatalf("expected holds to contain in-1, got %v", holds)
+	if !slices.Contains(holds, "in-u1") {
+		t.Fatalf("expected holds to contain in-u1, got %v", holds)
 	}
-	close(in1Ready)
-	<-in2SentCh
-	// Wait until the message step for in-2 is flushed; queuedInputs is recorded before recordStep.
 	for {
 		batch := <-fs.stepCh
 		found := false
@@ -456,22 +531,37 @@ func TestInputAckTimingUndeliveredAndHolds(t *testing.T) {
 			break
 		}
 	}
-	close(in2Ready)
+	close(in1Ready)
+	for {
+		batch := <-fs.stepCh
+		found := false
+		for _, s := range batch.Steps {
+			if s.Kind == StepStatus && s.Title == "after-turn" {
+				found = true
+				break
+			}
+		}
+		if found {
+			break
+		}
+	}
+	sess.mu.Lock()
+	finished := sess.finished
+	sess.mu.Unlock()
+	if finished {
+		t.Fatal("Finish must not be called while unread input in-u1 is still queued")
+	}
+	close(turnChecked)
 	<-fs.endCh
 	cancel()
-	_ = <-done
-
-	var acked []string
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
 	fs.mu.Lock()
-	for _, a := range fs.acks {
-		acked = append(acked, a.Delivered...)
-	}
+	acks := len(fs.acks)
 	fs.mu.Unlock()
-	if !slices.Contains(acked, "in-1") {
-		t.Fatalf("expected in-1 acknowledged, got %v", acked)
-	}
-	if slices.Contains(acked, "in-2") {
-		t.Fatalf("undelivered input in-2 must not be acknowledged, got %v", acked)
+	if acks != 0 {
+		t.Fatalf("unread input in-u1 must stay unacknowledged, got %d ack calls", acks)
 	}
 }
 
@@ -722,7 +812,7 @@ func TestStopCommitsLocallyWithoutPush(t *testing.T) {
 	}
 }
 
-func TestConflictPromptPersistsAcrossRestartAndMergeDefault(t *testing.T) {
+func TestConflictPromptPersistsAcrossJobsAndSkipsIntegration(t *testing.T) {
 	fs := newFakeServer(t, "kura_runner_conf")
 	cloneURL := startLocalGitRemote(t, fs.gitToken, "acme/conf")
 	dir := t.TempDir()
@@ -730,13 +820,18 @@ func TestConflictPromptPersistsAcrossRestartAndMergeDefault(t *testing.T) {
 	if err := os.MkdirAll(stateDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := saveJobState(stateDir, jobState{
-		JobID:             "job-c",
-		Attempt:           2,
-		IssueKey:          "KUR-32",
-		MergeSecondParent: strings.Repeat("a", 40),
-		ConflictFiles:     []string{"README.md"},
-		NextSeq:           1,
+	// Conflicts belong to the issue's worktreeRecord, so a different job ID on the
+	// same issue picks them up and skips integrating remote/default until resolved.
+	if err := saveWorktrees(stateDir, map[string]worktreeRecord{
+		"KUR-32": {
+			IssueKey:          "KUR-32",
+			RepoName:          "acme/conf",
+			Branch:            "kura/kur-32",
+			DefaultBranch:     "main",
+			MergeSecondParent: strings.Repeat("a", 40),
+			ConflictFiles:     []string{"README.md"},
+			LastJobID:         "job-c1",
+		},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -764,13 +859,13 @@ func TestConflictPromptPersistsAcrossRestartAndMergeDefault(t *testing.T) {
 		if polls.Add(1) == 1 {
 			_ = json.NewEncoder(w).Encode(PollResponse{
 				Jobs: []Job{{
-					ID: "job-c", Attempt: 2, Key: "k", MCPURL: fs.srv.URL + "/mcp",
+					ID: "job-c2", Attempt: 1, Key: "k", MCPURL: fs.srv.URL + "/mcp",
 					Issue:   JobIssue{ID: "i1", Key: "KUR-32", Title: "Conf"},
 					Project: JobProject{Key: "KUR", Rights: RightsPullRequest},
 					Program: program.Codex,
 					Prompt:  "original prompt",
 					Repo: &JobRepo{
-						Name: "acme/conf", CloneURL: cloneURL, DefaultBranch: "main", Branch: "kura/kur-32",
+						Name: "acme/conf", CloneURL: cloneURL, DefaultBranch: "main", Branch: "kura/kur-32", MergeDefault: true,
 					},
 				}},
 			})
@@ -812,4 +907,46 @@ func TestConflictPromptPersistsAcrossRestartAndMergeDefault(t *testing.T) {
 		}
 	}
 	fs.mu.Unlock()
+}
+
+func TestSyncLoopDoesNotResetFlushDelay(t *testing.T) {
+	fs := newFakeServer(t, "kura_runner_delay")
+	r, err := New(Options{
+		Dir:            t.TempDir(),
+		Config:         Config{ServerURL: fs.srv.URL, Token: "kura_runner_delay", Name: "r"},
+		StepFlushDelay: 50 * time.Millisecond,
+		Sleep:          func(context.Context, time.Duration) error { return nil },
+		Jitter:         func(d time.Duration) time.Duration { return d },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rj, err := newRunningJob(r, Job{ID: "job-delay", Attempt: 1, Issue: JobIssue{Key: "KUR-33"}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	go rj.syncLoop()
+
+	rj.recordStep(StepText, "t", "s1", time.UnixMilli(1), 0)
+	stopFeed := make(chan struct{})
+	go func() {
+		tk := time.NewTicker(10 * time.Millisecond)
+		defer tk.Stop()
+		for {
+			select {
+			case <-tk.C:
+				rj.recordStep(StepText, "t", "more", time.UnixMilli(2), 0)
+			case <-stopFeed:
+				return
+			}
+		}
+	}()
+
+	batch := <-fs.stepCh
+	close(stopFeed)
+	close(rj.syncStop)
+	<-rj.syncDone
+	if len(batch.Steps) == 0 || len(batch.Steps) >= maxBatchSteps {
+		t.Fatalf("expected partial batch flushed on first-step delay, got %d steps", len(batch.Steps))
+	}
 }
