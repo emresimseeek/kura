@@ -77,7 +77,7 @@ export function TeamList({
                   )}
                 >
                   <ProgramTile
-                    program={node.effective_program}
+                    program={status.job?.program || node.effective_program}
                     size={32}
                     className={cn(selected && "bg-background")}
                   />

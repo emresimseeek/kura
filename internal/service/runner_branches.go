@@ -129,16 +129,17 @@ func dropOtherIssueSessions(ctx context.Context, q *store.Q, issueID, agentID, p
 	return true, nil
 }
 
-// previousIssueActorNote returns a prompt note when a different agent or program
-// worked on issueID before jobID.
-func previousIssueActorNote(ctx context.Context, q *store.Q, issueID, jobID, agentID, program, branch string) (string, error) {
+// previousIssueActorNote returns a prompt note when a different agent, program,
+// or model worked on issueID before jobID.
+func previousIssueActorNote(ctx context.Context, q *store.Q, issueID, jobID, agentID, program, model, branch string) (string, error) {
 	var prev struct {
 		AgentID *string `db:"agent_id"`
 		Name    string  `db:"name"`
 		Program string  `db:"program"`
+		Model   string  `db:"model"`
 		Branch  string  `db:"branch"`
 	}
-	err := q.Get(ctx, &prev, `SELECT j.agent_id, COALESCE(u.name, 'another agent') AS name, j.program, j.branch
+	err := q.Get(ctx, &prev, `SELECT j.agent_id, COALESCE(u.name, 'another agent') AS name, j.program, j.model, j.branch
 		FROM agent_jobs j LEFT JOIN users u ON u.id = j.agent_id
 		WHERE j.issue_id = ? AND j.id <> ? AND j.reason <> 'review'
 			AND (j.started_at IS NOT NULL OR j.handed_at IS NOT NULL)
@@ -149,7 +150,7 @@ func previousIssueActorNote(ctx context.Context, q *store.Q, issueID, jobID, age
 	if err != nil {
 		return "", err
 	}
-	if deref(prev.AgentID) == agentID && prev.Program == program {
+	if deref(prev.AgentID) == agentID && prev.Program == program && prev.Model == model {
 		return "", nil
 	}
 	who := strings.TrimSpace(prev.Name)
@@ -157,7 +158,11 @@ func previousIssueActorNote(ctx context.Context, q *store.Q, issueID, jobID, age
 		who = "another agent"
 	}
 	if prev.Program != "" {
-		who += " (" + prev.Program + ")"
+		if prev.Program == program && prev.Model != model {
+			who += " (" + choiceLabel(prev.Program, prev.Model, true) + ")"
+		} else {
+			who += " (" + prev.Program + ")"
+		}
 	}
 	b := firstNonEmpty(branch, prev.Branch)
 	if b != "" {

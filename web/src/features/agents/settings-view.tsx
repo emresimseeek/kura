@@ -74,6 +74,10 @@ export function AgentSettingsView({
   const [runnerId, setRunnerId] = useState("");
   const [model, setModel] = useState(node.effective_model);
   const [effort, setEffort] = useState(node.effective_effort || "high");
+  const [fallbackProgram, setFallbackProgram] = useState<RunnerProgramName | "">("");
+  const [fallbackModel, setFallbackModel] = useState("");
+  const [fallbackEffort, setFallbackEffort] = useState("high");
+  const [fallbackSignedOut, setFallbackSignedOut] = useState(false);
   const [instructions, setInstructions] = useState(node.effective_instructions);
   const [wakes, setWakes] = useState<SetupWakes>({
     assigned: true,
@@ -102,6 +106,10 @@ export function AgentSettingsView({
       lastAgentIdRef.current = node.agent_id;
       preselectedAgentRef.current = null;
       setRunnerId("");
+      setFallbackProgram("");
+      setFallbackModel("");
+      setFallbackEffort("high");
+      setFallbackSignedOut(false);
     }
     setRole(node.role);
     setPurpose(node.purpose);
@@ -125,6 +133,10 @@ export function AgentSettingsView({
     setRunnerId(setup.runner_id ?? "");
     setModel(setup.model);
     setEffort(setup.effort || "high");
+    setFallbackProgram(setup.fallback_program || "");
+    setFallbackModel(setup.fallback_model || "");
+    setFallbackEffort(setup.fallback_effort || "high");
+    setFallbackSignedOut(Boolean(setup.fallback_signed_out));
     setInstructions(setup.instructions);
     setWakes(setup.wakes);
     setWorksFor(setup.works_for);
@@ -145,6 +157,16 @@ export function AgentSettingsView({
   const modelListEmptyReason = getModelListEmptyReason(selectedRunner, program);
   const modelEfforts = getModelEfforts(programModels, model);
   const effortOptions = modelEfforts.includes(effort) ? modelEfforts : [effort, ...modelEfforts];
+  const fallbackModels = fallbackProgram ? getRunnerModels(selectedRunner, fallbackProgram) : [];
+  const fallbackListEmptyReason = fallbackProgram
+    ? getModelListEmptyReason(selectedRunner, fallbackProgram)
+    : null;
+  const fallbackEfforts = getModelEfforts(fallbackModels, fallbackModel);
+  const fallbackEffortOptions = fallbackEfforts.includes(fallbackEffort)
+    ? fallbackEfforts
+    : [fallbackEffort, ...fallbackEfforts];
+  const sameFallback =
+    fallbackProgram !== "" && fallbackProgram === program && fallbackModel.trim() === model.trim();
 
   useEffect(() => {
     if (!perms.canEditSetup || preselectedAgentRef.current === node.agent_id) return;
@@ -170,6 +192,33 @@ export function AgentSettingsView({
     const nextEfforts = getModelEfforts(programModels, nextModel);
     if (!nextEfforts.includes(effort)) {
       setEffort(nextEfforts.includes("high") ? "high" : (nextEfforts[0] ?? "high"));
+    }
+  };
+
+  const handleFallbackProgramChange = (nextValue: string) => {
+    if (nextValue === "__none__") {
+      setFallbackProgram("");
+      setFallbackModel("");
+      setFallbackEffort("high");
+      setFallbackSignedOut(false);
+      return;
+    }
+    const nextProgram = nextValue as RunnerProgramName;
+    if (nextProgram === fallbackProgram) return;
+    setFallbackProgram(nextProgram);
+    setFallbackModel("");
+    const nextModels = getRunnerModels(selectedRunner, nextProgram);
+    const nextEfforts = getModelEfforts(nextModels, "");
+    if (!nextEfforts.includes(fallbackEffort)) {
+      setFallbackEffort(nextEfforts.includes("high") ? "high" : (nextEfforts[0] ?? "high"));
+    }
+  };
+
+  const handleFallbackModelChange = (nextModel: string) => {
+    setFallbackModel(nextModel);
+    const nextEfforts = getModelEfforts(fallbackModels, nextModel);
+    if (!nextEfforts.includes(fallbackEffort)) {
+      setFallbackEffort(nextEfforts.includes("high") ? "high" : (nextEfforts[0] ?? "high"));
     }
   };
 
@@ -216,6 +265,10 @@ export function AgentSettingsView({
         program,
         model: model.trim(),
         effort,
+        fallback_program: fallbackProgram,
+        fallback_model: fallbackProgram ? fallbackModel.trim() : "",
+        fallback_effort: fallbackProgram ? fallbackEffort : "",
+        fallback_signed_out: fallbackProgram ? fallbackSignedOut : false,
         instructions,
         wakes,
         works_for: worksFor,
@@ -362,6 +415,102 @@ export function AgentSettingsView({
               )}
             </div>
           </FormRow>
+
+          {perms.canReadSetup && (
+            <FormRow label={t("agents.settings.fallback")}>
+              <div className="grid gap-2">
+                {fallbackProgram === "" ? (
+                  <Choice
+                    label={t("agents.settings.fallback")}
+                    className={`${controlHeight} w-full`}
+                    disabled={!perms.canEditSetup}
+                    value="__none__"
+                    options={[
+                      { value: "__none__", label: t("agents.settings.fallbackNone") },
+                      ...runnerPrograms.map((item) => ({
+                        value: item.value,
+                        label: (
+                          <span className="flex items-center gap-2 truncate">
+                            <ProgramLogo program={item.value} className="size-4 shrink-0" />
+                            <span className="truncate">{item.label}</span>
+                          </span>
+                        ),
+                      })),
+                    ]}
+                    onChange={handleFallbackProgramChange}
+                  />
+                ) : (
+                  <>
+                    <div className="grid grid-cols-2 gap-3 max-sm:grid-cols-1">
+                      <Choice
+                        label={t("agents.settings.fallback")}
+                        className={`${controlHeight} w-full`}
+                        disabled={!perms.canEditSetup}
+                        value={fallbackProgram}
+                        options={[
+                          { value: "__none__", label: t("agents.settings.fallbackNone") },
+                          ...runnerPrograms.map((item) => ({
+                            value: item.value,
+                            label: (
+                              <span className="flex items-center gap-2 truncate">
+                                <ProgramLogo program={item.value} className="size-4 shrink-0" />
+                                <span className="truncate">{item.label}</span>
+                              </span>
+                            ),
+                          })),
+                        ]}
+                        onChange={handleFallbackProgramChange}
+                      />
+                      <ModelPicker
+                        label={t("agents.settings.fallbackModel")}
+                        value={fallbackModel}
+                        onChange={handleFallbackModelChange}
+                        models={fallbackModels}
+                        disabled={!perms.canEditSetup}
+                        className={controlHeight}
+                        resetKey={`${node.agent_id}:${runnerId}:fallback:${fallbackProgram}`}
+                      />
+                    </div>
+                    <div className="grid grid-cols-2 items-center gap-3 max-sm:grid-cols-1">
+                      <Choice
+                        label={t("agents.settings.fallbackEffort")}
+                        className={`${controlHeight} w-full`}
+                        disabled={!perms.canEditSetup}
+                        value={fallbackEffort}
+                        options={fallbackEffortOptions.map((level) => ({
+                          value: level,
+                          label: effortLabel(level),
+                        }))}
+                        onChange={setFallbackEffort}
+                      />
+                      <label
+                        htmlFor={`${idPrefix}-fallback-signed-out`}
+                        className="flex min-h-[34px] cursor-pointer items-center gap-2.5 text-sm leading-5"
+                      >
+                        <Checkbox
+                          id={`${idPrefix}-fallback-signed-out`}
+                          checked={fallbackSignedOut}
+                          disabled={!perms.canEditSetup || fallbackProgram === program}
+                          onCheckedChange={(checked) => setFallbackSignedOut(checked === true)}
+                        />
+                        <span className="truncate">{t("agents.settings.fallbackSignedOut")}</span>
+                      </label>
+                    </div>
+                    {perms.canEditSetup && fallbackListEmptyReason && (
+                      <p className="text-muted-foreground text-xs leading-4">
+                        {t(`agents.settings.modelList.${fallbackListEmptyReason}`)}
+                      </p>
+                    )}
+                    {sameFallback && (
+                      <p className="text-[var(--tag-amber)] text-xs leading-4">
+                        {t("agents.settings.fallbackSameModel")}
+                      </p>
+                    )}
+                  </>
+                )}
+              </div>
+            </FormRow>
+          )}
 
           <FormRow label={t("agents.settings.instructions")}>
             <Textarea

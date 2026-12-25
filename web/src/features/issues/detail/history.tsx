@@ -4,6 +4,7 @@ import { useLabels } from "@/api/labels";
 import { useReleases, useSprints } from "@/api/planning";
 import { useProjects } from "@/api/projects";
 import type { ErrorCode, HistoryEvent, IssueDetail, ProjectDetail } from "@/api/types";
+import { findAgentProgram } from "@/components/agent-programs";
 import { ErrorState } from "@/components/error-state";
 import { RelativeTime } from "@/components/relative-time";
 import { ListSkeleton } from "@/components/skeletons";
@@ -219,6 +220,21 @@ function useDescribe({ issue, project, lookup }: HistoryProps) {
         return t("issues.history.agentWaiting", { name: person(event.new_value ?? "") });
       case "agent.quiet":
         return t("issues.history.agentQuiet", { name: person(event.new_value ?? "") });
+      case "agent.program_changed": {
+        const formatProg = (raw: string | null) => {
+          if (!raw) return "";
+          const paren = raw.indexOf(" (");
+          if (paren === -1) return findAgentProgram(raw)?.label ?? raw;
+          const base = raw.slice(0, paren);
+          return `${findAgentProgram(base)?.label ?? base}${raw.slice(paren)}`;
+        };
+        const from = formatProg(event.old_value);
+        const to = formatProg(event.new_value);
+        if (event.field === "limit") return t("issues.history.programChangedLimit", { from, to });
+        if (event.field === "signed_out")
+          return t("issues.history.programChangedSignedOut", { from, to });
+        return t("issues.history.programChanged", { from, to });
+      }
       case "agent.asked":
         return t(isPlan ? "issues.history.planned" : "issues.history.agentAsked", { actor });
       case "agent.answered":

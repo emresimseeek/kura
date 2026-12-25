@@ -310,7 +310,10 @@ export default function ProjectAgentsPageRoute() {
                   <div className="flex min-w-0 flex-1 items-baseline gap-2">
                     <span className="truncate font-semibold text-sm">{selectedNode.role}</span>
                     <span className="truncate text-muted-foreground text-[13px] max-sm:hidden">
-                      {programDisplayName(selectedNode.effective_program)}
+                      {programDisplayName(
+                        statuses.get(selectedNode.agent_id)?.job?.program ||
+                          selectedNode.effective_program,
+                      )}
                     </span>
                   </div>
                   <IconButton

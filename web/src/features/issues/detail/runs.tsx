@@ -7,7 +7,13 @@ import { ErrorState } from "@/components/error-state";
 import { useMinute } from "@/components/relative-time";
 import { ListSkeleton } from "@/components/skeletons";
 import { UserAvatar } from "@/components/user-avatar";
-import { jobStateLabel, jobStateTone, jobWaitText, StatusDot } from "@/features/agents/status";
+import {
+  jobStateLabel,
+  jobStateTone,
+  jobWaitText,
+  programDisplayName,
+  StatusDot,
+} from "@/features/agents/status";
 import { useWorkspace } from "@/features/shell";
 import { t } from "@/i18n";
 import { formatClockTime, formatCompact, formatSpan } from "@/lib/format";
@@ -94,8 +100,13 @@ function JobRow({
       <StatusDot tone={jobStateTone(job.state, job.runner_away)} />
       <UserAvatar user={agent} size="sm" decorative />
       <span className="min-w-0 flex-1 truncate">
-        {agent?.name ?? t("common.agent")}
-        {detailText ? ` · ${detailText}` : ""}
+        {[
+          agent?.name ?? t("common.agent"),
+          job.program ? programDisplayName(job.program) : "",
+          detailText,
+        ]
+          .filter(Boolean)
+          .join(" · ")}
       </span>
       {job.branch && (
         <code className="shrink-0 rounded bg-muted px-1.5 py-0.5 font-mono text-[11px] max-sm:hidden">

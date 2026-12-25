@@ -28,6 +28,8 @@ All notable changes are listed here. The format follows
   line on the issue. Lock files and generated files are left out.
 - Projects can enable stacked pull requests (`agents_stack`, off at first, up to 3 steps) so blocked work starts on a green open blocker
   branch and retargets cleanly after merge, squash, or rebase merge.
+- Agents can configure a second program/model/effort on the same owner's runner to continue at provider limits (and optionally on sign-out).
+  Issues, talks, runs, and lists show the program that worked, with one quiet line on the issue when it changes.
 
 ### Changed
 

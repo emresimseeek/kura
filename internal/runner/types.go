@@ -299,14 +299,15 @@ type BrainTurnUsage struct {
 
 // EndRequest is sent to POST /api/v1/runner/jobs/{id}/end.
 type EndRequest struct {
-	Attempt     int             `json:"attempt"`
-	Outcome     string          `json:"outcome"`
-	Detail      string          `json:"detail"`
-	WaitCause   string          `json:"wait_cause,omitempty"`
-	Until       *int64          `json:"until,omitempty"`
-	Usage       []program.Usage `json:"usage"`
-	SessionFull bool            `json:"session_full,omitempty"`
-	BrainTurn   *BrainTurnUsage `json:"brain_turn,omitempty"`
+	Attempt      int             `json:"attempt"`
+	Outcome      string          `json:"outcome"`
+	Detail       string          `json:"detail"`
+	WaitCause    string          `json:"wait_cause,omitempty"`
+	Until        *int64          `json:"until,omitempty"`
+	LastMessages string          `json:"last_messages,omitempty"`
+	Usage        []program.Usage `json:"usage"`
+	SessionFull  bool            `json:"session_full,omitempty"`
+	BrainTurn    *BrainTurnUsage `json:"brain_turn,omitempty"`
 }
 
 // GitTokenRequest is sent to POST /api/v1/runner/jobs/{id}/git.

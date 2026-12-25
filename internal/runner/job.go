@@ -1182,15 +1182,26 @@ func (j *runningJob) runOneSession(specPtr *program.Spec, prevUsage *[]program.U
 			endDetail = emptyDoneDetail
 		}
 	}
+	var lastMessages string
+	if outcome == OutcomeLimit || outcome == OutcomeSignedOut {
+		lastMessages = j.textBuf.RecentMessages()
+		if lastMessages == "" {
+			j.stateMu.Lock()
+			lastMessages = j.state.LastAgentText
+			j.stateMu.Unlock()
+		}
+		lastMessages = tailUTF8(j.redactor.Scrub(lastMessages), maxLastMessagesBytes)
+	}
 	return EndRequest{
-		Attempt:     j.job.Attempt,
-		Outcome:     outcome,
-		Detail:      endDetail,
-		WaitCause:   waitCause,
-		Until:       until,
-		Usage:       mergeUsage(*prevUsage, res.Usage),
-		SessionFull: res.SessionFull,
-		BrainTurn:   brainTurn,
+		Attempt:      j.job.Attempt,
+		Outcome:      outcome,
+		Detail:       endDetail,
+		WaitCause:    waitCause,
+		Until:        until,
+		LastMessages: lastMessages,
+		Usage:        mergeUsage(*prevUsage, res.Usage),
+		SessionFull:  res.SessionFull,
+		BrainTurn:    brainTurn,
 	}, false, false
 }
 

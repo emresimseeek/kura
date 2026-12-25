@@ -341,26 +341,34 @@ type AgentSetup struct {
 	GitName           string     `db:"git_name" json:"git_name"`
 	GitEmail          string     `db:"git_email" json:"git_email"`
 	BrainAfterWeb     bool       `db:"brain_after_web" json:"brain_after_web"`
+	FallbackProgram   string     `db:"fallback_program" json:"fallback_program"`
+	FallbackModel     string     `db:"fallback_model" json:"fallback_model"`
+	FallbackEffort    string     `db:"fallback_effort" json:"fallback_effort"`
+	FallbackSignedOut bool       `db:"fallback_signed_out" json:"fallback_signed_out"`
 	Enabled           bool       `db:"enabled" json:"enabled"`
 }
 
 type AgentSetupInput struct {
-	RunnerID       *string     `json:"runner_id,omitempty"`
-	Program        string      `json:"program" enum:"claude code,codex,antigravity,opencode"`
-	Model          string      `json:"model,omitempty"`
-	Effort         string      `json:"effort,omitempty"`
-	Instructions   string      `json:"instructions,omitempty"`
-	Wakes          *SetupWakes `json:"wakes,omitempty"`
-	WorksFor       string      `json:"works_for,omitempty" enum:"owner,managers,members"`
-	WorksForAgents *[]string   `json:"works_for_agents,omitempty" doc:"IDs of other agents of the same owner allowed to assign, message, answer (not for_person or plans) and stop jobs for this agent"`
-	AtOnce         int64       `json:"at_once,omitempty"`
-	MaxMinutes     int64       `json:"max_minutes,omitempty"`
-	MaxJobTokens   *int64      `json:"max_job_tokens,omitempty" doc:"Max counted tokens per job (0 is unlimited, default 3,000,000)"`
-	MaxDayTokens   *int64      `json:"max_day_tokens,omitempty" doc:"Max counted tokens per agent per day (0 is unlimited, default 15,000,000)"`
-	GitName        string      `json:"git_name,omitempty"`
-	GitEmail       string      `json:"git_email,omitempty"`
-	BrainAfterWeb  *bool       `json:"brain_after_web,omitempty" doc:"When true, brain changes from jobs with agents_internet set to docs or read wait for owner approval"`
-	Enabled        bool        `json:"enabled"`
+	RunnerID          *string     `json:"runner_id,omitempty"`
+	Program           string      `json:"program" enum:"claude code,codex,antigravity,opencode"`
+	Model             string      `json:"model,omitempty"`
+	Effort            string      `json:"effort,omitempty"`
+	FallbackProgram   string      `json:"fallback_program,omitempty" enum:",claude code,codex,antigravity,opencode"`
+	FallbackModel     string      `json:"fallback_model,omitempty"`
+	FallbackEffort    string      `json:"fallback_effort,omitempty"`
+	FallbackSignedOut bool        `json:"fallback_signed_out,omitempty"`
+	Instructions      string      `json:"instructions,omitempty"`
+	Wakes             *SetupWakes `json:"wakes,omitempty"`
+	WorksFor          string      `json:"works_for,omitempty" enum:"owner,managers,members"`
+	WorksForAgents    *[]string   `json:"works_for_agents,omitempty" doc:"IDs of other agents of the same owner allowed to assign, message, answer (not for_person or plans) and stop jobs for this agent"`
+	AtOnce            int64       `json:"at_once,omitempty"`
+	MaxMinutes        int64       `json:"max_minutes,omitempty"`
+	MaxJobTokens      *int64      `json:"max_job_tokens,omitempty" doc:"Max counted tokens per job (0 is unlimited, default 3,000,000)"`
+	MaxDayTokens      *int64      `json:"max_day_tokens,omitempty" doc:"Max counted tokens per agent per day (0 is unlimited, default 15,000,000)"`
+	GitName           string      `json:"git_name,omitempty"`
+	GitEmail          string      `json:"git_email,omitempty"`
+	BrainAfterWeb     *bool       `json:"brain_after_web,omitempty" doc:"When true, brain changes from jobs with agents_internet set to docs or read wait for owner approval"`
+	Enabled           bool        `json:"enabled"`
 }
 
 type AgentJob struct {
@@ -372,7 +380,12 @@ type AgentJob struct {
 	RunnerID        *string `db:"runner_id" json:"runner_id"`
 	Program         string  `db:"program" json:"program"`
 	Model           string  `db:"model" json:"model,omitempty"`
+	RequestedModel  string  `db:"requested_model" json:"-"`
 	Effort          string  `db:"effort" json:"effort,omitempty"`
+	FallbackReason  string  `db:"fallback_reason" json:"fallback_reason,omitempty"`
+	FallbackFrom    string  `db:"fallback_from" json:"-"`
+	FallbackContext string  `db:"fallback_context" json:"-"`
+	PriorTokens     int64   `db:"prior_tokens" json:"-"`
 	Reason          string  `db:"reason" json:"reason"`
 	State           string  `db:"state" json:"state" enum:"queued,running,waiting,done,failed,stopped,canceled"`
 	Attempt         int64   `db:"attempt" json:"attempt"`
@@ -417,20 +430,23 @@ type AgentJob struct {
 	WaitCause    string  `db:"wait_cause" json:"wait_cause,omitempty"`
 	StartedBy    *string `db:"started_by" json:"started_by,omitempty"`
 	RestartedAt  *int64  `db:"restarted_at" json:"-"`
+	OutsideIssue bool    `db:"outside_issue" json:"-"`
 
 	RunnerLastSeenAt *int64 `db:"runner_last_seen_at" json:"-"`
 	RunnerPausedAt   *int64 `db:"runner_paused_at" json:"-"`
 }
 
 const jobSelect = `SELECT j.id, j.agent_id, j.issue_id, j.talk_id, j.project_id, j.runner_id, j.program,
-	COALESCE((SELECT u.model FROM agent_job_usage u WHERE u.job_id = j.id AND u.helper = FALSE AND u.model <> '' ORDER BY u.attempt DESC, (u.input + u.cache_write + u.cache_read + u.output) DESC, u.updated_at DESC, u.model ASC LIMIT 1), '') AS model,
-	COALESCE((SELECT tn.effort FROM team_nodes tn WHERE tn.project_id = j.project_id AND tn.agent_id = j.agent_id), (SELECT s.effort FROM agent_setups s WHERE s.agent_id = j.agent_id), '') AS effort,
+	COALESCE(NULLIF(j.model, ''), (SELECT u.model FROM agent_job_usage u WHERE u.job_id = j.id AND u.helper = FALSE AND u.model <> '' ORDER BY u.attempt DESC, (u.input + u.cache_write + u.cache_read + u.output) DESC, u.updated_at DESC, u.model ASC LIMIT 1), '') AS model,
+	j.model AS requested_model,
+	CASE WHEN j.attempt > 0 OR j.fallback_reason <> '' THEN j.effort ELSE COALESCE((SELECT tn.effort FROM team_nodes tn WHERE tn.project_id = j.project_id AND tn.agent_id = j.agent_id), (SELECT s.effort FROM agent_setups s WHERE s.agent_id = j.agent_id), '') END AS effort,
+	j.fallback_reason, j.fallback_from, j.fallback_context, j.prior_tokens,
 	j.reason, j.state,
 	j.attempt, j.interrupts, j.detail, j.key_id, j.handed_at, j.handed_seq, j.not_before, j.created_at, j.started_at, j.ended_at,
 	j.tokens_used, j.cache_read_tokens,
 	j.repo_id, j.branch,
 	CASE WHEN j.talk_id IS NOT NULL THEN COALESCE((SELECT inp.body FROM agent_job_inputs inp WHERE inp.job_id = j.id AND inp.kind = 'message' ORDER BY inp.created_at ASC, inp.id ASC LIMIT 1), '') ELSE '' END AS talk_title,
-	j.head_sha, j.pr_number, j.merge_default, j.base_branch, j.base_pr_number, j.base_head_sha, j.prompt_extra, j.wait_cause, j.started_by, j.restarted_at,
+	j.head_sha, j.pr_number, j.merge_default, j.base_branch, j.base_pr_number, j.base_head_sha, j.prompt_extra, j.wait_cause, j.started_by, j.restarted_at, j.outside_issue,
 	j.brain_role_bytes, j.brain_common_bytes, j.brain_project_bytes, j.brain_task_bytes, j.brain_skills_bytes,
 	j.brain_new_session, j.brain_outside, j.brain_turn_ran, j.brain_turn_input, j.brain_turn_cache_write, j.brain_turn_cache_read, j.brain_turn_output,
 	r.last_seen_at AS runner_last_seen_at, r.paused_at AS runner_paused_at
@@ -626,14 +642,15 @@ type RunnerStepsInput struct {
 }
 
 type RunnerEndInput struct {
-	Attempt     int64           `json:"attempt"`
-	Outcome     string          `json:"outcome" enum:"done,failed,signed_out,limit,time,stopped,waiting"`
-	Detail      string          `json:"detail,omitempty"`
-	WaitCause   string          `json:"wait_cause,omitempty"`
-	Until       *int64          `json:"until,omitempty"`
-	Usage       []UsageLine     `json:"usage,omitempty"`
-	SessionFull bool            `json:"session_full,omitempty"`
-	BrainTurn   *BrainTurnUsage `json:"brain_turn,omitempty"`
+	Attempt      int64           `json:"attempt"`
+	Outcome      string          `json:"outcome" enum:"done,failed,signed_out,limit,time,stopped,waiting"`
+	Detail       string          `json:"detail,omitempty"`
+	WaitCause    string          `json:"wait_cause,omitempty"`
+	Until        *int64          `json:"until,omitempty"`
+	LastMessages string          `json:"last_messages,omitempty"`
+	Usage        []UsageLine     `json:"usage,omitempty"`
+	SessionFull  bool            `json:"session_full,omitempty"`
+	BrainTurn    *BrainTurnUsage `json:"brain_turn,omitempty"`
 }
 
 // Errors
@@ -866,7 +883,7 @@ func (s *Service) AgentSetup(ctx context.Context, a Actor, agentID string) (*Age
 
 func loadSetup(ctx context.Context, q *store.Q, agentID string) (AgentSetup, error) {
 	var st AgentSetup
-	err := q.Get(ctx, &st, `SELECT agent_id, runner_id, program, model, effort, instructions, wakes, works_for, works_for_agents, at_once, max_minutes, max_job_tokens, max_day_tokens, git_name, git_email, brain_after_web, enabled
+	err := q.Get(ctx, &st, `SELECT agent_id, runner_id, program, model, effort, instructions, wakes, works_for, works_for_agents, at_once, max_minutes, max_job_tokens, max_day_tokens, git_name, git_email, brain_after_web, fallback_program, fallback_model, fallback_effort, fallback_signed_out, enabled
 		FROM agent_setups WHERE agent_id = ?`, agentID)
 	if err != nil {
 		return st, err
@@ -890,6 +907,10 @@ func (s *Service) SetAgentSetup(ctx context.Context, a Actor, agentID string, in
 		return out, err
 	}
 	effort, err := line("Effort", in.Effort, 0, 40)
+	if err != nil {
+		return out, err
+	}
+	fallbackProgram, fallbackModel, fallbackEffort, fallbackSignedOut, err := cleanFallbackFields(program, model, in.FallbackProgram, in.FallbackModel, in.FallbackEffort, in.FallbackSignedOut)
 	if err != nil {
 		return out, err
 	}
@@ -1004,12 +1025,13 @@ func (s *Service) SetAgentSetup(ctx context.Context, a Actor, agentID string, in
 			}
 		}
 
-		if err := q.Exec(ctx, `INSERT INTO agent_setups (agent_id, runner_id, program, model, effort, instructions, wakes, works_for, works_for_agents, at_once, max_minutes, max_job_tokens, max_day_tokens, git_name, git_email, brain_after_web, enabled)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		if err := q.Exec(ctx, `INSERT INTO agent_setups (agent_id, runner_id, program, model, effort, instructions, wakes, works_for, works_for_agents, at_once, max_minutes, max_job_tokens, max_day_tokens, git_name, git_email, brain_after_web, fallback_program, fallback_model, fallback_effort, fallback_signed_out, enabled)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT (agent_id) DO UPDATE SET runner_id = excluded.runner_id, program = excluded.program, model = excluded.model, effort = excluded.effort,
 				instructions = excluded.instructions, wakes = excluded.wakes, works_for = excluded.works_for, works_for_agents = excluded.works_for_agents, at_once = excluded.at_once, max_minutes = excluded.max_minutes,
-				max_job_tokens = excluded.max_job_tokens, max_day_tokens = excluded.max_day_tokens, git_name = excluded.git_name, git_email = excluded.git_email, brain_after_web = excluded.brain_after_web, enabled = excluded.enabled`,
-			agentID, runnerID, program, model, effort, instructions, toJSON(wakes), worksFor, toJSON(worksForAgents), atOnce, maxMinutes, maxJobTokens, maxDayTokens, gitName, gitEmail, brainAfterWeb, in.Enabled); err != nil {
+				max_job_tokens = excluded.max_job_tokens, max_day_tokens = excluded.max_day_tokens, git_name = excluded.git_name, git_email = excluded.git_email, brain_after_web = excluded.brain_after_web,
+				fallback_program = excluded.fallback_program, fallback_model = excluded.fallback_model, fallback_effort = excluded.fallback_effort, fallback_signed_out = excluded.fallback_signed_out, enabled = excluded.enabled`,
+			agentID, runnerID, program, model, effort, instructions, toJSON(wakes), worksFor, toJSON(worksForAgents), atOnce, maxMinutes, maxJobTokens, maxDayTokens, gitName, gitEmail, brainAfterWeb, fallbackProgram, fallbackModel, fallbackEffort, fallbackSignedOut, in.Enabled); err != nil {
 			return err
 		}
 		if err := withdrawAgentFromTeams(ctx, q, agentID, a.UserID, worksFor); err != nil {
@@ -1048,7 +1070,9 @@ func (s *Service) SetAgentSetup(ctx context.Context, a Actor, agentID string, in
 			AgentID: agentID, RunnerID: runnerID, Program: program, Model: model, Effort: effort,
 			Instructions: instructions, Wakes: wakes, WorksFor: worksFor, WorksForAgents: worksForAgents, AtOnce: atOnce, MaxMinutes: maxMinutes,
 			MaxJobTokens: maxJobTokens, MaxDayTokens: maxDayTokens, DayTokensUsed: dayUsed,
-			GitName: gitName, GitEmail: gitEmail, BrainAfterWeb: brainAfterWeb, Enabled: in.Enabled,
+			GitName: gitName, GitEmail: gitEmail, BrainAfterWeb: brainAfterWeb,
+			FallbackProgram: fallbackProgram, FallbackModel: fallbackModel, FallbackEffort: fallbackEffort, FallbackSignedOut: fallbackSignedOut,
+			Enabled: in.Enabled,
 		}
 		return s.audit(ctx, q, a, "agent.setup", "user", agentID, map[string]any{"program": program, "enabled": in.Enabled, "works_for": worksFor})
 	})
@@ -2628,22 +2652,7 @@ func (s *Service) handoffJob(ctx context.Context, ra RunnerActor, seq, now int64
 				return err
 			}
 		}
-		if wait == "" {
-			var nextProg int64
-			var needNotify bool
-			wait, waitCause, nextProg, needNotify, err = programWaitReason(ctx, q, runnerObj, setup.Program, now)
-			if err != nil {
-				return err
-			}
-			if needNotify {
-				if err := s.markProgramSignedOut(ctx, q, runnerObj.ID, runnerObj.UserID, runnerObj.Name, setup.Program, wait, now); err != nil {
-					return err
-				}
-			}
-			if nextProg > 0 && (limitWake == 0 || nextProg < limitWake) {
-				limitWake = nextProg
-			}
-		}
+		// Kura's own token limits count both programs together and are checked before any fallback.
 		if wait == "" {
 			var nextLim int64
 			wait, nextLim, err = tokenLimitWait(ctx, q, setup, p, ra.UserID, time.UnixMilli(now))
@@ -2659,6 +2668,22 @@ func (s *Service) handoffJob(ctx context.Context, ra RunnerActor, seq, now int64
 				limitWake = nextLim
 			}
 		}
+		var chosen jobChoiceResult
+		if wait == "" {
+			chosen, err = chooseJobProgram(ctx, q, runnerObj, setup, j, now)
+			if err != nil {
+				return err
+			}
+			if chosen.NotifyProgram != "" {
+				if err := s.markProgramSignedOut(ctx, q, runnerObj.ID, runnerObj.UserID, runnerObj.Name, chosen.NotifyProgram, chosen.NotifyDetail, now); err != nil {
+					return err
+				}
+			}
+			if chosen.WakeAt > 0 && (limitWake == 0 || chosen.WakeAt < limitWake) {
+				limitWake = chosen.WakeAt
+			}
+			wait, waitCause = chosen.WaitDetail, chosen.WaitCause
+		}
 		if wait != "" {
 			if j.HandedAt != nil {
 				if err := s.revokeJobKey(ctx, q, systemActor, deref(j.KeyID)); err != nil {
@@ -2666,8 +2691,8 @@ func (s *Service) handoffJob(ctx context.Context, ra RunnerActor, seq, now int64
 				}
 			}
 			prog := j.Program
-			if isProgramWaitCause(waitCause) {
-				prog = setup.Program
+			if isProgramWaitCause(waitCause) && chosen.Choice.Program != "" {
+				prog = chosen.Choice.Program
 			}
 			if j.Detail != wait || j.WaitCause != waitCause || j.Program != prog || j.HandedAt != nil {
 				if err := q.Exec(ctx, `UPDATE agent_jobs SET program = ?, detail = ?, wait_cause = ?, handed_at = NULL, handed_seq = 0 WHERE id = ?`, prog, wait, waitCause, j.ID); err != nil {
@@ -2677,6 +2702,9 @@ func (s *Service) handoffJob(ctx context.Context, ra RunnerActor, seq, now int64
 			}
 			return nil
 		}
+		chosenChoice := chosen.Choice
+		fallbackReason := chosen.FallbackReason
+		fallbackFrom := chosen.FallbackFrom
 		var agentActive int64
 		if err := q.Get(ctx, &agentActive, `SELECT COUNT(*) FROM agent_jobs
 			WHERE agent_id = ? AND id <> ? AND (state = 'running' OR (state = 'queued' AND handed_at IS NOT NULL))`, *j.AgentID, j.ID); err != nil {
@@ -2764,14 +2792,19 @@ func (s *Service) handoffJob(ctx context.Context, ra RunnerActor, seq, now int64
 			headSHA    = j.HeadSHA
 		)
 		if isTalk {
-			err = q.Get(ctx, &session, `SELECT session FROM project_talks WHERE id = ? AND runner_id = ? AND program = ?`, *j.TalkID, ra.RunnerID, setup.Program)
-			if err != nil && !store.NotFound(err) {
-				return err
+			if j.Attempt > 0 || fallbackReason == "" {
+				err = q.Get(ctx, &session, `SELECT session FROM project_talks WHERE id = ? AND runner_id = ? AND program = ?`, *j.TalkID, ra.RunnerID, chosenChoice.Program)
+				if err != nil && !store.NotFound(err) {
+					return err
+				}
 			}
 			newSession = session == ""
 			prompt, brainStats, err = composeTalkJobPrompt(ctx, q, j, p, agName, now)
 			if err != nil {
 				return err
+			}
+			if newSession && fallbackReason != "" && (j.FallbackContext != "" || j.Attempt == 0) {
+				prompt = formatFallbackContextPrompt(fallbackFrom, fallbackReason, j.FallbackContext) + "\n\n" + prompt
 			}
 		} else {
 			if j.Reason == jobReasonReview {
@@ -2779,8 +2812,13 @@ func (s *Service) handoffJob(ctx context.Context, ra RunnerActor, seq, now int64
 				if curHead, _, headErr := currentIssueHeadSHA(ctx, q, is.ID); headErr == nil && curHead != "" {
 					headSHA = curHead
 				}
+			} else if j.Attempt == 0 && fallbackReason != "" {
+				// A fallback start always opens a fresh session in the same worktree.
+				if err := q.Exec(ctx, `DELETE FROM agent_sessions WHERE agent_id = ? AND issue_id = ?`, *j.AgentID, is.ID); err != nil {
+					return err
+				}
 			} else {
-				if _, err := dropOtherIssueSessions(ctx, q, is.ID, *j.AgentID, setup.Program); err != nil {
+				if _, err := dropOtherIssueSessions(ctx, q, is.ID, *j.AgentID, chosenChoice.Program); err != nil {
 					return err
 				}
 				// Decide session continuation: keep only for the same agent, issue, program and runner
@@ -2791,7 +2829,7 @@ func (s *Service) handoffJob(ctx context.Context, ra RunnerActor, seq, now int64
 					UpdatedAt int64   `db:"updated_at"`
 				}
 				err = q.Get(ctx, &sessRow, `SELECT runner_id, session, updated_at FROM agent_sessions WHERE agent_id = ? AND issue_id = ? AND program = ?`,
-					*j.AgentID, is.ID, setup.Program)
+					*j.AgentID, is.ID, chosenChoice.Program)
 				if err == nil {
 					if deref(sessRow.RunnerID) == ra.RunnerID && sessRow.Session != "" && now-sessRow.UpdatedAt < brainSessionMaxIdle.Milliseconds() {
 						session = sessRow.Session
@@ -2806,11 +2844,14 @@ func (s *Service) handoffJob(ctx context.Context, ra RunnerActor, seq, now int64
 				return err
 			}
 			if newSession && j.Reason != jobReasonReview {
-				if note, noteErr := previousIssueActorNote(ctx, q, is.ID, j.ID, *j.AgentID, setup.Program, chosenBranch); noteErr != nil {
+				if note, noteErr := previousIssueActorNote(ctx, q, is.ID, j.ID, *j.AgentID, chosenChoice.Program, chosenChoice.Model, chosenBranch); noteErr != nil {
 					return noteErr
 				} else if note != "" {
 					prompt = note + "\n\n" + prompt
 				}
+			}
+			if newSession && fallbackReason != "" && (j.FallbackContext != "" || j.Attempt == 0) {
+				prompt = formatFallbackContextPrompt(fallbackFrom, fallbackReason, j.FallbackContext) + "\n\n" + prompt
 			}
 		}
 		outside, err := jobHasOutside(ctx, q, j, p.WorkspaceID)
@@ -2827,11 +2868,11 @@ func (s *Service) handoffJob(ctx context.Context, ra RunnerActor, seq, now int64
 		brainStats.NewSession = newSession
 		brainStats.Outside = outside
 
-		if err := q.Exec(ctx, `UPDATE agent_jobs SET attempt = ?, program = ?, key_id = ?, repo_id = ?, branch = ?, head_sha = ?, base_branch = ?, base_pr_number = ?, base_head_sha = ?, handed_at = ?, handed_seq = ?,
+		if err := q.Exec(ctx, `UPDATE agent_jobs SET attempt = ?, program = ?, model = ?, effort = ?, fallback_reason = ?, fallback_from = ?, key_id = ?, repo_id = ?, branch = ?, head_sha = ?, base_branch = ?, base_pr_number = ?, base_head_sha = ?, handed_at = ?, handed_seq = ?,
 			brain_role_bytes = ?, brain_common_bytes = ?, brain_project_bytes = ?, brain_task_bytes = ?, brain_skills_bytes = ?,
 			brain_new_session = ?, brain_outside = ?, outside_issue = (outside_issue OR ?), wait_cause = '',
 			detail = CASE WHEN detail IN (?, ?, ?, ?, ?, ?, ?) OR wait_cause IN (?, ?, ?, ?, ?) THEN '' ELSE detail END WHERE id = ?`,
-			attempt, setup.Program, keyID, optional(chosenRepoID), chosenBranch, headSHA, j.BaseBranch, j.BasePRNumber, j.BaseHeadSHA, now, seq,
+			attempt, chosenChoice.Program, chosenChoice.Model, chosenChoice.Effort, fallbackReason, fallbackFrom, keyID, optional(chosenRepoID), chosenBranch, headSHA, j.BaseBranch, j.BasePRNumber, j.BaseHeadSHA, now, seq,
 			brainStats.RoleBytes, brainStats.CommonBytes, brainStats.ProjectBytes, brainStats.TaskBytes, brainStats.SkillsBytes,
 			brainStats.NewSession, brainStats.Outside, outsideIssue,
 			waitBlocker, waitBacklog, waitIssueBusy, waitProjectLimit, waitDayLimit, waitMonthLimit, waitQuietHours,
@@ -2841,6 +2882,14 @@ func (s *Service) handoffJob(ctx context.Context, ra RunnerActor, seq, now int64
 				return errIssueJobTaken
 			}
 			return err
+		}
+		if j.Attempt == 0 && fallbackReason != "" && j.IssueID != nil {
+			sameProg := setup.Program == chosenChoice.Program
+			fromVal := firstNonEmpty(fallbackFrom, choiceLabel(setup.Program, setup.Model, sameProg))
+			toVal := choiceLabel(chosenChoice.Program, chosenChoice.Model, sameProg)
+			if err := s.record(ctx, q, systemActor, issueEvent(p, is.ID, "agent.program_changed").changed(fallbackReason, &fromVal, &toVal)); err != nil {
+				return err
+			}
 		}
 		if j.IssueID != nil {
 			if err := s.refreshJobWait(ctx, q, is.ID); err != nil {
@@ -2861,9 +2910,9 @@ func (s *Service) handoffJob(ctx context.Context, ra RunnerActor, seq, now int64
 				Issue:        RunnerJobIssue{ID: *j.TalkID, Key: "", Title: "Talk with " + agName, URL: s.Cfg.BaseURL + "/projects/" + p.ID + "/talks/" + *j.TalkID},
 				Project:      RunnerJobProject{ID: p.ID, Key: p.Key, Rights: rightsLocal, Build: false, Internet: internetOff},
 				Agent:        RunnerJobAgent{ID: *j.AgentID, Name: agName, GitName: setup.GitName, GitEmail: setup.GitEmail},
-				Program:      setup.Program,
-				Model:        setup.Model,
-				Effort:       setup.Effort,
+				Program:      chosenChoice.Program,
+				Model:        chosenChoice.Model,
+				Effort:       chosenChoice.Effort,
 				Instructions: setup.Instructions,
 				Prompt:       prompt,
 				Session:      session,
@@ -2927,9 +2976,9 @@ func (s *Service) handoffJob(ctx context.Context, ra RunnerActor, seq, now int64
 			Issue:        RunnerJobIssue{ID: is.ID, Key: issueK, FormerKeys: formerKeys, Title: is.Title, URL: s.Cfg.BaseURL + "/i/" + is.ID},
 			Project:      RunnerJobProject{ID: p.ID, Key: p.Key, Rights: projectRights, ReadOnly: readOnly, Build: p.AgentsBuild, Coauthor: p.AgentsCoauthor, BuildMinutes: p.BuildMinutes, BuildSetup: buildSetup, BuildEnv: buildEnv, BuildNetList: buildNetList, BuildNetHosts: buildNetHosts, Internet: p.AgentsInternet, LeakAllow: leakAllows},
 			Agent:        RunnerJobAgent{ID: *j.AgentID, Name: agName, GitName: setup.GitName, GitEmail: gitEmail},
-			Program:      setup.Program,
-			Model:        setup.Model,
-			Effort:       setup.Effort,
+			Program:      chosenChoice.Program,
+			Model:        chosenChoice.Model,
+			Effort:       chosenChoice.Effort,
 			Instructions: setup.Instructions,
 			Prompt:       prompt,
 			Session:      session,
@@ -3372,6 +3421,9 @@ func (s *Service) RunnerEnd(ctx context.Context, ra RunnerActor, jobID string, i
 			if err := resetProgramAfterSuccess(ctx, q, ra.RunnerID, j.Program, now); err != nil {
 				return err
 			}
+			if err := resetModelLimitAfterSuccess(ctx, q, ra.RunnerID, j.Program, j.RequestedModel, now); err != nil {
+				return err
+			}
 			if j.TalkID != nil {
 				if err := s.saveTalkJobAnswer(ctx, q, j, in.Attempt, jobDone, detail, now); err != nil {
 					return err
@@ -3455,36 +3507,13 @@ func (s *Service) RunnerEnd(ctx context.Context, ra RunnerActor, jobID string, i
 				}
 			}
 		case "signed_out":
-			waitText := waitProgramSignedOutDetail(j.Program)
-			if j.Program != "" {
-				if err := s.markProgramSignedOut(ctx, q, ra.RunnerID, ra.UserID, ra.Name, j.Program, detail, now); err != nil {
-					return err
-				}
-			}
-			if err := q.Exec(ctx, `UPDATE agent_jobs SET state = 'queued', wait_cause = ?, detail = ?, handed_at = NULL, handed_seq = 0, started_at = NULL, ended_at = NULL WHERE id = ?`,
-				waitCauseSignedOut, waitText, j.ID); err != nil {
+			if err := s.handleLimitOrSignedOutEnd(ctx, q, ra, j, "signed_out", detail, nil, in.LastMessages, now); err != nil {
 				return err
-			}
-			if j.IssueID != nil {
-				if err := s.setIssueJobState(ctx, q, *j.IssueID, agentQueued, agentWorking); err != nil {
-					return err
-				}
 			}
 		case "limit":
-			until, err := s.recordProgramLimit(ctx, q, ra.RunnerID, j.Program, detail, in.Until, now)
-			if err != nil {
+			if err := s.handleLimitOrSignedOutEnd(ctx, q, ra, j, "limit", detail, in.Until, in.LastMessages, now); err != nil {
 				return err
 			}
-			if err := q.Exec(ctx, `UPDATE agent_jobs SET state = 'queued', reason = 'limit', wait_cause = ?, detail = ?, handed_at = NULL, handed_seq = 0,
-				started_at = NULL, ended_at = NULL, not_before = ? WHERE id = ?`, waitCauseLimit, waitProgramLimitDetail(j.Program, detail), until, j.ID); err != nil {
-				return err
-			}
-			if j.IssueID != nil {
-				if err := s.setIssueJobState(ctx, q, *j.IssueID, agentQueued, agentWorking); err != nil {
-					return err
-				}
-			}
-			s.wakeRunners(q, ra.RunnerID)
 		}
 		s.wakeRunners(q, ra.RunnerID)
 		if j.IssueID != nil {
