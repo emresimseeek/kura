@@ -398,10 +398,15 @@ func dropWakes(ctx context.Context, q *store.Q, issueID string) error {
 }
 
 // closeQuestions ends the open questions of the issues that match where, which
-// nobody waits for any more.
-func closeQuestions(ctx context.Context, q *store.Q, where string, args ...any) error {
-	return q.Exec(ctx, `UPDATE questions SET state = 'closed', closed_at = ? WHERE state = 'open' AND issue_id IN (SELECT id FROM issues WHERE `+where+`)`,
-		append([]any{store.Now()}, args...)...)
+// nobody waits for any more. When reason is closedIssueFinished all open questions
+// on those issues close; otherwise only questions holding the issue close.
+func closeQuestions(ctx context.Context, q *store.Q, reason, where string, args ...any) error {
+	holdSQL := ""
+	if reason != closedIssueFinished {
+		holdSQL = " AND holds"
+	}
+	return q.Exec(ctx, `UPDATE questions SET state = 'closed', waits_for_asker = FALSE, closed_reason = ?, closed_at = ? WHERE state = 'open'`+holdSQL+` AND issue_id IN (SELECT id FROM issues WHERE `+where+`)`,
+		append([]any{reason, store.Now()}, args...)...)
 }
 
 // Signs of life
@@ -523,7 +528,7 @@ func silent(state string, times int64, now int64) filter {
 	var f filter
 	f.add("i.agent_state = ? AND i.resolved_at IS NULL AND i.archived_at IS NULL AND i.deleted_at IS NULL AND p.archived_at IS NULL", state)
 	f.add("p.agent_quiet_minutes > 0 AND i.agent_seen_at IS NOT NULL AND i.agent_seen_at + p.agent_quiet_minutes * ? <= ?", times*time.Minute.Milliseconds(), now)
-	f.add("NOT EXISTS (SELECT 1 FROM questions x WHERE x.issue_id = i.id AND x.closed_at + p.agent_quiet_minutes * ? > ?)", times*time.Minute.Milliseconds(), now)
+	f.add("NOT EXISTS (SELECT 1 FROM questions x WHERE x.issue_id = i.id AND x.holds AND x.closed_at + p.agent_quiet_minutes * ? > ?)", times*time.Minute.Milliseconds(), now)
 	f.add("NOT EXISTS (SELECT 1 FROM statuses st WHERE st.id = i.status_id AND st.waits_for_person)")
 	f.add(`NOT EXISTS (SELECT 1 FROM events ev LEFT JOIN statuses st ON st.id = ev.old_value
 		WHERE ev.issue_id = i.id AND ev.field IN ('status_id', 'project_id') AND (st.id IS NULL OR st.waits_for_person)

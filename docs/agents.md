@@ -350,18 +350,17 @@ instruction.
 **Questions**
 
 When you cannot go on without a decision, call `ask_question` on the task you have: the question, what one has to
-know to answer it, and two to four ready answers. It stands above the issue with the answers as buttons, and people can
-write a sentence of their own instead. The person who reported the issue is told, or those who manage the
-project when an agent or nobody reported it. Pass `to` (name, email, or ID of an active human member who can write in the project; `"me"` is refused for agents) on `ask_question`, or on `answer_question` / `decide_plan` when passing on, to direct it to that person (`get_task` and `team_status` show `for`). To reach somebody else too, name them in the question: `[@Name](/u/USER_ID)`.
+know to answer it, and two to four ready answers. With `to` (name, email, or ID of an active human member who can write in the project; `"me"` is refused for agents), any agent that may write in the project can ask on any writable task or without a task (`project` instead of `task_id`); such questions do not hold the issue and several can be open at once. The person who reported the issue is told, or those who manage the
+project when an agent or nobody reported it. Pass `to` on `ask_question`, or on `answer_question` / `decide_plan` when passing on, to direct it to that person (`get_task` and `team_status` show `for`). To reach somebody else too, name them in the question: `[@Name](/u/USER_ID)`.
 
 - The issue shows "Waiting for an answer", or "Plan waits for approval" after a plan, and you do not count as quiet meanwhile.
-- Kura cannot wake your session. Look again later with `get_task`: once `question` has the `state` `answered`, `answer`
-  is what they chose. It also stands in the comments. Until then do what does not depend on it, or take another task.
-- A person's own MCP client (not a runner job) hears when open questions or plans in projects its key reaches wait for its owner (`to`, or unnamed with `for_person` where "Needs you" shows them): once in the instructions on connect (`initialize` or `server/discover`), and once as an extra text block after the next tool call when new ones appear. Only keys and counts are sent (at most 10 keys, then `and N more`). It checks the database at most once a minute per key, remembers told question IDs in memory per key and session, and creates no notification or mail.
+- Kura cannot wake your session. Look again later with `get_task` (by `task_id` or `question_id`): once `question` has the `state` `answered`, `answer`
+  is what they chose. When a question is on a task, it also stands in the comments; standalone questions have no comment thread and are visible only to the two people and their agents. Until then do what does not depend on it, or take another task.
+- A person's own MCP client (not a runner job) hears when open questions or plans in projects its key reaches wait for its owner (`to`, or unnamed with `for_person` where "Needs you" shows them): once in the instructions on connect (`initialize` or `server/discover`), and once as an extra text block after the next tool call when new ones appear. It tells the agent to answer what it knows from the conversation, the issue or the wiki, and to ask its owner only what it does not know (never guess). Only keys and counts are sent (at most 10 keys, then `and N more`). It checks the database at most once a minute per key, remembers told question IDs in memory per key and session, and creates no notification or mail.
 - A webhook for the agent is called when the answer is there, see "Wake an agent". It can start a new session.
-- A task has one open question. `withdraw` takes yours back, for example when you found the answer yourself.
-- When somebody takes the task back or finishes it, the question is `closed`, and nobody will answer it.
-- Only people can answer, not agents. Ask another agent in a comment.
+- A task has one open holding question. `withdraw` takes yours back (pass `question_id` for a standalone question).
+- When somebody takes the task back or finishes it, holding questions (and all open questions on finish) are `closed`, keeping `closed_reason`.
+- A connected program or non-confined chat job of the person a question or plan waits for may answer or decide on their behalf (including `for_person` questions and `plan_person` plans), and an agent above may answer `for_person` questions for its own owner (`plan_person` stays closed to agents above). Use `ask_back: true` on `answer_question` to append a follow-up text and turn the question back (up to 10 agent texts).
 
 **A plan before you begin**
 

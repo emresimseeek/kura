@@ -868,7 +868,7 @@ func fillSummaryOpenEnds(ctx context.Context, q *store.Q, j AgentJob, now int64,
 		}
 		if err := q.Select(ctx, &openRows, `SELECT kind, COUNT(*) AS n
 			FROM questions
-			WHERE issue_id = ? AND state = 'open'
+			WHERE issue_id = ? AND state = 'open' AND holds
 			GROUP BY kind
 			ORDER BY kind`, *j.IssueID); err != nil {
 			return err

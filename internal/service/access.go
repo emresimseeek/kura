@@ -375,6 +375,9 @@ func (s *Service) audience(ctx context.Context, q *store.Q, workspaceID, project
 
 // readers returns the users who may learn about an event.
 func (s *Service) readers(ctx context.Context, q *store.Q, e Event) (map[string]bool, error) {
+	if isStandaloneQuestionEvent(e) {
+		return s.standaloneQuestionAudience(ctx, q, deref(e.NewValue))
+	}
 	if e.PageID != nil {
 		var n int
 		if err := q.Get(ctx, &n, `SELECT COUNT(*) FROM pages WHERE id = ?`, *e.PageID); err != nil {

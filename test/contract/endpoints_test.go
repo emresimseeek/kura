@@ -209,6 +209,9 @@ var endpoints = []endpoint{
 	{method: "POST", path: "/issues/{issue}/agent/take-back", area: project, level: write, answer: "Issue", flow: "TestAgentApproval"},
 	// Only the agent of an issue asks and takes back, and only people answer.
 	{method: "POST", path: "/issues/{issue}/questions", area: project, level: write, answer: "Question", flow: "TestQuestion"},
+	{method: "POST", path: "/projects/{id}/questions", area: project, level: write, answer: "Question", flow: "TestQuestion"},
+	{method: "GET", path: "/questions/{id}", area: project, answer: "Question", flow: "TestQuestion"},
+	{method: "POST", path: "/questions/{id}/seen", area: project, answer: "Question", flow: "TestQuestion"},
 	{method: "POST", path: "/questions/{id}/answer", area: project, level: write, session: true, answer: "Question", flow: "TestQuestion"},
 	{method: "POST", path: "/questions/{id}/agent-answer", area: open, answer: "Question", flow: "TestQuestion"},
 	{method: "POST", path: "/questions/{id}/agent-plan", area: open, answer: "Question", flow: "TestQuestion"},

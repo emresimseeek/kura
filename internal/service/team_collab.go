@@ -366,17 +366,17 @@ func (s *Service) TeamStatusSince(ctx context.Context, a Actor, projectID string
 
 	var waiting []TeamWaitingItem
 	if err := q.Select(ctx, &waiting, `SELECT p.key || '-' || i.number AS key,
-		COALESCE((SELECT CASE WHEN q.kind = 'plan' THEN 'plan' ELSE 'question' END FROM questions q WHERE q.issue_id = i.id AND q.state = 'open' LIMIT 1),
+		COALESCE((SELECT CASE WHEN q.kind = 'plan' THEN 'plan' ELSE 'question' END FROM questions q WHERE q.issue_id = i.id AND q.state = 'open' AND q.holds LIMIT 1),
 			COALESCE(i.agent_state, 'status')) AS reason,
-		COALESCE((SELECT q.for_person FROM questions q WHERE q.issue_id = i.id AND q.state = 'open' LIMIT 1), i.plan_person) AS for_person,
+		COALESCE((SELECT q.for_person FROM questions q WHERE q.issue_id = i.id AND q.state = 'open' AND q.holds LIMIT 1), i.plan_person) AS for_person,
 		COALESCE((SELECT u.name FROM questions q JOIN users u ON u.id = q.to_user
-			WHERE q.issue_id = i.id AND q.state = 'open' AND u.kind = 'human' AND u.disabled_at IS NULL
+			WHERE q.issue_id = i.id AND q.state = 'open' AND q.holds AND u.kind = 'human' AND u.disabled_at IS NULL
 			AND EXISTS (SELECT 1 FROM workspace_members wm WHERE wm.workspace_id = p.workspace_id AND wm.user_id = u.id AND `+levelSQL+` > 1)
 			LIMIT 1), '') AS for_name
 		FROM issues i JOIN projects p ON p.id = i.project_id
 		WHERE i.project_id = ? AND i.deleted_at IS NULL AND i.archived_at IS NULL AND i.resolved_at IS NULL
 			AND (i.agent_state = 'needs_approval'
-				OR EXISTS (SELECT 1 FROM questions q WHERE q.issue_id = i.id AND q.state = 'open')
+				OR EXISTS (SELECT 1 FROM questions q WHERE q.issue_id = i.id AND q.state = 'open' AND q.holds)
 				OR EXISTS (SELECT 1 FROM agent_jobs j WHERE j.issue_id = i.id AND j.state = 'waiting'))`+onlyVisible+`
 		ORDER BY i.updated_at DESC, i.id DESC LIMIT 20`, append([]any{projectID}, visible.args...)...); err != nil {
 		return TeamStatusResult{}, err

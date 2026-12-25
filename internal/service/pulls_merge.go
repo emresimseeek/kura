@@ -439,7 +439,7 @@ func (s *Service) checkPullMergeConditions(ctx context.Context, q *store.Q, p Pr
 		return false, "The pull request is not cleanly mergeable", false, nil
 	}
 	var openQ bool
-	if err := q.Get(ctx, &openQ, `SELECT EXISTS (SELECT 1 FROM questions WHERE issue_id = ? AND state = 'open')`, is.ID); err != nil {
+	if err := q.Get(ctx, &openQ, `SELECT EXISTS (SELECT 1 FROM questions WHERE issue_id = ? AND state = 'open' AND holds)`, is.ID); err != nil {
 		return false, "", false, err
 	}
 	if openQ {
