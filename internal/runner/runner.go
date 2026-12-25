@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"math"
 	randv2 "math/rand/v2"
 	"os"
 	"path/filepath"
@@ -90,6 +91,9 @@ type Runner struct {
 	progWake        chan struct{}
 	diskUsedBytes   atomic.Int64
 	diskCheckedAt   atomic.Int64
+	diskFreeBytes   atomic.Int64
+	diskTotalBytes  atomic.Int64
+	diskSpaceOK     atomic.Bool
 	diskLow         atomic.Bool
 	diskLowCleanAt  atomic.Int64
 	gcRunning       atomic.Bool
@@ -353,6 +357,7 @@ func (r *Runner) Run(ctx context.Context) error {
 		r.mu.Lock()
 		restartDue, restartVersion := r.restartDue, r.restartVersion
 		r.mu.Unlock()
+		usedBytes, runnerBytes, buildBytes, freeBytes, totalBytes, buildReady := r.diskReport()
 		req := PollRequest{
 			Instance:          r.instance,
 			Version:           r.opts.Version,
@@ -362,11 +367,15 @@ func (r *Runner) Run(ctx context.Context) error {
 			Programs:          r.programStatusesSnapshot(),
 			Running:           r.runningList(),
 			Free:              r.freeSlots(),
-			DiskUsedBytes:     r.diskUsedBytes.Load() + r.builds.diskUsedBytes(),
+			DiskUsedBytes:     usedBytes,
+			DiskRunnerBytes:   runnerBytes,
+			DiskBuildBytes:    buildBytes,
+			DiskFreeBytes:     freeBytes,
+			DiskTotalBytes:    totalBytes,
 			DiskLow:           r.isDiskLow(),
 			UnpushedWorktrees: r.unpushedWorktreesSnapshot(),
 			MemoryBytes:       memoryBytes(),
-			BuildReady:        r.builds.isReady(),
+			BuildReady:        buildReady,
 		}
 		resp, err := r.client.Poll(callCtx, req)
 		callCancel()
@@ -913,6 +922,14 @@ func (r *Runner) shutdown(replaced bool) {
 
 	pollCtx, pollCancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer pollCancel()
+	rb := r.diskUsedBytes.Load()
+	var freePtr, totalPtr *int64
+	if r.diskSpaceOK.Load() {
+		f, tot := r.diskFreeBytes.Load(), r.diskTotalBytes.Load()
+		if f >= 0 && tot > 0 {
+			freePtr, totalPtr = &f, &tot
+		}
+	}
 	_, _ = r.client.Poll(pollCtx, PollRequest{
 		Instance:          r.instance,
 		Version:           r.opts.Version,
@@ -920,7 +937,10 @@ func (r *Runner) shutdown(replaced bool) {
 		Programs:          r.programStatusesSnapshot(),
 		Running:           r.pendingEndRunningList(),
 		Free:              0,
-		DiskUsedBytes:     r.diskUsedBytes.Load(),
+		DiskUsedBytes:     rb,
+		DiskRunnerBytes:   &rb,
+		DiskFreeBytes:     freePtr,
+		DiskTotalBytes:    totalPtr,
 		DiskLow:           r.isDiskLow(),
 		UnpushedWorktrees: r.unpushedWorktreesSnapshot(),
 		MemoryBytes:       memoryBytes(),
@@ -1065,6 +1085,24 @@ func (r *Runner) runManualClean(ctx context.Context) {
 	r.wakePoll()
 }
 
+func (r *Runner) diskReport() (used int64, runnerBytes, buildBytes, freeBytes, totalBytes *int64, buildReady bool) {
+	rb := r.diskUsedBytes.Load()
+	runnerBytes = &rb
+	var bb int64
+	bb, buildReady = r.builds.diskUsage()
+	if buildReady {
+		buildBytes = &bb
+	}
+	used = rb + bb
+	if r.diskSpaceOK.Load() {
+		f, tot := r.diskFreeBytes.Load(), r.diskTotalBytes.Load()
+		if f >= 0 && tot > 0 {
+			freeBytes, totalBytes = &f, &tot
+		}
+	}
+	return used, runnerBytes, buildBytes, freeBytes, totalBytes, buildReady
+}
+
 func (r *Runner) checkDiskLow(ctx context.Context) bool {
 	diskSpace := r.opts.DiskSpace
 	if diskSpace == nil {
@@ -1072,7 +1110,13 @@ func (r *Runner) checkDiskLow(ctx context.Context) bool {
 	}
 	free, total, err := diskSpace(r.opts.Dir)
 	if err != nil || (free == 0 && total == 0) {
+		r.diskSpaceOK.Store(false)
 		return r.diskLow.Load()
+	}
+	if total <= math.MaxInt64 && free <= math.MaxInt64 {
+		r.diskFreeBytes.Store(int64(free))
+		r.diskTotalBytes.Store(int64(total))
+		r.diskSpaceOK.Store(true)
 	}
 	eff := r.effectiveCfg()
 	low := effectiveMinFreeBytes(total, eff.MinFreeGB)
@@ -1101,9 +1145,16 @@ func (r *Runner) checkDiskLow(ctx context.Context) bool {
 	clean := func(ctx context.Context) {
 		r.cleanFinishedWorktrees(ctx)
 		r.builds.cleanNow(ctx, false)
-		if free, _, err := diskSpace(r.opts.Dir); err == nil && free >= resume && r.diskLow.CompareAndSwap(true, false) {
-			r.log.Info("disk space recovered after cleanup, resuming new jobs", "free_bytes", free, "resume_bytes", resume)
-			r.wakePoll()
+		if free, total, err := diskSpace(r.opts.Dir); err == nil {
+			if total > 0 && total <= math.MaxInt64 && free <= math.MaxInt64 {
+				r.diskFreeBytes.Store(int64(free))
+				r.diskTotalBytes.Store(int64(total))
+				r.diskSpaceOK.Store(true)
+			}
+			if free >= resume && r.diskLow.CompareAndSwap(true, false) {
+				r.log.Info("disk space recovered after cleanup, resuming new jobs", "free_bytes", free, "resume_bytes", resume)
+				r.wakePoll()
+			}
 		}
 	}
 	// Cleaning takes a while; the poll goes on, so that running jobs stay connected.

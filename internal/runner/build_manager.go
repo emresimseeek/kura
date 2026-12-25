@@ -325,12 +325,17 @@ func (m *buildManager) isReady() bool {
 }
 
 func (m *buildManager) diskUsedBytes() int64 {
+	used, _ := m.diskUsage()
+	return used
+}
+
+func (m *buildManager) diskUsage() (int64, bool) {
 	if m == nil {
-		return 0
+		return 0, false
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.diskUsed
+	return m.diskUsed, m.ready
 }
 
 func (m *buildManager) applyPollConfig(places int, order map[string][]string) {

@@ -531,3 +531,17 @@ CREATE TABLE runner_worktree_actions (
 ALTER TABLE runners ADD COLUMN restart_due BOOLEAN NOT NULL DEFAULT FALSE;
 ALTER TABLE runners ADD COLUMN restart_version TEXT NOT NULL DEFAULT '';
 CREATE INDEX runner_worktree_actions_runner ON runner_worktree_actions (runner_id, state, id);
+
+-- Runner disk limits, cleanup request state, and split disk usage reporting (KUR-144).
+ALTER TABLE runners ADD COLUMN disk_limit_gb BIGINT CHECK (disk_limit_gb IS NULL OR (disk_limit_gb >= 1 AND disk_limit_gb <= 1000));
+ALTER TABLE runners ADD COLUMN worktree_days BIGINT CHECK (worktree_days IS NULL OR (worktree_days >= 1 AND worktree_days <= 365));
+ALTER TABLE runners ADD COLUMN build_disk_limit_gb BIGINT CHECK (build_disk_limit_gb IS NULL OR (build_disk_limit_gb >= 1 AND build_disk_limit_gb <= 1000));
+ALTER TABLE runners ADD COLUMN build_copy_hours BIGINT CHECK (build_copy_hours IS NULL OR (build_copy_hours >= 1 AND build_copy_hours <= 8760));
+ALTER TABLE runners ADD COLUMN min_free_gb BIGINT CHECK (min_free_gb IS NULL OR (min_free_gb >= 1 AND min_free_gb <= 500));
+ALTER TABLE runners ADD COLUMN clean_request_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE runners ADD COLUMN clean_requested_at BIGINT;
+ALTER TABLE runners ADD COLUMN clean_sent_seq BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE runners ADD COLUMN disk_runner_bytes BIGINT CHECK (disk_runner_bytes IS NULL OR disk_runner_bytes >= 0);
+ALTER TABLE runners ADD COLUMN disk_build_bytes BIGINT CHECK (disk_build_bytes IS NULL OR disk_build_bytes >= 0);
+ALTER TABLE runners ADD COLUMN disk_free_bytes BIGINT CHECK (disk_free_bytes IS NULL OR disk_free_bytes >= 0);
+ALTER TABLE runners ADD COLUMN disk_total_bytes BIGINT CHECK (disk_total_bytes IS NULL OR disk_total_bytes >= 0);
