@@ -7,7 +7,7 @@ import { ErrorState } from "@/components/error-state";
 import { useMinute } from "@/components/relative-time";
 import { ListSkeleton } from "@/components/skeletons";
 import { UserAvatar } from "@/components/user-avatar";
-import { jobStateLabel, jobStateTone, StatusDot } from "@/features/agents/status";
+import { jobStateLabel, jobStateTone, jobWaitText, StatusDot } from "@/features/agents/status";
 import { useWorkspace } from "@/features/shell";
 import { t } from "@/i18n";
 import { formatClockTime, formatCompact, formatSpan } from "@/lib/format";
@@ -88,14 +88,20 @@ function JobRow({
 }) {
   const agent = lookup.user(job.agent_id);
   const start = job.started_at ?? job.created_at;
+  const detailText = jobWaitText(job);
   return (
     <li className="flex min-h-10 items-center gap-3 py-1.5 text-sm">
       <StatusDot tone={jobStateTone(job.state)} />
       <UserAvatar user={agent} size="sm" decorative />
       <span className="min-w-0 flex-1 truncate">
         {agent?.name ?? t("common.agent")}
-        {job.detail ? ` · ${job.detail}` : ""}
+        {detailText ? ` · ${detailText}` : ""}
       </span>
+      {job.branch && (
+        <code className="shrink-0 rounded bg-muted px-1.5 py-0.5 font-mono text-[11px] max-sm:hidden">
+          {job.branch}
+        </code>
+      )}
       <span className="shrink-0 text-muted-foreground text-xs tabular-nums">
         {job.ended_at ? formatSpan(start, job.ended_at) : formatClockTime(start)}
       </span>

@@ -1,10 +1,12 @@
 import { Link } from "@tanstack/react-router";
 import { ArrowRight } from "lucide-react";
 import { Fragment, type ReactNode, useState } from "react";
+import { useProjectRepos } from "@/api/git";
 import type { IssueUpdate } from "@/api/issues";
 import { useReleases, useSprints } from "@/api/planning";
 import { checksIssues, useProjectStandards } from "@/api/standards";
 import type { IssueDetail, IssueInput, ProjectDetail } from "@/api/types";
+import { Choice } from "@/components/choice";
 import { DatePicker } from "@/components/date-picker";
 import { IssueTypeIcon, PriorityIcon, StatusIcon } from "@/components/issue-icons";
 import { LabelBadge } from "@/components/label-badge";
@@ -75,6 +77,7 @@ export function Properties({ issue, project, lookup, editable, onUpdate }: Prope
   const type = lookup.type(issue);
   const labels = lookup.labels(issue);
   const releases = useReleases(project.id).data ?? [];
+  const repos = useProjectRepos(project.id).data ?? [];
   const person = (id: string | null) => id && (lookup.user(id)?.name ?? t("common.unknownUser"));
 
   const statusValue = (
@@ -374,6 +377,51 @@ export function Properties({ issue, project, lookup, editable, onUpdate }: Prope
       ),
     };
   });
+  if (repos.length > 0 || issue.repo_id || issue.repo_none) {
+    const repoValue = issue.repo_none ? "__none__" : (issue.repo_id ?? "__unset__");
+    const repoName = issue.repo_none
+      ? t("issues.field.repoNone")
+      : (repos.find((r) => r.repo_id === issue.repo_id)?.name ?? t("issues.field.repoUnset"));
+    planning.push({
+      name: "repo_id",
+      empty: !issue.repo_id && !issue.repo_none && repos.length <= 1,
+      content: (
+        <Property label={t("issues.field.repo")}>
+          {editable ? (
+            <Choice
+              label={t("issues.field.repo")}
+              value={repoValue}
+              className="h-8 w-full data-[size=default]:h-8"
+              options={[
+                ...(repos.length > 1 && !issue.repo_id && !issue.repo_none
+                  ? [{ value: "__unset__", label: t("issues.field.repoUnset") }]
+                  : []),
+                ...repos.map((r) => ({ value: r.repo_id, label: r.name })),
+                { value: "__none__", label: t("issues.field.repoNone") },
+              ]}
+              onChange={(val) => {
+                if (val === "__unset__") return;
+                if (val === "__none__") change({ repo_none: true });
+                else change({ repo_id: val, repo_none: false });
+              }}
+            />
+          ) : (
+            <Value label={t("issues.field.repo")} text={repoName} editable={false} />
+          )}
+        </Property>
+      ),
+    });
+  }
+  if (issue.active_branch) {
+    planning.push({
+      name: "active_branch",
+      content: (
+        <Property label={t("issues.field.activeBranch")}>
+          <code className="truncate font-mono text-xs">{issue.active_branch}</code>
+        </Property>
+      ),
+    });
+  }
   const past: Fact[] = [
     {
       name: "reporter_id",

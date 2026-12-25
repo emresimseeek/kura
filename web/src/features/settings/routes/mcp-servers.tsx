@@ -83,7 +83,7 @@ export default function MCPServersRoute() {
                     <Pencil aria-hidden="true" />
                   </IconButton>
                   {server.builtin ? (
-                    <span className="size-7 shrink-0" aria-hidden="true" />
+                    <span className="size-7 shrink-0 [--pull:6px]" aria-hidden="true" />
                   ) : (
                     <IconButton
                       label={t("common.actionsFor", { name: server.name })}
