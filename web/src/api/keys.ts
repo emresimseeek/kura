@@ -28,6 +28,7 @@ export const keys = {
   notificationSettings: ["account", "notification-settings"],
   calendarFeed: ["account", "calendar-feed"],
   runners: ["account", "runners"],
+  runnerWorktreeActions: (runnerId: string) => ["runner-worktree-actions", runnerId],
   runnerBuildsAll: ["runner-builds"],
   runnerBuilds: (runnerId: string) => ["runner-builds", runnerId],
 
@@ -52,6 +53,9 @@ export const keys = {
   projectProposals: (projectId: string, state?: string) => ["proposals", projectId, state ?? "all"],
   projectBuilds: (projectId: string) => ["project-builds", projectId],
   projectEnv: (projectId: string) => ["project-env", projectId],
+  projectLeakAllows: (projectId: string) => ["project-leak-allows", projectId],
+  projectJobs: (projectId: string, state?: string) => ["project-jobs", projectId, state ?? "all"],
+  agentJobs: (agentId: string, state?: string) => ["agent-jobs", agentId, state ?? "all"],
   projectErrorSources: (projectId: string) => ["project-error-sources", projectId],
   job: (jobId: string) => ["job", jobId],
   jobSteps: (jobId: string) => ["job", jobId, "steps"],

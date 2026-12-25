@@ -1,15 +1,21 @@
 import { Link } from "@tanstack/react-router";
 import { Archive, Bot, Trash2 } from "lucide-react";
-import type { ReactNode } from "react";
+import { type ReactNode, useState } from "react";
 import { useAccount } from "@/api/account";
 import { useRestoreIssue, useUpdateIssue } from "@/api/issues";
 import { useMembers } from "@/api/members";
-import { canWriteProject } from "@/api/projects";
+import { canManageProject, canWriteProject } from "@/api/projects";
+import { useRetryJob } from "@/api/runners";
 import type { AgentState, IssueDetail, ProjectDetail } from "@/api/types";
 import { useMinute } from "@/components/relative-time";
 import { Blank, Line, Loading } from "@/components/skeletons";
 import { Button } from "@/components/ui/button";
-import { jobStateLabel } from "@/features/agents/status";
+import { jobStateLabel, jobWaitText } from "@/features/agents/status";
+import {
+  AllowPathDialog,
+  ChooseRepoDialog,
+  FreshRetryDialog,
+} from "@/features/agents/wait-cause-actions";
 import { ReminderLine } from "@/features/planning/remind";
 import { useWorkspace } from "@/features/shell";
 import { t } from "@/i18n";
@@ -161,8 +167,24 @@ function AgentNotice({
   const isOwner = agent?.owner_id === account.id;
   const owner = lookup.user(agent?.owner_id ?? null)?.name ?? t("common.unknownUser");
   const paused = state === "stopped" && Boolean(agent?.paused_at);
+  const canManage = canManageProject(project);
+  const retry = useRetryJob();
+  const [freshOpen, setFreshOpen] = useState(false);
+  const [allowPathOpen, setAllowPathOpen] = useState(false);
+  const [chooseRepoOpen, setChooseRepoOpen] = useState(false);
   useMinute();
   if (!state && !job) return null;
+
+  const waitText = job ? jobWaitText(job) : "";
+  const canFreshRetry =
+    writable &&
+    Boolean(
+      job &&
+        (job.state === "waiting" ||
+          job.state === "failed" ||
+          job.state === "stopped" ||
+          job.state === "canceled"),
+    );
 
   const { run, stop } = issue;
   const text = () => {
@@ -189,59 +211,106 @@ function AgentNotice({
   };
 
   return (
-    <Notice
-      icon={<Bot aria-hidden="true" />}
-      text={
-        <>
-          <p>{text()}</p>
-          {job?.detail && <p className="text-muted-foreground wrap-anywhere">{job.detail}</p>}
-          {job?.runner_away && (job.state === "running" || job.state === "queued") && (
-            <p className="text-[var(--tag-amber)]">{t("agents.run.runnerAway")}</p>
-          )}
-          {run?.line && run.line_at !== null && (state === "working" || state === "quiet") && (
-            // The words of a program, so they stand as a quotation with their time.
-            <p className="text-muted-foreground wrap-anywhere">
-              {`“${run.line}” `}
-              <time
-                dateTime={new Date(run.line_at).toISOString()}
-                className="whitespace-nowrap text-xs tabular-nums"
-              >
-                {formatClockTime(run.line_at)}
-              </time>
-            </p>
-          )}
-          {paused && (
-            <p>{isOwner ? t("issues.agent.pausedByYou") : t("issues.agent.pausedBy", { owner })}</p>
-          )}
-        </>
-      }
-    >
-      {job && writable && (
-        <Button asChild variant="outline" size="sm">
-          <Link
-            to="/w/$slug/p/$projectKey/agents"
-            params={{ slug, projectKey: project.key }}
-            search={{
-              view: "list",
-              agent: job.agent_id ?? undefined,
-              tab: "runs",
-              job: job.id,
-            }}
+    <>
+      <Notice
+        icon={<Bot aria-hidden="true" />}
+        text={
+          <>
+            <p>{text()}</p>
+            {waitText && <p className="text-muted-foreground wrap-anywhere">{waitText}</p>}
+            {job?.runner_away && (job.state === "running" || job.state === "queued") && (
+              <p className="text-[var(--tag-amber)]">{t("agents.run.runnerAway")}</p>
+            )}
+            {run?.line && run.line_at !== null && (state === "working" || state === "quiet") && (
+              // The words of a program, so they stand as a quotation with their time.
+              <p className="text-muted-foreground wrap-anywhere">
+                {`“${run.line}” `}
+                <time
+                  dateTime={new Date(run.line_at).toISOString()}
+                  className="whitespace-nowrap text-xs tabular-nums"
+                >
+                  {formatClockTime(run.line_at)}
+                </time>
+              </p>
+            )}
+            {paused && (
+              <p>
+                {isOwner ? t("issues.agent.pausedByYou") : t("issues.agent.pausedBy", { owner })}
+              </p>
+            )}
+          </>
+        }
+      >
+        {job?.wait_cause === "leak" && canManage && (
+          <Button variant="outline" size="sm" onClick={() => setAllowPathOpen(true)}>
+            {t("agents.run.wait.allowPath")}
+          </Button>
+        )}
+        {job?.wait_cause === "repo" && writable && (
+          <Button variant="outline" size="sm" onClick={() => setChooseRepoOpen(true)}>
+            {t("agents.run.wait.chooseRepo")}
+          </Button>
+        )}
+        {canFreshRetry && job && (
+          <Button
+            variant="outline"
+            size="sm"
+            pending={retry.isPending}
+            onClick={() => setFreshOpen(true)}
           >
-            {t("agents.run.jobLink")}
-          </Link>
-        </Button>
+            {t("agents.composer.retryFresh")}
+          </Button>
+        )}
+        {job && writable && (
+          <Button asChild variant="outline" size="sm">
+            <Link
+              to="/w/$slug/p/$projectKey/agents"
+              params={{ slug, projectKey: project.key }}
+              search={{
+                view: "list",
+                agent: job.agent_id ?? undefined,
+                tab: "runs",
+                job: job.id,
+              }}
+            >
+              {t("agents.run.jobLink")}
+            </Link>
+          </Button>
+        )}
+        {paused && isOwner && (
+          <Button asChild variant="outline" size="sm">
+            <Link to="/settings/w/$slug/agents" params={{ slug }}>
+              {t("settings.agents.open")}
+            </Link>
+          </Button>
+        )}
+        {state && (state === "needs_approval" ? isOwner : writable) && (
+          <AgentActions issueId={issue.id} state={state} paused={paused} />
+        )}
+      </Notice>
+      {job && (
+        <FreshRetryDialog
+          open={freshOpen}
+          onOpenChange={setFreshOpen}
+          issueKey={issue.key}
+          onConfirm={() => retry.mutateAsync({ id: job.id, fresh: true })}
+        />
       )}
-      {paused && isOwner && (
-        <Button asChild variant="outline" size="sm">
-          <Link to="/settings/w/$slug/agents" params={{ slug }}>
-            {t("settings.agents.open")}
-          </Link>
-        </Button>
+      <AllowPathDialog
+        open={allowPathOpen}
+        onOpenChange={setAllowPathOpen}
+        projectId={project.id}
+      />
+      {chooseRepoOpen && (
+        <ChooseRepoDialog
+          open
+          onOpenChange={setChooseRepoOpen}
+          projectId={project.id}
+          issueId={issue.id}
+          currentRepoId={issue.repo_id}
+          currentRepoNone={issue.repo_none}
+        />
       )}
-      {state && (state === "needs_approval" ? isOwner : writable) && (
-        <AgentActions issueId={issue.id} state={state} paused={paused} />
-      )}
-    </Notice>
+    </>
   );
 }

@@ -179,6 +179,7 @@ type RunnerProgram struct {
 	SignedIn      bool   `json:"signed_in"`
 	Detail        string `json:"detail"`
 	SignedOut     bool   `json:"signed_out,omitempty"`
+	SignedOutAt   *int64 `json:"signed_out_at,omitempty"`
 	LimitUntil    *int64 `json:"limit_until,omitempty"`
 	SandboxOK     *bool  `json:"sandbox_ok,omitempty"`
 	SandboxDetail string `json:"sandbox_detail,omitempty"`
@@ -189,6 +190,8 @@ type Runner struct {
 	UserID            string                   `db:"user_id" json:"-"`
 	Name              string                   `db:"name" json:"name"`
 	Version           string                   `db:"version" json:"version"`
+	RestartDue        bool                     `db:"restart_due" json:"restart_due"`
+	RestartVersion    string                   `db:"restart_version" json:"restart_version,omitempty"`
 	Platform          string                   `db:"platform" json:"platform"`
 	ProgramsRaw       string                   `db:"programs" json:"-"`
 	Programs          map[string]RunnerProgram `db:"-" json:"programs"`
@@ -372,7 +375,7 @@ type AgentJob struct {
 	PRNumber     *int64  `db:"pr_number" json:"-"`
 	MergeDefault bool    `db:"merge_default" json:"-"`
 	PromptExtra  string  `db:"prompt_extra" json:"-"`
-	WaitCause    string  `db:"wait_cause" json:"-"`
+	WaitCause    string  `db:"wait_cause" json:"wait_cause,omitempty"`
 	RestartedAt  *int64  `db:"restarted_at" json:"-"`
 
 	RunnerLastSeenAt *int64 `db:"runner_last_seen_at" json:"-"`
@@ -443,6 +446,8 @@ type runningEntry struct {
 type RunnerPollInput struct {
 	Instance          string                   `json:"instance"`
 	Version           string                   `json:"version,omitempty"`
+	RestartDue        bool                     `json:"restart_due,omitempty"`
+	RestartVersion    string                   `json:"restart_version,omitempty"`
 	Platform          string                   `json:"platform,omitempty"`
 	Programs          map[string]RunnerProgram `json:"programs,omitempty"`
 	Running           []RunnerRunningRef       `json:"running,omitempty"`
@@ -628,7 +633,7 @@ func (s *Service) Runners(ctx context.Context, a Actor) ([]Runner, error) {
 	out := []Runner{}
 	now := s.clock().UnixMilli()
 	q := s.DB.Q()
-	err := q.Select(ctx, &out, `SELECT r.id, r.user_id, r.name, r.version, r.platform, r.programs, r.max_jobs, r.build_places, r.build_ready, r.paused_at,
+	err := q.Select(ctx, &out, `SELECT r.id, r.user_id, r.name, r.version, r.restart_due, r.restart_version, r.platform, r.programs, r.max_jobs, r.build_places, r.build_ready, r.paused_at,
 		r.quiet_hours, r.disk_used_bytes, r.disk_low, r.unpushed_worktrees, r.memory_bytes, r.missing_notified_at, r.created_at, r.last_seen_at,
 		r.instance, r.old_instances, r.poll_seq, u.time_zone AS owner_time_zone,
 		(SELECT COUNT(*) FROM agent_jobs j WHERE j.runner_id = r.id AND j.state = 'running') AS running_jobs
@@ -647,7 +652,7 @@ func (s *Service) Runners(ctx context.Context, a Actor) ([]Runner, error) {
 
 func (s *Service) loadRunner(ctx context.Context, q *store.Q, id string) (Runner, error) {
 	var r Runner
-	err := q.Get(ctx, &r, `SELECT r.id, r.user_id, r.name, r.version, r.platform, r.programs, r.max_jobs, r.build_places, r.build_ready, r.paused_at,
+	err := q.Get(ctx, &r, `SELECT r.id, r.user_id, r.name, r.version, r.restart_due, r.restart_version, r.platform, r.programs, r.max_jobs, r.build_places, r.build_ready, r.paused_at,
 		r.quiet_hours, r.disk_used_bytes, r.disk_low, r.unpushed_worktrees, r.memory_bytes, r.missing_notified_at, r.created_at, r.last_seen_at,
 		r.instance, r.old_instances, r.poll_seq, u.time_zone AS owner_time_zone,
 		(SELECT COUNT(*) FROM agent_jobs j WHERE j.runner_id = r.id AND j.state = 'running') AS running_jobs
@@ -1683,6 +1688,13 @@ func (s *Service) PollRunner(ctx context.Context, ra RunnerActor, in RunnerPollI
 	if err != nil {
 		return RunnerPollOutput{}, err
 	}
+	restartVersion, err := line("Restart version", in.RestartVersion, 0, 60)
+	if err != nil {
+		return RunnerPollOutput{}, err
+	}
+	if !in.RestartDue {
+		restartVersion = ""
+	}
 	platform, err := line("Platform", in.Platform, 0, 80)
 	if err != nil {
 		return RunnerPollOutput{}, err
@@ -1730,7 +1742,7 @@ func (s *Service) PollRunner(ctx context.Context, ra RunnerActor, in RunnerPollI
 		}
 		runningMap[ref.Job] = runningEntry{attempt: ref.Attempt, holds: holds}
 	}
-	in.Instance, in.Version, in.Platform = instance, version, platform
+	in.Instance, in.Version, in.RestartVersion, in.Platform = instance, version, restartVersion, platform
 	in.Free = min(max(in.Free, 0), maxRunnerJobsLimit)
 	if in.DiskUsedBytes < 0 {
 		return RunnerPollOutput{}, invalid("disk_used_bytes must not be negative")
@@ -1866,8 +1878,8 @@ func (s *Service) beginPollFull(ctx context.Context, ra RunnerActor, in RunnerPo
 		if hasUnpushed {
 			nextUnpushed = unpushedRaw
 		}
-		if err := q.Exec(ctx, `UPDATE runners SET instance = ?, old_instances = ?, poll_seq = ?, version = ?, platform = ?, programs = ?, disk_used_bytes = ?, disk_low = ?, unpushed_worktrees = ?, memory_bytes = ?, missing_notified_at = NULL, build_ready = ?, last_seen_at = ? WHERE id = ?`,
-			in.Instance, toJSON(olds), seq, in.Version, in.Platform, nextPrograms, in.DiskUsedBytes, in.DiskLow, nextUnpushed, in.MemoryBytes, in.BuildReady, now, ra.RunnerID); err != nil {
+		if err := q.Exec(ctx, `UPDATE runners SET instance = ?, old_instances = ?, poll_seq = ?, version = ?, restart_due = ?, restart_version = ?, platform = ?, programs = ?, disk_used_bytes = ?, disk_low = ?, unpushed_worktrees = ?, memory_bytes = ?, missing_notified_at = NULL, build_ready = ?, last_seen_at = ? WHERE id = ?`,
+			in.Instance, toJSON(olds), seq, in.Version, in.RestartDue, in.RestartVersion, in.Platform, nextPrograms, in.DiskUsedBytes, in.DiskLow, nextUnpushed, in.MemoryBytes, in.BuildReady, now, ra.RunnerID); err != nil {
 			return err
 		}
 		return s.syncRunnerPollHealth(ctx, q, runner, in, now)

@@ -125,7 +125,7 @@ export function ChoiceRow<Value extends string>({
 }) {
   const id = useId();
   return (
-    <div className={switchRowClass}>
+    <div className={cn(switchRowClass, !description && "items-center")}>
       <div className="min-w-0">
         <label htmlFor={id} className="font-medium">
           {label}

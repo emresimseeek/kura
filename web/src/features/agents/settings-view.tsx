@@ -78,6 +78,7 @@ export function AgentSettingsView({
   const [maxJobTokens, setMaxJobTokens] = useState(() => formatGroupedInt(3_000_000));
   const [gitName, setGitName] = useState(node.agent_name);
   const [gitEmail, setGitEmail] = useState("");
+  const [brainAfterWeb, setBrainAfterWeb] = useState(false);
   const [enabled, setEnabled] = useState(node.setup_enabled);
 
   useEffect(() => {
@@ -106,6 +107,7 @@ export function AgentSettingsView({
     setMaxJobTokens(formatGroupedInt(setup.max_job_tokens));
     setGitName(setup.git_name);
     setGitEmail(setup.git_email);
+    setBrainAfterWeb(setup.brain_after_web);
     setEnabled(setup.enabled);
   }, [setupQuery.data]);
 
@@ -151,6 +153,7 @@ export function AgentSettingsView({
         max_day_tokens: parseGroupedInt(maxDayTokens),
         git_name: gitName.trim(),
         git_email: gitEmail.trim(),
+        brain_after_web: brainAfterWeb,
         enabled,
       };
       await saveSetup.mutateAsync(input);
@@ -413,6 +416,24 @@ export function AgentSettingsView({
                     {t("agents.settings.quietHoursManage")}
                   </Link>
                 </div>
+              </FormRow>
+
+              <FormRow label={t("agents.settings.brainAfterWeb")}>
+                <label
+                  htmlFor={`${idPrefix}-brain-after-web`}
+                  className="flex cursor-pointer items-start gap-2.5 pt-1 text-sm leading-5"
+                >
+                  <Checkbox
+                    id={`${idPrefix}-brain-after-web`}
+                    className="mt-0.5"
+                    checked={brainAfterWeb}
+                    disabled={!perms.canEditSetup}
+                    onCheckedChange={(checked) => setBrainAfterWeb(checked === true)}
+                  />
+                  <span className="text-muted-foreground text-[13px]">
+                    {t("agents.settings.brainAfterWebHint")}
+                  </span>
+                </label>
               </FormRow>
             </>
           )}

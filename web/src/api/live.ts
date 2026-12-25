@@ -456,7 +456,14 @@ function createUpdater(queryClient: QueryClient) {
             exact: true,
           });
         }
-        void queryClient.invalidateQueries({ queryKey: keys.runnerBuildsAll });
+        if (message.runner_id) {
+          void queryClient.invalidateQueries({
+            queryKey: keys.runnerBuilds(message.runner_id),
+            exact: true,
+          });
+        } else {
+          void queryClient.invalidateQueries({ queryKey: keys.runnerBuildsAll });
+        }
         continue;
       }
       if (message.kind === "job.steps") {

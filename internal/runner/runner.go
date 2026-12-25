@@ -128,6 +128,8 @@ type Runner struct {
 	updateCheckedAt time.Time
 	restartLogged   string
 	restartBad      string
+	restartDue      bool
+	restartVersion  string
 
 	jobsWG sync.WaitGroup
 }
@@ -348,9 +350,14 @@ func (r *Runner) Run(ctx context.Context) error {
 
 		r.refreshDiskUsed(false)
 		r.checkDiskLow(runCtx)
+		r.mu.Lock()
+		restartDue, restartVersion := r.restartDue, r.restartVersion
+		r.mu.Unlock()
 		req := PollRequest{
 			Instance:          r.instance,
 			Version:           r.opts.Version,
+			RestartDue:        restartDue,
+			RestartVersion:    restartVersion,
 			Platform:          platformName(),
 			Programs:          r.programStatusesSnapshot(),
 			Running:           r.runningList(),

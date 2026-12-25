@@ -94,6 +94,7 @@ export interface ProjectInput extends Partial<Omit<ProjectCreate, "copy_from">> 
   build_setup?: string;
   agents_internet?: "off" | "read" | "open";
   agents_found?: "backlog" | "todo";
+  agents_new_issues?: number;
   agents_ci_attempts?: number;
   agents_merge?: "person" | "auto" | "top_agent";
   agents_reviewer_id?: string;
