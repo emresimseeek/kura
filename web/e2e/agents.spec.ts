@@ -38,7 +38,9 @@ test("an assigned agent is called through a signed webhook", async ({ page, api 
     await page.goto(`/w/${slug}/issue/${key}`);
     await page.getByRole("button", { name: /^Assignee:/ }).click();
     await page.getByRole("option", { name: agent }).click();
-    await expect(page.getByText(new RegExp(`^This waits for ${agent} · .+ to start\\.$`))).toBeVisible();
+    await expect(
+      page.getByText(new RegExp(`^This waits for ${agent} · .+ to start\\.$`)),
+    ).toBeVisible();
 
     const mine = () => calls.find((call) => JSON.parse(call.body).issue_key === key);
     await expect.poll(mine, { timeout: 15_000 }).toBeTruthy();
@@ -163,11 +165,15 @@ test("a person answers the question of an agent, which then goes on", async ({ p
   await asAgent("/questions", { body: "Which color?", options: ["Red", "Blue"] });
 
   // It comes to the open page by itself.
-  const question = page.getByRole("region", { name: new RegExp(`^${agent.name} · .+ asks and waits`) });
+  const question = page.getByRole("region", {
+    name: new RegExp(`^${agent.name} · .+ asks and waits`),
+  });
   await expect(question).toContainText("Which color?");
   await question.getByRole("button", { name: "Blue" }).click();
   await expect(question).toHaveCount(0);
-  await expect(page.getByText(new RegExp(`^${agent.name} · .+ is working on this\\.$`))).toBeVisible();
+  await expect(
+    page.getByText(new RegExp(`^${agent.name} · .+ is working on this\\.$`)),
+  ).toBeVisible();
   await expect(page.getByRole("list").filter({ hasText: "Which color?" })).toContainText("Blue");
 
   await asAgent("/questions", { body: "How many coats?", options: ["One", "Two"] });
