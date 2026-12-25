@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -24,6 +25,8 @@ const (
 	runnerCodeLifetime    = 10 * time.Minute
 	runnerPollTimeout     = 25 * time.Second
 	runnerOnlineWindow    = 60 * time.Second
+	runnerMissingAfter    = 15 * time.Minute
+	runnerGoneAfter       = 24 * time.Hour
 	maxRunnerPrograms     = 20
 	maxRunnerInstructions = 20_000
 	maxJobMessage         = 20_000
@@ -81,18 +84,20 @@ type RunnerActor struct {
 
 // runnerHub wakes long-polling runner connections in memory without hitting the database.
 type runnerWaiter struct {
+	seq        int64
 	ch         chan struct{}
 	superseded chan struct{}
 }
 
 type runnerHub struct {
-	mu      sync.Mutex
-	gens    map[string]uint64
-	waiters map[string]*runnerWaiter
+	mu        sync.Mutex
+	gens      map[string]uint64
+	latestSeq map[string]int64
+	waiters   map[string]*runnerWaiter
 }
 
-func (h *runnerHub) register(runnerID string) (*runnerWaiter, uint64) {
-	w := &runnerWaiter{ch: make(chan struct{}, 1), superseded: make(chan struct{})}
+func (h *runnerHub) register(runnerID string, seq int64) *runnerWaiter {
+	w := &runnerWaiter{seq: seq, ch: make(chan struct{}, 1), superseded: make(chan struct{})}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.waiters == nil {
@@ -101,12 +106,20 @@ func (h *runnerHub) register(runnerID string) (*runnerWaiter, uint64) {
 	if h.gens == nil {
 		h.gens = map[string]uint64{}
 	}
+	if h.latestSeq == nil {
+		h.latestSeq = map[string]int64{}
+	}
+	if seq < h.latestSeq[runnerID] {
+		close(w.superseded)
+		return w
+	}
+	h.latestSeq[runnerID] = seq
 	// Supersede any previous sleeping poll for the same runner so only one waits.
 	if old := h.waiters[runnerID]; old != nil {
 		close(old.superseded)
 	}
 	h.waiters[runnerID] = w
-	return w, h.gens[runnerID]
+	return w
 }
 
 func (h *runnerHub) unregister(runnerID string, w *runnerWaiter) {
@@ -303,8 +316,11 @@ const jobSelect = `SELECT j.id, j.agent_id, j.issue_id, j.project_id, j.runner_i
 	FROM agent_jobs j LEFT JOIN runners r ON r.id = j.runner_id `
 
 func (j *AgentJob) fill(now int64) {
-	if j.State == jobQueued {
+	switch j.State {
+	case jobQueued:
 		j.RunnerAway = j.RunnerID == nil || j.RunnerPausedAt != nil || j.RunnerLastSeenAt == nil || now-*j.RunnerLastSeenAt > runnerOnlineWindow.Milliseconds()
+	case jobRunning:
+		j.RunnerAway = j.RunnerID == nil || j.RunnerLastSeenAt == nil || now-*j.RunnerLastSeenAt > runnerMissingAfter.Milliseconds()
 	}
 }
 
@@ -326,8 +342,14 @@ type JobMessageInput struct {
 // Runner protocol types
 
 type RunnerRunningRef struct {
-	Job     string `json:"job"`
-	Attempt int64  `json:"attempt"`
+	Job     string   `json:"job"`
+	Attempt int64    `json:"attempt"`
+	Holds   []string `json:"holds,omitempty"`
+}
+
+type runningEntry struct {
+	attempt int64
+	holds   map[string]bool
 }
 
 type RunnerPollInput struct {
@@ -881,7 +903,11 @@ func (s *Service) MessageJob(ctx context.Context, a Actor, id string, body strin
 		if err != nil {
 			return err
 		}
-		if !mayStartForSetup(a, setup, owner, acc.Level) {
+		ok, err := mayStartAgentSetup(ctx, q, a, is.ProjectID, setup, owner, acc.Level)
+		if err != nil {
+			return err
+		}
+		if !ok {
 			return errForbidden
 		}
 		now := s.clock().UnixMilli()
@@ -908,6 +934,10 @@ func (s *Service) MessageJob(ctx context.Context, a Actor, id string, body strin
 				return orConflict(err, "Another job is already open for this agent on this issue")
 			}
 			if target, err = loadJob(ctx, q, newID); err != nil {
+				return err
+			}
+			// Carry over undelivered inputs left on the ended job.
+			if err := q.Exec(ctx, `UPDATE agent_job_inputs SET job_id = ? WHERE job_id = ? AND delivered_at IS NULL`, newID, j.ID); err != nil {
 				return err
 			}
 		}
@@ -989,7 +1019,11 @@ func (s *Service) RetryJob(ctx context.Context, a Actor, id string) (AgentJob, e
 		if err != nil {
 			return err
 		}
-		if !mayStartForSetup(a, setup, owner, acc.Level) {
+		ok, err := mayStartAgentSetup(ctx, q, a, is.ProjectID, setup, owner, acc.Level)
+		if err != nil {
+			return err
+		}
+		if !ok {
 			return errForbidden
 		}
 		if err := s.checkCanStartJob(ctx, q, setup, owner, acc.Project, is); err != nil {
@@ -1047,8 +1081,12 @@ func (s *Service) RetryJob(ctx context.Context, a Actor, id string) (AgentJob, e
 				targetID, *j.AgentID, is.ID, is.ProjectID, setup.RunnerID, setup.Program, "retry", jobQueued, 0, waitDetail, now); err != nil {
 				return orConflict(err, "Another job is already open for this agent on this issue")
 			}
+			// Carry over undelivered inputs left on the ended job.
+			if err := q.Exec(ctx, `UPDATE agent_job_inputs SET job_id = ? WHERE job_id = ? AND delivered_at IS NULL`, targetID, j.ID); err != nil {
+				return err
+			}
 		}
-		if waitDetail == "" {
+		if !isWaitDetailText(waitDetail) {
 			s.wakeRunners(q, deref(j.RunnerID), deref(setup.RunnerID))
 		}
 		if err := s.publishJob(ctx, q, targetID, is.ID, is.ProjectID, "job.changed", nil); err != nil {
@@ -1226,6 +1264,16 @@ func cleanPrograms(in map[string]RunnerProgram) (string, error) {
 	return toJSON(out), nil
 }
 
+func emptyPollOutput(maxJobs int64, paused bool) RunnerPollOutput {
+	return RunnerPollOutput{
+		Jobs:    []RunnerJob{},
+		Inputs:  []RunnerJobInputs{},
+		Stop:    []RunnerStopOrder{},
+		MaxJobs: maxJobs,
+		Paused:  paused,
+	}
+}
+
 func (s *Service) PollRunner(ctx context.Context, ra RunnerActor, in RunnerPollInput) (RunnerPollOutput, error) {
 	instance, err := line("Instance", in.Instance, 1, 128)
 	if err != nil || strings.ContainsAny(instance, " \t\r\n") {
@@ -1246,7 +1294,7 @@ func (s *Service) PollRunner(ctx context.Context, ra RunnerActor, in RunnerPollI
 	if len(in.Running) > 64 {
 		return RunnerPollOutput{}, invalid("Too many running jobs reported")
 	}
-	runningMap := make(map[string]int64, len(in.Running))
+	runningMap := make(map[string]runningEntry, len(in.Running))
 	for _, ref := range in.Running {
 		if ref.Job == "" || ref.Attempt < 1 {
 			return RunnerPollOutput{}, invalid("Invalid running job reference")
@@ -1254,12 +1302,32 @@ func (s *Service) PollRunner(ctx context.Context, ra RunnerActor, in RunnerPollI
 		if _, dup := runningMap[ref.Job]; dup {
 			return RunnerPollOutput{}, invalid("Duplicate job in running list")
 		}
-		runningMap[ref.Job] = ref.Attempt
+		if len(ref.Holds) > 200 {
+			return RunnerPollOutput{}, invalid("Too many held input IDs")
+		}
+		var holds map[string]bool
+		if len(ref.Holds) > 0 {
+			holds = make(map[string]bool, len(ref.Holds))
+			for _, id := range ref.Holds {
+				if id == "" || len(id) > 128 {
+					return RunnerPollOutput{}, invalid("Invalid held input ID")
+				}
+				holds[id] = true
+			}
+		}
+		runningMap[ref.Job] = runningEntry{attempt: ref.Attempt, holds: holds}
 	}
 	in.Instance, in.Version, in.Platform = instance, version, platform
 	in.Free = min(max(in.Free, 0), maxRunnerJobsLimit)
 
-	w, _ := s.runners.register(ra.RunnerID)
+	// Assign poll_seq once for the lifetime of this poll before registering a waiter.
+	runner, seq, replaced, err := s.beginPoll(ctx, ra, in, programsJSON)
+	if err != nil {
+		return RunnerPollOutput{}, err
+	}
+	baseMaxJobs, basePaused := runner.MaxJobs, runner.PausedAt != nil
+
+	w := s.runners.register(ra.RunnerID, seq)
 	defer s.runners.unregister(ra.RunnerID, w)
 
 	wait := s.pollTimeout
@@ -1267,20 +1335,23 @@ func (s *Service) PollRunner(ctx context.Context, ra RunnerActor, in RunnerPollI
 		wait = runnerPollTimeout
 	}
 	deadline := s.clock().Add(wait)
-	var firstMeta bool
-	var baseMaxJobs int64
-	var basePaused bool
 	for {
 		if err := ctx.Err(); err != nil {
 			return RunnerPollOutput{}, err
 		}
+		select {
+		case <-w.superseded:
+			return emptyPollOutput(baseMaxJobs, basePaused), nil
+		default:
+		}
 		gen := s.runners.genOf(ra.RunnerID)
-		out, nextWake, err := s.pollStep(ctx, ra, in, programsJSON, runningMap)
+		out, nextWake, stale, err := s.pollStep(ctx, ra, seq, replaced, in, runningMap)
+		replaced = false
 		if err != nil {
 			return RunnerPollOutput{}, err
 		}
-		if !firstMeta {
-			firstMeta, baseMaxJobs, basePaused = true, out.MaxJobs, out.Paused
+		if stale {
+			return emptyPollOutput(out.MaxJobs, out.Paused), nil
 		}
 		if len(out.Jobs) > 0 || len(out.Inputs) > 0 || len(out.Stop) > 0 || out.MaxJobs != baseMaxJobs || out.Paused != basePaused {
 			return out, nil
@@ -1304,7 +1375,7 @@ func (s *Service) PollRunner(ctx context.Context, ra RunnerActor, in RunnerPollI
 			return RunnerPollOutput{}, ctx.Err()
 		case <-w.superseded:
 			timer.Stop()
-			return out, nil
+			return emptyPollOutput(baseMaxJobs, basePaused), nil
 		case <-w.ch:
 			timer.Stop()
 		case <-timer.C:
@@ -1312,16 +1383,12 @@ func (s *Service) PollRunner(ctx context.Context, ra RunnerActor, in RunnerPollI
 	}
 }
 
-func (s *Service) pollStep(ctx context.Context, ra RunnerActor, in RunnerPollInput, programsJSON string, runningMap map[string]int64) (RunnerPollOutput, int64, error) {
-	out := RunnerPollOutput{Jobs: []RunnerJob{}, Inputs: []RunnerJobInputs{}, Stop: []RunnerStopOrder{}}
+func (s *Service) beginPoll(ctx context.Context, ra RunnerActor, in RunnerPollInput, programsJSON string) (Runner, int64, bool, error) {
 	now := s.clock().UnixMilli()
-
-	// Tx 1: lock runner, verify/replace instance, update heartbeat, collect candidate jobs.
 	var (
 		runner          Runner
 		seq             int64
 		replaced        bool
-		checkIDs        []string
 		clearedIssueIDs []string
 	)
 	err := s.DB.Tx(ctx, func(q *store.Q) error {
@@ -1364,8 +1431,51 @@ func (s *Service) pollStep(ctx context.Context, ra RunnerActor, in RunnerPollInp
 			in.Instance, toJSON(olds), seq, in.Version, in.Platform, programsJSON, now, ra.RunnerID); err != nil {
 			return err
 		}
-		out.MaxJobs, out.Paused = runner.MaxJobs, runner.PausedAt != nil
+		return nil
+	})
+	if err != nil {
+		return runner, 0, false, err
+	}
+	// Refresh sibling jobs on issues whose unconfirmed handoff was cleared on replacement.
+	for _, issueID := range slices.Compact(slices.Sorted(slices.Values(clearedIssueIDs))) {
+		if err := s.refreshIssueWaitTx(ctx, issueID); err != nil {
+			return runner, 0, false, err
+		}
+	}
+	return runner, seq, replaced, nil
+}
 
+func (s *Service) pollStep(ctx context.Context, ra RunnerActor, seq int64, replaced bool, in RunnerPollInput, runningMap map[string]runningEntry) (RunnerPollOutput, int64, bool, error) {
+	out := emptyPollOutput(0, false)
+	now := s.clock().UnixMilli()
+
+	// Tx 1: check poll_seq under runner lock, refresh heartbeat, collect candidate jobs.
+	var (
+		runner   Runner
+		stale    bool
+		checkIDs []string
+	)
+	err := s.DB.Tx(ctx, func(q *store.Q) error {
+		if err := q.Lock(ctx, "runners", ra.RunnerID); err != nil {
+			return err
+		}
+		var err error
+		runner, err = s.loadRunner(ctx, q, ra.RunnerID)
+		if store.NotFound(err) {
+			stale = true
+			return nil
+		}
+		if err != nil || runner.UserID != ra.UserID {
+			return fail(http.StatusUnauthorized, "bad_key", "The runner token is not valid")
+		}
+		out.MaxJobs, out.Paused = runner.MaxJobs, runner.PausedAt != nil
+		if runner.PollSeq != seq {
+			stale = true
+			return nil
+		}
+		if err := q.Exec(ctx, `UPDATE runners SET last_seen_at = ? WHERE id = ?`, now, ra.RunnerID); err != nil {
+			return err
+		}
 		seen := map[string]bool{}
 		for id := range runningMap {
 			seen[id] = true
@@ -1385,13 +1495,10 @@ func (s *Service) pollStep(ctx context.Context, ra RunnerActor, in RunnerPollInp
 		return nil
 	})
 	if err != nil {
-		return out, 0, err
+		return out, 0, false, err
 	}
-	// Refresh sibling jobs on issues whose unconfirmed handoff was cleared on replacement.
-	for _, issueID := range slices.Compact(slices.Sorted(slices.Values(clearedIssueIDs))) {
-		if err := s.refreshIssueWaitTx(ctx, issueID); err != nil {
-			return out, 0, err
-		}
+	if stale {
+		return emptyPollOutput(out.MaxJobs, out.Paused), 0, true, nil
 	}
 
 	// Tx 2 (per job, short): reconcile running/interrupted/unconfirmed jobs.
@@ -1399,10 +1506,13 @@ func (s *Service) pollStep(ctx context.Context, ra RunnerActor, in RunnerPollInp
 	var confirmedRunning int
 	var nextWake int64
 	for _, jobID := range checkIDs {
-		reportedAttempt, isReported := runningMap[jobID]
-		stopReason, inputBlock, stillRunning, err := s.reconcileJob(ctx, ra, runner, seq, replaced, now, jobID, reportedAttempt, isReported)
+		entry, isReported := runningMap[jobID]
+		stopReason, inputBlock, stillRunning, jobStale, err := s.reconcileJob(ctx, ra, seq, replaced, now, jobID, entry.attempt, entry.holds, isReported)
 		if err != nil {
-			return out, 0, err
+			return out, 0, false, err
+		}
+		if jobStale {
+			return emptyPollOutput(out.MaxJobs, out.Paused), 0, true, nil
 		}
 		if stopReason != "" {
 			out.Stop = append(out.Stop, RunnerStopOrder{Job: jobID, Reason: stopReason})
@@ -1442,16 +1552,19 @@ func (s *Service) pollStep(ctx context.Context, ra RunnerActor, in RunnerPollInp
 				`+urgency+` DESC,
 				i.rank, i.id,
 				j.created_at, j.id`, ra.RunnerID, now); err != nil {
-			return out, 0, err
+			return out, 0, false, err
 		}
 		for _, jobID := range candidates {
 			if slots <= 0 {
 				break
 			}
 			// Do not immediately re-hand a job already handed in this same poll sequence.
-			rj, handed, err := s.handoffJob(ctx, ra, seq, now, jobID, runner.MaxJobs, runningMap)
+			rj, handed, jobStale, err := s.handoffJob(ctx, ra, seq, now, jobID, runner.MaxJobs, runningMap)
 			if err != nil {
-				return out, 0, err
+				return out, 0, false, err
+			}
+			if jobStale {
+				return emptyPollOutput(out.MaxJobs, out.Paused), 0, true, nil
 			}
 			if handed {
 				out.Jobs = append(out.Jobs, rj)
@@ -1464,10 +1577,10 @@ func (s *Service) pollStep(ctx context.Context, ra RunnerActor, in RunnerPollInp
 	if err := s.DB.Q().Get(ctx, &earliest, `SELECT MIN(not_before) FROM agent_jobs WHERE runner_id = ? AND state = 'queued' AND not_before > ?`, ra.RunnerID, now); err == nil && earliest != nil {
 		nextWake = *earliest
 	}
-	return out, nextWake, nil
+	return out, nextWake, false, nil
 }
 
-func (s *Service) reconcileJob(ctx context.Context, ra RunnerActor, runner Runner, seq int64, replaced bool, now int64, jobID string, reportedAttempt int64, isReported bool) (stopReason string, inputs *RunnerJobInputs, stillRunning bool, err error) {
+func (s *Service) reconcileJob(ctx context.Context, ra RunnerActor, seq int64, replaced bool, now int64, jobID string, reportedAttempt int64, holds map[string]bool, isReported bool) (stopReason string, inputs *RunnerJobInputs, stillRunning bool, stale bool, err error) {
 	err = s.DB.Tx(ctx, func(q *store.Q) error {
 		var ref struct {
 			IssueID string `db:"issue_id"`
@@ -1498,6 +1611,20 @@ func (s *Service) reconcileJob(ctx context.Context, ra RunnerActor, runner Runne
 		if err := q.Share(ctx, "runners", ra.RunnerID); err != nil {
 			return err
 		}
+		var rState struct {
+			PollSeq  int64  `db:"poll_seq"`
+			PausedAt *int64 `db:"paused_at"`
+		}
+		if err := q.Get(ctx, &rState, `SELECT poll_seq, paused_at FROM runners WHERE id = ?`, ra.RunnerID); store.NotFound(err) {
+			stale = true
+			return nil
+		} else if err != nil {
+			return err
+		}
+		if rState.PollSeq != seq {
+			stale = true
+			return nil
+		}
 		if err := q.Lock(ctx, "agent_jobs", jobID); err != nil {
 			return err
 		}
@@ -1520,11 +1647,7 @@ func (s *Service) reconcileJob(ctx context.Context, ra RunnerActor, runner Runne
 			return nil
 		}
 
-		// Re-check runner paused state live for clearing unconfirmed handoffs.
-		var pausedAt *int64
-		if err := q.Get(ctx, &pausedAt, `SELECT paused_at FROM runners WHERE id = ?`, ra.RunnerID); err != nil {
-			return err
-		}
+		pausedAt := rState.PausedAt
 
 		if isReported {
 			if j.Attempt != reportedAttempt {
@@ -1577,7 +1700,7 @@ func (s *Service) reconcileJob(ctx context.Context, ra RunnerActor, runner Runne
 					}
 				}
 				stillRunning = true
-				inputs, err = undeliveredInputs(ctx, q, j.ID, j.IssueID)
+				inputs, err = undeliveredInputs(ctx, q, j.ID, j.IssueID, holds)
 				return err
 			}
 			switch j.State {
@@ -1638,12 +1761,13 @@ func (s *Service) reconcileJob(ctx context.Context, ra RunnerActor, runner Runne
 		}
 		return nil
 	})
-	return stopReason, inputs, stillRunning, err
+	return stopReason, inputs, stillRunning, stale, err
 }
 
-func (s *Service) handoffJob(ctx context.Context, ra RunnerActor, seq, now int64, jobID string, maxJobs int64, runningMap map[string]int64) (RunnerJob, bool, error) {
+func (s *Service) handoffJob(ctx context.Context, ra RunnerActor, seq, now int64, jobID string, maxJobs int64, runningMap map[string]runningEntry) (RunnerJob, bool, bool, error) {
 	var out RunnerJob
 	var handed bool
+	var stale bool
 	err := s.DB.Tx(ctx, func(q *store.Q) error {
 		var ref struct {
 			IssueID string `db:"issue_id"`
@@ -1668,19 +1792,25 @@ func (s *Service) handoffJob(ctx context.Context, ra RunnerActor, seq, now int64
 		if err := q.Lock(ctx, "runners", ra.RunnerID); err != nil {
 			return err
 		}
-		if err := q.Lock(ctx, "agent_jobs", jobID); err != nil {
-			return err
-		}
 		var rState struct {
+			PollSeq  int64  `db:"poll_seq"`
 			PausedAt *int64 `db:"paused_at"`
 			MaxJobs  int64  `db:"max_jobs"`
 			Running  int64  `db:"running"`
 		}
-		if err := q.Get(ctx, &rState, `SELECT paused_at, max_jobs,
+		if err := q.Get(ctx, &rState, `SELECT poll_seq, paused_at, max_jobs,
 			(SELECT COUNT(*) FROM agent_jobs WHERE runner_id = ? AND state = 'running') AS running
 			FROM runners WHERE id = ?`, ra.RunnerID, ra.RunnerID); store.NotFound(err) {
+			stale = true
 			return nil
 		} else if err != nil {
+			return err
+		}
+		if rState.PollSeq != seq {
+			stale = true
+			return nil
+		}
+		if err := q.Lock(ctx, "agent_jobs", jobID); err != nil {
 			return err
 		}
 		if rState.PausedAt != nil || rState.Running >= min(maxJobs, rState.MaxJobs) {
@@ -1808,10 +1938,10 @@ func (s *Service) handoffJob(ctx context.Context, ra RunnerActor, seq, now int64
 		handed = true
 		return s.publishJob(ctx, q, j.ID, is.ID, p.ID, "job.changed", nil)
 	})
-	if err == errIssueJobTaken {
-		return RunnerJob{}, false, nil
+	if errors.Is(err, errIssueJobTaken) {
+		return RunnerJob{}, false, false, nil
 	}
-	return out, handed, err
+	return out, handed, stale, err
 }
 
 var errIssueJobTaken = fmt.Errorf("another job is already handed out for this issue")
@@ -1838,7 +1968,7 @@ func (s *Service) revokeJobKey(ctx context.Context, q *store.Q, _ Actor, keyID s
 	return q.Exec(ctx, `UPDATE api_keys SET revoked_at = COALESCE(revoked_at, ?) WHERE id = ?`, s.clock().UnixMilli(), keyID)
 }
 
-func undeliveredInputs(ctx context.Context, q *store.Q, jobID, issueID string) (*RunnerJobInputs, error) {
+func undeliveredInputs(ctx context.Context, q *store.Q, jobID, issueID string, holds map[string]bool) (*RunnerJobInputs, error) {
 	var rows []struct {
 		ID   string `db:"id"`
 		Kind string `db:"kind"`
@@ -1850,15 +1980,23 @@ func undeliveredInputs(ctx context.Context, q *store.Q, jobID, issueID string) (
 	if len(rows) == 0 {
 		return nil, nil
 	}
+	items := make([]RunnerInputItem, 0, len(rows))
 	var issueK string
-	if err := q.Get(ctx, &issueK, `SELECT p.key || '-' || i.number FROM issues i JOIN projects p ON p.id = i.project_id WHERE i.id = ?`, issueID); store.NotFound(err) {
-		return nil, nil
-	} else if err != nil {
-		return nil, err
+	for _, r := range rows {
+		if holds[r.ID] {
+			continue
+		}
+		if issueK == "" {
+			if err := q.Get(ctx, &issueK, `SELECT p.key || '-' || i.number FROM issues i JOIN projects p ON p.id = i.project_id WHERE i.id = ?`, issueID); store.NotFound(err) {
+				return nil, nil
+			} else if err != nil {
+				return nil, err
+			}
+		}
+		items = append(items, RunnerInputItem{ID: r.ID, Kind: r.Kind, Text: inputText(r.Kind, issueK, r.Body)})
 	}
-	items := make([]RunnerInputItem, len(rows))
-	for i, r := range rows {
-		items[i] = RunnerInputItem{ID: r.ID, Kind: r.Kind, Text: inputText(r.Kind, issueK, r.Body)}
+	if len(items) == 0 {
+		return nil, nil
 	}
 	return &RunnerJobInputs{Job: jobID, Items: items}, nil
 }
@@ -1872,7 +2010,8 @@ func (s *Service) RunnerInputs(ctx context.Context, ra RunnerActor, jobID string
 	if len(in.Delivered) == 0 {
 		return nil
 	}
-	return s.DB.Tx(ctx, func(q *store.Q) error {
+	var stopped bool
+	err := s.DB.Tx(ctx, func(q *store.Q) error {
 		j, err := s.lockRunnerJob(ctx, q, ra, jobID, in.Attempt, false)
 		if err != nil {
 			return err
@@ -1885,14 +2024,24 @@ func (s *Service) RunnerInputs(ctx context.Context, ra RunnerActor, jobID string
 			return err
 		}
 		if !allowed {
-			_ = s.endJobRow(ctx, q, systemActor, j, jobCanceled, "Access or setup changed", true)
-			return errRunnerStopped
+			if err := s.endJobRow(ctx, q, systemActor, j, jobCanceled, "Access or setup changed", true); err != nil {
+				return err
+			}
+			stopped = true
+			return nil
 		}
 		var f filter
 		f.add("job_id = ? AND delivered_at IS NULL", j.ID)
 		f.in("id", in.Delivered)
 		return q.Exec(ctx, `UPDATE agent_job_inputs SET delivered_at = ? WHERE `+f.String(), append([]any{s.clock().UnixMilli()}, f.args...)...)
 	})
+	if err != nil {
+		return err
+	}
+	if stopped {
+		return errRunnerStopped
+	}
+	return nil
 }
 
 func (s *Service) RunnerSession(ctx context.Context, ra RunnerActor, jobID string, in RunnerSessionInput) error {
@@ -1900,7 +2049,8 @@ func (s *Service) RunnerSession(ctx context.Context, ra RunnerActor, jobID strin
 	if err != nil {
 		return err
 	}
-	return s.DB.Tx(ctx, func(q *store.Q) error {
+	var stopped bool
+	err = s.DB.Tx(ctx, func(q *store.Q) error {
 		j, err := s.lockRunnerJob(ctx, q, ra, jobID, &in.Attempt, false)
 		if err != nil {
 			return err
@@ -1913,14 +2063,24 @@ func (s *Service) RunnerSession(ctx context.Context, ra RunnerActor, jobID strin
 			return err
 		}
 		if !allowed {
-			_ = s.endJobRow(ctx, q, systemActor, j, jobCanceled, "Access or setup changed", true)
-			return errRunnerStopped
+			if err := s.endJobRow(ctx, q, systemActor, j, jobCanceled, "Access or setup changed", true); err != nil {
+				return err
+			}
+			stopped = true
+			return nil
 		}
 		prog := firstNonEmpty(j.Program, setup.Program)
 		return q.Exec(ctx, `INSERT INTO agent_sessions (agent_id, issue_id, program, runner_id, session, updated_at) VALUES (?, ?, ?, ?, ?, ?)
 			ON CONFLICT (agent_id, issue_id, program) DO UPDATE SET runner_id = excluded.runner_id, session = excluded.session, updated_at = excluded.updated_at`,
 			*j.AgentID, j.IssueID, prog, ra.RunnerID, session, s.clock().UnixMilli())
 	})
+	if err != nil {
+		return err
+	}
+	if stopped {
+		return errRunnerStopped
+	}
+	return nil
 }
 
 func (s *Service) RunnerSteps(ctx context.Context, ra RunnerActor, jobID string, in RunnerStepsInput) error {
@@ -1950,7 +2110,8 @@ func (s *Service) RunnerSteps(ctx context.Context, ra RunnerActor, jobID string,
 			Title: title, Body: truncateUTF8(st.Body, maxJobStepBodyBytes), At: at, MS: max(st.MS, 0),
 		}
 	}
-	return s.DB.Tx(ctx, func(q *store.Q) error {
+	var stopped bool
+	err := s.DB.Tx(ctx, func(q *store.Q) error {
 		j, err := s.lockRunnerJob(ctx, q, ra, jobID, &in.Attempt, false)
 		if err != nil {
 			return err
@@ -1963,8 +2124,11 @@ func (s *Service) RunnerSteps(ctx context.Context, ra RunnerActor, jobID string,
 			return err
 		}
 		if !allowed {
-			_ = s.endJobRow(ctx, q, systemActor, j, jobCanceled, "Access or setup changed", true)
-			return errRunnerStopped
+			if err := s.endJobRow(ctx, q, systemActor, j, jobCanceled, "Access or setup changed", true); err != nil {
+				return err
+			}
+			stopped = true
+			return nil
 		}
 		var maxSeq int64 = -1
 		for _, st := range cleaned {
@@ -1982,6 +2146,13 @@ func (s *Service) RunnerSteps(ctx context.Context, ra RunnerActor, jobID string,
 		}
 		return nil
 	})
+	if err != nil {
+		return err
+	}
+	if stopped {
+		return errRunnerStopped
+	}
+	return nil
 }
 
 func (s *Service) RunnerEnd(ctx context.Context, ra RunnerActor, jobID string, in RunnerEndInput) error {
@@ -2039,6 +2210,10 @@ func (s *Service) RunnerEnd(ctx context.Context, ra RunnerActor, jobID string, i
 			}
 			return s.followUpJob(ctx, q, ra, j, now)
 		case "failed":
+			detail, err = withWaitingInputsDetail(ctx, q, j.ID, detail)
+			if err != nil {
+				return err
+			}
 			if err := q.Exec(ctx, `UPDATE agent_jobs SET state = 'failed', detail = ?, handed_at = NULL, handed_seq = 0, ended_at = ? WHERE id = ?`,
 				detail, now, j.ID); err != nil {
 				return err
@@ -2047,13 +2222,21 @@ func (s *Service) RunnerEnd(ctx context.Context, ra RunnerActor, jobID string, i
 			if detail == "" {
 				detail = "Time limit reached"
 			}
+			detail, err = withWaitingInputsDetail(ctx, q, j.ID, detail)
+			if err != nil {
+				return err
+			}
 			if err := q.Exec(ctx, `UPDATE agent_jobs SET state = 'failed', detail = ?, handed_at = NULL, handed_seq = 0, ended_at = ? WHERE id = ?`,
 				detail, now, j.ID); err != nil {
 				return err
 			}
 		case "stopped":
+			detail, err = withWaitingInputsDetail(ctx, q, j.ID, firstNonEmpty(detail, "Stopped"))
+			if err != nil {
+				return err
+			}
 			if err := q.Exec(ctx, `UPDATE agent_jobs SET state = 'stopped', detail = ?, handed_at = NULL, handed_seq = 0, ended_at = ? WHERE id = ?`,
-				firstNonEmpty(detail, "Stopped"), now, j.ID); err != nil {
+				detail, now, j.ID); err != nil {
 				return err
 			}
 		case "signed_out":
@@ -2102,6 +2285,8 @@ func (s *Service) followUpJob(ctx context.Context, q *store.Q, ra RunnerActor, e
 	if ended.AgentID == nil {
 		return nil
 	}
+	// The job has ended; check access as non-active so resolved issues do not spawn follow-up jobs.
+	ended.State, ended.HandedAt = jobDone, nil
 	allowed, setup, _, _, _, err := s.jobAccessOK(ctx, q, ra.RunnerID, ra.UserID, ended)
 	if err != nil || !allowed {
 		return err
@@ -2380,7 +2565,11 @@ func (s *Service) queueRunnerJobs(ctx context.Context, q *store.Q, notices []*no
 			if err := q.Select(ctx, &open, jobSelect+`WHERE j.agent_id = ? AND j.issue_id = ? AND j.state IN ('queued', 'running', 'waiting') LIMIT 1`, agentID, is.ID); err != nil {
 				return err
 			}
-			if !mayStartForSetup(n.by, setup, owner, actorLevel) {
+			ok, err = mayStartAgentSetup(ctx, q, n.by, proj.ID, setup, owner, actorLevel)
+			if err != nil {
+				return err
+			}
+			if !ok {
 				if len(open) == 0 && kind != "mentioned" {
 					if same, err := sameAgent(ctx, q, deref(is.AssigneeID), agentID); err == nil && same && !oneOf(deref(is.AgentState), agentNeedsApproval, agentStopped) {
 						if err := s.askApproval(ctx, q, n.by, proj, &is); err != nil {
@@ -2433,6 +2622,13 @@ func jobReason(n *notice) string {
 		return "mentioned"
 	}
 	return n.kind
+}
+
+// mayStartAgentSetup is the single place that decides whether actor a may start
+// an agent's runner setup in a project.
+// KUR-120 extends this to also allow an agent above setup.AgentID in the project's tree.
+func mayStartAgentSetup(_ context.Context, _ *store.Q, a Actor, _ string, setup AgentSetup, owner string, actorProjectLvl level) (bool, error) {
+	return mayStartForSetup(a, setup, owner, actorProjectLvl), nil
 }
 
 func mayStartForSetup(a Actor, setup AgentSetup, owner string, actorProjectLvl level) bool {
@@ -2543,8 +2739,25 @@ func (s *Service) jobAccessOK(ctx context.Context, q *store.Q, runnerID, runnerO
 	if err != nil {
 		return false, AgentSetup{}, Issue{}, Project{}, "", err
 	}
-	if is.DeletedAt != nil || is.ArchivedAt != nil || is.ResolvedAt != nil || oneOf(deref(is.AgentState), agentStopped, agentNeedsApproval) {
+	active := j.State == jobRunning || (j.State == jobQueued && j.HandedAt != nil)
+	if is.DeletedAt != nil || is.ArchivedAt != nil || deref(is.AgentState) == agentStopped {
 		return false, AgentSetup{}, Issue{}, Project{}, "", nil
+	}
+	if !active && (is.ResolvedAt != nil || deref(is.AgentState) == agentNeedsApproval) {
+		return false, AgentSetup{}, Issue{}, Project{}, "", nil
+	}
+	if active && deref(is.AgentState) == agentNeedsApproval {
+		// Allow an active job to finish when its agent handed the issue to another assignee needing approval.
+		if is.AssigneeID == nil {
+			return false, AgentSetup{}, Issue{}, Project{}, "", nil
+		}
+		same, err := sameAgent(ctx, q, *is.AssigneeID, *j.AgentID)
+		if err != nil {
+			return false, AgentSetup{}, Issue{}, Project{}, "", err
+		}
+		if same {
+			return false, AgentSetup{}, Issue{}, Project{}, "", nil
+		}
 	}
 	var p Project
 	if err := q.Get(ctx, &p, `SELECT * FROM projects WHERE id = ?`, is.ProjectID); store.NotFound(err) {
@@ -2565,9 +2778,38 @@ func (s *Service) jobAccessOK(ctx context.Context, q *store.Q, runnerID, runnerO
 	return true, setup, is, p, ag.Name, nil
 }
 
+func withWaitingInputsDetail(ctx context.Context, q *store.Q, jobID, detail string) (string, error) {
+	var n int
+	if err := q.Get(ctx, &n, `SELECT COUNT(*) FROM agent_job_inputs WHERE job_id = ? AND delivered_at IS NULL`, jobID); err != nil {
+		return "", err
+	}
+	if n <= 0 {
+		return detail, nil
+	}
+	note := "1 message waiting"
+	if n > 1 {
+		note = fmt.Sprintf("%d messages waiting", n)
+	}
+	if detail == "" {
+		return note, nil
+	}
+	return cutRunes(detail, 300-len(note)-2) + "; " + note, nil
+}
+
+func isOwnActiveJob(a Actor, j AgentJob) bool {
+	return a.KeyID != "" && j.KeyID != nil && a.KeyID == *j.KeyID &&
+		(j.State == jobRunning || (j.State == jobQueued && j.HandedAt != nil))
+}
+
 func (s *Service) endJobRow(ctx context.Context, q *store.Q, a Actor, j AgentJob, state, detail string, clearEnded bool) error {
 	if err := s.revokeJobKey(ctx, q, a, deref(j.KeyID)); err != nil {
 		return err
+	}
+	if oneOf(state, jobFailed, jobStopped) {
+		var err error
+		if detail, err = withWaitingInputsDetail(ctx, q, j.ID, detail); err != nil {
+			return err
+		}
 	}
 	var endedAt *int64
 	if oneOf(state, jobDone, jobFailed, jobStopped, jobCanceled) && clearEnded {
@@ -2585,12 +2827,19 @@ func (s *Service) endJobRow(ctx context.Context, q *store.Q, a Actor, j AgentJob
 }
 
 func (s *Service) stopJobsWhere(ctx context.Context, q *store.Q, a Actor, state, detail, where string, args ...any) error {
+	return s.stopJobsWhereSkip(ctx, q, a, state, detail, nil, where, args...)
+}
+
+func (s *Service) stopJobsWhereSkip(ctx context.Context, q *store.Q, a Actor, state, detail string, skip func(AgentJob) bool, where string, args ...any) error {
 	var jobs []AgentJob
 	if err := q.Select(ctx, &jobs, jobSelect+`WHERE j.state IN ('queued', 'running', 'waiting') AND `+where+` ORDER BY j.id`, args...); err != nil {
 		return err
 	}
 	for _, j := range jobs {
 		if j.State == jobWaiting && state == jobWaiting {
+			continue
+		}
+		if skip != nil && skip(j) {
 			continue
 		}
 		if err := s.endJobRow(ctx, q, a, j, state, detail, state != jobWaiting); err != nil {
@@ -2601,14 +2850,18 @@ func (s *Service) stopJobsWhere(ctx context.Context, q *store.Q, a Actor, state,
 }
 
 func (s *Service) stopJobsOfIssue(ctx context.Context, q *store.Q, a Actor, issueID, agentID, state, detail string) error {
+	// A change made with a job's own key never ends that active job; the runner ends it via /end.
+	skip := func(j AgentJob) bool {
+		return state != jobStopped && isOwnActiveJob(a, j)
+	}
 	if agentID == "" {
-		return s.stopJobsWhere(ctx, q, a, state, detail, `j.issue_id = ?`, issueID)
+		return s.stopJobsWhereSkip(ctx, q, a, state, detail, skip, `j.issue_id = ?`, issueID)
 	}
 	main, err := mainAgent(ctx, q, agentID)
 	if err != nil {
 		return err
 	}
-	return s.stopJobsWhere(ctx, q, a, state, detail, `j.issue_id = ? AND j.agent_id = ?`, issueID, main)
+	return s.stopJobsWhereSkip(ctx, q, a, state, detail, skip, `j.issue_id = ? AND j.agent_id = ?`, issueID, main)
 }
 
 func (s *Service) cancelJobsOfIssues(ctx context.Context, q *store.Q, a Actor, issueIDs []string, detail string) error {
@@ -2864,6 +3117,74 @@ func (s *Service) publishJob(ctx context.Context, q *store.Q, jobID, issueID, pr
 
 func (s *Service) cleanRunnerCodes(ctx context.Context, q *store.Q) error {
 	return q.Exec(ctx, `DELETE FROM runner_codes WHERE expires_at < ?`, s.clock().UnixMilli())
+}
+
+// waitGoneRunnerJobs moves running or handed-out jobs whose runner has been absent for
+// 24 hours to waiting and revokes their keys.
+func (s *Service) waitGoneRunnerJobs(ctx context.Context) error {
+	before := s.clock().UnixMilli() - runnerGoneAfter.Milliseconds()
+	var rows []struct {
+		ID          string `db:"id"`
+		IssueID     string `db:"issue_id"`
+		WorkspaceID string `db:"workspace_id"`
+	}
+	if err := s.DB.Q().Select(ctx, &rows, `SELECT j.id, j.issue_id, p.workspace_id
+		FROM agent_jobs j
+		JOIN issues i ON i.id = j.issue_id
+		JOIN projects p ON p.id = i.project_id
+		LEFT JOIN runners r ON r.id = j.runner_id
+		WHERE (j.state = 'running' OR (j.state = 'queued' AND j.handed_at IS NOT NULL))
+			AND (j.runner_id IS NULL OR r.id IS NULL OR r.last_seen_at IS NULL OR r.last_seen_at < ?)
+		ORDER BY j.id`, before); err != nil {
+		return err
+	}
+	for _, row := range rows {
+		if err := s.DB.Tx(ctx, func(q *store.Q) error {
+			if err := q.Share(ctx, "workspaces", row.WorkspaceID); err != nil {
+				return err
+			}
+			if err := q.Lock(ctx, "issues", row.IssueID); err != nil {
+				return err
+			}
+			var runnerID *string
+			if err := q.Get(ctx, &runnerID, `SELECT runner_id FROM agent_jobs WHERE id = ?`, row.ID); store.NotFound(err) {
+				return nil
+			} else if err != nil {
+				return err
+			}
+			if runnerID != nil {
+				if err := q.Share(ctx, "runners", *runnerID); err != nil {
+					return err
+				}
+				var lastSeen *int64
+				if err := q.Get(ctx, &lastSeen, `SELECT last_seen_at FROM runners WHERE id = ?`, *runnerID); err == nil && lastSeen != nil && *lastSeen >= before {
+					return nil
+				} else if err != nil && !store.NotFound(err) {
+					return err
+				}
+			}
+			if err := q.Lock(ctx, "agent_jobs", row.ID); err != nil {
+				return err
+			}
+			j, err := loadJob(ctx, q, row.ID)
+			if store.NotFound(err) {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			if j.IssueID != row.IssueID || deref(j.RunnerID) != deref(runnerID) {
+				return nil
+			}
+			if j.State != jobRunning && !(j.State == jobQueued && j.HandedAt != nil) {
+				return nil
+			}
+			return s.endJobRow(ctx, q, systemActor, j, jobWaiting, "Runner has not been seen for 24 hours", false)
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (s *Service) trimJobSteps(ctx context.Context) error {

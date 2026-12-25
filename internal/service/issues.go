@@ -2699,7 +2699,11 @@ func (s *Service) assignAgent(ctx context.Context, q *store.Q, a Actor, p Projec
 		if err != nil {
 			return err
 		}
-		if !mayStartForSetup(a, setup, owner, actorLvl) {
+		ok, err := mayStartAgentSetup(ctx, q, a, p.ID, setup, owner, actorLvl)
+		if err != nil {
+			return err
+		}
+		if !ok {
 			return s.askApproval(ctx, q, a, p, is)
 		}
 	}
@@ -2745,7 +2749,7 @@ func (s *Service) queueAgent(ctx context.Context, q *store.Q, a Actor, p Project
 	hasRunner := false
 	if setup, _, ok, err := hasRunnerSetup(ctx, q, *is.AssigneeID, p); err != nil {
 		return err
-	} else if ok && setup.Wakes.allows("assigned") {
+	} else if ok && setup.Wakes.allows("assigned") && oneOf(a.Via, "web", "api", "mcp") {
 		hasRunner = true
 	}
 	if hasRunner || slices.ContainsFunc(hooks, func(h hook) bool {

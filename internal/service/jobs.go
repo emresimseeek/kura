@@ -340,6 +340,9 @@ func (s *Service) CleanUp(ctx context.Context) error {
 	if err := s.trimJobSteps(ctx); err != nil {
 		return err
 	}
+	if err := s.waitGoneRunnerJobs(ctx); err != nil {
+		return err
+	}
 	if err := s.trimCalls(ctx); err != nil {
 		return err
 	}
