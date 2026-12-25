@@ -69,6 +69,11 @@ func TestRunnerProgramQueueStateAndBackoff(t *testing.T) {
 		if len(p2.Jobs) != 1 || p2.Jobs[0].Issue.ID != isC.ID {
 			t.Fatalf("expected only claude job handed out while codex is signed out, got %+v", p2.Jobs)
 		}
+		must(e.PollRunner(ctx, f.ra, RunnerPollInput{
+			Instance: "inst-1", Programs: codexOut,
+			Running: []RunnerRunningRef{{Job: p2.Jobs[0].ID, Attempt: p2.Jobs[0].Attempt}}, Free: 0,
+		}))(t)
+		e.ok(e.RunnerEnd(ctx, f.ra, p2.Jobs[0].ID, RunnerEndInput{Attempt: p2.Jobs[0].Attempt, Outcome: "done"}))
 		if j2 := must(e.Job(ctx, e.owner, f.jobID(is2.ID)))(t); j2.WaitCause != waitCauseSignedOut {
 			t.Fatalf("expected second codex job waiting on signed_out, got cause=%s detail=%s", j2.WaitCause, j2.Detail)
 		}
