@@ -662,21 +662,61 @@ func writeFilePrivate(path string, data []byte) error {
 	return f.Close()
 }
 
-// emitEvent delivers ev on ch unless abort is closed (used only on forced Stop so
-// Wait cannot deadlock if the consumer stopped draining Events).
-func emitEvent(ch chan<- Event, abort <-chan struct{}, ev Event) {
-	select {
-	case <-abort:
-		return
-	default:
+// eventStream owns a session's Events channel so emit, stop, and close cannot
+// race on send-after-close or deadlock when the consumer stops draining.
+type eventStream struct {
+	ch        chan Event
+	abort     chan struct{}
+	abortOnce sync.Once
+	mu        sync.RWMutex
+	closed    bool
+}
+
+func newEventStream(size int) *eventStream {
+	return &eventStream{
+		ch:    make(chan Event, size),
+		abort: make(chan struct{}),
 	}
+}
+
+func (e *eventStream) events() <-chan Event { return e.ch }
+
+func (e *eventStream) emit(ev Event) bool {
 	if ev.At.IsZero() {
 		ev.At = time.Now()
 	}
-	select {
-	case ch <- ev:
-	case <-abort:
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	if e.closed {
+		return false
 	}
+	select {
+	case <-e.abort:
+		return false
+	default:
+	}
+	select {
+	case e.ch <- ev:
+		return true
+	case <-e.abort:
+		return false
+	}
+}
+
+// stop unblocks waiting emitters without waiting on emitters or close.
+func (e *eventStream) stop() {
+	e.abortOnce.Do(func() { close(e.abort) })
+}
+
+// close stops waiting emitters, waits for in-flight emits to leave, and closes ch once.
+func (e *eventStream) close() {
+	e.stop()
+	e.mu.Lock()
+	if !e.closed {
+		e.closed = true
+		close(e.ch)
+	}
+	e.mu.Unlock()
 }
 
 func sanitizeLine(s string, maxBytes int) string {

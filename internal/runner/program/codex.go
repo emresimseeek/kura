@@ -233,8 +233,7 @@ func (c *CodexCLI) Start(ctx context.Context, spec Spec) (Session, error) {
 		secrets:      specSecrets(spec),
 		maxLineBytes: c.maxLineBytes(),
 		finishGrace:  c.finishGrace,
-		events:       make(chan Event, 128),
-		abortEvents:  make(chan struct{}),
+		events:       newEventStream(128),
 		readDone:     make(chan struct{}),
 		turnChanged:  make(chan struct{}, 1),
 		toolNames:    make(map[string]string),
@@ -450,7 +449,7 @@ func (s *codexSession) handshake(ctx context.Context) error {
 			if retryErr != nil {
 				return fmt.Errorf("codex %s: %w", method, retryErr)
 			}
-			emitEvent(s.events, s.abortEvents, Event{
+			s.events.emit(Event{
 				Kind:   Notice,
 				Title:  "External MCP servers skipped",
 				Body:   redactSecrets(sanitizeLine(err.Error(), defaultTitleBytes), s.secrets),
@@ -527,9 +526,7 @@ type codexSession struct {
 	rpc          *rpcClient
 
 	id          atomic.Value // string
-	events      chan Event
-	abortEvents chan struct{}
-	abortOnce   sync.Once
+	events      *eventStream
 	readDone    chan struct{}
 	turnChanged chan struct{}
 
@@ -567,7 +564,7 @@ func (s *codexSession) ID() string {
 	return v
 }
 
-func (s *codexSession) Events() <-chan Event { return s.events }
+func (s *codexSession) Events() <-chan Event { return s.events.events() }
 
 func (s *codexSession) signalTurnChanged() {
 	select {
@@ -627,7 +624,7 @@ func (s *codexSession) Send(ctx context.Context, text string) (bool, error) {
 		return false, err
 	}
 	s.sendMu.Unlock()
-	emitEvent(s.events, s.abortEvents, Event{
+	s.events.emit(Event{
 		Kind: InputRead,
 		Body: redactSecrets(text, s.secrets),
 		At:   time.Now(),
@@ -667,7 +664,7 @@ func (s *codexSession) Finish(ctx context.Context) error {
 
 func (s *codexSession) Stop(grace time.Duration) {
 	alreadyStopping := s.stopping.Swap(true)
-	s.abortOnce.Do(func() { close(s.abortEvents) })
+	s.events.stop()
 	if alreadyStopping {
 		s.proc.Stop(grace)
 		return
@@ -712,7 +709,7 @@ func (s *codexSession) Wait() Result {
 
 func (s *codexSession) readLoop() {
 	defer close(s.readDone)
-	defer close(s.events)
+	defer s.events.close()
 	err := readLines(s.proc.Stdout, s.maxLineBytes, s.rpc.handleLine)
 	if err == nil {
 		err = errors.New("codex app-server exited")
@@ -722,7 +719,7 @@ func (s *codexSession) readLoop() {
 		s.mu.Lock()
 		s.readErr = err
 		s.mu.Unlock()
-		emitEvent(s.events, s.abortEvents, Event{
+		s.events.emit(Event{
 			Kind:   Problem,
 			Title:  "output limit exceeded",
 			Body:   err.Error(),
@@ -875,7 +872,7 @@ func (s *codexSession) onNotify(method string, params json.RawMessage) {
 		}
 		detail := redactSecrets(sanitizeLine(n.Error.Message, defaultTitleBytes), s.secrets)
 		if n.WillRetry {
-			emitEvent(s.events, s.abortEvents, Event{
+			s.events.emit(Event{
 				Kind:  Notice,
 				Title: "retrying after error",
 				Body:  detail,
@@ -895,7 +892,7 @@ func (s *codexSession) onNotify(method string, params json.RawMessage) {
 			s.lastErrUntil = s.limitUntil
 		}
 		s.mu.Unlock()
-		emitEvent(s.events, s.abortEvents, Event{
+		s.events.emit(Event{
 			Kind:   Problem,
 			Title:  "program error",
 			Body:   detail,
@@ -959,7 +956,7 @@ func (s *codexSession) onNotify(method string, params json.RawMessage) {
 		s.mu.Unlock()
 		s.signalTurnChanged()
 
-		emitEvent(s.events, s.abortEvents, Event{
+		s.events.emit(Event{
 			Kind:   Turn,
 			Body:   detail,
 			At:     now,
@@ -1010,7 +1007,7 @@ func (s *codexSession) handleItemStarted(params json.RawMessage, now time.Time) 
 		s.toolStarts[n.Item.ID] = now
 	}
 	s.mu.Unlock()
-	emitEvent(s.events, s.abortEvents, Event{
+	s.events.emit(Event{
 		Kind:  Tool,
 		Ref:   n.Item.ID,
 		Title: title,
@@ -1031,7 +1028,7 @@ func (s *codexSession) emitContextCompacted(turnID string, now time.Time) {
 		s.compactedTurns[turnID] = true
 		s.mu.Unlock()
 	}
-	emitEvent(s.events, s.abortEvents, Event{
+	s.events.emit(Event{
 		Kind:  Notice,
 		Title: "Context compacted",
 		At:    now,
@@ -1053,7 +1050,7 @@ func (s *codexSession) handleItemCompleted(params json.RawMessage, now time.Time
 	}
 	if it.Type == "agentMessage" {
 		if it.Text != "" {
-			emitEvent(s.events, s.abortEvents, Event{
+			s.events.emit(Event{
 				Kind: Text,
 				Ref:  it.ID,
 				Body: redactSecrets(it.Text, s.secrets),
@@ -1107,7 +1104,7 @@ func (s *codexSession) handleItemCompleted(params json.RawMessage, now time.Time
 		}
 	}
 
-	emitEvent(s.events, s.abortEvents, Event{
+	s.events.emit(Event{
 		Kind:   ToolResult,
 		Ref:    it.ID,
 		Title:  redactSecrets(title, s.secrets),

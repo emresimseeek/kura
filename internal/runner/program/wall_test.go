@@ -340,6 +340,9 @@ func TestLinuxWallIsolationGraceAndSetsid(t *testing.T) {
 	}
 	probe := CheckSandbox(context.Background())
 	if !probe.OK {
+		if os.Getenv("CI") != "" {
+			t.Fatalf("bwrap unavailable in CI: %s", probe.Detail)
+		}
 		t.Skipf("bwrap unavailable in this container: %s", probe.Detail)
 	}
 

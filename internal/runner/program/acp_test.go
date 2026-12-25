@@ -362,24 +362,26 @@ func TestACPChecks(t *testing.T) {
 		return
 	}
 
+	withoutWallIfUnavailable(t)
+	ctx := WithWallProbe(context.Background(), okTestSandboxProbe())
 	agy := &AntigravityCLI{Binary: os.Args[0], extraEnv: []string{"KURA_TEST_FAKE_PROGRAM=agy-ok"}}
-	st, err := agy.Check(context.Background())
+	st, err := agy.Check(ctx)
 	if err != nil || st.Version != "1.6.4" || !st.SignedIn || strings.Contains(st.Detail, "fake-account") {
 		t.Fatalf("unexpected agy ok status: %+v err=%v", st, err)
 	}
 	agy.extraEnv = []string{"KURA_TEST_FAKE_PROGRAM=agy-signedout"}
-	st, err = agy.Check(context.Background())
+	st, err = agy.Check(ctx)
 	if err != nil || st.SignedIn {
 		t.Fatalf("expected agy signed out, got %+v err=%v", st, err)
 	}
 
 	oc := &OpenCodeCLI{Binary: os.Args[0], extraEnv: []string{"KURA_TEST_FAKE_PROGRAM=opencode-ok"}}
-	st, err = oc.Check(context.Background())
+	st, err = oc.Check(ctx)
 	if err != nil || st.Version != "opencode v2.6.7" || !st.SignedIn || strings.Contains(st.Detail, "OpenCode") {
 		t.Fatalf("unexpected opencode ok status: %+v err=%v", st, err)
 	}
 	oc.extraEnv = []string{"KURA_TEST_FAKE_PROGRAM=opencode-signedout"}
-	st, err = oc.Check(context.Background())
+	st, err = oc.Check(ctx)
 	if err != nil || st.SignedIn {
 		t.Fatalf("expected opencode signed out (exit 0), got %+v err=%v", st, err)
 	}
@@ -389,6 +391,7 @@ func TestAntigravitySteerAndPermissions(t *testing.T) {
 	if !platformSupported {
 		t.Skip(ErrUnsupported.Error())
 	}
+	withoutWallIfUnavailable(t)
 	workDir := t.TempDir()
 	recFile := filepath.Join(workDir, "rec.json")
 	secret := "kura_secret_agy_test"
@@ -477,6 +480,7 @@ func TestOpenCodeQueueAndConfigIsolation(t *testing.T) {
 	if !platformSupported {
 		t.Skip(ErrUnsupported.Error())
 	}
+	withoutWallIfUnavailable(t)
 	workDir := t.TempDir()
 	recFile := filepath.Join(workDir, "rec.json")
 	gatePath := filepath.Join(workDir, "gate.fifo")
@@ -571,6 +575,7 @@ func TestOpenCodeUndeliveredOnFinishAndAuthError(t *testing.T) {
 	if !platformSupported {
 		t.Skip(ErrUnsupported.Error())
 	}
+	withoutWallIfUnavailable(t)
 	workDir := t.TempDir()
 	gatePath := filepath.Join(workDir, "gate.fifo")
 	if err := makeFIFO(gatePath); err != nil {
@@ -639,6 +644,7 @@ func TestAllowACPPermissionSymlinkEscape(t *testing.T) {
 	if !platformSupported {
 		t.Skip(ErrUnsupported.Error())
 	}
+	withoutWallIfUnavailable(t)
 	root := t.TempDir()
 	outside := t.TempDir()
 	link := filepath.Join(root, "escape")
@@ -692,6 +698,7 @@ func TestACPModelRefusedEffortNoticeAndTurnRecovery(t *testing.T) {
 	if !platformSupported {
 		t.Skip(ErrUnsupported.Error())
 	}
+	withoutWallIfUnavailable(t)
 	oc := &OpenCodeCLI{Binary: os.Args[0]}
 
 	// Refused model must fail Start with an error naming the model.
@@ -769,14 +776,13 @@ func TestACPModelRefusedEffortNoticeAndTurnRecovery(t *testing.T) {
 
 func TestACPCompactionUpdateNotice(t *testing.T) {
 	s := &acpSession{
-		events:      make(chan Event, 4),
-		abortEvents: make(chan struct{}),
+		events: newEventStream(4),
 	}
 	s.onNotify("session/update", []byte(`{"update":{"sessionUpdate":"compaction_update","status":"in_progress"}}`))
 	s.onNotify("session/update", []byte(`{"update":{"sessionUpdate":"compaction_update","status":"completed"}}`))
-	close(s.events)
+	s.events.close()
 	var got []Event
-	for ev := range s.events {
+	for ev := range s.events.events() {
 		got = append(got, ev)
 	}
 	if len(got) != 1 || got[0].Kind != Notice || got[0].Title != "Context compacted" {
@@ -788,6 +794,7 @@ func TestACPQueueEmitsInputReadWhenLaunched(t *testing.T) {
 	if !platformSupported {
 		t.Skip(ErrUnsupported.Error())
 	}
+	withoutWallIfUnavailable(t)
 	workDir := t.TempDir()
 	gatePath := filepath.Join(workDir, "gate.fifo")
 	if err := makeFIFO(gatePath); err != nil {
@@ -835,6 +842,7 @@ func TestACPInternetModesStdioBridgeAndBrokenMCP(t *testing.T) {
 	if !platformSupported {
 		t.Skip(ErrUnsupported.Error())
 	}
+	withoutWallIfUnavailable(t)
 	workDir := t.TempDir()
 	ext := map[string]bool{"context7": true}
 

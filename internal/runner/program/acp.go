@@ -425,8 +425,7 @@ func startACP(ctx context.Context, spec Spec, cfg acpConfig) (Session, error) {
 		secrets:      specSecrets(spec),
 		maxLineBytes: cfg.maxLineBytes,
 		workDir:      resolveCanonicalDir(spec.Dir),
-		events:       make(chan Event, 128),
-		abortEvents:  make(chan struct{}),
+		events:       newEventStream(128),
 		readDone:     make(chan struct{}),
 		turnChanged:  make(chan struct{}, 1),
 		toolNames:    make(map[string]string),
@@ -465,9 +464,7 @@ type acpSession struct {
 
 	id              atomic.Value // string
 	suppressUpdates atomic.Bool
-	events          chan Event
-	abortEvents     chan struct{}
-	abortOnce       sync.Once
+	events          *eventStream
 	readDone        chan struct{}
 	turnChanged     chan struct{}
 	promptsWG       sync.WaitGroup
@@ -502,7 +499,7 @@ func (s *acpSession) ID() string {
 	return v
 }
 
-func (s *acpSession) Events() <-chan Event { return s.events }
+func (s *acpSession) Events() <-chan Event { return s.events.events() }
 
 func (s *acpSession) signalTurnChanged() {
 	select {
@@ -636,7 +633,7 @@ func (s *acpSession) handshake(ctx context.Context) error {
 			s.mu.Lock()
 			s.allowedExtMCP = nil
 			s.mu.Unlock()
-			emitEvent(s.events, s.abortEvents, Event{
+			s.events.emit(Event{
 				Kind:   Notice,
 				Title:  "External MCP servers skipped",
 				Body:   redactSecrets(sanitizeLine(err.Error(), defaultTitleBytes), s.secrets),
@@ -775,7 +772,7 @@ func (s *acpSession) applyConfigOptions(ctx context.Context, sid string, opts []
 	}
 	if s.spec.Effort != "" {
 		if effortID == "" {
-			emitEvent(s.events, s.abortEvents, Event{
+			s.events.emit(Event{
 				Kind:  Notice,
 				Title: "effort not supported",
 				Body:  fmt.Sprintf("%s has no effort option for %q", s.cfg.name, s.spec.Effort),
@@ -785,7 +782,7 @@ func (s *acpSession) applyConfigOptions(ctx context.Context, sid string, opts []
 			"configId":  effortID,
 			"value":     s.spec.Effort,
 		}, nil); err != nil {
-			emitEvent(s.events, s.abortEvents, Event{
+			s.events.emit(Event{
 				Kind:  Notice,
 				Title: "effort not accepted",
 				Body:  fmt.Sprintf("%s rejected effort %q: %s", s.cfg.name, s.spec.Effort, redactSecrets(sanitizeLine(err.Error(), defaultTitleBytes), s.secrets)),
@@ -829,7 +826,7 @@ func (s *acpSession) Send(ctx context.Context, text string) (bool, error) {
 		return false, err
 	}
 	s.sendMu.Unlock()
-	emitEvent(s.events, s.abortEvents, Event{
+	s.events.emit(Event{
 		Kind: InputRead,
 		Body: redactSecrets(text, s.secrets),
 		At:   time.Now(),
@@ -934,7 +931,7 @@ func (s *acpSession) awaitPrompt(sid string, ch <-chan rpcResult) {
 	s.sendMu.Unlock()
 
 	if launchedText != "" {
-		emitEvent(s.events, s.abortEvents, Event{
+		s.events.emit(Event{
 			Kind: InputRead,
 			Body: redactSecrets(launchedText, s.secrets),
 			At:   now,
@@ -959,7 +956,7 @@ func (s *acpSession) awaitPrompt(sid string, ch <-chan rpcResult) {
 
 	if remainingActive == 0 || failed {
 		s.signalTurnChanged()
-		emitEvent(s.events, s.abortEvents, Event{
+		s.events.emit(Event{
 			Kind:   Turn,
 			Body:   detail,
 			At:     now,
@@ -1001,7 +998,7 @@ func (s *acpSession) Finish(ctx context.Context) error {
 
 func (s *acpSession) Stop(grace time.Duration) {
 	alreadyStopping := s.stopping.Swap(true)
-	s.abortOnce.Do(func() { close(s.abortEvents) })
+	s.events.stop()
 	if alreadyStopping {
 		s.proc.Stop(grace)
 		return
@@ -1039,14 +1036,14 @@ func (s *acpSession) Wait() Result {
 
 func (s *acpSession) readLoop() {
 	defer close(s.readDone)
-	defer close(s.events)
+	defer s.events.close()
 	err := readLines(s.proc.Stdout, s.maxLineBytes, s.rpc.handleLine)
 	if err == nil {
 		err = fmt.Errorf("%s acp exited", s.cfg.name)
 	}
 	s.rpc.close(err)
 	// Prevent new prompt goroutines from starting, then wait for active awaitPrompt
-	// goroutines before closing s.events so Stop cannot race into send on closed channel.
+	// goroutines so final prompt events and results are recorded before closing.
 	s.sendMu.Lock()
 	s.finished = true
 	s.sendMu.Unlock()
@@ -1055,7 +1052,7 @@ func (s *acpSession) readLoop() {
 		s.mu.Lock()
 		s.readErr = err
 		s.mu.Unlock()
-		emitEvent(s.events, s.abortEvents, Event{
+		s.events.emit(Event{
 			Kind:   Problem,
 			Title:  "output limit exceeded",
 			Body:   err.Error(),
@@ -1088,7 +1085,7 @@ func (s *acpSession) onNotify(method string, params json.RawMessage) {
 	switch u.SessionUpdate {
 	case "compaction_update":
 		if u.Status == "completed" {
-			emitEvent(s.events, s.abortEvents, Event{
+			s.events.emit(Event{
 				Kind:  Notice,
 				Title: "Context compacted",
 				At:    now,
@@ -1099,7 +1096,7 @@ func (s *acpSession) onNotify(method string, params json.RawMessage) {
 			Text string `json:"text"`
 		}
 		if json.Unmarshal(u.Content, &block) == nil && block.Text != "" {
-			emitEvent(s.events, s.abortEvents, Event{
+			s.events.emit(Event{
 				Kind: Text,
 				Body: redactSecrets(block.Text, s.secrets),
 				At:   now,
@@ -1118,7 +1115,7 @@ func (s *acpSession) onNotify(method string, params json.RawMessage) {
 			s.toolStarts[u.ToolCallID] = now
 		}
 		s.mu.Unlock()
-		emitEvent(s.events, s.abortEvents, Event{
+		s.events.emit(Event{
 			Kind:  Tool,
 			Ref:   u.ToolCallID,
 			Title: title,
@@ -1145,7 +1142,7 @@ func (s *acpSession) onNotify(method string, params json.RawMessage) {
 		}
 		body := acpToolBody(u.Content, u.RawOutput)
 		body = truncateBytes(redactSecrets(body, s.secrets), defaultBodyBytes)
-		emitEvent(s.events, s.abortEvents, Event{
+		s.events.emit(Event{
 			Kind:   ToolResult,
 			Ref:    u.ToolCallID,
 			Title:  title,

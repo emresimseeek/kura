@@ -2,6 +2,7 @@ package program
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -11,9 +12,45 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 )
+
+var (
+	testSandboxProbeOnce sync.Once
+	testSandboxProbeVal  SandboxProbe
+)
+
+func okTestSandboxProbe() SandboxProbe {
+	return SandboxProbe{OK: true, HasSocat: true, Checked: true}
+}
+
+func testSandboxProbe() SandboxProbe {
+	testSandboxProbeOnce.Do(func() {
+		testSandboxProbeVal = CheckSandbox(context.Background())
+	})
+	return testSandboxProbeVal
+}
+
+// withoutWallIfUnavailable lets unit tests of protocol and answer parsing run
+// on Linux machines without bubblewrap, while CI always fails if bwrap is broken.
+func withoutWallIfUnavailable(t *testing.T) {
+	t.Helper()
+	if !wallEnabled() {
+		return
+	}
+	probe := testSandboxProbe()
+	if probe.OK {
+		return
+	}
+	if os.Getenv("CI") != "" {
+		t.Fatalf("bwrap unavailable in CI: %s", probe.Detail)
+	}
+	prev := wallEnabled
+	wallEnabled = func() bool { return false }
+	t.Cleanup(func() { wallEnabled = prev })
+}
 
 func TestMain(m *testing.M) {
 	kind := os.Getenv("KURA_TEST_FAKE_PROGRAM")

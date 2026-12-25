@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -266,5 +267,51 @@ func TestWaitCloseAfterFinishMarksBeforeStop(t *testing.T) {
 	}
 	if reportedStopped := <-sawStopping; reportedStopped {
 		t.Fatalf("Wait observer saw Stopping()==true before finishKilled was set")
+	}
+}
+
+func TestEventStreamConcurrentEmitStopClose(t *testing.T) {
+	for range 200 {
+		es := newEventStream(2)
+		var wg sync.WaitGroup
+		for range 8 {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for range 32 {
+					es.emit(Event{Kind: Text, Body: "x"})
+				}
+			}()
+		}
+		go func() {
+			es.stop()
+		}()
+		es.close()
+		es.stop()
+		es.close()
+		wg.Wait()
+		if es.emit(Event{Kind: Text, Body: "after"}) {
+			t.Fatal("emit after close must return false")
+		}
+	}
+
+	// Full buffer with no reader must unblock on close without losing buffered items.
+	es := newEventStream(1)
+	if !es.emit(Event{Kind: Text, Body: "fill"}) {
+		t.Fatal("expected first emit to fill buffer")
+	}
+	done := make(chan bool, 1)
+	go func() {
+		done <- es.emit(Event{Kind: Text, Body: "blocked"})
+	}()
+	es.close()
+	if <-done {
+		t.Fatal("blocked emit released by close must return false")
+	}
+	if _, ok := <-es.events(); !ok {
+		t.Fatal("expected buffered event before close")
+	}
+	if _, ok := <-es.events(); ok {
+		t.Fatal("expected closed channel after buffered event")
 	}
 }

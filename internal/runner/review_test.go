@@ -940,7 +940,9 @@ func TestSyncLoopDoesNotResetFlushDelay(t *testing.T) {
 
 	rj.recordStep(StepText, "t", "s1", time.UnixMilli(1), 0)
 	stopFeed := make(chan struct{})
+	feedDone := make(chan struct{})
 	go func() {
+		defer close(feedDone)
 		tk := time.NewTicker(10 * time.Millisecond)
 		defer tk.Stop()
 		for {
@@ -955,8 +957,11 @@ func TestSyncLoopDoesNotResetFlushDelay(t *testing.T) {
 
 	batch := <-fs.stepCh
 	close(stopFeed)
+	<-feedDone
 	close(rj.syncStop)
 	<-rj.syncDone
+	rj.deadlineTimer.Stop()
+	rj.cancel()
 	if len(batch.Steps) == 0 || len(batch.Steps) >= maxBatchSteps {
 		t.Fatalf("expected partial batch flushed on first-step delay, got %d steps", len(batch.Steps))
 	}

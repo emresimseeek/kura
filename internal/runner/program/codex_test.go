@@ -20,8 +20,10 @@ func TestCodexCheck(t *testing.T) {
 		return
 	}
 
+	withoutWallIfUnavailable(t)
+	ctx := WithWallProbe(context.Background(), okTestSandboxProbe())
 	c := &CodexCLI{Binary: os.Args[0], extraEnv: []string{"KURA_TEST_FAKE_PROGRAM=codex-ok"}}
-	st, err := c.Check(context.Background())
+	st, err := c.Check(ctx)
 	if err != nil {
 		t.Fatalf("Check: %v", err)
 	}
@@ -30,7 +32,7 @@ func TestCodexCheck(t *testing.T) {
 	}
 
 	c.extraEnv = []string{"KURA_TEST_FAKE_PROGRAM=codex-signedout"}
-	st, err = c.Check(context.Background())
+	st, err = c.Check(ctx)
 	if err != nil {
 		t.Fatalf("Check signed out: %v", err)
 	}
@@ -38,7 +40,7 @@ func TestCodexCheck(t *testing.T) {
 		t.Fatalf("expected signed out status, got %+v", st)
 	}
 
-	st, err = (&CodexCLI{Binary: filepath.Join(t.TempDir(), "missing-codex")}).Check(context.Background())
+	st, err = (&CodexCLI{Binary: filepath.Join(t.TempDir(), "missing-codex")}).Check(ctx)
 	if err != nil || st.Version != "" {
 		t.Fatalf("expected missing status without error, got %+v err=%v", st, err)
 	}
@@ -48,6 +50,7 @@ func TestCodexIsolationSteerAndFailClosed(t *testing.T) {
 	if !platformSupported {
 		t.Skip(ErrUnsupported.Error())
 	}
+	withoutWallIfUnavailable(t)
 	dir := t.TempDir()
 	recFile := filepath.Join(dir, "rec.json")
 	secret := "kura_secret_codex_test"
@@ -156,6 +159,7 @@ func TestCodexInternetModesAndBrokenMCP(t *testing.T) {
 	if !platformSupported {
 		t.Skip(ErrUnsupported.Error())
 	}
+	withoutWallIfUnavailable(t)
 	c := &CodexCLI{Binary: os.Args[0]}
 	docKey := "ctx7_secret_codex_12345"
 
@@ -274,6 +278,7 @@ func TestCodexSteerRaceFallsBackToTurnStart(t *testing.T) {
 	if !platformSupported {
 		t.Skip(ErrUnsupported.Error())
 	}
+	withoutWallIfUnavailable(t)
 	c := &CodexCLI{Binary: os.Args[0]}
 	sess, err := c.Start(context.Background(), Spec{
 		Dir:    t.TempDir(),
@@ -320,6 +325,7 @@ func TestCodexOutcomes(t *testing.T) {
 	if !platformSupported {
 		t.Skip(ErrUnsupported.Error())
 	}
+	withoutWallIfUnavailable(t)
 	cases := []struct {
 		name      string
 		mode      string
@@ -368,6 +374,7 @@ func TestCodexStopSendsInterruptAndKillsStubborn(t *testing.T) {
 	if !platformSupported {
 		t.Skip(ErrUnsupported.Error())
 	}
+	withoutWallIfUnavailable(t)
 	dir := t.TempDir()
 	recFile := filepath.Join(dir, "rec.json")
 	c := &CodexCLI{Binary: os.Args[0]}
@@ -400,15 +407,14 @@ func TestCodexStopSendsInterruptAndKillsStubborn(t *testing.T) {
 
 func TestCodexContextCompactionNoticeDeduplicated(t *testing.T) {
 	s := &codexSession{
-		events:      make(chan Event, 4),
-		abortEvents: make(chan struct{}),
+		events: newEventStream(4),
 	}
 	s.onNotify("item/completed", []byte(`{"turnId":"t1","item":{"type":"contextCompaction","id":"c1"}}`))
 	s.onNotify("thread/compacted", []byte(`{"threadId":"th1","turnId":"t1"}`))
 	s.onNotify("thread/compacted", []byte(`{"threadId":"th1","turnId":"t2"}`))
-	close(s.events)
+	s.events.close()
 	var got []Event
-	for ev := range s.events {
+	for ev := range s.events.events() {
 		got = append(got, ev)
 	}
 	if len(got) != 2 {

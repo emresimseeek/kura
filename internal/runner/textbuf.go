@@ -2,6 +2,7 @@ package runner
 
 import (
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 )
@@ -35,6 +36,7 @@ type textJoiner struct {
 	timer      *time.Timer
 	timerCh    <-chan time.Time
 	turnText   string
+	mu         sync.Mutex
 	lastAnswer string
 }
 
@@ -134,7 +136,10 @@ func (tj *textJoiner) FlushAll() []textChunk {
 			tj.turnText += "\n\n"
 		}
 		tj.turnText = tailUTF8(tj.turnText+msg, 16<<10)
-		tj.lastAnswer = tailUTF8(tj.turnText, 16<<10)
+		ans := tailUTF8(tj.turnText, 16<<10)
+		tj.mu.Lock()
+		tj.lastAnswer = ans
+		tj.mu.Unlock()
 	}
 	return out
 }
@@ -176,6 +181,8 @@ func (tj *textJoiner) TakeTurnText() string {
 }
 
 func (tj *textJoiner) LastAnswer() string {
+	tj.mu.Lock()
+	defer tj.mu.Unlock()
 	return tj.lastAnswer
 }
 

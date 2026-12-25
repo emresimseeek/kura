@@ -1,6 +1,8 @@
 package program
 
 import (
+	"context"
+	"os"
 	"runtime"
 	"strings"
 	"testing"
@@ -47,5 +49,45 @@ func TestClassifySandboxFailureAndApply(t *testing.T) {
 		if stNoSocat.SandboxOK == nil || *stNoSocat.SandboxOK || !strings.Contains(stNoSocat.SandboxDetail, "socat") {
 			t.Fatalf("expected claude blocked when socat missing on linux, got %+v", stNoSocat)
 		}
+	}
+}
+
+func TestChecksRefuseWhenSandboxUnavailable(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("linux-only bwrap refusal check")
+	}
+	ctx := WithWallProbe(context.Background(), SandboxProbe{
+		OK:      false,
+		Detail:  "bwrap unavailable",
+		Checked: true,
+	})
+	for _, prog := range []Program{
+		&ClaudeCLI{Binary: os.Args[0]},
+		&CodexCLI{Binary: os.Args[0]},
+		&AntigravityCLI{Binary: os.Args[0]},
+		&OpenCodeCLI{Binary: os.Args[0]},
+	} {
+		st, err := prog.Check(ctx)
+		if err != nil {
+			t.Fatalf("%s Check error: %v", prog.Name(), err)
+		}
+		if st.Version != "installed" || st.SignedIn || st.Detail != "sandbox unavailable" {
+			t.Fatalf("%s unexpected status when sandbox unavailable: %+v", prog.Name(), st)
+		}
+	}
+}
+
+func TestStartProcessWithWallRefusesWithoutBwrap(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("linux-only bwrap refusal check")
+	}
+	t.Setenv("PATH", t.TempDir())
+	_, err := startProcessWithWall(context.Background(), os.Args[0], nil, t.TempDir(), baseEnv(nil), &WallSpec{
+		Program:   ClaudeCode,
+		Binary:    os.Args[0],
+		CheckOnly: true,
+	})
+	if err == nil || !strings.Contains(err.Error(), "bwrap") {
+		t.Fatalf("expected bwrap refusal error, got %v", err)
 	}
 }

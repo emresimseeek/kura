@@ -1731,6 +1731,6 @@ func dedupeSecretEntries(in []SecretEntry) []SecretEntry {
 	return out
 }
 
-func wallEnabled() bool {
+var wallEnabled = func() bool {
 	return runtime.GOOS == "linux"
 }

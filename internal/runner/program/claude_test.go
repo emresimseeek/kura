@@ -20,8 +20,10 @@ func TestClaudeCheck(t *testing.T) {
 		return
 	}
 
+	withoutWallIfUnavailable(t)
+	ctx := WithWallProbe(context.Background(), okTestSandboxProbe())
 	c := &ClaudeCLI{Binary: os.Args[0], extraEnv: []string{"KURA_TEST_FAKE_PROGRAM=claude-ok"}}
-	st, err := c.Check(context.Background())
+	st, err := c.Check(ctx)
 	if err != nil {
 		t.Fatalf("Check: %v", err)
 	}
@@ -30,7 +32,7 @@ func TestClaudeCheck(t *testing.T) {
 	}
 
 	c.extraEnv = []string{"KURA_TEST_FAKE_PROGRAM=claude-signedout"}
-	st, err = c.Check(context.Background())
+	st, err = c.Check(ctx)
 	if err != nil {
 		t.Fatalf("Check signed out: %v", err)
 	}
@@ -38,7 +40,7 @@ func TestClaudeCheck(t *testing.T) {
 		t.Fatalf("expected signed out status, got %+v", st)
 	}
 
-	st, err = (&ClaudeCLI{Binary: filepath.Join(t.TempDir(), "missing-claude")}).Check(context.Background())
+	st, err = (&ClaudeCLI{Binary: filepath.Join(t.TempDir(), "missing-claude")}).Check(ctx)
 	if err != nil || st.Version != "" {
 		t.Fatalf("expected missing status without error, got %+v err=%v", st, err)
 	}
@@ -71,6 +73,7 @@ func TestClaudeSessionIsolationAndTwoTurns(t *testing.T) {
 	if !platformSupported {
 		t.Skip(ErrUnsupported.Error())
 	}
+	withoutWallIfUnavailable(t)
 	dir := t.TempDir()
 	jobDir := t.TempDir()
 	recFile := filepath.Join(dir, "rec.json")
@@ -186,6 +189,7 @@ func TestClaudeInternetModesAndBrokenMCP(t *testing.T) {
 	if !platformSupported {
 		t.Skip(ErrUnsupported.Error())
 	}
+	withoutWallIfUnavailable(t)
 	docKey := "ctx7_secret_claude_12345"
 
 	// read: WebSearch and WebFetch allowed, Bash sandbox stays closed, external MCP via env var.
@@ -290,6 +294,7 @@ func TestClaudeOutcomes(t *testing.T) {
 	if !platformSupported {
 		t.Skip(ErrUnsupported.Error())
 	}
+	withoutWallIfUnavailable(t)
 	cases := []struct {
 		name      string
 		mode      string
@@ -347,6 +352,7 @@ func TestClaudeStopStubborn(t *testing.T) {
 	if !platformSupported {
 		t.Skip(ErrUnsupported.Error())
 	}
+	withoutWallIfUnavailable(t)
 	c := &ClaudeCLI{Binary: os.Args[0]}
 	sess, err := c.Start(context.Background(), Spec{
 		Dir:    t.TempDir(),
@@ -375,6 +381,7 @@ func TestClaudeFinishBoundsLingeringProcessKeepsDone(t *testing.T) {
 	if !platformSupported {
 		t.Skip(ErrUnsupported.Error())
 	}
+	withoutWallIfUnavailable(t)
 	c := &ClaudeCLI{Binary: os.Args[0], finishGrace: 50 * time.Millisecond}
 	sess, err := c.Start(context.Background(), Spec{
 		Dir:    t.TempDir(),
@@ -403,14 +410,13 @@ func TestClaudeFinishBoundsLingeringProcessKeepsDone(t *testing.T) {
 
 func TestClaudeCompactBoundaryNotice(t *testing.T) {
 	s := &claudeSession{
-		events:      make(chan Event, 4),
-		abortEvents: make(chan struct{}),
+		events: newEventStream(4),
 	}
 	if err := s.handleLine([]byte(`{"type":"system","subtype":"compact_boundary","session_id":"s1"}`)); err != nil {
 		t.Fatalf("handleLine: %v", err)
 	}
 	select {
-	case ev := <-s.events:
+	case ev := <-s.events.events():
 		if ev.Kind != Notice || ev.Title != "Context compacted" {
 			t.Fatalf("unexpected event: %+v", ev)
 		}
@@ -421,8 +427,7 @@ func TestClaudeCompactBoundaryNotice(t *testing.T) {
 
 func TestClaudeReplayEmitsInputReadAndSkipsFirstPrompt(t *testing.T) {
 	s := &claudeSession{
-		events:          make(chan Event, 4),
-		abortEvents:     make(chan struct{}),
+		events:          newEventStream(4),
 		skipFirstReplay: true,
 	}
 	// First prompt replay must be skipped.
@@ -433,9 +438,9 @@ func TestClaudeReplayEmitsInputReadAndSkipsFirstPrompt(t *testing.T) {
 	if err := s.handleLine([]byte(`{"type":"user","isReplay":true,"message":{"content":"mid-turn note"}}`)); err != nil {
 		t.Fatalf("handleLine 2: %v", err)
 	}
-	close(s.events)
+	s.events.close()
 	var got []Event
-	for ev := range s.events {
+	for ev := range s.events.events() {
 		got = append(got, ev)
 	}
 	if len(got) != 1 || got[0].Kind != InputRead || got[0].Body != "mid-turn note" {

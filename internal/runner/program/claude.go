@@ -309,8 +309,7 @@ func (c *ClaudeCLI) Start(ctx context.Context, spec Spec) (Session, error) {
 		secrets:          claudeSecrets(spec, c.extraEnv),
 		mcpNames:         mcpNames,
 		mcpWarned:        make(map[string]bool),
-		events:           make(chan Event, 128),
-		abortEvents:      make(chan struct{}),
+		events:           newEventStream(128),
 		readDone:         make(chan struct{}),
 		maxLineBytes:     c.maxLineBytes(),
 		finishGrace:      c.finishGrace,
@@ -474,11 +473,9 @@ type claudeSession struct {
 	maxLineBytes int
 	finishGrace  time.Duration
 
-	id          atomic.Value // string
-	events      chan Event
-	abortEvents chan struct{}
-	abortOnce   sync.Once
-	readDone    chan struct{}
+	id       atomic.Value // string
+	events   *eventStream
+	readDone chan struct{}
 
 	// sendMu serializes writing user messages and closing stdin on Finish,
 	// so Send never races with EOF or loses a message queued at the end of a turn.
@@ -518,7 +515,7 @@ func (s *claudeSession) setID(id string) {
 	}
 }
 
-func (s *claudeSession) Events() <-chan Event { return s.events }
+func (s *claudeSession) Events() <-chan Event { return s.events.events() }
 
 func (s *claudeSession) Send(ctx context.Context, text string) (bool, error) {
 	if err := ctx.Err(); err != nil {
@@ -579,7 +576,7 @@ func (s *claudeSession) Finish(ctx context.Context) error {
 
 func (s *claudeSession) Stop(grace time.Duration) {
 	s.stopping.Store(true)
-	s.abortOnce.Do(func() { close(s.abortEvents) })
+	s.events.stop()
 	s.proc.Stop(grace)
 }
 
@@ -602,14 +599,14 @@ func (s *claudeSession) Wait() Result {
 
 func (s *claudeSession) readLoop() {
 	defer close(s.readDone)
-	defer close(s.events)
+	defer s.events.close()
 	err := readLines(s.proc.Stdout, s.maxLineBytes, s.handleLine)
 	if err != nil {
 		s.mu.Lock()
 		s.readErr = err
 		s.mu.Unlock()
 		if errors.Is(err, ErrLineTooLong) {
-			emitEvent(s.events, s.abortEvents, Event{
+			s.events.emit(Event{
 				Kind:   Problem,
 				Title:  "output limit exceeded",
 				Body:   err.Error(),
@@ -683,7 +680,7 @@ func (s *claudeSession) handleLine(line []byte) error {
 	switch ev.Type {
 	case "system":
 		if ev.Subtype == "compact_boundary" {
-			emitEvent(s.events, s.abortEvents, Event{
+			s.events.emit(Event{
 				Kind:  Notice,
 				Title: "Context compacted",
 				At:    now,
@@ -698,7 +695,7 @@ func (s *claudeSession) handleLine(line []byte) error {
 					s.mcpWarned[srv.Name] = true
 					s.mu.Unlock()
 					if warn {
-						emitEvent(s.events, s.abortEvents, Event{
+						s.events.emit(Event{
 							Kind:   Notice,
 							Title:  "MCP server " + sanitizeLine(srv.Name, 40) + " failed to connect",
 							At:     now,
@@ -733,7 +730,7 @@ func (s *claudeSession) handleLine(line []byte) error {
 			s.limitRejected = true
 			s.limitUntil = until
 			s.mu.Unlock()
-			emitEvent(s.events, s.abortEvents, Event{
+			s.events.emit(Event{
 				Kind:   Notice,
 				Title:  "account limit reached",
 				At:     now,
@@ -770,7 +767,7 @@ func (s *claudeSession) handleLine(line []byte) error {
 			s.lastErrUntil = s.limitUntil
 		}
 		s.mu.Unlock()
-		emitEvent(s.events, s.abortEvents, Event{
+		s.events.emit(Event{
 			Kind:   Problem,
 			Title:  "program error",
 			Body:   detail,
@@ -805,7 +802,7 @@ func (s *claudeSession) handleAssistant(ev claudeStreamLine, now time.Time) {
 		switch b.Type {
 		case "text":
 			if b.Text != "" {
-				emitEvent(s.events, s.abortEvents, Event{
+				s.events.emit(Event{
 					Kind: Text,
 					Body: redactSecrets(b.Text, s.secrets),
 					At:   now,
@@ -819,7 +816,7 @@ func (s *claudeSession) handleAssistant(ev claudeStreamLine, now time.Time) {
 				s.toolStarts[b.ID] = now
 			}
 			s.mu.Unlock()
-			emitEvent(s.events, s.abortEvents, Event{
+			s.events.emit(Event{
 				Kind:  Tool,
 				Ref:   b.ID,
 				Title: title,
@@ -843,7 +840,7 @@ func (s *claudeSession) handleReplay(raw json.RawMessage, now time.Time) {
 	if text == "" {
 		return
 	}
-	emitEvent(s.events, s.abortEvents, Event{
+	s.events.emit(Event{
 		Kind: InputRead,
 		Body: redactSecrets(text, s.secrets),
 		At:   now,
@@ -891,7 +888,7 @@ func (s *claudeSession) handleUser(raw json.RawMessage, now time.Time) {
 		s.mu.Unlock()
 		body := claudeResultText(b.Content)
 		body = truncateBytes(redactSecrets(body, s.secrets), defaultBodyBytes)
-		emitEvent(s.events, s.abortEvents, Event{
+		s.events.emit(Event{
 			Kind:   ToolResult,
 			Ref:    b.ToolUseID,
 			Title:  title,
@@ -953,7 +950,7 @@ func (s *claudeSession) handleResult(ev claudeStreamLine, now time.Time) {
 	}
 	s.mu.Unlock()
 
-	emitEvent(s.events, s.abortEvents, Event{
+	s.events.emit(Event{
 		Kind:   Turn,
 		Body:   truncateBytes(redactSecrets(msg, s.secrets), defaultBodyBytes),
 		At:     now,
