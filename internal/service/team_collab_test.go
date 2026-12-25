@@ -578,7 +578,7 @@ func TestWorksForAgentsExternalControl(t *testing.T) {
 			RunnerID: &f.runner.ID, Program: "claude code", WorksFor: worksForOwner, WorksForAgents: &[]string{named.UserID}, Enabled: true,
 		})), "session_required")
 		saved := must(e.SetAgentSetup(ctx, e.owner, top.UserID, AgentSetupInput{
-			RunnerID: &f.runner.ID, Program: "codex", WorksFor: worksForOwner, WorksForAgents: &[]string{named.UserID}, Enabled: true,
+			RunnerID: &f.runner.ID, Program: "codex", WorksFor: worksForOwner, WorksForAgents: &[]string{named.UserID}, OwnPrograms: ptr(false), Enabled: true,
 		}))(t)
 
 		namedWrite := Actor{UserID: named.UserID, Kind: "agent", KeyID: "k-named", Via: "mcp", Scopes: []string{ScopeRead, ScopeWrite}}

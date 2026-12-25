@@ -2861,6 +2861,9 @@ func (s *Service) RestoreIssue(ctx context.Context, a Actor, ref string) (Issue,
 // see agentAlive.
 func (s *Service) setAgentState(ctx context.Context, q *store.Q, a Actor, is *Issue, state string) error {
 	if deref(is.AgentState) == state {
+		if state == "" {
+			return s.cancelReassignedAssignedJobs(ctx, q, a, is)
+		}
 		return nil
 	}
 	is.AgentState = optional(state)
@@ -2868,6 +2871,11 @@ func (s *Service) setAgentState(ctx context.Context, q *store.Q, a Actor, is *Is
 		return err
 	}
 	if state == "" || state == agentNeedsApproval || state == agentStopped {
+		if state == "" {
+			if err := s.cancelReassignedAssignedJobs(ctx, q, a, is); err != nil {
+				return err
+			}
+		}
 		jobState, detail := jobCanceled, "Agent no longer holds this issue"
 		if state == agentStopped {
 			jobState, detail = jobStopped, "Stopped"
@@ -2875,6 +2883,31 @@ func (s *Service) setAgentState(ctx context.Context, q *store.Q, a Actor, is *Is
 			detail = "Waiting for approval"
 		}
 		return s.stopJobsOfIssue(ctx, q, a, is.ID, "", jobState, detail)
+	}
+	return nil
+}
+
+// cancelReassignedAssignedJobs ends queued, unhanded assigned jobs whose agent
+// no longer owns the issue assignment.
+func (s *Service) cancelReassignedAssignedJobs(ctx context.Context, q *store.Q, a Actor, is *Issue) error {
+	var jobs []AgentJob
+	if err := q.Select(ctx, &jobs, jobSelect+`WHERE j.issue_id = ? AND j.state = 'queued' AND j.handed_at IS NULL AND j.reason = 'assigned' ORDER BY j.id`, is.ID); err != nil {
+		return err
+	}
+	for _, j := range jobs {
+		same := false
+		if is.AssigneeID != nil && j.AgentID != nil {
+			var err error
+			same, err = sameAgent(ctx, q, *is.AssigneeID, *j.AgentID)
+			if err != nil {
+				return err
+			}
+		}
+		if !same {
+			if err := s.endJobRow(ctx, q, a, j, jobCanceled, "Given to somebody else", true); err != nil {
+				return err
+			}
+		}
 	}
 	return nil
 }
@@ -2929,7 +2962,11 @@ func (s *Service) assignAgent(ctx context.Context, q *store.Q, a Actor, p Projec
 	switch {
 	case u.Kind != "agent":
 		return s.setAgentState(ctx, q, a, is, "")
-	case a.UserID != deref(u.OwnerID) && (p.AgentApproval || a.Kind == "agent" && outside):
+	}
+	if err := s.cancelReassignedAssignedJobs(ctx, q, a, is); err != nil {
+		return err
+	}
+	if a.UserID != deref(u.OwnerID) && (p.AgentApproval || a.Kind == "agent" && outside) {
 		return s.askApproval(ctx, q, a, p, is)
 	}
 	if setup, owner, ok, err := hasRunnerSetup(ctx, q, u.ID, p); err != nil {

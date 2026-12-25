@@ -135,8 +135,48 @@ const knownWaitCauses = new Set([
 ]);
 
 export function jobWaitText(job: Pick<AgentJob, "wait_cause" | "detail">): string {
-  if (job.wait_cause && knownWaitCauses.has(job.wait_cause)) {
-    return t(`agents.run.wait.${job.wait_cause}` as `agents.run.wait.sandbox`);
+  if (job.wait_cause) {
+    switch (job.wait_cause) {
+      case "runner_full": {
+        const m = /^(\d+) of (\d+) jobs run on (.+)$/.exec(job.detail);
+        if (m?.[1] && m[2] && m[3]) {
+          return t("agents.run.wait.runner_full", { used: m[1], limit: m[2], runner: m[3] });
+        }
+        return job.detail;
+      }
+      case "agent_full": {
+        const m = /^(\d+) of (\d+) jobs run for this agent$/.exec(job.detail);
+        if (m?.[1] && m[2]) {
+          return t("agents.run.wait.agent_full", { used: m[1], limit: m[2] });
+        }
+        return job.detail;
+      }
+      case "project_full": {
+        const m = /^(\d+) of (\d+) issues run in this project$/.exec(job.detail);
+        if (m?.[1] && m[2]) {
+          return t("agents.run.wait.project_full", { used: m[1], limit: m[2] });
+        }
+        return job.detail;
+      }
+      case "runner_paused": {
+        const m = /^Runner (.+) is paused$/.exec(job.detail);
+        if (m?.[1]) return t("agents.run.wait.runner_paused", { runner: m[1] });
+        return job.detail;
+      }
+      case "runner_away": {
+        const m = /^Runner (.+) is away$/.exec(job.detail);
+        if (m?.[1]) return t("agents.run.wait.runner_away", { runner: m[1] });
+        return job.detail;
+      }
+      case "quiet_hours": {
+        const m = /^Quiet hours on (.+) \(until ([^)]+)\)$/.exec(job.detail);
+        if (m?.[1] && m[2]) return t("agents.run.wait.quiet_hours", { runner: m[1], until: m[2] });
+        return job.detail;
+      }
+    }
+    if (knownWaitCauses.has(job.wait_cause)) {
+      return t(`agents.run.wait.${job.wait_cause}` as `agents.run.wait.sandbox`);
+    }
   }
   return job.detail;
 }

@@ -52,6 +52,12 @@ func registerTeam(r *router) {
 	}) (service.TeamNode, error) {
 		return r.s.CreateTeamNode(ctx, a, in.ID, in.Body)
 	})
+	route(r, "POST", "/projects/{id}/team/agents", "Create and place a runner agent in one step", func(ctx context.Context, a service.Actor, in *struct {
+		IDPath
+		Body service.QuickTeamAgentInput
+	}) (service.QuickTeamAgentResult, error) {
+		return r.s.CreateQuickTeamAgent(ctx, a, in.ID, in.Body)
+	})
 	route(r, "PATCH", "/projects/{id}/team/{node_id}", "Update a team node", func(ctx context.Context, a service.Actor, in *struct {
 		ProjectNodePath
 		Body service.TeamNodePatch

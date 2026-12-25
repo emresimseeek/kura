@@ -12,6 +12,7 @@ import { ScrollArea } from "@/components/layout";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
+import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { t } from "@/i18n";
 import { formatCompact, formatGroupedInt, parseGroupedInt } from "@/lib/format";
@@ -90,6 +91,7 @@ export function AgentSettingsView({
   });
   const [worksFor, setWorksFor] = useState<"owner" | "managers" | "members">("owner");
   const [worksForAgents, setWorksForAgents] = useState<string[]>([]);
+  const [ownPrograms, setOwnPrograms] = useState(true);
   const [atOnce, setAtOnce] = useState("1");
   const [maxMinutes, setMaxMinutes] = useState("120");
   const [maxDayTokens, setMaxDayTokens] = useState(() => formatGroupedInt(15_000_000));
@@ -146,6 +148,7 @@ export function AgentSettingsView({
     setWakes(setup.wakes);
     setWorksFor(setup.works_for);
     setWorksForAgents(setup.works_for_agents ?? []);
+    setOwnPrograms(setup.own_programs ?? false);
     setAtOnce(String(setup.at_once));
     setMaxMinutes(String(setup.max_minutes));
     setMaxDayTokens(formatGroupedInt(setup.max_day_tokens));
@@ -270,6 +273,7 @@ export function AgentSettingsView({
         wakes,
         works_for: worksFor,
         works_for_agents: worksForAgents,
+        own_programs: ownPrograms,
         at_once: Math.max(1, Math.min(8, Number(atOnce) || 1)),
         max_minutes: Math.max(1, Math.min(1440, Number(maxMinutes) || 120)),
         max_job_tokens: parseGroupedInt(maxJobTokens),
@@ -590,39 +594,59 @@ export function AgentSettingsView({
                       u.owner_id === node.owner_id &&
                       u.id !== node.agent_id,
                   );
-                if (sameOwnerAgents.length === 0) return null;
                 return (
                   <FormRow label={t("agents.settings.worksForAgents")}>
-                    <div className="grid gap-2 pt-1">
-                      <p className="text-muted-foreground text-xs">
-                        {t("agents.settings.worksForAgentsHint")}
-                      </p>
-                      <div className="grid grid-cols-2 gap-x-3 gap-y-2 max-sm:grid-cols-1">
-                        {sameOwnerAgents.map((other) => (
-                          <label
-                            key={other.id}
-                            htmlFor={`${idPrefix}-wfa-${other.id}`}
-                            className="flex min-h-[26px] cursor-pointer items-start gap-2.5 text-sm leading-5"
-                          >
-                            <Checkbox
-                              id={`${idPrefix}-wfa-${other.id}`}
-                              className="mt-0.5"
-                              checked={worksForAgents.includes(other.id)}
-                              disabled={!perms.canEditSetup}
-                              onCheckedChange={(checked) =>
-                                setWorksForAgents((prev) =>
-                                  checked === true
-                                    ? prev.includes(other.id)
-                                      ? prev
-                                      : [...prev, other.id]
-                                    : prev.filter((id) => id !== other.id),
-                                )
-                              }
-                            />
-                            <span className="truncate">{other.name}</span>
-                          </label>
-                        ))}
-                      </div>
+                    <div className="grid gap-3 pt-1">
+                      <label
+                        htmlFor={`${idPrefix}-own-programs`}
+                        className="flex cursor-pointer items-center justify-between gap-3 text-sm leading-5"
+                      >
+                        <div className="grid gap-0.5">
+                          <span>{t("agents.settings.ownPrograms")}</span>
+                          <span className="text-muted-foreground text-xs">
+                            {t("agents.settings.ownProgramsHint")}
+                          </span>
+                        </div>
+                        <Switch
+                          id={`${idPrefix}-own-programs`}
+                          checked={ownPrograms}
+                          disabled={!perms.canEditSetup}
+                          onCheckedChange={setOwnPrograms}
+                        />
+                      </label>
+                      {sameOwnerAgents.length > 0 && (
+                        <>
+                          <p className="border-t pt-2.5 text-muted-foreground text-xs">
+                            {t("agents.settings.worksForAgentsHint")}
+                          </p>
+                          <div className="grid grid-cols-2 gap-x-3 gap-y-2 max-sm:grid-cols-1">
+                            {sameOwnerAgents.map((other) => (
+                              <label
+                                key={other.id}
+                                htmlFor={`${idPrefix}-wfa-${other.id}`}
+                                className="flex min-h-[26px] cursor-pointer items-start gap-2.5 text-sm leading-5"
+                              >
+                                <Checkbox
+                                  id={`${idPrefix}-wfa-${other.id}`}
+                                  className="mt-0.5"
+                                  checked={worksForAgents.includes(other.id)}
+                                  disabled={!perms.canEditSetup}
+                                  onCheckedChange={(checked) =>
+                                    setWorksForAgents((prev) =>
+                                      checked === true
+                                        ? prev.includes(other.id)
+                                          ? prev
+                                          : [...prev, other.id]
+                                        : prev.filter((id) => id !== other.id),
+                                    )
+                                  }
+                                />
+                                <span className="truncate">{other.name}</span>
+                              </label>
+                            ))}
+                          </div>
+                        </>
+                      )}
                     </div>
                   </FormRow>
                 );

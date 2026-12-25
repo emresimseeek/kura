@@ -552,7 +552,10 @@ function MonthTokensForm({ project, locked }: { project: ProjectDetail; locked: 
       disabled={locked}
       onSubmit={save}
     >
-      <div className="grid grid-cols-2 gap-4 max-sm:grid-cols-1">
+      <div
+        id="project-agents-at-once"
+        className="grid grid-cols-2 gap-4 scroll-mt-6 max-sm:grid-cols-1"
+      >
         <TextField
           type="number"
           min={1}

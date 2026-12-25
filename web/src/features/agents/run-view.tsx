@@ -64,12 +64,18 @@ import {
   StatusDot,
 } from "./status";
 import { toolIcons } from "./tool-icons";
-import { AllowPathDialog, ChooseRepoDialog, FreshRetryDialog } from "./wait-cause-actions";
+import {
+  AllowPathDialog,
+  ChooseRepoDialog,
+  FreshRetryDialog,
+  WaitCauseAction,
+} from "./wait-cause-actions";
 
 interface RunViewProps {
   workspaceId: string;
   slug: string;
   projectId: string;
+  projectKey: string;
   node: TeamNode;
   selectedJobId?: string;
   onSelectJob: (jobId: string) => void;
@@ -105,6 +111,7 @@ export function RunView({
   workspaceId,
   slug,
   projectId,
+  projectKey,
   node,
   selectedJobId,
   onSelectJob,
@@ -465,11 +472,18 @@ export function RunView({
           )}
         </div>
 
-        {activeJob.runner_away && (
-          <p className="mt-1.5 text-[var(--tag-amber)] text-[13px]">{t("agents.run.runnerAway")}</p>
-        )}
-        {!activeJob.runner_away && activeJob.wait_cause && waitText && (
-          <p className="mt-1.5 text-[var(--tag-amber)] text-[13px]">{waitText}</p>
+        {activeJob.runner_away &&
+          activeJob.wait_cause !== "runner_paused" &&
+          activeJob.wait_cause !== "runner_away" && (
+            <p className="mt-1.5 text-[var(--tag-amber)] text-[13px]">
+              {t("agents.run.runnerAway")}
+            </p>
+          )}
+        {activeJob.wait_cause && waitText && (
+          <p className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[var(--tag-amber)] text-[13px]">
+            <span>{waitText}</span>
+            <WaitCauseAction job={activeJob} slug={slug} projectKey={projectKey} />
+          </p>
         )}
 
         <fieldset
@@ -760,6 +774,12 @@ export function RunView({
                         <span className="shrink-0 text-muted-foreground">
                           {t(`agents.state.${job.state}`)}
                         </span>
+                        <WaitCauseAction
+                          job={job}
+                          slug={slug}
+                          projectKey={projectKey}
+                          className="max-sm:hidden"
+                        />
                         <span className="shrink-0 tabular-nums text-muted-foreground">
                           {formatClockTime(job.created_at, now)}
                         </span>

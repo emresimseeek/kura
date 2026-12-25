@@ -307,6 +307,7 @@ Added in `0018_runners.sql`:
 | `agent_job_inputs.outside_job` | The input comes from a confined job, so the job that starts with it is confined too. |
 | `issues.plan_person` | Boolean (default false). Set by people only; requires a person to approve plans for the issue. |
 | `agent_setups.works_for_agents`, `agent_jobs.started_by` | JSON array of same-owner agent IDs allowed to direct the agent (default `[]`), and actor ID that started the job. |
+| `agent_setups.own_programs` | Boolean (default `TRUE` for new setups; migration 0032 sets existing rows to `FALSE`). When `TRUE`, connected programs (`agent_type = 'program'`) of the same owner may give work to, message, and stop this agent under the same checks as `works_for_agents`. |
 | `agent_setups.fallback_program`, `fallback_model`, `fallback_effort`, `fallback_signed_out` | Optional second choice on the same owner's runner (`''` and `false` by default). Same program with a different model is allowed; `fallback_signed_out` applies only to a different program. |
 | `agent_jobs.model`, `effort`, `fallback_reason`, `fallback_from`, `fallback_context` | Actual requested model and effort of the job, fallback cause (`''`, `'limit'`, `'signed_out'`), previous choice label, and scrubbed trailing messages of the last session that ended at a limit (max 4 KB, never returned in JSON). |
 | `agent_proposals.fallback_program`, `fallback_model`, `fallback_effort`, `fallback_signed_out` | Fallback fields carried from a proposal into the created `agent_setups` row when accepted. |

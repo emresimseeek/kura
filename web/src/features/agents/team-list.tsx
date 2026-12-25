@@ -13,6 +13,7 @@ interface TeamListProps {
   selectedId: string | null;
   onSelect: (node: TeamNode) => void;
   canManage: boolean;
+  addControl?: React.ReactNode;
   onAdd?: () => void;
   onShowCanvas?: () => void;
   className?: string;
@@ -25,6 +26,7 @@ export function TeamList({
   selectedId,
   onSelect,
   canManage,
+  addControl,
   onAdd,
   onShowCanvas,
   className,
@@ -44,15 +46,17 @@ export function TeamList({
             <GitFork aria-hidden="true" />
           </IconButton>
         )}
-        {canManage && onAdd && (
-          <IconButton
-            label={t("agents.addAgent")}
-            onClick={onAdd}
-            className="text-muted-foreground hover:text-foreground"
-          >
-            <Plus aria-hidden="true" />
-          </IconButton>
-        )}
+        {canManage &&
+          (addControl ??
+            (onAdd ? (
+              <IconButton
+                label={t("agents.addAgent")}
+                onClick={onAdd}
+                className="text-muted-foreground hover:text-foreground"
+              >
+                <Plus aria-hidden="true" />
+              </IconButton>
+            ) : null))}
       </div>
       <ScrollArea>
         <ul className="grid min-w-0 grid-cols-1 gap-0.5 px-2.5 pt-1.5 pb-4 max-md:px-2">

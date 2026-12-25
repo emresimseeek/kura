@@ -15,6 +15,7 @@ import {
 } from "@/api/runners";
 import type { AgentJob, TeamNode } from "@/api/types";
 import { Choice } from "@/components/choice";
+import { ConfirmDialog } from "@/components/confirm-dialog";
 import { EmptyState } from "@/components/empty-state";
 import { ErrorState } from "@/components/error-state";
 import { IconButton } from "@/components/icon-button";
@@ -23,7 +24,7 @@ import { TopBar, useProject, useWorkspace } from "@/features/shell";
 import { t } from "@/i18n";
 import { formatCompact } from "@/lib/format";
 import { cn } from "@/lib/utils";
-import { AddTeamNodeDialog, RemoveTeamNodeDialog } from "../add-node-dialog";
+import { AddAgentMenu } from "../add-agent-menu";
 import { BrainView } from "../brain-view";
 import { TeamCanvas } from "../canvas";
 import { agentFieldPermissions, flattenTree } from "../logic";
@@ -58,7 +59,6 @@ export default function ProjectAgentsPageRoute() {
   const issuesQuery = useIssues(workspace.id, { project_id: project.id, limit: 200 });
   const deleteNode = useDeleteTeamNode(project.id);
 
-  const [addOpen, setAddOpen] = useState(false);
   const [removingNode, setRemovingNode] = useState<TeamNode | null>(null);
 
   const teams = teamsQuery.data ?? [];
@@ -183,11 +183,7 @@ export default function ProjectAgentsPageRoute() {
     );
   }
 
-  const ownWorkspaceAgents = members.filter(
-    (m) => m.user.kind === "agent" && !m.user.program_of && m.user.owner_id === account.id,
-  );
-
-  // Empty states: other team shows quiet message; own team shows runner, then own agent, then team.
+  // Empty states: other team shows quiet message; own team shows runner or two-click menu.
   if (nodes.length === 0) {
     if (isOtherTeam) {
       return (
@@ -199,48 +195,50 @@ export default function ProjectAgentsPageRoute() {
         </>
       );
     }
-    const needsRunner =
-      !runnersQuery.isPending && runners.length === 0 && ownWorkspaceAgents.length === 0;
-    const needsAgent = ownWorkspaceAgents.length === 0 && !needsRunner;
+    const needsRunner = !runnersQuery.isPending && runners.length === 0;
+    const renderEmptyAdd = (trigger: React.ReactElement) => (
+      <AddAgentMenu
+        workspaceSlug={workspace.slug}
+        projectKey={project.key}
+        projectId={project.id}
+        accountId={account.id}
+        runners={runners}
+        nodes={nodes}
+        members={members}
+        align="end"
+        onAdded={(node) => selectNode(node, "talk", "canvas")}
+      >
+        {trigger}
+      </AddAgentMenu>
+    );
     return (
       <>
         <TopBar
           title={t("agents.title")}
           beside={teamSelect}
           actions={
-            canEditOwnTeam && ownWorkspaceAgents.length > 0 ? (
-              <Button
-                size="sm"
-                aria-label={t("agents.addAgent")}
-                className="shrink-0 max-sm:w-8 max-sm:px-0"
-                onClick={() => setAddOpen(true)}
-              >
-                <Plus aria-hidden="true" />
-                <span className="max-sm:hidden">{t("agents.addAgent")}</span>
-              </Button>
-            ) : undefined
+            canEditOwnTeam
+              ? renderEmptyAdd(
+                  <Button
+                    size="sm"
+                    aria-label={t("agents.addAgent")}
+                    className="shrink-0 max-sm:w-8 max-sm:px-0"
+                  >
+                    <Plus aria-hidden="true" />
+                    <span className="max-sm:hidden">{t("agents.addAgent")}</span>
+                  </Button>,
+                )
+              : undefined
           }
         />
         <div className="flex flex-1 items-center justify-center p-6">
           {needsRunner ? (
             <EmptyState
               icon={Bot}
-              title={t("agents.empty.runner.title")}
+              title={t("agents.addMenu.connectRunner")}
               action={
                 <Button asChild>
                   <Link to="/settings/runners">{t("agents.empty.runner.action")}</Link>
-                </Button>
-              }
-            />
-          ) : needsAgent ? (
-            <EmptyState
-              icon={Bot}
-              title={t("agents.empty.agent.title")}
-              action={
-                <Button asChild>
-                  <Link to="/settings/w/$slug/agents" params={{ slug: workspace.slug }}>
-                    {t("agents.empty.agent.action")}
-                  </Link>
                 </Button>
               }
             />
@@ -250,23 +248,24 @@ export default function ProjectAgentsPageRoute() {
               title={t("agents.empty.team.title")}
               action={
                 canEditOwnTeam ? (
-                  <Button onClick={() => setAddOpen(true)}>{t("agents.empty.team.action")}</Button>
+                  <AddAgentMenu
+                    workspaceSlug={workspace.slug}
+                    projectKey={project.key}
+                    projectId={project.id}
+                    accountId={account.id}
+                    runners={runners}
+                    nodes={nodes}
+                    members={members}
+                    align="center"
+                    onAdded={(node) => selectNode(node, "talk", "canvas")}
+                  >
+                    <Button>{t("agents.addAgent")}</Button>
+                  </AddAgentMenu>
                 ) : undefined
               }
             />
           )}
         </div>
-        {addOpen && (
-          <AddTeamNodeDialog
-            open={addOpen}
-            onOpenChange={setAddOpen}
-            projectId={project.id}
-            accountId={account.id}
-            members={members}
-            nodes={nodes}
-            onAdded={(node) => selectNode(node, "talk", "list")}
-          />
-        )}
       </>
     );
   }
@@ -299,16 +298,27 @@ export default function ProjectAgentsPageRoute() {
                 </span>
               )}
               {canEditOwnTeam && (
-                <Button
-                  variant="outline"
-                  size="sm"
-                  aria-label={t("agents.addAgent")}
-                  className="shrink-0 max-sm:w-8 max-sm:px-0"
-                  onClick={() => setAddOpen(true)}
+                <AddAgentMenu
+                  workspaceSlug={workspace.slug}
+                  projectKey={project.key}
+                  projectId={project.id}
+                  accountId={account.id}
+                  runners={runners}
+                  nodes={nodes}
+                  members={members}
+                  align="end"
+                  onAdded={(node) => selectNode(node, "talk", "canvas")}
                 >
-                  <Plus aria-hidden="true" />
-                  <span className="max-sm:hidden">{t("agents.addAgent")}</span>
-                </Button>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    aria-label={t("agents.addAgent")}
+                    className="shrink-0 max-sm:w-8 max-sm:px-0"
+                  >
+                    <Plus aria-hidden="true" />
+                    <span className="max-sm:hidden">{t("agents.addAgent")}</span>
+                  </Button>
+                </AddAgentMenu>
               )}
             </div>
           ) : undefined
@@ -330,6 +340,28 @@ export default function ProjectAgentsPageRoute() {
                 updateSearch({ view: "list", tab: isOtherTeam ? "runs" : "talk" })
               }
               onOpenRun={(jobId) => updateSearch({ tab: "runs", job: jobId, view: "list" })}
+              renderAddBelow={(node) => (
+                <AddAgentMenu
+                  workspaceSlug={workspace.slug}
+                  projectKey={project.key}
+                  projectId={project.id}
+                  accountId={account.id}
+                  runners={runners}
+                  nodes={nodes}
+                  members={members}
+                  parentId={node.id}
+                  align="center"
+                  onAdded={(created) => selectNode(created, "talk", "canvas")}
+                >
+                  <button
+                    type="button"
+                    aria-label={t("agents.canvas.addBelow", { role: node.role })}
+                    className="grid size-7 place-items-center rounded-full border border-foreground/30 bg-background text-foreground shadow-sm transition-colors hover:border-foreground hover:bg-muted"
+                  >
+                    <Plus aria-hidden="true" className="size-3.5" />
+                  </button>
+                </AddAgentMenu>
+              )}
               canManage={canEditOwnTeam}
               canWrite={canWrite && !isOtherTeam}
               readOnly={isOtherTeam}
@@ -342,7 +374,26 @@ export default function ProjectAgentsPageRoute() {
             selectedId={selectedNode?.id ?? null}
             onSelect={(node) => selectNode(node, isOtherTeam ? "runs" : "talk", "list")}
             canManage={canEditOwnTeam}
-            onAdd={() => setAddOpen(true)}
+            addControl={
+              <AddAgentMenu
+                workspaceSlug={workspace.slug}
+                projectKey={project.key}
+                projectId={project.id}
+                accountId={account.id}
+                runners={runners}
+                nodes={nodes}
+                members={members}
+                align="end"
+                onAdded={(node) => selectNode(node, "talk", "list")}
+              >
+                <IconButton
+                  label={t("agents.addAgent")}
+                  className="text-muted-foreground hover:text-foreground"
+                >
+                  <Plus aria-hidden="true" />
+                </IconButton>
+              </AddAgentMenu>
+            }
             className="min-h-0 flex-1 border-r-0 md:hidden"
           />
         </>
@@ -354,7 +405,26 @@ export default function ProjectAgentsPageRoute() {
             selectedId={selectedNode?.id ?? null}
             onSelect={(node) => selectNode(node, tab, "list")}
             canManage={canEditOwnTeam}
-            onAdd={() => setAddOpen(true)}
+            addControl={
+              <AddAgentMenu
+                workspaceSlug={workspace.slug}
+                projectKey={project.key}
+                projectId={project.id}
+                accountId={account.id}
+                runners={runners}
+                nodes={nodes}
+                members={members}
+                align="end"
+                onAdded={(node) => selectNode(node, "talk", "list")}
+              >
+                <IconButton
+                  label={t("agents.addAgent")}
+                  className="text-muted-foreground hover:text-foreground"
+                >
+                  <Plus aria-hidden="true" />
+                </IconButton>
+              </AddAgentMenu>
+            }
             onShowCanvas={() =>
               updateSearch({ view: "canvas", tab: isOtherTeam ? "runs" : "talk" })
             }
@@ -432,6 +502,7 @@ export default function ProjectAgentsPageRoute() {
                     workspaceId={workspace.id}
                     slug={workspace.slug}
                     projectId={project.id}
+                    projectKey={project.key}
                     node={selectedNode}
                     selectedJobId={search.job}
                     onSelectJob={(jobId) => updateSearch({ job: jobId, tab: "runs", view: "list" })}
@@ -480,22 +551,15 @@ export default function ProjectAgentsPageRoute() {
         </div>
       )}
 
-      {addOpen && (
-        <AddTeamNodeDialog
-          open={addOpen}
-          onOpenChange={setAddOpen}
-          projectId={project.id}
-          accountId={account.id}
-          members={members}
-          nodes={nodes}
-          onAdded={(node) => selectNode(node, "talk", showCanvas ? "canvas" : "list")}
-        />
-      )}
-      <RemoveTeamNodeDialog
-        node={removingNode}
-        onClose={() => setRemovingNode(null)}
-        onConfirm={async (nodeId) => {
-          await deleteNode.mutateAsync(nodeId);
+      <ConfirmDialog
+        open={removingNode !== null}
+        onOpenChange={(open) => !open && setRemovingNode(null)}
+        title={t("agents.team.removeTitle", { role: removingNode?.role ?? "" })}
+        description={t("agents.team.removeDescription")}
+        confirmLabel={t("agents.team.remove")}
+        onConfirm={async () => {
+          if (!removingNode) return;
+          await deleteNode.mutateAsync(removingNode.id);
           setRemovingNode(null);
           updateSearch({ agent: undefined });
         }}

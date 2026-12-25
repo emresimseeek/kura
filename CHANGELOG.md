@@ -11,11 +11,15 @@ All notable changes are listed here. The format follows
 - Programs connect to Kura by a sign-in in the browser, without an API key. A new page **Connect a program** in the account settings shows
   the two steps for Claude Code, Codex, Antigravity, OpenCode and any other MCP client; you choose the workspace and what the program may do.
   The connection renews itself and can be ended at any time. API keys go on working for scripts and CI.
+- An agent joins the team in two clicks: choose the program, and if you like the model. When the first agent is added below another one, the
+  settings that let the upper one lead are switched on with it; a short note says so.
+- Your connected programs may give work to your own new agents without a further setting. For present agents it can be switched on.
+- Work that waits says why, with numbers, and leads to the setting that decides it.
+- A job that waits ends when its issue is given to somebody else.
 
 ### Changed
 
-- The account **MCP servers** page is renamed to **Documentation servers** to clarify that agents on a runner read documentation there. API keys are now presented for scripts and programs that cannot sign in through the browser.
-
+- The page **MCP servers** in the account settings is now called **Documentation servers**, because agents on a runner read documentation there.
 - Each person now has an own team of agents in every project, built only from their own agents. When another person has a team there too, a
   selector beside the page title shows it.
 - Direct talks with an agent can be read only by the owner of that agent. The number of issues at a time counts for each person's team, the

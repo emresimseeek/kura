@@ -15,6 +15,7 @@ import {
   AllowPathDialog,
   ChooseRepoDialog,
   FreshRetryDialog,
+  WaitCauseAction,
 } from "@/features/agents/wait-cause-actions";
 import { ReminderLine } from "@/features/planning/remind";
 import { useWorkspace } from "@/features/shell";
@@ -238,19 +239,29 @@ function AgentNotice({
         text={
           <>
             <p>{text()}</p>
-            {waitText && <p className="text-muted-foreground wrap-anywhere">{waitText}</p>}
+            {waitText && (
+              <p className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-muted-foreground wrap-anywhere">
+                <span>{waitText}</span>
+                {job && <WaitCauseAction job={job} slug={slug} projectKey={project.key} />}
+              </p>
+            )}
             {issue.default_red_checks && (
               <p className="text-muted-foreground text-xs wrap-anywhere">
                 {t("agents.run.defaultBranchRed", { checks: issue.default_red_checks })}
               </p>
             )}
-            {job?.runner_away && (job.state === "running" || job.state === "queued") && (
-              <p className="text-[var(--tag-amber)]">
-                {t(
-                  job.state === "queued" ? "agents.run.runnerAwayQueued" : "agents.run.runnerAway",
-                )}
-              </p>
-            )}
+            {job?.runner_away &&
+              job.wait_cause !== "runner_paused" &&
+              job.wait_cause !== "runner_away" &&
+              (job.state === "running" || job.state === "queued") && (
+                <p className="text-[var(--tag-amber)]">
+                  {t(
+                    job.state === "queued"
+                      ? "agents.run.runnerAwayQueued"
+                      : "agents.run.runnerAway",
+                  )}
+                </p>
+              )}
             {run?.line && run.line_at !== null && (state === "working" || state === "quiet") && (
               // The words of a program, so they stand as a quotation with their time.
               <p className="text-muted-foreground wrap-anywhere">

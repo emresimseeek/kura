@@ -7,8 +7,10 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/emresimseeek/kura/internal/recurrence"
 	"github.com/emresimseeek/kura/internal/store"
@@ -588,6 +590,9 @@ func (s *Service) TeamNodes(ctx context.Context, a Actor, projectID, of string) 
 			ORDER BY CASE j.state WHEN 'running' THEN 0 WHEN 'waiting' THEN 1 ELSE 2 END, j.id DESC`, projectID); err != nil {
 			return nil, err
 		}
+		if err := fillJobs(ctx, q, openJobs, nowMs); err != nil {
+			return nil, err
+		}
 		activeByAgent := make(map[string]*AgentJob, len(out))
 		for i := range openJobs {
 			aid := deref(openJobs[i].AgentID)
@@ -598,7 +603,6 @@ func (s *Service) TeamNodes(ctx context.Context, a Actor, projectID, of string) 
 			if openJobs[i].IssueID == nil && ownerByAgent[aid] != a.UserID {
 				continue
 			}
-			openJobs[i].fill(nowMs)
 			jobCopy := openJobs[i]
 			activeByAgent[aid] = &jobCopy
 		}
@@ -1431,7 +1435,9 @@ func latestTalkJob(ctx context.Context, q *store.Q, talkID string, now int64) (*
 	if len(jobs) == 0 {
 		return nil, nil
 	}
-	jobs[0].fill(now)
+	if err := fillJobs(ctx, q, jobs, now); err != nil {
+		return nil, err
+	}
 	return &jobs[0], nil
 }
 
@@ -1515,8 +1521,8 @@ func (s *Service) TalkJobs(ctx context.Context, a Actor, projectID, agentID stri
 	if err := q.Select(ctx, &out, jobSelect+`WHERE j.talk_id = ? ORDER BY j.id DESC LIMIT 50`, t.ID); err != nil {
 		return nil, err
 	}
-	for i := range out {
-		out[i].fill(now)
+	if err := fillJobs(ctx, q, out, now); err != nil {
+		return nil, err
 	}
 	return out, nil
 }
@@ -1868,8 +1874,11 @@ func (s *Service) PostTalkMessage(ctx context.Context, a Actor, projectID, agent
 		if !isWaitDetailText(target.Detail) {
 			s.wakeRunners(q, deref(target.RunnerID))
 		}
-		target.fill(now)
-		out = target
+		single := []AgentJob{target}
+		if err := fillJobs(ctx, q, single, now); err != nil {
+			return err
+		}
+		out = single[0]
 		return nil
 	})
 	return out, err
@@ -1970,6 +1979,467 @@ type AcceptedProposal struct {
 	Agent    Member        `json:"agent"`
 	Setup    AgentSetup    `json:"setup"`
 	Node     TeamNode      `json:"node"`
+}
+
+// QuickTeamAgentInput describes a runner agent created and placed in the project team in one step.
+type QuickTeamAgentInput struct {
+	Program  string  `json:"program" enum:"claude code,codex,antigravity,opencode"`
+	Model    *string `json:"model,omitempty"`
+	Effort   *string `json:"effort,omitempty"`
+	Name     *string `json:"name,omitempty"`
+	RunnerID *string `json:"runner_id,omitempty"`
+	ParentID *string `json:"parent_id,omitempty"`
+}
+
+// QuickTeamAgentResult is returned by CreateQuickTeamAgent.
+type QuickTeamAgentResult struct {
+	Agent          Member     `json:"agent"`
+	Setup          AgentSetup `json:"setup"`
+	Node           TeamNode   `json:"node"`
+	ProjectChanged []string   `json:"project_changed"`
+	NeedsManager   []string   `json:"needs_manager,omitempty"`
+}
+
+type runnerTeamAgentSpec struct {
+	Project         Project
+	RunnerID        string
+	AgentName       string
+	Role            string
+	Program         string
+	Model           string
+	Effort          string
+	FallbackProgram string
+	FallbackModel   string
+	FallbackEffort  string
+	FallbackSignOut bool
+	Instructions    string
+	WorksFor        string
+	AtOnce          int64
+	MaxMinutes      int64
+	MaxJobTokens    int64
+	MaxDayTokens    int64
+	Enabled         bool
+	ParentID        *string
+	ExplicitParent  bool
+	Now             int64
+}
+
+func uniqueAgentName(base string, taken []string) string {
+	used := make(map[string]bool, len(taken))
+	for _, name := range taken {
+		used[strings.ToLower(strings.TrimSpace(name))] = true
+	}
+	if !used[strings.ToLower(base)] {
+		return base
+	}
+	for n := 2; ; n++ {
+		suffix := fmt.Sprintf(" %d", n)
+		trimmed := strings.TrimSpace(cutRunes(base, 80-utf8.RuneCountInString(suffix)))
+		candidate := trimmed + suffix
+		if !used[strings.ToLower(candidate)] {
+			return candidate
+		}
+	}
+}
+
+func programSignedInOnRunner(r Runner, program string) bool {
+	p, ok := r.Programs[program]
+	return ok && p.Version != "" && p.SignedIn && !p.SignedOut
+}
+
+func defaultRunnerModel(r Runner, program string) string {
+	p, ok := r.Programs[program]
+	if !ok {
+		return ""
+	}
+	for _, m := range p.Models {
+		if m.Default && m.ID != "" {
+			return m.ID
+		}
+	}
+	return ""
+}
+
+func (s *Service) createRunnerTeamAgent(ctx context.Context, q *store.Q, a Actor, spec runnerTeamAgentSpec) (Member, AgentSetup, TeamNode, error) {
+	agentID := store.NewID()
+	if err := q.Insert(ctx, "users", "id, kind, agent_type, owner_id, program, name, created_at, updated_at",
+		agentID, "agent", agentRunner, a.UserID, spec.Program, spec.AgentName, spec.Now, spec.Now); err != nil {
+		return Member{}, AgentSetup{}, TeamNode{}, err
+	}
+	if err := q.Insert(ctx, "workspace_members", "workspace_id, user_id, role, joined_at",
+		spec.Project.WorkspaceID, agentID, "member", spec.Now); err != nil {
+		return Member{}, AgentSetup{}, TeamNode{}, err
+	}
+	if spec.Project.Visibility == "private" {
+		if err := q.Insert(ctx, "project_members", "project_id, user_id, role", spec.Project.ID, agentID, "member"); err != nil {
+			return Member{}, AgentSetup{}, TeamNode{}, err
+		}
+	}
+	wakes := defaultWakes()
+	if err := q.Insert(ctx, "agent_setups",
+		"agent_id, runner_id, program, model, effort, fallback_program, fallback_model, fallback_effort, fallback_signed_out, instructions, wakes, works_for, own_programs, at_once, max_minutes, max_job_tokens, max_day_tokens, git_name, git_email, enabled",
+		agentID, spec.RunnerID, spec.Program, spec.Model, spec.Effort, spec.FallbackProgram, spec.FallbackModel, spec.FallbackEffort, spec.FallbackSignOut, spec.Instructions, toJSON(wakes), spec.WorksFor, true, spec.AtOnce, spec.MaxMinutes, spec.MaxJobTokens, spec.MaxDayTokens, "", "", spec.Enabled); err != nil {
+		return Member{}, AgentSetup{}, TeamNode{}, err
+	}
+	var parentID *string
+	var pos int64
+	if spec.ExplicitParent && spec.ParentID != nil {
+		parentID = spec.ParentID
+		if err := checkNoTeamCycle(ctx, q, spec.Project.ID, a.UserID, "", parentID); err != nil {
+			return Member{}, AgentSetup{}, TeamNode{}, err
+		}
+	} else {
+		var rootID string
+		err := q.Get(ctx, &rootID, `SELECT id FROM team_nodes WHERE project_id = ? AND team_of = ? AND parent_id IS NULL`, spec.Project.ID, a.UserID)
+		if err == nil {
+			parentID = &rootID
+		} else if !store.NotFound(err) {
+			return Member{}, AgentSetup{}, TeamNode{}, err
+		}
+	}
+	if parentID != nil {
+		var maxPos *int64
+		if err := q.Get(ctx, &maxPos, `SELECT MAX(position) FROM team_nodes WHERE project_id = ? AND team_of = ? AND parent_id = ?`, spec.Project.ID, a.UserID, *parentID); err != nil {
+			return Member{}, AgentSetup{}, TeamNode{}, err
+		}
+		if maxPos != nil {
+			pos = *maxPos + 1
+		}
+	}
+	nodeID := store.NewID()
+	if err := q.Insert(ctx, "team_nodes",
+		"id, project_id, team_of, role, agent_id, parent_id, position, added_by, created_at, updated_at",
+		nodeID, spec.Project.ID, a.UserID, spec.Role, agentID, parentID, pos, a.UserID, spec.Now, spec.Now); err != nil {
+		return Member{}, AgentSetup{}, TeamNode{}, err
+	}
+	member, err := loadMember(ctx, q, spec.Project.WorkspaceID, agentID)
+	if err != nil {
+		return Member{}, AgentSetup{}, TeamNode{}, err
+	}
+	setup := AgentSetup{
+		AgentID: agentID, RunnerID: &spec.RunnerID, Program: spec.Program, Model: spec.Model, Effort: spec.Effort,
+		FallbackProgram: spec.FallbackProgram, FallbackModel: spec.FallbackModel, FallbackEffort: spec.FallbackEffort, FallbackSignedOut: spec.FallbackSignOut,
+		Instructions: spec.Instructions, Wakes: wakes, WorksFor: spec.WorksFor, WorksForAgents: []string{}, OwnPrograms: true, AtOnce: spec.AtOnce, MaxMinutes: spec.MaxMinutes,
+		MaxJobTokens: spec.MaxJobTokens, MaxDayTokens: spec.MaxDayTokens, Enabled: spec.Enabled,
+	}
+	node, err := loadTeamNode(ctx, q, nodeID)
+	if err != nil {
+		return Member{}, AgentSetup{}, TeamNode{}, err
+	}
+	return member, setup, node, nil
+}
+
+// applyTeamProjectDefaults switches on project agent settings that still have their first value
+// and were never changed in project.updated events. Non-managers receive needs_manager instead.
+func (s *Service) applyTeamProjectDefaults(ctx context.Context, q *store.Q, a Actor, acc projectAccess, isFirstAgent, isFirstBelow bool, rootAgentID string) ([]string, []string, error) {
+	projectChanged := []string{}
+	var needsManager []string
+	if !isFirstAgent && !isFirstBelow {
+		return projectChanged, needsManager, nil
+	}
+	var changedFields []string
+	if err := q.Select(ctx, &changedFields, `SELECT DISTINCT field FROM events
+		WHERE project_id = ? AND kind = 'project.updated'
+			AND field IN ('agents_run', 'agents_plans', 'agents_side', 'agents_reviewer_id')`, acc.Project.ID); err != nil {
+		return nil, nil, err
+	}
+	everChanged := make(map[string]bool, len(changedFields))
+	for _, f := range changedFields {
+		everChanged[f] = true
+	}
+	p := acc.Project
+	before := p
+	var revChanged bool
+	if !p.AgentsRun && !everChanged["agents_run"] {
+		if acc.Level >= canManage {
+			p.AgentsRun = true
+			projectChanged = append(projectChanged, "agents_run")
+		} else {
+			needsManager = append(needsManager, "agents_run")
+		}
+	}
+	if isFirstBelow {
+		if p.AgentsPlans == answerPeople && !everChanged["agents_plans"] {
+			if acc.Level >= canManage {
+				p.AgentsPlans = answerAbove
+				projectChanged = append(projectChanged, "agents_plans")
+			} else {
+				needsManager = append(needsManager, "agents_plans")
+			}
+		}
+		if !p.AgentsSide && !everChanged["agents_side"] {
+			if acc.Level >= canManage {
+				p.AgentsSide = true
+				projectChanged = append(projectChanged, "agents_side")
+			} else {
+				needsManager = append(needsManager, "agents_side")
+			}
+		}
+		if p.AgentsReviewerID == nil && !everChanged["agents_reviewer_id"] && rootAgentID != "" {
+			if acc.Level >= canManage {
+				revID, setBy, err := s.validateReviewer(ctx, q, a, p.ID, rootAgentID, acc.Level)
+				if err == nil {
+					p.AgentsReviewerID, p.AgentsReviewerSetBy = revID, setBy
+					revChanged = true
+					projectChanged = append(projectChanged, "agents_reviewer_id")
+				}
+			} else {
+				needsManager = append(needsManager, "agents_reviewer_id")
+			}
+		}
+	}
+	if len(projectChanged) == 0 {
+		return projectChanged, needsManager, nil
+	}
+	e := projectEvent(p, "project.updated")
+	var events changes
+	events.add(e, "agents_run", strconv.FormatBool(before.AgentsRun), strconv.FormatBool(p.AgentsRun))
+	events.add(e, "agents_plans", before.AgentsPlans, p.AgentsPlans)
+	events.add(e, "agents_side", strconv.FormatBool(before.AgentsSide), strconv.FormatBool(p.AgentsSide))
+	if revChanged {
+		events.add(e, "agents_reviewer_id", deref(before.AgentsReviewerID), deref(p.AgentsReviewerID))
+	}
+	now := s.clock().UnixMilli()
+	if err := q.Exec(ctx, `UPDATE projects SET agents_run = ?, agents_plans = ?, agents_side = ?, agents_reviewer_id = ?, agents_reviewer_set_by = ?, updated_at = ? WHERE id = ?`,
+		p.AgentsRun, p.AgentsPlans, p.AgentsSide, p.AgentsReviewerID, p.AgentsReviewerSetBy, now, p.ID); err != nil {
+		return nil, nil, err
+	}
+	if err := s.record(ctx, q, a, events...); err != nil {
+		return nil, nil, err
+	}
+	return projectChanged, needsManager, nil
+}
+
+// CreateQuickTeamAgent creates an enabled runner agent and places it in the caller's project team
+// in a single transaction, using sensible defaults for runner, model, effort, name and role.
+func (s *Service) CreateQuickTeamAgent(ctx context.Context, a Actor, projectID string, in QuickTeamAgentInput) (QuickTeamAgentResult, error) {
+	var out QuickTeamAgentResult
+	if err := a.Person(); err != nil {
+		return out, err
+	}
+	program := strings.ToLower(strings.TrimSpace(in.Program))
+	if !slices.Contains(runnerPrograms, program) {
+		return out, invalid("Program must be one of claude code, codex, antigravity or opencode")
+	}
+	if in.Model != nil {
+		m, err := line("Model", *in.Model, 0, 120)
+		if err != nil {
+			return out, err
+		}
+		in.Model = &m
+	}
+	if in.Effort != nil {
+		ef, err := line("Effort", *in.Effort, 0, 40)
+		if err != nil {
+			return out, err
+		}
+		in.Effort = &ef
+	}
+	var explicitName string
+	if in.Name != nil && strings.TrimSpace(*in.Name) != "" {
+		var err error
+		explicitName, err = line("Name", *in.Name, 1, 80)
+		if err != nil {
+			return out, err
+		}
+	}
+	explicitParent := optional(strings.TrimSpace(deref(in.ParentID)))
+	err := s.DB.Tx(ctx, func(q *store.Q) error {
+		acc, err := s.project(ctx, q, a, projectID, canWrite)
+		if err != nil {
+			return err
+		}
+		if err := lockWork(ctx, q, acc.Project.WorkspaceID, projectID); err != nil {
+			return err
+		}
+		if acc.Project.ArchivedAt != nil {
+			return fail(http.StatusConflict, "archived", "The project is archived")
+		}
+		now := s.clock().UnixMilli()
+		var runners []Runner
+		if err := q.Select(ctx, &runners, `SELECT r.id, r.user_id, r.name, r.version, r.restart_due, r.restart_version, r.platform, r.programs, r.max_jobs, r.build_places, r.build_ready, r.browser_ready, r.paused_at,
+			r.quiet_hours, r.disk_used_bytes, r.disk_runner_bytes, r.disk_build_bytes, r.disk_free_bytes, r.disk_total_bytes, r.disk_low,
+			r.disk_limit_gb, r.worktree_days, r.build_disk_limit_gb, r.build_copy_hours, r.min_free_gb, r.clean_request_id, r.clean_requested_at, r.clean_sent_seq,
+			r.unpushed_worktrees, r.memory_bytes, r.missing_notified_at, r.in_container, r.created_at, r.last_seen_at,
+			r.instance, r.old_instances, r.poll_seq, u.time_zone AS owner_time_zone, 0 AS running_jobs
+			FROM runners r JOIN users u ON u.id = r.user_id WHERE r.user_id = ?`, a.UserID); err != nil {
+			return err
+		}
+		for i := range runners {
+			runners[i].fill(now)
+		}
+		if err := fillRunnerProgramStates(ctx, q, runners, now); err != nil {
+			return err
+		}
+		var chosenRunner Runner
+		if in.RunnerID != nil && strings.TrimSpace(*in.RunnerID) != "" {
+			wantID := strings.TrimSpace(*in.RunnerID)
+			found := false
+			for _, r := range runners {
+				if r.ID == wantID {
+					chosenRunner = r
+					found = true
+					break
+				}
+			}
+			if !found {
+				return errNotFound
+			}
+		} else {
+			if len(runners) == 0 {
+				return fail(http.StatusConflict, "no_runner", "Connect a computer first")
+			}
+			lastSeen := func(v *int64) int64 {
+				if v == nil {
+					return 0
+				}
+				return *v
+			}
+			slices.SortFunc(runners, func(x, y Runner) int {
+				xReady := x.Online && programSignedInOnRunner(x, program)
+				yReady := y.Online && programSignedInOnRunner(y, program)
+				if xReady != yReady {
+					if xReady {
+						return -1
+					}
+					return 1
+				}
+				if (x.PausedAt == nil) != (y.PausedAt == nil) {
+					if x.PausedAt == nil {
+						return -1
+					}
+					return 1
+				}
+				if c := cmp.Compare(lastSeen(y.LastSeenAt), lastSeen(x.LastSeenAt)); c != 0 {
+					return c
+				}
+				return cmp.Compare(x.ID, y.ID)
+			})
+			chosenRunner = runners[0]
+		}
+
+		var model, effort string
+		{
+			var last struct {
+				Model  string `db:"model"`
+				Effort string `db:"effort"`
+			}
+			err := q.Get(ctx, &last, `SELECT s.model, s.effort FROM agent_setups s
+				JOIN users u ON u.id = s.agent_id
+				WHERE u.owner_id = ? AND u.kind = 'agent' AND u.program_of IS NULL AND s.program = ?
+				ORDER BY u.updated_at DESC, u.created_at DESC, u.id DESC LIMIT 1`, a.UserID, program)
+			known := err == nil
+			if err != nil && !store.NotFound(err) {
+				return err
+			}
+			switch {
+			case in.Model != nil:
+				model = *in.Model
+			case known:
+				model = last.Model
+			default:
+				model = defaultRunnerModel(chosenRunner, program)
+			}
+			// An effort belongs to a model.
+			if known && model == last.Model {
+				effort = last.Effort
+			}
+		}
+		if in.Effort != nil {
+			effort = *in.Effort
+		}
+
+		baseName := explicitName
+		if baseName == "" {
+			baseName = knownProgramLabel(program)
+		}
+		var taken []string
+		if err := q.Select(ctx, &taken, `SELECT u.name FROM users u
+			JOIN workspace_members wm ON wm.user_id = u.id
+			WHERE wm.workspace_id = ? AND u.kind = 'agent' AND u.program_of IS NULL AND u.owner_id = ?`,
+			acc.Project.WorkspaceID, a.UserID); err != nil {
+			return err
+		}
+		agentName := uniqueAgentName(baseName, taken)
+
+		var existing []struct {
+			ID       string  `db:"id"`
+			AgentID  string  `db:"agent_id"`
+			ParentID *string `db:"parent_id"`
+		}
+		if err := q.Select(ctx, &existing, `SELECT id, agent_id, parent_id FROM team_nodes WHERE project_id = ? AND team_of = ?`, projectID, a.UserID); err != nil {
+			return err
+		}
+		var hadRoot, hadChild bool
+		var rootNodeID, rootAgentID string
+		for _, n := range existing {
+			if n.ParentID == nil {
+				hadRoot = true
+				rootNodeID = n.ID
+				rootAgentID = n.AgentID
+			} else {
+				hadChild = true
+			}
+		}
+		var parentID *string
+		hasExplicitParent := explicitParent != nil
+		if hasExplicitParent {
+			parentID = explicitParent
+			if err := checkNoTeamCycle(ctx, q, projectID, a.UserID, "", parentID); err != nil {
+				return err
+			}
+		} else if hadRoot {
+			parentID = &rootNodeID
+		}
+		role := "Coder"
+		if parentID == nil {
+			role = "Team lead"
+		}
+
+		member, setup, node, err := s.createRunnerTeamAgent(ctx, q, a, runnerTeamAgentSpec{
+			Project:        acc.Project,
+			RunnerID:       chosenRunner.ID,
+			AgentName:      agentName,
+			Role:           role,
+			Program:        program,
+			Model:          model,
+			Effort:         effort,
+			WorksFor:       worksForOwner,
+			AtOnce:         defaultAtOnce,
+			MaxMinutes:     defaultMaxMinutes,
+			MaxJobTokens:   defaultMaxJobTokens,
+			MaxDayTokens:   defaultMaxDayTokens,
+			Enabled:        true,
+			ParentID:       parentID,
+			ExplicitParent: hasExplicitParent,
+			Now:            now,
+		})
+		if err != nil {
+			return err
+		}
+		isFirstAgent := !hadRoot && !hadChild && parentID == nil
+		isFirstBelow := hadRoot && !hadChild && parentID != nil
+		projectChanged, needsManager, err := s.applyTeamProjectDefaults(ctx, q, a, acc, isFirstAgent, isFirstBelow, rootAgentID)
+		if err != nil {
+			return err
+		}
+		out = QuickTeamAgentResult{
+			Agent:          member,
+			Setup:          setup,
+			Node:           node,
+			ProjectChanged: projectChanged,
+			NeedsManager:   needsManager,
+		}
+		return s.audit(ctx, q, a, "team.node_created", "project", projectID, map[string]any{
+			"node_id":         node.ID,
+			"agent_id":        member.User.ID,
+			"role":            role,
+			"program":         program,
+			"runner_id":       chosenRunner.ID,
+			"project_changed": projectChanged,
+		})
+	})
+	return out, err
 }
 
 const proposalSelect = `SELECT pr.id, pr.project_id, pr.proposed_by, pr.role, pr.program, pr.model, pr.effort, pr.fallback_program, pr.fallback_model, pr.fallback_effort, pr.fallback_signed_out, pr.instructions, pr.reason,
@@ -2199,21 +2669,6 @@ func (s *Service) AcceptAgentProposal(ctx context.Context, a Actor, projectID, p
 		if err != nil {
 			return err
 		}
-		now := s.clock().UnixMilli()
-		agentID := store.NewID()
-		if err := q.Insert(ctx, "users", "id, kind, agent_type, owner_id, program, name, created_at, updated_at",
-			agentID, "agent", agentRunner, a.UserID, prop.Program, agentName, now, now); err != nil {
-			return err
-		}
-		if err := q.Insert(ctx, "workspace_members", "workspace_id, user_id, role, joined_at",
-			acc.Project.WorkspaceID, agentID, "member", now); err != nil {
-			return err
-		}
-		if acc.Project.Visibility == "private" {
-			if err := q.Insert(ctx, "project_members", "project_id, user_id, role", projectID, agentID, "member"); err != nil {
-				return err
-			}
-		}
 		rawFBProg, rawFBModel, rawFBEffort, rawFBSignedOut := prop.FallbackProgram, prop.FallbackModel, prop.FallbackEffort, prop.FallbackSignedOut
 		if in.FallbackProgram != nil {
 			rawFBProg = *in.FallbackProgram
@@ -2231,50 +2686,33 @@ func (s *Service) AcceptAgentProposal(ctx context.Context, a Actor, projectID, p
 		if err != nil {
 			return err
 		}
-		wakes := defaultWakes()
-		if err := q.Insert(ctx, "agent_setups",
-			"agent_id, runner_id, program, model, effort, fallback_program, fallback_model, fallback_effort, fallback_signed_out, instructions, wakes, works_for, at_once, max_minutes, max_job_tokens, max_day_tokens, git_name, git_email, enabled",
-			agentID, runnerID, prop.Program, prop.Model, prop.Effort, fbProg, fbModel, fbEffort, fbSignedOut, prop.Instructions, toJSON(wakes), worksFor, atOnce, maxMinutes, maxJobTokens, maxDayTokens, "", "", enabled); err != nil {
-			return err
-		}
-		var rootID string
-		err = q.Get(ctx, &rootID, `SELECT id FROM team_nodes WHERE project_id = ? AND team_of = ? AND parent_id IS NULL`, projectID, a.UserID)
-		var parentID *string
-		var pos int64
-		if err == nil {
-			parentID = &rootID
-			var maxPos *int64
-			if err := q.Get(ctx, &maxPos, `SELECT MAX(position) FROM team_nodes WHERE project_id = ? AND team_of = ? AND parent_id = ?`, projectID, a.UserID, rootID); err != nil {
-				return err
-			}
-			if maxPos != nil {
-				pos = *maxPos + 1
-			}
-		} else if !store.NotFound(err) {
-			return err
-		}
-		nodeID := store.NewID()
-		if err := q.Insert(ctx, "team_nodes",
-			"id, project_id, team_of, role, agent_id, parent_id, position, added_by, created_at, updated_at",
-			nodeID, projectID, a.UserID, prop.Role, agentID, parentID, pos, a.UserID, now, now); err != nil {
+		now := s.clock().UnixMilli()
+		member, setup, node, err := s.createRunnerTeamAgent(ctx, q, a, runnerTeamAgentSpec{
+			Project:         acc.Project,
+			RunnerID:        runnerID,
+			AgentName:       agentName,
+			Role:            prop.Role,
+			Program:         prop.Program,
+			Model:           prop.Model,
+			Effort:          prop.Effort,
+			FallbackProgram: fbProg,
+			FallbackModel:   fbModel,
+			FallbackEffort:  fbEffort,
+			FallbackSignOut: fbSignedOut,
+			Instructions:    prop.Instructions,
+			WorksFor:        worksFor,
+			AtOnce:          atOnce,
+			MaxMinutes:      maxMinutes,
+			MaxJobTokens:    maxJobTokens,
+			MaxDayTokens:    maxDayTokens,
+			Enabled:         enabled,
+			Now:             now,
+		})
+		if err != nil {
 			return err
 		}
 		if err := q.Exec(ctx, `UPDATE agent_proposals SET state = 'accepted', decided_by = ?, decided_at = ?, node_id = ?, agent_id = ? WHERE id = ?`,
-			a.UserID, now, nodeID, agentID, proposalID); err != nil {
-			return err
-		}
-		member, err := loadMember(ctx, q, acc.Project.WorkspaceID, agentID)
-		if err != nil {
-			return err
-		}
-		setup := AgentSetup{
-			AgentID: agentID, RunnerID: &runnerID, Program: prop.Program, Model: prop.Model, Effort: prop.Effort,
-			FallbackProgram: fbProg, FallbackModel: fbModel, FallbackEffort: fbEffort, FallbackSignedOut: fbSignedOut,
-			Instructions: prop.Instructions, Wakes: wakes, WorksFor: worksFor, AtOnce: atOnce, MaxMinutes: maxMinutes,
-			MaxJobTokens: maxJobTokens, MaxDayTokens: maxDayTokens, Enabled: enabled,
-		}
-		node, err := loadTeamNode(ctx, q, nodeID)
-		if err != nil {
+			a.UserID, now, node.ID, member.User.ID, proposalID); err != nil {
 			return err
 		}
 		prop, err = loadProposal(ctx, q, proposalID)
@@ -2282,7 +2720,7 @@ func (s *Service) AcceptAgentProposal(ctx context.Context, a Actor, projectID, p
 			return err
 		}
 		out = AcceptedProposal{Proposal: prop, Agent: member, Setup: setup, Node: node}
-		return s.audit(ctx, q, a, "agent_proposal.accepted", "project", projectID, map[string]any{"proposal_id": proposalID, "agent_id": agentID, "node_id": nodeID})
+		return s.audit(ctx, q, a, "agent_proposal.accepted", "project", projectID, map[string]any{"proposal_id": proposalID, "agent_id": member.User.ID, "node_id": node.ID})
 	})
 	return out, err
 }
