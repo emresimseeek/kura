@@ -31,6 +31,13 @@ export const git: Translation<typeof english> = {
   approveOnGitHub: "GitHub'da incele",
   chooseRepos: "Repository seç",
   openApp: "App'i GitHub'da aç",
+  "logo.add": "Kura logosunu ekle",
+  "logo.hint":
+    "GitHub hiçbir programın logoyu ayarlamasına izin vermez. İndirip Display information altında yükle.",
+  "logo.download": "Kura logosunu indir (PNG)",
+  "logo.settings": "GitHub'daki app ayarları",
+  "logo.personalSettings": "Kişisel hesap app ayarları",
+  "logo.organizationSettings": "Organizasyon app ayarları",
   disconnect: "Bağlantıyı kes",
   disconnectAccount: "{name} bağlantısını kes",
   disconnectHint:

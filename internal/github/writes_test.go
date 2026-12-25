@@ -14,14 +14,25 @@ import (
 )
 
 func TestManifestAndReadOnlyTokens(t *testing.T) {
+	if github.ProjectURL != "https://github.com/emresimseeek/kura" {
+		t.Fatalf("ProjectURL = %q", github.ProjectURL)
+	}
 	raw := github.Manifest(github.ManifestInput{
-		Name: "Kura Write", URL: "https://kura.example.com", EventsURL: "https://kura.example.com/events",
+		Name: "Kura Write", URL: github.ProjectURL, EventsURL: "https://kura.example.com/events",
 	})
 	var m struct {
+		URL         string            `json:"url"`
+		Description string            `json:"description"`
 		Permissions map[string]string `json:"default_permissions"`
 	}
 	if err := json.Unmarshal([]byte(raw), &m); err != nil {
 		t.Fatal(err)
+	}
+	if m.URL != github.ProjectURL {
+		t.Errorf("manifest url = %q, want %q", m.URL, github.ProjectURL)
+	}
+	if strings.TrimSpace(m.Description) == "" {
+		t.Error("manifest description is empty")
 	}
 	for k, want := range map[string]string{
 		"metadata":      "read",
