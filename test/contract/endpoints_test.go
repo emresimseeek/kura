@@ -28,6 +28,9 @@ type endpoint struct {
 	// cannot, because success needs steps before it or changes the caller.
 	// The matrix then only runs the callers that must be refused.
 	flow string
+	// root: outside /api/v1, at an address that a standard of the web sets. The
+	// document of OpenAPI holds only what is below /api/v1.
+	root bool
 }
 
 func (e endpoint) key() string { return e.method + " " + e.path }
@@ -110,8 +113,8 @@ var endpoints = []endpoint{
 	{method: "GET", path: "/workspaces/{id}/report", area: workspace, answer: "Report"},
 	{method: "POST", path: "/workspaces/{id}/visit", area: workspace, session: true},
 	{method: "GET", path: "/workspaces/{id}/members", area: workspace, answer: "Member[]"},
-	{method: "GET", path: "/workspaces/{id}/agents", area: workspace, answer: file},
-	{method: "GET", path: "/workspaces/{id}/connections", area: workspace, answer: file, session: true},
+	{method: "GET", path: "/workspaces/{id}/agents", area: workspace, answer: "WorkspaceAgent[]"},
+	{method: "GET", path: "/workspaces/{id}/connections", area: workspace, answer: "Connection[]", session: true},
 	{method: "PATCH", path: "/workspaces/{id}/members/{user_id}", area: workspace, level: manage, answer: "Member"},
 	{method: "DELETE", path: "/workspaces/{id}/members/{user_id}", area: workspace, level: manage},
 	// The name belongs to an agent of the administrator.
@@ -507,13 +510,13 @@ var endpoints = []endpoint{
 	{method: "POST", path: "/errors/{token}", area: open, answer: "ErrorIngestResult", flow: "TestRunnersAndBrain"},
 
 	// MCP OAuth (outside /api/v1)
-	{method: "GET", path: "/.well-known/oauth-protected-resource", area: open, answer: file, flow: "TestOAuthConnect"},
-	{method: "GET", path: "/.well-known/oauth-protected-resource/mcp", area: open, answer: file, flow: "TestOAuthConnect"},
-	{method: "GET", path: "/.well-known/oauth-authorization-server", area: open, answer: file, flow: "TestOAuthConnect"},
-	{method: "POST", path: "/oauth/register", area: open, answer: file, flow: "TestOAuthConnect"},
-	{method: "GET", path: "/oauth/authorize", area: open, answer: file, flow: "TestOAuthConnect"},
-	{method: "POST", path: "/oauth/token", area: open, answer: file, flow: "TestOAuthConnect"},
-	{method: "POST", path: "/oauth/revoke", area: open, answer: file, flow: "TestOAuthConnect"},
+	{method: "GET", path: "/.well-known/oauth-protected-resource", area: open, answer: file, flow: "TestOAuthConnect", root: true},
+	{method: "GET", path: "/.well-known/oauth-protected-resource/mcp", area: open, answer: file, flow: "TestOAuthConnect", root: true},
+	{method: "GET", path: "/.well-known/oauth-authorization-server", area: open, answer: file, flow: "TestOAuthConnect", root: true},
+	{method: "POST", path: "/oauth/register", area: open, answer: file, flow: "TestOAuthConnect", root: true},
+	{method: "GET", path: "/oauth/authorize", area: open, answer: file, flow: "TestOAuthConnect", root: true},
+	{method: "POST", path: "/oauth/token", area: open, answer: file, flow: "TestOAuthConnect", root: true},
+	{method: "POST", path: "/oauth/revoke", area: open, answer: file, flow: "TestOAuthConnect", root: true},
 }
 
 func findEndpoint(key string) *endpoint {

@@ -628,6 +628,9 @@ func TestOpenAPI(t *testing.T) {
 		}
 	}
 	for _, e := range endpoints {
+		if e.root {
+			continue
+		}
 		key := e.method + " " + bare(e.path)
 		if !published[key] && e.path != "/live" { // OpenAPI cannot describe a WebSocket
 			t.Errorf("%s is in docs/api.md but not in openapi.json", e.key())

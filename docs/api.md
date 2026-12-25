@@ -183,7 +183,7 @@ Account = User & {has_password, two_factor, providers: string[], email_verified:
   theme_font: "geist"|"inter"|"ibm-plex-sans"|"source-sans-3"|"figtree"|
     "nunito-sans"|"atkinson-hyperlegible-next"|"source-serif-4"|"system",
   theme_code_font: "geist-mono"|"jetbrains-mono"|"ibm-plex-mono"|"system"}
-Person = {id, kind: "human"|"agent", name, owner_name: string|null, avatar_file_id, program: string|null}
+Person = {id, kind: "human"|"agent", name, owner_name: string|null, avatar_file_id, program: string|null, agent_type: "runner"|"program"|null}
 Session = {id, ip, user_agent, last_seen_at, expires_at, created_at, current}
 ApiKey = {id, user_id, kind: "key"|"browser", name, prefix, scopes: ("read"|"write"|"delete")[], limited: boolean, project_ids, own_names: boolean, last_used_at, last_used_ip,
   last_used_via: "api"|"mcp"|null, last_used_client, last_action, last_kura_version, expires_at, revoked_at, created_at, last_call: ApiKeyCall|null}
@@ -306,6 +306,14 @@ NotificationRule = {workspace_id, enabled: boolean, email: boolean, project_ids:
 ```ts
 Workspace = {id, slug, name, description, standards_enabled: boolean, dates_from: number|null, role: "owner"|"admin"|"member"|"viewer", created_at, updated_at}
 Member = {user: MemberUser, role, limited: boolean, project_ids: string[], joined_at}
+WorkspaceAgent = {id, name, owner_id: string, owner_name: string, own: boolean, avatar_file_id, role: "member"|"viewer", paused_at: time|null, disabled_at,
+  program: string|null, model: string, fallback_program: string, fallback_model: string, runner_id: string|null, runner_name: string, runner_online: boolean,
+  projects: {id, key: string, name}[],
+  now: {kind: "working"|"waiting"|"ready"|"away"|"paused"|"disabled"|"no_runner", job_id?: string, issue_id?: string, issue_key?: string, project_id?: string, project_key?: string}}
+Connection = {agent_id: string, agent_name: string, program: string|null, agent_type: "runner"|"program", owner_id: string, owner_name: string, own: boolean,
+  of_runner_agent: boolean, last_used_at, key: ConnectionKey|null}
+ConnectionKey = {id, kind: "key"|"browser", name, prefix, scopes: ("read"|"write"|"delete")[], limited: boolean, project_ids, own_names: boolean, last_used_at,
+  last_used_via: "api"|"mcp"|null, last_used_client, last_call: ApiKeyCall|null, expires_at: time|null, created_at}
 Invitation = {id, email, role, limited: boolean, project_ids: string[], invited_by, expires_at, created_at}
 Home = {week_from, week_to, this_week: Issue[], next: Issue[], activity: Activity[]}
 Activity = {event, title, key?, old_name?: string, new_name?: string}
@@ -810,7 +818,7 @@ Handover = {id, issue_id, author_id, imported_name: string|null, done: string, n
 Question = {id, issue_id, kind: "question"|"plan", asked_by, imported_name: string|null, body: string, explanation: string, options: string[],
   state: "open"|"answered"|"withdrawn"|"closed", answer: string|null, approved: boolean|null, answered_by, answered_name: string|null, for_person: boolean, passed_on_by: id|null, comment_id, created_at, closed_at}
 AgentRun = {id, issue_id, agent_id, program: string, started_at, last_seen_at: time|null, ended_at,
-  result: null|"done"|"review"|"given_back"|"taken_back"|"stopped"|"replaced", line: string, line_at: time|null, url: string, usage: RunUsage|null}
+  result: null|"done"|"review"|"given_back"|"taken_back"|"stopped"|"replaced", line: string, line_at: time|null, url: string, usage: RunUsage|null, from_job: boolean}
 RunUsage = {tokens: number, input: number, cache_write: number, cache_read: number, output: number, lines: UsageLine[]}
 IssueTemplate = {id, project_id, name, title, description, type_id, priority: "none"|"low"|"medium"|"high"|"urgent", assignee_id, estimate,
   label_ids: string[], fields: {[field_id]: value}, sub_issues: string[], left_out: LeftOut[], is_default: boolean, created_by, created_at, updated_at}

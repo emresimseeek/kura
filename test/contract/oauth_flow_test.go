@@ -33,6 +33,7 @@ func sendRoot(t *testing.T, srv *server, method, path, contentType string, body 
 	if bearer != "" {
 		req.Header.Set("Authorization", "Bearer "+bearer)
 	}
+	req.Header.Set("Accept", "application/json, text/event-stream")
 	req.Header.Set("X-Forwarded-For", "10.88.88.1")
 	resp, err := httpClient.Do(req)
 	if err != nil {
@@ -114,8 +115,9 @@ func TestOAuthConnect(t *testing.T) {
 		"state":                 {"st-123"},
 		"resource":              {w.srv.url + "/mcp"},
 	}.Encode()
-	status, hdr, _ := sendRoot(t, w.srv, "GET", "/oauth/authorize?"+rawQuery, "", nil, "")
-	if status != 200 {
+	// The page is the web app. The program of this suite can be built without it, and then says so.
+	status, hdr, page := sendRoot(t, w.srv, "GET", "/oauth/authorize?"+rawQuery, "", nil, "")
+	if status != 200 && (status != 404 || !strings.Contains(string(page), "The web app is not part of this build")) {
 		t.Fatalf("GET /oauth/authorize: status %d", status)
 	}
 	if !strings.Contains(hdr.Get("Cache-Control"), "no-store") || hdr.Get("Referrer-Policy") != "no-referrer" {
@@ -124,7 +126,8 @@ func TestOAuthConnect(t *testing.T) {
 
 	// 4. Browser-session /oauth/request and API key refusal.
 	key.send(t, "GET", "/oauth/request?"+rawQuery, nil).refused(t, 403, "session_required")
-	key.send(t, "POST", "/oauth/decision", obj{"request": rawQuery, "allow": false}).refused(t, 403, "session_required")
+	refuse := obj{"request": rawQuery, "allow": false, "workspace_id": nil, "scopes": []string{}, "computer": ""}
+	key.send(t, "POST", "/oauth/decision", refuse).refused(t, 403, "session_required")
 	reqResp := user.send(t, "GET", "/oauth/request?"+rawQuery, nil).want(t, 200)
 	var reqInfo obj
 	if err := json.Unmarshal(reqResp.body, &reqInfo); err != nil {
@@ -135,10 +138,7 @@ func TestOAuthConnect(t *testing.T) {
 	}
 
 	// 5. Refuse decision redirects with access_denied.
-	refuseResp := user.object(t, "POST", "/oauth/decision", obj{
-		"request": rawQuery,
-		"allow":   false,
-	}, "{redirect_to: id}")
+	refuseResp := user.object(t, "POST", "/oauth/decision", refuse, "{redirect_to: id}")
 	refuseURL, err := url.Parse(str(refuseResp, "redirect_to"))
 	if err != nil {
 		t.Fatalf("invalid refuse redirect_to: %v", err)

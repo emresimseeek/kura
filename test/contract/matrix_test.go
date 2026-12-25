@@ -122,10 +122,10 @@ var cases = map[string]func(x *env) request{
 	"POST /me/api-keys": func(x *env) request {
 		return request{path: "/me/api-keys", body: obj{"name": "Extra", "scopes": []string{"read"}, "project_ids": []string{}}}
 	},
-	"PATCH /me/api-keys/{id}":       func(x *env) request { return request{path: x.apiKey(), body: obj{"name": "Renamed"}} },
-	"DELETE /me/api-keys/{id}":      func(x *env) request { return get(x.apiKey()) },
-	"GET /me/api-keys/{id}/calls":   func(x *env) request { return get(x.apiKey() + "/calls") },
-	"GET /oauth/request":            func(x *env) request { return get("/oauth/request") },
+	"PATCH /me/api-keys/{id}":     func(x *env) request { return request{path: x.apiKey(), body: obj{"name": "Renamed"}} },
+	"DELETE /me/api-keys/{id}":    func(x *env) request { return get(x.apiKey()) },
+	"GET /me/api-keys/{id}/calls": func(x *env) request { return get(x.apiKey() + "/calls") },
+	"GET /oauth/request":          func(x *env) request { return get("/oauth/request") },
 	"POST /oauth/decision": func(x *env) request {
 		return request{path: "/oauth/decision", body: obj{"request": "", "allow": false, "workspace_id": nil, "scopes": []string{}, "computer": ""}}
 	},
@@ -161,8 +161,8 @@ var cases = map[string]func(x *env) request{
 	"DELETE /workspaces/{id}": func(x *env) request {
 		return request{path: "/workspaces/" + x.spareWorkspace(x.t), watch: "/workspaces"}
 	},
-	"GET /workspaces/{id}/members": func(x *env) request { return get(x.wsPath() + "/members") },
-	"GET /workspaces/{id}/agents":  func(x *env) request { return get(x.wsPath() + "/agents") },
+	"GET /workspaces/{id}/members":     func(x *env) request { return get(x.wsPath() + "/members") },
+	"GET /workspaces/{id}/agents":      func(x *env) request { return get(x.wsPath() + "/agents") },
 	"GET /workspaces/{id}/connections": func(x *env) request { return get(x.wsPath() + "/connections") },
 	"PATCH /workspaces/{id}/members/{user_id}": func(x *env) request {
 		who := x.register(x.t, x.ws, "newcomer", "viewer")
