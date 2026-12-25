@@ -28,34 +28,41 @@ const (
 //     in .claude/settings.json) while keeping the user's own sign-in intact. `--bare` is NOT used
 //     because it disables subscription login.
 //   - `--strict-mcp-config` with a private 0600 mcp.json ignores .mcp.json, ~/.claude.json, and
-//     plugin MCP servers. The Kura key is passed only via the KURA_API_KEY environment variable
-//     and referenced as `${KURA_API_KEY}` in mcp.json, never on argv or in the config file.
+//     plugin MCP servers. The Kura key is passed only via KURA_API_KEY and external MCP server
+//     keys only via KURA_MCP_KEY_<NAME> env vars, referenced as `${VAR}` in mcp.json, never on
+//     argv or in the config file.
 //   - `--settings` passes a private 0600 settings.json turning off hooks, claude.ai connectors,
 //     auto-memory, and commit/PR/sessionUrl attribution lines, blocking built-in file writes
 //     outside the worktree, and enabling the OS sandbox with failIfUnavailable=true.
 //   - `--permission-mode acceptEdits`, `--permission-prompts none`, `--disallowedTools
-//     AskUserQuestion`, `permissions.allow: ["mcp__kura"]` (verified on 2.1.358 to run
+//     AskUserQuestion`, `permissions.allow: ["mcp__kura", ...]` (verified on 2.1.358 to run
 //     mutating MCP tools with readOnlyHint=false, destructiveHint=true), and
-//     `sandbox.autoAllowBashIfSandboxed=true` allow edits, Kura MCP tools, and sandboxed
+//     `sandbox.autoAllowBashIfSandboxed=true` allow edits, configured MCP tools, and sandboxed
 //     commands without asking a person in the terminal.
-//   - When Spec.Network is false, `WebFetch` is disallowed (WebSearch stays) and
-//     `sandbox.network.allowedDomains` contains at most the host of MCPURL without
-//     `allowLocalBinding`. When true, WebFetch stays and `allowLocalBinding` is enabled.
+//   - Spec.Internet="off" disallows `WebSearch` and `WebFetch`, omits external MCP servers, and
+//     keeps `sandbox.network.allowedDomains` restricted to MCPURL without `allowLocalBinding`.
+//     "read" allows `WebSearch`, `WebFetch`, and external MCP servers while keeping the Bash
+//     sandbox closed. "open" also enables `allowLocalBinding` and `allowedDomains: ["*"]`.
+//   - `MCP_TIMEOUT=10000` bounds MCP startup; failed servers reported in `system init` emit a
+//     notice without stopping the session.
 //
 // What Claude Code cannot restrict here:
 //
-//   - Shell commands spawned by Bash may inherit KURA_API_KEY from the claude process env.
+//   - Shell commands spawned by Bash may inherit KURA_API_KEY and external MCP key env vars
+//     from the claude process env.
 //
-//   - Local MCP clients and Claude's own internal files run outside the Bash sandbox.
+//   - Local MCP clients, `WebFetch`, and Claude's own internal files run outside the Bash
+//     sandbox, so `sandbox.network` cannot block `WebFetch` from reaching localhost, private, or
+//     link-local addresses in "read" mode.
 //
 //   - Managed (enterprise/MDM) settings and hooks still apply; native Windows has no Bash sandbox.
 //
 //   - Repo instruction files (such as CLAUDE.md) are still read as text.
 //
-//   - When Spec.Network is false and MCPURL is localhost/127.0.0.1, Bash may not reach it
+//   - When Spec.Internet is not "open" and MCPURL is localhost/127.0.0.1, Bash may not reach it
 //     because `allowLocalBinding` is kept false (Claude's own MCP client runs outside Bash).
 //
-//   - When Spec.Network is true, Claude's Bash sandbox has no documented unrestricted-network
+//   - When Spec.Internet is "open", Claude's Bash sandbox has no documented unrestricted-network
 //     switch while keeping filesystem sandboxing on; `allowedDomains: ["*"]` is not a
 //     documented wildcard for remote hosts.
 //
@@ -91,14 +98,26 @@ func (c *ClaudeCLI) maxLineBytes() int {
 	return DefaultMaxLineBytes
 }
 
-func claudeEnv(extra []string, key string) []string {
+const claudeMCPTimeoutMs = "10000"
+
+func claudeEnv(extra []string, key string, ext []MCPServer) []string {
 	parts := append(envFromHost("CLAUDE_CONFIG_DIR"),
 		"ENABLE_CLAUDEAI_MCP_SERVERS=false",
 		"CLAUDE_CODE_DISABLE_AUTO_MEMORY=1",
+		"MCP_TIMEOUT="+claudeMCPTimeoutMs,
 	)
 	groups := [][]string{parts, extra}
+	var keys []string
 	if key != "" {
-		groups = append(groups, []string{claudeMCPKeyEnvVar + "=" + key})
+		keys = append(keys, claudeMCPKeyEnvVar+"="+key)
+	}
+	for _, srv := range ext {
+		if srv.Key != "" {
+			keys = append(keys, mcpEnvVarName(srv.Name)+"="+srv.Key)
+		}
+	}
+	if len(keys) > 0 {
+		groups = append(groups, keys)
 	}
 	return baseEnv(mergeEnv(groups...))
 }
@@ -116,7 +135,7 @@ func (c *ClaudeCLI) Check(ctx context.Context) (Status, error) {
 	checkCtx, cancel := context.WithTimeout(ctx, claudeCheckTimeout)
 	defer cancel()
 
-	env := claudeEnv(c.extraEnv, "")
+	env := claudeEnv(c.extraEnv, "", nil)
 	verOut, _, verCode, verErr := runCommand(checkCtx, path, []string{"--version"}, env, 4<<10)
 	if verErr != nil && verCode == -1 {
 		return Status{}, verErr
@@ -155,14 +174,16 @@ func (c *ClaudeCLI) Start(ctx context.Context, spec Spec) (Session, error) {
 		return nil, err
 	}
 
-	mcpPath, settingsPath, instrPath, err := writeClaudeFiles(spec)
+	internet := normalizeInternet(spec.Internet)
+	ext := externalMCPServers(spec)
+	mcpPath, settingsPath, instrPath, err := writeClaudeFiles(spec, internet, ext)
 	if err != nil {
 		return nil, err
 	}
 
 	disallowed := "AskUserQuestion"
-	if !spec.Network {
-		disallowed += ",WebFetch"
+	if internet == InternetOff {
+		disallowed += ",WebSearch,WebFetch"
 	}
 	args := []string{
 		"-p",
@@ -192,17 +213,26 @@ func (c *ClaudeCLI) Start(ctx context.Context, spec Spec) (Session, error) {
 		args = append(args, "--append-system-prompt-file", instrPath)
 	}
 
-	env := claudeEnv(spec.Env, spec.Key)
+	env := claudeEnv(spec.Env, spec.Key, ext)
 	proc, err := StartProcess(ctx, binPath, args, spec.Dir, env)
 	if err != nil {
 		return nil, err
 	}
 
+	mcpNames := make(map[string]bool, len(ext)+1)
+	if spec.MCPURL != "" {
+		mcpNames[claudeMCPServerName] = true
+	}
+	for _, srv := range ext {
+		mcpNames[srv.Name] = true
+	}
+
 	s := &claudeSession{
 		proc:             proc,
 		ctx:              ctx,
-		secret:           spec.Key,
-		mcpConfigured:    spec.MCPURL != "",
+		secrets:          specSecrets(spec),
+		mcpNames:         mcpNames,
+		mcpWarned:        make(map[string]bool),
 		events:           make(chan Event, 128),
 		abortEvents:      make(chan struct{}),
 		readDone:         make(chan struct{}),
@@ -227,8 +257,9 @@ func (c *ClaudeCLI) Start(ctx context.Context, spec Spec) (Session, error) {
 	return s, nil
 }
 
-func writeClaudeFiles(spec Spec) (mcpPath, settingsPath, instrPath string, err error) {
+func writeClaudeFiles(spec Spec, internet string, ext []MCPServer) (mcpPath, settingsPath, instrPath string, err error) {
 	servers := map[string]any{}
+	allow := []string{}
 	if spec.MCPURL != "" {
 		srv := map[string]any{
 			"type": "http",
@@ -240,6 +271,20 @@ func writeClaudeFiles(spec Spec) (mcpPath, settingsPath, instrPath string, err e
 			}
 		}
 		servers[claudeMCPServerName] = srv
+		allow = append(allow, "mcp__"+claudeMCPServerName)
+	}
+	for _, extSrv := range ext {
+		entry := map[string]any{
+			"type": "http",
+			"url":  extSrv.URL,
+		}
+		if extSrv.Key != "" {
+			entry["headers"] = map[string]string{
+				"Authorization": "Bearer ${" + mcpEnvVarName(extSrv.Name) + "}",
+			}
+		}
+		servers[extSrv.Name] = entry
+		allow = append(allow, "mcp__"+extSrv.Name)
 	}
 	mcpData, err := json.Marshal(map[string]any{"mcpServers": servers})
 	if err != nil {
@@ -253,11 +298,11 @@ func writeClaudeFiles(spec Spec) (mcpPath, settingsPath, instrPath string, err e
 	perms := map[string]any{
 		"blockWritesOutsideWorkingDirectories": true,
 	}
-	if spec.MCPURL != "" {
-		perms["allow"] = []string{"mcp__" + claudeMCPServerName}
+	if len(allow) > 0 {
+		perms["allow"] = allow
 	}
 	netCfg := map[string]any{}
-	if spec.Network {
+	if internet == InternetOpen {
 		netCfg["allowLocalBinding"] = true
 		netCfg["allowedDomains"] = []string{"*"}
 	} else {
@@ -303,11 +348,11 @@ func writeClaudeFiles(spec Spec) (mcpPath, settingsPath, instrPath string, err e
 }
 
 type claudeSession struct {
-	proc          *Process
-	ctx           context.Context
-	secret        string
-	mcpConfigured bool
-	maxLineBytes  int
+	proc         *Process
+	ctx          context.Context
+	secrets      []string
+	mcpNames     map[string]bool
+	maxLineBytes int
 	finishGrace   time.Duration
 
 	id          atomic.Value // string
@@ -330,7 +375,7 @@ type claudeSession struct {
 	lastErrOutcome   Outcome
 	lastErrDetail    string
 	lastErrUntil     time.Time
-	mcpWarned        bool
+	mcpWarned        map[string]bool
 	readErr          error
 	toolNames        map[string]string
 	toolStarts       map[string]time.Time
@@ -525,17 +570,17 @@ func (s *claudeSession) handleLine(line []byte) error {
 			})
 			return nil
 		}
-		if ev.Subtype == "init" && s.mcpConfigured {
+		if ev.Subtype == "init" && len(s.mcpNames) > 0 {
 			for _, srv := range ev.MCPServers {
-				if srv.Name == claudeMCPServerName && srv.Status == "failed" {
+				if s.mcpNames[srv.Name] && srv.Status == "failed" {
 					s.mu.Lock()
-					warn := !s.mcpWarned
-					s.mcpWarned = true
+					warn := !s.mcpWarned[srv.Name]
+					s.mcpWarned[srv.Name] = true
 					s.mu.Unlock()
 					if warn {
 						emitEvent(s.events, s.abortEvents, Event{
 							Kind:   Notice,
-							Title:  "MCP server kura failed to connect",
+							Title:  "MCP server " + sanitizeLine(srv.Name, 40) + " failed to connect",
 							At:     now,
 							Failed: true,
 						})
@@ -592,7 +637,7 @@ func (s *claudeSession) handleLine(line []byte) error {
 		if msg == "" && len(ev.Errors) > 0 {
 			msg = strings.Join(ev.Errors, "; ")
 		}
-		detail := redactSecret(sanitizeLine(msg, defaultTitleBytes), s.secret)
+		detail := redactSecrets(sanitizeLine(msg, defaultTitleBytes), s.secrets)
 		outcome := classifyText(msg)
 		s.mu.Lock()
 		if s.limitRejected && outcome == Failed {
@@ -641,12 +686,12 @@ func (s *claudeSession) handleAssistant(ev claudeStreamLine, now time.Time) {
 			if b.Text != "" {
 				emitEvent(s.events, s.abortEvents, Event{
 					Kind: Text,
-					Body: redactSecret(b.Text, s.secret),
+					Body: redactSecrets(b.Text, s.secrets),
 					At:   now,
 				})
 			}
 		case "tool_use":
-			title := redactSecret(claudeToolTitle(b.Name, b.Input), s.secret)
+			title := redactSecrets(claudeToolTitle(b.Name, b.Input), s.secrets)
 			s.mu.Lock()
 			if b.ID != "" {
 				s.toolNames[b.ID] = title
@@ -679,7 +724,7 @@ func (s *claudeSession) handleReplay(raw json.RawMessage, now time.Time) {
 	}
 	emitEvent(s.events, s.abortEvents, Event{
 		Kind: InputRead,
-		Body: redactSecret(text, s.secret),
+		Body: redactSecrets(text, s.secrets),
 		At:   now,
 	})
 }
@@ -724,7 +769,7 @@ func (s *claudeSession) handleUser(raw json.RawMessage, now time.Time) {
 		}
 		s.mu.Unlock()
 		body := claudeResultText(b.Content)
-		body = truncateBytes(redactSecret(body, s.secret), defaultBodyBytes)
+		body = truncateBytes(redactSecrets(body, s.secrets), defaultBodyBytes)
 		emitEvent(s.events, s.abortEvents, Event{
 			Kind:   ToolResult,
 			Ref:    b.ToolUseID,
@@ -746,7 +791,7 @@ func (s *claudeSession) handleResult(ev claudeStreamLine, now time.Time) {
 	if msg == "" && len(ev.Errors) > 0 {
 		msg = strings.Join(ev.Errors, "; ")
 	}
-	detail := redactSecret(sanitizeLine(msg, defaultTitleBytes), s.secret)
+	detail := redactSecrets(sanitizeLine(msg, defaultTitleBytes), s.secrets)
 
 	s.mu.Lock()
 	s.seenResult = true
@@ -787,7 +832,7 @@ func (s *claudeSession) handleResult(ev claudeStreamLine, now time.Time) {
 
 	emitEvent(s.events, s.abortEvents, Event{
 		Kind:   Turn,
-		Body:   truncateBytes(redactSecret(msg, s.secret), defaultBodyBytes),
+		Body:   truncateBytes(redactSecrets(msg, s.secrets), defaultBodyBytes),
 		At:     now,
 		Failed: isErr,
 	})
@@ -855,7 +900,7 @@ func (s *claudeSession) buildResult(waitErr error) Result {
 	}
 	if readErr != nil {
 		res.Outcome = Failed
-		res.Detail = redactSecret(sanitizeLine(readErr.Error(), defaultTitleBytes), s.secret)
+		res.Detail = redactSecrets(sanitizeLine(readErr.Error(), defaultTitleBytes), s.secrets)
 		return res
 	}
 	if s.proc.Stopping() && !s.finishKilled.Load() {
@@ -883,7 +928,7 @@ func (s *claudeSession) buildResult(waitErr error) Result {
 		if detail == "" {
 			detail = waitErr.Error()
 		}
-		res.Detail = redactSecret(sanitizeLine(detail, defaultTitleBytes), s.secret)
+		res.Detail = redactSecrets(sanitizeLine(detail, defaultTitleBytes), s.secrets)
 		return res
 	}
 	if !seenResult {

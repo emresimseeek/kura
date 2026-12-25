@@ -144,6 +144,9 @@ func newRunningJob(r *Runner, job Job, prog program.Program) (*runningJob, error
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(minutes)*time.Minute)
 	red := newRedactor(r.cfg.Token, job.Key)
+	for _, srv := range job.MCPServers {
+		red.Add(srv.Key)
+	}
 
 	return &runningJob{
 		runner:   r,
@@ -444,6 +447,9 @@ func (j *runningJob) run() {
 	defer j.redactor.Clear()
 	defer func() {
 		j.job.Key = ""
+		for i := range j.job.MCPServers {
+			j.job.MCPServers[i].Key = ""
+		}
 	}()
 
 	jobDir := filepath.Join(j.runner.jobsDir, j.job.ID)
@@ -571,6 +577,18 @@ func (j *runningJob) execute(jobDir string) (EndRequest, bool) {
 		prompt = conflictPromptPrefix(conflicts) + prompt
 	}
 
+	internet := normalizeJobInternet(j.job.Project.Internet)
+	var mcpServers []program.MCPServer
+	if internet != InternetOff {
+		for _, srv := range j.job.MCPServers {
+			if err := validateExternalMCPServer(srv); err != nil {
+				j.recordStep(StepStatus, "MCP server skipped", singleLine(srv.Name+": "+err.Error(), 200), j.runner.now(), 0)
+				continue
+			}
+			mcpServers = append(mcpServers, program.MCPServer{Name: srv.Name, URL: srv.URL, Key: srv.Key})
+		}
+	}
+
 	spec := program.Spec{
 		Dir:          workDir,
 		JobDir:       jobDir,
@@ -581,7 +599,8 @@ func (j *runningJob) execute(jobDir string) (EndRequest, bool) {
 		Prompt:       prompt,
 		MCPURL:       j.job.MCPURL,
 		Key:          j.job.Key,
-		Network:      j.job.Project.Network,
+		Internet:     internet,
+		MCPServers:   mcpServers,
 		Env:          gitIdentityEnv(j.job.Agent),
 	}
 

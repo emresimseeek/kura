@@ -8,7 +8,10 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
+
+	"github.com/emresimseeek/kura/internal/webhook"
 )
 
 const (
@@ -90,6 +93,31 @@ func ValidateServerURL(raw string) (string, error) {
 	u.Path = p
 	u.RawPath = ""
 	return u.String(), nil
+}
+
+func normalizeJobInternet(v string) string {
+	switch v {
+	case InternetRead:
+		return InternetRead
+	case InternetOpen:
+		return InternetOpen
+	default:
+		// Empty or unrecognized values fail closed.
+		return InternetOff
+	}
+}
+
+var externalMCPNameRe = regexp.MustCompile(`^[a-z0-9-]{1,32}$`)
+
+func validateExternalMCPServer(srv MCPServer) error {
+	if srv.Name == "kura" || !externalMCPNameRe.MatchString(srv.Name) {
+		return errors.New("invalid server name")
+	}
+	u, err := url.Parse(srv.URL)
+	if err != nil || u.Scheme != "https" {
+		return errors.New("server URL must use https")
+	}
+	return webhook.CheckURL(srv.URL, false)
 }
 
 func validateMCPURL(mcpURL, serverURL string) error {
