@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strings"
 
@@ -144,16 +145,23 @@ func (t *toolset) releases() {
 			}
 			// The counts of a release have the archived ones too.
 			var issues []service.Issue
-			total := 0
+			var total, activeTotal, activeShown, archivedTotal, archivedShown int
 			for _, archived := range []bool{false, true} {
+				room := maxReleaseTasks - len(issues)
 				found, err := c.s.Issues(ctx, c.a, p.WorkspaceID, service.IssueFilter{ProjectID: []string{p.ID}, ReleaseID: []string{r.ID},
-					Archived: archived, Limit: max(maxReleaseTasks-len(issues), 1)})
+					Archived: archived, Limit: max(room, 1)})
 				if err != nil {
 					return nil, err
 				}
-				issues, total = append(issues, found.Items...), total+found.Total
+				take := found.Items[:min(len(found.Items), max(room, 0))]
+				issues, total = append(issues, take...), total+found.Total
+				if archived {
+					archivedTotal, archivedShown = found.Total, len(take)
+				} else {
+					activeTotal, activeShown = found.Total, len(take)
+				}
 			}
-			tasks, err := c.view(ctx, issues[:min(len(issues), maxReleaseTasks)])
+			tasks, err := c.view(ctx, issues)
 			if err != nil {
 				return nil, err
 			}
@@ -164,8 +172,16 @@ func (t *toolset) releases() {
 				Draft     string        `json:"draft_notes,omitempty"`
 				Tasks     []releaseTask `json:"tasks"`
 				Total     int           `json:"total"`
+				Cut       string        `json:"cut,omitempty"`
 				Code      *releaseCode  `json:"code,omitempty"`
 			}{release: releaseView(r), Notes: r.Notes, Tasks: []releaseTask{}, Total: total}
+			if len(tasks) < total {
+				if activeTotal > activeShown {
+					out.Cut = fmt.Sprintf("%d of %d tasks. Call list_tasks with project %q, release %q and offset %d (and archived true for archived tasks) for the rest", len(tasks), total, p.Key, r.Name, activeShown)
+				} else if archivedTotal > archivedShown {
+					out.Cut = fmt.Sprintf("%d of %d tasks (all non-archived shown). Call list_tasks with project %q, release %q, archived true and offset %d for the rest", len(tasks), total, p.Key, r.Name, archivedShown)
+				}
+			}
 			if r.NotesFrom == fromGitHub {
 				out.NotesFrom = fromGitHub
 			}

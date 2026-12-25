@@ -1103,6 +1103,9 @@ func (c *call) listTasks(ctx context.Context, in listTasks) (any, error) {
 		return nil, err
 	}
 	out := map[string]any{"tasks": tasks, "total": list.Total}
+	if cut := offsetCut("tasks", f.Offset, len(tasks), list.Total); cut != "" {
+		out["cut"] = cut
+	}
 	if slices.Equal(f.AssigneeID, []string{c.a.UserID}) {
 		note, err := c.undated(ctx, list.Items)
 		if err != nil {

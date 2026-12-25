@@ -511,3 +511,58 @@ func TestTaskFiltersThroughMCP(t *testing.T) {
 		})
 	}
 }
+
+func TestListsSayWhenCut(t *testing.T) {
+	t.Parallel()
+	w := getWorld(t)
+	p := w.newProject(t, nil)
+	issue := w.admin.issue(t, p, obj{"title": "nebulaanchor 0"})
+	page := w.admin.page(t, p, obj{"title": "Comments"})
+	for i := range 50 {
+		w.admin.comment(t, "/issues/"+str(issue, "id"), "ic "+letters(4))
+		w.admin.comment(t, "/pages/"+str(page, "id"), "pc "+letters(4))
+		if i > 0 {
+			w.admin.issue(t, p, obj{"title": "nebulaanchor " + letters(4)})
+		}
+	}
+	for way := range ways {
+		t.Run(way+"/exact", func(t *testing.T) {
+			m := w.callers[readKey].tools(t, way)
+			if _, cut := m.use(t, "list_task_comments", obj{"task_id": issue["key"]})["cut"]; cut {
+				t.Error("50 task comments should not report cut")
+			}
+			if _, cut := m.use(t, "list_page_comments", obj{"page_id": page["id"]})["cut"]; cut {
+				t.Error("50 page comments should not report cut")
+			}
+			if _, cut := m.use(t, "search", obj{"query": "nebulaanchor", "project": p["key"]})["cut"]; cut {
+				t.Error("50 search hits should not report cut")
+			}
+		})
+	}
+	w.admin.comment(t, "/issues/"+str(issue, "id"), "ic extra")
+	w.admin.comment(t, "/pages/"+str(page, "id"), "pc extra")
+	w.admin.issue(t, p, obj{"title": "nebulaanchor extra"})
+	for way := range ways {
+		t.Run(way+"/cut", func(t *testing.T) {
+			m := w.callers[readKey].tools(t, way)
+			tc := m.use(t, "list_task_comments", obj{"task_id": issue["key"]})
+			if !strings.Contains(str(tc, "cut"), "offset 50") || num(tc, "total") != 51 {
+				t.Errorf("51 task comments: %v", tc)
+			}
+			pc := m.use(t, "list_page_comments", obj{"page_id": page["id"]})
+			if !strings.Contains(str(pc, "cut"), "offset 50") || num(pc, "total") != 51 {
+				t.Errorf("51 page comments: %v", pc)
+			}
+			sc := m.use(t, "search", obj{"query": "nebulaanchor", "project": p["key"]})
+			if !strings.Contains(str(sc, "cut"), "offset 50") {
+				t.Errorf("51 search hits: %v", sc)
+			}
+			if !strings.Contains(str(m.use(t, "list_activity", obj{"project": p["key"], "limit": 1}), "cut"), "before ") {
+				t.Error("list_activity did not report cut")
+			}
+			if !strings.Contains(str(m.use(t, "list_task_activity", obj{"task_id": issue["key"], "limit": 1}), "cut"), "before ") {
+				t.Error("list_task_activity did not report cut")
+			}
+		})
+	}
+}

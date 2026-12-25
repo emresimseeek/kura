@@ -13,6 +13,8 @@ All notable changes are listed here. The format follows
 
 ### Changed
 
+- `search`, `get_release`, `list_tasks`, `list_task_comments`, `list_page_comments`, `list_task_activity`, `list_activity` and `list_notifications`
+  report `cut` with the next `offset`, `before` or `list_tasks` call when truncated; `search`, `list_task_comments` and `list_page_comments` accept `limit` and `offset`.
 - `list_tasks` accepts arrays and a leading `!` to exclude values on its list filters, adds `agent_state`, and filters by `custom_fields` by name or ID
   (including `null` for empty and `{from, to, empty}`).
 - "Add file" on a wiki page puts pictures into the text. The list of files below a page or an issue has only those that the text does not show;

@@ -250,6 +250,11 @@ type SearchHit struct {
 	ReplacedBy *Replacement  `db:"-" json:"replaced_by,omitempty"`
 }
 
+type SearchList struct {
+	Items   []SearchHit `json:"items"`
+	HasMore bool        `json:"has_more"`
+}
+
 const maxHits = 50
 
 // draftVisible hides drafts of pages pg from people who cannot edit the wiki.
@@ -259,43 +264,58 @@ const draftVisible = `pg.state = 'published' OR ` + levelSQL + ` >= 2`
 // they start with. An issue whose key is the query comes first. With a project,
 // only that project and its wiki are searched.
 func (s *Service) Search(ctx context.Context, a Actor, workspaceID string, in SearchInput) ([]SearchHit, error) {
+	list, err := s.SearchPage(ctx, a, workspaceID, in, maxHits, 0)
+	return list.Items, err
+}
+
+// SearchPage is Search with limit and offset. HasMore is true when another hit follows.
+func (s *Service) SearchPage(ctx context.Context, a Actor, workspaceID string, in SearchInput, limit, offset int) (SearchList, error) {
+	if limit <= 0 {
+		limit = maxHits
+	}
+	limit, offset = min(limit, 200), max(offset, 0)
+	res := SearchList{Items: []SearchHit{}}
 	q := s.DB.Q()
 	if _, err := s.workspaceRole(ctx, q, a, workspaceID, canRead); err != nil {
-		return nil, err
+		return res, err
 	}
 	visible, err := s.visibleProjects(ctx, q, a, workspaceID)
 	if err != nil {
-		return nil, err
+		return res, err
 	}
 	if in.ProjectID != "" {
 		if !slices.Contains(visible, in.ProjectID) {
-			return nil, errNotFound
+			return res, errNotFound
 		}
 		visible = []string{in.ProjectID}
 	} else {
 		var archived []string
 		if err := q.Select(ctx, &archived, `SELECT id FROM projects WHERE workspace_id = ? AND archived_at IS NOT NULL`, workspaceID); err != nil {
-			return nil, err
+			return res, err
 		}
 		visible = slices.DeleteFunc(visible, func(id string) bool { return slices.Contains(archived, id) })
 	}
 
 	out := []SearchHit{}
+	keyID := ""
 	if _, _, ok := splitKey(in.Q); ok && (in.Kind == "" || in.Kind == "issue") {
 		id, err := s.issueID(ctx, q, a, workspaceID, in.Q)
 		if err != nil {
 			if status, _, _ := StatusOf(err); status >= 500 {
-				return nil, err
+				return res, err
 			}
 		} else {
 			issues, err := s.visibleIssues(ctx, q, a, []string{id})
 			if err != nil {
-				return nil, err
+				return res, err
 			}
 			for _, is := range issues {
 				if slices.Contains(visible, is.ProjectID) {
-					out = append(out, SearchHit{Kind: "issue", ID: is.ID, Title: is.Title, Key: is.Key, IssueID: &is.ID,
-						ProjectID: &is.ProjectID, StatusID: &is.StatusID})
+					keyID = is.ID
+					if offset == 0 {
+						out = append(out, SearchHit{Kind: "issue", ID: is.ID, Title: is.Title, Key: is.Key, IssueID: &is.ID,
+							ProjectID: &is.ProjectID, StatusID: &is.StatusID})
+					}
 				}
 			}
 		}
@@ -303,7 +323,8 @@ func (s *Service) Search(ctx context.Context, a Actor, workspaceID string, in Se
 
 	join, match, order, arg, ok := q.SearchClause(in.Q)
 	if !ok {
-		return out, nil
+		res.Items = out
+		return res, nil
 	}
 	// The match comes first, because it holds the first placeholder.
 	f := filter{args: []any{arg}}
@@ -311,6 +332,9 @@ func (s *Service) Search(ctx context.Context, a Actor, workspaceID string, in Se
 	f.add("d.workspace_id = ?", workspaceID)
 	if in.Kind != "" {
 		f.add("d.kind = ?", in.Kind)
+	}
+	if keyID != "" {
+		f.add("NOT (d.kind = 'issue' AND d.id = ?)", keyID)
 	}
 
 	// The project is read from the issue or page itself, which may have moved
@@ -332,6 +356,10 @@ func (s *Service) Search(ctx context.Context, a Actor, workspaceID string, in Se
 	f.add("(i.id IS NOT NULL AND i.deleted_at IS NULL AND "+issues.String()+") OR d.page_id IN (SELECT pg.id FROM pages pg "+pageJoins+
 		" WHERE "+pages.String()+")", append(issues.args, pages.args...)...)
 
+	sqlOffset, want := offset, limit-len(out)
+	if keyID != "" && offset > 0 {
+		sqlOffset = offset - 1
+	}
 	var hits []SearchHit
 	if err := q.Select(ctx, &hits, `SELECT d.kind, d.id, COALESCE(i.title, pg.title) AS title,
 		COALESCE(p.key || '-' || i.number, '') AS key, d.issue_id, d.page_id, COALESCE(i.project_id, sp.project_id) AS project_id, i.status_id
@@ -341,22 +369,22 @@ func (s *Service) Search(ctx context.Context, a Actor, workspaceID string, in Se
 		LEFT JOIN pages pg ON pg.id = d.page_id
 		LEFT JOIN spaces sp ON sp.id = pg.space_id
 		WHERE `+strings.Join(f.parts, " AND ")+`
-		ORDER BY CASE WHEN d.kind = 'page' AND `+replacedSQL+` THEN 1 ELSE 0 END, `+order+`, d.id LIMIT 50`, f.args...); err != nil {
-		return nil, err
+		ORDER BY CASE WHEN d.kind = 'page' AND `+replacedSQL+` THEN 1 ELSE 0 END, `+order+`, d.id LIMIT ? OFFSET ?`, append(f.args, want+1, sqlOffset)...); err != nil {
+		return res, err
+	}
+	if len(hits) > want {
+		res.HasMore, hits = true, hits[:want]
 	}
 	byKey := len(out)
-	for _, h := range hits {
-		if len(out) == maxHits {
-			break
-		}
-		if byKey == 0 || h.ID != out[0].ID {
-			out = append(out, h)
-		}
-	}
+	out = append(out, hits...)
 	if err := s.showStates(ctx, q, a, out[byKey:]); err != nil {
-		return nil, err
+		return res, err
 	}
-	return out, showFound(ctx, q, out[byKey:], store.SearchWords(in.Q))
+	if err := showFound(ctx, q, out[byKey:], store.SearchWords(in.Q)); err != nil {
+		return res, err
+	}
+	res.Items = out
+	return res, nil
 }
 
 // showStates adds to the pages among the hits whether they are drafts, confirmed or replaced.
@@ -461,6 +489,7 @@ type Notification struct {
 type NotificationList struct {
 	Unread int            `json:"unread"`
 	Items  []Notification `json:"items"`
+	More   bool           `json:"-"`
 }
 
 type NotificationQuery struct {
@@ -565,6 +594,8 @@ func (s *Service) Notifications(ctx context.Context, a Actor, in NotificationQue
 		in.Limit = 50
 	}
 	in.Limit = min(in.Limit, 200)
+	look := in
+	look.Limit = in.Limit + 1
 	var rows []struct {
 		Event
 		NotificationID string  `db:"notification_id"`
@@ -581,7 +612,7 @@ func (s *Service) Notifications(ctx context.Context, a Actor, in NotificationQue
 		e.old_value, e.new_value, e.created_at, n.id AS notification_id, n.read_at, n.created_at AS notified_at,
 		`+notificationSubject+`,
 		u.kind AS actor_kind, u.name AS actor_name, u.avatar_file_id AS actor_avatar, u.program AS actor_program `+notificationJoins+
-		` WHERE `+f.String()+` ORDER BY n.id DESC LIMIT ?`, append(f.args, in.Limit)...); err != nil {
+		` WHERE `+f.String()+` ORDER BY n.id DESC LIMIT ?`, append(f.args, look.Limit)...); err != nil {
 		return out, err
 	}
 	for _, r := range rows {
@@ -592,28 +623,32 @@ func (s *Service) Notifications(ctx context.Context, a Actor, in NotificationQue
 		out.Items = append(out.Items, item)
 	}
 	if len(in.Kind) > 0 {
+		if len(out.Items) > in.Limit {
+			out.More, out.Items = true, out.Items[:in.Limit]
+		}
 		return out, nil
 	}
 	found := len(out.Items)
 	if notices {
-		about, err := systemNotices(ctx, q, a.UserID, in)
+		about, err := systemNotices(ctx, q, a.UserID, look)
 		if err != nil {
 			return out, err
 		}
 		out.Items = append(out.Items, about...)
 	}
 	if private {
-		told, err := toldReminders(ctx, q, a.UserID, in)
+		told, err := toldReminders(ctx, q, a.UserID, look)
 		if err != nil {
 			return out, err
 		}
 		out.Items = append(out.Items, told...)
 	}
-	if len(out.Items) == found {
-		return out, nil
+	if len(out.Items) != found {
+		slices.SortFunc(out.Items, func(x, y Notification) int { return strings.Compare(y.ID, x.ID) })
 	}
-	slices.SortFunc(out.Items, func(x, y Notification) int { return strings.Compare(y.ID, x.ID) })
-	out.Items = out.Items[:min(len(out.Items), in.Limit)]
+	if len(out.Items) > in.Limit {
+		out.More, out.Items = true, out.Items[:in.Limit]
+	}
 	return out, nil
 }
 

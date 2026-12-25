@@ -1,6 +1,7 @@
 package mcp
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -101,5 +102,70 @@ func TestListTasksFilters(t *testing.T) {
 		use("list_tasks", map[string]any{"custom_fields": map[string]any{"Notes": "x"}}, false, "project")
 		use("list_tasks", map[string]any{"project": "NOVA", "priority": []string{"!low", "!high"}}, false, "first value")
 		use("list_tasks", map[string]any{"project": "NOVA", "priority": "!"}, false, "empty")
+	})
+}
+
+func TestListsSayWhenCut(t *testing.T) {
+	each(t, func(t *testing.T, w *world) {
+		ctx := t.Context()
+		use := uses(t, connect(t, w.Service, w.owner, service.APIKeyInput{Scopes: []string{"read", "write"}}))
+		var spaceID string
+		for _, sp := range must(w.Spaces(ctx, w.owner, w.ws))(t) {
+			if sp.ProjectID != nil {
+				spaceID = sp.ID
+			}
+		}
+		page := must(w.CreatePage(ctx, w.owner, spaceID, service.NewPageInput{Title: "Notes"}))(t)
+		rel := must(w.CreateRelease(ctx, w.owner, w.p.ID, service.ReleaseInput{Name: ptr("3.0")}))(t)
+
+		// Comments: without paging args, 50 shows no cut/total; 51 shows both and how to continue.
+		for i := range 50 {
+			must(w.AddComment(ctx, w.owner, "NOVA-1", "", fmt.Sprintf("tc-%d", i), ""))(t)
+			must(w.AddComment(ctx, w.owner, "", page.ID, fmt.Sprintf("pc-%d", i), ""))(t)
+		}
+		if out := use("list_task_comments", map[string]any{"task_id": "NOVA-1"}, true); strings.Contains(out, `"cut"`) || strings.Contains(out, `"total"`) {
+			t.Errorf("50 task comments unexpectedly reported cut/total: %s", out)
+		}
+		if out := use("list_page_comments", map[string]any{"page_id": page.ID}, true); strings.Contains(out, `"cut"`) || strings.Contains(out, `"total"`) {
+			t.Errorf("50 page comments unexpectedly reported cut/total: %s", out)
+		}
+		must(w.AddComment(ctx, w.owner, "NOVA-1", "", "tc-50", ""))(t)
+		must(w.AddComment(ctx, w.owner, "", page.ID, "pc-50", ""))(t)
+		use("list_task_comments", map[string]any{"task_id": "NOVA-1"}, true, `"total":51`, "offset 50")
+		use("list_page_comments", map[string]any{"page_id": page.ID}, true, `"total":51`, "offset 50")
+		if out := use("list_task_comments", map[string]any{"task_id": "NOVA-1", "limit": 10, "offset": 50}, true, `"total":51`, "tc-50"); strings.Contains(out, `"cut"`) {
+			t.Errorf("last page of comments should not be cut: %s", out)
+		}
+
+		// Search: 50 exact vs 51 cut.
+		for i := range 48 {
+			must(w.CreateIssue(ctx, w.owner, w.p.ID, service.IssueInput{Title: ptr(fmt.Sprintf("quasarword %d", i)), ReleaseIDs: &[]string{rel.ID}}))(t)
+		}
+		// 48 issues + NOVA-1, NOVA-2 -> create 2 more to hit 50 search matches.
+		must(w.CreateIssue(ctx, w.owner, w.p.ID, service.IssueInput{Title: ptr("quasarword 48"), ReleaseIDs: &[]string{rel.ID}}))(t)
+		must(w.CreateIssue(ctx, w.owner, w.p.ID, service.IssueInput{Title: ptr("quasarword 49"), ReleaseIDs: &[]string{rel.ID}}))(t)
+		if out := use("search", map[string]any{"query": "quasarword", "project": "NOVA"}, true); strings.Contains(out, `"cut"`) {
+			t.Errorf("50 search hits unexpectedly cut: %s", out)
+		}
+		must(w.CreateIssue(ctx, w.owner, w.p.ID, service.IssueInput{Title: ptr("quasarword 50"), ReleaseIDs: &[]string{rel.ID}}))(t)
+		use("search", map[string]any{"query": "quasarword", "project": "NOVA"}, true, "offset 50")
+		if out := use("search", map[string]any{"query": "quasarword", "project": "NOVA", "offset": 50}, true, "quasarword 50"); strings.Contains(out, `"cut"`) {
+			t.Errorf("search tail unexpectedly cut: %s", out)
+		}
+
+		// list_tasks, list_task_activity, list_activity report cut at limit and not on tail.
+		use("list_tasks", map[string]any{"project": "NOVA", "limit": 50}, true, "offset 50")
+		use("list_task_activity", map[string]any{"task_id": "NOVA-1", "limit": 1}, true, "before ")
+		use("list_activity", map[string]any{"project": "NOVA", "limit": 1}, true, "before ")
+
+		// get_release: 200 exact vs 201 cut (active overflow).
+		for i := 51; i < 200; i++ {
+			must(w.CreateIssue(ctx, w.owner, w.p.ID, service.IssueInput{Title: ptr(fmt.Sprintf("rel %d", i)), ReleaseIDs: &[]string{rel.ID}}))(t)
+		}
+		if out := use("get_release", map[string]any{"project": "NOVA", "release": "3.0"}, true, `"total":200`); strings.Contains(out, `"cut"`) {
+			t.Errorf("200 release tasks unexpectedly cut: %s", out)
+		}
+		must(w.CreateIssue(ctx, w.owner, w.p.ID, service.IssueInput{Title: ptr("rel 200"), ReleaseIDs: &[]string{rel.ID}}))(t)
+		use("get_release", map[string]any{"project": "NOVA", "release": "3.0"}, true, `"total":201`, "list_tasks", "offset 200")
 	})
 }

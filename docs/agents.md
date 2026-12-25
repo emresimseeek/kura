@@ -210,6 +210,9 @@ change came through MCP.
 - `search` gives the sentence that matched as `passage`, with the words in `**`. An asterisk of the text itself has
   a backslash. Often that is enough
   to know which result to open. It is missing when only the title matched.
+  It takes `limit` (default 50, max 200) and `offset`. Every bounded list tool (`list_tasks`, `list_task_comments`,
+  `list_page_comments`, `list_task_activity`, `list_activity`, `list_notifications`, `search`, `get_release`) adds
+  `cut` saying when more items exist and which `offset`, `before` or `list_tasks` call reads the rest.
 - `get_task` with `include` adds the newest handover note, the comments, the open tasks that
   block it, the start of the linked pages, and its pull requests and commits with their build results. The whole answer then stays within about 12
   KB, and `cut` says what was shortened and which tool reads the rest.

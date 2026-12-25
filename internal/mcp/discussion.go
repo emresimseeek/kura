@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"context"
+	"fmt"
 	"maps"
 	"strconv"
 	"strings"
@@ -33,9 +34,28 @@ func commentView(people map[string]string, m service.Comment) comment {
 	return comment{m.ID, deref(m.ParentID), deref(m.AuthorID), credited(people, m.AuthorID, m.Imported), m.Body, at(m.CreatedAt), atPtr(m.EditedAt), atPtr(m.ResolvedAt)}
 }
 
+type pageArgs struct {
+	Limit  int `json:"limit,omitempty" jsonschema:"default 50, max 200"`
+	Offset int `json:"offset,omitempty"`
+}
+
+func offsetCut(noun string, offset, shown, total int) string {
+	if offset+shown >= total {
+		return ""
+	}
+	if offset == 0 {
+		return fmt.Sprintf("%d of %d %s. Call again with offset %d for the rest", shown, total, noun, offset+shown)
+	}
+	return fmt.Sprintf("%d of %d %s (from %d). Call again with offset %d for the rest", shown, total, noun, offset, offset+shown)
+}
+
+func beforeCut(noun, lastID string) string {
+	return fmt.Sprintf("More %s exist. Call again with before %q for older ones", noun, lastID)
+}
+
 // comments lists the comments of a task or page in one workspace.
-func (c *call) comments(ctx context.Context, workspaceID, issueID, pageID string) (any, error) {
-	list, err := c.s.Comments(ctx, c.a, issueID, pageID)
+func (c *call) comments(ctx context.Context, workspaceID, issueID, pageID string, p pageArgs) (any, error) {
+	list, err := c.s.CommentsPage(ctx, c.a, issueID, pageID, p.Limit, p.Offset)
 	if err != nil {
 		return nil, err
 	}
@@ -44,10 +64,18 @@ func (c *call) comments(ctx context.Context, workspaceID, issueID, pageID string
 		return nil, err
 	}
 	out := []comment{}
-	for _, m := range list {
+	for _, m := range list.Items {
 		out = append(out, commentView(people, m))
 	}
-	return map[string]any{"comments": out}, nil
+	res := map[string]any{"comments": out}
+	offset := max(p.Offset, 0)
+	if p.Limit > 0 || p.Offset > 0 || offset+len(out) < list.Total {
+		res["total"] = list.Total
+	}
+	if cut := offsetCut("comments", offset, len(out), list.Total); cut != "" {
+		res["cut"] = cut
+	}
+	return res, nil
 }
 
 func (c *call) addComment(ctx context.Context, issueID, pageID, body, replyTo string) (any, error) {
@@ -172,7 +200,7 @@ func (c *call) feed(ctx context.Context, workspace, project, pageID, before stri
 		if err != nil {
 			return nil, err
 		}
-		events, err := c.s.History(ctx, c.a, "", p.ID, before, limit)
+		events, more, err := c.s.HistoryPage(ctx, c.a, "", p.ID, before, limit)
 		if err != nil {
 			return nil, err
 		}
@@ -183,7 +211,11 @@ func (c *call) feed(ctx context.Context, workspace, project, pageID, before stri
 		for _, e := range events {
 			out = append(out, activityView(names, e))
 		}
-		return map[string]any{"activity": out}, nil
+		res := map[string]any{"activity": out}
+		if more && len(out) > 0 {
+			res["cut"] = beforeCut("entries", out[len(out)-1].ID)
+		}
+		return res, nil
 	}
 	query := service.ActivityQuery{Before: before, Limit: limit}
 	var workspaceID string
@@ -204,7 +236,7 @@ func (c *call) feed(ctx context.Context, workspace, project, pageID, before stri
 			return nil, err
 		}
 	}
-	entries, err := c.s.Activity(ctx, c.a, workspaceID, query)
+	entries, more, err := c.s.ActivityPage(ctx, c.a, workspaceID, query)
 	if err != nil {
 		return nil, err
 	}
@@ -217,7 +249,11 @@ func (c *call) feed(ctx context.Context, workspace, project, pageID, before stri
 		v.Key, v.PageID, v.Title = e.Key, deref(e.Event.PageID), e.Title
 		out = append(out, v)
 	}
-	return map[string]any{"activity": out}, nil
+	res := map[string]any{"activity": out}
+	if more && len(out) > 0 {
+		res["cut"] = beforeCut("entries", out[len(out)-1].ID)
+	}
+	return res, nil
 }
 
 func (t *toolset) discussion() {
@@ -234,13 +270,17 @@ func (t *toolset) discussion() {
 			}
 			return c.addComment(ctx, d.ID, "", in.Body, in.ReplyTo)
 		})
+	type taskComments struct {
+		TaskRef
+		pageArgs
+	}
 	add(t, "list_task_comments", reads, "Read the comments of a task, oldest first. Do it before you work on it, they can change what is wanted.",
-		func(ctx context.Context, c *call, ref TaskRef) (any, error) {
-			d, p, err := c.task(ctx, ref)
+		func(ctx context.Context, c *call, in taskComments) (any, error) {
+			d, p, err := c.task(ctx, in.TaskRef)
 			if err != nil {
 				return nil, err
 			}
-			return c.comments(ctx, p.WorkspaceID, d.ID, "")
+			return c.comments(ctx, p.WorkspaceID, d.ID, "", in.pageArgs)
 		})
 	type edit struct {
 		CommentID string  `json:"comment_id"`
@@ -279,7 +319,7 @@ func (t *toolset) discussion() {
 			if err != nil {
 				return nil, err
 			}
-			events, err := c.s.History(ctx, c.a, d.ID, "", in.Before, in.Limit)
+			events, more, err := c.s.HistoryPage(ctx, c.a, d.ID, "", in.Before, in.Limit)
 			if err != nil {
 				return nil, err
 			}
@@ -291,7 +331,11 @@ func (t *toolset) discussion() {
 			for _, e := range events {
 				out = append(out, activityView(names, e))
 			}
-			return map[string]any{"activity": out}, nil
+			res := map[string]any{"activity": out}
+			if more && len(out) > 0 {
+				res["cut"] = beforeCut("entries", out[len(out)-1].ID)
+			}
+			return res, nil
 		})
 
 	type feed struct {
@@ -453,7 +497,11 @@ func (t *toolset) discussion() {
 				}
 				out = append(out, v)
 			}
-			return map[string]any{"notifications": out, "unread": list.Unread}, nil
+			res := map[string]any{"notifications": out, "unread": list.Unread}
+			if list.More && len(out) > 0 {
+				res["cut"] = beforeCut("notifications", out[len(out)-1].ID)
+			}
+			return res, nil
 		})
 
 	type search struct {
@@ -461,6 +509,7 @@ func (t *toolset) discussion() {
 		Workspace string `json:"workspace,omitempty" jsonschema:"if there are several and no project"`
 		Project   string `json:"project,omitempty" jsonschema:"only this project and its wiki"`
 		Kind      string `json:"kind,omitempty" jsonschema:"task, page or comment"`
+		pageArgs
 	}
 	add(t, "search", reads, "Find tasks, wiki pages and comments by words. passage is the sentence found, the words in **.",
 		func(ctx context.Context, c *call, in search) (any, error) {
@@ -486,7 +535,8 @@ func (t *toolset) discussion() {
 				}
 				workspaceID = w.ID
 			}
-			hits, err := c.s.Search(ctx, c.a, workspaceID, query)
+			offset := max(in.Offset, 0)
+			list, err := c.s.SearchPage(ctx, c.a, workspaceID, query, in.Limit, offset)
 			if err != nil {
 				return nil, err
 			}
@@ -508,13 +558,17 @@ func (t *toolset) discussion() {
 				return nil, err
 			}
 			out := []hit{}
-			for _, h := range hits {
+			for _, h := range list.Items {
 				if h.Kind == "issue" {
 					h.Kind = "task"
 				}
 				out = append(out, hit{h.Kind, h.ID, h.Title, h.Key, deref(h.IssueID), deref(h.PageID), deref(h.ProjectID),
 					confirmationView(people, h.Confirmed), replacementView(h.ReplacedBy), marked(h.Passage)})
 			}
-			return map[string]any{"results": out}, nil
+			res := map[string]any{"results": out}
+			if list.HasMore && len(out) > 0 {
+				res["cut"] = fmt.Sprintf("More results after these %d. Call again with offset %d (or narrow query, project or kind)", len(out), offset+len(out))
+			}
+			return res, nil
 		})
 }
