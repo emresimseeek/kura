@@ -14,6 +14,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 )
@@ -25,25 +26,52 @@ const ProtocolVersion = 1
 const (
 	DefaultWorkerSocket = "/run/kura-build/build.sock"
 
-	MaxFrameBytes       = 256 << 10
-	MaxChunkBytes       = 64 << 10
-	MaxCommandBytes     = 16 << 10
-	MaxSetupBytes       = 16 << 10
-	MaxSyncInFiles      = 20000
-	MaxSyncInFileBytes  = 50 << 20
-	MaxSyncInTotal      = 512 << 20
-	MaxSyncOutFiles     = 2000
-	MaxSyncOutFileBytes = 20 << 20
-	MaxSyncOutTotal     = 100 << 20
-	MaxDeletedFiles     = 500
-	MaxOutputBytes      = 4 << 20
-	MaxTailBytes        = 16 << 10
-	MaxTailLines        = 80
-	MaxQueueWaiting     = 20
-	MaxBuildPlaces      = 8
-	MaxBuildMinutes     = 60
-	MaxConcurrentRuns   = 8
+	MaxFrameBytes           = 256 << 10
+	MaxChunkBytes           = 64 << 10
+	MaxCommandBytes         = 16 << 10
+	MaxSetupBytes           = 16 << 10
+	MaxSyncInFiles          = 20000
+	MaxSyncInFileBytes      = 50 << 20
+	MaxSyncInTotal          = 512 << 20
+	MaxSyncOutFiles         = 2000
+	MaxSyncOutFileBytes     = 20 << 20
+	MaxSyncOutTotal         = 100 << 20
+	MaxDeletedFiles         = 500
+	MaxOutputBytes          = 4 << 20
+	MaxTailBytes            = 16 << 10
+	MaxTailLines            = 80
+	MaxQueueWaiting         = 20
+	MaxBuildPlaces          = 8
+	MaxBuildMinutes         = 60
+	MaxConcurrentRuns       = 8
+	DefaultBuildDiskLimitGB = 15
+	MaxBuildDiskLimitGB     = 1000
+	DefaultBuildCopyHours   = 24
+	MaxBuildCopyHours       = 24 * 365
+	DefaultMinFreeGB        = 5
+	MaxMinFreeGB            = 500
 )
+
+// StartWait is how long a build may wait on the worker, for running builds and the
+// cleaning of the disk, before its own time begins.
+func StartWait(timeoutSec int) time.Duration {
+	return time.Duration(timeoutSec+60) * time.Second
+}
+
+// EffectiveMinFreeBytes resolves the minimum free-space threshold for a volume.
+// When manualGB <= 0 (not set by hand), it uses min(5 GiB, 10% of totalBytes).
+func EffectiveMinFreeBytes(totalBytes uint64, manualGB int) uint64 {
+	if manualGB > 0 {
+		return uint64(manualGB) << 30
+	}
+	def := uint64(DefaultMinFreeGB) << 30
+	if totalBytes > 0 {
+		if tenPct := totalBytes / 10; tenPct < def {
+			return tenPct
+		}
+	}
+	return def
+}
 
 var workKeyRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
 
@@ -284,12 +312,21 @@ type FileEntry struct {
 type WorkerMsg struct {
 	Type string `json:"type"`
 
-	// Health request/response fields.
-	Protocol int    `json:"protocol,omitempty"`
-	OK       bool   `json:"ok,omitempty"`
-	Version  string `json:"version,omitempty"`
-	DiskUsed int64  `json:"disk_used,omitempty"`
-	Active   int    `json:"active,omitempty"`
+	// Health / Clean request and response fields.
+	Protocol         int      `json:"protocol,omitempty"`
+	OK               bool     `json:"ok,omitempty"`
+	Version          string   `json:"version,omitempty"`
+	DiskUsed         int64    `json:"disk_used,omitempty"`
+	DiskFree         int64    `json:"disk_free,omitempty"`
+	DiskTotal        int64    `json:"disk_total,omitempty"`
+	Active           int      `json:"active,omitempty"`
+	BuildDiskLimitGB int      `json:"build_disk_limit_gb,omitempty"`
+	BuildCopyHours   int      `json:"build_copy_hours,omitempty"`
+	MinFreeGB        int      `json:"min_free_gb,omitempty"`
+	HasBusyKeys      bool     `json:"has_busy_keys,omitempty"`
+	BusyKeys         []string `json:"busy_keys,omitempty"`
+	RemovedKeys      []string `json:"removed_keys,omitempty"`
+	CleanAll         bool     `json:"clean_all,omitempty"` // also what is below the limits
 
 	// Run / Cancel / Remove request fields.
 	ID         string            `json:"id,omitempty"`
@@ -337,6 +374,7 @@ const (
 	MsgCancel     = "cancel"
 	MsgRemove     = "remove"
 	MsgList       = "list"
+	MsgClean      = "clean"
 	MsgOutput     = "output"
 	MsgSyncStart  = "sync_start"
 	MsgSyncDelete = "sync_delete"

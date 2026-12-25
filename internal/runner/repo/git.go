@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -19,6 +20,7 @@ import (
 const (
 	localGitTimeout   = 2 * time.Minute
 	networkGitTimeout = 5 * time.Minute
+	gcGitTimeout      = 10 * time.Minute
 	maxGitOutput      = 512 << 10
 )
 
@@ -40,6 +42,7 @@ type gitOpts struct {
 	token       string
 	timeout     time.Duration
 	emptyHome   string
+	lowPriority bool
 	extraConfig [][2]string
 	extraEnv    []string
 }
@@ -322,7 +325,7 @@ func (m *Manager) gitRun(ctx context.Context, opts gitOpts, args ...string) (str
 	}
 	fullArgs = append(fullArgs, args...)
 
-	cmd := exec.CommandContext(ctx, gitPath, fullArgs...)
+	cmd := buildGitCommand(ctx, gitPath, opts.lowPriority, fullArgs)
 	if opts.dir != "" {
 		cmd.Dir = opts.dir
 	}
@@ -354,6 +357,18 @@ func (m *Manager) gitRun(ctx context.Context, opts gitOpts, args ...string) (str
 		return outStr, errStr, fmt.Errorf("git %s: %w", safeVerb(args), err)
 	}
 	return outStr, errStr, nil
+}
+
+func buildGitCommand(ctx context.Context, gitPath string, lowPriority bool, args []string) *exec.Cmd {
+	if lowPriority && runtime.GOOS != "windows" {
+		if nicePath, err := exec.LookPath("nice"); err == nil {
+			niceArgs := make([]string, 0, len(args)+3)
+			niceArgs = append(niceArgs, "-n", "19", gitPath)
+			niceArgs = append(niceArgs, args...)
+			return exec.CommandContext(ctx, nicePath, niceArgs...)
+		}
+	}
+	return exec.CommandContext(ctx, gitPath, args...)
 }
 
 func buildGitEnv(opts gitOpts) []string {

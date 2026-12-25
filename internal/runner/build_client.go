@@ -18,8 +18,25 @@ type BuildWorkerClient struct {
 	Socket string
 }
 
+// WorkerLimits carries runner-managed disk settings and busy issue keys to the builder.
+type WorkerLimits struct {
+	BuildDiskLimitGB int
+	BuildCopyHours   int
+	MinFreeGB        int
+	HasBusyKeys      bool
+	BusyKeys         []string
+}
+
+// CleanResult summarizes a builder volume cleanup call.
+type CleanResult struct {
+	RemovedKeys []string
+	DiskUsed    int64
+	DiskFree    int64
+	DiskTotal   int64
+}
+
 // Health verifies the build worker is reachable and speaks the matching protocol version.
-func (c *BuildWorkerClient) Health(ctx context.Context) (buildproto.WorkerMsg, error) {
+func (c *BuildWorkerClient) Health(ctx context.Context, limits WorkerLimits) (buildproto.WorkerMsg, error) {
 	if c == nil || c.Socket == "" {
 		return buildproto.WorkerMsg{}, errors.New("build socket not configured")
 	}
@@ -37,7 +54,15 @@ func (c *BuildWorkerClient) Health(ctx context.Context) (buildproto.WorkerMsg, e
 	}
 	defer conn.Close()
 	_ = conn.SetDeadline(time.Now().Add(3 * time.Second))
-	if err := buildproto.WriteFrame(conn, buildproto.WorkerMsg{Type: buildproto.MsgHealth, Protocol: buildproto.ProtocolVersion}); err != nil {
+	if err := buildproto.WriteFrame(conn, buildproto.WorkerMsg{
+		Type:             buildproto.MsgHealth,
+		Protocol:         buildproto.ProtocolVersion,
+		BuildDiskLimitGB: limits.BuildDiskLimitGB,
+		BuildCopyHours:   limits.BuildCopyHours,
+		MinFreeGB:        limits.MinFreeGB,
+		HasBusyKeys:      limits.HasBusyKeys,
+		BusyKeys:         limits.BusyKeys,
+	}); err != nil {
 		return buildproto.WorkerMsg{}, err
 	}
 	var resp buildproto.WorkerMsg
@@ -48,6 +73,58 @@ func (c *BuildWorkerClient) Health(ctx context.Context) (buildproto.WorkerMsg, e
 		return buildproto.WorkerMsg{}, fmt.Errorf("build worker unhealthy or protocol mismatch (%d)", resp.Protocol)
 	}
 	return resp, nil
+}
+
+// Clean asks the build worker to run a volume cleanup immediately.
+func (c *BuildWorkerClient) Clean(ctx context.Context, limits WorkerLimits, all bool) (CleanResult, error) {
+	var out CleanResult
+	if c == nil || c.Socket == "" {
+		return out, nil
+	}
+	var d net.Dialer
+	dialCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	conn, err := d.DialContext(dialCtx, "unix", c.Socket)
+	if err != nil {
+		return out, err
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(2 * time.Minute))
+	if err := buildproto.WriteFrame(conn, buildproto.WorkerMsg{
+		Type:             buildproto.MsgClean,
+		CleanAll:         all,
+		Protocol:         buildproto.ProtocolVersion,
+		BuildDiskLimitGB: limits.BuildDiskLimitGB,
+		BuildCopyHours:   limits.BuildCopyHours,
+		MinFreeGB:        limits.MinFreeGB,
+		HasBusyKeys:      limits.HasBusyKeys,
+		BusyKeys:         limits.BusyKeys,
+	}); err != nil {
+		return out, err
+	}
+	for {
+		var resp buildproto.WorkerMsg
+		if err := buildproto.ReadFrame(conn, &resp); err != nil {
+			return out, err
+		}
+		switch resp.Type {
+		case buildproto.MsgClean:
+			for _, k := range resp.RemovedKeys {
+				if buildproto.ValidateWorkKey(k) == nil {
+					out.RemovedKeys = append(out.RemovedKeys, k)
+				}
+			}
+		case buildproto.MsgDone:
+			out.DiskUsed = resp.DiskUsed
+			out.DiskFree = resp.DiskFree
+			out.DiskTotal = resp.DiskTotal
+			return out, nil
+		case buildproto.MsgError:
+			return out, errors.New(resp.Error)
+		default:
+			return out, fmt.Errorf("unexpected clean response %q", resp.Type)
+		}
+	}
 }
 
 // Remove deletes a build copy directory on the worker when the runner cleans up its worktree.
@@ -152,6 +229,7 @@ type workerRunParams struct {
 	SetupCmd   string
 	RunSetup   bool
 	FullSync   bool
+	Limits     WorkerLimits
 	ToSend     []syncFileRef
 	Deleted    []string
 	PreEntries map[string]repo.TreeEntry
@@ -197,21 +275,28 @@ func (c *BuildWorkerClient) RunBuild(ctx context.Context, rm *repo.Manager, p wo
 		select {
 		case <-ctx.Done():
 			_ = buildproto.WriteFrame(conn, buildproto.WorkerMsg{Type: buildproto.MsgCancel, ID: p.ID})
+			// A worker that waits or cleans does not hear the cancel; do not wait for it.
+			_ = conn.SetReadDeadline(time.Now().Add(30 * time.Second))
 		case <-doneWatch:
 		}
 	}()
 
 	if err := buildproto.WriteFrame(conn, buildproto.WorkerMsg{
-		Type:       buildproto.MsgRun,
-		Protocol:   buildproto.ProtocolVersion,
-		ID:         p.ID,
-		WorkKey:    p.WorkKey,
-		Command:    p.Command,
-		Env:        p.Env,
-		TimeoutSec: p.TimeoutSec,
-		SetupCmd:   p.SetupCmd,
-		RunSetup:   p.RunSetup,
-		FullSync:   p.FullSync,
+		Type:             buildproto.MsgRun,
+		Protocol:         buildproto.ProtocolVersion,
+		ID:               p.ID,
+		WorkKey:          p.WorkKey,
+		Command:          p.Command,
+		Env:              p.Env,
+		TimeoutSec:       p.TimeoutSec,
+		SetupCmd:         p.SetupCmd,
+		RunSetup:         p.RunSetup,
+		FullSync:         p.FullSync,
+		BuildDiskLimitGB: p.Limits.BuildDiskLimitGB,
+		BuildCopyHours:   p.Limits.BuildCopyHours,
+		MinFreeGB:        p.Limits.MinFreeGB,
+		HasBusyKeys:      p.Limits.HasBusyKeys,
+		BusyKeys:         p.Limits.BusyKeys,
 	}); err != nil {
 		return res, err
 	}
@@ -225,6 +310,9 @@ func (c *BuildWorkerClient) RunBuild(ctx context.Context, rm *repo.Manager, p wo
 			ID:      p.ID,
 			Deleted: chunk,
 		}); err != nil {
+			if earlyReply(conn, &res, &err) {
+				return res, nil
+			}
 			return res, err
 		}
 		res.SentDeletes = append(res.SentDeletes, chunk...)
@@ -253,6 +341,9 @@ func (c *BuildWorkerClient) RunBuild(ctx context.Context, rm *repo.Manager, p wo
 				ID:   p.ID,
 				File: &buildproto.FileEntry{Path: ref.Path, Mode: "120000", Target: target},
 			}); err != nil {
+				if earlyReply(conn, &res, &err) {
+					return res, nil
+				}
 				return res, err
 			}
 			res.SentFiles = append(res.SentFiles, ref)
@@ -267,6 +358,9 @@ func (c *BuildWorkerClient) RunBuild(ctx context.Context, rm *repo.Manager, p wo
 			ID:   p.ID,
 			File: &buildproto.FileEntry{Path: ref.Path, Mode: ref.Entry.Mode, Size: int64(len(data))},
 		}); err != nil {
+			if earlyReply(conn, &res, &err) {
+				return res, nil
+			}
 			return res, err
 		}
 		for off := 0; off < len(data); off += buildproto.MaxChunkBytes {
@@ -276,10 +370,16 @@ func (c *BuildWorkerClient) RunBuild(ctx context.Context, rm *repo.Manager, p wo
 				ID:   p.ID,
 				Data: data[off:end],
 			}); err != nil {
+				if earlyReply(conn, &res, &err) {
+					return res, nil
+				}
 				return res, err
 			}
 		}
 		if err := buildproto.WriteFrame(conn, buildproto.WorkerMsg{Type: buildproto.MsgFileEnd, ID: p.ID}); err != nil {
+			if earlyReply(conn, &res, &err) {
+				return res, nil
+			}
 			return res, err
 		}
 		res.SentFiles = append(res.SentFiles, ref)
@@ -290,6 +390,9 @@ func (c *BuildWorkerClient) RunBuild(ctx context.Context, rm *repo.Manager, p wo
 		}
 	}
 	if err := buildproto.WriteFrame(conn, buildproto.WorkerMsg{Type: buildproto.MsgRunStart, ID: p.ID}); err != nil {
+		if earlyReply(conn, &res, &err) {
+			return res, nil
+		}
 		return res, err
 	}
 
@@ -475,6 +578,27 @@ applyBack:
 		}
 	}
 	return res, nil
+}
+
+// earlyReply reads the answer of a worker that stopped to listen before all files
+// were sent: it wants a full sync, or it refused the build and says why.
+func earlyReply(conn net.Conn, res *workerRunResult, err *error) bool {
+	_ = conn.SetReadDeadline(time.Now().Add(500 * time.Millisecond))
+	defer func() { _ = conn.SetReadDeadline(time.Time{}) }()
+	var m buildproto.WorkerMsg
+	if buildproto.ReadFrame(conn, &m) != nil {
+		return false
+	}
+	switch m.Type {
+	case buildproto.MsgNeedFull:
+		res.NeedFull = true
+		return true
+	case buildproto.MsgError:
+		if m.Error != "" {
+			*err = errors.New(m.Error)
+		}
+	}
+	return false
 }
 
 // ReportBuilds posts build state transitions to POST /api/v1/runner/builds.

@@ -1074,3 +1074,77 @@ func progress(w io.Writer, format string, args ...any) {
 		_, _ = fmt.Fprintf(w, format, args...)
 	}
 }
+
+var codexBinaryNames = []string{"codex", "codex-code-mode-host", "codex-exec-server"}
+
+// resolveCodexVersionDir returns <shareDir>/codex/<version> if <binDir>/codex
+// is a symlink pointing inside it, or "" otherwise.
+func resolveCodexVersionDir(shareDir, binDir string) string {
+	return resolveCodexTargetDir(shareDir, filepath.Join(binDir, "codex"))
+}
+
+func resolveCodexTargetDir(shareDir, linkPath string) string {
+	codexRoot := filepath.Clean(filepath.Join(shareDir, "codex"))
+	target, err := os.Readlink(linkPath)
+	if err != nil || target == "" {
+		return ""
+	}
+	if !filepath.IsAbs(target) {
+		target = filepath.Join(filepath.Dir(linkPath), target)
+	}
+	target = filepath.Clean(target)
+	rel, err := filepath.Rel(codexRoot, target)
+	if err != nil || rel == "." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || rel == ".." {
+		return ""
+	}
+	ver, _, ok := strings.Cut(rel, string(filepath.Separator))
+	if !ok || ver == "" || ver == "." || ver == ".." {
+		return ""
+	}
+	return filepath.Join(codexRoot, ver)
+}
+
+// pruneOldCodexVersions removes unused version directories under
+// <shareDir>/codex/, keeping the current symlink target(s) in binDir and any
+// directory in keepDirs (used by running Codex jobs).
+func pruneOldCodexVersions(shareDir, binDir string, keepDirs map[string]bool) []string {
+	codexRoot := filepath.Clean(filepath.Join(shareDir, "codex"))
+	st, err := os.Lstat(codexRoot)
+	if err != nil || st.Mode()&os.ModeSymlink != 0 || !st.IsDir() {
+		return nil
+	}
+	keep := map[string]bool{}
+	foundCurrent := false
+	for _, name := range codexBinaryNames {
+		if dir := resolveCodexTargetDir(shareDir, filepath.Join(binDir, name)); dir != "" {
+			keep[filepath.Clean(dir)] = true
+			foundCurrent = true
+		}
+	}
+	if !foundCurrent {
+		return nil
+	}
+	for dir, v := range keepDirs {
+		if v && dir != "" {
+			keep[filepath.Clean(dir)] = true
+		}
+	}
+	entries, err := os.ReadDir(codexRoot)
+	if err != nil {
+		return nil
+	}
+	var removed []string
+	for _, e := range entries {
+		if e.Type()&os.ModeSymlink != 0 || !e.IsDir() {
+			continue
+		}
+		dir := filepath.Clean(filepath.Join(codexRoot, e.Name()))
+		if keep[dir] {
+			continue
+		}
+		if err := os.RemoveAll(dir); err == nil {
+			removed = append(removed, dir)
+		}
+	}
+	return removed
+}

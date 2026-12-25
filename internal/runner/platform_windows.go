@@ -4,6 +4,6 @@ package runner
 
 const supported = false
 
-func diskFreeBytes(string) (uint64, error) {
-	return 0, nil
+func diskSpaceBytes(string) (freeBytes, totalBytes uint64, err error) {
+	return 0, 0, nil
 }

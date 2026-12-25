@@ -44,6 +44,11 @@ func (m *Manager) snapshotIndexPath(repoName, worktreeKey string) (string, error
 	return p, nil
 }
 
+// RemoveSnapshotIndex deletes the cached snapshot index for (repoName, worktreeKey).
+func (m *Manager) RemoveSnapshotIndex(repoName, worktreeKey string) {
+	m.removeSnapshotIndex(repoName, worktreeKey)
+}
+
 func (m *Manager) removeSnapshotIndex(repoName, worktreeKey string) {
 	if repoName == "" || worktreeKey == "" {
 		return

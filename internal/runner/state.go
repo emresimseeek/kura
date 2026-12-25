@@ -67,6 +67,10 @@ func (w worktreeRecord) storageKey() string {
 	return w.IssueKey
 }
 
+func (w worktreeRecord) isReview() bool {
+	return w.WorktreeKey != "" && w.IssueKey != "" && w.WorktreeKey == w.IssueKey+"-review"
+}
+
 func validateJobID(id string) error {
 	if id == "" || id == "." || id == ".." || !safeJobIDRe.MatchString(id) {
 		return fmt.Errorf("invalid job id %q", id)
@@ -139,7 +143,7 @@ func listJobStates(stateDir string) ([]jobState, error) {
 	var out []jobState
 	for _, e := range entries {
 		name := e.Name()
-		if filepath.Ext(name) != ".json" || name == "worktrees.json" {
+		if filepath.Ext(name) != ".json" || name == "worktrees.json" || name == "disk_settings.json" || name == "repo_gc.json" || name == "build_copies.json" {
 			continue
 		}
 		id := name[:len(name)-len(".json")]
@@ -183,6 +187,69 @@ func saveWorktrees(stateDir string, list map[string]worktreeRecord) error {
 		return err
 	}
 	return writeFileAtomic(worktreesPath(stateDir), raw, 0o600)
+}
+
+const maxSeenCleanIDs = 64
+
+type diskSettingsState struct {
+	Remote       DiskSettings `json:"remote,omitempty"`
+	HasRemote    bool         `json:"has_remote,omitempty"`
+	SeenCleanIDs []string     `json:"seen_clean_ids,omitempty"`
+}
+
+func diskSettingsStatePath(stateDir string) string {
+	return filepath.Join(stateDir, "disk_settings.json")
+}
+
+func loadDiskSettingsState(stateDir string) diskSettingsState {
+	raw, err := readFileNoSymlink(diskSettingsStatePath(stateDir), 64<<10)
+	if err != nil {
+		return diskSettingsState{}
+	}
+	var st diskSettingsState
+	if json.Unmarshal(raw, &st) != nil {
+		return diskSettingsState{}
+	}
+	st.Remote, _ = sanitizeRemoteDiskSettings(st.Remote)
+	if len(st.SeenCleanIDs) > maxSeenCleanIDs {
+		st.SeenCleanIDs = st.SeenCleanIDs[len(st.SeenCleanIDs)-maxSeenCleanIDs:]
+	}
+	return st
+}
+
+func saveDiskSettingsState(stateDir string, st diskSettingsState) error {
+	if len(st.SeenCleanIDs) > maxSeenCleanIDs {
+		st.SeenCleanIDs = st.SeenCleanIDs[len(st.SeenCleanIDs)-maxSeenCleanIDs:]
+	}
+	raw, err := json.Marshal(st)
+	if err != nil {
+		return err
+	}
+	return writeFileAtomic(diskSettingsStatePath(stateDir), raw, 0o600)
+}
+
+func repoGCStatePath(stateDir string) string {
+	return filepath.Join(stateDir, "repo_gc.json")
+}
+
+func loadRepoGCState(stateDir string) map[string]int64 {
+	raw, err := readFileNoSymlink(repoGCStatePath(stateDir), 256<<10)
+	if err != nil {
+		return map[string]int64{}
+	}
+	var out map[string]int64
+	if json.Unmarshal(raw, &out) != nil || out == nil {
+		return map[string]int64{}
+	}
+	return out
+}
+
+func saveRepoGCState(stateDir string, st map[string]int64) error {
+	raw, err := json.Marshal(st)
+	if err != nil {
+		return err
+	}
+	return writeFileAtomic(repoGCStatePath(stateDir), raw, 0o600)
 }
 
 func readFileNoSymlink(path string, maxBytes int64) ([]byte, error) {

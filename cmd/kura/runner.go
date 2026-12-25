@@ -108,7 +108,15 @@ func runRunnerStatus(ctx context.Context, dir string, args []string, out io.Writ
 	default:
 		fmt.Fprintln(out, "Paired: no")
 	}
-	fmt.Fprintf(out, "Disk: %.1f MB / %d GB\n", float64(rep.DiskUsed)/(1<<20), rep.DiskLimitGB)
+	fmt.Fprintf(out, "Runner disk: %s / %d GB\n", formatDiskSize(rep.DiskUsed), rep.DiskLimitGB)
+	if rep.BuildReady {
+		fmt.Fprintf(out, "Builds disk: %s / %d GB\n", formatDiskSize(rep.BuildDiskUsed), rep.BuildDiskLimitGB)
+	} else {
+		fmt.Fprintf(out, "Builds disk: unavailable (limit %d GB)\n", rep.BuildDiskLimitGB)
+	}
+	if rep.DiskTotal > 0 || rep.DiskFree > 0 {
+		fmt.Fprintf(out, "Free space: %s / min %s\n", formatDiskSize(int64(rep.DiskFree)), formatDiskSize(int64(rep.MinFreeBytes)))
+	}
 	if next, due := update.PendingRestart("", versionName()); due {
 		fmt.Fprintf(out, "Update: kura %s installed; restart runner to use it\n", next)
 	}
@@ -135,6 +143,13 @@ func runRunnerStatus(ctx context.Context, dir string, args []string, out io.Writ
 		}
 	}
 	return nil
+}
+
+func formatDiskSize(bytes int64) string {
+	if bytes >= 1<<30 {
+		return fmt.Sprintf("%.1f GB", float64(bytes)/(1<<30))
+	}
+	return fmt.Sprintf("%.1f MB", float64(bytes)/(1<<20))
 }
 
 func formatSandboxStatus(st program.Status) string {

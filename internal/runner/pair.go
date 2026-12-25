@@ -5,10 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"runtime"
 	"sort"
 	"strings"
 
+	"github.com/emresimseeek/kura/internal/buildproto"
 	"github.com/emresimseeek/kura/internal/runner/program"
 	"github.com/emresimseeek/kura/internal/runner/repo"
 )
@@ -69,15 +71,22 @@ func Pair(ctx context.Context, dir, address, code, name, version string) (Config
 
 // StatusReport summarizes runner pairing, disk usage, and installed programs.
 type StatusReport struct {
-	Dir         string
-	Paired      bool
-	ServerURL   string
-	RunnerName  string
-	RunnerID    string
-	DiskUsed    int64
-	DiskLimitGB int
-	Programs    []ProgramReport
-	ConfigError string
+	Dir              string
+	Paired           bool
+	ServerURL        string
+	RunnerName       string
+	RunnerID         string
+	DiskUsed         int64
+	DiskLimitGB      int
+	BuildReady       bool
+	BuildDiskUsed    int64
+	BuildDiskLimitGB int
+	BuildCopyHours   int
+	DiskFree         uint64
+	DiskTotal        uint64
+	MinFreeBytes     uint64
+	Programs         []ProgramReport
+	ConfigError      string
 }
 
 // ProgramReport pairs a program name with its Check result.
@@ -90,22 +99,50 @@ type ProgramReport struct {
 // Inspect gathers status information without using any model tokens.
 func Inspect(ctx context.Context, dir string, programs map[string]program.Program) StatusReport {
 	rep := StatusReport{
-		Dir:         dir,
-		DiskLimitGB: DefaultDiskLimitGB,
+		Dir:              dir,
+		DiskLimitGB:      DefaultDiskLimitGB,
+		BuildDiskLimitGB: DefaultBuildDiskLimitGB,
+		BuildCopyHours:   DefaultBuildCopyHours,
 	}
-	if cfg, err := LoadConfig(dir); err == nil {
+	var cfg Config
+	if loaded, err := LoadConfig(dir); err == nil {
+		cfg = loaded
 		rep.Paired = true
 		rep.ServerURL = cfg.ServerURL
 		rep.RunnerName = cfg.Name
 		rep.RunnerID = cfg.RunnerID
-		if cfg.DiskLimitGB > 0 {
-			rep.DiskLimitGB = cfg.DiskLimitGB
-		}
 	} else if !errors.Is(err, os.ErrNotExist) {
 		rep.ConfigError = err.Error()
 	}
+	eff := cfg
+	if st := loadDiskSettingsState(filepath.Join(dir, "state")); st.HasRemote {
+		eff, _ = mergeDiskSettings(cfg, st.Remote)
+	}
+	rep.DiskLimitGB = eff.diskLimitGB()
+	rep.BuildDiskLimitGB = eff.buildDiskLimitGB()
+	rep.BuildCopyHours = eff.buildCopyHours()
+
 	if sz, err := repo.DirSize(dir); err == nil {
 		rep.DiskUsed = sz
+	}
+	if free, total, err := diskSpaceBytes(dir); err == nil {
+		rep.DiskFree = free
+		rep.DiskTotal = total
+		rep.MinFreeBytes = effectiveMinFreeBytes(total, eff.MinFreeGB)
+	}
+	sock := strings.TrimSpace(cfg.BuildSocket)
+	if sock == "" {
+		sock = strings.TrimSpace(os.Getenv("KURA_BUILD_SOCKET"))
+	}
+	if sock == "" {
+		sock = buildproto.DefaultWorkerSocket
+	}
+	if sock != "" {
+		cli := &BuildWorkerClient{Socket: sock}
+		if resp, err := cli.Health(ctx, WorkerLimits{}); err == nil {
+			rep.BuildReady = true
+			rep.BuildDiskUsed = resp.DiskUsed
+		}
 	}
 
 	names := make([]string, 0, len(programs))

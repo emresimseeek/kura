@@ -39,8 +39,15 @@ type Options struct {
 	Socket  string // unix socket path, e.g. /run/kura-build/build.sock
 	Version string
 	Log     *slog.Logger
-	// Now allows deterministic clocks in tests.
-	Now func() time.Time
+	// Optional initial limits (runner overrides via health/run/clean messages).
+	BuildDiskLimitGB int
+	BuildCopyHours   int
+	MinFreeGB        int
+	// Optional intervals and hooks for deterministic tests.
+	Now               func() time.Time
+	DiskInterval      time.Duration
+	FreeCheckInterval time.Duration
+	Statfs            func(path string) (freeBytes, totalBytes uint64, err error)
 }
 
 // Worker accepts build commands from the paired runner over a unix socket.
@@ -53,22 +60,46 @@ type Worker struct {
 	log     *slog.Logger
 	now     func() time.Time
 
-	mu           sync.Mutex
-	active       map[string]*activeRun
-	sem          chan struct{}
-	wg           sync.WaitGroup
-	diskUsed     atomic.Int64
-	diskInterval time.Duration
-	waitDelay    time.Duration
-	sizeFn       func(context.Context, string) int64
+	mu                sync.Mutex
+	active            map[string]*activeRun
+	starting          map[string]string
+	removing          map[string]bool
+	removeDoneCh      chan struct{}
+	activeTmp         map[string]bool
+	busyKeys          map[string]bool
+	hasBusyKeys       bool
+	buildDiskLimitGB  int
+	buildCopyHours    int
+	minFreeGBVal      int
+	drainForClean     bool
+	drainMode         cleanMode
+	cleaning          bool
+	cleanDoneCh       chan struct{}
+	diskMeta          diskState
+	cleanMu           sync.Mutex
+	sem               chan struct{}
+	wg                sync.WaitGroup
+	diskUsed          atomic.Int64
+	diskInterval      time.Duration
+	freeCheckInterval time.Duration
+	waitDelay         time.Duration
+	sizeFn            func(context.Context, string) int64
+	statfsFn          func(path string) (freeBytes, totalBytes uint64, err error)
 }
 
 type activeRun struct {
+	workKey string
+	tmpDir  string
 	cancel  context.CancelFunc
 	pgid    int
 	reaping bool
 	reaped  bool
+	diskErr atomic.Pointer[string]
 	mu      sync.Mutex
+}
+
+func (a *activeRun) setDiskErr(msg string) {
+	a.diskErr.CompareAndSwap(nil, &msg)
 }
 
 func (a *activeRun) setPGID(pgid int) {
@@ -141,20 +172,57 @@ func New(opts Options) (*Worker, error) {
 			return nil, fmt.Errorf("%s must be a real directory", d)
 		}
 	}
-	return &Worker{
-		dir:          dir,
-		builds:       builds,
-		tmpDir:       tmpDir,
-		sock:         opts.Socket,
-		version:      opts.Version,
-		log:          opts.Log,
-		now:          opts.Now,
-		active:       map[string]*activeRun{},
-		sem:          make(chan struct{}, buildproto.MaxConcurrentRuns),
-		diskInterval: defaultDiskInterval,
-		waitDelay:    defaultStopGrace,
-		sizeFn:       dirSizeCtx,
-	}, nil
+	limitGB := opts.BuildDiskLimitGB
+	if limitGB <= 0 || limitGB > buildproto.MaxBuildDiskLimitGB {
+		limitGB = buildproto.DefaultBuildDiskLimitGB
+	}
+	copyHours := opts.BuildCopyHours
+	if copyHours <= 0 || copyHours > buildproto.MaxBuildCopyHours {
+		copyHours = buildproto.DefaultBuildCopyHours
+	}
+	minFreeGB := opts.MinFreeGB
+	if minFreeGB < 0 || minFreeGB > buildproto.MaxMinFreeGB {
+		minFreeGB = 0
+	}
+	diskInterval := opts.DiskInterval
+	if diskInterval <= 0 {
+		diskInterval = defaultDiskInterval
+	}
+	freeInterval := opts.FreeCheckInterval
+	if freeInterval <= 0 {
+		freeInterval = defaultFreeCheckInterval
+	}
+	statfsFn := opts.Statfs
+	if statfsFn == nil {
+		statfsFn = statfsBytes
+	}
+	w := &Worker{
+		dir:               dir,
+		builds:            builds,
+		tmpDir:            tmpDir,
+		sock:              opts.Socket,
+		version:           opts.Version,
+		log:               opts.Log,
+		now:               opts.Now,
+		active:            map[string]*activeRun{},
+		starting:          map[string]string{},
+		removing:          map[string]bool{},
+		removeDoneCh:      make(chan struct{}),
+		activeTmp:         map[string]bool{},
+		busyKeys:          map[string]bool{},
+		buildDiskLimitGB:  limitGB,
+		buildCopyHours:    copyHours,
+		minFreeGBVal:      minFreeGB,
+		cleanDoneCh:       make(chan struct{}),
+		sem:               make(chan struct{}, buildproto.MaxConcurrentRuns),
+		diskInterval:      diskInterval,
+		freeCheckInterval: freeInterval,
+		waitDelay:         defaultStopGrace,
+		sizeFn:            dirSizeCtx,
+		statfsFn:          statfsFn,
+	}
+	w.diskMeta = w.loadDiskState()
+	return w, nil
 }
 
 // Run listens on the unix socket until ctx is canceled.
@@ -240,19 +308,49 @@ func (w *Worker) handleConn(ctx context.Context, conn net.Conn) {
 	}
 	switch first.Type {
 	case buildproto.MsgHealth:
+		w.applyLimits(first.BuildDiskLimitGB, first.BuildCopyHours, first.MinFreeGB, first.HasBusyKeys, first.BusyKeys)
 		w.mu.Lock()
 		active := len(w.active)
 		w.mu.Unlock()
+		free, total, _ := w.statfsFn(w.dir)
 		_ = buildproto.WriteFrame(conn, buildproto.WorkerMsg{
-			Type:     buildproto.MsgHealth,
-			Protocol: buildproto.ProtocolVersion,
-			OK:       true,
-			Version:  w.version,
-			DiskUsed: w.diskUsed.Load(),
-			Active:   active,
+			Type:      buildproto.MsgHealth,
+			Protocol:  buildproto.ProtocolVersion,
+			OK:        true,
+			Version:   w.version,
+			DiskUsed:  w.diskUsed.Load(),
+			DiskFree:  int64(free),
+			DiskTotal: int64(total),
+			Active:    active,
 		})
 	case buildproto.MsgList:
+		w.applyLimits(first.BuildDiskLimitGB, first.BuildCopyHours, first.MinFreeGB, first.HasBusyKeys, first.BusyKeys)
 		w.handleList(conn)
+	case buildproto.MsgClean:
+		w.applyLimits(first.BuildDiskLimitGB, first.BuildCopyHours, first.MinFreeGB, first.HasBusyKeys, first.BusyKeys)
+		mode := cleanFree
+		if first.CleanAll {
+			mode = cleanAll
+		}
+		removed := w.cleanVolume(ctx, "", mode)
+		sort.Strings(removed)
+		for i := 0; i < len(removed); i += listCopiesChunkLimit {
+			end := min(i+listCopiesChunkLimit, len(removed))
+			if err := buildproto.WriteFrame(conn, buildproto.WorkerMsg{
+				Type:        buildproto.MsgClean,
+				RemovedKeys: removed[i:end],
+			}); err != nil {
+				return
+			}
+		}
+		free, total, _ := w.statfsFn(w.dir)
+		_ = buildproto.WriteFrame(conn, buildproto.WorkerMsg{
+			Type:      buildproto.MsgDone,
+			OK:        true,
+			DiskUsed:  w.diskUsed.Load(),
+			DiskFree:  int64(free),
+			DiskTotal: int64(total),
+		})
 	case buildproto.MsgCancel:
 		if first.ID != "" {
 			w.mu.Lock()
@@ -265,7 +363,17 @@ func (w *Worker) handleConn(ctx context.Context, conn net.Conn) {
 		}
 		_ = buildproto.WriteFrame(conn, buildproto.WorkerMsg{Type: buildproto.MsgDone, OK: true})
 	case buildproto.MsgRemove:
-		if err := w.removeBuildCopy(first.WorkKey); err != nil {
+		if err := buildproto.ValidateWorkKey(first.WorkKey); err != nil {
+			_ = buildproto.WriteFrame(conn, buildproto.WorkerMsg{Type: buildproto.MsgError, Error: err.Error()})
+			return
+		}
+		if !w.tryReserveCopyRemoval(first.WorkKey, "") {
+			_ = buildproto.WriteFrame(conn, buildproto.WorkerMsg{Type: buildproto.MsgError, Error: "build copy is in use"})
+			return
+		}
+		err := w.removeBuildCopy(first.WorkKey)
+		w.releaseCopyRemoval(first.WorkKey)
+		if err != nil {
 			_ = buildproto.WriteFrame(conn, buildproto.WorkerMsg{Type: buildproto.MsgError, Error: err.Error()})
 			return
 		}
@@ -277,25 +385,38 @@ func (w *Worker) handleConn(ctx context.Context, conn net.Conn) {
 	}
 }
 
-func (w *Worker) refreshDiskLoop(ctx context.Context) {
-	fn := w.sizeFn
-	if fn == nil {
-		fn = dirSizeCtx
+func (w *Worker) stopActiveForDisk(msg string) {
+	w.mu.Lock()
+	runs := make([]*activeRun, 0, len(w.active))
+	for _, r := range w.active {
+		runs = append(runs, r)
 	}
+	w.mu.Unlock()
+	for _, r := range runs {
+		r.setDiskErr(msg)
+		r.cancel()
+		r.kill(false)
+	}
+}
+
+// refreshDiskOnce measures the volume, cleans what is due and stops the running
+// builds when they still hold more than twice the limit afterwards.
+func (w *Worker) refreshDiskOnce(ctx context.Context) {
+	w.cleanVolume(ctx, "", cleanLimit)
+	if ctx.Err() != nil {
+		return
+	}
+	if used, limit := w.diskUsed.Load(), w.limitBytes(); used > 2*limit {
+		w.stopActiveForDisk(formatOverDoubleLimit(used, limit))
+	}
+}
+
+func (w *Worker) refreshDiskLoop(ctx context.Context) {
 	interval := w.diskInterval
 	if interval <= 0 {
 		interval = defaultDiskInterval
 	}
-	update := func() {
-		if ctx.Err() != nil {
-			return
-		}
-		sz := fn(ctx, w.dir)
-		if ctx.Err() == nil && sz >= 0 {
-			w.diskUsed.Store(sz)
-		}
-	}
-	update()
+	w.refreshDiskOnce(ctx)
 	tick := time.NewTicker(interval)
 	defer tick.Stop()
 	for {
@@ -303,7 +424,7 @@ func (w *Worker) refreshDiskLoop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-tick.C:
-			update()
+			w.refreshDiskOnce(ctx)
 		}
 	}
 }
@@ -335,22 +456,80 @@ func (w *Worker) handleList(conn net.Conn) {
 	_ = buildproto.WriteFrame(conn, buildproto.WorkerMsg{Type: buildproto.MsgDone, OK: true})
 }
 
-func (w *Worker) removeBuildCopy(workKey string) error {
-	if err := buildproto.ValidateWorkKey(workKey); err != nil {
-		return err
+func (w *Worker) watchDiskDuringRun(stopCh <-chan struct{}, ar *activeRun) {
+	interval := w.freeCheckInterval
+	if interval <= 0 {
+		interval = defaultFreeCheckInterval
 	}
-	p := filepath.Join(w.builds, workKey)
-	st, err := os.Lstat(p)
-	if errors.Is(err, os.ErrNotExist) {
+	tick := time.NewTicker(interval)
+	defer tick.Stop()
+	check := func() bool {
+		free, total, err := w.statfsFn(w.dir)
+		if err == nil && total > 0 {
+			halfNeed := EffectiveMinFreeBytes(total, w.minFreeGB()) / 2
+			if halfNeed > 0 && free < halfNeed {
+				ar.setDiskErr(formatNotEnoughSpace(free, halfNeed))
+				ar.cancel()
+				ar.kill(false)
+				return true
+			}
+		}
+		limit := w.limitBytes()
+		if used := w.diskUsed.Load(); used > 2*limit {
+			ar.setDiskErr(formatOverDoubleLimit(used, limit))
+			ar.cancel()
+			ar.kill(false)
+			return true
+		}
+		return false
+	}
+	for {
+		select {
+		case <-stopCh:
+			return
+		case <-tick.C:
+			if check() {
+				return
+			}
+		}
+	}
+}
+
+func (w *Worker) waitIfDrainingOrRemoving(ctx context.Context, runID, workKey string) error {
+	for {
+		w.mu.Lock()
+		if _, exists := w.active[runID]; exists {
+			w.mu.Unlock()
+			return errors.New("duplicate run id")
+		}
+		if _, exists := w.starting[runID]; exists {
+			w.mu.Unlock()
+			return errors.New("duplicate run id")
+		}
+		if w.drainForClean || w.cleaning {
+			ch := w.cleanDoneCh
+			w.mu.Unlock()
+			select {
+			case <-ch:
+				continue
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+		if w.removing[workKey] {
+			ch := w.removeDoneCh
+			w.mu.Unlock()
+			select {
+			case <-ch:
+				continue
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+		w.starting[runID] = workKey
+		w.mu.Unlock()
 		return nil
 	}
-	if err != nil {
-		return err
-	}
-	if st.Mode()&os.ModeSymlink != 0 {
-		return os.Remove(p)
-	}
-	return os.RemoveAll(p)
 }
 
 func (w *Worker) handleRun(parentCtx context.Context, conn net.Conn, req buildproto.WorkerMsg) {
@@ -406,6 +585,27 @@ func (w *Worker) handleRun(parentCtx context.Context, conn net.Conn, req buildpr
 		timeoutSec = buildproto.MaxBuildMinutes * 60
 	}
 
+	w.applyLimits(req.BuildDiskLimitGB, req.BuildCopyHours, req.MinFreeGB, req.HasBusyKeys, req.BusyKeys)
+
+	// Hold back new builds while cache cleanup drains active builds. The wait and
+	// the cleaning before the start have their own time, not the one of the build.
+	waitCtx, waitCancel := context.WithTimeout(parentCtx, buildproto.StartWait(timeoutSec))
+	defer waitCancel()
+	if err := w.waitIfDrainingOrRemoving(waitCtx, req.ID, req.WorkKey); err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			err = errors.New("the builder was still cleaning its disk; try again")
+		}
+		failMsg(err)
+		return
+	}
+	defer func() {
+		w.mu.Lock()
+		delete(w.starting, req.ID)
+		delete(w.active, req.ID)
+		w.mu.Unlock()
+		w.maybeDrainClean(parentCtx)
+	}()
+
 	select {
 	case w.sem <- struct{}{}:
 		defer func() { <-w.sem }()
@@ -414,12 +614,27 @@ func (w *Worker) handleRun(parentCtx context.Context, conn net.Conn, req buildpr
 		return
 	}
 
+	// Clean before starting when volume is over limit or free space is below min_free_gb.
+	free, total, fsErr := w.statfsFn(w.dir)
+	needFree := EffectiveMinFreeBytes(total, w.minFreeGB())
+	if (fsErr == nil && total > 0 && free < needFree) || w.diskUsed.Load() > w.limitBytes() {
+		w.cleanVolume(waitCtx, req.WorkKey, cleanFree)
+		free, total, fsErr = w.statfsFn(w.dir)
+		needFree = EffectiveMinFreeBytes(total, w.minFreeGB())
+	}
+	if fsErr == nil && total > 0 && free < needFree {
+		failMsg(errors.New(formatNotEnoughSpace(free, needFree)))
+		w.drainSyncFrames(conn, conn)
+		return
+	}
+
 	buildDir := filepath.Join(w.builds, req.WorkKey)
 	isFresh := false
 	if st, err := os.Lstat(buildDir); errors.Is(err, os.ErrNotExist) {
 		isFresh = true
 		if !req.FullSync {
-			_ = send(buildproto.WorkerMsg{Type: buildproto.MsgNeedFull, ID: req.ID, NeedFull: true})
+			_ = send(buildproto.WorkerMsg{Type: buildproto.MsgNeedFull, ID: req.ID, NeedFull: true, Error: "copy missing"})
+			w.drainSyncFrames(conn, conn)
 			return
 		}
 		if err := os.MkdirAll(buildDir, 0o700); err != nil {
@@ -434,22 +649,27 @@ func (w *Worker) handleRun(parentCtx context.Context, conn net.Conn, req buildpr
 		return
 	}
 
+	waitCancel()
 	runCtx, cancel := context.WithTimeout(parentCtx, time.Duration(timeoutSec)*time.Second)
 	defer cancel()
-	ar := &activeRun{cancel: cancel}
-	w.mu.Lock()
-	if _, exists := w.active[req.ID]; exists {
-		w.mu.Unlock()
-		failMsg(errors.New("duplicate run id"))
+
+	tmpName := w.runTmpName(req.ID)
+	runTmpDir := filepath.Join(w.tmpDir, tmpName)
+	if err := os.MkdirAll(runTmpDir, 0o700); err != nil {
+		failMsg(err)
 		return
 	}
+	w.registerActiveTmp(tmpName)
+	defer func() {
+		_ = os.RemoveAll(runTmpDir)
+		w.unregisterActiveTmp(tmpName)
+	}()
+
+	ar := &activeRun{workKey: req.WorkKey, tmpDir: runTmpDir, cancel: cancel}
+	w.mu.Lock()
+	delete(w.starting, req.ID)
 	w.active[req.ID] = ar
 	w.mu.Unlock()
-	defer func() {
-		w.mu.Lock()
-		delete(w.active, req.ID)
-		w.mu.Unlock()
-	}()
 
 	// Receive streamed files and deletions before starting.
 	received, err := w.receiveSync(conn, buildDir)
@@ -462,6 +682,8 @@ func (w *Worker) handleRun(parentCtx context.Context, conn net.Conn, req buildpr
 			w.log.Warn("prune extraneous build files failed", "work_key", req.WorkKey, "err", err)
 		}
 	}
+
+	w.touchCopy(req.WorkKey)
 
 	// Listen for an out-of-band cancel message on the same socket while executing.
 	go func() {
@@ -487,8 +709,15 @@ func (w *Worker) handleRun(parentCtx context.Context, conn net.Conn, req buildpr
 		preSnap = map[string]snapEntry{}
 	}
 
+	watchStop := make(chan struct{})
+	watchDone := make(chan struct{})
+	go func() {
+		defer close(watchDone)
+		w.watchDiskDuringRun(watchStop, ar)
+	}()
+
 	start := w.now()
-	env := w.buildEnv(req.Env)
+	env := w.buildEnv(req.Env, runTmpDir)
 	streamWriter := &frameLogWriter{send: send, id: req.ID}
 
 	setupRan := false
@@ -521,7 +750,19 @@ func (w *Worker) handleRun(parentCtx context.Context, conn net.Conn, req buildpr
 		timedOut = to
 		canceled = ccl
 	}
+	close(watchStop)
+	<-watchDone
 	streamWriter.Flush()
+
+	if diskErr := ar.diskErr.Load(); diskErr != nil {
+		// Remove this build's copy and report failure without syncing back partial outputs.
+		_ = w.removeBuildCopy(req.WorkKey)
+		failMsg(errors.New(*diskErr))
+		return
+	}
+
+	w.touchCopy(req.WorkKey)
+	w.touchMiseTools(req.SetupCmd, req.Command)
 
 	if !canceled {
 		postSnap, snapErr := w.snapshotNonIgnored(context.Background(), buildDir)
@@ -692,7 +933,10 @@ func (w *Worker) receiveSync(conn net.Conn, buildDir string) (map[string]bool, e
 	}
 }
 
-func (w *Worker) buildEnv(extra map[string]string) []string {
+func (w *Worker) buildEnv(extra map[string]string, tmpDir string) []string {
+	if tmpDir == "" {
+		tmpDir = w.tmpDir
+	}
 	miseData := filepath.Join(w.dir, ".local", "share", "mise")
 	miseCache := filepath.Join(w.dir, ".cache", "mise")
 	miseCfg := filepath.Join(w.dir, ".config", "mise")
@@ -704,8 +948,8 @@ func (w *Worker) buildEnv(extra map[string]string) []string {
 		"LOGNAME=kura",
 		"LANG=C.UTF-8",
 		"TERM=xterm",
-		"TMPDIR=" + w.tmpDir,
-		"GOTMPDIR=" + w.tmpDir,
+		"TMPDIR=" + tmpDir,
+		"GOTMPDIR=" + tmpDir,
 		"XDG_CONFIG_HOME=" + filepath.Join(w.dir, ".config"),
 		"XDG_DATA_HOME=" + filepath.Join(w.dir, ".local", "share"),
 		"XDG_CACHE_HOME=" + cacheDir,
@@ -813,7 +1057,12 @@ func (w *Worker) listNonIgnoredPaths(ctx context.Context, buildDir string) ([]st
 	if err != nil {
 		return nil, err
 	}
-	defer os.RemoveAll(tmpGit)
+	tmpName := filepath.Base(tmpGit)
+	w.registerActiveTmp(tmpName)
+	defer func() {
+		_ = os.RemoveAll(tmpGit)
+		w.unregisterActiveTmp(tmpName)
+	}()
 
 	gitEnv := []string{
 		"PATH=/usr/local/bin:/usr/bin:/bin",
@@ -1139,21 +1388,4 @@ func hashFileNoFollow(path string) (string, error) {
 		return "", err
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil
-}
-
-func dirSizeCtx(ctx context.Context, root string) int64 {
-	var total int64
-	_ = filepath.WalkDir(root, func(_ string, d os.DirEntry, err error) error {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		if err != nil || d.Type()&os.ModeSymlink != 0 || d.IsDir() {
-			return nil
-		}
-		if info, err := d.Info(); err == nil {
-			total += info.Size()
-		}
-		return nil
-	})
-	return total
 }

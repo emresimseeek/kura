@@ -30,7 +30,7 @@ func (r *Runner) findWorktreeRecord(issueKey, branch string) (string, worktreeRe
 	r.wtMu.Lock()
 	defer r.wtMu.Unlock()
 	for k, rec := range r.worktrees {
-		if rec.WorktreeKey != "" && rec.IssueKey != "" && rec.WorktreeKey == rec.IssueKey+"-review" {
+		if rec.isReview() {
 			continue
 		}
 		// An issue has a second worktree after a fresh start; only the branch tells them apart.

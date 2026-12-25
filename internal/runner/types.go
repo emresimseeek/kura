@@ -114,6 +114,19 @@ type PollRequest struct {
 	BuildReady        bool                      `json:"build_ready"`
 }
 
+// DiskSettings holds optional disk limits and an optional one-shot cleanup
+// request delivered in PollResponse. Omitted fields leave runner.json or
+// default values active.
+type DiskSettings struct {
+	DiskLimitGB      *int   `json:"disk_limit_gb,omitempty"`
+	WorktreeDays     *int   `json:"worktree_days,omitempty"`
+	BuildDiskLimitGB *int   `json:"build_disk_limit_gb,omitempty"`
+	BuildCopyHours   *int   `json:"build_copy_hours,omitempty"`
+	MinFreeGB        *int   `json:"min_free_gb,omitempty"`
+	CleanNow         bool   `json:"clean_now,omitempty"`
+	CleanRequestID   string `json:"clean_request_id,omitempty"`
+}
+
 // PollResponse is returned by POST /api/v1/runner/poll.
 type PollResponse struct {
 	Jobs            []Job               `json:"jobs"`
@@ -124,6 +137,7 @@ type PollResponse struct {
 	BuildPlaces     int                 `json:"build_places,omitempty"`
 	BuildOrder      map[string][]string `json:"build_order,omitempty"`
 	WorktreeActions []WorktreeAction    `json:"worktree_actions,omitempty"`
+	Disk            *DiskSettings       `json:"disk,omitempty"`
 }
 
 // JobInputs groups pending messages for a running job.

@@ -6,6 +6,10 @@
 # No ports are published and no container engine socket is mounted.
 # Outbound HTTPS (443) is the only network access required. Restrict egress to
 # private/RFC1918 and link-local ranges with host firewall rules when needed.
+# Disk limits (disk_limit_gb default 20, build_disk_limit_gb default 15) apply per
+# person: two people with the defaults can use 2 x (20 + 15) = 70 GB on the host
+# disk, plus container images, installed agent binaries in /data/.local, and logs.
+# After updating images, remove unused old images with `docker image prune`.
 name: kura-runners
 
 x-runner-common: &runner-common
@@ -40,6 +44,11 @@ x-runner-common: &runner-common
   cpus: "2.0"
   mem_limit: 4g
   memswap_limit: 4g
+  logging:
+    driver: json-file
+    options:
+      max-size: "10m"
+      max-file: "3"
   environment:
     HOME: /data
     KURA_RUNNER_DIR: /data/runner
@@ -69,6 +78,11 @@ x-builder-common: &builder-common
   cpus: "2.0"
   mem_limit: 4g
   memswap_limit: 4g
+  logging:
+    driver: json-file
+    options:
+      max-size: "10m"
+      max-file: "3"
   environment:
     HOME: /work
     KURA_BUILD_DIR: /work
