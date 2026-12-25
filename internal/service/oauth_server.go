@@ -105,9 +105,10 @@ type OAuthProtectedResourceMetadata struct {
 func (s *Service) OAuthProtectedResource() OAuthProtectedResourceMetadata {
 	base := oauthBaseURL(s.Cfg.BaseURL)
 	return OAuthProtectedResourceMetadata{
-		Resource:               base + "/mcp",
-		AuthorizationServers:   []string{base},
-		ScopesSupported:        []string{ScopeRead, ScopeWrite, ScopeDelete},
+		Resource:             base + "/mcp",
+		AuthorizationServers: []string{base},
+		// Programs ask for everything that is listed here, so delete is left out. The person can still allow it.
+		ScopesSupported:        []string{ScopeRead, ScopeWrite},
 		BearerMethodsSupported: []string{"header"},
 		ResourceName:           "Kura",
 	}
@@ -331,6 +332,10 @@ func matchOAuthRedirectURI(registered []string, requested string) (*url.URL, boo
 
 func matchKnownOAuthProgram(clientName string) *string {
 	clean := strings.ToLower(cleanProgram(clientName))
+	// Claude Code adds the name of the server: "Claude Code (kura)".
+	if name, rest, ok := strings.Cut(clean, " ("); ok && strings.HasSuffix(rest, ")") {
+		clean = name
+	}
 	if clean == "" {
 		return nil
 	}
@@ -543,6 +548,8 @@ type OAuthRequestInfo struct {
 	Scopes     []string          `json:"scopes"`
 	Workspaces []OAuthWorkspace  `json:"workspaces"`
 	Computer   string            `json:"computer"`
+	// Connected holds the computers where this program is connected already. A sign-in with the same name takes the place of the old one.
+	Connected []string `json:"connected"`
 }
 
 func eligibleOAuthWorkspaces(ctx context.Context, q *store.Q, userID string) ([]OAuthWorkspace, error) {
@@ -572,12 +579,20 @@ func (s *Service) OAuthRequest(ctx context.Context, a Actor, rawQuery, userAgent
 	if err != nil {
 		return OAuthRequestInfo{}, err
 	}
+	var connected []string
+	if err := s.DB.Q().Select(ctx, &connected, `SELECT DISTINCT k.name FROM api_keys k JOIN users u ON u.id = k.user_id
+		WHERE u.owner_id = ? AND u.agent_type = ? AND u.program_of IS NULL AND u.disabled_at IS NULL AND k.kind = ? AND k.revoked_at IS NULL
+			AND (u.program = ? OR (u.program IS NULL AND u.name = ?)) ORDER BY k.name`,
+		a.UserID, agentProgram, apiKeyKindBrowser, deref(req.Client.Program), req.Client.Name); err != nil {
+		return OAuthRequestInfo{}, err
+	}
 	return OAuthRequestInfo{
 		Client:     req.Client,
 		Redirect:   OAuthRedirectInfo{Host: req.RedirectURL.Host, Local: req.RedirectLocal},
 		Scopes:     req.Scopes,
 		Workspaces: workspaces,
 		Computer:   suggestComputerName(userAgent),
+		Connected:  orEmpty(connected),
 	}, nil
 }
 

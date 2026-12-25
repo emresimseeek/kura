@@ -105,7 +105,7 @@ describe("connect-programs helpers", () => {
     const codex = getProgramInstructions("codex", "https://kura.example.com", true);
     expect(codex).toEqual({
       kind: "command",
-      command: "codex mcp add kura --url https://kura.example.com/mcp\ncodex mcp login kura",
+      command: "codex mcp add kura --url https://kura.example.com/mcp",
     });
 
     const opencodeUnix = getProgramInstructions("opencode", "https://kura.example.com", false);

@@ -161,7 +161,7 @@ session is over.
 | GET, POST `/me/api-keys` | `{user_id?, name, scopes, project_ids, expires_at?, own_names?}` | ApiKey[]; POST adds `token` once |
 | PATCH, DELETE `/me/api-keys/{id}` | `{name, limited, project_ids, expires_at, own_names}` | ApiKey |
 | GET `/me/api-keys/{id}/calls` | `?only=writes\|errors&limit=&before=` | ApiKeyCall[] |
-| GET `/oauth/request` | query of `/oauth/authorize` (browser session only) | `{client: {name, program}, redirect: {host, local}, scopes, workspaces: [{id, name, slug}], computer}` |
+| GET `/oauth/request` | query of `/oauth/authorize` (browser session only) | `{client: {name, program}, redirect: {host, local}, scopes, workspaces: [{id, name, slug}], computer, connected: string[]}` (`connected`: computers where the program is connected already) |
 | POST `/oauth/decision` | `{request, allow, workspace_id, scopes, computer}` (browser session only) | `{redirect_to}` |
 | GET, PATCH `/me/notification-settings` | `{email, kinds, due_reminder_minutes}` | same, with `workspaces: NotificationRule[]` |
 | PUT, DELETE `/me/notification-settings/workspaces/{id}` | `{enabled, email, project_ids}` | NotificationRule |

@@ -19,6 +19,7 @@ function makeRequest(values: Partial<OAuthRequest> = {}): OAuthRequest {
       { id: "w2", name: "North", slug: "north" },
     ],
     computer: "Mac",
+    connected: [],
     ...values,
   };
 }
@@ -146,6 +147,15 @@ describe("/oauth/authorize", () => {
       computer: "Mac",
     });
     expect(await screen.findByText("You can close this tab.")).toBeInTheDocument();
+  });
+
+  it("says that a computer is connected already until it gets another name", async () => {
+    mockApi({ ...signedIn, "GET /oauth/request": makeRequest({ connected: ["Mac"] }) });
+    renderApp(`/oauth/authorize?${query}`);
+
+    expect(await screen.findByText(/“Mac” is connected already/)).toBeInTheDocument();
+    await userEvent.type(screen.getByLabelText("Computer"), " 2");
+    expect(screen.queryByText(/is connected already/)).not.toBeInTheDocument();
   });
 
   it("disables Allow when the user has no workspace", async () => {

@@ -62,6 +62,8 @@ export const auth = {
   "oauth.access.write": "Read and write",
   "oauth.access.delete": "Read, write and delete",
   "oauth.computer": "Computer",
+  "oauth.computerTaken":
+    "“{name}” is connected already. The new connection takes its place. For a second computer, enter another name.",
   "oauth.cancel": "Cancel",
   "oauth.allow": "Allow",
   "oauth.closeTab": "You can close this tab.",

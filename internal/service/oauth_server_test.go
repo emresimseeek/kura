@@ -47,6 +47,7 @@ func oauthErrCode(err error) string {
 func TestOAuthProgramMatchingAndRedirects(t *testing.T) {
 	cases := map[string]string{
 		"Claude Code":         "claude code",
+		"Claude Code (kura)":  "claude code",
 		"claude-code":         "claude code",
 		"Codex":               "codex",
 		"codex-mcp-client":    "codex",
@@ -59,6 +60,7 @@ func TestOAuthProgramMatchingAndRedirects(t *testing.T) {
 		"Cursor":              "cursor",
 		"Visual Studio Code":  "vs code",
 		"My Evil Claude Code": "",
+		"Evil (Claude Code)":  "",
 		"Custom Tool":         "",
 	}
 	for input, want := range cases {
@@ -189,6 +191,10 @@ func TestOAuthClockLifecycleAndReuse(t *testing.T) {
 		}, "192.0.2.1"))(t)
 		if tok.Scope != "read write" || tok.ExpiresIn != 3600 {
 			t.Fatalf("unexpected token: %+v", tok)
+		}
+
+		if again := must(e.OAuthRequest(ctx, e.owner, rawReq, "Macintosh"))(t); len(info.Connected) != 0 || !slices.Equal(again.Connected, []string{"Mac"}) {
+			t.Fatalf("connected computers: %v, then %v", info.Connected, again.Connected)
 		}
 
 		// Access works on MCP before 1h, fails at 1h.

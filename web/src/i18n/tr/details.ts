@@ -538,4 +538,15 @@ export const details: Record<string, string> = {
   "Waiting: the runner needs Kura 2.2 or newer for this job, update it":
     "Bekliyor: runner bu job için Kura 2.2 veya üzeri gerektiriyor, güncelleyin",
   "The agent may not change this pull request now": "Agent şu anda bu pull request'i değiştiremez",
+  "A browser connection cannot use separate program names":
+    "Tarayıcıdan kurulan bir bağlantı ayrı program adları kullanamaz",
+  "Choose at least the read scope": "En az okuma iznini seçin",
+  "A connection needs at least the read scope": "Bir bağlantının en az okuma izni olmalı",
+  "Duplicate parameter Xyz": "Xyz parametresi birden fazla kez verilmiş",
+  "The authorization request query is invalid": "Bağlantı isteği geçerli değil",
+  "redirect_uri is not registered for this client": "redirect_uri bu program için kayıtlı değil",
+  "response_type must be code": "response_type, code olmalı",
+  "code_challenge_method must be S256": "code_challenge_method, S256 olmalı",
+  "code_challenge must be a valid S256 challenge": "code_challenge geçerli bir S256 değeri olmalı",
+  "The requested resource does not match this server": "İstenen resource bu server'a ait değil",
 };

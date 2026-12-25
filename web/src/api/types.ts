@@ -304,6 +304,8 @@ export interface OAuthRequest {
   scopes: ApiKeyScope[];
   workspaces: { id: string; name: string; slug: string }[];
   computer: string;
+  /** Computers where the program is connected already. */
+  connected: string[];
 }
 
 export interface OAuthDecisionInput {

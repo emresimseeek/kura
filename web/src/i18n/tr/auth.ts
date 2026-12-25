@@ -67,6 +67,8 @@ export const auth: Translation<typeof english> = {
   "oauth.access.write": "Okuma ve yazma",
   "oauth.access.delete": "Okuma, yazma ve silme",
   "oauth.computer": "Bilgisayar",
+  "oauth.computerTaken":
+    "“{name}” zaten bağlı. Yeni bağlantı onun yerine geçer. İkinci bir bilgisayar için başka bir ad yazın.",
   "oauth.cancel": "Vazgeç",
   "oauth.allow": "İzin ver",
   "oauth.closeTab": "Bu sekmeyi kapatabilirsin.",

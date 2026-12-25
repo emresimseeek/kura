@@ -304,6 +304,11 @@ function OAuthConsentForm({
             className="h-8 w-44 max-w-[60%] text-right text-sm"
           />
         </div>
+        {data.connected.includes(computer.trim() || data.computer) && (
+          <p role="status" className="py-3 text-muted-foreground text-sm">
+            {t("auth.oauth.computerTaken", { name: computer.trim() || data.computer })}
+          </p>
+        )}
       </div>
 
       <div className="grid grid-cols-2 gap-3">

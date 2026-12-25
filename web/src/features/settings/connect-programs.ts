@@ -71,7 +71,7 @@ export function getProgramInstructions(
     case "codex":
       return {
         kind: "command",
-        command: `codex mcp add kura --url ${mcpUrl}\ncodex mcp login kura`,
+        command: `codex mcp add kura --url ${mcpUrl}`,
       };
     case "antigravity":
       return {

@@ -66,8 +66,9 @@ Add Kura's MCP URL, then start sign-in. Your browser opens the consent screen wh
 
   ```sh
   codex mcp add kura --url https://kura.example.com/mcp
-  codex mcp login kura
   ```
+
+  This starts the sign-in at once. `codex mcp login kura` starts it again later.
 
 - **OpenCode** ([MCP](https://opencode.ai/docs/mcp-servers)):
 
