@@ -27,6 +27,8 @@ type table struct {
 	name string
 	// parent is the column that refers to another row of the same table.
 	parent string
+	// dropped is a table that is gone, unless the same migrations create it again.
+	dropped bool
 }
 
 var (
@@ -35,7 +37,8 @@ var (
 )
 
 // tablesUpTo lists the tables that the migrations up to a version leave behind. The
-// order in which they are created is also the one in which they can be filled.
+// order in which they are created is also the one in which they can be filled. One that is
+// built anew keeps its place, because others may refer to it.
 func tablesUpTo(d Dialect, version string) ([]table, error) {
 	all, err := migrationsFor(d)
 	if err != nil {
@@ -47,17 +50,20 @@ func tablesUpTo(d Dialect, version string) ([]table, error) {
 			break
 		}
 		for _, found := range tableOp.FindAllStringSubmatch(m.sql, -1) {
+			name := found[1] + found[3]
+			idx := slices.IndexFunc(out, func(known table) bool { return known.name == name })
 			if found[3] != "" {
-				out = slices.DeleteFunc(out, func(t table) bool { return t.name == found[3] })
+				if idx >= 0 {
+					out[idx].dropped = true
+				}
 				continue
 			}
-			t := table{name: found[1]}
+			t := table{name: name}
 			for _, r := range reference.FindAllStringSubmatch(found[2], -1) {
 				if r[2] == t.name {
 					t.parent = r[1]
 				}
 			}
-			idx := slices.IndexFunc(out, func(existing table) bool { return existing.name == t.name })
 			if idx >= 0 {
 				out[idx] = t
 			} else {
@@ -65,7 +71,7 @@ func tablesUpTo(d Dialect, version string) ([]table, error) {
 			}
 		}
 	}
-	return out, nil
+	return slices.DeleteFunc(out, func(t table) bool { return t.dropped }), nil
 }
 
 // Version is the last migration that was applied, and empty for a new database.
