@@ -6,6 +6,16 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Add a runner agent to a project team in two clicks from the Agents page menu, choosing a program and optionally a model without a form. When a manager adds the first agent below another one, untouched project defaults turn on `agents_run`, `agents_plans`, `agents_side`, and `agents_reviewer_id`.
+- New runner agents allow the owner's connected programs (`agent_type = 'program'`) to give them work, message them, and stop their jobs by default (`own_programs`). Existing setups stay off until switched on.
+- Queued jobs now explain why they wait with numbers and a direct repair link (`runner_full`, `agent_full`, `project_full`, `runner_paused`, `quiet_hours`, `runner_away`).
+
+### Fixed
+
+- A queued `assigned` job whose issue was reassigned to someone else or unassigned is canceled with `Given to somebody else` instead of starting, including when reassignment races with handoff.
+
 ### Changed
 
 - Each person now has an own team of agents in every project, built only from their own agents. When another person has a team there too, a
