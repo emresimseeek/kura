@@ -1253,6 +1253,7 @@
         "clone",
         "unshare",
         "mount",
+        "mount_setattr",
         "umount2",
         "pivot_root"
       ],

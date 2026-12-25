@@ -390,7 +390,7 @@ func TestAntigravitySteerAndPermissions(t *testing.T) {
 		t.Skip(ErrUnsupported.Error())
 	}
 	workDir := t.TempDir()
-	recFile := filepath.Join(t.TempDir(), "rec.json")
+	recFile := filepath.Join(workDir, "rec.json")
 	secret := "kura_secret_agy_test"
 
 	agy := &AntigravityCLI{Binary: os.Args[0]}
@@ -478,8 +478,8 @@ func TestOpenCodeQueueAndConfigIsolation(t *testing.T) {
 		t.Skip(ErrUnsupported.Error())
 	}
 	workDir := t.TempDir()
-	recFile := filepath.Join(t.TempDir(), "rec.json")
-	gatePath := filepath.Join(t.TempDir(), "gate.fifo")
+	recFile := filepath.Join(workDir, "rec.json")
+	gatePath := filepath.Join(workDir, "gate.fifo")
 	if err := makeFIFO(gatePath); err != nil {
 		t.Fatalf("makeFIFO: %v", err)
 	}
@@ -571,13 +571,14 @@ func TestOpenCodeUndeliveredOnFinishAndAuthError(t *testing.T) {
 	if !platformSupported {
 		t.Skip(ErrUnsupported.Error())
 	}
-	gatePath := filepath.Join(t.TempDir(), "gate.fifo")
+	workDir := t.TempDir()
+	gatePath := filepath.Join(workDir, "gate.fifo")
 	if err := makeFIFO(gatePath); err != nil {
 		t.Fatalf("makeFIFO: %v", err)
 	}
 	oc := &OpenCodeCLI{Binary: os.Args[0]}
 	sess, err := oc.Start(context.Background(), Spec{
-		Dir:    t.TempDir(),
+		Dir:    workDir,
 		Prompt: "p1",
 		Env: []string{
 			"KURA_TEST_FAKE_PROGRAM=acp-agent",
@@ -787,13 +788,14 @@ func TestACPQueueEmitsInputReadWhenLaunched(t *testing.T) {
 	if !platformSupported {
 		t.Skip(ErrUnsupported.Error())
 	}
-	gatePath := filepath.Join(t.TempDir(), "gate.fifo")
+	workDir := t.TempDir()
+	gatePath := filepath.Join(workDir, "gate.fifo")
 	if err := makeFIFO(gatePath); err != nil {
 		t.Fatalf("makeFIFO: %v", err)
 	}
 	oc := &OpenCodeCLI{Binary: os.Args[0]}
 	sess, err := oc.Start(context.Background(), Spec{
-		Dir:    t.TempDir(),
+		Dir:    workDir,
 		Prompt: "p1",
 		Env: []string{
 			"KURA_TEST_FAKE_PROGRAM=acp-agent",
@@ -873,7 +875,7 @@ func TestACPInternetModesStdioBridgeAndBrokenMCP(t *testing.T) {
 	}
 
 	// mcpCapabilities.http=false falls back to kura mcp stdio bridge.
-	recBridge := filepath.Join(t.TempDir(), "rec-bridge.json")
+	recBridge := filepath.Join(workDir, "rec-bridge.json")
 	agy := &AntigravityCLI{Binary: os.Args[0], bridgeBinary: "/usr/local/bin/kura"}
 	sess, err := agy.Start(context.Background(), Spec{
 		Dir:        workDir,
@@ -909,7 +911,7 @@ func TestACPInternetModesStdioBridgeAndBrokenMCP(t *testing.T) {
 	}
 
 	// Broken external MCP server triggers retry with Kura only and a notice step.
-	recBroken := filepath.Join(t.TempDir(), "rec-broken.json")
+	recBroken := filepath.Join(workDir, "rec-broken.json")
 	sess, err = agy.Start(context.Background(), Spec{
 		Dir:        workDir,
 		Prompt:     "go",

@@ -73,7 +73,7 @@ func TestClaudeSessionIsolationAndTwoTurns(t *testing.T) {
 	}
 	dir := t.TempDir()
 	jobDir := t.TempDir()
-	recFile := filepath.Join(t.TempDir(), "rec.json")
+	recFile := filepath.Join(dir, "rec.json")
 	secret := "kura_secret_claude_test"
 	t.Setenv("KURA_RUNNER_TOKEN", "must-not-leak")
 
@@ -189,10 +189,11 @@ func TestClaudeInternetModesAndBrokenMCP(t *testing.T) {
 	docKey := "ctx7_secret_claude_12345"
 
 	// read: WebSearch and WebFetch allowed, Bash sandbox stays closed, external MCP via env var.
-	recReadFile := filepath.Join(t.TempDir(), "rec-read.json")
+	readDir := t.TempDir()
+	recReadFile := filepath.Join(readDir, "rec-read.json")
 	c := &ClaudeCLI{Binary: os.Args[0]}
 	sess, err := c.Start(context.Background(), Spec{
-		Dir:        t.TempDir(),
+		Dir:        readDir,
 		JobDir:     t.TempDir(),
 		Prompt:     "hi",
 		MCPURL:     "http://127.0.0.1:9999/mcp",
@@ -250,9 +251,10 @@ func TestClaudeInternetModesAndBrokenMCP(t *testing.T) {
 	}
 
 	// open: allowLocalBinding and wildcard allowedDomains enabled.
-	recFile := filepath.Join(t.TempDir(), "rec-open.json")
+	openDir := t.TempDir()
+	recFile := filepath.Join(openDir, "rec-open.json")
 	sess, err = c.Start(context.Background(), Spec{
-		Dir:      t.TempDir(),
+		Dir:      openDir,
 		JobDir:   t.TempDir(),
 		Prompt:   "hi",
 		Internet: InternetOpen,

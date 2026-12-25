@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -86,11 +87,26 @@ func (a *AntigravityCLI) Check(ctx context.Context) (Status, error) {
 	if err != nil {
 		return Status{Detail: "agy is not installed"}, nil
 	}
+	if wallEnabled() {
+		probe, ok := probeFromContext(ctx)
+		if !ok {
+			probe = CheckSandbox(ctx)
+		}
+		if !probe.OK {
+			return Status{Version: "installed", Detail: "sandbox unavailable"}, nil
+		}
+	}
 	checkCtx, cancel := context.WithTimeout(ctx, acpCheckTimeout)
 	defer cancel()
 
 	env := baseEnv(a.extraEnv)
-	verOut, _, verCode, verErr := runCommand(checkCtx, path, []string{"--version"}, env, 4<<10)
+	wall := WallSpec{
+		Program:   Antigravity,
+		RunnerDir: runnerDirFromContext(ctx),
+		Binary:    path,
+		CheckOnly: true,
+	}
+	verOut, _, verCode, verErr := runWallCommand(checkCtx, wall, path, []string{"--version"}, env, 4<<10)
 	if verErr != nil && verCode == -1 {
 		return Status{}, verErr
 	}
@@ -99,7 +115,7 @@ func (a *AntigravityCLI) Check(ctx context.Context) (Status, error) {
 		ver = "installed"
 	}
 
-	_, _, loginCode, loginErr := runCommand(checkCtx, path, []string{"login", "--status"}, env, 4<<10)
+	_, _, loginCode, loginErr := runWallCommand(checkCtx, wall, path, []string{"login", "--status"}, env, 4<<10)
 	if checkCtx.Err() != nil {
 		return Status{Version: ver}, checkCtx.Err()
 	}
@@ -151,9 +167,10 @@ func (a *AntigravityCLI) Start(ctx context.Context, spec Spec) (Session, error) 
 //     still queued when Finish, Stop, or an error ends the session are returned in Result.Undelivered.
 //
 // What OpenCode ACP cannot restrict here:
-//   - OpenCode has no OS sandbox for shell (`execute`) commands: shell commands can still reach
-//     paths outside Dir and network hosts regardless of Spec.Internet. Run inside a container
-//     when strict filesystem or network isolation is required.
+//   - OpenCode has no inner OS sandbox for shell (`execute`) commands: on Linux the runner
+//     wraps OpenCode in an outer bubblewrap wall hiding the runner folder, other programs'
+//     sign-in files, other projects' sessions (except shared opencode.db), and host secrets,
+//     while the container isolates commands and outbound network.
 //   - OpenCode cannot enforce localhost/private/link-local blocks inside `webfetch` beyond ACP
 //     permission prompts (DNS rebinding and redirects are not filtered).
 //   - OpenCode ACP advertises no system-prompt field on `session/new`, so Spec.Instructions is
@@ -206,11 +223,26 @@ func (o *OpenCodeCLI) Check(ctx context.Context) (Status, error) {
 	if err != nil {
 		return Status{Detail: "opencode is not installed"}, nil
 	}
+	if wallEnabled() {
+		probe, ok := probeFromContext(ctx)
+		if !ok {
+			probe = CheckSandbox(ctx)
+		}
+		if !probe.OK {
+			return Status{Version: "installed", Detail: "sandbox unavailable"}, nil
+		}
+	}
 	checkCtx, cancel := context.WithTimeout(ctx, acpCheckTimeout)
 	defer cancel()
 
 	env := openCodeEnv(o.extraEnv)
-	verOut, _, verCode, verErr := runCommand(checkCtx, path, []string{"--version"}, env, 4<<10)
+	wall := WallSpec{
+		Program:   OpenCode,
+		RunnerDir: runnerDirFromContext(ctx),
+		Binary:    path,
+		CheckOnly: true,
+	}
+	verOut, _, verCode, verErr := runWallCommand(checkCtx, wall, path, []string{"--version"}, env, 4<<10)
 	if verErr != nil && verCode == -1 {
 		return Status{}, verErr
 	}
@@ -219,7 +251,7 @@ func (o *OpenCodeCLI) Check(ctx context.Context) (Status, error) {
 		ver = "installed"
 	}
 
-	authOut, _, authCode, authErr := runCommand(checkCtx, path, []string{"auth", "list", "--standalone"}, env, 16<<10)
+	authOut, _, authCode, authErr := runWallCommand(checkCtx, wall, path, []string{"auth", "list", "--standalone"}, env, 16<<10)
 	if checkCtx.Err() != nil {
 		return Status{Version: ver}, checkCtx.Err()
 	}
@@ -245,7 +277,7 @@ func (o *OpenCodeCLI) Start(ctx context.Context, spec Spec) (Session, error) {
 	}
 
 	base := openCodeEnv(spec.Env)
-	content, err := buildOpenCodeConfigContent(ctx, binPath, base, spec.Internet)
+	content, err := buildOpenCodeConfigContent(ctx, binPath, base, spec.Internet, spec.RunnerDir, spec.ProjectID, spec.JobDir)
 	if err != nil {
 		return nil, err
 	}
@@ -263,11 +295,19 @@ func (o *OpenCodeCLI) Start(ctx context.Context, spec Spec) (Session, error) {
 	})
 }
 
-func buildOpenCodeConfigContent(ctx context.Context, binPath string, env []string, internet string) (string, error) {
+func buildOpenCodeConfigContent(ctx context.Context, binPath string, env []string, internet, runnerDir, projectID, jobDir string) (string, error) {
 	cfgCtx, cancel := context.WithTimeout(ctx, acpCheckTimeout)
 	defer cancel()
 	args := []string{"debug", "config", "--standalone"}
-	out, stderr, code, err := runCommand(cfgCtx, binPath, args, env, 2<<20)
+	wall := WallSpec{
+		Program:   OpenCode,
+		RunnerDir: runnerDir,
+		ProjectID: projectID,
+		JobDir:    jobDir,
+		Binary:    binPath,
+		CheckOnly: true,
+	}
+	out, stderr, code, err := runWallCommand(cfgCtx, wall, binPath, args, env, 2<<20)
 	if err != nil || code != 0 {
 		detail := firstLine(stderr)
 		if detail == "" && err != nil {
@@ -338,7 +378,33 @@ func startACP(ctx context.Context, spec Spec, cfg acpConfig) (Session, error) {
 	if err != nil {
 		return nil, err
 	}
-	proc, err := StartProcess(ctx, binPath, cfg.args, spec.Dir, cfg.env)
+	roFiles := slices.Clone(spec.ReadOnlyFiles)
+	rwFiles := slices.Clone(spec.ReadWriteFiles)
+	if spec.BuildMCP != nil {
+		if spec.BuildMCP.Command != "" {
+			roFiles = appendUnique(roFiles, spec.BuildMCP.Command)
+		}
+		if sock := spec.BuildMCP.Env["KURA_BUILD_JOB_SOCKET"]; sock != "" {
+			rwFiles = appendUnique(rwFiles, sock)
+		}
+	}
+	if cfg.bridgeBinary != "" {
+		roFiles = appendUnique(roFiles, cfg.bridgeBinary)
+	} else if exe, exeErr := os.Executable(); exeErr == nil {
+		roFiles = appendUnique(roFiles, exe)
+	}
+	wall := &WallSpec{
+		Program:        cfg.name,
+		RunnerDir:      spec.RunnerDir,
+		ProjectID:      spec.ProjectID,
+		WorkDir:        spec.Dir,
+		JobDir:         spec.JobDir,
+		BareRepoDir:    spec.BareRepoDir,
+		Binary:         binPath,
+		ReadOnlyFiles:  roFiles,
+		ReadWriteFiles: rwFiles,
+	}
+	proc, err := startProcessWithWall(ctx, binPath, cfg.args, spec.Dir, cfg.env, wall)
 	if err != nil {
 		return nil, err
 	}

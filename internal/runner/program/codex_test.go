@@ -48,13 +48,14 @@ func TestCodexIsolationSteerAndFailClosed(t *testing.T) {
 	if !platformSupported {
 		t.Skip(ErrUnsupported.Error())
 	}
-	recFile := filepath.Join(t.TempDir(), "rec.json")
+	dir := t.TempDir()
+	recFile := filepath.Join(dir, "rec.json")
 	secret := "kura_secret_codex_test"
 	t.Setenv("KURA_RUNNER_TOKEN", "must-not-leak")
 
 	c := &CodexCLI{Binary: os.Args[0]}
 	sess, err := c.Start(context.Background(), Spec{
-		Dir:          t.TempDir(),
+		Dir:          dir,
 		Model:        "codex-model-1",
 		Effort:       "medium",
 		Instructions: "be brief",
@@ -159,9 +160,10 @@ func TestCodexInternetModesAndBrokenMCP(t *testing.T) {
 	docKey := "ctx7_secret_codex_12345"
 
 	// off: web_search disabled, shell network closed, external MCP omitted.
-	recOff := filepath.Join(t.TempDir(), "rec-off.json")
+	offDir := t.TempDir()
+	recOff := filepath.Join(offDir, "rec-off.json")
 	sess, err := c.Start(context.Background(), Spec{
-		Dir:        t.TempDir(),
+		Dir:        offDir,
 		Prompt:     "go",
 		Internet:   InternetOff,
 		MCPServers: []MCPServer{{Name: "context7", URL: "https://mcp.context7.com/mcp", Key: docKey}},
@@ -190,9 +192,10 @@ func TestCodexInternetModesAndBrokenMCP(t *testing.T) {
 	}
 
 	// read: web_search live, shell network closed, external MCP env var excluded from shell, broken server retried.
-	recRead := filepath.Join(t.TempDir(), "rec-read.json")
+	readDir := t.TempDir()
+	recRead := filepath.Join(readDir, "rec-read.json")
 	sess, err = c.Start(context.Background(), Spec{
-		Dir:        t.TempDir(),
+		Dir:        readDir,
 		Prompt:     "go",
 		MCPURL:     "http://127.0.0.1:9999/mcp",
 		Key:        "kura_codex_key",
@@ -239,9 +242,10 @@ func TestCodexInternetModesAndBrokenMCP(t *testing.T) {
 	}
 
 	// open: web_search live and shell network open.
-	recFile := filepath.Join(t.TempDir(), "rec-open.json")
+	openDir := t.TempDir()
+	recFile := filepath.Join(openDir, "rec-open.json")
 	sess, err = c.Start(context.Background(), Spec{
-		Dir:      t.TempDir(),
+		Dir:      openDir,
 		Prompt:   "go",
 		Internet: InternetOpen,
 		Env: []string{
@@ -364,10 +368,11 @@ func TestCodexStopSendsInterruptAndKillsStubborn(t *testing.T) {
 	if !platformSupported {
 		t.Skip(ErrUnsupported.Error())
 	}
-	recFile := filepath.Join(t.TempDir(), "rec.json")
+	dir := t.TempDir()
+	recFile := filepath.Join(dir, "rec.json")
 	c := &CodexCLI{Binary: os.Args[0]}
 	sess, err := c.Start(context.Background(), Spec{
-		Dir:    t.TempDir(),
+		Dir:    dir,
 		Prompt: "go",
 		Env: []string{
 			"KURA_TEST_FAKE_PROGRAM=codex-app",

@@ -29,10 +29,18 @@ func TestClassifySandboxFailureAndApply(t *testing.T) {
 	}
 	stOpenCode := Status{Version: "2.6.7", SignedIn: true}
 	ApplySandbox(OpenCode, &stOpenCode, failProbe)
+	if stOpenCode.SandboxOK == nil || *stOpenCode.SandboxOK || stOpenCode.SandboxDetail != msgNS {
+		t.Fatalf("expected opencode blocked by failed bwrap probe, got %+v", stOpenCode)
+	}
+	okProbe := SandboxProbe{OK: true, HasSocat: true, Checked: true}
+	ApplySandbox(OpenCode, &stOpenCode, okProbe)
 	if stOpenCode.SandboxOK == nil || !*stOpenCode.SandboxOK {
-		t.Fatalf("expected opencode allowed despite failed bwrap probe, got %+v", stOpenCode)
+		t.Fatalf("expected opencode allowed when bwrap probe succeeds, got %+v", stOpenCode)
 	}
 	if runtime.GOOS == "linux" {
+		if !strings.Contains(stOpenCode.SandboxDetail, "bubblewrap") {
+			t.Fatalf("expected updated opencode linux detail, got %q", stOpenCode.SandboxDetail)
+		}
 		noSocat := SandboxProbe{OK: true, HasSocat: false, Checked: true}
 		stNoSocat := Status{Version: "2.1.0", SignedIn: true}
 		ApplySandbox(ClaudeCode, &stNoSocat, noSocat)
