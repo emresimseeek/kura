@@ -2197,7 +2197,7 @@ func (s *Service) changeIssue(ctx context.Context, q *store.Q, a Actor, acc proj
 	case in.TakesBack.holds(*is):
 		err = s.holdAgain(ctx, q, a, p, is, *in.TakesBack.Held)
 	case given:
-		err = s.assignAgent(ctx, q, a, p, is)
+		err = s.handoverAndAssign(ctx, q, a, p, is, before.AssigneeID)
 	default:
 		err = s.agentWorked(ctx, q, a, is)
 	}
@@ -2865,7 +2865,8 @@ func (s *Service) RestoreIssue(ctx context.Context, a Actor, ref string) (Issue,
 func (s *Service) setAgentState(ctx context.Context, q *store.Q, a Actor, is *Issue, state string) error {
 	if deref(is.AgentState) == state {
 		if state == "" {
-			return s.cancelReassignedAssignedJobs(ctx, q, a, is)
+			_, err := s.cancelReassignedJobs(ctx, q, a, is, nil)
+			return err
 		}
 		return nil
 	}
@@ -2875,7 +2876,7 @@ func (s *Service) setAgentState(ctx context.Context, q *store.Q, a Actor, is *Is
 	}
 	if state == "" || state == agentNeedsApproval || state == agentStopped {
 		if state == "" {
-			if err := s.cancelReassignedAssignedJobs(ctx, q, a, is); err != nil {
+			if _, err := s.cancelReassignedJobs(ctx, q, a, is, nil); err != nil {
 				return err
 			}
 		}
@@ -2885,32 +2886,7 @@ func (s *Service) setAgentState(ctx context.Context, q *store.Q, a Actor, is *Is
 		} else if state == agentNeedsApproval {
 			detail = "Waiting for approval"
 		}
-		return s.stopJobsOfIssue(ctx, q, a, is.ID, "", jobState, detail)
-	}
-	return nil
-}
-
-// cancelReassignedAssignedJobs ends queued, unhanded assigned jobs whose agent
-// no longer owns the issue assignment.
-func (s *Service) cancelReassignedAssignedJobs(ctx context.Context, q *store.Q, a Actor, is *Issue) error {
-	var jobs []AgentJob
-	if err := q.Select(ctx, &jobs, jobSelect+`WHERE j.issue_id = ? AND j.state = 'queued' AND j.handed_at IS NULL AND j.reason = 'assigned' ORDER BY j.id`, is.ID); err != nil {
-		return err
-	}
-	for _, j := range jobs {
-		same := false
-		if is.AssigneeID != nil && j.AgentID != nil {
-			var err error
-			same, err = sameAgent(ctx, q, *is.AssigneeID, *j.AgentID)
-			if err != nil {
-				return err
-			}
-		}
-		if !same {
-			if err := s.endJobRow(ctx, q, a, j, jobCanceled, "Given to somebody else", true); err != nil {
-				return err
-			}
-		}
+		return s.stopReassignedIssueJobs(ctx, q, a, is, jobState, detail)
 	}
 	return nil
 }
@@ -2966,7 +2942,7 @@ func (s *Service) assignAgent(ctx context.Context, q *store.Q, a Actor, p Projec
 	case u.Kind != "agent":
 		return s.setAgentState(ctx, q, a, is, "")
 	}
-	if err := s.cancelReassignedAssignedJobs(ctx, q, a, is); err != nil {
+	if _, err := s.cancelReassignedJobs(ctx, q, a, is, nil); err != nil {
 		return err
 	}
 	if a.UserID != deref(u.OwnerID) && (p.AgentApproval || a.Kind == "agent" && outside) {
