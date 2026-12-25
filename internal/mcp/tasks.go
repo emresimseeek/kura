@@ -427,7 +427,7 @@ func (c *call) task(ctx context.Context, ref TaskRef) (service.IssueDetail, serv
 
 // taskFields are what create_task and update_task share. Absent values stay.
 type taskFields struct {
-	Description *string   `json:"description,omitempty" jsonschema:"Markdown"`
+	Description *string   `json:"description,omitempty" jsonschema:"Markdown as in create_page"`
 	Status      *string   `json:"status,omitempty" jsonschema:"name or ID"`
 	Priority    *string   `json:"priority,omitempty" jsonschema:"none, low, medium, high or urgent"`
 	Type        *string   `json:"type,omitempty" jsonschema:"name or ID"`

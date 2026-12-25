@@ -14,6 +14,8 @@ All notable changes are listed here. The format follows
   a key.
 - `get_task` and `claim_task` report `handover_count`, and `get_task` with `include` `handovers` lists all handover notes newest first within the
   usual 12 KB limit.
+- Tool descriptions for Markdown text fields point to `create_page`, which lists supported mentions, page and issue links, checklists, tables,
+  callouts, `mermaid` diagrams, `issues` blocks and image widths.
 
 ### Changed
 

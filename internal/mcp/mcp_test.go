@@ -269,6 +269,47 @@ func TestDefinitionsStaySmall(t *testing.T) {
 	})
 }
 
+func TestMarkdownDescriptions(t *testing.T) {
+	each(t, func(t *testing.T, w *world) {
+		c := connect(t, w.Service, w.owner, service.APIKeyInput{Scopes: []string{"read", "write", "delete"}})
+		fieldDesc := func(toolName, field string) string {
+			t.Helper()
+			for _, tool := range c.tools() {
+				if tool.Name != toolName {
+					continue
+				}
+				var schema struct {
+					Properties map[string]struct {
+						Description string `json:"description"`
+					} `json:"properties"`
+				}
+				must(0, json.Unmarshal(must(json.Marshal(tool.InputSchema))(t), &schema))(t)
+				return schema.Properties[field].Description
+			}
+			t.Fatalf("missing tool %s", toolName)
+			return ""
+		}
+		full := fieldDesc("create_page", "body")
+		for _, want := range []string{"[@Name](/u/USER_ID)", "[Title](/p/PAGE_ID)", "NOVA-12", "- [ ]/- [x]", "|a|b|", "[!NOTE|TIP|IMPORTANT|WARNING|CAUTION]", "```mermaid", "```issues", "#width="} {
+			if !strings.Contains(full, want) {
+				t.Errorf("create_page.body description %q lacks %q", full, want)
+			}
+		}
+		for _, ref := range [][2]string{
+			{"update_page", "body"},
+			{"create_task", "description"},
+			{"update_task", "description"},
+			{"create_page_comment", "body"},
+			{"create_task_comment", "body"},
+			{"update_task_comment", "body"},
+		} {
+			if got := fieldDesc(ref[0], ref[1]); !strings.Contains(got, "as in create_page") || strings.Contains(got, "mermaid") {
+				t.Errorf("%s.%s description = %q", ref[0], ref[1], got)
+			}
+		}
+	})
+}
+
 func TestReleasesThroughTools(t *testing.T) {
 	each(t, func(t *testing.T, w *world) {
 		c := connect(t, w.Service, w.owner, service.APIKeyInput{Scopes: []string{"read", "write"}})

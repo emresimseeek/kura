@@ -315,7 +315,7 @@ func (t *toolset) pages() {
 	type create struct {
 		inWiki
 		Title    string  `json:"title"`
-		Body     *string `json:"body,omitempty" jsonschema:"Markdown"`
+		Body     *string "json:\"body,omitempty\" jsonschema:\"Markdown: [@Name](/u/USER_ID) mention, [Title](/p/PAGE_ID) page, NOVA-12 issue, - [ ]/- [x] checklist, |a|b| table, top-level > [!NOTE|TIP|IMPORTANT|WARNING|CAUTION] callout, ```mermaid, ```issues (pages), ![alt](/api/v1/files/ID#width=320)\""
 		ParentID *string `json:"parent_page_id,omitempty" jsonschema:"page it goes below"`
 		State    *string `json:"state,omitempty" jsonschema:"draft or published"`
 		Template *string `json:"template,omitempty" jsonschema:"name or ID from get_project_standards; gives the text when there is no body"`
@@ -351,7 +351,7 @@ func (t *toolset) pages() {
 	type update struct {
 		PageID   string    `json:"page_id"`
 		Title    *string   `json:"title,omitempty"`
-		Body     *string   `json:"body,omitempty" jsonschema:"the whole new text in Markdown"`
+		Body     *string   `json:"body,omitempty" jsonschema:"the whole text; Markdown as in create_page"`
 		State    *string   `json:"state,omitempty" jsonschema:"draft or published"`
 		Archived *bool     `json:"archived,omitempty"`
 		Labels   *[]string `json:"labels,omitempty" jsonschema:"names or IDs; replaces the whole set"`
@@ -471,7 +471,7 @@ func (t *toolset) pages() {
 		})
 	type pageComment struct {
 		PageID  string `json:"page_id"`
-		Body    string `json:"body" jsonschema:"Markdown; [@Name](/u/USER_ID) mentions someone"`
+		Body    string `json:"body" jsonschema:"Markdown as in create_page"`
 		ReplyTo string `json:"reply_to,omitempty" jsonschema:"comment to answer"`
 	}
 	add(t, "create_page_comment", adds, "Ask or say something about a wiki page without changing it.",

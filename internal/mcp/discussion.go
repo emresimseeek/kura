@@ -223,7 +223,7 @@ func (c *call) feed(ctx context.Context, workspace, project, pageID, before stri
 func (t *toolset) discussion() {
 	type add_ struct {
 		TaskRef
-		Body    string `json:"body" jsonschema:"Markdown; [@Name](/u/USER_ID) mentions someone"`
+		Body    string `json:"body" jsonschema:"Markdown as in create_page"`
 		ReplyTo string `json:"reply_to,omitempty" jsonschema:"comment to answer"`
 	}
 	add(t, "create_task_comment", adds, "Say what happened on a task: a result and how you checked it, a reason you stopped.",
@@ -244,7 +244,7 @@ func (t *toolset) discussion() {
 		})
 	type edit struct {
 		CommentID string  `json:"comment_id"`
-		Body      *string `json:"body,omitempty" jsonschema:"Markdown; only for your own"`
+		Body      *string `json:"body,omitempty" jsonschema:"Markdown as in create_page; only for your own"`
 		Resolved  *bool   `json:"resolved,omitempty" jsonschema:"resolve or reopen a thread"`
 	}
 	add(t, "update_task_comment", changes, "Edit your comment on a task or page, or resolve a thread that is answered.",
