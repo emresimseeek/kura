@@ -332,22 +332,6 @@ func TestImportSwitchedDates(t *testing.T) {
 	})
 }
 
-// Somebody worked on while the export read one table after the other.
-func TestLeaveStrays(t *testing.T) {
-	is, page, late := ptr("issue"), ptr("page"), ptr("late")
-	d := dump{Issues: []dumpIssue{{ID: *is}}, Pages: []dumpPage{{ID: *page}},
-		Links:       []dumpLink{{ID: "1", SourceID: *is, TargetID: *is}, {ID: "2", SourceID: *is, TargetID: *late}, {ID: "3", SourceID: *late, TargetID: *is}},
-		Comments:    []dumpComment{{ID: "1", IssueID: is}, {ID: "2", IssueID: late}, {ID: "3", PageID: page}, {ID: "4", PageID: late}},
-		TimeEntries: []dumpTime{{ID: "1", IssueID: *is}, {ID: "2", IssueID: *late}},
-		Handovers:   []Handover{{ID: "1", IssueID: *is}, {ID: "2", IssueID: *late}},
-		Questions:   []Question{{ID: "1", IssueID: *is}, {ID: "2", IssueID: *late}},
-	}
-	d.leaveStrays()
-	if len(d.Links) != 1 || len(d.Comments) != 2 || d.Comments[1].ID != "3" || len(d.TimeEntries) != 1 || len(d.Handovers) != 1 || len(d.Questions) != 1 {
-		t.Errorf("left are %s", toJSON(d))
-	}
-}
-
 // An export says where a release is public, and nothing about how Kura gets there. An
 // import connects nothing.
 func TestExportWithGitHub(t *testing.T) {

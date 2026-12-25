@@ -188,6 +188,21 @@ func (db *DB) Tx(ctx context.Context, fn func(q *Q) error) error {
 	return nil
 }
 
+// ReadTx runs fn in a read-only transaction with one consistent snapshot on
+// SQLite (WAL) and PostgreSQL (REPEATABLE READ).
+func (db *DB) ReadTx(ctx context.Context, fn func(q *Q) error) error {
+	opts := &sql.TxOptions{ReadOnly: true}
+	if db.Dialect == Postgres {
+		opts.Isolation = sql.LevelRepeatableRead
+	}
+	tx, err := db.x.BeginTxx(ctx, opts)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	return fn(&Q{x: tx, Dialect: db.Dialect})
+}
+
 func (q *Q) AfterCommit(f func()) {
 	if q.after == nil {
 		f()

@@ -292,6 +292,11 @@ func (t *dumpIssueTmpl) all() []*templateIssue {
 
 // Export
 
+const (
+	exportBatchSize     = 200
+	exportPageBatchSize = 50
+)
+
 // ExportProject returns a project as json, csv or markdown.
 func (s *Service) ExportProject(ctx context.Context, a Actor, id, format string) (Download, error) {
 	q := s.DB.Q()
@@ -309,17 +314,13 @@ func (s *Service) ExportProject(ctx context.Context, a Actor, id, format string)
 	name := acc.Project.Key
 	switch format {
 	case "json":
-		d, err := s.dumpOf(ctx, q, id, emails, drafts)
-		if err != nil {
-			return Download{}, err
-		}
-		return Download{name + ".json", "application/json", func(w io.Writer) error { return json.NewEncoder(w).Encode(d) }}, nil
+		return Download{name + ".json", "application/json", func(w io.Writer) error {
+			return s.writeProjectJSON(ctx, w, id, emails, drafts)
+		}}, nil
 	case "csv":
-		d, err := s.dumpOf(ctx, q, id, emails, drafts)
-		if err != nil {
-			return Download{}, err
-		}
-		return Download{name + ".csv", "text/csv; charset=utf-8", d.writeCSV}, nil
+		return Download{name + ".csv", "text/csv; charset=utf-8", func(w io.Writer) error {
+			return s.writeProjectCSV(ctx, w, id, emails)
+		}}, nil
 	case "markdown":
 		var spaceID string
 		if err := q.Get(ctx, &spaceID, `SELECT id FROM spaces WHERE project_id = ?`, id); err != nil {
@@ -330,235 +331,729 @@ func (s *Service) ExportProject(ctx context.Context, a Actor, id, format string)
 	return Download{}, invalid("The format must be csv, json or markdown")
 }
 
-func (s *Service) dumpOf(ctx context.Context, q *store.Q, id string, emails, drafts bool) (*dump, error) {
-	d := &dump{Format: "kura", Version: 1, Statuses: []Status{}, Types: []IssueType{}, Transitions: []Transition{}, Labels: []dumpLabel{},
-		Sprints: []dumpSprint{}, Releases: []dumpRelease{}, People: []dumpPerson{}, Issues: []dumpIssue{}, Links: []dumpLink{},
-		Comments: []dumpComment{}, TimeEntries: []dumpTime{}, Handovers: []Handover{}, Pages: []dumpPage{}, Templates: []dumpTmpl{}, IssueTemplates: []dumpIssueTmpl{}, Standards: []dumpStandard{}}
-	err := q.Get(ctx, &d.Project, `SELECT id, workspace_id, key, name, description, icon, visibility, sprints_enabled, agent_approval, release_auto,
-		agent_quiet_minutes, agent_take_back, parent_done, archive_after_days, sprints_auto, agent_text, standards, dates, dates_since, rank, next_issue_number, archived_at, created_at, updated_at FROM projects WHERE id = ?`, id)
-	if err != nil {
-		return nil, orNotFound(err)
+// jsonStream writes JSON tokens using json.Encoder so escaping and key order match Encode(dump).
+type jsonStream struct {
+	w   io.Writer
+	buf bytes.Buffer
+	enc *json.Encoder
+	err error
+}
+
+func newJSONStream(w io.Writer) *jsonStream {
+	js := &jsonStream{w: w}
+	js.enc = json.NewEncoder(&js.buf)
+	return js
+}
+
+func (js *jsonStream) raw(s string) {
+	if js.err != nil {
+		return
 	}
-	if d.Fields, err = projectFields(ctx, q, id); err != nil {
+	_, js.err = io.WriteString(js.w, s)
+}
+
+func (js *jsonStream) val(v any) {
+	if js.err != nil {
+		return
+	}
+	js.buf.Reset()
+	if err := js.enc.Encode(v); err != nil {
+		js.err = err
+		return
+	}
+	b := js.buf.Bytes()
+	if len(b) > 0 && b[len(b)-1] == '\n' {
+		b = b[:len(b)-1]
+	}
+	_, js.err = js.w.Write(b)
+}
+
+func (js *jsonStream) item(first *bool, v any) {
+	if !*first {
+		js.raw(",")
+	}
+	*first = false
+	js.val(v)
+}
+
+func positionMap[T any](items []T, id func(T) string) map[string]int {
+	pos := make(map[string]int, len(items))
+	for i, item := range items {
+		pos[id(item)] = i
+	}
+	return pos
+}
+
+func (s *Service) writeProjectJSON(ctx context.Context, w io.Writer, id string, emails, drafts bool) error {
+	return s.DB.ReadTx(ctx, func(q *store.Q) error {
+		const liveIssues = `SELECT id FROM issues WHERE project_id = ? AND deleted_at IS NULL`
+		shown := publishedOnly(drafts)
+		livePages := `SELECT pg.id FROM pages pg JOIN spaces sp ON sp.id = pg.space_id WHERE sp.project_id = ? AND pg.deleted_at IS NULL` + shown
+
+		var proj dumpProject
+		err := q.Get(ctx, &proj, `SELECT id, workspace_id, key, name, description, icon, visibility, sprints_enabled, agent_approval, release_auto,
+			agent_quiet_minutes, agent_take_back, parent_done, archive_after_days, sprints_auto, agent_text, standards, dates, dates_since, rank, next_issue_number, archived_at, created_at, updated_at FROM projects WHERE id = ?`, id)
+		if err != nil {
+			return orNotFound(err)
+		}
+		fields, err := projectFields(ctx, q, id)
+		if err != nil {
+			return err
+		}
+
+		statuses := []Status{}
+		types := []IssueType{}
+		transitions := []Transition{}
+		labels := []dumpLabel{}
+		sprints := []dumpSprint{}
+		releases := []dumpRelease{}
+		templates := []dumpTmpl{}
+		var issueTemplateRows []templateRow
+		standards := []dumpStandard{}
+
+		for _, l := range []struct {
+			dest  any
+			query string
+			args  []any
+		}{
+			{&statuses, `SELECT * FROM statuses WHERE project_id = ? ORDER BY rank, id`, []any{id}},
+			{&types, `SELECT * FROM issue_types WHERE project_id = ? ORDER BY rank, id`, []any{id}},
+			{&transitions, `SELECT * FROM status_transitions WHERE project_id = ? ORDER BY id`, []any{id}},
+			{&labels, `SELECT id, workspace_id, name, color FROM labels WHERE id IN (SELECT label_id FROM issue_labels WHERE issue_id IN (` + liveIssues + `))
+				OR id IN (SELECT label_id FROM page_labels WHERE page_id IN (` + livePages + `)) ORDER BY name, id`, []any{id, id}},
+			{&sprints, `SELECT id, project_id, name, goal, state, start_date, end_date, started_at, closed_at, rank, created_at
+				FROM sprints WHERE project_id = ? ORDER BY rank, id`, []any{id}},
+			{&releases, `SELECT id, project_id, name, notes, state, release_date, released_at, rank, created_at
+				FROM releases WHERE project_id = ? ORDER BY rank, id`, []any{id}},
+			{&templates, `SELECT id, workspace_id, project_id, name, icon, body, required_sections, rank, created_at, updated_at FROM page_templates
+				WHERE project_id = ? ORDER BY rank, id`, []any{id}},
+			{&issueTemplateRows, `SELECT * FROM issue_templates WHERE project_id = ? ORDER BY rank, id`, []any{id}},
+		} {
+			if err := q.Select(ctx, l.dest, l.query, l.args...); err != nil {
+				return err
+			}
+		}
+
+		shipped := make([]Release, len(releases))
+		for i, r := range releases {
+			shipped[i].ID = r.ID
+		}
+		if err := attachGit(ctx, q, shipped, `JOIN releases r ON r.id = g.release_id WHERE r.project_id = ?`, id); err != nil {
+			return err
+		}
+		for i, r := range shipped {
+			if r.link != nil && r.link.out() {
+				releases[i].GitHub = &dumpGitHub{r.link.Tag, r.link.URL, r.link.PublishedAt, r.link.Prerelease}
+			}
+		}
+
+		at := Project{ID: id, WorkspaceID: proj.WorkspaceID}
+		if err := q.Get(ctx, &at.StandardsFrom, `SELECT standards_from FROM projects WHERE id = ?`, id); err != nil {
+			return err
+		}
+		projStandards, err := projectStandards(ctx, q, at)
+		if err != nil {
+			return err
+		}
+		for _, st := range projStandards {
+			if deref(st.Source) == "project" {
+				standards = append(standards, dumpStandard{st.TypeID, st.Standard})
+			}
+		}
+
+		templateSet := make(map[string]bool, len(templates))
+		for i := range templates {
+			t := &templates[i]
+			t.Sections, templateSet[t.ID] = sectionsOf(t.Body, fromJSON[[]string](t.SectionsRaw)), true
+		}
+
+		meta := &dump{Labels: labels, IssueTemplates: []dumpIssueTmpl{}}
+		if err := meta.addIssueTemplates(ctx, q, issueTemplateRows); err != nil {
+			return err
+		}
+		labels = meta.Labels
+		issueTemplates := meta.IssueTemplates
+
+		people, err := collectDumpPeople(ctx, q, proj.WorkspaceID, id, drafts, liveIssues, livePages, fields, issueTemplates, emails)
+		if err != nil {
+			return err
+		}
+
+		labelPos := positionMap(labels, func(l dumpLabel) string { return l.ID })
+		releasePos := positionMap(releases, func(r dumpRelease) string { return r.ID })
+		byLabelPos := func(a, b string) int { return cmp.Compare(labelPos[a], labelPos[b]) }
+		byReleasePos := func(a, b string) int { return cmp.Compare(releasePos[a], releasePos[b]) }
+
+		js := newJSONStream(w)
+		js.raw(`{"format":"kura","version":1,"project":`)
+		js.val(proj)
+		js.raw(`,"statuses":`)
+		js.val(statuses)
+		js.raw(`,"types":`)
+		js.val(types)
+		js.raw(`,"transitions":`)
+		js.val(transitions)
+		js.raw(`,"fields":`)
+		js.val(fields)
+		js.raw(`,"labels":`)
+		js.val(labels)
+		js.raw(`,"sprints":`)
+		js.val(sprints)
+		js.raw(`,"releases":`)
+		js.val(releases)
+		js.raw(`,"people":`)
+		js.val(people)
+
+		js.raw(`,"issues":[`)
+		if err := streamDumpIssues(ctx, q, js, id, proj.Key, byLabelPos, byReleasePos); err != nil {
+			return err
+		}
+		js.raw(`],"links":[`)
+		if err := streamDumpLinks(ctx, q, js, id); err != nil {
+			return err
+		}
+		js.raw(`],"comments":[`)
+		if err := streamByID[dumpComment](ctx, q, js,
+			`SELECT id, issue_id, page_id, parent_id, author_id, imported_name, body, resolved_at, edited_at, created_at FROM comments WHERE (issue_id IN (`+liveIssues+`) OR page_id IN (`+livePages+`))`,
+			[]any{id, id}, func(c dumpComment) string { return c.ID }); err != nil {
+			return err
+		}
+		js.raw(`],"time_entries":[`)
+		if err := streamByID[dumpTime](ctx, q, js,
+			`SELECT id, issue_id, user_id, imported_name, note, started_at, ended_at, seconds, created_at FROM time_entries WHERE ended_at IS NOT NULL AND issue_id IN (`+liveIssues+`)`,
+			[]any{id}, func(t dumpTime) string { return t.ID }); err != nil {
+			return err
+		}
+		js.raw(`],"handovers":[`)
+		if err := streamByID[Handover](ctx, q, js,
+			`SELECT `+handoverColumns+` FROM handovers WHERE issue_id IN (`+liveIssues+`)`,
+			[]any{id}, func(h Handover) string { return h.ID }); err != nil {
+			return err
+		}
+		js.raw(`],"questions":[`)
+		if err := streamDumpQuestions(ctx, q, js, id, liveIssues); err != nil {
+			return err
+		}
+		js.raw(`],"pages":[`)
+		if err := streamDumpPages(ctx, q, js, id, drafts, templateSet, byLabelPos); err != nil {
+			return err
+		}
+		js.raw(`],"templates":`)
+		js.val(templates)
+		js.raw(`,"issue_templates":`)
+		js.val(issueTemplates)
+		js.raw(`,"standards":`)
+		js.val(standards)
+		js.raw("}\n")
+		return js.err
+	})
+}
+
+func collectDumpPeople(ctx context.Context, q *store.Q, workspaceID, projectID string, drafts bool, liveIssues, livePages string, fields []CustomField, issueTemplates []dumpIssueTmpl, emails bool) ([]dumpPerson, error) {
+	ids := map[string]bool{}
+	add := func(p ...*string) {
+		for _, id := range p {
+			if id != nil {
+				ids[*id] = true
+			}
+		}
+	}
+	var members []string
+	if err := q.Select(ctx, &members, `SELECT user_id FROM workspace_members WHERE workspace_id = ?`, workspaceID); err != nil {
 		return nil, err
 	}
+	memberSet := make(map[string]bool, len(members))
+	for _, id := range members {
+		memberSet[id] = true
+	}
+	mentions := func(text string) {
+		for _, id := range refs.Parse(text).UserIDs {
+			if memberSet[id] {
+				ids[id] = true
+			}
+		}
+	}
 
-	// Rows that hang on an issue or page follow only what is not in the trash.
-	const liveIssues = `SELECT id FROM issues WHERE project_id = ? AND deleted_at IS NULL`
-	shown := publishedOnly(drafts)
-	livePages := `SELECT pg.id FROM pages pg JOIN spaces sp ON sp.id = pg.space_id WHERE sp.project_id = ? AND pg.deleted_at IS NULL` + shown
-	var labels, releases []struct {
-		IssueID string `db:"issue_id"`
-		ID      string `db:"id"`
+	userFields := map[string]bool{}
+	userFieldIDs := []string{}
+	for _, f := range fields {
+		if f.Type == "user" {
+			userFields[f.ID] = true
+			userFieldIDs = append(userFieldIDs, f.ID)
+			if v, ok := f.DefaultValue.(string); ok {
+				add(&v)
+			}
+		}
 	}
-	var values []struct {
-		IssueID string `db:"issue_id"`
-		FieldID string `db:"field_id"`
-		Value   string `db:"value"`
+	for i := range issueTemplates {
+		for _, is := range issueTemplates[i].all() {
+			if is.Assignee != nil {
+				add(&is.Assignee.ID)
+			}
+			mentions(is.Description)
+			for _, f := range is.Fields {
+				if v, ok := f.Value.(string); ok && userFields[f.ID] {
+					add(&v)
+				}
+			}
+		}
 	}
-	var pageLabels []struct {
-		PageID string `db:"page_id"`
-		ID     string `db:"id"`
-	}
-	var urls []IssueURL
-	var origins []struct {
-		ID        string `db:"id"`
-		IssueID   string `db:"issue_id"`
-		URL       string `db:"url"`
-		Repo      string `db:"repo"`
-		Number    int64  `db:"number"`
-		CreatedAt int64  `db:"created_at"`
-	}
-	var pageIssues []dumpPageIssue
-	var revisions []dumpRevision
-	var issueTemplates []templateRow
-	for _, l := range []struct {
-		dest  any
-		query string
-		args  []any
-	}{
-		{&d.Statuses, `SELECT * FROM statuses WHERE project_id = ? ORDER BY rank, id`, []any{id}},
-		{&d.Types, `SELECT * FROM issue_types WHERE project_id = ? ORDER BY rank, id`, []any{id}},
-		{&d.Transitions, `SELECT * FROM status_transitions WHERE project_id = ? ORDER BY id`, []any{id}},
-		{&d.Labels, `SELECT id, workspace_id, name, color FROM labels WHERE id IN (SELECT label_id FROM issue_labels WHERE issue_id IN (` + liveIssues + `))
-			OR id IN (SELECT label_id FROM page_labels WHERE page_id IN (` + livePages + `)) ORDER BY name, id`, []any{id, id}},
-		{&d.Sprints, `SELECT id, project_id, name, goal, state, start_date, end_date, started_at, closed_at, rank, created_at
-			FROM sprints WHERE project_id = ? ORDER BY rank, id`, []any{id}},
-		{&d.Releases, `SELECT id, project_id, name, notes, state, release_date, released_at, rank, created_at
-			FROM releases WHERE project_id = ? ORDER BY rank, id`, []any{id}},
-		{&d.Issues, `SELECT id, number, type_id, parent_id, status_id, sprint_id, title, description, priority, assignee_id, reporter_id, imported_name, estimate,
-			start_date, due_date, recurrence, rank, revision, resolved_at, archived_at, created_at, updated_at, NOT (` + notOutside + `) AS outside
-			FROM issues i WHERE project_id = ? AND deleted_at IS NULL ORDER BY number`, []any{id}},
-		{&labels, `SELECT issue_id, label_id AS id FROM issue_labels WHERE issue_id IN (` + liveIssues + `)`, []any{id}},
-		{&releases, `SELECT issue_id, release_id AS id FROM issue_releases WHERE kind = 'fixes' AND issue_id IN (` + liveIssues + `)`, []any{id}},
-		{&values, `SELECT issue_id, field_id, value FROM custom_field_values WHERE issue_id IN (` + liveIssues + `)`, []any{id}},
-		{&urls, `SELECT * FROM issue_urls WHERE issue_id IN (` + liveIssues + `) ORDER BY id`, []any{id}},
-		{&origins, `SELECT gi.id, gi.issue_id, gi.url, gi.number, gi.created_at, gr.name AS repo FROM git_issues gi JOIN project_repos pr ON pr.id = gi.project_repo_id
-			JOIN git_repos gr ON gr.id = pr.repo_id WHERE gi.issue_id IN (` + liveIssues + `) ORDER BY gi.id`, []any{id}},
-		// Joined, because SQLite tries all pairs of two lists.
-		{&d.Links, `SELECT l.id, l.source_id, l.target_id, l.kind, l.created_by, l.created_at, l.resolved_at
-			FROM issue_links l JOIN issues a ON a.id = l.source_id JOIN issues b ON b.id = l.target_id
-			WHERE a.project_id = ? AND a.deleted_at IS NULL AND b.project_id = ? AND b.deleted_at IS NULL ORDER BY l.id`, []any{id, id}},
-		{&d.Comments, `SELECT id, issue_id, page_id, parent_id, author_id, imported_name, body, resolved_at, edited_at, created_at FROM comments
-			WHERE issue_id IN (` + liveIssues + `) OR page_id IN (` + livePages + `) ORDER BY id`, []any{id, id}},
-		{&d.TimeEntries, `SELECT id, issue_id, user_id, imported_name, note, started_at, ended_at, seconds, created_at FROM time_entries
-			WHERE ended_at IS NOT NULL AND issue_id IN (` + liveIssues + `) ORDER BY id`, []any{id}},
-		{&d.Handovers, `SELECT ` + handoverColumns + ` FROM handovers WHERE issue_id IN (` + liveIssues + `) ORDER BY id`, []any{id}},
-		{&d.Pages, `SELECT pg.id, pg.parent_id, pg.title, pg.icon, pg.body, pg.state, pg.rank, pg.revision, pg.template_id, pg.replaced_by, pg.created_by, pg.updated_by,
-			pg.confirmed_at, pg.confirmed_by, pg.confirmed_revision,
-			pg.archived_at, pg.created_at, pg.updated_at FROM pages pg JOIN spaces sp ON sp.id = pg.space_id
-			WHERE sp.project_id = ? AND pg.deleted_at IS NULL` + shown + ` ORDER BY pg.rank, pg.id`, []any{id}},
-		{&pageLabels, `SELECT page_id, label_id AS id FROM page_labels WHERE page_id IN (` + livePages + `)`, []any{id}},
-		{&pageIssues, `SELECT pi.page_id, pi.issue_id, pi.origin, pi.created_at FROM page_issues pi JOIN issues i ON i.id = pi.issue_id
-			WHERE pi.page_id IN (` + livePages + `) AND i.project_id = ? AND i.deleted_at IS NULL ORDER BY i.number`, []any{id, id}},
-		{&revisions, `SELECT page_id, revision, title, body, author_id, imported_name, note, created_at FROM page_revisions
-			WHERE page_id IN (` + livePages + `) ORDER BY page_id, revision`, []any{id}},
-		{&d.Templates, `SELECT id, workspace_id, project_id, name, icon, body, required_sections, rank, created_at, updated_at FROM page_templates
-			WHERE project_id = ? ORDER BY rank, id`, []any{id}},
-		{&issueTemplates, `SELECT * FROM issue_templates WHERE project_id = ? ORDER BY rank, id`, []any{id}},
-	} {
-		if err := q.Select(ctx, l.dest, l.query, l.args...); err != nil {
+
+	var lastNum int64
+	first := true
+	for {
+		var rows []struct {
+			Number      int64   `db:"number"`
+			AssigneeID  *string `db:"assignee_id"`
+			ReporterID  *string `db:"reporter_id"`
+			Description string  `db:"description"`
+		}
+		query := `SELECT number, assignee_id, reporter_id, description FROM issues WHERE project_id = ? AND deleted_at IS NULL`
+		args := []any{projectID}
+		if !first {
+			query += ` AND number > ?`
+			args = append(args, lastNum)
+		}
+		query += ` ORDER BY number LIMIT ?`
+		args = append(args, exportBatchSize)
+		if err := q.Select(ctx, &rows, query, args...); err != nil {
 			return nil, err
 		}
+		for _, r := range rows {
+			add(r.AssigneeID, r.ReporterID)
+			mentions(r.Description)
+			lastNum = r.Number
+		}
+		if len(rows) < exportBatchSize {
+			break
+		}
+		first = false
 	}
 
-	shipped := make([]Release, len(d.Releases))
-	for i, r := range d.Releases {
-		shipped[i].ID = r.ID
+	if len(userFieldIDs) > 0 {
+		var rawValues []string
+		if err := q.SelectIn(ctx, &rawValues, `SELECT DISTINCT value FROM custom_field_values WHERE issue_id IN (`+liveIssues+`) AND field_id IN (?)`, projectID, userFieldIDs); err != nil {
+			return nil, err
+		}
+		for _, raw := range rawValues {
+			if v, ok := fromJSON[any](raw).(string); ok {
+				add(&v)
+			}
+		}
 	}
-	if err := attachGit(ctx, q, shipped, `JOIN releases r ON r.id = g.release_id WHERE r.project_id = ?`, id); err != nil {
+
+	for _, query := range []struct {
+		sql  string
+		args []any
+	}{
+		{`SELECT DISTINCT created_by FROM issue_urls WHERE created_by IS NOT NULL AND issue_id IN (` + liveIssues + `)`, []any{projectID}},
+		{`SELECT DISTINCT l.created_by FROM issue_links l JOIN issues a ON a.id = l.source_id JOIN issues b ON b.id = l.target_id WHERE l.created_by IS NOT NULL AND a.project_id = ? AND a.deleted_at IS NULL AND b.project_id = ? AND b.deleted_at IS NULL`, []any{projectID, projectID}},
+		{`SELECT DISTINCT user_id FROM time_entries WHERE ended_at IS NOT NULL AND user_id IS NOT NULL AND issue_id IN (` + liveIssues + `)`, []any{projectID}},
+		{`SELECT DISTINCT author_id FROM handovers WHERE author_id IS NOT NULL AND issue_id IN (` + liveIssues + `)`, []any{projectID}},
+		{`SELECT DISTINCT author_id FROM page_revisions WHERE author_id IS NOT NULL AND page_id IN (` + livePages + `)`, []any{projectID}},
+	} {
+		var cols []string
+		if err := q.Select(ctx, &cols, query.sql, query.args...); err != nil {
+			return nil, err
+		}
+		for _, u := range cols {
+			ids[u] = true
+		}
+	}
+
+	var questionUsers []struct {
+		AskedBy    *string `db:"asked_by"`
+		AnsweredBy *string `db:"answered_by"`
+	}
+	if err := q.Select(ctx, &questionUsers, `SELECT DISTINCT asked_by, answered_by FROM questions WHERE issue_id IN (`+liveIssues+`)`, projectID); err != nil {
 		return nil, err
 	}
-	for i, r := range shipped {
-		if r.link != nil && r.link.out() {
-			d.Releases[i].GitHub = &dumpGitHub{r.link.Tag, r.link.URL, r.link.PublishedAt, r.link.Prerelease}
-		}
+	for _, r := range questionUsers {
+		add(r.AskedBy, r.AnsweredBy)
 	}
 
-	if d.Questions, err = selectQuestions(ctx, q, `WHERE issue_id IN (`+liveIssues+`) ORDER BY id`, id); err != nil {
+	var lastID string
+	first = true
+	for {
+		var rows []struct {
+			ID       string  `db:"id"`
+			AuthorID *string `db:"author_id"`
+			Body     string  `db:"body"`
+		}
+		query := `SELECT id, author_id, body FROM comments WHERE (issue_id IN (` + liveIssues + `) OR page_id IN (` + livePages + `))`
+		args := []any{projectID, projectID}
+		if !first {
+			query += ` AND id > ?`
+			args = append(args, lastID)
+		}
+		query += ` ORDER BY id LIMIT ?`
+		args = append(args, exportBatchSize)
+		if err := q.Select(ctx, &rows, query, args...); err != nil {
+			return nil, err
+		}
+		for _, r := range rows {
+			add(r.AuthorID)
+			mentions(r.Body)
+			lastID = r.ID
+		}
+		if len(rows) < exportBatchSize {
+			break
+		}
+		first = false
+	}
+
+	var lastRank string
+	lastID = ""
+	first = true
+	for {
+		var rows []struct {
+			ID          string  `db:"id"`
+			Rank        string  `db:"rank"`
+			CreatedBy   *string `db:"created_by"`
+			UpdatedBy   *string `db:"updated_by"`
+			ConfirmedBy *string `db:"confirmed_by"`
+			Body        string  `db:"body"`
+		}
+		query := `SELECT pg.id, pg.rank, pg.created_by, pg.updated_by, pg.confirmed_by, pg.body FROM pages pg JOIN spaces sp ON sp.id = pg.space_id WHERE sp.project_id = ? AND pg.deleted_at IS NULL` + publishedOnly(drafts)
+		args := []any{projectID}
+		if !first {
+			query += ` AND (pg.rank > ? OR (pg.rank = ? AND pg.id > ?))`
+			args = append(args, lastRank, lastRank, lastID)
+		}
+		query += ` ORDER BY pg.rank, pg.id LIMIT ?`
+		args = append(args, exportPageBatchSize)
+		if err := q.Select(ctx, &rows, query, args...); err != nil {
+			return nil, err
+		}
+		for _, r := range rows {
+			add(r.CreatedBy, r.UpdatedBy, r.ConfirmedBy)
+			mentions(r.Body)
+			lastRank, lastID = r.Rank, r.ID
+		}
+		if len(rows) < exportPageBatchSize {
+			break
+		}
+		first = false
+	}
+
+	if len(ids) == 0 {
+		return []dumpPerson{}, nil
+	}
+	var found []dumpPerson
+	if err := q.SelectIn(ctx, &found, `SELECT id, name, email FROM users WHERE id IN (?) ORDER BY name, id`, slices.Sorted(maps.Keys(ids))); err != nil {
 		return nil, err
 	}
+	if !emails {
+		for i := range found {
+			found[i].Email = nil
+		}
+	}
+	names := make(map[string]string, len(found))
+	for _, p := range found {
+		names[p.ID] = p.Name
+	}
+	// The table has only their IDs, and where the file goes they can mean nobody.
+	for i := range issueTemplates {
+		for _, is := range issueTemplates[i].all() {
+			if is.Assignee != nil {
+				is.Assignee.Name = cmp.Or(names[is.Assignee.ID], is.Assignee.Name)
+			}
+		}
+	}
+	return orEmpty(found), nil
+}
 
-	at := Project{ID: id, WorkspaceID: d.Project.WorkspaceID}
-	if err := q.Get(ctx, &at.StandardsFrom, `SELECT standards_from FROM projects WHERE id = ?`, id); err != nil {
-		return nil, err
-	}
-	standards, err := projectStandards(ctx, q, at)
-	if err != nil {
-		return nil, err
-	}
-	for _, st := range standards {
-		if deref(st.Source) == "project" {
-			d.Standards = append(d.Standards, dumpStandard{st.TypeID, st.Standard})
+func streamDumpIssues(ctx context.Context, q *store.Q, js *jsonStream, projectID, projectKey string, byLabelPos, byReleasePos func(a, b string) int) error {
+	var lastNum int64
+	firstBatch, firstItem := true, true
+	for {
+		var batch []dumpIssue
+		query := `SELECT i.id, i.number, i.type_id, parent.id AS parent_id, i.status_id, i.sprint_id, i.title, i.description, i.priority, i.assignee_id, i.reporter_id, i.imported_name, i.estimate,
+			i.start_date, i.due_date, i.recurrence, i.rank, i.revision, i.resolved_at, i.archived_at, i.created_at, i.updated_at, NOT (` + notOutside + `) AS outside
+			FROM issues i LEFT JOIN issues parent ON parent.id = i.parent_id AND parent.project_id = i.project_id AND parent.deleted_at IS NULL
+			WHERE i.project_id = ? AND i.deleted_at IS NULL`
+		args := []any{projectID}
+		if !firstBatch {
+			query += ` AND i.number > ?`
+			args = append(args, lastNum)
 		}
-	}
-	templates := map[string]bool{}
-	for i := range d.Templates {
-		t := &d.Templates[i]
-		t.Sections, templates[t.ID] = sectionsOf(t.Body, fromJSON[[]string](t.SectionsRaw)), true
-	}
+		query += ` ORDER BY i.number LIMIT ?`
+		args = append(args, exportBatchSize)
+		if err := q.Select(ctx, &batch, query, args...); err != nil {
+			return err
+		}
+		if len(batch) == 0 {
+			return js.err
+		}
 
-	if err := d.addIssueTemplates(ctx, q, issueTemplates); err != nil {
-		return nil, err
-	}
+		ids := make([]string, len(batch))
+		byID := make(map[string]*dumpIssue, len(batch))
+		for i := range batch {
+			is := &batch[i]
+			is.Key = issueKey(projectKey, is.Number)
+			is.LabelIDs, is.ReleaseIDs, is.Fields, is.URLs = []string{}, []string{}, map[string]any{}, []IssueURL{}
+			ids[i], byID[is.ID] = is.ID, is
+			lastNum = is.Number
+		}
 
-	d.leaveStrays()
+		var labels, releases []struct {
+			IssueID string `db:"issue_id"`
+			ID      string `db:"id"`
+		}
+		var values []struct {
+			IssueID string `db:"issue_id"`
+			FieldID string `db:"field_id"`
+			Value   string `db:"value"`
+		}
+		var urls []IssueURL
+		var origins []struct {
+			ID        string `db:"id"`
+			IssueID   string `db:"issue_id"`
+			URL       string `db:"url"`
+			Repo      string `db:"repo"`
+			Number    int64  `db:"number"`
+			CreatedAt int64  `db:"created_at"`
+		}
+		if err := q.SelectIn(ctx, &labels, `SELECT issue_id, label_id AS id FROM issue_labels WHERE issue_id IN (?)`, ids); err != nil {
+			return err
+		}
+		if err := q.SelectIn(ctx, &releases, `SELECT issue_id, release_id AS id FROM issue_releases WHERE kind = 'fixes' AND issue_id IN (?)`, ids); err != nil {
+			return err
+		}
+		if err := q.SelectIn(ctx, &values, `SELECT issue_id, field_id, value FROM custom_field_values WHERE issue_id IN (?)`, ids); err != nil {
+			return err
+		}
+		if err := q.SelectIn(ctx, &urls, `SELECT * FROM issue_urls WHERE issue_id IN (?) ORDER BY id`, ids); err != nil {
+			return err
+		}
+		if err := q.SelectIn(ctx, &origins, `SELECT gi.id, gi.issue_id, gi.url, gi.number, gi.created_at, gr.name AS repo FROM git_issues gi JOIN project_repos pr ON pr.id = gi.project_repo_id
+			JOIN git_repos gr ON gr.id = pr.repo_id WHERE gi.issue_id IN (?) ORDER BY gi.id`, ids); err != nil {
+			return err
+		}
+		for _, l := range labels {
+			if is := byID[l.IssueID]; is != nil {
+				is.LabelIDs = append(is.LabelIDs, l.ID)
+			}
+		}
+		for _, r := range releases {
+			if is := byID[r.IssueID]; is != nil {
+				is.ReleaseIDs = append(is.ReleaseIDs, r.ID)
+			}
+		}
+		for _, v := range values {
+			if is := byID[v.IssueID]; is != nil {
+				is.Fields[v.FieldID] = fromJSON[any](v.Value)
+			}
+		}
+		for _, u := range urls {
+			if is := byID[u.IssueID]; is != nil {
+				is.URLs = append(is.URLs, u)
+			}
+		}
+		// Where an issue is from. An import makes an ordinary link of it.
+		for _, g := range origins {
+			if is := byID[g.IssueID]; is != nil && !slices.ContainsFunc(is.URLs, func(u IssueURL) bool { return u.URL == g.URL }) {
+				is.URLs = append(is.URLs, IssueURL{ID: g.ID, IssueID: g.IssueID, Kind: "link", URL: g.URL, Title: g.Repo + " #" + strconv.FormatInt(g.Number, 10), CreatedAt: g.CreatedAt})
+			}
+		}
+		for i := range batch {
+			is := &batch[i]
+			slices.SortFunc(is.LabelIDs, byLabelPos)
+			slices.SortFunc(is.ReleaseIDs, byReleasePos)
+			js.item(&firstItem, is)
+		}
+		if js.err != nil {
+			return js.err
+		}
+		if len(batch) < exportBatchSize {
+			return nil
+		}
+		firstBatch = false
+	}
+}
 
-	// Lists follow the order of what they point to, which an import keeps.
-	position := map[string]int{}
-	for i, l := range d.Labels {
-		position[l.ID] = i
-	}
-	for i, r := range d.Releases {
-		position[r.ID] = i
-	}
-	byPosition := func(a, b string) int { return cmp.Compare(position[a], position[b]) }
-	issues := map[string]*dumpIssue{}
-	present := map[string]bool{}
-	for i := range d.Issues {
-		is := &d.Issues[i]
-		is.Key, is.LabelIDs, is.ReleaseIDs, is.Fields = issueKey(d.Project.Key, is.Number), []string{}, []string{}, map[string]any{}
-		is.URLs = []IssueURL{}
-		issues[is.ID], present[is.ID] = is, true
-	}
-	for i := range d.Issues {
-		if p := d.Issues[i].ParentID; p != nil && !present[*p] {
-			d.Issues[i].ParentID = nil
+func streamDumpLinks(ctx context.Context, q *store.Q, js *jsonStream, projectID string) error {
+	var lastID string
+	firstBatch, firstItem := true, true
+	for {
+		var batch []dumpLink
+		query := `SELECT l.id, l.source_id, l.target_id, l.kind, l.created_by, l.created_at, l.resolved_at
+			FROM issue_links l JOIN issues a ON a.id = l.source_id JOIN issues b ON b.id = l.target_id
+			WHERE a.project_id = ? AND a.deleted_at IS NULL AND b.project_id = ? AND b.deleted_at IS NULL`
+		args := []any{projectID, projectID}
+		if !firstBatch {
+			query += ` AND l.id > ?`
+			args = append(args, lastID)
 		}
-	}
-	// Rows can appear between two queries, so those of unknown owners are skipped.
-	for _, l := range labels {
-		if is := issues[l.IssueID]; is != nil {
-			is.LabelIDs = append(is.LabelIDs, l.ID)
+		query += ` ORDER BY l.id LIMIT ?`
+		args = append(args, exportBatchSize)
+		if err := q.Select(ctx, &batch, query, args...); err != nil {
+			return err
 		}
-	}
-	for _, r := range releases {
-		if is := issues[r.IssueID]; is != nil {
-			is.ReleaseIDs = append(is.ReleaseIDs, r.ID)
+		for _, item := range batch {
+			js.item(&firstItem, item)
+			lastID = item.ID
 		}
-	}
-	for _, v := range values {
-		if is := issues[v.IssueID]; is != nil {
-			is.Fields[v.FieldID] = fromJSON[any](v.Value)
+		if js.err != nil {
+			return js.err
 		}
-	}
-	for _, u := range urls {
-		if is := issues[u.IssueID]; is != nil {
-			is.URLs = append(is.URLs, u)
+		if len(batch) < exportBatchSize {
+			return nil
 		}
+		firstBatch = false
 	}
-	// Where an issue is from. An import makes an ordinary link of it.
-	for _, g := range origins {
-		if is := issues[g.IssueID]; is != nil && !slices.ContainsFunc(is.URLs, func(u IssueURL) bool { return u.URL == g.URL }) {
-			is.URLs = append(is.URLs, IssueURL{ID: g.ID, IssueID: g.IssueID, Kind: "link", URL: g.URL, Title: g.Repo + " #" + strconv.FormatInt(g.Number, 10), CreatedAt: g.CreatedAt})
-		}
-	}
-	for _, is := range d.Issues {
-		slices.SortFunc(is.LabelIDs, byPosition)
-		slices.SortFunc(is.ReleaseIDs, byPosition)
-	}
-	pages := map[string]*dumpPage{}
-	for i := range d.Pages {
-		p := &d.Pages[i]
-		p.LabelIDs, p.Issues, p.Revisions = []string{}, []dumpPageIssue{}, []dumpRevision{}
-		pages[p.ID] = p
-	}
-	for i := range d.Pages {
-		if p := d.Pages[i].ParentID; p != nil && pages[*p] == nil {
-			d.Pages[i].ParentID = nil
-		}
-		if t := d.Pages[i].TemplateID; t != nil && !templates[*t] {
-			d.Pages[i].TemplateID = nil
-		}
-		p := &d.Pages[i]
-		if p.ReplacedBy != nil && pages[*p.ReplacedBy] == nil {
-			// It is in another wiki or the trash, or a draft that the caller does not see.
-			p.ReplacedBy = nil
-		}
-		if p.ConfirmedAt != nil && p.ConfirmedRevision != nil {
-			p.Confirmed = &Confirmation{p.ConfirmedBy, *p.ConfirmedAt, *p.ConfirmedRevision, p.Revision > *p.ConfirmedRevision}
-		}
-	}
-	for _, l := range pageLabels {
-		if p := pages[l.PageID]; p != nil {
-			p.LabelIDs = append(p.LabelIDs, l.ID)
-		}
-	}
-	for _, p := range pages {
-		slices.SortFunc(p.LabelIDs, byPosition)
-	}
-	for _, v := range pageIssues {
-		if p := pages[v.PageID]; p != nil {
-			p.Issues = append(p.Issues, v)
-		}
-	}
-	for _, r := range revisions {
-		if p := pages[r.PageID]; p != nil {
-			p.Revisions = append(p.Revisions, r)
-		}
-	}
+}
 
-	return d, s.dumpPeople(ctx, q, d, emails)
+func streamByID[T any](ctx context.Context, q *store.Q, js *jsonStream, baseQuery string, baseArgs []any, idOf func(T) string) error {
+	var lastID string
+	firstBatch, firstItem := true, true
+	for {
+		var batch []T
+		query := baseQuery
+		args := slices.Clone(baseArgs)
+		if !firstBatch {
+			query += ` AND id > ?`
+			args = append(args, lastID)
+		}
+		query += ` ORDER BY id LIMIT ?`
+		args = append(args, exportBatchSize)
+		if err := q.Select(ctx, &batch, query, args...); err != nil {
+			return err
+		}
+		for _, item := range batch {
+			js.item(&firstItem, item)
+			lastID = idOf(item)
+		}
+		if js.err != nil {
+			return js.err
+		}
+		if len(batch) < exportBatchSize {
+			return nil
+		}
+		firstBatch = false
+	}
+}
+
+func streamDumpQuestions(ctx context.Context, q *store.Q, js *jsonStream, projectID, liveIssues string) error {
+	var lastID string
+	firstBatch, firstItem := true, true
+	for {
+		rest := `WHERE issue_id IN (` + liveIssues + `)`
+		args := []any{projectID}
+		if !firstBatch {
+			rest += ` AND id > ?`
+			args = append(args, lastID)
+		}
+		rest += ` ORDER BY id LIMIT ?`
+		args = append(args, exportBatchSize)
+		batch, err := selectQuestions(ctx, q, rest, args...)
+		if err != nil {
+			return err
+		}
+		for _, item := range batch {
+			js.item(&firstItem, item)
+			lastID = item.ID
+		}
+		if js.err != nil {
+			return js.err
+		}
+		if len(batch) < exportBatchSize {
+			return nil
+		}
+		firstBatch = false
+	}
+}
+
+func streamDumpPages(ctx context.Context, q *store.Q, js *jsonStream, projectID string, drafts bool, templateSet map[string]bool, byLabelPos func(a, b string) int) error {
+	shown := publishedOnly(drafts)
+	parCond := `par.id = pg.parent_id AND par.space_id = pg.space_id AND par.deleted_at IS NULL`
+	repCond := `rep.id = pg.replaced_by AND rep.space_id = pg.space_id AND rep.deleted_at IS NULL`
+	if !drafts {
+		parCond += ` AND par.state = 'published'`
+		repCond += ` AND rep.state = 'published'`
+	}
+	var lastRank, lastID string
+	firstBatch, firstItem := true, true
+	for {
+		var batch []dumpPage
+		query := `SELECT pg.id, par.id AS parent_id, pg.title, pg.icon, pg.body, pg.state, pg.rank, pg.revision, pg.template_id, rep.id AS replaced_by, pg.created_by, pg.updated_by,
+			pg.confirmed_at, pg.confirmed_by, pg.confirmed_revision,
+			pg.archived_at, pg.created_at, pg.updated_at FROM pages pg JOIN spaces sp ON sp.id = pg.space_id
+			LEFT JOIN pages par ON ` + parCond + `
+			LEFT JOIN pages rep ON ` + repCond + `
+			WHERE sp.project_id = ? AND pg.deleted_at IS NULL` + shown
+		args := []any{projectID}
+		if !firstBatch {
+			query += ` AND (pg.rank > ? OR (pg.rank = ? AND pg.id > ?))`
+			args = append(args, lastRank, lastRank, lastID)
+		}
+		query += ` ORDER BY pg.rank, pg.id LIMIT ?`
+		args = append(args, exportPageBatchSize)
+		if err := q.Select(ctx, &batch, query, args...); err != nil {
+			return err
+		}
+		if len(batch) == 0 {
+			return js.err
+		}
+		ids := make([]string, len(batch))
+		byID := make(map[string]*dumpPage, len(batch))
+		for i := range batch {
+			p := &batch[i]
+			p.LabelIDs, p.Issues, p.Revisions = []string{}, []dumpPageIssue{}, []dumpRevision{}
+			if p.TemplateID != nil && !templateSet[*p.TemplateID] {
+				p.TemplateID = nil
+			}
+			if p.ConfirmedAt != nil && p.ConfirmedRevision != nil {
+				p.Confirmed = &Confirmation{p.ConfirmedBy, *p.ConfirmedAt, *p.ConfirmedRevision, p.Revision > *p.ConfirmedRevision}
+			}
+			ids[i], byID[p.ID] = p.ID, p
+			lastRank, lastID = p.Rank, p.ID
+		}
+		var pageLabels []struct {
+			PageID string `db:"page_id"`
+			ID     string `db:"id"`
+		}
+		var pageIssues []dumpPageIssue
+		var revisions []dumpRevision
+		if err := q.SelectIn(ctx, &pageLabels, `SELECT page_id, label_id AS id FROM page_labels WHERE page_id IN (?)`, ids); err != nil {
+			return err
+		}
+		if err := q.SelectIn(ctx, &pageIssues, `SELECT pi.page_id, pi.issue_id, pi.origin, pi.created_at FROM page_issues pi JOIN issues i ON i.id = pi.issue_id
+			WHERE pi.page_id IN (?) AND i.project_id = ? AND i.deleted_at IS NULL ORDER BY i.number`, ids, projectID); err != nil {
+			return err
+		}
+		if err := q.SelectIn(ctx, &revisions, `SELECT page_id, revision, title, body, author_id, imported_name, note, created_at FROM page_revisions
+			WHERE page_id IN (?) ORDER BY page_id, revision`, ids); err != nil {
+			return err
+		}
+		for _, l := range pageLabels {
+			if p := byID[l.PageID]; p != nil {
+				p.LabelIDs = append(p.LabelIDs, l.ID)
+			}
+		}
+		for _, v := range pageIssues {
+			if p := byID[v.PageID]; p != nil {
+				p.Issues = append(p.Issues, v)
+			}
+		}
+		for _, r := range revisions {
+			if p := byID[r.PageID]; p != nil {
+				p.Revisions = append(p.Revisions, r)
+			}
+		}
+		for i := range batch {
+			p := &batch[i]
+			slices.SortFunc(p.LabelIDs, byLabelPos)
+			js.item(&firstItem, p)
+		}
+		if js.err != nil {
+			return js.err
+		}
+		if len(batch) < exportPageBatchSize {
+			return nil
+		}
+		firstBatch = false
+	}
 }
 
 // addIssueTemplates adds the templates, and the labels that only they have.
@@ -588,127 +1083,6 @@ func (d *dump) addIssueTemplates(ctx context.Context, q *store.Q, rows []templat
 	return err
 }
 
-// leaveStrays drops what belongs to an issue or page that appeared after those
-// were read, or was made without them. An import refuses a file with such rows.
-func (d *dump) leaveStrays() {
-	issues, pages := map[string]bool{}, map[string]bool{}
-	for _, is := range d.Issues {
-		issues[is.ID] = true
-	}
-	for _, p := range d.Pages {
-		pages[p.ID] = true
-	}
-	d.Links = slices.DeleteFunc(d.Links, func(l dumpLink) bool { return !issues[l.SourceID] || !issues[l.TargetID] })
-	d.Comments = slices.DeleteFunc(d.Comments, func(c dumpComment) bool { return !issues[deref(c.IssueID)] && !pages[deref(c.PageID)] })
-	d.TimeEntries = slices.DeleteFunc(d.TimeEntries, func(t dumpTime) bool { return !issues[t.IssueID] })
-	d.Handovers = slices.DeleteFunc(d.Handovers, func(h Handover) bool { return !issues[h.IssueID] })
-	d.Questions = slices.DeleteFunc(d.Questions, func(x Question) bool { return !issues[x.IssueID] })
-}
-
-// dumpPeople lists everyone the export names.
-func (s *Service) dumpPeople(ctx context.Context, q *store.Q, d *dump, emails bool) error {
-	ids, mentioned := map[string]bool{}, []string{}
-	add := func(p ...*string) {
-		for _, id := range p {
-			if id != nil {
-				ids[*id] = true
-			}
-		}
-	}
-	mentions := func(text string) { mentioned = append(mentioned, refs.Parse(text).UserIDs...) }
-	userFields := map[string]bool{}
-	for _, f := range d.Fields {
-		if f.Type == "user" {
-			userFields[f.ID] = true
-			if v, ok := f.DefaultValue.(string); ok {
-				add(&v)
-			}
-		}
-	}
-	for _, is := range d.Issues {
-		add(is.AssigneeID, is.ReporterID)
-		mentions(is.Description)
-		for field, v := range is.Fields {
-			if v, ok := v.(string); ok && userFields[field] {
-				add(&v)
-			}
-		}
-		for _, u := range is.URLs {
-			add(u.CreatedBy)
-		}
-	}
-	for _, l := range d.Links {
-		add(l.CreatedBy)
-	}
-	for _, c := range d.Comments {
-		add(c.AuthorID)
-		mentions(c.Body)
-	}
-	for _, t := range d.TimeEntries {
-		add(t.UserID)
-	}
-	for _, h := range d.Handovers {
-		add(h.AuthorID)
-	}
-	for _, x := range d.Questions {
-		add(x.AskedBy, x.AnsweredBy)
-	}
-	for i := range d.IssueTemplates {
-		for _, is := range d.IssueTemplates[i].all() {
-			if is.Assignee != nil {
-				add(&is.Assignee.ID)
-			}
-			mentions(is.Description)
-			for _, f := range is.Fields {
-				if v, ok := f.Value.(string); ok && userFields[f.ID] {
-					add(&v)
-				}
-			}
-		}
-	}
-	for _, p := range d.Pages {
-		add(p.CreatedBy, p.UpdatedBy, p.ConfirmedBy)
-		mentions(p.Body)
-		for _, r := range p.Revisions {
-			add(r.AuthorID)
-		}
-	}
-	// A mention can name anyone, so only members count beyond those in the rows.
-	var members []string
-	if err := q.Select(ctx, &members, `SELECT user_id FROM workspace_members WHERE workspace_id = ?`, d.Project.WorkspaceID); err != nil {
-		return err
-	}
-	for _, id := range mentioned {
-		if slices.Contains(members, id) {
-			ids[id] = true
-		}
-	}
-	if len(ids) == 0 {
-		return nil
-	}
-	var found []dumpPerson
-	err := q.SelectIn(ctx, &found, `SELECT id, name, email FROM users WHERE id IN (?) ORDER BY name, id`, slices.Sorted(maps.Keys(ids)))
-	if !emails {
-		for i := range found {
-			found[i].Email = nil
-		}
-	}
-	d.People = orEmpty(found)
-	names := map[string]string{}
-	for _, p := range found {
-		names[p.ID] = p.Name
-	}
-	// The table has only their IDs, and where the file goes they can mean nobody.
-	for i := range d.IssueTemplates {
-		for _, is := range d.IssueTemplates[i].all() {
-			if is.Assignee != nil {
-				is.Assignee.Name = cmp.Or(names[is.Assignee.ID], is.Assignee.Name)
-			}
-		}
-	}
-	return err
-}
-
 // CSV
 
 var csvHeader = []string{"key", "title", "description", "type", "status", "priority", "assignee_email", "parent_key", "sprint",
@@ -731,50 +1105,145 @@ func csvValue(v string) string {
 	return v
 }
 
-func (d *dump) writeCSV(w io.Writer) error {
-	names := map[string]string{}
-	for _, t := range d.Types {
-		names[t.ID] = t.Name
-	}
-	for _, st := range d.Statuses {
-		names[st.ID] = st.Name
-	}
-	for _, sp := range d.Sprints {
-		names[sp.ID] = sp.Name
-	}
-	for _, l := range d.Labels {
-		names[l.ID] = l.Name
-	}
-	for _, p := range d.People {
-		names[p.ID] = deref(p.Email)
-	}
-	for _, is := range d.Issues {
-		names[is.ID] = is.Key
-	}
-	out := csv.NewWriter(w)
-	if err := out.Write(csvHeader); err != nil {
-		return err
-	}
-	for _, is := range d.Issues {
-		estimate := ""
-		if is.Estimate != nil {
-			estimate = strconv.FormatFloat(*is.Estimate, 'f', -1, 64)
+func (s *Service) writeProjectCSV(ctx context.Context, w io.Writer, id string, emails bool) error {
+	return s.DB.ReadTx(ctx, func(q *store.Q) error {
+		var projectKey string
+		if err := q.Get(ctx, &projectKey, `SELECT key FROM projects WHERE id = ?`, id); err != nil {
+			return orNotFound(err)
 		}
-		labels := make([]string, len(is.LabelIDs))
-		for i, id := range is.LabelIDs {
-			labels[i] = names[id]
+		type named struct {
+			ID   string `db:"id"`
+			Name string `db:"name"`
 		}
-		row := []string{is.Key, is.Title, is.Description, names[is.TypeID], names[is.StatusID], is.Priority, names[deref(is.AssigneeID)],
-			names[deref(is.ParentID)], names[deref(is.SprintID)], estimate, deref(is.StartDate), deref(is.DueDate), strings.Join(labels, ",")}
-		for i := range row {
-			row[i] = csvCell(row[i])
+		var types, statuses, sprints, labels []named
+		for _, l := range []struct {
+			dest  *[]named
+			query string
+		}{
+			{&types, `SELECT id, name FROM issue_types WHERE project_id = ?`},
+			{&statuses, `SELECT id, name FROM statuses WHERE project_id = ?`},
+			{&sprints, `SELECT id, name FROM sprints WHERE project_id = ?`},
+			{&labels, `SELECT id, name FROM labels WHERE id IN (SELECT label_id FROM issue_labels WHERE issue_id IN (SELECT id FROM issues WHERE project_id = ? AND deleted_at IS NULL)) ORDER BY name, id`},
+		} {
+			if err := q.Select(ctx, l.dest, l.query, id); err != nil {
+				return err
+			}
 		}
-		if err := out.Write(row); err != nil {
+		typeNames := make(map[string]string, len(types))
+		for _, t := range types {
+			typeNames[t.ID] = t.Name
+		}
+		statusNames := make(map[string]string, len(statuses))
+		for _, st := range statuses {
+			statusNames[st.ID] = st.Name
+		}
+		sprintNames := make(map[string]string, len(sprints))
+		for _, sp := range sprints {
+			sprintNames[sp.ID] = sp.Name
+		}
+		labelNames := make(map[string]string, len(labels))
+		labelPos := make(map[string]int, len(labels))
+		for i, l := range labels {
+			labelNames[l.ID] = l.Name
+			labelPos[l.ID] = i
+		}
+		byLabelPos := func(a, b string) int { return cmp.Compare(labelPos[a], labelPos[b]) }
+
+		out := csv.NewWriter(w)
+		if err := out.Write(csvHeader); err != nil {
 			return err
 		}
-	}
-	out.Flush()
-	return out.Error()
+
+		emailSelect, emailJoin := `NULL AS assignee_email`, ``
+		if emails {
+			emailSelect, emailJoin = `u.email AS assignee_email`, ` LEFT JOIN users u ON u.id = i.assignee_id`
+		}
+		var lastNum int64
+		first := true
+		for {
+			var batch []struct {
+				ID            string   `db:"id"`
+				Number        int64    `db:"number"`
+				TypeID        string   `db:"type_id"`
+				ParentNumber  *int64   `db:"parent_number"`
+				StatusID      string   `db:"status_id"`
+				SprintID      *string  `db:"sprint_id"`
+				Title         string   `db:"title"`
+				Description   string   `db:"description"`
+				Priority      string   `db:"priority"`
+				AssigneeEmail *string  `db:"assignee_email"`
+				Estimate      *float64 `db:"estimate"`
+				StartDate     *string  `db:"start_date"`
+				DueDate       *string  `db:"due_date"`
+			}
+			query := `SELECT i.id, i.number, i.type_id, parent.number AS parent_number, i.status_id, i.sprint_id, i.title, i.description, i.priority, ` + emailSelect + `, i.estimate, i.start_date, i.due_date
+				FROM issues i LEFT JOIN issues parent ON parent.id = i.parent_id AND parent.project_id = i.project_id AND parent.deleted_at IS NULL` + emailJoin + `
+				WHERE i.project_id = ? AND i.deleted_at IS NULL`
+			args := []any{id}
+			if !first {
+				query += ` AND i.number > ?`
+				args = append(args, lastNum)
+			}
+			query += ` ORDER BY i.number LIMIT ?`
+			args = append(args, exportBatchSize)
+			if err := q.Select(ctx, &batch, query, args...); err != nil {
+				return err
+			}
+			if len(batch) == 0 {
+				break
+			}
+			ids := make([]string, len(batch))
+			for i, is := range batch {
+				ids[i] = is.ID
+			}
+			var issueLabels []struct {
+				IssueID string `db:"issue_id"`
+				ID      string `db:"id"`
+			}
+			if err := q.SelectIn(ctx, &issueLabels, `SELECT issue_id, label_id AS id FROM issue_labels WHERE issue_id IN (?)`, ids); err != nil {
+				return err
+			}
+			labelsOf := make(map[string][]string, len(batch))
+			for _, l := range issueLabels {
+				labelsOf[l.IssueID] = append(labelsOf[l.IssueID], l.ID)
+			}
+			for _, is := range batch {
+				estimate := ""
+				if is.Estimate != nil {
+					estimate = strconv.FormatFloat(*is.Estimate, 'f', -1, 64)
+				}
+				parentKey := ""
+				if is.ParentNumber != nil {
+					parentKey = issueKey(projectKey, *is.ParentNumber)
+				}
+				ls := labelsOf[is.ID]
+				slices.SortFunc(ls, byLabelPos)
+				names := make([]string, len(ls))
+				for i, lid := range ls {
+					names[i] = labelNames[lid]
+				}
+				row := []string{issueKey(projectKey, is.Number), is.Title, is.Description, typeNames[is.TypeID], statusNames[is.StatusID], is.Priority, deref(is.AssigneeEmail),
+					parentKey, sprintNames[deref(is.SprintID)], estimate, deref(is.StartDate), deref(is.DueDate), strings.Join(names, ",")}
+				for i := range row {
+					row[i] = csvCell(row[i])
+				}
+				if err := out.Write(row); err != nil {
+					return err
+				}
+				lastNum = is.Number
+			}
+			out.Flush()
+			if err := out.Error(); err != nil {
+				return err
+			}
+			if len(batch) < exportBatchSize {
+				break
+			}
+			first = false
+		}
+		out.Flush()
+		return out.Error()
+	})
 }
 
 // publishedOnly narrows a query on pages pg for people who cannot see drafts.

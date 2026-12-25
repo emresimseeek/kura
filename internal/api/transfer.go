@@ -9,16 +9,70 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/klauspost/compress/gzip"
+
 	"github.com/emresimseeek/kura/internal/files"
 	"github.com/emresimseeek/kura/internal/service"
 )
 
-// send writes a download. Errors after the first byte can only be logged.
-func (r *router) send(w http.ResponseWriter, d service.Download, disposition string) {
+// exportWriter tracks whether body bytes were sent and lazily starts gzip for
+// streamed exports so a failure mid-stream can abort without a closing trailer.
+type exportWriter struct {
+	w       http.ResponseWriter
+	useGzip bool
+	wrote   bool
+	gw      *gzip.Writer
+}
+
+func (ew *exportWriter) Write(p []byte) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
+	}
+	if !ew.wrote {
+		ew.wrote = true
+		if ew.useGzip {
+			ew.w.Header().Set("Content-Encoding", "gzip")
+			ew.w.Header().Set("Vary", "Accept-Encoding")
+			gw, err := gzip.NewWriterLevel(ew.w, gzip.BestSpeed)
+			if err != nil {
+				return 0, err
+			}
+			ew.gw = gw
+		}
+	}
+	if ew.gw != nil {
+		return ew.gw.Write(p)
+	}
+	return ew.w.Write(p)
+}
+
+func (ew *exportWriter) close() error {
+	if ew.gw == nil {
+		return nil
+	}
+	return ew.gw.Close()
+}
+
+// send writes a download. Errors before the first byte return a failure reply;
+// errors after the first byte abort the connection so no truncated file looks complete.
+func (r *router) send(w http.ResponseWriter, req *http.Request, d service.Download, disposition string) {
 	w.Header().Set("Content-Type", d.Type)
 	w.Header().Set("Content-Disposition", mime.FormatMediaType(disposition, map[string]string{"filename": d.Name}))
-	if err := d.Write(w); err != nil {
+	useGzip := isExport(req.URL.Path) && acceptsGzip(req) && (strings.HasSuffix(d.Name, ".json") || strings.HasSuffix(d.Name, ".csv"))
+	ew := &exportWriter{w: w, useGzip: useGzip}
+	if err := d.Write(ew); err != nil {
+		if !ew.wrote {
+			w.Header().Del("Content-Disposition")
+			r.writeFailure(w, err)
+			return
+		}
+		// Leave the gzip writer unclosed so no valid trailer is written before aborting.
 		r.s.Log.Error("download failed", "name", d.Name, "err", err)
+		panic(http.ErrAbortHandler)
+	}
+	if err := ew.close(); err != nil {
+		r.s.Log.Error("download failed", "name", d.Name, "err", err)
+		panic(http.ErrAbortHandler)
 	}
 }
 
@@ -112,7 +166,7 @@ func registerTransfer(r *router) {
 		if err != nil {
 			return err
 		}
-		r.send(w, d, "attachment")
+		r.send(w, req, d, "attachment")
 		return nil
 	})
 	raw(r, "GET", "/spaces/{id}/export", "Export a wiki", func(w http.ResponseWriter, req *http.Request, a service.Actor) error {
@@ -120,7 +174,7 @@ func registerTransfer(r *router) {
 		if err != nil {
 			return err
 		}
-		r.send(w, d, "attachment")
+		r.send(w, req, d, "attachment")
 		return nil
 	})
 	raw(r, "POST", "/spaces/{id}/import", "Import Markdown files into a wiki", func(w http.ResponseWriter, req *http.Request, a service.Actor) error {
@@ -198,7 +252,7 @@ func registerTransfer(r *router) {
 		if err != nil {
 			return err
 		}
-		r.send(w, d, "inline")
+		r.send(w, req, d, "inline")
 		return nil
 	})
 
