@@ -111,7 +111,8 @@ func TestErrorSourcesDedupeReopenAndLimits(t *testing.T) {
 		must(e.UpdateErrorSource(ctx, e.owner, created.Source.ID, ErrorSourceInput{Enabled: ptr(false)}))(t)
 		e.refused(skip(e.ReceiveError(ctx, created.Token, "198.51.100.2", []byte(`{"title":"x"}`))), "unauthenticated")
 
-		// Per-source request rate limit uses controlled clock.
+		// Per-source request rate limit uses controlled clock (advance past r6's window).
+		now = now.Add(61 * time.Second)
 		must(e.UpdateErrorSource(ctx, e.owner, created.Source.ID, ErrorSourceInput{Enabled: ptr(true)}))(t)
 		for i := range maxErrorReqPerMinute {
 			_ = must(e.ReceiveError(ctx, created.Token, "198.51.100.3", []byte(fmt.Sprintf(`{"title":"Disk full","fingerprint":"disk-full","body":"n=%d"}`, i))))(t)

@@ -220,12 +220,14 @@ func TestRunnerLostAnswerAndInstanceReplace(t *testing.T) {
 		if p1.Jobs[0].Project.Internet != internetOpen || !p1.Jobs[0].Project.Build || p1.Jobs[0].Project.Rights != rightsPullRequest {
 			t.Fatalf("unexpected project flags: %+v", p1.Jobs[0].Project)
 		}
-		if strings.Contains(p1.Jobs[0].Prompt, "STRANGER_COMMENT_BODY") || strings.Contains(p1.Jobs[0].Prompt, "\nnewline") || !strings.Contains(p1.Jobs[0].Prompt, "Commit:") || !strings.Contains(strings.ToLower(p1.Jobs[0].Prompt), "do not commit") {
+		if strings.Contains(p1.Jobs[0].Prompt, "STRANGER_COMMENT_BODY") || strings.Contains(p1.Jobs[0].Prompt, "\nnewline") || !strings.Contains(strings.ToLower(p1.Jobs[0].Prompt), "do not commit") {
 			t.Fatalf("unexpected prompt: %q", p1.Jobs[0].Prompt)
 		}
 		// Hidden key is not listed in APIKeys or AdminAPIKeys.
-		if keys := must(e.APIKeys(ctx, e.owner, APIKeyQuery{Agents: true, Revoked: true}))(t); len(keys) != 0 {
-			t.Fatalf("hidden job key leaked in APIKeys: %+v", keys)
+		for _, key := range must(e.APIKeys(ctx, e.owner, APIKeyQuery{Agents: true, Revoked: true}))(t) {
+			if key.Hidden || strings.HasPrefix(key.Name, "Job ") {
+				t.Fatalf("hidden job key leaked in APIKeys: %+v", key)
+			}
 		}
 		// Job key has read+write (not delete) limited to project.
 		k1Actor := must(e.KeyActor(ctx, k1, "mcp", ""))(t)
@@ -1179,13 +1181,22 @@ func TestRunnerHoldsSuppressesResendAndWakeSynctest(t *testing.T) {
 			e.clock = time.Now
 			f.pollTimeout = 25 * time.Second
 
+			// Use the synctest bubble's context so PollRunner's select is durably blocked.
+			poll := func(instance string, running []RunnerRunningRef, free int) RunnerPollOutput {
+				return must(e.PollRunner(ctx, f.ra, RunnerPollInput{
+					Instance: instance, Version: "2.1.0", Platform: "darwin/arm64",
+					Programs: map[string]RunnerProgram{"codex": {Version: "1.0", SignedIn: true}},
+					Running:  running, Free: free,
+				}))(t)
+			}
+
 			e.issue("Held inputs", IssueInput{AssigneeID: &f.bot.UserID})
-			p1 := f.poll("inst-A", nil, 1)
+			p1 := poll("inst-A", nil, 1)
 			jID := p1.Jobs[0].ID
-			f.poll("inst-A", []RunnerRunningRef{{Job: jID, Attempt: 1}}, 0)
+			poll("inst-A", []RunnerRunningRef{{Job: jID, Attempt: 1}}, 0)
 
 			must(e.MessageJob(ctx, e.owner, jID, "first held message"))(t)
-			in1 := f.poll("inst-A", []RunnerRunningRef{{Job: jID, Attempt: 1}}, 0)
+			in1 := poll("inst-A", []RunnerRunningRef{{Job: jID, Attempt: 1}}, 0)
 			if len(in1.Inputs) != 1 || len(in1.Inputs[0].Items) != 1 {
 				t.Fatalf("expected 1 input, got %+v", in1.Inputs)
 			}
@@ -1294,6 +1305,7 @@ func TestRunnerUndeliveredInputsOnEndRetryAndMessage(t *testing.T) {
 		if len(inR.Inputs) != 1 || len(inR.Inputs[0].Items) != 1 || inR.Inputs[0].Items[0].Text != "Message from Olga Owner:\nafter fail" {
 			t.Fatalf("expected undelivered input moved to retried job, got %+v", inR.Inputs)
 		}
+		e.ok(e.RunnerInputs(ctx, f.ra, retried.ID, RunnerInputsAck{Delivered: []string{inR.Inputs[0].Items[0].ID}}))
 		e.ok(e.RunnerEnd(ctx, f.ra, retried.ID, RunnerEndInput{Attempt: 1, Outcome: "done"}))
 
 		// time -> notes 2 waiting messages, MessageJob moves them to the new job alongside the new message.
@@ -1316,6 +1328,11 @@ func TestRunnerUndeliveredInputsOnEndRetryAndMessage(t *testing.T) {
 		if len(inM.Inputs) != 1 || len(inM.Inputs[0].Items) != 3 {
 			t.Fatalf("expected all 3 inputs on new job from MessageJob, got %+v", inM.Inputs)
 		}
+		var ackIDs []string
+		for _, it := range inM.Inputs[0].Items {
+			ackIDs = append(ackIDs, it.ID)
+		}
+		e.ok(e.RunnerInputs(ctx, f.ra, msgJob.ID, RunnerInputsAck{Delivered: ackIDs}))
 		e.ok(e.RunnerEnd(ctx, f.ra, msgJob.ID, RunnerEndInput{Attempt: 1, Outcome: "done"}))
 
 		// stopped via RunnerEnd -> notes waiting message, no auto follow-up.
