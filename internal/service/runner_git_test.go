@@ -781,6 +781,34 @@ func hasUserLookupCall(calls []string) bool {
 	})
 }
 
+func TestGitAppRenamed(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		fake := githubtest.New()
+		e.HTTP = fake.Client()
+		e.clock = fake.Now
+		repo := fake.NewRepo("nova-works/rocket", true)
+		app := fake.NewApp("nova-works")
+		accountID, _, _ := e.connected(app, app.Install(repo), repo)
+		e.sql(`UPDATE git_accounts SET bot_user_id = 1 WHERE id = ?`, accountID)
+
+		app.Rename("nova-agents")
+		e.ok(e.WatchGitAccounts(ctx))
+		var got struct {
+			Slug string `db:"app_slug"`
+			Bot  *int64 `db:"bot_user_id"`
+		}
+		e.ok(e.DB.Q().Get(ctx, &got, `SELECT app_slug, bot_user_id FROM git_accounts WHERE id = ?`, accountID))
+		if got.Slug != "nova-agents" || got.Bot != nil {
+			t.Fatalf("got %+v", got)
+		}
+		accounts := must(e.GitAccounts(ctx, e.owner, e.p.WorkspaceID))(t)
+		if accounts[0].State != "ok" || deref(accounts[0].URL) != github.AppURL("nova-agents") {
+			t.Fatalf("got %+v", accounts[0])
+		}
+	})
+}
+
 func TestRunnerBotEmailAndRetry(t *testing.T) {
 	each(t, func(t *testing.T, e *env) {
 		ctx := t.Context()

@@ -565,6 +565,13 @@ func (s *Service) checkGitAccount(ctx context.Context, id string, again bool) (s
 			return state, err
 		}
 	}
+	if slug := list[i].AppSlug; slug != "" && slug != deref(account.AppSlug) {
+		// The app got another name at GitHub, and with it other addresses and another name
+		// of its bot account, which is asked for again.
+		if err := s.DB.Q().Exec(ctx, `UPDATE git_accounts SET app_slug = ?, bot_user_id = NULL WHERE id = ?`, slug, account.ID); err != nil {
+			return state, err
+		}
+	}
 	if err := s.setGitAccount(ctx, account, state, &list[i]); err != nil || state != "ok" {
 		return state, err
 	}
@@ -705,8 +712,9 @@ func (s *Service) tellGitManagers(ctx context.Context, q *store.Q, kind string, 
 const gitWarning = 14 * 24 * time.Hour
 
 // WatchGitAccounts warns once, 14 days before a token ends, and says when one has
-// ended. It also asks whether apps that were paused or removed are back, because not
-// every server gets messages.
+// ended. It also asks what became of each app: whether it is paused, removed or back,
+// what it may do and how it is called, because not every server gets messages and
+// GitHub sends none for a new name.
 func (s *Service) WatchGitAccounts(ctx context.Context) error {
 	now := s.clock()
 	q := s.DB.Q()
@@ -730,7 +738,7 @@ func (s *Service) WatchGitAccounts(ctx context.Context) error {
 			return err
 		}
 	}
-	apps, err := selectGitAccounts(ctx, q, `WHERE ga.kind = 'app' AND (ga.state <> 'ok' OR ga.missing_permissions <> '[]' OR ga.missing_events <> '[]') ORDER BY ga.id`)
+	apps, err := selectGitAccounts(ctx, q, `WHERE ga.kind = 'app' ORDER BY ga.id`)
 	if err != nil {
 		return err
 	}

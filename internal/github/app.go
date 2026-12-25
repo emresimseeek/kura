@@ -197,6 +197,8 @@ func (a *App) forget(string) bool { return false }
 
 // Installation is the place where an app is installed.
 type Installation struct {
+	// AppSlug is the present name of the app in addresses. It changes with its name.
+	AppSlug string `json:"app_slug"`
 	ID      int64  `json:"id"`
 	Account Owner  `json:"account"`
 	URL     string `json:"html_url"`

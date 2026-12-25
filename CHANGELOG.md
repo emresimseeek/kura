@@ -12,6 +12,10 @@ All notable changes are listed here. The format follows
 - Agent commits on repositories connected through a GitHub App now use the app's bot noreply email (`<user id>+<slug>[bot]@users.noreply.github.com`) when the agent setup has no Git email, so GitHub attributes commits to the app and shows its picture. An email set in the agent setup always wins.
 - Projects have a new switch under Runners, "Name the program as co-author" (off by default), to add a `Co-authored-by` line for the program to agent commits. Merge commits made by the runner and lines written by the agent itself never add a trailer.
 
+### Changed
+
+- The GitHub App of a workspace can be renamed at GitHub. Kura asks once an hour how each app is called and what it may do, and takes over the answer.
+
 ### Fixed
 
 - Saving a new agent's settings for the first time now enables it instead of leaving it disabled, agents without a setup show "Not set up" instead of "Paused", and a single paired runner is preselected.

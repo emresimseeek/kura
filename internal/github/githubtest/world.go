@@ -267,6 +267,13 @@ func (a *App) ClientID() string { return "Iv1." + strconv.FormatInt(a.id, 16) }
 // Slug is its name in addresses.
 func (a *App) Slug() string { return a.slug }
 
+// Rename gives the app another name. GitHub sends no message for it.
+func (a *App) Rename(slug string) {
+	a.f.mu.Lock()
+	defer a.f.mu.Unlock()
+	a.slug = slug
+}
+
 // Secret is what its messages are signed with.
 func (a *App) Secret() string { return a.secret }
 
