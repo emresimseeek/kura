@@ -35,7 +35,8 @@ export function FrameBox({ sidebar, menu, tools, aside, children }: FrameBoxProp
   const open = sidebarOpen.use();
   const [breadcrumb, setBreadcrumb] = useState<HTMLElement | null>(null);
   const [actions, setActions] = useState<HTMLElement | null>(null);
-  const slots = useMemo(() => ({ breadcrumb, actions }), [breadcrumb, actions]);
+  const [howTo, setHowTo] = useState<HTMLElement | null>(null);
+  const slots = useMemo(() => ({ breadcrumb, actions, howTo }), [breadcrumb, actions, howTo]);
   return (
     <TopBarContext value={slots}>
       <div className="flex h-full gap-(--frame) bg-sidebar p-(--frame) pb-(--frame-end)">
@@ -78,6 +79,7 @@ export function FrameBox({ sidebar, menu, tools, aside, children }: FrameBoxProp
           </main>
         </div>
         {aside}
+        <div ref={setHowTo} className="contents" />
       </div>
     </TopBarContext>
   );

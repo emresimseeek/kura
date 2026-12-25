@@ -30,6 +30,7 @@ export default function MCPServersRoute() {
   return (
     <SettingsPage
       title={t("agents.mcp.title")}
+      howTo="docsServers"
       description={
         <span>
           {t("agents.mcp.hint")} {t("agents.mcp.perAgentNote")}

@@ -61,7 +61,11 @@ export default function ProjectStandardsRoute() {
   };
 
   return (
-    <SettingsPage title={t("settings.page.standards")} description={notice}>
+    <SettingsPage
+      title={t("settings.page.standards")}
+      howTo="projectStandards"
+      description={notice}
+    >
       <div className="grid gap-2">
         <SelectField
           label={t("standards.switch.project")}

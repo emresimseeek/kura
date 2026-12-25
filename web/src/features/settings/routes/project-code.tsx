@@ -63,6 +63,7 @@ export default function ProjectCodeRoute() {
   return (
     <SettingsPage
       title={t("settings.page.code")}
+      howTo="code"
       description={notice}
       actions={
         offered && (

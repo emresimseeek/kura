@@ -26,7 +26,7 @@ export default function ProjectAgentsRoute() {
   const update = useUpdateProject(project.id);
   const locked = !manage || project.archived_at !== null;
   return (
-    <SettingsPage title={t("settings.page.forAgents")} description={notice}>
+    <SettingsPage title={t("settings.page.forAgents")} howTo="forAgents" description={notice}>
       <AgentText key={project.id} project={project} locked={locked} />
       <SwitchRow
         label={t("settings.project.approval")}

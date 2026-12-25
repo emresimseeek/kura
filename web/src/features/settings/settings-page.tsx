@@ -1,5 +1,6 @@
 import { useLocation, useParams } from "@tanstack/react-router";
 import { type ReactNode, use } from "react";
+import type { HowToTopic } from "@/components/how-to";
 import { Column, ScrollArea } from "@/components/layout";
 import { useKnownProject, useKnownWorkspace } from "@/features/shell/scope";
 import { LoadingContext, TopBar } from "@/features/shell/top-bar";
@@ -11,6 +12,8 @@ interface SettingsPageProps {
   description?: ReactNode;
   /** The main button of the page. It stands in the top bar, as on every screen. */
   actions?: ReactNode;
+  /** Optional short guide opened from the top bar's "How it works" link. */
+  howTo?: HowToTopic;
   /**
    * For a page that is mostly one long table, which scrolls by itself below its head. Give what holds
    * it min-h-0. Where the area is too low for that, the whole page scrolls instead. "beside" is for a
@@ -29,6 +32,7 @@ export function SettingsPage({
   title,
   description,
   actions,
+  howTo,
   fill,
   crumbs = [],
   unplaced,
@@ -54,6 +58,7 @@ export function SettingsPage({
           ...(place ? [{ id: "place", node: place }] : []),
           ...crumbs,
         ]}
+        howTo={howTo}
         actions={actions}
       />
       <ScrollArea>

@@ -55,6 +55,7 @@ export default function WorkspaceMembersRoute() {
   return (
     <SettingsPage
       title={t("settings.page.members")}
+      howTo="members"
       description={
         <>
           {!manage && `${t("settings.readOnly")} `}

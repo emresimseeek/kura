@@ -77,7 +77,7 @@ export default function RunnersRoute() {
   );
 
   return (
-    <SettingsPage title={t("agents.runners.title")} actions={connectButton}>
+    <SettingsPage title={t("agents.runners.title")} howTo="runners" actions={connectButton}>
       <Loaded query={runners} skeleton={<RunnersScreenSkeleton inline />}>
         {(list) =>
           list.length === 0 ? (
