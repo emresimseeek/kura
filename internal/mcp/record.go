@@ -18,10 +18,9 @@ func (t *toolset) recorded(next sdk.MethodHandler) sdk.MethodHandler {
 	return func(ctx context.Context, method string, req sdk.Request) (sdk.Result, error) {
 		ctx = service.WithCall(ctx)
 		ri := requestOf(ctx)
-		client, a := t.client(ri, req), ri.actor
-		if a.Program = client.String(); client.Name == "" {
-			a.Program = service.ProgramOf(ri.agent)
-		}
+		client, program := t.program(ri, req)
+		a := ri.actor
+		a.Program = program
 		call, ok := req.(*sdk.CallToolRequest)
 		if !ok || !sdk.HasParams(req) {
 			res, err := next(ctx, method, req)
@@ -98,6 +97,14 @@ func (t *toolset) client(ri requestInfo, req sdk.Request) service.Client {
 	}
 	c, _ := service.ClientOf(ri.agent)
 	return c
+}
+
+func (t *toolset) program(ri requestInfo, req sdk.Request) (service.Client, string) {
+	client := t.client(ri, req)
+	if client.Name != "" {
+		return client, client.String()
+	}
+	return client, service.ProgramOf(ri.agent)
 }
 
 type signedKey struct{}

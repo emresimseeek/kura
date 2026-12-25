@@ -357,6 +357,7 @@ project when an agent or nobody reported it. Pass `to` (name, email, or ID of an
 - The issue shows "Waiting for an answer", or "Plan waits for approval" after a plan, and you do not count as quiet meanwhile.
 - Kura cannot wake your session. Look again later with `get_task`: once `question` has the `state` `answered`, `answer`
   is what they chose. It also stands in the comments. Until then do what does not depend on it, or take another task.
+- A person's own MCP client (not a runner job) hears when open questions or plans in projects its key reaches wait for its owner (`to`, or unnamed with `for_person` where "Needs you" shows them): once in the instructions on connect (`initialize` or `server/discover`), and once as an extra text block after the next tool call when new ones appear. Only keys and counts are sent (at most 10 keys, then `and N more`). It checks the database at most once a minute per key, remembers told question IDs in memory per key and session, and creates no notification or mail.
 - A webhook for the agent is called when the answer is there, see "Wake an agent". It can start a new session.
 - A task has one open question. `withdraw` takes yours back, for example when you found the answer yourself.
 - When somebody takes the task back or finishes it, the question is `closed`, and nobody will answer it.
