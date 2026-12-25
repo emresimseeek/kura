@@ -377,7 +377,7 @@ func (s *Service) afterStatusToReview(ctx context.Context, q *store.Q, a Actor, 
 	}
 	now := s.clock().UnixMilli()
 	jobID := store.NewID()
-	waitDetail, err := jobWaitReasonFor(ctx, q, jobID, is.ID, is.StatusID)
+	waitDetail, err := jobWaitReasonFor(ctx, q, jobID, is.ID, is.StatusID, reviewerMain)
 	if err != nil {
 		return err
 	}
@@ -689,7 +689,7 @@ func (s *Service) wakeAuthorForChanges(ctx context.Context, q *store.Q, p Projec
 	}
 	if len(open) > 0 {
 		if open[0].State == jobWaiting {
-			waitDetail, err := jobWaitReasonFor(ctx, q, open[0].ID, is.ID, is.StatusID)
+			waitDetail, err := jobWaitReasonFor(ctx, q, open[0].ID, is.ID, is.StatusID, authorMain)
 			if err != nil {
 				return err
 			}
@@ -718,7 +718,7 @@ func (s *Service) wakeAuthorForChanges(ctx context.Context, q *store.Q, p Projec
 		return nil
 	}
 	jobID := store.NewID()
-	waitDetail, err := jobWaitReasonFor(ctx, q, jobID, is.ID, is.StatusID)
+	waitDetail, err := jobWaitReasonFor(ctx, q, jobID, is.ID, is.StatusID, authorMain)
 	if err != nil {
 		return err
 	}

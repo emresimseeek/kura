@@ -48,7 +48,7 @@ type Project struct {
 	AgentsFollow        string  `db:"agents_follow" json:"agents_follow" enum:"never,needed,always"`
 	AgentsStack         bool    `db:"agents_stack" json:"agents_stack"`
 	AgentsCIAttempts    int64   `db:"agents_ci_attempts" json:"agents_ci_attempts"`
-	AgentsAtOnce        int64   `db:"agents_at_once" json:"agents_at_once" doc:"Max issues of this project running concurrently (1 to 50, default 5)"`
+	AgentsAtOnce        int64   `db:"agents_at_once" json:"agents_at_once" doc:"Max issues running concurrently per person's team in this project (1 to 50, default 5)"`
 	AgentsAnswer        string  `db:"agents_answer" json:"agents_answer" enum:"people,above" doc:"Who may answer questions: people or above"`
 	AgentsSide          bool    `db:"agents_side" json:"agents_side" doc:"Whether sibling agents with the same parent may message each other"`
 	AgentsPlans         string  `db:"agents_plans" json:"agents_plans" enum:"people,above" doc:"Who may approve plans: people or above"`
@@ -482,7 +482,7 @@ type ProjectInput struct {
 	AgentsFollow       *string   `json:"agents_follow,omitempty" enum:"never,needed,always" doc:"When open agent pull requests follow the default branch: never, needed (red checks or before merge), or always"`
 	AgentsStack        *bool     `json:"agents_stack,omitempty" doc:"Allows blocked issues to start on top of a green open blocker pull request (up to 3 steps)"`
 	AgentsCIAttempts   *int64    `json:"agents_ci_attempts,omitempty" doc:"Max automatic CI and conflict wake attempts per issue (0 to 20, default 3)"`
-	AgentsAtOnce       *int64    `json:"agents_at_once,omitempty" doc:"Max issues of this project running concurrently (1 to 50, default 5)"`
+	AgentsAtOnce       *int64    `json:"agents_at_once,omitempty" doc:"Max issues running concurrently per person's team in this project (1 to 50, default 5)"`
 	AgentsAnswer       *string   `json:"agents_answer,omitempty" enum:"people,above" doc:"Who may answer questions: people or above"`
 	AgentsSide         *bool     `json:"agents_side,omitempty" doc:"Whether sibling agents with the same parent may message each other"`
 	AgentsPlans        *string   `json:"agents_plans,omitempty" enum:"people,above" doc:"Who may approve plans: people or above"`

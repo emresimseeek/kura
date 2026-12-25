@@ -12,6 +12,7 @@ interface AddTeamNodeDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   projectId: string;
+  accountId: string;
   members: readonly Member[];
   nodes: readonly TeamNode[];
   onAdded?: (node: TeamNode) => void;
@@ -21,6 +22,7 @@ export function AddTeamNodeDialog({
   open,
   onOpenChange,
   projectId,
+  accountId,
   members,
   nodes,
   onAdded,
@@ -29,7 +31,13 @@ export function AddTeamNodeDialog({
   const existingAgentIds = new Set(nodes.map((node) => node.agent_id));
   const availableAgents = members
     .map((m) => m.user)
-    .filter((u) => u.kind === "agent" && !u.program_of && !existingAgentIds.has(u.id));
+    .filter(
+      (u) =>
+        u.kind === "agent" &&
+        !u.program_of &&
+        u.owner_id === accountId &&
+        !existingAgentIds.has(u.id),
+    );
   const root = nodes.find((node) => node.parent_id === null);
 
   const [agentId, setAgentId] = useState(availableAgents[0]?.id ?? "");

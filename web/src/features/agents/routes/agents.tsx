@@ -10,9 +10,11 @@ import {
   useProjectProposals,
   useProjectTalks,
   useProjectTeam,
+  useProjectTeams,
   useRunners,
 } from "@/api/runners";
 import type { AgentJob, TeamNode } from "@/api/types";
+import { Choice } from "@/components/choice";
 import { EmptyState } from "@/components/empty-state";
 import { ErrorState } from "@/components/error-state";
 import { IconButton } from "@/components/icon-button";
@@ -43,22 +45,29 @@ export default function ProjectAgentsPageRoute() {
   const canWrite = canWriteProject(project);
   const canManage = canManageProject(project);
 
+  const rawOf = search.of;
+  const isOtherTeam = Boolean(rawOf && rawOf !== account.id);
+  const canEditOwnTeam = canWrite && !isOtherTeam && project.archived_at === null;
+
   const runnersQuery = useRunners();
   const membersQuery = useMembers(workspace.id);
-  const teamQuery = useProjectTeam(project.id);
-  const talksQuery = useProjectTalks(project.id);
-  const proposalsQuery = useProjectProposals(project.id, "open");
+  const teamsQuery = useProjectTeams(project.id);
+  const teamQuery = useProjectTeam(project.id, isOtherTeam ? rawOf : undefined);
+  const talksQuery = useProjectTalks(project.id, !isOtherTeam);
+  const proposalsQuery = useProjectProposals(project.id, "open", !isOtherTeam);
   const issuesQuery = useIssues(workspace.id, { project_id: project.id, limit: 200 });
   const deleteNode = useDeleteTeamNode(project.id);
 
   const [addOpen, setAddOpen] = useState(false);
   const [removingNode, setRemovingNode] = useState<TeamNode | null>(null);
 
+  const teams = teamsQuery.data ?? [];
+  const otherTeams = teams.filter((team) => team.user_id !== account.id);
   const nodes = teamQuery.data ?? [];
   const members = membersQuery.data ?? [];
-  const talks = talksQuery.data ?? [];
+  const talks = isOtherTeam ? [] : (talksQuery.data ?? []);
   const issues = issuesQuery.data?.items ?? [];
-  const proposals = proposalsQuery.data ?? [];
+  const proposals = isOtherTeam ? [] : (proposalsQuery.data ?? []);
   const runners = runnersQuery.data ?? [];
 
   const flatNodes = useMemo(() => flattenTree(nodes), [nodes]);
@@ -85,9 +94,11 @@ export default function ProjectAgentsPageRoute() {
     return map;
   }, [talks]);
 
-  const tab: AgentTab = search.tab ?? "talk";
-  // Canvas is the default Talk view on desktop; list/tabs use the split frame (and phone starts with list).
-  const showCanvas = tab === "talk" && search.view !== "list";
+  const tab: AgentTab = isOtherTeam ? "runs" : (search.tab ?? "talk");
+  // Canvas is the default desktop view (talk on own team, read-only tree on another person's team).
+  const showCanvas = isOtherTeam
+    ? search.view !== "list"
+    : tab === "talk" && search.view !== "list";
   const mobilePaneOpen = Boolean(search.agent && search.view === "list");
 
   const workingCount = useMemo(
@@ -112,6 +123,7 @@ export default function ProjectAgentsPageRoute() {
         tab: search.tab,
         job: search.job,
         note: search.note,
+        of: search.of,
         ...patch,
       },
       replace: true,
@@ -128,10 +140,35 @@ export default function ProjectAgentsPageRoute() {
     });
   };
 
+  const teamSelect =
+    otherTeams.length > 0 ? (
+      <Choice
+        label={t("agents.team.select")}
+        size="sm"
+        value={isOtherTeam ? (rawOf ?? account.id) : account.id}
+        options={[
+          { value: account.id, label: t("agents.team.mine") },
+          ...otherTeams.map((team) => ({ value: team.user_id, label: team.name })),
+        ]}
+        onChange={(next) => {
+          const nextOther = next !== account.id;
+          updateSearch({
+            of: nextOther ? next : undefined,
+            agent: undefined,
+            job: undefined,
+            note: undefined,
+            tab: nextOther ? "runs" : "talk",
+            view: undefined,
+          });
+        }}
+        className="h-7 min-w-0 max-w-44 shrink border-transparent bg-transparent text-muted-foreground shadow-none hover:bg-muted/60 hover:text-foreground data-[size=sm]:h-7 max-sm:max-w-[132px] dark:bg-transparent dark:hover:bg-muted/60"
+      />
+    ) : undefined;
+
   if (teamQuery.isPending || membersQuery.isPending) {
     return (
       <>
-        <TopBar title={t("agents.title")} />
+        <TopBar title={t("agents.title")} beside={teamSelect} />
         <AgentsScreenSkeleton />
       </>
     );
@@ -140,28 +177,46 @@ export default function ProjectAgentsPageRoute() {
   if (teamQuery.isError) {
     return (
       <>
-        <TopBar title={t("agents.title")} />
+        <TopBar title={t("agents.title")} beside={teamSelect} />
         <ErrorState error={teamQuery.error} onRetry={() => void teamQuery.refetch()} />
       </>
     );
   }
 
-  const workspaceAgents = members.filter((m) => m.user.kind === "agent" && !m.user.program_of);
+  const ownWorkspaceAgents = members.filter(
+    (m) => m.user.kind === "agent" && !m.user.program_of && m.user.owner_id === account.id,
+  );
 
-  // Empty states: runner first, then agent, then team.
+  // Empty states: other team shows quiet message; own team shows runner, then own agent, then team.
   if (nodes.length === 0) {
+    if (isOtherTeam) {
+      return (
+        <>
+          <TopBar title={t("agents.title")} beside={teamSelect} />
+          <div className="flex flex-1 items-center justify-center p-6 text-muted-foreground text-sm">
+            {t("agents.team.emptyOther")}
+          </div>
+        </>
+      );
+    }
     const needsRunner =
-      !runnersQuery.isPending && runners.length === 0 && workspaceAgents.length === 0;
-    const needsAgent = workspaceAgents.length === 0 && !needsRunner;
+      !runnersQuery.isPending && runners.length === 0 && ownWorkspaceAgents.length === 0;
+    const needsAgent = ownWorkspaceAgents.length === 0 && !needsRunner;
     return (
       <>
         <TopBar
           title={t("agents.title")}
+          beside={teamSelect}
           actions={
-            canManage && workspaceAgents.length > 0 ? (
-              <Button size="sm" onClick={() => setAddOpen(true)}>
+            canEditOwnTeam && ownWorkspaceAgents.length > 0 ? (
+              <Button
+                size="sm"
+                aria-label={t("agents.addAgent")}
+                className="shrink-0 max-sm:w-8 max-sm:px-0"
+                onClick={() => setAddOpen(true)}
+              >
                 <Plus aria-hidden="true" />
-                {t("agents.addAgent")}
+                <span className="max-sm:hidden">{t("agents.addAgent")}</span>
               </Button>
             ) : undefined
           }
@@ -194,7 +249,7 @@ export default function ProjectAgentsPageRoute() {
               icon={Bot}
               title={t("agents.empty.team.title")}
               action={
-                canManage ? (
+                canEditOwnTeam ? (
                   <Button onClick={() => setAddOpen(true)}>{t("agents.empty.team.action")}</Button>
                 ) : undefined
               }
@@ -206,6 +261,7 @@ export default function ProjectAgentsPageRoute() {
             open={addOpen}
             onOpenChange={setAddOpen}
             projectId={project.id}
+            accountId={account.id}
             members={members}
             nodes={nodes}
             onAdded={(node) => selectNode(node, "talk", "list")}
@@ -233,6 +289,7 @@ export default function ProjectAgentsPageRoute() {
     <>
       <TopBar
         title={t("agents.title")}
+        beside={teamSelect}
         actions={
           showCanvas ? (
             <div className="flex items-center gap-3">
@@ -241,10 +298,16 @@ export default function ProjectAgentsPageRoute() {
                   {summaryParts.join(", ")}
                 </span>
               )}
-              {canManage && (
-                <Button variant="outline" size="sm" onClick={() => setAddOpen(true)}>
+              {canEditOwnTeam && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  aria-label={t("agents.addAgent")}
+                  className="shrink-0 max-sm:w-8 max-sm:px-0"
+                  onClick={() => setAddOpen(true)}
+                >
                   <Plus aria-hidden="true" />
-                  {t("agents.addAgent")}
+                  <span className="max-sm:hidden">{t("agents.addAgent")}</span>
                 </Button>
               )}
             </div>
@@ -262,11 +325,14 @@ export default function ProjectAgentsPageRoute() {
               statuses={statuses}
               talkJobs={talkJobs}
               selectedNode={selectedNode}
-              onSelectNode={(node) => selectNode(node, "talk", "canvas")}
-              onExpandTalk={() => updateSearch({ view: "list", tab: "talk" })}
+              onSelectNode={(node) => selectNode(node, isOtherTeam ? "runs" : "talk", "canvas")}
+              onExpandTalk={() =>
+                updateSearch({ view: "list", tab: isOtherTeam ? "runs" : "talk" })
+              }
               onOpenRun={(jobId) => updateSearch({ tab: "runs", job: jobId, view: "list" })}
-              canManage={canManage}
-              canWrite={canWrite}
+              canManage={canEditOwnTeam}
+              canWrite={canWrite && !isOtherTeam}
+              readOnly={isOtherTeam}
               proposals={proposals}
             />
           </div>
@@ -274,8 +340,8 @@ export default function ProjectAgentsPageRoute() {
             nodes={nodes}
             statuses={statuses}
             selectedId={selectedNode?.id ?? null}
-            onSelect={(node) => selectNode(node, "talk", "list")}
-            canManage={canManage}
+            onSelect={(node) => selectNode(node, isOtherTeam ? "runs" : "talk", "list")}
+            canManage={canEditOwnTeam}
             onAdd={() => setAddOpen(true)}
             className="min-h-0 flex-1 border-r-0 md:hidden"
           />
@@ -287,9 +353,11 @@ export default function ProjectAgentsPageRoute() {
             statuses={statuses}
             selectedId={selectedNode?.id ?? null}
             onSelect={(node) => selectNode(node, tab, "list")}
-            canManage={canManage}
+            canManage={canEditOwnTeam}
             onAdd={() => setAddOpen(true)}
-            onShowCanvas={() => updateSearch({ view: "canvas", tab: "talk" })}
+            onShowCanvas={() =>
+              updateSearch({ view: "canvas", tab: isOtherTeam ? "runs" : "talk" })
+            }
             className={cn(
               "w-[272px] shrink-0 max-md:w-full max-md:border-r-0",
               mobilePaneOpen && "max-md:hidden",
@@ -318,32 +386,36 @@ export default function ProjectAgentsPageRoute() {
                   </div>
                   <IconButton
                     label={t("agents.talk.showCanvas")}
-                    onClick={() => updateSearch({ view: "canvas", tab: "talk" })}
+                    onClick={() =>
+                      updateSearch({ view: "canvas", tab: isOtherTeam ? "runs" : "talk" })
+                    }
                     className="mr-1 text-muted-foreground md:hidden"
                   >
                     <GitFork aria-hidden="true" />
                   </IconButton>
-                  <nav aria-label={t("agents.title")} className="flex items-center gap-1">
-                    {(["talk", "runs", "brain", "settings"] as const).map((item) => (
-                      <button
-                        key={item}
-                        type="button"
-                        aria-current={tab === item ? "page" : undefined}
-                        onClick={() => updateSearch({ tab: item, view: "list" })}
-                        className={cn(
-                          "h-8 rounded-lg px-2.5 text-[13px] transition-colors max-md:h-9 max-md:px-2",
-                          tab === item
-                            ? "bg-muted font-medium text-foreground"
-                            : "text-muted-foreground hover:text-foreground",
-                        )}
-                      >
-                        {t(`agents.tab.${item}`)}
-                      </button>
-                    ))}
-                  </nav>
+                  {!isOtherTeam && (
+                    <nav aria-label={t("agents.title")} className="flex items-center gap-1">
+                      {(["talk", "runs", "brain", "settings"] as const).map((item) => (
+                        <button
+                          key={item}
+                          type="button"
+                          aria-current={tab === item ? "page" : undefined}
+                          onClick={() => updateSearch({ tab: item, view: "list" })}
+                          className={cn(
+                            "h-8 rounded-lg px-2.5 text-[13px] transition-colors max-md:h-9 max-md:px-2",
+                            tab === item
+                              ? "bg-muted font-medium text-foreground"
+                              : "text-muted-foreground hover:text-foreground",
+                          )}
+                        >
+                          {t(`agents.tab.${item}`)}
+                        </button>
+                      ))}
+                    </nav>
+                  )}
                 </header>
 
-                {tab === "talk" && (
+                {tab === "talk" && !isOtherTeam && (
                   <TalkView
                     workspaceId={workspace.id}
                     projectId={project.id}
@@ -365,13 +437,17 @@ export default function ProjectAgentsPageRoute() {
                     onSelectJob={(jobId) => updateSearch({ job: jobId, tab: "runs", view: "list" })}
                     issues={issues}
                     talkJob={
-                      talks.find((item) => item.agent_id === selectedNode.agent_id)?.job ?? null
+                      isOtherTeam
+                        ? null
+                        : (talks.find((item) => item.agent_id === selectedNode.agent_id)?.job ??
+                          null)
                     }
-                    canWrite={canWrite}
-                    canManage={canManage}
+                    canWrite={canWrite && !isOtherTeam}
+                    canManage={canManage && !isOtherTeam}
+                    readOnly={isOtherTeam}
                   />
                 )}
-                {tab === "brain" && (
+                {tab === "brain" && !isOtherTeam && (
                   <BrainView
                     workspaceId={workspace.id}
                     projectId={project.id}
@@ -384,7 +460,7 @@ export default function ProjectAgentsPageRoute() {
                     onSelectNote={(noteId) => updateSearch({ note: noteId })}
                   />
                 )}
-                {tab === "settings" && (
+                {tab === "settings" && !isOtherTeam && (
                   <AgentSettingsView
                     projectId={project.id}
                     node={selectedNode}
@@ -409,6 +485,7 @@ export default function ProjectAgentsPageRoute() {
           open={addOpen}
           onOpenChange={setAddOpen}
           projectId={project.id}
+          accountId={account.id}
           members={members}
           nodes={nodes}
           onAdded={(node) => selectNode(node, "talk", showCanvas ? "canvas" : "list")}

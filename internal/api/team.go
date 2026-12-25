@@ -31,8 +31,14 @@ type ProjectWorkPath struct {
 
 func registerTeam(r *router) {
 	// Team tree.
-	route(r, "GET", "/projects/{id}/team", "List team nodes", func(ctx context.Context, a service.Actor, in *IDPath) ([]service.TeamNode, error) {
-		return r.s.TeamNodes(ctx, a, in.ID)
+	route(r, "GET", "/projects/{id}/teams", "List teams in a project", func(ctx context.Context, a service.Actor, in *IDPath) ([]service.ProjectTeamSummary, error) {
+		return r.s.ProjectTeams(ctx, a, in.ID)
+	})
+	route(r, "GET", "/projects/{id}/team", "List team nodes", func(ctx context.Context, a service.Actor, in *struct {
+		IDPath
+		Of string `query:"of" doc:"User ID of the team owner (default: caller, or owner of calling agent)"`
+	}) ([]service.TeamNode, error) {
+		return r.s.TeamNodes(ctx, a, in.ID, in.Of)
 	})
 	route(r, "GET", "/projects/{id}/team/status", "Get fresh team status", func(ctx context.Context, a service.Actor, in *struct {
 		IDPath

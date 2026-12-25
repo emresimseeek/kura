@@ -60,8 +60,7 @@ func (s *Service) ProjectJobs(ctx context.Context, a Actor, projectID string, qr
 		return out, err
 	}
 	q := s.DB.Q()
-	acc, err := s.project(ctx, q, a, projectID, canRead)
-	if err != nil {
+	if _, err := s.project(ctx, q, a, projectID, canRead); err != nil {
 		return out, err
 	}
 	var args []any
@@ -76,11 +75,9 @@ func (s *Service) ProjectJobs(ctx context.Context, a Actor, projectID string, qr
 		where.WriteString(" AND " + jf.String())
 		args = append(args, jf.args...)
 	}
-	if acc.Level < canWrite {
-		// Talk jobs are visible only to writers/managers of the project or the agent owner.
-		where.WriteString(" AND (j.issue_id IS NOT NULL OR EXISTS (SELECT 1 FROM users u WHERE u.id = j.agent_id AND u.owner_id = ?))")
-		args = append(args, a.UserID)
-	}
+	// Talk jobs are visible only to the owner of the agent.
+	where.WriteString(" AND (j.issue_id IS NOT NULL OR EXISTS (SELECT 1 FROM users u WHERE u.id = j.agent_id AND u.owner_id = ?))")
+	args = append(args, a.UserID)
 	if len(states) > 0 {
 		where.WriteString(" AND j.state IN (")
 		for i, st := range states {
@@ -141,12 +138,11 @@ func (s *Service) AgentJobs(ctx context.Context, a Actor, agentID string, qry Jo
 	var readIssueProjs []string
 	var readTalkProjs []string
 	for _, pid := range projIDs {
-		acc, err := s.project(ctx, q, a, pid, canRead)
-		if err != nil {
+		if _, err := s.project(ctx, q, a, pid, canRead); err != nil {
 			continue
 		}
 		readIssueProjs = append(readIssueProjs, pid)
-		if acc.Level >= canWrite || isOwner {
+		if isOwner {
 			readTalkProjs = append(readTalkProjs, pid)
 		}
 	}

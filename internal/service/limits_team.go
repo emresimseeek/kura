@@ -422,6 +422,7 @@ func (s *Service) wakeProjectLimitJobs(ctx context.Context, q *store.Q, projectI
 type TeamNode struct {
 	ID           string  `db:"id" json:"id"`
 	ProjectID    string  `db:"project_id" json:"project_id"`
+	TeamOf       string  `db:"team_of" json:"team_of"`
 	Role         string  `db:"role" json:"role"`
 	Purpose      string  `db:"purpose" json:"purpose"`
 	Duty         string  `db:"duty" json:"duty" enum:"auto,divides,works"`
@@ -479,14 +480,21 @@ type TeamNodePatch struct {
 	Instructions *string `json:"instructions,omitempty" doc:"Empty string clears override"`
 }
 
-const teamNodeSelect = `SELECT n.id, n.project_id, n.role, n.purpose, n.duty, n.agent_id, u.kind AS agent_kind, u.name AS agent_name, COALESCE(u.owner_id, '') AS owner_id,
+type ProjectTeamSummary struct {
+	UserID     string `db:"user_id" json:"user_id"`
+	Name       string `db:"name" json:"name"`
+	AgentCount int64  `db:"agent_count" json:"agent_count"`
+	Working    int64  `db:"working" json:"working"`
+}
+
+const teamNodeSelect = `SELECT n.id, n.project_id, n.team_of, n.role, n.purpose, n.duty, n.agent_id, u.kind AS agent_kind, u.name AS agent_name, COALESCE(u.owner_id, '') AS owner_id,
 	CASE WHEN u.kind = 'agent' THEN ow.name END AS owner_name,
 	n.parent_id, n.position, n.program, n.model, n.effort, n.instructions, n.added_by, n.created_at, n.updated_at,
 	COALESCE(n.program, s.program, '') AS effective_program,
 	COALESCE(n.model, s.model, '') AS effective_model,
 	COALESCE(n.effort, s.effort, '') AS effective_effort,
 	COALESCE(n.instructions, s.instructions, '') AS effective_instructions,
-	EXISTS (SELECT 1 FROM team_nodes c WHERE c.parent_id = n.id AND c.project_id = n.project_id) AS has_children,
+	EXISTS (SELECT 1 FROM team_nodes c WHERE c.parent_id = n.id AND c.project_id = n.project_id AND c.team_of = n.team_of) AS has_children,
 	CASE WHEN s.agent_id IS NOT NULL THEN TRUE ELSE FALSE END AS has_setup,
 	COALESCE(s.enabled, FALSE) AS setup_enabled,
 	CASE WHEN s.runner_id IS NOT NULL THEN TRUE ELSE FALSE END AS has_runner
@@ -510,14 +518,61 @@ func sameOptStr(a, b *string) bool {
 	return (a == nil) == (b == nil) && (a == nil || *a == *b)
 }
 
-func (s *Service) TeamNodes(ctx context.Context, a Actor, projectID string) ([]TeamNode, error) {
+// ProjectTeams lists the people who have at least one agent in this project's team tree,
+// with the caller first and the rest ordered by name.
+func (s *Service) ProjectTeams(ctx context.Context, a Actor, projectID string) ([]ProjectTeamSummary, error) {
 	q := s.DB.Q()
-	acc, err := s.project(ctx, q, a, projectID, canRead)
-	if err != nil {
+	if _, err := s.project(ctx, q, a, projectID, canRead); err != nil {
 		return nil, err
 	}
+	caller := a.UserID
+	if a.Kind == "agent" {
+		var err error
+		caller, err = agentOwner(ctx, q, a.UserID)
+		if err != nil {
+			return nil, err
+		}
+	}
+	out := []ProjectTeamSummary{}
+	err := q.Select(ctx, &out, `SELECT n.team_of AS user_id, u.name,
+		COUNT(*) AS agent_count,
+		COUNT(DISTINCT CASE WHEN EXISTS (
+			SELECT 1 FROM agent_jobs j
+			WHERE j.project_id = n.project_id AND j.agent_id = n.agent_id AND j.state = 'running'
+				AND (j.issue_id IS NOT NULL OR n.team_of = ?)
+		) THEN n.agent_id END) AS working
+		FROM team_nodes n
+		JOIN users u ON u.id = n.team_of
+		WHERE n.project_id = ?
+		GROUP BY n.team_of, u.name
+		ORDER BY CASE WHEN n.team_of = ? THEN 0 ELSE 1 END, LOWER(u.name), n.team_of`, caller, projectID, caller)
+	return out, err
+}
+
+func (s *Service) TeamNodes(ctx context.Context, a Actor, projectID, of string) ([]TeamNode, error) {
+	q := s.DB.Q()
+	if _, err := s.project(ctx, q, a, projectID, canRead); err != nil {
+		return nil, err
+	}
+	teamOf := strings.TrimSpace(of)
+	if a.Kind == "agent" {
+		owner, err := agentOwner(ctx, q, a.UserID)
+		if err != nil {
+			return nil, err
+		}
+		if teamOf == "" {
+			teamOf = owner
+		} else if teamOf != owner {
+			return nil, errForbidden
+		}
+	} else if teamOf == "" {
+		teamOf = a.UserID
+	}
 	out := []TeamNode{}
-	if err := q.Select(ctx, &out, teamNodeSelect+`WHERE n.project_id = ? ORDER BY CASE WHEN n.parent_id IS NULL THEN 0 ELSE 1 END, n.position, n.id`, projectID); err != nil {
+	if teamOf == "" {
+		return out, nil
+	}
+	if err := q.Select(ctx, &out, teamNodeSelect+`WHERE n.project_id = ? AND n.team_of = ? ORDER BY CASE WHEN n.parent_id IS NULL THEN 0 ELSE 1 END, n.position, n.id`, projectID, teamOf); err != nil {
 		return nil, err
 	}
 	if len(out) > 0 {
@@ -539,7 +594,8 @@ func (s *Service) TeamNodes(ctx context.Context, a Actor, projectID string) ([]T
 			if aid == "" || activeByAgent[aid] != nil {
 				continue
 			}
-			if openJobs[i].IssueID == nil && acc.Level < canWrite && ownerByAgent[aid] != a.UserID {
+			// Talk jobs are visible only to the owner of the agent.
+			if openJobs[i].IssueID == nil && ownerByAgent[aid] != a.UserID {
 				continue
 			}
 			openJobs[i].fill(nowMs)
@@ -549,6 +605,7 @@ func (s *Service) TeamNodes(ctx context.Context, a Actor, projectID string) ([]T
 
 		zone := time.UTC
 		if a.UserID != "" {
+			var err error
 			zone, err = ownerZone(ctx, q, a.UserID)
 			if err != nil {
 				return nil, err
@@ -559,19 +616,20 @@ func (s *Service) TeamNodes(ctx context.Context, a Actor, projectID string) ([]T
 			AgentID string `db:"agent_id"`
 			Tokens  int64  `db:"tokens"`
 		}
-		if acc.Level >= canWrite {
-			err = q.Select(ctx, &tokenRows, `SELECT agent_id, COALESCE(CAST(SUM(tokens_used) AS BIGINT), 0) AS tokens
-				FROM agent_jobs
-				WHERE project_id = ? AND agent_id IS NOT NULL
-					AND COALESCE(started_at, created_at) >= ? AND COALESCE(started_at, created_at) < ?
-				GROUP BY agent_id`, projectID, startMs, nextMs)
-		} else {
+		var err error
+		if teamOf == a.UserID {
 			err = q.Select(ctx, &tokenRows, `SELECT j.agent_id, COALESCE(CAST(SUM(j.tokens_used) AS BIGINT), 0) AS tokens
 				FROM agent_jobs j
 				WHERE j.project_id = ? AND j.agent_id IS NOT NULL
 					AND COALESCE(j.started_at, j.created_at) >= ? AND COALESCE(j.started_at, j.created_at) < ?
 					AND (j.issue_id IS NOT NULL OR EXISTS (SELECT 1 FROM users u WHERE u.id = j.agent_id AND u.owner_id = ?))
 				GROUP BY j.agent_id`, projectID, startMs, nextMs, a.UserID)
+		} else {
+			err = q.Select(ctx, &tokenRows, `SELECT j.agent_id, COALESCE(CAST(SUM(j.tokens_used) AS BIGINT), 0) AS tokens
+				FROM agent_jobs j
+				WHERE j.project_id = ? AND j.agent_id IS NOT NULL AND j.issue_id IS NOT NULL
+					AND COALESCE(j.started_at, j.created_at) >= ? AND COALESCE(j.started_at, j.created_at) < ?
+				GROUP BY j.agent_id`, projectID, startMs, nextMs)
 		}
 		if err != nil {
 			return nil, err
@@ -586,16 +644,14 @@ func (s *Service) TeamNodes(ctx context.Context, a Actor, projectID string) ([]T
 			out[i].TokensToday = tokensByAgent[out[i].AgentID]
 		}
 	}
-	if acc.Level < canManage {
-		for i := range out {
-			if out[i].OwnerID != a.UserID {
-				out[i].Model = nil
-				out[i].Effort = nil
-				out[i].Instructions = nil
-				out[i].EffectiveModel = ""
-				out[i].EffectiveEffort = ""
-				out[i].EffectiveInstructions = ""
-			}
+	for i := range out {
+		if out[i].OwnerID != a.UserID {
+			out[i].Model = nil
+			out[i].Effort = nil
+			out[i].Instructions = nil
+			out[i].EffectiveModel = ""
+			out[i].EffectiveEffort = ""
+			out[i].EffectiveInstructions = ""
 		}
 	}
 	return out, nil
@@ -633,7 +689,7 @@ func validateNodeOverrides(program, model, effort, instructions *string) (p, m, 
 	return p, m, ef, ins, nil
 }
 
-func checkTeamAgentAllowed(ctx context.Context, q *store.Q, a Actor, projectID, agentID string, actorLvl level) error {
+func checkTeamAgentAllowed(ctx context.Context, q *store.Q, a Actor, projectID, agentID string) error {
 	var ag struct {
 		Kind       string  `db:"kind"`
 		ProgramOf  *string `db:"program_of"`
@@ -647,6 +703,9 @@ func checkTeamAgentAllowed(ctx context.Context, q *store.Q, a Actor, projectID, 
 	if err != nil {
 		return err
 	}
+	if ag.OwnerID != a.UserID {
+		return fail(http.StatusForbidden, "forbidden", "Your team may only contain agents that you own")
+	}
 	lvl, err := agentProjectLevel(ctx, q, agentID, projectID)
 	if err != nil {
 		return err
@@ -654,22 +713,10 @@ func checkTeamAgentAllowed(ctx context.Context, q *store.Q, a Actor, projectID, 
 	if lvl < canWrite {
 		return invalid("This agent cannot write in the project")
 	}
-	if ag.OwnerID != a.UserID {
-		setup, err := loadSetup(ctx, q, agentID)
-		if store.NotFound(err) {
-			return fail(http.StatusForbidden, "forbidden", "Another person's agent needs a setup allowing you to use it")
-		}
-		if err != nil {
-			return err
-		}
-		if !mayStartForSetup(a, setup, ag.OwnerID, actorLvl) {
-			return fail(http.StatusForbidden, "forbidden", "The owner of this agent has not allowed you to add it to this project's team")
-		}
-	}
 	return nil
 }
 
-func checkNoTeamCycle(ctx context.Context, q *store.Q, projectID, nodeID string, newParentID *string) error {
+func checkNoTeamCycle(ctx context.Context, q *store.Q, projectID, teamOf, nodeID string, newParentID *string) error {
 	if newParentID == nil {
 		return nil
 	}
@@ -688,11 +735,12 @@ func checkNoTeamCycle(ctx context.Context, q *store.Q, projectID, nodeID string,
 		}
 		var row struct {
 			ProjectID string  `db:"project_id"`
+			TeamOf    string  `db:"team_of"`
 			ParentID  *string `db:"parent_id"`
 		}
-		err := q.Get(ctx, &row, `SELECT project_id, parent_id FROM team_nodes WHERE id = ?`, cur)
-		if store.NotFound(err) || (err == nil && row.ProjectID != projectID) {
-			return invalid("Parent node does not belong to this project")
+		err := q.Get(ctx, &row, `SELECT project_id, team_of, parent_id FROM team_nodes WHERE id = ?`, cur)
+		if store.NotFound(err) || (err == nil && (row.ProjectID != projectID || row.TeamOf != teamOf)) {
+			return invalid("Parent node does not belong to this team")
 		}
 		if err != nil {
 			return err
@@ -729,7 +777,7 @@ func (s *Service) CreateTeamNode(ctx context.Context, a Actor, projectID string,
 		return out, invalid("agent_id is required")
 	}
 	err = s.DB.Tx(ctx, func(q *store.Q) error {
-		acc, err := s.project(ctx, q, a, projectID, canManage)
+		acc, err := s.project(ctx, q, a, projectID, canWrite)
 		if err != nil {
 			return err
 		}
@@ -739,49 +787,36 @@ func (s *Service) CreateTeamNode(ctx context.Context, a Actor, projectID string,
 		if acc.Project.ArchivedAt != nil {
 			return fail(http.StatusConflict, "archived", "The project is archived")
 		}
-		if err := checkTeamAgentAllowed(ctx, q, a, projectID, agentID, acc.Level); err != nil {
+		if err := checkTeamAgentAllowed(ctx, q, a, projectID, agentID); err != nil {
 			return err
-		}
-		if prog != nil || model != nil || effort != nil || instructions != nil {
-			owner, err := agentOwner(ctx, q, agentID)
-			if err != nil {
-				return err
-			}
-			if owner != a.UserID {
-				return fail(http.StatusForbidden, "forbidden", "Only the owner of this agent may set its program, model, effort or instructions")
-			}
 		}
 		if parentID == nil {
 			var hasRoot bool
-			if err := q.Get(ctx, &hasRoot, `SELECT EXISTS (SELECT 1 FROM team_nodes WHERE project_id = ? AND parent_id IS NULL)`, projectID); err != nil {
+			if err := q.Get(ctx, &hasRoot, `SELECT EXISTS (SELECT 1 FROM team_nodes WHERE project_id = ? AND team_of = ? AND parent_id IS NULL)`, projectID, a.UserID); err != nil {
 				return err
 			}
 			if hasRoot {
-				return fail(http.StatusConflict, "exists", "This project already has a top team node")
+				return fail(http.StatusConflict, "exists", "Your team in this project already has a top node")
 			}
-		} else if err := checkNoTeamCycle(ctx, q, projectID, "", parentID); err != nil {
+		} else if err := checkNoTeamCycle(ctx, q, projectID, a.UserID, "", parentID); err != nil {
 			return err
 		}
 		pos := int64(0)
 		if in.Position != nil {
 			pos = max(*in.Position, 0)
-		} else {
-			if parentID == nil {
-				pos = 0
-			} else {
-				var maxPos *int64
-				if err := q.Get(ctx, &maxPos, `SELECT MAX(position) FROM team_nodes WHERE project_id = ? AND parent_id = ?`, projectID, *parentID); err != nil {
-					return err
-				}
-				if maxPos != nil {
-					pos = *maxPos + 1
-				}
+		} else if parentID != nil {
+			var maxPos *int64
+			if err := q.Get(ctx, &maxPos, `SELECT MAX(position) FROM team_nodes WHERE project_id = ? AND team_of = ? AND parent_id = ?`, projectID, a.UserID, *parentID); err != nil {
+				return err
+			}
+			if maxPos != nil {
+				pos = *maxPos + 1
 			}
 		}
 		id, now := store.NewID(), s.clock().UnixMilli()
-		if err := q.Insert(ctx, "team_nodes", "id, project_id, role, purpose, duty, agent_id, parent_id, position, program, model, effort, instructions, added_by, created_at, updated_at",
-			id, projectID, role, purpose, duty, agentID, parentID, pos, prog, model, effort, instructions, a.UserID, now, now); err != nil {
-			return orConflict(err, "This agent is already in the team of this project, or there is already a top node")
+		if err := q.Insert(ctx, "team_nodes", "id, project_id, team_of, role, purpose, duty, agent_id, parent_id, position, program, model, effort, instructions, added_by, created_at, updated_at",
+			id, projectID, a.UserID, role, purpose, duty, agentID, parentID, pos, prog, model, effort, instructions, a.UserID, now, now); err != nil {
+			return orConflict(err, "This agent is already in your team for this project, or your team already has a top node")
 		}
 		out, err = loadTeamNode(ctx, q, id)
 		if err != nil {
@@ -798,7 +833,7 @@ func (s *Service) UpdateTeamNode(ctx context.Context, a Actor, projectID, nodeID
 		return out, err
 	}
 	err := s.DB.Tx(ctx, func(q *store.Q) error {
-		acc, err := s.project(ctx, q, a, projectID, canRead)
+		acc, err := s.project(ctx, q, a, projectID, canWrite)
 		if err != nil {
 			return err
 		}
@@ -809,8 +844,7 @@ func (s *Service) UpdateTeamNode(ctx context.Context, a Actor, projectID, nodeID
 		if err != nil || cur.ProjectID != projectID {
 			return errNotFound
 		}
-		isManager := acc.Level >= canManage
-		if !isManager && cur.OwnerID != a.UserID {
+		if cur.TeamOf != a.UserID {
 			return errForbidden
 		}
 		if acc.Project.ArchivedAt != nil {
@@ -834,45 +868,29 @@ func (s *Service) UpdateTeamNode(ctx context.Context, a Actor, projectID, nodeID
 			}
 		}
 		if in.AgentID != nil && strings.TrimSpace(*in.AgentID) != cur.AgentID {
-			if !isManager {
-				return fail(http.StatusForbidden, "forbidden", "Only a project manager may change a team node's role, agent or place")
-			}
 			agentID = strings.TrimSpace(*in.AgentID)
-			if err := checkTeamAgentAllowed(ctx, q, a, projectID, agentID, acc.Level); err != nil {
+			if err := checkTeamAgentAllowed(ctx, q, a, projectID, agentID); err != nil {
 				return err
 			}
 		}
 		if in.ParentID != nil {
 			nextParent := optional(strings.TrimSpace(*in.ParentID))
-			if !isManager {
-				if !sameOptStr(nextParent, cur.ParentID) {
-					return fail(http.StatusForbidden, "forbidden", "Only a project manager may change a team node's role, agent or place")
-				}
-			} else {
-				if nextParent == nil && cur.ParentID != nil {
-					var otherRoot bool
-					if err := q.Get(ctx, &otherRoot, `SELECT EXISTS (SELECT 1 FROM team_nodes WHERE project_id = ? AND parent_id IS NULL AND id <> ?)`, projectID, nodeID); err != nil {
-						return err
-					}
-					if otherRoot {
-						return fail(http.StatusConflict, "exists", "This project already has a top team node")
-					}
-				}
-				if err := checkNoTeamCycle(ctx, q, projectID, nodeID, nextParent); err != nil {
+			if nextParent == nil && cur.ParentID != nil {
+				var otherRoot bool
+				if err := q.Get(ctx, &otherRoot, `SELECT EXISTS (SELECT 1 FROM team_nodes WHERE project_id = ? AND team_of = ? AND parent_id IS NULL AND id <> ?)`, projectID, cur.TeamOf, nodeID); err != nil {
 					return err
 				}
-				parentID = nextParent
+				if otherRoot {
+					return fail(http.StatusConflict, "exists", "Your team in this project already has a top node")
+				}
 			}
+			if err := checkNoTeamCycle(ctx, q, projectID, cur.TeamOf, nodeID, nextParent); err != nil {
+				return err
+			}
+			parentID = nextParent
 		}
 		if in.Position != nil {
-			nextPos := max(*in.Position, 0)
-			if !isManager && nextPos != cur.Position {
-				return fail(http.StatusForbidden, "forbidden", "Only a project manager may change a team node's role, agent or place")
-			}
-			pos = nextPos
-		}
-		if !isManager && (role != cur.Role || purpose != cur.Purpose || duty != cur.Duty) {
-			return fail(http.StatusForbidden, "forbidden", "Only a project manager may change a team node's role, purpose, duty, agent or place")
+			pos = max(*in.Position, 0)
 		}
 		if in.Program != nil || in.Model != nil || in.Effort != nil || in.Instructions != nil {
 			vp, vm, ve, vi, err := validateNodeOverrides(in.Program, in.Model, in.Effort, in.Instructions)
@@ -892,22 +910,10 @@ func (s *Service) UpdateTeamNode(ctx context.Context, a Actor, projectID, nodeID
 				instructions = vi
 			}
 		}
-		targetOwner := cur.OwnerID
-		if agentID != cur.AgentID {
-			targetOwner, err = agentOwner(ctx, q, agentID)
-			if err != nil {
-				return err
-			}
-		}
-		overridesChanged := !sameOptStr(prog, cur.Program) || !sameOptStr(model, cur.Model) ||
-			!sameOptStr(effort, cur.Effort) || !sameOptStr(instructions, cur.Instructions)
-		if targetOwner != a.UserID && (overridesChanged || (agentID != cur.AgentID && (prog != nil || model != nil || effort != nil || instructions != nil))) {
-			return fail(http.StatusForbidden, "forbidden", "Only the owner of this agent may set its program, model, effort or instructions")
-		}
 		now := s.clock().UnixMilli()
 		if err := q.Exec(ctx, `UPDATE team_nodes SET role = ?, purpose = ?, duty = ?, agent_id = ?, parent_id = ?, position = ?, program = ?, model = ?, effort = ?, instructions = ?, updated_at = ? WHERE id = ?`,
 			role, purpose, duty, agentID, parentID, pos, prog, model, effort, instructions, now, nodeID); err != nil {
-			return orConflict(err, "This agent is already in the team of this project, or there is already a top node")
+			return orConflict(err, "This agent is already in your team for this project, or your team already has a top node")
 		}
 		out, err = loadTeamNode(ctx, q, nodeID)
 		if err != nil {
@@ -923,7 +929,7 @@ func (s *Service) DeleteTeamNode(ctx context.Context, a Actor, projectID, nodeID
 		return err
 	}
 	return s.DB.Tx(ctx, func(q *store.Q) error {
-		acc, err := s.project(ctx, q, a, projectID, canManage)
+		acc, err := s.project(ctx, q, a, projectID, canRead)
 		if err != nil {
 			return err
 		}
@@ -937,6 +943,9 @@ func (s *Service) DeleteTeamNode(ctx context.Context, a Actor, projectID, nodeID
 		if err != nil || cur.ProjectID != projectID {
 			return errNotFound
 		}
+		if cur.TeamOf != a.UserID && acc.Level < canManage {
+			return errForbidden
+		}
 		if err := removeTeamNodeRow(ctx, q, cur); err != nil {
 			return err
 		}
@@ -947,7 +956,7 @@ func (s *Service) DeleteTeamNode(ctx context.Context, a Actor, projectID, nodeID
 // removeTeamNodeRow deletes node and reparents its children cleanly without violating team_nodes_one_root.
 func removeTeamNodeRow(ctx context.Context, q *store.Q, node TeamNode) error {
 	var children []string
-	if err := q.Select(ctx, &children, `SELECT id FROM team_nodes WHERE parent_id = ? ORDER BY position, id`, node.ID); err != nil {
+	if err := q.Select(ctx, &children, `SELECT id FROM team_nodes WHERE project_id = ? AND team_of = ? AND parent_id = ? ORDER BY position, id`, node.ProjectID, node.TeamOf, node.ID); err != nil {
 		return err
 	}
 	if len(children) > 0 {
@@ -1010,7 +1019,7 @@ func removeInaccessibleTeamNodes(ctx context.Context, q *store.Q, where string, 
 		if err != nil {
 			return err
 		}
-		if lvl < canWrite {
+		if lvl < canWrite || node.OwnerID != node.TeamOf {
 			if err := removeTeamNodeRow(ctx, q, node); err != nil {
 				return err
 			}
@@ -1060,13 +1069,16 @@ func withdrawAgentFromTeams(ctx context.Context, q *store.Q, agentID, ownerID, n
 	return nil
 }
 
-// isTeamAncestor reports whether aboveAgentID is strictly above belowAgentID in projectID's team tree.
+// isTeamAncestor reports whether aboveAgentID is strictly above belowAgentID in the same personal team tree of projectID.
 func isTeamAncestor(ctx context.Context, q *store.Q, projectID, aboveAgentID, belowAgentID string) (bool, error) {
 	if projectID == "" || aboveAgentID == "" || belowAgentID == "" || aboveAgentID == belowAgentID {
 		return false, nil
 	}
-	var parentID *string
-	err := q.Get(ctx, &parentID, `SELECT parent_id FROM team_nodes WHERE project_id = ? AND agent_id = ?`, projectID, belowAgentID)
+	var start struct {
+		ParentID *string `db:"parent_id"`
+		TeamOf   string  `db:"team_of"`
+	}
+	err := q.Get(ctx, &start, `SELECT parent_id, team_of FROM team_nodes WHERE project_id = ? AND agent_id = ?`, projectID, belowAgentID)
 	if store.NotFound(err) {
 		return false, nil
 	}
@@ -1074,7 +1086,7 @@ func isTeamAncestor(ctx context.Context, q *store.Q, projectID, aboveAgentID, be
 		return false, err
 	}
 	seen := map[string]bool{}
-	for cur := deref(parentID); cur != ""; {
+	for cur := deref(start.ParentID); cur != ""; {
 		if len(seen) >= maxTeamDepth || seen[cur] {
 			return false, nil
 		}
@@ -1083,7 +1095,7 @@ func isTeamAncestor(ctx context.Context, q *store.Q, projectID, aboveAgentID, be
 			AgentID  string  `db:"agent_id"`
 			ParentID *string `db:"parent_id"`
 		}
-		err := q.Get(ctx, &row, `SELECT agent_id, parent_id FROM team_nodes WHERE id = ? AND project_id = ?`, cur, projectID)
+		err := q.Get(ctx, &row, `SELECT agent_id, parent_id FROM team_nodes WHERE id = ? AND project_id = ? AND team_of = ?`, cur, projectID, start.TeamOf)
 		if store.NotFound(err) {
 			return false, nil
 		}
@@ -1106,11 +1118,16 @@ func isInProjectTeam(ctx context.Context, q *store.Q, projectID, agentID string)
 
 func isTopTeamAgent(ctx context.Context, q *store.Q, projectID, agentID string) (bool, error) {
 	var ok bool
-	err := q.Get(ctx, &ok, `SELECT EXISTS (SELECT 1 FROM team_nodes WHERE project_id = ? AND agent_id = ? AND parent_id IS NULL)`, projectID, agentID)
+	err := q.Get(ctx, &ok, `SELECT EXISTS (
+		SELECT 1 FROM team_nodes n
+		JOIN users u ON u.id = n.agent_id
+		LEFT JOIN users m ON m.id = u.program_of
+		WHERE n.project_id = ? AND n.agent_id = ? AND n.parent_id IS NULL AND n.team_of = COALESCE(u.owner_id, m.owner_id)
+	)`, projectID, agentID)
 	return ok, err
 }
 
-// areTeamSiblings reports whether both agents share the same non-null parent node in projectID.
+// areTeamSiblings reports whether both agents share the same non-null parent node in the same personal team tree of projectID.
 func areTeamSiblings(ctx context.Context, q *store.Q, projectID, aAgentID, bAgentID string) (bool, error) {
 	if projectID == "" || aAgentID == "" || bAgentID == "" || aAgentID == bAgentID {
 		return false, nil
@@ -1118,7 +1135,7 @@ func areTeamSiblings(ctx context.Context, q *store.Q, projectID, aAgentID, bAgen
 	var ok bool
 	err := q.Get(ctx, &ok, `SELECT EXISTS (
 		SELECT 1 FROM team_nodes a JOIN team_nodes b
-			ON a.project_id = b.project_id AND a.parent_id IS NOT NULL AND a.parent_id = b.parent_id
+			ON a.project_id = b.project_id AND a.team_of = b.team_of AND a.parent_id IS NOT NULL AND a.parent_id = b.parent_id
 		WHERE a.project_id = ? AND a.agent_id = ? AND b.agent_id = ?)`, projectID, aAgentID, bAgentID)
 	return ok, err
 }
@@ -1287,7 +1304,7 @@ func (s *Service) notifyParentTeamAgent(ctx context.Context, q *store.Q, p Proje
 		return nil
 	}
 	jobID := store.NewID()
-	waitDetail, err := jobWaitReasonFor(ctx, q, jobID, parent.ID, parent.StatusID)
+	waitDetail, err := jobWaitReasonFor(ctx, q, jobID, parent.ID, parent.StatusID, parentAgent)
 	if err != nil {
 		return err
 	}
@@ -1418,10 +1435,7 @@ func latestTalkJob(ctx context.Context, q *store.Q, talkID string, now int64) (*
 	return &jobs[0], nil
 }
 
-func canReadTalk(ctx context.Context, q *store.Q, a Actor, acc projectAccess, agentID string) error {
-	if acc.Level >= canWrite {
-		return nil
-	}
+func canReadTalk(ctx context.Context, q *store.Q, a Actor, _ projectAccess, agentID string) error {
 	if agentID != "" {
 		owner, err := agentOwner(ctx, q, agentID)
 		if err != nil {
@@ -1436,17 +1450,11 @@ func canReadTalk(ctx context.Context, q *store.Q, a Actor, acc projectAccess, ag
 
 func (s *Service) ProjectTalks(ctx context.Context, a Actor, projectID string) ([]ProjectTalk, error) {
 	q := s.DB.Q()
-	acc, err := s.project(ctx, q, a, projectID, canRead)
-	if err != nil {
+	if _, err := s.project(ctx, q, a, projectID, canRead); err != nil {
 		return nil, err
 	}
 	out := []ProjectTalk{}
-	if acc.Level >= canWrite {
-		err = q.Select(ctx, &out, projectTalkSelect+`WHERE t.project_id = ? ORDER BY t.updated_at DESC, t.id`, projectID)
-	} else {
-		err = q.Select(ctx, &out, projectTalkSelect+`WHERE t.project_id = ? AND u.owner_id = ? ORDER BY t.updated_at DESC, t.id`, projectID, a.UserID)
-	}
-	if err != nil {
+	if err := q.Select(ctx, &out, projectTalkSelect+`WHERE t.project_id = ? AND u.owner_id = ? ORDER BY t.updated_at DESC, t.id`, projectID, a.UserID); err != nil {
 		return nil, err
 	}
 	now := s.clock().UnixMilli()
@@ -1795,6 +1803,9 @@ func (s *Service) PostTalkMessage(ctx context.Context, a Actor, projectID, agent
 		if err != nil || owner == "" {
 			return errNotFound
 		}
+		if owner != a.UserID {
+			return errForbidden
+		}
 		ok, err := mayStartAgentSetup(ctx, q, a, projectID, setup, owner, acc.Level)
 		if err != nil {
 			return err
@@ -2037,12 +2048,19 @@ func (s *Service) ProposeAgent(ctx context.Context, a Actor, projectID string, i
 		if !top {
 			return fail(http.StatusForbidden, "forbidden", "Only the top agent in the project's team tree may propose a new agent")
 		}
+		callerOwner, err := agentOwner(ctx, q, callerMain)
+		if err != nil || callerOwner == "" {
+			return err
+		}
 		var openCount int
-		if err := q.Get(ctx, &openCount, `SELECT COUNT(*) FROM agent_proposals WHERE project_id = ? AND state = 'open'`, projectID); err != nil {
+		if err := q.Get(ctx, &openCount, `SELECT COUNT(*) FROM agent_proposals pr
+			JOIN users u ON u.id = pr.proposed_by
+			LEFT JOIN users m ON m.id = u.program_of
+			WHERE pr.project_id = ? AND pr.state = 'open' AND COALESCE(u.owner_id, m.owner_id) = ?`, projectID, callerOwner); err != nil {
 			return err
 		}
 		if openCount >= maxOpenProposals {
-			return fail(http.StatusConflict, "wrong_state", "This project already has 5 open agent proposals")
+			return fail(http.StatusConflict, "wrong_state", "Your team already has 5 open agent proposals in this project")
 		}
 		id, now := store.NewID(), s.clock().UnixMilli()
 		if err := q.Insert(ctx, "agent_proposals", "id, project_id, proposed_by, role, program, model, effort, fallback_program, fallback_model, fallback_effort, fallback_signed_out, instructions, reason, state, created_at",
@@ -2053,7 +2071,7 @@ func (s *Service) ProposeAgent(ctx context.Context, a Actor, projectID string, i
 		if err != nil {
 			return err
 		}
-		if err := s.record(ctx, q, a, Event{WorkspaceID: acc.Project.WorkspaceID, ProjectID: &projectID, Kind: "agent.proposal_created", NewValue: &id}); err != nil {
+		if err := s.record(ctx, q, a, Event{WorkspaceID: acc.Project.WorkspaceID, ProjectID: &projectID, Kind: "agent.proposal_created", OldValue: &callerMain, NewValue: &id}); err != nil {
 			return err
 		}
 		return s.audit(ctx, q, a, "agent_proposal.created", "project", projectID, map[string]any{"proposal_id": id, "role": role, "program": program})
@@ -2063,12 +2081,20 @@ func (s *Service) ProposeAgent(ctx context.Context, a Actor, projectID string, i
 
 func (s *Service) AgentProposals(ctx context.Context, a Actor, projectID, state string) ([]AgentProposal, error) {
 	q := s.DB.Q()
-	acc, err := s.project(ctx, q, a, projectID, canRead)
-	if err != nil {
+	if _, err := s.project(ctx, q, a, projectID, canRead); err != nil {
 		return nil, err
+	}
+	owner := a.UserID
+	if a.Kind == "agent" {
+		var err error
+		owner, err = agentOwner(ctx, q, a.UserID)
+		if err != nil {
+			return nil, err
+		}
 	}
 	f := filter{}
 	f.add("pr.project_id = ?", projectID)
+	f.add("(COALESCE(up.owner_id, '') = ? OR COALESCE(ua.owner_id, '') = ?)", owner, owner)
 	if state != "" {
 		if !oneOf(state, "open", "accepted", "refused") {
 			return nil, invalid("Unknown proposal state")
@@ -2078,13 +2104,6 @@ func (s *Service) AgentProposals(ctx context.Context, a Actor, projectID, state 
 	out := []AgentProposal{}
 	if err := q.Select(ctx, &out, proposalSelect+`WHERE `+f.String()+` ORDER BY pr.created_at DESC, pr.id DESC`, f.args...); err != nil {
 		return nil, err
-	}
-	if acc.Level < canManage {
-		for i := range out {
-			if out[i].ProposedOwnerID != a.UserID && out[i].AgentOwnerID != a.UserID {
-				out[i].Instructions = ""
-			}
-		}
 	}
 	return out, nil
 }
@@ -2131,7 +2150,7 @@ func (s *Service) AcceptAgentProposal(ctx context.Context, a Actor, projectID, p
 		enabled = *in.Enabled
 	}
 	err := s.DB.Tx(ctx, func(q *store.Q) error {
-		acc, err := s.project(ctx, q, a, projectID, canManage)
+		acc, err := s.project(ctx, q, a, projectID, canWrite)
 		if err != nil {
 			return err
 		}
@@ -2144,6 +2163,9 @@ func (s *Service) AcceptAgentProposal(ctx context.Context, a Actor, projectID, p
 		prop, err := loadProposal(ctx, q, proposalID)
 		if err != nil || prop.ProjectID != projectID {
 			return errNotFound
+		}
+		if prop.ProposedOwnerID != a.UserID {
+			return errForbidden
 		}
 		if prop.State != "open" {
 			return fail(http.StatusConflict, "wrong_state", "This proposal was already decided")
@@ -2216,13 +2238,13 @@ func (s *Service) AcceptAgentProposal(ctx context.Context, a Actor, projectID, p
 			return err
 		}
 		var rootID string
-		err = q.Get(ctx, &rootID, `SELECT id FROM team_nodes WHERE project_id = ? AND parent_id IS NULL`, projectID)
+		err = q.Get(ctx, &rootID, `SELECT id FROM team_nodes WHERE project_id = ? AND team_of = ? AND parent_id IS NULL`, projectID, a.UserID)
 		var parentID *string
 		var pos int64
 		if err == nil {
 			parentID = &rootID
 			var maxPos *int64
-			if err := q.Get(ctx, &maxPos, `SELECT MAX(position) FROM team_nodes WHERE project_id = ? AND parent_id = ?`, projectID, rootID); err != nil {
+			if err := q.Get(ctx, &maxPos, `SELECT MAX(position) FROM team_nodes WHERE project_id = ? AND team_of = ? AND parent_id = ?`, projectID, a.UserID, rootID); err != nil {
 				return err
 			}
 			if maxPos != nil {
@@ -2233,8 +2255,8 @@ func (s *Service) AcceptAgentProposal(ctx context.Context, a Actor, projectID, p
 		}
 		nodeID := store.NewID()
 		if err := q.Insert(ctx, "team_nodes",
-			"id, project_id, role, agent_id, parent_id, position, added_by, created_at, updated_at",
-			nodeID, projectID, prop.Role, agentID, parentID, pos, a.UserID, now, now); err != nil {
+			"id, project_id, team_of, role, agent_id, parent_id, position, added_by, created_at, updated_at",
+			nodeID, projectID, a.UserID, prop.Role, agentID, parentID, pos, a.UserID, now, now); err != nil {
 			return err
 		}
 		if err := q.Exec(ctx, `UPDATE agent_proposals SET state = 'accepted', decided_by = ?, decided_at = ?, node_id = ?, agent_id = ? WHERE id = ?`,
@@ -2271,7 +2293,7 @@ func (s *Service) RefuseAgentProposal(ctx context.Context, a Actor, projectID, p
 		return out, err
 	}
 	err := s.DB.Tx(ctx, func(q *store.Q) error {
-		acc, err := s.project(ctx, q, a, projectID, canManage)
+		acc, err := s.project(ctx, q, a, projectID, canRead)
 		if err != nil {
 			return err
 		}
@@ -2281,6 +2303,13 @@ func (s *Service) RefuseAgentProposal(ctx context.Context, a Actor, projectID, p
 		prop, err := loadProposal(ctx, q, proposalID)
 		if err != nil || prop.ProjectID != projectID {
 			return errNotFound
+		}
+		if prop.ProposedOwnerID == "" {
+			if acc.Level < canManage {
+				return errForbidden
+			}
+		} else if prop.ProposedOwnerID != a.UserID || acc.Level < canWrite {
+			return errForbidden
 		}
 		if prop.State != "open" {
 			return fail(http.StatusConflict, "wrong_state", "This proposal was already decided")

@@ -309,7 +309,7 @@ func (s *Service) handlePRCommentMessage(ctx context.Context, repoID string, m g
 			}
 		} else {
 			jobID = store.NewID()
-			waitDetail, err := jobWaitReasonFor(ctx, q, jobID, is.ID, is.StatusID)
+			waitDetail, err := jobWaitReasonFor(ctx, q, jobID, is.ID, is.StatusID, agentID)
 			if err != nil {
 				return err
 			}

@@ -40,6 +40,7 @@ interface TeamCanvasProps {
   onOpenRun: (jobId: string) => void;
   canManage: boolean;
   canWrite: boolean;
+  readOnly?: boolean;
   proposals: readonly AgentProposal[];
 }
 
@@ -60,6 +61,7 @@ export function TeamCanvas({
   onOpenRun,
   canManage,
   canWrite,
+  readOnly = false,
   proposals,
 }: TeamCanvasProps) {
   const containerRef = useRef<HTMLDivElement>(null);
@@ -250,7 +252,7 @@ export function TeamCanvas({
   };
 
   const handleNodePointerDown = (event: PointerEvent<HTMLButtonElement>, node: TeamNode) => {
-    if (!canManage) return;
+    if (!canManage || readOnly) return;
     event.stopPropagation();
     event.currentTarget.setPointerCapture(event.pointerId);
     setDragState({
@@ -363,7 +365,7 @@ export function TeamCanvas({
               onPointerUp={(e) => handleNodePointerUp(e, node)}
               onPointerCancel={() => setDragState(null)}
               onClick={() => {
-                if (!canManage) onSelectNode(node);
+                if (!canManage || readOnly) onSelectNode(node);
               }}
               onDoubleClick={() => {
                 onSelectNode(node);
@@ -429,20 +431,48 @@ export function TeamCanvas({
         </IconButton>
       </div>
 
-      {/* Floating talk card on top matching A-dark.png / A-light.png */}
-      {selectedNode && (
-        <FloatingTalkCard
-          workspaceId={workspaceId}
-          projectId={projectId}
-          node={selectedNode}
-          talkJob={talkJobs.get(selectedNode.agent_id) ?? null}
-          canWrite={canWrite}
-          canManage={canManage}
-          proposal={selectedNode.parent_id === null ? proposals[0] : undefined}
-          onExpand={onExpandTalk}
-          onOpenRun={onOpenRun}
-        />
-      )}
+      {/* Floating talk card (own team) or calm read-only run bar (other team) */}
+      {selectedNode &&
+        (readOnly ? (
+          <div
+            data-canvas-ui=""
+            className={cn(
+              "absolute bottom-6 left-1/2 flex w-[min(420px,calc(100%-2rem))] -translate-x-1/2 items-center gap-3 rounded-[16px] border px-3.5 py-2.5",
+              "bg-[color-mix(in_oklab,var(--muted)_35%,var(--background))] shadow-[0_12px_36px_rgb(0_0_0/0.16)] backdrop-blur-sm dark:shadow-[0_12px_36px_rgb(0_0_0/0.45)]",
+            )}
+          >
+            <ProgramTile
+              program={
+                statuses.get(selectedNode.agent_id)?.job?.program || selectedNode.effective_program
+              }
+              size={32}
+            />
+            <div className="min-w-0 flex-1">
+              <div className="truncate font-semibold text-sm leading-5">{selectedNode.role}</div>
+              <div className="flex items-center gap-1.5 text-muted-foreground text-xs leading-4">
+                <StatusDot tone={statuses.get(selectedNode.agent_id)?.tone ?? "idle"} />
+                <span className="truncate">
+                  {statuses.get(selectedNode.agent_id)?.line ?? t("agents.state.free")}
+                </span>
+              </div>
+            </div>
+            <Button variant="outline" size="sm" className="shrink-0" onClick={onExpandTalk}>
+              {t("agents.team.openRuns")}
+            </Button>
+          </div>
+        ) : (
+          <FloatingTalkCard
+            workspaceId={workspaceId}
+            projectId={projectId}
+            node={selectedNode}
+            talkJob={talkJobs.get(selectedNode.agent_id) ?? null}
+            canWrite={canWrite}
+            canManage={canManage}
+            proposal={selectedNode.parent_id === null ? proposals[0] : undefined}
+            onExpand={onExpandTalk}
+            onOpenRun={onOpenRun}
+          />
+        ))}
     </div>
   );
 }

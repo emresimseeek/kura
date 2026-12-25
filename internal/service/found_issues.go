@@ -199,7 +199,7 @@ func (s *Service) queueFoundJob(ctx context.Context, q *store.Q, p Project, is I
 		return err
 	}
 	jobID := store.NewID()
-	waitDetail, err := jobWaitReasonFor(ctx, q, jobID, is.ID, is.StatusID)
+	waitDetail, err := jobWaitReasonFor(ctx, q, jobID, is.ID, is.StatusID, agentID)
 	if err != nil {
 		return err
 	}

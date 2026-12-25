@@ -342,7 +342,7 @@ func (s *Service) requeueStaleReviewOnce(ctx context.Context, q *store.Q, p Proj
 		return err
 	}
 	jobID := store.NewID()
-	waitDetail, err := jobWaitReasonFor(ctx, q, jobID, is.ID, is.StatusID)
+	waitDetail, err := jobWaitReasonFor(ctx, q, jobID, is.ID, is.StatusID, reviewerMain)
 	if err != nil {
 		return err
 	}
@@ -810,6 +810,19 @@ func (s *Service) MergeIssuePullRequest(ctx context.Context, a Actor, ref string
 	if caller == authorMain || slices.Contains(worked, caller) {
 		return MergePullResult{}, fail(http.StatusForbidden, "forbidden", "The author agent cannot merge its own pull request")
 	}
+	if authorMain != "" {
+		callerOwner, err := agentOwner(ctx, s.DB.Q(), caller)
+		if err != nil {
+			return MergePullResult{}, err
+		}
+		authorOwner, err := agentOwner(ctx, s.DB.Q(), authorMain)
+		if err != nil {
+			return MergePullResult{}, err
+		}
+		if authorOwner != "" && authorOwner != callerOwner {
+			return MergePullResult{}, fail(http.StatusForbidden, "forbidden", "Only the top agent of the author's team may merge this pull request")
+		}
+	}
 
 	suitesOK := true
 	suites, err := readClient.CheckSuites(ctx, repo.Name, pr.Head)
@@ -979,7 +992,7 @@ func (s *Service) handleAgentPullTransitions(ctx context.Context, v *gitVisit) e
 					return err
 				}
 				jobID := store.NewID()
-				waitDetail, err := jobWaitReasonFor(ctx, q, jobID, is.ID, is.StatusID)
+				waitDetail, err := jobWaitReasonFor(ctx, q, jobID, is.ID, is.StatusID, *last.AgentID)
 				if err != nil {
 					return err
 				}

@@ -77,6 +77,7 @@ interface RunViewProps {
   talkJob: AgentJob | null;
   canWrite: boolean;
   canManage: boolean;
+  readOnly?: boolean;
 }
 
 const virtualizeThreshold = 200;
@@ -111,10 +112,11 @@ export function RunView({
   talkJob,
   canWrite,
   canManage,
+  readOnly = false,
 }: RunViewProps) {
   useMinute();
   const isWide = useIsWide();
-  const talkJobs = useTalkJobs(projectId, node.agent_id);
+  const talkJobs = useTalkJobs(projectId, node.agent_id, !readOnly);
   const explicitJob = useJob(selectedJobId);
   const buildsQuery = useProjectBuilds(projectId);
   const orderBuilds = useOrderProjectBuilds(projectId);
@@ -654,17 +656,19 @@ export function RunView({
 
       {/* Live message composer */}
       <div className="shrink-0 px-6 pt-4 pb-6 max-md:px-4 max-md:pb-5">
-        <AgentComposer
-          workspaceId={workspaceId}
-          compact
-          placeholder={composerPlaceholder}
-          value={draft}
-          onChange={setDraft}
-          onSend={handleSend}
-          pending={sendMsg.isPending || postTalk.isPending}
-          disabled={!canSendMessage}
-          error={sendMsg.error ?? postTalk.error}
-        />
+        {!readOnly && (
+          <AgentComposer
+            workspaceId={workspaceId}
+            compact
+            placeholder={composerPlaceholder}
+            value={draft}
+            onChange={setDraft}
+            onSend={handleSend}
+            pending={sendMsg.isPending || postTalk.isPending}
+            disabled={!canSendMessage}
+            error={sendMsg.error ?? postTalk.error}
+          />
+        )}
 
         <details className="mt-3 border-t pt-2.5">
           <summary className="cursor-pointer select-none text-muted-foreground text-xs hover:text-foreground">

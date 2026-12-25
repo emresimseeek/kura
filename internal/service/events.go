@@ -228,7 +228,7 @@ func (s *Service) notify(ctx context.Context, q *store.Q, a Actor, e Event, audi
 	case e.Kind == "agent.brain_pending":
 		err = q.Select(ctx, &users, `SELECT owner_id FROM users WHERE id = ? AND owner_id IS NOT NULL`, e.OldValue)
 	case e.Kind == "agent.proposal_created":
-		users, err = projectManagers(ctx, q, e.WorkspaceID, *e.ProjectID)
+		err = q.Select(ctx, &users, `SELECT owner_id FROM users WHERE id = ? AND owner_id IS NOT NULL`, e.OldValue)
 	case e.Kind == "agent.quiet", e.Kind == "agent.asked", e.Kind == "agent.job_failed", e.Kind == "agent.ci_exhausted":
 		users, err = responsibleFor(ctx, q, *e.IssueID, audience)
 	case oneOf(e.Kind, "issue.children_done", "issue.planned", "issue.review_needed"):

@@ -57,7 +57,12 @@ func tablesUpTo(d Dialect, version string) ([]table, error) {
 					t.parent = r[1]
 				}
 			}
-			out = append(out, t)
+			idx := slices.IndexFunc(out, func(existing table) bool { return existing.name == t.name })
+			if idx >= 0 {
+				out[idx] = t
+			} else {
+				out = append(out, t)
+			}
 		}
 	}
 	return out, nil

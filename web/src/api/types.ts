@@ -3004,9 +3004,17 @@ export interface JobSummary {
   open_ends: JobSummaryOpenEnd[];
 }
 
+export interface ProjectTeamSummary {
+  user_id: string;
+  name: string;
+  agent_count: number;
+  working: number;
+}
+
 export interface TeamNode {
   id: string;
   project_id: string;
+  team_of: string;
   role: string;
   purpose: string;
   duty: "auto" | "divides" | "works";

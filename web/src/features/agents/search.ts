@@ -6,6 +6,7 @@ export interface AgentsSearch {
   tab?: AgentTab;
   job?: string;
   note?: string;
+  of?: string;
 }
 
 export function parseAgentsSearch(search: Record<string, unknown>): AgentsSearch {
@@ -18,5 +19,12 @@ export function parseAgentsSearch(search: Record<string, unknown>): AgentsSearch
     search.tab === "settings"
       ? search.tab
       : undefined;
-  return { view, agent: str(search.agent), tab, job: str(search.job), note: str(search.note) };
+  return {
+    view,
+    agent: str(search.agent),
+    tab,
+    job: str(search.job),
+    note: str(search.note),
+    of: str(search.of),
+  };
 }

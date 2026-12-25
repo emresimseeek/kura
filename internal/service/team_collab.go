@@ -71,7 +71,7 @@ func isNodeDividesOnly(ctx context.Context, q *store.Q, projectID, agentID strin
 		HasChildren bool   `db:"has_children"`
 	}
 	err := q.Get(ctx, &row, `SELECT n.duty,
-		EXISTS (SELECT 1 FROM team_nodes c WHERE c.parent_id = n.id AND c.project_id = n.project_id) AS has_children
+		EXISTS (SELECT 1 FROM team_nodes c WHERE c.parent_id = n.id AND c.project_id = n.project_id AND c.team_of = n.team_of) AS has_children
 		FROM team_nodes n WHERE n.project_id = ? AND n.agent_id = ?`, projectID, agentID)
 	if store.NotFound(err) {
 		return false, nil
@@ -92,7 +92,14 @@ func jobIsReadOnly(ctx context.Context, q *store.Q, j AgentJob) (bool, error) {
 	return isNodeDividesOnly(ctx, q, j.ProjectID, *j.AgentID)
 }
 
-func projectAgentsAtOnceWait(ctx context.Context, q *store.Q, issueID string) (bool, error) {
+func projectAgentsAtOnceWait(ctx context.Context, q *store.Q, issueID, agentID string) (bool, error) {
+	if agentID == "" {
+		return false, nil
+	}
+	ownerID, err := agentOwner(ctx, q, agentID)
+	if err != nil || ownerID == "" {
+		return false, err
+	}
 	var row struct {
 		ProjectID string `db:"project_id"`
 		Limit     int64  `db:"agents_at_once"`
@@ -107,9 +114,12 @@ func projectAgentsAtOnceWait(ctx context.Context, q *store.Q, issueID string) (b
 		return false, nil
 	}
 	var active int64
-	if err := q.Get(ctx, &active, `SELECT COUNT(DISTINCT issue_id) FROM agent_jobs
-		WHERE project_id = ? AND issue_id IS NOT NULL AND issue_id <> ?
-			AND (state = 'running' OR (state = 'queued' AND handed_at IS NOT NULL))`, row.ProjectID, issueID); err != nil {
+	if err := q.Get(ctx, &active, `SELECT COUNT(DISTINCT j.issue_id) FROM agent_jobs j
+		JOIN users u ON u.id = j.agent_id
+		LEFT JOIN users m ON m.id = u.program_of
+		WHERE j.project_id = ? AND j.issue_id IS NOT NULL AND j.issue_id <> ?
+			AND COALESCE(u.owner_id, m.owner_id) = ?
+			AND (j.state = 'running' OR (j.state = 'queued' AND j.handed_at IS NOT NULL))`, row.ProjectID, issueID, ownerID); err != nil {
 		return false, err
 	}
 	return active >= row.Limit, nil
@@ -221,7 +231,10 @@ func (r *teamStatusRow) fill(nowMs int64) {
 	}
 }
 
-func loadTeamStatusRows(ctx context.Context, q *store.Q, projectID string, nowMs int64) ([]teamStatusRow, error) {
+func loadTeamStatusRows(ctx context.Context, q *store.Q, projectID, teamOf string, nowMs int64) ([]teamStatusRow, error) {
+	if teamOf == "" {
+		return []teamStatusRow{}, nil
+	}
 	var rows []teamStatusRow
 	err := q.Select(ctx, &rows, `SELECT n.id, n.agent_id, u.kind AS agent_kind, u.name AS agent_name, COALESCE(u.owner_id, '') AS owner_id,
 		CASE WHEN u.kind = 'agent' THEN ow.name END AS owner_name,
@@ -242,15 +255,15 @@ func loadTeamStatusRows(ctx context.Context, q *store.Q, projectID string, nowMs
 			WHERE j.project_id = n.project_id AND j.agent_id = n.agent_id AND j.talk_id IS NOT NULL AND j.state = 'running') AS active_talk,
 		(SELECT COUNT(*) FROM agent_jobs j
 			WHERE j.project_id = n.project_id AND j.agent_id = n.agent_id AND j.state IN ('queued', 'waiting')) AS waiting_count,
-		EXISTS (SELECT 1 FROM team_nodes c WHERE c.parent_id = n.id AND c.project_id = n.project_id) AS has_children
+		EXISTS (SELECT 1 FROM team_nodes c WHERE c.parent_id = n.id AND c.project_id = n.project_id AND c.team_of = n.team_of) AS has_children
 		FROM team_nodes n
 		JOIN users u ON u.id = n.agent_id
 		LEFT JOIN users m ON m.id = u.program_of
 		LEFT JOIN users ow ON u.kind = 'agent' AND ow.id = COALESCE(u.owner_id, m.owner_id)
 		LEFT JOIN agent_setups s ON s.agent_id = n.agent_id
 		LEFT JOIN runners r ON r.id = s.runner_id
-		WHERE n.project_id = ?
-		ORDER BY CASE WHEN n.parent_id IS NULL THEN 0 ELSE 1 END, n.position, n.id`, projectID)
+		WHERE n.project_id = ? AND n.team_of = ?
+		ORDER BY CASE WHEN n.parent_id IS NULL THEN 0 ELSE 1 END, n.position, n.id`, projectID, teamOf)
 	if err != nil {
 		return nil, err
 	}
@@ -277,7 +290,14 @@ func (s *Service) TeamStatusSince(ctx context.Context, a Actor, projectID string
 	if sinceMs <= 0 {
 		sinceMs = nowMs - (24 * time.Hour).Milliseconds()
 	}
-	rows, err := loadTeamStatusRows(ctx, q, projectID, nowMs)
+	teamOf := a.UserID
+	if a.Kind == "agent" {
+		teamOf, err = agentOwner(ctx, q, a.UserID)
+		if err != nil {
+			return TeamStatusResult{}, err
+		}
+	}
+	rows, err := loadTeamStatusRows(ctx, q, projectID, teamOf, nowMs)
 	if err != nil {
 		return TeamStatusResult{}, err
 	}
@@ -300,7 +320,7 @@ func (s *Service) TeamStatusSince(ctx context.Context, a Actor, projectID string
 			r.ActiveIssueK, r.State = "", "works on another issue"
 		}
 		model := r.Model
-		if acc.Level < canManage && r.OwnerID != a.UserID {
+		if r.OwnerID != teamOf {
 			model = ""
 		}
 		out.Members = append(out.Members, TeamMemberStatus{
@@ -454,7 +474,11 @@ func composeTeamPromptSection(ctx context.Context, q *store.Q, projectID, agentI
 	if projectID == "" || agentID == "" {
 		return "", false, nil
 	}
-	rows, err := loadTeamStatusRows(ctx, q, projectID, nowMs)
+	teamOf, err := agentOwner(ctx, q, agentID)
+	if err != nil || teamOf == "" {
+		return "", false, err
+	}
+	rows, err := loadTeamStatusRows(ctx, q, projectID, teamOf, nowMs)
 	if err != nil || len(rows) == 0 {
 		return "", false, err
 	}
@@ -627,7 +651,7 @@ func (s *Service) notifyMessageLimit(ctx context.Context, q *store.Q, p Project,
 		if ag == "" {
 			continue
 		}
-		err := q.Get(ctx, &parentAgent, `SELECT pa.agent_id FROM team_nodes n JOIN team_nodes pa ON pa.id = n.parent_id
+		err := q.Get(ctx, &parentAgent, `SELECT pa.agent_id FROM team_nodes n JOIN team_nodes pa ON pa.id = n.parent_id AND pa.team_of = n.team_of
 			WHERE n.project_id = ? AND n.agent_id = ?`, p.ID, ag)
 		if err == nil && parentAgent != "" {
 			break
@@ -836,7 +860,7 @@ func (s *Service) MessageAgent(ctx context.Context, a Actor, in MessageAgentInpu
 		}
 
 		jobID := store.NewID()
-		waitDetail, err := jobWaitReasonFor(ctx, q, jobID, is.ID, is.StatusID)
+		waitDetail, err := jobWaitReasonFor(ctx, q, jobID, is.ID, is.StatusID, recvMain)
 		if err != nil {
 			return err
 		}

@@ -57,7 +57,7 @@ export const agents = {
   "talk.expand": "Open wide talk",
   "talk.showCanvas": "Show canvas",
   "talk.loadOlder": "Load older messages",
-  "talk.sharedHint": "Members who can edit this project can read this talk.",
+  "talk.sharedHint": "Only you can read this talk.",
   "talk.steps": { one: "{count} step", other: "{count} steps" },
   "talk.hideSteps": "Hide steps",
   "talk.showSteps": "Show steps",
@@ -80,6 +80,10 @@ export const agents = {
   "proposal.worksFor": "Who may start it",
   "proposal.noRunner": "Connect a runner before accepting.",
 
+  "team.mine": "My team",
+  "team.select": "Team",
+  "team.emptyOther": "No team in this project.",
+  "team.openRuns": "Open runs",
   "team.addTitle": "Add agent to team",
   "team.role": "Role",
   "team.rolePlaceholder": "Frontend",
@@ -102,7 +106,7 @@ export const agents = {
   "team.zoomReset": "Reset zoom",
   "team.canvasLabel": "Team canvas",
   "team.backToList": "Back to agents",
-  "team.hasRoot": "This project already has a top agent.",
+  "team.hasRoot": "Your team in this project already has a top agent.",
 
   "run.titleFallback": "Direct talk",
   "run.attempt": "Attempt {count}",
@@ -630,7 +634,8 @@ export const agents = {
   "project.reviewRounds": "Review rounds",
   "project.ciAttempts": "CI attempts",
   "project.atOnce": "Issues at once",
-  "project.atOnceHint": "How many issues run concurrently in this project (1 to 50).",
+  "project.atOnceHint":
+    "How many issues each person's team runs concurrently in this project (1 to 50).",
   "project.monthTokens": "Monthly token limit",
   "project.monthTokensHint": "{used} used this month. 0 disables the limit.",
   "project.newIssues": "New issues per job",

@@ -60,7 +60,7 @@ export const agents: Translation<typeof english> = {
   "talk.expand": "Geniş talk görünümünü aç",
   "talk.showCanvas": "Canvas'ı göster",
   "talk.loadOlder": "Eski mesajları yükle",
-  "talk.sharedHint": "Bu projeyi düzenleyebilen üyeler bu konuşmayı okuyabilir.",
+  "talk.sharedHint": "Bu konuşmayı yalnızca sen okuyabilirsin.",
   "talk.steps": { one: "{count} step", other: "{count} step" },
   "talk.hideSteps": "Step'leri gizle",
   "talk.showSteps": "Step'leri göster",
@@ -83,6 +83,10 @@ export const agents: Translation<typeof english> = {
   "proposal.worksFor": "Kim başlatabilir",
   "proposal.noRunner": "Kabul etmeden önce bir runner bağla.",
 
+  "team.mine": "Ekibim",
+  "team.select": "Ekip",
+  "team.emptyOther": "Bu projede ekip yok.",
+  "team.openRuns": "Run'ları aç",
   "team.addTitle": "Ekibe agent ekle",
   "team.role": "Rol",
   "team.rolePlaceholder": "Frontend",
@@ -105,7 +109,7 @@ export const agents: Translation<typeof english> = {
   "team.zoomReset": "Zoom'u sıfırla",
   "team.canvasLabel": "Ekip canvas'ı",
   "team.backToList": "Agent'lara dön",
-  "team.hasRoot": "Bu projede zaten bir üst agent var.",
+  "team.hasRoot": "Bu projedeki ekibinde zaten bir üst agent var.",
 
   "run.titleFallback": "Doğrudan talk",
   "run.attempt": "Deneme {count}",
@@ -639,7 +643,8 @@ export const agents: Translation<typeof english> = {
   "project.reviewRounds": "Review turu",
   "project.ciAttempts": "CI denemesi",
   "project.atOnce": "Aynı anda issue",
-  "project.atOnceHint": "Bu projede aynı anda çalışan issue sayısı (1–50).",
+  "project.atOnceHint":
+    "Bu projede her kişinin ekibinin aynı anda çalıştırabileceği issue sayısı (1–50).",
   "project.monthTokens": "Aylık token limiti",
   "project.monthTokensHint": "Bu ay {used} kullanıldı. 0 limiti kapatır.",
   "project.newIssues": "Job başına yeni issue",

@@ -481,9 +481,13 @@ function createUpdater(queryClient: QueryClient) {
               if (queryClient.getQueryCache().find({ queryKey: summaryKey })) {
                 void queryClient.invalidateQueries({ queryKey: summaryKey, exact: true });
               }
-              const teamKey = keys.projectTeam(job.project_id);
-              if (queryClient.getQueryCache().find({ queryKey: teamKey, type: "active" })) {
-                void queryClient.invalidateQueries({ queryKey: teamKey, exact: true });
+              const teamPrefix = ["team", job.project_id];
+              if (queryClient.getQueryCache().find({ queryKey: teamPrefix, type: "active" })) {
+                void queryClient.invalidateQueries({ queryKey: teamPrefix });
+              }
+              const teamsKey = keys.projectTeams(job.project_id);
+              if (queryClient.getQueryCache().find({ queryKey: teamsKey, type: "active" })) {
+                void queryClient.invalidateQueries({ queryKey: teamsKey, exact: true });
               }
               if (job.talk_id && job.agent_id) {
                 const talksKey = keys.projectTalks(job.project_id);

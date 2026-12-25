@@ -33,6 +33,7 @@ import type {
   ProjectEnvVar,
   ProjectLeakAllow,
   ProjectTalk,
+  ProjectTeamSummary,
   Runner,
   RunnerInput,
   RunnerWorktreeAction,
@@ -546,15 +547,28 @@ export function useRetryJob() {
 
 // Team
 
-export function projectTeamQuery(projectId: string) {
+export function projectTeamsQuery(projectId: string) {
   return queryOptions({
-    queryKey: keys.projectTeam(projectId),
-    queryFn: ({ signal }) => api.get<TeamNode[]>(`/projects/${projectId}/team`, undefined, signal),
+    queryKey: keys.projectTeams(projectId),
+    queryFn: ({ signal }) =>
+      api.get<ProjectTeamSummary[]>(`/projects/${projectId}/teams`, undefined, signal),
   });
 }
 
-export function useProjectTeam(projectId: string | undefined) {
-  return useQuery({ ...projectTeamQuery(projectId ?? ""), enabled: Boolean(projectId) });
+export function useProjectTeams(projectId: string | undefined) {
+  return useQuery({ ...projectTeamsQuery(projectId ?? ""), enabled: Boolean(projectId) });
+}
+
+export function projectTeamQuery(projectId: string, of?: string) {
+  return queryOptions({
+    queryKey: keys.projectTeam(projectId, of),
+    queryFn: ({ signal }) =>
+      api.get<TeamNode[]>(`/projects/${projectId}/team`, of ? { of } : undefined, signal),
+  });
+}
+
+export function useProjectTeam(projectId: string | undefined, of?: string) {
+  return useQuery({ ...projectTeamQuery(projectId ?? "", of), enabled: Boolean(projectId) });
 }
 
 export function useCreateTeamNode(projectId: string) {
@@ -565,7 +579,8 @@ export function useCreateTeamNode(projectId: string) {
       queryClient.setQueryData<TeamNode[]>(keys.projectTeam(projectId), (old) =>
         old ? [...old, created] : [created],
       );
-      void queryClient.invalidateQueries({ queryKey: keys.projectTeam(projectId) });
+      void queryClient.invalidateQueries({ queryKey: ["team", projectId] });
+      void queryClient.invalidateQueries({ queryKey: keys.projectTeams(projectId) });
     },
   });
 }
@@ -579,6 +594,8 @@ export function useUpdateTeamNode(projectId: string) {
       queryClient.setQueryData<TeamNode[]>(keys.projectTeam(projectId), (old) =>
         old ? old.map((n) => (n.id === updated.id ? updated : n)) : [updated],
       );
+      void queryClient.invalidateQueries({ queryKey: ["team", projectId] });
+      void queryClient.invalidateQueries({ queryKey: keys.projectTeams(projectId) });
     },
   });
 }
@@ -587,7 +604,10 @@ export function useDeleteTeamNode(projectId: string) {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: (nodeId: string) => api.delete(`/projects/${projectId}/team/${nodeId}`),
-    onSuccess: () => void queryClient.invalidateQueries({ queryKey: keys.projectTeam(projectId) }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["team", projectId] });
+      void queryClient.invalidateQueries({ queryKey: keys.projectTeams(projectId) });
+    },
   });
 }
 
@@ -601,16 +621,23 @@ export function projectTalksQuery(projectId: string) {
   });
 }
 
-export function useProjectTalks(projectId: string | undefined) {
-  return useQuery({ ...projectTalksQuery(projectId ?? ""), enabled: Boolean(projectId) });
+export function useProjectTalks(projectId: string | undefined, enabled = true) {
+  return useQuery({
+    ...projectTalksQuery(projectId ?? ""),
+    enabled: Boolean(projectId) && enabled,
+  });
 }
 
-export function useTalkJobs(projectId: string | undefined, agentId: string | undefined) {
+export function useTalkJobs(
+  projectId: string | undefined,
+  agentId: string | undefined,
+  enabled = true,
+) {
   return useQuery({
     queryKey: keys.projectTalkJobs(projectId ?? "", agentId ?? ""),
     queryFn: ({ signal }) =>
       api.get<AgentJob[]>(`/projects/${projectId}/talks/${agentId}/jobs`, undefined, signal),
-    enabled: Boolean(projectId) && Boolean(agentId),
+    enabled: Boolean(projectId) && Boolean(agentId) && enabled,
   });
 }
 
@@ -669,10 +696,10 @@ export function projectProposalsQuery(projectId: string, state?: string) {
   });
 }
 
-export function useProjectProposals(projectId: string | undefined, state = "open") {
+export function useProjectProposals(projectId: string | undefined, state = "open", enabled = true) {
   return useQuery({
     ...projectProposalsQuery(projectId ?? "", state),
-    enabled: Boolean(projectId),
+    enabled: Boolean(projectId) && enabled,
   });
 }
 
@@ -683,7 +710,8 @@ export function useAcceptProposal(projectId: string) {
       api.post<AcceptedProposal>(`/projects/${projectId}/proposals/${proposalId}/accept`, input),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ["proposals", projectId] });
-      void queryClient.invalidateQueries({ queryKey: keys.projectTeam(projectId) });
+      void queryClient.invalidateQueries({ queryKey: ["team", projectId] });
+      void queryClient.invalidateQueries({ queryKey: keys.projectTeams(projectId) });
       void queryClient.invalidateQueries({ queryKey: ["workspace"] });
     },
   });

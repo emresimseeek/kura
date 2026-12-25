@@ -1130,7 +1130,7 @@ func (s *Service) moveAgentJobs(ctx context.Context, q *store.Q, a Actor, agentI
 			waitDetail := ""
 			if j.IssueID != nil {
 				var err error
-				waitDetail, err = jobWaitReasonFor(ctx, q, j.ID, *j.IssueID, "")
+				waitDetail, err = jobWaitReasonFor(ctx, q, j.ID, *j.IssueID, "", deref(j.AgentID))
 				if err != nil {
 					return err
 				}
@@ -1214,7 +1214,7 @@ func (s *Service) finishMoveJobToTarget(ctx context.Context, q *store.Q, j Agent
 	}
 	detail := defaultDetail
 	if j.IssueID != nil {
-		waitDetail, err := jobWaitReasonFor(ctx, q, j.ID, *j.IssueID, "")
+		waitDetail, err := jobWaitReasonFor(ctx, q, j.ID, *j.IssueID, "", deref(j.AgentID))
 		if err != nil {
 			return err
 		}
@@ -1352,6 +1352,11 @@ func (s *Service) MessageJob(ctx context.Context, a Actor, id string, body strin
 		if acc.Level < canWrite {
 			return errForbidden
 		}
+		if talkID != "" {
+			if err := canReadTalk(ctx, q, a, acc, deref(j.AgentID)); err != nil {
+				return err
+			}
+		}
 		if j.AgentID == nil {
 			return fail(http.StatusConflict, "wrong_state", "The agent of this job no longer exists")
 		}
@@ -1411,7 +1416,7 @@ func (s *Service) MessageJob(ctx context.Context, a Actor, id string, body strin
 					return fail(http.StatusConflict, "wrong_state", "Another job is already open for this agent on this issue")
 				}
 				newID := store.NewID()
-				waitDetail, err := jobWaitReasonFor(ctx, q, newID, is.ID, is.StatusID)
+				waitDetail, err := jobWaitReasonFor(ctx, q, newID, is.ID, is.StatusID, *j.AgentID)
 				if err != nil {
 					return err
 				}
@@ -1472,17 +1477,9 @@ func (s *Service) StopJob(ctx context.Context, a Actor, id string) (AgentJob, er
 			if acc.Level < canWrite {
 				return errForbidden
 			}
-		} else if acc.Level < canManage {
-			allowed := false
-			if j.AgentID != nil {
-				if setup, sErr := loadSetup(ctx, q, *j.AgentID); sErr == nil {
-					if owner, oErr := agentOwner(ctx, q, *j.AgentID); oErr == nil {
-						allowed, _ = mayStartAgentSetup(ctx, q, a, acc.Project.ID, setup, owner, acc.Level)
-					}
-				}
-			}
-			if !allowed {
-				return errForbidden
+		} else {
+			if err := canReadTalk(ctx, q, a, acc, deref(j.AgentID)); err != nil {
+				return err
 			}
 		}
 		if !oneOf(j.State, jobQueued, jobRunning, jobWaiting) {
@@ -1578,6 +1575,11 @@ func (s *Service) RetryJobWith(ctx context.Context, a Actor, id string, in Retry
 		if acc.Level < canWrite {
 			return errForbidden
 		}
+		if talkID != "" {
+			if err := canReadTalk(ctx, q, a, acc, deref(j.AgentID)); err != nil {
+				return err
+			}
+		}
 		if j.AgentID == nil {
 			return fail(http.StatusConflict, "wrong_state", "The agent of this job no longer exists")
 		}
@@ -1669,7 +1671,7 @@ func (s *Service) RetryJobWith(ctx context.Context, a Actor, id string, in Retry
 		if j.State == jobWaiting {
 			targetID = j.ID
 			if talkID == "" {
-				waitDetail, err = jobWaitReasonFor(ctx, q, targetID, is.ID, is.StatusID)
+				waitDetail, err = jobWaitReasonFor(ctx, q, targetID, is.ID, is.StatusID, *j.AgentID)
 				if err != nil {
 					return err
 				}
@@ -1714,7 +1716,7 @@ func (s *Service) RetryJobWith(ctx context.Context, a Actor, id string, in Retry
 					return fail(http.StatusConflict, "wrong_state", "Another job is already open for this agent on this issue")
 				}
 				targetID = store.NewID()
-				waitDetail, err = jobWaitReasonFor(ctx, q, targetID, is.ID, is.StatusID)
+				waitDetail, err = jobWaitReasonFor(ctx, q, targetID, is.ID, is.StatusID, *j.AgentID)
 				if err != nil {
 					return err
 				}
@@ -2564,7 +2566,7 @@ func (s *Service) reconcileJob(ctx context.Context, ra RunnerActor, seq int64, r
 				if j.State == jobQueued {
 					var wait string
 					if j.IssueID != nil {
-						wait, err = jobWaitReasonFor(ctx, q, j.ID, *j.IssueID, "")
+						wait, err = jobWaitReasonFor(ctx, q, j.ID, *j.IssueID, "", deref(j.AgentID))
 						if err != nil {
 							return err
 						}
@@ -2770,7 +2772,7 @@ func (s *Service) handoffJob(ctx context.Context, ra RunnerActor, seq, now int64
 		}
 		var wait, waitCause string
 		if j.IssueID != nil {
-			wait, err = jobWaitReasonFor(ctx, q, j.ID, is.ID, is.StatusID)
+			wait, err = jobWaitReasonFor(ctx, q, j.ID, is.ID, is.StatusID, *j.AgentID)
 			if err != nil {
 				return err
 			}
@@ -3743,7 +3745,7 @@ func (s *Service) followUpJob(ctx context.Context, q *store.Q, ra RunnerActor, e
 			return err
 		}
 		nextID := store.NewID()
-		waitDetail, err := jobWaitReasonFor(ctx, q, nextID, *ended.IssueID, "")
+		waitDetail, err := jobWaitReasonFor(ctx, q, nextID, *ended.IssueID, "", *ended.AgentID)
 		if err != nil || waitDetail != waitBlocker {
 			return err
 		}
@@ -3780,7 +3782,7 @@ func (s *Service) followUpJob(ctx context.Context, q *store.Q, ra RunnerActor, e
 	nextID := store.NewID()
 	var waitDetail string
 	if ended.IssueID != nil {
-		waitDetail, err = jobWaitReasonFor(ctx, q, nextID, *ended.IssueID, "")
+		waitDetail, err = jobWaitReasonFor(ctx, q, nextID, *ended.IssueID, "", *ended.AgentID)
 		if err != nil {
 			return err
 		}
@@ -4118,7 +4120,7 @@ func (s *Service) queueRunnerJobs(ctx context.Context, q *store.Q, notices []*no
 				continue
 			}
 			jobID := store.NewID()
-			waitDetail, err := jobWaitReasonFor(ctx, q, jobID, is.ID, is.StatusID)
+			waitDetail, err := jobWaitReasonFor(ctx, q, jobID, is.ID, is.StatusID, agentID)
 			if err != nil {
 				return err
 			}
@@ -4863,7 +4865,7 @@ func isWaitDetailText(detail string) bool {
 }
 
 // jobWaitReasonFor returns why a queued job for issueID must wait, or "" if it may start.
-func jobWaitReasonFor(ctx context.Context, q *store.Q, jobID, issueID, statusID string) (string, error) {
+func jobWaitReasonFor(ctx context.Context, q *store.Q, jobID, issueID, statusID, agentID string) (string, error) {
 	_, ready, waitText, err := stackBlockerFor(ctx, q, issueID)
 	if err != nil {
 		return "", err
@@ -4895,7 +4897,7 @@ func jobWaitReasonFor(ctx context.Context, q *store.Q, jobID, issueID, statusID 
 	if busy {
 		return waitIssueBusy, nil
 	}
-	if limited, err := projectAgentsAtOnceWait(ctx, q, issueID); err != nil {
+	if limited, err := projectAgentsAtOnceWait(ctx, q, issueID, agentID); err != nil {
 		return "", err
 	} else if limited {
 		return waitProjectLimit, nil
@@ -4931,7 +4933,7 @@ func (s *Service) refreshJobWait(ctx context.Context, q *store.Q, issueID string
 		return err
 	}
 	for _, j := range jobs {
-		wait, err := jobWaitReasonFor(ctx, q, j.ID, issueID, "")
+		wait, err := jobWaitReasonFor(ctx, q, j.ID, issueID, "", deref(j.AgentID))
 		if err != nil {
 			return err
 		}
@@ -5026,7 +5028,7 @@ func (s *Service) talkAudience(ctx context.Context, q *store.Q, workspaceID, pro
 		JOIN workspace_members wm ON wm.workspace_id = p.workspace_id
 		LEFT JOIN project_talks t ON t.id = ?
 		LEFT JOIN users ag ON ag.id = t.agent_id
-		WHERE p.id = ? AND (`+levelSQL+` >= 2 OR (`+levelSQL+` > 0 AND ag.owner_id = wm.user_id))`, talkID, projectID)
+		WHERE p.id = ? AND `+levelSQL+` > 0 AND ag.owner_id = wm.user_id`, talkID, projectID)
 }
 
 // Cleanup

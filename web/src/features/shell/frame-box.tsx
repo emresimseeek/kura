@@ -64,7 +64,7 @@ export function FrameBox({ sidebar, menu, tools, aside, children }: FrameBoxProp
             className="flex h-11 shrink-0 items-center gap-2 border-b px-(--gutter) @max-xl:has-data-[slot=running-timer]:gap-1 print:hidden"
           >
             {menu}
-            <div ref={setBreadcrumb} className="flex min-w-0 flex-1 items-center" />
+            <div ref={setBreadcrumb} className="flex min-w-0 flex-1 items-center gap-2" />
             {tools}
             <Actions ref={setActions} className="bar-buttons empty:hidden" />
           </header>

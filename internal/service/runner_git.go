@@ -589,7 +589,7 @@ func (s *Service) requeuePermissionJobs(ctx context.Context, q *store.Q, account
 		if j.IssueID == nil || j.State != jobWaiting || j.WaitCause != waitCausePermissions {
 			continue
 		}
-		waitDetail, err := jobWaitReasonFor(ctx, q, j.ID, *j.IssueID, "")
+		waitDetail, err := jobWaitReasonFor(ctx, q, j.ID, *j.IssueID, "", deref(j.AgentID))
 		if err != nil {
 			return err
 		}
@@ -1558,7 +1558,7 @@ func (s *Service) wakeAgentForPRIssue(ctx context.Context, q *store.Q, p Project
 	if err != nil || n == 0 {
 		return err
 	}
-	waitDetail, err := jobWaitReasonFor(ctx, q, jobID, is.ID, is.StatusID)
+	waitDetail, err := jobWaitReasonFor(ctx, q, jobID, is.ID, is.StatusID, agentID)
 	if err != nil {
 		return err
 	}
