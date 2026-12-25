@@ -133,7 +133,8 @@ ver="$(docker exec "$CONT_A" /usr/local/bin/kura version)"
 git_ver="$(docker exec "$CONT_A" git --version)"
 status_out="$(docker exec "$CONT_A" /usr/local/bin/kura runner status)"
 echo "$status_out" | grep -q "Paired: no" || fail "runner status missing Paired: no: $status_out"
-echo "$status_out" | grep -q "Disk:" || fail "runner status missing Disk:"
+echo "$status_out" | grep -q "Runner disk:" || fail "runner status missing Runner disk: $status_out"
+echo "$status_out" | grep -q "Builds disk:" || fail "runner status missing Builds disk: $status_out"
 echo "$status_out" | grep -q "claude code: not installed" || fail "runner status missing claude code"
 echo "$status_out" | grep -q "codex: not installed" || fail "runner status missing codex"
 echo "$status_out" | grep -q "antigravity: not installed" || fail "runner status missing antigravity"
@@ -238,20 +239,28 @@ docker run -d --name "$CONT_W" "${COMMON_FLAGS[@]}" \
 
 docker exec -i "$CONT_W" sh -eu <<'EOF'
 mkdir -p /data/runner/work/APP-1 /data/runner/work/OTHER-2 /data/runner/jobs/j1/tmp \
+  /data/runner/state/sessions/proj-a/home /data/runner/state/sessions/proj-b/home \
   /data/runner/state/sessions/proj-a/claude /data/runner/state/sessions/proj-b/claude \
-  /data/.claude/projects /data/.codex
+  /data/.local/bin /data/.claude/projects /data/.claude/skills /data/.codex
 echo secret-runner > /data/runner/runner.json
 echo secret-other-wt > /data/runner/work/OTHER-2/secret.txt
 echo secret-codex > /data/.codex/auth.json
 echo secret-proj-b > /data/runner/state/sessions/proj-b/claude/b.jsonl
 echo ok-proj-a > /data/runner/state/sessions/proj-a/claude/a.jsonl
+echo "{}" > /data/.claude/settings.json
+echo orig-cred > /data/.claude/.credentials.json
+echo bin-orig > /data/.local/bin/tool
 chmod 1777 /data/runner/jobs/j1/tmp
 
-bwrap --unshare-user --unshare-pid --unshare-ipc --bind / / \
+bwrap --unshare-user --unshare-pid --unshare-ipc --ro-bind / / \
   --bind /data/runner/jobs/j1/tmp /tmp \
+  --bind /data/runner/state/sessions/proj-a/home /data \
   --tmpfs /data/runner \
-  --tmpfs /data/.codex \
+  --ro-bind /data/.local/bin /data/.local/bin \
+  --bind /data/.claude /data/.claude \
   --bind /data/runner/state/sessions/proj-a/claude /data/.claude/projects \
+  --ro-bind /data/.claude/settings.json /data/.claude/settings.json \
+  --ro-bind /data/.claude/skills /data/.claude/skills \
   --bind /data/runner/work/APP-1 /data/runner/work/APP-1 \
   --dev-bind /dev /dev --proc /proc --die-with-parent \
   --chdir /data/runner/work/APP-1 -- /bin/sh -eu -c '
@@ -261,11 +270,23 @@ bwrap --unshare-user --unshare-pid --unshare-ipc --bind / / \
     test ! -e /data/runner/state/sessions/proj-b/claude/b.jsonl
     test -f /data/.claude/projects/a.jsonl
     test ! -e /data/.claude/projects/b.jsonl
+    ! (echo bad > /data/.local/bin/tool) 2>/dev/null
+    ! (echo bad > /data/.claude/settings.json) 2>/dev/null
+    ! (echo bad > /data/.claude/skills/evil) 2>/dev/null
+    ! (echo bad > /etc/evil) 2>/dev/null
+    mkdir -p /data/.cache && echo c1 > /data/.cache/x
+    echo new-cred > /data/.claude/.credentials.json.tmp
+    mv /data/.claude/.credentials.json.tmp /data/.claude/.credentials.json
     echo wrote-ok > /data/runner/work/APP-1/out.txt
     bwrap --unshare-user --unshare-pid --unshare-net --unshare-ipc --unshare-uts \
       --ro-bind / / --dev /dev --proc /proc --tmpfs /tmp --die-with-parent --new-session -- /bin/true
   '
 test "$(cat /data/runner/work/APP-1/out.txt)" = "wrote-ok"
+test "$(cat /data/.local/bin/tool)" = "bin-orig"
+test "$(cat /data/.claude/settings.json)" = "{}"
+test "$(cat /data/.claude/.credentials.json)" = "new-cred"
+test "$(cat /data/runner/state/sessions/proj-a/home/.cache/x)" = "c1"
+test ! -e /data/runner/state/sessions/proj-b/home/.cache/x
 
 # Verify SIGTERM grace reaches the inner child via --info-fd and killing bwrap tears down setsid child.
 cat > /data/runner/work/APP-1/grace.sh <<'SCRIPT'
@@ -279,8 +300,9 @@ SCRIPT
 chmod +x /data/runner/work/APP-1/grace.sh
 
 rm -f /data/info.json /data/runner/work/APP-1/term.mark /data/runner/work/APP-1/ready.mark /data/runner/work/APP-1/setsid.pid
-bwrap --unshare-user --unshare-pid --unshare-ipc --bind / / \
+bwrap --unshare-user --unshare-pid --unshare-ipc --ro-bind / / \
   --bind /data/runner/jobs/j1/tmp /tmp \
+  --bind /data/runner/state/sessions/proj-a/home /data \
   --tmpfs /data/runner \
   --bind /data/runner/work/APP-1 /data/runner/work/APP-1 \
   --dev-bind /dev /dev --proc /proc --die-with-parent \
