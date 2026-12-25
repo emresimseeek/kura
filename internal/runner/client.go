@@ -272,6 +272,11 @@ func (c *Client) PullRequest(ctx context.Context, jobID string, req PullRequestR
 	return out, err
 }
 
+// ReportPaths sends the git-derived changed paths of the job branch after a turn.
+func (c *Client) ReportPaths(ctx context.Context, jobID string, req PathsRequest) error {
+	return c.post(ctx, "/jobs/"+url.PathEscape(jobID)+"/paths", true, callTimeout, req, nil)
+}
+
 // WorktreeGitToken requests a short-lived push token for a worktree push action.
 func (c *Client) WorktreeGitToken(ctx context.Context, actionID string) (GitTokenResponse, error) {
 	var out GitTokenResponse
@@ -282,6 +287,18 @@ func (c *Client) WorktreeGitToken(ctx context.Context, actionID string) (GitToke
 // ReportWorktreeAction sends the result of a worktree discard or push action.
 func (c *Client) ReportWorktreeAction(ctx context.Context, actionID string, req WorktreeActionResult) error {
 	return c.post(ctx, "/worktrees/"+url.PathEscape(actionID)+"/result", true, callTimeout, req, nil)
+}
+
+// GitActionToken requests a short-lived repository token for a program-free git action.
+func (c *Client) GitActionToken(ctx context.Context, actionID, purpose string) (GitTokenResponse, error) {
+	var out GitTokenResponse
+	err := c.post(ctx, "/git-actions/"+url.PathEscape(actionID)+"/git", true, callTimeout, map[string]string{"for": purpose}, &out)
+	return out, err
+}
+
+// ReportGitAction sends the result of a program-free git action.
+func (c *Client) ReportGitAction(ctx context.Context, actionID string, req GitActionResult) error {
+	return c.post(ctx, "/git-actions/"+url.PathEscape(actionID)+"/result", true, callTimeout, req, nil)
 }
 
 // HasOpenQuestion reports whether the issue for this job attempt currently has an open question.

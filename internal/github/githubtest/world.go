@@ -469,6 +469,17 @@ type Repo struct {
 	mergeMsg       string
 	mergedMethod   map[int64]string
 	commitStatuses map[string]string
+	pullFiles      map[int64][]github.PullFile
+}
+
+// SetPullFiles configures the files returned by GET /pulls/{number}/files.
+func (r *Repo) SetPullFiles(number int64, files []github.PullFile) {
+	r.f.mu.Lock()
+	defer r.f.mu.Unlock()
+	if r.pullFiles == nil {
+		r.pullFiles = map[int64][]github.PullFile{}
+	}
+	r.pullFiles[number] = append([]github.PullFile(nil), files...)
 }
 
 // SetMergeMethods configures which merge methods the repository allows.

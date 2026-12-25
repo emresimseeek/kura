@@ -497,6 +497,18 @@ export const agents = {
   "project.merge.topAgentHint": "Top agent may merge via merge_pull_request after the same checks.",
   "project.merge.note":
     "Only takes effect when Git rights is Full. Until then only a person merges pull requests.",
+  "project.follow": "Keep pull requests up to date",
+  "project.follow.never": "Never",
+  "project.follow.needed": "When needed",
+  "project.follow.always": "Always",
+  "project.follow.neededHint":
+    "Merges the default branch when checks are red or right before a merge.",
+  "project.follow.alwaysHint": "Merges the default branch whenever it moves forward.",
+  "project.stack": "Allow stacked pull requests",
+  "project.stackHint":
+    "Lets a blocked issue start on top of a green open blocker pull request (up to 3 steps).",
+  "run.defaultBranchRed": "Default branch is red ({checks}); waiting before waking the agent.",
+  "run.pathOverlap": "Same files touched in open work: {items}.",
   "project.internet": "Internet",
   "project.internet.off": "Off",
   "project.internet.docs": "Docs",

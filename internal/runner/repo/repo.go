@@ -306,6 +306,7 @@ type PrepareRequest struct {
 	RepoID        string
 	CloneURL      string
 	DefaultBranch string
+	BaseBranch    string
 	Branch        string
 	IssueID       string
 	IssueKey      string
@@ -320,6 +321,10 @@ type PrepareResult struct {
 	WorktreeDir string
 	WorktreeKey string
 	DefaultOID  string
+	// TargetOID and TargetBranch are what the pull request goes into: the default branch, or
+	// the branch of the pull request below it.
+	TargetOID    string
+	TargetBranch string
 	// RemoteOID is non-empty when the job branch already existed on the remote.
 	RemoteOID string
 	// BaseOID is the commit the branch started from (RemoteOID if remote existed, else DefaultOID).
@@ -424,13 +429,22 @@ func (m *Manager) Prepare(ctx context.Context, req PrepareRequest) (PrepareResul
 	if err != nil {
 		return res, err
 	}
+	startBranch := req.DefaultBranch
+	startOID := defaultOID
+	if req.BaseBranch != "" && req.BaseBranch != req.DefaultBranch && ValidateBranchName(req.BaseBranch) == nil {
+		if baseOID, _, bErr := m.syncBare(ctx, repoPath, u, allowHTTP, req.ReadToken, req.BaseBranch, req.Branch); bErr == nil && baseOID != "" {
+			startBranch = req.BaseBranch
+			startOID = baseOID
+		}
+	}
 	res.WorktreeDir = wtPath
 	res.DefaultOID = defaultOID
+	res.TargetOID, res.TargetBranch = startOID, startBranch
 	res.RemoteOID = remoteOID
 	if remoteOID != "" {
 		res.BaseOID = remoteOID
 	} else {
-		res.BaseOID = defaultOID
+		res.BaseOID = startOID
 	}
 
 	if err := m.sanitizeBareRepo(repoPath); err != nil {
@@ -446,7 +460,7 @@ func (m *Manager) Prepare(ctx context.Context, req PrepareRequest) (PrepareResul
 		return res, err
 	}
 	remoteRef := "refs/remotes/origin/" + req.Branch
-	defaultRef := "refs/remotes/origin/" + req.DefaultBranch
+	defaultRef := "refs/remotes/origin/" + startBranch
 
 	if wtExists {
 		if !hasLocal {
@@ -955,6 +969,7 @@ type ResetRequest struct {
 	RepoName      string
 	RepoID        string
 	DefaultBranch string
+	BaseBranch    string
 	Branch        string
 	IssueID       string
 	IssueKey      string
@@ -2145,6 +2160,7 @@ type PushRequest struct {
 	RepoName      string
 	CloneURL      string
 	DefaultBranch string
+	BaseBranch    string
 	Branch        string
 	IssueKey      string
 	FormerKeys    []string

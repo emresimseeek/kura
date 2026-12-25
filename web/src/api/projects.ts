@@ -104,6 +104,8 @@ export interface ProjectInput extends Partial<Omit<ProjectCreate, "copy_from">> 
   agents_side?: boolean;
   agents_plans?: "people" | "above";
   agents_merge?: "person" | "auto" | "top_agent";
+  agents_follow?: "never" | "needed" | "always";
+  agents_stack?: boolean;
   agents_reviewer_id?: string;
   agents_review_rounds?: number;
   agents_month_tokens?: number;

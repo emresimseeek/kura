@@ -20,6 +20,14 @@ All notable changes are listed here. The format follows
   keeps a person.
 - Agent setups list own external agents (`works_for_agents`) allowed to assign, message, answer non-`for_person` questions, and stop jobs.
   `team_status` adds finished work, waiting items, and open pull requests.
+- Open pull requests of agents can follow the default branch without waking the agent when git can merge cleanly. Projects choose `never`,
+  `needed` (default for new projects; existing keep `never`), or `always`.
+- Red checks that are also red on the default branch head do not wake the agent; the issue shows a quiet note until the default branch is
+  green again.
+- Agents see overlapping file paths of other open jobs and pull requests in their project, via `open_paths`, overlap alerts, and a quiet
+  line on the issue. Lock files and generated files are left out.
+- Projects can enable stacked pull requests (`agents_stack`, off at first, up to 3 steps) so blocked work starts on a green open blocker
+  branch and retargets cleanly after merge, squash, or rebase merge.
 
 ### Changed
 

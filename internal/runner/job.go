@@ -79,6 +79,11 @@ type runningJob struct {
 	leakRepairTurns    int
 	waitForLeak        bool
 	deferredDefaultOID string
+	deferredBranch     string
+	pendingSyncNeeded  bool
+	pendingSyncBranch  string
+	pendingSyncSHA     string
+	pendingSyncInputs  []InputItem
 	sentUsage          []program.Usage
 	codexDir           string
 
@@ -317,6 +322,11 @@ func (j *runningJob) knowsInputLocked(id string) bool {
 			return true
 		}
 	}
+	for _, it := range j.pendingSyncInputs {
+		if it.ID == id {
+			return true
+		}
+	}
 	return false
 }
 
@@ -357,6 +367,9 @@ func (j *runningJob) heldInputs() []string {
 	j.stateMu.Lock()
 	for _, qi := range j.queuedInputs {
 		add(qi.id)
+	}
+	for _, it := range j.pendingSyncInputs {
+		add(it.ID)
 	}
 	for _, id := range j.state.PendingInputsAck {
 		add(id)
@@ -864,7 +877,7 @@ func (j *runningJob) runOneSession(specPtr *program.Spec, prevUsage *[]program.U
 					}
 					continue
 				}
-				shouldFinish := !ev.More && (ev.Failed || (!j.hasInbox() && !j.hasQueuedInputs()))
+				shouldFinish := !ev.More && (ev.Failed || (!j.hasInbox() && !j.hasQueuedInputs() && !j.hasPendingTargetSync()))
 				isFinalMain := shouldFinish && !ev.Failed && turnPushErr == nil
 				if j.isReadOnly() {
 					j.resetReviewWorktree()
@@ -919,6 +932,21 @@ func (j *runningJob) runOneSession(specPtr *program.Spec, prevUsage *[]program.U
 					// ErrRemoteMoved and transient push failures during intermediate turns do not stop it.
 				} else if isFinalMain {
 					mainCommitted = true
+				}
+				if !ev.Failed && turnPushErr == nil && j.job.Repo != nil && j.hasPendingTargetSync() {
+					didContinue, syncErr := j.syncTargetBetweenTurns(session, !ev.More && !j.hasInbox() && !j.hasQueuedInputs())
+					if syncErr != nil {
+						turnPushErr = syncErr
+						startFinish()
+						continue
+					}
+					if didContinue {
+						continue
+					}
+					if !ev.More && !j.hasInbox() && !j.hasQueuedInputs() && !j.hasPendingTargetSync() {
+						shouldFinish = true
+						mainCommitted = true
+					}
 				}
 				if !shouldFinish {
 					continue
@@ -1358,6 +1386,23 @@ func (j *runningJob) deliverPendingInputs(session program.Session) {
 		if already {
 			continue
 		}
+		if (item.Kind == "conflict" || item.Kind == "default_moved") && j.job.Repo != nil && !j.isReadOnly() {
+			j.stateMu.Lock()
+			dup := false
+			for _, ex := range j.pendingSyncInputs {
+				if ex.ID == item.ID {
+					dup = true
+					break
+				}
+			}
+			if !dup {
+				j.pendingSyncInputs = append(j.pendingSyncInputs, item)
+			}
+			j.pendingSyncNeeded = true
+			j.stateMu.Unlock()
+			j.recordStep(StepMessage, item.Kind, item.Text, j.runner.now(), 0)
+			continue
+		}
 		now, err := session.Send(j.ctx, item.Text)
 		if err != nil {
 			j.runner.log.Warn("failed to deliver input to program", "job", j.job.ID, "input", item.ID)
@@ -1398,6 +1443,7 @@ func (j *runningJob) prepareRepo() (string, error) {
 		RepoID:        repoID,
 		CloneURL:      j.job.Repo.CloneURL,
 		DefaultBranch: j.job.Repo.DefaultBranch,
+		BaseBranch:    j.job.Repo.BaseBranch,
 		Branch:        j.job.Repo.Branch,
 		IssueID:       j.job.Issue.ID,
 		IssueKey:      j.job.Issue.Key,
@@ -1444,9 +1490,9 @@ func (j *runningJob) prepareRepo() (string, error) {
 	// While unresolved conflicts remain open for this issue, integrate nothing more;
 	// let the agent start with the conflict prompt and merge default later once resolved.
 	if _, openConflicts := j.runner.worktreeConflicts(wtKey); len(openConflicts) > 0 {
-		if j.job.Repo.MergeDefault && res.DefaultOID != "" {
+		if j.job.Repo.MergeDefault && res.TargetOID != "" {
 			j.stateMu.Lock()
-			j.deferredDefaultOID = res.DefaultOID
+			j.deferredDefaultOID, j.deferredBranch = res.TargetOID, res.TargetBranch
 			j.stateMu.Unlock()
 		}
 		_ = j.saveState()
@@ -1457,22 +1503,22 @@ func (j *runningJob) prepareRepo() (string, error) {
 		if err := j.integrateTarget(res.RemoteOID, j.job.Repo.Branch, true); err != nil {
 			return "", err
 		}
-	} else if res.Reused && res.FastForwardDefault && res.DefaultOID != "" {
-		if err := j.integrateTarget(res.DefaultOID, j.job.Repo.DefaultBranch, false); err != nil {
+	} else if res.Reused && res.FastForwardDefault && res.TargetOID != "" {
+		if err := j.integrateTarget(res.TargetOID, res.TargetBranch, false); err != nil {
 			return "", err
 		}
 	}
 	if _, openConflicts := j.runner.worktreeConflicts(wtKey); len(openConflicts) > 0 {
-		if j.job.Repo.MergeDefault && res.DefaultOID != "" {
+		if j.job.Repo.MergeDefault && res.TargetOID != "" {
 			j.stateMu.Lock()
-			j.deferredDefaultOID = res.DefaultOID
+			j.deferredDefaultOID, j.deferredBranch = res.TargetOID, res.TargetBranch
 			j.stateMu.Unlock()
 		}
 		_ = j.saveState()
 		return res.WorktreeDir, nil
 	}
-	if j.job.Repo.MergeDefault && res.DefaultOID != "" {
-		if err := j.integrateTarget(res.DefaultOID, j.job.Repo.DefaultBranch, false); err != nil {
+	if j.job.Repo.MergeDefault && res.TargetOID != "" {
+		if err := j.integrateTarget(res.TargetOID, res.TargetBranch, false); err != nil {
 			return "", err
 		}
 	}
@@ -1593,17 +1639,18 @@ func (j *runningJob) commitAndMaybePush(isFinal bool) error {
 		j.stateMu.Unlock()
 		j.runner.clearWorktreeConflicts(wtKey)
 		j.recordStep(StepStatus, "Committed "+shortOID(committed.HeadOID), msg, j.runner.now(), 0)
+		j.reportChangedPaths()
 	}
 	// If merge_default was deferred while conflicts were open, merge it now that they are resolved.
 	if isFinal {
 		j.stateMu.Lock()
-		defOID := j.deferredDefaultOID
+		defOID, defBranch := j.deferredDefaultOID, j.deferredBranch
 		if defOID != "" {
 			j.deferredDefaultOID = ""
 		}
 		j.stateMu.Unlock()
 		if defOID != "" {
-			if err := j.integrateTarget(defOID, j.job.Repo.DefaultBranch, false); err != nil {
+			if err := j.integrateTarget(defOID, defBranch, false); err != nil {
 				return err
 			}
 			if _, open := j.runner.worktreeConflicts(wtKey); len(open) > 0 {

@@ -762,6 +762,11 @@ func composeJobPrompt(ctx context.Context, q *store.Q, j AgentJob, is Issue, p P
 		// Sanitized CI failure tails are already bounded to 8 KB; keep them intact after Layer 4.
 		layer4 += "\n\n" + j.PromptExtra
 	}
+	if j.Reason != jobReasonReview {
+		if pathBlock := openPathsPrompt(ctx, q, p, j.ID, is); pathBlock != "" {
+			layer4 += "\n\n" + pathBlock
+		}
+	}
 	stats.TaskBytes = int64(len(layer4))
 	parts = append(parts, layer4)
 
@@ -815,7 +820,7 @@ func composeTaskPromptFor(issueKey, title, reason string, hasRepo, outsideSource
 	cleanTitle, _ := line("Title", title, 0, 300)
 	cleanTitle = cutRunes(cleanTitle, 300)
 	safeReason := "assigned"
-	if oneOf(reason, "assigned", "answered", "comment", "mentioned", "resume", "retry", "message", "agent_message", "limit", "ci", "conflict", "child_done", "child_question", "child_failed", "review", "review_changes", "found") {
+	if oneOf(reason, "assigned", "answered", "comment", "mentioned", "resume", "retry", "message", "agent_message", "limit", "ci", "conflict", "child_done", "child_question", "child_failed", "path_overlap", "review", "review_changes", "found") {
 		safeReason = reason
 	}
 	header := fmt.Sprintf("%s (%q)", issueKey, cleanTitle)

@@ -104,6 +104,73 @@ func (c *Client) CreatePull(ctx context.Context, repo string, in CreatePullInput
 	return out.detail(), err
 }
 
+// UpdatePullBase changes the base branch of pull request number.
+func (c *Client) UpdatePullBase(ctx context.Context, repo string, number int64, base string) (PullDetail, error) {
+	target, err := path(repo, "/pulls/"+strconv.FormatInt(number, 10))
+	if err != nil {
+		return PullDetail{}, err
+	}
+	var out restPullDetail
+	_, err = c.do(ctx, http.MethodPatch, target, "", map[string]string{"base": base}, &out)
+	return out.detail(), err
+}
+
+// BranchCompare summarizes how head relates to base via GitHub's REST compare endpoint.
+type BranchCompare struct {
+	Status          string `json:"status"`
+	AheadBy         int    `json:"ahead_by"`
+	BehindBy        int    `json:"behind_by"`
+	MergeBaseCommit struct {
+		SHA string `json:"sha"`
+	} `json:"merge_base_commit"`
+}
+
+// CompareCommits compares two commits or refs (base...head) in repo.
+func (c *Client) CompareCommits(ctx context.Context, repo, base, head string) (BranchCompare, error) {
+	target, err := path(repo, "/compare/"+url.PathEscape(base)+"..."+url.PathEscape(head))
+	if err != nil {
+		return BranchCompare{}, err
+	}
+	var out BranchCompare
+	_, err = c.get(ctx, target, "", &out)
+	return out, err
+}
+
+// PullFile describes one changed file on a pull request.
+type PullFile struct {
+	Filename         string `json:"filename"`
+	PreviousFilename string `json:"previous_filename"`
+	Status           string `json:"status"`
+}
+
+// PullFiles lists up to limit changed files on a pull request using the client's rate limiter.
+func (c *Client) PullFiles(ctx context.Context, repo string, number int64, limit int) (files []PullFile, truncated bool, err error) {
+	if limit <= 0 {
+		limit = 500
+	}
+	target, err := path(repo, "/pulls/"+strconv.FormatInt(number, 10)+"/files?per_page="+strconv.Itoa(perPage))
+	if err != nil {
+		return nil, false, err
+	}
+	got, err := each(ctx, c, target, "", func(page []PullFile) bool {
+		for _, f := range page {
+			if len(files) >= limit {
+				truncated = true
+				return false
+			}
+			files = append(files, f)
+		}
+		return true
+	})
+	if err != nil {
+		return nil, false, err
+	}
+	if !got.complete {
+		truncated = true
+	}
+	return files, truncated, nil
+}
+
 // CheckSuite is a GitHub check suite on a commit.
 type CheckSuite struct {
 	ID                   int64  `json:"id"`

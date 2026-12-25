@@ -110,6 +110,8 @@ export function makeProject(values: Partial<Project> = {}): Project {
     agents_answer: "above",
     agents_side: false,
     agents_plans: "people",
+    agents_follow: "never",
+    agents_stack: false,
     agents_month_tokens: 100_000_000,
     agents_reviewer_id: null,
     agents_review_rounds: 3,

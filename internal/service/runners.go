@@ -410,6 +410,9 @@ type AgentJob struct {
 	HeadSHA      string  `db:"head_sha" json:"-"`
 	PRNumber     *int64  `db:"pr_number" json:"-"`
 	MergeDefault bool    `db:"merge_default" json:"-"`
+	BaseBranch   string  `db:"base_branch" json:"-"`
+	BasePRNumber *int64  `db:"base_pr_number" json:"-"`
+	BaseHeadSHA  string  `db:"base_head_sha" json:"-"`
 	PromptExtra  string  `db:"prompt_extra" json:"-"`
 	WaitCause    string  `db:"wait_cause" json:"wait_cause,omitempty"`
 	StartedBy    *string `db:"started_by" json:"started_by,omitempty"`
@@ -427,7 +430,7 @@ const jobSelect = `SELECT j.id, j.agent_id, j.issue_id, j.talk_id, j.project_id,
 	j.tokens_used, j.cache_read_tokens,
 	j.repo_id, j.branch,
 	CASE WHEN j.talk_id IS NOT NULL THEN COALESCE((SELECT inp.body FROM agent_job_inputs inp WHERE inp.job_id = j.id AND inp.kind = 'message' ORDER BY inp.created_at ASC, inp.id ASC LIMIT 1), '') ELSE '' END AS talk_title,
-	j.head_sha, j.pr_number, j.merge_default, j.prompt_extra, j.wait_cause, j.started_by, j.restarted_at,
+	j.head_sha, j.pr_number, j.merge_default, j.base_branch, j.base_pr_number, j.base_head_sha, j.prompt_extra, j.wait_cause, j.started_by, j.restarted_at,
 	j.brain_role_bytes, j.brain_common_bytes, j.brain_project_bytes, j.brain_task_bytes, j.brain_skills_bytes,
 	j.brain_new_session, j.brain_outside, j.brain_turn_ran, j.brain_turn_input, j.brain_turn_cache_write, j.brain_turn_cache_read, j.brain_turn_output,
 	r.last_seen_at AS runner_last_seen_at, r.paused_at AS runner_paused_at
@@ -543,6 +546,7 @@ type RunnerJobRepo struct {
 	Name          string `json:"name"`
 	CloneURL      string `json:"clone_url"`
 	DefaultBranch string `json:"default_branch"`
+	BaseBranch    string `json:"base_branch,omitempty"`
 	Branch        string `json:"branch"`
 	MergeDefault  bool   `json:"merge_default"`
 }
@@ -592,6 +596,7 @@ type RunnerPollOutput struct {
 	BuildPlaces     int64                     `json:"build_places,omitempty"`
 	BuildOrder      map[string][]string       `json:"build_order,omitempty"`
 	WorktreeActions []RunnerWorktreeActionRef `json:"worktree_actions,omitempty"`
+	GitActions      []RunnerGitActionRef      `json:"git_actions,omitempty"`
 	Disk            *RunnerDiskSettings       `json:"disk"`
 }
 
@@ -2177,6 +2182,10 @@ func (s *Service) pollStep(ctx context.Context, ra RunnerActor, seq int64, repla
 		}
 		slices.Sort(checkIDs)
 		out.WorktreeActions, err = claimWorktreeActions(ctx, q, ra.RunnerID, now)
+		if err != nil {
+			return err
+		}
+		out.GitActions, err = claimGitActions(ctx, q, ra.RunnerID, now)
 		return err
 	})
 	if err != nil {
@@ -2226,8 +2235,9 @@ func (s *Service) pollStep(ctx context.Context, ra RunnerActor, seq int64, repla
 				AND (j.not_before IS NULL OR j.not_before <= ?)
 				AND (j.talk_id IS NOT NULL OR (
 					st.category <> 'backlog'
-					AND NOT EXISTS (SELECT 1 FROM issue_links l JOIN issues b ON b.id = l.source_id
+					AND (NOT EXISTS (SELECT 1 FROM issue_links l JOIN issues b ON b.id = l.source_id
 						WHERE l.target_id = j.issue_id AND l.kind = 'blocks' AND b.resolved_at IS NULL AND b.deleted_at IS NULL)
+						OR EXISTS (SELECT 1 FROM projects sp WHERE sp.id = j.project_id AND sp.agents_stack))
 					AND NOT EXISTS (SELECT 1 FROM agent_jobs o
 						WHERE o.issue_id = j.issue_id AND o.id <> j.id
 							AND (o.state = 'running' OR (o.state = 'queued' AND o.handed_at IS NOT NULL)))
@@ -2286,6 +2296,11 @@ func (s *Service) pollStep(ctx context.Context, ra RunnerActor, seq int64, repla
 	if progWake, err := earliestProgramLimitWake(ctx, s.DB.Q(), ra.RunnerID, now); err == nil && progWake > 0 {
 		if nextWake == 0 || progWake < nextWake {
 			nextWake = progWake
+		}
+	}
+	if gitWake, err := earliestGitActionWake(ctx, s.DB.Q(), ra.RunnerID, now); err == nil && gitWake > 0 {
+		if nextWake == 0 || gitWake < nextWake {
+			nextWake = gitWake
 		}
 	}
 	var earliestInput *int64
@@ -2681,9 +2696,14 @@ func (s *Service) handoffJob(ctx context.Context, ra RunnerActor, seq, now int64
 			chosenRepoID string
 			chosenBranch string
 			issueK       string
+			stackInfo    *stackBase
 		)
 		if !isTalk {
 			issueK = issueKey(p.Key, is.Number)
+			stackInfo, _, _, err = stackBlockerFor(ctx, q, is.ID)
+			if err != nil {
+				return err
+			}
 			repo, chosenRepoID, chosenBranch, err = s.resolveJobRepo(ctx, q, p.ID, is.ID, is.RepoNone, is.RepoID, j.RepoID, j.Branch, issueK)
 			if errors.Is(err, errRepoChoiceNeeded) {
 				if err := s.endJobRowCause(ctx, q, systemActor, j, jobWaiting, "Choose which repository to use for this issue (or set no repository)", waitCauseRepo, false); err != nil {
@@ -2709,6 +2729,14 @@ func (s *Service) handoffJob(ctx context.Context, ra RunnerActor, seq, now int64
 			}
 			if repo != nil {
 				repo.MergeDefault = j.MergeDefault
+				if stackInfo != nil && stackInfo.RepoID == chosenRepoID && j.Reason != jobReasonReview {
+					repo.BaseBranch = stackInfo.Branch
+					j.BaseBranch = stackInfo.Branch
+					j.BasePRNumber = &stackInfo.PRNumber
+					j.BaseHeadSHA = stackInfo.HeadSHA
+				} else if j.BaseBranch != "" && j.BasePRNumber != nil {
+					repo.BaseBranch = j.BaseBranch
+				}
 			}
 		}
 		// Lost answer: same job, same attempt, revoke old key and mint a new one.
@@ -2799,11 +2827,11 @@ func (s *Service) handoffJob(ctx context.Context, ra RunnerActor, seq, now int64
 		brainStats.NewSession = newSession
 		brainStats.Outside = outside
 
-		if err := q.Exec(ctx, `UPDATE agent_jobs SET attempt = ?, program = ?, key_id = ?, repo_id = ?, branch = ?, head_sha = ?, handed_at = ?, handed_seq = ?,
+		if err := q.Exec(ctx, `UPDATE agent_jobs SET attempt = ?, program = ?, key_id = ?, repo_id = ?, branch = ?, head_sha = ?, base_branch = ?, base_pr_number = ?, base_head_sha = ?, handed_at = ?, handed_seq = ?,
 			brain_role_bytes = ?, brain_common_bytes = ?, brain_project_bytes = ?, brain_task_bytes = ?, brain_skills_bytes = ?,
 			brain_new_session = ?, brain_outside = ?, outside_issue = (outside_issue OR ?), wait_cause = '',
 			detail = CASE WHEN detail IN (?, ?, ?, ?, ?, ?, ?) OR wait_cause IN (?, ?, ?, ?, ?) THEN '' ELSE detail END WHERE id = ?`,
-			attempt, setup.Program, keyID, optional(chosenRepoID), chosenBranch, headSHA, now, seq,
+			attempt, setup.Program, keyID, optional(chosenRepoID), chosenBranch, headSHA, j.BaseBranch, j.BasePRNumber, j.BaseHeadSHA, now, seq,
 			brainStats.RoleBytes, brainStats.CommonBytes, brainStats.ProjectBytes, brainStats.TaskBytes, brainStats.SkillsBytes,
 			brainStats.NewSession, brainStats.Outside, outsideIssue,
 			waitBlocker, waitBacklog, waitIssueBusy, waitProjectLimit, waitDayLimit, waitMonthLimit, waitQuietHours,
@@ -4481,6 +4509,11 @@ func (s *Service) endJobRowCause(ctx context.Context, q *store.Q, a Actor, j Age
 			return err
 		}
 	}
+	if oneOf(state, jobDone, jobFailed, jobStopped, jobCanceled) {
+		if err := clearEndedJobWorkPaths(ctx, q, j); err != nil {
+			return err
+		}
+	}
 	s.wakeRunners(q, deref(j.RunnerID))
 	if j.IssueID != nil {
 		if state == jobWaiting {
@@ -4659,13 +4692,12 @@ func isWaitDetailText(detail string) bool {
 
 // jobWaitReasonFor returns why a queued job for issueID must wait, or "" if it may start.
 func jobWaitReasonFor(ctx context.Context, q *store.Q, jobID, issueID, statusID string) (string, error) {
-	var blocked bool
-	if err := q.Get(ctx, &blocked, `SELECT EXISTS (SELECT 1 FROM issue_links l JOIN issues b ON b.id = l.source_id
-		WHERE l.target_id = ? AND l.kind = 'blocks' AND b.resolved_at IS NULL AND b.deleted_at IS NULL)`, issueID); err != nil {
+	_, ready, waitText, err := stackBlockerFor(ctx, q, issueID)
+	if err != nil {
 		return "", err
 	}
-	if blocked {
-		return waitBlocker, nil
+	if !ready {
+		return waitText, nil
 	}
 	if statusID == "" {
 		if err := q.Get(ctx, &statusID, `SELECT status_id FROM issues WHERE id = ?`, issueID); store.NotFound(err) {

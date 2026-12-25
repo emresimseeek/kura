@@ -63,7 +63,13 @@ func (s *Service) readChanges(ctx context.Context, v *gitVisit) (err error) {
 	if err := s.readBuilds(ctx, v); err != nil {
 		return err
 	}
+	if err := s.readPullPaths(ctx, v); err != nil {
+		return err
+	}
 	if err := s.handleAgentPullTransitions(ctx, v); err != nil {
+		return err
+	}
+	if err := s.handleStackTransitions(ctx, v); err != nil {
 		return err
 	}
 	return s.checkAgentPulls(ctx, v)
@@ -164,6 +170,11 @@ func (s *Service) storePull(ctx context.Context, v *gitVisit, p github.Pull) (id
 		}
 		id = now.ID
 		v.touchAll()
+		if p.State == github.Closed || p.State == github.Merged {
+			if err := clearPullWorkPaths(ctx, q, v.repo.ID, now.ID, &p.Number); err != nil {
+				return err
+			}
+		}
 		if err := s.linkChange(ctx, q, v, now); err != nil || p.State != github.Merged || now.Was == github.Merged {
 			return err
 		}

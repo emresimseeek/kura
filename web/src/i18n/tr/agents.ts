@@ -506,6 +506,18 @@ export const agents: Translation<typeof english> = {
     "Üst agent aynı check'lerden sonra merge_pull_request ile merge edebilir.",
   "project.merge.note":
     "Yalnızca Git yetkisi Tam yetki olduğunda çalışır. O zamana kadar pull request'leri sadece bir kişi merge eder.",
+  "project.follow": "Pull request'leri güncel tut",
+  "project.follow.never": "Asla",
+  "project.follow.needed": "Gerektiğinde",
+  "project.follow.always": "Her zaman",
+  "project.follow.neededHint":
+    "Check'ler kırmızı olduğunda veya merge öncesinde default branch'i merge eder.",
+  "project.follow.alwaysHint": "Default branch ilerlediğinde merge eder.",
+  "project.stack": "Stacked pull request'lere izin ver",
+  "project.stackHint":
+    "Bloklanmış bir issue'nun yeşil ve açık blocker pull request'in üstünden başlamasını sağlar (en fazla 3 adım).",
+  "run.defaultBranchRed": "Default branch kırmızı ({checks}); agent uyandırılmadan bekleniyor.",
+  "run.pathOverlap": "Açık işlerde aynı file'lara dokunuluyor: {items}.",
   "project.internet": "Internet",
   "project.internet.off": "Kapalı",
   "project.internet.docs": "Docs",

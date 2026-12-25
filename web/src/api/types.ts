@@ -520,6 +520,10 @@ export interface Project {
   agents_new_issues: number;
   /** Who merges agent pull requests: person (default), auto, or top_agent. Only works when agents_rights is full. */
   agents_merge: "person" | "auto" | "top_agent";
+  /** When open agent pull requests follow the default branch: never, needed, or always. */
+  agents_follow: "never" | "needed" | "always";
+  /** Allows blocked issues to start on top of a green open blocker pull request (up to 3 steps). */
+  agents_stack: boolean;
   /** Max automatic CI and conflict wake attempts per issue. */
   agents_ci_attempts?: number;
   /** Max issues of this project running concurrently (1 to 50, default 5). */
@@ -910,6 +914,17 @@ export interface IssueDetail extends Issue {
   outside: boolean;
   /** Latest review verdict on the issue. */
   review: IssueReview | null;
+  /** Failing check names currently also red on the default branch head. */
+  default_red_checks?: string;
+  /** Other open jobs or pull requests in this project touching the same files. */
+  path_overlaps?: {
+    source_kind: "job" | "pull";
+    issue_key?: string;
+    pr_number?: number;
+    agent_name?: string;
+    paths: string[];
+    count: number;
+  }[];
   /** Error tracking counts when the issue came from an error source. */
   error: IssueError | null;
 }

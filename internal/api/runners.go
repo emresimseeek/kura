@@ -240,6 +240,12 @@ func registerRunners(r *router) {
 	}) (service.RunnerPullRequestOutput, error) {
 		return r.s.RunnerPullRequest(ctx, ra, in.ID, in.Body)
 	})
+	runnerRoute(r, http.MethodPost, "/runner/jobs/{id}/paths", "Report changed file paths for a job", maxJSON, func(ctx context.Context, ra service.RunnerActor, in *struct {
+		IDPath
+		Body service.RunnerPathsInput
+	}) (struct{}, error) {
+		return struct{}{}, r.s.RunnerPaths(ctx, ra, in.ID, in.Body)
+	})
 	runnerRoute(r, http.MethodGet, "/runner/jobs/{id}/open-question", "Check if a job's issue has an open question", 0, func(ctx context.Context, ra service.RunnerActor, in *struct {
 		IDPath
 		Attempt int64 `query:"attempt"`
@@ -254,6 +260,18 @@ func registerRunners(r *router) {
 		Body service.RunnerWorktreeActionResultInput
 	}) (struct{}, error) {
 		return struct{}{}, r.s.RunnerWorktreeActionResult(ctx, ra, in.ID, in.Body)
+	})
+	runnerRoute(r, http.MethodPost, "/runner/git-actions/{id}/git", "Mint a repository git token for a git action", maxJSON, func(ctx context.Context, ra service.RunnerActor, in *struct {
+		IDPath
+		Body service.RunnerGitActionTokenInput
+	}) (service.RunnerGitTokenOutput, error) {
+		return r.s.RunnerGitActionToken(ctx, ra, in.ID, in.Body)
+	})
+	runnerRoute(r, http.MethodPost, "/runner/git-actions/{id}/result", "Report the outcome of a git action", maxJSON, func(ctx context.Context, ra service.RunnerActor, in *struct {
+		IDPath
+		Body service.RunnerGitActionResultInput
+	}) (struct{}, error) {
+		return struct{}{}, r.s.RunnerGitActionResult(ctx, ra, in.ID, in.Body)
 	})
 
 	registerTeam(r)
