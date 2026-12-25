@@ -569,9 +569,6 @@ func (j *runningJob) run() {
 
 	j.updateWorktreeRecord(true)
 	j.touchSessionDir()
-	if j.job.Repo == nil && j.state.Session != "" {
-		program.RemoveTranscript(j.job.Program, j.runner.opts.Dir, program.SessionProjectID(j.job.Project.ID, j.job.Project.Key), filepath.Join(jobDir, "work"), j.state.Session)
-	}
 
 	endReq.Detail = j.redactor.Scrub(singleLine(endReq.Detail, 300))
 	j.stateMu.Lock()
@@ -630,6 +627,12 @@ func (j *runningJob) execute(jobDir string) (EndRequest, bool) {
 		j.runner.ensureDiskRoom()
 
 		j.recordStep(StepStatus, "Preparing repository", j.job.Repo.Name+" ("+j.job.Repo.Branch+")", j.runner.now(), 0)
+		if !j.runner.hasWorktreeRecord(j.worktreeKey()) {
+			// The transcript went with the old worktree, so there is nothing to resume.
+			j.stateMu.Lock()
+			j.state.Session = ""
+			j.stateMu.Unlock()
+		}
 		wtPath, err := j.prepareRepo()
 		if err != nil {
 			if reason, detail := j.stopInfo(); reason != stopNone {

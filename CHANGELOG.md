@@ -14,7 +14,7 @@ All notable changes are listed here. The format follows
 - Untrusted title and CI fences put the random tag on outer lines, keep check names and URLs inside, and warn on mid-job CI inputs.
 - MCP comments, handovers, pages, and versions now show the author's current role (`owner`, `manager`, `member`, `outside`, or `agent`).
 - Brain changes from a job that received a failed CI check log wait for owner approval.
-- Worktree and job cleanup removes Claude Code, Codex, and Antigravity transcripts without touching sign-in files (OpenCode stays shared).
+- Cleaning a worktree also removes Claude Code, Codex, and Antigravity transcripts without touching sign-in files (OpenCode stays shared).
 - When Kura's MCP tools are unreachable, a runner job fails with a clear message and pushes nothing instead of running from the title.
 
 ## [2.1.1] - 2026-12-25

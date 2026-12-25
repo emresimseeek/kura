@@ -1622,6 +1622,25 @@ func (r *Runner) saveWorktreeRecord(rec worktreeRecord) {
 	}
 }
 
+func (r *Runner) hasWorktreeRecord(wtKey string) bool {
+	r.wtMu.Lock()
+	defer r.wtMu.Unlock()
+	_, ok := r.worktrees[wtKey]
+	return ok
+}
+
+// removeTranscripts deletes what the programs saved about a removed worktree. Call it before
+// endClean, so that no new job of the same issue has begun yet.
+func (r *Runner) removeTranscripts(rec worktreeRecord) {
+	wtPath, err := r.repo.WorktreePath(rec.storageKey())
+	if err != nil {
+		return
+	}
+	for _, tr := range rec.Transcripts {
+		program.RemoveTranscript(tr.Program, r.opts.Dir, rec.ProjectID, wtPath, tr.SessionID)
+	}
+}
+
 func (r *Runner) worktreeConflicts(wtKey string) (string, []string) {
 	r.wtMu.Lock()
 	defer r.wtMu.Unlock()
@@ -1894,13 +1913,11 @@ func (r *Runner) cleanupWorktreesTo(ctx context.Context, forceLimit bool, limitB
 			continue
 		}
 		removed, _, reason, err := removeRec(rec)
+		if removed {
+			r.removeTranscripts(rec)
+		}
 		r.endClean(key, done)
 		if removed {
-			if wtPath, pathErr := r.repo.WorktreePath(key); pathErr == nil {
-				for _, tr := range rec.Transcripts {
-					program.RemoveTranscript(tr.Program, r.opts.Dir, rec.ProjectID, wtPath, tr.SessionID)
-				}
-			}
 			if !rec.isReview() {
 				r.builds.removeWorkCopy(ctx, key)
 			}
@@ -1966,13 +1983,11 @@ func (r *Runner) cleanupWorktreesTo(ctx context.Context, forceLimit bool, limitB
 				continue
 			}
 			removed, freed, reason, rmErr := removeRec(rec)
+			if removed {
+				r.removeTranscripts(rec)
+			}
 			r.endClean(key, done)
 			if removed {
-				if wtPath, pathErr := r.repo.WorktreePath(key); pathErr == nil {
-					for _, tr := range rec.Transcripts {
-						program.RemoveTranscript(tr.Program, r.opts.Dir, rec.ProjectID, wtPath, tr.SessionID)
-					}
-				}
 				if !rec.isReview() {
 					r.builds.removeWorkCopy(ctx, key)
 				}
