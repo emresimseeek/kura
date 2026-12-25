@@ -308,7 +308,6 @@ function AgentNotice({
               to="/w/$slug/p/$projectKey/agents"
               params={{ slug, projectKey: project.key }}
               search={{
-                view: "list",
                 agent: job.agent_id ?? undefined,
                 tab: "runs",
                 job: job.id,

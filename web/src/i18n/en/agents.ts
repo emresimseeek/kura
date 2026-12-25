@@ -7,7 +7,7 @@ export const agents = {
   tokensToday: "{tokens} tokens today",
   workingAndTokens: "{count} working, {tokens} tokens today",
 
-  "tab.talk": "Talk",
+  "tab.talk": "Chat",
   "tab.runs": "Runs",
   "tab.brain": "Brain",
   "tab.settings": "Settings",
@@ -43,7 +43,7 @@ export const agents = {
   "composer.placeholder": "Write to {name}…",
   "composer.placeholderWorking": "Write to {name} while it works…",
   "composer.placeholderEnded":
-    "This run has ended. Write in Talk or on the issue to start a new one.",
+    "This run has ended. Write in Chat or on the issue to start a new one.",
   "composer.attach": "Attach file",
   "composer.send": "Send message",
   "composer.stop": "Stop",
@@ -54,10 +54,8 @@ export const agents = {
     "Starts a new session and a new branch (kura/{key}-N) from the newest default branch. The old branch and pull request stay as they are.",
   "composer.uploading": "Uploading…",
 
-  "talk.expand": "Open wide talk",
-  "talk.showCanvas": "Show canvas",
   "talk.loadOlder": "Load older messages",
-  "talk.sharedHint": "Only you can read this talk.",
+  "talk.sharedHint": "Only you can read this chat.",
   "talk.steps": { one: "{count} step", other: "{count} steps" },
   "talk.hideSteps": "Hide steps",
   "talk.showSteps": "Show steps",
@@ -107,6 +105,7 @@ export const agents = {
   "team.zoomReset": "Reset zoom",
   "team.canvasLabel": "Team canvas",
   "team.backToList": "Back to agents",
+  "team.panelWidth": "Agent panel width",
   "team.hasRoot": "Your team in this project already has a top agent.",
   "canvas.addBelow": "Add agent below {role}",
   "addMenu.connectRunner": "Connect a computer first",
@@ -133,7 +132,7 @@ export const agents = {
   "runners.backToAgents": "Back to agents",
   "runners.signInNow": "Run this command on this computer to sign in:",
 
-  "run.titleFallback": "Direct talk",
+  "run.titleFallback": "Direct chat",
   "run.attempt": "Attempt {count}",
   "run.reason": "Reason: {reason}",
   "run.reason.assigned": "assigned",

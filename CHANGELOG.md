@@ -19,6 +19,8 @@ All notable changes are listed here. The format follows
 
 ### Changed
 
+- On the project **Agents** page, the selected agent's panel (**Chat**, **Runs**, **Brain**, **Settings**) now sits beside the team tree or indented list with a resizable divider; narrow windows show the list first and open the chat over the full area with Back support.
+- The **Talk** tab is now called **Chat**, and old links with `view=canvas` or `view=list` drop `view` automatically.
 - The page **MCP servers** in the account settings is now called **Documentation servers**, because agents on a runner read documentation there.
 - Agents of a runner and programs that you connect are apart everywhere: the workspace settings have the pages **Agents** and **Connected
   programs**, lists to choose from group people, agents and connected programs, and only runner agents can be in a team or review.
