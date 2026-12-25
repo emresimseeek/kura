@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"strings"
 	"sync"
 	"testing"
@@ -781,5 +782,189 @@ func TestRunnerOrderBlockersAndReopen(t *testing.T) {
 		if d := must(e.Job(ctx, e.owner, jBulkID))(t).Detail; d != waitBacklog {
 			t.Fatalf("expected wait detail restored after undo, got %q", d)
 		}
+	})
+}
+
+func TestRunnerOneJobPerIssueAcrossAgentsAndRunners(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		f := e.runnerSetup("BoxA", worksForOwner)
+
+		// Second agent on a second runner.
+		bot2 := e.agent(e.owner, "RunnerBot2")
+		cB := must(e.CreateRunnerCode(ctx, e.owner))(t)
+		rB := must(e.PairRunner(ctx, PairRunnerInput{Code: cB.Code, Name: "BoxB"}, "192.0.2.2"))(t)
+		raB := must(e.RunnerActor(ctx, rB.Token, ""))(t)
+		must(e.SetAgentSetup(ctx, e.owner, bot2.UserID, AgentSetupInput{
+			RunnerID: &rB.Runner.ID, Program: "codex", WorksFor: worksForOwner, MaxMinutes: 60, Enabled: true,
+		}))(t)
+
+		// Assign bot1 and mention bot2 on the same issue so both agents have queued jobs.
+		is := e.issue("Shared branch", IssueInput{AssigneeID: &f.bot.UserID})
+		must(e.AddComment(ctx, e.owner, is.ID, "", "Also [@RunnerBot2](/u/"+bot2.UserID+") please look", ""))(t)
+		if got := must(e.IssueJobs(ctx, e.owner, is.ID))(t); len(got) != 2 {
+			t.Fatalf("expected 2 queued jobs on issue, got %+v", got)
+		}
+
+		// Two polls at the same moment from different runners: at most ONE job is handed out.
+		start := make(chan struct{})
+		type pollRes struct {
+			runner string
+			out    RunnerPollOutput
+			err    error
+		}
+		results := make(chan pollRes, 2)
+		var wg sync.WaitGroup
+		f.pollTimeout = 10 * time.Millisecond
+		for _, tc := range []struct {
+			name string
+			ra   RunnerActor
+			inst string
+		}{
+			{"A", f.ra, "inst-A"},
+			{"B", raB, "inst-B"},
+		} {
+			wg.Go(func() {
+				<-start
+				out, err := e.PollRunner(ctx, tc.ra, RunnerPollInput{Instance: tc.inst, Free: 2})
+				results <- pollRes{tc.name, out, err}
+			})
+		}
+		close(start)
+		wg.Wait()
+		close(results)
+
+		var handed []RunnerJob
+		var winnerRA RunnerActor
+		var winnerInst string
+		var loserRA RunnerActor
+		var loserInst string
+		for r := range results {
+			if r.err != nil {
+				t.Fatalf("runner %s poll failed: %v", r.runner, r.err)
+			}
+			if len(r.out.Jobs) > 0 {
+				handed = append(handed, r.out.Jobs...)
+				if r.runner == "A" {
+					winnerRA, winnerInst = f.ra, "inst-A"
+					loserRA, loserInst = raB, "inst-B"
+				} else {
+					winnerRA, winnerInst = raB, "inst-B"
+					loserRA, loserInst = f.ra, "inst-A"
+				}
+			}
+		}
+		if len(handed) != 1 {
+			t.Fatalf("expected exactly 1 handed job across runners, got %d", len(handed))
+		}
+		if handed[0].Repo != nil && handed[0].Repo.MergeDefault {
+			t.Fatal("expected repo.merge_default to be false")
+		}
+
+		// While the winning job is unconfirmed (lost answer), the loser STILL gets nothing and sees waitIssueBusy.
+		if pLoser := must(e.PollRunner(ctx, loserRA, RunnerPollInput{Instance: loserInst, Free: 2}))(t); len(pLoser.Jobs) != 0 {
+			t.Fatalf("loser runner received second job on same issue: %+v", pLoser.Jobs)
+		}
+		jobs := must(e.IssueJobs(ctx, e.owner, is.ID))(t)
+		var otherID string
+		for _, j := range jobs {
+			if j.ID != handed[0].ID {
+				otherID = j.ID
+				if j.Detail != waitIssueBusy {
+					t.Fatalf("expected waiting job detail %q, got %q", waitIssueBusy, j.Detail)
+				}
+			}
+		}
+
+		// Confirm winner, finish it -> loser is allowed and its wait detail clears.
+		must(e.PollRunner(ctx, winnerRA, RunnerPollInput{Instance: winnerInst, Running: []RunnerRunningRef{{Job: handed[0].ID, Attempt: handed[0].Attempt}}, Free: 1}))(t)
+		e.ok(e.RunnerEnd(ctx, winnerRA, handed[0].ID, RunnerEndInput{Attempt: handed[0].Attempt, Outcome: "done"}))
+		if jOther := must(e.Job(ctx, e.owner, otherID))(t); jOther.Detail != "" {
+			t.Fatalf("expected wait detail cleared after first job finished, got %q", jOther.Detail)
+		}
+		pLoser2 := must(e.PollRunner(ctx, loserRA, RunnerPollInput{Instance: loserInst, Free: 2}))(t)
+		if len(pLoser2.Jobs) != 1 || pLoser2.Jobs[0].ID != otherID {
+			t.Fatalf("expected loser job handed out after winner ended, got %+v", pLoser2.Jobs)
+		}
+	})
+}
+
+func TestRunnerCanceledPollAndRepeatedInputsSynctest(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		if e.DB.Dialect != store.SQLite {
+			t.Skip("synctest cannot wrap network database sockets")
+		}
+		synctest.Test(t, func(t *testing.T) {
+			ctx := t.Context()
+			f := e.runnerSetup("Box", worksForOwner)
+			e.clock = time.Now
+			f.pollTimeout = 25 * time.Second
+
+			// Canceling a waiting poll releases its waiter slot immediately.
+			pollCtx, cancel := context.WithCancel(ctx)
+			errCh := make(chan error, 1)
+			go func() {
+				_, err := e.PollRunner(pollCtx, f.ra, RunnerPollInput{Instance: "inst-A", Free: 1})
+				errCh <- err
+			}()
+			synctest.Wait()
+			cancel()
+			synctest.Wait()
+			if err := <-errCh; err != context.Canceled {
+				t.Fatalf("expected context.Canceled, got %v", err)
+			}
+			f.runners.mu.Lock()
+			_, stillWaiting := f.runners.waiters[f.runner.ID]
+			f.runners.mu.Unlock()
+			if stillWaiting {
+				t.Fatal("canceled poll left a waiter registered")
+			}
+
+			// A job handed out in a canceled/dropped answer is handed out again: same attempt, new key, old key revoked.
+			e.issue("Dropped answer", IssueInput{AssigneeID: &f.bot.UserID})
+			p1 := f.poll("inst-A", nil, 1)
+			if len(p1.Jobs) != 1 || p1.Jobs[0].Attempt != 1 {
+				t.Fatalf("poll 1: %+v", p1.Jobs)
+			}
+			k1 := p1.Jobs[0].Key
+			jID := p1.Jobs[0].ID
+			p2 := f.poll("inst-A", nil, 1)
+			if len(p2.Jobs) != 1 || p2.Jobs[0].ID != jID || p2.Jobs[0].Attempt != 1 || p2.Jobs[0].Key == k1 {
+				t.Fatalf("poll 2 should re-hand same attempt with new key: %+v", p2.Jobs)
+			}
+			e.refused(skip(e.KeyActor(ctx, k1, "mcp", "")), "bad_key")
+			must(e.KeyActor(ctx, p2.Jobs[0].Key, "mcp", ""))(t)
+
+			// Inputs repeat on every poll until acknowledged.
+			f.poll("inst-A", []RunnerRunningRef{{Job: jID, Attempt: 1}}, 0)
+			must(e.MessageJob(ctx, e.owner, jID, "Keep sending until ack"))(t)
+			in1 := f.poll("inst-A", []RunnerRunningRef{{Job: jID, Attempt: 1}}, 0)
+			in2 := f.poll("inst-A", []RunnerRunningRef{{Job: jID, Attempt: 1}}, 0)
+			if len(in1.Inputs) != 1 || len(in1.Inputs[0].Items) != 1 || len(in2.Inputs) != 1 || len(in2.Inputs[0].Items) != 1 {
+				t.Fatalf("expected unacked input on every poll: in1=%+v in2=%+v", in1.Inputs, in2.Inputs)
+			}
+			itemID := in1.Inputs[0].Items[0].ID
+			e.ok(e.RunnerInputs(ctx, f.ra, jID, RunnerInputsAck{Delivered: []string{itemID}}))
+
+			// Ending a job wakes a waiting poll of the same runner immediately.
+			done := make(chan RunnerPollOutput, 1)
+			go func() {
+				res, err := e.PollRunner(ctx, f.ra, RunnerPollInput{Instance: "inst-A", Running: []RunnerRunningRef{{Job: jID, Attempt: 1}}, Free: 1})
+				if err != nil {
+					t.Errorf("waiting poll error: %v", err)
+				}
+				done <- res
+			}()
+			synctest.Wait()
+			e.ok(e.RunnerEnd(ctx, f.ra, jID, RunnerEndInput{Attempt: 1, Outcome: "done"}))
+			select {
+			case res := <-done:
+				if len(res.Stop) != 1 || res.Stop[0].Job != jID {
+					t.Fatalf("expected waiting poll woken with stop on end, got %+v", res)
+				}
+			case <-time.After(time.Second):
+				t.Fatal("ending job did not wake waiting poll")
+			}
+		})
 	})
 }

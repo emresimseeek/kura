@@ -75,6 +75,7 @@ CREATE TABLE agent_jobs (
   ended_at BIGINT
 );
 CREATE UNIQUE INDEX agent_jobs_one_open ON agent_jobs (agent_id, issue_id) WHERE state IN ('queued', 'running', 'waiting');
+CREATE UNIQUE INDEX agent_jobs_one_handed ON agent_jobs (issue_id) WHERE state = 'running' OR (state = 'queued' AND handed_at IS NOT NULL);
 CREATE INDEX agent_jobs_runner ON agent_jobs (runner_id, state, id);
 CREATE INDEX agent_jobs_issue ON agent_jobs (issue_id, id);
 CREATE INDEX agent_jobs_state ON agent_jobs (state, not_before);
