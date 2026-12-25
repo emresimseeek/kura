@@ -508,6 +508,9 @@ export const agents = {
   "project.build": "Build and test",
   "project.buildHint":
     "Allows runners to build and test in this project. Use the build address list above to restrict which hosts builds may reach.",
+  "project.browser": "Headless browser",
+  "project.browserHint":
+    "Lets agents start the app in the build container, inspect rendered screens, and attach screenshots to the issue.",
   "project.buildNoWorker": "No runner in this project has a connected build worker.",
   "project.buildMinutes": "Build time limit (minutes)",
   "project.buildSetup": "Setup command",

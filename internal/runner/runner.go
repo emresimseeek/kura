@@ -381,6 +381,7 @@ func (r *Runner) Run(ctx context.Context) error {
 			UnpushedWorktrees: r.unpushedWorktreesSnapshot(),
 			MemoryBytes:       memoryBytes(),
 			BuildReady:        buildReady,
+			BrowserReady:      r.builds.isBrowserReady(),
 		}
 		resp, err := r.client.Poll(callCtx, req)
 		callCancel()

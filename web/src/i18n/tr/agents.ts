@@ -517,6 +517,9 @@ export const agents: Translation<typeof english> = {
   "project.build": "Build ve test",
   "project.buildHint":
     "Runner'ların bu projede build ve test çalıştırmasına izin verir. Build'lerin erişebileceği host'ları yukarıdaki build adres listesinden sınırla.",
+  "project.browser": "Headless browser",
+  "project.browserHint":
+    "Agent'ların build container içinde app başlatmasına, ekranları görmesine ve screenshot'ları issue'ya eklemesine izin verir.",
   "project.buildNoWorker": "Bu projedeki hiçbir runner'da bağlı build worker yok.",
   "project.buildMinutes": "Build süre limiti (dakika)",
   "project.buildSetup": "Setup komutu",

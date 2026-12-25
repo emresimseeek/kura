@@ -16,7 +16,9 @@ RUN mkdir -p /out/work/projects /out/work/tmp /out/run/kura-build /out/run/kura-
     && chmod 0700 /out/work /out/work/projects /out/work/tmp /out/run/kura-build /out/run/kura-proxy
 
 # Debian 13.7 (released 2026-11-05), matching runner/Dockerfile.
-# Ships git, a C toolchain, python3, curl, and pinned mise (v2026.12.6, released 2026-12-09).
+# Ships git, a C toolchain, python3, curl, pinned mise (v2026.12.6, released 2026-12-09),
+# and Debian's chromium-headless-shell (156.0.8078.159-1~deb13u1, security update) with
+# fonts-liberation (1:2.1.5-3) for rendering UI screenshots without Node.
 # Go and Node are not baked in; build_setup installs needed toolchains into /work via mise.
 FROM debian:13.7-slim@sha256:a72b4433de1cf7d6bae0c4cee74d0547f58601a643b3375f070c51600d63b6b2
 ARG TARGETARCH
@@ -24,12 +26,17 @@ ARG TARGETARCH
 ARG MISE_VERSION=v2026.12.6
 ARG MISE_SHA256_AMD64=073b574ef96a105ce36b0a7cfd714f5f2030b4da6639a5189e08cf95d32377a8
 ARG MISE_SHA256_ARM64=b9feb492d97f0005cb26c6f3be4a7f217cd14937be6d3eae1214254e1cf2a8b6
+# Debian trixie-security update (newer than 14 days for browser security fixes).
+ARG CHROMIUM_VERSION=156.0.8078.159-1~deb13u1
+ARG FONTS_LIBERATION_VERSION=1:2.1.5-3
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
         build-essential \
         ca-certificates \
+        chromium-headless-shell=${CHROMIUM_VERSION} \
         curl \
+        fonts-liberation=${FONTS_LIBERATION_VERSION} \
         git \
         pkg-config \
         python3 \

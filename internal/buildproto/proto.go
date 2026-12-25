@@ -50,6 +50,15 @@ const (
 	MaxBuildCopyHours       = 24 * 365
 	DefaultMinFreeGB        = 5
 	MaxMinFreeGB            = 500
+	DefaultMaxBrowsers      = 2
+	MaxBrowsersLimit        = 8
+	MaxConcurrentApps       = 8
+	MaxConcurrentBrowsers   = 8
+	DefaultAppTimeoutSec    = 60
+	MaxAppTimeoutSec        = 300
+	AppIdleTimeout          = 30 * time.Minute
+	BrowserIdleTimeout      = 5 * time.Minute
+	MaxBrowserRPCBytes      = 1 << 20
 )
 
 // StartWait is how long a build may wait on the worker, for running builds and the
@@ -279,11 +288,19 @@ func SetupHash(setupCmd string, lockFiles map[string]string) string {
 
 // WriteFrame writes a length-prefixed JSON frame with a hard cap.
 func WriteFrame(w io.Writer, v any) error {
+	return WriteFrameLimit(w, v, MaxFrameBytes)
+}
+
+// WriteFrameLimit writes a length-prefixed JSON frame capped at maxBytes.
+func WriteFrameLimit(w io.Writer, v any, maxBytes int) error {
 	raw, err := json.Marshal(v)
 	if err != nil {
 		return err
 	}
-	if len(raw) > MaxFrameBytes {
+	if maxBytes <= 0 {
+		maxBytes = MaxFrameBytes
+	}
+	if len(raw) > maxBytes {
 		return ErrFrameTooLarge
 	}
 	var hdr [4]byte
@@ -297,12 +314,20 @@ func WriteFrame(w io.Writer, v any) error {
 
 // ReadFrame reads a length-prefixed JSON frame, rejecting oversized payloads.
 func ReadFrame(r io.Reader, out any) error {
+	return ReadFrameLimit(r, out, MaxFrameBytes)
+}
+
+// ReadFrameLimit reads a length-prefixed JSON frame capped at maxBytes.
+func ReadFrameLimit(r io.Reader, out any, maxBytes int) error {
+	if maxBytes <= 0 {
+		maxBytes = MaxFrameBytes
+	}
 	var hdr [4]byte
 	if _, err := io.ReadFull(r, hdr[:]); err != nil {
 		return err
 	}
 	n := binary.BigEndian.Uint32(hdr[:])
-	if n == 0 || n > MaxFrameBytes {
+	if n == 0 || int(n) > maxBytes {
 		return ErrFrameTooLarge
 	}
 	buf := make([]byte, n)
@@ -339,6 +364,7 @@ type WorkerMsg struct {
 	DiskFree         int64          `json:"disk_free,omitempty"`
 	DiskTotal        int64          `json:"disk_total,omitempty"`
 	Active           int            `json:"active,omitempty"`
+	BrowserReady     bool           `json:"browser_ready,omitempty"`
 	BuildDiskLimitGB int            `json:"build_disk_limit_gb,omitempty"`
 	BuildCopyHours   int            `json:"build_copy_hours,omitempty"`
 	MinFreeGB        int            `json:"min_free_gb,omitempty"`
@@ -375,6 +401,40 @@ type WorkerMsg struct {
 	SetupOK    bool   `json:"setup_ok,omitempty"`
 	NeedFull   bool   `json:"need_full,omitempty"`
 	Error      string `json:"error,omitempty"`
+	// App and browser fields.
+	Port           int           `json:"port,omitempty"`
+	URL            string        `json:"url,omitempty"`
+	Title          string        `json:"title,omitempty"`
+	Width          int           `json:"width,omitempty"`
+	Height         int           `json:"height,omitempty"`
+	Theme          string        `json:"theme,omitempty"`
+	Steps          []BrowserStep `json:"steps,omitempty"`
+	FullPage       bool          `json:"full_page,omitempty"`
+	Selector       string        `json:"selector,omitempty"`
+	Format         string        `json:"format,omitempty"`
+	ReadMode       string        `json:"read_mode,omitempty"`
+	Text           string        `json:"text,omitempty"`
+	ConsoleErrors  int           `json:"console_errors,omitempty"`
+	CompletedSteps int           `json:"completed_steps,omitempty"`
+	ImageMIME      string        `json:"image_mime,omitempty"`
+	ImageWidth     int           `json:"image_width,omitempty"`
+	ImageHeight    int           `json:"image_height,omitempty"`
+	ProxyAddr      string        `json:"proxy_addr,omitempty"`
+	ProxyUser      string        `json:"proxy_user,omitempty"`
+	ProxyPass      string        `json:"proxy_pass,omitempty"`
+}
+
+// BrowserStep describes one step sent to browser_act.
+type BrowserStep struct {
+	Action    string `json:"action"`
+	Selector  string `json:"selector,omitempty"`
+	Text      string `json:"text,omitempty"`
+	Key       string `json:"key,omitempty"`
+	Value     string `json:"value,omitempty"`
+	Clear     bool   `json:"clear,omitempty"`
+	X         int    `json:"x,omitempty"`
+	Y         int    `json:"y,omitempty"`
+	TimeoutMS int    `json:"timeout_ms,omitempty"`
 }
 
 // FileManifest records pre-run (path, oid) pairs for diffing on the worker.
@@ -386,57 +446,94 @@ type FileManifest struct {
 
 // Worker message types.
 const (
-	MsgHealth     = "health"
-	MsgRun        = "run"
-	MsgFileStart  = "file_start"
-	MsgFileData   = "file_data"
-	MsgFileEnd    = "file_end"
-	MsgRunStart   = "run_start"
-	MsgCancel     = "cancel"
-	MsgRemove     = "remove"
-	MsgList       = "list"
-	MsgClean      = "clean"
-	MsgOutput     = "output"
-	MsgSyncStart  = "sync_start"
-	MsgSyncDelete = "sync_delete"
-	MsgDone       = "done"
-	MsgError      = "error"
-	MsgNeedFull   = "need_full"
+	MsgHealth       = "health"
+	MsgRun          = "run"
+	MsgFileStart    = "file_start"
+	MsgFileData     = "file_data"
+	MsgFileEnd      = "file_end"
+	MsgRunStart     = "run_start"
+	MsgCancel       = "cancel"
+	MsgRemove       = "remove"
+	MsgList         = "list"
+	MsgClean        = "clean"
+	MsgOutput       = "output"
+	MsgSyncStart    = "sync_start"
+	MsgSyncDelete   = "sync_delete"
+	MsgDone         = "done"
+	MsgError        = "error"
+	MsgNeedFull     = "need_full"
+	MsgAppStart     = "app_start"
+	MsgAppReady     = "app_ready"
+	MsgAppStop      = "app_stop"
+	MsgBrowserOpen  = "browser_open"
+	MsgBrowserAct   = "browser_act"
+	MsgBrowserLook  = "browser_look"
+	MsgBrowserRead  = "browser_read"
+	MsgBrowserClose = "browser_close"
 )
 
 // JobRPCRequest is sent from kura build-mcp to the runner's per-job socket.
 type JobRPCRequest struct {
-	Token          string `json:"token"`
-	Method         string `json:"method"` // "run_build", "build_wait", "build_output", "build_queue"
-	Command        string `json:"command,omitempty"`
-	TimeoutMinutes int    `json:"timeout_minutes,omitempty"`
-	WaitSeconds    int    `json:"wait_seconds,omitempty"`
-	BuildID        string `json:"build_id,omitempty"`
-	From           int    `json:"from,omitempty"`
-	Lines          int    `json:"lines,omitempty"`
+	Token          string        `json:"token"`
+	Method         string        `json:"method"`
+	Command        string        `json:"command,omitempty"`
+	TimeoutMinutes int           `json:"timeout_minutes,omitempty"`
+	TimeoutSeconds int           `json:"timeout_seconds,omitempty"`
+	WaitSeconds    int           `json:"wait_seconds,omitempty"`
+	BuildID        string        `json:"build_id,omitempty"`
+	From           int           `json:"from,omitempty"`
+	Lines          int           `json:"lines,omitempty"`
+	Port           int           `json:"port,omitempty"`
+	URL            string        `json:"url,omitempty"`
+	Width          int           `json:"width,omitempty"`
+	Height         int           `json:"height,omitempty"`
+	Theme          string        `json:"theme,omitempty"`
+	Steps          []BrowserStep `json:"steps,omitempty"`
+	FullPage       bool          `json:"full_page,omitempty"`
+	Selector       string        `json:"selector,omitempty"`
+	Format         string        `json:"format,omitempty"`
+	ReadMode       string        `json:"read_mode,omitempty"`
+	Shots          []string      `json:"shots,omitempty"`
+	Text           string        `json:"text,omitempty"`
 }
 
 // JobRPCResponse is returned from the runner's per-job socket to kura build-mcp.
 type JobRPCResponse struct {
-	OK           bool         `json:"ok"`
-	Error        string       `json:"error,omitempty"`
-	BuildID      string       `json:"build_id,omitempty"`
-	State        string       `json:"state,omitempty"`
-	StillRunning bool         `json:"still_running,omitempty"`
-	Position     int          `json:"position,omitempty"`
-	ExitCode     *int         `json:"exit_code,omitempty"`
-	DurationMS   int64        `json:"duration_ms,omitempty"`
-	TimedOut     bool         `json:"timed_out,omitempty"`
-	OutputTail   string       `json:"output_tail,omitempty"`
-	TotalLines   int          `json:"total_lines,omitempty"`
-	From         int          `json:"from,omitempty"`
-	NextFrom     int          `json:"next_from,omitempty"`
-	Lines        []string     `json:"lines,omitempty"`
-	Truncated    bool         `json:"truncated,omitempty"`
-	Message      string       `json:"message,omitempty"`
-	KeptFiles    []string     `json:"kept_files,omitempty"`
-	Queue        []QueueEntry `json:"queue,omitempty"`
-	BuildPlaces  int          `json:"build_places,omitempty"`
+	OK             bool         `json:"ok"`
+	Error          string       `json:"error,omitempty"`
+	BuildID        string       `json:"build_id,omitempty"`
+	State          string       `json:"state,omitempty"`
+	StillRunning   bool         `json:"still_running,omitempty"`
+	Position       int          `json:"position,omitempty"`
+	ExitCode       *int         `json:"exit_code,omitempty"`
+	DurationMS     int64        `json:"duration_ms,omitempty"`
+	TimedOut       bool         `json:"timed_out,omitempty"`
+	OutputTail     string       `json:"output_tail,omitempty"`
+	TotalLines     int          `json:"total_lines,omitempty"`
+	From           int          `json:"from,omitempty"`
+	NextFrom       int          `json:"next_from,omitempty"`
+	Lines          []string     `json:"lines,omitempty"`
+	Truncated      bool         `json:"truncated,omitempty"`
+	Message        string       `json:"message,omitempty"`
+	KeptFiles      []string     `json:"kept_files,omitempty"`
+	Queue          []QueueEntry `json:"queue,omitempty"`
+	BuildPlaces    int          `json:"build_places,omitempty"`
+	Port           int          `json:"port,omitempty"`
+	URL            string       `json:"url,omitempty"`
+	Title          string       `json:"title,omitempty"`
+	ConsoleErrors  int          `json:"console_errors,omitempty"`
+	CompletedSteps int          `json:"completed_steps,omitempty"`
+	Text           string       `json:"text,omitempty"`
+	ShotID         string       `json:"shot_id,omitempty"`
+	ImageData      []byte       `json:"image_data,omitempty"`
+	ImageMIME      string       `json:"image_mime,omitempty"`
+	ImageWidth     int          `json:"image_width,omitempty"`
+	ImageHeight    int          `json:"image_height,omitempty"`
+	ImageBytes     int          `json:"image_bytes,omitempty"`
+	CommentID      string       `json:"comment_id,omitempty"`
+	FileID         string       `json:"file_id,omitempty"`
+	FileURL        string       `json:"file_url,omitempty"`
+	Markdown       string       `json:"markdown,omitempty"`
 }
 
 // QueueEntry describes one build in the runner queue.

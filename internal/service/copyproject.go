@@ -44,7 +44,7 @@ func (s *Service) settingsOf(ctx context.Context, q *store.Q, a Actor, from stri
 	}
 	p.SprintsEnabled, p.AgentApproval, p.ReleaseAuto = src.SprintsEnabled, src.AgentApproval, src.ReleaseAuto
 	p.AgentQuietMinutes, p.AgentTakeBack, p.AgentText = src.AgentQuietMinutes, src.AgentTakeBack, src.AgentText
-	p.AgentsRun, p.AgentsRights, p.AgentsBuild, p.AgentsCoauthor, p.AgentsInternet, p.AgentsFound, p.AgentsNewIssues, p.AgentsMerge, p.AgentsCIAttempts = src.AgentsRun, src.AgentsRights, src.AgentsBuild, src.AgentsCoauthor, src.AgentsInternet, src.AgentsFound, src.AgentsNewIssues, src.AgentsMerge, src.AgentsCIAttempts
+	p.AgentsRun, p.AgentsRights, p.AgentsBuild, p.AgentsBrowser, p.AgentsCoauthor, p.AgentsInternet, p.AgentsFound, p.AgentsNewIssues, p.AgentsMerge, p.AgentsCIAttempts = src.AgentsRun, src.AgentsRights, src.AgentsBuild, src.AgentsBrowser, src.AgentsCoauthor, src.AgentsInternet, src.AgentsFound, src.AgentsNewIssues, src.AgentsMerge, src.AgentsCIAttempts
 	p.BuildMinutes, p.BuildSetup = src.BuildMinutes, src.BuildSetup
 	p.BuildNetList, p.BuildNetHostsRaw = src.BuildNetList, src.BuildNetHostsRaw
 	p.AgentsMonthTokens, p.AgentsReviewRounds = src.AgentsMonthTokens, src.AgentsReviewRounds

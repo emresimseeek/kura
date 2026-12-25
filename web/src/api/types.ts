@@ -502,6 +502,8 @@ export interface Project {
   agents_rights: "local" | "pull_request" | "full";
   /** Allows runners to build and test in this project. */
   agents_build: boolean;
+  /** Allows agents to inspect rendered screens in the builder container's headless browser. */
+  agents_browser: boolean;
   /** Adds a Co-authored-by trailer with the job program to agent commits. */
   agents_coauthor: boolean;
   /** Time limit per build run in minutes (1 to 60, default 10). */
@@ -2696,6 +2698,7 @@ export interface Runner {
   max_jobs: number;
   build_places: number;
   build_ready: boolean;
+  browser_ready: boolean;
   paused_at: number | null;
   quiet_hours: QuietHours;
   in_quiet_hours: boolean;

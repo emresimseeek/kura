@@ -281,6 +281,16 @@ func (w *Worker) protectedCopiesLocked(extraProtect buildproto.BuildCopyRef) map
 			out[copyKey(ar.projectID, ar.workKey)] = true
 		}
 	}
+	for _, ar := range w.apps {
+		if ar.projectID != "" && ar.workKey != "" {
+			out[copyKey(ar.projectID, ar.workKey)] = true
+		}
+	}
+	for _, br := range w.browsers {
+		if br.projectID != "" && br.workKey != "" {
+			out[copyKey(br.projectID, br.workKey)] = true
+		}
+	}
 	for _, ref := range w.starting {
 		if ref.ProjectID != "" && ref.WorkKey != "" {
 			out[copyKey(ref.ProjectID, ref.WorkKey)] = true
@@ -295,6 +305,16 @@ func (w *Worker) protectedCopiesLocked(extraProtect buildproto.BuildCopyRef) map
 func (w *Worker) isProjectBusyLocked(projectID string, extraProtect buildproto.BuildCopyRef) bool {
 	for _, ar := range w.active {
 		if ar.projectID == projectID {
+			return true
+		}
+	}
+	for _, ar := range w.apps {
+		if ar.projectID == projectID {
+			return true
+		}
+	}
+	for _, br := range w.browsers {
+		if br.projectID == projectID {
 			return true
 		}
 	}

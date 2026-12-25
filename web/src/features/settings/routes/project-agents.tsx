@@ -196,6 +196,13 @@ function RunnerProjectSettings({ project, locked }: { project: ProjectDetail; lo
               </div>
               {project.agents_build && (
                 <>
+                  <SwitchRow
+                    label={t("agents.project.browser")}
+                    description={t("agents.project.browserHint")}
+                    checked={project.agents_browser}
+                    disabled={locked || update.isPending}
+                    onChange={(agents_browser) => update.mutate({ agents_browser })}
+                  />
                   <BuildSettingsForm project={project} locked={locked} />
                   <div className="border-t pt-4">
                     <DummyEnvSection projectId={project.id} locked={locked} />

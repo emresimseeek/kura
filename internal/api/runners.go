@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"reflect"
+	"strconv"
 
 	"github.com/danielgtaylor/huma/v2"
 
@@ -68,7 +69,10 @@ type runnerInputBody struct {
 	Disk        *runnerDiskPatchBody `json:"disk,omitempty"`
 }
 
-const maxRunnerStepsBytes = 256 << 10
+const (
+	maxRunnerStepsBytes      = 256 << 10
+	maxRunnerScreenshotBytes = (2 << 20) + (64 << 10)
+)
 
 func runnerRoute[In, Out any](r *router, method, path, summary string, maxBody int64, fn func(ctx context.Context, ra service.RunnerActor, in *In) (Out, error)) {
 	op := operation(method, path, summary)
@@ -254,6 +258,31 @@ func registerRunners(r *router) {
 		Body service.RunnerWorktreeActionResultInput
 	}) (struct{}, error) {
 		return struct{}{}, r.s.RunnerWorktreeActionResult(ctx, ra, in.ID, in.Body)
+	})
+	raw(r, http.MethodPost, "/runner/jobs/{id}/screenshot", "Upload a screenshot comment for a running job's own issue", func(w http.ResponseWriter, req *http.Request, _ service.Actor) error {
+		if err := req.ParseMultipartForm(maxRunnerScreenshotBytes); err != nil {
+			return &service.Error{Status: http.StatusUnprocessableEntity, Code: "invalid", Message: "Invalid multipart screenshot upload"}
+		}
+		defer func() { _ = req.MultipartForm.RemoveAll() }()
+		attempt, err := strconv.ParseInt(req.FormValue("attempt"), 10, 64)
+		if err != nil || attempt < 1 {
+			return &service.Error{Status: http.StatusUnprocessableEntity, Code: "invalid", Message: "attempt must be a positive integer"}
+		}
+		file, hdr, err := req.FormFile("image")
+		if err != nil {
+			return &service.Error{Status: http.StatusUnprocessableEntity, Code: "invalid", Message: "image file field is required"}
+		}
+		defer file.Close()
+		name := req.FormValue("name")
+		if name == "" {
+			name = hdr.Filename
+		}
+		out, err := r.s.RunnerScreenshot(req.Context(), RunnerOf(req.Context()), req.PathValue("id"), attempt, name, req.FormValue("text"), exchangeOf(req.Context()).ip, file)
+		if err != nil {
+			return err
+		}
+		w.Header().Set("Content-Type", "application/json")
+		return json.NewEncoder(w).Encode(out)
 	})
 
 	registerTeam(r)

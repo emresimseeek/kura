@@ -118,6 +118,7 @@ type PollRequest struct {
 	UnpushedWorktrees []UnpushedWorktree        `json:"unpushed_worktrees"`
 	MemoryBytes       int64                     `json:"memory_bytes,omitempty"`
 	BuildReady        bool                      `json:"build_ready"`
+	BrowserReady      bool                      `json:"browser_ready"`
 }
 
 // DiskSettings holds optional disk limits and an optional one-shot cleanup
@@ -201,6 +202,7 @@ type JobProject struct {
 	Key           string            `json:"key"`
 	Rights        string            `json:"rights"`
 	Build         bool              `json:"build"`
+	Browser       bool              `json:"browser,omitempty"`
 	Coauthor      bool              `json:"coauthor,omitempty"`
 	BuildMinutes  int               `json:"build_minutes,omitempty"`
 	BuildSetup    string            `json:"build_setup,omitempty"`
@@ -304,4 +306,12 @@ type PullRequestRequest struct {
 type PullRequestResponse struct {
 	Number int    `json:"number"`
 	URL    string `json:"url"`
+}
+
+// ScreenshotResponse is returned by POST /api/v1/runner/jobs/{id}/screenshot.
+type ScreenshotResponse struct {
+	CommentID string `json:"comment_id"`
+	FileID    string `json:"file_id"`
+	FileURL   string `json:"file_url"`
+	Markdown  string `json:"markdown"`
 }

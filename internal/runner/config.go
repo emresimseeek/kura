@@ -52,6 +52,34 @@ type Config struct {
 	BuildSocket      string `json:"build_socket,omitempty"`
 	BuildProxySocket string `json:"build_proxy_socket,omitempty"`
 	BuildProxyAddr   string `json:"build_proxy_addr,omitempty"`
+	Browsers         *int   `json:"browsers,omitempty"`
+}
+
+// maxBrowsers resolves KURA_BROWSERS (env), then runner.json browsers, then DefaultMaxBrowsers.
+// 0 switches browser tools off.
+func (c Config) maxBrowsers() int {
+	if raw := strings.TrimSpace(os.Getenv("KURA_BROWSERS")); raw != "" {
+		var n int
+		if _, err := fmt.Sscanf(raw, "%d", &n); err == nil {
+			if n <= 0 {
+				return 0
+			}
+			if n > buildproto.MaxBrowsersLimit {
+				return buildproto.MaxBrowsersLimit
+			}
+			return n
+		}
+	}
+	if c.Browsers != nil {
+		if *c.Browsers <= 0 {
+			return 0
+		}
+		if *c.Browsers > buildproto.MaxBrowsersLimit {
+			return buildproto.MaxBrowsersLimit
+		}
+		return *c.Browsers
+	}
+	return buildproto.DefaultMaxBrowsers
 }
 
 func (c Config) diskLimitGB() int {

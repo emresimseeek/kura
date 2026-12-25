@@ -213,6 +213,7 @@ type Runner struct {
 	MaxJobs           int64                    `db:"max_jobs" json:"max_jobs"`
 	BuildPlaces       int64                    `db:"build_places" json:"build_places"`
 	BuildReady        bool                     `db:"build_ready" json:"build_ready"`
+	BrowserReady      bool                     `db:"browser_ready" json:"browser_ready"`
 	PausedAt          *int64                   `db:"paused_at" json:"paused_at"`
 	QuietHoursRaw     string                   `db:"quiet_hours" json:"-"`
 	QuietHours        QuietHours               `db:"-" json:"quiet_hours"`
@@ -502,6 +503,7 @@ type RunnerPollInput struct {
 	UnpushedWorktrees []UnpushedWorktree       `json:"unpushed_worktrees,omitempty"`
 	MemoryBytes       int64                    `json:"memory_bytes,omitempty"`
 	BuildReady        bool                     `json:"build_ready"`
+	BrowserReady      bool                     `json:"browser_ready"`
 }
 
 type RunnerJobIssue struct {
@@ -517,6 +519,7 @@ type RunnerJobProject struct {
 	Key           string            `json:"key"`
 	Rights        string            `json:"rights"`
 	Build         bool              `json:"build"`
+	Browser       bool              `json:"browser,omitempty"`
 	Coauthor      bool              `json:"coauthor,omitempty"`
 	BuildMinutes  int64             `json:"build_minutes,omitempty"`
 	BuildSetup    string            `json:"build_setup,omitempty"`
@@ -683,7 +686,7 @@ func (s *Service) Runners(ctx context.Context, a Actor) ([]Runner, error) {
 	out := []Runner{}
 	now := s.clock().UnixMilli()
 	q := s.DB.Q()
-	err := q.Select(ctx, &out, `SELECT r.id, r.user_id, r.name, r.version, r.restart_due, r.restart_version, r.platform, r.programs, r.max_jobs, r.build_places, r.build_ready, r.paused_at,
+	err := q.Select(ctx, &out, `SELECT r.id, r.user_id, r.name, r.version, r.restart_due, r.restart_version, r.platform, r.programs, r.max_jobs, r.build_places, r.build_ready, r.browser_ready, r.paused_at,
 		r.quiet_hours, r.disk_used_bytes, r.disk_runner_bytes, r.disk_build_bytes, r.disk_free_bytes, r.disk_total_bytes, r.disk_low,
 		r.disk_limit_gb, r.worktree_days, r.build_disk_limit_gb, r.build_copy_hours, r.min_free_gb, r.clean_request_id, r.clean_requested_at, r.clean_sent_seq,
 		r.unpushed_worktrees, r.memory_bytes, r.missing_notified_at, r.created_at, r.last_seen_at,
@@ -704,7 +707,7 @@ func (s *Service) Runners(ctx context.Context, a Actor) ([]Runner, error) {
 
 func (s *Service) loadRunner(ctx context.Context, q *store.Q, id string) (Runner, error) {
 	var r Runner
-	err := q.Get(ctx, &r, `SELECT r.id, r.user_id, r.name, r.version, r.restart_due, r.restart_version, r.platform, r.programs, r.max_jobs, r.build_places, r.build_ready, r.paused_at,
+	err := q.Get(ctx, &r, `SELECT r.id, r.user_id, r.name, r.version, r.restart_due, r.restart_version, r.platform, r.programs, r.max_jobs, r.build_places, r.build_ready, r.browser_ready, r.paused_at,
 		r.quiet_hours, r.disk_used_bytes, r.disk_runner_bytes, r.disk_build_bytes, r.disk_free_bytes, r.disk_total_bytes, r.disk_low,
 		r.disk_limit_gb, r.worktree_days, r.build_disk_limit_gb, r.build_copy_hours, r.min_free_gb, r.clean_request_id, r.clean_requested_at, r.clean_sent_seq,
 		r.unpushed_worktrees, r.memory_bytes, r.missing_notified_at, r.created_at, r.last_seen_at,
@@ -2076,8 +2079,8 @@ func (s *Service) beginPollFull(ctx context.Context, ra RunnerActor, in RunnerPo
 		if hasUnpushed {
 			nextUnpushed = unpushedRaw
 		}
-		if err := q.Exec(ctx, `UPDATE runners SET instance = ?, old_instances = ?, poll_seq = ?, version = ?, restart_due = ?, restart_version = ?, platform = ?, programs = ?, disk_used_bytes = ?, disk_runner_bytes = ?, disk_build_bytes = ?, disk_free_bytes = ?, disk_total_bytes = ?, disk_low = ?, unpushed_worktrees = ?, memory_bytes = ?, missing_notified_at = NULL, build_ready = ?, last_seen_at = ? WHERE id = ?`,
-			in.Instance, toJSON(olds), seq, in.Version, in.RestartDue, in.RestartVersion, in.Platform, nextPrograms, in.DiskUsedBytes, in.DiskRunnerBytes, in.DiskBuildBytes, in.DiskFreeBytes, in.DiskTotalBytes, in.DiskLow, nextUnpushed, in.MemoryBytes, in.BuildReady, now, ra.RunnerID); err != nil {
+		if err := q.Exec(ctx, `UPDATE runners SET instance = ?, old_instances = ?, poll_seq = ?, version = ?, restart_due = ?, restart_version = ?, platform = ?, programs = ?, disk_used_bytes = ?, disk_runner_bytes = ?, disk_build_bytes = ?, disk_free_bytes = ?, disk_total_bytes = ?, disk_low = ?, unpushed_worktrees = ?, memory_bytes = ?, missing_notified_at = NULL, build_ready = ?, browser_ready = ?, last_seen_at = ? WHERE id = ?`,
+			in.Instance, toJSON(olds), seq, in.Version, in.RestartDue, in.RestartVersion, in.Platform, nextPrograms, in.DiskUsedBytes, in.DiskRunnerBytes, in.DiskBuildBytes, in.DiskFreeBytes, in.DiskTotalBytes, in.DiskLow, nextUnpushed, in.MemoryBytes, in.BuildReady, in.BrowserReady, now, ra.RunnerID); err != nil {
 			return err
 		}
 		return s.syncRunnerPollHealth(ctx, q, runner, in, now)
@@ -2858,7 +2861,7 @@ func (s *Service) handoffJob(ctx context.Context, ra RunnerActor, seq, now int64
 			Key:          keyToken,
 			MCPURL:       s.Cfg.BaseURL + "/mcp",
 			Issue:        RunnerJobIssue{ID: is.ID, Key: issueK, FormerKeys: formerKeys, Title: is.Title, URL: s.Cfg.BaseURL + "/i/" + is.ID},
-			Project:      RunnerJobProject{ID: p.ID, Key: p.Key, Rights: projectRights, Build: p.AgentsBuild, Coauthor: p.AgentsCoauthor, BuildMinutes: p.BuildMinutes, BuildSetup: buildSetup, BuildEnv: buildEnv, BuildNetList: buildNetList, BuildNetHosts: buildNetHosts, Internet: p.AgentsInternet, LeakAllow: leakAllows},
+			Project:      RunnerJobProject{ID: p.ID, Key: p.Key, Rights: projectRights, Build: p.AgentsBuild, Browser: p.AgentsBuild && p.AgentsBrowser && j.Reason != jobReasonReview, Coauthor: p.AgentsCoauthor, BuildMinutes: p.BuildMinutes, BuildSetup: buildSetup, BuildEnv: buildEnv, BuildNetList: buildNetList, BuildNetHosts: buildNetHosts, Internet: p.AgentsInternet, LeakAllow: leakAllows},
 			Agent:        RunnerJobAgent{ID: *j.AgentID, Name: agName, GitName: setup.GitName, GitEmail: gitEmail},
 			Program:      setup.Program,
 			Model:        setup.Model,

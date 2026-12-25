@@ -68,6 +68,12 @@ type buildJobReg struct {
 	workKey   string                     // worktree and build copy of this job
 	builds    map[string]string          // buildID -> output file path (scoped to this job)
 	items     map[string]*buildQueueItem // buildID -> queue item (scoped to this job)
+	app       *jobAppState
+	browser   *jobBrowserState
+	shotsDir  string
+	shots     map[string]shotRecord
+	shotOrder []string
+	shotSeq   int
 	mu        sync.Mutex
 }
 
@@ -102,20 +108,24 @@ type buildManager struct {
 	proxyAddr   string
 	log         *slog.Logger
 
-	mu            sync.Mutex
-	ready         bool
-	diskUsed      int64
-	places        int
-	projectOrd    map[string][]string // projectKey -> ordered issue IDs
-	waiting       []*buildQueueItem
-	running       map[string]*buildQueueItem
-	jobs          map[string]*buildJobReg
-	copyState     map[string]buildCopyState
-	knownProjects map[string]string // workKey -> projectID, kept across dropCopyState
-	reportBuf     []BuildReport
-	reportWake    chan struct{}
-	seqCounter    int64
-	wg            sync.WaitGroup
+	mu             sync.Mutex
+	ready          bool
+	browserReady   bool
+	maxBrowsers    int
+	activeBrowsers int
+	browserWait    []*browserWaiter
+	diskUsed       int64
+	places         int
+	projectOrd     map[string][]string // projectKey -> ordered issue IDs
+	waiting        []*buildQueueItem
+	running        map[string]*buildQueueItem
+	jobs           map[string]*buildJobReg
+	copyState      map[string]buildCopyState
+	knownProjects  map[string]string // workKey -> projectID, kept across dropCopyState
+	reportBuf      []BuildReport
+	reportWake     chan struct{}
+	seqCounter     int64
+	wg             sync.WaitGroup
 }
 
 func newBuildManager(r *Runner) *buildManager {
@@ -145,6 +155,7 @@ func newBuildManager(r *Runner) *buildManager {
 		proxyAddr:     proxyAddr,
 		log:           r.log,
 		places:        1,
+		maxBrowsers:   r.cfg.maxBrowsers(),
 		projectOrd:    map[string][]string{},
 		running:       map[string]*buildQueueItem{},
 		jobs:          map[string]*buildJobReg{},
@@ -266,10 +277,12 @@ func (m *buildManager) checkHealth(ctx context.Context) bool {
 	defer m.mu.Unlock()
 	if err != nil {
 		m.ready = false
+		m.browserReady = false
 		m.diskUsed = 0
 		return false
 	}
 	m.ready = true
+	m.browserReady = resp.BrowserReady
 	m.diskUsed = resp.DiskUsed
 	return true
 }
@@ -550,6 +563,7 @@ func (m *buildManager) cancelAll() {
 	for _, it := range active {
 		_ = m.client.Cancel(context.Background(), it.id)
 	}
+	m.stopAllBrowsers()
 }
 
 // registerJob opens a private per-job unix socket carrying an unguessable token.
@@ -650,6 +664,7 @@ func (m *buildManager) unregisterJob(reg *buildJobReg) {
 	for _, it := range cancelRun {
 		_ = m.client.Cancel(context.Background(), it.id)
 	}
+	m.cleanupBrowserForJob(reg)
 }
 
 func (m *buildManager) serveJob(reg *buildJobReg) {
@@ -670,7 +685,11 @@ func (m *buildManager) serveJob(reg *buildJobReg) {
 				return
 			}
 			resp := m.handleJobRPC(reg, req)
-			_ = buildproto.WriteFrame(c, resp)
+			maxResp := buildproto.MaxFrameBytes
+			if req.Method == "browser_look" {
+				maxResp = buildproto.MaxBrowserRPCBytes
+			}
+			_ = buildproto.WriteFrameLimit(c, resp, maxResp)
 		}(conn)
 	}
 }
@@ -685,6 +704,20 @@ func (m *buildManager) handleJobRPC(reg *buildJobReg, req buildproto.JobRPCReque
 		return m.waitForBuild(reg, req.BuildID, req.WaitSeconds)
 	case "run_build":
 		return m.runBuildForJob(reg, req.Command, req.TimeoutMinutes, req.WaitSeconds)
+	case "start_app":
+		return m.startAppForJob(reg, req.Command, req.Port, req.TimeoutSeconds)
+	case "stop_app":
+		return m.stopAppForJob(reg)
+	case "browser_open":
+		return m.browserOpenForJob(reg, req.URL, req.Width, req.Height, req.Theme)
+	case "browser_act":
+		return m.browserActForJob(reg, req.Steps)
+	case "browser_look":
+		return m.browserLookForJob(reg, req.FullPage, req.Selector, req.Format)
+	case "browser_read":
+		return m.browserReadForJob(reg, req.ReadMode)
+	case "browser_show":
+		return m.browserShowForJob(reg, req.Shots, req.Text)
 	default:
 		return buildproto.JobRPCResponse{OK: false, Error: "unknown method"}
 	}
@@ -733,9 +766,13 @@ func (m *buildManager) readOutput(reg *buildJobReg, buildID string, from, lines 
 	reg.mu.Lock()
 	p, ok := reg.builds[buildID]
 	it := reg.items[buildID]
+	isApp := reg.app != nil && reg.app.id == buildID
 	reg.mu.Unlock()
 	if !ok {
 		return buildproto.JobRPCResponse{OK: false, Error: "build not found for this job"}
+	}
+	if isApp {
+		m.touchAppIdle(reg)
 	}
 	var (
 		state      string

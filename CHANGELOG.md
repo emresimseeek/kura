@@ -10,6 +10,7 @@ All notable changes are listed here. The format follows
 
 - Projects gain a `Docs` internet level between `Off` and `Read` (first value of new projects): search and MCP docs, no page fetch.
 - Builds pass through `kura build-proxy` on an internal network. New projects reach only package servers and up to 100 own hosts.
+- Agents can start their app and inspect rendered screens in the builder container with headless Chromium, and post pictures on the issue.
 
 ### Changed
 
