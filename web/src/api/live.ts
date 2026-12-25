@@ -1,9 +1,11 @@
 import type { QueryClient, QueryKey } from "@tanstack/react-query";
+import { pinnedFilters } from "@/features/issues/filter-values";
 import { retryParts } from "@/lib/lazy-part";
 import { heardBuild } from "./app-build";
 import { api, apiUrl, isApiError } from "./client";
 import { setLive } from "./freshness";
 import {
+  belongs,
   dropIssue,
   forgetBeforeWrite,
   type Placed,
@@ -11,7 +13,16 @@ import {
   takeBeforeWrite,
 } from "./issue-cache";
 import { keys } from "./keys";
-import type { Account, IssueDetail, LiveMessage } from "./types";
+import type {
+  Account,
+  Home,
+  Issue,
+  IssueDetail,
+  IssueQuery,
+  LiveMessage,
+  NeedsYou,
+  PinnedFilter,
+} from "./types";
 
 const firstDelay = 1_000;
 const longestDelay = 30_000;
@@ -46,13 +57,7 @@ export function staleKeys(message: LiveMessage): QueryKey[] {
 
   switch (kind) {
     case "issue.moved":
-      return [
-        keys.issues(workspace),
-        keys.pinnedFilters(workspace),
-        keys.home(workspace),
-        keys.needsYou(workspace),
-        ...openItems,
-      ];
+      return [keys.issues(workspace), keys.home(workspace), keys.needsYou(workspace), ...openItems];
     case "issue.usage":
       // The program of an agent tells it at every turn, and nothing else of the issue changed.
       return message.issue_id ? [keys.issueRuns(message.issue_id)] : [];
@@ -144,19 +149,185 @@ const countedKinds = ["issue.created", "issue.resolved", "issue.reopened"];
  * What a change of an issue makes stale besides the issue itself and the lists it is in. counted
  * holds the projects whose numbers may have changed.
  */
+const sameJSON = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+
+const eventKinds = new Set([
+  "comment.created",
+  "comment.updated",
+  "comment.deleted",
+  "issue.created",
+  "issue.resolved",
+  "issue.reopened",
+  "issue.deleted",
+  "issue.restored",
+]);
+
+const hasEventKind = (kinds: Set<string>) =>
+  [...kinds].some((kind) => eventKinds.has(kind) || kind.startsWith("agent."));
+
+const isDetail = (issue: Issue | IssueDetail): issue is IssueDetail => "links" in issue;
+
+const unreadPinKeys = ["archived", "deleted", "updated_since", "key"];
+
+function needsYouMayChange(
+  queryClient: QueryClient,
+  workspace: string,
+  before: Issue | IssueDetail | undefined,
+  after: IssueDetail,
+  kinds: Set<string>,
+): boolean {
+  if ([...kinds].some((kind) => kind.startsWith("agent."))) return true;
+  const needs = queryClient.getQueryData<NeedsYou>(keys.needsYou(workspace));
+  const prev = before ?? needs?.items.find((item) => item.issue.id === after.id)?.issue;
+  if (!prev) {
+    return after.waits_for_you || !needs || needs.total > needs.items.length;
+  }
+  if (prev.waits_for_you !== after.waits_for_you) return true;
+  if (!after.waits_for_you) return false;
+  if (after.waits_for === "quiet" && prev.agent_seen_at !== after.agent_seen_at) return true;
+  return (
+    prev.waits_for !== after.waits_for ||
+    prev.waits_since !== after.waits_since ||
+    prev.priority !== after.priority ||
+    prev.rank !== after.rank ||
+    prev.title !== after.title ||
+    prev.status_id !== after.status_id ||
+    prev.assignee_id !== after.assignee_id ||
+    prev.project_id !== after.project_id ||
+    prev.due_date !== after.due_date ||
+    prev.open_question !== after.open_question ||
+    prev.agent_state !== after.agent_state ||
+    prev.blocked !== after.blocked ||
+    !sameJSON(prev.label_ids, after.label_ids)
+  );
+}
+
+function pinnedFiltersMayChange(
+  queryClient: QueryClient,
+  workspace: string,
+  before: Issue | IssueDetail | undefined,
+  after: IssueDetail,
+  kinds: Set<string>,
+): boolean {
+  if (kinds.size === 1 && kinds.has("issue.moved")) return false;
+  const pins = queryClient.getQueryData<PinnedFilter[]>(keys.pinnedFilters(workspace));
+  if (!pins) return true;
+  if (pins.length === 0) return false;
+  for (const pin of pins) {
+    if (pin.count === null) continue;
+    if (unreadPinKeys.some((key) => pin.query[key])) return true;
+    const query: IssueQuery = {
+      ...pinnedFilters(pin),
+      ...(pin.project_id ? { project_id: pin.project_id } : {}),
+    };
+    const afterIn = belongs(queryClient, workspace, query, after);
+    if (!before) {
+      if (!kinds.has("issue.created") || afterIn !== false) return true;
+      continue;
+    }
+    const beforeIn = belongs(queryClient, workspace, query, before);
+    if (beforeIn === undefined || afterIn === undefined || beforeIn !== afterIn) return true;
+  }
+  return false;
+}
+
+function activityMayChange(
+  before: Issue | IssueDetail | undefined,
+  after: IssueDetail,
+  kinds: Set<string>,
+): boolean {
+  if (hasEventKind(kinds)) return true;
+  if (!kinds.has("issue.updated")) return false;
+  if (!before || before.updated_at !== after.updated_at) return true;
+  if (!isDetail(before)) return true;
+  return (
+    before.blocked !== after.blocked ||
+    before.description !== after.description ||
+    before.handover_count !== after.handover_count ||
+    !sameJSON(before.release_ids, after.release_ids) ||
+    !sameJSON(before.label_ids, after.label_ids) ||
+    !sameJSON(before.fields, after.fields) ||
+    !sameJSON(
+      before.links.map((link) => link.id),
+      after.links.map((link) => link.id),
+    ) ||
+    !sameJSON(before.urls, after.urls) ||
+    !sameJSON(
+      before.files.map((file) => file.id),
+      after.files.map((file) => file.id),
+    )
+  );
+}
+
+function homeMayChange(
+  queryClient: QueryClient,
+  workspace: string,
+  after: IssueDetail,
+  kinds: Set<string>,
+  activityChanged: boolean,
+): boolean {
+  if (activityChanged) return true;
+  if (!kinds.has("issue.moved")) return false;
+  const home = queryClient.getQueryData<Home>(keys.home(workspace));
+  if (!home) return true;
+  return (
+    home.this_week.some((item) => item.id === after.id) ||
+    home.next.some((item) => item.id === after.id)
+  );
+}
+
+function searchMayChange(
+  before: Issue | IssueDetail | undefined,
+  after: IssueDetail,
+  kinds: Set<string>,
+): boolean {
+  if ([...kinds].some((kind) => eventKinds.has(kind))) return true;
+  if (!kinds.has("issue.updated")) return false;
+  if (!before) return true;
+  if (
+    before.title !== after.title ||
+    before.project_id !== after.project_id ||
+    before.status_id !== after.status_id ||
+    before.archived_at !== after.archived_at ||
+    before.deleted_at !== after.deleted_at
+  ) {
+    return true;
+  }
+  return "description" in before
+    ? before.description !== after.description
+    : before.updated_at !== after.updated_at;
+}
+
+/**
+ * What a change of an issue makes stale besides the issue itself and the lists it is in.
+ * Inactive queries are only marked stale by invalidateQueries and reload when opened.
+ */
 function refreshAround(
+  queryClient: QueryClient,
   refresh: Refresh,
   message: LiveMessage,
+  kinds: Set<string>,
+  before: Issue | IssueDetail | undefined,
+  after: IssueDetail,
   projects: Set<string>,
   sprints: Set<string>,
   releases: Set<string>,
 ) {
   const { workspace_id: workspace = "", project_id: project } = message;
-  refresh([...keys.workspace(workspace), "activity"]);
-  refresh(keys.home(workspace));
-  refresh(keys.pinnedFilters(workspace));
-  refresh(keys.needsYou(workspace));
-  refresh([...keys.workspace(workspace), "search"]);
+  const activityChanged = activityMayChange(before, after, kinds);
+  if (activityChanged) refresh([...keys.workspace(workspace), "activity"]);
+  if (homeMayChange(queryClient, workspace, after, kinds, activityChanged)) {
+    refresh(keys.home(workspace));
+  }
+  if (pinnedFiltersMayChange(queryClient, workspace, before, after, kinds)) {
+    refresh(keys.pinnedFilters(workspace));
+  }
+  if (needsYouMayChange(queryClient, workspace, before, after, kinds)) {
+    refresh(keys.needsYou(workspace));
+  }
+  if (searchMayChange(before, after, kinds)) {
+    refresh([...keys.workspace(workspace), "search"]);
+  }
   // A page shows its issues.
   refresh(["page"]);
   // A new link says only that its issues have changed.
@@ -248,7 +419,17 @@ function createUpdater(queryClient: QueryClient) {
           releases.add(message.project_id);
         }
       }
-      refreshAround(refresh, message, projects, sprints, releases);
+      refreshAround(
+        queryClient,
+        refresh,
+        message,
+        kinds,
+        placed.before,
+        after,
+        projects,
+        sprints,
+        releases,
+      );
     } catch (error) {
       // It is gone, or closed to this person.
       forgetBeforeWrite(id);
