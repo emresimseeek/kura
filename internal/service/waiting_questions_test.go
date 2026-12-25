@@ -1,0 +1,347 @@
+package service
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+func TestWaitingQuestionsRules(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		now := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
+		e.clock = func() time.Time { return now }
+
+		nora := e.join("Nora", "member")
+		mia := e.join("Mia", "member")
+		viewer := e.join("Vera", "viewer")
+		asker := e.agent(e.owner, "Asker")
+		noraBot := e.agent(nora, "NoraBot")
+		noraKey := e.key(nora, "", []string{ScopeRead, ScopeWrite})
+		noReadKey := noraBot
+		noReadKey.Scopes = nil
+		viewerBot := e.key(viewer, "", []string{ScopeRead})
+		jobBot := noraBot
+		jobBot.JobID = "job-1"
+
+		// Helper to create an open question/plan assigned to asker.
+		askOn := func(proj ProjectDetail, title string, in QuestionInput) (IssueDetail, Question) {
+			is := must(e.CreateIssue(ctx, mia, proj.ID, IssueInput{Title: &title}))(t)
+			must(e.ClaimIssue(ctx, asker, is.ID, ClaimInput{}))(t)
+			if in.Body == "" && in.Plan == "" {
+				in.Body = "SECRET_QUESTION_WORDS"
+				in.Options = twoWays
+			}
+			q := must(e.AskQuestion(ctx, asker, is.ID, in))(t)
+			return is, q
+		}
+
+		// No waiting questions initially.
+		if got := e.WaitingQuestionsNotice(ctx, noraBot, "", "codex"); got != "" {
+			t.Fatalf("expected empty notice, got %q", got)
+		}
+
+		// 1. Named to Nora -> told to Nora's agent and Nora's own key, not Mia, not job key, not no-read key.
+		isNamed, _ := askOn(e.p, "SECRET_TITLE_NAMED", QuestionInput{
+			Body: "SECRET_BODY_NAMED", Explanation: "SECRET_EXPLANATION", Options: twoWays, ToUserID: nora.UserID,
+		})
+		// 2. Named to Mia -> NOT told to Nora.
+		askOn(e.p, "For Mia", QuestionInput{ToUserID: mia.UserID})
+		// 3. Unnamed, for_person=false -> NOT told even when Nora is reporter.
+		isPlain := must(e.CreateIssue(ctx, nora, e.p.ID, IssueInput{Title: ptr("Plain")}))(t)
+		must(e.ClaimIssue(ctx, asker, isPlain.ID, ClaimInput{}))(t)
+		must(e.AskQuestion(ctx, asker, isPlain.ID, QuestionInput{Body: "Plain?", Options: twoWays}))(t)
+		// 4. Unnamed, for_person=true where Nora is reporter -> told to Nora.
+		isForPerson := must(e.CreateIssue(ctx, nora, e.p.ID, IssueInput{Title: ptr("ForPerson")}))(t)
+		must(e.ClaimIssue(ctx, asker, isForPerson.ID, ClaimInput{}))(t)
+		must(e.AskQuestion(ctx, asker, isForPerson.ID, QuestionInput{Body: "Decision?", Options: twoWays, ForPerson: true}))(t)
+		// 5. Plan named to Nora -> told to Nora.
+		isPlan, _ := askOn(e.p, "PlanForNora", QuestionInput{Plan: "SECRET_PLAN_TEXT", ToUserID: nora.UserID})
+		// 6. Named to viewer (downgraded after being named) -> not told to viewer.
+		isViewer, _ := askOn(e.p, "ForViewer", QuestionInput{ToUserID: mia.UserID})
+		e.sql(`UPDATE questions SET to_user = ? WHERE issue_id = ?`, viewer.UserID, isViewer.ID)
+		// 7. Answered, withdrawn, archived issue, resolved issue, deleted issue -> not told.
+		_, qAns := askOn(e.p, "Answered", QuestionInput{ToUserID: nora.UserID})
+		must(e.AnswerQuestion(ctx, nora, qAns.ID, "SQLite"))(t)
+		_, qWithdrawn := askOn(e.p, "Withdrawn", QuestionInput{ToUserID: nora.UserID})
+		must(e.WithdrawQuestion(ctx, asker, qWithdrawn.ID))(t)
+		isArch, _ := askOn(e.p, "Archived", QuestionInput{ToUserID: nora.UserID})
+		e.sql(`UPDATE issues SET archived_at = 1 WHERE id = ?`, isArch.ID)
+		isDone, _ := askOn(e.p, "Done", QuestionInput{ToUserID: nora.UserID})
+		e.sql(`UPDATE issues SET resolved_at = 1 WHERE id = ?`, isDone.ID)
+		isDel, _ := askOn(e.p, "Deleted", QuestionInput{ToUserID: nora.UserID})
+		e.sql(`UPDATE issues SET deleted_at = 1 WHERE id = ?`, isDel.ID)
+		// 8. Archived project -> not told.
+		archProj := e.project("Arch", "ARCH")
+		askOn(archProj, "InArchProj", QuestionInput{ToUserID: nora.UserID})
+		e.sql(`UPDATE projects SET archived_at = 1 WHERE id = ?`, archProj.ID)
+		// 9. Out-of-reach project (limited key and private project the agent is not in).
+		otherProj := e.project("Other", "OTH")
+		isOther, _ := askOn(otherProj, "InOtherProj", QuestionInput{ToUserID: nora.UserID})
+		privProj := must(e.CreateProject(ctx, e.owner, e.ws.ID, ProjectInput{Name: ptr("Private"), Key: ptr("PRIV"), Visibility: ptr("private")}))(t)
+		must(e.SetProjectMember(ctx, e.owner, privProj.ID, nora.UserID, "member"))(t)
+		must(e.SetProjectMember(ctx, e.owner, privProj.ID, mia.UserID, "member"))(t)
+		must(e.SetProjectMember(ctx, e.owner, privProj.ID, asker.UserID, "member"))(t)
+		isPriv, _ := askOn(privProj, "InPrivProj", QuestionInput{ToUserID: nora.UserID})
+
+		notifsBefore := e.count(`SELECT COUNT(*) FROM notifications`)
+		mailsBefore := e.count(`SELECT COUNT(*) FROM notification_mails`)
+		sentBefore := len(e.mails())
+
+		// Advance past 1 minute so noraBot refreshes.
+		now = now.Add(waitCheckInterval)
+
+		// Job key and no-read key and viewer get nothing.
+		if got := e.WaitingQuestionsNotice(ctx, jobBot, "", "codex"); got != "" {
+			t.Errorf("job key got %q, want empty", got)
+		}
+		if got := e.WaitingQuestionsNotice(ctx, noReadKey, "", "codex"); got != "" {
+			t.Errorf("no-read key got %q, want empty", got)
+		}
+		if got := e.WaitingQuestionsNotice(ctx, viewerBot, "", "codex"); got != "" {
+			t.Errorf("viewer agent got %q, want empty", got)
+		}
+
+		// Full agent key sees isNamed, isForPerson, isPlan, isOther (NOT isPriv because NoraBot isn't in privProj).
+		got := e.WaitingQuestionsNotice(ctx, noraBot, "", "codex")
+		for _, want := range []string{"3 questions and 1 plan wait for your owner", isNamed.Key, isForPerson.Key, isPlan.Key, isOther.Key} {
+			if !strings.Contains(got, want) {
+				t.Errorf("notice %q missing %q", got, want)
+			}
+		}
+		for _, forbid := range []string{isPriv.Key, isPlain.Key, isViewer.Key, isArch.Key, isDone.Key, isDel.Key, "SECRET_"} {
+			if strings.Contains(got, forbid) {
+				t.Errorf("notice %q must not contain %q", got, forbid)
+			}
+		}
+
+		// Person's own key sees isNamed, isForPerson, isPlan, isOther, isPriv.
+		personGot := e.WaitingQuestionsNotice(ctx, noraKey, "", "codex")
+		if !strings.Contains(personGot, "4 questions and 1 plan wait for your owner") || !strings.Contains(personGot, isPriv.Key) {
+			t.Errorf("person key got %q", personGot)
+		}
+
+		// Limited key sees ONLY e.p (neither key nor count of otherProj/privProj).
+		limitedKey := e.key(nora, noraBot.UserID, []string{ScopeRead}, e.p.ID)
+		limGot := e.WaitingQuestionsNotice(ctx, limitedKey, "", "codex")
+		if !strings.Contains(limGot, "2 questions and 1 plan wait for your owner") {
+			t.Errorf("limited key got %q, want 2 questions and 1 plan", limGot)
+		}
+		if strings.Contains(limGot, isOther.Key) || strings.Contains(limGot, isPriv.Key) {
+			t.Errorf("limited key leaked project: %q", limGot)
+		}
+
+		// Verify no notifications or mails were created by checking waiting questions.
+		if e.count(`SELECT COUNT(*) FROM notifications`) != notifsBefore ||
+			e.count(`SELECT COUNT(*) FROM notification_mails`) != mailsBefore ||
+			len(e.mails()) != sentBefore {
+			t.Errorf("reading waiting questions changed notifications or mails")
+		}
+
+		// When Nora loses write access on the named question, wait rules fall back to NeedsYou.
+		// Here qNamed was on an issue reported by Mia, so when Nora is downgraded to viewer she loses it.
+		e.sql(`UPDATE workspace_members SET role = 'viewer' WHERE workspace_id = ? AND user_id = ?`, e.ws.ID, nora.UserID)
+		now = now.Add(waitCheckInterval)
+		if got := e.WaitingQuestionsNotice(ctx, noraBot, "", "other-client"); got != "" {
+			t.Errorf("downgraded owner got %q, want empty", got)
+		}
+
+		// Restore Nora; now test fallback when named person (Mia) loses write access on a question Nora reported.
+		e.sql(`UPDATE workspace_members SET role = 'member' WHERE workspace_id = ? AND user_id = ?`, e.ws.ID, nora.UserID)
+		isFallback := must(e.CreateIssue(ctx, nora, e.p.ID, IssueInput{Title: ptr("Fallback")}))(t)
+		must(e.ClaimIssue(ctx, asker, isFallback.ID, ClaimInput{}))(t)
+		must(e.AskQuestion(ctx, asker, isFallback.ID, QuestionInput{Body: "Fallback?", Options: twoWays, ToUserID: mia.UserID}))(t)
+		e.sql(`UPDATE workspace_members SET role = 'viewer' WHERE workspace_id = ? AND user_id = ?`, e.ws.ID, mia.UserID)
+		now = now.Add(waitCheckInterval)
+		fbGot := e.WaitingQuestionsNotice(ctx, noraBot, "", "fallback-client")
+		if !strings.Contains(fbGot, isFallback.Key) {
+			t.Errorf("expected fallback question %s in %q", isFallback.Key, fbGot)
+		}
+	})
+}
+
+func TestWaitingQuestionsClockSessionsAndDuplicates(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		now := time.Date(2026, 12, 26, 14, 0, 0, 0, time.UTC)
+		e.clock = func() time.Time { return now }
+
+		nora := e.join("Nora", "member")
+		asker := e.agent(e.owner, "Asker")
+		noraBot := e.agent(nora, "NoraBot")
+		s1 := e.SealClient(noraBot, Client{Name: "codex", Version: "1"})
+		s2 := e.SealClient(noraBot, Client{Name: "codex", Version: "1"})
+		if s1 == s2 {
+			t.Fatal("expected distinct sealed session IDs")
+		}
+
+		// Two workspaces both with project key DUP -> both have issue DUP-1.
+		ws2 := must(e.CreateWorkspace(ctx, e.owner, WorkspaceInput{Name: ptr("Second")}))(t)
+		e.sql(`INSERT INTO workspace_members (workspace_id, user_id, role, joined_at) VALUES (?, ?, 'member', 1)`, ws2.ID, nora.UserID)
+		e.sql(`INSERT INTO workspace_members (workspace_id, user_id, role, joined_at) VALUES (?, ?, 'member', 1)`, ws2.ID, asker.UserID)
+		e.sql(`INSERT INTO workspace_members (workspace_id, user_id, role, joined_at) VALUES (?, ?, 'member', 1)`, ws2.ID, noraBot.UserID)
+		p1 := e.project("Dup One", "DUP")
+		p2 := must(e.CreateProject(ctx, e.owner, ws2.ID, ProjectInput{Name: ptr("Dup Two"), Key: ptr("DUP")}))(t)
+
+		// Initially nothing waits (populates cache at now).
+		if got := e.WaitingQuestionsNotice(ctx, noraBot, s1, "codex 1"); got != "" {
+			t.Fatalf("unexpected initial notice: %q", got)
+		}
+
+		// Ask first DUP-1 question.
+		is1 := must(e.CreateIssue(ctx, e.owner, p1.ID, IssueInput{Title: ptr("First DUP")}))(t)
+		must(e.ClaimIssue(ctx, asker, is1.ID, ClaimInput{}))(t)
+		must(e.AskQuestion(ctx, asker, is1.ID, QuestionInput{Body: "First?", Options: twoWays, ToUserID: nora.UserID}))(t)
+
+		// Before 1 minute elapses, cache prevents DB query.
+		now = now.Add(59 * time.Second)
+		if got := e.WaitingQuestionsNotice(ctx, noraBot, s1, "codex 1"); got != "" {
+			t.Fatalf("told before 1 minute: %q", got)
+		}
+
+		// At exactly 1 minute, s1 hears DUP-1 once; second call stays silent.
+		now = now.Add(time.Second)
+		got1 := e.WaitingQuestionsNotice(ctx, noraBot, s1, "codex 1")
+		if !strings.Contains(got1, "1 question waits for your owner: DUP-1.") {
+			t.Fatalf("s1 got %q", got1)
+		}
+		if again := e.WaitingQuestionsNotice(ctx, noraBot, s1, "codex 1"); again != "" {
+			t.Fatalf("s1 repeated notice: %q", again)
+		}
+
+		// Second session of the same key is also told once (from cache).
+		got2 := e.WaitingQuestionsNotice(ctx, noraBot, s2, "codex 1")
+		if !strings.Contains(got2, "1 question waits for your owner: DUP-1.") {
+			t.Fatalf("s2 got %q", got2)
+		}
+		if again := e.WaitingQuestionsNotice(ctx, noraBot, s2, "codex 1"); again != "" {
+			t.Fatalf("s2 repeated notice: %q", again)
+		}
+
+		// Second DUP-1 in another workspace must not be hidden by the first DUP-1 key!
+		is2 := must(e.CreateIssue(ctx, e.owner, p2.ID, IssueInput{Title: ptr("Second DUP")}))(t)
+		if is2.Key != is1.Key {
+			t.Fatalf("expected matching keys, got %s vs %s", is1.Key, is2.Key)
+		}
+		must(e.ClaimIssue(ctx, asker, is2.ID, ClaimInput{}))(t)
+		must(e.AskQuestion(ctx, asker, is2.ID, QuestionInput{Body: "Second?", Options: twoWays, ToUserID: nora.UserID}))(t)
+		now = now.Add(waitCheckInterval)
+		dupGot := e.WaitingQuestionsNotice(ctx, noraBot, s1, "codex 1")
+		if !strings.Contains(dupGot, "1 question waits for your owner: DUP-1.") {
+			t.Fatalf("second DUP-1 was hidden from s1: %q", dupGot)
+		}
+		// A brand new session s3 sees BOTH DUP-1 entries counted together.
+		s3 := e.SealClient(noraBot, Client{Name: "codex", Version: "1"})
+		dupBoth := e.WaitingQuestionsNotice(ctx, noraBot, s3, "codex 1")
+		if !strings.Contains(dupBoth, "2 questions wait for your owner: DUP-1, DUP-1.") {
+			t.Fatalf("expected both DUP-1 counted for s3, got %q", dupBoth)
+		}
+
+		// Forged and oversized session IDs fall back to program key and cannot grow memory.
+		for i := range waitMaxSessionsKey + 10 {
+			fake := fmt.Sprintf("forged-%d-%s", i, strings.Repeat("x", 100))
+			if i == 0 {
+				fake = strings.Repeat("y", maxSession+1)
+			}
+			_ = e.WaitingQuestionsNotice(ctx, noraBot, fake, "forged-prog")
+		}
+		e.waiting.mu.Lock()
+		nSess := len(e.waiting.keys[noraBot.KeyID].sessions)
+		e.waiting.mu.Unlock()
+		// s1, s2, s3 + single fallback entry for "forged-prog" = 4.
+		if nSess != 4 {
+			t.Errorf("expected 4 sessions after forged IDs, got %d", nSess)
+		}
+
+		// Session from another key is rejected by OpenClient and falls back to program.
+		otherBot := e.agent(e.owner, "OtherBot")
+		otherSess := e.SealClient(otherBot, Client{Name: "other", Version: "1"})
+		_ = e.WaitingQuestionsNotice(ctx, noraBot, otherSess, "borrowed-prog")
+		e.waiting.mu.Lock()
+		if got := len(e.waiting.keys[noraBot.KeyID].sessions); got != 5 {
+			t.Errorf("expected 5 sessions after borrowed ID, got %d", got)
+		}
+		e.waiting.mu.Unlock()
+
+		// Concurrent calls deliver a new question exactly once across goroutines.
+		is3 := must(e.CreateIssue(ctx, e.owner, p1.ID, IssueInput{Title: ptr("Concurrent")}))(t)
+		must(e.ClaimIssue(ctx, asker, is3.ID, ClaimInput{}))(t)
+		must(e.AskQuestion(ctx, asker, is3.ID, QuestionInput{Body: "Race?", Options: twoWays, ToUserID: nora.UserID}))(t)
+		now = now.Add(waitCheckInterval)
+
+		var (
+			wg      sync.WaitGroup
+			mu      sync.Mutex
+			notices []string
+		)
+		for range 8 {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				if n := e.WaitingQuestionsNotice(ctx, noraBot, s1, "codex 1"); n != "" {
+					mu.Lock()
+					notices = append(notices, n)
+					mu.Unlock()
+				}
+			}()
+		}
+		wg.Wait()
+		if len(notices) != 1 || !strings.Contains(notices[0], is3.Key) {
+			t.Errorf("concurrent calls produced %d notices: %v", len(notices), notices)
+		}
+
+		// Failing read returns "" cleanly and does not panic or fail.
+		canceled, cancel := context.WithCancel(ctx)
+		cancel()
+		now = now.Add(waitCheckInterval)
+		if got := e.WaitingQuestionsNotice(canceled, noraBot, s1, "codex 1"); got != "" {
+			t.Errorf("failed read returned %q, want empty", got)
+		}
+	})
+}
+
+func TestWaitingQuestionsCapAndEleven(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		now := time.Date(2026, 12, 26, 15, 0, 0, 0, time.UTC)
+		e.clock = func() time.Time { return now }
+
+		nora := e.join("Nora", "member")
+		asker := e.agent(e.owner, "Asker")
+		noraBot := e.agent(nora, "NoraBot")
+		var keys []string
+		for i := range 11 {
+			title := fmt.Sprintf("Q %d", i+1)
+			is := must(e.CreateIssue(ctx, e.owner, e.p.ID, IssueInput{Title: &title}))(t)
+			must(e.ClaimIssue(ctx, asker, is.ID, ClaimInput{}))(t)
+			must(e.AskQuestion(ctx, asker, is.ID, QuestionInput{Body: "Which?", Options: twoWays, ToUserID: nora.UserID}))(t)
+			keys = append(keys, is.Key)
+		}
+		got := e.WaitingQuestionsNotice(ctx, noraBot, "", "client")
+		if !strings.Contains(got, "11 questions wait for your owner: ") || !strings.Contains(got, " and 1 more.") {
+			t.Fatalf("unexpected 11-question notice: %q", got)
+		}
+		for _, k := range keys[:10] {
+			if !strings.Contains(got, k) {
+				t.Errorf("notice %q missing key %s", got, k)
+			}
+		}
+		if strings.Contains(got, keys[10]) {
+			t.Errorf("notice %q should omit 11th key %s", got, keys[10])
+		}
+
+		// Verify memory cap evicts oldest sessions per key.
+		for i := range waitMaxSessionsKey + 5 {
+			now = now.Add(time.Millisecond)
+			_ = e.WaitingQuestionsNotice(ctx, noraBot, "", fmt.Sprintf("prog-%d", i))
+		}
+		e.waiting.mu.Lock()
+		if n := len(e.waiting.keys[noraBot.KeyID].sessions); n > waitMaxSessionsKey {
+			t.Errorf("sessions per key = %d, exceeds cap %d", n, waitMaxSessionsKey)
+		}
+		e.waiting.mu.Unlock()
+	})
+}

@@ -112,10 +112,12 @@ func Handler(s *service.Service, actor func(context.Context) service.Actor) http
 			http.Error(w, err.Error(), status)
 			return
 		}
+		session := r.Header.Get(sessionHeader)
 		if c, ok := hello(body); ok {
-			w.Header().Set(sessionHeader, s.SealClient(a, c))
+			session = s.SealClient(a, c)
+			w.Header().Set(sessionHeader, session)
 		}
-		ri := requestInfo{actor: a, session: r.Header.Get(sessionHeader), agent: r.UserAgent()}
+		ri := requestInfo{actor: a, session: session, agent: r.UserAgent()}
 		stream.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), requestKey{}, ri)))
 	})
 }
@@ -171,7 +173,7 @@ func newServer(s *service.Service, schemas *sdk.SchemaCache, deletable, jobKey b
 		deletable: deletable,
 		kinds:     map[string]kind{},
 	}
-	t.server.AddReceivingMiddleware(oldNames, t.recorded)
+	t.server.AddReceivingMiddleware(oldNames, t.recorded, t.waitingQuestions)
 	t.directory()
 	t.tasks()
 	t.discussion()

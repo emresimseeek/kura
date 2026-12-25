@@ -64,6 +64,7 @@ type Service struct {
 	// hashMemory is what a new password hash needs, in KiB.
 	hashMemory  uint32
 	calls       callLog
+	waiting     waitingQuestions
 	git         gitClients
 	oidc        oidcState
 	runners     runnerHub
