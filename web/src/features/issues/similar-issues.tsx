@@ -83,7 +83,13 @@ export function SimilarIssues({ project, title, except, closer, children }: Simi
           onClick={() => setState(open ? "folded" : "open")}
         >
           {t("issues.similar.count", { count: found.length })}
-          <ChevronDown aria-hidden="true" className={cn(open && "rotate-180")} />
+          <ChevronDown
+            aria-hidden="true"
+            className={cn(
+              "transition-transform duration-(--motion-menu) ease-(--motion-ease)",
+              open && "rotate-180",
+            )}
+          />
         </Button>
       )}
       {open && (

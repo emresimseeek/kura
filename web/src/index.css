@@ -150,6 +150,16 @@
   }
 }
 
+@utility panel-in {
+  animation: kura-panel-in var(--motion-panel-in) var(--motion-ease);
+}
+
+@keyframes kura-panel-in {
+  from {
+    transform: translateX(calc(100% + var(--frame)));
+  }
+}
+
 /* A length that is worked out where it is set, see SplitPage. Below, 72ch may be another width. */
 @property --readable {
   syntax: "<length>";
@@ -164,6 +174,17 @@
   /* The free room below a panel, and the line about a new version that can take its place, see app.tsx. */
   --frame-end: var(--frame);
   --line: 0px;
+  /* Motion tokens: one curve everywhere, no overshoot. */
+  --motion-ease: cubic-bezier(0.32, 0.72, 0, 1);
+  --motion-press: 120ms;
+  --motion-press-scale: 0.96;
+  --motion-fast: 120ms;
+  --motion-menu: 170ms;
+  --motion-dialog: 200ms;
+  --motion-panel-in: 300ms;
+  --motion-panel-out: 220ms;
+  --motion-card-move: 220ms;
+  --motion-card-drop: 240ms;
 }
 
 @media (width >= 48rem) {
@@ -324,4 +345,39 @@
       transition-duration: 0.01ms !important;
     }
   }
+}
+
+/* Unlayered so these match and override Sonner's injected stylesheet with the shared motion tokens. */
+html [data-sonner-toaster] {
+  transition:
+    transform var(--motion-panel-out) var(--motion-ease),
+    translate var(--motion-panel-out) var(--motion-ease);
+}
+
+html [data-sonner-toast] {
+  transition:
+    transform var(--motion-panel-in) var(--motion-ease),
+    opacity var(--motion-dialog) var(--motion-ease),
+    box-shadow var(--motion-dialog) var(--motion-ease);
+}
+
+html [data-sonner-toast] > * {
+  transition: opacity var(--motion-dialog) var(--motion-ease);
+}
+
+html
+  [data-sonner-toast][data-removed="true"][data-front="false"][data-swipe-out="false"][data-expanded="false"] {
+  transition:
+    transform var(--motion-panel-out) var(--motion-ease),
+    opacity var(--motion-fast) var(--motion-ease);
+}
+
+html [data-sonner-toast][data-swiping="true"] {
+  transition: none;
+}
+
+html [data-sonner-toast][data-swipe-out="true"][data-y-position="bottom"],
+html [data-sonner-toast][data-swipe-out="true"][data-y-position="top"] {
+  animation-duration: var(--motion-panel-out);
+  animation-timing-function: var(--motion-ease);
 }

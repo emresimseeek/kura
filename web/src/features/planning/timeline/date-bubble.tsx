@@ -42,7 +42,8 @@ export function DateBubble({
       aria-hidden="true"
       className={cn(
         "pointer-events-none absolute left-(--names) z-[8] flex h-6 items-center gap-1.5 whitespace-nowrap rounded-md bg-foreground px-2 text-background text-xs tabular-nums",
-        waits && "fade-in-0 animate-in fill-mode-backwards delay-400 duration-100",
+        waits &&
+          "fade-in-0 animate-in fill-mode-backwards delay-400 duration-(--motion-fast) ease-(--motion-ease)",
       )}
       style={{ top: below ? top + rowHeight - 2 : top - 22, translate: `calc(${x}px - 50%)` }}
     >

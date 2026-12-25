@@ -32,7 +32,7 @@ function DialogOverlay({
     <DialogPrimitive.Overlay
       data-slot="dialog-overlay"
       className={cn(
-        "fixed inset-0 isolate z-50 bg-black/40 duration-100 data-open:animate-in data-open:fade-in-0 data-closed:animate-out data-closed:fade-out-0",
+        "fixed inset-0 isolate z-50 bg-black/40 ease-(--motion-ease) data-open:duration-(--motion-dialog) data-closed:duration-(--motion-menu) data-open:animate-in data-open:fade-in-0 data-closed:animate-out data-closed:fade-out-0 data-closed:fill-mode-forwards",
         className,
       )}
       {...props}
@@ -59,12 +59,18 @@ function DialogContent({
   const focus = useReturnFocus(onCloseAutoFocus);
   return (
     <DialogPortal>
-      <DialogOverlay className={cn(instant && "duration-0")} />
+      <DialogOverlay
+        className={cn(
+          instant &&
+            "duration-0 data-open:duration-0 data-closed:duration-0 data-open:animate-none data-closed:animate-none",
+        )}
+      />
       <DialogPrimitive.Content
         data-slot="dialog-content"
         className={cn(
-          "@container fixed top-1/2 left-1/2 z-50 flex max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] flex-col overflow-y-auto -translate-x-1/2 -translate-y-1/2 gap-4 rounded-xl bg-popover p-(--gutter) text-sm text-popover-foreground ring-1 ring-foreground/10 duration-100 outline-none [--gutter:1rem] sm:max-w-md sm:[--gutter:1.5rem] data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95",
-          instant && "duration-0",
+          "@container fixed top-1/2 left-1/2 z-50 flex max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] flex-col overflow-y-auto -translate-x-1/2 -translate-y-1/2 gap-4 rounded-xl bg-popover p-(--gutter) text-sm text-popover-foreground ring-1 ring-foreground/10 ease-(--motion-ease) data-open:duration-(--motion-dialog) data-closed:duration-(--motion-menu) data-closed:fill-mode-forwards outline-none [--gutter:1rem] sm:max-w-md sm:[--gutter:1.5rem] data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95",
+          instant &&
+            "duration-0 data-open:duration-0 data-closed:duration-0 data-open:animate-none data-closed:animate-none",
           className,
         )}
         {...props}

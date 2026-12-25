@@ -301,7 +301,13 @@ function Leaf({ node: { page, children }, depth }: { node: Node; depth: number }
             aria-label={t("imports.expand", { title: page.title })}
             onClick={() => setOpen(!open)}
           >
-            <ChevronRight aria-hidden="true" className={cn(open && "rotate-90")} />
+            <ChevronRight
+              aria-hidden="true"
+              className={cn(
+                "transition-transform duration-(--motion-menu) ease-(--motion-ease)",
+                open && "rotate-90",
+              )}
+            />
           </Button>
         ) : (
           <span className="size-6 shrink-0" />
@@ -375,7 +381,13 @@ function Folded({
         onClick={() => setOpen(!open)}
       >
         {title}
-        <ChevronDown aria-hidden="true" className={cn(open && "rotate-180")} />
+        <ChevronDown
+          aria-hidden="true"
+          className={cn(
+            "transition-transform duration-(--motion-menu) ease-(--motion-ease)",
+            open && "rotate-180",
+          )}
+        />
       </Button>
       <ul id={id} hidden={!open} className="mt-1 max-h-40 overflow-y-auto">
         {items.map(([name, detail], index) => (

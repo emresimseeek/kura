@@ -4,7 +4,7 @@ import { Toggle as TogglePrimitive } from "radix-ui";
 import type * as React from "react";
 
 const toggleVariants = cva(
-  "group/toggle inline-flex items-center justify-center gap-1 rounded-lg border border-transparent text-sm font-medium whitespace-nowrap transition-colors outline-none hover:bg-muted hover:text-foreground active:bg-foreground/15 focus-visible:border-ring focus-visible:ring-1 focus-visible:ring-ring focus-visible:ring-inset disabled:pointer-events-none disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-destructive/20 data-[state=off]:text-muted-foreground data-[state=off]:hover:text-foreground data-[state=on]:chosen data-[state=on]:focus-visible:border-ring dark:data-[state=off]:focus-visible:border-ring dark:aria-invalid:ring-destructive/40 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
+  "group/toggle inline-flex items-center justify-center gap-1 rounded-lg border border-transparent text-sm font-medium whitespace-nowrap transition-colors duration-(--motion-fast) ease-(--motion-ease) outline-none hover:bg-muted hover:text-foreground active:bg-foreground/15 focus-visible:border-ring focus-visible:ring-1 focus-visible:ring-ring focus-visible:ring-inset disabled:pointer-events-none disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-destructive/20 data-[state=off]:text-muted-foreground data-[state=off]:hover:text-foreground data-[state=on]:chosen data-[state=on]:focus-visible:border-ring dark:data-[state=off]:focus-visible:border-ring dark:aria-invalid:ring-destructive/40 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
   {
     variants: {
       variant: {

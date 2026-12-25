@@ -249,7 +249,10 @@ function ProjectItem({
         >
           <ChevronRight
             aria-hidden="true"
-            className={cn("transition-transform", open && "rotate-90")}
+            className={cn(
+              "transition-transform duration-(--motion-menu) ease-(--motion-ease)",
+              open && "rotate-90",
+            )}
           />
         </Button>
       </div>
