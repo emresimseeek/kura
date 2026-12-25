@@ -1,9 +1,13 @@
 package service
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/emresimseeek/kura/internal/github/githubtest"
+	"github.com/emresimseeek/kura/internal/store"
 )
 
 func TestReviewWorkflowAndGuards(t *testing.T) {
@@ -141,4 +145,195 @@ func TestReviewSafeCodeBlock(t *testing.T) {
 	if !strings.Contains(got, "`````text\n") || !strings.HasSuffix(got, "\n`````") {
 		t.Fatalf("fence must be longer than inner backticks: %q", got)
 	}
+}
+
+func TestLeadHandingOutAndMessagingMayReview(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		f := e.runnerSetup("Box", worksForOwner)
+		lead := f.bot
+		member := e.runnerAgent(e.owner, "MemberBot")
+		must(e.SetAgentSetup(ctx, e.owner, member.UserID, AgentSetupInput{
+			RunnerID: &f.runner.ID, Program: "codex", WorksFor: worksForMembers, WorksForAgents: &[]string{lead.UserID}, MaxMinutes: 60, Enabled: true,
+		}))(t)
+		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{
+			AgentsReviewerID: &lead.UserID, AgentsReviewRounds: ptr(int64(3)),
+		}))(t)
+		inProgress := e.p.status("In Progress")
+		reviewStatus := e.p.status("In Review")
+
+		// Case 1: Lead receives issue in Todo, hands it off to Member before In Progress,
+		// writes a comment, and gets an agent_message job on the issue. Member builds it
+		// with no pushed commits and moves it to In Review (even assigning Lead in review).
+		is := e.issue("Handed out task", IssueInput{AssigneeID: &lead.UserID})
+		leadJob := f.handoffOne("inst-1")
+		leadKey := ""
+		e.ok(e.DB.Q().Get(ctx, &leadKey, `SELECT key_id FROM agent_jobs WHERE id = ?`, leadJob.ID))
+		leadActor := Actor{UserID: lead.UserID, Kind: "agent", KeyID: leadKey, JobID: leadJob.ID, Via: "mcp", Scopes: []string{ScopeRead, ScopeWrite}}
+		must(e.AddComment(ctx, leadActor, is.ID, "", "Please take this one", ""))(t)
+		must(e.UpdateIssue(ctx, leadActor, is.ID, IssueInput{AssigneeID: &member.UserID}))(t)
+		e.ok(e.RunnerEnd(ctx, f.ra, leadJob.ID, RunnerEndInput{Attempt: leadJob.Attempt, Outcome: "done"}))
+
+		memberJob := f.handoffOne("inst-1")
+		memberKey := ""
+		e.ok(e.DB.Q().Get(ctx, &memberKey, `SELECT key_id FROM agent_jobs WHERE id = ?`, memberJob.ID))
+		memberActor := Actor{UserID: member.UserID, Kind: "agent", KeyID: memberKey, JobID: memberJob.ID, Via: "mcp", Scopes: []string{ScopeRead, ScopeWrite}}
+		must(e.UpdateIssue(ctx, memberActor, is.ID, IssueInput{StatusID: &inProgress}))(t)
+		// Simulate Lead having received a newer non-review agent_message job on the issue.
+		e.sql(`INSERT INTO agent_jobs (id, agent_id, issue_id, project_id, runner_id, program, reason, state, attempt, created_at)
+			VALUES (?, ?, ?, ?, ?, 'codex', 'agent_message', 'done', 1, ?)`,
+			store.NewID(), lead.UserID, is.ID, e.p.ID, f.runner.ID, e.clock().UnixMilli()+1000)
+		must(e.UpdateIssue(ctx, memberActor, is.ID, IssueInput{StatusID: &reviewStatus}))(t)
+		e.ok(e.RunnerEnd(ctx, f.ra, memberJob.ID, RunnerEndInput{Attempt: memberJob.Attempt, Outcome: "done"}))
+
+		revJob := f.handoffOne("inst-1")
+		if revJob.Reason != jobReasonReview || revJob.Agent.ID != lead.UserID {
+			t.Fatalf("expected review job for lead %s, got reason=%q agent=%s", lead.UserID, revJob.Reason, revJob.Agent.ID)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM events WHERE issue_id = ? AND kind = 'issue.review_needed'`, is.ID); n != 0 {
+			t.Fatalf("expected no fallback manager notification, got %d", n)
+		}
+		e.ok(e.RunnerEnd(ctx, f.ra, revJob.ID, RunnerEndInput{Attempt: revJob.Attempt, Outcome: "done"}))
+
+		// Verify authorOfIssueWork does not pick the lead who only got agent_message, even if assigned in review.
+		must(e.UpdateIssue(ctx, e.owner, is.ID, IssueInput{AssigneeID: &lead.UserID}))(t)
+		isRow := e.load(is.ID).Issue
+		authorMain, worked, err := authorOfIssueWork(ctx, e.DB.Q(), isRow, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if authorMain != member.UserID || slices.Contains(worked, lead.UserID) {
+			t.Fatalf("expected author=%s and lead excluded from worked=%v, got author=%s", member.UserID, worked, authorMain)
+		}
+
+		// Case 2: Same when a push exists for Member and a newer unknown head (e.g. human commit) is on top.
+		fake := githubtest.New()
+		e.HTTP = fake.Client()
+		repo := fake.NewRepo("nova-works/rocket", true)
+		app := fake.NewApp("nova-works")
+		instID := app.Install(repo)
+		_, repoID, _ := e.connected(app, instID, repo)
+		is2 := e.issue("PR task", IssueInput{AssigneeID: &lead.UserID})
+		leadJob2 := f.handoffOne("inst-1")
+		leadKey2 := ""
+		e.ok(e.DB.Q().Get(ctx, &leadKey2, `SELECT key_id FROM agent_jobs WHERE id = ?`, leadJob2.ID))
+		leadActor2 := Actor{UserID: lead.UserID, Kind: "agent", KeyID: leadKey2, JobID: leadJob2.ID, Via: "mcp", Scopes: []string{ScopeRead, ScopeWrite}}
+		must(e.UpdateIssue(ctx, leadActor2, is2.ID, IssueInput{AssigneeID: &member.UserID}))(t)
+		e.ok(e.RunnerEnd(ctx, f.ra, leadJob2.ID, RunnerEndInput{Attempt: leadJob2.Attempt, Outcome: "done"}))
+
+		memberJob2 := f.handoffOne("inst-1")
+		memberKey2 := ""
+		e.ok(e.DB.Q().Get(ctx, &memberKey2, `SELECT key_id FROM agent_jobs WHERE id = ?`, memberJob2.ID))
+		memberActor2 := Actor{UserID: member.UserID, Kind: "agent", KeyID: memberKey2, JobID: memberJob2.ID, Via: "mcp", Scopes: []string{ScopeRead, ScopeWrite}}
+		must(e.UpdateIssue(ctx, memberActor2, is2.ID, IssueInput{StatusID: &inProgress}))(t)
+		e.sql(`INSERT INTO agent_job_pushes (issue_id, repo_id, pr_number, head_sha, agent_id, job_id, created_at)
+			VALUES (?, ?, 1, '1111111111111111111111111111111111111111', ?, ?, ?)`,
+			is2.ID, repoID, member.UserID, memberJob2.ID, e.clock().UnixMilli())
+		e.sql(`INSERT INTO agent_jobs (id, agent_id, issue_id, project_id, runner_id, program, reason, state, attempt, created_at)
+			VALUES (?, ?, ?, ?, ?, 'codex', 'agent_message', 'done', 1, ?)`,
+			store.NewID(), lead.UserID, is2.ID, e.p.ID, f.runner.ID, e.clock().UnixMilli()+2000)
+		authorMain2, worked2, err := authorOfIssueWork(ctx, e.DB.Q(), e.load(is2.ID).Issue, "2222222222222222222222222222222222222222")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if authorMain2 != member.UserID || slices.Contains(worked2, lead.UserID) {
+			t.Fatalf("expected latest pusher %s and lead excluded from worked=%v, got author=%s", member.UserID, worked2, authorMain2)
+		}
+		e.ok(e.RunnerEnd(ctx, f.ra, memberJob2.ID, RunnerEndInput{Attempt: memberJob2.Attempt, Outcome: "done"}))
+	})
+}
+
+func TestEarlierPusherInProgressAndHumanReviewerGuards(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		f := e.runnerSetup("Box", worksForOwner)
+		lead := f.bot
+		member := e.runnerAgent(e.owner, "MemberBot")
+		must(e.SetAgentSetup(ctx, e.owner, member.UserID, AgentSetupInput{
+			RunnerID: &f.runner.ID, Program: "codex", WorksFor: worksForMembers, WorksForAgents: &[]string{lead.UserID}, MaxMinutes: 60, Enabled: true,
+		}))(t)
+		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{
+			AgentsReviewerID: &lead.UserID, AgentsReviewRounds: ptr(int64(3)),
+		}))(t)
+		todo := e.p.status("Todo")
+		inProgress := e.p.status("In Progress")
+		reviewStatus := e.p.status("In Review")
+
+		// Subcase A: Lead had the issue while In Progress, then handed it off -> cannot review.
+		isA := e.issue("In progress handoff", IssueInput{AssigneeID: &lead.UserID})
+		jA := f.handoffOne("inst-1")
+		kA := ""
+		e.ok(e.DB.Q().Get(ctx, &kA, `SELECT key_id FROM agent_jobs WHERE id = ?`, jA.ID))
+		aLeadA := Actor{UserID: lead.UserID, Kind: "agent", KeyID: kA, JobID: jA.ID, Via: "mcp", Scopes: []string{ScopeRead, ScopeWrite}}
+		must(e.UpdateIssue(ctx, aLeadA, isA.ID, IssueInput{StatusID: &inProgress}))(t)
+		must(e.UpdateIssue(ctx, aLeadA, isA.ID, IssueInput{StatusID: &todo, AssigneeID: &member.UserID}))(t)
+		e.ok(e.RunnerEnd(ctx, f.ra, jA.ID, RunnerEndInput{Attempt: jA.Attempt, Outcome: "done"}))
+		jMA := f.handoffOne("inst-1")
+		kMA := ""
+		e.ok(e.DB.Q().Get(ctx, &kMA, `SELECT key_id FROM agent_jobs WHERE id = ?`, jMA.ID))
+		aMemA := Actor{UserID: member.UserID, Kind: "agent", KeyID: kMA, JobID: jMA.ID, Via: "mcp", Scopes: []string{ScopeRead, ScopeWrite}}
+		must(e.UpdateIssue(ctx, aMemA, isA.ID, IssueInput{StatusID: &inProgress}))(t)
+		must(e.UpdateIssue(ctx, aMemA, isA.ID, IssueInput{StatusID: &reviewStatus}))(t)
+		e.ok(e.RunnerEnd(ctx, f.ra, jMA.ID, RunnerEndInput{Attempt: jMA.Attempt, Outcome: "done"}))
+		if poll := f.poll("inst-1", nil, 2); len(poll.Jobs) != 0 {
+			t.Fatalf("lead who had issue in progress must not get review job, got %+v", poll.Jobs)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM events WHERE issue_id = ? AND kind = 'issue.review_needed'`, isA.ID); n != 1 {
+			t.Fatalf("expected manager fallback for lead in-progress handoff, got %d", n)
+		}
+
+		// Subcase B: Lead handed issue out in Todo, but pushed an earlier commit -> cannot review.
+		fake := githubtest.New()
+		e.HTTP = fake.Client()
+		repo := fake.NewRepo("nova-works/rocket", true)
+		app := fake.NewApp("nova-works")
+		instID := app.Install(repo)
+		_, repoID, _ := e.connected(app, instID, repo)
+		isB := e.issue("Earlier push", IssueInput{AssigneeID: &lead.UserID})
+		jB := f.handoffOne("inst-1")
+		kB := ""
+		e.ok(e.DB.Q().Get(ctx, &kB, `SELECT key_id FROM agent_jobs WHERE id = ?`, jB.ID))
+		aLeadB := Actor{UserID: lead.UserID, Kind: "agent", KeyID: kB, JobID: jB.ID, Via: "mcp", Scopes: []string{ScopeRead, ScopeWrite}}
+		e.sql(`INSERT INTO agent_job_pushes (issue_id, repo_id, pr_number, head_sha, agent_id, job_id, created_at)
+			VALUES (?, ?, 2, 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', ?, ?, ?)`,
+			isB.ID, repoID, lead.UserID, jB.ID, e.clock().UnixMilli())
+		must(e.UpdateIssue(ctx, aLeadB, isB.ID, IssueInput{AssigneeID: &member.UserID}))(t)
+		e.ok(e.RunnerEnd(ctx, f.ra, jB.ID, RunnerEndInput{Attempt: jB.Attempt, Outcome: "done"}))
+		jMB := f.handoffOne("inst-1")
+		kMB := ""
+		e.ok(e.DB.Q().Get(ctx, &kMB, `SELECT key_id FROM agent_jobs WHERE id = ?`, jMB.ID))
+		aMemB := Actor{UserID: member.UserID, Kind: "agent", KeyID: kMB, JobID: jMB.ID, Via: "mcp", Scopes: []string{ScopeRead, ScopeWrite}}
+		must(e.UpdateIssue(ctx, aMemB, isB.ID, IssueInput{StatusID: &inProgress}))(t)
+		e.sql(`INSERT INTO agent_job_pushes (issue_id, repo_id, pr_number, head_sha, agent_id, job_id, created_at)
+			VALUES (?, ?, 2, 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb', ?, ?, ?)`,
+			isB.ID, repoID, member.UserID, jMB.ID, e.clock().UnixMilli()+1000)
+		must(e.UpdateIssue(ctx, aMemB, isB.ID, IssueInput{StatusID: &reviewStatus}))(t)
+		e.ok(e.RunnerEnd(ctx, f.ra, jMB.ID, RunnerEndInput{Attempt: jMB.Attempt, Outcome: "done"}))
+		if poll := f.poll("inst-1", nil, 2); len(poll.Jobs) != 0 {
+			t.Fatalf("lead who pushed earlier commit must not get review job, got %+v", poll.Jobs)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM events WHERE issue_id = ? AND kind = 'issue.review_needed'`, isB.ID); n != 1 {
+			t.Fatalf("expected manager fallback for earlier pusher, got %d", n)
+		}
+
+		// Subcase C: Human reviewer who gave the issue away in Todo stays an author (refused as today).
+		humanRev := e.join("ReviewerHuman", "member")
+		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{
+			AgentsReviewerID: &humanRev.UserID, AgentsReviewRounds: ptr(int64(3)),
+		}))(t)
+		isC := e.issue("Human handoff", IssueInput{AssigneeID: &humanRev.UserID})
+		must(e.UpdateIssue(ctx, humanRev, isC.ID, IssueInput{AssigneeID: &member.UserID}))(t)
+		jMC := f.handoffOne("inst-1")
+		kMC := ""
+		e.ok(e.DB.Q().Get(ctx, &kMC, `SELECT key_id FROM agent_jobs WHERE id = ?`, jMC.ID))
+		aMemC := Actor{UserID: member.UserID, Kind: "agent", KeyID: kMC, JobID: jMC.ID, Via: "mcp", Scopes: []string{ScopeRead, ScopeWrite}}
+		must(e.UpdateIssue(ctx, aMemC, isC.ID, IssueInput{StatusID: &inProgress}))(t)
+		must(e.UpdateIssue(ctx, aMemC, isC.ID, IssueInput{StatusID: &reviewStatus}))(t)
+		e.ok(e.RunnerEnd(ctx, f.ra, jMC.ID, RunnerEndInput{Attempt: jMC.Attempt, Outcome: "done"}))
+		var detail string
+		e.ok(e.DB.Q().Get(ctx, &detail, `SELECT new_value FROM events WHERE issue_id = ? AND kind = 'issue.review_needed'`, isC.ID))
+		if !strings.Contains(detail, "authored this work") {
+			t.Fatalf("expected human reviewer who handed issue away in Todo to stay author, got %q", detail)
+		}
+	})
 }

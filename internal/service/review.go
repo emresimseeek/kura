@@ -219,10 +219,49 @@ func authorOfIssueWork(ctx context.Context, q *store.Q, is Issue, headSHA string
 	if err != nil {
 		return "", nil, err
 	}
-	worked, _ = workedOn(steps, stage, assigneeMain)
+	idSet := map[string]bool{}
+	var ids []string
+	addID := func(id string) {
+		if id != "" && !idSet[id] {
+			idSet[id] = true
+			ids = append(ids, id)
+		}
+	}
+	addID(assigneeMain)
+	for _, st := range steps {
+		addID(st.Actor)
+		addID(st.Old)
+		addID(st.New)
+	}
+	agents := map[string]bool{}
+	if len(ids) > 0 {
+		var agentIDs []string
+		if err := q.SelectIn(ctx, &agentIDs, `SELECT id FROM users WHERE id IN (?) AND kind = 'agent'`, ids); err != nil {
+			return "", nil, err
+		}
+		for _, id := range agentIDs {
+			agents[id] = true
+		}
+	}
+	worked, _ = workedOnFor(steps, stage, assigneeMain, agents)
+
+	// Any agent that pushed any commit for this issue stays an author, even on an earlier head.
+	var pushers []string
+	if err := q.Select(ctx, &pushers, `SELECT DISTINCT agent_id FROM agent_job_pushes WHERE issue_id = ? AND agent_id IS NOT NULL ORDER BY agent_id`, is.ID); err != nil {
+		return "", nil, err
+	}
+	for _, id := range pushers {
+		main, err := mainAgent(ctx, q, id)
+		if err != nil {
+			return "", nil, err
+		}
+		if main != "" && !slices.Contains(worked, main) {
+			worked = append(worked, main)
+		}
+	}
 	if headSHA != "" {
 		var pushedBy *string
-		if err := q.Get(ctx, &pushedBy, `SELECT agent_id FROM agent_job_pushes WHERE issue_id = ? AND head_sha = ? ORDER BY created_at DESC LIMIT 1`, is.ID, headSHA); err == nil && deref(pushedBy) != "" {
+		if err := q.Get(ctx, &pushedBy, `SELECT agent_id FROM agent_job_pushes WHERE issue_id = ? AND head_sha = ? AND agent_id IS NOT NULL ORDER BY created_at DESC, repo_id DESC, pr_number DESC, head_sha DESC LIMIT 1`, is.ID, headSHA); err == nil && deref(pushedBy) != "" {
 			if authorMain, err = mainAgent(ctx, q, *pushedBy); err != nil {
 				return "", nil, err
 			}
@@ -231,16 +270,39 @@ func authorOfIssueWork(ctx context.Context, q *store.Q, is Issue, headSHA string
 			return "", nil, err
 		}
 	}
-	var lastJobAgent *string
-	if err := q.Get(ctx, &lastJobAgent, `SELECT agent_id FROM agent_jobs WHERE issue_id = ? AND reason <> ? AND agent_id IS NOT NULL ORDER BY created_at DESC, id DESC LIMIT 1`, is.ID, jobReasonReview); err == nil && deref(lastJobAgent) != "" {
-		if authorMain, err = mainAgent(ctx, q, *lastJobAgent); err != nil {
+	if len(pushers) > 0 {
+		var latestPusher *string
+		if err := q.Get(ctx, &latestPusher, `SELECT agent_id FROM agent_job_pushes WHERE issue_id = ? AND agent_id IS NOT NULL ORDER BY created_at DESC, repo_id DESC, pr_number DESC, head_sha DESC LIMIT 1`, is.ID); err == nil && deref(latestPusher) != "" {
+			if authorMain, err = mainAgent(ctx, q, *latestPusher); err != nil {
+				return "", nil, err
+			}
+			return authorMain, worked, nil
+		} else if err != nil && !store.NotFound(err) {
 			return "", nil, err
 		}
-		return authorMain, worked, nil
-	} else if err != nil && !store.NotFound(err) {
+	}
+	if assigneeMain != "" && slices.Contains(worked, assigneeMain) {
+		return assigneeMain, worked, nil
+	}
+	var lastJobAgents []string
+	if err := q.Select(ctx, &lastJobAgents, `SELECT agent_id FROM agent_jobs WHERE issue_id = ? AND reason <> ? AND agent_id IS NOT NULL ORDER BY created_at DESC, id DESC`, is.ID, jobReasonReview); err != nil {
 		return "", nil, err
 	}
-	return assigneeMain, worked, nil
+	seenJobs := map[string]bool{}
+	for _, id := range lastJobAgents {
+		if seenJobs[id] {
+			continue
+		}
+		seenJobs[id] = true
+		cand, err := mainAgent(ctx, q, id)
+		if err != nil {
+			return "", nil, err
+		}
+		if cand != "" && slices.Contains(worked, cand) {
+			return cand, worked, nil
+		}
+	}
+	return "", worked, nil
 }
 
 func reviewRoundsSince(ctx context.Context, q *store.Q, issueID string) (int64, error) {
