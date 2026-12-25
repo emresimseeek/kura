@@ -836,6 +836,8 @@ func (m *Manager) ResetWorktree(ctx context.Context, req ResetRequest) (ResetRes
 	if _, _, err := m.gitRun(ctx, baseOpts, "read-tree", headOID); err != nil {
 		return res, err
 	}
+	// Refresh stat info on the temporary index so unchanged files are not reported by diff-index.
+	_, _, _ = m.gitRun(ctx, baseOpts, "update-index", "-q", "--refresh")
 
 	untrackedRaw, errStr, _, err := m.gitRunBytes(ctx, baseOpts, "ls-files", "--others", "--exclude-standard", "-z")
 	if err != nil {

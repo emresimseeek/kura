@@ -845,7 +845,16 @@ func TestConflictPromptPersistsAcrossJobsAndSkipsIntegration(t *testing.T) {
 			// Leave conflict markers untouched -> Turn must fail commit and end failed naming README.md.
 			_ = os.WriteFile(filepath.Join(spec.Dir, "README.md"), []byte("<<<<<<< ours\na\n=======\nb\n>>>>>>> theirs\n"), 0o600)
 			go func() {
-				s.events <- program.Event{Kind: program.Turn, At: time.UnixMilli(1)}
+				// Emit turns until the runner finishes (it sends up to maxConflictTurns repair turns).
+				for range maxConflictTurns + 1 {
+					select {
+					case s.events <- program.Event{Kind: program.Turn, At: time.UnixMilli(1)}:
+					case <-s.finishCh:
+						s.res = program.Result{Outcome: program.Done}
+						close(s.events)
+						return
+					}
+				}
 				<-s.finishCh
 				s.res = program.Result{Outcome: program.Done}
 				close(s.events)
