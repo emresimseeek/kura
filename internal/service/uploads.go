@@ -273,15 +273,13 @@ func (s *Service) DownloadFile(ctx context.Context, token, ip string, consume bo
 	if token == "" {
 		return File{}, nil, errDownloadGone
 	}
-	undo, err := s.limits.take(wrongDownloads(ip))
-	if err != nil {
-		return File{}, nil, err
-	}
 	hash, ticket, err := s.downloads.lookup(token, s.clock(), errDownloadGone, consume)
 	if err != nil {
+		if _, limitErr := s.limits.take(wrongDownloads(ip)); limitErr != nil {
+			return File{}, nil, limitErr
+		}
 		return File{}, nil, err
 	}
-	undo()
 	failUse := func(err error) {
 		if !consume {
 			return
@@ -332,15 +330,13 @@ func (s *Service) UploadFile(ctx context.Context, token, ip string, contentLengt
 	if token == "" {
 		return File{}, errUploadGone
 	}
-	undo, err := s.limits.take(wrongUploads(ip))
-	if err != nil {
-		return File{}, err
-	}
 	hash, ticket, err := s.uploads.lookup(token, s.clock(), errUploadGone, true)
 	if err != nil {
+		if _, limitErr := s.limits.take(wrongUploads(ip)); limitErr != nil {
+			return File{}, limitErr
+		}
 		return File{}, err
 	}
-	undo()
 	if contentLength >= 0 && contentLength != ticket.size {
 		s.uploads.release(hash)
 		return File{}, invalid("The body must be exactly the size that prepare_upload was told")
