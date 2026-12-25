@@ -18,21 +18,21 @@ type BuildWorkerClient struct {
 	Socket string
 }
 
-// WorkerLimits carries runner-managed disk settings and busy issue keys to the builder.
+// WorkerLimits carries runner-managed disk settings and busy build copies to the builder.
 type WorkerLimits struct {
 	BuildDiskLimitGB int
 	BuildCopyHours   int
 	MinFreeGB        int
 	HasBusyKeys      bool
-	BusyKeys         []string
+	BusyCopies       []buildproto.BuildCopyRef
 }
 
 // CleanResult summarizes a builder volume cleanup call.
 type CleanResult struct {
-	RemovedKeys []string
-	DiskUsed    int64
-	DiskFree    int64
-	DiskTotal   int64
+	RemovedCopies []buildproto.BuildCopyRef
+	DiskUsed      int64
+	DiskFree      int64
+	DiskTotal     int64
 }
 
 // Health verifies the build worker is reachable and speaks the matching protocol version.
@@ -61,7 +61,7 @@ func (c *BuildWorkerClient) Health(ctx context.Context, limits WorkerLimits) (bu
 		BuildCopyHours:   limits.BuildCopyHours,
 		MinFreeGB:        limits.MinFreeGB,
 		HasBusyKeys:      limits.HasBusyKeys,
-		BusyKeys:         limits.BusyKeys,
+		BusyCopies:       limits.BusyCopies,
 	}); err != nil {
 		return buildproto.WorkerMsg{}, err
 	}
@@ -98,7 +98,7 @@ func (c *BuildWorkerClient) Clean(ctx context.Context, limits WorkerLimits, all 
 		BuildCopyHours:   limits.BuildCopyHours,
 		MinFreeGB:        limits.MinFreeGB,
 		HasBusyKeys:      limits.HasBusyKeys,
-		BusyKeys:         limits.BusyKeys,
+		BusyCopies:       limits.BusyCopies,
 	}); err != nil {
 		return out, err
 	}
@@ -109,9 +109,9 @@ func (c *BuildWorkerClient) Clean(ctx context.Context, limits WorkerLimits, all 
 		}
 		switch resp.Type {
 		case buildproto.MsgClean:
-			for _, k := range resp.RemovedKeys {
-				if buildproto.ValidateWorkKey(k) == nil {
-					out.RemovedKeys = append(out.RemovedKeys, k)
+			for _, ref := range resp.RemovedCopies {
+				if buildproto.ValidateProjectID(ref.ProjectID) == nil && buildproto.ValidateWorkKey(ref.WorkKey) == nil {
+					out.RemovedCopies = append(out.RemovedCopies, ref)
 				}
 			}
 		case buildproto.MsgDone:
@@ -128,9 +128,12 @@ func (c *BuildWorkerClient) Clean(ctx context.Context, limits WorkerLimits, all 
 }
 
 // Remove deletes a build copy directory on the worker when the runner cleans up its worktree.
-func (c *BuildWorkerClient) Remove(ctx context.Context, workKey string) error {
+func (c *BuildWorkerClient) Remove(ctx context.Context, projectID, workKey string) error {
 	if c == nil || c.Socket == "" {
 		return nil
+	}
+	if err := buildproto.ValidateProjectID(projectID); err != nil {
+		return err
 	}
 	if err := buildproto.ValidateWorkKey(workKey); err != nil {
 		return err
@@ -144,7 +147,7 @@ func (c *BuildWorkerClient) Remove(ctx context.Context, workKey string) error {
 	}
 	defer conn.Close()
 	_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
-	if err := buildproto.WriteFrame(conn, buildproto.WorkerMsg{Type: buildproto.MsgRemove, WorkKey: workKey}); err != nil {
+	if err := buildproto.WriteFrame(conn, buildproto.WorkerMsg{Type: buildproto.MsgRemove, ProjectID: projectID, WorkKey: workKey}); err != nil {
 		return err
 	}
 	var resp buildproto.WorkerMsg
@@ -157,8 +160,8 @@ func (c *BuildWorkerClient) Remove(ctx context.Context, workKey string) error {
 	return nil
 }
 
-// ListCopies returns all build copy keys currently present on the build worker.
-func (c *BuildWorkerClient) ListCopies(ctx context.Context) ([]string, error) {
+// ListCopies returns all build copies currently present on the build worker.
+func (c *BuildWorkerClient) ListCopies(ctx context.Context) ([]buildproto.BuildCopyRef, error) {
 	if c == nil || c.Socket == "" {
 		return nil, nil
 	}
@@ -174,7 +177,7 @@ func (c *BuildWorkerClient) ListCopies(ctx context.Context) ([]string, error) {
 	if err := buildproto.WriteFrame(conn, buildproto.WorkerMsg{Type: buildproto.MsgList}); err != nil {
 		return nil, err
 	}
-	var out []string
+	var out []buildproto.BuildCopyRef
 	for {
 		var resp buildproto.WorkerMsg
 		if err := buildproto.ReadFrame(conn, &resp); err != nil {
@@ -182,9 +185,9 @@ func (c *BuildWorkerClient) ListCopies(ctx context.Context) ([]string, error) {
 		}
 		switch resp.Type {
 		case buildproto.MsgList:
-			for _, k := range resp.WorkCopies {
-				if buildproto.ValidateWorkKey(k) == nil {
-					out = append(out, k)
+			for _, ref := range resp.Copies {
+				if buildproto.ValidateProjectID(ref.ProjectID) == nil && buildproto.ValidateWorkKey(ref.WorkKey) == nil {
+					out = append(out, ref)
 				}
 			}
 		case buildproto.MsgDone:
@@ -221,6 +224,7 @@ func (c *BuildWorkerClient) Cancel(ctx context.Context, runID string) error {
 
 type workerRunParams struct {
 	ID         string
+	ProjectID  string
 	WorkKey    string
 	RepoName   string
 	Command    string
@@ -261,6 +265,12 @@ type workerRunResult struct {
 
 func (c *BuildWorkerClient) RunBuild(ctx context.Context, rm *repo.Manager, p workerRunParams) (workerRunResult, error) {
 	var res workerRunResult
+	if err := buildproto.ValidateProjectID(p.ProjectID); err != nil {
+		return res, err
+	}
+	if err := buildproto.ValidateWorkKey(p.WorkKey); err != nil {
+		return res, err
+	}
 	var d net.Dialer
 	conn, err := d.DialContext(ctx, "unix", c.Socket)
 	if err != nil {
@@ -285,6 +295,7 @@ func (c *BuildWorkerClient) RunBuild(ctx context.Context, rm *repo.Manager, p wo
 		Type:             buildproto.MsgRun,
 		Protocol:         buildproto.ProtocolVersion,
 		ID:               p.ID,
+		ProjectID:        p.ProjectID,
 		WorkKey:          p.WorkKey,
 		Command:          p.Command,
 		Env:              p.Env,
@@ -296,7 +307,7 @@ func (c *BuildWorkerClient) RunBuild(ctx context.Context, rm *repo.Manager, p wo
 		BuildCopyHours:   p.Limits.BuildCopyHours,
 		MinFreeGB:        p.Limits.MinFreeGB,
 		HasBusyKeys:      p.Limits.HasBusyKeys,
-		BusyKeys:         p.Limits.BusyKeys,
+		BusyCopies:       p.Limits.BusyCopies,
 	}); err != nil {
 		return res, err
 	}

@@ -15,6 +15,6 @@ func configureProcGroup(_ *exec.Cmd) {}
 
 func killProcGroup(_ int, _ bool) {}
 
-func openFileNoFollow(path string) (*os.File, error) {
-	return os.Open(path)
+func openFileRootNoFollow(root *os.Root, rel string) (*os.File, error) {
+	return root.Open(rel)
 }

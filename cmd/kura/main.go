@@ -105,6 +105,8 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 		return runnerCommand(ctx, args, out)
 	case "build-worker":
 		return buildWorkerCommand(ctx)
+	case "build-exec":
+		return buildExecCommand(args)
 	case "build-mcp":
 		return buildMCPCommand(ctx)
 	case "usage":

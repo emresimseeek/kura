@@ -80,6 +80,9 @@ func TestDiskConfigValidationAndRemoteOverride(t *testing.T) {
 	}()
 	r.builds.client = &BuildWorkerClient{Socket: sock}
 	r.builds.ready = true
+	r.builds.knownProjects["KUR-1-2"] = "proj-1"
+	r.builds.knownProjects["KUR-1-review"] = "proj-1"
+	r.builds.knownProjects["KUR-2"] = "proj-2"
 
 	// Apply remote override with one invalid field and clean_now.
 	r.applyPollResponse(context.Background(), PollResponse{
@@ -197,7 +200,7 @@ func TestCleanupRemovesFreshStartCopySkipsReviewAndKeepsUnpushedWorktree(t *test
 			}
 			var req buildproto.WorkerMsg
 			if buildproto.ReadFrame(c, &req) == nil && req.Type == buildproto.MsgRemove {
-				removedCopies = append(removedCopies, req.WorkKey)
+				removedCopies = append(removedCopies, req.ProjectID+"/"+req.WorkKey)
 				_ = buildproto.WriteFrame(c, buildproto.WorkerMsg{Type: buildproto.MsgDone, OK: true})
 			}
 			c.Close()
@@ -214,6 +217,9 @@ func TestCleanupRemovesFreshStartCopySkipsReviewAndKeepsUnpushedWorktree(t *test
 	}
 	r.builds.client = &BuildWorkerClient{Socket: sock}
 	r.builds.ready = true
+	r.builds.knownProjects["KUR-1-2"] = "proj-1"
+	r.builds.knownProjects["KUR-1-review"] = "proj-1"
+	r.builds.knownProjects["KUR-2"] = "proj-2"
 
 	// Fresh-start clean worktree KUR-1-2: worktree AND build copy removed.
 	prepFresh, err := r.repo.Prepare(context.Background(), repo.PrepareRequest{
@@ -269,7 +275,7 @@ func TestCleanupRemovesFreshStartCopySkipsReviewAndKeepsUnpushedWorktree(t *test
 		t.Fatalf("unpushed worktree must be kept: %v", err)
 	}
 	got := strings.Join(removedCopies, ",")
-	if !strings.Contains(got, "KUR-1-2") || !strings.Contains(got, "KUR-2") || strings.Contains(got, "KUR-1-review") {
+	if !strings.Contains(got, "proj-1/KUR-1-2") || !strings.Contains(got, "proj-2/KUR-2") || strings.Contains(got, "KUR-1-review") {
 		t.Fatalf("unexpected removed build copies: %v", removedCopies)
 	}
 }
@@ -339,14 +345,15 @@ func TestNeedFullTriggersExactlyOneFullSyncAndDoubleNeedFullFails(t *testing.T) 
 	bm.r.repo = rm
 	bm.client = &BuildWorkerClient{Socket: sock}
 	bm.copyState["KUR-NF"] = buildCopyState{
-		Entries:  map[string]repo.TreeEntry{"a.go": {Mode: "100644", OID: "deadbeef"}},
-		RepoName: "org/app",
+		ProjectID: "proj-kur",
+		Entries:   map[string]repo.TreeEntry{"a.go": {Mode: "100644", OID: "deadbeef"}},
+		RepoName:  "org/app",
 	}
 	regCtx, regCancel := context.WithCancel(context.Background())
 	defer regCancel()
 	reg := &buildJobReg{
 		workKey: "KUR-NF",
-		job:     Job{ID: "j1", Issue: JobIssue{ID: "i1", Key: "KUR-NF"}, Project: JobProject{Key: "KUR"}, Repo: &JobRepo{Name: "org/app"}},
+		job:     Job{ID: "j1", Issue: JobIssue{ID: "i1", Key: "KUR-NF"}, Project: JobProject{ID: "proj-kur", Key: "KUR"}, Repo: &JobRepo{Name: "org/app"}},
 		ctx:     regCtx,
 		cancel:  regCancel,
 	}
@@ -366,7 +373,7 @@ func TestNeedFullTriggersExactlyOneFullSyncAndDoubleNeedFullFails(t *testing.T) 
 	fullFlags = nil
 	alwaysNeedFull = true
 	mu.Unlock()
-	bm.copyState["KUR-NF"] = buildCopyState{Entries: map[string]repo.TreeEntry{}, RepoName: "org/app"}
+	bm.copyState["KUR-NF"] = buildCopyState{ProjectID: "proj-kur", Entries: map[string]repo.TreeEntry{}, RepoName: "org/app"}
 	it2 := &buildQueueItem{id: "b2", reg: reg, command: "ok", timeoutSec: 30, state: "running", ready: make(chan struct{}), done: make(chan struct{}), outputPath: filepath.Join(base, "b2.log")}
 	resp2 := bm.execOnWorker(it2)
 	mu.Lock()

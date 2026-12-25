@@ -5,6 +5,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -15,7 +16,13 @@ func TestWorkerHealthRunAndSyncBack(t *testing.T) {
 	dir := t.TempDir()
 	sock := shortSockPath(t)
 	ready := make(chan struct{})
-	w, err := New(Options{Dir: filepath.Join(dir, "work"), Socket: sock, Version: "test", Ready: ready})
+	w, err := New(Options{
+		Dir:        filepath.Join(dir, "work"),
+		Socket:     sock,
+		Version:    "test",
+		Unconfined: runtime.GOOS != "linux",
+		Ready:      ready,
+	})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -51,6 +58,7 @@ func TestWorkerHealthRunAndSyncBack(t *testing.T) {
 		Type:       buildproto.MsgRun,
 		Protocol:   buildproto.ProtocolVersion,
 		ID:         "run-1",
+		ProjectID:  "proj-a",
 		WorkKey:    "KUR-140",
 		Command:    "echo hi-$DUMMY_VAL && echo gen > out.txt && echo ignored > node_modules/x.js && ln -sf /etc/passwd escape",
 		Env:        map[string]string{"DUMMY_VAL": "ok"},
@@ -118,7 +126,7 @@ finish:
 	if _, bad := synced["escape"]; bad {
 		t.Fatalf("escaping symlink leaked back: %v", synced)
 	}
-	if _, err := os.Stat(filepath.Join(dir, "work", "builds", "KUR-140", "node_modules", "x.js")); err != nil {
+	if _, err := os.Stat(filepath.Join(dir, "work", "projects", "proj-a", "builds", "KUR-140", "node_modules", "x.js")); err != nil {
 		t.Fatalf("ignored file should stay in build copy: %v", err)
 	}
 
@@ -141,27 +149,27 @@ finish:
 		t.Fatalf("expected cached disk_used 4242 with 0 walks, got %d calls=%d", h2.DiskUsed, calls)
 	}
 
-	// MsgList reports KUR-140.
+	// MsgList reports proj-a/KUR-140.
 	conn, err = net.Dial("unix", sock)
 	if err != nil {
 		t.Fatalf("dial list: %v", err)
 	}
 	_ = buildproto.WriteFrame(conn, buildproto.WorkerMsg{Type: buildproto.MsgList})
-	var listed []string
+	var listed []buildproto.BuildCopyRef
 	for {
 		var m buildproto.WorkerMsg
 		if err := buildproto.ReadFrame(conn, &m); err != nil {
 			t.Fatalf("read list: %v", err)
 		}
 		if m.Type == buildproto.MsgList {
-			listed = append(listed, m.WorkCopies...)
+			listed = append(listed, m.Copies...)
 		} else if m.Type == buildproto.MsgDone {
 			break
 		}
 	}
 	conn.Close()
-	if len(listed) != 1 || listed[0] != "KUR-140" {
-		t.Fatalf("unexpected list result: %v", listed)
+	if len(listed) != 1 || listed[0].ProjectID != "proj-a" || listed[0].WorkKey != "KUR-140" {
+		t.Fatalf("unexpected list result: %+v", listed)
 	}
 
 	// Full sync removes stale non-ignored file (out.txt) while keeping ignored node_modules/x.js.
@@ -175,6 +183,7 @@ finish:
 		Type:       buildproto.MsgRun,
 		Protocol:   buildproto.ProtocolVersion,
 		ID:         "run-2",
+		ProjectID:  "proj-a",
 		WorkKey:    "KUR-140",
 		Command:    "(sleep 120 &) ; test ! -e out.txt && echo clean-bg",
 		TimeoutSec: 30,
@@ -208,7 +217,7 @@ finish:
 	if done2.ExitCode != 0 || done2.TimedOut || !strings.Contains(out2.String(), "clean-bg") {
 		t.Fatalf("unexpected run 2 result: done=%+v out=%q", done2, out2.String())
 	}
-	if _, err := os.Stat(filepath.Join(dir, "work", "builds", "KUR-140", "node_modules", "x.js")); err != nil {
+	if _, err := os.Stat(filepath.Join(dir, "work", "projects", "proj-a", "builds", "KUR-140", "node_modules", "x.js")); err != nil {
 		t.Fatalf("ignored file removed on full sync: %v", err)
 	}
 	cancel()

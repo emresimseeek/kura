@@ -487,6 +487,7 @@ type RunnerJobIssue struct {
 }
 
 type RunnerJobProject struct {
+	ID           string            `json:"id"`
 	Key          string            `json:"key"`
 	Rights       string            `json:"rights"`
 	Build        bool              `json:"build"`
@@ -2639,7 +2640,7 @@ func (s *Service) handoffJob(ctx context.Context, ra RunnerActor, seq, now int64
 				Key:          keyToken,
 				MCPURL:       s.Cfg.BaseURL + "/mcp",
 				Issue:        RunnerJobIssue{ID: *j.TalkID, Key: "", Title: "Talk with " + agName, URL: s.Cfg.BaseURL + "/projects/" + p.ID + "/talks/" + *j.TalkID},
-				Project:      RunnerJobProject{Key: p.Key, Rights: rightsLocal, Build: false, Internet: internetOff},
+				Project:      RunnerJobProject{ID: p.ID, Key: p.Key, Rights: rightsLocal, Build: false, Internet: internetOff},
 				Agent:        RunnerJobAgent{ID: *j.AgentID, Name: agName, GitName: setup.GitName, GitEmail: setup.GitEmail},
 				Program:      setup.Program,
 				Model:        setup.Model,
@@ -2691,7 +2692,7 @@ func (s *Service) handoffJob(ctx context.Context, ra RunnerActor, seq, now int64
 			Key:          keyToken,
 			MCPURL:       s.Cfg.BaseURL + "/mcp",
 			Issue:        RunnerJobIssue{ID: is.ID, Key: issueK, FormerKeys: formerKeys, Title: is.Title, URL: s.Cfg.BaseURL + "/i/" + is.ID},
-			Project:      RunnerJobProject{Key: p.Key, Rights: projectRights, Build: p.AgentsBuild, BuildMinutes: p.BuildMinutes, BuildSetup: buildSetup, BuildEnv: buildEnv, Internet: p.AgentsInternet, LeakAllow: leakAllows},
+			Project:      RunnerJobProject{ID: p.ID, Key: p.Key, Rights: projectRights, Build: p.AgentsBuild, BuildMinutes: p.BuildMinutes, BuildSetup: buildSetup, BuildEnv: buildEnv, Internet: p.AgentsInternet, LeakAllow: leakAllows},
 			Agent:        RunnerJobAgent{ID: *j.AgentID, Name: agName, GitName: setup.GitName, GitEmail: setup.GitEmail},
 			Program:      setup.Program,
 			Model:        setup.Model,
