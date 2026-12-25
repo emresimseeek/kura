@@ -124,6 +124,7 @@ type fakeServer struct {
 	token       string
 	mu          sync.Mutex
 	polls       []PollRequest
+	ending      atomic.Bool
 	pollHook    func(w http.ResponseWriter, r *http.Request, req PollRequest) bool
 	steps       []StepsRequest
 	sessions    []SessionRequest
@@ -142,6 +143,14 @@ type fakeServer struct {
 	prCh        chan PullRequestRequest
 	ackCh       chan InputsAckRequest
 	pollCh      chan PollRequest
+}
+
+// atEnd answers the last poll of a runner at once, for which it waits up to three seconds.
+func (fs *fakeServer) atEnd(cancel context.CancelFunc) context.CancelFunc {
+	return func() {
+		fs.ending.Store(true)
+		cancel()
+	}
 }
 
 func newFakeServer(t *testing.T, token string) *fakeServer {
@@ -194,6 +203,10 @@ func (fs *fakeServer) serve(w http.ResponseWriter, r *http.Request) {
 		select {
 		case fs.pollCh <- req:
 		default:
+		}
+		if fs.ending.Load() {
+			_ = json.NewEncoder(w).Encode(PollResponse{})
+			return
 		}
 		if hook != nil && hook(w, r, req) {
 			return
@@ -497,6 +510,7 @@ func TestFullJobChainRedactsSecretsAndOpensPR(t *testing.T) {
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
+	cancel = fs.atEnd(cancel)
 	done := make(chan error, 1)
 	go func() { done <- r.Run(ctx) }()
 
@@ -719,6 +733,7 @@ func TestPendingEndSurvivesRestart(t *testing.T) {
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
+	cancel = fs.atEnd(cancel)
 	done := make(chan error, 1)
 	go func() { done <- r.Run(ctx) }()
 
@@ -788,6 +803,7 @@ func TestOldAttemptStoppedBy409AndLocalRightsNoPush(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
+	cancel = fs.atEnd(cancel)
 	done := make(chan error, 1)
 	go func() { done <- r.Run(ctx) }()
 

@@ -142,6 +142,7 @@ func TestClosingTurnRunsOnceTracksUsageAndIgnoresFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
+	cancel = fs.atEnd(cancel)
 	defer cancel()
 	done := make(chan error, 1)
 	go func() { done <- r.Run(ctx) }()
@@ -217,6 +218,7 @@ func TestClosingTurnSkippedWhenJobTooShort(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
+	cancel = fs.atEnd(cancel)
 	defer cancel()
 	done := make(chan error, 1)
 	go func() { done <- r.Run(ctx) }()
@@ -304,6 +306,7 @@ func TestClosingTurnSkippedWhenStopped(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
+	cancel = fs.atEnd(cancel)
 	defer cancel()
 	done := make(chan error, 1)
 	go func() { done <- r.Run(ctx) }()

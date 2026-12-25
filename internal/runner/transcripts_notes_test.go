@@ -127,6 +127,7 @@ func TestTalkWithoutRepoResumesTranscript(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
+	cancel = fs.atEnd(cancel)
 	done := make(chan error, 1)
 	go func() { done <- r.Run(ctx) }()
 
@@ -247,6 +248,7 @@ func TestStackedJobMergesBaseBranchNotDefault(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
+	cancel = fs.atEnd(cancel)
 	done := make(chan error, 1)
 	go func() { done <- r.Run(ctx) }()
 

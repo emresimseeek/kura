@@ -58,6 +58,7 @@ func TestRunnerReportsUsageAndMetrics(t *testing.T) {
 	prog := &usageFakeProgram{name: program.Codex, sess: sess}
 
 	ctx, cancel := context.WithCancel(context.Background())
+	cancel = fs.atEnd(cancel)
 	defer cancel()
 
 	var gotPoll PollRequest

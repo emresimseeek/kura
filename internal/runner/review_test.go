@@ -70,6 +70,7 @@ func TestFinishCalledAfterTurnAndLateInputUnacked(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
+	cancel = fs.atEnd(cancel)
 	done := make(chan error, 1)
 	go func() { done <- r.Run(ctx) }()
 
@@ -130,6 +131,7 @@ func TestFailedTurnFinishes(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
+	cancel = fs.atEnd(cancel)
 	done := make(chan error, 1)
 	go func() { done <- r.Run(ctx) }()
 
@@ -396,6 +398,7 @@ func TestSameTurnInputReadFinishesAndAcks(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
+	cancel = fs.atEnd(cancel)
 	done := make(chan error, 1)
 	go func() { done <- r.Run(ctx) }()
 
@@ -509,6 +512,7 @@ func TestUnreadInputStaysUnackedAndHeld(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
+	cancel = fs.atEnd(cancel)
 	done := make(chan error, 1)
 	go func() { done <- r.Run(ctx) }()
 
@@ -784,6 +788,7 @@ func TestStopCommitsLocallyWithoutPush(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
+	cancel = fs.atEnd(cancel)
 	done := make(chan error, 1)
 	go func() { done <- r.Run(ctx) }()
 
@@ -898,6 +903,7 @@ func TestConflictPromptPersistsAcrossJobsAndSkipsIntegration(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
+	cancel = fs.atEnd(cancel)
 	done := make(chan error, 1)
 	go func() { done <- r.Run(ctx) }()
 
