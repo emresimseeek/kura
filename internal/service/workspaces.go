@@ -716,6 +716,9 @@ func (s *Service) UpdateMember(ctx context.Context, a Actor, workspaceID, userID
 		if err := s.cancelInaccessibleJobs(ctx, q, a, "j.project_id IN (SELECT id FROM projects WHERE workspace_id = ?)", workspaceID); err != nil {
 			return err
 		}
+		if err := removeInaccessibleTeamNodes(ctx, q, "n.project_id IN (SELECT id FROM projects WHERE workspace_id = ?)", workspaceID); err != nil {
+			return err
+		}
 		return s.record(ctx, q, a, events...)
 	})
 	return m, err
@@ -819,6 +822,9 @@ func (s *Service) leave(ctx context.Context, q *store.Q, workspaceID, id string)
 	// Nobody could stop these any more.
 	if err := q.Exec(ctx, stopTimers+`user_id = ? AND issue_id IN (SELECT i.id FROM issues i JOIN projects p ON p.id = i.project_id WHERE p.workspace_id = ?)`,
 		now, now, id, workspaceID); err != nil {
+		return err
+	}
+	if err := removeAgentFromTeams(ctx, q, `n.agent_id = ? AND n.project_id IN (SELECT id FROM projects WHERE workspace_id = ?)`, id, workspaceID); err != nil {
 		return err
 	}
 	for _, query := range []string{

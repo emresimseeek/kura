@@ -1,0 +1,2302 @@
+package service
+
+import (
+	"cmp"
+	"context"
+	"fmt"
+	"net/http"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/emresimseeek/kura/internal/recurrence"
+	"github.com/emresimseeek/kura/internal/store"
+)
+
+// Default limits protect newcomers from runaway token spend; 0 disables a limit.
+const (
+	defaultMaxJobTokens       int64 = 3_000_000
+	defaultMaxDayTokens       int64 = 15_000_000
+	defaultProjectMonthTokens int64 = 100_000_000
+	maxAgentTokenLimit        int64 = 1_000_000_000
+	maxProjectTokenLimit      int64 = 10_000_000_000
+
+	maxOpenProposals = 5
+	maxProposalText  = 2_000
+	maxTeamDepth     = 64
+	maxPlannedWork   = 100
+)
+
+const (
+	waitDayLimit   = "Waiting: daily token limit reached"
+	waitMonthLimit = "Waiting: monthly token limit reached"
+	waitQuietHours = "Waiting for quiet hours to end"
+)
+
+var quietWeekdays = []string{"mon", "tue", "wed", "thu", "fri", "sat", "sun"}
+
+func weekdayKey(d time.Weekday) string {
+	return quietWeekdays[(int(d)+6)%7]
+}
+
+// QuietHours pauses starting new jobs on a runner during the configured window in the owner's time zone.
+type QuietHours struct {
+	Enabled bool     `json:"enabled"`
+	Days    []string `json:"days,omitempty" doc:"Days of week: mon, tue, wed, thu, fri, sat, sun"`
+	From    string   `json:"from,omitempty" doc:"Start time HH:MM in owner's time zone"`
+	To      string   `json:"to,omitempty" doc:"End time HH:MM in owner's time zone (may wrap past midnight)"`
+}
+
+func parseClockMinutes(s string) (int, error) {
+	if len(s) != 5 || s[2] != ':' {
+		return 0, invalid("Quiet hours time must be HH:MM")
+	}
+	t, err := time.Parse("15:04", s)
+	if err != nil {
+		return 0, invalid("Quiet hours time must be HH:MM")
+	}
+	return t.Hour()*60 + t.Minute(), nil
+}
+
+func cleanQuietHours(in QuietHours) (QuietHours, error) {
+	out := QuietHours{Enabled: in.Enabled, Days: []string{}, From: strings.TrimSpace(in.From), To: strings.TrimSpace(in.To)}
+	if !out.Enabled && len(in.Days) == 0 && out.From == "" && out.To == "" {
+		return out, nil
+	}
+	seen := map[string]bool{}
+	for _, raw := range in.Days {
+		d := strings.ToLower(strings.TrimSpace(raw))
+		if !slices.Contains(quietWeekdays, d) {
+			return out, invalid("Quiet hours days must be mon, tue, wed, thu, fri, sat or sun")
+		}
+		if !seen[d] {
+			seen[d] = true
+			out.Days = append(out.Days, d)
+		}
+	}
+	if out.From != "" {
+		if _, err := parseClockMinutes(out.From); err != nil {
+			return out, err
+		}
+	}
+	if out.To != "" {
+		if _, err := parseClockMinutes(out.To); err != nil {
+			return out, err
+		}
+	}
+	if out.Enabled {
+		if len(out.Days) == 0 {
+			return out, invalid("Select at least one day for quiet hours")
+		}
+		if out.From == "" || out.To == "" {
+			return out, invalid("Quiet hours require both from and to times")
+		}
+		fromMin, _ := parseClockMinutes(out.From)
+		toMin, _ := parseClockMinutes(out.To)
+		if fromMin == toMin {
+			return out, invalid("Quiet hours from and to must differ")
+		}
+	}
+	return out, nil
+}
+
+// inQuietHours reports whether now falls inside qh in zone, and when active returns the Unix milli timestamp when it ends.
+func inQuietHours(qh QuietHours, zone *time.Location, now time.Time) (bool, int64) {
+	if !qh.Enabled || len(qh.Days) == 0 || qh.From == "" || qh.To == "" {
+		return false, 0
+	}
+	fromMin, err1 := parseClockMinutes(qh.From)
+	toMin, err2 := parseClockMinutes(qh.To)
+	if err1 != nil || err2 != nil || fromMin == toMin {
+		return false, 0
+	}
+	if zone == nil {
+		zone = time.UTC
+	}
+	local := now.In(zone)
+	curMin := local.Hour()*60 + local.Minute()
+	today := weekdayKey(local.Weekday())
+	y, m, d := local.Date()
+	toH, toM := toMin/60, toMin%60
+	finish := func(dayOffset int) int64 {
+		end := time.Date(y, m, d+dayOffset, toH, toM, 0, 0, zone)
+		if end.UnixMilli() <= now.UnixMilli() {
+			return now.Add(time.Minute).UnixMilli()
+		}
+		return end.UnixMilli()
+	}
+	if fromMin < toMin {
+		if slices.Contains(qh.Days, today) && curMin >= fromMin && curMin < toMin {
+			return true, finish(0)
+		}
+		return false, 0
+	}
+	// Overnight window (e.g. 22:00 to 07:00).
+	if slices.Contains(qh.Days, today) && curMin >= fromMin {
+		return true, finish(1)
+	}
+	yesterday := weekdayKey(local.AddDate(0, 0, -1).Weekday())
+	if slices.Contains(qh.Days, yesterday) && curMin < toMin {
+		return true, finish(0)
+	}
+	return false, 0
+}
+
+func runnerState(online, paused, quiet bool) string {
+	switch {
+	case paused:
+		return "paused"
+	case !online:
+		return "offline"
+	case quiet:
+		return "quiet"
+	default:
+		return "online"
+	}
+}
+
+// Token accounting and limits
+
+// saveAgentJobUsage upserts cumulative usage totals for one job attempt monotonically.
+// Sending the same or smaller counts changes nothing.
+func saveAgentJobUsage(ctx context.Context, q *store.Q, jobID string, attempt int64, lines []UsageLine, now int64) (bool, error) {
+	if len(lines) == 0 || attempt <= 0 {
+		return false, nil
+	}
+	larger := func(col string) string {
+		return fmt.Sprintf("%[1]s = CASE WHEN excluded.%[1]s > agent_job_usage.%[1]s THEN excluded.%[1]s ELSE agent_job_usage.%[1]s END", col)
+	}
+	var changed bool
+	for _, l := range lines {
+		n, err := q.ExecN(ctx, `INSERT INTO agent_job_usage (job_id, attempt, model, helper, input, cache_write, cache_read, output, updated_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+			ON CONFLICT (job_id, attempt, model, helper) DO UPDATE SET `+larger("input")+`, `+larger("cache_write")+`, `+larger("cache_read")+`, `+larger("output")+`,
+				updated_at = excluded.updated_at
+			WHERE excluded.input > agent_job_usage.input OR excluded.cache_write > agent_job_usage.cache_write
+				OR excluded.cache_read > agent_job_usage.cache_read OR excluded.output > agent_job_usage.output`,
+			jobID, attempt, l.Model, l.Helper, l.Input, l.CacheWrite, l.CacheRead, l.Output, now)
+		if err != nil {
+			return false, err
+		}
+		if n > 0 {
+			changed = true
+		}
+	}
+	if changed {
+		var totals struct {
+			Counted int64 `db:"counted"`
+			Cached  int64 `db:"cached"`
+		}
+		if err := q.Get(ctx, &totals, `SELECT COALESCE(CAST(SUM(input + cache_write + output) AS BIGINT), 0) AS counted,
+			COALESCE(CAST(SUM(cache_read) AS BIGINT), 0) AS cached FROM agent_job_usage WHERE job_id = ?`, jobID); err != nil {
+			return false, err
+		}
+		if err := q.Exec(ctx, `UPDATE agent_jobs SET tokens_used = ?, cache_read_tokens = ? WHERE id = ?`, totals.Counted, totals.Cached, jobID); err != nil {
+			return false, err
+		}
+	}
+	return changed, nil
+}
+
+func dayBounds(now time.Time, zone *time.Location) (startMs, nextMs int64) {
+	if zone == nil {
+		zone = time.UTC
+	}
+	l := now.In(zone)
+	y, m, d := l.Date()
+	start := time.Date(y, m, d, 0, 0, 0, 0, zone)
+	next := time.Date(y, m, d+1, 0, 0, 0, 0, zone)
+	return start.UnixMilli(), next.UnixMilli()
+}
+
+func monthBounds(now time.Time, zone *time.Location) (startMs, nextMs int64) {
+	if zone == nil {
+		zone = time.UTC
+	}
+	l := now.In(zone)
+	y, m, _ := l.Date()
+	start := time.Date(y, m, 1, 0, 0, 0, 0, zone)
+	next := time.Date(y, m+1, 1, 0, 0, 0, 0, zone)
+	return start.UnixMilli(), next.UnixMilli()
+}
+
+func ownerZone(ctx context.Context, q *store.Q, ownerID string) (*time.Location, error) {
+	if ownerID == "" {
+		return time.UTC, nil
+	}
+	var z string
+	if err := q.Get(ctx, &z, `SELECT time_zone FROM users WHERE id = ?`, ownerID); store.NotFound(err) {
+		return time.UTC, nil
+	} else if err != nil {
+		return nil, err
+	}
+	return location(z), nil
+}
+
+// projectZone returns the time zone used for a project's monthly token budget:
+// sprints_auto_by when set, else the workspace owner/first admin, else UTC.
+func projectZone(ctx context.Context, q *store.Q, projectID string) (*time.Location, error) {
+	var z string
+	err := q.Get(ctx, &z, `SELECT COALESCE(
+		(SELECT u.time_zone FROM projects p JOIN users u ON u.id = p.sprints_auto_by WHERE p.id = ?),
+		(SELECT u.time_zone FROM projects p JOIN workspace_members wm ON wm.workspace_id = p.workspace_id
+			JOIN users u ON u.id = wm.user_id
+			WHERE p.id = ? AND u.kind = 'human' AND wm.role IN ('owner', 'admin')
+			ORDER BY CASE wm.role WHEN 'owner' THEN 0 ELSE 1 END, wm.joined_at, u.id LIMIT 1),
+		'UTC')`, projectID, projectID)
+	if store.NotFound(err) {
+		return time.UTC, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return location(z), nil
+}
+
+// jobCountedTokens returns fresh input + cache writes + output across all attempts of jobID.
+// Cached reads are stored separately and not counted against limits.
+func jobCountedTokens(ctx context.Context, q *store.Q, jobID string) (int64, error) {
+	var n int64
+	err := q.Get(ctx, &n, `SELECT tokens_used FROM agent_jobs WHERE id = ?`, jobID)
+	return n, err
+}
+
+func agentDayTokens(ctx context.Context, q *store.Q, agentID string, zone *time.Location, now time.Time) (int64, error) {
+	startMs, _ := dayBounds(now, zone)
+	var n int64
+	err := q.Get(ctx, &n, `SELECT COALESCE(CAST(SUM(tokens_used) AS BIGINT), 0)
+		FROM agent_jobs
+		WHERE agent_id = ? AND COALESCE(started_at, created_at) >= ?`, agentID, startMs)
+	return n, err
+}
+
+func projectMonthTokens(ctx context.Context, q *store.Q, projectID string, zone *time.Location, now time.Time) (int64, error) {
+	startMs, _ := monthBounds(now, zone)
+	var n int64
+	err := q.Get(ctx, &n, `SELECT COALESCE(CAST(SUM(tokens_used) AS BIGINT), 0)
+		FROM agent_jobs
+		WHERE project_id = ? AND COALESCE(started_at, created_at) >= ?`, projectID, startMs)
+	return n, err
+}
+
+// tokenLimitWait returns a wait reason and earliest rollover timestamp if starting a new job
+// for setup in p would violate the agent's daily limit or the project's monthly limit.
+func tokenLimitWait(ctx context.Context, q *store.Q, setup AgentSetup, p Project, owner string, now time.Time) (string, int64, error) {
+	if setup.MaxDayTokens > 0 {
+		z, err := ownerZone(ctx, q, owner)
+		if err != nil {
+			return "", 0, err
+		}
+		used, err := agentDayTokens(ctx, q, setup.AgentID, z, now)
+		if err != nil {
+			return "", 0, err
+		}
+		if used >= setup.MaxDayTokens {
+			_, nextMs := dayBounds(now, z)
+			return waitDayLimit, nextMs, nil
+		}
+	}
+	if p.AgentsMonthTokens > 0 {
+		z, err := projectZone(ctx, q, p.ID)
+		if err != nil {
+			return "", 0, err
+		}
+		used, err := projectMonthTokens(ctx, q, p.ID, z, now)
+		if err != nil {
+			return "", 0, err
+		}
+		if used >= p.AgentsMonthTokens {
+			_, nextMs := monthBounds(now, z)
+			return waitMonthLimit, nextMs, nil
+		}
+	}
+	return "", 0, nil
+}
+
+// checkRunningJobLimits checks job, agent-daily and project-monthly token caps after a usage update.
+func checkRunningJobLimits(ctx context.Context, q *store.Q, j AgentJob, setup AgentSetup, p Project, owner string, now time.Time) (bool, string, error) {
+	if setup.MaxJobTokens > 0 {
+		used, err := jobCountedTokens(ctx, q, j.ID)
+		if err != nil {
+			return false, "", err
+		}
+		if used >= setup.MaxJobTokens {
+			return true, fmt.Sprintf("Job token limit reached (%d / %d)", used, setup.MaxJobTokens), nil
+		}
+	}
+	if setup.MaxDayTokens > 0 && j.AgentID != nil {
+		z, err := ownerZone(ctx, q, owner)
+		if err != nil {
+			return false, "", err
+		}
+		used, err := agentDayTokens(ctx, q, *j.AgentID, z, now)
+		if err != nil {
+			return false, "", err
+		}
+		if used >= setup.MaxDayTokens {
+			return true, fmt.Sprintf("Daily token limit reached for this agent (%d / %d)", used, setup.MaxDayTokens), nil
+		}
+	}
+	if p.AgentsMonthTokens > 0 {
+		z, err := projectZone(ctx, q, p.ID)
+		if err != nil {
+			return false, "", err
+		}
+		used, err := projectMonthTokens(ctx, q, p.ID, z, now)
+		if err != nil {
+			return false, "", err
+		}
+		if used >= p.AgentsMonthTokens {
+			return true, fmt.Sprintf("Monthly token limit reached for this project (%d / %d)", used, p.AgentsMonthTokens), nil
+		}
+	}
+	return false, "", nil
+}
+
+func (s *Service) wakeAgentLimitJobs(ctx context.Context, q *store.Q, agentID string) error {
+	var jobs []struct {
+		ID        string  `db:"id"`
+		IssueID   *string `db:"issue_id"`
+		TalkID    *string `db:"talk_id"`
+		ProjectID string  `db:"project_id"`
+		RunnerID  *string `db:"runner_id"`
+	}
+	if err := q.Select(ctx, &jobs, `SELECT id, issue_id, talk_id, project_id, runner_id FROM agent_jobs
+		WHERE agent_id = ? AND state = 'queued' AND detail = ?`, agentID, waitDayLimit); err != nil {
+		return err
+	}
+	for _, j := range jobs {
+		if err := q.Exec(ctx, `UPDATE agent_jobs SET detail = '' WHERE id = ?`, j.ID); err != nil {
+			return err
+		}
+		if err := s.publishJobTarget(ctx, q, j.ID, j.IssueID, j.TalkID, j.ProjectID, "job.changed", nil); err != nil {
+			return err
+		}
+		s.wakeRunners(q, deref(j.RunnerID))
+	}
+	return nil
+}
+
+func (s *Service) wakeProjectLimitJobs(ctx context.Context, q *store.Q, projectID string) error {
+	var jobs []struct {
+		ID       string  `db:"id"`
+		IssueID  *string `db:"issue_id"`
+		TalkID   *string `db:"talk_id"`
+		RunnerID *string `db:"runner_id"`
+	}
+	if err := q.Select(ctx, &jobs, `SELECT id, issue_id, talk_id, runner_id FROM agent_jobs
+		WHERE project_id = ? AND state = 'queued' AND detail = ?`, projectID, waitMonthLimit); err != nil {
+		return err
+	}
+	for _, j := range jobs {
+		if err := q.Exec(ctx, `UPDATE agent_jobs SET detail = '' WHERE id = ?`, j.ID); err != nil {
+			return err
+		}
+		if err := s.publishJobTarget(ctx, q, j.ID, j.IssueID, j.TalkID, projectID, "job.changed", nil); err != nil {
+			return err
+		}
+		s.wakeRunners(q, deref(j.RunnerID))
+	}
+	return nil
+}
+
+// Team tree (KUR-120 / KUR-130)
+
+type TeamNode struct {
+	ID           string  `db:"id" json:"id"`
+	ProjectID    string  `db:"project_id" json:"project_id"`
+	Role         string  `db:"role" json:"role"`
+	AgentID      string  `db:"agent_id" json:"agent_id"`
+	AgentName    string  `db:"agent_name" json:"agent_name"`
+	OwnerID      string  `db:"owner_id" json:"owner_id"`
+	ParentID     *string `db:"parent_id" json:"parent_id"`
+	Position     int64   `db:"position" json:"position"`
+	Program      *string `db:"program" json:"program"`
+	Model        *string `db:"model" json:"model"`
+	Effort       *string `db:"effort" json:"effort"`
+	Instructions *string `db:"instructions" json:"instructions"`
+	AddedBy      *string `db:"added_by" json:"-"`
+	CreatedAt    int64   `db:"created_at" json:"created_at"`
+	UpdatedAt    int64   `db:"updated_at" json:"updated_at"`
+
+	EffectiveProgram      string `db:"effective_program" json:"effective_program"`
+	EffectiveModel        string `db:"effective_model" json:"effective_model"`
+	EffectiveEffort       string `db:"effective_effort" json:"effective_effort"`
+	EffectiveInstructions string `db:"effective_instructions" json:"effective_instructions"`
+	SetupEnabled          bool   `db:"setup_enabled" json:"setup_enabled"`
+}
+
+type TeamNodeInput struct {
+	Role         string  `json:"role"`
+	AgentID      string  `json:"agent_id"`
+	ParentID     *string `json:"parent_id,omitempty"`
+	Position     *int64  `json:"position,omitempty"`
+	Program      *string `json:"program,omitempty" enum:"claude code,codex,antigravity,opencode"`
+	Model        *string `json:"model,omitempty"`
+	Effort       *string `json:"effort,omitempty"`
+	Instructions *string `json:"instructions,omitempty"`
+}
+
+type TeamNodePatch struct {
+	Role         *string `json:"role,omitempty"`
+	AgentID      *string `json:"agent_id,omitempty"`
+	ParentID     *string `json:"parent_id,omitempty" doc:"Empty string moves node to the top (root)"`
+	Position     *int64  `json:"position,omitempty"`
+	Program      *string `json:"program,omitempty" doc:"Empty string clears override"`
+	Model        *string `json:"model,omitempty" doc:"Empty string clears override"`
+	Effort       *string `json:"effort,omitempty" doc:"Empty string clears override"`
+	Instructions *string `json:"instructions,omitempty" doc:"Empty string clears override"`
+}
+
+const teamNodeSelect = `SELECT n.id, n.project_id, n.role, n.agent_id, u.name AS agent_name, COALESCE(u.owner_id, '') AS owner_id,
+	n.parent_id, n.position, n.program, n.model, n.effort, n.instructions, n.added_by, n.created_at, n.updated_at,
+	COALESCE(n.program, s.program, '') AS effective_program,
+	COALESCE(n.model, s.model, '') AS effective_model,
+	COALESCE(n.effort, s.effort, '') AS effective_effort,
+	COALESCE(n.instructions, s.instructions, '') AS effective_instructions,
+	COALESCE(s.enabled, FALSE) AS setup_enabled
+	FROM team_nodes n
+	JOIN users u ON u.id = n.agent_id
+	LEFT JOIN agent_setups s ON s.agent_id = n.agent_id `
+
+func loadTeamNode(ctx context.Context, q *store.Q, id string) (TeamNode, error) {
+	var n TeamNode
+	err := q.Get(ctx, &n, teamNodeSelect+`WHERE n.id = ?`, id)
+	return n, orNotFound(err)
+}
+
+func sameOptStr(a, b *string) bool {
+	return (a == nil) == (b == nil) && (a == nil || *a == *b)
+}
+
+func (s *Service) TeamNodes(ctx context.Context, a Actor, projectID string) ([]TeamNode, error) {
+	q := s.DB.Q()
+	acc, err := s.project(ctx, q, a, projectID, canRead)
+	if err != nil {
+		return nil, err
+	}
+	out := []TeamNode{}
+	if err := q.Select(ctx, &out, teamNodeSelect+`WHERE n.project_id = ? ORDER BY CASE WHEN n.parent_id IS NULL THEN 0 ELSE 1 END, n.position, n.id`, projectID); err != nil {
+		return nil, err
+	}
+	if acc.Level < canManage {
+		for i := range out {
+			if out[i].OwnerID != a.UserID {
+				out[i].Model = nil
+				out[i].Effort = nil
+				out[i].Instructions = nil
+				out[i].EffectiveModel = ""
+				out[i].EffectiveEffort = ""
+				out[i].EffectiveInstructions = ""
+			}
+		}
+	}
+	return out, nil
+}
+
+func validateNodeOverrides(program, model, effort, instructions *string) (p, m, ef, ins *string, err error) {
+	if program != nil && strings.TrimSpace(*program) != "" {
+		v := strings.ToLower(strings.TrimSpace(*program))
+		if !slices.Contains(runnerPrograms, v) {
+			return nil, nil, nil, nil, invalid("Program must be one of claude code, codex, antigravity or opencode")
+		}
+		p = &v
+	}
+	if model != nil && strings.TrimSpace(*model) != "" {
+		v, e := line("Model", *model, 0, 120)
+		if e != nil {
+			return nil, nil, nil, nil, e
+		}
+		m = &v
+	}
+	if effort != nil && strings.TrimSpace(*effort) != "" {
+		v, e := line("Effort", *effort, 0, 40)
+		if e != nil {
+			return nil, nil, nil, nil, e
+		}
+		ef = &v
+	}
+	if instructions != nil && *instructions != "" {
+		v, e := text("Instructions", strings.ReplaceAll(*instructions, "\r\n", "\n"), 0, maxRunnerInstructions)
+		if e != nil {
+			return nil, nil, nil, nil, e
+		}
+		ins = &v
+	}
+	return p, m, ef, ins, nil
+}
+
+func checkTeamAgentAllowed(ctx context.Context, q *store.Q, a Actor, projectID, agentID string, actorLvl level) error {
+	var ag struct {
+		Kind       string  `db:"kind"`
+		ProgramOf  *string `db:"program_of"`
+		DisabledAt *int64  `db:"disabled_at"`
+		OwnerID    string  `db:"owner_id"`
+	}
+	err := q.Get(ctx, &ag, `SELECT kind, program_of, disabled_at, COALESCE(owner_id, '') AS owner_id FROM users WHERE id = ?`, agentID)
+	if store.NotFound(err) || ag.Kind != "agent" || ag.ProgramOf != nil || ag.DisabledAt != nil {
+		return invalid("Select an active agent")
+	}
+	if err != nil {
+		return err
+	}
+	lvl, err := agentProjectLevel(ctx, q, agentID, projectID)
+	if err != nil {
+		return err
+	}
+	if lvl < canWrite {
+		return invalid("This agent cannot write in the project")
+	}
+	if ag.OwnerID != a.UserID {
+		setup, err := loadSetup(ctx, q, agentID)
+		if store.NotFound(err) {
+			return fail(http.StatusForbidden, "forbidden", "Another person's agent needs a setup allowing you to use it")
+		}
+		if err != nil {
+			return err
+		}
+		if !mayStartForSetup(a, setup, ag.OwnerID, actorLvl) {
+			return fail(http.StatusForbidden, "forbidden", "The owner of this agent has not allowed you to add it to this project's team")
+		}
+	}
+	return nil
+}
+
+func checkNoTeamCycle(ctx context.Context, q *store.Q, projectID, nodeID string, newParentID *string) error {
+	if newParentID == nil {
+		return nil
+	}
+	cur := *newParentID
+	if cur == nodeID && nodeID != "" {
+		return invalid("A team node cannot report to itself")
+	}
+	seen := map[string]bool{}
+	for steps := 0; cur != ""; steps++ {
+		if steps >= maxTeamDepth || seen[cur] {
+			return invalid("Team tree cannot contain a cycle")
+		}
+		seen[cur] = true
+		if cur == nodeID && nodeID != "" {
+			return invalid("Moving this node there would create a cycle")
+		}
+		var row struct {
+			ProjectID string  `db:"project_id"`
+			ParentID  *string `db:"parent_id"`
+		}
+		err := q.Get(ctx, &row, `SELECT project_id, parent_id FROM team_nodes WHERE id = ?`, cur)
+		if store.NotFound(err) || (err == nil && row.ProjectID != projectID) {
+			return invalid("Parent node does not belong to this project")
+		}
+		if err != nil {
+			return err
+		}
+		cur = deref(row.ParentID)
+	}
+	return nil
+}
+
+func (s *Service) CreateTeamNode(ctx context.Context, a Actor, projectID string, in TeamNodeInput) (TeamNode, error) {
+	var out TeamNode
+	if err := a.Person(); err != nil {
+		return out, err
+	}
+	role, err := line("Role", in.Role, 1, 80)
+	if err != nil {
+		return out, err
+	}
+	prog, model, effort, instructions, err := validateNodeOverrides(in.Program, in.Model, in.Effort, in.Instructions)
+	if err != nil {
+		return out, err
+	}
+	parentID := optional(deref(in.ParentID))
+	agentID := strings.TrimSpace(in.AgentID)
+	if agentID == "" {
+		return out, invalid("agent_id is required")
+	}
+	err = s.DB.Tx(ctx, func(q *store.Q) error {
+		acc, err := s.project(ctx, q, a, projectID, canManage)
+		if err != nil {
+			return err
+		}
+		if err := lockWork(ctx, q, acc.Project.WorkspaceID, projectID); err != nil {
+			return err
+		}
+		if acc.Project.ArchivedAt != nil {
+			return fail(http.StatusConflict, "archived", "The project is archived")
+		}
+		if err := checkTeamAgentAllowed(ctx, q, a, projectID, agentID, acc.Level); err != nil {
+			return err
+		}
+		if prog != nil || model != nil || effort != nil || instructions != nil {
+			owner, err := agentOwner(ctx, q, agentID)
+			if err != nil {
+				return err
+			}
+			if owner != a.UserID {
+				return fail(http.StatusForbidden, "forbidden", "Only the owner of this agent may set its program, model, effort or instructions")
+			}
+		}
+		if parentID == nil {
+			var hasRoot bool
+			if err := q.Get(ctx, &hasRoot, `SELECT EXISTS (SELECT 1 FROM team_nodes WHERE project_id = ? AND parent_id IS NULL)`, projectID); err != nil {
+				return err
+			}
+			if hasRoot {
+				return fail(http.StatusConflict, "exists", "This project already has a top team node")
+			}
+		} else if err := checkNoTeamCycle(ctx, q, projectID, "", parentID); err != nil {
+			return err
+		}
+		pos := int64(0)
+		if in.Position != nil {
+			pos = max(*in.Position, 0)
+		} else {
+			if parentID == nil {
+				pos = 0
+			} else {
+				var maxPos *int64
+				if err := q.Get(ctx, &maxPos, `SELECT MAX(position) FROM team_nodes WHERE project_id = ? AND parent_id = ?`, projectID, *parentID); err != nil {
+					return err
+				}
+				if maxPos != nil {
+					pos = *maxPos + 1
+				}
+			}
+		}
+		id, now := store.NewID(), s.clock().UnixMilli()
+		if err := q.Insert(ctx, "team_nodes", "id, project_id, role, agent_id, parent_id, position, program, model, effort, instructions, added_by, created_at, updated_at",
+			id, projectID, role, agentID, parentID, pos, prog, model, effort, instructions, a.UserID, now, now); err != nil {
+			return orConflict(err, "This agent is already in the team of this project, or there is already a top node")
+		}
+		out, err = loadTeamNode(ctx, q, id)
+		if err != nil {
+			return err
+		}
+		return s.audit(ctx, q, a, "team.node_created", "project", projectID, map[string]any{"node_id": id, "agent_id": agentID, "role": role})
+	})
+	return out, err
+}
+
+func (s *Service) UpdateTeamNode(ctx context.Context, a Actor, projectID, nodeID string, in TeamNodePatch) (TeamNode, error) {
+	var out TeamNode
+	if err := a.Person(); err != nil {
+		return out, err
+	}
+	err := s.DB.Tx(ctx, func(q *store.Q) error {
+		acc, err := s.project(ctx, q, a, projectID, canRead)
+		if err != nil {
+			return err
+		}
+		if err := lockWork(ctx, q, acc.Project.WorkspaceID, projectID); err != nil {
+			return err
+		}
+		cur, err := loadTeamNode(ctx, q, nodeID)
+		if err != nil || cur.ProjectID != projectID {
+			return errNotFound
+		}
+		isManager := acc.Level >= canManage
+		if !isManager && cur.OwnerID != a.UserID {
+			return errForbidden
+		}
+		if acc.Project.ArchivedAt != nil {
+			return fail(http.StatusConflict, "archived", "The project is archived")
+		}
+		role, agentID, parentID, pos := cur.Role, cur.AgentID, cur.ParentID, cur.Position
+		prog, model, effort, instructions := cur.Program, cur.Model, cur.Effort, cur.Instructions
+		if in.Role != nil {
+			if role, err = line("Role", *in.Role, 1, 80); err != nil {
+				return err
+			}
+		}
+		if in.AgentID != nil && strings.TrimSpace(*in.AgentID) != cur.AgentID {
+			if !isManager {
+				return fail(http.StatusForbidden, "forbidden", "Only a project manager may change a team node's role, agent or place")
+			}
+			agentID = strings.TrimSpace(*in.AgentID)
+			if err := checkTeamAgentAllowed(ctx, q, a, projectID, agentID, acc.Level); err != nil {
+				return err
+			}
+		}
+		if in.ParentID != nil {
+			nextParent := optional(strings.TrimSpace(*in.ParentID))
+			if !isManager {
+				if !sameOptStr(nextParent, cur.ParentID) {
+					return fail(http.StatusForbidden, "forbidden", "Only a project manager may change a team node's role, agent or place")
+				}
+			} else {
+				if nextParent == nil && cur.ParentID != nil {
+					var otherRoot bool
+					if err := q.Get(ctx, &otherRoot, `SELECT EXISTS (SELECT 1 FROM team_nodes WHERE project_id = ? AND parent_id IS NULL AND id <> ?)`, projectID, nodeID); err != nil {
+						return err
+					}
+					if otherRoot {
+						return fail(http.StatusConflict, "exists", "This project already has a top team node")
+					}
+				}
+				if err := checkNoTeamCycle(ctx, q, projectID, nodeID, nextParent); err != nil {
+					return err
+				}
+				parentID = nextParent
+			}
+		}
+		if in.Position != nil {
+			nextPos := max(*in.Position, 0)
+			if !isManager && nextPos != cur.Position {
+				return fail(http.StatusForbidden, "forbidden", "Only a project manager may change a team node's role, agent or place")
+			}
+			pos = nextPos
+		}
+		if !isManager && role != cur.Role {
+			return fail(http.StatusForbidden, "forbidden", "Only a project manager may change a team node's role, agent or place")
+		}
+		if in.Program != nil || in.Model != nil || in.Effort != nil || in.Instructions != nil {
+			vp, vm, ve, vi, err := validateNodeOverrides(in.Program, in.Model, in.Effort, in.Instructions)
+			if err != nil {
+				return err
+			}
+			if in.Program != nil {
+				prog = vp
+			}
+			if in.Model != nil {
+				model = vm
+			}
+			if in.Effort != nil {
+				effort = ve
+			}
+			if in.Instructions != nil {
+				instructions = vi
+			}
+		}
+		targetOwner := cur.OwnerID
+		if agentID != cur.AgentID {
+			targetOwner, err = agentOwner(ctx, q, agentID)
+			if err != nil {
+				return err
+			}
+		}
+		overridesChanged := !sameOptStr(prog, cur.Program) || !sameOptStr(model, cur.Model) ||
+			!sameOptStr(effort, cur.Effort) || !sameOptStr(instructions, cur.Instructions)
+		if targetOwner != a.UserID && (overridesChanged || (agentID != cur.AgentID && (prog != nil || model != nil || effort != nil || instructions != nil))) {
+			return fail(http.StatusForbidden, "forbidden", "Only the owner of this agent may set its program, model, effort or instructions")
+		}
+		now := s.clock().UnixMilli()
+		if err := q.Exec(ctx, `UPDATE team_nodes SET role = ?, agent_id = ?, parent_id = ?, position = ?, program = ?, model = ?, effort = ?, instructions = ?, updated_at = ? WHERE id = ?`,
+			role, agentID, parentID, pos, prog, model, effort, instructions, now, nodeID); err != nil {
+			return orConflict(err, "This agent is already in the team of this project, or there is already a top node")
+		}
+		out, err = loadTeamNode(ctx, q, nodeID)
+		if err != nil {
+			return err
+		}
+		return s.audit(ctx, q, a, "team.node_updated", "project", projectID, map[string]any{"node_id": nodeID, "agent_id": agentID, "role": role})
+	})
+	return out, err
+}
+
+func (s *Service) DeleteTeamNode(ctx context.Context, a Actor, projectID, nodeID string) error {
+	if err := a.Person(); err != nil {
+		return err
+	}
+	return s.DB.Tx(ctx, func(q *store.Q) error {
+		acc, err := s.project(ctx, q, a, projectID, canManage)
+		if err != nil {
+			return err
+		}
+		if err := lockWork(ctx, q, acc.Project.WorkspaceID, projectID); err != nil {
+			return err
+		}
+		if acc.Project.ArchivedAt != nil {
+			return fail(http.StatusConflict, "archived", "The project is archived")
+		}
+		cur, err := loadTeamNode(ctx, q, nodeID)
+		if err != nil || cur.ProjectID != projectID {
+			return errNotFound
+		}
+		if err := removeTeamNodeRow(ctx, q, cur); err != nil {
+			return err
+		}
+		return s.audit(ctx, q, a, "team.node_deleted", "project", projectID, map[string]any{"node_id": nodeID, "agent_id": cur.AgentID})
+	})
+}
+
+// removeTeamNodeRow deletes node and reparents its children cleanly without violating team_nodes_one_root.
+func removeTeamNodeRow(ctx context.Context, q *store.Q, node TeamNode) error {
+	var children []string
+	if err := q.Select(ctx, &children, `SELECT id FROM team_nodes WHERE parent_id = ? ORDER BY position, id`, node.ID); err != nil {
+		return err
+	}
+	if len(children) > 0 {
+		if node.ParentID != nil {
+			for _, cid := range children {
+				if err := q.Exec(ctx, `UPDATE team_nodes SET parent_id = ? WHERE id = ?`, *node.ParentID, cid); err != nil {
+					return err
+				}
+			}
+		} else {
+			// Attach remaining children under children[0], delete old root, then promote children[0].
+			promoted := children[0]
+			for _, cid := range children[1:] {
+				if err := q.Exec(ctx, `UPDATE team_nodes SET parent_id = ? WHERE id = ?`, promoted, cid); err != nil {
+					return err
+				}
+			}
+			if err := q.Exec(ctx, `DELETE FROM team_nodes WHERE id = ?`, node.ID); err != nil {
+				return err
+			}
+			return q.Exec(ctx, `UPDATE team_nodes SET parent_id = NULL WHERE id = ?`, promoted)
+		}
+	}
+	return q.Exec(ctx, `DELETE FROM team_nodes WHERE id = ?`, node.ID)
+}
+
+// removeAgentFromTeams removes matching team nodes one at a time via removeTeamNodeRow,
+// reloading each row so reparenting earlier removals never leaves stale parent_id values.
+func removeAgentFromTeams(ctx context.Context, q *store.Q, where string, args ...any) error {
+	for {
+		var node TeamNode
+		err := q.Get(ctx, &node, teamNodeSelect+`WHERE `+where+` ORDER BY CASE WHEN n.parent_id IS NULL THEN 1 ELSE 0 END, n.id LIMIT 1`, args...)
+		if store.NotFound(err) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if err := removeTeamNodeRow(ctx, q, node); err != nil {
+			return err
+		}
+	}
+}
+
+// removeInaccessibleTeamNodes drops team nodes whose agent can no longer write in the project.
+func removeInaccessibleTeamNodes(ctx context.Context, q *store.Q, where string, args ...any) error {
+	var ids []string
+	if err := q.Select(ctx, &ids, `SELECT n.id FROM team_nodes n WHERE `+where+` ORDER BY CASE WHEN n.parent_id IS NULL THEN 1 ELSE 0 END, n.id`, args...); err != nil {
+		return err
+	}
+	for _, id := range ids {
+		node, err := loadTeamNode(ctx, q, id)
+		if store.NotFound(err) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		lvl, err := agentProjectLevel(ctx, q, node.AgentID, node.ProjectID)
+		if err != nil {
+			return err
+		}
+		if lvl < canWrite {
+			if err := removeTeamNodeRow(ctx, q, node); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// withdrawAgentFromTeams removes agentID from project teams where another person added it
+// when the owner withdraws permission via works_for.
+func withdrawAgentFromTeams(ctx context.Context, q *store.Q, agentID, ownerID, newWorksFor string) error {
+	if newWorksFor == worksForMembers {
+		return nil
+	}
+	var rows []TeamNode
+	if err := q.Select(ctx, &rows, teamNodeSelect+`WHERE n.agent_id = ? ORDER BY n.id`, agentID); err != nil {
+		return err
+	}
+	for _, node := range rows {
+		addedBy := deref(node.AddedBy)
+		if addedBy == ownerID {
+			continue
+		}
+		if newWorksFor == worksForOwner {
+			if err := removeTeamNodeRow(ctx, q, node); err != nil {
+				return err
+			}
+			continue
+		}
+		// worksForManagers: remove if whoever added it is no longer a manager of that project.
+		if addedBy == "" {
+			if err := removeTeamNodeRow(ctx, q, node); err != nil {
+				return err
+			}
+			continue
+		}
+		lvl, err := actorProjectLevel(ctx, q, addedBy, node.ProjectID)
+		if err != nil {
+			return err
+		}
+		if lvl < canManage {
+			if err := removeTeamNodeRow(ctx, q, node); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// isTeamAncestor reports whether aboveAgentID is strictly above belowAgentID in projectID's team tree.
+func isTeamAncestor(ctx context.Context, q *store.Q, projectID, aboveAgentID, belowAgentID string) (bool, error) {
+	if projectID == "" || aboveAgentID == "" || belowAgentID == "" || aboveAgentID == belowAgentID {
+		return false, nil
+	}
+	var parentID *string
+	err := q.Get(ctx, &parentID, `SELECT parent_id FROM team_nodes WHERE project_id = ? AND agent_id = ?`, projectID, belowAgentID)
+	if store.NotFound(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	seen := map[string]bool{}
+	for cur := deref(parentID); cur != ""; {
+		if len(seen) >= maxTeamDepth || seen[cur] {
+			return false, nil
+		}
+		seen[cur] = true
+		var row struct {
+			AgentID  string  `db:"agent_id"`
+			ParentID *string `db:"parent_id"`
+		}
+		err := q.Get(ctx, &row, `SELECT agent_id, parent_id FROM team_nodes WHERE id = ? AND project_id = ?`, cur, projectID)
+		if store.NotFound(err) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		if row.AgentID == aboveAgentID {
+			return true, nil
+		}
+		cur = deref(row.ParentID)
+	}
+	return false, nil
+}
+
+func isInProjectTeam(ctx context.Context, q *store.Q, projectID, agentID string) (bool, error) {
+	var ok bool
+	err := q.Get(ctx, &ok, `SELECT EXISTS (SELECT 1 FROM team_nodes WHERE project_id = ? AND agent_id = ?)`, projectID, agentID)
+	return ok, err
+}
+
+func isTopTeamAgent(ctx context.Context, q *store.Q, projectID, agentID string) (bool, error) {
+	var ok bool
+	err := q.Get(ctx, &ok, `SELECT EXISTS (SELECT 1 FROM team_nodes WHERE project_id = ? AND agent_id = ? AND parent_id IS NULL)`, projectID, agentID)
+	return ok, err
+}
+
+// applyTeamNodeOverrides applies non-NULL node overrides for (projectID, agentID) onto setup.
+func applyTeamNodeOverrides(ctx context.Context, q *store.Q, projectID, agentID string, setup *AgentSetup) error {
+	var ov struct {
+		Program      *string `db:"program"`
+		Model        *string `db:"model"`
+		Effort       *string `db:"effort"`
+		Instructions *string `db:"instructions"`
+	}
+	err := q.Get(ctx, &ov, `SELECT program, model, effort, instructions FROM team_nodes WHERE project_id = ? AND agent_id = ?`, projectID, agentID)
+	if store.NotFound(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if ov.Program != nil {
+		setup.Program = *ov.Program
+	}
+	if ov.Model != nil {
+		setup.Model = *ov.Model
+	}
+	if ov.Effort != nil {
+		setup.Effort = *ov.Effort
+	}
+	if ov.Instructions != nil {
+		setup.Instructions = *ov.Instructions
+	}
+	return nil
+}
+
+// notifyParentTeamAgent wakes the parent issue's agent when a sub-issue finishes,
+// needs a decision, or fails — only when the parent agent is above the child agent
+// in the project's team tree. Multiple events collapse into one open job with several inputs.
+func (s *Service) notifyParentTeamAgent(ctx context.Context, q *store.Q, p Project, child Issue, kind, detail string) error {
+	if child.ParentID == nil || !p.AgentsRun || p.ArchivedAt != nil {
+		return nil
+	}
+	if outside, err := fromOutside(ctx, q, child.ID); err != nil || outside {
+		return err
+	}
+	if err := q.Lock(ctx, "issues", *child.ParentID); err != nil {
+		return err
+	}
+	parent, err := loadIssue(ctx, q, *child.ParentID)
+	if store.NotFound(err) || err != nil {
+		return err
+	}
+	if parent.ResolvedAt != nil || parent.ArchivedAt != nil || parent.DeletedAt != nil || parent.AssigneeID == nil {
+		return nil
+	}
+	parentAgent, err := mainAgent(ctx, q, *parent.AssigneeID)
+	if err != nil {
+		return err
+	}
+	if parentAgent == "" || child.AssigneeID == nil {
+		return nil
+	}
+	childAgent, err := mainAgent(ctx, q, *child.AssigneeID)
+	if err != nil {
+		return err
+	}
+	above, err := isTeamAncestor(ctx, q, p.ID, parentAgent, childAgent)
+	if err != nil || !above {
+		return err
+	}
+	setup, err := loadSetup(ctx, q, parentAgent)
+	if store.NotFound(err) || (err == nil && (!setup.Enabled || setup.RunnerID == nil)) {
+		return err
+	}
+	if err != nil {
+		return err
+	}
+	if paused, err := isPaused(ctx, q, parentAgent); err != nil || paused {
+		return err
+	}
+	owner, err := agentOwner(ctx, q, parentAgent)
+	if err != nil || owner == "" {
+		return err
+	}
+	var runnerOwner string
+	if err := q.Get(ctx, &runnerOwner, `SELECT user_id FROM runners WHERE id = ?`, *setup.RunnerID); store.NotFound(err) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	if runnerOwner != owner {
+		return nil
+	}
+	if lvl, err := agentProjectLevel(ctx, q, parentAgent, p.ID); err != nil || lvl < canWrite {
+		return err
+	}
+	if outside, err := fromOutside(ctx, q, parent.ID); err != nil || outside {
+		return err
+	}
+	childOwner, err := agentOwner(ctx, q, childAgent)
+	if err != nil {
+		return err
+	}
+	if setup.WorksFor == worksForOwner && childOwner != owner {
+		return nil
+	}
+	if deref(parent.AgentState) == agentStopped || deref(parent.AgentState) == agentNeedsApproval {
+		return nil
+	}
+	// Anti-loop safety cap (matches hooks.go wakesInARow).
+	var recentCount int
+	if err := q.Get(ctx, &recentCount, `SELECT COUNT(*) FROM agent_job_inputs inp
+		JOIN agent_jobs j ON j.id = inp.job_id
+		WHERE j.issue_id = ? AND j.agent_id = ? AND inp.kind IN ('child_done', 'child_question', 'child_failed') AND inp.created_at >= ?`,
+		parent.ID, parentAgent, s.clock().Add(-time.Hour).UnixMilli()); err != nil {
+		return err
+	}
+	if recentCount >= wakesInARow*2 {
+		return nil
+	}
+
+	childKey := issueKey(p.Key, child.Number)
+	body := childKey
+	if detail != "" {
+		body = childKey + " (" + cutRunes(detail, 120) + ")"
+	}
+	now := s.clock().UnixMilli()
+	var open []AgentJob
+	if err := q.Select(ctx, &open, jobSelect+`WHERE j.agent_id = ? AND j.issue_id = ? AND j.state IN ('queued', 'running', 'waiting') LIMIT 1`, parentAgent, parent.ID); err != nil {
+		return err
+	}
+	if len(open) > 0 {
+		if err := q.Insert(ctx, "agent_job_inputs", "id, job_id, kind, body, created_at", store.NewID(), open[0].ID, kind, body, now); err != nil {
+			return err
+		}
+		if err := s.publishJobTarget(ctx, q, open[0].ID, open[0].IssueID, open[0].TalkID, p.ID, "job.changed", nil); err != nil {
+			return err
+		}
+		if !isWaitDetailText(open[0].Detail) {
+			s.wakeRunners(q, deref(open[0].RunnerID))
+		}
+		return nil
+	}
+	jobID := store.NewID()
+	waitDetail, err := jobWaitReasonFor(ctx, q, jobID, parent.ID, parent.StatusID)
+	if err != nil {
+		return err
+	}
+	if err := q.Insert(ctx, "agent_jobs", "id, agent_id, issue_id, project_id, runner_id, program, reason, state, attempt, detail, created_at",
+		jobID, parentAgent, parent.ID, p.ID, setup.RunnerID, setup.Program, kind, jobQueued, 0, waitDetail, now); err != nil {
+		if store.Conflict(err) {
+			return nil
+		}
+		return err
+	}
+	if err := q.Insert(ctx, "agent_job_inputs", "id, job_id, kind, body, created_at", store.NewID(), jobID, kind, body, now); err != nil {
+		return err
+	}
+	if err := s.publishJobTarget(ctx, q, jobID, &parent.ID, nil, p.ID, "job.changed", nil); err != nil {
+		return err
+	}
+	if waitDetail == "" {
+		s.wakeRunners(q, deref(setup.RunnerID))
+	}
+	return nil
+}
+
+// subIssueSummary reports which sub-issues of parentID are finished, need a decision, failed, or remain open.
+// Only issue keys are included so untrusted text is never injected into prompts or inputs.
+func subIssueSummary(ctx context.Context, q *store.Q, parentID string) (string, error) {
+	var rows []struct {
+		Key        string  `db:"issue_key"`
+		ResolvedAt *int64  `db:"resolved_at"`
+		OpenQ      bool    `db:"open_q"`
+		LastState  *string `db:"last_state"`
+	}
+	if err := q.Select(ctx, &rows, `SELECT p.key || '-' || i.number AS issue_key, i.resolved_at,
+		EXISTS (SELECT 1 FROM questions q WHERE q.issue_id = i.id AND q.state = 'open') AS open_q,
+		(SELECT j.state FROM agent_jobs j WHERE j.issue_id = i.id ORDER BY j.id DESC LIMIT 1) AS last_state
+		FROM issues i JOIN projects p ON p.id = i.project_id
+		WHERE i.parent_id = ? AND i.deleted_at IS NULL AND i.archived_at IS NULL
+		ORDER BY i.number, i.id`, parentID); err != nil || len(rows) == 0 {
+		return "", err
+	}
+	var finished, decision, failed, open []string
+	for _, r := range rows {
+		switch {
+		case r.ResolvedAt != nil:
+			finished = append(finished, r.Key)
+		case r.OpenQ:
+			decision = append(decision, r.Key)
+		case deref(r.LastState) == jobFailed:
+			failed = append(failed, r.Key)
+		default:
+			open = append(open, r.Key)
+		}
+	}
+	var parts []string
+	if len(finished) > 0 {
+		parts = append(parts, "Finished: "+strings.Join(finished, ", "))
+	}
+	if len(decision) > 0 {
+		parts = append(parts, "Needs decision: "+strings.Join(decision, ", "))
+	}
+	if len(failed) > 0 {
+		parts = append(parts, "Failed: "+strings.Join(failed, ", "))
+	}
+	if len(open) > 0 {
+		parts = append(parts, "Still open: "+strings.Join(open, ", "))
+	}
+	if len(parts) == 0 {
+		return "", nil
+	}
+	return strings.Join(parts, ". ") + ".", nil
+}
+
+// Project talks (KUR-130)
+
+type ProjectTalk struct {
+	ID        string    `db:"id" json:"id"`
+	ProjectID string    `db:"project_id" json:"project_id"`
+	AgentID   string    `db:"agent_id" json:"agent_id"`
+	AgentName string    `db:"agent_name" json:"agent_name"`
+	CreatedAt int64     `db:"created_at" json:"created_at"`
+	UpdatedAt int64     `db:"updated_at" json:"updated_at"`
+	Job       *AgentJob `db:"-" json:"job"`
+}
+
+type TalkMessage struct {
+	ID          string  `db:"id" json:"id"`
+	JobID       string  `db:"job_id" json:"job_id"`
+	AuthorID    *string `db:"author_id" json:"author_id"`
+	Body        string  `db:"body" json:"body"`
+	CreatedAt   int64   `db:"created_at" json:"created_at"`
+	DeliveredAt *int64  `db:"delivered_at" json:"delivered_at"`
+}
+
+func loadTalk(ctx context.Context, q *store.Q, id string) (ProjectTalk, error) {
+	var t ProjectTalk
+	err := q.Get(ctx, &t, `SELECT t.id, t.project_id, t.agent_id, u.name AS agent_name, t.created_at, t.updated_at
+		FROM project_talks t JOIN users u ON u.id = t.agent_id WHERE t.id = ?`, id)
+	return t, orNotFound(err)
+}
+
+func loadTalkByAgent(ctx context.Context, q *store.Q, projectID, agentID string) (ProjectTalk, error) {
+	var t ProjectTalk
+	err := q.Get(ctx, &t, `SELECT t.id, t.project_id, t.agent_id, u.name AS agent_name, t.created_at, t.updated_at
+		FROM project_talks t JOIN users u ON u.id = t.agent_id WHERE t.project_id = ? AND t.agent_id = ?`, projectID, agentID)
+	return t, orNotFound(err)
+}
+
+func latestTalkJob(ctx context.Context, q *store.Q, talkID string, now int64) (*AgentJob, error) {
+	var jobs []AgentJob
+	if err := q.Select(ctx, &jobs, jobSelect+`WHERE j.talk_id = ? ORDER BY CASE WHEN j.state IN ('queued', 'running', 'waiting') THEN 0 ELSE 1 END, j.id DESC LIMIT 1`, talkID); err != nil {
+		return nil, err
+	}
+	if len(jobs) == 0 {
+		return nil, nil
+	}
+	jobs[0].fill(now)
+	return &jobs[0], nil
+}
+
+func canReadTalk(ctx context.Context, q *store.Q, a Actor, acc projectAccess, agentID string) error {
+	if acc.Level >= canWrite {
+		return nil
+	}
+	if agentID != "" {
+		owner, err := agentOwner(ctx, q, agentID)
+		if err != nil {
+			return err
+		}
+		if owner != "" && owner == a.UserID {
+			return nil
+		}
+	}
+	return errForbidden
+}
+
+func (s *Service) ProjectTalks(ctx context.Context, a Actor, projectID string) ([]ProjectTalk, error) {
+	q := s.DB.Q()
+	acc, err := s.project(ctx, q, a, projectID, canRead)
+	if err != nil {
+		return nil, err
+	}
+	out := []ProjectTalk{}
+	if acc.Level >= canWrite {
+		err = q.Select(ctx, &out, `SELECT t.id, t.project_id, t.agent_id, u.name AS agent_name, t.created_at, t.updated_at
+			FROM project_talks t JOIN users u ON u.id = t.agent_id
+			WHERE t.project_id = ? ORDER BY t.updated_at DESC, t.id`, projectID)
+	} else {
+		err = q.Select(ctx, &out, `SELECT t.id, t.project_id, t.agent_id, u.name AS agent_name, t.created_at, t.updated_at
+			FROM project_talks t JOIN users u ON u.id = t.agent_id
+			WHERE t.project_id = ? AND u.owner_id = ? ORDER BY t.updated_at DESC, t.id`, projectID, a.UserID)
+	}
+	if err != nil {
+		return nil, err
+	}
+	now := s.clock().UnixMilli()
+	for i := range out {
+		j, err := latestTalkJob(ctx, q, out[i].ID, now)
+		if err != nil {
+			return nil, err
+		}
+		out[i].Job = j
+	}
+	return out, nil
+}
+
+func (s *Service) ProjectTalk(ctx context.Context, a Actor, projectID, agentID string) (ProjectTalk, error) {
+	q := s.DB.Q()
+	acc, err := s.project(ctx, q, a, projectID, canRead)
+	if err != nil {
+		return ProjectTalk{}, err
+	}
+	main, err := mainAgent(ctx, q, agentID)
+	if err != nil {
+		return ProjectTalk{}, err
+	}
+	if err := canReadTalk(ctx, q, a, acc, main); err != nil {
+		return ProjectTalk{}, err
+	}
+	t, err := loadTalkByAgent(ctx, q, projectID, main)
+	if err != nil {
+		return ProjectTalk{}, err
+	}
+	t.Job, err = latestTalkJob(ctx, q, t.ID, s.clock().UnixMilli())
+	return t, err
+}
+
+func (s *Service) TalkJobs(ctx context.Context, a Actor, projectID, agentID string) ([]AgentJob, error) {
+	q := s.DB.Q()
+	acc, err := s.project(ctx, q, a, projectID, canRead)
+	if err != nil {
+		return nil, err
+	}
+	main, err := mainAgent(ctx, q, agentID)
+	if err != nil {
+		return nil, err
+	}
+	if err := canReadTalk(ctx, q, a, acc, main); err != nil {
+		return nil, err
+	}
+	t, err := loadTalkByAgent(ctx, q, projectID, main)
+	if err != nil {
+		return nil, err
+	}
+	out := []AgentJob{}
+	now := s.clock().UnixMilli()
+	if err := q.Select(ctx, &out, jobSelect+`WHERE j.talk_id = ? ORDER BY j.id DESC LIMIT 50`, t.ID); err != nil {
+		return nil, err
+	}
+	for i := range out {
+		out[i].fill(now)
+	}
+	return out, nil
+}
+
+func (s *Service) TalkMessages(ctx context.Context, a Actor, projectID, agentID, before string, limit int) ([]TalkMessage, error) {
+	q := s.DB.Q()
+	acc, err := s.project(ctx, q, a, projectID, canRead)
+	if err != nil {
+		return nil, err
+	}
+	main, err := mainAgent(ctx, q, agentID)
+	if err != nil {
+		return nil, err
+	}
+	if err := canReadTalk(ctx, q, a, acc, main); err != nil {
+		return nil, err
+	}
+	t, err := loadTalkByAgent(ctx, q, projectID, main)
+	if err != nil {
+		return nil, err
+	}
+	f := filter{}
+	f.add("j.talk_id = ? AND inp.kind = 'message'", t.ID)
+	if before != "" {
+		f.add("inp.id < ?", before)
+	}
+	if limit <= 0 {
+		limit = 50
+	}
+	limit = min(limit, 200)
+	out := []TalkMessage{}
+	err = q.Select(ctx, &out, `SELECT inp.id, inp.job_id, inp.author_id, inp.body, inp.created_at, inp.delivered_at
+		FROM agent_job_inputs inp JOIN agent_jobs j ON j.id = inp.job_id
+		WHERE `+f.String()+` ORDER BY inp.id DESC LIMIT ?`, append(f.args, limit)...)
+	return out, err
+}
+
+func (s *Service) PostTalkMessage(ctx context.Context, a Actor, projectID, agentID, body string) (AgentJob, error) {
+	var out AgentJob
+	if err := a.Person(); err != nil {
+		return out, err
+	}
+	msg, err := text("Message", strings.ReplaceAll(body, "\r\n", "\n"), 1, maxJobMessage)
+	if err != nil {
+		return out, err
+	}
+	err = s.DB.Tx(ctx, func(q *store.Q) error {
+		acc, err := s.project(ctx, q, a, projectID, canWrite)
+		if err != nil {
+			return err
+		}
+		if err := lockWork(ctx, q, acc.Project.WorkspaceID, projectID); err != nil {
+			return err
+		}
+		if acc.Project.ArchivedAt != nil {
+			return fail(http.StatusConflict, "archived", "The project is archived")
+		}
+		if !acc.Project.AgentsRun {
+			return fail(http.StatusConflict, "wrong_state", "Agents do not run automatically in this project")
+		}
+		main, err := mainAgent(ctx, q, agentID)
+		if err != nil || main == "" {
+			return errNotFound
+		}
+		setup, err := loadSetup(ctx, q, main)
+		if store.NotFound(err) {
+			return fail(http.StatusConflict, "wrong_state", "The agent has no runner setup")
+		}
+		if err != nil {
+			return err
+		}
+		owner, err := agentOwner(ctx, q, main)
+		if err != nil || owner == "" {
+			return errNotFound
+		}
+		ok, err := mayStartAgentSetup(ctx, q, a, projectID, setup, owner, acc.Level)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return errForbidden
+		}
+		if err := s.checkCanStartTalk(ctx, q, setup, owner, acc.Project); err != nil {
+			return err
+		}
+		now := s.clock().UnixMilli()
+		var talkID string
+		err = q.Get(ctx, &talkID, `SELECT id FROM project_talks WHERE project_id = ? AND agent_id = ?`, projectID, main)
+		if store.NotFound(err) {
+			talkID = store.NewID()
+			if err := q.Insert(ctx, "project_talks", "id, project_id, agent_id, created_at, updated_at", talkID, projectID, main, now, now); err != nil {
+				return err
+			}
+		} else if err != nil {
+			return err
+		} else {
+			if err := q.Exec(ctx, `UPDATE project_talks SET updated_at = ? WHERE id = ?`, now, talkID); err != nil {
+				return err
+			}
+		}
+		if err := q.Lock(ctx, "project_talks", talkID); err != nil {
+			return err
+		}
+		var open []AgentJob
+		if err := q.Select(ctx, &open, jobSelect+`WHERE j.talk_id = ? AND j.agent_id = ? AND j.state IN ('queued', 'running', 'waiting') LIMIT 1`, talkID, main); err != nil {
+			return err
+		}
+		var target AgentJob
+		if len(open) > 0 {
+			target = open[0]
+		} else {
+			newID := store.NewID()
+			if err := q.Insert(ctx, "agent_jobs", "id, agent_id, issue_id, talk_id, project_id, runner_id, program, reason, state, attempt, detail, created_at",
+				newID, main, nil, talkID, projectID, setup.RunnerID, setup.Program, "message", jobQueued, 0, "", now); err != nil {
+				return orConflict(err, "Another job is already open for this talk")
+			}
+			// Carry over undelivered messages from the previous ended talk job.
+			if err := q.Exec(ctx, `UPDATE agent_job_inputs SET job_id = ? WHERE job_id IN (SELECT id FROM agent_jobs WHERE talk_id = ? AND id <> ?) AND delivered_at IS NULL`,
+				newID, talkID, newID); err != nil {
+				return err
+			}
+			if target, err = loadJob(ctx, q, newID); err != nil {
+				return err
+			}
+		}
+		if err := q.Insert(ctx, "agent_job_inputs", "id, job_id, kind, author_id, body, created_at", store.NewID(), target.ID, "message", a.UserID, msg, now); err != nil {
+			return err
+		}
+		if err := s.publishJobTarget(ctx, q, target.ID, nil, &talkID, projectID, "job.changed", nil); err != nil {
+			return err
+		}
+		if !isWaitDetailText(target.Detail) {
+			s.wakeRunners(q, deref(target.RunnerID))
+		}
+		target.fill(now)
+		out = target
+		return nil
+	})
+	return out, err
+}
+
+func (s *Service) checkCanStartTalk(ctx context.Context, q *store.Q, setup AgentSetup, owner string, p Project) error {
+	if !setup.Enabled || setup.RunnerID == nil {
+		return fail(http.StatusConflict, "wrong_state", "The agent setup is disabled or has no runner")
+	}
+	if !p.AgentsRun {
+		return fail(http.StatusConflict, "wrong_state", "Agents do not run automatically in this project")
+	}
+	if p.ArchivedAt != nil {
+		return fail(http.StatusConflict, "archived", "The project is archived")
+	}
+	paused, err := isPaused(ctx, q, setup.AgentID)
+	if err != nil {
+		return err
+	}
+	if paused {
+		return errStillPaused
+	}
+	var ok bool
+	if err := q.Get(ctx, &ok, `SELECT EXISTS (SELECT 1 FROM runners r JOIN users o ON o.id = r.user_id JOIN users ag ON ag.id = ?
+		WHERE r.id = ? AND r.user_id = ? AND ag.disabled_at IS NULL AND o.disabled_at IS NULL)`, setup.AgentID, *setup.RunnerID, owner); err != nil {
+		return err
+	}
+	if !ok {
+		return fail(http.StatusConflict, "wrong_state", "The runner is not available")
+	}
+	lvl, err := agentProjectLevel(ctx, q, setup.AgentID, p.ID)
+	if err != nil {
+		return err
+	}
+	if lvl < canRead {
+		return fail(http.StatusConflict, "wrong_state", "The agent or its owner cannot read this project")
+	}
+	return nil
+}
+
+// Agent proposals (KUR-130)
+
+type AgentProposal struct {
+	ID              string  `db:"id" json:"id"`
+	ProjectID       string  `db:"project_id" json:"project_id"`
+	ProposedBy      *string `db:"proposed_by" json:"proposed_by"`
+	Role            string  `db:"role" json:"role"`
+	Program         string  `db:"program" json:"program" enum:"claude code,codex,antigravity,opencode"`
+	Model           string  `db:"model" json:"model"`
+	Effort          string  `db:"effort" json:"effort"`
+	Instructions    string  `db:"instructions" json:"instructions"`
+	Reason          string  `db:"reason" json:"reason"`
+	State           string  `db:"state" json:"state" enum:"open,accepted,refused"`
+	DecidedBy       *string `db:"decided_by" json:"decided_by"`
+	DecidedAt       *int64  `db:"decided_at" json:"decided_at"`
+	NodeID          *string `db:"node_id" json:"node_id"`
+	AgentID         *string `db:"agent_id" json:"agent_id"`
+	CreatedAt       int64   `db:"created_at" json:"created_at"`
+	ProposedOwnerID string  `db:"proposed_owner_id" json:"-"`
+	AgentOwnerID    string  `db:"agent_owner_id" json:"-"`
+}
+
+type AgentProposalInput struct {
+	Project      string `json:"project"`
+	Role         string `json:"role"`
+	Program      string `json:"program" enum:"claude code,codex,antigravity,opencode"`
+	Model        string `json:"model,omitempty"`
+	Effort       string `json:"effort,omitempty"`
+	Instructions string `json:"instructions,omitempty"`
+	Reason       string `json:"reason,omitempty"`
+}
+
+type AcceptProposalInput struct {
+	RunnerID     *string `json:"runner_id,omitempty"`
+	Name         *string `json:"name,omitempty"`
+	WorksFor     string  `json:"works_for,omitempty" enum:"owner,managers,members"`
+	AtOnce       int64   `json:"at_once,omitempty"`
+	MaxMinutes   int64   `json:"max_minutes,omitempty"`
+	MaxJobTokens *int64  `json:"max_job_tokens,omitempty"`
+	MaxDayTokens *int64  `json:"max_day_tokens,omitempty"`
+	Enabled      *bool   `json:"enabled,omitempty"`
+}
+
+type AcceptedProposal struct {
+	Proposal AgentProposal `json:"proposal"`
+	Agent    Member        `json:"agent"`
+	Setup    AgentSetup    `json:"setup"`
+	Node     TeamNode      `json:"node"`
+}
+
+const proposalSelect = `SELECT pr.id, pr.project_id, pr.proposed_by, pr.role, pr.program, pr.model, pr.effort, pr.instructions, pr.reason,
+	pr.state, pr.decided_by, pr.decided_at, pr.node_id, pr.agent_id, pr.created_at,
+	COALESCE(up.owner_id, '') AS proposed_owner_id, COALESCE(ua.owner_id, '') AS agent_owner_id
+	FROM agent_proposals pr
+	LEFT JOIN users up ON up.id = pr.proposed_by
+	LEFT JOIN users ua ON ua.id = pr.agent_id `
+
+func loadProposal(ctx context.Context, q *store.Q, id string) (AgentProposal, error) {
+	var p AgentProposal
+	err := q.Get(ctx, &p, proposalSelect+`WHERE pr.id = ?`, id)
+	return p, orNotFound(err)
+}
+
+// ProposeAgent creates an open team growth proposal. Only the top agent of a project's team tree
+// with a write-scoped API key may propose new agents.
+func (s *Service) ProposeAgent(ctx context.Context, a Actor, projectID string, in AgentProposalInput) (AgentProposal, error) {
+	var out AgentProposal
+	if a.Kind != "agent" || a.UserID == "" {
+		return out, fail(http.StatusForbidden, "forbidden", "Only the top agent of a project team may propose a new agent")
+	}
+	if !a.allows(ScopeWrite) {
+		return out, errForbidden
+	}
+	role, err := line("Role", in.Role, 1, 80)
+	if err != nil {
+		return out, err
+	}
+	program := strings.ToLower(strings.TrimSpace(in.Program))
+	if !slices.Contains(runnerPrograms, program) {
+		return out, invalid("Program must be one of claude code, codex, antigravity or opencode")
+	}
+	model, err := line("Model", in.Model, 0, 120)
+	if err != nil {
+		return out, err
+	}
+	effort, err := line("Effort", in.Effort, 0, 40)
+	if err != nil {
+		return out, err
+	}
+	instructions, err := text("Instructions", strings.ReplaceAll(in.Instructions, "\r\n", "\n"), 0, maxRunnerInstructions)
+	if err != nil {
+		return out, err
+	}
+	reason, err := text("Reason", strings.ReplaceAll(in.Reason, "\r\n", "\n"), 0, maxProposalText)
+	if err != nil {
+		return out, err
+	}
+	err = s.DB.Tx(ctx, func(q *store.Q) error {
+		acc, err := s.project(ctx, q, a, projectID, canWrite)
+		if err != nil {
+			return err
+		}
+		if err := lockWork(ctx, q, acc.Project.WorkspaceID, projectID); err != nil {
+			return err
+		}
+		if acc.Project.ArchivedAt != nil {
+			return fail(http.StatusConflict, "archived", "The project is archived")
+		}
+		callerMain, err := mainAgent(ctx, q, a.UserID)
+		if err != nil {
+			return err
+		}
+		top, err := isTopTeamAgent(ctx, q, projectID, callerMain)
+		if err != nil {
+			return err
+		}
+		if !top {
+			return fail(http.StatusForbidden, "forbidden", "Only the top agent in the project's team tree may propose a new agent")
+		}
+		var openCount int
+		if err := q.Get(ctx, &openCount, `SELECT COUNT(*) FROM agent_proposals WHERE project_id = ? AND state = 'open'`, projectID); err != nil {
+			return err
+		}
+		if openCount >= maxOpenProposals {
+			return fail(http.StatusConflict, "wrong_state", "This project already has 5 open agent proposals")
+		}
+		id, now := store.NewID(), s.clock().UnixMilli()
+		if err := q.Insert(ctx, "agent_proposals", "id, project_id, proposed_by, role, program, model, effort, instructions, reason, state, created_at",
+			id, projectID, callerMain, role, program, model, effort, instructions, reason, "open", now); err != nil {
+			return err
+		}
+		out, err = loadProposal(ctx, q, id)
+		if err != nil {
+			return err
+		}
+		return s.audit(ctx, q, a, "agent_proposal.created", "project", projectID, map[string]any{"proposal_id": id, "role": role, "program": program})
+	})
+	return out, err
+}
+
+func (s *Service) AgentProposals(ctx context.Context, a Actor, projectID, state string) ([]AgentProposal, error) {
+	q := s.DB.Q()
+	acc, err := s.project(ctx, q, a, projectID, canRead)
+	if err != nil {
+		return nil, err
+	}
+	f := filter{}
+	f.add("pr.project_id = ?", projectID)
+	if state != "" {
+		if !oneOf(state, "open", "accepted", "refused") {
+			return nil, invalid("Unknown proposal state")
+		}
+		f.add("pr.state = ?", state)
+	}
+	out := []AgentProposal{}
+	if err := q.Select(ctx, &out, proposalSelect+`WHERE `+f.String()+` ORDER BY pr.created_at DESC, pr.id DESC`, f.args...); err != nil {
+		return nil, err
+	}
+	if acc.Level < canManage {
+		for i := range out {
+			if out[i].ProposedOwnerID != a.UserID && out[i].AgentOwnerID != a.UserID {
+				out[i].Instructions = ""
+			}
+		}
+	}
+	return out, nil
+}
+
+func (s *Service) AcceptAgentProposal(ctx context.Context, a Actor, projectID, proposalID string, in AcceptProposalInput) (AcceptedProposal, error) {
+	var out AcceptedProposal
+	if err := a.Person(); err != nil {
+		return out, err
+	}
+	worksFor := cmp.Or(in.WorksFor, worksForOwner)
+	if !oneOf(worksFor, worksForOwner, worksForManagers, worksForMembers) {
+		return out, invalid("Unknown works_for value")
+	}
+	atOnce := in.AtOnce
+	if atOnce == 0 {
+		atOnce = defaultAtOnce
+	}
+	if atOnce < 1 || atOnce > maxAgentAtOnce {
+		return out, invalid("at_once must be between 1 and 8")
+	}
+	maxMinutes := in.MaxMinutes
+	if maxMinutes == 0 {
+		maxMinutes = defaultMaxMinutes
+	}
+	if maxMinutes < 1 || maxMinutes > maxJobMinutesLimit {
+		return out, invalid("max_minutes must be between 1 and 1440")
+	}
+	maxJobTokens := defaultMaxJobTokens
+	if in.MaxJobTokens != nil {
+		if *in.MaxJobTokens < 0 || *in.MaxJobTokens > maxAgentTokenLimit {
+			return out, invalid("max_job_tokens must be between 0 and 1,000,000,000")
+		}
+		maxJobTokens = *in.MaxJobTokens
+	}
+	maxDayTokens := defaultMaxDayTokens
+	if in.MaxDayTokens != nil {
+		if *in.MaxDayTokens < 0 || *in.MaxDayTokens > maxAgentTokenLimit {
+			return out, invalid("max_day_tokens must be between 0 and 1,000,000,000")
+		}
+		maxDayTokens = *in.MaxDayTokens
+	}
+	enabled := true
+	if in.Enabled != nil {
+		enabled = *in.Enabled
+	}
+	err := s.DB.Tx(ctx, func(q *store.Q) error {
+		acc, err := s.project(ctx, q, a, projectID, canManage)
+		if err != nil {
+			return err
+		}
+		if err := lockWork(ctx, q, acc.Project.WorkspaceID, projectID); err != nil {
+			return err
+		}
+		if acc.Project.ArchivedAt != nil {
+			return fail(http.StatusConflict, "archived", "The project is archived")
+		}
+		prop, err := loadProposal(ctx, q, proposalID)
+		if err != nil || prop.ProjectID != projectID {
+			return errNotFound
+		}
+		if prop.State != "open" {
+			return fail(http.StatusConflict, "wrong_state", "This proposal was already decided")
+		}
+		var runnerID string
+		if in.RunnerID != nil && strings.TrimSpace(*in.RunnerID) != "" {
+			runnerID = strings.TrimSpace(*in.RunnerID)
+			var owner string
+			err := q.Get(ctx, &owner, `SELECT user_id FROM runners WHERE id = ?`, runnerID)
+			if store.NotFound(err) || (err == nil && owner != a.UserID) {
+				return errNotFound
+			}
+			if err != nil {
+				return err
+			}
+		} else {
+			err := q.Get(ctx, &runnerID, `SELECT id FROM runners WHERE user_id = ?
+				ORDER BY CASE WHEN paused_at IS NULL THEN 0 ELSE 1 END, COALESCE(last_seen_at, 0) DESC, id LIMIT 1`, a.UserID)
+			if store.NotFound(err) {
+				return invalid("Pair a runner first or pass runner_id")
+			}
+			if err != nil {
+				return err
+			}
+		}
+		agentName := prop.Role
+		if in.Name != nil && strings.TrimSpace(*in.Name) != "" {
+			agentName = *in.Name
+		}
+		agentName, err = line("Name", agentName, 1, 80)
+		if err != nil {
+			return err
+		}
+		now := s.clock().UnixMilli()
+		agentID := store.NewID()
+		if err := q.Insert(ctx, "users", "id, kind, owner_id, program, name, created_at, updated_at",
+			agentID, "agent", a.UserID, prop.Program, agentName, now, now); err != nil {
+			return err
+		}
+		if err := q.Insert(ctx, "workspace_members", "workspace_id, user_id, role, joined_at",
+			acc.Project.WorkspaceID, agentID, "member", now); err != nil {
+			return err
+		}
+		if acc.Project.Visibility == "private" {
+			if err := q.Insert(ctx, "project_members", "project_id, user_id, role", projectID, agentID, "member"); err != nil {
+				return err
+			}
+		}
+		wakes := defaultWakes()
+		if err := q.Insert(ctx, "agent_setups",
+			"agent_id, runner_id, program, model, effort, instructions, wakes, works_for, at_once, max_minutes, max_job_tokens, max_day_tokens, git_name, git_email, enabled",
+			agentID, runnerID, prop.Program, prop.Model, prop.Effort, prop.Instructions, toJSON(wakes), worksFor, atOnce, maxMinutes, maxJobTokens, maxDayTokens, "", "", enabled); err != nil {
+			return err
+		}
+		var rootID string
+		err = q.Get(ctx, &rootID, `SELECT id FROM team_nodes WHERE project_id = ? AND parent_id IS NULL`, projectID)
+		var parentID *string
+		var pos int64
+		if err == nil {
+			parentID = &rootID
+			var maxPos *int64
+			if err := q.Get(ctx, &maxPos, `SELECT MAX(position) FROM team_nodes WHERE project_id = ? AND parent_id = ?`, projectID, rootID); err != nil {
+				return err
+			}
+			if maxPos != nil {
+				pos = *maxPos + 1
+			}
+		} else if !store.NotFound(err) {
+			return err
+		}
+		nodeID := store.NewID()
+		if err := q.Insert(ctx, "team_nodes",
+			"id, project_id, role, agent_id, parent_id, position, added_by, created_at, updated_at",
+			nodeID, projectID, prop.Role, agentID, parentID, pos, a.UserID, now, now); err != nil {
+			return err
+		}
+		if err := q.Exec(ctx, `UPDATE agent_proposals SET state = 'accepted', decided_by = ?, decided_at = ?, node_id = ?, agent_id = ? WHERE id = ?`,
+			a.UserID, now, nodeID, agentID, proposalID); err != nil {
+			return err
+		}
+		member, err := loadMember(ctx, q, acc.Project.WorkspaceID, agentID)
+		if err != nil {
+			return err
+		}
+		setup := AgentSetup{
+			AgentID: agentID, RunnerID: &runnerID, Program: prop.Program, Model: prop.Model, Effort: prop.Effort,
+			Instructions: prop.Instructions, Wakes: wakes, WorksFor: worksFor, AtOnce: atOnce, MaxMinutes: maxMinutes,
+			MaxJobTokens: maxJobTokens, MaxDayTokens: maxDayTokens, Enabled: enabled,
+		}
+		node, err := loadTeamNode(ctx, q, nodeID)
+		if err != nil {
+			return err
+		}
+		prop, err = loadProposal(ctx, q, proposalID)
+		if err != nil {
+			return err
+		}
+		out = AcceptedProposal{Proposal: prop, Agent: member, Setup: setup, Node: node}
+		return s.audit(ctx, q, a, "agent_proposal.accepted", "project", projectID, map[string]any{"proposal_id": proposalID, "agent_id": agentID, "node_id": nodeID})
+	})
+	return out, err
+}
+
+func (s *Service) RefuseAgentProposal(ctx context.Context, a Actor, projectID, proposalID string) (AgentProposal, error) {
+	var out AgentProposal
+	if err := a.Person(); err != nil {
+		return out, err
+	}
+	err := s.DB.Tx(ctx, func(q *store.Q) error {
+		acc, err := s.project(ctx, q, a, projectID, canManage)
+		if err != nil {
+			return err
+		}
+		if err := lockWork(ctx, q, acc.Project.WorkspaceID, projectID); err != nil {
+			return err
+		}
+		prop, err := loadProposal(ctx, q, proposalID)
+		if err != nil || prop.ProjectID != projectID {
+			return errNotFound
+		}
+		if prop.State != "open" {
+			return fail(http.StatusConflict, "wrong_state", "This proposal was already decided")
+		}
+		now := s.clock().UnixMilli()
+		if err := q.Exec(ctx, `UPDATE agent_proposals SET state = 'refused', decided_by = ?, decided_at = ? WHERE id = ?`, a.UserID, now, proposalID); err != nil {
+			return err
+		}
+		out, err = loadProposal(ctx, q, proposalID)
+		if err != nil {
+			return err
+		}
+		return s.audit(ctx, q, a, "agent_proposal.refused", "project", projectID, map[string]any{"proposal_id": proposalID})
+	})
+	return out, err
+}
+
+// Planned work (KUR-134)
+
+type PlannedWork struct {
+	ID            string  `db:"id" json:"id"`
+	ProjectID     string  `db:"project_id" json:"project_id"`
+	TemplateID    *string `db:"template_id" json:"template_id"`
+	Title         string  `db:"title" json:"title"`
+	Description   string  `db:"description" json:"description"`
+	AgentID       *string `db:"agent_id" json:"agent_id"`
+	CreatedBy     *string `db:"created_by" json:"created_by"`
+	TimeZone      string  `db:"time_zone" json:"time_zone"`
+	RunTime       string  `db:"run_time" json:"run_time"`
+	Recurrence    *string `db:"recurrence" json:"recurrence"`
+	RecurrenceDay int64   `db:"recurrence_day" json:"-"`
+	NextRunDate   string  `db:"next_run_date" json:"next_run_date"`
+	NextRunAt     int64   `db:"next_run_at" json:"next_run_at"`
+	LastIssueID   *string `db:"last_issue_id" json:"last_issue_id"`
+	LastRunAt     *int64  `db:"last_run_at" json:"last_run_at"`
+	LastSkippedAt *int64  `db:"last_skipped_at" json:"last_skipped_at"`
+	Enabled       bool    `db:"enabled" json:"enabled"`
+	CreatedAt     int64   `db:"created_at" json:"created_at"`
+	UpdatedAt     int64   `db:"updated_at" json:"updated_at"`
+}
+
+type PlannedWorkInput struct {
+	Template    *string `json:"template,omitempty" doc:"ID or name of an issue template in the project"`
+	Title       string  `json:"title,omitempty"`
+	Description string  `json:"description,omitempty"`
+	AgentID     *string `json:"agent_id,omitempty"`
+	Date        string  `json:"date" doc:"First run date YYYY-MM-DD in caller's time zone"`
+	Time        string  `json:"time" doc:"Run time HH:MM in caller's time zone"`
+	Recurrence  *string `json:"recurrence,omitempty" doc:"Optional recurrence rule (e.g. 1d, 1w:mon,thu, 1m)"`
+	Enabled     *bool   `json:"enabled,omitempty"`
+}
+
+type PlannedWorkPatch struct {
+	Template    *string `json:"template,omitempty" doc:"Empty string clears template"`
+	Title       *string `json:"title,omitempty"`
+	Description *string `json:"description,omitempty"`
+	AgentID     *string `json:"agent_id,omitempty" doc:"Empty string clears agent"`
+	Date        *string `json:"date,omitempty"`
+	Time        *string `json:"time,omitempty"`
+	Recurrence  *string `json:"recurrence,omitempty" doc:"Empty string switches to one-shot"`
+	Enabled     *bool   `json:"enabled,omitempty"`
+}
+
+const plannedWorkCols = `id, project_id, template_id, title, description, agent_id, created_by, time_zone, run_time, recurrence, recurrence_day, next_run_date, next_run_at, last_issue_id, last_run_at, last_skipped_at, enabled, created_at, updated_at`
+
+func loadPlannedWork(ctx context.Context, q *store.Q, id string) (PlannedWork, error) {
+	var pw PlannedWork
+	err := q.Get(ctx, &pw, `SELECT `+plannedWorkCols+` FROM planned_work WHERE id = ?`, id)
+	return pw, orNotFound(err)
+}
+
+func resolveProjectTemplate(ctx context.Context, q *store.Q, projectID, ref string) (string, error) {
+	ref = strings.TrimSpace(ref)
+	if ref == "" {
+		return "", nil
+	}
+	var id string
+	err := q.Get(ctx, &id, `SELECT id FROM issue_templates WHERE project_id = ? AND (id = ? OR name_key = ?) ORDER BY CASE WHEN id = ? THEN 0 ELSE 1 END LIMIT 1`,
+		projectID, ref, typeKey(ref), ref)
+	if store.NotFound(err) {
+		return "", invalid("Issue template not found in this project")
+	}
+	return id, err
+}
+
+func (s *Service) PlannedWorks(ctx context.Context, a Actor, projectID string) ([]PlannedWork, error) {
+	q := s.DB.Q()
+	if _, err := s.project(ctx, q, a, projectID, canRead); err != nil {
+		return nil, err
+	}
+	out := []PlannedWork{}
+	err := q.Select(ctx, &out, `SELECT `+plannedWorkCols+` FROM planned_work WHERE project_id = ? ORDER BY next_run_at ASC, id ASC`, projectID)
+	return out, err
+}
+
+func (s *Service) CreatePlannedWork(ctx context.Context, a Actor, projectID string, in PlannedWorkInput) (PlannedWork, error) {
+	var out PlannedWork
+	if err := a.Person(); err != nil {
+		return out, err
+	}
+	title, err := line("Title", in.Title, 0, maxTitle)
+	if err != nil {
+		return out, err
+	}
+	desc, err := body(in.Description)
+	if err != nil {
+		return out, err
+	}
+	rec := optional(strings.TrimSpace(deref(in.Recurrence)))
+	if rec != nil && !recurrence.Valid(*rec) {
+		return out, invalid("Recurrence must be 1 to 999 followed by d, w, m or y (weeks may add days like 1w:mon,thu)")
+	}
+	enabled := true
+	if in.Enabled != nil {
+		enabled = *in.Enabled
+	}
+	err = s.DB.Tx(ctx, func(q *store.Q) error {
+		acc, err := s.project(ctx, q, a, projectID, canManage)
+		if err != nil {
+			return err
+		}
+		if err := lockWork(ctx, q, acc.Project.WorkspaceID, projectID); err != nil {
+			return err
+		}
+		if acc.Project.ArchivedAt != nil {
+			return fail(http.StatusConflict, "archived", "The project is archived")
+		}
+		var count int
+		if err := q.Get(ctx, &count, `SELECT COUNT(*) FROM planned_work WHERE project_id = ?`, projectID); err != nil {
+			return err
+		}
+		if count >= maxPlannedWork {
+			return invalid("A project can have at most 100 planned work entries")
+		}
+		var tmplID *string
+		if in.Template != nil && strings.TrimSpace(*in.Template) != "" {
+			tid, err := resolveProjectTemplate(ctx, q, projectID, *in.Template)
+			if err != nil {
+				return err
+			}
+			tmplID = &tid
+		}
+		if tmplID == nil && title == "" {
+			return invalid("Title or template is required")
+		}
+		var agentID *string
+		if in.AgentID != nil && strings.TrimSpace(*in.AgentID) != "" {
+			aid, err := mainAgent(ctx, q, strings.TrimSpace(*in.AgentID))
+			if err != nil || aid == "" {
+				return invalid("Agent not found")
+			}
+			if err := checkPlannedAgent(ctx, q, a, projectID, aid, acc.Level); err != nil {
+				return err
+			}
+			agentID = &aid
+		}
+		zone, err := zoneOf(ctx, q, a)
+		if err != nil {
+			return err
+		}
+		if zone == "" {
+			zone = "UTC"
+		}
+		runAt, err := clockIn(in.Date, in.Time, location(zone))
+		if err != nil {
+			return err
+		}
+		id, now := store.NewID(), s.clock().UnixMilli()
+		if err := q.Insert(ctx, "planned_work", plannedWorkCols,
+			id, projectID, tmplID, title, desc, agentID, a.UserID, zone, in.Time, rec, int64(0), in.Date, runAt.UnixMilli(), nil, nil, nil, enabled, now, now); err != nil {
+			return err
+		}
+		out, err = loadPlannedWork(ctx, q, id)
+		if err != nil {
+			return err
+		}
+		return s.audit(ctx, q, a, "planned_work.created", "project", projectID, map[string]any{"planned_work_id": id, "enabled": enabled})
+	})
+	return out, err
+}
+
+func checkPlannedAgent(ctx context.Context, q *store.Q, a Actor, projectID, agentID string, actorLvl level) error {
+	lvl, err := agentProjectLevel(ctx, q, agentID, projectID)
+	if err != nil {
+		return err
+	}
+	if lvl < canWrite {
+		return invalid("This agent cannot write in the project")
+	}
+	setup, err := loadSetup(ctx, q, agentID)
+	if store.NotFound(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	owner, err := agentOwner(ctx, q, agentID)
+	if err != nil {
+		return err
+	}
+	ok, err := mayStartAgentSetup(ctx, q, a, projectID, setup, owner, actorLvl)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return fail(http.StatusForbidden, "forbidden", "You are not allowed to start this agent")
+	}
+	return nil
+}
+
+func (s *Service) UpdatePlannedWork(ctx context.Context, a Actor, projectID, workID string, in PlannedWorkPatch) (PlannedWork, error) {
+	var out PlannedWork
+	if err := a.Person(); err != nil {
+		return out, err
+	}
+	err := s.DB.Tx(ctx, func(q *store.Q) error {
+		acc, err := s.project(ctx, q, a, projectID, canManage)
+		if err != nil {
+			return err
+		}
+		if err := lockWork(ctx, q, acc.Project.WorkspaceID, projectID); err != nil {
+			return err
+		}
+		pw, err := loadPlannedWork(ctx, q, workID)
+		if err != nil || pw.ProjectID != projectID {
+			return errNotFound
+		}
+		if in.Template != nil {
+			if strings.TrimSpace(*in.Template) == "" {
+				pw.TemplateID = nil
+			} else {
+				tid, err := resolveProjectTemplate(ctx, q, projectID, *in.Template)
+				if err != nil {
+					return err
+				}
+				pw.TemplateID = &tid
+			}
+		}
+		if in.Title != nil {
+			if pw.Title, err = line("Title", *in.Title, 0, maxTitle); err != nil {
+				return err
+			}
+		}
+		if pw.TemplateID == nil && pw.Title == "" {
+			return invalid("Title or template is required")
+		}
+		if in.Description != nil {
+			if pw.Description, err = body(*in.Description); err != nil {
+				return err
+			}
+		}
+		if in.AgentID != nil {
+			if strings.TrimSpace(*in.AgentID) == "" {
+				pw.AgentID = nil
+			} else {
+				aid, err := mainAgent(ctx, q, strings.TrimSpace(*in.AgentID))
+				if err != nil || aid == "" {
+					return invalid("Agent not found")
+				}
+				if err := checkPlannedAgent(ctx, q, a, projectID, aid, acc.Level); err != nil {
+					return err
+				}
+				pw.AgentID = &aid
+			}
+		}
+		if in.Recurrence != nil {
+			r := optional(strings.TrimSpace(*in.Recurrence))
+			if r != nil && !recurrence.Valid(*r) {
+				return invalid("Recurrence must be 1 to 999 followed by d, w, m or y (weeks may add days like 1w:mon,thu)")
+			}
+			pw.Recurrence = r
+			pw.RecurrenceDay = 0
+		}
+		if in.Date != nil || in.Time != nil {
+			day := pw.NextRunDate
+			clock := pw.RunTime
+			if in.Date != nil {
+				day = *in.Date
+			}
+			if in.Time != nil {
+				clock = *in.Time
+			}
+			runAt, err := clockIn(day, clock, location(pw.TimeZone))
+			if err != nil {
+				return err
+			}
+			pw.NextRunDate, pw.RunTime, pw.NextRunAt = day, clock, runAt.UnixMilli()
+		}
+		if in.Enabled != nil {
+			pw.Enabled = *in.Enabled
+		}
+		pw.UpdatedAt = s.clock().UnixMilli()
+		if err := q.Exec(ctx, `UPDATE planned_work SET template_id = ?, title = ?, description = ?, agent_id = ?, run_time = ?, recurrence = ?, recurrence_day = ?, next_run_date = ?, next_run_at = ?, enabled = ?, updated_at = ? WHERE id = ?`,
+			pw.TemplateID, pw.Title, pw.Description, pw.AgentID, pw.RunTime, pw.Recurrence, pw.RecurrenceDay, pw.NextRunDate, pw.NextRunAt, pw.Enabled, pw.UpdatedAt, workID); err != nil {
+			return err
+		}
+		out, err = loadPlannedWork(ctx, q, workID)
+		if err != nil {
+			return err
+		}
+		return s.audit(ctx, q, a, "planned_work.updated", "project", projectID, map[string]any{"planned_work_id": workID, "enabled": pw.Enabled})
+	})
+	return out, err
+}
+
+func (s *Service) DeletePlannedWork(ctx context.Context, a Actor, projectID, workID string) error {
+	if err := a.Person(); err != nil {
+		return err
+	}
+	return s.DB.Tx(ctx, func(q *store.Q) error {
+		acc, err := s.project(ctx, q, a, projectID, canManage)
+		if err != nil {
+			return err
+		}
+		if err := lockWork(ctx, q, acc.Project.WorkspaceID, projectID); err != nil {
+			return err
+		}
+		pw, err := loadPlannedWork(ctx, q, workID)
+		if err != nil || pw.ProjectID != projectID {
+			return errNotFound
+		}
+		if err := q.Exec(ctx, `DELETE FROM planned_work WHERE id = ?`, workID); err != nil {
+			return err
+		}
+		return s.audit(ctx, q, a, "planned_work.deleted", "project", projectID, map[string]any{"planned_work_id": workID})
+	})
+}
+
+// RunPlannedWork creates due issues from planned_work entries, skipping any whose
+// previous issue is still open. It advances the schedule atomically before calling CreateIssueFrom.
+func (s *Service) RunPlannedWork(ctx context.Context, now time.Time) error {
+	nowMs := now.UnixMilli()
+	var due []struct {
+		ID          string `db:"id"`
+		ProjectID   string `db:"project_id"`
+		WorkspaceID string `db:"workspace_id"`
+	}
+	if err := s.DB.Q().Select(ctx, &due, `SELECT pw.id, pw.project_id, p.workspace_id
+		FROM planned_work pw JOIN projects p ON p.id = pw.project_id
+		WHERE pw.enabled AND pw.next_run_at <= ? ORDER BY pw.next_run_at, pw.id`, nowMs); err != nil {
+		return err
+	}
+	for _, item := range due {
+		var (
+			run     bool
+			pw      PlannedWork
+			creator Actor
+		)
+		err := s.DB.Tx(ctx, func(q *store.Q) error {
+			if err := lockWork(ctx, q, item.WorkspaceID, item.ProjectID); err != nil {
+				return err
+			}
+			var err error
+			pw, err = loadPlannedWork(ctx, q, item.ID)
+			if store.NotFound(err) || (err == nil && (!pw.Enabled || pw.NextRunAt > nowMs)) {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			zone := location(pw.TimeZone)
+			today := now.In(zone).Format(time.DateOnly)
+			nextEnabled := false
+			nextDate := pw.NextRunDate
+			nextDay := pw.RecurrenceDay
+			nextAt := pw.NextRunAt
+			if pw.Recurrence != nil {
+				nd, short, err := recurrence.Next(*pw.Recurrence, pw.NextRunDate, int(pw.RecurrenceDay), today)
+				if err != nil {
+					return q.Exec(ctx, `UPDATE planned_work SET enabled = FALSE, updated_at = ? WHERE id = ?`, nowMs, pw.ID)
+				}
+				at, err := clockIn(nd, pw.RunTime, zone)
+				if err != nil {
+					return q.Exec(ctx, `UPDATE planned_work SET enabled = FALSE, updated_at = ? WHERE id = ?`, nowMs, pw.ID)
+				}
+				nextEnabled, nextDate, nextDay, nextAt = true, nd, int64(short), at.UnixMilli()
+			}
+			if pw.LastIssueID != nil {
+				var stillOpen bool
+				if err := q.Get(ctx, &stillOpen, `SELECT EXISTS (SELECT 1 FROM issues WHERE id = ? AND resolved_at IS NULL AND archived_at IS NULL AND deleted_at IS NULL)`, *pw.LastIssueID); err != nil {
+					return err
+				}
+				if stillOpen {
+					return q.Exec(ctx, `UPDATE planned_work SET last_skipped_at = ?, enabled = ?, next_run_date = ?, recurrence_day = ?, next_run_at = ?, updated_at = ? WHERE id = ?`,
+						nowMs, nextEnabled, nextDate, nextDay, nextAt, nowMs, pw.ID)
+				}
+			}
+			var archived bool
+			if err := q.Get(ctx, &archived, `SELECT archived_at IS NOT NULL FROM projects WHERE id = ?`, pw.ProjectID); err != nil {
+				return err
+			}
+			if archived || pw.CreatedBy == nil {
+				return q.Exec(ctx, `UPDATE planned_work SET enabled = FALSE, updated_at = ? WHERE id = ?`, nowMs, pw.ID)
+			}
+			var active bool
+			if err := q.Get(ctx, &active, `SELECT EXISTS (SELECT 1 FROM users WHERE id = ? AND kind = 'human' AND disabled_at IS NULL)`, *pw.CreatedBy); err != nil {
+				return err
+			}
+			if !active {
+				return q.Exec(ctx, `UPDATE planned_work SET enabled = FALSE, updated_at = ? WHERE id = ?`, nowMs, pw.ID)
+			}
+			lvl, err := actorProjectLevel(ctx, q, *pw.CreatedBy, pw.ProjectID)
+			if err != nil {
+				return err
+			}
+			if lvl < canWrite {
+				return q.Exec(ctx, `UPDATE planned_work SET enabled = FALSE, updated_at = ? WHERE id = ?`, nowMs, pw.ID)
+			}
+			creator = Actor{UserID: *pw.CreatedBy, Kind: "human", Via: "web", Zone: pw.TimeZone}
+			if err := q.Exec(ctx, `UPDATE planned_work SET enabled = ?, next_run_date = ?, recurrence_day = ?, next_run_at = ?, updated_at = ? WHERE id = ?`,
+				nextEnabled, nextDate, nextDay, nextAt, nowMs, pw.ID); err != nil {
+				return err
+			}
+			run = true
+			return nil
+		})
+		if err != nil {
+			s.Log.Warn("planned work failed to advance schedule", "planned_work", item.ID, "project", item.ProjectID, "err", err)
+			continue
+		}
+		if !run {
+			continue
+		}
+		in := NewIssueInput{}
+		if pw.TemplateID != nil {
+			in.Template = *pw.TemplateID
+		}
+		if pw.Title != "" || pw.TemplateID == nil {
+			in.Title = &pw.Title
+		}
+		if pw.Description != "" || pw.TemplateID == nil {
+			in.Description = &pw.Description
+		}
+		if pw.AgentID != nil {
+			in.AssigneeID = pw.AgentID
+		}
+		created, err := s.CreateIssueFrom(ctx, creator, pw.ProjectID, in)
+		if err != nil {
+			s.Log.Warn("planned work failed to create issue", "planned_work", pw.ID, "project", pw.ProjectID, "err", err)
+			continue
+		}
+		if err := s.DB.Q().Exec(ctx, `UPDATE planned_work SET last_run_at = ?, last_issue_id = ?, updated_at = ? WHERE id = ?`, nowMs, created.ID, nowMs, pw.ID); err != nil {
+			s.Log.Warn("planned work failed to record created issue", "planned_work", pw.ID, "project", pw.ProjectID, "issue", created.ID, "err", err)
+			continue
+		}
+	}
+	return nil
+}

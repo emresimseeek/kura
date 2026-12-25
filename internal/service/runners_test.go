@@ -1110,7 +1110,7 @@ func TestRunnerPollSeqStaleSuperseded(t *testing.T) {
 		if !recStale {
 			t.Fatal("expected stale reconcileJob to abort")
 		}
-		_, handed, handStale, err := e.handoffJob(ctx, f.ra, seq1, f.now.UnixMilli(), j2, 2, map[string]runningEntry{})
+		_, handed, _, handStale, err := e.handoffJob(ctx, f.ra, seq1, f.now.UnixMilli(), j2, 2, map[string]runningEntry{})
 		e.ok(err)
 		if !handStale || handed {
 			t.Fatalf("expected stale handoffJob to abort without handoff, handed=%v stale=%v", handed, handStale)

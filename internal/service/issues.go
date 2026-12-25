@@ -2043,7 +2043,10 @@ func (s *Service) changeIssue(ctx context.Context, q *store.Q, a Actor, acc proj
 		}
 	}
 	if resolved && in.TakesBack == nil && is.ParentID != nil {
-		return s.childFinished(ctx, q, a, p, *is)
+		if err := s.childFinished(ctx, q, a, p, *is); err != nil {
+			return err
+		}
+		return s.notifyParentTeamAgent(ctx, q, p, *is, "child_done", "")
 	}
 	return nil
 }

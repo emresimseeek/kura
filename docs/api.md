@@ -424,7 +424,7 @@ about itself, so it proves nothing and gives no right.
 | Method and path | Body | Answer |
 |---|---|---|
 | GET, POST `/workspaces/{id}/projects` | `{name, key?, description, icon, copy_from?}` | Project[] (`?archived=true` includes archived) |
-| GET, PATCH, DELETE `/projects/{id}` | `{name, key, description, icon, visibility, sprints_enabled, agent_approval, agent_quiet_minutes, agent_take_back, agents_run, agents_rights, agents_build, agents_network, agents_ci_attempts, release_auto, agent_text, parent_done, archive_after_days, sprints_auto, standards, archived, after_id}` | ProjectDetail |
+| GET, PATCH, DELETE `/projects/{id}` | `{name, key, description, icon, visibility, sprints_enabled, agent_approval, agent_quiet_minutes, agent_take_back, agents_run, agents_rights, agents_build, agents_network, agents_ci_attempts, agents_month_tokens, release_auto, agent_text, parent_done, archive_after_days, sprints_auto, standards, archived, after_id}` | ProjectDetail |
 | POST `/projects/{id}/move` | `{workspace_id, key?}` | `{project: ProjectDetail, unassigned: number}` |
 | PUT, DELETE `/projects/{id}/members/{user_id}` | `{role}` | `{user_id, role}` |
 | POST `/projects/{id}/statuses` | `{name, category, color, icon, waits_for_person}` | Status |
@@ -435,7 +435,7 @@ about itself, so it proves nothing and gives no right.
 
 ```ts
 Project = {id, workspace_id, key, name, description, icon, visibility: "workspace"|"private"|"public", sprints_enabled, agent_approval, release_auto,
-  agent_quiet_minutes, agent_take_back, agents_run, agents_rights: "local"|"pull_request"|"full", agents_build, agents_network, agents_ci_attempts: number, parent_done: "off"|"tell"|"finish", archive_after_days: number, sprints_auto: boolean, sprints_auto_by: id|null, standards: "inherit"|"on"|"off", standards_enabled: boolean, dates: "inherit"|"on"|"off", dates_from: number|null, rank, archived_at, created_at, updated_at, access: "read"|"write"|"manage", issue_count, done_count,
+  agent_quiet_minutes, agent_take_back, agents_run, agents_rights: "local"|"pull_request"|"full", agents_build, agents_network, agents_ci_attempts: number, agents_month_tokens, parent_done: "off"|"tell"|"finish", archive_after_days: number, sprints_auto: boolean, sprints_auto_by: id|null, standards: "inherit"|"on"|"off", standards_enabled: boolean, dates: "inherit"|"on"|"off", dates_from: number|null, rank, archived_at, created_at, updated_at, access: "read"|"write"|"manage", issue_count, done_count,
   finished_recently: number, next_due_date, statuses: Status[], types: IssueType[]}
 ProjectDetail = Project & {agent_text, transitions: Transition[], fields: CustomField[], members: {user_id, role}[], space_id,
   required_fields: {[type_id]: string[]}}
@@ -459,7 +459,7 @@ CustomField = {id, project_id, name, type, options: string[], hidden_options: st
   repository stay behind, and rules that count from a day count from now. The caller is the lead. A copy of a private
   project is private, and one of a public project is not public. What the request says itself wins. Nothing connects
   the two after that. Not with an API key (403 `session_required`).
-- `agents_run` enables runner jobs for the project (default `false`), `agents_rights` sets runner git rights (`local`, `pull_request` default, or `full`), `agents_build` allows runners to build and test (default `false`), `agents_network` allows agent shells to access the network beyond Kura (default `false`), and `agents_ci_attempts` limits automatic CI and merge-conflict wakes per issue (default `3`, range `0..20`). Turning `agents_run` off cancels open jobs in the project.
+- `agents_run` enables runner jobs for the project (default `false`), `agents_rights` sets runner git rights (`local`, `pull_request` default, or `full`), `agents_build` allows runners to build and test (default `false`), `agents_network` allows agent shells to access the network beyond Kura (default `false`), `agents_ci_attempts` limits automatic CI and merge-conflict wakes per issue (default `3`, range `0..20`), and `agents_month_tokens` sets the monthly counted token budget across all agents in the project (default `100000000`, `0` = unlimited, up to `10000000000`). `ProjectDetail.agents_month_tokens_used` reports usage for the current month in the project's time zone (`sprints_auto_by` when set, else the workspace owner or first admin, else UTC). Turning `agents_run` off cancels open jobs in the project.
 - `agent_quiet_minutes` is how long an agent may work without a sign of life, 60 at first and 0 for
   no limit. With `agent_take_back` its issue is taken back after twice that time. `agent_text` is what
   people tell the agents of the project. Only somebody who manages the project and is signed in can write
@@ -1859,31 +1859,63 @@ Runners execute agents on external machines for a single owner. People endpoints
 |---|---|---|
 | POST `/runners/code` | — | `{code, command, expires_at}` |
 | GET `/runners` | — | Runner[] |
-| PATCH `/runners/{id}` | `{name?, max_jobs?, paused?}` | Runner |
+| PATCH `/runners/{id}` | `{name?, max_jobs?, paused?, quiet_hours?}` | Runner |
 | DELETE `/runners/{id}` | — | 204 |
 | GET `/agents/{id}/setup` | — | AgentSetup \| null |
-| PUT `/agents/{id}/setup` | `{runner_id, program, model, effort, instructions, wakes, works_for, at_once, max_minutes, git_name, git_email, enabled}` | AgentSetup |
+| PUT `/agents/{id}/setup` | `{runner_id, program, model, effort, instructions, wakes, works_for, at_once, max_minutes, max_job_tokens?, max_day_tokens?, git_name, git_email, enabled}` | AgentSetup |
 | GET `/issues/{issue}/jobs` | — | AgentJob[] |
 | GET `/jobs/{id}` | — | AgentJob |
 | GET `/jobs/{id}/steps?after=seq` | — | JobStep[] |
 | POST `/jobs/{id}/message` | `{body}` | AgentJob |
 | POST `/jobs/{id}/stop` | — | AgentJob |
 | POST `/jobs/{id}/retry` | — | AgentJob |
+| GET `/projects/{id}/team` | — | TeamNode[] |
+| POST `/projects/{id}/team` | `{role, agent_id, parent_id?, position?, program?, model?, effort?, instructions?}` | TeamNode |
+| PATCH `/projects/{id}/team/{node_id}` | `{role?, agent_id?, parent_id?, position?, program?, model?, effort?, instructions?}` | TeamNode |
+| DELETE `/projects/{id}/team/{node_id}` | — | 204 |
+| GET `/projects/{id}/talks` | — | ProjectTalk[] |
+| GET `/projects/{id}/talks/{agent_id}` | — | ProjectTalk |
+| GET `/projects/{id}/talks/{agent_id}/jobs` | — | AgentJob[] |
+| GET `/projects/{id}/talks/{agent_id}/messages?before=&limit=` | — | TalkMessage[] newest first |
+| POST `/projects/{id}/talks/{agent_id}/messages` | `{body}` | AgentJob |
+| GET `/projects/{id}/proposals?state=` | — | AgentProposal[] |
+| POST `/projects/{id}/proposals/{proposal_id}/accept` | `{runner_id?, name?, works_for?, at_once?, max_minutes?, max_job_tokens?, max_day_tokens?, enabled?}` | AcceptedProposal |
+| POST `/projects/{id}/proposals/{proposal_id}/refuse` | — | AgentProposal |
+| GET `/projects/{id}/planned-work` | — | PlannedWork[] |
+| POST `/projects/{id}/planned-work` | `{template?, title?, description?, agent_id?, date, time, recurrence?, enabled?}` | PlannedWork |
+| PATCH `/projects/{id}/planned-work/{work_id}` | `{template?, title?, description?, agent_id?, date?, time?, recurrence?, enabled?}` | PlannedWork |
+| DELETE `/projects/{id}/planned-work/{work_id}` | — | 204 |
 
 ```ts
-Runner = {id, name, version, platform, programs: {[name]: {version, signed_in, detail}}, max_jobs, paused_at, created_at, last_seen_at, online, running_jobs}
+QuietHours = {enabled: boolean, days?: ("mon"|"tue"|"wed"|"thu"|"fri"|"sat"|"sun")[], from?: string, to?: string}
+Runner = {id, name, version, platform, programs: {[name]: {version, signed_in, detail}}, max_jobs, paused_at, quiet_hours: QuietHours, in_quiet_hours, disk_used_bytes, memory_bytes, created_at, last_seen_at, online, state: "online"|"offline"|"paused"|"quiet", running_jobs}
 AgentSetup = {agent_id, runner_id, program: "claude code"|"codex"|"antigravity"|"opencode", model, effort, instructions,
-  wakes: {assigned, answered, comment, mentioned, ci}, works_for: "owner"|"managers"|"members", at_once, max_minutes, git_name, git_email, enabled}
-AgentJob = {id, agent_id, issue_id, project_id, runner_id, program, reason, state: "queued"|"running"|"waiting"|"done"|"failed"|"stopped"|"canceled",
-  attempt, detail, not_before, created_at, started_at, ended_at, runner_away}
+  wakes: {assigned, answered, comment, mentioned, ci}, works_for: "owner"|"managers"|"members", at_once, max_minutes, max_job_tokens, max_day_tokens, day_tokens_used, git_name, git_email, enabled}
+AgentJob = {id, agent_id, issue_id: string|null, talk_id: string|null, project_id, runner_id, program, reason, state: "queued"|"running"|"waiting"|"done"|"failed"|"stopped"|"canceled",
+  attempt, detail, not_before, created_at, started_at, ended_at, tokens_used, cache_read_tokens, runner_away}
 JobStep = {job_id, seq, attempt, kind: "text"|"tool"|"result"|"message"|"status"|"error", title, body, at, ms}
+TeamNode = {id, project_id, role, agent_id, agent_name, owner_id, parent_id: string|null, position, program: string|null, model: string|null, effort: string|null, instructions: string|null,
+  created_at, updated_at, effective_program, effective_model, effective_effort, effective_instructions, setup_enabled}
+ProjectTalk = {id, project_id, agent_id, agent_name, created_at, updated_at, job: AgentJob|null}
+TalkMessage = {id, job_id, author_id: string|null, body, created_at, delivered_at: number|null}
+AgentProposal = {id, project_id, proposed_by: string|null, role, program: "claude code"|"codex"|"antigravity"|"opencode", model, effort, instructions, reason,
+  state: "open"|"accepted"|"refused", decided_by: string|null, decided_at: number|null, node_id: string|null, agent_id: string|null, created_at}
+AcceptedProposal = {proposal: AgentProposal, agent: Member, setup: AgentSetup, node: TeamNode}
+PlannedWork = {id, project_id, template_id: string|null, title, description, agent_id: string|null, created_by: string|null, time_zone, run_time, recurrence: string|null,
+  next_run_date, next_run_at, last_issue_id: string|null, last_run_at: number|null, last_skipped_at: number|null, enabled, created_at, updated_at}
 ```
 
 - Pairing codes work once and expire after 10 minutes. `max_jobs` is 1..32 (default 2). `DELETE /runners/{id}` moves the runner's queued and running jobs to `waiting` and revokes their keys.
-- Only the owner of an agent may read or change its setup. `instructions` allows up to 20,000 characters; `max_minutes` is 1..1440 (default 120). Changing the runner or disabling the setup revokes running/handed job keys and moves those jobs to `waiting`.
-- `works_for` limits who may start the agent (`owner`, `managers` of the project, or anyone who can write there). Unauthorized triggers on an assigned issue without an open job set `agent_state` to `needs_approval`. External events (GitHub, imports, system) never create a job or input by themselves.
+- `quiet_hours` pauses starting new jobs on the runner in the owner's `time_zone` (off by default, `from`/`to` as `HH:MM`, wrapping past midnight when `from > to`). Running work continues. `GET /runners` reports `state` (`online`, `offline`, `paused`, `quiet`), `version`, `programs`, `disk_used_bytes`, and `memory_bytes`.
+- Token limits count **fresh input, cache writes, and output**; **cached reads are stored (`cache_read_tokens`) but not counted**. Defaults protect newcomers: `max_job_tokens` `3000000`, `max_day_tokens` `15000000` (per agent per day in the owner's time zone), and `projects.agents_month_tokens` `100000000` (per project per month in the project's time zone); `0` disables a limit. Hitting a limit stops the running job through the normal stop with a clear `detail`, and queued jobs wait until the period rolls over or someone raises the limit.
+- Only the owner of an agent may read or change its setup. `instructions` allows up to 20,000 characters; `max_minutes` is 1..1440 (default 120). Changing the runner or disabling the setup revokes running/handed job keys and moves those jobs to `waiting`. Tightening `works_for` removes the agent from project team trees where another person added it (reparenting its children).
+- `works_for` limits who may start the agent (`owner`, `managers` of the project, or anyone who can write there). In a project's team tree, an agent strictly above another may start it by assignment (checked in `mayStartAgentSetup`). Team agents do not wake each other in circles: only above-to-below by assignment, and below-to-above on sub-issue completion (`child_done`), decision (`child_question`), or failure (`child_failed`). Multiple sub-issue events while the parent job is open collapse into one job with several inputs naming which sub-issue keys are finished, need a decision, failed, or remain open.
+- Project team trees allow at most one root node (`parent_id: null`), no cycles, and each agent at most once per project (but across multiple projects). Creating or deleting nodes requires a browser session and project `manage` access; adding another person's agent requires its setup `works_for` to allow the caller. Node `program`, `model`, `effort`, and `instructions` override the agent's setup for that project when non-null (empty string in PATCH clears an override) and may only be set or changed by the owner of that agent (even if not a project manager, though only managers may change role, agent, or place). Readers who neither manage the project nor own the node's agent receive only role, agent, program, and place (`model`, `effort`, `instructions`, and their effective counterparts are omitted/empty).
+- Project talks give one direct conversation per `(project_id, agent_id)` without an issue or worktree. Only members who can write in the project and the owner of the agent may read talks, jobs, messages, and steps; only writers who may start the agent may post, message, or retry (browser session required). Messages are returned newest first with `before` (ID of the last item received) and `limit` (default 50, max 200). Talk job keys have `read,write` scope limited to the project (never delete, never manage), `project.rights` is `local`, and `repo` is `null`.
+- Agent proposals let the top agent of a project team propose a new agent (at most 5 open proposals per project; nothing runs until accepted). Proposal `instructions` are returned only to project managers and the owner of the proposing or created agent. Accepting requires a browser session and project `manage` access, and creates the agent, setup, and team node under the current root using the acceptor's runner.
+- Planned work creates issues at a scheduled date/time or recurrence (`internal/recurrence`, optional issue template) assigned to an agent, skipping creation while the previous issue is still open. Mutations require a browser session and project `manage` access.
 - An agent runs at most `at_once` jobs at a time (default `1`, range `1..8`), within `max_jobs` of its runner. Queued jobs run in order: message or answer first, then begun work, then issue priority, then board rank, then age. A job whose issue has an open blocker or is in the `backlog` category stays queued with `detail` explaining why, and wakes automatically when the last blocker finishes or the issue is planned. Finishing a job wakes the runner for the next queued job immediately.
-- Live updates send `job.changed` (`{kind, id, issue_id, workspace_id, project_id}`) and `job.steps` (`{kind, id, issue_id, seq, workspace_id, project_id}`) only to people who can read the issue.
+- Live updates send `job.changed` (`{kind, id, issue_id?, talk_id?, workspace_id, project_id}`) and `job.steps` (`{kind, id, issue_id?, talk_id?, seq, workspace_id, project_id}`) only to people who can read the issue (or, for talk jobs, members who can write in the project and the owner of the agent).
 - Step logs are purged after `job_steps_days` (admin setting, default 30 days, range 1..3650).
 - `IssueDetail.job` contains the current or newest runner job for the issue (or `null`), with `runner_away` true when queued and its runner is offline, paused or removed, or when running and its runner has not been seen for 15 minutes. After 24 hours without seeing its runner, clean-up moves a running or handed-out job to `waiting` and revokes its key. An issue with a queued runner job is not reported as `not_started`.
 - Each job handoff creates a hidden ephemeral API key (`read,write`, limited to the project, `own_names: false`, name `Job KEY-1`), excluded from key listings and revoked when the job ends, stops, is canceled, paused, reassigned, or its runner is deleted.
@@ -1893,10 +1925,10 @@ JobStep = {job_id, seq, attempt, kind: "text"|"tool"|"result"|"message"|"status"
 | Method and path | Body | Answer |
 |---|---|---|
 | POST `/runner/pair` | `{code, name, platform, version}` | `{token, runner}` |
-| POST `/runner/poll` | `{instance, version, platform, programs, running: [{job, attempt, holds?}], free}` | `{jobs, inputs, stop, max_jobs, paused}` |
+| POST `/runner/poll` | `{instance, version, platform, programs, running: [{job, attempt, holds?}], free, disk_used_bytes?, memory_bytes?}` | `{jobs, inputs, stop, max_jobs, paused}` |
 | POST `/runner/jobs/{id}/inputs` | `{delivered: [id], attempt?}` | `{}` |
 | POST `/runner/jobs/{id}/session` | `{attempt, session}` | `{}` |
-| POST `/runner/jobs/{id}/steps` | `{attempt, steps: [{seq, kind, title, body, at, ms}]}` | `{}` |
+| POST `/runner/jobs/{id}/steps` | `{attempt, steps: [{seq, kind, title, body, at, ms}], usage?: UsageLine[]}` | `{}` |
 | POST `/runner/jobs/{id}/end` | `{attempt, outcome: "done"|"failed"|"signed_out"|"limit"|"time"|"stopped", detail, until?, usage}` | `{}` |
 | POST `/runner/jobs/{id}/git` | `{attempt, for: "read"|"push"}` | `{token, expires_at}` |
 | POST `/runner/jobs/{id}/pull-request` | `{attempt, branch, head, title, body}` | `{number, url}` |
@@ -1912,7 +1944,7 @@ JobStep = {job_id, seq, attempt, kind: "text"|"tool"|"result"|"message"|"status"
 - Changes made with the key of a running or handed-out job (such as resolving the issue or reassigning it to a reviewer) never end that job; it stays active until `/runner/jobs/{id}/end`. Changes by anyone else, trash, lost access, and pause still end it.
 - Undelivered inputs are returned on every poll for a running job until acknowledged via `POST /runner/jobs/{id}/inputs` or listed in `running[].holds` (which suppresses resending and lets the poll keep waiting without marking them delivered).
 - Permanent refusals on runner endpoints return 4xx with a machine-readable `code`, never 5xx.
-- `POST /runner/jobs/{id}/steps` accepts at most 100 steps and 256 KiB (413 `too_large`), truncates each `body` to 4 KB on a UTF-8 boundary, and ignores duplicate `seq` values.
+- `POST /runner/jobs/{id}/steps` accepts at most 100 steps and 256 KiB (413 `too_large`), truncates each `body` to 4 KB on a UTF-8 boundary, and ignores duplicate `seq` values. Optional `usage` carries cumulative per-model totals for the running attempt (also accepted with an empty `steps` array); totals only grow per `(job_id, attempt, model, helper)`, so repeating a report changes nothing. Exceeding a token limit stops the job immediately through the normal stop and returns 409 `stopped`. Cached reads are stored and never counted against limits.
 - `POST /runner/jobs/{id}/end` is idempotent for the same attempt and outcome. `signed_out` moves the job to `waiting`. `limit` re-queues it with `not_before` set to `until`. Undelivered inputs on a `done` job create the next queued job; on `failed`, `time` or `stopped` they stay noted in `detail` and move to the new job on retry or message.
 - Calls with an old `attempt`, missing job, wrong runner, or revoked access return 409 `stopped`.
 
@@ -1950,6 +1982,7 @@ follow the rules of this document and call the same services. `task_id` takes an
 | `list_activity` | `project?, workspace?, page_id?, before?, limit?` or `since, project?, workspace?, limit?` | read |
 | `mark_notifications_read` | `ids?` or `all?` (agents only; own visible notifications) | write |
 | `watch` | `task_id?` or `page_id?`, `workspace?, stop?` | write |
+| `propose_agent` | `project, workspace?, role, program, model?, effort?, instructions?, reason?` (top team agent only, max 5 open) | write |
 | `get_file` | `file` (address or ID), `offset?` | read |
 | `prepare_upload` | `task_id?`, `page_id?`, `workspace?`, `name`, `size` | write |
 | `list_trash` | `workspace?` | read |

@@ -1,0 +1,109 @@
+package api
+
+import (
+	"context"
+
+	"github.com/emresimseeek/kura/internal/service"
+)
+
+type projectNodePath struct {
+	ID     string `path:"id"`
+	NodeID string `path:"node_id"`
+}
+
+type projectAgentPath struct {
+	ID      string `path:"id"`
+	AgentID string `path:"agent_id"`
+}
+
+type projectProposalPath struct {
+	ID         string `path:"id"`
+	ProposalID string `path:"proposal_id"`
+}
+
+type projectWorkPath struct {
+	ID     string `path:"id"`
+	WorkID string `path:"work_id"`
+}
+
+func registerTeam(r *router) {
+	// Team tree.
+	route(r, "GET", "/projects/{id}/team", "List team nodes", func(ctx context.Context, a service.Actor, in *IDPath) ([]service.TeamNode, error) {
+		return r.s.TeamNodes(ctx, a, in.ID)
+	})
+	route(r, "POST", "/projects/{id}/team", "Create a team node", func(ctx context.Context, a service.Actor, in *struct {
+		IDPath
+		Body service.TeamNodeInput
+	}) (service.TeamNode, error) {
+		return r.s.CreateTeamNode(ctx, a, in.ID, in.Body)
+	})
+	route(r, "PATCH", "/projects/{id}/team/{node_id}", "Update a team node", func(ctx context.Context, a service.Actor, in *struct {
+		projectNodePath
+		Body service.TeamNodePatch
+	}) (service.TeamNode, error) {
+		return r.s.UpdateTeamNode(ctx, a, in.ID, in.NodeID, in.Body)
+	})
+	action(r, "DELETE", "/projects/{id}/team/{node_id}", "Delete a team node", func(ctx context.Context, a service.Actor, in *projectNodePath) error {
+		return r.s.DeleteTeamNode(ctx, a, in.ID, in.NodeID)
+	})
+
+	// Project talks (direct chat with an agent without an issue).
+	route(r, "GET", "/projects/{id}/talks", "List project talks", func(ctx context.Context, a service.Actor, in *IDPath) ([]service.ProjectTalk, error) {
+		return r.s.ProjectTalks(ctx, a, in.ID)
+	})
+	route(r, "GET", "/projects/{id}/talks/{agent_id}", "Get a project talk", func(ctx context.Context, a service.Actor, in *projectAgentPath) (service.ProjectTalk, error) {
+		return r.s.ProjectTalk(ctx, a, in.ID, in.AgentID)
+	})
+	route(r, "GET", "/projects/{id}/talks/{agent_id}/jobs", "List jobs of a talk", func(ctx context.Context, a service.Actor, in *projectAgentPath) ([]service.AgentJob, error) {
+		return r.s.TalkJobs(ctx, a, in.ID, in.AgentID)
+	})
+	route(r, "GET", "/projects/{id}/talks/{agent_id}/messages", "List messages of a talk", func(ctx context.Context, a service.Actor, in *struct {
+		projectAgentPath
+		HistoryQuery
+	}) ([]service.TalkMessage, error) {
+		return r.s.TalkMessages(ctx, a, in.ID, in.AgentID, in.Before, in.Limit)
+	})
+	route(r, "POST", "/projects/{id}/talks/{agent_id}/messages", "Post a message to a talk", func(ctx context.Context, a service.Actor, in *struct {
+		projectAgentPath
+		Body service.JobMessageInput
+	}) (service.AgentJob, error) {
+		return r.s.PostTalkMessage(ctx, a, in.ID, in.AgentID, in.Body.Body)
+	})
+
+	// Agent proposals.
+	route(r, "GET", "/projects/{id}/proposals", "List agent proposals", func(ctx context.Context, a service.Actor, in *struct {
+		IDPath
+		State string `query:"state" doc:"Optional filter: open, accepted, refused"`
+	}) ([]service.AgentProposal, error) {
+		return r.s.AgentProposals(ctx, a, in.ID, in.State)
+	})
+	route(r, "POST", "/projects/{id}/proposals/{proposal_id}/accept", "Accept an agent proposal", func(ctx context.Context, a service.Actor, in *struct {
+		projectProposalPath
+		Body service.AcceptProposalInput
+	}) (service.AcceptedProposal, error) {
+		return r.s.AcceptAgentProposal(ctx, a, in.ID, in.ProposalID, in.Body)
+	})
+	route(r, "POST", "/projects/{id}/proposals/{proposal_id}/refuse", "Refuse an agent proposal", func(ctx context.Context, a service.Actor, in *projectProposalPath) (service.AgentProposal, error) {
+		return r.s.RefuseAgentProposal(ctx, a, in.ID, in.ProposalID)
+	})
+
+	// Planned work.
+	route(r, "GET", "/projects/{id}/planned-work", "List planned work", func(ctx context.Context, a service.Actor, in *IDPath) ([]service.PlannedWork, error) {
+		return r.s.PlannedWorks(ctx, a, in.ID)
+	})
+	route(r, "POST", "/projects/{id}/planned-work", "Create planned work", func(ctx context.Context, a service.Actor, in *struct {
+		IDPath
+		Body service.PlannedWorkInput
+	}) (service.PlannedWork, error) {
+		return r.s.CreatePlannedWork(ctx, a, in.ID, in.Body)
+	})
+	route(r, "PATCH", "/projects/{id}/planned-work/{work_id}", "Update planned work", func(ctx context.Context, a service.Actor, in *struct {
+		projectWorkPath
+		Body service.PlannedWorkPatch
+	}) (service.PlannedWork, error) {
+		return r.s.UpdatePlannedWork(ctx, a, in.ID, in.WorkID, in.Body)
+	})
+	action(r, "DELETE", "/projects/{id}/planned-work/{work_id}", "Delete planned work", func(ctx context.Context, a service.Actor, in *projectWorkPath) error {
+		return r.s.DeletePlannedWork(ctx, a, in.ID, in.WorkID)
+	})
+}

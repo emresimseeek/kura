@@ -806,10 +806,14 @@ func classifyClaudeError(errCode, msg string, limitRejected bool) Outcome {
 	return classifyText(errCode + " " + msg)
 }
 
-func (s *claudeSession) buildResult(waitErr error) Result {
-	stopping := s.stopping.Load()
-
+// UsageSnapshot returns the cumulative token totals known so far for this session.
+func (s *claudeSession) UsageSnapshot() []Usage {
 	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.usageLocked()
+}
+
+func (s *claudeSession) usageLocked() []Usage {
 	totals := make(map[usageKey]Usage, len(s.lastModelUsage))
 	for k, v := range s.lastModelUsage {
 		totals[k] = v
@@ -825,6 +829,14 @@ func (s *claudeSession) buildResult(waitErr error) Result {
 		cur.Output += u.Output
 		totals[k] = cur
 	}
+	return usageSlice(totals)
+}
+
+func (s *claudeSession) buildResult(waitErr error) Result {
+	stopping := s.stopping.Load()
+
+	s.mu.Lock()
+	usage := s.usageLocked()
 	seenResult := s.seenResult
 	limitRejected := s.limitRejected
 	limitUntil := s.limitUntil
@@ -834,7 +846,7 @@ func (s *claudeSession) buildResult(waitErr error) Result {
 	readErr := s.readErr
 	s.mu.Unlock()
 
-	res := Result{Usage: usageSlice(totals)}
+	res := Result{Usage: usage}
 
 	if stopping || s.ctx.Err() != nil {
 		res.Outcome = Stopped

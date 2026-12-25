@@ -74,7 +74,13 @@ func (s *Service) AskQuestion(ctx context.Context, a Actor, ref string, in Quest
 		}
 		e := issueEvent(acc.Project, is.ID, "agent.asked").changed("", kind, &x.ID)
 		e.Mentions = newMentions("", x.Body+"\n"+x.Explanation)
-		return s.record(ctx, q, a, e)
+		if err := s.record(ctx, q, a, e); err != nil {
+			return err
+		}
+		if is.ParentID != nil {
+			return s.notifyParentTeamAgent(ctx, q, acc.Project, is, "child_question", x.Kind)
+		}
+		return nil
 	})
 	return x, err
 }

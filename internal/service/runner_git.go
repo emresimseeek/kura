@@ -137,7 +137,7 @@ func (s *Service) accountMissingJobPerms(ctx context.Context, accountID string) 
 func (s *Service) retryPermissionAccount(ctx context.Context, a Actor, jobID string) (accountID string, needed bool, err error) {
 	q := s.DB.Q()
 	var row struct {
-		IssueID        string  `db:"issue_id"`
+		IssueID        *string `db:"issue_id"`
 		ProjectID      string  `db:"project_id"`
 		RepoID         *string `db:"repo_id"`
 		Rights         string  `db:"agents_rights"`
@@ -154,11 +154,11 @@ func (s *Service) retryPermissionAccount(ctx context.Context, a Actor, jobID str
 		LEFT JOIN git_repos gr ON gr.id = j.repo_id
 		LEFT JOIN git_accounts ga ON ga.id = gr.account_id
 		WHERE j.id = ?`, jobID)
-	if store.NotFound(err) || err != nil {
+	if store.NotFound(err) || err != nil || row.IssueID == nil {
 		return "", false, nil
 	}
 	// Verify caller can write to the issue before triggering any external GitHub check.
-	if _, _, err := s.issue(ctx, q, a, row.IssueID, canWrite); err != nil {
+	if _, _, err := s.issue(ctx, q, a, *row.IssueID, canWrite); err != nil {
 		return "", false, err
 	}
 	if row.Rights == rightsLocal || deref(row.AccountKind) != "app" || row.AccountID == nil || row.InstallationID == nil {
@@ -382,20 +382,23 @@ func (s *Service) syncInstallationPermissions(ctx context.Context, account GitAc
 func (s *Service) requeuePermissionJobs(ctx context.Context, q *store.Q, accountID string) error {
 	var rows []struct {
 		ID       string  `db:"id"`
-		IssueID  string  `db:"issue_id"`
+		IssueID  *string `db:"issue_id"`
 		RunnerID *string `db:"runner_id"`
 	}
 	if err := q.Select(ctx, &rows, `SELECT j.id, j.issue_id, j.runner_id
 		FROM agent_jobs j
 		JOIN git_repos gr ON gr.id = j.repo_id
-		WHERE gr.account_id = ? AND j.state = ? AND j.wait_cause = ?
+		WHERE gr.account_id = ? AND j.issue_id IS NOT NULL AND j.state = ? AND j.wait_cause = ?
 		ORDER BY j.issue_id, j.id`, accountID, jobWaiting, waitCausePermissions); err != nil || len(rows) == 0 {
 		return err
 	}
 	// Follow the global lock order: workspaces (held) -> issues -> runners -> agent_jobs.
 	var issueIDs, runnerIDs, jobIDs []string
 	for _, r := range rows {
-		issueIDs = append(issueIDs, r.IssueID)
+		if r.IssueID == nil {
+			continue
+		}
+		issueIDs = append(issueIDs, *r.IssueID)
 		if r.RunnerID != nil && *r.RunnerID != "" {
 			runnerIDs = append(runnerIDs, *r.RunnerID)
 		}
@@ -427,10 +430,10 @@ func (s *Service) requeuePermissionJobs(ctx context.Context, q *store.Q, account
 		if err != nil {
 			return err
 		}
-		if j.State != jobWaiting || j.WaitCause != waitCausePermissions {
+		if j.IssueID == nil || j.State != jobWaiting || j.WaitCause != waitCausePermissions {
 			continue
 		}
-		waitDetail, err := jobWaitReasonFor(ctx, q, j.ID, j.IssueID, "")
+		waitDetail, err := jobWaitReasonFor(ctx, q, j.ID, *j.IssueID, "")
 		if err != nil {
 			return err
 		}
@@ -439,10 +442,10 @@ func (s *Service) requeuePermissionJobs(ctx context.Context, q *store.Q, account
 			WHERE id = ?`, jobQueued, waitDetail, j.ID); err != nil {
 			return err
 		}
-		if err := s.setIssueJobState(ctx, q, j.IssueID, agentQueued, agentWaiting); err != nil {
+		if err := s.setIssueJobState(ctx, q, *j.IssueID, agentQueued, agentWaiting); err != nil {
 			return err
 		}
-		if err := s.publishJob(ctx, q, j.ID, j.IssueID, j.ProjectID, "job.changed", nil); err != nil {
+		if err := s.publishJob(ctx, q, j.ID, *j.IssueID, j.ProjectID, "job.changed", nil); err != nil {
 			return err
 		}
 		if !isWaitDetailText(waitDetail) {
@@ -557,6 +560,9 @@ func (s *Service) RunnerGitToken(ctx context.Context, ra RunnerActor, jobID stri
 			stopped = true
 			return nil
 		}
+		if j.TalkID != nil || j.IssueID == nil {
+			return fail(http.StatusConflict, "wrong_state", "Talk jobs have no repository")
+		}
 		if in.For == "push" && p.AgentsRights == rightsLocal {
 			return fail(http.StatusForbidden, "forbidden", "Push tokens are not allowed for this project")
 		}
@@ -624,6 +630,9 @@ func (s *Service) RunnerPullRequest(ctx context.Context, ra RunnerActor, jobID s
 			}
 			stopped = true
 			return nil
+		}
+		if j.TalkID != nil || j.IssueID == nil {
+			return fail(http.StatusConflict, "wrong_state", "Talk jobs have no repository")
 		}
 		if p.AgentsRights == rightsLocal {
 			return fail(http.StatusForbidden, "forbidden", "Pull requests are not allowed for this project")

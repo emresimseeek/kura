@@ -77,6 +77,7 @@ func upkeep(ctx context.Context, s *service.Service) {
 		try(ctx, s, "reminders", func(ctx context.Context) error { return s.TellReminders(ctx, time.Now()) })
 		try(ctx, s, "sprints", func(ctx context.Context) error { return s.StartSprints(ctx, time.Now()) })
 		try(ctx, s, "finished issues", func(ctx context.Context) error { return s.ArchiveFinished(ctx, time.Now()) })
+		try(ctx, s, "planned work", func(ctx context.Context) error { return s.RunPlannedWork(ctx, time.Now()) })
 		if time.Since(cleaned) >= cleanEvery {
 			cleaned = time.Now()
 			try(ctx, s, "cleaning", s.CleanUp)

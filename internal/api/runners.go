@@ -127,4 +127,6 @@ func registerRunners(r *router) {
 	}) (service.RunnerPullRequestOutput, error) {
 		return r.s.RunnerPullRequest(ctx, ra, in.ID, in.Body)
 	})
+
+	registerTeam(r)
 }
