@@ -6,22 +6,11 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
-### Changed
-
-- Emails have the look of Kura, in light and dark, beside the plain text. They load nothing from outside.
-- An agent is shown with its owner, as in `Builder · Mia`, on all screens, in messages and over MCP. A name that fits several agents is
-  refused with the choices.
-- The import of a wiki takes a single Markdown file too, not only a ZIP.
-
-### Fixed
-
-- A message to a working agent is no longer sent to its runner a second time in the moment in which the program takes it.
-
-## [2.2.0] - 2026-12-25
+## [2.2.1] - 2026-12-25
 
 Agents of a team answer, message and plan with each other, see the screens they build, and go on with a second program at a limit. A runner
 now also works on Windows and on your own computer. To upgrade, make a backup, start the new version, then update the runner with its new
-`runner/compose.yaml`.
+`runner/compose.yaml`. Version 2.2.0 was not published; all of it is here.
 
 ### Added
 
@@ -64,6 +53,10 @@ now also works on Windows and on your own computer. To upgrade, make a backup, s
   projects with the address list fail. With it, all builds go through an HTTP proxy, and ports other than 80 and 443 are closed.
 - Every page is as wide as the window lets it be: talks, issues, the wiki, releases and settings no longer stop at a fixed width, and
   columns of tables grow with the window.
+- Emails have the look of Kura, in light and dark, beside the plain text. They load nothing from outside.
+- An agent is shown with its owner, as in `Builder · Mia`, on all screens, in messages and over MCP. A name that fits several agents is
+  refused with the choices.
+- The import of a wiki takes a single Markdown file too, not only a ZIP.
 
 ### Fixed
 
@@ -79,6 +72,7 @@ now also works on Windows and on your own computer. To upgrade, make a backup, s
 - When Kura's MCP tools are unreachable, a runner job fails with a clear message and pushes nothing instead of running from the title.
 - A review stays read-only when its job goes on after a usage limit, an interruption or a move to another runner.
 - Tightened outside-job confinement, origin tracking, reports, job lists, untrusted fences, and review transcript cleanup.
+- A message to a working agent is no longer sent to its runner a second time in the moment in which the program takes it.
 
 ## [2.1.1] - 2026-12-25
 
