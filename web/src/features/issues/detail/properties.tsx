@@ -123,7 +123,7 @@ export function Properties({ issue, project, lookup, editable, onUpdate }: Prope
       {assignee ? (
         <>
           {assigneeIcon}
-          <PersonName user={assignee} />
+          <PersonName user={assignee} owner={lookup.owner(assignee.id)?.short} />
         </>
       ) : undefined}
     </Value>
@@ -502,7 +502,7 @@ export function Properties({ issue, project, lookup, editable, onUpdate }: Prope
               {reporter ? (
                 <>
                   {icon}
-                  <PersonName user={reporter} />
+                  <PersonName user={reporter} owner={lookup.owner(reporter.id)?.short} />
                 </>
               ) : undefined}
             </Value>

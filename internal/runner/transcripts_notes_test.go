@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -158,9 +159,8 @@ func TestTalkWithoutRepoResumesTranscript(t *testing.T) {
 
 	firstDone := make(chan struct{})
 	var polls atomic.Int32
-	fs.pollHook = func(w http.ResponseWriter, r *http.Request, _ PollRequest) bool {
-		switch polls.Add(1) {
-		case 1:
+	fs.pollHook = func(w http.ResponseWriter, r *http.Request, req PollRequest) bool {
+		if polls.Add(1) == 1 {
 			_ = json.NewEncoder(w).Encode(PollResponse{
 				Jobs: []Job{{
 					ID: "talk-1", Attempt: 1, Key: "k1", MCPURL: fs.srv.URL + "/mcp",
@@ -172,8 +172,16 @@ func TestTalkWithoutRepoResumesTranscript(t *testing.T) {
 				}},
 			})
 			return true
-		case 2:
-			<-firstDone
+		}
+		select {
+		case <-firstDone:
+		case <-r.Context().Done():
+			return true
+		}
+		// The end of a job cuts the open poll, and an answer to that one is lost. Like the server,
+		// offer the job until the runner has it.
+		has := func(j RunningJob) bool { return j.Job == "talk-2" }
+		if starts.Load() < 2 && !slices.ContainsFunc(req.Running, has) {
 			_ = json.NewEncoder(w).Encode(PollResponse{
 				Jobs: []Job{{
 					ID: "talk-2", Attempt: 1, Key: "k2", MCPURL: fs.srv.URL + "/mcp",
@@ -186,10 +194,9 @@ func TestTalkWithoutRepoResumesTranscript(t *testing.T) {
 				}},
 			})
 			return true
-		default:
-			<-r.Context().Done()
-			return true
 		}
+		<-r.Context().Done()
+		return true
 	}
 
 	r, err := New(Options{

@@ -272,6 +272,29 @@ export function PanelLink({
 }
 
 /** Buttons on a card or row. Neither they nor their menus start a drag or open the issue. */
+/** Names the owner beside the picture of an agent when another person has one that looks the same. */
+export function OwnerName({
+  id,
+  lookup,
+  className,
+}: {
+  id: string | null;
+  lookup: Lookup;
+  className?: string;
+}) {
+  const owner = lookup.owner(id);
+  if (!owner?.twin) return null;
+  // The picture beside it has the full name for screen readers.
+  return (
+    <span
+      aria-hidden="true"
+      className={cn("max-w-24 truncate text-muted-foreground text-xs", className)}
+    >
+      {owner.short}
+    </span>
+  );
+}
+
 export function Controls({ className, children }: { className?: string; children: ReactNode }) {
   return (
     <div data-controls="" className={cn("relative z-10 flex shrink-0 items-center", className)}>

@@ -1624,7 +1624,7 @@ the client tries again after its longest delay.
 |---|---|
 | GET `/projects/{id}/export?format=csv\|json\|markdown` | file; `markdown` is a ZIP of the wiki |
 | POST `/workspaces/{id}/import` | multipart `file` (Kura JSON, or CSV with `project_id`); `{project_id, created: number, incomplete: number, failed: [{row?, id?, detail}]}` |
-| POST `/spaces/{id}/import` | multipart `file` (ZIP of Markdown files), `parent_id`, `new_page`, `dry_run`; WikiImport |
+| POST `/spaces/{id}/import` | multipart `file` (a Markdown file or a ZIP of them), `parent_id`, `new_page`, `dry_run`; WikiImport |
 | GET `/calendar/{token}.ics` | calendar feed, no session |
 | GET `/public/projects/{id}` | PublicProject, no session |
 | GET `/public/projects/{id}/issues?limit=&offset=` | `{items: PublicIssue[], total}`, no session |
@@ -1685,7 +1685,8 @@ WikiImport = {pages: {path: string, parent: string|null, title, icon, state: "dr
   in the other tree), `replaced_by` (a path too), `files` (the paths of those that the text does not use), `file_names` (the exact names of files, by path, where the path cannot say them), and `confirmed` with `confirmed_by`, the day and the person, when
   the page is unchanged since. Every value is JSON, except the bare day. Links to what is not in the ZIP have their full address.
   Names are in NFC. Links with the full address of a page or file in the ZIP become relative too, except those without words (`<…>`).
-- An import of Markdown makes a page of each `.md` and `.markdown` in a ZIP, all or none, and needs write access to the wiki. `parent_id` is the page
+- An import of Markdown makes a page of each `.md` and `.markdown` in a ZIP, all or none, and needs write access to the wiki. A file whose own
+  name ends so is one page. `parent_id` is the page
   below which they come, `new_page` the title of a page that is made to hold them. With `dry_run=true` the answer is the same, but nothing is
   stored and every `page_id` is null. Send the file again to import it. `dry_run` is a boolean (`true`, `True`, `1`, `false` …); anything else is
   422 `invalid`, and nothing is imported.

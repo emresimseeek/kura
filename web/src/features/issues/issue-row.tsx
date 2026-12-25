@@ -15,7 +15,7 @@ import { personName } from "@/lib/person";
 import { cn } from "@/lib/utils";
 import { type DragLink, useIssueDrag } from "./drag";
 import type { Lookup } from "./lookup";
-import { Controls, FieldMarks, PanelLink } from "./marks";
+import { Controls, FieldMarks, OwnerName, PanelLink } from "./marks";
 import { issueRowClass, rowDueClass, rowKeyClass, rowLeadClass } from "./measures";
 import { LabelPicker, PriorityPicker, StatusPicker } from "./property-pickers";
 import type { ShownFields } from "./shown-fields";
@@ -213,6 +213,9 @@ export const IssueRow = memo(function IssueRow({
             )
           )}
         </Controls>
+      )}
+      {shown.has("assignee") && (
+        <OwnerName id={issue.assignee_id} lookup={lookup} className="hidden shrink-0 sm:inline" />
       )}
       {shown.has("assignee") && (
         <Controls className="w-5 justify-center">

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { creditName } from "./credit";
-import { personName, personOwner } from "./person";
+import { ownerMarks, personName, personOwner } from "./person";
 
 describe("personName", () => {
   it("appends the owner only for agents with an owner name", () => {
@@ -35,5 +35,35 @@ describe("personName", () => {
         null,
       ),
     ).toBe("Claude Code · Nora Reed");
+  });
+
+  it("marks agents that look the same, with the first name when that is enough", () => {
+    const agent = (
+      id: string,
+      name: string,
+      owner_name: string,
+      program: string | null = null,
+    ) => ({
+      id,
+      kind: "agent",
+      name,
+      owner_name,
+      program,
+    });
+    const marks = ownerMarks([
+      { id: "p", kind: "human", name: "Nora Reed" },
+      agent("a", "Claude Code", "Nora Reed", "claude code"),
+      agent("b", "Builder", "Ada Stone", "claude code"),
+      agent("c", "Codex", "Nora Lane", "codex"),
+      agent("d", "Tester", "Ada Stone"),
+      agent("e", "tester", "Ada Stone"),
+    ]);
+    expect(Object.fromEntries(marks)).toEqual({
+      a: { short: "Nora Reed", twin: true },
+      b: { short: "Ada", twin: true },
+      c: { short: "Nora Lane", twin: false },
+      d: { short: "Ada", twin: false },
+      e: { short: "Ada", twin: false },
+    });
   });
 });

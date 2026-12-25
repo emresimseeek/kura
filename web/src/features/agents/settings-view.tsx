@@ -94,7 +94,9 @@ export function AgentSettingsView({
   const [maxMinutes, setMaxMinutes] = useState("120");
   const [maxDayTokens, setMaxDayTokens] = useState(() => formatGroupedInt(15_000_000));
   const [maxJobTokens, setMaxJobTokens] = useState(() => formatGroupedInt(3_000_000));
-  const [gitName, setGitName] = useState(agentMember?.name ?? node.agent_name);
+  // Until somebody types one it is the name of the agent, without its owner.
+  const [typedGitName, setGitName] = useState<string | null>(null);
+  const gitName = typedGitName ?? agentMember?.name ?? "";
   const [gitEmail, setGitEmail] = useState("");
   const [brainAfterWeb, setBrainAfterWeb] = useState(false);
   const [enabled, setEnabled] = useState(() =>

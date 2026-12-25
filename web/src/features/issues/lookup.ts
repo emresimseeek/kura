@@ -1,11 +1,12 @@
-import { useQueries } from "@tanstack/react-query";
+import { useQueries, useQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
 import { useLabels } from "@/api/labels";
-import { useFindUser } from "@/api/members";
+import { peopleQuery, useFindUser } from "@/api/members";
 import { canWriteProject, projectQuery } from "@/api/projects";
 import type { Issue, IssueType, Label, Person, ProjectDetail, Sprint, Status } from "@/api/types";
 import { sameList, useKept } from "@/hooks/use-kept";
 import { useToday } from "@/hooks/use-today";
+import { type OwnerMark, ownerMarks } from "@/lib/person";
 
 /** Turns the IDs on an issue into what they stand for. Undefined while loading, or when deleted. */
 export interface Lookup {
@@ -17,6 +18,8 @@ export interface Lookup {
   type: (issue: Issue) => IssueType | undefined;
   labels: (issue: Pick<Issue, "label_ids">) => Label[];
   user: (id: string | null) => Person | undefined;
+  /** Whose agent it is, for places with little room. Undefined for people. */
+  owner: (id: string | null) => OwnerMark | undefined;
   /** Only on screens that pass them to useLookup. */
   sprint: (issue: Issue) => Sprint | undefined;
   parent: (issue: Issue) => Issue | undefined;
@@ -57,6 +60,7 @@ export function useLookup(
   const parents = useKept(planning.parents, sameParents);
   const { data: labels } = useLabels(workspaceId);
   const user = useFindUser(workspaceId);
+  const { data: people } = useQuery(peopleQuery(workspaceId));
   const today = useToday();
   return useMemo(() => {
     const projectsById = byId(projects);
@@ -65,6 +69,7 @@ export function useLookup(
     const labelsById = byId(labels);
     const sprintsById = byId(sprints);
     const parentsById = byId(parents);
+    const owners = ownerMarks(people ?? []);
     return {
       workspaceId,
       today,
@@ -77,6 +82,7 @@ export function useLookup(
           .filter((label) => label !== undefined)
           .sort((a, b) => a.name.localeCompare(b.name)),
       user,
+      owner: (id) => (id ? owners.get(id) : undefined),
       sprint: (issue) => (issue.sprint_id ? sprintsById.get(issue.sprint_id) : undefined),
       parent: (issue) => (issue.parent_id ? parentsById.get(issue.parent_id) : undefined),
       canWrite: (issue) => {
@@ -86,7 +92,7 @@ export function useLookup(
       isOverdue: (issue) =>
         issue.due_date !== null && issue.resolved_at === null && issue.due_date < today,
     };
-  }, [workspaceId, projects, labels, user, today, sprints, parents]);
+  }, [workspaceId, projects, labels, user, people, today, sprints, parents]);
 }
 
 const none: Issue[] = [];

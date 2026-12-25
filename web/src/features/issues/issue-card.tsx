@@ -12,7 +12,7 @@ import { cn } from "@/lib/utils";
 import { type DragLink, useIssueDrag } from "./drag";
 import { assigneeName } from "./issue-row";
 import type { Lookup } from "./lookup";
-import { Controls, DueMark, FieldMarks, PanelLink } from "./marks";
+import { Controls, DueMark, FieldMarks, OwnerName, PanelLink } from "./marks";
 import { cardHeadClass, issueCardClass } from "./measures";
 import type { ShownFields } from "./shown-fields";
 import { TitleInput } from "./title-input";
@@ -89,6 +89,7 @@ export const CardFace = memo(function CardFace({
           {shown.has("priority") && issue.priority !== "none" && (
             <PriorityIcon priority={issue.priority} />
           )}
+          {shown.has("assignee") && <OwnerName id={issue.assignee_id} lookup={lookup} />}
           {shown.has("assignee") && (
             <Controls>
               {editable ? (

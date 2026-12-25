@@ -157,7 +157,7 @@ export function FieldInput({ field, value = null, onChange, lookup, editable }: 
           {user ? (
             <>
               {icon}
-              <PersonName user={user} />
+              <PersonName user={user} owner={lookup.owner(user.id)?.short} />
             </>
           ) : undefined}
         </Value>
