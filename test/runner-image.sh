@@ -12,9 +12,10 @@ VOL_A="kura-img-vol-a"
 VOL_B="kura-img-vol-b"
 CONT_A="kura-img-a"
 CONT_B="kura-img-b"
+CONT_W="kura-img-w"
 
 cleanup() {
-  docker rm -f "$CONT_A" "$CONT_B" >/dev/null 2>&1 || true
+  docker rm -f "$CONT_A" "$CONT_B" "$CONT_W" >/dev/null 2>&1 || true
   docker network rm "$NET_A" "$NET_B" >/dev/null 2>&1 || true
   docker volume rm "$VOL_A" "$VOL_B" >/dev/null 2>&1 || true
   docker image rm -f "$IMAGE" >/dev/null 2>&1 || true
@@ -225,4 +226,83 @@ EOF
   }
 '
 pass "disk limit removed clean worktree LIM-1 and kept dirty worktree KEEP-1"
+
+# 8. Outer bubblewrap wall (with runner/compose.yaml seccomp + systempaths flags):
+# nested bwrap, hidden runner.json / sibling worktree / other program auth / other project session,
+# writable own copy, SIGTERM grace via --info-fd child pid, and setsid child cleanup on stop.
+docker run -d --name "$CONT_W" "${COMMON_FLAGS[@]}" \
+  --security-opt "seccomp=$REPO_ROOT/runner/seccomp-bwrap.json" \
+  --security-opt systempaths=unconfined \
+  --network "$NET_A" \
+  "$IMAGE" -c "sleep 180" >/dev/null
+
+docker exec -i "$CONT_W" sh -eu <<'EOF'
+mkdir -p /data/runner/work/APP-1 /data/runner/work/OTHER-2 /data/runner/jobs/j1/tmp \
+  /data/runner/state/sessions/proj-a/claude /data/runner/state/sessions/proj-b/claude \
+  /data/.claude/projects /data/.codex
+echo secret-runner > /data/runner/runner.json
+echo secret-other-wt > /data/runner/work/OTHER-2/secret.txt
+echo secret-codex > /data/.codex/auth.json
+echo secret-proj-b > /data/runner/state/sessions/proj-b/claude/b.jsonl
+echo ok-proj-a > /data/runner/state/sessions/proj-a/claude/a.jsonl
+chmod 1777 /data/runner/jobs/j1/tmp
+
+bwrap --unshare-user --unshare-pid --unshare-ipc --bind / / \
+  --bind /data/runner/jobs/j1/tmp /tmp \
+  --tmpfs /data/runner \
+  --tmpfs /data/.codex \
+  --bind /data/runner/state/sessions/proj-a/claude /data/.claude/projects \
+  --bind /data/runner/work/APP-1 /data/runner/work/APP-1 \
+  --dev-bind /dev /dev --proc /proc --die-with-parent \
+  --chdir /data/runner/work/APP-1 -- /bin/sh -eu -c '
+    test ! -e /data/runner/runner.json
+    test ! -e /data/runner/work/OTHER-2/secret.txt
+    test ! -e /data/.codex/auth.json
+    test ! -e /data/runner/state/sessions/proj-b/claude/b.jsonl
+    test -f /data/.claude/projects/a.jsonl
+    test ! -e /data/.claude/projects/b.jsonl
+    echo wrote-ok > /data/runner/work/APP-1/out.txt
+    bwrap --unshare-user --unshare-pid --unshare-net --unshare-ipc --unshare-uts \
+      --ro-bind / / --dev /dev --proc /proc --tmpfs /tmp --die-with-parent --new-session -- /bin/true
+  '
+test "$(cat /data/runner/work/APP-1/out.txt)" = "wrote-ok"
+
+# Verify SIGTERM grace reaches the inner child via --info-fd and killing bwrap tears down setsid child.
+cat > /data/runner/work/APP-1/grace.sh <<'SCRIPT'
+#!/bin/sh
+trap 'echo got-term > /data/runner/work/APP-1/term.mark; exit 0' TERM
+setsid sleep 120 </dev/null >/dev/null 2>&1 &
+echo $! > /data/runner/work/APP-1/setsid.pid
+echo ready > /data/runner/work/APP-1/ready.mark
+while :; do sleep 1; done
+SCRIPT
+chmod +x /data/runner/work/APP-1/grace.sh
+
+rm -f /data/info.json /data/runner/work/APP-1/term.mark /data/runner/work/APP-1/ready.mark /data/runner/work/APP-1/setsid.pid
+bwrap --unshare-user --unshare-pid --unshare-ipc --bind / / \
+  --bind /data/runner/jobs/j1/tmp /tmp \
+  --tmpfs /data/runner \
+  --bind /data/runner/work/APP-1 /data/runner/work/APP-1 \
+  --dev-bind /dev /dev --proc /proc --die-with-parent \
+  --info-fd 3 3>/data/info.json -- /data/runner/work/APP-1/grace.sh &
+bwrap_pid=$!
+
+for _ in $(seq 1 40); do
+  if [ -s /data/runner/work/APP-1/ready.mark ] && [ -s /data/info.json ]; then
+    break
+  fi
+  sleep 0.1
+done
+test -s /data/runner/work/APP-1/ready.mark
+init_pid="$(sed -n 's/.*"child-pid": *\([0-9]*\).*/\1/p' /data/info.json)"
+test -n "$init_pid"
+child_pid="$(cat /proc/"$init_pid"/task/"$init_pid"/children | awk '{print $1}')"
+test -n "$child_pid"
+kill -TERM "$child_pid"
+wait "$bwrap_pid" || true
+test -f /data/runner/work/APP-1/term.mark
+# Inner PID namespace is torn down when bwrap exits; no sleep 120 process remains.
+! grep -qa "sleep 120" /proc/[0-9]*/cmdline 2>/dev/null
+EOF
+pass "outer bwrap wall isolates files, runs nested bwrap, delivers SIGTERM grace, and kills setsid child"
 echo "All runner image checks passed."
