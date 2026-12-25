@@ -301,6 +301,7 @@ type WorkerMsg struct {
 	RunSetup   bool              `json:"run_setup,omitempty"`
 	FullSync   bool              `json:"full_sync,omitempty"`
 	Deleted    []string          `json:"deleted,omitempty"`
+	WorkCopies []string          `json:"work_copies,omitempty"`
 	Manifest   []FileManifest    `json:"manifest,omitempty"`
 
 	// Streaming file/output chunks.
@@ -335,6 +336,7 @@ const (
 	MsgRunStart   = "run_start"
 	MsgCancel     = "cancel"
 	MsgRemove     = "remove"
+	MsgList       = "list"
 	MsgOutput     = "output"
 	MsgSyncStart  = "sync_start"
 	MsgSyncDelete = "sync_delete"
@@ -346,9 +348,10 @@ const (
 // JobRPCRequest is sent from kura build-mcp to the runner's per-job socket.
 type JobRPCRequest struct {
 	Token          string `json:"token"`
-	Method         string `json:"method"` // "run_build", "build_output", "build_queue"
+	Method         string `json:"method"` // "run_build", "build_wait", "build_output", "build_queue"
 	Command        string `json:"command,omitempty"`
 	TimeoutMinutes int    `json:"timeout_minutes,omitempty"`
+	WaitSeconds    int    `json:"wait_seconds,omitempty"`
 	BuildID        string `json:"build_id,omitempty"`
 	From           int    `json:"from,omitempty"`
 	Lines          int    `json:"lines,omitempty"`
@@ -356,21 +359,25 @@ type JobRPCRequest struct {
 
 // JobRPCResponse is returned from the runner's per-job socket to kura build-mcp.
 type JobRPCResponse struct {
-	OK          bool         `json:"ok"`
-	Error       string       `json:"error,omitempty"`
-	BuildID     string       `json:"build_id,omitempty"`
-	State       string       `json:"state,omitempty"`
-	ExitCode    *int         `json:"exit_code,omitempty"`
-	DurationMS  int64        `json:"duration_ms,omitempty"`
-	TimedOut    bool         `json:"timed_out,omitempty"`
-	OutputTail  string       `json:"output_tail,omitempty"`
-	TotalLines  int          `json:"total_lines,omitempty"`
-	From        int          `json:"from,omitempty"`
-	Lines       []string     `json:"lines,omitempty"`
-	Truncated   bool         `json:"truncated,omitempty"`
-	OutputFile  string       `json:"output_file,omitempty"`
-	Queue       []QueueEntry `json:"queue,omitempty"`
-	BuildPlaces int          `json:"build_places,omitempty"`
+	OK           bool         `json:"ok"`
+	Error        string       `json:"error,omitempty"`
+	BuildID      string       `json:"build_id,omitempty"`
+	State        string       `json:"state,omitempty"`
+	StillRunning bool         `json:"still_running,omitempty"`
+	Position     int          `json:"position,omitempty"`
+	ExitCode     *int         `json:"exit_code,omitempty"`
+	DurationMS   int64        `json:"duration_ms,omitempty"`
+	TimedOut     bool         `json:"timed_out,omitempty"`
+	OutputTail   string       `json:"output_tail,omitempty"`
+	TotalLines   int          `json:"total_lines,omitempty"`
+	From         int          `json:"from,omitempty"`
+	NextFrom     int          `json:"next_from,omitempty"`
+	Lines        []string     `json:"lines,omitempty"`
+	Truncated    bool         `json:"truncated,omitempty"`
+	Message      string       `json:"message,omitempty"`
+	KeptFiles    []string     `json:"kept_files,omitempty"`
+	Queue        []QueueEntry `json:"queue,omitempty"`
+	BuildPlaces  int          `json:"build_places,omitempty"`
 }
 
 // QueueEntry describes one build in the runner queue.

@@ -1,13 +1,20 @@
 package repo
 
 import (
+	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha1"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"os"
+	"os/exec"
 	"path"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/emresimseeek/kura/internal/buildproto"
@@ -19,8 +26,34 @@ type TreeEntry struct {
 	OID  string
 }
 
-// SnapshotWorktree stages tracked and non-ignored files from worktreeKey using
-// the runner's bare repository and a temporary index, never touching worktree/.git.
+func (m *Manager) snapshotIndexPath(repoName, worktreeKey string) (string, error) {
+	dir := filepath.Join(m.SyncDir, "snap-idx")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", err
+	}
+	if st, err := os.Lstat(dir); err != nil {
+		return "", err
+	} else if st.Mode()&os.ModeSymlink != 0 || !st.IsDir() {
+		return "", fmt.Errorf("%w: snap-idx is not a real directory", ErrTamperedWorktree)
+	}
+	sum := sha256.Sum256([]byte(repoName + "\x00" + worktreeKey))
+	p := filepath.Join(dir, hex.EncodeToString(sum[:])+".idx")
+	if st, err := os.Lstat(p); err == nil && st.Mode()&os.ModeSymlink != 0 {
+		return "", fmt.Errorf("%w: snapshot index is a symlink", ErrTamperedWorktree)
+	}
+	return p, nil
+}
+
+func (m *Manager) removeSnapshotIndex(repoName, worktreeKey string) {
+	if repoName == "" || worktreeKey == "" {
+		return
+	}
+	sum := sha256.Sum256([]byte(repoName + "\x00" + worktreeKey))
+	_ = os.Remove(filepath.Join(m.SyncDir, "snap-idx", hex.EncodeToString(sum[:])+".idx"))
+}
+
+// SnapshotWorktree stages non-ignored files from worktreeKey using the runner's
+// bare repository and a persistent per-worktree index, never touching worktree/.git.
 func (m *Manager) SnapshotWorktree(ctx context.Context, repoName, worktreeKey string) (string, map[string]TreeEntry, error) {
 	if err := ValidateRepoName(repoName); err != nil {
 		return "", nil, err
@@ -39,11 +72,10 @@ func (m *Manager) SnapshotWorktree(ctx context.Context, repoName, worktreeKey st
 	if err := m.sanitizeBareRepo(repoPath); err != nil {
 		return "", nil, err
 	}
-	idxFile, err := m.newTempIndex()
+	idxFile, err := m.snapshotIndexPath(repoName, worktreeKey)
 	if err != nil {
 		return "", nil, err
 	}
-	defer os.Remove(idxFile)
 
 	opts := gitOpts{
 		gitDir:    repoPath,
@@ -52,14 +84,38 @@ func (m *Manager) SnapshotWorktree(ctx context.Context, repoName, worktreeKey st
 		dir:       wtPath,
 		emptyHome: m.emptyHome,
 	}
-	if _, _, err := m.gitRun(ctx, opts, "add", "--all", "--", "."); err != nil {
-		return "", nil, err
+	stage := func() (string, error) {
+		// Drop entries that became ignored since the last snapshot while keeping
+		// unchanged stat-cached entries intact.
+		if _, err := os.Lstat(idxFile); err == nil {
+			ignRaw, _, code, ignErr := m.gitRunBytes(ctx, opts, "ls-files", "-c", "-i", "--exclude-standard", "-z")
+			if ignErr == nil && code == 0 && len(ignRaw) > 0 {
+				rmOpts := opts
+				rmOpts.stdin = string(ignRaw)
+				if _, _, err := m.gitRun(ctx, rmOpts, "update-index", "--force-remove", "-z", "--stdin"); err != nil {
+					return "", err
+				}
+			}
+		}
+		if _, _, err := m.gitRun(ctx, opts, "add", "--all", "--", "."); err != nil {
+			return "", err
+		}
+		treeOut, _, err := m.gitRun(ctx, opts, "write-tree")
+		if err != nil {
+			return "", err
+		}
+		return strings.TrimSpace(treeOut), nil
 	}
-	treeOut, _, err := m.gitRun(ctx, opts, "write-tree")
+
+	treeOID, err := stage()
 	if err != nil {
-		return "", nil, err
+		// Retry once from a clean index in case a previous run left it corrupt.
+		_ = os.Remove(idxFile)
+		treeOID, err = stage()
+		if err != nil {
+			return "", nil, err
+		}
 	}
-	treeOID := strings.TrimSpace(treeOut)
 	if !isHexOID(treeOID) {
 		return "", nil, errors.New("unexpected snapshot tree id")
 	}
@@ -80,34 +136,141 @@ func (m *Manager) SnapshotWorktree(ctx context.Context, repoName, worktreeKey st
 	return treeOID, out, nil
 }
 
-// ReadBlob reads one blob object from the runner's bare repository with a hard cap.
-func (m *Manager) ReadBlob(ctx context.Context, repoName, oid string, maxBytes int64) ([]byte, error) {
+// BlobReader streams blobs from one persistent `git cat-file --batch` process.
+type BlobReader struct {
+	cmd    *exec.Cmd
+	stdin  io.WriteCloser
+	stdout *bufio.Reader
+	stderr bytes.Buffer
+	closed bool
+}
+
+// OpenBlobReader starts a single `git cat-file --batch` process for repoName.
+func (m *Manager) OpenBlobReader(ctx context.Context, repoName string) (*BlobReader, error) {
 	if err := ValidateRepoName(repoName); err != nil {
 		return nil, err
-	}
-	if !isHexOID(oid) {
-		return nil, errors.New("invalid blob oid")
 	}
 	repoPath, err := m.repoPath(repoName)
 	if err != nil {
 		return nil, err
 	}
-	sizeRaw, _, err := m.gitRun(ctx, gitOpts{gitDir: repoPath, emptyHome: m.emptyHome}, "cat-file", "-s", oid)
+	if err := m.sanitizeBareRepo(repoPath); err != nil {
+		return nil, err
+	}
+	gitBin := m.gitPath
+	if gitBin == "" {
+		gitBin = "git"
+	}
+	cmd := exec.CommandContext(ctx, gitBin, "--git-dir="+repoPath, "cat-file", "--batch")
+	cmd.Env = buildGitEnv(gitOpts{gitDir: repoPath, emptyHome: m.emptyHome})
+	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, err
 	}
-	var size int64
-	if _, err := fmt.Sscanf(strings.TrimSpace(sizeRaw), "%d", &size); err != nil || size < 0 || size > maxBytes {
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		stdin.Close()
+		return nil, err
+	}
+	br := &BlobReader{
+		cmd:    cmd,
+		stdin:  stdin,
+		stdout: bufio.NewReaderSize(stdout, 64<<10),
+	}
+	cmd.Stderr = &br.stderr
+	if err := cmd.Start(); err != nil {
+		stdin.Close()
+		stdout.Close()
+		return nil, err
+	}
+	return br, nil
+}
+
+// Read reads one blob by object ID, enforcing maxBytes before allocating.
+func (b *BlobReader) Read(oid string, maxBytes int64) ([]byte, error) {
+	if b == nil || b.closed {
+		return nil, errors.New("blob reader is closed")
+	}
+	if !isHexOID(oid) {
+		return nil, errors.New("invalid blob oid")
+	}
+	if _, err := io.WriteString(b.stdin, oid+"\n"); err != nil {
+		return nil, err
+	}
+	hdr, err := b.stdout.ReadString('\n')
+	if err != nil {
+		return nil, fmt.Errorf("git cat-file --batch: %w: %s", err, strings.TrimSpace(b.stderr.String()))
+	}
+	fields := strings.Fields(hdr)
+	if len(fields) == 2 && fields[1] == "missing" {
+		return nil, fmt.Errorf("blob %s not found", oid)
+	}
+	if len(fields) != 3 {
+		return nil, fmt.Errorf("unexpected cat-file header: %q", strings.TrimSpace(hdr))
+	}
+	if fields[1] != "blob" {
+		return nil, fmt.Errorf("object %s is %s, not blob", oid, fields[1])
+	}
+	size, err := strconv.ParseInt(fields[2], 10, 64)
+	if err != nil || size < 0 || size > maxBytes {
 		return nil, fmt.Errorf("blob %s exceeds size limit (%d bytes)", oid, maxBytes)
 	}
-	data, stderr, _, err := m.gitRunBytes(ctx, gitOpts{gitDir: repoPath, emptyHome: m.emptyHome}, "cat-file", "-p", oid)
-	if err != nil {
-		return nil, fmt.Errorf("git cat-file: %w: %s", err, strings.TrimSpace(stderr))
+	data := make([]byte, size)
+	if _, err := io.ReadFull(b.stdout, data); err != nil {
+		return nil, err
 	}
-	if int64(len(data)) > maxBytes {
-		return nil, fmt.Errorf("blob %s exceeds size limit", oid)
+	if nl, err := b.stdout.ReadByte(); err != nil || nl != '\n' {
+		return nil, errors.New("malformed cat-file batch record")
 	}
 	return data, nil
+}
+
+// Close closes stdin and waits for the `git cat-file --batch` process to exit.
+func (b *BlobReader) Close() error {
+	if b == nil || b.closed {
+		return nil
+	}
+	b.closed = true
+	_ = b.stdin.Close()
+	return b.cmd.Wait()
+}
+
+// ReadBlob reads one blob object from the runner's bare repository with a single
+// `git cat-file --batch` process and a hard size cap.
+func (m *Manager) ReadBlob(ctx context.Context, repoName, oid string, maxBytes int64) ([]byte, error) {
+	br, err := m.OpenBlobReader(ctx, repoName)
+	if err != nil {
+		return nil, err
+	}
+	data, readErr := br.Read(oid, maxBytes)
+	closeErr := br.Close()
+	if readErr != nil {
+		return nil, readErr
+	}
+	if closeErr != nil {
+		return nil, closeErr
+	}
+	return data, nil
+}
+
+// HashBlob computes the git blob object ID for data using repoName's object format.
+func (m *Manager) HashBlob(repoName string, data []byte) (string, error) {
+	repoPath, err := m.repoPath(repoName)
+	if err != nil {
+		return "", err
+	}
+	objFmt := detectObjectFormat(filepath.Join(repoPath, "config"))
+	hdr := fmt.Sprintf("blob %d\x00", len(data))
+	if objFmt == "sha256" {
+		h := sha256.New()
+		h.Write([]byte(hdr))
+		h.Write(data)
+		return hex.EncodeToString(h.Sum(nil)), nil
+	}
+	h := sha1.New()
+	h.Write([]byte(hdr))
+	h.Write(data)
+	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
 // CheckIgnored uses git check-ignore against the runner's bare repository and

@@ -19,6 +19,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/emresimseeek/kura/internal/buildenv"
@@ -26,8 +27,10 @@ import (
 )
 
 const (
-	defaultStopGrace = 3 * time.Second
-	maxFileReadBytes = buildproto.MaxSyncOutFileBytes
+	defaultStopGrace     = 3 * time.Second
+	defaultDiskInterval  = 60 * time.Second
+	maxFileReadBytes     = buildproto.MaxSyncOutFileBytes
+	listCopiesChunkLimit = 200
 )
 
 // Options configures a build worker server.
@@ -50,29 +53,61 @@ type Worker struct {
 	log     *slog.Logger
 	now     func() time.Time
 
-	mu     sync.Mutex
-	active map[string]*activeRun
-	sem    chan struct{}
-	wg     sync.WaitGroup
+	mu           sync.Mutex
+	active       map[string]*activeRun
+	sem          chan struct{}
+	wg           sync.WaitGroup
+	diskUsed     atomic.Int64
+	diskInterval time.Duration
+	waitDelay    time.Duration
+	sizeFn       func(context.Context, string) int64
 }
 
 type activeRun struct {
-	cancel context.CancelFunc
-	pgid   int
-	mu     sync.Mutex
+	cancel  context.CancelFunc
+	pgid    int
+	reaping bool
+	reaped  bool
+	mu      sync.Mutex
 }
 
 func (a *activeRun) setPGID(pgid int) {
 	a.mu.Lock()
 	a.pgid = pgid
+	a.reaping = false
+	a.reaped = false
+	a.mu.Unlock()
+}
+
+func (a *activeRun) markReapingAndKill() {
+	a.mu.Lock()
+	pgid := a.pgid
+	canKill := pgid > 0 && !a.reaping && !a.reaped
+	if canKill {
+		a.reaping = true
+	}
+	a.mu.Unlock()
+	if canKill {
+		killProcGroup(pgid, true)
+	}
+}
+
+func (a *activeRun) markReaped() {
+	a.mu.Lock()
+	a.pgid = 0
+	a.reaping = true
+	a.reaped = true
 	a.mu.Unlock()
 }
 
 func (a *activeRun) kill(hard bool) {
 	a.mu.Lock()
 	pgid := a.pgid
+	canKill := pgid > 0 && !a.reaping && !a.reaped
 	a.mu.Unlock()
-	killProcGroup(pgid, hard)
+	if canKill {
+		killProcGroup(pgid, hard)
+	}
 }
 
 // New prepares directories and returns a Worker ready to Run.
@@ -107,15 +142,18 @@ func New(opts Options) (*Worker, error) {
 		}
 	}
 	return &Worker{
-		dir:     dir,
-		builds:  builds,
-		tmpDir:  tmpDir,
-		sock:    opts.Socket,
-		version: opts.Version,
-		log:     opts.Log,
-		now:     opts.Now,
-		active:  map[string]*activeRun{},
-		sem:     make(chan struct{}, buildproto.MaxConcurrentRuns),
+		dir:          dir,
+		builds:       builds,
+		tmpDir:       tmpDir,
+		sock:         opts.Socket,
+		version:      opts.Version,
+		log:          opts.Log,
+		now:          opts.Now,
+		active:       map[string]*activeRun{},
+		sem:          make(chan struct{}, buildproto.MaxConcurrentRuns),
+		diskInterval: defaultDiskInterval,
+		waitDelay:    defaultStopGrace,
+		sizeFn:       dirSizeCtx,
 	}, nil
 }
 
@@ -144,6 +182,12 @@ func (w *Worker) Run(ctx context.Context) error {
 	defer func() {
 		ln.Close()
 		_ = os.Remove(w.sock)
+	}()
+
+	w.wg.Add(1)
+	go func() {
+		defer w.wg.Done()
+		w.refreshDiskLoop(ctx)
 	}()
 
 	go func() {
@@ -204,9 +248,11 @@ func (w *Worker) handleConn(ctx context.Context, conn net.Conn) {
 			Protocol: buildproto.ProtocolVersion,
 			OK:       true,
 			Version:  w.version,
-			DiskUsed: dirSize(w.dir),
+			DiskUsed: w.diskUsed.Load(),
 			Active:   active,
 		})
+	case buildproto.MsgList:
+		w.handleList(conn)
 	case buildproto.MsgCancel:
 		if first.ID != "" {
 			w.mu.Lock()
@@ -229,6 +275,64 @@ func (w *Worker) handleConn(ctx context.Context, conn net.Conn) {
 	default:
 		_ = buildproto.WriteFrame(conn, buildproto.WorkerMsg{Type: buildproto.MsgError, Error: "unknown message type"})
 	}
+}
+
+func (w *Worker) refreshDiskLoop(ctx context.Context) {
+	fn := w.sizeFn
+	if fn == nil {
+		fn = dirSizeCtx
+	}
+	interval := w.diskInterval
+	if interval <= 0 {
+		interval = defaultDiskInterval
+	}
+	update := func() {
+		if ctx.Err() != nil {
+			return
+		}
+		sz := fn(ctx, w.dir)
+		if ctx.Err() == nil && sz >= 0 {
+			w.diskUsed.Store(sz)
+		}
+	}
+	update()
+	tick := time.NewTicker(interval)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+			update()
+		}
+	}
+}
+
+func (w *Worker) handleList(conn net.Conn) {
+	entries, err := os.ReadDir(w.builds)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		_ = buildproto.WriteFrame(conn, buildproto.WorkerMsg{Type: buildproto.MsgError, Error: err.Error()})
+		return
+	}
+	var keys []string
+	for _, e := range entries {
+		name := e.Name()
+		if buildproto.ValidateWorkKey(name) != nil {
+			continue
+		}
+		keys = append(keys, name)
+	}
+	sort.Strings(keys)
+	for i := 0; i < len(keys); i += listCopiesChunkLimit {
+		end := min(i+listCopiesChunkLimit, len(keys))
+		if err := buildproto.WriteFrame(conn, buildproto.WorkerMsg{
+			Type:       buildproto.MsgList,
+			WorkCopies: keys[i:end],
+		}); err != nil {
+			return
+		}
+	}
+	_ = buildproto.WriteFrame(conn, buildproto.WorkerMsg{Type: buildproto.MsgDone, OK: true})
 }
 
 func (w *Worker) removeBuildCopy(workKey string) error {
@@ -290,6 +394,10 @@ func (w *Worker) handleRun(parentCtx context.Context, conn net.Conn, req buildpr
 			return
 		}
 	}
+	if err := buildenv.CheckTotal(req.Env); err != nil {
+		failMsg(err)
+		return
+	}
 	timeoutSec := req.TimeoutSec
 	if timeoutSec <= 0 {
 		timeoutSec = 600
@@ -344,9 +452,15 @@ func (w *Worker) handleRun(parentCtx context.Context, conn net.Conn, req buildpr
 	}()
 
 	// Receive streamed files and deletions before starting.
-	if err := w.receiveSync(conn, buildDir); err != nil {
+	received, err := w.receiveSync(conn, buildDir)
+	if err != nil {
 		failMsg(err)
 		return
+	}
+	if req.FullSync {
+		if err := w.removeExtraneousNonIgnored(runCtx, buildDir, received); err != nil {
+			w.log.Warn("prune extraneous build files failed", "work_key", req.WorkKey, "err", err)
+		}
 	}
 
 	// Listen for an out-of-band cancel message on the same socket while executing.
@@ -431,7 +545,8 @@ func (w *Worker) handleRun(parentCtx context.Context, conn net.Conn, req buildpr
 	})
 }
 
-func (w *Worker) receiveSync(conn net.Conn, buildDir string) error {
+func (w *Worker) receiveSync(conn net.Conn, buildDir string) (map[string]bool, error) {
+	received := map[string]bool{}
 	var (
 		fileCount  int
 		totalBytes int64
@@ -455,14 +570,14 @@ func (w *Worker) receiveSync(conn net.Conn, buildDir string) error {
 	for {
 		var msg buildproto.WorkerMsg
 		if err := buildproto.ReadFrame(conn, &msg); err != nil {
-			return err
+			return nil, err
 		}
 		switch msg.Type {
 		case buildproto.MsgRunStart:
 			if curTmp != nil {
-				return errors.New("incomplete file upload")
+				return nil, errors.New("incomplete file upload")
 			}
-			return nil
+			return received, nil
 		case buildproto.MsgSyncDelete:
 			for _, rel := range msg.Deleted {
 				if !buildproto.IsSafeRelPath(rel) {
@@ -482,22 +597,22 @@ func (w *Worker) receiveSync(conn net.Conn, buildDir string) error {
 			}
 		case buildproto.MsgFileStart:
 			if curTmp != nil || msg.File == nil {
-				return errors.New("unexpected file_start")
+				return nil, errors.New("unexpected file_start")
 			}
 			fileCount++
 			if fileCount > buildproto.MaxSyncInFiles {
-				return errors.New("too many files synced")
+				return nil, errors.New("too many files synced")
 			}
 			ent := *msg.File
 			if !buildproto.IsSafeRelPath(ent.Path) {
-				return fmt.Errorf("unsafe path %q", ent.Path)
+				return nil, fmt.Errorf("unsafe path %q", ent.Path)
 			}
 			if ent.Mode == "120000" {
 				if err := buildproto.ValidateSymlinkTarget(ent.Path, ent.Target); err != nil {
-					return err
+					return nil, err
 				}
 				if err := ensureNoSymlinkParents(buildDir, ent.Path); err != nil {
-					return err
+					return nil, err
 				}
 				dst := filepath.Join(buildDir, filepath.FromSlash(ent.Path))
 				if st, err := os.Lstat(dst); err == nil && st.IsDir() {
@@ -506,23 +621,24 @@ func (w *Worker) receiveSync(conn net.Conn, buildDir string) error {
 					_ = os.Remove(dst)
 				}
 				if err := os.Symlink(ent.Target, dst); err != nil {
-					return err
+					return nil, err
 				}
+				received[ent.Path] = true
 				continue
 			}
 			if ent.Mode != "100644" && ent.Mode != "100755" {
-				return fmt.Errorf("unsupported file mode %q", ent.Mode)
+				return nil, fmt.Errorf("unsupported file mode %q", ent.Mode)
 			}
 			if ent.Size < 0 || ent.Size > buildproto.MaxSyncInFileBytes {
-				return fmt.Errorf("file %q exceeds size cap", ent.Path)
+				return nil, fmt.Errorf("file %q exceeds size cap", ent.Path)
 			}
 			if err := ensureNoSymlinkParents(buildDir, ent.Path); err != nil {
-				return err
+				return nil, err
 			}
 			dst := filepath.Join(buildDir, filepath.FromSlash(ent.Path))
 			tmp, err := os.CreateTemp(filepath.Dir(dst), ".kura-sync-*")
 			if err != nil {
-				return err
+				return nil, err
 			}
 			curEntry = &ent
 			curTmp = tmp
@@ -530,22 +646,22 @@ func (w *Worker) receiveSync(conn net.Conn, buildDir string) error {
 			curWritten = 0
 		case buildproto.MsgFileData:
 			if curTmp == nil {
-				return errors.New("unexpected file_data")
+				return nil, errors.New("unexpected file_data")
 			}
 			if len(msg.Data) > buildproto.MaxChunkBytes {
-				return errors.New("file chunk exceeds limit")
+				return nil, errors.New("file chunk exceeds limit")
 			}
 			curWritten += int64(len(msg.Data))
 			totalBytes += int64(len(msg.Data))
 			if curWritten > buildproto.MaxSyncInFileBytes || totalBytes > buildproto.MaxSyncInTotal {
-				return errors.New("synced data exceeds size cap")
+				return nil, errors.New("synced data exceeds size cap")
 			}
 			if _, err := curTmp.Write(msg.Data); err != nil {
-				return err
+				return nil, err
 			}
 		case buildproto.MsgFileEnd:
 			if curTmp == nil || curEntry == nil {
-				return errors.New("unexpected file_end")
+				return nil, errors.New("unexpected file_end")
 			}
 			mode := os.FileMode(0o644)
 			if curEntry.Mode == "100755" {
@@ -553,12 +669,12 @@ func (w *Worker) receiveSync(conn net.Conn, buildDir string) error {
 			}
 			tmpName := curTmp.Name()
 			if err := curTmp.Chmod(mode); err != nil {
-				return err
+				return nil, err
 			}
 			if err := curTmp.Close(); err != nil {
 				_ = os.Remove(tmpName)
 				curTmp = nil
-				return err
+				return nil, err
 			}
 			curTmp = nil
 			if st, err := os.Lstat(curPath); err == nil && st.IsDir() {
@@ -566,11 +682,12 @@ func (w *Worker) receiveSync(conn net.Conn, buildDir string) error {
 			}
 			if err := os.Rename(tmpName, curPath); err != nil {
 				_ = os.Remove(tmpName)
-				return err
+				return nil, err
 			}
+			received[curEntry.Path] = true
 			curEntry = nil
 		default:
-			return fmt.Errorf("unexpected sync message %q", msg.Type)
+			return nil, fmt.Errorf("unexpected sync message %q", msg.Type)
 		}
 	}
 }
@@ -618,20 +735,34 @@ func (w *Worker) buildEnv(extra map[string]string) []string {
 }
 
 func (w *Worker) execShell(ctx context.Context, ar *activeRun, workDir string, env []string, command string, out io.Writer) (exitCode int, timedOut, canceled bool, err error) {
+	waitDelay := w.waitDelay
+	if waitDelay <= 0 {
+		waitDelay = defaultStopGrace
+	}
 	cmd := exec.Command("/bin/sh", "-c", command)
 	cmd.Dir = workDir
 	cmd.Env = env
 	cmd.Stdout = out
 	cmd.Stderr = out
+	cmd.WaitDelay = waitDelay
 	configureProcGroup(cmd)
 	if err := cmd.Start(); err != nil {
 		return 1, false, false, err
 	}
-	ar.setPGID(cmd.Process.Pid)
-	defer ar.setPGID(0)
+	pid := cmd.Process.Pid
+	ar.setPGID(pid)
 
 	done := make(chan error, 1)
-	go func() { done <- cmd.Wait() }()
+	go func() {
+		// Wait without reaping so any background child still in the group is
+		// killed before the kernel can reuse pid/pgid, preventing cmd.Wait from
+		// hanging until timeout when that child keeps stdout/stderr open.
+		waitLeaderExit(pid)
+		ar.markReapingAndKill()
+		waitErr := cmd.Wait()
+		ar.markReaped()
+		done <- waitErr
+	}()
 
 	select {
 	case err = <-done:
@@ -642,14 +773,21 @@ func (w *Worker) execShell(ctx context.Context, ar *activeRun, workDir string, e
 			canceled = true
 		}
 		ar.kill(false)
-		timer := time.NewTimer(defaultStopGrace)
+		timer := time.NewTimer(waitDelay)
 		select {
 		case err = <-done:
 			timer.Stop()
 		case <-timer.C:
-			ar.kill(true)
+			ar.markReapingAndKill()
 			err = <-done
 		}
+	}
+	if errors.Is(err, exec.ErrWaitDelay) && cmd.ProcessState != nil {
+		err = nil
+		if cmd.ProcessState.ExitCode() != 0 {
+			return cmd.ProcessState.ExitCode(), timedOut, canceled, nil
+		}
+		return 0, timedOut, canceled, nil
 	}
 	if err != nil {
 		var ee *exec.ExitError
@@ -657,6 +795,9 @@ func (w *Worker) execShell(ctx context.Context, ar *activeRun, workDir string, e
 			return ee.ExitCode(), timedOut, canceled, nil
 		}
 		return 1, timedOut, canceled, err
+	}
+	if cmd.ProcessState != nil && cmd.ProcessState.ExitCode() != 0 {
+		return cmd.ProcessState.ExitCode(), timedOut, canceled, nil
 	}
 	return 0, timedOut, canceled, nil
 }
@@ -667,7 +808,7 @@ type snapEntry struct {
 	size int64
 }
 
-func (w *Worker) snapshotNonIgnored(ctx context.Context, buildDir string) (map[string]snapEntry, error) {
+func (w *Worker) listNonIgnoredPaths(ctx context.Context, buildDir string) ([]string, error) {
 	tmpGit, err := os.MkdirTemp(w.tmpDir, "kura-git-*")
 	if err != nil {
 		return nil, err
@@ -701,8 +842,8 @@ func (w *Worker) snapshotNonIgnored(ctx context.Context, buildDir string) (map[s
 	if err != nil {
 		return nil, err
 	}
-	out := map[string]snapEntry{}
 	parts := bytes.Split(raw, []byte{0})
+	paths := make([]string, 0, len(parts))
 	for _, p := range parts {
 		if len(p) == 0 {
 			continue
@@ -711,6 +852,53 @@ func (w *Worker) snapshotNonIgnored(ctx context.Context, buildDir string) (map[s
 		if !buildproto.IsSafeRelPath(rel) {
 			continue
 		}
+		paths = append(paths, rel)
+	}
+	return paths, nil
+}
+
+func (w *Worker) removeExtraneousNonIgnored(ctx context.Context, buildDir string, received map[string]bool) error {
+	paths, err := w.listNonIgnoredPaths(ctx, buildDir)
+	if err != nil {
+		return err
+	}
+	for _, rel := range paths {
+		if received[rel] {
+			continue
+		}
+		if err := ensureNoSymlinkParentsRead(buildDir, rel); err != nil {
+			continue
+		}
+		full := filepath.Join(buildDir, filepath.FromSlash(rel))
+		st, err := os.Lstat(full)
+		if err != nil || st.IsDir() {
+			continue
+		}
+		if err := os.Remove(full); err == nil {
+			pruneEmptyParentsWorker(buildDir, filepath.Dir(full))
+		}
+	}
+	return nil
+}
+
+func pruneEmptyParentsWorker(root, dir string) {
+	root = filepath.Clean(root)
+	dir = filepath.Clean(dir)
+	for dir != root && strings.HasPrefix(dir, root+string(filepath.Separator)) {
+		if err := os.Remove(dir); err != nil {
+			return
+		}
+		dir = filepath.Dir(dir)
+	}
+}
+
+func (w *Worker) snapshotNonIgnored(ctx context.Context, buildDir string) (map[string]snapEntry, error) {
+	paths, err := w.listNonIgnoredPaths(ctx, buildDir)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]snapEntry{}
+	for _, rel := range paths {
 		if len(out) >= buildproto.MaxSyncInFiles {
 			break
 		}
@@ -865,17 +1053,11 @@ func (f *frameLogWriter) Write(p []byte) (int, error) {
 	defer f.mu.Unlock()
 	total := len(p)
 	for len(p) > 0 {
-		space := buildproto.MaxChunkBytes - len(f.buf)
-		if space <= 0 {
-			f.flushLocked()
-			space = buildproto.MaxChunkBytes
-		}
-		n := min(len(p), space)
-		f.buf = append(f.buf, p[:n]...)
+		n := min(len(p), buildproto.MaxChunkBytes)
+		chunk := make([]byte, n)
+		copy(chunk, p[:n])
+		_ = f.send(buildproto.WorkerMsg{Type: buildproto.MsgOutput, ID: f.id, Data: chunk})
 		p = p[n:]
-		if len(f.buf) >= buildproto.MaxChunkBytes {
-			f.flushLocked()
-		}
 	}
 	return total, nil
 }
@@ -959,9 +1141,12 @@ func hashFileNoFollow(path string) (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
-func dirSize(root string) int64 {
+func dirSizeCtx(ctx context.Context, root string) int64 {
 	var total int64
 	_ = filepath.WalkDir(root, func(_ string, d os.DirEntry, err error) error {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		if err != nil || d.Type()&os.ModeSymlink != 0 || d.IsDir() {
 			return nil
 		}
