@@ -128,6 +128,8 @@ export const common: Translation<typeof english> = {
   "nav.projects": "Projeler",
   "nav.search": "Arama",
   "nav.trash": "Çöp kutusu",
+  "nav.starOnGitHub": "GitHub'da yıldızla",
+  "nav.hideStarOnGitHub": "GitHub'da yıldızla bağlantısını gizle",
   "nav.board": "Board",
   "nav.list": "Liste",
   "nav.backlog": "Backlog",
