@@ -2,6 +2,7 @@ package service
 
 import (
 	"archive/zip"
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -57,8 +58,51 @@ type WikiImportInput struct {
 	NewPage string
 	// DryRun only says what would happen.
 	DryRun bool
-	File   io.ReaderAt
-	Size   int64
+	// Name is what the file was called. One that ends in .md or .markdown is a page itself.
+	Name string
+	File io.ReaderAt
+	Size int64
+	// alone says that the file is one page and no ZIP.
+	alone bool
+}
+
+// zipped puts a Markdown file alone into a ZIP, so that it is read like one in an export.
+func (in *WikiImportInput) zipped() error {
+	base := path.Base(strings.ReplaceAll(in.Name, `\`, "/"))
+	if ext := strings.ToLower(path.Ext(base)); ext != ".md" && ext != ".markdown" {
+		return nil
+	}
+	// The name only gives the title, so what a path in a ZIP cannot have goes out of it.
+	name := strings.TrimLeft(strings.Map(func(r rune) rune {
+		if r < ' ' || r == 0x7f {
+			return -1
+		}
+		return r
+	}, strings.ToValidUTF8(base, "")), "._")
+	if ext := path.Ext(name); ext == "" || driveRe.MatchString(name) {
+		name = "Untitled.md"
+	}
+	if in.Size > 4*maxBody {
+		return errPageTooLong
+	}
+	raw, err := io.ReadAll(io.NewSectionReader(in.File, 0, in.Size))
+	if err != nil {
+		return err
+	}
+	if !utf8.Valid(raw) || slices.Contains(raw, 0) {
+		return errNoText
+	}
+	var out bytes.Buffer
+	z := zip.NewWriter(&out)
+	w, err := z.Create(name)
+	if err == nil {
+		_, err = w.Write(raw)
+	}
+	if err = errors.Join(err, z.Close()); err != nil {
+		return err
+	}
+	in.File, in.Size, in.alone = bytes.NewReader(out.Bytes()), int64(out.Len()), true
+	return nil
 }
 
 type WikiImport struct {
@@ -176,6 +220,9 @@ func (s *Service) ImportPages(ctx context.Context, a Actor, spaceID string, in W
 			return WikiImport{}, err
 		}
 	}
+	if err := in.zipped(); err != nil {
+		return WikiImport{}, err
+	}
 	r := &wikiReader{s: s, in: in}
 	if err := r.read(ctx); err != nil {
 		return WikiImport{}, err
@@ -225,6 +272,9 @@ func (r *wikiReader) read(ctx context.Context) error {
 		}
 	}
 	if len(r.sources) == 0 {
+		if r.in.alone {
+			return errPageTooLong
+		}
 		return invalid("The ZIP has no Markdown files that can be imported")
 	}
 	if len(r.pages) > maxZipPages {
@@ -251,7 +301,9 @@ func (r *wikiReader) read(ctx context.Context) error {
 }
 
 var (
-	errNoZip          = invalid("The file is not a ZIP file")
+	errNoZip          = invalid("The file is neither a ZIP nor a Markdown file")
+	errPageTooLong    = invalid("The file is too long for one page")
+	errNoText         = invalid("The file is not text in UTF-8")
 	errTooManyEntries = invalid("The ZIP can have 10,000 entries")
 	errTooManyPages   = invalid("An import can have 5,000 pages")
 	errTooMuchText    = invalid("The texts of all pages can have 16 MB together")

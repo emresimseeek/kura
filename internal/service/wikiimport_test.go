@@ -478,6 +478,40 @@ func TestImportMentionsGone(t *testing.T) {
 	})
 }
 
+// TestImportOnePage covers a Markdown file that is no ZIP.
+func TestImportOnePage(t *testing.T) {
+	for _, x := range []struct{ name, text, title, refused string }{
+		{"Nova_ Yatay ölçeklenebilir mimari.md", "Text", "Nova_ Yatay ölçeklenebilir mimari", ""},
+		{"notes.MARKDOWN", "# Plan\n\nText", "Plan", ""},
+		{"README.md", "Text", "README", ""},
+		{`C:\docs\.hidden.md`, "Text", "hidden", ""},
+		{".md", "Text", "Untitled", ""},
+		{"a.md", "a\x00b", "", "The file is not text in UTF-8"},
+		{"a.md", "\xff\xfe", "", "The file is not text in UTF-8"},
+		{"a.md", strings.Repeat("a", maxBody+1), "", "The file is too long for one page"},
+		{"a.md", strings.Repeat("a", 4*maxBody+1), "", "The file is too long for one page"},
+		{"a.html", "<p>Text</p>", "", "The file is neither a ZIP nor a Markdown file"},
+	} {
+		in := WikiImportInput{DryRun: true, Name: x.name, File: strings.NewReader(x.text), Size: int64(len(x.text))}
+		err := in.zipped()
+		r := &wikiReader{s: &Service{Cfg: config.Config{BaseURL: "http://kura.test", MaxUploadBytes: 1000}}, in: in}
+		if err == nil {
+			err = r.read(t.Context())
+		}
+		if x.refused != "" {
+			if err == nil || err.Error() != x.refused {
+				t.Errorf("%q: %v, want %q", x.name, err, x.refused)
+			}
+			continue
+		}
+		if err != nil {
+			t.Errorf("%q: %v", x.name, err)
+		} else if got := r.drawn(); !slices.Equal(got, []string{x.title}) {
+			t.Errorf("%q: %q", x.name, got)
+		}
+	}
+}
+
 func TestImportPagesRights(t *testing.T) {
 	each(t, func(t *testing.T, e *env) {
 		ctx := t.Context()

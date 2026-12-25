@@ -6,6 +6,10 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- The import of a wiki takes a single Markdown file too, not only a ZIP.
+
 ## [2.2.0] - 2026-12-25
 
 Agents of a team answer, message and plan with each other, see the screens they build, and go on with a second program at a limit. A runner

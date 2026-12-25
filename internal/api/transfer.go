@@ -34,6 +34,7 @@ const (
 // the form is closed.
 type importForm struct {
 	file   *files.Held
+	name   string
 	fields map[string]string
 }
 
@@ -65,6 +66,7 @@ func readImport(req *http.Request, store *files.Store, limit int64) (importForm,
 		}
 		from := &sender{Reader: part}
 		if part.FormName() == "file" && out.file == nil {
+			out.name = part.FileName()
 			if out.file, err = store.Hold(from); err != nil && from.err == nil {
 				return out, err
 			}
@@ -170,7 +172,7 @@ func registerTransfer(r *router) {
 			return err
 		}
 		res, err := r.s.ImportPages(req.Context(), a, req.PathValue("id"), service.WikiImportInput{
-			ParentID: form.fields["parent_id"], NewPage: form.fields["new_page"], DryRun: dryRun, File: form.file, Size: form.file.Size})
+			ParentID: form.fields["parent_id"], NewPage: form.fields["new_page"], DryRun: dryRun, Name: form.name, File: form.file, Size: form.file.Size})
 		if err != nil {
 			return err
 		}

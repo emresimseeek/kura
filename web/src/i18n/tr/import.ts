@@ -4,8 +4,8 @@ import type { Translation } from "../types";
 export const imports: Translation<typeof english> = {
   title: "Markdown içe aktar",
   section: "Wiki içe aktar",
-  hint: "Markdown dosyalarından oluşan bir ZIP, wiki sayfalarına dönüşür.",
-  file: "ZIP dosyası",
+  hint: "Bir Markdown dosyası bir sayfa olur. İçinde birkaç dosya olan ZIP, sayfa ağacına dönüşür.",
+  file: "Markdown ya da ZIP dosyası",
   fileHint: "En fazla {size}.",
   wiki: "Wiki",
   place: "Yer",

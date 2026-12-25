@@ -58,7 +58,7 @@ function open(answer: unknown, pages: object[] = []) {
 
 it("shows two levels of the tree, and only what was not taken", async () => {
   const { user, fields } = open(preview, [{ id: "a", title: "A", parent_id: null }]);
-  await user.upload(screen.getByLabelText("ZIP file"), zip);
+  await user.upload(screen.getByLabelText("Markdown or ZIP file"), zip);
   expect(await screen.findByText("Below a new page: docs")).toBeVisible();
   await user.click(screen.getByRole("button", { name: "Preview" }));
 
@@ -77,7 +77,9 @@ it("shows two levels of the tree, and only what was not taken", async () => {
   expect(screen.getByText("and 2 more")).toBeVisible();
 
   await user.click(screen.getByRole("button", { name: "Back" }));
-  expect(screen.getByLabelText<HTMLInputElement>("ZIP file").files?.[0]?.name).toBe("docs.zip");
+  expect(screen.getByLabelText<HTMLInputElement>("Markdown or ZIP file").files?.[0]?.name).toBe(
+    "docs.zip",
+  );
 });
 
 it("moves the focus to what came, and back to the file", async () => {
@@ -88,7 +90,7 @@ it("moves the focus to what came, and back to the file", async () => {
         send = resolve;
       }),
   );
-  await user.upload(screen.getByLabelText("ZIP file"), zip);
+  await user.upload(screen.getByLabelText("Markdown or ZIP file"), zip);
   const button = screen.getByRole("button", { name: "Preview" });
   await vi.waitFor(() => expect(button).toBeEnabled());
   button.focus();
@@ -100,13 +102,30 @@ it("moves the focus to what came, and back to the file", async () => {
   send(preview);
   await vi.waitFor(() => expect(screen.getByRole("status")).toHaveFocus());
   await user.click(screen.getByRole("button", { name: "Back" }));
-  expect(screen.getByLabelText("ZIP file")).toHaveFocus();
+  expect(screen.getByLabelText("Markdown or ZIP file")).toHaveFocus();
 });
 
 it("puts the pages of an empty wiki at the top, and says why a file is refused", async () => {
-  const { user, fields } = open(problem(422, "invalid", "The file is not a ZIP file"));
-  await user.upload(screen.getByLabelText("ZIP file"), zip);
+  const { user, fields } = open(
+    problem(422, "invalid", "The file is neither a ZIP nor a Markdown file"),
+  );
+  await user.upload(screen.getByLabelText("Markdown or ZIP file"), zip);
   await user.click(screen.getByRole("button", { name: "Preview" }));
-  expect(await screen.findByRole("alert")).toHaveTextContent("The file is not a ZIP file");
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "The file is neither a ZIP nor a Markdown file",
+  );
+  expect(fields()).toEqual([{ dry_run: "true" }]);
+});
+
+it("takes a Markdown file as one page without a page around it", async () => {
+  const one = { ...preview, pages: [imported("Plan.md", null, "Plan")], files: 0 };
+  const { user, fields } = open(one, [{ id: "a", title: "A", parent_id: null }]);
+  await user.upload(
+    screen.getByLabelText("Markdown or ZIP file"),
+    new File(["# Plan"], "Plan.md", { type: "text/markdown" }),
+  );
+  expect(screen.getByRole("combobox", { name: "Place" })).toHaveTextContent("At the top level");
+  await user.click(screen.getByRole("button", { name: "Preview" }));
+  await screen.findByRole("status");
   expect(fields()).toEqual([{ dry_run: "true" }]);
 });

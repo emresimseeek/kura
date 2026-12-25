@@ -36,7 +36,7 @@ interface ImportDialogProps {
   onClose: () => void;
 }
 
-/** Makes pages from a ZIP of Markdown files, after a look at what will come of it. */
+/** Makes pages from a Markdown file or a ZIP of them, after a look at what will come of it. */
 export function ImportDialog({ spaces, initial, onClose }: ImportDialogProps) {
   const [importing, setImporting] = useState(false);
   return (
@@ -66,6 +66,8 @@ export function ImportDialog({ spaces, initial, onClose }: ImportDialogProps) {
 
 const newPage = "new";
 const top = "top";
+
+const isZip = (file: File) => !/\.(md|markdown)$/i.test(file.name);
 
 /** The page that holds the new ones is named after the file. */
 const nameOf = (file: File) =>
@@ -101,7 +103,10 @@ function ImportForm({
 
   const list = pages.data ?? [];
   // In a wiki with pages one new page around all makes it simple to take them away again.
-  const chosen = place ?? (list.length > 0 ? newPage : top);
+  // A Markdown file is one page already.
+  const around = !file || isZip(file);
+  const chosen =
+    place && (around || place !== newPage) ? place : around && list.length > 0 ? newPage : top;
   const tooLarge = file !== null && file.size > limits.wikiZipBytes;
   const input: ImportPages | null = file && {
     file,
@@ -137,7 +142,7 @@ function ImportForm({
           <TextField
             ref={fileField}
             type="file"
-            accept=".zip"
+            accept=".md,.markdown,.zip"
             label={t("imports.file")}
             description={t("imports.fileHint", { size: formatBytes(limits.wikiZipBytes) })}
             error={tooLarge ? t("planning.transfer.tooLarge") : undefined}
@@ -169,12 +174,16 @@ function ImportForm({
               preview.reset();
             }}
             options={[
-              {
-                value: newPage,
-                label: file
-                  ? t("imports.place.newNamed", { name: nameOf(file) })
-                  : t("imports.place.new"),
-              },
+              ...(around
+                ? [
+                    {
+                      value: newPage,
+                      label: file
+                        ? t("imports.place.newNamed", { name: nameOf(file) })
+                        : t("imports.place.new"),
+                    },
+                  ]
+                : []),
               { value: top, label: t("imports.place.top") },
               ...flatten(buildTree(list)).map(({ page, depth }) => ({
                 value: page.id,

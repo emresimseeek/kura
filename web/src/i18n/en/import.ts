@@ -1,9 +1,9 @@
-/** A ZIP of Markdown files as pages of a wiki. */
+/** Markdown files as pages of a wiki. */
 export const imports = {
   title: "Import Markdown",
   section: "Import a wiki",
-  hint: "A ZIP of Markdown files becomes pages of a wiki.",
-  file: "ZIP file",
+  hint: "A Markdown file becomes a page. A ZIP with several becomes a tree of pages.",
+  file: "Markdown or ZIP file",
   fileHint: "At most {size}.",
   wiki: "Wiki",
   place: "Place",

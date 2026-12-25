@@ -259,7 +259,7 @@ test("takes a ZIP through the preview into the tree", async ({ page, api }) => {
   await tree(page).getByRole("button", { name: "Import Markdown" }).click();
   const dialog = page.getByRole("dialog", { name: "Import Markdown" });
   await dialog
-    .getByLabel("ZIP file")
+    .getByLabel("Markdown or ZIP file")
     .setInputFiles({ name: "docs.zip", mimeType: "application/zip", buffer: await zip.body() });
   await dialog.getByRole("button", { name: "Preview" }).click();
   await expect(dialog.getByRole("status")).toHaveText("3 pages");
