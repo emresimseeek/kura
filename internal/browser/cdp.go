@@ -108,8 +108,12 @@ func IsAllowedSubresourceURL(raw string, appPort int) bool {
 	case "data", "blob":
 		return true
 	case "http", "https", "ws", "wss":
-		host := strings.ToLower(u.Hostname())
-		if host == "localhost" || isLoopbackIP(host) {
+		// The browser itself reaches all of these without the proxy, which refuses other private addresses.
+		host := strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
+		if ip := net.ParseIP(host); ip != nil && (ip.IsUnspecified() || ip.IsLinkLocalUnicast()) {
+			return false
+		}
+		if host == "localhost" || strings.HasSuffix(host, ".localhost") || isLoopbackIP(host) {
 			if (scheme == "https" || scheme == "wss") || appPort <= 0 {
 				return false
 			}

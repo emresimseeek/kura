@@ -2584,8 +2584,8 @@ func (s *Service) reconcileJob(ctx context.Context, ra RunnerActor, seq int64, r
 						return nil
 					}
 					// Confirm handoff: previous poll answer reached the runner.
-					if err := q.Exec(ctx, `UPDATE agent_jobs SET state = 'running', wait_cause = '', started_at = ?, detail = CASE WHEN detail IN (?, ?, ?, ?, ?, ?, ?) OR wait_cause IN (?, ?, ?, ?, ?) THEN '' ELSE detail END WHERE id = ?`,
-						now, waitBlocker, waitBacklog, waitIssueBusy, waitProjectLimit, waitDayLimit, waitMonthLimit, waitQuietHours,
+					if err := q.Exec(ctx, `UPDATE agent_jobs SET state = 'running', wait_cause = '', started_at = ?, detail = CASE WHEN detail IN (?, ?, ?, ?, ?, ?, ?, ?) OR wait_cause IN (?, ?, ?, ?, ?) THEN '' ELSE detail END WHERE id = ?`,
+						now, waitBlocker, waitBacklog, waitIssueBusy, waitProjectLimit, waitDayLimit, waitMonthLimit, waitQuietHours, waitOldRunner,
 						waitCauseSignedOut, waitCauseProgramMissing, waitCauseLimit, waitCauseDayLimit, waitCauseMonthLimit, j.ID); err != nil {
 						return err
 					}
@@ -2803,6 +2803,11 @@ func (s *Service) handoffJob(ctx context.Context, ra RunnerActor, seq, now int64
 			}
 			wait, waitCause = chosen.WaitDetail, chosen.WaitCause
 		}
+		if wait == "" && lacksRunnerWork(runnerObj.Version) {
+			if wait, err = oldRunnerWait(ctx, q, p, j); err != nil {
+				return err
+			}
+		}
 		if wait != "" {
 			if j.HandedAt != nil {
 				if err := s.revokeJobKey(ctx, q, systemActor, deref(j.KeyID)); err != nil {
@@ -2878,9 +2883,12 @@ func (s *Service) handoffJob(ctx context.Context, ra RunnerActor, seq, now int64
 				repo.MergeDefault = j.MergeDefault
 				if stackInfo != nil && stackInfo.RepoID == chosenRepoID && j.Reason != jobReasonReview {
 					repo.BaseBranch = stackInfo.Branch
+					// An earlier attempt began on an earlier head, and its work goes on from there.
+					if j.BaseHeadSHA == "" || j.BaseBranch != stackInfo.Branch || j.BasePRNumber == nil || *j.BasePRNumber != stackInfo.PRNumber {
+						j.BaseHeadSHA = stackInfo.HeadSHA
+					}
 					j.BaseBranch = stackInfo.Branch
 					j.BasePRNumber = &stackInfo.PRNumber
-					j.BaseHeadSHA = stackInfo.HeadSHA
 				} else if j.BaseBranch != "" && j.BasePRNumber != nil {
 					repo.BaseBranch = j.BaseBranch
 				}
@@ -2990,11 +2998,11 @@ func (s *Service) handoffJob(ctx context.Context, ra RunnerActor, seq, now int64
 		if err := q.Exec(ctx, `UPDATE agent_jobs SET attempt = ?, program = ?, model = ?, effort = ?, fallback_reason = ?, fallback_from = ?, key_id = ?, repo_id = ?, branch = ?, head_sha = ?, base_branch = ?, base_pr_number = ?, base_head_sha = ?, handed_at = ?, handed_seq = ?,
 			brain_role_bytes = ?, brain_common_bytes = ?, brain_project_bytes = ?, brain_task_bytes = ?, brain_skills_bytes = ?,
 			brain_new_session = ?, brain_outside = ?, outside_issue = (outside_issue OR ?), wait_cause = '',
-			detail = CASE WHEN detail IN (?, ?, ?, ?, ?, ?, ?) OR wait_cause IN (?, ?, ?, ?, ?) THEN '' ELSE detail END WHERE id = ?`,
+			detail = CASE WHEN detail IN (?, ?, ?, ?, ?, ?, ?, ?) OR wait_cause IN (?, ?, ?, ?, ?) THEN '' ELSE detail END WHERE id = ?`,
 			attempt, chosenChoice.Program, chosenChoice.Model, chosenChoice.Effort, fallbackReason, fallbackFrom, keyID, optional(chosenRepoID), chosenBranch, headSHA, j.BaseBranch, j.BasePRNumber, j.BaseHeadSHA, now, seq,
 			brainStats.RoleBytes, brainStats.CommonBytes, brainStats.ProjectBytes, brainStats.TaskBytes, brainStats.SkillsBytes,
 			brainStats.NewSession, brainStats.Outside, outsideIssue,
-			waitBlocker, waitBacklog, waitIssueBusy, waitProjectLimit, waitDayLimit, waitMonthLimit, waitQuietHours,
+			waitBlocker, waitBacklog, waitIssueBusy, waitProjectLimit, waitDayLimit, waitMonthLimit, waitQuietHours, waitOldRunner,
 			waitCauseSignedOut, waitCauseProgramMissing, waitCauseLimit, waitCauseDayLimit, waitCauseMonthLimit, j.ID); err != nil {
 			if store.Conflict(err) {
 				// Another job on the same issue or talk won the unique index; roll back the minted key.
@@ -4850,7 +4858,7 @@ func (s *Service) moveIssueJobs(ctx context.Context, q *store.Q, a Actor, to Pro
 }
 
 func isWaitDetailText(detail string) bool {
-	return oneOf(detail, waitBlocker, waitBacklog, waitIssueBusy, waitProjectLimit, waitDayLimit, waitMonthLimit, waitQuietHours)
+	return oneOf(detail, waitBlocker, waitBacklog, waitIssueBusy, waitProjectLimit, waitDayLimit, waitMonthLimit, waitQuietHours, waitOldRunner)
 }
 
 // jobWaitReasonFor returns why a queued job for issueID must wait, or "" if it may start.

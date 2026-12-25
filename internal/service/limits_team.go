@@ -29,6 +29,7 @@ const (
 )
 
 const (
+	waitOldRunner  = "Waiting: the runner needs Kura 2.2 or newer for this job, update it"
 	waitDayLimit   = "Waiting: daily token limit reached"
 	waitMonthLimit = "Waiting: monthly token limit reached"
 	waitQuietHours = "Waiting for quiet hours to end"

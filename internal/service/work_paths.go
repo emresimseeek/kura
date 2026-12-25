@@ -348,7 +348,7 @@ func (s *Service) notifyJobPathOverlaps(ctx context.Context, p Project, is Issue
 				return err
 			}
 			// A job on an outside issue learns nothing about other work.
-			if outside, err := isOutsideIssue(ctx, q, laterIssueID); err != nil || outside {
+			if outside, err := issueFromOutsideSource(ctx, q, laterIssueID); err != nil || outside {
 				return err
 			}
 			if laterRunner != "" {
@@ -643,7 +643,7 @@ func issueNamedPaths(title, desc string) []string {
 }
 
 func openPathsPrompt(ctx context.Context, q *store.Q, p Project, jobID string, is Issue) string {
-	if outside, err := isOutsideIssue(ctx, q, is.ID); err != nil || outside {
+	if outside, err := issueFromOutsideSource(ctx, q, is.ID); err != nil || outside {
 		return ""
 	}
 	var allCount struct {

@@ -9,7 +9,10 @@ import (
 	"github.com/emresimseeek/kura/internal/store"
 )
 
-const maxStackDepth = 3
+const (
+	maxStackDepth = 3
+	maxStackTries = 3
+)
 
 type stackBase struct {
 	RepoID   string
@@ -129,15 +132,12 @@ func (s *Service) queueStackAction(ctx context.Context, q *store.Q, p Project, i
 		repo.ID, prNumber, expectedHead, is.ID, agentID); err != nil || !pushed {
 		return false, err
 	}
-	setup, err := loadSetup(ctx, q, agentID)
-	if store.NotFound(err) || (err == nil && (!setup.Enabled || setup.RunnerID == nil)) {
-		return false, nil
-	}
-	if err != nil {
+	setup, agName, ok, err := gitActionAgent(ctx, q, p.ID, agentID)
+	if err != nil || !ok {
 		return false, err
 	}
-	var agName string
-	if err := q.Get(ctx, &agName, `SELECT name FROM users WHERE id = ?`, agentID); err != nil {
+	// Nobody else moves a stacked pull request, so a passing fault gets a few more tries.
+	if n, err := gitActionFailed(ctx, q, *setup.RunnerID, repo.ID, prNumber, kind, expectedHead, targetSHA); err != nil || n >= maxStackTries {
 		return false, err
 	}
 	authorName := firstNonEmpty(strings.TrimSpace(setup.GitName), agName)
@@ -193,6 +193,34 @@ func (s *Service) queueStackAction(ctx context.Context, q *store.Q, p Project, i
 		s.wakeRunners(q, *setup.RunnerID)
 	}
 	return true, nil
+}
+
+// pullLanded follows a merged pull request over the branches that it was merged into and tells
+// whether it has come to the default branch.
+func pullLanded(ctx context.Context, q *store.Q, repoID string, prNumber int64, defaultBranch string) (bool, error) {
+	var at struct {
+		State string `db:"state"`
+		Base  string `db:"base"`
+	}
+	err := q.Get(ctx, &at, `SELECT state, COALESCE(base, '') AS base FROM git_changes WHERE repo_id = ? AND number = ?`, repoID, prNumber)
+	for range maxStackDepth + 2 {
+		if store.NotFound(err) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		if at.State != github.Merged {
+			return false, nil
+		}
+		if at.Base == defaultBranch || at.Base == "" {
+			return true, nil
+		}
+		branch := at.Base
+		err = q.Get(ctx, &at, `SELECT state, COALESCE(base, '') AS base FROM git_changes
+			WHERE repo_id = ? AND branch = ? AND number > 0 AND NOT fork ORDER BY number DESC LIMIT 1`, repoID, branch)
+	}
+	return false, nil
 }
 
 // handleStackTransitions updates stacked pull requests when the lower PR moves,
@@ -252,6 +280,11 @@ func (s *Service) handleStackTransitions(ctx context.Context, v *gitVisit) error
 			case github.Merged:
 				if defaultHead == "" || r.AgentID == "" {
 					return nil
+				}
+				// A person can merge the lower one into the branch below it. Its commits are in the
+				// default branch only when that one is merged too.
+				if landed, err := pullLanded(ctx, q, v.repo.ID, r.BasePRNumber, v.repo.branch()); err != nil || !landed {
+					return err
 				}
 				_, err = s.queueStackAction(ctx, q, p, is, v.repo, r.PRNumber, r.Branch, "retarget", v.repo.branch(), r.HeadSHA, defaultHead, r.BaseHeadSHA, r.AgentID, true)
 				return err

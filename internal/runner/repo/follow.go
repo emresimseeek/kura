@@ -108,9 +108,18 @@ func (m *Manager) FollowMerge(ctx context.Context, req FollowRequest) (FollowRes
 	}
 
 	mergeArgs := []string{"merge-tree", "--write-tree", "--name-only", "-z"}
+	// The old base counts only when the branch holds it. With a newer one, the merge would take
+	// the commits that the branch lacks for commits that it reverts.
 	if isHexOID(req.OldBaseSHA) {
 		if _, ok, bErr := m.revParseCommit(ctx, repoPath, req.OldBaseSHA); bErr == nil && ok {
-			mergeArgs = append(mergeArgs, "--merge-base="+req.OldBaseSHA)
+			held, aErr := m.isAncestor(ctx, repoPath, req.OldBaseSHA, remoteOID)
+			if aErr != nil {
+				unlock()
+				return res, aErr
+			}
+			if held {
+				mergeArgs = append(mergeArgs, "--merge-base="+req.OldBaseSHA)
+			}
 		}
 	}
 	raw, errStr, code, err := m.gitRunBytes(ctx, gitOpts{

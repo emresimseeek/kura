@@ -160,6 +160,68 @@ func (s *Service) checkPullBehind(ctx context.Context, client *github.Client, re
 	return false, true, nil
 }
 
+// lacksRunnerWork tells whether a runner is a released version before 2.2. It leaves out what it
+// does not know: git actions, the list of hosts for builds and the branch that a job is stacked on.
+// Builds without a plain version, such as dev, count as new.
+func lacksRunnerWork(name string) bool {
+	v, ok := parseVersion(name)
+	return ok && len(v.pre) == 0 && slices.Compare(v.numbers, []int64{2, 2}) < 0
+}
+
+// oldRunnerWait says why a job cannot run on a runner before 2.2, or nothing when it can.
+func oldRunnerWait(ctx context.Context, q *store.Q, p Project, j AgentJob) (string, error) {
+	readOnly, err := jobIsReadOnly(ctx, q, j)
+	if err != nil || readOnly {
+		return "", err
+	}
+	if p.AgentsBuild && p.BuildNetList {
+		return waitOldRunner, nil
+	}
+	if j.IssueID == nil {
+		return "", nil
+	}
+	if j.BaseBranch != "" {
+		return waitOldRunner, nil
+	}
+	if base, _, _, err := stackBlockerFor(ctx, q, *j.IssueID); err != nil || base == nil {
+		return "", err
+	}
+	return waitOldRunner, nil
+}
+
+// gitActionAgent returns the setup and name of an agent whose runner may change its pull
+// requests right now: the rules of a job hold, although no job runs.
+func gitActionAgent(ctx context.Context, q *store.Q, projectID, agentID string) (setup AgentSetup, name string, ok bool, err error) {
+	setup, err = loadSetup(ctx, q, agentID)
+	if store.NotFound(err) || (err == nil && (!setup.Enabled || setup.RunnerID == nil)) {
+		return setup, "", false, nil
+	}
+	if err != nil {
+		return setup, "", false, err
+	}
+	var row struct {
+		Name    string `db:"name"`
+		Version string `db:"version"`
+	}
+	err = q.Get(ctx, &row, `SELECT ag.name, r.version FROM runners r JOIN users u ON u.id = r.user_id JOIN users ag ON ag.id = ? AND ag.owner_id = r.user_id
+		WHERE r.id = ? AND u.disabled_at IS NULL AND ag.disabled_at IS NULL AND ag.agent_paused_at IS NULL`, agentID, *setup.RunnerID)
+	if store.NotFound(err) {
+		return setup, "", false, nil
+	}
+	if err != nil || lacksRunnerWork(row.Version) {
+		return setup, "", false, err
+	}
+	lvl, err := agentProjectLevel(ctx, q, agentID, projectID)
+	return setup, row.Name, err == nil && lvl >= canWrite, err
+}
+
+// gitActionFailed counts how often the runner failed at the same action for the same commits.
+func gitActionFailed(ctx context.Context, q *store.Q, runnerID, repoID string, prNumber int64, kind, expectedHead, targetSHA string) (n int, err error) {
+	err = q.Get(ctx, &n, `SELECT COUNT(*) FROM runner_git_actions WHERE repo_id = ? AND pr_number = ? AND kind = ?
+		AND expected_head = ? AND target_sha = ? AND runner_id = ? AND state = 'failed'`, repoID, prNumber, kind, expectedHead, targetSHA, runnerID)
+	return n, err
+}
+
 // queueFollowAction queues or coalesces a program-free follow merge on the agent's runner.
 // Rapid moves of targetSHA coalesce into one queued row using the service clock.
 func (s *Service) queueFollowAction(ctx context.Context, q *store.Q, p Project, is Issue, repo gitRepo, prNumber int64, branch, targetBranch, expectedHead, targetSHA, agentID, reason string, immediate bool) (bool, error) {
@@ -179,25 +241,12 @@ func (s *Service) queueFollowAction(ctx context.Context, q *store.Q, p Project, 
 		repo.ID, prNumber, expectedHead, is.ID, agentID); err != nil || !pushed {
 		return false, err
 	}
-	setup, err := loadSetup(ctx, q, agentID)
-	if store.NotFound(err) || (err == nil && (!setup.Enabled || setup.RunnerID == nil)) {
-		return false, nil
-	}
-	if err != nil {
+	setup, agName, ok, err := gitActionAgent(ctx, q, p.ID, agentID)
+	if err != nil || !ok {
 		return false, err
 	}
-	owner, err := agentOwner(ctx, q, agentID)
-	if err != nil || owner == "" {
-		return false, err
-	}
-	var runnerOK bool
-	if err := q.Get(ctx, &runnerOK, `SELECT EXISTS (SELECT 1 FROM runners r JOIN users u ON u.id = r.user_id JOIN users ag ON ag.id = ?
-		WHERE r.id = ? AND r.user_id = ? AND u.disabled_at IS NULL AND ag.disabled_at IS NULL AND ag.agent_paused_at IS NULL)`,
-		agentID, *setup.RunnerID, owner); err != nil || !runnerOK {
-		return false, err
-	}
-	var agName string
-	if err := q.Get(ctx, &agName, `SELECT name FROM users WHERE id = ?`, agentID); err != nil {
+	// What failed for these commits fails again: the agent hears of its red checks instead.
+	if n, err := gitActionFailed(ctx, q, *setup.RunnerID, repo.ID, prNumber, "follow", expectedHead, targetSHA); err != nil || n > 0 {
 		return false, err
 	}
 	authorName := firstNonEmpty(strings.TrimSpace(setup.GitName), agName)
@@ -408,6 +457,11 @@ func (s *Service) RunnerGitActionToken(ctx context.Context, ra RunnerActor, acti
 		}
 		if !p.AgentsRun || p.ArchivedAt != nil || p.AgentsRights == rightsLocal {
 			return fail(http.StatusForbidden, "forbidden", "Automated git writes are disabled for this project")
+		}
+		if setup, _, ok, err := gitActionAgent(ctx, q, p.ID, deref(act.AgentID)); err != nil {
+			return err
+		} else if !ok || deref(setup.RunnerID) != ra.RunnerID {
+			return fail(http.StatusForbidden, "forbidden", "The agent may not change this pull request now")
 		}
 		is, err := loadIssue(ctx, q, act.IssueID)
 		if err != nil {
