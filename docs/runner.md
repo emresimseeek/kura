@@ -97,6 +97,17 @@ docker compose exec runner-alice kura runner status
 docker compose restart runner-alice
 ```
 
+A runner on the same server as Kura may be refused by a CDN in front of it; `kura runner pair` then says that something in front of Kura answered.
+Let it reach Kura inside the server instead: map the host name of `<server-url>` to the server in the runner service, and let the host firewall pass traffic from the runner's network to the HTTPS port.
+The reverse proxy on the server must answer there with a certificate that the runner trusts.
+
+```yaml
+services:
+  runner-alice:
+    extra_hosts:
+      - "kura.example.com:host-gateway"
+```
+
 All runner state, clones, installed agent binaries, and sign-in files live inside the single volume mounted at `/data`.
 `builder-alice` holds only build copies and toolchain caches in `/work` and connects to `runner-alice` over a shared socket volume at `/run/kura-build`.
 No ports are published and no container engine socket is mounted.
