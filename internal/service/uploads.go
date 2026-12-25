@@ -321,6 +321,7 @@ func (s *Service) DownloadFile(ctx context.Context, token, ip string, consume bo
 	if consume {
 		s.downloads.finish(hash)
 	}
+	noteActor(ctx, actor)
 	return f, content, nil
 }
 
@@ -372,6 +373,7 @@ func (s *Service) UploadFile(ctx context.Context, token, ip string, contentLengt
 		return File{}, err
 	}
 	s.uploads.finish(hash)
+	noteActor(ctx, actor)
 	return f, nil
 }
 
