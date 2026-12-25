@@ -23,6 +23,7 @@ import {
   cachedIssue,
   compareRank,
   type DetailPart,
+  forgetBeforeWrite,
   inverse,
   listedIssue,
   type Patch,
@@ -31,6 +32,8 @@ import {
   patchList,
   pending,
   placeIssue,
+  rememberBeforeWrite,
+  settleBeforeWrite,
 } from "./issue-cache";
 import { keys } from "./keys";
 import {
@@ -220,6 +223,7 @@ function useIssueWrite<Input extends object, Answer>(options: {
         cachedIssue(queryClient, id)?.resolved_at === null ? [id] : [],
       );
       for (const patch of patches) {
+        if (isLive()) rememberBeforeWrite(patch.id, cachedIssue(queryClient, patch.id));
         pending.add(patch);
         applyPatch(queryClient, patch);
       }
@@ -229,7 +233,12 @@ function useIssueWrite<Input extends object, Answer>(options: {
       if (written && options.onBeforeRollback) {
         for (const { id } of written.undo) options.onBeforeRollback(id);
       }
-      if (written) settle(written, written.undo);
+      if (written) {
+        settle(written, written.undo);
+        for (const { id } of written.patches) {
+          if (![...pending].some((patch) => patch.id === id)) forgetBeforeWrite(id);
+        }
+      }
       if (options.refused) askToComplete(error, options.refused(input));
       void queryClient.invalidateQueries({ queryKey: ["issues"] });
       void queryClient.invalidateQueries({ queryKey: ["issue"] });
@@ -242,6 +251,13 @@ function useIssueWrite<Input extends object, Answer>(options: {
       }
       const known = options.answer?.(answer);
       settle(written, known ?? []);
+      if (known && isLive()) {
+        for (const result of known) {
+          if (typeof result.issue.updated_at === "number") {
+            settleBeforeWrite(result.id, result.issue.updated_at);
+          }
+        }
+      }
       const unchanged = options.unchanged?.(answer) ?? [];
       for (const { id, issue } of written.undo) {
         if (!issue.status_id || unchanged.includes(id)) continue;

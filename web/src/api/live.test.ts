@@ -170,6 +170,35 @@ describe("connectLive", () => {
     disconnect();
   });
 
+  it("does not refresh project, sprint, or release counts on comments or title edits", async () => {
+    const issue = makeDetail({
+      ...makeIssue({ id: "i", updated_at: 100, sprint_id: "s1" }),
+      release_ids: ["r1"],
+    });
+    mockApi({ "GET /issues/i": { ...issue, comment_count: issue.comment_count + 1 } });
+    const client = new QueryClient();
+    client.setQueryData(keys.issue(issue.id), issue);
+    client.setQueryData(keys.projects("w"), []);
+    client.setQueryData(keys.project(issue.project_id), {});
+    client.setQueryData(keys.sprints(issue.project_id), []);
+    client.setQueryData(keys.releases(issue.project_id), []);
+    const disconnect = connectLive(client);
+    sockets[0]?.onopen?.();
+    const data = JSON.stringify({
+      kind: "comment.created",
+      workspace_id: "w",
+      project_id: issue.project_id,
+      issue_id: issue.id,
+    });
+    sockets[0]?.onmessage?.({ data });
+    await vi.advanceTimersByTimeAsync(200);
+    expect(client.getQueryState(keys.projects("w"))?.isInvalidated).toBe(false);
+    expect(client.getQueryState(keys.project(issue.project_id))?.isInvalidated).toBe(false);
+    expect(client.getQueryState(keys.sprints(issue.project_id))?.isInvalidated).toBe(false);
+    expect(client.getQueryState(keys.releases(issue.project_id))?.isInvalidated).toBe(false);
+    disconnect();
+  });
+
   it("waits long after having too many connections, though each one opens", () => {
     const disconnect = connectLive(new QueryClient());
     for (const tries of [1, 2]) {

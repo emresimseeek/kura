@@ -7,7 +7,15 @@ import {
   makeProjectDetail,
 } from "@/test/fixtures";
 import orderFixture from "../../../internal/service/testdata/issue-order.json";
-import { belongs, placeInList, placeIssue } from "./issue-cache";
+import {
+  belongs,
+  forgetBeforeWrite,
+  placeInList,
+  placeIssue,
+  rememberBeforeWrite,
+  settleBeforeWrite,
+  takeBeforeWrite,
+} from "./issue-cache";
 import { keys } from "./keys";
 import type { Issue, IssueList, IssueQuery, IssueSort, Priority, SortOrder } from "./types";
 
@@ -161,6 +169,95 @@ describe("placeIssue", () => {
     expect(unsure).toEqual([]);
     expect(client.getQueryData<IssueList>(todo)?.items).toEqual([]);
     expect(client.getQueryData<IssueList>(done)?.items.map((item) => item.id)).toEqual(["1"]);
+  });
+
+  it("refreshes project, sprint, and release counts only for fields they depend on", () => {
+    const client = clientWithProject();
+    const base = makeDetail({
+      ...issueIn("todo", { id: "i1", sprint_id: "s1", estimate: 3, updated_at: 100 }),
+      release_ids: ["r1"],
+    });
+    const listKey = keys.issueList("w", { project_id: project.id });
+    client.setQueryData(listKey, { items: [base], total: 1 });
+    client.setQueryData(keys.issue(base.id), base);
+
+    // Comment/time/doing (same updated_at), title, priority, and non-resolving status change no counts.
+    for (const next of [
+      base,
+      { ...base, title: "Renamed", updated_at: 101 },
+      { ...base, priority: "urgent" as const, updated_at: 102 },
+      { ...base, status_id: status("in_progress"), updated_at: 103 },
+    ]) {
+      client.setQueryData(keys.issue(base.id), next);
+      const placed = placeIssue(client, "w", next, () => true, base);
+      expect(placed.projects).toEqual([]);
+      expect(placed.sprints).toEqual([]);
+      expect(placed.releases).toEqual([]);
+    }
+
+    // Estimate affects sprint counts only; due date affects project counts only; release_ids affects releases only.
+    expect(
+      placeIssue(client, "w", { ...base, estimate: 5, updated_at: 110 }, () => true, base),
+    ).toMatchObject({
+      projects: [],
+      sprints: [project.id],
+      releases: [],
+    });
+    expect(
+      placeIssue(
+        client,
+        "w",
+        { ...base, due_date: "2026-12-30", updated_at: 111 },
+        () => true,
+        base,
+      ),
+    ).toMatchObject({
+      projects: [project.id],
+      sprints: [],
+      releases: [],
+    });
+    expect(
+      placeIssue(
+        client,
+        "w",
+        { ...base, release_ids: ["r1", "r2"], updated_at: 112 },
+        () => true,
+        base,
+      ),
+    ).toMatchObject({
+      projects: [],
+      sprints: [],
+      releases: [project.id],
+    });
+    expect(
+      placeIssue(client, "w", { ...base, archived_at: 500, updated_at: 113 }, () => true, base),
+    ).toMatchObject({
+      projects: [project.id],
+      sprints: [],
+      releases: [],
+    });
+    expect(
+      placeIssue(client, "w", { ...base, resolved_at: 500, updated_at: 114 }, () => true, base),
+    ).toMatchObject({
+      projects: [project.id],
+      sprints: [project.id],
+      releases: [project.id],
+    });
+  });
+
+  it("keeps the pre-write snapshot across local edits until the live message catches up", () => {
+    forgetBeforeWrite();
+    const before = makeDetail({ ...issueIn("todo", { id: "w1", due_date: null, updated_at: 10 }) });
+    rememberBeforeWrite("w1", before);
+    settleBeforeWrite("w1", 20);
+    // A second edit before the live message must not overwrite the earliest snapshot.
+    rememberBeforeWrite("w1", { ...before, due_date: "2026-12-20", updated_at: 20 });
+    settleBeforeWrite("w1", 25);
+
+    const after = { ...before, due_date: "2026-12-20", title: "Edited", updated_at: 25 };
+    const taken = takeBeforeWrite("w1", after);
+    expect(taken?.due_date).toBeNull();
+    expect(takeBeforeWrite("w1", after)).toBeUndefined();
   });
 
   it("leaves alone what changed around an issue since the answer was asked for", () => {

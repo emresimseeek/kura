@@ -3,7 +3,13 @@ import { retryParts } from "@/lib/lazy-part";
 import { heardBuild } from "./app-build";
 import { api, apiUrl, isApiError } from "./client";
 import { setLive } from "./freshness";
-import { dropIssue, placeIssue } from "./issue-cache";
+import {
+  dropIssue,
+  forgetBeforeWrite,
+  type Placed,
+  placeIssue,
+  takeBeforeWrite,
+} from "./issue-cache";
 import { keys } from "./keys";
 import type { Account, IssueDetail, LiveMessage } from "./types";
 
@@ -141,8 +147,9 @@ const countedKinds = ["issue.created", "issue.resolved", "issue.reopened"];
 function refreshAround(
   refresh: Refresh,
   message: LiveMessage,
-  counted: Set<string>,
-  releases: boolean,
+  projects: Set<string>,
+  sprints: Set<string>,
+  releases: Set<string>,
 ) {
   const { workspace_id: workspace = "", project_id: project } = message;
   refresh([...keys.workspace(workspace), "activity"]);
@@ -154,12 +161,16 @@ function refreshAround(
   refresh(["page"]);
   // A new link says only that its issues have changed.
   if (project) refresh(keys.issueLinks(workspace, project));
-  if (counted.size > 0) {
+  if (projects.size > 0) {
     refresh(keys.projects(workspace));
+    for (const id of projects) refresh(keys.project(id), true);
+  }
+  if (sprints.size > 0) {
     refresh(["sprint"]);
-    for (const id of counted) refresh(keys.project(id));
-  } else if (releases && project) {
-    refresh(keys.releases(project));
+    for (const id of sprints) refresh(keys.sprints(id));
+  }
+  if (releases.size > 0) {
+    for (const id of releases) refresh(keys.releases(id));
   }
 }
 
@@ -170,7 +181,7 @@ async function updateIssue(
   workspace: string,
   id: string,
   isLatest: (id: string) => boolean,
-): Promise<{ counts: string[]; releases: boolean }> {
+): Promise<{ placed: Placed; after: IssueDetail }> {
   // Its comments, history, addresses and time. The issue itself is replaced by the answer.
   for (const { queryKey } of queryClient.getQueryCache().findAll({ queryKey: keys.issue(id) })) {
     if (queryKey.length > 2) refresh(queryKey, true);
@@ -181,14 +192,11 @@ async function updateIssue(
       if (query.state.fetchStatus !== "idle") refresh(query.queryKey, true);
     }
   }
-  const { unsure, others, ...changed } = placeIssue(
-    queryClient,
-    workspace,
-    await api.get<IssueDetail>(`/issues/${id}`),
-    isLatest,
-  );
-  for (const key of unsure) refresh(key, true);
-  for (const other of others) {
+  const after = await api.get<IssueDetail>(`/issues/${id}`);
+  const before = takeBeforeWrite(id, after);
+  const placed = placeIssue(queryClient, workspace, after, isLatest, before);
+  for (const key of placed.unsure) refresh(key, true);
+  for (const other of placed.others) {
     try {
       const parent = await api.get<IssueDetail>(`/issues/${other}`);
       const { unsure } = placeIssue(queryClient, workspace, parent, isLatest);
@@ -198,7 +206,7 @@ async function updateIssue(
       refresh(["issue"]);
     }
   }
-  return changed;
+  return { placed, after };
 }
 
 /** Applies messages to the cache, with as little loading as possible. */
@@ -216,6 +224,7 @@ function createUpdater(queryClient: QueryClient) {
     const own = queryClient.getQueryData<Account>(keys.account)?.id === actor;
     if (own || gone) refresh(keys.timer);
     if (gone || kinds.has("issue.restored")) {
+      forgetBeforeWrite(id);
       if (gone) dropIssue(queryClient, id);
       // What it blocked and the parent it had show it too.
       for (const key of staleKeys(message)) refresh(key);
@@ -224,14 +233,25 @@ function createUpdater(queryClient: QueryClient) {
     try {
       // Its answer also shows the issues around it, which may have changed since.
       const isLatest = (other: string) => (lastChange.get(other) ?? 0) <= asked;
-      const { counts, releases } = await updateIssue(queryClient, refresh, workspace, id, isLatest);
-      const counted = new Set(counts);
+      const { placed, after } = await updateIssue(queryClient, refresh, workspace, id, isLatest);
+      const projects = new Set(placed.projects);
+      const sprints = new Set(placed.sprints);
+      const releases = new Set(placed.releases);
       if (message.project_id && countedKinds.some((kind) => kinds.has(kind))) {
-        counted.add(message.project_id);
+        projects.add(message.project_id);
+        if (after.sprint_id !== null || placed.before?.sprint_id != null) {
+          sprints.add(message.project_id);
+        }
+        const hadRelease =
+          placed.before && "release_ids" in placed.before && placed.before.release_ids.length > 0;
+        if (after.release_ids.length > 0 || hadRelease) {
+          releases.add(message.project_id);
+        }
       }
-      refreshAround(refresh, message, counted, releases);
+      refreshAround(refresh, message, projects, sprints, releases);
     } catch (error) {
       // It is gone, or closed to this person.
+      forgetBeforeWrite(id);
       if (isApiError(error) && (error.status === 403 || error.status === 404)) {
         dropIssue(queryClient, id);
       }
@@ -346,6 +366,7 @@ export function connectLive(queryClient: QueryClient): () => void {
 
   const lost = () => {
     setLive(false);
+    forgetBeforeWrite();
     // The server also closes the connection when the session ends. Loading the account finds out.
     if (!missedMessages) {
       void queryClient.invalidateQueries({ queryKey: keys.account, exact: true });
@@ -379,6 +400,7 @@ export function connectLive(queryClient: QueryClient): () => void {
     closed = true;
     if (connected) toldUntil = performance.now();
     setLive(false);
+    forgetBeforeWrite();
     updater.stop();
     clearTimeout(reconnectTimer);
     clearTimeout(batchTimer);
