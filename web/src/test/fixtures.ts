@@ -99,6 +99,7 @@ export function makeProject(values: Partial<Project> = {}): Project {
     agents_build: false,
     agents_internet: "read",
     agents_found: "backlog",
+    agents_merge: "person",
     agents_month_tokens: 100_000_000,
     agents_reviewer_id: null,
     agents_review_rounds: 3,

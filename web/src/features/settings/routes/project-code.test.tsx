@@ -37,6 +37,7 @@ const repo: ProjectRepo = {
   state: "ok",
   account_state: "ok",
   account_kind: "app",
+  missing_events: [],
   messages: true,
   last_message_at: 1,
   read_at: 1,
