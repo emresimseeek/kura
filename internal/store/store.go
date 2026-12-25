@@ -39,6 +39,22 @@ type DB struct {
 	Path string
 }
 
+const (
+	pgMaxOpenConns           = 10
+	pgMaxIdleConns           = 3
+	pgConnMaxIdleTime        = 15 * time.Minute
+	pgStatementCacheCapacity = 64
+)
+
+func postgresConfig(databaseURL string) (*pgx.ConnConfig, error) {
+	c, err := pgx.ParseConfig(databaseURL)
+	if err != nil {
+		return nil, fmt.Errorf("open postgres: %w", err)
+	}
+	c.StatementCacheCapacity = pgStatementCacheCapacity
+	return c, nil
+}
+
 // Open connects to PostgreSQL when databaseURL is set, otherwise to a SQLite
 // file in dataDir.
 func Open(ctx context.Context, databaseURL, dataDir string) (*DB, error) {
@@ -48,9 +64,9 @@ func Open(ctx context.Context, databaseURL, dataDir string) (*DB, error) {
 	if !strings.HasPrefix(databaseURL, "postgres://") && !strings.HasPrefix(databaseURL, "postgresql://") {
 		return nil, errors.New("KURA_DATABASE_URL must start with postgres://")
 	}
-	c, err := pgx.ParseConfig(databaseURL)
+	c, err := postgresConfig(databaseURL)
 	if err != nil {
-		return nil, fmt.Errorf("open postgres: %w", err)
+		return nil, err
 	}
 	// Compiling the query for a long list takes longer than running it. This is
 	// not a startup parameter, because connection poolers refuse those.
@@ -58,9 +74,9 @@ func Open(ctx context.Context, databaseURL, dataDir string) (*DB, error) {
 		_, err := conn.Exec(ctx, "SET jit = off")
 		return err
 	}), stdlib.OptionShouldPing(maybeClosed))}), "pgx")
-	x.SetMaxOpenConns(10)
-	x.SetMaxIdleConns(10) // Those not needed any more close after a while.
-	x.SetConnMaxIdleTime(5 * time.Minute)
+	x.SetMaxOpenConns(pgMaxOpenConns)
+	x.SetMaxIdleConns(pgMaxIdleConns) // Keeps bursts warm while limiting idle memory.
+	x.SetConnMaxIdleTime(pgConnMaxIdleTime)
 	if err := x.PingContext(ctx); err != nil {
 		x.Close()
 		return nil, fmt.Errorf("connect to postgres: %w", err)

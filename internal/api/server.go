@@ -14,6 +14,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/danielgtaylor/huma/v2/adapters/humago"
 	"github.com/klauspost/compress/gzhttp"
+	"github.com/klauspost/compress/gzip"
 
 	"github.com/emresimseeek/kura/internal/service"
 )
@@ -122,8 +123,14 @@ func (srv *Server) openAPI() http.HandlerFunc {
 	}
 }
 
+const jsonGzipLevel = gzip.BestSpeed
+
 func compressed(next http.Handler) http.Handler {
-	zipped := gzhttp.GzipHandler(next)
+	wrap, err := gzhttp.NewWrapper(gzhttp.CompressionLevel(jsonGzipLevel))
+	if err != nil {
+		panic(err)
+	}
+	zipped := wrap(next)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Messages are answered before their work is done, and compressing holds an answer back.
 		if r.URL.Path == prefix+"/live" || isGitMessage(r.URL.Path) {
