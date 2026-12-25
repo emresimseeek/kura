@@ -526,6 +526,7 @@ func TestRunnerDeletionsAccessAndMerge(t *testing.T) {
 		must(e.UpdateProject(ctx, e.owner, other.ID, ProjectInput{AgentsRun: ptr(true), Visibility: ptr("private")}))(t)
 		must(e.SetProjectMember(ctx, e.owner, other.ID, mia.UserID, "member"))(t)
 		miaBot := e.agent(mia, "MiaBot")
+		must(e.SetProjectMember(ctx, e.owner, other.ID, miaBot.UserID, "member"))(t)
 		cM := must(e.CreateRunnerCode(ctx, mia))(t)
 		rM := must(e.PairRunner(ctx, PairRunnerInput{Code: cM.Code, Name: "MiaBox"}, "192.0.2.2"))(t)
 		raM := must(e.RunnerActor(ctx, rM.Token, ""))(t)
