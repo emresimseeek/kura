@@ -241,7 +241,7 @@ func reviewRoundsSince(ctx context.Context, q *store.Q, issueID string) (int64, 
 		return 0, err
 	}
 	var count int64
-	return count, q.Get(ctx, &count, `SELECT COUNT(*) FROM issue_reviews WHERE issue_id = ? AND created_at > ?`, issueID, since)
+	return count, q.Get(ctx, &count, `SELECT COUNT(*) FROM issue_reviews WHERE issue_id = ? AND created_at >= ?`, issueID, since)
 }
 
 func projectManagers(ctx context.Context, q *store.Q, workspaceID, projectID string) ([]string, error) {
