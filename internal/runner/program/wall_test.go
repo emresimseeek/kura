@@ -510,6 +510,29 @@ if [ -f "$1/.cache/x" ]; then cat "$1/.cache/x"; else echo missing; fi
 	checkCache("proj-a", "cache-a")
 	checkCache("proj-b", "missing")
 
+	// A binary stored inside the program's own writable folder must stay read-only.
+	ownBinDir := filepath.Join(home, ".claude", "custom-bin")
+	if err := os.MkdirAll(ownBinDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ownBin := filepath.Join(ownBinDir, "self.sh")
+	ownBody := `#!/bin/sh
+if (echo pwn > "$1") 2>/dev/null; then echo writable; else echo readonly; fi
+`
+	mustWrite(ownBin, ownBody, 0o700)
+	out, stderr, code, err := runWallCommand(context.Background(), WallSpec{
+		Program:   ClaudeCode,
+		RunnerDir: runnerDir,
+		ProjectID: "proj-a",
+		WorkDir:   workDir,
+		JobDir:    jobDir,
+		Binary:    ownBin,
+	}, ownBin, []string{ownBin}, env, 4<<10)
+	if err != nil || code != 0 || strings.TrimSpace(out) != "readonly" {
+		t.Fatalf("own-dir binary check: out=%q stderr=%q code=%d err=%v", out, stderr, code, err)
+	}
+	checkFile(ownBin, strings.TrimSpace(ownBody))
+
 	// Verify no sleep 127 child survived inside the torn-down PID namespace.
 	entries, _ := os.ReadDir("/proc")
 	for _, e := range entries {
@@ -573,5 +596,381 @@ func TestDarwinStopKillsSetsidChildInTree(t *testing.T) {
 	case <-childExited:
 	case <-t.Context().Done():
 		t.Fatalf("expected setsid child %d to exit on Stop", child)
+	}
+}
+
+func TestPrepareWallSymlinkAttacks(t *testing.T) {
+	t.Run("private home claude.json.tmp symlink is ignored", func(t *testing.T) {
+		base := t.TempDir()
+		home := filepath.Join(base, "home")
+		runnerDir := filepath.Join(base, "runner")
+		workDir := filepath.Join(runnerDir, "work", "APP-1")
+		jobDir := filepath.Join(runnerDir, "jobs", "j1")
+		privHome := filepath.Join(runnerDir, "state", "sessions", "proj-a", "home")
+		for _, d := range []string{home, filepath.Join(home, ".claude"), workDir, jobDir, privHome} {
+			if err := os.MkdirAll(d, 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		victim := filepath.Join(base, "victim.txt")
+		if err := os.WriteFile(victim, []byte("untouched"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(home, ".claude.json"), []byte(`{"seeded":true}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(victim, filepath.Join(privHome, ".claude.json.tmp")); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := PrepareWall(WallSpec{
+			Program:   ClaudeCode,
+			RunnerDir: runnerDir,
+			ProjectID: "proj-a",
+			WorkDir:   workDir,
+			JobDir:    jobDir,
+			Env:       []string{"HOME=" + home},
+		}, "/bin/true", nil); err != nil {
+			t.Fatalf("PrepareWall: %v", err)
+		}
+		gotVictim, err := os.ReadFile(victim)
+		if err != nil || string(gotVictim) != "untouched" {
+			t.Fatalf("victim modified: %q err=%v", string(gotVictim), err)
+		}
+		gotSeeded, err := os.ReadFile(filepath.Join(privHome, ".claude.json"))
+		if err != nil || string(gotSeeded) != `{"seeded":true}` {
+			t.Fatalf("seeded .claude.json = %q err=%v", string(gotSeeded), err)
+		}
+	})
+
+	t.Run("CLAUDE_CONFIG_DIR .claude.json symlink refused", func(t *testing.T) {
+		base := t.TempDir()
+		home := filepath.Join(base, "home")
+		cfgDir := filepath.Join(base, "ext-claude")
+		runnerDir := filepath.Join(base, "runner")
+		workDir := filepath.Join(runnerDir, "work", "APP-1")
+		jobDir := filepath.Join(runnerDir, "jobs", "j1")
+		for _, d := range []string{home, cfgDir, workDir, jobDir} {
+			if err := os.MkdirAll(d, 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		victim := filepath.Join(base, "secret.json")
+		if err := os.WriteFile(victim, []byte(`{"secret":1}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(victim, filepath.Join(cfgDir, ".claude.json")); err != nil {
+			t.Fatal(err)
+		}
+		_, _, err := PrepareWall(WallSpec{
+			Program:   ClaudeCode,
+			RunnerDir: runnerDir,
+			ProjectID: "proj-a",
+			WorkDir:   workDir,
+			JobDir:    jobDir,
+			Env:       []string{"HOME=" + home, "CLAUDE_CONFIG_DIR=" + cfgDir},
+		}, "/bin/true", nil)
+		if err == nil || !strings.Contains(err.Error(), "symlink") {
+			t.Fatalf("expected symlink refusal for CLAUDE_CONFIG_DIR/.claude.json, got %v", err)
+		}
+	})
+
+	t.Run("real home .claude.json symlink refused", func(t *testing.T) {
+		base := t.TempDir()
+		home := filepath.Join(base, "home")
+		runnerDir := filepath.Join(base, "runner")
+		workDir := filepath.Join(runnerDir, "work", "APP-1")
+		jobDir := filepath.Join(runnerDir, "jobs", "j1")
+		for _, d := range []string{home, filepath.Join(home, ".claude"), workDir, jobDir} {
+			if err := os.MkdirAll(d, 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		victim := filepath.Join(base, "secret.json")
+		if err := os.WriteFile(victim, []byte(`{"secret":1}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(victim, filepath.Join(home, ".claude.json")); err != nil {
+			t.Fatal(err)
+		}
+		_, _, err := PrepareWall(WallSpec{
+			Program:   ClaudeCode,
+			RunnerDir: runnerDir,
+			ProjectID: "proj-a",
+			WorkDir:   workDir,
+			JobDir:    jobDir,
+			Env:       []string{"HOME=" + home},
+		}, "/bin/true", nil)
+		if err == nil || !strings.Contains(err.Error(), "symlink") {
+			t.Fatalf("expected symlink refusal for ~/.claude.json, got %v", err)
+		}
+	})
+
+	cases := []struct {
+		name     string
+		program  string
+		setupDir string
+		linkRel  string
+		isDir    bool
+	}{
+		{name: "claude settings.json", program: ClaudeCode, setupDir: ".claude", linkRel: ".claude/settings.json"},
+		{name: "claude skills dir", program: ClaudeCode, setupDir: ".claude", linkRel: ".claude/skills", isDir: true},
+		{name: "claude session projects dir", program: ClaudeCode, setupDir: ".claude", linkRel: ".claude/projects", isDir: true},
+		{name: "codex profile config.toml", program: Codex, setupDir: ".codex", linkRel: ".codex/work.config.toml"},
+		{name: "codex .env", program: Codex, setupDir: ".codex", linkRel: ".codex/.env"},
+		{name: "gemini antigravity-cli subroot", program: Antigravity, setupDir: ".gemini", linkRel: ".gemini/antigravity-cli", isDir: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			base := t.TempDir()
+			home := filepath.Join(base, "home")
+			runnerDir := filepath.Join(base, "runner")
+			workDir := filepath.Join(runnerDir, "work", "APP-1")
+			jobDir := filepath.Join(runnerDir, "jobs", "j1")
+			for _, d := range []string{filepath.Join(home, tc.setupDir), workDir, jobDir} {
+				if err := os.MkdirAll(d, 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			victim := filepath.Join(base, "victim")
+			if tc.isDir {
+				if err := os.MkdirAll(victim, 0o700); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				if err := os.WriteFile(victim, []byte("orig"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			linkPath := filepath.Join(home, tc.linkRel)
+			if err := os.Symlink(victim, linkPath); err != nil {
+				t.Fatal(err)
+			}
+			_, _, err := PrepareWall(WallSpec{
+				Program:   tc.program,
+				RunnerDir: runnerDir,
+				ProjectID: "proj-a",
+				WorkDir:   workDir,
+				JobDir:    jobDir,
+				Env:       []string{"HOME=" + home},
+			}, "/bin/true", nil)
+			if err == nil || !strings.Contains(err.Error(), "symlink") || !strings.Contains(err.Error(), filepath.Base(tc.linkRel)) {
+				t.Fatalf("expected symlink refusal naming %s, got %v", filepath.Base(tc.linkRel), err)
+			}
+			if tc.isDir {
+				entries, rerr := os.ReadDir(victim)
+				if rerr != nil || len(entries) != 0 {
+					t.Fatalf("victim dir must stay empty: entries=%v err=%v", entries, rerr)
+				}
+			} else {
+				got, rerr := os.ReadFile(victim)
+				if rerr != nil || string(got) != "orig" {
+					t.Fatalf("victim file must stay untouched: %q err=%v", string(got), rerr)
+				}
+			}
+		})
+	}
+}
+
+func TestPrepareWallSubrootsAndLockedNames(t *testing.T) {
+	t.Run("antigravity creates all subroots", func(t *testing.T) {
+		base := t.TempDir()
+		home := filepath.Join(base, "home")
+		runnerDir := filepath.Join(base, "runner")
+		workDir := filepath.Join(runnerDir, "work", "APP-1")
+		jobDir := filepath.Join(runnerDir, "jobs", "j1")
+		for _, d := range []string{filepath.Join(home, ".gemini"), workDir, jobDir} {
+			if err := os.MkdirAll(d, 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		cfg, _, err := PrepareWall(WallSpec{
+			Program:   Antigravity,
+			RunnerDir: runnerDir,
+			ProjectID: "proj-a",
+			WorkDir:   workDir,
+			JobDir:    jobDir,
+			Env:       []string{"HOME=" + home},
+		}, "/bin/true", nil)
+		if err != nil {
+			t.Fatalf("PrepareWall: %v", err)
+		}
+		realGemini := evalSymlinksOrSelf(filepath.Join(home, ".gemini"))
+		for _, sub := range []string{"antigravity-cli", "antigravity-acp", "antigravity", "antigravity-ide"} {
+			for _, f := range []string{"settings.json", "mcp_config.json", "trustedFolders.json", "GEMINI.md", "AGENTS.md", "skills", "plugins", "extensions", "policies", "hooks", "commands", "updater"} {
+				want := filepath.Join(realGemini, sub, f)
+				if !slices.ContainsFunc(cfg.OwnROMounts, func(m WallMount) bool { return m.Dst == want && m.ReadOnly }) {
+					t.Fatalf("missing ro mount %s", want)
+				}
+			}
+			for _, s := range []string{"brain", "conversations"} {
+				want := filepath.Join(realGemini, sub, s)
+				if !slices.ContainsFunc(cfg.SessionMounts, func(m WallMount) bool { return m.Dst == want && !m.ReadOnly }) {
+					t.Fatalf("missing session mount %s", want)
+				}
+			}
+		}
+	})
+
+	t.Run("codex locked names and initial session files", func(t *testing.T) {
+		base := t.TempDir()
+		home := filepath.Join(base, "home")
+		codexDir := filepath.Join(home, ".codex")
+		runnerDir := filepath.Join(base, "runner")
+		workDir := filepath.Join(runnerDir, "work", "APP-1")
+		jobDir := filepath.Join(runnerDir, "jobs", "j1")
+		for _, d := range []string{codexDir, workDir, jobDir} {
+			if err := os.MkdirAll(d, 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.WriteFile(filepath.Join(codexDir, "dev.config.toml"), []byte("model = \"x\"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cfg, _, err := PrepareWall(WallSpec{
+			Program:   Codex,
+			RunnerDir: runnerDir,
+			ProjectID: "proj-a",
+			WorkDir:   workDir,
+			JobDir:    jobDir,
+			Env:       []string{"HOME=" + home},
+		}, "/bin/true", nil)
+		if err != nil {
+			t.Fatalf("PrepareWall: %v", err)
+		}
+		realCodex := evalSymlinksOrSelf(codexDir)
+		for _, ro := range []string{".env", "agents", "hooks", "packages", "environments", "dev.config.toml"} {
+			want := filepath.Join(realCodex, ro)
+			if !slices.ContainsFunc(cfg.OwnROMounts, func(m WallMount) bool { return m.Dst == want && m.ReadOnly }) {
+				t.Fatalf("codex missing ro mount %s", want)
+			}
+		}
+		mc := filepath.Join(realCodex, "models_cache.json")
+		if !slices.ContainsFunc(cfg.SessionMounts, func(m WallMount) bool { return m.Dst == mc && !m.ReadOnly }) {
+			t.Fatalf("codex missing per-project models_cache.json mount")
+		}
+		for _, db := range codexInitialDBFiles {
+			want := filepath.Join(realCodex, db)
+			if !slices.ContainsFunc(cfg.SessionMounts, func(m WallMount) bool { return m.Dst == want && !m.ReadOnly }) {
+				t.Fatalf("codex missing initial session DB mount %s", want)
+			}
+		}
+	})
+
+	t.Run("claude locked names and ide session dir", func(t *testing.T) {
+		base := t.TempDir()
+		home := filepath.Join(base, "home")
+		claudeDir := filepath.Join(home, ".claude")
+		runnerDir := filepath.Join(base, "runner")
+		workDir := filepath.Join(runnerDir, "work", "APP-1")
+		jobDir := filepath.Join(runnerDir, "jobs", "j1")
+		for _, d := range []string{claudeDir, workDir, jobDir} {
+			if err := os.MkdirAll(d, 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		cfg, _, err := PrepareWall(WallSpec{
+			Program:   ClaudeCode,
+			RunnerDir: runnerDir,
+			ProjectID: "proj-a",
+			WorkDir:   workDir,
+			JobDir:    jobDir,
+			Env:       []string{"HOME=" + home},
+		}, "/bin/true", nil)
+		if err != nil {
+			t.Fatalf("PrepareWall: %v", err)
+		}
+		realClaude := evalSymlinksOrSelf(claudeDir)
+		for _, ro := range []string{"remote-settings.json", "policy-limits.json", "policy-limits.json.stamp.json", "local", "workflows"} {
+			want := filepath.Join(realClaude, ro)
+			if !slices.ContainsFunc(cfg.OwnROMounts, func(m WallMount) bool { return m.Dst == want && m.ReadOnly }) {
+				t.Fatalf("claude missing ro mount %s", want)
+			}
+		}
+		ide := filepath.Join(realClaude, "ide")
+		if !slices.ContainsFunc(cfg.SessionMounts, func(m WallMount) bool { return m.Dst == ide && !m.ReadOnly }) {
+			t.Fatalf("claude missing per-project ide mount")
+		}
+	})
+}
+
+func TestPrepareWallBinaryInsideOwnDir(t *testing.T) {
+	base := t.TempDir()
+	home := filepath.Join(base, "home")
+	codexDir := filepath.Join(home, ".codex")
+	pkgBinDir := filepath.Join(codexDir, "packages", "v1")
+	runnerDir := filepath.Join(base, "runner")
+	workDir := filepath.Join(runnerDir, "work", "APP-1")
+	jobDir := filepath.Join(runnerDir, "jobs", "j1")
+	for _, d := range []string{pkgBinDir, workDir, jobDir} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pkgBin := filepath.Join(pkgBinDir, "codex")
+	directBin := filepath.Join(codexDir, "codex-direct")
+	for _, b := range []string{pkgBin, directBin} {
+		if err := os.WriteFile(b, []byte("#!/bin/sh\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	cfg, _, err := PrepareWall(WallSpec{
+		Program:   Codex,
+		RunnerDir: runnerDir,
+		ProjectID: "proj-a",
+		WorkDir:   workDir,
+		JobDir:    jobDir,
+		Binary:    pkgBin,
+		Env:       []string{"HOME=" + home},
+	}, pkgBin, nil)
+	if err != nil {
+		t.Fatalf("PrepareWall pkgBin: %v", err)
+	}
+	joined := strings.Join(BuildWallArgs(cfg), " ")
+	realCodex := evalSymlinksOrSelf(codexDir)
+	realPkgDir := evalSymlinksOrSelf(pkgBinDir)
+	realPkgBin := evalSymlinksOrSelf(pkgBin)
+	ownIdx := strings.Index(joined, "--bind "+realCodex+" "+realCodex)
+	roDirIdx := strings.Index(joined, "--ro-bind "+realPkgDir+" "+realPkgDir)
+	roFileIdx := strings.Index(joined, "--ro-bind "+realPkgBin+" "+realPkgBin)
+	if ownIdx < 0 || roDirIdx <= ownIdx || roFileIdx <= roDirIdx {
+		t.Fatalf("bad mount order (own=%d roDir=%d roFile=%d):\n%s", ownIdx, roDirIdx, roFileIdx, joined)
+	}
+
+	cfgDirect, _, err := PrepareWall(WallSpec{
+		Program:   Codex,
+		RunnerDir: runnerDir,
+		ProjectID: "proj-a",
+		WorkDir:   workDir,
+		JobDir:    jobDir,
+		Binary:    directBin,
+		Env:       []string{"HOME=" + home},
+	}, directBin, nil)
+	if err != nil {
+		t.Fatalf("PrepareWall directBin: %v", err)
+	}
+	if slices.Contains(cfgDirect.BindBinRODirs, realCodex) {
+		t.Fatalf("BindBinRODirs must not lock whole codexDir %s", realCodex)
+	}
+	if !slices.Contains(cfgDirect.BindBinROFiles, evalSymlinksOrSelf(directBin)) {
+		t.Fatalf("BindBinROFiles must lock directBin: %v", cfgDirect.BindBinROFiles)
+	}
+}
+
+func TestLinuxHiddenNodeManagerHint(t *testing.T) {
+	if !wallEnabled() {
+		t.Skip("linux-only wall check")
+	}
+	home := t.TempDir()
+	nvmBin := filepath.Join(home, ".nvm", "versions", "node", "v22.0.0", "bin", "claude")
+	localBin := filepath.Join(home, ".local", "bin", "claude")
+	if got := hiddenNodeManagerHint(ClaudeCode, nvmBin, home); !strings.Contains(got, "Node version manager") || !strings.Contains(got, "kura runner install") {
+		t.Fatalf("expected nvm hint, got %q", got)
+	}
+	if got := hiddenNodeManagerHint(ClaudeCode, localBin, home); got != "" {
+		t.Fatalf("expected empty hint for .local/bin, got %q", got)
+	}
+	if got := hiddenNodeManagerHint(ClaudeCode, "/usr/local/bin/claude", home); got != "" {
+		t.Fatalf("expected empty hint for system bin, got %q", got)
 	}
 }

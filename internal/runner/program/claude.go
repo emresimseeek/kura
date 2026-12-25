@@ -164,6 +164,9 @@ func (c *ClaudeCLI) Check(ctx context.Context) (Status, error) {
 	if err != nil {
 		return Status{Detail: "claude is not installed"}, nil
 	}
+	if hint := hiddenNodeManagerHint(ClaudeCode, path, os.Getenv("HOME")); hint != "" {
+		return Status{Detail: hint}, nil
+	}
 	if wallEnabled() {
 		probe, ok := probeFromContext(ctx)
 		if !ok {

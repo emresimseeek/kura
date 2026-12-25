@@ -1335,7 +1335,7 @@ func (r *Runner) cleanTempDirs() {
 			if dir == r.syncDir && e.Name() == ".empty-home" {
 				continue
 			}
-			_ = os.RemoveAll(filepath.Join(dir, e.Name()))
+			_ = repo.RemoveTree(filepath.Join(dir, e.Name()))
 		}
 	}
 }
@@ -1920,7 +1920,7 @@ func (r *Runner) cleanupSessions(ctx context.Context, cutoffMS int64, size *int6
 			pPath := filepath.Join(projPath, pge.Name())
 			newestMS, bytes := dirNewestMtimeAndSize(pPath)
 			if newestMS > 0 && newestMS <= cutoffMS {
-				if os.RemoveAll(pPath) == nil {
+				if repo.RemoveTree(pPath) == nil {
 					if size != nil && *size >= 0 {
 						*size = max(0, *size-bytes)
 					}
@@ -1946,7 +1946,7 @@ func (r *Runner) cleanupSessions(ctx context.Context, cutoffMS int64, size *int6
 			if *size < limitBytes || ctx.Err() != nil {
 				break
 			}
-			if os.RemoveAll(c.path) == nil {
+			if repo.RemoveTree(c.path) == nil {
 				*size = max(0, *size-c.sizeBytes)
 				freedAny = true
 				_ = os.Remove(c.projPath)

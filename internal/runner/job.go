@@ -519,7 +519,7 @@ func (j *runningJob) run() {
 	}()
 
 	jobDir := filepath.Join(j.runner.jobsDir, j.job.ID)
-	defer os.RemoveAll(jobDir)
+	defer repo.RemoveTree(jobDir)
 
 	go j.syncLoop()
 

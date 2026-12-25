@@ -21,9 +21,12 @@ func TestCleanupSessionsRemovesExpiredAndKeepsActiveAndFresh(t *testing.T) {
 	}
 
 	oldDir := filepath.Join(r.stateDir, "sessions", "proj-old", "claude")
+	oldRODir := filepath.Join(r.stateDir, "sessions", "proj-old", "home", "go", "pkg", "mod", "cache")
 	freshDir := filepath.Join(r.stateDir, "sessions", "proj-fresh", "claude")
 	activeDir := filepath.Join(r.stateDir, "sessions", "proj-active", "codex")
-	for _, d := range []string{oldDir, freshDir, activeDir} {
+	activeHome := filepath.Join(r.stateDir, "sessions", "proj-active", "home")
+	activeOtherProg := filepath.Join(r.stateDir, "sessions", "proj-active", "claude")
+	for _, d := range []string{oldDir, oldRODir, freshDir, activeDir, activeHome, activeOtherProg} {
 		if err := os.MkdirAll(d, 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -32,28 +35,43 @@ func TestCleanupSessionsRemovesExpiredAndKeepsActiveAndFresh(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// Make a read-only cache file and directory (0444/0555) like Go module cache.
+	roFile := filepath.Join(oldRODir, "s.jsonl")
+	if err := os.Chmod(roFile, 0o444); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(oldRODir, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = os.Chmod(oldRODir, 0o700)
+	})
 	oldTime := now.Add(-5 * 24 * time.Hour)
 	freshTime := now.Add(-1 * time.Hour)
-	_ = os.Chtimes(filepath.Join(oldDir, "s.jsonl"), oldTime, oldTime)
-	_ = os.Chtimes(oldDir, oldTime, oldTime)
+	for _, d := range []string{oldDir, activeDir, activeHome, activeOtherProg} {
+		_ = os.Chtimes(filepath.Join(d, "s.jsonl"), oldTime, oldTime)
+		_ = os.Chtimes(d, oldTime, oldTime)
+	}
+	_ = os.Chtimes(oldRODir, oldTime, oldTime)
 	_ = os.Chtimes(filepath.Join(freshDir, "s.jsonl"), freshTime, freshTime)
 	_ = os.Chtimes(freshDir, freshTime, freshTime)
-	_ = os.Chtimes(filepath.Join(activeDir, "s.jsonl"), oldTime, oldTime)
-	_ = os.Chtimes(activeDir, oldTime, oldTime)
 
+	// Active job runs Codex; proj-active/home and proj-active/claude must still stay untouched.
 	r.mu.Lock()
-	r.active["j-active"] = &runningJob{job: Job{ID: "j-active", Project: JobProject{ID: "proj-active", Key: "ACT"}}}
+	r.active["j-active"] = &runningJob{job: Job{ID: "j-active", Program: "codex", Project: JobProject{ID: "proj-active", Key: "ACT"}}}
 	r.mu.Unlock()
 
 	r.cleanupWorktrees(context.Background(), false)
 
 	if _, err := os.Stat(filepath.Join(r.stateDir, "sessions", "proj-old")); !os.IsNotExist(err) {
-		t.Fatalf("expected expired proj-old session removed, err=%v", err)
+		t.Fatalf("expected expired proj-old session (including 0555 cache) removed, err=%v", err)
 	}
 	if _, err := os.Stat(freshDir); err != nil {
 		t.Fatalf("expected fresh proj-fresh session kept, err=%v", err)
 	}
-	if _, err := os.Stat(activeDir); err != nil {
-		t.Fatalf("expected active proj-active session kept even when old, err=%v", err)
+	for _, keep := range []string{activeDir, activeHome, activeOtherProg} {
+		if _, err := os.Stat(keep); err != nil {
+			t.Fatalf("expected active project dir %s kept even when old, err=%v", keep, err)
+		}
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"slices"
 	"strings"
@@ -130,6 +131,9 @@ func (c *CodexCLI) Check(ctx context.Context) (Status, error) {
 	path, err := exec.LookPath(c.bin())
 	if err != nil {
 		return Status{Detail: "codex is not installed"}, nil
+	}
+	if hint := hiddenNodeManagerHint(Codex, path, os.Getenv("HOME")); hint != "" {
+		return Status{Detail: hint}, nil
 	}
 	if wallEnabled() {
 		probe, ok := probeFromContext(ctx)

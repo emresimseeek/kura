@@ -87,6 +87,9 @@ func (a *AntigravityCLI) Check(ctx context.Context) (Status, error) {
 	if err != nil {
 		return Status{Detail: "agy is not installed"}, nil
 	}
+	if hint := hiddenNodeManagerHint(Antigravity, path, os.Getenv("HOME")); hint != "" {
+		return Status{Detail: hint}, nil
+	}
 	if wallEnabled() {
 		probe, ok := probeFromContext(ctx)
 		if !ok {
@@ -222,6 +225,9 @@ func (o *OpenCodeCLI) Check(ctx context.Context) (Status, error) {
 	path, err := exec.LookPath(o.bin())
 	if err != nil {
 		return Status{Detail: "opencode is not installed"}, nil
+	}
+	if hint := hiddenNodeManagerHint(OpenCode, path, os.Getenv("HOME")); hint != "" {
+		return Status{Detail: hint}, nil
 	}
 	if wallEnabled() {
 		probe, ok := probeFromContext(ctx)
