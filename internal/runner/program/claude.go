@@ -43,15 +43,24 @@ const (
 //     `allowLocalBinding`. When true, WebFetch stays and `allowLocalBinding` is enabled.
 //
 // What Claude Code cannot restrict here:
+//
 //   - Shell commands spawned by Bash may inherit KURA_API_KEY from the claude process env.
+//
 //   - Local MCP clients and Claude's own internal files run outside the Bash sandbox.
+//
 //   - Managed (enterprise/MDM) settings and hooks still apply; native Windows has no Bash sandbox.
+//
 //   - Repo instruction files (such as CLAUDE.md) are still read as text.
+//
 //   - When Spec.Network is false and MCPURL is localhost/127.0.0.1, Bash may not reach it
 //     because `allowLocalBinding` is kept false (Claude's own MCP client runs outside Bash).
+//
 //   - When Spec.Network is true, Claude's Bash sandbox has no documented unrestricted-network
 //     switch while keeping filesystem sandboxing on; `allowedDomains: ["*"]` is not a
 //     documented wildcard for remote hosts.
+//
+//   - An unknown or refused `--model` exits 1 with `[claude-code:unrecognized_model]` and
+//     `is_error: true` without falling back to another model (verified on 2.1.358).
 //
 // Agents do not commit; the runner commits after each turn using its own git folder and index.
 type ClaudeCLI struct {
@@ -60,6 +69,7 @@ type ClaudeCLI struct {
 	// MaxLineBytes caps a single stdout JSON line (defaults to DefaultMaxLineBytes).
 	MaxLineBytes int
 	extraEnv     []string
+	finishGrace  time.Duration
 }
 
 var _ Program = (*ClaudeCLI)(nil)
@@ -196,6 +206,7 @@ func (c *ClaudeCLI) Start(ctx context.Context, spec Spec) (Session, error) {
 		abortEvents:      make(chan struct{}),
 		readDone:         make(chan struct{}),
 		maxLineBytes:     c.maxLineBytes(),
+		finishGrace:      c.finishGrace,
 		toolNames:        make(map[string]string),
 		toolStarts:       make(map[string]time.Time),
 		lastModelUsage:   make(map[usageKey]Usage),
@@ -295,6 +306,7 @@ type claudeSession struct {
 	secret        string
 	mcpConfigured bool
 	maxLineBytes  int
+	finishGrace   time.Duration
 
 	id          atomic.Value // string
 	events      chan Event
@@ -304,9 +316,10 @@ type claudeSession struct {
 
 	// sendMu serializes writing user messages and closing stdin on Finish,
 	// so Send never races with EOF or loses a message queued at the end of a turn.
-	sendMu   sync.Mutex
-	finished bool
-	stopping atomic.Bool
+	sendMu       sync.Mutex
+	finished     bool
+	finishKilled atomic.Bool
+	stopping     atomic.Bool
 
 	mu               sync.Mutex
 	seenResult       bool
@@ -388,12 +401,11 @@ func (s *claudeSession) Finish(ctx context.Context) error {
 	s.proc.CloseStdin()
 	s.sendMu.Unlock()
 
-	select {
-	case <-s.readDone:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
+	killed, err := waitCloseAfterFinish(ctx, s.proc, s.readDone, s.finishGrace)
+	if killed {
+		s.finishKilled.Store(true)
 	}
+	return err
 }
 
 func (s *claudeSession) Stop(grace time.Duration) {
@@ -729,7 +741,7 @@ func classifyClaudeError(errCode, msg string, limitRejected bool) Outcome {
 	switch errCode {
 	case "authentication_failed", "unauthorized":
 		return SignedOut
-	case "rate_limit", "rate_limit_exceeded", "usage_limit_exceeded":
+	case "rate_limit", "rate_limit_error", "rate_limit_exceeded", "usage_limit_exceeded":
 		return Limit
 	}
 	if limitRejected {
@@ -778,7 +790,7 @@ func (s *claudeSession) buildResult(waitErr error) Result {
 		res.Detail = redactSecret(sanitizeLine(readErr.Error(), defaultTitleBytes), s.secret)
 		return res
 	}
-	if s.proc.Stopping() {
+	if s.proc.Stopping() && !s.finishKilled.Load() {
 		res.Outcome = Stopped
 		res.Detail = "stopped"
 		return res
@@ -789,7 +801,7 @@ func (s *claudeSession) buildResult(waitErr error) Result {
 		res.Until = lastUntil
 		return res
 	}
-	if waitErr != nil {
+	if waitErr != nil && !s.finishKilled.Load() {
 		stderr := s.proc.Stderr.String()
 		outcome := classifyText(stderr)
 		if limitRejected && outcome == Failed {

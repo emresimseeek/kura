@@ -282,3 +282,33 @@ func TestClaudeStopStubborn(t *testing.T) {
 		t.Fatalf("Outcome = %q, want stopped", res.Outcome)
 	}
 }
+
+func TestClaudeFinishBoundsLingeringProcessKeepsDone(t *testing.T) {
+	if !platformSupported {
+		t.Skip(ErrUnsupported.Error())
+	}
+	c := &ClaudeCLI{Binary: os.Args[0], finishGrace: 50 * time.Millisecond}
+	sess, err := c.Start(context.Background(), Spec{
+		Dir:    t.TempDir(),
+		JobDir: t.TempDir(),
+		Prompt: "hi",
+		Env: []string{
+			"KURA_TEST_FAKE_PROGRAM=claude-stream",
+			"KURA_TEST_MODE=linger-after-turn",
+		},
+	})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	for ev := range sess.Events() {
+		if ev.Kind == Turn {
+			if err := sess.Finish(context.Background()); err != nil {
+				t.Fatalf("Finish: %v", err)
+			}
+		}
+	}
+	res := sess.Wait()
+	if res.Outcome != Done {
+		t.Fatalf("Outcome = %q (%s), want done", res.Outcome, res.Detail)
+	}
+}

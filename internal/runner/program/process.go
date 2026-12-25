@@ -29,6 +29,8 @@ const (
 	defaultTitleBytes = 240
 	// defaultStopGrace is used when a context passed to Start is canceled.
 	defaultStopGrace = 5 * time.Second
+	// finishExitGrace bounds waiting for a program to exit after Finish closes stdin.
+	finishExitGrace = 5 * time.Second
 	// postKillDrain bounds waiting for stdout/stderr after SIGKILL and Wait,
 	// in case an escaped grandchild (setsid) still holds a pipe open.
 	postKillDrain = 500 * time.Millisecond
@@ -304,6 +306,35 @@ func (p *Process) Wait() error {
 		p.CloseStdin()
 	})
 	return p.waitErr
+}
+
+// waitCloseAfterFinish waits for readDone after Finish closes stdin.
+// If the program does not exit within grace, it stops the process group and drains
+// stdout with a bounded wait, returning killed=true so callers keep Done instead of Stopped.
+func waitCloseAfterFinish(ctx context.Context, proc *Process, readDone <-chan struct{}, grace time.Duration) (bool, error) {
+	if grace <= 0 {
+		grace = finishExitGrace
+	}
+	timer := time.NewTimer(grace)
+	defer timer.Stop()
+	select {
+	case <-readDone:
+		return false, nil
+	case <-timer.C:
+		proc.Stop(grace)
+		<-proc.Exited()
+		drain := time.NewTimer(postKillDrain)
+		select {
+		case <-readDone:
+			drain.Stop()
+		case <-drain.C:
+			proc.ReleasePipes()
+			<-readDone
+		}
+		return true, nil
+	case <-ctx.Done():
+		return false, ctx.Err()
+	}
 }
 
 // runCommand runs a short helper command (such as --version or auth status) in its own
@@ -587,11 +618,16 @@ func classifyText(msg string) Outcome {
 	case strings.Contains(low, "usage limit"),
 		strings.Contains(low, "rate limit"),
 		strings.Contains(low, "rate_limit"),
+		strings.Contains(low, "rate_limit_error"),
 		strings.Contains(low, "quota exceeded"),
 		strings.Contains(low, "limit reached"),
 		strings.Contains(low, "hit your limit"),
 		strings.Contains(low, "credits depleted"),
 		strings.Contains(low, "spend limit"),
+		strings.Contains(low, "resource_exhausted"),
+		strings.Contains(low, "resource exhausted"),
+		strings.Contains(low, "freeusagelimiterror"),
+		strings.Contains(low, "gousagelimiterror"),
 		strings.Contains(low, "status 429"),
 		strings.Contains(low, "http 429"),
 		strings.Contains(low, "429 too many"):

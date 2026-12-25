@@ -96,6 +96,9 @@ type Event struct {
 	Took time.Duration
 	// Failed marks a call or a turn that went wrong.
 	Failed bool
+	// Part is true when a Text event is only a chunk of a message still being generated
+	// (such as ACP message chunks or stream deltas); false for a complete message.
+	Part bool
 }
 
 // Outcome is why a session ended.

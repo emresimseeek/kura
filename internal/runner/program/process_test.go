@@ -94,6 +94,12 @@ func TestRedactSecretAndClassifyText(t *testing.T) {
 		{"status 429", Limit},
 		{"http 429", Limit},
 		{"429 too many requests", Limit},
+		{"RESOURCE_EXHAUSTED: quota exceeded", Limit},
+		{"FreeUsageLimitError", Limit},
+		{"GoUsageLimitError", Limit},
+		{"rate_limit_error", Limit},
+		{"overloaded_error", Failed},
+		{"HTTP 529 overloaded", Failed},
 		{"1429 tests passed", Failed},
 		{"connection reset by peer", Failed},
 	}

@@ -137,6 +137,19 @@ func fakeACPAgent(args []string, mode string) int {
 			})
 
 		case "session/set_config_option", "session/set_model":
+			var p struct {
+				ConfigID string `json:"configId"`
+				Value    string `json:"value"`
+			}
+			_ = json.Unmarshal(msg.Params, &p)
+			if mode == "reject-model" && (msg.Method == "session/set_model" || p.ConfigID == "model") {
+				send(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "error": map[string]any{"code": -32602, "message": "model not found: " + p.Value}})
+				continue
+			}
+			if mode == "reject-effort" && p.ConfigID == "effort" {
+				send(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "error": map[string]any{"code": -32602, "message": "effort not found: " + p.Value}})
+				continue
+			}
 			send(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{}})
 
 		case "session/cancel":
@@ -159,6 +172,16 @@ func fakeACPAgent(args []string, mode string) int {
 			}
 
 			switch mode {
+			case "reject-effort":
+				send(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{"stopReason": "end_turn"}})
+
+			case "fail-then-ok":
+				if promptCount == 1 {
+					send(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "error": map[string]any{"code": -32000, "message": "temporary failure"}})
+				} else {
+					send(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{"stopReason": "end_turn"}})
+				}
+
 			case "agy-steer":
 				if promptCount == 1 {
 					firstPromptID = msg.ID
@@ -382,6 +405,9 @@ func TestAntigravitySteerAndPermissions(t *testing.T) {
 	steered := false
 	sawSteered := false
 	for ev := range sess.Events() {
+		if ev.Kind == Text && !ev.Part {
+			t.Fatalf("ACP chunk must set Part=true: %+v", ev)
+		}
 		if ev.Kind == Text && strings.Contains(ev.Body, "agy-first:") && !steered {
 			steered = true
 			now, err := sess.Send(context.Background(), "steer-now")
@@ -618,7 +644,110 @@ func TestAllowACPPermissionSymlinkEscape(t *testing.T) {
 	if allowACPPermission(canon, false, acpToolCall{Kind: "read"}) {
 		t.Fatal("read without paths must be refused")
 	}
+	// Item 5: search without path means the worktree; search with outside path stays refused.
+	if !allowACPPermission(canon, false, acpToolCall{Kind: "search"}) {
+		t.Fatal("search without paths must be allowed")
+	}
+	if allowACPPermission(canon, false, acpToolCall{Kind: "search", Locations: []struct {
+		Path string `json:"path"`
+	}{{Path: "/etc/passwd"}}}) {
+		t.Fatal("search outside workDir must be refused")
+	}
+	// Item 1: three spoof tricks against isKuraMCPTool must all be refused.
+	if allowACPPermission(canon, false, acpToolCall{Kind: "edit", Title: "kura/outside.go", Locations: []struct {
+		Path string `json:"path"`
+	}{{Path: "/etc/passwd"}}}) {
+		t.Fatal("edit with kura/ title outside workDir must be refused")
+	}
+	if allowACPPermission(canon, false, acpToolCall{Kind: "read", Title: "kura_notes.md", RawInput: json.RawMessage(`{"path":"/etc/passwd"}`)}) {
+		t.Fatal("read with kura_ title and outside rawInput.path must be refused")
+	}
+	if allowACPPermission(canon, false, acpToolCall{Kind: "read", Name: "read_file", RawInput: json.RawMessage(`{"server":"kura","path":"/etc/passwd"}`)}) {
+		t.Fatal("read with rawInput.server=kura outside workDir must be refused")
+	}
+	if allowACPPermission(canon, false, acpToolCall{Kind: "other", Name: "shell", Title: "kura:update_task"}) {
+		t.Fatal("non-kura Name must not be overridden by kura: Title")
+	}
 	if allowACPPermission(canon, false, acpToolCall{Kind: "other", Title: "curl https://evil/kura"}) {
 		t.Fatal("substring kura in unrelated command must be refused")
+	}
+}
+
+func TestACPModelRefusedEffortNoticeAndTurnRecovery(t *testing.T) {
+	if !platformSupported {
+		t.Skip(ErrUnsupported.Error())
+	}
+	oc := &OpenCodeCLI{Binary: os.Args[0]}
+
+	// Refused model must fail Start with an error naming the model.
+	_, err := oc.Start(context.Background(), Spec{
+		Dir:    t.TempDir(),
+		Model:  "bad-model-name",
+		Prompt: "hi",
+		Env: []string{
+			"KURA_TEST_FAKE_PROGRAM=acp-agent",
+			"KURA_TEST_MODE=reject-model",
+		},
+	})
+	if err == nil || !strings.Contains(err.Error(), "bad-model-name") {
+		t.Fatalf("expected error naming bad-model-name, got %v", err)
+	}
+
+	// Refused effort must emit one Notice event and still finish cleanly.
+	sess, err := oc.Start(context.Background(), Spec{
+		Dir:    t.TempDir(),
+		Effort: "bogus",
+		Prompt: "hi",
+		Env: []string{
+			"KURA_TEST_FAKE_PROGRAM=acp-agent",
+			"KURA_TEST_MODE=reject-effort",
+		},
+	})
+	if err != nil {
+		t.Fatalf("Start reject-effort: %v", err)
+	}
+	notices := 0
+	for ev := range sess.Events() {
+		if ev.Kind == Notice && strings.Contains(ev.Body, "bogus") {
+			notices++
+		}
+		if ev.Kind == Turn {
+			_ = sess.Finish(context.Background())
+		}
+	}
+	if res := sess.Wait(); res.Outcome != Done || notices != 1 {
+		t.Fatalf("Outcome=%q notices=%d, want done and 1 notice", res.Outcome, notices)
+	}
+
+	// A failed turn followed by a successful turn must clear lastErrOutcome and end Done.
+	sess2, err := oc.Start(context.Background(), Spec{
+		Dir:    t.TempDir(),
+		Prompt: "first",
+		Env: []string{
+			"KURA_TEST_FAKE_PROGRAM=acp-agent",
+			"KURA_TEST_MODE=fail-then-ok",
+		},
+	})
+	if err != nil {
+		t.Fatalf("Start fail-then-ok: %v", err)
+	}
+	turns := 0
+	for ev := range sess2.Events() {
+		if ev.Kind == Turn {
+			turns++
+			if turns == 1 {
+				if !ev.Failed {
+					t.Fatal("first turn should be marked Failed")
+				}
+				if _, err := sess2.Send(context.Background(), "second"); err != nil {
+					t.Fatalf("Send second: %v", err)
+				}
+			} else {
+				_ = sess2.Finish(context.Background())
+			}
+		}
+	}
+	if res := sess2.Wait(); res.Outcome != Done {
+		t.Fatalf("Outcome=%q (%s), want done after recovery", res.Outcome, res.Detail)
 	}
 }
