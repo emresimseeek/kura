@@ -262,3 +262,15 @@ func (c *Client) PullRequest(ctx context.Context, jobID string, req PullRequestR
 	err := c.post(ctx, "/jobs/"+url.PathEscape(jobID)+"/pull-request", true, callTimeout, req, &out)
 	return out, err
 }
+
+// WorktreeGitToken requests a short-lived push token for a worktree push action.
+func (c *Client) WorktreeGitToken(ctx context.Context, actionID string) (GitTokenResponse, error) {
+	var out GitTokenResponse
+	err := c.post(ctx, "/worktrees/"+url.PathEscape(actionID)+"/git", true, callTimeout, struct{}{}, &out)
+	return out, err
+}
+
+// ReportWorktreeAction sends the result of a worktree discard or push action.
+func (c *Client) ReportWorktreeAction(ctx context.Context, actionID string, req WorktreeActionResult) error {
+	return c.post(ctx, "/worktrees/"+url.PathEscape(actionID)+"/result", true, callTimeout, req, nil)
+}

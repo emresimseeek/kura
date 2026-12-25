@@ -521,13 +521,14 @@ type RunnerStopOrder struct {
 }
 
 type RunnerPollOutput struct {
-	Jobs        []RunnerJob         `json:"jobs"`
-	Inputs      []RunnerJobInputs   `json:"inputs"`
-	Stop        []RunnerStopOrder   `json:"stop"`
-	MaxJobs     int64               `json:"max_jobs"`
-	Paused      bool                `json:"paused"`
-	BuildPlaces int64               `json:"build_places,omitempty"`
-	BuildOrder  map[string][]string `json:"build_order,omitempty"`
+	Jobs            []RunnerJob               `json:"jobs"`
+	Inputs          []RunnerJobInputs         `json:"inputs"`
+	Stop            []RunnerStopOrder         `json:"stop"`
+	MaxJobs         int64                     `json:"max_jobs"`
+	Paused          bool                      `json:"paused"`
+	BuildPlaces     int64                     `json:"build_places,omitempty"`
+	BuildOrder      map[string][]string       `json:"build_order,omitempty"`
+	WorktreeActions []RunnerWorktreeActionRef `json:"worktree_actions,omitempty"`
 }
 
 type RunnerInputsAck struct {
@@ -1752,7 +1753,7 @@ func (s *Service) PollRunner(ctx context.Context, ra RunnerActor, in RunnerPollI
 		if stale {
 			return emptyPollOutput(out.MaxJobs, out.Paused), nil
 		}
-		if len(out.Jobs) > 0 || len(out.Inputs) > 0 || len(out.Stop) > 0 || out.MaxJobs != baseMaxJobs || out.Paused != basePaused || out.BuildPlaces != baseBuildPlaces || !buildOrdersEqual(out.BuildOrder, baseBuildOrder) {
+		if len(out.Jobs) > 0 || len(out.Inputs) > 0 || len(out.Stop) > 0 || len(out.WorktreeActions) > 0 || out.MaxJobs != baseMaxJobs || out.Paused != basePaused || out.BuildPlaces != baseBuildPlaces || !buildOrdersEqual(out.BuildOrder, baseBuildOrder) {
 			return out, nil
 		}
 		if s.runners.genOf(ra.RunnerID) != gen {
@@ -1922,6 +1923,21 @@ func (s *Service) pollStep(ctx context.Context, ra RunnerActor, seq int64, repla
 
 	// Tx 2 (per job, short): reconcile running/interrupted/unconfirmed jobs.
 	// Lock order everywhere: workspaces -> projects -> users -> issues -> runners -> agent_jobs -> api_keys.
+	_ = s.DB.Tx(ctx, func(q *store.Q) error {
+		if err := q.Lock(ctx, "runners", ra.RunnerID); err != nil {
+			return err
+		}
+		var curSeq int64
+		if err := q.Get(ctx, &curSeq, `SELECT poll_seq FROM runners WHERE id = ?`, ra.RunnerID); err != nil || curSeq != seq {
+			return err
+		}
+		actions, aErr := claimQueuedWorktreeActions(ctx, q, ra.RunnerID, now)
+		if aErr != nil {
+			return aErr
+		}
+		out.WorktreeActions = actions
+		return nil
+	})
 	var confirmedRunning int
 	var nextWake int64
 	for _, jobID := range checkIDs {

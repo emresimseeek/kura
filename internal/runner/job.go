@@ -1977,6 +1977,7 @@ func (j *runningJob) updateWorktreeRecord(finished bool) {
 			cancel()
 			if unpushed {
 				rec.UnpushedReason = reason
+				rec.UnpushedCommits = j.runner.repo.CountUnpushedCommits(checkCtx, rec.RepoName, rec.IssueKey, rec.storageKey(), rec.Branch, rec.DefaultBranch, rec.BaseOID, rec.RemoteOID, rec.FormerKeys)
 				if wtPath, pathErr := j.runner.repo.WorktreePath(rec.storageKey()); pathErr == nil {
 					if sz, szErr := repo.DirSize(wtPath); szErr == nil && sz >= 0 {
 						rec.UnpushedBytes = sz

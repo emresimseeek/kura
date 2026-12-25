@@ -57,6 +57,7 @@ type worktreeRecord struct {
 	FinishedAt        int64    `json:"finished_at"`
 	UnpushedReason    string   `json:"unpushed_reason,omitempty"`
 	UnpushedBytes     int64    `json:"unpushed_bytes,omitempty"`
+	UnpushedCommits   int      `json:"unpushed_commits,omitempty"`
 }
 
 func (w worktreeRecord) storageKey() string {

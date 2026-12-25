@@ -80,6 +80,20 @@ type UnpushedWorktree struct {
 	IssueKey string `json:"issue_key"`
 	Reason   string `json:"reason"`
 	Bytes    int64  `json:"bytes"`
+	Commits  int    `json:"commits,omitempty"`
+}
+
+// WorktreeAction requests discarding or pushing an unpushed worktree.
+type WorktreeAction struct {
+	ID       string `json:"id"`
+	IssueKey string `json:"issue_key"`
+	Action   string `json:"action"`
+}
+
+// WorktreeActionResult reports the outcome of a WorktreeAction.
+type WorktreeActionResult struct {
+	OK     bool   `json:"ok"`
+	Detail string `json:"detail,omitempty"`
 }
 
 // PollRequest is sent to POST /api/v1/runner/poll.
@@ -99,13 +113,14 @@ type PollRequest struct {
 
 // PollResponse is returned by POST /api/v1/runner/poll.
 type PollResponse struct {
-	Jobs        []Job               `json:"jobs"`
-	Inputs      []JobInputs         `json:"inputs"`
-	Stop        []StopItem          `json:"stop"`
-	MaxJobs     int                 `json:"max_jobs"`
-	Paused      bool                `json:"paused"`
-	BuildPlaces int                 `json:"build_places,omitempty"`
-	BuildOrder  map[string][]string `json:"build_order,omitempty"`
+	Jobs            []Job               `json:"jobs"`
+	Inputs          []JobInputs         `json:"inputs"`
+	Stop            []StopItem          `json:"stop"`
+	MaxJobs         int                 `json:"max_jobs"`
+	Paused          bool                `json:"paused"`
+	BuildPlaces     int                 `json:"build_places,omitempty"`
+	BuildOrder      map[string][]string `json:"build_order,omitempty"`
+	WorktreeActions []WorktreeAction    `json:"worktree_actions,omitempty"`
 }
 
 // JobInputs groups pending messages for a running job.

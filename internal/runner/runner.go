@@ -455,6 +455,10 @@ func (r *Runner) applyPollResponse(ctx context.Context, resp PollResponse) bool 
 	r.paused = resp.Paused
 	r.mu.Unlock()
 	r.builds.applyPollConfig(resp.BuildPlaces, resp.BuildOrder)
+	if len(resp.WorktreeActions) > 0 {
+		r.handleWorktreeActions(ctx, resp.WorktreeActions)
+		changed = true
+	}
 
 	for _, s := range resp.Stop {
 		r.mu.Lock()
@@ -942,6 +946,7 @@ func (r *Runner) unpushedWorktreesSnapshot() []UnpushedWorktree {
 			IssueKey: rec.IssueKey,
 			Reason:   rec.UnpushedReason,
 			Bytes:    max(0, rec.UnpushedBytes),
+			Commits:  max(0, rec.UnpushedCommits),
 		})
 	}
 	r.wtMu.Unlock()
@@ -1375,11 +1380,13 @@ func (r *Runner) cleanupWorktrees(ctx context.Context, forceLimit bool) {
 					size = sz
 				}
 			}
-			if reason != rec.UnpushedReason || size != rec.UnpushedBytes {
+			commits := r.repo.CountUnpushedCommits(ctx, rec.RepoName, rec.IssueKey, rec.storageKey(), rec.Branch, rec.DefaultBranch, rec.BaseOID, rec.RemoteOID, rec.FormerKeys)
+			if reason != rec.UnpushedReason || size != rec.UnpushedBytes || commits != rec.UnpushedCommits {
 				r.wtMu.Lock()
 				if cur, exists := r.worktrees[key]; exists {
 					cur.UnpushedReason = reason
 					cur.UnpushedBytes = size
+					cur.UnpushedCommits = commits
 					r.worktrees[key] = cur
 					changed = true
 				}
@@ -1437,11 +1444,13 @@ func (r *Runner) cleanupWorktrees(ctx context.Context, forceLimit bool) {
 						szBytes = sz
 					}
 				}
-				if reason != rec.UnpushedReason || szBytes != rec.UnpushedBytes {
+				commits := r.repo.CountUnpushedCommits(ctx, rec.RepoName, rec.IssueKey, rec.storageKey(), rec.Branch, rec.DefaultBranch, rec.BaseOID, rec.RemoteOID, rec.FormerKeys)
+				if reason != rec.UnpushedReason || szBytes != rec.UnpushedBytes || commits != rec.UnpushedCommits {
 					r.wtMu.Lock()
 					if cur, exists := r.worktrees[key]; exists {
 						cur.UnpushedReason = reason
 						cur.UnpushedBytes = szBytes
+						cur.UnpushedCommits = commits
 						r.worktrees[key] = cur
 						changed = true
 					}

@@ -40,6 +40,7 @@ type UnpushedWorktree struct {
 	IssueKey string `json:"issue_key"`
 	Reason   string `json:"reason"`
 	Bytes    int64  `json:"bytes"`
+	Commits  int    `json:"commits,omitempty"`
 }
 
 // AgentNeed is an actionable runner, program, proposal, or brain item waiting on the caller.
@@ -124,7 +125,10 @@ func cleanUnpushedWorktrees(in []UnpushedWorktree) (string, []UnpushedWorktree, 
 		if w.Bytes < 0 {
 			return "", nil, invalid("unpushed_worktrees bytes must not be negative")
 		}
-		out = append(out, UnpushedWorktree{IssueKey: key, Reason: reason, Bytes: w.Bytes})
+		if w.Commits < 0 {
+			return "", nil, invalid("unpushed_worktrees commits must not be negative")
+		}
+		out = append(out, UnpushedWorktree{IssueKey: key, Reason: reason, Bytes: w.Bytes, Commits: w.Commits})
 	}
 	return toJSON(out), out, nil
 }
