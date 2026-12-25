@@ -331,19 +331,34 @@ func TestBrainOutsidePendingApproval(t *testing.T) {
 			t.Fatalf("expected rejected, got %+v", rej)
 		}
 
-		// projects.agents_network = true marks jobs as brain_outside and queues changes for approval.
-		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{AgentsNetwork: ptr(true)}))(t)
-		isNet, rjNet, jobKeyNet := f.startJob("Network enabled issue", IssueInput{})
+		// projects.agents_internet = 'read' does NOT mark jobs as brain_outside.
+		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{AgentsInternet: ptr(internetRead)}))(t)
+		isRead, rjRead, jobKeyRead := f.startJob("Read internet issue", IssueInput{})
+		readJob := must(e.Job(ctx, e.owner, rjRead.ID))(t)
+		if readJob.Brain.Outside {
+			t.Fatalf("expected brain.outside=false when agents_internet is read, got %+v", readJob.Brain)
+		}
+		resRead := must(e.BrainChange(ctx, jobKeyRead, BrainChangeInput{
+			Action: brainActionAdd, Scope: brainScopeProject, Issue: isRead.Key, Reason: "checked docs",
+			Title: ptr("ReadNote"), Body: ptr("Applied directly in read mode"),
+		}))(t)
+		if resRead.Status != brainStatusApplied {
+			t.Fatalf("expected applied status when agents_internet is read, got %+v", resRead)
+		}
+
+		// projects.agents_internet = 'open' marks jobs as brain_outside and queues changes for approval.
+		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{AgentsInternet: ptr(internetOpen)}))(t)
+		isNet, rjNet, jobKeyNet := f.startJob("Open internet issue", IssueInput{})
 		netJob := must(e.Job(ctx, e.owner, rjNet.ID))(t)
 		if !netJob.Brain.Outside {
-			t.Fatalf("expected brain.outside=true when agents_network is enabled, got %+v", netJob.Brain)
+			t.Fatalf("expected brain.outside=true when agents_internet is open, got %+v", netJob.Brain)
 		}
 		resNet := must(e.BrainChange(ctx, jobKeyNet, BrainChangeInput{
 			Action: brainActionAdd, Scope: brainScopeProject, Issue: isNet.Key, Reason: "fetched docs",
-			Title: ptr("NetNote"), Body: ptr("Pending because of internet access"),
+			Title: ptr("NetNote"), Body: ptr("Pending because of open shell internet"),
 		}))(t)
 		if resNet.Status != brainStatusPending {
-			t.Fatalf("expected pending status when agents_network is true, got %+v", resNet)
+			t.Fatalf("expected pending status when agents_internet is open, got %+v", resNet)
 		}
 	})
 }

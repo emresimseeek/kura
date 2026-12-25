@@ -7,15 +7,19 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/netip"
 	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
 	"time"
 	"unicode/utf8"
+
+	"github.com/emresimseeek/kura/internal/webhook"
 )
 
 const (
@@ -547,6 +551,92 @@ func redactSecret(s, secret string) string {
 		return s
 	}
 	return strings.ReplaceAll(s, secret, "[redacted]")
+}
+
+func redactSecrets(s string, secrets []string) string {
+	if s == "" || len(secrets) == 0 {
+		return s
+	}
+	for _, secret := range secrets {
+		if secret != "" {
+			s = strings.ReplaceAll(s, secret, "[redacted]")
+		}
+	}
+	return s
+}
+
+func specSecrets(spec Spec) []string {
+	var out []string
+	if spec.Key != "" {
+		out = append(out, spec.Key)
+	}
+	for _, srv := range spec.MCPServers {
+		if srv.Key != "" && !slices.Contains(out, srv.Key) {
+			out = append(out, srv.Key)
+		}
+	}
+	return out
+}
+
+func normalizeInternet(v string) string {
+	switch v {
+	case InternetRead:
+		return InternetRead
+	case InternetOpen:
+		return InternetOpen
+	default:
+		// Empty or unrecognized values fail closed.
+		return InternetOff
+	}
+}
+
+var externalMCPNameRe = regexp.MustCompile(`^[a-z0-9-]{1,32}$`)
+
+func validExternalMCPName(name string) bool {
+	return name != "kura" && externalMCPNameRe.MatchString(name)
+}
+
+func mcpEnvVarName(name string) string {
+	return "KURA_MCP_KEY_" + strings.ToUpper(strings.ReplaceAll(name, "-", "_"))
+}
+
+func externalMCPServers(spec Spec) []MCPServer {
+	if normalizeInternet(spec.Internet) == InternetOff || len(spec.MCPServers) == 0 {
+		return nil
+	}
+	seen := make(map[string]bool, len(spec.MCPServers))
+	var out []MCPServer
+	for _, srv := range spec.MCPServers {
+		if !validExternalMCPName(srv.Name) || seen[srv.Name] {
+			continue
+		}
+		u, err := url.Parse(srv.URL)
+		if err != nil || u.Scheme != "https" {
+			continue
+		}
+		if webhook.CheckURL(srv.URL, false) != nil {
+			continue
+		}
+		seen[srv.Name] = true
+		out = append(out, srv)
+	}
+	return out
+}
+
+// isBlockedFetchURL reports whether raw targets localhost or a loopback/private/link-local/reserved IP.
+func isBlockedFetchURL(raw string) bool {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Hostname() == "" {
+		return false
+	}
+	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+	if host == "localhost" || strings.HasSuffix(host, ".localhost") {
+		return true
+	}
+	if ip, err := netip.ParseAddr(host); err == nil {
+		return webhook.IsBlockedIP(ip)
+	}
+	return false
 }
 
 func firstLine(s string) string {

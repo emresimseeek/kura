@@ -538,6 +538,9 @@ func (s *Service) ReceiveError(ctx context.Context, token, ip string, raw []byte
 				if err := s.record(ctx, q, systemActor, re); err != nil {
 					return err
 				}
+				if err := s.refreshBlockedJobs(ctx, q, existing.IssueID); err != nil {
+					return err
+				}
 				status = "reopened"
 			}
 			out = ErrorIngestResult{Status: status, ID: existing.IssueID, Key: issueKey(p.Key, existing.Number), Count: nextCount}

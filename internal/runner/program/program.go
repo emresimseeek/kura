@@ -35,6 +35,20 @@ type Status struct {
 	Detail string `json:"detail"`
 }
 
+// Internet levels accepted in Spec.Internet.
+const (
+	InternetOff  = "off"
+	InternetRead = "read"
+	InternetOpen = "open"
+)
+
+// MCPServer is an external documentation MCP server configured by the runner owner.
+type MCPServer struct {
+	Name string
+	URL  string
+	Key  string
+}
+
 // Spec is what a session is started with.
 type Spec struct {
 	// Dir is the worktree, and JobDir a private folder for config files of this job.
@@ -45,14 +59,17 @@ type Spec struct {
 	Resume string
 	// Instructions stay the same for every turn, Prompt is the first one.
 	Instructions, Prompt string
-	// MCPURL is Kura, the only MCP server of the session, and Key the key for it.
+	// MCPURL is Kura, and Key the key for it.
 	MCPURL, Key string
 	// Env is added to the small environment that every program gets.
 	Env []string
-	// Network opens outbound network access when true. When false, the shell reaches
-	// at most the host of MCPURL (where the program supports host limits, else nothing),
-	// and the program's own URL-fetch tool is turned off while its search stays.
-	Network bool
+	// Internet controls outbound access: "off" blocks web search, URL fetch, external MCP
+	// servers, and shell network; "read" enables web search, URL fetch, and MCPServers
+	// while keeping the shell sandbox closed where supported; "open" also opens the shell.
+	// Empty or unknown values fail closed to "off".
+	Internet string
+	// MCPServers are optional external HTTPS MCP servers enabled when Internet is not "off".
+	MCPServers []MCPServer
 }
 
 // Session is a running program. Its methods can be called from several goroutines.

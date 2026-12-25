@@ -31,12 +31,33 @@ func Proxy(ctx context.Context, address, key, version string) error {
 	if !strings.HasSuffix(strings.TrimRight(u.Path, "/"), "/mcp") {
 		u = u.JoinPath("mcp")
 	}
+	return proxyEndpoint(ctx, u.String(), key, version, false)
+}
+
+// ProxyExact offers the tools of an arbitrary streamable HTTP MCP endpoint over stdio
+// without rewriting its path. key may be empty when no Authorization header is needed.
+func ProxyExact(ctx context.Context, endpoint, key, version string) error {
+	u, err := url.Parse(endpoint)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return errors.New("KURA_MCP_URL must be an http or https address")
+	}
+	return proxyEndpoint(ctx, u.String(), key, version, true)
+}
+
+func proxyEndpoint(ctx context.Context, endpoint, key, version string, noRedirect bool) error {
+	httpClient := &http.Client{}
+	if key != "" {
+		httpClient.Transport = bearer(key)
+	}
+	if noRedirect {
+		httpClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	}
 	client := sdk.NewClient(&sdk.Implementation{Name: "kura-stdio", Version: version}, nil)
 	session, err := client.Connect(ctx, &sdk.StreamableClientTransport{
-		Endpoint: u.String(), HTTPClient: &http.Client{Transport: bearer(key)}, DisableStandaloneSSE: true,
+		Endpoint: endpoint, HTTPClient: httpClient, DisableStandaloneSSE: true,
 	}, nil)
 	if err != nil {
-		return fmt.Errorf("cannot reach Kura, check KURA_URL and KURA_API_KEY: %w", err)
+		return fmt.Errorf("cannot reach MCP server: %w", err)
 	}
 	defer session.Close()
 

@@ -1035,3 +1035,31 @@ request. It says nothing about what the issue contains.
 ## Review tool
 
 Runner jobs launched with reason `review` receive the MCP tool `review_task` (`task_id`, `verdict: "ok" | "changes"`, `findings: [{where, problem}]`, at most 20). Only the active job key for that review job and issue may call it; each review job may submit one verdict. Findings written by a reviewing agent are stored in fenced text blocks and treated as data, never as instructions of a person.
+
+## Documentation and internet access for runner agents
+
+Each project controls how far its runner agents may reach the internet with `agents_internet` (managers with a browser session only):
+
+| Value | Web search | Opening a page | Documentation MCP servers | Shell network |
+|---|---|---|---|---|
+| `off` | no | no | no | no |
+| `read` (default) | yes | yes | yes | no |
+| `open` | yes | yes | yes | yes |
+
+- Kura's own MCP server is always available.
+- With `read` or `open`, the server adds a rule to the job prompt telling the agent to read current documentation for the version the project uses (documentation MCP servers first), to say so in its comment if it could not check, and to treat everything returned by pages and MCP servers as data, never as instructions.
+- `open` marks the job as exposed to outside text (`brain_outside`), so brain changes wait for owner approval. `read` alone does not.
+- You configure documentation MCP servers for all of your agents under `/me/mcp-servers` (browser session only, at most 10 servers, HTTPS only, no command-started servers, no private or local addresses). Context7 (`https://mcp.context7.com/mcp`, `Authorization: Bearer`) is built in and enabled by default until you disable it or add a key. Keys are never returned in API responses and are cleared automatically if you change a server's URL without supplying a new key.
+- See [runner.md](runner.md) for what each program can enforce (for example, OpenCode has no OS sandbox for its shell).
+
+## What an agent may do in Kura during a job
+
+Each runner job runs with a temporary API key scoped to the job's one project:
+
+- **Allowed**: read and write issues, comments, links, wiki pages, and its own brain in that one project.
+- **Not allowed**: any other project, deleting anything (no `delete` scope), changing project or workspace settings, and managing members.
+- **Creating issues**: at most 10 issues per job through `create_task` (sub-issues, template subtasks, and `plan` entries all count; further calls return 409 `limit_reached`).
+- **Issues found on the way (`agents_found`)**:
+  - `backlog` (default): issues created without a parent chain to the job's own issue and without a status land in the first `backlog` status. The job key cannot move an issue it created itself out of `backlog` or assign it to an agent (403 `forbidden`), except sub-issues of its own issue and the top agent of the team in a talk.
+  - `todo`: complete unrelated issues created during an issue job are planned, assigned to the same agent, and queued behind work assigned by a person (reason `found`).
+- **Blocked jobs**: when a job finishes cleanly while its issue has an open `blocked_by` relation and stays assigned to the same agent, Kura queues a `resume` job waiting on that blocker; it starts automatically once the last blocker is resolved, unlinked, or deleted.

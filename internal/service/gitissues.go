@@ -766,7 +766,7 @@ func (s *Service) takeIssue(ctx context.Context, q *store.Q, a Actor, h gitHome,
 		}
 		is.ResolvedAt = new(firstTime(gi.ClosedAt, gi.ChangedAt))
 	}
-	if err := insertIssue(ctx, q, h.Project, &is); err != nil {
+	if err := insertIssue(ctx, q, Actor{}, h.Project, &is); err != nil {
 		return is, err
 	}
 	// What a project asks for since a day does not hold for one that is older.

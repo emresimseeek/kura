@@ -73,6 +73,12 @@ const (
 	rightsFull        = "full"
 )
 
+const (
+	internetOff  = "off"
+	internetRead = "read"
+	internetOpen = "open"
+)
+
 var runnerPrograms = []string{"claude code", "codex", "antigravity", "opencode"}
 
 // RunnerActor identifies a paired runner calling /runner/*.
@@ -436,10 +442,10 @@ type RunnerJobIssue struct {
 }
 
 type RunnerJobProject struct {
-	Key     string `json:"key"`
-	Rights  string `json:"rights"`
-	Build   bool   `json:"build"`
-	Network bool   `json:"network"`
+	Key      string `json:"key"`
+	Rights   string `json:"rights"`
+	Build    bool   `json:"build"`
+	Internet string `json:"internet"`
 }
 
 type RunnerJobAgent struct {
@@ -458,22 +464,23 @@ type RunnerJobRepo struct {
 }
 
 type RunnerJob struct {
-	ID           string           `json:"id"`
-	Attempt      int64            `json:"attempt"`
-	Reason       string           `json:"reason"`
-	Key          string           `json:"key"`
-	MCPURL       string           `json:"mcp_url"`
-	Issue        RunnerJobIssue   `json:"issue"`
-	Project      RunnerJobProject `json:"project"`
-	Agent        RunnerJobAgent   `json:"agent"`
-	Program      string           `json:"program"`
-	Model        string           `json:"model"`
-	Effort       string           `json:"effort"`
-	Instructions string           `json:"instructions"`
-	Prompt       string           `json:"prompt"`
-	Session      string           `json:"session"`
-	Minutes      int64            `json:"minutes"`
-	Repo         *RunnerJobRepo   `json:"repo"`
+	ID           string            `json:"id"`
+	Attempt      int64             `json:"attempt"`
+	Reason       string            `json:"reason"`
+	Key          string            `json:"key"`
+	MCPURL       string            `json:"mcp_url"`
+	Issue        RunnerJobIssue    `json:"issue"`
+	Project      RunnerJobProject  `json:"project"`
+	Agent        RunnerJobAgent    `json:"agent"`
+	Program      string            `json:"program"`
+	Model        string            `json:"model"`
+	Effort       string            `json:"effort"`
+	Instructions string            `json:"instructions"`
+	Prompt       string            `json:"prompt"`
+	Session      string            `json:"session"`
+	Minutes      int64             `json:"minutes"`
+	Repo         *RunnerJobRepo    `json:"repo"`
+	MCPServers   []RunnerMCPServer `json:"mcp_servers,omitempty"`
 }
 
 type RunnerInputItem struct {
@@ -1845,6 +1852,9 @@ func (s *Service) pollStep(ctx context.Context, ra RunnerActor, seq int64, repla
 				CASE WHEN j.reason IN ('message', 'answered') OR j.talk_id IS NOT NULL
 					OR EXISTS (SELECT 1 FROM agent_job_inputs inp WHERE inp.job_id = j.id AND inp.delivered_at IS NULL AND inp.kind IN ('message', 'answered'))
 					THEN 0 ELSE 1 END,
+				CASE WHEN j.reason = 'found'
+					AND NOT EXISTS (SELECT 1 FROM agent_job_inputs inp WHERE inp.job_id = j.id AND inp.delivered_at IS NULL AND inp.kind IN ('message', 'answered'))
+					THEN 1 ELSE 0 END,
 				CASE WHEN j.attempt > 0 OR j.reason IN ('resume', 'limit') OR j.handed_at IS NOT NULL
 					OR (j.issue_id IS NOT NULL AND EXISTS (SELECT 1 FROM agent_runs r WHERE r.issue_id = j.issue_id AND r.agent_id = j.agent_id AND r.ended_at IS NULL))
 					OR (j.issue_id IS NOT NULL AND EXISTS (SELECT 1 FROM agent_sessions ss WHERE ss.agent_id = j.agent_id AND ss.issue_id = j.issue_id AND ss.program = j.program))
@@ -2361,7 +2371,7 @@ func (s *Service) handoffJob(ctx context.Context, ra RunnerActor, seq, now int64
 				Key:          keyToken,
 				MCPURL:       s.Cfg.BaseURL + "/mcp",
 				Issue:        RunnerJobIssue{ID: *j.TalkID, Key: "", Title: "Talk with " + agName, URL: s.Cfg.BaseURL + "/projects/" + p.ID + "/talks/" + *j.TalkID},
-				Project:      RunnerJobProject{Key: p.Key, Rights: rightsLocal, Build: false, Network: false},
+				Project:      RunnerJobProject{Key: p.Key, Rights: rightsLocal, Build: false, Internet: internetOff},
 				Agent:        RunnerJobAgent{ID: *j.AgentID, Name: agName, GitName: setup.GitName, GitEmail: setup.GitEmail},
 				Program:      setup.Program,
 				Model:        setup.Model,
@@ -2382,6 +2392,13 @@ func (s *Service) handoffJob(ctx context.Context, ra RunnerActor, seq, now int64
 				repo.MergeDefault = false
 			}
 		}
+		var mcpServers []RunnerMCPServer
+		if p.AgentsInternet != internetOff {
+			mcpServers, err = s.handoffMCPServers(ctx, q, ra.UserID)
+			if err != nil {
+				return err
+			}
+		}
 		out = RunnerJob{
 			ID:           j.ID,
 			Attempt:      attempt,
@@ -2389,7 +2406,7 @@ func (s *Service) handoffJob(ctx context.Context, ra RunnerActor, seq, now int64
 			Key:          keyToken,
 			MCPURL:       s.Cfg.BaseURL + "/mcp",
 			Issue:        RunnerJobIssue{ID: is.ID, Key: issueK, Title: is.Title, URL: s.Cfg.BaseURL + "/i/" + is.ID},
-			Project:      RunnerJobProject{Key: p.Key, Rights: projectRights, Build: p.AgentsBuild, Network: p.AgentsNetwork},
+			Project:      RunnerJobProject{Key: p.Key, Rights: projectRights, Build: p.AgentsBuild, Internet: p.AgentsInternet},
 			Agent:        RunnerJobAgent{ID: *j.AgentID, Name: agName, GitName: setup.GitName, GitEmail: setup.GitEmail},
 			Program:      setup.Program,
 			Model:        setup.Model,
@@ -2399,6 +2416,7 @@ func (s *Service) handoffJob(ctx context.Context, ra RunnerActor, seq, now int64
 			Session:      session,
 			Minutes:      setup.MaxMinutes,
 			Repo:         repo,
+			MCPServers:   mcpServers,
 		}
 		handed = true
 		return s.publishJobTarget(ctx, q, j.ID, &is.ID, nil, p.ID, "job.changed", nil)
@@ -2881,12 +2899,14 @@ func (s *Service) notifyFailedSubIssue(ctx context.Context, q *store.Q, j AgentJ
 }
 
 // followUpJob turns undelivered inputs left on a completed job into the next queued job.
+// If no inputs wait but the issue still has an open blocker and remains assigned to this agent,
+// it queues a resume job waiting on the blocker so work resumes once the blocker is done.
 func (s *Service) followUpJob(ctx context.Context, q *store.Q, ra RunnerActor, ended AgentJob, now int64) error {
 	var inputs []struct {
 		ID   string `db:"id"`
 		Kind string `db:"kind"`
 	}
-	if err := q.Select(ctx, &inputs, `SELECT id, kind FROM agent_job_inputs WHERE job_id = ? AND delivered_at IS NULL ORDER BY id`, ended.ID); err != nil || len(inputs) == 0 {
+	if err := q.Select(ctx, &inputs, `SELECT id, kind FROM agent_job_inputs WHERE job_id = ? AND delivered_at IS NULL ORDER BY id`, ended.ID); err != nil {
 		return err
 	}
 	if ended.AgentID == nil {
@@ -2894,9 +2914,34 @@ func (s *Service) followUpJob(ctx context.Context, q *store.Q, ra RunnerActor, e
 	}
 	// The job has ended; check access as non-active so resolved issues do not spawn follow-up jobs.
 	ended.State, ended.HandedAt = jobDone, nil
-	allowed, setup, _, _, _, err := s.jobAccessOK(ctx, q, ra.RunnerID, ra.UserID, ended)
+	allowed, setup, is, _, _, err := s.jobAccessOK(ctx, q, ra.RunnerID, ra.UserID, ended)
 	if err != nil || !allowed {
 		return err
+	}
+	if len(inputs) == 0 {
+		if ended.IssueID == nil || ended.TalkID != nil || is.AssigneeID == nil {
+			return nil
+		}
+		same, err := sameAgent(ctx, q, *is.AssigneeID, *ended.AgentID)
+		if err != nil || !same {
+			return err
+		}
+		nextID := store.NewID()
+		waitDetail, err := jobWaitReasonFor(ctx, q, nextID, *ended.IssueID, "")
+		if err != nil || waitDetail != waitBlocker {
+			return err
+		}
+		if err := q.Insert(ctx, "agent_jobs", "id, agent_id, issue_id, talk_id, project_id, runner_id, program, reason, state, attempt, detail, repo_id, branch, merge_default, created_at",
+			nextID, *ended.AgentID, ended.IssueID, nil, ended.ProjectID, setup.RunnerID, setup.Program, "resume", jobQueued, 0, waitDetail, ended.RepoID, ended.Branch, false, now); err != nil {
+			if store.Conflict(err) {
+				return nil
+			}
+			return err
+		}
+		if err := s.setIssueJobState(ctx, q, *ended.IssueID, agentQueued, agentWorking); err != nil {
+			return err
+		}
+		return s.publishJobTarget(ctx, q, nextID, ended.IssueID, nil, ended.ProjectID, "job.changed", nil)
 	}
 	reason := inputs[0].Kind
 	mergeDefault := false

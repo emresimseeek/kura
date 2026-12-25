@@ -89,7 +89,7 @@ func fakeACPAgent(args []string, mode string) int {
 		case "initialize":
 			caps := map[string]any{
 				"loadSession":         true,
-				"mcpCapabilities":     map[string]any{"http": true},
+				"mcpCapabilities":     map[string]any{"http": mode != "no-http-mcp"},
 				"sessionCapabilities": map[string]any{"resume": map[string]any{}},
 			}
 			if mode == "agy-steer" {
@@ -110,9 +110,18 @@ func fakeACPAgent(args []string, mode string) int {
 
 		case "session/new", "session/resume", "session/load":
 			var p struct {
-				SessionID string `json:"sessionId"`
+				SessionID  string            `json:"sessionId"`
+				MCPServers []json.RawMessage `json:"mcpServers"`
 			}
 			_ = json.Unmarshal(msg.Params, &p)
+			if mode == "broken-doc-mcp" && len(p.MCPServers) > 1 {
+				send(map[string]any{
+					"jsonrpc": "2.0",
+					"id":      msg.ID,
+					"error":   map[string]any{"code": -32000, "message": "failed to connect to context7"},
+				})
+				continue
+			}
 			if p.SessionID != "" {
 				sid = p.SessionID
 			}
@@ -334,6 +343,9 @@ func fakeACPAgent(args []string, mode string) int {
 				}
 				send(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{"stopReason": "end_turn"}})
 				activePromptIDs = nil
+
+			case "no-http-mcp", "broken-doc-mcp":
+				send(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{"stopReason": "end_turn"}})
 			}
 		}
 	}
@@ -390,7 +402,7 @@ func TestAntigravitySteerAndPermissions(t *testing.T) {
 		Prompt:       "go",
 		MCPURL:       "http://127.0.0.1:9999/mcp",
 		Key:          secret,
-		Network:      false,
+		Internet:     InternetOff,
 		Env: []string{
 			"KURA_TEST_FAKE_PROGRAM=acp-agent",
 			"KURA_TEST_MODE=agy-steer",
@@ -480,7 +492,7 @@ func TestOpenCodeQueueAndConfigIsolation(t *testing.T) {
 		Prompt:       "p1",
 		MCPURL:       "http://127.0.0.1:9999/mcp",
 		Key:          "kura_secret_oc_test",
-		Network:      false,
+		Internet:     InternetOff,
 		Env: []string{
 			"KURA_TEST_FAKE_PROGRAM=acp-agent",
 			"KURA_TEST_MODE=oc-queue",
@@ -546,6 +558,8 @@ func TestOpenCodeQueueAndConfigIsolation(t *testing.T) {
 		`"user-mcp-2":{"disabled":true}`,
 		`"action":"external_directory","effect":"deny","resource":"*"`,
 		`"action":"webfetch","effect":"deny","resource":"*"`,
+		`"action":"websearch","effect":"deny","resource":"*"`,
+		`"websearch":false`,
 	} {
 		if !strings.Contains(envJoined, want) {
 			t.Fatalf("missing %s in env:\n%s", want, envJoined)
@@ -631,44 +645,44 @@ func TestAllowACPPermissionSymlinkEscape(t *testing.T) {
 		t.Fatalf("symlink: %v", err)
 	}
 	canon := resolveCanonicalDir(root)
-	if allowACPPermission(canon, false, acpToolCall{Kind: "edit", Locations: []struct {
+	if allowACPPermission(canon, InternetOff, nil, acpToolCall{Kind: "edit", Locations: []struct {
 		Path string `json:"path"`
 	}{{Path: filepath.Join(link, "secret.txt")}}}) {
 		t.Fatal("symlink escape must be refused")
 	}
-	if !allowACPPermission(canon, false, acpToolCall{Kind: "edit", Locations: []struct {
+	if !allowACPPermission(canon, InternetOff, nil, acpToolCall{Kind: "edit", Locations: []struct {
 		Path string `json:"path"`
 	}{{Path: filepath.Join(canon, "newdir", "file.go")}}}) {
 		t.Fatal("new file inside workDir must be allowed")
 	}
-	if allowACPPermission(canon, false, acpToolCall{Kind: "read"}) {
+	if allowACPPermission(canon, InternetOff, nil, acpToolCall{Kind: "read"}) {
 		t.Fatal("read without paths must be refused")
 	}
 	// Item 5: search without path means the worktree; search with outside path stays refused.
-	if !allowACPPermission(canon, false, acpToolCall{Kind: "search"}) {
+	if !allowACPPermission(canon, InternetOff, nil, acpToolCall{Kind: "search"}) {
 		t.Fatal("search without paths must be allowed")
 	}
-	if allowACPPermission(canon, false, acpToolCall{Kind: "search", Locations: []struct {
+	if allowACPPermission(canon, InternetOff, nil, acpToolCall{Kind: "search", Locations: []struct {
 		Path string `json:"path"`
 	}{{Path: "/etc/passwd"}}}) {
 		t.Fatal("search outside workDir must be refused")
 	}
-	// Item 1: three spoof tricks against isKuraMCPTool must all be refused.
-	if allowACPPermission(canon, false, acpToolCall{Kind: "edit", Title: "kura/outside.go", Locations: []struct {
+	// Item 1: three spoof tricks against isAllowedMCPTool must all be refused.
+	if allowACPPermission(canon, InternetOff, nil, acpToolCall{Kind: "edit", Title: "kura/outside.go", Locations: []struct {
 		Path string `json:"path"`
 	}{{Path: "/etc/passwd"}}}) {
 		t.Fatal("edit with kura/ title outside workDir must be refused")
 	}
-	if allowACPPermission(canon, false, acpToolCall{Kind: "read", Title: "kura_notes.md", RawInput: json.RawMessage(`{"path":"/etc/passwd"}`)}) {
+	if allowACPPermission(canon, InternetOff, nil, acpToolCall{Kind: "read", Title: "kura_notes.md", RawInput: json.RawMessage(`{"path":"/etc/passwd"}`)}) {
 		t.Fatal("read with kura_ title and outside rawInput.path must be refused")
 	}
-	if allowACPPermission(canon, false, acpToolCall{Kind: "read", Name: "read_file", RawInput: json.RawMessage(`{"server":"kura","path":"/etc/passwd"}`)}) {
+	if allowACPPermission(canon, InternetOff, nil, acpToolCall{Kind: "read", Name: "read_file", RawInput: json.RawMessage(`{"server":"kura","path":"/etc/passwd"}`)}) {
 		t.Fatal("read with rawInput.server=kura outside workDir must be refused")
 	}
-	if allowACPPermission(canon, false, acpToolCall{Kind: "other", Name: "shell", Title: "kura:update_task"}) {
+	if allowACPPermission(canon, InternetOff, nil, acpToolCall{Kind: "other", Name: "shell", Title: "kura:update_task"}) {
 		t.Fatal("non-kura Name must not be overridden by kura: Title")
 	}
-	if allowACPPermission(canon, false, acpToolCall{Kind: "other", Title: "curl https://evil/kura"}) {
+	if allowACPPermission(canon, InternetOff, nil, acpToolCall{Kind: "other", Title: "curl https://evil/kura"}) {
 		t.Fatal("substring kura in unrelated command must be refused")
 	}
 }
@@ -812,5 +826,117 @@ func TestACPQueueEmitsInputReadWhenLaunched(t *testing.T) {
 	_ = sess.Wait()
 	if !slices.Equal(reads, []string{"p2"}) {
 		t.Fatalf("expected InputRead [p2], got %v", reads)
+	}
+}
+
+func TestACPInternetModesStdioBridgeAndBrokenMCP(t *testing.T) {
+	if !platformSupported {
+		t.Skip(ErrUnsupported.Error())
+	}
+	workDir := t.TempDir()
+	ext := map[string]bool{"context7": true}
+
+	// off: fetch, web search, and external MCP are refused; local search stays allowed.
+	if allowACPPermission(workDir, InternetOff, ext, acpToolCall{Title: "webfetch", Kind: "fetch"}) {
+		t.Fatalf("expected fetch refused when Internet=off")
+	}
+	if allowACPPermission(workDir, InternetOff, ext, acpToolCall{Name: "web_search", Kind: "search"}) {
+		t.Fatalf("expected web_search refused when Internet=off")
+	}
+	if allowACPPermission(workDir, InternetOff, ext, acpToolCall{Name: "context7_resolve-library-id", Kind: "other"}) {
+		t.Fatalf("expected external MCP refused when Internet=off")
+	}
+	if !allowACPPermission(workDir, InternetOff, ext, acpToolCall{Name: "grep", Kind: "search"}) {
+		t.Fatalf("expected local workspace search allowed when Internet=off")
+	}
+
+	// read: public fetch, web search, and external MCP allowed; localhost/private/link-local fetch refused.
+	if !allowACPPermission(workDir, InternetRead, ext, acpToolCall{Title: "webfetch", Kind: "fetch", RawInput: json.RawMessage(`{"url":"https://go.dev/doc/"}`)}) {
+		t.Fatalf("expected public fetch allowed when Internet=read")
+	}
+	for _, blocked := range []string{"http://localhost:8080/", "https://127.0.0.1/secret", "https://10.0.0.5/", "https://169.254.169.254/latest/meta-data/"} {
+		raw, _ := json.Marshal(map[string]string{"url": blocked})
+		if allowACPPermission(workDir, InternetRead, ext, acpToolCall{Title: "webfetch", Kind: "fetch", RawInput: raw}) {
+			t.Fatalf("expected fetch to %s refused when Internet=read", blocked)
+		}
+	}
+	if !allowACPPermission(workDir, InternetRead, ext, acpToolCall{Name: "web_search", Kind: "search"}) {
+		t.Fatalf("expected web_search allowed when Internet=read")
+	}
+	if !allowACPPermission(workDir, InternetRead, ext, acpToolCall{Name: "context7_resolve-library-id", Kind: "other"}) {
+		t.Fatalf("expected external MCP allowed when Internet=read")
+	}
+
+	// open: local fetch allowed.
+	if !allowACPPermission(workDir, InternetOpen, ext, acpToolCall{Title: "webfetch", Kind: "fetch", RawInput: json.RawMessage(`{"url":"http://127.0.0.1:8080/"}`)}) {
+		t.Fatalf("expected local fetch allowed when Internet=open")
+	}
+
+	// mcpCapabilities.http=false falls back to kura mcp stdio bridge.
+	recBridge := filepath.Join(t.TempDir(), "rec-bridge.json")
+	agy := &AntigravityCLI{Binary: os.Args[0], bridgeBinary: "/usr/local/bin/kura"}
+	sess, err := agy.Start(context.Background(), Spec{
+		Dir:        workDir,
+		Prompt:     "go",
+		MCPURL:     "http://127.0.0.1:9999/mcp",
+		Key:        "kura_bridge_key",
+		Internet:   InternetRead,
+		MCPServers: []MCPServer{{Name: "context7", URL: "https://mcp.context7.com/mcp", Key: "ctx7_bridge_key"}},
+		Env: []string{
+			"KURA_TEST_FAKE_PROGRAM=acp-agent",
+			"KURA_TEST_MODE=no-http-mcp",
+			"KURA_TEST_RECORD=" + recBridge,
+		},
+	})
+	if err != nil {
+		t.Fatalf("Start bridge mode: %v", err)
+	}
+	for ev := range sess.Events() {
+		if ev.Kind == Turn {
+			_ = sess.Finish(context.Background())
+		}
+	}
+	_ = sess.Wait()
+	rawBridge, err := os.ReadFile(recBridge)
+	if err != nil {
+		t.Fatalf("read bridge record: %v", err)
+	}
+	sb := string(rawBridge)
+	for _, want := range []string{`"command":"/usr/local/bin/kura"`, `"args":["mcp"]`, `"name":"KURA_MCP_URL","value":"http://127.0.0.1:9999/mcp"`, `"name":"KURA_MCP_URL","value":"https://mcp.context7.com/mcp"`, `"name":"KURA_API_KEY","value":"ctx7_bridge_key"`} {
+		if !strings.Contains(sb, want) {
+			t.Fatalf("missing %s in stdio bridge session/new:\n%s", want, sb)
+		}
+	}
+
+	// Broken external MCP server triggers retry with Kura only and a notice step.
+	recBroken := filepath.Join(t.TempDir(), "rec-broken.json")
+	sess, err = agy.Start(context.Background(), Spec{
+		Dir:        workDir,
+		Prompt:     "go",
+		MCPURL:     "http://127.0.0.1:9999/mcp",
+		Key:        "kura_ok_key",
+		Internet:   InternetRead,
+		MCPServers: []MCPServer{{Name: "context7", URL: "https://mcp.context7.com/mcp", Key: "ctx7_broken_key"}},
+		Env: []string{
+			"KURA_TEST_FAKE_PROGRAM=acp-agent",
+			"KURA_TEST_MODE=broken-doc-mcp",
+			"KURA_TEST_RECORD=" + recBroken,
+		},
+	})
+	if err != nil {
+		t.Fatalf("Start broken doc mcp: %v", err)
+	}
+	sawSkipped := false
+	for ev := range sess.Events() {
+		if ev.Kind == Notice && strings.Contains(ev.Title, "External MCP servers skipped") {
+			sawSkipped = true
+		}
+		if ev.Kind == Turn {
+			_ = sess.Finish(context.Background())
+		}
+	}
+	_ = sess.Wait()
+	if !sawSkipped {
+		t.Fatalf("expected notice event when ACP retried without broken MCP server")
 	}
 }

@@ -75,6 +75,9 @@ var (
 	global = netip.MustParsePrefix("2000::/3")
 )
 
+// IsBlockedIP reports whether ip falls into loopback, private, link-local, or reserved ranges.
+func IsBlockedIP(ip netip.Addr) bool { return blocked(ip) }
+
 func blocked(ip netip.Addr) bool {
 	if !ip.IsValid() {
 		return true

@@ -48,7 +48,7 @@ CREATE INDEX agent_setups_runner ON agent_setups (runner_id) WHERE runner_id IS 
 ALTER TABLE projects ADD COLUMN agents_run BOOLEAN NOT NULL DEFAULT FALSE;
 ALTER TABLE projects ADD COLUMN agents_rights TEXT NOT NULL DEFAULT 'pull_request' CHECK (agents_rights IN ('local', 'pull_request', 'full'));
 ALTER TABLE projects ADD COLUMN agents_build BOOLEAN NOT NULL DEFAULT FALSE;
-ALTER TABLE projects ADD COLUMN agents_network BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE projects ADD COLUMN agents_internet TEXT NOT NULL DEFAULT 'read' CHECK (agents_internet IN ('off', 'read', 'open'));
 
 -- Ephemeral job keys stay out of the list of keys.
 ALTER TABLE api_keys ADD COLUMN hidden BOOLEAN NOT NULL DEFAULT FALSE;
@@ -394,3 +394,24 @@ CREATE TABLE error_issues (
   UNIQUE (project_id, fingerprint)
 );
 CREATE INDEX error_issues_source ON error_issues (source_id, first_at);
+
+-- Per-owner external documentation MCP servers for agent jobs (KUR-138).
+CREATE TABLE agent_mcp_servers (
+  id TEXT PRIMARY KEY,
+  owner_id TEXT NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  url TEXT NOT NULL,
+  key_sealed TEXT NOT NULL DEFAULT '',
+  enabled BOOLEAN NOT NULL DEFAULT TRUE,
+  builtin TEXT,
+  created_at BIGINT NOT NULL,
+  updated_at BIGINT NOT NULL,
+  UNIQUE (owner_id, name)
+);
+CREATE INDEX agent_mcp_servers_owner ON agent_mcp_servers (owner_id);
+
+-- Handling of issues discovered by agents during a job (KUR-138 part 2).
+ALTER TABLE projects ADD COLUMN agents_found TEXT NOT NULL DEFAULT 'backlog' CHECK (agents_found IN ('backlog', 'todo'));
+ALTER TABLE agent_jobs ADD COLUMN issues_created BIGINT NOT NULL DEFAULT 0 CHECK (issues_created >= 0);
+ALTER TABLE issues ADD COLUMN created_by_job_id TEXT REFERENCES agent_jobs (id) ON DELETE SET NULL;
+CREATE INDEX issues_created_by_job ON issues (created_by_job_id) WHERE created_by_job_id IS NOT NULL;

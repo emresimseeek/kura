@@ -22,6 +22,20 @@ const (
 	RightsFull        = "full"
 )
 
+// Project internet levels from the server contract.
+const (
+	InternetOff  = "off"
+	InternetRead = "read"
+	InternetOpen = "open"
+)
+
+// MCPServer is an external documentation MCP server configured by the runner owner.
+type MCPServer struct {
+	Name string `json:"name"`
+	URL  string `json:"url"`
+	Key  string `json:"key,omitempty"`
+}
+
 // Step kinds accepted by POST /api/v1/runner/jobs/{id}/steps.
 const (
 	StepText    = "text"
@@ -102,22 +116,23 @@ type StopItem struct {
 
 // Job is one piece of work handed out by the server.
 type Job struct {
-	ID           string     `json:"id"`
-	Attempt      int        `json:"attempt"`
-	Reason       string     `json:"reason"`
-	Key          string     `json:"key"`
-	MCPURL       string     `json:"mcp_url"`
-	Issue        JobIssue   `json:"issue"`
-	Project      JobProject `json:"project"`
-	Agent        JobAgent   `json:"agent"`
-	Program      string     `json:"program"`
-	Model        string     `json:"model"`
-	Effort       string     `json:"effort"`
-	Instructions string     `json:"instructions"`
-	Prompt       string     `json:"prompt"`
-	Session      string     `json:"session"`
-	Minutes      int        `json:"minutes"`
-	Repo         *JobRepo   `json:"repo"`
+	ID           string      `json:"id"`
+	Attempt      int         `json:"attempt"`
+	Reason       string      `json:"reason"`
+	Key          string      `json:"key"`
+	MCPURL       string      `json:"mcp_url"`
+	Issue        JobIssue    `json:"issue"`
+	Project      JobProject  `json:"project"`
+	Agent        JobAgent    `json:"agent"`
+	Program      string      `json:"program"`
+	Model        string      `json:"model"`
+	Effort       string      `json:"effort"`
+	Instructions string      `json:"instructions"`
+	Prompt       string      `json:"prompt"`
+	Session      string      `json:"session"`
+	Minutes      int         `json:"minutes"`
+	Repo         *JobRepo    `json:"repo"`
+	MCPServers   []MCPServer `json:"mcp_servers,omitempty"`
 }
 
 // JobIssue describes the issue for a job.
@@ -130,10 +145,10 @@ type JobIssue struct {
 
 // JobProject describes project settings relevant to a job.
 type JobProject struct {
-	Key     string `json:"key"`
-	Rights  string `json:"rights"`
-	Build   bool   `json:"build"`
-	Network bool   `json:"network"`
+	Key      string `json:"key"`
+	Rights   string `json:"rights"`
+	Build    bool   `json:"build"`
+	Internet string `json:"internet"`
 }
 
 // JobAgent describes the agent identity for a job.

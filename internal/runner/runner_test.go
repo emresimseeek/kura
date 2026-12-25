@@ -408,7 +408,7 @@ func TestFullJobChainRedactsSecretsAndOpensPR(t *testing.T) {
 		Key:     jobKey,
 		MCPURL:  fs.srv.URL + "/mcp",
 		Issue:   JobIssue{ID: "i1", Key: "KUR-1", Title: "Add login"},
-		Project: JobProject{Key: "KUR", Rights: RightsPullRequest, Network: false},
+		Project: JobProject{Key: "KUR", Rights: RightsPullRequest, Internet: InternetOff},
 		Agent:   JobAgent{ID: "a1", Name: "Bot", GitName: "Bot", GitEmail: "bot@example.test"},
 		Program: program.Codex,
 		Prompt:  "do it",
@@ -435,8 +435,8 @@ func TestFullJobChainRedactsSecretsAndOpensPR(t *testing.T) {
 					return nil, errors.New("secret leaked into program env")
 				}
 			}
-			if spec.Network {
-				return nil, errors.New("expected Network=false")
+			if spec.Internet != program.InternetOff {
+				return nil, errors.New("expected Internet=off")
 			}
 			s := newFakeSession("sess-abc")
 			go func() {
@@ -855,5 +855,30 @@ func TestCleanupSkipsUnpushedWorktree(t *testing.T) {
 	r.wtMu.Unlock()
 	if reason == "" {
 		t.Fatal("expected unpushed reason recorded")
+	}
+}
+
+func TestRunnerMCPServerValidationAndRedaction(t *testing.T) {
+	if err := validateExternalMCPServer(MCPServer{Name: "context7", URL: "https://mcp.context7.com/mcp"}); err != nil {
+		t.Fatalf("expected valid context7 server: %v", err)
+	}
+	for _, bad := range []MCPServer{
+		{Name: "kura", URL: "https://docs.example.com/mcp"},
+		{Name: "BadName", URL: "https://docs.example.com/mcp"},
+		{Name: "docs", URL: "http://docs.example.com/mcp"},
+		{Name: "docs", URL: "https://127.0.0.1/mcp"},
+		{Name: "docs", URL: "https://user:pass@docs.example.com/mcp"},
+	} {
+		if err := validateExternalMCPServer(bad); err == nil {
+			t.Fatalf("expected %+v rejected", bad)
+		}
+	}
+	if got := normalizeJobInternet(""); got != InternetOff {
+		t.Fatalf("empty internet must fail closed to off, got %q", got)
+	}
+	red := newRedactor("runner_tok_12345", "kura_job_12345")
+	red.Add("ctx7_key_12345")
+	if out := red.Scrub("failed with ctx7_key_12345"); strings.Contains(out, "ctx7_key_12345") {
+		t.Fatalf("expected external MCP key redacted, got %q", out)
 	}
 }

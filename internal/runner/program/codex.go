@@ -27,17 +27,24 @@ const (
 //     thread config (`features` and `memories` tables).
 //   - Before starting or resuming a thread, `config/read` lists all effective MCP servers
 //     (user and trusted-project layers). Every existing server is explicitly overridden with
-//     `enabled: false`, and only `kura` is enabled with `bearer_token_env_var: "KURA_API_KEY"`
-//     and `default_tools_approval_mode: "approve"` (verified on 0.180.0 so mutating Kura tools
-//     run with approvalPolicy "never" and elicitations declined). The key is never placed on
-//     argv or in config files.
-//   - `shell_environment_policy` excludes KURA_API_KEY (and keeps default secret exclusions)
-//     so agent shell commands do not receive the MCP key while Codex's own MCP client does.
+//     `enabled: false`, `kura` is enabled with `bearer_token_env_var: "KURA_API_KEY"`, and
+//     external documentation MCP servers (when Spec.Internet is not "off") are added with
+//     `required: false`, `startup_timeout_sec: 10`, and `bearer_token_env_var:
+//     "KURA_MCP_KEY_<NAME>"` when keyed, all with `default_tools_approval_mode: "approve"`
+//     (verified on 0.180.0 so mutating tools run with approvalPolicy "never" and elicitations
+//     declined). Keys are never placed on argv or in config files.
+//   - `shell_environment_policy` excludes KURA_API_KEY and external MCP key env vars (and keeps
+//     default secret exclusions) so agent shell commands do not receive MCP keys while Codex's
+//     own MCP client does.
 //   - `approvalPolicy: "never"` prevents terminal prompts; all server-initiated approval,
 //     user-input, and elicitation requests fail closed (declined/denied/empty).
-//   - `sandbox: "workspace-write"` confines shell writes to Dir (plus temp dirs). When
-//     Spec.Network is false, `networkAccess` is false (search via web_search stays); when true,
-//     `networkAccess` is true.
+//   - `sandbox: "workspace-write"` confines shell writes to Dir (plus temp dirs).
+//     Spec.Internet="off" sets `web_search: "disabled"` and `networkAccess: false`; "read" sets
+//     `web_search: "live"` and `networkAccess: false`; "open" sets `web_search: "live"` and
+//     `networkAccess: true`.
+//   - If `thread/start` or `thread/resume` fails while external MCP servers are configured
+//     (and not because of auth or model selection), the adapter retries with Kura only and
+//     emits a notice step without stopping the job.
 //
 // What Codex app-server cannot restrict here (verified on 0.180.0):
 //
@@ -50,7 +57,9 @@ const (
 //   - `workspaceWrite` leaves /tmp and $TMPDIR writable so builds work.
 //
 //   - Stable `ConfigReadResponse` has no per-host shell allowlist (`network_proxy` is
-//     experimental), so Spec.Network=false blocks all outbound shell traffic (MCP still works).
+//     experimental), so Spec.Internet "off" and "read" block all outbound shell traffic
+//     (MCP still works). Codex exposes no documented allow/deny host filter for `web_search`
+//     to block localhost, private, or link-local addresses in "read" mode.
 //
 //   - `thread/tokenUsage/updated` reports cumulative totals without a per-model split or a
 //     helper flag; usage is attributed to the thread's active model (`model/rerouted` updates it).
@@ -87,10 +96,21 @@ func (c *CodexCLI) maxLineBytes() int {
 	return DefaultMaxLineBytes
 }
 
-func codexEnv(extra []string, key string) []string {
+const codexMCPStartupTimeoutSec = 10
+
+func codexEnv(extra []string, key string, ext []MCPServer) []string {
 	groups := [][]string{envFromHost("CODEX_HOME"), extra}
+	var keys []string
 	if key != "" {
-		groups = append(groups, []string{codexMCPKeyEnvVar + "=" + key})
+		keys = append(keys, codexMCPKeyEnvVar+"="+key)
+	}
+	for _, srv := range ext {
+		if srv.Key != "" {
+			keys = append(keys, mcpEnvVarName(srv.Name)+"="+srv.Key)
+		}
+	}
+	if len(keys) > 0 {
+		groups = append(groups, keys)
 	}
 	return baseEnv(mergeEnv(groups...))
 }
@@ -108,7 +128,7 @@ func (c *CodexCLI) Check(ctx context.Context) (Status, error) {
 	checkCtx, cancel := context.WithTimeout(ctx, codexCheckTimeout)
 	defer cancel()
 
-	env := codexEnv(c.extraEnv, "")
+	env := codexEnv(c.extraEnv, "", nil)
 	verOut, _, verCode, verErr := runCommand(checkCtx, path, []string{"--version"}, env, 4<<10)
 	if verErr != nil && verCode == -1 {
 		return Status{}, verErr
@@ -152,7 +172,8 @@ func (c *CodexCLI) Start(ctx context.Context, spec Spec) (Session, error) {
 		"--disable", "remote_plugin",
 		"--disable", "external_agent_memory_import",
 	}
-	proc, err := StartProcess(ctx, binPath, args, spec.Dir, codexEnv(spec.Env, spec.Key))
+	ext := externalMCPServers(spec)
+	proc, err := StartProcess(ctx, binPath, args, spec.Dir, codexEnv(spec.Env, spec.Key, ext))
 	if err != nil {
 		return nil, err
 	}
@@ -161,7 +182,8 @@ func (c *CodexCLI) Start(ctx context.Context, spec Spec) (Session, error) {
 		proc:         proc,
 		ctx:          ctx,
 		spec:         spec,
-		secret:       spec.Key,
+		extMCP:       ext,
+		secrets:      specSecrets(spec),
 		maxLineBytes: c.maxLineBytes(),
 		finishGrace:  c.finishGrace,
 		events:       make(chan Event, 128),
@@ -241,9 +263,9 @@ func (s *codexSession) handshake(ctx context.Context) error {
 		return fmt.Errorf("codex config/read: %w", err)
 	}
 
-	mcpOverride := make(map[string]any, len(cfgResp.Config.MCPServers)+1)
+	baseMCPOverride := make(map[string]any, len(cfgResp.Config.MCPServers)+1)
 	for name := range cfgResp.Config.MCPServers {
-		mcpOverride[name] = map[string]any{"enabled": false}
+		baseMCPOverride[name] = map[string]any{"enabled": false}
 	}
 	if s.spec.MCPURL != "" {
 		srv := map[string]any{
@@ -254,7 +276,34 @@ func (s *codexSession) handshake(ctx context.Context) error {
 		if s.spec.Key != "" {
 			srv["bearer_token_env_var"] = codexMCPKeyEnvVar
 		}
-		mcpOverride[codexMCPName] = srv
+		baseMCPOverride[codexMCPName] = srv
+	}
+	mcpOverride := make(map[string]any, len(baseMCPOverride)+len(s.extMCP))
+	for k, v := range baseMCPOverride {
+		mcpOverride[k] = v
+	}
+	excludedEnv := []string{codexMCPKeyEnvVar}
+	for _, extSrv := range s.extMCP {
+		srv := map[string]any{
+			"url":                         extSrv.URL,
+			"enabled":                     true,
+			"required":                    false,
+			"startup_timeout_sec":         codexMCPStartupTimeoutSec,
+			"default_tools_approval_mode": "approve",
+		}
+		if extSrv.Key != "" {
+			envName := mcpEnvVarName(extSrv.Name)
+			srv["bearer_token_env_var"] = envName
+			excludedEnv = append(excludedEnv, envName)
+		}
+		mcpOverride[extSrv.Name] = srv
+	}
+
+	internet := normalizeInternet(s.spec.Internet)
+	shellNet := internet == InternetOpen
+	webSearch := "live"
+	if internet == InternetOff {
+		webSearch = "disabled"
 	}
 
 	cfg := map[string]any{
@@ -285,13 +334,14 @@ func (s *codexSession) handshake(ctx context.Context) error {
 		"analytics": map[string]any{
 			"enabled": false,
 		},
+		"web_search": webSearch,
 		"shell_environment_policy": map[string]any{
 			"inherit":                 "all",
 			"ignore_default_excludes": false,
-			"exclude":                 []string{codexMCPKeyEnvVar},
+			"exclude":                 excludedEnv,
 		},
 		"sandbox_workspace_write": map[string]any{
-			"network_access": s.spec.Network,
+			"network_access": shellNet,
 		},
 		"mcp_servers": mcpOverride,
 	}
@@ -327,7 +377,23 @@ func (s *codexSession) handshake(ctx context.Context) error {
 		Model string `json:"model"`
 	}
 	if err := s.rpc.call(initCtx, method, params, &threadResp); err != nil {
-		return fmt.Errorf("codex %s: %w", method, err)
+		if len(s.extMCP) > 0 && ctx.Err() == nil && !isCodexNonMCPError(err) {
+			cfg["mcp_servers"] = baseMCPOverride
+			retryCtx, retryCancel := context.WithTimeout(ctx, codexRPCTimeout)
+			retryErr := s.rpc.call(retryCtx, method, params, &threadResp)
+			retryCancel()
+			if retryErr != nil {
+				return fmt.Errorf("codex %s: %w", method, retryErr)
+			}
+			emitEvent(s.events, s.abortEvents, Event{
+				Kind:   Notice,
+				Title:  "External MCP servers skipped",
+				Body:   redactSecrets(sanitizeLine(err.Error(), defaultTitleBytes), s.secrets),
+				Failed: true,
+			})
+		} else {
+			return fmt.Errorf("codex %s: %w", method, err)
+		}
 	}
 	if threadResp.Thread.ID == "" {
 		return fmt.Errorf("codex %s returned empty thread id", method)
@@ -356,7 +422,7 @@ func (s *codexSession) startTurn(ctx context.Context, threadID, text string) err
 		"approvalPolicy": "never",
 		"sandboxPolicy": map[string]any{
 			"type":          "workspaceWrite",
-			"networkAccess": s.spec.Network,
+			"networkAccess": normalizeInternet(s.spec.Internet) == InternetOpen,
 			"writableRoots": []string{},
 		},
 	}
@@ -389,7 +455,8 @@ type codexSession struct {
 	proc         *Process
 	ctx          context.Context
 	spec         Spec
-	secret       string
+	extMCP       []MCPServer
+	secrets      []string
 	maxLineBytes int
 	finishGrace  time.Duration
 	rpc          *rpcClient
@@ -496,7 +563,7 @@ func (s *codexSession) Send(ctx context.Context, text string) (bool, error) {
 	s.sendMu.Unlock()
 	emitEvent(s.events, s.abortEvents, Event{
 		Kind: InputRead,
-		Body: redactSecret(text, s.secret),
+		Body: redactSecrets(text, s.secrets),
 		At:   time.Now(),
 	})
 	return false, nil
@@ -740,7 +807,7 @@ func (s *codexSession) onNotify(method string, params json.RawMessage) {
 		if json.Unmarshal(params, &n) != nil {
 			return
 		}
-		detail := redactSecret(sanitizeLine(n.Error.Message, defaultTitleBytes), s.secret)
+		detail := redactSecrets(sanitizeLine(n.Error.Message, defaultTitleBytes), s.secrets)
 		if n.WillRetry {
 			emitEvent(s.events, s.abortEvents, Event{
 				Kind:  Notice,
@@ -810,7 +877,7 @@ func (s *codexSession) onNotify(method string, params json.RawMessage) {
 			if outcome == Failed && s.limitReached {
 				outcome = Limit
 			}
-			detail = redactSecret(sanitizeLine(te.Message, defaultTitleBytes), s.secret)
+			detail = redactSecrets(sanitizeLine(te.Message, defaultTitleBytes), s.secrets)
 			s.lastErrOutcome = outcome
 			s.lastErrDetail = detail
 			if outcome == Limit {
@@ -866,7 +933,7 @@ func (s *codexSession) handleItemStarted(params json.RawMessage, now time.Time) 
 	if title == "" {
 		return
 	}
-	title = redactSecret(title, s.secret)
+	title = redactSecrets(title, s.secrets)
 	s.mu.Lock()
 	if n.Item.ID != "" {
 		s.toolNames[n.Item.ID] = title
@@ -919,7 +986,7 @@ func (s *codexSession) handleItemCompleted(params json.RawMessage, now time.Time
 			emitEvent(s.events, s.abortEvents, Event{
 				Kind: Text,
 				Ref:  it.ID,
-				Body: redactSecret(it.Text, s.secret),
+				Body: redactSecrets(it.Text, s.secrets),
 				At:   now,
 			})
 		}
@@ -973,8 +1040,8 @@ func (s *codexSession) handleItemCompleted(params json.RawMessage, now time.Time
 	emitEvent(s.events, s.abortEvents, Event{
 		Kind:   ToolResult,
 		Ref:    it.ID,
-		Title:  redactSecret(title, s.secret),
-		Body:   truncateBytes(redactSecret(body, s.secret), defaultBodyBytes),
+		Title:  redactSecrets(title, s.secrets),
+		Body:   truncateBytes(redactSecrets(body, s.secrets), defaultBodyBytes),
 		At:     now,
 		Took:   took,
 		Failed: failed,
@@ -1004,6 +1071,14 @@ func codexItemTitle(it codexItem) string {
 	default:
 		return ""
 	}
+}
+
+func isCodexNonMCPError(err error) bool {
+	if classifyText(err.Error()) == SignedOut {
+		return true
+	}
+	low := strings.ToLower(err.Error())
+	return strings.Contains(low, "modelnotfound") || strings.Contains(low, "model not found")
 }
 
 func classifyCodexError(te codexTurnError) Outcome {
@@ -1064,7 +1139,7 @@ func (s *codexSession) buildResult(waitErr error) Result {
 	}
 	if readErr != nil {
 		res.Outcome = Failed
-		res.Detail = redactSecret(sanitizeLine(readErr.Error(), defaultTitleBytes), s.secret)
+		res.Detail = redactSecrets(sanitizeLine(readErr.Error(), defaultTitleBytes), s.secrets)
 		return res
 	}
 	if s.proc.Stopping() && !s.finishKilled.Load() {
@@ -1086,7 +1161,7 @@ func (s *codexSession) buildResult(waitErr error) Result {
 		if detail == "" {
 			detail = waitErr.Error()
 		}
-		res.Detail = redactSecret(sanitizeLine(detail, defaultTitleBytes), s.secret)
+		res.Detail = redactSecrets(sanitizeLine(detail, defaultTitleBytes), s.secrets)
 		return res
 	}
 	if activeTurn {

@@ -36,7 +36,7 @@ func (e *env) runnerSetup(name string, worksFor string) *runnerFixture {
 	f.runner, f.token = paired.Runner, paired.Token
 	f.ra = must(e.RunnerActor(ctx, f.token, "192.0.2.1"))(e.t)
 
-	must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{AgentsRun: ptr(true), AgentsRights: ptr(rightsPullRequest), AgentsBuild: ptr(true), AgentsNetwork: ptr(true)}))(e.t)
+	must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{AgentsRun: ptr(true), AgentsRights: ptr(rightsPullRequest), AgentsBuild: ptr(true), AgentsInternet: ptr(internetOpen)}))(e.t)
 	must(e.SetAgentSetup(ctx, e.owner, bot.UserID, AgentSetupInput{
 		RunnerID: &f.runner.ID, Program: "codex", Model: "gpt-5", Effort: "high",
 		Instructions: "Follow repository rules.", WorksFor: worksFor, MaxMinutes: 60,
@@ -217,7 +217,7 @@ func TestRunnerLostAnswerAndInstanceReplace(t *testing.T) {
 			t.Fatalf("poll 1: %+v", p1.Jobs)
 		}
 		k1 := p1.Jobs[0].Key
-		if !p1.Jobs[0].Project.Network || !p1.Jobs[0].Project.Build || p1.Jobs[0].Project.Rights != rightsPullRequest {
+		if p1.Jobs[0].Project.Internet != internetOpen || !p1.Jobs[0].Project.Build || p1.Jobs[0].Project.Rights != rightsPullRequest {
 			t.Fatalf("unexpected project flags: %+v", p1.Jobs[0].Project)
 		}
 		if strings.Contains(p1.Jobs[0].Prompt, "STRANGER_COMMENT_BODY") || strings.Contains(p1.Jobs[0].Prompt, "\nnewline") || !strings.Contains(p1.Jobs[0].Prompt, "Commit:") || !strings.Contains(strings.ToLower(p1.Jobs[0].Prompt), "do not commit") {

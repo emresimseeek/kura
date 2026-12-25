@@ -633,12 +633,18 @@ func (s *Service) CreateIssueFrom(ctx context.Context, a Actor, projectID string
 		plan, below := parts.inputs(children)
 		out.LeftOut = onlyOnce(append(left, below...))
 		if len(plan) == 0 {
+			if err := reserveJobIssues(ctx, q, a, 1); err != nil {
+				return err
+			}
 			is, err := s.newIssue(ctx, q, a, acc, main)
 			if err != nil {
 				return err
 			}
 			id = is.ID
 			return markOutside(ctx, q, id, top)
+		}
+		if err := reserveJobIssues(ctx, q, a, 1+len(plan)); err != nil {
+			return err
 		}
 		aboutMany(ctx)
 		made, err := s.createPlan(ctx, q, a, acc, "", IssuePlanInput{Issue: main, Plan: plan})

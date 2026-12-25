@@ -28,10 +28,16 @@ const (
 // Isolation and limits:
 //   - Launched with `--stdio --process-per-session --disable-telemetry
 //     --include-default-customizations=false --sandbox`.
-//   - Kura is passed only in `session/new` (or resume/load) `mcpServers` over stdio
-//     JSON-RPC — never on argv and never written to disk.
-//   - Permission requests are answered by rule: allowed inside Dir and for Kura MCP
-//     tools, refused outside and for URL fetch when Spec.Network is false.
+//   - Kura and enabled external documentation MCP servers are passed only in `session/new` (or
+//     resume/load) `mcpServers`: as HTTP when `initialize` advertises `mcpCapabilities.http`,
+//     otherwise through the `kura mcp` stdio bridge. Keys are never placed on argv or written
+//     to disk.
+//   - Permission requests are answered by rule: allowed inside Dir and for Kura (plus
+//     configured external MCP servers when Spec.Internet is not "off"); fetch and web search
+//     are refused when Spec.Internet is "off" and allowed for "read" and "open" (with fetch
+//     URLs to localhost, private, and link-local hosts refused in "read" mode).
+//   - If `session/new`, `session/resume`, or `session/load` fails (non-auth) while external MCP
+//     servers are present, the adapter retries with Kura only and emits a notice step.
 //   - Send while a turn runs sends a concurrent `session/prompt` to steer (now=true).
 //
 // What Antigravity ACP cannot restrict or was not verified live here (machine signed out):
@@ -49,6 +55,7 @@ type AntigravityCLI struct {
 	MaxLineBytes int
 	extraEnv     []string
 	finishGrace  time.Duration
+	bridgeBinary string
 }
 
 var _ Program = (*AntigravityCLI)(nil)
@@ -117,8 +124,9 @@ func (a *AntigravityCLI) Start(ctx context.Context, spec Spec) (Session, error) 
 			"--include-default-customizations=false",
 			"--sandbox",
 		},
-		env:   baseEnv(spec.Env),
-		steer: true,
+		env:          baseEnv(spec.Env),
+		steer:        true,
+		bridgeBinary: a.bridgeBinary,
 	})
 }
 
@@ -129,18 +137,24 @@ func (a *AntigravityCLI) Start(ctx context.Context, spec Spec) (Session, error) 
 //   - Before starting `opencode acp`, `opencode debug config --standalone` discovers existing
 //     user MCP server names; every one is disabled via in-memory `OPENCODE_CONFIG_CONTENT`
 //     (verified on v2.6.7: `opencode mcp list --standalone` reports no configured servers).
-//   - Kura is passed only in `session/new` (or resume/load) `mcpServers` over stdio JSON-RPC
-//     (v2.6.7 does not expand `{env:VAR}` there, so the header travels on stdin, never on argv
-//     or in a file). Mutating Kura tools run without prompting (verified on v2.6.7).
-//   - `OPENCODE_CONFIG_CONTENT` sets `external_directory: deny`, and `webfetch: deny` when
-//     Spec.Network is false (keeping `websearch`).
+//   - Kura and enabled external documentation MCP servers are passed only in `session/new` (or
+//     resume/load) `mcpServers`: as HTTP when `initialize` advertises `mcpCapabilities.http`,
+//     otherwise through the `kura mcp` stdio bridge (v2.6.7 does not expand `{env:VAR}` there,
+//     so headers travel on stdin or bridge env, never on argv or in a file). Mutating Kura
+//     tools run without prompting (verified on v2.6.7).
+//   - `OPENCODE_CONFIG_CONTENT` sets `external_directory: deny`; when Spec.Internet is "off" it
+//     also sets `webfetch: deny`, `websearch: deny`, and `"websearch": false`.
+//   - If `session/new`, `session/resume`, or `session/load` fails (non-auth) while external MCP
+//     servers are present, the adapter retries with Kura only and emits a notice step.
 //   - Send while a turn runs queues messages in FIFO order and returns now=false; any items
 //     still queued when Finish, Stop, or an error ends the session are returned in Result.Undelivered.
 //
 // What OpenCode ACP cannot restrict here:
 //   - OpenCode has no OS sandbox for shell (`execute`) commands: shell commands can still reach
-//     paths outside Dir and network hosts regardless of Spec.Network. Run inside a container
+//     paths outside Dir and network hosts regardless of Spec.Internet. Run inside a container
 //     when strict filesystem or network isolation is required.
+//   - OpenCode cannot enforce localhost/private/link-local blocks inside `webfetch` beyond ACP
+//     permission prompts (DNS rebinding and redirects are not filtered).
 //   - OpenCode ACP advertises no system-prompt field on `session/new`, so Spec.Instructions is
 //     prepended to the initial prompt when starting a new session.
 //   - OpenCode's own `usage_update` reports context occupancy, not cumulative tokens; only
@@ -154,6 +168,7 @@ type OpenCodeCLI struct {
 	MaxLineBytes int
 	extraEnv     []string
 	finishGrace  time.Duration
+	bridgeBinary string
 }
 
 var _ Program = (*OpenCodeCLI)(nil)
@@ -229,7 +244,7 @@ func (o *OpenCodeCLI) Start(ctx context.Context, spec Spec) (Session, error) {
 	}
 
 	base := openCodeEnv(spec.Env)
-	content, err := buildOpenCodeConfigContent(ctx, binPath, base, spec.Network)
+	content, err := buildOpenCodeConfigContent(ctx, binPath, base, spec.Internet)
 	if err != nil {
 		return nil, err
 	}
@@ -242,10 +257,11 @@ func (o *OpenCodeCLI) Start(ctx context.Context, spec Spec) (Session, error) {
 		args:         []string{"acp"},
 		env:          env,
 		steer:        false,
+		bridgeBinary: o.bridgeBinary,
 	})
 }
 
-func buildOpenCodeConfigContent(ctx context.Context, binPath string, env []string, network bool) (string, error) {
+func buildOpenCodeConfigContent(ctx context.Context, binPath string, env []string, internet string) (string, error) {
 	cfgCtx, cancel := context.WithTimeout(ctx, acpCheckTimeout)
 	defer cancel()
 	args := []string{"debug", "config", "--standalone"}
@@ -276,11 +292,16 @@ func buildOpenCodeConfigContent(ctx context.Context, binPath string, env []strin
 	perms := []map[string]any{
 		{"action": "external_directory", "resource": "*", "effect": "deny"},
 	}
-	if !network {
-		perms = append(perms, map[string]any{"action": "webfetch", "resource": "*", "effect": "deny"})
-	}
 	cfg := map[string]any{
 		"permissions": perms,
+	}
+	if normalizeInternet(internet) == InternetOff {
+		perms = append(perms,
+			map[string]any{"action": "webfetch", "resource": "*", "effect": "deny"},
+			map[string]any{"action": "websearch", "resource": "*", "effect": "deny"},
+		)
+		cfg["permissions"] = perms
+		cfg["websearch"] = false
 	}
 	if len(disabled) > 0 {
 		cfg["mcp"] = map[string]any{"servers": disabled}
@@ -300,6 +321,7 @@ type acpConfig struct {
 	maxLineBytes int
 	finishGrace  time.Duration
 	steer        bool
+	bridgeBinary string
 }
 
 func startACP(ctx context.Context, spec Spec, cfg acpConfig) (Session, error) {
@@ -323,7 +345,9 @@ func startACP(ctx context.Context, spec Spec, cfg acpConfig) (Session, error) {
 		proc:         proc,
 		ctx:          ctx,
 		spec:         spec,
-		secret:       spec.Key,
+		internet:     normalizeInternet(spec.Internet),
+		extMCP:       externalMCPServers(spec),
+		secrets:      specSecrets(spec),
 		maxLineBytes: cfg.maxLineBytes,
 		workDir:      resolveCanonicalDir(spec.Dir),
 		events:       make(chan Event, 128),
@@ -352,14 +376,17 @@ type acpConfigOption struct {
 }
 
 type acpSession struct {
-	cfg          acpConfig
-	proc         *Process
-	ctx          context.Context
-	spec         Spec
-	secret       string
-	maxLineBytes int
-	workDir      string
-	rpc          *rpcClient
+	cfg           acpConfig
+	proc          *Process
+	ctx           context.Context
+	spec          Spec
+	internet      string
+	extMCP        []MCPServer
+	secrets       []string
+	allowedExtMCP map[string]bool
+	maxLineBytes  int
+	workDir       string
+	rpc           *rpcClient
 
 	id              atomic.Value // string
 	suppressUpdates atomic.Bool
@@ -414,7 +441,11 @@ func (s *acpSession) handshake(ctx context.Context) error {
 
 	var initResp struct {
 		AgentCapabilities struct {
-			LoadSession         bool `json:"loadSession"`
+			LoadSession     bool `json:"loadSession"`
+			MCPCapabilities struct {
+				HTTP bool `json:"http"`
+				SSE  bool `json:"sse"`
+			} `json:"mcpCapabilities"`
 			SessionCapabilities struct {
 				Resume json.RawMessage `json:"resume"`
 			} `json:"sessionCapabilities"`
@@ -445,25 +476,30 @@ func (s *acpSession) handshake(ctx context.Context) error {
 		return fmt.Errorf("%s initialize: %w", s.cfg.name, err)
 	}
 
-	mcpServers := []map[string]any{}
-	if s.spec.MCPURL != "" {
-		srv := map[string]any{
-			"type": "http",
-			"name": acpMCPServerName,
-			"url":  s.spec.MCPURL,
+	useHTTP := initResp.AgentCapabilities.MCPCapabilities.HTTP
+	bridgeBin := s.cfg.bridgeBinary
+	if !useHTTP && bridgeBin == "" {
+		if exe, exeErr := os.Executable(); exeErr == nil {
+			bridgeBin = exe
 		}
-		if s.spec.Key != "" {
-			srv["headers"] = []map[string]string{
-				{"name": "Authorization", "value": "Bearer " + s.spec.Key},
-			}
-		}
-		mcpServers = append(mcpServers, srv)
 	}
+	baseMCP := buildACPMCPServers(s.spec, nil, useHTTP, bridgeBin)
+	allMCP := buildACPMCPServers(s.spec, s.extMCP, useHTTP, bridgeBin)
+	if !useHTTP && bridgeBin == "" && s.spec.MCPURL != "" {
+		return fmt.Errorf("%s does not support HTTP MCP and runner executable could not be resolved for stdio bridge", s.cfg.name)
+	}
+	allowedExt := make(map[string]bool, len(s.extMCP))
+	for _, srv := range s.extMCP {
+		allowedExt[srv.Name] = true
+	}
+	s.mu.Lock()
+	s.allowedExtMCP = allowedExt
+	s.mu.Unlock()
 
 	hasSysAppend := initResp.AgentCapabilities.Meta.Antigravity.SystemPrompt.Append
 	params := map[string]any{
 		"cwd":        s.spec.Dir,
-		"mcpServers": mcpServers,
+		"mcpServers": allMCP,
 	}
 	if s.spec.Instructions != "" && hasSysAppend {
 		params["_meta"] = map[string]any{
@@ -503,7 +539,36 @@ func (s *acpSession) handshake(ctx context.Context) error {
 			s.proc.Stop(defaultStopGrace)
 			return nil
 		}
-		return fmt.Errorf("%s %s: %w", s.cfg.name, method, err)
+		if len(s.extMCP) > 0 && ctx.Err() == nil {
+			params["mcpServers"] = baseMCP
+			retryCtx, retryCancel := context.WithTimeout(ctx, acpRPCTimeout)
+			retryErr := s.rpc.call(retryCtx, method, params, &sessResp)
+			retryCancel()
+			if retryErr != nil {
+				if classifyACPError(retryErr) == SignedOut {
+					s.mu.Lock()
+					s.signedOutEarly = true
+					s.lastErrOutcome = SignedOut
+					s.lastErrDetail = authDetail(s.cfg.name)
+					s.mu.Unlock()
+					s.rpc.close(retryErr)
+					s.proc.Stop(defaultStopGrace)
+					return nil
+				}
+				return fmt.Errorf("%s %s: %w", s.cfg.name, method, retryErr)
+			}
+			s.mu.Lock()
+			s.allowedExtMCP = nil
+			s.mu.Unlock()
+			emitEvent(s.events, s.abortEvents, Event{
+				Kind:   Notice,
+				Title:  "External MCP servers skipped",
+				Body:   redactSecrets(sanitizeLine(err.Error(), defaultTitleBytes), s.secrets),
+				Failed: true,
+			})
+		} else {
+			return fmt.Errorf("%s %s: %w", s.cfg.name, method, err)
+		}
 	}
 	s.suppressUpdates.Store(false)
 
@@ -530,6 +595,48 @@ func (s *acpSession) handshake(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+func buildACPMCPServers(spec Spec, ext []MCPServer, useHTTP bool, bridgeBin string) []map[string]any {
+	out := []map[string]any{}
+	add := func(name, endpoint, key string) {
+		if useHTTP {
+			srv := map[string]any{
+				"type": "http",
+				"name": name,
+				"url":  endpoint,
+			}
+			if key != "" {
+				srv["headers"] = []map[string]string{
+					{"name": "Authorization", "value": "Bearer " + key},
+				}
+			}
+			out = append(out, srv)
+			return
+		}
+		if bridgeBin == "" {
+			return
+		}
+		env := []map[string]string{
+			{"name": "KURA_MCP_URL", "value": endpoint},
+		}
+		if key != "" {
+			env = append(env, map[string]string{"name": "KURA_API_KEY", "value": key})
+		}
+		out = append(out, map[string]any{
+			"name":    name,
+			"command": bridgeBin,
+			"args":    []string{"mcp"},
+			"env":     env,
+		})
+	}
+	if spec.MCPURL != "" {
+		add(acpMCPServerName, spec.MCPURL, spec.Key)
+	}
+	for _, srv := range ext {
+		add(srv.Name, srv.URL, srv.Key)
+	}
+	return out
 }
 
 func (s *acpSession) applyConfigOptions(ctx context.Context, sid string, opts []acpConfigOption) error {
@@ -583,7 +690,7 @@ func (s *acpSession) applyConfigOptions(ctx context.Context, sid string, opts []
 			emitEvent(s.events, s.abortEvents, Event{
 				Kind:  Notice,
 				Title: "effort not accepted",
-				Body:  fmt.Sprintf("%s rejected effort %q: %s", s.cfg.name, s.spec.Effort, redactSecret(sanitizeLine(err.Error(), defaultTitleBytes), s.secret)),
+				Body:  fmt.Sprintf("%s rejected effort %q: %s", s.cfg.name, s.spec.Effort, redactSecrets(sanitizeLine(err.Error(), defaultTitleBytes), s.secrets)),
 			})
 		}
 	}
@@ -626,7 +733,7 @@ func (s *acpSession) Send(ctx context.Context, text string) (bool, error) {
 	s.sendMu.Unlock()
 	emitEvent(s.events, s.abortEvents, Event{
 		Kind: InputRead,
-		Body: redactSecret(text, s.secret),
+		Body: redactSecrets(text, s.secrets),
 		At:   time.Now(),
 	})
 	return false, nil
@@ -668,7 +775,7 @@ func (s *acpSession) awaitPrompt(sid string, ch <-chan rpcResult) {
 	if res.err != nil {
 		failed = true
 		turnErrOutcome = classifyACPError(res.err)
-		detail = redactSecret(sanitizeLine(res.err.Error(), defaultTitleBytes), s.secret)
+		detail = redactSecrets(sanitizeLine(res.err.Error(), defaultTitleBytes), s.secrets)
 	} else {
 		var pr acpPromptResponse
 		if len(res.result) > 0 && json.Unmarshal(res.result, &pr) == nil {
@@ -716,7 +823,7 @@ func (s *acpSession) awaitPrompt(sid string, ch <-chan rpcResult) {
 			s.mu.Lock()
 			if s.lastErrOutcome == "" {
 				s.lastErrOutcome = Failed
-				s.lastErrDetail = redactSecret(sanitizeLine(err.Error(), defaultTitleBytes), s.secret)
+				s.lastErrDetail = redactSecrets(sanitizeLine(err.Error(), defaultTitleBytes), s.secrets)
 			}
 			s.mu.Unlock()
 		} else {
@@ -729,7 +836,7 @@ func (s *acpSession) awaitPrompt(sid string, ch <-chan rpcResult) {
 	if launchedText != "" {
 		emitEvent(s.events, s.abortEvents, Event{
 			Kind: InputRead,
-			Body: redactSecret(launchedText, s.secret),
+			Body: redactSecrets(launchedText, s.secrets),
 			At:   now,
 		})
 	}
@@ -886,7 +993,7 @@ func (s *acpSession) onNotify(method string, params json.RawMessage) {
 		if json.Unmarshal(u.Content, &block) == nil && block.Text != "" {
 			emitEvent(s.events, s.abortEvents, Event{
 				Kind: Text,
-				Body: redactSecret(block.Text, s.secret),
+				Body: redactSecrets(block.Text, s.secrets),
 				At:   now,
 				Part: true,
 			})
@@ -896,7 +1003,7 @@ func (s *acpSession) onNotify(method string, params json.RawMessage) {
 		if title == "" {
 			title = u.Name
 		}
-		title = redactSecret(sanitizeLine(title, defaultTitleBytes), s.secret)
+		title = redactSecrets(sanitizeLine(title, defaultTitleBytes), s.secrets)
 		s.mu.Lock()
 		if u.ToolCallID != "" {
 			s.toolNames[u.ToolCallID] = title
@@ -926,10 +1033,10 @@ func (s *acpSession) onNotify(method string, params json.RawMessage) {
 		}
 		s.mu.Unlock()
 		if title == "" {
-			title = redactSecret(sanitizeLine(u.Title, defaultTitleBytes), s.secret)
+			title = redactSecrets(sanitizeLine(u.Title, defaultTitleBytes), s.secrets)
 		}
 		body := acpToolBody(u.Content, u.RawOutput)
-		body = truncateBytes(redactSecret(body, s.secret), defaultBodyBytes)
+		body = truncateBytes(redactSecrets(body, s.secrets), defaultBodyBytes)
 		emitEvent(s.events, s.abortEvents, Event{
 			Kind:   ToolResult,
 			Ref:    u.ToolCallID,
@@ -1000,7 +1107,10 @@ func (s *acpSession) onRequest(id json.RawMessage, method string, params json.Ra
 		_ = s.rpc.reply(id, map[string]any{"outcome": map[string]any{"outcome": "cancelled"}})
 		return
 	}
-	allow := allowACPPermission(s.workDir, s.spec.Network, req.ToolCall)
+	s.mu.Lock()
+	extMCP := s.allowedExtMCP
+	s.mu.Unlock()
+	allow := allowACPPermission(s.workDir, s.internet, extMCP, req.ToolCall)
 	if optID, ok := pickPermissionOption(req.Options, allow); ok {
 		_ = s.rpc.reply(id, map[string]any{
 			"outcome": map[string]any{
@@ -1030,9 +1140,9 @@ func pickPermissionOption(opts []acpPermissionOption, allow bool) (string, bool)
 
 var acpPathKeys = []string{"path", "file_path", "filePath", "oldPath", "newPath", "target", "cwd", "workdir"}
 
-// allowACPPermission enforces worktree and Kura-tool rules without asking a person.
+// allowACPPermission enforces worktree, internet, and MCP tool rules without asking a person.
 // It fails closed on unknown kinds, missing paths for file operations, and symlink escapes.
-func allowACPPermission(workDir string, network bool, tc acpToolCall) bool {
+func allowACPPermission(workDir, internet string, extMCP map[string]bool, tc acpToolCall) bool {
 	var raw map[string]any
 	if len(tc.RawInput) > 0 {
 		_ = json.Unmarshal(tc.RawInput, &raw)
@@ -1048,15 +1158,34 @@ func allowACPPermission(workDir string, network bool, tc acpToolCall) bool {
 			paths = append(paths, v)
 		}
 	}
-	if isKuraMCPTool(tc, len(paths) > 0) {
+	if isAllowedMCPTool(tc, len(paths) > 0, acpMCPServerName) {
 		return true
+	}
+	if internet != InternetOff {
+		for name := range extMCP {
+			if isAllowedMCPTool(tc, len(paths) > 0, name) {
+				return true
+			}
+		}
 	}
 	nameLow := strings.ToLower(tc.Name)
 	titleLow := strings.ToLower(tc.Title)
-	if !network && (tc.Kind == "fetch" || isFetchToolName(nameLow) || isFetchToolName(titleLow)) {
-		return false
+	isFetch := tc.Kind == "fetch" || isFetchToolName(nameLow) || isFetchToolName(titleLow)
+	isWebSearch := isSearchToolName(nameLow) || isSearchToolName(titleLow)
+	if isFetch || isWebSearch {
+		if internet == InternetOff {
+			return false
+		}
+		if internet == InternetRead && isFetch {
+			for _, key := range []string{"url", "uri", "href", "target"} {
+				if v, ok := raw[key].(string); ok && v != "" && isBlockedFetchURL(v) {
+					return false
+				}
+			}
+		}
+		return true
 	}
-	if tc.Kind == "think" || tc.Kind == "switch_mode" || isSearchToolName(nameLow) || isSearchToolName(titleLow) {
+	if tc.Kind == "think" || tc.Kind == "switch_mode" {
 		return true
 	}
 
@@ -1076,16 +1205,13 @@ func allowACPPermission(workDir string, network bool, tc acpToolCall) bool {
 	}
 }
 
-// isKuraMCPTool matches only structured Kura MCP tool calls so file or shell tools
-// cannot spoof it via a "kura/" path title or a rawInput.server field.
+// isAllowedMCPTool matches only structured MCP tool calls for serverName so file or shell
+// tools cannot spoof it via a path title or rawInput.server.
 // Observed on OpenCode v2.6.7: MCP calls run via codemode as name="execute", title="execute",
 // kind="other", locations=[] (direct MCP calls use the server prefix such as kura_*).
 // Antigravity could not be observed live while signed out.
-func isKuraMCPTool(tc acpToolCall, hasPath bool) bool {
-	if tc.Kind != "" && tc.Kind != "other" {
-		return false
-	}
-	if hasPath {
+func isAllowedMCPTool(tc acpToolCall, hasPath bool, serverName string) bool {
+	if serverName == "" || (tc.Kind != "" && tc.Kind != "other") || hasPath {
 		return false
 	}
 	label := tc.Name
@@ -1093,7 +1219,8 @@ func isKuraMCPTool(tc acpToolCall, hasPath bool) bool {
 		label = tc.Title
 	}
 	low := strings.ToLower(strings.TrimSpace(label))
-	for _, prefix := range []string{"kura:", "kura/", "kura__", "kura_", "mcp__kura__"} {
+	s := strings.ToLower(serverName)
+	for _, prefix := range []string{s + ":", s + "/", s + "__", s + "_", "mcp__" + s + "__"} {
 		if strings.HasPrefix(low, prefix) {
 			return true
 		}
@@ -1106,7 +1233,7 @@ func isFetchToolName(low string) bool {
 }
 
 func isSearchToolName(low string) bool {
-	return low == "websearch" || low == "web_search"
+	return low == "websearch" || low == "web_search" || low == "search_web" || low == "google_search"
 }
 
 func resolveCanonicalDir(dir string) string {
@@ -1220,7 +1347,7 @@ func (s *acpSession) buildResult(waitErr error) Result {
 	}
 	if readErr != nil {
 		res.Outcome = Failed
-		res.Detail = redactSecret(sanitizeLine(readErr.Error(), defaultTitleBytes), s.secret)
+		res.Detail = redactSecrets(sanitizeLine(readErr.Error(), defaultTitleBytes), s.secrets)
 		return res
 	}
 	if s.proc.Stopping() && !s.finishKilled.Load() {
@@ -1242,7 +1369,7 @@ func (s *acpSession) buildResult(waitErr error) Result {
 		if detail == "" {
 			detail = waitErr.Error()
 		}
-		res.Detail = redactSecret(sanitizeLine(detail, defaultTitleBytes), s.secret)
+		res.Detail = redactSecrets(sanitizeLine(detail, defaultTitleBytes), s.secrets)
 		return res
 	}
 	res.Outcome = Done
