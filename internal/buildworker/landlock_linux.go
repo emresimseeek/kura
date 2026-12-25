@@ -146,43 +146,48 @@ func applyLandlock(projDir, tmpDir string) error {
 
 	readExec := uint64(unix.LANDLOCK_ACCESS_FS_EXECUTE | unix.LANDLOCK_ACCESS_FS_READ_FILE | unix.LANDLOCK_ACCESS_FS_READ_DIR)
 	for _, p := range []string{"/usr", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/libx32", "/etc", "/opt"} {
-		if err := addLandlockPathRule(rulesetFD, p, readExec, handledFS, true); err != nil {
+		if err := addLandlockPathRule(rulesetFD, p, readExec, handledFS, true, false); err != nil {
 			return err
 		}
 	}
 
 	readOnly := uint64(unix.LANDLOCK_ACCESS_FS_READ_FILE | unix.LANDLOCK_ACCESS_FS_READ_DIR)
 	for _, p := range []string{"/proc", "/sys"} {
-		if err := addLandlockPathRule(rulesetFD, p, readOnly, handledFS, true); err != nil {
+		if err := addLandlockPathRule(rulesetFD, p, readOnly, handledFS, true, false); err != nil {
 			return err
 		}
 	}
 
-	if err := addLandlockPathRule(rulesetFD, "/dev", unix.LANDLOCK_ACCESS_FS_READ_DIR, handledFS, true); err != nil {
+	if err := addLandlockPathRule(rulesetFD, "/dev", unix.LANDLOCK_ACCESS_FS_READ_DIR, handledFS, true, false); err != nil {
 		return err
 	}
 	devRW := uint64(unix.LANDLOCK_ACCESS_FS_READ_FILE | unix.LANDLOCK_ACCESS_FS_WRITE_FILE | unix.LANDLOCK_ACCESS_FS_TRUNCATE | unix.LANDLOCK_ACCESS_FS_IOCTL_DEV)
 	for _, p := range []string{"/dev/null", "/dev/zero", "/dev/full", "/dev/random", "/dev/urandom", "/dev/tty", "/dev/ptmx"} {
-		if err := addLandlockPathRule(rulesetFD, p, devRW, handledFS, true); err != nil {
+		if err := addLandlockPathRule(rulesetFD, p, devRW, handledFS, true, false); err != nil {
 			return err
 		}
 	}
-	if err := addLandlockPathRule(rulesetFD, "/dev/pts", devRW|unix.LANDLOCK_ACCESS_FS_READ_DIR, handledFS, true); err != nil {
+	if err := addLandlockPathRule(rulesetFD, "/dev/pts", devRW|unix.LANDLOCK_ACCESS_FS_READ_DIR, handledFS, true, false); err != nil {
+		return err
+	}
+	// Browsers and Python multiprocessing use POSIX shared memory under /dev/shm.
+	shmRW := handledFS &^ (unix.LANDLOCK_ACCESS_FS_EXECUTE | unix.LANDLOCK_ACCESS_FS_MAKE_CHAR | unix.LANDLOCK_ACCESS_FS_MAKE_BLOCK | unix.LANDLOCK_ACCESS_FS_IOCTL_DEV)
+	if err := addLandlockPathRule(rulesetFD, "/dev/shm", shmRW, handledFS, true, false); err != nil {
 		return err
 	}
 
 	rw := handledFS &^ (unix.LANDLOCK_ACCESS_FS_MAKE_CHAR | unix.LANDLOCK_ACCESS_FS_MAKE_BLOCK | unix.LANDLOCK_ACCESS_FS_IOCTL_DEV)
-	if err := addLandlockPathRule(rulesetFD, projDir, rw, handledFS, false); err != nil {
+	if err := addLandlockPathRule(rulesetFD, projDir, rw, handledFS, false, true); err != nil {
 		return err
 	}
 	if tmpDir != projDir {
-		if err := addLandlockPathRule(rulesetFD, tmpDir, rw, handledFS, false); err != nil {
+		if err := addLandlockPathRule(rulesetFD, tmpDir, rw, handledFS, false, true); err != nil {
 			return err
 		}
 	}
 	// Never widen access to /tmp if the build volume itself sits under /tmp.
 	if !isSameOrParent("/tmp", projDir) && !isSameOrParent("/tmp", tmpDir) {
-		if err := addLandlockPathRule(rulesetFD, "/tmp", rw, handledFS, true); err != nil {
+		if err := addLandlockPathRule(rulesetFD, "/tmp", rw, handledFS, true, false); err != nil {
 			return err
 		}
 	}
@@ -198,8 +203,12 @@ func applyLandlock(projDir, tmpDir string) error {
 	return nil
 }
 
-func addLandlockPathRule(rulesetFD int, p string, access, handledFS uint64, optional bool) error {
-	fd, err := unix.Open(p, unix.O_PATH|unix.O_CLOEXEC, 0)
+func addLandlockPathRule(rulesetFD int, p string, access, handledFS uint64, optional, noFollow bool) error {
+	flags := unix.O_PATH | unix.O_CLOEXEC
+	if noFollow {
+		flags |= unix.O_NOFOLLOW
+	}
+	fd, err := unix.Open(p, flags, 0)
 	if err != nil {
 		if optional && (errors.Is(err, unix.ENOENT) || errors.Is(err, unix.ENOTDIR)) {
 			return nil
@@ -211,6 +220,9 @@ func addLandlockPathRule(rulesetFD int, p string, access, handledFS uint64, opti
 	var st unix.Stat_t
 	if err := unix.Fstat(fd, &st); err != nil {
 		return fmt.Errorf("fstat %s for landlock: %w", p, err)
+	}
+	if noFollow && st.Mode&unix.S_IFMT != unix.S_IFDIR {
+		return fmt.Errorf("invalid %s: must be a real directory", p)
 	}
 	mask := access & handledFS
 	if st.Mode&unix.S_IFMT != unix.S_IFDIR {

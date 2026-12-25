@@ -1090,12 +1090,25 @@ func (w *Worker) removeBuildCopy(projectID, workKey string) error {
 	if err := buildproto.ValidateWorkKey(workKey); err != nil {
 		return err
 	}
-	root, err := os.OpenRoot(w.dir)
+	projRoot, err := w.openProjectRoot(projectID, false)
 	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			w.dropCopyMeta(projectID, workKey)
+			return nil
+		}
 		return err
 	}
-	defer root.Close()
-	if err := removeTreeNoFollow(context.Background(), root, path.Join("projects", projectID, "builds", workKey), true); err != nil {
+	defer projRoot.Close()
+	buildsRoot, err := openSubdirRoot(projRoot, "builds", false)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			w.dropCopyMeta(projectID, workKey)
+			return nil
+		}
+		return err
+	}
+	defer buildsRoot.Close()
+	if err := removeTreeNoFollow(context.Background(), buildsRoot, workKey, true); err != nil {
 		return err
 	}
 	w.dropCopyMeta(projectID, workKey)

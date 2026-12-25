@@ -158,9 +158,8 @@ func TestCrossProjectCleaningOrderAndBusyProtection(t *testing.T) {
 	}
 }
 
-func TestSymlinkInProjectDirRejected(t *testing.T) {
+func TestSymlinkSwapsNeverEscapeProject(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "work")
-	outside := t.TempDir()
 	sock := shortSockPath(t)
 	ready := make(chan struct{})
 	w, err := New(Options{
@@ -181,33 +180,175 @@ func TestSymlinkInProjectDirRejected(t *testing.T) {
 	<-ready
 
 	projA := filepath.Join(dir, "projects", "proj-a")
+	projB := filepath.Join(dir, "projects", "proj-b")
+	secretPath := filepath.Join(projB, "builds", "OTH-1", "secret.txt")
+	makeFile(t, secretPath, 0)
+	if err := os.WriteFile(secretPath, []byte("secret-b"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tmpBKeep := filepath.Join(projB, "tmp", "keep.txt")
+	makeFile(t, tmpBKeep, 4)
+
+	sendRunWithFile := func(id, projectID, workKey, rel, body, cmd string, fullSync bool, del []string) (buildproto.WorkerMsg, map[string]string, map[string]string) {
+		conn := dialWorker(t, sock)
+		defer conn.Close()
+		_ = buildproto.WriteFrame(conn, buildproto.WorkerMsg{
+			Type:       buildproto.MsgRun,
+			Protocol:   buildproto.ProtocolVersion,
+			ID:         id,
+			ProjectID:  projectID,
+			WorkKey:    workKey,
+			Command:    cmd,
+			TimeoutSec: 30,
+			FullSync:   fullSync,
+		})
+		if len(del) > 0 {
+			_ = buildproto.WriteFrame(conn, buildproto.WorkerMsg{Type: buildproto.MsgSyncDelete, ID: id, Deleted: del})
+		}
+		if rel != "" {
+			_ = buildproto.WriteFrame(conn, buildproto.WorkerMsg{
+				Type: buildproto.MsgFileStart, ID: id,
+				File: &buildproto.FileEntry{Path: rel, Mode: "100644", Size: int64(len(body))},
+			})
+			if len(body) > 0 {
+				_ = buildproto.WriteFrame(conn, buildproto.WorkerMsg{Type: buildproto.MsgFileData, ID: id, Data: []byte(body)})
+			}
+			_ = buildproto.WriteFrame(conn, buildproto.WorkerMsg{Type: buildproto.MsgFileEnd, ID: id})
+		}
+		_ = buildproto.WriteFrame(conn, buildproto.WorkerMsg{Type: buildproto.MsgRunStart, ID: id})
+		synced := map[string]string{}
+		links := map[string]string{}
+		var curPath string
+		var curData []byte
+		for {
+			var m buildproto.WorkerMsg
+			if err := buildproto.ReadFrame(conn, &m); err != nil {
+				t.Fatalf("read frame for %s: %v", id, err)
+			}
+			switch m.Type {
+			case buildproto.MsgFileStart:
+				if m.File.Mode == "120000" {
+					links[m.File.Path] = m.File.Target
+					continue
+				}
+				curPath = m.File.Path
+				curData = nil
+			case buildproto.MsgFileData:
+				curData = append(curData, m.Data...)
+			case buildproto.MsgFileEnd:
+				synced[curPath] = string(curData)
+			case buildproto.MsgDone, buildproto.MsgError, buildproto.MsgNeedFull:
+				return m, synced, links
+			}
+		}
+	}
+
+	// Case 1: proj-a/builds is a symlink to proj-b/builds.
 	if err := os.MkdirAll(projA, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(outside, filepath.Join(projA, "builds")); err != nil {
+	if err := os.Symlink(filepath.Join(projB, "builds"), filepath.Join(projA, "builds")); err != nil {
 		t.Fatal(err)
 	}
-
-	conn := dialWorker(t, sock)
-	_ = buildproto.WriteFrame(conn, buildproto.WorkerMsg{
-		Type:       buildproto.MsgRun,
-		Protocol:   buildproto.ProtocolVersion,
-		ID:         "sym-run",
-		ProjectID:  "proj-a",
-		WorkKey:    "KUR-1",
-		Command:    "echo should-not-run",
-		TimeoutSec: 30,
-		FullSync:   true,
-	})
-	_ = buildproto.WriteFrame(conn, buildproto.WorkerMsg{Type: buildproto.MsgRunStart, ID: "sym-run"})
-	var resp buildproto.WorkerMsg
-	if err := buildproto.ReadFrame(conn, &resp); err != nil {
-		t.Fatalf("read resp: %v", err)
-	}
-	conn.Close()
+	resp, _, _ := sendRunWithFile("sym-builds", "proj-a", "OTH-1", "injected.txt", "bad", "echo nope", true, []string{"secret.txt"})
 	if resp.Type != buildproto.MsgError || !strings.Contains(resp.Error, "real directory") {
-		t.Fatalf("expected symlink builds dir rejected, got %+v", resp)
+		t.Fatalf("expected builds symlink rejected, got %+v", resp)
 	}
+	conn := dialWorker(t, sock)
+	_ = buildproto.WriteFrame(conn, buildproto.WorkerMsg{Type: buildproto.MsgRemove, ProjectID: "proj-a", WorkKey: "OTH-1"})
+	var rmResp buildproto.WorkerMsg
+	_ = buildproto.ReadFrame(conn, &rmResp)
+	conn.Close()
+	if rmResp.Type != buildproto.MsgError {
+		t.Fatalf("expected MsgRemove refused on builds symlink, got %+v", rmResp)
+	}
+	if pathExists(filepath.Join(projB, "builds", "OTH-1", "injected.txt")) || !pathExists(secretPath) {
+		t.Fatal("builds symlink escaped into project B")
+	}
+
+	// Case 2: proj-a/tmp is a symlink to proj-b/tmp.
+	_ = os.Remove(filepath.Join(projA, "builds"))
+	if err := os.MkdirAll(filepath.Join(projA, "builds"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(projB, "tmp"), filepath.Join(projA, "tmp")); err != nil {
+		t.Fatal(err)
+	}
+	resp, _, _ = sendRunWithFile("sym-tmp", "proj-a", "KUR-TMP", "a.txt", "ok", "echo nope", true, nil)
+	if resp.Type != buildproto.MsgError || !strings.Contains(resp.Error, "real directory") {
+		t.Fatalf("expected tmp symlink rejected, got %+v", resp)
+	}
+	if !pathExists(tmpBKeep) {
+		t.Fatal("tmp symlink touched project B tmp")
+	}
+	_ = os.Remove(filepath.Join(projA, "tmp"))
+
+	// Case 3: proj-a/builds/KUR-1 is a symlink to proj-b/builds/OTH-1.
+	if err := os.Symlink(filepath.Join(projB, "builds", "OTH-1"), filepath.Join(projA, "builds", "KUR-1")); err != nil {
+		t.Fatal(err)
+	}
+	resp, _, _ = sendRunWithFile("sym-copy", "proj-a", "KUR-1", "injected.txt", "bad", "echo nope", true, []string{"secret.txt"})
+	if resp.Type != buildproto.MsgError || !strings.Contains(resp.Error, "real directory") {
+		t.Fatalf("expected copy symlink rejected, got %+v", resp)
+	}
+	if pathExists(filepath.Join(projB, "builds", "OTH-1", "injected.txt")) || !pathExists(secretPath) {
+		t.Fatal("copy symlink escaped into project B")
+	}
+	conn = dialWorker(t, sock)
+	_ = buildproto.WriteFrame(conn, buildproto.WorkerMsg{Type: buildproto.MsgRemove, ProjectID: "proj-a", WorkKey: "KUR-1"})
+	_ = buildproto.ReadFrame(conn, &rmResp)
+	conn.Close()
+	if !pathExists(secretPath) || pathExists(filepath.Join(projA, "builds", "KUR-1")) {
+		t.Fatal("MsgRemove must unlink symlink without deleting project B copy")
+	}
+
+	// Case 4: parent folder inside copy is a symlink to project B before sync and before sync-back.
+	copyA := filepath.Join(projA, "builds", "KUR-SUB")
+	if err := os.MkdirAll(copyA, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(projB, "builds", "OTH-1"), filepath.Join(copyA, "sub")); err != nil {
+		t.Fatal(err)
+	}
+	resp, _, _ = sendRunWithFile("sym-parent-in", "proj-a", "KUR-SUB", "sub/injected.txt", "bad", "echo nope", false, []string{"sub/secret.txt"})
+	if resp.Type != buildproto.MsgError {
+		t.Fatalf("expected parent symlink rejected during sync-in, got %+v", resp)
+	}
+	if pathExists(filepath.Join(projB, "builds", "OTH-1", "injected.txt")) || !pathExists(secretPath) {
+		t.Fatal("parent symlink escaped into project B during sync-in")
+	}
+	_ = os.Remove(filepath.Join(copyA, "sub"))
+
+	// Sync-back: command swaps sub/ for a symlink to project B before post-run snapshot.
+	resp, synced, links := sendRunWithFile("sym-parent-out", "proj-a", "KUR-SUB", "seed.txt", "ok",
+		fmt.Sprintf("ln -s %q sub && echo own > own.txt", filepath.Join(projB, "builds", "OTH-1")), false, nil)
+	if resp.Type != buildproto.MsgDone || resp.ExitCode != 0 {
+		t.Fatalf("sym-parent-out failed: %+v", resp)
+	}
+	if synced["own.txt"] != "own\n" {
+		t.Fatalf("expected own.txt synced back, got %v", synced)
+	}
+	for k := range synced {
+		if strings.HasPrefix(k, "sub/") || k == "sub" {
+			t.Fatalf("project B content leaked through parent symlink: %v", synced)
+		}
+	}
+	for k := range links {
+		if strings.HasPrefix(k, "sub/") || k == "sub" {
+			t.Fatalf("escaping symlink leaked in sync-back: %v", links)
+		}
+	}
+
+	// Honest case: nested directory writes and valid in-tree symlink still work.
+	resp, synced, links = sendRunWithFile("honest", "proj-a", "KUR-OK", "dir/in.txt", "hello",
+		"echo out > dir/out.txt && ln -s in.txt dir/link.txt", true, nil)
+	if resp.Type != buildproto.MsgDone || resp.ExitCode != 0 {
+		t.Fatalf("honest run failed: %+v", resp)
+	}
+	if synced["dir/out.txt"] != "out\n" || links["dir/link.txt"] != "in.txt" {
+		t.Fatalf("expected dir/out.txt and dir/link.txt synced back, got files=%v links=%v", synced, links)
+	}
+
 	cancel()
 	<-done
 }

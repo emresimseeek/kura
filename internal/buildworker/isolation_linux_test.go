@@ -252,6 +252,11 @@ echo tmp > "$TMPDIR/ok"
 echo null > /dev/null
 head -c 4 /dev/zero > /dev/null
 cat /proc/self/stat > /dev/null
+if [ -d /dev/shm ]; then
+  echo shm > /dev/shm/kura-ll-test-$$
+  test "$(cat /dev/shm/kura-ll-test-$$)" = shm
+  rm /dev/shm/kura-ll-test-$$
+fi
 echo all-isolated
 `, projA, workDir, sockDir, exe, sock, projB)
 

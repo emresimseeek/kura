@@ -710,37 +710,56 @@ func (w *Worker) handleRun(parentCtx context.Context, conn net.Conn, req buildpr
 		return
 	}
 
-	projDir := filepath.Join(w.projects, req.ProjectID)
-	projBuilds := filepath.Join(projDir, "builds")
-	projTmp := filepath.Join(projDir, "tmp")
-	for _, d := range []string{projDir, projBuilds, projTmp} {
-		if err := ensureRealDir(d); err != nil {
-			failMsg(err)
-			w.drainSyncFrames(conn, conn)
-			return
-		}
+	projRoot, err := w.openProjectRoot(req.ProjectID, true)
+	if err != nil {
+		failMsg(err)
+		w.drainSyncFrames(conn, conn)
+		return
 	}
+	defer projRoot.Close()
+	buildsRoot, err := openSubdirRoot(projRoot, "builds", true)
+	if err != nil {
+		failMsg(err)
+		w.drainSyncFrames(conn, conn)
+		return
+	}
+	defer buildsRoot.Close()
+	tmpRoot, err := openSubdirRoot(projRoot, "tmp", true)
+	if err != nil {
+		failMsg(err)
+		w.drainSyncFrames(conn, conn)
+		return
+	}
+	defer tmpRoot.Close()
 
-	buildDir := filepath.Join(projBuilds, req.WorkKey)
 	isFresh := false
-	if st, err := os.Lstat(buildDir); errors.Is(err, os.ErrNotExist) {
+	if _, err := buildsRoot.Lstat(req.WorkKey); errors.Is(err, os.ErrNotExist) {
 		isFresh = true
 		if !req.FullSync {
 			_ = send(buildproto.WorkerMsg{Type: buildproto.MsgNeedFull, ID: req.ID, NeedFull: true, Error: "copy missing"})
 			w.drainSyncFrames(conn, conn)
 			return
 		}
-		if err := os.Mkdir(buildDir, 0o700); err != nil {
-			failMsg(err)
-			return
-		}
 	} else if err != nil {
 		failMsg(err)
-		return
-	} else if st.Mode()&os.ModeSymlink != 0 || !st.IsDir() {
-		failMsg(errors.New("build copy path is not a directory"))
+		w.drainSyncFrames(conn, conn)
 		return
 	}
+	copyRoot, err := openSubdirRoot(buildsRoot, req.WorkKey, isFresh)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) && !req.FullSync {
+			_ = send(buildproto.WorkerMsg{Type: buildproto.MsgNeedFull, ID: req.ID, NeedFull: true, Error: "copy missing"})
+			w.drainSyncFrames(conn, conn)
+			return
+		}
+		failMsg(err)
+		w.drainSyncFrames(conn, conn)
+		return
+	}
+	defer copyRoot.Close()
+
+	projDir := filepath.Join(w.projects, req.ProjectID)
+	buildDir := filepath.Join(projDir, "builds", req.WorkKey)
 
 	waitCancel()
 	runCtx, cancel := context.WithTimeout(parentCtx, time.Duration(timeoutSec)*time.Second)
@@ -752,19 +771,16 @@ func (w *Worker) handleRun(parentCtx context.Context, conn net.Conn, req buildpr
 		return
 	}
 
-	runTmpDir, err := os.MkdirTemp(projTmp, "run-")
+	tmpName, err := mkdirTempRoot(tmpRoot, "run-")
 	if err != nil {
 		failMsg(err)
 		return
 	}
-	tmpName := filepath.Base(runTmpDir)
+	runTmpDir := filepath.Join(projDir, "tmp", tmpName)
 	tmpKey := projectTmpKey(req.ProjectID, tmpName)
 	w.registerActiveTmp(tmpKey)
 	defer func() {
-		if root, err := os.OpenRoot(w.dir); err == nil {
-			_ = removeTreeNoFollow(context.Background(), root, path.Join("projects", req.ProjectID, "tmp", tmpName), true)
-			_ = root.Close()
-		}
+		_ = removeTreeNoFollow(context.Background(), tmpRoot, tmpName, true)
 		w.unregisterActiveTmp(tmpKey)
 	}()
 
@@ -775,13 +791,13 @@ func (w *Worker) handleRun(parentCtx context.Context, conn net.Conn, req buildpr
 	w.mu.Unlock()
 
 	// Receive streamed files and deletions before starting.
-	received, err := w.receiveSync(conn, buildDir)
+	received, err := w.receiveSync(conn, copyRoot)
 	if err != nil {
 		failMsg(err)
 		return
 	}
 	if req.FullSync {
-		if err := w.removeExtraneousNonIgnored(runCtx, buildDir, received); err != nil {
+		if err := w.removeExtraneousNonIgnored(runCtx, copyRoot, buildDir, received); err != nil {
 			w.log.Warn("prune extraneous build files failed", "project_id", req.ProjectID, "work_key", req.WorkKey, "err", err)
 		}
 	}
@@ -806,7 +822,7 @@ func (w *Worker) handleRun(parentCtx context.Context, conn net.Conn, req buildpr
 	}()
 
 	// Snapshot non-ignored files before running commands so only real changes return.
-	preSnap, err := w.snapshotNonIgnored(runCtx, buildDir)
+	preSnap, err := w.snapshotNonIgnored(runCtx, copyRoot, buildDir)
 	if err != nil {
 		w.log.Warn("pre-run snapshot failed", "project_id", req.ProjectID, "work_key", req.WorkKey, "err", err)
 		preSnap = map[string]snapEntry{}
@@ -874,9 +890,9 @@ func (w *Worker) handleRun(parentCtx context.Context, conn net.Conn, req buildpr
 	w.touchMiseTools(req.ProjectID, req.SetupCmd, req.Command)
 
 	if !canceled {
-		postSnap, snapErr := w.snapshotNonIgnored(context.Background(), buildDir)
+		postSnap, snapErr := w.snapshotNonIgnored(context.Background(), copyRoot, buildDir)
 		if snapErr == nil {
-			if err := w.sendSyncBack(send, req.ID, buildDir, preSnap, postSnap); err != nil {
+			if err := w.sendSyncBack(send, req.ID, copyRoot, preSnap, postSnap); err != nil {
 				w.log.Warn("sync back failed", "project_id", req.ProjectID, "work_key", req.WorkKey, "err", err)
 			}
 		}
@@ -895,24 +911,25 @@ func (w *Worker) handleRun(parentCtx context.Context, conn net.Conn, req buildpr
 	})
 }
 
-func (w *Worker) receiveSync(conn net.Conn, buildDir string) (map[string]bool, error) {
+func (w *Worker) receiveSync(conn net.Conn, copyRoot *os.Root) (map[string]bool, error) {
 	received := map[string]bool{}
 	var (
 		fileCount  int
 		totalBytes int64
 		curEntry   *buildproto.FileEntry
 		curTmp     *os.File
-		curPath    string
+		curTmpRel  string
+		curRel     string
 		curWritten int64
 	)
 	closeCur := func(remove bool) {
 		if curTmp != nil {
-			name := curTmp.Name()
 			_ = curTmp.Close()
-			if remove {
-				_ = os.Remove(name)
+			if remove && curTmpRel != "" {
+				_ = copyRoot.Remove(curTmpRel)
 			}
 			curTmp = nil
+			curTmpRel = ""
 		}
 	}
 	defer closeCur(true)
@@ -933,16 +950,15 @@ func (w *Worker) receiveSync(conn net.Conn, buildDir string) (map[string]bool, e
 				if !buildproto.IsSafeRelPath(rel) {
 					continue
 				}
-				if err := ensureNoSymlinkParents(buildDir, rel); err != nil {
+				if err := checkNoSymlinkParentsRoot(copyRoot, rel); err != nil {
 					continue
 				}
-				target := filepath.Join(buildDir, filepath.FromSlash(rel))
-				st, err := os.Lstat(target)
+				st, err := copyRoot.Lstat(rel)
 				if err != nil {
 					continue
 				}
 				if !st.IsDir() {
-					_ = os.Remove(target)
+					_ = copyRoot.Remove(rel)
 				}
 			}
 		case buildproto.MsgFileStart:
@@ -961,16 +977,15 @@ func (w *Worker) receiveSync(conn net.Conn, buildDir string) (map[string]bool, e
 				if err := buildproto.ValidateSymlinkTarget(ent.Path, ent.Target); err != nil {
 					return nil, err
 				}
-				if err := ensureNoSymlinkParents(buildDir, ent.Path); err != nil {
+				if err := ensureDirsRoot(copyRoot, ent.Path); err != nil {
 					return nil, err
 				}
-				dst := filepath.Join(buildDir, filepath.FromSlash(ent.Path))
-				if st, err := os.Lstat(dst); err == nil && st.IsDir() {
-					_ = os.RemoveAll(dst)
-				} else {
-					_ = os.Remove(dst)
+				if st, err := copyRoot.Lstat(ent.Path); err == nil && st.IsDir() {
+					_ = removeTreeNoFollow(context.Background(), copyRoot, ent.Path, true)
+				} else if err == nil {
+					_ = copyRoot.Remove(ent.Path)
 				}
-				if err := os.Symlink(ent.Target, dst); err != nil {
+				if err := copyRoot.Symlink(ent.Target, ent.Path); err != nil {
 					return nil, err
 				}
 				received[ent.Path] = true
@@ -982,17 +997,17 @@ func (w *Worker) receiveSync(conn net.Conn, buildDir string) (map[string]bool, e
 			if ent.Size < 0 || ent.Size > buildproto.MaxSyncInFileBytes {
 				return nil, fmt.Errorf("file %q exceeds size cap", ent.Path)
 			}
-			if err := ensureNoSymlinkParents(buildDir, ent.Path); err != nil {
+			if err := ensureDirsRoot(copyRoot, ent.Path); err != nil {
 				return nil, err
 			}
-			dst := filepath.Join(buildDir, filepath.FromSlash(ent.Path))
-			tmp, err := os.CreateTemp(filepath.Dir(dst), ".kura-sync-*")
+			tmpRel, tmp, err := createTempRoot(copyRoot, path.Dir(ent.Path), ".kura-sync-")
 			if err != nil {
 				return nil, err
 			}
 			curEntry = &ent
 			curTmp = tmp
-			curPath = dst
+			curTmpRel = tmpRel
+			curRel = ent.Path
 			curWritten = 0
 		case buildproto.MsgFileData:
 			if curTmp == nil {
@@ -1017,21 +1032,23 @@ func (w *Worker) receiveSync(conn net.Conn, buildDir string) (map[string]bool, e
 			if curEntry.Mode == "100755" {
 				mode = 0o755
 			}
-			tmpName := curTmp.Name()
+			tmpRel := curTmpRel
 			if err := curTmp.Chmod(mode); err != nil {
 				return nil, err
 			}
 			if err := curTmp.Close(); err != nil {
-				_ = os.Remove(tmpName)
+				_ = copyRoot.Remove(tmpRel)
 				curTmp = nil
+				curTmpRel = ""
 				return nil, err
 			}
 			curTmp = nil
-			if st, err := os.Lstat(curPath); err == nil && st.IsDir() {
-				_ = os.RemoveAll(curPath)
+			curTmpRel = ""
+			if st, err := copyRoot.Lstat(curRel); err == nil && st.IsDir() {
+				_ = removeTreeNoFollow(context.Background(), copyRoot, curRel, true)
 			}
-			if err := os.Rename(tmpName, curPath); err != nil {
-				_ = os.Remove(tmpName)
+			if err := copyRoot.Rename(tmpRel, curRel); err != nil {
+				_ = copyRoot.Remove(tmpRel)
 				return nil, err
 			}
 			received[curEntry.Path] = true
@@ -1266,7 +1283,7 @@ func (w *Worker) listNonIgnoredPaths(ctx context.Context, buildDir string) ([]st
 	return paths, nil
 }
 
-func (w *Worker) removeExtraneousNonIgnored(ctx context.Context, buildDir string, received map[string]bool) error {
+func (w *Worker) removeExtraneousNonIgnored(ctx context.Context, copyRoot *os.Root, buildDir string, received map[string]bool) error {
 	paths, err := w.listNonIgnoredPaths(ctx, buildDir)
 	if err != nil {
 		return err
@@ -1275,33 +1292,31 @@ func (w *Worker) removeExtraneousNonIgnored(ctx context.Context, buildDir string
 		if received[rel] {
 			continue
 		}
-		if err := ensureNoSymlinkParentsRead(buildDir, rel); err != nil {
+		if err := checkNoSymlinkParentsRoot(copyRoot, rel); err != nil {
 			continue
 		}
-		full := filepath.Join(buildDir, filepath.FromSlash(rel))
-		st, err := os.Lstat(full)
+		st, err := copyRoot.Lstat(rel)
 		if err != nil || st.IsDir() {
 			continue
 		}
-		if err := os.Remove(full); err == nil {
-			pruneEmptyParentsWorker(buildDir, filepath.Dir(full))
+		if err := copyRoot.Remove(rel); err == nil {
+			pruneEmptyParentsRoot(copyRoot, path.Dir(rel))
 		}
 	}
 	return nil
 }
 
-func pruneEmptyParentsWorker(root, dir string) {
-	root = filepath.Clean(root)
-	dir = filepath.Clean(dir)
-	for dir != root && strings.HasPrefix(dir, root+string(filepath.Separator)) {
-		if err := os.Remove(dir); err != nil {
+func pruneEmptyParentsRoot(root *os.Root, dir string) {
+	dir = path.Clean(dir)
+	for dir != "." && dir != "" && dir != "/" {
+		if err := root.Remove(dir); err != nil {
 			return
 		}
-		dir = filepath.Dir(dir)
+		dir = path.Dir(dir)
 	}
 }
 
-func (w *Worker) snapshotNonIgnored(ctx context.Context, buildDir string) (map[string]snapEntry, error) {
+func (w *Worker) snapshotNonIgnored(ctx context.Context, copyRoot *os.Root, buildDir string) (map[string]snapEntry, error) {
 	paths, err := w.listNonIgnoredPaths(ctx, buildDir)
 	if err != nil {
 		return nil, err
@@ -1311,16 +1326,15 @@ func (w *Worker) snapshotNonIgnored(ctx context.Context, buildDir string) (map[s
 		if len(out) >= buildproto.MaxSyncInFiles {
 			break
 		}
-		if err := ensureNoSymlinkParentsRead(buildDir, rel); err != nil {
+		if err := checkNoSymlinkParentsRoot(copyRoot, rel); err != nil {
 			continue
 		}
-		full := filepath.Join(buildDir, filepath.FromSlash(rel))
-		st, err := os.Lstat(full)
+		st, err := copyRoot.Lstat(rel)
 		if err != nil {
 			continue
 		}
 		if st.Mode()&os.ModeSymlink != 0 {
-			target, err := os.Readlink(full)
+			target, err := copyRoot.Readlink(rel)
 			if err != nil || buildproto.ValidateSymlinkTarget(rel, target) != nil {
 				continue
 			}
@@ -1331,7 +1345,7 @@ func (w *Worker) snapshotNonIgnored(ctx context.Context, buildDir string) (map[s
 		if !st.Mode().IsRegular() || st.Size() > maxFileReadBytes {
 			continue
 		}
-		hash, err := hashFileNoFollow(full)
+		hash, err := hashFileRootNoFollow(copyRoot, rel)
 		if err != nil {
 			continue
 		}
@@ -1344,7 +1358,7 @@ func (w *Worker) snapshotNonIgnored(ctx context.Context, buildDir string) (map[s
 	return out, nil
 }
 
-func (w *Worker) sendSyncBack(send func(buildproto.WorkerMsg) error, id, buildDir string, pre, post map[string]snapEntry) error {
+func (w *Worker) sendSyncBack(send func(buildproto.WorkerMsg) error, id string, copyRoot *os.Root, pre, post map[string]snapEntry) error {
 	var changed []string
 	for rel, after := range post {
 		before, ok := pre[rel]
@@ -1377,12 +1391,11 @@ func (w *Worker) sendSyncBack(send func(buildproto.WorkerMsg) error, id, buildDi
 			break
 		}
 		ent := post[rel]
-		if !buildproto.IsSafeRelPath(rel) || ensureNoSymlinkParentsRead(buildDir, rel) != nil {
+		if !buildproto.IsSafeRelPath(rel) || checkNoSymlinkParentsRoot(copyRoot, rel) != nil {
 			continue
 		}
-		full := filepath.Join(buildDir, filepath.FromSlash(rel))
 		if ent.mode == "120000" {
-			target, err := os.Readlink(full)
+			target, err := copyRoot.Readlink(rel)
 			if err != nil || buildproto.ValidateSymlinkTarget(rel, target) != nil {
 				continue
 			}
@@ -1399,7 +1412,7 @@ func (w *Worker) sendSyncBack(send func(buildproto.WorkerMsg) error, id, buildDi
 		if ent.size > buildproto.MaxSyncOutFileBytes || totalBytes+ent.size > buildproto.MaxSyncOutTotal {
 			continue
 		}
-		f, err := openFileNoFollow(full)
+		f, err := openFileRootNoFollow(copyRoot, rel)
 		if err != nil {
 			continue
 		}
@@ -1487,20 +1500,92 @@ func (f *frameLogWriter) flushLocked() {
 	_ = f.send(buildproto.WorkerMsg{Type: buildproto.MsgOutput, ID: f.id, Data: chunk})
 }
 
-func ensureNoSymlinkParents(root, rel string) error {
-	dir := filepath.Dir(filepath.FromSlash(rel))
+func (w *Worker) openProjectRoot(projectID string, create bool) (*os.Root, error) {
+	workRoot, err := os.OpenRoot(w.dir)
+	if err != nil {
+		return nil, err
+	}
+	defer workRoot.Close()
+	projectsRoot, err := openSubdirRoot(workRoot, "projects", create)
+	if err != nil {
+		return nil, err
+	}
+	defer projectsRoot.Close()
+	return openSubdirRoot(projectsRoot, projectID, create)
+}
+
+func openSubdirRoot(parent *os.Root, name string, create bool) (*os.Root, error) {
+	if create {
+		if err := parent.Mkdir(name, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
+			return nil, fmt.Errorf("create %s: %w", name, err)
+		}
+	}
+	st, err := parent.Lstat(name)
+	if err != nil {
+		return nil, err
+	}
+	if st.Mode()&os.ModeSymlink != 0 || !st.IsDir() {
+		return nil, fmt.Errorf("%s must be a real directory", name)
+	}
+	return parent.OpenRoot(name)
+}
+
+func mkdirTempRoot(root *os.Root, prefix string) (string, error) {
+	var b [8]byte
+	for range 32 {
+		if _, err := rand.Read(b[:]); err != nil {
+			return "", err
+		}
+		name := prefix + hex.EncodeToString(b[:])
+		if err := root.Mkdir(name, 0o700); err == nil {
+			return name, nil
+		} else if !errors.Is(err, os.ErrExist) {
+			return "", err
+		}
+	}
+	return "", errors.New("could not create unique temp directory")
+}
+
+func createTempRoot(root *os.Root, dirRel, prefix string) (string, *os.File, error) {
+	var b [8]byte
+	for range 32 {
+		if _, err := rand.Read(b[:]); err != nil {
+			return "", nil, err
+		}
+		name := prefix + hex.EncodeToString(b[:])
+		rel := name
+		if dirRel != "" && dirRel != "." {
+			rel = path.Join(dirRel, name)
+		}
+		f, err := root.OpenFile(rel, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0o600)
+		if err == nil {
+			return rel, f, nil
+		}
+		if !errors.Is(err, os.ErrExist) {
+			return "", nil, err
+		}
+	}
+	return "", nil, errors.New("could not create unique temp file")
+}
+
+func ensureDirsRoot(root *os.Root, rel string) error {
+	dir := path.Dir(rel)
 	if dir == "." || dir == "" {
 		return nil
 	}
-	cur := root
-	for _, part := range strings.Split(dir, string(filepath.Separator)) {
+	cur := ""
+	for _, part := range strings.Split(dir, "/") {
 		if part == "" || part == "." {
 			continue
 		}
-		cur = filepath.Join(cur, part)
-		st, err := os.Lstat(cur)
+		if cur == "" {
+			cur = part
+		} else {
+			cur = path.Join(cur, part)
+		}
+		st, err := root.Lstat(cur)
 		if errors.Is(err, os.ErrNotExist) {
-			if err := os.Mkdir(cur, 0o755); err != nil {
+			if err := root.Mkdir(cur, 0o755); err != nil {
 				return err
 			}
 			continue
@@ -1515,18 +1600,22 @@ func ensureNoSymlinkParents(root, rel string) error {
 	return nil
 }
 
-func ensureNoSymlinkParentsRead(root, rel string) error {
-	dir := filepath.Dir(filepath.FromSlash(rel))
+func checkNoSymlinkParentsRoot(root *os.Root, rel string) error {
+	dir := path.Dir(rel)
 	if dir == "." || dir == "" {
 		return nil
 	}
-	cur := root
-	for _, part := range strings.Split(dir, string(filepath.Separator)) {
+	cur := ""
+	for _, part := range strings.Split(dir, "/") {
 		if part == "" || part == "." {
 			continue
 		}
-		cur = filepath.Join(cur, part)
-		st, err := os.Lstat(cur)
+		if cur == "" {
+			cur = part
+		} else {
+			cur = path.Join(cur, part)
+		}
+		st, err := root.Lstat(cur)
 		if err != nil {
 			return err
 		}
@@ -1537,8 +1626,8 @@ func ensureNoSymlinkParentsRead(root, rel string) error {
 	return nil
 }
 
-func hashFileNoFollow(path string) (string, error) {
-	f, err := openFileNoFollow(path)
+func hashFileRootNoFollow(root *os.Root, rel string) (string, error) {
+	f, err := openFileRootNoFollow(root, rel)
 	if err != nil {
 		return "", err
 	}
