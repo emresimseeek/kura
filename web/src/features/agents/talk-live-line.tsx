@@ -1,11 +1,12 @@
 import { ChevronDown, ChevronUp, FileText, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useJobSteps } from "@/api/runners";
-import type { AgentJob, JobStep } from "@/api/types";
+import type { AgentJob, JobStep, TalkWaiter } from "@/api/types";
 import { Markdown } from "@/components/editor";
 import { Button } from "@/components/ui/button";
 import { formatElapsed } from "@/features/issues/duration";
 import { t as defaultT } from "@/i18n";
+import { listText } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { formatStepDuration, parseDiffStat } from "./logic";
 import { formatToolCall, formatToolCallActive, pairSteps, toolKind } from "./run-steps";
@@ -121,10 +122,38 @@ export function liveAnswerText(steps: readonly JobStep[]): string {
   return after.trim();
 }
 
+/** Deduplicates agents waiting across multiple issues while keeping oldest-first order. */
+export function waitingAgentNames(
+  waiters: readonly TalkWaiter[] | undefined,
+  translate: TranslateFn = defaultT,
+): string[] {
+  if (!waiters || waiters.length === 0) return [];
+  const seen = new Set<string>();
+  const names: string[] = [];
+  for (const waiter of waiters) {
+    const key = waiter.agent_id || waiter.agent_name;
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    names.push(waiter.agent_name || translate("common.agent"));
+  }
+  return names;
+}
+
+/** Builds the calm waiting line ("Waiting for Helium-1", or joined list for several agents). */
+export function waitingLineText(
+  waiters: readonly TalkWaiter[] | undefined,
+  translate: TranslateFn = defaultT,
+): string {
+  const names = waitingAgentNames(waiters, translate);
+  if (names.length === 0) return "";
+  return translate("agents.talk.waitingFor", { names: listText(names) });
+}
+
 interface TalkLiveLineProps {
   workspaceId: string;
   job: AgentJob | null;
   sending: boolean;
+  waitingFor?: readonly TalkWaiter[];
   onStop?: () => void;
   stopping?: boolean;
   onOpenRun?: (jobId: string) => void;
@@ -140,6 +169,7 @@ export function TalkLiveLine({
   workspaceId,
   job,
   sending,
+  waitingFor,
   onStop,
   stopping = false,
   onOpenRun,
@@ -147,19 +177,24 @@ export function TalkLiveLine({
   className,
 }: TalkLiveLineProps) {
   const open = isTalkJobOpen(job);
-  const active = sending || open;
+  const jobActive = sending || open;
+  const waitingLine = waitingLineText(waitingFor);
+  const hasWaiters = waitingLine.length > 0;
+  const active = jobActive || hasWaiters;
   const [stepsOpen, setStepsOpen] = useState(false);
   const [announcement, setAnnouncement] = useState("");
-  const prevActiveRef = useRef(active);
-  const now = useSecond(active && (sending || job?.state === "running"));
+  const prevJobActiveRef = useRef(jobActive);
+  const now = useSecond(jobActive && (sending || job?.state === "running"));
 
   useEffect(() => {
-    if (prevActiveRef.current !== active) {
-      setAnnouncement(active ? defaultT("agents.live.started") : defaultT("agents.live.finished"));
-      prevActiveRef.current = active;
-      if (!active) setStepsOpen(false);
+    if (prevJobActiveRef.current !== jobActive) {
+      setAnnouncement(
+        jobActive ? defaultT("agents.live.started") : defaultT("agents.live.finished"),
+      );
+      prevJobActiveRef.current = jobActive;
+      if (!jobActive) setStepsOpen(false);
     }
-  }, [active]);
+  }, [jobActive]);
 
   const stepsQuery = useJobSteps(job?.id, Boolean(job && (open || stepsOpen)));
   const steps = stepsQuery.data ?? [];
@@ -184,110 +219,133 @@ export function TalkLiveLine({
 
       {active && (
         <div className={cn("min-w-0", className)}>
-          {streaming && (
-            <div className="mb-2 min-w-0 text-sm leading-6">
-              <Markdown value={streaming} workspaceId={workspaceId} />
-            </div>
-          )}
-
-          <div className="flex min-h-8 min-w-0 items-center gap-2">
-            <button
-              type="button"
-              disabled={!job}
-              aria-expanded={job ? stepsOpen : undefined}
-              onClick={() => {
-                if (job) setStepsOpen((v) => !v);
-              }}
-              className={cn(
-                "flex min-h-8 min-w-0 flex-1 items-center gap-2 rounded-lg px-2 py-1 text-left text-muted-foreground text-[13px] transition-colors",
-                job && "hover:bg-muted/60 hover:text-foreground",
-              )}
-            >
-              <StatusDot tone={tone} pulse={shouldPulse} />
-              <span className="min-w-0 flex-1 truncate tabular-nums">{line}</span>
-              {job &&
-                (stepsOpen ? (
-                  <ChevronUp aria-hidden="true" className="size-3.5 shrink-0" />
-                ) : (
-                  <ChevronDown aria-hidden="true" className="size-3.5 shrink-0" />
-                ))}
-            </button>
-
-            {open && onStop && (
-              <Button
-                type="button"
-                variant="ghost"
-                size="xs"
-                pending={stopping}
-                onClick={onStop}
-                className="shrink-0 text-muted-foreground hover:text-foreground"
-              >
-                {defaultT("agents.composer.stop")}
-              </Button>
-            )}
-          </div>
-
-          {job && stepsOpen && (
-            <div className="mt-1.5 overflow-hidden rounded-[12px] border bg-[color-mix(in_oklab,var(--muted)_40%,var(--background))] px-3 py-2">
-              {pairedRows.length === 0 ? (
-                <p className="py-1 text-muted-foreground text-[13px]">
-                  {defaultT("agents.empty.steps")}
-                </p>
-              ) : (
-                <ul className="grid">
-                  {pairedRows.map((row) => {
-                    const isTool = row.step.kind === "tool";
-                    const label = isTool
-                      ? formatToolCall(row.step.title, row.step.body).label
-                      : row.step.title || row.step.body;
-                    const diff = parseDiffStat(
-                      isTool ? `${row.step.title} ${row.result?.body ?? ""}` : label,
-                    );
-                    const meta = diff
-                      ? `+${diff.added} −${diff.removed}`
-                      : formatStepDuration(row.ms);
-                    const Icon = row.failed
-                      ? X
-                      : isTool
-                        ? toolIcons[toolKind(row.step.title)]
-                        : FileText;
-                    return (
-                      <li
-                        key={`${row.seq}-${row.step.attempt}`}
-                        className="flex h-[28px] min-w-0 items-center gap-2 text-[13px]"
-                      >
-                        <Icon
-                          aria-hidden="true"
-                          className={cn(
-                            "size-3.5 shrink-0",
-                            row.failed ? "text-[var(--tag-red)]" : "text-muted-foreground",
-                          )}
-                        />
-                        <span
-                          className={cn(
-                            "min-w-0 flex-1 truncate",
-                            row.failed && "text-[var(--tag-red)]",
-                          )}
-                        >
-                          {label}
-                        </span>
-                        {meta && (
-                          <span className="shrink-0 text-muted-foreground text-xs tabular-nums">
-                            {meta}
-                          </span>
-                        )}
-                      </li>
-                    );
-                  })}
-                </ul>
-              )}
-              {onOpenRun && (
-                <div className="flex justify-end pt-1">
-                  <Button type="button" variant="ghost" size="xs" onClick={() => onOpenRun(job.id)}>
-                    {defaultT("agents.talk.openRun")}
-                  </Button>
+          {jobActive && (
+            <>
+              {streaming && (
+                <div className="mb-2 min-w-0 text-sm leading-6">
+                  <Markdown value={streaming} workspaceId={workspaceId} />
                 </div>
               )}
+
+              <div className="flex min-h-8 min-w-0 items-center gap-2">
+                <button
+                  type="button"
+                  disabled={!job}
+                  aria-expanded={job ? stepsOpen : undefined}
+                  onClick={() => {
+                    if (job) setStepsOpen((v) => !v);
+                  }}
+                  className={cn(
+                    "flex min-h-8 min-w-0 flex-1 items-center gap-2 rounded-lg px-2 py-1 text-left text-muted-foreground text-[13px] transition-colors",
+                    job && "hover:bg-muted/60 hover:text-foreground",
+                  )}
+                >
+                  <StatusDot tone={tone} pulse={shouldPulse} />
+                  <span className="min-w-0 flex-1 truncate tabular-nums">{line}</span>
+                  {job &&
+                    (stepsOpen ? (
+                      <ChevronUp aria-hidden="true" className="size-3.5 shrink-0" />
+                    ) : (
+                      <ChevronDown aria-hidden="true" className="size-3.5 shrink-0" />
+                    ))}
+                </button>
+
+                {open && onStop && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="xs"
+                    pending={stopping}
+                    onClick={onStop}
+                    className="shrink-0 text-muted-foreground hover:text-foreground"
+                  >
+                    {defaultT("agents.composer.stop")}
+                  </Button>
+                )}
+              </div>
+
+              {job && stepsOpen && (
+                <div className="mt-1.5 overflow-hidden rounded-[12px] border bg-[color-mix(in_oklab,var(--muted)_40%,var(--background))] px-3 py-2">
+                  {pairedRows.length === 0 ? (
+                    <p className="py-1 text-muted-foreground text-[13px]">
+                      {defaultT("agents.empty.steps")}
+                    </p>
+                  ) : (
+                    <ul className="grid">
+                      {pairedRows.map((row) => {
+                        const isTool = row.step.kind === "tool";
+                        const label = isTool
+                          ? formatToolCall(row.step.title, row.step.body).label
+                          : row.step.title || row.step.body;
+                        const diff = parseDiffStat(
+                          isTool ? `${row.step.title} ${row.result?.body ?? ""}` : label,
+                        );
+                        const meta = diff
+                          ? `+${diff.added} −${diff.removed}`
+                          : formatStepDuration(row.ms);
+                        const Icon = row.failed
+                          ? X
+                          : isTool
+                            ? toolIcons[toolKind(row.step.title)]
+                            : FileText;
+                        return (
+                          <li
+                            key={`${row.seq}-${row.step.attempt}`}
+                            className="flex h-[28px] min-w-0 items-center gap-2 text-[13px]"
+                          >
+                            <Icon
+                              aria-hidden="true"
+                              className={cn(
+                                "size-3.5 shrink-0",
+                                row.failed ? "text-[var(--tag-red)]" : "text-muted-foreground",
+                              )}
+                            />
+                            <span
+                              className={cn(
+                                "min-w-0 flex-1 truncate",
+                                row.failed && "text-[var(--tag-red)]",
+                              )}
+                            >
+                              {label}
+                            </span>
+                            {meta && (
+                              <span className="shrink-0 text-muted-foreground text-xs tabular-nums">
+                                {meta}
+                              </span>
+                            )}
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  )}
+                  {onOpenRun && (
+                    <div className="flex justify-end pt-1">
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="xs"
+                        onClick={() => onOpenRun(job.id)}
+                      >
+                        {defaultT("agents.talk.openRun")}
+                      </Button>
+                    </div>
+                  )}
+                </div>
+              )}
+            </>
+          )}
+
+          {hasWaiters && (
+            <div
+              role="status"
+              data-talk-waiting=""
+              className={cn(
+                "flex min-h-8 min-w-0 items-start gap-2 py-1 text-muted-foreground text-[13px] leading-5",
+                jobActive ? "mt-1 px-2" : "px-0",
+              )}
+            >
+              <StatusDot tone="waiting" className="mt-[6.5px]" />
+              <span className="min-w-0 flex-1 break-words">{waitingLine}</span>
             </div>
           )}
         </div>
