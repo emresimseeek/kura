@@ -14,6 +14,8 @@ x-runner-common: &runner-common
   #   args:
   #     VERSION: ${KURA_VERSION}
   restart: unless-stopped
+  # Reaps processes that a program left behind.
+  init: true
   # Allows kura runner to stop programs, commit local work, and flush steps.
   stop_grace_period: 30s
   user: "65532:65532"
