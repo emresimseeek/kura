@@ -1,0 +1,613 @@
+package program
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+	"unicode/utf8"
+)
+
+const (
+	// DefaultMaxLineBytes caps a single JSON line read from a program.
+	DefaultMaxLineBytes = 16 << 20
+	// defaultStderrBytes keeps the tail of stderr for diagnostics without unbounded RAM.
+	defaultStderrBytes = 16 << 10
+	// defaultBodyBytes caps tool result bodies emitted as events.
+	defaultBodyBytes = 16 << 10
+	// defaultTitleBytes caps short event titles and detail lines.
+	defaultTitleBytes = 240
+	// defaultStopGrace is used when a context passed to Start is canceled.
+	defaultStopGrace = 5 * time.Second
+	// postKillDrain bounds waiting for stdout/stderr after SIGKILL and Wait,
+	// in case an escaped grandchild (setsid) still holds a pipe open.
+	postKillDrain = 500 * time.Millisecond
+)
+
+// ErrUnsupported is returned when running agent programs is not supported on this OS.
+var ErrUnsupported = errors.New("running agent programs is not supported on this platform")
+
+// ErrLineTooLong is returned when a program writes a line larger than the configured limit.
+var ErrLineTooLong = errors.New("program output line exceeds maximum length")
+
+// allowedBaseEnv lists the small baseline environment inherited by every program.
+// Runner tokens, git tokens, and unrelated API keys are never inherited.
+var allowedBaseEnv = []string{
+	"PATH",
+	"HOME",
+	"LANG",
+	"LC_ALL",
+	"LC_CTYPE",
+	"TERM",
+	"TMPDIR",
+	"USER",
+	"LOGNAME",
+}
+
+// baseEnv builds the minimal environment for a child program and overlays extra entries.
+// Entries without '=' are ignored; later values win for duplicate keys.
+func baseEnv(extra []string) []string {
+	return mergeEnv(envFromHost(allowedBaseEnv...), extra)
+}
+
+// envFromHost returns KEY=VALUE entries from the current environment for the named keys.
+func envFromHost(names ...string) []string {
+	var out []string
+	for _, k := range names {
+		if v, ok := os.LookupEnv(k); ok {
+			out = append(out, k+"="+v)
+		}
+	}
+	return out
+}
+
+// mergeEnv combines environment slices, deduplicating by key (last value wins).
+func mergeEnv(groups ...[]string) []string {
+	idx := make(map[string]int)
+	var out []string
+	for _, g := range groups {
+		for _, kv := range g {
+			k, _, ok := strings.Cut(kv, "=")
+			if !ok || k == "" {
+				continue
+			}
+			if i, exists := idx[k]; exists {
+				out[i] = kv
+				continue
+			}
+			idx[k] = len(out)
+			out = append(out, kv)
+		}
+	}
+	return out
+}
+
+// Process manages one subprocess in its own process group with bounded pipes.
+type Process struct {
+	Stdin  *os.File
+	Stdout *os.File
+	Stderr *tailBuffer
+
+	cmd    *exec.Cmd
+	stderr *os.File
+	pid    int
+
+	exited   chan struct{}
+	waitErr  error
+	exitCode int
+	reaped   bool
+	waitOnce sync.Once
+
+	mu          sync.Mutex
+	stopOnce    sync.Once
+	stopping    bool
+	forceKilled bool
+	stopCancel  context.CancelFunc
+	stderrDone  chan struct{}
+	closeOnce   sync.Once
+}
+
+// StartProcess launches name with args in dir and env inside a new process group.
+// Canceling ctx stops the whole process group with defaultStopGrace.
+func StartProcess(ctx context.Context, name string, args []string, dir string, env []string) (*Process, error) {
+	if !platformSupported {
+		return nil, ErrUnsupported
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	stdinR, stdinW, err := os.Pipe()
+	if err != nil {
+		return nil, err
+	}
+	stdoutR, stdoutW, err := os.Pipe()
+	if err != nil {
+		stdinR.Close()
+		stdinW.Close()
+		return nil, err
+	}
+	stderrR, stderrW, err := os.Pipe()
+	if err != nil {
+		stdinR.Close()
+		stdinW.Close()
+		stdoutR.Close()
+		stdoutW.Close()
+		return nil, err
+	}
+
+	cmd := exec.Command(name, args...)
+	cmd.Dir = dir
+	cmd.Env = env
+	cmd.Stdin = stdinR
+	cmd.Stdout = stdoutW
+	cmd.Stderr = stderrW
+	configureCmd(cmd)
+
+	err = cmd.Start()
+	// Close child ends in the parent regardless of Start outcome.
+	stdinR.Close()
+	stdoutW.Close()
+	stderrW.Close()
+	if err != nil {
+		stdinW.Close()
+		stdoutR.Close()
+		stderrR.Close()
+		return nil, err
+	}
+
+	watchCtx, watchCancel := context.WithCancel(context.Background())
+	p := &Process{
+		Stdin:      stdinW,
+		Stdout:     stdoutR,
+		Stderr:     newTailBuffer(defaultStderrBytes),
+		cmd:        cmd,
+		stderr:     stderrR,
+		pid:        cmd.Process.Pid,
+		exited:     make(chan struct{}),
+		stderrDone: make(chan struct{}),
+		stopCancel: watchCancel,
+	}
+
+	go func() {
+		defer close(p.stderrDone)
+		_, _ = io.Copy(p.Stderr, p.stderr)
+		p.stderr.Close()
+	}()
+
+	go func() {
+		err := cmd.Wait()
+		code := 0
+		if cmd.ProcessState != nil {
+			code = cmd.ProcessState.ExitCode()
+		}
+		p.mu.Lock()
+		p.reaped = true
+		p.waitErr = err
+		p.exitCode = code
+		p.mu.Unlock()
+		watchCancel()
+		close(p.exited)
+	}()
+
+	// Stop the whole process group when the caller cancels ctx.
+	go func() {
+		select {
+		case <-ctx.Done():
+			p.Stop(defaultStopGrace)
+		case <-watchCtx.Done():
+		}
+	}()
+
+	return p, nil
+}
+
+// Exited is closed once the leader process has been reaped.
+func (p *Process) Exited() <-chan struct{} { return p.exited }
+
+// ExitCode returns the exit code after Wait returns.
+func (p *Process) ExitCode() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.exitCode
+}
+
+// Stopping reports whether Stop has been requested.
+func (p *Process) Stopping() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.stopping
+}
+
+func (p *Process) wasForceKilled() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.forceKilled
+}
+
+// CloseStdin closes the child's stdin pipe safely (idempotent).
+func (p *Process) CloseStdin() {
+	p.closeOnce.Do(func() {
+		_ = p.Stdin.Close()
+	})
+}
+
+// Stop asks the entire process group to exit, waits grace, then kills the group.
+// If grace <= 0, the group is killed immediately.
+func (p *Process) Stop(grace time.Duration) {
+	p.stopOnce.Do(func() {
+		p.mu.Lock()
+		p.stopping = true
+		reaped := p.reaped
+		p.mu.Unlock()
+
+		p.CloseStdin()
+		if reaped {
+			return
+		}
+
+		if grace > 0 {
+			_ = signalGroup(p.pid, false)
+			timer := time.NewTimer(grace)
+			select {
+			case <-p.exited:
+				timer.Stop()
+				return
+			case <-timer.C:
+			}
+		}
+
+		p.mu.Lock()
+		reaped = p.reaped
+		if !reaped {
+			p.forceKilled = true
+		}
+		p.mu.Unlock()
+		if !reaped {
+			_ = signalGroup(p.pid, true)
+		}
+
+		// Ensure Wait and pipe readers cannot hang on a grandchild that escaped
+		// the process group via setsid and kept stdout/stderr open.
+		go func() {
+			<-p.exited
+			timer := time.NewTimer(postKillDrain)
+			defer timer.Stop()
+			select {
+			case <-p.stderrDone:
+			case <-timer.C:
+				_ = p.stderr.Close()
+			}
+		}()
+	})
+}
+
+// ReleasePipes closes stdout and stderr read ends if an escaped grandchild keeps them open.
+// Call this only after Stop and Exited have completed and normal draining timed out.
+func (p *Process) ReleasePipes() {
+	_ = p.Stdout.Close()
+	_ = p.stderr.Close()
+}
+
+// Wait waits for the leader process and stderr reader to finish.
+// After a forced kill it bounds waiting on stderr so an escaped grandchild cannot hang it.
+func (p *Process) Wait() error {
+	p.waitOnce.Do(func() {
+		<-p.exited
+		p.mu.Lock()
+		killed := p.forceKilled
+		p.mu.Unlock()
+		if killed {
+			timer := time.NewTimer(postKillDrain)
+			select {
+			case <-p.stderrDone:
+				timer.Stop()
+			case <-timer.C:
+				_ = p.stderr.Close()
+				<-p.stderrDone
+			}
+		} else {
+			<-p.stderrDone
+		}
+		_ = p.Stdout.Close()
+		p.CloseStdin()
+	})
+	return p.waitErr
+}
+
+// runCommand runs a short helper command (such as --version or auth status) in its own
+// process group with bounded output.
+func runCommand(ctx context.Context, name string, args []string, env []string, maxOut int) (stdout, stderr string, exitCode int, err error) {
+	if !platformSupported {
+		return "", "", -1, ErrUnsupported
+	}
+	p, err := StartProcess(ctx, name, args, "", env)
+	if err != nil {
+		return "", "", -1, err
+	}
+	p.CloseStdin()
+
+	outBuf := newTailBuffer(maxOut)
+	outDone := make(chan struct{})
+	go func() {
+		defer close(outDone)
+		_, _ = io.Copy(outBuf, p.Stdout)
+	}()
+
+	select {
+	case <-p.Exited():
+	case <-ctx.Done():
+		p.Stop(0)
+		<-p.Exited()
+	}
+	p.mu.Lock()
+	killed := p.forceKilled
+	p.mu.Unlock()
+	if killed || ctx.Err() != nil {
+		timer := time.NewTimer(postKillDrain)
+		select {
+		case <-outDone:
+			timer.Stop()
+		case <-timer.C:
+			p.ReleasePipes()
+			<-outDone
+		}
+	} else {
+		<-outDone
+	}
+	waitErr := p.Wait()
+	return outBuf.String(), p.Stderr.String(), p.ExitCode(), waitErr
+}
+
+// readLines calls fn for each non-empty line in r, up to maxBytes per line.
+// Unlike bufio.Scanner, it handles lines larger than 64 KiB cleanly without unbounded memory.
+// A trailing line without '\n' is delivered on EOF.
+func readLines(r io.Reader, maxBytes int, fn func(line []byte) error) error {
+	if maxBytes <= 0 {
+		maxBytes = DefaultMaxLineBytes
+	}
+	br := bufio.NewReaderSize(r, min(64<<10, maxBytes))
+	var long []byte
+	for {
+		part, err := br.ReadSlice('\n')
+		if len(part) > 0 {
+			if len(long)+len(part) > maxBytes {
+				return fmt.Errorf("%w (limit %d bytes)", ErrLineTooLong, maxBytes)
+			}
+			if errors.Is(err, bufio.ErrBufferFull) {
+				long = append(long, part...)
+				continue
+			}
+			line := part
+			if len(long) > 0 {
+				long = append(long, part...)
+				line = long
+				long = nil
+			}
+			line = trimLineEnd(line)
+			if len(bytes.TrimSpace(line)) > 0 {
+				if cbErr := fn(line); cbErr != nil {
+					return cbErr
+				}
+			}
+		}
+		if errors.Is(err, bufio.ErrBufferFull) {
+			continue
+		}
+		if errors.Is(err, io.EOF) {
+			if len(long) > 0 {
+				line := trimLineEnd(long)
+				if len(bytes.TrimSpace(line)) > 0 {
+					if cbErr := fn(line); cbErr != nil {
+						return cbErr
+					}
+				}
+			}
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+	}
+}
+
+func trimLineEnd(b []byte) []byte {
+	b = bytes.TrimSuffix(b, []byte{'\n'})
+	b = bytes.TrimSuffix(b, []byte{'\r'})
+	return b
+}
+
+// tailBuffer stores at most the last max bytes written to it.
+type tailBuffer struct {
+	mu   sync.Mutex
+	max  int
+	data []byte
+}
+
+func newTailBuffer(max int) *tailBuffer {
+	if max <= 0 {
+		max = defaultStderrBytes
+	}
+	return &tailBuffer{max: max}
+}
+
+func (b *tailBuffer) Write(p []byte) (int, error) {
+	n := len(p)
+	if n == 0 {
+		return 0, nil
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if n >= b.max {
+		b.data = append(b.data[:0], p[n-b.max:]...)
+		return n, nil
+	}
+	over := len(b.data) + n - b.max
+	if over > 0 {
+		copy(b.data, b.data[over:])
+		b.data = b.data[:len(b.data)-over]
+	}
+	b.data = append(b.data, p...)
+	return n, nil
+}
+
+func (b *tailBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return string(b.data)
+}
+
+func validateSpec(spec Spec, needJobDir bool) error {
+	if spec.Dir == "" {
+		return errors.New("worktree directory is required")
+	}
+	if !filepath.IsAbs(spec.Dir) {
+		return errors.New("worktree directory must be absolute")
+	}
+	if needJobDir {
+		if spec.JobDir == "" {
+			return errors.New("job directory is required")
+		}
+		if !filepath.IsAbs(spec.JobDir) {
+			return errors.New("job directory must be absolute")
+		}
+	}
+	return nil
+}
+
+// writeFilePrivate writes data to path with mode 0600, tightening mode if the file exists.
+func writeFilePrivate(path string, data []byte) error {
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		return err
+	}
+	if err := f.Chmod(0o600); err != nil {
+		f.Close()
+		return err
+	}
+	if _, err := f.Write(data); err != nil {
+		f.Close()
+		return err
+	}
+	return f.Close()
+}
+
+// emitEvent delivers ev on ch unless abort is closed (used only on forced Stop so
+// Wait cannot deadlock if the consumer stopped draining Events).
+func emitEvent(ch chan<- Event, abort <-chan struct{}, ev Event) {
+	if ev.At.IsZero() {
+		ev.At = time.Now()
+	}
+	select {
+	case ch <- ev:
+	case <-abort:
+	}
+}
+
+func sanitizeLine(s string, maxBytes int) string {
+	s = strings.Join(strings.Fields(s), " ")
+	if maxBytes <= 0 {
+		maxBytes = defaultTitleBytes
+	}
+	return truncateBytes(s, maxBytes)
+}
+
+func truncateBytes(s string, maxBytes int) string {
+	if maxBytes <= 0 || len(s) <= maxBytes {
+		return s
+	}
+	cut := maxBytes
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut]
+}
+
+func redactSecret(s, secret string) string {
+	if secret == "" || s == "" {
+		return s
+	}
+	return strings.ReplaceAll(s, secret, "[redacted]")
+}
+
+func firstLine(s string) string {
+	s = strings.TrimSpace(s)
+	if i := strings.IndexAny(s, "\r\n"); i >= 0 {
+		return strings.TrimSpace(s[:i])
+	}
+	return s
+}
+
+func usageSlice(totals map[usageKey]Usage) []Usage {
+	if len(totals) == 0 {
+		return nil
+	}
+	out := make([]Usage, 0, len(totals))
+	for _, u := range totals {
+		if u.Input == 0 && u.CacheWrite == 0 && u.CacheRead == 0 && u.Output == 0 {
+			continue
+		}
+		out = append(out, u)
+	}
+	slices.SortFunc(out, func(a, b Usage) int {
+		if c := strings.Compare(a.Model, b.Model); c != 0 {
+			return c
+		}
+		switch {
+		case a.Helper == b.Helper:
+			return 0
+		case !a.Helper:
+			return -1
+		default:
+			return 1
+		}
+	})
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+type usageKey struct {
+	model  string
+	helper bool
+}
+
+// classifyText maps explicit error text to SignedOut or Limit when structured codes are absent.
+// It stays conservative so generic failures remain Failed.
+func classifyText(msg string) Outcome {
+	low := strings.ToLower(msg)
+	switch {
+	case strings.Contains(low, "not logged in"),
+		strings.Contains(low, "please run /login"),
+		strings.Contains(low, "authentication_failed"),
+		strings.Contains(low, "invalid api key"),
+		strings.Contains(low, "unauthorized"),
+		strings.Contains(low, "login required"),
+		strings.Contains(low, "not authenticated"),
+		strings.Contains(low, "status 401"),
+		strings.Contains(low, "http 401"):
+		return SignedOut
+	case strings.Contains(low, "usage limit"),
+		strings.Contains(low, "rate limit"),
+		strings.Contains(low, "rate_limit"),
+		strings.Contains(low, "quota exceeded"),
+		strings.Contains(low, "limit reached"),
+		strings.Contains(low, "hit your limit"),
+		strings.Contains(low, "credits depleted"),
+		strings.Contains(low, "spend limit"),
+		strings.Contains(low, "429"):
+		return Limit
+	default:
+		return Failed
+	}
+}
