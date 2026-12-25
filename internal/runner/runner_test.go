@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -151,6 +152,15 @@ func (fs *fakeServer) atEnd(cancel context.CancelFunc) context.CancelFunc {
 		fs.ending.Store(true)
 		cancel()
 	}
+}
+
+// steadyPolls keeps a runner from cutting a poll that waits. The server gives again what was in a
+// lost answer, but a hook that counts polls does not, and the test would wait for ever.
+func steadyPolls(r *Runner) {
+	r.pollMu.Lock()
+	defer r.pollMu.Unlock()
+	r.opts.PollWakeMinInterval = math.MaxInt64
+	r.pollWakeTime = r.now()
 }
 
 func newFakeServer(t *testing.T, token string) *fakeServer {
@@ -508,6 +518,7 @@ func TestFullJobChainRedactsSecretsAndOpensPR(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	steadyPolls(r)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel = fs.atEnd(cancel)
@@ -604,6 +615,7 @@ func TestReplacedRunnerStopsAndDoesNotPollAgain(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	steadyPolls(r)
 	err = r.Run(context.Background())
 	if !errors.Is(err, ErrReplaced) {
 		t.Fatalf("expected ErrReplaced, got %v", err)
@@ -676,6 +688,7 @@ func TestShutdownSendsFinalPollWithoutEnd(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	steadyPolls(r)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- r.Run(ctx) }()
@@ -802,6 +815,7 @@ func TestOldAttemptStoppedBy409AndLocalRightsNoPush(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	steadyPolls(r)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel = fs.atEnd(cancel)
 	done := make(chan error, 1)

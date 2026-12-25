@@ -141,6 +141,7 @@ func TestClosingTurnRunsOnceTracksUsageAndIgnoresFailure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	steadyPolls(r)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel = fs.atEnd(cancel)
 	defer cancel()
@@ -217,6 +218,7 @@ func TestClosingTurnSkippedWhenJobTooShort(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	steadyPolls(r)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel = fs.atEnd(cancel)
 	defer cancel()
@@ -305,6 +307,7 @@ func TestClosingTurnSkippedWhenStopped(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	steadyPolls(r)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel = fs.atEnd(cancel)
 	defer cancel()

@@ -69,6 +69,7 @@ func TestFinishCalledAfterTurnAndLateInputUnacked(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	steadyPolls(r)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel = fs.atEnd(cancel)
 	done := make(chan error, 1)
@@ -130,6 +131,7 @@ func TestFailedTurnFinishes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	steadyPolls(r)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel = fs.atEnd(cancel)
 	done := make(chan error, 1)
@@ -397,6 +399,7 @@ func TestSameTurnInputReadFinishesAndAcks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	steadyPolls(r)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel = fs.atEnd(cancel)
 	done := make(chan error, 1)
@@ -511,6 +514,7 @@ func TestUnreadInputStaysUnackedAndHeld(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	steadyPolls(r)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel = fs.atEnd(cancel)
 	done := make(chan error, 1)
@@ -787,6 +791,7 @@ func TestStopCommitsLocallyWithoutPush(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	steadyPolls(r)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel = fs.atEnd(cancel)
 	done := make(chan error, 1)
@@ -902,6 +907,7 @@ func TestConflictPromptPersistsAcrossJobsAndSkipsIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	steadyPolls(r)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel = fs.atEnd(cancel)
 	done := make(chan error, 1)

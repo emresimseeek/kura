@@ -61,22 +61,17 @@ func TestJobFailsWithoutPushWhenKuraMCPUnreachable(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
+	steadyPolls(r)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel = fs.atEnd(cancel)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
 		_ = r.Run(ctx)
 	}()
 
-	var end EndRequest
-	select {
-	case end = <-fs.endCh:
-	case <-ctx.Done():
-		<-done
-		t.Fatal("timed out waiting for job end")
-	}
+	end := <-fs.endCh
 	cancel()
 	<-done
 

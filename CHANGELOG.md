@@ -13,6 +13,10 @@ All notable changes are listed here. The format follows
   refused with the choices.
 - The import of a wiki takes a single Markdown file too, not only a ZIP.
 
+### Fixed
+
+- A message to a working agent is no longer sent to its runner a second time in the moment in which the program takes it.
+
 ## [2.2.0] - 2026-12-25
 
 Agents of a team answer, message and plan with each other, see the screens they build, and go on with a second program at a limit. A runner

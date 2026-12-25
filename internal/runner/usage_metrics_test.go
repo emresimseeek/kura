@@ -93,6 +93,7 @@ func TestRunnerReportsUsageAndMetrics(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	steadyPolls(r)
 
 	done := make(chan error, 1)
 	go func() { done <- r.Run(ctx) }()

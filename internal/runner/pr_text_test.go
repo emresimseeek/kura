@@ -2,8 +2,10 @@ package runner
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -138,4 +140,49 @@ func TestOpenPRFallsBackToMessageBeforeLastTool(t *testing.T) {
 			t.Fatalf("got %q, want %q", got, "Summary before tool.")
 		}
 	})
+}
+
+// TestInputIsHeldWhileHandedOver covers the moment in which an input has left the inbox and the
+// program has not taken it yet.
+func TestInputIsHeldWhileHandedOver(t *testing.T) {
+	rj, _ := newTestRunningJob(t, "kura_secret_held_value")
+	item := InputItem{ID: "in-1", Kind: "message", Text: "hello"}
+	sess := newFakeSession("s-held")
+	sends := 0
+	hooked := &beforeSendSession{Session: sess, before: func() {
+		sends++
+		if held := rj.heldInputs(); !slices.Equal(held, []string{"in-1"}) {
+			t.Errorf("held while it is sent: %v", held)
+		}
+		if rj.enqueueInputs([]InputItem{item}) {
+			t.Error("the same input was taken a second time")
+		}
+	}}
+
+	sess.sendErr = errors.New("broken pipe")
+	rj.enqueueInputs([]InputItem{item})
+	rj.deliverPendingInputs(hooked)
+	if held := rj.heldInputs(); len(held) != 0 {
+		t.Errorf("held after it could not be sent: %v", held)
+	}
+
+	// The server gives it again.
+	sess.sendErr, sess.sendNow = nil, false
+	if !rj.enqueueInputs([]InputItem{item}) {
+		t.Fatal("the input was not taken again")
+	}
+	rj.deliverPendingInputs(hooked)
+	if held := rj.heldInputs(); sends != 2 || !slices.Equal(held, []string{"in-1"}) {
+		t.Errorf("after %d sends held: %v", sends, held)
+	}
+}
+
+type beforeSendSession struct {
+	program.Session
+	before func()
+}
+
+func (s *beforeSendSession) Send(ctx context.Context, text string) (bool, error) {
+	s.before()
+	return s.Session.Send(ctx, text)
 }

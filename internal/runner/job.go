@@ -102,6 +102,8 @@ type runningJob struct {
 
 	inboxMu sync.Mutex
 	inbox   []InputItem
+	// inHand is what left the inbox and is not yet in another list. The server hears of it like of the rest.
+	inHand  []InputItem
 	inboxCh chan struct{}
 
 	syncWake chan struct{}
@@ -398,12 +400,8 @@ func (j *runningJob) enqueueInputs(items []InputItem) bool {
 }
 
 func (j *runningJob) inInboxLocked(id string) bool {
-	for _, it := range j.inbox {
-		if it.ID == id {
-			return true
-		}
-	}
-	return false
+	has := func(it InputItem) bool { return it.ID == id }
+	return slices.ContainsFunc(j.inbox, has) || slices.ContainsFunc(j.inHand, has)
 }
 
 func (j *runningJob) knowsInputLocked(id string) bool {
@@ -431,16 +429,22 @@ func (j *runningJob) hasInbox() bool {
 	return len(j.inbox) > 0
 }
 
+// drainInbox takes all inputs. They are in hand until letGo.
 func (j *runningJob) drainInbox() []InputItem {
 	j.inboxMu.Lock()
-	if len(j.inbox) == 0 {
-		j.inboxMu.Unlock()
-		return nil
-	}
+	defer j.inboxMu.Unlock()
 	out := j.inbox
-	j.inbox = nil
-	j.inboxMu.Unlock()
+	j.inbox, j.inHand = nil, slices.Clone(out)
 	return out
+}
+
+// letGo ends that inputs are in hand. What is in no other list by then comes again from the server.
+func (j *runningJob) letGo(items []InputItem) {
+	j.inboxMu.Lock()
+	defer j.inboxMu.Unlock()
+	j.inHand = slices.DeleteFunc(j.inHand, func(held InputItem) bool {
+		return slices.ContainsFunc(items, func(it InputItem) bool { return it.ID == held.ID })
+	})
 }
 
 // heldInputs returns input IDs held by this runner that the server has not yet acknowledged.
@@ -454,7 +458,7 @@ func (j *runningJob) heldInputs() []string {
 		}
 	}
 	j.inboxMu.Lock()
-	for _, it := range j.inbox {
+	for _, it := range slices.Concat(j.inbox, j.inHand) {
 		add(it.ID)
 	}
 	j.inboxMu.Unlock()
@@ -1553,6 +1557,7 @@ func (j *runningJob) handleEvent(ev program.Event) {
 
 func (j *runningJob) deliverPendingInputs(session program.Session) {
 	items := j.drainInbox()
+	defer j.letGo(items)
 	for _, item := range items {
 		if j.isFinishing() {
 			return

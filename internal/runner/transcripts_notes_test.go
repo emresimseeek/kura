@@ -210,6 +210,7 @@ func TestTalkWithoutRepoResumesTranscript(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	steadyPolls(r)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel = fs.atEnd(cancel)
 	done := make(chan error, 1)
@@ -331,6 +332,7 @@ func TestStackedJobMergesBaseBranchNotDefault(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	steadyPolls(r)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel = fs.atEnd(cancel)
 	done := make(chan error, 1)
