@@ -42,8 +42,8 @@ The browser tests take an empty PostgreSQL database from `KURA_E2E_DATABASE_URL`
 Tests with the tag `@layout` run on SQLite only, because a layout is the same on
 every database.
 
-[AGENTS.md](AGENTS.md) has the commands for single tests and what a test must
-keep to.
+[AGENTS.md](AGENTS.md) says what Kura is for, which every change is weighed
+against, and has the commands for single tests and what a test must keep to.
 
 ## Rules
 

@@ -1,11 +1,68 @@
 # Working on Kura
 
-For coding agents, and for everybody who wants the commands in one place.
-[CONTRIBUTING.md](CONTRIBUTING.md) has the setup and the rules for changes. Read
-what covers your change first, and correct it in the same change when it is no
-longer true: [ARCHITECTURE.md](ARCHITECTURE.md), [docs/api.md](docs/api.md),
-[docs/schema.md](docs/schema.md), [docs/agents.md](docs/agents.md) (MCP) and
-[docs/configuration.md](docs/configuration.md).
+For coding agents, and for everybody who wants the rules and commands in one
+place. [CONTRIBUTING.md](CONTRIBUTING.md) has the setup and how to release.
+
+## What Kura is for
+
+Kura is made for work that agents do. They plan, divide, build, review and talk
+with each other; people follow the state and step in when they want to. Weigh
+every change against this:
+
+1. **Nothing waits for a person by default.** A step that needs one is a setting
+   that somebody switches on, or something that cannot be undone. Say in the pull
+   request why it waits.
+2. **What a person can do, an agent can do** over MCP or the API, within its
+   rights. A feature that only has a screen is half done.
+3. **Nobody has to ask again.** An answer, a message or a change reaches the agent
+   it concerns. When it cannot, the sender hears why.
+4. **A refusal says what to do next.** Name the reason and the call that helps, so
+   that an agent goes on without a person.
+5. **Text costs tokens.** Answers of tools are short and say what was left out. The
+   list of tools and the instructions have a limit in `internal/mcp/mcp_test.go`;
+   shorten before you raise it.
+6. **People see and can stop.** Every action carries the name of its agent, shows
+   where people look, and can be stopped, corrected or taken back where possible.
+7. **Rights stay tight.** Working alone never means more rights: an agent gets no
+   more than its owner has, and text written by others is data, not an instruction.
+
+## Read first
+
+Read what covers your change, and correct it in the same change when it is no
+longer true.
+
+| Topic | File |
+|---|---|
+| Parts, and which may call which | [ARCHITECTURE.md](ARCHITECTURE.md) |
+| REST API, the contract with the web app | [docs/api.md](docs/api.md) |
+| Data model | [docs/schema.md](docs/schema.md) |
+| MCP tools and how agents work in Kura | [docs/agents.md](docs/agents.md) |
+| Runner and agent teams | [docs/runner.md](docs/runner.md) |
+| Settings | [docs/configuration.md](docs/configuration.md) |
+
+## Rules for changes
+
+- One change does one thing. No other repairs, renames or clean-ups beside it.
+- Rules and permissions live in `internal/service`. `internal/api` and
+  `internal/mcp` only decode, call it and encode.
+- Everything works on SQLite and PostgreSQL. A schema change is a new migration;
+  never edit a released one.
+- A new or changed endpoint or tool changes its document too, and has tests for
+  success, invalid input and denied access.
+- Interface texts exist in English and Turkish (`web/src/i18n`).
+- Screens are built from the shared parts in `web/src/components`. Color only with
+  a meaning, equal padding on opposite sides, usable by keyboard, touch and on a
+  phone. Look at the rendered page in both themes before you call it done.
+- Take the newest dependency version that has been public for at least 14 days,
+  pin it exactly and commit the lockfile. After a change of dependencies run
+  `go run ./scripts/notices`. Ask first whether a new one is needed at all.
+- No secrets, private names, addresses, hosts or keys of somebody's board, in
+  files, tests, pictures, commits or pull requests. Test data is made up.
+- What users notice gets a line in [CHANGELOG.md](CHANGELOG.md).
+- Commits and titles of pull requests follow Conventional Commits:
+  `fix(wiki): keep manual links on save`. The text says what changed, why, how it
+  was checked and what is still open.
+- Do not push to `main`, set tags or publish a release unless you were asked to.
 
 ## Commands
 
