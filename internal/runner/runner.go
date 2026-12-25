@@ -127,6 +127,7 @@ type Runner struct {
 
 	wtMu           sync.Mutex
 	inUseIssues    map[string]string
+	inUseWorktrees map[string]string
 	cleaningIssues map[string]chan struct{}
 
 	updateCheckedAt time.Time
@@ -237,6 +238,9 @@ func New(opts Options) (*Runner, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := rm.SetStateDir(stateDir); err != nil {
+		return nil, err
+	}
 
 	var rawID [16]byte
 	if _, err := rand.Read(rawID[:]); err != nil {
@@ -273,6 +277,7 @@ func New(opts Options) (*Runner, error) {
 		diskSettings:    loadDiskSettingsState(stateDir),
 		repoGC:          loadRepoGCState(stateDir),
 		inUseIssues:     make(map[string]string),
+		inUseWorktrees:  make(map[string]string),
 		cleaningIssues:  make(map[string]chan struct{}),
 	}
 	r.builds = newBuildManager(r)
@@ -591,12 +596,32 @@ func (r *Runner) handleIncomingJob(ctx context.Context, job Job) bool {
 }
 
 func (r *Runner) reserveIssue(ctx context.Context, issueKey, jobID string) bool {
+	return r.reserveJob(ctx, issueKey, "", jobID)
+}
+
+func (r *Runner) reserveJob(ctx context.Context, issueKey, wtKey, jobID string) bool {
 	for {
 		r.wtMu.Lock()
 		if holder, busy := r.inUseIssues[issueKey]; busy && holder != jobID {
 			r.wtMu.Unlock()
 			r.log.Warn("refusing second concurrent job for issue", "issue", issueKey, "job", jobID, "active_job", holder)
 			return false
+		}
+		if wtKey != "" {
+			if holder, busy := r.inUseWorktrees[wtKey]; busy && holder != jobID {
+				r.wtMu.Unlock()
+				r.log.Warn("refusing second concurrent job for worktree", "worktree", wtKey, "job", jobID, "active_job", holder)
+				return false
+			}
+			if doneCh, cleaning := r.cleaningIssues[wtKey]; cleaning {
+				r.wtMu.Unlock()
+				select {
+				case <-doneCh:
+					continue
+				case <-ctx.Done():
+					return false
+				}
+			}
 		}
 		if doneCh, cleaning := r.cleaningIssues[issueKey]; cleaning {
 			r.wtMu.Unlock()
@@ -608,33 +633,44 @@ func (r *Runner) reserveIssue(ctx context.Context, issueKey, jobID string) bool 
 			}
 		}
 		r.inUseIssues[issueKey] = jobID
+		if wtKey != "" {
+			r.inUseWorktrees[wtKey] = jobID
+		}
 		r.wtMu.Unlock()
 		return true
 	}
 }
 
 func (r *Runner) releaseIssue(issueKey, jobID string) {
+	r.releaseJob(issueKey, "", jobID)
+}
+
+func (r *Runner) releaseJob(issueKey, wtKey, jobID string) {
 	r.wtMu.Lock()
 	if r.inUseIssues[issueKey] == jobID {
 		delete(r.inUseIssues, issueKey)
+	}
+	if wtKey != "" && r.inUseWorktrees[wtKey] == jobID {
+		delete(r.inUseWorktrees, wtKey)
 	}
 	r.wtMu.Unlock()
 }
 
 func (r *Runner) startJob(job Job) bool {
 	issueKey := jobIssueLockKey(job)
+	wtKey := r.resolveWorktreeKey(job, job.Reason == "review")
 	ctx := r.runCtx
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if !r.reserveIssue(ctx, issueKey, job.ID) {
+	if !r.reserveJob(ctx, issueKey, wtKey, job.ID) {
 		return false
 	}
 
 	prog := r.programs[job.Program]
 	rj, err := newRunningJob(r, job, prog)
 	if err != nil {
-		r.releaseIssue(issueKey, job.ID)
+		r.releaseJob(issueKey, wtKey, job.ID)
 		r.log.Error("cannot initialize job", "job", job.ID, "err", r.scrubRunnerToken(err.Error()))
 		return false
 	}
@@ -642,12 +678,12 @@ func (r *Runner) startJob(job Job) bool {
 	r.mu.Lock()
 	if r.shuttingDown || r.replaced {
 		r.mu.Unlock()
-		r.releaseIssue(issueKey, job.ID)
+		r.releaseJob(issueKey, wtKey, job.ID)
 		return false
 	}
 	if _, exists := r.active[job.ID]; exists {
 		r.mu.Unlock()
-		r.releaseIssue(issueKey, job.ID)
+		r.releaseJob(issueKey, wtKey, job.ID)
 		return false
 	}
 	r.active[job.ID] = rj
@@ -668,7 +704,7 @@ func (r *Runner) finishActive(rj *runningJob) {
 		delete(r.active, rj.job.ID)
 	}
 	r.mu.Unlock()
-	r.releaseIssue(rj.issueKey, rj.job.ID)
+	r.releaseJob(rj.issueKey, rj.wtKey, rj.job.ID)
 }
 
 func (r *Runner) moveToPendingEnd(rj *runningJob, endReq EndRequest) {
@@ -691,7 +727,7 @@ func (r *Runner) moveToPendingEnd(rj *runningJob, endReq EndRequest) {
 	r.pendingEnds[rj.job.ID] = pe
 	baseCtx := r.runCtx
 	r.mu.Unlock()
-	r.releaseIssue(rj.issueKey, rj.job.ID)
+	r.releaseJob(rj.issueKey, rj.wtKey, rj.job.ID)
 
 	if baseCtx == nil {
 		baseCtx = context.Background()
@@ -1178,7 +1214,7 @@ func (r *Runner) unpushedWorktreesSnapshot() []UnpushedWorktree {
 	r.wtMu.Lock()
 	out := make([]UnpushedWorktree, 0, min(len(r.worktrees), maxUnpushedWorktrees))
 	for _, rec := range r.worktrees {
-		if rec.UnpushedReason == "" {
+		if rec.UnpushedReason == "" || rec.IssueKey == "" {
 			continue
 		}
 		out = append(out, UnpushedWorktree{
@@ -1471,20 +1507,99 @@ func (r *Runner) flushOrphan(ctx context.Context, st *jobState, spool *stepSpool
 	}
 }
 
+func (r *Runner) resolveWorktreeKey(job Job, review bool) string {
+	if job.Repo != nil && job.Issue.ID != "" {
+		r.wtMu.Lock()
+		for _, rec := range r.worktrees {
+			if rec.Displaced || rec.isReview() != review {
+				continue
+			}
+			if rec.IssueID == job.Issue.ID && rec.Branch == job.Repo.Branch {
+				key := rec.storageKey()
+				r.wtMu.Unlock()
+				return key
+			}
+		}
+		r.wtMu.Unlock()
+	}
+	branch := ""
+	if job.Repo != nil {
+		branch = job.Repo.Branch
+	}
+	return repo.WorktreeKey(job.Issue.Key, job.Issue.ID, branch, job.Issue.FormerKeys, review)
+}
+
+func (r *Runner) recordDisplacedWorktree(wtKey string, disp *repo.DisplacedWorktree, fallbackIssueKey string) {
+	r.wtMu.Lock()
+	defer r.wtMu.Unlock()
+	prev := r.worktrees[wtKey]
+	delete(r.worktrees, wtKey)
+	rec := worktreeRecord{
+		IssueID:         disp.IssueID,
+		IssueKey:        disp.IssueKey,
+		FormerKeys:      slices.Clone(disp.FormerKeys),
+		WorktreeKey:     disp.WorktreeKey,
+		RepoID:          disp.RepoID,
+		RepoName:        disp.RepoName,
+		Branch:          disp.Branch,
+		DefaultBranch:   disp.DefaultBranch,
+		BaseOID:         disp.BaseOID,
+		RemoteOID:       disp.RemoteOID,
+		Review:          disp.ReadOnly,
+		Displaced:       true,
+		FinishedAt:      disp.FinishedAt,
+		UnpushedReason:  disp.Reason,
+		UnpushedBytes:   disp.Bytes,
+		UnpushedCommits: disp.Commits,
+	}
+	if rec.IssueKey == "" {
+		if prev.IssueKey != "" {
+			rec.IssueKey = prev.IssueKey
+		} else {
+			rec.IssueKey = fallbackIssueKey
+		}
+	}
+	if rec.FinishedAt == 0 {
+		rec.FinishedAt = r.now().UnixMilli()
+	}
+	r.worktrees[disp.WorktreeKey] = rec
+	if err := saveWorktrees(r.stateDir, r.worktrees); err != nil {
+		r.log.Warn("could not save displaced worktree record", "err", err)
+	}
+}
+
+func (r *Runner) dropWorktreeRecord(wtKey string) {
+	r.wtMu.Lock()
+	defer r.wtMu.Unlock()
+	if _, ok := r.worktrees[wtKey]; !ok {
+		return
+	}
+	delete(r.worktrees, wtKey)
+	if err := saveWorktrees(r.stateDir, r.worktrees); err != nil {
+		r.log.Warn("could not save worktree index", "err", err)
+	}
+}
+
 func (r *Runner) saveWorktreeRecord(rec worktreeRecord) {
 	key := rec.storageKey()
 	r.wtMu.Lock()
 	defer r.wtMu.Unlock()
 	if prev, ok := r.worktrees[key]; ok {
-		if rec.BaseOID == "" {
-			rec.BaseOID = prev.BaseOID
-		}
-		if rec.RemoteOID == "" {
-			rec.RemoteOID = prev.RemoteOID
-		}
-		if rec.MergeSecondParent == "" && len(rec.ConflictFiles) == 0 {
-			rec.MergeSecondParent = prev.MergeSecondParent
-			rec.ConflictFiles = slices.Clone(prev.ConflictFiles)
+		sameIdentity := !prev.Displaced &&
+			prev.IssueID == rec.IssueID &&
+			repo.SameRepo(prev.RepoID, prev.RepoName, rec.RepoID, rec.RepoName) &&
+			prev.Branch == rec.Branch
+		if sameIdentity {
+			if rec.BaseOID == "" {
+				rec.BaseOID = prev.BaseOID
+			}
+			if rec.RemoteOID == "" {
+				rec.RemoteOID = prev.RemoteOID
+			}
+			if rec.MergeSecondParent == "" && len(rec.ConflictFiles) == 0 {
+				rec.MergeSecondParent = prev.MergeSecondParent
+				rec.ConflictFiles = slices.Clone(prev.ConflictFiles)
+			}
 		}
 	}
 	r.worktrees[key] = rec
@@ -1493,10 +1608,10 @@ func (r *Runner) saveWorktreeRecord(rec worktreeRecord) {
 	}
 }
 
-func (r *Runner) worktreeConflicts(issueKey string) (string, []string) {
+func (r *Runner) worktreeConflicts(wtKey string) (string, []string) {
 	r.wtMu.Lock()
 	defer r.wtMu.Unlock()
-	rec, ok := r.worktrees[issueKey]
+	rec, ok := r.worktrees[wtKey]
 	if !ok {
 		return "", nil
 	}
@@ -1510,10 +1625,9 @@ func (r *Runner) setWorktreeConflicts(wtKey string, job Job, secondParent string
 	rec.IssueID = job.Issue.ID
 	rec.IssueKey = job.Issue.Key
 	rec.FormerKeys = slices.Clone(job.Issue.FormerKeys)
-	if wtKey != job.Issue.Key {
-		rec.WorktreeKey = wtKey
-	}
+	rec.WorktreeKey = wtKey
 	if job.Repo != nil {
+		rec.RepoID = repo.RepoIdentity(job.Repo.GitHubID, job.Repo.Name)
 		rec.RepoName = job.Repo.Name
 		rec.Branch = job.Repo.Branch
 		rec.DefaultBranch = job.Repo.DefaultBranch
@@ -1680,16 +1794,23 @@ func (r *Runner) refreshDiskUsed(force bool) {
 }
 
 func (r *Runner) tryBeginClean(issueKey string) (chan struct{}, bool) {
+	return r.tryBeginCleanFor(issueKey, issueKey)
+}
+
+func (r *Runner) tryBeginCleanFor(issueLockKey, wtKey string) (chan struct{}, bool) {
 	r.wtMu.Lock()
 	defer r.wtMu.Unlock()
-	if r.inUseIssues[issueKey] != "" {
+	if issueLockKey != "" && r.inUseIssues[issueLockKey] != "" {
 		return nil, false
 	}
-	if _, already := r.cleaningIssues[issueKey]; already {
+	if wtKey != "" && r.inUseWorktrees[wtKey] != "" {
+		return nil, false
+	}
+	if _, already := r.cleaningIssues[wtKey]; already {
 		return nil, false
 	}
 	done := make(chan struct{})
-	r.cleaningIssues[issueKey] = done
+	r.cleaningIssues[wtKey] = done
 	return done, true
 }
 
@@ -1733,8 +1854,17 @@ func (r *Runner) cleanupWorktreesTo(ctx context.Context, forceLimit bool, limitB
 	removedKeys := make(map[string]bool)
 
 	removeRec := func(rec worktreeRecord) (bool, int64, string, error) {
+		if rec.Displaced && (rec.RepoName == "" || rec.Branch == "") {
+			return false, 0, rec.UnpushedReason, nil
+		}
+		if rec.UnpushedReason == "missing worktree record" {
+			return false, 0, rec.UnpushedReason, nil
+		}
 		if rec.isReview() {
 			return r.repo.RemoveReadOnlyWorktree(ctx, rec.WorktreeKey)
+		}
+		if r.hasOtherWorktreeForBranch(rec.storageKey(), rec.RepoName, rec.Branch) {
+			return r.repo.RemoveWorktreeKeepRef(ctx, rec.RepoName, rec.IssueKey, rec.storageKey(), rec.Branch, rec.DefaultBranch, rec.BaseOID, rec.RemoteOID, rec.FormerKeys)
 		}
 		return r.repo.RemoveWorktreeAt(ctx, rec.RepoName, rec.IssueKey, rec.storageKey(), rec.Branch, rec.DefaultBranch, rec.BaseOID, rec.RemoteOID, rec.FormerKeys)
 	}
@@ -1745,7 +1875,7 @@ func (r *Runner) cleanupWorktreesTo(ctx context.Context, forceLimit bool, limitB
 			continue
 		}
 		key := rec.storageKey()
-		done, ok := r.tryBeginClean(key)
+		done, ok := r.tryBeginCleanFor(rec.lockKey(), key)
 		if !ok {
 			continue
 		}
@@ -1812,7 +1942,7 @@ func (r *Runner) cleanupWorktreesTo(ctx context.Context, forceLimit bool, limitB
 				break
 			}
 			key := rec.storageKey()
-			done, ok := r.tryBeginClean(key)
+			done, ok := r.tryBeginCleanFor(rec.lockKey(), key)
 			if !ok {
 				continue
 			}

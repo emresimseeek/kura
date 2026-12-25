@@ -51,6 +51,7 @@ type runningJob struct {
 	runner   *Runner
 	job      Job
 	issueKey string
+	wtKey    string
 	prog     program.Program
 	state    jobState
 	spool    *stepSpool
@@ -95,6 +96,9 @@ type runningJob struct {
 }
 
 func jobIssueLockKey(job Job) string {
+	if job.Issue.ID != "" {
+		return "issue:" + job.Issue.ID
+	}
 	if job.Issue.Key != "" {
 		return job.Issue.Key
 	}
@@ -108,6 +112,7 @@ func newRunningJob(r *Runner, job Job, prog program.Program) (*runningJob, error
 	if job.Attempt <= 0 {
 		return nil, errors.New("job attempt must be positive")
 	}
+	wtKey := r.resolveWorktreeKey(job, job.Reason == "review")
 	spoolPath, err := jobSpoolPath(r.stateDir, job.ID)
 	if err != nil {
 		return nil, err
@@ -118,17 +123,23 @@ func newRunningJob(r *Runner, job Job, prog program.Program) (*runningJob, error
 	}
 	if !ok {
 		st = jobState{
-			JobID:    job.ID,
-			Attempt:  job.Attempt,
-			IssueKey: job.Issue.Key,
-			Session:  job.Session,
-			NextSeq:  1,
+			JobID:       job.ID,
+			Attempt:     job.Attempt,
+			IssueID:     job.Issue.ID,
+			IssueKey:    job.Issue.Key,
+			WorktreeKey: wtKey,
+			Session:     job.Session,
+			NextSeq:     1,
 		}
 	} else {
 		st.Attempt = job.Attempt
+		if st.IssueID == "" {
+			st.IssueID = job.Issue.ID
+		}
 		if st.IssueKey == "" {
 			st.IssueKey = job.Issue.Key
 		}
+		st.WorktreeKey = wtKey
 		if st.Session == "" && job.Session != "" {
 			st.Session = job.Session
 		} else if job.Session == "" && st.Attempt != job.Attempt {
@@ -143,6 +154,7 @@ func newRunningJob(r *Runner, job Job, prog program.Program) (*runningJob, error
 		st.FinishedAt = 0
 	}
 	if job.Repo != nil {
+		st.RepoID = repo.RepoIdentity(job.Repo.GitHubID, job.Repo.Name)
 		st.RepoName = job.Repo.Name
 		st.CloneURL = job.Repo.CloneURL
 		st.DefaultBranch = job.Repo.DefaultBranch
@@ -181,6 +193,7 @@ func newRunningJob(r *Runner, job Job, prog program.Program) (*runningJob, error
 		runner:      r,
 		job:         job,
 		issueKey:    jobIssueLockKey(job),
+		wtKey:       wtKey,
 		prog:        prog,
 		state:       st,
 		spool:       spool,
@@ -1135,8 +1148,10 @@ func (j *runningJob) commitLocalOnStop() {
 	}
 	com, err := j.runner.repo.CommitTurn(ctx, repo.CommitRequest{
 		RepoName:          j.job.Repo.Name,
+		RepoID:            repo.RepoIdentity(j.job.Repo.GitHubID, j.job.Repo.Name),
 		DefaultBranch:     j.job.Repo.DefaultBranch,
 		Branch:            j.job.Repo.Branch,
+		IssueID:           j.job.Issue.ID,
 		IssueKey:          j.job.Issue.Key,
 		WorktreeKey:       j.worktreeKey(),
 		FormerKeys:        j.job.Issue.FormerKeys,
@@ -1171,46 +1186,10 @@ func (j *runningJob) isReview() bool {
 }
 
 func (j *runningJob) worktreeKey() string {
-	if j.isReview() {
-		return j.job.Issue.Key + "-review"
+	if j.wtKey != "" {
+		return j.wtKey
 	}
-	if j.job.Repo != nil {
-		j.runner.wtMu.Lock()
-		for _, rec := range j.runner.worktrees {
-			if rec.WorktreeKey != "" && rec.IssueKey != "" && rec.WorktreeKey == rec.IssueKey+"-review" {
-				continue
-			}
-			if rec.Branch != j.job.Repo.Branch {
-				continue
-			}
-			if rec.IssueID != "" && rec.IssueID == j.job.Issue.ID {
-				key := rec.storageKey()
-				j.runner.wtMu.Unlock()
-				return key
-			}
-			if rec.IssueKey == j.job.Issue.Key {
-				key := rec.storageKey()
-				j.runner.wtMu.Unlock()
-				return key
-			}
-			if idx := strings.LastIndexByte(j.job.Issue.Key, '-'); idx > 0 {
-				num := j.job.Issue.Key[idx+1:]
-				for _, fk := range j.job.Issue.FormerKeys {
-					if rec.IssueKey == fk+"-"+num {
-						key := rec.storageKey()
-						j.runner.wtMu.Unlock()
-						return key
-					}
-				}
-			}
-		}
-		j.runner.wtMu.Unlock()
-		base := "kura/" + strings.ToLower(j.job.Issue.Key)
-		if suf, ok := strings.CutPrefix(j.job.Repo.Branch, base+"-"); ok && suf != "" {
-			return j.job.Issue.Key + "-" + suf
-		}
-	}
-	return j.job.Issue.Key
+	return j.runner.resolveWorktreeKey(j.job, j.isReview())
 }
 
 func (j *runningJob) resetReviewWorktree() {
@@ -1222,8 +1201,10 @@ func (j *runningJob) resetReviewWorktree() {
 
 	res, err := j.runner.repo.ResetWorktree(ctx, repo.ResetRequest{
 		RepoName:      j.job.Repo.Name,
+		RepoID:        repo.RepoIdentity(j.job.Repo.GitHubID, j.job.Repo.Name),
 		DefaultBranch: j.job.Repo.DefaultBranch,
 		Branch:        j.job.Repo.Branch,
+		IssueID:       j.job.Issue.ID,
 		IssueKey:      j.job.Issue.Key,
 		WorktreeKey:   j.worktreeKey(),
 		FormerKeys:    j.job.Issue.FormerKeys,
@@ -1251,8 +1232,10 @@ func (j *runningJob) resetAfterClosingTurn() {
 
 	res, err := j.runner.repo.ResetWorktree(ctx, repo.ResetRequest{
 		RepoName:      j.job.Repo.Name,
+		RepoID:        repo.RepoIdentity(j.job.Repo.GitHubID, j.job.Repo.Name),
 		DefaultBranch: j.job.Repo.DefaultBranch,
 		Branch:        j.job.Repo.Branch,
+		IssueID:       j.job.Issue.ID,
 		IssueKey:      j.job.Issue.Key,
 		WorktreeKey:   j.worktreeKey(),
 		FormerKeys:    j.job.Issue.FormerKeys,
@@ -1353,13 +1336,13 @@ func (j *runningJob) deliverPendingInputs(session program.Session) {
 
 func (j *runningJob) prepareRepo() (string, error) {
 	wtKey := j.worktreeKey()
+	repoID := repo.RepoIdentity(j.job.Repo.GitHubID, j.job.Repo.Name)
 	readTok, err := j.getGitTokenWithRetry("read")
 	if err != nil {
 		if j.ctx.Err() != nil || errors.Is(err, ErrReplaced) || errors.Is(err, ErrStopped) {
 			return "", err
 		}
-		if _, reopenErr := j.runner.repo.ReopenExistingAny(j.ctx, j.job.Repo.Name, j.job.Issue.Key, wtKey, j.job.Repo.Branch, j.job.Repo.DefaultBranch, j.job.Issue.FormerKeys); reopenErr == nil {
-			wt, _ := j.runner.repo.WorktreePath(wtKey)
+		if wt, reopenErr := j.runner.repo.ReopenExistingFor(j.ctx, j.job.Repo.Name, repoID, j.job.Issue.ID, j.job.Issue.Key, wtKey, j.job.Repo.Branch, j.job.Repo.DefaultBranch, j.job.Issue.FormerKeys); reopenErr == nil {
 			return wt, nil
 		}
 		return "", err
@@ -1368,9 +1351,11 @@ func (j *runningJob) prepareRepo() (string, error) {
 
 	res, err := j.runner.repo.Prepare(j.ctx, repo.PrepareRequest{
 		RepoName:      j.job.Repo.Name,
+		RepoID:        repoID,
 		CloneURL:      j.job.Repo.CloneURL,
 		DefaultBranch: j.job.Repo.DefaultBranch,
 		Branch:        j.job.Repo.Branch,
+		IssueID:       j.job.Issue.ID,
 		IssueKey:      j.job.Issue.Key,
 		WorktreeKey:   wtKey,
 		FormerKeys:    j.job.Issue.FormerKeys,
@@ -1380,7 +1365,7 @@ func (j *runningJob) prepareRepo() (string, error) {
 	if err != nil {
 		// Only fall back to ReopenExisting when the remote itself is unreachable.
 		if errors.Is(err, repo.ErrRemoteUnreachable) && j.ctx.Err() == nil {
-			if wt, reopenErr := j.runner.repo.ReopenExistingAny(j.ctx, j.job.Repo.Name, j.job.Issue.Key, wtKey, j.job.Repo.Branch, j.job.Repo.DefaultBranch, j.job.Issue.FormerKeys); reopenErr == nil {
+			if wt, reopenErr := j.runner.repo.ReopenExistingFor(j.ctx, j.job.Repo.Name, repoID, j.job.Issue.ID, j.job.Issue.Key, wtKey, j.job.Repo.Branch, j.job.Repo.DefaultBranch, j.job.Issue.FormerKeys); reopenErr == nil {
 				j.recordStep(StepStatus, "Using existing worktree", "Could not refresh remote; continuing locally", j.runner.now(), 0)
 				return wt, nil
 			}
@@ -1388,11 +1373,20 @@ func (j *runningJob) prepareRepo() (string, error) {
 		return "", err
 	}
 
+	if res.Displaced != nil {
+		j.runner.recordDisplacedWorktree(wtKey, res.Displaced, j.job.Issue.Key)
+		j.runner.builds.removeWorkCopy(j.ctx, wtKey)
+		j.recordStep(StepStatus, "Previous worktree moved aside", res.Displaced.Reason, j.runner.now(), 0)
+	} else if res.Replaced {
+		j.runner.dropWorktreeRecord(wtKey)
+		j.runner.builds.removeWorkCopy(j.ctx, wtKey)
+	}
+
 	j.stateMu.Lock()
-	if j.state.BaseOID == "" || !res.Reused {
+	if j.state.BaseOID == "" || !res.Reused || res.Replaced {
 		j.state.BaseOID = res.BaseOID
 	}
-	if !res.Reused && res.RemoteOID != "" {
+	if res.Replaced || (!res.Reused && res.RemoteOID != "") {
 		j.state.RemoteOID = res.RemoteOID
 		j.state.LastPushedOID = res.RemoteOID
 	}
@@ -1453,8 +1447,10 @@ func (j *runningJob) integrateTarget(targetOID, label string, isRemoteJobBranch 
 	}
 	intRes, err := j.runner.repo.Integrate(j.ctx, repo.IntegrateRequest{
 		RepoName:          j.job.Repo.Name,
+		RepoID:            repo.RepoIdentity(j.job.Repo.GitHubID, j.job.Repo.Name),
 		DefaultBranch:     j.job.Repo.DefaultBranch,
 		Branch:            j.job.Repo.Branch,
+		IssueID:           j.job.Issue.ID,
 		IssueKey:          j.job.Issue.Key,
 		WorktreeKey:       wtKey,
 		FormerKeys:        j.job.Issue.FormerKeys,
@@ -1519,8 +1515,10 @@ func (j *runningJob) commitAndMaybePush(isFinal bool) error {
 	}
 	committed, err := j.runner.repo.CommitTurn(j.ctx, repo.CommitRequest{
 		RepoName:          j.job.Repo.Name,
+		RepoID:            repo.RepoIdentity(j.job.Repo.GitHubID, j.job.Repo.Name),
 		DefaultBranch:     j.job.Repo.DefaultBranch,
 		Branch:            j.job.Repo.Branch,
+		IssueID:           j.job.Issue.ID,
 		IssueKey:          j.job.Issue.Key,
 		WorktreeKey:       wtKey,
 		FormerKeys:        j.job.Issue.FormerKeys,
@@ -2032,15 +2030,15 @@ func (j *runningJob) updateWorktreeRecord(finished bool) {
 		IssueID:       j.job.Issue.ID,
 		IssueKey:      j.job.Issue.Key,
 		FormerKeys:    slices.Clone(j.job.Issue.FormerKeys),
+		WorktreeKey:   wtKey,
+		RepoID:        repo.RepoIdentity(j.job.Repo.GitHubID, j.job.Repo.Name),
 		RepoName:      j.job.Repo.Name,
 		Branch:        j.job.Repo.Branch,
 		DefaultBranch: j.job.Repo.DefaultBranch,
 		BaseOID:       j.state.BaseOID,
 		RemoteOID:     j.state.RemoteOID,
 		LastJobID:     j.job.ID,
-	}
-	if wtKey != j.job.Issue.Key {
-		rec.WorktreeKey = wtKey
+		Review:        j.isReview(),
 	}
 	if finished {
 		rec.FinishedAt = j.runner.now().UnixMilli()

@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 )
 
 var safeJobIDRe = regexp.MustCompile(`^[A-Za-z0-9._-]{1,128}$`)
@@ -16,7 +17,10 @@ var safeJobIDRe = regexp.MustCompile(`^[A-Za-z0-9._-]{1,128}$`)
 type jobState struct {
 	JobID            string      `json:"job_id"`
 	Attempt          int         `json:"attempt"`
+	IssueID          string      `json:"issue_id,omitempty"`
 	IssueKey         string      `json:"issue_key"`
+	WorktreeKey      string      `json:"worktree_key,omitempty"`
+	RepoID           string      `json:"repo_id,omitempty"`
 	RepoName         string      `json:"repo_name,omitempty"`
 	CloneURL         string      `json:"clone_url,omitempty"`
 	DefaultBranch    string      `json:"default_branch,omitempty"`
@@ -46,6 +50,7 @@ type worktreeRecord struct {
 	IssueKey          string   `json:"issue_key"`
 	FormerKeys        []string `json:"former_keys,omitempty"`
 	WorktreeKey       string   `json:"worktree_key,omitempty"`
+	RepoID            string   `json:"repo_id,omitempty"`
 	RepoName          string   `json:"repo_name"`
 	Branch            string   `json:"branch"`
 	DefaultBranch     string   `json:"default_branch"`
@@ -54,6 +59,8 @@ type worktreeRecord struct {
 	MergeSecondParent string   `json:"merge_second_parent,omitempty"`
 	ConflictFiles     []string `json:"conflict_files,omitempty"`
 	LastJobID         string   `json:"last_job_id,omitempty"`
+	Review            bool     `json:"review,omitempty"`
+	Displaced         bool     `json:"displaced,omitempty"`
 	FinishedAt        int64    `json:"finished_at"`
 	UnpushedReason    string   `json:"unpushed_reason,omitempty"`
 	UnpushedBytes     int64    `json:"unpushed_bytes,omitempty"`
@@ -68,7 +75,17 @@ func (w worktreeRecord) storageKey() string {
 }
 
 func (w worktreeRecord) isReview() bool {
-	return w.WorktreeKey != "" && w.IssueKey != "" && w.WorktreeKey == w.IssueKey+"-review"
+	return w.Review || (w.WorktreeKey != "" && strings.HasSuffix(w.WorktreeKey, "-review"))
+}
+
+func (w worktreeRecord) lockKey() string {
+	if w.Displaced {
+		return ""
+	}
+	if w.IssueID != "" {
+		return "issue:" + w.IssueID
+	}
+	return w.IssueKey
 }
 
 func validateJobID(id string) error {
