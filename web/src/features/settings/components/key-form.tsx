@@ -1,3 +1,4 @@
+import { Link } from "@tanstack/react-router";
 import { CircleCheck } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useApiKeys, useCreateApiKey, useUpdateApiKey } from "@/api/account";
@@ -174,6 +175,15 @@ function NewKey({
       error={create.error}
       disabled={!places.all && places.chosen.length === 0}
     >
+      <p className="text-muted-foreground">
+        {t("settings.keys.formHint")}{" "}
+        <Link
+          to="/settings/connect"
+          className="rounded-sm underline underline-offset-2 outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        >
+          {t("settings.keys.connectLink")}
+        </Link>
+      </p>
       {owners.length > 1 && (
         <SelectField
           label={t("keys.for")}

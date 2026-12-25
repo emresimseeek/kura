@@ -30,11 +30,7 @@ export default function MCPServersRoute() {
   return (
     <SettingsPage
       title={t("agents.mcp.title")}
-      description={
-        <span>
-          {t("agents.mcp.hint")} {t("agents.mcp.perAgentNote")}
-        </span>
-      }
+      description={t("agents.mcp.hint")}
       actions={
         <Button size="sm" onClick={() => setEditing("new")}>
           <Plus aria-hidden="true" className="bar-icon" />

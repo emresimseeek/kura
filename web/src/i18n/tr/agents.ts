@@ -604,7 +604,7 @@ export const agents: Translation<typeof english> = {
     "Search, sayfa açma, MCP docs server'ları ve shell network'e izin verir. Brain değişiklikleri onayını bekler.",
   "project.internet.opencodeNote":
     "OpenCode'un shell için kendi sandbox'ı yoktur; shell network sınırı container veya firewall'a bağlıdır.",
-  "project.mcpLink": "MCP server'larını yönet",
+  "project.mcpLink": "Dokümantasyon server'larını yönet",
   "project.buildNetList": "Build'leri package server'larıyla sınırla",
   "project.buildNetListHint":
     "Build'ler yalnızca bilinen package server'larına ve aşağıdaki adreslere ulaşır. Reddedilenler build çıktısında yazar. GitHub ve npm açık kalır, ikisine de upload yapılabilir.",
@@ -676,11 +676,10 @@ export const agents: Translation<typeof english> = {
   "project.env.namePlaceholder": "DATABASE_URL",
   "project.env.valuePlaceholder": "postgres://localhost:5432/test",
 
-  "mcp.title": "MCP server'lar",
-  "mcp.hint":
-    "Proje internet ayarı Docs, Read ya da Open olduğunda sahip olduğun tüm agent'lara verilen docs server'ları.",
+  "mcp.title": "Dokümantasyon server'ları",
+  "mcp.hint": "Runner'daki agent'ların dokümantasyon okuduğu harici server'lar.",
   "mcp.add": "Server ekle",
-  "mcp.empty": "MCP server yok.",
+  "mcp.empty": "Dokümantasyon server'ı yok.",
   "mcp.name": "Ad",
   "mcp.nameHint": "Küçük harf, rakam ve tire. kura olamaz.",
   "mcp.url": "URL",
@@ -696,7 +695,7 @@ export const agents: Translation<typeof english> = {
   "mcp.enabled": "Açık",
   "mcp.editTitle": "{name} düzenle",
   "mcp.removeTitle": "{name} kaldırılsın mı?",
-  "mcp.removeDescription": "Agent'lar yeni job'larda bu MCP server'ı artık almaz.",
+  "mcp.removeDescription": "Runner'daki agent'lar yeni job'larda bu server'ı artık almaz.",
   "mcp.perAgentNote": "Açma/kapama sahip olduğun tüm agent'lara uygulanır.",
 
   "errorSources.title": "Error source'lar",

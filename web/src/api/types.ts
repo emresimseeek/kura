@@ -239,6 +239,8 @@ export interface ApiKey {
   user_id: string;
   name: string;
   prefix: string;
+  /** "browser" for a connection approved in the browser, "key" for a manual API key. */
+  kind?: "key" | "browser";
   scopes: ApiKeyScope[];
   /** Limited to project_ids. When that is empty, its projects are gone and the key sees nothing. */
   limited: boolean;
@@ -289,6 +291,32 @@ export interface ApiKeyCall {
 }
 
 export type ApiKeyCallFilter = "writes" | "errors";
+
+export interface OAuthRequest {
+  client: {
+    name: string;
+    program: string | null;
+  };
+  redirect: {
+    host: string;
+    local: boolean;
+  };
+  scopes: ApiKeyScope[];
+  workspaces: { id: string; name: string; slug: string }[];
+  computer: string;
+}
+
+export interface OAuthDecisionInput {
+  request: string;
+  allow: boolean;
+  workspace_id: string | null;
+  scopes: ApiKeyScope[];
+  computer: string;
+}
+
+export interface OAuthDecisionResult {
+  redirect_to: string;
+}
 
 export interface TwoFactorSetup {
   secret: string;

@@ -1,4 +1,4 @@
-import { useNavigate, useSearch } from "@tanstack/react-router";
+import { Link, useNavigate, useSearch } from "@tanstack/react-router";
 import { KeyRound, Plus } from "lucide-react";
 import { useState } from "react";
 import { useApiKeys } from "@/api/account";
@@ -34,7 +34,22 @@ export default function ApiKeysRoute() {
     <SettingsPage
       fill
       title={t("settings.page.apiKeys")}
-      description={<AgentsHint />}
+      description={
+        <div className="grid gap-1">
+          <p>
+            {t("settings.keys.connectLine")}{" "}
+            <Link
+              to="/settings/connect"
+              className="rounded-sm underline underline-offset-2 outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              {t("settings.keys.connectLink")}
+            </Link>
+          </p>
+          <div>
+            <AgentsHint />
+          </div>
+        </div>
+      }
       actions={
         <Button onClick={() => setCreating(true)}>
           <Plus aria-hidden="true" className="bar-icon" />

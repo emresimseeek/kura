@@ -1,3 +1,4 @@
+import { Link } from "@tanstack/react-router";
 import { Bot, CircleStop, KeyRound, Pencil, Play, Plus, Trash2 } from "lucide-react";
 import { useState } from "react";
 import { useAccount, useApiKeys } from "@/api/account";
@@ -68,11 +69,16 @@ export default function WorkspaceAgentsRoute() {
                 title={t("settings.agents.empty")}
                 description={t("settings.agents.emptyHint")}
                 action={
-                  create && (
-                    <Button variant="outline" onClick={() => setEditing("new")}>
-                      {t("settings.agents.create")}
+                  <>
+                    {create && (
+                      <Button variant="outline" onClick={() => setEditing("new")}>
+                        {t("settings.agents.create")}
+                      </Button>
+                    )}
+                    <Button variant="ghost" asChild>
+                      <Link to="/settings/connect">{t("settings.keys.connectLink")}</Link>
                     </Button>
-                  )
+                  </>
                 }
               />
             );

@@ -612,6 +612,24 @@ export function RunnersScreenSkeleton({ inline = false }: { inline?: boolean } =
   return <SettingsPage title={t("agents.runners.title")}>{body}</SettingsPage>;
 }
 
+export function ConnectScreenSkeleton() {
+  return (
+    <SettingsPage title={t("settings.page.connect")}>
+      <Loading inert className="grid w-full max-w-[760px] gap-9 py-2">
+        {[1, 2, 3].map((step) => (
+          <div key={step} className="grid grid-cols-[28px_minmax(0,1fr)] gap-x-4">
+            <div className="size-7 rounded-full border border-foreground/20" />
+            <div className="grid gap-3">
+              <Line width={180} />
+              <div className={step === 2 ? "h-18 rounded-[9px] border" : "h-10"} />
+            </div>
+          </div>
+        ))}
+      </Loading>
+    </SettingsPage>
+  );
+}
+
 export function MCPServersScreenSkeleton() {
   return (
     <SettingsPage

@@ -1,0 +1,177 @@
+import type { ApiKey } from "@/api/types";
+import { t } from "@/i18n";
+import { persisted } from "@/lib/persisted";
+import type { KeyOwner } from "./components/key-parts";
+
+export type ConnectProgramId = "claude code" | "codex" | "antigravity" | "opencode" | "other";
+
+export interface ConnectProgram {
+  id: ConnectProgramId;
+  queryValue: string;
+  label: () => string;
+}
+
+export const connectPrograms = [
+  { id: "claude code", queryValue: "claude-code", label: () => "Claude Code" },
+  { id: "codex", queryValue: "codex", label: () => "Codex" },
+  { id: "antigravity", queryValue: "antigravity", label: () => "Antigravity" },
+  { id: "opencode", queryValue: "opencode", label: () => "OpenCode" },
+  { id: "other", queryValue: "other", label: () => t("settings.connect.programOther") },
+] as const satisfies readonly ConnectProgram[];
+
+export const lastConnectProgram = persisted<ConnectProgramId>("connect.program", "claude code");
+
+export function findConnectProgram(id: ConnectProgramId): ConnectProgram {
+  return connectPrograms.find((item) => item.id === id) ?? connectPrograms[0];
+}
+
+/** Maps a ?program= query value to a supported program tab. */
+export function parseConnectProgram(raw: string | undefined): ConnectProgramId | undefined {
+  if (!raw) return undefined;
+  const normalized = raw.trim().toLowerCase().replaceAll(/[-_]+/g, " ");
+  switch (normalized) {
+    case "claude":
+    case "claude code":
+      return "claude code";
+    case "codex":
+      return "codex";
+    case "antigravity":
+      return "antigravity";
+    case "opencode":
+    case "open code":
+      return "opencode";
+    case "other":
+      return "other";
+    default:
+      return undefined;
+  }
+}
+
+export type ProgramInstructions =
+  | { kind: "command"; command: string }
+  | { kind: "config"; filePath: string; config: string }
+  | { kind: "config_and_command"; filePath: string; config: string; command: string }
+  | { kind: "url"; url: string };
+
+/** Builds the CLI commands or config snippets for connecting a program without an API key. */
+export function getProgramInstructions(
+  program: ConnectProgramId,
+  serverOrigin: string,
+  windows: boolean,
+): ProgramInstructions {
+  const origin = serverOrigin.replace(/\/+$/, "");
+  const mcpUrl = `${origin}/mcp`;
+
+  switch (program) {
+    case "claude code":
+      return {
+        kind: "command",
+        command: `claude mcp add --transport http --scope user kura ${mcpUrl}\nclaude mcp login kura`,
+      };
+    case "codex":
+      return {
+        kind: "command",
+        command: `codex mcp add kura --url ${mcpUrl}\ncodex mcp login kura`,
+      };
+    case "antigravity":
+      return {
+        kind: "config",
+        filePath: windows
+          ? "%USERPROFILE%\\.gemini\\config\\mcp_config.json"
+          : "~/.gemini/config/mcp_config.json",
+        config: JSON.stringify(
+          {
+            mcpServers: {
+              kura: {
+                serverUrl: mcpUrl,
+              },
+            },
+          },
+          null,
+          2,
+        ),
+      };
+    case "opencode":
+      return {
+        kind: "config_and_command",
+        filePath: windows
+          ? "%USERPROFILE%\\.config\\opencode\\opencode.json"
+          : "~/.config/opencode/opencode.json",
+        config: JSON.stringify(
+          {
+            $schema: "https://opencode.ai/config.json",
+            mcp: {
+              servers: {
+                kura: {
+                  type: "remote",
+                  url: mcpUrl,
+                  codemode: false,
+                },
+              },
+            },
+          },
+          null,
+          2,
+        ),
+        command: "opencode mcp auth kura",
+      };
+    case "other":
+      return {
+        kind: "url",
+        url: mcpUrl,
+      };
+  }
+}
+
+export type ConnectState = "waiting" | "allowed" | "connected";
+
+/** True when a non-revoked connection belongs to the selected program tab. */
+export function matchesProgramConnection(
+  key: ApiKey,
+  program: ConnectProgramId,
+  ownersById: ReadonlyMap<string, Pick<KeyOwner, "name" | "program">>,
+): boolean {
+  if (key.revoked_at !== null) return false;
+  if (key.kind === "key") return false;
+  if (program === "other") {
+    return key.kind === "browser" || key.last_used_via === "mcp";
+  }
+
+  const owner = ownersById.get(key.user_id);
+  const ownerProgram = owner?.program?.trim().toLowerCase() ?? "";
+  if (ownerProgram) return ownerProgram === program;
+
+  const client = key.last_used_client.toLowerCase();
+  const normalizedClient = client.replaceAll(/[-_]+/g, " ");
+  const compactProgram = program.replaceAll(" ", "");
+  if (
+    normalizedClient.includes(program) ||
+    normalizedClient.replaceAll(" ", "").includes(compactProgram)
+  ) {
+    return true;
+  }
+
+  const ownerName = owner?.name.trim().toLowerCase() ?? "";
+  return ownerName === program;
+}
+
+/**
+ * Derives the live state shown in step 3 from keys created after the page opened.
+ * Connections made before opening the page never trigger "allowed" or "connected".
+ */
+export function resolveConnectState(
+  keys: readonly ApiKey[] | undefined,
+  program: ConnectProgramId,
+  openedAt: number,
+  ownersById: ReadonlyMap<string, Pick<KeyOwner, "name" | "program">>,
+): ConnectState {
+  if (!keys) return "waiting";
+  let sawAllowed = false;
+  for (const key of keys) {
+    if (key.created_at < openedAt) continue;
+    if (!matchesProgramConnection(key, program, ownersById)) continue;
+    if (key.last_used_via === "mcp") return "connected";
+    sawAllowed = true;
+  }
+  return sawAllowed ? "allowed" : "waiting";
+}

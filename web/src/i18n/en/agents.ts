@@ -595,7 +595,7 @@ export const agents = {
     "Allows search, page fetch, MCP docs servers, and shell internet access. Brain changes wait for your approval.",
   "project.internet.opencodeNote":
     "OpenCode has no sandbox of its own for its shell, so shell network restrictions rely on the container or firewall.",
-  "project.mcpLink": "Manage MCP servers",
+  "project.mcpLink": "Manage documentation servers",
   "project.buildNetList": "Limit builds to package servers",
   "project.buildNetListHint":
     "Builds reach only the known package servers and the addresses below. What was refused stands in the build output. GitHub and npm stay reachable, and both take uploads.",
@@ -669,11 +669,10 @@ export const agents = {
   "project.env.namePlaceholder": "DATABASE_URL",
   "project.env.valuePlaceholder": "postgres://localhost:5432/test",
 
-  "mcp.title": "MCP servers",
-  "mcp.hint":
-    "Documentation servers passed to all agents you own when project internet is Docs, Read, or Open.",
+  "mcp.title": "Documentation servers",
+  "mcp.hint": "External servers that agents on a runner read documentation from.",
   "mcp.add": "Add server",
-  "mcp.empty": "No MCP servers.",
+  "mcp.empty": "No documentation servers.",
   "mcp.name": "Name",
   "mcp.nameHint": "Lowercase letters, digits, and dashes. Cannot be kura.",
   "mcp.url": "URL",
@@ -689,7 +688,7 @@ export const agents = {
   "mcp.enabled": "Enabled",
   "mcp.editTitle": "Edit {name}",
   "mcp.removeTitle": "Remove {name}?",
-  "mcp.removeDescription": "Agents stop receiving this MCP server on new jobs.",
+  "mcp.removeDescription": "Agents on a runner stop receiving this server on new jobs.",
   "mcp.perAgentNote": "Toggles apply to all agents you own.",
 
   "errorSources.title": "Error sources",

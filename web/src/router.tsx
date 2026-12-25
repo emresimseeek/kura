@@ -73,6 +73,7 @@ import {
   ApiKeyScreenSkeleton,
   ApiKeysScreenSkeleton,
   CalendarFeedScreenSkeleton,
+  ConnectScreenSkeleton,
   MCPServersScreenSkeleton,
   NotificationsScreenSkeleton,
   PreferencesScreenSkeleton,
@@ -233,6 +234,20 @@ const inviteRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/invite/$token",
   ...screen(InviteScreenSkeleton, () => import("@/features/auth/routes/invite")),
+});
+
+const oauthAuthorizeRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/oauth/authorize",
+  beforeLoad: async ({ context, location }) => {
+    const account = await loadAccount(context.queryClient);
+    if (!account) {
+      throw redirect({ to: "/sign-in", search: { redirect: safePath(location.href) } });
+    }
+    return { account };
+  },
+  component: layout(() => import("@/features/auth/routes/oauth-authorize")),
+  staticData: { skeleton: PendingScreen },
 });
 
 const resetPasswordRoute = createRoute({
@@ -637,6 +652,13 @@ const apiKeyRoute = createRoute({
   ...screen(ApiKeyScreenSkeleton, () => import("@/features/settings/routes/api-key")),
 });
 
+const connectRoute = createRoute({
+  getParentRoute: () => settingsRoute,
+  path: "/connect",
+  validateSearch: (search): { program?: string } => ({ program: text(search.program) }),
+  ...screen(ConnectScreenSkeleton, () => import("@/features/settings/routes/connect")),
+});
+
 const runnersRoute = createRoute({
   getParentRoute: () => settingsRoute,
   path: "/runners",
@@ -887,6 +909,7 @@ const adminWebhooksRoute = createRoute({
 const routeTree = rootRoute.addChildren([
   setupRoute,
   inviteRoute,
+  oauthAuthorizeRoute,
   resetPasswordRoute,
   verifyEmailRoute,
   publicProjectRoute,
@@ -934,6 +957,7 @@ const routeTree = rootRoute.addChildren([
       securityRoute,
       apiKeysRoute,
       apiKeyRoute,
+      connectRoute,
       runnersRoute,
       mcpServersRoute,
       calendarFeedRoute,

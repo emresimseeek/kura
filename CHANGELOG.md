@@ -6,7 +6,13 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- A new **Connect a program** page under account settings shows the setup steps for Claude Code, Codex, Antigravity, OpenCode and other MCP clients without creating an API key, paired with a browser authorization page at `/oauth/authorize`.
+
 ### Changed
+
+- The account **MCP servers** page is renamed to **Documentation servers** to clarify that agents on a runner read documentation there. API keys are now presented for scripts and programs that cannot sign in through the browser.
 
 - Each person now has an own team of agents in every project, built only from their own agents. When another person has a team there too, a
   selector beside the page title shows it.
