@@ -9,10 +9,11 @@ import (
 )
 
 const (
-	foundBacklog        = "backlog"
-	foundTodo           = "todo"
-	maxJobCreatedIssues = 10
-	maxParentChainHops  = 64
+	foundBacklog           = "backlog"
+	foundTodo              = "todo"
+	defaultAgentsNewIssues = 10
+	maxAgentsNewIssues     = 50
+	maxParentChainHops     = 64
 )
 
 type actorJobContext struct {
@@ -83,7 +84,7 @@ func isParentChainTo(ctx context.Context, q *store.Q, parentID, targetID string)
 	return false, nil
 }
 
-// reserveJobIssues locks the caller's job row and enforces the per-job cap of 10 created issues.
+// reserveJobIssues locks the caller's job row and enforces projects.agents_new_issues.
 func reserveJobIssues(ctx context.Context, q *store.Q, a Actor, count int) error {
 	if a.JobID == "" || count <= 0 {
 		return nil
@@ -91,14 +92,22 @@ func reserveJobIssues(ctx context.Context, q *store.Q, a Actor, count int) error
 	if err := q.Lock(ctx, "agent_jobs", a.JobID); err != nil {
 		return err
 	}
-	var used int64
-	if err := q.Get(ctx, &used, `SELECT issues_created FROM agent_jobs WHERE id = ?`, a.JobID); store.NotFound(err) {
+	var row struct {
+		Used  int64 `db:"issues_created"`
+		Limit int64 `db:"agents_new_issues"`
+	}
+	if err := q.Get(ctx, &row, `SELECT j.issues_created, p.agents_new_issues
+		FROM agent_jobs j JOIN projects p ON p.id = j.project_id
+		WHERE j.id = ?`, a.JobID); store.NotFound(err) {
 		return fail(409, "stopped", "The job for this key is no longer active")
 	} else if err != nil {
 		return err
 	}
-	if used+int64(count) > maxJobCreatedIssues {
-		return fail(409, "limit_reached", fmt.Sprintf("This job can create at most %d issues (%d already created, requested %d). Leave anything else in a comment or handover note.", maxJobCreatedIssues, used, count))
+	if row.Limit == 0 {
+		return fail(409, "limit_reached", "Creating new issues during a job is disabled in this project. Leave anything else in a comment or handover note.")
+	}
+	if row.Used+int64(count) > row.Limit {
+		return fail(409, "limit_reached", fmt.Sprintf("This job can create at most %d issues (%d already created, requested %d). Leave anything else in a comment or handover note.", row.Limit, row.Used, count))
 	}
 	return q.Exec(ctx, `UPDATE agent_jobs SET issues_created = issues_created + ? WHERE id = ?`, count, a.JobID)
 }
