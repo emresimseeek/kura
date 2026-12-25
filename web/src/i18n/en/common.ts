@@ -129,6 +129,8 @@ export const common = {
   "nav.projects": "Projects",
   "nav.search": "Search",
   "nav.trash": "Trash",
+  "nav.starOnGitHub": "Star on GitHub",
+  "nav.hideStarOnGitHub": "Hide Star on GitHub link",
   "nav.board": "Board",
   "nav.list": "List",
   "nav.backlog": "Backlog",

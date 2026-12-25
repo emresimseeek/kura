@@ -106,6 +106,7 @@ export interface AccountInput {
   time_zone?: string;
   week_start?: WeekStart;
   project_view?: ProjectView;
+  show_github_star?: boolean;
   avatar_file_id?: string;
   /** The current password, needed to change the email address. */
   password?: string;
