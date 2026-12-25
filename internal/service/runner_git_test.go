@@ -991,3 +991,267 @@ func TestProjectAgentsCoauthorPermissionsAndHandoff(t *testing.T) {
 		}
 	})
 }
+
+func TestRunnerPullRequestTextUpdateWaitingAndPaths(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		fake := githubtest.New()
+		e.HTTP = fake.Client()
+		f := e.runnerSetup("Box", worksForOwner)
+		e.clock = fake.Now
+
+		repo := fake.NewRepo("nova-works/rocket", true)
+		app := fake.NewApp("nova-works")
+		instID := app.Install(repo)
+		_, repoID, _ := e.connected(app, instID, repo)
+
+		// Internal issue description and prompt instructions.
+		is := e.issue("Fix widget", IssueInput{
+			AssigneeID:  &f.bot.UserID,
+			Description: ptr("Fixes rendering in file:///data/runner/work/NOVA-1-0123456789ab/web/widget.tsx.\n\n" + strings.Repeat("Detail sentence. ", 60)),
+		})
+		rj := f.handoffOne("inst-1")
+		if rj.Issue.Outside {
+			t.Fatal("expected internal issue outside=false")
+		}
+		if strings.Contains(rj.Issue.Description, "file://") || strings.Contains(rj.Issue.Description, "/data/runner/") {
+			t.Fatalf("expected runner path stripped from job issue description, got %q", rj.Issue.Description)
+		}
+		if len([]rune(rj.Issue.Description)) > 610 {
+			t.Fatalf("expected shortened job issue description, got %d runes", len([]rune(rj.Issue.Description)))
+		}
+		for _, want := range []string{"CONTRIBUTING.md", "git log -n 10 --oneline", "PR-Title:", "PR-Body:", "End-PR", "file://"} {
+			if !strings.Contains(rj.Prompt, want) {
+				t.Fatalf("expected prompt to contain %q:\n%s", want, rj.Prompt)
+			}
+		}
+
+		// Create PR via RunnerPullRequest: rewrites runner paths and appends Refs <KEY>.
+		repo.Branch(rj.Repo.Branch, "main")
+		head1 := repo.Commit(rj.Repo.Branch, "bot", "Initial widget fix")
+		explicitTrue := true
+		explicitFalse := false
+		pr := must(e.RunnerPullRequest(ctx, f.ra, rj.ID, RunnerPullRequestInput{
+			Attempt:  rj.Attempt,
+			Branch:   rj.Repo.Branch,
+			Head:     head1,
+			Title:    "fix(ui): repair [widget.tsx](file:///data/runner/work/NOVA-1-0123456789ab/web/widget.tsx)",
+			Body:     "Updated file:///data/runner/work/NOVA-1-0123456789ab/web/widget.tsx#L12.",
+			Explicit: &explicitTrue,
+		}))(t)
+		if got := repo.PullTitle(pr.Number); got != "fix(ui): repair web/widget.tsx" {
+			t.Fatalf("unexpected PR title: %q", got)
+		}
+		wantBody := "Updated web/widget.tsx:12.\n\nRefs " + is.Key
+		if got := repo.PullBody(pr.Number); got != wantBody {
+			t.Fatalf("unexpected PR body:\ngot:  %q\nwant: %q", got, wantBody)
+		}
+
+		// Explicit=false must not overwrite an existing Kura-opened PR.
+		must(e.RunnerPullRequest(ctx, f.ra, rj.ID, RunnerPullRequestInput{
+			Attempt:  rj.Attempt,
+			Branch:   rj.Repo.Branch,
+			Head:     head1,
+			Title:    "Fallback title",
+			Body:     "Fallback body",
+			Explicit: &explicitFalse,
+		}))(t)
+		if repo.PullTitle(pr.Number) != "fix(ui): repair web/widget.tsx" || repo.PullBody(pr.Number) != wantBody {
+			t.Fatalf("explicit=false overwrote existing PR: title=%q body=%q", repo.PullTitle(pr.Number), repo.PullBody(pr.Number))
+		}
+
+		// Explicit=true updates untouched title and body on GitHub.
+		must(e.RunnerPullRequest(ctx, f.ra, rj.ID, RunnerPullRequestInput{
+			Attempt:  rj.Attempt,
+			Branch:   rj.Repo.Branch,
+			Head:     head1,
+			Title:    "fix(ui): repair widget layout",
+			Body:     "Repaired widget alignment.\n\nFixes " + is.Key,
+			Explicit: &explicitTrue,
+		}))(t)
+		if got := repo.PullTitle(pr.Number); got != "fix(ui): repair widget layout" {
+			t.Fatalf("expected updated PR title, got %q", got)
+		}
+		if got := repo.PullBody(pr.Number); got != "Repaired widget alignment.\n\nFixes "+is.Key {
+			t.Fatalf("expected updated PR body without duplicate Refs, got %q", got)
+		}
+
+		// Human edits only the body: next explicit update edits title but keeps the human body.
+		repo.EditPull(pr.Number, repo.PullTitle(pr.Number), "Human-edited PR body.", repo.IsPullDraft(pr.Number))
+		must(e.RunnerPullRequest(ctx, f.ra, rj.ID, RunnerPullRequestInput{
+			Attempt:  rj.Attempt,
+			Branch:   rj.Repo.Branch,
+			Head:     head1,
+			Title:    "fix(ui): tighten widget layout",
+			Body:     "Agent overwrite attempt",
+			Explicit: &explicitTrue,
+		}))(t)
+		if got := repo.PullTitle(pr.Number); got != "fix(ui): tighten widget layout" {
+			t.Fatalf("expected untouched title updated, got %q", got)
+		}
+		if got := repo.PullBody(pr.Number); got != "Human-edited PR body." {
+			t.Fatalf("human-edited body was overwritten: %q", got)
+		}
+
+		// Legacy PR with empty hashes is never overwritten.
+		e.sql(`UPDATE agent_pulls SET kura_title_hash = '', kura_body_hash = '' WHERE repo_id = ? AND pr_number = ?`, repoID, pr.Number)
+		must(e.RunnerPullRequest(ctx, f.ra, rj.ID, RunnerPullRequestInput{
+			Attempt:  rj.Attempt,
+			Branch:   rj.Repo.Branch,
+			Head:     head1,
+			Title:    "Should not overwrite legacy",
+			Body:     "Should not overwrite legacy",
+			Explicit: &explicitTrue,
+		}))(t)
+		if got := repo.PullTitle(pr.Number); got != "fix(ui): tighten widget layout" {
+			t.Fatalf("legacy PR title overwritten: %q", got)
+		}
+		e.ok(e.RunnerEnd(ctx, f.ra, rj.ID, RunnerEndInput{Attempt: rj.Attempt, Outcome: "done"}))
+
+		// Open question: draft PR says answer is pending and stays draft even when CI is green.
+		isQ := e.issue("Needs answer", IssueInput{AssigneeID: &f.bot.UserID})
+		rjQ := f.handoffOne("inst-1")
+		jobKeyQ := must(f.KeyActor(ctx, rjQ.Key, "mcp", ""))(t)
+		q := must(e.AskQuestion(ctx, jobKeyQ, isQ.ID, QuestionInput{
+			Body:    "Check file:///data/runner/work/NOVA-2-0123456789ab/a.go?",
+			Options: []string{"Yes", "No"},
+		}))(t)
+		if strings.Contains(q.Body, "file://") || strings.Contains(q.Body, "/data/runner/") {
+			t.Fatalf("expected runner path stripped from question body, got %q", q.Body)
+		}
+		repo.Branch(rjQ.Repo.Branch, "main")
+		headQ := repo.Commit(rjQ.Repo.Branch, "bot", "WIP")
+		prQ := must(e.RunnerPullRequest(ctx, f.ra, rjQ.ID, RunnerPullRequestInput{
+			Attempt:  rjQ.Attempt,
+			Branch:   rjQ.Repo.Branch,
+			Head:     headQ,
+			Title:    "fix: wip",
+			Body:     "Internal question text must not leak.",
+			Explicit: &explicitTrue,
+		}))(t)
+		if !repo.IsPullDraft(prQ.Number) {
+			t.Fatal("expected PR created while waiting for answer to stay draft")
+		}
+		if got := repo.PullBody(prQ.Number); !strings.Contains(got, "Waiting for an answer on "+isQ.Key) || strings.Contains(got, "must not leak") {
+			t.Fatalf("unexpected waiting draft body: %q", got)
+		}
+		sQ := repo.AddCheckSuite(headQ, "completed", "success")
+		repo.AddCheckRun(sQ, "ci", "completed", "success", "")
+		repo.Build(headQ, "SUCCESS")
+		e.sql(`UPDATE git_repos SET next_read_at = 0`)
+		e.ok(e.ReadGitRepos(ctx))
+		if !repo.IsPullDraft(prQ.Number) {
+			t.Fatal("draft PR must not be promoted while question is open")
+		}
+
+		// After answering, updating explicit text replaces waiting draft and green CI promotes it.
+		must(e.AnswerQuestion(ctx, e.owner, q.ID, "Yes"))(t)
+		polledQ := f.poll("inst-1", []RunnerRunningRef{{Job: rjQ.ID, Attempt: rjQ.Attempt}}, 0)
+		for _, ji := range polledQ.Inputs {
+			if ji.Job == rjQ.ID && len(ji.Items) > 0 {
+				var ids []string
+				for _, it := range ji.Items {
+					ids = append(ids, it.ID)
+				}
+				e.ok(e.RunnerInputs(ctx, f.ra, rjQ.ID, RunnerInputsAck{Attempt: &rjQ.Attempt, Delivered: ids}))
+			}
+		}
+		// Without a text of the agent the sentence about waiting still has to go.
+		must(e.RunnerPullRequest(ctx, f.ra, rjQ.ID, RunnerPullRequestInput{
+			Attempt: rjQ.Attempt,
+			Branch:  rjQ.Repo.Branch,
+			Head:    headQ,
+			Title:   "fix: wip",
+			Body:    "Short text from the issue.",
+		}))(t)
+		if got := repo.PullBody(prQ.Number); got != "Short text from the issue.\n\nRefs "+isQ.Key {
+			t.Fatalf("waiting text stayed after the answer: %q", got)
+		}
+		must(e.RunnerPullRequest(ctx, f.ra, rjQ.ID, RunnerPullRequestInput{
+			Attempt:  rjQ.Attempt,
+			Branch:   rjQ.Repo.Branch,
+			Head:     headQ,
+			Title:    "fix: wip",
+			Body:     "Finished after answer.",
+			Explicit: &explicitTrue,
+		}))(t)
+		if got := repo.PullBody(prQ.Number); got != "Finished after answer.\n\nRefs "+isQ.Key {
+			t.Fatalf("expected waiting draft updated after answer, got %q", got)
+		}
+		e.sql(`UPDATE git_repos SET next_read_at = 0`)
+		e.ok(e.ReadGitRepos(ctx))
+		if repo.IsPullDraft(prQ.Number) {
+			t.Fatal("expected draft PR promoted once question answered and CI green")
+		}
+
+		// Repo refusing drafts refuses creating a PR while a question is open.
+		repo.SetNoDrafts(true)
+		e.ok(e.RunnerEnd(ctx, f.ra, rjQ.ID, RunnerEndInput{Attempt: rjQ.Attempt, Outcome: "done"}))
+		isNoDraft := e.issue("No drafts open question", IssueInput{AssigneeID: &f.bot.UserID})
+		rjND := f.handoffOne("inst-1")
+		jobKeyND := must(f.KeyActor(ctx, rjND.Key, "mcp", ""))(t)
+		must(e.AskQuestion(ctx, jobKeyND, isNoDraft.ID, QuestionInput{Body: "Which API?", Options: []string{"REST", "GraphQL"}}))(t)
+		repo.Branch(rjND.Repo.Branch, "main")
+		headND := repo.Commit(rjND.Repo.Branch, "bot", "WIP")
+		e.refused(skip(e.RunnerPullRequest(ctx, f.ra, rjND.ID, RunnerPullRequestInput{
+			Attempt: rjND.Attempt, Branch: rjND.Repo.Branch, Head: headND, Title: "fix: wip", Body: "body",
+		})), "wrong_state")
+
+		// Agent comments & handovers strip runner paths; human comments stay intact.
+		cmAgent := must(e.AddComment(ctx, jobKeyND, isNoDraft.ID, "", "Look at [a.go](file:///data/runner/work/NOVA-3-0123456789ab/internal/a.go#L5).", ""))(t)
+		if cmAgent.Body != "Look at internal/a.go:5." {
+			t.Fatalf("expected agent comment stripped, got %q", cmAgent.Body)
+		}
+		cmUpd := must(e.UpdateComment(ctx, jobKeyND, cmAgent.ID, CommentInput{Body: ptr("Edited /data/runner/work/NOVA-3-0123456789ab/internal/b.go")}))(t)
+		if cmUpd.Body != "Edited internal/b.go" {
+			t.Fatalf("expected updated agent comment stripped, got %q", cmUpd.Body)
+		}
+		must(e.UpdateIssue(ctx, jobKeyND, isNoDraft.ID, IssueInput{Handover: &HandoverInput{Done: "Changed file:///data/runner/work/NOVA-3-0123456789ab/internal/c.go"}}))(t)
+		if ho := e.load(isNoDraft.ID).Handover; ho == nil || ho.Done != "Changed internal/c.go" {
+			t.Fatalf("expected handover path stripped, got %+v", ho)
+		}
+		humanRaw := "Bug shows `file:///data/runner/work/NOVA-3-0123456789ab/internal/a.go`."
+		cmHuman := must(e.AddComment(ctx, e.owner, isNoDraft.ID, "", humanRaw, ""))(t)
+		if cmHuman.Body != humanRaw {
+			t.Fatalf("expected human comment untouched, got %q", cmHuman.Body)
+		}
+		polledND := f.poll("inst-1", []RunnerRunningRef{{Job: rjND.ID, Attempt: rjND.Attempt}}, 0)
+		for _, ji := range polledND.Inputs {
+			if ji.Job == rjND.ID && len(ji.Items) > 0 {
+				var ids []string
+				for _, it := range ji.Items {
+					ids = append(ids, it.ID)
+				}
+				e.ok(e.RunnerInputs(ctx, f.ra, rjND.ID, RunnerInputsAck{Attempt: &rjND.Attempt, Delivered: ids}))
+			}
+		}
+		e.ok(e.RunnerEnd(ctx, f.ra, rjND.ID, RunnerEndInput{Attempt: rjND.Attempt, Outcome: "done"}))
+
+		// Outside issue fallback description is cleaned and marked Outside=true.
+		isOut := e.issue("Outside bug", IssueInput{
+			AssigneeID:  &f.bot.UserID,
+			Description: ptr("<!-- hi --><b>Boom</b> ![p](https://evil.test/p.png) @bob https://spam.test file:///data/runner/work/NOVA-4-0123456789ab/x.go"),
+		})
+		e.sql(`UPDATE issues SET outside = TRUE WHERE id = ?`, isOut.ID)
+		rjOut := f.handoffOne("inst-1")
+		if rjOut.Issue.ID != isOut.ID {
+			t.Fatalf("expected outside issue %s, got %s", isOut.ID, rjOut.Issue.ID)
+		}
+		if !rjOut.Issue.Outside {
+			t.Fatal("expected outside issue Outside=true")
+		}
+		for _, bad := range []string{"<!--", "<b>", "https://evil.test", "https://spam.test", "@bob", "file://", "/data/runner/"} {
+			if strings.Contains(rjOut.Issue.Description, bad) {
+				t.Fatalf("outside job description leaked %q: %q", bad, rjOut.Issue.Description)
+			}
+		}
+	})
+}
+
+func TestFallbackPRDescriptionNotifiesNobody(t *testing.T) {
+	for _, outside := range []bool{false, true} {
+		if got := fallbackPRDescription("Asked by @ada, mail a@b.test", outside); got != "Asked by ada, mail a@b.test" {
+			t.Errorf("outside %v: got %q", outside, got)
+		}
+	}
+}

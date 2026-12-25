@@ -104,6 +104,23 @@ func (c *Client) CreatePull(ctx context.Context, repo string, in CreatePullInput
 	return out.detail(), err
 }
 
+// UpdatePullInput describes fields to edit on an open pull request.
+type UpdatePullInput struct {
+	Title *string `json:"title,omitempty"`
+	Body  *string `json:"body,omitempty"`
+}
+
+// UpdatePull edits the title and/or body of pull request number.
+func (c *Client) UpdatePull(ctx context.Context, repo string, number int64, in UpdatePullInput) (PullDetail, error) {
+	target, err := path(repo, "/pulls/"+strconv.FormatInt(number, 10))
+	if err != nil {
+		return PullDetail{}, err
+	}
+	var out restPullDetail
+	_, err = c.do(ctx, http.MethodPatch, target, "", in, &out)
+	return out.detail(), err
+}
+
 // UpdatePullBase changes the base branch of pull request number.
 func (c *Client) UpdatePullBase(ctx context.Context, repo string, number int64, base string) (PullDetail, error) {
 	target, err := path(repo, "/pulls/"+strconv.FormatInt(number, 10))

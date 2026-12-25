@@ -324,6 +324,135 @@ func TestCleanPRTitleAndBody(t *testing.T) {
 	}
 }
 
+func TestParseCommitSubjectAndPRText(t *testing.T) {
+	t.Parallel()
+	workDir := "/tmp/runner-1/work/KUR-192-abcdef123456"
+	runnerDir := "/tmp/runner-1"
+
+	// Commit subject > 72 runes sets tooLong without cutting mid-sentence.
+	longSubj := "fix(runner): keep a paired runner alive when a proxy answers with 401 or 403 for hours"
+	ans := strings.Join([]string{
+		"Checking files in file://" + workDir + "/internal/x.go.",
+		"PR-Title: fix(runner): keep runner alive on proxy 401/403",
+		"PR-Body:",
+		"Keeps paired runners retrying on proxy auth errors.",
+		"",
+		"See [client.go](file://" + workDir + "/internal/runner/client.go#L42).",
+		"",
+		"```sh",
+		"Commit: ignored inside code fence",
+		"End-PR",
+		"```",
+		"End-PR",
+		"Team note: build b-999 passed, waiting on Alice.",
+		"Commit: " + longSubj,
+	}, "\n")
+
+	subj, found, tooLong := ParseCommitSubjectIn(ans, []string{workDir}, []string{runnerDir})
+	if !found || !tooLong || subj != longSubj {
+		t.Fatalf("ParseCommitSubjectIn got (%q, %v, %v), want (%q, true, true)", subj, found, tooLong, longSubj)
+	}
+	if formatted := FormatCommitMessageIn(ans, "KUR-192", "Title", []string{workDir}, []string{runnerDir}); formatted != longSubj {
+		t.Fatalf("FormatCommitMessageIn must not cut at 72 chars: got %q", formatted)
+	}
+
+	parsed := ParsePRTextIn(ans, []string{workDir}, []string{runnerDir})
+	if !parsed.HasTitle || parsed.Title != "fix(runner): keep runner alive on proxy 401/403" {
+		t.Fatalf("unexpected PR title: %+v", parsed)
+	}
+	wantBody := "Keeps paired runners retrying on proxy auth errors.\n\nSee internal/runner/client.go:42.\n\n```sh\nCommit: ignored inside code fence\nEnd-PR\n```"
+	if !parsed.HasBody || parsed.Body != wantBody {
+		t.Fatalf("unexpected PR body:\ngot:\n%q\nwant:\n%q", parsed.Body, wantBody)
+	}
+	if strings.Contains(parsed.Body, "Team note") || strings.Contains(parsed.Body, "b-999") {
+		t.Fatalf("team note leaked into PR body: %q", parsed.Body)
+	}
+
+	// PR-Body without End-PR stops before a standalone Commit: line.
+	noEnd := "PR-Body:\nShort user summary.\n\nCommit: feat(ui): add button\nWaiting for Bob."
+	p2 := ParsePRTextIn(noEnd, nil, nil)
+	if !p2.HasBody || p2.Body != "Short user summary." {
+		t.Fatalf("unexpected PR body without End-PR: %+v", p2)
+	}
+	if s2, ok, tl := ParseCommitSubjectIn(noEnd, nil, nil); !ok || tl || s2 != "feat(ui): add button" {
+		t.Fatalf("unexpected commit subject: (%q, %v, %v)", s2, ok, tl)
+	}
+
+	// Commit line with runner path is rewritten.
+	s3, ok, _ := ParseCommitSubjectIn("Commit: fix: handle file://"+workDir+"/a.go#L5", []string{workDir}, []string{runnerDir})
+	if !ok || s3 != "fix: handle a.go:5" {
+		t.Fatalf("expected rewritten commit subject, got %q (ok=%v)", s3, ok)
+	}
+
+	// No PR-Body block yields HasBody=false even when prose is present.
+	p3 := ParsePRTextIn("Left uncommitted on branch. Build b-12 failed.\nCommit: fix: retry", nil, nil)
+	if p3.HasBody || p3.Body != "" {
+		t.Fatalf("expected no explicit PR body, got %+v", p3)
+	}
+}
+
+func TestEnsureIssueKeyAndFallbackPRBody(t *testing.T) {
+	t.Parallel()
+	if got := EnsureIssueKeyInPRBody("Summary.", "KUR-192"); got != "Summary.\n\nRefs KUR-192" {
+		t.Fatalf("expected Refs appended, got %q", got)
+	}
+	if got := EnsureIssueKeyInPRBody("Summary.\n\nFixes KUR-192", "KUR-192"); got != "Summary.\n\nFixes KUR-192" {
+		t.Fatalf("expected existing Fixes preserved, got %q", got)
+	}
+	if got := EnsureIssueKeyInPRBody("Mentioned `Fixes KUR-192` in code.", "KUR-192"); !strings.HasSuffix(got, "\n\nRefs KUR-192") {
+		t.Fatalf("code-quoted key must not suppress Refs, got %q", got)
+	}
+	if got := EnsureIssueKeyInPRBody("Refs KUR-10", "KUR-1"); !strings.HasSuffix(got, "\n\nRefs KUR-1") {
+		t.Fatalf("prefix key KUR-10 must not match KUR-1, got %q", got)
+	}
+
+	// Outside fallback strips HTML, images, links, bare URLs, @mentions, trailers, emails, and shortens cleanly.
+	hostile := "<!-- hidden --><b>Click</b> ![img](https://evil.test/x.png) [here](https://evil.test) @alice https://spam.test\nContact bob@example.com\nGenerated with Evil\n" + strings.Repeat("word ", 100)
+	got := FormatFallbackPRBody("KUR-42", "Fix crash", hostile, true, nil, nil)
+	for _, bad := range []string{"<!--", "<b>", "https://evil.test", "https://spam.test", "@alice", "bob@example.com", "Generated with"} {
+		if strings.Contains(got, bad) {
+			t.Fatalf("outside fallback leaked %q:\n%s", bad, got)
+		}
+	}
+	if !strings.HasSuffix(got, "\n\nRefs KUR-42") {
+		t.Fatalf("expected Refs KUR-42 in fallback body:\n%s", got)
+	}
+	if len([]rune(got)) > 360 {
+		t.Fatalf("expected shortened outside fallback, got %d runes:\n%s", len([]rune(got)), got)
+	}
+
+	// CommitTurn strips runner paths from messages directly and preserves co-author trailer.
+	const tok = "tok-strip"
+	srv := newGitHTTPServer(t, tok)
+	srv.createRepo(t, "acme/strip", "main")
+	m := newTestManager(t)
+	ctx := context.Background()
+	prep, err := m.Prepare(ctx, PrepareRequest{
+		RepoName: "acme/strip", CloneURL: srv.url("acme/strip"),
+		DefaultBranch: "main", Branch: "kura/kur-42", IssueKey: "KUR-42", ReadToken: tok,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(prep.WorktreeDir, "a.go"), []byte("package a\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.CommitTurn(ctx, CommitRequest{
+		RepoName: "acme/strip", DefaultBranch: "main", Branch: "kura/kur-42", IssueKey: "KUR-42",
+		Message:    "fix: update file://" + prep.WorktreeDir + "/a.go",
+		Coauthor:   ProgramCoauthor("claude code"),
+		AuthorName: "Bot", AuthorEmail: "bot@example.test",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	bare := filepath.Join(m.ReposDir, "acme", "strip.git")
+	body := strings.TrimRight(runPlainGit(t, bare, "log", "-1", "--format=%B", "refs/heads/kura/kur-42"), "\r\n")
+	want := "fix: update a.go\n\nCo-authored-by: Claude Code <noreply@anthropic.com>"
+	if body != want {
+		t.Fatalf("CommitTurn body mismatch:\ngot:  %q\nwant: %q", body, want)
+	}
+}
+
 func TestCheckGitVersion(t *testing.T) {
 	t.Parallel()
 	if err := checkGitVersionString("git version 2.38.0"); err != nil {

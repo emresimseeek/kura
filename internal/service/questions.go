@@ -44,14 +44,14 @@ func (s *Service) AskQuestion(ctx context.Context, a Actor, ref string, in Quest
 		case deref(is.AgentState) == agentNeedsApproval:
 			return fail(http.StatusConflict, "approval_needed", "The agent cannot start on this issue before its owner approves")
 		}
-		x = Question{ID: store.NewID(), IssueID: is.ID, Kind: kindQuestion, AskedBy: &a.UserID, Body: in.Body, Explanation: in.Explanation, Options: in.Options,
+		x = Question{ID: store.NewID(), IssueID: is.ID, Kind: kindQuestion, AskedBy: &a.UserID, Body: cleanAgentText(a, in.Body), Explanation: cleanAgentText(a, in.Explanation), Options: in.Options,
 			State: "open", ForPerson: in.ForPerson, CreatedAt: store.Now()}
 		var kind *string
 		if in.Plan != "" {
 			if in.Body != "" {
 				return invalid("Give a question or a plan, not both")
 			}
-			x.Kind, x.Body, kind = kindPlan, in.Plan, optional(kindPlan)
+			x.Kind, x.Body, kind = kindPlan, cleanAgentText(a, in.Plan), optional(kindPlan)
 		}
 		if err := x.check(); err != nil {
 			return err
@@ -181,7 +181,7 @@ func (s *Service) AnswerQuestionAsAgent(ctx context.Context, a Actor, ref, answe
 		if !ok {
 			return fail(http.StatusForbidden, "forbidden", "You are not allowed to answer this question")
 		}
-		words, err := text("Answer", answer, 1, maxAnswer)
+		words, err := text("Answer", cleanAgentText(a, answer), 1, maxAnswer)
 		if err != nil {
 			return err
 		}
@@ -359,7 +359,7 @@ func (s *Service) DecidePlanAsAgent(ctx context.Context, a Actor, ref, decision,
 		if decision != "approve" {
 			least = 1
 		}
-		cleanWords, err := text("Note", words, least, maxAnswer)
+		cleanWords, err := text("Note", cleanAgentText(a, words), least, maxAnswer)
 		if err != nil {
 			return err
 		}

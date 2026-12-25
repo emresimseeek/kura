@@ -271,8 +271,9 @@ func (f *Fake) rest(r *http.Request) answer {
 		return refuse(http.StatusForbidden, "This installation has been suspended")
 	}
 	isCreatePull := r.Method == http.MethodPost && len(parts) == 4 && parts[0] == "repos" && parts[3] == "pulls"
+	isPatchPull := r.Method == http.MethodPatch && len(parts) == 5 && parts[0] == "repos" && parts[3] == "pulls"
 	isMergePull := r.Method == http.MethodPut && len(parts) == 6 && parts[0] == "repos" && parts[3] == "pulls" && parts[5] == "merge"
-	if r.Method != http.MethodGet && !isCreatePull && !isMergePull {
+	if r.Method != http.MethodGet && !isCreatePull && !isPatchPull && !isMergePull {
 		return refuse(http.StatusForbidden, "Resource not accessible by integration")
 	}
 	switch strings.Join(parts, "/") {
@@ -483,6 +484,8 @@ func (f *Fake) asReader(r *http.Request, g *grant, repo *Repo, rest []string) an
 			return f.createPull(r, g, repo)
 		}
 		return f.pullList(r, repo)
+	case len(rest) == 2 && rest[0] == "pulls" && r.Method == http.MethodPatch:
+		return f.patchPull(r, g, repo, rest[1])
 	case len(rest) == 2 && rest[0] == "pulls" && r.Method == http.MethodGet:
 		n, err := strconv.ParseInt(rest[1], 10, 64)
 		if err != nil {
@@ -759,6 +762,39 @@ func (f *Fake) createPull(r *http.Request, g *grant, repo *Repo) answer {
 	repo.pulls[p.number] = p
 	repo.tellPull("opened", p)
 	return answer{status: http.StatusCreated, value: repo.pullDetailJSON(p)}
+}
+
+func (f *Fake) patchPull(r *http.Request, g *grant, repo *Repo, numStr string) answer {
+	if !g.allows("pull_requests", "write") {
+		return refuse(http.StatusForbidden, "Resource not accessible by integration")
+	}
+	n, err := strconv.ParseInt(numStr, 10, 64)
+	if err != nil {
+		return notFound
+	}
+	p := repo.pulls[n]
+	if p == nil {
+		return notFound
+	}
+	var in struct {
+		Title *string `json:"title"`
+		Body  *string `json:"body"`
+		Base  *string `json:"base"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+		return refuse(http.StatusBadRequest, "Problems parsing JSON")
+	}
+	if in.Title != nil {
+		p.title = *in.Title
+	}
+	if in.Body != nil {
+		p.text = *in.Body
+	}
+	if in.Base != nil {
+		p.base = *in.Base
+	}
+	p.updated = f.tick()
+	return ok(repo.pullDetailJSON(p))
 }
 
 func (f *Fake) mergePull(r *http.Request, g *grant, repo *Repo, numStr string) answer {
