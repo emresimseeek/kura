@@ -416,3 +416,103 @@ func TestMessageAgentRightsDeliveryAndRateLimit(t *testing.T) {
 		must(e.MessageAgent(ctx, topKey, MessageAgentInput{To: a.UserID, Task: target.ID, Text: "after cooldown"}))(t)
 	})
 }
+
+func TestDecidePlanRightsAndHumanSendBack(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		f := e.runnerSetup("PlanBox", worksForMembers)
+		must(e.UpdateRunner(ctx, e.owner, f.runner.ID, RunnerInput{MaxJobs: ptr(int64(10))}))(t)
+		otherHuman := e.join("Other Plan", "member")
+		otherAgent := e.agent(otherHuman, "OtherPlanBot")
+
+		top := f.bot
+		mid := e.agent(e.owner, "PlanMid")
+		peer := e.agent(e.owner, "PlanPeer")
+		below := e.agent(e.owner, "PlanBelow")
+		for _, bot := range []Actor{mid, peer, below} {
+			must(e.SetAgentSetup(ctx, e.owner, bot.UserID, AgentSetupInput{
+				RunnerID: &f.runner.ID, Program: "codex", WorksFor: worksForMembers, Enabled: true,
+			}))(t)
+		}
+		nTop := must(e.CreateTeamNode(ctx, e.owner, e.p.ID, TeamNodeInput{Role: "Top", AgentID: top.UserID}))(t)
+		nMid := must(e.CreateTeamNode(ctx, e.owner, e.p.ID, TeamNodeInput{Role: "Mid", AgentID: mid.UserID, ParentID: &nTop.ID}))(t)
+		must(e.CreateTeamNode(ctx, e.owner, e.p.ID, TeamNodeInput{Role: "Peer", AgentID: peer.UserID, ParentID: &nTop.ID}))(t)
+		must(e.CreateTeamNode(ctx, e.owner, e.p.ID, TeamNodeInput{Role: "Below", AgentID: below.UserID, ParentID: &nMid.ID}))(t)
+
+		pOther := must(e.CreateProject(ctx, e.owner, e.ws.ID, ProjectInput{Name: ptr("OtherPlan"), Key: ptr("OPL"), AgentsRun: ptr(true)}))(t)
+		must(e.CreateTeamNode(ctx, e.owner, pOther.ID, TeamNodeInput{Role: "Top2", AgentID: top.UserID}))(t)
+
+		// Default agents_plans is people.
+		if pOther.AgentsPlans != answerPeople {
+			t.Fatalf("expected default agents_plans=people, got %s", pOther.AgentsPlans)
+		}
+		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{AgentsPlans: ptr(answerAbove)}))(t)
+		pAbove := must(e.Project(ctx, e.owner, e.p.ID))(t).Project
+
+		topKey, _ := activeJobActor(t, e, f, top, e.p.ID)
+		peerKey, _ := activeJobActor(t, e, f, peer, e.p.ID)
+		belowKey, _ := activeJobActor(t, e, f, below, e.p.ID)
+		otherProjKey, _ := activeJobActor(t, e, f, top, pOther.ID)
+
+		is := e.issue("Needs plan", IssueInput{StatusID: ptr(e.p.status("Todo"))})
+		must(e.UpdateIssue(ctx, e.owner, is.ID, IssueInput{AssigneeID: &mid.UserID}))(t)
+		plan := must(e.AskQuestion(ctx, mid, is.ID, QuestionInput{Plan: "Step 1: edit file."}))(t)
+
+		pOff := pAbove
+		pOff.AgentsPlans = answerPeople
+		isPerson := is.Issue
+		isPerson.PlanPerson = true
+		outside := e.issue("Outside plan", IssueInput{StatusID: ptr(e.p.status("Todo"))})
+		e.sql(`UPDATE issues SET outside = TRUE WHERE id = ?`, outside.ID)
+
+		cases := []struct {
+			name string
+			a    Actor
+			p    Project
+			is   Issue
+			want bool
+		}{
+			{"above", topKey, pAbove, is.Issue, true},
+			{"below", belowKey, pAbove, is.Issue, false},
+			{"beside", peerKey, pAbove, is.Issue, false},
+			{"itself", Actor{UserID: mid.UserID, Kind: "agent", KeyID: topKey.KeyID, AgentID: mid.UserID, JobID: topKey.JobID, JobProjectID: e.p.ID, Scopes: []string{ScopeWrite}}, pAbove, is.Issue, false},
+			{"other_project", otherProjKey, pAbove, is.Issue, false},
+			{"other_owner", Actor{UserID: otherAgent.UserID, Kind: "agent", KeyID: topKey.KeyID, AgentID: otherAgent.UserID, JobID: topKey.JobID, JobProjectID: e.p.ID, Scopes: []string{ScopeWrite}}, pAbove, is.Issue, false},
+			{"outside_issue", topKey, pAbove, outside.Issue, false},
+			{"setting_off", topKey, pOff, is.Issue, false},
+			{"plan_person", topKey, pAbove, isPerson, false},
+		}
+		for _, tc := range cases {
+			got, err := mayDecidePlan(ctx, e.DB.Q(), tc.a, tc.p, tc.is, plan)
+			e.ok(err)
+			if got != tc.want {
+				t.Errorf("mayDecidePlan(%s) = %v, want %v", tc.name, got, tc.want)
+			}
+		}
+
+		// Agent cannot set plan_person.
+		e.refused(skip(e.UpdateIssue(ctx, topKey, is.ID, IssueInput{PlanPerson: ptr(true)})), "session_required")
+
+		// Agent approves plan.
+		approved := must(e.DecidePlanAsAgent(ctx, topKey, is.ID, "approve", "Looks good"))(t)
+		if approved.Approved == nil || !*approved.Approved || deref(approved.AnsweredBy) != top.UserID {
+			t.Fatalf("unexpected approved plan: %+v", approved)
+		}
+
+		// Human sends back agent-approved plan while not merged; agent hears of it.
+		sentBack := must(e.SendBackPlan(ctx, e.owner, approved.ID, "Add edge case check"))(t)
+		if sentBack.Approved == nil || *sentBack.Approved || deref(sentBack.AnsweredBy) != e.owner.UserID {
+			t.Fatalf("unexpected sent-back plan: %+v", sentBack)
+		}
+		if st := must(e.PlanState(ctx, is.Issue))(t); st != planSentBack {
+			t.Fatalf("expected plan_state=sent_back, got %s", st)
+		}
+
+		// Re-approve as agent, then mark PR merged: human send-back is now refused.
+		plan2 := must(e.AskQuestion(ctx, mid, is.ID, QuestionInput{Plan: "Updated plan."}))(t)
+		_ = plan2
+		approved2 := must(e.DecidePlanAsAgent(ctx, topKey, is.ID, "approve", "OK"))(t)
+		e.sql(`INSERT INTO issue_urls (id, issue_id, kind, url, title, state, created_at) VALUES (?, ?, 'pull_request', 'https://github.com/o/r/pull/1', 'PR', 'merged', 1)`, store.NewID(), is.ID)
+		e.refused(skip(e.SendBackPlan(ctx, e.owner, approved2.ID, "Too late")), "wrong_state")
+	})
+}

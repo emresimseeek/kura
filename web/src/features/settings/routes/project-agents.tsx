@@ -173,6 +173,16 @@ function RunnerProjectSettings({ project, locked }: { project: ProjectDetail; lo
                 ]}
                 onChange={(agents_answer) => update.mutate({ agents_answer })}
               />
+              <ChoiceRow
+                label={t("agents.project.plans")}
+                value={project.agents_plans}
+                disabled={locked || update.isPending}
+                options={[
+                  { value: "people", label: t("agents.project.plans.people") },
+                  { value: "above", label: t("agents.project.plans.above") },
+                ]}
+                onChange={(agents_plans) => update.mutate({ agents_plans })}
+              />
               <SwitchRow
                 label={t("agents.project.side")}
                 description={t("agents.project.sideHint")}

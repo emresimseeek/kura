@@ -41,6 +41,8 @@ type plan struct {
 	By         string `json:"by,omitempty"`
 	At         string `json:"at,omitempty"`
 	Plan       string `json:"plan,omitempty"`
+	ForPerson  bool   `json:"for_person,omitempty"`
+	PassedOnBy string `json:"passed_on_by,omitempty"`
 	Answer     string `json:"answer,omitempty"`
 	AnsweredBy string `json:"answered_by,omitempty"`
 	AnsweredAt string `json:"answered_at,omitempty"`
@@ -52,12 +54,12 @@ func (x *plan) texts() []*string { return []*string{&x.Plan, &x.Answer} }
 const (
 	kindPlan   = "plan"
 	planNeeded = "needed"
-	nextPlan   = "Read what you need, then say what you are going to do with ask_question and plan. Until a person has approved it, the task cannot go to review or done."
+	nextPlan   = "Read what you need, then say what you are going to do with ask_question and plan. Until it is approved, the task cannot go to review or done."
 )
 
-// planView shows a plan that waits or that a person decided about.
+// planView shows a plan that waits or that someone decided about.
 func planView(people map[string]string, x service.Question) *plan {
-	v := &plan{By: credited(people, x.AskedBy, x.Imported), At: at(x.CreatedAt), Plan: x.Body}
+	v := &plan{By: credited(people, x.AskedBy, x.Imported), At: at(x.CreatedAt), Plan: x.Body, ForPerson: x.ForPerson, PassedOnBy: credited(people, x.PassedOnBy, nil)}
 	if x.State == "open" {
 		v.State = "waiting"
 		return v
@@ -159,5 +161,26 @@ func (t *toolset) asking() {
 				return nil, err
 			}
 			return asked{Question: questionView(people, x)}, nil
+		})
+	type planDec struct {
+		TaskRef
+		Decision string `json:"decision" jsonschema:"approve, send_back or pass_on"`
+		Note     string `json:"note,omitempty" jsonschema:"Optional note for approve; required for send_back and pass_on"`
+	}
+	add(t, "decide_plan", adds, "Approve, send back, or pass on an open plan of an agent below you when the project sets agents_plans=above.",
+		func(ctx context.Context, c *call, in planDec) (any, error) {
+			d, p, err := c.task(ctx, in.TaskRef)
+			if err != nil {
+				return nil, err
+			}
+			x, err := c.s.DecidePlanAsAgent(ctx, c.a, d.ID, in.Decision, in.Note)
+			if err != nil {
+				return nil, err
+			}
+			people, err := c.peopleFor(ctx, p.WorkspaceID, deref(x.AskedBy), deref(x.AnsweredBy), deref(x.PassedOnBy))
+			if err != nil {
+				return nil, err
+			}
+			return asked{Plan: planView(people, x)}, nil
 		})
 }

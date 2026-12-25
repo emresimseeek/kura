@@ -39,6 +39,15 @@ export function OpenPlan({
         <RelativeTime value={plan.created_at} className="shrink-0 text-xs leading-5" />
       </div>
       {/* A new plan starts folded and with an empty field. */}
+      {plan.for_person && (
+        <p className="text-muted-foreground text-xs">
+          {plan.passed_on_by
+            ? t("issues.question.passedOn", {
+                name: creditName(lookup.user(plan.passed_on_by), null),
+              })
+            : t("issues.question.forPerson")}
+        </p>
+      )}
       <PlanText key={`text.${plan.id}`} text={plan.body} workspaceId={lookup.workspaceId} />
       {writable && <PlanDecision key={plan.id} plan={plan} />}
     </section>
@@ -226,8 +235,13 @@ export function DecidedPlan({ plan, lookup }: { plan: Question; lookup: Lookup }
         )}
       </div>
       {open && (
-        <div id={textId} className="max-w-[72ch]">
+        <div id={textId} className="grid max-w-[72ch] gap-2">
           <Markdown value={plan.body} workspaceId={lookup.workspaceId} />
+          {plan.answer && (
+            <div className="border-t pt-2 text-muted-foreground text-sm">
+              <Markdown value={plan.answer} workspaceId={lookup.workspaceId} />
+            </div>
+          )}
         </div>
       )}
     </div>

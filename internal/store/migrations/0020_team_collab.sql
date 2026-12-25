@@ -17,3 +17,7 @@ ALTER TABLE comments ADD COLUMN message_waits BOOLEAN NOT NULL DEFAULT FALSE;
 CREATE INDEX comments_agent_msg ON comments (issue_id, created_at) WHERE agent_message;
 ALTER TABLE agent_job_inputs ADD COLUMN outside BOOLEAN NOT NULL DEFAULT FALSE;
 ALTER TABLE agent_job_inputs ADD COLUMN meta TEXT NOT NULL DEFAULT '{}';
+
+-- Plan approvals from above (KUR-162).
+ALTER TABLE projects ADD COLUMN agents_plans TEXT NOT NULL DEFAULT 'people' CHECK (agents_plans IN ('people', 'above'));
+ALTER TABLE issues ADD COLUMN plan_person BOOLEAN NOT NULL DEFAULT FALSE;

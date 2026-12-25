@@ -106,6 +106,7 @@ type KuraToolKey =
   | "run.tool.update_task_comment"
   | "run.tool.ask_question"
   | "run.tool.answer_question"
+  | "run.tool.decide_plan"
   | "run.tool.review_task"
   | "run.tool.merge_pull_request"
   | "run.tool.search"
@@ -156,6 +157,7 @@ const kuraToolMap: Readonly<Record<string, KuraToolKey>> = {
   update_task_comment: "run.tool.update_task_comment",
   ask_question: "run.tool.ask_question",
   answer_question: "run.tool.answer_question",
+  decide_plan: "run.tool.decide_plan",
   review_task: "run.tool.review_task",
   merge_pull_request: "run.tool.merge_pull_request",
   search: "run.tool.search",
@@ -490,6 +492,7 @@ type KuraToolActiveKey =
   | "run.toolActive.update_task_comment"
   | "run.toolActive.ask_question"
   | "run.toolActive.answer_question"
+  | "run.toolActive.decide_plan"
   | "run.toolActive.review_task"
   | "run.toolActive.merge_pull_request"
   | "run.toolActive.search"
@@ -540,6 +543,7 @@ const kuraToolActiveMap: Readonly<Record<string, KuraToolActiveKey>> = {
   update_task_comment: "run.toolActive.update_task_comment",
   ask_question: "run.toolActive.ask_question",
   answer_question: "run.toolActive.answer_question",
+  decide_plan: "run.toolActive.decide_plan",
   review_task: "run.toolActive.review_task",
   merge_pull_request: "run.toolActive.merge_pull_request",
   search: "run.toolActive.search",

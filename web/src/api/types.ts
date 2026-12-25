@@ -524,6 +524,8 @@ export interface Project {
   agents_answer: "people" | "above";
   /** Whether sibling agents with the same parent may message each other. */
   agents_side: boolean;
+  /** Who may approve plans: people or above. */
+  agents_plans: "people" | "above";
   /** User or agent that reviews work moved to review by an agent. */
   agents_reviewer_id: string | null;
   /** Max automated review rounds before waiting for a person (1 to 10). */
@@ -782,6 +784,7 @@ export interface Issue {
   repo_id?: string | null;
   /** True when this issue intentionally uses no repository. */
   repo_none: boolean;
+  plan_person: boolean;
   /** Branch of the newest job on this issue, or empty. */
   active_branch: string;
   title: string;
@@ -1156,6 +1159,7 @@ export interface IssueInput {
   sprint_id?: string;
   repo_id?: string;
   repo_none?: boolean;
+  plan_person?: boolean;
   estimate?: number;
   start_date?: string;
   due_date?: string;

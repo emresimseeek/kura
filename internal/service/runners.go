@@ -3820,7 +3820,9 @@ func (s *Service) queueRunnerJobs(ctx context.Context, q *store.Q, notices []*no
 					return err
 				}
 				if callerInTeam || targetInTeam {
-					if kind != "agent.assigned" && !(kind == "agent.answered" && proj.AgentsAnswer == answerAbove) {
+					planEvent := kind == "agent.answered" && oneOf(deref(n.Event.NewValue), "approved", "sent_back")
+					answerEvent := kind == "agent.answered" && !planEvent
+					if kind != "agent.assigned" && !(answerEvent && proj.AgentsAnswer == answerAbove) && !(planEvent && proj.AgentsPlans == answerAbove) {
 						continue
 					}
 					above, err := isTeamAncestor(ctx, q, proj.ID, callerMain, agentID)
@@ -4043,6 +4045,46 @@ func mayMessageAgent(ctx context.Context, q *store.Q, a Actor, p Project, target
 		return areTeamSiblings(ctx, q, p.ID, callerMain, recvMain)
 	}
 	return false, nil
+}
+
+// mayDecidePlan reports whether agent actor a may approve, send back, or pass on plan x on is.
+func mayDecidePlan(ctx context.Context, q *store.Q, a Actor, p Project, is Issue, x Question) (bool, error) {
+	if a.Kind != "agent" || a.UserID == "" || !a.allows(ScopeWrite) {
+		return false, nil
+	}
+	if p.AgentsPlans != answerAbove || is.PlanPerson || x.Kind != kindPlan || x.ForPerson || x.State != "open" || x.AskedBy == nil {
+		return false, nil
+	}
+	if outside, err := isOutsideIssue(ctx, q, is.ID); err != nil || outside {
+		return false, err
+	}
+	if active, err := callerHasActiveJobInProject(ctx, q, a, p.ID); err != nil || !active {
+		return false, err
+	}
+	callerMain, err := mainAgent(ctx, q, a.UserID)
+	if err != nil || callerMain == "" {
+		return false, err
+	}
+	askedMain, err := mainAgent(ctx, q, *x.AskedBy)
+	if err != nil || askedMain == "" || callerMain == askedMain {
+		return false, err
+	}
+	if setup, sErr := loadSetup(ctx, q, askedMain); sErr == nil && setup.WorksFor == worksForOwner {
+		callerOwner, err := agentOwner(ctx, q, callerMain)
+		if err != nil {
+			return false, err
+		}
+		askedOwner, err := agentOwner(ctx, q, askedMain)
+		if err != nil {
+			return false, err
+		}
+		if callerOwner == "" || callerOwner != askedOwner {
+			return false, nil
+		}
+	} else if sErr != nil && !store.NotFound(sErr) {
+		return false, sErr
+	}
+	return isTeamAncestor(ctx, q, p.ID, callerMain, askedMain)
 }
 
 func mayStartForSetup(a Actor, setup AgentSetup, owner string, actorProjectLvl level) bool {

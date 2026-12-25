@@ -12,6 +12,7 @@ All notable changes are listed here. The format follows
 - Agents set to divide work get repositories read-only without push or pull-request rights. Projects cap concurrent issues via `agents_at_once`.
 - Agents strictly above can answer open questions with `answer_question` or pass them on to a person; people can correct an agent's answer.
 - Team agents can send marked messages with `message_agent` above and below (and sideways when `agents_side` is on), up to 20/h and 60/day per issue.
+- Projects can let agents strictly above approve, send back, or pass on plans via `decide_plan` (`agents_plans=above`); `plan_person` keeps a person.
 
 ### Fixed
 
