@@ -3,8 +3,7 @@
 # narrowed to allow bubblewrap unprivileged user namespaces and sandbox mounts
 # without changing host-wide sysctl settings (kernel.apparmor_restrict_unprivileged_userns).
 #
-# NOT tested on macOS (Docker Desktop lacks AppArmor). Verify on an Ubuntu host
-# before relying on it in production; see docs/runner.md for exact commands.
+# Tested on Ubuntu 24.04 (kernel 6.8, x86_64); see docs/runner.md for the commands.
 abi <abi/4.0>,
 include <tunables/global>
 
@@ -34,18 +33,20 @@ profile kura-runner flags=(attach_disconnected,mediate_deleted) {
   # Allow unprivileged user namespaces and the mount operations bubblewrap performs
   # inside its own private mount namespace (no arbitrary filesystem types).
   userns,
-  mount fstype=proc,
-  mount fstype=tmpfs,
-  mount fstype=devpts,
-  mount options=(rw, bind),
-  mount options=(ro, bind),
-  mount options=(rw, rbind),
-  mount options=(ro, rbind),
-  mount options=(rw, remount, bind),
-  mount options=(ro, remount, bind),
-  mount options=(rw, rslave),
-  mount options=(rw, rprivate),
-  mount options=(ro, rprivate),
+  # bubblewrap passes MS_SILENT with every mount, and AppArmor compares the flags exactly.
+  mount options=(rw, silent, rslave) -> **,
+  mount options=(rw, silent, rprivate) -> **,
+  mount options=(rw, rslave) -> **,
+  mount options=(rw, rprivate) -> **,
+  mount options in (rw, silent, nosuid, nodev, noexec) fstype=tmpfs -> **,
+  mount options in (rw, silent, nosuid, nodev, noexec) fstype=proc -> **,
+  mount options in (rw, silent, nosuid, nodev, noexec) fstype=devpts -> **,
+  mount options=(rw, silent, bind) -> **,
+  mount options=(rw, silent, rbind) -> **,
+  mount options=(rw, bind) -> **,
+  mount options=(rw, rbind) -> **,
+  # A bind mount gets its read-only and nosuid flags in a second call.
+  remount options in (ro, rw, silent, bind, nosuid, nodev, noexec, relatime, noatime, nodiratime),
   umount,
   pivot_root,
 
