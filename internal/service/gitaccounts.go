@@ -204,7 +204,7 @@ func (s *Service) StartGitApp(ctx context.Context, a Actor, workspaceID string, 
 	}
 	receive := s.Cfg.BaseURL + "/api/v1/git/github/"
 	form.Manifest = github.Manifest(github.ManifestInput{
-		Name: gitAppName(cmp.Or(organization, slug)), URL: s.Cfg.BaseURL, EventsURL: receive + st.Account + "/events", Quiet: !s.reachable(),
+		Name: gitAppName(cmp.Or(organization, slug)), URL: github.ProjectURL, EventsURL: receive + st.Account + "/events", Quiet: !s.reachable(),
 		CreatedURL: receive + "created", InstalledURL: receive + "installed",
 	})
 	return form, s.seal("git-app", toJSON(st)), nil

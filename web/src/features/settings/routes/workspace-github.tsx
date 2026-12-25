@@ -1,4 +1,4 @@
-import { ExternalLink, FolderGit2, FolderPlus, Plus, Trash2 } from "lucide-react";
+import { Download, ExternalLink, FolderGit2, FolderPlus, Plus, Trash2 } from "lucide-react";
 import { useState } from "react";
 import { ApiError } from "@/api/client";
 import { useGitAccounts, useGitRepoChoices, useRemoveGitAccount } from "@/api/git";
@@ -69,23 +69,29 @@ export default function WorkspaceGithubRoute() {
               below={(account) => {
                 const hasMissing =
                   account.missing_permissions.length > 0 || account.missing_events.length > 0;
-                if (!hasMissing) return null;
+                const showLogo =
+                  account.kind === "app" &&
+                  (account.state === "ok" ||
+                    account.state === "pending" ||
+                    account.state === "paused");
+                if (!hasMissing && !showLogo) return null;
                 return (
-                  <div className="grid gap-0.5 pb-3 text-xs">
+                  <div className="flex min-w-0 flex-col gap-1.5 pb-3 text-xs">
                     {account.missing_permissions.length > 0 && (
-                      <p className="text-[var(--tag-amber)]">
+                      <p className="min-w-0 break-words text-[var(--tag-amber)]">
                         {t("git.missingPermissions", {
                           permissions: account.missing_permissions.join(", "),
                         })}
                       </p>
                     )}
                     {account.missing_events.length > 0 && (
-                      <p className="text-[var(--tag-amber)]">
+                      <p className="min-w-0 break-words text-[var(--tag-amber)]">
                         {t("git.missingEvents", {
                           events: account.missing_events.join(", "),
                         })}
                       </p>
                     )}
+                    {showLogo && <AppLogoHint account={account} />}
                   </div>
                 );
               }}
@@ -147,6 +153,89 @@ export default function WorkspaceGithubRoute() {
         onConfirm={() => remove.mutateAsync(removing?.id ?? "")}
       />
     </SettingsPage>
+  );
+}
+
+const githubWeb = "https://github.com";
+const githubOwner = /^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$/;
+
+/** Extracts the app slug from a GitHub app URL (https://github.com/apps/<slug>). */
+function appSlugOf(appUrl: string | null): string | null {
+  if (!appUrl) return null;
+  try {
+    const parsed = new URL(appUrl);
+    if (parsed.origin !== githubWeb) return null;
+    const prefix = "/apps/";
+    if (!parsed.pathname.startsWith(prefix)) return null;
+    const rest = parsed.pathname.slice(prefix.length).replace(/\/+$/, "");
+    if (!rest || rest.includes("/")) return null;
+    const decoded = decodeURIComponent(rest);
+    if (!decoded || decoded === "." || decoded === ".." || decoded.includes("/")) return null;
+    return decoded;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Links to the GitHub settings page where an app logo is uploaded under Display information.
+ * Because git_accounts does not store owner.type, both personal and organization links are
+ * returned unless permissions_url already reveals which account type owns the app.
+ */
+export function appSettingsLinks(account: GitAccount): {
+  personal?: string;
+  organization?: string;
+} {
+  const slug = appSlugOf(account.url);
+  const tail = slug ? `/${encodeURIComponent(slug)}` : "";
+  const personal = `${githubWeb}/settings/apps${tail}`;
+  const organization = githubOwner.test(account.name)
+    ? `${githubWeb}/organizations/${encodeURIComponent(account.name)}/settings/apps${tail}`
+    : undefined;
+  if (account.permissions_url?.startsWith(`${githubWeb}/organizations/`)) {
+    return organization ? { organization } : { personal };
+  }
+  if (account.permissions_url?.startsWith(`${githubWeb}/settings/installations/`)) {
+    return { personal };
+  }
+  return organization ? { personal, organization } : { personal };
+}
+
+const hintLinkClass =
+  "inline-flex items-center gap-1 rounded-sm text-foreground underline underline-offset-2 outline-none hover:text-foreground/80 focus-visible:ring-2 focus-visible:ring-ring";
+
+function AppLogoHint({ account }: { account: GitAccount }) {
+  const links = appSettingsLinks(account);
+  const both = links.personal !== undefined && links.organization !== undefined;
+  return (
+    <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-muted-foreground">
+      <span className="flex min-w-0 items-start gap-1.5">
+        <img
+          src="/icon-512.png"
+          alt=""
+          className="mt-0.5 size-4 shrink-0 rounded-[3px] ring-1 ring-border/60"
+        />
+        <span className="min-w-0 break-words">{t("git.logo.hint")}</span>
+      </span>
+      <span className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
+        <a href="/icon-512.png" download="kura-logo.png" className={hintLinkClass}>
+          <Download aria-hidden="true" className="size-3.5 shrink-0" />
+          {t("git.logo.download")}
+        </a>
+        {links.personal && (
+          <a href={links.personal} target="_blank" rel="noreferrer" className={hintLinkClass}>
+            <ExternalLink aria-hidden="true" className="size-3.5 shrink-0" />
+            {t(both ? "git.logo.personalSettings" : "git.logo.settings")}
+          </a>
+        )}
+        {links.organization && (
+          <a href={links.organization} target="_blank" rel="noreferrer" className={hintLinkClass}>
+            <ExternalLink aria-hidden="true" className="size-3.5 shrink-0" />
+            {t(both ? "git.logo.organizationSettings" : "git.logo.settings")}
+          </a>
+        )}
+      </span>
+    </div>
   );
 }
 
