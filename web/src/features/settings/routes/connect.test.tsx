@@ -372,6 +372,7 @@ describe("entry points and documentation servers rename", () => {
     mockApi({
       ...baseRoutes,
       "GET /me/api-keys": [],
+      "GET /workspaces/w1/connections": [],
       "GET /workspaces/w1/members": [
         {
           user: makeUser({ id: "user-1", name: "Nora" }),
@@ -382,10 +383,10 @@ describe("entry points and documentation servers rename", () => {
         },
       ],
     });
-    renderApp("/settings/w/acme/agents");
-    await screen.findByRole("heading", { level: 1, name: "Agents" });
+    renderApp("/settings/w/acme/connected-programs");
+    await screen.findByRole("heading", { level: 1, name: "Connected programs" });
     expect(
-      within(screen.getByRole("main")).getByRole("link", { name: "Connect a program" }),
+      await within(screen.getByRole("main")).findByRole("link", { name: "Connect a program" }),
     ).toHaveAttribute("href", "/settings/connect");
   });
 });

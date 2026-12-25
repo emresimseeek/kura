@@ -15,7 +15,9 @@ func TestAgentFallbackSetupPermissionsAndValidation(t *testing.T) {
 		f := e.runnerSetup("fb-box", worksForOwner)
 
 		// An agent key cannot change fallback fields.
-		botKey := e.key(e.owner, f.bot.UserID, []string{ScopeRead, ScopeWrite}, e.p.ID)
+		botKey := f.bot
+		botKey.KeyID = "test-key"
+		botKey.Scopes = []string{ScopeRead, ScopeWrite}
 		e.refused(skip(e.SetAgentSetup(ctx, botKey, f.bot.UserID, AgentSetupInput{
 			RunnerID:        &f.runner.ID,
 			Program:         "codex",
@@ -360,12 +362,14 @@ func TestAgentProposalCarriesFallbackFields(t *testing.T) {
 	each(t, func(t *testing.T, e *env) {
 		ctx := t.Context()
 		f := e.runnerSetup("fb-prop", worksForOwner)
-		top := e.agent(e.owner, "Top")
+		top := e.runnerAgent(e.owner, "Top")
 		must(e.SetAgentSetup(ctx, e.owner, top.UserID, AgentSetupInput{
 			RunnerID: &f.runner.ID, Program: "codex", Enabled: true,
 		}))(t)
 		must(e.CreateTeamNode(ctx, e.owner, e.p.ID, TeamNodeInput{Role: "Lead", AgentID: top.UserID}))(t)
-		topKey := e.key(e.owner, top.UserID, []string{ScopeRead, ScopeWrite}, e.p.ID)
+		topKey := top
+		topKey.KeyID = "test-key-top"
+		topKey.Scopes = []string{ScopeRead, ScopeWrite}
 
 		prop := must(e.ProposeAgent(ctx, topKey, e.p.ID, AgentProposalInput{
 			Role:              "Helper",

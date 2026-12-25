@@ -14,7 +14,7 @@ func TestReassignedAssignedJobCanceled(t *testing.T) {
 		each(t, func(t *testing.T, e *env) {
 			ctx := t.Context()
 			f := e.runnerSetup("VPS", worksForMembers)
-			bot2 := e.agent(e.owner, "Bot2")
+			bot2 := e.runnerAgent(e.owner, "Bot2")
 			must(e.SetAgentSetup(ctx, e.owner, bot2.UserID, AgentSetupInput{
 				RunnerID: &f.runner.ID, Program: "codex", WorksFor: worksForMembers, Enabled: true,
 			}))(t)
@@ -340,7 +340,7 @@ func TestWaitCausesComputed(t *testing.T) {
 	each(t, func(t *testing.T, e *env) {
 		ctx := t.Context()
 		f := e.runnerSetup("VPS", worksForMembers)
-		bot2 := e.agent(e.owner, "Bot2")
+		bot2 := e.runnerAgent(e.owner, "Bot2")
 		must(e.SetAgentSetup(ctx, e.owner, bot2.UserID, AgentSetupInput{
 			RunnerID: &f.runner.ID, Program: "codex", WorksFor: worksForMembers, AtOnce: 1, Enabled: true,
 		}))(t)

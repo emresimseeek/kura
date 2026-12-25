@@ -205,7 +205,7 @@ func TestTopAgentMergeAndStaleReviewRequeue(t *testing.T) {
 		e.HTTP = fake.Client()
 		f := e.runnerSetup("Box", worksForOwner)
 		e.clock = fake.Now
-		lead := e.agent(e.owner, "Lead")
+		lead := e.runnerAgent(e.owner, "Lead")
 		e.sql(`INSERT INTO agent_setups (agent_id, runner_id, program, enabled) VALUES (?, ?, 'codex', TRUE)`, lead.UserID, f.runner.ID)
 		must(e.SetProjectMember(ctx, e.owner, e.p.ID, lead.UserID, "member"))(t)
 		e.sql(`INSERT INTO team_nodes (id, project_id, team_of, role, agent_id, parent_id, created_at, updated_at) VALUES (?, ?, ?, 'Lead', ?, NULL, ?, ?)`,

@@ -274,7 +274,7 @@ func TestFollowRevokedBeforeToken(t *testing.T) {
 					// Make a non-owner member own the runner/agent so they can be removed from the private project.
 					member := e.join("Runner Owner", "member")
 					must(e.SetProjectMember(ctx, e.owner, e.p.ID, member.UserID, "member"))(t)
-					bot := e.agent(member, "MemberBot")
+					bot := e.runnerAgent(member, "MemberBot")
 					c := must(e.CreateRunnerCode(ctx, member))(t)
 					paired := must(e.PairRunner(ctx, PairRunnerInput{Code: c.Code, Name: "MBox", Version: "2.2.0"}, "192.0.2.1"))(t)
 					ra := must(e.RunnerActor(ctx, paired.Token, "192.0.2.1"))(t)

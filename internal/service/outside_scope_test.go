@@ -191,7 +191,7 @@ func TestOutsideInjectFixes1To4And6(t *testing.T) {
 	each(t, func(t *testing.T, e *env) {
 		ctx := t.Context()
 		f := e.runnerSetup("Box", worksForOwner)
-		bot2 := e.agent(e.owner, "Bot Two")
+		bot2 := e.runnerAgent(e.owner, "Bot Two")
 		must(e.SetProjectMember(ctx, e.owner, e.p.ID, bot2.UserID, "member"))(t)
 		must(e.SetAgentSetup(ctx, e.owner, f.bot.UserID, AgentSetupInput{
 			RunnerID: &f.runner.ID, Program: "codex", Enabled: true, WorksFor: worksForOwner, AtOnce: 2, MaxMinutes: 60,
@@ -443,7 +443,7 @@ func TestConfinedNonTeamMentionMarksInputOutside(t *testing.T) {
 		ctx := t.Context()
 		f := e.runnerSetup("Box", worksForOwner)
 		must(e.SetProjectMember(ctx, e.owner, e.p.ID, f.bot.UserID, "member"))(t)
-		solo := e.agent(e.owner, "SoloBot")
+		solo := e.runnerAgent(e.owner, "SoloBot")
 		must(e.SetProjectMember(ctx, e.owner, e.p.ID, solo.UserID, "member"))(t)
 		must(e.SetAgentSetup(ctx, e.owner, solo.UserID, AgentSetupInput{
 			RunnerID: &f.runner.ID, Program: "codex", Enabled: true, WorksFor: worksForMembers,

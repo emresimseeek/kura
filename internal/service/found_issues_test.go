@@ -54,7 +54,7 @@ func TestFoundIssuesBacklogAndRefusedMoves(t *testing.T) {
 
 		// Top team agent in a talk may create planned issues and assign them to agents.
 		lead := must(e.CreateTeamNode(ctx, e.owner, e.p.ID, TeamNodeInput{Role: "Lead", AgentID: f.bot.UserID}))(t)
-		worker := e.agent(e.owner, "WorkerBot")
+		worker := e.runnerAgent(e.owner, "WorkerBot")
 		must(e.SetAgentSetup(ctx, e.owner, worker.UserID, AgentSetupInput{
 			RunnerID: &f.runner.ID, Program: "codex", WorksFor: worksForOwner, MaxMinutes: 60, Enabled: true,
 		}))(t)

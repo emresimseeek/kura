@@ -533,7 +533,7 @@ func TestRunnerDeletionsAccessAndMerge(t *testing.T) {
 		f.runner, f.token = paired.Runner, paired.Token
 		f.ra = must(e.RunnerActor(ctx, f.token, ""))(t)
 		must(e.SetAgentSetup(ctx, e.owner, f.bot.UserID, AgentSetupInput{RunnerID: &f.runner.ID, Program: "codex", WorksFor: worksForMembers, MaxMinutes: 60, Enabled: true}))(t)
-		if j := must(e.Job(ctx, e.owner, jID))(t); j.State != jobQueued || j.WaitCause != "" {
+		if j := must(e.Job(ctx, e.owner, jID))(t); j.State != jobQueued || j.WaitCause != waitCauseRunnerAway {
 			t.Fatalf("expected runner_deleted job requeued on setup runner assignment, got %+v", j)
 		}
 		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{AgentsRun: ptr(false)}))(t)
@@ -569,7 +569,7 @@ func TestRunnerDeletionsAccessAndMerge(t *testing.T) {
 		other := e.project("Priv", "PRV")
 		must(e.UpdateProject(ctx, e.owner, other.ID, ProjectInput{AgentsRun: ptr(true), Visibility: ptr("private")}))(t)
 		must(e.SetProjectMember(ctx, e.owner, other.ID, mia.UserID, "member"))(t)
-		miaBot := e.agent(mia, "MiaBot")
+		miaBot := e.runnerAgent(mia, "MiaBot")
 		must(e.SetProjectMember(ctx, e.owner, other.ID, miaBot.UserID, "member"))(t)
 		cM := must(e.CreateRunnerCode(ctx, mia))(t)
 		rM := must(e.PairRunner(ctx, PairRunnerInput{Code: cM.Code, Name: "MiaBox"}, "192.0.2.2"))(t)
@@ -835,8 +835,8 @@ func TestRunnerOrderBlockersAndReopen(t *testing.T) {
 		}
 		bulkCtx := WithAction(ctx)
 		must(e.BulkIssues(bulkCtx, e.owner, BulkInput{IDs: []string{iBulk.ID}, Change: &IssueInput{StatusID: &todo}}))(t)
-		if d := must(e.Job(ctx, e.owner, jBulkID))(t).Detail; d != "" {
-			t.Fatalf("expected wait detail cleared after bulk plan, got %q", d)
+		if j := must(e.Job(ctx, e.owner, jBulkID))(t); j.State != jobQueued || j.WaitCause != waitCauseRunnerAway {
+			t.Fatalf("expected wait detail cleared after bulk plan, got %+v", j)
 		}
 		must(e.Undo(ctx, e.owner, UndoInput{ActionIDs: []string{ActionID(bulkCtx)}}))(t)
 		if d := must(e.Job(ctx, e.owner, jBulkID))(t).Detail; d != waitBacklog {
@@ -851,7 +851,7 @@ func TestRunnerOneJobPerIssueAcrossAgentsAndRunners(t *testing.T) {
 		f := e.runnerSetup("BoxA", worksForOwner)
 
 		// Second agent on a second runner.
-		bot2 := e.agent(e.owner, "RunnerBot2")
+		bot2 := e.runnerAgent(e.owner, "RunnerBot2")
 		cB := must(e.CreateRunnerCode(ctx, e.owner))(t)
 		rB := must(e.PairRunner(ctx, PairRunnerInput{Code: cB.Code, Name: "BoxB"}, "192.0.2.2"))(t)
 		raB := must(e.RunnerActor(ctx, rB.Token, ""))(t)
@@ -1049,7 +1049,7 @@ func TestRunnerOwnKeyChangesNeverEndJob(t *testing.T) {
 		}))(t)
 		doneID := e.p.status("Done")
 		mia := e.join("Mia Reviewer", "member")
-		reviewer := e.agent(e.owner, "ReviewerBot")
+		reviewer := e.runnerAgent(e.owner, "ReviewerBot")
 		must(e.SetAgentSetup(ctx, e.owner, reviewer.UserID, AgentSetupInput{
 			RunnerID: &f.runner.ID, Program: "codex", WorksFor: worksForOwner, MaxMinutes: 60, Enabled: true,
 		}))(t)

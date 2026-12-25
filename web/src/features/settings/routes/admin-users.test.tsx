@@ -14,7 +14,7 @@ const user = (id: string, name: string, values: Partial<AdminUser> = {}): AdminU
   email_verified: false,
   ...values,
 });
-const agent = user("agent", "Build bot");
+const agent = user("agent", "Build bot", { agent_type: "runner" });
 const name = user("name", "Quill", { program_of: "agent" });
 
 function open(users: AdminUser[]) {

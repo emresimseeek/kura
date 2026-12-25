@@ -138,7 +138,7 @@ func TestAgentOwnerNames(t *testing.T) {
 		e.sql(`UPDATE users SET is_admin = TRUE WHERE id = ?`, admin.UserID)
 		nora := e.join("Nora Reed", "admin")
 		ada := e.join("Ada Stone", "member")
-		botNora := e.agent(nora, "Claude Code")
+		botNora := e.runnerAgent(nora, "Claude Code")
 		botAda := e.agent(ada, "Claude Code")
 
 		// Program name below an agent inherits its agent's owner.

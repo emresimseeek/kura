@@ -391,10 +391,10 @@ func TestDelegationNoCirclesAndBatchedSubIssueWake(t *testing.T) {
 func TestRemoveTopTeamNodeWithThreeChildrenAndDeletes(t *testing.T) {
 	each(t, func(t *testing.T, e *env) {
 		ctx := t.Context()
-		b1 := e.agent(e.owner, "RootBot")
-		b2 := e.agent(e.owner, "Child1")
-		b3 := e.agent(e.owner, "Child2")
-		b4 := e.agent(e.owner, "Child3")
+		b1 := e.runnerAgent(e.owner, "RootBot")
+		b2 := e.runnerAgent(e.owner, "Child1")
+		b3 := e.runnerAgent(e.owner, "Child2")
+		b4 := e.runnerAgent(e.owner, "Child3")
 		root := must(e.CreateTeamNode(ctx, e.owner, e.p.ID, TeamNodeInput{Role: "Lead", AgentID: b1.UserID}))(t)
 		must(e.CreateTeamNode(ctx, e.owner, e.p.ID, TeamNodeInput{Role: "C1", AgentID: b2.UserID, ParentID: &root.ID}))(t)
 		must(e.CreateTeamNode(ctx, e.owner, e.p.ID, TeamNodeInput{Role: "C2", AgentID: b3.UserID, ParentID: &root.ID}))(t)
@@ -430,8 +430,8 @@ func TestRemoveTopTeamNodeWithThreeChildrenAndDeletes(t *testing.T) {
 		mia := e.join("Mia", "member")
 		miaCode := must(e.CreateRunnerCode(ctx, mia))(t)
 		miaRunner := must(e.PairRunner(ctx, PairRunnerInput{Code: miaCode.Code, Name: "MiaDelBox"}, "192.0.2.5"))(t)
-		miaRoot := e.agent(mia, "MiaRoot")
-		m2, m3, m4 := e.agent(mia, "MiaC1"), e.agent(mia, "MiaC2"), e.agent(mia, "MiaC3")
+		miaRoot := e.runnerAgent(mia, "MiaRoot")
+		m2, m3, m4 := e.runnerAgent(mia, "MiaC1"), e.runnerAgent(mia, "MiaC2"), e.runnerAgent(mia, "MiaC3")
 		must(e.SetAgentSetup(ctx, mia, miaRoot.UserID, AgentSetupInput{
 			RunnerID: &miaRunner.Runner.ID, Program: "codex", WorksFor: worksForOwner, MaxMinutes: 60, Enabled: true,
 		}))(t)
@@ -465,8 +465,8 @@ func TestRemoveTopTeamNodeWithThreeChildrenAndDeletes(t *testing.T) {
 		gus := e.join("Gus", "member")
 		gusCode := must(e.CreateRunnerCode(ctx, gus))(t)
 		gusRunner := must(e.PairRunner(ctx, PairRunnerInput{Code: gusCode.Code, Name: "GusBox"}, "192.0.2.6"))(t)
-		gusRoot := e.agent(gus, "GusRoot")
-		g2, g3, g4 := e.agent(gus, "GusC1"), e.agent(gus, "GusC2"), e.agent(gus, "GusC3")
+		gusRoot := e.runnerAgent(gus, "GusRoot")
+		g2, g3, g4 := e.runnerAgent(gus, "GusC1"), e.runnerAgent(gus, "GusC2"), e.runnerAgent(gus, "GusC3")
 		must(e.SetAgentSetup(ctx, gus, gusRoot.UserID, AgentSetupInput{
 			RunnerID: &gusRunner.Runner.ID, Program: "codex", WorksFor: worksForOwner, MaxMinutes: 60, Enabled: true,
 		}))(t)
@@ -565,7 +565,7 @@ func TestProjectTalkReadOnlyAndAccess(t *testing.T) {
 		viewerOwner := e.join("Vera Owner", "member")
 		voCode := must(e.CreateRunnerCode(ctx, viewerOwner))(t)
 		voRunner := must(e.PairRunner(ctx, PairRunnerInput{Code: voCode.Code, Name: "VeraBox"}, "192.0.2.8"))(t)
-		voBot := e.agent(viewerOwner, "VeraBot")
+		voBot := e.runnerAgent(viewerOwner, "VeraBot")
 		must(e.SetAgentSetup(ctx, viewerOwner, voBot.UserID, AgentSetupInput{
 			RunnerID: &voRunner.Runner.ID, Program: "codex", WorksFor: worksForMembers, MaxMinutes: 60, Enabled: true,
 		}))(t)
@@ -623,11 +623,15 @@ func TestProposalsLimitAcceptAndRefuse(t *testing.T) {
 
 		// Non-root agent and read-only key cannot propose.
 		e.refused(skip(e.ProposeAgent(ctx, worker, e.p.ID, AgentProposalInput{Role: "QA", Program: "codex"})), "forbidden")
-		readKey := e.key(e.owner, f.bot.UserID, []string{ScopeRead}, e.p.ID)
+		readKey := f.bot
+		readKey.KeyID = "test-read-key"
+		readKey.Scopes = []string{ScopeRead}
 		e.refused(skip(e.ProposeAgent(ctx, readKey, e.p.ID, AgentProposalInput{Role: "QA", Program: "codex"})), "forbidden")
 
 		member := e.join("Mia Member", "member")
-		writeKey := e.key(e.owner, f.bot.UserID, []string{ScopeRead, ScopeWrite}, e.p.ID)
+		writeKey := f.bot
+		writeKey.KeyID = "test-write-key"
+		writeKey.Scopes = []string{ScopeRead, ScopeWrite}
 		var first AgentProposal
 		for i := 0; i < 5; i++ {
 			p := must(e.ProposeAgent(ctx, writeKey, e.p.ID, AgentProposalInput{
@@ -1069,8 +1073,8 @@ func TestPersonalTeamsIsolationAndLimits(t *testing.T) {
 		setupPerson := func(p Actor, name string) (Actor, Actor, Runner, RunnerActor) {
 			code := must(e.CreateRunnerCode(ctx, p))(t)
 			paired := must(e.PairRunner(ctx, PairRunnerInput{Code: code.Code, Name: name + "Box"}, "192.0.2.10"))(t)
-			lead := e.agent(p, name+"Lead")
-			worker := e.agent(p, name+"Worker")
+			lead := e.runnerAgent(p, name+"Lead")
+			worker := e.runnerAgent(p, name+"Worker")
 			for _, ag := range []Actor{lead, worker} {
 				must(e.SetAgentSetup(ctx, p, ag.UserID, AgentSetupInput{
 					RunnerID: &paired.Runner.ID, Program: "codex", WorksFor: worksForMembers, AtOnce: 4, MaxMinutes: 60, Enabled: true,
