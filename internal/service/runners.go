@@ -465,6 +465,7 @@ type RunnerJobProject struct {
 	BuildSetup   string            `json:"build_setup,omitempty"`
 	BuildEnv     map[string]string `json:"build_env,omitempty"`
 	Internet     string            `json:"internet"`
+	LeakAllow    []string          `json:"leak_allow,omitempty"`
 }
 
 type RunnerJobAgent struct {
@@ -555,8 +556,9 @@ type RunnerStepsInput struct {
 
 type RunnerEndInput struct {
 	Attempt     int64           `json:"attempt"`
-	Outcome     string          `json:"outcome" enum:"done,failed,signed_out,limit,time,stopped"`
+	Outcome     string          `json:"outcome" enum:"done,failed,signed_out,limit,time,stopped,waiting"`
 	Detail      string          `json:"detail,omitempty"`
+	WaitCause   string          `json:"wait_cause,omitempty"`
 	Until       *int64          `json:"until,omitempty"`
 	Usage       []UsageLine     `json:"usage,omitempty"`
 	SessionFull bool            `json:"session_full,omitempty"`
@@ -1813,7 +1815,7 @@ func (s *Service) beginPollFull(ctx context.Context, ra RunnerActor, in RunnerPo
 		if hasUnpushed {
 			nextUnpushed = unpushedRaw
 		}
-		if err := q.Exec(ctx, `UPDATE runners SET instance = ?, old_instances = ?, poll_seq = ?, version = ?, platform = ?, programs = ?, disk_used_bytes = ?, disk_low = ?, unpushed_worktrees = ?, memory_bytes = ?, missing_notified_at = NULLbuild_ready = ?, last_seen_at = ? WHERE id = ?`,
+		if err := q.Exec(ctx, `UPDATE runners SET instance = ?, old_instances = ?, poll_seq = ?, version = ?, platform = ?, programs = ?, disk_used_bytes = ?, disk_low = ?, unpushed_worktrees = ?, memory_bytes = ?, missing_notified_at = NULL, build_ready = ?, last_seen_at = ? WHERE id = ?`,
 			in.Instance, toJSON(olds), seq, in.Version, in.Platform, nextPrograms, in.DiskUsedBytes, in.DiskLow, nextUnpushed, in.MemoryBytes, in.BuildReady, now, ra.RunnerID); err != nil {
 			return err
 		}
@@ -2526,6 +2528,10 @@ func (s *Service) handoffJob(ctx context.Context, ra RunnerActor, seq, now int64
 				return err
 			}
 		}
+		leakAllows, err := handoffLeakAllows(ctx, q, p.ID)
+		if err != nil {
+			return err
+		}
 		out = RunnerJob{
 			ID:           j.ID,
 			Attempt:      attempt,
@@ -2533,7 +2539,7 @@ func (s *Service) handoffJob(ctx context.Context, ra RunnerActor, seq, now int64
 			Key:          keyToken,
 			MCPURL:       s.Cfg.BaseURL + "/mcp",
 			Issue:        RunnerJobIssue{ID: is.ID, Key: issueK, Title: is.Title, URL: s.Cfg.BaseURL + "/i/" + is.ID},
-			Project:      RunnerJobProject{Key: p.Key, Rights: projectRights, Build: p.AgentsBuild, BuildMinutes: p.BuildMinutes, BuildSetup: buildSetup, BuildEnv: buildEnv, Internet: p.AgentsInternet},
+			Project:      RunnerJobProject{Key: p.Key, Rights: projectRights, Build: p.AgentsBuild, BuildMinutes: p.BuildMinutes, BuildSetup: buildSetup, BuildEnv: buildEnv, Internet: p.AgentsInternet, LeakAllow: leakAllows},
 			Agent:        RunnerJobAgent{ID: *j.AgentID, Name: agName, GitName: setup.GitName, GitEmail: setup.GitEmail},
 			Program:      setup.Program,
 			Model:        setup.Model,
@@ -2866,8 +2872,12 @@ func (s *Service) RunnerSteps(ctx context.Context, ra RunnerActor, jobID string,
 }
 
 func (s *Service) RunnerEnd(ctx context.Context, ra RunnerActor, jobID string, in RunnerEndInput) error {
-	if !oneOf(in.Outcome, "done", "failed", "signed_out", "limit", "time", "stopped") {
+	if !oneOf(in.Outcome, "done", "failed", "signed_out", "limit", "time", "stopped", "waiting") {
 		return invalid("Unknown outcome")
+	}
+	waitCause := strings.TrimSpace(in.WaitCause)
+	if waitCause != "" && waitCause != waitCauseLeak {
+		return invalid("Unknown wait_cause")
 	}
 	detail, _ := line("Detail", in.Detail, 0, 300)
 	detail = cutRunes(detail, 300)
@@ -2911,6 +2921,7 @@ func (s *Service) RunnerEnd(ctx context.Context, ra RunnerActor, jobID string, i
 		}
 		// Idempotent repeat of end for the same attempt and outcome.
 		if j.State == jobDone || (j.State == jobFailed && oneOf(in.Outcome, "failed", "time")) ||
+			(j.State == jobWaiting && in.Outcome == "waiting") ||
 			(j.State == jobQueued && j.HandedAt == nil && j.WaitCause == waitCauseSignedOut && in.Outcome == "signed_out") ||
 			(j.State == jobQueued && j.HandedAt == nil && j.Reason == "limit" && in.Outcome == "limit") {
 			return saveBrainTurn(ctx, q, j)
@@ -3011,6 +3022,18 @@ func (s *Service) RunnerEnd(ctx context.Context, ra RunnerActor, jobID string, i
 			if err := q.Exec(ctx, `UPDATE agent_jobs SET state = 'stopped', wait_cause = '', detail = ?, handed_at = NULL, handed_seq = 0, ended_at = ? WHERE id = ?`,
 				detail, now, j.ID); err != nil {
 				return err
+			}
+		case "waiting":
+			cause := firstNonEmpty(waitCause, waitCauseLeak)
+			msg := firstNonEmpty(detail, "Waiting for a person")
+			if err := q.Exec(ctx, `UPDATE agent_jobs SET state = 'waiting', wait_cause = ?, detail = ?, handed_at = NULL, handed_seq = 0, ended_at = NULL WHERE id = ?`,
+				cause, msg, j.ID); err != nil {
+				return err
+			}
+			if j.IssueID != nil {
+				if err := s.setIssueJobState(ctx, q, *j.IssueID, agentWaiting, agentWorking); err != nil {
+					return err
+				}
 			}
 		case "signed_out":
 			waitText := waitProgramSignedOutDetail(j.Program)

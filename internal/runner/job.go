@@ -43,6 +43,10 @@ func conflictTurnPrompt(issueKey, branch string, files []string) string {
 	return fmt.Sprintf("Another commit was pushed to %s for %s while you worked, and merging it produced conflicts in: %s.\nResolve the conflict markers in the working tree carefully without losing the other changes, then answer with a short summary and a Commit: line.", branch, issueKey, list)
 }
 
+func leakRepairPrompt(summary string) string {
+	return summary + "\nNothing was committed or pushed. Remove the secret, sensitive file, or oversized file (for example, replace real credentials with placeholders in .env.example or delete stray files), then answer with a short summary and a Commit: line. Do not commit."
+}
+
 type runningJob struct {
 	runner   *Runner
 	job      Job
@@ -70,6 +74,8 @@ type runningJob struct {
 	closingTurn        bool
 	madeCommit         bool
 	conflictTurns      int
+	leakRepairTurns    int
+	waitForLeak        bool
 	deferredDefaultOID string
 	sentUsage          []program.Usage
 
@@ -794,9 +800,26 @@ func (j *runningJob) execute(jobDir string) (EndRequest, bool) {
 					continue
 				}
 				if err := j.commitAndMaybePush(isFinalMain); err != nil {
+					var leakErr *repo.LeakError
 					if errors.Is(err, repo.ErrTamperedWorktree) {
 						turnPushErr = err
 						j.requestStop(stopServer, err.Error())
+					} else if errors.As(err, &leakErr) && isFinalMain {
+						if j.leakRepairTurns < 1 {
+							if reason, _ := j.stopInfo(); reason == stopNone && j.currentDeadline().Sub(j.runner.now()) >= 30*time.Second {
+								sendCtx, sendCancel := context.WithTimeout(j.ctx, 15*time.Second)
+								_, sendErr := session.Send(sendCtx, leakRepairPrompt(leakErr.Error()))
+								sendCancel()
+								if sendErr == nil {
+									j.leakRepairTurns++
+									j.recordStep(StepStatus, "Secret guard repair turn started", leakErr.Error(), j.runner.now(), 0)
+									continue
+								}
+							}
+						}
+						j.waitForLeak = true
+						turnPushErr = err
+						startFinish()
 					} else if isFinalMain && errors.Is(err, repo.ErrConflicts) && j.conflictTurns < maxConflictTurns {
 						if reason, _ := j.stopInfo(); reason == stopNone && j.currentDeadline().Sub(j.runner.now()) >= 30*time.Second {
 							_, files := j.runner.worktreeConflicts(j.job.Issue.Key)
@@ -975,6 +998,10 @@ func (j *runningJob) execute(jobDir string) (EndRequest, bool) {
 			if reason, detail := j.stopInfo(); reason != stopNone {
 				return j.stoppedEndWithUsage(reason, detail, res.Usage), reason == stopShutdown || reason == stopReplaced
 			}
+			var leakErr *repo.LeakError
+			if errors.As(err, &leakErr) {
+				j.waitForLeak = true
+			}
 			turnPushErr = err
 		}
 	}
@@ -986,6 +1013,7 @@ func (j *runningJob) execute(jobDir string) (EndRequest, bool) {
 		ms := res.Until.UnixMilli()
 		until = &ms
 	}
+	waitCause := ""
 	if mainDone && turnPushErr == nil && closingTurnRan && (closingTurnFailed || outcome != OutcomeDone) {
 		if outcome != OutcomeDone {
 			j.recordStep(StepStatus, "Closing turn ended with "+outcome+"; job kept as done", j.redactor.Scrub(endDetail), j.runner.now(), 0)
@@ -994,7 +1022,12 @@ func (j *runningJob) execute(jobDir string) (EndRequest, bool) {
 		endDetail = ""
 		until = nil
 	} else if turnPushErr != nil && outcome == OutcomeDone {
-		outcome = OutcomeFailed
+		if j.waitForLeak {
+			outcome = OutcomeWaiting
+			waitCause = "leak"
+		} else {
+			outcome = OutcomeFailed
+		}
 		endDetail = turnPushErr.Error()
 	}
 	if outcome == OutcomeDone && j.job.Repo != nil && !j.isReview() && endDetail == "" {
@@ -1006,6 +1039,7 @@ func (j *runningJob) execute(jobDir string) (EndRequest, bool) {
 		Attempt:   j.job.Attempt,
 		Outcome:   outcome,
 		Detail:    endDetail,
+		WaitCause: waitCause,
 		Until:     until,
 		Usage:     res.Usage,
 		BrainTurn: brainTurn,
@@ -1036,9 +1070,13 @@ func (j *runningJob) commitLocalOnStop() {
 		AuthorEmail:       j.job.Agent.GitEmail,
 		MergeSecondParent: secondParent,
 		ConflictFiles:     conflicts,
+		LeakAllow:         j.job.Project.LeakAllow,
 	})
 	if err != nil {
-		if !errors.Is(err, repo.ErrConflicts) {
+		var leakErr *repo.LeakError
+		if errors.As(err, &leakErr) {
+			j.runner.log.Warn("local commit on stop blocked by secret guard", "job", j.job.ID, "err", leakErr.Error())
+		} else if !errors.Is(err, repo.ErrConflicts) {
 			j.runner.log.Warn("local commit on stop failed", "job", j.job.ID, "err", j.redactor.Scrub(err.Error()))
 		}
 		return
@@ -1309,6 +1347,7 @@ func (j *runningJob) integrateTarget(targetOID, label string, isRemoteJobBranch 
 		AuthorEmail:       j.job.Agent.GitEmail,
 		MergeSecondParent: secondParent,
 		ConflictFiles:     conflicts,
+		LeakAllow:         j.job.Project.LeakAllow,
 	})
 	if err != nil {
 		return err
@@ -1369,10 +1408,16 @@ func (j *runningJob) commitAndMaybePush(isFinal bool) error {
 		AuthorEmail:       j.job.Agent.GitEmail,
 		MergeSecondParent: secondParent,
 		ConflictFiles:     conflicts,
+		LeakAllow:         j.job.Project.LeakAllow,
 	})
 	if err != nil {
 		if j.ctx.Err() != nil {
 			return j.ctx.Err()
+		}
+		var leakErr *repo.LeakError
+		if errors.As(err, &leakErr) {
+			j.recordStep(StepError, "Secret guard blocked commit", leakErr.Error(), j.runner.now(), 0)
+			return err
 		}
 		j.recordStep(StepError, "Commit failed", j.redactor.Scrub(err.Error()), j.runner.now(), 0)
 		return err

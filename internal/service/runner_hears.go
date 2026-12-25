@@ -574,6 +574,10 @@ func jobNeedPresentation(program, runnerName, state, reason, waitCause, detail s
 		switch {
 		case waitCause == waitCausePermissions:
 			return "waiting", firstNonEmpty(detail, "GitHub App permissions are missing"), "Approve the GitHub App permissions and retry"
+		case waitCause == waitCauseLeak:
+			return "waiting", firstNonEmpty(detail, "Commit blocked by secret guard"), "Remove the secret or allow the path in project settings, then retry"
+		case waitCause == waitCauseRepo:
+			return "waiting", firstNonEmpty(detail, "Choose which repository to use for this issue"), "Choose a repository on the issue (or set no repository)"
 		case oneOf(reason, "ci", "conflict") || strings.Contains(detail, "automatic attempts"):
 			return "waiting", firstNonEmpty(detail, "Automatic pull request attempts were used up"), "Look at the pull request"
 		default:

@@ -411,6 +411,7 @@ type CommitRequest struct {
 	AuthorEmail       string
 	MergeSecondParent string
 	ConflictFiles     []string
+	LeakAllow         []string
 }
 
 // CommitResult reports whether a new commit was created.
@@ -449,6 +450,7 @@ type IntegrateRequest struct {
 	AuthorEmail       string
 	MergeSecondParent string
 	ConflictFiles     []string
+	LeakAllow         []string
 }
 
 // IntegrateResult reports the outcome of integrating a commit into the branch and worktree.
@@ -586,6 +588,9 @@ func (m *Manager) commitTurnLocked(ctx context.Context, repoPath, wtPath string,
 	if newTree == parentTree && req.MergeSecondParent == "" {
 		res.HeadOID = parentOID
 		return res, nil
+	}
+	if err := m.checkTreeLeaks(ctx, repoPath, parentTree, newTree, req.LeakAllow); err != nil {
+		return res, err
 	}
 
 	msg := strings.TrimSpace(stripTrailers(req.Message))
@@ -837,6 +842,7 @@ func (m *Manager) Integrate(ctx context.Context, req IntegrateRequest) (Integrat
 		AuthorEmail:       req.AuthorEmail,
 		MergeSecondParent: req.MergeSecondParent,
 		ConflictFiles:     req.ConflictFiles,
+		LeakAllow:         req.LeakAllow,
 	})
 	if err != nil {
 		return res, err

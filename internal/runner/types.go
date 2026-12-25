@@ -13,6 +13,7 @@ const (
 	OutcomeLimit     = "limit"
 	OutcomeTime      = "time"
 	OutcomeStopped   = "stopped"
+	OutcomeWaiting   = "waiting"
 )
 
 // Project rights levels from the server contract.
@@ -164,6 +165,7 @@ type JobProject struct {
 	BuildSetup   string            `json:"build_setup,omitempty"`
 	BuildEnv     map[string]string `json:"build_env,omitempty"`
 	Internet     string            `json:"internet"`
+	LeakAllow    []string          `json:"leak_allow,omitempty"`
 }
 
 // JobAgent describes the agent identity for a job.
@@ -225,6 +227,7 @@ type EndRequest struct {
 	Attempt     int             `json:"attempt"`
 	Outcome     string          `json:"outcome"`
 	Detail      string          `json:"detail"`
+	WaitCause   string          `json:"wait_cause,omitempty"`
 	Until       *int64          `json:"until,omitempty"`
 	Usage       []program.Usage `json:"usage"`
 	SessionFull bool            `json:"session_full,omitempty"`

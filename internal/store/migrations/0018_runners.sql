@@ -499,3 +499,31 @@ CREATE TABLE project_env (
   updated_at BIGINT NOT NULL,
   PRIMARY KEY (project_id, name)
 );
+
+-- Secret-guard allowlists, repo_none flag, unpushed worktree actions, new-issue cap, and web brain gate (KUR-142).
+CREATE TABLE project_leak_allows (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL REFERENCES projects (id) ON DELETE CASCADE,
+  pattern TEXT NOT NULL,
+  created_by TEXT REFERENCES users (id) ON DELETE SET NULL,
+  created_at BIGINT NOT NULL,
+  UNIQUE (project_id, pattern)
+);
+CREATE INDEX project_leak_allows_project ON project_leak_allows (project_id, id);
+
+ALTER TABLE issues ADD COLUMN repo_none BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE projects ADD COLUMN agents_new_issues BIGINT NOT NULL DEFAULT 10 CHECK (agents_new_issues >= 0 AND agents_new_issues <= 50);
+ALTER TABLE agent_setups ADD COLUMN brain_after_web BOOLEAN NOT NULL DEFAULT FALSE;
+
+CREATE TABLE runner_worktree_actions (
+  id TEXT PRIMARY KEY,
+  runner_id TEXT NOT NULL REFERENCES runners (id) ON DELETE CASCADE,
+  issue_key TEXT NOT NULL,
+  action TEXT NOT NULL CHECK (action IN ('discard', 'push')),
+  state TEXT NOT NULL DEFAULT 'queued' CHECK (state IN ('queued', 'sent', 'done', 'failed')),
+  detail TEXT NOT NULL DEFAULT '',
+  requested_by TEXT REFERENCES users (id) ON DELETE SET NULL,
+  created_at BIGINT NOT NULL,
+  updated_at BIGINT NOT NULL
+);
+CREATE INDEX runner_worktree_actions_runner ON runner_worktree_actions (runner_id, state, id);
