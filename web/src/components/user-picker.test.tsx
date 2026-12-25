@@ -95,3 +95,74 @@ it("shows and searches both agents by owner name and displays the owner on the t
   expect(filtered.some((text) => text.includes("Claude Code · Nora Reed"))).toBe(false);
   expect(dialog).toBeVisible();
 });
+
+it("groups People, Agents, and Connected programs in order with own ones first", async () => {
+  const mixed: Member[] = [
+    ...members,
+    {
+      user: {
+        ...makeUser({
+          id: "r-ada",
+          name: "Ada Runner",
+          kind: "agent",
+          agent_type: "runner",
+          owner_id: "u2",
+          owner_name: "Ada Stone",
+          email: null,
+        }),
+        paused_at: null,
+        programs: [],
+        suggested_name: null,
+      },
+      role: "member",
+      limited: false,
+      project_ids: [],
+      joined_at: 1,
+    },
+    {
+      user: {
+        ...makeUser({
+          id: "r-nora",
+          name: "Nora Runner",
+          kind: "agent",
+          agent_type: "runner",
+          owner_id: "u1",
+          owner_name: "Nora Reed",
+          email: null,
+        }),
+        paused_at: null,
+        programs: [],
+        suggested_name: null,
+      },
+      role: "member",
+      limited: false,
+      project_ids: [],
+      joined_at: 1,
+    },
+  ];
+  mockApi({
+    "GET /workspaces/ws/members": mixed,
+    "GET /workspaces/ws/people": mixed.map(({ user }) => ({
+      id: user.id,
+      kind: user.kind,
+      name: user.name,
+      owner_name: user.owner_name,
+      avatar_file_id: user.avatar_file_id,
+      program: user.program,
+      agent_type: user.agent_type,
+    })),
+  });
+  const rendered = renderWithClient(
+    <UserPicker workspaceId="ws" value={null} onChange={vi.fn()} label="Assignee" />,
+  );
+  rendered.queryClient.setQueryData(["account"], makeUser({ id: "u1", name: "Nora Reed" }));
+  await userEvent.click(await screen.findByRole("button", { name: /Assignee:/ }));
+  const dialog = await screen.findByRole("dialog", { name: "Assignee" });
+  const text = dialog.textContent ?? "";
+  expect(text.indexOf("People")).toBeLessThan(text.indexOf("Agents"));
+  expect(text.indexOf("Agents")).toBeLessThan(text.indexOf("Connected programs"));
+  expect(text.indexOf("Nora Runner")).toBeLessThan(text.indexOf("Ada Runner"));
+  expect(text.indexOf("Claude Code · Nora Reed")).toBeLessThan(
+    text.indexOf("Claude Code · Ada Stone"),
+  );
+});

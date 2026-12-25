@@ -24,16 +24,16 @@ func TestTeamKnownPromptAndBounds(t *testing.T) {
 		}
 
 		// Child with active runner, paused child, and away child.
-		workerActive := e.agent(e.owner, "ScreenBot")
+		workerActive := e.runnerAgent(e.owner, "ScreenBot")
 		must(e.SetAgentSetup(ctx, e.owner, workerActive.UserID, AgentSetupInput{
 			RunnerID: &f.runner.ID, Program: "codex", Model: "gpt-5", WorksFor: worksForMembers, Enabled: true,
 		}))(t)
-		workerPaused := e.agent(e.owner, "PausedBot")
+		workerPaused := e.runnerAgent(e.owner, "PausedBot")
 		must(e.SetAgentSetup(ctx, e.owner, workerPaused.UserID, AgentSetupInput{
 			RunnerID: &f.runner.ID, Program: "claude code", Model: "sonnet", WorksFor: worksForMembers, Enabled: true,
 		}))(t)
 		e.sql(`UPDATE users SET agent_paused_at = ? WHERE id = ?`, nowMs, workerPaused.UserID)
-		workerAway := e.agent(e.owner, "AwayBot")
+		workerAway := e.runnerAgent(e.owner, "AwayBot")
 
 		must(e.CreateTeamNode(ctx, e.owner, e.p.ID, TeamNodeInput{
 			Role: "UI", Purpose: "screens and CSS", AgentID: workerActive.UserID, ParentID: &lead.ID,
@@ -82,7 +82,7 @@ func TestTeamKnownPromptAndBounds(t *testing.T) {
 
 		// Many agents: prompt stays <= 3 KB and includes truncation hint.
 		for i := range 30 {
-			bot := e.agent(e.owner, fmt.Sprintf("Specialist-%02d", i))
+			bot := e.runnerAgent(e.owner, fmt.Sprintf("Specialist-%02d", i))
 			must(e.CreateTeamNode(ctx, e.owner, e.p.ID, TeamNodeInput{
 				Role:     fmt.Sprintf("Role-%02d", i),
 				Purpose:  strings.Repeat("backend and storage work ", 5),
@@ -108,7 +108,7 @@ func TestDividesNodeIsReadOnlyAndProjectAtOnceLimit(t *testing.T) {
 		lead := must(e.CreateTeamNode(ctx, e.owner, e.p.ID, TeamNodeInput{
 			Role: "Lead", Duty: dutyDivides, AgentID: f.bot.UserID,
 		}))(t)
-		worker := e.agent(e.owner, "WorkerBot")
+		worker := e.runnerAgent(e.owner, "WorkerBot")
 		must(e.SetAgentSetup(ctx, e.owner, worker.UserID, AgentSetupInput{
 			RunnerID: &f.runner.ID, Program: "codex", WorksFor: worksForMembers, AtOnce: 4, Enabled: true,
 		}))(t)
@@ -159,7 +159,7 @@ func TestBacklogTalkAssignAndRefuseOutside(t *testing.T) {
 		lead := must(e.CreateTeamNode(ctx, e.owner, e.p.ID, TeamNodeInput{
 			Role: "Lead", AgentID: f.bot.UserID,
 		}))(t)
-		worker := e.agent(e.owner, "BacklogWorker")
+		worker := e.runnerAgent(e.owner, "BacklogWorker")
 		must(e.SetAgentSetup(ctx, e.owner, worker.UserID, AgentSetupInput{
 			RunnerID: &f.runner.ID, Program: "codex", WorksFor: worksForMembers, Enabled: true,
 		}))(t)
@@ -225,12 +225,12 @@ func TestAnswerQuestionRightsAndCorrection(t *testing.T) {
 		ctx := t.Context()
 		f := e.runnerSetup("AnsBox", worksForMembers)
 		otherHuman := e.join("Mia Member", "member")
-		otherAgent := e.agent(otherHuman, "OtherOwnerBot")
+		otherAgent := e.runnerAgent(otherHuman, "OtherOwnerBot")
 
 		above := f.bot
-		mid := e.agent(e.owner, "MidBot")
-		peer := e.agent(e.owner, "PeerBot")
-		below := e.agent(e.owner, "BelowBot")
+		mid := e.runnerAgent(e.owner, "MidBot")
+		peer := e.runnerAgent(e.owner, "PeerBot")
+		below := e.runnerAgent(e.owner, "BelowBot")
 		for _, bot := range []Actor{mid, peer, below} {
 			must(e.SetAgentSetup(ctx, e.owner, bot.UserID, AgentSetupInput{
 				RunnerID: &f.runner.ID, Program: "codex", WorksFor: worksForMembers, Enabled: true,
@@ -348,14 +348,14 @@ func TestMessageAgentRightsDeliveryAndRateLimit(t *testing.T) {
 		f := e.runnerSetup("MsgBox", worksForMembers)
 		must(e.UpdateRunner(ctx, e.owner, f.runner.ID, RunnerInput{MaxJobs: ptr(int64(10))}))(t)
 		otherHuman := e.join("Other Msg", "member")
-		otherAgent := e.agent(otherHuman, "OtherMsgBot")
+		otherAgent := e.runnerAgent(otherHuman, "OtherMsgBot")
 
 		top := f.bot
 		must(e.SetAgentSetup(ctx, e.owner, top.UserID, AgentSetupInput{
 			RunnerID: &f.runner.ID, Program: "codex", WorksFor: worksForMembers, AtOnce: 4, Enabled: true,
 		}))(t)
-		a := e.agent(e.owner, "AgentA")
-		b := e.agent(e.owner, "AgentB")
+		a := e.runnerAgent(e.owner, "AgentA")
+		b := e.runnerAgent(e.owner, "AgentB")
 		for _, bot := range []Actor{a, b} {
 			must(e.SetAgentSetup(ctx, e.owner, bot.UserID, AgentSetupInput{
 				RunnerID: &f.runner.ID, Program: "codex", WorksFor: worksForMembers, Enabled: true,
@@ -450,15 +450,15 @@ func TestDecidePlanRightsAndHumanSendBack(t *testing.T) {
 		f := e.runnerSetup("PlanBox", worksForMembers)
 		must(e.UpdateRunner(ctx, e.owner, f.runner.ID, RunnerInput{MaxJobs: ptr(int64(10))}))(t)
 		otherHuman := e.join("Other Plan", "member")
-		otherAgent := e.agent(otherHuman, "OtherPlanBot")
+		otherAgent := e.runnerAgent(otherHuman, "OtherPlanBot")
 
 		top := f.bot
 		must(e.SetAgentSetup(ctx, e.owner, top.UserID, AgentSetupInput{
 			RunnerID: &f.runner.ID, Program: "codex", WorksFor: worksForMembers, AtOnce: 4, Enabled: true,
 		}))(t)
-		mid := e.agent(e.owner, "PlanMid")
-		peer := e.agent(e.owner, "PlanPeer")
-		below := e.agent(e.owner, "PlanBelow")
+		mid := e.runnerAgent(e.owner, "PlanMid")
+		peer := e.runnerAgent(e.owner, "PlanPeer")
+		below := e.runnerAgent(e.owner, "PlanBelow")
 		for _, bot := range []Actor{mid, peer, below} {
 			must(e.SetAgentSetup(ctx, e.owner, bot.UserID, AgentSetupInput{
 				RunnerID: &f.runner.ID, Program: "codex", WorksFor: worksForMembers, Enabled: true,
@@ -556,7 +556,7 @@ func TestWorksForAgentsExternalControl(t *testing.T) {
 		p := must(e.Project(ctx, e.owner, e.p.ID))(t).Project
 
 		top := f.bot
-		worker := e.agent(e.owner, "TeamWorker")
+		worker := e.runnerAgent(e.owner, "TeamWorker")
 		must(e.SetAgentSetup(ctx, e.owner, worker.UserID, AgentSetupInput{
 			RunnerID: &f.runner.ID, Program: "codex", WorksFor: worksForOwner, Enabled: true,
 		}))(t)
@@ -681,7 +681,7 @@ func TestTeamStatusOutsideConfinementAndCorrectionLeavesState(t *testing.T) {
 		}))(t)
 		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{AgentsAnswer: ptr(answerAbove)}))(t)
 
-		lead := e.agent(e.owner, "LeadStatus")
+		lead := e.runnerAgent(e.owner, "LeadStatus")
 		must(e.SetAgentSetup(ctx, e.owner, lead.UserID, AgentSetupInput{
 			RunnerID: &f.runner.ID, Program: "codex", WorksFor: worksForOwner, AtOnce: 2, Enabled: true,
 		}))(t)

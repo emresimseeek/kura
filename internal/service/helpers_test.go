@@ -135,11 +135,22 @@ func (e *env) key(owner Actor, agent string, scopes []string, projects ...string
 	return must(e.KeyActor(e.t.Context(), token, "api", ""))(e.t)
 }
 
-// agent makes an agent of owner with a key that may write.
+// agent makes a connected program agent of owner with a key that may write.
 func (e *env) agent(owner Actor, name string) Actor {
 	e.t.Helper()
 	m := must(e.CreateAgent(e.t.Context(), owner, e.ws.ID, name))(e.t)
 	return e.key(owner, m.User.ID, nil)
+}
+
+// runnerAgent makes a runner agent of owner with a legacy key for tests that call APIs as the agent.
+func (e *env) runnerAgent(owner Actor, name string) Actor {
+	e.t.Helper()
+	m := must(e.CreateAgentWith(e.t.Context(), owner, e.ws.ID, CreateAgentInput{Name: name, Type: agentRunner}))(e.t)
+	tok := randomToken("kura_")
+	e.sql(`INSERT INTO api_keys (id, user_id, name, prefix, key_hash, scopes, limited, own_names, hidden, created_at)
+		VALUES (?, ?, 'Key', ?, ?, 'read,write', FALSE, TRUE, FALSE, ?)`,
+		store.NewID(), m.User.ID, tok[:10], hashToken(tok), store.Now())
+	return must(e.KeyActor(e.t.Context(), tok, "api", ""))(e.t)
 }
 
 func (e *env) issue(title string, in IssueInput) IssueDetail {

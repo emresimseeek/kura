@@ -31,6 +31,7 @@ describe("personName", () => {
           owner_name: "Nora Reed",
           avatar_file_id: null,
           program: "claude code",
+          agent_type: "program",
         },
         null,
       ),

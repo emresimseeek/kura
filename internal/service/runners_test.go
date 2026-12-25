@@ -31,7 +31,7 @@ func (e *env) runnerSetup(name string, worksFor string) *runnerFixture {
 	f.pollTimeout = time.Millisecond
 	e.clock = func() time.Time { return f.now }
 
-	bot := e.agent(e.owner, "RunnerBot")
+	bot := e.runnerAgent(e.owner, "RunnerBot")
 	f.bot = bot
 	code := must(e.CreateRunnerCode(ctx, e.owner))(e.t)
 	paired := must(e.PairRunner(ctx, PairRunnerInput{Code: code.Code, Name: name, Platform: "darwin/arm64", Version: "2.2.0"}, "192.0.2.1"))(e.t)

@@ -16,6 +16,7 @@ const noraBot = {
   id: "a-nora",
   name: "LeadBot",
   kind: "agent" as const,
+  agent_type: "runner" as const,
   owner_id: "u-nora",
   paused_at: null,
 };
@@ -23,6 +24,7 @@ const adaBot = {
   id: "a-ada",
   name: "AdaBot",
   kind: "agent" as const,
+  agent_type: "runner" as const,
   owner_id: "u-ada",
   paused_at: null,
 };

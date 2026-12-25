@@ -230,7 +230,7 @@ func TestTeamTreePermissionsOverridesAndWithdrawal(t *testing.T) {
 		ctx := t.Context()
 		f := e.runnerSetup("LeadBox", worksForMembers)
 		other := e.join("Mia Member", "member")
-		otherAgent := e.agent(other, "MiaBot")
+		otherAgent := e.runnerAgent(other, "MiaBot")
 		otherCode := must(e.CreateRunnerCode(ctx, other))(t)
 		otherRunner := must(e.PairRunner(ctx, PairRunnerInput{Code: otherCode.Code, Name: "MiaBox"}, "192.0.2.9"))(t)
 		must(e.SetAgentSetup(ctx, other, otherAgent.UserID, AgentSetupInput{
@@ -246,7 +246,7 @@ func TestTeamTreePermissionsOverridesAndWithdrawal(t *testing.T) {
 		}
 
 		// Second root rejected; duplicate agent in same project rejected.
-		worker := e.agent(e.owner, "WorkerBot")
+		worker := e.runnerAgent(e.owner, "WorkerBot")
 		must(e.SetAgentSetup(ctx, e.owner, worker.UserID, AgentSetupInput{
 			RunnerID: &f.runner.ID, Program: "codex", WorksFor: worksForOwner, MaxMinutes: 60, Enabled: true,
 		}))(t)
@@ -326,7 +326,7 @@ func TestDelegationNoCirclesAndBatchedSubIssueWake(t *testing.T) {
 	each(t, func(t *testing.T, e *env) {
 		ctx := t.Context()
 		f := e.runnerSetup("TeamBox", worksForOwner)
-		worker := e.agent(e.owner, "WorkerBot")
+		worker := e.runnerAgent(e.owner, "WorkerBot")
 		must(e.SetAgentSetup(ctx, e.owner, worker.UserID, AgentSetupInput{
 			RunnerID: &f.runner.ID, Program: "codex", WorksFor: worksForOwner, MaxMinutes: 60, Enabled: true,
 		}))(t)
@@ -617,7 +617,7 @@ func TestProposalsLimitAcceptAndRefuse(t *testing.T) {
 	each(t, func(t *testing.T, e *env) {
 		ctx := t.Context()
 		f := e.runnerSetup("PropBox", worksForOwner)
-		worker := e.agent(e.owner, "WorkerBot")
+		worker := e.runnerAgent(e.owner, "WorkerBot")
 		root := must(e.CreateTeamNode(ctx, e.owner, e.p.ID, TeamNodeInput{Role: "Lead", AgentID: f.bot.UserID}))(t)
 		must(e.CreateTeamNode(ctx, e.owner, e.p.ID, TeamNodeInput{Role: "Worker", AgentID: worker.UserID, ParentID: &root.ID}))(t)
 
@@ -752,7 +752,7 @@ func TestPlannedWorkRecurrenceAndSkipWhenOpen(t *testing.T) {
 func TestTeamNodeHasSetupAndFirstSaveEnabled(t *testing.T) {
 	each(t, func(t *testing.T, e *env) {
 		ctx := t.Context()
-		bot := e.agent(e.owner, "Fresh Bot")
+		bot := e.runnerAgent(e.owner, "Fresh Bot")
 		node := must(e.CreateTeamNode(ctx, e.owner, e.p.ID, TeamNodeInput{
 			Role:    "Fresh",
 			AgentID: bot.UserID,
@@ -997,7 +997,7 @@ func TestTeamNodesStatusAndTokensToday(t *testing.T) {
 		leadNode := must(e.CreateTeamNode(ctx, e.owner, e.p.ID, TeamNodeInput{
 			Role: "Lead", AgentID: f.bot.UserID,
 		}))(t)
-		manual := e.agent(e.owner, "ManualBot")
+		manual := e.runnerAgent(e.owner, "ManualBot")
 		must(e.CreateTeamNode(ctx, e.owner, e.p.ID, TeamNodeInput{
 			Role: "Manual", AgentID: manual.UserID, ParentID: &leadNode.ID,
 		}))(t)
