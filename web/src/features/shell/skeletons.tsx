@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { useParams } from "@tanstack/react-router";
 import { Plus, SquarePen, Trash2 } from "lucide-react";
+import { accountQuery } from "@/api/account";
 import { projectsQuery } from "@/api/projects";
 import { canManageWorkspace, canWriteWorkspace } from "@/api/workspaces";
 import { ScrollArea } from "@/components/layout";
@@ -39,6 +40,7 @@ import { TopBar } from "./top-bar";
 export function SidebarSkeleton() {
   const { slug = "" } = useParams({ strict: false });
   const workspace = useKnownWorkspace();
+  const showStar = useQuery({ ...accountQuery, enabled: false }).data?.show_github_star;
   const projects = useQuery({
     ...projectsQuery(workspace?.id ?? ""),
     enabled: workspace !== undefined,
@@ -85,6 +87,7 @@ export function SidebarSkeleton() {
           <Trash2 aria-hidden="true" />
           {t("common.nav.trash")}
         </span>
+        {showStar && <NavRowSkeleton width={112} />}
         <NavRowSkeleton width={96} />
       </div>
     </>

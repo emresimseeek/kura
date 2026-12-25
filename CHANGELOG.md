@@ -8,6 +8,7 @@ All notable changes are listed here. The format follows
 
 ### Added
 
+- A plain "Star on GitHub" link at the foot of the sidebar opens the repository in a new tab without loading anything from GitHub. Each person can hide it for good from the row itself and turn it back on in Preferences.
 - A runner notices a new sign-in of a program within seconds, without a restart. The Runners page shows when the programs were last checked and has "Check again".
 
 ### Fixed

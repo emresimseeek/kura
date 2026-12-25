@@ -129,6 +129,8 @@ export const settings = {
   "preferences.weekStart.saturday": "Saturday",
   "preferences.projectView": "Default project view",
   "preferences.projectViewHint": "What a project opens with.",
+  "preferences.showGitHubStar": "Show Star on GitHub link",
+  "preferences.showGitHubStarHint": "Shows a link at the foot of the sidebar.",
   "notifications.email": "Also send notifications by email",
   "notifications.noEmail": "This server does not send email.",
   "notifications.kinds": "What to tell you about",
