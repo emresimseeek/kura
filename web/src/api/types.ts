@@ -157,6 +157,8 @@ export interface Account extends User {
   theme_accent: ThemeAccent;
   theme_font: ThemeFont;
   theme_code_font: ThemeCodeFont;
+  /** Whether the plain "Star on GitHub" link is shown at the foot of the sidebar. */
+  show_github_star: boolean;
 }
 
 export type WeekStart = "monday" | "sunday" | "saturday";
@@ -1919,12 +1921,15 @@ export interface BackupNotice {
 
 export interface NotificationList {
   unread: number;
+  unread_by_workspace?: Record<string, number>;
+  unread_system?: number;
   items: Notification[];
 }
 
 export interface NotificationQuery {
   unread?: boolean;
   workspace_id?: string;
+  include_system?: boolean;
   kind?: NotificationKind[];
   before?: string;
   limit?: number;

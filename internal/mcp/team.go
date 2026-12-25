@@ -68,7 +68,7 @@ func (t *toolset) team() {
 			AgentState string `json:"agent_state"`
 		}{is.Key, deref(is.AgentState)}, nil
 	})
-	add(t, "message_agent", adds, "Message an agent above or below you, or a sibling when agents_side is on. It is a comment on the issue and reaches or starts the receiver's job.", func(ctx context.Context, c *call, in struct {
+	add(t, "message_agent", adds, "Message an agent above or below you, or a sibling when agents_side is on. It is a comment on the issue and reaches or starts the receiver's job. From a chat, replies return to that chat and wake it.", func(ctx context.Context, c *call, in struct {
 		To    string `json:"to" jsonschema:"Receiver name (Name · Owner) or ID"`
 		Task  string `json:"task" jsonschema:"Issue key or ID"`
 		Text  string `json:"text" jsonschema:"Message (max 4,000 chars)"`

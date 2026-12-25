@@ -15,7 +15,12 @@ import { renderApp } from "@/test/render";
 const signedIn = {
   "GET /instance": instance,
   "GET /me": makeAccount(),
-  "GET /me/notifications": { unread: 2, items: [] },
+  "GET /me/notifications": {
+    unread: 2,
+    unread_by_workspace: { "workspace-1": 2 },
+    unread_system: 0,
+    items: [],
+  },
   "GET /workspaces": [makeWorkspace()],
   "GET /workspaces/workspace-1/projects": [
     makeProject(),

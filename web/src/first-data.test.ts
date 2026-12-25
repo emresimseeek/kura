@@ -110,5 +110,13 @@ describe("dataAhead", () => {
       async () => {},
     );
     expect(calls.filter((call) => call.path.endsWith("/issues")).length).toBeGreaterThan(0);
+    expect(
+      calls.some(
+        (call) =>
+          call.path === "/me/notifications" &&
+          call.query.workspace_id === workspace.id &&
+          call.query.include_system === "true",
+      ),
+    ).toBe(true);
   });
 });

@@ -15,14 +15,14 @@ var errOutsideScope = fail(http.StatusForbidden, "outside_scope",
 	"This job works on an issue from outside and can only reach that issue, its sub-issues and parents, issues related to it by a person, and pages linked to it by a person; ask a person to link what it needs.")
 
 func (a Actor) outsideConfined() bool {
-	return a.JobOutside && a.JobIssueID != ""
+	return a.JobOutside
 }
 
 // outsideAllowedIssues returns the issue IDs an outside-source job key may reach:
 // the job's own issue, its ancestors and descendants, issues related to it by a
 // human user, and issues created by this job.
 func (s *Service) outsideAllowedIssues(ctx context.Context, q *store.Q, a Actor) (map[string]bool, []string, error) {
-	allowed := map[string]bool{a.JobIssueID: true}
+	allowed := map[string]bool{}
 	add := func(id string) bool {
 		if id == "" || allowed[id] {
 			return false
@@ -31,57 +31,61 @@ func (s *Service) outsideAllowedIssues(ctx context.Context, q *store.Q, a Actor)
 		return true
 	}
 
-	// Walk ancestors via parent_id (cycle-safe via allowed).
-	cur := a.JobIssueID
-	for cur != "" {
-		var parentID *string
-		err := q.Get(ctx, &parentID, `SELECT parent_id FROM issues WHERE id = ?`, cur)
-		if store.NotFound(err) {
-			break
-		}
-		if err != nil {
-			return nil, nil, err
-		}
-		next := deref(parentID)
-		if !add(next) {
-			break
-		}
-		cur = next
-	}
+	if a.JobIssueID != "" {
+		add(a.JobIssueID)
 
-	// Walk descendants via parent_id (cycle-safe via allowed).
-	frontier := []string{a.JobIssueID}
-	for len(frontier) > 0 {
-		var f filter
-		f.in("parent_id", frontier)
-		var children []string
-		if err := q.Select(ctx, &children, `SELECT id FROM issues WHERE `+f.String(), f.args...); err != nil {
-			return nil, nil, err
+		// Walk ancestors via parent_id (cycle-safe via allowed).
+		cur := a.JobIssueID
+		for cur != "" {
+			var parentID *string
+			err := q.Get(ctx, &parentID, `SELECT parent_id FROM issues WHERE id = ?`, cur)
+			if store.NotFound(err) {
+				break
+			}
+			if err != nil {
+				return nil, nil, err
+			}
+			next := deref(parentID)
+			if !add(next) {
+				break
+			}
+			cur = next
 		}
-		frontier = frontier[:0]
-		for _, id := range children {
-			if add(id) {
-				frontier = append(frontier, id)
+
+		// Walk descendants via parent_id (cycle-safe via allowed).
+		frontier := []string{a.JobIssueID}
+		for len(frontier) > 0 {
+			var f filter
+			f.in("parent_id", frontier)
+			var children []string
+			if err := q.Select(ctx, &children, `SELECT id FROM issues WHERE `+f.String(), f.args...); err != nil {
+				return nil, nil, err
+			}
+			frontier = frontier[:0]
+			for _, id := range children {
+				if add(id) {
+					frontier = append(frontier, id)
+				}
 			}
 		}
-	}
 
-	// Only relations created by a human user widen access; agent-created links do not.
-	var related []struct {
-		SourceID string `db:"source_id"`
-		TargetID string `db:"target_id"`
-	}
-	if err := q.Select(ctx, &related, `SELECT il.source_id, il.target_id
-		FROM issue_links il
-		JOIN users u ON u.id = il.created_by AND u.kind = 'human'
-		WHERE il.source_id = ? OR il.target_id = ?`, a.JobIssueID, a.JobIssueID); err != nil {
-		return nil, nil, err
-	}
-	for _, r := range related {
-		if r.SourceID == a.JobIssueID {
-			add(r.TargetID)
-		} else {
-			add(r.SourceID)
+		// Only relations created by a human user widen access; agent-created links do not.
+		var related []struct {
+			SourceID string `db:"source_id"`
+			TargetID string `db:"target_id"`
+		}
+		if err := q.Select(ctx, &related, `SELECT il.source_id, il.target_id
+			FROM issue_links il
+			JOIN users u ON u.id = il.created_by AND u.kind = 'human'
+			WHERE il.source_id = ? OR il.target_id = ?`, a.JobIssueID, a.JobIssueID); err != nil {
+			return nil, nil, err
+		}
+		for _, r := range related {
+			if r.SourceID == a.JobIssueID {
+				add(r.TargetID)
+			} else {
+				add(r.SourceID)
+			}
 		}
 	}
 
@@ -108,6 +112,9 @@ func (s *Service) outsideAllowedIssues(ctx context.Context, q *store.Q, a Actor)
 // pages explicitly linked to the job's own issue by a person (or pre-migration
 // manual/created_from links with NULL created_by). Mention links never grant access.
 func (s *Service) outsideAllowedPages(ctx context.Context, q *store.Q, a Actor) (map[string]bool, []string, error) {
+	if a.JobIssueID == "" {
+		return map[string]bool{}, []string{}, nil
+	}
 	var ids []string
 	if err := q.Select(ctx, &ids, `SELECT pi.page_id
 		FROM page_issues pi
