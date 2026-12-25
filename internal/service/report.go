@@ -186,13 +186,13 @@ func (s *Service) Report(ctx context.Context, a Actor, workspaceID string, in Re
 		}
 	}
 	out := Report{Since: min(max(since, now.Add(-maxReportAge).UnixMilli()), now.UnixMilli()), Until: now.UnixMilli()}
-	if out.Projects, err = reportProjects(ctx, q, visible, out.Since, in.PersonID); err != nil {
+	if out.Projects, err = reportProjects(ctx, q, workspaceID, visible, out.Since, in.PersonID); err != nil {
 		return Report{}, err
 	}
 	return out, addLastComments(ctx, q, out.Projects)
 }
 
-func reportProjects(ctx context.Context, q *store.Q, visible []string, since int64, personID string) ([]ReportProject, error) {
+func reportProjects(ctx context.Context, q *store.Q, workspaceID string, visible []string, since int64, personID string) ([]ReportProject, error) {
 	var ids []string
 	var here filter
 	here.in("id", visible)
@@ -228,8 +228,71 @@ func reportProjects(ctx context.Context, q *store.Q, visible []string, since int
 	if err != nil {
 		return nil, err
 	}
+	var waitIDs, finishedNeedBy []string
+	needImported := false
+	for i := range rows {
+		r := &rows[i]
+		if r.ResolvedAt != nil {
+			if personID != "" && *r.ResolvedAt >= since && deref(r.AssigneeID) != personID {
+				finishedNeedBy = append(finishedNeedBy, r.ID)
+			}
+			continue
+		}
+		if r.ArchivedAt != nil {
+			continue
+		}
+		if r.Waits {
+			waitIDs = append(waitIDs, r.ID)
+			needImported = true
+		} else if r.CreatedAt >= since {
+			needImported = true
+		}
+	}
+	if len(waitIDs) > 0 {
+		moved, err := lastIssueEvents(ctx, q, waitIDs, `field = 'status_id'`)
+		if err != nil {
+			return nil, err
+		}
+		for i := range rows {
+			if ev, ok := moved[rows[i].ID]; ok {
+				rows[i].MovedBy = ev.ActorID
+				at := ev.CreatedAt
+				rows[i].MovedAt = &at
+			}
+		}
+	}
+	if needImported {
+		var importedIDs []string
+		if err := q.Select(ctx, &importedIDs, `SELECT DISTINCT issue_id FROM events WHERE workspace_id = ? AND kind = 'issue.created' AND via = 'import' AND issue_id IS NOT NULL`, workspaceID); err != nil {
+			return nil, err
+		}
+		if len(importedIDs) > 0 {
+			imported := make(map[string]bool, len(importedIDs))
+			for _, iid := range importedIDs {
+				imported[iid] = true
+			}
+			for i := range rows {
+				rows[i].Imported = imported[rows[i].ID]
+			}
+		}
+	}
+	if len(finishedNeedBy) > 0 {
+		finished, err := lastIssueEvents(ctx, q, finishedNeedBy, `kind = 'issue.resolved'`)
+		if err != nil {
+			return nil, err
+		}
+		for i := range rows {
+			if ev, ok := finished[rows[i].ID]; ok {
+				rows[i].FinishedBy = ev.ActorID
+			}
+		}
+	}
 	found := make([][reportGroups][]ReportItem, len(ids))
+	movedKnown := make(map[string]bool, len(waitIDs))
 	for _, r := range rows {
+		if r.MovedAt != nil {
+			movedKnown[r.ID] = true
+		}
 		group, reason, by, when := r.group(since)
 		if group < 0 || personID != "" && deref(r.AssigneeID) != personID && (group != groupFinished || deref(by) != personID) {
 			continue
@@ -257,6 +320,9 @@ func reportProjects(ctx context.Context, q *store.Q, visible []string, since int
 			*list = append(*list, shown...)
 		}
 	}
+	if err := addReportActors(ctx, q, all, movedKnown); err != nil {
+		return nil, err
+	}
 	return slices.DeleteFunc(all, func(p ReportProject) bool { return p.Counts == ReportCounts{} && len(p.Released) == 0 }), nil
 }
 
@@ -272,26 +338,94 @@ func (p *ReportProject) place(group int) (*int, *[]ReportItem) {
 	return &p.Counts.New, &p.Groups.New
 }
 
-// reportRows loads all issues that can stand in a report. reportRow.group decides.
+// reportRows loads all issues that can stand in a report. Event actors are
+// loaded afterwards only for the items that need them.
 func reportRows(ctx context.Context, q *store.Q, projects []string, since int64) ([]reportRow, error) {
 	var f filter
 	f.in("i.project_id", projects)
 	f.add("i.deleted_at IS NULL")
 	f.add(`i.resolved_at >= ? OR (i.resolved_at IS NULL AND i.archived_at IS NULL AND (st.waits_for_person OR i.agent_state IS NOT NULL OR x.id IS NOT NULL OR i.created_at >= ?))`, since, since)
-	const last = `(SELECT MAX(id) FROM events WHERE issue_id = i.id AND `
 	var rows []reportRow
 	return rows, q.Select(ctx, &rows, `SELECT i.id, i.project_id, p.key || '-' || i.number AS issue_key, i.title, i.status_id, st.waits_for_person, i.assignee_id,
 			i.agent_state, i.agent_state_at, i.created_at, i.resolved_at, i.archived_at,
-			x.kind AS asked, x.asked_by, x.created_at AS asked_at, m.actor_id AS moved_by, m.created_at AS moved_at, d.actor_id AS finished_by,
-			s.actor_id AS stopped_by, c.actor_id AS created_by, COALESCE(c.via, '') = 'import' AS imported,
+			x.kind AS asked, x.asked_by, x.created_at AS asked_at,
 			i.outside OR EXISTS (SELECT 1 FROM git_issues gi WHERE gi.issue_id = i.id AND gi.title_from = 'github') AS github
 		FROM issues i JOIN projects p ON p.id = i.project_id JOIN statuses st ON st.id = i.status_id
 		LEFT JOIN questions x ON x.issue_id = i.id AND x.state = 'open'
-		LEFT JOIN events m ON st.waits_for_person AND m.id = `+last+`field = 'status_id')
-		LEFT JOIN events d ON i.resolved_at IS NOT NULL AND d.id = `+last+`kind = 'issue.resolved')
-		LEFT JOIN events s ON i.agent_state = 'stopped' AND s.id = `+last+`kind = 'agent.stopped')
-		LEFT JOIN events c ON c.id = `+last+`kind = 'issue.created')
 		WHERE `+f.String(), f.args...)
+}
+
+type eventActor struct {
+	IssueID   string  `db:"issue_id"`
+	ActorID   *string `db:"actor_id"`
+	CreatedAt int64   `db:"created_at"`
+}
+
+func lastIssueEvents(ctx context.Context, q *store.Q, ids []string, cond string) (map[string]eventActor, error) {
+	out := make(map[string]eventActor, len(ids))
+	for chunk := range slices.Chunk(ids, 500) {
+		var rows []eventActor
+		if err := q.SelectIn(ctx, &rows, `SELECT issue_id, actor_id, created_at FROM events
+			WHERE id IN (SELECT MAX(id) FROM events WHERE issue_id IN (?) AND `+cond+` GROUP BY issue_id)`, chunk); err != nil {
+			return nil, err
+		}
+		for _, r := range rows {
+			out[r.IssueID] = r
+		}
+	}
+	return out, nil
+}
+
+func addReportActors(ctx context.Context, q *store.Q, projects []ReportProject, movedKnown map[string]bool) error {
+	var finished, stopped, created []*ReportItem
+	var finishedIDs, stoppedIDs, createdIDs []string
+	for i := range projects {
+		for n := range projects[i].Groups.Review {
+			it := &projects[i].Groups.Review[n]
+			if !movedKnown[it.ID] {
+				created, createdIDs = append(created, it), append(createdIDs, it.ID)
+			}
+		}
+		for n := range projects[i].Groups.Stuck {
+			it := &projects[i].Groups.Stuck[n]
+			if it.Reason == agentStopped {
+				stopped, stoppedIDs = append(stopped, it), append(stoppedIDs, it.ID)
+			}
+		}
+		for n := range projects[i].Groups.Finished {
+			it := &projects[i].Groups.Finished[n]
+			if it.By == nil {
+				finished, finishedIDs = append(finished, it), append(finishedIDs, it.ID)
+			}
+		}
+		for n := range projects[i].Groups.New {
+			it := &projects[i].Groups.New[n]
+			created, createdIDs = append(created, it), append(createdIDs, it.ID)
+		}
+	}
+	for _, batch := range []struct {
+		items []*ReportItem
+		ids   []string
+		cond  string
+	}{
+		{finished, finishedIDs, `kind = 'issue.resolved'`},
+		{stopped, stoppedIDs, `kind = 'agent.stopped'`},
+		{created, createdIDs, `kind = 'issue.created'`},
+	} {
+		if len(batch.ids) == 0 {
+			continue
+		}
+		events, err := lastIssueEvents(ctx, q, batch.ids, batch.cond)
+		if err != nil {
+			return err
+		}
+		for _, it := range batch.items {
+			if ev, ok := events[it.ID]; ok {
+				it.By = ev.ActorID
+			}
+		}
+	}
+	return nil
 }
 
 // addLastComments adds the beginning of the last comment to each issue.
