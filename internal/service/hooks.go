@@ -256,12 +256,15 @@ func (n *notice) payload(p place) string {
 
 // queueWebhooks creates the deliveries for what a request did.
 func (s *Service) queueWebhooks(ctx context.Context, q *store.Q, notices []*notice) error {
-	var needed bool
-	if err := q.Get(ctx, &needed, `SELECT EXISTS (SELECT 1 FROM webhooks WHERE enabled)`); err != nil || !needed {
+	var hasHooks bool
+	if err := q.Get(ctx, &hasHooks, `SELECT EXISTS (SELECT 1 FROM webhooks WHERE enabled)`); err != nil {
 		return err
 	}
-	known := map[string][]hook{}
 	places := map[*notice]place{}
+	if !hasHooks {
+		return s.queueRunnerJobs(ctx, q, notices, places)
+	}
+	known := map[string][]hook{}
 	hooksAt := func(p place) ([]hook, error) {
 		where := p.WorkspaceID + "/" + deref(p.ProjectID)
 		if hooks, ok := known[where]; ok {
@@ -376,7 +379,7 @@ func (s *Service) queueWebhooks(ctx context.Context, q *store.Q, notices []*noti
 			}
 		}
 	}
-	return nil
+	return s.queueRunnerJobs(ctx, q, notices, places)
 }
 
 func deliver(ctx context.Context, q *store.Q, webhookID string, n *notice, p place) error {
@@ -424,7 +427,7 @@ const (
 // mayWake decides whether something a did can wake an agent. e is the event,
 // which may not be written yet.
 func (s *Service) mayWake(ctx context.Context, q *store.Q, a Actor, agentID string, e Event) (wakeAnswer, error) {
-	if a.UserID == "" || a.UserID == agentID || a.Via == "import" {
+	if a.UserID == "" || a.UserID == agentID || !oneOf(a.Via, "web", "api", "mcp") {
 		return noWake, nil
 	}
 	var owner string

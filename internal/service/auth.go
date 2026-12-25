@@ -1133,10 +1133,10 @@ func keysOf(ctx context.Context, q *store.Q, userID string) ([]APIKey, error) {
 	return selectKeys(ctx, q, `user_id = ?`+notRevoked, userID)
 }
 
-// selectKeys loads keys, newest first.
+// selectKeys loads keys, newest first. Ephemeral job keys are hidden.
 func selectKeys(ctx context.Context, q *store.Q, where string, args ...any) ([]APIKey, error) {
 	var keys []APIKey
-	if err := q.Select(ctx, &keys, `SELECT * FROM api_keys WHERE `+where+` ORDER BY id DESC`, args...); err != nil {
+	if err := q.Select(ctx, &keys, `SELECT * FROM api_keys WHERE (`+where+`) AND NOT hidden ORDER BY id DESC`, args...); err != nil {
 		return nil, err
 	}
 	var places []struct {
@@ -1144,7 +1144,7 @@ func selectKeys(ctx context.Context, q *store.Q, where string, args ...any) ([]A
 		ProjectID string `db:"project_id"`
 	}
 	if err := q.Select(ctx, &places, `SELECT api_key_id, project_id FROM api_key_projects
-		WHERE api_key_id IN (SELECT id FROM api_keys WHERE `+where+`)`, args...); err != nil {
+		WHERE api_key_id IN (SELECT id FROM api_keys WHERE (`+where+`) AND NOT hidden)`, args...); err != nil {
 		return nil, err
 	}
 	projects := map[string][]string{}
@@ -1352,7 +1352,7 @@ func (s *Service) UpdateAPIKey(ctx context.Context, a Actor, id string, in APIKe
 func (s *Service) RevokeAPIKey(ctx context.Context, a Actor, id string) error {
 	return s.DB.Tx(ctx, func(q *store.Q) error {
 		var userID string
-		if err := q.Get(ctx, &userID, `SELECT user_id FROM api_keys WHERE id = ? AND revoked_at IS NULL`, id); err != nil {
+		if err := q.Get(ctx, &userID, `SELECT user_id FROM api_keys WHERE id = ? AND revoked_at IS NULL AND NOT hidden`, id); err != nil {
 			return orNotFound(err)
 		}
 		if _, err := s.managedUser(ctx, q, a, userID); err != nil {
@@ -1371,6 +1371,9 @@ func (s *Service) revokeKey(ctx context.Context, q *store.Q, a Actor, id string)
 
 // KeyActor resolves a bearer API key. RecordCall or UseKey note that it was used.
 func (s *Service) KeyActor(ctx context.Context, token, via, ip string) (Actor, error) {
+	if strings.HasPrefix(token, runnerTokenPrefix) {
+		return Actor{}, fail(401, "bad_key", "The API key is not valid")
+	}
 	return s.keyActor(ctx, "k.key_hash = ?", hashToken(token), via, ip)
 }
 

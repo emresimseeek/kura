@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"fmt"
 	"slices"
 
 	"github.com/emresimseeek/kura/internal/store"
@@ -18,6 +19,7 @@ type Settings struct {
 	OIDC                     bool   `json:"oidc"`
 	OIDCJoin                 bool   `json:"oidc_join" doc:"New people may join through the OpenID Connect server"`
 	VersionCheck             bool   `json:"version_check"`
+	JobStepsDays             int    `json:"job_steps_days" doc:"Days to keep runner job step logs"`
 }
 
 // title is the name of the installation in mails.
@@ -35,6 +37,13 @@ func (s *Service) settings(ctx context.Context, q *store.Q) (Settings, error) {
 	for _, r := range rows {
 		v[r.Key] = r.Value
 	}
+	stepsDays := defaultJobStepsDays
+	if raw := v["job_steps_days"]; raw != "" {
+		var n int
+		if _, err := fmt.Sscanf(raw, "%d", &n); err == nil && n >= 1 {
+			stepsDays = n
+		}
+	}
 	return Settings{
 		Name:                     v["name"],
 		Registration:             firstNonEmpty(v["registration"], "closed"),
@@ -45,6 +54,7 @@ func (s *Service) settings(ctx context.Context, q *store.Q) (Settings, error) {
 		OIDC:                     s.Cfg.OIDC.Enabled() && v["oidc"] != "false",
 		OIDCJoin:                 s.Cfg.OIDC.Enabled() && v["oidc_join"] == "true",
 		VersionCheck:             v["version_check"] != "false",
+		JobStepsDays:             stepsDays,
 	}, nil
 }
 
@@ -356,6 +366,14 @@ func (s *Service) removeUser(ctx context.Context, q *store.Q, a Actor, id string
 	}
 	if err := s.audit(ctx, q, a, "user.deleted", "user", id, map[string]any{"kind": u.Kind, "email": u.Email}); err != nil {
 		return err
+	}
+	if err := s.stopJobsOfUser(ctx, q, a, id, jobCanceled, "Account was deleted"); err != nil {
+		return err
+	}
+	if u.Kind == "agent" {
+		if err := s.stopJobsOfAgent(ctx, q, a, id, jobCanceled, "Agent was deleted"); err != nil {
+			return err
+		}
 	}
 	var gone []struct {
 		WorkspaceID string `db:"workspace_id"`

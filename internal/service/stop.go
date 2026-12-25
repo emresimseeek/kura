@@ -76,6 +76,9 @@ func (s *Service) stopWork(ctx context.Context, q *store.Q, a Actor, p Project, 
 	if err := releaseAgent(ctx, q, a, is); err != nil {
 		return err
 	}
+	if err := s.stopJobsOfIssue(ctx, q, a, is.ID, deref(is.AssigneeID), jobStopped, "Stopped"); err != nil {
+		return err
+	}
 	e := issueEvent(p, is.ID, "agent.stopped").changed("", nil, is.AssigneeID)
 	e.BySystem = paused
 	return s.record(ctx, q, a, e)
@@ -180,6 +183,9 @@ func (s *Service) setPaused(ctx context.Context, a Actor, id string, paused bool
 			// Also what named it on a page or on an issue that somebody else has.
 			if err := q.Exec(ctx, `DELETE FROM webhook_deliveries WHERE state = 'pending' AND webhook_id IN (SELECT id FROM webhooks WHERE agent_id IN `+oneAgent+`)
 				AND event_id IN (SELECT id FROM events WHERE kind <> 'agent.stopped')`, id); err != nil {
+				return err
+			}
+			if err := s.stopJobsOfAgent(ctx, q, a, id, jobStopped, "The agent was paused"); err != nil {
 				return err
 			}
 		}

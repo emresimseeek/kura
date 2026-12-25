@@ -62,10 +62,12 @@ type Service struct {
 	// hashing and importing hold one value for each that runs.
 	hashing, importing chan struct{}
 	// hashMemory is what a new password hash needs, in KiB.
-	hashMemory uint32
-	calls      callLog
-	git        gitClients
-	oidc       oidcState
+	hashMemory  uint32
+	calls       callLog
+	git         gitClients
+	oidc        oidcState
+	runners     runnerHub
+	pollTimeout time.Duration
 }
 
 func New(db *store.DB, cfg config.Config, log *slog.Logger, version string) (*Service, error) {
@@ -94,7 +96,7 @@ func New(db *store.DB, cfg config.Config, log *slog.Logger, version string) (*Se
 		HTTP: &http.Client{Timeout: 15 * time.Second},
 		Wake: make(chan struct{}, 1), WakeCalls: make(chan struct{}, 1), WakeGit: make(chan struct{}, 1),
 		clock: time.Now, diskSpace: blobs.Space, aead: aead, hooks: webhook.NewClient(cfg.AllowPrivateWebhooks), limits: newLimiter(15 * time.Minute), daily: newLimiter(24 * time.Hour), hashing: make(chan struct{}, 2),
-		importing: make(chan struct{}, 1), hashMemory: argonMemory,
+		importing: make(chan struct{}, 1), hashMemory: argonMemory, pollTimeout: runnerPollTimeout,
 	}, nil
 }
 

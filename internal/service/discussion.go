@@ -912,6 +912,11 @@ func (s *Service) link(ctx context.Context, q *store.Q, a Actor, is Issue, acc p
 	if err := q.Insert(ctx, "issue_links", "id, source_id, target_id, kind, created_by, created_at", id, source, dest, kind, a.UserID, store.Now()); err != nil {
 		return "", orConflict(err, taken)
 	}
+	if kind == "blocks" {
+		if err := s.refreshJobWait(ctx, q, dest); err != nil {
+			return "", err
+		}
+	}
 	return id, s.recordLink(ctx, q, a, issueEvent(acc.Project, is.ID, "issue.updated"), issueEvent(otherAcc.Project, other.ID, "issue.updated"), true)
 }
 
@@ -921,10 +926,11 @@ func (s *Service) UnlinkIssues(ctx context.Context, a Actor, linkID string) erro
 		var ends struct {
 			Source string `db:"source_id"`
 			Target string `db:"target_id"`
+			Kind   string `db:"kind"`
 			// Resolved is when the source was finished as a duplicate of the target.
 			Resolved *int64 `db:"resolved_at"`
 		}
-		if err := q.Get(ctx, &ends, `SELECT source_id, target_id, resolved_at FROM issue_links WHERE id = ?`, linkID); err != nil {
+		if err := q.Get(ctx, &ends, `SELECT source_id, target_id, kind, resolved_at FROM issue_links WHERE id = ?`, linkID); err != nil {
 			return orNotFound(err)
 		}
 		source, sourceAcc, err := s.issue(ctx, q, a, ends.Source, canRead)
@@ -957,6 +963,11 @@ func (s *Service) UnlinkIssues(ctx context.Context, a Actor, linkID string) erro
 		}
 		if err := q.Exec(ctx, `DELETE FROM issue_links WHERE id = ?`, linkID); err != nil {
 			return err
+		}
+		if ends.Kind == "blocks" {
+			if err := s.refreshJobWait(ctx, q, ends.Target); err != nil {
+				return err
+			}
 		}
 		if err := s.recordLink(ctx, q, a, issueEvent(sourceAcc.Project, source.ID, "issue.updated"), issueEvent(targetAcc.Project, target.ID, "issue.updated"), false); err != nil {
 			return err
@@ -1700,12 +1711,30 @@ func (s *Service) relocate(ctx context.Context, q *store.Q, a Actor, t transfer,
 		return err
 	}
 	if is.AssigneeID == nil {
-		return setAgentState(ctx, q, a, &is, "")
+		if err := s.setAgentState(ctx, q, a, &is, ""); err != nil {
+			return err
+		}
+		if err := s.moveIssueJobs(ctx, q, a, t.to, is); err != nil {
+			return err
+		}
+		if (before.ResolvedAt == nil) != (is.ResolvedAt == nil) {
+			return s.refreshBlockedJobs(ctx, q, is.ID)
+		}
+		return nil
 	}
 	if err := s.agentWorked(ctx, q, a, &is); err != nil {
 		return err
 	}
-	return followRun(ctx, q, a, is)
+	if err := followRun(ctx, q, a, is); err != nil {
+		return err
+	}
+	if err := s.moveIssueJobs(ctx, q, a, t.to, is); err != nil {
+		return err
+	}
+	if (before.ResolvedAt == nil) != (is.ResolvedAt == nil) {
+		return s.refreshBlockedJobs(ctx, q, is.ID)
+	}
+	return nil
 }
 
 // moveFields keeps custom field values that have a field of the same name and

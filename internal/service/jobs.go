@@ -116,12 +116,14 @@ func shorten(message string) string {
 func (s *Service) MarkIdleAgents(ctx context.Context) error {
 	var ids []string
 	before := ago(agentPatience)
-	if err := s.DB.Q().Select(ctx, &ids, `SELECT id FROM issues WHERE agent_state = 'queued' AND agent_state_at <= ?`, before); err != nil {
+	if err := s.DB.Q().Select(ctx, &ids, `SELECT id FROM issues WHERE agent_state = 'queued' AND agent_state_at <= ?
+		AND NOT EXISTS (SELECT 1 FROM agent_jobs j WHERE j.issue_id = issues.id AND j.state = 'queued')`, before); err != nil {
 		return err
 	}
 	for _, id := range ids {
 		err := s.DB.Tx(ctx, func(q *store.Q) error {
-			n, err := q.ExecN(ctx, `UPDATE issues SET agent_state = 'not_started', agent_state_at = ? WHERE id = ? AND agent_state = 'queued' AND agent_state_at <= ?`,
+			n, err := q.ExecN(ctx, `UPDATE issues SET agent_state = 'not_started', agent_state_at = ? WHERE id = ? AND agent_state = 'queued' AND agent_state_at <= ?
+				AND NOT EXISTS (SELECT 1 FROM agent_jobs j WHERE j.issue_id = issues.id AND j.state = 'queued')`,
 				store.Now(), id, before)
 			if err != nil || n == 0 {
 				return err
@@ -327,9 +329,15 @@ func (s *Service) CleanUp(ctx context.Context) error {
 				return err
 			}
 		}
+		if err := s.cleanRunnerCodes(ctx, q); err != nil {
+			return err
+		}
 		return nil
 	})
 	if err != nil {
+		return err
+	}
+	if err := s.trimJobSteps(ctx); err != nil {
 		return err
 	}
 	if err := s.trimCalls(ctx); err != nil {
