@@ -1228,6 +1228,9 @@ func (s *Service) BrainChange(ctx context.Context, a Actor, in BrainChangeInput)
 		}
 		if outside {
 			out.Note = "This change waits for the owner's approval because the job involves text from outside the team."
+			if err := s.notifyBrainPending(ctx, q, agentID, projectID, changeIssueID, changeID, title); err != nil {
+				return err
+			}
 		}
 		return nil
 	})

@@ -313,44 +313,58 @@ func tokenLimitWait(ctx context.Context, q *store.Q, setup AgentSetup, p Project
 	return "", 0, nil
 }
 
+const (
+	limitKindNone  = ""
+	limitKindJob   = "job"
+	limitKindDay   = "day"
+	limitKindMonth = "month"
+)
+
 // checkRunningJobLimits checks job, agent-daily and project-monthly token caps after a usage update.
 func checkRunningJobLimits(ctx context.Context, q *store.Q, j AgentJob, setup AgentSetup, p Project, owner string, now time.Time) (bool, string, error) {
+	kind, detail, _, err := checkRunningJobLimitsKind(ctx, q, j, setup, p, owner, now)
+	return kind != limitKindNone, detail, err
+}
+
+func checkRunningJobLimitsKind(ctx context.Context, q *store.Q, j AgentJob, setup AgentSetup, p Project, owner string, now time.Time) (string, string, int64, error) {
 	if setup.MaxJobTokens > 0 {
 		used, err := jobCountedTokens(ctx, q, j.ID)
 		if err != nil {
-			return false, "", err
+			return limitKindNone, "", 0, err
 		}
 		if used >= setup.MaxJobTokens {
-			return true, fmt.Sprintf("Job token limit reached (%d / %d)", used, setup.MaxJobTokens), nil
+			return limitKindJob, fmt.Sprintf("Job token limit reached (%d / %d)", used, setup.MaxJobTokens), 0, nil
 		}
 	}
 	if setup.MaxDayTokens > 0 && j.AgentID != nil {
 		z, err := ownerZone(ctx, q, owner)
 		if err != nil {
-			return false, "", err
+			return limitKindNone, "", 0, err
 		}
 		used, err := agentDayTokens(ctx, q, *j.AgentID, z, now)
 		if err != nil {
-			return false, "", err
+			return limitKindNone, "", 0, err
 		}
 		if used >= setup.MaxDayTokens {
-			return true, fmt.Sprintf("Daily token limit reached for this agent (%d / %d)", used, setup.MaxDayTokens), nil
+			_, nextMs := dayBounds(now, z)
+			return limitKindDay, fmt.Sprintf("Daily token limit reached for this agent (%d / %d)", used, setup.MaxDayTokens), nextMs, nil
 		}
 	}
 	if p.AgentsMonthTokens > 0 {
 		z, err := projectZone(ctx, q, p.ID)
 		if err != nil {
-			return false, "", err
+			return limitKindNone, "", 0, err
 		}
 		used, err := projectMonthTokens(ctx, q, p.ID, z, now)
 		if err != nil {
-			return false, "", err
+			return limitKindNone, "", 0, err
 		}
 		if used >= p.AgentsMonthTokens {
-			return true, fmt.Sprintf("Monthly token limit reached for this project (%d / %d)", used, p.AgentsMonthTokens), nil
+			_, nextMs := monthBounds(now, z)
+			return limitKindMonth, fmt.Sprintf("Monthly token limit reached for this project (%d / %d)", used, p.AgentsMonthTokens), nextMs, nil
 		}
 	}
-	return false, "", nil
+	return limitKindNone, "", 0, nil
 }
 
 func (s *Service) wakeAgentLimitJobs(ctx context.Context, q *store.Q, agentID string) error {
@@ -362,11 +376,11 @@ func (s *Service) wakeAgentLimitJobs(ctx context.Context, q *store.Q, agentID st
 		RunnerID  *string `db:"runner_id"`
 	}
 	if err := q.Select(ctx, &jobs, `SELECT id, issue_id, talk_id, project_id, runner_id FROM agent_jobs
-		WHERE agent_id = ? AND state = 'queued' AND detail = ?`, agentID, waitDayLimit); err != nil {
+		WHERE agent_id = ? AND state = 'queued' AND (detail = ? OR wait_cause = ?)`, agentID, waitDayLimit, waitCauseDayLimit); err != nil {
 		return err
 	}
 	for _, j := range jobs {
-		if err := q.Exec(ctx, `UPDATE agent_jobs SET detail = '' WHERE id = ?`, j.ID); err != nil {
+		if err := q.Exec(ctx, `UPDATE agent_jobs SET detail = '', wait_cause = '', not_before = NULL WHERE id = ?`, j.ID); err != nil {
 			return err
 		}
 		if err := s.publishJobTarget(ctx, q, j.ID, j.IssueID, j.TalkID, j.ProjectID, "job.changed", nil); err != nil {
@@ -385,11 +399,11 @@ func (s *Service) wakeProjectLimitJobs(ctx context.Context, q *store.Q, projectI
 		RunnerID *string `db:"runner_id"`
 	}
 	if err := q.Select(ctx, &jobs, `SELECT id, issue_id, talk_id, runner_id FROM agent_jobs
-		WHERE project_id = ? AND state = 'queued' AND detail = ?`, projectID, waitMonthLimit); err != nil {
+		WHERE project_id = ? AND state = 'queued' AND (detail = ? OR wait_cause = ?)`, projectID, waitMonthLimit, waitCauseMonthLimit); err != nil {
 		return err
 	}
 	for _, j := range jobs {
-		if err := q.Exec(ctx, `UPDATE agent_jobs SET detail = '' WHERE id = ?`, j.ID); err != nil {
+		if err := q.Exec(ctx, `UPDATE agent_jobs SET detail = '', wait_cause = '', not_before = NULL WHERE id = ?`, j.ID); err != nil {
 			return err
 		}
 		if err := s.publishJobTarget(ctx, q, j.ID, j.IssueID, j.TalkID, projectID, "job.changed", nil); err != nil {
@@ -1643,6 +1657,9 @@ func (s *Service) ProposeAgent(ctx context.Context, a Actor, projectID string, i
 		}
 		out, err = loadProposal(ctx, q, id)
 		if err != nil {
+			return err
+		}
+		if err := s.record(ctx, q, a, Event{WorkspaceID: acc.Project.WorkspaceID, ProjectID: &projectID, Kind: "agent.proposal_created", NewValue: &id}); err != nil {
 			return err
 		}
 		return s.audit(ctx, q, a, "agent_proposal.created", "project", projectID, map[string]any{"proposal_id": id, "role": role, "program": program})

@@ -175,41 +175,51 @@ func (s *Service) wakeRunners(q *store.Q, ids ...string) {
 // Types
 
 type RunnerProgram struct {
-	Version  string `json:"version"`
-	SignedIn bool   `json:"signed_in"`
-	Detail   string `json:"detail"`
+	Version    string `json:"version"`
+	SignedIn   bool   `json:"signed_in"`
+	Detail     string `json:"detail"`
+	SignedOut  bool   `json:"signed_out,omitempty"`
+	LimitUntil *int64 `json:"limit_until,omitempty"`
 }
 
 type Runner struct {
-	ID            string                   `db:"id" json:"id"`
-	UserID        string                   `db:"user_id" json:"-"`
-	Name          string                   `db:"name" json:"name"`
-	Version       string                   `db:"version" json:"version"`
-	Platform      string                   `db:"platform" json:"platform"`
-	ProgramsRaw   string                   `db:"programs" json:"-"`
-	Programs      map[string]RunnerProgram `db:"-" json:"programs"`
-	MaxJobs       int64                    `db:"max_jobs" json:"max_jobs"`
-	PausedAt      *int64                   `db:"paused_at" json:"paused_at"`
-	QuietHoursRaw string                   `db:"quiet_hours" json:"-"`
-	QuietHours    QuietHours               `db:"-" json:"quiet_hours"`
-	InQuietHours  bool                     `db:"-" json:"in_quiet_hours"`
-	DiskUsedBytes int64                    `db:"disk_used_bytes" json:"disk_used_bytes"`
-	MemoryBytes   int64                    `db:"memory_bytes" json:"memory_bytes"`
-	CreatedAt     int64                    `db:"created_at" json:"created_at"`
-	LastSeenAt    *int64                   `db:"last_seen_at" json:"last_seen_at"`
-	Online        bool                     `db:"-" json:"online"`
-	State         string                   `db:"-" json:"state" enum:"online,offline,paused,quiet"`
-	RunningJobs   int                      `db:"running_jobs" json:"running_jobs"`
-	Instance      string                   `db:"instance" json:"-"`
-	OldInstances  string                   `db:"old_instances" json:"-"`
-	PollSeq       int64                    `db:"poll_seq" json:"-"`
-	OwnerTimeZone string                   `db:"owner_time_zone" json:"-"`
+	ID                string                   `db:"id" json:"id"`
+	UserID            string                   `db:"user_id" json:"-"`
+	Name              string                   `db:"name" json:"name"`
+	Version           string                   `db:"version" json:"version"`
+	Platform          string                   `db:"platform" json:"platform"`
+	ProgramsRaw       string                   `db:"programs" json:"-"`
+	Programs          map[string]RunnerProgram `db:"-" json:"programs"`
+	MaxJobs           int64                    `db:"max_jobs" json:"max_jobs"`
+	PausedAt          *int64                   `db:"paused_at" json:"paused_at"`
+	QuietHoursRaw     string                   `db:"quiet_hours" json:"-"`
+	QuietHours        QuietHours               `db:"-" json:"quiet_hours"`
+	InQuietHours      bool                     `db:"-" json:"in_quiet_hours"`
+	DiskUsedBytes     int64                    `db:"disk_used_bytes" json:"disk_used_bytes"`
+	DiskLow           bool                     `db:"disk_low" json:"disk_low"`
+	UnpushedRaw       string                   `db:"unpushed_worktrees" json:"-"`
+	UnpushedWorktrees []UnpushedWorktree       `db:"-" json:"unpushed_worktrees"`
+	MemoryBytes       int64                    `db:"memory_bytes" json:"memory_bytes"`
+	MissingNotifiedAt *int64                   `db:"missing_notified_at" json:"-"`
+	CreatedAt         int64                    `db:"created_at" json:"created_at"`
+	LastSeenAt        *int64                   `db:"last_seen_at" json:"last_seen_at"`
+	Online            bool                     `db:"-" json:"online"`
+	State             string                   `db:"-" json:"state" enum:"online,offline,paused,quiet"`
+	RunningJobs       int                      `db:"running_jobs" json:"running_jobs"`
+	Instance          string                   `db:"instance" json:"-"`
+	OldInstances      string                   `db:"old_instances" json:"-"`
+	PollSeq           int64                    `db:"poll_seq" json:"-"`
+	OwnerTimeZone     string                   `db:"owner_time_zone" json:"-"`
 }
 
 func (r *Runner) fill(now int64) {
 	r.Programs = fromJSON[map[string]RunnerProgram](r.ProgramsRaw)
 	if r.Programs == nil {
 		r.Programs = map[string]RunnerProgram{}
+	}
+	r.UnpushedWorktrees = fromJSON[[]UnpushedWorktree](r.UnpushedRaw)
+	if r.UnpushedWorktrees == nil {
+		r.UnpushedWorktrees = []UnpushedWorktree{}
 	}
 	r.QuietHours = fromJSON[QuietHours](r.QuietHoursRaw)
 	if r.QuietHours.Days == nil {
@@ -424,14 +434,16 @@ type runningEntry struct {
 }
 
 type RunnerPollInput struct {
-	Instance      string                   `json:"instance"`
-	Version       string                   `json:"version,omitempty"`
-	Platform      string                   `json:"platform,omitempty"`
-	Programs      map[string]RunnerProgram `json:"programs,omitempty"`
-	Running       []RunnerRunningRef       `json:"running,omitempty"`
-	Free          int                      `json:"free"`
-	DiskUsedBytes int64                    `json:"disk_used_bytes,omitempty"`
-	MemoryBytes   int64                    `json:"memory_bytes,omitempty"`
+	Instance          string                   `json:"instance"`
+	Version           string                   `json:"version,omitempty"`
+	Platform          string                   `json:"platform,omitempty"`
+	Programs          map[string]RunnerProgram `json:"programs,omitempty"`
+	Running           []RunnerRunningRef       `json:"running,omitempty"`
+	Free              int                      `json:"free"`
+	DiskUsedBytes     int64                    `json:"disk_used_bytes,omitempty"`
+	DiskLow           bool                     `json:"disk_low,omitempty"`
+	UnpushedWorktrees []UnpushedWorktree       `json:"unpushed_worktrees,omitempty"`
+	MemoryBytes       int64                    `json:"memory_bytes,omitempty"`
 }
 
 type RunnerJobIssue struct {
@@ -598,29 +610,41 @@ func (s *Service) Runners(ctx context.Context, a Actor) ([]Runner, error) {
 	}
 	out := []Runner{}
 	now := s.clock().UnixMilli()
-	err := s.DB.Q().Select(ctx, &out, `SELECT r.id, r.user_id, r.name, r.version, r.platform, r.programs, r.max_jobs, r.paused_at,
-		r.quiet_hours, r.disk_used_bytes, r.memory_bytes, r.created_at, r.last_seen_at,
+	q := s.DB.Q()
+	err := q.Select(ctx, &out, `SELECT r.id, r.user_id, r.name, r.version, r.platform, r.programs, r.max_jobs, r.paused_at,
+		r.quiet_hours, r.disk_used_bytes, r.disk_low, r.unpushed_worktrees, r.memory_bytes, r.missing_notified_at, r.created_at, r.last_seen_at,
 		r.instance, r.old_instances, r.poll_seq, u.time_zone AS owner_time_zone,
 		(SELECT COUNT(*) FROM agent_jobs j WHERE j.runner_id = r.id AND j.state = 'running') AS running_jobs
 		FROM runners r JOIN users u ON u.id = r.user_id WHERE r.user_id = ? ORDER BY LOWER(r.name), r.id`, a.UserID)
+	if err != nil {
+		return nil, err
+	}
 	for i := range out {
 		out[i].fill(now)
 	}
-	return out, err
+	if err := fillRunnerProgramStates(ctx, q, out, now); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 func (s *Service) loadRunner(ctx context.Context, q *store.Q, id string) (Runner, error) {
 	var r Runner
 	err := q.Get(ctx, &r, `SELECT r.id, r.user_id, r.name, r.version, r.platform, r.programs, r.max_jobs, r.paused_at,
-		r.quiet_hours, r.disk_used_bytes, r.memory_bytes, r.created_at, r.last_seen_at,
+		r.quiet_hours, r.disk_used_bytes, r.disk_low, r.unpushed_worktrees, r.memory_bytes, r.missing_notified_at, r.created_at, r.last_seen_at,
 		r.instance, r.old_instances, r.poll_seq, u.time_zone AS owner_time_zone,
 		(SELECT COUNT(*) FROM agent_jobs j WHERE j.runner_id = r.id AND j.state = 'running') AS running_jobs
 		FROM runners r JOIN users u ON u.id = r.user_id WHERE r.id = ?`, id)
 	if err != nil {
 		return r, orNotFound(err)
 	}
-	r.fill(s.clock().UnixMilli())
-	return r, nil
+	now := s.clock().UnixMilli()
+	r.fill(now)
+	slice := []Runner{r}
+	if err := fillRunnerProgramStates(ctx, q, slice, now); err != nil {
+		return r, err
+	}
+	return slice[0], nil
 }
 
 func (s *Service) UpdateRunner(ctx context.Context, a Actor, id string, in RunnerInput) (Runner, error) {
@@ -1577,9 +1601,22 @@ func (s *Service) PollRunner(ctx context.Context, ra RunnerActor, in RunnerPollI
 	if err != nil {
 		return RunnerPollOutput{}, err
 	}
-	programsJSON, err := cleanPrograms(in.Programs)
-	if err != nil {
-		return RunnerPollOutput{}, err
+	programsJSON := ""
+	if len(in.Programs) > 0 {
+		programsJSON, err = cleanPrograms(in.Programs)
+		if err != nil {
+			return RunnerPollOutput{}, err
+		}
+	}
+	var unpushedRaw string
+	hasUnpushed := in.UnpushedWorktrees != nil
+	if hasUnpushed {
+		var cleaned []UnpushedWorktree
+		unpushedRaw, cleaned, err = cleanUnpushedWorktrees(in.UnpushedWorktrees)
+		if err != nil {
+			return RunnerPollOutput{}, err
+		}
+		in.UnpushedWorktrees = cleaned
 	}
 	if len(in.Running) > 64 {
 		return RunnerPollOutput{}, invalid("Too many running jobs reported")
@@ -1617,7 +1654,7 @@ func (s *Service) PollRunner(ctx context.Context, ra RunnerActor, in RunnerPollI
 	}
 
 	// Assign poll_seq once for the lifetime of this poll before registering a waiter.
-	runner, seq, replaced, err := s.beginPoll(ctx, ra, in, programsJSON)
+	runner, seq, replaced, err := s.beginPollFull(ctx, ra, in, programsJSON, unpushedRaw, hasUnpushed)
 	if err != nil {
 		return RunnerPollOutput{}, err
 	}
@@ -1680,6 +1717,10 @@ func (s *Service) PollRunner(ctx context.Context, ra RunnerActor, in RunnerPollI
 }
 
 func (s *Service) beginPoll(ctx context.Context, ra RunnerActor, in RunnerPollInput, programsJSON string) (Runner, int64, bool, error) {
+	return s.beginPollFull(ctx, ra, in, programsJSON, "", false)
+}
+
+func (s *Service) beginPollFull(ctx context.Context, ra RunnerActor, in RunnerPollInput, programsJSON, unpushedRaw string, hasUnpushed bool) (Runner, int64, bool, error) {
 	now := s.clock().UnixMilli()
 	var (
 		runner          Runner
@@ -1725,11 +1766,19 @@ func (s *Service) beginPoll(ctx context.Context, ra RunnerActor, in RunnerPollIn
 			s.wakeRunners(q, ra.RunnerID)
 		}
 		seq = runner.PollSeq + 1
-		if err := q.Exec(ctx, `UPDATE runners SET instance = ?, old_instances = ?, poll_seq = ?, version = ?, platform = ?, programs = ?, disk_used_bytes = ?, memory_bytes = ?, last_seen_at = ? WHERE id = ?`,
-			in.Instance, toJSON(olds), seq, in.Version, in.Platform, programsJSON, in.DiskUsedBytes, in.MemoryBytes, now, ra.RunnerID); err != nil {
+		nextPrograms := runner.ProgramsRaw
+		if programsJSON != "" {
+			nextPrograms = programsJSON
+		}
+		nextUnpushed := runner.UnpushedRaw
+		if hasUnpushed {
+			nextUnpushed = unpushedRaw
+		}
+		if err := q.Exec(ctx, `UPDATE runners SET instance = ?, old_instances = ?, poll_seq = ?, version = ?, platform = ?, programs = ?, disk_used_bytes = ?, disk_low = ?, unpushed_worktrees = ?, memory_bytes = ?, missing_notified_at = NULL, last_seen_at = ? WHERE id = ?`,
+			in.Instance, toJSON(olds), seq, in.Version, in.Platform, nextPrograms, in.DiskUsedBytes, in.DiskLow, nextUnpushed, in.MemoryBytes, now, ra.RunnerID); err != nil {
 			return err
 		}
-		return nil
+		return s.syncRunnerPollHealth(ctx, q, runner, in, now)
 	})
 	if err != nil {
 		return runner, 0, false, err
@@ -1888,11 +1937,16 @@ func (s *Service) pollStep(ctx context.Context, ra RunnerActor, seq int64, repla
 			}
 		}
 	}
-	// Check earliest delayed (limit) job so PollRunner wakes right on time.
+	// Check earliest delayed (limit) job or program limit so PollRunner wakes right on time.
 	var earliest *int64
 	if err := s.DB.Q().Get(ctx, &earliest, `SELECT MIN(not_before) FROM agent_jobs WHERE runner_id = ? AND state = 'queued' AND not_before > ?`, ra.RunnerID, now); err == nil && earliest != nil {
 		if nextWake == 0 || *earliest < nextWake {
 			nextWake = *earliest
+		}
+	}
+	if progWake, err := earliestProgramLimitWake(ctx, s.DB.Q(), ra.RunnerID, now); err == nil && progWake > 0 {
+		if nextWake == 0 || progWake < nextWake {
+			nextWake = progWake
 		}
 	}
 	return out, nextWake, false, nil
@@ -2019,8 +2073,9 @@ func (s *Service) reconcileJob(ctx context.Context, ra RunnerActor, seq int64, r
 						return nil
 					}
 					// Confirm handoff: previous poll answer reached the runner.
-					if err := q.Exec(ctx, `UPDATE agent_jobs SET state = 'running', wait_cause = '', started_at = ?, detail = CASE WHEN detail IN (?, ?, ?, ?, ?, ?) THEN '' ELSE detail END WHERE id = ?`,
-						now, waitBlocker, waitBacklog, waitIssueBusy, waitDayLimit, waitMonthLimit, waitQuietHours, j.ID); err != nil {
+					if err := q.Exec(ctx, `UPDATE agent_jobs SET state = 'running', wait_cause = '', started_at = ?, detail = CASE WHEN detail IN (?, ?, ?, ?, ?, ?) OR wait_cause IN (?, ?, ?, ?, ?) THEN '' ELSE detail END WHERE id = ?`,
+						now, waitBlocker, waitBacklog, waitIssueBusy, waitDayLimit, waitMonthLimit, waitQuietHours,
+						waitCauseSignedOut, waitCauseProgramMissing, waitCauseLimit, waitCauseDayLimit, waitCauseMonthLimit, j.ID); err != nil {
 						return err
 					}
 					if j.IssueID != nil {
@@ -2142,34 +2197,24 @@ func (s *Service) handoffJob(ctx context.Context, ra RunnerActor, seq, now int64
 		if err := q.Lock(ctx, "runners", ra.RunnerID); err != nil {
 			return err
 		}
-		var rState struct {
-			PollSeq       int64  `db:"poll_seq"`
-			PausedAt      *int64 `db:"paused_at"`
-			QuietHoursRaw string `db:"quiet_hours"`
-			OwnerZone     string `db:"owner_time_zone"`
-			MaxJobs       int64  `db:"max_jobs"`
-			Running       int64  `db:"running"`
-		}
-		if err := q.Get(ctx, &rState, `SELECT r.poll_seq, r.paused_at, r.quiet_hours, u.time_zone AS owner_time_zone, r.max_jobs,
-			(SELECT COUNT(*) FROM agent_jobs WHERE runner_id = ? AND state = 'running') AS running
-			FROM runners r JOIN users u ON u.id = r.user_id WHERE r.id = ?`, ra.RunnerID, ra.RunnerID); store.NotFound(err) {
+		runnerObj, err := s.loadRunner(ctx, q, ra.RunnerID)
+		if store.NotFound(err) {
 			stale = true
 			return nil
 		} else if err != nil {
 			return err
 		}
-		if rState.PollSeq != seq {
+		if runnerObj.PollSeq != seq {
 			stale = true
 			return nil
 		}
 		if err := q.Lock(ctx, "agent_jobs", jobID); err != nil {
 			return err
 		}
-		if rState.PausedAt != nil || rState.Running >= min(maxJobs, rState.MaxJobs) {
+		if runnerObj.PausedAt != nil || int64(runnerObj.RunningJobs) >= min(maxJobs, runnerObj.MaxJobs) {
 			return nil
 		}
-		qh := fromJSON[QuietHours](rState.QuietHoursRaw)
-		if quiet, quietEnd := inQuietHours(qh, location(rState.OwnerZone), time.UnixMilli(now)); quiet {
+		if quiet, quietEnd := inQuietHours(runnerObj.QuietHours, location(runnerObj.OwnerTimeZone), time.UnixMilli(now)); quiet {
 			limitWake = quietEnd
 			return nil
 		}
@@ -2199,11 +2244,27 @@ func (s *Service) handoffJob(ctx context.Context, ra RunnerActor, seq, now int64
 		if err := applyTeamNodeOverrides(ctx, q, p.ID, *j.AgentID, &setup); err != nil {
 			return err
 		}
-		var wait string
+		var wait, waitCause string
 		if j.IssueID != nil {
 			wait, err = jobWaitReasonFor(ctx, q, j.ID, is.ID, is.StatusID)
 			if err != nil {
 				return err
+			}
+		}
+		if wait == "" {
+			var nextProg int64
+			var needNotify bool
+			wait, waitCause, nextProg, needNotify, err = programWaitReason(ctx, q, runnerObj, setup.Program, now)
+			if err != nil {
+				return err
+			}
+			if needNotify {
+				if err := s.markProgramSignedOut(ctx, q, runnerObj.ID, runnerObj.UserID, runnerObj.Name, setup.Program, wait, now); err != nil {
+					return err
+				}
+			}
+			if nextProg > 0 && (limitWake == 0 || nextProg < limitWake) {
+				limitWake = nextProg
 			}
 		}
 		if wait == "" {
@@ -2212,7 +2273,12 @@ func (s *Service) handoffJob(ctx context.Context, ra RunnerActor, seq, now int64
 			if err != nil {
 				return err
 			}
-			if nextLim > 0 {
+			if wait == waitDayLimit {
+				waitCause = waitCauseDayLimit
+			} else if wait == waitMonthLimit {
+				waitCause = waitCauseMonthLimit
+			}
+			if nextLim > 0 && (limitWake == 0 || nextLim < limitWake) {
 				limitWake = nextLim
 			}
 		}
@@ -2222,8 +2288,12 @@ func (s *Service) handoffJob(ctx context.Context, ra RunnerActor, seq, now int64
 					return err
 				}
 			}
-			if j.Detail != wait || j.HandedAt != nil {
-				if err := q.Exec(ctx, `UPDATE agent_jobs SET detail = ?, handed_at = NULL, handed_seq = 0 WHERE id = ?`, wait, j.ID); err != nil {
+			prog := j.Program
+			if isProgramWaitCause(waitCause) {
+				prog = setup.Program
+			}
+			if j.Detail != wait || j.WaitCause != waitCause || j.Program != prog || j.HandedAt != nil {
+				if err := q.Exec(ctx, `UPDATE agent_jobs SET program = ?, detail = ?, wait_cause = ?, handed_at = NULL, handed_seq = 0 WHERE id = ?`, prog, wait, waitCause, j.ID); err != nil {
 					return err
 				}
 				return s.publishJobTarget(ctx, q, j.ID, j.IssueID, j.TalkID, p.ID, "job.changed", nil)
@@ -2342,12 +2412,13 @@ func (s *Service) handoffJob(ctx context.Context, ra RunnerActor, seq, now int64
 
 		if err := q.Exec(ctx, `UPDATE agent_jobs SET attempt = ?, program = ?, key_id = ?, repo_id = ?, branch = ?, head_sha = ?, handed_at = ?, handed_seq = ?,
 			brain_role_bytes = ?, brain_common_bytes = ?, brain_project_bytes = ?, brain_task_bytes = ?, brain_skills_bytes = ?,
-			brain_new_session = ?, brain_outside = ?,
-			detail = CASE WHEN detail IN (?, ?, ?, ?, ?, ?) THEN '' ELSE detail END WHERE id = ?`,
+			brain_new_session = ?, brain_outside = ?, wait_cause = '',
+			detail = CASE WHEN detail IN (?, ?, ?, ?, ?, ?) OR wait_cause IN (?, ?, ?, ?, ?) THEN '' ELSE detail END WHERE id = ?`,
 			attempt, setup.Program, keyID, optional(chosenRepoID), chosenBranch, headSHA, now, seq,
 			brainStats.RoleBytes, brainStats.CommonBytes, brainStats.ProjectBytes, brainStats.TaskBytes, brainStats.SkillsBytes,
 			brainStats.NewSession, brainStats.Outside,
-			waitBlocker, waitBacklog, waitIssueBusy, waitDayLimit, waitMonthLimit, waitQuietHours, j.ID); err != nil {
+			waitBlocker, waitBacklog, waitIssueBusy, waitDayLimit, waitMonthLimit, waitQuietHours,
+			waitCauseSignedOut, waitCauseProgramMissing, waitCauseLimit, waitCauseDayLimit, waitCauseMonthLimit, j.ID); err != nil {
 			if store.Conflict(err) {
 				// Another job on the same issue or talk won the unique index; roll back the minted key.
 				return errIssueJobTaken
@@ -2650,11 +2721,39 @@ func (s *Service) RunnerSteps(ctx context.Context, ra RunnerActor, jobID string,
 			if err := s.saveJobUsage(ctx, q, j, usageLines); err != nil {
 				return err
 			}
-			exceeded, detail, err := checkRunningJobLimits(ctx, q, j, setup, proj, ra.UserID, time.UnixMilli(now))
+			limitKind, detail, nextWake, err := checkRunningJobLimitsKind(ctx, q, j, setup, proj, ra.UserID, time.UnixMilli(now))
 			if err != nil {
 				return err
 			}
-			if exceeded {
+			if limitKind == limitKindDay || limitKind == limitKindMonth {
+				if err := s.revokeJobKey(ctx, q, systemActor, deref(j.KeyID)); err != nil {
+					return err
+				}
+				cause, waitText := waitCauseDayLimit, waitDayLimit
+				if limitKind == limitKindMonth {
+					cause, waitText = waitCauseMonthLimit, waitMonthLimit
+				}
+				if err := q.Exec(ctx, `UPDATE agent_jobs SET state = 'queued', reason = 'limit', wait_cause = ?, detail = ?,
+					handed_at = NULL, handed_seq = 0, started_at = NULL, not_before = ? WHERE id = ?`,
+					cause, waitText, nextWake, j.ID); err != nil {
+					return err
+				}
+				if j.IssueID != nil {
+					if err := s.setIssueJobState(ctx, q, *j.IssueID, agentQueued, agentWorking); err != nil {
+						return err
+					}
+					if err := s.refreshJobWait(ctx, q, *j.IssueID); err != nil {
+						return err
+					}
+				}
+				s.wakeRunners(q, ra.RunnerID)
+				if err := s.publishJobTarget(ctx, q, j.ID, j.IssueID, j.TalkID, j.ProjectID, "job.changed", nil); err != nil {
+					return err
+				}
+				stopped = true
+				return nil
+			}
+			if limitKind == limitKindJob {
 				if j.IssueID != nil && j.AgentID != nil && is.ResolvedAt == nil && deref(is.AssigneeID) != "" {
 					if same, sErr := sameAgent(ctx, q, deref(is.AssigneeID), *j.AgentID); sErr == nil && same && !oneOf(deref(is.AgentState), agentNeedsApproval, agentStopped) {
 						if err := s.stopWorkWithDetail(ctx, q, systemActor, proj, &is, false, detail); err != nil {
@@ -2756,11 +2855,15 @@ func (s *Service) RunnerEnd(ctx context.Context, ra RunnerActor, jobID string, i
 		}
 		// Idempotent repeat of end for the same attempt and outcome.
 		if j.State == jobDone || (j.State == jobFailed && oneOf(in.Outcome, "failed", "time")) ||
-			(j.State == jobWaiting && j.HandedAt == nil && in.Outcome == "signed_out") ||
+			(j.State == jobQueued && j.HandedAt == nil && j.WaitCause == waitCauseSignedOut && in.Outcome == "signed_out") ||
 			(j.State == jobQueued && j.HandedAt == nil && j.Reason == "limit" && in.Outcome == "limit") {
 			return saveBrainTurn(ctx, q, j)
 		}
-		if j.State != jobRunning && !(j.State == jobQueued && j.HandedAt != nil) {
+		lateOK, err := lateRunnerEndAllowed(ctx, q, j)
+		if err != nil {
+			return err
+		}
+		if j.State != jobRunning && !(j.State == jobQueued && j.HandedAt != nil) && !lateOK {
 			stopped = true
 			return nil
 		}
@@ -2791,8 +2894,11 @@ func (s *Service) RunnerEnd(ctx context.Context, ra RunnerActor, jobID string, i
 		}
 		switch in.Outcome {
 		case "done":
-			if err := q.Exec(ctx, `UPDATE agent_jobs SET state = 'done', detail = ?, handed_at = NULL, handed_seq = 0, ended_at = ? WHERE id = ?`,
+			if err := q.Exec(ctx, `UPDATE agent_jobs SET state = 'done', wait_cause = '', detail = ?, handed_at = NULL, handed_seq = 0, ended_at = ? WHERE id = ?`,
 				detail, now, j.ID); err != nil {
+				return err
+			}
+			if err := resetProgramAfterSuccess(ctx, q, ra.RunnerID, j.Program, now); err != nil {
 				return err
 			}
 			if err := s.publishJobTarget(ctx, q, j.ID, j.IssueID, j.TalkID, j.ProjectID, "job.changed", nil); err != nil {
@@ -2810,12 +2916,12 @@ func (s *Service) RunnerEnd(ctx context.Context, ra RunnerActor, jobID string, i
 			if err != nil {
 				return err
 			}
-			if err := q.Exec(ctx, `UPDATE agent_jobs SET state = 'failed', detail = ?, handed_at = NULL, handed_seq = 0, ended_at = ? WHERE id = ?`,
+			if err := q.Exec(ctx, `UPDATE agent_jobs SET state = 'failed', wait_cause = '', detail = ?, handed_at = NULL, handed_seq = 0, ended_at = ? WHERE id = ?`,
 				detail, now, j.ID); err != nil {
 				return err
 			}
 			if j.IssueID != nil {
-				if err := s.notifyFailedSubIssue(ctx, q, j, detail); err != nil {
+				if err := s.notifyFailedJob(ctx, q, j, in.Outcome, detail); err != nil {
 					return err
 				}
 			}
@@ -2827,12 +2933,12 @@ func (s *Service) RunnerEnd(ctx context.Context, ra RunnerActor, jobID string, i
 			if err != nil {
 				return err
 			}
-			if err := q.Exec(ctx, `UPDATE agent_jobs SET state = 'failed', detail = ?, handed_at = NULL, handed_seq = 0, ended_at = ? WHERE id = ?`,
+			if err := q.Exec(ctx, `UPDATE agent_jobs SET state = 'failed', wait_cause = '', detail = ?, handed_at = NULL, handed_seq = 0, ended_at = ? WHERE id = ?`,
 				detail, now, j.ID); err != nil {
 				return err
 			}
 			if j.IssueID != nil {
-				if err := s.notifyFailedSubIssue(ctx, q, j, detail); err != nil {
+				if err := s.notifyFailedJob(ctx, q, j, in.Outcome, detail); err != nil {
 					return err
 				}
 			}
@@ -2841,22 +2947,33 @@ func (s *Service) RunnerEnd(ctx context.Context, ra RunnerActor, jobID string, i
 			if err != nil {
 				return err
 			}
-			if err := q.Exec(ctx, `UPDATE agent_jobs SET state = 'stopped', detail = ?, handed_at = NULL, handed_seq = 0, ended_at = ? WHERE id = ?`,
+			if err := q.Exec(ctx, `UPDATE agent_jobs SET state = 'stopped', wait_cause = '', detail = ?, handed_at = NULL, handed_seq = 0, ended_at = ? WHERE id = ?`,
 				detail, now, j.ID); err != nil {
 				return err
 			}
 		case "signed_out":
-			if err := q.Exec(ctx, `UPDATE agent_jobs SET state = 'waiting', wait_cause = '', detail = ?, handed_at = NULL, handed_seq = 0, started_at = NULL WHERE id = ?`,
-				firstNonEmpty(detail, "Program is signed out"), j.ID); err != nil {
+			waitText := waitProgramSignedOutDetail(j.Program)
+			if j.Program != "" {
+				if err := s.markProgramSignedOut(ctx, q, ra.RunnerID, ra.UserID, ra.Name, j.Program, detail, now); err != nil {
+					return err
+				}
+			}
+			if err := q.Exec(ctx, `UPDATE agent_jobs SET state = 'queued', wait_cause = ?, detail = ?, handed_at = NULL, handed_seq = 0, started_at = NULL, ended_at = NULL WHERE id = ?`,
+				waitCauseSignedOut, waitText, j.ID); err != nil {
 				return err
 			}
-		case "limit":
-			until := now + defaultLimitWait.Milliseconds()
-			if in.Until != nil && *in.Until > now {
-				until = *in.Until
+			if j.IssueID != nil {
+				if err := s.setIssueJobState(ctx, q, *j.IssueID, agentQueued, agentWorking); err != nil {
+					return err
+				}
 			}
-			if err := q.Exec(ctx, `UPDATE agent_jobs SET state = 'queued', reason = 'limit', detail = ?, handed_at = NULL, handed_seq = 0,
-				started_at = NULL, not_before = ? WHERE id = ?`, firstNonEmpty(detail, "Account limit reached"), until, j.ID); err != nil {
+		case "limit":
+			until, err := s.recordProgramLimit(ctx, q, ra.RunnerID, j.Program, detail, in.Until, now)
+			if err != nil {
+				return err
+			}
+			if err := q.Exec(ctx, `UPDATE agent_jobs SET state = 'queued', reason = 'limit', wait_cause = ?, detail = ?, handed_at = NULL, handed_seq = 0,
+				started_at = NULL, ended_at = NULL, not_before = ? WHERE id = ?`, waitCauseLimit, waitProgramLimitDetail(j.Program, detail), until, j.ID); err != nil {
 				return err
 			}
 			if j.IssueID != nil {
@@ -2883,16 +3000,24 @@ func (s *Service) RunnerEnd(ctx context.Context, ra RunnerActor, jobID string, i
 	return nil
 }
 
-func (s *Service) notifyFailedSubIssue(ctx context.Context, q *store.Q, j AgentJob, detail string) error {
+func (s *Service) notifyFailedJob(ctx context.Context, q *store.Q, j AgentJob, outcome, detail string) error {
 	if j.IssueID == nil {
 		return nil
 	}
 	is, err := loadIssue(ctx, q, *j.IssueID)
-	if store.NotFound(err) || err != nil || is.ParentID == nil {
+	if store.NotFound(err) || err != nil {
 		return nil
 	}
 	var p Project
 	if err := q.Get(ctx, &p, `SELECT * FROM projects WHERE id = ?`, j.ProjectID); store.NotFound(err) || err != nil {
+		return nil
+	}
+	if is.ResolvedAt == nil && is.ArchivedAt == nil && is.DeletedAt == nil && p.ArchivedAt == nil {
+		if err := s.record(ctx, q, systemActor, issueEvent(p, is.ID, "agent.job_failed").changed("", &outcome, &j.ID)); err != nil {
+			return err
+		}
+	}
+	if is.ParentID == nil {
 		return nil
 	}
 	return s.notifyParentTeamAgent(ctx, q, p, is, "child_failed", detail)
@@ -3989,7 +4114,7 @@ func (s *Service) waitGoneRunnerJobs(ctx context.Context) error {
 			if j.State != jobRunning && !(j.State == jobQueued && j.HandedAt != nil) {
 				return nil
 			}
-			return s.endJobRow(ctx, q, systemActor, j, jobWaiting, "Runner has not been seen for 24 hours", false)
+			return s.endJobRowCause(ctx, q, systemActor, j, jobWaiting, "Runner has not been seen for 24 hours", waitCauseRunnerGone, false)
 		}); err != nil {
 			return err
 		}
