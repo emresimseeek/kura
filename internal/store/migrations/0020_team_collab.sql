@@ -8,3 +8,12 @@ ALTER TABLE projects ADD COLUMN agents_at_once BIGINT NOT NULL DEFAULT 5 CHECK (
 ALTER TABLE questions ADD COLUMN for_person BOOLEAN NOT NULL DEFAULT FALSE;
 ALTER TABLE questions ADD COLUMN passed_on_by TEXT REFERENCES users (id) ON DELETE SET NULL;
 ALTER TABLE projects ADD COLUMN agents_answer TEXT NOT NULL DEFAULT 'people' CHECK (agents_answer IN ('people', 'above'));
+
+-- Agent-to-agent messages (KUR-159).
+ALTER TABLE projects ADD COLUMN agents_side BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE comments ADD COLUMN agent_message BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE comments ADD COLUMN to_agent_id TEXT REFERENCES users (id) ON DELETE SET NULL;
+ALTER TABLE comments ADD COLUMN message_waits BOOLEAN NOT NULL DEFAULT FALSE;
+CREATE INDEX comments_agent_msg ON comments (issue_id, created_at) WHERE agent_message;
+ALTER TABLE agent_job_inputs ADD COLUMN outside BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE agent_job_inputs ADD COLUMN meta TEXT NOT NULL DEFAULT '{}';

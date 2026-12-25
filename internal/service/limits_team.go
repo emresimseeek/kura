@@ -1101,6 +1101,19 @@ func isTopTeamAgent(ctx context.Context, q *store.Q, projectID, agentID string) 
 	return ok, err
 }
 
+// areTeamSiblings reports whether both agents share the same non-null parent node in projectID.
+func areTeamSiblings(ctx context.Context, q *store.Q, projectID, aAgentID, bAgentID string) (bool, error) {
+	if projectID == "" || aAgentID == "" || bAgentID == "" || aAgentID == bAgentID {
+		return false, nil
+	}
+	var ok bool
+	err := q.Get(ctx, &ok, `SELECT EXISTS (
+		SELECT 1 FROM team_nodes a JOIN team_nodes b
+			ON a.project_id = b.project_id AND a.parent_id IS NOT NULL AND a.parent_id = b.parent_id
+		WHERE a.project_id = ? AND a.agent_id = ? AND b.agent_id = ?)`, projectID, aAgentID, bAgentID)
+	return ok, err
+}
+
 // applyTeamNodeOverrides applies non-NULL node overrides for (projectID, agentID) onto setup.
 func applyTeamNodeOverrides(ctx context.Context, q *store.Q, projectID, agentID string, setup *AgentSetup) error {
 	var ov struct {

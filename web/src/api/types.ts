@@ -522,6 +522,8 @@ export interface Project {
   agents_at_once: number;
   /** Who may answer questions: people or above. */
   agents_answer: "people" | "above";
+  /** Whether sibling agents with the same parent may message each other. */
+  agents_side: boolean;
   /** User or agent that reviews work moved to review by an agent. */
   agents_reviewer_id: string | null;
   /** Max automated review rounds before waiting for a person (1 to 10). */
@@ -1394,6 +1396,9 @@ export interface Comment {
   author_id: string | null;
   /** The author in an imported file, when author_id is null. */
   imported_name: string | null;
+  agent_message?: boolean;
+  to_agent_id?: string | null;
+  message_waits?: boolean;
   body: string;
   resolved_at: number | null;
   edited_at: number | null;

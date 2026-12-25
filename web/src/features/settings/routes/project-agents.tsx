@@ -173,6 +173,13 @@ function RunnerProjectSettings({ project, locked }: { project: ProjectDetail; lo
                 ]}
                 onChange={(agents_answer) => update.mutate({ agents_answer })}
               />
+              <SwitchRow
+                label={t("agents.project.side")}
+                description={t("agents.project.sideHint")}
+                checked={project.agents_side}
+                disabled={locked || update.isPending}
+                onChange={(agents_side) => update.mutate({ agents_side })}
+              />
               <NewIssuesForm project={project} locked={locked} />
               <SwitchRow
                 label={t("agents.project.coauthor")}

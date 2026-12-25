@@ -2907,8 +2907,10 @@ func undeliveredInputs(ctx context.Context, q *store.Q, jobID string, issueID *s
 		Kind       string `db:"kind"`
 		Body       string `db:"body"`
 		AuthorName string `db:"author_name"`
+		Outside    bool   `db:"outside"`
+		MetaRaw    string `db:"meta"`
 	}
-	if err := q.Select(ctx, &rows, `SELECT inp.id, inp.kind, inp.body, COALESCE(u.name, '') AS author_name
+	if err := q.Select(ctx, &rows, `SELECT inp.id, inp.kind, inp.body, COALESCE(u.name, '') AS author_name, inp.outside, inp.meta
 		FROM agent_job_inputs inp
 		LEFT JOIN users u ON u.id = inp.author_id
 		WHERE inp.job_id = ? AND inp.delivered_at IS NULL AND (inp.available_at IS NULL OR inp.available_at <= ?) ORDER BY inp.id`, jobID, now); err != nil {
@@ -2932,7 +2934,15 @@ func undeliveredInputs(ctx context.Context, q *store.Q, jobID string, issueID *s
 				return nil, err
 			}
 		}
-		text := inputText(r.Kind, issueK, r.Body, r.AuthorName)
+		var text string
+		switch r.Kind {
+		case "agent_message":
+			text = formatAgentMessageInput(r.AuthorName, r.Body, r.Outside, fromJSON[agentMessageMeta](r.MetaRaw))
+		case "message_limit":
+			text = r.Body
+		default:
+			text = inputText(r.Kind, issueK, r.Body, r.AuthorName)
+		}
 		if issueID != nil && oneOf(r.Kind, "child_done", "child_question", "child_failed") {
 			if !summaryLoaded {
 				summary, _ = subIssueSummary(ctx, q, *issueID)
@@ -3984,6 +3994,55 @@ func mayAnswerQuestion(ctx context.Context, q *store.Q, a Actor, p Project, is I
 		return false, sErr
 	}
 	return isTeamAncestor(ctx, q, p.ID, callerMain, askedMain)
+}
+
+// mayMessageAgent reports whether agent actor a may send a message to receiverAgentID on targetIssue.
+func mayMessageAgent(ctx context.Context, q *store.Q, a Actor, p Project, targetIssue Issue, receiverAgentID string) (bool, error) {
+	if a.Kind != "agent" || a.UserID == "" || !a.allows(ScopeWrite) {
+		return false, nil
+	}
+	if targetIssue.ResolvedAt != nil || targetIssue.ArchivedAt != nil || targetIssue.DeletedAt != nil || deref(targetIssue.AgentState) == agentStopped {
+		return false, nil
+	}
+	if outside, err := isOutsideIssue(ctx, q, targetIssue.ID); err != nil || outside {
+		return false, err
+	}
+	if active, err := callerHasActiveJobInProject(ctx, q, a, p.ID); err != nil || !active {
+		return false, err
+	}
+	callerMain, err := mainAgent(ctx, q, a.UserID)
+	if err != nil || callerMain == "" {
+		return false, err
+	}
+	recvMain, err := mainAgent(ctx, q, receiverAgentID)
+	if err != nil || recvMain == "" || callerMain == recvMain {
+		return false, err
+	}
+	if setup, sErr := loadSetup(ctx, q, recvMain); sErr == nil && setup.WorksFor == worksForOwner {
+		callerOwner, err := agentOwner(ctx, q, callerMain)
+		if err != nil {
+			return false, err
+		}
+		recvOwner, err := agentOwner(ctx, q, recvMain)
+		if err != nil {
+			return false, err
+		}
+		if callerOwner == "" || callerOwner != recvOwner {
+			return false, nil
+		}
+	} else if sErr != nil && !store.NotFound(sErr) {
+		return false, sErr
+	}
+	if ok, err := isTeamAncestor(ctx, q, p.ID, callerMain, recvMain); err != nil || ok {
+		return ok, err
+	}
+	if ok, err := isTeamAncestor(ctx, q, p.ID, recvMain, callerMain); err != nil || ok {
+		return ok, err
+	}
+	if p.AgentsSide {
+		return areTeamSiblings(ctx, q, p.ID, callerMain, recvMain)
+	}
+	return false, nil
 }
 
 func mayStartForSetup(a Actor, setup AgentSetup, owner string, actorProjectLvl level) bool {

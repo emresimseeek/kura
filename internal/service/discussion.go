@@ -64,16 +64,19 @@ func (s *Service) touched(ctx context.Context, q *store.Q, a Actor, c container)
 // Comment belongs to an issue or a page. A deleted comment with replies stays
 // without text and author, so the thread keeps its place.
 type Comment struct {
-	ID         string  `db:"id" json:"id"`
-	IssueID    *string `db:"issue_id" json:"issue_id"`
-	PageID     *string `db:"page_id" json:"page_id"`
-	ParentID   *string `db:"parent_id" json:"parent_id"`
-	AuthorID   *string `db:"author_id" json:"author_id"`
-	Imported   *string `db:"imported_name" json:"imported_name" doc:"The author in an imported file, when author_id is null"`
-	Body       string  `db:"body" json:"body"`
-	ResolvedAt *int64  `db:"resolved_at" json:"resolved_at"`
-	EditedAt   *int64  `db:"edited_at" json:"edited_at"`
-	CreatedAt  int64   `db:"created_at" json:"created_at"`
+	ID           string  `db:"id" json:"id"`
+	IssueID      *string `db:"issue_id" json:"issue_id"`
+	PageID       *string `db:"page_id" json:"page_id"`
+	ParentID     *string `db:"parent_id" json:"parent_id"`
+	AuthorID     *string `db:"author_id" json:"author_id"`
+	Imported     *string `db:"imported_name" json:"imported_name" doc:"The author in an imported file, when author_id is null"`
+	AgentMessage bool    `db:"agent_message" json:"agent_message"`
+	ToAgentID    *string `db:"to_agent_id" json:"to_agent_id,omitempty"`
+	MessageWaits bool    `db:"message_waits" json:"message_waits,omitempty"`
+	Body         string  `db:"body" json:"body"`
+	ResolvedAt   *int64  `db:"resolved_at" json:"resolved_at"`
+	EditedAt     *int64  `db:"edited_at" json:"edited_at"`
+	CreatedAt    int64   `db:"created_at" json:"created_at"`
 }
 
 func (c Comment) removed() bool { return c.AuthorID == nil && c.Body == "" }

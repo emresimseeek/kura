@@ -800,7 +800,7 @@ func composeTaskPromptFor(issueKey, title, reason string, hasRepo, outsideSource
 	cleanTitle, _ := line("Title", title, 0, 300)
 	cleanTitle = cutRunes(cleanTitle, 300)
 	safeReason := "assigned"
-	if oneOf(reason, "assigned", "answered", "comment", "mentioned", "resume", "retry", "message", "limit", "ci", "conflict", "child_done", "child_question", "child_failed", "review", "review_changes", "found") {
+	if oneOf(reason, "assigned", "answered", "comment", "mentioned", "resume", "retry", "message", "agent_message", "limit", "ci", "conflict", "child_done", "child_question", "child_failed", "review", "review_changes", "found") {
 		safeReason = reason
 	}
 	header := fmt.Sprintf("%s (%q)", issueKey, cleanTitle)
