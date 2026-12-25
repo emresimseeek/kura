@@ -1884,7 +1884,7 @@ JobStep = {job_id, seq, attempt, kind: "text"|"tool"|"result"|"message"|"status"
 - An agent runs at most `at_once` jobs at a time (default `1`, range `1..8`), within `max_jobs` of its runner. Queued jobs run in order: message or answer first, then begun work, then issue priority, then board rank, then age. A job whose issue has an open blocker or is in the `backlog` category stays queued with `detail` explaining why, and wakes automatically when the last blocker finishes or the issue is planned. Finishing a job wakes the runner for the next queued job immediately.
 - Live updates send `job.changed` (`{kind, id, issue_id, workspace_id, project_id}`) and `job.steps` (`{kind, id, issue_id, seq, workspace_id, project_id}`) only to people who can read the issue.
 - Step logs are purged after `job_steps_days` (admin setting, default 30 days, range 1..3650).
-- `IssueDetail.job` contains the current or newest runner job for the issue (or `null`), with `runner_away` true when queued and its runner is offline, paused or removed. An issue with a queued runner job is not reported as `not_started`.
+- `IssueDetail.job` contains the current or newest runner job for the issue (or `null`), with `runner_away` true when queued and its runner is offline, paused or removed, or when running and its runner has not been seen for 15 minutes. After 24 hours without seeing its runner, clean-up moves a running or handed-out job to `waiting` and revokes its key. An issue with a queued runner job is not reported as `not_started`.
 - Each job handoff creates a hidden ephemeral API key (`read,write`, limited to the project, `own_names: false`, name `Job KEY-1`), excluded from key listings and revoked when the job ends, stops, is canceled, paused, reassigned, or its runner is deleted.
 
 ### Runner endpoints
@@ -1892,20 +1892,21 @@ JobStep = {job_id, seq, attempt, kind: "text"|"tool"|"result"|"message"|"status"
 | Method and path | Body | Answer |
 |---|---|---|
 | POST `/runner/pair` | `{code, name, platform, version}` | `{token, runner}` |
-| POST `/runner/poll` | `{instance, version, platform, programs, running: [{job, attempt}], free}` | `{jobs, inputs, stop, max_jobs, paused}` |
+| POST `/runner/poll` | `{instance, version, platform, programs, running: [{job, attempt, holds?}], free}` | `{jobs, inputs, stop, max_jobs, paused}` |
 | POST `/runner/jobs/{id}/inputs` | `{delivered: [id], attempt?}` | `{}` |
 | POST `/runner/jobs/{id}/session` | `{attempt, session}` | `{}` |
 | POST `/runner/jobs/{id}/steps` | `{attempt, steps: [{seq, kind, title, body, at, ms}]}` | `{}` |
 | POST `/runner/jobs/{id}/end` | `{attempt, outcome: "done"|"failed"|"signed_out"|"limit"|"time"|"stopped", detail, until?, usage}` | `{}` |
 
 - `POST /runner/pair` needs no token and is rate-limited like sign-in. Invalid, used or expired codes return 410 `expired`.
-- `POST /runner/poll` waits up to 25 seconds when there is nothing to return, woken in memory on changes without holding a database transaction (including when a job ends on that runner). Canceling a waiting poll releases its waiting slot immediately, and a newer poll supersedes any older waiting poll for the same runner. A new `instance` replaces the older one; the older process receives 409 `replaced` from then on. Handed-out jobs include `project: {key, rights, build, network}`, `repo.merge_default` (boolean, currently `false`), and a prompt asking the agent not to commit and to end with `Commit: <what changed, in one line>` when files changed.
+- `POST /runner/poll` waits up to 25 seconds when there is nothing to return, woken in memory on changes without holding a database transaction (including when a job ends on that runner). Each poll takes a single sequence number when it begins; if a newer poll has begun, every transaction of the older poll checks the sequence under the runner lock, changes nothing, and returns an empty answer. Canceling a waiting poll releases its waiting slot immediately, and a newer poll supersedes any older waiting poll for the same runner. A new `instance` replaces the older one; the older process receives 409 `replaced` from then on. Handed-out jobs include `project: {key, rights, build, network}`, `repo.merge_default` (boolean, currently `false`), and a prompt asking the agent not to commit and to end with `Commit: <what changed, in one line>` when files changed.
 - At most one job of an issue is handed out at a time across all agents and runners; other queued jobs of that issue wait with `detail` explaining why and wake automatically when the handed-out job ends, stops, or is canceled.
 - A handed-out job counts as `running` only when the next poll names it in `running`; otherwise (including after a canceled poll response) it is handed out again with the same `attempt` and a new key (revoking the old one). A running job absent from `running` is re-queued once with reason `resume`, and moved to `waiting` on the second interruption.
-- Undelivered inputs are returned on every poll for a running job until acknowledged via `POST /runner/jobs/{id}/inputs`.
+- Changes made with the key of a running or handed-out job (such as resolving the issue or reassigning it to a reviewer) never end that job; it stays active until `/runner/jobs/{id}/end`. Changes by anyone else, trash, lost access, and pause still end it.
+- Undelivered inputs are returned on every poll for a running job until acknowledged via `POST /runner/jobs/{id}/inputs` or listed in `running[].holds` (which suppresses resending and lets the poll keep waiting without marking them delivered).
 - Permanent refusals on runner endpoints return 4xx with a machine-readable `code`, never 5xx.
 - `POST /runner/jobs/{id}/steps` accepts at most 100 steps and 256 KiB (413 `too_large`), truncates each `body` to 4 KB on a UTF-8 boundary, and ignores duplicate `seq` values.
-- `POST /runner/jobs/{id}/end` is idempotent for the same attempt and outcome. `signed_out` moves the job to `waiting`. `limit` re-queues it with `not_before` set to `until`. Undelivered inputs on a `done` job create the next queued job.
+- `POST /runner/jobs/{id}/end` is idempotent for the same attempt and outcome. `signed_out` moves the job to `waiting`. `limit` re-queues it with `not_before` set to `until`. Undelivered inputs on a `done` job create the next queued job; on `failed`, `time` or `stopped` they stay noted in `detail` and move to the new job on retry or message.
 - Calls with an old `attempt`, missing job, wrong runner, or revoked access return 409 `stopped`.
 
 ## MCP tools
