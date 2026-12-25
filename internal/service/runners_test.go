@@ -932,15 +932,24 @@ func TestRunnerCanceledPollAndRepeatedInputsSynctest(t *testing.T) {
 				t.Fatal("canceled poll left a waiter registered")
 			}
 
+			// Use the synctest bubble's context so PollRunner's select is durably blocked.
+			poll := func(instance string, running []RunnerRunningRef, free int) RunnerPollOutput {
+				return must(e.PollRunner(ctx, f.ra, RunnerPollInput{
+					Instance: instance, Version: "2.1.0", Platform: "darwin/arm64",
+					Programs: map[string]RunnerProgram{"codex": {Version: "1.0", SignedIn: true}},
+					Running:  running, Free: free,
+				}))(t)
+			}
+
 			// A job handed out in a canceled/dropped answer is handed out again: same attempt, new key, old key revoked.
 			e.issue("Dropped answer", IssueInput{AssigneeID: &f.bot.UserID})
-			p1 := f.poll("inst-A", nil, 1)
+			p1 := poll("inst-A", nil, 1)
 			if len(p1.Jobs) != 1 || p1.Jobs[0].Attempt != 1 {
 				t.Fatalf("poll 1: %+v", p1.Jobs)
 			}
 			k1 := p1.Jobs[0].Key
 			jID := p1.Jobs[0].ID
-			p2 := f.poll("inst-A", nil, 1)
+			p2 := poll("inst-A", nil, 1)
 			if len(p2.Jobs) != 1 || p2.Jobs[0].ID != jID || p2.Jobs[0].Attempt != 1 || p2.Jobs[0].Key == k1 {
 				t.Fatalf("poll 2 should re-hand same attempt with new key: %+v", p2.Jobs)
 			}
@@ -948,10 +957,10 @@ func TestRunnerCanceledPollAndRepeatedInputsSynctest(t *testing.T) {
 			must(e.KeyActor(ctx, p2.Jobs[0].Key, "mcp", ""))(t)
 
 			// Inputs repeat on every poll until acknowledged.
-			f.poll("inst-A", []RunnerRunningRef{{Job: jID, Attempt: 1}}, 0)
+			poll("inst-A", []RunnerRunningRef{{Job: jID, Attempt: 1}}, 0)
 			must(e.MessageJob(ctx, e.owner, jID, "Keep sending until ack"))(t)
-			in1 := f.poll("inst-A", []RunnerRunningRef{{Job: jID, Attempt: 1}}, 0)
-			in2 := f.poll("inst-A", []RunnerRunningRef{{Job: jID, Attempt: 1}}, 0)
+			in1 := poll("inst-A", []RunnerRunningRef{{Job: jID, Attempt: 1}}, 0)
+			in2 := poll("inst-A", []RunnerRunningRef{{Job: jID, Attempt: 1}}, 0)
 			if len(in1.Inputs) != 1 || len(in1.Inputs[0].Items) != 1 || len(in2.Inputs) != 1 || len(in2.Inputs[0].Items) != 1 {
 				t.Fatalf("expected unacked input on every poll: in1=%+v in2=%+v", in1.Inputs, in2.Inputs)
 			}
