@@ -1,29 +1,20 @@
-import { ChevronDown, ChevronUp, FileText, Pencil, Terminal } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
-import {
-  useJobSteps,
-  useMessageJob,
-  usePostTalkMessage,
-  useStopJob,
-  useTalkMessages,
-} from "@/api/runners";
-import type { AgentJob, AgentProposal, JobStep, TeamNode } from "@/api/types";
+import { useMessageJob, usePostTalkMessage, useStopJob, useTalkMessages } from "@/api/runners";
+import type { AgentJob, AgentProposal, TeamNode } from "@/api/types";
 import { Markdown } from "@/components/editor";
 import { ErrorState } from "@/components/error-state";
 import { ScrollArea } from "@/components/layout";
 import { Button } from "@/components/ui/button";
 import { t } from "@/i18n";
-import { cn } from "@/lib/utils";
 import { AgentComposer } from "./composer";
-import { formatStepDuration, parseDiffStat } from "./logic";
 import { ProposalCard } from "./proposal-card";
-import { type AgentLiveStatus, jobStateTone, jobWaitText, ProgramTile, StatusDot } from "./status";
+import { isTalkJobOpen, TalkLiveLine } from "./talk-live-line";
 
 interface TalkViewProps {
   workspaceId: string;
   projectId: string;
   node: TeamNode;
-  status: AgentLiveStatus | undefined;
+  talkJob: AgentJob | null;
   canWrite: boolean;
   canManage: boolean;
   proposals: readonly AgentProposal[];
@@ -35,7 +26,7 @@ export function TalkView({
   workspaceId,
   projectId,
   node,
-  status,
+  talkJob,
   canWrite,
   canManage,
   proposals,
@@ -72,7 +63,7 @@ export function TalkView({
     return () => el.removeEventListener("scroll", onScroll);
   }, [node.id]);
 
-  // Keep pinned to the end when messages, job cards, or proposals load late unless scrolled up.
+  // Keep pinned to the end when messages, live line, or proposals load late unless scrolled up.
   useEffect(() => {
     const el = scrollRef.current;
     const content = contentRef.current;
@@ -97,10 +88,8 @@ export function TalkView({
     if (stickToBottomRef.current) el.scrollTop = el.scrollHeight;
   }, [messages.isPending, node.id]);
 
-  const activeJob =
-    status?.job && (status.job.state === "running" || status.job.state === "queued")
-      ? status.job
-      : null;
+  const activeJob = isTalkJobOpen(talkJob) ? talkJob : null;
+  const sending = post.isPending || sendToJob.isPending;
 
   const handleSend = async () => {
     const body = draft.trim();
@@ -141,6 +130,8 @@ export function TalkView({
 
           {!messages.isPending &&
             !messages.isError &&
+            !activeJob &&
+            !sending &&
             ordered.length === 0 &&
             showProposals.length === 0 && (
               <p className="py-12 text-center text-muted-foreground text-sm">
@@ -152,7 +143,7 @@ export function TalkView({
             message.author_id ? (
               <div
                 key={message.id}
-                className="max-w-[85%] self-end rounded-[14px] bg-muted px-3.5 py-2.5 text-[15px] leading-6"
+                className="min-w-0 max-w-[85%] self-end rounded-[14px] bg-muted px-3.5 py-2.5 text-[15px] leading-6"
               >
                 <Markdown value={message.body} workspaceId={workspaceId} />
               </div>
@@ -163,15 +154,14 @@ export function TalkView({
             ),
           )}
 
-          {status?.job && (
-            <FoldedJobSteps
-              job={status.job}
-              node={node}
-              onOpenRun={() => {
-                if (status.job) onOpenRun(status.job.id);
-              }}
-            />
-          )}
+          <TalkLiveLine
+            workspaceId={workspaceId}
+            job={activeJob}
+            sending={sending}
+            onStop={activeJob ? () => stop.mutate(activeJob.id) : undefined}
+            stopping={stop.isPending}
+            onOpenRun={onOpenRun}
+          />
 
           {showProposals.map((proposal) => (
             <ProposalCard
@@ -194,7 +184,7 @@ export function TalkView({
           value={draft}
           onChange={setDraft}
           onSend={handleSend}
-          pending={post.isPending || sendToJob.isPending}
+          pending={sending}
           disabled={!canWrite}
           error={post.error ?? sendToJob.error}
           onStop={activeJob ? () => stop.mutate(activeJob.id) : undefined}
@@ -203,103 +193,5 @@ export function TalkView({
         <p className="mt-2 text-muted-foreground text-xs">{t("agents.talk.sharedHint")}</p>
       </div>
     </div>
-  );
-}
-
-/** Live steps folded cleanly inside Talk, with a link to the full run view. */
-function FoldedJobSteps({
-  job,
-  node,
-  onOpenRun,
-}: {
-  job: AgentJob;
-  node: TeamNode;
-  onOpenRun: () => void;
-}) {
-  const [open, setOpen] = useState(job.state === "running");
-  const stepsQuery = useJobSteps(job.id, open);
-  const recent = (stepsQuery.data ?? []).slice(-3);
-  const tone = jobStateTone(job.state, job.runner_away);
-
-  return (
-    <div className="overflow-hidden rounded-[14px] border bg-background">
-      <div className="flex items-center gap-3 px-4 py-3">
-        <ProgramTile program={job.program || node.effective_program} size={32} />
-        <div className="min-w-0 flex-1 leading-5">
-          <div className="truncate font-medium text-sm">
-            {jobWaitText(job) || t(`agents.state.${job.state}`)}
-          </div>
-          <div className="truncate text-muted-foreground text-[13px]">
-            {node.role}
-            {job.attempt > 1 ? ` · ${t("agents.run.attempt", { count: job.attempt })}` : ""}
-          </div>
-        </div>
-        <StatusDot tone={tone} />
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          onClick={() => setOpen((v) => !v)}
-          aria-expanded={open}
-          className="text-muted-foreground"
-        >
-          {open ? (
-            <>
-              <ChevronUp aria-hidden="true" />
-              <span className="max-sm:sr-only">{t("agents.talk.hideSteps")}</span>
-            </>
-          ) : (
-            <>
-              <ChevronDown aria-hidden="true" />
-              <span className="max-sm:sr-only">{t("agents.talk.showSteps")}</span>
-            </>
-          )}
-        </Button>
-      </div>
-      {open && (
-        <div className="border-t bg-[color-mix(in_oklab,var(--muted)_45%,var(--background))] px-4 py-2">
-          {recent.length === 0 ? (
-            <p className="py-1.5 text-muted-foreground text-[13px]">{t("agents.empty.steps")}</p>
-          ) : (
-            <ul className="grid">
-              {recent.map((step) => (
-                <CompactStepRow key={`${step.seq}-${step.attempt}`} step={step} />
-              ))}
-            </ul>
-          )}
-          <div className="flex justify-end pt-1">
-            <Button type="button" variant="ghost" size="sm" onClick={onOpenRun}>
-              {t("agents.talk.openRun")}
-            </Button>
-          </div>
-        </div>
-      )}
-    </div>
-  );
-}
-
-function CompactStepRow({ step }: { step: JobStep }) {
-  const diff = parseDiffStat(`${step.title} ${step.body}`);
-  const meta = diff ? `+${diff.added} −${diff.removed}` : formatStepDuration(step.ms);
-  const label = (step.title || step.body).replace(/\s+\+\d+\s+[-−]\d+$/, "");
-  const Icon =
-    step.kind === "tool"
-      ? /edit|change|write|patch/i.test(step.title)
-        ? Pencil
-        : /run|test|pnpm|go |npm/i.test(step.title)
-          ? Terminal
-          : FileText
-      : FileText;
-
-  return (
-    <li className="flex h-[30px] items-center gap-2.5 text-[13px]">
-      <Icon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
-      <span
-        className={cn("min-w-0 flex-1 truncate", step.kind === "error" && "text-[var(--tag-red)]")}
-      >
-        {label}
-      </span>
-      {meta && <span className="shrink-0 text-muted-foreground text-xs tabular-nums">{meta}</span>}
-    </li>
   );
 }

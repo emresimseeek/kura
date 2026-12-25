@@ -4,8 +4,10 @@ import { setLocale, t } from "@/i18n";
 import { buildTimelineSegments } from "./logic";
 import {
   extractFirstJsonValue,
+  foldPrepRows,
   formatEffortLabel,
   formatToolCall,
+  formatToolCallActive,
   pairSteps,
   parseJsonValue,
 } from "./run-steps";
@@ -133,5 +135,44 @@ describe("formatToolCall", () => {
     );
     expect(segments.length).toBe(48);
     expect(segments.flatMap((s) => s.seqs)).toHaveLength(60);
+  });
+
+  it("formats present-form tool actions for live talk lines in English and Turkish", () => {
+    setLocale("en");
+    expect(formatToolCallActive("mcp__kura__get_task", `{"task_id":"KUR-145"}`, t)).toBe(
+      "Reading KUR-145",
+    );
+    expect(formatToolCallActive("Bash: go test", `{"command":"go test ./..."}`, t)).toBe(
+      "Running go test ./...",
+    );
+    expect(formatToolCallActive("ToolSearch", `{"query":"kura"}`, t)).toBe("Preparing tools");
+
+    setLocale("tr");
+    expect(formatToolCallActive("mcp__kura__get_task", `{"task_id":"KUR-145"}`, t)).toBe(
+      "Okuyor: KUR-145",
+    );
+    expect(formatToolCallActive("ToolSearch", `{"query":"kura"}`, t)).toBe("Tool hazırlıyor");
+    setLocale("en");
+  });
+
+  it("folds consecutive preparation tool rows without hiding failed ones", () => {
+    const steps: JobStep[] = [
+      makeStep({ seq: 1, kind: "tool", title: "ToolSearch" }),
+      makeStep({ seq: 2, kind: "result", title: "ToolSearch", ms: 100 }),
+      makeStep({ seq: 3, kind: "tool", title: "mcp__kura__whoami" }),
+      makeStep({ seq: 4, kind: "result", title: "mcp__kura__whoami", ms: 150 }),
+      makeStep({ seq: 5, kind: "tool", title: "mcp__kura__get_task", body: `{"task_id":"KUR-1"}` }),
+      makeStep({ seq: 6, kind: "tool", title: "ToolSearch" }),
+      makeStep({ seq: 7, kind: "error", title: "ToolSearch", body: "failed", ms: 50 }),
+    ];
+    const entries = foldPrepRows(pairSteps(steps).rows);
+    expect(entries).toHaveLength(3);
+    expect(entries[0]?.kind).toBe("prep");
+    if (entries[0]?.kind === "prep") {
+      expect(entries[0].rows).toHaveLength(2);
+      expect(entries[0].ms).toBe(250);
+    }
+    expect(entries[1]?.kind).toBe("row");
+    expect(entries[2]?.kind).toBe("row");
   });
 });

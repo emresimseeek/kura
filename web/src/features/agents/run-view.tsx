@@ -8,6 +8,7 @@ import {
   useJobSteps,
   useMessageJob,
   useOrderProjectBuilds,
+  usePostTalkMessage,
   useProjectBuilds,
   useProjectJobs,
   useRetryJob,
@@ -16,6 +17,7 @@ import {
 } from "@/api/runners";
 import type { AgentBuild, AgentJob, AgentJobState, Issue, JobStep, TeamNode } from "@/api/types";
 import { Choice } from "@/components/choice";
+import { Markdown } from "@/components/editor";
 import { ErrorState } from "@/components/error-state";
 import { IconButton } from "@/components/icon-button";
 import { ScrollArea } from "@/components/layout";
@@ -42,6 +44,8 @@ import {
   splitStepTitle,
 } from "./logic";
 import {
+  type DisplayEntry,
+  foldPrepRows,
   formatEffortLabel,
   formatToolCall,
   pairSteps,
@@ -106,9 +110,11 @@ export function RunView({
   const stop = useStopJob();
   const retry = useRetryJob();
   const sendMsg = useMessageJob();
+  const postTalk = usePostTalkMessage(projectId, node.agent_id);
   const [draft, setDraft] = useState("");
   const [selectedSeq, setSelectedSeq] = useState<number | null>(null);
   const [detailOpen, setDetailOpen] = useState(false);
+  const [expandedPreps, setExpandedPreps] = useState<ReadonlySet<number>>(() => new Set());
   const [scrollRequest, setScrollRequest] = useState<{ seq: number; nonce: number } | null>(null);
   const [freshOpen, setFreshOpen] = useState(false);
   const [allowPathOpen, setAllowPathOpen] = useState(false);
@@ -185,6 +191,16 @@ export function RunView({
     : undefined;
 
   const { rows, seqToRowSeq } = useMemo(() => pairSteps(steps), [steps]);
+  const displayEntries = useMemo(() => foldPrepRows(rows), [rows]);
+  const rowSeqToPrepSeq = useMemo(() => {
+    const map = new Map<number, number>();
+    for (const entry of displayEntries) {
+      if (entry.kind === "prep") {
+        for (const r of entry.rows) map.set(r.seq, entry.seq);
+      }
+    }
+    return map;
+  }, [displayEntries]);
 
   const selectedRow = useMemo(() => {
     if (selectedSeq !== null) {
@@ -197,12 +213,12 @@ export function RunView({
   }, [rows, selectedSeq, seqToRowSeq]);
 
   useEffect(() => {
-    if (!scrollRequest || rows.length > virtualizeThreshold) return;
+    if (!scrollRequest || displayEntries.length > virtualizeThreshold) return;
     const container = listContainerRef.current;
     if (!container) return;
     const target = container.querySelector<HTMLElement>(`[data-step-seq="${scrollRequest.seq}"]`);
     target?.scrollIntoView({ block: "nearest" });
-  }, [rows.length, scrollRequest]);
+  }, [displayEntries.length, scrollRequest]);
 
   const now = Date.now();
   const segments = useMemo(
@@ -227,11 +243,19 @@ export function RunView({
   const startAt = activeJob.started_at ?? activeJob.created_at;
   const endAt = activeJob.ended_at ?? now;
   const midAt = startAt + Math.round((endAt - startAt) / 2);
-  const canStop =
-    canWrite &&
-    (activeJob.state === "running" ||
-      activeJob.state === "queued" ||
-      activeJob.state === "waiting");
+  const startLabel = formatClockTime(startAt);
+  const midLabel = formatClockTime(midAt);
+  const endLabel = activeJob.ended_at ? formatClockTime(activeJob.ended_at) : t("agents.run.now");
+  const sameMinuteRun = Boolean(activeJob.ended_at && startLabel === endLabel);
+  const isJobOpen =
+    activeJob.state === "running" || activeJob.state === "queued" || activeJob.state === "waiting";
+  const canStop = canWrite && isJobOpen;
+  const canSendMessage = canWrite && (isJobOpen || Boolean(activeJob.talk_id));
+  const composerPlaceholder = isJobOpen
+    ? t("agents.composer.placeholderWorking", { name: node.role })
+    : activeJob.talk_id
+      ? t("agents.composer.placeholder", { name: node.role })
+      : t("agents.composer.placeholderEnded");
   const canRetry =
     canWrite &&
     (activeJob.state === "waiting" ||
@@ -243,9 +267,27 @@ export function RunView({
 
   const selectFromBar = (rawSeq: number) => {
     const rowSeq = seqToRowSeq.get(rawSeq) ?? rawSeq;
+    const prepSeq = rowSeqToPrepSeq.get(rowSeq);
+    if (prepSeq !== undefined) {
+      setExpandedPreps((prev) => {
+        if (prev.has(prepSeq)) return prev;
+        const next = new Set(prev);
+        next.add(prepSeq);
+        return next;
+      });
+    }
     setSelectedSeq(rowSeq);
     if (!isWide) setDetailOpen(true);
     setScrollRequest((prev) => ({ seq: rowSeq, nonce: (prev?.nonce ?? 0) + 1 }));
+  };
+
+  const togglePrep = (prepSeq: number) => {
+    setExpandedPreps((prev) => {
+      const next = new Set(prev);
+      if (next.has(prepSeq)) next.delete(prepSeq);
+      else next.add(prepSeq);
+      return next;
+    });
   };
 
   const selectFromList = (rowSeq: number) => {
@@ -260,7 +302,14 @@ export function RunView({
   const handleSend = async () => {
     const body = draft.trim();
     if (!body) return;
-    await sendMsg.mutateAsync({ id: activeJob.id, body });
+    if (isJobOpen) {
+      await sendMsg.mutateAsync({ id: activeJob.id, body });
+    } else if (activeJob.talk_id) {
+      const nextJob = await postTalk.mutateAsync(body);
+      onSelectJob(nextJob.id);
+    } else {
+      return;
+    }
     setDraft("");
   };
 
@@ -270,7 +319,10 @@ export function RunView({
       <div className="shrink-0 px-6 pt-3.5 max-md:px-4">
         <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
           <h1 className="min-w-0 flex-1 truncate font-semibold text-lg leading-[26px]">
-            {linkedIssue?.title ?? waitText ?? t("agents.run.titleFallback")}
+            {linkedIssue?.title ||
+              activeJob.talk_title ||
+              waitText ||
+              t("agents.run.titleFallback")}
           </h1>
           <div className="ml-auto flex shrink-0 items-center gap-2">
             {jobs.length > 1 && (
@@ -421,11 +473,15 @@ export function RunView({
           )}
         </fieldset>
         <div className="flex justify-between text-muted-foreground text-xs tabular-nums">
-          <span>{formatClockTime(startAt)}</span>
-          <span className="max-sm:hidden">{formatClockTime(midAt)}</span>
-          <span>
-            {activeJob.ended_at ? formatClockTime(activeJob.ended_at) : t("agents.run.now")}
-          </span>
+          <span>{startLabel}</span>
+          {sameMinuteRun && activeJob.ended_at ? (
+            <span>{formatStepDuration(Math.max(1000, activeJob.ended_at - startAt))}</span>
+          ) : (
+            <>
+              <span className="max-sm:hidden">{midLabel}</span>
+              <span>{endLabel}</span>
+            </>
+          )}
         </div>
         {visibleBuilds.length > 0 && (
           <div className="mt-3">
@@ -455,9 +511,12 @@ export function RunView({
             <p className="px-6 py-8 text-muted-foreground text-sm">
               {stepsQuery.isPending ? t("common.loading") : t("agents.empty.steps")}
             </p>
-          ) : rows.length > virtualizeThreshold ? (
+          ) : displayEntries.length > virtualizeThreshold ? (
             <VirtualizedStepList
-              rows={rows}
+              workspaceId={workspaceId}
+              entries={displayEntries}
+              expandedPreps={expandedPreps}
+              onTogglePrep={togglePrep}
               startedAt={startAt}
               selectedSeq={selectedRow?.seq ?? null}
               scrollRequest={scrollRequest}
@@ -466,15 +525,29 @@ export function RunView({
           ) : (
             <ScrollArea>
               <div ref={listContainerRef} className="px-2.5 py-2 max-md:px-1">
-                {rows.map((row) => (
-                  <StepRow
-                    key={`${row.seq}-${row.step.attempt}`}
-                    row={row}
-                    startedAt={startAt}
-                    selected={selectedRow?.seq === row.seq}
-                    onSelect={() => selectFromList(row.seq)}
-                  />
-                ))}
+                {displayEntries.map((entry) =>
+                  entry.kind === "prep" ? (
+                    <PrepGroupRows
+                      key={`prep-${entry.seq}`}
+                      workspaceId={workspaceId}
+                      entry={entry}
+                      expanded={expandedPreps.has(entry.seq)}
+                      onToggle={() => togglePrep(entry.seq)}
+                      startedAt={startAt}
+                      selectedSeq={selectedRow?.seq ?? null}
+                      onSelect={selectFromList}
+                    />
+                  ) : (
+                    <StepRow
+                      key={`${entry.row.seq}-${entry.row.step.attempt}`}
+                      workspaceId={workspaceId}
+                      row={entry.row}
+                      startedAt={startAt}
+                      selected={selectedRow?.seq === entry.row.seq}
+                      onSelect={() => selectFromList(entry.row.seq)}
+                    />
+                  ),
+                )}
               </div>
             </ScrollArea>
           )}
@@ -498,13 +571,13 @@ export function RunView({
         <AgentComposer
           workspaceId={workspaceId}
           compact
-          placeholder={t("agents.composer.placeholderWorking", { name: node.role })}
+          placeholder={composerPlaceholder}
           value={draft}
           onChange={setDraft}
           onSend={handleSend}
-          pending={sendMsg.isPending}
-          disabled={!canWrite}
-          error={sendMsg.error}
+          pending={sendMsg.isPending || postTalk.isPending}
+          disabled={!canSendMessage}
+          error={sendMsg.error ?? postTalk.error}
         />
 
         <details className="mt-3 border-t pt-2.5">
@@ -584,7 +657,10 @@ export function RunView({
                           {iss?.key ?? (job.talk_id ? t("agents.tab.talk") : "—")}
                         </span>
                         <span className="min-w-0 flex-1 truncate">
-                          {iss?.title ?? jobWaitText(job) ?? t("agents.run.titleFallback")}
+                          {iss?.title ||
+                            job.talk_title ||
+                            jobWaitText(job) ||
+                            t("agents.run.titleFallback")}
                         </span>
                         <span className="shrink-0 text-muted-foreground">
                           {t(`agents.state.${job.state}`)}
@@ -655,14 +731,69 @@ export function RunView({
   );
 }
 
+function PrepGroupRows({
+  workspaceId,
+  entry,
+  expanded,
+  onToggle,
+  startedAt,
+  selectedSeq,
+  onSelect,
+}: {
+  workspaceId: string;
+  entry: Extract<DisplayEntry, { kind: "prep" }>;
+  expanded: boolean;
+  onToggle: () => void;
+  startedAt: number;
+  selectedSeq: number | null;
+  onSelect: (seq: number) => void;
+}) {
+  const first = entry.rows[0];
+  const offset = first ? formatOffset(first.step.at - startedAt) : "";
+  const rightMeta = formatStepDuration(entry.ms);
+  return (
+    <div>
+      <button
+        type="button"
+        aria-expanded={expanded}
+        onClick={onToggle}
+        className="flex min-h-[34px] w-full items-start gap-3 rounded-lg px-3.5 py-[7px] text-left text-muted-foreground transition-colors hover:bg-muted/50 hover:text-foreground max-md:gap-2.5 max-md:py-2"
+      >
+        <span className="w-[34px] shrink-0 pt-0.5 text-xs tabular-nums">{offset}</span>
+        <span className="min-w-0 flex-1 truncate text-sm leading-5">
+          {t("agents.run.prepared", { count: entry.rows.length })}
+        </span>
+        {rightMeta && <span className="shrink-0 pt-0.5 text-[13px] tabular-nums">{rightMeta}</span>}
+      </button>
+      {expanded &&
+        entry.rows.map((row) => (
+          <StepRow
+            key={`${row.seq}-${row.step.attempt}`}
+            workspaceId={workspaceId}
+            row={row}
+            startedAt={startedAt}
+            selected={selectedSeq === row.seq}
+            onSelect={() => onSelect(row.seq)}
+          />
+        ))}
+    </div>
+  );
+}
+
 function VirtualizedStepList({
-  rows,
+  workspaceId,
+  entries,
+  expandedPreps,
+  onTogglePrep,
   startedAt,
   selectedSeq,
   scrollRequest,
   onSelect,
 }: {
-  rows: readonly StepDisplayRow[];
+  workspaceId: string;
+  entries: readonly DisplayEntry[];
+  expandedPreps: ReadonlySet<number>;
+  onTogglePrep: (prepSeq: number) => void;
   startedAt: number;
   selectedSeq: number | null;
   scrollRequest: { seq: number; nonce: number } | null;
@@ -670,25 +801,32 @@ function VirtualizedStepList({
 }) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const virtualizer = useVirtualizer({
-    count: rows.length,
+    count: entries.length,
     getScrollElement: () => scrollRef.current,
     estimateSize: () => 36,
-    getItemKey: (index) => rows[index]?.seq ?? index,
+    getItemKey: (index) => {
+      const e = entries[index];
+      return e ? `${e.kind}-${e.seq}` : index;
+    },
     overscan: 12,
   });
 
   useEffect(() => {
     if (!scrollRequest) return;
-    const index = rows.findIndex((row) => row.seq === scrollRequest.seq);
+    const index = entries.findIndex((entry) =>
+      entry.kind === "prep"
+        ? entry.seq === scrollRequest.seq || entry.rows.some((r) => r.seq === scrollRequest.seq)
+        : entry.seq === scrollRequest.seq,
+    );
     if (index >= 0) virtualizer.scrollToIndex(index, { align: "center" });
-  }, [rows, scrollRequest, virtualizer]);
+  }, [entries, scrollRequest, virtualizer]);
 
   return (
     <div ref={scrollRef} className="h-full overflow-y-auto px-2.5 py-2 max-md:px-1">
       <div className="relative w-full" style={{ height: virtualizer.getTotalSize() }}>
         {virtualizer.getVirtualItems().map((item) => {
-          const row = rows[item.index];
-          if (!row) return null;
+          const entry = entries[item.index];
+          if (!entry) return null;
           return (
             <div
               key={item.key}
@@ -697,12 +835,25 @@ function VirtualizedStepList({
               className="absolute top-0 left-0 w-full"
               style={{ transform: `translateY(${item.start}px)` }}
             >
-              <StepRow
-                row={row}
-                startedAt={startedAt}
-                selected={selectedSeq === row.seq}
-                onSelect={() => onSelect(row.seq)}
-              />
+              {entry.kind === "prep" ? (
+                <PrepGroupRows
+                  workspaceId={workspaceId}
+                  entry={entry}
+                  expanded={expandedPreps.has(entry.seq)}
+                  onToggle={() => onTogglePrep(entry.seq)}
+                  startedAt={startedAt}
+                  selectedSeq={selectedSeq}
+                  onSelect={onSelect}
+                />
+              ) : (
+                <StepRow
+                  workspaceId={workspaceId}
+                  row={entry.row}
+                  startedAt={startedAt}
+                  selected={selectedSeq === entry.row.seq}
+                  onSelect={() => onSelect(entry.row.seq)}
+                />
+              )}
             </div>
           );
         })}
@@ -743,11 +894,13 @@ function stepIcon(step: JobStep, label: string, failed: boolean) {
 }
 
 function StepRow({
+  workspaceId,
   row,
   startedAt,
   selected,
   onSelect,
 }: {
+  workspaceId: string;
   row: StepDisplayRow;
   startedAt: number;
   selected: boolean;
@@ -760,10 +913,49 @@ function StepRow({
   const diff = parseDiffStat(diffSource);
   const rightMeta = diff ? `+${diff.added} −${diff.removed}` : formatStepDuration(ms);
   const offset = formatOffset(step.at - startedAt);
-  const isText = step.kind === "text" || step.kind === "result" || step.kind === "status";
+  const isMarkdownText = step.kind === "text";
+  const isText = isMarkdownText || step.kind === "result" || step.kind === "status";
   const cleanedTitle = diff ? step.title.replace(/\s+\+\d+\s+[-−]\d+$/, "") : step.title;
   const { verb, target } = toolDisplay ?? splitStepTitle(cleanedTitle);
   const Icon = stepIcon(step, toolDisplay?.label ?? step.title, failed);
+
+  if (isMarkdownText) {
+    return (
+      // biome-ignore lint/a11y/useSemanticElements: Markdown output contains blocks and interactive links/buttons
+      <div
+        role="button"
+        tabIndex={0}
+        data-step-seq={row.seq}
+        onClick={(event) => {
+          if ((event.target as HTMLElement).closest("a, button, summary, .table-bar")) return;
+          onSelect();
+        }}
+        onKeyDown={(event) => {
+          if (event.target !== event.currentTarget) return;
+          if (event.key === "Enter" || event.key === " ") {
+            event.preventDefault();
+            onSelect();
+          }
+        }}
+        className={cn(
+          "flex min-h-[34px] w-full cursor-pointer items-start gap-3 rounded-lg px-3.5 py-2 text-left transition-colors max-md:gap-2.5",
+          selected ? "bg-muted" : "hover:bg-muted/50",
+        )}
+      >
+        <span className="w-[34px] shrink-0 pt-0.5 text-muted-foreground text-xs tabular-nums">
+          {offset}
+        </span>
+        <div className="min-w-0 flex-1 text-sm leading-[21px]">
+          <Markdown value={step.body || step.title} workspaceId={workspaceId} />
+        </div>
+        {rightMeta && (
+          <span className="shrink-0 pt-0.5 text-muted-foreground text-[13px] tabular-nums">
+            {rightMeta}
+          </span>
+        )}
+      </div>
+    );
+  }
 
   return (
     <button

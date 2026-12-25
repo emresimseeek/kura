@@ -433,11 +433,14 @@ type TeamNode struct {
 	CreatedAt    int64   `db:"created_at" json:"created_at"`
 	UpdatedAt    int64   `db:"updated_at" json:"updated_at"`
 
-	EffectiveProgram      string `db:"effective_program" json:"effective_program"`
-	EffectiveModel        string `db:"effective_model" json:"effective_model"`
-	EffectiveEffort       string `db:"effective_effort" json:"effective_effort"`
-	EffectiveInstructions string `db:"effective_instructions" json:"effective_instructions"`
-	SetupEnabled          bool   `db:"setup_enabled" json:"setup_enabled"`
+	EffectiveProgram      string    `db:"effective_program" json:"effective_program"`
+	EffectiveModel        string    `db:"effective_model" json:"effective_model"`
+	EffectiveEffort       string    `db:"effective_effort" json:"effective_effort"`
+	EffectiveInstructions string    `db:"effective_instructions" json:"effective_instructions"`
+	SetupEnabled          bool      `db:"setup_enabled" json:"setup_enabled"`
+	HasRunner             bool      `db:"has_runner" json:"has_runner"`
+	ActiveJob             *AgentJob `db:"-" json:"active_job,omitempty"`
+	TokensToday           int64     `db:"-" json:"tokens_today"`
 }
 
 type TeamNodeInput struct {
@@ -468,7 +471,8 @@ const teamNodeSelect = `SELECT n.id, n.project_id, n.role, n.agent_id, u.name AS
 	COALESCE(n.model, s.model, '') AS effective_model,
 	COALESCE(n.effort, s.effort, '') AS effective_effort,
 	COALESCE(n.instructions, s.instructions, '') AS effective_instructions,
-	COALESCE(s.enabled, FALSE) AS setup_enabled
+	COALESCE(s.enabled, FALSE) AS setup_enabled,
+	CASE WHEN s.runner_id IS NOT NULL THEN TRUE ELSE FALSE END AS has_runner
 	FROM team_nodes n
 	JOIN users u ON u.id = n.agent_id
 	LEFT JOIN agent_setups s ON s.agent_id = n.agent_id `
@@ -492,6 +496,70 @@ func (s *Service) TeamNodes(ctx context.Context, a Actor, projectID string) ([]T
 	out := []TeamNode{}
 	if err := q.Select(ctx, &out, teamNodeSelect+`WHERE n.project_id = ? ORDER BY CASE WHEN n.parent_id IS NULL THEN 0 ELSE 1 END, n.position, n.id`, projectID); err != nil {
 		return nil, err
+	}
+	if len(out) > 0 {
+		ownerByAgent := make(map[string]string, len(out))
+		for i := range out {
+			ownerByAgent[out[i].AgentID] = out[i].OwnerID
+		}
+		nowTime := s.clock()
+		nowMs := nowTime.UnixMilli()
+		var openJobs []AgentJob
+		if err := q.Select(ctx, &openJobs, jobSelect+`WHERE j.project_id = ? AND j.agent_id IS NOT NULL AND j.state IN ('queued', 'running', 'waiting')
+			ORDER BY CASE j.state WHEN 'running' THEN 0 WHEN 'waiting' THEN 1 ELSE 2 END, j.id DESC`, projectID); err != nil {
+			return nil, err
+		}
+		activeByAgent := make(map[string]*AgentJob, len(out))
+		for i := range openJobs {
+			aid := deref(openJobs[i].AgentID)
+			if aid == "" || activeByAgent[aid] != nil {
+				continue
+			}
+			if openJobs[i].IssueID == nil && acc.Level < canWrite && ownerByAgent[aid] != a.UserID {
+				continue
+			}
+			openJobs[i].fill(nowMs)
+			jobCopy := openJobs[i]
+			activeByAgent[aid] = &jobCopy
+		}
+
+		zone := time.UTC
+		if a.UserID != "" {
+			zone, err = ownerZone(ctx, q, a.UserID)
+			if err != nil {
+				return nil, err
+			}
+		}
+		startMs, nextMs := dayBounds(nowTime, zone)
+		var tokenRows []struct {
+			AgentID string `db:"agent_id"`
+			Tokens  int64  `db:"tokens"`
+		}
+		if acc.Level >= canWrite {
+			err = q.Select(ctx, &tokenRows, `SELECT agent_id, COALESCE(CAST(SUM(tokens_used) AS BIGINT), 0) AS tokens
+				FROM agent_jobs
+				WHERE project_id = ? AND agent_id IS NOT NULL
+					AND COALESCE(started_at, created_at) >= ? AND COALESCE(started_at, created_at) < ?
+				GROUP BY agent_id`, projectID, startMs, nextMs)
+		} else {
+			err = q.Select(ctx, &tokenRows, `SELECT j.agent_id, COALESCE(CAST(SUM(j.tokens_used) AS BIGINT), 0) AS tokens
+				FROM agent_jobs j
+				WHERE j.project_id = ? AND j.agent_id IS NOT NULL
+					AND COALESCE(j.started_at, j.created_at) >= ? AND COALESCE(j.started_at, j.created_at) < ?
+					AND (j.issue_id IS NOT NULL OR EXISTS (SELECT 1 FROM users u WHERE u.id = j.agent_id AND u.owner_id = ?))
+				GROUP BY j.agent_id`, projectID, startMs, nextMs, a.UserID)
+		}
+		if err != nil {
+			return nil, err
+		}
+		tokensByAgent := make(map[string]int64, len(tokenRows))
+		for _, r := range tokenRows {
+			tokensByAgent[r.AgentID] = r.Tokens
+		}
+		for i := range out {
+			out[i].ActiveJob = activeByAgent[out[i].AgentID]
+			out[i].TokensToday = tokensByAgent[out[i].AgentID]
+		}
 	}
 	if acc.Level < canManage {
 		for i := range out {
@@ -1352,6 +1420,105 @@ func (s *Service) TalkJobs(ctx context.Context, a Actor, projectID, agentID stri
 	return out, nil
 }
 
+const inputKindTalkAnswer = "answer"
+
+func firstNonEmptyLine(s string, maxRunes int) string {
+	for _, raw := range strings.Split(s, "\n") {
+		line := strings.TrimSpace(strings.TrimRight(raw, "\r"))
+		if line != "" {
+			return cutRunes(line, maxRunes)
+		}
+	}
+	return ""
+}
+
+func extractTalkAnswerFromSteps(steps []JobStep) string {
+	var before, after string
+	var prevWasText bool
+	var prevTextAt int64
+	for _, st := range steps {
+		if st.Kind == "tool" {
+			if strings.TrimSpace(after) != "" {
+				before = after
+				after = ""
+			}
+			prevWasText = false
+			continue
+		}
+		if st.Kind == "text" && st.Body != "" {
+			if prevWasText && st.At == prevTextAt {
+				after += st.Body
+			} else {
+				if strings.TrimSpace(after) != "" {
+					after += "\n\n"
+				}
+				after += st.Body
+			}
+			prevWasText = true
+			prevTextAt = st.At
+			continue
+		}
+		prevWasText = false
+	}
+	if strings.TrimSpace(after) != "" {
+		return strings.TrimSpace(after)
+	}
+	return strings.TrimSpace(before)
+}
+
+func (s *Service) talkAnswerForEndedJob(ctx context.Context, q *store.Q, jobID string, attempt int64, outcome, detail string) (string, error) {
+	switch outcome {
+	case jobDone:
+		var steps []JobStep
+		if attempt > 0 {
+			if err := q.Select(ctx, &steps, `SELECT job_id, seq, attempt, kind, title, body, at, ms FROM agent_job_steps WHERE job_id = ? AND attempt = ? ORDER BY seq ASC`, jobID, attempt); err != nil {
+				return "", err
+			}
+		}
+		if len(steps) == 0 {
+			if err := q.Select(ctx, &steps, `SELECT job_id, seq, attempt, kind, title, body, at, ms FROM agent_job_steps WHERE job_id = ? ORDER BY seq ASC`, jobID); err != nil {
+				return "", err
+			}
+		}
+		body := extractTalkAnswerFromSteps(steps)
+		if body == "" && strings.TrimSpace(detail) != "" {
+			body = strings.TrimSpace(detail)
+		}
+		return body, nil
+	case "time":
+		return "Failed: " + firstNonEmpty(strings.TrimSpace(detail), "Time limit reached"), nil
+	case jobFailed:
+		if strings.TrimSpace(detail) != "" {
+			return "Failed: " + strings.TrimSpace(detail), nil
+		}
+		return "Failed", nil
+	case jobStopped:
+		d := strings.TrimSpace(detail)
+		if d != "" && d != "Stopped" {
+			return "Stopped: " + d, nil
+		}
+		return "Stopped", nil
+	default:
+		return "", nil
+	}
+}
+
+func (s *Service) saveTalkJobAnswer(ctx context.Context, q *store.Q, j AgentJob, attempt int64, outcome, detail string, now int64) error {
+	if j.TalkID == nil {
+		return nil
+	}
+	var exists bool
+	if err := q.Get(ctx, &exists, `SELECT EXISTS (SELECT 1 FROM agent_job_inputs WHERE job_id = ? AND kind = ?)`, j.ID, inputKindTalkAnswer); err != nil || exists {
+		return err
+	}
+	body, err := s.talkAnswerForEndedJob(ctx, q, j.ID, attempt, outcome, detail)
+	if err != nil || body == "" {
+		return err
+	}
+	return q.Insert(ctx, "agent_job_inputs", "id, job_id, kind, author_id, body, created_at, delivered_at",
+		store.NewID(), j.ID, inputKindTalkAnswer, nil, body, now, now)
+}
+
 func (s *Service) TalkMessages(ctx context.Context, a Actor, projectID, agentID, before string, limit int) ([]TalkMessage, error) {
 	q := s.DB.Q()
 	acc, err := s.project(ctx, q, a, projectID, canRead)
@@ -1379,20 +1546,116 @@ func (s *Service) TalkMessages(ctx context.Context, a Actor, projectID, agentID,
 	if err != nil {
 		return nil, err
 	}
-	f := filter{}
-	f.add("j.talk_id = ? AND inp.kind = 'message'", t.ID)
-	if before != "" {
-		f.add("inp.id < ?", before)
-	}
 	if limit <= 0 {
 		limit = 50
 	}
 	limit = min(limit, 200)
+
+	var (
+		hasAnchor bool
+		anchorAt  int64
+		anchorID  string
+	)
+	if before != "" {
+		anchorID = before
+		if jobID, ok := strings.CutPrefix(before, "ans-"); ok && jobID != "" {
+			err := q.Get(ctx, &anchorAt, `SELECT COALESCE(ended_at, created_at) FROM agent_jobs WHERE id = ? AND talk_id = ?`, jobID, t.ID)
+			if err == nil {
+				hasAnchor = true
+			} else if !store.NotFound(err) {
+				return nil, err
+			}
+		} else {
+			err := q.Get(ctx, &anchorAt, `SELECT inp.created_at FROM agent_job_inputs inp JOIN agent_jobs j ON j.id = inp.job_id
+				WHERE inp.id = ? AND j.talk_id = ? AND inp.kind IN ('message', ?)`, before, t.ID, inputKindTalkAnswer)
+			if err == nil {
+				hasAnchor = true
+			} else if !store.NotFound(err) {
+				return nil, err
+			}
+		}
+	}
+
+	f := filter{}
+	f.add("j.talk_id = ? AND inp.kind IN ('message', ?)", t.ID, inputKindTalkAnswer)
+	if before != "" {
+		if hasAnchor {
+			f.add("(inp.created_at < ? OR (inp.created_at = ? AND inp.id < ?))", anchorAt, anchorAt, anchorID)
+		} else {
+			f.add("inp.id < ?", before)
+		}
+	}
 	out := []TalkMessage{}
 	err = q.Select(ctx, &out, `SELECT inp.id, inp.job_id, inp.author_id, inp.body, inp.created_at, inp.delivered_at
 		FROM agent_job_inputs inp JOIN agent_jobs j ON j.id = inp.job_id
-		WHERE `+f.String()+` ORDER BY inp.id DESC LIMIT ?`, append(f.args, limit)...)
-	return out, err
+		WHERE `+f.String()+` ORDER BY inp.created_at DESC, inp.id DESC LIMIT ?`, append(f.args, limit)...)
+	if err != nil {
+		return nil, err
+	}
+
+	// Include ended talk jobs from before answers were stored, while their steps still exist.
+	var legacyJobs []struct {
+		ID      string `db:"id"`
+		Attempt int64  `db:"attempt"`
+		State   string `db:"state"`
+		Detail  string `db:"detail"`
+		EndedAt int64  `db:"ended_at"`
+	}
+	lf := filter{}
+	lf.add("j.talk_id = ? AND j.state IN ('done', 'failed', 'stopped')", t.ID)
+	lf.add("NOT EXISTS (SELECT 1 FROM agent_job_inputs a WHERE a.job_id = j.id AND a.kind = ?)", inputKindTalkAnswer)
+	if before != "" && hasAnchor {
+		lf.add("COALESCE(j.ended_at, j.created_at) <= ?", anchorAt)
+	}
+	if err := q.Select(ctx, &legacyJobs, `SELECT j.id, j.attempt, j.state, j.detail, COALESCE(j.ended_at, j.created_at) AS ended_at
+		FROM agent_jobs j
+		WHERE `+lf.String()+`
+		ORDER BY COALESCE(j.ended_at, j.created_at) DESC, j.id DESC LIMIT 200`, lf.args...); err != nil {
+		return nil, err
+	}
+	for _, lj := range legacyJobs {
+		msgID := "ans-" + lj.ID
+		if before != "" {
+			if hasAnchor {
+				if lj.EndedAt > anchorAt || (lj.EndedAt == anchorAt && msgID >= anchorID) {
+					continue
+				}
+			} else if msgID >= before {
+				continue
+			}
+		}
+		body, err := s.talkAnswerForEndedJob(ctx, q, lj.ID, lj.Attempt, lj.State, lj.Detail)
+		if err != nil {
+			return nil, err
+		}
+		if body == "" {
+			continue
+		}
+		delivered := lj.EndedAt
+		out = append(out, TalkMessage{
+			ID:          msgID,
+			JobID:       lj.ID,
+			AuthorID:    nil,
+			Body:        body,
+			CreatedAt:   lj.EndedAt,
+			DeliveredAt: &delivered,
+		})
+	}
+	if len(legacyJobs) > 0 {
+		slices.SortFunc(out, func(a, b TalkMessage) int {
+			if a.CreatedAt != b.CreatedAt {
+				if a.CreatedAt > b.CreatedAt {
+					return -1
+				}
+				return 1
+			}
+			return strings.Compare(b.ID, a.ID)
+		})
+		if len(out) > limit {
+			out = out[:limit]
+		}
+	}
+	return out, nil
 }
 
 func (s *Service) PostTalkMessage(ctx context.Context, a Actor, projectID, agentID, body string) (AgentJob, error) {

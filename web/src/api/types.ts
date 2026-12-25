@@ -2806,6 +2806,7 @@ export interface AgentJob {
   detail: string;
   wait_cause?: string;
   branch?: string;
+  talk_title?: string;
   not_before: number | null;
   created_at: number;
   started_at: number | null;
@@ -2848,6 +2849,9 @@ export interface TeamNode {
   effective_effort: string;
   effective_instructions: string;
   setup_enabled: boolean;
+  has_runner: boolean;
+  active_job?: AgentJob;
+  tokens_today: number;
 }
 
 export interface TeamNodeInput {

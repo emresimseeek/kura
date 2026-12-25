@@ -388,6 +388,7 @@ type AgentJob struct {
 
 	RepoID       *string `db:"repo_id" json:"-"`
 	Branch       string  `db:"branch" json:"branch,omitempty"`
+	TalkTitle    string  `db:"talk_title" json:"talk_title,omitempty"`
 	HeadSHA      string  `db:"head_sha" json:"-"`
 	PRNumber     *int64  `db:"pr_number" json:"-"`
 	MergeDefault bool    `db:"merge_default" json:"-"`
@@ -405,7 +406,9 @@ const jobSelect = `SELECT j.id, j.agent_id, j.issue_id, j.talk_id, j.project_id,
 	j.reason, j.state,
 	j.attempt, j.interrupts, j.detail, j.key_id, j.handed_at, j.handed_seq, j.not_before, j.created_at, j.started_at, j.ended_at,
 	j.tokens_used, j.cache_read_tokens,
-	j.repo_id, j.branch, j.head_sha, j.pr_number, j.merge_default, j.prompt_extra, j.wait_cause, j.restarted_at,
+	j.repo_id, j.branch,
+	CASE WHEN j.talk_id IS NOT NULL THEN COALESCE((SELECT inp.body FROM agent_job_inputs inp WHERE inp.job_id = j.id AND inp.kind = 'message' ORDER BY inp.created_at ASC, inp.id ASC LIMIT 1), '') ELSE '' END AS talk_title,
+	j.head_sha, j.pr_number, j.merge_default, j.prompt_extra, j.wait_cause, j.restarted_at,
 	j.brain_role_bytes, j.brain_common_bytes, j.brain_project_bytes, j.brain_task_bytes, j.brain_skills_bytes,
 	j.brain_new_session, j.brain_outside, j.brain_turn_ran, j.brain_turn_input, j.brain_turn_cache_write, j.brain_turn_cache_read, j.brain_turn_output,
 	r.last_seen_at AS runner_last_seen_at, r.paused_at AS runner_paused_at
@@ -433,6 +436,9 @@ func (j *AgentJob) fill(now int64) {
 		TurnOutput:     j.BrainTurnOutput,
 	}
 	j.Brain.fill()
+	if j.TalkTitle != "" {
+		j.TalkTitle = firstNonEmptyLine(j.TalkTitle, 160)
+	}
 }
 
 type JobStep struct {
@@ -1301,6 +1307,11 @@ func (s *Service) StopJob(ctx context.Context, a Actor, id string) (AgentJob, er
 				if err := s.stopWork(ctx, q, a, acc.Project, &is, false); err != nil {
 					return err
 				}
+			}
+		}
+		if talkID != "" {
+			if err := s.saveTalkJobAnswer(ctx, q, j, j.Attempt, jobStopped, "Stopped", s.clock().UnixMilli()); err != nil {
+				return err
 			}
 		}
 		if err := s.endJobRow(ctx, q, a, j, jobStopped, "Stopped", true); err != nil {
@@ -3169,6 +3180,11 @@ func (s *Service) RunnerEnd(ctx context.Context, ra RunnerActor, jobID string, i
 			if err := resetProgramAfterSuccess(ctx, q, ra.RunnerID, j.Program, now); err != nil {
 				return err
 			}
+			if j.TalkID != nil {
+				if err := s.saveTalkJobAnswer(ctx, q, j, in.Attempt, jobDone, detail, now); err != nil {
+					return err
+				}
+			}
 			if err := s.publishJobTarget(ctx, q, j.ID, j.IssueID, j.TalkID, j.ProjectID, "job.changed", nil); err != nil {
 				return err
 			}
@@ -3188,6 +3204,11 @@ func (s *Service) RunnerEnd(ctx context.Context, ra RunnerActor, jobID string, i
 				detail, now, j.ID); err != nil {
 				return err
 			}
+			if j.TalkID != nil {
+				if err := s.saveTalkJobAnswer(ctx, q, j, in.Attempt, jobFailed, detail, now); err != nil {
+					return err
+				}
+			}
 			if j.IssueID != nil {
 				if err := s.notifyFailedJob(ctx, q, j, in.Outcome, detail); err != nil {
 					return err
@@ -3205,6 +3226,11 @@ func (s *Service) RunnerEnd(ctx context.Context, ra RunnerActor, jobID string, i
 				detail, now, j.ID); err != nil {
 				return err
 			}
+			if j.TalkID != nil {
+				if err := s.saveTalkJobAnswer(ctx, q, j, in.Attempt, "time", detail, now); err != nil {
+					return err
+				}
+			}
 			if j.IssueID != nil {
 				if err := s.notifyFailedJob(ctx, q, j, in.Outcome, detail); err != nil {
 					return err
@@ -3218,6 +3244,11 @@ func (s *Service) RunnerEnd(ctx context.Context, ra RunnerActor, jobID string, i
 			if err := q.Exec(ctx, `UPDATE agent_jobs SET state = 'stopped', wait_cause = '', detail = ?, handed_at = NULL, handed_seq = 0, ended_at = ? WHERE id = ?`,
 				detail, now, j.ID); err != nil {
 				return err
+			}
+			if j.TalkID != nil {
+				if err := s.saveTalkJobAnswer(ctx, q, j, in.Attempt, jobStopped, detail, now); err != nil {
+					return err
+				}
 			}
 		case "waiting":
 			cause := firstNonEmpty(waitCause, waitCauseLeak)

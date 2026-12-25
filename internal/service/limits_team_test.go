@@ -816,3 +816,185 @@ func TestAgentJobModelAndEffort(t *testing.T) {
 		}
 	})
 }
+
+func TestTalkAnswerStoredAndSurvivesStepTrim(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		f := e.runnerSetup("AnswerBox", worksForMembers)
+		member := e.join("Ana Member", "member")
+		viewer := e.join("Val Viewer", "viewer")
+
+		j1 := must(e.PostTalkMessage(ctx, member, e.p.ID, f.bot.UserID, "First line\nSecond line"))(t)
+		if j1.TalkTitle != "First line" {
+			t.Fatalf("expected talk_title %q, got %q", "First line", j1.TalkTitle)
+		}
+		poll := f.poll("i-ans", nil, 1)
+		if len(poll.Jobs) != 1 {
+			t.Fatalf("expected 1 handed talk job, got %d", len(poll.Jobs))
+		}
+		rj := poll.Jobs[0]
+		// Send a second message while the first job runs; it must stay ordered before the final answer.
+		f.now = f.now.Add(5 * time.Second)
+		_ = must(e.PostTalkMessage(ctx, member, e.p.ID, f.bot.UserID, "Follow-up while running"))(t)
+
+		e.ok(e.RunnerSteps(ctx, f.ra, rj.ID, RunnerStepsInput{
+			Attempt: rj.Attempt,
+			Steps: []RunnerStepInput{
+				{Seq: 1, Kind: "text", Body: "Checking first.", At: f.now.UnixMilli()},
+				{Seq: 2, Kind: "tool", Title: "mcp__kura__list_projects", At: f.now.UnixMilli() + 1},
+				{Seq: 3, Kind: "text", Body: "Part 1 ", At: f.now.UnixMilli() + 2},
+				{Seq: 4, Kind: "text", Body: "and Part 2.", At: f.now.UnixMilli() + 2},
+			},
+		}))
+		f.now = f.now.Add(10 * time.Second)
+		e.ok(e.RunnerEnd(ctx, f.ra, rj.ID, RunnerEndInput{Attempt: rj.Attempt, Outcome: "done"}))
+
+		// Answer row is stored with delivered_at set so runner never receives it again.
+		if n := e.count(`SELECT COUNT(*) FROM agent_job_inputs WHERE job_id = ? AND kind = 'answer' AND delivered_at IS NOT NULL`, rj.ID); n != 1 {
+			t.Fatalf("expected 1 delivered answer input row, got %d", n)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM agent_job_inputs WHERE job_id = ? AND kind = 'answer' AND delivered_at IS NULL`, rj.ID); n != 0 {
+			t.Fatalf("answer row must never stay undelivered, got %d", n)
+		}
+
+		// Delete all steps; the answer must survive.
+		e.sql(`DELETE FROM agent_job_steps WHERE job_id = ?`, rj.ID)
+
+		msgs := must(e.TalkMessages(ctx, member, e.p.ID, f.bot.UserID, "", 50))(t)
+		if len(msgs) != 3 {
+			t.Fatalf("expected 3 talk messages (2 human + 1 answer), got %+v", msgs)
+		}
+		// Newest first: answer, follow-up, first message.
+		if msgs[0].AuthorID != nil || msgs[0].Body != "Part 1 and Part 2." {
+			t.Fatalf("unexpected newest message (answer): %+v", msgs[0])
+		}
+		if deref(msgs[1].AuthorID) != member.UserID || msgs[1].Body != "Follow-up while running" {
+			t.Fatalf("unexpected second message: %+v", msgs[1])
+		}
+		if deref(msgs[2].AuthorID) != member.UserID || msgs[2].Body != "First line\nSecond line" {
+			t.Fatalf("unexpected oldest message: %+v", msgs[2])
+		}
+		e.refused(skip(e.TalkMessages(ctx, viewer, e.p.ID, f.bot.UserID, "", 50)), "forbidden")
+	})
+}
+
+func TestTalkAnswerLegacyStepsAndPaging(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		f := e.runnerSetup("LegacyTalkBox", worksForMembers)
+		member := e.join("Leo Member", "member")
+
+		j := must(e.PostTalkMessage(ctx, member, e.p.ID, f.bot.UserID, "Legacy question"))(t)
+		endedAt := f.now.Add(15 * time.Second).UnixMilli()
+		e.sql(`UPDATE agent_jobs SET state = 'done', attempt = 1, ended_at = ? WHERE id = ?`, endedAt, j.ID)
+		e.sql(`INSERT INTO agent_job_steps (job_id, seq, attempt, kind, title, body, at, ms) VALUES
+			(?, 1, 1, 'text', '', 'Before tool', ?, 0),
+			(?, 2, 1, 'tool', 'Read', '', ?, 10)`, j.ID, endedAt-200, j.ID, endedAt-100)
+
+		// Empty text after last tool falls back to the text before it.
+		page1 := must(e.TalkMessages(ctx, member, e.p.ID, f.bot.UserID, "", 1))(t)
+		if len(page1) != 1 || page1[0].AuthorID != nil || page1[0].Body != "Before tool" {
+			t.Fatalf("expected legacy answer fallback on page 1, got %+v", page1)
+		}
+		page2 := must(e.TalkMessages(ctx, member, e.p.ID, f.bot.UserID, page1[0].ID, 10))(t)
+		if len(page2) != 1 || page2[0].Body != "Legacy question" {
+			t.Fatalf("expected human message on page 2 after legacy anchor, got %+v", page2)
+		}
+	})
+}
+
+func TestTalkAnswerFailedAndStopped(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		f := e.runnerSetup("FailStopTalkBox", worksForMembers)
+		member := e.join("Sam Member", "member")
+
+		// Failed job records a one-line answer.
+		j1 := must(e.PostTalkMessage(ctx, member, e.p.ID, f.bot.UserID, "Do fail"))(t)
+		poll := f.poll("i-fail", nil, 1)
+		if len(poll.Jobs) != 1 || poll.Jobs[0].ID != j1.ID {
+			t.Fatalf("expected j1 handed, got %+v", poll.Jobs)
+		}
+		f.now = f.now.Add(5 * time.Second)
+		e.ok(e.RunnerEnd(ctx, f.ra, j1.ID, RunnerEndInput{Attempt: poll.Jobs[0].Attempt, Outcome: "failed", Detail: "crash"}))
+
+		// Stopped job records a one-line answer.
+		f.now = f.now.Add(5 * time.Second)
+		j2 := must(e.PostTalkMessage(ctx, member, e.p.ID, f.bot.UserID, "Do stop"))(t)
+		f.now = f.now.Add(2 * time.Second)
+		_ = must(e.StopJob(ctx, member, j2.ID))(t)
+
+		msgs := must(e.TalkMessages(ctx, member, e.p.ID, f.bot.UserID, "", 10))(t)
+		if len(msgs) != 4 {
+			t.Fatalf("expected 4 messages, got %+v", msgs)
+		}
+		if msgs[0].AuthorID != nil || msgs[0].Body != "Stopped" {
+			t.Fatalf("expected stopped answer newest, got %+v", msgs[0])
+		}
+		if msgs[2].AuthorID != nil || msgs[2].Body != "Failed: crash" {
+			t.Fatalf("expected failed answer, got %+v", msgs[2])
+		}
+	})
+}
+
+func TestTeamNodesStatusAndTokensToday(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		f := e.runnerSetup("TeamLiveBox", worksForMembers)
+		e.sql(`UPDATE users SET time_zone = 'UTC' WHERE id = ?`, e.owner.UserID)
+		must(e.CreateTeamNode(ctx, e.owner, e.p.ID, TeamNodeInput{
+			Role: "Lead", AgentID: f.bot.UserID,
+		}))(t)
+		manual := e.agent(e.owner, "ManualBot")
+		must(e.CreateTeamNode(ctx, e.owner, e.p.ID, TeamNodeInput{
+			Role: "Manual", AgentID: manual.UserID,
+		}))(t)
+
+		nowMs := f.now.UnixMilli()
+		yesterdayMs := f.now.Add(-25 * time.Hour).UnixMilli()
+		is := e.issue("In review issue", IssueInput{})
+		e.sql(`UPDATE issues SET assignee_id = ?, agent_state = 'working' WHERE id = ?`, f.bot.UserID, is.ID)
+
+		// Done issue job today (99k), done talk job today (65k), old job yesterday (10k).
+		e.sql(`INSERT INTO agent_jobs (id, agent_id, issue_id, project_id, runner_id, program, reason, state, attempt, detail, tokens_used, created_at, started_at, ended_at)
+			VALUES (?, ?, ?, ?, ?, 'codex', 'assigned', 'done', 1, '', 99000, ?, ?, ?)`,
+			store.NewID(), f.bot.UserID, is.ID, e.p.ID, f.runner.ID, nowMs, nowMs, nowMs+1000)
+		e.sql(`INSERT INTO agent_jobs (id, agent_id, issue_id, project_id, runner_id, program, reason, state, attempt, detail, tokens_used, created_at, started_at, ended_at)
+			VALUES (?, ?, NULL, ?, ?, 'codex', 'message', 'done', 1, '', 65000, ?, ?, ?)`,
+			store.NewID(), f.bot.UserID, e.p.ID, f.runner.ID, nowMs, nowMs, nowMs+1000)
+		e.sql(`INSERT INTO agent_jobs (id, agent_id, issue_id, project_id, runner_id, program, reason, state, attempt, detail, tokens_used, created_at, started_at, ended_at)
+			VALUES (?, ?, ?, ?, ?, 'codex', 'assigned', 'done', 1, '', 10000, ?, ?, ?)`,
+			store.NewID(), f.bot.UserID, is.ID, e.p.ID, f.runner.ID, yesterdayMs, yesterdayMs, yesterdayMs+1000)
+
+		nodes := must(e.TeamNodes(ctx, e.owner, e.p.ID))(t)
+		var lead, man *TeamNode
+		for i := range nodes {
+			if nodes[i].AgentID == f.bot.UserID {
+				lead = &nodes[i]
+			}
+			if nodes[i].AgentID == manual.UserID {
+				man = &nodes[i]
+			}
+		}
+		if lead == nil || !lead.HasRunner || lead.ActiveJob != nil || lead.TokensToday != 164000 {
+			t.Fatalf("unexpected lead node (expected has_runner=true, active_job=nil, tokens_today=164000): %+v", lead)
+		}
+		if man == nil || man.HasRunner || man.TokensToday != 0 {
+			t.Fatalf("unexpected manual node: %+v", man)
+		}
+
+		// When a running issue job exists, active_job exposes it.
+		openID := store.NewID()
+		e.sql(`INSERT INTO agent_jobs (id, agent_id, issue_id, project_id, runner_id, program, reason, state, attempt, detail, created_at, started_at)
+			VALUES (?, ?, ?, ?, ?, 'codex', 'assigned', 'running', 1, '', ?, ?)`,
+			openID, f.bot.UserID, is.ID, e.p.ID, f.runner.ID, nowMs, nowMs)
+		nodes = must(e.TeamNodes(ctx, e.owner, e.p.ID))(t)
+		for i := range nodes {
+			if nodes[i].AgentID == f.bot.UserID {
+				if nodes[i].ActiveJob == nil || nodes[i].ActiveJob.ID != openID {
+					t.Fatalf("expected active_job %s, got %+v", openID, nodes[i].ActiveJob)
+				}
+			}
+		}
+	})
+}

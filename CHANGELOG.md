@@ -6,8 +6,15 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Talks now show a live status line right under the message on the canvas card, wide talk, and phone: optimistic while sending, elapsed time with the current tool call in present form, waiting/offline/signed-out states, streamed partial answer text when present, a click to open live steps, and a Stop button within reach. Screen readers announce only start and end.
+
 ### Fixed
 
+- Agents now post their final answer into the talk when a talk job ends (kept even after old steps are cleaned; failed and stopped jobs record a one-line status). Older ended talk jobs still show their answer while their steps exist, and sending or receiving a live update refreshes both the talk state and its messages.
+- Runner-backed agents now show as working only when they have an open job (running, queued, or waiting) on an issue or talk, instead of staying green after a job finishes while its issue is in review. The agents page header sums today's tokens across all jobs of the team's agents in the project (in the caller's time zone) and counts only running jobs as working.
+- In the run view, agent text renders as Markdown, talk runs show the first line of the message that started them, finished runs adjust the composer placeholder and behavior (sending a new talk message for talks, disabled for finished issue runs), short runs within one minute show start and duration below the bar, and consecutive preparation calls such as `ToolSearch` and `whoami` fold into one expandable line.
 - In the run view on wide screens, clicking a timeline segment or step no longer darkens the screen with the hidden phone sheet; wide screens use only the right panel and narrow screens use only the sheet.
 - Clicking a timeline segment scrolls the step list to that step and marks both the row and the segment.
 - Tool calls now store their input (compact JSON with secrets redacted) across all four agent programs, display one readable line per call with its result folded into the detail panel (overlapping calls that cannot be paired for sure stay separate), mark failed calls visibly, format JSON with collapsible long parts, and show the actual model and thinking level in the run header.

@@ -395,6 +395,204 @@ export function formatToolCall(
   };
 }
 
+/** Formats a running tool step in the present progressive form for live talk lines. */
+export function formatToolCallActive(
+  title: string,
+  body: string,
+  translate: TranslateFn = defaultT,
+): string {
+  const info = parseToolTitle(title);
+  const parsed = parseJsonValue(body);
+  const target = pickUsefulInputValue(parsed, body, info.titleTarget);
+
+  if (info.isKura && info.name in kuraToolActiveMap) {
+    let key = kuraToolActiveMap[info.name];
+    if (
+      info.name === "search" &&
+      parsed &&
+      typeof parsed === "object" &&
+      !Array.isArray(parsed) &&
+      (parsed as Record<string, unknown>).kind === "page"
+    ) {
+      key = "run.toolActive.search_wiki";
+    }
+    if (key) {
+      let verb = translate(`agents.${key}`);
+      if (!target && verb.endsWith(":")) verb = verb.slice(0, -1);
+      return target ? `${verb} ${target}` : verb;
+    }
+  }
+
+  const lower = info.name.toLowerCase();
+  if (lower === "toolsearch") return translate("agents.run.toolActive.builtin_prep");
+  if (lower === "read") {
+    const verb = translate("agents.run.toolActive.builtin_read");
+    return target ? `${verb} ${target}` : verb;
+  }
+  if (lower === "edit" || lower === "write" || lower === "edit files") {
+    const verb = translate("agents.run.toolActive.builtin_edit");
+    return target ? `${verb} ${target}` : verb;
+  }
+  if (lower === "bash" || lower === "command") {
+    const verb = translate("agents.run.toolActive.builtin_run");
+    return target ? `${verb} ${target}` : verb;
+  }
+  if (lower === "grep" || lower === "glob" || lower === "web search" || lower === "websearch") {
+    const verb = translate("agents.run.toolActive.builtin_search");
+    return target ? `${verb} ${target}` : verb;
+  }
+
+  const fallback = formatToolCall(title, body, translate);
+  return fallback.label;
+}
+
+type KuraToolActiveKey =
+  | "run.toolActive.get_task"
+  | "run.toolActive.claim_task"
+  | "run.toolActive.create_task"
+  | "run.toolActive.update_task"
+  | "run.toolActive.update_tasks"
+  | "run.toolActive.update_task_status"
+  | "run.toolActive.update_task_assignee"
+  | "run.toolActive.move_task"
+  | "run.toolActive.delete_task"
+  | "run.toolActive.duplicate_task"
+  | "run.toolActive.get_task_relations"
+  | "run.toolActive.create_task_relation"
+  | "run.toolActive.delete_task_relation"
+  | "run.toolActive.attach_label_to_task"
+  | "run.toolActive.detach_label_from_task"
+  | "run.toolActive.add_task_link"
+  | "run.toolActive.create_task_comment"
+  | "run.toolActive.list_task_comments"
+  | "run.toolActive.update_task_comment"
+  | "run.toolActive.ask_question"
+  | "run.toolActive.review_task"
+  | "run.toolActive.merge_pull_request"
+  | "run.toolActive.search"
+  | "run.toolActive.search_wiki"
+  | "run.toolActive.list_pages"
+  | "run.toolActive.get_page"
+  | "run.toolActive.create_page"
+  | "run.toolActive.update_page"
+  | "run.toolActive.create_page_comment"
+  | "run.toolActive.link_page_to_task"
+  | "run.toolActive.brain_read"
+  | "run.toolActive.brain_search"
+  | "run.toolActive.brain_change"
+  | "run.toolActive.get_project"
+  | "run.toolActive.list_projects"
+  | "run.toolActive.get_project_standards"
+  | "run.toolActive.list_sprints"
+  | "run.toolActive.list_releases"
+  | "run.toolActive.order_builds"
+  | "run.toolActive.run_build"
+  | "run.toolActive.build_wait"
+  | "run.toolActive.build_output"
+  | "run.toolActive.build_queue"
+  | "run.toolActive.whoami"
+  | "run.toolActive.propose_agent";
+
+const kuraToolActiveMap: Readonly<Record<string, KuraToolActiveKey>> = {
+  get_task: "run.toolActive.get_task",
+  claim_task: "run.toolActive.claim_task",
+  create_task: "run.toolActive.create_task",
+  update_task: "run.toolActive.update_task",
+  update_tasks: "run.toolActive.update_tasks",
+  update_task_status: "run.toolActive.update_task_status",
+  update_task_assignee: "run.toolActive.update_task_assignee",
+  move_task: "run.toolActive.move_task",
+  delete_task: "run.toolActive.delete_task",
+  duplicate_task: "run.toolActive.duplicate_task",
+  get_task_relations: "run.toolActive.get_task_relations",
+  create_task_relation: "run.toolActive.create_task_relation",
+  delete_task_relation: "run.toolActive.delete_task_relation",
+  attach_label_to_task: "run.toolActive.attach_label_to_task",
+  detach_label_from_task: "run.toolActive.detach_label_from_task",
+  add_task_link: "run.toolActive.add_task_link",
+  create_task_comment: "run.toolActive.create_task_comment",
+  list_task_comments: "run.toolActive.list_task_comments",
+  update_task_comment: "run.toolActive.update_task_comment",
+  ask_question: "run.toolActive.ask_question",
+  review_task: "run.toolActive.review_task",
+  merge_pull_request: "run.toolActive.merge_pull_request",
+  search: "run.toolActive.search",
+  list_pages: "run.toolActive.list_pages",
+  get_page: "run.toolActive.get_page",
+  create_page: "run.toolActive.create_page",
+  update_page: "run.toolActive.update_page",
+  create_page_comment: "run.toolActive.create_page_comment",
+  link_page_to_task: "run.toolActive.link_page_to_task",
+  brain_read: "run.toolActive.brain_read",
+  brain_search: "run.toolActive.brain_search",
+  brain_change: "run.toolActive.brain_change",
+  get_project: "run.toolActive.get_project",
+  list_projects: "run.toolActive.list_projects",
+  get_project_standards: "run.toolActive.get_project_standards",
+  list_sprints: "run.toolActive.list_sprints",
+  list_releases: "run.toolActive.list_releases",
+  order_builds: "run.toolActive.order_builds",
+  run_build: "run.toolActive.run_build",
+  build_wait: "run.toolActive.build_wait",
+  build_output: "run.toolActive.build_output",
+  build_queue: "run.toolActive.build_queue",
+  whoami: "run.toolActive.whoami",
+  propose_agent: "run.toolActive.propose_agent",
+};
+
+const prepToolNames = new Set([
+  "ToolSearch",
+  "whoami",
+  "list_projects",
+  "list_workspaces",
+  "list_workspace_members",
+  "list_workspace_labels",
+  "get_project_standards",
+  "build_queue",
+]);
+
+export type DisplayEntry =
+  | { kind: "row"; seq: number; row: StepDisplayRow }
+  | { kind: "prep"; seq: number; rows: StepDisplayRow[]; ms: number };
+
+/** Returns true when a tool row only prepares context and did not fail. */
+export function isPrepToolRow(row: StepDisplayRow): boolean {
+  if (row.step.kind !== "tool" || row.failed) return false;
+  const info = parseToolTitle(row.step.title);
+  if (info.server && info.server !== "kura" && info.server !== "runner") return false;
+  return prepToolNames.has(info.name);
+}
+
+/** Folds runs of 2 or more consecutive preparation tool rows into one quiet entry. */
+export function foldPrepRows(rows: readonly StepDisplayRow[]): DisplayEntry[] {
+  const out: DisplayEntry[] = [];
+  let i = 0;
+  while (i < rows.length) {
+    const current = rows[i];
+    if (!current) break;
+    if (!isPrepToolRow(current)) {
+      out.push({ kind: "row", seq: current.seq, row: current });
+      i++;
+      continue;
+    }
+    let j = i + 1;
+    while (j < rows.length) {
+      const next = rows[j];
+      if (!next || !isPrepToolRow(next)) break;
+      j++;
+    }
+    const group = rows.slice(i, j);
+    if (group.length >= 2) {
+      const ms = group.reduce((sum, item) => sum + item.ms, 0);
+      out.push({ kind: "prep", seq: current.seq, rows: group, ms });
+    } else {
+      out.push({ kind: "row", seq: current.seq, row: current });
+    }
+    i = j;
+  }
+  return out;
+}
+
 export function formatEffortLabel(effort: string, translate: TranslateFn = defaultT): string {
   switch (effort) {
     case "low":

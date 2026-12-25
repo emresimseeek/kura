@@ -477,7 +477,15 @@ function createUpdater(queryClient: QueryClient) {
             .get<AgentJob>(`/jobs/${id}`)
             .then((job) => {
               patchJobInCache(queryClient, job);
+              const teamKey = keys.projectTeam(job.project_id);
+              if (queryClient.getQueryCache().find({ queryKey: teamKey, type: "active" })) {
+                void queryClient.invalidateQueries({ queryKey: teamKey, exact: true });
+              }
               if (job.talk_id && job.agent_id) {
+                const talksKey = keys.projectTalks(job.project_id);
+                if (queryClient.getQueryCache().find({ queryKey: talksKey, type: "active" })) {
+                  void queryClient.invalidateQueries({ queryKey: talksKey, exact: true });
+                }
                 const msgKey = keys.projectTalkMessages(job.project_id, job.agent_id);
                 if (queryClient.getQueryCache().find({ queryKey: msgKey, type: "active" })) {
                   void queryClient.invalidateQueries({ queryKey: msgKey, exact: true });

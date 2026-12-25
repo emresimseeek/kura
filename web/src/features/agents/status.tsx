@@ -15,7 +15,15 @@ export interface AgentLiveStatus {
 }
 
 /** Green halo for running, amber for waiting/queued, red for failed, muted gray for idle. */
-export function StatusDot({ tone, className }: { tone: LiveTone; className?: string }) {
+export function StatusDot({
+  tone,
+  pulse = false,
+  className,
+}: {
+  tone: LiveTone;
+  pulse?: boolean;
+  className?: string;
+}) {
   return (
     <span
       aria-hidden="true"
@@ -23,6 +31,7 @@ export function StatusDot({ tone, className }: { tone: LiveTone; className?: str
         "block size-[7px] shrink-0 rounded-full",
         tone === "running" &&
           "bg-[var(--tag-green)] shadow-[0_0_0_3px_color-mix(in_oklab,var(--tag-green)_20%,transparent)]",
+        tone === "running" && pulse && "motion-safe:animate-pulse",
         tone === "waiting" && "bg-[var(--tag-amber)]",
         tone === "error" && "bg-[var(--tag-red)]",
         tone === "idle" && "bg-muted-foreground/45",
@@ -132,7 +141,33 @@ export function jobWaitText(job: Pick<AgentJob, "wait_cause" | "detail">): strin
   return job.detail;
 }
 
-/** Derives the single calm status line for a team node from its talk job and assigned issues. */
+function isOpenJob(job: AgentJob | null | undefined): job is AgentJob {
+  return Boolean(
+    job && (job.state === "running" || job.state === "waiting" || job.state === "queued"),
+  );
+}
+
+function pickBestOpenJob(
+  a: AgentJob | null | undefined,
+  b: AgentJob | null | undefined,
+): AgentJob | null {
+  const rank = (job: AgentJob | null | undefined) => {
+    if (!isOpenJob(job)) return 99;
+    if (job.state === "running" && !job.runner_away) return 0;
+    if (job.state === "running") return 1;
+    if (job.state === "waiting") return 2;
+    return 3;
+  };
+  const ra = rank(a);
+  const rb = rank(b);
+  if (ra === 99 && rb === 99) return null;
+  if (ra < rb) return a ?? null;
+  if (rb < ra) return b ?? null;
+  if (a && b) return b.created_at > a.created_at ? b : a;
+  return a ?? b ?? null;
+}
+
+/** Derives the single calm status line for a team node from its jobs and (when no runner) issues. */
 export function deriveAgentStatus(
   node: TeamNode,
   talks: readonly ProjectTalk[] | undefined,
@@ -151,44 +186,60 @@ export function deriveAgentStatus(
 
   const talk = talks?.find((item) => item.agent_id === node.agent_id);
   const talkJob = talk?.job ?? null;
-  const activeIssue = issues?.find(
-    (issue) =>
-      issue.assignee_id === node.agent_id &&
-      (issue.agent_state === "working" ||
-        issue.agent_state === "waiting" ||
-        issue.agent_state === "queued" ||
-        issue.agent_state === "quiet"),
-  );
+  const openJob = pickBestOpenJob(node.active_job ?? null, talkJob);
 
-  if (
-    talkJob &&
-    (talkJob.state === "running" || talkJob.state === "waiting" || talkJob.state === "queued")
-  ) {
-    const waitText = jobWaitText(talkJob);
+  if (openJob) {
+    const jobIssue = openJob.issue_id
+      ? (issues?.find((item) => item.id === openJob.issue_id) ?? null)
+      : null;
+    const waitText = jobWaitText(openJob);
+    let line: string;
+    if (openJob.runner_away && (openJob.state === "running" || openJob.state === "queued")) {
+      line = t("agents.state.runnerAway");
+    } else if (waitText) {
+      line = waitText;
+    } else if (openJob.state === "running" && jobIssue) {
+      line = jobIssue.title ? `${jobIssue.key}, ${jobIssue.title}` : jobIssue.key;
+    } else if ((openJob.state === "queued" || openJob.state === "waiting") && jobIssue) {
+      line = t("agents.state.waitsFor", { key: jobIssue.key });
+    } else {
+      line = jobStateLabel(openJob, now);
+    }
     return {
-      tone: jobStateTone(talkJob.state, talkJob.runner_away),
-      line: waitText || jobStateLabel(talkJob, now),
-      job: talkJob,
-      issue: activeIssue ?? null,
+      tone: jobStateTone(openJob.state, openJob.runner_away),
+      line,
+      job: openJob,
+      issue: jobIssue,
     };
   }
 
-  if (activeIssue) {
-    if (activeIssue.agent_state === "waiting" || activeIssue.agent_state === "queued") {
+  // For runner-backed agents, only open jobs decide whether the agent is working.
+  if (!node.has_runner) {
+    const activeIssue = issues?.find(
+      (issue) =>
+        issue.assignee_id === node.agent_id &&
+        (issue.agent_state === "working" ||
+          issue.agent_state === "waiting" ||
+          issue.agent_state === "queued" ||
+          issue.agent_state === "quiet"),
+    );
+    if (activeIssue) {
+      if (activeIssue.agent_state === "waiting" || activeIssue.agent_state === "queued") {
+        return {
+          tone: "waiting",
+          line: t("agents.state.waitsFor", { key: activeIssue.key }),
+          job: talkJob,
+          issue: activeIssue,
+        };
+      }
+      const line = activeIssue.title ? `${activeIssue.key}, ${activeIssue.title}` : activeIssue.key;
       return {
-        tone: "waiting",
-        line: t("agents.state.waitsFor", { key: activeIssue.key }),
+        tone: activeIssue.agent_state === "working" ? "running" : "waiting",
+        line,
         job: talkJob,
         issue: activeIssue,
       };
     }
-    const line = activeIssue.title ? `${activeIssue.key}, ${activeIssue.title}` : activeIssue.key;
-    return {
-      tone: activeIssue.agent_state === "working" ? "running" : "waiting",
-      line,
-      job: talkJob,
-      issue: activeIssue,
-    };
   }
 
   if (talkJob?.state === "failed") {
