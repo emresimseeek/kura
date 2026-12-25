@@ -12,7 +12,9 @@ import (
 const maxUsage = 64 << 10
 
 func registerUsage(r *router) {
-	op := operation("PUT", "/usage", "Report the tokens of runs")
+	op := operation("PUT", "/usage", "Report the tokens of runs (deprecated)")
+	op.Deprecated = true
+	op.Description = "Deprecated; removed in 3.0. Accepts the previous token report body, checks the agent key, stores nothing, and answers {saved: 0, refused: []}."
 	op.MaxBodyBytes = maxUsage
 	huma.Register(r.API, op, func(ctx context.Context, in *struct{ Body service.UsageInput }) (*reply[service.UsageSaved], error) {
 		out, err := r.s.SaveUsage(ctx, ActorOf(ctx), in.Body)

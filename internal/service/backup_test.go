@@ -102,7 +102,6 @@ func (e *env) fill() {
 		{"handovers", "id, issue_id, author_id, done, watch_out, created_at", []any{store.NewID(), first.ID, bot.UserID, odd, "The clock", now}},
 		{"questions", "id, issue_id, asked_by, body, options, created_at", []any{store.NewID(), first.ID, bot.UserID, "Which one?", `["Red","Blue"]`, now}},
 		{"agent_runs", "id, issue_id, agent_id, program, started_at, line", []any{run, first.ID, bot.UserID, "Tool", now, odd}},
-		{"run_usage", "run_id, session, model, helper, input, output, updated_at", []any{run, "a hash", odd, true, 5, 7, now}},
 		{"agent_programs", "agent_id, program, label, user_id, created_at", []any{bot.UserID, "tool", "Tool", "0tool", now}},
 		{"reminders", "id, user_id, issue_id, note, remind_at, created_at", []any{store.NewID(), e.owner.UserID, first.ID, odd, now, now}},
 		{"issue_templates", "id, project_id, name, name_key, title, description, rank, created_at, updated_at", []any{issueTpl, e.p.ID, "Bug report", "bug report", "Bug", odd, "a", now, now}},
@@ -383,5 +382,57 @@ func TestPruneNightly(t *testing.T) {
 		if err != nil || !slices.Equal(gone, x.want) {
 			t.Errorf("keeping %d and %q removed %v, want %v: %v", x.keep, x.good, gone, x.want, err)
 		}
+	}
+}
+
+func TestRestore221WithRunUsage(t *testing.T) {
+	ctx := t.Context()
+	oldDB := storetest.Empty(t, store.SQLite)
+	if err := oldDB.MigrateTo(ctx, "0027_job_summary"); err != nil {
+		t.Fatal(err)
+	}
+	oldSvc := newService(t, oldDB)
+	_, token, err := oldSvc.Setup(ctx, SetupInput{Name: "Nora", Email: "nora@example.com", Password: password, Workspace: "Nova", Locale: "en"}, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	actor := must(oldSvc.SessionActor(ctx, token, ""))(t)
+	ws := must(oldSvc.Workspaces(ctx, actor))(t)[0]
+	proj := must(oldSvc.CreateProject(ctx, actor, ws.ID, ProjectInput{Key: ptr("NOVA"), Name: ptr("Nova")}))(t)
+	issue := must(oldSvc.CreateIssue(ctx, actor, proj.ID, IssueInput{Title: ptr("Legacy run")}))(t)
+	now := store.Now()
+	if err := oldDB.Q().Exec(ctx, `INSERT INTO agent_runs (id, issue_id, started_at) VALUES ('run-1', ?, ?)`, issue.ID, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := oldDB.Q().Exec(ctx, `INSERT INTO run_usage (run_id, session, model, helper, input, output, updated_at) VALUES ('run-1', 'hash', 'm', FALSE, 12, 34, ?)`, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := oldDB.Q().Exec(ctx, `INSERT INTO agent_jobs (id, issue_id, project_id, reason, state, created_at) VALUES ('job-1', ?, ?, 'assigned', 'done', ?)`, issue.ID, proj.ID, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := oldDB.Q().Exec(ctx, `INSERT INTO agent_job_usage (job_id, attempt, model, helper, input, output, updated_at) VALUES ('job-1', 1, 'm', FALSE, 56, 78, ?)`, now); err != nil {
+		t.Fatal(err)
+	}
+	archive := filepath.Join(t.TempDir(), "backup-221.tar.gz")
+	if _, err := oldSvc.Backup(ctx, archive); err != nil {
+		t.Fatal(err)
+	}
+
+	targetDB := storetest.Empty(t, store.SQLite)
+	cfg := oldSvc.Cfg
+	cfg.DataDir = t.TempDir()
+	targetSvc, err := New(targetDB, cfg, slog.New(slog.NewTextHandler(io.Discard, nil)), "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := targetSvc.Restore(ctx, archive, false); err != nil {
+		t.Fatalf("restore 2.2.1 backup with run_usage failed: %v", err)
+	}
+	if err := targetDB.Q().Exec(ctx, `SELECT 1 FROM run_usage`); err == nil {
+		t.Fatal("run_usage table still exists after restore")
+	}
+	var n int
+	if err := targetDB.Q().Get(ctx, &n, `SELECT COUNT(*) FROM agent_job_usage WHERE job_id = 'job-1' AND output = 78`); err != nil || n != 1 {
+		t.Fatalf("agent_job_usage row missing after restore: %d, %v", n, err)
 	}
 }

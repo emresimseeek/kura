@@ -3,8 +3,6 @@ package service
 import (
 	"cmp"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/http"
@@ -3364,11 +3362,12 @@ func (s *Service) RunnerSteps(ctx context.Context, ra RunnerActor, jobID string,
 			return nil
 		}
 		if len(usageLines) > 0 {
-			if _, err := saveAgentJobUsage(ctx, q, j.ID, in.Attempt, usageLines, now); err != nil {
+			if changed, err := saveAgentJobUsage(ctx, q, j.ID, in.Attempt, usageLines, now); err != nil {
 				return err
-			}
-			if err := s.saveJobUsage(ctx, q, j, usageLines); err != nil {
-				return err
+			} else if changed {
+				if err := s.announceJobUsage(ctx, q, j); err != nil {
+					return err
+				}
 			}
 			limitKind, detail, nextWake, err := checkRunningJobLimitsKind(ctx, q, j, setup, proj, ra.UserID, time.UnixMilli(now))
 			if err != nil {
@@ -3500,11 +3499,12 @@ func (s *Service) RunnerEnd(ctx context.Context, ra RunnerActor, jobID string, i
 		}
 		now := s.clock().UnixMilli()
 		if j.State == jobStopped || j.State == jobCanceled {
-			if _, err := saveAgentJobUsage(ctx, q, j.ID, in.Attempt, usageLines, now); err != nil {
+			if changed, err := saveAgentJobUsage(ctx, q, j.ID, in.Attempt, usageLines, now); err != nil {
 				return err
-			}
-			if err := s.saveJobUsage(ctx, q, j, usageLines); err != nil {
-				return err
+			} else if changed {
+				if err := s.announceJobUsage(ctx, q, j); err != nil {
+					return err
+				}
 			}
 			if err := saveBrainTurn(ctx, q, j); err != nil {
 				return err
@@ -3527,11 +3527,12 @@ func (s *Service) RunnerEnd(ctx context.Context, ra RunnerActor, jobID string, i
 			stopped = true
 			return nil
 		}
-		if _, err := saveAgentJobUsage(ctx, q, j.ID, in.Attempt, usageLines, now); err != nil {
+		if changed, err := saveAgentJobUsage(ctx, q, j.ID, in.Attempt, usageLines, now); err != nil {
 			return err
-		}
-		if err := s.saveJobUsage(ctx, q, j, usageLines); err != nil {
-			return err
+		} else if changed {
+			if err := s.announceJobUsage(ctx, q, j); err != nil {
+				return err
+			}
 		}
 		if err := saveBrainTurn(ctx, q, j); err != nil {
 			return err
@@ -3899,47 +3900,24 @@ func cleanUsageLines(in []UsageLine) ([]UsageLine, error) {
 	return out, nil
 }
 
-func (s *Service) saveJobUsage(ctx context.Context, q *store.Q, j AgentJob, lines []UsageLine) error {
-	if len(lines) == 0 || j.KeyID == nil || j.AgentID == nil || j.IssueID == nil {
+func (s *Service) announceJobUsage(ctx context.Context, q *store.Q, j AgentJob) error {
+	if j.IssueID == nil {
 		return nil
 	}
-	var run struct {
-		ID          string `db:"id"`
+	var issue struct {
 		WorkspaceID string `db:"workspace_id"`
 		Deleted     bool   `db:"deleted"`
 	}
-	err := q.Get(ctx, &run, `SELECT r.id, p.workspace_id, i.deleted_at IS NOT NULL AS deleted
-		FROM agent_runs r JOIN issues i ON i.id = r.issue_id JOIN projects p ON p.id = i.project_id
-		WHERE r.issue_id = ? AND r.api_key_id = ? ORDER BY r.id DESC LIMIT 1`, *j.IssueID, *j.KeyID)
-	if store.NotFound(err) {
+	err := q.Get(ctx, &issue, `SELECT p.workspace_id, i.deleted_at IS NOT NULL AS deleted
+		FROM issues i JOIN projects p ON p.id = i.project_id
+		WHERE i.id = ?`, *j.IssueID)
+	if store.NotFound(err) || (err == nil && issue.Deleted) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	var rawSession string
-	_ = q.Get(ctx, &rawSession, `SELECT session FROM agent_sessions WHERE agent_id = ? AND issue_id = ? AND program = ?`, *j.AgentID, *j.IssueID, j.Program)
-	sum := sha256.Sum256([]byte(j.Program + ":" + firstNonEmpty(rawSession, j.ID)))
-	sessHash := hex.EncodeToString(sum[:])
-	rl := RunLines{ID: run.ID, Lines: lines}
-	ok, err := hasRoom(ctx, q, sessHash, rl)
-	if err != nil || !ok {
-		return err
-	}
-	var changed bool
-	for _, l := range lines {
-		n, err := saveLine(ctx, q, run.ID, sessHash, l)
-		if err != nil {
-			return err
-		}
-		if n > 0 {
-			changed = true
-		}
-	}
-	if changed && !run.Deleted {
-		return s.announce(ctx, q, systemActor, issueEvent(Project{ID: j.ProjectID, WorkspaceID: run.WorkspaceID}, *j.IssueID, "issue.usage"))
-	}
-	return nil
+	return s.announce(ctx, q, systemActor, issueEvent(Project{ID: j.ProjectID, WorkspaceID: issue.WorkspaceID}, *j.IssueID, "issue.usage"))
 }
 
 // Job creation from queueWebhooks

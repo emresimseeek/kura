@@ -24,8 +24,7 @@ const flow: Flow = {
 const tokens = { input: 10, cache_write: 0, cache_read: 0, output: 5 };
 const usage: UsageReport = {
   runs: 1,
-  reported: 1,
-  weeks: [{ start, runs: 1, reported: 1, ...tokens }],
+  weeks: [{ start, runs: 1, ...tokens }],
   models: [],
   agents: [],
   epics: [],

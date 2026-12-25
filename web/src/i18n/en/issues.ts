@@ -255,7 +255,6 @@ export const issues = {
   "runs.moreModels": "{model} +{more}",
   "runs.helpers": "Helpers · {model}",
   "runs.total": "Total",
-  "runs.shared": "This session worked on {count} issues. Split by which one it was working on.",
   "tokens.counted": "Tokens without cache reads",
   "tokens.input": "New input",
   "tokens.cacheWrite": "Written to the cache",

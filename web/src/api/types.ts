@@ -1059,19 +1059,15 @@ export interface RunUsage extends Tokens {
   /** All but what was read from the cache. */
   tokens: number;
   lines: UsageLine[];
-  /** On how many issues its sessions worked. */
-  shared: number;
 }
 
-/** What the runs used that began in the weeks of the flow report. */
+/** What runner jobs used in the weeks of the flow report. */
 export interface UsageReport {
   runs: number;
-  /** How many of them have numbers. */
-  reported: number;
   weeks: UsageWeek[];
   models: UsageShare[];
   agents: UsageShare[];
-  /** Only for a project. */
+  /** Only for a project (talks count toward the project, not epics). */
   epics?: UsageShare[];
   /** Only for a workspace. */
   projects?: UsageShare[];
@@ -1081,8 +1077,6 @@ export interface UsageWeek extends Tokens {
   /** Its first day. */
   start: string;
   runs: number;
-  /** How many of them the tokens are from. With none nothing is known. */
-  reported: number;
 }
 
 export interface UsageShare extends Tokens {
@@ -1090,8 +1084,6 @@ export interface UsageShare extends Tokens {
   id: string | null;
   name: string;
   runs: number;
-  /** How many of them the tokens are from. With none nothing is known. */
-  reported: number;
 }
 
 export interface AgentStop {

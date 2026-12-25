@@ -504,7 +504,6 @@ export const planning = {
   "flow.inHours": "In hours",
   "flow.inMinutes": "In minutes",
   "usage.title": "Tokens of agents",
-  "usage.reported": "{reported} of {runs} runs reported",
   "usage.perWeek": "By week",
   "usage.models": "By model",
   "usage.agents": "By agent",
@@ -514,8 +513,6 @@ export const planning = {
   "usage.goneAgents": "Deleted agents",
   "usage.others": "Others",
   "usage.runs": { one: "{count} run", other: "{count} runs" },
-  "usage.someRuns": "{reported} of {runs} runs",
-  "usage.runsHeading": "Runs reported",
-  "usage.notKnown": "Not known",
+  "usage.runsHeading": "Runs",
   "flow.emptyDescription": "They begin with the first issue.",
 } as const;

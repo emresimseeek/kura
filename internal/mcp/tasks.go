@@ -51,8 +51,6 @@ type taskRef struct {
 }
 
 type taskDetail struct {
-	// Run comes first, see ownRun.
-	Run *service.OwnRun `json:"run,omitempty"`
 	task
 	Description  string         `json:"description"`
 	Reporter     string         `json:"reporter,omitempty"`
@@ -238,8 +236,6 @@ func (c *call) one(ctx context.Context, is service.Issue) (task, error) {
 
 // saved is the answer to a write. Next tells what to do about what is missing.
 type saved struct {
-	// Run comes first, see ownRun.
-	Run *service.OwnRun `json:"run,omitempty"`
 	task
 	// TakenFrom is who had the task until this change.
 	TakenFrom string `json:"taken_from,omitempty"`
@@ -279,18 +275,6 @@ func (c *call) similar(ctx context.Context, p service.Project, made service.NewI
 	return out
 }
 
-// ownRun is the run of the caller on a task. Programs keep a record of what their tools
-// answered, and the reader of that record finds in it to which run the tokens belong. It
-// looks for the field run of the answer itself and nowhere deeper, so its place and form
-// must stay. docs/api.md, "Tokens of runs", describes them.
-func (c *call) ownRun(ctx context.Context, issueID string) (*service.OwnRun, error) {
-	all, err := c.s.OwnRuns(ctx, c.a, []string{issueID})
-	if run, ok := all[issueID]; ok && err == nil {
-		return &run, nil
-	}
-	return nil, err
-}
-
 func (c *call) saved(ctx context.Context, is service.Issue, releaseIDs []string) (saved, error) {
 	v, err := c.one(ctx, is)
 	if err != nil {
@@ -299,8 +283,7 @@ func (c *call) saved(ctx context.Context, is service.Issue, releaseIDs []string)
 	if v.Releases, err = c.releaseNames(ctx, is.ProjectID, releaseIDs); err != nil {
 		return saved{}, err
 	}
-	run, err := c.ownRun(ctx, is.ID)
-	return saved{Run: run, task: v, Next: nextStep(v)}, err
+	return saved{task: v, Next: nextStep(v)}, nil
 }
 
 func (c *call) releaseNames(ctx context.Context, projectID string, ids []string) ([]string, error) {
@@ -394,9 +377,6 @@ func (c *call) detail(ctx context.Context, d service.IssueDetail, include []stri
 	}
 	out = taskDetail{task: v, Description: d.Description, Reporter: credited(people, d.ReporterID, d.ImportedName), AssignedBy: d.AssignedBy, CreatedAt: at(d.CreatedAt),
 		CommentCount: d.CommentCount, SecondsSpent: d.SecondsSpent, SecondsTaken: d.SecondsTaken, GitHub: originView(d.GitHub, d.ResolvedAt != nil, d.Outside)}
-	if out.Run, err = c.ownRun(ctx, d.ID); err != nil {
-		return out, err
-	}
 	if d.Handover != nil {
 		out.HandoverAt = at(d.Handover.CreatedAt)
 	}
@@ -626,10 +606,9 @@ func (c *call) doing(ctx context.Context, ref TaskRef, line string) (any, error)
 		return nil, err
 	}
 	return struct {
-		Run   service.OwnRun `json:"run"`
-		Key   string         `json:"key"`
-		Doing string         `json:"doing"`
-	}{service.OwnRun{ID: run.ID}, d.Key, run.Line}, nil
+		Key   string `json:"key"`
+		Doing string `json:"doing"`
+	}{d.Key, run.Line}, nil
 }
 
 func (c *call) set(ctx context.Context, ref TaskRef, f taskFields) (any, error) {
@@ -1195,13 +1174,7 @@ func (c *call) updateMany(ctx context.Context, workspace string, refs []string, 
 		// Next says what to do about a task that cannot be finished yet.
 		Next string `json:"next,omitempty"`
 	}
-	// ran is a task that the caller works on, see ownRun.
-	type ran struct {
-		Run service.OwnRun `json:"run"`
-		Key string         `json:"key"`
-	}
 	out := struct {
-		Tasks   []ran     `json:"tasks,omitempty"`
 		Changed int       `json:"changed"`
 		Failed  []failure `json:"failed,omitempty"`
 		// TakenFrom has who had a task until this change, by its key.
@@ -1263,15 +1236,6 @@ func (c *call) updateMany(ctx context.Context, workspace string, refs []string, 
 			}
 			out.Failed = append(out.Failed, one)
 			changed = slices.DeleteFunc(changed, func(id string) bool { return id == f.ID })
-		}
-	}
-	runs, err := c.s.OwnRuns(ctx, c.a, changed)
-	if err != nil {
-		return nil, err
-	}
-	for _, id := range changed {
-		if run, ok := runs[id]; ok {
-			out.Tasks = append(out.Tasks, ran{run, names[id]})
 		}
 	}
 	return out, nil

@@ -429,14 +429,10 @@ var cases = map[string]func(x *env) request{
 		return request{path: path + "/run", body: obj{"line": "Writing the tests"}, watch: path + "/runs"}
 	},
 	"PUT /usage": func(x *env) request {
-		path, run := x.run(x.t)
-		return request{path: "/usage", body: usageOf(run, 1200), watch: path + "/runs"}
-	},
-	"GET /projects/{id}/usage": func(x *env) request {
 		_, run := x.run(x.t)
-		x.callers[agentKey].must(x.t, "PUT", "/usage", usageOf(run, 1200))
-		return get(x.projectPath() + "/usage")
+		return request{path: "/usage", body: usageOf(run, 1200)}
 	},
+	"GET /projects/{id}/usage":   func(x *env) request { return get(x.projectPath() + "/usage") },
 	"GET /workspaces/{id}/usage": func(x *env) request { return get(x.wsPath() + "/usage") },
 	"POST /projects/{id}/issues/plan": func(x *env) request {
 		return request{path: x.projectPath() + "/issues/plan", body: obj{"issue": obj{"title": "Import " + letters(6)},

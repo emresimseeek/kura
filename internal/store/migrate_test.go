@@ -331,7 +331,7 @@ func TestMigrateAgentPrograms(t *testing.T) {
 			run(`INSERT INTO users (id, kind, name, email, created_at, updated_at) VALUES ('u', 'human', 'Ada', 'ada@example.com', 1, 1)`)
 			run(`INSERT INTO users (id, kind, owner_id, name, created_at, updated_at) VALUES ('a', 'agent', 'u', 'Agent', 1, 1)`)
 			run(`INSERT INTO api_keys (id, user_id, name, prefix, key_hash, scopes, created_at) VALUES ('k', 'a', 'Key', 'kura_', 'h', 'read', 1)`)
-			if err := db.Migrate(ctx); err != nil {
+			if err := db.MigrateTo(ctx, "0015_agent_programs"); err != nil {
 				t.Fatal(err)
 			}
 			run(`INSERT INTO users (id, kind, owner_id, program_of, name, created_at, updated_at) VALUES ('b', 'agent', 'u', 'a', 'Second', 1, 1)`)
@@ -477,6 +477,48 @@ func TestMigrateDates(t *testing.T) {
 					(got.Since != nil) != moved || (moved && *got.Since != 101) {
 					t.Errorf("%s: %+v", c.id, got)
 				}
+			}
+		})
+	}
+}
+
+func TestDropRunUsage(t *testing.T) {
+	for _, d := range []store.Dialect{store.SQLite, store.Postgres} {
+		t.Run(string(d), func(t *testing.T) {
+			t.Parallel()
+			ctx, db := t.Context(), storetest.Empty(t, d)
+			if err := db.MigrateTo(ctx, "0027_job_summary"); err != nil {
+				t.Fatal(err)
+			}
+			q := db.Q()
+			for _, query := range []string{
+				`INSERT INTO workspaces (id, name, slug, created_at, updated_at) VALUES ('w', 'W', 'w', 1, 1)`,
+				`INSERT INTO projects (id, workspace_id, key, name, rank, created_at, updated_at) VALUES ('p', 'w', 'P', 'P', 'a', 1, 1)`,
+				`INSERT INTO statuses (id, project_id, name, slug, category, rank) VALUES ('s', 'p', 'Todo', 'todo', 'todo', 'a')`,
+				`INSERT INTO issue_types (id, project_id, name, level, rank) VALUES ('t', 'p', 'Task', 'standard', 'a')`,
+				`INSERT INTO issues (id, project_id, number, type_id, status_id, title, rank, created_at, updated_at) VALUES ('i', 'p', 1, 't', 's', 'One', 'a', 1, 1)`,
+				`INSERT INTO agent_runs (id, issue_id, started_at) VALUES ('r', 'i', 1)`,
+				`INSERT INTO run_usage (run_id, session, model, helper, output, updated_at) VALUES ('r', 'hash', 'm', FALSE, 42, 1)`,
+				`INSERT INTO agent_jobs (id, issue_id, project_id, reason, state, created_at) VALUES ('j', 'i', 'p', 'assigned', 'done', 1)`,
+				`INSERT INTO agent_job_usage (job_id, attempt, model, helper, input, output, updated_at) VALUES ('j', 1, 'm', FALSE, 10, 20, 1)`,
+			} {
+				if err := q.Exec(ctx, query); err != nil {
+					t.Fatalf("%s: %v", query, err)
+				}
+			}
+			// Gap between 0027 and 0029 must be accepted.
+			if err := db.Migrate(ctx); err != nil {
+				t.Fatal(err)
+			}
+			var n int
+			if err := q.Get(ctx, &n, `SELECT COUNT(*) FROM agent_job_usage WHERE job_id = 'j' AND output = 20`); err != nil || n != 1 {
+				t.Fatalf("agent_job_usage row lost: %d, %v", n, err)
+			}
+			if err := q.Exec(ctx, `SELECT 1 FROM run_usage`); err == nil {
+				t.Fatal("run_usage table still exists after migration 0029")
+			}
+			if err := q.Get(ctx, &n, `SELECT COUNT(*) FROM schema_migrations WHERE version = '0029_drop_run_usage'`); err != nil || n != 1 {
+				t.Fatalf("migration 0029 not recorded: %d, %v", n, err)
 			}
 		})
 	}

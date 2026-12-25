@@ -303,7 +303,7 @@ func TestAgentRun(t *testing.T) {
 	same(t, "the run of the issue", person.getIssue(t, path[len("/issues/"):])["run"].(obj)["id"], run["id"])
 }
 
-// TestTokensOfRun covers what the program of an agent reports and what people see of it.
+// TestTokensOfRun covers deprecated PUT /usage, which accepts valid requests without storing them.
 func TestTokensOfRun(t *testing.T) {
 	t.Parallel()
 	w := getWorld(t)
@@ -312,13 +312,10 @@ func TestTokensOfRun(t *testing.T) {
 	runs := func() obj { return person.list(t, path+"/runs", "AgentRun[]")[0] }
 	same(t, "before a report", runs()["usage"], nil)
 	const answer = "{saved: int, refused: id[]}"
-	for _, output := range []int{1200, 1200, 700} {
-		same(t, "saved", num(agent.object(t, "PUT", "/usage", usageOf(run, output), answer), "saved"), 1)
-	}
-	usage := runs()["usage"].(obj)
-	same(t, "the tokens", []int64{num(usage, "tokens"), num(usage, "cache_read"), num(usage, "output"), num(usage, "shared")}, []int64{1540, 9000, 1200, 1})
-	weak := w.callers[weakAgent].object(t, "PUT", "/usage", usageOf(run, 9999), answer)
-	same(t, "refused for another agent", weak["refused"], []any{run})
+	got := agent.object(t, "PUT", "/usage", usageOf(run, 1200), answer)
+	same(t, "saved", num(got, "saved"), 0)
+	same(t, "refused", got["refused"], []any{})
+	same(t, "after deprecated PUT /usage", runs()["usage"], nil)
 	wrong := usageOf(run, 1)
 	wrong["session"] = "what I typed"
 	agent.send(t, "PUT", "/usage", wrong).refused(t, 422, "invalid")

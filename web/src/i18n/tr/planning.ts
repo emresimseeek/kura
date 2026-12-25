@@ -468,7 +468,6 @@ export const planning: Translation<typeof english> = {
   "flow.inHours": "Saat olarak",
   "flow.inMinutes": "Dakika olarak",
   "usage.title": "Agent'ların token kullanımı",
-  "usage.reported": "{runs} çalışmadan {reported} tanesi bildirildi",
   "usage.perWeek": "Haftaya göre",
   "usage.models": "Modele göre",
   "usage.agents": "Agent'a göre",
@@ -478,8 +477,6 @@ export const planning: Translation<typeof english> = {
   "usage.goneAgents": "Silinen agent'lar",
   "usage.others": "Diğerleri",
   "usage.runs": "{count} çalışma",
-  "usage.someRuns": "{reported}/{runs} çalışma",
-  "usage.runsHeading": "Bildirilen çalışma",
-  "usage.notKnown": "Bilinmiyor",
+  "usage.runsHeading": "Çalışma",
   "flow.emptyDescription": "İlk issue ile başlarlar.",
 };

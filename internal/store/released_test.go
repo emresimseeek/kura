@@ -91,7 +91,14 @@ func TestUpgrade(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
+				dropped := map[string]bool{"run_usage": true}
 				for table, n := range before {
+					if dropped[table] {
+						if _, ok := after[table]; ok {
+							t.Errorf("%s should have been dropped", table)
+						}
+						continue
+					}
 					if after[table] != n {
 						t.Errorf("%s had %d rows and has %d", table, n, after[table])
 					}

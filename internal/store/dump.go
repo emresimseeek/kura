@@ -30,11 +30,11 @@ type table struct {
 }
 
 var (
-	createTable = regexp.MustCompile(`(?ms)^CREATE TABLE (\w+) \((.*?)^\);`)
-	reference   = regexp.MustCompile(`(?m)^\s*(\w+) .*REFERENCES (\w+) `)
+	tableOp   = regexp.MustCompile(`(?ms)^CREATE TABLE (\w+) \((.*?)^\);|^DROP TABLE (?:IF EXISTS )?(\w+);`)
+	reference = regexp.MustCompile(`(?m)^\s*(\w+) .*REFERENCES (\w+) `)
 )
 
-// tablesUpTo lists the tables that the migrations up to a version create. The
+// tablesUpTo lists the tables that the migrations up to a version leave behind. The
 // order in which they are created is also the one in which they can be filled.
 func tablesUpTo(d Dialect, version string) ([]table, error) {
 	all, err := migrationsFor(d)
@@ -46,7 +46,11 @@ func tablesUpTo(d Dialect, version string) ([]table, error) {
 		if m.version > version {
 			break
 		}
-		for _, found := range createTable.FindAllStringSubmatch(m.sql, -1) {
+		for _, found := range tableOp.FindAllStringSubmatch(m.sql, -1) {
+			if found[3] != "" {
+				out = slices.DeleteFunc(out, func(t table) bool { return t.name == found[3] })
+				continue
+			}
 			t := table{name: found[1]}
 			for _, r := range reference.FindAllStringSubmatch(found[2], -1) {
 				if r[2] == t.name {

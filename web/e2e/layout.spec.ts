@@ -690,12 +690,11 @@ test("the numbers of a chart keep their form wherever they stand", { tag: "@layo
   const project = await api.createProject();
   await api.createIssue(project, "Order cups");
   const tokens = { input: 999_999, cache_write: 0, cache_read: 0, output: 0 };
-  const week = { start: "2026-12-14", runs: 1, reported: 1, ...tokens };
+  const week = { start: "2026-12-14", runs: 1, ...tokens };
   await page.route("**/api/v1/projects/*/usage", (route) =>
     route.fulfill({
       json: {
         runs: 12,
-        reported: 12,
         weeks: Array.from({ length: 12 }, () => week),
         models: [],
         agents: [],

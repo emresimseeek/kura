@@ -18,7 +18,7 @@ it("names the model that used most, and each one once", () => {
 });
 
 it("shows the parts of what a run used, and what its numbers leave out", async () => {
-  const usage = { ...line("", 1_200_000), tokens: 1_200_010, shared: 3 };
+  const usage = { ...line("", 1_200_000), tokens: 1_200_010 };
   render(
     <RunUsage usage={{ ...usage, lines: [line("large", 1_199_990), line("small", 10, true)] }} />,
   );
@@ -27,5 +27,4 @@ it("shows the parts of what a run used, and what its numbers leave out", async (
   expect(table.getByText("Helpers · small")).toBeVisible();
   expect(table.getByText("Total")).toBeVisible();
   expect(screen.getByText("1,200,010")).toBeVisible();
-  expect(screen.getByText(/worked on 3 issues/)).toBeVisible();
 });

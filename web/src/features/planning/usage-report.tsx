@@ -75,11 +75,8 @@ function Usage({
       </Section>
     );
   }
-  if (!data?.reported) return null;
-  const covered = t("planning.usage.reported", {
-    reported: formatNumber(data.reported),
-    runs: formatNumber(data.runs),
-  });
+  if (!data?.runs) return null;
+  const covered = t("planning.usage.runs", { count: data.runs });
   return (
     <Section
       title={t("planning.usage.title")}
@@ -94,7 +91,7 @@ function Usage({
 function Weeks({ weeks }: Pick<UsageReport, "weeks">) {
   const cells = (cell: (week: UsageReport["weeks"][number]) => string) => weeks.map(cell);
   const tokens = (value: (week: UsageReport["weeks"][number]) => number) =>
-    cells((week) => (isKnown(week) ? formatNumber(value(week)) : t("planning.usage.notKnown")));
+    cells((week) => formatNumber(value(week)));
   return (
     <Chart
       kind="bar"
@@ -107,12 +104,11 @@ function Weeks({ weeks }: Pick<UsageReport, "weeks">) {
       )}
       format={formatNumber}
       axis={formatCompact}
-      missing={t("planning.usage.notKnown")}
       series={[
         {
           name: t("issues.tokens.counted"),
           tone: "solid",
-          values: weeks.map((week) => (isKnown(week) ? tokensOf(week) : null)),
+          values: weeks.map((week) => tokensOf(week)),
         },
       ]}
       more={[
@@ -126,14 +122,7 @@ function Weeks({ weeks }: Pick<UsageReport, "weeks">) {
   );
 }
 
-/** A week without runs used nothing. One whose runs told nothing is another thing. */
-const isKnown = ({ runs, reported }: { runs: number; reported: number }) =>
-  runs === 0 || reported > 0;
-
-const runsOf = ({ runs, reported }: { runs: number; reported: number }) =>
-  reported < runs && reported > 0
-    ? t("planning.usage.someRuns", { reported: formatNumber(reported), runs: formatNumber(runs) })
-    : t("planning.usage.runs", { count: runs });
+const runsOf = ({ runs }: { runs: number }) => t("planning.usage.runs", { count: runs });
 
 function Agents({ workspaceId, shares }: { workspaceId: string; shares: UsageShare[] }) {
   const user = useFindUser(workspaceId);
@@ -179,18 +168,14 @@ function Shares({
             key={share.id ?? `${id}${share.name}`}
             name={share.name || nameless || ""}
             icon={icon?.(share)}
-            tokens={share.reported > 0 ? tokensOf(share) : null}
+            tokens={tokensOf(share)}
             most={most}
             runs={runsOf(share)}
           />
         ))}
         {others && (
           // One run can have several models, so the runs of the others do not add up.
-          <Share
-            name={t("planning.usage.others")}
-            tokens={others.some((share) => share.reported > 0) ? tokensOf(sumOf(others)) : null}
-            most={most}
-          />
+          <Share name={t("planning.usage.others")} tokens={tokensOf(sumOf(others))} most={most} />
         )}
       </ul>
     </Section>
@@ -206,8 +191,7 @@ function Share({
 }: {
   name: string;
   icon?: ReactNode;
-  /** null is not known, which is not the same as none. */
-  tokens: number | null;
+  tokens: number;
   most: number;
   runs?: string;
 }) {
@@ -220,23 +204,17 @@ function Share({
         </span>
       </span>
       <span aria-hidden="true" className="@max-sm:order-1">
-        {tokens !== null && (
-          <span
-            className="block h-2 min-w-0.5 rounded-full bg-muted-foreground/40"
-            style={{ width: `${(tokens / most) * 100}%` }}
-          />
-        )}
+        <span
+          className="block h-2 min-w-0.5 rounded-full bg-muted-foreground/40"
+          style={{ width: `${(tokens / most) * 100}%` }}
+        />
       </span>
       <span className="text-right text-muted-foreground text-xs tabular-nums @max-sm:order-1">
         {runs}
       </span>
-      {tokens === null ? (
-        <span className="text-right text-muted-foreground">{t("planning.usage.notKnown")}</span>
-      ) : (
-        <span className="text-right tabular-nums" title={formatNumber(tokens)}>
-          {formatCompact(tokens)}
-        </span>
-      )}
+      <span className="text-right tabular-nums" title={formatNumber(tokens)}>
+        {formatCompact(tokens)}
+      </span>
     </li>
   );
 }

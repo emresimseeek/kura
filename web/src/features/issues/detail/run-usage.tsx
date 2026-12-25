@@ -63,11 +63,6 @@ export function RunUsage({ usage, className }: { usage: Usage; className?: strin
           ))}
           {usage.lines.length > 1 && <Numbers name={t("issues.runs.total")} line={usage} />}
         </table>
-        {usage.shared > 1 && (
-          <p className="text-muted-foreground text-xs">
-            {t("issues.runs.shared", { count: usage.shared })}
-          </p>
-        )}
       </PopoverContent>
     </Popover>
   );

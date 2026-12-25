@@ -255,8 +255,6 @@ export const issues: Translation<typeof english> = {
   "runs.moreModels": "{model} +{more}",
   "runs.helpers": "Subagent'lar · {model}",
   "runs.total": "Toplam",
-  "runs.shared":
-    "Bu oturum {count} issue üzerinde çalıştı. Token'lar o sırada hangi issue'da çalıştığına göre bölündü.",
   "tokens.counted": "Cache'ten okunan hariç token",
   "tokens.input": "Yeni input",
   "tokens.cacheWrite": "Cache'e yazılan",
