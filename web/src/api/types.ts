@@ -92,6 +92,8 @@ export type ErrorCode =
 export type UserKind = "human" | "agent";
 
 /** Anyone who appears in a workspace, former members and agents included. */
+export type AgentType = "runner" | "program";
+
 export interface Person {
   id: string;
   kind: UserKind;
@@ -114,6 +116,8 @@ export interface User {
   program_of: string | null;
   /** The program of an agent, such as "claude code". null for people and unknown. */
   program: string | null;
+  /** "runner" works on a runner, "program" connects with a key. null for people. */
+  agent_type: AgentType | null;
   /** null for viewers and limited members, except on their own account. */
   email: string | null;
   name: string;

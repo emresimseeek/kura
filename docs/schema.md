@@ -29,7 +29,7 @@ real foreign keys instead of an untyped `target_id`.
 
 | Table | Columns |
 |---|---|
-| `users` | id, kind (`human`, `agent`), owner_id (agents only), program_of (the agent whose key a program uses that works with this account; null for others. No foreign key, because a backup is loaded with one reference of the table to itself), program (the program of an agent, such as `claude code`; null for people and unknown), email (unique), email_verified_at, name, avatar_file_id, locale, time_zone (default `UTC`), week_start (`monday`, `sunday`, `saturday`), project_view (`board`, `list`, `backlog`, `calendar`, `timeline`), theme_mode (`system`, `light`, `dark`; null until chosen), theme_ground, theme_accent, theme_font, theme_code_font, is_admin, disabled_at, agent_paused_at (since when the owner of an agent has stopped all its work), created_at, updated_at |
+| `users` | id, kind (`human`, `agent`), owner_id (agents only), program_of (the agent whose key a program uses that works with this account; null for others. No foreign key, because a backup is loaded with one reference of the table to itself), program (the program of an agent, such as `claude code`; null for people and unknown), agent_type (`runner` for an agent that works on a runner, `program` for one that connects with a key; null for people), email (unique), email_verified_at, name, avatar_file_id, locale, time_zone (default `UTC`), week_start (`monday`, `sunday`, `saturday`), project_view (`board`, `list`, `backlog`, `calendar`, `timeline`), theme_mode (`system`, `light`, `dark`; null until chosen), theme_ground, theme_accent, theme_font, theme_code_font, is_admin, disabled_at, agent_paused_at (since when the owner of an agent has stopped all its work), created_at, updated_at |
 | `passwords` | user_id (PK), hash (argon2id), updated_at |
 | `password_resets` | token_hash (PK), user_id, expires_at |
 | `email_verifications` | token_hash (PK), user_id, email, expires_at. `email` differs from the user's while a change is pending |
@@ -314,3 +314,4 @@ Added in `0018_runners.sql`:
 | `agent_jobs.work_ms` | Time the attempts of a job ran, without the waiting between them. |
 | `agent_job_usage` | `(job_id, attempt, model, helper)` PK, `input`, `cache_write`, `cache_read`, `output`, `updated_at`. Cumulative token counts recorded by the server per runner job attempt, model, and helper flag; sole source for usage reports and run usage. |
 | `0029_drop_run_usage.sql` | Deletes legacy `run_usage` rows, index `run_usage_session`, and table `run_usage`. |
+| `0030_agent_types.sql` | Adds `users.agent_type`: `runner` for agents with a setup or a place in a team, `program` for all others. |

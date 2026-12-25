@@ -34,6 +34,7 @@ export function makeUser(values: Partial<User> = {}): User {
     owner_name: null,
     program_of: null,
     program: null,
+    agent_type: null,
     email: "mira@example.com",
     name: "Mira Stone",
     avatar_file_id: null,

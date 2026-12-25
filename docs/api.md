@@ -171,8 +171,8 @@ caller's own keys together with those of all their agents. With `revoked=true` i
 were revoked, until they are removed.
 
 ```ts
-User = {id, kind: "human"|"agent", owner_id, owner_name: string|null, program_of: id|null, program: string|null, email, name, avatar_file_id, locale, time_zone, is_admin, disabled_at, created_at, updated_at}
-MemberUser = {id, kind: "human"|"agent", owner_id, owner_name: string|null, program_of: id|null, program: string|null, programs: string[], suggested_name: string|null, email: string|null, name, avatar_file_id, disabled_at, paused_at: time|null,
+User = {id, kind: "human"|"agent", owner_id, owner_name: string|null, program_of: id|null, program: string|null, agent_type: "runner"|"program"|null, email, name, avatar_file_id, locale, time_zone, is_admin, disabled_at, created_at, updated_at}
+MemberUser = {id, kind: "human"|"agent", owner_id, owner_name: string|null, program_of: id|null, program: string|null, agent_type: "runner"|"program"|null, programs: string[], suggested_name: string|null, email: string|null, name, avatar_file_id, disabled_at, paused_at: time|null,
   created_at, updated_at}
 Account = User & {has_password, two_factor, providers: string[], email_verified: boolean, pending_email: string|null,
   week_start: "monday"|"sunday"|"saturday", project_view: "board"|"list"|"backlog"|"calendar"|"timeline",

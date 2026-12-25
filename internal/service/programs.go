@@ -352,8 +352,8 @@ func (s *Service) newProgram(ctx context.Context, a Actor, c Client, id, label s
 			return err
 		}
 		now := store.Now()
-		if err := q.Exec(ctx, `INSERT INTO users (id, kind, owner_id, program_of, program, name, created_at, updated_at)
-			SELECT CAST(? AS TEXT), kind, owner_id, id, CAST(? AS TEXT), CAST(? AS TEXT), CAST(? AS BIGINT), CAST(? AS BIGINT) FROM users WHERE id = ?`, x.UserID, id, x.Name, now, now, a.AgentID); err != nil {
+		if err := q.Exec(ctx, `INSERT INTO users (id, kind, agent_type, owner_id, program_of, program, name, created_at, updated_at)
+			SELECT CAST(? AS TEXT), kind, agent_type, owner_id, id, CAST(? AS TEXT), CAST(? AS TEXT), CAST(? AS BIGINT), CAST(? AS BIGINT) FROM users WHERE id = ?`, x.UserID, id, x.Name, now, now, a.AgentID); err != nil {
 			return err
 		}
 		if err := q.Exec(ctx, `INSERT INTO workspace_members (workspace_id, user_id, role, limited, joined_at)

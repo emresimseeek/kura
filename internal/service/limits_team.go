@@ -2201,8 +2201,8 @@ func (s *Service) AcceptAgentProposal(ctx context.Context, a Actor, projectID, p
 		}
 		now := s.clock().UnixMilli()
 		agentID := store.NewID()
-		if err := q.Insert(ctx, "users", "id, kind, owner_id, program, name, created_at, updated_at",
-			agentID, "agent", a.UserID, prop.Program, agentName, now, now); err != nil {
+		if err := q.Insert(ctx, "users", "id, kind, agent_type, owner_id, program, name, created_at, updated_at",
+			agentID, "agent", agentRunner, a.UserID, prop.Program, agentName, now, now); err != nil {
 			return err
 		}
 		if err := q.Insert(ctx, "workspace_members", "workspace_id, user_id, role, joined_at",

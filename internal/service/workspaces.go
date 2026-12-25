@@ -1,6 +1,7 @@
 package service
 
 import (
+	"cmp"
 	"context"
 	"maps"
 	"net/url"
@@ -36,6 +37,7 @@ type MemberUser struct {
 	OwnerID      *string `db:"owner_id" json:"owner_id"`
 	ProgramOf    *string `db:"program_of" json:"program_of" doc:"The agent whose key a program uses that works under this name. null for others"`
 	Program      *string `db:"program" json:"program" doc:"The program of an agent, such as claude code. null for people and unknown"`
+	AgentType    *string `db:"agent_type" json:"agent_type" enum:"runner,program" doc:"runner works on a runner, program connects with a key. null for people"`
 	Email        *string `db:"email" json:"email"`
 	Name         string  `db:"name" json:"name"`
 	OwnerName    *string `db:"owner_name" json:"owner_name" doc:"Name of the owner of an agent. null for people and when missing"`
@@ -338,7 +340,7 @@ func (s *Service) eraseWorkspace(ctx context.Context, q *store.Q, a Actor, id st
 // Members and agents
 
 // memberSQL shows a name below an agent as stopped or disabled when the agent is.
-const memberSQL = `SELECT u.id AS "user.id", u.kind AS "user.kind", u.owner_id AS "user.owner_id", u.program_of AS "user.program_of", u.program AS "user.program", u.email AS "user.email", u.name AS "user.name",
+const memberSQL = `SELECT u.id AS "user.id", u.kind AS "user.kind", u.owner_id AS "user.owner_id", u.program_of AS "user.program_of", u.program AS "user.program", u.agent_type AS "user.agent_type", u.email AS "user.email", u.name AS "user.name",
 	CASE WHEN u.kind = 'agent' THEN o.name END AS "user.owner_name",
 	u.avatar_file_id AS "user.avatar_file_id", m.disabled_at AS "user.disabled_at", m.agent_paused_at AS "user.paused_at",
 	u.created_at AS "user.created_at", u.updated_at AS "user.updated_at", wm.role, wm.limited, wm.joined_at
@@ -859,10 +861,17 @@ func (s *Service) leave(ctx context.Context, q *store.Q, workspaceID, id string)
 	return nil
 }
 
+// What an agent is: one that works on a runner, or a program that connects with a key.
+const (
+	agentRunner  = "runner"
+	agentProgram = "program"
+)
+
 // CreateAgentInput describes a new agent.
 type CreateAgentInput struct {
 	Name    string  `json:"name"`
 	Program *string `json:"program,omitempty" doc:"Known program ID such as claude code"`
+	Type    string  `json:"agent_type,omitempty" enum:"runner,program" doc:"runner for an agent that works on a runner, program (default) for one that connects with a key"`
 }
 
 func validateProgram(v *string) (*string, error) {
@@ -887,6 +896,10 @@ func (s *Service) CreateAgent(ctx context.Context, a Actor, workspaceID, name st
 // CreateAgentWith adds an agent that belongs to the caller, optionally linked to a known program.
 func (s *Service) CreateAgentWith(ctx context.Context, a Actor, workspaceID string, in CreateAgentInput) (Member, error) {
 	var m Member
+	agentType := cmp.Or(in.Type, agentProgram)
+	if !oneOf(agentType, agentRunner, agentProgram) {
+		return m, invalid("agent_type must be runner or program")
+	}
 	err := s.DB.Tx(ctx, func(q *store.Q) error {
 		if err := a.Person(); err != nil {
 			return err
@@ -907,7 +920,7 @@ func (s *Service) CreateAgentWith(ctx context.Context, a Actor, workspaceID stri
 			return err
 		}
 		id, now := store.NewID(), store.Now()
-		if err := q.Insert(ctx, "users", "id, kind, owner_id, program, name, created_at, updated_at", id, "agent", a.UserID, program, name, now, now); err != nil {
+		if err := q.Insert(ctx, "users", "id, kind, agent_type, owner_id, program, name, created_at, updated_at", id, "agent", agentType, a.UserID, program, name, now, now); err != nil {
 			return err
 		}
 		if err := q.Insert(ctx, "workspace_members", "workspace_id, user_id, role, joined_at", workspaceID, id, "member", now); err != nil {

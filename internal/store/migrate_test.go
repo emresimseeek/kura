@@ -649,3 +649,38 @@ func TestDropRunUsage(t *testing.T) {
 		})
 	}
 }
+
+func TestMigrateAgentTypes(t *testing.T) {
+	for _, d := range []store.Dialect{store.SQLite, store.Postgres} {
+		t.Run(string(d), func(t *testing.T) {
+			t.Parallel()
+			ctx, db := t.Context(), storetest.Empty(t, d)
+			if err := db.MigrateTo(ctx, "0029_drop_run_usage"); err != nil {
+				t.Fatal(err)
+			}
+			q := db.Q()
+			for _, query := range []string{
+				`INSERT INTO users (id, kind, email, name, created_at, updated_at) VALUES ('nora', 'human', 'nora@example.com', 'Nora', 1, 1)`,
+				`INSERT INTO users (id, kind, owner_id, name, created_at, updated_at) VALUES ('setup', 'agent', 'nora', 'A', 1, 1), ('placed', 'agent', 'nora', 'B', 1, 1), ('key', 'agent', 'nora', 'C', 1, 1)`,
+				`INSERT INTO users (id, kind, owner_id, program_of, name, created_at, updated_at) VALUES ('setup_name', 'agent', 'nora', 'setup', 'A2', 1, 1), ('key_name', 'agent', 'nora', 'key', 'C2', 1, 1)`,
+				`INSERT INTO workspaces (id, name, slug, created_at, updated_at) VALUES ('w', 'W', 'w', 1, 1)`,
+				`INSERT INTO projects (id, workspace_id, key, name, rank, created_at, updated_at) VALUES ('p', 'w', 'P', 'P', 'a', 1, 1)`,
+				`INSERT INTO agent_setups (agent_id, program) VALUES ('setup', 'codex')`,
+				`INSERT INTO team_nodes (id, project_id, team_of, role, agent_id, created_at, updated_at) VALUES ('n', 'p', 'nora', 'B', 'placed', 1, 1)`,
+			} {
+				if err := q.Exec(ctx, query); err != nil {
+					t.Fatalf("%s: %v", query, err)
+				}
+			}
+			if err := db.Migrate(ctx); err != nil {
+				t.Fatal(err)
+			}
+			for id, want := range map[string]string{"nora": "", "setup": "runner", "setup_name": "runner", "placed": "runner", "key": "program", "key_name": "program"} {
+				var got string
+				if err := q.Get(ctx, &got, `SELECT COALESCE(agent_type, '') FROM users WHERE id = ?`, id); err != nil || got != want {
+					t.Errorf("%s: agent_type = %q, %v; want %q", id, got, err, want)
+				}
+			}
+		})
+	}
+}

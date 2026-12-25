@@ -29,6 +29,7 @@ type User struct {
 	OwnerID      *string `db:"owner_id" json:"owner_id"`
 	ProgramOf    *string `db:"program_of" json:"program_of" doc:"The agent whose key a program uses that works under this name. null for others"`
 	Program      *string `db:"program" json:"program" doc:"The program of an agent, such as claude code. null for people and unknown"`
+	AgentType    *string `db:"agent_type" json:"agent_type" enum:"runner,program" doc:"runner works on a runner, program connects with a key. null for people"`
 	Email        *string `db:"email" json:"email"`
 	VerifiedAt   *int64  `db:"email_verified_at" json:"-"`
 	Name         string  `db:"name" json:"name"`
