@@ -55,8 +55,15 @@ func TestTeamTalksProposalsAndPlannedWorkHTTP(t *testing.T) {
 		}
 		var runners []service.Runner
 		must(0, json.Unmarshal(rec.Body.Bytes(), &runners))(w.t)
-		if len(runners) != 1 || runners[0].State == "" {
-			t.Fatalf("expected runner state in GET /runners, got %+v", runners)
+		var found *service.Runner
+		for i := range runners {
+			if runners[i].ID == paired.Runner.ID {
+				found = &runners[i]
+				break
+			}
+		}
+		if found == nil || found.State == "" {
+			t.Fatalf("expected runner %s state in GET /runners, got %+v", paired.Runner.ID, runners)
 		}
 
 		// Talk POST/GET work with session.
