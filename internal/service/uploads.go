@@ -179,6 +179,13 @@ func (s *Service) PrepareUpload(ctx context.Context, a Actor, issueID, pageID, w
 	if size > s.Cfg.MaxUploadBytes {
 		return UploadTicket{}, fail(http.StatusRequestEntityTooLarge, "too_large", "The file is too large")
 	}
+	check, err := s.checkDiskSpace()
+	if err == nil && check != nil {
+		err = check(size)
+	}
+	if err != nil {
+		return UploadTicket{}, err
+	}
 	token, expires, err := s.uploads.put(a.KeyID, uploadTicket{
 		actor: a, issueID: issueID, pageID: pageID, workspaceID: workspaceID, name: clean, size: size,
 	}, s.clock(), uploadLifetime, maxOpenUploads, "Too many upload links are open for this key. Wait for one to expire or use it")
@@ -343,12 +350,20 @@ func (s *Service) UploadFile(ctx context.Context, token, ip string, contentLengt
 		s.uploads.release(hash)
 		return File{}, err
 	}
+	check, err := s.checkDiskSpace()
+	if err == nil && check != nil {
+		err = check(ticket.size)
+	}
+	if err != nil {
+		s.uploads.release(hash)
+		return File{}, err
+	}
 	body := &exactReader{r: r, left: ticket.size}
 	var f File
 	if ticket.issueID != "" || ticket.pageID != "" {
-		f, err = s.AddFile(ctx, actor, ticket.issueID, ticket.pageID, ticket.name, body)
+		f, err = s.addFile(ctx, actor, ticket.issueID, ticket.pageID, ticket.name, body, nil)
 	} else {
-		f, err = s.AddWorkspaceFile(ctx, actor, ticket.workspaceID, ticket.name, body)
+		f, err = s.addWorkspaceFile(ctx, actor, ticket.workspaceID, ticket.name, body, nil)
 	}
 	if err != nil {
 		s.uploads.release(hash)

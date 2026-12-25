@@ -101,6 +101,7 @@ const texts: Record<
   no_email: () => t("common.error.no_email"),
   expired: () => t("common.error.expired"),
   too_large: () => t("common.error.too_large"),
+  no_space: () => t("common.error.no_space"),
   rate_limited: () => t("common.error.rate_limited"),
   too_many_codes: () => t("common.error.too_many_codes"),
   oauth_expired: () => t("common.error.oauth_expired"),

@@ -177,4 +177,14 @@ func TestListRemoveFree(t *testing.T) {
 	if free, err := s.FreeBytes(); err != nil || free == 0 {
 		t.Fatalf("free = %d, %v", free, err)
 	}
+	if free, total, ok, err := s.Space(); err != nil || !ok || free == 0 || total < free {
+		t.Fatalf("space = (%d, %d, %v, %v)", free, total, ok, err)
+	}
+	s3, err := NewS3(t.TempDir(), S3{Endpoint: "http://127.0.0.1:9000", Bucket: "kura-test", AccessKeyID: "a", SecretAccessKey: "b"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, ok, err := s3.Space(); err != nil || ok {
+		t.Fatalf("s3 space ok = %v, err = %v", ok, err)
+	}
 }

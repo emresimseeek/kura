@@ -66,7 +66,7 @@ session is over.
 | 413 | `too_large` |
 | 422 | `invalid`, `standard_unmet`, `done_unmet` (both with `missing`, see Standards), `git_token`, `git_token_classic`, `git_no_repos`, `git_branch` |
 | 429 | `rate_limited`, `too_many_codes` |
-| 500, 502, 503 | `internal`, `oauth_failed`, `oauth_unreachable`, `mail_failed`, `git_down`, `git_limited`, `busy` |
+| 500, 502, 503, 507 | `internal`, `oauth_failed`, `oauth_unreachable`, `mail_failed`, `git_down`, `git_limited`, `busy`, `no_space` (free space on the local data volume would fall below the floor) |
 
 ### Limits
 
@@ -370,6 +370,7 @@ Label = {id, workspace_id, name, color}   // color: gray red orange amber green 
   standard. Only the uploader can read such a file until their issue, comment, page, template
   or standard in that workspace uses its address; then it belongs there. Unused ones are removed
   after 24 hours.
+- When files are kept in a local folder (not S3), uploads, avatars, workspace files and `prepare_upload` are refused with 507 `no_space` if storing the file would leave less free space than the smaller of 1 GiB and 5% of the volume.
 - `POST /uploads/{token}` is the link that `prepare_upload` gives an agent. It needs no session
   or key, ignores cookies and sends no CORS headers. The body is the raw bytes of exactly the
   announced size; reading stops one byte after it. A link is valid for 10 minutes and has one

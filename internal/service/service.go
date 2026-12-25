@@ -50,8 +50,10 @@ type Service struct {
 
 	// clock tells the time where a day follows from it. Tests set it.
 	clock func() time.Time
-	aead  cipher.AEAD
-	hooks *http.Client
+	// diskSpace reports free and total bytes of the local data volume. Tests set it.
+	diskSpace func() (free, total uint64, ok bool, err error)
+	aead      cipher.AEAD
+	hooks     *http.Client
 	// limits counts for 15 minutes, daily for a day.
 	limits, daily *limiter
 	// uploads and downloads are the one-use links for prepare_upload and get_file.
@@ -91,7 +93,7 @@ func New(db *store.DB, cfg config.Config, log *slog.Logger, version string) (*Se
 		DB: db, Cfg: cfg, Live: live.NewHub(), Files: blobs, Archives: archives, Log: log, Started: time.Now(), Version: version,
 		HTTP: &http.Client{Timeout: 15 * time.Second},
 		Wake: make(chan struct{}, 1), WakeCalls: make(chan struct{}, 1), WakeGit: make(chan struct{}, 1),
-		clock: time.Now, aead: aead, hooks: webhook.NewClient(cfg.AllowPrivateWebhooks), limits: newLimiter(15 * time.Minute), daily: newLimiter(24 * time.Hour), hashing: make(chan struct{}, 2),
+		clock: time.Now, diskSpace: blobs.Space, aead: aead, hooks: webhook.NewClient(cfg.AllowPrivateWebhooks), limits: newLimiter(15 * time.Minute), daily: newLimiter(24 * time.Hour), hashing: make(chan struct{}, 2),
 		importing: make(chan struct{}, 1), hashMemory: argonMemory,
 	}, nil
 }

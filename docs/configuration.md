@@ -9,7 +9,7 @@ and similar choices, such as the daily look for a
 | Setting | Default | Meaning |
 |---|---|---|
 | `KURA_ADDR` | `127.0.0.1:8080` (image: `0.0.0.0:8080`) | Listen address |
-| `KURA_DATA_DIR` | `./data` (image: `/data`) | Database, files and secret key |
+| `KURA_DATA_DIR` | `./data` (image: `/data`) | Database, files and secret key. With local file storage, new uploads are refused with 507 `no_space` if free space would fall below the smaller of 1 GiB and 5% of the volume |
 | `KURA_DATABASE_URL` | empty, meaning SQLite in the data folder | `postgres://...` to use [PostgreSQL](install.md#postgresql) |
 | `KURA_BASE_URL` | derived from the address (Compose: `http://localhost:8080`) | The address people type into the browser, without a path |
 | `KURA_SMTP_URL` | empty, meaning no email | `smtp://user:password@host:587` (STARTTLS) or `smtps://user:password@host:465`, see [email](install.md#email) |

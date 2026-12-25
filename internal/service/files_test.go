@@ -153,6 +153,49 @@ func TestAccessToFiles(t *testing.T) {
 	})
 }
 
+func TestUploadsRefuseWhenDiskSpaceLow(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		is := e.issue("Space", IssueInput{})
+		key := e.key(e.owner, "", []string{ScopeRead, ScopeWrite})
+		key.Via = "mcp"
+		body := png + "payload"
+		setSpace := func(free, total uint64, ok bool) {
+			e.diskSpace = func() (uint64, uint64, bool, error) { return free, total, ok, nil }
+		}
+
+		// Floor is 1 GiB on a 100 GiB volume (5% would be 5 GiB).
+		const largeVol = uint64(100) << 30
+		setSpace((1<<30)-1, largeVol, true)
+		e.refused(skip(e.AddFile(ctx, e.owner, is.ID, "", "a.png", strings.NewReader(body))), "no_space")
+		e.refused(skip(e.AddWorkspaceFile(ctx, e.owner, e.ws.ID, "a.png", strings.NewReader(body))), "no_space")
+		e.refused(skip(e.SetAvatar(ctx, e.owner, "a.png", strings.NewReader(body))), "no_space")
+		e.refused(skip(e.PrepareUpload(ctx, key, is.ID, "", "", "a.png", int64(len(body)))), "no_space")
+
+		// Floor is 5% (50 MiB) on a 1 GiB volume (smaller than 1 GiB).
+		const smallVol = uint64(1) << 30
+		floor5 := smallVol / 20
+		// Enough free space before the upload, but the file pushes it below the floor.
+		setSpace(floor5+uint64(len(body)-1), smallVol, true)
+		e.refused(skip(e.AddWorkspaceFile(ctx, e.owner, e.ws.ID, "b.png", strings.NewReader(body))), "no_space")
+		e.refused(skip(e.PrepareUpload(ctx, key, is.ID, "", "", "b.png", int64(len(body)))), "no_space")
+
+		// A ticket prepared while space was fine is refused at upload time when space drops.
+		setSpace(floor5+1024, smallVol, true)
+		ticket := must(e.PrepareUpload(ctx, key, is.ID, "", "", "c.png", int64(len(body))))(t)
+		setSpace(floor5+uint64(len(body)-1), smallVol, true)
+		e.refused(skip(e.UploadFile(ctx, ticketToken(ticket), "192.0.2.9", int64(len(body)), strings.NewReader(body))), "no_space")
+
+		// Exactly at the floor succeeds.
+		setSpace(floor5+uint64(len(body)), smallVol, true)
+		must(e.AddWorkspaceFile(ctx, e.owner, e.ws.ID, "ok.png", strings.NewReader(body)))(t)
+
+		// Unknown volume space (S3) is not blocked.
+		setSpace(0, 0, false)
+		must(e.AddWorkspaceFile(ctx, e.owner, e.ws.ID, "s3.png", strings.NewReader(body)))(t)
+	})
+}
+
 type zeros struct{}
 
 func (zeros) Read(p []byte) (int, error) { clear(p); return len(p), nil }

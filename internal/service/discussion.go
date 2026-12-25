@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"io/fs"
+	"net/http"
 	"regexp"
 	"slices"
 	"strings"
@@ -338,7 +339,39 @@ type File struct {
 	URL         string  `db:"-" json:"url"`
 }
 
-const filesPath = "/api/v1/files/"
+const (
+	filesPath      = "/api/v1/files/"
+	minFreeBytes   = uint64(1 << 30)
+	minFreeDivisor = 20 // 5% of volume size
+)
+
+var errNoSpace = fail(http.StatusInsufficientStorage, "no_space", "Not enough free disk space on the server to store this file")
+
+// checkDiskSpace refuses writes when free space on the local data volume is
+// already below the floor (the smaller of 1 GiB and 5% of the volume) and
+// returns a check for the final file size.
+func (s *Service) checkDiskSpace() (func(size int64) error, error) {
+	if s.diskSpace == nil {
+		return nil, nil
+	}
+	free, total, ok, err := s.diskSpace()
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		return nil, nil
+	}
+	floor := min(minFreeBytes, total/minFreeDivisor)
+	if free < floor {
+		return nil, errNoSpace
+	}
+	return func(size int64) error {
+		if size < 0 || uint64(size) > free || free-uint64(size) < floor {
+			return errNoSpace
+		}
+		return nil
+	}, nil
+}
 
 // filesOf lists the files of an issue or page; column is issue_id or page_id.
 func filesOf(ctx context.Context, q *store.Q, column, id string) ([]File, error) {
@@ -372,13 +405,21 @@ func fileName(name string) (string, error) {
 // saveFile stores content. The row is written afterwards; content
 // without a row is removed by the scheduled cleaning.
 func (s *Service) saveFile(ctx context.Context, name string, r io.Reader) (File, error) {
+	check, err := s.checkDiskSpace()
+	if err != nil {
+		return File{}, err
+	}
+	return s.saveFileChecked(ctx, name, r, check)
+}
+
+func (s *Service) saveFileChecked(ctx context.Context, name string, r io.Reader, check func(size int64) error) (File, error) {
 	name, err := fileName(name)
 	if err != nil {
 		return File{}, err
 	}
 	in := bufio.NewReader(r)
 	head, _ := in.Peek(12)
-	blob, err := s.Files.Save(ctx, in, s.Cfg.MaxUploadBytes)
+	blob, err := s.Files.SaveChecked(ctx, in, s.Cfg.MaxUploadBytes, check)
 	if errors.Is(err, files.ErrTooLarge) {
 		return File{}, fail(413, "too_large", "The file is too large")
 	}
@@ -404,7 +445,15 @@ func (s *Service) AddFile(ctx context.Context, a Actor, issueID, pageID, name st
 	if _, err := s.target(ctx, s.DB.Q(), a, issueID, pageID, canWrite); err != nil {
 		return File{}, err
 	}
-	f, err := s.saveFile(ctx, name, r)
+	check, err := s.checkDiskSpace()
+	if err != nil {
+		return File{}, err
+	}
+	return s.addFile(ctx, a, issueID, pageID, name, r, check)
+}
+
+func (s *Service) addFile(ctx context.Context, a Actor, issueID, pageID, name string, r io.Reader, check func(size int64) error) (File, error) {
+	f, err := s.saveFileChecked(ctx, name, r, check)
 	if err != nil {
 		return File{}, err
 	}
@@ -428,16 +477,23 @@ func (s *Service) AddFile(ctx context.Context, a Actor, issueID, pageID, name st
 // AddWorkspaceFile stores a file for a text that is not saved yet. Only the
 // uploader can read it until a text that is saved takes it over.
 func (s *Service) AddWorkspaceFile(ctx context.Context, a Actor, workspaceID, name string, r io.Reader) (File, error) {
-	q := s.DB.Q()
-	if err := s.writesSomewhere(ctx, q, a, workspaceID); err != nil {
+	if err := s.writesSomewhere(ctx, s.DB.Q(), a, workspaceID); err != nil {
 		return File{}, err
 	}
-	f, err := s.saveFile(ctx, name, r)
+	check, err := s.checkDiskSpace()
+	if err != nil {
+		return File{}, err
+	}
+	return s.addWorkspaceFile(ctx, a, workspaceID, name, r, check)
+}
+
+func (s *Service) addWorkspaceFile(ctx context.Context, a Actor, workspaceID, name string, r io.Reader, check func(size int64) error) (File, error) {
+	f, err := s.saveFileChecked(ctx, name, r, check)
 	if err != nil {
 		return File{}, err
 	}
 	f.WorkspaceID, f.UploadedBy = &workspaceID, &a.UserID
-	return f, insertFile(ctx, q, f)
+	return f, insertFile(ctx, s.DB.Q(), f)
 }
 
 var fileRe = regexp.MustCompile(regexp.QuoteMeta(filesPath) + `([A-Za-z0-9-]+)`)
