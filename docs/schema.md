@@ -266,3 +266,14 @@ text: (kind, id) PK, workspace_id, project_id, issue_id, page_id, title, body.
 Text is normalized in Go before indexing and before querying, including the
 Turkish dotted and dotless i, so both databases return the same matches.
 The sentence shown with a hit is cut in Go from the original text, which the index does not have.
+
+## Automated reviews and error ingestion
+
+Added in `0018_runners.sql`:
+
+| Table / Columns | Purpose |
+|---|---|
+| `projects.agents_reviewer_id`, `agents_reviewer_set_by`, `agents_review_rounds` | Configured human or agent reviewer, the manager who set it (re-checked with `mayStartAgentSetup` at each start), and round limit (`1..10`, default `3`). |
+| `issue_reviews` | `id`, `issue_id`, `reviewer_id`, `author_id`, `job_id`, `head_sha`, `verdict` (`ok`, `changes`), `findings` (JSON), `comment_id`, `created_at`. |
+| `error_sources` | `id`, `project_id`, `name`, `token_hash` (unique SHA-256 of `kura_err_...`), `token_prefix`, `enabled`, `max_per_hour` (`1..100`, default `10`), `dropped_count`, `dropped_since`, `created_by`, `created_at`, `last_used_at`. |
+| `error_issues` | `issue_id` (PK), `project_id`, `source_id`, `fingerprint`, `level` (`error`, `warning`), `count`, `first_at`, `last_at`. Unique `(project_id, fingerprint)`. |

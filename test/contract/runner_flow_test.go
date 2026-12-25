@@ -65,6 +65,14 @@ func TestRunnersAndBrain(t *testing.T) {
 		{"DELETE", "/pages/" + unknownID + "/skill", nil},
 		{"POST", "/pages/" + unknownID + "/skill/approve", nil},
 		{"GET", project + "/skills", nil},
+		{"POST", "/issues/" + unknownID + "/review", obj{"verdict": "ok"}},
+		{"POST", "/issues/" + unknownID + "/accept", nil},
+		{"GET", project + "/error-sources", nil},
+		{"POST", project + "/error-sources", obj{"name": "Prod"}},
+		{"PATCH", "/error-sources/" + unknownID, obj{"enabled": false}},
+		{"DELETE", "/error-sources/" + unknownID, nil},
+		{"POST", "/errors", obj{"title": "boom"}},
+		{"POST", "/errors/kura_err_made_up_0123456789abcdef", obj{"title": "boom"}},
 	} {
 		nobody.send(t, r.method, r.path, r.body).refused(t, 401, "unauthenticated")
 	}

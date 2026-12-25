@@ -649,4 +649,16 @@ var fieldTypes = map[string]string{
 	"PlannedWork.project_id": "id", "PlannedWork.run_time": "id", "PlannedWork.next_run_date": "date",
 	"PlannedWork.next_run_at": "time", "PlannedWork.last_issue_id": "id|null",
 	"PlannedWork.last_run_at": "time|null", "PlannedWork.last_skipped_at": "time|null",
+
+	"IssueReview.issue_id": "id", "IssueReview.reviewer_id": "id|null", "IssueReview.author_id": "id|null",
+	"IssueReview.job_id": "id|null", "IssueReview.head_sha": "string", "IssueReview.comment_id": "id|null",
+	"IssueReview.stale": "boolean", "IssueReview.rounds": "int", "IssueReview.max_rounds": "int",
+	"IssueReview.created_at": "time",
+
+	"ErrorSource.project_id": "id", "ErrorSource.token_prefix": "string", "ErrorSource.max_per_hour": "int",
+	"ErrorSource.dropped_count": "int", "ErrorSource.dropped_since": "time|null", "ErrorSource.dropped_note": "string",
+	"ErrorSource.created_by": "id|null", "ErrorSource.last_used_at": "time|null",
+
+	"IssueError.source_id": "id|null", "IssueError.source_name": "string", "IssueError.fingerprint": "string",
+	"IssueError.count": "int", "IssueError.first_at": "time", "IssueError.last_at": "time",
 }

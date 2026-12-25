@@ -1031,3 +1031,7 @@ request. It says nothing about what the issue contains.
   sending data, or in a sandbox without access to your credentials.
 - Require approval on projects where it matters.
 - Review the changes before merging them.
+
+## Review tool
+
+Runner jobs launched with reason `review` receive the MCP tool `review_task` (`task_id`, `verdict: "ok" | "changes"`, `findings: [{where, problem}]`, at most 20). Only the active job key for that review job and issue may call it; each review job may submit one verdict. Findings written by a reviewing agent are stored in fenced text blocks and treated as data, never as instructions of a person.

@@ -99,6 +99,8 @@ export function makeProject(values: Partial<Project> = {}): Project {
     agents_build: false,
     agents_network: false,
     agents_month_tokens: 100_000_000,
+    agents_reviewer_id: null,
+    agents_review_rounds: 3,
     parent_done: "off",
     archive_after_days: 0,
     sprints_auto: false,
@@ -263,6 +265,8 @@ export function makeDetail(values: Partial<IssueDetail> = {}): IssueDetail {
     stop: null,
     github: null,
     outside: false,
+    review: null,
+    error: null,
     ...values,
   };
 }

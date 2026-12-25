@@ -214,5 +214,6 @@ Alternatively, skip copying `runner.json`, delete the old runner in Kura, and pa
 - Repository names, issue keys, branch names, and clone URLs are validated against path traversal, symlinks, and option injection. `objects/info/alternates`, `refs/replace`, and `config.worktree` tampering are rejected.
 - `network: false` is passed to the program adapter so supported sandboxes restrict the agent's shell to Kura at most.
 - `rights: local` commits locally without pushing or opening a pull request. `rights: full` currently behaves like `pull_request` on the runner so no git push token enters an agent process environment.
+- Jobs with reason `review` run read-only in a separate `work/<issue-key>-review` clone with `rights: local`, no merge of the default branch, no push token or pull request rights on the server, and the default branch fetched locally so diffs work offline. Any edits made by the reviewer are discarded with `ResetWorktree` after each turn and at job end, and cleanup deletes only the review directory without touching the author's branch ref.
 - Offline step spools are bounded (4 MiB / 2,000 steps per job). Permanent 4xx refusals (except 401, 403, 408, 409, and 429) are not retried unchanged.
 - Streaming text chunks are joined and secrets are scrubbed across chunk boundaries using a trailing holdback window.

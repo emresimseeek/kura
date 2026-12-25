@@ -491,6 +491,10 @@ export interface Project {
   agents_network: boolean;
   /** Max automatic CI and conflict wake attempts per issue. */
   agents_ci_attempts?: number;
+  /** User or agent that reviews work moved to review by an agent. */
+  agents_reviewer_id: string | null;
+  /** Max automated review rounds before waiting for a person (1 to 10). */
+  agents_review_rounds: number;
   /** Monthly counted token budget across all agents (fresh input, cache writes, output). 0 is unlimited. */
   agents_month_tokens: number;
   /** What happens when the last open child of an issue is finished. */
@@ -852,6 +856,62 @@ export interface IssueDetail extends Issue {
   github: IssueGitHub | null;
   /** By somebody without write rights at GitHub, or a copy of such an issue. */
   outside: boolean;
+  /** Latest review verdict on the issue. */
+  review: IssueReview | null;
+  /** Error tracking counts when the issue came from an error source. */
+  error: IssueError | null;
+}
+
+export interface ReviewFinding {
+  where: string;
+  problem: string;
+}
+
+export interface IssueReview {
+  id: string;
+  issue_id: string;
+  reviewer_id: string | null;
+  author_id: string | null;
+  job_id: string | null;
+  head_sha: string;
+  verdict: "ok" | "changes";
+  findings: ReviewFinding[];
+  comment_id: string | null;
+  stale: boolean;
+  rounds: number;
+  max_rounds: number;
+  created_at: number;
+}
+
+export interface ErrorSource {
+  id: string;
+  project_id: string;
+  name: string;
+  token_prefix: string;
+  enabled: boolean;
+  max_per_hour: number;
+  dropped_count: number;
+  dropped_since: number | null;
+  dropped_note: string;
+  created_by: string | null;
+  created_at: number;
+  last_used_at: number | null;
+}
+
+export interface CreatedErrorSource {
+  source: ErrorSource;
+  token: string;
+  url: string;
+}
+
+export interface IssueError {
+  source_id: string | null;
+  source_name: string;
+  fingerprint: string;
+  level: "error" | "warning";
+  count: number;
+  first_at: number;
+  last_at: number;
 }
 
 /**

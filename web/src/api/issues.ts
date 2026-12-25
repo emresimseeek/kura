@@ -371,6 +371,8 @@ function fromLists(
     stop: null,
     github: null,
     outside: false,
+    review: null,
+    error: null,
     ...found,
     parent: parent || null,
   };

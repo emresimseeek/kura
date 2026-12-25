@@ -454,6 +454,16 @@ var endpoints = []endpoint{
 	{method: "DELETE", path: "/pages/{id}/skill", area: open, flow: "TestRunnersAndBrain"},
 	{method: "POST", path: "/pages/{id}/skill/approve", area: open, answer: "SkillPage", flow: "TestRunnersAndBrain"},
 	{method: "GET", path: "/projects/{id}/skills", area: open, answer: "SkillPage[]", flow: "TestRunnersAndBrain"},
+
+	// Automated reviews and error ingestion
+	{method: "POST", path: "/issues/{issue}/review", area: open, answer: "IssueReview", flow: "TestRunnersAndBrain"},
+	{method: "POST", path: "/issues/{issue}/accept", area: open, answer: "IssueDetail", flow: "TestRunnersAndBrain"},
+	{method: "GET", path: "/projects/{id}/error-sources", area: open, answer: "ErrorSource[]", flow: "TestRunnersAndBrain"},
+	{method: "POST", path: "/projects/{id}/error-sources", area: open, answer: "CreatedErrorSource", flow: "TestRunnersAndBrain"},
+	{method: "PATCH", path: "/error-sources/{id}", area: open, answer: "ErrorSource", flow: "TestRunnersAndBrain"},
+	{method: "DELETE", path: "/error-sources/{id}", area: open, flow: "TestRunnersAndBrain"},
+	{method: "POST", path: "/errors", area: open, flow: "TestRunnersAndBrain"},
+	{method: "POST", path: "/errors/{token}", area: open, flow: "TestRunnersAndBrain"},
 }
 
 func findEndpoint(key string) *endpoint {

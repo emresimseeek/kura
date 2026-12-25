@@ -2234,3 +2234,34 @@ that is needed. It creates nothing by itself. `/new` takes the last workspace in
 The names are not all those of the API. Any other name is ignored without a word. A value that is unknown, not allowed or has more than
 one match is left out, and the form names it; texts that are too long are cut. What a link says wins over its template.
 A comment in HTML in the description becomes text that everybody sees, and words behind the language of a code block are named in the form.
+
+## Automated code reviews
+
+Projects expose three reviewer settings on `PATCH /projects/{id}` (signed-in project managers only):
+
+- `agents_reviewer_id`: user or agent ID with write access to the project (`""` clears it). Setting an agent requires `mayStartAgentSetup` for the person who sets it, and that check runs again before every review job starts.
+- `agents_review_rounds`: integer from `1` to `10` (default `3`).
+
+When an agent moves an issue into the review stage (directly or through green CI in `checkAgentPulls`), the reviewer is woken: a human receives an `issue.review_needed` notification, and an agent receives a queued job with reason `review` on the same issue. An author never reviews its own work; project managers are notified instead. Review rounds count per issue since the latest `restarted_at` on `agent_jobs`. When the limit is reached, the issue waits (`agent_state: "waiting"`) and notifies project managers.
+
+| Method | Path | Who | Notes |
+|---|---|---|---|
+| `POST` | `/issues/{issue}/review` | Signed-in writer (web session) or active `review` job key | Body `{verdict: "ok" \| "changes", findings?: [{where, problem}]}` (at most 20 findings; required for `changes`). `ok` leaves the issue in review and records the reviewer and head commit on `IssueDetail.review` (`stale` becomes `true` when the head commit changes). `changes` adds one comment from the reviewer with fenced findings as data, moves the issue back to work, and wakes the author agent with reason `review_changes` in the same session unless rounds are used up. |
+
+## Error sources and ingestion
+
+Error sources let monitoring tools create and deduplicate issues in a project. Management endpoints require a signed-in browser session with project `manage` rights.
+
+| Method | Path | Notes |
+|---|---|---|
+| `GET` | `/projects/{id}/error-sources` | Lists sources with `token_prefix`, `dropped_count`, and `dropped_note` when new errors were left out above the hourly limit. Never returns the token or hash. |
+| `POST` | `/projects/{id}/error-sources` | Body `{name, max_per_hour?: 1..100, enabled?: boolean}` (default `max_per_hour`: `10`). Returns `{source, token, url}` with the `kura_err_...` token shown once. |
+| `PATCH` | `/error-sources/{id}` | Updates `name`, `enabled`, or `max_per_hour`. |
+| `DELETE` | `/error-sources/{id}` | Deletes the source; existing error issues remain. |
+| `POST` | `/issues/{issue}/accept` | Signed-in writer (web session only). Clears `outside` on an outside or error issue so agents may work on it. |
+| `POST` | `/errors` | `Authorization: Bearer kura_err_...`. Ignores cookies and regular API keys. |
+| `POST` | `/errors/{token}` | Same as `POST /errors` for monitors that cannot send headers; the token is redacted from logs. |
+
+`POST /errors` accepts `{title, fingerprint?, body?, url?, level?: "error" | "warning"}`. Titles are cut to 300 characters and bodies are limited to 64 KB (`413` above the limit). Bodies and URLs are stored inside a backtick code fence longer than any run inside the text so backticks, HTML, mentions, issue keys, and links remain literal. It also maps default webhook JSON from common uptime monitors such as Uptime Kuma and Better Stack, ignoring recovery notices.
+
+Matching by `fingerprint` (or by normalized `title` without digits and hex tokens) in the same project updates `count`, `first_at`, and `last_at` on `IssueDetail.error` without extra comments or notifications. If the issue was done, it reopens to the first `todo` status with one comment. Requests are limited per source (60/min) and unknown tokens per IP (60/min) with `429`. New issues above `max_per_hour` are counted on the source and return `202` (`status: "limited"`). Unknown, malformed, or disabled tokens return `401` without revealing whether a project exists. Issues created from errors keep `outside: true` until a person accepts them via `POST /issues/{issue}/accept`; before that, agents cannot claim, assign, accept, or start jobs on them.
