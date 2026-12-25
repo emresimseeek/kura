@@ -2,6 +2,7 @@ import { screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { Notification } from "@/api/types";
 import { setLocale } from "@/i18n";
+import { formatBytes } from "@/lib/format";
 import {
   instance,
   makeAccount,
@@ -58,7 +59,7 @@ const unpushedNotice = makeNotice("n-4", "runner.unpushed", {
   runner_id: "r-1",
   runner: "laptop",
   issue_key: "WEB-7",
-  reason: "local changes",
+  reason: "uncommitted changes",
   bytes: 2048,
 });
 const brainPendingNotice = makeNotice("n-5", "runner.brain_pending", {
@@ -121,8 +122,15 @@ afterEach(() => {
 
 describe("runner notices in Inbox and Home", () => {
   it("shows translated titles and details in Turkish for a non-admin", async () => {
+    const unpushedCommitsNotice = makeNotice("n-6", "runner.unpushed", {
+      runner_id: "r-1",
+      runner: "laptop",
+      issue_key: "WEB-8",
+      reason: "unpushed commits",
+      bytes: 4096,
+    });
     setLocale("tr");
-    setupRoutes(allRunnerNotices, "tr");
+    setupRoutes([...allRunnerNotices, unpushedCommitsNotice], "tr");
     renderApp("/w/acme/inbox");
 
     expect(await screen.findByText("Bir runner'daki program çıkış yapmış")).toBeInTheDocument();
@@ -131,8 +139,13 @@ describe("runner notices in Inbox and Home", () => {
     expect(screen.getByText("laptop · 2 açık job")).toBeInTheDocument();
     expect(screen.getByText("Bir runner'da disk alanı az")).toBeInTheDocument();
     expect(screen.getByText("laptop · Disk alanı aç")).toBeInTheDocument();
-    expect(screen.getByText("Bir runner'daki iş push edilmemiş")).toBeInTheDocument();
-    expect(screen.getByText(/laptop · WEB-7 · local changes/)).toBeInTheDocument();
+    expect(screen.getAllByText("Bir runner'daki iş push edilmemiş")).toHaveLength(2);
+    expect(
+      screen.getByText(`laptop · WEB-7 · Commit edilmemiş değişiklikler · ${formatBytes(2048)}`),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(`laptop · WEB-8 · Push edilmemiş commit'ler · ${formatBytes(4096)}`),
+    ).toBeInTheDocument();
     expect(screen.getByText("Bir brain değişikliği onay bekliyor")).toBeInTheDocument();
     expect(screen.getByText("Prefer vitest")).toBeInTheDocument();
   });

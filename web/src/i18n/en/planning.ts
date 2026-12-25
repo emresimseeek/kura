@@ -287,6 +287,8 @@ export const planning = {
   "inbox.runnerSignedOutSub": "Sign in again",
   "inbox.runnerAwayJobs": { one: "{count} open job", other: "{count} open jobs" },
   "inbox.runnerDiskLowSub": "Free disk space",
+  "inbox.runnerUnpushedUncommitted": "Uncommitted changes",
+  "inbox.runnerUnpushedCommits": "Unpushed commits",
   "inbox.runnerBrainSub": "Accept or reject",
   "search.placeholder": "Search issues, pages and comments",
   "search.kind": "Kind",

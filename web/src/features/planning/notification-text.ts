@@ -43,6 +43,22 @@ const runnerTitles: Record<string, MessageKey> = {
   "runner.brain_pending": "planning.inbox.runnerBrainPending",
 };
 
+const runnerUnpushedReasons: Record<string, MessageKey> = {
+  "uncommitted changes": "planning.inbox.runnerUnpushedUncommitted",
+  "unpushed commits": "planning.inbox.runnerUnpushedCommits",
+  "local changes": "agents.runners.unpushedLocal",
+};
+
+function unpushedReasonText(reason: string | undefined): string | undefined {
+  const trimmed = reason?.trim();
+  if (!trimmed) return undefined;
+  const normalized = trimmed.toLowerCase();
+  const key = Object.hasOwn(runnerUnpushedReasons, normalized)
+    ? runnerUnpushedReasons[normalized]
+    : undefined;
+  return key ? t(key as "agents.runners.unpushedLocal") : trimmed;
+}
+
 /** The notice about a GitHub account, or undefined for one about backups or runners. */
 export function gitNotice(item: Notification): GitNotice | undefined {
   const { details } = item;
@@ -128,7 +144,7 @@ function runnerText(details: RunnerNotice, kind?: string): string {
   }
   if (kind === "runner.unpushed") {
     const size = bytes && bytes > 0 ? formatBytes(bytes) : undefined;
-    return [runner, issueKey, reason, size].filter(Boolean).join(" · ");
+    return [runner, issueKey, unpushedReasonText(reason), size].filter(Boolean).join(" · ");
   }
   if (kind === "runner.brain_pending") {
     return title || t("planning.inbox.runnerBrainSub");
@@ -136,7 +152,7 @@ function runnerText(details: RunnerNotice, kind?: string): string {
   const programLabel = program ? programDisplayName(program) : undefined;
   const open = jobs && jobs > 0 ? t("planning.inbox.runnerAwayJobs", { count: jobs }) : undefined;
   const size = bytes && bytes > 0 ? formatBytes(bytes) : undefined;
-  return [runner, programLabel, issueKey, title, open, reason, size, detail]
+  return [runner, programLabel, issueKey, title, open, unpushedReasonText(reason), size, detail]
     .filter(Boolean)
     .join(" · ");
 }

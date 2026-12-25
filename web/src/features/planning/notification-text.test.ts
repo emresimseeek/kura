@@ -81,14 +81,50 @@ describe("runner notices", () => {
       runner_id: "r-1",
       runner: "laptop",
       issue_key: "APP-12",
-      reason: "local changes",
+      reason: "uncommitted changes",
       bytes: 1536,
     };
     const unpushed = makeNotice("runner.unpushed", unpushedDetails);
     expect(notificationTitle(unpushed)).toBe("Work on a runner has not been pushed");
     expect(noticeText(unpushedDetails, unpushed.event.kind)).toBe(
-      `laptop · APP-12 · local changes · ${formatBytes(1536)}`,
+      `laptop · APP-12 · Uncommitted changes · ${formatBytes(1536)}`,
     );
+    expect(
+      noticeText(
+        {
+          runner_id: "r-1",
+          runner: "laptop",
+          issue_key: "APP-13",
+          reason: "unpushed commits",
+          bytes: 3072,
+        },
+        "runner.unpushed",
+      ),
+    ).toBe(`laptop · APP-13 · Unpushed commits · ${formatBytes(3072)}`);
+    expect(
+      noticeText(
+        {
+          runner_id: "r-1",
+          runner: "laptop",
+          issue_key: "APP-14",
+          reason: "local changes",
+          bytes: 1536,
+        },
+        "runner.unpushed",
+      ),
+    ).toBe(`laptop · APP-14 · Local changes · ${formatBytes(1536)}`);
+    expect(
+      noticeText(
+        {
+          runner_id: "r-1",
+          runner: "laptop",
+          issue_key: "APP-15",
+          reason: "cannot scan worktree",
+          bytes: 1536,
+        },
+        "runner.unpushed",
+      ),
+    ).toBe(`laptop · APP-15 · cannot scan worktree · ${formatBytes(1536)}`);
 
     const brainDetails = {
       agent_id: "agent-1",
@@ -148,8 +184,32 @@ describe("runner notices", () => {
       notificationTitle(makeNotice("runner.unpushed", { runner: "laptop", issue_key: "APP-12" })),
     ).toBe("Bir runner'daki iş push edilmemiş");
     expect(
-      noticeText({ runner: "laptop", issue_key: "APP-12", bytes: 1536 }, "runner.unpushed"),
-    ).toBe(`laptop · APP-12 · ${formatBytes(1536)}`);
+      noticeText(
+        { runner: "laptop", issue_key: "APP-12", reason: "uncommitted changes", bytes: 1536 },
+        "runner.unpushed",
+      ),
+    ).toBe(`laptop · APP-12 · Commit edilmemiş değişiklikler · ${formatBytes(1536)}`);
+    expect(
+      noticeText(
+        { runner: "laptop", issue_key: "APP-13", reason: "unpushed commits", bytes: 3072 },
+        "runner.unpushed",
+      ),
+    ).toBe(`laptop · APP-13 · Push edilmemiş commit'ler · ${formatBytes(3072)}`);
+    expect(
+      noticeText(
+        { runner: "laptop", issue_key: "APP-14", reason: "local changes", bytes: 1536 },
+        "runner.unpushed",
+      ),
+    ).toBe(`laptop · APP-14 · Local değişiklikler · ${formatBytes(1536)}`);
+    expect(
+      noticeText(
+        { runner: "laptop", issue_key: "APP-15", reason: "cannot scan worktree", bytes: 1536 },
+        "runner.unpushed",
+      ),
+    ).toBe(`laptop · APP-15 · cannot scan worktree · ${formatBytes(1536)}`);
+    expect(
+      noticeText({ runner: "laptop", issue_key: "APP-16", bytes: 1536 }, "runner.unpushed"),
+    ).toBe(`laptop · APP-16 · ${formatBytes(1536)}`);
 
     expect(
       notificationTitle(
@@ -164,8 +224,11 @@ describe("runner notices", () => {
   it("handles missing fields and never treats runner notices as GitHub, backup, or version notices", () => {
     expect(noticeText({ runner: "box" })).toBe("box");
     expect(noticeText({}, "runner.disk_low")).toBe("Free disk space");
-    expect(noticeText({ runner: "box", issue_key: "APP-1" }, "runner.unpushed")).toBe(
-      "box · APP-1",
+    expect(
+      noticeText({ runner: "box", issue_key: "APP-1", reason: "   " }, "runner.unpushed"),
+    ).toBe("box · APP-1");
+    expect(noticeText({ runner: "box", issue_key: "APP-2", reason: "uncommitted changes" })).toBe(
+      "box · APP-2 · Uncommitted changes",
     );
 
     const weirdDetails = {

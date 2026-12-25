@@ -259,6 +259,8 @@ export const planning: Translation<typeof english> = {
   "inbox.runnerSignedOutSub": "Yeniden giriş yap",
   "inbox.runnerAwayJobs": "{count} açık job",
   "inbox.runnerDiskLowSub": "Disk alanı aç",
+  "inbox.runnerUnpushedUncommitted": "Commit edilmemiş değişiklikler",
+  "inbox.runnerUnpushedCommits": "Push edilmemiş commit'ler",
   "inbox.runnerBrainSub": "Kabul et veya reddet",
   "search.placeholder": "Issue, sayfa ve yorumlarda ara",
   "search.kind": "Tür",
