@@ -27,7 +27,7 @@ the version and system):
 
 ```sh
 sha256sum --ignore-missing -c SHA256SUMS      # macOS: shasum -a 256 --ignore-missing -c SHA256SUMS
-tar -xzf kura_2.1.0_linux_amd64.tar.gz
+tar -xzf kura_2.1.1_linux_amd64.tar.gz
 ./kura serve
 ```
 
@@ -35,7 +35,7 @@ To verify `SHA256SUMS.sig` against the Ed25519 public key in
 `internal/update/keys.go` from a clone of the repository:
 
 ```sh
-go run ./internal/update/sign verify --compiled --version 2.1.0 \
+go run ./internal/update/sign verify --compiled --version 2.1.1 \
   --sums SHA256SUMS --sig SHA256SUMS.sig
 ```
 
@@ -44,7 +44,7 @@ Or with `openssl` (building the exact signed message that binds the version to
 before the 32-byte public key hex from `internal/update/keys.go`):
 
 ```sh
-version=2.1.0
+version=2.1.1
 pub_hex=PUBLIC_KEY_HEX_FROM_KEYS_GO
 size=$(wc -c < SHA256SUMS | tr -d ' ')
 {

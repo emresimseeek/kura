@@ -4,32 +4,38 @@ All notable changes are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow
 [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [2.1.1] - 2026-12-25
+
+Repairs of the runner and of agents from the first days of use, with a choice of models, a live line in talks and commits in the name of the GitHub App.
+To upgrade, make a backup and start the new version, then update the runner and the builder as well.
 
 ### Added
 
-- Agent settings now let you pick a model and matching thinking levels from the models reported by the chosen program and runner, with search for long lists and a manual entry option.
-- Agent commits on repositories connected through a GitHub App now use the app's bot noreply email (`<user id>+<slug>[bot]@users.noreply.github.com`) when the agent setup has no Git email, so GitHub attributes commits to the app and shows its picture. An email set in the agent setup always wins.
-- Projects have a new switch under Runners, "Name the program as co-author" (off by default), to add a `Co-authored-by` line for the program to agent commits. Merge commits made by the runner and lines written by the agent itself never add a trailer.
-- Talks now show a live status line right under the message on the canvas card, wide talk, and phone: optimistic while sending, elapsed time with the current tool call in present form, waiting/offline/signed-out states, streamed partial answer text when present, a click to open live steps, and a Stop button within reach. Screen readers announce only start and end.
+- The settings of an agent offer the models that the program on its runner reports, with the thinking levels that belong to each. A model can
+  still be typed in.
+- Commits of agents in repositories of a GitHub App carry the address of the app when the agent has no Git email of its own, so GitHub shows
+  the name and picture of the app.
+- Projects have the switch "Name the program as co-author", off at first. It adds a `Co-authored-by` line to commits of Claude Code and Codex.
+- Talks show under the message what the agent does right now and for how long, with a way to its live steps and a Stop button.
 
 ### Changed
 
-- The GitHub App of a workspace can be renamed at GitHub. Kura asks once an hour how each app is called and what it may do, and takes over the answer.
-- A new GitHub App is called "Kura Agent" and the name of the organization or workspace, instead of a name with random characters at its end. The name can be changed on the page of GitHub while the app is created.
+- A GitHub App can be renamed at GitHub. Kura asks once an hour how each app is called and what it may do.
+- A new GitHub App is called "Kura Agent" and the name of the organization or workspace, instead of a name with random characters. The name
+  can be changed on the page of GitHub while the app is created.
 
 ### Fixed
 
-- Saving a new agent's settings for the first time now enables it instead of leaving it disabled, agents without a setup show "Not set up" instead of "Paused", and a single paired runner is preselected.
-- Agents now post their final answer into the talk when a talk job ends (kept even after old steps are cleaned; failed and stopped jobs record a one-line status). Older ended talk jobs still show their answer while their steps exist, and sending or receiving a live update refreshes both the talk state and its messages.
-- Runner-backed agents now show as working only when they have an open job (running, queued, or waiting) on an issue or talk, instead of staying green after a job finishes while its issue is in review. The agents page header sums today's tokens across all jobs of the team's agents in the project (in the caller's time zone) and counts only running jobs as working.
-- In the run view, agent text renders as Markdown, talk runs show the first line of the message that started them, finished runs adjust the composer placeholder and behavior (sending a new talk message for talks, disabled for finished issue runs), short runs within one minute show start and duration below the bar, and consecutive preparation calls such as `ToolSearch` and `whoami` fold into one expandable line.
-- In the run view on wide screens, clicking a timeline segment or step no longer darkens the screen with the hidden phone sheet; wide screens use only the right panel and narrow screens use only the sheet.
-- Clicking a timeline segment scrolls the step list to that step and marks both the row and the segment.
-- Tool calls now store their input (compact JSON with secrets redacted) across all four agent programs, display one readable line per call with its result folded into the detail panel (overlapping calls that cannot be paired for sure stay separate), mark failed calls visibly, format JSON with collapsible long parts, and show the actual model and thinking level in the run header.
-- Steps of a run with a long command no longer lose their title. It is cut instead.
-- Opening the Talk tab of a team agent before the first message returns an empty list instead of an error, so only the empty hint is shown.
-- Pull request descriptions now use only the message after the last tool call of the work turn (or the one before if empty), drop `Commit:` lines, and apply commit-message cleaning rules while keeping Markdown and blank lines.
+- Saving the settings of a new agent for the first time switches it on. An agent without settings shows "Not set up" instead of "Paused".
+- The last answer of an agent stays in the talk after its job ended, also when the steps of the job were removed. A job that failed or was
+  stopped leaves one line that says so.
+- An agent counts as working only while it has an open job, no longer until its issue is done. The page of the agents adds up the tokens of
+  today over all jobs of the team.
+- The live view shows one readable line for each call of a tool, with its result behind it, marks failed calls, renders Markdown and keeps
+  long titles. The input of a tool is stored without passwords and keys.
+- Clicking the timeline of a job scrolls to the step and no longer darkens the screen.
+- The Talk tab of an agent without messages no longer shows an error.
+- The description of a pull request holds only the last answer of the agent, without its remarks on the way.
 
 ## [2.1.0] - 2026-12-25
 
@@ -697,6 +703,7 @@ To upgrade, make a backup and start the new version; there are no new settings o
   `kura files copy` to move them.
 - SQLite or PostgreSQL, one binary and a container image.
 
+[2.1.1]: https://github.com/emresimseeek/kura/releases/tag/v2.1.1
 [2.1.0]: https://github.com/emresimseeek/kura/releases/tag/v2.1.0
 [2.0.0]: https://github.com/emresimseeek/kura/releases/tag/v2.0.0
 [1.9.1]: https://github.com/emresimseeek/kura/releases/tag/v1.9.1

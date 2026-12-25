@@ -76,7 +76,7 @@ Because neither systemd nor launchd exposes its restart policy in the child envi
 Download `runner/compose.yaml`, `runner/seccomp-bwrap.json`, and `runner/apparmor-kura-runner` for your Kura version into one directory on the server (the same three files are also attached to each GitHub Release as `runner-compose.yaml`, `seccomp-bwrap.json`, and `apparmor-kura-runner`):
 
 ```sh
-VERSION=2.1.0
+VERSION=2.1.1
 mkdir -p kura-runner && cd kura-runner
 curl -fsSLO "https://raw.githubusercontent.com/emresimseeek/kura/v${VERSION}/runner/compose.yaml"
 curl -fsSLO "https://raw.githubusercontent.com/emresimseeek/kura/v${VERSION}/runner/seccomp-bwrap.json"
