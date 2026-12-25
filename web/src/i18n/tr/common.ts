@@ -75,6 +75,7 @@ export const common: Translation<typeof english> = {
   "error.approval_needed": "Burada agent başlamadan önce bir kişinin onayı gerekir.",
   "error.stopped": "Bir kişi buradaki çalışmayı durdurdu.",
   "error.plan_needed": "Önce bir kişinin bir planı onaylaması gerekir.",
+  "error.job_running": "Şu anki runner'da bir iş çalışıyor. Önce onu bitir.",
   "error.agent_paused":
     "Bu agent'ın tüm işleri durduruldu. Önce sahibinin yeniden çalışmasına izin vermesi gerekir.",
   "error.pinned": "Pin'lenmiş bir kural agent tarafından değiştirilemez veya silinemez.",

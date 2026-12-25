@@ -6,6 +6,7 @@
 /** Every code the server sends, and three that client.ts adds: network, bad_response, unknown. */
 export type ErrorCode =
   | "oauth_expired"
+  | "job_running"
   | "unauthenticated"
   | "two_factor_required"
   | "bad_credentials"

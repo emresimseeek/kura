@@ -91,6 +91,7 @@ const texts: Record<
   approval_needed: () => t("common.error.approval_needed"),
   stopped: () => t("common.error.stopped"),
   plan_needed: () => t("common.error.plan_needed"),
+  job_running: () => t("common.error.job_running"),
   agent_paused: () => t("common.error.agent_paused"),
   pinned: () => t("common.error.pinned"),
   limit_reached: () => t("common.error.limit_reached"),

@@ -422,6 +422,7 @@ export function useSaveAgentSetup(agentId: string) {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: (input: AgentSetupInput) => api.put<AgentSetup>(`/agents/${agentId}/setup`, input),
+    meta: { silent: true },
     onSuccess: (setup) => {
       queryClient.setQueryData(keys.agentSetup(agentId), setup);
       void queryClient.invalidateQueries({ queryKey: ["team"] });

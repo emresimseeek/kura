@@ -1,6 +1,7 @@
 import { Link } from "@tanstack/react-router";
 import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { usePauseAgent, useResumeAgent } from "@/api/agents";
+import { ApiError } from "@/api/client";
 import { useAgentSetup, useRunners, useSaveAgentSetup, useUpdateTeamNode } from "@/api/runners";
 import type { AgentSetupInput, Member, RunnerProgramName, SetupWakes, TeamNode } from "@/api/types";
 import { ProgramLogo } from "@/components/agent-programs";
@@ -249,23 +250,10 @@ export function AgentSettingsView({
   };
 
   const prevRunnerId = setupQuery.data?.runner_id ?? "";
-  const runnerChanged = Boolean(prevRunnerId && runnerId && runnerId !== prevRunnerId);
   const prevRunner = runners.find((r) => r.id === prevRunnerId);
-  const runningJob = node.active_job?.state === "running" ? node.active_job : null;
 
-  const commitSave = async (stopRunning?: boolean) => {
-    if (perms.canEditPlace) {
-      const nextParent = parentId === "__root__" ? null : parentId;
-      await updateNode.mutateAsync({
-        nodeId: node.id,
-        patch: {
-          role: role.trim() || node.role,
-          purpose: purpose.trim(),
-          duty,
-          ...(nextParent !== node.parent_id ? { parent_id: nextParent } : {}),
-        },
-      });
-    }
+  const commitSave = async (stopRunning = false) => {
+    // The setup first: the server refuses it while a job runs that a move would end.
     if (perms.canEditSetup) {
       const input: AgentSetupInput = {
         runner_id: runnerId || null,
@@ -287,19 +275,31 @@ export function AgentSettingsView({
         git_name: gitName.trim(),
         git_email: gitEmail.trim(),
         brain_after_web: brainAfterWeb,
-        ...(stopRunning !== undefined ? { stop_running: stopRunning } : {}),
+        stop_running: stopRunning,
         enabled,
       };
-      await saveSetup.mutateAsync(input);
+      try {
+        await saveSetup.mutateAsync(input);
+      } catch (error) {
+        if (stopRunning || !(error instanceof ApiError && error.code === "job_running"))
+          throw error;
+        saveSetup.reset();
+        setConfirmMoveOpen(true);
+        return;
+      }
     }
-  };
-
-  const handleSave = async () => {
-    if (perms.canEditSetup && runnerChanged && runningJob) {
-      setConfirmMoveOpen(true);
-      return;
+    if (perms.canEditPlace) {
+      const nextParent = parentId === "__root__" ? null : parentId;
+      await updateNode.mutateAsync({
+        nodeId: node.id,
+        patch: {
+          role: role.trim() || node.role,
+          purpose: purpose.trim(),
+          duty,
+          ...(nextParent !== node.parent_id ? { parent_id: nextParent } : {}),
+        },
+      });
     }
-    await commitSave();
   };
 
   const quietDays = (selectedRunner?.quiet_hours.days ?? [])
@@ -794,7 +794,7 @@ export function AgentSettingsView({
             <Button
               type="button"
               pending={saveSetup.isPending || updateNode.isPending}
-              onClick={() => void handleSave()}
+              onClick={() => void commitSave()}
             >
               {t("agents.settings.save")}
             </Button>

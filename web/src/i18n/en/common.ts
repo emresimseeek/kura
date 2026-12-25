@@ -75,6 +75,7 @@ export const common = {
   "error.approval_needed": "A person has to approve before an agent starts here.",
   "error.stopped": "A person stopped the work on this.",
   "error.plan_needed": "A person has to approve a plan first.",
+  "error.job_running": "A job is running on the current runner. End it first.",
   "error.agent_paused":
     "All work of this agent is stopped. Its owner has to let it work again first.",
   "error.pinned": "A pinned rule cannot be changed or removed by an agent.",
