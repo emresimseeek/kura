@@ -608,9 +608,21 @@ func TestBriefThroughTools(t *testing.T) {
 		use("get_task", map[string]any{"task_id": "NOVA-1"}, `"handover_at":`, "branch x")
 		use("get_task", map[string]any{"task_id": "NOVA-1", "include": []string{"handover", "comments"}}, `"where":"branch x"`, `"cut"`)
 		use("get_task", map[string]any{"task_id": "NOVA-1", "include": []string{"comments"}}, `"body":"A comment"`, "branch x")
+		use("update_task", map[string]any{"task_id": "NOVA-1", "handover": map[string]string{"done": "second note"}}, `"key":"NOVA-1"`, "")
+		use("update_task", map[string]any{"task_id": "NOVA-1", "handover": map[string]string{"done": "third note"}}, `"key":"NOVA-1"`, "")
+		use("get_task", map[string]any{"task_id": "NOVA-1"}, `"handover_count":3`, `"handovers"`)
+		use("get_task", map[string]any{"task_id": "NOVA-1", "include": []string{"handover"}}, `"done":"third note"`, `"handovers"`)
+		allText, ok := c.call("get_task", map[string]any{"task_id": "NOVA-1", "include": []string{"handovers"}})
+		allText = strings.ReplaceAll(allText, `\"`, `"`)
+		i3, i2, i1 := strings.Index(allText, `"done":"third note"`), strings.Index(allText, `"done":"second note"`), strings.Index(allText, `"where":"branch x"`)
+		if !ok || !strings.Contains(allText, `"handover_count":3`) || strings.Contains(allText, `"handover":`) || !(i3 >= 0 && i3 < i2 && i2 < i1) {
+			t.Errorf("include handovers says %s", allText)
+		}
+		use("claim_task", map[string]any{"task_id": "NOVA-1"}, `"done":"third note"`, `"handovers"`)
+		use("claim_task", map[string]any{"task_id": "NOVA-1"}, `"handover_count":3`, "")
 		// NOVA-1 blocks NOVA-2.
 		use("get_task", map[string]any{"task_id": "NOVA-2", "include": []string{"blockers"}}, `"blockers":[{`, `"relations"`)
-		if text, ok := c.call("get_task", map[string]any{"task_id": "NOVA-1", "include": []string{"everything"}}); ok || !strings.Contains(text, "include can have") {
+		if text, ok := c.call("get_task", map[string]any{"task_id": "NOVA-1", "include": []string{"everything"}}); ok || !strings.Contains(text, "handovers") {
 			t.Errorf("an unknown part: %s", text)
 		}
 	})

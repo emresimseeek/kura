@@ -67,14 +67,16 @@ type taskDetail struct {
 	GitHub       *taskAtGitHub  `json:"github,omitempty"`
 	Files        []file         `json:"files,omitempty"`
 	// HandoverAt says that there is a note where it was not asked for.
-	HandoverAt string    `json:"handover_at,omitempty"`
-	Handover   *handover `json:"handover,omitempty"`
-	Question   *question `json:"question,omitempty"`
-	Plan       *plan     `json:"plan,omitempty"`
-	Stopped    *stopped  `json:"stopped,omitempty"`
-	Blockers   []blocker `json:"blockers,omitempty"`
-	Comments   []comment `json:"comments,omitempty"`
-	Code       []change  `json:"code,omitempty"`
+	HandoverAt    string     `json:"handover_at,omitempty"`
+	HandoverCount int        `json:"handover_count,omitempty"`
+	Handover      *handover  `json:"handover,omitempty"`
+	Handovers     []handover `json:"handovers,omitempty"`
+	Question      *question  `json:"question,omitempty"`
+	Plan          *plan      `json:"plan,omitempty"`
+	Stopped       *stopped   `json:"stopped,omitempty"`
+	Blockers      []blocker  `json:"blockers,omitempty"`
+	Comments      []comment  `json:"comments,omitempty"`
+	Code          []change   `json:"code,omitempty"`
 	// Cut names what include left out, and how to read it.
 	Cut []string `json:"cut,omitempty"`
 }
@@ -338,6 +340,9 @@ func (c *call) detail(ctx context.Context, d service.IssueDetail, include []stri
 	}
 	if d.Handover != nil {
 		out.HandoverAt = at(d.Handover.CreatedAt)
+	}
+	if d.HandoverCount > 0 {
+		out.HandoverCount = d.HandoverCount
 	}
 	asked := d.Question
 	if asked != nil && asked.Kind == kindPlan {
@@ -908,7 +913,7 @@ func (t *toolset) tasks() {
 
 	type getTask struct {
 		TaskRef
-		Include []string `json:"include,omitempty" jsonschema:"handover (newest note of whoever worked on it), comments, blockers, pages, code (pull requests, commits, builds)"`
+		Include []string `json:"include,omitempty" jsonschema:"handover (newest note), handovers (all, newest first), comments, blockers, pages, code (pull requests, commits, builds)"`
 	}
 	get := func(ctx context.Context, c *call, in getTask) (any, error) {
 		d, _, err := c.task(ctx, in.TaskRef)

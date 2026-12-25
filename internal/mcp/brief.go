@@ -24,8 +24,11 @@ const (
 	minText = 80
 )
 
-// included is what include can name.
-var included = []string{"handover", "comments", "blockers", "pages", "code"}
+// included is what claim_task adds. includable adds parts fetched only on request.
+var (
+	included   = []string{"handover", "comments", "blockers", "pages", "code"}
+	includable = []string{"handover", "handovers", "comments", "blockers", "pages", "code"}
+)
 
 type handover struct {
 	By       string `json:"by,omitempty"`
@@ -34,6 +37,10 @@ type handover struct {
 	NotDone  string `json:"not_done,omitempty"`
 	Where    string `json:"where,omitempty"`
 	WatchOut string `json:"watch_out,omitempty"`
+}
+
+func handoverView(people map[string]string, h service.Handover) handover {
+	return handover{credited(people, h.AuthorID, h.Imported), at(h.CreatedAt), h.Done, h.NotDone, h.Location, h.WatchOut}
 }
 
 func (h *handover) texts() []*string {
@@ -49,17 +56,29 @@ type blocker struct {
 // until it fits.
 func (c *call) include(ctx context.Context, d service.IssueDetail, workspaceID string, out *taskDetail, wanted []string) error {
 	for _, name := range wanted {
-		if !slices.Contains(included, name) {
-			return refuse("include can have " + strings.Join(included, ", "))
+		if !slices.Contains(includable, name) {
+			return refuse("include can have " + strings.Join(includable, ", "))
 		}
 	}
 	people, err := c.people(ctx, workspaceID)
 	if err != nil {
 		return err
 	}
-	if h := d.Handover; h != nil && slices.Contains(wanted, "handover") {
+	if slices.Contains(wanted, "handovers") {
 		out.HandoverAt = ""
-		out.Handover = &handover{credited(people, h.AuthorID, h.Imported), at(h.CreatedAt), h.Done, h.NotDone, h.Location, h.WatchOut}
+		if d.HandoverCount > 0 {
+			list, err := c.s.Handovers(ctx, c.a, d.ID)
+			if err != nil {
+				return err
+			}
+			for _, h := range list {
+				out.Handovers = append(out.Handovers, handoverView(people, h))
+			}
+		}
+	} else if h := d.Handover; h != nil && slices.Contains(wanted, "handover") {
+		out.HandoverAt = ""
+		hv := handoverView(people, *h)
+		out.Handover = &hv
 	}
 	if slices.Contains(wanted, "comments") {
 		list, err := c.s.Comments(ctx, c.a, d.ID, "")
@@ -112,7 +131,7 @@ type part struct {
 // the rest share what is left. What was asked for alone gets most of it.
 func (t *taskDetail) fit(limit int, wanted []string) {
 	base, all := *t, *t
-	base.Description, base.Handover, base.Question, base.Plan, base.Comments, base.Blockers, base.Pages, base.Code = "", nil, nil, nil, nil, nil, nil, nil
+	base.Description, base.Handover, base.Handovers, base.Question, base.Plan, base.Comments, base.Blockers, base.Pages, base.Code = "", nil, nil, nil, nil, nil, nil, nil, nil
 	base.Children, base.Relations, base.URLs, base.Files, base.Fields = nil, nil, nil, nil, nil
 
 	const whole = "get_task without include has all"
@@ -169,6 +188,20 @@ func (t *taskDetail) fit(limit int, wanted []string) {
 			}
 			return fmt.Sprintf("custom_fields: %d of %d. %s", len(t.Fields), len(all.Fields), whole)
 		}},
+	}
+	if len(all.Handovers) > 0 {
+		parts["handovers"] = part{listSize(all.Handovers), func(room int) string {
+			t.Handovers = keepHandovers(t.Handovers, room)
+			rest := "get_task with include handovers alone has more"
+			if len(wanted) == 1 && wanted[0] == "handovers" {
+				ref := all.Key
+				if ref == "" {
+					ref = "{issue}"
+				}
+				rest = "GET /api/v1/issues/" + ref + "/handovers has all"
+			}
+			return fmt.Sprintf("handovers: the newest %d of %d, long ones only begin here. %s", len(t.Handovers), len(all.Handovers), rest)
+		}}
 	}
 	if h := all.Handover; h != nil {
 		note := *h
@@ -283,6 +316,36 @@ func keep[T any](items []T, room int, text func(*T) *string) []T {
 			size = jsonSize(item) + 1
 		}
 		out, room = append(out, item), room-size
+	}
+	return out
+}
+
+// keepHandovers keeps the newest handover notes that fit in room. A long note
+// takes at most half of what is left, unless it is the last or nothing else fits.
+func keepHandovers(items []handover, room int) []handover {
+	var out []handover
+	for i, h := range items {
+		size, most := jsonSize(h)+1, room
+		if i < len(items)-1 && size > room/4 {
+			most = room / 2
+		}
+		if size > most {
+			fixed := jsonSize(handover{By: h.By, At: h.At}) + 60
+			left := max(most-fixed, min(room-fixed, minText))
+			if left < minText {
+				if len(out) == 0 && room > fixed {
+					cutTexts(h.texts(), room-fixed)
+					out = append(out, h)
+				}
+				break
+			}
+			cutTexts(h.texts(), left)
+			size = jsonSize(h) + 1
+		}
+		if size > room && len(out) > 0 {
+			break
+		}
+		out, room = append(out, h), room-size
 	}
 	return out
 }

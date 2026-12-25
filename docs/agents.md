@@ -198,7 +198,7 @@ change came through MCP.
 - `update_tasks` makes one change to up to 100 tasks. Those that are refused are in
   `failed` with the reason, and the others change.
 - `claim_task` takes a task and starts it in one step. Without `task_id` it finds the next one of a
-  `project`. The answer has what `get_task` gives with every `include`. `list_tasks` with `ready`
+  `project`. The answer has what `get_task` gives with `handover`, `comments`, `blockers`, `pages` and `code` (including `handover_count`). `list_tasks` with `ready`
   shows what can be taken, and with `blocked` what waits for another task.
 - `list_tasks` can look for what needs attention: `incomplete`, `no_due_date`,
   `no_start_date`, or a range with `due_from`, `due_to`, `start_from` and `start_to`. With `created_from`, `finished_from`,
@@ -207,7 +207,7 @@ change came through MCP.
 - `search` gives the sentence that matched as `passage`, with the words in `**`. An asterisk of the text itself has
   a backslash. Often that is enough
   to know which result to open. It is missing when only the title matched.
-- `get_task` with `include` adds the newest handover note, the comments, the open tasks that
+- `get_task` always reports `handover_count` when there are handover notes. With `include` it adds the newest handover note (`handover`) or all of them newest first (`handovers`), the comments, the open tasks that
   block it, the start of the linked pages, and its pull requests and commits with their build results. The whole answer then stays within about 12
   KB, and `cut` says what was shortened and which tool reads the rest.
 - `recurrence` of `create_task` and `update_task` repeats a task after it is

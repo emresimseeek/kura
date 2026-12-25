@@ -65,6 +65,35 @@ func TestBriefFits(t *testing.T) {
 	}
 }
 
+func TestBriefHandovers(t *testing.T) {
+	long := strings.Repeat("Çok uzun not ", 200)
+	t1 := taskDetail{task: task{Key: "NOVA-1", Title: "Work"}, HandoverCount: 12}
+	for i := range 12 {
+		// Newest first.
+		t1.Handovers = append(t1.Handovers, handover{By: "Ada", At: fmt.Sprintf("t%02d", 11-i), Done: fmt.Sprintf("n%02d %s", 11-i, long)})
+	}
+	t1.fit(maxBrief, []string{"handovers"})
+	if size := jsonSize(t1); size > maxBrief || size < maxBrief/2 {
+		t.Errorf("handovers size = %d bytes", size)
+	}
+	if len(t1.Handovers) == 0 || len(t1.Handovers) >= 12 || !strings.HasPrefix(t1.Handovers[0].Done, "n11 ") {
+		t.Fatalf("unexpected kept handovers: len=%d first=%+v", len(t1.Handovers), t1.Handovers)
+	}
+	for i := 1; i < len(t1.Handovers); i++ {
+		if t1.Handovers[i-1].At <= t1.Handovers[i].At {
+			t.Errorf("handovers not newest first: %s before %s", t1.Handovers[i-1].At, t1.Handovers[i].At)
+		}
+	}
+	notes := strings.Join(t1.Cut, "\n")
+	want := fmt.Sprintf("handovers: the newest %d of 12, long ones only begin here. GET /api/v1/issues/NOVA-1/handovers has all", len(t1.Handovers))
+	if !strings.Contains(notes, want) || strings.Contains(notes, "include handovers alone") {
+		t.Errorf("cut = %q, want %q", notes, want)
+	}
+	if t1.HandoverCount != 12 {
+		t.Errorf("handover_count = %d, want 12", t1.HandoverCount)
+	}
+}
+
 func TestShare(t *testing.T) {
 	for _, tc := range []struct {
 		room  int

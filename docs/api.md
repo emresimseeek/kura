@@ -1888,11 +1888,12 @@ follow the rules of this document and call the same services. `task_id` takes an
 - `create_task` and `update_task` take `recurrence` (`1d`, `2w`, `1m`, `1y`, `1w:mon,thu`; empty clears) and
   `releases` (names or IDs, the whole set). Tasks in answers have `recurrence` and, when something is
   missing, `missing`. `urls` of `get_task` have `id` and `kind`, `files` have `url`, `type` and `size`.
-- `get_task` takes `include`, a list of `handover`, `comments`, `blockers`, `pages` and `code`. It adds the newest
-  handover note `{by, at, done, not_done, where, watch_out}`, the comments, the open tasks that block it with their
-  descriptions, which are then not in `relations`, and the `body` of the linked pages. The answer then has about
+- `get_task` takes `include`, a list of `handover`, `handovers`, `comments`, `blockers`, `pages` and `code`.
+  `handover` adds the newest handover note `{by, at, done, not_done, where, watch_out}`; `handovers` adds all notes
+  newest first in `handovers` (in place of `handover`). `comments` adds the comments, `blockers` the open tasks that block it with their
+  descriptions, which are then not in `relations`, and `pages` the `body` of the linked pages. The answer then has about
   12 KB at most, its description included. `cut` says for each part that did not fit how much is there
-  and which tool reads the rest. Without `include` nothing is cut, and `handover_at` says that there is a note.
+  and which tool reads the rest. Without `include` nothing is cut, and `handover_at` and `handover_count` say when there are notes.
 - `update_task` takes `handover: {done, not_done, where, watch_out}`, a new note.
 - `get_task` has `question: {state, by, at, question, explanation?, options?, answer?, answered_by?, answered_at?}`, the newest
   one of the task, also when a plan came after it. `ask_question` answers `{question?, plan?, next?}`; `next` says how to read the answer later.
@@ -1969,8 +1970,8 @@ follow the rules of this document and call the same services. `task_id` takes an
   text that is not saved yet. The upload is stored as if the agent attached it through MCP, and the
   rights are checked again when the bytes arrive.
 - `link_page_to_task` takes the link away with `unlink`.
-- `claim_task` answers `{run?, task, already_held?, for_agents?, linking_code?}`, the task as `get_task` has it with every
-  `include` but `run`. A write that takes a task away from somebody names them in `taken_from`, `update_tasks` by key.
+- `claim_task` answers `{run?, task, already_held?, for_agents?, linking_code?}`, the task as `get_task` has it with
+  `handover`, `comments`, `blockers`, `pages` and `code` (including `handover_count`), without `run`. A write that takes a task away from somebody names them in `taken_from`, `update_tasks` by key.
 - `create_page` takes `template` (name or ID). Pages in answers have `state` and `missing`.
 - Pages in answers, also those of `search`, have `confirmed: {by?, at, changed}` when a person confirmed them, and `replaced_by: {id, title}` when
   another page took their place, or `{}` when the caller cannot read that one. The `pages` of a task have only `replaced_by`. `get_page` then begins with a `note`

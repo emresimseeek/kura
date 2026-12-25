@@ -12,6 +12,8 @@ All notable changes are listed here. The format follows
   the file there with `curl`, without its key. The answer has the Markdown that shows the picture in a text.
 - `get_file` gives a one-use download link valid for ten minutes for files it cannot show inline, with a `curl` command that saves the file without
   a key.
+- `get_task` and `claim_task` report `handover_count`, and `get_task` with `include` `handovers` lists all handover notes newest first within the
+  usual 12 KB limit.
 
 ### Changed
 
