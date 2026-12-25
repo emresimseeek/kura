@@ -299,3 +299,182 @@ func TestImageCheckFitAndSideBySide(t *testing.T) {
 		t.Fatalf("unexpected SideBySide: mime=%q bytes=%d w=%d h=%d", cmime, len(combo), cw, ch)
 	}
 }
+
+func TestParseKeyChordAndParams(t *testing.T) {
+	okCases := []struct {
+		spec     string
+		wantKey  string
+		wantMods int
+		wantText string
+		hasText  bool
+		wantCode string
+		wantVK   int
+	}{
+		{"Enter", "Enter", 0, "\r", true, "Enter", 13},
+		{"Shift+Enter", "Enter", modShift, "\r", true, "Enter", 13},
+		{"Control+Enter", "Enter", modCtrl, "", false, "Enter", 13},
+		{"Ctrl+a", "a", modCtrl, "", false, "KeyA", 65},
+		{"Control+A", "A", modCtrl, "", false, "KeyA", 65},
+		{"Meta+Enter", "Enter", modMeta, "", false, "Enter", 13},
+		{"Command+k", "k", modMeta, "", false, "KeyK", 75},
+		{"Alt+ArrowLeft", "ArrowLeft", modAlt, "", false, "ArrowLeft", 37},
+		{"Alt+Enter", "Enter", modAlt, "", false, "Enter", 13},
+		{"Control+Shift+Enter", "Enter", modCtrl | modShift, "", false, "Enter", 13},
+		{"shift+control+meta+alt+x", "x", modAlt | modCtrl | modMeta | modShift, "", false, "KeyX", 88},
+		{"Shift+Control+Shift+Tab", "Tab", modCtrl | modShift, "", false, "Tab", 9},
+		{"+", "+", 0, "+", true, "", 0},
+		{"Shift++", "+", modShift, "+", true, "", 0},
+		{"Control+Shift++", "+", modCtrl | modShift, "", false, "", 0},
+		{"a", "a", 0, "a", true, "KeyA", 65},
+		{"0", "0", 0, "0", true, "Digit0", 48},
+		{"é", "é", 0, "é", true, "", 0},
+		{"Shift+é", "é", modShift, "é", true, "", 0},
+		{"Control+é", "é", modCtrl, "", false, "", 0},
+	}
+	for _, tc := range okCases {
+		gotKey, gotMods, err := parseKeyChord(tc.spec)
+		if err != nil {
+			t.Fatalf("parseKeyChord(%q) unexpected error: %v", tc.spec, err)
+		}
+		if gotKey != tc.wantKey || gotMods != tc.wantMods {
+			t.Fatalf("parseKeyChord(%q) = (%q, %d), want (%q, %d)", tc.spec, gotKey, gotMods, tc.wantKey, tc.wantMods)
+		}
+		params := buildKeyParams(gotKey, gotMods)
+		if params["key"] != tc.wantKey || params["modifiers"] != tc.wantMods {
+			t.Fatalf("buildKeyParams(%q) key/modifiers = (%v, %v), want (%q, %d)", tc.spec, params["key"], params["modifiers"], tc.wantKey, tc.wantMods)
+		}
+		text, hasText := params["text"]
+		if hasText != tc.hasText || (tc.hasText && text != tc.wantText) {
+			t.Fatalf("buildKeyParams(%q) text = (%v, %v), want (%q, %v)", tc.spec, text, hasText, tc.wantText, tc.hasText)
+		}
+		if tc.wantCode != "" && params["code"] != tc.wantCode {
+			t.Fatalf("buildKeyParams(%q) code = %v, want %q", tc.spec, params["code"], tc.wantCode)
+		}
+		if tc.wantVK != 0 && params["windowsVirtualKeyCode"] != tc.wantVK {
+			t.Fatalf("buildKeyParams(%q) windowsVirtualKeyCode = %v, want %d", tc.spec, params["windowsVirtualKeyCode"], tc.wantVK)
+		}
+	}
+
+	badCases := []string{
+		"",
+		"   ",
+		"++",
+		"Shift+",
+		"+Enter",
+		"+a",
+		"Control+++",
+		"Control++a",
+		"Foo+Enter",
+		"Super+a",
+		"Shift+ ",
+		" +a",
+	}
+	for _, spec := range badCases {
+		if _, _, err := parseKeyChord(spec); err == nil {
+			t.Fatalf("parseKeyChord(%q) expected error, got nil", spec)
+		}
+		if err := ValidateSteps([]Step{{Action: "key", Key: spec}}); err == nil {
+			t.Fatalf("ValidateSteps(key=%q) expected error, got nil", spec)
+		}
+	}
+}
+
+func TestDispatchKeyPipe(t *testing.T) {
+	toBrowserR, toBrowserW, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	fromBrowserR, fromBrowserW, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer toBrowserR.Close()
+	defer fromBrowserR.Close()
+
+	conn := NewCDPConn(fromBrowserR, toBrowserW, nil)
+	defer conn.Close()
+
+	var calls []map[string]any
+	peerDone := make(chan struct{})
+	go func() {
+		defer close(peerDone)
+		defer fromBrowserW.Close()
+		buf := make([]byte, 0, 2048)
+		one := make([]byte, 512)
+		for {
+			n, rerr := toBrowserR.Read(one)
+			if n > 0 {
+				buf = append(buf, one[:n]...)
+				for {
+					idx := bytes.IndexByte(buf, 0)
+					if idx < 0 {
+						break
+					}
+					frame := buf[:idx]
+					buf = buf[idx+1:]
+					var req struct {
+						ID     int64          `json:"id"`
+						Method string         `json:"method"`
+						Params map[string]any `json:"params"`
+					}
+					if json.Unmarshal(frame, &req) != nil {
+						continue
+					}
+					calls = append(calls, req.Params)
+					resp, _ := json.Marshal(map[string]any{"id": req.ID, "result": map[string]any{}})
+					_, _ = fromBrowserW.Write(append(resp, 0))
+				}
+			}
+			if rerr != nil {
+				return
+			}
+		}
+	}()
+
+	sess := &Session{cdp: conn, sessionID: "sess-1"}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+
+	if err := sess.dispatchKey(ctx, "Bogus+Enter"); err == nil {
+		t.Fatal("expected error for unknown modifier")
+	}
+	if err := sess.dispatchKey(ctx, "Shift+Enter"); err != nil {
+		t.Fatalf("dispatchKey(Shift+Enter): %v", err)
+	}
+	if err := sess.dispatchKey(ctx, "Control+Enter"); err != nil {
+		t.Fatalf("dispatchKey(Control+Enter): %v", err)
+	}
+	if err := sess.dispatchKey(ctx, "Meta+a"); err != nil {
+		t.Fatalf("dispatchKey(Meta+a): %v", err)
+	}
+	if err := sess.dispatchKey(ctx, "Shift++"); err != nil {
+		t.Fatalf("dispatchKey(Shift++): %v", err)
+	}
+
+	_ = conn.Close()
+	<-peerDone
+
+	if len(calls) != 8 {
+		t.Fatalf("expected 8 CDP calls, got %d: %#v", len(calls), calls)
+	}
+	// keyDown includes text for Shift+Enter; keyUp omits text.
+	if calls[0]["type"] != "keyDown" || calls[0]["key"] != "Enter" || calls[0]["modifiers"] != float64(modShift) || calls[0]["text"] != "\r" {
+		t.Fatalf("unexpected Shift+Enter keyDown: %#v", calls[0])
+	}
+	if calls[1]["type"] != "keyUp" || calls[1]["key"] != "Enter" || calls[1]["modifiers"] != float64(modShift) {
+		t.Fatalf("unexpected Shift+Enter keyUp: %#v", calls[1])
+	}
+	if _, ok := calls[1]["text"]; ok {
+		t.Fatalf("keyUp must not include text: %#v", calls[1])
+	}
+	// Control and Meta chords omit text.
+	if calls[2]["modifiers"] != float64(modCtrl) || calls[2]["text"] != nil {
+		t.Fatalf("unexpected Control+Enter keyDown: %#v", calls[2])
+	}
+	if calls[4]["key"] != "a" || calls[4]["modifiers"] != float64(modMeta) || calls[4]["text"] != nil {
+		t.Fatalf("unexpected Meta+a keyDown: %#v", calls[4])
+	}
+	if calls[6]["key"] != "+" || calls[6]["modifiers"] != float64(modShift) || calls[6]["text"] != "+" {
+		t.Fatalf("unexpected Shift++ keyDown: %#v", calls[6])
+	}
+}
