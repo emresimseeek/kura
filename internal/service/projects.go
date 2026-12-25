@@ -30,10 +30,10 @@ type Project struct {
 	// AgentTakeBack frees an issue after twice that time.
 	AgentTakeBack bool `db:"agent_take_back" json:"agent_take_back"`
 	// AgentsRun lets paired runners take jobs for issues in this project.
-	AgentsRun         bool   `db:"agents_run" json:"agents_run"`
-	AgentsRights      string `db:"agents_rights" json:"agents_rights" enum:"local,pull_request,full"`
-	AgentsBuild       bool   `db:"agents_build" json:"agents_build"`
-	AgentsNetwork     bool   `db:"agents_network" json:"agents_network"`
+	AgentsRun           bool    `db:"agents_run" json:"agents_run"`
+	AgentsRights        string  `db:"agents_rights" json:"agents_rights" enum:"local,pull_request,full"`
+	AgentsBuild         bool    `db:"agents_build" json:"agents_build"`
+	AgentsNetwork       bool    `db:"agents_network" json:"agents_network"`
 	AgentsCIAttempts    int64   `db:"agents_ci_attempts" json:"agents_ci_attempts"`
 	AgentsMonthTokens   int64   `db:"agents_month_tokens" json:"agents_month_tokens" doc:"Monthly token budget across all agents in the project (fresh input, cache writes, output). 0 is unlimited"`
 	AgentsReviewerID    *string `db:"agents_reviewer_id" json:"agents_reviewer_id" doc:"User or agent that reviews work moved to review by an agent"`
@@ -431,31 +431,31 @@ func (s *Service) Project(ctx context.Context, a Actor, id string) (ProjectDetai
 
 // ProjectInput creates or changes a project.
 type ProjectInput struct {
-	Name              *string `json:"name,omitempty"`
-	Key               *string `json:"key,omitempty"`
-	Description       *string `json:"description,omitempty"`
-	Icon              *string `json:"icon,omitempty"`
-	Visibility        *string `json:"visibility,omitempty" enum:"workspace,private,public"`
-	SprintsEnabled    *bool   `json:"sprints_enabled,omitempty"`
-	AgentApproval     *bool   `json:"agent_approval,omitempty"`
-	ReleaseAuto       *bool   `json:"release_auto,omitempty" doc:"Finished issues that are in no release join the next planned one"`
-	QuietMinutes      *int64  `json:"agent_quiet_minutes,omitempty" enum:"0,30,60,120,240" doc:"How long an agent may work without a sign of life. 0 is off"`
-	TakeBack          *bool   `json:"agent_take_back,omitempty" doc:"Takes an issue back from its agent after twice that time"`
-	AgentsRun         *bool   `json:"agents_run,omitempty" doc:"Lets paired runners execute jobs for this project"`
-	AgentsRights      *string `json:"agents_rights,omitempty" enum:"local,pull_request,full" doc:"What a runner may do with git for this project"`
-	AgentsBuild       *bool   `json:"agents_build,omitempty" doc:"Allows runners to build and test in this project"`
-	AgentsNetwork     *bool   `json:"agents_network,omitempty" doc:"Allows agent shells to access the network beyond Kura"`
+	Name               *string `json:"name,omitempty"`
+	Key                *string `json:"key,omitempty"`
+	Description        *string `json:"description,omitempty"`
+	Icon               *string `json:"icon,omitempty"`
+	Visibility         *string `json:"visibility,omitempty" enum:"workspace,private,public"`
+	SprintsEnabled     *bool   `json:"sprints_enabled,omitempty"`
+	AgentApproval      *bool   `json:"agent_approval,omitempty"`
+	ReleaseAuto        *bool   `json:"release_auto,omitempty" doc:"Finished issues that are in no release join the next planned one"`
+	QuietMinutes       *int64  `json:"agent_quiet_minutes,omitempty" enum:"0,30,60,120,240" doc:"How long an agent may work without a sign of life. 0 is off"`
+	TakeBack           *bool   `json:"agent_take_back,omitempty" doc:"Takes an issue back from its agent after twice that time"`
+	AgentsRun          *bool   `json:"agents_run,omitempty" doc:"Lets paired runners execute jobs for this project"`
+	AgentsRights       *string `json:"agents_rights,omitempty" enum:"local,pull_request,full" doc:"What a runner may do with git for this project"`
+	AgentsBuild        *bool   `json:"agents_build,omitempty" doc:"Allows runners to build and test in this project"`
+	AgentsNetwork      *bool   `json:"agents_network,omitempty" doc:"Allows agent shells to access the network beyond Kura"`
 	AgentsCIAttempts   *int64  `json:"agents_ci_attempts,omitempty" doc:"Max automatic CI and conflict wake attempts per issue (0 to 20, default 3)"`
 	AgentsMonthTokens  *int64  `json:"agents_month_tokens,omitempty" doc:"Monthly token budget across all agents in the project (0 is unlimited, default 100,000,000)"`
 	AgentsReviewerID   *string `json:"agents_reviewer_id,omitempty" doc:"User or agent that reviews finished agent work (empty clears it)"`
 	AgentsReviewRounds *int64  `json:"agents_review_rounds,omitempty" doc:"Max automated review rounds before waiting for a person (1 to 10, default 3)"`
-	ParentDone        *string `json:"parent_done,omitempty" enum:"off,tell,finish" doc:"What happens when the last open child of an issue is finished"`
-	ArchiveAfter      *int64  `json:"archive_after_days,omitempty" enum:"0,7,14,30,90" doc:"Archives issues this long after they were finished. 0 is off"`
-	SprintsAuto       *bool   `json:"sprints_auto,omitempty" doc:"The next sprint begins by itself on its first day, and the one before it is closed"`
-	Standards         *string `json:"standards,omitempty" enum:"inherit,on,off"`
-	Archived          *bool   `json:"archived,omitempty"`
-	AgentText         *string `json:"agent_text,omitempty" doc:"What agents have to know about the project. Never with an API key"`
-	AfterID           *string `json:"after_id,omitempty"`
+	ParentDone         *string `json:"parent_done,omitempty" enum:"off,tell,finish" doc:"What happens when the last open child of an issue is finished"`
+	ArchiveAfter       *int64  `json:"archive_after_days,omitempty" enum:"0,7,14,30,90" doc:"Archives issues this long after they were finished. 0 is off"`
+	SprintsAuto        *bool   `json:"sprints_auto,omitempty" doc:"The next sprint begins by itself on its first day, and the one before it is closed"`
+	Standards          *string `json:"standards,omitempty" enum:"inherit,on,off"`
+	Archived           *bool   `json:"archived,omitempty"`
+	AgentText          *string `json:"agent_text,omitempty" doc:"What agents have to know about the project. Never with an API key"`
+	AfterID            *string `json:"after_id,omitempty"`
 }
 
 // onlyDetails reports whether in changes nothing but what describes a project,

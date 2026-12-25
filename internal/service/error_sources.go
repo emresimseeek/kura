@@ -19,15 +19,15 @@ import (
 )
 
 const (
-	errorTokenPrefix      = "kura_err_"
-	maxErrorBodyBytes     = 64 << 10
-	maxErrorTitleRunes    = 300
-	defaultErrorPerHour   = 10
-	maxErrorPerHour       = 100
-	maxErrorReqPerMinute  = 60
-	maxBadErrorPerMinute  = 60
-	maxErrorURLBytes      = 500
-	maxErrorFingerprint   = 200
+	errorTokenPrefix     = "kura_err_"
+	maxErrorBodyBytes    = 64 << 10
+	maxErrorTitleRunes   = 300
+	defaultErrorPerHour  = 10
+	maxErrorPerHour      = 100
+	maxErrorReqPerMinute = 60
+	maxBadErrorPerMinute = 60
+	maxErrorURLBytes     = 500
+	maxErrorFingerprint  = 200
 )
 
 // ErrorSource is a configured webhook source that turns incoming errors into issues.
