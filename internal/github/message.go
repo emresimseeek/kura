@@ -34,6 +34,22 @@ func Signed(secret string, body []byte, signature string) bool {
 	return same && secret != ""
 }
 
+// PRCommentMessage carries metadata from pull_request_review,
+// pull_request_review_comment, or pull-request issue_comment webhooks.
+type PRCommentMessage struct {
+	PRNumber    int64
+	AuthorID    int64
+	AuthorLogin string
+	AuthorBot   bool
+	ReviewID    int64
+	CommentID   int64
+	State       string
+	Body        string
+	Path        string
+	Line        int
+	URL         string
+}
+
 // Message is what a message says that Kura listens to. It is news to look at, never
 // the truth: messages get lost, come twice and in any order.
 type Message struct {
@@ -48,6 +64,9 @@ type Message struct {
 	// Release is set for the event release. Its text counts only for a draft that the
 	// lists of GitHub do not show.
 	Release *Release
+	// PRComment is set for pull_request_review, pull_request_review_comment, and
+	// issue_comment events belonging to a pull request.
+	PRComment *PRCommentMessage
 }
 
 // Wanted tells whether a message is worth reading. The two about installations come
@@ -61,6 +80,11 @@ func (m Message) AboutAccount() bool { return strings.HasPrefix(m.Event, "instal
 
 // ParseMessage reads a message whose signature was checked.
 func ParseMessage(event string, body []byte) (Message, error) {
+	type userJSON struct {
+		ID    int64  `json:"id"`
+		Login string `json:"login"`
+		Type  string `json:"type"`
+	}
 	var in struct {
 		Action       string `json:"action"`
 		Installation *struct {
@@ -74,6 +98,26 @@ func ParseMessage(event string, body []byte) (Message, error) {
 			Number int64     `json:"number"`
 			Pull   *struct{} `json:"pull_request"`
 		} `json:"issue"`
+		PullRequest *struct {
+			Number int64 `json:"number"`
+		} `json:"pull_request"`
+		Review *struct {
+			ID    int64     `json:"id"`
+			State string    `json:"state"`
+			Body  string    `json:"body"`
+			URL   string    `json:"html_url"`
+			User  *userJSON `json:"user"`
+		} `json:"review"`
+		Comment *struct {
+			ID           int64     `json:"id"`
+			ReviewID     int64     `json:"pull_request_review_id"`
+			Body         string    `json:"body"`
+			Path         string    `json:"path"`
+			Line         *int      `json:"line"`
+			OriginalLine *int      `json:"original_line"`
+			URL          string    `json:"html_url"`
+			User         *userJSON `json:"user"`
+		} `json:"comment"`
 	}
 	if err := json.Unmarshal(body, &in); err != nil {
 		return Message{}, &Error{Kind: Refused, Message: "the message cannot be read"}
@@ -90,6 +134,59 @@ func ParseMessage(event string, body []byte) (Message, error) {
 	}
 	if (event == "issues" || event == "issue_comment") && in.Issue != nil && in.Issue.Pull == nil {
 		out.Issue = in.Issue.Number
+	}
+	fillAuthor := func(dst *PRCommentMessage, u *userJSON) {
+		if u == nil {
+			return
+		}
+		dst.AuthorID = u.ID
+		dst.AuthorLogin = u.Login
+		dst.AuthorBot = strings.EqualFold(u.Type, "Bot") || strings.HasSuffix(strings.ToLower(u.Login), "[bot]")
+	}
+	switch event {
+	case "pull_request_review":
+		if in.Action == "submitted" && in.PullRequest != nil && in.Review != nil && in.PullRequest.Number > 0 {
+			m := &PRCommentMessage{
+				PRNumber: in.PullRequest.Number,
+				ReviewID: in.Review.ID,
+				State:    strings.ToLower(strings.TrimSpace(in.Review.State)),
+				Body:     in.Review.Body,
+				URL:      in.Review.URL,
+			}
+			fillAuthor(m, in.Review.User)
+			out.PRComment = m
+		}
+	case "pull_request_review_comment":
+		if in.Action == "created" && in.PullRequest != nil && in.Comment != nil && in.PullRequest.Number > 0 {
+			ln := 0
+			if in.Comment.Line != nil && *in.Comment.Line > 0 {
+				ln = *in.Comment.Line
+			} else if in.Comment.OriginalLine != nil && *in.Comment.OriginalLine > 0 {
+				ln = *in.Comment.OriginalLine
+			}
+			m := &PRCommentMessage{
+				PRNumber:  in.PullRequest.Number,
+				ReviewID:  in.Comment.ReviewID,
+				CommentID: in.Comment.ID,
+				Body:      in.Comment.Body,
+				Path:      in.Comment.Path,
+				Line:      ln,
+				URL:       in.Comment.URL,
+			}
+			fillAuthor(m, in.Comment.User)
+			out.PRComment = m
+		}
+	case "issue_comment":
+		if in.Action == "created" && in.Issue != nil && in.Issue.Pull != nil && in.Comment != nil && in.Issue.Number > 0 {
+			m := &PRCommentMessage{
+				PRNumber:  in.Issue.Number,
+				CommentID: in.Comment.ID,
+				Body:      in.Comment.Body,
+				URL:       in.Comment.URL,
+			}
+			fillAuthor(m, in.Comment.User)
+			out.PRComment = m
+		}
 	}
 	return out, nil
 }

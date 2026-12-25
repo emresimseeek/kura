@@ -271,7 +271,8 @@ func (f *Fake) rest(r *http.Request) answer {
 		return refuse(http.StatusForbidden, "This installation has been suspended")
 	}
 	isCreatePull := r.Method == http.MethodPost && len(parts) == 4 && parts[0] == "repos" && parts[3] == "pulls"
-	if r.Method != http.MethodGet && !isCreatePull {
+	isMergePull := r.Method == http.MethodPut && len(parts) == 6 && parts[0] == "repos" && parts[3] == "pulls" && parts[5] == "merge"
+	if r.Method != http.MethodGet && !isCreatePull && !isMergePull {
 		return refuse(http.StatusForbidden, "Resource not accessible by integration")
 	}
 	switch strings.Join(parts, "/") {
@@ -368,7 +369,7 @@ func (f *Fake) convert(code string) answer {
 func (f *Fake) asApp(r *http.Request, a *App, parts []string) answer {
 	installation := func() map[string]any {
 		out := map[string]any{"id": a.installation, "account": ownerJSON(a.owner), "app_id": a.id, "app_slug": a.slug, "repository_selection": "selected",
-			"html_url": fmt.Sprintf("%s/settings/installations/%d", github.Web, a.installation), "permissions": a.grantedPerms(), "events": github.Events, "suspended_at": nil}
+			"html_url": fmt.Sprintf("%s/settings/installations/%d", github.Web, a.installation), "permissions": a.grantedPerms(), "events": a.subscribedEvents(), "suspended_at": nil}
 		if a.all {
 			out["repository_selection"] = "all"
 		}
@@ -482,6 +483,63 @@ func (f *Fake) asReader(r *http.Request, g *grant, repo *Repo, rest []string) an
 			return notFound
 		}
 		return ok(repo.pullDetailJSON(p))
+	case len(rest) == 3 && rest[0] == "pulls" && rest[2] == "commits" && r.Method == http.MethodGet:
+		n, err := strconv.ParseInt(rest[1], 10, 64)
+		if err != nil {
+			return notFound
+		}
+		p := repo.pulls[n]
+		if p == nil {
+			return notFound
+		}
+		base := repo.branches[p.base]
+		if base == "" {
+			base = p.from
+		}
+		list, related := repo.between(base, p.head)
+		out := []map[string]any{}
+		if related {
+			for _, c := range list {
+				out = append(out, map[string]any{"sha": c.sha})
+			}
+		} else if p.head != "" {
+			out = append(out, map[string]any{"sha": p.head})
+		}
+		page, header := paged(f, r, out)
+		return answer{http.StatusOK, page, header}
+	case len(rest) == 3 && rest[0] == "pulls" && rest[2] == "merge" && r.Method == http.MethodPut:
+		return f.mergePull(r, g, repo, rest[1])
+	case len(rest) == 3 && rest[0] == "commits" && rest[2] == "status" && r.Method == http.MethodGet:
+		sha := repo.resolve(rest[1])
+		state := repo.commitStatuses[sha]
+		if state == "" {
+			state = repo.commitStatuses[rest[1]]
+		}
+		if state == "" {
+			if c := repo.commits[sha]; c != nil && c.build != "" {
+				hasRuns := false
+				for _, cr := range repo.checkRuns {
+					if cr.headSHA == sha {
+						hasRuns = true
+						break
+					}
+				}
+				if !hasRuns {
+					switch strings.ToUpper(c.build) {
+					case "SUCCESS":
+						state = "success"
+					case "FAILURE", "ERROR":
+						state = "failure"
+					default:
+						state = "pending"
+					}
+				}
+			}
+		}
+		if state == "" {
+			return ok(map[string]any{"state": "pending", "total_count": 0, "statuses": []any{}})
+		}
+		return ok(map[string]any{"state": state, "total_count": 1, "statuses": []map[string]any{{"state": state}}})
 	case len(rest) == 3 && rest[0] == "commits" && rest[2] == "check-suites" && r.Method == http.MethodGet:
 		if !g.allows("checks", "read") {
 			return refuse(http.StatusForbidden, "Resource not accessible by integration")
@@ -590,9 +648,13 @@ func (f *Fake) createPull(r *http.Request, g *grant, repo *Repo) answer {
 		Body  string `json:"body"`
 		Head  string `json:"head"`
 		Base  string `json:"base"`
+		Draft bool   `json:"draft"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 		return refuse(http.StatusBadRequest, "Problems parsing JSON")
+	}
+	if in.Draft && repo.noDrafts {
+		return refuse(http.StatusUnprocessableEntity, "Draft pull requests are not supported for private repositories on this plan")
 	}
 	if in.Base == "" {
 		in.Base = "main"
@@ -614,13 +676,71 @@ func (f *Fake) createPull(r *http.Request, g *grant, repo *Repo) answer {
 	now := f.tick()
 	mergeable := true
 	p := &pull{
-		number: repo.number, title: in.Title, text: in.Body, author: "kura", bot: true,
+		number: repo.number, title: in.Title, text: in.Body, author: "kura", bot: true, draft: in.Draft,
 		association: "NONE", branch: in.Head, base: in.Base, head: headSHA, state: github.Open,
 		mergeable: &mergeable, mergeableState: "clean", created: now, updated: now, from: repo.branches[in.Base],
 	}
 	repo.pulls[p.number] = p
 	repo.tellPull("opened", p)
 	return answer{status: http.StatusCreated, value: repo.pullDetailJSON(p)}
+}
+
+func (f *Fake) mergePull(r *http.Request, g *grant, repo *Repo, numStr string) answer {
+	if !g.allows("pull_requests", "write") || !g.allows("contents", "write") {
+		return refuse(http.StatusForbidden, "Resource not accessible by integration")
+	}
+	n, err := strconv.ParseInt(numStr, 10, 64)
+	if err != nil {
+		return notFound
+	}
+	p := repo.pulls[n]
+	if p == nil {
+		return notFound
+	}
+	var in struct {
+		SHA         string `json:"sha"`
+		MergeMethod string `json:"merge_method"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+		return refuse(http.StatusBadRequest, "Problems parsing JSON")
+	}
+	if p.draft {
+		return refuse(http.StatusMethodNotAllowed, "Pull Request is still a draft")
+	}
+	if p.state != github.Open {
+		return refuse(http.StatusMethodNotAllowed, "Pull Request is not open")
+	}
+	if repo.mergeStatus != 0 {
+		msg := repo.mergeMsg
+		if msg == "" {
+			msg = "Protected branch"
+		}
+		return refuse(repo.mergeStatus, msg)
+	}
+	if in.SHA == "" || in.SHA != p.head {
+		return refuse(http.StatusConflict, "Head branch was modified. Review and try the merge again.")
+	}
+	if p.mergeable != nil && !*p.mergeable {
+		return refuse(http.StatusMethodNotAllowed, "Pull Request is not mergeable")
+	}
+	method := in.MergeMethod
+	if method == "" {
+		method = "merge"
+	}
+	allowed := (method == "squash" && !repo.noSquash) || (method == "merge" && !repo.noMergeCommit) || (method == "rebase" && !repo.noRebase)
+	if !allowed {
+		return refuse(http.StatusMethodNotAllowed, "Merge method is not allowed for this repository")
+	}
+	mergeCommit := repo.commit("Merge PR #"+strconv.FormatInt(p.number, 10), "kura", []string{repo.branches[p.base], p.head})
+	repo.branches[p.base] = mergeCommit.sha
+	now := f.tick()
+	p.state, p.merged, p.updated = github.Merged, now, now
+	if repo.mergedMethod == nil {
+		repo.mergedMethod = map[int64]string{}
+	}
+	repo.mergedMethod[p.number] = method
+	repo.tellPull("closed", p)
+	return ok(map[string]any{"sha": mergeCommit.sha, "merged": true, "message": "Pull Request successfully merged"})
 }
 
 func (f *Fake) pullList(r *http.Request, repo *Repo) answer {
@@ -719,6 +839,7 @@ func ownerJSON(login string) map[string]any {
 
 func (r *Repo) json() map[string]any {
 	return map[string]any{"id": r.id, "name": r.name[strings.IndexByte(r.name, '/')+1:], "full_name": r.name, "private": r.private, "archived": false, "has_issues": !r.noIssues,
+		"allow_squash_merge": !r.noSquash, "allow_merge_commit": !r.noMergeCommit, "allow_rebase_merge": !r.noRebase,
 		"default_branch": "main", "html_url": github.RepoURL(r.name), "owner": ownerJSON(r.owner())}
 }
 
@@ -763,6 +884,7 @@ func (r *Repo) pullJSON(p *pull) map[string]any {
 
 func (r *Repo) pullDetailJSON(p *pull) map[string]any {
 	out := r.pullJSON(p)
+	out["node_id"] = r.PullNodeID(p.number)
 	out["mergeable"] = p.mergeable
 	if p.mergeableState != "" {
 		out["mergeable_state"] = p.mergeableState
@@ -774,9 +896,9 @@ func (r *Repo) pullURL(p *pull) string {
 	return fmt.Sprintf("%s/pull/%d", github.RepoURL(r.name), p.number)
 }
 
-// GraphQL. Queries are known by their names, and an answer has more than was asked for.
+// GraphQL. Queries and mutations are known by their names, and an answer has more than was asked for.
 
-var operation = regexp.MustCompile(`^query (\w+)`)
+var operation = regexp.MustCompile(`^(?:query|mutation) (\w+)`)
 
 type graphAnswer struct {
 	Data   any              `json:"data"`
@@ -805,6 +927,28 @@ func (f *Fake) graph(r *http.Request, limited bool) answer {
 	}
 	if limited {
 		return ok(graphAnswer{Errors: []map[string]any{{"type": "RATE_LIMITED", "message": "API rate limit exceeded"}}})
+	}
+	if m[1] == "MarkPullReady" {
+		if !g.allows("pull_requests", "write") {
+			return refuse(http.StatusForbidden, "Resource not accessible by integration")
+		}
+		idStr, _ := in.Variables["id"].(string)
+		for _, rr := range f.repos {
+			if !g.sees(rr) {
+				continue
+			}
+			for _, p := range rr.pulls {
+				if rr.PullNodeID(p.number) == idStr {
+					p.draft = false
+					p.updated = f.tick()
+					rr.tellPull("ready_for_review", p)
+					return ok(graphAnswer{Data: map[string]any{"markPullRequestReadyForReview": map[string]any{
+						"pullRequest": map[string]any{"id": idStr, "isDraft": false},
+					}}})
+				}
+			}
+		}
+		return ok(graphAnswer{Errors: []map[string]any{{"type": "NOT_FOUND", "message": "Pull request not found"}}})
 	}
 	text := func(name string) string { s, _ := in.Variables[name].(string); return s }
 	repo, _ := f.find(text("owner") + "/" + text("name"))
