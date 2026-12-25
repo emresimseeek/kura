@@ -1078,7 +1078,9 @@ func (j *runningJob) runOneSession(specPtr *program.Spec, prevUsage *[]program.U
 				j.commitLocalOnStop()
 			}
 		}
-		return EndRequest{Attempt: j.job.Attempt, Outcome: OutcomeStopped, Detail: detail, Usage: mergeUsage(*prevUsage, res.Usage), BrainTurn: brainTurn}, true, false
+		req := EndRequest{Attempt: j.job.Attempt, Outcome: OutcomeStopped, Detail: detail, Usage: mergeUsage(*prevUsage, res.Usage), BrainTurn: brainTurn}
+		j.fillEndCodeStats(&req)
+		return req, true, false
 	}
 	if reason == stopOldAttempt {
 		return EndRequest{Attempt: j.job.Attempt, Outcome: OutcomeStopped, Detail: detail, Usage: mergeUsage(*prevUsage, res.Usage), BrainTurn: brainTurn}, false, false
@@ -1094,7 +1096,9 @@ func (j *runningJob) runOneSession(specPtr *program.Spec, prevUsage *[]program.U
 				j.commitLocalOnStop()
 			}
 		}
-		return EndRequest{Attempt: j.job.Attempt, Outcome: OutcomeTime, Detail: "time limit reached", Usage: mergeUsage(*prevUsage, res.Usage), BrainTurn: brainTurn}, false, false
+		req := EndRequest{Attempt: j.job.Attempt, Outcome: OutcomeTime, Detail: "time limit reached", Usage: mergeUsage(*prevUsage, res.Usage), BrainTurn: brainTurn}
+		j.fillEndCodeStats(&req)
+		return req, false, false
 	}
 	if reason == stopServer {
 		if turnPushErr != nil && errors.Is(turnPushErr, repo.ErrTamperedWorktree) {
@@ -1110,7 +1114,9 @@ func (j *runningJob) runOneSession(specPtr *program.Spec, prevUsage *[]program.U
 		if detail == "" {
 			detail = "stopped"
 		}
-		return EndRequest{Attempt: j.job.Attempt, Outcome: OutcomeStopped, Detail: detail, Usage: mergeUsage(*prevUsage, res.Usage), BrainTurn: brainTurn}, false, false
+		req := EndRequest{Attempt: j.job.Attempt, Outcome: OutcomeStopped, Detail: detail, Usage: mergeUsage(*prevUsage, res.Usage), BrainTurn: brainTurn}
+		j.fillEndCodeStats(&req)
+		return req, false, false
 	}
 
 	if res.SessionFull && !*sessionFullRetried && j.currentDeadline().Sub(j.runner.now()) >= time.Minute {
@@ -1182,7 +1188,7 @@ func (j *runningJob) runOneSession(specPtr *program.Spec, prevUsage *[]program.U
 			endDetail = emptyDoneDetail
 		}
 	}
-	return EndRequest{
+	req := EndRequest{
 		Attempt:     j.job.Attempt,
 		Outcome:     outcome,
 		Detail:      endDetail,
@@ -1191,7 +1197,38 @@ func (j *runningJob) runOneSession(specPtr *program.Spec, prevUsage *[]program.U
 		Usage:       mergeUsage(*prevUsage, res.Usage),
 		SessionFull: res.SessionFull,
 		BrainTurn:   brainTurn,
-	}, false, false
+	}
+	j.fillEndCodeStats(&req)
+	return req, false, false
+}
+
+func (j *runningJob) fillEndCodeStats(req *EndRequest) {
+	if j.job.Repo == nil || j.isReadOnly() {
+		return
+	}
+	j.stateMu.Lock()
+	commits := int64(len(j.state.CreatedCommits))
+	baseOID := j.state.BaseOID
+	remoteOID := j.state.LastPushedOID
+	j.stateMu.Unlock()
+	if commits > 0 {
+		req.CommitsCount = &commits
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if stats, err := j.runner.repo.DiffStats(ctx, j.job.Repo.Name, j.job.Issue.Key, j.job.Repo.Branch, j.job.Repo.DefaultBranch, baseOID, j.job.Issue.FormerKeys); err == nil {
+		if stats.FilesChanged > 0 || commits > 0 {
+			req.FilesChanged = &stats.FilesChanged
+			req.LinesAdded = &stats.LinesAdded
+			req.LinesRemoved = &stats.LinesRemoved
+		}
+	}
+	if unpushed, _, err := j.runner.repo.CheckUnpushedAt(ctx, j.job.Repo.Name, j.job.Issue.Key, j.worktreeKey(), j.job.Repo.Branch, j.job.Repo.DefaultBranch, baseOID, remoteOID, j.job.Issue.FormerKeys); err == nil && unpushed {
+		n := int64(max(0, j.runner.repo.CountUnpushedCommits(ctx, j.job.Repo.Name, j.job.Issue.Key, j.job.Repo.Branch, j.job.Repo.DefaultBranch, baseOID, remoteOID, j.job.Issue.FormerKeys)))
+		if n > 0 {
+			req.UnpushedCommits = &n
+		}
+	}
 }
 
 func (j *runningJob) commitLocalOnStop() {

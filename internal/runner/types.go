@@ -299,14 +299,19 @@ type BrainTurnUsage struct {
 
 // EndRequest is sent to POST /api/v1/runner/jobs/{id}/end.
 type EndRequest struct {
-	Attempt     int             `json:"attempt"`
-	Outcome     string          `json:"outcome"`
-	Detail      string          `json:"detail"`
-	WaitCause   string          `json:"wait_cause,omitempty"`
-	Until       *int64          `json:"until,omitempty"`
-	Usage       []program.Usage `json:"usage"`
-	SessionFull bool            `json:"session_full,omitempty"`
-	BrainTurn   *BrainTurnUsage `json:"brain_turn,omitempty"`
+	Attempt         int             `json:"attempt"`
+	Outcome         string          `json:"outcome"`
+	Detail          string          `json:"detail"`
+	WaitCause       string          `json:"wait_cause,omitempty"`
+	Until           *int64          `json:"until,omitempty"`
+	Usage           []program.Usage `json:"usage"`
+	SessionFull     bool            `json:"session_full,omitempty"`
+	BrainTurn       *BrainTurnUsage `json:"brain_turn,omitempty"`
+	CommitsCount    *int64          `json:"commits_count,omitempty"`
+	FilesChanged    *int64          `json:"files_changed,omitempty"`
+	LinesAdded      *int64          `json:"lines_added,omitempty"`
+	LinesRemoved    *int64          `json:"lines_removed,omitempty"`
+	UnpushedCommits *int64          `json:"unpushed_commits,omitempty"`
 }
 
 // GitTokenRequest is sent to POST /api/v1/runner/jobs/{id}/git.
@@ -339,6 +344,10 @@ type PullRequestResponse struct {
 
 // PathsRequest is sent to POST /api/v1/runner/jobs/{id}/paths.
 type PathsRequest struct {
-	Attempt int      `json:"attempt"`
-	Paths   []string `json:"paths"`
+	Attempt      int      `json:"attempt"`
+	Paths        []string `json:"paths"`
+	CommitsCount *int64   `json:"commits_count,omitempty"`
+	FilesChanged *int64   `json:"files_changed,omitempty"`
+	LinesAdded   *int64   `json:"lines_added,omitempty"`
+	LinesRemoved *int64   `json:"lines_removed,omitempty"`
 }

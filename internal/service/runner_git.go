@@ -1034,7 +1034,7 @@ func (s *Service) RunnerPullRequest(ctx context.Context, ra RunnerActor, jobID s
 		if err := q.Lock(ctx, "agent_jobs", jobID); err != nil {
 			return err
 		}
-		if err := q.Exec(ctx, `UPDATE agent_jobs SET repo_id = ?, branch = ?, pr_number = ?, head_sha = ? WHERE id = ?`,
+		if err := q.Exec(ctx, `UPDATE agent_jobs SET repo_id = ?, branch = ?, pr_number = ?, head_sha = ?, unpushed_commits = NULL WHERE id = ?`,
 			target.RepoID, expectedBranch, pr.Number, pushedHead, jobID); err != nil {
 			return err
 		}

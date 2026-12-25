@@ -165,6 +165,9 @@ func registerRunners(r *router) {
 	route(r, "GET", "/jobs/{id}", "Get a job", func(ctx context.Context, a service.Actor, in *IDPath) (service.AgentJob, error) {
 		return r.s.Job(ctx, a, in.ID)
 	})
+	route(r, "GET", "/jobs/{id}/summary", "Get the summary of a job", func(ctx context.Context, a service.Actor, in *IDPath) (service.JobSummary, error) {
+		return r.s.JobSummary(ctx, a, in.ID)
+	})
 	route(r, "GET", "/jobs/{id}/steps", "List steps of a job", func(ctx context.Context, a service.Actor, in *struct {
 		IDPath
 		After int64 `query:"after" default:"-1" doc:"Return steps with seq greater than this value"`

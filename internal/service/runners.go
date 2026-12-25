@@ -418,6 +418,12 @@ type AgentJob struct {
 	StartedBy    *string `db:"started_by" json:"started_by,omitempty"`
 	RestartedAt  *int64  `db:"restarted_at" json:"-"`
 
+	CommitsCount    *int64 `db:"commits_count" json:"-"`
+	FilesChanged    *int64 `db:"files_changed" json:"-"`
+	LinesAdded      *int64 `db:"lines_added" json:"-"`
+	LinesRemoved    *int64 `db:"lines_removed" json:"-"`
+	UnpushedCommits *int64 `db:"unpushed_commits" json:"-"`
+
 	RunnerLastSeenAt *int64 `db:"runner_last_seen_at" json:"-"`
 	RunnerPausedAt   *int64 `db:"runner_paused_at" json:"-"`
 }
@@ -431,6 +437,7 @@ const jobSelect = `SELECT j.id, j.agent_id, j.issue_id, j.talk_id, j.project_id,
 	j.repo_id, j.branch,
 	CASE WHEN j.talk_id IS NOT NULL THEN COALESCE((SELECT inp.body FROM agent_job_inputs inp WHERE inp.job_id = j.id AND inp.kind = 'message' ORDER BY inp.created_at ASC, inp.id ASC LIMIT 1), '') ELSE '' END AS talk_title,
 	j.head_sha, j.pr_number, j.merge_default, j.base_branch, j.base_pr_number, j.base_head_sha, j.prompt_extra, j.wait_cause, j.started_by, j.restarted_at,
+	j.commits_count, j.files_changed, j.lines_added, j.lines_removed, j.unpushed_commits,
 	j.brain_role_bytes, j.brain_common_bytes, j.brain_project_bytes, j.brain_task_bytes, j.brain_skills_bytes,
 	j.brain_new_session, j.brain_outside, j.brain_turn_ran, j.brain_turn_input, j.brain_turn_cache_write, j.brain_turn_cache_read, j.brain_turn_output,
 	r.last_seen_at AS runner_last_seen_at, r.paused_at AS runner_paused_at
@@ -626,14 +633,19 @@ type RunnerStepsInput struct {
 }
 
 type RunnerEndInput struct {
-	Attempt     int64           `json:"attempt"`
-	Outcome     string          `json:"outcome" enum:"done,failed,signed_out,limit,time,stopped,waiting"`
-	Detail      string          `json:"detail,omitempty"`
-	WaitCause   string          `json:"wait_cause,omitempty"`
-	Until       *int64          `json:"until,omitempty"`
-	Usage       []UsageLine     `json:"usage,omitempty"`
-	SessionFull bool            `json:"session_full,omitempty"`
-	BrainTurn   *BrainTurnUsage `json:"brain_turn,omitempty"`
+	Attempt         int64           `json:"attempt"`
+	Outcome         string          `json:"outcome" enum:"done,failed,signed_out,limit,time,stopped,waiting"`
+	Detail          string          `json:"detail,omitempty"`
+	WaitCause       string          `json:"wait_cause,omitempty"`
+	Until           *int64          `json:"until,omitempty"`
+	Usage           []UsageLine     `json:"usage,omitempty"`
+	SessionFull     bool            `json:"session_full,omitempty"`
+	BrainTurn       *BrainTurnUsage `json:"brain_turn,omitempty"`
+	CommitsCount    *int64          `json:"commits_count,omitempty"`
+	FilesChanged    *int64          `json:"files_changed,omitempty"`
+	LinesAdded      *int64          `json:"lines_added,omitempty"`
+	LinesRemoved    *int64          `json:"lines_removed,omitempty"`
+	UnpushedCommits *int64          `json:"unpushed_commits,omitempty"`
 }
 
 // Errors
@@ -3281,6 +3293,9 @@ func (s *Service) RunnerEnd(ctx context.Context, ra RunnerActor, jobID string, i
 	if err != nil {
 		return err
 	}
+	if err := validateJobCodeStats(in.CommitsCount, in.FilesChanged, in.LinesAdded, in.LinesRemoved, in.UnpushedCommits); err != nil {
+		return err
+	}
 	if in.BrainTurn != nil {
 		for _, n := range []int64{in.BrainTurn.Input, in.BrainTurn.CacheWrite, in.BrainTurn.CacheRead, in.BrainTurn.Output} {
 			if n < 0 || n > maxTokens {
@@ -3337,6 +3352,9 @@ func (s *Service) RunnerEnd(ctx context.Context, ra RunnerActor, jobID string, i
 			return err
 		}
 		if err := saveBrainTurn(ctx, q, j); err != nil {
+			return err
+		}
+		if err := saveJobCodeStats(ctx, q, j.ID, in.CommitsCount, in.FilesChanged, in.LinesAdded, in.LinesRemoved, in.UnpushedCommits); err != nil {
 			return err
 		}
 		if in.SessionFull && j.AgentID != nil {
@@ -5023,6 +5041,9 @@ func inputText(kind, issueKey, body, authorName string) string {
 	case "issue_blocked":
 		return fmt.Sprintf("A blocker was added to %s. Read the blockers with your Kura tools before continuing.", issueKey)
 	case "child_done":
+		if strings.Contains(body, "\n") {
+			return fmt.Sprintf("Sub-issue finished. Read the sub-issues of %s with your Kura tools.\n%s", issueKey, body)
+		}
 		return fmt.Sprintf("Sub-issue %s finished. Read the sub-issues of %s with your Kura tools.", body, issueKey)
 	case "child_question":
 		return fmt.Sprintf("Sub-issue %s needs a decision. Read it with your Kura tools.", body)

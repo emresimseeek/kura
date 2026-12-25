@@ -28,6 +28,7 @@ import type {
   BrainView,
   IssueDetail,
   JobStep,
+  JobSummary,
   JobsPage,
   ProjectEnvVar,
   ProjectLeakAllow,
@@ -470,6 +471,20 @@ export function jobStepsQuery(jobId: string) {
 export function useJobSteps(jobId: string | undefined, enabled = true) {
   return useQuery({
     ...jobStepsQuery(jobId ?? ""),
+    enabled: Boolean(jobId) && enabled,
+  });
+}
+
+export function jobSummaryQuery(jobId: string) {
+  return queryOptions({
+    queryKey: keys.jobSummary(jobId),
+    queryFn: ({ signal }) => api.get<JobSummary>(`/jobs/${jobId}/summary`, undefined, signal),
+  });
+}
+
+export function useJobSummary(jobId: string | undefined, enabled = true) {
+  return useQuery({
+    ...jobSummaryQuery(jobId ?? ""),
     enabled: Boolean(jobId) && enabled,
   });
 }

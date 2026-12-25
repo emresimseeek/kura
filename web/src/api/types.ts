@@ -2877,6 +2877,120 @@ export interface JobStep {
   ms: number;
 }
 
+export interface JobSummaryPull {
+  number: number;
+  title: string;
+  url: string;
+  state: "open" | "draft" | "merged" | "closed";
+  build_state?: "running" | "passed" | "failed";
+  build_url?: string;
+}
+
+export interface JobSummaryCode {
+  commits: number;
+  files_changed?: number;
+  lines_added?: number;
+  lines_removed?: number;
+}
+
+export interface JobSummaryIssue {
+  id: string;
+  key: string;
+  title: string;
+  action: "created" | "changed";
+  changes?: string[];
+}
+
+export interface JobSummaryIssues {
+  items: JobSummaryIssue[];
+  total: number;
+  more: number;
+  hidden: number;
+}
+
+export interface JobSummaryComment {
+  id: string;
+  target_kind: "issue" | "page";
+  target_id: string;
+  target_key?: string;
+  target_text: string;
+  project_key?: string;
+}
+
+export interface JobSummaryComments {
+  items: JobSummaryComment[];
+  total: number;
+  more: number;
+  hidden: number;
+}
+
+export interface JobSummaryPage {
+  id: string;
+  space_id: string;
+  project_key?: string;
+  title: string;
+  action: "created" | "updated";
+}
+
+export interface JobSummaryPages {
+  items: JobSummaryPage[];
+  total: number;
+  more: number;
+  hidden: number;
+}
+
+export interface JobSummaryBrainChange {
+  id: string;
+  target: "core" | "note";
+  action: "add" | "update" | "remove" | "core";
+  status: "applied" | "pending" | "rejected" | "undone";
+  title: string;
+}
+
+export interface JobSummaryBrain {
+  items: JobSummaryBrainChange[];
+  total: number;
+  more: number;
+  hidden: number;
+}
+
+export interface JobSummaryBuild {
+  id: string;
+  command: string;
+  state: "waiting" | "running" | "done" | "failed" | "time" | "stopped";
+  exit_code?: number;
+}
+
+export interface JobSummaryBuilds {
+  total: number;
+  failed: number;
+  items: JobSummaryBuild[];
+  more: number;
+}
+
+export interface JobSummaryOpenEnd {
+  kind: "question" | "plan" | "unpushed";
+  count?: number;
+  detail?: string;
+}
+
+export interface JobSummary {
+  job_id: string;
+  state: AgentJobState;
+  empty: boolean;
+  pull_request?: JobSummaryPull;
+  code?: JobSummaryCode;
+  issues: JobSummaryIssues;
+  comments: JobSummaryComments;
+  pages: JobSummaryPages;
+  brain: JobSummaryBrain;
+  builds?: JobSummaryBuilds;
+  tokens_used: number;
+  cache_read_tokens: number;
+  work_ms: number;
+  open_ends: JobSummaryOpenEnd[];
+}
+
 export interface TeamNode {
   id: string;
   project_id: string;

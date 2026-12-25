@@ -1236,6 +1236,29 @@ func (s *Service) notifyParentTeamAgent(ctx context.Context, q *store.Q, p Proje
 		body = childKey + " (" + cutRunes(detail, 120) + ")"
 	}
 	now := s.clock().UnixMilli()
+	if kind == "child_done" {
+		var childJobs []AgentJob
+		if err := q.Select(ctx, &childJobs, jobSelect+`WHERE j.issue_id = ? ORDER BY j.id DESC LIMIT 1`, child.ID); err != nil {
+			return err
+		}
+		if len(childJobs) > 0 {
+			parentViewer := Actor{
+				UserID:   parentAgent,
+				Kind:     "agent",
+				AgentID:  parentAgent,
+				Via:      "mcp",
+				KeyID:    "parent-job",
+				Limited:  true,
+				Projects: []string{p.ID},
+				Scopes:   []string{ScopeRead},
+			}
+			if sum, sumErr := s.buildJobSummary(ctx, q, parentViewer, childJobs[0], now); sumErr == nil {
+				if summaryText := FormatJobSummary(sum, maxJobSummaryTextBytes-len(body)-1); summaryText != "" {
+					body += "\n" + summaryText
+				}
+			}
+		}
+	}
 	var open []AgentJob
 	if err := q.Select(ctx, &open, jobSelect+`WHERE j.agent_id = ? AND j.issue_id = ? AND j.state IN ('queued', 'running', 'waiting') LIMIT 1`, parentAgent, parent.ID); err != nil {
 		return err

@@ -59,6 +59,7 @@ export const keys = {
   projectErrorSources: (projectId: string) => ["project-error-sources", projectId],
   job: (jobId: string) => ["job", jobId],
   jobSteps: (jobId: string) => ["job", jobId, "steps"],
+  jobSummary: (jobId: string) => ["job", jobId, "summary"],
   jobBrainChanges: (jobId: string) => ["job", jobId, "brain-changes"],
 
   notifications: ["notifications"],

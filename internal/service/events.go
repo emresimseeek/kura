@@ -42,6 +42,8 @@ type Event struct {
 	CreatedAt   int64   `db:"created_at" json:"created_at"`
 	// APIKeyID is the key that made the change. Only the database tells it.
 	APIKeyID *string `db:"api_key_id" json:"-"`
+	// JobID is the active runner job that made the change, if any.
+	JobID *string `db:"job_id" json:"-"`
 	// ActionID is the same for all that one request of a person changed, see Undo.
 	ActionID *string `db:"action_id" json:"-"`
 
@@ -177,13 +179,13 @@ func (s *Service) publish(q *store.Q, m live.Message, audience map[string]bool) 
 }
 
 func insertEvent(ctx context.Context, q *store.Q, a Actor, e Event) (Event, error) {
-	e.ID, e.ActorID, e.APIKeyID, e.Via, e.CreatedAt = store.NewID(), optional(a.UserID), optional(a.KeyID), a.Via, store.Now()
+	e.ID, e.ActorID, e.APIKeyID, e.JobID, e.Via, e.CreatedAt = store.NewID(), optional(a.UserID), optional(a.KeyID), optional(a.JobID), a.Via, store.Now()
 	e.ActionID = actionOf(ctx, q, e)
 	if about := subjectOf(ctx); about != nil {
 		about.note(true, e.WorkspaceID, deref(e.ProjectID), deref(e.IssueID), deref(e.PageID))
 	}
-	return e, q.Insert(ctx, "events", "id, workspace_id, project_id, issue_id, page_id, actor_id, api_key_id, via, kind, field, old_value, new_value, action_id, created_at",
-		e.ID, e.WorkspaceID, e.ProjectID, e.IssueID, e.PageID, e.ActorID, e.APIKeyID, e.Via, e.Kind, e.Field, e.OldValue, e.NewValue, e.ActionID, e.CreatedAt)
+	return e, q.Insert(ctx, "events", "id, workspace_id, project_id, issue_id, page_id, actor_id, api_key_id, job_id, via, kind, field, old_value, new_value, action_id, created_at",
+		e.ID, e.WorkspaceID, e.ProjectID, e.IssueID, e.PageID, e.ActorID, e.APIKeyID, e.JobID, e.Via, e.Kind, e.Field, e.OldValue, e.NewValue, e.ActionID, e.CreatedAt)
 }
 
 // Notifications

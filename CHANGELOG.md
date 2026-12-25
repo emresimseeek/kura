@@ -28,6 +28,8 @@ All notable changes are listed here. The format follows
   line on the issue. Lock files and generated files are left out.
 - Projects can enable stacked pull requests (`agents_stack`, off at first, up to 3 steps) so blocked work starts on a green open blocker
   branch and retargets cleanly after merge, squash, or rebase merge.
+- Finished jobs show a record-derived Result summary (pull request, code stats, issues, comments, wiki, brain, builds, time, and open
+  ends), with hidden items counted and not named, and pass the same compact summary to the parent agent when a sub-issue finishes.
 
 ### Changed
 

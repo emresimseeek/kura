@@ -305,3 +305,5 @@ Added in `0018_runners.sql`:
 | `agent_job_inputs.outside`, `agent_job_inputs.meta` | Marks inputs whose sender job saw outside text, plus JSON metadata (`from_issue`, `waits`). |
 | `issues.plan_person` | Boolean (default false). Set by people only; requires a person to approve plans for the issue. |
 | `agent_setups.works_for_agents`, `agent_jobs.started_by` | JSON array of same-owner agent IDs allowed to direct the agent (default `[]`), and actor ID that started the job. |
+| `events.job_id`, `comments.job_id`, `page_revisions.job_id` | Nullable deferred FK to `agent_jobs (id)` (`ON DELETE SET NULL`) with partial index `WHERE job_id IS NOT NULL`, recording the active job for activity, comments, and wiki revisions (old rows stay null). |
+| `agent_jobs.commits_count`, `files_changed`, `lines_added`, `lines_removed`, `unpushed_commits` | Nullable non-negative git counts reported by the runner via `/paths` and `/end` for the job summary (`unpushed_commits` clears when a pull request is pushed). |
