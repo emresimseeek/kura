@@ -250,11 +250,13 @@ func (m *buildManager) pushLimits(ctx context.Context) {
 	_ = m.checkHealth(ctx)
 }
 
-func (m *buildManager) cleanNow(ctx context.Context) {
+// cleanNow asks the builder to clean. With all it removes everything that can be
+// built again and is not in use, also below the limits.
+func (m *buildManager) cleanNow(ctx context.Context, all bool) {
 	if m == nil || m.client == nil || !m.isReady() {
 		return
 	}
-	res, err := m.client.Clean(ctx, m.workerLimits())
+	res, err := m.client.Clean(ctx, m.workerLimits(), all)
 	if err != nil {
 		m.log.Warn("could not clean builder volume", "err", err)
 		return
@@ -1108,7 +1110,7 @@ func (m *buildManager) execOnWorker(it *buildQueueItem) buildproto.JobRPCRespons
 	workKey := it.reg.workKey
 	repoName := it.reg.job.Repo.Name
 
-	runCtx, cancel := context.WithTimeout(it.reg.ctx, time.Duration(it.timeoutSec+30)*time.Second)
+	runCtx, cancel := context.WithTimeout(it.reg.ctx, buildproto.StartWait(it.timeoutSec)+time.Duration(it.timeoutSec+30)*time.Second)
 	m.mu.Lock()
 	it.cancelFn = cancel
 	alreadyCanceled := it.canceled

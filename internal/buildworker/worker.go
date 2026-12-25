@@ -72,11 +72,11 @@ type Worker struct {
 	buildCopyHours    int
 	minFreeGBVal      int
 	drainForClean     bool
+	drainMode         cleanMode
 	cleaning          bool
 	cleanDoneCh       chan struct{}
 	diskMeta          diskState
 	cleanMu           sync.Mutex
-	walkRunning       atomic.Bool
 	sem               chan struct{}
 	wg                sync.WaitGroup
 	diskUsed          atomic.Int64
@@ -328,7 +328,11 @@ func (w *Worker) handleConn(ctx context.Context, conn net.Conn) {
 		w.handleList(conn)
 	case buildproto.MsgClean:
 		w.applyLimits(first.BuildDiskLimitGB, first.BuildCopyHours, first.MinFreeGB, first.HasBusyKeys, first.BusyKeys)
-		removed := w.cleanVolume(ctx, "", true)
+		mode := cleanFree
+		if first.CleanAll {
+			mode = cleanAll
+		}
+		removed := w.cleanVolume(ctx, "", mode)
 		sort.Strings(removed)
 		for i := 0; i < len(removed); i += listCopiesChunkLimit {
 			end := min(i+listCopiesChunkLimit, len(removed))
@@ -395,36 +399,16 @@ func (w *Worker) stopActiveForDisk(msg string) {
 	}
 }
 
+// refreshDiskOnce measures the volume, cleans what is due and stops the running
+// builds when they still hold more than twice the limit afterwards.
 func (w *Worker) refreshDiskOnce(ctx context.Context) {
+	w.cleanVolume(ctx, "", cleanLimit)
 	if ctx.Err() != nil {
 		return
 	}
-	if !w.walkRunning.CompareAndSwap(false, true) {
-		return
+	if used, limit := w.diskUsed.Load(), w.limitBytes(); used > 2*limit {
+		w.stopActiveForDisk(formatOverDoubleLimit(used, limit))
 	}
-	defer w.walkRunning.Store(false)
-
-	fn := w.sizeFn
-	if fn == nil {
-		fn = dirSizeCtx
-	}
-	sz := fn(ctx, w.dir)
-	if ctx.Err() != nil || sz < 0 {
-		return
-	}
-	w.diskUsed.Store(sz)
-
-	limit := w.limitBytes()
-	if sz > 2*limit {
-		w.mu.Lock()
-		active := len(w.active)
-		w.mu.Unlock()
-		if active > 0 {
-			w.stopActiveForDisk(formatOverDoubleLimit(sz, limit))
-		}
-	}
-	// Clean expired copies and enforce limit (caches wait until no build runs).
-	w.cleanVolume(ctx, "", false)
 }
 
 func (w *Worker) refreshDiskLoop(ctx context.Context) {
@@ -603,11 +587,14 @@ func (w *Worker) handleRun(parentCtx context.Context, conn net.Conn, req buildpr
 
 	w.applyLimits(req.BuildDiskLimitGB, req.BuildCopyHours, req.MinFreeGB, req.HasBusyKeys, req.BusyKeys)
 
-	runCtx, cancel := context.WithTimeout(parentCtx, time.Duration(timeoutSec)*time.Second)
-	defer cancel()
-
-	// Hold back new builds while cache cleanup drains active builds.
-	if err := w.waitIfDrainingOrRemoving(runCtx, req.ID, req.WorkKey); err != nil {
+	// Hold back new builds while cache cleanup drains active builds. The wait and
+	// the cleaning before the start have their own time, not the one of the build.
+	waitCtx, waitCancel := context.WithTimeout(parentCtx, buildproto.StartWait(timeoutSec))
+	defer waitCancel()
+	if err := w.waitIfDrainingOrRemoving(waitCtx, req.ID, req.WorkKey); err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			err = errors.New("the builder was still cleaning its disk; try again")
+		}
 		failMsg(err)
 		return
 	}
@@ -631,12 +618,13 @@ func (w *Worker) handleRun(parentCtx context.Context, conn net.Conn, req buildpr
 	free, total, fsErr := w.statfsFn(w.dir)
 	needFree := EffectiveMinFreeBytes(total, w.minFreeGB())
 	if (fsErr == nil && total > 0 && free < needFree) || w.diskUsed.Load() > w.limitBytes() {
-		w.cleanVolume(runCtx, req.WorkKey, fsErr == nil && total > 0 && free < needFree)
+		w.cleanVolume(waitCtx, req.WorkKey, cleanFree)
 		free, total, fsErr = w.statfsFn(w.dir)
 		needFree = EffectiveMinFreeBytes(total, w.minFreeGB())
 	}
 	if fsErr == nil && total > 0 && free < needFree {
 		failMsg(errors.New(formatNotEnoughSpace(free, needFree)))
+		w.drainSyncFrames(conn, conn)
 		return
 	}
 
@@ -660,6 +648,10 @@ func (w *Worker) handleRun(parentCtx context.Context, conn net.Conn, req buildpr
 		failMsg(errors.New("build copy path is not a directory"))
 		return
 	}
+
+	waitCancel()
+	runCtx, cancel := context.WithTimeout(parentCtx, time.Duration(timeoutSec)*time.Second)
+	defer cancel()
 
 	tmpName := w.runTmpName(req.ID)
 	runTmpDir := filepath.Join(w.tmpDir, tmpName)

@@ -76,7 +76,7 @@ func (c *BuildWorkerClient) Health(ctx context.Context, limits WorkerLimits) (bu
 }
 
 // Clean asks the build worker to run a volume cleanup immediately.
-func (c *BuildWorkerClient) Clean(ctx context.Context, limits WorkerLimits) (CleanResult, error) {
+func (c *BuildWorkerClient) Clean(ctx context.Context, limits WorkerLimits, all bool) (CleanResult, error) {
 	var out CleanResult
 	if c == nil || c.Socket == "" {
 		return out, nil
@@ -92,6 +92,7 @@ func (c *BuildWorkerClient) Clean(ctx context.Context, limits WorkerLimits) (Cle
 	_ = conn.SetDeadline(time.Now().Add(2 * time.Minute))
 	if err := buildproto.WriteFrame(conn, buildproto.WorkerMsg{
 		Type:             buildproto.MsgClean,
+		CleanAll:         all,
 		Protocol:         buildproto.ProtocolVersion,
 		BuildDiskLimitGB: limits.BuildDiskLimitGB,
 		BuildCopyHours:   limits.BuildCopyHours,
@@ -274,6 +275,8 @@ func (c *BuildWorkerClient) RunBuild(ctx context.Context, rm *repo.Manager, p wo
 		select {
 		case <-ctx.Done():
 			_ = buildproto.WriteFrame(conn, buildproto.WorkerMsg{Type: buildproto.MsgCancel, ID: p.ID})
+			// A worker that waits or cleans does not hear the cancel; do not wait for it.
+			_ = conn.SetReadDeadline(time.Now().Add(30 * time.Second))
 		case <-doneWatch:
 		}
 	}()
@@ -307,7 +310,7 @@ func (c *BuildWorkerClient) RunBuild(ctx context.Context, rm *repo.Manager, p wo
 			ID:      p.ID,
 			Deleted: chunk,
 		}); err != nil {
-			if checkEarlyNeedFull(conn, &res) {
+			if earlyReply(conn, &res, &err) {
 				return res, nil
 			}
 			return res, err
@@ -338,7 +341,7 @@ func (c *BuildWorkerClient) RunBuild(ctx context.Context, rm *repo.Manager, p wo
 				ID:   p.ID,
 				File: &buildproto.FileEntry{Path: ref.Path, Mode: "120000", Target: target},
 			}); err != nil {
-				if checkEarlyNeedFull(conn, &res) {
+				if earlyReply(conn, &res, &err) {
 					return res, nil
 				}
 				return res, err
@@ -355,7 +358,7 @@ func (c *BuildWorkerClient) RunBuild(ctx context.Context, rm *repo.Manager, p wo
 			ID:   p.ID,
 			File: &buildproto.FileEntry{Path: ref.Path, Mode: ref.Entry.Mode, Size: int64(len(data))},
 		}); err != nil {
-			if checkEarlyNeedFull(conn, &res) {
+			if earlyReply(conn, &res, &err) {
 				return res, nil
 			}
 			return res, err
@@ -367,14 +370,14 @@ func (c *BuildWorkerClient) RunBuild(ctx context.Context, rm *repo.Manager, p wo
 				ID:   p.ID,
 				Data: data[off:end],
 			}); err != nil {
-				if checkEarlyNeedFull(conn, &res) {
+				if earlyReply(conn, &res, &err) {
 					return res, nil
 				}
 				return res, err
 			}
 		}
 		if err := buildproto.WriteFrame(conn, buildproto.WorkerMsg{Type: buildproto.MsgFileEnd, ID: p.ID}); err != nil {
-			if checkEarlyNeedFull(conn, &res) {
+			if earlyReply(conn, &res, &err) {
 				return res, nil
 			}
 			return res, err
@@ -387,7 +390,7 @@ func (c *BuildWorkerClient) RunBuild(ctx context.Context, rm *repo.Manager, p wo
 		}
 	}
 	if err := buildproto.WriteFrame(conn, buildproto.WorkerMsg{Type: buildproto.MsgRunStart, ID: p.ID}); err != nil {
-		if checkEarlyNeedFull(conn, &res) {
+		if earlyReply(conn, &res, &err) {
 			return res, nil
 		}
 		return res, err
@@ -577,16 +580,23 @@ applyBack:
 	return res, nil
 }
 
-func checkEarlyNeedFull(conn net.Conn, res *workerRunResult) bool {
+// earlyReply reads the answer of a worker that stopped to listen before all files
+// were sent: it wants a full sync, or it refused the build and says why.
+func earlyReply(conn net.Conn, res *workerRunResult, err *error) bool {
 	_ = conn.SetReadDeadline(time.Now().Add(500 * time.Millisecond))
 	defer func() { _ = conn.SetReadDeadline(time.Time{}) }()
 	var m buildproto.WorkerMsg
-	if err := buildproto.ReadFrame(conn, &m); err != nil {
+	if buildproto.ReadFrame(conn, &m) != nil {
 		return false
 	}
-	if m.Type == buildproto.MsgNeedFull {
+	switch m.Type {
+	case buildproto.MsgNeedFull:
 		res.NeedFull = true
 		return true
+	case buildproto.MsgError:
+		if m.Error != "" {
+			*err = errors.New(m.Error)
+		}
 	}
 	return false
 }

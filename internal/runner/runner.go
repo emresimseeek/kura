@@ -293,8 +293,14 @@ func (r *Runner) Run(ctx context.Context) error {
 	r.cleanTempDirs()
 	r.checkPrograms(runCtx)
 	r.recoverState(runCtx)
-	r.maybeCleanup()
+	r.cleanupWorktrees(runCtx, false)
+	r.pruneCodexPackages()
 	r.refreshDiskUsed(true)
+	r.jobsWG.Add(1)
+	go func() {
+		defer r.jobsWG.Done()
+		r.gcIdleRepos(runCtx)
+	}()
 
 	progDone := make(chan struct{})
 	go func() {
@@ -1044,11 +1050,12 @@ func (r *Runner) runManualClean(ctx context.Context) {
 		return
 	}
 	defer r.cleanNowRunning.Store(false)
-	r.cleanupWorktrees(ctx, false)
-	r.builds.cleanNow(ctx)
+	r.cleanFinishedWorktrees(ctx)
+	r.builds.cleanNow(ctx, true)
 	r.pruneCodexPackages()
 	r.gcIdleRepos(ctx)
-	r.checkDiskLow(ctx)
+	r.refreshDiskUsed(true)
+	r.wakePoll()
 }
 
 func (r *Runner) checkDiskLow(ctx context.Context) bool {
@@ -1067,43 +1074,42 @@ func (r *Runner) checkDiskLow(ctx context.Context) bool {
 	}
 	resume := resumeFreeThreshold(low, total, eff.MinFreeGB)
 
-	if r.diskLow.Load() {
-		if free >= resume {
-			r.diskLow.Store(false)
-			r.log.Info("disk space recovered, resuming new jobs", "free_bytes", free, "resume_bytes", resume)
-			r.wakePoll()
-			return false
-		}
-		nowMS := r.now().UnixMilli()
-		prev := r.diskLowCleanAt.Load()
-		if free < low && (prev == 0 || nowMS-prev >= diskLowCleanCooldown.Milliseconds()) {
-			r.diskLowCleanAt.Store(nowMS)
-			r.cleanupWorktrees(ctx, true)
-			r.builds.cleanNow(ctx)
-			if free2, total2, err2 := diskSpace(r.opts.Dir); err2 == nil && (free2 > 0 || total2 > 0) && free2 >= resume {
-				r.diskLow.Store(false)
-				r.log.Info("disk space recovered after cleanup, resuming new jobs", "free_bytes", free2, "resume_bytes", resume)
-				r.wakePoll()
-				return false
-			}
-		}
-		return true
+	switch {
+	case !r.diskLow.Load() && free < low:
+		r.diskLow.Store(true)
+		r.log.Warn("disk space low, pausing new jobs and cleaning", "free_bytes", free, "min_free_bytes", low)
+	case r.diskLow.Load() && free >= resume:
+		r.diskLow.Store(false)
+		r.log.Info("disk space recovered, resuming new jobs", "free_bytes", free, "resume_bytes", resume)
+		return false
+	case !r.diskLow.Load():
+		return false
 	}
 
-	if free < low {
-		r.diskLowCleanAt.Store(r.now().UnixMilli())
-		r.cleanupWorktrees(ctx, true)
-		r.builds.cleanNow(ctx)
-		if free2, total2, err2 := diskSpace(r.opts.Dir); err2 == nil && (free2 > 0 || total2 > 0) {
-			free = free2
-		}
-		if free < low {
-			r.diskLow.Store(true)
-			r.log.Warn("disk space low, pausing new jobs", "free_bytes", free, "min_free_bytes", low)
-			return true
+	nowMS := r.now().UnixMilli()
+	if prev := r.diskLowCleanAt.Load(); prev != 0 && nowMS-prev < diskLowCleanCooldown.Milliseconds() {
+		return true
+	}
+	r.diskLowCleanAt.Store(nowMS)
+	clean := func(ctx context.Context) {
+		r.cleanFinishedWorktrees(ctx)
+		r.builds.cleanNow(ctx, false)
+		if free, _, err := diskSpace(r.opts.Dir); err == nil && free >= resume && r.diskLow.CompareAndSwap(true, false) {
+			r.log.Info("disk space recovered after cleanup, resuming new jobs", "free_bytes", free, "resume_bytes", resume)
+			r.wakePoll()
 		}
 	}
-	return false
+	// Cleaning takes a while; the poll goes on, so that running jobs stay connected.
+	if r.runCtx == nil {
+		clean(ctx)
+		return r.diskLow.Load()
+	}
+	r.jobsWG.Add(1)
+	go func() {
+		defer r.jobsWG.Done()
+		clean(r.runCtx)
+	}()
+	return true
 }
 
 func (r *Runner) isDiskLow() bool {
@@ -1492,7 +1498,7 @@ func (r *Runner) maybeCleanup() {
 		ctx = context.Background()
 	}
 	r.cleanupWorktrees(ctx, false)
-	r.builds.cleanNow(ctx)
+	r.builds.cleanNow(ctx, false)
 	r.pruneCodexPackages()
 	r.gcIdleRepos(ctx)
 }
@@ -1538,11 +1544,14 @@ func (r *Runner) gcIdleRepos(ctx context.Context) {
 			continue
 		}
 		ran, err := r.repo.GCBareRepo(ctx, name)
+		if ctx.Err() != nil {
+			break
+		}
 		if err != nil {
 			r.log.Warn("git gc failed for bare repository", "repo", name, "err", err)
-			continue
 		}
-		if ran {
+		// A failure also waits for the next day, else every end of a job would try again.
+		if ran || err != nil {
 			r.repoGCMu.Lock()
 			r.repoGC[name] = r.now().UnixMilli()
 			changed = true
@@ -1636,8 +1645,17 @@ func (r *Runner) endClean(issueKey string, done chan struct{}) {
 }
 
 func (r *Runner) cleanupWorktrees(ctx context.Context, forceLimit bool) {
+	r.cleanupWorktreesTo(ctx, forceLimit, r.effectiveCfg().diskLimitBytes())
+}
+
+// cleanFinishedWorktrees removes all clean worktrees of finished jobs, whatever their
+// age and the size of the folder.
+func (r *Runner) cleanFinishedWorktrees(ctx context.Context) {
+	r.cleanupWorktreesTo(ctx, true, 0)
+}
+
+func (r *Runner) cleanupWorktreesTo(ctx context.Context, forceLimit bool, limitBytes int64) {
 	eff := r.effectiveCfg()
-	limitBytes := eff.diskLimitBytes()
 	maxAge := time.Duration(eff.worktreeDays()) * 24 * time.Hour
 	copyMaxAge := time.Duration(eff.buildCopyHours()) * time.Hour
 	now := r.now()
@@ -1732,7 +1750,7 @@ func (r *Runner) cleanupWorktrees(ctx context.Context, forceLimit bool) {
 			return candidates[i].FinishedAt < candidates[j].FinishedAt
 		})
 		for _, rec := range candidates {
-			if size < limitBytes {
+			if limitBytes > 0 && size < limitBytes {
 				break
 			}
 			key := rec.storageKey()
@@ -1780,7 +1798,7 @@ func (r *Runner) cleanupWorktrees(ctx context.Context, forceLimit bool) {
 				}
 			}
 		}
-		if size >= limitBytes {
+		if limitBytes > 0 && size >= limitBytes {
 			r.log.Warn("runner disk usage is over limit", "bytes", size, "limit_bytes", limitBytes)
 		}
 		r.diskUsedBytes.Store(max(0, size))

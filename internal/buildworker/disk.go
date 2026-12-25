@@ -27,6 +27,18 @@ const (
 	cleanTargetPercent       = 80
 )
 
+// cleanMode says why the volume is cleaned.
+type cleanMode int
+
+const (
+	// cleanLimit removes expired copies and enforces the size limit.
+	cleanLimit cleanMode = iota
+	// cleanFree also makes room until the volume has its minimum of free space.
+	cleanFree
+	// cleanAll removes everything that can be built or downloaded again and is not in use.
+	cleanAll
+)
+
 type cacheTarget struct {
 	rel       string
 	chmodDirs bool
@@ -41,6 +53,10 @@ var cacheTargets = []cacheTarget{
 	{rel: ".cache/npm", chmodDirs: false},
 	{rel: ".cache/pip", chmodDirs: false},
 	{rel: ".cache/uv", chmodDirs: false},
+	{rel: ".local/share/pnpm/store", chmodDirs: false},
+	{rel: ".bun/install/cache", chmodDirs: false},
+	{rel: ".gradle/caches", chmodDirs: false},
+	{rel: ".m2/repository", chmodDirs: false},
 	// Tier B: downloaded module/crate archives (Go mod cache uses read-only dirs).
 	{rel: ".cache/go/pkg/mod", chmodDirs: true},
 	{rel: ".cache/cargo/registry/cache", chmodDirs: false},
@@ -171,6 +187,12 @@ func formatOverDoubleLimit(usedBytes, limitBytes int64) string {
 		float64(usedBytes)/(1<<30), float64(limitBytes)/(1<<30))
 }
 
+// freeLow reports whether the volume has less than its minimum of free space.
+func (w *Worker) freeLow() bool {
+	free, total, err := w.statfsFn(w.dir)
+	return err == nil && total > 0 && free < EffectiveMinFreeBytes(total, w.minFreeGB())
+}
+
 func (w *Worker) limitBytes() int64 {
 	w.mu.Lock()
 	gb := w.buildDiskLimitGB
@@ -265,7 +287,7 @@ func (w *Worker) unregisterActiveTmp(name string) {
 // 80% of the limit). When caches or mise tools are needed while builds run, it
 // sets drainForClean so new builds wait until active builds finish.
 // Returns the list of removed build copy keys.
-func (w *Worker) cleanVolume(ctx context.Context, extraProtect string, forceFree bool) []string {
+func (w *Worker) cleanVolume(ctx context.Context, extraProtect string, mode cleanMode) []string {
 	if ctx.Err() != nil {
 		return nil
 	}
@@ -316,9 +338,13 @@ func (w *Worker) cleanVolume(ctx context.Context, extraProtect string, forceFree
 	if ctx.Err() != nil {
 		return removed
 	}
-	w.diskUsed.Store(used)
-	if used <= limit && !forceFree {
-		return removed
+	if used <= limit {
+		// Below the limit only free space or an explicit request asks for more.
+		target = limit
+		if mode == cleanLimit || (mode == cleanFree && !w.freeLow()) {
+			w.diskUsed.Store(used)
+			return removed
+		}
 	}
 
 	// Step 1: remove leftovers in /work/tmp that belong to no running build.
@@ -329,17 +355,7 @@ func (w *Worker) cleanVolume(ctx context.Context, extraProtect string, forceFree
 	// Step 2: finished copies, oldest last use first.
 	// Step 3: idle copies (issues that still have a job, no running build), oldest last use first.
 	needMore := func() bool {
-		if used > target {
-			return true
-		}
-		if !forceFree {
-			return false
-		}
-		free, total, err := w.statfsFn(w.dir)
-		if err != nil || total == 0 {
-			return false
-		}
-		return free < EffectiveMinFreeBytes(total, w.minFreeGB())
+		return mode == cleanAll || used > target || (mode == cleanFree && w.freeLow())
 	}
 
 	if needMore() {
@@ -382,6 +398,7 @@ func (w *Worker) cleanVolume(ctx context.Context, extraProtect string, forceFree
 	}
 	if hasRuns {
 		w.drainForClean = true
+		w.drainMode = max(w.drainMode, mode)
 		w.mu.Unlock()
 		w.log.Info("holding back new builds to clean builder caches", "used_bytes", used, "limit_bytes", limit)
 		w.diskUsed.Store(used)
@@ -391,7 +408,7 @@ func (w *Worker) cleanVolume(ctx context.Context, extraProtect string, forceFree
 	w.mu.Unlock()
 	defer w.finishCleaningLocked()
 
-	used = w.cleanCachesAndMiseLocked(ctx, root, sizeFn, used, target, forceFree, now)
+	used = w.cleanCachesAndMiseLocked(ctx, root, sizeFn, used, target, mode, now)
 	w.diskUsed.Store(used)
 	return removed
 }
@@ -401,6 +418,7 @@ func (w *Worker) finishCleaningLocked() {
 	w.mu.Lock()
 	w.cleaning = false
 	w.drainForClean = false
+	w.drainMode = cleanLimit
 	close(w.cleanDoneCh)
 	w.cleanDoneCh = make(chan struct{})
 	w.mu.Unlock()
@@ -408,48 +426,41 @@ func (w *Worker) finishCleaningLocked() {
 
 // maybeDrainClean runs pending cache cleanup once the last active build exits.
 func (w *Worker) maybeDrainClean(ctx context.Context) {
+	// cleanMu comes first, so that the end of another cleanup cannot let builds
+	// start while this one still removes caches.
+	w.cleanMu.Lock()
+	defer w.cleanMu.Unlock()
 	w.mu.Lock()
-	if !w.drainForClean || w.cleaning || len(w.active) > 0 || len(w.starting) > 0 {
+	if !w.drainForClean || len(w.active) > 0 || len(w.starting) > 0 {
 		w.mu.Unlock()
 		return
 	}
 	w.cleaning = true
+	mode := w.drainMode
 	w.mu.Unlock()
+	defer w.finishCleaningLocked()
 
-	func() {
-		defer w.finishCleaningLocked()
-		w.cleanMu.Lock()
-		defer w.cleanMu.Unlock()
-		root, err := os.OpenRoot(w.dir)
-		if err != nil {
-			return
-		}
-		defer root.Close()
-		sizeFn := w.sizeFn
-		if sizeFn == nil {
-			sizeFn = dirSizeCtx
-		}
-		limit := w.limitBytes()
-		target := (limit * cleanTargetPercent) / 100
-		used := sizeFn(ctx, w.dir)
-		used = w.cleanCachesAndMiseLocked(ctx, root, sizeFn, used, target, false, w.now())
-		w.diskUsed.Store(used)
-	}()
+	root, err := os.OpenRoot(w.dir)
+	if err != nil {
+		return
+	}
+	defer root.Close()
+	sizeFn := w.sizeFn
+	if sizeFn == nil {
+		sizeFn = dirSizeCtx
+	}
+	target := (w.limitBytes() * cleanTargetPercent) / 100
+	used := sizeFn(ctx, w.dir)
+	if ctx.Err() != nil {
+		return
+	}
+	used = w.cleanCachesAndMiseLocked(ctx, root, sizeFn, used, target, mode, w.now())
+	w.diskUsed.Store(used)
 }
 
-func (w *Worker) cleanCachesAndMiseLocked(ctx context.Context, root *os.Root, sizeFn func(context.Context, string) int64, used, target int64, forceFree bool, now time.Time) int64 {
+func (w *Worker) cleanCachesAndMiseLocked(ctx context.Context, root *os.Root, sizeFn func(context.Context, string) int64, used, target int64, mode cleanMode, now time.Time) int64 {
 	needMore := func() bool {
-		if used > target {
-			return true
-		}
-		if !forceFree {
-			return false
-		}
-		free, total, err := w.statfsFn(w.dir)
-		if err != nil || total == 0 {
-			return false
-		}
-		return free < EffectiveMinFreeBytes(total, w.minFreeGB())
+		return mode == cleanAll || used > target || (mode == cleanFree && w.freeLow())
 	}
 
 	// Step 4: caches in tier order.
@@ -468,6 +479,28 @@ func (w *Worker) cleanCachesAndMiseLocked(ctx context.Context, root *os.Root, si
 			after := sizeFn(ctx, full)
 			freed := max(int64(0), before-after)
 			used = max(0, used-freed)
+		}
+	}
+
+	if !needMore() || ctx.Err() != nil {
+		return used
+	}
+
+	// Caches of tools that are not listed above. Nothing that a build needs to
+	// start lives directly in .cache, except the tools installed by go and cargo.
+	if entries, err := readRootDir(root, ".cache"); err == nil {
+		for _, e := range entries {
+			if !needMore() || ctx.Err() != nil {
+				break
+			}
+			if n := e.Name(); n == "go" || n == "cargo" {
+				continue
+			}
+			rel := path.Join(".cache", e.Name())
+			before := sizeFn(ctx, filepath.Join(w.dir, filepath.FromSlash(rel)))
+			if err := removeTreeNoFollow(ctx, root, rel, true); err == nil {
+				used = max(0, used-before)
+			}
 		}
 	}
 
@@ -852,9 +885,20 @@ func clearDirNoFollow(ctx context.Context, root *os.Root, rel string, chmodDirs 
 }
 
 // removeTreeNoFollow deletes rel inside root without ever following symlinks.
-// When chmodDirs is true, directories are made writable before removing children
+// When chmodDirs is true, directories that refuse it are made writable first
 // (required for Go's read-only module cache).
 func removeTreeNoFollow(ctx context.Context, root *os.Root, rel string, chmodDirs bool) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	// The fast way first: it does not walk the path again for every file.
+	if err := root.RemoveAll(rel); err == nil {
+		return nil
+	}
+	return removeTreeSlow(ctx, root, rel, chmodDirs)
+}
+
+func removeTreeSlow(ctx context.Context, root *os.Root, rel string, chmodDirs bool) error {
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
@@ -885,7 +929,7 @@ func removeTreeNoFollow(ctx context.Context, root *os.Root, rel string, chmodDir
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		if err := removeTreeNoFollow(ctx, root, path.Join(rel, e.Name()), chmodDirs); err != nil && firstErr == nil {
+		if err := removeTreeSlow(ctx, root, path.Join(rel, e.Name()), chmodDirs); err != nil && firstErr == nil {
 			firstErr = err
 		}
 	}

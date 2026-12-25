@@ -14,6 +14,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 )
@@ -50,6 +51,12 @@ const (
 	DefaultMinFreeGB        = 5
 	MaxMinFreeGB            = 500
 )
+
+// StartWait is how long a build may wait on the worker, for running builds and the
+// cleaning of the disk, before its own time begins.
+func StartWait(timeoutSec int) time.Duration {
+	return time.Duration(timeoutSec+60) * time.Second
+}
 
 // EffectiveMinFreeBytes resolves the minimum free-space threshold for a volume.
 // When manualGB <= 0 (not set by hand), it uses min(5 GiB, 10% of totalBytes).
@@ -319,6 +326,7 @@ type WorkerMsg struct {
 	HasBusyKeys      bool     `json:"has_busy_keys,omitempty"`
 	BusyKeys         []string `json:"busy_keys,omitempty"`
 	RemovedKeys      []string `json:"removed_keys,omitempty"`
+	CleanAll         bool     `json:"clean_all,omitempty"` // also what is below the limits
 
 	// Run / Cancel / Remove request fields.
 	ID         string            `json:"id,omitempty"`

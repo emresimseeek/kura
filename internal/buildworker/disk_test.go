@@ -108,7 +108,7 @@ func TestCleanOrderRunningProtectedCachesAndMise(t *testing.T) {
 	w.active["run-1"] = &activeRun{workKey: "RUN-1", cancel: func() {}}
 	w.mu.Unlock()
 
-	removed := w.cleanVolume(context.Background(), "", false)
+	removed := w.cleanVolume(context.Background(), "", cleanLimit)
 	if len(removed) != 3 || removed[0] != "FIN-OLD" || removed[1] != "FIN-NEW" || removed[2] != "IDLE-1" {
 		t.Fatalf("unexpected removal order: %v", removed)
 	}
@@ -192,7 +192,7 @@ func TestMiseToolsRemovedLastAndOnlyAfter30Days(t *testing.T) {
 	w.diskMeta.MiseUsed["node/20.0.0"] = now.Add(-31 * 24 * time.Hour).UnixMilli()
 	w.diskMeta.MiseUsed["go/1.27.5"] = now.Add(-10 * 24 * time.Hour).UnixMilli()
 
-	w.cleanVolume(context.Background(), "", false)
+	w.cleanVolume(context.Background(), "", cleanLimit)
 	if pathExists(filepath.Join(dir, ".local", "share", "mise", "installs", "node", "20.0.0")) {
 		t.Fatal("expected 31-day unused mise tool removed")
 	}
@@ -241,7 +241,7 @@ func TestBuildCopyAgeUsesPersistedMetadataNotMtime(t *testing.T) {
 		t.Fatal(err)
 	}
 	w2.sizeFn = func(context.Context, string) int64 { return 1024 }
-	removed := w2.cleanVolume(context.Background(), "", false)
+	removed := w2.cleanVolume(context.Background(), "", cleanLimit)
 	if len(removed) != 1 || removed[0] != "OLD-COPY" {
 		t.Fatalf("expected only OLD-COPY removed, got %v", removed)
 	}
