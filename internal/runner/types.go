@@ -222,11 +222,13 @@ type Job struct {
 
 // JobIssue describes the issue for a job.
 type JobIssue struct {
-	ID         string   `json:"id"`
-	Key        string   `json:"key"`
-	FormerKeys []string `json:"former_keys,omitempty"`
-	Title      string   `json:"title"`
-	URL        string   `json:"url"`
+	ID          string   `json:"id"`
+	Key         string   `json:"key"`
+	FormerKeys  []string `json:"former_keys,omitempty"`
+	Title       string   `json:"title"`
+	Description string   `json:"description,omitempty"`
+	Outside     bool     `json:"outside,omitempty"`
+	URL         string   `json:"url"`
 }
 
 // JobProject describes project settings relevant to a job.
@@ -335,12 +337,13 @@ type GitTokenResponse struct {
 
 // PullRequestRequest is sent to POST /api/v1/runner/jobs/{id}/pull-request.
 type PullRequestRequest struct {
-	Attempt int      `json:"attempt"`
-	Branch  string   `json:"branch"`
-	Head    string   `json:"head"`
-	Commits []string `json:"commits,omitempty"`
-	Title   string   `json:"title"`
-	Body    string   `json:"body"`
+	Attempt  int      `json:"attempt"`
+	Branch   string   `json:"branch"`
+	Head     string   `json:"head"`
+	Commits  []string `json:"commits,omitempty"`
+	Title    string   `json:"title"`
+	Body     string   `json:"body"`
+	Explicit *bool    `json:"explicit,omitempty"`
 }
 
 // PullRequestResponse is returned by POST /api/v1/runner/jobs/{id}/pull-request.

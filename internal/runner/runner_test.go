@@ -536,7 +536,7 @@ func TestFullJobChainRedactsSecretsAndOpensPR(t *testing.T) {
 	}
 
 	pr := <-fs.prCh
-	if pr.Title != "KUR-1 Add login" || pr.Branch != "kura/kur-1" {
+	if pr.Title != "KUR-1 add login" || pr.Branch != "kura/kur-1" || pr.Body != "Add login\n\nRefs KUR-1" {
 		t.Fatalf("unexpected PR: %+v", pr)
 	}
 	if strings.Contains(pr.Body, jobKey) || strings.Contains(pr.Body, runnerTok) {

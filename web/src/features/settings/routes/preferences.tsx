@@ -5,7 +5,7 @@ import { Section } from "@/components/layout";
 import { FieldGroup } from "@/components/ui/field";
 import { type Locale, locales, setLocale, t, useLocale } from "@/i18n";
 import { AppearanceSection } from "../components/appearance";
-import { SelectField } from "../components/form";
+import { SelectField, SwitchRow } from "../components/form";
 import { SettingsPage } from "../settings-page";
 
 // Each language is named in itself, so it can be found by someone who reads only that one.
@@ -59,6 +59,13 @@ export default function PreferencesRoute() {
               label: t(`common.nav.${value}`),
             }))}
             onChange={(value) => update.mutate({ project_view: value as ProjectView })}
+          />
+          <SwitchRow
+            label={t("settings.preferences.showGitHubStar")}
+            description={t("settings.preferences.showGitHubStarHint")}
+            checked={account.show_github_star}
+            disabled={update.isPending}
+            onChange={(show_github_star) => update.mutate({ show_github_star })}
           />
           <FormError error={update.error} />
         </FieldGroup>

@@ -42,6 +42,7 @@ type textJoiner struct {
 	recentMessages string
 	beforeTool     string
 	afterTool      string
+	workMessages   []string
 	closingTurn    bool
 }
 
@@ -153,6 +154,9 @@ func (tj *textJoiner) FlushAll() []textChunk {
 				tj.afterTool += "\n\n"
 			}
 			tj.afterTool = tailUTF8(tj.afterTool+msg, 16<<10)
+			if len(tj.workMessages) < 64 {
+				tj.workMessages = append(tj.workMessages, tailUTF8(msg, 32<<10))
+			}
 		}
 		tj.mu.Unlock()
 	}
@@ -235,6 +239,19 @@ func (tj *textJoiner) PRMessages() (after, before string) {
 	tj.mu.Lock()
 	defer tj.mu.Unlock()
 	return tj.afterTool, tj.beforeTool
+}
+
+// DrainWorkMessages returns and clears completed non-closing-turn messages so
+// explicit PR-Title and PR-Body blocks can be captured before tool calls move on.
+func (tj *textJoiner) DrainWorkMessages() []string {
+	tj.mu.Lock()
+	defer tj.mu.Unlock()
+	if len(tj.workMessages) == 0 {
+		return nil
+	}
+	out := tj.workMessages
+	tj.workMessages = nil
+	return out
 }
 
 func splitTextChunks(title, s string, at time.Time) []textChunk {

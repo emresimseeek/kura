@@ -2,11 +2,17 @@ package runner
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -40,7 +46,7 @@ func newTestRunningJob(t *testing.T, secret string) (*runningJob, *fakeServer) {
 		job: Job{
 			ID:      "job-pr-1",
 			Attempt: 1,
-			Issue:   JobIssue{ID: "iss-1", Key: "KUR-152", Title: "Fix run view — Generated with Tool"},
+			Issue:   JobIssue{ID: "iss-1", Key: "KUR-152", Title: "Fix run view — Generated with Tool", Description: "Pairs tool calls with results in the run timeline."},
 			Repo:    &JobRepo{Name: "acme/app", Branch: "kura/KUR-152"},
 		},
 		spool:    spool,
@@ -52,19 +58,20 @@ func newTestRunningJob(t *testing.T, secret string) (*runningJob, *fakeServer) {
 	return rj, fs
 }
 
-func TestOpenPRUsesMessageAfterLastToolAndCleans(t *testing.T) {
+func TestOpenPRUsesExplicitBlockAndRewritesPaths(t *testing.T) {
 	secret := "kura_secret_pr_value_999"
 	rj, fs := newTestRunningJob(t, secret)
+	rj.workDir = "/data/runner/work/KUR-152-abcdef123456"
 
-	// Commentary before and between tool calls must not appear in the PR body.
+	// Commentary, team notes, build numbers, and closing turns must not enter the PR body.
 	rj.handleEvent(program.Event{Kind: program.Text, Body: "Let me inspect the files first.", At: time.UnixMilli(1)})
 	rj.handleEvent(program.Event{Kind: program.Tool, Title: "mcp__kura__get_task", Body: `{"task_id":"KUR-152","token":"` + secret + `"}`, At: time.UnixMilli(2)})
 	rj.handleEvent(program.Event{Kind: program.ToolResult, Title: "mcp__kura__get_task", Body: "ok", At: time.UnixMilli(3), Took: 50 * time.Millisecond})
 	rj.handleEvent(program.Event{Kind: program.Text, Body: "Found the issue, updating now.", At: time.UnixMilli(4)})
 	rj.handleEvent(program.Event{Kind: program.Tool, Title: "Edit: a.go", Body: `{"path":"a.go"}`, At: time.UnixMilli(5)})
 	rj.handleEvent(program.Event{Kind: program.ToolResult, Title: "Edit: a.go", Body: "boom", At: time.UnixMilli(6), Took: 20 * time.Millisecond, Failed: true})
-	rj.handleEvent(program.Event{Kind: program.Text, Body: "Fixed the run view.\n\n## Details\n- Paired tool results\n\nCommit: KUR-152 fix run view\nCo-authored-by: Bot <b@e>", At: time.UnixMilli(7)})
-	// Closing turn text must not replace the work-turn PR body.
+	rj.handleEvent(program.Event{Kind: program.Text, Body: "PR-Title: fix(runner): pair tool results in run view\nPR-Body:\nFixed the run view in [a.go](file:///data/runner/work/KUR-152-abcdef123456/internal/a.go#L10).\n\n## Details\n- Paired tool results\nEnd-PR\n\nTeam note: build b-42 passed, left uncommitted on branch.\n\nCommit: fix(runner): pair tool results\nCo-authored-by: Bot <b@e>", At: time.UnixMilli(7)})
+	// Closing turn text must not replace the explicit PR body.
 	rj.setClosingTurn(true)
 	rj.handleEvent(program.Event{Kind: program.Text, Body: "Handover note written.", At: time.UnixMilli(8)})
 
@@ -77,12 +84,15 @@ func TestOpenPRUsesMessageAfterLastToolAndCleans(t *testing.T) {
 	if len(prs) != 1 {
 		t.Fatalf("expected 1 PR request, got %d", len(prs))
 	}
-	wantBody := "Fixed the run view.\n\n## Details\n- Paired tool results"
+	wantBody := "Fixed the run view in internal/a.go:10.\n\n## Details\n- Paired tool results\n\nRefs KUR-152"
 	if prs[0].Body != wantBody {
 		t.Fatalf("PR body mismatch:\ngot:\n%q\nwant:\n%q", prs[0].Body, wantBody)
 	}
-	if prs[0].Title != "KUR-152 Fix run view" {
+	if prs[0].Title != "fix(runner): pair tool results in run view" {
 		t.Fatalf("PR title mismatch: %q", prs[0].Title)
+	}
+	if prs[0].Explicit == nil || !*prs[0].Explicit {
+		t.Fatalf("expected Explicit=true, got %v", prs[0].Explicit)
 	}
 
 	batch, _, err := rj.spool.NextBatch(1)
@@ -109,37 +119,266 @@ func TestOpenPRUsesMessageAfterLastToolAndCleans(t *testing.T) {
 	}
 }
 
-func TestOpenPRFallsBackToMessageBeforeLastTool(t *testing.T) {
-	t.Run("no text after last tool", func(t *testing.T) {
+func TestOpenPRFallsBackToIssueNeverLastMessage(t *testing.T) {
+	t.Run("prose without PR-Body uses issue title and description", func(t *testing.T) {
 		rj, fs := newTestRunningJob(t, "")
-		rj.handleEvent(program.Event{Kind: program.Text, Body: "Updated handler.\n\nCommit: KUR-152 update", At: time.UnixMilli(1)})
+		rj.handleEvent(program.Event{Kind: program.Text, Body: "Waiting for Bob; build b-12 passed.\n\nCommit: fix: update handler", At: time.UnixMilli(1)})
 		rj.handleEvent(program.Event{Kind: program.Tool, Title: "mcp__kura__create_task_comment", Body: `{"task_id":"KUR-152"}`, At: time.UnixMilli(2)})
+		rj.handleEvent(program.Event{Kind: program.Text, Body: "Posted update on KUR-152.", At: time.UnixMilli(3)})
 		if err := rj.openPR("abc1234"); err != nil {
 			t.Fatalf("openPR: %v", err)
 		}
 		fs.mu.Lock()
-		got := fs.prs[0].Body
+		pr := fs.prs[0]
 		fs.mu.Unlock()
-		if got != "Updated handler." {
-			t.Fatalf("got %q, want %q", got, "Updated handler.")
+		want := "Fix run view\n\nPairs tool calls with results in the run timeline.\n\nRefs KUR-152"
+		if pr.Body != want {
+			t.Fatalf("got %q, want %q", pr.Body, want)
+		}
+		if pr.Title != "Fix run view" {
+			t.Fatalf("expected title without forced key prefix, got %q", pr.Title)
+		}
+		if pr.Explicit == nil || *pr.Explicit {
+			t.Fatalf("expected Explicit=false on fallback, got %v", pr.Explicit)
 		}
 	})
 
-	t.Run("only commit line after last tool", func(t *testing.T) {
+	t.Run("explicit block before tool call survives trailing message", func(t *testing.T) {
 		rj, fs := newTestRunningJob(t, "")
-		rj.handleEvent(program.Event{Kind: program.Text, Body: "Summary before tool.", At: time.UnixMilli(1)})
-		rj.handleEvent(program.Event{Kind: program.Tool, Title: "Edit: b.go", Body: `{"path":"b.go"}`, At: time.UnixMilli(2)})
-		rj.handleEvent(program.Event{Kind: program.Text, Body: "Commit: KUR-152 done\nCo-authored-by: Bot <b@e>", At: time.UnixMilli(3)})
+		rj.handleEvent(program.Event{Kind: program.Text, Body: "PR-Title: fix(run): keep PR body\nPR-Body:\nSummary written before comment tool.\nEnd-PR\nCommit: fix(run): keep PR body", At: time.UnixMilli(1)})
+		rj.handleEvent(program.Event{Kind: program.Tool, Title: "mcp__kura__create_task_comment", Body: `{"task_id":"KUR-152"}`, At: time.UnixMilli(2)})
+		rj.handleEvent(program.Event{Kind: program.Text, Body: "Team update posted.", At: time.UnixMilli(3)})
+		if err := rj.openPR("abc1234"); err != nil {
+			t.Fatalf("openPR: %v", err)
+		}
+		fs.mu.Lock()
+		pr := fs.prs[0]
+		fs.mu.Unlock()
+		if pr.Body != "Summary written before comment tool.\n\nRefs KUR-152" {
+			t.Fatalf("got %q", pr.Body)
+		}
+		if pr.Title != "fix(run): keep PR body" {
+			t.Fatalf("got title %q", pr.Title)
+		}
+	})
+
+	t.Run("LastAgentText never becomes PR body", func(t *testing.T) {
+		rj, fs := newTestRunningJob(t, "")
+		rj.state.LastAgentText = "Secret team question to another agent."
+		rj.handleEvent(program.Event{Kind: program.Text, Body: "Commit: fix(run): done\nCo-authored-by: Bot <b@e>", At: time.UnixMilli(1)})
 		if err := rj.openPR("abc1234"); err != nil {
 			t.Fatalf("openPR: %v", err)
 		}
 		fs.mu.Lock()
 		got := fs.prs[0].Body
 		fs.mu.Unlock()
-		if got != "Summary before tool." {
-			t.Fatalf("got %q, want %q", got, "Summary before tool.")
+		if strings.Contains(got, "Secret team question") {
+			t.Fatalf("LastAgentText leaked into PR body: %q", got)
+		}
+		if !strings.HasSuffix(got, "\n\nRefs KUR-152") {
+			t.Fatalf("expected Refs KUR-152, got %q", got)
 		}
 	})
+}
+
+func TestOpenPRDefersWhenQuestionOpen(t *testing.T) {
+	rj, fs := newTestRunningJob(t, "")
+	var openQ atomic.Bool
+	openQ.Store(true)
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "/open-question") {
+			_ = json.NewEncoder(w).Encode(map[string]bool{"open": openQ.Load()})
+			return
+		}
+		fs.srv.Config.Handler.ServeHTTP(w, r)
+	}))
+	t.Cleanup(proxy.Close)
+	client, err := NewClient(proxy.URL, "kura_runner_pr_tok", "dev")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rj.runner.client = client
+
+	rj.handleEvent(program.Event{Kind: program.Text, Body: "PR-Body:\nHalf-finished work.\nEnd-PR\n", At: time.UnixMilli(1)})
+	if err := rj.openPR("abc1234"); err != nil {
+		t.Fatalf("openPR while waiting: %v", err)
+	}
+	fs.mu.Lock()
+	n1 := len(fs.prs)
+	fs.mu.Unlock()
+	if n1 != 0 {
+		t.Fatalf("expected PR deferred while question open, got %d requests", n1)
+	}
+
+	openQ.Store(false)
+	if err := rj.openPR("abc1234"); err != nil {
+		t.Fatalf("openPR after answer: %v", err)
+	}
+	fs.mu.Lock()
+	n2 := len(fs.prs)
+	body := fs.prs[0].Body
+	fs.mu.Unlock()
+	if n2 != 1 || body != "Half-finished work.\n\nRefs KUR-152" {
+		t.Fatalf("expected PR opened after answer, got count=%d body=%q", n2, body)
+	}
+}
+
+type notifyProgram struct {
+	name    string
+	status  program.Status
+	onStart func(context.Context, program.Spec) (program.Session, error)
+}
+
+func (p *notifyProgram) Name() string                                  { return p.name }
+func (p *notifyProgram) Check(context.Context) (program.Status, error) { return p.status, nil }
+func (p *notifyProgram) Start(ctx context.Context, spec program.Spec) (program.Session, error) {
+	return p.onStart(ctx, spec)
+}
+
+type notifySendSession struct {
+	*fakeSession
+	sentCh chan string
+}
+
+func (s *notifySendSession) Send(ctx context.Context, text string) (bool, error) {
+	now, err := s.fakeSession.Send(ctx, text)
+	if err == nil {
+		select {
+		case s.sentCh <- text:
+		default:
+		}
+	}
+	return now, err
+}
+
+func TestLongCommitSubjectAsksOnceWithoutCutting(t *testing.T) {
+	runCase := func(t *testing.T, retryBody, wantSubject string) {
+		t.Helper()
+		const runnerTok = "kura_runner_long_tok"
+		const gitTok = "git_tok_long_1"
+		fs := newFakeServer(t, runnerTok)
+		fs.gitToken = gitTok
+		remoteURL := startLocalGitRemote(t, gitTok, "acme/app")
+
+		dir := t.TempDir()
+		r, err := New(Options{
+			Dir:                  dir,
+			Config:               Config{ServerURL: fs.srv.URL, Token: runnerTok, Name: "r-long"},
+			Version:              "dev",
+			InitialBackoff:       time.Millisecond,
+			MaxBackoff:           time.Millisecond,
+			TextFlushDelay:       time.Hour,
+			BrainTurnMinDuration: time.Hour,
+			Now:                  func() time.Time { return time.UnixMilli(1000) },
+			Sleep:                func(context.Context, time.Duration) error { return nil },
+			Jitter:               func(d time.Duration) time.Duration { return d },
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		longSubj := "fix(runner): keep a paired runner alive when a proxy answers 401 or 403 for hours and hours"
+		var sentPrompts []string
+		prog := &notifyProgram{
+			name:   program.Codex,
+			status: program.Status{Version: "1.0", SignedIn: true},
+			onStart: func(_ context.Context, spec program.Spec) (program.Session, error) {
+				sentCh := make(chan string, 4)
+				s := &notifySendSession{fakeSession: newFakeSession("sess-long"), sentCh: sentCh}
+				go func() {
+					if err := os.WriteFile(filepath.Join(spec.Dir, "fix.go"), []byte("package fix\n"), 0o600); err != nil {
+						close(s.events)
+						return
+					}
+					s.events <- program.Event{Kind: program.Text, Body: "PR-Title: fix(runner): keep runner alive\nPR-Body:\nRetries on proxy 401/403.\nEnd-PR\nCommit: " + longSubj, At: time.UnixMilli(100)}
+					s.events <- program.Event{Kind: program.Turn, At: time.UnixMilli(101)}
+					select {
+					case prompt := <-sentCh:
+						sentPrompts = append(sentPrompts, prompt)
+					case <-time.After(5 * time.Second):
+						close(s.events)
+						return
+					}
+					s.events <- program.Event{Kind: program.Text, Body: "Commit: " + retryBody, At: time.UnixMilli(200)}
+					s.events <- program.Event{Kind: program.Turn, At: time.UnixMilli(201)}
+					s.res = program.Result{Outcome: program.Done}
+					close(s.events)
+				}()
+				return s, nil
+			},
+		}
+
+		job := Job{
+			ID:      "job-long-1",
+			Attempt: 1,
+			Key:     "kura_job_long",
+			MCPURL:  fs.srv.URL + "/mcp",
+			Issue:   JobIssue{ID: "iss-long", Key: "KUR-192", Title: "Long subject"},
+			Project: JobProject{ID: "proj-1", Key: "KUR", Rights: RightsPullRequest, Internet: InternetOff},
+			Agent:   JobAgent{ID: "ag-1", Name: "Bot", GitName: "Bot", GitEmail: "bot@example.test"},
+			Program: program.Codex,
+			Prompt:  "Fix it",
+			Minutes: 10,
+			Repo:    &JobRepo{Name: "acme/app", CloneURL: remoteURL, DefaultBranch: "main", Branch: "kura/kur-192"},
+		}
+		rj, err := newRunningJob(r, job, prog)
+		if err != nil {
+			t.Fatal(err)
+		}
+		endReq, _ := rj.execute(filepath.Join(dir, "jobs", job.ID))
+		if endReq.Outcome != OutcomeDone {
+			t.Fatalf("expected done, got %+v", endReq)
+		}
+		if len(sentPrompts) != 1 || !strings.Contains(sentPrompts[0], "limit 72") {
+			t.Fatalf("expected exactly one shorter-subject prompt, got %+v", sentPrompts)
+		}
+		barePath := filepath.Join(dir, "repos", "acme", "app.git")
+		out, err := exec.Command("git", "-C", barePath, "log", "-1", "--format=%s", "refs/heads/kura/kur-192").Output()
+		if err != nil {
+			t.Fatalf("git log: %v", err)
+		}
+		gotMsg := strings.TrimSpace(string(out))
+		if gotMsg != wantSubject {
+			t.Fatalf("commit subject mismatch:\ngot:  %q\nwant: %q", gotMsg, wantSubject)
+		}
+		fs.mu.Lock()
+		prs := append([]PullRequestRequest(nil), fs.prs...)
+		fs.mu.Unlock()
+		if len(prs) != 1 || prs[0].Title != "fix(runner): keep runner alive" || prs[0].Body != "Retries on proxy 401/403.\n\nRefs KUR-192" {
+			t.Fatalf("expected saved explicit PR preserved across retry, got %+v", prs)
+		}
+	}
+
+	t.Run("retry returns shorter subject", func(t *testing.T) {
+		runCase(t, "fix(runner): retry proxy 401/403 responses", "fix(runner): retry proxy 401/403 responses")
+	})
+	t.Run("retry still too long is not cut mid-sentence", func(t *testing.T) {
+		stillLong := "fix(runner): keep a paired runner alive when a proxy answers 401 or 403 without losing steps"
+		runCase(t, stillLong, stillLong)
+	})
+}
+
+func TestOpenPRUpdatesWhenExplicitTextChanges(t *testing.T) {
+	rj, fs := newTestRunningJob(t, "")
+	rj.handleEvent(program.Event{Kind: program.Text, Body: "PR-Title: feat: first\nPR-Body:\nFirst body.\nEnd-PR", At: time.UnixMilli(1)})
+	if err := rj.openPR("abc1234"); err != nil {
+		t.Fatalf("first openPR: %v", err)
+	}
+	if rj.hasUnsentExplicitPR() {
+		t.Fatal("expected no unsent explicit PR immediately after openPR")
+	}
+	rj.handleEvent(program.Event{Kind: program.Text, Body: "PR-Title: feat: second\nPR-Body:\nSecond body.\nEnd-PR", At: time.UnixMilli(2)})
+	if !rj.hasUnsentExplicitPR() {
+		t.Fatal("expected unsent explicit PR after PR-Body changed")
+	}
+	if err := rj.openPR("abc1234"); err != nil {
+		t.Fatalf("second openPR: %v", err)
+	}
+	fs.mu.Lock()
+	defer fs.mu.Unlock()
+	if len(fs.prs) != 2 || fs.prs[1].Title != "feat: second" || fs.prs[1].Body != "Second body.\n\nRefs KUR-152" {
+		t.Fatalf("unexpected PR requests: %+v", fs.prs)
+	}
 }
 
 // TestInputIsHeldWhileHandedOver covers the moment in which an input has left the inbox and the

@@ -13,6 +13,7 @@ import (
 	"unicode"
 
 	"github.com/emresimseeek/kura/internal/files"
+	"github.com/emresimseeek/kura/internal/refs"
 	"github.com/emresimseeek/kura/internal/store"
 )
 
@@ -81,6 +82,13 @@ type Comment struct {
 }
 
 func (c Comment) removed() bool { return c.AuthorID == nil && c.Body == "" }
+
+func cleanAgentText(a Actor, s string) string {
+	if a.Kind != "agent" {
+		return s
+	}
+	return refs.StripRunnerPaths(s)
+}
 
 func commentBody(value string) (string, error) {
 	if strings.TrimSpace(value) == "" {
@@ -166,7 +174,7 @@ func (s *Service) AddComment(ctx context.Context, a Actor, issueID, pageID, mark
 			return err
 		}
 		cm = Comment{ID: store.NewID(), IssueID: c.IssueID, PageID: c.PageID, AuthorID: &a.UserID, CreatedAt: store.Now()}
-		if cm.Body, err = commentBody(markdown); err != nil {
+		if cm.Body, err = commentBody(cleanAgentText(a, markdown)); err != nil {
 			return err
 		}
 		column, id := c.column()
@@ -237,7 +245,7 @@ func (s *Service) UpdateComment(ctx context.Context, a Actor, id string, in Comm
 			} else if !own {
 				return errForbidden
 			}
-			if cm.Body, err = commentBody(*in.Body); err != nil {
+			if cm.Body, err = commentBody(cleanAgentText(a, *in.Body)); err != nil {
 				return err
 			}
 			column, id := c.column()

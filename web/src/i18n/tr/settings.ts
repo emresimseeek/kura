@@ -134,6 +134,8 @@ export const settings: Translation<typeof english> = {
   "preferences.weekStart.saturday": "Cumartesi",
   "preferences.projectView": "Varsayılan proje görünümü",
   "preferences.projectViewHint": "Proje açılınca bu görünüm gelir.",
+  "preferences.showGitHubStar": "GitHub'da yıldızla bağlantısını göster",
+  "preferences.showGitHubStarHint": "Kenar çubuğunun altında bir bağlantı gösterir.",
   "notifications.email": "Bildirimleri e-postayla da gönder",
   "notifications.noEmail": "Bu sunucu e-posta göndermiyor.",
   "notifications.kinds": "Hangi konularda bildirim alacaksın",

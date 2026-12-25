@@ -63,6 +63,7 @@ export function makeAccount(values: Partial<Account> = {}): Account {
     theme_accent: "none",
     theme_font: "geist",
     theme_code_font: "geist-mono",
+    show_github_star: true,
     ...values,
   };
 }

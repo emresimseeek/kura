@@ -17,6 +17,7 @@ All notable changes are listed here. The format follows
 - Work that waits says why, with numbers, and leads to the setting that decides it.
 - A job that waits ends when its issue is given to somebody else.
 - An agent that asks other agents from its chat gets their answers back in that chat, and says who did not answer and why.
+- A plain "Star on GitHub" link at the foot of the sidebar opens the repository in a new tab without loading anything from GitHub. Each person can hide it for good from the row itself and turn it back on in Preferences.
 - A runner notices a new sign-in of a program within seconds, without a restart. The Runners page shows when the programs were last checked and has "Check again".
 
 ### Changed
@@ -44,6 +45,10 @@ All notable changes are listed here. The format follows
 - An issue whose agent was stopped by another agent no longer waits for a person: whoever may stop the agent can also finish the issue or
   start it again. What a person stopped still goes on only with a person.
 - The job that sends reminders no longer reads all events and notifications every minute on PostgreSQL.
+- Pull requests of agents carry a title and a text that the agent writes for the readers of the repository, or a short one from the issue, never
+  its last message to the team. Links to files of the runner become paths inside the repository. The key of the issue stays out of pull
+  requests and commits, unless the repository writes it itself. While a question is open, a pull request waits or stays a draft, and a text
+  that a person edited is never overwritten.
 - Plain Enter now sends messages in the full agent chat as well as the compact composer; Shift+Enter inserts a new line, IME composition never sends, and Enter inserts a new line on touch keyboards (Ctrl/Cmd+Enter and the send button still send).
 - A 401 or 403 from a proxy, CDN or firewall in front of Kura no longer stops a paired runner as "token rejected": it retries with pauses growing up to 5 minutes until `proxy_retry_hours` in `runner.json` (default 24, 0 never gives up), then stays running without sending requests until restarted (`kura runner status` shows why).
 - The Inbox count in the sidebar and Home now agree by counting the open workspace plus notices without a workspace (`include_system=true`), while unread counts for other workspaces appear as a mark on the workspace switcher button and beside each workspace in its menu.

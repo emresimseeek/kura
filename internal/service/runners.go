@@ -745,11 +745,13 @@ type RunnerPollInput struct {
 }
 
 type RunnerJobIssue struct {
-	ID         string   `json:"id"`
-	Key        string   `json:"key"`
-	FormerKeys []string `json:"former_keys,omitempty"`
-	Title      string   `json:"title"`
-	URL        string   `json:"url"`
+	ID          string   `json:"id"`
+	Key         string   `json:"key"`
+	FormerKeys  []string `json:"former_keys,omitempty"`
+	Title       string   `json:"title"`
+	Description string   `json:"description,omitempty"`
+	Outside     bool     `json:"outside,omitempty"`
+	URL         string   `json:"url"`
 }
 
 type RunnerJobProject struct {
@@ -3404,7 +3406,7 @@ func (s *Service) handoffJob(ctx context.Context, ra RunnerActor, seq, now int64
 			Reason:       j.Reason,
 			Key:          keyToken,
 			MCPURL:       s.Cfg.BaseURL + "/mcp",
-			Issue:        RunnerJobIssue{ID: is.ID, Key: issueK, FormerKeys: formerKeys, Title: is.Title, URL: s.Cfg.BaseURL + "/i/" + is.ID},
+			Issue:        RunnerJobIssue{ID: is.ID, Key: issueK, FormerKeys: formerKeys, Title: is.Title, Description: fallbackPRDescription(is.Description, outsideIssue), Outside: outsideIssue, URL: s.Cfg.BaseURL + "/i/" + is.ID},
 			Project:      RunnerJobProject{ID: p.ID, Key: p.Key, Rights: projectRights, ReadOnly: readOnly, Build: p.AgentsBuild, Browser: p.AgentsBuild && p.AgentsBrowser && !readOnly, Coauthor: p.AgentsCoauthor, BuildMinutes: p.BuildMinutes, BuildSetup: buildSetup, BuildEnv: buildEnv, BuildNetList: buildNetList, BuildNetHosts: buildNetHosts, Internet: p.AgentsInternet, LeakAllow: leakAllows},
 			Agent:        RunnerJobAgent{ID: *j.AgentID, Name: agName, GitName: setup.GitName, GitEmail: gitEmail},
 			Program:      chosenChoice.Program,

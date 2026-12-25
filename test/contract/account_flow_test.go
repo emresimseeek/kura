@@ -183,6 +183,10 @@ func TestProfile(t *testing.T) {
 	same(t, "name", out["name"], "New Name")
 	same(t, "email after changing the name", out["email"], c.email)
 	same(t, "locale", c.object(t, "PATCH", "/me", obj{"locale": "tr"}, "Account")["locale"], "tr")
+	same(t, "default show_github_star", out["show_github_star"], true)
+	same(t, "hide show_github_star", c.object(t, "PATCH", "/me", obj{"show_github_star": false}, "Account")["show_github_star"], false)
+	same(t, "persisted show_github_star", c.object(t, "GET", "/me", nil, "Account")["show_github_star"], false)
+	same(t, "restore show_github_star", c.object(t, "PATCH", "/me", obj{"show_github_star": true}, "Account")["show_github_star"], true)
 	c.send(t, "PATCH", "/me", obj{"name": ""}).refused(t, 422, "invalid")
 	c.send(t, "PATCH", "/me", obj{"email": w.admin.email, "password": password}).refused(t, 409, "exists")
 

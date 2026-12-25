@@ -415,6 +415,10 @@ export function PreferencesScreenSkeleton() {
             label={t("settings.preferences.projectView")}
             description={t("settings.preferences.projectViewHint")}
           />
+          <SwitchSkeleton
+            label={t("settings.preferences.showGitHubStar")}
+            description={t("settings.preferences.showGitHubStarHint")}
+          />
         </FieldGroup>
       </Section>
     </SettingsPage>

@@ -32,6 +32,12 @@ type jobState struct {
 	CreatedCommits   []string    `json:"created_commits,omitempty"`
 	PRNumber         int         `json:"pr_number,omitempty"`
 	PRURL            string      `json:"pr_url,omitempty"`
+	PRTitle          string      `json:"pr_title,omitempty"`
+	PRBody           string      `json:"pr_body,omitempty"`
+	PRHasTitle       bool        `json:"pr_has_title,omitempty"`
+	PRHasBody        bool        `json:"pr_has_body,omitempty"`
+	LastSentPRTitle  string      `json:"last_sent_pr_title,omitempty"`
+	LastSentPRBody   string      `json:"last_sent_pr_body,omitempty"`
 	Session          string      `json:"session,omitempty"`
 	SessionSynced    string      `json:"session_synced,omitempty"`
 	LastAgentText    string      `json:"last_agent_text,omitempty"`
