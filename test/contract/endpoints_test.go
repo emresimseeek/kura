@@ -47,7 +47,7 @@ const (
 	bulkResult   = "{changed: int, failed: {id, code: id, detail: id, missing?: StandardMissing[]}[]}"
 	notifyRules  = `{email: boolean, kinds: ("assigned"|"mentioned"|"commented"|"status"|"due")[], due_reminder_minutes: int, workspaces: NotificationRule[]}`
 	calendarFeed = "{active: boolean, project_id, url?}"
-	settings     = `{name, registration, google, github, workspace_creation: "everyone"|"admins", require_email_verification: boolean, oidc: boolean, oidc_join: boolean, version_check: boolean}`
+	settings     = `{name, registration, google, github, workspace_creation: "everyone"|"admins", require_email_verification: boolean, oidc: boolean, oidc_join: boolean, version_check: boolean, job_steps_days: int}`
 )
 
 // endpoints holds every endpoint of docs/api.md, in the order of the document.
@@ -395,6 +395,65 @@ var endpoints = []endpoint{
 	{method: "POST", path: "/admin/webhooks/{id}/test", area: administration, answer: "Delivery"},
 	{method: "GET", path: "/admin/webhooks/{id}/deliveries", area: administration, answer: "Delivery[]"},
 	{method: "POST", path: "/admin/deliveries/{id}/retry", area: administration, answer: "Delivery"},
+
+	// Runners, jobs, team, talks, proposals, planned work
+	{method: "POST", path: "/runners/code", area: open, answer: "{code: id, command: id, expires_at: time}", flow: "TestRunnersAndBrain"},
+	{method: "GET", path: "/runners", area: open, answer: "Runner[]", flow: "TestRunnersAndBrain"},
+	{method: "PATCH", path: "/runners/{id}", area: open, answer: "Runner", flow: "TestRunnersAndBrain"},
+	{method: "DELETE", path: "/runners/{id}", area: open, flow: "TestRunnersAndBrain"},
+	{method: "GET", path: "/agents/{id}/setup", area: open, answer: "AgentSetup|null", flow: "TestRunnersAndBrain"},
+	{method: "PUT", path: "/agents/{id}/setup", area: open, answer: "AgentSetup", flow: "TestRunnersAndBrain"},
+	{method: "GET", path: "/issues/{issue}/jobs", area: open, answer: "AgentJob[]", flow: "TestRunnersAndBrain"},
+	{method: "GET", path: "/jobs/{id}", area: open, answer: "AgentJob", flow: "TestRunnersAndBrain"},
+	{method: "GET", path: "/jobs/{id}/steps", area: open, answer: "JobStep[]", flow: "TestRunnersAndBrain"},
+	{method: "POST", path: "/jobs/{id}/message", area: open, answer: "AgentJob", flow: "TestRunnersAndBrain"},
+	{method: "POST", path: "/jobs/{id}/stop", area: open, answer: "AgentJob", flow: "TestRunnersAndBrain"},
+	{method: "POST", path: "/jobs/{id}/retry", area: open, answer: "AgentJob", flow: "TestRunnersAndBrain"},
+	{method: "GET", path: "/projects/{id}/team", area: open, answer: "TeamNode[]", flow: "TestRunnersAndBrain"},
+	{method: "POST", path: "/projects/{id}/team", area: open, answer: "TeamNode", flow: "TestRunnersAndBrain"},
+	{method: "PATCH", path: "/projects/{id}/team/{node_id}", area: open, answer: "TeamNode", flow: "TestRunnersAndBrain"},
+	{method: "DELETE", path: "/projects/{id}/team/{node_id}", area: open, flow: "TestRunnersAndBrain"},
+	{method: "GET", path: "/projects/{id}/talks", area: open, answer: "ProjectTalk[]", flow: "TestRunnersAndBrain"},
+	{method: "GET", path: "/projects/{id}/talks/{agent_id}", area: open, answer: "ProjectTalk", flow: "TestRunnersAndBrain"},
+	{method: "GET", path: "/projects/{id}/talks/{agent_id}/jobs", area: open, answer: "AgentJob[]", flow: "TestRunnersAndBrain"},
+	{method: "GET", path: "/projects/{id}/talks/{agent_id}/messages", area: open, answer: "TalkMessage[]", flow: "TestRunnersAndBrain"},
+	{method: "POST", path: "/projects/{id}/talks/{agent_id}/messages", area: open, answer: "AgentJob", flow: "TestRunnersAndBrain"},
+	{method: "GET", path: "/projects/{id}/proposals", area: open, answer: "AgentProposal[]", flow: "TestRunnersAndBrain"},
+	{method: "POST", path: "/projects/{id}/proposals/{proposal_id}/accept", area: open, answer: "AcceptedProposal", flow: "TestRunnersAndBrain"},
+	{method: "POST", path: "/projects/{id}/proposals/{proposal_id}/refuse", area: open, answer: "AgentProposal", flow: "TestRunnersAndBrain"},
+	{method: "GET", path: "/projects/{id}/planned-work", area: open, answer: "PlannedWork[]", flow: "TestRunnersAndBrain"},
+	{method: "POST", path: "/projects/{id}/planned-work", area: open, answer: "PlannedWork", flow: "TestRunnersAndBrain"},
+	{method: "PATCH", path: "/projects/{id}/planned-work/{work_id}", area: open, answer: "PlannedWork", flow: "TestRunnersAndBrain"},
+	{method: "DELETE", path: "/projects/{id}/planned-work/{work_id}", area: open, flow: "TestRunnersAndBrain"},
+
+	// Runner protocol
+	{method: "POST", path: "/runner/pair", area: open, answer: "{token: id, runner: Runner}", flow: "TestRunnersAndBrain"},
+	{method: "POST", path: "/runner/poll", area: open, answer: "{jobs: value, inputs: value, stop: value, max_jobs: int, paused: boolean}", flow: "TestRunnersAndBrain"},
+	{method: "POST", path: "/runner/jobs/{id}/inputs", area: open, answer: "{}", flow: "TestRunnersAndBrain"},
+	{method: "POST", path: "/runner/jobs/{id}/session", area: open, answer: "{}", flow: "TestRunnersAndBrain"},
+	{method: "POST", path: "/runner/jobs/{id}/steps", area: open, answer: "{}", flow: "TestRunnersAndBrain"},
+	{method: "POST", path: "/runner/jobs/{id}/end", area: open, answer: "{}", flow: "TestRunnersAndBrain"},
+	{method: "POST", path: "/runner/jobs/{id}/git", area: open, answer: "{token: id, expires_at: time}", flow: "TestRunnersAndBrain"},
+	{method: "POST", path: "/runner/jobs/{id}/pull-request", area: open, answer: "{number: int, url: id}", flow: "TestRunnersAndBrain"},
+
+	// Agent brain and wiki skills
+	{method: "GET", path: "/agents/{id}/brain", area: open, answer: "BrainView", flow: "TestRunnersAndBrain"},
+	{method: "GET", path: "/agents/{id}/brain/notes/{noteID}", area: open, answer: "BrainNoteDetail", flow: "TestRunnersAndBrain"},
+	{method: "PUT", path: "/agents/{id}/brain/core", area: open, answer: "BrainCore", flow: "TestRunnersAndBrain"},
+	{method: "POST", path: "/agents/{id}/brain/notes", area: open, answer: "BrainNoteDetail", flow: "TestRunnersAndBrain"},
+	{method: "PATCH", path: "/agents/{id}/brain/notes/{noteID}", area: open, answer: "BrainNoteDetail", flow: "TestRunnersAndBrain"},
+	{method: "DELETE", path: "/agents/{id}/brain/notes/{noteID}", area: open, flow: "TestRunnersAndBrain"},
+	{method: "POST", path: "/agents/{id}/brain/pins", area: open, answer: "BrainPin", flow: "TestRunnersAndBrain"},
+	{method: "DELETE", path: "/agents/{id}/brain/pins/{pinID}", area: open, flow: "TestRunnersAndBrain"},
+	{method: "GET", path: "/agents/{id}/brain/changes", area: open, answer: "BrainChange[]", flow: "TestRunnersAndBrain"},
+	{method: "GET", path: "/jobs/{id}/brain-changes", area: open, answer: "BrainChange[]", flow: "TestRunnersAndBrain"},
+	{method: "POST", path: "/agents/{id}/brain/changes/{changeID}/undo", area: open, answer: "BrainChange", flow: "TestRunnersAndBrain"},
+	{method: "POST", path: "/agents/{id}/brain/changes/{changeID}/accept", area: open, answer: "BrainChange", flow: "TestRunnersAndBrain"},
+	{method: "POST", path: "/agents/{id}/brain/changes/{changeID}/reject", area: open, answer: "BrainChange", flow: "TestRunnersAndBrain"},
+	{method: "PUT", path: "/pages/{id}/skill", area: open, answer: "SkillPage", flow: "TestRunnersAndBrain"},
+	{method: "DELETE", path: "/pages/{id}/skill", area: open, flow: "TestRunnersAndBrain"},
+	{method: "POST", path: "/pages/{id}/skill/approve", area: open, answer: "SkillPage", flow: "TestRunnersAndBrain"},
+	{method: "GET", path: "/projects/{id}/skills", area: open, answer: "SkillPage[]", flow: "TestRunnersAndBrain"},
 }
 
 func findEndpoint(key string) *endpoint {

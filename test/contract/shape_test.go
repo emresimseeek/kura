@@ -604,4 +604,49 @@ var fieldTypes = map[string]string{
 	"WebhookBody.assignee": "id|null", "WebhookBody.actor": "id|null", "WebhookBody.sent_at": "time",
 	"WebhookBody.comment_id": "id|null", "WebhookBody.release_id": "id|null", "WebhookBody.mentioned": "id|null",
 	"WebhookBody.status_id": "id|null", "WebhookBody.status_category": `"backlog"|"todo"|"in_progress"|"done"|null`,
+
+	// Runners, jobs, team, talks, proposals, planned work, brain
+	"Runner.platform": "string", "Runner.programs.signed_in": "boolean", "Runner.programs.detail": "string", "Runner.max_jobs": "int",
+	"Runner.paused_at": "time|null", "Runner.in_quiet_hours": "boolean", "Runner.disk_used_bytes": "int",
+	"Runner.last_seen_at": "time|null", "Runner.online": "boolean", "Runner.running_jobs": "int",
+
+	"AgentSetup.agent_id": "id", "AgentSetup.runner_id": "id|null", "AgentSetup.model": "string",
+	"AgentSetup.effort": "string", "AgentSetup.instructions": "string",
+	"AgentSetup.wakes":   `{assigned: boolean, answered: boolean, comment: boolean, mentioned: boolean, ci: boolean}`,
+	"AgentSetup.at_once": "int", "AgentSetup.max_minutes": "int", "AgentSetup.max_job_tokens": "int",
+	"AgentSetup.max_day_tokens": "int", "AgentSetup.day_tokens_used": "int",
+	"AgentSetup.git_name": "string", "AgentSetup.git_email": "string",
+
+	"AgentJob.project_id": "id", "AgentJob.runner_id": "id|null", "AgentJob.program": "string",
+	"AgentJob.reason": "string", "AgentJob.attempt": "int", "AgentJob.detail": "string",
+	"AgentJob.not_before": "time|null", "AgentJob.started_at": "time|null",
+	"AgentJob.tokens_used": "int", "AgentJob.cache_read_tokens": "int", "AgentJob.runner_away": "boolean",
+
+	"JobBrainStats.role_bytes": "int", "JobBrainStats.common_bytes": "int", "JobBrainStats.project_bytes": "int",
+	"JobBrainStats.task_bytes": "int", "JobBrainStats.skills_bytes": "int", "JobBrainStats.total_bytes": "int",
+	"JobBrainStats.new_session": "boolean", "JobBrainStats.outside": "boolean",
+	"JobBrainStats.turn_ran": "boolean", "JobBrainStats.turn_input": "int", "JobBrainStats.turn_cache_write": "int",
+	"JobBrainStats.turn_cache_read": "int", "JobBrainStats.turn_output": "int", "JobBrainStats.turn_tokens": "int",
+
+	"JobStep.job_id": "id", "JobStep.seq": "int", "JobStep.attempt": "int",
+	"JobStep.at": "time", "JobStep.ms": "int",
+
+	"TeamNode.project_id": "id", "TeamNode.role": "string", "TeamNode.agent_id": "id",
+	"TeamNode.agent_name": "string", "TeamNode.owner_id": "id", "TeamNode.position": "int",
+	"TeamNode.program": "string|null", "TeamNode.model": "string|null", "TeamNode.effort": "string|null",
+	"TeamNode.instructions": "string|null", "TeamNode.effective_program": "string",
+	"TeamNode.effective_model": "string", "TeamNode.effective_effort": "string",
+	"TeamNode.effective_instructions": "string", "TeamNode.setup_enabled": "boolean",
+
+	"ProjectTalk.project_id": "id", "ProjectTalk.agent_id": "id", "ProjectTalk.agent_name": "string",
+	"TalkMessage.job_id": "id",
+
+	"AgentProposal.project_id": "id", "AgentProposal.proposed_by": "id|null", "AgentProposal.role": "string",
+	"AgentProposal.model": "string", "AgentProposal.effort": "string", "AgentProposal.instructions": "string",
+	"AgentProposal.reason": "string", "AgentProposal.decided_by": "id|null", "AgentProposal.decided_at": "time|null",
+	"AgentProposal.node_id": "id|null",
+
+	"PlannedWork.project_id": "id", "PlannedWork.run_time": "id", "PlannedWork.next_run_date": "date",
+	"PlannedWork.next_run_at": "time", "PlannedWork.last_issue_id": "id|null",
+	"PlannedWork.last_run_at": "time|null", "PlannedWork.last_skipped_at": "time|null",
 }

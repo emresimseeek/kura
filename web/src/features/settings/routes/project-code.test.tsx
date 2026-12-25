@@ -44,6 +44,8 @@ const repo: ProjectRepo = {
   last_error: "",
   build_state: null,
   build_url: null,
+  missing_permissions: [],
+  permissions_url: null,
 };
 
 async function open(access: "read" | "write", values: Partial<ProjectRepo> = {}) {

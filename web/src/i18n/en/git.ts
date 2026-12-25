@@ -282,6 +282,7 @@ export const git = {
   "error.issues_running": "The issues are being taken over. Wait until that is done.",
   "error.account_gone":
     "The GitHub account of this repository was disconnected. Choose the repository again.",
+  "error.permissions": "The GitHub App installation has not approved the required permissions yet.",
   "error.from_github": "The date of this release comes from GitHub. Change it there.",
   "error.not_on_github": "GitHub has no notes for this release.",
   "error.not_connected": "This project follows the releases of no repository.",

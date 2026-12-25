@@ -77,6 +77,8 @@ export const common = {
   "error.plan_needed": "A person has to approve a plan first.",
   "error.agent_paused":
     "All work of this agent is stopped. Its owner has to let it work again first.",
+  "error.pinned": "A pinned rule cannot be changed or removed by an agent.",
+  "error.limit_reached": "The limit for this action has been reached.",
   "error.last_owner": "A workspace needs at least one owner. Make someone else an owner first.",
   "error.last_admin": "Kura needs at least one administrator.",
   "error.last_sign_in": "This is the only way you can sign in. Set a password first.",
