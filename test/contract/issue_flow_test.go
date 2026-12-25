@@ -447,7 +447,7 @@ func TestIssuePlan(t *testing.T) {
 	bad := w.admin.send(t, "POST", path, obj{"issue": obj{"title": "Export"}, "plan": []obj{
 		{"ref": "a", "title": "One", "parent": "b"}, {"ref": "b", "title": "Two", "priority": "high", "blocked_by": []string{"b"}}, {"title": ""}}})
 	bad.refused(t, 422, "invalid")
-	for _, part := range []string{"Entry 1 (ref a", "Entry 2 (ref b", "Entry 3: Title is required"} {
+	for _, part := range []string{"Entry 1 (ref \"a\"", "Entry 2 (ref \"b\"", "Entry 3: Title is required"} {
 		if detail := str(bad.errorBody(t).(obj), "detail"); !strings.Contains(detail, part) {
 			t.Errorf("the refusal lacks %q: %s", part, detail)
 		}

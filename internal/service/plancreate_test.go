@@ -23,16 +23,16 @@ func TestCheckPlan(t *testing.T) {
 		want []string
 	}{
 		{"in order", []PlannedIssue{{Ref: "a"}, {Ref: "b", Parent: ptr("a"), BlockedBy: []string{"c", "a", "a"}}, {Ref: "c", Parent: ptr("none")}, {Parent: ptr("")}}, nil},
-		{"the same ref", []PlannedIssue{{Ref: "a"}, {Ref: " a "}}, []string{"Entry 2 (ref a): Another entry has the same ref"}},
+		{"the same ref", []PlannedIssue{{Ref: "a"}, {Ref: " a "}}, []string{`Entry 2 (ref "a"): Another entry has the same ref`}},
 		{"reserved", []PlannedIssue{{Ref: "None"}}, []string{"Choose another one"}},
-		{"parent below", []PlannedIssue{{Parent: ptr("b")}, {Ref: "b", Parent: ptr("b")}}, []string{`Entry 1: Its parent "b" has to stand above`, `Entry 2 (ref b): Its parent "b"`}},
+		{"parent below", []PlannedIssue{{Parent: ptr("b")}, {Ref: "b", Parent: ptr("b")}}, []string{`Entry 1: Its parent "b" has to stand above`, `Entry 2 (ref "b"): Its parent "b"`}},
 		{"parent_id", []PlannedIssue{{IssueInput: IssueInput{ParentID: ptr("NOVA-1")}}}, []string{"Use parent"}},
 		{"itself", []PlannedIssue{{Ref: "a", BlockedBy: []string{"a"}}}, []string{"block itself"}},
 		{"a circle beside others", []PlannedIssue{
 			entry("First", PlannedIssue{Ref: "a", BlockedBy: []string{"b"}}), {Ref: "b", BlockedBy: []string{"c"}}, {Ref: "c", BlockedBy: []string{"b", "d"}}, {Ref: "d"},
-		}, []string{"These block each other in a circle: Entry 2 (ref b), Entry 3 (ref c)"}},
+		}, []string{`These block each other in a circle: Entry 2 (ref "b"), Entry 3 (ref "c")`}},
 		{"all at once", []PlannedIssue{{Ref: "a", Problem: "There is no type Bugg."}, {Ref: "a", BlockedBy: []string{"a"}}},
-			[]string{"Entry 1 (ref a): There is no type Bugg\n", "Entry 2 (ref a): Another"}},
+			[]string{`Entry 1 (ref "a"): There is no type Bugg` + "\n", `Entry 2 (ref "a"): Another`}},
 	} {
 		err := checkPlan(IssuePlanInput{Plan: c.plan}).err()
 		if (err == nil) != (c.want == nil) {
@@ -220,7 +220,7 @@ func TestPlanNamesEveryFault(t *testing.T) {
 		e.refused(err, "invalid")
 		want := []string{"Nothing was created.",
 			`Entry 1 (ref "a", "A"): There is no label zz. Unknown priority. The estimate must be a positive number. Due date must be a date like 2026-01-31. ` +
-				`The status is not in this project. A label is not in this workspace. "Size" has a value that does not fit its type. "Team" is required`,
+				`The status is not in this project. A label is not in this workspace. "Size" has a value that does not fit its type. Team is required`,
 			`Entry 2: There is no input x. Title is required. The start date must not be after the due date`,
 			`Entry 3 ("B"): Its parent "typo" is neither the ref of an entry nor an issue of this project. Repeat must be a number and a unit, like 1d, 2w, 1m, 1y or 1w:mon,thu`,
 			`Entry 4 ("C"): There is no person Bob. Unknown priority`,

@@ -38,12 +38,12 @@ func TestFindProjectRefusalsAndMatches(t *testing.T) {
 		// Unreadable private project gives the same refusal as unknown and never leaks SEC.
 		_, privErr := e.FindProject(ctx, member, []string{e.ws.ID}, secret.Key)
 		_, missErr := e.FindProject(ctx, member, []string{e.ws.ID}, "NOPE")
-		if privErr == nil || missErr == nil || privErr.Error() != "There is no project \"SEC\". Available: "+e.p.Key+", "+dup1.Key+", "+uni.Key+", "+namedByID.Key {
+		if privErr == nil || missErr == nil || privErr.Error() != "There is no project \"SEC\". Available: \""+e.p.Key+"\", \""+dup1.Key+"\", \""+uni.Key+"\", \""+namedByID.Key+"\"" {
 			t.Errorf("private refusal: got %v", privErr)
 		}
 		// Limited key sees only its project in available list.
 		_, limErr := e.FindProject(ctx, limited, []string{e.ws.ID}, dup1.Key)
-		if want := "There is no project \"SH1\". Available: " + e.p.Key; limErr == nil || limErr.Error() != want {
+		if want := "There is no project \"SH1\". Available: \"" + e.p.Key + "\""; limErr == nil || limErr.Error() != want {
 			t.Errorf("limited refusal: got %v, want %q", limErr, want)
 		}
 		// Empty workspaces list.

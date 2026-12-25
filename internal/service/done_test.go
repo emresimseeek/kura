@@ -606,13 +606,13 @@ func TestMergeMeetsTheRules(t *testing.T) {
 		e.asks(e.p, DoneCode, DoneBoxes)
 		open := e.issue("Open box", IssueInput{Description: ptr("- [ ] Build it")})
 		merge(open, "")
-		sees(open, "In Progress", "Merged, but the issue could not go to Done. 1 box is still open")
+		sees(open, "In Progress", `Merged, but the issue could not go to "Done". 1 box is still open`)
 		all := e.issue("Finished", IssueInput{Description: ptr("- [x] Build it")})
 		merge(all, "SUCCESS")
 		sees(all, "Done", "")
 		broken := e.issue("Broken", IssueInput{})
 		merge(broken, "FAILURE")
-		sees(broken, "In Progress", "Merged, but the issue could not go to Done. The build of "+"#"+toJSON(*r.load(broken.ID).Code[0].Number)+" failed")
+		sees(broken, "In Progress", `Merged, but the issue could not go to "Done". The build of #`+toJSON(*r.load(broken.ID).Code[0].Number)+" failed")
 
 		// Beside an address people write what they like, so it proves nothing.
 		claim := e.issue("Only said", IssueInput{})
@@ -659,7 +659,7 @@ func TestMergeMeetsTheRules(t *testing.T) {
 			who           Actor
 			status, notes string
 		}{
-			{bot, "In Progress", "Merged, but the issue could not go to Done. 1 box is still open"},
+			{bot, "In Progress", `Merged, but the issue could not go to "Done". 1 box is still open`},
 			{e.owner, "Done", ""},
 		} {
 			is := e.issue("Now a bug by "+x.who.Name, IssueInput{Description: ptr("- [ ] Build it")})
@@ -672,7 +672,7 @@ func TestMergeMeetsTheRules(t *testing.T) {
 		e.asks(e.p, DoneOther)
 		ofAgent, ofPerson := e.issue("Of an agent", IssueInput{AssigneeID: &bot.UserID}), e.issue("Of a person", IssueInput{AssigneeID: &e.owner.UserID})
 		merge(ofAgent, "")
-		sees(ofAgent, "In Progress", "Merged, but the issue could not go to Done. Somebody other than the agent has to finish it")
+		sees(ofAgent, "In Progress", `Merged, but the issue could not go to "Done". Somebody other than the agent has to finish it`)
 		merge(ofPerson, "")
 		sees(ofPerson, "Done", "")
 	})

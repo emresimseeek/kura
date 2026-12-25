@@ -45,7 +45,14 @@ func TestListTasksFilters(t *testing.T) {
 				check.ID: false, single.ID: "silver", multi.ID: []any{"c"},
 			},
 		}))(t)
-		three := must(w.CreateIssue(ctx, w.owner, w.p.ID, service.IssueInput{Title: ptr("Three"), Priority: ptr("urgent"), StatusID: ptr(w.p.Statuses[3].ID)}))(t)
+		var doneStatus string
+		for _, st := range w.p.Statuses {
+			if st.Category == "done" {
+				doneStatus = st.ID
+				break
+			}
+		}
+		three := must(w.CreateIssue(ctx, w.owner, w.p.ID, service.IssueInput{Title: ptr("Three"), Priority: ptr("urgent"), StatusID: ptr(doneStatus)}))(t)
 		_ = three
 		must(0, w.DB.Q().Exec(ctx, `UPDATE issues SET agent_state = 'quiet' WHERE number = 2`))(t)
 
@@ -122,8 +129,11 @@ func TestListsSayWhenCut(t *testing.T) {
 		rel := must(w.CreateRelease(ctx, w.owner, w.p.ID, service.ReleaseInput{Name: ptr("3.0")}))(t)
 
 		// Comments: without paging args, 50 shows no cut/total; 51 shows both and how to continue.
-		for i := range 50 {
+		// NOVA-1 starts with 1 comment ("A comment").
+		for i := range 49 {
 			must(w.AddComment(ctx, w.owner, "NOVA-1", "", fmt.Sprintf("tc-%d", i), ""))(t)
+		}
+		for i := range 50 {
 			must(w.AddComment(ctx, w.owner, "", page.ID, fmt.Sprintf("pc-%d", i), ""))(t)
 		}
 		if out := use("list_task_comments", map[string]any{"task_id": "NOVA-1"}, true); strings.Contains(out, `"cut"`) || strings.Contains(out, `"total"`) {
@@ -132,11 +142,11 @@ func TestListsSayWhenCut(t *testing.T) {
 		if out := use("list_page_comments", map[string]any{"page_id": page.ID}, true); strings.Contains(out, `"cut"`) || strings.Contains(out, `"total"`) {
 			t.Errorf("50 page comments unexpectedly reported cut/total: %s", out)
 		}
-		must(w.AddComment(ctx, w.owner, "NOVA-1", "", "tc-50", ""))(t)
+		must(w.AddComment(ctx, w.owner, "NOVA-1", "", "tc-49", ""))(t)
 		must(w.AddComment(ctx, w.owner, "", page.ID, "pc-50", ""))(t)
 		use("list_task_comments", map[string]any{"task_id": "NOVA-1"}, true, `"total":51`, "offset 50")
 		use("list_page_comments", map[string]any{"page_id": page.ID}, true, `"total":51`, "offset 50")
-		if out := use("list_task_comments", map[string]any{"task_id": "NOVA-1", "limit": 10, "offset": 50}, true, `"total":51`, "tc-50"); strings.Contains(out, `"cut"`) {
+		if out := use("list_task_comments", map[string]any{"task_id": "NOVA-1", "limit": 10, "offset": 50}, true, `"total":51`, "tc-49"); strings.Contains(out, `"cut"`) {
 			t.Errorf("last page of comments should not be cut: %s", out)
 		}
 

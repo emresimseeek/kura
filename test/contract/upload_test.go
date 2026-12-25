@@ -35,7 +35,7 @@ func TestUpload(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := &response{status: resp.StatusCode, header: resp.Header, body: raw, sent: "POST upload", srv: w.srv}
-	file := r.want(t, 200).decode(t, "File & {markdown}").(obj)
+	file := r.want(t, 200).decode(t, "File & {markdown: string}").(obj)
 	same(t, "markdown", file["markdown"], "[note.txt](/api/v1/files/"+str(file, "id")+")")
 	same(t, "content", string(w.admin.send(t, "GET", "/files/"+str(file, "id"), nil).want(t, 200).body), content)
 	w.admin.send(t, "POST", "/uploads/"+token, obj{"again": true}).refused(t, 410, "expired")
@@ -50,7 +50,7 @@ func TestUploadWorkspaceFileIntoPage(t *testing.T) {
 	key := w.admin.key(t, "page-uploader", obj{"scopes": allScopes})
 	m := key.tools(t, "http")
 	const content = "diagram-bytes"
-	prepared := m.use(t, "prepare_upload", obj{"workspace": str(w.ws, "slug"), "name": "diagram.txt", "size": len(content)})
+	prepared := m.use(t, "prepare_upload", obj{"workspace": w.ws, "name": "diagram.txt", "size": len(content)})
 	uploadURL := str(prepared, "upload_url")
 	if !strings.HasPrefix(uploadURL, w.srv.url+"/api/v1/uploads/") {
 		t.Fatalf("prepare_upload answered %v", prepared)
@@ -69,10 +69,11 @@ func TestUploadWorkspaceFileIntoPage(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := &response{status: resp.StatusCode, header: resp.Header, body: raw, sent: "POST upload", srv: w.srv}
-	file := r.want(t, 200).decode(t, "File & {markdown}").(obj)
+	file := r.want(t, 200).decode(t, "File & {markdown: string}").(obj)
 	fileID := str(file, "id")
 	md := str(file, "markdown")
 	page := m.use(t, "create_page", obj{"project": str(w.proj, "key"), "title": "With upload", "body": "See " + md})
-	same(t, "page_id", w.admin.object(t, "GET", "/files/"+fileID+"/meta", nil, "File")["page_id"], page["id"])
+	gotPage := w.admin.getPage(t, str(page, "id"))
+	same(t, "page files", pluck(objects(gotPage["files"]), "id"), []string{fileID})
 	same(t, "member read", string(w.callers[member].send(t, "GET", "/files/"+fileID, nil).want(t, 200).body), content)
 }

@@ -37,7 +37,7 @@ func TestPrepareUploadThroughTools(t *testing.T) {
 		}
 		token := out.UploadURL[strings.LastIndex(out.UploadURL, "/")+1:]
 		f := must(w.UploadFile(ctx, token, "192.0.2.20", 5, strings.NewReader("hello")))(t)
-		if f.Name != "shot.png" || f.Markdown() != "![shot.png]("+f.URL+")" {
+		if f.Name != "shot.png" || f.Markdown() != "[shot.png]("+f.URL+")" {
 			t.Errorf("the upload is %+v, markdown %s", f, f.Markdown())
 		}
 

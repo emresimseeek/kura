@@ -30,7 +30,7 @@ func TestDownload(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	file := (&response{status: upResp.StatusCode, header: upResp.Header, body: upRaw, sent: "POST upload", srv: w.srv}).want(t, 200).decode(t, "File & {markdown}").(obj)
+	file := (&response{status: upResp.StatusCode, header: upResp.Header, body: upRaw, sent: "POST upload", srv: w.srv}).want(t, 200).decode(t, "File & {markdown: string}").(obj)
 
 	got := m.use(t, "get_file", obj{"file": str(file, "url")})
 	downloadURL := str(got, "download_url")

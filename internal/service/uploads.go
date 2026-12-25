@@ -359,7 +359,7 @@ func (s *Service) UploadFile(ctx context.Context, token, ip string, contentLengt
 	var f File
 	if ticket.issueID != "" || ticket.pageID != "" {
 		f, err = s.addFile(ctx, actor, ticket.issueID, ticket.pageID, ticket.name, body, nil)
-	} else {
+	} else if err = s.writesSomewhere(ctx, s.DB.Q(), actor, ticket.workspaceID); err == nil {
 		f, err = s.addWorkspaceFile(ctx, actor, ticket.workspaceID, ticket.name, body, nil)
 	}
 	if err != nil {

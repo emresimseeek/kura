@@ -85,7 +85,7 @@ func TestSharedServerIsolatesCallers(t *testing.T) {
 		// Known user agent for the full caller so the two callers record distinct programs.
 		knownKey := slices.Sorted(maps.Keys(service.KnownPrograms))[0]
 		knownUA := knownKey + "/1.0"
-		knownClient := knownKey + " 1.0"
+		knownClient := service.KnownPrograms[knownKey] + " 1.0"
 
 		// Order 1: key without delete initializes first, then key with delete.
 		limitedSession := initSession(srv.URL, limitedTok, "opencode")
@@ -130,7 +130,7 @@ func TestSharedServerIsolatesCallers(t *testing.T) {
 					errs <- fmt.Errorf("round %d: limited tools/list err=%v saw_delete=%v", i, err, strings.Contains(listBody, `"delete_task"`))
 				}
 				_, _, whoBody, err := post(srv.URL, limitedTok, `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"whoami","arguments":{}}}`, limitedSession, "node")
-				if err != nil || !strings.Contains(whoBody, "OpenCode") || !strings.Contains(whoBody, w.p.ID) || strings.Contains(whoBody, "Olga") {
+				if err != nil || !strings.Contains(whoBody, "LimitedAgent") || !strings.Contains(whoBody, w.p.ID) || strings.Contains(whoBody, "Olga") {
 					errs <- fmt.Errorf("round %d: limited whoami err=%v body=%s", i, err, whoBody)
 				}
 				_, _, projBody, err := post(srv.URL, limitedTok, `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"list_projects","arguments":{}}}`, limitedSession, "node")
@@ -175,8 +175,8 @@ func TestSharedServerIsolatesCallers(t *testing.T) {
 			if c.Via != "mcp" {
 				t.Errorf("limited call Via=%q, want mcp", c.Via)
 			}
-			if c.Client != "opencode 1" {
-				t.Errorf("limited call Client=%q, want %q", c.Client, "opencode 1")
+			if c.Client != "OpenCode 1" {
+				t.Errorf("limited call Client=%q, want %q", c.Client, "OpenCode 1")
 			}
 			if c.Action == "delete_task" && c.Status != "forbidden" {
 				t.Errorf("limited delete_task status=%q, want forbidden", c.Status)

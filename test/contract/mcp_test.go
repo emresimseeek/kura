@@ -337,6 +337,7 @@ func (w *world) everyTool(t *testing.T, way string) {
 	m.use(t, "watch", obj{"page_id": page["id"], "stop": true})
 	same(t, "watching", boss.getPage(t, id(page))["watching"], false)
 	m.refused(t, "not_found", "get_file", obj{"file": "/api/v1/files/none"})
+	m.use(t, "prepare_upload", obj{"task_id": ref, "name": "note.txt", "size": 5})
 	same(t, "search", str(objects(m.use(t, "search", obj{"query": "giraffes", "project": key})["results"])[0], "id"), page["id"])
 	w.callers[wsAdmin].must(t, "PATCH", issuePath(two), obj{"assignee_id": boss.id})
 	news := objects(m.use(t, "list_notifications", obj{"kind": "assigned"})["notifications"])
@@ -535,7 +536,7 @@ func TestListsSayWhenCut(t *testing.T) {
 			if _, cut := m.use(t, "list_page_comments", obj{"page_id": page["id"]})["cut"]; cut {
 				t.Error("50 page comments should not report cut")
 			}
-			if _, cut := m.use(t, "search", obj{"query": "nebulaanchor", "project": p["key"]})["cut"]; cut {
+			if _, cut := m.use(t, "search", obj{"query": "nebulaanchor", "project": p["key"], "limit": 50})["cut"]; cut {
 				t.Error("50 search hits should not report cut")
 			}
 		})
@@ -554,7 +555,7 @@ func TestListsSayWhenCut(t *testing.T) {
 			if !strings.Contains(str(pc, "cut"), "offset 50") || num(pc, "total") != 51 {
 				t.Errorf("51 page comments: %v", pc)
 			}
-			sc := m.use(t, "search", obj{"query": "nebulaanchor", "project": p["key"]})
+			sc := m.use(t, "search", obj{"query": "nebulaanchor", "project": p["key"], "limit": 50})
 			if !strings.Contains(str(sc, "cut"), "offset 50") {
 				t.Errorf("51 search hits: %v", sc)
 			}
@@ -585,8 +586,9 @@ func TestMarkNotificationsRead(t *testing.T) {
 	w.callers[member].issue(t, p, obj{"assignee_id": w.admin.id})
 	_ = t1
 	_ = t2
-	otherID := str(objects(twoWrite.object(t, "GET", "/me/notifications", nil, "")["items"])[0], "id")
-	adminID := str(objects(w.admin.object(t, "GET", "/me/notifications", nil, "")["items"])[0], "id")
+	const notifShape = "{unread: int, items: {id, event: Event, actor: Person|null, title, key?, read_at, created_at, note?, status_id?}[]}"
+	otherID := str(objects(twoWrite.object(t, "GET", "/me/notifications", nil, notifShape)["items"])[0], "id")
+	adminID := str(objects(w.admin.object(t, "GET", "/me/notifications", nil, notifShape)["items"])[0], "id")
 
 	for way := range ways {
 		t.Run(way, func(t *testing.T) {
@@ -615,10 +617,10 @@ func TestMarkNotificationsRead(t *testing.T) {
 
 			// Passing other agent's and admin's IDs leaves them untouched.
 			m.use(t, "mark_notifications_read", obj{"ids": []string{otherID, adminID}})
-			if num(twoWrite.object(t, "GET", "/me/notifications", nil, ""), "unread") == 0 {
+			if num(twoWrite.object(t, "GET", "/me/notifications", nil, notifShape), "unread") == 0 {
 				t.Error("agent marked another agent's notification read")
 			}
-			if num(w.admin.object(t, "GET", "/me/notifications", nil, ""), "unread") == 0 {
+			if num(w.admin.object(t, "GET", "/me/notifications", nil, notifShape), "unread") == 0 {
 				t.Error("agent marked a person's notification read")
 			}
 		})
@@ -634,10 +636,10 @@ func TestMarkNotificationsRead(t *testing.T) {
 	same(t, "unread after reading one", num(m.use(t, "list_notifications", obj{"unread": true}), "unread"), len(items)-1)
 	m.use(t, "mark_notifications_read", obj{"all": true})
 	same(t, "unread after reading all", num(m.use(t, "list_notifications", obj{"unread": true}), "unread"), 0)
-	if num(twoWrite.object(t, "GET", "/me/notifications", nil, ""), "unread") == 0 {
+	if num(twoWrite.object(t, "GET", "/me/notifications", nil, notifShape), "unread") == 0 {
 		t.Error("all: true marked another agent's notification read")
 	}
-	if num(w.admin.object(t, "GET", "/me/notifications", nil, ""), "unread") == 0 {
+	if num(w.admin.object(t, "GET", "/me/notifications", nil, notifShape), "unread") == 0 {
 		t.Error("all: true marked a person's notification read")
 	}
 }

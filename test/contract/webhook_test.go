@@ -229,7 +229,7 @@ func TestQuestion(t *testing.T) {
 	same(t, "state of the issue", person.getIssue(t, path[len("/issues/"):])["agent_state"], "waiting")
 	person.send(t, "POST", path+"/questions", whichOne).refused(t, 403, "forbidden")
 	agent.send(t, "POST", path+"/questions", whichOne).refused(t, 409, "question_open")
-	agent.send(t, "POST", "/questions/"+one+"/answer", obj{"answer": "Red"}).refused(t, 403, "forbidden")
+	agent.send(t, "POST", "/questions/"+one+"/answer", obj{"answer": "Red"}).refused(t, 403, "session_required")
 	person.send(t, "POST", "/questions/"+one+"/withdraw", nil).refused(t, 403, "forbidden")
 	answered := person.object(t, "POST", "/questions/"+one+"/answer", obj{"answer": "Green"}, "Question")
 	same(t, "answer", []any{answered["state"], answered["answer"], answered["answered_by"]}, []any{"answered", "Green", person.id})
