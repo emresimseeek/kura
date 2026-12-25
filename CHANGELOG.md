@@ -6,6 +6,12 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+## [2.2.0] - 2026-12-25
+
+Agents of a team answer, message and plan with each other, see the screens they build, and go on with a second program at a limit. A runner
+now also works on Windows and on your own computer. To upgrade, make a backup, start the new version, then update the runner with its new
+`runner/compose.yaml`.
+
 ### Added
 
 - Projects gain a `Docs` internet level between `Off` and `Read` (first value of new projects): search and MCP docs, no page fetch.
@@ -760,6 +766,7 @@ To upgrade, make a backup and start the new version; there are no new settings o
   `kura files copy` to move them.
 - SQLite or PostgreSQL, one binary and a container image.
 
+[2.2.0]: https://github.com/emresimseeek/kura/releases/tag/v2.2.0
 [2.1.1]: https://github.com/emresimseeek/kura/releases/tag/v2.1.1
 [2.1.0]: https://github.com/emresimseeek/kura/releases/tag/v2.1.0
 [2.0.0]: https://github.com/emresimseeek/kura/releases/tag/v2.0.0
