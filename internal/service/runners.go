@@ -3810,7 +3810,7 @@ func (s *Service) queueRunnerJobs(ctx context.Context, q *store.Q, notices []*no
 					return err
 				}
 				if callerInTeam || targetInTeam {
-					if kind != "agent.assigned" {
+					if kind != "agent.assigned" && !(kind == "agent.answered" && proj.AgentsAnswer == answerAbove) {
 						continue
 					}
 					above, err := isTeamAncestor(ctx, q, proj.ID, callerMain, agentID)
@@ -3921,6 +3921,69 @@ func mayStartAgentSetup(ctx context.Context, q *store.Q, a Actor, projectID stri
 		return false, nil
 	}
 	return isTeamAncestor(ctx, q, projectID, callerMain, setup.AgentID)
+}
+
+const (
+	answerPeople = "people"
+	answerAbove  = "above"
+)
+
+// isOutsideIssue reports whether an issue carries unaccepted outside text,
+// matching notifyParentTeamAgent and agent wake guards.
+func isOutsideIssue(ctx context.Context, q *store.Q, issueID string) (bool, error) {
+	return fromOutside(ctx, q, issueID)
+}
+
+func callerHasActiveJobInProject(ctx context.Context, q *store.Q, a Actor, projectID string) (bool, error) {
+	if a.JobID == "" || a.KeyID == "" || a.AgentID == "" || a.JobProjectID != projectID {
+		return false, nil
+	}
+	var ok bool
+	err := q.Get(ctx, &ok, `SELECT EXISTS (SELECT 1 FROM agent_jobs
+		WHERE id = ? AND key_id = ? AND agent_id = ? AND project_id = ?
+			AND (state = 'running' OR (state = 'queued' AND handed_at IS NOT NULL)))`,
+		a.JobID, a.KeyID, a.AgentID, projectID)
+	return ok, err
+}
+
+// mayAnswerQuestion reports whether agent actor a may answer open question x on is.
+func mayAnswerQuestion(ctx context.Context, q *store.Q, a Actor, p Project, is Issue, x Question) (bool, error) {
+	if a.Kind != "agent" || a.UserID == "" || !a.allows(ScopeWrite) {
+		return false, nil
+	}
+	if p.AgentsAnswer != answerAbove || x.Kind != kindQuestion || x.ForPerson || x.State != "open" || x.AskedBy == nil {
+		return false, nil
+	}
+	if outside, err := isOutsideIssue(ctx, q, is.ID); err != nil || outside {
+		return false, err
+	}
+	if active, err := callerHasActiveJobInProject(ctx, q, a, p.ID); err != nil || !active {
+		return false, err
+	}
+	callerMain, err := mainAgent(ctx, q, a.UserID)
+	if err != nil || callerMain == "" {
+		return false, err
+	}
+	askedMain, err := mainAgent(ctx, q, *x.AskedBy)
+	if err != nil || askedMain == "" || callerMain == askedMain {
+		return false, err
+	}
+	if setup, sErr := loadSetup(ctx, q, askedMain); sErr == nil && setup.WorksFor == worksForOwner {
+		callerOwner, err := agentOwner(ctx, q, callerMain)
+		if err != nil {
+			return false, err
+		}
+		askedOwner, err := agentOwner(ctx, q, askedMain)
+		if err != nil {
+			return false, err
+		}
+		if callerOwner == "" || callerOwner != askedOwner {
+			return false, nil
+		}
+	} else if sErr != nil && !store.NotFound(sErr) {
+		return false, sErr
+	}
+	return isTeamAncestor(ctx, q, p.ID, callerMain, askedMain)
 }
 
 func mayStartForSetup(a Actor, setup AgentSetup, owner string, actorProjectLvl level) bool {

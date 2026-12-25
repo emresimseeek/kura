@@ -163,6 +163,16 @@ function RunnerProjectSettings({ project, locked }: { project: ProjectDetail; lo
                 ]}
                 onChange={(agents_found) => update.mutate({ agents_found })}
               />
+              <ChoiceRow
+                label={t("agents.project.answer")}
+                value={project.agents_answer}
+                disabled={locked || update.isPending}
+                options={[
+                  { value: "people", label: t("agents.project.answer.people") },
+                  { value: "above", label: t("agents.project.answer.above") },
+                ]}
+                onChange={(agents_answer) => update.mutate({ agents_answer })}
+              />
               <NewIssuesForm project={project} locked={locked} />
               <SwitchRow
                 label={t("agents.project.coauthor")}

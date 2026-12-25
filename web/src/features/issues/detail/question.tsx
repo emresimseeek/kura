@@ -44,6 +44,15 @@ export function OpenQuestion({
       <div className="font-medium">
         <Markdown value={question.body} workspaceId={workspaceId} />
       </div>
+      {question.for_person && (
+        <p className="text-muted-foreground text-xs">
+          {question.passed_on_by
+            ? t("issues.question.passedOn", {
+                name: creditName(lookup.user(question.passed_on_by), null),
+              })
+            : t("issues.question.forPerson")}
+        </p>
+      )}
       {question.explanation && <Markdown value={question.explanation} workspaceId={workspaceId} />}
       {writable ? (
         // Another question starts with an empty field.

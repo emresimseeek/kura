@@ -18,6 +18,7 @@ type QuestionInput struct {
 	Explanation string   `json:"explanation,omitempty" doc:"What one has to know to answer"`
 	Options     []string `json:"options,omitempty" maxItems:"4" doc:"Two to four ready answers. People can also write one of their own"`
 	Plan        string   `json:"plan,omitempty" doc:"What the agent is going to do, in Markdown, for a person to approve. Instead of a question"`
+	ForPerson   bool     `json:"for_person,omitempty" doc:"When true, only a person may answer this question"`
 }
 
 // AskQuestion puts a question on the issue that the calling agent has. The agent
@@ -44,7 +45,7 @@ func (s *Service) AskQuestion(ctx context.Context, a Actor, ref string, in Quest
 			return fail(http.StatusConflict, "approval_needed", "The agent cannot start on this issue before its owner approves")
 		}
 		x = Question{ID: store.NewID(), IssueID: is.ID, Kind: kindQuestion, AskedBy: &a.UserID, Body: in.Body, Explanation: in.Explanation, Options: in.Options,
-			State: "open", CreatedAt: store.Now()}
+			State: "open", ForPerson: in.ForPerson, CreatedAt: store.Now()}
 		var kind *string
 		if in.Plan != "" {
 			if in.Body != "" {
@@ -78,7 +79,11 @@ func (s *Service) AskQuestion(ctx context.Context, a Actor, ref string, in Quest
 			return err
 		}
 		if is.ParentID != nil {
-			return s.notifyParentTeamAgent(ctx, q, acc.Project, is, "child_question", x.Kind)
+			detail := x.Kind
+			if x.Kind == kindQuestion && x.ForPerson {
+				detail = "for person"
+			}
+			return s.notifyParentTeamAgent(ctx, q, acc.Project, is, "child_question", detail)
 		}
 		return nil
 	})
@@ -98,8 +103,17 @@ func (s *Service) AnswerQuestion(ctx context.Context, a Actor, id, answer string
 		if x.Kind == kindPlan {
 			return fail(http.StatusConflict, "wrong_state", "This is a plan. Approve it or send it back")
 		}
-		if err := x.stillOpen(); err != nil {
-			return err
+		correction := false
+		if x.State == "answered" && x.AnsweredBy != nil {
+			var prevKind string
+			if err := q.Get(ctx, &prevKind, `SELECT kind FROM users WHERE id = ?`, *x.AnsweredBy); err == nil && prevKind == "agent" {
+				correction = true
+			}
+		}
+		if !correction {
+			if err := x.stillOpen(); err != nil {
+				return err
+			}
 		}
 		answer, err := text("Answer", answer, 1, maxAnswer)
 		if err != nil {
@@ -108,10 +122,14 @@ func (s *Service) AnswerQuestion(ctx context.Context, a Actor, id, answer string
 		if answer, err = s.ownCopies(ctx, q, a, p.WorkspaceID, "issue_id", x.IssueID, answer); err != nil {
 			return err
 		}
+		prefix := ""
+		if correction {
+			prefix = "(Correction) "
+		}
 		c := container{WorkspaceID: p.WorkspaceID, ProjectID: p.ID, IssueID: &x.IssueID}
 		cm := Comment{ID: store.NewID(), IssueID: &x.IssueID, AuthorID: &a.UserID, CreatedAt: store.Now(),
-			Body: "> " + strings.ReplaceAll(x.Body, "\n", "\n> ") + "\n\n" + answer}
-		x.State, x.Answer, x.AnsweredBy, x.CommentID = "answered", &answer, &a.UserID, &cm.ID
+			Body: "> " + strings.ReplaceAll(x.Body, "\n", "\n> ") + "\n\n" + prefix + answer}
+		x.State, x.Answer, x.AnsweredBy, x.AnsweredName, x.CommentID = "answered", &answer, &a.UserID, nil, &cm.ID
 		if err := turnAgent(ctx, q, x.IssueID, agentWorking); err != nil {
 			return err
 		}
@@ -122,6 +140,94 @@ func (s *Service) AnswerQuestion(ctx context.Context, a Actor, id, answer string
 		// Whoever the agent named in its question has heard of it already.
 		return s.insertComment(ctx, q, a, c, cm, answer)
 	})
+}
+
+// AnswerQuestionAsAgent lets an authorized agent answer an open question or pass it on to a person.
+func (s *Service) AnswerQuestionAsAgent(ctx context.Context, a Actor, ref, answer string, toPerson bool) (Question, error) {
+	if a.Kind != "agent" {
+		return Question{}, fail(http.StatusForbidden, "forbidden", "Only agents use this call")
+	}
+	var x Question
+	err := s.DB.Tx(ctx, func(q *store.Q) error {
+		is, acc, err := s.issue(ctx, q, a, ref, canWrite)
+		if err != nil {
+			return err
+		}
+		open, err := selectQuestions(ctx, q, `WHERE issue_id = ? AND state = 'open'`, is.ID)
+		if err != nil {
+			return err
+		}
+		if len(open) == 0 {
+			return fail(http.StatusConflict, "wrong_state", "This issue has no open question")
+		}
+		x = open[0]
+		if x.Kind == kindPlan {
+			return fail(http.StatusConflict, "wrong_state", "This is a plan. Approve it or send it back")
+		}
+		if x.ForPerson {
+			return fail(http.StatusForbidden, "forbidden", "This question is marked for a person only")
+		}
+		ok, err := mayAnswerQuestion(ctx, q, a, acc.Project, is, x)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return fail(http.StatusForbidden, "forbidden", "You are not allowed to answer this question")
+		}
+		words, err := text("Answer", answer, 1, maxAnswer)
+		if err != nil {
+			return err
+		}
+		callerMain, err := mainAgent(ctx, q, a.UserID)
+		if err != nil {
+			return err
+		}
+		c := container{WorkspaceID: acc.Project.WorkspaceID, ProjectID: acc.Project.ID, IssueID: &x.IssueID}
+		if toPerson {
+			x.ForPerson = true
+			x.PassedOnBy = &callerMain
+			if err := q.Exec(ctx, `UPDATE questions SET for_person = TRUE, passed_on_by = ? WHERE id = ?`, callerMain, x.ID); err != nil {
+				return err
+			}
+			cm := Comment{ID: store.NewID(), IssueID: &x.IssueID, AuthorID: &callerMain, CreatedAt: store.Now(),
+				Body: "Passed on to a person:\n\n" + words}
+			if err := s.record(ctx, q, a, issueEvent(acc.Project, x.IssueID, "agent.passed_question").changed("", nil, &x.ID)); err != nil {
+				return err
+			}
+			return s.insertComment(ctx, q, a, c, cm, words)
+		}
+		if deref(is.AgentState) == agentStopped {
+			return fail(http.StatusConflict, codeStopped, "The work on "+is.Key+" was stopped")
+		}
+		if err := x.stillOpen(); err != nil {
+			return err
+		}
+		cm := Comment{ID: store.NewID(), IssueID: &x.IssueID, AuthorID: &callerMain, CreatedAt: store.Now(),
+			Body: "> " + strings.ReplaceAll(x.Body, "\n", "\n> ") + "\n\n" + words}
+		now := store.Now()
+		x.State, x.Answer, x.AnsweredBy, x.CommentID, x.ClosedAt = "answered", &words, &callerMain, &cm.ID, &now
+		if err := turnAgent(ctx, q, x.IssueID, agentWorking); err != nil {
+			return err
+		}
+		if err := s.recordAnswer(ctx, q, a, acc.Project, x, nil); err != nil {
+			return err
+		}
+		if err := q.Exec(ctx, `UPDATE questions SET state = ?, answer = ?, approved = ?, answered_by = ?, comment_id = ?, closed_at = ? WHERE id = ?`,
+			x.State, x.Answer, x.Approved, x.AnsweredBy, x.CommentID, x.ClosedAt, x.ID); err != nil {
+			return err
+		}
+		return s.insertComment(ctx, q, a, c, cm, words)
+	})
+	return x, err
+}
+
+// AnswerQuestionByIDAsAgent answers or passes on a specific question ID as an agent.
+func (s *Service) AnswerQuestionByIDAsAgent(ctx context.Context, a Actor, questionID, answer string, toPerson bool) (Question, error) {
+	var issueID string
+	if err := s.DB.Q().Get(ctx, &issueID, `SELECT issue_id FROM questions WHERE id = ?`, questionID); err != nil {
+		return Question{}, orNotFound(err)
+	}
+	return s.AnswerQuestionAsAgent(ctx, a, issueID, answer, toPerson)
 }
 
 // recordAnswer writes that the agent can go on. what says how it went with a plan.
@@ -386,8 +492,8 @@ func (s *Service) endQuestion(ctx context.Context, a Actor, id string, end func(
 		}
 		now := store.Now()
 		x.ClosedAt = &now
-		return q.Exec(ctx, `UPDATE questions SET state = ?, answer = ?, approved = ?, answered_by = ?, comment_id = ?, closed_at = ? WHERE id = ?`,
-			x.State, x.Answer, x.Approved, x.AnsweredBy, x.CommentID, x.ClosedAt, x.ID)
+		return q.Exec(ctx, `UPDATE questions SET state = ?, answer = ?, approved = ?, answered_by = ?, answered_name = ?, comment_id = ?, closed_at = ? WHERE id = ?`,
+			x.State, x.Answer, x.Approved, x.AnsweredBy, x.AnsweredName, x.CommentID, x.ClosedAt, x.ID)
 	})
 	return x, err
 }

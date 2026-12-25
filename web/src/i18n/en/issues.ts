@@ -233,6 +233,8 @@ export const issues = {
   "question.asks": "{name} asks and waits for an answer",
   "question.own": "Or in your own words",
   "question.send": "Answer",
+  "question.forPerson": "Marked for a person only.",
+  "question.passedOn": "Passed on to a person by {name}.",
   "plan.waits": "Plan waits for your approval",
   "plan.waitsOf": "{name} handed in a plan and waits for approval",
   "plan.showAll": "Show all",

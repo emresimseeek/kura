@@ -233,6 +233,8 @@ export const issues: Translation<typeof english> = {
   "question.asks": "{name} soruyor ve cevap bekliyor",
   "question.own": "Ya da kendi cümlenle",
   "question.send": "Cevapla",
+  "question.forPerson": "Yalnızca bir kişi yanıtlasın olarak işaretlendi.",
+  "question.passedOn": "{name} tarafından bir kişiye aktarıldı.",
   "plan.waits": "Plan onayını bekliyor",
   "plan.waitsOf": "{name} bir plan sundu ve onay bekliyor",
   "plan.showAll": "Tümünü göster",

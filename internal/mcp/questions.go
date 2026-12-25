@@ -15,6 +15,8 @@ type question struct {
 	Question    string   `json:"question"`
 	Explanation string   `json:"explanation,omitempty"`
 	Options     []string `json:"options,omitempty"`
+	ForPerson   bool     `json:"for_person,omitempty"`
+	PassedOnBy  string   `json:"passed_on_by,omitempty"`
 	Answer      string   `json:"answer,omitempty"`
 	AnsweredBy  string   `json:"answered_by,omitempty"`
 	AnsweredAt  string   `json:"answered_at,omitempty"`
@@ -23,7 +25,7 @@ type question struct {
 func (x *question) texts() []*string { return []*string{&x.Question, &x.Explanation, &x.Answer} }
 
 func questionView(people map[string]string, x service.Question) *question {
-	v := &question{State: x.State, By: credited(people, x.AskedBy, x.Imported), At: at(x.CreatedAt), Question: x.Body}
+	v := &question{State: x.State, By: credited(people, x.AskedBy, x.Imported), At: at(x.CreatedAt), Question: x.Body, ForPerson: x.ForPerson, PassedOnBy: credited(people, x.PassedOnBy, nil)}
 	switch x.State {
 	case "open":
 		v.Explanation, v.Options = x.Explanation, x.Options
@@ -94,6 +96,7 @@ func (t *toolset) asking() {
 		Explanation string   `json:"explanation,omitempty" jsonschema:"context for answer"`
 		Options     []string `json:"options,omitempty" jsonschema:"2-4 ready answers"`
 		Plan        string   `json:"plan,omitempty" jsonschema:"Markdown plan for approval (instead of question)"`
+		ForPerson   bool     `json:"for_person,omitempty" jsonschema:"only a person may answer this question"`
 		Withdraw    bool     `json:"withdraw,omitempty" jsonschema:"withdraw open one"`
 	}
 	add(t, "ask_question", adds, "Ask for a decision or plan approval (one open per task; answer appears in get_task).",
@@ -122,7 +125,7 @@ func (t *toolset) asking() {
 				}
 				return asked{Question: questionView(people, x)}, nil
 			}
-			x, err := c.s.AskQuestion(ctx, c.a, d.ID, service.QuestionInput{Body: in.Question, Explanation: in.Explanation, Options: in.Options, Plan: in.Plan})
+			x, err := c.s.AskQuestion(ctx, c.a, d.ID, service.QuestionInput{Body: in.Question, Explanation: in.Explanation, Options: in.Options, Plan: in.Plan, ForPerson: in.ForPerson})
 			if err != nil {
 				return nil, err
 			}
@@ -135,5 +138,26 @@ func (t *toolset) asking() {
 				return nil, err
 			}
 			return asked{Question: questionView(people, x), Next: "Nobody wakes you: Kura cannot reach this session. Look again later with get_task until question has the state answered, or closed when the task was taken back or finished. Until then do what does not depend on it, or take another task. This one stays yours. Leave a handover if you stop before the answer comes."}, nil
+		})
+	type ans struct {
+		TaskRef
+		Answer   string `json:"answer" jsonschema:"Answer text, or your opinion when passing on to a person"`
+		ToPerson bool   `json:"to_person,omitempty" jsonschema:"Pass this question on to a person with your opinion"`
+	}
+	add(t, "answer_question", adds, "Answer an open question of an agent below you, or pass it on to a person with your opinion (to_person=true).",
+		func(ctx context.Context, c *call, in ans) (any, error) {
+			d, p, err := c.task(ctx, in.TaskRef)
+			if err != nil {
+				return nil, err
+			}
+			x, err := c.s.AnswerQuestionAsAgent(ctx, c.a, d.ID, in.Answer, in.ToPerson)
+			if err != nil {
+				return nil, err
+			}
+			people, err := c.peopleFor(ctx, p.WorkspaceID, deref(x.AskedBy), deref(x.AnsweredBy), deref(x.PassedOnBy))
+			if err != nil {
+				return nil, err
+			}
+			return asked{Question: questionView(people, x)}, nil
 		})
 }

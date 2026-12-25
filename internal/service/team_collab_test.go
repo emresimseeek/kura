@@ -195,3 +195,126 @@ func TestBacklogTalkAssignAndRefuseOutside(t *testing.T) {
 		})), "outside")
 	})
 }
+
+func activeJobActor(t *testing.T, e *env, f *runnerFixture, agent Actor, projectID string) (Actor, AgentJob) {
+	t.Helper()
+	ctx := t.Context()
+	talkJob := must(e.PostTalkMessage(ctx, e.owner, projectID, agent.UserID, "coordinate team"))(t)
+	polled := f.poll("inst-"+agent.UserID+"-"+projectID, nil, 4)
+	var got *RunnerJob
+	for i := range polled.Jobs {
+		if polled.Jobs[i].ID == talkJob.ID {
+			got = &polled.Jobs[i]
+		}
+	}
+	if got == nil {
+		// Poll again if runner already had it or wait queue had multiple jobs.
+		t.Fatalf("expected talk job %s handed out, got %+v", talkJob.ID, polled.Jobs)
+	}
+	var keyID string
+	e.ok(e.DB.Q().Get(ctx, &keyID, `SELECT key_id FROM agent_jobs WHERE id = ?`, talkJob.ID))
+	return Actor{UserID: agent.UserID, Kind: "agent", KeyID: keyID, AgentID: agent.UserID, JobID: talkJob.ID, JobProjectID: projectID, Scopes: []string{ScopeWrite}}, talkJob
+}
+
+func TestAnswerQuestionRightsAndCorrection(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		f := e.runnerSetup("AnsBox", worksForMembers)
+		otherHuman := e.join("Mia Member", "member")
+		otherAgent := e.agent(otherHuman, "OtherOwnerBot")
+
+		above := f.bot
+		mid := e.agent(e.owner, "MidBot")
+		peer := e.agent(e.owner, "PeerBot")
+		below := e.agent(e.owner, "BelowBot")
+		for _, bot := range []Actor{mid, peer, below} {
+			must(e.SetAgentSetup(ctx, e.owner, bot.UserID, AgentSetupInput{
+				RunnerID: &f.runner.ID, Program: "codex", WorksFor: worksForMembers, Enabled: true,
+			}))(t)
+		}
+		nAbove := must(e.CreateTeamNode(ctx, e.owner, e.p.ID, TeamNodeInput{Role: "Top", AgentID: above.UserID}))(t)
+		nMid := must(e.CreateTeamNode(ctx, e.owner, e.p.ID, TeamNodeInput{Role: "Mid", AgentID: mid.UserID, ParentID: &nAbove.ID}))(t)
+		must(e.CreateTeamNode(ctx, e.owner, e.p.ID, TeamNodeInput{Role: "Peer", AgentID: peer.UserID, ParentID: &nAbove.ID}))(t)
+		must(e.CreateTeamNode(ctx, e.owner, e.p.ID, TeamNodeInput{Role: "Below", AgentID: below.UserID, ParentID: &nMid.ID}))(t)
+
+		pOther := must(e.CreateProject(ctx, e.owner, e.ws.ID, ProjectInput{Name: ptr("Other"), Key: ptr("OTH"), AgentsRun: ptr(true)}))(t)
+		must(e.CreateTeamNode(ctx, e.owner, pOther.ID, TeamNodeInput{Role: "TopOther", AgentID: above.UserID}))(t)
+
+		// New projects default to agents_answer='above'.
+		if pOther.AgentsAnswer != answerAbove {
+			t.Fatalf("expected new project agents_answer=above, got %s", pOther.AgentsAnswer)
+		}
+		// Give each agent an active talk job key (raise runner max_jobs first).
+		must(e.UpdateRunner(ctx, e.owner, f.runner.ID, RunnerInput{MaxJobs: ptr(int64(10))}))(t)
+		aboveKey, _ := activeJobActor(t, e, f, above, e.p.ID)
+		peerKey, _ := activeJobActor(t, e, f, peer, e.p.ID)
+		belowKey, _ := activeJobActor(t, e, f, below, e.p.ID)
+		otherProjKey, _ := activeJobActor(t, e, f, above, pOther.ID)
+
+		is := e.issue("Needs decision", IssueInput{StatusID: ptr(e.p.status("Todo"))})
+		must(e.UpdateIssue(ctx, e.owner, is.ID, IssueInput{AssigneeID: &mid.UserID}))(t)
+		q := must(e.AskQuestion(ctx, mid, is.ID, QuestionInput{Body: "A or B?", Options: []string{"A", "B"}}))(t)
+
+		// Table test for mayAnswerQuestion rights.
+		outsideIs := e.issue("Outside", IssueInput{StatusID: ptr(e.p.status("Todo"))})
+		e.sql(`UPDATE issues SET outside = TRUE WHERE id = ?`, outsideIs.ID)
+		pOff := e.p.Project
+		pOff.AgentsAnswer = answerPeople
+		qForPerson := q
+		qForPerson.ForPerson = true
+
+		cases := []struct {
+			name string
+			a    Actor
+			p    Project
+			is   Issue
+			q    Question
+			want bool
+		}{
+			{"above", aboveKey, e.p.Project, is.Issue, q, true},
+			{"below", belowKey, e.p.Project, is.Issue, q, false},
+			{"beside", peerKey, e.p.Project, is.Issue, q, false},
+			{"itself", Actor{UserID: mid.UserID, Kind: "agent", KeyID: aboveKey.KeyID, AgentID: mid.UserID, JobID: aboveKey.JobID, JobProjectID: e.p.ID, Scopes: []string{ScopeWrite}}, e.p.Project, is.Issue, q, false},
+			{"other_project", otherProjKey, e.p.Project, is.Issue, q, false},
+			{"other_owner", Actor{UserID: otherAgent.UserID, Kind: "agent", KeyID: aboveKey.KeyID, AgentID: otherAgent.UserID, JobID: aboveKey.JobID, JobProjectID: e.p.ID, Scopes: []string{ScopeWrite}}, e.p.Project, is.Issue, q, false},
+			{"outside_issue", aboveKey, e.p.Project, outsideIs.Issue, q, false},
+			{"setting_off", aboveKey, pOff, is.Issue, q, false},
+			{"for_person", aboveKey, e.p.Project, is.Issue, qForPerson, false},
+		}
+		for _, tc := range cases {
+			got, err := mayAnswerQuestion(ctx, e.DB.Q(), tc.a, tc.p, tc.is, tc.q)
+			e.ok(err)
+			if got != tc.want {
+				t.Errorf("mayAnswerQuestion(%s) = %v, want %v", tc.name, got, tc.want)
+			}
+		}
+
+		// Answer from above wakes asker once.
+		ans := must(e.AnswerQuestionAsAgent(ctx, aboveKey, is.ID, "Use A", false))(t)
+		if ans.State != "answered" || deref(ans.AnsweredBy) != above.UserID {
+			t.Fatalf("unexpected answered question: %+v", ans)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM agent_jobs WHERE issue_id = ? AND agent_id = ? AND reason = 'answered'`, is.ID, mid.UserID); n != 1 {
+			t.Fatalf("expected 1 answered job for mid, got %d", n)
+		}
+
+		// Human corrects agent's answer: agent hears of it as an input on its open job.
+		corr := must(e.AnswerQuestion(ctx, e.owner, ans.ID, "Actually use B"))(t)
+		if deref(corr.Answer) != "Actually use B" || deref(corr.AnsweredBy) != e.owner.UserID {
+			t.Fatalf("unexpected corrected question: %+v", corr)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM agent_job_inputs inp JOIN agent_jobs j ON j.id = inp.job_id WHERE j.issue_id = ? AND inp.kind = 'answered'`, is.ID); n < 1 {
+			t.Fatalf("expected correction input for mid job, got %d", n)
+		}
+
+		// Passing on marks for_person=true and refuses further agent answers.
+		is2 := e.issue("Pass on", IssueInput{StatusID: ptr(e.p.status("Todo"))})
+		must(e.UpdateIssue(ctx, e.owner, is2.ID, IssueInput{AssigneeID: &mid.UserID}))(t)
+		must(e.AskQuestion(ctx, mid, is2.ID, QuestionInput{Body: "Pricing?", Options: []string{"Free", "Paid"}}))(t)
+		passed := must(e.AnswerQuestionAsAgent(ctx, aboveKey, is2.ID, "Lean toward Paid", true))(t)
+		if !passed.ForPerson || deref(passed.PassedOnBy) != above.UserID || passed.State != "open" {
+			t.Fatalf("unexpected passed question: %+v", passed)
+		}
+		e.refused(skip(e.AnswerQuestionAsAgent(ctx, aboveKey, is2.ID, "Paid", false)), "forbidden")
+	})
+}

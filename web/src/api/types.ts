@@ -520,6 +520,8 @@ export interface Project {
   agents_ci_attempts?: number;
   /** Max issues of this project running concurrently (1 to 50, default 5). */
   agents_at_once: number;
+  /** Who may answer questions: people or above. */
+  agents_answer: "people" | "above";
   /** User or agent that reviews work moved to review by an agent. */
   agents_reviewer_id: string | null;
   /** Max automated review rounds before waiting for a person (1 to 10). */
@@ -976,6 +978,8 @@ export interface Question {
   /** Whether an answered plan was approved or sent back. Otherwise null. */
   approved: boolean | null;
   answered_by: string | null;
+  for_person?: boolean;
+  passed_on_by?: string | null;
   answered_name: string | null;
   /** The answer in the thread. */
   comment_id: string | null;

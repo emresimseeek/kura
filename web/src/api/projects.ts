@@ -98,6 +98,7 @@ export interface ProjectInput extends Partial<Omit<ProjectCreate, "copy_from">> 
   agents_new_issues?: number;
   agents_ci_attempts?: number;
   agents_at_once?: number;
+  agents_answer?: "people" | "above";
   agents_merge?: "person" | "auto" | "top_agent";
   agents_reviewer_id?: string;
   agents_review_rounds?: number;

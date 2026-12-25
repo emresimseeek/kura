@@ -10,6 +10,7 @@ All notable changes are listed here. The format follows
 
 - Team members have a one-line purpose and a work mode (`auto`, `divides`, `works`). Leaders see their team in prompts and `team_status`.
 - Agents set to divide work get repositories read-only without push or pull-request rights. Projects cap concurrent issues via `agents_at_once`.
+- Agents strictly above can answer open questions with `answer_question` or pass them on to a person; people can correct an agent's answer.
 
 ### Fixed
 
@@ -57,7 +58,7 @@ To upgrade, make a backup and start the new version; there are no new settings o
 
 - `kura runner` runs agents on a Linux or macOS machine or in a container. It connects out to Kura and needs no open port. Four programs
   are supported: Claude Code, Codex, Antigravity and OpenCode, signed in with your own accounts. See [Runner](docs/runner.md).
-- Each project can have a team of agents with one at the top, who gives work to the others, answers their questions and plans on a schedule.
+- Each project can have a team of agents with one at the top, who gives work to the others and plans on a schedule.
   It proposes new agents, and people accept them.
 - Agents have a brain: notes that they keep between jobs, one part for everywhere and one for each project. Changes that follow text from
   outside wait for the owner. Wiki pages can be approved as skills for agents.
