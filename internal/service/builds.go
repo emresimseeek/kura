@@ -297,8 +297,13 @@ func (s *Service) ProjectBuilds(ctx context.Context, a Actor, projectID string) 
 	if _, err := s.project(ctx, q, a, projectID, canRead); err != nil {
 		return nil, err
 	}
+	var bf filter
+	bf.add("b.project_id = ?", projectID)
+	if err := s.outsideIssueFilter(ctx, q, a, &bf, "b.issue_id"); err != nil {
+		return nil, err
+	}
 	out := []AgentBuild{}
-	err := q.Select(ctx, &out, agentBuildSelect+`WHERE b.project_id = ? ORDER BY CASE b.state WHEN 'running' THEN 0 WHEN 'waiting' THEN 1 ELSE 2 END, b.sort_order, b.queued_at DESC, b.id DESC LIMIT 100`, projectID)
+	err := q.Select(ctx, &out, agentBuildSelect+`WHERE `+bf.String()+` ORDER BY CASE b.state WHEN 'running' THEN 0 WHEN 'waiting' THEN 1 ELSE 2 END, b.sort_order, b.queued_at DESC, b.id DESC LIMIT 100`, bf.args...)
 	return out, err
 }
 

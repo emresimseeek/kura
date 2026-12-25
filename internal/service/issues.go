@@ -270,6 +270,9 @@ func (s *Service) visibleIssues(ctx context.Context, q *store.Q, a Actor, ids []
 	if a.limited() {
 		f.in("p.id", a.Projects)
 	}
+	if err := s.outsideIssueFilter(ctx, q, a, &f, "i.id"); err != nil {
+		return nil, err
+	}
 	out, err := selectIssues(ctx, q, projectJoins+` WHERE `+f.String()+` ORDER BY i.rank, i.id`, f.args...)
 	if err != nil {
 		return nil, err
@@ -345,6 +348,9 @@ func (s *Service) readableIssues(ctx context.Context, q *store.Q, a Actor, ids [
 	if a.limited() {
 		f.in("p.id", a.Projects)
 	}
+	if err := s.outsideIssueFilter(ctx, q, a, &f, "i.id"); err != nil {
+		return nil, err
+	}
 	var out []string
 	err := q.Select(ctx, &out, `SELECT i.id FROM issues i JOIN projects p ON p.id = i.project_id `+projectJoins+` WHERE `+f.String()+` ORDER BY i.id`, f.args...)
 	return out, err
@@ -367,6 +373,9 @@ func (s *Service) anyIssue(ctx context.Context, q *store.Q, a Actor, ref string,
 		looksAt(ctx, acc.Project.WorkspaceID, projectID, id, "")
 	}
 	if err != nil {
+		return Issue{}, projectAccess{}, err
+	}
+	if err := s.checkOutsideIssue(ctx, q, a, id); err != nil {
 		return Issue{}, projectAccess{}, err
 	}
 	if need > canRead {
@@ -424,7 +433,12 @@ func (s *Service) Issue(ctx context.Context, a Actor, ref string) (IssueDetail, 
 		return d, err
 	}
 	// The issue itself, its parent and its children are one project.
-	family, err := selectIssues(ctx, q, `WHERE i.id IN (?, ?) OR (i.parent_id = ? AND i.deleted_at IS NULL) ORDER BY i.rank, i.id`, is.ID, deref(is.ParentID), is.ID)
+	var familyFilter filter
+	familyFilter.add("i.id IN (?, ?) OR (i.parent_id = ? AND i.deleted_at IS NULL)", is.ID, deref(is.ParentID), is.ID)
+	if err := s.outsideIssueFilter(ctx, q, a, &familyFilter, "i.id"); err != nil {
+		return d, err
+	}
+	family, err := selectIssues(ctx, q, `WHERE `+familyFilter.String()+` ORDER BY i.rank, i.id`, familyFilter.args...)
 	if err != nil {
 		return d, err
 	}
@@ -519,10 +533,18 @@ func (s *Service) ProjectLinks(ctx context.Context, a Actor, projectID string) (
 	if _, err := s.project(ctx, q, a, projectID, canRead); err != nil {
 		return nil, err
 	}
+	var pf filter
+	pf.add("b.project_id = ? AND i.project_id = ? AND b.deleted_at IS NULL AND i.deleted_at IS NULL", projectID, projectID)
+	if err := s.outsideIssueFilter(ctx, q, a, &pf, "b.id"); err != nil {
+		return nil, err
+	}
+	if err := s.outsideIssueFilter(ctx, q, a, &pf, "i.id"); err != nil {
+		return nil, err
+	}
 	out := []ProjectLink{}
 	err := q.Select(ctx, &out, `SELECT l.id, l.kind, l.source_id, l.target_id FROM issue_links l
 		JOIN issues b ON b.id = l.source_id JOIN issues i ON i.id = l.target_id
-		WHERE b.project_id = ? AND i.project_id = ? AND b.deleted_at IS NULL AND i.deleted_at IS NULL ORDER BY l.id`, projectID, projectID)
+		WHERE `+pf.String()+` ORDER BY l.id`, pf.args...)
 	return out, err
 }
 
@@ -1147,6 +1169,9 @@ func (s *Service) Issues(ctx context.Context, a Actor, workspaceID string, in Is
 	}
 	f, err := in.where(ctx, q, a, visible)
 	if err != nil {
+		return out, err
+	}
+	if err := s.outsideIssueFilter(ctx, q, a, &f, "i.id"); err != nil {
 		return out, err
 	}
 
@@ -1856,7 +1881,7 @@ func (s *Service) addIssue(ctx context.Context, q *store.Q, a Actor, p Project, 
 		if sp.WorkspaceID != p.WorkspaceID {
 			return errNotFound
 		}
-		if err := q.Insert(ctx, "page_issues", "page_id, issue_id, origin, created_at", pg.ID, is.ID, "created_from", store.Now()); err != nil {
+		if err := q.Insert(ctx, "page_issues", "page_id, issue_id, origin, created_by, created_at", pg.ID, is.ID, "created_from", optional(a.UserID), store.Now()); err != nil {
 			return err
 		}
 	}

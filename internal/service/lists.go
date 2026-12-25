@@ -68,6 +68,9 @@ func (s *Service) changeAll(ctx context.Context, a Actor, projectID string, stat
 		}
 	}
 	f.add("i.project_id = ? AND i.archived_at IS NULL AND i.deleted_at IS NULL", projectID)
+	if err := s.outsideIssueFilter(ctx, q, a, &f, "i.id"); err != nil {
+		return out, err
+	}
 	var ids []string
 	if err := q.Select(ctx, &ids, `SELECT i.id FROM issues i WHERE `+f.String()+` ORDER BY i.rank, i.id`, f.args...); err != nil {
 		return out, err

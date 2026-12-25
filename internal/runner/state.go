@@ -44,27 +44,35 @@ type jobState struct {
 	FinishedAt       int64       `json:"finished_at,omitempty"`
 }
 
+// transcriptRef identifies one program transcript associated with a worktree.
+type transcriptRef struct {
+	Program   string `json:"program"`
+	SessionID string `json:"session_id"`
+}
+
 // worktreeRecord tracks a working copy across jobs for merge conflict state and cleanup.
 type worktreeRecord struct {
-	IssueID           string   `json:"issue_id,omitempty"`
-	IssueKey          string   `json:"issue_key"`
-	FormerKeys        []string `json:"former_keys,omitempty"`
-	WorktreeKey       string   `json:"worktree_key,omitempty"`
-	RepoID            string   `json:"repo_id,omitempty"`
-	RepoName          string   `json:"repo_name"`
-	Branch            string   `json:"branch"`
-	DefaultBranch     string   `json:"default_branch"`
-	BaseOID           string   `json:"base_oid,omitempty"`
-	RemoteOID         string   `json:"remote_oid,omitempty"`
-	MergeSecondParent string   `json:"merge_second_parent,omitempty"`
-	ConflictFiles     []string `json:"conflict_files,omitempty"`
-	LastJobID         string   `json:"last_job_id,omitempty"`
-	Review            bool     `json:"review,omitempty"`
-	Displaced         bool     `json:"displaced,omitempty"`
-	FinishedAt        int64    `json:"finished_at"`
-	UnpushedReason    string   `json:"unpushed_reason,omitempty"`
-	UnpushedBytes     int64    `json:"unpushed_bytes,omitempty"`
-	UnpushedCommits   int      `json:"unpushed_commits,omitempty"`
+	IssueID           string          `json:"issue_id,omitempty"`
+	IssueKey          string          `json:"issue_key"`
+	FormerKeys        []string        `json:"former_keys,omitempty"`
+	WorktreeKey       string          `json:"worktree_key,omitempty"`
+	ProjectID         string          `json:"project_id,omitempty"`
+	RepoID            string          `json:"repo_id,omitempty"`
+	RepoName          string          `json:"repo_name"`
+	Branch            string          `json:"branch"`
+	DefaultBranch     string          `json:"default_branch"`
+	BaseOID           string          `json:"base_oid,omitempty"`
+	RemoteOID         string          `json:"remote_oid,omitempty"`
+	MergeSecondParent string          `json:"merge_second_parent,omitempty"`
+	ConflictFiles     []string        `json:"conflict_files,omitempty"`
+	LastJobID         string          `json:"last_job_id,omitempty"`
+	Review            bool            `json:"review,omitempty"`
+	Displaced         bool            `json:"displaced,omitempty"`
+	FinishedAt        int64           `json:"finished_at"`
+	UnpushedReason    string          `json:"unpushed_reason,omitempty"`
+	UnpushedBytes     int64           `json:"unpushed_bytes,omitempty"`
+	UnpushedCommits   int             `json:"unpushed_commits,omitempty"`
+	Transcripts       []transcriptRef `json:"transcripts,omitempty"`
 }
 
 func (w worktreeRecord) storageKey() string {

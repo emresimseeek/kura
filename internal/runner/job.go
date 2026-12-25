@@ -24,6 +24,7 @@ const (
 	stopReplaced
 	stopTimeout
 	stopOldAttempt
+	stopKuraMCP
 )
 
 type queuedInput struct {
@@ -568,6 +569,9 @@ func (j *runningJob) run() {
 
 	j.updateWorktreeRecord(true)
 	j.touchSessionDir()
+	if j.job.Repo == nil && j.state.Session != "" {
+		program.RemoveTranscript(j.job.Program, j.runner.opts.Dir, program.SessionProjectID(j.job.Project.ID, j.job.Project.Key), filepath.Join(jobDir, "work"), j.state.Session)
+	}
 
 	endReq.Detail = j.redactor.Scrub(singleLine(endReq.Detail, 300))
 	j.stateMu.Lock()
@@ -755,6 +759,11 @@ func (j *runningJob) runOneSession(specPtr *program.Spec, prevUsage *[]program.U
 	}
 	session, err := j.prog.Start(progCtx, spec)
 	if err != nil {
+		if errors.Is(err, program.ErrKuraMCPUnreachable) {
+			endReq.Detail = program.KuraMCPUnreachableDetail
+			j.recordStep(StepError, "Kura tools unavailable", endReq.Detail, j.runner.now(), 0)
+			return endReq, false, false
+		}
 		endReq.Detail = j.redactor.Scrub(err.Error())
 		j.recordStep(StepError, "Program failed to start", endReq.Detail, j.runner.now(), 0)
 		return endReq, false, false
@@ -836,6 +845,10 @@ func (j *runningJob) runOneSession(specPtr *program.Spec, prevUsage *[]program.U
 			}
 			j.setSession(session.ID())
 			j.handleEvent(ev)
+			if ev.Kind == program.Notice && ev.Failed && ev.Title == "MCP server kura failed to connect" {
+				j.requestStop(stopKuraMCP, program.KuraMCPUnreachableDetail)
+				continue
+			}
 			if ev.Kind == program.Turn {
 				if j.isClosingTurn() {
 					stopClosingTimer()
@@ -1038,6 +1051,9 @@ func (j *runningJob) runOneSession(specPtr *program.Spec, prevUsage *[]program.U
 	}
 	if reason == stopOldAttempt {
 		return EndRequest{Attempt: j.job.Attempt, Outcome: OutcomeStopped, Detail: detail, Usage: mergeUsage(*prevUsage, res.Usage), BrainTurn: brainTurn}, false, false
+	}
+	if reason == stopKuraMCP {
+		return EndRequest{Attempt: j.job.Attempt, Outcome: OutcomeFailed, Detail: program.KuraMCPUnreachableDetail, Usage: mergeUsage(*prevUsage, res.Usage), BrainTurn: brainTurn}, false, false
 	}
 	if reason == stopTimeout {
 		if !mainCommitted && !closingTurnRan {
@@ -2091,6 +2107,7 @@ func (j *runningJob) updateWorktreeRecord(finished bool) {
 		IssueKey:      j.job.Issue.Key,
 		FormerKeys:    slices.Clone(j.job.Issue.FormerKeys),
 		WorktreeKey:   wtKey,
+		ProjectID:     program.SessionProjectID(j.job.Project.ID, j.job.Project.Key),
 		RepoID:        repo.RepoIdentity(j.job.Repo.GitHubID, j.job.Repo.Name),
 		RepoName:      j.job.Repo.Name,
 		Branch:        j.job.Repo.Branch,
@@ -2099,6 +2116,9 @@ func (j *runningJob) updateWorktreeRecord(finished bool) {
 		RemoteOID:     j.state.RemoteOID,
 		LastJobID:     j.job.ID,
 		Review:        j.isReview(),
+	}
+	if j.state.Session != "" {
+		rec.Transcripts = []transcriptRef{{Program: j.job.Program, SessionID: j.state.Session}}
 	}
 	if finished {
 		rec.FinishedAt = j.runner.now().UnixMilli()

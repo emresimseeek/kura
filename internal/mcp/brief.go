@@ -32,6 +32,7 @@ var (
 
 type handover struct {
 	By       string `json:"by,omitempty"`
+	ByRole   string `json:"by_role,omitempty"`
 	At       string `json:"at"`
 	Done     string `json:"done,omitempty"`
 	NotDone  string `json:"not_done,omitempty"`
@@ -39,8 +40,8 @@ type handover struct {
 	WatchOut string `json:"watch_out,omitempty"`
 }
 
-func handoverView(people map[string]string, h service.Handover) handover {
-	return handover{credited(people, h.AuthorID, h.Imported), at(h.CreatedAt), h.Done, h.NotDone, h.Location, h.WatchOut}
+func handoverView(people, roles map[string]string, h service.Handover) handover {
+	return handover{credited(people, h.AuthorID, h.Imported), authorRole(roles, h.AuthorID, h.Imported), at(h.CreatedAt), h.Done, h.NotDone, h.Location, h.WatchOut}
 }
 
 func (h *handover) texts() []*string {
@@ -93,22 +94,26 @@ func (c *call) include(ctx context.Context, d service.IssueDetail, workspaceID s
 			}
 		}
 	}
-	var people map[string]string
+	var people, roles map[string]string
 	if len(personIDs) > 0 {
 		people, err = c.peopleFor(ctx, workspaceID, personIDs...)
 		if err != nil {
 			return err
 		}
+		roles, err = c.authorRoles(ctx, workspaceID, d.ProjectID, personIDs...)
+		if err != nil {
+			return err
+		}
 	}
 	for _, h := range handovers {
-		out.Handovers = append(out.Handovers, handoverView(people, h))
+		out.Handovers = append(out.Handovers, handoverView(people, roles, h))
 	}
 	if singleHandover != nil {
-		hv := handoverView(people, *singleHandover)
+		hv := handoverView(people, roles, *singleHandover)
 		out.Handover = &hv
 	}
 	for _, m := range comments {
-		out.Comments = append(out.Comments, commentView(people, m))
+		out.Comments = append(out.Comments, commentView(people, roles, m))
 	}
 	if slices.Contains(wanted, "code") {
 		if out.Code, err = c.taskCode(ctx, d); err != nil {

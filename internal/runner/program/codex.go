@@ -400,6 +400,7 @@ func (s *codexSession) handshake(ctx context.Context) error {
 		srv := map[string]any{
 			"url":                         s.spec.MCPURL,
 			"enabled":                     true,
+			"required":                    true,
 			"default_tools_approval_mode": "approve",
 		}
 		if s.spec.Key != "" {
@@ -530,6 +531,9 @@ func (s *codexSession) handshake(ctx context.Context) error {
 			retryErr := s.rpc.call(retryCtx, method, params, &threadResp)
 			retryCancel()
 			if retryErr != nil {
+				if isKuraMCPError(retryErr) {
+					return fmt.Errorf("%w: codex %s: %v", ErrKuraMCPUnreachable, method, retryErr)
+				}
 				return fmt.Errorf("codex %s: %w", method, retryErr)
 			}
 			s.events.emit(Event{
@@ -539,6 +543,9 @@ func (s *codexSession) handshake(ctx context.Context) error {
 				Failed: true,
 			})
 		} else {
+			if isKuraMCPError(err) {
+				return fmt.Errorf("%w: codex %s: %v", ErrKuraMCPUnreachable, method, err)
+			}
 			return fmt.Errorf("codex %s: %w", method, err)
 		}
 	}

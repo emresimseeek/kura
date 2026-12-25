@@ -1602,6 +1602,14 @@ func (r *Runner) saveWorktreeRecord(rec worktreeRecord) {
 			if rec.RemoteOID == "" {
 				rec.RemoteOID = prev.RemoteOID
 			}
+			if rec.ProjectID == "" {
+				rec.ProjectID = prev.ProjectID
+			}
+			for _, tr := range prev.Transcripts {
+				if !slices.Contains(rec.Transcripts, tr) {
+					rec.Transcripts = append(rec.Transcripts, tr)
+				}
+			}
 			if rec.MergeSecondParent == "" && len(rec.ConflictFiles) == 0 {
 				rec.MergeSecondParent = prev.MergeSecondParent
 				rec.ConflictFiles = slices.Clone(prev.ConflictFiles)
@@ -1888,6 +1896,11 @@ func (r *Runner) cleanupWorktreesTo(ctx context.Context, forceLimit bool, limitB
 		removed, _, reason, err := removeRec(rec)
 		r.endClean(key, done)
 		if removed {
+			if wtPath, pathErr := r.repo.WorktreePath(key); pathErr == nil {
+				for _, tr := range rec.Transcripts {
+					program.RemoveTranscript(tr.Program, r.opts.Dir, rec.ProjectID, wtPath, tr.SessionID)
+				}
+			}
 			if !rec.isReview() {
 				r.builds.removeWorkCopy(ctx, key)
 			}
@@ -1955,6 +1968,11 @@ func (r *Runner) cleanupWorktreesTo(ctx context.Context, forceLimit bool, limitB
 			removed, freed, reason, rmErr := removeRec(rec)
 			r.endClean(key, done)
 			if removed {
+				if wtPath, pathErr := r.repo.WorktreePath(key); pathErr == nil {
+					for _, tr := range rec.Transcripts {
+						program.RemoveTranscript(tr.Program, r.opts.Dir, rec.ProjectID, wtPath, tr.SessionID)
+					}
+				}
 				if !rec.isReview() {
 					r.builds.removeWorkCopy(ctx, key)
 				}

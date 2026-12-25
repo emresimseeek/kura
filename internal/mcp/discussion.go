@@ -17,6 +17,7 @@ type comment struct {
 	ParentID   string `json:"reply_to,omitempty"`
 	AuthorID   string `json:"author_id,omitempty"`
 	Author     string `json:"author,omitempty"`
+	AuthorRole string `json:"author_role,omitempty"`
 	Body       string `json:"body"`
 	CreatedAt  string `json:"created_at"`
 	EditedAt   string `json:"edited_at,omitempty"`
@@ -32,8 +33,8 @@ func credited(people map[string]string, id, imported *string) string {
 	return people[deref(id)]
 }
 
-func commentView(people map[string]string, m service.Comment) comment {
-	return comment{m.ID, deref(m.ParentID), deref(m.AuthorID), credited(people, m.AuthorID, m.Imported), m.Body, at(m.CreatedAt), atPtr(m.EditedAt), atPtr(m.ResolvedAt)}
+func commentView(people, roles map[string]string, m service.Comment) comment {
+	return comment{m.ID, deref(m.ParentID), deref(m.AuthorID), credited(people, m.AuthorID, m.Imported), authorRole(roles, m.AuthorID, m.Imported), m.Body, at(m.CreatedAt), atPtr(m.EditedAt), atPtr(m.ResolvedAt)}
 }
 
 type pageArgs struct {
@@ -56,7 +57,7 @@ func beforeCut(noun, lastID string) string {
 }
 
 // comments lists the comments of a task or page in one workspace.
-func (c *call) comments(ctx context.Context, workspaceID, issueID, pageID string, p pageArgs) (any, error) {
+func (c *call) comments(ctx context.Context, workspaceID, projectID, issueID, pageID string, p pageArgs) (any, error) {
 	list, err := c.s.CommentsPage(ctx, c.a, issueID, pageID, p.Limit, p.Offset)
 	if err != nil {
 		return nil, err
@@ -69,9 +70,13 @@ func (c *call) comments(ctx context.Context, workspaceID, issueID, pageID string
 	if err != nil {
 		return nil, err
 	}
+	roles, err := c.authorRoles(ctx, workspaceID, projectID, ids...)
+	if err != nil {
+		return nil, err
+	}
 	out := []comment{}
 	for _, m := range list.Items {
-		out = append(out, commentView(people, m))
+		out = append(out, commentView(people, roles, m))
 	}
 	res := map[string]any{"comments": out}
 	offset := max(p.Offset, 0)
@@ -89,7 +94,12 @@ func (c *call) addComment(ctx context.Context, issueID, pageID, body, replyTo st
 	if err != nil {
 		return nil, err
 	}
-	return commentView(map[string]string{c.a.UserID: c.a.Name}, m), nil
+	author := map[string]string{c.a.UserID: c.a.Name}
+	roles := map[string]string{}
+	if c.a.Kind == "agent" {
+		roles[c.a.UserID] = "agent"
+	}
+	return commentView(author, roles, m), nil
 }
 
 type activity struct {
@@ -315,7 +325,7 @@ func (t *toolset) discussion() {
 			if err != nil {
 				return nil, err
 			}
-			return c.comments(ctx, p.WorkspaceID, d.ID, "", in.pageArgs)
+			return c.comments(ctx, p.WorkspaceID, p.ID, d.ID, "", in.pageArgs)
 		})
 	type edit struct {
 		CommentID string  `json:"comment_id"`
@@ -329,10 +339,14 @@ func (t *toolset) discussion() {
 				return nil, err
 			}
 			author := map[string]string{}
+			roles := map[string]string{}
 			if deref(m.AuthorID) == c.a.UserID {
 				author[c.a.UserID] = c.a.Name
+				if c.a.Kind == "agent" {
+					roles[c.a.UserID] = "agent"
+				}
 			}
-			return commentView(author, m), nil
+			return commentView(author, roles, m), nil
 		})
 
 	type remove struct {

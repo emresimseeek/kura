@@ -42,6 +42,9 @@ func (s *Service) Home(ctx context.Context, a Actor, workspaceID string) (Home, 
 	var mine filter
 	mine.add("i.assignee_id = ? AND i.resolved_at IS NULL AND i.archived_at IS NULL AND i.deleted_at IS NULL AND p.archived_at IS NULL", a.UserID)
 	mine.in("i.project_id", visible)
+	if err := s.outsideIssueFilter(ctx, q, a, &mine, "i.id"); err != nil {
+		return out, err
+	}
 	// Without a date a comparison is unknown, which counts as not in the week.
 	const inWeek = "COALESCE(i.due_date < ? OR i.due_date BETWEEN ? AND ? OR i.start_date BETWEEN ? AND ?, FALSE)"
 	args := append(mine.args, today, out.WeekFrom, out.WeekTo, out.WeekFrom, out.WeekTo)

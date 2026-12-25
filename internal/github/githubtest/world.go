@@ -421,6 +421,7 @@ type workflowJob struct {
 	status     string
 	conclusion string
 	url        string
+	steps      []github.WorkflowJobStep
 	log        string
 	logStatus  int
 }
@@ -790,6 +791,18 @@ func (r *Repo) AddWorkflowJob(runID int64, name, status, conclusion, log string)
 		log: log,
 	})
 	return id
+}
+
+// SetWorkflowJobSteps sets the step metadata returned for jobID.
+func (r *Repo) SetWorkflowJobSteps(jobID int64, steps []github.WorkflowJobStep) {
+	r.f.mu.Lock()
+	defer r.f.mu.Unlock()
+	for _, j := range r.workflowJobs {
+		if j.id == jobID {
+			j.steps = slices.Clone(steps)
+			return
+		}
+	}
 }
 
 // SetWorkflowJobLogStatus makes the log endpoint for jobID return an HTTP error status.

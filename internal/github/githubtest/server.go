@@ -618,10 +618,14 @@ func (f *Fake) asReader(r *http.Request, g *grant, repo *Repo, rest []string) an
 		list := []map[string]any{}
 		for _, j := range repo.workflowJobs {
 			if j.runID == runID {
-				list = append(list, map[string]any{
+				entry := map[string]any{
 					"id": j.id, "run_id": j.runID, "name": j.name, "head_sha": j.headSHA,
 					"status": j.status, "conclusion": j.conclusion, "html_url": j.url,
-				})
+				}
+				if len(j.steps) > 0 {
+					entry["steps"] = j.steps
+				}
+				list = append(list, entry)
 			}
 		}
 		return ok(map[string]any{"total_count": len(list), "jobs": list})
