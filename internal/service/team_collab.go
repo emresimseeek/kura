@@ -689,7 +689,10 @@ func (s *Service) MessageAgent(ctx context.Context, a Actor, in MessageAgentInpu
 
 		var (
 			senderOutside bool
-			fromIssueKey  string
+			// A confined sender confines the job that starts with its message. Text from outside
+			// that a sender merely saw, as with an open internet, does not.
+			senderConfined = a.outsideConfined()
+			fromIssueKey   string
 		)
 		if a.JobID != "" {
 			senderJob, err := loadJob(ctx, q, a.JobID)
@@ -699,18 +702,14 @@ func (s *Service) MessageAgent(ctx context.Context, a Actor, in MessageAgentInpu
 			if senderOutside, err = jobHasOutside(ctx, q, senderJob, acc.Project.WorkspaceID); err != nil {
 				return err
 			}
-			if senderJob.OutsideIssue {
-				senderOutside = true
-			}
+			senderConfined = senderConfined || senderJob.OutsideIssue
 			if senderJob.IssueID != nil && *senderJob.IssueID != is.ID {
 				if err := q.Get(ctx, &fromIssueKey, `SELECT p.key || '-' || i.number FROM issues i JOIN projects p ON p.id = i.project_id WHERE i.id = ?`, *senderJob.IssueID); err != nil {
 					return err
 				}
 			}
 		}
-		if a.outsideConfined() {
-			senderOutside = true
-		}
+		senderOutside = senderOutside || senderConfined
 
 		commentBody := msg
 		if fromIssueKey != "" {
@@ -741,8 +740,8 @@ func (s *Service) MessageAgent(ctx context.Context, a Actor, in MessageAgentInpu
 			return err
 		}
 		if len(open) > 0 {
-			if err := q.Insert(ctx, "agent_job_inputs", "id, job_id, kind, body, author_id, outside, meta, created_at",
-				store.NewID(), open[0].ID, "agent_message", msg, callerMain, senderOutside, meta, now); err != nil {
+			if err := q.Insert(ctx, "agent_job_inputs", "id, job_id, kind, body, author_id, outside, outside_job, meta, created_at",
+				store.NewID(), open[0].ID, "agent_message", msg, callerMain, senderOutside, senderConfined, meta, now); err != nil {
 				return err
 			}
 			if err := s.publishJobTarget(ctx, q, open[0].ID, open[0].IssueID, open[0].TalkID, acc.Project.ID, "job.changed", nil); err != nil {
@@ -800,8 +799,8 @@ func (s *Service) MessageAgent(ctx context.Context, a Actor, in MessageAgentInpu
 			}
 			return err
 		}
-		if err := q.Insert(ctx, "agent_job_inputs", "id, job_id, kind, body, author_id, outside, meta, created_at",
-			store.NewID(), jobID, "agent_message", msg, callerMain, senderOutside, meta, now); err != nil {
+		if err := q.Insert(ctx, "agent_job_inputs", "id, job_id, kind, body, author_id, outside, outside_job, meta, created_at",
+			store.NewID(), jobID, "agent_message", msg, callerMain, senderOutside, senderConfined, meta, now); err != nil {
 			return err
 		}
 		if err := s.publishJobTarget(ctx, q, jobID, &is.ID, nil, acc.Project.ID, "job.changed", nil); err != nil {

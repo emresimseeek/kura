@@ -197,7 +197,7 @@ func TestOutsideInjectFixes1To4And6(t *testing.T) {
 			RunnerID: &f.runner.ID, Program: "codex", Enabled: true, WorksFor: worksForOwner, AtOnce: 2, MaxMinutes: 60,
 		}))(t)
 		must(e.SetAgentSetup(ctx, e.owner, bot2.UserID, AgentSetupInput{
-			RunnerID: &f.runner.ID, Program: "codex", Enabled: true, WorksFor: worksForOwner, AtOnce: 2, MaxMinutes: 60,
+			RunnerID: &f.runner.ID, Program: "codex", Enabled: true, WorksFor: worksForOwner, AtOnce: 3, MaxMinutes: 60,
 		}))(t)
 		must(e.UpdateRunner(ctx, e.owner, f.runner.ID, RunnerInput{MaxJobs: ptr(int64(4))}))(t)
 		leadNode := must(e.CreateTeamNode(ctx, e.owner, e.p.ID, TeamNodeInput{Role: "Lead", AgentID: f.bot.UserID}))(t)
@@ -366,7 +366,7 @@ func TestOutsideInjectFixes1To4And6(t *testing.T) {
 		// Confined message_agent marks the input outside=true.
 		msgRes := must(e.MessageAgent(ctx, jobKey, MessageAgentInput{To: bot2.UserID, Task: sub.ID, Text: "Do this"}))(t)
 		var msgOut bool
-		e.ok(e.DB.Q().Get(ctx, &msgOut, `SELECT outside FROM agent_job_inputs WHERE job_id = ? AND kind = 'agent_message'`, msgRes.JobID))
+		e.ok(e.DB.Q().Get(ctx, &msgOut, `SELECT outside AND outside_job FROM agent_job_inputs WHERE job_id = ? AND kind = 'agent_message'`, msgRes.JobID))
 		if !msgOut {
 			t.Fatal("expected agent_message input from confined job to have outside=true")
 		}
@@ -399,17 +399,25 @@ func TestOutsideInjectFixes1To4And6(t *testing.T) {
 		must(e.LinkIssue(ctx, e.owner, ev.ID, "relates", insideWake.ID))(t)
 		var insideJobID string
 		e.ok(e.DB.Q().Get(ctx, &insideJobID, `SELECT id FROM agent_jobs WHERE issue_id = ? ORDER BY id DESC LIMIT 1`, insideWake.ID))
-		e.sql(`INSERT INTO agent_job_inputs (id, job_id, kind, body, outside, created_at) VALUES ('in-ext', ?, 'agent_message', 'ext', TRUE, 1)`, insideJobID)
+		e.sql(`INSERT INTO agent_job_inputs (id, job_id, kind, body, outside, outside_job, created_at) VALUES ('in-ext', ?, 'agent_message', 'ext', TRUE, TRUE, 1)`, insideJobID)
+
+		// Text from outside that an unconfined sender merely saw does not confine the receiver.
+		openWake := e.issue("Open wake target", IssueInput{AssigneeID: &bot2.UserID})
+		var openJobID string
+		e.ok(e.DB.Q().Get(ctx, &openJobID, `SELECT id FROM agent_jobs WHERE issue_id = ? ORDER BY id DESC LIMIT 1`, openWake.ID))
+		e.sql(`INSERT INTO agent_job_inputs (id, job_id, kind, body, outside, created_at) VALUES ('in-open', ?, 'agent_message', 'seen', TRUE, 1)`, openJobID)
 
 		// Poll hands out both sub's job and insideWake's job; both must be confined.
 		p2 := f.poll("inst-1", []RunnerRunningRef{{Job: rj.ID, Attempt: rj.Attempt}}, 4)
-		var subKey, insideKey Actor
+		var subKey, insideKey, openKey Actor
 		for _, j := range p2.Jobs {
 			switch j.Issue.ID {
 			case sub.ID:
 				subKey = must(f.KeyActor(ctx, j.Key, "mcp", ""))(f.t)
 			case insideWake.ID:
 				insideKey = must(f.KeyActor(ctx, j.Key, "mcp", ""))(f.t)
+			case openWake.ID:
+				openKey = must(f.KeyActor(ctx, j.Key, "mcp", ""))(f.t)
 			}
 		}
 		if subKey.JobID == "" || !subKey.JobOutside {
@@ -420,6 +428,11 @@ func TestOutsideInjectFixes1To4And6(t *testing.T) {
 			t.Fatalf("expected inside job with undelivered outside input confined, got %+v", insideKey)
 		}
 		wantOutsideScope("inside job with outside input reads foreign", func() error { _, e := e.Issue(ctx, insideKey, foreign.ID); return e }())
+
+		if openKey.JobID == "" || openKey.JobOutside {
+			t.Fatalf("expected job with a message of an unconfined sender unconfined, got %+v", openKey)
+		}
+		must(e.Issue(ctx, openKey, foreign.ID))(t)
 
 		// Finding 6: AgentJobs, Job, JobSteps, and JobSummary hide foreign issue and talk jobs.
 		must(e.UpdateIssue(ctx, e.owner, foreign.ID, IssueInput{AssigneeID: &bot2.UserID}))(t)

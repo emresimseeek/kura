@@ -2999,7 +2999,7 @@ func (s *Service) handoffJob(ctx context.Context, ra RunnerActor, seq, now int64
 			}
 		}
 		if !outsideIssue {
-			if err := q.Get(ctx, &outsideIssue, `SELECT EXISTS (SELECT 1 FROM agent_job_inputs WHERE job_id = ? AND delivered_at IS NULL AND outside)`, j.ID); err != nil {
+			if err := q.Get(ctx, &outsideIssue, `SELECT EXISTS (SELECT 1 FROM agent_job_inputs WHERE job_id = ? AND delivered_at IS NULL AND outside_job)`, j.ID); err != nil {
 				return err
 			}
 		}
@@ -4124,7 +4124,7 @@ func (s *Service) queueRunnerJobs(ctx context.Context, q *store.Q, notices []*no
 				}
 			}
 			if len(open) > 0 {
-				if err := q.Insert(ctx, "agent_job_inputs", "id, job_id, kind, event_id, outside, created_at", store.NewID(), open[0].ID, reason, n.ID, inputOutside, now); err != nil {
+				if err := q.Insert(ctx, "agent_job_inputs", "id, job_id, kind, event_id, outside, outside_job, created_at", store.NewID(), open[0].ID, reason, n.ID, inputOutside, inputOutside, now); err != nil {
 					return err
 				}
 				if err := s.publishJob(ctx, q, open[0].ID, is.ID, proj.ID, "job.changed", nil); err != nil {
