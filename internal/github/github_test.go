@@ -451,3 +451,32 @@ func TestMessages(t *testing.T) {
 		t.Errorf("four things have %d orders", n)
 	}
 }
+
+func TestCommitAndCompareFiles(t *testing.T) {
+	f := githubtest.New()
+	repo := f.NewRepo("nova-works/rocket", true)
+	app := f.NewApp("nova-works")
+	app.Install(repo)
+	c := installed(t, f, app)
+	ctx := t.Context()
+
+	base := repo.BranchHead("main")
+	repo.Branch("feat", "main")
+	feat1 := repo.CommitWithFiles("feat", "bot", "Feature", github.CommitFile{SHA: "f1", Filename: "f.go", Status: "added", Additions: 1, Changes: 1})
+	mainFile := github.CommitFile{SHA: "m1", Filename: "m.go", Status: "modified", Additions: 1, Changes: 1, Patch: "@@ -1 +1 @@\n-a\n+b"}
+	main1 := repo.CommitWithFiles("main", "alice", "Main change", mainFile)
+	merged := repo.MergeBranch("feat", "main", "bot", "Merge main")
+
+	cm := must(c.Commit(ctx, "nova-works/rocket", merged))(t)
+	if cm.SHA != merged || len(cm.Parents) != 2 || cm.Parents[0].SHA != feat1 || cm.Parents[1].SHA != main1 {
+		t.Fatalf("unexpected commit detail: %+v", cm)
+	}
+	cmpParent := must(c.CompareCommits(ctx, "nova-works/rocket", feat1, main1))(t)
+	if cmpParent.Status != "diverged" || cmpParent.MergeBaseCommit.SHA != base || cmpParent.TotalCommits != 1 || len(cmpParent.Files) != 1 || cmpParent.Files[0].Filename != "m.go" {
+		t.Fatalf("unexpected parent compare: %+v", cmpParent)
+	}
+	cmpMerge := must(c.CompareCommits(ctx, "nova-works/rocket", feat1, merged))(t)
+	if cmpMerge.Status != "ahead" || cmpMerge.BehindBy != 0 || len(cmpMerge.Files) != 1 || cmpMerge.Files[0].SHA != "m1" {
+		t.Fatalf("unexpected merge compare: %+v", cmpMerge)
+	}
+}

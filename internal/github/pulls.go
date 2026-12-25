@@ -132,14 +132,51 @@ func (c *Client) UpdatePullBase(ctx context.Context, repo string, number int64, 
 	return out.detail(), err
 }
 
+// CommitParent identifies one parent commit.
+type CommitParent struct {
+	SHA string `json:"sha"`
+}
+
+// CommitFile describes one changed file returned by GitHub's commit or compare endpoints.
+type CommitFile struct {
+	SHA              string `json:"sha"`
+	Filename         string `json:"filename"`
+	PreviousFilename string `json:"previous_filename"`
+	Status           string `json:"status"`
+	Additions        int    `json:"additions"`
+	Deletions        int    `json:"deletions"`
+	Changes          int    `json:"changes"`
+	Patch            string `json:"patch"`
+}
+
+// CommitDetail holds parent commit SHAs and changed files for one commit.
+type CommitDetail struct {
+	SHA     string         `json:"sha"`
+	Parents []CommitParent `json:"parents"`
+	Files   []CommitFile   `json:"files"`
+}
+
+// Commit reads a single commit via GET /repos/{owner}/{repo}/commits/{ref}.
+func (c *Client) Commit(ctx context.Context, repo, ref string) (CommitDetail, error) {
+	target, err := path(repo, "/commits/"+url.PathEscape(ref))
+	if err != nil {
+		return CommitDetail{}, err
+	}
+	var out CommitDetail
+	_, err = c.get(ctx, target, "", &out)
+	return out, err
+}
+
 // BranchCompare summarizes how head relates to base via GitHub's REST compare endpoint.
 type BranchCompare struct {
 	Status          string `json:"status"`
 	AheadBy         int    `json:"ahead_by"`
 	BehindBy        int    `json:"behind_by"`
+	TotalCommits    int    `json:"total_commits"`
 	MergeBaseCommit struct {
 		SHA string `json:"sha"`
 	} `json:"merge_base_commit"`
+	Files []CommitFile `json:"files"`
 }
 
 // CompareCommits compares two commits or refs (base...head) in repo.
