@@ -1,7 +1,14 @@
 import type { Reminded } from "@/api/reminders";
-import type { BackupNotice, GitNotice, Notification, VersionNotice } from "@/api/types";
+import type {
+  BackupNotice,
+  GitNotice,
+  Notification,
+  RunnerNotice,
+  VersionNotice,
+} from "@/api/types";
+import { programDisplayName } from "@/features/agents/status";
 import { type MessageKey, t } from "@/i18n";
-import { formatDay, toDay } from "@/lib/format";
+import { formatBytes, formatDay, toDay } from "@/lib/format";
 
 const byKind: Record<string, MessageKey> = {
   "comment.created": "planning.inbox.commented",
@@ -26,9 +33,27 @@ const gitTitles: Record<string, MessageKey> = {
   "git.events": "planning.inbox.gitEvents",
 };
 
-/** The notice about a GitHub account, or undefined for one about backups. */
-export function gitNotice({ details }: Notification): GitNotice | undefined {
+const runnerTitles: Record<string, MessageKey> = {
+  "runner.signed_out": "planning.inbox.runnerSignedOut",
+  "runner.away": "planning.inbox.runnerAway",
+  "runner.disk_low": "planning.inbox.runnerDiskLow",
+  "runner.unpushed": "planning.inbox.runnerUnpushed",
+  "runner.brain_pending": "planning.inbox.runnerBrainPending",
+};
+
+/** The notice about a GitHub account, or undefined for one about backups or runners. */
+export function gitNotice(item: Notification): GitNotice | undefined {
+  const { details } = item;
+  if (item.event.kind.startsWith("runner.")) return undefined;
   return details && "workspace_id" in details ? details : undefined;
+}
+
+/** The notice about a runner or a non-issue brain change, or undefined for other notices. */
+export function runnerNotice(item: Notification): RunnerNotice | undefined {
+  const { details } = item;
+  if (!item.event.kind.startsWith("runner.") || !details) return undefined;
+  if ("place" in details || "version" in details || "workspace_id" in details) return undefined;
+  return details;
 }
 
 /** The title of the issue, page or project, or of a notice about the installation. */
@@ -38,15 +63,26 @@ export function notificationTitle(item: Notification): string {
   if (item.event.kind === "version.security") return t("planning.inbox.versionSecurity");
   const git = gitTitles[item.event.kind];
   if (git) return t(git as "planning.inbox.gitExpired");
+  const runner = runnerTitles[item.event.kind];
+  if (runner) return t(runner as "planning.inbox.runnerAway");
   return item.title;
 }
 
 /** What a notice of the server is about. */
-export function noticeText(details: BackupNotice | GitNotice | VersionNotice): string {
+export function noticeText(
+  details: BackupNotice | GitNotice | VersionNotice | RunnerNotice,
+  kind?: string,
+): string {
+  if (kind?.startsWith("runner.")) {
+    return "place" in details || "version" in details || "workspace_id" in details
+      ? ""
+      : runnerText(details, kind);
+  }
   if ("place" in details) return backupText(details);
   if ("version" in details) {
     return t("planning.inbox.versionOut", { version: details.version });
   }
+  if (!("workspace_id" in details)) return runnerText(details, kind);
   const { name, workspace, expires_at: end, missing_events: missingEvents } = details;
   const when =
     end &&
@@ -66,6 +102,41 @@ function backupText({ place, name, problem, error }: BackupNotice): string {
   });
   const what = problem && t(`planning.inbox.backup.${problem}`);
   return [what, where, error].filter(Boolean).join(" · ");
+}
+
+/** What a notice about a runner or a non-issue brain change is about. */
+function runnerText(details: RunnerNotice, kind?: string): string {
+  const { runner, program, detail, jobs, issue_key: issueKey, reason, bytes, title } = details;
+  if (kind === "runner.signed_out") {
+    const programLabel = program ? programDisplayName(program) : undefined;
+    const where =
+      programLabel && runner
+        ? t("planning.inbox.runnerProgramOn", { program: programLabel, runner })
+        : (programLabel ?? runner);
+    const extra =
+      detail && detail !== `Waiting: ${program} is signed out on this runner` ? detail : undefined;
+    return [where, extra ?? t("planning.inbox.runnerSignedOutSub")].filter(Boolean).join(" · ");
+  }
+  if (kind === "runner.away") {
+    const open = jobs && jobs > 0 ? t("planning.inbox.runnerAwayJobs", { count: jobs }) : undefined;
+    return [runner, open].filter(Boolean).join(" · ");
+  }
+  if (kind === "runner.disk_low") {
+    return [runner, t("planning.inbox.runnerDiskLowSub")].filter(Boolean).join(" · ");
+  }
+  if (kind === "runner.unpushed") {
+    const size = bytes && bytes > 0 ? formatBytes(bytes) : undefined;
+    return [runner, issueKey, reason, size].filter(Boolean).join(" · ");
+  }
+  if (kind === "runner.brain_pending") {
+    return title || t("planning.inbox.runnerBrainSub");
+  }
+  const programLabel = program ? programDisplayName(program) : undefined;
+  const open = jobs && jobs > 0 ? t("planning.inbox.runnerAwayJobs", { count: jobs }) : undefined;
+  const size = bytes && bytes > 0 ? formatBytes(bytes) : undefined;
+  return [runner, programLabel, issueKey, title, open, reason, size, detail]
+    .filter(Boolean)
+    .join(" · ");
 }
 
 /** The issue or page behind a notification. Without one there is nothing to be reminded of. */

@@ -1,15 +1,20 @@
+import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { useMarkRead } from "@/api/planning";
+import { projectQuery, useProjects } from "@/api/projects";
+import { atHand } from "@/api/query-client";
 import type { Notification } from "@/api/types";
 import { useWorkspaces } from "@/api/workspaces";
 import { openIssue } from "@/features/issues";
 import { useWorkspace } from "@/features/shell";
-import { gitNotice } from "./notification-text";
+import { gitNotice, runnerNotice } from "./notification-text";
 
 /** Marks a notification as read and opens what it is about. */
 export function useOpenNotification(): (item: Notification) => void {
   const here = useWorkspace();
   const { data: workspaces = [] } = useWorkspaces();
+  const { data: projects = [] } = useProjects(here.id, { archived: true });
+  const queryClient = useQueryClient();
   const mark = useMarkRead();
   const navigate = useNavigate();
   return (item) => {
@@ -18,6 +23,35 @@ export function useOpenNotification(): (item: Notification) => void {
     if (git) {
       const place = workspaces.find((workspace) => workspace.id === git.workspace_id);
       if (place) void navigate({ to: "/settings/w/$slug/github", params: { slug: place.slug } });
+      return;
+    }
+    const runner = runnerNotice(item);
+    if (runner) {
+      if (item.event.kind === "runner.brain_pending" && runner.project_id) {
+        const openBrain = (slug: string, projectKey: string) =>
+          void navigate({
+            to: "/w/$slug/p/$projectKey/agents",
+            params: { slug, projectKey },
+            search: { agent: runner.agent_id || undefined, tab: "brain" },
+          });
+        const local = projects.find((project) => project.id === runner.project_id);
+        if (local) {
+          openBrain(here.slug, local.key);
+          return;
+        }
+        void atHand(queryClient, projectQuery(runner.project_id)).then(
+          (project) => {
+            const place = workspaces.find((workspace) => workspace.id === project.workspace_id);
+            if (place) openBrain(place.slug, project.key);
+            else void navigate({ to: "/settings/runners" });
+          },
+          () => {
+            void navigate({ to: "/settings/runners" });
+          },
+        );
+        return;
+      }
+      void navigate({ to: "/settings/runners" });
       return;
     }
     if (item.details) {

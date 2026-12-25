@@ -1975,7 +1975,7 @@ export interface Notification {
   read_at: number | null;
   created_at: number;
   /** Only in a notice of the server itself, whose event has no workspace. */
-  details?: BackupNotice | GitNotice | VersionNotice;
+  details?: BackupNotice | GitNotice | VersionNotice | RunnerNotice;
   /** Only in a reminder, when something was noted. */
   note?: string;
   /** Only in a reminder of an issue: what its status is now. */
@@ -2022,6 +2022,22 @@ export interface BackupNotice {
   name: string;
   problem?: BackupProblem;
   error?: string;
+}
+
+/** What a notice about a runner or a non-issue brain change is about. */
+export interface RunnerNotice {
+  runner_id?: string;
+  runner?: string;
+  program?: string;
+  detail?: string;
+  jobs?: number;
+  issue_key?: string;
+  reason?: string;
+  bytes?: number;
+  agent_id?: string;
+  change_id?: string;
+  title?: string;
+  project_id?: string;
 }
 
 export interface NotificationList {

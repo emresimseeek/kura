@@ -1,0 +1,214 @@
+import type { Notification } from "@/api/types";
+import { setLocale } from "@/i18n";
+import { formatBytes } from "@/lib/format";
+import { gitNotice, noticeText, notificationTitle, runnerNotice } from "./notification-text";
+
+const now = Date.UTC(2026, 0, 15, 9);
+
+function makeNotice(
+  kind: string,
+  details?: Notification["details"],
+  title = "Server title",
+): Notification {
+  return {
+    id: `n-${kind}`,
+    event: {
+      id: `n-${kind}`,
+      workspace_id: "",
+      project_id: null,
+      issue_id: null,
+      page_id: null,
+      actor_id: null,
+      via: "system",
+      kind,
+      field: "",
+      old_value: null,
+      new_value: null,
+      created_at: now,
+    },
+    actor: null,
+    title,
+    read_at: null,
+    created_at: now,
+    details,
+  };
+}
+
+afterEach(() => {
+  setLocale("en");
+});
+
+describe("runner notices", () => {
+  it("formats titles and details in English for all five kinds", () => {
+    const signedOutDetails = {
+      runner_id: "r-1",
+      runner: "laptop",
+      program: "claude code",
+      detail: "Waiting: claude code is signed out on this runner",
+    };
+    const signedOut = makeNotice("runner.signed_out", signedOutDetails);
+    expect(notificationTitle(signedOut)).toBe("A program on a runner is signed out");
+    expect(noticeText(signedOutDetails, signedOut.event.kind)).toBe(
+      "Claude Code on laptop · Sign in again",
+    );
+
+    const signedOutCustomDetails = {
+      runner_id: "r-1",
+      runner: "box",
+      program: "codex",
+      detail: "Token expired",
+    };
+    const signedOutCustom = makeNotice("runner.signed_out", signedOutCustomDetails);
+    expect(noticeText(signedOutCustomDetails, signedOutCustom.event.kind)).toBe(
+      "Codex on box · Token expired",
+    );
+
+    const awayOneDetails = { runner_id: "r-1", runner: "laptop", jobs: 1 };
+    const awayOne = makeNotice("runner.away", awayOneDetails);
+    expect(notificationTitle(awayOne)).toBe("A runner has not been seen for 15 minutes");
+    expect(noticeText(awayOneDetails, awayOne.event.kind)).toBe("laptop · 1 open job");
+
+    const awayManyDetails = { runner_id: "r-1", runner: "laptop", jobs: 3 };
+    const awayMany = makeNotice("runner.away", awayManyDetails);
+    expect(noticeText(awayManyDetails, awayMany.event.kind)).toBe("laptop · 3 open jobs");
+
+    const diskLowDetails = { runner_id: "r-1", runner: "laptop" };
+    const diskLow = makeNotice("runner.disk_low", diskLowDetails);
+    expect(notificationTitle(diskLow)).toBe("Disk space is low on a runner");
+    expect(noticeText(diskLowDetails, diskLow.event.kind)).toBe("laptop · Free disk space");
+
+    const unpushedDetails = {
+      runner_id: "r-1",
+      runner: "laptop",
+      issue_key: "APP-12",
+      reason: "local changes",
+      bytes: 1536,
+    };
+    const unpushed = makeNotice("runner.unpushed", unpushedDetails);
+    expect(notificationTitle(unpushed)).toBe("Work on a runner has not been pushed");
+    expect(noticeText(unpushedDetails, unpushed.event.kind)).toBe(
+      `laptop · APP-12 · local changes · ${formatBytes(1536)}`,
+    );
+
+    const brainDetails = {
+      agent_id: "agent-1",
+      change_id: "chg-1",
+      title: "Prefer vitest",
+      project_id: "project-1",
+    };
+    const brain = makeNotice("runner.brain_pending", brainDetails);
+    expect(notificationTitle(brain)).toBe("A brain change waits for approval");
+    expect(noticeText(brainDetails, brain.event.kind)).toBe("Prefer vitest");
+
+    const brainEmptyDetails = {
+      agent_id: "agent-1",
+      change_id: "chg-1",
+      title: "",
+    };
+    const brainEmpty = makeNotice("runner.brain_pending", brainEmptyDetails);
+    expect(noticeText(brainEmptyDetails, brainEmpty.event.kind)).toBe("Accept or reject");
+  });
+
+  it("formats titles and details in Turkish for all five kinds", () => {
+    setLocale("tr");
+
+    expect(
+      notificationTitle(
+        makeNotice("runner.signed_out", {
+          runner_id: "r-1",
+          runner: "laptop",
+          program: "claude code",
+          detail: "Waiting: claude code is signed out on this runner",
+        }),
+      ),
+    ).toBe("Bir runner'daki program çıkış yapmış");
+    expect(
+      noticeText(
+        {
+          runner_id: "r-1",
+          runner: "laptop",
+          program: "claude code",
+          detail: "Waiting: claude code is signed out on this runner",
+        },
+        "runner.signed_out",
+      ),
+    ).toBe("laptop üzerinde Claude Code · Yeniden giriş yap");
+
+    expect(notificationTitle(makeNotice("runner.away", { runner: "laptop", jobs: 2 }))).toBe(
+      "Bir runner 15 dakikadır görünmüyor",
+    );
+    expect(noticeText({ runner: "laptop", jobs: 2 }, "runner.away")).toBe("laptop · 2 açık job");
+
+    expect(notificationTitle(makeNotice("runner.disk_low", { runner: "laptop" }))).toBe(
+      "Bir runner'da disk alanı az",
+    );
+    expect(noticeText({ runner: "laptop" }, "runner.disk_low")).toBe("laptop · Disk alanı aç");
+
+    expect(
+      notificationTitle(makeNotice("runner.unpushed", { runner: "laptop", issue_key: "APP-12" })),
+    ).toBe("Bir runner'daki iş push edilmemiş");
+    expect(
+      noticeText({ runner: "laptop", issue_key: "APP-12", bytes: 1536 }, "runner.unpushed"),
+    ).toBe(`laptop · APP-12 · ${formatBytes(1536)}`);
+
+    expect(
+      notificationTitle(
+        makeNotice("runner.brain_pending", { agent_id: "a-1", change_id: "c-1", title: "Note" }),
+      ),
+    ).toBe("Bir brain değişikliği onay bekliyor");
+    expect(
+      noticeText({ agent_id: "a-1", change_id: "c-1", title: "" }, "runner.brain_pending"),
+    ).toBe("Kabul et veya reddet");
+  });
+
+  it("handles missing fields and never treats runner notices as GitHub, backup, or version notices", () => {
+    expect(noticeText({ runner: "box" })).toBe("box");
+    expect(noticeText({}, "runner.disk_low")).toBe("Free disk space");
+    expect(noticeText({ runner: "box", issue_key: "APP-1" }, "runner.unpushed")).toBe(
+      "box · APP-1",
+    );
+
+    const weirdDetails = {
+      name: "should-not-match",
+      workspace_id: "ws-1",
+      workspace: "Acme",
+    };
+    const weirdRunner = makeNotice("runner.disk_low", weirdDetails);
+    expect(gitNotice(weirdRunner)).toBeUndefined();
+    expect(runnerNotice(weirdRunner)).toBeUndefined();
+    expect(noticeText(weirdDetails, weirdRunner.event.kind)).toBe("");
+
+    const gitDetails = {
+      name: "Acme App",
+      workspace_id: "ws-1",
+      workspace: "Acme",
+    };
+    const git = makeNotice("git.expired", gitDetails);
+    expect(gitNotice(git)).toEqual(gitDetails);
+    expect(runnerNotice(git)).toBeUndefined();
+    expect(noticeText(gitDetails, git.event.kind)).toBe("Acme App · Acme");
+
+    const backupDetails = {
+      place: "disk" as const,
+      name: "daily",
+      problem: "failed" as const,
+    };
+    const backup = makeNotice("backup.failed", backupDetails);
+    expect(runnerNotice(backup)).toBeUndefined();
+    expect(noticeText(backupDetails, backup.event.kind)).toBe(
+      "The last attempt failed · Folder daily",
+    );
+
+    const versionDetails = {
+      version: "2.4.0",
+      url: "https://example.com",
+    };
+    const version = makeNotice("version.security", versionDetails);
+    expect(runnerNotice(version)).toBeUndefined();
+    expect(noticeText(versionDetails, version.event.kind)).toBe("Version 2.4.0 is out");
+
+    const diskLow = makeNotice("runner.disk_low", { runner_id: "r-1", runner: "box" });
+    expect(gitNotice(diskLow)).toBeUndefined();
+    expect(runnerNotice(diskLow)).toEqual({ runner_id: "r-1", runner: "box" });
+  });
+});
