@@ -190,6 +190,34 @@ func (s *Store) Hold(r io.Reader) (*Held, error) {
 	return h, nil
 }
 
+// HoldWrite runs fn against a temporary file (mode 0600) beside the blobs,
+// then rewinds it for reading. Closing the returned Held removes the file.
+func (s *Store) HoldWrite(fn func(w io.Writer) error) (*Held, error) {
+	if err := os.MkdirAll(s.dir, 0o700); err != nil {
+		return nil, fmt.Errorf("create store: %w", err)
+	}
+	f, err := os.CreateTemp(s.dir, tempPrefix+"*")
+	if err != nil {
+		return nil, fmt.Errorf("create temp file: %w", err)
+	}
+	h := &Held{File: f}
+	if err := fn(f); err != nil {
+		_ = h.Close()
+		return nil, err
+	}
+	info, err := f.Stat()
+	if err != nil {
+		_ = h.Close()
+		return nil, fmt.Errorf("stat temp file: %w", err)
+	}
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		_ = h.Close()
+		return nil, fmt.Errorf("rewind temp file: %w", err)
+	}
+	h.Size = info.Size()
+	return h, nil
+}
+
 // Open opens the blob with the given hash for reading. ctx must stay alive
 // until it is closed.
 func (s *Store) Open(ctx context.Context, sha string) (Content, error) {

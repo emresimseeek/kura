@@ -144,6 +144,7 @@ func private(path string) error {
 
 func (db *DB) Close() error                   { return db.x.Close() }
 func (db *DB) Ping(ctx context.Context) error { return db.x.PingContext(ctx) }
+func (db *DB) Stats() sql.DBStats             { return db.x.Stats() }
 
 // Q runs queries, either directly on the pool or inside a transaction.
 type Q struct {

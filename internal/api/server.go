@@ -133,7 +133,7 @@ func (srv *Server) openAPI() http.HandlerFunc {
 const jsonGzipLevel = kpgzip.BestSpeed
 
 func isExport(path string) bool {
-	return strings.HasPrefix(path, prefix+"/") && strings.HasSuffix(path, "/export")
+	return strings.HasPrefix(path, prefix+"/projects/") && strings.HasSuffix(path, "/export")
 }
 
 func compressed(next http.Handler) http.Handler {
@@ -144,7 +144,7 @@ func compressed(next http.Handler) http.Handler {
 	zipped := wrap(next)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Messages are answered before their work is done, and compressing holds an answer back.
-		// Exports handle gzip themselves so a mid-stream failure never writes a closing trailer.
+		// Project exports are already prepared on disk (optionally gzipped) with Content-Length set.
 		if r.URL.Path == prefix+"/live" || isGitMessage(r.URL.Path) || isExport(r.URL.Path) {
 			next.ServeHTTP(w, r)
 			return

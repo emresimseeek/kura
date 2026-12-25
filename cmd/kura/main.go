@@ -158,6 +158,7 @@ func serve(ctx context.Context) error {
 	if err := s.CheckFiles(ctx, 30*time.Second); err != nil {
 		return fmt.Errorf("the file storage does not work: %w", err)
 	}
+	s.Files.RemoveTemp()
 
 	handler := api.New(s, web.Files())
 	handler.Mux.Handle("/mcp", mcp.Handler(s, api.ActorOf))

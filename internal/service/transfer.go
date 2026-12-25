@@ -1,6 +1,7 @@
 package service
 
 import (
+	"bufio"
 	"bytes"
 	"cmp"
 	"context"
@@ -17,6 +18,9 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/klauspost/compress/gzip"
+
+	"github.com/emresimseeek/kura/internal/files"
 	"github.com/emresimseeek/kura/internal/ics"
 	"github.com/emresimseeek/kura/internal/recurrence"
 	"github.com/emresimseeek/kura/internal/refs"
@@ -295,7 +299,16 @@ func (t *dumpIssueTmpl) all() []*templateIssue {
 const (
 	exportBatchSize     = 200
 	exportPageBatchSize = 50
+	exportBufferSize    = 64 << 10
 )
+
+// ExportFile is a prepared project export backed by a temporary file below the
+// data directory. Close removes the file.
+type ExportFile struct {
+	Name, Type, Encoding string
+	Size                 int64
+	File                 *files.Held
+}
 
 // ExportProject returns a project as json, csv or markdown.
 func (s *Service) ExportProject(ctx context.Context, a Actor, id, format string) (Download, error) {
@@ -315,11 +328,23 @@ func (s *Service) ExportProject(ctx context.Context, a Actor, id, format string)
 	switch format {
 	case "json":
 		return Download{name + ".json", "application/json", func(w io.Writer) error {
-			return s.writeProjectJSON(ctx, w, id, emails, drafts)
+			ef, err := s.exportProjectFile(ctx, id, name, format, emails, drafts, false)
+			if err != nil {
+				return err
+			}
+			defer ef.File.Close()
+			_, err = io.Copy(w, ef.File.File)
+			return err
 		}}, nil
 	case "csv":
 		return Download{name + ".csv", "text/csv; charset=utf-8", func(w io.Writer) error {
-			return s.writeProjectCSV(ctx, w, id, emails)
+			ef, err := s.exportProjectFile(ctx, id, name, format, emails, drafts, false)
+			if err != nil {
+				return err
+			}
+			defer ef.File.Close()
+			_, err = io.Copy(w, ef.File.File)
+			return err
 		}}, nil
 	case "markdown":
 		var spaceID string
@@ -329,6 +354,68 @@ func (s *Service) ExportProject(ctx context.Context, a Actor, id, format string)
 		return s.wikiZip(ctx, q, spaceID, name+"-wiki.zip", drafts)
 	}
 	return Download{}, invalid("The format must be csv, json or markdown")
+}
+
+// ExportProjectFile writes a json or csv project export into a temporary file
+// inside one read-only snapshot, closes the snapshot, and returns the file for
+// sending. When gzipOK is true the file is compressed with BestSpeed.
+func (s *Service) ExportProjectFile(ctx context.Context, a Actor, id, format string, gzipOK bool) (ExportFile, error) {
+	if format != "json" && format != "csv" {
+		return ExportFile{}, invalid("The format must be csv, json or markdown")
+	}
+	q := s.DB.Q()
+	acc, err := s.project(ctx, q, a, id, canRead)
+	if err != nil {
+		return ExportFile{}, err
+	}
+	m, err := s.membership(ctx, q, a, acc.Project.WorkspaceID)
+	if err != nil {
+		return ExportFile{}, err
+	}
+	return s.exportProjectFile(ctx, id, acc.Project.Key, format, m.seesEmails(), acc.Level >= canWrite, gzipOK)
+}
+
+func (s *Service) exportProjectFile(ctx context.Context, id, key, format string, emails, drafts, gzipOK bool) (ExportFile, error) {
+	contentType := "application/json"
+	if format == "csv" {
+		contentType = "text/csv; charset=utf-8"
+	}
+	encoding := ""
+	if gzipOK {
+		encoding = "gzip"
+	}
+	h, err := s.Files.HoldWrite(func(f io.Writer) error {
+		bw := bufio.NewWriterSize(f, exportBufferSize)
+		dst := io.Writer(bw)
+		var gw *gzip.Writer
+		if gzipOK {
+			var err error
+			gw, err = gzip.NewWriterLevel(bw, gzip.BestSpeed)
+			if err != nil {
+				return err
+			}
+			dst = gw
+		}
+		var writeErr error
+		if format == "json" {
+			writeErr = s.writeProjectJSON(ctx, dst, id, emails, drafts)
+		} else {
+			writeErr = s.writeProjectCSV(ctx, dst, id, emails)
+		}
+		if writeErr != nil {
+			return writeErr
+		}
+		if gw != nil {
+			if err := gw.Close(); err != nil {
+				return err
+			}
+		}
+		return bw.Flush()
+	})
+	if err != nil {
+		return ExportFile{}, err
+	}
+	return ExportFile{Name: key + "." + format, Type: contentType, Encoding: encoding, Size: h.Size, File: h}, nil
 }
 
 // jsonStream writes JSON tokens using json.Encoder so escaping and key order match Encode(dump).
@@ -513,9 +600,7 @@ func (s *Service) writeProjectJSON(ctx context.Context, w io.Writer, id string, 
 			return err
 		}
 		js.raw(`],"comments":[`)
-		if err := streamByID[dumpComment](ctx, q, js,
-			`SELECT id, issue_id, page_id, parent_id, author_id, imported_name, body, resolved_at, edited_at, created_at FROM comments WHERE (issue_id IN (`+liveIssues+`) OR page_id IN (`+livePages+`))`,
-			[]any{id, id}, func(c dumpComment) string { return c.ID }); err != nil {
+		if err := streamDumpComments(ctx, q, js, id, drafts); err != nil {
 			return err
 		}
 		js.raw(`],"time_entries":[`)
@@ -674,19 +759,24 @@ func collectDumpPeople(ctx context.Context, q *store.Q, workspaceID, projectID s
 
 	var lastID string
 	first = true
+	pageJoin := `LEFT JOIN pages pg ON pg.id = c.page_id AND pg.deleted_at IS NULL` + publishedOnly(drafts)
 	for {
 		var rows []struct {
 			ID       string  `db:"id"`
 			AuthorID *string `db:"author_id"`
 			Body     string  `db:"body"`
 		}
-		query := `SELECT id, author_id, body FROM comments WHERE (issue_id IN (` + liveIssues + `) OR page_id IN (` + livePages + `))`
+		query := `SELECT c.id, c.author_id, c.body FROM comments c
+			LEFT JOIN issues i ON i.id = c.issue_id AND i.project_id = ? AND i.deleted_at IS NULL
+			` + pageJoin + `
+			LEFT JOIN spaces sp ON sp.id = pg.space_id AND sp.project_id = ?
+			WHERE (i.id IS NOT NULL OR sp.id IS NOT NULL)`
 		args := []any{projectID, projectID}
 		if !first {
-			query += ` AND id > ?`
+			query += ` AND c.id > ?`
 			args = append(args, lastID)
 		}
-		query += ` ORDER BY id LIMIT ?`
+		query += ` ORDER BY c.id LIMIT ?`
 		args = append(args, exportBatchSize)
 		if err := q.Select(ctx, &rows, query, args...); err != nil {
 			return nil, err
@@ -886,6 +976,41 @@ func streamDumpLinks(ctx context.Context, q *store.Q, js *jsonStream, projectID 
 			args = append(args, lastID)
 		}
 		query += ` ORDER BY l.id LIMIT ?`
+		args = append(args, exportBatchSize)
+		if err := q.Select(ctx, &batch, query, args...); err != nil {
+			return err
+		}
+		for _, item := range batch {
+			js.item(&firstItem, item)
+			lastID = item.ID
+		}
+		if js.err != nil {
+			return js.err
+		}
+		if len(batch) < exportBatchSize {
+			return nil
+		}
+		firstBatch = false
+	}
+}
+
+func streamDumpComments(ctx context.Context, q *store.Q, js *jsonStream, projectID string, drafts bool) error {
+	var lastID string
+	firstBatch, firstItem := true, true
+	pageJoin := `LEFT JOIN pages pg ON pg.id = c.page_id AND pg.deleted_at IS NULL` + publishedOnly(drafts)
+	for {
+		var batch []dumpComment
+		query := `SELECT c.id, c.issue_id, c.page_id, c.parent_id, c.author_id, c.imported_name, c.body, c.resolved_at, c.edited_at, c.created_at FROM comments c
+			LEFT JOIN issues i ON i.id = c.issue_id AND i.project_id = ? AND i.deleted_at IS NULL
+			` + pageJoin + `
+			LEFT JOIN spaces sp ON sp.id = pg.space_id AND sp.project_id = ?
+			WHERE (i.id IS NOT NULL OR sp.id IS NOT NULL)`
+		args := []any{projectID, projectID}
+		if !firstBatch {
+			query += ` AND c.id > ?`
+			args = append(args, lastID)
+		}
+		query += ` ORDER BY c.id LIMIT ?`
 		args = append(args, exportBatchSize)
 		if err := q.Select(ctx, &batch, query, args...); err != nil {
 			return err

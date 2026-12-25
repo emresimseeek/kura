@@ -1,74 +1,105 @@
 package api
 
 import (
-	"errors"
+	"compress/gzip"
+	"context"
 	"io"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
-
-	"github.com/emresimseeek/kura/internal/service"
 )
 
-func TestExportAbortOnMidStreamError(t *testing.T) {
-	srv := &Server{s: &service.Service{Log: slog.New(slog.NewTextHandler(io.Discard, nil))}}
-	r := &router{srv}
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET "+prefix+"/projects/1/export", func(w http.ResponseWriter, req *http.Request) {
-		mode := req.URL.Query().Get("mode")
-		d := service.Download{
-			Name: "OPS.json",
-			Type: "application/json",
-			Write: func(dst io.Writer) error {
-				if mode == "before" {
-					return errors.New("boom before bytes")
-				}
-				if _, err := dst.Write([]byte(`{"issues":[` + strings.Repeat(`{"a":1},`, 300))); err != nil {
-					return err
-				}
-				return errors.New("boom mid-stream")
-			},
+func TestExportTempFileAndFailures(t *testing.T) {
+	each(t, func(w *world) {
+		ctx := w.t.Context()
+		projID := w.p
+		filesDir := filepath.Join(w.s.Cfg.DataDir, "files")
+
+		// Leftover temp files are cleared at startup.
+		if err := os.MkdirAll(filesDir, 0o700); err != nil {
+			w.t.Fatal(err)
 		}
-		r.send(w, req, d, "attachment")
-	})
-
-	ts := httptest.NewServer(srv.logged(compressed(mux)))
-	defer ts.Close()
-
-	t.Run("error before first byte returns 500", func(t *testing.T) {
-		resp, err := ts.Client().Get(ts.URL + prefix + "/projects/1/export?mode=before")
+		stale, err := os.CreateTemp(filesDir, "tmp-*")
 		if err != nil {
-			t.Fatal(err)
+			w.t.Fatal(err)
 		}
-		defer resp.Body.Close()
-		if resp.StatusCode != http.StatusInternalServerError {
-			t.Fatalf("status = %d, want 500", resp.StatusCode)
-		}
-	})
+		_ = stale.Close()
+		w.s.Files.RemoveTemp()
+		assertNoExportTempFiles(w.t, filesDir)
 
-	for _, enc := range []string{"", "gzip"} {
-		name := "error mid-stream plain"
-		if enc != "" {
-			name = "error mid-stream gzip"
-		}
-		t.Run(name, func(t *testing.T) {
-			req, err := http.NewRequest(http.MethodGet, ts.URL+prefix+"/projects/1/export?mode=mid", nil)
-			if err != nil {
-				t.Fatal(err)
-			}
+		// Plain and gzip exports set Content-Length, release DB connections, and remove temp files.
+		for _, enc := range []string{"", "gzip"} {
+			req := httptest.NewRequestWithContext(ctx, http.MethodGet, "http://kura.test"+prefix+"/projects/"+projID+"/export?format=json", nil)
+			req.Header.Set("Cookie", sessionCookie+"="+w.tokens["Olga"])
 			if enc != "" {
 				req.Header.Set("Accept-Encoding", enc)
 			}
-			resp, err := ts.Client().Do(req)
-			if err != nil {
-				t.Fatal(err)
+			rec := httptest.NewRecorder()
+			w.ServeHTTP(rec, req)
+			if rec.Code != http.StatusOK {
+				w.t.Fatalf("enc=%q status=%d body=%s", enc, rec.Code, rec.Body.String())
 			}
-			defer resp.Body.Close()
-			if _, err := io.ReadAll(resp.Body); err == nil {
-				t.Fatalf("expected truncated transfer error, got clean EOF (headers=%v)", resp.Header)
+			if got := rec.Header().Get("Content-Length"); got != strconv.Itoa(rec.Body.Len()) {
+				w.t.Fatalf("enc=%q Content-Length=%q, body len=%d", enc, got, rec.Body.Len())
 			}
-		})
+			if enc == "gzip" {
+				if got := rec.Header().Get("Content-Encoding"); got != "gzip" {
+					w.t.Fatalf("Content-Encoding=%q, want gzip", got)
+				}
+				gr, err := gzip.NewReader(rec.Body)
+				if err != nil {
+					w.t.Fatalf("invalid gzip body: %v", err)
+				}
+				if _, err := io.ReadAll(gr); err != nil {
+					w.t.Fatalf("gzip read error: %v", err)
+				}
+				_ = gr.Close()
+			}
+			if got := w.s.DB.Stats().InUse; got != 0 {
+				w.t.Fatalf("enc=%q DB InUse=%d after export, want 0", enc, got)
+			}
+			assertNoExportTempFiles(w.t, filesDir)
+		}
+
+		// A cancelled request fails cleanly before headers commit, with no partial body, open tx, or temp file.
+		cctx, cancel := context.WithCancel(ctx)
+		cancel()
+		req := httptest.NewRequestWithContext(cctx, http.MethodGet, "http://kura.test"+prefix+"/projects/"+projID+"/export?format=json", nil)
+		req.Header.Set("Cookie", sessionCookie+"="+w.tokens["Olga"])
+		rec := httptest.NewRecorder()
+		w.ServeHTTP(rec, req)
+		if rec.Code == http.StatusOK {
+			w.t.Fatalf("cancelled request returned 200: %s", rec.Body.String())
+		}
+		if got := rec.Header().Get("Content-Disposition"); got != "" {
+			w.t.Fatalf("failed export set Content-Disposition=%q", got)
+		}
+		if strings.Contains(rec.Body.String(), `"format":"kura"`) {
+			w.t.Fatalf("failed export returned partial document: %s", rec.Body.String())
+		}
+		if got := w.s.DB.Stats().InUse; got != 0 {
+			w.t.Fatalf("DB InUse=%d after cancelled export, want 0", got)
+		}
+		assertNoExportTempFiles(w.t, filesDir)
+	})
+}
+
+func assertNoExportTempFiles(t *testing.T, dir string) {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if os.IsNotExist(err) {
+		return
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), "tmp-") {
+			t.Fatalf("leftover temp file in %s: %s", dir, e.Name())
+		}
 	}
 }
