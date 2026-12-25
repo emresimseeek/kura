@@ -13,7 +13,7 @@ import (
 
 func TestWorkerHealthRunAndSyncBack(t *testing.T) {
 	dir := t.TempDir()
-	sock := filepath.Join(dir, "sock", "build.sock")
+	sock := shortSockPath(t)
 	w, err := New(Options{Dir: filepath.Join(dir, "work"), Socket: sock, Version: "test"})
 	if err != nil {
 		t.Fatalf("New: %v", err)

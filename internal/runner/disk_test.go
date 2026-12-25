@@ -53,7 +53,7 @@ func TestDiskConfigValidationAndRemoteOverride(t *testing.T) {
 		t.Fatal(err)
 	}
 	var cleanCalls atomic.Int32
-	sock := filepath.Join(t.TempDir(), "w.sock")
+	sock := shortRunnerSock(t)
 	ln, err := net.Listen("unix", sock)
 	if err != nil {
 		t.Fatal(err)
@@ -183,7 +183,7 @@ func TestCleanupRemovesFreshStartCopySkipsReviewAndKeepsUnpushedWorktree(t *test
 	now := time.Unix(1_700_000_000, 0)
 
 	var removedCopies []string
-	sock := filepath.Join(t.TempDir(), "w.sock")
+	sock := shortRunnerSock(t)
 	ln, err := net.Listen("unix", sock)
 	if err != nil {
 		t.Fatal(err)
@@ -295,7 +295,7 @@ func TestNeedFullTriggersExactlyOneFullSyncAndDoubleNeedFullFails(t *testing.T) 
 	var calls int
 	var fullFlags []bool
 	var alwaysNeedFull bool
-	sock := filepath.Join(base, "worker.sock")
+	sock := shortRunnerSock(t)
 	ln, err := net.Listen("unix", sock)
 	if err != nil {
 		t.Fatal(err)

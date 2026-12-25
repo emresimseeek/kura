@@ -198,6 +198,16 @@ func TestBuildManagerReadOutputFrameCap(t *testing.T) {
 	}
 }
 
+func shortRunnerSock(t *testing.T) string {
+	t.Helper()
+	d, err := os.MkdirTemp("/tmp", "kr-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(d) })
+	return filepath.Join(d, "w.sock")
+}
+
 func TestBuildManagerReconcileCopies(t *testing.T) {
 	base := t.TempDir()
 	rm, err := repo.NewManager(filepath.Join(base, "repos"), filepath.Join(base, "work"), filepath.Join(base, "sync"))
@@ -207,7 +217,7 @@ func TestBuildManagerReconcileCopies(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(rm.WorkDir, "KUR-1"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	sock := filepath.Join(base, "worker.sock")
+	sock := shortRunnerSock(t)
 	ln, err := net.Listen("unix", sock)
 	if err != nil {
 		t.Fatal(err)
@@ -284,7 +294,7 @@ func TestBuildManagerSyncConflictAndCopyState(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	sock := filepath.Join(base, "worker.sock")
+	sock := shortRunnerSock(t)
 	ln, err := net.Listen("unix", sock)
 	if err != nil {
 		t.Fatal(err)

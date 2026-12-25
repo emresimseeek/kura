@@ -13,6 +13,16 @@ import (
 	"github.com/emresimseeek/kura/internal/buildproto"
 )
 
+func shortSockPath(t *testing.T) string {
+	t.Helper()
+	d, err := os.MkdirTemp("/tmp", "bw-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(d) })
+	return filepath.Join(d, "b.sock")
+}
+
 func dialWorker(t *testing.T, sock string) net.Conn {
 	t.Helper()
 	var err error
@@ -44,7 +54,7 @@ func pathExists(p string) bool {
 
 func TestCleanOrderRunningProtectedCachesAndMise(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "work")
-	sock := filepath.Join(t.TempDir(), "sock", "build.sock")
+	sock := shortSockPath(t)
 	now := time.Unix(1_700_000_000, 0)
 	w, err := New(Options{
 		Dir:              dir,
@@ -157,7 +167,7 @@ func TestCleanOrderRunningProtectedCachesAndMise(t *testing.T) {
 
 func TestMiseToolsRemovedLastAndOnlyAfter30Days(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "work")
-	sock := filepath.Join(t.TempDir(), "sock", "build.sock")
+	sock := shortSockPath(t)
 	now := time.Unix(1_700_000_000, 0)
 	w, err := New(Options{
 		Dir:              dir,
@@ -203,7 +213,7 @@ func TestMiseToolsRemovedLastAndOnlyAfter30Days(t *testing.T) {
 
 func TestBuildCopyAgeUsesPersistedMetadataNotMtime(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "work")
-	sock := filepath.Join(t.TempDir(), "sock", "build.sock")
+	sock := shortSockPath(t)
 	now := time.Unix(1_700_000_000, 0)
 	w, err := New(Options{
 		Dir:              dir,
@@ -282,7 +292,7 @@ func TestRemoveTreeDoesNotFollowSymlinkOutsideWork(t *testing.T) {
 
 func TestLowFreeSpaceStopsRunAndRemovesCopy(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "work")
-	sock := filepath.Join(t.TempDir(), "sock", "build.sock")
+	sock := shortSockPath(t)
 	var freeGB atomic.Int64
 	freeGB.Store(20 << 30)
 	var watchMarker atomic.Pointer[string]
@@ -368,7 +378,7 @@ func TestLowFreeSpaceStopsRunAndRemovesCopy(t *testing.T) {
 
 func TestDoubleLimitStopsRunningBuild(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "work")
-	sock := filepath.Join(t.TempDir(), "sock", "build.sock")
+	sock := shortSockPath(t)
 	var wRef atomic.Pointer[Worker]
 	marker := filepath.Join(dir, "builds", "KUR-BIG", "started.flag")
 	w, err := New(Options{
@@ -426,7 +436,7 @@ func TestDoubleLimitStopsRunningBuild(t *testing.T) {
 
 func TestMissingCopyReturnsNeedFull(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "work")
-	sock := filepath.Join(t.TempDir(), "sock", "build.sock")
+	sock := shortSockPath(t)
 	w, err := New(Options{
 		Dir:          dir,
 		Socket:       sock,
@@ -459,6 +469,161 @@ func TestMissingCopyReturnsNeedFull(t *testing.T) {
 	conn.Close()
 	if resp.Type != buildproto.MsgNeedFull || !resp.NeedFull {
 		t.Fatalf("expected MsgNeedFull, got %+v", resp)
+	}
+	cancel()
+	<-done
+}
+
+func TestCleanAllBelowLimitRemovesIdleAndCachesKeepsRunning(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "work")
+	sock := shortSockPath(t)
+	now := time.Unix(1_700_000_000, 0)
+	w, err := New(Options{
+		Dir:              dir,
+		Socket:           sock,
+		BuildDiskLimitGB: 15,
+		BuildCopyHours:   24,
+		Now:              func() time.Time { return now },
+		Statfs:           func(string) (uint64, uint64, error) { return 20 << 30, 50 << 30, nil },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.sizeFn = func(context.Context, string) int64 { return 1024 }
+
+	makeFile(t, filepath.Join(dir, "builds", "IDLE-1", "a.txt"), 1)
+	makeFile(t, filepath.Join(dir, "builds", "RUN-1", "a.txt"), 1)
+	makeFile(t, filepath.Join(dir, ".cache", "go-build", "a.bin"), 1)
+	makeFile(t, filepath.Join(dir, ".cache", "pnpm", "store", "v10", "pkg"), 1)
+	makeFile(t, filepath.Join(dir, ".cache", "unknown-tool", "data"), 1)
+	makeFile(t, filepath.Join(dir, ".cache", "cargo", "bin", "rustc"), 1)
+	makeFile(t, filepath.Join(dir, ".cache", "go", "bin", "go"), 1)
+
+	w.diskMeta.CopyUsed["IDLE-1"] = now.Add(-1 * time.Hour).UnixMilli()
+	w.diskMeta.CopyUsed["RUN-1"] = now.Add(-1 * time.Hour).UnixMilli()
+	w.applyLimits(15, 24, 5, true, []string{"IDLE-1", "RUN-1"})
+
+	// With RUN-1 active, cleanAll removes idle copy and defers cache cleanup.
+	w.mu.Lock()
+	w.active["run-1"] = &activeRun{workKey: "RUN-1", cancel: func() {}}
+	w.mu.Unlock()
+
+	removed := w.cleanVolume(context.Background(), "", cleanAll)
+	if len(removed) != 1 || removed[0] != "IDLE-1" {
+		t.Fatalf("expected IDLE-1 removed, got %v", removed)
+	}
+	if !pathExists(filepath.Join(dir, "builds", "RUN-1")) {
+		t.Fatal("running copy must not be removed by cleanAll")
+	}
+	if !pathExists(filepath.Join(dir, ".cache", "go-build", "a.bin")) {
+		t.Fatal("cache must wait for active build to end")
+	}
+
+	// Once active build ends, cleanAll clears caches including pnpm store and unknown .cache dir,
+	// while keeping .cache/cargo/bin and .cache/go/bin.
+	w.mu.Lock()
+	delete(w.active, "run-1")
+	w.mu.Unlock()
+	w.cleanVolume(context.Background(), "", cleanAll)
+
+	for _, gone := range []string{
+		filepath.Join(dir, ".cache", "go-build", "a.bin"),
+		filepath.Join(dir, ".cache", "pnpm", "store", "v10", "pkg"),
+		filepath.Join(dir, ".cache", "unknown-tool"),
+	} {
+		if pathExists(gone) {
+			t.Fatalf("expected %s removed by cleanAll", gone)
+		}
+	}
+	for _, kept := range []string{
+		filepath.Join(dir, ".cache", "cargo", "bin", "rustc"),
+		filepath.Join(dir, ".cache", "go", "bin", "go"),
+	} {
+		if !pathExists(kept) {
+			t.Fatalf("expected %s kept by cleanAll", kept)
+		}
+	}
+}
+
+func TestCleanFreeBelowLimitWithEnoughFreeSpaceRemovesNothing(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "work")
+	sock := shortSockPath(t)
+	now := time.Unix(1_700_000_000, 0)
+	w, err := New(Options{
+		Dir:              dir,
+		Socket:           sock,
+		BuildDiskLimitGB: 15,
+		BuildCopyHours:   24,
+		MinFreeGB:        5,
+		Now:              func() time.Time { return now },
+		Statfs:           func(string) (uint64, uint64, error) { return 20 << 30, 50 << 30, nil },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.sizeFn = func(context.Context, string) int64 { return 1024 }
+
+	makeFile(t, filepath.Join(dir, "builds", "IDLE-1", "a.txt"), 1)
+	makeFile(t, filepath.Join(dir, ".cache", "go-build", "a.bin"), 1)
+	w.diskMeta.CopyUsed["IDLE-1"] = now.Add(-1 * time.Hour).UnixMilli()
+	w.applyLimits(15, 24, 5, true, []string{"IDLE-1"})
+
+	removed := w.cleanVolume(context.Background(), "", cleanFree)
+	if len(removed) != 0 {
+		t.Fatalf("expected nothing removed, got %v", removed)
+	}
+	if !pathExists(filepath.Join(dir, "builds", "IDLE-1")) {
+		t.Fatal("idle copy must stay when below limit and free space is enough")
+	}
+	if !pathExists(filepath.Join(dir, ".cache", "go-build", "a.bin")) {
+		t.Fatal("cache must stay when below limit and free space is enough")
+	}
+}
+
+func TestRefusedLowSpaceRunSendsErrorWhileSyncFramesArrive(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "work")
+	sock := shortSockPath(t)
+	w, err := New(Options{
+		Dir:              dir,
+		Socket:           sock,
+		BuildDiskLimitGB: 15,
+		MinFreeGB:        5,
+		DiskInterval:     time.Hour,
+		Statfs:           func(string) (uint64, uint64, error) { return 1 << 30, 50 << 30, nil },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- w.Run(ctx) }()
+
+	conn := dialWorker(t, sock)
+	_ = buildproto.WriteFrame(conn, buildproto.WorkerMsg{
+		Type:       buildproto.MsgRun,
+		Protocol:   buildproto.ProtocolVersion,
+		ID:         "low-sync",
+		WorkKey:    "KUR-SYNC",
+		Command:    "echo should-not-run",
+		TimeoutSec: 30,
+		FullSync:   true,
+	})
+	// Simulate files still being sent before MsgRunStart.
+	_ = buildproto.WriteFrame(conn, buildproto.WorkerMsg{
+		Type: buildproto.MsgFileData,
+		ID:   "low-sync",
+		Data: []byte("hello"),
+	})
+	_ = buildproto.WriteFrame(conn, buildproto.WorkerMsg{Type: buildproto.MsgRunStart, ID: "low-sync"})
+
+	var resp buildproto.WorkerMsg
+	if err := buildproto.ReadFrame(conn, &resp); err != nil {
+		t.Fatalf("read resp: %v", err)
+	}
+	conn.Close()
+	if resp.Type != buildproto.MsgError || !strings.Contains(resp.Error, "not enough disk space on the builder:") {
+		t.Fatalf("expected clear low-space error while files are sent, got %+v", resp)
 	}
 	cancel()
 	<-done
