@@ -1981,7 +1981,7 @@ follow the rules of this document and call the same services. `task_id` takes an
   rights are checked again when the bytes arrive.
 - `link_page_to_task` takes the link away with `unlink`.
 - `claim_task` answers `{run?, task, already_held?, for_agents?, linking_code?}`, the task as `get_task` has it with
-  `handover`, `comments`, `blockers`, `pages` and `code` (including `handover_count`), without `run`. A write that takes a task away from somebody names them in `taken_from`, `update_tasks` by key.
+  `handover`, `comments`, `blockers`, `pages` and `code` (including `handover_count`), without `run`. For an agent, `get_task` and `claim_task` include `assigned_by` (name) when someone other than its owner or itself assigned the task; otherwise it is omitted. A write that takes a task away from somebody names them in `taken_from`, `update_tasks` by key.
 - `create_page` takes `template` (name or ID). Pages in answers have `state` and `missing`.
 - Pages in answers, also those of `search`, have `confirmed: {by?, at, changed}` when a person confirmed them, and `replaced_by: {id, title}` when
   another page took their place, or `{}` when the caller cannot read that one. The `pages` of a task have only `replaced_by`. `get_page` then begins with a `note`

@@ -399,6 +399,46 @@ func TestClaimTask(t *testing.T) {
 	})
 }
 
+func TestAssignedBy(t *testing.T) {
+	each(t, func(t *testing.T, w *world) {
+		ctx := t.Context()
+		bot := must(w.CreateAgent(ctx, w.owner, w.ws, "Bot"))(t)
+		otherBot := must(w.CreateAgent(ctx, w.owner, w.ws, "OtherBot"))(t)
+		bobUser := must(w.AddUser(ctx, "Bob Member", "bob@example.com", "correct horse battery", false))(t)
+		must(0, w.DB.Q().Exec(ctx, `INSERT INTO workspace_members (workspace_id, user_id, role, joined_at) VALUES (?, ?, 'member', 1)`, w.ws, bobUser.ID))(t)
+		bob := service.Actor{UserID: bobUser.ID, Name: bobUser.Name, Kind: "human", Via: "web", SessionID: "bob-session"}
+
+		agent := connect(t, w.Service, w.owner, service.APIKeyInput{UserID: bot.User.ID, Scopes: []string{"read", "write"}})
+
+		// Owner assigns the agent: omitted.
+		must(w.UpdateIssue(ctx, w.owner, "NOVA-1", service.IssueInput{AssigneeID: ptr(bot.User.ID)}))(t)
+		if text, ok := agent.call("get_task", map[string]any{"task_id": "NOVA-1"}); !ok || strings.Contains(text, "assigned_by") {
+			t.Errorf("owner-assigned get_task: %s", text)
+		}
+		// Another member assigns the agent: included in get_task and claim_task, omitted in list_tasks.
+		must(w.UpdateIssue(ctx, bob, "NOVA-2", service.IssueInput{AssigneeID: ptr(bot.User.ID)}))(t)
+		if text, ok := agent.call("get_task", map[string]any{"task_id": "NOVA-2"}); !ok || !strings.Contains(text, `assigned_by\":\"Bob Member`) {
+			t.Errorf("other-assigned get_task: %s", text)
+		}
+		if text, ok := agent.call("list_tasks", map[string]any{"project": "NOVA"}); !ok || strings.Contains(text, "assigned_by") {
+			t.Errorf("list_tasks should omit assigned_by: %s", text)
+		}
+		if text, ok := agent.call("claim_task", map[string]any{"task_id": "NOVA-2"}); !ok || !strings.Contains(text, `assigned_by\":\"Bob Member`) {
+			t.Errorf("other-assigned claim_task: %s", text)
+		}
+		// Task assigned to another agent by Bob: omitted when read by Bot.
+		three := must(w.CreateIssue(ctx, bob, w.p.ID, service.IssueInput{Title: ptr("Three"), AssigneeID: ptr(otherBot.User.ID)}))(t)
+		if text, ok := agent.call("get_task", map[string]any{"task_id": three.Key}); !ok || strings.Contains(text, "assigned_by") {
+			t.Errorf("other agent task get_task: %s", text)
+		}
+		// Unassigned task claimed by the agent itself: omitted.
+		four := must(w.CreateIssue(ctx, w.owner, w.p.ID, service.IssueInput{Title: ptr("Four")}))(t)
+		if text, ok := agent.call("claim_task", map[string]any{"task_id": four.Key}); !ok || strings.Contains(text, "assigned_by") {
+			t.Errorf("self-claimed task: %s", text)
+		}
+	})
+}
+
 func TestUpdateTasks(t *testing.T) {
 	each(t, func(t *testing.T, w *world) {
 		c := connect(t, w.Service, w.owner, service.APIKeyInput{Scopes: []string{"read", "write"}})

@@ -116,6 +116,9 @@ type IssueDetail struct {
 	Outside bool         `json:"outside" doc:"Somebody without write rights at GitHub wrote this issue, or the one that it is a copy of"`
 	// TakenFrom is who had the issue until this change took it from them.
 	TakenFrom string `json:"-"`
+	// AssignedBy names who assigned the issue to the calling agent when that is
+	// neither its owner nor itself.
+	AssignedBy string `json:"-"`
 }
 
 type IssueLink struct {
@@ -474,6 +477,10 @@ func (s *Service) Issue(ctx context.Context, a Actor, ref string) (IssueDetail, 
 		return d, err
 	}
 	d.SecondsTaken, err = secondsTaken(ctx, q, d.Issue)
+	if err != nil {
+		return d, err
+	}
+	d.AssignedBy, err = assignedBy(ctx, q, a, d.Issue)
 	return d, err
 }
 

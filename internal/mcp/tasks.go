@@ -56,6 +56,7 @@ type taskDetail struct {
 	task
 	Description  string         `json:"description"`
 	Reporter     string         `json:"reporter,omitempty"`
+	AssignedBy   string         `json:"assigned_by,omitempty"`
 	CreatedAt    string         `json:"created_at"`
 	Fields       map[string]any `json:"custom_fields,omitempty"`
 	CommentCount int            `json:"comment_count"`
@@ -335,7 +336,7 @@ func (c *call) detail(ctx context.Context, d service.IssueDetail, include []stri
 	if v.Releases, err = c.releaseNames(ctx, d.ProjectID, d.ReleaseIDs); err != nil {
 		return out, err
 	}
-	out = taskDetail{task: v, Description: d.Description, Reporter: credited(people, d.ReporterID, d.ImportedName), CreatedAt: at(d.CreatedAt),
+	out = taskDetail{task: v, Description: d.Description, Reporter: credited(people, d.ReporterID, d.ImportedName), AssignedBy: d.AssignedBy, CreatedAt: at(d.CreatedAt),
 		CommentCount: d.CommentCount, SecondsSpent: d.SecondsSpent, SecondsTaken: d.SecondsTaken, GitHub: originView(d.GitHub, d.ResolvedAt != nil, d.Outside)}
 	if out.Run, err = c.ownRun(ctx, d.ID); err != nil {
 		return out, err
