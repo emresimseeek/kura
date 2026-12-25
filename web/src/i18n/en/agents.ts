@@ -398,6 +398,9 @@ export const agents = {
   "project.newIssues": "New issues per job",
   "project.newIssuesHint":
     "At most this many new issues per job (0 to 50). 0 disables creating issues.",
+  "project.coauthor": "Name the program as co-author",
+  "project.coauthorHint":
+    "Adds a Co-authored-by line with the program to every commit. It stays visible in the history.",
   "project.leakAllows.title": "Allowed paths (secret guard)",
   "project.leakAllows.hint":
     "Repository-relative paths or globs exempt from the commit secret guard.",

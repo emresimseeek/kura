@@ -180,6 +180,17 @@ export function AgentSettingsView({
   ];
   const canSave = perms.canEditPlace || perms.canEditSetup || perms.canEditOverrides;
 
+  // A saved setup can be off, which holds the agent back like a pause.
+  const setupOff = setupQuery.data?.enabled === false;
+
+  const handleResume = async () => {
+    if (setupOff && setupQuery.data && perms.canEditSetup) {
+      const { agent_id: _agent, day_tokens_used: _used, ...saved } = setupQuery.data;
+      await saveSetup.mutateAsync({ ...saved, enabled: true });
+    }
+    if (isPaused) await resumeAgent.mutateAsync({ id: node.agent_id, startIssues: false });
+  };
+
   const handleSave = async () => {
     if (perms.canEditPlace) {
       const nextParent = parentId === "__root__" ? null : parentId;
@@ -524,12 +535,10 @@ export function AgentSettingsView({
               variant="outline"
               pending={pauseAgent.isPending || resumeAgent.isPending}
               onClick={() =>
-                isPaused
-                  ? resumeAgent.mutate({ id: node.agent_id, startIssues: false })
-                  : pauseAgent.mutate(node.agent_id)
+                isPaused || setupOff ? void handleResume() : pauseAgent.mutate(node.agent_id)
               }
             >
-              {t(isPaused ? "agents.settings.resume" : "agents.settings.pause")}
+              {t(isPaused || setupOff ? "agents.settings.resume" : "agents.settings.pause")}
             </Button>
           )}
           {canSave && (

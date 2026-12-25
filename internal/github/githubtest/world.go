@@ -166,11 +166,12 @@ var key = sync.OnceValue(func() *rsa.PrivateKey {
 
 // App is an app of an account.
 type App struct {
-	f     *Fake
-	id    int64
-	slug  string
-	owner string
-	key   *rsa.PrivateKey
+	f         *Fake
+	id        int64
+	botUserID int64
+	slug      string
+	owner     string
+	key       *rsa.PrivateKey
 	// secret signs messages. A quiet app sends none.
 	secret string
 	quiet  bool
@@ -235,7 +236,7 @@ func (f *Fake) Code(owner, manifest string) (string, *App) {
 	if err := json.Unmarshal([]byte(manifest), &in); err != nil {
 		panic(err)
 	}
-	a := &App{f: f, id: f.id(), owner: owner, key: key(), quiet: !in.Hook.Active}
+	a := &App{f: f, id: f.id(), botUserID: f.id(), owner: owner, key: key(), quiet: !in.Hook.Active}
 	a.slug = strings.ToLower(strings.ReplaceAll(in.Name, " ", "-"))
 	a.secret = fmt.Sprintf("message-secret-%d", a.id)
 	code := fmt.Sprintf("code-%d", a.id)
@@ -256,6 +257,9 @@ func (f *Fake) NewApp(owner string) *App {
 
 // ID is the number of the app.
 func (a *App) ID() int64 { return a.id }
+
+// BotUserID is the user ID of the app's "<slug>[bot]" account, distinct from ID.
+func (a *App) BotUserID() int64 { return a.botUserID }
 
 // ClientID is its other ID, with which it signs in.
 func (a *App) ClientID() string { return "Iv1." + strconv.FormatInt(a.id, 16) }

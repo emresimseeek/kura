@@ -502,6 +502,8 @@ export interface Project {
   agents_rights: "local" | "pull_request" | "full";
   /** Allows runners to build and test in this project. */
   agents_build: boolean;
+  /** Adds a Co-authored-by trailer with the job program to agent commits. */
+  agents_coauthor: boolean;
   /** Time limit per build run in minutes (1 to 60, default 10). */
   build_minutes: number;
   /** Setup command run before the first build and when lock files change. */

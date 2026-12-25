@@ -935,6 +935,7 @@ type CommitRequest struct {
 	WorktreeKey       string
 	FormerKeys        []string
 	Message           string
+	Coauthor          string
 	AuthorName        string
 	AuthorEmail       string
 	MergeSecondParent string
@@ -1145,6 +1146,9 @@ func (m *Manager) commitTurnLocked(ctx context.Context, repoPath, wtPath string,
 	msg := strings.TrimSpace(stripTrailers(req.Message))
 	if msg == "" {
 		msg = req.IssueKey
+	}
+	if coauthor := cleanCoauthorLine(req.Coauthor); coauthor != "" && req.MergeSecondParent == "" {
+		msg += "\n\n" + coauthor
 	}
 	name := cleanGitIdent(req.AuthorName)
 	if name == "" {
@@ -1800,6 +1804,38 @@ func FormatCommitMessage(answer, issueKey, issueTitle string) string {
 		return clampLine(picked, 512)
 	}
 	return clampLine(strings.TrimSpace(issueKey+" "+issueTitle), 256)
+}
+
+// ProgramCoauthor returns the officially documented Co-authored-by trailer line
+// for prog, or "" when the program has none documented in its current official
+// documentation or source.
+func ProgramCoauthor(prog string) string {
+	switch strings.ToLower(strings.TrimSpace(prog)) {
+	case "claude code":
+		return "Co-authored-by: Claude Code <noreply@anthropic.com>"
+	case "codex":
+		return "Co-authored-by: Codex <noreply@openai.com>"
+	default:
+		// Antigravity and OpenCode do not document a co-author trailer in their
+		// current official docs or source (OpenCode removed its early bash.txt
+		// trailer by v1.0.0).
+		return ""
+	}
+}
+
+func cleanCoauthorLine(s string) string {
+	var b strings.Builder
+	for _, r := range strings.TrimSpace(s) {
+		if r < 0x20 || r == 0x7f {
+			continue
+		}
+		b.WriteRune(r)
+	}
+	line := strings.TrimSpace(b.String())
+	if !strings.HasPrefix(line, "Co-authored-by: ") || !strings.Contains(line, "<") || !strings.Contains(line, ">") {
+		return ""
+	}
+	return line
 }
 
 func stripTrailers(msg string) string {

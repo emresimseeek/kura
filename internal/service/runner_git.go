@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -25,6 +26,8 @@ const (
 	maxCILogBytes               = 8 * 1024
 	codeGitPermissions          = "git_permissions"
 	waitPermissionsPrefix       = "GitHub App needs permission approval"
+	botLookupTimeout            = 2 * time.Second
+	botLookupRetry              = 5 * time.Minute
 )
 
 // RunnerGitTokenInput is sent to POST /runner/jobs/{id}/git.
@@ -170,6 +173,128 @@ func (s *Service) retryPermissionAccount(ctx context.Context, a Actor, jobID str
 		return "", false, nil
 	}
 	return *row.AccountID, true, nil
+}
+
+// prepareJobBotEmail fetches and caches the GitHub App bot user ID for jobID
+// outside any database transaction. Failures never stop or delay a job beyond
+// botLookupTimeout and are retried after botLookupRetry.
+func (s *Service) prepareJobBotEmail(ctx context.Context, jobID string) {
+	q := s.DB.Q()
+	var j struct {
+		AgentID   *string `db:"agent_id"`
+		IssueID   *string `db:"issue_id"`
+		TalkID    *string `db:"talk_id"`
+		ProjectID string  `db:"project_id"`
+		RepoID    *string `db:"repo_id"`
+		Branch    string  `db:"branch"`
+		State     string  `db:"state"`
+	}
+	if err := q.Get(ctx, &j, `SELECT agent_id, issue_id, talk_id, project_id, repo_id, branch, state FROM agent_jobs WHERE id = ?`, jobID); err != nil || j.State != jobQueued || j.TalkID != nil || j.IssueID == nil || j.AgentID == nil {
+		return
+	}
+	var gitEmail string
+	if err := q.Get(ctx, &gitEmail, `SELECT git_email FROM agent_setups WHERE agent_id = ? AND enabled`, *j.AgentID); err != nil || strings.TrimSpace(gitEmail) != "" {
+		return
+	}
+	var is struct {
+		RepoNone bool    `db:"repo_none"`
+		RepoID   *string `db:"repo_id"`
+		Number   int64   `db:"number"`
+	}
+	if err := q.Get(ctx, &is, `SELECT repo_none, repo_id, number FROM issues WHERE id = ?`, *j.IssueID); err != nil || is.RepoNone {
+		return
+	}
+	var projKey string
+	if err := q.Get(ctx, &projKey, `SELECT key FROM projects WHERE id = ?`, j.ProjectID); err != nil {
+		return
+	}
+	_, chosenRepoID, _, err := s.resolveJobRepo(ctx, q, j.ProjectID, *j.IssueID, is.RepoNone, is.RepoID, j.RepoID, j.Branch, issueKey(projKey, is.Number))
+	if err != nil || chosenRepoID == "" {
+		return
+	}
+	var acc struct {
+		ID             string  `db:"id"`
+		AppSlug        *string `db:"app_slug"`
+		BotUserID      *int64  `db:"bot_user_id"`
+		InstallationID *int64  `db:"installation_id"`
+		State          string  `db:"state"`
+	}
+	if err := q.Get(ctx, &acc, `SELECT ga.id, ga.app_slug, ga.bot_user_id, ga.installation_id, ga.state
+		FROM git_repos gr JOIN git_accounts ga ON ga.id = gr.account_id
+		WHERE gr.id = ? AND ga.kind = 'app'`, chosenRepoID); err != nil {
+		return
+	}
+	slug := deref(acc.AppSlug)
+	if acc.BotUserID != nil || slug == "" || acc.InstallationID == nil || acc.State != "ok" {
+		return
+	}
+	if s.gitBotRetryWaiting(acc.ID) {
+		return
+	}
+	lookupCtx, cancel := context.WithTimeout(ctx, botLookupTimeout)
+	defer cancel()
+	s.lookupGitBotUserID(lookupCtx, acc.ID, slug)
+}
+
+func (s *Service) gitBotRetryWaiting(accountID string) bool {
+	s.git.mu.Lock()
+	defer s.git.mu.Unlock()
+	until, ok := s.git.botRetryAt[accountID]
+	return ok && s.clock().Before(until)
+}
+
+func (s *Service) setGitBotRetry(accountID string, retry bool) {
+	s.git.mu.Lock()
+	defer s.git.mu.Unlock()
+	if !retry {
+		delete(s.git.botRetryAt, accountID)
+		return
+	}
+	if s.git.botRetryAt == nil {
+		s.git.botRetryAt = map[string]time.Time{}
+	}
+	s.git.botRetryAt[accountID] = s.clock().Add(botLookupRetry)
+}
+
+func (s *Service) lookupGitBotUserID(ctx context.Context, accountID, slug string) {
+	client, err := s.gitClient(ctx, accountID)
+	if err != nil {
+		s.Log.Warn("looking up GitHub App bot user failed", "account", accountID, "slug", slug, "err", err)
+		s.setGitBotRetry(accountID, true)
+		return
+	}
+	user, err := client.User(ctx, slug+"[bot]")
+	if err != nil || user.ID <= 0 || (user.Type != "" && user.Type != "Bot") {
+		if err == nil {
+			err = fmt.Errorf("unexpected bot account response (id=%d type=%q)", user.ID, user.Type)
+		}
+		s.Log.Warn("looking up GitHub App bot user failed", "account", accountID, "slug", slug, "err", err)
+		s.setGitBotRetry(accountID, true)
+		return
+	}
+	if err := s.DB.Q().Exec(ctx, `UPDATE git_accounts SET bot_user_id = ? WHERE id = ? AND bot_user_id IS NULL`, user.ID, accountID); err != nil {
+		s.Log.Warn("storing GitHub App bot user id failed", "account", accountID, "slug", slug, "err", err)
+		s.setGitBotRetry(accountID, true)
+		return
+	}
+	s.setGitBotRetry(accountID, false)
+}
+
+func repoBotEmail(ctx context.Context, q *store.Q, repoID string) (string, error) {
+	var row struct {
+		AppSlug   *string `db:"app_slug"`
+		BotUserID *int64  `db:"bot_user_id"`
+	}
+	err := q.Get(ctx, &row, `SELECT ga.app_slug, ga.bot_user_id
+		FROM git_repos gr JOIN git_accounts ga ON ga.id = gr.account_id
+		WHERE gr.id = ? AND ga.kind = 'app'`, repoID)
+	if store.NotFound(err) {
+		return "", nil
+	}
+	if err != nil || row.BotUserID == nil {
+		return "", err
+	}
+	return github.BotEmail(*row.BotUserID, deref(row.AppSlug)), nil
 }
 
 var errRepoChoiceNeeded = errors.New("multiple enabled repositories; choose one on the issue")

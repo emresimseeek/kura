@@ -304,6 +304,16 @@ func (f *Fake) rest(r *http.Request) answer {
 		}
 		return answer{http.StatusOK, map[string]any{"total_count": len(list), "repositories": page}, header}
 	}
+	if len(parts) == 2 && parts[0] == "users" && r.Method == http.MethodGet {
+		if slug, okSlug := strings.CutSuffix(parts[1], "[bot]"); okSlug {
+			for _, a := range f.apps {
+				if strings.EqualFold(a.slug, slug) {
+					return ok(map[string]any{"id": a.botUserID, "login": a.slug + "[bot]", "type": "Bot"})
+				}
+			}
+		}
+		return notFound
+	}
 	var repo *Repo
 	var rest []string
 	switch {
