@@ -439,6 +439,8 @@ export const details: Record<string, string> = {
   "Program must be one of claude code, codex, antigravity or opencode":
     "Program claude code, codex, antigravity ya da opencode olmalı",
   "Select an active agent": "Etkin bir agent seç",
+  "Parent node does not belong to this team": "Üstteki agent bu takımda değil",
+  "agent_type must be runner or program": "agent_type, runner ya da program olmalı",
   "This agent cannot write in the project": "Bu agent bu projeye yazamaz",
   "A team node cannot report to itself": "Bir ekip düğümü kendisine bağlı olamaz",
   "Team tree cannot contain a cycle": "Ekip ağacında döngü olamaz",

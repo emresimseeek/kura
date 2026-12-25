@@ -156,19 +156,19 @@ export function matchesProgramConnection(
 }
 
 /**
- * Derives the live state shown in step 3 from keys created after the page opened.
- * Connections made before opening the page never trigger "allowed" or "connected".
+ * Derives the live state shown in step 3 from connections that are newer than the newest one
+ * at the time when the page opened. Those from before never trigger "allowed" or "connected".
  */
 export function resolveConnectState(
   keys: readonly ApiKey[] | undefined,
   program: ConnectProgramId,
-  openedAt: number,
+  newestBefore: number | undefined,
   ownersById: ReadonlyMap<string, Pick<KeyOwner, "name" | "program">>,
 ): ConnectState {
-  if (!keys) return "waiting";
+  if (!keys || newestBefore === undefined) return "waiting";
   let sawAllowed = false;
   for (const key of keys) {
-    if (key.created_at < openedAt) continue;
+    if (key.created_at <= newestBefore) continue;
     if (!matchesProgramConnection(key, program, ownersById)) continue;
     if (key.last_used_via === "mcp") return "connected";
     sawAllowed = true;

@@ -40,8 +40,10 @@ export default function ConnectRoute() {
   const [selected, setSelected] = useState<ConnectProgramId>(
     () => parseConnectProgram(rawProgram) ?? lastConnectProgram.get(),
   );
-  const [openedAt] = useState(() => Date.now());
-  const [pollStartedAt, setPollStartedAt] = useState(openedAt);
+  // The newest connection that was there before, in the time of the server: the clock of this
+  // computer can be wrong.
+  const newestBefore = useRef<number | undefined>(undefined);
+  const [pollStartedAt, setPollStartedAt] = useState(() => Date.now());
   const [stopped, setStopped] = useState(false);
   const [visible, setVisible] = useState(() => document.visibilityState !== "hidden");
   const seenUnknownOwners = useRef(new Set<string>());
@@ -61,17 +63,24 @@ export default function ConnectRoute() {
 
   const pollQuery = useQuery({
     queryKey: connectKeysQueryKey,
-    queryFn: ({ signal }) => api.get<ApiKey[]>("/me/api-keys", { agents: true }, signal),
+    queryFn: async ({ signal }) => {
+      const found = await api.get<ApiKey[]>("/me/api-keys", { agents: true }, signal);
+      newestBefore.current ??= Math.max(0, ...found.map((key) => key.created_at));
+      return found;
+    },
+    // An answer from before this page was opened would count as what was there.
+    gcTime: 0,
     refetchInterval: (query) =>
       stopped ||
       !visible ||
-      resolveConnectState(query.state.data, selected, openedAt, ownersById) === "connected"
+      resolveConnectState(query.state.data, selected, newestBefore.current, ownersById) ===
+        "connected"
         ? false
         : pollIntervalMs,
     refetchIntervalInBackground: false,
   });
 
-  const state = resolveConnectState(pollQuery.data, selected, openedAt, ownersById);
+  const state = resolveConnectState(pollQuery.data, selected, newestBefore.current, ownersById);
   const connected = state === "connected";
 
   // Re-fetch workspace members once when a brand-new connection points to an agent not cached yet.
@@ -79,7 +88,12 @@ export default function ConnectRoute() {
     if (!pollQuery.data) return;
     let sawUnknown = false;
     for (const key of pollQuery.data) {
-      if (key.created_at < openedAt || key.revoked_at !== null || key.kind === "key") continue;
+      if (
+        key.created_at <= (newestBefore.current ?? 0) ||
+        key.revoked_at !== null ||
+        key.kind === "key"
+      )
+        continue;
       if (ownersById.has(key.user_id) || seenUnknownOwners.current.has(key.user_id)) continue;
       seenUnknownOwners.current.add(key.user_id);
       sawUnknown = true;
@@ -89,7 +103,7 @@ export default function ConnectRoute() {
         predicate: (query) => query.queryKey[0] === "workspace" && query.queryKey[2] === "members",
       });
     }
-  }, [pollQuery.data, openedAt, ownersById, queryClient]);
+  }, [pollQuery.data, ownersById, queryClient]);
 
   // Pause polling when hidden; stop after 10 minutes of wall-clock waiting.
   useEffect(() => {
@@ -254,8 +268,10 @@ function InstructionsView({
       return (
         <div className="grid gap-3">
           <p className="text-muted-foreground">
-            <code className="font-mono text-[13px] text-foreground">{instructions.filePath}</code>
-            {programId === "antigravity" && <> · {t("settings.connect.antigravityOpen")}</>}
+            <code className="block font-mono text-[13px] text-foreground">
+              {instructions.filePath}
+            </code>
+            {programId === "antigravity" && t("settings.connect.antigravityOpen")}
           </p>
           <CodeBox value={instructions.config} copyLabel={t("settings.connect.copyConfig")} />
         </div>
@@ -264,8 +280,9 @@ function InstructionsView({
       return (
         <div className="grid gap-3">
           <p className="text-muted-foreground">
-            <code className="font-mono text-[13px] text-foreground">{instructions.filePath}</code>
-            {" · "}
+            <code className="block font-mono text-[13px] text-foreground">
+              {instructions.filePath}
+            </code>
             {t("settings.connect.opencodeNote")}
           </p>
           <CodeBox value={instructions.config} copyLabel={t("settings.connect.copyConfig")} />
