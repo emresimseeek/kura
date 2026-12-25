@@ -221,6 +221,7 @@ type diskSettingsState struct {
 	Remote       DiskSettings `json:"remote,omitempty"`
 	HasRemote    bool         `json:"has_remote,omitempty"`
 	SeenCleanIDs []string     `json:"seen_clean_ids,omitempty"`
+	SeenCheckIDs []string     `json:"seen_check_ids,omitempty"`
 }
 
 func diskSettingsStatePath(stateDir string) string {
@@ -240,12 +241,18 @@ func loadDiskSettingsState(stateDir string) diskSettingsState {
 	if len(st.SeenCleanIDs) > maxSeenCleanIDs {
 		st.SeenCleanIDs = st.SeenCleanIDs[len(st.SeenCleanIDs)-maxSeenCleanIDs:]
 	}
+	if len(st.SeenCheckIDs) > maxSeenCleanIDs {
+		st.SeenCheckIDs = st.SeenCheckIDs[len(st.SeenCheckIDs)-maxSeenCleanIDs:]
+	}
 	return st
 }
 
 func saveDiskSettingsState(stateDir string, st diskSettingsState) error {
 	if len(st.SeenCleanIDs) > maxSeenCleanIDs {
 		st.SeenCleanIDs = st.SeenCleanIDs[len(st.SeenCleanIDs)-maxSeenCleanIDs:]
+	}
+	if len(st.SeenCheckIDs) > maxSeenCleanIDs {
+		st.SeenCheckIDs = st.SeenCheckIDs[len(st.SeenCheckIDs)-maxSeenCleanIDs:]
 	}
 	raw, err := json.Marshal(st)
 	if err != nil {
