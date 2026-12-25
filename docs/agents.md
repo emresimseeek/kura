@@ -162,7 +162,7 @@ sprints, releases and people. `me` is the agent itself, under the name that its 
 
 | Area | Tools |
 |---|---|
-| Who and where | `whoami`, `list_workspaces`, `list_workspace_members`, `list_projects`, `get_project`, `create_project`, `update_project`, `team_status`, `message_agent`, `stop_agent_job`, `propose_agent`, `order_builds` |
+| Who and where | `whoami`, `list_workspaces`, `list_workspace_members`, `list_projects`, `get_project`, `create_project`, `update_project`, `team_status`, `get_job_summary`, `open_paths`, `message_agent`, `stop_agent_job`, `propose_agent`, `order_builds` |
 | Tasks | `list_tasks`, `claim_task`, `ask_question`, `answer_question`, `decide_plan`, `get_task`, `create_task`, `duplicate_task`, `update_task`, `update_tasks`, `update_task_status`, `update_task_assignee`, `move_task`, `delete_task`, `list_task_activity` |
 | Relations, links and labels | `create_task_relation`, `get_task_relations`, `delete_task_relation`, `add_task_link`, `update_task_link`, `delete_task_link`, `list_workspace_labels`, `create_label`, `update_label`, `delete_label`, `attach_label_to_task`, `detach_label_from_task` |
 | Comments and time | `create_task_comment`, `list_task_comments`, `update_task_comment`, `delete_task_comment`, `create_time_entry`, `update_time_entry`, `list_task_time_entries` |

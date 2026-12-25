@@ -436,7 +436,7 @@ about itself, so it proves nothing and gives no right.
 
 ```ts
 Project = {id, workspace_id, key, name, description, icon, visibility: "workspace"|"private"|"public", sprints_enabled, agent_approval, release_auto,
-  agent_quiet_minutes, agent_take_back, agents_run: boolean, agents_rights: "local"|"pull_request"|"full", agents_build: boolean, agents_browser: boolean, agents_coauthor: boolean, build_minutes: int, build_setup: string, build_net_list: boolean, agents_internet: "off"|"docs"|"read"|"open", agents_found: "backlog"|"todo", agents_new_issues: int, agents_merge: "person"|"auto"|"top_agent", agents_follow: "never"|"needed"|"always", agents_stack: boolean, agents_ci_attempts: number, agents_month_tokens: int, agents_reviewer_id: id|null, agents_review_rounds: int, parent_done: "off"|"tell"|"finish", archive_after_days: number, sprints_auto: boolean, sprints_auto_by: id|null, standards: "inherit"|"on"|"off", standards_enabled: boolean, dates: "inherit"|"on"|"off", dates_from: number|null, rank, archived_at, created_at, updated_at, access: "read"|"write"|"manage", issue_count, done_count,
+  agent_quiet_minutes, agent_take_back, agents_run: boolean, agents_rights: "local"|"pull_request"|"full", agents_build: boolean, agents_browser: boolean, agents_coauthor: boolean, build_minutes: int, build_setup: string, build_net_list: boolean, agents_internet: "off"|"docs"|"read"|"open", agents_found: "backlog"|"todo", agents_new_issues: int, agents_merge: "person"|"auto"|"top_agent", agents_follow: "never"|"needed"|"always", agents_stack: boolean, agents_ci_attempts: number, agents_month_tokens: int, agents_at_once: int, agents_answer: "people"|"above", agents_plans: "people"|"above", agents_side: boolean, agents_reviewer_id: id|null, agents_review_rounds: int, parent_done: "off"|"tell"|"finish", archive_after_days: number, sprints_auto: boolean, sprints_auto_by: id|null, standards: "inherit"|"on"|"off", standards_enabled: boolean, dates: "inherit"|"on"|"off", dates_from: number|null, rank, archived_at, created_at, updated_at, access: "read"|"write"|"manage", issue_count, done_count,
   finished_recently: number, next_due_date, statuses: Status[], types: IssueType[]}
 ProjectDetail = Project & {agent_text, agents_month_tokens_used: int, agents_merge_note?: string, build_no_worker: boolean, build_net_hosts: string[], transitions: Transition[], fields: CustomField[], members: {user_id, role}[], space_id,
   required_fields: {[type_id]: string[]}}
@@ -733,7 +733,7 @@ in progress, counts as having worked on it. An agent cannot finish an issue that
 | PATCH, DELETE `/issue-urls/{id}` | `{title, state}` | IssueUrl |
 | POST `/issues/{issue}/claim`, `/projects/{id}/claim` | `{due_date?}` or none | Claim |
 | POST `/issues/{issue}/agent/approve`, `/issues/{issue}/agent/resend`, `/issues/{issue}/agent/take-back` | | Issue |
-| POST `/issues/{issue}/agent/stop` | | Issue |
+| POST `/issues/{issue}/agent/stop` | | Issue (since 2.2, an agent not named in `works_for_agents` or above in the team receives 403 `forbidden`) |
 | GET `/issues/{issue}/runs` | | AgentRun[], newest first |
 | PATCH `/issues/{issue}/run` | `{line?, url?}` | AgentRun |
 | POST `/issues/{issue}/questions` | `{body, explanation?, options: string[]}` or `{plan}` | Question |
@@ -792,7 +792,7 @@ Issue = {id, project_id, number, key, type_id, parent_id, status_id, sprint_id, 
   label_ids: string[], fields: {[field_id]: value}, comment_count, blocked: boolean, child_count, child_done_count,
   checklist_total: number, checklist_done: number, pull_request_state: null|"open"|"draft"|"merged"|"closed",
   build_state: "running"|"passed"|"failed"|null, standard_missing: StandardMissing[],
-  epic_id: id|null, run_started_at: time|null, run_line: string,
+  epic_id: id|null, run_started_at: time|null, run_line: string, plan_person: boolean,
   waits_for: null|"question"|"plan"|"approval"|"not_started"|"quiet"|"status", waits_since: time|null, waits_for_you: boolean}
 IssueDetail = Issue & {description, imported_name: string|null, urls: IssueUrl[], code: IssueCode[], release_ids, links: IssueLink[], children: Issue[], parent: Issue|null,
   pages: {id, title, space_id, origin}[], files: File[], watching: boolean, seconds_spent,
@@ -801,7 +801,7 @@ IssueDetail = Issue & {description, imported_name: string|null, urls: IssueUrl[]
   github: IssueGitHub|null, outside: boolean}
 Handover = {id, issue_id, author_id, imported_name: string|null, done: string, not_done: string, location: string, watch_out: string, created_at}
 Question = {id, issue_id, kind: "question"|"plan", asked_by, imported_name: string|null, body: string, explanation: string, options: string[],
-  state: "open"|"answered"|"withdrawn"|"closed", answer: string|null, approved: boolean|null, answered_by, answered_name: string|null, comment_id, created_at, closed_at}
+  state: "open"|"answered"|"withdrawn"|"closed", answer: string|null, approved: boolean|null, answered_by, answered_name: string|null, for_person: boolean, passed_on_by: id|null, comment_id, created_at, closed_at}
 AgentRun = {id, issue_id, agent_id, program: string, started_at, last_seen_at: time|null, ended_at,
   result: null|"done"|"review"|"given_back"|"taken_back"|"stopped"|"replaced", line: string, line_at: time|null, url: string, usage: RunUsage|null}
 RunUsage = {tokens: number, input: number, cache_write: number, cache_read: number, output: number, shared: number,
@@ -1069,7 +1069,7 @@ Each works for issues and pages: `/issues/{issue}/...` and `/pages/{id}/...`.
 | PUT, DELETE `.../watch` | | 204 |
 
 ```ts
-Comment = {id, issue_id, page_id, parent_id, author_id, imported_name: string|null, body, resolved_at, edited_at, created_at}
+Comment = {id, issue_id, page_id, parent_id, author_id, imported_name: string|null, body, resolved_at, edited_at, agent_message: boolean, to_agent_id?: id|null, message_waits?: boolean, created_at}
 File = {id, issue_id, page_id, uploaded_by, name, mime_type, size, created_at, url}
 Event = {id, workspace_id, project_id, issue_id, page_id, actor_id, via: "web"|"api"|"mcp"|"import"|"system", kind, field, old_value, new_value, created_at}
 ```

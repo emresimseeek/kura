@@ -1055,6 +1055,9 @@ func (w *world) try(t *testing.T, e endpoint, p persona, want outcome) {
 	if r.status >= 400 {
 		code = str(r.errorBody(t), "code")
 	}
+	if p == agentKey && e.method == "POST" && e.path == "/issues/{issue}/agent/stop" {
+		want = forbidden
+	}
 	if outcomeOf(r.status, code)&want == 0 {
 		t.Errorf("%s: want %s, got %s", r.sent, want, r)
 		return
