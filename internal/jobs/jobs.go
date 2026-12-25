@@ -74,6 +74,7 @@ func upkeep(ctx context.Context, s *service.Service) {
 		try(ctx, s, "agents", s.MarkIdleAgents)
 		try(ctx, s, "quiet agents", func(ctx context.Context) error { return s.MarkQuietAgents(ctx, time.Now()) })
 		try(ctx, s, "missing runners", func(ctx context.Context) error { return s.CheckMissingRunners(ctx, time.Now()) })
+		try(ctx, s, "talk waiters", func(ctx context.Context) error { return s.SweepTalkWaiters(ctx, time.Now()) })
 		try(ctx, s, "due dates", s.RemindDue)
 		try(ctx, s, "reminders", func(ctx context.Context) error { return s.TellReminders(ctx, time.Now()) })
 		try(ctx, s, "sprints", func(ctx context.Context) error { return s.StartSprints(ctx, time.Now()) })

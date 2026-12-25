@@ -69,6 +69,9 @@ func (s *Service) StopAgent(ctx context.Context, a Actor, ref string) (Issue, er
 		is, err = s.shownIssue(ctx, q, a, is.ID)
 		return err
 	})
+	if err == nil {
+		_ = s.deliverPendingTalkNotices(ctx, s.clock())
+	}
 	return is, err
 }
 

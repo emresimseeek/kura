@@ -521,6 +521,8 @@ const (
 type agentMessageMeta struct {
 	FromIssue string `json:"from_issue,omitempty"`
 	Waits     bool   `json:"waits,omitempty"`
+	FromTalk  bool   `json:"from_talk,omitempty"`
+	Late      bool   `json:"late,omitempty"`
 }
 
 func formatAgentMessageInput(authorName, body string, outside bool, meta agentMessageMeta) string {
@@ -540,6 +542,12 @@ func formatAgentMessageInput(authorName, body string, outside bool, meta agentMe
 	}
 	if meta.Waits {
 		b.WriteString("Waits for answer: yes\n")
+	}
+	if meta.FromTalk {
+		b.WriteString("Reply required: write back to the sender with message_agent on this issue (your reply returns to the sender's chat).\n")
+	}
+	if meta.Late {
+		b.WriteString("Late answer: yes\n")
 	}
 	if outside {
 		b.WriteString("Outside text: yes (sender job saw outside/untrusted text)\n")
@@ -671,8 +679,10 @@ func (s *Service) notifyMessageLimit(ctx context.Context, q *store.Q, p Project,
 // as an input to the receiver's open job (or starts a queued job with reason agent_message).
 func (s *Service) MessageAgent(ctx context.Context, a Actor, in MessageAgentInput) (MessageAgentResult, error) {
 	var (
-		out      MessageAgentResult
-		limitErr error
+		out             MessageAgentResult
+		limitErr        error
+		closedWaiterIDs []string
+		noticeNow       int64
 	)
 	if a.Kind != "agent" {
 		return out, fail(http.StatusForbidden, "forbidden", "Only agents use message_agent")
@@ -742,6 +752,7 @@ func (s *Service) MessageAgent(ctx context.Context, a Actor, in MessageAgentInpu
 			// that a sender merely saw, as with an open internet, does not.
 			senderConfined = a.outsideConfined()
 			fromIssueKey   string
+			senderTalkID   string
 		)
 		if a.JobID != "" {
 			senderJob, err := loadJob(ctx, q, a.JobID)
@@ -752,6 +763,7 @@ func (s *Service) MessageAgent(ctx context.Context, a Actor, in MessageAgentInpu
 				return err
 			}
 			senderConfined = senderConfined || senderJob.OutsideIssue
+			senderTalkID = deref(senderJob.TalkID)
 			if senderJob.IssueID != nil && *senderJob.IssueID != is.ID {
 				if err := q.Get(ctx, &fromIssueKey, `SELECT p.key || '-' || i.number FROM issues i JOIN projects p ON p.id = i.project_id WHERE i.id = ?`, *senderJob.IssueID); err != nil {
 					return err
@@ -759,6 +771,7 @@ func (s *Service) MessageAgent(ctx context.Context, a Actor, in MessageAgentInpu
 			}
 		}
 		senderOutside = senderOutside || senderConfined
+		noticeNow = now
 
 		commentBody := msg
 		if fromIssueKey != "" {
@@ -783,14 +796,38 @@ func (s *Service) MessageAgent(ctx context.Context, a Actor, in MessageAgentInpu
 		}
 		out.Comment = cm
 
-		meta := toJSON(agentMessageMeta{FromIssue: fromIssueKey, Waits: in.Waits})
+		// If this message answers a question asked from a project talk, return it
+		// directly to that chat instead of starting a job of the asker on the issue.
+		if replyTalkID, waiterID, late, matched, err := matchTalkWaiterForReply(ctx, q, is.ID, callerMain, recvMain, now); err != nil {
+			return err
+		} else if matched {
+			talkMeta := talkInputMeta{IssueID: is.ID, IssueKey: is.Key, WaiterID: waiterID, Late: late}
+			out.JobID, out.Queued, out.Note, err = s.deliverTalkInput(ctx, q, replyTalkID, acc.Project.ID, callerMain, inputKindTalkAgentAnswer, msg, senderOutside, senderConfined, talkMeta, now, false)
+			return err
+		}
+
+		meta := toJSON(agentMessageMeta{FromIssue: fromIssueKey, Waits: in.Waits, FromTalk: senderTalkID != ""})
+		recordWaiter := func(targetJobID, questionInputID *string, noAnswerReason string) error {
+			if senderTalkID == "" {
+				return nil
+			}
+			wid, closed, err := s.recordTalkWaiter(ctx, q, senderTalkID, acc.Project.ID, is.ID, callerMain, recvMain, cm.ID, targetJobID, questionInputID, noAnswerReason, now)
+			if err != nil {
+				return err
+			}
+			if closed {
+				closedWaiterIDs = append(closedWaiterIDs, wid)
+			}
+			return nil
+		}
 		var open []AgentJob
 		if err := q.Select(ctx, &open, jobSelect+`WHERE j.agent_id = ? AND j.issue_id = ? AND j.state IN ('queued', 'running', 'waiting') LIMIT 1`, recvMain, is.ID); err != nil {
 			return err
 		}
 		if len(open) > 0 {
+			inpID := store.NewID()
 			if err := q.Insert(ctx, "agent_job_inputs", "id, job_id, kind, body, author_id, outside, outside_job, meta, created_at",
-				store.NewID(), open[0].ID, "agent_message", msg, callerMain, senderOutside, senderConfined, meta, now); err != nil {
+				inpID, open[0].ID, "agent_message", msg, callerMain, senderOutside, senderConfined, meta, now); err != nil {
 				return err
 			}
 			if err := s.publishJobTarget(ctx, q, open[0].ID, open[0].IssueID, open[0].TalkID, acc.Project.ID, "job.changed", nil); err != nil {
@@ -798,6 +835,32 @@ func (s *Service) MessageAgent(ctx context.Context, a Actor, in MessageAgentInpu
 			}
 			if !isWaitDetailText(open[0].Detail) {
 				s.wakeRunners(q, deref(open[0].RunnerID))
+			}
+			noAnswer := ""
+			if senderTalkID != "" {
+				var rState struct {
+					PausedAt   *int64 `db:"paused_at"`
+					LastSeenAt *int64 `db:"last_seen_at"`
+				}
+				switch {
+				case open[0].RunnerID == nil:
+					noAnswer = talkNoAnswerNoRunner
+				default:
+					if paused, pErr := isPaused(ctx, q, recvMain); pErr != nil {
+						return pErr
+					} else if paused {
+						noAnswer = talkNoAnswerPaused
+					} else if rErr := q.Get(ctx, &rState, `SELECT paused_at, last_seen_at FROM runners WHERE id = ?`, *open[0].RunnerID); store.NotFound(rErr) {
+						noAnswer = talkNoAnswerNoRunner
+					} else if rErr != nil {
+						return rErr
+					} else if runnerAwayForTalkWait(rState.PausedAt, rState.LastSeenAt, open[0].State == jobRunning, now) {
+						noAnswer = talkNoAnswerRunnerAway
+					}
+				}
+			}
+			if err := recordWaiter(&open[0].ID, &inpID, noAnswer); err != nil {
+				return err
 			}
 			out.JobID, out.Queued = open[0].ID, true
 			return nil
@@ -809,32 +872,40 @@ func (s *Service) MessageAgent(ctx context.Context, a Actor, in MessageAgentInpu
 		}
 		if !okSetup || setup.RunnerID == nil {
 			out.Note = "Comment saved; receiver has no active runner setup"
-			return nil
+			return recordWaiter(nil, nil, talkNoAnswerNoRunner)
 		}
 		if paused, err := isPaused(ctx, q, recvMain); err != nil {
 			return err
 		} else if paused {
 			out.Note = "Comment saved; receiver is paused"
-			return nil
+			return recordWaiter(nil, nil, talkNoAnswerPaused)
 		}
-		var runnerOwner string
-		if err := q.Get(ctx, &runnerOwner, `SELECT user_id FROM runners WHERE id = ?`, *setup.RunnerID); store.NotFound(err) {
+		var runnerRow struct {
+			Owner      string `db:"user_id"`
+			PausedAt   *int64 `db:"paused_at"`
+			LastSeenAt *int64 `db:"last_seen_at"`
+		}
+		if err := q.Get(ctx, &runnerRow, `SELECT user_id, paused_at, last_seen_at FROM runners WHERE id = ?`, *setup.RunnerID); store.NotFound(err) {
 			out.Note = "Comment saved; receiver runner is unavailable"
-			return nil
+			return recordWaiter(nil, nil, talkNoAnswerNoRunner)
 		} else if err != nil {
 			return err
 		}
-		if runnerOwner != owner {
+		if runnerRow.Owner != owner {
 			out.Note = "Comment saved; receiver runner owner mismatch"
-			return nil
+			return recordWaiter(nil, nil, talkNoAnswerNoRunner)
 		}
 		if lvl, err := agentProjectLevel(ctx, q, recvMain, acc.Project.ID); err != nil {
 			return err
 		} else if lvl < canWrite {
 			out.Note = "Comment saved; receiver cannot write in this project"
-			return nil
+			return recordWaiter(nil, nil, talkNoAnswerNoRunner)
 		}
 
+		noAnswer := ""
+		if senderTalkID != "" && runnerAwayForTalkWait(runnerRow.PausedAt, runnerRow.LastSeenAt, false, now) {
+			noAnswer = talkNoAnswerRunnerAway
+		}
 		jobID := store.NewID()
 		waitDetail, err := jobWaitReasonFor(ctx, q, jobID, is.ID, is.StatusID)
 		if err != nil {
@@ -844,12 +915,21 @@ func (s *Service) MessageAgent(ctx context.Context, a Actor, in MessageAgentInpu
 			jobID, recvMain, is.ID, acc.Project.ID, setup.RunnerID, setup.Program, "agent_message", jobQueued, 0, waitDetail, callerMain, now); err != nil {
 			if store.Conflict(err) {
 				out.Note = "Comment saved; another job opened simultaneously"
-				return nil
+				var raceOpen []AgentJob
+				if err2 := q.Select(ctx, &raceOpen, jobSelect+`WHERE j.agent_id = ? AND j.issue_id = ? AND j.state IN ('queued', 'running', 'waiting') LIMIT 1`, recvMain, is.ID); err2 != nil {
+					return err2
+				}
+				var tid *string
+				if len(raceOpen) > 0 {
+					tid = &raceOpen[0].ID
+				}
+				return recordWaiter(tid, nil, noAnswer)
 			}
 			return err
 		}
+		inpID := store.NewID()
 		if err := q.Insert(ctx, "agent_job_inputs", "id, job_id, kind, body, author_id, outside, outside_job, meta, created_at",
-			store.NewID(), jobID, "agent_message", msg, callerMain, senderOutside, senderConfined, meta, now); err != nil {
+			inpID, jobID, "agent_message", msg, callerMain, senderOutside, senderConfined, meta, now); err != nil {
 			return err
 		}
 		if err := s.publishJobTarget(ctx, q, jobID, &is.ID, nil, acc.Project.ID, "job.changed", nil); err != nil {
@@ -857,6 +937,9 @@ func (s *Service) MessageAgent(ctx context.Context, a Actor, in MessageAgentInpu
 		}
 		if waitDetail == "" {
 			s.wakeRunners(q, deref(setup.RunnerID))
+		}
+		if err := recordWaiter(&jobID, &inpID, noAnswer); err != nil {
+			return err
 		}
 		out.JobID, out.Queued = jobID, true
 		return nil
@@ -866,6 +949,11 @@ func (s *Service) MessageAgent(ctx context.Context, a Actor, in MessageAgentInpu
 	}
 	if limitErr != nil {
 		return MessageAgentResult{}, limitErr
+	}
+	if len(closedWaiterIDs) > 0 {
+		if dErr := s.deliverTalkNoAnswers(ctx, closedWaiterIDs, noticeNow); dErr != nil {
+			s.Log.Warn("failed to deliver talk no-answer notice", "err", dErr)
+		}
 	}
 	return out, nil
 }
