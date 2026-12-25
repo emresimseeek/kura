@@ -806,8 +806,8 @@ func classifyClaudeError(errCode, msg string, limitRejected bool) Outcome {
 	return classifyText(errCode + " " + msg)
 }
 
-// CurrentUsage returns the cumulative token totals known so far for this session.
-func (s *claudeSession) CurrentUsage() []Usage {
+// UsageSnapshot returns the cumulative token totals known so far for this session.
+func (s *claudeSession) UsageSnapshot() []Usage {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.usageLocked()

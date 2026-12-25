@@ -803,8 +803,8 @@ func (s *acpSession) Stop(grace time.Duration) {
 	s.proc.Stop(grace)
 }
 
-// CurrentUsage returns the cumulative token totals reported so far across completed turns.
-func (s *acpSession) CurrentUsage() []Usage {
+// UsageSnapshot returns the cumulative token totals reported so far across completed turns.
+func (s *acpSession) UsageSnapshot() []Usage {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return usageSlice(s.usageByModel)

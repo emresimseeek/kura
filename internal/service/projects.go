@@ -262,7 +262,7 @@ type ProjectInput struct {
 	AgentsRights      *string `json:"agents_rights,omitempty" enum:"local,pull_request,full" doc:"What a runner may do with git for this project"`
 	AgentsBuild       *bool   `json:"agents_build,omitempty" doc:"Allows runners to build and test in this project"`
 	AgentsNetwork     *bool   `json:"agents_network,omitempty" doc:"Allows agent shells to access the network beyond Kura"`
-	AgentsMonthTokens *int64  `json:"agents_month_tokens,omitempty" doc:"Monthly token budget across all agents in the project (0 is unlimited, default 10,000,000)"`
+	AgentsMonthTokens *int64  `json:"agents_month_tokens,omitempty" doc:"Monthly token budget across all agents in the project (0 is unlimited, default 100,000,000)"`
 	ParentDone        *string `json:"parent_done,omitempty" enum:"off,tell,finish" doc:"What happens when the last open child of an issue is finished"`
 	ArchiveAfter      *int64  `json:"archive_after_days,omitempty" enum:"0,7,14,30,90" doc:"Archives issues this long after they were finished. 0 is off"`
 	SprintsAuto       *bool   `json:"sprints_auto,omitempty" doc:"The next sprint begins by itself on its first day, and the one before it is closed"`
@@ -729,6 +729,9 @@ func (s *Service) UpdateProject(ctx context.Context, a Actor, id string, in Proj
 			if err := s.cancelInaccessibleJobs(ctx, q, a, "j.project_id = ?", id); err != nil {
 				return err
 			}
+			if err := removeInaccessibleTeamNodes(ctx, q, "n.project_id = ?", id); err != nil {
+				return err
+			}
 			if err := s.disconnectLost(ctx, q, p, saw); err != nil {
 				return err
 			}
@@ -928,6 +931,9 @@ func (s *Service) MoveProject(ctx context.Context, a Actor, id string, in MovePr
 		if err := s.cancelInaccessibleJobs(ctx, q, a, "j.project_id = ?", id); err != nil {
 			return err
 		}
+		if err := removeInaccessibleTeamNodes(ctx, q, "n.project_id = ?", id); err != nil {
+			return err
+		}
 		if !checked {
 			if err := beginStandards(ctx, q, "id = ?", id); err != nil {
 				return err
@@ -1116,7 +1122,13 @@ func (s *Service) SetProjectMember(ctx context.Context, a Actor, id, userID, rol
 			ON CONFLICT (project_id, user_id) DO UPDATE SET role = excluded.role`, id, userID, role); err != nil {
 			return nil, err
 		}
-		return events, s.cancelInaccessibleJobs(ctx, q, a, "j.project_id = ?", id)
+		if err := s.cancelInaccessibleJobs(ctx, q, a, "j.project_id = ?", id); err != nil {
+			return nil, err
+		}
+		if err := removeInaccessibleTeamNodes(ctx, q, "n.project_id = ?", id); err != nil {
+			return nil, err
+		}
+		return events, nil
 	})
 	return ProjectMember{UserID: userID, Role: role}, err
 }
@@ -1135,6 +1147,9 @@ func (s *Service) RemoveProjectMember(ctx context.Context, a Actor, id, userID s
 			return nil, errNotFound
 		}
 		if err := s.cancelInaccessibleJobs(ctx, q, a, "j.project_id = ?", id); err != nil {
+			return nil, err
+		}
+		if err := removeInaccessibleTeamNodes(ctx, q, "n.project_id = ?", id); err != nil {
 			return nil, err
 		}
 		events = changes{projectEvent(p, "project.updated").changed("members", &userID, nil)}

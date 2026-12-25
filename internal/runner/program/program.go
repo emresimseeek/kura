@@ -74,7 +74,7 @@ type Session interface {
 
 // UsageReporter is optionally implemented by sessions that track running cumulative token totals.
 type UsageReporter interface {
-	CurrentUsage() []Usage
+	UsageSnapshot() []Usage
 }
 
 // The kinds of events.

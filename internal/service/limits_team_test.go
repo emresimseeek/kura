@@ -1,16 +1,30 @@
 package service
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/emresimseeek/kura/internal/store"
 )
 
 func TestTokenLimitsAndMonotonicUsage(t *testing.T) {
 	each(t, func(t *testing.T, e *env) {
 		ctx := t.Context()
+		if defaultMaxJobTokens != 3_000_000 || defaultMaxDayTokens != 15_000_000 || defaultProjectMonthTokens != 100_000_000 {
+			t.Fatalf("unexpected default limits: job=%d day=%d month=%d", defaultMaxJobTokens, defaultMaxDayTokens, defaultProjectMonthTokens)
+		}
 		f := e.runnerSetup("LimitBox", worksForOwner)
 		e.sql(`UPDATE users SET time_zone = 'Europe/Istanbul' WHERE id = ?`, e.owner.UserID)
+		defSetup := must(e.AgentSetup(ctx, e.owner, f.bot.UserID))(t)
+		if defSetup.MaxJobTokens != 3_000_000 || defSetup.MaxDayTokens != 15_000_000 {
+			t.Fatalf("unexpected default setup token limits: %+v", defSetup)
+		}
+		defProj := must(e.Project(ctx, e.owner, e.p.ID))(t)
+		if defProj.AgentsMonthTokens != 100_000_000 {
+			t.Fatalf("unexpected default project token limit: %d", defProj.AgentsMonthTokens)
+		}
 
 		// Set tight job, daily and monthly caps; cache_read must never count toward them.
 		must(e.SetAgentSetup(ctx, e.owner, f.bot.UserID, AgentSetupInput{
@@ -36,6 +50,14 @@ func TestTokenLimitsAndMonotonicUsage(t *testing.T) {
 		got1 := must(e.Job(ctx, e.owner, j1.ID))(t)
 		if got1.State != jobRunning || got1.TokensUsed != 70 || got1.CacheReadTokens != 999_999 {
 			t.Fatalf("unexpected job1 after below-limit usage: state=%s used=%d cache=%d", got1.State, got1.TokensUsed, got1.CacheReadTokens)
+		}
+		var stored struct {
+			TokensUsed      int64 `db:"tokens_used"`
+			CacheReadTokens int64 `db:"cache_read_tokens"`
+		}
+		e.ok(e.DB.Q().Get(ctx, &stored, `SELECT tokens_used, cache_read_tokens FROM agent_jobs WHERE id = ?`, j1.ID))
+		if stored.TokensUsed != 70 || stored.CacheReadTokens != 999_999 {
+			t.Fatalf("unexpected stored agent_jobs totals: %+v", stored)
 		}
 
 		// Exceeding job cap (100) stops job1 via normal stop with a clear detail.
@@ -208,9 +230,45 @@ func TestTeamTreePermissionsOverridesAndWithdrawal(t *testing.T) {
 		extNode := must(e.CreateTeamNode(ctx, e.owner, e.p.ID, TeamNodeInput{Role: "Ext", AgentID: otherAgent.UserID, ParentID: &root.ID}))(t)
 		childNode := must(e.CreateTeamNode(ctx, e.owner, e.p.ID, TeamNodeInput{Role: "Worker", AgentID: worker.UserID, ParentID: &extNode.ID}))(t)
 
+		// Manager may not set program/model/effort/instructions on another person's agent node.
+		e.refused(skip(e.CreateTeamNode(ctx, e.owner, p2.ID, TeamNodeInput{Role: "Ext2", AgentID: otherAgent.UserID, Model: ptr("m")})), "forbidden")
+		e.refused(skip(e.UpdateTeamNode(ctx, e.owner, e.p.ID, extNode.ID, TeamNodePatch{Instructions: ptr("nope")})), "forbidden")
+		e.refused(skip(e.UpdateTeamNode(ctx, e.owner, e.p.ID, extNode.ID, TeamNodePatch{Program: ptr("claude code")})), "forbidden")
+		e.refused(skip(e.UpdateTeamNode(ctx, e.owner, e.p.ID, extNode.ID, TeamNodePatch{Effort: ptr("low")})), "forbidden")
+		// Manager still updates role and place.
+		extNode = must(e.UpdateTeamNode(ctx, e.owner, e.p.ID, extNode.ID, TeamNodePatch{Role: ptr("External"), Position: ptr(int64(2))}))(t)
+		if extNode.Role != "External" || extNode.Position != 2 {
+			t.Fatalf("expected manager to update role/position, got %+v", extNode)
+		}
+		// Non-manager owner updates overrides on their own agent node, but cannot change role/place.
+		extNode = must(e.UpdateTeamNode(ctx, other, e.p.ID, extNode.ID, TeamNodePatch{Model: ptr("owner-model"), Instructions: ptr("Owner secret")}))(t)
+		if extNode.Model == nil || *extNode.Model != "owner-model" || extNode.EffectiveInstructions != "Owner secret" {
+			t.Fatalf("expected owner to set overrides, got %+v", extNode)
+		}
+		e.refused(skip(e.UpdateTeamNode(ctx, other, e.p.ID, extNode.ID, TeamNodePatch{Role: ptr("Hijack")})), "forbidden")
+		e.refused(skip(e.UpdateTeamNode(ctx, other, e.p.ID, extNode.ID, TeamNodePatch{Position: ptr(int64(9))})), "forbidden")
+		// Manager cannot swap root's agent (which has overrides) to another person's agent.
+		e.refused(skip(e.UpdateTeamNode(ctx, e.owner, e.p.ID, root.ID, TeamNodePatch{AgentID: &otherAgent.UserID})), "forbidden")
+
+		// Non-manager reader sees only role, agent, program and place on nodes they do not own.
+		otherNodes := must(e.TeamNodes(ctx, other, e.p.ID))(t)
+		for _, n := range otherNodes {
+			if n.ID == root.ID {
+				if n.Model != nil || n.Effort != nil || n.Instructions != nil || n.EffectiveModel != "" || n.EffectiveEffort != "" || n.EffectiveInstructions != "" {
+					t.Fatalf("expected non-manager reader not to see overrides on root, got %+v", n)
+				}
+				if n.Role != "Lead" || n.AgentID != f.bot.UserID || n.EffectiveProgram == "" {
+					t.Fatalf("expected role, agent and program visible, got %+v", n)
+				}
+			}
+			if n.ID == extNode.ID && (n.EffectiveInstructions != "Owner secret" || n.EffectiveModel != "owner-model") {
+				t.Fatalf("expected agent owner to see own node overrides, got %+v", n)
+			}
+		}
+
 		// Cycle rejected.
 		e.refused(skip(e.UpdateTeamNode(ctx, e.owner, e.p.ID, root.ID, TeamNodePatch{ParentID: &childNode.ID})), "invalid")
-		// Non-manager cannot change team.
+		// Non-manager cannot create team nodes.
 		e.refused(skip(e.CreateTeamNode(ctx, other, e.p.ID, TeamNodeInput{Role: "Nope", AgentID: otherAgent.UserID, ParentID: &root.ID})), "forbidden")
 
 		// Withdrawing works_for removes extNode from the project team and reparents childNode to root.
@@ -302,30 +360,142 @@ func TestDelegationNoCirclesAndBatchedSubIssueWake(t *testing.T) {
 	})
 }
 
+func TestRemoveTopTeamNodeWithThreeChildrenAndDeletes(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		b1 := e.agent(e.owner, "RootBot")
+		b2 := e.agent(e.owner, "Child1")
+		b3 := e.agent(e.owner, "Child2")
+		b4 := e.agent(e.owner, "Child3")
+		root := must(e.CreateTeamNode(ctx, e.owner, e.p.ID, TeamNodeInput{Role: "Lead", AgentID: b1.UserID}))(t)
+		must(e.CreateTeamNode(ctx, e.owner, e.p.ID, TeamNodeInput{Role: "C1", AgentID: b2.UserID, ParentID: &root.ID}))(t)
+		must(e.CreateTeamNode(ctx, e.owner, e.p.ID, TeamNodeInput{Role: "C2", AgentID: b3.UserID, ParentID: &root.ID}))(t)
+		must(e.CreateTeamNode(ctx, e.owner, e.p.ID, TeamNodeInput{Role: "C3", AgentID: b4.UserID, ParentID: &root.ID}))(t)
+
+		// Directly remove top node with three children via removeTeamNodeRow on both databases.
+		e.ok(e.DB.Tx(ctx, func(q *store.Q) error {
+			return removeTeamNodeRow(ctx, q, root)
+		}))
+		nodes := must(e.TeamNodes(ctx, e.owner, e.p.ID))(t)
+		if len(nodes) != 3 {
+			t.Fatalf("expected 3 nodes left, got %d: %+v", len(nodes), nodes)
+		}
+		roots := 0
+		var newRootID string
+		for _, n := range nodes {
+			if n.ParentID == nil {
+				roots++
+				newRootID = n.ID
+			}
+		}
+		if roots != 1 {
+			t.Fatalf("expected 1 root after removing top node with 3 children, got %d: %+v", roots, nodes)
+		}
+		for _, n := range nodes {
+			if n.ID != newRootID && deref(n.ParentID) != newRootID {
+				t.Fatalf("expected child %s reparented to %s, got %q", n.ID, newRootID, deref(n.ParentID))
+			}
+		}
+
+		// Delete a human owner whose agent is the top node with 3 children belonging to another user.
+		p2 := e.project("DelProj", "DL")
+		mia := e.join("Mia", "member")
+		miaCode := must(e.CreateRunnerCode(ctx, mia))(t)
+		miaRunner := must(e.PairRunner(ctx, PairRunnerInput{Code: miaCode.Code, Name: "MiaDelBox"}, "192.0.2.5"))(t)
+		miaRoot := e.agent(mia, "MiaRoot")
+		must(e.SetAgentSetup(ctx, mia, miaRoot.UserID, AgentSetupInput{
+			RunnerID: &miaRunner.Runner.ID, Program: "codex", WorksFor: worksForMembers, MaxMinutes: 60, Enabled: true,
+		}))(t)
+		r2 := must(e.CreateTeamNode(ctx, e.owner, p2.ID, TeamNodeInput{Role: "Lead", AgentID: miaRoot.UserID}))(t)
+		must(e.CreateTeamNode(ctx, e.owner, p2.ID, TeamNodeInput{Role: "C1", AgentID: b2.UserID, ParentID: &r2.ID}))(t)
+		must(e.CreateTeamNode(ctx, e.owner, p2.ID, TeamNodeInput{Role: "C2", AgentID: b3.UserID, ParentID: &r2.ID}))(t)
+		must(e.CreateTeamNode(ctx, e.owner, p2.ID, TeamNodeInput{Role: "C3", AgentID: b4.UserID, ParentID: &r2.ID}))(t)
+
+		e.ok(e.DB.Tx(ctx, func(q *store.Q) error {
+			return e.removeUser(ctx, q, e.owner, mia.UserID)
+		}))
+		p2Nodes := must(e.TeamNodes(ctx, e.owner, p2.ID))(t)
+		if len(p2Nodes) != 3 {
+			t.Fatalf("expected 3 nodes left after deleting top agent owner, got %d: %+v", len(p2Nodes), p2Nodes)
+		}
+		p2Roots := 0
+		for _, n := range p2Nodes {
+			if n.ParentID == nil {
+				p2Roots++
+			}
+		}
+		if p2Roots != 1 {
+			t.Fatalf("expected 1 root after deleting top agent owner, got %d: %+v", p2Roots, p2Nodes)
+		}
+
+		// Removing an agent from the workspace drops its root node with remaining children cleanly.
+		p3 := e.project("LeaveProj", "LV")
+		gus := e.join("Gus", "member")
+		gusCode := must(e.CreateRunnerCode(ctx, gus))(t)
+		gusRunner := must(e.PairRunner(ctx, PairRunnerInput{Code: gusCode.Code, Name: "GusBox"}, "192.0.2.6"))(t)
+		gusRoot := e.agent(gus, "GusRoot")
+		must(e.SetAgentSetup(ctx, gus, gusRoot.UserID, AgentSetupInput{
+			RunnerID: &gusRunner.Runner.ID, Program: "codex", WorksFor: worksForMembers, MaxMinutes: 60, Enabled: true,
+		}))(t)
+		r3 := must(e.CreateTeamNode(ctx, e.owner, p3.ID, TeamNodeInput{Role: "Lead", AgentID: gusRoot.UserID}))(t)
+		must(e.CreateTeamNode(ctx, e.owner, p3.ID, TeamNodeInput{Role: "C1", AgentID: b2.UserID, ParentID: &r3.ID}))(t)
+		must(e.CreateTeamNode(ctx, e.owner, p3.ID, TeamNodeInput{Role: "C2", AgentID: b3.UserID, ParentID: &r3.ID}))(t)
+		must(e.CreateTeamNode(ctx, e.owner, p3.ID, TeamNodeInput{Role: "C3", AgentID: b4.UserID, ParentID: &r3.ID}))(t)
+		e.ok(e.RemoveMember(ctx, e.owner, e.ws.ID, gus.UserID))
+		p3Nodes := must(e.TeamNodes(ctx, e.owner, p3.ID))(t)
+		if len(p3Nodes) != 3 {
+			t.Fatalf("expected 3 nodes left after removing top agent owner from workspace, got %d: %+v", len(p3Nodes), p3Nodes)
+		}
+		p3Roots := 0
+		for _, n := range p3Nodes {
+			if n.ParentID == nil {
+				p3Roots++
+			}
+		}
+		if p3Roots != 1 {
+			t.Fatalf("expected 1 root after workspace removal, got %d: %+v", p3Roots, p3Nodes)
+		}
+	})
+}
+
 func TestProjectTalkReadOnlyAndAccess(t *testing.T) {
 	each(t, func(t *testing.T, e *env) {
 		ctx := t.Context()
 		f := e.runnerSetup("TalkBox", worksForOwner)
 		member := e.join("Mia Member", "member")
+		viewer := e.join("Vic Viewer", "viewer")
 
-		// Member may not start owner-only agent talk.
+		// Member may not start owner-only agent talk; viewer may not write in the project.
 		e.refused(skip(e.PostTalkMessage(ctx, member, e.p.ID, f.bot.UserID, "Hi")), "forbidden")
+		e.refused(skip(e.PostTalkMessage(ctx, viewer, e.p.ID, f.bot.UserID, "Hi")), "forbidden")
 
-		sub := e.Live.Subscribe(member.UserID, 0)
-		defer e.Live.Unsubscribe(sub)
+		memberSub := e.Live.Subscribe(member.UserID, 0)
+		defer e.Live.Unsubscribe(memberSub)
+		viewerSub := e.Live.Subscribe(viewer.UserID, 0)
+		defer e.Live.Unsubscribe(viewerSub)
 
 		j := must(e.PostTalkMessage(ctx, e.owner, e.p.ID, f.bot.UserID, "What is open?"))(t)
 		if j.IssueID != nil || j.TalkID == nil {
 			t.Fatalf("expected talk job with nil issue_id, got %+v", j)
 		}
 
-		// Reader sees talk, jobs and messages.
-		msgs := must(e.TalkMessages(ctx, member, e.p.ID, f.bot.UserID))(t)
+		// Writer sees talk, jobs and messages; viewer does not.
+		msgs := must(e.TalkMessages(ctx, member, e.p.ID, f.bot.UserID, "", 50))(t)
 		if len(msgs) != 1 || msgs[0].Body != "What is open?" {
 			t.Fatalf("unexpected talk messages: %+v", msgs)
 		}
+		if talks := must(e.ProjectTalks(ctx, viewer, e.p.ID))(t); len(talks) != 0 {
+			t.Fatalf("expected viewer to see no talks, got %d", len(talks))
+		}
+		e.refused(skip(e.ProjectTalk(ctx, viewer, e.p.ID, f.bot.UserID)), "forbidden")
+		e.refused(skip(e.TalkJobs(ctx, viewer, e.p.ID, f.bot.UserID)), "forbidden")
+		e.refused(skip(e.TalkMessages(ctx, viewer, e.p.ID, f.bot.UserID, "", 50)), "forbidden")
+		e.refused(skip(e.Job(ctx, viewer, j.ID)), "forbidden")
+		e.refused(skip(e.JobSteps(ctx, viewer, j.ID, 0)), "forbidden")
+		e.refused(skip(e.MessageJob(ctx, viewer, j.ID, "Nope")), "forbidden")
+		e.refused(skip(e.RetryJob(ctx, viewer, j.ID)), "forbidden")
 
-		// Runner handoff gives no repo, local rights, and a read-only API key.
+		// Runner handoff gives no repo, local rights, and a project-limited read+write API key (no delete).
 		poll := f.poll("i1", nil, 1)
 		if len(poll.Jobs) != 1 {
 			t.Fatalf("expected 1 talk job, got %d", len(poll.Jobs))
@@ -334,9 +504,12 @@ func TestProjectTalkReadOnlyAndAccess(t *testing.T) {
 		if rj.Repo != nil || rj.Project.Rights != rightsLocal {
 			t.Fatalf("expected no repo and local rights for talk, got repo=%+v rights=%q", rj.Repo, rj.Project.Rights)
 		}
+		if !strings.Contains(rj.Prompt, "create issues") || !strings.Contains(rj.Prompt, "team below") || !strings.Contains(rj.Prompt, "only a person can decide") {
+			t.Fatalf("unexpected talk prompt: %q", rj.Prompt)
+		}
 		talkActor := must(e.KeyActor(ctx, rj.Key, "mcp", ""))(t)
-		if talkActor.allows(ScopeWrite) || !talkActor.allows(ScopeRead) {
-			t.Fatalf("expected read-only key for talk, got scopes %v", talkActor.Scopes)
+		if !talkActor.allows(ScopeRead) || !talkActor.allows(ScopeWrite) || talkActor.allows(ScopeDelete) || !talkActor.limited() {
+			t.Fatalf("expected project-limited read+write key (no delete) for talk, got scopes=%v projects=%v", talkActor.Scopes, talkActor.Projects)
 		}
 		e.ok(e.RunnerSteps(ctx, f.ra, rj.ID, RunnerStepsInput{
 			Attempt: rj.Attempt,
@@ -347,12 +520,64 @@ func TestProjectTalkReadOnlyAndAccess(t *testing.T) {
 			t.Fatalf("unexpected talk steps: %+v", steps)
 		}
 		select {
-		case m := <-sub.C:
+		case m := <-memberSub.C:
 			if m.TalkID != *j.TalkID {
 				t.Fatalf("expected live message with talk_id %s, got %+v", *j.TalkID, m)
 			}
 		default:
-			t.Fatalf("expected live message for project reader")
+			t.Fatalf("expected live message for project writer")
+		}
+		select {
+		case m := <-viewerSub.C:
+			t.Fatalf("viewer must not receive talk live message, got %+v", m)
+		default:
+		}
+
+		// Agent owner who is a viewer can still read their agent's talk and receive live updates,
+		// but cannot post to the talk without write rights.
+		viewerOwner := e.join("Vera Owner", "member")
+		voCode := must(e.CreateRunnerCode(ctx, viewerOwner))(t)
+		voRunner := must(e.PairRunner(ctx, PairRunnerInput{Code: voCode.Code, Name: "VeraBox"}, "192.0.2.8"))(t)
+		voBot := e.agent(viewerOwner, "VeraBot")
+		must(e.SetAgentSetup(ctx, viewerOwner, voBot.UserID, AgentSetupInput{
+			RunnerID: &voRunner.Runner.ID, Program: "codex", WorksFor: worksForMembers, MaxMinutes: 60, Enabled: true,
+		}))(t)
+		must(e.UpdateMember(ctx, e.owner, e.ws.ID, viewerOwner.UserID, MemberInput{Role: ptr("viewer")}))(t)
+		voSub := e.Live.Subscribe(viewerOwner.UserID, 0)
+		defer e.Live.Unsubscribe(voSub)
+		e.refused(skip(e.PostTalkMessage(ctx, viewerOwner, e.p.ID, voBot.UserID, "No write")), "forbidden")
+		voJob := must(e.PostTalkMessage(ctx, member, e.p.ID, voBot.UserID, "Hello VeraBot"))(t)
+		if talks := must(e.ProjectTalks(ctx, viewerOwner, e.p.ID))(t); len(talks) != 1 || talks[0].AgentID != voBot.UserID {
+			t.Fatalf("expected agent owner viewer to see own agent talk, got %+v", talks)
+		}
+		if got := must(e.TalkMessages(ctx, viewerOwner, e.p.ID, voBot.UserID, "", 50))(t); len(got) != 1 {
+			t.Fatalf("expected agent owner viewer to read own agent talk messages, got %d", len(got))
+		}
+		_ = must(e.Job(ctx, viewerOwner, voJob.ID))(t)
+		_ = must(e.JobSteps(ctx, viewerOwner, voJob.ID, 0))(t)
+		select {
+		case m := <-voSub.C:
+			if m.TalkID != *voJob.TalkID {
+				t.Fatalf("expected owner viewer live message for talk %s, got %+v", *voJob.TalkID, m)
+			}
+		default:
+			t.Fatalf("expected agent owner viewer to receive live message for own talk")
+		}
+
+		// Pagination: newest messages come back first, with before=<id> to go back past 200 messages.
+		now := f.now.UnixMilli()
+		for i := 1; i <= 205; i++ {
+			id := store.NewID()
+			e.ok(e.DB.Q().Insert(ctx, "agent_job_inputs", "id, job_id, kind, author_id, body, created_at",
+				id, j.ID, "message", e.owner.UserID, fmt.Sprintf("msg-%03d", i), now+int64(i)))
+		}
+		page1 := must(e.TalkMessages(ctx, member, e.p.ID, f.bot.UserID, "", 200))(t)
+		if len(page1) != 200 || page1[0].Body != "msg-205" || page1[199].Body != "msg-006" {
+			t.Fatalf("unexpected newest page of talk messages: len=%d first=%q last=%q", len(page1), page1[0].Body, page1[len(page1)-1].Body)
+		}
+		page2 := must(e.TalkMessages(ctx, member, e.p.ID, f.bot.UserID, page1[len(page1)-1].ID, 200))(t)
+		if len(page2) != 6 || page2[0].Body != "msg-005" || page2[5].Body != "What is open?" {
+			t.Fatalf("unexpected older page of talk messages: len=%d first=%q last=%q", len(page2), page2[0].Body, page2[len(page2)-1].Body)
 		}
 	})
 }
@@ -370,15 +595,25 @@ func TestProposalsLimitAcceptAndRefuse(t *testing.T) {
 		readKey := e.key(f.bot, e.p.ID, []string{ScopeRead})
 		e.refused(skip(e.ProposeAgent(ctx, readKey, e.p.ID, AgentProposalInput{Role: "QA", Program: "codex"})), "forbidden")
 
+		member := e.join("Mia Member", "member")
 		writeKey := e.key(f.bot, e.p.ID, []string{ScopeRead, ScopeWrite})
 		var first AgentProposal
 		for i := 0; i < 5; i++ {
 			p := must(e.ProposeAgent(ctx, writeKey, e.p.ID, AgentProposalInput{
-				Role: "Role " + string(rune('A'+i)), Program: "codex", Model: "gpt-5", Reason: "Need help",
+				Role: "Role " + string(rune('A'+i)), Program: "codex", Model: "gpt-5", Instructions: "Secret instructions", Reason: "Need help",
 			}))(t)
 			if i == 0 {
 				first = p
 			}
+		}
+		// Non-manager reader who does not own the proposing/created agent gets no proposal instructions.
+		memberProps := must(e.AgentProposals(ctx, member, e.p.ID, "open"))(t)
+		if len(memberProps) != 5 || memberProps[0].Instructions != "" {
+			t.Fatalf("expected proposal instructions hidden from non-manager, got %+v", memberProps[0])
+		}
+		ownerProps := must(e.AgentProposals(ctx, e.owner, e.p.ID, "open"))(t)
+		if len(ownerProps) != 5 || ownerProps[0].Instructions != "Secret instructions" {
+			t.Fatalf("expected proposal instructions visible to manager, got %+v", ownerProps[0])
 		}
 		// 6th open proposal refused.
 		e.refused(skip(e.ProposeAgent(ctx, writeKey, e.p.ID, AgentProposalInput{Role: "Sixth", Program: "codex"})), "wrong_state")
@@ -457,6 +692,25 @@ func TestPlannedWorkRecurrenceAndSkipWhenOpen(t *testing.T) {
 		list = must(e.PlannedWorks(ctx, e.owner, e.p.ID))(t)
 		if deref(list[0].LastIssueID) != secondID {
 			t.Fatalf("disabled planned work should not run: got %s, want %s", deref(list[0].LastIssueID), secondID)
+		}
+
+		// A failing entry does not block later due entries, and last_run_at is only recorded when the issue exists.
+		bad := must(e.CreatePlannedWork(ctx, e.owner, e.p.ID, PlannedWorkInput{
+			Title: "Will fail", Date: "2026-12-29", Time: "08:00",
+		}))(t)
+		good := must(e.CreatePlannedWork(ctx, e.owner, e.p.ID, PlannedWorkInput{
+			Title: "Should still run", Date: "2026-12-29", Time: "08:30",
+		}))(t)
+		e.sql(`UPDATE planned_work SET title = '', template_id = NULL WHERE id = ?`, bad.ID)
+		now = time.Date(2026, 12, 29, 9, 0, 0, 0, time.UTC)
+		e.ok(e.RunPlannedWork(ctx, now))
+		for _, item := range must(e.PlannedWorks(ctx, e.owner, e.p.ID))(t) {
+			if item.ID == bad.ID && (item.LastIssueID != nil || item.LastRunAt != nil) {
+				t.Fatalf("failed planned work must not record last_run_at or last_issue_id: %+v", item)
+			}
+			if item.ID == good.ID && (item.LastIssueID == nil || item.LastRunAt == nil) {
+				t.Fatalf("later planned work should have run despite earlier failure: %+v", item)
+			}
 		}
 	})
 }

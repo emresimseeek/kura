@@ -57,8 +57,11 @@ func registerTeam(r *router) {
 	route(r, "GET", "/projects/{id}/talks/{agent_id}/jobs", "List jobs of a talk", func(ctx context.Context, a service.Actor, in *projectAgentPath) ([]service.AgentJob, error) {
 		return r.s.TalkJobs(ctx, a, in.ID, in.AgentID)
 	})
-	route(r, "GET", "/projects/{id}/talks/{agent_id}/messages", "List messages of a talk", func(ctx context.Context, a service.Actor, in *projectAgentPath) ([]service.TalkMessage, error) {
-		return r.s.TalkMessages(ctx, a, in.ID, in.AgentID)
+	route(r, "GET", "/projects/{id}/talks/{agent_id}/messages", "List messages of a talk", func(ctx context.Context, a service.Actor, in *struct {
+		projectAgentPath
+		HistoryQuery
+	}) ([]service.TalkMessage, error) {
+		return r.s.TalkMessages(ctx, a, in.ID, in.AgentID, in.Before, in.Limit)
 	})
 	route(r, "POST", "/projects/{id}/talks/{agent_id}/messages", "Post a message to a talk", func(ctx context.Context, a service.Actor, in *struct {
 		projectAgentPath

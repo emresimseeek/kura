@@ -73,7 +73,9 @@ CREATE TABLE agent_jobs (
   not_before BIGINT,
   created_at BIGINT NOT NULL,
   started_at BIGINT,
-  ended_at BIGINT
+  ended_at BIGINT,
+  tokens_used BIGINT NOT NULL DEFAULT 0 CHECK (tokens_used >= 0),
+  cache_read_tokens BIGINT NOT NULL DEFAULT 0 CHECK (cache_read_tokens >= 0)
 );
 CREATE UNIQUE INDEX agent_jobs_one_open ON agent_jobs (agent_id, issue_id) WHERE state IN ('queued', 'running', 'waiting');
 CREATE UNIQUE INDEX agent_jobs_one_handed ON agent_jobs (issue_id) WHERE state = 'running' OR (state = 'queued' AND handed_at IS NOT NULL);
@@ -119,9 +121,9 @@ CREATE TABLE agent_sessions (
 CREATE INDEX issues_project_resolved ON issues (project_id, resolved_at);
 
 -- Limits, quiet hours, runner metrics, team tree, talks, proposals and planned work (KUR-120, KUR-124, KUR-130, KUR-134).
-ALTER TABLE agent_setups ADD COLUMN max_job_tokens BIGINT NOT NULL DEFAULT 500000 CHECK (max_job_tokens >= 0 AND max_job_tokens <= 1000000000);
-ALTER TABLE agent_setups ADD COLUMN max_day_tokens BIGINT NOT NULL DEFAULT 2000000 CHECK (max_day_tokens >= 0 AND max_day_tokens <= 1000000000);
-ALTER TABLE projects ADD COLUMN agents_month_tokens BIGINT NOT NULL DEFAULT 10000000 CHECK (agents_month_tokens >= 0 AND agents_month_tokens <= 10000000000);
+ALTER TABLE agent_setups ADD COLUMN max_job_tokens BIGINT NOT NULL DEFAULT 3000000 CHECK (max_job_tokens >= 0 AND max_job_tokens <= 1000000000);
+ALTER TABLE agent_setups ADD COLUMN max_day_tokens BIGINT NOT NULL DEFAULT 15000000 CHECK (max_day_tokens >= 0 AND max_day_tokens <= 1000000000);
+ALTER TABLE projects ADD COLUMN agents_month_tokens BIGINT NOT NULL DEFAULT 100000000 CHECK (agents_month_tokens >= 0 AND agents_month_tokens <= 10000000000);
 
 ALTER TABLE runners ADD COLUMN quiet_hours TEXT NOT NULL DEFAULT '{}';
 ALTER TABLE runners ADD COLUMN disk_used_bytes BIGINT NOT NULL DEFAULT 0 CHECK (disk_used_bytes >= 0);
@@ -139,8 +141,8 @@ CREATE TABLE agent_job_usage (
   updated_at BIGINT NOT NULL,
   PRIMARY KEY (job_id, attempt, model, helper)
 );
-CREATE INDEX agent_jobs_agent_started ON agent_jobs (agent_id, started_at, created_at);
-CREATE INDEX agent_jobs_project_started ON agent_jobs (project_id, started_at, created_at);
+CREATE INDEX agent_jobs_agent_started ON agent_jobs (agent_id, (COALESCE(started_at, created_at)), tokens_used);
+CREATE INDEX agent_jobs_project_started ON agent_jobs (project_id, (COALESCE(started_at, created_at)), tokens_used);
 
 CREATE TABLE team_nodes (
   id TEXT PRIMARY KEY,

@@ -400,6 +400,9 @@ func (s *Service) removeUser(ctx context.Context, q *store.Q, a Actor, id string
 		return err
 	}
 	q.AfterCommit(func() { s.Live.Disconnect(id) })
+	if err := removeAgentFromTeams(ctx, q, "n.agent_id "+leaving, id); err != nil {
+		return err
+	}
 	if err := q.Exec(ctx, `DELETE FROM users WHERE ? IN (id, program_of)`, id); err != nil {
 		return err
 	}

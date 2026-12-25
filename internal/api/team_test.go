@@ -68,12 +68,24 @@ func TestTeamTalksProposalsAndPlannedWorkHTTP(t *testing.T) {
 		if rec.Code != 200 {
 			t.Fatalf("POST talk message: %d %s", rec.Code, rec.Body)
 		}
-		req = httptest.NewRequest("GET", prefix+"/projects/"+p.ID+"/talks/"+bot.User.ID+"/messages", nil)
+		req = httptest.NewRequest("GET", prefix+"/projects/"+p.ID+"/talks/"+bot.User.ID+"/messages?limit=1", nil)
 		req.Header.Set("Cookie", sessionCookie+"="+w.tokens["Olga"])
 		rec = httptest.NewRecorder()
 		w.ServeHTTP(rec, req)
 		if rec.Code != 200 || !strings.Contains(rec.Body.String(), "Status?") {
 			t.Fatalf("GET talk messages: %d %s", rec.Code, rec.Body)
+		}
+		var msgs []service.TalkMessage
+		must(0, json.Unmarshal(rec.Body.Bytes(), &msgs))(w.t)
+		if len(msgs) != 1 {
+			t.Fatalf("expected 1 talk message, got %d", len(msgs))
+		}
+		req = httptest.NewRequest("GET", prefix+"/projects/"+p.ID+"/talks/"+bot.User.ID+"/messages?before="+msgs[0].ID+"&limit=10", nil)
+		req.Header.Set("Cookie", sessionCookie+"="+w.tokens["Olga"])
+		rec = httptest.NewRecorder()
+		w.ServeHTTP(rec, req)
+		if rec.Code != 200 || strings.TrimSpace(rec.Body.String()) != "[]" {
+			t.Fatalf("GET talk messages before first: %d %s", rec.Code, rec.Body)
 		}
 
 		// Planned work POST/GET/PATCH.

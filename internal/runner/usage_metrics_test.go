@@ -15,7 +15,7 @@ type usageFakeSession struct {
 	usage []program.Usage
 }
 
-func (s *usageFakeSession) CurrentUsage() []program.Usage {
+func (s *usageFakeSession) UsageSnapshot() []program.Usage {
 	return s.usage
 }
 

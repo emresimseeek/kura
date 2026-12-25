@@ -1025,8 +1025,8 @@ func classifyCodexError(te codexTurnError) Outcome {
 	return classifyText(code + " " + te.Message)
 }
 
-// CurrentUsage returns the cumulative token totals known so far for this session.
-func (s *codexSession) CurrentUsage() []Usage {
+// UsageSnapshot returns the cumulative token totals known so far for this session.
+func (s *codexSession) UsageSnapshot() []Usage {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.hasUsage && (s.totalUsage.Input > 0 || s.totalUsage.CacheWrite > 0 || s.totalUsage.CacheRead > 0 || s.totalUsage.Output > 0) {

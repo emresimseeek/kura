@@ -15,9 +15,9 @@ import (
 
 // Default limits protect newcomers from runaway token spend; 0 disables a limit.
 const (
-	defaultMaxJobTokens       int64 = 500_000
-	defaultMaxDayTokens       int64 = 2_000_000
-	defaultProjectMonthTokens int64 = 10_000_000
+	defaultMaxJobTokens       int64 = 3_000_000
+	defaultMaxDayTokens       int64 = 15_000_000
+	defaultProjectMonthTokens int64 = 100_000_000
 	maxAgentTokenLimit        int64 = 1_000_000_000
 	maxProjectTokenLimit      int64 = 10_000_000_000
 
@@ -182,6 +182,19 @@ func saveAgentJobUsage(ctx context.Context, q *store.Q, jobID string, attempt in
 			changed = true
 		}
 	}
+	if changed {
+		var totals struct {
+			Counted int64 `db:"counted"`
+			Cached  int64 `db:"cached"`
+		}
+		if err := q.Get(ctx, &totals, `SELECT COALESCE(CAST(SUM(input + cache_write + output) AS BIGINT), 0) AS counted,
+			COALESCE(CAST(SUM(cache_read) AS BIGINT), 0) AS cached FROM agent_job_usage WHERE job_id = ?`, jobID); err != nil {
+			return false, err
+		}
+		if err := q.Exec(ctx, `UPDATE agent_jobs SET tokens_used = ?, cache_read_tokens = ? WHERE id = ?`, totals.Counted, totals.Cached, jobID); err != nil {
+			return false, err
+		}
+	}
 	return changed, nil
 }
 
@@ -244,25 +257,25 @@ func projectZone(ctx context.Context, q *store.Q, projectID string) (*time.Locat
 // Cached reads are stored separately and not counted against limits.
 func jobCountedTokens(ctx context.Context, q *store.Q, jobID string) (int64, error) {
 	var n int64
-	err := q.Get(ctx, &n, `SELECT COALESCE(CAST(SUM(input + cache_write + output) AS BIGINT), 0) FROM agent_job_usage WHERE job_id = ?`, jobID)
+	err := q.Get(ctx, &n, `SELECT tokens_used FROM agent_jobs WHERE id = ?`, jobID)
 	return n, err
 }
 
 func agentDayTokens(ctx context.Context, q *store.Q, agentID string, zone *time.Location, now time.Time) (int64, error) {
 	startMs, _ := dayBounds(now, zone)
 	var n int64
-	err := q.Get(ctx, &n, `SELECT COALESCE(CAST(SUM(u.input + u.cache_write + u.output) AS BIGINT), 0)
-		FROM agent_job_usage u JOIN agent_jobs j ON j.id = u.job_id
-		WHERE j.agent_id = ? AND COALESCE(j.started_at, j.created_at) >= ?`, agentID, startMs)
+	err := q.Get(ctx, &n, `SELECT COALESCE(CAST(SUM(tokens_used) AS BIGINT), 0)
+		FROM agent_jobs
+		WHERE agent_id = ? AND COALESCE(started_at, created_at) >= ?`, agentID, startMs)
 	return n, err
 }
 
 func projectMonthTokens(ctx context.Context, q *store.Q, projectID string, zone *time.Location, now time.Time) (int64, error) {
 	startMs, _ := monthBounds(now, zone)
 	var n int64
-	err := q.Get(ctx, &n, `SELECT COALESCE(CAST(SUM(u.input + u.cache_write + u.output) AS BIGINT), 0)
-		FROM agent_job_usage u JOIN agent_jobs j ON j.id = u.job_id
-		WHERE j.project_id = ? AND COALESCE(j.started_at, j.created_at) >= ?`, projectID, startMs)
+	err := q.Get(ctx, &n, `SELECT COALESCE(CAST(SUM(tokens_used) AS BIGINT), 0)
+		FROM agent_jobs
+		WHERE project_id = ? AND COALESCE(started_at, created_at) >= ?`, projectID, startMs)
 	return n, err
 }
 
@@ -452,14 +465,33 @@ func loadTeamNode(ctx context.Context, q *store.Q, id string) (TeamNode, error) 
 	return n, orNotFound(err)
 }
 
+func sameOptStr(a, b *string) bool {
+	return (a == nil) == (b == nil) && (a == nil || *a == *b)
+}
+
 func (s *Service) TeamNodes(ctx context.Context, a Actor, projectID string) ([]TeamNode, error) {
 	q := s.DB.Q()
-	if _, err := s.project(ctx, q, a, projectID, canRead); err != nil {
+	acc, err := s.project(ctx, q, a, projectID, canRead)
+	if err != nil {
 		return nil, err
 	}
 	out := []TeamNode{}
-	err := q.Select(ctx, &out, teamNodeSelect+`WHERE n.project_id = ? ORDER BY CASE WHEN n.parent_id IS NULL THEN 0 ELSE 1 END, n.position, n.id`, projectID)
-	return out, err
+	if err := q.Select(ctx, &out, teamNodeSelect+`WHERE n.project_id = ? ORDER BY CASE WHEN n.parent_id IS NULL THEN 0 ELSE 1 END, n.position, n.id`, projectID); err != nil {
+		return nil, err
+	}
+	if acc.Level < canManage {
+		for i := range out {
+			if out[i].OwnerID != a.UserID {
+				out[i].Model = nil
+				out[i].Effort = nil
+				out[i].Instructions = nil
+				out[i].EffectiveModel = ""
+				out[i].EffectiveEffort = ""
+				out[i].EffectiveInstructions = ""
+			}
+		}
+	}
+	return out, nil
 }
 
 func validateNodeOverrides(program, model, effort, instructions *string) (p, m, ef, ins *string, err error) {
@@ -595,6 +627,15 @@ func (s *Service) CreateTeamNode(ctx context.Context, a Actor, projectID string,
 		if err := checkTeamAgentAllowed(ctx, q, a, projectID, agentID, acc.Level); err != nil {
 			return err
 		}
+		if prog != nil || model != nil || effort != nil || instructions != nil {
+			owner, err := agentOwner(ctx, q, agentID)
+			if err != nil {
+				return err
+			}
+			if owner != a.UserID {
+				return fail(http.StatusForbidden, "forbidden", "Only the owner of this agent may set its program, model, effort or instructions")
+			}
+		}
 		if parentID == nil {
 			var hasRoot bool
 			if err := q.Get(ctx, &hasRoot, `SELECT EXISTS (SELECT 1 FROM team_nodes WHERE project_id = ? AND parent_id IS NULL)`, projectID); err != nil {
@@ -642,19 +683,23 @@ func (s *Service) UpdateTeamNode(ctx context.Context, a Actor, projectID, nodeID
 		return out, err
 	}
 	err := s.DB.Tx(ctx, func(q *store.Q) error {
-		acc, err := s.project(ctx, q, a, projectID, canManage)
+		acc, err := s.project(ctx, q, a, projectID, canRead)
 		if err != nil {
 			return err
 		}
 		if err := lockWork(ctx, q, acc.Project.WorkspaceID, projectID); err != nil {
 			return err
 		}
-		if acc.Project.ArchivedAt != nil {
-			return fail(http.StatusConflict, "archived", "The project is archived")
-		}
 		cur, err := loadTeamNode(ctx, q, nodeID)
 		if err != nil || cur.ProjectID != projectID {
 			return errNotFound
+		}
+		isManager := acc.Level >= canManage
+		if !isManager && cur.OwnerID != a.UserID {
+			return errForbidden
+		}
+		if acc.Project.ArchivedAt != nil {
+			return fail(http.StatusConflict, "archived", "The project is archived")
 		}
 		role, agentID, parentID, pos := cur.Role, cur.AgentID, cur.ParentID, cur.Position
 		prog, model, effort, instructions := cur.Program, cur.Model, cur.Effort, cur.Instructions
@@ -664,6 +709,9 @@ func (s *Service) UpdateTeamNode(ctx context.Context, a Actor, projectID, nodeID
 			}
 		}
 		if in.AgentID != nil && strings.TrimSpace(*in.AgentID) != cur.AgentID {
+			if !isManager {
+				return fail(http.StatusForbidden, "forbidden", "Only a project manager may change a team node's role, agent or place")
+			}
 			agentID = strings.TrimSpace(*in.AgentID)
 			if err := checkTeamAgentAllowed(ctx, q, a, projectID, agentID, acc.Level); err != nil {
 				return err
@@ -671,22 +719,35 @@ func (s *Service) UpdateTeamNode(ctx context.Context, a Actor, projectID, nodeID
 		}
 		if in.ParentID != nil {
 			nextParent := optional(strings.TrimSpace(*in.ParentID))
-			if nextParent == nil && cur.ParentID != nil {
-				var otherRoot bool
-				if err := q.Get(ctx, &otherRoot, `SELECT EXISTS (SELECT 1 FROM team_nodes WHERE project_id = ? AND parent_id IS NULL AND id <> ?)`, projectID, nodeID); err != nil {
+			if !isManager {
+				if !sameOptStr(nextParent, cur.ParentID) {
+					return fail(http.StatusForbidden, "forbidden", "Only a project manager may change a team node's role, agent or place")
+				}
+			} else {
+				if nextParent == nil && cur.ParentID != nil {
+					var otherRoot bool
+					if err := q.Get(ctx, &otherRoot, `SELECT EXISTS (SELECT 1 FROM team_nodes WHERE project_id = ? AND parent_id IS NULL AND id <> ?)`, projectID, nodeID); err != nil {
+						return err
+					}
+					if otherRoot {
+						return fail(http.StatusConflict, "exists", "This project already has a top team node")
+					}
+				}
+				if err := checkNoTeamCycle(ctx, q, projectID, nodeID, nextParent); err != nil {
 					return err
 				}
-				if otherRoot {
-					return fail(http.StatusConflict, "exists", "This project already has a top team node")
-				}
+				parentID = nextParent
 			}
-			if err := checkNoTeamCycle(ctx, q, projectID, nodeID, nextParent); err != nil {
-				return err
-			}
-			parentID = nextParent
 		}
 		if in.Position != nil {
-			pos = max(*in.Position, 0)
+			nextPos := max(*in.Position, 0)
+			if !isManager && nextPos != cur.Position {
+				return fail(http.StatusForbidden, "forbidden", "Only a project manager may change a team node's role, agent or place")
+			}
+			pos = nextPos
+		}
+		if !isManager && role != cur.Role {
+			return fail(http.StatusForbidden, "forbidden", "Only a project manager may change a team node's role, agent or place")
 		}
 		if in.Program != nil || in.Model != nil || in.Effort != nil || in.Instructions != nil {
 			vp, vm, ve, vi, err := validateNodeOverrides(in.Program, in.Model, in.Effort, in.Instructions)
@@ -705,6 +766,18 @@ func (s *Service) UpdateTeamNode(ctx context.Context, a Actor, projectID, nodeID
 			if in.Instructions != nil {
 				instructions = vi
 			}
+		}
+		targetOwner := cur.OwnerID
+		if agentID != cur.AgentID {
+			targetOwner, err = agentOwner(ctx, q, agentID)
+			if err != nil {
+				return err
+			}
+		}
+		overridesChanged := !sameOptStr(prog, cur.Program) || !sameOptStr(model, cur.Model) ||
+			!sameOptStr(effort, cur.Effort) || !sameOptStr(instructions, cur.Instructions)
+		if targetOwner != a.UserID && (overridesChanged || (agentID != cur.AgentID && (prog != nil || model != nil || effort != nil || instructions != nil))) {
+			return fail(http.StatusForbidden, "forbidden", "Only the owner of this agent may set its program, model, effort or instructions")
 		}
 		now := s.clock().UnixMilli()
 		if err := q.Exec(ctx, `UPDATE team_nodes SET role = ?, agent_id = ?, parent_id = ?, position = ?, program = ?, model = ?, effort = ?, instructions = ?, updated_at = ? WHERE id = ?`,
@@ -774,6 +847,51 @@ func removeTeamNodeRow(ctx context.Context, q *store.Q, node TeamNode) error {
 		}
 	}
 	return q.Exec(ctx, `DELETE FROM team_nodes WHERE id = ?`, node.ID)
+}
+
+// removeAgentFromTeams removes matching team nodes one at a time via removeTeamNodeRow,
+// reloading each row so reparenting earlier removals never leaves stale parent_id values.
+func removeAgentFromTeams(ctx context.Context, q *store.Q, where string, args ...any) error {
+	for {
+		var node TeamNode
+		err := q.Get(ctx, &node, teamNodeSelect+`WHERE `+where+` ORDER BY CASE WHEN n.parent_id IS NULL THEN 1 ELSE 0 END, n.id LIMIT 1`, args...)
+		if store.NotFound(err) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if err := removeTeamNodeRow(ctx, q, node); err != nil {
+			return err
+		}
+	}
+}
+
+// removeInaccessibleTeamNodes drops team nodes whose agent can no longer write in the project.
+func removeInaccessibleTeamNodes(ctx context.Context, q *store.Q, where string, args ...any) error {
+	var ids []string
+	if err := q.Select(ctx, &ids, `SELECT n.id FROM team_nodes n WHERE `+where+` ORDER BY CASE WHEN n.parent_id IS NULL THEN 1 ELSE 0 END, n.id`, args...); err != nil {
+		return err
+	}
+	for _, id := range ids {
+		node, err := loadTeamNode(ctx, q, id)
+		if store.NotFound(err) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		lvl, err := agentProjectLevel(ctx, q, node.AgentID, node.ProjectID)
+		if err != nil {
+			return err
+		}
+		if lvl < canWrite {
+			if err := removeTeamNodeRow(ctx, q, node); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // withdrawAgentFromTeams removes agentID from project teams where another person added it
@@ -1125,15 +1243,39 @@ func latestTalkJob(ctx context.Context, q *store.Q, talkID string, now int64) (*
 	return &jobs[0], nil
 }
 
+func canReadTalk(ctx context.Context, q *store.Q, a Actor, acc projectAccess, agentID string) error {
+	if acc.Level >= canWrite {
+		return nil
+	}
+	if agentID != "" {
+		owner, err := agentOwner(ctx, q, agentID)
+		if err != nil {
+			return err
+		}
+		if owner != "" && owner == a.UserID {
+			return nil
+		}
+	}
+	return errForbidden
+}
+
 func (s *Service) ProjectTalks(ctx context.Context, a Actor, projectID string) ([]ProjectTalk, error) {
 	q := s.DB.Q()
-	if _, err := s.project(ctx, q, a, projectID, canRead); err != nil {
+	acc, err := s.project(ctx, q, a, projectID, canRead)
+	if err != nil {
 		return nil, err
 	}
 	out := []ProjectTalk{}
-	if err := q.Select(ctx, &out, `SELECT t.id, t.project_id, t.agent_id, u.name AS agent_name, t.created_at, t.updated_at
-		FROM project_talks t JOIN users u ON u.id = t.agent_id
-		WHERE t.project_id = ? ORDER BY t.updated_at DESC, t.id`, projectID); err != nil {
+	if acc.Level >= canWrite {
+		err = q.Select(ctx, &out, `SELECT t.id, t.project_id, t.agent_id, u.name AS agent_name, t.created_at, t.updated_at
+			FROM project_talks t JOIN users u ON u.id = t.agent_id
+			WHERE t.project_id = ? ORDER BY t.updated_at DESC, t.id`, projectID)
+	} else {
+		err = q.Select(ctx, &out, `SELECT t.id, t.project_id, t.agent_id, u.name AS agent_name, t.created_at, t.updated_at
+			FROM project_talks t JOIN users u ON u.id = t.agent_id
+			WHERE t.project_id = ? AND u.owner_id = ? ORDER BY t.updated_at DESC, t.id`, projectID, a.UserID)
+	}
+	if err != nil {
 		return nil, err
 	}
 	now := s.clock().UnixMilli()
@@ -1149,10 +1291,18 @@ func (s *Service) ProjectTalks(ctx context.Context, a Actor, projectID string) (
 
 func (s *Service) ProjectTalk(ctx context.Context, a Actor, projectID, agentID string) (ProjectTalk, error) {
 	q := s.DB.Q()
-	if _, err := s.project(ctx, q, a, projectID, canRead); err != nil {
+	acc, err := s.project(ctx, q, a, projectID, canRead)
+	if err != nil {
 		return ProjectTalk{}, err
 	}
-	t, err := loadTalkByAgent(ctx, q, projectID, agentID)
+	main, err := mainAgent(ctx, q, agentID)
+	if err != nil {
+		return ProjectTalk{}, err
+	}
+	if err := canReadTalk(ctx, q, a, acc, main); err != nil {
+		return ProjectTalk{}, err
+	}
+	t, err := loadTalkByAgent(ctx, q, projectID, main)
 	if err != nil {
 		return ProjectTalk{}, err
 	}
@@ -1162,10 +1312,18 @@ func (s *Service) ProjectTalk(ctx context.Context, a Actor, projectID, agentID s
 
 func (s *Service) TalkJobs(ctx context.Context, a Actor, projectID, agentID string) ([]AgentJob, error) {
 	q := s.DB.Q()
-	if _, err := s.project(ctx, q, a, projectID, canRead); err != nil {
+	acc, err := s.project(ctx, q, a, projectID, canRead)
+	if err != nil {
 		return nil, err
 	}
-	t, err := loadTalkByAgent(ctx, q, projectID, agentID)
+	main, err := mainAgent(ctx, q, agentID)
+	if err != nil {
+		return nil, err
+	}
+	if err := canReadTalk(ctx, q, a, acc, main); err != nil {
+		return nil, err
+	}
+	t, err := loadTalkByAgent(ctx, q, projectID, main)
 	if err != nil {
 		return nil, err
 	}
@@ -1180,20 +1338,36 @@ func (s *Service) TalkJobs(ctx context.Context, a Actor, projectID, agentID stri
 	return out, nil
 }
 
-func (s *Service) TalkMessages(ctx context.Context, a Actor, projectID, agentID string) ([]TalkMessage, error) {
+func (s *Service) TalkMessages(ctx context.Context, a Actor, projectID, agentID, before string, limit int) ([]TalkMessage, error) {
 	q := s.DB.Q()
-	if _, err := s.project(ctx, q, a, projectID, canRead); err != nil {
-		return nil, err
-	}
-	t, err := loadTalkByAgent(ctx, q, projectID, agentID)
+	acc, err := s.project(ctx, q, a, projectID, canRead)
 	if err != nil {
 		return nil, err
 	}
+	main, err := mainAgent(ctx, q, agentID)
+	if err != nil {
+		return nil, err
+	}
+	if err := canReadTalk(ctx, q, a, acc, main); err != nil {
+		return nil, err
+	}
+	t, err := loadTalkByAgent(ctx, q, projectID, main)
+	if err != nil {
+		return nil, err
+	}
+	f := filter{}
+	f.add("j.talk_id = ? AND inp.kind = 'message'", t.ID)
+	if before != "" {
+		f.add("inp.id < ?", before)
+	}
+	if limit <= 0 {
+		limit = 50
+	}
+	limit = min(limit, 200)
 	out := []TalkMessage{}
 	err = q.Select(ctx, &out, `SELECT inp.id, inp.job_id, inp.author_id, inp.body, inp.created_at, inp.delivered_at
 		FROM agent_job_inputs inp JOIN agent_jobs j ON j.id = inp.job_id
-		WHERE j.talk_id = ? AND inp.kind = 'message'
-		ORDER BY inp.created_at ASC, inp.id ASC LIMIT 200`, t.ID)
+		WHERE `+f.String()+` ORDER BY inp.id DESC LIMIT ?`, append(f.args, limit)...)
 	return out, err
 }
 
@@ -1207,7 +1381,7 @@ func (s *Service) PostTalkMessage(ctx context.Context, a Actor, projectID, agent
 		return out, err
 	}
 	err = s.DB.Tx(ctx, func(q *store.Q) error {
-		acc, err := s.project(ctx, q, a, projectID, canRead)
+		acc, err := s.project(ctx, q, a, projectID, canWrite)
 		if err != nil {
 			return err
 		}
@@ -1339,21 +1513,23 @@ func (s *Service) checkCanStartTalk(ctx context.Context, q *store.Q, setup Agent
 // Agent proposals (KUR-130)
 
 type AgentProposal struct {
-	ID           string  `db:"id" json:"id"`
-	ProjectID    string  `db:"project_id" json:"project_id"`
-	ProposedBy   *string `db:"proposed_by" json:"proposed_by"`
-	Role         string  `db:"role" json:"role"`
-	Program      string  `db:"program" json:"program" enum:"claude code,codex,antigravity,opencode"`
-	Model        string  `db:"model" json:"model"`
-	Effort       string  `db:"effort" json:"effort"`
-	Instructions string  `db:"instructions" json:"instructions"`
-	Reason       string  `db:"reason" json:"reason"`
-	State        string  `db:"state" json:"state" enum:"open,accepted,refused"`
-	DecidedBy    *string `db:"decided_by" json:"decided_by"`
-	DecidedAt    *int64  `db:"decided_at" json:"decided_at"`
-	NodeID       *string `db:"node_id" json:"node_id"`
-	AgentID      *string `db:"agent_id" json:"agent_id"`
-	CreatedAt    int64   `db:"created_at" json:"created_at"`
+	ID              string  `db:"id" json:"id"`
+	ProjectID       string  `db:"project_id" json:"project_id"`
+	ProposedBy      *string `db:"proposed_by" json:"proposed_by"`
+	Role            string  `db:"role" json:"role"`
+	Program         string  `db:"program" json:"program" enum:"claude code,codex,antigravity,opencode"`
+	Model           string  `db:"model" json:"model"`
+	Effort          string  `db:"effort" json:"effort"`
+	Instructions    string  `db:"instructions" json:"instructions"`
+	Reason          string  `db:"reason" json:"reason"`
+	State           string  `db:"state" json:"state" enum:"open,accepted,refused"`
+	DecidedBy       *string `db:"decided_by" json:"decided_by"`
+	DecidedAt       *int64  `db:"decided_at" json:"decided_at"`
+	NodeID          *string `db:"node_id" json:"node_id"`
+	AgentID         *string `db:"agent_id" json:"agent_id"`
+	CreatedAt       int64   `db:"created_at" json:"created_at"`
+	ProposedOwnerID string  `db:"proposed_owner_id" json:"-"`
+	AgentOwnerID    string  `db:"agent_owner_id" json:"-"`
 }
 
 type AgentProposalInput struct {
@@ -1384,10 +1560,16 @@ type AcceptedProposal struct {
 	Node     TeamNode      `json:"node"`
 }
 
+const proposalSelect = `SELECT pr.id, pr.project_id, pr.proposed_by, pr.role, pr.program, pr.model, pr.effort, pr.instructions, pr.reason,
+	pr.state, pr.decided_by, pr.decided_at, pr.node_id, pr.agent_id, pr.created_at,
+	COALESCE(up.owner_id, '') AS proposed_owner_id, COALESCE(ua.owner_id, '') AS agent_owner_id
+	FROM agent_proposals pr
+	LEFT JOIN users up ON up.id = pr.proposed_by
+	LEFT JOIN users ua ON ua.id = pr.agent_id `
+
 func loadProposal(ctx context.Context, q *store.Q, id string) (AgentProposal, error) {
 	var p AgentProposal
-	err := q.Get(ctx, &p, `SELECT id, project_id, proposed_by, role, program, model, effort, instructions, reason, state, decided_by, decided_at, node_id, agent_id, created_at
-		FROM agent_proposals WHERE id = ?`, id)
+	err := q.Get(ctx, &p, proposalSelect+`WHERE pr.id = ?`, id)
 	return p, orNotFound(err)
 }
 
@@ -1470,21 +1652,30 @@ func (s *Service) ProposeAgent(ctx context.Context, a Actor, projectID string, i
 
 func (s *Service) AgentProposals(ctx context.Context, a Actor, projectID, state string) ([]AgentProposal, error) {
 	q := s.DB.Q()
-	if _, err := s.project(ctx, q, a, projectID, canRead); err != nil {
+	acc, err := s.project(ctx, q, a, projectID, canRead)
+	if err != nil {
 		return nil, err
 	}
 	f := filter{}
-	f.add("project_id = ?", projectID)
+	f.add("pr.project_id = ?", projectID)
 	if state != "" {
 		if !oneOf(state, "open", "accepted", "refused") {
 			return nil, invalid("Unknown proposal state")
 		}
-		f.add("state = ?", state)
+		f.add("pr.state = ?", state)
 	}
 	out := []AgentProposal{}
-	err := q.Select(ctx, &out, `SELECT id, project_id, proposed_by, role, program, model, effort, instructions, reason, state, decided_by, decided_at, node_id, agent_id, created_at
-		FROM agent_proposals WHERE `+f.String()+` ORDER BY created_at DESC, id DESC`, f.args...)
-	return out, err
+	if err := q.Select(ctx, &out, proposalSelect+`WHERE `+f.String()+` ORDER BY pr.created_at DESC, pr.id DESC`, f.args...); err != nil {
+		return nil, err
+	}
+	if acc.Level < canManage {
+		for i := range out {
+			if out[i].ProposedOwnerID != a.UserID && out[i].AgentOwnerID != a.UserID {
+				out[i].Instructions = ""
+			}
+		}
+	}
+	return out, nil
 }
 
 func (s *Service) AcceptAgentProposal(ctx context.Context, a Actor, projectID, proposalID string, in AcceptProposalInput) (AcceptedProposal, error) {
@@ -2070,15 +2261,16 @@ func (s *Service) RunPlannedWork(ctx context.Context, now time.Time) error {
 				return q.Exec(ctx, `UPDATE planned_work SET enabled = FALSE, updated_at = ? WHERE id = ?`, nowMs, pw.ID)
 			}
 			creator = Actor{UserID: *pw.CreatedBy, Kind: "human", Via: "web", Zone: pw.TimeZone}
-			if err := q.Exec(ctx, `UPDATE planned_work SET last_run_at = ?, enabled = ?, next_run_date = ?, recurrence_day = ?, next_run_at = ?, updated_at = ? WHERE id = ?`,
-				nowMs, nextEnabled, nextDate, nextDay, nextAt, nowMs, pw.ID); err != nil {
+			if err := q.Exec(ctx, `UPDATE planned_work SET enabled = ?, next_run_date = ?, recurrence_day = ?, next_run_at = ?, updated_at = ? WHERE id = ?`,
+				nextEnabled, nextDate, nextDay, nextAt, nowMs, pw.ID); err != nil {
 				return err
 			}
 			run = true
 			return nil
 		})
 		if err != nil {
-			return err
+			s.Log.Warn("planned work failed to advance schedule", "planned_work", item.ID, "project", item.ProjectID, "err", err)
+			continue
 		}
 		if !run {
 			continue
@@ -2101,8 +2293,9 @@ func (s *Service) RunPlannedWork(ctx context.Context, now time.Time) error {
 			s.Log.Warn("planned work failed to create issue", "planned_work", pw.ID, "project", pw.ProjectID, "err", err)
 			continue
 		}
-		if err := s.DB.Q().Exec(ctx, `UPDATE planned_work SET last_issue_id = ?, updated_at = ? WHERE id = ?`, created.ID, nowMs, pw.ID); err != nil {
-			return err
+		if err := s.DB.Q().Exec(ctx, `UPDATE planned_work SET last_run_at = ?, last_issue_id = ?, updated_at = ? WHERE id = ?`, nowMs, created.ID, nowMs, pw.ID); err != nil {
+			s.Log.Warn("planned work failed to record created issue", "planned_work", pw.ID, "project", pw.ProjectID, "issue", created.ID, "err", err)
+			continue
 		}
 	}
 	return nil

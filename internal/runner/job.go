@@ -1326,7 +1326,7 @@ func (j *runningJob) currentUsage() []program.Usage {
 	if !ok {
 		return nil
 	}
-	return slices.Clone(ur.CurrentUsage())
+	return slices.Clone(ur.UsageSnapshot())
 }
 
 func (j *runningJob) needsImmediateSync() bool {
