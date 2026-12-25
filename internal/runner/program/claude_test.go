@@ -44,6 +44,29 @@ func TestClaudeCheck(t *testing.T) {
 	}
 }
 
+func TestClaudeOAuthTokenForwardedAndRedacted(t *testing.T) {
+	const tok = "sk-ant-oat01-example-secret-token"
+	t.Setenv("CLAUDE_CODE_OAUTH_TOKEN", tok)
+	t.Setenv("ANTHROPIC_API_KEY", "sk-ant-api03-should-not-forward")
+
+	env := claudeEnv(nil, "kura_key_123456", nil)
+	if !slices.Contains(env, "CLAUDE_CODE_OAUTH_TOKEN="+tok) {
+		t.Fatalf("expected CLAUDE_CODE_OAUTH_TOKEN forwarded in claudeEnv")
+	}
+	for _, kv := range env {
+		if strings.HasPrefix(kv, "ANTHROPIC_API_KEY=") {
+			t.Fatalf("ANTHROPIC_API_KEY must not be forwarded")
+		}
+	}
+	secrets := claudeSecrets(Spec{Key: "kura_key_123456"}, nil)
+	if !slices.Contains(secrets, tok) {
+		t.Fatalf("expected CLAUDE_CODE_OAUTH_TOKEN in claudeSecrets")
+	}
+	if got := redactSecrets("token="+tok, secrets); strings.Contains(got, tok) || !strings.Contains(got, "[redacted]") {
+		t.Fatalf("expected oauth token redacted, got %q", got)
+	}
+}
+
 func TestClaudeSessionIsolationAndTwoTurns(t *testing.T) {
 	if !platformSupported {
 		t.Skip(ErrUnsupported.Error())

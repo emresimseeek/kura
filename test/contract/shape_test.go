@@ -608,7 +608,9 @@ var fieldTypes = map[string]string{
 	// Runners, jobs, team, talks, proposals, planned work, brain
 	"Runner.platform": "string", "Runner.programs.signed_in": "boolean", "Runner.programs.detail": "string", "Runner.max_jobs": "int",
 	"Runner.paused_at": "time|null", "Runner.in_quiet_hours": "boolean", "Runner.disk_used_bytes": "int",
+	"Runner.disk_low": "boolean", "Runner.unpushed_worktrees": "value",
 	"Runner.last_seen_at": "time|null", "Runner.online": "boolean", "Runner.running_jobs": "int",
+	"AgentNeed.reason": "string", "AgentNeed.next_step": "string", "AgentNeed.since": "time",
 
 	"AgentSetup.agent_id": "id", "AgentSetup.runner_id": "id|null", "AgentSetup.model": "string",
 	"AgentSetup.effort": "string", "AgentSetup.instructions": "string",

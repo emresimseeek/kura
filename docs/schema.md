@@ -278,3 +278,5 @@ Added in `0018_runners.sql`:
 | `issue_reviews` | `id`, `issue_id`, `reviewer_id`, `author_id`, `job_id`, `head_sha`, `verdict` (`ok`, `changes`), `findings` (JSON), `comment_id`, `created_at`. |
 | `error_sources` | `id`, `project_id`, `name`, `token_hash` (unique SHA-256 of `kura_err_...`), `token_prefix`, `enabled`, `max_per_hour` (`1..100`, default `10`), `dropped_count`, `dropped_since`, `created_by`, `created_at`, `last_used_at`. |
 | `error_issues` | `issue_id` (PK), `project_id`, `source_id`, `fingerprint`, `level` (`error`, `warning`), `count`, `first_at`, `last_at`. Unique `(project_id, fingerprint)`. |
+| `runners.disk_low`, `unpushed_worktrees`, `missing_notified_at` | Disk-low flag, capped JSON list (`{issue_key, reason, bytes}`, max 50) of unpushed worktrees, and timestamp of the current 15-minute offline notice (cleared on poll). |
+| `runner_program_states` | `(runner_id, program)` PK, `signed_out`, `signed_out_at`, `signed_out_notified_at`, `limit_until`, `limit_hits`, `limit_detail`, `updated_at`. Stops only the affected program queue on that runner until signed in again or `limit_until` passes. |
