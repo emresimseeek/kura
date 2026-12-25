@@ -134,7 +134,7 @@ function Overview({ data }: { data: ReturnType<typeof useHome>["data"] }) {
                       {[
                         item.key,
                         item.details
-                          ? noticeText(item.details)
+                          ? noticeText(item.details, item.event.kind)
                           : [item.actor && personName(item.actor), notificationText(item)]
                               .filter(Boolean)
                               .join(" "),
