@@ -87,6 +87,8 @@ var endpoints = []endpoint{
 	{method: "PATCH", path: "/me/api-keys/{id}", area: account, answer: "ApiKey"},
 	{method: "DELETE", path: "/me/api-keys/{id}", area: account},
 	{method: "GET", path: "/me/api-keys/{id}/calls", area: account, answer: "ApiKeyCall[]"},
+	{method: "GET", path: "/oauth/request", area: account, answer: file, flow: "TestOAuthConnect"},
+	{method: "POST", path: "/oauth/decision", area: account, answer: "{redirect_to: id}", flow: "TestOAuthConnect"},
 	{method: "GET", path: "/me/notification-settings", area: account, answer: notifyRules},
 	{method: "PATCH", path: "/me/notification-settings", area: account, answer: notifyRules},
 	{method: "PUT", path: "/me/notification-settings/workspaces/{id}", area: account, answer: "NotificationRule", except: except(notFound, outsider)},
@@ -108,6 +110,8 @@ var endpoints = []endpoint{
 	{method: "GET", path: "/workspaces/{id}/report", area: workspace, answer: "Report"},
 	{method: "POST", path: "/workspaces/{id}/visit", area: workspace, session: true},
 	{method: "GET", path: "/workspaces/{id}/members", area: workspace, answer: "Member[]"},
+	{method: "GET", path: "/workspaces/{id}/agents", area: workspace, answer: file},
+	{method: "GET", path: "/workspaces/{id}/connections", area: workspace, answer: file, session: true},
 	{method: "PATCH", path: "/workspaces/{id}/members/{user_id}", area: workspace, level: manage, answer: "Member"},
 	{method: "DELETE", path: "/workspaces/{id}/members/{user_id}", area: workspace, level: manage},
 	// The name belongs to an agent of the administrator.
@@ -433,6 +437,7 @@ var endpoints = []endpoint{
 	{method: "GET", path: "/projects/{id}/team", area: open, answer: "TeamNode[]", flow: "TestRunnersAndBrain"},
 	{method: "GET", path: "/projects/{id}/team/status", area: open, answer: "{}", flow: "TestRunnersAndBrain"},
 	{method: "POST", path: "/projects/{id}/team", area: open, answer: "TeamNode", flow: "TestRunnersAndBrain"},
+	{method: "POST", path: "/projects/{id}/team/agents", area: open, answer: file, flow: "TestTeamAgentsFlow"},
 	{method: "PATCH", path: "/projects/{id}/team/{node_id}", area: open, answer: "TeamNode", flow: "TestRunnersAndBrain"},
 	{method: "DELETE", path: "/projects/{id}/team/{node_id}", area: open, flow: "TestRunnersAndBrain"},
 	{method: "GET", path: "/projects/{id}/talks", area: open, answer: "ProjectTalk[]", flow: "TestRunnersAndBrain"},
@@ -500,6 +505,15 @@ var endpoints = []endpoint{
 	{method: "DELETE", path: "/error-sources/{id}", area: open, flow: "TestRunnersAndBrain"},
 	{method: "POST", path: "/errors", area: open, answer: "ErrorIngestResult", flow: "TestRunnersAndBrain"},
 	{method: "POST", path: "/errors/{token}", area: open, answer: "ErrorIngestResult", flow: "TestRunnersAndBrain"},
+
+	// MCP OAuth (outside /api/v1)
+	{method: "GET", path: "/.well-known/oauth-protected-resource", area: open, answer: file, flow: "TestOAuthConnect"},
+	{method: "GET", path: "/.well-known/oauth-protected-resource/mcp", area: open, answer: file, flow: "TestOAuthConnect"},
+	{method: "GET", path: "/.well-known/oauth-authorization-server", area: open, answer: file, flow: "TestOAuthConnect"},
+	{method: "POST", path: "/oauth/register", area: open, answer: file, flow: "TestOAuthConnect"},
+	{method: "GET", path: "/oauth/authorize", area: open, answer: file, flow: "TestOAuthConnect"},
+	{method: "POST", path: "/oauth/token", area: open, answer: file, flow: "TestOAuthConnect"},
+	{method: "POST", path: "/oauth/revoke", area: open, answer: file, flow: "TestOAuthConnect"},
 }
 
 func findEndpoint(key string) *endpoint {
