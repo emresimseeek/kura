@@ -22,9 +22,12 @@ var runnerPrograms = map[string]program.Program{
 	program.OpenCode:    &program.OpenCodeCLI{},
 }
 
-var errRunnerUsage = errors.New("use kura runner, kura runner pair [--name NAME] ADDRESS CODE, or kura runner status")
+var errRunnerUsage = errors.New("use kura runner, kura runner pair [--name NAME] ADDRESS CODE, kura runner install [--version VER] [--dir DIR] PROGRAM, or kura runner status")
 
 func runnerCommand(ctx context.Context, args []string, out io.Writer) error {
+	if len(args) > 0 && args[0] == "install" {
+		return runRunnerInstall(ctx, args[1:], out)
+	}
 	dir, err := runner.DefaultDir()
 	if err != nil {
 		return err
@@ -40,6 +43,33 @@ func runnerCommand(ctx context.Context, args []string, out io.Writer) error {
 	default:
 		return errRunnerUsage
 	}
+}
+
+func runRunnerInstall(ctx context.Context, args []string, out io.Writer) error {
+	flags := flag.NewFlagSet("kura runner install", flag.ContinueOnError)
+	flags.SetOutput(out)
+	ver := flags.String("version", "", "exact version to install (defaults to current)")
+	binDir := flags.String("dir", "", "target binary directory (defaults to ~/.local/bin)")
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+	if flags.NArg() != 1 {
+		return errRunnerUsage
+	}
+	res, err := runner.Install(ctx, runner.InstallOptions{
+		Program: flags.Arg(0),
+		Version: *ver,
+		BinDir:  *binDir,
+		Out:     out,
+	})
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(out, "Installed %s %s to %s.\nVerified: %s.\n", res.Program, res.Version, res.Path, res.Verified)
+	if res.Note != "" {
+		fmt.Fprintf(out, "Note: %s.\n", res.Note)
+	}
+	return nil
 }
 
 func runRunnerPair(ctx context.Context, dir string, args []string, out io.Writer) error {
