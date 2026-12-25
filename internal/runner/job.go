@@ -2169,6 +2169,10 @@ func (j *runningJob) syncLoop() {
 		if j.ctx.Err() != nil {
 			return
 		}
+		if j.runner.isProxyBlocked() {
+			<-sleepCtx.Done()
+			return
+		}
 		ctx, cancel := context.WithTimeout(j.ctx, callTimeout)
 		err := j.flushOnce(ctx)
 		cancel()
@@ -2177,6 +2181,10 @@ func (j *runningJob) syncLoop() {
 			continue
 		}
 		if j.ctx.Err() != nil {
+			return
+		}
+		if errors.Is(err, errProxyBlocked) {
+			<-sleepCtx.Done()
 			return
 		}
 		if j.handleAPIError(err) {

@@ -159,6 +159,9 @@ func runRunnerStatus(ctx context.Context, dir string, args []string, out io.Writ
 	default:
 		fmt.Fprintln(out, "Paired: no")
 	}
+	if rep.ProxyBlocked != "" {
+		fmt.Fprintf(out, "Status: stopped (%s)\n", rep.ProxyBlocked)
+	}
 	fmt.Fprintf(out, "Runner disk: %s / %d GB\n", formatDiskSize(rep.DiskUsed), rep.DiskLimitGB)
 	if rep.BuildReady {
 		fmt.Fprintf(out, "Builds disk: %s / %d GB\n", formatDiskSize(rep.BuildDiskUsed), rep.BuildDiskLimitGB)
