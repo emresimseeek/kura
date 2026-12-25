@@ -72,6 +72,22 @@ func registerRunners(r *router) {
 	route(r, "GET", "/issues/{issue}/jobs", "List jobs of an issue", func(ctx context.Context, a service.Actor, in *IssuePath) ([]service.AgentJob, error) {
 		return r.s.IssueJobs(ctx, a, in.Issue)
 	})
+	route(r, "GET", "/agents/{id}/jobs", "List jobs of an agent", func(ctx context.Context, a service.Actor, in *struct {
+		IDPath
+		State  string `query:"state" doc:"Optional comma-separated job states"`
+		Cursor string `query:"cursor" doc:"Cursor from the previous page"`
+		Limit  int    `query:"limit" default:"50" doc:"Max jobs to return (1 to 100)"`
+	}) (service.JobsPage, error) {
+		return r.s.AgentJobs(ctx, a, in.ID, service.JobsQuery{State: in.State, Cursor: in.Cursor, Limit: in.Limit})
+	})
+	route(r, "GET", "/projects/{id}/jobs", "List jobs of a project", func(ctx context.Context, a service.Actor, in *struct {
+		IDPath
+		State  string `query:"state" doc:"Optional comma-separated job states"`
+		Cursor string `query:"cursor" doc:"Cursor from the previous page"`
+		Limit  int    `query:"limit" default:"50" doc:"Max jobs to return (1 to 100)"`
+	}) (service.JobsPage, error) {
+		return r.s.ProjectJobs(ctx, a, in.ID, service.JobsQuery{State: in.State, Cursor: in.Cursor, Limit: in.Limit})
+	})
 	route(r, "GET", "/jobs/{id}", "Get a job", func(ctx context.Context, a service.Actor, in *IDPath) (service.AgentJob, error) {
 		return r.s.Job(ctx, a, in.ID)
 	})
@@ -149,6 +165,12 @@ func registerRunners(r *router) {
 		Body service.RunnerPullRequestInput
 	}) (service.RunnerPullRequestOutput, error) {
 		return r.s.RunnerPullRequest(ctx, ra, in.ID, in.Body)
+	})
+	runnerRoute(r, http.MethodGet, "/runner/jobs/{id}/open-question", "Check if a job's issue has an open question", 0, func(ctx context.Context, ra service.RunnerActor, in *struct {
+		IDPath
+		Attempt int64 `query:"attempt"`
+	}) (service.RunnerOpenQuestionOutput, error) {
+		return r.s.RunnerHasOpenQuestion(ctx, ra, in.ID, in.Attempt)
 	})
 	runnerRoute(r, http.MethodPost, "/runner/worktrees/{id}/git", "Mint a push token for a worktree action", maxJSON, func(ctx context.Context, ra service.RunnerActor, in *IDPath) (service.RunnerGitTokenOutput, error) {
 		return r.s.RunnerWorktreeGitToken(ctx, ra, in.ID)

@@ -507,6 +507,15 @@ func jobHasOutside(ctx context.Context, q *store.Q, j AgentJob, workspaceID stri
 	if agentsInternet == internetOpen {
 		return true, nil
 	}
+	if agentsInternet == internetRead && j.AgentID != nil {
+		var afterWeb bool
+		if err := q.Get(ctx, &afterWeb, `SELECT brain_after_web FROM agent_setups WHERE agent_id = ?`, *j.AgentID); err != nil && !store.NotFound(err) {
+			return false, err
+		}
+		if afterWeb {
+			return true, nil
+		}
+	}
 	// A failed check or a conflict alone is not outside text: jobs are only woken for a head commit
 	// that a runner job pushed itself (checkAgentPulls), and what comes from forks counts below.
 	// Otherwise everything learned from a failed check would wait for a person.

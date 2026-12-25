@@ -406,17 +406,17 @@ type acpSession struct {
 	activePrompts int
 	queue         []string
 
-	mu             sync.Mutex
-	signedOutEarly bool
-	currentModel   string
-	usageByModel   map[usageKey]Usage
+	mu                 sync.Mutex
+	signedOutEarly     bool
+	currentModel       string
+	usageByModel       map[usageKey]Usage
 	lastErrOutcome     Outcome
 	lastErrDetail      string
 	lastErrUntil       time.Time
 	lastErrSessionFull bool
-	readErr        error
-	toolNames      map[string]string
-	toolStarts     map[string]time.Time
+	readErr            error
+	toolNames          map[string]string
+	toolStarts         map[string]time.Time
 
 	waitOnce sync.Once
 	result   Result

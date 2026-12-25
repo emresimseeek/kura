@@ -763,14 +763,15 @@ func (j *runningJob) runOneSession(specPtr *program.Spec, prevUsage *[]program.U
 	}
 
 	var (
-		turnPushErr       error
-		mainDone          bool
-		mainCommitted     bool
-		closingTurnRan    bool
-		closingTurnFailed bool
-		beforeUsage       []program.Usage
-		closingTimer      *time.Timer
-		closingTimerC     <-chan time.Time
+		turnPushErr         error
+		mainDone            bool
+		mainCommitted       bool
+		closingTurnRan      bool
+		closingHandoverOnly bool
+		closingTurnFailed   bool
+		beforeUsage         []program.Usage
+		closingTimer        *time.Timer
+		closingTimerC       <-chan time.Time
 	)
 	stopClosingTimer := func() {
 		if closingTimer != nil {
@@ -871,7 +872,15 @@ func (j *runningJob) runOneSession(specPtr *program.Spec, prevUsage *[]program.U
 				now := j.runner.now()
 				elapsed := now.Sub(startedAt)
 				remaining := j.currentDeadline().Sub(now)
-				if reason, _ := j.stopInfo(); reason != stopNone || closingTurnRan || elapsed < j.runner.opts.BrainTurnMinDuration || remaining < j.runner.opts.BrainTurnMinRemaining {
+				openQuestion := false
+				if j.job.Issue.Key != "" && !j.isReview() {
+					qCtx, qCancel := context.WithTimeout(j.ctx, min(5*time.Second, remaining))
+					if ok, qErr := j.runner.client.HasOpenQuestion(qCtx, j.job.ID, j.job.Attempt); qErr == nil && ok {
+						openQuestion = true
+					}
+					qCancel()
+				}
+				if reason, _ := j.stopInfo(); reason != stopNone || closingTurnRan || (!openQuestion && elapsed < j.runner.opts.BrainTurnMinDuration) || remaining < j.runner.opts.BrainTurnMinRemaining {
 					startFinish()
 					continue
 				}
@@ -896,7 +905,13 @@ func (j *runningJob) runOneSession(specPtr *program.Spec, prevUsage *[]program.U
 				beforeUsage = usageSnapshot(session)
 				turnTimeout := min(j.runner.opts.BrainTurnTimeout, remaining-30*time.Second)
 				sendCtx, sendCancel := context.WithTimeout(j.ctx, min(15*time.Second, turnTimeout))
-				_, sendErr := session.Send(sendCtx, closingTurnPrompt(j.job.Issue.Key))
+				closingPrompt := closingTurnPrompt(j.job.Issue.Key)
+				closingLabel := "Handover and brain turn"
+				if openQuestion {
+					closingPrompt = handoverOnlyPrompt(j.job.Issue.Key)
+					closingLabel = "Handover turn"
+				}
+				_, sendErr := session.Send(sendCtx, closingPrompt)
 				sendCancel()
 				if sendErr != nil {
 					closingTurnFailed = true
@@ -906,11 +921,12 @@ func (j *runningJob) runOneSession(specPtr *program.Spec, prevUsage *[]program.U
 				}
 				j.setClosingTurn(true)
 				closingTurnRan = true
+				closingHandoverOnly = openQuestion
 				label := j.job.Issue.Key
 				if label == "" {
 					label = "talk"
 				}
-				j.recordStep(StepStatus, "Handover and brain turn", label, j.runner.now(), 0)
+				j.recordStep(StepStatus, closingLabel, label, j.runner.now(), 0)
 				closingTimer = time.NewTimer(turnTimeout)
 				closingTimerC = closingTimer.C
 			}
@@ -952,7 +968,7 @@ func (j *runningJob) runOneSession(specPtr *program.Spec, prevUsage *[]program.U
 	<-stopWatchDone
 
 	var brainTurn *BrainTurnUsage
-	if closingTurnRan {
+	if closingTurnRan && !closingHandoverOnly {
 		delta := usageDelta(beforeUsage, res.Usage)
 		brainTurn = &BrainTurnUsage{
 			Ran:        true,
@@ -2040,6 +2056,11 @@ const (
 	defaultBrainTurnTimeout      = 2 * time.Minute
 	defaultBrainTurnMinRemaining = time.Minute
 )
+
+func handoverOnlyPrompt(issueKey string) string {
+	return fmt.Sprintf("An open question is waiting for a person on %s. Write a brief handover note on %s with update_task (handover: done, not_done, where, watch_out) so the next attempt can continue smoothly after the answer.\nDo not modify repository files, do not call brain_change, and do not commit anything in this turn.",
+		issueKey, issueKey)
+}
 
 func closingTurnPrompt(issueKey string) string {
 	if issueKey == "" {

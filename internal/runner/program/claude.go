@@ -416,21 +416,21 @@ type claudeSession struct {
 	finishKilled atomic.Bool
 	stopping     atomic.Bool
 
-	mu               sync.Mutex
-	seenResult       bool
-	limitRejected    bool
-	limitUntil       time.Time
+	mu                 sync.Mutex
+	seenResult         bool
+	limitRejected      bool
+	limitUntil         time.Time
 	lastErrOutcome     Outcome
 	lastErrDetail      string
 	lastErrUntil       time.Time
 	lastErrSessionFull bool
-	mcpWarned        map[string]bool
-	readErr          error
-	toolNames        map[string]string
-	toolStarts       map[string]time.Time
-	lastModelUsage   map[usageKey]Usage
-	pendingAssistant map[string]Usage
-	skipFirstReplay  bool
+	mcpWarned          map[string]bool
+	readErr            error
+	toolNames          map[string]string
+	toolStarts         map[string]time.Time
+	lastModelUsage     map[usageKey]Usage
+	pendingAssistant   map[string]Usage
+	skipFirstReplay    bool
 
 	waitOnce sync.Once
 	result   Result
