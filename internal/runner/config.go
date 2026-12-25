@@ -36,6 +36,10 @@ const (
 	DefaultMinFreeGB = buildproto.DefaultMinFreeGB
 	// MaxMinFreeGB is the upper bound for min_free_gb.
 	MaxMinFreeGB = buildproto.MaxMinFreeGB
+	// DefaultProxyRetryHours is how long the runner retries 401/403 answers from something in front of Kura.
+	DefaultProxyRetryHours = 24
+	// MaxProxyRetryHours is the upper bound for proxy_retry_hours (one year).
+	MaxProxyRetryHours = 8760
 )
 
 // Config is persisted in runner.json with mode 0600.
@@ -49,10 +53,28 @@ type Config struct {
 	BuildDiskLimitGB int    `json:"build_disk_limit_gb,omitempty"`
 	BuildCopyHours   int    `json:"build_copy_hours,omitempty"`
 	MinFreeGB        int    `json:"min_free_gb,omitempty"`
+	ProxyRetryHours  *int   `json:"proxy_retry_hours,omitempty"`
 	BuildSocket      string `json:"build_socket,omitempty"`
 	BuildProxySocket string `json:"build_proxy_socket,omitempty"`
 	BuildProxyAddr   string `json:"build_proxy_addr,omitempty"`
 	Browsers         *int   `json:"browsers,omitempty"`
+}
+
+func (c Config) proxyRetryHours() int {
+	if c.ProxyRetryHours == nil || *c.ProxyRetryHours < 0 {
+		return DefaultProxyRetryHours
+	}
+	return *c.ProxyRetryHours
+}
+
+func validateProxyRetryHours(p *int) error {
+	if p == nil {
+		return nil
+	}
+	if *p < 0 || *p > MaxProxyRetryHours {
+		return fmt.Errorf("proxy_retry_hours must be between 0 and %d (got %d)", MaxProxyRetryHours, *p)
+	}
+	return nil
 }
 
 // maxBrowsers resolves KURA_BROWSERS (env), then runner.json browsers, then DefaultMaxBrowsers.
@@ -321,6 +343,9 @@ func LoadConfig(dir string) (Config, error) {
 	if err := ValidateDiskConfig(cfg); err != nil {
 		return Config{}, err
 	}
+	if err := validateProxyRetryHours(cfg.ProxyRetryHours); err != nil {
+		return Config{}, err
+	}
 	return cfg, nil
 }
 
@@ -331,6 +356,9 @@ func SaveConfig(dir string, cfg Config) error {
 		return err
 	}
 	if err := ValidateDiskConfig(cfg); err != nil {
+		return err
+	}
+	if err := validateProxyRetryHours(cfg.ProxyRetryHours); err != nil {
 		return err
 	}
 	cfg.ServerURL = norm

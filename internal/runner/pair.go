@@ -86,6 +86,7 @@ type StatusReport struct {
 	DiskTotal        uint64
 	MinFreeBytes     uint64
 	Programs         []ProgramReport
+	ProxyBlocked     string
 	ConfigError      string
 }
 
@@ -113,6 +114,9 @@ func Inspect(ctx context.Context, dir string, programs map[string]program.Progra
 		rep.RunnerID = cfg.RunnerID
 	} else if !errors.Is(err, os.ErrNotExist) {
 		rep.ConfigError = err.Error()
+	}
+	if st, ok := loadProxyBlockState(filepath.Join(dir, "state")); ok {
+		rep.ProxyBlocked = st.Message
 	}
 	eff := cfg
 	if st := loadDiskSettingsState(filepath.Join(dir, "state")); st.HasRemote {

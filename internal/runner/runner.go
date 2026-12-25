@@ -129,6 +129,7 @@ type Runner struct {
 	worktrees    map[string]worktreeRecord
 	shuttingDown bool
 	replaced     bool
+	proxyBlocked atomic.Bool
 	runCtx       context.Context
 	stopRoot     context.CancelFunc
 
@@ -334,6 +335,7 @@ func (r *Runner) Run(ctx context.Context) error {
 	r.mu.Unlock()
 	defer cancel()
 
+	r.clearProxyBlock()
 	r.cleanTempDirs()
 	r.checkPrograms(runCtx)
 	r.recoverState(runCtx)
@@ -360,13 +362,25 @@ func (r *Runner) Run(ctx context.Context) error {
 	r.log.Info("runner started", "server", r.cfg.ServerURL, "name", r.cfg.Name, "programs", len(r.programStatusesSnapshot()))
 
 	backoff := time.Duration(0)
+	proxyBackoff := time.Duration(0)
+	var proxyAuthSince time.Time
+	nextWait := time.Duration(0)
+	capToProxyLimit := false
 	var loopErr error
 	for {
 		if runCtx.Err() != nil {
 			break
 		}
-		if backoff > 0 {
-			if err := r.sleepJitter(runCtx, backoff); err != nil {
+		if nextWait > 0 {
+			wait := r.jitter(nextWait)
+			if capToProxyLimit {
+				if limit := time.Duration(r.cfg.proxyRetryHours()) * time.Hour; limit > 0 && !proxyAuthSince.IsZero() {
+					if rem := limit - r.now().Sub(proxyAuthSince); rem > 0 && wait > rem {
+						wait = rem
+					}
+				}
+			}
+			if err := r.opts.Sleep(runCtx, wait); err != nil {
 				break
 			}
 		}
@@ -441,7 +455,7 @@ func (r *Runner) Run(ctx context.Context) error {
 			}
 			if errors.Is(err, ErrUnauthorized) {
 				loopErr = ErrUnauthorized
-				r.log.Error("runner token rejected")
+				r.log.Error("runner token rejected", "err", r.scrubRunnerToken(err.Error()))
 				break
 			}
 			if runCtx.Err() != nil {
@@ -450,6 +464,36 @@ func (r *Runner) Run(ctx context.Context) error {
 			if errors.Is(err, context.Canceled) && woken {
 				// Poll canceled intentionally by wakePoll; ask again immediately.
 				backoff = 0
+				nextWait = 0
+				capToProxyLimit = false
+				continue
+			}
+			if isProxyAuthError(err) {
+				now := r.now()
+				if proxyAuthSince.IsZero() {
+					proxyAuthSince = now
+				}
+				limitHours := r.cfg.proxyRetryHours()
+				limit := time.Duration(limitHours) * time.Hour
+				if limit > 0 && now.Sub(proxyAuthSince) >= limit {
+					var ae *APIError
+					_ = errors.As(err, &ae)
+					r.enterProxyBlocked(ae.Status, proxyAuthSince, now, limitHours)
+					<-runCtx.Done()
+					break
+				}
+				if proxyBackoff == 0 {
+					proxyBackoff = min(r.opts.InitialBackoff, defaultProxyMaxBackoff)
+				} else {
+					proxyBackoff = nextBackoff(proxyBackoff, defaultProxyMaxBackoff)
+				}
+				nextWait = proxyBackoff
+				capToProxyLimit = true
+				r.log.Warn("poll blocked by proxy, CDN or firewall; retrying",
+					"err", r.scrubRunnerToken(err.Error()),
+					"retry_in", nextWait.String(),
+					"since", proxyAuthSince.UTC().Format(time.RFC3339),
+				)
 				continue
 			}
 			if backoff == 0 {
@@ -457,10 +501,19 @@ func (r *Runner) Run(ctx context.Context) error {
 			} else {
 				backoff = nextBackoff(backoff, r.opts.MaxBackoff)
 			}
+			nextWait = backoff
+			capToProxyLimit = false
 			r.log.Warn("poll failed", "err", r.scrubRunnerToken(err.Error()))
 			continue
 		}
 		backoff = 0
+		proxyBackoff = 0
+		proxyAuthSince = time.Time{}
+		nextWait = 0
+		capToProxyLimit = false
+		if r.isProxyBlocked() {
+			r.clearProxyBlock()
+		}
 		if r.hasOrphanFlushes() {
 			r.flushOrphans(runCtx)
 		}
@@ -491,9 +544,36 @@ func (r *Runner) consumePollWake() bool {
 	return w
 }
 
+func (r *Runner) isProxyBlocked() bool {
+	return r.proxyBlocked.Load()
+}
+
+func (r *Runner) enterProxyBlocked(status int, since, now time.Time, limitHours int) {
+	msg := formatProxyBlockMessage(status, since, limitHours)
+	r.proxyBlocked.Store(true)
+	r.client.halt()
+	st := proxyBlockState{
+		Status:     status,
+		Since:      since.UnixMilli(),
+		GaveUpAt:   now.UnixMilli(),
+		LimitHours: limitHours,
+		Message:    msg,
+	}
+	if err := saveProxyBlockState(r.stateDir, st); err != nil {
+		r.log.Warn("could not save proxy block state", "err", err)
+	}
+	r.log.Error(msg, "status", status, "since", since.UTC().Format(time.RFC3339), "limit_hours", limitHours)
+}
+
+func (r *Runner) clearProxyBlock() {
+	r.proxyBlocked.Store(false)
+	r.client.unhalt()
+	removeProxyBlockState(r.stateDir)
+}
+
 func (r *Runner) wakePoll() {
 	r.mu.Lock()
-	stopped := r.shuttingDown || r.replaced
+	stopped := r.shuttingDown || r.replaced || r.proxyBlocked.Load()
 	r.mu.Unlock()
 	if stopped {
 		return
@@ -808,6 +888,9 @@ func (r *Runner) flushPendingEnds(ctx context.Context) {
 }
 
 func (r *Runner) flushOnePendingEnd(ctx context.Context, jobID string) {
+	if r.isProxyBlocked() {
+		return
+	}
 	r.mu.Lock()
 	pe, ok := r.pendingEnds[jobID]
 	r.mu.Unlock()
@@ -996,7 +1079,7 @@ func (r *Runner) shutdown(replaced bool) {
 	}
 	r.jobsWG.Wait()
 
-	if replaced {
+	if replaced || r.isProxyBlocked() {
 		return
 	}
 
@@ -1069,9 +1152,10 @@ func (r *Runner) pendingEndRunningList() []RunningJob {
 }
 
 const (
-	maxUnpushedWorktrees = 50
-	diskLowCleanCooldown = 5 * time.Minute
-	repoGCInterval       = 24 * time.Hour
+	maxUnpushedWorktrees   = 50
+	diskLowCleanCooldown   = 5 * time.Minute
+	repoGCInterval         = 24 * time.Hour
+	defaultProxyMaxBackoff = 5 * time.Minute
 )
 
 func (r *Runner) effectiveCfg() Config {
@@ -1666,6 +1750,9 @@ func (r *Runner) flushOrphans(ctx context.Context) {
 }
 
 func (r *Runner) flushOrphan(ctx context.Context, st *jobState, spool *stepSpool) {
+	if r.isProxyBlocked() {
+		return
+	}
 	if st.Session != "" && st.Session != st.SessionSynced {
 		err := r.client.SetSession(ctx, st.JobID, SessionRequest{Attempt: st.Attempt, Session: st.Session})
 		if errors.Is(err, ErrReplaced) {
