@@ -158,28 +158,33 @@ func startProcessCore(ctx context.Context, name string, args []string, dir strin
 	}
 
 	var (
-		execName string
-		execArgs []string
-		execDir  string
-		execEnv  []string
-		infoR    *os.File
-		infoW    *os.File
-		walled   bool
+		execName    string
+		execArgs    []string
+		execDir     string
+		execEnv     []string
+		infoR       *os.File
+		infoW       *os.File
+		walled      bool
+		wallCleanup func()
 	)
 	if wall != nil && wallEnabled() {
 		bwrapPath, err := exec.LookPath("bwrap")
 		if err != nil {
 			return nil, errors.New("bubblewrap (bwrap) is required on Linux; install bwrap to run agent programs")
 		}
-		wallCfg, wallEnv, err := PrepareWall(*wall, name, args)
+		wallCfg, wallEnv, cleanup, err := prepareWallWithCleanup(*wall, name, args)
 		if err != nil {
 			return nil, err
 		}
+		wallCleanup = cleanup
 		if wall.CheckOnly && dir != "" && wallCfg.Chdir == "" {
 			wallCfg.Chdir = dir
 		}
 		infoR, infoW, err = os.Pipe()
 		if err != nil {
+			if wallCleanup != nil {
+				wallCleanup()
+			}
 			return nil, err
 		}
 		wallCfg.InfoFD = 3
@@ -198,16 +203,25 @@ func startProcessCore(ctx context.Context, name string, args []string, dir strin
 	stdinR, stdinW, err := os.Pipe()
 	if err != nil {
 		closeFiles(infoR, infoW)
+		if wallCleanup != nil {
+			wallCleanup()
+		}
 		return nil, err
 	}
 	stdoutR, stdoutW, err := os.Pipe()
 	if err != nil {
 		closeFiles(infoR, infoW, stdinR, stdinW)
+		if wallCleanup != nil {
+			wallCleanup()
+		}
 		return nil, err
 	}
 	stderrR, stderrW, err := os.Pipe()
 	if err != nil {
 		closeFiles(infoR, infoW, stdinR, stdinW, stdoutR, stdoutW)
+		if wallCleanup != nil {
+			wallCleanup()
+		}
 		return nil, err
 	}
 
@@ -227,6 +241,9 @@ func startProcessCore(ctx context.Context, name string, args []string, dir strin
 	closeFiles(stdinR, stdoutW, stderrW, infoW)
 	if err != nil {
 		closeFiles(infoR, stdinW, stdoutR, stderrR)
+		if wallCleanup != nil {
+			wallCleanup()
+		}
 		return nil, err
 	}
 
@@ -284,6 +301,9 @@ func startProcessCore(ctx context.Context, name string, args []string, dir strin
 		p.waitErr = err
 		p.exitCode = code
 		p.mu.Unlock()
+		if wallCleanup != nil {
+			wallCleanup()
+		}
 		watchCancel()
 		close(p.exited)
 	}()
@@ -645,6 +665,11 @@ func writeFilePrivate(path string, data []byte) error {
 // emitEvent delivers ev on ch unless abort is closed (used only on forced Stop so
 // Wait cannot deadlock if the consumer stopped draining Events).
 func emitEvent(ch chan<- Event, abort <-chan struct{}, ev Event) {
+	select {
+	case <-abort:
+		return
+	default:
+	}
 	if ev.At.IsZero() {
 		ev.At = time.Now()
 	}

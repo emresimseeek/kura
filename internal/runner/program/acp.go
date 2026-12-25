@@ -99,7 +99,7 @@ func (a *AntigravityCLI) Check(ctx context.Context) (Status, error) {
 	checkCtx, cancel := context.WithTimeout(ctx, acpCheckTimeout)
 	defer cancel()
 
-	env := baseEnv(a.extraEnv)
+	env := baseEnv(mergeEnv(a.extraEnv, []string{"AGY_CLI_DISABLE_AUTO_UPDATE=true"}))
 	wall := WallSpec{
 		Program:   Antigravity,
 		RunnerDir: runnerDirFromContext(ctx),
@@ -140,7 +140,7 @@ func (a *AntigravityCLI) Start(ctx context.Context, spec Spec) (Session, error) 
 			"--include-default-customizations=false",
 			"--sandbox",
 		},
-		env:          baseEnv(spec.Env),
+		env:          baseEnv(mergeEnv(spec.Env, []string{"AGY_CLI_DISABLE_AUTO_UPDATE=true"})),
 		steer:        true,
 		bridgeBinary: a.bridgeBinary,
 		buildWaitSec: "120", // Return before Antigravity's 180s MCP tool timeout.
@@ -210,7 +210,7 @@ func (o *OpenCodeCLI) maxLineBytes() int {
 
 func openCodeEnv(extra []string) []string {
 	xdg := envFromHost("XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME")
-	return baseEnv(mergeEnv(xdg, extra, []string{"OPENCODE_DISABLE_PROJECT_CONFIG=1"}))
+	return baseEnv(mergeEnv(xdg, extra, []string{"OPENCODE_DISABLE_PROJECT_CONFIG=1", "OPENCODE_DISABLE_AUTOUPDATE=1"}))
 }
 
 // Check inspects the installed OpenCode binary and sign-in status without using tokens.
@@ -660,7 +660,10 @@ func (s *acpSession) handshake(ctx context.Context) error {
 		if s.spec.Instructions != "" && !hasSysAppend && s.spec.Resume == "" {
 			first = s.spec.Instructions + "\n\n" + first
 		}
-		if err := s.launchPromptLocked(sid, first); err != nil {
+		s.sendMu.Lock()
+		err := s.launchPromptLocked(sid, first)
+		s.sendMu.Unlock()
+		if err != nil {
 			return fmt.Errorf("%s session/prompt: %w", s.cfg.name, err)
 		}
 	}
@@ -1036,6 +1039,12 @@ func (s *acpSession) readLoop() {
 		err = fmt.Errorf("%s acp exited", s.cfg.name)
 	}
 	s.rpc.close(err)
+	// Prevent new prompt goroutines from starting, then wait for active awaitPrompt
+	// goroutines before closing s.events so Stop cannot race into send on closed channel.
+	s.sendMu.Lock()
+	s.finished = true
+	s.sendMu.Unlock()
+	s.promptsWG.Wait()
 	if errors.Is(err, ErrLineTooLong) {
 		s.mu.Lock()
 		s.readErr = err
