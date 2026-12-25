@@ -40,15 +40,23 @@ const (
 //     `networkAccess` is true.
 //
 // What Codex app-server cannot restrict here (verified on 0.180.0):
+//
 //   - `codex app-server` has no `--ignore-user-config` flag; user-level settings outside the
 //     overridden keys (such as provider config or managed requirements.toml) still load.
+//
 //   - There is no `commit_attribution` config key in 0.180.0 (the `codex_git_commit` feature
 //     was removed), so attribution cannot be toggled via config.
+//
 //   - `workspaceWrite` leaves /tmp and $TMPDIR writable so builds work.
+//
 //   - Stable `ConfigReadResponse` has no per-host shell allowlist (`network_proxy` is
 //     experimental), so Spec.Network=false blocks all outbound shell traffic (MCP still works).
+//
 //   - `thread/tokenUsage/updated` reports cumulative totals without a per-model split or a
 //     helper flag; usage is attributed to the thread's active model (`model/rerouted` updates it).
+//
+//   - An unsupported or unknown `model` fails `turn/completed` with `codexErrorInfo: "modelNotFound"`
+//     without falling back to another model (verified on 0.180.0).
 //
 // Agents do not commit; the runner commits after each turn using its own git folder and index.
 type CodexCLI struct {
@@ -57,6 +65,7 @@ type CodexCLI struct {
 	// MaxLineBytes caps a single stdout JSON-RPC line (defaults to DefaultMaxLineBytes).
 	MaxLineBytes int
 	extraEnv     []string
+	finishGrace  time.Duration
 }
 
 var _ Program = (*CodexCLI)(nil)
@@ -154,6 +163,7 @@ func (c *CodexCLI) Start(ctx context.Context, spec Spec) (Session, error) {
 		spec:         spec,
 		secret:       spec.Key,
 		maxLineBytes: c.maxLineBytes(),
+		finishGrace:  c.finishGrace,
 		events:       make(chan Event, 128),
 		abortEvents:  make(chan struct{}),
 		readDone:     make(chan struct{}),
@@ -381,6 +391,7 @@ type codexSession struct {
 	spec         Spec
 	secret       string
 	maxLineBytes int
+	finishGrace  time.Duration
 	rpc          *rpcClient
 
 	id          atomic.Value // string
@@ -392,9 +403,10 @@ type codexSession struct {
 
 	// sendMu serializes Send and Finish so a message never races with stdin close.
 	// stopping is atomic so Stop can unblock a stuck Send without waiting on sendMu.
-	sendMu   sync.Mutex
-	finished bool
-	stopping atomic.Bool
+	sendMu       sync.Mutex
+	finished     bool
+	finishKilled atomic.Bool
+	stopping     atomic.Bool
 
 	mu                  sync.Mutex
 	signedOutEarly      bool
@@ -500,12 +512,11 @@ func (s *codexSession) Finish(ctx context.Context) error {
 	}
 
 	s.proc.CloseStdin()
-	select {
-	case <-s.readDone:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
+	killed, err := waitCloseAfterFinish(ctx, s.proc, s.readDone, s.finishGrace)
+	if killed {
+		s.finishKilled.Store(true)
 	}
+	return err
 }
 
 func (s *codexSession) Stop(grace time.Duration) {
@@ -1001,7 +1012,7 @@ func (s *codexSession) buildResult(waitErr error) Result {
 		res.Detail = redactSecret(sanitizeLine(readErr.Error(), defaultTitleBytes), s.secret)
 		return res
 	}
-	if s.proc.Stopping() {
+	if s.proc.Stopping() && !s.finishKilled.Load() {
 		res.Outcome = Stopped
 		res.Detail = "stopped"
 		return res
@@ -1012,7 +1023,7 @@ func (s *codexSession) buildResult(waitErr error) Result {
 		res.Until = lastUntil
 		return res
 	}
-	if waitErr != nil {
+	if waitErr != nil && !s.finishKilled.Load() {
 		stderr := s.proc.Stderr.String()
 		outcome := classifyText(stderr)
 		res.Outcome = outcome

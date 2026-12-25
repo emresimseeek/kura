@@ -206,6 +206,17 @@ func fakeClaudeStream(args []string, mode string) int {
 			"message": map[string]any{"id": "m1", "model": "claude-test", "content": []any{map[string]any{"type": "text", "text": "working"}}},
 		})
 		select {}
+	case "linger-after-turn":
+		signal.Ignore(syscall.SIGTERM)
+		writeLine(os.Stdout, map[string]any{
+			"type":       "result",
+			"subtype":    "success",
+			"is_error":   false,
+			"result":     "done",
+			"session_id": "sess-fake-1",
+		})
+		// Stay alive ignoring stdin close and SIGTERM until Finish kills the group.
+		select {}
 	case "crash-usage":
 		writeLine(os.Stdout, map[string]any{
 			"type":       "result",

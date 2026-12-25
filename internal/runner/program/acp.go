@@ -48,6 +48,7 @@ type AntigravityCLI struct {
 	// MaxLineBytes caps a single stdout JSON-RPC line (defaults to DefaultMaxLineBytes).
 	MaxLineBytes int
 	extraEnv     []string
+	finishGrace  time.Duration
 }
 
 var _ Program = (*AntigravityCLI)(nil)
@@ -107,6 +108,7 @@ func (a *AntigravityCLI) Start(ctx context.Context, spec Spec) (Session, error) 
 		name:         Antigravity,
 		binary:       a.bin(),
 		maxLineBytes: a.maxLineBytes(),
+		finishGrace:  a.finishGrace,
 		args: []string{
 			"acp",
 			"--stdio",
@@ -151,6 +153,7 @@ type OpenCodeCLI struct {
 	// MaxLineBytes caps a single stdout JSON-RPC line (defaults to DefaultMaxLineBytes).
 	MaxLineBytes int
 	extraEnv     []string
+	finishGrace  time.Duration
 }
 
 var _ Program = (*OpenCodeCLI)(nil)
@@ -235,6 +238,7 @@ func (o *OpenCodeCLI) Start(ctx context.Context, spec Spec) (Session, error) {
 		name:         OpenCode,
 		binary:       binPath,
 		maxLineBytes: o.maxLineBytes(),
+		finishGrace:  o.finishGrace,
 		args:         []string{"acp"},
 		env:          env,
 		steer:        false,
@@ -294,6 +298,7 @@ type acpConfig struct {
 	args         []string
 	env          []string
 	maxLineBytes int
+	finishGrace  time.Duration
 	steer        bool
 }
 
@@ -369,6 +374,7 @@ type acpSession struct {
 	// stopping is atomic so Stop never blocks on sendMu.
 	sendMu        sync.Mutex
 	finished      bool
+	finishKilled  atomic.Bool
 	stopping      atomic.Bool
 	activePrompts int
 	queue         []string
@@ -510,7 +516,9 @@ func (s *acpSession) handshake(ctx context.Context) error {
 	}
 	s.id.Store(sid)
 
-	s.applyConfigOptions(initCtx, sid, sessResp.ConfigOptions)
+	if err := s.applyConfigOptions(initCtx, sid, sessResp.ConfigOptions); err != nil {
+		return err
+	}
 
 	if s.spec.Prompt != "" {
 		first := s.spec.Prompt
@@ -524,7 +532,7 @@ func (s *acpSession) handshake(ctx context.Context) error {
 	return nil
 }
 
-func (s *acpSession) applyConfigOptions(ctx context.Context, sid string, opts []acpConfigOption) {
+func (s *acpSession) applyConfigOptions(ctx context.Context, sid string, opts []acpConfigOption) error {
 	var modelID, effortID string
 	for _, opt := range opts {
 		switch {
@@ -540,34 +548,46 @@ func (s *acpSession) applyConfigOptions(ctx context.Context, sid string, opts []
 		}
 	}
 	if s.spec.Model != "" {
+		var err error
 		if modelID != "" {
-			if err := s.rpc.call(ctx, "session/set_config_option", map[string]any{
+			err = s.rpc.call(ctx, "session/set_config_option", map[string]any{
 				"sessionId": sid,
 				"configId":  modelID,
 				"value":     s.spec.Model,
-			}, nil); err == nil {
-				s.mu.Lock()
-				s.currentModel = s.spec.Model
-				s.mu.Unlock()
-			}
+			}, nil)
 		} else {
-			if err := s.rpc.call(ctx, "session/set_model", map[string]any{
+			err = s.rpc.call(ctx, "session/set_model", map[string]any{
 				"sessionId": sid,
 				"modelId":   s.spec.Model,
-			}, nil); err == nil {
-				s.mu.Lock()
-				s.currentModel = s.spec.Model
-				s.mu.Unlock()
-			}
+			}, nil)
 		}
+		if err != nil {
+			return fmt.Errorf("%s rejected model %q: %w", s.cfg.name, s.spec.Model, err)
+		}
+		s.mu.Lock()
+		s.currentModel = s.spec.Model
+		s.mu.Unlock()
 	}
-	if s.spec.Effort != "" && effortID != "" {
-		_ = s.rpc.call(ctx, "session/set_config_option", map[string]any{
+	if s.spec.Effort != "" {
+		if effortID == "" {
+			emitEvent(s.events, s.abortEvents, Event{
+				Kind:  Notice,
+				Title: "effort not supported",
+				Body:  fmt.Sprintf("%s has no effort option for %q", s.cfg.name, s.spec.Effort),
+			})
+		} else if err := s.rpc.call(ctx, "session/set_config_option", map[string]any{
 			"sessionId": sid,
 			"configId":  effortID,
 			"value":     s.spec.Effort,
-		}, nil)
+		}, nil); err != nil {
+			emitEvent(s.events, s.abortEvents, Event{
+				Kind:  Notice,
+				Title: "effort not accepted",
+				Body:  fmt.Sprintf("%s rejected effort %q: %s", s.cfg.name, s.spec.Effort, redactSecret(sanitizeLine(err.Error(), defaultTitleBytes), s.secret)),
+			})
+		}
 	}
+	return nil
 }
 
 func (s *acpSession) Send(ctx context.Context, text string) (bool, error) {
@@ -672,13 +692,6 @@ func (s *acpSession) awaitPrompt(sid string, ch <-chan rpcResult) {
 		}
 	}
 
-	s.mu.Lock()
-	if turnErrOutcome != "" && s.lastErrOutcome == "" {
-		s.lastErrOutcome = turnErrOutcome
-		s.lastErrDetail = detail
-	}
-	s.mu.Unlock()
-
 	s.sendMu.Lock()
 	s.activePrompts--
 	remainingActive := s.activePrompts
@@ -698,6 +711,20 @@ func (s *acpSession) awaitPrompt(sid string, ch <-chan rpcResult) {
 		remainingActive = s.activePrompts
 	}
 	s.sendMu.Unlock()
+
+	s.mu.Lock()
+	if failed {
+		if turnErrOutcome != "" && s.lastErrOutcome == "" {
+			s.lastErrOutcome = turnErrOutcome
+			s.lastErrDetail = detail
+		}
+	} else if remainingActive == 0 {
+		// Clear an earlier failed turn once a subsequent turn finishes cleanly.
+		s.lastErrOutcome = ""
+		s.lastErrDetail = ""
+		s.lastErrUntil = time.Time{}
+	}
+	s.mu.Unlock()
 
 	if remainingActive == 0 || failed {
 		s.signalTurnChanged()
@@ -732,12 +759,11 @@ func (s *acpSession) Finish(ctx context.Context) error {
 	}
 
 	s.proc.CloseStdin()
-	select {
-	case <-s.readDone:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
+	killed, err := waitCloseAfterFinish(ctx, s.proc, s.readDone, s.cfg.finishGrace)
+	if killed {
+		s.finishKilled.Store(true)
 	}
+	return err
 }
 
 func (s *acpSession) Stop(grace time.Duration) {
@@ -823,6 +849,7 @@ func (s *acpSession) onNotify(method string, params json.RawMessage) {
 				Kind: Text,
 				Body: redactSecret(block.Text, s.secret),
 				At:   now,
+				Part: true,
 			})
 		}
 	case "tool_call":
@@ -962,6 +989,8 @@ func pickPermissionOption(opts []acpPermissionOption, allow bool) (string, bool)
 	return "", false
 }
 
+var acpPathKeys = []string{"path", "file_path", "filePath", "oldPath", "newPath", "target", "cwd", "workdir"}
+
 // allowACPPermission enforces worktree and Kura-tool rules without asking a person.
 // It fails closed on unknown kinds, missing paths for file operations, and symlink escapes.
 func allowACPPermission(workDir string, network bool, tc acpToolCall) bool {
@@ -969,7 +998,18 @@ func allowACPPermission(workDir string, network bool, tc acpToolCall) bool {
 	if len(tc.RawInput) > 0 {
 		_ = json.Unmarshal(tc.RawInput, &raw)
 	}
-	if isKuraMCPTool(tc.Name, tc.Title, raw) {
+	paths := make([]string, 0, len(tc.Locations)+2)
+	for _, loc := range tc.Locations {
+		if loc.Path != "" {
+			paths = append(paths, loc.Path)
+		}
+	}
+	for _, key := range acpPathKeys {
+		if v, ok := raw[key].(string); ok && v != "" {
+			paths = append(paths, v)
+		}
+	}
+	if isKuraMCPTool(tc, len(paths) > 0) {
 		return true
 	}
 	nameLow := strings.ToLower(tc.Name)
@@ -981,17 +1021,6 @@ func allowACPPermission(workDir string, network bool, tc acpToolCall) bool {
 		return true
 	}
 
-	paths := make([]string, 0, len(tc.Locations)+2)
-	for _, loc := range tc.Locations {
-		if loc.Path != "" {
-			paths = append(paths, loc.Path)
-		}
-	}
-	for _, key := range []string{"path", "file_path", "filePath", "oldPath", "newPath", "target", "cwd", "workdir"} {
-		if v, ok := raw[key].(string); ok && v != "" {
-			paths = append(paths, v)
-		}
-	}
 	for _, p := range paths {
 		if !isInsideWorkDir(workDir, p) {
 			return false
@@ -999,25 +1028,35 @@ func allowACPPermission(workDir string, network bool, tc acpToolCall) bool {
 	}
 
 	switch tc.Kind {
-	case "read", "edit", "delete", "move", "search":
+	case "read", "edit", "delete", "move":
 		return len(paths) > 0
-	case "execute":
+	case "search", "execute":
 		return true
 	default:
 		return false
 	}
 }
 
-func isKuraMCPTool(name, title string, raw map[string]any) bool {
-	if srv, ok := raw["server"].(string); ok && srv == acpMCPServerName {
-		return true
+// isKuraMCPTool matches only structured Kura MCP tool calls so file or shell tools
+// cannot spoof it via a "kura/" path title or a rawInput.server field.
+// Observed on OpenCode v2.6.7: MCP calls run via codemode as name="execute", title="execute",
+// kind="other", locations=[] (direct MCP calls use the server prefix such as kura_*).
+// Antigravity could not be observed live while signed out.
+func isKuraMCPTool(tc acpToolCall, hasPath bool) bool {
+	if tc.Kind != "" && tc.Kind != "other" {
+		return false
 	}
-	for _, s := range []string{name, title} {
-		low := strings.ToLower(strings.TrimSpace(s))
-		for _, prefix := range []string{"kura:", "kura/", "kura__", "kura_", "mcp__kura__"} {
-			if strings.HasPrefix(low, prefix) {
-				return true
-			}
+	if hasPath {
+		return false
+	}
+	label := tc.Name
+	if label == "" {
+		label = tc.Title
+	}
+	low := strings.ToLower(strings.TrimSpace(label))
+	for _, prefix := range []string{"kura:", "kura/", "kura__", "kura_", "mcp__kura__"} {
+		if strings.HasPrefix(low, prefix) {
+			return true
 		}
 	}
 	return false
@@ -1145,7 +1184,7 @@ func (s *acpSession) buildResult(waitErr error) Result {
 		res.Detail = redactSecret(sanitizeLine(readErr.Error(), defaultTitleBytes), s.secret)
 		return res
 	}
-	if s.proc.Stopping() {
+	if s.proc.Stopping() && !s.finishKilled.Load() {
 		res.Outcome = Stopped
 		res.Detail = "stopped"
 		return res
@@ -1156,7 +1195,7 @@ func (s *acpSession) buildResult(waitErr error) Result {
 		res.Until = lastUntil
 		return res
 	}
-	if waitErr != nil {
+	if waitErr != nil && !s.finishKilled.Load() {
 		stderr := s.proc.Stderr.String()
 		outcome := classifyText(stderr)
 		res.Outcome = outcome
