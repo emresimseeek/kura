@@ -16,7 +16,7 @@ func TestReadEntry(t *testing.T) {
 		t.Errorf("read %+v, %v", e, problems)
 	}
 	_, problems = readEntry(map[string]any{"title": 5, "blocked_by": "api", "labels": []any{1}, "estimate": "big", "custom_fields": "S", "project": "NOVA", "ref": "a"})
-	want := "[blocked_by must be a list of texts custom_fields must be an object estimate must be a number labels must be a list of texts There is no input project title must be a text]"
+	want := "[blocked_by must be a list of texts custom_fields must be an object estimate must be a number labels must be a list of texts There is no input \"project\" title must be a text]"
 	if fmt.Sprint(problems) != want {
 		t.Errorf("got %v", problems)
 	}

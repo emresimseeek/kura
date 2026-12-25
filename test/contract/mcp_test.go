@@ -535,7 +535,7 @@ func TestListsSayWhenCut(t *testing.T) {
 			if _, cut := m.use(t, "list_page_comments", obj{"page_id": page["id"]})["cut"]; cut {
 				t.Error("50 page comments should not report cut")
 			}
-			if _, cut := m.use(t, "search", obj{"query": "nebulaanchor", "project": p["key"]})["cut"]; cut {
+			if _, cut := m.use(t, "search", obj{"query": "nebulaanchor", "project": p["key"], "limit": 50})["cut"]; cut {
 				t.Error("50 search hits should not report cut")
 			}
 		})
@@ -554,7 +554,7 @@ func TestListsSayWhenCut(t *testing.T) {
 			if !strings.Contains(str(pc, "cut"), "offset 50") || num(pc, "total") != 51 {
 				t.Errorf("51 page comments: %v", pc)
 			}
-			sc := m.use(t, "search", obj{"query": "nebulaanchor", "project": p["key"]})
+			sc := m.use(t, "search", obj{"query": "nebulaanchor", "project": p["key"], "limit": 50})
 			if !strings.Contains(str(sc, "cut"), "offset 50") {
 				t.Errorf("51 search hits: %v", sc)
 			}
