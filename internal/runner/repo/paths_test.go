@@ -76,4 +76,19 @@ func TestChangedPathsRenamesAndIgnores(t *testing.T) {
 	if got := cleanChangedPath("a\x00b\n\u202ec.go"); got != "abc.go" {
 		t.Fatalf("expected hostile control chars stripped, got %q", got)
 	}
+	stats, err := m.DiffStats(ctx, "acme/paths", "KUR-20", "kura/kur-20", "main", prep.BaseOID, nil)
+	if err != nil {
+		t.Fatalf("DiffStats failed: %v", err)
+	}
+	if stats.FilesChanged != 4 || stats.LinesAdded != 3 || stats.LinesRemoved != 0 {
+		t.Fatalf("unexpected DiffStats: %+v", stats)
+	}
+}
+
+func TestParseNumstatZ(t *testing.T) {
+	raw := []byte("12\t3\tapp.go\x00-\t-\tlogo.png\x004\t1\t\x00old.go\x00new.go\x00")
+	st := parseNumstatZ(raw)
+	if st.FilesChanged != 3 || st.LinesAdded != 16 || st.LinesRemoved != 4 {
+		t.Fatalf("unexpected DiffStats: %+v", st)
+	}
 }

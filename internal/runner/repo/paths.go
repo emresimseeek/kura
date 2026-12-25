@@ -6,9 +6,17 @@ import (
 	"path"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"unicode"
 )
+
+// DiffStats summarizes line and file counts between the merge base and job branch head.
+type DiffStats struct {
+	FilesChanged int64
+	LinesAdded   int64
+	LinesRemoved int64
+}
 
 const MaxReportedPaths = 500
 
@@ -46,30 +54,25 @@ var ignoredGeneratedSuffixes = []string{
 	".map",
 }
 
-// ChangedPaths returns the sanitized, deduplicated, non-ignored file paths changed
-// on branch relative to the merge base with defaultBranch (renames emit both old and new names).
-func (m *Manager) ChangedPaths(ctx context.Context, repoName, issueKey, branch, defaultBranch, baseOID string, formerKeys []string) ([]string, error) {
+func (m *Manager) branchMergeBase(ctx context.Context, repoName, issueKey, branch, defaultBranch, baseOID string, formerKeys []string) (repoPath, mergeBase, headOID string, ok bool, err error) {
 	if err := ValidateJobBranchAny(branch, issueKey, defaultBranch, formerKeys); err != nil {
-		return nil, err
+		return "", "", "", false, err
 	}
-	repoPath, err := m.repoPath(repoName)
+	repoPath, err = m.repoPath(repoName)
 	if err != nil {
-		return nil, err
+		return "", "", "", false, err
 	}
-	unlock := m.lockRepo(repoName)
-	defer unlock()
-
 	if err := m.checkNoSymlinkChain(m.ReposDir, repoPath); err != nil {
-		return nil, err
+		return "", "", "", false, err
 	}
 	if err := m.sanitizeBareRepo(repoPath); err != nil {
-		return nil, err
+		return "", "", "", false, err
 	}
-	headOID, ok, err := m.revParseCommit(ctx, repoPath, "refs/heads/"+branch)
-	if err != nil || !ok {
-		return nil, err
+	headOID, found, err := m.revParseCommit(ctx, repoPath, "refs/heads/"+branch)
+	if err != nil || !found {
+		return "", "", "", false, err
 	}
-	mergeBase := baseOID
+	mergeBase = baseOID
 	if defOID, defOK, err := m.revParseCommit(ctx, repoPath, "refs/remotes/origin/"+defaultBranch); err == nil && defOK {
 		if out, _, mbErr := m.gitRun(ctx, gitOpts{gitDir: repoPath, emptyHome: m.emptyHome}, "merge-base", defOID, headOID); mbErr == nil {
 			if mb := strings.TrimSpace(out); isHexOID(mb) {
@@ -78,7 +81,82 @@ func (m *Manager) ChangedPaths(ctx context.Context, repoName, issueKey, branch, 
 		}
 	}
 	if !isHexOID(mergeBase) || mergeBase == headOID {
-		return nil, nil
+		return repoPath, mergeBase, headOID, false, nil
+	}
+	return repoPath, mergeBase, headOID, true, nil
+}
+
+// DiffStats returns the changed file count and added/removed lines since the job began (baseOID).
+// When the default branch came into the branch meanwhile, its changes would count as the job's own;
+// the whole branch relative to the merge base is counted then.
+func (m *Manager) DiffStats(ctx context.Context, repoName, issueKey, branch, defaultBranch, baseOID string, formerKeys []string) (DiffStats, error) {
+	unlock := m.lockRepo(repoName)
+	defer unlock()
+	repoPath, mergeBase, headOID, ok, err := m.branchMergeBase(ctx, repoName, issueKey, branch, defaultBranch, baseOID, formerKeys)
+	if err != nil || !ok {
+		return DiffStats{}, err
+	}
+	from := mergeBase
+	if isHexOID(baseOID) && baseOID != mergeBase {
+		if own, aErr := m.isAncestor(ctx, repoPath, mergeBase, baseOID); aErr == nil && own {
+			if on, aErr := m.isAncestor(ctx, repoPath, baseOID, headOID); aErr == nil && on {
+				from = baseOID
+			}
+		}
+	}
+	raw, _, _, err := m.gitRunBytes(ctx, gitOpts{gitDir: repoPath, emptyHome: m.emptyHome}, "diff", "--numstat", "-M", "-z", from, headOID)
+	if err != nil {
+		return DiffStats{}, err
+	}
+	return parseNumstatZ(raw), nil
+}
+
+func parseNumstatZ(raw []byte) DiffStats {
+	var st DiffStats
+	for len(raw) > 0 {
+		nul := bytes.IndexByte(raw, 0)
+		if nul < 0 {
+			break
+		}
+		entry := raw[:nul]
+		raw = raw[nul+1:]
+		if len(entry) == 0 {
+			continue
+		}
+		fields := bytes.SplitN(entry, []byte{'\t'}, 3)
+		if len(fields) < 3 {
+			continue
+		}
+		st.FilesChanged++
+		if add, err := strconv.ParseInt(string(fields[0]), 10, 64); err == nil && add > 0 {
+			st.LinesAdded += add
+		}
+		if rem, err := strconv.ParseInt(string(fields[1]), 10, 64); err == nil && rem > 0 {
+			st.LinesRemoved += rem
+		}
+		// Rename/copy records use an empty path field followed by old\0new\0.
+		if len(fields[2]) == 0 {
+			for range 2 {
+				next := bytes.IndexByte(raw, 0)
+				if next < 0 {
+					return st
+				}
+				raw = raw[next+1:]
+			}
+		}
+	}
+	return st
+}
+
+// ChangedPaths returns the sanitized, deduplicated, non-ignored file paths changed
+// on branch relative to the merge base with defaultBranch (renames emit both old and new names).
+func (m *Manager) ChangedPaths(ctx context.Context, repoName, issueKey, branch, defaultBranch, baseOID string, formerKeys []string) ([]string, error) {
+	unlock := m.lockRepo(repoName)
+	defer unlock()
+
+	repoPath, mergeBase, headOID, ok, err := m.branchMergeBase(ctx, repoName, issueKey, branch, defaultBranch, baseOID, formerKeys)
+	if err != nil || !ok {
+		return nil, err
 	}
 
 	raw, _, _, err := m.gitRunBytes(ctx, gitOpts{gitDir: repoPath, emptyHome: m.emptyHome}, "diff", "--name-status", "-M", "-z", mergeBase, headOID)

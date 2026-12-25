@@ -62,8 +62,12 @@ var ignoredGenSuffixes = []string{
 
 // RunnerPathsInput is posted to POST /runner/jobs/{id}/paths after each turn.
 type RunnerPathsInput struct {
-	Attempt int64    `json:"attempt"`
-	Paths   []string `json:"paths"`
+	Attempt      int64    `json:"attempt"`
+	Paths        []string `json:"paths"`
+	CommitsCount *int64   `json:"commits_count,omitempty"`
+	FilesChanged *int64   `json:"files_changed,omitempty"`
+	LinesAdded   *int64   `json:"lines_added,omitempty"`
+	LinesRemoved *int64   `json:"lines_removed,omitempty"`
 }
 
 // IssuePathOverlap describes another open job or pull request touching the same file(s).
@@ -195,6 +199,9 @@ func (s *Service) RunnerPaths(ctx context.Context, ra RunnerActor, jobID string,
 	if len(in.Paths) > maxWorkPaths {
 		return invalid("At most 500 paths may be reported")
 	}
+	if err := validateJobCodeStats(in.CommitsCount, in.FilesChanged, in.LinesAdded, in.LinesRemoved, nil); err != nil {
+		return err
+	}
 	paths := normalizeWorkPaths(in.Paths)
 	var (
 		stopped bool
@@ -228,6 +235,9 @@ func (s *Service) RunnerPaths(ctx context.Context, ra RunnerActor, jobID string,
 			return err
 		}
 		if err := replaceWorkPaths(ctx, q, j.ProjectID, deref(j.RepoID), "job", j.ID, paths, now); err != nil {
+			return err
+		}
+		if err := saveJobCodeStats(ctx, q, j.ID, in.CommitsCount, in.FilesChanged, in.LinesAdded, in.LinesRemoved, nil); err != nil {
 			return err
 		}
 		job = j

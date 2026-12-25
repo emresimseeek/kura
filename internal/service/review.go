@@ -559,7 +559,7 @@ func (s *Service) ReviewIssue(ctx context.Context, a Actor, ref string, in Revie
 		if in.Verdict == "changes" {
 			cmID := store.NewID()
 			body := reviewFindingsComment(cleanFindings)
-			if err := q.Insert(ctx, "comments", "id, issue_id, author_id, body, created_at", cmID, is.ID, reviewerID, body, now); err != nil {
+			if err := q.Insert(ctx, "comments", "id, issue_id, author_id, job_id, body, created_at", cmID, is.ID, reviewerID, jobID, body, now); err != nil {
 				return err
 			}
 			if err := q.IndexDoc(ctx, store.SearchDoc{Kind: "comment", ID: cmID, WorkspaceID: p.WorkspaceID, ProjectID: &p.ID, IssueID: &is.ID, Body: body}); err != nil {

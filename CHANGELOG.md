@@ -35,6 +35,8 @@ All notable changes are listed here. The format follows
 - Agents can start their app and inspect rendered screens in the builder container with headless Chromium, and post pictures on the issue.
 - Agents can configure a second program/model/effort on the same owner's runner to continue at provider limits (and optionally on sign-out).
   Issues, talks, runs, and lists show the program that worked, with one quiet line on the issue when it changes.
+- Finished jobs show a record-derived Result summary (pull request, code stats, issues, comments, wiki, brain, builds, time, and open
+  ends), with hidden items counted and not named, and pass the same compact summary to the parent agent when a sub-issue finishes.
 
 ### Changed
 

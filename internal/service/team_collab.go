@@ -720,8 +720,8 @@ func (s *Service) MessageAgent(ctx context.Context, a Actor, in MessageAgentInpu
 			Body:         commentBody,
 			CreatedAt:    now,
 		}
-		if err := q.Insert(ctx, "comments", "id, issue_id, page_id, parent_id, author_id, imported_name, agent_message, to_agent_id, message_waits, body, created_at",
-			cm.ID, cm.IssueID, nil, nil, cm.AuthorID, nil, cm.AgentMessage, cm.ToAgentID, cm.MessageWaits, cm.Body, cm.CreatedAt); err != nil {
+		if err := q.Insert(ctx, "comments", "id, issue_id, page_id, parent_id, author_id, imported_name, job_id, agent_message, to_agent_id, message_waits, body, created_at",
+			cm.ID, cm.IssueID, nil, nil, cm.AuthorID, nil, optional(a.JobID), cm.AgentMessage, cm.ToAgentID, cm.MessageWaits, cm.Body, cm.CreatedAt); err != nil {
 			return err
 		}
 		if err := s.record(ctx, q, a, issueEvent(acc.Project, is.ID, "agent.messaged").changed("", nil, &recvMain)); err != nil {

@@ -295,6 +295,7 @@ func (j *runningJob) reportChangedPaths() {
 	}
 	j.stateMu.Lock()
 	baseOID := j.state.BaseOID
+	commits := int64(len(j.state.CreatedCommits))
 	j.stateMu.Unlock()
 	ctx, cancel := context.WithTimeout(j.ctx, 5*time.Second)
 	defer cancel()
@@ -302,7 +303,13 @@ func (j *runningJob) reportChangedPaths() {
 	if err != nil {
 		return
 	}
-	if err := j.runner.client.ReportPaths(ctx, j.job.ID, PathsRequest{Attempt: j.job.Attempt, Paths: paths}); err != nil {
+	req := PathsRequest{Attempt: j.job.Attempt, Paths: paths, CommitsCount: &commits}
+	if stats, sErr := j.runner.repo.DiffStats(ctx, j.job.Repo.Name, j.job.Issue.Key, j.job.Repo.Branch, j.job.Repo.DefaultBranch, baseOID, j.job.Issue.FormerKeys); sErr == nil {
+		req.FilesChanged = &stats.FilesChanged
+		req.LinesAdded = &stats.LinesAdded
+		req.LinesRemoved = &stats.LinesRemoved
+	}
+	if err := j.runner.client.ReportPaths(ctx, j.job.ID, req); err != nil {
 		_ = j.handleAPIError(err)
 	}
 }

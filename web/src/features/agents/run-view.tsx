@@ -6,6 +6,7 @@ import {
   useAgentJobs,
   useJob,
   useJobSteps,
+  useJobSummary,
   useMessageJob,
   useOrderProjectBuilds,
   usePostTalkMessage,
@@ -36,6 +37,7 @@ import { formatClockTime, formatCompact } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { BuildsList, sortBuilds } from "./builds-list";
 import { AgentComposer } from "./composer";
+import { JobSummaryPanel } from "./job-summary";
 import {
   buildTimelineSegments,
   formatOffset,
@@ -121,7 +123,7 @@ export function RunView({
   const sendMsg = useMessageJob();
   const postTalk = usePostTalkMessage(projectId, node.agent_id);
   const [draft, setDraft] = useState("");
-  const [selectedSeq, setSelectedSeq] = useState<number | null>(null);
+  const [selection, setSelection] = useState<{ jobId: string; seq: number } | null>(null);
   const [detailOpen, setDetailOpen] = useState(false);
   const [expandedPreps, setExpandedPreps] = useState<ReadonlySet<number>>(() => new Set());
   const [scrollRequest, setScrollRequest] = useState<{ seq: number; nonce: number } | null>(null);
@@ -131,6 +133,7 @@ export function RunView({
   const [jobsScope, setJobsScope] = useState<"agent" | "project">("agent");
   const [jobsState, setJobsState] = useState<string>("");
   const listContainerRef = useRef<HTMLDivElement>(null);
+  const buildsRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (isWide) setDetailOpen(false);
@@ -164,7 +167,18 @@ export function RunView({
   const activeJob =
     (selectedJobId ? jobs.find((item) => item.id === selectedJobId) : undefined) ?? jobs[0] ?? null;
 
+  const activeIsOpen = Boolean(
+    activeJob &&
+      (activeJob.state === "running" ||
+        activeJob.state === "queued" ||
+        activeJob.state === "waiting"),
+  );
+  const activeIsEnded = Boolean(activeJob && !activeIsOpen);
+  const selectedSeq =
+    activeJob && selection && selection.jobId === activeJob.id ? selection.seq : null;
+
   const stepsQuery = useJobSteps(activeJob?.id, Boolean(activeJob));
+  const summaryQuery = useJobSummary(activeJob?.id, activeIsEnded);
   const steps = stepsQuery.data ?? [];
   const projectBuilds = buildsQuery.data ?? [];
   const visibleBuilds = useMemo(() => {
@@ -217,9 +231,11 @@ export function RunView({
       const found = rows.find((item) => item.seq === mapped);
       if (found) return found;
     }
+    // Ended jobs show Result by default instead of opening a failed step automatically.
+    if (activeIsEnded) return null;
     // Match D-run drawing: pick the newest failed row or error by default on desktop when one exists.
     return [...rows].reverse().find((item) => item.failed) ?? null;
-  }, [rows, selectedSeq, seqToRowSeq]);
+  }, [activeIsEnded, rows, selectedSeq, seqToRowSeq]);
 
   useEffect(() => {
     if (!scrollRequest || displayEntries.length > virtualizeThreshold) return;
@@ -285,7 +301,7 @@ export function RunView({
         return next;
       });
     }
-    setSelectedSeq(rowSeq);
+    setSelection({ jobId: activeJob.id, seq: rowSeq });
     if (!isWide) setDetailOpen(true);
     setScrollRequest((prev) => ({ seq: rowSeq, nonce: (prev?.nonce ?? 0) + 1 }));
   };
@@ -300,8 +316,12 @@ export function RunView({
   };
 
   const selectFromList = (rowSeq: number) => {
-    setSelectedSeq(rowSeq);
+    setSelection({ jobId: activeJob.id, seq: rowSeq });
     if (!isWide) setDetailOpen(true);
+  };
+
+  const scrollToBuilds = () => {
+    buildsRef.current?.scrollIntoView({ block: "nearest", behavior: "smooth" });
   };
 
   const modelEffort = [
@@ -327,7 +347,7 @@ export function RunView({
   };
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col">
+    <div className="flex min-h-0 flex-1 flex-col max-lg:overflow-y-auto">
       {/* Header + timeline */}
       <div className="shrink-0 px-6 pt-3.5 max-md:px-4">
         <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
@@ -497,7 +517,7 @@ export function RunView({
           )}
         </div>
         {visibleBuilds.length > 0 && (
-          <div className="mt-3">
+          <div id="job-builds" ref={buildsRef} className="mt-3">
             <div className="mb-1 text-muted-foreground text-xs">{t("agents.runners.builds")}</div>
             <BuildsList
               builds={visibleBuilds}
@@ -512,8 +532,22 @@ export function RunView({
       </div>
 
       {/* Steps list + right detail pane */}
-      <div className="mt-3.5 flex min-h-0 flex-1 overflow-hidden border-t">
-        <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+      <div className="mt-3.5 flex min-h-0 flex-1 overflow-hidden border-t max-lg:w-full max-lg:min-w-0 max-lg:flex-none max-lg:overflow-visible">
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden max-lg:w-full max-lg:flex-none max-lg:overflow-visible">
+          {activeIsEnded && (
+            <div className="w-full min-w-0 shrink-0 border-b px-4 py-3 lg:hidden">
+              <JobSummaryPanel
+                slug={slug}
+                summary={summaryQuery.data}
+                isPending={summaryQuery.isPending}
+                isError={summaryQuery.isError}
+                error={summaryQuery.error}
+                onRetry={() => void summaryQuery.refetch()}
+                onOpenBuilds={visibleBuilds.length > 0 ? scrollToBuilds : undefined}
+                fold
+              />
+            </div>
+          )}
           {stepsQuery.isError ? (
             <ErrorState
               error={stepsQuery.error}
@@ -535,7 +569,7 @@ export function RunView({
               scrollRequest={scrollRequest}
               onSelect={selectFromList}
             />
-          ) : (
+          ) : isWide ? (
             <ScrollArea>
               <div ref={listContainerRef} className="px-2.5 py-2 max-md:px-1">
                 {displayEntries.map((entry) =>
@@ -563,19 +597,57 @@ export function RunView({
                 )}
               </div>
             </ScrollArea>
+          ) : (
+            <div ref={listContainerRef} className="px-2.5 py-2 max-md:px-1">
+              {displayEntries.map((entry) =>
+                entry.kind === "prep" ? (
+                  <PrepGroupRows
+                    key={`prep-${entry.seq}`}
+                    workspaceId={workspaceId}
+                    entry={entry}
+                    expanded={expandedPreps.has(entry.seq)}
+                    onToggle={() => togglePrep(entry.seq)}
+                    startedAt={startAt}
+                    selectedSeq={selectedRow?.seq ?? null}
+                    onSelect={selectFromList}
+                  />
+                ) : (
+                  <StepRow
+                    key={`${entry.row.seq}-${entry.row.step.attempt}`}
+                    workspaceId={workspaceId}
+                    row={entry.row}
+                    startedAt={startAt}
+                    selected={selectedRow?.seq === entry.row.seq}
+                    onSelect={() => selectFromList(entry.row.seq)}
+                  />
+                ),
+              )}
+            </div>
           )}
         </div>
 
-        {selectedRow && (
+        {(selectedRow || activeIsEnded) && (
           <aside className="w-[372px] shrink-0 overflow-y-auto border-l px-5 py-3.5 max-lg:hidden">
-            <StepDetail
-              workspaceId={workspaceId}
-              row={selectedRow}
-              onClose={() => {
-                setSelectedSeq(null);
-                setDetailOpen(false);
-              }}
-            />
+            {selectedRow ? (
+              <StepDetail
+                workspaceId={workspaceId}
+                row={selectedRow}
+                onClose={() => {
+                  setSelection(null);
+                  setDetailOpen(false);
+                }}
+              />
+            ) : (
+              <JobSummaryPanel
+                slug={slug}
+                summary={summaryQuery.data}
+                isPending={summaryQuery.isPending}
+                isError={summaryQuery.isError}
+                error={summaryQuery.error}
+                onRetry={() => void summaryQuery.refetch()}
+                onOpenBuilds={visibleBuilds.length > 0 ? scrollToBuilds : undefined}
+              />
+            )}
           </aside>
         )}
       </div>

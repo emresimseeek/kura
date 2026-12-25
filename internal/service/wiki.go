@@ -603,8 +603,8 @@ func indexPage(ctx context.Context, q *store.Q, sp Space, p Page) error {
 }
 
 func insertRevision(ctx context.Context, q *store.Q, a Actor, p Page, note string, now int64) error {
-	return q.Insert(ctx, "page_revisions", "page_id, revision, title, body, author_id, note, created_at",
-		p.ID, p.Revision, p.Title, p.Body, optional(a.UserID), note, now)
+	return q.Insert(ctx, "page_revisions", "page_id, revision, title, body, author_id, job_id, note, created_at",
+		p.ID, p.Revision, p.Title, p.Body, optional(a.UserID), optional(a.JobID), note, now)
 }
 
 // quietWindow is how long the saves of one person count as one change of the
