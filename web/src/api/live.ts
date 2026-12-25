@@ -145,10 +145,6 @@ type Refresh = ReturnType<typeof createRefresher>["refresh"];
 /** Kinds after which projects and sprints count differently, whatever the cache knew before. */
 const countedKinds = ["issue.created", "issue.resolved", "issue.reopened"];
 
-/**
- * What a change of an issue makes stale besides the issue itself and the lists it is in. counted
- * holds the projects whose numbers may have changed.
- */
 const sameJSON = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 
 const eventKinds = new Set([
