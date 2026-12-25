@@ -4,7 +4,7 @@ All notable changes are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow
 [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [2.1.0] - 2026-12-25
 
 Agents work on issues by themselves: `kura runner` starts them on your own machine, and a team of agents shares the work of a project.
 To upgrade, make a backup and start the new version; there are no new settings on the server. Nothing runs until somebody pairs a runner.
@@ -670,6 +670,7 @@ To upgrade, make a backup and start the new version; there are no new settings o
   `kura files copy` to move them.
 - SQLite or PostgreSQL, one binary and a container image.
 
+[2.1.0]: https://github.com/emresimseeek/kura/releases/tag/v2.1.0
 [2.0.0]: https://github.com/emresimseeek/kura/releases/tag/v2.0.0
 [1.9.1]: https://github.com/emresimseeek/kura/releases/tag/v1.9.1
 [1.9.0]: https://github.com/emresimseeek/kura/releases/tag/v1.9.0
