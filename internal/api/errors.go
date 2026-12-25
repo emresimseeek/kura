@@ -19,6 +19,8 @@ type Problem struct {
 	Detail string `json:"detail"`
 	// Missing says what a standard_unmet or done_unmet lacks.
 	Missing []service.StandardMissing `json:"missing,omitempty"`
+	// Conflict carries both texts when a brain undo finds a newer revision.
+	Conflict *service.BrainUndoConflict `json:"conflict,omitempty"`
 }
 
 func (p *Problem) Error() string             { return p.Detail }
@@ -75,7 +77,7 @@ func (srv *Server) failure(err error) error {
 	if status >= 500 && code == "internal" {
 		srv.s.Log.Error("request failed", "err", err)
 	}
-	return &Problem{status, code, message, service.MissingOf(err)}
+	return &Problem{status, code, message, service.MissingOf(err), service.ConflictOf(err)}
 }
 
 func (srv *Server) writeFailure(w http.ResponseWriter, err error) {

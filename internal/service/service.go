@@ -107,6 +107,8 @@ type Error struct {
 	Message string
 	// Missing says what a standard_unmet or done_unmet lacks.
 	Missing []StandardMissing
+	// Conflict carries both texts when a brain undo finds a newer revision.
+	Conflict *BrainUndoConflict
 }
 
 func (e *Error) Error() string { return e.Message }
@@ -152,6 +154,15 @@ func MissingOf(err error) []StandardMissing {
 	var e *Error
 	if errors.As(err, &e) {
 		return e.Missing
+	}
+	return nil
+}
+
+// ConflictOf returns both texts from a stale brain undo error.
+func ConflictOf(err error) *BrainUndoConflict {
+	var e *Error
+	if errors.As(err, &e) {
+		return e.Conflict
 	}
 	return nil
 }

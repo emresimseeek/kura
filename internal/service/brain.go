@@ -127,6 +127,19 @@ type BrainCore struct {
 	UpdatedAt int64   `json:"updated_at"`
 }
 
+// BrainUndoConflict carries both texts when UndoBrainChange finds a newer revision.
+type BrainUndoConflict struct {
+	PageID           string `json:"page_id"`
+	ExpectedRevision int64  `json:"expected_revision"`
+	CurrentRevision  int64  `json:"current_revision"`
+	CurrentTitle     string `json:"current_title"`
+	CurrentBody      string `json:"current_body"`
+	BeforeTitle      string `json:"before_title"`
+	BeforeBody       string `json:"before_body"`
+	AfterTitle       string `json:"after_title"`
+	AfterBody        string `json:"after_body"`
+}
+
 type BrainPin struct {
 	ID        string  `db:"id" json:"id"`
 	AgentID   string  `db:"agent_id" json:"agent_id"`
@@ -2122,6 +2135,34 @@ func (s *Service) UndoBrainChange(ctx context.Context, a Actor, agentID, changeI
 			FROM brain_pages WHERE id = ? AND agent_id = ?`, *c.PageID, agentID); err != nil {
 			return orNotFound(err)
 		}
+		var stale bool
+		if c.Action == brainActionRemove {
+			stale = pg.DeletedAt == nil || (c.AfterRevision != nil && pg.Revision != *c.AfterRevision)
+		} else {
+			stale = pg.DeletedAt != nil || (c.AfterRevision != nil && pg.Revision != *c.AfterRevision)
+		}
+		if stale {
+			var expRev int64
+			if c.AfterRevision != nil {
+				expRev = *c.AfterRevision
+			}
+			return &Error{
+				Status:  http.StatusConflict,
+				Code:    "stale",
+				Message: "The brain page changed after this update; edit it manually",
+				Conflict: &BrainUndoConflict{
+					PageID:           pg.ID,
+					ExpectedRevision: expRev,
+					CurrentRevision:  pg.Revision,
+					CurrentTitle:     pg.Title,
+					CurrentBody:      pg.Body,
+					BeforeTitle:      c.BeforeTitle,
+					BeforeBody:       c.BeforeBody,
+					AfterTitle:       c.AfterTitle,
+					AfterBody:        c.AfterBody,
+				},
+			}
+		}
 		now := s.clock().UnixMilli()
 		switch c.Action {
 		case brainActionAdd:
@@ -2159,19 +2200,6 @@ func (s *Service) UndoBrainChange(ctx context.Context, a Actor, agentID, changeI
 			}
 			if _, err := s.updateBrainPage(ctx, q, pg, title, c.BeforeBody, a.UserID, now); err != nil {
 				return err
-			}
-			if c.Action == brainActionCore {
-				pins, err := loadBrainPins(ctx, q, agentID, c.ProjectID)
-				if err != nil {
-					return err
-				}
-				for _, pin := range pins {
-					if !hasTrimmedLine(c.BeforeBody, pin.Rule) {
-						if err := q.Exec(ctx, `DELETE FROM brain_pins WHERE id = ?`, pin.ID); err != nil {
-							return err
-						}
-					}
-				}
 			}
 		}
 		if err := q.Exec(ctx, `UPDATE brain_changes SET status = 'undone', decided_by = ?, decided_at = ? WHERE id = ?`, a.UserID, now, c.ID); err != nil {

@@ -17,26 +17,26 @@ import (
 )
 
 type Issue struct {
-	ID          string   `db:"id" json:"id"`
-	ProjectID   string   `db:"project_id" json:"project_id"`
-	Number      int64    `db:"number" json:"number"`
-	Key         string   `db:"key" json:"key"`
-	TypeID      string   `db:"type_id" json:"type_id"`
-	ParentID    *string  `db:"parent_id" json:"parent_id"`
-	StatusID    string   `db:"status_id" json:"status_id"`
-	SprintID    *string  `db:"sprint_id" json:"sprint_id"`
-	RepoID      *string  `db:"repo_id" json:"repo_id" doc:"Connected repository chosen for runner jobs. null uses the automatic choice"`
-	ActiveBranch string  `db:"active_branch" json:"active_branch" doc:"Branch of the newest job on this issue, or empty"`
-	Title       string   `db:"title" json:"title"`
-	Description string   `db:"description" json:"-"`
-	Priority    string   `db:"priority" json:"priority" enum:"none,low,medium,high,urgent"`
-	AssigneeID  *string  `db:"assignee_id" json:"assignee_id"`
-	ReporterID  *string  `db:"reporter_id" json:"reporter_id"`
-	Imported    *string  `db:"imported_name" json:"-"`
-	Estimate    *float64 `db:"estimate" json:"estimate"`
-	StartDate   *string  `db:"start_date" json:"start_date"`
-	DueDate     *string  `db:"due_date" json:"due_date"`
-	Recurrence  *string  `db:"recurrence" json:"recurrence"`
+	ID           string   `db:"id" json:"id"`
+	ProjectID    string   `db:"project_id" json:"project_id"`
+	Number       int64    `db:"number" json:"number"`
+	Key          string   `db:"key" json:"key"`
+	TypeID       string   `db:"type_id" json:"type_id"`
+	ParentID     *string  `db:"parent_id" json:"parent_id"`
+	StatusID     string   `db:"status_id" json:"status_id"`
+	SprintID     *string  `db:"sprint_id" json:"sprint_id"`
+	RepoID       *string  `db:"repo_id" json:"repo_id" doc:"Connected repository chosen for runner jobs. null uses the automatic choice"`
+	ActiveBranch string   `db:"active_branch" json:"active_branch" doc:"Branch of the newest job on this issue, or empty"`
+	Title        string   `db:"title" json:"title"`
+	Description  string   `db:"description" json:"-"`
+	Priority     string   `db:"priority" json:"priority" enum:"none,low,medium,high,urgent"`
+	AssigneeID   *string  `db:"assignee_id" json:"assignee_id"`
+	ReporterID   *string  `db:"reporter_id" json:"reporter_id"`
+	Imported     *string  `db:"imported_name" json:"-"`
+	Estimate     *float64 `db:"estimate" json:"estimate"`
+	StartDate    *string  `db:"start_date" json:"start_date"`
+	DueDate      *string  `db:"due_date" json:"due_date"`
+	Recurrence   *string  `db:"recurrence" json:"recurrence"`
 	// RecurrenceDay is the day of the month that Recurrence is for, while the
 	// issue is due on the last day of a shorter month.
 	RecurrenceDay *int    `db:"recurrence_day" json:"-"`
