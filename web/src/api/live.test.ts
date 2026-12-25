@@ -199,6 +199,34 @@ describe("connectLive", () => {
     disconnect();
   });
 
+  it("does not refresh project, sprint, or release counts on comments for uncached issues", async () => {
+    const issue = makeDetail({
+      ...makeIssue({ id: "i-uncached", updated_at: 100, sprint_id: "s1" }),
+      release_ids: ["r1"],
+    });
+    mockApi({ "GET /issues/i-uncached": issue });
+    const client = new QueryClient();
+    client.setQueryData(keys.projects("w"), []);
+    client.setQueryData(keys.project(issue.project_id), {});
+    client.setQueryData(keys.sprints(issue.project_id), []);
+    client.setQueryData(keys.releases(issue.project_id), []);
+    const disconnect = connectLive(client);
+    sockets[0]?.onopen?.();
+    const data = JSON.stringify({
+      kind: "comment.created",
+      workspace_id: "w",
+      project_id: issue.project_id,
+      issue_id: issue.id,
+    });
+    sockets[0]?.onmessage?.({ data });
+    await vi.advanceTimersByTimeAsync(200);
+    expect(client.getQueryState(keys.projects("w"))?.isInvalidated).toBe(false);
+    expect(client.getQueryState(keys.project(issue.project_id))?.isInvalidated).toBe(false);
+    expect(client.getQueryState(keys.sprints(issue.project_id))?.isInvalidated).toBe(false);
+    expect(client.getQueryState(keys.releases(issue.project_id))?.isInvalidated).toBe(false);
+    disconnect();
+  });
+
   it("skips needs-you, pinned filters, activity, home, and search when the change cannot affect them", async () => {
     const project = makeProject({ statuses: makeProjectDetail().statuses });
     const todo = project.statuses.find((item) => item.category === "todo")?.id ?? "";

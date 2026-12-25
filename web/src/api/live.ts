@@ -405,9 +405,13 @@ function createUpdater(queryClient: QueryClient) {
       // Its answer also shows the issues around it, which may have changed since.
       const isLatest = (other: string) => (lastChange.get(other) ?? 0) <= asked;
       const { placed, after } = await updateIssue(queryClient, refresh, workspace, id, isLatest);
-      const projects = new Set(placed.projects);
-      const sprints = new Set(placed.sprints);
-      const releases = new Set(placed.releases);
+      const commentOnly = [...kinds].every(
+        (kind) =>
+          kind === "comment.created" || kind === "comment.updated" || kind === "comment.deleted",
+      );
+      const projects = new Set(commentOnly ? [] : placed.projects);
+      const sprints = new Set(commentOnly ? [] : placed.sprints);
+      const releases = new Set(commentOnly ? [] : placed.releases);
       if (message.project_id && countedKinds.some((kind) => kinds.has(kind))) {
         projects.add(message.project_id);
         if (after.sprint_id !== null || placed.before?.sprint_id != null) {
