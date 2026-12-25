@@ -37,7 +37,7 @@ Kura keeps a record for you of every call made with your keys and those of your 
 the time, the tool or endpoint, the issue or page it was about, whether it worked, the
 address it came from, and the name of the program. Arguments, texts and search words are not
 kept. The record goes back 30 days and holds the newest 5000 calls of a key. Nobody else can
-read it, and neither can the key itself. The table of your keys shows the last call of each, but no [report of tokens](#report-the-tokens-of-a-run) while there is another call. A click
+read it, and neither can the key itself. The table of your keys shows the last call of each. A click
 on a key opens its record, where equal calls that follow each other are one line. Revoked keys are
 listed when you tick the box above the table.
 
@@ -63,8 +63,7 @@ bearer token:
 ```
 
 The exact configuration file and field names differ between clients. Many can take the key from a
-variable of the environment, so that it stands in no file. With `KURA_API_KEY` as its name it also serves the
-[report of tokens](#report-the-tokens-of-a-run):
+variable of the environment, so that it stands in no file:
 
 - **Claude Code** ([MCP](https://code.claude.com/docs/en/mcp)):
 
@@ -648,153 +647,6 @@ What makes a reviewer one of those who worked on the task, so that it cannot fin
 - the status for review does not wait for a person: then being assigned there, or sending the task back once, is enough. Send it back to "Todo" in that case, and
   leave it assigned to the first agent.
 
-## Report the tokens of a run
-
-Kura can show which model an agent used for an issue and how many tokens. The
-numbers come from the record that the agent's program keeps on its own computer,
-never from the agent: a model that is asked for them makes a number up. The
-command `kura usage` reads that record and sends the sums. It works with these programs:
-
-| Program | Command | Seen working with |
-|---|---|---|
-| Antigravity | `kura usage antigravity` | 1.6.1 |
-| Claude Code | `kura usage claude-code` | 2.1.353 |
-| Codex | `kura usage codex` | 0.175.0; needs 0.160 or later |
-| Gemini CLI | `kura usage gemini-cli` | 0.73.0 |
-| OpenCode | `kura usage opencode SESSION` | 2.6.6 |
-
-Others can send their own numbers with [PUT `/usage`](api.md#tokens-of-runs).
-
-1. Put the `kura` program from [Releases](https://github.com/emresimseeek/kura/releases)
-   on the computer where the agent works, on its `PATH`.
-2. Set `KURA_URL` to the address of your Kura and `KURA_API_KEY` to **the key that the
-   program itself uses for Kura**, in the environment in which the program starts.
-   Kura takes numbers only for runs that began with the same key. It needs the scope `write`.
-3. Add the hook of your program from below. Kura never writes into the settings of a program.
-
-What leaves the computer are the names of models, the four numbers, the IDs of runs
-and a hash of the session's ID. No text, no path and no name of a folder does.
-
-After the first time, `kura usage` goes on where it stopped with Claude Code, Codex and Gemini CLI. For that it keeps a file for each
-record in the folder `kura/usage` of the user's cache directory, which only the user can read: positions, hashes, numbers, names of
-models and tools, and IDs. No text of the conversation and no path is in there. Files that were not used for 30 days are removed.
-
-**Antigravity**, in `~/.gemini/config/hooks.json` ([hooks](https://antigravity.google/docs/hooks)):
-
-```json
-{
-  "kura-usage": {
-    "Stop": [{ "type": "command", "command": "kura usage antigravity", "timeout": 10 }]
-  }
-}
-```
-
-**Claude Code**, in `~/.claude/settings.json` or the `.claude/settings.json` of a project
-([hooks](https://code.claude.com/docs/en/hooks)):
-
-```json
-{
-  "hooks": {
-    "Stop": [{ "hooks": [{ "type": "command", "command": "kura usage claude-code", "async": true }] }],
-    "SessionEnd": [{ "hooks": [{ "type": "command", "command": "kura usage claude-code", "timeout": 10 }] }]
-  }
-}
-```
-
-**Codex**, in `~/.codex/hooks.json`. Codex asks you to trust a new hook before it runs
-([hooks](https://developers.openai.com/codex/hooks)). Leave out `async` here: `codex exec` ends
-without waiting for such hooks.
-
-```json
-{
-  "hooks": {
-    "Stop": [{ "hooks": [{ "type": "command", "command": "kura usage codex", "timeout": 10 }] }],
-    "SubagentStop": [{ "hooks": [{ "type": "command", "command": "kura usage codex", "timeout": 10 }] }],
-    "SessionEnd": [{ "hooks": [{ "type": "command", "command": "kura usage codex", "timeout": 3 }] }]
-  }
-}
-```
-
-**Gemini CLI**, in `~/.gemini/settings.json`. Its times are milliseconds:
-
-```json
-{
-  "hooks": {
-    "AfterAgent": [{ "hooks": [{ "type": "command", "command": "kura usage gemini-cli", "timeout": 10000 }] }],
-    "SessionEnd": [{ "hooks": [{ "type": "command", "command": "kura usage gemini-cli", "timeout": 10000 }] }]
-  }
-}
-```
-
-**OpenCode** has plugins in place of hooks. Save this as `~/.config/opencode/plugins/kura-usage.ts`:
-
-```ts
-import { execFile } from "node:child_process"
-import { promisify } from "node:util"
-import { Plugin } from "@opencode/plugin"
-
-const run = promisify(execFile)
-
-export default Plugin.define({
-  id: "kura-usage",
-  setup(ctx) {
-    const stop = new AbortController()
-    // Reports the session together with those of its subagents.
-    async function report(sessionID: string) {
-      let session = await ctx.session.get({ sessionID })
-      while (session.parentID) session = await ctx.session.get({ sessionID: session.parentID })
-      const ids = [session.id]
-      for (const parentID of ids) {
-        const helpers = await ctx.session.list({ parentID, limit: 100 })
-        ids.push(...helpers.data.map((helper) => helper.id))
-      }
-      const all = await Promise.all(
-        ids.map((id) => run("opencode", ["session", "export", id], { maxBuffer: Infinity })),
-      )
-      execFile("kura", ["usage", "opencode", session.id]).stdin?.end(all.map((one) => one.stdout).join(""))
-    }
-    void (async () => {
-      const types = ["session.execution.succeeded", "session.execution.failed", "session.execution.interrupted"] as const
-      for await (const event of ctx.event.subscribe({ types: [...types], signal: stop.signal })) {
-        await report(event.data.sessionID).catch(() => {})
-      }
-    })()
-    return () => stop.abort()
-  },
-})
-```
-
-OpenCode also needs two things to be so:
-
-- Kura's entry in its settings has `"codemode": false`, as [above](#mcp). Otherwise the record does not say
-  which run the model began.
-- For `opencode run` the service is started before, with `opencode service start` and the two
-  variables in its environment. Without it the program ends before a plugin can report.
-
-### What is counted
-
-- Every answer of the model counts for the issue that the agent claimed last before it, until
-  that work ends. Then the one claimed before goes on. Helpers count for the issue that the agent was on when they began.
-- What was used before the first claim or after the end belongs to no issue and is not sent.
-- A session that was branched from another one reports only its own answers.
-- Some requests are missing in the records and so in Kura, such as those for the title of a session or for shortening a long one.
-- The command sends the sums so far, at the end of every turn. When one report is lost, the next has everything.
-
-### When no numbers appear
-
-The command never stops or delays the work of a program: it always ends with 0, after at most
-10 seconds, and says in one line on standard error what went wrong. To see what it would send,
-save the input of the hook, for example with `tee /tmp/hook.json | kura usage codex` as its
-command, and run it by hand:
-
-```sh
-kura usage codex --dry-run < /tmp/hook.json
-```
-
-- `none, not sent` in every line: the agent never claimed an issue in this session, or the record does not have the answers of Kura's tools.
-- "a form that this version of Kura does not know": the program changed its record. Nothing is sent rather than a wrong number. Look for a newer Kura.
-- "Kura did not take": the run began with another key, or ended more than 30 days ago.
-
 ## Tell agents about a project
 
 Under Settings, project, "For agents", people who manage a project write what every agent
@@ -809,12 +661,11 @@ To run your agents automatically on your own machine or container, see [runner.m
 
 ## Keeping the local `kura` program up to date
 
-`kura usage`, `kura mcp` and `kura runner` check at most once every 24 hours (in
+`kura mcp` and `kura runner` check at most once every 24 hours (in
 a detached background process, using a locked state file) whether the server
 they talk to runs a newer stable release of the same major version, and install
 it only after verifying the release's Ed25519 signature, SHA-256 checksum,
-extracted file and `version` output. Hooks are not slowed down and never fail on
-an update error.
+extracted file and `version` output.
 
 - Run `kura update` to update by hand (`--check` to check only, `--version V`
   for an exact release matching the server's major version, `--undo` to restore
@@ -826,7 +677,8 @@ an update error.
 - `kura update` never runs automatically for `kura serve`, development builds,
   containers, unwritable files, or package-manager installs.
 - API keys returned by `GET /me/api-keys` include `last_kura_version` (from the
-  newest `PUT /usage` call still in the key's call record).
+  newest deprecated `PUT /usage` call still in the key's call record; `PUT /usage`
+  stores nothing and is removed in 3.0).
 
 ## Webhooks
 

@@ -40,19 +40,19 @@ When neither `GOMEMLIMIT` nor `GOGC` is set, `kura serve` adjusts Go's soft memo
 
 ## Runner, build worker, and client settings
 
-These variables apply to `kura runner`, `kura build-worker`, `kura build-mcp`, `kura mcp`, `kura usage`, `kura update`, and `runner/compose.yaml`.
+These variables apply to `kura runner`, `kura build-worker`, `kura build-mcp`, `kura mcp`, `kura update`, and `runner/compose.yaml`.
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `KURA_URL` | empty | Server address for `kura mcp`, `kura usage`, and `kura update` (falls back to the paired runner's address for `kura update`) |
-| `KURA_API_KEY` | empty | API key for `kura mcp` and `kura usage` |
+| `KURA_URL` | empty | Server address for `kura mcp` and `kura update` (falls back to the paired runner's address for `kura update`) |
+| `KURA_API_KEY` | empty | API key for `kura mcp` |
 | `KURA_MCP_URL` | empty | Exact MCP endpoint URL when `kura mcp` proxies a specific server |
 | `KURA_RUNNER_DIR` | `<user config dir>/kura/runner` (image: `/data/runner`) | Folder holding `runner.json`, clones, worktrees, jobs, and state |
 | `KURA_RUNNER_RESTART` | `false` | `1`, `on`, `true`, or `yes`: exit cleanly when idle after an update so systemd or launchd restarts `kura runner` |
 | `KURA_BUILD_DIR` | `/work` | Root volume for `kura build-worker` |
 | `KURA_BUILD_SOCKET` | `/run/kura-build/build.sock` | Unix socket between `kura runner` and `kura build-worker` (overridden by `build_socket` in `runner.json`) |
 | `KURA_BUILD_WAIT_SEC` | `1200` | Wait window in seconds for `kura build-mcp` (max `7200`; OpenCode sets `20`, Antigravity sets `120`) |
-| `KURA_AUTO_UPDATE` | empty (on) | `off`, `false`, `0`, or `no` disables automatic 24-hour update checks for `kura mcp`, `kura usage`, and `kura runner` |
+| `KURA_AUTO_UPDATE` | empty (on) | `off`, `false`, `0`, or `no` disables automatic 24-hour update checks for `kura mcp` and `kura runner` |
 | `KURA_UPDATE_STATE_DIR` | `<user config dir>/kura` | Folder holding `update.json` and `update.lock` |
 | `KURA_BUILDER_IMAGE` | `ghcr.io/emresimseeek/kura-builder:${KURA_VERSION}` | `runner/compose.yaml` only: custom builder image providing `/usr/local/bin/kura` |
 | `KURA_APPARMOR` | `docker-default` | `runner/compose.yaml` only: set to `kura-runner` on Ubuntu 24.04+ after loading `runner/apparmor-kura-runner` |

@@ -569,7 +569,7 @@ in their sections.
 | `./kura update --undo` | Restore `kura.old` and skip that version until a newer release |
 | `./kura version` | Print the version |
 
-Client computers running `kura mcp`, `kura usage` or `kura runner` check for a
+Client computers running `kura mcp` or `kura runner` check for a
 matching signed release at most once every 24 hours in a detached background
 process, keeping the version before as `kura.old` until the next update. Set
 `KURA_AUTO_UPDATE=off` or run `kura update --auto off` to disable it.
@@ -578,9 +578,8 @@ unwritable binaries, or package-manager installs. A release is
 installed only when its checksums carry a valid signature by the key in
 `internal/update/keys.go`; pre-releases are not signed and never installed.
 
-Two more commands run on a client's computer instead and read `KURA_URL` and `KURA_API_KEY`:
-`kura mcp` serves MCP over stdio, see [agents](agents.md#mcp), and `kura usage` reports
-the [tokens of a run](agents.md#report-the-tokens-of-a-run).
+`kura mcp` runs on a client's computer and reads `KURA_URL` and `KURA_API_KEY` to
+serve MCP over stdio, see [agents](agents.md#mcp).
 
 ## Accounts
 

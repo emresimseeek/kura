@@ -252,7 +252,7 @@ NotificationRule = {workspace_id, enabled: boolean, email: boolean, project_ids:
   calls of a revoked key can be listed until it is removed after 30 days. A key keeps
   its calls for 30 days, and at most the newest 5000. Under very heavy load some are left out.
 - `last_used_*` and `last_action` of ApiKey tell the last use in the same way. An MCP client that only connects
-  counts as a use, but not as an action. `last_call` is the newest call in the record. A PUT `/usage` changes only `last_used_at`, and is `last_call` or
+  counts as a use, but not as an action. `last_call` is the newest call in the record. A deprecated `PUT /usage` (removed in 3.0) changes only `last_used_at`, and is `last_call` or
   `last_action` only while the key did nothing else. Its `kura` version appears in `last_kura_version` while that call is still in the record. Only
   GET `/me/api-keys` fills it, everywhere else it is `null`.
 - `time_zone` is an IANA name, `UTC` by default. A due date ends with that day in the zone
@@ -807,8 +807,7 @@ Question = {id, issue_id, kind: "question"|"plan", asked_by, imported_name: stri
   state: "open"|"answered"|"withdrawn"|"closed", answer: string|null, approved: boolean|null, answered_by, answered_name: string|null, for_person: boolean, passed_on_by: id|null, comment_id, created_at, closed_at}
 AgentRun = {id, issue_id, agent_id, program: string, started_at, last_seen_at: time|null, ended_at,
   result: null|"done"|"review"|"given_back"|"taken_back"|"stopped"|"replaced", line: string, line_at: time|null, url: string, usage: RunUsage|null}
-RunUsage = {tokens: number, input: number, cache_write: number, cache_read: number, output: number, shared: number,
-  lines: UsageLine[]}
+RunUsage = {tokens: number, input: number, cache_write: number, cache_read: number, output: number, lines: UsageLine[]}
 IssueTemplate = {id, project_id, name, title, description, type_id, priority: "none"|"low"|"medium"|"high"|"urgent", assignee_id, estimate,
   label_ids: string[], fields: {[field_id]: value}, sub_issues: string[], left_out: LeftOut[], is_default: boolean, created_by, created_at, updated_at}
 LeftOut = {field: "type"|"assignee"|"label"|"field", name}
@@ -1013,47 +1012,29 @@ TimeEntry = {id, issue_id, user_id, imported_name: string|null, note, started_at
 
 ### Tokens of runs
 
-What an agent used for an issue, as its program counted it. **The numbers come from the record of the program and never from
-the agent**, so no tool of `/mcp` takes them. A run without numbers has `usage: null`: nothing is known of it, and that is not the
-same as nothing used.
+Reports and run token totals count only `agent_job_usage` recorded by the server for jobs of the runner.
+Runs of programs connected over MCP have `usage: null` and are not counted in reports.
 
 | Method and path | Body | Answer |
 |---|---|---|
-| PUT `/usage` | `{session, runs: {id, lines: UsageLine[]}[]}` | `{saved: number, refused: string[]}` |
+| PUT `/usage` (deprecated; removed in 3.0) | `{session, runs: {id, lines: UsageLine[]}[]}` | `{saved: 0, refused: []}` |
 | GET `/projects/{id}/usage` | | UsageReport |
 | GET `/workspaces/{id}/usage` | | UsageReport |
 
 ```ts
 UsageLine = {model: string, helper: boolean, input: number, cache_write: number, cache_read: number, output: number}
-UsageReport = {runs: number, reported: number, weeks: {start: date, runs: number, reported: number, input: number, cache_write: number, cache_read: number, output: number}[],
+UsageReport = {runs: number, weeks: {start: date, runs: number, input: number, cache_write: number, cache_read: number, output: number}[],
   models: UsageShare[], agents: UsageShare[], epics?: UsageShare[], projects?: UsageShare[]}
-UsageShare = {id: string|null, name, runs: number, reported: number, input: number, cache_write: number, cache_read: number, output: number}
+UsageShare = {id: string|null, name, runs: number, input: number, cache_write: number, cache_read: number, output: number}
 ```
 
 - The four numbers are tokens and exclude each other: new `input`, what was written to the cache (`cache_write`), what was read
   from it (`cache_read`), and `output` with what the model thought. `helper` marks what helpers of the agent used. `tokens` of a run is
   the sum without `cache_read`, which is often ten times as much as the rest.
-- **A program finds its run in the answers of the tools.** Where a task is that of the caller, its answer has the field `run: {id, ended: boolean}`
-  first: `get_task`, `claim_task`, `update_task` and every other tool that answers with one changed task. `update_tasks` has `tasks: {run, key}[]` with those
-  tasks among the changed ones that have a run. It is the newest run of the task, and only there when it is of this key and this name.
-  `ended` is true once the work is over, also in the answer to the change that ended it. The same words deeper in an answer, or in a text, mean nothing.
-- PUT `/usage` takes the sums so far of one session: `session` is a SHA-256 in hex of the program and its session, and each run is in it
-  once. For every number Kura keeps the larger one of the old and the new, so a report that comes twice, or after a later one, changes
-  nothing. Several sessions of one run are added up. Send no text, no path and no name of a folder. The command `kura usage` does all this for
-  [some programs](agents.md#report-the-tokens-of-a-run).
-- It needs the key of an agent with the scope `write`, else 403 `forbidden`, and works also while the agent is stopped. **A key reports only runs that began with it**,
-  in projects that it reaches, until 30 days after they ended. All others are in `refused`, and nothing says why: somebody else's, unknown ones, those too old
-  and those with more than 20 models or 200 sessions. The rest is saved.
-- At most 64 KiB, 50 runs, 20 models for a run, 80 characters for a model and 10,000,000,000 for a number, otherwise 413 or 422 `invalid`, and
-  nothing is saved. It is no event, tells nobody and wakes nobody; the live message `issue.usage` lets an open issue show it.
-- Whoever has a key can send wrong numbers for its own runs. They inform and decide nothing: no limit, no stop and no rule reads them.
-- `shared` in `usage` is the number of issues that the sessions of the run worked on. With more than one, the tokens are split by the issue that
-  the session was on at the time. That is right in the sum and near in the parts.
-- The reports cover the last 12 weeks, as Flow does, by the week in which a run began, and leave out issues in the trash. `reported` is how
-  many of the `runs` have numbers, and the tokens are the sum of those only. So `reported: 0` says that nothing is known, whatever the numbers beside it.
-  `models`, `agents` and `epics` or `projects` each split the same sum, the most tokens first and those without numbers last. In `models` a run
-  counts once for each of its models, and one without numbers is missing. The epic is the one that an issue has now, an `id` of `null` stands for issues without one and for agents
-  that were deleted. For a workspace only projects count that the caller can read. Whoever can read an issue can read what it used; public pages never show it.
+- PUT `/usage` is deprecated and will be removed in 3.0. It keeps the 64 KiB body limit, requires an agent key with scope `write` (else 403 `forbidden`), validates the legacy body (else 422 `invalid` or 413 `too_large`), stores nothing, emits no event, and answers `{saved: 0, refused: []}`.
+- On `GET /issues/{issue}/runs`, a run started by a runner job returns `usage` summed from `agent_job_usage` for that job (all attempts and helpers). A run connected over MCP returns `usage: null`.
+- The reports cover the last 12 weeks, as Flow does, by the week in which a job began (`COALESCE(started_at, created_at)`), include only jobs with rows in `agent_job_usage`, and leave out issues in the trash. Helper work counts toward the job and its model; a fallback program counts under its own model. Talks count toward the project, workspace, agent, model, and week, not toward `epics`.
+- `models`, `agents`, and `epics` or `projects` each split the same sum, most tokens first. In `models`, a job counts once for each of its models. The epic is the one that an issue has now; an `id` of `null` stands for issues without an epic and for deleted agents. For a workspace only projects that the caller can read are counted. Whoever can read an issue can read what it used; public pages never show it.
 
 ## Comments, files, history
 
@@ -2284,7 +2265,7 @@ What has no tool, and why:
 | Saving, renaming and deleting issue templates | People decide what others start from. `create_task` uses them, and a key can use the API |
 | Undo | It is for the last change in the browser. A tool can set the value itself |
 | Runs, the address of a session | People look at them. A program that starts agents can use the API |
-| What runs used | Programs count tokens, and a model that is asked for them makes a number up. A program sends them with PUT `/usage` |
+| What runs used | Tokens are counted only by the server for jobs of the runner, never from programs connected over MCP |
 | What a project does by itself: finishing a parent, archiving, starting the next sprint | Settings of the project, so they need manage |
 | Connecting GitHub and choosing repositories | Need a browser session and manage. What was read is in `get_release` and `get_task` |
 | `/projects/{id}/code`, what was merged since the last release | `get_release` has it as soon as the next release is planned. Before that a key can use the API |
