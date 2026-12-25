@@ -103,6 +103,8 @@ type WorktreeActionResult struct {
 type PollRequest struct {
 	Instance          string                    `json:"instance"`
 	Version           string                    `json:"version"`
+	RestartDue        bool                      `json:"restart_due,omitempty"`
+	RestartVersion    string                    `json:"restart_version,omitempty"`
 	Platform          string                    `json:"platform"`
 	Programs          map[string]program.Status `json:"programs"`
 	Running           []RunningJob              `json:"running"`

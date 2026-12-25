@@ -257,7 +257,7 @@ func (s *Service) RecordRunnerBuilds(ctx context.Context, ra RunnerActor, in Run
 			toPublish = append(toPublish, pubItem{projectID: job.ProjectID, issueID: job.IssueID, id: id})
 		}
 		for _, p := range toPublish {
-			if err := s.publishBuildChanged(ctx, q, p.projectID, p.issueID, p.id); err != nil {
+			if err := s.publishBuildChanged(ctx, q, p.projectID, p.issueID, p.id, ra.RunnerID); err != nil {
 				return err
 			}
 		}
@@ -312,7 +312,6 @@ func (s *Service) OrderBuilds(ctx context.Context, a Actor, projectID string, ta
 		return nil, invalid("At most 100 task IDs allowed")
 	}
 	var resolved []string
-	seen := map[string]bool{}
 	err := s.DB.Tx(ctx, func(q *store.Q) error {
 		if err := lockProject(ctx, q, projectID); err != nil {
 			return err
@@ -332,48 +331,91 @@ func (s *Service) OrderBuilds(ctx context.Context, a Actor, projectID string, ta
 		if !isTop {
 			return fail(http.StatusForbidden, "forbidden", "Only the top agent of the project team may reorder builds")
 		}
-		for _, ref := range taskRefs {
-			ref = strings.TrimSpace(ref)
-			if ref == "" {
-				continue
-			}
-			var isID string
-			err := q.Get(ctx, &isID, `SELECT i.id FROM issues i JOIN projects p ON p.id = i.project_id
-				WHERE i.project_id = ? AND i.deleted_at IS NULL AND (i.id = ? OR UPPER(p.key || '-' || i.number) = UPPER(?))`,
-				projectID, ref, ref)
-			if store.NotFound(err) {
-				return invalid(fmt.Sprintf("Issue %q does not belong to project %s", ref, acc.Project.Key))
-			}
-			if err != nil {
-				return err
-			}
-			if !seen[isID] {
-				seen[isID] = true
-				resolved = append(resolved, isID)
-			}
-		}
-		if resolved == nil {
-			resolved = []string{}
-		}
-		if err := q.Exec(ctx, `UPDATE projects SET build_order = ? WHERE id = ?`, toJSON(resolved), projectID); err != nil {
-			return err
-		}
-		for idx, isID := range resolved {
-			if err := q.Exec(ctx, `UPDATE agent_builds SET sort_order = ? WHERE project_id = ? AND issue_id = ? AND state = 'waiting'`, idx+1, projectID, isID); err != nil {
-				return err
-			}
-		}
-		var runnerIDs []string
-		if err := q.Select(ctx, &runnerIDs, `SELECT DISTINCT runner_id FROM agent_jobs WHERE project_id = ? AND runner_id IS NOT NULL AND state IN ('queued', 'running')`, projectID); err != nil {
-			return err
-		}
-		s.wakeRunners(q, runnerIDs...)
-		if err := s.publishBuildChanged(ctx, q, projectID, nil, ""); err != nil {
-			return err
-		}
-		return s.audit(ctx, q, a, "builds.ordered", "project", projectID, map[string]any{"count": len(resolved)})
+		resolved, err = s.saveBuildOrder(ctx, q, a, projectID, acc.Project.Key, taskRefs)
+		return err
 	})
 	return resolved, err
+}
+
+// OrderProjectBuilds reorders waiting builds for issues of one project.
+// Only people who can manage the project may call this in a browser session.
+func (s *Service) OrderProjectBuilds(ctx context.Context, a Actor, projectID string, taskRefs []string) ([]string, error) {
+	if err := a.Person(); err != nil {
+		return nil, err
+	}
+	if len(taskRefs) > maxBuildOrderItems {
+		return nil, invalid("At most 100 task IDs allowed")
+	}
+	var resolved []string
+	err := s.DB.Tx(ctx, func(q *store.Q) error {
+		if err := lockProject(ctx, q, projectID); err != nil {
+			return err
+		}
+		acc, err := s.project(ctx, q, a, projectID, canManage)
+		if err != nil {
+			return err
+		}
+		resolved, err = s.saveBuildOrder(ctx, q, a, projectID, acc.Project.Key, taskRefs)
+		return err
+	})
+	return resolved, err
+}
+
+func (s *Service) saveBuildOrder(ctx context.Context, q *store.Q, a Actor, projectID, projectKey string, taskRefs []string) ([]string, error) {
+	var resolved []string
+	seen := map[string]bool{}
+	for _, ref := range taskRefs {
+		ref = strings.TrimSpace(ref)
+		if ref == "" {
+			continue
+		}
+		var isID string
+		err := q.Get(ctx, &isID, `SELECT i.id FROM issues i JOIN projects p ON p.id = i.project_id
+			WHERE i.project_id = ? AND i.deleted_at IS NULL AND (i.id = ? OR UPPER(p.key || '-' || i.number) = UPPER(?))`,
+			projectID, ref, ref)
+		if store.NotFound(err) {
+			return nil, invalid(fmt.Sprintf("Issue %q does not belong to project %s", ref, projectKey))
+		}
+		if err != nil {
+			return nil, err
+		}
+		if !seen[isID] {
+			seen[isID] = true
+			resolved = append(resolved, isID)
+		}
+	}
+	if resolved == nil {
+		resolved = []string{}
+	}
+	if err := q.Exec(ctx, `UPDATE projects SET build_order = ? WHERE id = ?`, toJSON(resolved), projectID); err != nil {
+		return nil, err
+	}
+	for idx, isID := range resolved {
+		if err := q.Exec(ctx, `UPDATE agent_builds SET sort_order = ? WHERE project_id = ? AND issue_id = ? AND state = 'waiting'`, idx+1, projectID, isID); err != nil {
+			return nil, err
+		}
+	}
+	var runnerIDs []string
+	if err := q.Select(ctx, &runnerIDs, `SELECT DISTINCT runner_id FROM agent_jobs WHERE project_id = ? AND runner_id IS NOT NULL AND state IN ('queued', 'running')`, projectID); err != nil {
+		return nil, err
+	}
+	var buildRunnerIDs []string
+	if err := q.Select(ctx, &buildRunnerIDs, `SELECT DISTINCT runner_id FROM agent_builds WHERE project_id = ? AND runner_id IS NOT NULL AND state IN ('waiting', 'running')`, projectID); err != nil {
+		return nil, err
+	}
+	s.wakeRunners(q, runnerIDs...)
+	if len(buildRunnerIDs) == 0 {
+		if err := s.publishBuildChanged(ctx, q, projectID, nil, "", ""); err != nil {
+			return nil, err
+		}
+	} else {
+		for _, rid := range buildRunnerIDs {
+			if err := s.publishBuildChanged(ctx, q, projectID, nil, "", rid); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return resolved, s.audit(ctx, q, a, "builds.ordered", "project", projectID, map[string]any{"count": len(resolved)})
 }
 
 func buildOrderForRunner(ctx context.Context, q *store.Q, runnerID string) (map[string][]string, error) {
@@ -414,7 +456,7 @@ func projectBuildNoWorker(ctx context.Context, q *store.Q, p Project) bool {
 	return !hasReady
 }
 
-func (s *Service) publishBuildChanged(ctx context.Context, q *store.Q, projectID string, issueID *string, buildID string) error {
+func (s *Service) publishBuildChanged(ctx context.Context, q *store.Q, projectID string, issueID *string, buildID, runnerID string) error {
 	var wsID string
 	if err := q.Get(ctx, &wsID, `SELECT workspace_id FROM projects WHERE id = ?`, projectID); store.NotFound(err) {
 		return nil
@@ -425,7 +467,7 @@ func (s *Service) publishBuildChanged(ctx context.Context, q *store.Q, projectID
 	if err != nil {
 		return err
 	}
-	s.publish(q, live.Message{Kind: "build.changed", WorkspaceID: wsID, ProjectID: projectID, IssueID: deref(issueID), ID: buildID}, audience)
+	s.publish(q, live.Message{Kind: "build.changed", WorkspaceID: wsID, ProjectID: projectID, IssueID: deref(issueID), ID: buildID, RunnerID: runnerID}, audience)
 	return nil
 }
 
@@ -435,7 +477,7 @@ func (s *Service) stopOpenJobBuilds(ctx context.Context, q *store.Q, j AgentJob,
 		return err
 	}
 	if n > 0 {
-		return s.publishBuildChanged(ctx, q, j.ProjectID, j.IssueID, "")
+		return s.publishBuildChanged(ctx, q, j.ProjectID, j.IssueID, "", deref(j.RunnerID))
 	}
 	return nil
 }

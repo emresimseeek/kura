@@ -528,4 +528,6 @@ CREATE TABLE runner_worktree_actions (
   created_at BIGINT NOT NULL,
   updated_at BIGINT NOT NULL
 );
+ALTER TABLE runners ADD COLUMN restart_due BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE runners ADD COLUMN restart_version TEXT NOT NULL DEFAULT '';
 CREATE INDEX runner_worktree_actions_runner ON runner_worktree_actions (runner_id, state, id);

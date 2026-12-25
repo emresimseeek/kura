@@ -48,17 +48,20 @@ type UnpushedWorktree struct {
 // AgentNeed is an actionable runner, program, proposal, or brain item waiting on the caller.
 // It is returned beside issue items in NeedsYou and Report and leaves the list once resolved.
 type AgentNeed struct {
-	Kind      string `json:"kind" enum:"signed_out,runner_away,disk_low,unpushed,proposal,brain_change"`
-	ID        string `json:"id"`
-	ProjectID string `json:"project_id,omitempty"`
-	RunnerID  string `json:"runner_id,omitempty"`
-	AgentID   string `json:"agent_id,omitempty"`
-	IssueID   string `json:"issue_id,omitempty"`
-	IssueKey  string `json:"issue_key,omitempty"`
-	Program   string `json:"program,omitempty"`
-	Reason    string `json:"reason"`
-	NextStep  string `json:"next_step"`
-	Since     int64  `json:"since"`
+	Kind       string `json:"kind" enum:"signed_out,runner_away,disk_low,unpushed,proposal,brain_change"`
+	ID         string `json:"id"`
+	ProjectID  string `json:"project_id,omitempty"`
+	RunnerID   string `json:"runner_id,omitempty"`
+	RunnerName string `json:"runner_name,omitempty"`
+	AgentID    string `json:"agent_id,omitempty"`
+	IssueID    string `json:"issue_id,omitempty"`
+	IssueKey   string `json:"issue_key,omitempty"`
+	Program    string `json:"program,omitempty"`
+	Title      string `json:"title,omitempty"`
+	Commits    int    `json:"commits,omitempty"`
+	Reason     string `json:"reason"`
+	NextStep   string `json:"next_step"`
+	Since      int64  `json:"since"`
 }
 
 type runnerProgramState struct {
@@ -167,6 +170,10 @@ func fillRunnerProgramStates(ctx context.Context, q *store.Q, runners []Runner, 
 		if st.SignedOut {
 			p.SignedIn = false
 			p.SignedOut = true
+			if st.SignedOutAt != nil {
+				at := *st.SignedOutAt
+				p.SignedOutAt = &at
+			}
 		}
 		if st.LimitUntil != nil && *st.LimitUntil > now {
 			u := *st.LimitUntil
@@ -660,11 +667,11 @@ func issueJobNeedDetails(ctx context.Context, q *store.Q, issueIDs []string) (ma
 			FROM agent_jobs j LEFT JOIN runners r ON r.id = j.runner_id
 			WHERE j.issue_id IN (?) AND (
 				j.state = 'waiting'
-				OR (j.state = 'queued' AND j.wait_cause IN (?, ?))
+				OR (j.state = 'queued' AND j.wait_cause IN (?, ?, ?))
 				OR (j.state = 'failed' AND NOT EXISTS (SELECT 1 FROM agent_jobs j2 WHERE j2.issue_id = j.issue_id AND j2.id > j.id))
 			)
 			ORDER BY j.issue_id, CASE WHEN j.state = 'failed' THEN 1 ELSE 0 END, j.id DESC`,
-			chunk, waitCauseSignedOut, waitCauseProgramMissing); err != nil {
+			chunk, waitCauseSignedOut, waitCauseProgramMissing, waitCauseSandbox); err != nil {
 			return nil, err
 		}
 		for _, r := range rows {
@@ -715,13 +722,14 @@ func agentNeeds(ctx context.Context, q *store.Q, a Actor, visible []string, only
 				since = *so.SignedOutAt
 			}
 			out = append(out, AgentNeed{
-				Kind:     "signed_out",
-				ID:       so.RunnerID + ":" + so.Program,
-				RunnerID: so.RunnerID,
-				Program:  so.Program,
-				Reason:   fmt.Sprintf("%s is signed out on runner %s", so.Program, so.RunnerName),
-				NextStep: fmt.Sprintf("Sign in again on runner %s", so.RunnerName),
-				Since:    since,
+				Kind:       "signed_out",
+				ID:         so.RunnerID + ":" + so.Program,
+				RunnerID:   so.RunnerID,
+				RunnerName: so.RunnerName,
+				Program:    so.Program,
+				Reason:     fmt.Sprintf("%s is signed out on runner %s", so.Program, so.RunnerName),
+				NextStep:   fmt.Sprintf("Sign in again on runner %s", so.RunnerName),
+				Since:      since,
 			})
 		}
 
@@ -748,22 +756,24 @@ func agentNeeds(ctx context.Context, q *store.Q, a Actor, visible []string, only
 			}
 			if r.OpenJobs > 0 && seen <= awayBefore {
 				out = append(out, AgentNeed{
-					Kind:     "runner_away",
-					ID:       r.ID + ":away",
-					RunnerID: r.ID,
-					Reason:   fmt.Sprintf("Runner %s has not been seen for 15 minutes while work waits or runs on it", r.Name),
-					NextStep: fmt.Sprintf("Check runner %s", r.Name),
-					Since:    seen,
+					Kind:       "runner_away",
+					ID:         r.ID + ":away",
+					RunnerID:   r.ID,
+					RunnerName: r.Name,
+					Reason:     fmt.Sprintf("Runner %s has not been seen for 15 minutes while work waits or runs on it", r.Name),
+					NextStep:   fmt.Sprintf("Check runner %s", r.Name),
+					Since:      seen,
 				})
 			}
 			if r.DiskLow {
 				out = append(out, AgentNeed{
-					Kind:     "disk_low",
-					ID:       r.ID + ":disk_low",
-					RunnerID: r.ID,
-					Reason:   fmt.Sprintf("Disk space is low on runner %s", r.Name),
-					NextStep: fmt.Sprintf("Free disk space on runner %s", r.Name),
-					Since:    seen,
+					Kind:       "disk_low",
+					ID:         r.ID + ":disk_low",
+					RunnerID:   r.ID,
+					RunnerName: r.Name,
+					Reason:     fmt.Sprintf("Disk space is low on runner %s", r.Name),
+					NextStep:   fmt.Sprintf("Free disk space on runner %s", r.Name),
+					Since:      seen,
 				})
 			}
 			for _, u := range fromJSON[[]UnpushedWorktree](r.UnpushedRaw) {
@@ -772,13 +782,16 @@ func agentNeeds(ctx context.Context, q *store.Q, a Actor, visible []string, only
 					reason += ": " + u.Reason
 				}
 				out = append(out, AgentNeed{
-					Kind:     "unpushed",
-					ID:       r.ID + ":unpushed:" + firstNonEmpty(u.Branch, u.IssueKey),
-					RunnerID: r.ID,
-					IssueKey: u.IssueKey,
-					Reason:   reason,
-					NextStep: fmt.Sprintf("Inspect or push %s on runner %s", u.IssueKey, r.Name),
-					Since:    seen,
+					Kind:       "unpushed",
+					ID:         r.ID + ":unpushed:" + firstNonEmpty(u.Branch, u.IssueKey),
+					RunnerID:   r.ID,
+					RunnerName: r.Name,
+					IssueKey:   u.IssueKey,
+					Title:      u.Branch,
+					Commits:    u.Commits,
+					Reason:     reason,
+					NextStep:   fmt.Sprintf("Inspect or push %s on runner %s", u.IssueKey, r.Name),
+					Since:      seen,
 				})
 			}
 		}
@@ -811,12 +824,14 @@ func agentNeeds(ctx context.Context, q *store.Q, a Actor, visible []string, only
 			return nil, err
 		}
 		for _, pr := range proposals {
+			role := cutRunes(strings.Join(strings.Fields(pr.Role), " "), 80)
 			out = append(out, AgentNeed{
 				Kind:      "proposal",
 				ID:        pr.ID,
 				ProjectID: pr.ProjectID,
 				Program:   pr.Program,
-				Reason:    fmt.Sprintf("Agent proposal waiting: %s (%s)", cutRunes(strings.Join(strings.Fields(pr.Role), " "), 80), pr.Program),
+				Title:     role,
+				Reason:    fmt.Sprintf("Agent proposal waiting: %s (%s)", role, pr.Program),
 				NextStep:  "Accept or refuse proposal",
 				Since:     pr.CreatedAt,
 			})
@@ -851,13 +866,15 @@ func agentNeeds(ctx context.Context, q *store.Q, a Actor, visible []string, only
 		return nil, err
 	}
 	for _, c := range changes {
-		title := firstNonEmpty(cutRunes(strings.Join(strings.Fields(c.Title), " "), 80), "brain change")
+		rawTitle := cutRunes(strings.Join(strings.Fields(c.Title), " "), 80)
+		title := firstNonEmpty(rawTitle, "brain change")
 		out = append(out, AgentNeed{
 			Kind:      "brain_change",
 			ID:        c.ID,
 			ProjectID: deref(c.ProjectID),
 			AgentID:   c.AgentID,
 			IssueID:   deref(c.IssueID),
+			Title:     rawTitle,
 			Reason:    fmt.Sprintf("Brain change waiting for approval: %s", title),
 			NextStep:  "Accept or reject brain change",
 			Since:     c.CreatedAt,

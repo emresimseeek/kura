@@ -35,18 +35,28 @@ func (r *Runner) maybeUpdateAndRestart(ctx context.Context) bool {
 		r.updateCheckedAt = now
 		r.opts.CheckUpdate(r.cfg.ServerURL, r.opts.Version)
 	}
+	setRestart := func(due bool, ver string) {
+		r.mu.Lock()
+		r.restartDue = due
+		r.restartVersion = ver
+		r.mu.Unlock()
+	}
 	if r.opts.CheckRestart == nil {
+		setRestart(false, "")
 		return false
 	}
 	next, due := r.opts.CheckRestart(r.opts.Version)
 	if !due || next == "" || next == r.restartBad {
+		setRestart(false, "")
 		return false
 	}
 	if r.opts.VerifyBinary != nil && !r.opts.VerifyBinary(ctx, next) {
 		r.restartBad = next
+		setRestart(false, "")
 		r.log.Warn("installed update binary did not match expected version; skipping restart", "expected", next)
 		return false
 	}
+	setRestart(true, next)
 	if r.isIdle() && r.opts.WillRestart() {
 		r.log.Info("restarting runner to load updated kura", "from", r.opts.Version, "to", next)
 		return true

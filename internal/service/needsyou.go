@@ -15,7 +15,7 @@ type NeedsYou struct {
 	Items []Need `json:"items"`
 	// GitHub is not in the total, because it is about no issue of the caller.
 	GitHub []GitNeed `json:"github" doc:"Projects in which something that strangers wrote at GitHub waits for a look. Empty for API keys"`
-	// Agents is not in the total, because it covers runners, programs, proposals, and brain changes.
+	// Agents counts runners, programs, proposals, and brain changes waiting on the caller.
 	Agents []AgentNeed `json:"agents" doc:"Runner, program, proposal, and brain items waiting for the caller. Empty for API keys"`
 }
 
@@ -104,6 +104,7 @@ func (s *Service) NeedsYou(ctx context.Context, a Actor, workspaceID string) (Ne
 		return out, err
 	}
 	if len(cand) == 0 {
+		out.Total = len(out.Agents)
 		return out, nil
 	}
 	f := filter{args: []any{a.UserID, a.UserID}}
@@ -123,7 +124,7 @@ func (s *Service) NeedsYou(ctx context.Context, a Actor, workspaceID string) (Ne
 		f.args...); err != nil {
 		return out, err
 	}
-	out.Total = len(all)
+	out.Total = len(all) + len(out.Agents)
 	all = all[:min(len(all), maxNeeds)]
 	if len(all) == 0 {
 		return out, nil
