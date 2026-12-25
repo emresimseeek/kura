@@ -270,6 +270,29 @@ func TestDefinitionsStaySmall(t *testing.T) {
 	})
 }
 
+func TestListTasksSchemaUsesAnyOf(t *testing.T) {
+	each(t, func(t *testing.T, w *world) {
+		c := connect(t, w.Service, w.owner, service.APIKeyInput{Scopes: []string{"read"}})
+		for _, tool := range c.tools() {
+			if tool.Name != "list_tasks" {
+				continue
+			}
+			var schema struct {
+				Properties map[string]map[string]any `json:"properties"`
+			}
+			must(0, json.Unmarshal(must(json.Marshal(tool.InputSchema))(t), &schema))(t)
+			for _, field := range []string{"status", "category", "type", "priority", "assignee", "reporter", "label", "sprint", "release", "parent", "agent_state"} {
+				prop := schema.Properties[field]
+				if len(prop) != 1 || prop["anyOf"] == nil {
+					t.Errorf("list_tasks.%s = %v, want only anyOf", field, prop)
+				}
+			}
+			return
+		}
+		t.Fatal("missing list_tasks")
+	})
+}
+
 func TestMarkdownDescriptions(t *testing.T) {
 	each(t, func(t *testing.T, w *world) {
 		c := connect(t, w.Service, w.owner, service.APIKeyInput{Scopes: []string{"read", "write", "delete"}})

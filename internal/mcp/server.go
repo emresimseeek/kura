@@ -22,14 +22,14 @@ import (
 
 // instructions are all that an agent knows before its first call, and each of
 // its sessions pays for them. Rules for one tool stand in its description.
-const instructions = `Kura is an issue tracker with a wiki. Tasks are its issues, named by a key such as NOVA-12. Workspaces, projects, statuses, types, labels, sprints, releases and people go by name or ID; "me" is you.
+const instructions = `Kura is an issue tracker with a wiki. Tasks (issues) use keys like NOVA-12. Workspaces, projects, statuses, types, labels, sprints, releases and people take name or ID; "me" is you.
 
 Where things belong
-- Every status has a category. backlog: agreed but not planned, not on the board. todo: planned. in_progress: being worked on or reviewed. done: finished and checked.
+- Status categories: backlog (unplanned, off board), todo (planned), in_progress (active/in review), done (finished and checked).
 - Epic: a goal with several tasks below it. Task: one result with one assignee. Subtask: a step with its own assignee or status; smaller steps are a checklist in the description.
 - Sprint: tasks planned for fixed dates, in projects with sprints_enabled. Release: a version that ships, with the tasks in it; publish it when it is out.
-- Wiki page: knowledge that outlives a task, such as a decision or how something works. Update the page that covers it before you write another. Comment: what happened on one task.
-- Picture or file: prepare_upload, then send the bytes with curl. Its place in a text is where you put the markdown.
+- Wiki page: lasting knowledge (decisions, how things work); update existing before adding. Comment: task updates.
+- File/image: prepare_upload, upload with curl, paste returned markdown.
 
 Work on a task
 1. Read get_task with include handover, comments, blockers, pages and code, and once per project get_project: for_agents, statuses, rules, open sprints, planned releases.

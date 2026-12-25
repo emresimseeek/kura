@@ -91,12 +91,12 @@ func (t *toolset) asking() {
 	type ask struct {
 		TaskRef
 		Question    string   `json:"question,omitempty"`
-		Explanation string   `json:"explanation,omitempty" jsonschema:"what one has to know to answer"`
-		Options     []string `json:"options,omitempty" jsonschema:"two to four ready answers"`
-		Plan        string   `json:"plan,omitempty" jsonschema:"Markdown; what you will do, for a person to approve, instead of a question"`
-		Withdraw    bool     `json:"withdraw,omitempty" jsonschema:"take back what is open instead"`
+		Explanation string   `json:"explanation,omitempty" jsonschema:"context for answer"`
+		Options     []string `json:"options,omitempty" jsonschema:"2-4 ready answers"`
+		Plan        string   `json:"plan,omitempty" jsonschema:"Markdown plan for approval (instead of question)"`
+		Withdraw    bool     `json:"withdraw,omitempty" jsonschema:"withdraw open one"`
 	}
-	add(t, "ask_question", adds, "Ask people for a decision that you need to go on with your task, or to approve your plan. A task has one open question or plan; get_task has the answer later.",
+	add(t, "ask_question", adds, "Ask for a decision or plan approval (one open per task; answer appears in get_task).",
 		func(ctx context.Context, c *call, in ask) (any, error) {
 			d, p, err := c.task(ctx, in.TaskRef)
 			if err != nil {

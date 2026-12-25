@@ -66,7 +66,7 @@ func (t *toolset) filters() {
 		w, err := c.workspace(ctx, in.Workspace)
 		return w.ID, "", err
 	}
-	add(t, "list_filters", reads, "Task lists that people saved, your own and shared ones. Use one as filter in list_tasks when someone names it.",
+	add(t, "list_filters", reads, "Saved task filters (use as filter in list_tasks).",
 		func(ctx context.Context, c *call, in list) (any, error) {
 			workspaceID, projectID, err := place(ctx, c, in)
 			if err != nil {
@@ -86,12 +86,12 @@ func (t *toolset) filters() {
 		})
 	type save struct {
 		list
-		Filter *string            `json:"filter,omitempty" jsonschema:"name or ID of one to change; absent makes a new one"`
+		Filter *string            `json:"filter,omitempty" jsonschema:"name/ID to edit; absent creates"`
 		Name   *string            `json:"name,omitempty"`
-		Shared *bool              `json:"shared,omitempty" jsonschema:"others see it too"`
-		Query  *map[string]string `json:"query,omitempty" jsonschema:"such as {\"category\": \"todo,in_progress\", \"assignee_id\": \"me\", \"label_id\": \"!ID\"}: names of the API's issue list, IDs as values, ! excludes"`
+		Shared *bool              `json:"shared,omitempty"`
+		Query  *map[string]string `json:"query,omitempty" jsonschema:"API issue-list keys, IDs, ! excludes, e.g. {\"category\":\"todo\",\"assignee_id\":\"me\"}"`
 	}
-	add(t, "save_filter", changes, "Save a task list that people should find in the web app again, or change one of yours.",
+	add(t, "save_filter", changes, "Create or edit a saved task filter.",
 		func(ctx context.Context, c *call, in save) (any, error) {
 			workspaceID, projectID, err := place(ctx, c, in.list)
 			if err != nil {
@@ -219,9 +219,9 @@ func (c *call) trash(ctx context.Context, workspace string) (any, error) {
 
 // either is the input of tools for a task or a page.
 type either struct {
-	TaskID    string `json:"task_id,omitempty" jsonschema:"key or ID; or give page_id"`
+	TaskID    string `json:"task_id,omitempty" jsonschema:"key/ID, or page_id"`
 	PageID    string `json:"page_id,omitempty"`
-	Workspace string `json:"workspace,omitempty" jsonschema:"for an ambiguous key"`
+	Workspace string `json:"workspace,omitempty" jsonschema:"if ambiguous"`
 }
 
 // taskOrPage settles which workspace a key means and that one of both is given.
@@ -250,20 +250,20 @@ var removals = map[string]func(c *call, ctx context.Context, id string) error{
 
 func (t *toolset) items() {
 	type open struct {
-		File   string `json:"file" jsonschema:"url or ID"`
-		Offset int64  `json:"offset,omitempty" jsonschema:"next_offset of the part before"`
+		File   string `json:"file" jsonschema:"URL/ID"`
+		Offset int64  `json:"offset,omitempty" jsonschema:"next_offset"`
 	}
-	add(t, getFile, reads, "Look at a file (/api/v1/files/ID or ID): pictures up to 2 MiB, text in parts, or a one-use download_url.",
+	add(t, getFile, reads, "Read file (/api/v1/files/ID or ID): images <=2 MiB, text parts, or download_url.",
 		func(ctx context.Context, c *call, in open) (any, error) { return c.file(ctx, in.File, in.Offset) })
 
-	add(t, "list_trash", reads, "Deleted tasks and pages that can still be restored, last deleted first. count is how many come back together.",
+	add(t, "list_trash", reads, "Restorable tasks/pages, newest first (count=restored together).",
 		func(ctx context.Context, c *call, in inWorkspace) (any, error) { return c.trash(ctx, in.Workspace) })
 
 	type restore struct {
 		either
-		Revision *int64 `json:"revision,omitempty" jsonschema:"bring back this earlier text of the page instead"`
+		Revision *int64 `json:"revision,omitempty" jsonschema:"restore page version"`
 	}
-	add(t, "restore_item", changes, "Take a task or page out of the trash, with what was deleted together with it. With revision, bring back an earlier version of a page.",
+	add(t, "restore_item", changes, "Restore trashed task/page, or an earlier page revision.",
 		func(ctx context.Context, c *call, in restore) (any, error) {
 			if err := c.taskOrPage(ctx, in.either); err != nil {
 				return nil, err
@@ -289,7 +289,7 @@ func (t *toolset) items() {
 		either
 		Stop bool `json:"stop,omitempty"`
 	}
-	add(t, "watch", adds, "Get changes of a task or page into list_notifications, or stop that. What you create, comment on or are assigned to you watch already.",
+	add(t, "watch", adds, "Watch or unwatch task/page notifications (created, commented, assigned already watched).",
 		func(ctx context.Context, c *call, in follow) (any, error) {
 			if err := c.taskOrPage(ctx, in.either); err != nil {
 				return nil, err
@@ -298,10 +298,10 @@ func (t *toolset) items() {
 		})
 
 	type remove struct {
-		Kind string `json:"kind" jsonschema:"page, sprint, release, filter, page_template, time_entry or file"`
-		ID   string `json:"id" jsonschema:"ID, not a name"`
+		Kind string `json:"kind" jsonschema:"page, sprint, release, filter, page_template, time_entry, file"`
+		ID   string `json:"id" jsonschema:"ID"`
 	}
-	add(t, "delete_item", deletes, "Delete something other than a task, comment, label, link or relation, only when asked to. A page goes to the trash with the pages below it. The rest is gone at once; the tasks of a sprint or release stay.",
+	add(t, "delete_item", deletes, "Delete item (only when asked). Pages go to trash with children; others delete permanently (sprint/release tasks stay).",
 		func(ctx context.Context, c *call, in remove) (any, error) {
 			fn := removals[in.Kind]
 			if fn == nil {

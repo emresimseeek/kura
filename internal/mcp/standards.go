@@ -430,9 +430,9 @@ func (c *call) taskTemplates(ctx context.Context, p service.Project, typeID stri
 func (t *toolset) standards() {
 	type ask struct {
 		inProject
-		Type string `json:"type,omitempty" jsonschema:"name or ID; all types when not given"`
+		Type string `json:"type,omitempty" jsonschema:"name/ID; default: all"`
 	}
-	add(t, "get_project_standards", reads, "What a complete task or page of a project has: the starting text, sections with guidance, required fields, what is asked before_done, task and page templates. Read it before you write one. With enabled false it is only a suggestion. Tasks older than for_tasks_created_from are not checked; do not fill them in unasked.",
+	add(t, "get_project_standards", reads, "Task/page requirements (text, sections, required fields, before_done, templates). Read before writing. enabled=false is advisory; older tasks than for_tasks_created_from are unchecked.",
 		func(ctx context.Context, c *call, in ask) (any, error) {
 			p, err := c.project(ctx, in.Project, in.Workspace)
 			if err != nil {
@@ -500,11 +500,11 @@ func (t *toolset) standards() {
 
 	type save struct {
 		inWiki
-		Template *string `json:"template,omitempty" jsonschema:"name or ID of one to change; absent makes a new one"`
+		Template *string `json:"template,omitempty" jsonschema:"name/ID to edit; absent creates"`
 		Name     *string `json:"name,omitempty"`
-		Body     *string `json:"body,omitempty" jsonschema:"Markdown with headings; the text below a heading says what to write there"`
+		Body     *string `json:"body,omitempty" jsonschema:"Markdown with headings and guidance"`
 	}
-	add(t, "save_page_template", changes, "Make or change a page template, when pages of one kind keep getting the same headings. Only people can make headings required.",
+	add(t, "save_page_template", changes, "Create or edit a page template (only people can mark headings required).",
 		func(ctx context.Context, c *call, in save) (any, error) {
 			sp, err := c.wiki(ctx, in.inWiki)
 			if err != nil {

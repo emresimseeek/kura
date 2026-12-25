@@ -201,11 +201,11 @@ func (c *call) workspaceViews(ctx context.Context) ([]workspace, error) {
 }
 
 type inWorkspace struct {
-	Workspace string `json:"workspace,omitempty" jsonschema:"if there are several"`
+	Workspace string `json:"workspace,omitempty" jsonschema:"if multiple"`
 }
 
 func (t *toolset) directory() {
-	add(t, "whoami", reads, "Who you are in Kura, what your key may do, the workspaces it reaches and the date of today. Call it once when you do not know where to work.",
+	add(t, "whoami", reads, "Current user, scopes, reachable workspaces and today's date.",
 		func(ctx context.Context, c *call, _ struct{}) (any, error) {
 			me, err := c.s.Me(ctx, c.a)
 			if err != nil {
@@ -234,7 +234,7 @@ func (t *toolset) directory() {
 			spaces, err := c.workspaceViews(ctx)
 			return map[string]any{"workspaces": spaces}, err
 		})
-	add(t, "list_workspace_members", reads, "People and agents of a workspace, to find an assignee or the user_id for a mention.",
+	add(t, "list_workspace_members", reads, "Workspace people and agents (for assignees or mentions).",
 		func(ctx context.Context, c *call, in inWorkspace) (any, error) {
 			w, err := c.workspace(ctx, in.Workspace)
 			if err != nil {
@@ -259,7 +259,7 @@ func (t *toolset) directory() {
 		})
 
 	type list struct {
-		Workspace string `json:"workspace,omitempty" jsonschema:"all when not given"`
+		Workspace string `json:"workspace,omitempty" jsonschema:"default: all"`
 		Archived  bool   `json:"include_archived,omitempty"`
 	}
 	add(t, "list_projects", reads, "Projects with their keys, task counts and your access.",
@@ -277,10 +277,10 @@ func (t *toolset) directory() {
 			return map[string]any{"projects": out}, nil
 		})
 	type get struct {
-		Project   string `json:"project" jsonschema:"key, name or ID"`
+		Project   string `json:"project" jsonschema:"key/name/ID"`
 		Workspace string `json:"workspace,omitempty"`
 	}
-	add(t, "get_project", reads, "Read how a project works before you write to it: its text for agents, statuses, transitions, types with what a new task must have, how long tasks usually take, custom fields, members, open sprints and planned releases.",
+	add(t, "get_project", reads, "Project details: for_agents, statuses, transitions, types/requirements, custom fields, members, open sprints, planned releases.",
 		func(ctx context.Context, c *call, in get) (any, error) {
 			p, err := c.project(ctx, in.Project, in.Workspace)
 			if err != nil {
@@ -295,11 +295,11 @@ func (t *toolset) directory() {
 	type create struct {
 		inWorkspace
 		Name        string  `json:"name"`
-		Key         *string `json:"key,omitempty" jsonschema:"2 to 10 letters and digits; made from the name when not given"`
+		Key         *string `json:"key,omitempty" jsonschema:"2-10 letters/digits; auto if absent"`
 		Description *string `json:"description,omitempty"`
-		Icon        *string `json:"icon,omitempty" jsonschema:"Lucide icon name"`
+		Icon        *string `json:"icon,omitempty" jsonschema:"Lucide icon"`
 	}
-	add(t, "create_project", adds, "Create a project, only when asked to. Work inside an existing product belongs into its project.",
+	add(t, "create_project", adds, "Create a project (only when asked).",
 		func(ctx context.Context, c *call, in create) (any, error) {
 			w, err := c.workspace(ctx, in.Workspace)
 			if err != nil {
@@ -312,13 +312,13 @@ func (t *toolset) directory() {
 			return c.projectDetail(ctx, d)
 		})
 	type edit struct {
-		Project     string  `json:"project" jsonschema:"key, name or ID"`
+		Project     string  `json:"project" jsonschema:"key/name/ID"`
 		Workspace   string  `json:"workspace,omitempty"`
 		Name        *string `json:"name,omitempty"`
 		Description *string `json:"description,omitempty"`
-		Icon        *string `json:"icon,omitempty" jsonschema:"Lucide icon name"`
+		Icon        *string `json:"icon,omitempty" jsonschema:"Lucide icon"`
 	}
-	add(t, "update_project", changes, "Change the name, description or icon of a project you manage. Everything else about a project is set in the web app.",
+	add(t, "update_project", changes, "Update project name, description or icon (manage required).",
 		func(ctx context.Context, c *call, in edit) (any, error) {
 			p, err := c.project(ctx, in.Project, in.Workspace)
 			if err != nil {
@@ -343,9 +343,9 @@ func (t *toolset) directory() {
 	type label struct {
 		inWorkspace
 		Name  string  `json:"name"`
-		Color *string `json:"color,omitempty" jsonschema:"gray, red, orange, amber, green, teal, blue, indigo, purple or pink"`
+		Color *string `json:"color,omitempty" jsonschema:"gray, red, orange, amber, green, teal, blue, indigo, purple, pink"`
 	}
-	add(t, "create_label", adds, "Create a label for the whole workspace, after list_workspace_labels shows none that fits.",
+	add(t, "create_label", adds, "Create workspace label.",
 		func(ctx context.Context, c *call, in label) (any, error) {
 			w, err := c.workspace(ctx, in.Workspace)
 			if err != nil {
@@ -355,7 +355,7 @@ func (t *toolset) directory() {
 		})
 	type editLabel struct {
 		inWorkspace
-		Label string  `json:"label" jsonschema:"name or ID"`
+		Label string  `json:"label" jsonschema:"name/ID"`
 		Name  *string `json:"name,omitempty"`
 		Color *string `json:"color,omitempty"`
 	}
@@ -373,9 +373,9 @@ func (t *toolset) directory() {
 		})
 	type dropLabel struct {
 		inWorkspace
-		Label string `json:"label" jsonschema:"name or ID"`
+		Label string `json:"label" jsonschema:"name/ID"`
 	}
-	add(t, "delete_label", deletes, "Delete a label from a workspace you manage, and so from every task and page. To take it off one task use detach_label_from_task.",
+	add(t, "delete_label", deletes, "Delete workspace label from all tasks/pages (use detach_label_from_task for one).",
 		func(ctx context.Context, c *call, in dropLabel) (any, error) {
 			w, err := c.workspace(ctx, in.Workspace)
 			if err != nil {

@@ -28,13 +28,13 @@ func sprintView(s service.Sprint) sprint {
 }
 
 type inProject struct {
-	Project   string `json:"project" jsonschema:"key, name or ID"`
+	Project   string `json:"project" jsonschema:"key/name/ID"`
 	Workspace string `json:"workspace,omitempty"`
 }
 
 type sprintRef struct {
-	Sprint    string `json:"sprint" jsonschema:"ID, or with project its name or active"`
-	Project   string `json:"project,omitempty" jsonschema:"needed for a name"`
+	Sprint    string `json:"sprint" jsonschema:"ID, or name/active with project"`
+	Project   string `json:"project,omitempty" jsonschema:"for name"`
 	Workspace string `json:"workspace,omitempty"`
 }
 
@@ -89,7 +89,7 @@ func (t *toolset) planning() {
 		StartDate *string `json:"start_date,omitempty" jsonschema:"YYYY-MM-DD"`
 		EndDate   *string `json:"end_date,omitempty" jsonschema:"YYYY-MM-DD"`
 	}
-	add(t, "create_sprint", adds, "Plan a sprint in a project that works in sprints, then put tasks into it with update_tasks.",
+	add(t, "create_sprint", adds, "Plan a sprint; add tasks via update_tasks.",
 		func(ctx context.Context, c *call, in create) (any, error) {
 			p, err := c.project(ctx, in.Project, in.Workspace)
 			if err != nil {
@@ -121,10 +121,10 @@ func (t *toolset) planning() {
 		})
 	type start struct {
 		sprintRef
-		StartDate *string `json:"start_date,omitempty" jsonschema:"YYYY-MM-DD; keeps the planned one"`
-		EndDate   *string `json:"end_date,omitempty" jsonschema:"YYYY-MM-DD; keeps the planned one"`
+		StartDate *string `json:"start_date,omitempty" jsonschema:"YYYY-MM-DD; default planned"`
+		EndDate   *string `json:"end_date,omitempty" jsonschema:"YYYY-MM-DD; default planned"`
 	}
-	add(t, "start_sprint", changes, "Start a planned sprint when the team begins it. A project has one active sprint.",
+	add(t, "start_sprint", changes, "Start a planned sprint (one active per project).",
 		func(ctx context.Context, c *call, in start) (any, error) {
 			s, err := c.sprintOf(ctx, in.sprintRef)
 			if err != nil {
@@ -137,9 +137,9 @@ func (t *toolset) planning() {
 		})
 	type end struct {
 		sprintRef
-		MoveOpenTo string `json:"move_open_to,omitempty" jsonschema:"planned sprint for unfinished tasks; absent takes them out of sprints"`
+		MoveOpenTo string `json:"move_open_to,omitempty" jsonschema:"planned sprint; absent clears sprint"`
 	}
-	add(t, "close_sprint", changes, "End the active sprint and say where its unfinished tasks go.",
+	add(t, "close_sprint", changes, "Close active sprint and move unfinished tasks.",
 		func(ctx context.Context, c *call, in end) (any, error) {
 			s, err := c.sprintOf(ctx, in.sprintRef)
 			if err != nil {
@@ -158,9 +158,9 @@ func (t *toolset) planning() {
 		})
 	type report struct {
 		inProject
-		Sprint string `json:"sprint,omitempty" jsonschema:"name, ID or active"`
+		Sprint string `json:"sprint,omitempty" jsonschema:"name/ID/active"`
 	}
-	add(t, "get_sprint_report", reads, "How sprints go. With sprint: its burndown, open work at the end of each day against the ideal. Without: what the last ten closed sprints planned and finished, to judge what fits into the next.",
+	add(t, "get_sprint_report", reads, "With sprint: burndown. Without: velocity of last 10 closed sprints.",
 		func(ctx context.Context, c *call, in report) (any, error) {
 			p, err := c.project(ctx, in.Project, in.Workspace)
 			if err != nil {
