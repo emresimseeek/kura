@@ -363,7 +363,7 @@ type AgentJob struct {
 	BrainTurnOutput     int64 `db:"brain_turn_output" json:"-"`
 
 	RepoID       *string `db:"repo_id" json:"-"`
-	Branch       string  `db:"branch" json:"-"`
+	Branch       string  `db:"branch" json:"branch,omitempty"`
 	HeadSHA      string  `db:"head_sha" json:"-"`
 	PRNumber     *int64  `db:"pr_number" json:"-"`
 	MergeDefault bool    `db:"merge_default" json:"-"`
@@ -451,10 +451,11 @@ type RunnerPollInput struct {
 }
 
 type RunnerJobIssue struct {
-	ID    string `json:"id"`
-	Key   string `json:"key"`
-	Title string `json:"title"`
-	URL   string `json:"url"`
+	ID         string   `json:"id"`
+	Key        string   `json:"key"`
+	FormerKeys []string `json:"former_keys,omitempty"`
+	Title      string   `json:"title"`
+	URL        string   `json:"url"`
 }
 
 type RunnerJobProject struct {
@@ -1221,6 +1222,10 @@ func (s *Service) StopJob(ctx context.Context, a Actor, id string) (AgentJob, er
 }
 
 func (s *Service) RetryJob(ctx context.Context, a Actor, id string) (AgentJob, error) {
+	return s.RetryJobWith(ctx, a, id, RetryJobInput{})
+}
+
+func (s *Service) RetryJobWith(ctx context.Context, a Actor, id string, in RetryJobInput) (AgentJob, error) {
 	var out AgentJob
 	if err := a.Person(); err != nil {
 		return out, err
@@ -1351,6 +1356,22 @@ func (s *Service) RetryJob(ctx context.Context, a Actor, id string) (AgentJob, e
 		now := s.clock().UnixMilli()
 		var targetID string
 		var waitDetail string
+		var nextBranch string
+		if in.Fresh && talkID == "" {
+			if err := q.Exec(ctx, `DELETE FROM agent_sessions WHERE issue_id = ?`, is.ID); err != nil {
+				return err
+			}
+			nextBranch, err = nextIssueBranch(ctx, q, acc.Project, is)
+			if err != nil {
+				return err
+			}
+		} else if in.Fresh && talkID != "" {
+			if err := q.Exec(ctx, `UPDATE project_talks SET session = '', updated_at = ? WHERE id = ?`, now, talkID); err != nil {
+				return err
+			}
+		} else if talkID == "" {
+			nextBranch = j.Branch
+		}
 		if j.State == jobWaiting {
 			targetID = j.ID
 			if talkID == "" {
@@ -1362,10 +1383,19 @@ func (s *Service) RetryJob(ctx context.Context, a Actor, id string) (AgentJob, e
 			if err := s.revokeJobKey(ctx, q, a, deref(j.KeyID)); err != nil {
 				return err
 			}
-			if err := q.Exec(ctx, `UPDATE agent_jobs SET state = 'queued', wait_cause = '', reason = 'retry', runner_id = ?, program = ?, detail = ?,
-				handed_at = NULL, handed_seq = 0, not_before = NULL, started_at = NULL, ended_at = NULL, interrupts = 0, restarted_at = ? WHERE id = ?`,
-				setup.RunnerID, setup.Program, waitDetail, now, j.ID); err != nil {
-				return err
+			if in.Fresh && talkID == "" {
+				if err := q.Exec(ctx, `UPDATE agent_jobs SET state = 'queued', wait_cause = '', reason = 'retry', runner_id = ?, program = ?, detail = ?,
+					branch = ?, head_sha = '', pr_number = NULL, merge_default = FALSE,
+					handed_at = NULL, handed_seq = 0, not_before = NULL, started_at = NULL, ended_at = NULL, interrupts = 0, restarted_at = ? WHERE id = ?`,
+					setup.RunnerID, setup.Program, waitDetail, nextBranch, now, j.ID); err != nil {
+					return err
+				}
+			} else {
+				if err := q.Exec(ctx, `UPDATE agent_jobs SET state = 'queued', wait_cause = '', reason = 'retry', runner_id = ?, program = ?, detail = ?,
+					handed_at = NULL, handed_seq = 0, not_before = NULL, started_at = NULL, ended_at = NULL, interrupts = 0, restarted_at = ? WHERE id = ?`,
+					setup.RunnerID, setup.Program, waitDetail, now, j.ID); err != nil {
+					return err
+				}
 			}
 		} else {
 			if talkID != "" {
@@ -1394,8 +1424,8 @@ func (s *Service) RetryJob(ctx context.Context, a Actor, id string) (AgentJob, e
 				if err != nil {
 					return err
 				}
-				if err := q.Insert(ctx, "agent_jobs", "id, agent_id, issue_id, project_id, runner_id, program, reason, state, attempt, detail, created_at, restarted_at",
-					targetID, *j.AgentID, is.ID, is.ProjectID, setup.RunnerID, setup.Program, "retry", jobQueued, 0, waitDetail, now, now); err != nil {
+				if err := q.Insert(ctx, "agent_jobs", "id, agent_id, issue_id, project_id, runner_id, program, reason, state, attempt, detail, branch, created_at, restarted_at",
+					targetID, *j.AgentID, is.ID, is.ProjectID, setup.RunnerID, setup.Program, "retry", jobQueued, 0, waitDetail, nextBranch, now, now); err != nil {
 					return orConflict(err, "Another job is already open for this agent on this issue")
 				}
 			}
@@ -2429,6 +2459,9 @@ func (s *Service) handoffJob(ctx context.Context, ra RunnerActor, seq, now int64
 					headSHA = curHead
 				}
 			} else {
+				if _, err := dropOtherIssueSessions(ctx, q, is.ID, *j.AgentID, setup.Program); err != nil {
+					return err
+				}
 				// Decide session continuation: keep only for the same agent, issue, program and runner
 				// when updated within brainSessionMaxIdle.
 				var sessRow struct {
@@ -2450,6 +2483,13 @@ func (s *Service) handoffJob(ctx context.Context, ra RunnerActor, seq, now int64
 			prompt, brainStats, err = composeJobPrompt(ctx, q, j, is, p, agName, issueK)
 			if err != nil {
 				return err
+			}
+			if newSession && j.Reason != jobReasonReview {
+				if note, noteErr := previousIssueActorNote(ctx, q, is.ID, j.ID, *j.AgentID, setup.Program, chosenBranch); noteErr != nil {
+					return noteErr
+				} else if note != "" {
+					prompt = note + "\n\n" + prompt
+				}
 			}
 		}
 		outside, err := jobHasOutside(ctx, q, j, p.WorkspaceID)
@@ -2532,13 +2572,17 @@ func (s *Service) handoffJob(ctx context.Context, ra RunnerActor, seq, now int64
 		if err != nil {
 			return err
 		}
+		formerKeys, err := projectFormerKeys(ctx, q, p.ID)
+		if err != nil {
+			return err
+		}
 		out = RunnerJob{
 			ID:           j.ID,
 			Attempt:      attempt,
 			Reason:       j.Reason,
 			Key:          keyToken,
 			MCPURL:       s.Cfg.BaseURL + "/mcp",
-			Issue:        RunnerJobIssue{ID: is.ID, Key: issueK, Title: is.Title, URL: s.Cfg.BaseURL + "/i/" + is.ID},
+			Issue:        RunnerJobIssue{ID: is.ID, Key: issueK, FormerKeys: formerKeys, Title: is.Title, URL: s.Cfg.BaseURL + "/i/" + is.ID},
 			Project:      RunnerJobProject{Key: p.Key, Rights: projectRights, Build: p.AgentsBuild, BuildMinutes: p.BuildMinutes, BuildSetup: buildSetup, BuildEnv: buildEnv, Internet: p.AgentsInternet, LeakAllow: leakAllows},
 			Agent:        RunnerJobAgent{ID: *j.AgentID, Name: agName, GitName: setup.GitName, GitEmail: setup.GitEmail},
 			Program:      setup.Program,

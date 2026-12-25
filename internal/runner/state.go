@@ -42,7 +42,9 @@ type jobState struct {
 
 // worktreeRecord tracks a working copy across jobs for merge conflict state and cleanup.
 type worktreeRecord struct {
+	IssueID           string   `json:"issue_id,omitempty"`
 	IssueKey          string   `json:"issue_key"`
+	FormerKeys        []string `json:"former_keys,omitempty"`
 	WorktreeKey       string   `json:"worktree_key,omitempty"`
 	RepoName          string   `json:"repo_name"`
 	Branch            string   `json:"branch"`

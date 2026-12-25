@@ -26,6 +26,7 @@ type Issue struct {
 	StatusID    string   `db:"status_id" json:"status_id"`
 	SprintID    *string  `db:"sprint_id" json:"sprint_id"`
 	RepoID      *string  `db:"repo_id" json:"repo_id" doc:"Connected repository chosen for runner jobs. null uses the automatic choice"`
+	ActiveBranch string  `db:"active_branch" json:"active_branch" doc:"Branch of the newest job on this issue, or empty"`
 	Title       string   `db:"title" json:"title"`
 	Description string   `db:"description" json:"-"`
 	Priority    string   `db:"priority" json:"priority" enum:"none,low,medium,high,urgent"`
@@ -176,6 +177,7 @@ const issueColumns = `i.id, i.project_id, i.number, p.key || '-' || i.number AS 
 	(SELECT COUNT(*) FROM comments c WHERE c.issue_id = i.id AND c.body <> '') AS comment_count,
 	(SELECT COUNT(*) FROM issues c WHERE c.parent_id = i.id AND c.deleted_at IS NULL) AS child_count,
 	(SELECT COUNT(c.resolved_at) FROM issues c WHERE c.parent_id = i.id AND c.deleted_at IS NULL) AS child_done_count,
+	COALESCE((SELECT j.branch FROM agent_jobs j WHERE j.issue_id = i.id AND j.branch <> '' ORDER BY j.id DESC LIMIT 1), '') AS active_branch,
 	EXISTS (SELECT 1 FROM issue_links l JOIN issues b ON b.id = l.source_id
 		WHERE l.target_id = i.id AND l.kind = 'blocks' AND b.resolved_at IS NULL AND b.deleted_at IS NULL) AS blocked`
 

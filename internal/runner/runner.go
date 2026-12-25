@@ -1233,11 +1233,16 @@ func (r *Runner) worktreeConflicts(issueKey string) (string, []string) {
 	return rec.MergeSecondParent, slices.Clone(rec.ConflictFiles)
 }
 
-func (r *Runner) setWorktreeConflicts(issueKey string, job Job, secondParent string, files []string) {
+func (r *Runner) setWorktreeConflicts(wtKey string, job Job, secondParent string, files []string) {
 	r.wtMu.Lock()
 	defer r.wtMu.Unlock()
-	rec := r.worktrees[issueKey]
-	rec.IssueKey = issueKey
+	rec := r.worktrees[wtKey]
+	rec.IssueID = job.Issue.ID
+	rec.IssueKey = job.Issue.Key
+	rec.FormerKeys = slices.Clone(job.Issue.FormerKeys)
+	if wtKey != job.Issue.Key {
+		rec.WorktreeKey = wtKey
+	}
 	if job.Repo != nil {
 		rec.RepoName = job.Repo.Name
 		rec.Branch = job.Repo.Branch
@@ -1246,7 +1251,7 @@ func (r *Runner) setWorktreeConflicts(issueKey string, job Job, secondParent str
 	rec.LastJobID = job.ID
 	rec.MergeSecondParent = secondParent
 	rec.ConflictFiles = slices.Clone(files)
-	r.worktrees[issueKey] = rec
+	r.worktrees[wtKey] = rec
 	if err := saveWorktrees(r.stateDir, r.worktrees); err != nil {
 		r.log.Warn("could not save worktree index", "err", err)
 	}
@@ -1334,10 +1339,10 @@ func (r *Runner) cleanupWorktrees(ctx context.Context, forceLimit bool) {
 	removedKeys := make(map[string]bool)
 
 	removeRec := func(rec worktreeRecord) (bool, int64, string, error) {
-		if rec.WorktreeKey != "" {
+		if rec.WorktreeKey != "" && rec.IssueKey != "" && rec.WorktreeKey == rec.IssueKey+"-review" {
 			return r.repo.RemoveReadOnlyWorktree(ctx, rec.WorktreeKey)
 		}
-		return r.repo.RemoveWorktree(ctx, rec.RepoName, rec.IssueKey, rec.Branch, rec.DefaultBranch, rec.BaseOID, rec.RemoteOID)
+		return r.repo.RemoveWorktreeAt(ctx, rec.RepoName, rec.IssueKey, rec.storageKey(), rec.Branch, rec.DefaultBranch, rec.BaseOID, rec.RemoteOID, rec.FormerKeys)
 	}
 
 	// Pass 1: remove finished worktrees older than WorktreeDays.

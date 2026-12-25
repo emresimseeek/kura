@@ -74,8 +74,15 @@ func registerRunners(r *router) {
 	route(r, "POST", "/jobs/{id}/stop", "Stop a job", func(ctx context.Context, a service.Actor, in *IDPath) (service.AgentJob, error) {
 		return r.s.StopJob(ctx, a, in.ID)
 	})
-	route(r, "POST", "/jobs/{id}/retry", "Retry a job", func(ctx context.Context, a service.Actor, in *IDPath) (service.AgentJob, error) {
-		return r.s.RetryJob(ctx, a, in.ID)
+	route(r, "POST", "/jobs/{id}/retry", "Retry a job", func(ctx context.Context, a service.Actor, in *struct {
+		IDPath
+		Body *service.RetryJobInput
+	}) (service.AgentJob, error) {
+		var body service.RetryJobInput
+		if in.Body != nil {
+			body = *in.Body
+		}
+		return r.s.RetryJobWith(ctx, a, in.ID, body)
 	})
 
 	// Runner's API.

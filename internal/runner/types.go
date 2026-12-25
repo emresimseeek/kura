@@ -150,10 +150,11 @@ type Job struct {
 
 // JobIssue describes the issue for a job.
 type JobIssue struct {
-	ID    string `json:"id"`
-	Key   string `json:"key"`
-	Title string `json:"title"`
-	URL   string `json:"url"`
+	ID         string   `json:"id"`
+	Key        string   `json:"key"`
+	FormerKeys []string `json:"former_keys,omitempty"`
+	Title      string   `json:"title"`
+	URL        string   `json:"url"`
 }
 
 // JobProject describes project settings relevant to a job.

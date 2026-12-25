@@ -340,7 +340,9 @@ func (s *Service) requeueStaleReviewOnce(ctx context.Context, q *store.Q, p Proj
 	if err != nil {
 		return err
 	}
-	if branch != "kura/"+strings.ToLower(issueKey(p.Key, is.Number)) {
+	if ok, err := isValidIssueBranch(ctx, q, p, is.Number, branch); err != nil {
+		return err
+	} else if !ok {
 		branch = ""
 	}
 	if err := q.Insert(ctx, "agent_jobs", "id, agent_id, issue_id, project_id, runner_id, program, reason, state, attempt, detail, branch, head_sha, created_at",
@@ -393,8 +395,9 @@ func (s *Service) checkPullMergeConditions(ctx context.Context, q *store.Q, p Pr
 	if !ap.OpenedByKura || ap.IssueID != is.ID {
 		return false, "The pull request was not opened by Kura for this issue", false, nil
 	}
-	expectedBranch := "kura/" + strings.ToLower(issueKey(p.Key, is.Number))
-	if pr.Branch != expectedBranch {
+	if ok, err := isValidIssueBranch(ctx, q, p, is.Number, pr.Branch); err != nil {
+		return false, "", false, err
+	} else if !ok {
 		return false, "The pull request branch does not match kura/<key>", false, nil
 	}
 	if pr.Base != defaultBranch {
