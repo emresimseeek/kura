@@ -113,3 +113,6 @@ CREATE TABLE agent_sessions (
   updated_at BIGINT NOT NULL,
   PRIMARY KEY (agent_id, issue_id, program)
 );
+
+-- The projects page counts what was finished lately.
+CREATE INDEX issues_project_resolved ON issues (project_id, resolved_at);
