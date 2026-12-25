@@ -2224,6 +2224,7 @@ export interface Need {
   /** When it began to wait. */
   since: number;
   wait_cause?: string;
+  started_by?: string | null;
   detail?: string;
   next_step?: string;
   issue: Issue;
@@ -2777,6 +2778,7 @@ export interface AgentSetup {
   instructions: string;
   wakes: SetupWakes;
   works_for: "owner" | "managers" | "members";
+  works_for_agents: string[];
   at_once: number;
   max_minutes: number;
   max_job_tokens: number;
@@ -2796,6 +2798,7 @@ export interface AgentSetupInput {
   instructions?: string;
   wakes?: SetupWakes;
   works_for?: "owner" | "managers" | "members";
+  works_for_agents?: string[];
   at_once?: number;
   max_minutes?: number;
   max_job_tokens?: number;
@@ -2830,6 +2833,7 @@ export interface AgentJob {
   attempt: number;
   detail: string;
   wait_cause?: string;
+  started_by?: string | null;
   branch?: string;
   talk_title?: string;
   not_before: number | null;

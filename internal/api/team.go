@@ -33,8 +33,11 @@ func registerTeam(r *router) {
 	route(r, "GET", "/projects/{id}/team", "List team nodes", func(ctx context.Context, a service.Actor, in *IDPath) ([]service.TeamNode, error) {
 		return r.s.TeamNodes(ctx, a, in.ID)
 	})
-	route(r, "GET", "/projects/{id}/team/status", "Get fresh team status", func(ctx context.Context, a service.Actor, in *IDPath) (service.TeamStatusResult, error) {
-		return r.s.TeamStatus(ctx, a, in.ID)
+	route(r, "GET", "/projects/{id}/team/status", "Get fresh team status", func(ctx context.Context, a service.Actor, in *struct {
+		IDPath
+		Since int64 `query:"since" doc:"Optional Unix ms timestamp for finished work (default last 24h)"`
+	}) (service.TeamStatusResult, error) {
+		return r.s.TeamStatusSince(ctx, a, in.ID, in.Since)
 	})
 	route(r, "POST", "/projects/{id}/team", "Create a team node", func(ctx context.Context, a service.Actor, in *struct {
 		IDPath

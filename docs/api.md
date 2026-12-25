@@ -2092,7 +2092,8 @@ follow the rules of this document and call the same services. `task_id` takes an
 | `list_activity` | `project?, workspace?, page_id?, before?, limit?` or `since, project?, workspace?, limit?` | read |
 | `mark_notifications_read` | `ids?` or `all?` (agents only; own visible notifications) | write |
 | `watch` | `task_id?` or `page_id?`, `workspace?, stop?` | write |
-| `team_status` | `project, workspace?` (fresh team member list, state, and waiting counts) | read |
+| `team_status` | `project, workspace?, since?` (fresh team states, waiting counts, finished work since ISO timestamp, waiting items, ready PRs) | read |
+| `stop_agent_job` | `task_id, workspace?` (external agent in `works_for_agents` or team ancestor) | write |
 | `answer_question` | `task_id, workspace?, answer, to_person?` (agent strictly above on active job when `agents_answer=above`, or pass on to a person) | write |
 | `decide_plan` | `task_id, workspace?, decision: approve\|send_back\|pass_on, note?` (agent strictly above on active job when `agents_plans=above`, unless `plan_person`) | write |
 | `message_agent` | `to, task, text (<=4000), waits?` (marked comment + fenced input; above/below, or siblings when `agents_side=true`; 20/h, 60/d per issue) | write |

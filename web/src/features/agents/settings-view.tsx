@@ -83,6 +83,7 @@ export function AgentSettingsView({
     ci: true,
   });
   const [worksFor, setWorksFor] = useState<"owner" | "managers" | "members">("owner");
+  const [worksForAgents, setWorksForAgents] = useState<string[]>([]);
   const [atOnce, setAtOnce] = useState("1");
   const [maxMinutes, setMaxMinutes] = useState("120");
   const [maxDayTokens, setMaxDayTokens] = useState(() => formatGroupedInt(15_000_000));
@@ -127,6 +128,7 @@ export function AgentSettingsView({
     setInstructions(setup.instructions);
     setWakes(setup.wakes);
     setWorksFor(setup.works_for);
+    setWorksForAgents(setup.works_for_agents ?? []);
     setAtOnce(String(setup.at_once));
     setMaxMinutes(String(setup.max_minutes));
     setMaxDayTokens(formatGroupedInt(setup.max_day_tokens));
@@ -217,6 +219,7 @@ export function AgentSettingsView({
         instructions,
         wakes,
         works_for: worksFor,
+        works_for_agents: worksForAgents,
         at_once: Math.max(1, Math.min(8, Number(atOnce) || 1)),
         max_minutes: Math.max(1, Math.min(1440, Number(maxMinutes) || 120)),
         max_job_tokens: parseGroupedInt(maxJobTokens),
@@ -408,6 +411,55 @@ export function AgentSettingsView({
                   onChange={setWorksFor}
                 />
               </FormRow>
+
+              {(() => {
+                const sameOwnerAgents = members
+                  .map((m) => m.user)
+                  .filter(
+                    (u) =>
+                      u.kind === "agent" &&
+                      !u.program_of &&
+                      u.disabled_at === null &&
+                      u.owner_id === node.owner_id &&
+                      u.id !== node.agent_id,
+                  );
+                if (sameOwnerAgents.length === 0) return null;
+                return (
+                  <FormRow label={t("agents.settings.worksForAgents")}>
+                    <div className="grid gap-2 pt-1">
+                      <p className="text-muted-foreground text-xs">
+                        {t("agents.settings.worksForAgentsHint")}
+                      </p>
+                      <div className="grid grid-cols-2 gap-x-3 gap-y-2 max-sm:grid-cols-1">
+                        {sameOwnerAgents.map((other) => (
+                          <label
+                            key={other.id}
+                            htmlFor={`${idPrefix}-wfa-${other.id}`}
+                            className="flex min-h-[26px] cursor-pointer items-start gap-2.5 text-sm leading-5"
+                          >
+                            <Checkbox
+                              id={`${idPrefix}-wfa-${other.id}`}
+                              className="mt-0.5"
+                              checked={worksForAgents.includes(other.id)}
+                              disabled={!perms.canEditSetup}
+                              onCheckedChange={(checked) =>
+                                setWorksForAgents((prev) =>
+                                  checked === true
+                                    ? prev.includes(other.id)
+                                      ? prev
+                                      : [...prev, other.id]
+                                    : prev.filter((id) => id !== other.id),
+                                )
+                              }
+                            />
+                            <span className="truncate">{other.name}</span>
+                          </label>
+                        ))}
+                      </div>
+                    </div>
+                  </FormRow>
+                );
+              })()}
 
               <FormRow label={t("agents.settings.limits")}>
                 <div className="grid gap-2">

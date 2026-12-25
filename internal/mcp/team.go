@@ -2,20 +2,40 @@ package mcp
 
 import (
 	"context"
+	"strings"
+	"time"
 
 	"github.com/emresimseeek/kura/internal/service"
 )
 
 func (t *toolset) team() {
-	add(t, "team_status", reads, "Read the fresh state of a project's team: each member's name, role, purpose, duty, program, model, state (free, works on KEY, paused, runner away) and waiting count.", func(ctx context.Context, c *call, in struct {
+	add(t, "team_status", reads, "Read the fresh state of a project's team: member states, waiting counts, finished work since a time, items waiting for a person, and ready pull requests.", func(ctx context.Context, c *call, in struct {
 		Project   string `json:"project" jsonschema:"Project ID, key or name"`
 		Workspace string `json:"workspace,omitempty" jsonschema:"Workspace ID or name if the project key exists in several"`
+		Since     string `json:"since,omitempty" jsonschema:"Optional ISO 8601 timestamp for finished work (default last 24h)"`
 	}) (any, error) {
 		p, err := c.project(ctx, in.Project, in.Workspace)
 		if err != nil {
 			return nil, err
 		}
-		return c.s.TeamStatus(ctx, c.a, p.ID)
+		var sinceMs int64
+		if raw := strings.TrimSpace(in.Since); raw != "" {
+			tm, err := time.Parse(time.RFC3339, raw)
+			if err != nil {
+				return nil, refuse("since must be an ISO 8601 timestamp")
+			}
+			sinceMs = tm.UnixMilli()
+		}
+		return c.s.TeamStatusSince(ctx, c.a, p.ID, sinceMs)
+	})
+	add(t, "stop_agent_job", changes, "Stop an agent job on an issue when you are allowed to direct that agent (works_for_agents or strictly above in team).", func(ctx context.Context, c *call, in struct {
+		TaskRef
+	}) (any, error) {
+		d, _, err := c.task(ctx, in.TaskRef)
+		if err != nil {
+			return nil, err
+		}
+		return c.s.StopAgent(ctx, c.a, d.ID)
 	})
 	add(t, "message_agent", adds, "Send a message to an agent above or below you (or a sibling when agents_side is on). Stored as a marked comment on the issue and delivered to the receiver's running job or queued as a new agent_message job.", func(ctx context.Context, c *call, in struct {
 		To    string `json:"to" jsonschema:"Receiver agent name or ID"`

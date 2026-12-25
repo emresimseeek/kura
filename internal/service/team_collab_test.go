@@ -516,3 +516,127 @@ func TestDecidePlanRightsAndHumanSendBack(t *testing.T) {
 		e.refused(skip(e.SendBackPlan(ctx, e.owner, approved2.ID, "Too late")), "wrong_state")
 	})
 }
+
+func TestWorksForAgentsExternalControl(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		f := e.runnerSetup("ExtBox", worksForOwner)
+		must(e.UpdateRunner(ctx, e.owner, f.runner.ID, RunnerInput{MaxJobs: ptr(int64(10))}))(t)
+		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{AgentsPlans: ptr(answerAbove), AgentsAnswer: ptr(answerAbove)}))(t)
+		p := must(e.Project(ctx, e.owner, e.p.ID))(t).Project
+
+		top := f.bot
+		worker := e.agent(e.owner, "TeamWorker")
+		must(e.SetAgentSetup(ctx, e.owner, worker.UserID, AgentSetupInput{
+			RunnerID: &f.runner.ID, Program: "codex", WorksFor: worksForOwner, Enabled: true,
+		}))(t)
+		nTop := must(e.CreateTeamNode(ctx, e.owner, e.p.ID, TeamNodeInput{Role: "Top", AgentID: top.UserID}))(t)
+		must(e.CreateTeamNode(ctx, e.owner, e.p.ID, TeamNodeInput{Role: "Worker", AgentID: worker.UserID, ParentID: &nTop.ID}))(t)
+
+		named := e.agent(e.owner, "ExternalNamed")
+		unnamed := e.agent(e.owner, "ExternalUnnamed")
+		otherOwner := e.join("Other Owner", "member")
+		otherAgent := e.agent(otherOwner, "OtherExternal")
+
+		// Other owner's agent cannot be added to works_for_agents.
+		e.refused(skip(e.SetAgentSetup(ctx, e.owner, top.UserID, AgentSetupInput{
+			RunnerID: &f.runner.ID, Program: "claude code", WorksFor: worksForOwner, WorksForAgents: &[]string{otherAgent.UserID}, Enabled: true,
+		})), "forbidden")
+
+		// Owner configures works_for_agents in browser (API key is refused).
+		e.refused(skip(e.SetAgentSetup(ctx, e.key(e.owner, "", nil), top.UserID, AgentSetupInput{
+			RunnerID: &f.runner.ID, Program: "claude code", WorksFor: worksForOwner, WorksForAgents: &[]string{named.UserID}, Enabled: true,
+		})), "session_required")
+		saved := must(e.SetAgentSetup(ctx, e.owner, top.UserID, AgentSetupInput{
+			RunnerID: &f.runner.ID, Program: "claude code", WorksFor: worksForOwner, WorksForAgents: &[]string{named.UserID}, Enabled: true,
+		}))(t)
+
+		namedWrite := Actor{UserID: named.UserID, Kind: "agent", KeyID: "k-named", Scopes: []string{ScopeWrite}}
+		namedRead := Actor{UserID: named.UserID, Kind: "agent", KeyID: "k-named-ro", Scopes: []string{ScopeRead}}
+		unnamedWrite := Actor{UserID: unnamed.UserID, Kind: "agent", KeyID: "k-unnamed", Scopes: []string{ScopeWrite}}
+		otherWrite := Actor{UserID: otherAgent.UserID, Kind: "agent", KeyID: "k-other", Scopes: []string{ScopeWrite}}
+
+		is := e.issue("From outside agent", IssueInput{StatusID: ptr(e.p.status("Todo"))})
+		outside := e.issue("Stranger issue", IssueInput{StatusID: ptr(e.p.status("Todo"))})
+		e.sql(`UPDATE issues SET outside = TRUE WHERE id = ?`, outside.ID)
+
+		// mayStartAgentSetup table.
+		for _, tc := range []struct {
+			name string
+			a    Actor
+			want bool
+		}{
+			{"named_write", namedWrite, true},
+			{"named_read_only", namedRead, false},
+			{"unnamed", unnamedWrite, false},
+			{"other_owner", otherWrite, false},
+		} {
+			got, err := mayStartAgentSetup(ctx, e.DB.Q(), tc.a, e.p.ID, saved, e.owner.UserID, canWrite)
+			e.ok(err)
+			if got != tc.want {
+				t.Errorf("mayStartAgentSetup(%s) = %v, want %v", tc.name, got, tc.want)
+			}
+		}
+
+		// Named external agent assigns issue to top; job records started_by.
+		must(e.UpdateIssue(ctx, namedWrite, is.ID, IssueInput{AssigneeID: &top.UserID}))(t)
+		var startedBy *string
+		e.ok(e.DB.Q().Get(ctx, &startedBy, `SELECT started_by FROM agent_jobs WHERE issue_id = ? AND agent_id = ? ORDER BY id DESC LIMIT 1`, is.ID, top.UserID))
+		if deref(startedBy) != named.UserID {
+			t.Fatalf("expected started_by=%s, got %q", named.UserID, deref(startedBy))
+		}
+
+		// Outside issue is refused.
+		e.refused(skip(e.UpdateIssue(ctx, namedWrite, outside.ID, IssueInput{AssigneeID: &top.UserID})), "outside")
+
+		// Work goes down from top to worker afterwards via isTeamAncestor.
+		polled := f.poll("inst-ext", nil, 2)
+		if len(polled.Jobs) != 1 {
+			t.Fatalf("expected top job handed out, got %+v", polled.Jobs)
+		}
+		var topKeyID string
+		e.ok(e.DB.Q().Get(ctx, &topKeyID, `SELECT key_id FROM agent_jobs WHERE id = ?`, polled.Jobs[0].ID))
+		topKey := Actor{UserID: top.UserID, Kind: "agent", KeyID: topKeyID, AgentID: top.UserID, JobID: polled.Jobs[0].ID, JobProjectID: e.p.ID, Scopes: []string{ScopeWrite}}
+		child := e.issue("Sub work", IssueInput{StatusID: ptr(e.p.status("Todo")), ParentID: &is.ID})
+		must(e.UpdateIssue(ctx, topKey, child.ID, IssueInput{AssigneeID: &worker.UserID}))(t)
+		if n := e.count(`SELECT COUNT(*) FROM agent_jobs WHERE issue_id = ? AND agent_id = ?`, child.ID, worker.UserID); n != 1 {
+			t.Fatalf("expected child job queued for worker, got %d", n)
+		}
+
+		// Named external agent can message top and answer non-for_person question, NOT plans or for_person.
+		msgRes := must(e.MessageAgent(ctx, namedWrite, MessageAgentInput{To: top.UserID, Task: is.ID, Text: "Status please"}))(t)
+		if !msgRes.Comment.AgentMessage {
+			t.Fatalf("expected marked agent message from external agent: %+v", msgRes)
+		}
+		q := must(e.AskQuestion(ctx, top, is.ID, QuestionInput{Body: "Option?", Options: []string{"1", "2"}}))(t)
+		if ok, err := mayAnswerQuestion(ctx, e.DB.Q(), namedWrite, p, is.Issue, q); err != nil || !ok {
+			t.Fatalf("expected named external agent allowed to answer question, ok=%v err=%v", ok, err)
+		}
+		qPerson := q
+		qPerson.ForPerson = true
+		if ok, err := mayAnswerQuestion(ctx, e.DB.Q(), namedWrite, p, is.Issue, qPerson); err != nil || ok {
+			t.Fatalf("expected named external agent refused on for_person, ok=%v err=%v", ok, err)
+		}
+		qPlan := q
+		qPlan.Kind = kindPlan
+		if ok, err := mayDecidePlan(ctx, e.DB.Q(), namedWrite, p, is.Issue, qPlan); err != nil || ok {
+			t.Fatalf("expected named external agent refused on plan approval, ok=%v err=%v", ok, err)
+		}
+
+		// Stop from outside succeeds for named agent, refused for unnamed.
+		e.refused(skip(e.StopAgent(ctx, unnamedWrite, is.ID)), "forbidden")
+		stopped := must(e.StopAgent(ctx, namedWrite, is.ID))(t)
+		if deref(stopped.AgentState) != agentStopped {
+			t.Fatalf("expected stopped state, got %q", deref(stopped.AgentState))
+		}
+
+		// TeamStatusSince returns finished issues, waiting items, and ready open pull requests.
+		doneIssue := e.issue("Finished task", IssueInput{StatusID: ptr(e.p.status("Done"))})
+		e.sql(`INSERT INTO issue_urls (id, issue_id, kind, url, title, state, created_at) VALUES (?, ?, 'pull_request', 'https://github.com/o/r/pull/42', 'Ready PR', 'open', ?)`,
+			store.NewID(), doneIssue.ID, f.now.UnixMilli())
+		st := must(e.TeamStatusSince(ctx, namedRead, e.p.ID, f.now.Add(-time.Hour).UnixMilli()))(t)
+		if len(st.Finished) == 0 || len(st.ReadyPullRequests) == 0 {
+			t.Fatalf("expected finished and ready PRs in team_status, got %+v", st)
+		}
+	})
+}

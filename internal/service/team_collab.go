@@ -142,10 +142,37 @@ type TeamMemberStatus struct {
 	HasChildren   bool    `json:"has_children"`
 }
 
+// TeamFinishedItem is one issue resolved since TeamStatusSince's cutoff.
+type TeamFinishedItem struct {
+	Key        string `db:"key" json:"key"`
+	Title      string `db:"title" json:"title"`
+	Assignee   string `db:"assignee" json:"assignee,omitempty"`
+	ResolvedAt int64  `db:"resolved_at" json:"resolved_at"`
+}
+
+// TeamWaitingItem summarizes an issue currently waiting on a person.
+type TeamWaitingItem struct {
+	Key       string `db:"key" json:"key"`
+	Reason    string `db:"reason" json:"reason"`
+	ForPerson bool   `db:"for_person" json:"for_person,omitempty"`
+}
+
+// TeamPullItem summarizes an open non-draft pull request ready for attention.
+type TeamPullItem struct {
+	Key        string `db:"key" json:"key"`
+	URL        string `db:"url" json:"url"`
+	Title      string `db:"title" json:"title"`
+	BuildState string `db:"build_state" json:"build_state,omitempty"`
+}
+
 // TeamStatusResult is returned by TeamStatus / team_status.
 type TeamStatusResult struct {
-	ProjectKey string             `json:"project_key"`
-	Members    []TeamMemberStatus `json:"members"`
+	ProjectKey        string             `json:"project_key"`
+	Since             int64              `json:"since"`
+	Members           []TeamMemberStatus `json:"members"`
+	Finished          []TeamFinishedItem `json:"finished,omitempty"`
+	WaitingForPerson  []TeamWaitingItem  `json:"waiting_for_person,omitempty"`
+	ReadyPullRequests []TeamPullItem     `json:"ready_pull_requests,omitempty"`
 }
 
 type teamStatusRow struct {
@@ -229,17 +256,28 @@ func loadTeamStatusRows(ctx context.Context, q *store.Q, projectID string, nowMs
 
 // TeamStatus returns a fresh view of the project's team tree for agents and people.
 func (s *Service) TeamStatus(ctx context.Context, a Actor, projectID string) (TeamStatusResult, error) {
+	return s.TeamStatusSince(ctx, a, projectID, 0)
+}
+
+// TeamStatusSince returns the team status plus finished work since sinceMs (default last 24h),
+// items waiting for a person, and ready open pull requests.
+func (s *Service) TeamStatusSince(ctx context.Context, a Actor, projectID string, sinceMs int64) (TeamStatusResult, error) {
 	q := s.DB.Q()
 	acc, err := s.project(ctx, q, a, projectID, canRead)
 	if err != nil {
 		return TeamStatusResult{}, err
 	}
-	rows, err := loadTeamStatusRows(ctx, q, projectID, s.clock().UnixMilli())
+	nowMs := s.clock().UnixMilli()
+	if sinceMs <= 0 {
+		sinceMs = nowMs - (24 * time.Hour).Milliseconds()
+	}
+	rows, err := loadTeamStatusRows(ctx, q, projectID, nowMs)
 	if err != nil {
 		return TeamStatusResult{}, err
 	}
 	out := TeamStatusResult{
 		ProjectKey: acc.Project.Key,
+		Since:      sinceMs,
 		Members:    make([]TeamMemberStatus, 0, len(rows)),
 	}
 	for _, r := range rows {
@@ -263,6 +301,40 @@ func (s *Service) TeamStatus(ctx context.Context, a Actor, projectID string) (Te
 			HasChildren:   r.HasChildren,
 		})
 	}
+	var finished []TeamFinishedItem
+	if err := q.Select(ctx, &finished, `SELECT p.key || '-' || i.number AS key, i.title, COALESCE(u.name, '') AS assignee, i.resolved_at
+		FROM issues i JOIN projects p ON p.id = i.project_id
+		LEFT JOIN users u ON u.id = i.assignee_id
+		WHERE i.project_id = ? AND i.deleted_at IS NULL AND i.resolved_at IS NOT NULL AND i.resolved_at >= ?
+		ORDER BY i.resolved_at DESC, i.id DESC LIMIT 20`, projectID, sinceMs); err != nil {
+		return TeamStatusResult{}, err
+	}
+	out.Finished = finished
+
+	var waiting []TeamWaitingItem
+	if err := q.Select(ctx, &waiting, `SELECT p.key || '-' || i.number AS key,
+		COALESCE((SELECT CASE WHEN q.kind = 'plan' THEN 'plan' ELSE 'question' END FROM questions q WHERE q.issue_id = i.id AND q.state = 'open' LIMIT 1),
+			COALESCE(i.agent_state, 'status')) AS reason,
+		COALESCE((SELECT q.for_person FROM questions q WHERE q.issue_id = i.id AND q.state = 'open' LIMIT 1), i.plan_person) AS for_person
+		FROM issues i JOIN projects p ON p.id = i.project_id
+		WHERE i.project_id = ? AND i.deleted_at IS NULL AND i.archived_at IS NULL AND i.resolved_at IS NULL
+			AND (i.agent_state = 'needs_approval'
+				OR EXISTS (SELECT 1 FROM questions q WHERE q.issue_id = i.id AND q.state = 'open')
+				OR EXISTS (SELECT 1 FROM agent_jobs j WHERE j.issue_id = i.id AND j.state = 'waiting'))
+		ORDER BY i.updated_at DESC, i.id DESC LIMIT 20`, projectID); err != nil {
+		return TeamStatusResult{}, err
+	}
+	out.WaitingForPerson = waiting
+
+	var readyPRs []TeamPullItem
+	if err := q.Select(ctx, &readyPRs, `SELECT p.key || '-' || i.number AS key, u.url, u.title,
+		COALESCE((SELECT gc.build_state FROM git_changes gc WHERE gc.id = u.change_id), '') AS build_state
+		FROM issue_urls u JOIN issues i ON i.id = u.issue_id JOIN projects p ON p.id = i.project_id
+		WHERE i.project_id = ? AND i.deleted_at IS NULL AND u.kind = 'pull_request' AND u.state = 'open'
+		ORDER BY u.id DESC LIMIT 20`, projectID); err != nil {
+		return TeamStatusResult{}, err
+	}
+	out.ReadyPullRequests = readyPRs
 	return out, nil
 }
 
@@ -697,8 +769,8 @@ func (s *Service) MessageAgent(ctx context.Context, a Actor, in MessageAgentInpu
 		if err != nil {
 			return err
 		}
-		if err := q.Insert(ctx, "agent_jobs", "id, agent_id, issue_id, project_id, runner_id, program, reason, state, attempt, detail, created_at",
-			jobID, recvMain, is.ID, acc.Project.ID, setup.RunnerID, setup.Program, "agent_message", jobQueued, 0, waitDetail, now); err != nil {
+		if err := q.Insert(ctx, "agent_jobs", "id, agent_id, issue_id, project_id, runner_id, program, reason, state, attempt, detail, started_by, created_at",
+			jobID, recvMain, is.ID, acc.Project.ID, setup.RunnerID, setup.Program, "agent_message", jobQueued, 0, waitDetail, callerMain, now); err != nil {
 			if store.Conflict(err) {
 				out.Note = "Comment saved; another job opened simultaneously"
 				return nil

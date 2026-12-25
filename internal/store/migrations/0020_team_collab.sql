@@ -21,3 +21,7 @@ ALTER TABLE agent_job_inputs ADD COLUMN meta TEXT NOT NULL DEFAULT '{}';
 -- Plan approvals from above (KUR-162).
 ALTER TABLE projects ADD COLUMN agents_plans TEXT NOT NULL DEFAULT 'people' CHECK (agents_plans IN ('people', 'above'));
 ALTER TABLE issues ADD COLUMN plan_person BOOLEAN NOT NULL DEFAULT FALSE;
+
+-- External agents of the same owner allowed to direct an agent (KUR-167).
+ALTER TABLE agent_setups ADD COLUMN works_for_agents TEXT NOT NULL DEFAULT '[]';
+ALTER TABLE agent_jobs ADD COLUMN started_by TEXT REFERENCES users (id) ON DELETE SET NULL;
