@@ -226,7 +226,7 @@ To go back, stop the server, run `kura files copy --to disk`, remove the
 
 ## Sizing
 
-The binary has about 39 MB. The container image is a download of about 16 MB and
+The binary has about 34 MB. The container image is a download of about 16 MB and
 takes 59 MB on the disk. Its memory, as `docker stats` shows it, with SQLite:
 
 | Issues | Idle for one minute | 10 clients at once | One minute later |
@@ -246,15 +246,15 @@ another, in milliseconds:
 
 | Request | 1,000 issues, SQLite | 10,000 issues, SQLite | 10,000 issues, PostgreSQL |
 |---|---|---|---|
-| Board with all issues, at most 5,000 | 9 | 41 | 165 |
-| First 200 issues of a list | 2 | 4 | 18 |
-| The same by last change | 3 | 13 | 17 |
-| Search | 1 | 3 | 5 |
-| Open an issue | 1 | 1 | 4 |
-| Create an issue | 1 | 2 | 9 |
-| Move an issue | 1 | 1 | 4 |
+| Board with all issues, at most 5,000 | 4.3 | 37 | 74 |
+| First 200 issues of a list | 3.4 | 4.6 | 16 |
+| The same by last change | 3.4 | 7.8 | 12 |
+| Search | 3.5 | 26 | 35 |
+| Open an issue | 1.0 | 1.0 | 5.8 |
+| Create an issue | 1.5 | 1.5 | 11 |
+| Change an issue | 1.6 | 1.6 | 9.4 |
 
-All issues were in one project. Measured in December 2026 on an Apple M4 with
+Issues were spread over three projects. Measured in December 2026 on an Apple M4 with
 other work running: Kura on macOS, PostgreSQL 18 in a container on the same
 machine, no network or proxy in between. The memory was measured with the arm64
 image. Smaller machines take longer. In Chromium without a window, the board
