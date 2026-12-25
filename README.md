@@ -23,7 +23,7 @@
 
 Kura keeps the work and the knowledge of a team in one place, and treats agents as
 members of the team. It is one binary or container on SQLite or PostgreSQL, uses
-about 20 MB of memory with an empty database, and speaks English and Turkish.
+about 23 MB of memory with an empty database, and speaks English and Turkish.
 
 - **Plan.** Board, list, backlog, calendar and timeline, with epics, sub-issues, sprints, releases
   and fields of your own. Optional [standards](docs/standards.md) say what a complete issue has.

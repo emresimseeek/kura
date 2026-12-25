@@ -27,7 +27,7 @@ the version and system):
 
 ```sh
 sha256sum --ignore-missing -c SHA256SUMS      # macOS: shasum -a 256 --ignore-missing -c SHA256SUMS
-tar -xzf kura_1.9.1_linux_amd64.tar.gz
+tar -xzf kura_2.0.0_linux_amd64.tar.gz
 ./kura serve
 ```
 
@@ -226,13 +226,13 @@ To go back, stop the server, run `kura files copy --to disk`, remove the
 
 ## Sizing
 
-The binary has about 34 MB. The container image is a download of about 16 MB and
-takes 59 MB on the disk. Its memory, as `docker stats` shows it, with SQLite:
+The binary has about 34 MB. The container image is a download of about 15 MB and
+takes 55 MB on the disk. Its memory, as `docker stats` shows it, with SQLite:
 
 | Issues | Idle for one minute | 10 clients at once | One minute later |
 |---|---|---|---|
-| 1,000 | 18 MB | up to 75 MB | up to 64 MB |
-| 10,000 | 26 MB | up to 144 MB | up to 129 MB |
+| 1,000 | 28 MB | up to 52 MB | 48 MB |
+| 10,000 | 47 MB | up to 113 MB | 76 MB |
 
 A client loaded whole boards and lists, searched, opened, changed and moved issues,
 with a pause of 0.1 seconds on average, for 40 seconds. Unused memory goes back
