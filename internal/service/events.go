@@ -561,7 +561,7 @@ func notificationMail(installation, to, locale, subjectKind, title string, reaso
 			Installation: installation,
 			Heading:      heading,
 			Paragraphs:   []string{strings.Join(reasons, " ")},
-			Quote:        breakAddresses(title),
+			Quote:        unlinked(title),
 			ButtonLabel:  button,
 			ButtonURL:    link,
 			Closing:      closing,

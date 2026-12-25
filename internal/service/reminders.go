@@ -279,10 +279,10 @@ func reminderMail(installation, to, locale, title, note, link string, isIssue bo
 	}
 	reason := mailReason("reminder", lang)
 	text := reason
-	quote := breakAddresses(title)
+	quote := unlinked(title)
 	if note != "" {
 		text += "\n" + note
-		quote += "\n" + breakAddresses(note)
+		quote += "\n" + unlinked(note)
 	}
 	heading, button := "Reminder", "Open page"
 	if isIssue {

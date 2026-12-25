@@ -487,11 +487,11 @@ func backupMail(installation, to, locale, link, kind string, p BackupPlace) Mail
 		}
 	}
 	text := fmt.Sprintf(texts[p.Place], p.Name) + texts[what]
-	sentence := fmt.Sprintf(texts[p.Place], breakAddresses(p.Name)) + texts[what]
+	sentence := fmt.Sprintf(texts[p.Place], unlinked(p.Name)) + texts[what]
 	quote := ""
 	if reason := p.reason(); reason != "" && kind == noticeBackupFailed {
 		text += "\n\n" + reason
-		quote = breakAddresses(reason)
+		quote = unlinked(reason)
 	}
 	return Mail{
 		To:      to,

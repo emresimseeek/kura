@@ -38,14 +38,14 @@ var mailTexts = map[string]map[string][2]string{
 var enMonths = [12]string{"January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"}
 var trMonths = [12]string{"Ocak", "Şubat", "Mart", "Nisan", "Mayıs", "Haziran", "Temmuz", "Ağustos", "Eylül", "Ekim", "Kasım", "Aralık"}
 
-// breakAddresses puts a space after dots, colons and @ signs so mail programs
-// do not turn addresses inside untrusted text into clickable links.
-func breakAddresses(s string) string {
+// breakAddresses puts gap after dots, colons and @ signs, so that mail programs do
+// not make links of addresses in a text that anybody can write.
+func breakAddresses(s, gap string) string {
 	var out strings.Builder
 	split := false
 	for _, r := range s {
 		if split && r != ' ' {
-			out.WriteByte(' ')
+			out.WriteString(gap)
 		}
 		split = strings.ContainsRune(".:@\u3002\uff0e\uff61\uff1a\uff20", r)
 		out.WriteRune(r)
@@ -53,18 +53,21 @@ func breakAddresses(s string) string {
 	return out.String()
 }
 
+// unlinked is for titles, notes and reasons in the HTML part. Nobody sees the
+// characters in between, so a version or an address stays readable.
+func unlinked(s string) string { return breakAddresses(s, "\u200c") }
+
 // quoted puts a name that anybody can choose into a mail. It is in quotation
 // marks that it cannot end itself, and the spaces keep mail programs from making
 // a link of an address in it.
 func quoted(name string) string {
-	var out strings.Builder
-	for _, r := range name {
+	name = strings.Map(func(r rune) rune {
 		if strings.ContainsRune("\"\u201c\u201d\u201e\u201f\u00ab\u00bb\u2033\uff02", r) {
-			r = '\''
+			return '\''
 		}
-		out.WriteRune(r)
-	}
-	return `"` + breakAddresses(out.String()) + `"`
+		return r
+	}, name)
+	return `"` + breakAddresses(name, " ") + `"`
 }
 
 func formatExpiry(expiresAt int64, locale string) string {
@@ -111,7 +114,7 @@ func invitationMail(installation, to, locale, inviter, workspace, link string, e
 	}
 	small := formatExpiry(expiresAt, lang)
 	if lang == "tr" {
-		sentence := quoted(inviter) + " seni " + installation + " üzerindeki " + quoted(workspace) + " çalışma alanına çağırıyor. Bu adları insanlar kendileri seçer."
+		sentence := quoted(inviter) + " seni " + installation + " üzerindeki " + quoted(workspace) + " çalışma alanına çağırıyor."
 		return Mail{
 			To:      to,
 			Subject: installation + " üzerinde bir çalışma alanına davet edildin",
@@ -126,11 +129,11 @@ func invitationMail(installation, to, locale, inviter, workspace, link string, e
 				ButtonLabel:  "Davete katıl",
 				ButtonURL:    link,
 				Small:        small,
-				Closing:      "Böyle bir davet beklemiyorsan bu iletiyi yok say.",
+				Closing:      "İnsanlar adları kendileri seçer. Böyle bir davet beklemiyorsan bu iletiyi yok say.",
 			},
 		}
 	}
-	sentence := quoted(inviter) + " invited you to the workspace " + quoted(workspace) + " on " + installation + ". People choose these names themselves."
+	sentence := quoted(inviter) + " invited you to the workspace " + quoted(workspace) + " on " + installation + "."
 	return Mail{
 		To:      to,
 		Subject: "You are invited to a workspace on " + installation,
@@ -145,7 +148,7 @@ func invitationMail(installation, to, locale, inviter, workspace, link string, e
 			ButtonLabel:  "Join",
 			ButtonURL:    link,
 			Small:        small,
-			Closing:      "If you did not expect this invitation, ignore this message.",
+			Closing:      "People choose the names themselves. If you did not expect this invitation, ignore this message.",
 		},
 	}
 }
@@ -169,13 +172,13 @@ func linkContent(installation, kind, lang, link string) *mailer.Content {
 	switch lang + ":" + kind {
 	case "en:reset":
 		c.Heading = "Reset your password"
-		c.Paragraphs = []string{"Open the link below to choose a new password for " + installation + "."}
+		c.Paragraphs = []string{"Choose a new password for " + installation + "."}
 		c.ButtonLabel = "Choose a new password"
 		c.Small = "This link works for one hour."
 		c.Closing = "If you did not ask for this, ignore this message."
 	case "tr:reset":
 		c.Heading = "Parolanı sıfırla"
-		c.Paragraphs = []string{installation + " için yeni bir parola seçmek üzere aşağıdaki bağlantıyı aç."}
+		c.Paragraphs = []string{installation + " için yeni bir parola seç."}
 		c.ButtonLabel = "Yeni parola seç"
 		c.Small = "Bu bağlantı bir saat geçerli."
 		c.Closing = "Bunu sen istemediysen bu iletiyi yok say."
