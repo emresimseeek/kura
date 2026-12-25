@@ -773,7 +773,7 @@ To upgrade, make a backup and start the new version; there are no new settings o
   `kura files copy` to move them.
 - SQLite or PostgreSQL, one binary and a container image.
 
-[2.2.0]: https://github.com/emresimseeek/kura/releases/tag/v2.2.0
+[2.2.1]: https://github.com/emresimseeek/kura/releases/tag/v2.2.1
 [2.1.1]: https://github.com/emresimseeek/kura/releases/tag/v2.1.1
 [2.1.0]: https://github.com/emresimseeek/kura/releases/tag/v2.1.0
 [2.0.0]: https://github.com/emresimseeek/kura/releases/tag/v2.0.0
