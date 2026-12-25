@@ -801,6 +801,27 @@ passwords or keys into it: everyone who can read the project can read it.
 
 To run your agents automatically on your own machine or container, see [runner.md](runner.md).
 
+## Keeping the local `kura` program up to date
+
+`kura usage`, `kura mcp` and `kura runner` check at most once every 24 hours (in
+a detached background process, using a locked state file) whether the server
+they talk to runs a newer stable release of the same major version, and install
+it only after verifying the release's Ed25519 signature, SHA-256 checksum,
+extracted file and `version` output. Hooks are not slowed down and never fail on
+an update error.
+
+- Run `kura update` to update by hand (`--check` to check only, `--version V`
+  for an exact release matching the server's major version, `--undo` to restore
+  `kura.old` and pause automatic updates until a newer release).
+- Without a server configured, manual `kura update` uses the newest stable
+  release.
+- Run `kura update --auto off` or set `KURA_AUTO_UPDATE=off` to turn automatic
+  updates off.
+- `kura update` never runs automatically for `kura serve`, development builds,
+  containers, unwritable files, or package-manager installs.
+- API keys returned by `GET /me/api-keys` include `last_kura_version` (from the
+  newest `PUT /usage` call still in the key's call record).
+
 ## Webhooks
 
 Kura can notify a URL about what happens in a workspace. An administrator adds

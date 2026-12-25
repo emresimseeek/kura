@@ -24,6 +24,12 @@ func (key bearer) RoundTrip(r *http.Request) (*http.Response, error) {
 // Proxy offers the tools of the Kura server at address over stdio. The server
 // does all the work, so both ways in behave the same.
 func Proxy(ctx context.Context, address, key, version string) error {
+	return ProxyWithVersion(ctx, address, key, version, nil)
+}
+
+// ProxyWithVersion behaves like Proxy and invokes onKuraVersion once when
+// the remote MCP server identifies itself as "kura" with a non-empty version.
+func ProxyWithVersion(ctx context.Context, address, key, version string, onKuraVersion func(string)) error {
 	u, err := url.Parse(address)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 		return errors.New("KURA_URL must be an http or https address")
@@ -31,20 +37,26 @@ func Proxy(ctx context.Context, address, key, version string) error {
 	if !strings.HasSuffix(strings.TrimRight(u.Path, "/"), "/mcp") {
 		u = u.JoinPath("mcp")
 	}
-	return proxyEndpoint(ctx, u.String(), key, version, false)
+	return proxyEndpoint(ctx, u.String(), key, version, false, onKuraVersion)
 }
 
 // ProxyExact offers the tools of an arbitrary streamable HTTP MCP endpoint over stdio
 // without rewriting its path. key may be empty when no Authorization header is needed.
 func ProxyExact(ctx context.Context, endpoint, key, version string) error {
+	return ProxyExactWithVersion(ctx, endpoint, key, version, nil)
+}
+
+// ProxyExactWithVersion behaves like ProxyExact and invokes onKuraVersion once
+// when the remote MCP server identifies itself as "kura" with a non-empty version.
+func ProxyExactWithVersion(ctx context.Context, endpoint, key, version string, onKuraVersion func(string)) error {
 	u, err := url.Parse(endpoint)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 		return errors.New("KURA_MCP_URL must be an http or https address")
 	}
-	return proxyEndpoint(ctx, u.String(), key, version, true)
+	return proxyEndpoint(ctx, u.String(), key, version, true, onKuraVersion)
 }
 
-func proxyEndpoint(ctx context.Context, endpoint, key, version string, noRedirect bool) error {
+func proxyEndpoint(ctx context.Context, endpoint, key, version string, noRedirect bool, onKuraVersion func(string)) error {
 	httpClient := &http.Client{}
 	if key != "" {
 		httpClient.Transport = bearer(key)
@@ -60,6 +72,12 @@ func proxyEndpoint(ctx context.Context, endpoint, key, version string, noRedirec
 		return fmt.Errorf("cannot reach MCP server: %w", err)
 	}
 	defer session.Close()
+
+	if onKuraVersion != nil {
+		if hello := session.InitializeResult(); hello != nil && hello.ServerInfo != nil && hello.ServerInfo.Name == "kura" && hello.ServerInfo.Version != "" {
+			onKuraVersion(hello.ServerInfo.Version)
+		}
+	}
 
 	options := &sdk.ServerOptions{Instructions: instructions}
 	if hello := session.InitializeResult(); hello != nil && hello.Instructions != "" {

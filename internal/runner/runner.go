@@ -49,6 +49,11 @@ type Options struct {
 	BrainTurnMinDuration    time.Duration
 	BrainTurnTimeout        time.Duration
 	BrainTurnMinRemaining   time.Duration
+	CheckUpdate             func(serverURL, version string)
+	CheckRestart            func(version string) (string, bool)
+	VerifyBinary            func(ctx context.Context, wantVersion string) bool
+	WillRestart             func() bool
+	UpdateCheckInterval     time.Duration
 }
 
 type pendingEnd struct {
@@ -105,6 +110,10 @@ type Runner struct {
 	wtMu           sync.Mutex
 	inUseIssues    map[string]string
 	cleaningIssues map[string]chan struct{}
+
+	updateCheckedAt time.Time
+	restartLogged   string
+	restartBad      string
 
 	jobsWG sync.WaitGroup
 }
@@ -170,6 +179,12 @@ func New(opts Options) (*Runner, error) {
 	}
 	if opts.BrainTurnMinRemaining <= 0 {
 		opts.BrainTurnMinRemaining = defaultBrainTurnMinRemaining
+	}
+	if opts.UpdateCheckInterval <= 0 {
+		opts.UpdateCheckInterval = time.Hour
+	}
+	if opts.WillRestart == nil {
+		opts.WillRestart = defaultWillRestart
 	}
 	if opts.Log == nil {
 		opts.Log = slog.New(slog.NewTextHandler(os.Stderr, nil))
@@ -295,6 +310,10 @@ func (r *Runner) Run(ctx context.Context) error {
 			if runCtx.Err() != nil {
 				break
 			}
+		}
+
+		if r.maybeUpdateAndRestart(runCtx) {
+			break
 		}
 
 		callCtx, callCancel := context.WithCancel(runCtx)

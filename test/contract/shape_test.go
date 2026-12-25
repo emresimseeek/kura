@@ -532,7 +532,7 @@ var fieldTypes = map[string]string{
 	"delivered_at": "time|null", "last_backup_at": "time|null", "agent_seen_at": "time|null", "since": "time|null", "seen_at": "time|null",
 	"start_date": "date|null", "due_date": "date|null", "end_date": "date|null", "release_date": "date|null",
 
-	"last_used_ip": "string", "last_used_client": "string", "last_action": "string", "client": "string", "status": "id", "writes": "boolean",
+	"last_used_ip": "string", "last_used_client": "string", "last_action": "string", "last_kura_version": "string", "client": "string", "status": "id", "writes": "boolean",
 
 	"name": "string", "email": "string", "locale": "string", "slug": "id", "description": "string", "key": "id",
 	"icon": "string", "rank": "id", "title": "string", "body": "string", "note": "string", "notes": "string",
