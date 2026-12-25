@@ -99,6 +99,33 @@ type WorktreeActionResult struct {
 	Detail string `json:"detail,omitempty"`
 }
 
+// GitAction requests a program-free git operation (such as following a moved default branch).
+type GitAction struct {
+	ID            string   `json:"id"`
+	Kind          string   `json:"kind"`
+	IssueID       string   `json:"issue_id"`
+	IssueKey      string   `json:"issue_key"`
+	FormerKeys    []string `json:"former_keys,omitempty"`
+	RepoName      string   `json:"repo_name"`
+	CloneURL      string   `json:"clone_url"`
+	Branch        string   `json:"branch"`
+	DefaultBranch string   `json:"default_branch"`
+	TargetBranch  string   `json:"target_branch"`
+	ExpectedHead  string   `json:"expected_head"`
+	TargetSHA     string   `json:"target_sha"`
+	AuthorName    string   `json:"author_name"`
+	AuthorEmail   string   `json:"author_email"`
+}
+
+// GitActionResult reports the outcome of a GitAction.
+type GitActionResult struct {
+	Status        string   `json:"status"`
+	HeadOID       string   `json:"head_oid,omitempty"`
+	TargetOID     string   `json:"target_oid,omitempty"`
+	ConflictFiles []string `json:"conflict_files,omitempty"`
+	Detail        string   `json:"detail,omitempty"`
+}
+
 // PollRequest is sent to POST /api/v1/runner/poll.
 type PollRequest struct {
 	Instance          string                    `json:"instance"`
@@ -143,6 +170,7 @@ type PollResponse struct {
 	BuildPlaces     int                 `json:"build_places,omitempty"`
 	BuildOrder      map[string][]string `json:"build_order,omitempty"`
 	WorktreeActions []WorktreeAction    `json:"worktree_actions,omitempty"`
+	GitActions      []GitAction         `json:"git_actions,omitempty"`
 	Disk            *DiskSettings       `json:"disk,omitempty"`
 }
 

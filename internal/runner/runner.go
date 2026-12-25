@@ -76,6 +76,8 @@ type Runner struct {
 	log    *slog.Logger
 	// worktreeActions holds the IDs of the discard and push actions at work.
 	worktreeActions sync.Map
+	// gitActions holds the IDs of program-free follow actions currently running.
+	gitActions sync.Map
 	instance        string
 
 	reposDir string
@@ -504,6 +506,10 @@ func (r *Runner) applyPollResponse(ctx context.Context, resp PollResponse) bool 
 	}
 	if len(resp.WorktreeActions) > 0 {
 		r.handleWorktreeActions(ctx, resp.WorktreeActions)
+		changed = true
+	}
+	if len(resp.GitActions) > 0 {
+		r.handleGitActions(ctx, resp.GitActions)
 		changed = true
 	}
 

@@ -255,6 +255,18 @@ func registerRunners(r *router) {
 	}) (struct{}, error) {
 		return struct{}{}, r.s.RunnerWorktreeActionResult(ctx, ra, in.ID, in.Body)
 	})
+	runnerRoute(r, http.MethodPost, "/runner/git-actions/{id}/git", "Mint a repository git token for a git action", maxJSON, func(ctx context.Context, ra service.RunnerActor, in *struct {
+		IDPath
+		Body service.RunnerGitActionTokenInput
+	}) (service.RunnerGitTokenOutput, error) {
+		return r.s.RunnerGitActionToken(ctx, ra, in.ID, in.Body)
+	})
+	runnerRoute(r, http.MethodPost, "/runner/git-actions/{id}/result", "Report the outcome of a git action", maxJSON, func(ctx context.Context, ra service.RunnerActor, in *struct {
+		IDPath
+		Body service.RunnerGitActionResultInput
+	}) (struct{}, error) {
+		return struct{}{}, r.s.RunnerGitActionResult(ctx, ra, in.ID, in.Body)
+	})
 
 	registerTeam(r)
 }

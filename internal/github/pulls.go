@@ -104,6 +104,27 @@ func (c *Client) CreatePull(ctx context.Context, repo string, in CreatePullInput
 	return out.detail(), err
 }
 
+// BranchCompare summarizes how head relates to base via GitHub's REST compare endpoint.
+type BranchCompare struct {
+	Status          string `json:"status"`
+	AheadBy         int    `json:"ahead_by"`
+	BehindBy        int    `json:"behind_by"`
+	MergeBaseCommit struct {
+		SHA string `json:"sha"`
+	} `json:"merge_base_commit"`
+}
+
+// CompareCommits compares two commits or refs (base...head) in repo.
+func (c *Client) CompareCommits(ctx context.Context, repo, base, head string) (BranchCompare, error) {
+	target, err := path(repo, "/compare/"+url.PathEscape(base)+"..."+url.PathEscape(head))
+	if err != nil {
+		return BranchCompare{}, err
+	}
+	var out BranchCompare
+	_, err = c.get(ctx, target, "", &out)
+	return out, err
+}
+
 // CheckSuite is a GitHub check suite on a commit.
 type CheckSuite struct {
 	ID                   int64  `json:"id"`

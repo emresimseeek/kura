@@ -478,6 +478,14 @@ export const agents = {
   "project.merge.topAgentHint": "Top agent may merge via merge_pull_request after the same checks.",
   "project.merge.note":
     "Only takes effect when Git rights is Full. Until then only a person merges pull requests.",
+  "project.follow": "Keep pull requests up to date",
+  "project.follow.never": "Never",
+  "project.follow.needed": "When needed",
+  "project.follow.always": "Always",
+  "project.follow.neededHint":
+    "Merges the default branch when checks are red or right before a merge.",
+  "project.follow.alwaysHint": "Merges the default branch whenever it moves forward.",
+  "run.defaultBranchRed": "Default branch is red ({checks}); waiting before waking the agent.",
   "project.internet": "Internet",
   "project.internet.off": "Off",
   "project.internet.read": "Read",

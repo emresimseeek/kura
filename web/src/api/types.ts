@@ -516,6 +516,8 @@ export interface Project {
   agents_new_issues: number;
   /** Who merges agent pull requests: person (default), auto, or top_agent. Only works when agents_rights is full. */
   agents_merge: "person" | "auto" | "top_agent";
+  /** When open agent pull requests follow the default branch: never, needed, or always. */
+  agents_follow: "never" | "needed" | "always";
   /** Max automatic CI and conflict wake attempts per issue. */
   agents_ci_attempts?: number;
   /** User or agent that reviews work moved to review by an agent. */
@@ -897,6 +899,8 @@ export interface IssueDetail extends Issue {
   outside: boolean;
   /** Latest review verdict on the issue. */
   review: IssueReview | null;
+  /** Failing check names currently also red on the default branch head. */
+  default_red_checks?: string;
   /** Error tracking counts when the issue came from an error source. */
   error: IssueError | null;
 }

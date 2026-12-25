@@ -669,7 +669,7 @@ func (s *Service) claimAndMergePull(ctx context.Context, actor Actor, rule strin
 	return MergePullResult{Number: pr.Number, SHA: pr.Head, Method: method, Rule: rule}, true, nil
 }
 
-func (s *Service) tryAutoMergePull(ctx context.Context, v *gitVisit, p Project, is Issue, pr github.PullDetail, hasAnyChecks, isGreen, checksKnown, noChecksExpired bool) error {
+func (s *Service) tryAutoMergePull(ctx context.Context, v *gitVisit, p Project, is Issue, pr github.PullDetail, defaultHead, agentID string, hasAnyChecks, isGreen, checksKnown, noChecksExpired bool) error {
 	if p.AgentsMerge != mergeAuto || p.AgentsRights != rightsFull {
 		return nil
 	}
@@ -682,6 +682,21 @@ func (s *Service) tryAutoMergePull(ctx context.Context, v *gitVisit, p Project, 
 			return s.recordMergeRefusalOnce(ctx, p, is.ID, v.repo.ID, pr.Number, pr.Head, reason)
 		}
 		return nil
+	}
+	if p.AgentsFollow != followNever && defaultHead != "" && pr.Base == v.repo.branch() {
+		if behind, bOK, bErr := s.checkPullBehind(ctx, v.client, v.repo.Name, defaultHead, pr.Head); bErr == nil && bOK && behind {
+			_ = s.DB.Tx(ctx, func(q *store.Q) error {
+				if err := q.Share(ctx, "workspaces", p.WorkspaceID); err != nil {
+					return err
+				}
+				if err := q.Lock(ctx, "issues", is.ID); err != nil {
+					return err
+				}
+				_, qErr := s.queueFollowAction(ctx, q, p, is, v.repo, pr.Number, pr.Branch, v.repo.branch(), pr.Head, defaultHead, agentID, "before_merge", true)
+				return qErr
+			})
+			return nil
+		}
 	}
 	_, _, err = s.claimAndMergePull(ctx, systemActor, mergeAuto, p, is, v.repo, pr)
 	if err != nil {
@@ -804,6 +819,27 @@ func (s *Service) MergeIssuePullRequest(ctx context.Context, a Actor, ref string
 	}
 	if !ok {
 		return MergePullResult{}, fail(http.StatusConflict, "wrong_state", reason)
+	}
+	if p.AgentsFollow != followNever && pr.Base == repo.branch() {
+		if defaultHead, _, hErr := readClient.Head(ctx, repo.Name, repo.branch(), ""); hErr == nil && defaultHead != "" {
+			if behind, bOK, bErr := s.checkPullBehind(ctx, readClient, repo.Name, defaultHead, pr.Head); bErr == nil && bOK && behind {
+				var pushAgent string
+				_ = s.DB.Q().Get(ctx, &pushAgent, `SELECT COALESCE(agent_id, '') FROM agent_job_pushes WHERE repo_id = ? AND pr_number = ? AND head_sha = ? LIMIT 1`, repo.ID, pr.Number, pr.Head)
+				if pushAgent != "" {
+					_ = s.DB.Tx(ctx, func(q *store.Q) error {
+						if err := q.Share(ctx, "workspaces", p.WorkspaceID); err != nil {
+							return err
+						}
+						if err := q.Lock(ctx, "issues", is.ID); err != nil {
+							return err
+						}
+						_, qErr := s.queueFollowAction(ctx, q, p, is, repo, pr.Number, pr.Branch, repo.branch(), pr.Head, defaultHead, pushAgent, "before_merge", true)
+						return qErr
+					})
+				}
+				return MergePullResult{}, fail(http.StatusConflict, "wrong_state", "The pull request is behind the default branch; an update merge has been queued")
+			}
+		}
 	}
 	res, merged, err := s.claimAndMergePull(ctx, a, mergeTopAgent, p, is, repo, pr)
 	if err != nil {

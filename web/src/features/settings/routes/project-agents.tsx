@@ -136,6 +136,26 @@ function RunnerProjectSettings({ project, locked }: { project: ProjectDetail; lo
                   )}
                 </div>
               )}
+              {project.agents_rights !== "local" && (
+                <ChoiceRow
+                  label={t("agents.project.follow")}
+                  description={
+                    project.agents_follow === "always"
+                      ? t("agents.project.follow.alwaysHint")
+                      : project.agents_follow === "needed"
+                        ? t("agents.project.follow.neededHint")
+                        : undefined
+                  }
+                  value={project.agents_follow}
+                  disabled={locked || update.isPending}
+                  options={[
+                    { value: "never", label: t("agents.project.follow.never") },
+                    { value: "needed", label: t("agents.project.follow.needed") },
+                    { value: "always", label: t("agents.project.follow.always") },
+                  ]}
+                  onChange={(agents_follow) => update.mutate({ agents_follow })}
+                />
+              )}
               <ChoiceRow
                 label={t("agents.project.internet")}
                 description={internetHint}

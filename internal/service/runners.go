@@ -584,6 +584,7 @@ type RunnerPollOutput struct {
 	BuildPlaces     int64                     `json:"build_places,omitempty"`
 	BuildOrder      map[string][]string       `json:"build_order,omitempty"`
 	WorktreeActions []RunnerWorktreeActionRef `json:"worktree_actions,omitempty"`
+	GitActions      []RunnerGitActionRef      `json:"git_actions,omitempty"`
 	Disk            *RunnerDiskSettings       `json:"disk"`
 }
 
@@ -2145,6 +2146,10 @@ func (s *Service) pollStep(ctx context.Context, ra RunnerActor, seq int64, repla
 		}
 		slices.Sort(checkIDs)
 		out.WorktreeActions, err = claimWorktreeActions(ctx, q, ra.RunnerID, now)
+		if err != nil {
+			return err
+		}
+		out.GitActions, err = claimGitActions(ctx, q, ra.RunnerID, now)
 		return err
 	})
 	if err != nil {
@@ -2254,6 +2259,11 @@ func (s *Service) pollStep(ctx context.Context, ra RunnerActor, seq int64, repla
 	if progWake, err := earliestProgramLimitWake(ctx, s.DB.Q(), ra.RunnerID, now); err == nil && progWake > 0 {
 		if nextWake == 0 || progWake < nextWake {
 			nextWake = progWake
+		}
+	}
+	if gitWake, err := earliestGitActionWake(ctx, s.DB.Q(), ra.RunnerID, now); err == nil && gitWake > 0 {
+		if nextWake == 0 || gitWake < nextWake {
+			nextWake = gitWake
 		}
 	}
 	var earliestInput *int64

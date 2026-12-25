@@ -1002,14 +1002,15 @@ func (s *Service) RunnerPullRequest(ctx context.Context, ra RunnerActor, jobID s
 // CI and conflict evaluation (KUR-116, KUR-122)
 
 type agentPullCandidate struct {
-	ChangeID  string `db:"change_id"`
-	Number    int64  `db:"number"`
-	Head      string `db:"head"`
-	Branch    string `db:"branch"`
-	Base      string `db:"base"`
-	IssueID   string `db:"issue_id"`
-	ProjectID string `db:"project_id"`
-	AgentID   string `db:"agent_id"`
+	ChangeID     string `db:"change_id"`
+	Number       int64  `db:"number"`
+	Head         string `db:"head"`
+	Branch       string `db:"branch"`
+	Base         string `db:"base"`
+	IssueID      string `db:"issue_id"`
+	ProjectID    string `db:"project_id"`
+	AgentID      string `db:"agent_id"`
+	AgentsFollow string `db:"agents_follow"`
 }
 
 func isFailureConclusion(conclusion string) bool {
@@ -1031,7 +1032,7 @@ func (s *Service) checkAgentPulls(ctx context.Context, v *gitVisit) error {
 	}
 	var candidates []agentPullCandidate
 	if err := s.DB.Q().Select(ctx, &candidates, `SELECT gc.id AS change_id, gc.number, gc.head, gc.branch, gc.base,
-		ajp.issue_id, i.project_id, ajp.agent_id
+		ajp.issue_id, i.project_id, ajp.agent_id, p.agents_follow
 		FROM git_changes gc
 		JOIN agent_job_pushes ajp ON ajp.repo_id = gc.repo_id AND ajp.pr_number = gc.number AND ajp.head_sha = gc.head
 		JOIN issues i ON i.id = ajp.issue_id
@@ -1048,6 +1049,7 @@ func (s *Service) checkAgentPulls(ctx context.Context, v *gitVisit) error {
 	if ga, err := gitAccount(ctx, s.DB.Q(), *v.repo.AccountID); err == nil {
 		accountMissing, accountPermsURL = ga.MissingPermissions, ga.PermissionsURL
 	}
+	defaultHead, defaultFailed, defaultOK := s.defaultBranchChecks(ctx, v, v.repo.branch())
 
 	for _, c := range candidates {
 		pr, err := v.client.Pull(ctx, v.repo.Name, c.Number)
@@ -1084,6 +1086,7 @@ func (s *Service) checkAgentPulls(ctx context.Context, v *gitVisit) error {
 			prompt  string
 		}
 		var failedSuites []failedSuite
+		var suppressedDefault []string
 		anyPending := false
 		anyFailed := false
 		anyInconclusive := false
@@ -1108,6 +1111,17 @@ func (s *Service) checkAgentPulls(ctx context.Context, v *gitVisit) error {
 				continue
 			}
 			anyFailed = true
+			if defaultOK && len(defaultFailed) > 0 {
+				sameNames, hasPROnly := s.partitionSuiteFailures(ctx, v, suite.ID, defaultFailed)
+				if len(sameNames) > 0 && !hasPROnly {
+					for _, nm := range sameNames {
+						if !slices.Contains(suppressedDefault, nm) {
+							suppressedDefault = append(suppressedDefault, nm)
+						}
+					}
+					continue
+				}
+			}
 			suiteKey := strconv.FormatInt(suite.ID, 10)
 			var seen bool
 			if err := s.DB.Q().Get(ctx, &seen, `SELECT EXISTS (SELECT 1 FROM agent_pr_events
@@ -1126,6 +1140,16 @@ func (s *Service) checkAgentPulls(ctx context.Context, v *gitVisit) error {
 		}
 		if seenErr {
 			continue
+		}
+		slices.Sort(suppressedDefault)
+		defaultRedOnly := len(suppressedDefault) > 0 && len(failedSuites) == 0 && !anyPending && !hasConflict
+		behind := false
+		if pr.Base == v.repo.branch() && defaultHead != "" && c.AgentsFollow != followNever {
+			if c.AgentsFollow == followAlways || (c.AgentsFollow == followNeeded && len(failedSuites) > 0 && !hasConflict) {
+				if b, _, bErr := s.checkPullBehind(ctx, v.client, v.repo.Name, defaultHead, pr.Head); bErr == nil {
+					behind = b
+				}
+			}
 		}
 		nowMs := s.clock().UnixMilli()
 		hasAnyChecks, csPending, csFailed, csInconclusive := s.inspectPullChecks(ctx, v.client, v.repo.Name, pr.Head, suites, suitesOK)
@@ -1184,14 +1208,69 @@ func (s *Service) checkAgentPulls(ctx context.Context, v *gitVisit) error {
 			if is.ResolvedAt != nil || is.ArchivedAt != nil || is.DeletedAt != nil || p.ArchivedAt != nil || !p.AgentsRun || p.AgentsRights == rightsLocal {
 				return nil
 			}
-			if hasConflict {
+			if len(suppressedDefault) > 0 && defaultHead != "" {
+				names := cutRunes(strings.Join(suppressedDefault, ", "), 300)
+				n, uErr := q.ExecN(ctx, `UPDATE agent_pulls SET default_red_checks = ?, default_red_head = ?, default_red_base = ?
+					WHERE repo_id = ? AND pr_number = ? AND (default_red_checks <> ? OR default_red_head <> ? OR default_red_base <> ?)`,
+					names, pr.Head, defaultHead, v.repo.ID, c.Number, names, pr.Head, defaultHead)
+				if uErr != nil {
+					return uErr
+				}
+				if n > 0 {
+					if err := s.record(ctx, q, systemActor, issueEvent(p, is.ID, "issue.default_branch_red").changed("checks", nil, optional(names))); err != nil {
+						return err
+					}
+				}
+			} else if defaultOK {
+				if err := q.Exec(ctx, `UPDATE agent_pulls SET default_red_checks = '', default_red_head = '', default_red_base = ''
+					WHERE repo_id = ? AND pr_number = ? AND default_red_checks <> ''`,
+					v.repo.ID, c.Number); err != nil {
+					return err
+				}
+			}
+			var activeJob AgentJob
+			hasActiveJob := false
+			if (behind || hasConflict) && defaultHead != "" && pr.Base == v.repo.branch() {
+				if jErr := q.Get(ctx, &activeJob, jobSelect+`WHERE j.issue_id = ? AND (j.state = 'running' OR (j.state = 'queued' AND j.handed_at IS NOT NULL)) LIMIT 1`, is.ID); jErr == nil {
+					hasActiveJob = true
+				} else if !store.NotFound(jErr) {
+					return jErr
+				}
+			}
+			if hasActiveJob && (behind || hasConflict) {
+				syncKind := "default_moved"
+				if hasConflict {
+					syncKind = "conflict"
+				}
+				if err := s.queueActiveJobSyncInput(ctx, q, activeJob, syncKind, v.repo.branch(), defaultHead, hasConflict); err != nil {
+					return err
+				}
+			} else if hasConflict {
 				if err := s.wakeAgentForPRIssue(ctx, q, p, is, v.repo.ID, c.Number, pr.Head, c.Branch, c.AgentID, "conflict", pr.Head, "", true); err != nil {
 					return err
 				}
 			}
-			for _, fs := range failedSuites {
-				if err := s.wakeAgentForPRIssue(ctx, q, p, is, v.repo.ID, c.Number, pr.Head, c.Branch, c.AgentID, "ci", fs.key, fs.prompt, false); err != nil {
-					return err
+			followedForRed := false
+			if !hasActiveJob && !hasConflict && !defaultRedOnly && behind && defaultHead != "" && pr.Base == v.repo.branch() {
+				if p.AgentsFollow == followAlways || (p.AgentsFollow == followNeeded && len(failedSuites) > 0) {
+					reason := "always"
+					if p.AgentsFollow == followNeeded {
+						reason = "red"
+					}
+					queued, fErr := s.queueFollowAction(ctx, q, p, is, v.repo, c.Number, c.Branch, v.repo.branch(), pr.Head, defaultHead, c.AgentID, reason, false)
+					if fErr != nil {
+						return fErr
+					}
+					if queued && len(failedSuites) > 0 {
+						followedForRed = true
+					}
+				}
+			}
+			if !followedForRed {
+				for _, fs := range failedSuites {
+					if err := s.wakeAgentForPRIssue(ctx, q, p, is, v.repo.ID, c.Number, pr.Head, c.Branch, c.AgentID, "ci", fs.key, fs.prompt, false); err != nil {
+						return err
+					}
 				}
 			}
 			mergeProj, mergeIssue, mergeCheck, mergeGreen = p, is, true, isGreen
@@ -1245,7 +1324,7 @@ func (s *Service) checkAgentPulls(ctx context.Context, v *gitVisit) error {
 				continue
 			}
 		}
-		if err := s.tryAutoMergePull(ctx, v, mergeProj, mergeIssue, pr, hasAnyChecks, mergeGreen, suitesOK, noChecksEx); err != nil {
+		if err := s.tryAutoMergePull(ctx, v, mergeProj, mergeIssue, pr, defaultHead, c.AgentID, hasAnyChecks, mergeGreen, suitesOK, noChecksEx); err != nil {
 			s.Log.Warn("auto-merging pull request failed", "repo", v.repo.Name, "pr", c.Number, "err", err)
 		}
 	}

@@ -6,6 +6,13 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Open pull requests of agents can follow the default branch without waking the agent when git can merge cleanly. Projects choose `never`,
+  `needed` (default for new projects; existing keep `never`), or `always`.
+- Red checks that are also red on the default branch head do not wake the agent; the issue shows a quiet note until the default branch is
+  green again.
+
 ### Fixed
 
 - `kura runner pair` says when a proxy, CDN or firewall in front of Kura refused the request, instead of only `server answered 403`.

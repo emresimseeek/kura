@@ -78,6 +78,10 @@ type runningJob struct {
 	leakRepairTurns    int
 	waitForLeak        bool
 	deferredDefaultOID string
+	pendingSyncNeeded  bool
+	pendingSyncBranch  string
+	pendingSyncSHA     string
+	pendingSyncInputs  []InputItem
 	sentUsage          []program.Usage
 	codexDir           string
 
@@ -316,6 +320,11 @@ func (j *runningJob) knowsInputLocked(id string) bool {
 			return true
 		}
 	}
+	for _, it := range j.pendingSyncInputs {
+		if it.ID == id {
+			return true
+		}
+	}
 	return false
 }
 
@@ -356,6 +365,9 @@ func (j *runningJob) heldInputs() []string {
 	j.stateMu.Lock()
 	for _, qi := range j.queuedInputs {
 		add(qi.id)
+	}
+	for _, it := range j.pendingSyncInputs {
+		add(it.ID)
 	}
 	for _, id := range j.state.PendingInputsAck {
 		add(id)
@@ -848,7 +860,7 @@ func (j *runningJob) runOneSession(specPtr *program.Spec, prevUsage *[]program.U
 					}
 					continue
 				}
-				shouldFinish := !ev.More && (ev.Failed || (!j.hasInbox() && !j.hasQueuedInputs()))
+				shouldFinish := !ev.More && (ev.Failed || (!j.hasInbox() && !j.hasQueuedInputs() && !j.hasPendingTargetSync()))
 				isFinalMain := shouldFinish && !ev.Failed && turnPushErr == nil
 				if j.isReview() {
 					j.resetReviewWorktree()
@@ -903,6 +915,21 @@ func (j *runningJob) runOneSession(specPtr *program.Spec, prevUsage *[]program.U
 					// ErrRemoteMoved and transient push failures during intermediate turns do not stop it.
 				} else if isFinalMain {
 					mainCommitted = true
+				}
+				if !ev.Failed && turnPushErr == nil && j.job.Repo != nil && j.hasPendingTargetSync() {
+					didContinue, syncErr := j.syncTargetBetweenTurns(session, !ev.More && !j.hasInbox() && !j.hasQueuedInputs())
+					if syncErr != nil {
+						turnPushErr = syncErr
+						startFinish()
+						continue
+					}
+					if didContinue {
+						continue
+					}
+					if !ev.More && !j.hasInbox() && !j.hasQueuedInputs() && !j.hasPendingTargetSync() {
+						shouldFinish = true
+						mainCommitted = true
+					}
 				}
 				if !shouldFinish {
 					continue
@@ -1333,6 +1360,23 @@ func (j *runningJob) deliverPendingInputs(session program.Session) {
 		already := slices.Contains(j.state.DeliveredInputs, item.ID) || slices.Contains(j.state.SentInputs, item.ID)
 		j.stateMu.Unlock()
 		if already {
+			continue
+		}
+		if (item.Kind == "conflict" || item.Kind == "default_moved") && j.job.Repo != nil && !j.isReview() {
+			j.stateMu.Lock()
+			dup := false
+			for _, ex := range j.pendingSyncInputs {
+				if ex.ID == item.ID {
+					dup = true
+					break
+				}
+			}
+			if !dup {
+				j.pendingSyncInputs = append(j.pendingSyncInputs, item)
+			}
+			j.pendingSyncNeeded = true
+			j.stateMu.Unlock()
+			j.recordStep(StepMessage, item.Kind, item.Text, j.runner.now(), 0)
 			continue
 		}
 		now, err := session.Send(j.ctx, item.Text)

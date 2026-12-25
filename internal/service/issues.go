@@ -119,6 +119,8 @@ type IssueDetail struct {
 	Job *AgentJob `json:"job" doc:"The current or newest runner job for this issue. null when there is none"`
 	// Review is the latest review verdict on the issue.
 	Review *IssueReview `json:"review" doc:"The latest review verdict on this issue. null when none exists"`
+	// DefaultRedChecks lists failing check names shared with the default branch head.
+	DefaultRedChecks string `json:"default_red_checks,omitempty" doc:"Failing check names currently also red on the default branch head"`
 	// Error is error aggregation metadata when this issue came from an error source.
 	Error *IssueError `json:"error" doc:"Error tracking counts for an issue created from an error source. null otherwise"`
 	// GitHub is where the issue came from.
@@ -492,6 +494,12 @@ func (s *Service) Issue(ctx context.Context, a Actor, ref string) (IssueDetail, 
 		return d, err
 	}
 	if d.Review, err = s.latestIssueReview(ctx, q, acc.Project, is.ID); err != nil {
+		return d, err
+	}
+	if err := q.Get(ctx, &d.DefaultRedChecks, `SELECT ap.default_red_checks FROM agent_pulls ap
+		JOIN git_changes gc ON gc.repo_id = ap.repo_id AND gc.number = ap.pr_number
+		WHERE ap.issue_id = ? AND gc.state IN ('open', 'draft') AND ap.default_red_checks <> ''
+		ORDER BY gc.changed_at DESC, ap.pr_number DESC LIMIT 1`, is.ID); err != nil && !store.NotFound(err) {
 		return d, err
 	}
 	if d.Error, err = latestIssueError(ctx, q, is.ID); err != nil {

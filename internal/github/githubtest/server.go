@@ -550,6 +550,54 @@ func (f *Fake) asReader(r *http.Request, g *grant, repo *Repo, rest []string) an
 			return ok(map[string]any{"state": "pending", "total_count": 0, "statuses": []any{}})
 		}
 		return ok(map[string]any{"state": state, "total_count": 1, "statuses": []map[string]any{{"state": state}}})
+	case len(rest) == 2 && rest[0] == "compare" && r.Method == http.MethodGet:
+		if !g.allows("contents", "read") {
+			return refuse(http.StatusForbidden, "Resource not accessible by integration")
+		}
+		baseRef, headRef, sep := strings.Cut(rest[1], "...")
+		if !sep {
+			return notFound
+		}
+		baseSHA, headSHA := repo.resolve(baseRef), repo.resolve(headRef)
+		if baseSHA == "" || headSHA == "" {
+			return notFound
+		}
+		baseSet := map[string]bool{}
+		for _, c := range repo.upTo(baseSHA) {
+			baseSet[c.sha] = true
+		}
+		headSet := map[string]bool{}
+		for _, c := range repo.upTo(headSHA) {
+			headSet[c.sha] = true
+		}
+		ahead, behind := 0, 0
+		for sha := range headSet {
+			if !baseSet[sha] {
+				ahead++
+			}
+		}
+		for sha := range baseSet {
+			if !headSet[sha] {
+				behind++
+			}
+		}
+		status := "identical"
+		switch {
+		case ahead > 0 && behind > 0:
+			status = "diverged"
+		case ahead > 0:
+			status = "ahead"
+		case behind > 0:
+			status = "behind"
+		}
+		return ok(map[string]any{
+			"status":    status,
+			"ahead_by":  ahead,
+			"behind_by": behind,
+			"merge_base_commit": map[string]any{
+				"sha": "",
+			},
+		})
 	case len(rest) == 3 && rest[0] == "commits" && rest[2] == "check-suites" && r.Method == http.MethodGet:
 		if !g.allows("checks", "read") {
 			return refuse(http.StatusForbidden, "Resource not accessible by integration")
