@@ -1,0 +1,842 @@
+package program
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+const (
+	claudeDefaultBin    = "claude"
+	claudeCheckTimeout  = 10 * time.Second
+	claudeMaxInputBytes = 10 << 20
+	claudeMCPServerName = "kura"
+	claudeMCPKeyEnvVar  = "KURA_API_KEY"
+)
+
+// ClaudeCLI runs the unmodified Claude Code CLI (`claude -p`) with stream-json on stdin and stdout.
+//
+// Isolation and limits enforced for each session:
+//   - `--setting-sources ""` skips user, project, and local settings files (including repo hooks
+//     in .claude/settings.json) while keeping the user's own sign-in intact. `--bare` is NOT used
+//     because it disables subscription login.
+//   - `--strict-mcp-config` with a private 0600 mcp.json ignores .mcp.json, ~/.claude.json, and
+//     plugin MCP servers. The Kura key is passed only via the KURA_API_KEY environment variable
+//     and referenced as `${KURA_API_KEY}` in mcp.json, never on argv or in the config file.
+//   - `--settings` passes a private 0600 settings.json turning off hooks, claude.ai connectors,
+//     auto-memory, and commit/PR/sessionUrl attribution lines, blocking built-in file writes
+//     outside the worktree, and enabling the OS sandbox with failIfUnavailable=true.
+//   - `--permission-mode acceptEdits`, `--permission-prompts none`, `--disallowedTools
+//     AskUserQuestion`, and `sandbox.autoAllowBashIfSandboxed=true` allow edits and sandboxed
+//     commands without asking a person in the terminal.
+//
+// What Claude Code cannot restrict here:
+//   - Shell commands spawned by Bash may inherit KURA_API_KEY from the claude process env.
+//   - Local MCP clients and Claude's own internal files run outside the Bash sandbox.
+//   - Git commits in a linked worktree write to the shared bare-repo gitdir outside Dir.
+//   - Managed (enterprise/MDM) settings and hooks still apply; native Windows has no Bash sandbox.
+//   - Repo instruction files (such as CLAUDE.md) are still read as text.
+type ClaudeCLI struct {
+	// Binary overrides the executable name or path (defaults to "claude").
+	Binary string
+	// MaxLineBytes caps a single stdout JSON line (defaults to DefaultMaxLineBytes).
+	MaxLineBytes int
+	extraEnv     []string
+}
+
+var _ Program = (*ClaudeCLI)(nil)
+
+// Name returns the program name used in Kura.
+func (c *ClaudeCLI) Name() string { return ClaudeCode }
+
+func (c *ClaudeCLI) bin() string {
+	if c != nil && c.Binary != "" {
+		return c.Binary
+	}
+	return claudeDefaultBin
+}
+
+func (c *ClaudeCLI) maxLineBytes() int {
+	if c != nil && c.MaxLineBytes > 0 {
+		return c.MaxLineBytes
+	}
+	return DefaultMaxLineBytes
+}
+
+func claudeEnv(extra []string, key string) []string {
+	parts := append(envFromHost("CLAUDE_CONFIG_DIR"),
+		"ENABLE_CLAUDEAI_MCP_SERVERS=false",
+		"CLAUDE_CODE_DISABLE_AUTO_MEMORY=1",
+	)
+	groups := [][]string{parts, extra}
+	if key != "" {
+		groups = append(groups, []string{claudeMCPKeyEnvVar + "=" + key})
+	}
+	return baseEnv(mergeEnv(groups...))
+}
+
+// Check inspects the installed Claude Code binary and sign-in status without using tokens.
+// Account names, emails, and organization details are never returned.
+func (c *ClaudeCLI) Check(ctx context.Context) (Status, error) {
+	if !platformSupported {
+		return Status{Detail: ErrUnsupported.Error()}, nil
+	}
+	path, err := exec.LookPath(c.bin())
+	if err != nil {
+		return Status{Detail: "claude is not installed"}, nil
+	}
+	checkCtx, cancel := context.WithTimeout(ctx, claudeCheckTimeout)
+	defer cancel()
+
+	env := claudeEnv(c.extraEnv, "")
+	verOut, _, verCode, verErr := runCommand(checkCtx, path, []string{"--version"}, env, 4<<10)
+	if verErr != nil && verCode == -1 {
+		return Status{}, verErr
+	}
+	ver := sanitizeLine(firstLine(verOut), 120)
+	if ver == "" {
+		ver = "installed"
+	}
+
+	authOut, _, _, authErr := runCommand(checkCtx, path, []string{"auth", "status", "--json"}, env, 16<<10)
+	if checkCtx.Err() != nil {
+		return Status{Version: ver}, checkCtx.Err()
+	}
+	var auth struct {
+		LoggedIn bool `json:"loggedIn"`
+	}
+	if json.Unmarshal([]byte(authOut), &auth) == nil && auth.LoggedIn {
+		return Status{Version: ver, SignedIn: true}, nil
+	}
+	if authErr != nil && authOut == "" {
+		return Status{Version: ver, SignedIn: false, Detail: "run claude auth login"}, nil
+	}
+	return Status{Version: ver, SignedIn: false, Detail: "run claude auth login"}, nil
+}
+
+// Start launches Claude Code in stream-json mode and sends spec.Prompt when non-empty.
+func (c *ClaudeCLI) Start(ctx context.Context, spec Spec) (Session, error) {
+	if !platformSupported {
+		return nil, ErrUnsupported
+	}
+	if err := validateSpec(spec, true); err != nil {
+		return nil, err
+	}
+	binPath, err := exec.LookPath(c.bin())
+	if err != nil {
+		return nil, err
+	}
+
+	mcpPath, settingsPath, instrPath, err := writeClaudeFiles(spec)
+	if err != nil {
+		return nil, err
+	}
+
+	args := []string{
+		"-p",
+		"--input-format", "stream-json",
+		"--output-format", "stream-json",
+		"--verbose",
+		"--setting-sources", "",
+		"--settings", settingsPath,
+		"--strict-mcp-config",
+		"--mcp-config", mcpPath,
+		"--permission-mode", "acceptEdits",
+		"--permission-prompts", "none",
+		"--disallowedTools", "AskUserQuestion",
+		"--disable-slash-commands",
+	}
+	if spec.Model != "" {
+		args = append(args, "--model", spec.Model)
+	}
+	if spec.Effort != "" {
+		args = append(args, "--effort", spec.Effort)
+	}
+	if spec.Resume != "" {
+		args = append(args, "--resume", spec.Resume)
+	}
+	if instrPath != "" {
+		args = append(args, "--append-system-prompt-file", instrPath)
+	}
+
+	env := claudeEnv(spec.Env, spec.Key)
+	proc, err := StartProcess(ctx, binPath, args, spec.Dir, env)
+	if err != nil {
+		return nil, err
+	}
+
+	s := &claudeSession{
+		proc:             proc,
+		ctx:              ctx,
+		secret:           spec.Key,
+		mcpConfigured:    spec.MCPURL != "",
+		events:           make(chan Event, 128),
+		abortEvents:      make(chan struct{}),
+		readDone:         make(chan struct{}),
+		maxLineBytes:     c.maxLineBytes(),
+		toolNames:        make(map[string]string),
+		toolStarts:       make(map[string]time.Time),
+		lastModelUsage:   make(map[usageKey]Usage),
+		pendingAssistant: make(map[string]Usage),
+	}
+
+	go s.readLoop()
+
+	if spec.Prompt != "" {
+		if _, err := s.Send(ctx, spec.Prompt); err != nil {
+			s.Stop(0)
+			_ = s.Wait()
+			return nil, fmt.Errorf("send initial prompt: %w", err)
+		}
+	}
+	return s, nil
+}
+
+func writeClaudeFiles(spec Spec) (mcpPath, settingsPath, instrPath string, err error) {
+	servers := map[string]any{}
+	if spec.MCPURL != "" {
+		srv := map[string]any{
+			"type": "http",
+			"url":  spec.MCPURL,
+		}
+		if spec.Key != "" {
+			srv["headers"] = map[string]string{
+				"Authorization": "Bearer ${" + claudeMCPKeyEnvVar + "}",
+			}
+		}
+		servers[claudeMCPServerName] = srv
+	}
+	mcpData, err := json.Marshal(map[string]any{"mcpServers": servers})
+	if err != nil {
+		return "", "", "", err
+	}
+	mcpPath = filepath.Join(spec.JobDir, "mcp.json")
+	if err := writeFilePrivate(mcpPath, mcpData); err != nil {
+		return "", "", "", err
+	}
+
+	perms := map[string]any{
+		"blockWritesOutsideWorkingDirectories": true,
+	}
+	if spec.MCPURL != "" {
+		perms["allow"] = []string{"mcp__" + claudeMCPServerName}
+	}
+	settings := map[string]any{
+		"disableAllHooks":           true,
+		"disableClaudeAiConnectors": true,
+		"autoMemoryEnabled":         false,
+		"attribution": map[string]any{
+			"commit":     "",
+			"pr":         "",
+			"sessionUrl": false,
+		},
+		"permissions": perms,
+		"sandbox": map[string]any{
+			"enabled":                  true,
+			"failIfUnavailable":        true,
+			"autoAllowBashIfSandboxed": true,
+		},
+	}
+	settingsData, err := json.Marshal(settings)
+	if err != nil {
+		return "", "", "", err
+	}
+	settingsPath = filepath.Join(spec.JobDir, "settings.json")
+	if err := writeFilePrivate(settingsPath, settingsData); err != nil {
+		return "", "", "", err
+	}
+
+	if spec.Instructions != "" {
+		instrPath = filepath.Join(spec.JobDir, "instructions.txt")
+		if err := writeFilePrivate(instrPath, []byte(spec.Instructions)); err != nil {
+			return "", "", "", err
+		}
+	}
+	return mcpPath, settingsPath, instrPath, nil
+}
+
+type claudeSession struct {
+	proc          *Process
+	ctx           context.Context
+	secret        string
+	mcpConfigured bool
+	maxLineBytes  int
+
+	id          atomic.Value // string
+	events      chan Event
+	abortEvents chan struct{}
+	abortOnce   sync.Once
+	readDone    chan struct{}
+
+	// sendMu serializes writing user messages and closing stdin on Finish,
+	// so Send never races with EOF or loses a message queued at the end of a turn.
+	sendMu   sync.Mutex
+	finished bool
+	stopping atomic.Bool
+
+	mu               sync.Mutex
+	seenResult       bool
+	limitRejected    bool
+	limitUntil       time.Time
+	lastErrOutcome   Outcome
+	lastErrDetail    string
+	lastErrUntil     time.Time
+	mcpWarned        bool
+	readErr          error
+	toolNames        map[string]string
+	toolStarts       map[string]time.Time
+	lastModelUsage   map[usageKey]Usage
+	pendingAssistant map[string]Usage
+
+	waitOnce sync.Once
+	result   Result
+}
+
+func (s *claudeSession) ID() string {
+	v, _ := s.id.Load().(string)
+	return v
+}
+
+func (s *claudeSession) setID(id string) {
+	if id != "" {
+		s.id.Store(id)
+	}
+}
+
+func (s *claudeSession) Events() <-chan Event { return s.events }
+
+func (s *claudeSession) Send(ctx context.Context, text string) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	payload := struct {
+		Type    string `json:"type"`
+		Message struct {
+			Role    string `json:"role"`
+			Content string `json:"content"`
+		} `json:"message"`
+	}{
+		Type: "user",
+	}
+	payload.Message.Role = "user"
+	payload.Message.Content = text
+	line, err := json.Marshal(payload)
+	if err != nil {
+		return false, err
+	}
+	line = append(line, '\n')
+	if len(line) > claudeMaxInputBytes {
+		return false, fmt.Errorf("message exceeds claude stdin limit of %d bytes", claudeMaxInputBytes)
+	}
+
+	s.sendMu.Lock()
+	defer s.sendMu.Unlock()
+	if s.finished || s.stopping.Load() {
+		return false, errors.New("session is closing")
+	}
+	select {
+	case <-s.proc.Exited():
+		return false, errors.New("program has exited")
+	default:
+	}
+	if _, err := s.proc.Stdin.Write(line); err != nil {
+		return false, err
+	}
+	// Claude queues stream-json user messages until tool calls finish or the turn ends.
+	// Because stdin remains open until Finish, a message written at the end of a turn
+	// starts the next turn and is not lost. Returning now=false avoids claiming mid-turn steering.
+	return false, nil
+}
+
+func (s *claudeSession) Finish(ctx context.Context) error {
+	s.sendMu.Lock()
+	s.finished = true
+	s.proc.CloseStdin()
+	s.sendMu.Unlock()
+
+	select {
+	case <-s.readDone:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (s *claudeSession) Stop(grace time.Duration) {
+	s.stopping.Store(true)
+	s.abortOnce.Do(func() { close(s.abortEvents) })
+	s.proc.Stop(grace)
+}
+
+func (s *claudeSession) Wait() Result {
+	s.waitOnce.Do(func() {
+		<-s.proc.Exited()
+		if s.proc.wasForceKilled() {
+			timer := time.NewTimer(postKillDrain)
+			select {
+			case <-s.readDone:
+				timer.Stop()
+			case <-timer.C:
+				s.proc.ReleasePipes()
+				<-s.readDone
+			}
+		} else {
+			<-s.readDone
+		}
+		waitErr := s.proc.Wait()
+		s.result = s.buildResult(waitErr)
+	})
+	return s.result
+}
+
+func (s *claudeSession) readLoop() {
+	defer close(s.readDone)
+	defer close(s.events)
+	err := readLines(s.proc.Stdout, s.maxLineBytes, s.handleLine)
+	if err != nil {
+		s.mu.Lock()
+		s.readErr = err
+		s.mu.Unlock()
+		if errors.Is(err, ErrLineTooLong) {
+			emitEvent(s.events, s.abortEvents, Event{
+				Kind:   Problem,
+				Title:  "output limit exceeded",
+				Body:   err.Error(),
+				Failed: true,
+			})
+			s.proc.Stop(0)
+		}
+	}
+}
+
+type claudeStreamLine struct {
+	Type            string          `json:"type"`
+	Subtype         string          `json:"subtype"`
+	SessionID       string          `json:"session_id"`
+	ParentToolUseID *string         `json:"parent_tool_use_id"`
+	Message         json.RawMessage `json:"message"`
+	MCPServers      []struct {
+		Name   string `json:"name"`
+		Status string `json:"status"`
+	} `json:"mcp_servers"`
+	RateLimitInfo *struct {
+		Status   string `json:"status"`
+		ResetsAt int64  `json:"resetsAt"`
+	} `json:"rate_limit_info"`
+	IsError    bool                    `json:"is_error"`
+	Result     string                  `json:"result"`
+	Error      string                  `json:"error"`
+	Errors     []string                `json:"errors"`
+	ModelUsage map[string]claudeModelU `json:"modelUsage"`
+}
+
+type claudeModelU struct {
+	InputTokens              int64 `json:"inputTokens"`
+	CacheCreationInputTokens int64 `json:"cacheCreationInputTokens"`
+	CacheReadInputTokens     int64 `json:"cacheReadInputTokens"`
+	OutputTokens             int64 `json:"outputTokens"`
+}
+
+type claudeMsg struct {
+	ID      string          `json:"id"`
+	Model   string          `json:"model"`
+	Content json.RawMessage `json:"content"`
+	Usage   struct {
+		InputTokens              int64 `json:"input_tokens"`
+		CacheCreationInputTokens int64 `json:"cache_creation_input_tokens"`
+		CacheReadInputTokens     int64 `json:"cache_read_input_tokens"`
+		OutputTokens             int64 `json:"output_tokens"`
+	} `json:"usage"`
+}
+
+type claudeContentBlock struct {
+	Type      string          `json:"type"`
+	Text      string          `json:"text"`
+	ID        string          `json:"id"`
+	Name      string          `json:"name"`
+	Input     json.RawMessage `json:"input"`
+	ToolUseID string          `json:"tool_use_id"`
+	Content   json.RawMessage `json:"content"`
+	IsError   bool            `json:"is_error"`
+}
+
+func (s *claudeSession) handleLine(line []byte) error {
+	var ev claudeStreamLine
+	if err := json.Unmarshal(line, &ev); err != nil {
+		return nil
+	}
+	now := time.Now()
+	s.setID(ev.SessionID)
+
+	switch ev.Type {
+	case "system":
+		if ev.Subtype == "init" && s.mcpConfigured {
+			for _, srv := range ev.MCPServers {
+				if srv.Name == claudeMCPServerName && srv.Status == "failed" {
+					s.mu.Lock()
+					warn := !s.mcpWarned
+					s.mcpWarned = true
+					s.mu.Unlock()
+					if warn {
+						emitEvent(s.events, s.abortEvents, Event{
+							Kind:   Notice,
+							Title:  "MCP server kura failed to connect",
+							At:     now,
+							Failed: true,
+						})
+					}
+				}
+			}
+		}
+
+	case "assistant":
+		s.handleAssistant(ev, now)
+
+	case "user":
+		s.handleUser(ev.Message, now)
+
+	case "rate_limit_event":
+		if ev.RateLimitInfo == nil {
+			return nil
+		}
+		switch ev.RateLimitInfo.Status {
+		case "rejected":
+			var until time.Time
+			if ev.RateLimitInfo.ResetsAt > 0 {
+				until = time.Unix(ev.RateLimitInfo.ResetsAt, 0)
+			}
+			s.mu.Lock()
+			s.limitRejected = true
+			s.limitUntil = until
+			s.mu.Unlock()
+			emitEvent(s.events, s.abortEvents, Event{
+				Kind:   Notice,
+				Title:  "account limit reached",
+				At:     now,
+				Failed: true,
+			})
+		case "allowed":
+			s.mu.Lock()
+			s.limitRejected = false
+			s.limitUntil = time.Time{}
+			s.mu.Unlock()
+		}
+
+	case "result":
+		s.handleResult(ev, now)
+
+	case "error":
+		msg := ev.Error
+		if msg == "" {
+			msg = ev.Result
+		}
+		if msg == "" && len(ev.Errors) > 0 {
+			msg = strings.Join(ev.Errors, "; ")
+		}
+		detail := redactSecret(sanitizeLine(msg, defaultTitleBytes), s.secret)
+		outcome := classifyText(msg)
+		s.mu.Lock()
+		if s.limitRejected && outcome == Failed {
+			outcome = Limit
+		}
+		s.lastErrOutcome = outcome
+		s.lastErrDetail = detail
+		if outcome == Limit {
+			s.lastErrUntil = s.limitUntil
+		}
+		s.mu.Unlock()
+		emitEvent(s.events, s.abortEvents, Event{
+			Kind:   Problem,
+			Title:  "program error",
+			Body:   detail,
+			At:     now,
+			Failed: true,
+		})
+	}
+	return nil
+}
+
+func (s *claudeSession) handleAssistant(ev claudeStreamLine, now time.Time) {
+	var msg claudeMsg
+	if len(ev.Message) == 0 || json.Unmarshal(ev.Message, &msg) != nil {
+		return
+	}
+	helper := ev.ParentToolUseID != nil && *ev.ParentToolUseID != ""
+	if msg.Model != "" && msg.Model != "<synthetic>" && msg.ID != "" {
+		s.mu.Lock()
+		prev := s.pendingAssistant[msg.ID]
+		s.pendingAssistant[msg.ID] = Usage{
+			Model:      msg.Model,
+			Helper:     helper || prev.Helper,
+			Input:      max(prev.Input, msg.Usage.InputTokens),
+			CacheWrite: max(prev.CacheWrite, msg.Usage.CacheCreationInputTokens),
+			CacheRead:  max(prev.CacheRead, msg.Usage.CacheReadInputTokens),
+			Output:     max(prev.Output, msg.Usage.OutputTokens),
+		}
+		s.mu.Unlock()
+	}
+
+	for _, b := range decodeClaudeBlocks(msg.Content) {
+		switch b.Type {
+		case "text":
+			if b.Text != "" {
+				emitEvent(s.events, s.abortEvents, Event{
+					Kind: Text,
+					Body: redactSecret(b.Text, s.secret),
+					At:   now,
+				})
+			}
+		case "tool_use":
+			title := redactSecret(claudeToolTitle(b.Name, b.Input), s.secret)
+			s.mu.Lock()
+			if b.ID != "" {
+				s.toolNames[b.ID] = title
+				s.toolStarts[b.ID] = now
+			}
+			s.mu.Unlock()
+			emitEvent(s.events, s.abortEvents, Event{
+				Kind:  Tool,
+				Ref:   b.ID,
+				Title: title,
+				At:    now,
+			})
+		}
+	}
+}
+
+func (s *claudeSession) handleUser(raw json.RawMessage, now time.Time) {
+	var msg claudeMsg
+	if len(raw) == 0 || json.Unmarshal(raw, &msg) != nil {
+		return
+	}
+	for _, b := range decodeClaudeBlocks(msg.Content) {
+		if b.Type != "tool_result" {
+			continue
+		}
+		var title string
+		var took time.Duration
+		s.mu.Lock()
+		if b.ToolUseID != "" {
+			title = s.toolNames[b.ToolUseID]
+			if started, ok := s.toolStarts[b.ToolUseID]; ok {
+				took = now.Sub(started)
+				delete(s.toolStarts, b.ToolUseID)
+			}
+			delete(s.toolNames, b.ToolUseID)
+		}
+		s.mu.Unlock()
+		body := claudeResultText(b.Content)
+		body = truncateBytes(redactSecret(body, s.secret), defaultBodyBytes)
+		emitEvent(s.events, s.abortEvents, Event{
+			Kind:   ToolResult,
+			Ref:    b.ToolUseID,
+			Title:  title,
+			Body:   body,
+			At:     now,
+			Took:   took,
+			Failed: b.IsError,
+		})
+	}
+}
+
+func (s *claudeSession) handleResult(ev claudeStreamLine, now time.Time) {
+	isErr := ev.IsError || (ev.Subtype != "" && ev.Subtype != "success")
+	msg := ev.Result
+	if msg == "" && ev.Error != "" {
+		msg = ev.Error
+	}
+	if msg == "" && len(ev.Errors) > 0 {
+		msg = strings.Join(ev.Errors, "; ")
+	}
+	detail := redactSecret(sanitizeLine(msg, defaultTitleBytes), s.secret)
+
+	s.mu.Lock()
+	s.seenResult = true
+	// modelUsage is cumulative across turns in the process; replace it and drop
+	// assistant entries already covered by this result.
+	if len(ev.ModelUsage) > 0 {
+		next := make(map[usageKey]Usage, len(ev.ModelUsage))
+		for model, u := range ev.ModelUsage {
+			k := usageKey{model: model}
+			next[k] = Usage{
+				Model:      model,
+				Input:      u.InputTokens,
+				CacheWrite: u.CacheCreationInputTokens,
+				CacheRead:  u.CacheReadInputTokens,
+				Output:     u.OutputTokens,
+			}
+		}
+		s.lastModelUsage = next
+		clear(s.pendingAssistant)
+	}
+	if isErr {
+		outcome := classifyClaudeError(ev.Error, msg, s.limitRejected)
+		s.lastErrOutcome = outcome
+		s.lastErrDetail = detail
+		if outcome == Limit {
+			s.lastErrUntil = s.limitUntil
+		} else {
+			s.lastErrUntil = time.Time{}
+		}
+	} else {
+		s.lastErrOutcome = ""
+		s.lastErrDetail = ""
+		s.lastErrUntil = time.Time{}
+		s.limitRejected = false
+		s.limitUntil = time.Time{}
+	}
+	s.mu.Unlock()
+
+	emitEvent(s.events, s.abortEvents, Event{
+		Kind:   Turn,
+		Body:   truncateBytes(redactSecret(msg, s.secret), defaultBodyBytes),
+		At:     now,
+		Failed: isErr,
+	})
+}
+
+func classifyClaudeError(errCode, msg string, limitRejected bool) Outcome {
+	switch errCode {
+	case "authentication_failed", "unauthorized":
+		return SignedOut
+	case "rate_limit", "rate_limit_exceeded", "usage_limit_exceeded":
+		return Limit
+	}
+	if limitRejected {
+		return Limit
+	}
+	return classifyText(errCode + " " + msg)
+}
+
+func (s *claudeSession) buildResult(waitErr error) Result {
+	stopping := s.stopping.Load()
+
+	s.mu.Lock()
+	totals := make(map[usageKey]Usage, len(s.lastModelUsage))
+	for k, v := range s.lastModelUsage {
+		totals[k] = v
+	}
+	for _, u := range s.pendingAssistant {
+		k := usageKey{model: u.Model, helper: u.Helper}
+		cur := totals[k]
+		cur.Model = u.Model
+		cur.Helper = u.Helper
+		cur.Input += u.Input
+		cur.CacheWrite += u.CacheWrite
+		cur.CacheRead += u.CacheRead
+		cur.Output += u.Output
+		totals[k] = cur
+	}
+	seenResult := s.seenResult
+	limitRejected := s.limitRejected
+	limitUntil := s.limitUntil
+	lastOutcome := s.lastErrOutcome
+	lastDetail := s.lastErrDetail
+	lastUntil := s.lastErrUntil
+	readErr := s.readErr
+	s.mu.Unlock()
+
+	res := Result{Usage: usageSlice(totals)}
+
+	if stopping || s.ctx.Err() != nil {
+		res.Outcome = Stopped
+		res.Detail = "stopped"
+		return res
+	}
+	if readErr != nil {
+		res.Outcome = Failed
+		res.Detail = redactSecret(sanitizeLine(readErr.Error(), defaultTitleBytes), s.secret)
+		return res
+	}
+	if s.proc.Stopping() {
+		res.Outcome = Stopped
+		res.Detail = "stopped"
+		return res
+	}
+	if lastOutcome != "" {
+		res.Outcome = lastOutcome
+		res.Detail = lastDetail
+		res.Until = lastUntil
+		return res
+	}
+	if waitErr != nil {
+		stderr := s.proc.Stderr.String()
+		outcome := classifyText(stderr)
+		if limitRejected && outcome == Failed {
+			outcome = Limit
+		}
+		res.Outcome = outcome
+		if outcome == Limit {
+			res.Until = limitUntil
+		}
+		detail := firstLine(stderr)
+		if detail == "" {
+			detail = waitErr.Error()
+		}
+		res.Detail = redactSecret(sanitizeLine(detail, defaultTitleBytes), s.secret)
+		return res
+	}
+	if !seenResult {
+		res.Outcome = Failed
+		res.Detail = "claude exited without a turn result"
+		return res
+	}
+	res.Outcome = Done
+	return res
+}
+
+func decodeClaudeBlocks(raw json.RawMessage) []claudeContentBlock {
+	if len(raw) == 0 {
+		return nil
+	}
+	var text string
+	if json.Unmarshal(raw, &text) == nil {
+		return []claudeContentBlock{{Type: "text", Text: text}}
+	}
+	var blocks []claudeContentBlock
+	if json.Unmarshal(raw, &blocks) != nil {
+		return nil
+	}
+	return blocks
+}
+
+func claudeResultText(raw json.RawMessage) string {
+	var sb strings.Builder
+	for _, b := range decodeClaudeBlocks(raw) {
+		if b.Type == "text" {
+			sb.WriteString(b.Text)
+		}
+	}
+	return sb.String()
+}
+
+func claudeToolTitle(name string, rawInput json.RawMessage) string {
+	var in struct {
+		FilePath string `json:"file_path"`
+		Path     string `json:"path"`
+		Command  string `json:"command"`
+		Pattern  string `json:"pattern"`
+	}
+	_ = json.Unmarshal(rawInput, &in)
+	target := firstLine(in.FilePath)
+	if target == "" {
+		target = firstLine(in.Path)
+	}
+	if target == "" {
+		target = firstLine(in.Command)
+	}
+	if target == "" {
+		target = firstLine(in.Pattern)
+	}
+	if target == "" {
+		return sanitizeLine(name, defaultTitleBytes)
+	}
+	return sanitizeLine(name+": "+target, defaultTitleBytes)
+}

@@ -1,0 +1,644 @@
+package program
+
+import (
+	"bufio"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"os/signal"
+	"slices"
+	"strconv"
+	"strings"
+	"syscall"
+	"testing"
+)
+
+func TestMain(m *testing.M) {
+	kind := os.Getenv("KURA_TEST_FAKE_PROGRAM")
+	if kind == "" {
+		os.Exit(m.Run())
+	}
+	os.Exit(runFakeProgram(kind, os.Args[1:]))
+}
+
+func runFakeProgram(kind string, args []string) int {
+	switch kind {
+	case "claude-ok":
+		return fakeClaudeCheck(args, true)
+	case "claude-signedout":
+		return fakeClaudeCheck(args, false)
+	case "claude-stream":
+		return fakeClaudeStream(args, os.Getenv("KURA_TEST_MODE"))
+	case "codex-ok":
+		return fakeCodexCheck(args, true)
+	case "codex-signedout":
+		return fakeCodexCheck(args, false)
+	case "codex-app":
+		return fakeCodexApp(args, os.Getenv("KURA_TEST_MODE"))
+	case "stubborn-tree":
+		return fakeStubbornTree()
+	case "stubborn-child":
+		signal.Ignore(syscall.SIGTERM)
+		select {}
+	default:
+		fmt.Fprintf(os.Stderr, "unknown fake program %q\n", kind)
+		return 2
+	}
+}
+
+type fakeRecord struct {
+	Args  []string          `json:"args"`
+	Env   []string          `json:"env"`
+	Files map[string]string `json:"files,omitempty"`
+	Seen  []json.RawMessage `json:"seen,omitempty"`
+}
+
+func writeFakeRecord(rec fakeRecord) {
+	path := os.Getenv("KURA_TEST_RECORD")
+	if path == "" {
+		return
+	}
+	b, _ := json.Marshal(rec)
+	_ = os.WriteFile(path, b, 0o600)
+}
+
+func readFlagValue(args []string, flag string) string {
+	for i := 0; i+1 < len(args); i++ {
+		if args[i] == flag {
+			return args[i+1]
+		}
+	}
+	return ""
+}
+
+func fakeClaudeCheck(args []string, loggedIn bool) int {
+	if slices.Contains(args, "--version") {
+		fmt.Println("2.1.358 (Claude Code)")
+		return 0
+	}
+	if len(args) >= 2 && args[0] == "auth" && args[1] == "status" {
+		if loggedIn {
+			fmt.Println(`{"loggedIn":true,"email":"user@example.invalid","orgName":"Example Org","orgId":"org-fake"}`)
+			return 0
+		}
+		fmt.Println(`{"loggedIn":false}`)
+		return 1
+	}
+	return 2
+}
+
+func writeLine(w io.Writer, v any) {
+	b, _ := json.Marshal(v)
+	b = append(b, '\n')
+	_, _ = w.Write(b)
+}
+
+func fakeClaudeStream(args []string, mode string) int {
+	rec := fakeRecord{
+		Args:  args,
+		Env:   os.Environ(),
+		Files: map[string]string{},
+	}
+	for _, flag := range []string{"--mcp-config", "--settings", "--append-system-prompt-file"} {
+		if p := readFlagValue(args, flag); p != "" {
+			if b, err := os.ReadFile(p); err == nil {
+				info, _ := os.Stat(p)
+				rec.Files[flag] = fmt.Sprintf("%04o:%s", info.Mode().Perm(), string(b))
+			}
+		}
+	}
+	defer func() { writeFakeRecord(rec) }()
+
+	if mode == "longline" {
+		writeLine(os.Stdout, map[string]any{
+			"type":    "assistant",
+			"message": map[string]any{"id": "m1", "model": "claude-test", "content": []any{map[string]any{"type": "text", "text": strings.Repeat("x", 4096)}}},
+		})
+		return 0
+	}
+
+	br := bufio.NewReaderSize(os.Stdin, 64<<10)
+	readUser := func() (string, bool) {
+		line, err := br.ReadBytes('\n')
+		if len(line) == 0 && err != nil {
+			return "", false
+		}
+		rec.Seen = append(rec.Seen, json.RawMessage(strings.TrimSpace(string(line))))
+		var msg struct {
+			Type    string `json:"type"`
+			Message struct {
+				Content string `json:"content"`
+			} `json:"message"`
+		}
+		if json.Unmarshal(line, &msg) != nil {
+			return "", false
+		}
+		return msg.Message.Content, true
+	}
+
+	first, ok := readUser()
+	if !ok {
+		return 1
+	}
+	_ = first
+
+	writeLine(os.Stdout, map[string]any{
+		"type":       "system",
+		"subtype":    "init",
+		"session_id": "sess-fake-1",
+		"mcp_servers": []any{
+			map[string]any{"name": "kura", "status": "connected"},
+		},
+	})
+
+	switch mode {
+	case "eof-no-result":
+		return 0
+	case "signedout":
+		writeLine(os.Stdout, map[string]any{
+			"type":       "result",
+			"subtype":    "success",
+			"is_error":   true,
+			"error":      "authentication_failed",
+			"result":     "Not logged in",
+			"session_id": "sess-fake-1",
+		})
+		return 0
+	case "limit":
+		writeLine(os.Stdout, map[string]any{
+			"type": "rate_limit_event",
+			"rate_limit_info": map[string]any{
+				"status":   "rejected",
+				"resetsAt": int64(1798761600),
+			},
+		})
+		writeLine(os.Stdout, map[string]any{
+			"type":       "result",
+			"subtype":    "success",
+			"is_error":   true,
+			"error":      "rate_limit",
+			"result":     "limit reached",
+			"session_id": "sess-fake-1",
+		})
+		return 0
+	case "hang":
+		signal.Ignore(syscall.SIGTERM)
+		writeLine(os.Stdout, map[string]any{
+			"type":    "assistant",
+			"message": map[string]any{"id": "m1", "model": "claude-test", "content": []any{map[string]any{"type": "text", "text": "working"}}},
+		})
+		select {}
+	case "crash-usage":
+		writeLine(os.Stdout, map[string]any{
+			"type":       "result",
+			"subtype":    "success",
+			"is_error":   false,
+			"result":     "turn-1",
+			"session_id": "sess-fake-1",
+			"modelUsage": map[string]any{
+				"claude-test": map[string]any{
+					"inputTokens":              10,
+					"cacheCreationInputTokens": 20,
+					"cacheReadInputTokens":     30,
+					"outputTokens":             40,
+				},
+			},
+		})
+		if _, ok := readUser(); !ok {
+			return 1
+		}
+		parent := "tool-1"
+		writeLine(os.Stdout, map[string]any{
+			"type":               "assistant",
+			"parent_tool_use_id": parent,
+			"message": map[string]any{
+				"id":    "m-helper",
+				"model": "claude-helper",
+				"content": []any{
+					map[string]any{"type": "text", "text": "partial"},
+				},
+				"usage": map[string]any{
+					"input_tokens":                1,
+					"cache_creation_input_tokens": 2,
+					"cache_read_input_tokens":     3,
+					"output_tokens":               4,
+				},
+			},
+		})
+		fmt.Fprintln(os.Stderr, "simulated crash")
+		return 1
+	}
+
+	// Default 2-turn conversation (used for normal + end-of-turn race tests).
+	writeLine(os.Stdout, map[string]any{
+		"type":       "assistant",
+		"session_id": "sess-fake-1",
+		"message": map[string]any{
+			"id":    "m1",
+			"model": "claude-test",
+			"content": []any{
+				map[string]any{"type": "text", "text": "ONE"},
+				map[string]any{"type": "tool_use", "id": "tu-1", "name": "Read", "input": map[string]any{"file_path": "a.go"}},
+			},
+			"usage": map[string]any{"input_tokens": 2, "cache_creation_input_tokens": 6, "cache_read_input_tokens": 10, "output_tokens": 5},
+		},
+	})
+	writeLine(os.Stdout, map[string]any{
+		"type":       "user",
+		"session_id": "sess-fake-1",
+		"message": map[string]any{
+			"role": "user",
+			"content": []any{
+				map[string]any{"type": "tool_result", "tool_use_id": "tu-1", "content": "file contents"},
+			},
+		},
+	})
+	writeLine(os.Stdout, map[string]any{
+		"type":       "result",
+		"subtype":    "success",
+		"is_error":   false,
+		"result":     "ONE",
+		"session_id": "sess-fake-1",
+		"modelUsage": map[string]any{
+			"claude-test": map[string]any{
+				"inputTokens":              2,
+				"cacheCreationInputTokens": 6,
+				"cacheReadInputTokens":     10,
+				"outputTokens":             5,
+			},
+		},
+	})
+
+	second, ok := readUser()
+	if !ok {
+		return 0
+	}
+	writeLine(os.Stdout, map[string]any{
+		"type":       "assistant",
+		"session_id": "sess-fake-1",
+		"message": map[string]any{
+			"id":      "m2",
+			"model":   "claude-test",
+			"content": []any{map[string]any{"type": "text", "text": "GOT:" + second}},
+			"usage":   map[string]any{"input_tokens": 4, "cache_creation_input_tokens": 1, "cache_read_input_tokens": 20, "output_tokens": 5},
+		},
+	})
+	writeLine(os.Stdout, map[string]any{
+		"type":       "result",
+		"subtype":    "success",
+		"is_error":   false,
+		"result":     "GOT:" + second,
+		"session_id": "sess-fake-1",
+		"modelUsage": map[string]any{
+			"claude-test": map[string]any{
+				"inputTokens":              6,
+				"cacheCreationInputTokens": 7,
+				"cacheReadInputTokens":     30,
+				"outputTokens":             10,
+			},
+		},
+	})
+	return 0
+}
+
+func fakeCodexCheck(args []string, loggedIn bool) int {
+	if slices.Contains(args, "--version") {
+		fmt.Println("codex-cli 0.180.0")
+		return 0
+	}
+	if len(args) >= 2 && args[0] == "login" && args[1] == "status" {
+		if loggedIn {
+			fmt.Println("Logged in using fake-account-secret")
+			return 0
+		}
+		fmt.Fprintln(os.Stderr, "Not logged in")
+		return 1
+	}
+	return 2
+}
+
+func fakeCodexApp(args []string, mode string) int {
+	rec := fakeRecord{Args: args, Env: os.Environ()}
+	defer func() { writeFakeRecord(rec) }()
+
+	br := bufio.NewReaderSize(os.Stdin, 64<<10)
+	send := func(v any) { writeLine(os.Stdout, v) }
+	readMsg := func() (rpcMessage, bool) {
+		line, err := br.ReadBytes('\n')
+		if len(line) == 0 && err != nil {
+			return rpcMessage{}, false
+		}
+		trimmed := strings.TrimSpace(string(line))
+		if trimmed == "" {
+			return rpcMessage{}, true
+		}
+		rec.Seen = append(rec.Seen, json.RawMessage(trimmed))
+		var msg rpcMessage
+		if json.Unmarshal([]byte(trimmed), &msg) != nil {
+			return rpcMessage{}, false
+		}
+		return msg, true
+	}
+
+	threadID := "thr-fake-1"
+	turnNum := 0
+	activeTurn := ""
+
+	for {
+		msg, ok := readMsg()
+		if !ok {
+			return 0
+		}
+		if msg.Method == "" {
+			continue
+		}
+		switch msg.Method {
+		case "initialize":
+			send(map[string]any{
+				"id": msg.ID,
+				"result": map[string]any{
+					"codexHome":      "/fake/home",
+					"platformFamily": "unix",
+					"platformOs":     "macos",
+					"userAgent":      "fake",
+				},
+			})
+		case "initialized":
+		case "account/read":
+			if mode == "signed-out-acct" {
+				send(map[string]any{
+					"id":     msg.ID,
+					"result": map[string]any{"requiresOpenaiAuth": true, "account": nil},
+				})
+				continue
+			}
+			send(map[string]any{
+				"id": msg.ID,
+				"result": map[string]any{
+					"requiresOpenaiAuth": true,
+					"account":            map[string]any{"type": "chatgpt"},
+				},
+			})
+		case "config/read":
+			send(map[string]any{
+				"id": msg.ID,
+				"result": map[string]any{
+					"config": map[string]any{
+						"mcp_servers": map[string]any{
+							"other-one": map[string]any{"url": "https://example.invalid/one"},
+							"other-two": map[string]any{"command": "echo"},
+						},
+					},
+				},
+			})
+		case "thread/start", "thread/resume":
+			var p struct {
+				ThreadID string `json:"threadId"`
+			}
+			_ = json.Unmarshal(msg.Params, &p)
+			if p.ThreadID != "" {
+				threadID = p.ThreadID
+			}
+			send(map[string]any{
+				"id": msg.ID,
+				"result": map[string]any{
+					"thread": map[string]any{"id": threadID},
+					"model":  "codex-model-1",
+				},
+			})
+		case "turn/start":
+			turnNum++
+			activeTurn = fmt.Sprintf("turn-%d", turnNum)
+			var p struct {
+				Input []struct {
+					Text string `json:"text"`
+				} `json:"input"`
+			}
+			_ = json.Unmarshal(msg.Params, &p)
+			text := ""
+			if len(p.Input) > 0 {
+				text = p.Input[0].Text
+			}
+			send(map[string]any{"id": msg.ID, "result": map[string]any{"turn": map[string]any{"id": activeTurn}}})
+			send(map[string]any{"method": "turn/started", "params": map[string]any{"threadId": threadID, "turn": map[string]any{"id": activeTurn}}})
+
+			switch mode {
+			case "longline":
+				send(map[string]any{
+					"method": "item/completed",
+					"params": map[string]any{
+						"threadId": threadID,
+						"turnId":   activeTurn,
+						"item":     map[string]any{"type": "agentMessage", "id": "m1", "text": strings.Repeat("y", 4096)},
+					},
+				})
+			case "exit-mid-turn":
+				return 0
+			case "interrupt-hang":
+				signal.Ignore(syscall.SIGTERM)
+				send(map[string]any{
+					"method": "item/started",
+					"params": map[string]any{
+						"threadId": threadID,
+						"turnId":   activeTurn,
+						"item":     map[string]any{"type": "commandExecution", "id": "c1", "command": "sleep"},
+					},
+				})
+				// Wait for turn/interrupt and record it before hanging until SIGKILL.
+				for {
+					im, ok := readMsg()
+					if !ok {
+						select {}
+					}
+					if im.Method == "turn/interrupt" {
+						writeFakeRecord(rec)
+						select {}
+					}
+				}
+			case "signed-out-turn":
+				send(map[string]any{
+					"method": "turn/completed",
+					"params": map[string]any{
+						"threadId": threadID,
+						"turn": map[string]any{
+							"id":     activeTurn,
+							"status": "failed",
+							"error":  map[string]any{"message": "login expired", "codexErrorInfo": "unauthorized"},
+						},
+					},
+				})
+				activeTurn = ""
+			case "limit-turn":
+				send(map[string]any{
+					"method": "account/rateLimits/updated",
+					"params": map[string]any{
+						"rateLimits": map[string]any{
+							"rateLimitReachedType": "rate_limit_reached",
+							"primary":              map[string]any{"usedPercent": 100, "resetsAt": int64(1798761600)},
+						},
+					},
+				})
+				send(map[string]any{
+					"method": "turn/completed",
+					"params": map[string]any{
+						"threadId": threadID,
+						"turn": map[string]any{
+							"id":     activeTurn,
+							"status": "failed",
+							"error":  map[string]any{"message": "usage limit exceeded", "codexErrorInfo": "usageLimitExceeded"},
+						},
+					},
+				})
+				activeTurn = ""
+			case "normal":
+				if turnNum == 1 {
+					// Emit server approval/input requests to verify every one fails closed.
+					for idx, req := range []struct {
+						method string
+						params map[string]any
+					}{
+						{"item/commandExecution/requestApproval", map[string]any{"itemId": "c1"}},
+						{"item/fileChange/requestApproval", map[string]any{"itemId": "f1"}},
+						{"execCommandApproval", map[string]any{}},
+						{"applyPatchApproval", map[string]any{}},
+						{"item/permissions/requestApproval", map[string]any{}},
+						{"item/tool/requestUserInput", map[string]any{}},
+						{"mcpServer/elicitation/request", map[string]any{}},
+					} {
+						send(map[string]any{"id": 900 + idx, "method": req.method, "params": req.params})
+						if _, ok := readMsg(); !ok {
+							return 0
+						}
+					}
+					send(map[string]any{
+						"method": "item/started",
+						"params": map[string]any{
+							"threadId": threadID, "turnId": activeTurn,
+							"item": map[string]any{"type": "mcpToolCall", "id": "mc1", "server": "kura", "tool": "get_task"},
+						},
+					})
+					send(map[string]any{
+						"method": "item/completed",
+						"params": map[string]any{
+							"threadId": threadID, "turnId": activeTurn,
+							"item": map[string]any{
+								"type": "mcpToolCall", "id": "mc1", "server": "kura", "tool": "get_task", "status": "completed", "durationMs": 42,
+								"result": map[string]any{"content": []any{map[string]any{"text": "task body"}}},
+							},
+						},
+					})
+					send(map[string]any{
+						"method": "model/rerouted",
+						"params": map[string]any{"fromModel": "codex-model-1", "toModel": "codex-model-2", "reason": "capacity", "threadId": threadID, "turnId": activeTurn},
+					})
+					send(map[string]any{
+						"method": "thread/tokenUsage/updated",
+						"params": map[string]any{
+							"threadId": threadID, "turnId": activeTurn,
+							"tokenUsage": map[string]any{
+								"total": map[string]any{
+									"inputTokens":           100,
+									"cachedInputTokens":     60,
+									"cacheWriteInputTokens": 10,
+									"outputTokens":          25,
+									"totalTokens":           125,
+								},
+							},
+						},
+					})
+					send(map[string]any{
+						"method": "item/completed",
+						"params": map[string]any{
+							"threadId": threadID, "turnId": activeTurn,
+							"item": map[string]any{"type": "agentMessage", "id": "a1", "text": "hello:" + text},
+						},
+					})
+					// Keep turn-1 open so the test can exercise turn/steer mid-turn.
+				}
+			case "steer-race":
+				send(map[string]any{
+					"method": "item/completed",
+					"params": map[string]any{
+						"threadId": threadID, "turnId": activeTurn,
+						"item": map[string]any{"type": "agentMessage", "id": "a-" + activeTurn, "text": "turn:" + text},
+					},
+				})
+				if turnNum >= 2 {
+					send(map[string]any{
+						"method": "turn/completed",
+						"params": map[string]any{
+							"threadId": threadID,
+							"turn":     map[string]any{"id": activeTurn, "status": "completed", "items": []any{}},
+						},
+					})
+					activeTurn = ""
+				}
+			}
+
+		case "turn/steer":
+			var p struct {
+				Input []struct {
+					Text string `json:"text"`
+				} `json:"input"`
+			}
+			_ = json.Unmarshal(msg.Params, &p)
+			text := ""
+			if len(p.Input) > 0 {
+				text = p.Input[0].Text
+			}
+			if mode == "steer-race" {
+				// Simulate the turn finishing right as turn/steer arrives.
+				send(map[string]any{
+					"id":    msg.ID,
+					"error": map[string]any{"code": -32000, "message": "expected turn is no longer active"},
+				})
+				send(map[string]any{
+					"method": "turn/completed",
+					"params": map[string]any{
+						"threadId": threadID,
+						"turn":     map[string]any{"id": activeTurn, "status": "completed", "items": []any{}},
+					},
+				})
+				activeTurn = ""
+				continue
+			}
+			send(map[string]any{"id": msg.ID, "result": map[string]any{"turnId": activeTurn}})
+			send(map[string]any{
+				"method": "item/completed",
+				"params": map[string]any{
+					"threadId": threadID, "turnId": activeTurn,
+					"item": map[string]any{"type": "agentMessage", "id": "a-steer", "text": "steered:" + text},
+				},
+			})
+			send(map[string]any{
+				"method": "turn/completed",
+				"params": map[string]any{
+					"threadId": threadID,
+					"turn":     map[string]any{"id": activeTurn, "status": "completed", "items": []any{}},
+				},
+			})
+			activeTurn = ""
+
+		case "turn/interrupt":
+			send(map[string]any{"id": msg.ID, "result": map[string]any{}})
+		}
+	}
+}
+
+func fakeStubbornTree() int {
+	signal.Ignore(syscall.SIGTERM)
+	child := exec.Command(os.Args[0])
+	child.Env = append(os.Environ(), "KURA_TEST_FAKE_PROGRAM=stubborn-child")
+	child.Stdout = os.Stdout
+	if err := child.Start(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	if pidFile := os.Getenv("KURA_TEST_CHILD_PID"); pidFile != "" {
+		_ = os.WriteFile(pidFile, []byte(strconv.Itoa(child.Process.Pid)), 0o600)
+	}
+	fmt.Println("ready")
+	select {}
+}
