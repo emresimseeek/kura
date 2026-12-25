@@ -475,7 +475,7 @@ function RunnerSection({
                 disabled={!runner.quiet_hours.enabled}
                 onChange={(event) => setFrom(event.target.value)}
                 onBlur={() => saveQuiet({ from })}
-                className="h-[34px] w-28 tabular-nums"
+                className="h-[34px] w-auto shrink-0 tabular-nums"
               />
               <span className="text-muted-foreground text-sm">{t("agents.runners.to")}</span>
               <Input
@@ -484,7 +484,7 @@ function RunnerSection({
                 disabled={!runner.quiet_hours.enabled}
                 onChange={(event) => setTo(event.target.value)}
                 onBlur={() => saveQuiet({ to })}
-                className="h-[34px] w-28 tabular-nums"
+                className="h-[34px] w-auto shrink-0 tabular-nums"
               />
             </div>
             {runner.quiet_hours.enabled && (
