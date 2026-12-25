@@ -6,6 +6,10 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- Emails now include an HTML part alongside the plain-text part, with inline logos and no external requests.
+
 ## [2.2.0] - 2026-12-25
 
 Agents of a team answer, message and plan with each other, see the screens they build, and go on with a second program at a limit. A runner

@@ -1,4 +1,4 @@
-// Package mailer sends plain-text mail through an SMTP server.
+// Package mailer sends plain-text and HTML mail through an SMTP server.
 package mailer
 
 import (
@@ -9,16 +9,27 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
 	"mime"
+	"mime/multipart"
 	"mime/quotedprintable"
 	"net"
 	"net/mail"
 	"net/smtp"
+	"net/textproto"
 	"net/url"
 	"slices"
 	"strings"
 	"time"
 )
+
+// Message is one email message. Without HTML it is sent as plain text.
+type Message struct {
+	To      string
+	Subject string
+	Text    string
+	HTML    string
+}
 
 const timeout = 30 * time.Second
 
@@ -87,15 +98,15 @@ func (m *Mailer) local() bool {
 }
 
 // Send delivers one message. Without a context deadline it gives up after 30 s.
-func (m *Mailer) Send(ctx context.Context, to, subject, text string) (err error) {
-	rcpt, err := parseAddress(to)
+func (m *Mailer) Send(ctx context.Context, msg Message) (err error) {
+	rcpt, err := parseAddress(msg.To)
 	if err != nil {
 		return fmt.Errorf("recipient: %w", err)
 	}
-	if strings.ContainsAny(subject, "\r\n") {
+	if strings.ContainsAny(msg.Subject, "\r\n") {
 		return errors.New("subject contains a line break")
 	}
-	msg, err := m.message(rcpt, subject, text)
+	rawMsg, err := m.message(rcpt, msg)
 	if err != nil {
 		return err
 	}
@@ -151,7 +162,7 @@ func (m *Mailer) Send(ctx context.Context, to, subject, text string) (err error)
 	if err != nil {
 		return fmt.Errorf("start message: %w", err)
 	}
-	if _, err := w.Write(msg); err != nil {
+	if _, err := w.Write(rawMsg); err != nil {
 		return fmt.Errorf("write message: %w", err)
 	}
 	if err := w.Close(); err != nil {
@@ -162,25 +173,105 @@ func (m *Mailer) Send(ctx context.Context, to, subject, text string) (err error)
 	return nil
 }
 
-func (m *Mailer) message(to *mail.Address, subject, text string) ([]byte, error) {
+func (m *Mailer) message(to *mail.Address, msg Message) ([]byte, error) {
 	_, domain, _ := strings.Cut(m.from.Address, "@")
 	var b bytes.Buffer
 	fmt.Fprintf(&b, "From: %s\r\n", m.from)
 	fmt.Fprintf(&b, "To: %s\r\n", to)
-	fmt.Fprintf(&b, "Subject: %s\r\n", encodeSubject(subject))
+	fmt.Fprintf(&b, "Subject: %s\r\n", encodeSubject(msg.Subject))
 	fmt.Fprintf(&b, "Date: %s\r\n", time.Now().Format(time.RFC1123Z))
 	fmt.Fprintf(&b, "Message-ID: <%s@%s>\r\n", strings.ToLower(rand.Text()), domain)
 	b.WriteString("MIME-Version: 1.0\r\n")
-	b.WriteString("Content-Type: text/plain; charset=utf-8\r\n")
-	b.WriteString("Content-Transfer-Encoding: quoted-printable\r\n\r\n")
-	w := quotedprintable.NewWriter(&b)
-	if _, err := w.Write([]byte(text)); err != nil {
-		return nil, fmt.Errorf("encode body: %w", err)
+	if msg.HTML == "" {
+		b.WriteString("Content-Type: text/plain; charset=utf-8\r\n")
+		b.WriteString("Content-Transfer-Encoding: quoted-printable\r\n\r\n")
+		if err := writeQuotedPrintable(&b, msg.Text); err != nil {
+			return nil, err
+		}
+		return b.Bytes(), nil
 	}
-	if err := w.Close(); err != nil {
-		return nil, fmt.Errorf("encode body: %w", err)
+
+	var relBuf bytes.Buffer
+	rel := multipart.NewWriter(&relBuf)
+	htmlPart, err := rel.CreatePart(textproto.MIMEHeader{
+		"Content-Type":              {"text/html; charset=utf-8"},
+		"Content-Transfer-Encoding": {"quoted-printable"},
+	})
+	if err != nil {
+		return nil, fmt.Errorf("create html part: %w", err)
+	}
+	if err := writeQuotedPrintable(htmlPart, msg.HTML); err != nil {
+		return nil, err
+	}
+	for _, img := range []struct {
+		name, cid string
+		data      []byte
+	}{
+		{"logo.png", LogoCID, logoPNG},
+		{"logo-dark.png", LogoDarkCID, logoDarkPNG},
+	} {
+		part, err := rel.CreatePart(textproto.MIMEHeader{
+			"Content-Type":              {fmt.Sprintf(`image/png; name=%q`, img.name)},
+			"Content-Transfer-Encoding": {"base64"},
+			"Content-Disposition":       {fmt.Sprintf(`inline; filename=%q`, img.name)},
+			"Content-ID":                {"<" + img.cid + ">"},
+		})
+		if err != nil {
+			return nil, fmt.Errorf("create image part: %w", err)
+		}
+		if err := writeBase64(part, img.data); err != nil {
+			return nil, err
+		}
+	}
+	if err := rel.Close(); err != nil {
+		return nil, fmt.Errorf("close related part: %w", err)
+	}
+
+	alt := multipart.NewWriter(&b)
+	fmt.Fprintf(&b, "Content-Type: multipart/alternative; boundary=%q\r\n\r\n", alt.Boundary())
+	textPart, err := alt.CreatePart(textproto.MIMEHeader{
+		"Content-Type":              {"text/plain; charset=utf-8"},
+		"Content-Transfer-Encoding": {"quoted-printable"},
+	})
+	if err != nil {
+		return nil, fmt.Errorf("create text part: %w", err)
+	}
+	if err := writeQuotedPrintable(textPart, msg.Text); err != nil {
+		return nil, err
+	}
+	relPart, err := alt.CreatePart(textproto.MIMEHeader{
+		"Content-Type": {fmt.Sprintf(`multipart/related; boundary=%q; type="text/html"`, rel.Boundary())},
+	})
+	if err != nil {
+		return nil, fmt.Errorf("create related wrapper: %w", err)
+	}
+	if _, err := relPart.Write(relBuf.Bytes()); err != nil {
+		return nil, fmt.Errorf("write related part: %w", err)
+	}
+	if err := alt.Close(); err != nil {
+		return nil, fmt.Errorf("close alternative part: %w", err)
 	}
 	return b.Bytes(), nil
+}
+
+func writeQuotedPrintable(dst io.Writer, text string) error {
+	w := quotedprintable.NewWriter(dst)
+	if _, err := w.Write([]byte(text)); err != nil {
+		return fmt.Errorf("encode body: %w", err)
+	}
+	if err := w.Close(); err != nil {
+		return fmt.Errorf("encode body: %w", err)
+	}
+	return nil
+}
+
+func writeBase64(dst io.Writer, data []byte) error {
+	for chunk := range slices.Chunk(data, 57) {
+		if _, err := fmt.Fprintf(dst, "%s\r\n", base64.StdEncoding.EncodeToString(chunk)); err != nil {
+			return fmt.Errorf("encode image: %w", err)
+		}
+	}
+	return nil
 }
 
 // encodeSubject returns s as is when it is short plain text, and otherwise as

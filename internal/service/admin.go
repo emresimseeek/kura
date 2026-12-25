@@ -657,7 +657,7 @@ func (s *Service) SendTestEmail(ctx context.Context, a Actor) error {
 	if err := q.Get(ctx, &u, `SELECT * FROM users WHERE id = ?`, a.UserID); err != nil {
 		return err
 	}
-	if err := s.sendMail(ctx, linkMail(set.title(), "test", deref(u.Email), u.Locale, s.Cfg.BaseURL)); err != nil {
+	if err := s.sendMail(ctx, linkMail(set.title(), "test", deref(u.Email), u.Locale, s.Cfg.BaseURL+"/settings/admin/system")); err != nil {
 		return fail(502, "mail_failed", "The message could not be sent: "+err.Error())
 	}
 	return nil

@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="{{.Lang}}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta name="supported-color-schemes" content="light dark">
+<title>{{.Heading}}</title>
+<style>
+:root{color-scheme:light dark;supported-color-schemes:light dark}
+body{margin:0;padding:0;background-color:#f6f6f6;color:#141414;-webkit-text-size-adjust:100%;-ms-text-size-adjust:100%}
+img{border:0;outline:none;text-decoration:none;-ms-interpolation-mode:bicubic}
+table{border-collapse:collapse}
+@media (prefers-color-scheme: dark){
+  body,.k-bg{background-color:#141414 !important;color:#f1f1f1 !important}
+  .k-card{background-color:#1a1a1a !important;border-color:#2e2e2e !important}
+  .k-text{color:#f1f1f1 !important}
+  .k-muted{color:#a6a6a6 !important}
+  .k-link{color:#d0d0d0 !important}
+  .k-quote{background-color:#222222 !important;border-left-color:#3a3a3a !important;color:#f1f1f1 !important}
+  .k-btn-cell{background-color:#fafafa !important}
+  .k-btn{color:#000000 !important}
+  .k-logo-light{display:none !important;max-height:0 !important;overflow:hidden !important;width:0 !important;height:0 !important}
+  .k-logo-dark{display:block !important;max-height:none !important;overflow:visible !important;width:80px !important;height:32px !important}
+}
+</style>
+</head>
+<body class="k-bg" style="margin:0;padding:0;background-color:#f6f6f6;color:#141414;font-family:-apple-system,'Segoe UI',Roboto,Arial,sans-serif;">
+<div style="display:none;max-height:0;overflow:hidden;mso-hide:all;font-size:1px;line-height:1px;color:#f6f6f6;opacity:0;">{{.Preview}}</div>
+<table role="presentation" width="100%" border="0" cellpadding="0" cellspacing="0" class="k-bg" bgcolor="#f6f6f6" style="width:100%;background-color:#f6f6f6;border-collapse:collapse;">
+  <tr>
+    <td align="center" class="k-bg" bgcolor="#f6f6f6" style="background-color:#f6f6f6;padding:36px 20px;">
+      <table role="presentation" width="440" border="0" cellpadding="0" cellspacing="0" style="width:100%;max-width:440px;margin:0 auto;border-collapse:separate;border-spacing:0;">
+        <tr>
+          <td class="k-card" bgcolor="#ffffff" style="background-color:#ffffff;border:1px solid #e3e3e3;border-radius:12px;padding:32px;">
+            <table role="presentation" width="100%" border="0" cellpadding="0" cellspacing="0" style="width:100%;border-collapse:collapse;">
+              <tr>
+                <td align="center" style="padding:0 0 24px;">
+                  <img src="cid:logo@kura" alt="Kura" width="80" height="32" class="k-logo-light" style="display:block;border:0;outline:none;text-decoration:none;width:80px;height:32px;margin:0 auto;">
+                  <img src="cid:logo-dark@kura" alt="Kura" width="80" height="32" class="k-logo-dark" style="display:none;max-height:0;overflow:hidden;mso-hide:all;border:0;outline:none;text-decoration:none;width:0;height:0;margin:0 auto;">
+                </td>
+              </tr>
+              <tr>
+                <td align="center" class="k-text" style="padding:0 0 8px;font-family:-apple-system,'Segoe UI',Roboto,Arial,sans-serif;font-size:20px;line-height:27px;font-weight:600;letter-spacing:-0.01em;color:#141414;text-align:center;word-break:break-word;overflow-wrap:anywhere;">{{.Heading}}</td>
+              </tr>
+              {{- range .Paragraphs}}
+              <tr>
+                <td align="center" class="k-muted" style="padding:0 0 {{.Bottom}}px;font-family:-apple-system,'Segoe UI',Roboto,Arial,sans-serif;font-size:15px;line-height:24px;color:#666666;text-align:center;word-break:break-word;overflow-wrap:anywhere;">{{.Text}}</td>
+              </tr>
+              {{- end}}
+              {{- if .Quote}}
+              <tr>
+                <td style="padding:0 0 {{.QuoteBottom}}px;">
+                  <table role="presentation" width="100%" border="0" cellpadding="0" cellspacing="0" style="width:100%;border-collapse:collapse;">
+                    <tr>
+                      <td class="k-quote" bgcolor="#f6f6f6" style="background-color:#f6f6f6;border-left:3px solid #e3e3e3;border-radius:4px;padding:12px 14px;font-family:-apple-system,'Segoe UI',Roboto,Arial,sans-serif;font-size:14px;line-height:21px;color:#141414;text-align:left;white-space:pre-line;word-break:break-word;overflow-wrap:anywhere;">{{.Quote}}</td>
+                    </tr>
+                  </table>
+                </td>
+              </tr>
+              {{- end}}
+              {{- if .HasButton}}
+              <tr>
+                <td style="padding:{{.ButtonTop}}px 0 {{.ButtonBottom}}px;">
+                  <table role="presentation" width="100%" border="0" cellpadding="0" cellspacing="0" style="width:100%;border-collapse:separate;border-spacing:0;">
+                    <tr>
+                      <td align="center" bgcolor="#141414" class="k-btn-cell" style="background-color:#141414;border-radius:8px;padding:11px 20px;">
+                        <a href="{{.ButtonURL}}" class="k-btn" style="display:block;font-family:-apple-system,'Segoe UI',Roboto,Arial,sans-serif;font-size:15px;line-height:20px;font-weight:500;color:#ffffff;text-decoration:none;text-align:center;">{{.ButtonLabel}}</a>
+                      </td>
+                    </tr>
+                  </table>
+                </td>
+              </tr>
+              {{- end}}
+              {{- if .Small}}
+              <tr>
+                <td align="center" class="k-muted" style="padding:0;font-family:-apple-system,'Segoe UI',Roboto,Arial,sans-serif;font-size:13px;line-height:20px;color:#666666;text-align:center;word-break:break-word;overflow-wrap:anywhere;">{{.Small}}</td>
+              </tr>
+              {{- end}}
+            </table>
+          </td>
+        </tr>
+        {{- if or .HasButton .Closing}}
+        <tr>
+          <td align="center" class="k-muted" style="padding:20px 0 0;font-family:-apple-system,'Segoe UI',Roboto,Arial,sans-serif;font-size:13px;line-height:20px;color:#666666;text-align:center;word-break:break-word;overflow-wrap:anywhere;">
+            {{- if .HasButton}}{{.FallbackPrefix}} <a href="{{.ButtonURL}}" class="k-link" style="color:#444444;text-decoration:underline;overflow-wrap:anywhere;">{{.ButtonURL}}</a>{{if .Closing}}<br>{{end}}{{end}}
+            {{- if .Closing}}{{.Closing}}{{end}}
+          </td>
+        </tr>
+        {{- end}}
+      </table>
+    </td>
+  </tr>
+</table>
+</body>
+</html>

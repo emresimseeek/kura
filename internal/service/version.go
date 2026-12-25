@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/emresimseeek/kura/internal/github"
+	"github.com/emresimseeek/kura/internal/mailer"
 	"github.com/emresimseeek/kura/internal/store"
 )
 
@@ -192,9 +193,30 @@ var versionTexts = map[string][2]string{
 }
 
 func versionMail(installation, to, locale, link, name string) Mail {
-	texts, ok := versionTexts[locale]
-	if !ok {
-		texts = versionTexts["en"]
+	lang := "en"
+	if locale == "tr" {
+		lang = "tr"
 	}
-	return Mail{To: to, Subject: fmt.Sprintf(texts[0], installation, name), Text: fmt.Sprintf(texts[1], name, versionURL(name), link)}
+	texts := versionTexts[lang]
+	releaseURL := versionURL(name)
+	heading, button, small := "Security update available", "See what is new", "This server: "+link
+	sentence := fmt.Sprintf("Version %s of Kura is out. It, or a version before it that this server does not have either, repairs a security fault. Update soon.", name)
+	if lang == "tr" {
+		heading, button, small = "Güvenlik güncellemesi var", "Yenilikleri gör", "Bu sunucu: "+link
+		sentence = fmt.Sprintf("Kura'nın %s sürümü çıktı. Bu sürüm ya da ondan önceki, bu sunucuda olmayan bir sürüm bir güvenlik açığını kapatıyor. En kısa sürede güncelle.", name)
+	}
+	return Mail{
+		To:      to,
+		Subject: fmt.Sprintf(texts[0], installation, name),
+		Text:    fmt.Sprintf(texts[1], name, releaseURL, link),
+		HTML: &mailer.Content{
+			Lang:         lang,
+			Installation: installation,
+			Heading:      heading,
+			Paragraphs:   []string{sentence},
+			ButtonLabel:  button,
+			ButtonURL:    releaseURL,
+			Small:        small,
+		},
+	}
 }

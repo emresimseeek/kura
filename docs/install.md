@@ -177,6 +177,8 @@ KURA_SMTP_FROM=kura@example.com
   and `#` as `%23`.
 - To check the settings, sign in as the administrator and press "Send test email"
   under Settings, Administration, System.
+- Messages include both an HTML part and a plain-text part, with the logos
+  attached inline so nothing is loaded from outside.
 
 ## PostgreSQL
 

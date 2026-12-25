@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/emresimseeek/kura/internal/live"
+	"github.com/emresimseeek/kura/internal/mailer"
 	"github.com/emresimseeek/kura/internal/store"
 )
 
@@ -442,16 +443,19 @@ func (s *Service) mailWaiting(ctx context.Context, n plannedMail) error {
 			// Nothing is sent, so the next news need not wait.
 			return q.Exec(ctx, `DELETE FROM notification_mails WHERE user_id = ? AND subject_id = ? AND mail_at <= ?`, n.UserID, n.SubjectID, store.Now())
 		}
+		set, err := s.settings(ctx, q)
+		if err != nil {
+			return err
+		}
 		first := waiting[0]
-		title, path := strings.TrimSpace(first.Key+" "+first.Title), "/p/"+n.SubjectID
+		title, path, kind := strings.TrimSpace(first.Key+" "+first.Title), "/p/"+n.SubjectID, "page"
 		switch {
 		case first.IssueID != nil:
-			path = "/i/" + n.SubjectID
+			path, kind = "/i/"+n.SubjectID, "issue"
 		case first.PageID == nil:
-			path = "/w/" + first.Slug + "/p/" + first.Key
+			path, kind = "/w/"+first.Slug+"/p/"+first.Key, "project"
 		}
-		return s.enqueue(ctx, q, "mail", Mail{To: *to.Address, Subject: title,
-			Text: strings.Join(reasons, "\n") + "\n\n" + title + "\n" + s.Cfg.BaseURL + path + "\n"})
+		return s.enqueue(ctx, q, "mail", notificationMail(set.title(), *to.Address, to.Locale, kind, title, reasons, s.Cfg.BaseURL+path))
 	})
 }
 
@@ -527,11 +531,50 @@ func (s *Service) watch(ctx context.Context, q *store.Q, userID string, issueID,
 
 // Jobs and audit
 
+func notificationMail(installation, to, locale, subjectKind, title string, reasons []string, link string) Mail {
+	lang := "en"
+	if locale == "tr" {
+		lang = "tr"
+	}
+	heading, button, closing := "Page update", "Open page", "You can change email notifications in your settings."
+	switch subjectKind {
+	case "issue":
+		heading, button = "Issue update", "Open issue"
+	case "project":
+		heading, button = "Project update", "Open page"
+	}
+	if lang == "tr" {
+		heading, button, closing = "Sayfa güncellemesi", "Sayfayı aç", "E-posta bildirimlerini ayarlarından değiştirebilirsin."
+		switch subjectKind {
+		case "issue":
+			heading, button = "Issue güncellemesi", "Issue'yu aç"
+		case "project":
+			heading, button = "Proje güncellemesi", "Sayfayı aç"
+		}
+	}
+	return Mail{
+		To:      to,
+		Subject: title,
+		Text:    strings.Join(reasons, "\n") + "\n\n" + title + "\n" + link + "\n",
+		HTML: &mailer.Content{
+			Lang:         lang,
+			Installation: installation,
+			Heading:      heading,
+			Paragraphs:   []string{strings.Join(reasons, " ")},
+			Quote:        breakAddresses(title),
+			ButtonLabel:  button,
+			ButtonURL:    link,
+			Closing:      closing,
+		},
+	}
+}
+
 // Mail is the payload of a job of kind "mail".
 type Mail struct {
-	To      string `json:"to"`
-	Subject string `json:"subject"`
-	Text    string `json:"text"`
+	To      string          `json:"to"`
+	Subject string          `json:"subject"`
+	Text    string          `json:"text"`
+	HTML    *mailer.Content `json:"html,omitempty"`
 }
 
 // enqueue adds background work that runs as soon as the transaction commits.

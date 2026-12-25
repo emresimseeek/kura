@@ -35,50 +35,188 @@ var mailTexts = map[string]map[string][2]string{
 	},
 }
 
+var enMonths = [12]string{"January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"}
+var trMonths = [12]string{"Ocak", "Şubat", "Mart", "Nisan", "Mayıs", "Haziran", "Temmuz", "Ağustos", "Eylül", "Ekim", "Kasım", "Aralık"}
+
+// breakAddresses puts a space after dots, colons and @ signs so mail programs
+// do not turn addresses inside untrusted text into clickable links.
+func breakAddresses(s string) string {
+	var out strings.Builder
+	split := false
+	for _, r := range s {
+		if split && r != ' ' {
+			out.WriteByte(' ')
+		}
+		split = strings.ContainsRune(".:@\u3002\uff0e\uff61\uff1a\uff20", r)
+		out.WriteRune(r)
+	}
+	return out.String()
+}
+
 // quoted puts a name that anybody can choose into a mail. It is in quotation
 // marks that it cannot end itself, and the spaces keep mail programs from making
 // a link of an address in it.
 func quoted(name string) string {
 	var out strings.Builder
-	out.WriteByte('"')
-	split := false
 	for _, r := range name {
-		if split && r != ' ' {
-			out.WriteByte(' ')
-		}
-		split = strings.ContainsRune(".:@\u3002\uff0e\uff61\uff1a\uff20", r)
 		if strings.ContainsRune("\"\u201c\u201d\u201e\u201f\u00ab\u00bb\u2033\uff02", r) {
 			r = '\''
 		}
 		out.WriteRune(r)
 	}
-	out.WriteByte('"')
-	return out.String()
+	return `"` + breakAddresses(out.String()) + `"`
+}
+
+func formatExpiry(expiresAt int64, locale string) string {
+	if expiresAt == 0 {
+		if locale == "tr" {
+			return "Bağlantı iki hafta geçerli."
+		}
+		return "This link works for two weeks."
+	}
+	t := time.UnixMilli(expiresAt).UTC()
+	if locale == "tr" {
+		return fmt.Sprintf("Bağlantı %d %s %d%s kadar geçerli.", t.Day(), trMonths[t.Month()-1], t.Year(), turkishYearDative(t.Year()))
+	}
+	return fmt.Sprintf("This link works until %s %d, %d.", enMonths[t.Month()-1], t.Day(), t.Year())
+}
+
+func turkishYearDative(y int) string {
+	switch y % 10 {
+	case 1, 3, 4, 5, 8:
+		return "'e"
+	case 2, 7:
+		return "'ye"
+	case 6:
+		return "'ya"
+	case 9:
+		return "'a"
+	}
+	switch (y / 10) % 10 {
+	case 1, 3, 4, 6, 9:
+		return "'a"
+	case 2, 5:
+		return "'ye"
+	default:
+		return "'e"
+	}
 }
 
 // invitationMail holds names chosen by people the receiver may not know. They
-// stay out of the subject and inside a sentence that says so.
-func invitationMail(installation, to, locale, inviter, workspace, link string) Mail {
-	m := Mail{To: to, Subject: "You are invited to a workspace on " + installation,
+// stay out of the subject and heading, inside a sentence that says so.
+func invitationMail(installation, to, locale, inviter, workspace, link string, expiresAt int64) Mail {
+	lang := "en"
+	if locale == "tr" {
+		lang = "tr"
+	}
+	small := formatExpiry(expiresAt, lang)
+	if lang == "tr" {
+		sentence := quoted(inviter) + " seni " + installation + " üzerindeki " + quoted(workspace) + " çalışma alanına çağırıyor. Bu adları insanlar kendileri seçer."
+		return Mail{
+			To:      to,
+			Subject: installation + " üzerinde bir çalışma alanına davet edildin",
+			Text: "Bu ileti, " + quoted(inviter) + " adlı kişinin " + installation + " üzerindeki " + quoted(workspace) +
+				" çalışma alanına davetidir. Bu adları insanlar kendileri seçer.\n\nKatılmak için bu bağlantıyı aç:\n\n" + link +
+				"\n\n" + small + " Böyle bir davet beklemiyorsan bu iletiyi yok say.\n",
+			HTML: &mailer.Content{
+				Lang:         "tr",
+				Installation: installation,
+				Heading:      "Çalışma alanına davet edildin",
+				Paragraphs:   []string{sentence},
+				ButtonLabel:  "Davete katıl",
+				ButtonURL:    link,
+				Small:        small,
+				Closing:      "Böyle bir davet beklemiyorsan bu iletiyi yok say.",
+			},
+		}
+	}
+	sentence := quoted(inviter) + " invited you to the workspace " + quoted(workspace) + " on " + installation + ". People choose these names themselves."
+	return Mail{
+		To:      to,
+		Subject: "You are invited to a workspace on " + installation,
 		Text: "This is an invitation from " + quoted(inviter) + " to the workspace " + quoted(workspace) + " on " + installation +
 			". People choose these names themselves.\n\nOpen this link to join:\n\n" + link +
-			"\n\nIt works for two weeks. If you did not expect it, ignore this message.\n"}
-	if locale == "tr" {
-		m.Subject = installation + " üzerinde bir çalışma alanına davet edildin"
-		m.Text = "Bu ileti, " + quoted(inviter) + " adlı kişinin " + installation + " üzerindeki " + quoted(workspace) +
-			" çalışma alanına davetidir. Bu adları insanlar kendileri seçer.\n\nKatılmak için bu bağlantıyı aç:\n\n" + link +
-			"\n\nBağlantı iki hafta geçerli. Böyle bir davet beklemiyorsan bu iletiyi yok say.\n"
+			"\n\n" + small + " If you did not expect it, ignore this message.\n",
+		HTML: &mailer.Content{
+			Lang:         "en",
+			Installation: installation,
+			Heading:      "You are invited to a workspace",
+			Paragraphs:   []string{sentence},
+			ButtonLabel:  "Join",
+			ButtonURL:    link,
+			Small:        small,
+			Closing:      "If you did not expect this invitation, ignore this message.",
+		},
 	}
-	return m
 }
 
 func linkMail(name, kind, to, locale, link string) Mail {
-	texts, ok := mailTexts[locale]
-	if !ok {
-		texts = mailTexts["en"]
+	lang := "en"
+	if locale == "tr" {
+		lang = "tr"
 	}
-	t := texts[kind]
-	return Mail{To: to, Subject: fmt.Sprintf(t[0], name), Text: fmt.Sprintf(t[1], link)}
+	t := mailTexts[lang][kind]
+	return Mail{
+		To:      to,
+		Subject: fmt.Sprintf(t[0], name),
+		Text:    fmt.Sprintf(t[1], link),
+		HTML:    linkContent(name, kind, lang, link),
+	}
+}
+
+func linkContent(installation, kind, lang, link string) *mailer.Content {
+	c := &mailer.Content{Lang: lang, Installation: installation, ButtonURL: link}
+	switch lang + ":" + kind {
+	case "en:reset":
+		c.Heading = "Reset your password"
+		c.Paragraphs = []string{"Open the link below to choose a new password for " + installation + "."}
+		c.ButtonLabel = "Choose a new password"
+		c.Small = "This link works for one hour."
+		c.Closing = "If you did not ask for this, ignore this message."
+	case "tr:reset":
+		c.Heading = "Parolanı sıfırla"
+		c.Paragraphs = []string{installation + " için yeni bir parola seçmek üzere aşağıdaki bağlantıyı aç."}
+		c.ButtonLabel = "Yeni parola seç"
+		c.Small = "Bu bağlantı bir saat geçerli."
+		c.Closing = "Bunu sen istemediysen bu iletiyi yok say."
+	case "en:verify":
+		c.Heading = "Confirm your email address"
+		c.Paragraphs = []string{"Confirm that this email address is yours for " + installation + "."}
+		c.ButtonLabel = "Confirm address"
+		c.Small = "This link works for 24 hours."
+		c.Closing = "If you did not enter this address, do not open the link and ignore this message."
+	case "tr:verify":
+		c.Heading = "E-posta adresini doğrula"
+		c.Paragraphs = []string{installation + " için bu e-posta adresinin sana ait olduğunu doğrula."}
+		c.ButtonLabel = "Adresi doğrula"
+		c.Small = "Bu bağlantı 24 saat geçerli."
+		c.Closing = "Bu adresi sen girmediysen bağlantıyı açma ve bu iletiyi yok say."
+	case "en:codes":
+		c.Heading = "Somebody knows your password"
+		c.Paragraphs = []string{
+			"Your password for " + installation + " was entered, followed by many wrong codes from the authenticator app.",
+			"Signing in with this password is stopped for up to a day. If this was not you, choose a new one, which also works at once.",
+		}
+		c.ButtonLabel = "Choose a new password"
+	case "tr:codes":
+		c.Heading = "Parolanı bilen biri var"
+		c.Paragraphs = []string{
+			installation + " parolan doğru girildi, ardından doğrulama uygulaması için birçok yanlış kod denendi.",
+			"Bu parolayla giriş en fazla bir gün boyunca durduruldu. Bunu yapan sen değilsen hemen çalışan yeni bir parola seç.",
+		}
+		c.ButtonLabel = "Yeni parola seç"
+	case "en:test":
+		c.Heading = "Email works"
+		c.Paragraphs = []string{"This test message was sent from the administration page of " + installation + "."}
+		c.ButtonLabel = "Open the administration"
+	case "tr:test":
+		c.Heading = "E-posta çalışıyor"
+		c.Paragraphs = []string{"Bu deneme iletisi " + installation + " yönetim sayfasından gönderildi."}
+		c.ButtonLabel = "Yönetimi aç"
+	default:
+		return nil
+	}
+	return c
 }
 
 func (s *Service) mailLink(ctx context.Context, q *store.Q, kind, to, locale, link string) error {
@@ -117,8 +255,19 @@ func (s *Service) sendMail(ctx context.Context, m Mail) error {
 	if err != nil {
 		return err
 	}
+	var html string
+	if m.HTML != nil && m.HTML.Heading != "" {
+		if html, err = mailer.Render(*m.HTML); err != nil {
+			return err
+		}
+	}
 	// Names and titles can contain line breaks, which no subject may.
-	return out.Send(ctx, m.To, strings.Join(strings.Fields(m.Subject), " "), m.Text)
+	return out.Send(ctx, mailer.Message{
+		To:      m.To,
+		Subject: strings.Join(strings.Fields(m.Subject), " "),
+		Text:    m.Text,
+		HTML:    html,
+	})
 }
 
 // defaultSender is the account at the mail server when that is an address, and

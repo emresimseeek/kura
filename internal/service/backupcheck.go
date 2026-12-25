@@ -18,6 +18,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/emresimseeek/kura/internal/mailer"
 	"github.com/emresimseeek/kura/internal/store"
 )
 
@@ -468,17 +469,42 @@ var backupTexts = map[string]map[string]string{
 }
 
 func backupMail(installation, to, locale, link, kind string, p BackupPlace) Mail {
-	texts, ok := backupTexts[locale]
-	if !ok {
-		texts = backupTexts["en"]
+	lang := "en"
+	if locale == "tr" {
+		lang = "tr"
 	}
+	texts := backupTexts[lang]
 	what := "good"
+	heading, button := "Backup is good again", "Open the administration"
+	if lang == "tr" {
+		heading, button = "Backup yeniden sağlam", "Yönetimi aç"
+	}
 	if kind == noticeBackupFailed {
 		what = p.Problem
+		heading = "Backup needs attention"
+		if lang == "tr" {
+			heading = "Backup ilgi bekliyor"
+		}
 	}
 	text := fmt.Sprintf(texts[p.Place], p.Name) + texts[what]
+	sentence := fmt.Sprintf(texts[p.Place], breakAddresses(p.Name)) + texts[what]
+	quote := ""
 	if reason := p.reason(); reason != "" && kind == noticeBackupFailed {
 		text += "\n\n" + reason
+		quote = breakAddresses(reason)
 	}
-	return Mail{To: to, Subject: fmt.Sprintf(texts[kind], installation), Text: text + "\n\n" + link + "\n"}
+	return Mail{
+		To:      to,
+		Subject: fmt.Sprintf(texts[kind], installation),
+		Text:    text + "\n\n" + link + "\n",
+		HTML: &mailer.Content{
+			Lang:         lang,
+			Installation: installation,
+			Heading:      heading,
+			Paragraphs:   []string{sentence},
+			Quote:        quote,
+			ButtonLabel:  button,
+			ButtonURL:    link,
+		},
+	}
 }

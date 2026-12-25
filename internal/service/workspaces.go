@@ -1054,7 +1054,7 @@ func (s *Service) invitationLink(ctx context.Context, q *store.Q, a Actor, w Wor
 	if len(locales) > 0 {
 		locale = locales[0]
 	}
-	return link, s.enqueue(ctx, q, "mail", invitationMail(name, inv.Email, locale, a.Name, w.Name, link))
+	return link, s.enqueue(ctx, q, "mail", invitationMail(name, inv.Email, locale, a.Name, w.Name, link, inv.ExpiresAt))
 }
 
 // Invite returns the invitation and its link. A new invitation replaces an open

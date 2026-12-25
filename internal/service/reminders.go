@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/emresimseeek/kura/internal/mailer"
 	"github.com/emresimseeek/kura/internal/store"
 )
 
@@ -260,13 +261,51 @@ func (s *Service) tellReminder(ctx context.Context, q *store.Q, id string, now i
 	if !to.ByEmail || to.Address == nil || s.Cfg.SMTPURL == "" || (to.RuleEnabled != nil && !*to.RuleEnabled) {
 		return nil
 	}
+	set, err := s.settings(ctx, q)
+	if err != nil {
+		return err
+	}
 	title, path := strings.TrimSpace(r.Key+" "+r.Title), "/p/"+deref(r.PageID)
 	if r.IssueID != nil {
 		path = "/i/" + *r.IssueID
 	}
-	text := mailReason("reminder", to.Locale)
-	if r.Note != "" {
-		text += "\n" + r.Note
+	return s.enqueue(ctx, q, "mail", reminderMail(set.title(), *to.Address, to.Locale, title, r.Note, s.Cfg.BaseURL+path, r.IssueID != nil))
+}
+
+func reminderMail(installation, to, locale, title, note, link string, isIssue bool) Mail {
+	lang := "en"
+	if locale == "tr" {
+		lang = "tr"
 	}
-	return s.enqueue(ctx, q, "mail", Mail{To: *to.Address, Subject: title, Text: text + "\n\n" + title + "\n" + s.Cfg.BaseURL + path + "\n"})
+	reason := mailReason("reminder", lang)
+	text := reason
+	quote := breakAddresses(title)
+	if note != "" {
+		text += "\n" + note
+		quote += "\n" + breakAddresses(note)
+	}
+	heading, button := "Reminder", "Open page"
+	if isIssue {
+		button = "Open issue"
+	}
+	if lang == "tr" {
+		heading, button = "Hatırlatma", "Sayfayı aç"
+		if isIssue {
+			button = "Issue'yu aç"
+		}
+	}
+	return Mail{
+		To:      to,
+		Subject: title,
+		Text:    text + "\n\n" + title + "\n" + link + "\n",
+		HTML: &mailer.Content{
+			Lang:         lang,
+			Installation: installation,
+			Heading:      heading,
+			Paragraphs:   []string{reason},
+			Quote:        quote,
+			ButtonLabel:  button,
+			ButtonURL:    link,
+		},
+	}
 }
