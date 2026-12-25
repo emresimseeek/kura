@@ -61,7 +61,7 @@ session is over.
 | 401 | `unauthenticated`, `two_factor_required`, `bad_credentials`, `bad_code`, `bad_key` |
 | 403 | `forbidden`, `session_required` (not possible with a key), `bad_origin`, `bad_password`, `registration_closed`, `email_unverified`, `wrong_email`, `not_linked`, `disabled`, `imported_work` (see moving a project) |
 | 404 | `not_found`, also for things the caller may not know about |
-| 409 | `stale`, `exists`, `ambiguous`, `archived` (the project is read-only), `deleted` (in the trash), `not_deleted`, `parent_deleted`, `in_use`, `needed` (the last one of its kind), `transition`, `wrong_state`, `duplicate_circle`, `from_github`, `not_on_github`, `not_connected`, `git_connected`, `git_sign_in`, `git_no_access`, `git_missing`, `git_account_gone`, `git_releases_taken`, `git_issues_taken`, `git_issues_off`, `git_issues_running` (see GitHub), `last_owner`, `last_admin`, `last_sign_in`, `already_on`, `already_linked`, `already_set_up`, `no_email`, and for a claim or a question `held`, `none_ready`, `approval_needed`, `question_open`, and for an agent `stopped`, `agent_paused`, `plan_needed` (see Issues) |
+| 409 | `stale`, `exists`, `ambiguous`, `archived` (the project is read-only), `deleted` (in the trash), `not_deleted`, `parent_deleted`, `in_use`, `needed` (the last one of its kind), `transition`, `wrong_state`, `duplicate_circle`, `from_github`, `not_on_github`, `not_connected`, `git_connected`, `git_sign_in`, `git_no_access`, `git_missing`, `git_account_gone`, `git_releases_taken`, `git_issues_taken`, `git_issues_off`, `git_issues_running` (see GitHub), `last_owner`, `last_admin`, `last_sign_in`, `already_on`, `already_linked`, `already_set_up`, `no_email`, and for a claim or a question `held`, `none_ready`, `approval_needed`, `question_open`, and for an agent or runner `stopped`, `agent_paused`, `plan_needed`, `replaced` (see Issues and Runners) |
 | 410 | `expired`, for any link that is unknown, used, withdrawn or too old, and for an upload link that is unknown, used or expired |
 | 413 | `too_large` |
 | 422 | `invalid`, `standard_unmet`, `done_unmet` (both with `missing`, see Standards), `git_token`, `git_token_classic`, `git_no_repos`, `git_branch` |
@@ -424,7 +424,7 @@ about itself, so it proves nothing and gives no right.
 | Method and path | Body | Answer |
 |---|---|---|
 | GET, POST `/workspaces/{id}/projects` | `{name, key?, description, icon, copy_from?}` | Project[] (`?archived=true` includes archived) |
-| GET, PATCH, DELETE `/projects/{id}` | `{name, key, description, icon, visibility, sprints_enabled, agent_approval, agent_quiet_minutes, agent_take_back, release_auto, agent_text, parent_done, archive_after_days, sprints_auto, standards, archived, after_id}` | ProjectDetail |
+| GET, PATCH, DELETE `/projects/{id}` | `{name, key, description, icon, visibility, sprints_enabled, agent_approval, agent_quiet_minutes, agent_take_back, agents_run, agents_rights, agents_build, agents_network, release_auto, agent_text, parent_done, archive_after_days, sprints_auto, standards, archived, after_id}` | ProjectDetail |
 | POST `/projects/{id}/move` | `{workspace_id, key?}` | `{project: ProjectDetail, unassigned: number}` |
 | PUT, DELETE `/projects/{id}/members/{user_id}` | `{role}` | `{user_id, role}` |
 | POST `/projects/{id}/statuses` | `{name, category, color, icon, waits_for_person}` | Status |
@@ -435,7 +435,7 @@ about itself, so it proves nothing and gives no right.
 
 ```ts
 Project = {id, workspace_id, key, name, description, icon, visibility: "workspace"|"private"|"public", sprints_enabled, agent_approval, release_auto,
-  agent_quiet_minutes, agent_take_back, parent_done: "off"|"tell"|"finish", archive_after_days: number, sprints_auto: boolean, sprints_auto_by: id|null, standards: "inherit"|"on"|"off", standards_enabled: boolean, dates: "inherit"|"on"|"off", dates_from: number|null, rank, archived_at, created_at, updated_at, access: "read"|"write"|"manage", issue_count, done_count,
+  agent_quiet_minutes, agent_take_back, agents_run, agents_rights: "local"|"pull_request"|"full", agents_build, agents_network, parent_done: "off"|"tell"|"finish", archive_after_days: number, sprints_auto: boolean, sprints_auto_by: id|null, standards: "inherit"|"on"|"off", standards_enabled: boolean, dates: "inherit"|"on"|"off", dates_from: number|null, rank, archived_at, created_at, updated_at, access: "read"|"write"|"manage", issue_count, done_count,
   finished_recently: number, next_due_date, statuses: Status[], types: IssueType[]}
 ProjectDetail = Project & {agent_text, transitions: Transition[], fields: CustomField[], members: {user_id, role}[], space_id,
   required_fields: {[type_id]: string[]}}
@@ -459,6 +459,7 @@ CustomField = {id, project_id, name, type, options: string[], hidden_options: st
   repository stay behind, and rules that count from a day count from now. The caller is the lead. A copy of a private
   project is private, and one of a public project is not public. What the request says itself wins. Nothing connects
   the two after that. Not with an API key (403 `session_required`).
+- `agents_run` enables runner jobs for the project (default `false`), `agents_rights` sets runner git rights (`local`, `pull_request` default, or `full`), `agents_build` allows runners to build and test (default `false`), and `agents_network` allows agent shells to access the network beyond Kura (default `false`). Turning `agents_run` off cancels open jobs in the project.
 - `agent_quiet_minutes` is how long an agent may work without a sign of life, 60 at first and 0 for
   no limit. With `agent_take_back` its issue is taken back after twice that time. `agent_text` is what
   people tell the agents of the project. Only somebody who manages the project and is signed in can write
@@ -1846,6 +1847,63 @@ WebhookBody = {event_id, kind, project_key, issue_key, assignee, actor, sent_at,
   folder and the bucket can be written. `free_bytes` is always the space for the data folder.
 - `action` in the audit log also matches a group: `user` finds every `user.*`. The log keeps the
   names of the actor and the target after they are deleted.
+
+## Runners and jobs
+
+Runners execute agents on external machines for a single owner. People endpoints require a browser session for mutations (read endpoints accept a session or API key). Runner endpoints under `/runner/*` require `Authorization: Bearer kura_runner_...` except `POST /runner/pair`. A runner token opens nothing else, and no session cookie or API key opens `/runner/*`.
+
+### People's endpoints
+
+| Method and path | Body | Answer |
+|---|---|---|
+| POST `/runners/code` | — | `{code, command, expires_at}` |
+| GET `/runners` | — | Runner[] |
+| PATCH `/runners/{id}` | `{name?, max_jobs?, paused?}` | Runner |
+| DELETE `/runners/{id}` | — | 204 |
+| GET `/agents/{id}/setup` | — | AgentSetup \| null |
+| PUT `/agents/{id}/setup` | `{runner_id, program, model, effort, instructions, wakes, works_for, at_once, max_minutes, git_name, git_email, enabled}` | AgentSetup |
+| GET `/issues/{issue}/jobs` | — | AgentJob[] |
+| GET `/jobs/{id}` | — | AgentJob |
+| GET `/jobs/{id}/steps?after=seq` | — | JobStep[] |
+| POST `/jobs/{id}/message` | `{body}` | AgentJob |
+| POST `/jobs/{id}/stop` | — | AgentJob |
+| POST `/jobs/{id}/retry` | — | AgentJob |
+
+```ts
+Runner = {id, name, version, platform, programs: {[name]: {version, signed_in, detail}}, max_jobs, paused_at, created_at, last_seen_at, online, running_jobs}
+AgentSetup = {agent_id, runner_id, program: "claude code"|"codex"|"antigravity"|"opencode", model, effort, instructions,
+  wakes: {assigned, answered, comment, mentioned, ci}, works_for: "owner"|"managers"|"members", at_once, max_minutes, git_name, git_email, enabled}
+AgentJob = {id, agent_id, issue_id, project_id, runner_id, program, reason, state: "queued"|"running"|"waiting"|"done"|"failed"|"stopped"|"canceled",
+  attempt, detail, not_before, created_at, started_at, ended_at, runner_away}
+JobStep = {job_id, seq, attempt, kind: "text"|"tool"|"result"|"message"|"status"|"error", title, body, at, ms}
+```
+
+- Pairing codes work once and expire after 10 minutes. `max_jobs` is 1..32 (default 2). `DELETE /runners/{id}` moves the runner's queued and running jobs to `waiting` and revokes their keys.
+- Only the owner of an agent may read or change its setup. `instructions` allows up to 20,000 characters; `max_minutes` is 1..1440 (default 120). Changing the runner or disabling the setup revokes running/handed job keys and moves those jobs to `waiting`.
+- `works_for` limits who may start the agent (`owner`, `managers` of the project, or anyone who can write there). Unauthorized triggers on an assigned issue without an open job set `agent_state` to `needs_approval`. External events (GitHub, imports, system) never create a job or input by themselves.
+- An agent runs at most `at_once` jobs at a time (default `1`, range `1..8`), within `max_jobs` of its runner. Queued jobs run in order: message or answer first, then begun work, then issue priority, then board rank, then age. A job whose issue has an open blocker or is in the `backlog` category stays queued with `detail` explaining why, and wakes automatically when the last blocker finishes or the issue is planned. Finishing a job wakes the runner for the next queued job immediately.
+- Live updates send `job.changed` (`{kind, id, issue_id, workspace_id, project_id}`) and `job.steps` (`{kind, id, issue_id, seq, workspace_id, project_id}`) only to people who can read the issue.
+- Step logs are purged after `job_steps_days` (admin setting, default 30 days, range 1..3650).
+- `IssueDetail.job` contains the current or newest runner job for the issue (or `null`), with `runner_away` true when queued and its runner is offline, paused or removed. An issue with a queued runner job is not reported as `not_started`.
+- Each job handoff creates a hidden ephemeral API key (`read,write`, limited to the project, `own_names: false`, name `Job KEY-1`), excluded from key listings and revoked when the job ends, stops, is canceled, paused, reassigned, or its runner is deleted.
+
+### Runner endpoints
+
+| Method and path | Body | Answer |
+|---|---|---|
+| POST `/runner/pair` | `{code, name, platform, version}` | `{token, runner}` |
+| POST `/runner/poll` | `{instance, version, platform, programs, running: [{job, attempt}], free}` | `{jobs, inputs, stop, max_jobs, paused}` |
+| POST `/runner/jobs/{id}/inputs` | `{delivered: [id], attempt?}` | `{}` |
+| POST `/runner/jobs/{id}/session` | `{attempt, session}` | `{}` |
+| POST `/runner/jobs/{id}/steps` | `{attempt, steps: [{seq, kind, title, body, at, ms}]}` | `{}` |
+| POST `/runner/jobs/{id}/end` | `{attempt, outcome: "done"|"failed"|"signed_out"|"limit"|"time"|"stopped", detail, until?, usage}` | `{}` |
+
+- `POST /runner/pair` needs no token and is rate-limited like sign-in. Invalid, used or expired codes return 410 `expired`.
+- `POST /runner/poll` waits up to 25 seconds when there is nothing to return, woken in memory on changes without holding a database transaction. A new `instance` replaces the older one; the older process receives 409 `replaced` from then on. Handed-out jobs include `project: {key, rights, build, network}` and a prompt asking the agent not to commit and to end with `Commit: <what changed, in one line>` when files changed.
+- A handed-out job counts as `running` only when the next poll names it in `running`; otherwise it is handed out again with the same `attempt` and a new key (revoking the old one). A running job absent from `running` is re-queued once with reason `resume`, and moved to `waiting` on the second interruption.
+- `POST /runner/jobs/{id}/steps` accepts at most 100 steps and 256 KiB (413 `too_large`), truncates each `body` to 4 KB on a UTF-8 boundary, and ignores duplicate `seq` values.
+- `POST /runner/jobs/{id}/end` is idempotent for the same attempt and outcome. `signed_out` moves the job to `waiting`. `limit` re-queues it with `not_before` set to `until`. Undelivered inputs on a `done` job create the next queued job.
+- Calls with an old `attempt`, missing job, wrong runner, or revoked access return 409 `stopped`.
 
 ## MCP tools
 

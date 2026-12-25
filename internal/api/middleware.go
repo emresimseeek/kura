@@ -27,6 +27,7 @@ type exchange struct {
 	w         http.ResponseWriter
 	ip, agent string
 	actor     service.Actor
+	runner    service.RunnerActor
 }
 
 type exchangeKey struct{}
@@ -41,6 +42,9 @@ func exchangeOf(ctx context.Context) *exchange {
 // ActorOf returns the caller. It has no UserID for requests without sign-in,
 // which service methods refuse on their own.
 func ActorOf(ctx context.Context) service.Actor { return exchangeOf(ctx).actor }
+
+// RunnerOf returns the paired runner caller for /runner/* routes.
+func RunnerOf(ctx context.Context) service.RunnerActor { return exchangeOf(ctx).runner }
 
 type statusWriter struct {
 	http.ResponseWriter
@@ -172,6 +176,36 @@ func (srv *Server) authenticated(next http.Handler) http.Handler {
 			limit := srv.s.Cfg.MaxUploadBytes + 1
 			if strings.HasPrefix(r.URL.Path, prefix+"/downloads/") {
 				limit = 0
+			}
+			r.Body = http.MaxBytesReader(w, r.Body, limit)
+			next.ServeHTTP(w, r)
+			return
+		}
+		if r.URL.Path == prefix+"/runner/pair" {
+			// Pairing uses a one-use code in the body; cookies and keys mean nothing here.
+			r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
+			next.ServeHTTP(w, r)
+			return
+		}
+		if strings.HasPrefix(r.URL.Path, prefix+"/runner/") {
+			// Only runner tokens open /runner/*; cookies and normal API keys are rejected.
+			header := r.Header.Get("Authorization")
+			scheme, token, _ := strings.Cut(header, " ")
+			if header == "" || !strings.EqualFold(scheme, "Bearer") {
+				writeError(w, http.StatusUnauthorized, "unauthenticated", "Use Authorization: Bearer with a runner token")
+				return
+			}
+			x := exchangeOf(r.Context())
+			ra, err := srv.s.RunnerActor(r.Context(), strings.TrimSpace(token), x.ip)
+			if err != nil {
+				srv.writeFailure(w, err)
+				return
+			}
+			x.runner = ra
+			x.actor = service.Actor{Via: "runner", IP: x.ip}
+			limit := int64(maxJSON)
+			if strings.HasSuffix(r.URL.Path, "/steps") {
+				limit = maxRunnerStepsBytes
 			}
 			r.Body = http.MaxBytesReader(w, r.Body, limit)
 			next.ServeHTTP(w, r)

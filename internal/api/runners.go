@@ -1,0 +1,118 @@
+package api
+
+import (
+	"context"
+	"net/http"
+
+	"github.com/danielgtaylor/huma/v2"
+
+	"github.com/emresimseeek/kura/internal/service"
+)
+
+const maxRunnerStepsBytes = 256 << 10
+
+func runnerRoute[In, Out any](r *router, method, path, summary string, maxBody int64, fn func(ctx context.Context, ra service.RunnerActor, in *In) (Out, error)) {
+	op := operation(method, path, summary)
+	if maxBody > 0 {
+		op.MaxBodyBytes = maxBody
+	}
+	huma.Register(r.API, op, func(ctx context.Context, in *In) (*reply[Out], error) {
+		out, err := fn(ctx, RunnerOf(ctx), in)
+		if err != nil {
+			return nil, r.failure(err)
+		}
+		return &reply[Out]{out}, nil
+	})
+}
+
+func registerRunners(r *router) {
+	// People's API.
+	route(r, "POST", "/runners/code", "Create a runner pairing code", func(ctx context.Context, a service.Actor, _ *struct{}) (service.RunnerCode, error) {
+		return r.s.CreateRunnerCode(ctx, a)
+	})
+	route(r, "GET", "/runners", "List runners", func(ctx context.Context, a service.Actor, _ *struct{}) ([]service.Runner, error) {
+		return r.s.Runners(ctx, a)
+	})
+	route(r, "PATCH", "/runners/{id}", "Update a runner", func(ctx context.Context, a service.Actor, in *struct {
+		IDPath
+		Body service.RunnerInput
+	}) (service.Runner, error) {
+		return r.s.UpdateRunner(ctx, a, in.ID, in.Body)
+	})
+	action(r, "DELETE", "/runners/{id}", "Delete a runner", func(ctx context.Context, a service.Actor, in *IDPath) error {
+		return r.s.DeleteRunner(ctx, a, in.ID)
+	})
+
+	route(r, "GET", "/agents/{id}/setup", "Get the setup of an agent", func(ctx context.Context, a service.Actor, in *IDPath) (*service.AgentSetup, error) {
+		return r.s.AgentSetup(ctx, a, in.ID)
+	})
+	route(r, "PUT", "/agents/{id}/setup", "Save the setup of an agent", func(ctx context.Context, a service.Actor, in *struct {
+		IDPath
+		Body service.AgentSetupInput
+	}) (service.AgentSetup, error) {
+		return r.s.SetAgentSetup(ctx, a, in.ID, in.Body)
+	})
+
+	route(r, "GET", "/issues/{issue}/jobs", "List jobs of an issue", func(ctx context.Context, a service.Actor, in *IssuePath) ([]service.AgentJob, error) {
+		return r.s.IssueJobs(ctx, a, in.Issue)
+	})
+	route(r, "GET", "/jobs/{id}", "Get a job", func(ctx context.Context, a service.Actor, in *IDPath) (service.AgentJob, error) {
+		return r.s.Job(ctx, a, in.ID)
+	})
+	route(r, "GET", "/jobs/{id}/steps", "List steps of a job", func(ctx context.Context, a service.Actor, in *struct {
+		IDPath
+		After int64 `query:"after" default:"-1" doc:"Return steps with seq greater than this value"`
+	}) ([]service.JobStep, error) {
+		return r.s.JobSteps(ctx, a, in.ID, in.After)
+	})
+	route(r, "POST", "/jobs/{id}/message", "Send a message to a job", func(ctx context.Context, a service.Actor, in *struct {
+		IDPath
+		Body service.JobMessageInput
+	}) (service.AgentJob, error) {
+		return r.s.MessageJob(ctx, a, in.ID, in.Body.Body)
+	})
+	route(r, "POST", "/jobs/{id}/stop", "Stop a job", func(ctx context.Context, a service.Actor, in *IDPath) (service.AgentJob, error) {
+		return r.s.StopJob(ctx, a, in.ID)
+	})
+	route(r, "POST", "/jobs/{id}/retry", "Retry a job", func(ctx context.Context, a service.Actor, in *IDPath) (service.AgentJob, error) {
+		return r.s.RetryJob(ctx, a, in.ID)
+	})
+
+	// Runner's API.
+	pairOp := operation(http.MethodPost, "/runner/pair", "Pair a runner")
+	pairOp.MaxBodyBytes = 64 << 10
+	huma.Register(r.API, pairOp, func(ctx context.Context, in *struct{ Body service.PairRunnerInput }) (*reply[service.PairedRunner], error) {
+		out, err := r.s.PairRunner(ctx, in.Body, exchangeOf(ctx).ip)
+		if err != nil {
+			return nil, r.failure(err)
+		}
+		return &reply[service.PairedRunner]{out}, nil
+	})
+	runnerRoute(r, http.MethodPost, "/runner/poll", "Poll for runner work", maxJSON, func(ctx context.Context, ra service.RunnerActor, in *struct{ Body service.RunnerPollInput }) (service.RunnerPollOutput, error) {
+		return r.s.PollRunner(ctx, ra, in.Body)
+	})
+	runnerRoute(r, http.MethodPost, "/runner/jobs/{id}/inputs", "Acknowledge delivered job inputs", maxJSON, func(ctx context.Context, ra service.RunnerActor, in *struct {
+		IDPath
+		Body service.RunnerInputsAck
+	}) (struct{}, error) {
+		return struct{}{}, r.s.RunnerInputs(ctx, ra, in.ID, in.Body)
+	})
+	runnerRoute(r, http.MethodPost, "/runner/jobs/{id}/session", "Store the program session of a job", maxJSON, func(ctx context.Context, ra service.RunnerActor, in *struct {
+		IDPath
+		Body service.RunnerSessionInput
+	}) (struct{}, error) {
+		return struct{}{}, r.s.RunnerSession(ctx, ra, in.ID, in.Body)
+	})
+	runnerRoute(r, http.MethodPost, "/runner/jobs/{id}/steps", "Append steps to a job", maxRunnerStepsBytes, func(ctx context.Context, ra service.RunnerActor, in *struct {
+		IDPath
+		Body service.RunnerStepsInput
+	}) (struct{}, error) {
+		return struct{}{}, r.s.RunnerSteps(ctx, ra, in.ID, in.Body)
+	})
+	runnerRoute(r, http.MethodPost, "/runner/jobs/{id}/end", "End a job", maxJSON, func(ctx context.Context, ra service.RunnerActor, in *struct {
+		IDPath
+		Body service.RunnerEndInput
+	}) (struct{}, error) {
+		return struct{}{}, r.s.RunnerEnd(ctx, ra, in.ID, in.Body)
+	})
+}
