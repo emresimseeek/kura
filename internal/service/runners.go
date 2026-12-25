@@ -4230,7 +4230,7 @@ func (s *Service) refreshJobWait(ctx context.Context, q *store.Q, issueID string
 					return err
 				}
 			}
-		case isWaitDetailText(j.Detail):
+		case isWaitDetailText(j.Detail) && !oneOf(j.WaitCause, waitCauseDayLimit, waitCauseMonthLimit):
 			if err := q.Exec(ctx, `UPDATE agent_jobs SET detail = '' WHERE id = ?`, j.ID); err != nil {
 				return err
 			}
