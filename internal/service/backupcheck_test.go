@@ -44,7 +44,8 @@ func TestCheckBackup(t *testing.T) {
 		}
 
 		flipped := bytes.Clone(raw)
-		flipped[len(flipped)/2] ^= 1
+		// In the checksum of the content: some bits of packed data can change without changing the content.
+		flipped[len(flipped)-8] ^= 1
 		for name, r := range map[string]io.Reader{
 			"cut":        bytes.NewReader(raw[:len(raw)-20]),
 			"flipped":    bytes.NewReader(flipped),
