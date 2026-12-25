@@ -590,7 +590,7 @@ func (s *Service) TeamNodes(ctx context.Context, a Actor, projectID, of string) 
 			ORDER BY CASE j.state WHEN 'running' THEN 0 WHEN 'waiting' THEN 1 ELSE 2 END, j.id DESC`, projectID); err != nil {
 			return nil, err
 		}
-		if err := fillJobs(ctx, q, openJobs, nowMs); err != nil {
+		if err := fillJobs(ctx, q, openJobs, a.UserID, nowMs); err != nil {
 			return nil, err
 		}
 		activeByAgent := make(map[string]*AgentJob, len(out))
@@ -1431,7 +1431,7 @@ func loadTalkByAgent(ctx context.Context, q *store.Q, projectID, agentID string)
 	return t, orNotFound(err)
 }
 
-func latestTalkJob(ctx context.Context, q *store.Q, talkID string, now int64) (*AgentJob, error) {
+func latestTalkJob(ctx context.Context, q *store.Q, talkID, viewer string, now int64) (*AgentJob, error) {
 	var jobs []AgentJob
 	if err := q.Select(ctx, &jobs, jobSelect+`WHERE j.talk_id = ? ORDER BY CASE WHEN j.state IN ('queued', 'running', 'waiting') THEN 0 ELSE 1 END, j.id DESC LIMIT 1`, talkID); err != nil {
 		return nil, err
@@ -1439,7 +1439,7 @@ func latestTalkJob(ctx context.Context, q *store.Q, talkID string, now int64) (*
 	if len(jobs) == 0 {
 		return nil, nil
 	}
-	if err := fillJobs(ctx, q, jobs, now); err != nil {
+	if err := fillJobs(ctx, q, jobs, viewer, now); err != nil {
 		return nil, err
 	}
 	return &jobs[0], nil
@@ -1470,7 +1470,7 @@ func (s *Service) ProjectTalks(ctx context.Context, a Actor, projectID string) (
 	now := s.clock().UnixMilli()
 	for i := range out {
 		out[i].AgentName = PersonName(out[i].AgentKind, out[i].AgentName, out[i].OwnerName)
-		j, err := latestTalkJob(ctx, q, out[i].ID, now)
+		j, err := latestTalkJob(ctx, q, out[i].ID, a.UserID, now)
 		if err != nil {
 			return nil, err
 		}
@@ -1496,7 +1496,7 @@ func (s *Service) ProjectTalk(ctx context.Context, a Actor, projectID, agentID s
 	if err != nil {
 		return ProjectTalk{}, err
 	}
-	t.Job, err = latestTalkJob(ctx, q, t.ID, s.clock().UnixMilli())
+	t.Job, err = latestTalkJob(ctx, q, t.ID, a.UserID, s.clock().UnixMilli())
 	return t, err
 }
 
@@ -1525,7 +1525,7 @@ func (s *Service) TalkJobs(ctx context.Context, a Actor, projectID, agentID stri
 	if err := q.Select(ctx, &out, jobSelect+`WHERE j.talk_id = ? ORDER BY j.id DESC LIMIT 50`, t.ID); err != nil {
 		return nil, err
 	}
-	if err := fillJobs(ctx, q, out, now); err != nil {
+	if err := fillJobs(ctx, q, out, a.UserID, now); err != nil {
 		return nil, err
 	}
 	return out, nil
@@ -1879,7 +1879,7 @@ func (s *Service) PostTalkMessage(ctx context.Context, a Actor, projectID, agent
 			s.wakeRunners(q, deref(target.RunnerID))
 		}
 		single := []AgentJob{target}
-		if err := fillJobs(ctx, q, single, now); err != nil {
+		if err := fillJobs(ctx, q, single, a.UserID, now); err != nil {
 			return err
 		}
 		out = single[0]

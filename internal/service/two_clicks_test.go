@@ -375,6 +375,10 @@ func TestWaitCausesComputed(t *testing.T) {
 		if gotAway.WaitCause != waitCauseRunnerAway || !strings.Contains(gotAway.Detail, "VPS") {
 			t.Fatalf("expected runner_away for VPS, got cause=%q detail=%q", gotAway.WaitCause, gotAway.Detail)
 		}
+		// Somebody else reads why the work waits, but nothing about the computer.
+		if other := must(e.Job(ctx, e.join("Mia Reader", "member"), j1ID))(t); other.WaitCause != waitCauseRunnerAway || other.Detail != "The runner is away" {
+			t.Fatalf("for somebody else: cause=%q detail=%q", other.WaitCause, other.Detail)
+		}
 
 		// Bring runner back online and start i1 on f.bot (at_once=1).
 		p1 := f.poll("inst-wc", nil, 2)

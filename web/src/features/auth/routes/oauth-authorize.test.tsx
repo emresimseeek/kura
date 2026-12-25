@@ -57,6 +57,18 @@ afterEach(() => {
 });
 
 describe("/oauth/authorize", () => {
+  it("does not choose deleting for a program that asks for it", async () => {
+    mockApi({
+      ...signedIn,
+      "GET /oauth/request": makeRequest({ scopes: ["read", "write", "delete"] }),
+    });
+    renderApp(`/oauth/authorize?${query}`);
+
+    expect(await screen.findByRole("combobox", { name: "It may" })).toHaveTextContent(
+      "Read and write",
+    );
+  });
+
   it("renders a known local request, hides the query from the tab title, and stores nothing", async () => {
     mockApi({
       ...signedIn,

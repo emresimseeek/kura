@@ -510,9 +510,17 @@ func (j *AgentJob) fill(now int64) {
 	}
 }
 
+func ownRunnerText(j *AgentJob, viewer, others, own string, args ...any) string {
+	if viewer == "" || viewer != j.RunnerOwnerID {
+		return others
+	}
+	return fmt.Sprintf(own, args...)
+}
+
 // fillJobs populates computed fields on jobs and derives live capacity/runner wait causes
 // with at most three batched queries across the entire slice (zero per-job queries).
-func fillJobs(ctx context.Context, q *store.Q, jobs []AgentJob, now int64) error {
+// Only the owner of a runner reads its name, its quiet hours and how full it is; viewer is who asks.
+func fillJobs(ctx context.Context, q *store.Q, jobs []AgentJob, viewer string, now int64) error {
 	if len(jobs) == 0 {
 		return nil
 	}
@@ -538,19 +546,19 @@ func fillJobs(ctx context.Context, q *store.Q, jobs []AgentJob, now int64) error
 		rName := cmp.Or(j.RunnerName, "runner")
 		if j.RunnerPausedAt != nil {
 			j.WaitCause = waitCauseRunnerPaused
-			j.Detail = fmt.Sprintf("Runner %s is paused", rName)
+			j.Detail = ownRunnerText(j, viewer, "The runner is paused", "Runner %s is paused", rName)
 			continue
 		}
 		if j.RunnerLastSeenAt == nil || now-*j.RunnerLastSeenAt > runnerOnlineWindow.Milliseconds() {
 			j.WaitCause = waitCauseRunnerAway
-			j.Detail = fmt.Sprintf("Runner %s is away", rName)
+			j.Detail = ownRunnerText(j, viewer, "The runner is away", "Runner %s is away", rName)
 			continue
 		}
 		zone := location(j.RunnerOwnerTimeZone)
 		if quiet, quietEnd := inQuietHours(fromJSON[QuietHours](j.RunnerQuietHoursRaw), zone, nowTime); quiet {
 			j.WaitCause = waitCauseQuietHours
 			until := time.UnixMilli(quietEnd).In(zone).Format("15:04")
-			j.Detail = fmt.Sprintf("Quiet hours on %s (until %s)", rName, until)
+			j.Detail = ownRunnerText(j, viewer, "The runner has quiet hours", "Quiet hours on %s (until %s)", rName, until)
 			continue
 		}
 		needCap = append(needCap, i)
@@ -674,7 +682,7 @@ func fillJobs(ctx context.Context, q *store.Q, jobs []AgentJob, now int64) error
 		if j.RunnerMaxJobs > 0 {
 			if rAct := runnerActive[*j.RunnerID]; rAct >= j.RunnerMaxJobs {
 				j.WaitCause = waitCauseRunnerFull
-				j.Detail = fmt.Sprintf("%d of %d jobs run on %s", rAct, j.RunnerMaxJobs, rName)
+				j.Detail = ownRunnerText(j, viewer, "The runner is full", "%d of %d jobs run on %s", rAct, j.RunnerMaxJobs, rName)
 				continue
 			}
 		}
@@ -1477,7 +1485,7 @@ func (s *Service) IssueJobs(ctx context.Context, a Actor, ref string) ([]AgentJo
 	if err := q.Select(ctx, &out, jobSelect+`WHERE j.issue_id = ? ORDER BY j.id DESC LIMIT 50`, is.ID); err != nil {
 		return nil, err
 	}
-	if err := fillJobs(ctx, q, out, now); err != nil {
+	if err := fillJobs(ctx, q, out, a.UserID, now); err != nil {
 		return nil, err
 	}
 	return out, nil
@@ -1509,7 +1517,7 @@ func (s *Service) Job(ctx context.Context, a Actor, id string) (AgentJob, error)
 		}
 	}
 	single := []AgentJob{j}
-	if err := fillJobs(ctx, q, single, s.clock().UnixMilli()); err != nil {
+	if err := fillJobs(ctx, q, single, a.UserID, s.clock().UnixMilli()); err != nil {
 		return AgentJob{}, err
 	}
 	return single[0], nil
@@ -1551,7 +1559,7 @@ func (s *Service) JobSteps(ctx context.Context, a Actor, id string, after int64)
 	return out, err
 }
 
-func latestIssueJob(ctx context.Context, q *store.Q, issueID string, now int64) (*AgentJob, error) {
+func latestIssueJob(ctx context.Context, q *store.Q, issueID, viewer string, now int64) (*AgentJob, error) {
 	var jobs []AgentJob
 	if err := q.Select(ctx, &jobs, jobSelect+`WHERE j.issue_id = ? ORDER BY CASE WHEN j.state IN ('queued', 'running', 'waiting') THEN 0 ELSE 1 END, j.id DESC LIMIT 1`, issueID); err != nil {
 		return nil, err
@@ -1559,7 +1567,7 @@ func latestIssueJob(ctx context.Context, q *store.Q, issueID string, now int64) 
 	if len(jobs) == 0 {
 		return nil, nil
 	}
-	if err := fillJobs(ctx, q, jobs, now); err != nil {
+	if err := fillJobs(ctx, q, jobs, viewer, now); err != nil {
 		return nil, err
 	}
 	return &jobs[0], nil
@@ -1673,7 +1681,7 @@ func (s *Service) MessageJob(ctx context.Context, a Actor, id string, body strin
 			s.wakeRunners(q, deref(target.RunnerID))
 		}
 		single := []AgentJob{target}
-		if err := fillJobs(ctx, q, single, now); err != nil {
+		if err := fillJobs(ctx, q, single, a.UserID, now); err != nil {
 			return err
 		}
 		out = single[0]
@@ -1739,7 +1747,7 @@ func (s *Service) StopJob(ctx context.Context, a Actor, id string) (AgentJob, er
 		out, err = loadJob(ctx, q, j.ID)
 		if err == nil {
 			single := []AgentJob{out}
-			err = fillJobs(ctx, q, single, s.clock().UnixMilli())
+			err = fillJobs(ctx, q, single, a.UserID, s.clock().UnixMilli())
 			out = single[0]
 		}
 		return err
@@ -1795,7 +1803,7 @@ func (s *Service) RetryJobWith(ctx context.Context, a Actor, id string, in Retry
 				return errForbidden
 			}
 			single := []AgentJob{j}
-			if err := fillJobs(ctx, q, single, s.clock().UnixMilli()); err != nil {
+			if err := fillJobs(ctx, q, single, a.UserID, s.clock().UnixMilli()); err != nil {
 				return err
 			}
 			out = single[0]
@@ -1857,7 +1865,7 @@ func (s *Service) RetryJobWith(ctx context.Context, a Actor, id string, in Retry
 			out, err = loadJob(ctx, q, j.ID)
 			if err == nil {
 				single := []AgentJob{out}
-				err = fillJobs(ctx, q, single, s.clock().UnixMilli())
+				err = fillJobs(ctx, q, single, a.UserID, s.clock().UnixMilli())
 				out = single[0]
 			}
 			return err
@@ -1985,7 +1993,7 @@ func (s *Service) RetryJobWith(ctx context.Context, a Actor, id string, in Retry
 		out, err = loadJob(ctx, q, targetID)
 		if err == nil {
 			single := []AgentJob{out}
-			err = fillJobs(ctx, q, single, now)
+			err = fillJobs(ctx, q, single, a.UserID, now)
 			out = single[0]
 		}
 		return err

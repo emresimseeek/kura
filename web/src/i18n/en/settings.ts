@@ -155,7 +155,8 @@ export const settings = {
   "security.current": "Current password",
   "security.changePassword": "Change password",
   "security.setPassword": "Set password",
-  "security.passwordSaved": "The password is changed. Other sessions were signed out.",
+  "security.passwordSaved":
+    "The password is changed. Other sessions were signed out, and programs that you connected in the browser have to connect again.",
   "security.twoFactor": "Two-factor sign-in",
   "security.twoFactorHint":
     "Asks for a code from your authenticator app after the password. A sign-in through a linked account does not ask for the code.",

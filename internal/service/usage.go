@@ -269,6 +269,8 @@ func (s *Service) usage(ctx context.Context, q *store.Q, a Actor, projects []str
 	f.add("COALESCE(j.started_at, j.created_at) >= ?", since.UnixMilli())
 	f.add("j.issue_id IS NULL OR i.deleted_at IS NULL")
 	f.add("EXISTS (SELECT 1 FROM agent_job_usage u WHERE u.job_id = j.id)")
+	// A talk belongs to the owner of the agent alone, and so does what it used.
+	f.add("j.issue_id IS NOT NULL OR EXISTS (SELECT 1 FROM users t WHERE t.id = j.agent_id AND t.owner_id = ?)", a.UserID)
 	// An epic is at most two levels above. One in the trash holds nothing.
 	if err := q.Select(ctx, &r.runs, `SELECT j.id, COALESCE(j.started_at, j.created_at) AS started_at,
 			j.issue_id IS NULL AS is_talk,

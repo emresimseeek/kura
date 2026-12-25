@@ -105,7 +105,7 @@ func (s *Service) ProjectJobs(ctx context.Context, a Actor, projectID string, qr
 		out.NextCursor = &next
 		out.Jobs = out.Jobs[:limit]
 	}
-	if err := fillJobs(ctx, q, out.Jobs, now); err != nil {
+	if err := fillJobs(ctx, q, out.Jobs, a.UserID, now); err != nil {
 		return out, err
 	}
 	return out, nil
@@ -222,7 +222,7 @@ func (s *Service) AgentJobs(ctx context.Context, a Actor, agentID string, qry Jo
 		out.NextCursor = &next
 		out.Jobs = out.Jobs[:limit]
 	}
-	if err := fillJobs(ctx, q, out.Jobs, now); err != nil {
+	if err := fillJobs(ctx, q, out.Jobs, a.UserID, now); err != nil {
 		return out, err
 	}
 	return out, nil

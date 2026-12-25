@@ -475,6 +475,10 @@ func (s *Service) endSessions(ctx context.Context, q *store.Q, userID, id, keep 
 		if err := q.Exec(ctx, `DELETE FROM sessions WHERE user_id = ? AND id <> ?`, userID, keep); err != nil {
 			return err
 		}
+		// A program that was allowed a moment ago has not fetched its tokens yet.
+		if err := q.Exec(ctx, `DELETE FROM oauth_codes WHERE user_id = ? AND used_at IS NULL`, userID); err != nil {
+			return err
+		}
 	} else if n, err := q.ExecN(ctx, `DELETE FROM sessions WHERE user_id = ? AND id = ?`, userID, id); err != nil {
 		return err
 	} else if n == 0 {
@@ -840,7 +844,8 @@ func dropOtherAccess(ctx context.Context, q *store.Q, userID string) error {
 		AND user_id IN (SELECT id FROM users WHERE id = ? OR owner_id = ?)`, store.Now(), userID, userID)
 }
 
-// replacePassword also ends open links and all sessions but the one to keep.
+// replacePassword also ends open links, the programs connected by a sign-in in the browser
+// and all sessions but the one to keep. API keys stay.
 func (s *Service) replacePassword(ctx context.Context, q *store.Q, userID, hash, keepSession string) error {
 	// Waits for a sign-in with the old password, whose session must end too.
 	if err := q.Lock(ctx, "users", userID); err != nil {
@@ -850,6 +855,10 @@ func (s *Service) replacePassword(ctx context.Context, q *store.Q, userID, hash,
 		return err
 	}
 	if err := q.Exec(ctx, `DELETE FROM password_resets WHERE user_id = ?`, userID); err != nil {
+		return err
+	}
+	if err := q.Exec(ctx, `UPDATE api_keys SET revoked_at = ? WHERE kind = 'browser' AND revoked_at IS NULL
+		AND user_id IN (SELECT id FROM users WHERE owner_id = ?)`, store.Now(), userID); err != nil {
 		return err
 	}
 	return s.endSessions(ctx, q, userID, "", keepSession)

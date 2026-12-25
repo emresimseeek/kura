@@ -232,7 +232,7 @@ NotificationRule = {workspace_id, enabled: boolean, email: boolean, project_ids:
   and `last_admin` for the only administrator. Sessions, keys, agents and saved filters go
   too. Issues, comments, pages, time and history stay without a name.
 - `password` and `current` can be left out when `has_password` is false.
-- DELETE `/me/sessions` ends all sessions except the current one. In ApiKey, `limited` with
+- DELETE `/me/sessions` ends all sessions except the current one, and takes back browser sign-ins of programs that have not fetched their tokens yet. A changed or reset password also ends the programs that were connected in the browser; API keys stay. In ApiKey, `limited` with
   empty `project_ids` means that the key's projects are gone, not that it sees all of them.
 - PATCH `/me/api-keys/{id}` changes a key without a new secret, for the person who manages it. Its
   scopes stay as they were made. The rules are those of a new key: a time to expire lies in the
@@ -1037,7 +1037,7 @@ UsageShare = {id: string|null, name, runs: number, input: number, cache_write: n
   the sum without `cache_read`, which is often ten times as much as the rest.
 - PUT `/usage` is deprecated and will be removed in 3.0. It keeps the 64 KiB body limit, requires an agent key with scope `write` (else 403 `forbidden`), validates the legacy body (else 422 `invalid` or 413 `too_large`), stores nothing, emits no event, and answers `{saved: 0, refused: []}`.
 - On `GET /issues/{issue}/runs`, a run started by a runner job returns `usage` summed from `agent_job_usage` for that job (all attempts and helpers). A run connected over MCP returns `usage: null`.
-- The reports cover the last 12 weeks, as Flow does, by the week in which a job began (`COALESCE(started_at, created_at)`), include only jobs with rows in `agent_job_usage`, and leave out issues in the trash. Helper work counts toward the job and its model; a fallback program counts under its own model. Talks count toward the project, workspace, agent, model, and week, not toward `epics`.
+- The reports cover the last 12 weeks, as Flow does, by the week in which a job began (`COALESCE(started_at, created_at)`), include only jobs with rows in `agent_job_usage`, and leave out issues in the trash. Helper work counts toward the job and its model; a fallback program counts under its own model. Talks count toward the project, workspace, agent, model, and week, not toward `epics`, and only for the owner of the agent.
 - `models`, `agents`, and `epics` or `projects` each split the same sum, most tokens first. In `models`, a job counts once for each of its models. The epic is the one that an issue has now; an `id` of `null` stands for issues without an epic and for deleted agents. For a workspace only projects that the caller can read are counted. Whoever can read an issue can read what it used; public pages never show it.
 
 ## Comments, files, history
@@ -2089,7 +2089,7 @@ browser without copying an API key. These endpoints live outside `/api/v1`:
 - 401 answers on `/mcp` include `WWW-Authenticate: Bearer resource_metadata="{base}/.well-known/oauth-protected-resource/mcp"` (with `error="invalid_token"` when credentials were sent). Only `/mcp` carries that header.
 - Allowed redirect URIs: `http` on `localhost`, `127.0.0.1`, or `[::1]` (any port and path, port ignored when matching per RFC 8252 §7.3), plus an exact allowlist of documented client callbacks (`https://antigravity.google/oauth-callback`, `https://antigravity.google.com/oauth/callback`, `https://claude.ai/api/mcp/auth_callback`, `https://claude.com/api/mcp/auth_callback`, `https://vscode.dev/redirect`).
 - `GET /api/v1/oauth/request` and `POST /api/v1/oauth/decision` require a browser session (API keys are refused with 403 `session_required`) and never redirect on invalid requests. On `allow: false`, `decision` returns a redirect with `error=access_denied`, `state`, and `iss`.
-- Access tokens (`kura_at_`, 1 hour) work only at `/mcp` and are refused at `/api/v1`. Refresh tokens (`kura_rt_`, 90 days sliding, rotated on refresh with a 60 s grace window) work only at `/oauth/token`. Reusing a code or a replaced refresh token after the grace window revokes the whole connection and writes an audit entry.
+- Access tokens (`kura_at_`, 1 hour) work only at `/mcp` and are refused at `/api/v1`. Refresh tokens (`kura_rt_`, 90 days sliding, rotated on refresh) work only at `/oauth/token`. For 60 s a replaced refresh token still answers with a new access token and the same successor, for several sessions that renew at once. Reusing a code, or a replaced refresh token after that window or after its successor was used, revokes the whole connection and writes an audit entry.
 - A browser connection is stored in `api_keys` with `kind = "browser"`, `own_names = false`, `name = computer`, and a random unreturned hash. Revoking the connection or losing access ends all tokens at once. Reconnecting the same program and computer name replaces the old connection row.
 - `register`, `token`, `revoke`, `request`, and `decision` are limited to 50 requests per 15 minutes per client address.
 

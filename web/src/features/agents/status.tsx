@@ -145,7 +145,7 @@ export function jobWaitText(job: Pick<AgentJob, "wait_cause" | "detail">): strin
         if (m?.[1] && m[2] && m[3]) {
           return t("agents.run.wait.runner_full", { used: m[1], limit: m[2], runner: m[3] });
         }
-        return job.detail;
+        return t("agents.run.wait.runner_full_other");
       }
       case "agent_full": {
         const m = /^(\d+) of (\d+) jobs run for this agent$/.exec(job.detail);
@@ -164,17 +164,17 @@ export function jobWaitText(job: Pick<AgentJob, "wait_cause" | "detail">): strin
       case "runner_paused": {
         const m = /^Runner (.+) is paused$/.exec(job.detail);
         if (m?.[1]) return t("agents.run.wait.runner_paused", { runner: m[1] });
-        return job.detail;
+        return t("agents.run.wait.runner_paused_other");
       }
       case "runner_away": {
         const m = /^Runner (.+) is away$/.exec(job.detail);
         if (m?.[1]) return t("agents.run.wait.runner_away", { runner: m[1] });
-        return job.detail;
+        return t("agents.run.wait.runner_away_other");
       }
       case "quiet_hours": {
         const m = /^Quiet hours on (.+) \(until ([^)]+)\)$/.exec(job.detail);
         if (m?.[1] && m[2]) return t("agents.run.wait.quiet_hours", { runner: m[1], until: m[2] });
-        return job.detail;
+        return t("agents.run.wait.quiet_hours_other");
       }
     }
     if (knownWaitCauses.has(job.wait_cause)) {

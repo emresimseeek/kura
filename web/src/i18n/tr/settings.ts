@@ -158,7 +158,8 @@ export const settings: Translation<typeof english> = {
   "security.current": "Mevcut parola",
   "security.changePassword": "Parolayı değiştir",
   "security.setPassword": "Parola belirle",
-  "security.passwordSaved": "Parola değişti. Diğer oturumlar kapatıldı.",
+  "security.passwordSaved":
+    "Parola değişti. Diğer oturumlar kapatıldı, tarayıcıdan bağladığın programların yeniden bağlanması gerekiyor.",
   "security.twoFactor": "İki adımlı doğrulama",
   "security.twoFactorHint":
     "Paroladan sonra authenticator uygulamasından bir kod ister. Bağlı bir hesapla girişte kod istenmez.",

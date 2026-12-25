@@ -215,6 +215,9 @@ func TestOAuthClockLifecycleAndReuse(t *testing.T) {
 		}, "192.0.2.1"))(t)
 		must(e.OAuthAccessActor(ctx, tok2.AccessToken, "192.0.2.1"))(t)
 		must(e.OAuthAccessActor(ctx, tok3.AccessToken, "192.0.2.1"))(t)
+		if tok3.RefreshToken != tok2.RefreshToken {
+			t.Fatal("the grace gave out a second chain of tokens")
+		}
 
 		// Reuse old refresh after grace window ends the entire connection and leaves an audit row.
 		now = now.Add(31 * time.Second)
@@ -440,4 +443,81 @@ func TestOAuthRightsRefusedAndCodeReplay(t *testing.T) {
 			t.Fatalf("disabled user exchange err = %v", err)
 		}
 	})
+}
+
+// Once the token that followed is used too, the old one is no slow second session any more.
+func TestOAuthOldTokenAfterItsSuccessorEndsTheConnection(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		now := time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
+		e.clock = func() time.Time { return now }
+		connect, _ := oauthConnector(e, addTestSession(e, e.owner))
+		first, clientID := connect("Mac")
+		refresh := func(token string) (OAuthTokenOutput, error) {
+			return e.ExchangeOAuthToken(ctx, OAuthTokenInput{GrantType: "refresh_token", RefreshToken: token, ClientID: clientID}, "192.0.2.1")
+		}
+		second := must(refresh(first.RefreshToken))(t)
+		third := must(refresh(second.RefreshToken))(t)
+		now = now.Add(10 * time.Second)
+		if _, err := refresh(first.RefreshToken); oauthErrCode(err) != "invalid_grant" {
+			t.Fatalf("old token after its successor: %v", err)
+		}
+		e.refused(skip(e.OAuthAccessActor(ctx, third.AccessToken, "192.0.2.1")), "bad_key")
+		if n := e.count(`SELECT COUNT(*) FROM audit_log WHERE action = 'oauth.refresh_reused'`); n != 1 {
+			t.Fatalf("%d audit entries, want 1", n)
+		}
+	})
+}
+
+func TestOAuthEndsWithThePassword(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		owner := addTestSession(e, e.owner)
+		connect, allow := oauthConnector(e, owner)
+		tok, _ := connect("Mac")
+		key := e.key(owner, "", nil)
+
+		// Ending the sessions takes back what was allowed but not fetched; connections stay.
+		waiting := allow("Linux")
+		e.ok(e.RevokeSession(ctx, owner, ""))
+		if _, err := waiting(); oauthErrCode(err) != "invalid_grant" {
+			t.Fatalf("code after the sessions ended: %v", err)
+		}
+		must(e.OAuthAccessActor(ctx, tok.AccessToken, "192.0.2.1"))(t)
+
+		waiting = allow("Linux")
+		e.ok(e.ChangePassword(ctx, owner, "", "another long password"))
+		if _, err := waiting(); oauthErrCode(err) != "invalid_grant" {
+			t.Fatalf("code after the password changed: %v", err)
+		}
+		e.refused(skip(e.OAuthAccessActor(ctx, tok.AccessToken, "192.0.2.1")), "bad_key")
+		if n := e.count(`SELECT COUNT(*) FROM api_keys WHERE revoked_at IS NULL AND id = '` + key.KeyID + `'`); n != 1 {
+			t.Error("the API key ended with the password")
+		}
+	})
+}
+
+// oauthConnector registers a program. connect allows it and fetches its tokens; allow leaves the fetching to the caller.
+func oauthConnector(e *env, who Actor) (connect func(computer string) (OAuthTokenOutput, string), allow func(computer string) func() (OAuthTokenOutput, error)) {
+	e.t.Helper()
+	ctx := e.t.Context()
+	reg := must(e.RegisterOAuthClient(OAuthRegisterInput{ClientName: "Codex", RedirectURIs: []string{"http://127.0.0.1:6000/cb"}}, "192.0.2.1"))(e.t)
+	verifier, challenge := pkcePair("d-valid-pkce-verifier-string-with-43-plus-chars-4")
+	req := oauthQuery(map[string]string{
+		"client_id": reg.ClientID, "redirect_uri": "http://127.0.0.1:6000/cb",
+		"response_type": "code", "code_challenge": challenge, "code_challenge_method": "S256",
+	})
+	allow = func(computer string) func() (OAuthTokenOutput, error) {
+		dec := must(e.DecideOAuth(ctx, who, OAuthDecisionInput{Request: req, Allow: true, WorkspaceID: &e.ws.ID, Scopes: []string{"read", "write"}, Computer: computer}))(e.t)
+		code := must(url.Parse(dec.RedirectTo))(e.t).Query().Get("code")
+		return func() (OAuthTokenOutput, error) {
+			return e.ExchangeOAuthToken(ctx, OAuthTokenInput{
+				GrantType: "authorization_code", Code: code, RedirectURI: "http://127.0.0.1:6000/cb", ClientID: reg.ClientID, CodeVerifier: verifier,
+			}, "192.0.2.1")
+		}
+	}
+	connect = func(computer string) (OAuthTokenOutput, string) {
+		return must(allow(computer)())(e.t), reg.ClientID
+	}
+	return connect, allow
 }

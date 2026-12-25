@@ -219,7 +219,7 @@ func TestUsageOfJobsAndRuns(t *testing.T) {
 			}
 			return strings.Join(out, ", ")
 		}
-		r := must(e.ProjectUsage(ctx, viewer, e.p.ID))(t)
+		r := must(e.ProjectUsage(ctx, e.owner, e.p.ID))(t)
 		if r.Runs != 4 || len(r.Weeks) != flowWeeks || r.Weeks[flowWeeks-1].Runs != 4 || r.Weeks[flowWeeks-1].Output != 470 || r.Projects != nil {
 			t.Fatalf("unexpected project usage: %+v", r)
 		}
@@ -235,12 +235,17 @@ func TestUsageOfJobsAndRuns(t *testing.T) {
 		if got := show(r.Epics); got != "Import 2: 350,  1: 50" {
 			t.Errorf("epics: %s", got)
 		}
+		// Other people do not see what a talk used: it belongs to the owner of the agent.
+		others := must(e.ProjectUsage(ctx, viewer, e.p.ID))(t)
+		if got := show(others.Agents); others.Runs != 3 || got != "AdaBot · Olga Owner 2: 250, NoraBot · Olga Owner 1: 150" {
+			t.Errorf("for somebody else: %d runs, %s", others.Runs, got)
+		}
 		for name, tt := range map[string]struct {
 			a    Actor
 			want string
 		}{
 			"the owner":                           {e.owner, "Secret 1: 1000, Nova 4: 470"},
-			"somebody who cannot see one project": {viewer, "Nova 4: 470"},
+			"somebody who cannot see one project": {viewer, "Nova 3: 400"},
 			"a key for one project":               {e.key(e.owner, "", nil, secret.ID), "Secret 1: 1000"},
 		} {
 			got := must(e.WorkspaceUsage(ctx, tt.a, e.ws.ID))(t)

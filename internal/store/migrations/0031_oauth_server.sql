@@ -29,6 +29,8 @@ CREATE TABLE oauth_tokens (
   client_id TEXT NOT NULL,
   expires_at BIGINT NOT NULL,
   replaced_at BIGINT,
+  -- The token that followed this one, sealed. Within the grace it is given out again.
+  successor TEXT NOT NULL DEFAULT '',
   created_at BIGINT NOT NULL
 );
 CREATE INDEX oauth_tokens_key ON oauth_tokens (api_key_id);

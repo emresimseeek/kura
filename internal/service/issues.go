@@ -509,7 +509,7 @@ func (s *Service) Issue(ctx context.Context, a Actor, ref string) (IssueDetail, 
 	if d.Stop, err = stopOf(ctx, q, d.Issue); err != nil {
 		return d, err
 	}
-	if d.Job, err = latestIssueJob(ctx, q, is.ID, s.clock().UnixMilli()); err != nil {
+	if d.Job, err = latestIssueJob(ctx, q, is.ID, a.UserID, s.clock().UnixMilli()); err != nil {
 		return d, err
 	}
 	if d.Review, err = s.latestIssueReview(ctx, q, acc.Project, is.ID); err != nil {

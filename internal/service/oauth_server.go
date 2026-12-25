@@ -1001,14 +1001,19 @@ func (s *Service) findOrCreateProgramAgent(ctx context.Context, q *store.Q, owne
 }
 
 func issueOAuthTokens(ctx context.Context, q *store.Q, apiKeyID, clientID, scopes string, now int64) (OAuthTokenOutput, error) {
-	access := randomToken(OAuthAccessPrefix)
 	refresh := randomToken(OAuthRefreshPrefix)
 	if err := q.Insert(ctx, "oauth_tokens", "token_hash, api_key_id, kind, client_id, expires_at, created_at",
-		hashToken(access), apiKeyID, "access", clientID, now+oauthAccessLifetime.Milliseconds(), now); err != nil {
+		hashToken(refresh), apiKeyID, "refresh", clientID, now+oauthRefreshLifetime.Milliseconds(), now); err != nil {
 		return OAuthTokenOutput{}, err
 	}
+	return issueOAuthAccess(ctx, q, apiKeyID, clientID, scopes, refresh, now)
+}
+
+// issueOAuthAccess gives out a new access token next to a refresh token that is stored already.
+func issueOAuthAccess(ctx context.Context, q *store.Q, apiKeyID, clientID, scopes, refresh string, now int64) (OAuthTokenOutput, error) {
+	access := randomToken(OAuthAccessPrefix)
 	if err := q.Insert(ctx, "oauth_tokens", "token_hash, api_key_id, kind, client_id, expires_at, created_at",
-		hashToken(refresh), apiKeyID, "refresh", clientID, now+oauthRefreshLifetime.Milliseconds(), now); err != nil {
+		hashToken(access), apiKeyID, "access", clientID, now+oauthAccessLifetime.Milliseconds(), now); err != nil {
 		return OAuthTokenOutput{}, err
 	}
 	return OAuthTokenOutput{
@@ -1054,8 +1059,9 @@ func (s *Service) refreshOAuthToken(ctx context.Context, in OAuthTokenInput, ip 
 			ClientID   string `db:"client_id"`
 			ExpiresAt  int64  `db:"expires_at"`
 			ReplacedAt *int64 `db:"replaced_at"`
+			Successor  string `db:"successor"`
 		}
-		if err := q.Get(ctx, &tok, `SELECT api_key_id, client_id, expires_at, replaced_at FROM oauth_tokens WHERE token_hash = ? AND kind = 'refresh'`, tokenHash); err != nil {
+		if err := q.Get(ctx, &tok, `SELECT api_key_id, client_id, expires_at, replaced_at, successor FROM oauth_tokens WHERE token_hash = ? AND kind = 'refresh'`, tokenHash); err != nil {
 			if store.NotFound(err) {
 				protoErr = oauthErr(http.StatusBadRequest, "invalid_grant", "The refresh token is not valid")
 				return nil
@@ -1074,26 +1080,41 @@ func (s *Service) refreshOAuthToken(ctx context.Context, in OAuthTokenInput, ip 
 			}
 			return err
 		}
-		if tok.ReplacedAt != nil {
-			if now-*tok.ReplacedAt >= oauthRefreshGrace.Milliseconds() {
-				var ownerID string
-				_ = q.Get(ctx, &ownerID, `SELECT COALESCE(owner_id, id) FROM users WHERE id = ?`, a.AgentID)
-				if err := q.Exec(ctx, `UPDATE api_keys SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL`, now, tok.APIKeyID); err != nil {
-					return err
-				}
-				if err := s.audit(ctx, q, Actor{UserID: ownerID, Via: "web", IP: ip}, "oauth.refresh_reused", "api_key", tok.APIKeyID, nil); err != nil {
-					return err
-				}
-				protoErr = oauthErr(http.StatusBadRequest, "invalid_grant", "The refresh token was already used")
-				return nil
+		scopes := strings.Join(a.Scopes, ",")
+		sealFor := "oauth-refresh:" + tokenHash
+		if tok.ReplacedAt == nil {
+			if out, err = issueOAuthTokens(ctx, q, tok.APIKeyID, tok.ClientID, scopes, now); err != nil {
+				return err
 			}
-		} else {
-			if err := q.Exec(ctx, `UPDATE oauth_tokens SET replaced_at = ? WHERE token_hash = ?`, now, tokenHash); err != nil {
+			return q.Exec(ctx, `UPDATE oauth_tokens SET replaced_at = ?, successor = ? WHERE token_hash = ?`,
+				now, s.seal(sealFor, out.RefreshToken), tokenHash)
+		}
+		// Several sessions of one program may renew at the same moment. Within the grace they
+		// all get the same successor, so a connection never has two chains of tokens.
+		if now-*tok.ReplacedAt < oauthRefreshGrace.Milliseconds() {
+			successor, err := s.unseal(sealFor, tok.Successor)
+			if err != nil {
+				return err
+			}
+			var unused int
+			if err := q.Get(ctx, &unused, `SELECT COUNT(*) FROM oauth_tokens WHERE token_hash = ? AND kind = 'refresh' AND replaced_at IS NULL`, hashToken(successor)); err != nil {
+				return err
+			}
+			if unused > 0 {
+				out, err = issueOAuthAccess(ctx, q, tok.APIKeyID, tok.ClientID, scopes, successor, now)
 				return err
 			}
 		}
-		out, err = issueOAuthTokens(ctx, q, tok.APIKeyID, tok.ClientID, strings.Join(a.Scopes, ","), now)
-		return err
+		var ownerID string
+		_ = q.Get(ctx, &ownerID, `SELECT COALESCE(owner_id, id) FROM users WHERE id = ?`, a.AgentID)
+		if err := q.Exec(ctx, `UPDATE api_keys SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL`, now, tok.APIKeyID); err != nil {
+			return err
+		}
+		if err := s.audit(ctx, q, Actor{UserID: ownerID, Via: "web", IP: ip}, "oauth.refresh_reused", "api_key", tok.APIKeyID, nil); err != nil {
+			return err
+		}
+		protoErr = oauthErr(http.StatusBadRequest, "invalid_grant", "The refresh token was already used")
+		return nil
 	})
 	if err != nil {
 		return OAuthTokenOutput{}, err

@@ -36,9 +36,9 @@ function isSafeRedirectTarget(url: string): boolean {
   }
 }
 
+/** What is chosen first. A program that asks for deleting does not get it before the person chooses it. */
 function initialAccess(scopes: readonly ApiKeyScope[]): AccessLevel {
-  if (scopes.includes("delete")) return "delete";
-  if (scopes.includes("write")) return "write";
+  if (scopes.includes("write") || scopes.includes("delete")) return "write";
   return "read";
 }
 
