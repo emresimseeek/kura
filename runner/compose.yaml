@@ -54,6 +54,7 @@ x-runner-common: &runner-common
     KURA_RUNNER_DIR: /data/runner
     KURA_BUILD_SOCKET: /run/kura-build/build.sock
     KURA_BUILD_PROXY_SOCKET: /run/kura-proxy/proxy.sock
+    KURA_BROWSERS: ${KURA_BROWSERS:-2} # how many jobs may look at a page at once, 0 is off
     TMPDIR: /tmp
 
 x-builder-common: &builder-common
@@ -126,6 +127,7 @@ services:
       KURA_RUNNER_DIR: /data/runner
       KURA_BUILD_SOCKET: /run/kura-build/build.sock
       KURA_BUILD_PROXY_SOCKET: /run/kura-proxy/proxy.sock
+      KURA_BROWSERS: ${KURA_BROWSERS:-2} # how many jobs may look at a page at once, 0 is off
       KURA_BUILD_PROXY_ADDR: proxy-alice:3128
       TMPDIR: /tmp
     volumes:
@@ -158,6 +160,7 @@ services:
       KURA_RUNNER_DIR: /data/runner
       KURA_BUILD_SOCKET: /run/kura-build/build.sock
       KURA_BUILD_PROXY_SOCKET: /run/kura-proxy/proxy.sock
+      KURA_BROWSERS: ${KURA_BROWSERS:-2} # how many jobs may look at a page at once, 0 is off
       KURA_BUILD_PROXY_ADDR: proxy-bob:3128
       TMPDIR: /tmp
     volumes:

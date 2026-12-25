@@ -22,11 +22,12 @@ func buildWorkerCommand(ctx context.Context) error {
 		sock = buildproto.DefaultWorkerSocket
 	}
 	w, err := buildworker.New(buildworker.Options{
-		Dir:        dir,
-		Socket:     sock,
-		Version:    versionName(),
-		Log:        slog.New(slog.NewTextHandler(os.Stderr, nil)),
-		Unconfined: strings.EqualFold(strings.TrimSpace(os.Getenv("KURA_BUILD_UNCONFINED")), "true"),
+		Dir:              dir,
+		Socket:           sock,
+		Version:          versionName(),
+		Log:              slog.New(slog.NewTextHandler(os.Stderr, nil)),
+		Unconfined:       strings.EqualFold(strings.TrimSpace(os.Getenv("KURA_BUILD_UNCONFINED")), "true"),
+		BrowserNoSandbox: !strings.EqualFold(strings.TrimSpace(os.Getenv("KURA_BROWSER_SANDBOX")), "true"),
 	})
 	if err != nil {
 		return err

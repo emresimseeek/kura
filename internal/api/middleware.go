@@ -220,6 +220,8 @@ func (srv *Server) authenticated(next http.Handler) http.Handler {
 			limit := int64(maxJSON)
 			if strings.HasSuffix(r.URL.Path, "/steps") {
 				limit = maxRunnerStepsBytes
+			} else if strings.HasSuffix(r.URL.Path, "/screenshot") {
+				limit = maxRunnerScreenshotBytes
 			}
 			r.Body = http.MaxBytesReader(w, r.Body, limit)
 			next.ServeHTTP(w, r)

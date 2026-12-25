@@ -395,6 +395,13 @@ func (s *Server) register(msg ControlMsg) error {
 		conns:     map[net.Conn]struct{}{},
 	}
 	s.mu.Lock()
+	if old := s.sessions[msg.ID]; old != nil && subtle.ConstantTimeCompare(old.user, sess.user)&subtle.ConstantTimeCompare(old.pass, sess.pass) == 1 {
+		// The same session asks for more time. Its rights stay as they were registered.
+		old.expiresAt = sess.expiresAt
+		s.mu.Unlock()
+		cancel()
+		return nil
+	}
 	if old := s.sessions[msg.ID]; old != nil {
 		delete(s.sessions, msg.ID)
 		go old.closeAndBlocked()

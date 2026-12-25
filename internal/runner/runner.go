@@ -398,6 +398,7 @@ func (r *Runner) Run(ctx context.Context) error {
 			MemoryBytes:       memoryBytes(),
 			BuildReady:        buildReady,
 			InContainer:       &inContainer,
+			BrowserReady:      r.builds.isBrowserReady(),
 		}
 		resp, err := r.client.Poll(callCtx, req)
 		callCancel()

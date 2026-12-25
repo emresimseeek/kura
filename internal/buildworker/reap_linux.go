@@ -110,7 +110,7 @@ func (w *Worker) reapOrphans() {
 	for pass := range maxReapPasses {
 		w.execMu.Lock()
 		w.mu.Lock()
-		liveTokens := make(map[string]bool, len(w.active))
+		liveTokens := make(map[string]bool, len(w.active)+len(w.apps)+len(w.browsers))
 		var protectedRoots []int
 		for _, ar := range w.active {
 			if !ar.done && ar.runToken != "" {
@@ -121,6 +121,26 @@ func (w *Worker) reapOrphans() {
 				protectedRoots = append(protectedRoots, ar.pgid)
 			}
 			ar.mu.Unlock()
+		}
+		for _, ar := range w.apps {
+			if !ar.done && ar.runToken != "" {
+				liveTokens[ar.runToken] = true
+			}
+			ar.mu.Lock()
+			if ar.pgid > 0 {
+				protectedRoots = append(protectedRoots, ar.pgid)
+			}
+			ar.mu.Unlock()
+		}
+		for _, br := range w.browsers {
+			if !br.done && br.runToken != "" {
+				liveTokens[br.runToken] = true
+			}
+			br.mu.Lock()
+			if br.pgid > 0 {
+				protectedRoots = append(protectedRoots, br.pgid)
+			}
+			br.mu.Unlock()
 		}
 		for pid := range w.helperPIDs {
 			protectedRoots = append(protectedRoots, pid)

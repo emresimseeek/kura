@@ -47,6 +47,7 @@ type Options struct {
 	MinFreeGB        int
 	// Optional hooks for tests and environments without Landlock.
 	Unconfined        bool
+	BrowserNoSandbox  bool
 	ExecHelper        string
 	Now               func() time.Time
 	DiskInterval      time.Duration
@@ -57,21 +58,25 @@ type Options struct {
 
 // Worker accepts build commands from the paired runner over a unix socket.
 type Worker struct {
-	dir        string
-	projects   string
-	tmpDir     string
-	sock       string
-	version    string
-	log        *slog.Logger
-	now        func() time.Time
-	ready      chan struct{}
-	unconfined bool
-	execHelper string
+	dir              string
+	projects         string
+	tmpDir           string
+	sock             string
+	version          string
+	log              *slog.Logger
+	now              func() time.Time
+	ready            chan struct{}
+	unconfined       bool
+	browserBin       string
+	browserNoSandbox bool
+	execHelper       string
 
 	reapMu            sync.Mutex
 	execMu            sync.RWMutex
 	mu                sync.Mutex
 	active            map[string]*activeRun
+	apps              map[string]*activeRun
+	browsers          map[string]*activeBrowser
 	starting          map[string]buildproto.BuildCopyRef
 	helperPIDs        map[int]bool
 	removing          map[string]bool
@@ -89,6 +94,8 @@ type Worker struct {
 	diskMeta          diskState
 	cleanMu           sync.Mutex
 	sem               chan struct{}
+	appSem            chan struct{}
+	browserSem        chan struct{}
 	wg                sync.WaitGroup
 	diskUsed          atomic.Int64
 	diskInterval      time.Duration
@@ -221,8 +228,12 @@ func New(opts Options) (*Worker, error) {
 		log:               opts.Log,
 		now:               opts.Now,
 		unconfined:        opts.Unconfined,
+		browserBin:        FindBrowserBinary(),
+		browserNoSandbox:  opts.BrowserNoSandbox,
 		execHelper:        execHelper,
 		active:            map[string]*activeRun{},
+		apps:              map[string]*activeRun{},
+		browsers:          map[string]*activeBrowser{},
 		starting:          map[string]buildproto.BuildCopyRef{},
 		helperPIDs:        map[int]bool{},
 		removing:          map[string]bool{},
@@ -234,6 +245,8 @@ func New(opts Options) (*Worker, error) {
 		minFreeGBVal:      minFreeGB,
 		cleanDoneCh:       make(chan struct{}),
 		sem:               make(chan struct{}, buildproto.MaxConcurrentRuns),
+		appSem:            make(chan struct{}, buildproto.MaxConcurrentApps),
+		browserSem:        make(chan struct{}, buildproto.MaxConcurrentBrowsers),
 		diskInterval:      diskInterval,
 		freeCheckInterval: freeInterval,
 		waitDelay:         defaultStopGrace,
@@ -352,6 +365,7 @@ func (w *Worker) cancelAll() {
 		r.cancel()
 		r.kill(false)
 	}
+	w.stopActiveAppsAndBrowsers()
 }
 
 func (w *Worker) handleConn(ctx context.Context, conn net.Conn) {
@@ -370,14 +384,15 @@ func (w *Worker) handleConn(ctx context.Context, conn net.Conn) {
 		w.mu.Unlock()
 		free, total, _ := w.statfsFn(w.dir)
 		_ = buildproto.WriteFrame(conn, buildproto.WorkerMsg{
-			Type:      buildproto.MsgHealth,
-			Protocol:  buildproto.ProtocolVersion,
-			OK:        true,
-			Version:   w.version,
-			DiskUsed:  w.diskUsed.Load(),
-			DiskFree:  int64(free),
-			DiskTotal: int64(total),
-			Active:    active,
+			Type:         buildproto.MsgHealth,
+			Protocol:     buildproto.ProtocolVersion,
+			OK:           true,
+			Version:      w.version,
+			DiskUsed:     w.diskUsed.Load(),
+			DiskFree:     int64(free),
+			DiskTotal:    int64(total),
+			Active:       active,
+			BrowserReady: w.browserBin != "",
 		})
 	case buildproto.MsgList:
 		w.applyLimits(first.BuildDiskLimitGB, first.BuildCopyHours, first.MinFreeGB, first.HasBusyKeys, first.BusyCopies)
@@ -441,6 +456,12 @@ func (w *Worker) handleConn(ctx context.Context, conn net.Conn) {
 		_ = buildproto.WriteFrame(conn, buildproto.WorkerMsg{Type: buildproto.MsgDone, OK: true})
 	case buildproto.MsgRun:
 		w.handleRun(ctx, conn, first)
+	case buildproto.MsgAppStart:
+		w.handleAppStart(ctx, conn, first)
+	case buildproto.MsgAppStop:
+		w.handleAppStop(conn, first)
+	case buildproto.MsgBrowserOpen:
+		w.handleBrowserSession(ctx, conn, first)
 	default:
 		_ = buildproto.WriteFrame(conn, buildproto.WorkerMsg{Type: buildproto.MsgError, Error: "unknown message type"})
 	}

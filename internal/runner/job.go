@@ -795,14 +795,18 @@ func (j *runningJob) execute(jobDir string) (EndRequest, bool) {
 		defer j.runner.builds.unregisterJob(buildReg)
 		j.redactor.Add(buildReg.token)
 		if exe, exeErr := os.Executable(); exeErr == nil {
+			env := map[string]string{
+				"KURA_BUILD_JOB_SOCKET": buildReg.sockPath,
+				"KURA_BUILD_JOB_TOKEN":  buildReg.token,
+			}
+			if j.runner.builds.browserEnabled(j.job) {
+				env["KURA_BUILD_BROWSER"] = "1"
+			}
 			buildMCP = &program.LocalMCPServer{
 				Name:    "runner",
 				Command: exe,
 				Args:    []string{"build-mcp"},
-				Env: map[string]string{
-					"KURA_BUILD_JOB_SOCKET": buildReg.sockPath,
-					"KURA_BUILD_JOB_TOKEN":  buildReg.token,
-				},
+				Env:     env,
 			}
 		}
 	}

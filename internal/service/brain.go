@@ -713,6 +713,11 @@ func composeJobPrompt(ctx context.Context, q *store.Q, j AgentJob, is Issue, p P
 		default:
 			taskB.WriteString("\nDo not build or test here, push and let CI check, say what you did not check.")
 		}
+		if p.AgentsBuild && p.AgentsBrowser && runnerBrowserReady(ctx, q, j.RunnerID) {
+			taskB.WriteString("\nIf this issue changes a screen, check it with start_app and the browser tools before handing it to review.\nPost pictures (wide and phone, light and dark) on the issue with browser_show.\nThe reviewer inspects them with get_file.")
+		}
+	} else if p.AgentsBuild && p.AgentsBrowser && runnerBrowserReady(ctx, q, j.RunnerID) {
+		taskB.WriteString("\nIf this issue changes a screen, inspect its attached pictures with get_file before approving.")
 	}
 	if oneOf(j.Reason, "child_done", "child_question", "child_failed") {
 		if summary, sErr := subIssueSummary(ctx, q, is.ID); sErr == nil && summary != "" {

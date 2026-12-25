@@ -59,6 +59,7 @@ These variables apply to `kura runner`, `kura build-worker`, `kura build-mcp`, `
 | `CLAUDE_CODE_OAUTH_TOKEN` | empty | Optional headless token forwarded by `kura runner` only to `claude`, scrubbed from logs and never stored |
 | `KURA_BUILD_PROXY_LISTEN` | `:3128` | `kura build-proxy` listen address inside the internal build network |
 | `KURA_BUILD_PROXY_CONTROL` | `/run/kura-proxy/proxy.sock` | `kura build-proxy` unix control socket path (mode `0600`) |
+| `KURA_BROWSERS` | `2` | `kura runner`: how many jobs may use the headless browser of the builder at once (`0` is off, at most `8`; overrides `browsers` in `runner.json`) |
 | `KURA_BUILD_PROXY_SOCKET` | empty | `kura runner` path to the `build-proxy` control socket (overridden by `build_proxy_socket` in `runner.json`) |
 | `KURA_BUILD_PROXY_ADDR` | empty | `kura runner` address of `build-proxy` as reached by the build container (e.g. `proxy-alice:3128`; overridden by `build_proxy_addr`) |
 

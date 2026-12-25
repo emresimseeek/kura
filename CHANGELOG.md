@@ -32,6 +32,7 @@ All notable changes are listed here. The format follows
 - Moving an agent to another runner hands over and pushes on an online runner, or continues from the last push when the old runner is away.
 - Runners show system, version, status, away time, and container or own computer; jobs waiting on an away runner say so on the issue.
 - Added [docs/runner-home.md](docs/runner-home.md) for installing, pairing, signing in, and starting a runner on your own computer.
+- Agents can start their app and inspect rendered screens in the builder container with headless Chromium, and post pictures on the issue.
 
 ### Changed
 

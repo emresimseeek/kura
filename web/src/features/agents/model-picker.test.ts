@@ -53,6 +53,7 @@ function makeRunner(overrides: Partial<Runner> = {}): Runner {
     max_jobs: 2,
     build_places: 1,
     build_ready: false,
+    browser_ready: false,
     paused_at: null,
     quiet_hours: { enabled: false },
     in_quiet_hours: false,

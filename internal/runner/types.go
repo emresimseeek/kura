@@ -147,6 +147,7 @@ type PollRequest struct {
 	MemoryBytes       int64                     `json:"memory_bytes,omitempty"`
 	BuildReady        bool                      `json:"build_ready"`
 	InContainer       *bool                     `json:"in_container,omitempty"`
+	BrowserReady      bool                      `json:"browser_ready,omitempty"`
 }
 
 // DiskSettings holds optional disk limits and an optional one-shot cleanup
@@ -232,6 +233,7 @@ type JobProject struct {
 	Rights        string            `json:"rights"`
 	ReadOnly      bool              `json:"read_only,omitempty"`
 	Build         bool              `json:"build"`
+	Browser       bool              `json:"browser,omitempty"`
 	Coauthor      bool              `json:"coauthor,omitempty"`
 	BuildMinutes  int               `json:"build_minutes,omitempty"`
 	BuildSetup    string            `json:"build_setup,omitempty"`
@@ -342,4 +344,12 @@ type PullRequestResponse struct {
 type PathsRequest struct {
 	Attempt int      `json:"attempt"`
 	Paths   []string `json:"paths"`
+}
+
+// ScreenshotResponse is returned by POST /api/v1/runner/jobs/{id}/screenshot.
+type ScreenshotResponse struct {
+	CommentID string `json:"comment_id"`
+	FileID    string `json:"file_id"`
+	FileURL   string `json:"file_url"`
+	Markdown  string `json:"markdown"`
 }

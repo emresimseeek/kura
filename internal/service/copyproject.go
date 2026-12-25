@@ -44,7 +44,7 @@ func (s *Service) settingsOf(ctx context.Context, q *store.Q, a Actor, from stri
 	}
 	p.SprintsEnabled, p.AgentApproval, p.ReleaseAuto = src.SprintsEnabled, src.AgentApproval, src.ReleaseAuto
 	p.AgentQuietMinutes, p.AgentTakeBack, p.AgentText = src.AgentQuietMinutes, src.AgentTakeBack, src.AgentText
-	p.AgentsRun, p.AgentsRights, p.AgentsBuild, p.AgentsCoauthor, p.AgentsInternet, p.AgentsFound, p.AgentsNewIssues, p.AgentsMerge, p.AgentsFollow, p.AgentsStack, p.AgentsCIAttempts, p.AgentsAtOnce, p.AgentsAnswer, p.AgentsSide, p.AgentsPlans = src.AgentsRun, src.AgentsRights, src.AgentsBuild, src.AgentsCoauthor, src.AgentsInternet, src.AgentsFound, src.AgentsNewIssues, src.AgentsMerge, src.AgentsFollow, src.AgentsStack, src.AgentsCIAttempts, src.AgentsAtOnce, src.AgentsAnswer, src.AgentsSide, src.AgentsPlans
+	p.AgentsRun, p.AgentsRights, p.AgentsBuild, p.AgentsBrowser, p.AgentsCoauthor, p.AgentsInternet, p.AgentsFound, p.AgentsNewIssues, p.AgentsMerge, p.AgentsFollow, p.AgentsStack, p.AgentsCIAttempts, p.AgentsAtOnce, p.AgentsAnswer, p.AgentsSide, p.AgentsPlans = src.AgentsRun, src.AgentsRights, src.AgentsBuild, src.AgentsBrowser, src.AgentsCoauthor, src.AgentsInternet, src.AgentsFound, src.AgentsNewIssues, src.AgentsMerge, src.AgentsFollow, src.AgentsStack, src.AgentsCIAttempts, src.AgentsAtOnce, src.AgentsAnswer, src.AgentsSide, src.AgentsPlans
 	p.BuildMinutes, p.BuildSetup = src.BuildMinutes, src.BuildSetup
 	p.BuildNetList, p.BuildNetHostsRaw = src.BuildNetList, src.BuildNetHostsRaw
 	p.AgentsMonthTokens, p.AgentsReviewRounds = src.AgentsMonthTokens, src.AgentsReviewRounds
