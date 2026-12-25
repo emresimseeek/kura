@@ -29,8 +29,9 @@ export const git = {
   approveOnGitHub: "Review on GitHub",
   chooseRepos: "Choose repositories",
   openApp: "Open the app on GitHub",
+  "logo.add": "Add the Kura logo",
   "logo.hint":
-    "GitHub cannot set the app logo automatically. Upload it under Display information on GitHub:",
+    "GitHub lets no program set the logo. Download it, then upload it under Display information.",
   "logo.download": "Download Kura logo (PNG)",
   "logo.settings": "App settings on GitHub",
   "logo.personalSettings": "Personal app settings",
@@ -58,8 +59,6 @@ export const git = {
     "GitHub creates an app that belongs to you. It reads code, pull requests, build results and issues. Agents of a project push their branches and open pull requests with it, only where you switch agents on.",
   "form.appName":
     "GitHub shows a name for the app that you can change there. Commits and pull requests of your agents appear under it.",
-  "form.logoHint":
-    "GitHub cannot set an app logo during setup. After connecting, download Kura's logo on this page and upload it in the app settings.",
   "form.go": "Continue at GitHub",
   "form.useToken": "Use a token instead",
   "form.useApp": "Use an app instead",

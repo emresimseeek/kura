@@ -91,7 +91,6 @@ function AppForm({ onToken }: { onToken: () => void }) {
       )}
       <p className="text-muted-foreground">{t("git.form.rights")}</p>
       <p className="text-muted-foreground">{t("git.form.appName")}</p>
-      <p className="text-muted-foreground">{t("git.form.logoHint")}</p>
       {window.location.protocol !== "https:" && <p>{t("git.unreachable")}</p>}
       <OtherWay label={t("git.form.useToken")} onClick={onToken} />
     </Form>

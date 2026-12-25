@@ -31,8 +31,9 @@ export const git: Translation<typeof english> = {
   approveOnGitHub: "GitHub'da incele",
   chooseRepos: "Repository seç",
   openApp: "App'i GitHub'da aç",
+  "logo.add": "Kura logosunu ekle",
   "logo.hint":
-    "GitHub, app logosunu otomatik ayarlayamaz. GitHub'da Display information altına yükle:",
+    "GitHub hiçbir programın logoyu ayarlamasına izin vermez. İndirip Display information altında yükle.",
   "logo.download": "Kura logosunu indir (PNG)",
   "logo.settings": "GitHub'daki app ayarları",
   "logo.personalSettings": "Kişisel hesap app ayarları",
@@ -57,8 +58,6 @@ export const git: Translation<typeof english> = {
     "GitHub sana ait bir app oluşturur. Kod, pull request, build sonuçları ve issue'ları okur. Projelerin agent'ları branch'lerini onunla push eder ve pull request açar, yalnızca agent'ları açtığın yerde.",
   "form.appName":
     "GitHub, app için değiştirebileceğin bir ad gösterir. Agent'larının commit'leri ve pull request'leri bu adla görünür.",
-  "form.logoHint":
-    "GitHub, kurulum sırasında app logosunu otomatik ayarlayamaz. Bağladıktan sonra bu sayfadan Kura logosunu indirip app ayarlarında yükle.",
   "form.go": "GitHub'da devam et",
   "form.useToken": "Bunun yerine token kullan",
   "form.useApp": "Bunun yerine app kullan",

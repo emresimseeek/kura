@@ -1,4 +1,12 @@
-import { Download, ExternalLink, FolderGit2, FolderPlus, Plus, Trash2 } from "lucide-react";
+import {
+  Download,
+  ExternalLink,
+  FolderGit2,
+  FolderPlus,
+  ImagePlus,
+  Plus,
+  Trash2,
+} from "lucide-react";
 import { useState } from "react";
 import { ApiError } from "@/api/client";
 import { useGitAccounts, useGitRepoChoices, useRemoveGitAccount } from "@/api/git";
@@ -10,10 +18,12 @@ import { IconButton } from "@/components/icon-button";
 import { Actions } from "@/components/layout";
 import { RowMenu } from "@/components/row-menu";
 import { Button } from "@/components/ui/button";
+import { DialogBody, DialogFooter } from "@/components/ui/dialog";
 import { DropdownMenuItem, DropdownMenuSeparator } from "@/components/ui/dropdown-menu";
 import { useWorkspace } from "@/features/shell";
 import { t } from "@/i18n";
 import { formatDay, formatRelative, toDay } from "@/lib/format";
+import { Modal } from "../components/form";
 import { Loaded, Rows, RowText } from "../components/layout";
 import { ConnectAccount, type Way } from "../git/connect-account";
 import { SettingsPage } from "../settings-page";
@@ -29,6 +39,7 @@ export default function WorkspaceGithubRoute() {
   const [failure, setFailure] = useState(() => result.get("error"));
   const [added, setAdded] = useState(() => result.get("account"));
   const [way, setWay] = useState<Way | null>(null);
+  const [logoFor, setLogoFor] = useState<GitAccount | null>(null);
   const [removing, setRemoving] = useState<GitAccount | null>(null);
   const connect = (next: Way) => {
     setFailure(null);
@@ -66,35 +77,26 @@ export default function WorkspaceGithubRoute() {
             <Rows
               items={data}
               rowKey={(account) => account.id}
-              below={(account) => {
-                const hasMissing =
-                  account.missing_permissions.length > 0 || account.missing_events.length > 0;
-                const showLogo =
-                  account.kind === "app" &&
-                  (account.state === "ok" ||
-                    account.state === "pending" ||
-                    account.state === "paused");
-                if (!hasMissing && !showLogo) return null;
-                return (
-                  <div className="flex min-w-0 flex-col gap-1.5 pb-3 text-xs">
+              below={(account) =>
+                account.missing_permissions.length > 0 || account.missing_events.length > 0 ? (
+                  <div className="flex min-w-0 flex-col gap-1 pb-3 text-xs text-[var(--tag-amber)]">
                     {account.missing_permissions.length > 0 && (
-                      <p className="min-w-0 break-words text-[var(--tag-amber)]">
+                      <p className="min-w-0 break-words">
                         {t("git.missingPermissions", {
                           permissions: account.missing_permissions.join(", "),
                         })}
                       </p>
                     )}
                     {account.missing_events.length > 0 && (
-                      <p className="min-w-0 break-words text-[var(--tag-amber)]">
+                      <p className="min-w-0 break-words">
                         {t("git.missingEvents", {
                           events: account.missing_events.join(", "),
                         })}
                       </p>
                     )}
-                    {showLogo && <AppLogoHint account={account} />}
                   </div>
-                );
-              }}
+                ) : null
+              }
               empty={{
                 icon: FolderGit2,
                 title: t("git.empty"),
@@ -110,6 +112,7 @@ export default function WorkspaceGithubRoute() {
                 <AccountRow
                   account={account}
                   onAgain={() => connect(account.kind)}
+                  onAddLogo={() => setLogoFor(account)}
                   onRemove={() => setRemoving(account)}
                 />
               )}
@@ -125,6 +128,7 @@ export default function WorkspaceGithubRoute() {
           setWay(null);
         }}
       />
+      <AppLogoDialog account={logoFor} onClose={() => setLogoFor(null)} />
       <ConfirmDialog
         open={removing !== null}
         onOpenChange={() => setRemoving(null)}
@@ -201,41 +205,57 @@ export function appSettingsLinks(account: GitAccount): {
   return organization ? { personal, organization } : { personal };
 }
 
-const hintLinkClass =
-  "inline-flex items-center gap-1 rounded-sm text-foreground underline underline-offset-2 outline-none hover:text-foreground/80 focus-visible:ring-2 focus-visible:ring-ring";
-
-function AppLogoHint({ account }: { account: GitAccount }) {
-  const links = appSettingsLinks(account);
-  const both = links.personal !== undefined && links.organization !== undefined;
+function canAddLogo(account: GitAccount): boolean {
   return (
-    <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-muted-foreground">
-      <span className="flex min-w-0 items-start gap-1.5">
-        <img
-          src="/icon-512.png"
-          alt=""
-          className="mt-0.5 size-4 shrink-0 rounded-[3px] ring-1 ring-border/60"
-        />
-        <span className="min-w-0 break-words">{t("git.logo.hint")}</span>
-      </span>
-      <span className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
-        <a href="/icon-512.png" download="kura-logo.png" className={hintLinkClass}>
-          <Download aria-hidden="true" className="size-3.5 shrink-0" />
-          {t("git.logo.download")}
-        </a>
-        {links.personal && (
-          <a href={links.personal} target="_blank" rel="noreferrer" className={hintLinkClass}>
-            <ExternalLink aria-hidden="true" className="size-3.5 shrink-0" />
-            {t(both ? "git.logo.personalSettings" : "git.logo.settings")}
-          </a>
-        )}
-        {links.organization && (
-          <a href={links.organization} target="_blank" rel="noreferrer" className={hintLinkClass}>
-            <ExternalLink aria-hidden="true" className="size-3.5 shrink-0" />
-            {t(both ? "git.logo.organizationSettings" : "git.logo.settings")}
-          </a>
-        )}
-      </span>
-    </div>
+    account.kind === "app" &&
+    (account.state === "ok" || account.state === "pending" || account.state === "paused")
+  );
+}
+
+function AppLogoDialog({ account, onClose }: { account: GitAccount | null; onClose: () => void }) {
+  const links = account ? appSettingsLinks(account) : null;
+  const both = links?.personal !== undefined && links?.organization !== undefined;
+  return (
+    <Modal
+      open={account !== null}
+      onOpenChange={(open) => {
+        if (!open) onClose();
+      }}
+      title={t("git.logo.add")}
+      description={t("git.logo.hint")}
+    >
+      {links && (
+        <>
+          <DialogBody className="justify-items-start gap-2">
+            <Button asChild>
+              <a href="/icon-512.png" download="kura-logo.png">
+                <Download aria-hidden="true" />
+                {t("git.logo.download")}
+              </a>
+            </Button>
+            <div className="flex flex-wrap gap-2">
+              {links.personal && (
+                <Button variant="outline" asChild>
+                  <a href={links.personal} target="_blank" rel="noreferrer">
+                    <ExternalLink aria-hidden="true" />
+                    {t(both ? "git.logo.personalSettings" : "git.logo.settings")}
+                  </a>
+                </Button>
+              )}
+              {links.organization && (
+                <Button variant="outline" asChild>
+                  <a href={links.organization} target="_blank" rel="noreferrer">
+                    <ExternalLink aria-hidden="true" />
+                    {t(both ? "git.logo.organizationSettings" : "git.logo.settings")}
+                  </a>
+                </Button>
+              )}
+            </div>
+          </DialogBody>
+          <DialogFooter showCloseButton />
+        </>
+      )}
+    </Modal>
   );
 }
 
@@ -290,10 +310,12 @@ function factsOf(account: GitAccount): string {
 function AccountRow({
   account,
   onAgain,
+  onAddLogo,
   onRemove,
 }: {
   account: GitAccount;
   onAgain: () => void;
+  onAddLogo: () => void;
   onRemove: () => void;
 }) {
   const {
@@ -366,6 +388,12 @@ function AccountRow({
                   <ExternalLink aria-hidden="true" />
                   {t("git.openApp")}
                 </a>
+              </DropdownMenuItem>
+            )}
+            {canAddLogo(account) && (
+              <DropdownMenuItem onSelect={onAddLogo}>
+                <ImagePlus aria-hidden="true" />
+                {t("git.logo.add")}
               </DropdownMenuItem>
             )}
             <DropdownMenuSeparator />

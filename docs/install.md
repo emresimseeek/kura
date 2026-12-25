@@ -722,8 +722,9 @@ Where an organization allows no apps, connect a fine-grained token instead. It g
 
 GitHub does not let an app manifest or the REST API set an app's logo, so new apps start with a default identicon
 and existing apps keep whatever picture they have. To show the Kura logo next to the app and its pull requests,
-open Settings, GitHub and download the logo file (`icon-512.png`, 512×512 PNG, under 1 MB; GitHub recommends at
-least 200×200 px). Then open the app's settings page on GitHub:
+open Settings, GitHub, open the menu (`…`) of the app, and choose **Add the Kura logo**. In the dialog, download
+the logo file (`kura-logo.png`, 512×512 PNG, under 1 MB; GitHub recommends at least 200×200 px) and open the
+app's settings page on GitHub:
 
 - Personal account: `https://github.com/settings/apps/<app-slug>` (or Settings, Developer settings, GitHub Apps, Edit)
 - Organization: `https://github.com/organizations/<org>/settings/apps/<app-slug>` (or organization Settings, Developer settings, GitHub Apps, Edit)
