@@ -751,3 +751,20 @@ func TestACPModelRefusedEffortNoticeAndTurnRecovery(t *testing.T) {
 		t.Fatalf("Outcome=%q (%s), want done after recovery", res.Outcome, res.Detail)
 	}
 }
+
+func TestACPCompactionUpdateNotice(t *testing.T) {
+	s := &acpSession{
+		events:      make(chan Event, 4),
+		abortEvents: make(chan struct{}),
+	}
+	s.onNotify("session/update", []byte(`{"update":{"sessionUpdate":"compaction_update","status":"in_progress"}}`))
+	s.onNotify("session/update", []byte(`{"update":{"sessionUpdate":"compaction_update","status":"completed"}}`))
+	close(s.events)
+	var got []Event
+	for ev := range s.events {
+		got = append(got, ev)
+	}
+	if len(got) != 1 || got[0].Kind != Notice || got[0].Title != "Context compacted" {
+		t.Fatalf("expected 1 Context compacted notice on completed status, got %+v", got)
+	}
+}

@@ -401,10 +401,11 @@ func (s *claudeSession) Finish(ctx context.Context) error {
 	s.proc.CloseStdin()
 	s.sendMu.Unlock()
 
-	killed, err := waitCloseAfterFinish(ctx, s.proc, s.readDone, s.finishGrace)
-	if killed {
-		s.finishKilled.Store(true)
-	}
+	_, err := waitCloseAfterFinish(ctx, s.proc, s.readDone, s.finishGrace, func() {
+		if !s.stopping.Load() {
+			s.finishKilled.Store(true)
+		}
+	})
 	return err
 }
 
@@ -512,6 +513,14 @@ func (s *claudeSession) handleLine(line []byte) error {
 
 	switch ev.Type {
 	case "system":
+		if ev.Subtype == "compact_boundary" {
+			emitEvent(s.events, s.abortEvents, Event{
+				Kind:  Notice,
+				Title: "Context compacted",
+				At:    now,
+			})
+			return nil
+		}
 		if ev.Subtype == "init" && s.mcpConfigured {
 			for _, srv := range ev.MCPServers {
 				if srv.Name == claudeMCPServerName && srv.Status == "failed" {

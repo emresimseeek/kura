@@ -759,10 +759,11 @@ func (s *acpSession) Finish(ctx context.Context) error {
 	}
 
 	s.proc.CloseStdin()
-	killed, err := waitCloseAfterFinish(ctx, s.proc, s.readDone, s.cfg.finishGrace)
-	if killed {
-		s.finishKilled.Store(true)
-	}
+	_, err := waitCloseAfterFinish(ctx, s.proc, s.readDone, s.cfg.finishGrace, func() {
+		if !s.stopping.Load() {
+			s.finishKilled.Store(true)
+		}
+	})
 	return err
 }
 
@@ -840,6 +841,14 @@ func (s *acpSession) onNotify(method string, params json.RawMessage) {
 	now := time.Now()
 	u := n.Update
 	switch u.SessionUpdate {
+	case "compaction_update":
+		if u.Status == "completed" {
+			emitEvent(s.events, s.abortEvents, Event{
+				Kind:  Notice,
+				Title: "Context compacted",
+				At:    now,
+			})
+		}
 	case "agent_message_chunk":
 		var block struct {
 			Text string `json:"text"`

@@ -309,3 +309,26 @@ func TestCodexStopSendsInterruptAndKillsStubborn(t *testing.T) {
 		t.Fatalf("expected turn/interrupt in record: err=%v body=%s", err, string(b))
 	}
 }
+
+func TestCodexContextCompactionNoticeDeduplicated(t *testing.T) {
+	s := &codexSession{
+		events:      make(chan Event, 4),
+		abortEvents: make(chan struct{}),
+	}
+	s.onNotify("item/completed", []byte(`{"turnId":"t1","item":{"type":"contextCompaction","id":"c1"}}`))
+	s.onNotify("thread/compacted", []byte(`{"threadId":"th1","turnId":"t1"}`))
+	s.onNotify("thread/compacted", []byte(`{"threadId":"th1","turnId":"t2"}`))
+	close(s.events)
+	var got []Event
+	for ev := range s.events {
+		got = append(got, ev)
+	}
+	if len(got) != 2 {
+		t.Fatalf("expected 2 compacted notices (t1 deduplicated, t2 emitted), got %d: %+v", len(got), got)
+	}
+	for _, ev := range got {
+		if ev.Kind != Notice || ev.Title != "Context compacted" {
+			t.Fatalf("unexpected event: %+v", ev)
+		}
+	}
+}

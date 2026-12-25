@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -224,4 +225,46 @@ func TestWaitDoesNotHangOnSetsidOrphan(t *testing.T) {
 	// Leader exits 0 immediately while the setsid orphan keeps stdout and stderr open.
 	// Wait must return via bounded pipe drain on normal exit, not only after forced kill.
 	_ = p.Wait()
+}
+
+func TestWaitCloseAfterFinishMarksBeforeStop(t *testing.T) {
+	if !platformSupported {
+		t.Skip(ErrUnsupported.Error())
+	}
+	dir := t.TempDir()
+	env := baseEnv([]string{"KURA_TEST_FAKE_PROGRAM=normal-exit-bg-child"})
+	p, err := StartProcess(context.Background(), os.Args[0], nil, dir, env)
+	if err != nil {
+		t.Fatalf("StartProcess: %v", err)
+	}
+	line, err := bufio.NewReader(p.Stdout).ReadString('\n')
+	if err != nil || strings.TrimSpace(line) != "ready" {
+		p.Stop(0)
+		_ = p.Wait()
+		t.Fatalf("expected ready line, got %q (err=%v)", line, err)
+	}
+
+	readDone := make(chan struct{})
+	var finishKilled atomic.Bool
+	sawStopping := make(chan bool, 1)
+	go func() {
+		<-p.Exited()
+		// A Wait() racing with Finish must observe finishKilled already true once Stopping is set.
+		sawStopping <- p.Stopping() && !finishKilled.Load()
+		close(readDone)
+	}()
+
+	killed, err := waitCloseAfterFinish(context.Background(), p, readDone, time.Millisecond, func() {
+		if p.Stopping() {
+			t.Errorf("beforeStop ran after proc.Stopping() was already true")
+		}
+		finishKilled.Store(true)
+	})
+	_ = p.Wait()
+	if err != nil || !killed {
+		t.Fatalf("expected killed=true err=nil, got killed=%v err=%v", killed, err)
+	}
+	if reportedStopped := <-sawStopping; reportedStopped {
+		t.Fatalf("Wait observer saw Stopping()==true before finishKilled was set")
+	}
 }

@@ -312,3 +312,21 @@ func TestClaudeFinishBoundsLingeringProcessKeepsDone(t *testing.T) {
 		t.Fatalf("Outcome = %q (%s), want done", res.Outcome, res.Detail)
 	}
 }
+
+func TestClaudeCompactBoundaryNotice(t *testing.T) {
+	s := &claudeSession{
+		events:      make(chan Event, 4),
+		abortEvents: make(chan struct{}),
+	}
+	if err := s.handleLine([]byte(`{"type":"system","subtype":"compact_boundary","session_id":"s1"}`)); err != nil {
+		t.Fatalf("handleLine: %v", err)
+	}
+	select {
+	case ev := <-s.events:
+		if ev.Kind != Notice || ev.Title != "Context compacted" {
+			t.Fatalf("unexpected event: %+v", ev)
+		}
+	default:
+		t.Fatal("expected Context compacted Notice event")
+	}
+}

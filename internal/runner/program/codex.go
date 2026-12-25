@@ -423,6 +423,7 @@ type codexSession struct {
 	readErr             error
 	toolNames           map[string]string
 	toolStarts          map[string]time.Time
+	compactedTurns      map[string]bool
 
 	waitOnce sync.Once
 	result   Result
@@ -512,10 +513,11 @@ func (s *codexSession) Finish(ctx context.Context) error {
 	}
 
 	s.proc.CloseStdin()
-	killed, err := waitCloseAfterFinish(ctx, s.proc, s.readDone, s.finishGrace)
-	if killed {
-		s.finishKilled.Store(true)
-	}
+	_, err := waitCloseAfterFinish(ctx, s.proc, s.readDone, s.finishGrace, func() {
+		if !s.stopping.Load() {
+			s.finishKilled.Store(true)
+		}
+	})
 	return err
 }
 
@@ -712,6 +714,13 @@ func (s *codexSession) onNotify(method string, params json.RawMessage) {
 	case "item/completed":
 		s.handleItemCompleted(params, now)
 
+	case "thread/compacted":
+		var n struct {
+			TurnID string `json:"turnId"`
+		}
+		_ = json.Unmarshal(params, &n)
+		s.emitContextCompacted(n.TurnID, now)
+
 	case "error":
 		var n struct {
 			Error     codexTurnError `json:"error"`
@@ -861,14 +870,39 @@ func (s *codexSession) handleItemStarted(params json.RawMessage, now time.Time) 
 	})
 }
 
+func (s *codexSession) emitContextCompacted(turnID string, now time.Time) {
+	if turnID != "" {
+		s.mu.Lock()
+		if s.compactedTurns == nil {
+			s.compactedTurns = make(map[string]bool)
+		}
+		if s.compactedTurns[turnID] {
+			s.mu.Unlock()
+			return
+		}
+		s.compactedTurns[turnID] = true
+		s.mu.Unlock()
+	}
+	emitEvent(s.events, s.abortEvents, Event{
+		Kind:  Notice,
+		Title: "Context compacted",
+		At:    now,
+	})
+}
+
 func (s *codexSession) handleItemCompleted(params json.RawMessage, now time.Time) {
 	var n struct {
-		Item codexItem `json:"item"`
+		TurnID string    `json:"turnId"`
+		Item   codexItem `json:"item"`
 	}
 	if json.Unmarshal(params, &n) != nil {
 		return
 	}
 	it := n.Item
+	if it.Type == "contextCompaction" {
+		s.emitContextCompacted(n.TurnID, now)
+		return
+	}
 	if it.Type == "agentMessage" {
 		if it.Text != "" {
 			emitEvent(s.events, s.abortEvents, Event{

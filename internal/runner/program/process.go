@@ -309,9 +309,10 @@ func (p *Process) Wait() error {
 }
 
 // waitCloseAfterFinish waits for readDone after Finish closes stdin.
-// If the program does not exit within grace, it stops the process group and drains
+// If the program does not exit within grace, it calls beforeStop (so callers mark
+// finishKilled before Stop triggers Wait), stops the process group, and drains
 // stdout with a bounded wait, returning killed=true so callers keep Done instead of Stopped.
-func waitCloseAfterFinish(ctx context.Context, proc *Process, readDone <-chan struct{}, grace time.Duration) (bool, error) {
+func waitCloseAfterFinish(ctx context.Context, proc *Process, readDone <-chan struct{}, grace time.Duration, beforeStop func()) (bool, error) {
 	if grace <= 0 {
 		grace = finishExitGrace
 	}
@@ -321,6 +322,9 @@ func waitCloseAfterFinish(ctx context.Context, proc *Process, readDone <-chan st
 	case <-readDone:
 		return false, nil
 	case <-timer.C:
+		if beforeStop != nil {
+			beforeStop()
+		}
 		proc.Stop(grace)
 		<-proc.Exited()
 		drain := time.NewTimer(postKillDrain)
