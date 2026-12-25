@@ -224,10 +224,10 @@ func fakeProbe(_ context.Context, path string) (string, error) {
 }
 
 func TestEmptyCompiledPublicKeysRefusesUpdate(t *testing.T) {
-	if len(ReleasePublicKeys) != 0 {
-		t.Skip("real public keys have been configured")
+	if _, err := ParsePublicKeys(ReleasePublicKeys); err != nil {
+		t.Fatalf("compiled public keys: %v", err)
 	}
-	if _, err := ParsePublicKeys(ReleasePublicKeys); !errors.Is(err, ErrNoPublicKeys) {
+	if _, err := ParsePublicKeys([]string{}); !errors.Is(err, ErrNoPublicKeys) {
 		t.Fatalf("ParsePublicKeys(empty) = %v, want ErrNoPublicKeys", err)
 	}
 	key := newTestKey(t)
@@ -242,13 +242,14 @@ func TestEmptyCompiledPublicKeysRefusesUpdate(t *testing.T) {
 		ServerURL:      srv.URL,
 		StateDir:       stateDir,
 		ExePath:        exe,
+		PublicKeys:     []string{},
 		ReleaseBaseURL: srv.URL,
 		AllowLoopback:  true,
 		InContainer:    func() bool { return false },
 		ProbeVersion:   fakeProbe,
 	})
 	if !errors.Is(err, ErrNoPublicKeys) {
-		t.Fatalf("Apply with empty ReleasePublicKeys = %v, want ErrNoPublicKeys", err)
+		t.Fatalf("Apply with an empty key list = %v, want ErrNoPublicKeys", err)
 	}
 	if rel.archiveHits.Load() != 0 {
 		t.Fatal("archive must not be downloaded when public key list is empty")
@@ -296,8 +297,11 @@ func TestUpdateHappyPathRotationAndConfirm(t *testing.T) {
 	}
 
 	ConfirmRunning(exe, "2.1.0", stateDir)
-	if _, err := os.Stat(exe + ".old"); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("kura.old should be removed after new version ran once, err=%v", err)
+	if _, err := os.Stat(exe + ".old"); err != nil {
+		t.Fatalf("kura.old must stay for --undo after the new version ran, err=%v", err)
+	}
+	if next, due := PendingRestart(stateDir, "2.0.0"); !due || next != "2.1.0" {
+		t.Fatalf("a runner on the old version must still see the update, got (%q, %v)", next, due)
 	}
 	if _, due := PendingRestart(stateDir, "2.1.0"); due {
 		t.Fatal("PendingRestart should be false after confirming new version")

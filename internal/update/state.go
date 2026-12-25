@@ -144,9 +144,10 @@ func SetAuto(dir string, enabled bool) error {
 	return SaveState(dir, st)
 }
 
-// ConfirmRunning removes stale backup executables and deletes kura.old once
-// the newly installed version has started cleanly. Errors are ignored so hooks
-// and commands are never disturbed.
+// ConfirmRunning notes that the installed version has started and sweeps the
+// files that earlier swaps left behind. The previous version stays as kura.old
+// until the next update, so --undo works for as long as a fault can show up.
+// Errors are ignored so hooks and commands are never disturbed.
 func ConfirmRunning(exePath, runningVer, stateDir string) {
 	if stateDir == "" {
 		var err error
@@ -165,8 +166,7 @@ func ConfirmRunning(exePath, runningVer, stateDir string) {
 	if resolved, err := filepath.EvalSymlinks(exePath); err == nil {
 		exePath = resolved
 	}
-	// Always sweep leftover Windows rename-aside files from earlier swaps or undos.
-	cleanupOldFiles(exePath, false)
+	cleanupOldFiles(exePath)
 
 	f, locked, err := tryLockFile(lockPath(stateDir))
 	if err != nil || !locked {
@@ -182,14 +182,11 @@ func ConfirmRunning(exePath, runningVer, stateDir string) {
 	if normRunning == "" || normRunning != strings.TrimPrefix(strings.TrimSpace(st.PendingNew), "v") {
 		return
 	}
-	if cleanupOldFiles(exePath, true) {
-		st.PendingNew = ""
-		st.PendingOld = ""
-		if strings.TrimPrefix(st.UpdatedTo, "v") == normRunning {
-			st.UpdatedTo = ""
-		}
-		_ = SaveState(stateDir, st)
-	}
+	// UpdatedTo stays: a runner that still runs the old version reads it to
+	// learn that it has to restart.
+	st.PendingNew = ""
+	st.PendingOld = ""
+	_ = SaveState(stateDir, st)
 }
 
 // PendingRestart reports whether update.json records a newer installed version

@@ -7,7 +7,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/emresimseeek/kura/internal/update"
 )
 
 func TestKeygenSignAndVerify(t *testing.T) {
@@ -50,9 +49,7 @@ func TestKeygenSignAndVerify(t *testing.T) {
 	if err := run([]string{"verify", "--pub", pubHex, "--version", "2.1.1", "--sums", sumsFile, "--sig", sigFile}, &out, &errOut); err == nil {
 		t.Fatal("verify must fail for another version")
 	}
-	if len(update.ReleasePublicKeys) == 0 {
-		if err := run([]string{"verify", "--compiled", "--version", "2.1.0", "--sums", sumsFile, "--sig", sigFile}, &out, &errOut); err == nil {
-			t.Fatal("verify --compiled must fail when ReleasePublicKeys is empty")
-		}
+	if err := run([]string{"verify", "--compiled", "--version", "2.1.0", "--sums", sumsFile, "--sig", sigFile}, &out, &errOut); err == nil {
+		t.Fatal("verify --compiled must refuse a signature by another key")
 	}
 }

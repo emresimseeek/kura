@@ -54,10 +54,9 @@ func undoExecutable(targetPath, oldPath string) error {
 	return nil
 }
 
-// cleanupOldFiles removes leftover backup executables once no longer locked.
-// It removes targetPath.old only when removeOld is true, and returns true when
-// targetPath.old is gone.
-func cleanupOldFiles(targetPath string, removeOld bool) bool {
+// cleanupOldFiles removes the files that swaps and undos moved aside, once no
+// process runs them any more. It leaves the backup targetPath.old alone.
+func cleanupOldFiles(targetPath string) {
 	dir := filepath.Dir(targetPath)
 	base := filepath.Base(targetPath)
 	if entries, err := os.ReadDir(dir); err == nil {
@@ -68,9 +67,4 @@ func cleanupOldFiles(targetPath string, removeOld bool) bool {
 			}
 		}
 	}
-	if !removeOld {
-		return true
-	}
-	err := os.Remove(targetPath + ".old")
-	return err == nil || os.IsNotExist(err)
 }

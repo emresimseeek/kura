@@ -15,9 +15,12 @@ const MaxPublicKeys = 2
 
 // ReleasePublicKeys lists up to two hex-encoded Ed25519 public keys (64 hex
 // characters each) trusted to verify SHA256SUMS.sig for Kura releases.
-// An empty list refuses updates in release builds until the maintainer places
-// the real public key here.
-var ReleasePublicKeys = []string{}
+// The private half exists only as a secret of the release workflow. To rotate it,
+// ship a release that lists both keys, sign with the new one from then on, and
+// drop the old one a few releases later.
+var ReleasePublicKeys = []string{
+	"bf074e67dff28f0654190088d669fd361443df84a3f6ecf534bbd86a7dc7b44b",
+}
 
 // ErrNoPublicKeys is returned when no release signing public key is compiled in.
 var ErrNoPublicKeys = errors.New("no release signing public key is compiled into this build")

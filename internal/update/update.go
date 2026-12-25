@@ -21,6 +21,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 )
@@ -526,10 +527,9 @@ func FetchServerVersion(ctx context.Context, base *http.Client, serverURL string
 	switch scheme {
 	case "https":
 	case "http":
-		if !isLoopbackHost(host) {
-			return "", errors.New("server URL must use https (http is allowed only for localhost)")
-		}
-		allowLoopback = true
+		// A server at home often has no certificate. The answer only names a
+		// version; the release itself is signed and comes over HTTPS.
+		host = "http://" + host
 	default:
 		return "", fmt.Errorf("unsupported scheme %q in server URL", u.Scheme)
 	}
@@ -848,6 +848,8 @@ func scopedClient(base *http.Client, allowedHosts []string, allowLoopback bool, 
 	return &c
 }
 
+// validateURL allows HTTPS to the listed hosts. An entry "http://host" allows
+// plain HTTP to that one host.
 func validateURL(raw string, allowedHosts []string, allowLoopback bool) error {
 	u, err := url.Parse(raw)
 	if err != nil || u.Host == "" || u.User != nil {
@@ -858,7 +860,7 @@ func validateURL(raw string, allowedHosts []string, allowLoopback bool) error {
 	switch scheme {
 	case "https":
 	case "http":
-		if allowLoopback && isLoopbackHost(host) {
+		if (allowLoopback && isLoopbackHost(host)) || slices.Contains(allowedHosts, "http://"+host) {
 			return nil
 		}
 		return fmt.Errorf("refusing non-HTTPS URL %q", raw)
