@@ -1176,6 +1176,12 @@ func authDetail(name string) string {
 	return "run opencode auth login"
 }
 
+func (s *acpSession) UsageSnapshot() []Usage {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return usageSlice(s.usageByModel)
+}
+
 func (s *acpSession) buildResult(waitErr error) Result {
 	stopping := s.stopping.Load()
 

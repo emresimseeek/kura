@@ -53,7 +53,7 @@ func (s *Service) Overview(ctx context.Context, a Actor) (Overview, error) {
 	}
 	err := s.DB.Q().Get(ctx, &out, `SELECT (SELECT COUNT(*) FROM users WHERE kind = 'human') AS users, (SELECT COUNT(*) FROM users u WHERE u.kind = 'agent' AND `+isUsed+`) AS agents,
 		(SELECT COUNT(*) FROM workspaces) AS workspaces, (SELECT COUNT(*) FROM projects) AS projects,
-		(SELECT COUNT(*) FROM issues WHERE deleted_at IS NULL) AS issues, (SELECT COUNT(*) FROM pages WHERE deleted_at IS NULL) AS pages,
+		(SELECT COUNT(*) FROM issues WHERE deleted_at IS NULL) AS issues, (SELECT COUNT(*) FROM pages WHERE deleted_at IS NULL AND brain_agent_id IS NULL) AS pages,
 		`+filesBytes+` AS files_bytes`)
 	return out, err
 }

@@ -72,6 +72,12 @@ type Session interface {
 	Wait() Result
 }
 
+// UsageReporter is optionally implemented by sessions that can snapshot cumulative
+// token usage while running (for example, to measure a closing turn's delta).
+type UsageReporter interface {
+	UsageSnapshot() []Usage
+}
+
 // The kinds of events.
 const (
 	Text = "text"

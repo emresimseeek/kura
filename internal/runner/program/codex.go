@@ -1025,6 +1025,15 @@ func classifyCodexError(te codexTurnError) Outcome {
 	return classifyText(code + " " + te.Message)
 }
 
+func (s *codexSession) UsageSnapshot() []Usage {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.hasUsage && (s.totalUsage.Input > 0 || s.totalUsage.CacheWrite > 0 || s.totalUsage.CacheRead > 0 || s.totalUsage.Output > 0) {
+		return []Usage{s.totalUsage}
+	}
+	return nil
+}
+
 func (s *codexSession) buildResult(waitErr error) Result {
 	stopping := s.stopping.Load()
 

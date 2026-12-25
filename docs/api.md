@@ -1874,7 +1874,9 @@ Runner = {id, name, version, platform, programs: {[name]: {version, signed_in, d
 AgentSetup = {agent_id, runner_id, program: "claude code"|"codex"|"antigravity"|"opencode", model, effort, instructions,
   wakes: {assigned, answered, comment, mentioned, ci}, works_for: "owner"|"managers"|"members", at_once, max_minutes, git_name, git_email, enabled}
 AgentJob = {id, agent_id, issue_id, project_id, runner_id, program, reason, state: "queued"|"running"|"waiting"|"done"|"failed"|"stopped"|"canceled",
-  attempt, detail, not_before, created_at, started_at, ended_at, runner_away}
+  attempt, detail, not_before, created_at, started_at, ended_at, runner_away, brain: JobBrainStats}
+JobBrainStats = {role_bytes, common_bytes, project_bytes, task_bytes, skills_bytes, total_bytes, new_session, outside,
+  turn_ran, turn_input, turn_cache_write, turn_cache_read, turn_output, turn_tokens}
 JobStep = {job_id, seq, attempt, kind: "text"|"tool"|"result"|"message"|"status"|"error", title, body, at, ms}
 ```
 
@@ -1896,7 +1898,7 @@ JobStep = {job_id, seq, attempt, kind: "text"|"tool"|"result"|"message"|"status"
 | POST `/runner/jobs/{id}/inputs` | `{delivered: [id], attempt?}` | `{}` |
 | POST `/runner/jobs/{id}/session` | `{attempt, session}` | `{}` |
 | POST `/runner/jobs/{id}/steps` | `{attempt, steps: [{seq, kind, title, body, at, ms}]}` | `{}` |
-| POST `/runner/jobs/{id}/end` | `{attempt, outcome: "done"|"failed"|"signed_out"|"limit"|"time"|"stopped", detail, until?, usage}` | `{}` |
+| POST `/runner/jobs/{id}/end` | `{attempt, outcome: "done"|"failed"|"signed_out"|"limit"|"time"|"stopped", detail, until?, usage, session_full?, brain_turn?}` | `{}` |
 
 - `POST /runner/pair` needs no token and is rate-limited like sign-in. Invalid, used or expired codes return 410 `expired`.
 - `POST /runner/poll` waits up to 25 seconds when there is nothing to return, woken in memory on changes without holding a database transaction (including when a job ends on that runner). Each poll takes a single sequence number when it begins; if a newer poll has begun, every transaction of the older poll checks the sequence under the runner lock, changes nothing, and returns an empty answer. Canceling a waiting poll releases its waiting slot immediately, and a newer poll supersedes any older waiting poll for the same runner. A new `instance` replaces the older one; the older process receives 409 `replaced` from then on. Handed-out jobs include `project: {key, rights, build, network}`, `repo.merge_default` (boolean, currently `false`), and a prompt asking the agent not to commit and to end with `Commit: <what changed, in one line>` when files changed.
@@ -1906,8 +1908,40 @@ JobStep = {job_id, seq, attempt, kind: "text"|"tool"|"result"|"message"|"status"
 - Undelivered inputs are returned on every poll for a running job until acknowledged via `POST /runner/jobs/{id}/inputs` or listed in `running[].holds` (which suppresses resending and lets the poll keep waiting without marking them delivered).
 - Permanent refusals on runner endpoints return 4xx with a machine-readable `code`, never 5xx.
 - `POST /runner/jobs/{id}/steps` accepts at most 100 steps and 256 KiB (413 `too_large`), truncates each `body` to 4 KB on a UTF-8 boundary, and ignores duplicate `seq` values.
-- `POST /runner/jobs/{id}/end` is idempotent for the same attempt and outcome. `signed_out` moves the job to `waiting`. `limit` re-queues it with `not_before` set to `until`. Undelivered inputs on a `done` job create the next queued job; on `failed`, `time` or `stopped` they stay noted in `detail` and move to the new job on retry or message.
+- `POST /runner/jobs/{id}/end` is idempotent for the same attempt and outcome. `signed_out` moves the job to `waiting`. `limit` re-queues it with `not_before` set to `until`. `session_full: true` deletes the stored program session so the next job starts fresh. `brain_turn: {ran, input, cache_write, cache_read, output}` records token usage of the closing handover and brain turn. Undelivered inputs on a `done` job create the next queued job; on `failed`, `time` or `stopped` they stay noted in `detail` and move to the new job on retry or message.
 - Calls with an old `attempt`, missing job, wrong runner, or revoked access return 409 `stopped`.
+
+## Agent brain and wiki skills
+
+An agent brain stores a common part and one part per project as rows in `pages` (`brain_agent_id` set), reusing `page_revisions` and `search_documents`. Brain pages are excluded from wiki listings, search, exports, trash, activity, reminders, standards counts, admin counts, and `/pages/*`. All people endpoints for the brain require a browser session (API keys receive 403 `session_required`).
+
+| Method and path | Body | Answer |
+|---|---|---|
+| GET `/agents/{id}/brain?project_id=` | — | BrainView |
+| GET `/agents/{id}/brain/notes/{noteID}` | — | BrainNoteDetail |
+| PUT `/agents/{id}/brain/core` | `{project_id?, body, revision?}` | BrainCore |
+| POST `/agents/{id}/brain/notes` | `{project_id?, title, body}` | BrainNoteDetail |
+| PATCH `/agents/{id}/brain/notes/{noteID}` | `{title?, body?, revision?}` | BrainNoteDetail |
+| DELETE `/agents/{id}/brain/notes/{noteID}` | — | 204 |
+| POST `/agents/{id}/brain/pins` | `{project_id?, rule}` | BrainPin |
+| DELETE `/agents/{id}/brain/pins/{pinID}` | — | 204 |
+| GET `/agents/{id}/brain/changes?project_id=&job_id=&status=` | — | BrainChange[] |
+| GET `/jobs/{id}/brain-changes` | — | BrainChange[] |
+| POST `/agents/{id}/brain/changes/{changeID}/undo` | — | BrainChange |
+| POST `/agents/{id}/brain/changes/{changeID}/accept` | — | BrainChange |
+| POST `/agents/{id}/brain/changes/{changeID}/reject` | — | BrainChange |
+| PUT `/pages/{id}/skill` | `{line}` | SkillPage |
+| DELETE `/pages/{id}/skill` | — | 204 |
+| POST `/pages/{id}/skill/approve` | — | SkillPage |
+| GET `/projects/{id}/skills` | — | SkillPage[] |
+
+- The owner of an agent may read and write its common and project brain parts, pin or unpin core rules, undo applied changes, and accept or reject pending changes. A manager of a project may read that project's brain part and changes only (never the common part).
+- At job handoff, the server composes `prompt` in order: role and rules (`<= 4 KB`), common brain core and note list (`<= 4 KB`), project brain core and note list with a line explaining `brain_read`/`brain_search` (`<= 6 KB`), task with key, title, reason, last handover and open messages (`<= 6 KB`), and up to 30 approved wiki skills (`title` and one-line trigger, with a search hint if more exist). `setup.instructions` stays in `RunnerJob.instructions`.
+- The server resumes `agent_sessions` only for the same agent, issue, program, and runner when updated within 24 hours; otherwise `session` is empty and `brain.new_session` is `true`.
+- Only active job keys receive the MCP tools `brain_read`, `brain_search`, and `brain_change`. They reach only the job agent's common brain and the job's project brain. `brain_change` allows at most 3 changes per job (409 `limit_reached`), rejects notes over 8 KB and cores (including note list) over 4 KB common / 6 KB project (422 `too_large`), forbids changing or removing pinned rules (409 `pinned`), and rejects known secret/private-key patterns (422 `invalid`).
+- If the job's issue, a comment on it, or a linked page (or its revisions/comments) contains text from outside the team (GitHub, public form, imported author, non-member, or deleted author), changes from that job are stored as `pending`, are not loaded into prompts, `brain_read`, or `brain_search`, and wait for owner approval.
+- After a clean main turn and final commit/push, if the job ran for at least 3 minutes and at least 1 minute remains before timeout, the runner asks one closing handover and brain turn (timeout 2 minutes, no commit, skipped on stopped/failed jobs). Failures in the closing turn never leave a job open or change a finished job to failed.
+- Only managers with a browser session may mark, clear, or approve wiki skills. A skill whose revision changed from outside the team (import, non-member, or agent edit) is not listed until a manager calls `/pages/{id}/skill/approve`. `PageNode` includes optional `skill_line` and `skill_approved`.
 
 ## MCP tools
 

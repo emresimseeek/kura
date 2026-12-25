@@ -116,3 +116,67 @@ CREATE TABLE agent_sessions (
 
 -- The projects page counts what was finished lately.
 CREATE INDEX issues_project_resolved ON issues (project_id, resolved_at);
+
+-- Brain pages, pinned rules, change history, job brain stats, and wiki skills (KUR-123, KUR-131).
+ALTER TABLE pages ADD COLUMN brain_agent_id TEXT REFERENCES users (id) ON DELETE CASCADE;
+ALTER TABLE pages ADD COLUMN brain_project_id TEXT REFERENCES projects (id) ON DELETE CASCADE;
+ALTER TABLE pages ADD COLUMN brain_kind TEXT CHECK (brain_kind IN ('core', 'note'));
+ALTER TABLE pages ADD COLUMN skill_line TEXT;
+ALTER TABLE pages ADD COLUMN skill_approved_revision BIGINT;
+CREATE INDEX pages_brain ON pages (brain_agent_id, brain_project_id, brain_kind) WHERE brain_agent_id IS NOT NULL;
+CREATE UNIQUE INDEX pages_brain_common_core ON pages (brain_agent_id)
+  WHERE brain_agent_id IS NOT NULL AND brain_project_id IS NULL AND brain_kind = 'core' AND deleted_at IS NULL;
+CREATE UNIQUE INDEX pages_brain_project_core ON pages (brain_agent_id, brain_project_id)
+  WHERE brain_agent_id IS NOT NULL AND brain_project_id IS NOT NULL AND brain_kind = 'core' AND deleted_at IS NULL;
+CREATE INDEX pages_skill ON pages (space_id) WHERE skill_line IS NOT NULL AND deleted_at IS NULL;
+
+CREATE INDEX agent_jobs_key ON agent_jobs (key_id) WHERE key_id IS NOT NULL;
+ALTER TABLE agent_jobs ADD COLUMN brain_role_bytes BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE agent_jobs ADD COLUMN brain_common_bytes BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE agent_jobs ADD COLUMN brain_project_bytes BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE agent_jobs ADD COLUMN brain_task_bytes BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE agent_jobs ADD COLUMN brain_skills_bytes BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE agent_jobs ADD COLUMN brain_new_session BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE agent_jobs ADD COLUMN brain_outside BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE agent_jobs ADD COLUMN brain_turn_ran BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE agent_jobs ADD COLUMN brain_turn_input BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE agent_jobs ADD COLUMN brain_turn_cache_write BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE agent_jobs ADD COLUMN brain_turn_cache_read BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE agent_jobs ADD COLUMN brain_turn_output BIGINT NOT NULL DEFAULT 0;
+
+CREATE TABLE brain_pins (
+  id TEXT PRIMARY KEY,
+  agent_id TEXT NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+  project_id TEXT REFERENCES projects (id) ON DELETE CASCADE,
+  rule TEXT NOT NULL,
+  pinned_by TEXT REFERENCES users (id) ON DELETE SET NULL,
+  created_at BIGINT NOT NULL
+);
+CREATE INDEX brain_pins_scope ON brain_pins (agent_id, project_id);
+
+CREATE TABLE brain_changes (
+  id TEXT PRIMARY KEY,
+  agent_id TEXT NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+  project_id TEXT REFERENCES projects (id) ON DELETE CASCADE,
+  job_id TEXT REFERENCES agent_jobs (id) ON DELETE SET NULL,
+  issue_id TEXT REFERENCES issues (id) ON DELETE SET NULL,
+  page_id TEXT REFERENCES pages (id) ON DELETE CASCADE,
+  target TEXT NOT NULL CHECK (target IN ('core', 'note')),
+  action TEXT NOT NULL CHECK (action IN ('add', 'update', 'remove', 'core')),
+  status TEXT NOT NULL CHECK (status IN ('applied', 'pending', 'rejected', 'undone')),
+  title TEXT NOT NULL DEFAULT '',
+  reason TEXT NOT NULL DEFAULT '',
+  before_title TEXT NOT NULL DEFAULT '',
+  before_body TEXT NOT NULL DEFAULT '',
+  after_title TEXT NOT NULL DEFAULT '',
+  after_body TEXT NOT NULL DEFAULT '',
+  before_revision BIGINT,
+  after_revision BIGINT,
+  author_id TEXT REFERENCES users (id) ON DELETE SET NULL,
+  decided_by TEXT REFERENCES users (id) ON DELETE SET NULL,
+  decided_at BIGINT,
+  created_at BIGINT NOT NULL
+);
+CREATE INDEX brain_changes_agent ON brain_changes (agent_id, project_id, created_at);
+CREATE INDEX brain_changes_job ON brain_changes (job_id, created_at);
+CREATE INDEX brain_changes_status ON brain_changes (agent_id, status, created_at);

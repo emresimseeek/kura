@@ -1412,6 +1412,18 @@ func (s *Service) keyActor(ctx context.Context, where, lookup, via, ip string) (
 		if a.signatures, err = signaturesOf(ctx, q, row.ID); err != nil {
 			return Actor{}, err
 		}
+		var job struct {
+			ID        string `db:"id"`
+			ProjectID string `db:"project_id"`
+		}
+		err = q.Get(ctx, &job, `SELECT id, project_id FROM agent_jobs
+			WHERE key_id = ? AND agent_id = ? AND (state = 'running' OR (state = 'queued' AND handed_at IS NOT NULL))
+			ORDER BY id DESC LIMIT 1`, row.KeyID, row.ID)
+		if err == nil {
+			a.JobID, a.JobProjectID = job.ID, job.ProjectID
+		} else if !store.NotFound(err) {
+			return Actor{}, err
+		}
 	}
 	return a, nil
 }

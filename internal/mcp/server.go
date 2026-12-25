@@ -150,6 +150,9 @@ func newServer(s *service.Service, a service.Actor, schemas *sdk.SchemaCache, se
 	t.planning()
 	t.releases()
 	t.pages()
+	if t.actor.JobID != "" {
+		t.brain()
+	}
 	t.standards()
 	t.filters()
 	t.items()

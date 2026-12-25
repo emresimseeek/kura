@@ -46,6 +46,9 @@ type Options struct {
 	SpoolBytes              int
 	SpoolSteps              int
 	MinDiskFreeBytes        uint64
+	BrainTurnMinDuration    time.Duration
+	BrainTurnTimeout        time.Duration
+	BrainTurnMinRemaining   time.Duration
 }
 
 type pendingEnd struct {
@@ -155,6 +158,15 @@ func New(opts Options) (*Runner, error) {
 	}
 	if opts.MinDiskFreeBytes == 0 {
 		opts.MinDiskFreeBytes = 256 << 20
+	}
+	if opts.BrainTurnMinDuration <= 0 {
+		opts.BrainTurnMinDuration = defaultBrainTurnMinDuration
+	}
+	if opts.BrainTurnTimeout <= 0 {
+		opts.BrainTurnTimeout = defaultBrainTurnTimeout
+	}
+	if opts.BrainTurnMinRemaining <= 0 {
+		opts.BrainTurnMinRemaining = defaultBrainTurnMinRemaining
 	}
 	if opts.Log == nil {
 		opts.Log = slog.New(slog.NewTextHandler(os.Stderr, nil))

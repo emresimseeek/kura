@@ -178,13 +178,24 @@ type StepsRequest struct {
 	Steps   []Step `json:"steps"`
 }
 
+// BrainTurnUsage records the token usage of the closing handover and brain turn.
+type BrainTurnUsage struct {
+	Ran        bool  `json:"ran"`
+	Input      int64 `json:"input"`
+	CacheWrite int64 `json:"cache_write"`
+	CacheRead  int64 `json:"cache_read"`
+	Output     int64 `json:"output"`
+}
+
 // EndRequest is sent to POST /api/v1/runner/jobs/{id}/end.
 type EndRequest struct {
-	Attempt int             `json:"attempt"`
-	Outcome string          `json:"outcome"`
-	Detail  string          `json:"detail"`
-	Until   *int64          `json:"until,omitempty"`
-	Usage   []program.Usage `json:"usage"`
+	Attempt     int             `json:"attempt"`
+	Outcome     string          `json:"outcome"`
+	Detail      string          `json:"detail"`
+	Until       *int64          `json:"until,omitempty"`
+	Usage       []program.Usage `json:"usage"`
+	SessionFull bool            `json:"session_full,omitempty"`
+	BrainTurn   *BrainTurnUsage `json:"brain_turn,omitempty"`
 }
 
 // GitTokenRequest is sent to POST /api/v1/runner/jobs/{id}/git.

@@ -806,6 +806,27 @@ func classifyClaudeError(errCode, msg string, limitRejected bool) Outcome {
 	return classifyText(errCode + " " + msg)
 }
 
+func (s *claudeSession) UsageSnapshot() []Usage {
+	s.mu.Lock()
+	totals := make(map[usageKey]Usage, len(s.lastModelUsage))
+	for k, v := range s.lastModelUsage {
+		totals[k] = v
+	}
+	for _, u := range s.pendingAssistant {
+		k := usageKey{model: u.Model, helper: u.Helper}
+		cur := totals[k]
+		cur.Model = u.Model
+		cur.Helper = u.Helper
+		cur.Input += u.Input
+		cur.CacheWrite += u.CacheWrite
+		cur.CacheRead += u.CacheRead
+		cur.Output += u.Output
+		totals[k] = cur
+	}
+	s.mu.Unlock()
+	return usageSlice(totals)
+}
+
 func (s *claudeSession) buildResult(waitErr error) Result {
 	stopping := s.stopping.Load()
 

@@ -50,6 +50,7 @@ type runningJob struct {
 	stateMu            sync.Mutex
 	queuedInputs       []queuedInput
 	finishing          bool
+	closingTurn        bool
 	deferredDefaultOID string
 
 	inboxMu sync.Mutex
@@ -99,6 +100,9 @@ func newRunningJob(r *Runner, job Job, prog program.Program) (*runningJob, error
 		}
 		if st.Session == "" && job.Session != "" {
 			st.Session = job.Session
+		} else if job.Session == "" && st.Attempt != job.Attempt {
+			// Server decided to start a fresh session on this new attempt.
+			st.Session = ""
 		}
 		if st.NextSeq <= 0 {
 			st.NextSeq = 1
@@ -418,6 +422,18 @@ func (j *runningJob) setFinishing() bool {
 	return true
 }
 
+func (j *runningJob) isClosingTurn() bool {
+	j.stateMu.Lock()
+	defer j.stateMu.Unlock()
+	return j.closingTurn
+}
+
+func (j *runningJob) setClosingTurn(v bool) {
+	j.stateMu.Lock()
+	j.closingTurn = v
+	j.stateMu.Unlock()
+}
+
 func (j *runningJob) run() {
 	defer close(j.done)
 	defer j.redactor.Clear()
@@ -574,6 +590,15 @@ func (j *runningJob) execute(jobDir string) (EndRequest, bool) {
 		return endReq, false
 	}
 	j.setSession(session.ID())
+	startedAt := j.runner.now()
+	minutes := j.job.Minutes
+	if minutes <= 0 {
+		minutes = 120
+	}
+	if minutes > 1440 {
+		minutes = 1440
+	}
+	jobDeadline := startedAt.Add(time.Duration(minutes) * time.Minute)
 
 	watchStop := make(chan struct{})
 	stopWatchDone := make(chan struct{})
@@ -600,8 +625,26 @@ func (j *runningJob) execute(jobDir string) (EndRequest, bool) {
 		}(finishDone)
 	}
 
+	var (
+		turnPushErr       error
+		mainDone          bool
+		mainCommitted     bool
+		closingTurnRan    bool
+		closingTurnFailed bool
+		beforeUsage       []program.Usage
+		closingTimer      *time.Timer
+		closingTimerC     <-chan time.Time
+	)
+	stopClosingTimer := func() {
+		if closingTimer != nil {
+			closingTimer.Stop()
+			closingTimer = nil
+			closingTimerC = nil
+		}
+	}
+	defer stopClosingTimer()
+
 	events := session.Events()
-	var turnPushErr error
 	for events != nil {
 		select {
 		case ev, ok := <-events:
@@ -613,24 +656,74 @@ func (j *runningJob) execute(jobDir string) (EndRequest, bool) {
 			j.setSession(session.ID())
 			j.handleEvent(ev)
 			if ev.Kind == program.Turn {
-				if err := j.commitAndMaybePush(false); err != nil {
+				if j.isClosingTurn() {
+					stopClosingTimer()
+					if ev.Failed {
+						closingTurnFailed = true
+						j.recordStep(StepStatus, "Closing turn failed; continuing", "", j.runner.now(), 0)
+					}
+					if !ev.More {
+						startFinish()
+					}
+					continue
+				}
+				shouldFinish := !ev.More && (ev.Failed || (!j.hasInbox() && !j.hasQueuedInputs()))
+				isFinalMain := shouldFinish && !ev.Failed && turnPushErr == nil
+				if err := j.commitAndMaybePush(isFinalMain); err != nil {
 					if errors.Is(err, repo.ErrTamperedWorktree) {
 						turnPushErr = err
 						j.requestStop(stopServer, err.Error())
-					} else if errors.Is(err, repo.ErrConflicts) {
+					} else if errors.Is(err, repo.ErrConflicts) || isFinalMain {
 						turnPushErr = err
 						startFinish()
 					}
-					// ErrRemoteMoved and transient push failures during a job do not stop it.
+					// ErrRemoteMoved and transient push failures during intermediate turns do not stop it.
+				} else if isFinalMain {
+					mainCommitted = true
 				}
-				if !ev.More && (ev.Failed || (!j.hasInbox() && !j.hasQueuedInputs())) {
+				if !shouldFinish {
+					continue
+				}
+				if ev.Failed || turnPushErr != nil {
 					startFinish()
+					continue
 				}
+				mainDone = true
+				reason, _ := j.stopInfo()
+				now := j.runner.now()
+				elapsed := now.Sub(startedAt)
+				remaining := jobDeadline.Sub(now)
+				if reason != stopNone || closingTurnRan || elapsed < j.runner.opts.BrainTurnMinDuration || remaining < j.runner.opts.BrainTurnMinRemaining {
+					startFinish()
+					continue
+				}
+				beforeUsage = usageSnapshot(session)
+				turnTimeout := min(j.runner.opts.BrainTurnTimeout, remaining-30*time.Second)
+				sendCtx, sendCancel := context.WithTimeout(j.ctx, min(15*time.Second, turnTimeout))
+				_, sendErr := session.Send(sendCtx, closingTurnPrompt(j.job.Issue.Key))
+				sendCancel()
+				if sendErr != nil {
+					closingTurnFailed = true
+					j.recordStep(StepStatus, "Closing turn skipped", j.redactor.Scrub(sendErr.Error()), j.runner.now(), 0)
+					startFinish()
+					continue
+				}
+				j.setClosingTurn(true)
+				closingTurnRan = true
+				j.recordStep(StepStatus, "Handover and brain turn", j.job.Issue.Key, j.runner.now(), 0)
+				closingTimer = time.NewTimer(turnTimeout)
+				closingTimerC = closingTimer.C
 			}
+		case <-closingTimerC:
+			closingTimerC = nil
+			closingTurnFailed = true
+			j.recordStep(StepStatus, "Closing turn timed out; continuing", "", j.runner.now(), 0)
+			session.Stop(j.runner.opts.StopGrace)
+			startFinish()
 		case <-j.textBuf.TimerC():
 			j.emitTextChunks(j.textBuf.FlushTimer())
 		case <-j.inboxCh:
-			if !j.isFinishing() {
+			if !j.isFinishing() && !j.isClosingTurn() {
 				j.deliverPendingInputs(session)
 			}
 		case <-j.ctx.Done():
@@ -643,6 +736,7 @@ func (j *runningJob) execute(jobDir string) (EndRequest, bool) {
 		}
 	}
 
+	stopClosingTimer()
 	j.emitTextChunks(j.textBuf.FlushAll())
 	res := session.Wait()
 	j.setSession(session.ID())
@@ -654,34 +748,50 @@ func (j *runningJob) execute(jobDir string) (EndRequest, bool) {
 	cancelProg()
 	<-stopWatchDone
 
+	var brainTurn *BrainTurnUsage
+	if closingTurnRan {
+		delta := usageDelta(beforeUsage, res.Usage)
+		brainTurn = &BrainTurnUsage{
+			Ran:        true,
+			Input:      delta.Input,
+			CacheWrite: delta.CacheWrite,
+			CacheRead:  delta.CacheRead,
+			Output:     delta.Output,
+		}
+	}
+
 	reason, detail := j.stopInfo()
 	if reason == stopShutdown || reason == stopReplaced {
-		if reason == stopShutdown {
+		if reason == stopShutdown && !mainCommitted && !closingTurnRan {
 			j.commitLocalOnStop()
 		}
-		return EndRequest{Attempt: j.job.Attempt, Outcome: OutcomeStopped, Detail: detail, Usage: res.Usage}, true
+		return EndRequest{Attempt: j.job.Attempt, Outcome: OutcomeStopped, Detail: detail, Usage: res.Usage, BrainTurn: brainTurn}, true
 	}
 	if reason == stopOldAttempt {
-		return EndRequest{Attempt: j.job.Attempt, Outcome: OutcomeStopped, Detail: detail, Usage: res.Usage}, false
+		return EndRequest{Attempt: j.job.Attempt, Outcome: OutcomeStopped, Detail: detail, Usage: res.Usage, BrainTurn: brainTurn}, false
 	}
 	if reason == stopTimeout {
-		j.commitLocalOnStop()
-		return EndRequest{Attempt: j.job.Attempt, Outcome: OutcomeTime, Detail: "time limit reached", Usage: res.Usage}, false
+		if !mainCommitted && !closingTurnRan {
+			j.commitLocalOnStop()
+		}
+		return EndRequest{Attempt: j.job.Attempt, Outcome: OutcomeTime, Detail: "time limit reached", Usage: res.Usage, BrainTurn: brainTurn}, false
 	}
 	if reason == stopServer {
 		if turnPushErr != nil && errors.Is(turnPushErr, repo.ErrTamperedWorktree) {
-			return EndRequest{Attempt: j.job.Attempt, Outcome: OutcomeFailed, Detail: turnPushErr.Error(), Usage: res.Usage}, false
+			return EndRequest{Attempt: j.job.Attempt, Outcome: OutcomeFailed, Detail: turnPushErr.Error(), Usage: res.Usage, BrainTurn: brainTurn}, false
 		}
-		j.commitLocalOnStop()
+		if !mainCommitted && !closingTurnRan {
+			j.commitLocalOnStop()
+		}
 		if detail == "" {
 			detail = "stopped"
 		}
-		return EndRequest{Attempt: j.job.Attempt, Outcome: OutcomeStopped, Detail: detail, Usage: res.Usage}, false
+		return EndRequest{Attempt: j.job.Attempt, Outcome: OutcomeStopped, Detail: detail, Usage: res.Usage, BrainTurn: brainTurn}, false
 	}
 
 	// Unread queued inputs stay unacknowledged so the server hands them to the next job.
-	// Final commit + push + PR check (with one integrate-and-retry if remote moved).
-	if j.job.Repo != nil {
+	// Final commit + push + PR check (skipped if already committed before the closing turn).
+	if j.job.Repo != nil && !mainCommitted && !closingTurnRan {
 		if err := j.commitAndMaybePush(true); err != nil {
 			if reason, detail := j.stopInfo(); reason != stopNone {
 				return j.stoppedEndWithUsage(reason, detail, res.Usage), reason == stopShutdown || reason == stopReplaced
@@ -692,21 +802,29 @@ func (j *runningJob) execute(jobDir string) (EndRequest, bool) {
 
 	outcome := mapOutcome(res.Outcome)
 	endDetail := res.Detail
-	if turnPushErr != nil && outcome == OutcomeDone {
-		outcome = OutcomeFailed
-		endDetail = turnPushErr.Error()
-	}
 	var until *int64
 	if !res.Until.IsZero() {
 		ms := res.Until.UnixMilli()
 		until = &ms
 	}
+	if mainDone && turnPushErr == nil && closingTurnRan && (closingTurnFailed || outcome != OutcomeDone) {
+		if outcome != OutcomeDone {
+			j.recordStep(StepStatus, "Closing turn ended with "+outcome+"; job kept as done", j.redactor.Scrub(endDetail), j.runner.now(), 0)
+		}
+		outcome = OutcomeDone
+		endDetail = ""
+		until = nil
+	} else if turnPushErr != nil && outcome == OutcomeDone {
+		outcome = OutcomeFailed
+		endDetail = turnPushErr.Error()
+	}
 	return EndRequest{
-		Attempt: j.job.Attempt,
-		Outcome: outcome,
-		Detail:  endDetail,
-		Until:   until,
-		Usage:   res.Usage,
+		Attempt:   j.job.Attempt,
+		Outcome:   outcome,
+		Detail:    endDetail,
+		Until:     until,
+		Usage:     res.Usage,
+		BrainTurn: brainTurn,
 	}, false
 }
 
@@ -1390,6 +1508,46 @@ func (j *runningJob) updateWorktreeRecord(finished bool) {
 
 func conflictPromptPrefix(files []string) string {
 	return fmt.Sprintf("Merge conflicts remain in these files: %s. Resolve every conflict, remove all conflict markers, and keep only the intended changes.\n\n", strings.Join(files, ", "))
+}
+
+const (
+	defaultBrainTurnMinDuration  = 3 * time.Minute
+	defaultBrainTurnTimeout      = 2 * time.Minute
+	defaultBrainTurnMinRemaining = time.Minute
+)
+
+func closingTurnPrompt(issueKey string) string {
+	return fmt.Sprintf("Before finishing, leave a handover note on %s with update_task (handover: done, not_done, where, watch_out).\nThen answer the brain question: \"What would have saved you time?\"\nYou may make at most 3 changes with brain_change (new note, corrected note, removed note, or rule in the core), each naming %s and why. Rules: keep only what is not in the code, the wiki or the issue; keep what holds, not what happened; name files or commands so the next job can check them; correct or remove wrong/old notes instead of adding a second note beside them; propose shared knowledge for the project wiki; never store secrets.\nDo not modify repository files or commit anything in this turn.",
+		issueKey, issueKey)
+}
+
+func usageSnapshot(s program.Session) []program.Usage {
+	if r, ok := s.(program.UsageReporter); ok {
+		return r.UsageSnapshot()
+	}
+	return nil
+}
+
+func usageDelta(before, after []program.Usage) program.Usage {
+	var b, a program.Usage
+	for _, u := range before {
+		b.Input += u.Input
+		b.CacheWrite += u.CacheWrite
+		b.CacheRead += u.CacheRead
+		b.Output += u.Output
+	}
+	for _, u := range after {
+		a.Input += u.Input
+		a.CacheWrite += u.CacheWrite
+		a.CacheRead += u.CacheRead
+		a.Output += u.Output
+	}
+	return program.Usage{
+		Input:      max(0, a.Input-b.Input),
+		CacheWrite: max(0, a.CacheWrite-b.CacheWrite),
+		CacheRead:  max(0, a.CacheRead-b.CacheRead),
+		Output:     max(0, a.Output-b.Output),
+	}
 }
 
 func shortOID(oid string) string {

@@ -543,7 +543,7 @@ func selectCalls(ctx context.Context, q *store.Q, a Actor, f filter, limit int) 
 			COALESCE(pg.state = 'draft', FALSE) AS draft, COALESCE(`+levelSQL+`, 0) AS level
 		FROM api_key_calls c
 		LEFT JOIN issues i ON i.id = c.issue_id
-		LEFT JOIN pages pg ON pg.id = c.page_id
+		LEFT JOIN pages pg ON pg.id = c.page_id AND pg.brain_agent_id IS NULL
 		LEFT JOIN spaces sp ON sp.id = pg.space_id
 		LEFT JOIN projects p ON p.id = CASE WHEN pg.id IS NULL THEN COALESCE(i.project_id, c.project_id) ELSE sp.project_id END
 		LEFT JOIN workspace_members wm ON wm.user_id = ? AND wm.workspace_id = COALESCE(p.workspace_id, sp.workspace_id, c.workspace_id)

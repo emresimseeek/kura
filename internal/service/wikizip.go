@@ -172,12 +172,12 @@ func (s *Service) wikiZip(ctx context.Context, q *store.Q, spaceID, name string,
 	if err := q.Select(ctx, &pages, `SELECT pg.id, pg.parent_id, pg.title, pg.icon, pg.body, pg.state, pg.archived_at IS NOT NULL AS archived, pg.replaced_by, pg.updated_at,
 			CASE WHEN pg.confirmed_revision = pg.revision THEN pg.confirmed_at END AS confirmed_at, u.name AS confirmed_by
 		FROM pages pg LEFT JOIN users u ON u.id = pg.confirmed_by
-		WHERE pg.space_id = ? AND pg.deleted_at IS NULL`+publishedOnly(drafts)+` ORDER BY pg.rank, pg.id`, spaceID); err != nil {
+		WHERE pg.space_id = ? AND pg.brain_agent_id IS NULL AND pg.deleted_at IS NULL`+publishedOnly(drafts)+` ORDER BY pg.rank, pg.id`, spaceID); err != nil {
 		return Download{}, err
 	}
 	var attached []File
 	if err := q.Select(ctx, &attached, `SELECT f.* FROM files f JOIN pages pg ON pg.id = f.page_id
-		WHERE pg.space_id = ? AND pg.deleted_at IS NULL`+publishedOnly(drafts)+` ORDER BY f.id`, spaceID); err != nil {
+		WHERE pg.space_id = ? AND pg.brain_agent_id IS NULL AND pg.deleted_at IS NULL`+publishedOnly(drafts)+` ORDER BY f.id`, spaceID); err != nil {
 		return Download{}, err
 	}
 

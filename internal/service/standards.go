@@ -975,7 +975,7 @@ func eachPage(ctx context.Context, b *ruleBook, scope filter, fn func(p *Page, g
 		TemplateID *string `db:"template_id"`
 	}
 	if err := b.q.Select(ctx, &kinds, `SELECT DISTINCT pg.space_id, pg.template_id FROM pages pg WHERE `+scope.String()+`
-		AND (pg.template_id IS NOT NULL OR pg.standard_missing IS NOT NULL)`, scope.args...); err != nil {
+		AND pg.brain_agent_id IS NULL AND (pg.template_id IS NOT NULL OR pg.standard_missing IS NOT NULL)`, scope.args...); err != nil {
 		return err
 	}
 	for _, k := range kinds {
