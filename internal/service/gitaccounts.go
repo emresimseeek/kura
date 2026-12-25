@@ -1082,10 +1082,6 @@ func (s *Service) ConnectProjectRepo(ctx context.Context, a Actor, projectID str
 				return err
 			}
 		}
-		var priorRepos int64
-		if err := q.Get(ctx, &priorRepos, `SELECT COUNT(*) FROM project_repos WHERE project_id = ?`, projectID); err != nil {
-			return err
-		}
 		var known []struct {
 			ID      string `db:"id"`
 			Enabled bool   `db:"enabled"`
@@ -1115,23 +1111,6 @@ func (s *Service) ConnectProjectRepo(ctx context.Context, a Actor, projectID str
 		}
 		if err != nil {
 			return orConflict(err, "Somebody else has just connected a repository")
-		}
-		// A new project defaults to 'docs' while its repository is unknown. When its very first
-		// connected repository is public and nobody changed agents_internet yet, switch to 'read'.
-		if priorRepos == 0 && !repo.Private && acc.Project.AgentsInternet == internetDocs {
-			var touched int64
-			if err := q.Get(ctx, &touched, `SELECT COUNT(*) FROM events WHERE project_id = ? AND kind = 'project.updated' AND field = 'agents_internet'`, projectID); err != nil {
-				return err
-			}
-			if touched == 0 {
-				if err := q.Exec(ctx, `UPDATE projects SET agents_internet = ? WHERE id = ?`, internetRead, projectID); err != nil {
-					return err
-				}
-				if err := q.Insert(ctx, "events", "id, workspace_id, project_id, actor_id, via, kind, field, old_value, new_value, created_at",
-					store.NewID(), workspaceID, projectID, nil, "system", "project.updated", "agents_internet", internetDocs, internetRead, now); err != nil {
-					return err
-				}
-			}
 		}
 		if past == "waiting" {
 			if err := forgetDeleted(ctx, q, id); err != nil {

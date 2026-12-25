@@ -267,5 +267,5 @@ func SanitizeHost(host string) string {
 
 // FormatRefused formats the single-line message written to HTTP responses and build output.
 func FormatRefused(host string) string {
-	return "build-proxy: refused " + SanitizeHost(host) + " (a project manager can add it in the project's settings)"
+	return "build-proxy: refused " + SanitizeHost(host) + " (a project manager can add host names in the settings of the project; private addresses and other ports stay closed)"
 }

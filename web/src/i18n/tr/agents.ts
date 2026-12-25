@@ -505,7 +505,7 @@ export const agents: Translation<typeof english> = {
   "project.mcpLink": "MCP server'larını yönet",
   "project.buildNetList": "Build'leri package server'larıyla sınırla",
   "project.buildNetListHint":
-    "Build trafiğini build-proxy üzerinden geçirir ve yalnızca yerleşik package server'larıyla aşağıdaki adreslere izin verir. Reddedilen host'lar build çıktısında görünür. Container olmadan çalışan macOS runner'larda geçerli değildir (orada build zaten çalışmıyor). GitHub ve npm gibi herkesin yükleme yapabildiği host'lar açık kalır.",
+    "Build'ler yalnızca bilinen package server'larına ve aşağıdaki adreslere ulaşır. Reddedilenler build çıktısında yazar. GitHub ve npm açık kalır, ikisine de upload yapılabilir.",
   "project.buildNetHosts": "Ek build adresleri",
   "project.buildNetHostsHint":
     "Her satıra bir host adı (en fazla 100). Scheme yok; isteğe bağlı :443 veya :80 port. Baştaki *. wildcard için en az iki domain label gerekir.",

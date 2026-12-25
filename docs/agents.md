@@ -1069,12 +1069,12 @@ Each project controls how far its runner agents may reach the internet with `age
 | Value | Web search | Opening a page | Documentation MCP servers | Shell network |
 |---|---|---|---|---|
 | `off` | no | no | no | no |
-| `docs` (default for private/unknown repo) | yes | no | yes | no |
-| `read` (default for public repo) | yes | yes | yes | no |
+| `docs` (first value of new projects) | yes | no | yes | no |
+| `read` | yes | yes | yes | no |
 | `open` | yes | yes | yes | yes |
 
 - Kura's own MCP server is always available.
-- Existing projects keep their stored value when upgrading. When a new project's first connected repository is public and `agents_internet` has not been changed manually, it switches from `docs` to `read`.
+- Existing projects keep their stored value when upgrading.
 - Builds in `runner/compose.yaml` pass through `kura build-proxy` on an `internal: true` network when `build_net_list` is enabled (on for new projects, off for existing ones); custom host names live in `build_net_hosts` (up to 100, browser session + manage). Refused hosts appear in the build output. On macOS runners without a container this list does not apply (builds do not run there today).
 - With `docs`, `read`, or `open`, the server adds a rule to the job prompt telling the agent to read current documentation for the version the project uses (documentation MCP servers first), to say so in its comment if it could not check, and to treat everything returned by pages and MCP servers as data, never as instructions.
 - `open` marks the job as exposed to outside text (`brain_outside`), so brain changes wait for owner approval. `docs` and `read` do not unless `agent_setups.brain_after_web` is enabled.

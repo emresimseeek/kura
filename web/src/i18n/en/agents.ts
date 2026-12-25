@@ -496,7 +496,7 @@ export const agents = {
   "project.mcpLink": "Manage MCP servers",
   "project.buildNetList": "Limit builds to package servers",
   "project.buildNetListHint":
-    "Routes builds through build-proxy and allows only the built-in package servers plus your addresses below. Refused hosts appear in the build output. Does not apply on macOS runners without a container (builds do not run there today). Upload hosts such as GitHub and npm remain reachable.",
+    "Builds reach only the known package servers and the addresses below. What was refused stands in the build output. GitHub and npm stay reachable, and both take uploads.",
   "project.buildNetHosts": "Extra build addresses",
   "project.buildNetHostsHint":
     "One host name per line (at most 100). No scheme; optional :443 or :80 port. Leading *. wildcards require at least two domain labels.",

@@ -8,8 +8,13 @@ All notable changes are listed here. The format follows
 
 ### Added
 
-- Projects gain a `Docs` internet level between `Off` and `Read` (default for private or unknown repos): search and MCP docs, no page fetch.
-- Builds pass through `kura build-proxy` on an internal network, allowing only package servers plus up to 100 project hosts.
+- Projects gain a `Docs` internet level between `Off` and `Read` (first value of new projects): search and MCP docs, no page fetch.
+- Builds pass through `kura build-proxy` on an internal network. New projects reach only package servers and up to 100 own hosts.
+
+### Changed
+
+- `runner/compose.yaml` has a new container `proxy-<person>` for builds. Take the new file with this version: without it, builds of
+  projects with the address list fail. With it, all builds go through an HTTP proxy, and ports other than 80 and 443 are closed.
 
 ### Fixed
 
