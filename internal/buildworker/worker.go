@@ -608,8 +608,15 @@ func (w *Worker) handleRun(parentCtx context.Context, conn net.Conn, req buildpr
 		defer writeMu.Unlock()
 		return buildproto.WriteFrame(conn, m)
 	}
+	// release gives back the place and the copy. It runs before the last message, because
+	// the runner may start the next build or remove the copy as soon as it has that one.
+	release := func() {}
+	last := func(m buildproto.WorkerMsg) {
+		release()
+		_ = send(m)
+	}
 	failMsg := func(err error) {
-		_ = send(buildproto.WorkerMsg{Type: buildproto.MsgError, ID: req.ID, Error: err.Error()})
+		last(buildproto.WorkerMsg{Type: buildproto.MsgError, ID: req.ID, Error: err.Error()})
 	}
 
 	if req.Protocol != buildproto.ProtocolVersion {
@@ -681,17 +688,30 @@ func (w *Worker) handleRun(parentCtx context.Context, conn net.Conn, req buildpr
 		failMsg(err)
 		return
 	}
-	defer func() {
+	hasPlace := false
+	released := false
+	release = func() {
+		// Once only: the runner may ask again with the same run ID while this one ends.
+		if released {
+			return
+		}
+		released = true
 		w.mu.Lock()
 		delete(w.starting, req.ID)
 		delete(w.active, req.ID)
 		w.mu.Unlock()
+		if hasPlace {
+			<-w.sem
+		}
+	}
+	defer func() {
+		release()
 		w.maybeDrainClean(parentCtx)
 	}()
 
 	select {
 	case w.sem <- struct{}{}:
-		defer func() { <-w.sem }()
+		hasPlace = true
 	default:
 		failMsg(errors.New("build worker is busy"))
 		return
@@ -737,7 +757,7 @@ func (w *Worker) handleRun(parentCtx context.Context, conn net.Conn, req buildpr
 	if _, err := buildsRoot.Lstat(req.WorkKey); errors.Is(err, os.ErrNotExist) {
 		isFresh = true
 		if !req.FullSync {
-			_ = send(buildproto.WorkerMsg{Type: buildproto.MsgNeedFull, ID: req.ID, NeedFull: true, Error: "copy missing"})
+			last(buildproto.WorkerMsg{Type: buildproto.MsgNeedFull, ID: req.ID, NeedFull: true, Error: "copy missing"})
 			w.drainSyncFrames(conn, conn)
 			return
 		}
@@ -749,7 +769,7 @@ func (w *Worker) handleRun(parentCtx context.Context, conn net.Conn, req buildpr
 	copyRoot, err := openSubdirRoot(buildsRoot, req.WorkKey, isFresh)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) && !req.FullSync {
-			_ = send(buildproto.WorkerMsg{Type: buildproto.MsgNeedFull, ID: req.ID, NeedFull: true, Error: "copy missing"})
+			last(buildproto.WorkerMsg{Type: buildproto.MsgNeedFull, ID: req.ID, NeedFull: true, Error: "copy missing"})
 			w.drainSyncFrames(conn, conn)
 			return
 		}
@@ -898,7 +918,7 @@ func (w *Worker) handleRun(parentCtx context.Context, conn net.Conn, req buildpr
 	}
 
 	dur := max(w.now().Sub(start).Milliseconds(), 0)
-	_ = send(buildproto.WorkerMsg{
+	last(buildproto.WorkerMsg{
 		Type:       buildproto.MsgDone,
 		ID:         req.ID,
 		ExitCode:   exitCode,
