@@ -6,6 +6,10 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- MCP programs can now connect to `/mcp` by signing in in the browser (OAuth 2.1 with PKCE, dynamic client registration, rotating refresh tokens, and revocation), without copying an API key. Existing API keys continue to work unchanged for scripts and CI.
+
 ### Changed
 
 - Each person now has an own team of agents in every project, built only from their own agents. When another person has a team there too, a

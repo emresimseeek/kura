@@ -161,6 +161,8 @@ session is over.
 | GET, POST `/me/api-keys` | `{user_id?, name, scopes, project_ids, expires_at?, own_names?}` | ApiKey[]; POST adds `token` once |
 | PATCH, DELETE `/me/api-keys/{id}` | `{name, limited, project_ids, expires_at, own_names}` | ApiKey |
 | GET `/me/api-keys/{id}/calls` | `?only=writes\|errors&limit=&before=` | ApiKeyCall[] |
+| GET `/oauth/request` | query of `/oauth/authorize` (browser session only) | `{client: {name, program}, redirect: {host, local}, scopes, workspaces: [{id, name, slug}], computer}` |
+| POST `/oauth/decision` | `{request, allow, workspace_id, scopes, computer}` (browser session only) | `{redirect_to}` |
 | GET, PATCH `/me/notification-settings` | `{email, kinds, due_reminder_minutes}` | same, with `workspaces: NotificationRule[]` |
 | PUT, DELETE `/me/notification-settings/workspaces/{id}` | `{enabled, email, project_ids}` | NotificationRule |
 | GET, POST, DELETE `/me/calendar-feed` | `{project_id?}` | `{active, project_id, url?}` |
@@ -183,7 +185,7 @@ Account = User & {has_password, two_factor, providers: string[], email_verified:
   theme_code_font: "geist-mono"|"jetbrains-mono"|"ibm-plex-mono"|"system"}
 Person = {id, kind: "human"|"agent", name, owner_name: string|null, avatar_file_id, program: string|null}
 Session = {id, ip, user_agent, last_seen_at, expires_at, created_at, current}
-ApiKey = {id, user_id, name, prefix, scopes: ("read"|"write"|"delete")[], limited: boolean, project_ids, own_names: boolean, last_used_at, last_used_ip,
+ApiKey = {id, user_id, kind: "key"|"browser", name, prefix, scopes: ("read"|"write"|"delete")[], limited: boolean, project_ids, own_names: boolean, last_used_at, last_used_ip,
   last_used_via: "api"|"mcp"|null, last_used_client, last_action, last_kura_version, expires_at, revoked_at, created_at, last_call: ApiKeyCall|null}
 ApiKeyCall = {id, via: "api"|"mcp", action, writes, status, ip, client, workspace_id, project_id, issue_id, page_id, key, title, created_at}
 NotificationRule = {workspace_id, enabled: boolean, email: boolean, project_ids: string[]|null}
@@ -2064,6 +2066,27 @@ SkillPage = {page_id: id, space_id: id, project_id: id|null, title, line: string
 - A job started on an issue from outside (imported from GitHub, created from an error source, flagged `outside`, created by a confined job via `from_outside_job`, or handed a waiting message or comment of a confined job) confines its job key for its whole lifetime to that issue, its ancestors and descendants, issues related to it by a human user, issues created by that job, pages linked to it by a human user (or pre-migration manual/created_from links), its own brain, and project metadata/members. Reading or changing any other issue or page returns `403` (`outside_scope`); search, lists, reports, agent job lists, single job/step/summary lookups for talk or foreign jobs, activity, and notifications return only allowed items. A confined job may not change `parent_id` on an existing issue, reference foreign issues as parent or `blocked_by` when creating or planning issues, or run project-wide or workspace-wide writes (archive done, move all, releases, sprints, templates, standards, labels, filters, imports, project/workspace changes, `propose_agent`, build ordering). Relations or links created by agents do not widen access.
 - After a clean main turn and final commit/push, if the job ran for at least 3 minutes and at least 1 minute remains before timeout, the runner asks one closing handover and brain turn (timeout 2 minutes, no commit, skipped on stopped/failed jobs). After the closing turn exits, any worktree changes it made are reset to the committed branch head (or reported with a step line if reset fails). Failures in the closing turn never leave a job open or change a finished job to failed.
 - Only managers with a browser session may mark, clear, or approve wiki skills. A skill whose revision changed from outside the team (import, non-member, or agent edit) is not listed until a manager calls `/pages/{id}/skill/approve`. `PageNode` includes optional `skill_line` and `skill_approved`.
+
+## MCP OAuth endpoints
+
+Kura acts as an OAuth 2.1 authorization server for `/mcp` so MCP clients can sign in through the
+browser without copying an API key. These endpoints live outside `/api/v1`:
+
+| Method and path | Request | Answer |
+|---|---|---|
+| GET `/.well-known/oauth-protected-resource`, `/.well-known/oauth-protected-resource/mcp` | | RFC 9728 metadata for `{base}/mcp` |
+| GET `/.well-known/oauth-authorization-server` | | RFC 8414 metadata (`S256`, `none`, `authorization_response_iss_parameter_supported: true`; no client ID metadata documents) |
+| POST `/oauth/register` | JSON (max 8 KB): `{client_name?, redirect_uris, grant_types?, response_types?, token_endpoint_auth_method?}` | 201 stateless RFC 7591 registration with `token_endpoint_auth_method: "none"` |
+| GET `/oauth/authorize` | Authorization request query | Web app index (`Cache-Control: no-store`, `Referrer-Policy: no-referrer`) |
+| POST `/oauth/token` | Form (max 8 KB): `authorization_code` or `refresh_token` | `{access_token, token_type: "Bearer", expires_in: 3600, refresh_token, scope}` (`Cache-Control: no-store`) |
+| POST `/oauth/revoke` | Form (max 8 KB): `token` | 200 (revokes the whole connection; 200 for unknown tokens too) |
+
+- 401 answers on `/mcp` include `WWW-Authenticate: Bearer resource_metadata="{base}/.well-known/oauth-protected-resource/mcp"` (with `error="invalid_token"` when credentials were sent). Only `/mcp` carries that header.
+- Allowed redirect URIs: `http` on `localhost`, `127.0.0.1`, or `[::1]` (any port and path, port ignored when matching per RFC 8252 §7.3), plus an exact allowlist of documented client callbacks (`https://antigravity.google/oauth-callback`, `https://antigravity.google.com/oauth/callback`, `https://claude.ai/api/mcp/auth_callback`, `https://claude.com/api/mcp/auth_callback`, `https://vscode.dev/redirect`).
+- `GET /api/v1/oauth/request` and `POST /api/v1/oauth/decision` require a browser session (API keys are refused with 403 `session_required`) and never redirect on invalid requests. On `allow: false`, `decision` returns a redirect with `error=access_denied`, `state`, and `iss`.
+- Access tokens (`kura_at_`, 1 hour) work only at `/mcp` and are refused at `/api/v1`. Refresh tokens (`kura_rt_`, 90 days sliding, rotated on refresh with a 60 s grace window) work only at `/oauth/token`. Reusing a code or a replaced refresh token after the grace window revokes the whole connection and writes an audit entry.
+- A browser connection is stored in `api_keys` with `kind = "browser"`, `own_names = false`, `name = computer`, and a random unreturned hash. Revoking the connection or losing access ends all tokens at once. Reconnecting the same program and computer name replaces the old connection row.
+- `register`, `token`, `revoke`, `request`, and `decision` are limited to 50 requests per 15 minutes per client address.
 
 ## MCP tools
 
