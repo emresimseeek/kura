@@ -658,7 +658,7 @@ func (r *Runner) releaseJob(issueKey, wtKey, jobID string) {
 
 func (r *Runner) startJob(job Job) bool {
 	issueKey := jobIssueLockKey(job)
-	wtKey := r.resolveWorktreeKey(job, job.Reason == "review")
+	wtKey := r.resolveWorktreeKey(job, job.Reason == "review" || job.Project.ReadOnly)
 	ctx := r.runCtx
 	if ctx == nil {
 		ctx = context.Background()

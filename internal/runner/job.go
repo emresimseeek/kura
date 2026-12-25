@@ -113,7 +113,7 @@ func newRunningJob(r *Runner, job Job, prog program.Program) (*runningJob, error
 	if job.Attempt <= 0 {
 		return nil, errors.New("job attempt must be positive")
 	}
-	wtKey := r.resolveWorktreeKey(job, job.Reason == "review")
+	wtKey := r.resolveWorktreeKey(job, job.Reason == "review" || job.Project.ReadOnly)
 	spoolPath, err := jobSpoolPath(r.stateDir, job.ID)
 	if err != nil {
 		return nil, err
@@ -866,7 +866,7 @@ func (j *runningJob) runOneSession(specPtr *program.Spec, prevUsage *[]program.U
 				}
 				shouldFinish := !ev.More && (ev.Failed || (!j.hasInbox() && !j.hasQueuedInputs()))
 				isFinalMain := shouldFinish && !ev.Failed && turnPushErr == nil
-				if j.isReview() {
+				if j.isReadOnly() {
 					j.resetReviewWorktree()
 					if isFinalMain {
 						mainCommitted = true
@@ -1044,7 +1044,7 @@ func (j *runningJob) runOneSession(specPtr *program.Spec, prevUsage *[]program.U
 	}
 	if reason == stopShutdown || reason == stopReplaced {
 		if reason == stopShutdown && !mainCommitted && !closingTurnRan {
-			if j.isReview() {
+			if j.isReadOnly() {
 				j.resetReviewWorktree()
 			} else {
 				j.commitLocalOnStop()
@@ -1060,7 +1060,7 @@ func (j *runningJob) runOneSession(specPtr *program.Spec, prevUsage *[]program.U
 	}
 	if reason == stopTimeout {
 		if !mainCommitted && !closingTurnRan {
-			if j.isReview() {
+			if j.isReadOnly() {
 				j.resetReviewWorktree()
 			} else {
 				j.commitLocalOnStop()
@@ -1073,7 +1073,7 @@ func (j *runningJob) runOneSession(specPtr *program.Spec, prevUsage *[]program.U
 			return EndRequest{Attempt: j.job.Attempt, Outcome: OutcomeFailed, Detail: turnPushErr.Error(), Usage: mergeUsage(*prevUsage, res.Usage), BrainTurn: brainTurn}, false, false
 		}
 		if !mainCommitted && !closingTurnRan {
-			if j.isReview() {
+			if j.isReadOnly() {
 				j.resetReviewWorktree()
 			} else {
 				j.commitLocalOnStop()
@@ -1111,7 +1111,7 @@ func (j *runningJob) runOneSession(specPtr *program.Spec, prevUsage *[]program.U
 	// Unread queued inputs stay unacknowledged so the server hands them to the next job.
 	// Final commit + push + PR check (skipped if already committed before the closing turn).
 	if j.job.Repo != nil && !mainCommitted && !closingTurnRan {
-		if j.isReview() {
+		if j.isReadOnly() {
 			j.resetReviewWorktree()
 		} else if err := j.commitAndMaybePush(true); err != nil {
 			if reason, detail := j.stopInfo(); reason != stopNone {
@@ -1149,7 +1149,7 @@ func (j *runningJob) runOneSession(specPtr *program.Spec, prevUsage *[]program.U
 		}
 		endDetail = turnPushErr.Error()
 	}
-	if outcome == OutcomeDone && j.job.Repo != nil && !j.isReview() && endDetail == "" {
+	if outcome == OutcomeDone && j.job.Repo != nil && !j.isReadOnly() && endDetail == "" {
 		if j.doneWithoutCodeChanges() {
 			endDetail = emptyDoneDetail
 		}
@@ -1220,11 +1220,15 @@ func (j *runningJob) isReview() bool {
 	return j.job.Reason == "review"
 }
 
+func (j *runningJob) isReadOnly() bool {
+	return j.isReview() || j.job.Project.ReadOnly
+}
+
 func (j *runningJob) worktreeKey() string {
 	if j.wtKey != "" {
 		return j.wtKey
 	}
-	return j.runner.resolveWorktreeKey(j.job, j.isReview())
+	return j.runner.resolveWorktreeKey(j.job, j.isReadOnly())
 }
 
 func (j *runningJob) resetReviewWorktree() {
@@ -1399,7 +1403,7 @@ func (j *runningJob) prepareRepo() (string, error) {
 		IssueKey:      j.job.Issue.Key,
 		WorktreeKey:   wtKey,
 		FormerKeys:    j.job.Issue.FormerKeys,
-		ReadOnly:      j.isReview(),
+		ReadOnly:      j.isReadOnly(),
 		ReadToken:     readTok,
 	})
 	if err != nil {
@@ -1432,7 +1436,7 @@ func (j *runningJob) prepareRepo() (string, error) {
 	}
 	j.stateMu.Unlock()
 
-	if j.isReview() {
+	if j.isReadOnly() {
 		_ = j.saveState()
 		return res.WorktreeDir, nil
 	}
@@ -1607,7 +1611,7 @@ func (j *runningJob) commitAndMaybePush(isFinal bool) error {
 			}
 		}
 	}
-	if j.job.Project.Rights == RightsLocal {
+	if j.job.Project.Rights == RightsLocal || j.isReadOnly() {
 		return nil
 	}
 	err = j.pushAndPR(isFinal)
@@ -1653,7 +1657,7 @@ func (j *runningJob) integrateAndRetryPush() error {
 }
 
 func (j *runningJob) pushAndPR(isFinal bool) error {
-	if j.job.Repo == nil || j.job.Project.Rights == RightsLocal {
+	if j.job.Repo == nil || j.job.Project.Rights == RightsLocal || j.isReadOnly() {
 		return nil
 	}
 	headOID, err := j.runner.repo.BranchHeadAny(j.ctx, j.job.Repo.Name, j.job.Issue.Key, j.job.Repo.Branch, j.job.Repo.DefaultBranch, j.job.Issue.FormerKeys)
@@ -2118,14 +2122,14 @@ func (j *runningJob) updateWorktreeRecord(finished bool) {
 		BaseOID:       j.state.BaseOID,
 		RemoteOID:     j.state.RemoteOID,
 		LastJobID:     j.job.ID,
-		Review:        j.isReview(),
+		Review:        j.isReadOnly(),
 	}
 	if j.state.Session != "" {
 		rec.Transcripts = []transcriptRef{{Program: j.job.Program, SessionID: j.state.Session}}
 	}
 	if finished {
 		rec.FinishedAt = j.runner.now().UnixMilli()
-		if !j.isReview() {
+		if !j.isReadOnly() {
 			checkCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			unpushed, reason, _ := j.runner.repo.CheckUnpushedAt(checkCtx, rec.RepoName, rec.IssueKey, rec.storageKey(), rec.Branch, rec.DefaultBranch, rec.BaseOID, rec.RemoteOID, rec.FormerKeys)
 			cancel()

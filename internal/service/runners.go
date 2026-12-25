@@ -322,42 +322,45 @@ func (w SetupWakes) allows(reason string) bool {
 }
 
 type AgentSetup struct {
-	AgentID       string     `db:"agent_id" json:"agent_id"`
-	RunnerID      *string    `db:"runner_id" json:"runner_id"`
-	Program       string     `db:"program" json:"program" enum:"claude code,codex,antigravity,opencode"`
-	Model         string     `db:"model" json:"model"`
-	Effort        string     `db:"effort" json:"effort"`
-	Instructions  string     `db:"instructions" json:"instructions"`
-	WakesRaw      string     `db:"wakes" json:"-"`
-	Wakes         SetupWakes `db:"-" json:"wakes"`
-	WorksFor      string     `db:"works_for" json:"works_for" enum:"owner,managers,members"`
-	AtOnce        int64      `db:"at_once" json:"at_once"`
-	MaxMinutes    int64      `db:"max_minutes" json:"max_minutes"`
-	MaxJobTokens  int64      `db:"max_job_tokens" json:"max_job_tokens"`
-	MaxDayTokens  int64      `db:"max_day_tokens" json:"max_day_tokens"`
-	DayTokensUsed int64      `db:"-" json:"day_tokens_used"`
-	GitName       string     `db:"git_name" json:"git_name"`
-	GitEmail      string     `db:"git_email" json:"git_email"`
-	BrainAfterWeb bool       `db:"brain_after_web" json:"brain_after_web"`
-	Enabled       bool       `db:"enabled" json:"enabled"`
+	AgentID           string     `db:"agent_id" json:"agent_id"`
+	RunnerID          *string    `db:"runner_id" json:"runner_id"`
+	Program           string     `db:"program" json:"program" enum:"claude code,codex,antigravity,opencode"`
+	Model             string     `db:"model" json:"model"`
+	Effort            string     `db:"effort" json:"effort"`
+	Instructions      string     `db:"instructions" json:"instructions"`
+	WakesRaw          string     `db:"wakes" json:"-"`
+	Wakes             SetupWakes `db:"-" json:"wakes"`
+	WorksFor          string     `db:"works_for" json:"works_for" enum:"owner,managers,members"`
+	WorksForAgentsRaw string     `db:"works_for_agents" json:"-"`
+	WorksForAgents    []string   `db:"-" json:"works_for_agents"`
+	AtOnce            int64      `db:"at_once" json:"at_once"`
+	MaxMinutes        int64      `db:"max_minutes" json:"max_minutes"`
+	MaxJobTokens      int64      `db:"max_job_tokens" json:"max_job_tokens"`
+	MaxDayTokens      int64      `db:"max_day_tokens" json:"max_day_tokens"`
+	DayTokensUsed     int64      `db:"-" json:"day_tokens_used"`
+	GitName           string     `db:"git_name" json:"git_name"`
+	GitEmail          string     `db:"git_email" json:"git_email"`
+	BrainAfterWeb     bool       `db:"brain_after_web" json:"brain_after_web"`
+	Enabled           bool       `db:"enabled" json:"enabled"`
 }
 
 type AgentSetupInput struct {
-	RunnerID      *string     `json:"runner_id,omitempty"`
-	Program       string      `json:"program" enum:"claude code,codex,antigravity,opencode"`
-	Model         string      `json:"model,omitempty"`
-	Effort        string      `json:"effort,omitempty"`
-	Instructions  string      `json:"instructions,omitempty"`
-	Wakes         *SetupWakes `json:"wakes,omitempty"`
-	WorksFor      string      `json:"works_for,omitempty" enum:"owner,managers,members"`
-	AtOnce        int64       `json:"at_once,omitempty"`
-	MaxMinutes    int64       `json:"max_minutes,omitempty"`
-	MaxJobTokens  *int64      `json:"max_job_tokens,omitempty" doc:"Max counted tokens per job (0 is unlimited, default 3,000,000)"`
-	MaxDayTokens  *int64      `json:"max_day_tokens,omitempty" doc:"Max counted tokens per agent per day (0 is unlimited, default 15,000,000)"`
-	GitName       string      `json:"git_name,omitempty"`
-	GitEmail      string      `json:"git_email,omitempty"`
-	BrainAfterWeb *bool       `json:"brain_after_web,omitempty" doc:"When true, brain changes from jobs with agents_internet set to docs or read wait for owner approval"`
-	Enabled       bool        `json:"enabled"`
+	RunnerID       *string     `json:"runner_id,omitempty"`
+	Program        string      `json:"program" enum:"claude code,codex,antigravity,opencode"`
+	Model          string      `json:"model,omitempty"`
+	Effort         string      `json:"effort,omitempty"`
+	Instructions   string      `json:"instructions,omitempty"`
+	Wakes          *SetupWakes `json:"wakes,omitempty"`
+	WorksFor       string      `json:"works_for,omitempty" enum:"owner,managers,members"`
+	WorksForAgents *[]string   `json:"works_for_agents,omitempty" doc:"IDs of other agents of the same owner allowed to assign, message, answer (not for_person or plans) and stop jobs for this agent"`
+	AtOnce         int64       `json:"at_once,omitempty"`
+	MaxMinutes     int64       `json:"max_minutes,omitempty"`
+	MaxJobTokens   *int64      `json:"max_job_tokens,omitempty" doc:"Max counted tokens per job (0 is unlimited, default 3,000,000)"`
+	MaxDayTokens   *int64      `json:"max_day_tokens,omitempty" doc:"Max counted tokens per agent per day (0 is unlimited, default 15,000,000)"`
+	GitName        string      `json:"git_name,omitempty"`
+	GitEmail       string      `json:"git_email,omitempty"`
+	BrainAfterWeb  *bool       `json:"brain_after_web,omitempty" doc:"When true, brain changes from jobs with agents_internet set to docs or read wait for owner approval"`
+	Enabled        bool        `json:"enabled"`
 }
 
 type AgentJob struct {
@@ -409,6 +412,7 @@ type AgentJob struct {
 	MergeDefault bool    `db:"merge_default" json:"-"`
 	PromptExtra  string  `db:"prompt_extra" json:"-"`
 	WaitCause    string  `db:"wait_cause" json:"wait_cause,omitempty"`
+	StartedBy    *string `db:"started_by" json:"started_by,omitempty"`
 	RestartedAt  *int64  `db:"restarted_at" json:"-"`
 
 	RunnerLastSeenAt *int64 `db:"runner_last_seen_at" json:"-"`
@@ -423,7 +427,7 @@ const jobSelect = `SELECT j.id, j.agent_id, j.issue_id, j.talk_id, j.project_id,
 	j.tokens_used, j.cache_read_tokens,
 	j.repo_id, j.branch,
 	CASE WHEN j.talk_id IS NOT NULL THEN COALESCE((SELECT inp.body FROM agent_job_inputs inp WHERE inp.job_id = j.id AND inp.kind = 'message' ORDER BY inp.created_at ASC, inp.id ASC LIMIT 1), '') ELSE '' END AS talk_title,
-	j.head_sha, j.pr_number, j.merge_default, j.prompt_extra, j.wait_cause, j.restarted_at,
+	j.head_sha, j.pr_number, j.merge_default, j.prompt_extra, j.wait_cause, j.started_by, j.restarted_at,
 	j.brain_role_bytes, j.brain_common_bytes, j.brain_project_bytes, j.brain_task_bytes, j.brain_skills_bytes,
 	j.brain_new_session, j.brain_outside, j.brain_turn_ran, j.brain_turn_input, j.brain_turn_cache_write, j.brain_turn_cache_read, j.brain_turn_output,
 	r.last_seen_at AS runner_last_seen_at, r.paused_at AS runner_paused_at
@@ -516,6 +520,7 @@ type RunnerJobProject struct {
 	ID            string            `json:"id"`
 	Key           string            `json:"key"`
 	Rights        string            `json:"rights"`
+	ReadOnly      bool              `json:"read_only,omitempty"`
 	Build         bool              `json:"build"`
 	Coauthor      bool              `json:"coauthor,omitempty"`
 	BuildMinutes  int64             `json:"build_minutes,omitempty"`
@@ -856,12 +861,13 @@ func (s *Service) AgentSetup(ctx context.Context, a Actor, agentID string) (*Age
 
 func loadSetup(ctx context.Context, q *store.Q, agentID string) (AgentSetup, error) {
 	var st AgentSetup
-	err := q.Get(ctx, &st, `SELECT agent_id, runner_id, program, model, effort, instructions, wakes, works_for, at_once, max_minutes, max_job_tokens, max_day_tokens, git_name, git_email, brain_after_web, enabled
+	err := q.Get(ctx, &st, `SELECT agent_id, runner_id, program, model, effort, instructions, wakes, works_for, works_for_agents, at_once, max_minutes, max_job_tokens, max_day_tokens, git_name, git_email, brain_after_web, enabled
 		FROM agent_setups WHERE agent_id = ?`, agentID)
 	if err != nil {
 		return st, err
 	}
 	st.Wakes = fromJSON[SetupWakes](st.WakesRaw)
+	st.WorksForAgents = orEmpty(fromJSON[[]string](st.WorksForAgentsRaw))
 	return st, nil
 }
 
@@ -945,13 +951,22 @@ func (s *Service) SetAgentSetup(ctx context.Context, a Actor, agentID string, in
 		var prevJobTokens = defaultMaxJobTokens
 		var prevDayTokens = defaultMaxDayTokens
 		var prevBrainAfterWeb bool
+		prevWorksForAgents := []string{}
 		prev, err := loadSetup(ctx, q, agentID)
 		if err == nil {
 			prevRunner, prevEnabled = prev.RunnerID, prev.Enabled
 			prevJobTokens, prevDayTokens = prev.MaxJobTokens, prev.MaxDayTokens
 			prevBrainAfterWeb = prev.BrainAfterWeb
+			prevWorksForAgents = prev.WorksForAgents
 		} else if !store.NotFound(err) {
 			return err
+		}
+		worksForAgents := prevWorksForAgents
+		if in.WorksForAgents != nil {
+			worksForAgents, err = validateWorksForAgents(ctx, q, a.UserID, agentID, *in.WorksForAgents)
+			if err != nil {
+				return err
+			}
 		}
 		maxJobTokens := prevJobTokens
 		if in.MaxJobTokens != nil {
@@ -984,12 +999,12 @@ func (s *Service) SetAgentSetup(ctx context.Context, a Actor, agentID string, in
 			}
 		}
 
-		if err := q.Exec(ctx, `INSERT INTO agent_setups (agent_id, runner_id, program, model, effort, instructions, wakes, works_for, at_once, max_minutes, max_job_tokens, max_day_tokens, git_name, git_email, brain_after_web, enabled)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		if err := q.Exec(ctx, `INSERT INTO agent_setups (agent_id, runner_id, program, model, effort, instructions, wakes, works_for, works_for_agents, at_once, max_minutes, max_job_tokens, max_day_tokens, git_name, git_email, brain_after_web, enabled)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT (agent_id) DO UPDATE SET runner_id = excluded.runner_id, program = excluded.program, model = excluded.model, effort = excluded.effort,
-				instructions = excluded.instructions, wakes = excluded.wakes, works_for = excluded.works_for, at_once = excluded.at_once, max_minutes = excluded.max_minutes,
+				instructions = excluded.instructions, wakes = excluded.wakes, works_for = excluded.works_for, works_for_agents = excluded.works_for_agents, at_once = excluded.at_once, max_minutes = excluded.max_minutes,
 				max_job_tokens = excluded.max_job_tokens, max_day_tokens = excluded.max_day_tokens, git_name = excluded.git_name, git_email = excluded.git_email, brain_after_web = excluded.brain_after_web, enabled = excluded.enabled`,
-			agentID, runnerID, program, model, effort, instructions, toJSON(wakes), worksFor, atOnce, maxMinutes, maxJobTokens, maxDayTokens, gitName, gitEmail, brainAfterWeb, in.Enabled); err != nil {
+			agentID, runnerID, program, model, effort, instructions, toJSON(wakes), worksFor, toJSON(worksForAgents), atOnce, maxMinutes, maxJobTokens, maxDayTokens, gitName, gitEmail, brainAfterWeb, in.Enabled); err != nil {
 			return err
 		}
 		if err := withdrawAgentFromTeams(ctx, q, agentID, a.UserID, worksFor); err != nil {
@@ -1026,7 +1041,7 @@ func (s *Service) SetAgentSetup(ctx context.Context, a Actor, agentID string, in
 		}
 		out = AgentSetup{
 			AgentID: agentID, RunnerID: runnerID, Program: program, Model: model, Effort: effort,
-			Instructions: instructions, Wakes: wakes, WorksFor: worksFor, AtOnce: atOnce, MaxMinutes: maxMinutes,
+			Instructions: instructions, Wakes: wakes, WorksFor: worksFor, WorksForAgents: worksForAgents, AtOnce: atOnce, MaxMinutes: maxMinutes,
 			MaxJobTokens: maxJobTokens, MaxDayTokens: maxDayTokens, DayTokensUsed: dayUsed,
 			GitName: gitName, GitEmail: gitEmail, BrainAfterWeb: brainAfterWeb, Enabled: in.Enabled,
 		}
@@ -1290,15 +1305,29 @@ func (s *Service) MessageJob(ctx context.Context, a Actor, id string, body strin
 
 func (s *Service) StopJob(ctx context.Context, a Actor, id string) (AgentJob, error) {
 	var out AgentJob
-	if err := a.Person(); err != nil {
-		return out, err
+	if a.Kind != "agent" {
+		if err := a.Person(); err != nil {
+			return out, err
+		}
 	}
 	err := s.DB.Tx(ctx, func(q *store.Q) error {
 		j, is, talkID, acc, err := s.lockJobTarget(ctx, q, a, id, canRead)
 		if err != nil {
 			return err
 		}
-		if talkID == "" {
+		if a.Kind == "agent" {
+			var targetIssue *Issue
+			if talkID == "" {
+				targetIssue = &is
+			}
+			ok, err := mayStopAgentJob(ctx, q, a, acc.Project.ID, deref(j.AgentID), targetIssue)
+			if err != nil {
+				return err
+			}
+			if !ok {
+				return errForbidden
+			}
+		} else if talkID == "" {
 			if acc.Level < canWrite {
 				return errForbidden
 			}
@@ -2304,6 +2333,9 @@ func (s *Service) reconcileJob(ctx context.Context, ra RunnerActor, seq int64, r
 			return err
 		}
 		if ref.IssueID != nil {
+			if err := q.Lock(ctx, "projects", ref.ProjectID); err != nil {
+				return err
+			}
 			if err := q.Lock(ctx, "issues", *ref.IssueID); err != nil {
 				return err
 			}
@@ -2398,7 +2430,7 @@ func (s *Service) reconcileJob(ctx context.Context, ra RunnerActor, seq int64, r
 					}
 					// Confirm handoff: previous poll answer reached the runner.
 					if err := q.Exec(ctx, `UPDATE agent_jobs SET state = 'running', wait_cause = '', started_at = ?, detail = CASE WHEN detail IN (?, ?, ?, ?, ?, ?) OR wait_cause IN (?, ?, ?, ?, ?) THEN '' ELSE detail END WHERE id = ?`,
-						now, waitBlocker, waitBacklog, waitIssueBusy, waitDayLimit, waitMonthLimit, waitQuietHours,
+						now, waitBlocker, waitBacklog, waitIssueBusy, waitProjectLimit, waitDayLimit, waitMonthLimit, waitQuietHours,
 						waitCauseSignedOut, waitCauseProgramMissing, waitCauseLimit, waitCauseDayLimit, waitCauseMonthLimit, j.ID); err != nil {
 						return err
 					}
@@ -2513,6 +2545,9 @@ func (s *Service) handoffJob(ctx context.Context, ra RunnerActor, seq, now int64
 			return err
 		}
 		if ref.IssueID != nil {
+			if err := q.Lock(ctx, "projects", ref.ProjectID); err != nil {
+				return err
+			}
 			if err := q.Lock(ctx, "issues", *ref.IssueID); err != nil {
 				return err
 			}
@@ -2636,6 +2671,10 @@ func (s *Service) handoffJob(ctx context.Context, ra RunnerActor, seq, now int64
 			return nil
 		}
 
+		readOnly, err := jobIsReadOnly(ctx, q, j)
+		if err != nil {
+			return err
+		}
 		isTalk := j.TalkID != nil
 		var (
 			repo         *RunnerJobRepo
@@ -2655,7 +2694,7 @@ func (s *Service) handoffJob(ctx context.Context, ra RunnerActor, seq, now int64
 			if err != nil {
 				return err
 			}
-			if repo != nil && p.AgentsRights != rightsLocal {
+			if repo != nil && p.AgentsRights != rightsLocal && !readOnly {
 				if missing, _, err := s.repoMissingWritePerms(ctx, q, chosenRepoID, p.AgentsRights); err != nil {
 					return err
 				} else if len(missing) > 0 {
@@ -2702,7 +2741,7 @@ func (s *Service) handoffJob(ctx context.Context, ra RunnerActor, seq, now int64
 				return err
 			}
 			newSession = session == ""
-			prompt, brainStats, err = composeTalkJobPrompt(ctx, q, j, p, agName)
+			prompt, brainStats, err = composeTalkJobPrompt(ctx, q, j, p, agName, now)
 			if err != nil {
 				return err
 			}
@@ -2734,7 +2773,7 @@ func (s *Service) handoffJob(ctx context.Context, ra RunnerActor, seq, now int64
 					return err
 				}
 			}
-			prompt, brainStats, err = composeJobPrompt(ctx, q, j, is, p, agName, issueK, repo != nil)
+			prompt, brainStats, err = composeJobPrompt(ctx, q, j, is, p, agName, issueK, repo != nil, now)
 			if err != nil {
 				return err
 			}
@@ -2763,11 +2802,11 @@ func (s *Service) handoffJob(ctx context.Context, ra RunnerActor, seq, now int64
 		if err := q.Exec(ctx, `UPDATE agent_jobs SET attempt = ?, program = ?, key_id = ?, repo_id = ?, branch = ?, head_sha = ?, handed_at = ?, handed_seq = ?,
 			brain_role_bytes = ?, brain_common_bytes = ?, brain_project_bytes = ?, brain_task_bytes = ?, brain_skills_bytes = ?,
 			brain_new_session = ?, brain_outside = ?, outside_issue = (outside_issue OR ?), wait_cause = '',
-			detail = CASE WHEN detail IN (?, ?, ?, ?, ?, ?) OR wait_cause IN (?, ?, ?, ?, ?) THEN '' ELSE detail END WHERE id = ?`,
+			detail = CASE WHEN detail IN (?, ?, ?, ?, ?, ?, ?) OR wait_cause IN (?, ?, ?, ?, ?) THEN '' ELSE detail END WHERE id = ?`,
 			attempt, setup.Program, keyID, optional(chosenRepoID), chosenBranch, headSHA, now, seq,
 			brainStats.RoleBytes, brainStats.CommonBytes, brainStats.ProjectBytes, brainStats.TaskBytes, brainStats.SkillsBytes,
 			brainStats.NewSession, brainStats.Outside, outsideIssue,
-			waitBlocker, waitBacklog, waitIssueBusy, waitDayLimit, waitMonthLimit, waitQuietHours,
+			waitBlocker, waitBacklog, waitIssueBusy, waitProjectLimit, waitDayLimit, waitMonthLimit, waitQuietHours,
 			waitCauseSignedOut, waitCauseProgramMissing, waitCauseLimit, waitCauseDayLimit, waitCauseMonthLimit, j.ID); err != nil {
 			if store.Conflict(err) {
 				// Another job on the same issue or talk won the unique index; roll back the minted key.
@@ -2807,7 +2846,7 @@ func (s *Service) handoffJob(ctx context.Context, ra RunnerActor, seq, now int64
 			return s.publishJobTarget(ctx, q, j.ID, nil, j.TalkID, p.ID, "job.changed", nil)
 		}
 		projectRights := p.AgentsRights
-		if j.Reason == jobReasonReview {
+		if readOnly {
 			projectRights = rightsLocal
 			if repo != nil {
 				repo.MergeDefault = false
@@ -2824,7 +2863,7 @@ func (s *Service) handoffJob(ctx context.Context, ra RunnerActor, seq, now int64
 		var buildSetup string
 		var buildNetList bool
 		var buildNetHosts []string
-		if p.AgentsBuild && j.Reason != jobReasonReview {
+		if p.AgentsBuild && !readOnly {
 			buildSetup = p.BuildSetup
 			buildNetList = p.BuildNetList
 			buildNetHosts = fromJSON[[]string](p.BuildNetHostsRaw)
@@ -2858,7 +2897,7 @@ func (s *Service) handoffJob(ctx context.Context, ra RunnerActor, seq, now int64
 			Key:          keyToken,
 			MCPURL:       s.Cfg.BaseURL + "/mcp",
 			Issue:        RunnerJobIssue{ID: is.ID, Key: issueK, FormerKeys: formerKeys, Title: is.Title, URL: s.Cfg.BaseURL + "/i/" + is.ID},
-			Project:      RunnerJobProject{ID: p.ID, Key: p.Key, Rights: projectRights, Build: p.AgentsBuild, Coauthor: p.AgentsCoauthor, BuildMinutes: p.BuildMinutes, BuildSetup: buildSetup, BuildEnv: buildEnv, BuildNetList: buildNetList, BuildNetHosts: buildNetHosts, Internet: p.AgentsInternet, LeakAllow: leakAllows},
+			Project:      RunnerJobProject{ID: p.ID, Key: p.Key, Rights: projectRights, ReadOnly: readOnly, Build: p.AgentsBuild, Coauthor: p.AgentsCoauthor, BuildMinutes: p.BuildMinutes, BuildSetup: buildSetup, BuildEnv: buildEnv, BuildNetList: buildNetList, BuildNetHosts: buildNetHosts, Internet: p.AgentsInternet, LeakAllow: leakAllows},
 			Agent:        RunnerJobAgent{ID: *j.AgentID, Name: agName, GitName: setup.GitName, GitEmail: gitEmail},
 			Program:      setup.Program,
 			Model:        setup.Model,
@@ -2910,8 +2949,10 @@ func undeliveredInputs(ctx context.Context, q *store.Q, jobID string, issueID *s
 		Kind       string `db:"kind"`
 		Body       string `db:"body"`
 		AuthorName string `db:"author_name"`
+		Outside    bool   `db:"outside"`
+		MetaRaw    string `db:"meta"`
 	}
-	if err := q.Select(ctx, &rows, `SELECT inp.id, inp.kind, inp.body, COALESCE(u.name, '') AS author_name
+	if err := q.Select(ctx, &rows, `SELECT inp.id, inp.kind, inp.body, COALESCE(u.name, '') AS author_name, inp.outside, inp.meta
 		FROM agent_job_inputs inp
 		LEFT JOIN users u ON u.id = inp.author_id
 		WHERE inp.job_id = ? AND inp.delivered_at IS NULL AND (inp.available_at IS NULL OR inp.available_at <= ?) ORDER BY inp.id`, jobID, now); err != nil {
@@ -2935,7 +2976,15 @@ func undeliveredInputs(ctx context.Context, q *store.Q, jobID string, issueID *s
 				return nil, err
 			}
 		}
-		text := inputText(r.Kind, issueK, r.Body, r.AuthorName)
+		var text string
+		switch r.Kind {
+		case "agent_message":
+			text = formatAgentMessageInput(r.AuthorName, r.Body, r.Outside, fromJSON[agentMessageMeta](r.MetaRaw))
+		case "message_limit":
+			text = r.Body
+		default:
+			text = inputText(r.Kind, issueK, r.Body, r.AuthorName)
+		}
 		if issueID != nil && oneOf(r.Kind, "child_done", "child_question", "child_failed") {
 			if !summaryLoaded {
 				summary, _ = subIssueSummary(ctx, q, *issueID)
@@ -3813,14 +3862,22 @@ func (s *Service) queueRunnerJobs(ctx context.Context, q *store.Q, notices []*no
 					return err
 				}
 				if callerInTeam || targetInTeam {
-					if kind != "agent.assigned" {
+					planEvent := kind == "agent.answered" && oneOf(deref(n.Event.NewValue), "approved", "sent_back")
+					answerEvent := kind == "agent.answered" && !planEvent
+					if kind != "agent.assigned" && !(answerEvent && proj.AgentsAnswer == answerAbove) && !(planEvent && proj.AgentsPlans == answerAbove) {
 						continue
 					}
-					above, err := isTeamAncestor(ctx, q, proj.ID, callerMain, agentID)
+					allowed, err := isTeamAncestor(ctx, q, proj.ID, callerMain, agentID)
 					if err != nil {
 						return err
 					}
-					if !above {
+					if !allowed && !planEvent {
+						allowed, err = worksForAgent(ctx, q, n.by, agentID, proj.ID)
+						if err != nil {
+							return err
+						}
+					}
+					if !allowed {
 						continue
 					}
 				}
@@ -3870,8 +3927,8 @@ func (s *Service) queueRunnerJobs(ctx context.Context, q *store.Q, notices []*no
 			if n.by.Kind == "human" && oneOf(reason, "assigned", "answered") {
 				restartedAt = &now
 			}
-			if err := q.Insert(ctx, "agent_jobs", "id, agent_id, issue_id, project_id, runner_id, program, reason, state, attempt, detail, created_at, restarted_at",
-				jobID, agentID, is.ID, proj.ID, setup.RunnerID, setup.Program, reason, jobQueued, 0, waitDetail, now, restartedAt); err != nil {
+			if err := q.Insert(ctx, "agent_jobs", "id, agent_id, issue_id, project_id, runner_id, program, reason, state, attempt, detail, started_by, created_at, restarted_at",
+				jobID, agentID, is.ID, proj.ID, setup.RunnerID, setup.Program, reason, jobQueued, 0, waitDetail, optional(n.by.UserID), now, restartedAt); err != nil {
 				return err
 			}
 			if err := s.setIssueJobState(ctx, q, is.ID, agentQueued, agentWaiting, agentNotStarted, agentQuiet); err != nil {
@@ -3902,6 +3959,101 @@ func jobReason(n *notice) string {
 	return n.kind
 }
 
+// worksForAgent reports whether agent actor a is explicitly listed in targetAgentID's
+// works_for_agents setup, belongs to the same owner, holds write scope, and may write in projectID.
+func worksForAgent(ctx context.Context, q *store.Q, a Actor, targetAgentID, projectID string) (bool, error) {
+	if a.Kind != "agent" || a.UserID == "" || !a.allows(ScopeWrite) || targetAgentID == "" || projectID == "" {
+		return false, nil
+	}
+	callerMain, err := mainAgent(ctx, q, a.UserID)
+	if err != nil || callerMain == "" {
+		return false, err
+	}
+	targetMain, err := mainAgent(ctx, q, targetAgentID)
+	if err != nil || targetMain == "" || callerMain == targetMain {
+		return false, err
+	}
+	callerOwner, err := agentOwner(ctx, q, callerMain)
+	if err != nil || callerOwner == "" {
+		return false, err
+	}
+	targetOwner, err := agentOwner(ctx, q, targetMain)
+	if err != nil || targetOwner == "" || callerOwner != targetOwner {
+		return false, err
+	}
+	lvl, err := agentProjectLevel(ctx, q, callerMain, projectID)
+	if err != nil || lvl < canWrite {
+		return false, err
+	}
+	setup, err := loadSetup(ctx, q, targetMain)
+	if store.NotFound(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return slices.Contains(setup.WorksForAgents, callerMain), nil
+}
+
+// mayStopAgentJob reports whether actor a may stop targetAgentID's work on targetIssue (or talk when nil).
+func mayStopAgentJob(ctx context.Context, q *store.Q, a Actor, projectID, targetAgentID string, targetIssue *Issue) (bool, error) {
+	if a.Kind == "human" {
+		return a.KeyID == "", nil
+	}
+	if a.Kind != "agent" || a.UserID == "" || !a.allows(ScopeWrite) || targetAgentID == "" {
+		return false, nil
+	}
+	if targetIssue != nil {
+		if outside, err := isOutsideIssue(ctx, q, targetIssue.ID); err != nil || outside {
+			return false, err
+		}
+	}
+	if ok, err := worksForAgent(ctx, q, a, targetAgentID, projectID); err != nil || ok {
+		return ok, err
+	}
+	callerMain, err := mainAgent(ctx, q, a.UserID)
+	if err != nil || callerMain == "" {
+		return false, err
+	}
+	return isTeamAncestor(ctx, q, projectID, callerMain, targetAgentID)
+}
+
+func validateWorksForAgents(ctx context.Context, q *store.Q, ownerID, selfAgentID string, ids []string) ([]string, error) {
+	if len(ids) > 50 {
+		return nil, invalid("At most 50 agents may be listed in works_for_agents")
+	}
+	out := make([]string, 0, len(ids))
+	seen := map[string]bool{}
+	for _, raw := range ids {
+		id := strings.TrimSpace(raw)
+		if id == "" || seen[id] {
+			continue
+		}
+		if id == selfAgentID {
+			return nil, invalid("An agent cannot list itself in works_for_agents")
+		}
+		var row struct {
+			Kind       string  `db:"kind"`
+			OwnerID    string  `db:"owner_id"`
+			ProgramOf  *string `db:"program_of"`
+			DisabledAt *int64  `db:"disabled_at"`
+		}
+		err := q.Get(ctx, &row, `SELECT kind, COALESCE(owner_id, '') AS owner_id, program_of, disabled_at FROM users WHERE id = ?`, id)
+		if store.NotFound(err) || row.Kind != "agent" || row.ProgramOf != nil || row.DisabledAt != nil {
+			return nil, invalid("Select active agents only")
+		}
+		if err != nil {
+			return nil, err
+		}
+		if row.OwnerID != ownerID {
+			return nil, fail(http.StatusForbidden, "forbidden", "works_for_agents may only list agents that you own")
+		}
+		seen[id] = true
+		out = append(out, id)
+	}
+	return out, nil
+}
+
 // mayStartAgentSetup is the single place that decides whether actor a may start
 // an agent's runner setup in a project.
 func mayStartAgentSetup(ctx context.Context, q *store.Q, a Actor, projectID string, setup AgentSetup, owner string, actorProjectLvl level) (bool, error) {
@@ -3910,6 +4062,9 @@ func mayStartAgentSetup(ctx context.Context, q *store.Q, a Actor, projectID stri
 	}
 	if a.Kind != "agent" || a.UserID == "" || projectID == "" {
 		return false, nil
+	}
+	if ok, err := worksForAgent(ctx, q, a, setup.AgentID, projectID); err != nil || ok {
+		return ok, err
 	}
 	callerMain, err := mainAgent(ctx, q, a.UserID)
 	if err != nil || callerMain == "" || callerMain == setup.AgentID {
@@ -3925,6 +4080,166 @@ func mayStartAgentSetup(ctx context.Context, q *store.Q, a Actor, projectID stri
 	}
 	return isTeamAncestor(ctx, q, projectID, callerMain, setup.AgentID)
 }
+
+const (
+	answerPeople = "people"
+	answerAbove  = "above"
+)
+
+// isOutsideIssue reports whether an issue carries unaccepted outside text,
+// matching notifyParentTeamAgent and agent wake guards.
+func isOutsideIssue(ctx context.Context, q *store.Q, issueID string) (bool, error) {
+	return fromOutside(ctx, q, issueID)
+}
+
+func callerHasActiveJobInProject(ctx context.Context, q *store.Q, a Actor, projectID string) (bool, error) {
+	if a.JobID == "" || a.KeyID == "" || a.AgentID == "" || a.JobProjectID != projectID {
+		return false, nil
+	}
+	var ok bool
+	err := q.Get(ctx, &ok, `SELECT EXISTS (SELECT 1 FROM agent_jobs
+		WHERE id = ? AND key_id = ? AND agent_id = ? AND project_id = ?
+			AND (state = 'running' OR (state = 'queued' AND handed_at IS NOT NULL)))`,
+		a.JobID, a.KeyID, a.AgentID, projectID)
+	return ok, err
+}
+
+// mayAnswerQuestion reports whether agent actor a may answer open question x on is.
+func mayAnswerQuestion(ctx context.Context, q *store.Q, a Actor, p Project, is Issue, x Question) (bool, error) {
+	if a.Kind != "agent" || a.UserID == "" || !a.allows(ScopeWrite) {
+		return false, nil
+	}
+	if p.AgentsAnswer != answerAbove || x.Kind != kindQuestion || x.ForPerson || x.State != "open" || x.AskedBy == nil {
+		return false, nil
+	}
+	if outside, err := isOutsideIssue(ctx, q, is.ID); err != nil || outside {
+		return false, err
+	}
+	callerMain, err := mainAgent(ctx, q, a.UserID)
+	if err != nil || callerMain == "" {
+		return false, err
+	}
+	askedMain, err := mainAgent(ctx, q, *x.AskedBy)
+	if err != nil || askedMain == "" || callerMain == askedMain {
+		return false, err
+	}
+	if active, err := callerHasActiveJobInProject(ctx, q, a, p.ID); err != nil {
+		return false, err
+	} else if !active {
+		return worksForAgent(ctx, q, a, askedMain, p.ID)
+	}
+	if setup, sErr := loadSetup(ctx, q, askedMain); sErr == nil && setup.WorksFor == worksForOwner {
+		callerOwner, err := agentOwner(ctx, q, callerMain)
+		if err != nil {
+			return false, err
+		}
+		askedOwner, err := agentOwner(ctx, q, askedMain)
+		if err != nil {
+			return false, err
+		}
+		if callerOwner == "" || callerOwner != askedOwner {
+			return false, nil
+		}
+	} else if sErr != nil && !store.NotFound(sErr) {
+		return false, sErr
+	}
+	return isTeamAncestor(ctx, q, p.ID, callerMain, askedMain)
+}
+
+// End of team rights checks.
+
+// mayMessageAgent reports whether agent actor a may send a message to receiverAgentID on targetIssue.
+func mayMessageAgent(ctx context.Context, q *store.Q, a Actor, p Project, targetIssue Issue, receiverAgentID string) (bool, error) {
+	if a.Kind != "agent" || a.UserID == "" || !a.allows(ScopeWrite) {
+		return false, nil
+	}
+	if targetIssue.ResolvedAt != nil || targetIssue.ArchivedAt != nil || targetIssue.DeletedAt != nil || deref(targetIssue.AgentState) == agentStopped {
+		return false, nil
+	}
+	if outside, err := isOutsideIssue(ctx, q, targetIssue.ID); err != nil || outside {
+		return false, err
+	}
+	callerMain, err := mainAgent(ctx, q, a.UserID)
+	if err != nil || callerMain == "" {
+		return false, err
+	}
+	recvMain, err := mainAgent(ctx, q, receiverAgentID)
+	if err != nil || recvMain == "" || callerMain == recvMain {
+		return false, err
+	}
+	if active, err := callerHasActiveJobInProject(ctx, q, a, p.ID); err != nil {
+		return false, err
+	} else if !active {
+		return worksForAgent(ctx, q, a, recvMain, p.ID)
+	}
+	if setup, sErr := loadSetup(ctx, q, recvMain); sErr == nil && setup.WorksFor == worksForOwner {
+		callerOwner, err := agentOwner(ctx, q, callerMain)
+		if err != nil {
+			return false, err
+		}
+		recvOwner, err := agentOwner(ctx, q, recvMain)
+		if err != nil {
+			return false, err
+		}
+		if callerOwner == "" || callerOwner != recvOwner {
+			return false, nil
+		}
+	} else if sErr != nil && !store.NotFound(sErr) {
+		return false, sErr
+	}
+	if ok, err := isTeamAncestor(ctx, q, p.ID, callerMain, recvMain); err != nil || ok {
+		return ok, err
+	}
+	if ok, err := isTeamAncestor(ctx, q, p.ID, recvMain, callerMain); err != nil || ok {
+		return ok, err
+	}
+	if p.AgentsSide {
+		return areTeamSiblings(ctx, q, p.ID, callerMain, recvMain)
+	}
+	return false, nil
+}
+
+// mayDecidePlan reports whether agent actor a may approve, send back, or pass on plan x on is.
+func mayDecidePlan(ctx context.Context, q *store.Q, a Actor, p Project, is Issue, x Question) (bool, error) {
+	if a.Kind != "agent" || a.UserID == "" || !a.allows(ScopeWrite) {
+		return false, nil
+	}
+	if p.AgentsPlans != answerAbove || is.PlanPerson || x.Kind != kindPlan || x.ForPerson || x.State != "open" || x.AskedBy == nil {
+		return false, nil
+	}
+	if outside, err := isOutsideIssue(ctx, q, is.ID); err != nil || outside {
+		return false, err
+	}
+	callerMain, err := mainAgent(ctx, q, a.UserID)
+	if err != nil || callerMain == "" {
+		return false, err
+	}
+	askedMain, err := mainAgent(ctx, q, *x.AskedBy)
+	if err != nil || askedMain == "" || callerMain == askedMain {
+		return false, err
+	}
+	if active, err := callerHasActiveJobInProject(ctx, q, a, p.ID); err != nil || !active {
+		return false, err
+	}
+	if setup, sErr := loadSetup(ctx, q, askedMain); sErr == nil && setup.WorksFor == worksForOwner {
+		callerOwner, err := agentOwner(ctx, q, callerMain)
+		if err != nil {
+			return false, err
+		}
+		askedOwner, err := agentOwner(ctx, q, askedMain)
+		if err != nil {
+			return false, err
+		}
+		if callerOwner == "" || callerOwner != askedOwner {
+			return false, nil
+		}
+	} else if sErr != nil && !store.NotFound(sErr) {
+		return false, sErr
+	}
+	return isTeamAncestor(ctx, q, p.ID, callerMain, askedMain)
+}
+
+// End of team rights checks.
 
 func mayStartForSetup(a Actor, setup AgentSetup, owner string, actorProjectLvl level) bool {
 	if a.UserID == "" {
@@ -4176,6 +4491,11 @@ func (s *Service) endJobRowCause(ctx context.Context, q *store.Q, a Actor, j Age
 		if err := s.refreshJobWait(ctx, q, *j.IssueID); err != nil {
 			return err
 		}
+		if oneOf(state, jobDone, jobFailed, jobStopped, jobCanceled, jobWaiting) {
+			if err := s.wakeProjectAtOnceJobs(ctx, q, j.ProjectID); err != nil {
+				return err
+			}
+		}
 	}
 	return s.publishJobTarget(ctx, q, j.ID, j.IssueID, j.TalkID, j.ProjectID, "job.changed", nil)
 }
@@ -4334,7 +4654,7 @@ func (s *Service) moveIssueJobs(ctx context.Context, q *store.Q, a Actor, to Pro
 }
 
 func isWaitDetailText(detail string) bool {
-	return oneOf(detail, waitBlocker, waitBacklog, waitIssueBusy, waitDayLimit, waitMonthLimit, waitQuietHours)
+	return oneOf(detail, waitBlocker, waitBacklog, waitIssueBusy, waitProjectLimit, waitDayLimit, waitMonthLimit, waitQuietHours)
 }
 
 // jobWaitReasonFor returns why a queued job for issueID must wait, or "" if it may start.
@@ -4370,6 +4690,11 @@ func jobWaitReasonFor(ctx context.Context, q *store.Q, jobID, issueID, statusID 
 	}
 	if busy {
 		return waitIssueBusy, nil
+	}
+	if limited, err := projectAgentsAtOnceWait(ctx, q, issueID); err != nil {
+		return "", err
+	} else if limited {
+		return waitProjectLimit, nil
 	}
 	return "", nil
 }

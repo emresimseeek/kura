@@ -522,6 +522,14 @@ export interface Project {
   agents_merge: "person" | "auto" | "top_agent";
   /** Max automatic CI and conflict wake attempts per issue. */
   agents_ci_attempts?: number;
+  /** Max issues of this project running concurrently (1 to 50, default 5). */
+  agents_at_once: number;
+  /** Who may answer questions: people or above. */
+  agents_answer: "people" | "above";
+  /** Whether sibling agents with the same parent may message each other. */
+  agents_side: boolean;
+  /** Who may approve plans: people or above. */
+  agents_plans: "people" | "above";
   /** User or agent that reviews work moved to review by an agent. */
   agents_reviewer_id: string | null;
   /** Max automated review rounds before waiting for a person (1 to 10). */
@@ -780,6 +788,7 @@ export interface Issue {
   repo_id?: string | null;
   /** True when this issue intentionally uses no repository. */
   repo_none: boolean;
+  plan_person: boolean;
   /** Branch of the newest job on this issue, or empty. */
   active_branch: string;
   title: string;
@@ -978,6 +987,8 @@ export interface Question {
   /** Whether an answered plan was approved or sent back. Otherwise null. */
   approved: boolean | null;
   answered_by: string | null;
+  for_person?: boolean;
+  passed_on_by?: string | null;
   answered_name: string | null;
   /** The answer in the thread. */
   comment_id: string | null;
@@ -1152,6 +1163,7 @@ export interface IssueInput {
   sprint_id?: string;
   repo_id?: string;
   repo_none?: boolean;
+  plan_person?: boolean;
   estimate?: number;
   start_date?: string;
   due_date?: string;
@@ -1392,6 +1404,9 @@ export interface Comment {
   author_id: string | null;
   /** The author in an imported file, when author_id is null. */
   imported_name: string | null;
+  agent_message?: boolean;
+  to_agent_id?: string | null;
+  message_waits?: boolean;
   body: string;
   resolved_at: number | null;
   edited_at: number | null;
@@ -2213,6 +2228,7 @@ export interface Need {
   /** When it began to wait. */
   since: number;
   wait_cause?: string;
+  started_by?: string | null;
   detail?: string;
   next_step?: string;
   issue: Issue;
@@ -2766,6 +2782,7 @@ export interface AgentSetup {
   instructions: string;
   wakes: SetupWakes;
   works_for: "owner" | "managers" | "members";
+  works_for_agents: string[];
   at_once: number;
   max_minutes: number;
   max_job_tokens: number;
@@ -2785,6 +2802,7 @@ export interface AgentSetupInput {
   instructions?: string;
   wakes?: SetupWakes;
   works_for?: "owner" | "managers" | "members";
+  works_for_agents?: string[];
   at_once?: number;
   max_minutes?: number;
   max_job_tokens?: number;
@@ -2819,6 +2837,7 @@ export interface AgentJob {
   attempt: number;
   detail: string;
   wait_cause?: string;
+  started_by?: string | null;
   branch?: string;
   talk_title?: string;
   not_before: number | null;
@@ -2847,6 +2866,10 @@ export interface TeamNode {
   id: string;
   project_id: string;
   role: string;
+  purpose: string;
+  duty: "auto" | "divides" | "works";
+  effective_duty: "divides" | "works";
+  has_children: boolean;
   agent_id: string;
   agent_name: string;
   owner_id: string;
@@ -2871,6 +2894,8 @@ export interface TeamNode {
 
 export interface TeamNodeInput {
   role: string;
+  purpose?: string;
+  duty?: "auto" | "divides" | "works";
   agent_id: string;
   parent_id?: string | null;
   position?: number;
@@ -2882,6 +2907,8 @@ export interface TeamNodeInput {
 
 export interface TeamNodePatch {
   role?: string;
+  purpose?: string;
+  duty?: "auto" | "divides" | "works";
   agent_id?: string;
   parent_id?: string | null;
   position?: number;

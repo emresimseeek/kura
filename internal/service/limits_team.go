@@ -421,6 +421,8 @@ type TeamNode struct {
 	ID           string  `db:"id" json:"id"`
 	ProjectID    string  `db:"project_id" json:"project_id"`
 	Role         string  `db:"role" json:"role"`
+	Purpose      string  `db:"purpose" json:"purpose"`
+	Duty         string  `db:"duty" json:"duty" enum:"auto,divides,works"`
 	AgentID      string  `db:"agent_id" json:"agent_id"`
 	AgentName    string  `db:"agent_name" json:"agent_name"`
 	OwnerID      string  `db:"owner_id" json:"owner_id"`
@@ -438,6 +440,8 @@ type TeamNode struct {
 	EffectiveModel        string    `db:"effective_model" json:"effective_model"`
 	EffectiveEffort       string    `db:"effective_effort" json:"effective_effort"`
 	EffectiveInstructions string    `db:"effective_instructions" json:"effective_instructions"`
+	EffectiveDuty         string    `db:"-" json:"effective_duty" enum:"divides,works"`
+	HasChildren           bool      `db:"has_children" json:"has_children"`
 	HasSetup              bool      `db:"has_setup" json:"has_setup"`
 	SetupEnabled          bool      `db:"setup_enabled" json:"setup_enabled"`
 	HasRunner             bool      `db:"has_runner" json:"has_runner"`
@@ -447,6 +451,8 @@ type TeamNode struct {
 
 type TeamNodeInput struct {
 	Role         string  `json:"role"`
+	Purpose      string  `json:"purpose,omitempty"`
+	Duty         string  `json:"duty,omitempty" enum:"auto,divides,works"`
 	AgentID      string  `json:"agent_id"`
 	ParentID     *string `json:"parent_id,omitempty"`
 	Position     *int64  `json:"position,omitempty"`
@@ -458,6 +464,8 @@ type TeamNodeInput struct {
 
 type TeamNodePatch struct {
 	Role         *string `json:"role,omitempty"`
+	Purpose      *string `json:"purpose,omitempty"`
+	Duty         *string `json:"duty,omitempty" enum:"auto,divides,works"`
 	AgentID      *string `json:"agent_id,omitempty"`
 	ParentID     *string `json:"parent_id,omitempty" doc:"Empty string moves node to the top (root)"`
 	Position     *int64  `json:"position,omitempty"`
@@ -467,12 +475,13 @@ type TeamNodePatch struct {
 	Instructions *string `json:"instructions,omitempty" doc:"Empty string clears override"`
 }
 
-const teamNodeSelect = `SELECT n.id, n.project_id, n.role, n.agent_id, u.name AS agent_name, COALESCE(u.owner_id, '') AS owner_id,
+const teamNodeSelect = `SELECT n.id, n.project_id, n.role, n.purpose, n.duty, n.agent_id, u.name AS agent_name, COALESCE(u.owner_id, '') AS owner_id,
 	n.parent_id, n.position, n.program, n.model, n.effort, n.instructions, n.added_by, n.created_at, n.updated_at,
 	COALESCE(n.program, s.program, '') AS effective_program,
 	COALESCE(n.model, s.model, '') AS effective_model,
 	COALESCE(n.effort, s.effort, '') AS effective_effort,
 	COALESCE(n.instructions, s.instructions, '') AS effective_instructions,
+	EXISTS (SELECT 1 FROM team_nodes c WHERE c.parent_id = n.id AND c.project_id = n.project_id) AS has_children,
 	CASE WHEN s.agent_id IS NOT NULL THEN TRUE ELSE FALSE END AS has_setup,
 	COALESCE(s.enabled, FALSE) AS setup_enabled,
 	CASE WHEN s.runner_id IS NOT NULL THEN TRUE ELSE FALSE END AS has_runner
@@ -483,6 +492,9 @@ const teamNodeSelect = `SELECT n.id, n.project_id, n.role, n.agent_id, u.name AS
 func loadTeamNode(ctx context.Context, q *store.Q, id string) (TeamNode, error) {
 	var n TeamNode
 	err := q.Get(ctx, &n, teamNodeSelect+`WHERE n.id = ?`, id)
+	if err == nil {
+		n.EffectiveDuty = effectiveNodeDuty(n.Duty, n.HasChildren)
+	}
 	return n, orNotFound(err)
 }
 
@@ -560,6 +572,7 @@ func (s *Service) TeamNodes(ctx context.Context, a Actor, projectID string) ([]T
 			tokensByAgent[r.AgentID] = r.Tokens
 		}
 		for i := range out {
+			out[i].EffectiveDuty = effectiveNodeDuty(out[i].Duty, out[i].HasChildren)
 			out[i].ActiveJob = activeByAgent[out[i].AgentID]
 			out[i].TokensToday = tokensByAgent[out[i].AgentID]
 		}
@@ -689,6 +702,14 @@ func (s *Service) CreateTeamNode(ctx context.Context, a Actor, projectID string,
 	if err != nil {
 		return out, err
 	}
+	purpose, err := validateNodePurpose(in.Purpose)
+	if err != nil {
+		return out, err
+	}
+	duty, err := validateNodeDuty(in.Duty)
+	if err != nil {
+		return out, err
+	}
 	prog, model, effort, instructions, err := validateNodeOverrides(in.Program, in.Model, in.Effort, in.Instructions)
 	if err != nil {
 		return out, err
@@ -749,8 +770,8 @@ func (s *Service) CreateTeamNode(ctx context.Context, a Actor, projectID string,
 			}
 		}
 		id, now := store.NewID(), s.clock().UnixMilli()
-		if err := q.Insert(ctx, "team_nodes", "id, project_id, role, agent_id, parent_id, position, program, model, effort, instructions, added_by, created_at, updated_at",
-			id, projectID, role, agentID, parentID, pos, prog, model, effort, instructions, a.UserID, now, now); err != nil {
+		if err := q.Insert(ctx, "team_nodes", "id, project_id, role, purpose, duty, agent_id, parent_id, position, program, model, effort, instructions, added_by, created_at, updated_at",
+			id, projectID, role, purpose, duty, agentID, parentID, pos, prog, model, effort, instructions, a.UserID, now, now); err != nil {
 			return orConflict(err, "This agent is already in the team of this project, or there is already a top node")
 		}
 		out, err = loadTeamNode(ctx, q, id)
@@ -786,10 +807,20 @@ func (s *Service) UpdateTeamNode(ctx context.Context, a Actor, projectID, nodeID
 		if acc.Project.ArchivedAt != nil {
 			return fail(http.StatusConflict, "archived", "The project is archived")
 		}
-		role, agentID, parentID, pos := cur.Role, cur.AgentID, cur.ParentID, cur.Position
+		role, purpose, duty, agentID, parentID, pos := cur.Role, cur.Purpose, cur.Duty, cur.AgentID, cur.ParentID, cur.Position
 		prog, model, effort, instructions := cur.Program, cur.Model, cur.Effort, cur.Instructions
 		if in.Role != nil {
 			if role, err = line("Role", *in.Role, 1, 80); err != nil {
+				return err
+			}
+		}
+		if in.Purpose != nil {
+			if purpose, err = validateNodePurpose(*in.Purpose); err != nil {
+				return err
+			}
+		}
+		if in.Duty != nil {
+			if duty, err = validateNodeDuty(*in.Duty); err != nil {
 				return err
 			}
 		}
@@ -831,8 +862,8 @@ func (s *Service) UpdateTeamNode(ctx context.Context, a Actor, projectID, nodeID
 			}
 			pos = nextPos
 		}
-		if !isManager && role != cur.Role {
-			return fail(http.StatusForbidden, "forbidden", "Only a project manager may change a team node's role, agent or place")
+		if !isManager && (role != cur.Role || purpose != cur.Purpose || duty != cur.Duty) {
+			return fail(http.StatusForbidden, "forbidden", "Only a project manager may change a team node's role, purpose, duty, agent or place")
 		}
 		if in.Program != nil || in.Model != nil || in.Effort != nil || in.Instructions != nil {
 			vp, vm, ve, vi, err := validateNodeOverrides(in.Program, in.Model, in.Effort, in.Instructions)
@@ -865,8 +896,8 @@ func (s *Service) UpdateTeamNode(ctx context.Context, a Actor, projectID, nodeID
 			return fail(http.StatusForbidden, "forbidden", "Only the owner of this agent may set its program, model, effort or instructions")
 		}
 		now := s.clock().UnixMilli()
-		if err := q.Exec(ctx, `UPDATE team_nodes SET role = ?, agent_id = ?, parent_id = ?, position = ?, program = ?, model = ?, effort = ?, instructions = ?, updated_at = ? WHERE id = ?`,
-			role, agentID, parentID, pos, prog, model, effort, instructions, now, nodeID); err != nil {
+		if err := q.Exec(ctx, `UPDATE team_nodes SET role = ?, purpose = ?, duty = ?, agent_id = ?, parent_id = ?, position = ?, program = ?, model = ?, effort = ?, instructions = ?, updated_at = ? WHERE id = ?`,
+			role, purpose, duty, agentID, parentID, pos, prog, model, effort, instructions, now, nodeID); err != nil {
 			return orConflict(err, "This agent is already in the team of this project, or there is already a top node")
 		}
 		out, err = loadTeamNode(ctx, q, nodeID)
@@ -1067,6 +1098,19 @@ func isInProjectTeam(ctx context.Context, q *store.Q, projectID, agentID string)
 func isTopTeamAgent(ctx context.Context, q *store.Q, projectID, agentID string) (bool, error) {
 	var ok bool
 	err := q.Get(ctx, &ok, `SELECT EXISTS (SELECT 1 FROM team_nodes WHERE project_id = ? AND agent_id = ? AND parent_id IS NULL)`, projectID, agentID)
+	return ok, err
+}
+
+// areTeamSiblings reports whether both agents share the same non-null parent node in projectID.
+func areTeamSiblings(ctx context.Context, q *store.Q, projectID, aAgentID, bAgentID string) (bool, error) {
+	if projectID == "" || aAgentID == "" || bAgentID == "" || aAgentID == bAgentID {
+		return false, nil
+	}
+	var ok bool
+	err := q.Get(ctx, &ok, `SELECT EXISTS (
+		SELECT 1 FROM team_nodes a JOIN team_nodes b
+			ON a.project_id = b.project_id AND a.parent_id IS NOT NULL AND a.parent_id = b.parent_id
+		WHERE a.project_id = ? AND a.agent_id = ? AND b.agent_id = ?)`, projectID, aAgentID, bAgentID)
 	return ok, err
 }
 

@@ -200,6 +200,7 @@ type JobProject struct {
 	ID            string            `json:"id"`
 	Key           string            `json:"key"`
 	Rights        string            `json:"rights"`
+	ReadOnly      bool              `json:"read_only,omitempty"`
 	Build         bool              `json:"build"`
 	Coauthor      bool              `json:"coauthor,omitempty"`
 	BuildMinutes  int               `json:"build_minutes,omitempty"`

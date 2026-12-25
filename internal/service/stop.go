@@ -31,8 +31,10 @@ type AgentPause struct {
 // StopAgent stops the agent on one issue. It keeps the issue.
 func (s *Service) StopAgent(ctx context.Context, a Actor, ref string) (Issue, error) {
 	var is Issue
-	if err := a.Person(); err != nil {
-		return is, err
+	if a.Kind != "agent" {
+		if err := a.Person(); err != nil {
+			return is, err
+		}
 	}
 	err := s.DB.Tx(ctx, func(q *store.Q) error {
 		var acc projectAccess
@@ -51,6 +53,15 @@ func (s *Service) StopAgent(ctx context.Context, a Actor, ref string) (Issue, er
 			return fail(http.StatusConflict, "wrong_state", "The agent has not begun, because its owner has yet to approve")
 		case deref(is.AgentState) == agentStopped:
 			return fail(http.StatusConflict, "wrong_state", "The agent is stopped on this issue already")
+		}
+		if a.Kind == "agent" {
+			ok, err := mayStopAgentJob(ctx, q, a, acc.Project.ID, deref(is.AssigneeID), &is)
+			if err != nil {
+				return err
+			}
+			if !ok {
+				return errForbidden
+			}
 		}
 		if err := s.stopWork(ctx, q, a, acc.Project, &is, false); err != nil {
 			return err

@@ -37,6 +37,15 @@ func registerControl(r *router) {
 	}) (service.Question, error) {
 		return r.s.SendBackPlan(ctx, a, in.ID, in.Body.Text)
 	})
+	route(r, "POST", "/questions/{id}/agent-plan", "Decide on a plan as an agent strictly above", func(ctx context.Context, a service.Actor, in *struct {
+		IDPath
+		Body struct {
+			Decision string `json:"decision" enum:"approve,send_back,pass_on"`
+			Note     string `json:"note,omitempty" doc:"Optional for approve; required for send_back and pass_on"`
+		}
+	}) (service.Question, error) {
+		return r.s.DecidePlanByIDAsAgent(ctx, a, in.ID, in.Body.Decision, in.Body.Note)
+	})
 
 	route(r, "POST", "/issues/{issue}/agent/stop", "Stop an agent on an issue", func(ctx context.Context, a service.Actor, in *IssuePath) (service.Issue, error) {
 		return r.s.StopAgent(ctx, a, in.Issue)

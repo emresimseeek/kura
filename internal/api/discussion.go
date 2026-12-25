@@ -306,6 +306,15 @@ func registerIssueActions(r *router) {
 	}) (service.Question, error) {
 		return r.s.AnswerQuestion(ctx, a, in.ID, in.Body.Answer)
 	})
+	route(r, "POST", "/questions/{id}/agent-answer", "Answer or pass on a question as an authorized agent", func(ctx context.Context, a service.Actor, in *struct {
+		IDPath
+		Body struct {
+			Answer   string `json:"answer" doc:"Answer text, or opinion when passing on"`
+			ToPerson bool   `json:"to_person,omitempty" doc:"Pass the question on to a person"`
+		}
+	}) (service.Question, error) {
+		return r.s.AnswerQuestionByIDAsAgent(ctx, a, in.ID, in.Body.Answer, in.Body.ToPerson)
+	})
 	route(r, "POST", "/questions/{id}/withdraw", "Take a question back", func(ctx context.Context, a service.Actor, in *IDPath) (service.Question, error) {
 		return r.s.WithdrawQuestion(ctx, a, in.ID)
 	})

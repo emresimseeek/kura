@@ -105,6 +105,8 @@ type KuraToolKey =
   | "run.tool.list_task_comments"
   | "run.tool.update_task_comment"
   | "run.tool.ask_question"
+  | "run.tool.answer_question"
+  | "run.tool.decide_plan"
   | "run.tool.review_task"
   | "run.tool.merge_pull_request"
   | "run.tool.search"
@@ -129,7 +131,10 @@ type KuraToolKey =
   | "run.tool.build_output"
   | "run.tool.build_queue"
   | "run.tool.whoami"
-  | "run.tool.propose_agent";
+  | "run.tool.propose_agent"
+  | "run.tool.team_status"
+  | "run.tool.message_agent"
+  | "run.tool.stop_agent_job";
 
 const kuraToolMap: Readonly<Record<string, KuraToolKey>> = {
   get_task: "run.tool.get_task",
@@ -152,6 +157,8 @@ const kuraToolMap: Readonly<Record<string, KuraToolKey>> = {
   list_task_comments: "run.tool.list_task_comments",
   update_task_comment: "run.tool.update_task_comment",
   ask_question: "run.tool.ask_question",
+  answer_question: "run.tool.answer_question",
+  decide_plan: "run.tool.decide_plan",
   review_task: "run.tool.review_task",
   merge_pull_request: "run.tool.merge_pull_request",
   search: "run.tool.search",
@@ -176,6 +183,9 @@ const kuraToolMap: Readonly<Record<string, KuraToolKey>> = {
   build_queue: "run.tool.build_queue",
   whoami: "run.tool.whoami",
   propose_agent: "run.tool.propose_agent",
+  team_status: "run.tool.team_status",
+  message_agent: "run.tool.message_agent",
+  stop_agent_job: "run.tool.stop_agent_job",
 };
 
 const priorityInputKeys = [
@@ -483,6 +493,8 @@ type KuraToolActiveKey =
   | "run.toolActive.list_task_comments"
   | "run.toolActive.update_task_comment"
   | "run.toolActive.ask_question"
+  | "run.toolActive.answer_question"
+  | "run.toolActive.decide_plan"
   | "run.toolActive.review_task"
   | "run.toolActive.merge_pull_request"
   | "run.toolActive.search"
@@ -507,7 +519,10 @@ type KuraToolActiveKey =
   | "run.toolActive.build_output"
   | "run.toolActive.build_queue"
   | "run.toolActive.whoami"
-  | "run.toolActive.propose_agent";
+  | "run.toolActive.propose_agent"
+  | "run.toolActive.team_status"
+  | "run.toolActive.message_agent"
+  | "run.toolActive.stop_agent_job";
 
 const kuraToolActiveMap: Readonly<Record<string, KuraToolActiveKey>> = {
   get_task: "run.toolActive.get_task",
@@ -530,6 +545,8 @@ const kuraToolActiveMap: Readonly<Record<string, KuraToolActiveKey>> = {
   list_task_comments: "run.toolActive.list_task_comments",
   update_task_comment: "run.toolActive.update_task_comment",
   ask_question: "run.toolActive.ask_question",
+  answer_question: "run.toolActive.answer_question",
+  decide_plan: "run.toolActive.decide_plan",
   review_task: "run.toolActive.review_task",
   merge_pull_request: "run.toolActive.merge_pull_request",
   search: "run.toolActive.search",
@@ -554,6 +571,9 @@ const kuraToolActiveMap: Readonly<Record<string, KuraToolActiveKey>> = {
   build_queue: "run.toolActive.build_queue",
   whoami: "run.toolActive.whoami",
   propose_agent: "run.toolActive.propose_agent",
+  team_status: "run.toolActive.team_status",
+  message_agent: "run.toolActive.message_agent",
+  stop_agent_job: "run.toolActive.stop_agent_job",
 };
 
 const prepToolNames = new Set([

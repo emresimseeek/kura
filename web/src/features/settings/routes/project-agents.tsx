@@ -163,6 +163,33 @@ function RunnerProjectSettings({ project, locked }: { project: ProjectDetail; lo
                 ]}
                 onChange={(agents_found) => update.mutate({ agents_found })}
               />
+              <ChoiceRow
+                label={t("agents.project.answer")}
+                value={project.agents_answer}
+                disabled={locked || update.isPending}
+                options={[
+                  { value: "people", label: t("agents.project.answer.people") },
+                  { value: "above", label: t("agents.project.answer.above") },
+                ]}
+                onChange={(agents_answer) => update.mutate({ agents_answer })}
+              />
+              <ChoiceRow
+                label={t("agents.project.plans")}
+                value={project.agents_plans}
+                disabled={locked || update.isPending}
+                options={[
+                  { value: "people", label: t("agents.project.plans.people") },
+                  { value: "above", label: t("agents.project.plans.above") },
+                ]}
+                onChange={(agents_plans) => update.mutate({ agents_plans })}
+              />
+              <SwitchRow
+                label={t("agents.project.side")}
+                description={t("agents.project.sideHint")}
+                checked={project.agents_side}
+                disabled={locked || update.isPending}
+                onChange={(agents_side) => update.mutate({ agents_side })}
+              />
               <NewIssuesForm project={project} locked={locked} />
               <SwitchRow
                 label={t("agents.project.coauthor")}
@@ -468,10 +495,16 @@ function ReviewSettingsForm({
 function MonthTokensForm({ project, locked }: { project: ProjectDetail; locked: boolean }) {
   const update = useUpdateProject(project.id);
   const [typed, setTyped] = useState<string | null>(null);
+  const [atOnceTyped, setAtOnceTyped] = useState<string | null>(null);
   const value = typed ?? formatGroupedInt(project.agents_month_tokens ?? 100_000_000);
+  const atOnce = atOnceTyped ?? String(project.agents_at_once ?? 5);
   const save = async () => {
-    await update.mutateAsync({ agents_month_tokens: parseGroupedInt(value) });
+    await update.mutateAsync({
+      agents_month_tokens: parseGroupedInt(value),
+      agents_at_once: Math.max(1, Math.min(50, Number(atOnce) || 5)),
+    });
     setTyped((curr) => (curr === typed ? null : curr));
+    setAtOnceTyped((curr) => (curr === atOnceTyped ? null : curr));
   };
   return (
     <Form
@@ -482,18 +515,31 @@ function MonthTokensForm({ project, locked }: { project: ProjectDetail; locked: 
       disabled={locked}
       onSubmit={save}
     >
-      <TextField
-        inputMode="numeric"
-        label={t("agents.project.monthTokens")}
-        description={t("agents.project.monthTokensHint", {
-          used: formatCompact(project.agents_month_tokens_used),
-        })}
-        disabled={locked}
-        value={value}
-        onChange={(event) => setTyped(event.target.value)}
-        onBlur={() => setTyped((curr) => (curr === null ? null : formatGroupedInt(curr)))}
-        className="max-w-xs tabular-nums"
-      />
+      <div className="grid grid-cols-2 gap-4 max-sm:grid-cols-1">
+        <TextField
+          type="number"
+          min={1}
+          max={50}
+          label={t("agents.project.atOnce")}
+          description={t("agents.project.atOnceHint")}
+          disabled={locked}
+          value={atOnce}
+          onChange={(event) => setAtOnceTyped(event.target.value)}
+          className="tabular-nums"
+        />
+        <TextField
+          inputMode="numeric"
+          label={t("agents.project.monthTokens")}
+          description={t("agents.project.monthTokensHint", {
+            used: formatCompact(project.agents_month_tokens_used),
+          })}
+          disabled={locked}
+          value={value}
+          onChange={(event) => setTyped(event.target.value)}
+          onBlur={() => setTyped((curr) => (curr === null ? null : formatGroupedInt(curr)))}
+          className="tabular-nums"
+        />
+      </div>
     </Form>
   );
 }

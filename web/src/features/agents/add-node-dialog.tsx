@@ -33,6 +33,8 @@ export function AddTeamNodeDialog({
 
   const [agentId, setAgentId] = useState(availableAgents[0]?.id ?? "");
   const [role, setRole] = useState(availableAgents[0]?.name ?? "");
+  const [purpose, setPurpose] = useState("");
+  const [duty, setDuty] = useState<"auto" | "divides" | "works">("auto");
   const [parentId, setParentId] = useState(root?.id ?? "__root__");
 
   const chosenAgentId = availableAgents.some((a) => a.id === agentId)
@@ -51,6 +53,8 @@ export function AddTeamNodeDialog({
           const node = await create.mutateAsync({
             agent_id: chosenAgentId,
             role: role.trim(),
+            purpose: purpose.trim(),
+            duty,
             parent_id: resolvedParent === "__root__" ? null : resolvedParent,
             position: nodes.filter((n) => (n.parent_id ?? "__root__") === resolvedParent).length,
           });
@@ -78,6 +82,27 @@ export function AddTeamNodeDialog({
           value={role}
           onChange={(event) => setRole(event.target.value)}
         />
+        <TextField
+          label={t("agents.team.purpose")}
+          placeholder={t("agents.team.purposePlaceholder")}
+          maxLength={200}
+          value={purpose}
+          onChange={(event) => setPurpose(event.target.value)}
+        />
+        <div className="grid gap-1.5">
+          <span className="font-medium text-sm">{t("agents.team.duty")}</span>
+          <Choice
+            label={t("agents.team.duty")}
+            className="w-full"
+            value={duty}
+            options={[
+              { value: "auto", label: t("agents.team.duty.auto") },
+              { value: "divides", label: t("agents.team.duty.divides") },
+              { value: "works", label: t("agents.team.duty.works") },
+            ]}
+            onChange={setDuty}
+          />
+        </div>
         <div className="grid gap-1.5">
           <span className="font-medium text-sm">{t("agents.team.parent")}</span>
           <Choice

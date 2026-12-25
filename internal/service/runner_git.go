@@ -719,7 +719,11 @@ func (s *Service) RunnerGitToken(ctx context.Context, ra RunnerActor, jobID stri
 		if j.TalkID != nil || j.IssueID == nil {
 			return fail(http.StatusConflict, "wrong_state", "Talk jobs have no repository")
 		}
-		if in.For == "push" && (p.AgentsRights == rightsLocal || j.Reason == jobReasonReview) {
+		readOnly, err := jobIsReadOnly(ctx, q, j)
+		if err != nil {
+			return err
+		}
+		if in.For == "push" && (p.AgentsRights == rightsLocal || readOnly) {
 			return fail(http.StatusForbidden, "forbidden", "Push tokens are not allowed for this job")
 		}
 		target, _, err = s.loadJobGitTarget(ctx, q, p, j, is)
@@ -804,7 +808,11 @@ func (s *Service) RunnerPullRequest(ctx context.Context, ra RunnerActor, jobID s
 		if j.TalkID != nil || j.IssueID == nil {
 			return fail(http.StatusConflict, "wrong_state", "Talk jobs have no repository")
 		}
-		if p.AgentsRights == rightsLocal || j.Reason == jobReasonReview {
+		readOnly, err := jobIsReadOnly(ctx, q, j)
+		if err != nil {
+			return err
+		}
+		if p.AgentsRights == rightsLocal || readOnly {
 			return fail(http.StatusForbidden, "forbidden", "Pull requests are not allowed for this job")
 		}
 		target, expectedBranch, err = s.loadJobGitTarget(ctx, q, p, j, is)

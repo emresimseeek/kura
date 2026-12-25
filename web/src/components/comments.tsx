@@ -152,7 +152,9 @@ function CommentItem({
   comment,
 }: CommentsProps & { comment: Comment }) {
   const account = useAccount();
-  const author = useFindUser(workspaceId)(comment.author_id);
+  const findUser = useFindUser(workspaceId);
+  const author = findUser(comment.author_id);
+  const recipient = comment.agent_message ? findUser(comment.to_agent_id ?? null) : undefined;
   const update = useUpdateComment(owner);
   const remove = useDeleteComment(owner);
   const upload = useAttach(owner);
@@ -178,6 +180,15 @@ function CommentItem({
       <div className="flex min-h-6 items-center gap-2">
         <UserAvatar user={author} size="sm" decorative />
         <span className="truncate font-medium">{creditName(author, comment.imported_name)}</span>
+        {comment.agent_message && (
+          <span className="truncate text-muted-foreground text-xs">
+            {recipient
+              ? t(comment.message_waits ? "agents.message.toWaits" : "agents.message.to", {
+                  name: recipient.name,
+                })
+              : t(comment.message_waits ? "agents.message.labelWaits" : "agents.message.label")}
+          </span>
+        )}
         <RelativeTime
           value={comment.created_at}
           className="shrink-0 text-muted-foreground text-xs"

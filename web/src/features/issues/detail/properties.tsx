@@ -435,6 +435,39 @@ export function Properties({ issue, project, lookup, editable, onUpdate }: Prope
       ),
     });
   }
+  if (project.agents_plans === "above" || issue.plan_person) {
+    planning.push({
+      name: "plan_person",
+      empty: !issue.plan_person,
+      content: (
+        <Property label={t("issues.field.planPerson")}>
+          <OptionPicker
+            label={t("issues.field.planPerson")}
+            value={[issue.plan_person ? "person" : "default"]}
+            options={[
+              { value: "default", label: t("issues.field.planPerson.default") },
+              { value: "person", label: t("issues.field.planPerson.person") },
+            ]}
+            onChange={([next]) => {
+              if (!next || !editable) return;
+              change({ plan_person: next === "person" });
+            }}
+            trigger={
+              <Value
+                label={t("issues.field.planPerson")}
+                text={t(
+                  issue.plan_person
+                    ? "issues.field.planPerson.person"
+                    : "issues.field.planPerson.default",
+                )}
+                editable={editable}
+              />
+            }
+          />
+        </Property>
+      ),
+    });
+  }
   const past: Fact[] = [
     {
       name: "reporter_id",
