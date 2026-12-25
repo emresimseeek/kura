@@ -347,6 +347,17 @@ function parseToolTitle(rawTitle: string): {
   return { server: "", name: head, titleTarget, isKura: head in kuraToolMap };
 }
 
+export type ToolKind = "search" | "edit" | "run" | "other";
+
+/** What a tool does, from the first word of its name. What it works on does not count. */
+export function toolKind(title: string): ToolKind {
+  const word = parseToolTitle(title).name.split(" ", 1)[0]?.toLowerCase() ?? "";
+  if (/search|grep|glob|find/.test(word)) return "search";
+  if (/edit|write|patch|create|update|change/.test(word)) return "edit";
+  if (/^(bash|shell|command|run|build)/.test(word)) return "run";
+  return "other";
+}
+
 export interface FormattedToolCall {
   verb: string;
   target: string;

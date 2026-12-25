@@ -26,6 +26,7 @@ import { canReparent, canvasNodeHeight, canvasNodeWidth, computeMove, layoutTree
 import { ProposalCard } from "./proposal-card";
 import { type AgentLiveStatus, ProgramTile, StatusDot } from "./status";
 import { isTalkJobOpen, TalkLiveLine } from "./talk-live-line";
+import { useStickToEnd } from "./use-stick-to-end";
 
 interface TeamCanvasProps {
   workspaceId: string;
@@ -481,6 +482,10 @@ function FloatingTalkCard({
 
   const activeJob = isTalkJobOpen(talkJob) ? talkJob : null;
   const sending = send.isPending || sendToJob.isPending;
+  const shown = latest.length > 0 || Boolean(proposal) || Boolean(activeJob) || sending;
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const contentRef = useRef<HTMLDivElement>(null);
+  useStickToEnd(scrollRef, contentRef, node.id, shown);
 
   const handleSend = async () => {
     const body = text.trim();
@@ -513,33 +518,35 @@ function FloatingTalkCard({
         </IconButton>
       </div>
 
-      {(latest.length > 0 || proposal || activeJob || sending) && (
-        <div className="flex max-h-72 flex-col gap-3 overflow-y-auto px-3 pt-2 pb-3 text-sm leading-5">
-          {latest.map((message) =>
-            message.author_id ? (
-              <div
-                key={message.id}
-                className="min-w-0 max-w-[85%] self-end rounded-[14px] bg-muted px-3.5 py-2"
-              >
-                <Markdown value={message.body} workspaceId={workspaceId} />
-              </div>
-            ) : (
-              <div key={message.id} className="min-w-0 max-w-full">
-                <Markdown value={message.body} workspaceId={workspaceId} />
-              </div>
-            ),
-          )}
-          <TalkLiveLine
-            workspaceId={workspaceId}
-            job={activeJob}
-            sending={sending}
-            onStop={activeJob ? () => stop.mutate(activeJob.id) : undefined}
-            stopping={stop.isPending}
-            onOpenRun={onOpenRun}
-          />
-          {proposal && (
-            <ProposalCard projectId={projectId} proposal={proposal} canManage={canManage} />
-          )}
+      {shown && (
+        <div ref={scrollRef} className="max-h-72 overflow-y-auto px-3 pt-2 pb-3">
+          <div ref={contentRef} className="flex flex-col gap-3 text-sm leading-5">
+            {latest.map((message) =>
+              message.author_id ? (
+                <div
+                  key={message.id}
+                  className="min-w-0 max-w-[85%] self-end rounded-[14px] bg-muted px-3.5 py-2"
+                >
+                  <Markdown value={message.body} workspaceId={workspaceId} />
+                </div>
+              ) : (
+                <div key={message.id} className="min-w-0 max-w-full">
+                  <Markdown value={message.body} workspaceId={workspaceId} />
+                </div>
+              ),
+            )}
+            <TalkLiveLine
+              workspaceId={workspaceId}
+              job={activeJob}
+              sending={sending}
+              onStop={activeJob ? () => stop.mutate(activeJob.id) : undefined}
+              stopping={stop.isPending}
+              onOpenRun={onOpenRun}
+            />
+            {proposal && (
+              <ProposalCard projectId={projectId} proposal={proposal} canManage={canManage} />
+            )}
+          </div>
         </div>
       )}
 
@@ -556,8 +563,6 @@ function FloatingTalkCard({
         pending={sending}
         disabled={!canWrite}
         error={send.error ?? sendToJob.error}
-        onStop={activeJob ? () => stop.mutate(activeJob.id) : undefined}
-        stopping={stop.isPending}
       />
     </div>
   );

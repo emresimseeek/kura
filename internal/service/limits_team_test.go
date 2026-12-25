@@ -817,6 +817,10 @@ func TestTalkMessagesEmptyAndNotFound(t *testing.T) {
 		if got := must(e.TalkMessages(ctx, e.owner, e.p.ID, f.bot.UserID, "", 50))(t); len(got) != 0 {
 			t.Fatalf("expected empty talk list for agent owner, got %+v", got)
 		}
+		if got := must(e.TalkJobs(ctx, member, e.p.ID, f.bot.UserID))(t); len(got) != 0 {
+			t.Fatalf("expected no talk jobs, got %+v", got)
+		}
+		e.refused(skip(e.TalkJobs(ctx, member, e.p.ID, other.UserID)), "not_found")
 		// Viewer who does not own the agent is still refused.
 		e.refused(skip(e.TalkMessages(ctx, viewer, e.p.ID, f.bot.UserID, "", 50)), "forbidden")
 		// Agent outside the team and callers without project access stay 404.

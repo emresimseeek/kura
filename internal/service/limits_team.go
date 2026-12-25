@@ -1408,6 +1408,9 @@ func (s *Service) TalkJobs(ctx context.Context, a Actor, projectID, agentID stri
 		return nil, err
 	}
 	t, err := loadTalkByAgent(ctx, q, projectID, main)
+	if store.NotFound(err) {
+		return noTalkYet[AgentJob](ctx, q, projectID, main)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -1420,6 +1423,19 @@ func (s *Service) TalkJobs(ctx context.Context, a Actor, projectID, agentID stri
 		out[i].fill(now)
 	}
 	return out, nil
+}
+
+// noTalkYet is the answer for an agent to whom nobody has written: an empty list when it
+// belongs to the team.
+func noTalkYet[T any](ctx context.Context, q *store.Q, projectID, agentID string) ([]T, error) {
+	var inTeam bool
+	if err := q.Get(ctx, &inTeam, `SELECT EXISTS (SELECT 1 FROM team_nodes WHERE project_id = ? AND agent_id = ?)`, projectID, agentID); err != nil {
+		return nil, err
+	}
+	if !inTeam {
+		return nil, errNotFound
+	}
+	return []T{}, nil
 }
 
 const inputKindTalkAnswer = "answer"
@@ -1536,14 +1552,7 @@ func (s *Service) TalkMessages(ctx context.Context, a Actor, projectID, agentID,
 	}
 	t, err := loadTalkByAgent(ctx, q, projectID, main)
 	if store.NotFound(err) {
-		var inTeam bool
-		if err := q.Get(ctx, &inTeam, `SELECT EXISTS (SELECT 1 FROM team_nodes WHERE project_id = ? AND agent_id = ?)`, projectID, main); err != nil {
-			return nil, err
-		}
-		if inTeam {
-			return []TalkMessage{}, nil
-		}
-		return nil, errNotFound
+		return noTalkYet[TalkMessage](ctx, q, projectID, main)
 	}
 	if err != nil {
 		return nil, err

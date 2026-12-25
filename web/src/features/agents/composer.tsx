@@ -19,8 +19,6 @@ interface AgentComposerProps {
   /** Compact single-row pill used inside the canvas card and run view. */
   compact?: boolean;
   /** Shows a quiet Stop action next to send while a job is running. */
-  onStop?: () => void;
-  stopping?: boolean;
   className?: string;
 }
 
@@ -35,8 +33,6 @@ export function AgentComposer({
   disabled = false,
   error,
   compact = false,
-  onStop,
-  stopping = false,
   className,
 }: AgentComposerProps) {
   const fileRef = useRef<HTMLInputElement>(null);
@@ -155,18 +151,6 @@ export function AgentComposer({
           <div className="flex items-center gap-2 pt-2">
             {attachButton}
             <span className="flex-1" />
-            {onStop && (
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                pending={stopping}
-                className="text-muted-foreground hover:text-foreground"
-                onClick={onStop}
-              >
-                {t("agents.composer.stop")}
-              </Button>
-            )}
             {sendButton}
           </div>
         </div>

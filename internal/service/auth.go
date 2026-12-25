@@ -1398,7 +1398,7 @@ func (s *Service) keyActor(ctx context.Context, where, lookup, via, ip string) (
 	err := q.Get(ctx, &row, `SELECT u.*, k.id AS key_id, k.scopes, k.limited, k.own_names FROM api_keys k JOIN users u ON u.id = k.user_id
 		LEFT JOIN users o ON o.id = u.owner_id
 		WHERE `+where+` AND k.revoked_at IS NULL AND (k.expires_at IS NULL OR k.expires_at > ?)
-			AND u.disabled_at IS NULL AND o.disabled_at IS NULL`, lookup, store.Now())
+			AND u.disabled_at IS NULL AND o.disabled_at IS NULL`, lookup, s.clock().UnixMilli())
 	if store.NotFound(err) {
 		return Actor{}, fail(401, "bad_key", "The API key is not valid")
 	}

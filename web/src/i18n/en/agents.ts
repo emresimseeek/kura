@@ -312,7 +312,7 @@ export const agents = {
   "settings.wake.answered": "A question is answered",
   "settings.wake.mentioned": "Somebody mentions it",
   "settings.wake.comment": "Somebody comments",
-  "settings.wake.ci": "The checks of its pull request fail",
+  "settings.wake.ci": "Checks of its pull request fail",
   "settings.worksFor": "Who may start it",
   "settings.worksFor.owner": "Only me and agents above it",
   "settings.worksFor.managers": "Managers and me",

@@ -1,6 +1,6 @@
 import { Link } from "@tanstack/react-router";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { Check, Copy, FileText, MessageSquare, Pencil, Search, Terminal, X } from "lucide-react";
+import { Check, Copy, MessageSquare, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   useAgentJobs,
@@ -51,8 +51,10 @@ import {
   pairSteps,
   parseJsonValue,
   type StepDisplayRow,
+  toolKind,
 } from "./run-steps";
 import { jobReasonLabel, jobStateLabel, jobStateTone, jobWaitText, StatusDot } from "./status";
+import { toolIcons } from "./tool-icons";
 import { AllowPathDialog, ChooseRepoDialog, FreshRetryDialog } from "./wait-cause-actions";
 
 interface RunViewProps {
@@ -457,7 +459,7 @@ export function RunView({
                   onClick={() => selectFromBar(seg.seq)}
                   style={{ flex: seg.weight }}
                   className={cn(
-                    "h-full rounded-[3px] transition-opacity hover:opacity-80",
+                    "relative h-full rounded-[3px] transition-opacity hover:opacity-80",
                     seg.tone === "text" &&
                       "bg-[color-mix(in_oklab,var(--foreground)_16%,transparent)]",
                     seg.tone === "tool" &&
@@ -465,7 +467,7 @@ export function RunView({
                     seg.tone === "error" && "bg-[var(--tag-red)]",
                     seg.tone === "active" && "bg-[var(--tag-green)]",
                     isSelected &&
-                      "relative z-10 ring-2 ring-foreground ring-offset-1 ring-offset-background",
+                      "after:absolute after:inset-x-0 after:-bottom-1 after:h-0.5 after:rounded-full after:bg-foreground",
                   )}
                 />
               );
@@ -556,6 +558,7 @@ export function RunView({
         {selectedRow && (
           <aside className="w-[372px] shrink-0 overflow-y-auto border-l px-5 py-3.5 max-lg:hidden">
             <StepDetail
+              workspaceId={workspaceId}
               row={selectedRow}
               onClose={() => {
                 setSelectedSeq(null);
@@ -724,7 +727,13 @@ export function RunView({
             <SheetTitle>{t("agents.run.detail")}</SheetTitle>
             <SheetDescription>{selectedRow ? stepRowHeading(selectedRow) : ""}</SheetDescription>
           </SheetHeader>
-          {selectedRow && <StepDetail row={selectedRow} onClose={() => setDetailOpen(false)} />}
+          {selectedRow && (
+            <StepDetail
+              workspaceId={workspaceId}
+              row={selectedRow}
+              onClose={() => setDetailOpen(false)}
+            />
+          )}
         </SheetContent>
       </Sheet>
     </div>
@@ -869,28 +878,10 @@ function stepRowHeading(row: StepDisplayRow): string {
   return row.step.title || t("agents.run.detail");
 }
 
-function stepIcon(step: JobStep, label: string, failed: boolean) {
+function stepIcon(step: JobStep, failed: boolean) {
   if (failed || step.kind === "error") return X;
   if (step.kind === "message") return MessageSquare;
-  if (step.kind === "tool") {
-    if (/search|grep|rg|find|ara/i.test(label) || /search|grep|rg|find/i.test(step.title)) {
-      return Search;
-    }
-    if (
-      /edit|change|write|patch|update|create|güncelle|oluştur/i.test(label) ||
-      /edit|change|write|patch/i.test(step.title)
-    ) {
-      return Pencil;
-    }
-    if (
-      /run|test|pnpm|go |npm|build|command/i.test(label) ||
-      /run|test|pnpm|go |npm|build/i.test(step.title)
-    ) {
-      return Terminal;
-    }
-    return FileText;
-  }
-  return null;
+  return step.kind === "tool" ? toolIcons[toolKind(step.title)] : null;
 }
 
 function StepRow({
@@ -917,7 +908,7 @@ function StepRow({
   const isText = isMarkdownText || step.kind === "result" || step.kind === "status";
   const cleanedTitle = diff ? step.title.replace(/\s+\+\d+\s+[-−]\d+$/, "") : step.title;
   const { verb, target } = toolDisplay ?? splitStepTitle(cleanedTitle);
-  const Icon = stepIcon(step, toolDisplay?.label ?? step.title, failed);
+  const Icon = stepIcon(step, failed);
 
   if (isMarkdownText) {
     return (
@@ -1013,7 +1004,15 @@ function formatCopyText(text: string): string {
   return parsed !== undefined ? JSON.stringify(parsed, null, 2) : text;
 }
 
-function StepDetail({ row, onClose }: { row: StepDisplayRow; onClose: () => void }) {
+function StepDetail({
+  workspaceId,
+  row,
+  onClose,
+}: {
+  workspaceId: string;
+  row: StepDisplayRow;
+  onClose: () => void;
+}) {
   const { step, result, failed, ms } = row;
   const [copied, setCopied] = useState(false);
   const isTool = step.kind === "tool";
@@ -1075,6 +1074,10 @@ function StepDetail({ row, onClose }: { row: StepDisplayRow; onClose: () => void
             </pre>
           )}
         </>
+      ) : step.kind === "text" ? (
+        <div className="min-w-0 text-sm leading-[21px]">
+          <Markdown value={step.body || step.title} workspaceId={workspaceId} />
+        </div>
       ) : (
         <FormattedBody text={step.body || step.title} />
       )}

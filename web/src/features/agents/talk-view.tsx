@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { useMessageJob, usePostTalkMessage, useStopJob, useTalkMessages } from "@/api/runners";
 import type { AgentJob, AgentProposal, TeamNode } from "@/api/types";
 import { Markdown } from "@/components/editor";
@@ -9,6 +9,7 @@ import { t } from "@/i18n";
 import { AgentComposer } from "./composer";
 import { ProposalCard } from "./proposal-card";
 import { isTalkJobOpen, TalkLiveLine } from "./talk-live-line";
+import { useStickToEnd } from "./use-stick-to-end";
 
 interface TalkViewProps {
   workspaceId: string;
@@ -45,48 +46,7 @@ export function TalkView({
     return pages.flat().slice().reverse();
   }, [messages.data]);
 
-  const stickToBottomRef = useRef(true);
-  const scrolledNodeRef = useRef<string | null>(null);
-
-  useEffect(() => {
-    if (scrolledNodeRef.current !== node.id) {
-      stickToBottomRef.current = true;
-      scrolledNodeRef.current = null;
-    }
-    const el = scrollRef.current;
-    if (!el) return;
-    const onScroll = () => {
-      const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
-      stickToBottomRef.current = distance <= 48;
-    };
-    el.addEventListener("scroll", onScroll, { passive: true });
-    return () => el.removeEventListener("scroll", onScroll);
-  }, [node.id]);
-
-  // Keep pinned to the end when messages, live line, or proposals load late unless scrolled up.
-  useEffect(() => {
-    const el = scrollRef.current;
-    const content = contentRef.current;
-    if (!el || !content || typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(() => {
-      if (stickToBottomRef.current) el.scrollTop = el.scrollHeight;
-    });
-    observer.observe(content);
-    return () => observer.disconnect();
-  }, []);
-
-  useEffect(() => {
-    if (messages.isPending) return;
-    const el = scrollRef.current;
-    if (!el) return;
-    if (scrolledNodeRef.current !== node.id) {
-      scrolledNodeRef.current = node.id;
-      stickToBottomRef.current = true;
-      el.scrollTop = el.scrollHeight;
-      return;
-    }
-    if (stickToBottomRef.current) el.scrollTop = el.scrollHeight;
-  }, [messages.isPending, node.id]);
+  useStickToEnd(scrollRef, contentRef, node.id, true);
 
   const activeJob = isTalkJobOpen(talkJob) ? talkJob : null;
   const sending = post.isPending || sendToJob.isPending;
@@ -187,8 +147,6 @@ export function TalkView({
           pending={sending}
           disabled={!canWrite}
           error={post.error ?? sendToJob.error}
-          onStop={activeJob ? () => stop.mutate(activeJob.id) : undefined}
-          stopping={stop.isPending}
         />
         <p className="mt-2 text-muted-foreground text-xs">{t("agents.talk.sharedHint")}</p>
       </div>

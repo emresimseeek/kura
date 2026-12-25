@@ -1,4 +1,4 @@
-import { ChevronDown, ChevronUp, FileText, Pencil, Search, Terminal, X } from "lucide-react";
+import { ChevronDown, ChevronUp, FileText, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useJobSteps } from "@/api/runners";
 import type { AgentJob, JobStep } from "@/api/types";
@@ -8,8 +8,9 @@ import { formatElapsed } from "@/features/issues/duration";
 import { t as defaultT } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { formatStepDuration, parseDiffStat } from "./logic";
-import { formatToolCall, formatToolCallActive, pairSteps } from "./run-steps";
+import { formatToolCall, formatToolCallActive, pairSteps, toolKind } from "./run-steps";
 import { jobStateTone, jobWaitText, StatusDot } from "./status";
+import { toolIcons } from "./tool-icons";
 
 type TranslateFn = typeof defaultT;
 
@@ -248,13 +249,7 @@ export function TalkLiveLine({
                     const Icon = row.failed
                       ? X
                       : isTool
-                        ? /search|grep|rg|find|ara/i.test(label)
-                          ? Search
-                          : /edit|change|write|patch|update|create|güncelle|oluştur/i.test(label)
-                            ? Pencil
-                            : /run|test|pnpm|go |npm|build|command/i.test(label)
-                              ? Terminal
-                              : FileText
+                        ? toolIcons[toolKind(row.step.title)]
                         : FileText;
                     return (
                       <li
