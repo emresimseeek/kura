@@ -528,6 +528,12 @@ func TestTalkAnswerOutsideTextConfinement(t *testing.T) {
 		tf := newTalkTeam(t, e)
 		foreign := e.issue("Secret internal issue", IssueInput{StatusID: ptr(e.p.status("Todo"))})
 
+		// One finished issue, one that waits for a person and one open pull request for team_status.
+		e.issue("Secret finished", IssueInput{StatusID: ptr(e.p.status("Done"))})
+		e.sql(`UPDATE issues SET agent_state = 'needs_approval' WHERE id = ?`, foreign.ID)
+		e.sql(`INSERT INTO issue_urls (id, issue_id, kind, url, title, state, created_at) VALUES (?, ?, 'pull_request', 'https://github.com/o/r/pull/78', 'Secret PR', 'open', ?)`,
+			store.NewID(), foreign.ID, tf.f.now.UnixMilli())
+
 		// Accepted error source issue gives a confined worker job (outside_issue=true).
 		src := must(e.CreateErrorSource(ctx, e.owner, e.p.ID, ErrorSourceInput{Name: ptr("Prod")}))(t)
 		extEv := must(e.ReceiveError(ctx, src.Token, "198.51.100.42", []byte(`{"title":"Outside boom","body":"trace"}`)))(t)
@@ -536,6 +542,9 @@ func TestTalkAnswerOutsideTextConfinement(t *testing.T) {
 		// Case 1: confined answer starts a new talk turn -> marks & confines it.
 		t1 := must(e.PostTalkMessage(ctx, e.owner, e.p.ID, tf.top.UserID, "Check ext"))(t)
 		t1RJ, t1Key := tf.startJob(t, t1.ID)
+		if st := must(e.TeamStatusSince(ctx, t1Key, e.p.ID, 1))(t); len(st.Finished) == 0 || len(st.WaitingForPerson) == 0 || len(st.ReadyPullRequests) == 0 {
+			t.Fatalf("expected an unconfined talk turn to see the project in team_status, got %+v", st)
+		}
 		extAsk := must(e.MessageAgent(ctx, t1Key, MessageAgentInput{To: tf.w1.UserID, Task: extEv.ID, Text: "What happened?"}))(t)
 		tf.endDone(t, t1RJ, "Asked WorkerOne.")
 
@@ -550,6 +559,9 @@ func TestTalkAnswerOutsideTextConfinement(t *testing.T) {
 		}
 		if _, err := e.Issue(ctx, talkTurnKey, foreign.ID); StatusOfCode(err) != "outside_scope" {
 			t.Fatalf("expected outside_scope on confined talk turn reading foreign issue, got %v", err)
+		}
+		if st := must(e.TeamStatusSince(ctx, talkTurnKey, e.p.ID, 1))(t); len(st.Finished) != 0 || len(st.WaitingForPerson) != 0 || len(st.ReadyPullRequests) != 0 {
+			t.Fatalf("confined talk turn read other issues through team_status: finished=%+v waiting=%+v prs=%+v", st.Finished, st.WaitingForPerson, st.ReadyPullRequests)
 		}
 		var inpFlags struct {
 			Outside    bool `db:"outside"`

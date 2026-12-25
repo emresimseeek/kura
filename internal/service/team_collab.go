@@ -292,7 +292,8 @@ func (s *Service) TeamStatusSince(ctx context.Context, a Actor, projectID string
 		return TeamStatusResult{}, err
 	}
 	onlyVisible := ""
-	if len(visible.args) > 0 {
+	// A filter that matches nothing has a part but no arguments.
+	if len(visible.parts) > 0 {
 		onlyVisible = " AND " + visible.String()
 	}
 	for _, r := range rows {
