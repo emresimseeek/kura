@@ -132,6 +132,51 @@ func TestRunnerProgramQueueStateAndBackoff(t *testing.T) {
 	})
 }
 
+// The sign-in check of a program can say yes for a login that the provider refuses. Then
+// the job must not start again and again.
+func TestRunnerRefusedLoginPauses(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		f := e.runnerSetup("box-r", worksForOwner)
+		e.issue("Codex", IssueInput{AssigneeID: &f.bot.UserID})
+		progs := map[string]RunnerProgram{"codex": {Version: "1.0", SignedIn: true}}
+		poll := func() []RunnerJob {
+			return must(e.PollRunner(ctx, f.ra, RunnerPollInput{Instance: "inst-1", Programs: progs, Free: 1}))(t).Jobs
+		}
+		refuse := func() RunnerJob {
+			t.Helper()
+			jobs := poll()
+			if len(jobs) != 1 {
+				t.Fatalf("expected one job, got %+v", jobs)
+			}
+			must(e.PollRunner(ctx, f.ra, RunnerPollInput{Instance: "inst-1", Programs: progs,
+				Running: []RunnerRunningRef{{Job: jobs[0].ID, Attempt: jobs[0].Attempt}}}))(t)
+			e.ok(e.RunnerEnd(ctx, f.ra, jobs[0].ID, RunnerEndInput{Attempt: jobs[0].Attempt, Outcome: "signed_out"}))
+			return jobs[0]
+		}
+		refuse()
+		j := refuse()
+		if jobs := poll(); len(jobs) != 0 {
+			t.Fatalf("a refused login started a job without a pause: %+v", jobs)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM system_notices WHERE user_id = ? AND kind = ?`, e.owner.UserID, noticeRunnerSignedOut); n != 1 {
+			t.Fatalf("got %d notices, want 1", n)
+		}
+		f.now = f.now.Add(15 * time.Minute)
+		refuse()
+		if jobs := poll(); len(jobs) != 0 {
+			t.Fatalf("expected a longer pause, got %+v", jobs)
+		}
+		// A person who signed in again does not have to wait.
+		if got := must(e.RetryJob(ctx, e.owner, j.ID))(t); got.WaitCause != "" {
+			t.Fatalf("the job still waits: %s", got.WaitCause)
+		}
+		if jobs := poll(); len(jobs) != 1 {
+			t.Fatalf("expected the job after a retry, got %+v", jobs)
+		}
+	})
+}
+
 func TestRunnerNoticesNeedsYouAndReport(t *testing.T) {
 	each(t, func(t *testing.T, e *env) {
 		ctx := t.Context()

@@ -64,6 +64,8 @@ type runnerProgramState struct {
 	SignedOut           bool   `db:"signed_out"`
 	SignedOutAt         *int64 `db:"signed_out_at"`
 	SignedOutNotifiedAt *int64 `db:"signed_out_notified_at"`
+	SignedOutHits       int64  `db:"signed_out_hits"`
+	SignedOutUntil      *int64 `db:"signed_out_until"`
 	LimitUntil          *int64 `db:"limit_until"`
 	LimitHits           int64  `db:"limit_hits"`
 	LimitDetail         string `db:"limit_detail"`
@@ -139,7 +141,7 @@ func fillRunnerProgramStates(ctx context.Context, q *store.Q, runners []Runner, 
 	}
 	var states []runnerProgramState
 	if err := q.SelectIn(ctx, &states, `SELECT runner_id, program, signed_out, signed_out_at, signed_out_notified_at,
-		limit_until, limit_hits, limit_detail, updated_at
+		signed_out_hits, signed_out_until, limit_until, limit_hits, limit_detail, updated_at
 		FROM runner_program_states WHERE runner_id IN (?)`, ids); err != nil {
 		return err
 	}
@@ -168,7 +170,7 @@ func fillRunnerProgramStates(ctx context.Context, q *store.Q, runners []Runner, 
 func loadRunnerProgramState(ctx context.Context, q *store.Q, runnerID, program string) (runnerProgramState, bool, error) {
 	var st runnerProgramState
 	err := q.Get(ctx, &st, `SELECT runner_id, program, signed_out, signed_out_at, signed_out_notified_at,
-		limit_until, limit_hits, limit_detail, updated_at
+		signed_out_hits, signed_out_until, limit_until, limit_hits, limit_detail, updated_at
 		FROM runner_program_states WHERE runner_id = ? AND program = ?`, runnerID, program)
 	if store.NotFound(err) {
 		return runnerProgramState{}, false, nil
@@ -205,6 +207,9 @@ func programWaitReason(ctx context.Context, q *store.Q, runner Runner, program s
 	return "", "", 0, false, nil
 }
 
+// markProgramSignedOut records that a job ended because its program is signed out. The
+// sign-in check of a program can keep saying yes for a login that the provider refuses, so
+// from the second time in a row on, the report of the runner counts only after a pause.
 func (s *Service) markProgramSignedOut(ctx context.Context, q *store.Q, runnerID, runnerOwner, runnerName, program, detail string, now int64) error {
 	if !slices.Contains(runnerPrograms, program) {
 		return nil
@@ -226,14 +231,22 @@ func (s *Service) markProgramSignedOut(ctx context.Context, q *store.Q, runnerID
 	if has && st.SignedOutAt != nil {
 		signedOutAt = *st.SignedOutAt
 	}
-	if err := q.Exec(ctx, `INSERT INTO runner_program_states (runner_id, program, signed_out, signed_out_at, signed_out_notified_at, limit_until, limit_hits, limit_detail, updated_at)
-		VALUES (?, ?, TRUE, ?, ?, ?, ?, ?, ?)
+	hits := st.SignedOutHits + 1
+	var until *int64
+	if hits > 1 {
+		u := now + programLimitBackoff[min(int(hits)-2, len(programLimitBackoff)-1)].Milliseconds()
+		until = &u
+	}
+	if err := q.Exec(ctx, `INSERT INTO runner_program_states (runner_id, program, signed_out, signed_out_at, signed_out_notified_at, signed_out_hits, signed_out_until, limit_until, limit_hits, limit_detail, updated_at)
+		VALUES (?, ?, TRUE, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (runner_id, program) DO UPDATE SET
 			signed_out = TRUE,
 			signed_out_at = excluded.signed_out_at,
 			signed_out_notified_at = excluded.signed_out_notified_at,
+			signed_out_hits = excluded.signed_out_hits,
+			signed_out_until = excluded.signed_out_until,
 			updated_at = excluded.updated_at`,
-		runnerID, program, signedOutAt, notifiedAt, st.LimitUntil, st.LimitHits, st.LimitDetail, now); err != nil {
+		runnerID, program, signedOutAt, notifiedAt, hits, until, st.LimitUntil, st.LimitHits, st.LimitDetail, now); err != nil {
 		return err
 	}
 	if shouldNotify {
@@ -296,7 +309,7 @@ func resetProgramAfterSuccess(ctx context.Context, q *store.Q, runnerID, program
 	}
 	return q.Exec(ctx, `UPDATE runner_program_states
 		SET signed_out = FALSE, signed_out_at = NULL, signed_out_notified_at = NULL,
-			limit_until = NULL, limit_hits = 0, limit_detail = '', updated_at = ?
+			signed_out_hits = 0, signed_out_until = NULL, limit_until = NULL, limit_hits = 0, limit_detail = '', updated_at = ?
 		WHERE runner_id = ? AND program = ?`, now, runnerID, program)
 }
 
@@ -323,6 +336,26 @@ func (s *Service) clearProgramWaitJobs(ctx context.Context, q *store.Q, runnerID
 	return nil
 }
 
+// allowSignedInProgram lets the jobs of a program go on, unless its login was refused so
+// often that they have to wait until signed_out_until.
+func (s *Service) allowSignedInProgram(ctx context.Context, q *store.Q, runnerID, program string, now int64) error {
+	n, err := q.ExecN(ctx, `UPDATE runner_program_states
+		SET signed_out = FALSE, signed_out_at = NULL, signed_out_until = NULL, updated_at = ?
+		WHERE runner_id = ? AND program = ? AND signed_out AND (signed_out_until IS NULL OR signed_out_until <= ?)`,
+		now, runnerID, program, now)
+	if err != nil {
+		return err
+	}
+	if n > 0 {
+		s.wakeRunners(q, runnerID)
+	}
+	st, _, err := loadRunnerProgramState(ctx, q, runnerID, program)
+	if err != nil || st.SignedOut {
+		return err
+	}
+	return s.clearProgramWaitJobs(ctx, q, runnerID, program)
+}
+
 // syncRunnerPollHealth reconciles program sign-in status, disk_low, and unpushed_worktrees
 // reported in a poll, emitting one notice on each new problem transition.
 func (s *Service) syncRunnerPollHealth(ctx context.Context, q *store.Q, prev Runner, in RunnerPollInput, now int64) error {
@@ -333,16 +366,8 @@ func (s *Service) syncRunnerPollHealth(ctx context.Context, q *store.Q, prev Run
 				continue
 			}
 			if p.Version != "" && p.SignedIn {
-				n, err := q.ExecN(ctx, `UPDATE runner_program_states
-					SET signed_out = FALSE, signed_out_at = NULL, signed_out_notified_at = NULL, updated_at = ?
-					WHERE runner_id = ? AND program = ? AND signed_out`, now, prev.ID, name)
-				if err != nil {
-					return err
-				}
-				if n > 0 {
-					s.wakeRunners(q, prev.ID)
-				}
-				if err := s.clearProgramWaitJobs(ctx, q, prev.ID, name); err != nil {
+				// The notice counts as told until a job of this program succeeds.
+				if err := s.allowSignedInProgram(ctx, q, prev.ID, name, now); err != nil {
 					return err
 				}
 			} else if p.Version != "" && !p.SignedIn {

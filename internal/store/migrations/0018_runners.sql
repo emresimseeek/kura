@@ -427,6 +427,8 @@ CREATE TABLE runner_program_states (
   signed_out BOOLEAN NOT NULL DEFAULT FALSE,
   signed_out_at BIGINT,
   signed_out_notified_at BIGINT,
+  signed_out_hits BIGINT NOT NULL DEFAULT 0 CHECK (signed_out_hits >= 0),
+  signed_out_until BIGINT,
   limit_until BIGINT,
   limit_hits BIGINT NOT NULL DEFAULT 0 CHECK (limit_hits >= 0),
   limit_detail TEXT NOT NULL DEFAULT '',

@@ -1265,7 +1265,8 @@ func (s *Service) RetryJob(ctx context.Context, a Actor, id string) (AgentJob, e
 		if j.AgentID == nil {
 			return fail(http.StatusConflict, "wrong_state", "The agent of this job no longer exists")
 		}
-		if !oneOf(j.State, jobWaiting, jobFailed, jobStopped, jobCanceled) {
+		signedOut := j.State == jobQueued && j.HandedAt == nil && j.WaitCause == waitCauseSignedOut
+		if !signedOut && !oneOf(j.State, jobWaiting, jobFailed, jobStopped, jobCanceled) {
 			return fail(http.StatusConflict, "wrong_state", "Only waiting, failed, stopped or canceled jobs can be retried")
 		}
 		setup, err := loadSetup(ctx, q, *j.AgentID)
@@ -1285,6 +1286,23 @@ func (s *Service) RetryJob(ctx context.Context, a Actor, id string) (AgentJob, e
 		}
 		if !ok {
 			return errForbidden
+		}
+		if signedOut {
+			// Somebody signed in again and does not want to wait for the pause.
+			if err := q.Exec(ctx, `UPDATE runner_program_states SET signed_out_until = NULL WHERE runner_id = ? AND program = ?`, deref(j.RunnerID), j.Program); err != nil {
+				return err
+			}
+			if err := s.allowSignedInProgram(ctx, q, deref(j.RunnerID), j.Program, s.clock().UnixMilli()); err != nil {
+				return err
+			}
+			if err := s.publishJobTarget(ctx, q, j.ID, j.IssueID, j.TalkID, j.ProjectID, "job.changed", nil); err != nil {
+				return err
+			}
+			out, err = loadJob(ctx, q, j.ID)
+			if err == nil {
+				out.fill(s.clock().UnixMilli())
+			}
+			return err
 		}
 		if talkID != "" {
 			if err := s.checkCanStartTalk(ctx, q, setup, owner, acc.Project); err != nil {
