@@ -8,7 +8,9 @@ All notable changes are listed here. The format follows
 
 ### Added
 
-- A new **Connect a program** page under account settings shows the setup steps for Claude Code, Codex, Antigravity, OpenCode and other MCP clients without creating an API key, paired with a browser authorization page at `/oauth/authorize`.
+- Programs connect to Kura by a sign-in in the browser, without an API key. A new page **Connect a program** in the account settings shows
+  the two steps for Claude Code, Codex, Antigravity, OpenCode and any other MCP client; you choose the workspace and what the program may do.
+  The connection renews itself and can be ended at any time. API keys go on working for scripts and CI.
 
 ### Changed
 

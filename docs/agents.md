@@ -47,8 +47,54 @@ trusts the proxy, see `KURA_TRUST_PROXY` in [configuration.md](configuration.md)
 
 ## MCP
 
-The MCP server is served over streamable HTTP at `/mcp` and takes the key as a
-bearer token:
+The MCP server is served over streamable HTTP at `/mcp`. Connect by signing in through the browser so no API key is copied or stored in config files, or use an API key for scripts and CI.
+
+### Sign in with your browser
+
+Add Kura's MCP URL, then start sign-in. Your browser opens the consent screen where you pick the workspace (or all workspaces where you can create agents), scopes, and computer name, then press Allow:
+
+- **Claude Code** ([MCP](https://code.claude.com/docs/en/mcp)):
+
+  ```sh
+  claude mcp add --transport http kura https://kura.example.com/mcp
+  claude mcp login kura
+  ```
+
+  Inside a session you can also run `/mcp` to authenticate.
+
+- **Codex** ([MCP](https://developers.openai.com/codex/mcp)):
+
+  ```sh
+  codex mcp add kura --url https://kura.example.com/mcp
+  codex mcp login kura
+  ```
+
+- **OpenCode** ([MCP](https://opencode.ai/docs/mcp-servers)):
+
+  ```sh
+  opencode mcp add kura --url https://kura.example.com/mcp
+  opencode mcp auth kura
+  ```
+
+  Inside a session you can also run `/mcps` to sign in.
+
+- **Antigravity**: add the server in `~/.gemini/config/mcp_config.json`, then open **Plugins > Installed > MCP Servers** and click **Authenticate** (or run `/mcp` in the CLI):
+
+  ```json
+  {
+    "mcpServers": {
+      "kura": {
+        "serverUrl": "https://kura.example.com/mcp"
+      }
+    }
+  }
+  ```
+
+Tokens are refreshed automatically and can be revoked anytime from your connections list (or by revoking the `browser` row in `api_keys`).
+
+### Use an API key (scripts and CI)
+
+For headless scripts and CI, send an API key as a bearer token:
 
 ```json
 {

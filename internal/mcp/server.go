@@ -92,7 +92,7 @@ func Handler(s *service.Service, actor func(context.Context) service.Actor) http
 		a := actor(r.Context())
 		if a.KeyID == "" {
 			w.Header().Set("Content-Type", "application/problem+json")
-			w.Header().Set("WWW-Authenticate", "Bearer")
+			w.Header().Set("WWW-Authenticate", service.MCPChallenge(s.Cfg.BaseURL, r.Header.Get("Authorization") != ""))
 			w.WriteHeader(http.StatusUnauthorized)
 			_ = json.NewEncoder(w).Encode(map[string]any{"status": http.StatusUnauthorized, "code": "unauthenticated",
 				"detail": "Use Authorization: Bearer with an API key"})

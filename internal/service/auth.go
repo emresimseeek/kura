@@ -1059,9 +1059,15 @@ func (s *Service) useCode(ctx context.Context, q *store.Q, userID, code string) 
 
 // API keys
 
+const (
+	apiKeyKindKey     = "key"
+	apiKeyKindBrowser = "browser"
+)
+
 type APIKey struct {
 	ID         string   `db:"id" json:"id"`
 	UserID     string   `db:"user_id" json:"user_id"`
+	Kind       string   `db:"kind" json:"kind" enum:"key,browser"`
 	Name       string   `db:"name" json:"name"`
 	Prefix     string   `db:"prefix" json:"prefix"`
 	KeyHash    string   `db:"key_hash" json:"-"`
@@ -1175,7 +1181,7 @@ type APIKeyInput struct {
 // CreateAPIKey returns the key text once. Only its hash is stored.
 func (s *Service) CreateAPIKey(ctx context.Context, a Actor, in APIKeyInput) (APIKey, string, error) {
 	slices.Sort(in.ProjectIDs)
-	k := APIKey{ID: store.NewID(), ExpiresAt: in.ExpiresAt, CreatedAt: store.Now(), ProjectIDs: orEmpty(slices.Compact(in.ProjectIDs)), Limited: len(in.ProjectIDs) > 0,
+	k := APIKey{ID: store.NewID(), Kind: apiKeyKindKey, ExpiresAt: in.ExpiresAt, CreatedAt: store.Now(), ProjectIDs: orEmpty(slices.Compact(in.ProjectIDs)), Limited: len(in.ProjectIDs) > 0,
 		OwnNames: in.OwnNames == nil || *in.OwnNames}
 	if k.ExpiresAt != nil && *k.ExpiresAt <= k.CreatedAt {
 		return k, "", invalid("The key would already be expired")
@@ -1309,6 +1315,9 @@ func (s *Service) UpdateAPIKey(ctx context.Context, a Actor, id string, in APIKe
 			}
 		}
 		if in.OwnNames != nil && *in.OwnNames != k.OwnNames {
+			if k.Kind == apiKeyKindBrowser && *in.OwnNames {
+				return invalid("A browser connection cannot use separate program names")
+			}
 			k.OwnNames, changed = *in.OwnNames, append(changed, "own_names")
 		}
 		limited, projects, err := in.places(k)
@@ -1375,20 +1384,20 @@ func (s *Service) revokeKey(ctx context.Context, q *store.Q, a Actor, id string)
 
 // KeyActor resolves a bearer API key. RecordCall or UseKey note that it was used.
 func (s *Service) KeyActor(ctx context.Context, token, via, ip string) (Actor, error) {
-	if strings.HasPrefix(token, runnerTokenPrefix) {
+	if strings.HasPrefix(token, runnerTokenPrefix) || strings.HasPrefix(token, OAuthAccessPrefix) || strings.HasPrefix(token, OAuthRefreshPrefix) {
 		return Actor{}, fail(401, "bad_key", "The API key is not valid")
 	}
-	return s.keyActor(ctx, "k.key_hash = ?", hashToken(token), via, ip)
+	return s.keyActorQ(ctx, s.DB.Q(), "k.key_hash = ? AND k.kind = 'key'", hashToken(token), via, ip)
 }
 
 // KeyActorByID resolves an API key that is already known, for work that began
 // with a key and continues later, such as an upload. Revoked, expired and
 // disabled keys fail like an unknown one.
 func (s *Service) KeyActorByID(ctx context.Context, keyID, via, ip string) (Actor, error) {
-	return s.keyActor(ctx, "k.id = ?", keyID, via, ip)
+	return s.keyActorQ(ctx, s.DB.Q(), "k.id = ?", keyID, via, ip)
 }
 
-func (s *Service) keyActor(ctx context.Context, where, lookup, via, ip string) (Actor, error) {
+func (s *Service) keyActorQ(ctx context.Context, q *store.Q, where, lookup, via, ip string) (Actor, error) {
 	var row struct {
 		User
 		KeyID    string `db:"key_id"`
@@ -1396,7 +1405,6 @@ func (s *Service) keyActor(ctx context.Context, where, lookup, via, ip string) (
 		Limited  bool   `db:"limited"`
 		OwnNames bool   `db:"own_names"`
 	}
-	q := s.DB.Q()
 	err := q.Get(ctx, &row, `SELECT u.*, k.id AS key_id, k.scopes, k.limited, k.own_names FROM api_keys k JOIN users u ON u.id = k.user_id
 		LEFT JOIN users o ON o.id = u.owner_id
 		WHERE `+where+` AND k.revoked_at IS NULL AND (k.expires_at IS NULL OR k.expires_at > ?)

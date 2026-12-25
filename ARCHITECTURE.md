@@ -57,9 +57,13 @@ Dependencies point one way:
 
 ## The Path of a Request
 
-1. `api` authenticates the caller: the `kura_session` cookie for browsers, or
-   `Authorization: Bearer kura_...` for programs. Cookie requests that change
+1. `api` authenticates the caller: the `kura_session` cookie for browsers,
+   `Authorization: Bearer kura_...` for API keys, or `Authorization: Bearer kura_at_...`
+   for MCP OAuth access tokens (accepted only at `/mcp`). Cookie requests that change
    state also have their `Origin` checked.
+   Browser-based MCP sign-in lives in `internal/api/oauth.go` and
+   `internal/service/oauth_server.go` (stateless sealed `client_id`, PKCE S256,
+   one-use authorization codes, rotating refresh tokens with a 60 s grace window).
 2. The result is a `service.Actor`: who is asking, through what (`web`, `api`,
    `mcp`, `import` or `system`), and for API keys, which scopes and projects.
 3. The handler decodes the input and calls one service method with the actor.
