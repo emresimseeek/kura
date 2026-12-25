@@ -2,8 +2,6 @@ package buildworker
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -44,7 +42,7 @@ type cacheTarget struct {
 	chmodDirs bool
 }
 
-// cacheTargets are ordered biggest-benefit/cheapest-refill first.
+// cacheTargets are ordered biggest-benefit/cheapest-refill first, relative to each project home.
 var cacheTargets = []cacheTarget{
 	// Tier A: build/extracted/http caches (cheapest to regenerate).
 	{rel: ".cache/go-build", chmodDirs: false},
@@ -66,15 +64,38 @@ var cacheTargets = []cacheTarget{
 }
 
 type diskState struct {
-	CopyUsed map[string]int64 `json:"copy_used,omitempty"`
-	MiseUsed map[string]int64 `json:"mise_used,omitempty"`
+	CopyUsed    map[string]int64 `json:"copy_used,omitempty"`
+	MiseUsed    map[string]int64 `json:"mise_used,omitempty"`
+	ProjectUsed map[string]int64 `json:"project_used,omitempty"`
 }
 
 func newDiskState() diskState {
 	return diskState{
-		CopyUsed: map[string]int64{},
-		MiseUsed: map[string]int64{},
+		CopyUsed:    map[string]int64{},
+		MiseUsed:    map[string]int64{},
+		ProjectUsed: map[string]int64{},
 	}
+}
+
+func copyKey(projectID, workKey string) string {
+	return projectID + "/" + workKey
+}
+
+func projectTmpKey(projectID, tmpName string) string {
+	return projectID + "/" + tmpName
+}
+
+func miseToolKey(projectID, toolName, version string) string {
+	return projectID + "/" + toolName + "/" + version
+}
+
+func sortCopyRefs(refs []buildproto.BuildCopyRef) {
+	sort.Slice(refs, func(i, j int) bool {
+		if refs[i].ProjectID != refs[j].ProjectID {
+			return refs[i].ProjectID < refs[j].ProjectID
+		}
+		return refs[i].WorkKey < refs[j].WorkKey
+	})
 }
 
 func (w *Worker) diskStatePath() string {
@@ -106,6 +127,9 @@ func (w *Worker) loadDiskState() diskState {
 	}
 	if parsed.MiseUsed != nil {
 		ds.MiseUsed = parsed.MiseUsed
+	}
+	if parsed.ProjectUsed != nil {
+		ds.ProjectUsed = parsed.ProjectUsed
 	}
 	return ds
 }
@@ -152,21 +176,23 @@ func (w *Worker) saveDiskStateLocked() {
 	ok = true
 }
 
-func (w *Worker) touchCopy(workKey string) {
-	if buildproto.ValidateWorkKey(workKey) != nil {
+func (w *Worker) touchCopy(projectID, workKey string) {
+	if buildproto.ValidateProjectID(projectID) != nil || buildproto.ValidateWorkKey(workKey) != nil {
 		return
 	}
 	nowMS := w.now().UnixMilli()
 	w.mu.Lock()
-	w.diskMeta.CopyUsed[workKey] = nowMS
+	w.diskMeta.CopyUsed[copyKey(projectID, workKey)] = nowMS
+	w.diskMeta.ProjectUsed[projectID] = nowMS
 	w.saveDiskStateLocked()
 	w.mu.Unlock()
 }
 
-func (w *Worker) dropCopyMeta(workKey string) {
+func (w *Worker) dropCopyMeta(projectID, workKey string) {
+	ck := copyKey(projectID, workKey)
 	w.mu.Lock()
-	if _, ok := w.diskMeta.CopyUsed[workKey]; ok {
-		delete(w.diskMeta.CopyUsed, workKey)
+	if _, ok := w.diskMeta.CopyUsed[ck]; ok {
+		delete(w.diskMeta.CopyUsed, ck)
 		w.saveDiskStateLocked()
 	}
 	w.mu.Unlock()
@@ -220,7 +246,7 @@ func (w *Worker) minFreeGB() int {
 	return gb
 }
 
-func (w *Worker) applyLimits(limitGB, copyHours, minFreeGB int, hasBusy bool, busyKeys []string) {
+func (w *Worker) applyLimits(limitGB, copyHours, minFreeGB int, hasBusy bool, busyCopies []buildproto.BuildCopyRef) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if limitGB >= 1 && limitGB <= buildproto.MaxBuildDiskLimitGB {
@@ -237,57 +263,108 @@ func (w *Worker) applyLimits(limitGB, copyHours, minFreeGB int, hasBusy bool, bu
 		w.buildCopyHours = copyHours
 	}
 	if hasBusy {
-		next := make(map[string]bool, len(busyKeys))
-		for _, k := range busyKeys {
-			if buildproto.ValidateWorkKey(k) == nil {
-				next[k] = true
+		next := make(map[string]bool, len(busyCopies))
+		for _, ref := range busyCopies {
+			if buildproto.ValidateProjectID(ref.ProjectID) == nil && buildproto.ValidateWorkKey(ref.WorkKey) == nil {
+				next[copyKey(ref.ProjectID, ref.WorkKey)] = true
 			}
 		}
-		w.busyKeys = next
+		w.busyCopies = next
 		w.hasBusyKeys = true
 	}
 }
 
-func (w *Worker) protectedKeysLocked(extraProtect string) map[string]bool {
+func (w *Worker) protectedCopiesLocked(extraProtect buildproto.BuildCopyRef) map[string]bool {
 	out := map[string]bool{}
 	for _, ar := range w.active {
-		if ar.workKey != "" {
-			out[ar.workKey] = true
+		if ar.projectID != "" && ar.workKey != "" {
+			out[copyKey(ar.projectID, ar.workKey)] = true
 		}
 	}
-	for _, wk := range w.starting {
-		if wk != "" {
-			out[wk] = true
+	for _, ref := range w.starting {
+		if ref.ProjectID != "" && ref.WorkKey != "" {
+			out[copyKey(ref.ProjectID, ref.WorkKey)] = true
 		}
 	}
-	if extraProtect != "" {
-		out[extraProtect] = true
+	if extraProtect.ProjectID != "" && extraProtect.WorkKey != "" {
+		out[copyKey(extraProtect.ProjectID, extraProtect.WorkKey)] = true
 	}
 	return out
 }
 
-func (w *Worker) runTmpName(runID string) string {
-	sum := sha256.Sum256([]byte(runID))
-	return "run-" + hex.EncodeToString(sum[:8])
+func (w *Worker) isProjectBusyLocked(projectID string, extraProtect buildproto.BuildCopyRef) bool {
+	for _, ar := range w.active {
+		if ar.projectID == projectID {
+			return true
+		}
+	}
+	startingCount := 0
+	for _, ref := range w.starting {
+		if ref.ProjectID == projectID {
+			startingCount++
+		}
+	}
+	if startingCount > 1 {
+		return true
+	}
+	// A sole starting build calling cleanVolume before it begins may clean its own project caches.
+	if startingCount == 1 && extraProtect.ProjectID != projectID {
+		return true
+	}
+	return false
 }
 
-func (w *Worker) registerActiveTmp(name string) {
+func (w *Worker) registerActiveTmp(key string) {
 	w.mu.Lock()
-	w.activeTmp[name] = true
+	w.activeTmp[key] = true
 	w.mu.Unlock()
 }
 
-func (w *Worker) unregisterActiveTmp(name string) {
+func (w *Worker) unregisterActiveTmp(key string) {
 	w.mu.Lock()
-	delete(w.activeTmp, name)
+	delete(w.activeTmp, key)
 	w.mu.Unlock()
 }
 
-// cleanVolume enforces build_copy_hours and build_disk_limit_gb (cleaning down to
-// 80% of the limit). When caches or mise tools are needed while builds run, it
-// sets drainForClean so new builds wait until active builds finish.
-// Returns the list of removed build copy keys.
-func (w *Worker) cleanVolume(ctx context.Context, extraProtect string, mode cleanMode) []string {
+func listProjects(root *os.Root) []string {
+	entries, err := readRootDir(root, "projects")
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, e := range entries {
+		name := e.Name()
+		if buildproto.ValidateProjectID(name) != nil || e.Type()&os.ModeSymlink != 0 || !e.IsDir() {
+			continue
+		}
+		out = append(out, name)
+	}
+	sort.Strings(out)
+	return out
+}
+
+func (w *Worker) projectsByAge(root *os.Root) []string {
+	projects := listProjects(root)
+	w.mu.Lock()
+	used := make(map[string]int64, len(projects))
+	for _, pid := range projects {
+		used[pid] = w.diskMeta.ProjectUsed[pid]
+	}
+	w.mu.Unlock()
+	sort.Slice(projects, func(i, j int) bool {
+		if used[projects[i]] != used[projects[j]] {
+			return used[projects[i]] < used[projects[j]]
+		}
+		return projects[i] < projects[j]
+	})
+	return projects
+}
+
+// cleanVolume enforces build_copy_hours and build_disk_limit_gb across all projects
+// together (cleaning down to 80% of the limit). Idle projects' caches and unused mise
+// tools are cleaned oldest-used project first; a busy project's caches wait until its
+// running builds finish. Returns the removed build copy references.
+func (w *Worker) cleanVolume(ctx context.Context, extraProtect buildproto.BuildCopyRef, mode cleanMode) []buildproto.BuildCopyRef {
 	if ctx.Err() != nil {
 		return nil
 	}
@@ -310,10 +387,10 @@ func (w *Worker) cleanVolume(ctx context.Context, extraProtect string, mode clea
 	nowMS := now.UnixMilli()
 	ageCutoff := now.Add(-w.copyMaxAge()).UnixMilli()
 
-	// Seed any existing build copy or mise tool that lacks metadata without reading mtime.
+	// Seed any existing project, copy, or mise tool lacking metadata without reading mtime.
 	w.seedMissingMeta(root, nowMS)
 
-	var removed []string
+	var removed []buildproto.BuildCopyRef
 	removedSet := map[string]bool{}
 
 	// Step 0: always remove build copies older than build_copy_hours (excluding running ones).
@@ -322,15 +399,16 @@ func (w *Worker) cleanVolume(ctx context.Context, extraProtect string, mode clea
 		if ctx.Err() != nil {
 			return removed
 		}
-		if !w.tryReserveCopyRemoval(c.key, extraProtect) {
+		if !w.tryReserveCopyRemoval(c.ref, extraProtect) {
 			continue
 		}
-		rmErr := removeTreeNoFollow(ctx, root, path.Join("builds", c.key), true)
-		w.releaseCopyRemoval(c.key)
+		copyRel := path.Join("projects", c.ref.ProjectID, "builds", c.ref.WorkKey)
+		rmErr := removeTreeNoFollow(ctx, root, copyRel, true)
+		w.releaseCopyRemoval(c.ref)
 		if rmErr == nil {
-			removed = append(removed, c.key)
-			removedSet[c.key] = true
-			w.dropCopyMeta(c.key)
+			removed = append(removed, c.ref)
+			removedSet[copyKey(c.ref.ProjectID, c.ref.WorkKey)] = true
+			w.dropCopyMeta(c.ref.ProjectID, c.ref.WorkKey)
 		}
 	}
 
@@ -347,12 +425,12 @@ func (w *Worker) cleanVolume(ctx context.Context, extraProtect string, mode clea
 		}
 	}
 
-	// Step 1: remove leftovers in /work/tmp that belong to no running build.
+	// Step 1: remove leftovers in root tmp and each project's tmp belonging to no active run.
 	if freed := w.cleanTmpLeftovers(ctx, root, sizeFn); freed > 0 {
 		used = max(0, used-freed)
 	}
 
-	// Step 2: finished copies, oldest last use first.
+	// Step 2: finished copies across all projects, oldest last use first.
 	// Step 3: idle copies (issues that still have a job, no running build), oldest last use first.
 	needMore := func() bool {
 		return mode == cleanAll || used > target || (mode == cleanFree && w.freeLow())
@@ -365,17 +443,17 @@ func (w *Worker) cleanVolume(ctx context.Context, extraProtect string, mode clea
 				if !needMore() || ctx.Err() != nil {
 					break
 				}
-				if !w.tryReserveCopyRemoval(c.key, extraProtect) {
+				if !w.tryReserveCopyRemoval(c.ref, extraProtect) {
 					continue
 				}
-				copyRel := path.Join("builds", c.key)
+				copyRel := path.Join("projects", c.ref.ProjectID, "builds", c.ref.WorkKey)
 				copySz := sizeFn(ctx, filepath.Join(w.dir, filepath.FromSlash(copyRel)))
 				rmErr := removeTreeNoFollow(ctx, root, copyRel, true)
-				w.releaseCopyRemoval(c.key)
+				w.releaseCopyRemoval(c.ref)
 				if rmErr == nil {
-					removed = append(removed, c.key)
-					removedSet[c.key] = true
-					w.dropCopyMeta(c.key)
+					removed = append(removed, c.ref)
+					removedSet[copyKey(c.ref.ProjectID, c.ref.WorkKey)] = true
+					w.dropCopyMeta(c.ref.ProjectID, c.ref.WorkKey)
 					used = max(0, used-copySz)
 				}
 			}
@@ -387,61 +465,56 @@ func (w *Worker) cleanVolume(ctx context.Context, extraProtect string, mode clea
 		return removed
 	}
 
-	// Steps 4 & 5: caches and 30-day unused mise tools only run when NO build is active.
+	// Steps 4 & 5: hold back new starts while clearing caches and 30-day unused mise tools
+	// of idle projects (oldest-used project first). Busy projects wait for their builds to end.
 	w.mu.Lock()
-	hasRuns := len(w.active) > 0 || len(w.starting) > 0
-	if extraProtect != "" && len(w.starting) == 1 {
-		// Called by the sole starting build before it begins executing; no build runs yet.
-		if len(w.active) == 0 {
-			hasRuns = false
-		}
-	}
-	if hasRuns {
-		w.drainForClean = true
-		w.drainMode = max(w.drainMode, mode)
-		w.mu.Unlock()
-		w.log.Info("holding back new builds to clean builder caches", "used_bytes", used, "limit_bytes", limit)
-		w.diskUsed.Store(used)
-		return removed
-	}
 	w.cleaning = true
 	w.mu.Unlock()
-	defer w.finishCleaningLocked()
 
-	used = w.cleanCachesAndMiseLocked(ctx, root, sizeFn, used, target, mode, now)
+	var deferredBusy bool
+	used, deferredBusy = w.cleanCachesAndMiseLocked(ctx, root, sizeFn, used, target, mode, now, extraProtect)
+	keepDrain := deferredBusy && needMore()
+	if keepDrain {
+		w.log.Info("holding back new builds to clean busy project caches", "used_bytes", used, "limit_bytes", limit)
+	}
+	w.finishCleanPassLocked(keepDrain, mode)
 	w.diskUsed.Store(used)
 	return removed
 }
 
-// finishCleaningLocked clears cleaning/drainForClean flags and wakes held-back builds.
-func (w *Worker) finishCleaningLocked() {
+func (w *Worker) finishCleanPassLocked(keepDrain bool, mode cleanMode) {
 	w.mu.Lock()
 	w.cleaning = false
-	w.drainForClean = false
-	w.drainMode = cleanLimit
+	if keepDrain {
+		w.drainForClean = true
+		w.drainMode = max(w.drainMode, mode)
+	} else {
+		w.drainForClean = false
+		w.drainMode = cleanLimit
+	}
 	close(w.cleanDoneCh)
 	w.cleanDoneCh = make(chan struct{})
 	w.mu.Unlock()
 }
 
-// maybeDrainClean runs pending cache cleanup once the last active build exits.
+// maybeDrainClean runs pending cache cleanup once busy projects become idle.
 func (w *Worker) maybeDrainClean(ctx context.Context) {
-	// cleanMu comes first, so that the end of another cleanup cannot let builds
-	// start while this one still removes caches.
+	// cleanMu comes first so the end of another cleanup cannot let builds start
+	// while this one still removes caches.
 	w.cleanMu.Lock()
 	defer w.cleanMu.Unlock()
 	w.mu.Lock()
-	if !w.drainForClean || len(w.active) > 0 || len(w.starting) > 0 {
+	if !w.drainForClean {
 		w.mu.Unlock()
 		return
 	}
 	w.cleaning = true
 	mode := w.drainMode
 	w.mu.Unlock()
-	defer w.finishCleaningLocked()
 
 	root, err := os.OpenRoot(w.dir)
 	if err != nil {
+		w.finishCleanPassLocked(true, mode)
 		return
 	}
 	defer root.Close()
@@ -452,105 +525,142 @@ func (w *Worker) maybeDrainClean(ctx context.Context) {
 	target := (w.limitBytes() * cleanTargetPercent) / 100
 	used := sizeFn(ctx, w.dir)
 	if ctx.Err() != nil {
+		w.finishCleanPassLocked(true, mode)
 		return
 	}
-	used = w.cleanCachesAndMiseLocked(ctx, root, sizeFn, used, target, mode, w.now())
+	var deferredBusy bool
+	used, deferredBusy = w.cleanCachesAndMiseLocked(ctx, root, sizeFn, used, target, mode, w.now(), buildproto.BuildCopyRef{})
+	needMore := mode == cleanAll || used > target || (mode == cleanFree && w.freeLow())
+	w.finishCleanPassLocked(deferredBusy && needMore, mode)
 	w.diskUsed.Store(used)
 }
 
-func (w *Worker) cleanCachesAndMiseLocked(ctx context.Context, root *os.Root, sizeFn func(context.Context, string) int64, used, target int64, mode cleanMode, now time.Time) int64 {
+func (w *Worker) cleanCachesAndMiseLocked(ctx context.Context, root *os.Root, sizeFn func(context.Context, string) int64, used, target int64, mode cleanMode, now time.Time, extraProtect buildproto.BuildCopyRef) (int64, bool) {
 	needMore := func() bool {
 		return mode == cleanAll || used > target || (mode == cleanFree && w.freeLow())
 	}
 
-	// Step 4: caches in tier order.
-	for _, ct := range cacheTargets {
+	projects := w.projectsByAge(root)
+	var idleProjects []string
+	deferredBusy := false
+	w.mu.Lock()
+	for _, pid := range projects {
+		if w.isProjectBusyLocked(pid, extraProtect) {
+			deferredBusy = true
+			continue
+		}
+		idleProjects = append(idleProjects, pid)
+	}
+	w.mu.Unlock()
+
+	// Step 4: caches of idle projects, oldest-used project first, tier order within each project.
+	for _, pid := range idleProjects {
 		if !needMore() || ctx.Err() != nil {
 			break
 		}
-		full := filepath.Join(w.dir, filepath.FromSlash(ct.rel))
-		before := sizeFn(ctx, full)
-		if before == 0 {
-			if _, err := root.Lstat(ct.rel); err != nil {
-				continue
+		projRel := path.Join("projects", pid)
+		for _, ct := range cacheTargets {
+			if !needMore() || ctx.Err() != nil {
+				break
+			}
+			rel := path.Join(projRel, ct.rel)
+			full := filepath.Join(w.dir, filepath.FromSlash(rel))
+			before := sizeFn(ctx, full)
+			if before == 0 {
+				if _, err := root.Lstat(rel); err != nil {
+					continue
+				}
+			}
+			if err := clearDirNoFollow(ctx, root, rel, ct.chmodDirs); err == nil {
+				after := sizeFn(ctx, full)
+				freed := max(int64(0), before-after)
+				used = max(0, used-freed)
 			}
 		}
-		if err := clearDirNoFollow(ctx, root, ct.rel, ct.chmodDirs); err == nil {
-			after := sizeFn(ctx, full)
-			freed := max(int64(0), before-after)
-			used = max(0, used-freed)
+
+		if !needMore() || ctx.Err() != nil {
+			break
+		}
+
+		// Caches of tools not listed above. Nothing needed to start lives directly
+		// in .cache except the tool dirs for go and cargo.
+		cacheRel := path.Join(projRel, ".cache")
+		if entries, err := readRootDir(root, cacheRel); err == nil {
+			for _, e := range entries {
+				if !needMore() || ctx.Err() != nil {
+					break
+				}
+				if n := e.Name(); n == "go" || n == "cargo" {
+					continue
+				}
+				rel := path.Join(cacheRel, e.Name())
+				before := sizeFn(ctx, filepath.Join(w.dir, filepath.FromSlash(rel)))
+				if err := removeTreeNoFollow(ctx, root, rel, true); err == nil {
+					used = max(0, used-before)
+				}
+			}
 		}
 	}
 
 	if !needMore() || ctx.Err() != nil {
-		return used
+		return used, deferredBusy
 	}
 
-	// Caches of tools that are not listed above. Nothing that a build needs to
-	// start lives directly in .cache, except the tools installed by go and cargo.
-	if entries, err := readRootDir(root, ".cache"); err == nil {
-		for _, e := range entries {
+	// Step 5: installed mise tools not used for 30 days across idle projects,
+	// oldest-used project first, then oldest tool last use first.
+	cutoff := now.Add(-miseUnusedAge).UnixMilli()
+	for _, pid := range idleProjects {
+		if !needMore() || ctx.Err() != nil {
+			break
+		}
+		tools := w.listUnusedMiseTools(root, pid, cutoff)
+		for _, tool := range tools {
 			if !needMore() || ctx.Err() != nil {
 				break
 			}
-			if n := e.Name(); n == "go" || n == "cargo" {
-				continue
-			}
-			rel := path.Join(".cache", e.Name())
-			before := sizeFn(ctx, filepath.Join(w.dir, filepath.FromSlash(rel)))
-			if err := removeTreeNoFollow(ctx, root, rel, true); err == nil {
+			full := filepath.Join(w.dir, filepath.FromSlash(tool.rel))
+			before := sizeFn(ctx, full)
+			if err := removeTreeNoFollow(ctx, root, tool.rel, true); err == nil {
+				w.mu.Lock()
+				delete(w.diskMeta.MiseUsed, tool.id)
+				w.saveDiskStateLocked()
+				w.mu.Unlock()
+				pruneMiseAliases(root, tool.toolDir, tool.version)
 				used = max(0, used-before)
 			}
 		}
 	}
-
-	if !needMore() || ctx.Err() != nil {
-		return used
-	}
-
-	// Step 5: installed mise tools not used for 30 days, oldest last use first.
-	cutoff := now.Add(-miseUnusedAge).UnixMilli()
-	tools := w.listUnusedMiseTools(root, cutoff)
-	for _, tool := range tools {
-		if !needMore() || ctx.Err() != nil {
-			break
-		}
-		full := filepath.Join(w.dir, filepath.FromSlash(tool.rel))
-		before := sizeFn(ctx, full)
-		if err := removeTreeNoFollow(ctx, root, tool.rel, true); err == nil {
-			w.mu.Lock()
-			delete(w.diskMeta.MiseUsed, tool.id)
-			w.saveDiskStateLocked()
-			w.mu.Unlock()
-			pruneMiseAliases(root, tool.toolDir, tool.version)
-			used = max(0, used-before)
-		}
-	}
-	return used
+	return used, deferredBusy
 }
 
 type copyCandidate struct {
-	key      string
+	ref      buildproto.BuildCopyRef
 	lastUsed int64
 }
 
 func (w *Worker) seedMissingMeta(root *os.Root, nowMS int64) {
+	projects := listProjects(root)
 	changed := false
 	w.mu.Lock()
-	if entries, err := readRootDir(root, "builds"); err == nil {
-		for _, e := range entries {
-			name := e.Name()
-			if buildproto.ValidateWorkKey(name) != nil || e.Type()&os.ModeSymlink != 0 || !e.IsDir() {
-				continue
-			}
-			if _, ok := w.diskMeta.CopyUsed[name]; !ok {
-				w.diskMeta.CopyUsed[name] = nowMS
-				changed = true
+	for _, pid := range projects {
+		if _, ok := w.diskMeta.ProjectUsed[pid]; !ok {
+			w.diskMeta.ProjectUsed[pid] = nowMS
+			changed = true
+		}
+		if entries, err := readRootDir(root, path.Join("projects", pid, "builds")); err == nil {
+			for _, e := range entries {
+				wk := e.Name()
+				if buildproto.ValidateWorkKey(wk) != nil || e.Type()&os.ModeSymlink != 0 || !e.IsDir() {
+					continue
+				}
+				ck := copyKey(pid, wk)
+				if _, ok := w.diskMeta.CopyUsed[ck]; !ok {
+					w.diskMeta.CopyUsed[ck] = nowMS
+					changed = true
+				}
 			}
 		}
-	}
-	if ids := scanMiseToolIDs(root); len(ids) > 0 {
-		for _, id := range ids {
+		for _, id := range scanMiseToolIDs(root, pid) {
 			if _, ok := w.diskMeta.MiseUsed[id]; !ok {
 				w.diskMeta.MiseUsed[id] = nowMS
 				changed = true
@@ -563,116 +673,138 @@ func (w *Worker) seedMissingMeta(root *os.Root, nowMS int64) {
 	w.mu.Unlock()
 }
 
-func (w *Worker) listCopyCandidates(root *os.Root, extraProtect string, ageCutoff int64, onlyExpired bool) []copyCandidate {
-	entries, err := readRootDir(root, "builds")
-	if err != nil {
-		return nil
-	}
+func (w *Worker) listCopyCandidates(root *os.Root, extraProtect buildproto.BuildCopyRef, ageCutoff int64, onlyExpired bool) []copyCandidate {
+	projects := listProjects(root)
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	protected := w.protectedKeysLocked(extraProtect)
+	protected := w.protectedCopiesLocked(extraProtect)
 	var out []copyCandidate
-	for _, e := range entries {
-		name := e.Name()
-		if buildproto.ValidateWorkKey(name) != nil || protected[name] || w.removing[name] {
+	for _, pid := range projects {
+		entries, err := readRootDir(root, path.Join("projects", pid, "builds"))
+		if err != nil {
 			continue
 		}
-		if e.Type()&os.ModeSymlink != 0 || !e.IsDir() {
-			continue
+		for _, e := range entries {
+			wk := e.Name()
+			if buildproto.ValidateWorkKey(wk) != nil || e.Type()&os.ModeSymlink != 0 || !e.IsDir() {
+				continue
+			}
+			ck := copyKey(pid, wk)
+			if protected[ck] || w.removing[ck] {
+				continue
+			}
+			lastUsed := w.diskMeta.CopyUsed[ck]
+			if onlyExpired && (lastUsed <= 0 || lastUsed > ageCutoff) {
+				continue
+			}
+			out = append(out, copyCandidate{ref: buildproto.BuildCopyRef{ProjectID: pid, WorkKey: wk}, lastUsed: lastUsed})
 		}
-		lastUsed := w.diskMeta.CopyUsed[name]
-		if onlyExpired && (lastUsed <= 0 || lastUsed > ageCutoff) {
-			continue
-		}
-		out = append(out, copyCandidate{key: name, lastUsed: lastUsed})
 	}
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].lastUsed != out[j].lastUsed {
-			return out[i].lastUsed < out[j].lastUsed
-		}
-		return out[i].key < out[j].key
-	})
+	sortCopyCandidates(out)
 	return out
 }
 
-func (w *Worker) partitionCopyCandidates(root *os.Root, extraProtect string, skip map[string]bool) (finished, idle []copyCandidate) {
-	entries, err := readRootDir(root, "builds")
-	if err != nil {
-		return nil, nil
-	}
+func (w *Worker) partitionCopyCandidates(root *os.Root, extraProtect buildproto.BuildCopyRef, skip map[string]bool) (finished, idle []copyCandidate) {
+	projects := listProjects(root)
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	protected := w.protectedKeysLocked(extraProtect)
-	for _, e := range entries {
-		name := e.Name()
-		if buildproto.ValidateWorkKey(name) != nil || protected[name] || w.removing[name] || skip[name] {
+	protected := w.protectedCopiesLocked(extraProtect)
+	for _, pid := range projects {
+		entries, err := readRootDir(root, path.Join("projects", pid, "builds"))
+		if err != nil {
 			continue
 		}
-		if e.Type()&os.ModeSymlink != 0 || !e.IsDir() {
-			continue
-		}
-		cand := copyCandidate{key: name, lastUsed: w.diskMeta.CopyUsed[name]}
-		// Without a busy-key snapshot from the runner, treat unknown copies conservatively as idle.
-		if !w.hasBusyKeys || w.busyKeys[name] {
-			idle = append(idle, cand)
-		} else {
-			finished = append(finished, cand)
-		}
-	}
-	sortFn := func(list []copyCandidate) {
-		sort.Slice(list, func(i, j int) bool {
-			if list[i].lastUsed != list[j].lastUsed {
-				return list[i].lastUsed < list[j].lastUsed
+		for _, e := range entries {
+			wk := e.Name()
+			if buildproto.ValidateWorkKey(wk) != nil || e.Type()&os.ModeSymlink != 0 || !e.IsDir() {
+				continue
 			}
-			return list[i].key < list[j].key
-		})
+			ck := copyKey(pid, wk)
+			if protected[ck] || w.removing[ck] || skip[ck] {
+				continue
+			}
+			cand := copyCandidate{ref: buildproto.BuildCopyRef{ProjectID: pid, WorkKey: wk}, lastUsed: w.diskMeta.CopyUsed[ck]}
+			// Without a busy-copy snapshot from the runner, treat unknown copies conservatively as idle.
+			if !w.hasBusyKeys || w.busyCopies[ck] {
+				idle = append(idle, cand)
+			} else {
+				finished = append(finished, cand)
+			}
+		}
 	}
-	sortFn(finished)
-	sortFn(idle)
+	sortCopyCandidates(finished)
+	sortCopyCandidates(idle)
 	return finished, idle
 }
 
-func (w *Worker) tryReserveCopyRemoval(key, extraProtect string) bool {
+func sortCopyCandidates(list []copyCandidate) {
+	sort.Slice(list, func(i, j int) bool {
+		if list[i].lastUsed != list[j].lastUsed {
+			return list[i].lastUsed < list[j].lastUsed
+		}
+		if list[i].ref.ProjectID != list[j].ref.ProjectID {
+			return list[i].ref.ProjectID < list[j].ref.ProjectID
+		}
+		return list[i].ref.WorkKey < list[j].ref.WorkKey
+	})
+}
+
+func (w *Worker) tryReserveCopyRemoval(ref, extraProtect buildproto.BuildCopyRef) bool {
+	ck := copyKey(ref.ProjectID, ref.WorkKey)
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	protected := w.protectedKeysLocked(extraProtect)
-	if protected[key] || w.removing[key] {
+	protected := w.protectedCopiesLocked(extraProtect)
+	if protected[ck] || w.removing[ck] {
 		return false
 	}
-	w.removing[key] = true
+	w.removing[ck] = true
 	return true
 }
 
-func (w *Worker) releaseCopyRemoval(key string) {
+func (w *Worker) releaseCopyRemoval(ref buildproto.BuildCopyRef) {
+	ck := copyKey(ref.ProjectID, ref.WorkKey)
 	w.mu.Lock()
-	delete(w.removing, key)
+	delete(w.removing, ck)
 	close(w.removeDoneCh)
 	w.removeDoneCh = make(chan struct{})
 	w.mu.Unlock()
 }
 
 func (w *Worker) cleanTmpLeftovers(ctx context.Context, root *os.Root, sizeFn func(context.Context, string) int64) int64 {
-	entries, err := readRootDir(root, "tmp")
-	if err != nil {
-		return 0
-	}
 	var freed int64
-	for _, e := range entries {
+	cleanDir := func(tmpRel, keyPrefix string) {
+		entries, err := readRootDir(root, tmpRel)
+		if err != nil {
+			return
+		}
+		for _, e := range entries {
+			if ctx.Err() != nil {
+				return
+			}
+			name := e.Name()
+			key := name
+			if keyPrefix != "" {
+				key = projectTmpKey(keyPrefix, name)
+			}
+			w.mu.Lock()
+			busy := w.activeTmp[key]
+			w.mu.Unlock()
+			if busy {
+				continue
+			}
+			rel := path.Join(tmpRel, name)
+			sz := sizeFn(ctx, filepath.Join(w.dir, filepath.FromSlash(rel)))
+			if err := removeTreeNoFollow(ctx, root, rel, true); err == nil {
+				freed += sz
+			}
+		}
+	}
+	cleanDir("tmp", "")
+	for _, pid := range listProjects(root) {
 		if ctx.Err() != nil {
 			break
 		}
-		name := e.Name()
-		w.mu.Lock()
-		busy := w.activeTmp[name]
-		w.mu.Unlock()
-		if busy {
-			continue
-		}
-		rel := path.Join("tmp", name)
-		sz := sizeFn(ctx, filepath.Join(w.dir, filepath.FromSlash(rel)))
-		if err := removeTreeNoFollow(ctx, root, rel, true); err == nil {
-			freed += sz
-		}
+		cleanDir(path.Join("projects", pid, "tmp"), pid)
 	}
 	return freed
 }
@@ -685,8 +817,8 @@ type miseToolCandidate struct {
 	lastUsed int64
 }
 
-func scanMiseToolIDs(root *os.Root) []string {
-	installsRel := ".local/share/mise/installs"
+func scanMiseToolIDs(root *os.Root, projectID string) []string {
+	installsRel := path.Join("projects", projectID, ".local", "share", "mise", "installs")
 	tools, err := readRootDir(root, installsRel)
 	if err != nil {
 		return nil
@@ -713,17 +845,18 @@ func scanMiseToolIDs(root *os.Root) []string {
 			if vName == "" || strings.HasPrefix(vName, ".") {
 				continue
 			}
-			out = append(out, toolName+"/"+vName)
+			out = append(out, miseToolKey(projectID, toolName, vName))
 		}
 	}
 	return out
 }
 
-func (w *Worker) listUnusedMiseTools(root *os.Root, cutoff int64) []miseToolCandidate {
-	ids := scanMiseToolIDs(root)
+func (w *Worker) listUnusedMiseTools(root *os.Root, projectID string, cutoff int64) []miseToolCandidate {
+	ids := scanMiseToolIDs(root, projectID)
 	if len(ids) == 0 {
 		return nil
 	}
+	installsRel := path.Join("projects", projectID, ".local", "share", "mise", "installs")
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	var out []miseToolCandidate
@@ -732,15 +865,19 @@ func (w *Worker) listUnusedMiseTools(root *os.Root, cutoff int64) []miseToolCand
 		if !ok || lastUsed <= 0 || lastUsed > cutoff {
 			continue
 		}
-		toolName, ver, ok := strings.Cut(id, "/")
+		_, rest, ok := strings.Cut(id, "/")
+		if !ok {
+			continue
+		}
+		toolName, ver, ok := strings.Cut(rest, "/")
 		if !ok {
 			continue
 		}
 		out = append(out, miseToolCandidate{
 			id:       id,
-			toolDir:  path.Join(".local/share/mise/installs", toolName),
+			toolDir:  path.Join(installsRel, toolName),
 			version:  ver,
-			rel:      path.Join(".local/share/mise/installs", toolName, ver),
+			rel:      path.Join(installsRel, toolName, ver),
 			lastUsed: lastUsed,
 		})
 	}
@@ -753,13 +890,16 @@ func (w *Worker) listUnusedMiseTools(root *os.Root, cutoff int64) []miseToolCand
 	return out
 }
 
-func (w *Worker) touchMiseTools(setupCmd, command string) {
+func (w *Worker) touchMiseTools(projectID, setupCmd, command string) {
+	if buildproto.ValidateProjectID(projectID) != nil {
+		return
+	}
 	root, err := os.OpenRoot(w.dir)
 	if err != nil {
 		return
 	}
 	defer root.Close()
-	ids := scanMiseToolIDs(root)
+	ids := scanMiseToolIDs(root, projectID)
 	if len(ids) == 0 {
 		return
 	}
@@ -773,7 +913,11 @@ func (w *Worker) touchMiseTools(setupCmd, command string) {
 			changed = true
 			continue
 		}
-		toolName, _, _ := strings.Cut(id, "/")
+		_, rest, ok := strings.Cut(id, "/")
+		if !ok {
+			continue
+		}
+		toolName, _, _ := strings.Cut(rest, "/")
 		if toolName != "" && containsToolWord(lowerText, strings.ToLower(toolName)) {
 			w.diskMeta.MiseUsed[id] = nowMS
 			changed = true
@@ -939,7 +1083,10 @@ func removeTreeSlow(ctx context.Context, root *os.Root, rel string, chmodDirs bo
 	return firstErr
 }
 
-func (w *Worker) removeBuildCopy(workKey string) error {
+func (w *Worker) removeBuildCopy(projectID, workKey string) error {
+	if err := buildproto.ValidateProjectID(projectID); err != nil {
+		return err
+	}
 	if err := buildproto.ValidateWorkKey(workKey); err != nil {
 		return err
 	}
@@ -948,10 +1095,10 @@ func (w *Worker) removeBuildCopy(workKey string) error {
 		return err
 	}
 	defer root.Close()
-	if err := removeTreeNoFollow(context.Background(), root, path.Join("builds", workKey), true); err != nil {
+	if err := removeTreeNoFollow(context.Background(), root, path.Join("projects", projectID, "builds", workKey), true); err != nil {
 		return err
 	}
-	w.dropCopyMeta(workKey)
+	w.dropCopyMeta(projectID, workKey)
 	return nil
 }
 

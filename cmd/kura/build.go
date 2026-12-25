@@ -21,15 +21,20 @@ func buildWorkerCommand(ctx context.Context) error {
 		sock = buildproto.DefaultWorkerSocket
 	}
 	w, err := buildworker.New(buildworker.Options{
-		Dir:     dir,
-		Socket:  sock,
-		Version: versionName(),
-		Log:     slog.New(slog.NewTextHandler(os.Stderr, nil)),
+		Dir:        dir,
+		Socket:     sock,
+		Version:    versionName(),
+		Log:        slog.New(slog.NewTextHandler(os.Stderr, nil)),
+		Unconfined: strings.EqualFold(strings.TrimSpace(os.Getenv("KURA_BUILD_UNCONFINED")), "true"),
 	})
 	if err != nil {
 		return err
 	}
 	return w.Run(ctx)
+}
+
+func buildExecCommand(args []string) error {
+	return buildworker.ExecCommand(args)
 }
 
 func buildMCPCommand(ctx context.Context) error {

@@ -6,6 +6,7 @@ package buildworker
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -15,6 +16,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -43,7 +45,9 @@ type Options struct {
 	BuildDiskLimitGB int
 	BuildCopyHours   int
 	MinFreeGB        int
-	// Optional intervals and hooks for deterministic tests.
+	// Optional hooks for tests and environments without Landlock.
+	Unconfined        bool
+	ExecHelper        string
 	Now               func() time.Time
 	DiskInterval      time.Duration
 	FreeCheckInterval time.Duration
@@ -53,22 +57,27 @@ type Options struct {
 
 // Worker accepts build commands from the paired runner over a unix socket.
 type Worker struct {
-	dir     string
-	builds  string
-	tmpDir  string
-	sock    string
-	version string
-	log     *slog.Logger
-	now     func() time.Time
-	ready   chan struct{}
+	dir        string
+	projects   string
+	tmpDir     string
+	sock       string
+	version    string
+	log        *slog.Logger
+	now        func() time.Time
+	ready      chan struct{}
+	unconfined bool
+	execHelper string
 
+	reapMu            sync.Mutex
+	execMu            sync.RWMutex
 	mu                sync.Mutex
 	active            map[string]*activeRun
-	starting          map[string]string
+	starting          map[string]buildproto.BuildCopyRef
+	helperPIDs        map[int]bool
 	removing          map[string]bool
 	removeDoneCh      chan struct{}
 	activeTmp         map[string]bool
-	busyKeys          map[string]bool
+	busyCopies        map[string]bool
 	hasBusyKeys       bool
 	buildDiskLimitGB  int
 	buildCopyHours    int
@@ -90,14 +99,17 @@ type Worker struct {
 }
 
 type activeRun struct {
-	workKey string
-	tmpDir  string
-	cancel  context.CancelFunc
-	pgid    int
-	reaping bool
-	reaped  bool
-	diskErr atomic.Pointer[string]
-	mu      sync.Mutex
+	projectID string
+	workKey   string
+	runToken  string
+	done      bool
+	tmpDir    string
+	cancel    context.CancelFunc
+	pgid      int
+	reaping   bool
+	reaped    bool
+	diskErr   atomic.Pointer[string]
+	mu        sync.Mutex
 }
 
 func (a *activeRun) setDiskErr(msg string) {
@@ -161,17 +173,18 @@ func New(opts Options) (*Worker, error) {
 		opts.Now = time.Now
 	}
 	dir := filepath.Clean(opts.Dir)
-	builds := filepath.Join(dir, "builds")
+	projects := filepath.Join(dir, "projects")
 	tmpDir := filepath.Join(dir, "tmp")
 	sockDir := filepath.Dir(opts.Socket)
-	for _, d := range []string{dir, builds, tmpDir, sockDir} {
-		if err := os.MkdirAll(d, 0o700); err != nil {
-			return nil, fmt.Errorf("create %s: %w", d, err)
-		}
-		if st, err := os.Lstat(d); err != nil {
+	for _, d := range []string{dir, projects, tmpDir, sockDir} {
+		if err := ensureRealDir(d); err != nil {
 			return nil, err
-		} else if st.Mode()&os.ModeSymlink != 0 || !st.IsDir() {
-			return nil, fmt.Errorf("%s must be a real directory", d)
+		}
+	}
+	execHelper := opts.ExecHelper
+	if execHelper == "" {
+		if exe, err := os.Executable(); err == nil {
+			execHelper = exe
 		}
 	}
 	limitGB := opts.BuildDiskLimitGB
@@ -200,18 +213,21 @@ func New(opts Options) (*Worker, error) {
 	}
 	w := &Worker{
 		dir:               dir,
-		builds:            builds,
+		projects:          projects,
 		tmpDir:            tmpDir,
 		sock:              opts.Socket,
 		version:           opts.Version,
 		log:               opts.Log,
 		now:               opts.Now,
+		unconfined:        opts.Unconfined,
+		execHelper:        execHelper,
 		active:            map[string]*activeRun{},
-		starting:          map[string]string{},
+		starting:          map[string]buildproto.BuildCopyRef{},
+		helperPIDs:        map[int]bool{},
 		removing:          map[string]bool{},
 		removeDoneCh:      make(chan struct{}),
 		activeTmp:         map[string]bool{},
-		busyKeys:          map[string]bool{},
+		busyCopies:        map[string]bool{},
 		buildDiskLimitGB:  limitGB,
 		buildCopyHours:    copyHours,
 		minFreeGBVal:      minFreeGB,
@@ -228,8 +244,33 @@ func New(opts Options) (*Worker, error) {
 	return w, nil
 }
 
+func ensureRealDir(d string) error {
+	if err := os.MkdirAll(d, 0o700); err != nil {
+		return fmt.Errorf("create %s: %w", d, err)
+	}
+	st, err := os.Lstat(d)
+	if err != nil {
+		return err
+	}
+	if st.Mode()&os.ModeSymlink != 0 || !st.IsDir() {
+		return fmt.Errorf("%s must be a real directory", d)
+	}
+	return nil
+}
+
+func newRunToken() (string, error) {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(b[:]), nil
+}
+
 // Run listens on the unix socket until ctx is canceled.
 func (w *Worker) Run(ctx context.Context) error {
+	if err := setChildSubreaper(); err != nil {
+		return fmt.Errorf("set child subreaper: %w", err)
+	}
 	if st, err := os.Lstat(w.sock); err == nil {
 		if st.Mode()&os.ModeSymlink != 0 {
 			return fmt.Errorf("socket path %s is a symlink", w.sock)
@@ -284,10 +325,18 @@ func (w *Worker) Run(ctx context.Context) error {
 		go func() {
 			defer w.wg.Done()
 			defer conn.Close()
+			if !allowPeer(conn) {
+				_ = buildproto.WriteFrame(conn, buildproto.WorkerMsg{Type: buildproto.MsgError, Error: "forbidden peer"})
+				if uc, ok := conn.(*net.UnixConn); ok {
+					_ = uc.CloseWrite()
+				}
+				return
+			}
 			w.handleConn(ctx, conn)
 		}()
 	}
 	w.wg.Wait()
+	w.reapOrphans()
 	return nil
 }
 
@@ -314,7 +363,7 @@ func (w *Worker) handleConn(ctx context.Context, conn net.Conn) {
 	}
 	switch first.Type {
 	case buildproto.MsgHealth:
-		w.applyLimits(first.BuildDiskLimitGB, first.BuildCopyHours, first.MinFreeGB, first.HasBusyKeys, first.BusyKeys)
+		w.applyLimits(first.BuildDiskLimitGB, first.BuildCopyHours, first.MinFreeGB, first.HasBusyKeys, first.BusyCopies)
 		w.mu.Lock()
 		active := len(w.active)
 		w.mu.Unlock()
@@ -330,21 +379,21 @@ func (w *Worker) handleConn(ctx context.Context, conn net.Conn) {
 			Active:    active,
 		})
 	case buildproto.MsgList:
-		w.applyLimits(first.BuildDiskLimitGB, first.BuildCopyHours, first.MinFreeGB, first.HasBusyKeys, first.BusyKeys)
+		w.applyLimits(first.BuildDiskLimitGB, first.BuildCopyHours, first.MinFreeGB, first.HasBusyKeys, first.BusyCopies)
 		w.handleList(conn)
 	case buildproto.MsgClean:
-		w.applyLimits(first.BuildDiskLimitGB, first.BuildCopyHours, first.MinFreeGB, first.HasBusyKeys, first.BusyKeys)
+		w.applyLimits(first.BuildDiskLimitGB, first.BuildCopyHours, first.MinFreeGB, first.HasBusyKeys, first.BusyCopies)
 		mode := cleanFree
 		if first.CleanAll {
 			mode = cleanAll
 		}
-		removed := w.cleanVolume(ctx, "", mode)
-		sort.Strings(removed)
+		removed := w.cleanVolume(ctx, buildproto.BuildCopyRef{}, mode)
+		sortCopyRefs(removed)
 		for i := 0; i < len(removed); i += listCopiesChunkLimit {
 			end := min(i+listCopiesChunkLimit, len(removed))
 			if err := buildproto.WriteFrame(conn, buildproto.WorkerMsg{
-				Type:        buildproto.MsgClean,
-				RemovedKeys: removed[i:end],
+				Type:          buildproto.MsgClean,
+				RemovedCopies: removed[i:end],
 			}); err != nil {
 				return
 			}
@@ -369,16 +418,21 @@ func (w *Worker) handleConn(ctx context.Context, conn net.Conn) {
 		}
 		_ = buildproto.WriteFrame(conn, buildproto.WorkerMsg{Type: buildproto.MsgDone, OK: true})
 	case buildproto.MsgRemove:
+		if err := buildproto.ValidateProjectID(first.ProjectID); err != nil {
+			_ = buildproto.WriteFrame(conn, buildproto.WorkerMsg{Type: buildproto.MsgError, Error: err.Error()})
+			return
+		}
 		if err := buildproto.ValidateWorkKey(first.WorkKey); err != nil {
 			_ = buildproto.WriteFrame(conn, buildproto.WorkerMsg{Type: buildproto.MsgError, Error: err.Error()})
 			return
 		}
-		if !w.tryReserveCopyRemoval(first.WorkKey, "") {
+		ref := buildproto.BuildCopyRef{ProjectID: first.ProjectID, WorkKey: first.WorkKey}
+		if !w.tryReserveCopyRemoval(ref, buildproto.BuildCopyRef{}) {
 			_ = buildproto.WriteFrame(conn, buildproto.WorkerMsg{Type: buildproto.MsgError, Error: "build copy is in use"})
 			return
 		}
-		err := w.removeBuildCopy(first.WorkKey)
-		w.releaseCopyRemoval(first.WorkKey)
+		err := w.removeBuildCopy(ref.ProjectID, ref.WorkKey)
+		w.releaseCopyRemoval(ref)
 		if err != nil {
 			_ = buildproto.WriteFrame(conn, buildproto.WorkerMsg{Type: buildproto.MsgError, Error: err.Error()})
 			return
@@ -408,7 +462,7 @@ func (w *Worker) stopActiveForDisk(msg string) {
 // refreshDiskOnce measures the volume, cleans what is due and stops the running
 // builds when they still hold more than twice the limit afterwards.
 func (w *Worker) refreshDiskOnce(ctx context.Context) {
-	w.cleanVolume(ctx, "", cleanLimit)
+	w.cleanVolume(ctx, buildproto.BuildCopyRef{}, cleanLimit)
 	if ctx.Err() != nil {
 		return
 	}
@@ -436,25 +490,32 @@ func (w *Worker) refreshDiskLoop(ctx context.Context) {
 }
 
 func (w *Worker) handleList(conn net.Conn) {
-	entries, err := os.ReadDir(w.builds)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
+	root, err := os.OpenRoot(w.dir)
+	if err != nil {
 		_ = buildproto.WriteFrame(conn, buildproto.WorkerMsg{Type: buildproto.MsgError, Error: err.Error()})
 		return
 	}
-	var keys []string
-	for _, e := range entries {
-		name := e.Name()
-		if buildproto.ValidateWorkKey(name) != nil {
+	defer root.Close()
+	var copies []buildproto.BuildCopyRef
+	for _, pid := range listProjects(root) {
+		entries, err := readRootDir(root, path.Join("projects", pid, "builds"))
+		if err != nil {
 			continue
 		}
-		keys = append(keys, name)
+		for _, e := range entries {
+			wk := e.Name()
+			if buildproto.ValidateWorkKey(wk) != nil || e.Type()&os.ModeSymlink != 0 || !e.IsDir() {
+				continue
+			}
+			copies = append(copies, buildproto.BuildCopyRef{ProjectID: pid, WorkKey: wk})
+		}
 	}
-	sort.Strings(keys)
-	for i := 0; i < len(keys); i += listCopiesChunkLimit {
-		end := min(i+listCopiesChunkLimit, len(keys))
+	sortCopyRefs(copies)
+	for i := 0; i < len(copies); i += listCopiesChunkLimit {
+		end := min(i+listCopiesChunkLimit, len(copies))
 		if err := buildproto.WriteFrame(conn, buildproto.WorkerMsg{
-			Type:       buildproto.MsgList,
-			WorkCopies: keys[i:end],
+			Type:   buildproto.MsgList,
+			Copies: copies[i:end],
 		}); err != nil {
 			return
 		}
@@ -501,7 +562,8 @@ func (w *Worker) watchDiskDuringRun(stopCh <-chan struct{}, ar *activeRun) {
 	}
 }
 
-func (w *Worker) waitIfDrainingOrRemoving(ctx context.Context, runID, workKey string) error {
+func (w *Worker) waitIfDrainingOrRemoving(ctx context.Context, runID string, ref buildproto.BuildCopyRef) error {
+	ck := copyKey(ref.ProjectID, ref.WorkKey)
 	for {
 		w.mu.Lock()
 		if _, exists := w.active[runID]; exists {
@@ -522,7 +584,7 @@ func (w *Worker) waitIfDrainingOrRemoving(ctx context.Context, runID, workKey st
 				return ctx.Err()
 			}
 		}
-		if w.removing[workKey] {
+		if w.removing[ck] {
 			ch := w.removeDoneCh
 			w.mu.Unlock()
 			select {
@@ -532,7 +594,7 @@ func (w *Worker) waitIfDrainingOrRemoving(ctx context.Context, runID, workKey st
 				return ctx.Err()
 			}
 		}
-		w.starting[runID] = workKey
+		w.starting[runID] = ref
 		w.mu.Unlock()
 		return nil
 	}
@@ -555,6 +617,10 @@ func (w *Worker) handleRun(parentCtx context.Context, conn net.Conn, req buildpr
 	}
 	if req.ID == "" || len(req.ID) > 128 {
 		failMsg(errors.New("invalid run id"))
+		return
+	}
+	if err := buildproto.ValidateProjectID(req.ProjectID); err != nil {
+		failMsg(err)
 		return
 	}
 	if err := buildproto.ValidateWorkKey(req.WorkKey); err != nil {
@@ -591,13 +657,23 @@ func (w *Worker) handleRun(parentCtx context.Context, conn net.Conn, req buildpr
 		timeoutSec = buildproto.MaxBuildMinutes * 60
 	}
 
-	w.applyLimits(req.BuildDiskLimitGB, req.BuildCopyHours, req.MinFreeGB, req.HasBusyKeys, req.BusyKeys)
+	w.applyLimits(req.BuildDiskLimitGB, req.BuildCopyHours, req.MinFreeGB, req.HasBusyKeys, req.BusyCopies)
+
+	if !w.unconfined {
+		if _, err := probeLandlock(); err != nil {
+			failMsg(err)
+			w.drainSyncFrames(conn, conn)
+			return
+		}
+	}
+
+	copyRef := buildproto.BuildCopyRef{ProjectID: req.ProjectID, WorkKey: req.WorkKey}
 
 	// Hold back new builds while cache cleanup drains active builds. The wait and
 	// the cleaning before the start have their own time, not the one of the build.
 	waitCtx, waitCancel := context.WithTimeout(parentCtx, buildproto.StartWait(timeoutSec))
 	defer waitCancel()
-	if err := w.waitIfDrainingOrRemoving(waitCtx, req.ID, req.WorkKey); err != nil {
+	if err := w.waitIfDrainingOrRemoving(waitCtx, req.ID, copyRef); err != nil {
 		if errors.Is(err, context.DeadlineExceeded) {
 			err = errors.New("the builder was still cleaning its disk; try again")
 		}
@@ -624,7 +700,7 @@ func (w *Worker) handleRun(parentCtx context.Context, conn net.Conn, req buildpr
 	free, total, fsErr := w.statfsFn(w.dir)
 	needFree := EffectiveMinFreeBytes(total, w.minFreeGB())
 	if (fsErr == nil && total > 0 && free < needFree) || w.diskUsed.Load() > w.limitBytes() {
-		w.cleanVolume(waitCtx, req.WorkKey, cleanFree)
+		w.cleanVolume(waitCtx, copyRef, cleanFree)
 		free, total, fsErr = w.statfsFn(w.dir)
 		needFree = EffectiveMinFreeBytes(total, w.minFreeGB())
 	}
@@ -634,7 +710,18 @@ func (w *Worker) handleRun(parentCtx context.Context, conn net.Conn, req buildpr
 		return
 	}
 
-	buildDir := filepath.Join(w.builds, req.WorkKey)
+	projDir := filepath.Join(w.projects, req.ProjectID)
+	projBuilds := filepath.Join(projDir, "builds")
+	projTmp := filepath.Join(projDir, "tmp")
+	for _, d := range []string{projDir, projBuilds, projTmp} {
+		if err := ensureRealDir(d); err != nil {
+			failMsg(err)
+			w.drainSyncFrames(conn, conn)
+			return
+		}
+	}
+
+	buildDir := filepath.Join(projBuilds, req.WorkKey)
 	isFresh := false
 	if st, err := os.Lstat(buildDir); errors.Is(err, os.ErrNotExist) {
 		isFresh = true
@@ -643,7 +730,7 @@ func (w *Worker) handleRun(parentCtx context.Context, conn net.Conn, req buildpr
 			w.drainSyncFrames(conn, conn)
 			return
 		}
-		if err := os.MkdirAll(buildDir, 0o700); err != nil {
+		if err := os.Mkdir(buildDir, 0o700); err != nil {
 			failMsg(err)
 			return
 		}
@@ -659,19 +746,29 @@ func (w *Worker) handleRun(parentCtx context.Context, conn net.Conn, req buildpr
 	runCtx, cancel := context.WithTimeout(parentCtx, time.Duration(timeoutSec)*time.Second)
 	defer cancel()
 
-	tmpName := w.runTmpName(req.ID)
-	runTmpDir := filepath.Join(w.tmpDir, tmpName)
-	if err := os.MkdirAll(runTmpDir, 0o700); err != nil {
+	runToken, err := newRunToken()
+	if err != nil {
 		failMsg(err)
 		return
 	}
-	w.registerActiveTmp(tmpName)
+
+	runTmpDir, err := os.MkdirTemp(projTmp, "run-")
+	if err != nil {
+		failMsg(err)
+		return
+	}
+	tmpName := filepath.Base(runTmpDir)
+	tmpKey := projectTmpKey(req.ProjectID, tmpName)
+	w.registerActiveTmp(tmpKey)
 	defer func() {
-		_ = os.RemoveAll(runTmpDir)
-		w.unregisterActiveTmp(tmpName)
+		if root, err := os.OpenRoot(w.dir); err == nil {
+			_ = removeTreeNoFollow(context.Background(), root, path.Join("projects", req.ProjectID, "tmp", tmpName), true)
+			_ = root.Close()
+		}
+		w.unregisterActiveTmp(tmpKey)
 	}()
 
-	ar := &activeRun{workKey: req.WorkKey, tmpDir: runTmpDir, cancel: cancel}
+	ar := &activeRun{projectID: req.ProjectID, workKey: req.WorkKey, runToken: runToken, tmpDir: runTmpDir, cancel: cancel}
 	w.mu.Lock()
 	delete(w.starting, req.ID)
 	w.active[req.ID] = ar
@@ -685,11 +782,11 @@ func (w *Worker) handleRun(parentCtx context.Context, conn net.Conn, req buildpr
 	}
 	if req.FullSync {
 		if err := w.removeExtraneousNonIgnored(runCtx, buildDir, received); err != nil {
-			w.log.Warn("prune extraneous build files failed", "work_key", req.WorkKey, "err", err)
+			w.log.Warn("prune extraneous build files failed", "project_id", req.ProjectID, "work_key", req.WorkKey, "err", err)
 		}
 	}
 
-	w.touchCopy(req.WorkKey)
+	w.touchCopy(req.ProjectID, req.WorkKey)
 
 	// Listen for an out-of-band cancel message on the same socket while executing.
 	go func() {
@@ -711,7 +808,7 @@ func (w *Worker) handleRun(parentCtx context.Context, conn net.Conn, req buildpr
 	// Snapshot non-ignored files before running commands so only real changes return.
 	preSnap, err := w.snapshotNonIgnored(runCtx, buildDir)
 	if err != nil {
-		w.log.Warn("pre-run snapshot failed", "work_key", req.WorkKey, "err", err)
+		w.log.Warn("pre-run snapshot failed", "project_id", req.ProjectID, "work_key", req.WorkKey, "err", err)
 		preSnap = map[string]snapEntry{}
 	}
 
@@ -723,7 +820,7 @@ func (w *Worker) handleRun(parentCtx context.Context, conn net.Conn, req buildpr
 	}()
 
 	start := w.now()
-	env := w.buildEnv(req.Env, runTmpDir)
+	env := w.buildEnv(projDir, req.Env, runTmpDir, runToken)
 	streamWriter := &frameLogWriter{send: send, id: req.ID}
 
 	setupRan := false
@@ -735,7 +832,7 @@ func (w *Worker) handleRun(parentCtx context.Context, conn net.Conn, req buildpr
 	if req.SetupCmd != "" && (req.RunSetup || isFresh) {
 		setupRan = true
 		_, _ = fmt.Fprintf(streamWriter, "==> build_setup\n")
-		code, to, ccl, runErr := w.execShell(runCtx, ar, buildDir, env, req.SetupCmd, streamWriter)
+		code, to, ccl, runErr := w.execShell(runCtx, ar, projDir, buildDir, runTmpDir, env, req.SetupCmd, streamWriter)
 		if runErr != nil && code == 0 {
 			code = 1
 		}
@@ -748,7 +845,7 @@ func (w *Worker) handleRun(parentCtx context.Context, conn net.Conn, req buildpr
 	}
 
 	if setupOK {
-		code, to, ccl, runErr := w.execShell(runCtx, ar, buildDir, env, req.Command, streamWriter)
+		code, to, ccl, runErr := w.execShell(runCtx, ar, projDir, buildDir, runTmpDir, env, req.Command, streamWriter)
 		if runErr != nil && code == 0 {
 			code = 1
 		}
@@ -760,21 +857,27 @@ func (w *Worker) handleRun(parentCtx context.Context, conn net.Conn, req buildpr
 	<-watchDone
 	streamWriter.Flush()
 
+	// Kill and reap any detached child of this finished run before touching the build copy.
+	w.mu.Lock()
+	ar.done = true
+	w.mu.Unlock()
+	w.reapOrphans()
+
 	if diskErr := ar.diskErr.Load(); diskErr != nil {
 		// Remove this build's copy and report failure without syncing back partial outputs.
-		_ = w.removeBuildCopy(req.WorkKey)
+		_ = w.removeBuildCopy(req.ProjectID, req.WorkKey)
 		failMsg(errors.New(*diskErr))
 		return
 	}
 
-	w.touchCopy(req.WorkKey)
-	w.touchMiseTools(req.SetupCmd, req.Command)
+	w.touchCopy(req.ProjectID, req.WorkKey)
+	w.touchMiseTools(req.ProjectID, req.SetupCmd, req.Command)
 
 	if !canceled {
 		postSnap, snapErr := w.snapshotNonIgnored(context.Background(), buildDir)
 		if snapErr == nil {
 			if err := w.sendSyncBack(send, req.ID, buildDir, preSnap, postSnap); err != nil {
-				w.log.Warn("sync back failed", "work_key", req.WorkKey, "err", err)
+				w.log.Warn("sync back failed", "project_id", req.ProjectID, "work_key", req.WorkKey, "err", err)
 			}
 		}
 	}
@@ -939,68 +1042,109 @@ func (w *Worker) receiveSync(conn net.Conn, buildDir string) (map[string]bool, e
 	}
 }
 
-func (w *Worker) buildEnv(extra map[string]string, tmpDir string) []string {
+func (w *Worker) buildEnv(projDir string, extra map[string]string, tmpDir, runToken string) []string {
 	if tmpDir == "" {
 		tmpDir = w.tmpDir
 	}
-	miseData := filepath.Join(w.dir, ".local", "share", "mise")
-	miseCache := filepath.Join(w.dir, ".cache", "mise")
-	miseCfg := filepath.Join(w.dir, ".config", "mise")
-	miseState := filepath.Join(w.dir, ".local", "state", "mise")
-	cacheDir := filepath.Join(w.dir, ".cache")
-	env := []string{
-		"HOME=" + w.dir,
-		"USER=kura",
-		"LOGNAME=kura",
-		"LANG=C.UTF-8",
-		"TERM=xterm",
-		"TMPDIR=" + tmpDir,
-		"GOTMPDIR=" + tmpDir,
-		"XDG_CONFIG_HOME=" + filepath.Join(w.dir, ".config"),
-		"XDG_DATA_HOME=" + filepath.Join(w.dir, ".local", "share"),
-		"XDG_CACHE_HOME=" + cacheDir,
-		"MISE_DATA_DIR=" + miseData,
-		"MISE_CACHE_DIR=" + miseCache,
-		"MISE_CONFIG_DIR=" + miseCfg,
-		"MISE_STATE_DIR=" + miseState,
-		"MISE_DISABLE_UPDATE_WARNING=1",
-		"GOCACHE=" + filepath.Join(cacheDir, "go-build"),
-		"GOPATH=" + filepath.Join(cacheDir, "go"),
-		"GOMODCACHE=" + filepath.Join(cacheDir, "go", "pkg", "mod"),
-		"npm_config_cache=" + filepath.Join(cacheDir, "npm"),
-		"CARGO_HOME=" + filepath.Join(cacheDir, "cargo"),
-		"PIP_CACHE_DIR=" + filepath.Join(cacheDir, "pip"),
-		"UV_CACHE_DIR=" + filepath.Join(cacheDir, "uv"),
-		"PATH=" + filepath.Join(miseData, "shims") + ":/usr/local/bin:/usr/bin:/bin",
-	}
+	miseData := filepath.Join(projDir, ".local", "share", "mise")
+	miseCache := filepath.Join(projDir, ".cache", "mise")
+	miseCfg := filepath.Join(projDir, ".config", "mise")
+	miseState := filepath.Join(projDir, ".local", "state", "mise")
+	cacheDir := filepath.Join(projDir, ".cache")
 	keys := make([]string, 0, len(extra))
 	for k := range extra {
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)
+	env := make([]string, 0, len(keys)+24)
 	for _, k := range keys {
 		env = append(env, k+"="+extra[k])
 	}
+	// Controlled paths and run token are appended last so dummy env cannot override them.
+	env = append(env,
+		"HOME="+projDir,
+		"USER=kura",
+		"LOGNAME=kura",
+		"LANG=C.UTF-8",
+		"TERM=xterm",
+		"TMPDIR="+tmpDir,
+		"GOTMPDIR="+tmpDir,
+		"XDG_CONFIG_HOME="+filepath.Join(projDir, ".config"),
+		"XDG_DATA_HOME="+filepath.Join(projDir, ".local", "share"),
+		"XDG_CACHE_HOME="+cacheDir,
+		"XDG_STATE_HOME="+filepath.Join(projDir, ".local", "state"),
+		"MISE_DATA_DIR="+miseData,
+		"MISE_CACHE_DIR="+miseCache,
+		"MISE_CONFIG_DIR="+miseCfg,
+		"MISE_STATE_DIR="+miseState,
+		"MISE_DISABLE_UPDATE_WARNING=1",
+		"GOCACHE="+filepath.Join(cacheDir, "go-build"),
+		"GOPATH="+filepath.Join(cacheDir, "go"),
+		"GOMODCACHE="+filepath.Join(cacheDir, "go", "pkg", "mod"),
+		"npm_config_cache="+filepath.Join(cacheDir, "npm"),
+		"CARGO_HOME="+filepath.Join(cacheDir, "cargo"),
+		"RUSTUP_HOME="+filepath.Join(projDir, ".local", "share", "rustup"),
+		"BUN_INSTALL="+filepath.Join(projDir, ".bun"),
+		"GRADLE_USER_HOME="+filepath.Join(projDir, ".gradle"),
+		"PIP_CACHE_DIR="+filepath.Join(cacheDir, "pip"),
+		"UV_CACHE_DIR="+filepath.Join(cacheDir, "uv"),
+		"PATH="+filepath.Join(miseData, "shims")+":/usr/local/bin:/usr/bin:/bin",
+		runIDEnvKey+"="+runToken,
+	)
 	return env
 }
 
-func (w *Worker) execShell(ctx context.Context, ar *activeRun, workDir string, env []string, command string, out io.Writer) (exitCode int, timedOut, canceled bool, err error) {
+func (w *Worker) startTracked(cmd *exec.Cmd) (func() error, error) {
+	w.execMu.RLock()
+	err := cmd.Start()
+	if err != nil {
+		w.execMu.RUnlock()
+		return nil, err
+	}
+	pid := cmd.Process.Pid
+	w.mu.Lock()
+	w.helperPIDs[pid] = true
+	w.mu.Unlock()
+	w.execMu.RUnlock()
+	return func() error {
+		wErr := cmd.Wait()
+		w.mu.Lock()
+		delete(w.helperPIDs, pid)
+		w.mu.Unlock()
+		return wErr
+	}, nil
+}
+
+func (w *Worker) execShell(ctx context.Context, ar *activeRun, projDir, workDir, tmpDir string, env []string, command string, out io.Writer) (exitCode int, timedOut, canceled bool, err error) {
 	waitDelay := w.waitDelay
 	if waitDelay <= 0 {
 		waitDelay = defaultStopGrace
 	}
-	cmd := exec.Command("/bin/sh", "-c", command)
+	var cmd *exec.Cmd
+	if w.unconfined {
+		cmd = exec.Command("/bin/sh", "-c", command)
+	} else {
+		if w.execHelper == "" {
+			return 1, false, false, errors.New("build exec helper path is empty")
+		}
+		cmd = exec.Command(w.execHelper, "build-exec", "--project-dir", projDir, "--tmp-dir", tmpDir, "--", "/bin/sh", "-c", command)
+	}
 	cmd.Dir = workDir
 	cmd.Env = env
 	cmd.Stdout = out
 	cmd.Stderr = out
 	cmd.WaitDelay = waitDelay
 	configureProcGroup(cmd)
-	if err := cmd.Start(); err != nil {
-		return 1, false, false, err
+
+	w.execMu.RLock()
+	startErr := cmd.Start()
+	if startErr != nil {
+		w.execMu.RUnlock()
+		return 1, false, false, startErr
 	}
 	pid := cmd.Process.Pid
 	ar.setPGID(pid)
+	w.execMu.RUnlock()
 
 	done := make(chan error, 1)
 	go func() {
@@ -1087,16 +1231,26 @@ func (w *Worker) listNonIgnoredPaths(ctx context.Context, buildDir string) ([]st
 	}
 	initCmd := exec.CommandContext(ctx, "git", "init", "--bare", tmpGit)
 	initCmd.Env = gitEnv
-	if err := initCmd.Run(); err != nil {
+	waitInit, err := w.startTracked(initCmd)
+	if err != nil {
+		return nil, err
+	}
+	if err := waitInit(); err != nil {
 		return nil, err
 	}
 	lsCmd := exec.CommandContext(ctx, "git", "--git-dir="+tmpGit, "--work-tree="+buildDir,
 		"ls-files", "--others", "--exclude-standard", "-z")
 	lsCmd.Env = gitEnv
-	raw, err := lsCmd.Output()
+	var lsOut bytes.Buffer
+	lsCmd.Stdout = &lsOut
+	waitLS, err := w.startTracked(lsCmd)
 	if err != nil {
 		return nil, err
 	}
+	if err := waitLS(); err != nil {
+		return nil, err
+	}
+	raw := lsOut.Bytes()
 	parts := bytes.Split(raw, []byte{0})
 	paths := make([]string, 0, len(parts))
 	for _, p := range parts {
