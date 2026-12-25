@@ -36,6 +36,7 @@ export const shortcuts: Translation<typeof english> = {
   goList: "Liste",
   goBacklog: "Backlog",
   goCalendar: "Takvim",
+  goAgents: "Agent'lar",
   goTimeline: "Zaman çizelgesi",
   goSprints: "Sprint'ler",
   goReleases: "Release'ler",

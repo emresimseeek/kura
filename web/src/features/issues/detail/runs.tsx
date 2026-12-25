@@ -1,11 +1,16 @@
+import { Link } from "@tanstack/react-router";
 import { useRuns } from "@/api/agents";
-import type { AgentRun, IssueDetail } from "@/api/types";
+import { canWriteProject } from "@/api/projects";
+import { useIssueJobs } from "@/api/runners";
+import type { AgentJob, AgentRun, IssueDetail, ProjectDetail } from "@/api/types";
 import { ErrorState } from "@/components/error-state";
 import { useMinute } from "@/components/relative-time";
 import { ListSkeleton } from "@/components/skeletons";
 import { UserAvatar } from "@/components/user-avatar";
+import { jobStateLabel, jobStateTone, StatusDot } from "@/features/agents/status";
+import { useWorkspace } from "@/features/shell";
 import { t } from "@/i18n";
-import { formatClockTime, formatSpan } from "@/lib/format";
+import { formatClockTime, formatCompact, formatSpan } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { formatElapsed } from "../duration";
 import type { Lookup } from "../lookup";
@@ -13,31 +18,109 @@ import { agentStateText } from "../marks";
 import { RunUsage } from "./run-usage";
 
 /** The times that agents worked on the issue, newest first. */
-export function Runs({ issue, lookup }: { issue: IssueDetail; lookup: Lookup }) {
+export function Runs({
+  issue,
+  project,
+  lookup,
+}: {
+  issue: IssueDetail;
+  project: ProjectDetail;
+  lookup: Lookup;
+}) {
+  const { slug } = useWorkspace();
   const runs = useRuns(issue.id);
-  if (runs.isPending) return <ListSkeleton rows={2} />;
-  if (runs.isError) {
+  const jobs = useIssueJobs(issue.id);
+  const writable = canWriteProject(project);
+  if (runs.isPending && jobs.isPending) return <ListSkeleton rows={2} />;
+  if (runs.isError && !(jobs.data && jobs.data.length > 0)) {
     return <ErrorState error={runs.error} onRetry={() => void runs.refetch()} className="py-6" />;
   }
-  const linked = runs.data.some((run) => run.url);
+  const jobList = jobs.data ?? [];
+  const runList = runs.data ?? [];
+  const linked = runList.some((run) => run.url);
   return (
     // Its own width counts, not that of the area, where the facts can stand beside it.
-    <div className="@container">
-      {/* The rows share the columns, so the lengths and results stand below each other. A name keeps
-          its room, and the address of a session gives way first. */}
-      <ol
-        className={cn(
-          "grid grid-cols-[minmax(0,1fr)_auto] gap-x-4",
-          linked
-            ? "@xl:grid-cols-[minmax(8rem,1fr)_repeat(3,auto)_minmax(4rem,1fr)]"
-            : "@xl:grid-cols-[minmax(8rem,1fr)_repeat(3,auto)]",
-        )}
-      >
-        {runs.data.map((run) => (
-          <RunRow key={run.id} run={run} issue={issue} lookup={lookup} />
-        ))}
-      </ol>
+    <div className="@container grid gap-4">
+      {jobList.length > 0 && (
+        <ol className="divide-y border-b">
+          {jobList.map((job) => (
+            <JobRow
+              key={job.id}
+              job={job}
+              slug={slug}
+              projectKey={project.key}
+              lookup={lookup}
+              writable={writable}
+            />
+          ))}
+        </ol>
+      )}
+      {runList.length > 0 && (
+        <ol
+          className={cn(
+            "grid grid-cols-[minmax(0,1fr)_auto] gap-x-4",
+            linked
+              ? "@xl:grid-cols-[minmax(8rem,1fr)_repeat(3,auto)_minmax(4rem,1fr)]"
+              : "@xl:grid-cols-[minmax(8rem,1fr)_repeat(3,auto)]",
+          )}
+        >
+          {runList.map((run) => (
+            <RunRow key={run.id} run={run} issue={issue} lookup={lookup} />
+          ))}
+        </ol>
+      )}
     </div>
+  );
+}
+
+function JobRow({
+  job,
+  slug,
+  projectKey,
+  lookup,
+  writable,
+}: {
+  job: AgentJob;
+  slug: string;
+  projectKey: string;
+  lookup: Lookup;
+  writable: boolean;
+}) {
+  const agent = lookup.user(job.agent_id);
+  const start = job.started_at ?? job.created_at;
+  return (
+    <li className="flex min-h-10 items-center gap-3 py-1.5 text-sm">
+      <StatusDot tone={jobStateTone(job.state)} />
+      <UserAvatar user={agent} size="sm" decorative />
+      <span className="min-w-0 flex-1 truncate">
+        {agent?.name ?? t("common.agent")}
+        {job.detail ? ` · ${job.detail}` : ""}
+      </span>
+      <span className="shrink-0 text-muted-foreground text-xs tabular-nums">
+        {job.ended_at ? formatSpan(start, job.ended_at) : formatClockTime(start)}
+      </span>
+      {job.tokens_used > 0 && (
+        <span className="shrink-0 text-muted-foreground text-xs tabular-nums max-sm:hidden">
+          {t("agents.run.tokens", { tokens: formatCompact(job.tokens_used) })}
+        </span>
+      )}
+      <span className="shrink-0 text-xs">{jobStateLabel(job)}</span>
+      {writable && (
+        <Link
+          to="/w/$slug/p/$projectKey/agents"
+          params={{ slug, projectKey }}
+          search={{
+            view: "list",
+            agent: job.agent_id ?? undefined,
+            tab: "runs",
+            job: job.id,
+          }}
+          className="shrink-0 text-xs underline decoration-foreground/30 underline-offset-4 hover:decoration-foreground"
+        >
+          {t("agents.run.jobLink")}
+        </Link>
+      )}
+    </li>
   );
 }
 

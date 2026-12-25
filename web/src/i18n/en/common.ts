@@ -132,6 +132,7 @@ export const common = {
   "nav.list": "List",
   "nav.backlog": "Backlog",
   "nav.calendar": "Calendar",
+  "nav.agents": "Agents",
   "nav.timeline": "Timeline",
   "nav.sprints": "Sprints",
   "nav.reports": "Reports",

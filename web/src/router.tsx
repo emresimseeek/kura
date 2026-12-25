@@ -22,6 +22,8 @@ import { workspacesQuery } from "@/api/workspaces";
 import { isOwnPath } from "@/components/editor/references";
 import { ErrorState } from "@/components/error-state";
 import { retryFailed } from "@/components/part-boundary";
+import { parseAgentsSearch } from "@/features/agents/search";
+import { AgentsScreenSkeleton } from "@/features/agents/skeletons";
 import { takeReturnPath } from "@/features/auth/return-path";
 import {
   ForgotPasswordScreenSkeleton,
@@ -85,6 +87,7 @@ import {
   ProjectStandardsScreenSkeleton,
   ProjectTransitionsScreenSkeleton,
   ProjectWorkflowScreenSkeleton,
+  RunnersScreenSkeleton,
   SecurityScreenSkeleton,
   SettingsSidebarSkeleton,
   WorkspaceAgentsScreenSkeleton,
@@ -525,6 +528,13 @@ const sprintsRoute = createRoute({
   ...screen(SprintsScreenSkeleton, () => import("@/features/planning/routes/sprints")),
 });
 
+const projectAgentsPageRoute = createRoute({
+  getParentRoute: () => projectRoute,
+  path: "/agents",
+  validateSearch: parseAgentsSearch,
+  ...screen(AgentsScreenSkeleton, () => import("@/features/agents/routes/agents")),
+});
+
 const releasesRoute = createRoute({
   getParentRoute: () => projectRoute,
   path: "/releases",
@@ -623,6 +633,12 @@ const apiKeyRoute = createRoute({
   getParentRoute: () => settingsRoute,
   path: "/api-keys/$keyId",
   ...screen(ApiKeyScreenSkeleton, () => import("@/features/settings/routes/api-key")),
+});
+
+const runnersRoute = createRoute({
+  getParentRoute: () => settingsRoute,
+  path: "/runners",
+  ...screen(RunnersScreenSkeleton, () => import("@/features/settings/routes/runners")),
 });
 
 const workspaceSettingsRoute = createRoute({
@@ -886,6 +902,7 @@ const routeTree = rootRoute.addChildren([
         calendarRoute,
         timelineRoute,
         sprintsRoute,
+        projectAgentsPageRoute,
         releasesRoute,
         releaseRoute,
         reportsRoute,
@@ -900,6 +917,7 @@ const routeTree = rootRoute.addChildren([
       securityRoute,
       apiKeysRoute,
       apiKeyRoute,
+      runnersRoute,
       calendarFeedRoute,
       accountSecurityRoute,
       workspaceSettingsRoute.addChildren([

@@ -850,6 +850,8 @@ export interface IssueDetail extends Issue {
   plan: Question | null;
   /** The run that goes on. */
   run: AgentRun | null;
+  /** The current or newest runner job for this issue. null when there is none. */
+  job?: AgentJob | null;
   /** How often agents worked on it, the present time too. */
   run_count: number;
   /** Who stopped the agent. null unless its state is "stopped". */
@@ -2162,8 +2164,13 @@ export interface LiveMessage {
   workspace_id?: string;
   project_id?: string;
   issue_id?: string;
+  talk_id?: string;
   page_id?: string;
   actor_id?: string;
+  /** Job ID for job.changed and job.steps. */
+  id?: string;
+  /** Newest step sequence number for job.steps. */
+  seq?: number;
   /** Only of the kind "build": the web app that the server has. */
   build?: string;
 }

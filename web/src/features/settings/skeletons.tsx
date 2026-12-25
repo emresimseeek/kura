@@ -581,6 +581,42 @@ export function ApiKeysScreenSkeleton() {
   );
 }
 
+/** Runners list skeleton. Compare RunnersRoute. */
+export function RunnersScreenSkeleton({ inline = false }: { inline?: boolean } = {}) {
+  const body = (
+    <Loading className="mx-auto w-full max-w-[760px] divide-y">
+      {range(2).map((row) => (
+        <div key={row} className="grid gap-4 py-7 first:pt-2">
+          <div className="flex items-center justify-between gap-3">
+            <div className="grid gap-1.5">
+              <Line width={160} />
+              <Line small width={240} />
+            </div>
+            <Skeleton className="h-8 w-20 rounded-md" />
+          </div>
+          {row === 0 &&
+            range(3).map((item) => (
+              <div key={item} className="flex h-14 items-center gap-3 border-t">
+                <Skeleton className="size-8 rounded-[10px]" />
+                <div className="grid flex-1 gap-1.5">
+                  <Line width={120} />
+                  <Line small width={72} />
+                </div>
+                <Line small width={64} />
+              </div>
+            ))}
+        </div>
+      ))}
+    </Loading>
+  );
+  if (inline) return body;
+  return (
+    <SettingsPage wide title={t("agents.runners.title")}>
+      {body}
+    </SettingsPage>
+  );
+}
+
 /** What a key did. Compare Record. */
 export function CallsSkeleton() {
   return (

@@ -87,9 +87,13 @@ export interface ProjectInput extends Partial<Omit<ProjectCreate, "copy_from">> 
   release_auto?: boolean;
   agent_quiet_minutes?: number;
   agent_take_back?: boolean;
+  agents_run?: boolean;
+  agents_rights?: "local" | "pull_request" | "full";
+  agents_build?: boolean;
   agents_ci_attempts?: number;
   agents_reviewer_id?: string;
   agents_review_rounds?: number;
+  agents_month_tokens?: number;
   parent_done?: ParentDone;
   archive_after_days?: number;
   sprints_auto?: boolean;

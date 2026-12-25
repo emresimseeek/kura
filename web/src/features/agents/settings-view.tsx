@@ -1,0 +1,459 @@
+import { Link } from "@tanstack/react-router";
+import { type ReactNode, useEffect, useId, useState } from "react";
+import { usePauseAgent, useResumeAgent } from "@/api/agents";
+import { useAgentSetup, useRunners, useSaveAgentSetup, useUpdateTeamNode } from "@/api/runners";
+import type { AgentSetupInput, Member, RunnerProgramName, SetupWakes, TeamNode } from "@/api/types";
+import { ProgramLogo } from "@/components/agent-programs";
+import { Choice } from "@/components/choice";
+import { FormError } from "@/components/error-state";
+import { ScrollArea } from "@/components/layout";
+import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Input } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/textarea";
+import { t } from "@/i18n";
+import { formatCompact } from "@/lib/format";
+import { type AgentFieldPermissions, canReparent } from "./logic";
+
+const runnerPrograms: readonly { value: RunnerProgramName; label: string }[] = [
+  { value: "claude code", label: "Claude Code" },
+  { value: "codex", label: "Codex" },
+  { value: "antigravity", label: "Antigravity" },
+  { value: "opencode", label: "OpenCode" },
+];
+
+interface AgentSettingsViewProps {
+  projectId: string;
+  node: TeamNode;
+  nodes: readonly TeamNode[];
+  members: readonly Member[];
+  perms: AgentFieldPermissions;
+  onRemove: () => void;
+}
+
+/** Agent settings matching D-settings-dark.png / D-settings-light.png with owner read-only rules. */
+export function AgentSettingsView({
+  projectId,
+  node,
+  nodes,
+  members,
+  perms,
+  onRemove,
+}: AgentSettingsViewProps) {
+  const setupQuery = useAgentSetup(node.agent_id, perms.canReadSetup);
+  const runnersQuery = useRunners(perms.canReadSetup);
+  const saveSetup = useSaveAgentSetup(node.agent_id);
+  const updateNode = useUpdateTeamNode(projectId);
+  const pauseAgent = usePauseAgent();
+  const resumeAgent = useResumeAgent();
+  const idPrefix = useId();
+
+  const agentMember = members.find((m) => m.user.id === node.agent_id)?.user;
+  const ownerName =
+    members.find((m) => m.user.id === node.owner_id)?.user.name ?? t("common.unknownUser");
+  const isPaused = Boolean(agentMember?.paused_at);
+
+  const [role, setRole] = useState(node.role);
+  const [parentId, setParentId] = useState(node.parent_id ?? "__root__");
+  const [program, setProgram] = useState<RunnerProgramName>(
+    (node.effective_program as RunnerProgramName) || "claude code",
+  );
+  const [runnerId, setRunnerId] = useState("");
+  const [model, setModel] = useState(node.effective_model);
+  const [effort, setEffort] = useState(node.effective_effort || "high");
+  const [instructions, setInstructions] = useState(node.effective_instructions);
+  const [wakes, setWakes] = useState<SetupWakes>({
+    assigned: true,
+    answered: true,
+    comment: false,
+    mentioned: true,
+    ci: true,
+  });
+  const [worksFor, setWorksFor] = useState<"owner" | "managers" | "members">("owner");
+  const [atOnce, setAtOnce] = useState("1");
+  const [maxMinutes, setMaxMinutes] = useState("120");
+  const [maxDayTokens, setMaxDayTokens] = useState("15000000");
+  const [maxJobTokens, setMaxJobTokens] = useState("3000000");
+  const [gitName, setGitName] = useState(node.agent_name);
+  const [gitEmail, setGitEmail] = useState("");
+  const [enabled, setEnabled] = useState(node.setup_enabled);
+
+  useEffect(() => {
+    setRole(node.role);
+    setParentId(node.parent_id ?? "__root__");
+    setProgram((node.effective_program as RunnerProgramName) || "claude code");
+    setModel(node.effective_model);
+    setEffort(node.effective_effort || "high");
+    setInstructions(node.effective_instructions);
+    setEnabled(node.setup_enabled);
+  }, [node]);
+
+  useEffect(() => {
+    const setup = setupQuery.data;
+    if (!setup) return;
+    setProgram(setup.program);
+    setRunnerId(setup.runner_id ?? "");
+    setModel(setup.model);
+    setEffort(setup.effort || "high");
+    setInstructions(setup.instructions);
+    setWakes(setup.wakes);
+    setWorksFor(setup.works_for);
+    setAtOnce(String(setup.at_once));
+    setMaxMinutes(String(setup.max_minutes));
+    setMaxDayTokens(String(setup.max_day_tokens));
+    setMaxJobTokens(String(setup.max_job_tokens));
+    setGitName(setup.git_name);
+    setGitEmail(setup.git_email);
+    setEnabled(setup.enabled);
+  }, [setupQuery.data]);
+
+  const runners = runnersQuery.data ?? [];
+  const selectedRunner = runners.find((r) => r.id === runnerId);
+
+  const parentOptions = [
+    ...(canReparent(nodes, node.id, null)
+      ? [{ value: "__root__", label: t("agents.team.root") }]
+      : []),
+    ...nodes
+      .filter((other) => other.id !== node.id && canReparent(nodes, node.id, other.id))
+      .map((other) => ({
+        value: other.id,
+        label: other.role,
+      })),
+  ];
+  const canSave = perms.canEditPlace || perms.canEditSetup || perms.canEditOverrides;
+
+  const handleSave = async () => {
+    if (perms.canEditPlace) {
+      const nextParent = parentId === "__root__" ? null : parentId;
+      await updateNode.mutateAsync({
+        nodeId: node.id,
+        patch: {
+          role: role.trim() || node.role,
+          ...(nextParent !== node.parent_id ? { parent_id: nextParent } : {}),
+        },
+      });
+    }
+    if (perms.canEditSetup) {
+      const input: AgentSetupInput = {
+        runner_id: runnerId || null,
+        program,
+        model: model.trim(),
+        effort,
+        instructions,
+        wakes,
+        works_for: worksFor,
+        at_once: Math.max(1, Math.min(8, Number(atOnce) || 1)),
+        max_minutes: Math.max(1, Math.min(1440, Number(maxMinutes) || 120)),
+        max_job_tokens: Math.max(0, Number(maxJobTokens) || 0),
+        max_day_tokens: Math.max(0, Number(maxDayTokens) || 0),
+        git_name: gitName.trim(),
+        git_email: gitEmail.trim(),
+        enabled,
+      };
+      await saveSetup.mutateAsync(input);
+    }
+  };
+
+  const quietDays = (selectedRunner?.quiet_hours.days ?? [])
+    .map((day) => t(`agents.runners.day.${day}`))
+    .join(", ");
+  const quietSummary = selectedRunner?.quiet_hours.enabled
+    ? `${quietDays} ${selectedRunner.quiet_hours.from ?? ""}–${selectedRunner.quiet_hours.to ?? ""}`.trim()
+    : t("agents.settings.quietHoursOff");
+
+  return (
+    <div className="flex min-h-0 flex-1 flex-col border-t">
+      <ScrollArea>
+        <div className="mx-auto w-full max-w-[680px] px-6 py-4 max-md:px-4">
+          {!perms.isOwner && (
+            <p className="mb-3 text-muted-foreground text-[13px]">
+              {t("agents.settings.ownerOnly", { owner: ownerName })}
+            </p>
+          )}
+
+          <FormRow label={t("agents.settings.name")}>
+            <div className="grid grid-cols-2 gap-3 max-sm:grid-cols-1">
+              <Input
+                value={role}
+                disabled={!perms.canEditPlace}
+                aria-label={t("agents.settings.role")}
+                onChange={(event) => setRole(event.target.value)}
+                className="h-[34px]"
+              />
+              <Choice
+                label={t("agents.settings.reportsTo")}
+                className="h-[34px] w-full"
+                disabled={!perms.canEditPlace}
+                value={parentId}
+                options={
+                  parentOptions.length > 0
+                    ? parentOptions
+                    : [{ value: parentId, label: t("agents.team.root") }]
+                }
+                onChange={setParentId}
+              />
+            </div>
+          </FormRow>
+
+          <FormRow label={t("agents.settings.program")}>
+            <div className="grid grid-cols-2 gap-3 max-sm:grid-cols-1">
+              <Choice
+                label={t("agents.settings.program")}
+                className="h-[34px] w-full"
+                disabled={!perms.canEditSetup}
+                value={program}
+                options={runnerPrograms.map((item) => ({
+                  value: item.value,
+                  label: item.label,
+                  icon: <ProgramLogo program={item.value} className="size-4" />,
+                }))}
+                onChange={setProgram}
+              />
+              <Choice
+                label={t("agents.settings.runner")}
+                className="h-[34px] w-full"
+                disabled={!perms.canEditSetup}
+                value={runnerId || "__none__"}
+                options={[
+                  { value: "__none__", label: t("agents.settings.noRunner") },
+                  ...runners.map((r) => ({ value: r.id, label: r.name })),
+                ]}
+                onChange={(val) => setRunnerId(val === "__none__" ? "" : val)}
+              />
+            </div>
+          </FormRow>
+
+          <FormRow label={t("agents.settings.modelAndEffort")}>
+            <div className="grid grid-cols-2 gap-3 max-sm:grid-cols-1">
+              <Input
+                value={model}
+                disabled={!perms.canEditSetup}
+                placeholder={t("agents.settings.model")}
+                aria-label={t("agents.settings.model")}
+                onChange={(event) => setModel(event.target.value)}
+                className="h-[34px]"
+              />
+              <Choice
+                label={t("agents.settings.effort")}
+                className="h-[34px] w-full"
+                disabled={!perms.canEditSetup}
+                value={effort}
+                options={[
+                  { value: "low", label: t("agents.settings.effort.low") },
+                  { value: "medium", label: t("agents.settings.effort.medium") },
+                  { value: "high", label: t("agents.settings.effort.high") },
+                  { value: "xhigh", label: t("agents.settings.effort.xhigh") },
+                ]}
+                onChange={setEffort}
+              />
+            </div>
+          </FormRow>
+
+          <FormRow label={t("agents.settings.instructions")}>
+            <Textarea
+              value={instructions}
+              disabled={!perms.canEditSetup}
+              onChange={(event) => setInstructions(event.target.value)}
+              className="min-h-[118px] text-sm leading-[21px]"
+            />
+          </FormRow>
+
+          {perms.canReadSetup && (
+            <>
+              <FormRow label={t("agents.settings.startsWhen")}>
+                <div className="grid grid-cols-2 gap-x-3 gap-y-2 pt-1 max-sm:grid-cols-1">
+                  {(["assigned", "answered", "mentioned", "comment", "ci"] as const).map((key) => (
+                    <label
+                      key={key}
+                      htmlFor={`${idPrefix}-wake-${key}`}
+                      className="flex min-h-[26px] cursor-pointer items-start gap-2.5 text-sm leading-5"
+                    >
+                      <Checkbox
+                        id={`${idPrefix}-wake-${key}`}
+                        className="mt-0.5"
+                        checked={wakes[key]}
+                        disabled={!perms.canEditSetup}
+                        onCheckedChange={(checked) =>
+                          setWakes((prev) => ({ ...prev, [key]: checked === true }))
+                        }
+                      />
+                      <span>{t(`agents.settings.wake.${key}`)}</span>
+                    </label>
+                  ))}
+                </div>
+              </FormRow>
+
+              <FormRow label={t("agents.settings.worksFor")}>
+                <Choice
+                  label={t("agents.settings.worksFor")}
+                  className="h-[34px] w-full"
+                  disabled={!perms.canEditSetup}
+                  value={worksFor}
+                  options={[
+                    { value: "owner", label: t("agents.settings.worksFor.owner") },
+                    { value: "managers", label: t("agents.settings.worksFor.managers") },
+                    { value: "members", label: t("agents.settings.worksFor.members") },
+                  ]}
+                  onChange={setWorksFor}
+                />
+              </FormRow>
+
+              <FormRow label={t("agents.settings.limits")}>
+                <div className="grid gap-2">
+                  <div className="grid grid-cols-3 gap-3 max-sm:grid-cols-1">
+                    <Choice
+                      label={t("agents.settings.limits")}
+                      className="h-[34px] w-full"
+                      disabled={!perms.canEditSetup}
+                      value={atOnce}
+                      options={[1, 2, 3, 4, 8].map((n) => ({
+                        value: String(n),
+                        label: t("agents.settings.atOnce", { count: n }),
+                      }))}
+                      onChange={setAtOnce}
+                    />
+                    <Choice
+                      label={t("agents.settings.limits")}
+                      className="h-[34px] w-full"
+                      disabled={!perms.canEditSetup}
+                      value={maxMinutes}
+                      options={[30, 60, 120, 240, 480].map((n) => ({
+                        value: String(n),
+                        label: t("agents.settings.maxMinutes", { count: n }),
+                      }))}
+                      onChange={setMaxMinutes}
+                    />
+                    <Input
+                      type="number"
+                      min={0}
+                      value={maxDayTokens}
+                      disabled={!perms.canEditSetup}
+                      aria-label={t("agents.settings.maxDayTokens")}
+                      onChange={(event) => setMaxDayTokens(event.target.value)}
+                      className="h-[34px] tabular-nums"
+                    />
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-muted-foreground text-xs tabular-nums">
+                    <label htmlFor={`${idPrefix}-max-job`} className="flex items-center gap-2">
+                      <span>{t("agents.settings.maxJobTokens")}</span>
+                      <Input
+                        id={`${idPrefix}-max-job`}
+                        type="number"
+                        min={0}
+                        value={maxJobTokens}
+                        disabled={!perms.canEditSetup}
+                        onChange={(event) => setMaxJobTokens(event.target.value)}
+                        className="h-7 w-28 text-xs tabular-nums"
+                      />
+                    </label>
+                    {setupQuery.data && setupQuery.data.max_day_tokens > 0 && (
+                      <span>
+                        {t("agents.settings.dayUsed", {
+                          used: formatCompact(setupQuery.data.day_tokens_used),
+                          limit: formatCompact(setupQuery.data.max_day_tokens),
+                        })}
+                      </span>
+                    )}
+                  </div>
+                </div>
+              </FormRow>
+
+              <FormRow label={t("agents.settings.commitsAs")}>
+                <div className="grid grid-cols-2 gap-3 max-sm:grid-cols-1">
+                  <Input
+                    value={gitName}
+                    disabled={!perms.canEditSetup}
+                    placeholder={t("agents.settings.gitName")}
+                    aria-label={t("agents.settings.gitName")}
+                    onChange={(event) => setGitName(event.target.value)}
+                    className="h-[34px]"
+                  />
+                  <Input
+                    value={gitEmail}
+                    disabled={!perms.canEditSetup}
+                    placeholder={t("agents.settings.gitEmail")}
+                    aria-label={t("agents.settings.gitEmail")}
+                    onChange={(event) => setGitEmail(event.target.value)}
+                    className="h-[34px]"
+                  />
+                </div>
+              </FormRow>
+
+              <FormRow label={t("agents.settings.quietHours")}>
+                <div className="flex h-[34px] items-center justify-between gap-3 text-sm">
+                  <span className="truncate text-muted-foreground tabular-nums">
+                    {quietSummary}
+                  </span>
+                  <Link
+                    to="/settings/runners"
+                    className="shrink-0 text-xs underline underline-offset-4 hover:text-foreground"
+                  >
+                    {t("agents.settings.quietHoursManage")}
+                  </Link>
+                </div>
+              </FormRow>
+            </>
+          )}
+
+          {Boolean(saveSetup.error || updateNode.error) && (
+            <div className="pt-3">
+              <FormError error={saveSetup.error ?? updateNode.error} />
+            </div>
+          )}
+        </div>
+      </ScrollArea>
+
+      {/* Fixed bottom bar matching D-settings-dark.png / D-settings-light.png */}
+      <footer className="flex h-16 shrink-0 items-center justify-center border-t px-6 max-md:px-4">
+        <div className="flex w-full max-w-[680px] items-center gap-2">
+          {perms.canRemove && (
+            <Button
+              type="button"
+              variant="outline"
+              onClick={onRemove}
+              className="text-[var(--tag-red)] hover:text-[var(--tag-red)]"
+            >
+              {t("agents.settings.removeAgent")}
+            </Button>
+          )}
+          <span className="flex-1" />
+          {perms.canPause && (
+            <Button
+              type="button"
+              variant="outline"
+              pending={pauseAgent.isPending || resumeAgent.isPending}
+              onClick={() =>
+                isPaused
+                  ? resumeAgent.mutate({ id: node.agent_id, startIssues: false })
+                  : pauseAgent.mutate(node.agent_id)
+              }
+            >
+              {t(isPaused ? "agents.settings.resume" : "agents.settings.pause")}
+            </Button>
+          )}
+          {canSave && (
+            <Button
+              type="button"
+              pending={saveSetup.isPending || updateNode.isPending}
+              onClick={() => void handleSave()}
+            >
+              {t("agents.settings.save")}
+            </Button>
+          )}
+        </div>
+      </footer>
+    </div>
+  );
+}
+
+function FormRow({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <div className="flex gap-6 py-2 max-sm:flex-col max-sm:gap-1.5">
+      <div className="w-[168px] shrink-0 pt-[7px] text-muted-foreground text-sm max-sm:w-auto max-sm:pt-0">
+        {label}
+      </div>
+      <div className="min-w-0 flex-1">{children}</div>
+    </div>
+  );
+}

@@ -1,5 +1,6 @@
 import {
   BookOpen,
+  Bot,
   CalendarDays,
   ChartNoAxesGantt,
   ChartSpline,
@@ -9,6 +10,7 @@ import {
   Package,
   Rows3,
 } from "lucide-react";
+import { canWriteProject } from "@/api/projects";
 import type { Project } from "@/api/types";
 
 const views = [
@@ -44,6 +46,12 @@ const views = [
     shortcut: "goSprints",
   },
   {
+    to: "/w/$slug/p/$projectKey/agents",
+    label: "common.nav.agents",
+    icon: Bot,
+    shortcut: "goAgents",
+  },
+  {
     to: "/w/$slug/p/$projectKey/releases",
     label: "planning.release.title",
     icon: Package,
@@ -63,7 +71,11 @@ const views = [
   },
 ] as const;
 
-/** The pages of a project in sidebar order. That of the sprints appears only when it uses them. */
-export function projectViews(project: Pick<Project, "sprints_enabled">) {
-  return views.filter((view) => project.sprints_enabled || view.label !== "common.nav.sprints");
+/** The pages of a project in sidebar order. Sprints and Agents only appear when allowed. */
+export function projectViews(project: Pick<Project, "sprints_enabled" | "access" | "archived_at">) {
+  return views.filter((view) => {
+    if (view.label === "common.nav.sprints") return project.sprints_enabled;
+    if (view.label === "common.nav.agents") return canWriteProject(project);
+    return true;
+  });
 }

@@ -15,6 +15,7 @@ export const settings: Translation<typeof english> = {
   "page.notifications": "Bildirimler",
   "page.security": "Güvenlik",
   "page.apiKeys": "API key'ler",
+  "page.runners": "Runner'lar",
   "page.general": "Genel",
   "page.members": "Üyeler",
   "page.agents": "Agent'lar",
