@@ -1820,6 +1820,7 @@ func (s *Service) PollRunner(ctx context.Context, ra RunnerActor, in RunnerPollI
 		wait = runnerPollTimeout
 	}
 	deadline := s.clock().Add(wait)
+	var waited time.Duration
 	for {
 		if err := ctx.Err(); err != nil {
 			return RunnerPollOutput{}, err
@@ -1866,7 +1867,8 @@ func (s *Service) PollRunner(ctx context.Context, ra RunnerActor, in RunnerPollI
 		case <-timer.C:
 			// The timer ran the whole wait, so the poll ends here even when
 			// the service clock stands still.
-			if !until.Before(deadline) {
+			waited += remaining
+			if !until.Before(deadline) || waited >= wait {
 				return out, nil
 			}
 		}

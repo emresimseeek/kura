@@ -188,6 +188,7 @@ func TestRunnerNoticesNeedsYouAndReport(t *testing.T) {
 		mRA := must(e.RunnerActor(ctx, mPair.Token, "192.0.2.2"))(t)
 		now := time.Date(2026, 12, 25, 10, 0, 0, 0, time.UTC)
 		e.clock = func() time.Time { return now }
+		e.pollTimeout = time.Millisecond
 
 		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{AgentsRun: ptr(true), TakeBack: ptr(true)}))(t)
 		must(e.SetAgentSetup(ctx, member, mBot.UserID, AgentSetupInput{
