@@ -151,16 +151,99 @@ func TestCodexIsolationSteerAndFailClosed(t *testing.T) {
 	}
 }
 
-func TestCodexNetworkOpen(t *testing.T) {
+func TestCodexInternetModesAndBrokenMCP(t *testing.T) {
 	if !platformSupported {
 		t.Skip(ErrUnsupported.Error())
 	}
-	recFile := filepath.Join(t.TempDir(), "rec.json")
 	c := &CodexCLI{Binary: os.Args[0]}
+	docKey := "ctx7_secret_codex_12345"
+
+	// off: web_search disabled, shell network closed, external MCP omitted.
+	recOff := filepath.Join(t.TempDir(), "rec-off.json")
 	sess, err := c.Start(context.Background(), Spec{
-		Dir:     t.TempDir(),
-		Prompt:  "go",
-		Network: true,
+		Dir:        t.TempDir(),
+		Prompt:     "go",
+		Internet:   InternetOff,
+		MCPServers: []MCPServer{{Name: "context7", URL: "https://mcp.context7.com/mcp", Key: docKey}},
+		Env: []string{
+			"KURA_TEST_FAKE_PROGRAM=codex-app",
+			"KURA_TEST_MODE=exit-mid-turn",
+			"KURA_TEST_RECORD=" + recOff,
+		},
+	})
+	if err != nil {
+		t.Fatalf("Start off: %v", err)
+	}
+	for range sess.Events() {
+	}
+	_ = sess.Wait()
+	rawOff, err := os.ReadFile(recOff)
+	if err != nil {
+		t.Fatalf("read off record: %v", err)
+	}
+	sOff := string(rawOff)
+	if !strings.Contains(sOff, `"web_search":"disabled"`) || !strings.Contains(sOff, `"network_access":false`) || !strings.Contains(sOff, `"networkAccess":false`) {
+		t.Fatalf("expected disabled web_search and closed shell network for off:\n%s", sOff)
+	}
+	if strings.Contains(sOff, `"context7"`) || strings.Contains(sOff, docKey) {
+		t.Fatalf("external MCP must be omitted when Internet=off:\n%s", sOff)
+	}
+
+	// read: web_search live, shell network closed, external MCP env var excluded from shell, broken server retried.
+	recRead := filepath.Join(t.TempDir(), "rec-read.json")
+	sess, err = c.Start(context.Background(), Spec{
+		Dir:        t.TempDir(),
+		Prompt:     "go",
+		MCPURL:     "http://127.0.0.1:9999/mcp",
+		Key:        "kura_codex_key",
+		Internet:   InternetRead,
+		MCPServers: []MCPServer{{Name: "context7", URL: "https://mcp.context7.com/mcp", Key: docKey}},
+		Env: []string{
+			"KURA_TEST_FAKE_PROGRAM=codex-app",
+			"KURA_TEST_MODE=broken-doc-mcp",
+			"KURA_TEST_RECORD=" + recRead,
+		},
+	})
+	if err != nil {
+		t.Fatalf("Start read with broken MCP: %v", err)
+	}
+	sawSkipped := false
+	for ev := range sess.Events() {
+		if ev.Kind == Notice && strings.Contains(ev.Title, "External MCP servers skipped") {
+			sawSkipped = true
+		}
+	}
+	_ = sess.Wait()
+	if !sawSkipped {
+		t.Fatalf("expected notice event when broken MCP server triggered retry")
+	}
+	rawRead, err := os.ReadFile(recRead)
+	if err != nil {
+		t.Fatalf("read record: %v", err)
+	}
+	sRead := string(rawRead)
+	for _, want := range []string{`"web_search":"live"`, `"network_access":false`, `"networkAccess":false`, `"bearer_token_env_var":"KURA_MCP_KEY_CONTEXT7"`, `"required":false`, `"startup_timeout_sec":10`, `"KURA_MCP_KEY_CONTEXT7"`} {
+		if !strings.Contains(sRead, want) {
+			t.Fatalf("missing %s in read traffic:\n%s", want, sRead)
+		}
+	}
+	if strings.Contains(sRead, docKey) {
+		var rec fakeRecord
+		if err := json.Unmarshal(rawRead, &rec); err == nil {
+			for _, m := range rec.Seen {
+				if strings.Contains(string(m), docKey) {
+					t.Fatalf("external MCP key leaked into JSON-RPC traffic: %s", m)
+				}
+			}
+		}
+	}
+
+	// open: web_search live and shell network open.
+	recFile := filepath.Join(t.TempDir(), "rec-open.json")
+	sess, err = c.Start(context.Background(), Spec{
+		Dir:      t.TempDir(),
+		Prompt:   "go",
+		Internet: InternetOpen,
 		Env: []string{
 			"KURA_TEST_FAKE_PROGRAM=codex-app",
 			"KURA_TEST_MODE=exit-mid-turn",
@@ -168,7 +251,7 @@ func TestCodexNetworkOpen(t *testing.T) {
 		},
 	})
 	if err != nil {
-		t.Fatalf("Start: %v", err)
+		t.Fatalf("Start open: %v", err)
 	}
 	for range sess.Events() {
 	}
@@ -178,8 +261,8 @@ func TestCodexNetworkOpen(t *testing.T) {
 		t.Fatalf("read record: %v", err)
 	}
 	s := string(rawRec)
-	if !strings.Contains(s, `"networkAccess":true`) || !strings.Contains(s, `"network_access":true`) {
-		t.Fatalf("expected networkAccess=true when Network=true:\n%s", s)
+	if !strings.Contains(s, `"web_search":"live"`) || !strings.Contains(s, `"networkAccess":true`) || !strings.Contains(s, `"network_access":true`) {
+		t.Fatalf("expected web_search=live and networkAccess=true when Internet=open:\n%s", s)
 	}
 }
 

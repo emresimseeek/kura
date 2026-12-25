@@ -160,17 +160,30 @@ func fakeClaudeStream(args []string, mode string) int {
 	}
 	_ = first
 
+	mcpServers := []any{
+		map[string]any{"name": "kura", "status": "connected"},
+	}
+	if mode == "broken-doc-mcp" {
+		mcpServers = append(mcpServers, map[string]any{"name": "context7", "status": "failed"})
+	}
 	writeLine(os.Stdout, map[string]any{
-		"type":       "system",
-		"subtype":    "init",
-		"session_id": "sess-fake-1",
-		"mcp_servers": []any{
-			map[string]any{"name": "kura", "status": "connected"},
-		},
+		"type":        "system",
+		"subtype":     "init",
+		"session_id":  "sess-fake-1",
+		"mcp_servers": mcpServers,
 	})
 
 	switch mode {
 	case "eof-no-result":
+		return 0
+	case "broken-doc-mcp":
+		writeLine(os.Stdout, map[string]any{
+			"type":       "result",
+			"subtype":    "success",
+			"is_error":   false,
+			"result":     "completed without context7",
+			"session_id": "sess-fake-1",
+		})
 		return 0
 	case "signedout":
 		writeLine(os.Stdout, map[string]any{
@@ -423,8 +436,18 @@ func fakeCodexApp(args []string, mode string) int {
 		case "thread/start", "thread/resume":
 			var p struct {
 				ThreadID string `json:"threadId"`
+				Config   struct {
+					MCPServers map[string]json.RawMessage `json:"mcp_servers"`
+				} `json:"config"`
 			}
 			_ = json.Unmarshal(msg.Params, &p)
+			if mode == "broken-doc-mcp" && len(p.Config.MCPServers) > 1 {
+				send(map[string]any{
+					"id":    msg.ID,
+					"error": map[string]any{"code": -32000, "message": "mcp server context7 unreachable"},
+				})
+				continue
+			}
 			if p.ThreadID != "" {
 				threadID = p.ThreadID
 			}
@@ -461,7 +484,7 @@ func fakeCodexApp(args []string, mode string) int {
 						"item":     map[string]any{"type": "agentMessage", "id": "m1", "text": strings.Repeat("y", 4096)},
 					},
 				})
-			case "exit-mid-turn":
+			case "exit-mid-turn", "broken-doc-mcp":
 				return 0
 			case "interrupt-hang":
 				signal.Ignore(syscall.SIGTERM)

@@ -487,8 +487,8 @@ export interface Project {
   agents_rights: "local" | "pull_request" | "full";
   /** Allows runners to build and test in this project. */
   agents_build: boolean;
-  /** Allows agent shells to access the network beyond Kura. */
-  agents_network: boolean;
+  /** How far agents may reach the internet: off, read (search, page fetch, MCP docs), or open (also shell). */
+  agents_internet: "off" | "read" | "open";
   /** Max automatic CI and conflict wake attempts per issue. */
   agents_ci_attempts?: number;
   /** Monthly counted token budget across all agents (fresh input, cache writes, output). 0 is unlimited. */
@@ -966,6 +966,31 @@ export interface AgentStop {
 }
 
 /** What became of an agent when all its work was stopped or allowed again. */
+export interface AgentMCPServer {
+  id: string;
+  name: string;
+  url: string;
+  has_key: boolean;
+  enabled: boolean;
+  builtin: string | null;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface AgentMCPServerInput {
+  name: string;
+  url: string;
+  key?: string;
+  enabled?: boolean;
+}
+
+export interface AgentMCPServerPatch {
+  name?: string;
+  url?: string;
+  key?: string;
+  enabled?: boolean;
+}
+
 export interface AgentPause {
   id: string;
   /** null when it may work. */

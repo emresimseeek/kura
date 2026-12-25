@@ -23,6 +23,7 @@ export const keys = {
   timer: ["account", "timer"],
   /** Of the signed-in person and all their agents. */
   apiKeys: ["account", "api-keys"],
+  mcpServers: ["account", "mcp-servers"],
   apiKeyCalls: (id: string, only?: ApiKeyCallFilter) => ["account", "api-key-calls", id, { only }],
   notificationSettings: ["account", "notification-settings"],
   calendarFeed: ["account", "calendar-feed"],

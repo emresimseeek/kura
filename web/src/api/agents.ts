@@ -2,7 +2,16 @@ import { useQuery } from "@tanstack/react-query";
 import { api } from "./client";
 import { useIssueAction } from "./issues";
 import { keys } from "./keys";
-import type { AgentPause, AgentRun, Issue, Member, Question } from "./types";
+import type {
+  AgentMCPServer,
+  AgentMCPServerInput,
+  AgentMCPServerPatch,
+  AgentPause,
+  AgentRun,
+  Issue,
+  Member,
+  Question,
+} from "./types";
 import { useAction } from "./use-action";
 
 /** Approves the plan of an agent or sends it back, which then goes on. The text becomes a comment. */
@@ -52,4 +61,34 @@ export function useRuns(issueId: string) {
     queryKey: keys.issueRuns(issueId),
     queryFn: ({ signal }) => api.get<AgentRun[]>(`/issues/${issueId}/runs`, undefined, signal),
   });
+}
+
+/** External documentation MCP servers configured by the signed-in person for their agents. */
+export function useMCPServers() {
+  return useQuery({
+    queryKey: keys.mcpServers,
+    queryFn: ({ signal }) => api.get<AgentMCPServer[]>("/me/mcp-servers", undefined, signal),
+  });
+}
+
+/** Adds a custom HTTPS MCP server for the signed-in person's agents. */
+export function useCreateMCPServer() {
+  return useAction(
+    (input: AgentMCPServerInput) => api.post<AgentMCPServer>("/me/mcp-servers", input),
+    [keys.mcpServers],
+  );
+}
+
+/** Updates a custom or built-in MCP server. Changing url drops the stored key unless key is sent. */
+export function useUpdateMCPServer() {
+  return useAction(
+    ({ id, ...body }: { id: string } & AgentMCPServerPatch) =>
+      api.patch<AgentMCPServer>(`/me/mcp-servers/${id}`, body),
+    [keys.mcpServers],
+  );
+}
+
+/** Removes a custom MCP server owned by the signed-in person. */
+export function useDeleteMCPServer() {
+  return useAction((id: string) => api.delete<void>(`/me/mcp-servers/${id}`), [keys.mcpServers]);
 }
