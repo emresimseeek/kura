@@ -2679,6 +2679,9 @@ func (m *importer) agentWork(ctx context.Context) error {
 		if x.AnsweredBy, x.AnsweredName, err = m.credit(x.AnsweredBy, x.AnsweredName); err != nil {
 			return err
 		}
+		if x.PassedOnBy, _, err = m.credit(x.PassedOnBy, nil); err != nil {
+			return err
+		}
 		if err := insertQuestion(ctx, m.q, x); err != nil {
 			return err
 		}

@@ -33,6 +33,7 @@ All notable changes are listed here. The format follows
 - Runners show system, version, status, away time, and container or own computer; jobs waiting on an away runner say so on the issue.
 - Added [docs/runner-home.md](docs/runner-home.md) for installing, pairing, signing in, and starting a runner on your own computer.
 - Agents can start their app and inspect rendered screens in the builder container with headless Chromium, and post pictures on the issue.
+  It is on from the start in projects whose agents may build.
 - Agents can configure a second program/model/effort on the same owner's runner to continue at provider limits (and optionally on sign-out).
   Issues, talks, runs, and lists show the program that worked, with one quiet line on the issue when it changes.
 - Finished jobs show a record-derived Result summary (pull request, code stats, issues, comments, wiki, brain, builds, time, and open
@@ -40,6 +41,8 @@ All notable changes are listed here. The format follows
 
 ### Changed
 
+- Update the server first, then the runners. A runner before 2.2 gets no builds of projects with the address list, no stacked issues and no
+  merges of the default branch; such jobs wait and say so.
 - `runner/compose.yaml` has a new container `proxy-<person>` for builds. Take the new file with this version: without it, builds of
   projects with the address list fail. With it, all builds go through an HTTP proxy, and ports other than 80 and 443 are closed.
 
