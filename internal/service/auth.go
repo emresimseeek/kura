@@ -1070,13 +1070,14 @@ type APIKey struct {
 	OwnNames   bool     `db:"own_names" json:"own_names" doc:"Each program that uses the key of an agent works under its own name"`
 	LastUsedAt *int64   `db:"last_used_at" json:"last_used_at"`
 	// What is known about the last use, a moment after it.
-	LastUsedIP     string  `db:"last_used_ip" json:"last_used_ip"`
-	LastUsedVia    *string `db:"last_used_via" json:"last_used_via" enum:"api,mcp"`
-	LastUsedClient string  `db:"last_used_client" json:"last_used_client"`
-	LastAction     string  `db:"last_action" json:"last_action"`
-	ExpiresAt      *int64  `db:"expires_at" json:"expires_at"`
-	RevokedAt      *int64  `db:"revoked_at" json:"revoked_at"`
-	CreatedAt      int64   `db:"created_at" json:"created_at"`
+	LastUsedIP      string  `db:"last_used_ip" json:"last_used_ip"`
+	LastUsedVia     *string `db:"last_used_via" json:"last_used_via" enum:"api,mcp"`
+	LastUsedClient  string  `db:"last_used_client" json:"last_used_client"`
+	LastAction      string  `db:"last_action" json:"last_action"`
+	LastKuraVersion string  `db:"-" json:"last_kura_version" doc:"Version of kura that last reported tokens with this key, while still in the call record"`
+	ExpiresAt       *int64  `db:"expires_at" json:"expires_at"`
+	RevokedAt       *int64  `db:"revoked_at" json:"revoked_at"`
+	CreatedAt       int64   `db:"created_at" json:"created_at"`
 	// Only in the list for the person who manages the key.
 	LastCall *APIKeyCall `db:"-" json:"last_call"`
 }

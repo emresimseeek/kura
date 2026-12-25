@@ -159,29 +159,29 @@ func TestReportsHideNoAction(t *testing.T) {
 	each(t, func(t *testing.T, e *env) {
 		ctx := t.Context()
 		bot := e.agent(e.owner, "Bot")
-		seen := func(want, client string) {
+		seen := func(want, client, kuraVer string) {
 			t.Helper()
 			e.ok(e.FlushCalls(ctx))
 			for _, k := range must(e.APIKeys(ctx, e.owner, APIKeyQuery{Agents: true}))(t) {
-				if k.ID == bot.KeyID && (k.LastAction != want || k.LastUsedClient != client || k.LastCall == nil || k.LastCall.Action != want || k.LastCall.Client != client) {
-					t.Errorf("the key did %s from %s, and its last call is %+v; want %s", k.LastAction, k.LastUsedClient, k.LastCall, want)
+				if k.ID == bot.KeyID && (k.LastAction != want || k.LastUsedClient != client || k.LastKuraVersion != kuraVer || k.LastCall == nil || k.LastCall.Action != want || k.LastCall.Client != client) {
+					t.Errorf("the key did %s from %s (kura %q), and its last call is %+v; want %s (kura %q)", k.LastAction, k.LastUsedClient, k.LastKuraVersion, k.LastCall, want, kuraVer)
 				}
 			}
 		}
 		work := func() { e.RecordCall(ctx, bot, Call{Action: "get_task", Client: "claude-code 2.1"}) }
 		report := func() { e.RecordCall(ctx, bot, Call{Action: reportsUsage, Client: "kura 1.8.0", Writes: true}) }
 		report()
-		seen(reportsUsage, "kura 1.8.0")
+		seen(reportsUsage, "kura 1.8.0", "1.8.0")
 		work()
 		report()
-		seen("get_task", "Claude Code 2.1")
+		seen("get_task", "Claude Code 2.1", "1.8.0")
 		e.sql(`UPDATE api_keys SET last_used_at = 1 WHERE id = ?`, bot.KeyID)
 		report()
-		seen("get_task", "Claude Code 2.1")
+		seen("get_task", "Claude Code 2.1", "1.8.0")
 		// A program that only connects just after a report has done nothing else either.
 		report()
 		e.UseKey(bot, "claude-code 2.1")
-		seen("get_task", "Claude Code 2.1")
+		seen("get_task", "Claude Code 2.1", "1.8.0")
 		if n := e.count(`SELECT COUNT(*) FROM api_keys WHERE id = ? AND last_used_at > 1`, bot.KeyID); n != 1 {
 			t.Error("a report is no use of the key")
 		}

@@ -184,7 +184,7 @@ Account = User & {has_password, two_factor, providers: string[], email_verified:
 Person = {id, kind: "human"|"agent", name, avatar_file_id, program: string|null}
 Session = {id, ip, user_agent, last_seen_at, expires_at, created_at, current}
 ApiKey = {id, user_id, name, prefix, scopes: ("read"|"write"|"delete")[], limited: boolean, project_ids, own_names: boolean, last_used_at, last_used_ip,
-  last_used_via: "api"|"mcp"|null, last_used_client, last_action, expires_at, revoked_at, created_at, last_call: ApiKeyCall|null}
+  last_used_via: "api"|"mcp"|null, last_used_client, last_action, last_kura_version, expires_at, revoked_at, created_at, last_call: ApiKeyCall|null}
 ApiKeyCall = {id, via: "api"|"mcp", action, writes, status, ip, client, workspace_id, project_id, issue_id, page_id, key, title, created_at}
 NotificationRule = {workspace_id, enabled: boolean, email: boolean, project_ids: string[]|null}
 ```
@@ -253,7 +253,7 @@ NotificationRule = {workspace_id, enabled: boolean, email: boolean, project_ids:
   its calls for 30 days, and at most the newest 5000. Under very heavy load some are left out.
 - `last_used_*` and `last_action` of ApiKey tell the last use in the same way. An MCP client that only connects
   counts as a use, but not as an action. `last_call` is the newest call in the record. A PUT `/usage` changes only `last_used_at`, and is `last_call` or
-  `last_action` only while the key did nothing else. Only
+  `last_action` only while the key did nothing else. Its `kura` version appears in `last_kura_version` while that call is still in the record. Only
   GET `/me/api-keys` fills it, everywhere else it is `null`.
 - `time_zone` is an IANA name, `UTC` by default. A due date ends with that day in the zone
   of the person who sees it or is reminded.

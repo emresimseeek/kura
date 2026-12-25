@@ -39,3 +39,11 @@ Fixes go into the latest release. Update before reporting if you can.
   [what that reveals](docs/install.md#public-projects).
 - Treat issue and page text as untrusted input to any agent that reads it. See
   [docs/agents.md](docs/agents.md).
+- Release archives include `SHA256SUMS.sig`, an Ed25519 signature over the
+  release version and `SHA256SUMS` created by the release workflow with
+  `UPDATE_SIGNING_KEY` in the `release` GitHub environment. `kura update`
+  verifies the signature, SHA-256 checksum, extracted binary and `version`
+  output before replacing the executable, and builds without a compiled-in
+  public key refuse to update. The signature protects against exchanged release
+  files and a bad download or mirror, not against someone who controls the
+  GitHub repository, its workflow or that secret.

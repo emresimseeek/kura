@@ -243,6 +243,8 @@ export interface ApiKey {
   last_used_client: string;
   /** Like the action of a call. Empty when the key only connected. */
   last_action: string;
+  /** Version of kura that last reported tokens with this key, while still in the call record. */
+  last_kura_version: string;
   expires_at: number | null;
   revoked_at: number | null;
   created_at: number;

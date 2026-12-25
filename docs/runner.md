@@ -40,6 +40,10 @@ What each install downloads and verifies (HTTPS only, host-allowlisted, never du
 `kura runner` never updates agent programs automatically while running jobs.
 Note that Antigravity's official installer states that `agy` self-updates in the background during regular runs.
 
+For `kura` itself, `kura runner` checks at most once every 24 hours in a detached process when not running in a container, as a development build, from a package manager path, or in an unwritable directory (disable with `kura update --auto off` or `KURA_AUTO_UPDATE=off`).
+When a newer `kura` is installed on disk, the runner keeps executing the old binary for running jobs.
+Because neither systemd nor launchd exposes its restart policy in the child environment, `kura runner` reports that a restart is due (in logs and `kura runner status`) and exits cleanly to restart when idle only if `KURA_RUNNER_RESTART=1` is set alongside `Restart=always` or `KeepAlive`.
+
 ## Pairing and running
 
 ### On a machine

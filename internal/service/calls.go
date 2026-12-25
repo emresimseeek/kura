@@ -514,6 +514,34 @@ func lastCalls(ctx context.Context, q *store.Q, a Actor, keys []APIKey, where st
 	for i := range keys {
 		keys[i].LastCall = last[keys[i].ID]
 	}
+	return lastKuraVersions(ctx, q, keys, where, args)
+}
+
+// lastKuraVersions reads the newest kura version reported by PUT /usage for
+// each key while that call is still in api_key_calls.
+func lastKuraVersions(ctx context.Context, q *store.Q, keys []APIKey, where string, args []any) error {
+	if len(keys) == 0 {
+		return nil
+	}
+	var rows []struct {
+		KeyID  string `db:"api_key_id"`
+		Client string `db:"client"`
+	}
+	if err := q.Select(ctx, &rows, `SELECT c.api_key_id, c.client FROM api_key_calls c
+		WHERE c.id IN (SELECT MAX(l.id) FROM api_key_calls l
+			WHERE l.api_key_id IN (SELECT id FROM api_keys WHERE (`+where+`) AND NOT hidden)
+			AND l.action = '`+reportsUsage+`' GROUP BY l.api_key_id)`, args...); err != nil {
+		return err
+	}
+	versions := make(map[string]string, len(rows))
+	for _, r := range rows {
+		if v, ok := strings.CutPrefix(r.Client, "kura "); ok && v != "" {
+			versions[r.KeyID] = v
+		}
+	}
+	for i := range keys {
+		keys[i].LastKuraVersion = versions[keys[i].ID]
+	}
 	return nil
 }
 

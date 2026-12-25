@@ -19,7 +19,7 @@ The port is open to this machine only. To let others in, put a
 
 ## Binary
 
-Download the archive for your system and `SHA256SUMS` from
+Download the archive for your system, `SHA256SUMS` and `SHA256SUMS.sig` from
 [Releases](https://github.com/emresimseeek/kura/releases). The names are
 `kura_VERSION_SYSTEM_CPU`, with `linux`, `macos` or `windows`, and `amd64` (most
 PCs) or `arm64` (Apple silicon, most ARM boards). Check and unpack it (replace
@@ -31,10 +31,44 @@ tar -xzf kura_2.0.0_linux_amd64.tar.gz
 ./kura serve
 ```
 
+To verify `SHA256SUMS.sig` against the Ed25519 public key in
+`internal/update/keys.go` from a clone of the repository:
+
+```sh
+go run ./internal/update/sign verify --compiled --version 2.1.0 \
+  --sums SHA256SUMS --sig SHA256SUMS.sig
+```
+
+Or with `openssl` (building the exact signed message that binds the version to
+`SHA256SUMS`, using the DER SubjectPublicKeyInfo prefix `302a300506032b6570032100`
+before the 32-byte public key hex from `internal/update/keys.go`):
+
+```sh
+version=2.1.0
+pub_hex=PUBLIC_KEY_HEX_FROM_KEYS_GO
+size=$(wc -c < SHA256SUMS | tr -d ' ')
+{
+  printf 'kura-release-v1\nversion=%s\nsha256sums-bytes=%s\n\n' "$version" "$size"
+  cat SHA256SUMS
+} > SHA256SUMS.msg
+printf '302a300506032b6570032100%s' "$pub_hex" | xxd -r -p \
+  | openssl pkey -pubin -inform DER -out pub.pem
+openssl pkeyutl -verify -pubin -inkey pub.pem -rawin \
+  -in SHA256SUMS.msg -sigfile SHA256SUMS.sig
+```
+
+The release workflow creates `SHA256SUMS.sig` using the `UPDATE_SIGNING_KEY`
+secret in the `release` GitHub environment. It protects against exchanged
+release files and bad downloads or mirrors, not against someone who controls the
+GitHub repository, its workflow or that secret.
+
 Open http://127.0.0.1:8080. Data is written to `./data`, in the folder you start
 it from. On Windows, unzip the archive and run `kura.exe serve`. The programs are
-not signed: if macOS refuses to start one that you downloaded with a browser and
-whose checksum matched, run `xattr -d com.apple.quarantine kura`.
+not notarized with an Apple Developer ID: if macOS refuses to start one that you
+downloaded with a browser and whose checksum matched, run
+`xattr -d com.apple.quarantine kura`. Files fetched by `kura update` itself do
+not receive the quarantine attribute, and Go's linker embeds an ad-hoc code
+signature in `darwin/arm64` builds so Apple silicon runs them as built.
 
 ## Source
 
@@ -522,7 +556,18 @@ in their sections.
 | `./kura restore [--new-key] ARCHIVE` | Fill an empty installation from a backup |
 | `./kura restore [--new-key] --from s3 NAME` | The same with an archive in the bucket |
 | `./kura health` | Exit with an error if the server does not answer |
+| `./kura update [--check] [--version V]` | Update `kura` from a signed release (matches the configured server, or newest release when run manually without a server) |
+| `./kura update --auto on\|off` | Turn automatic updates on or off (on by default) |
+| `./kura update --undo` | Restore `kura.old` and skip that version until a newer release |
 | `./kura version` | Print the version |
+
+Client computers running `kura mcp`, `kura usage` or `kura runner` check for a
+matching signed release at most once every 24 hours in a detached background
+process, keeping `kura.old` until the new binary runs once. Set
+`KURA_AUTO_UPDATE=off` or run `kura update --auto off` to disable it.
+Automatic updates never run for `kura serve`, development builds, containers,
+unwritable binaries, or package-manager installs. Release builds with an empty
+`internal/update/keys.go` key list refuse to update.
 
 Two more commands run on a client's computer instead and read `KURA_URL` and `KURA_API_KEY`:
 `kura mcp` serves MCP over stdio, see [agents](agents.md#mcp), and `kura usage` reports

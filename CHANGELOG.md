@@ -6,6 +6,19 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `kura update` (`--check`, `--version V`, `--auto on|off`, `--undo`) updates
+  client binaries from signed GitHub releases matching the configured server (or
+  the newest stable release when run manually without a server). `kura usage`,
+  `kura mcp` and `kura runner` check automatically at most once every 24 hours
+  in a detached process.
+- Release workflow signs `SHA256SUMS` into `SHA256SUMS.sig` with Ed25519 in a
+  separate `sign` job using `UPDATE_SIGNING_KEY` (`environment: release`), and
+  publishes it only after verifying against the compiled-in public keys.
+- `GET /me/api-keys` includes `last_kura_version` from the newest `PUT /usage`
+  call still in the key's call record.
+
 ## [2.0.0] - 2026-12-25
 
 ### Added
