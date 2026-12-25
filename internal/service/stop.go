@@ -91,7 +91,7 @@ func (s *Service) stopWorkWithDetail(ctx context.Context, q *store.Q, a Actor, p
 		return err
 	}
 	is.AgentState = optional(agentStopped)
-	if err := s.releaseAgent(ctx, q, a, is); err != nil {
+	if err := s.releaseAgent(ctx, q, a, is, closedAgentStopped); err != nil {
 		return err
 	}
 	if err := s.stopJobsOfIssue(ctx, q, a, is.ID, deref(is.AssigneeID), jobStopped, detail); err != nil {

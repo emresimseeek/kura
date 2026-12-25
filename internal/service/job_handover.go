@@ -1,0 +1,316 @@
+package service
+
+import (
+	"context"
+	"slices"
+
+	"github.com/emresimseeek/kura/internal/store"
+)
+
+const jobCanceledReassignedDetail = "Given to somebody else"
+
+// movableHandoverInputKinds lists unread agent_job_inputs kinds transferred to the
+// next assignee's job on handover. Messages from people and agents always go along,
+// and PR comments are deduplicated in agent_pr_events and not stored in comments.
+// Session-bound notices (ci, conflict, default_moved, review_changes, comment,
+// mentioned, answered, assigned, child_*, overlap, issue_*, message_limit) stay on
+// the canceled job; comments, review findings, and current CI/sub-issue state are
+// read fresh by the new agent.
+var movableHandoverInputKinds = []string{"message", "agent_message", jobReasonPRComment}
+
+// isAssigneeBoundJobReason reports whether a queued job of this reason belongs to
+// the issue assignee when no previous assignee is known (for example in handoffJob
+// or fallback setAgentState paths). Review jobs never belong to the assignee, and
+// agent_message or mentioned jobs may target a non-assignee team member.
+func isAssigneeBoundJobReason(reason string) bool {
+	return !oneOf(reason, jobReasonReview, "agent_message", "mentioned")
+}
+
+func (s *Service) waitingTalkWaitersOfJobs(ctx context.Context, q *store.Q, jobIDs []string) ([]string, error) {
+	if len(jobIDs) == 0 {
+		return nil, nil
+	}
+	var f filter
+	f.in("target_job_id", jobIDs)
+	f.add("state = 'waiting'")
+	var ids []string
+	if err := q.Select(ctx, &ids, `SELECT id FROM talk_waiters WHERE `+f.String()+` ORDER BY id`, f.args...); err != nil {
+		return nil, err
+	}
+	return ids, nil
+}
+
+func (s *Service) deliverClosedTalkWaitersAfterCommit(ctx context.Context, q *store.Q, waiterIDs []string) {
+	if len(waiterIDs) == 0 {
+		return
+	}
+	now := s.clock().UnixMilli()
+	ids := slices.Clone(waiterIDs)
+	q.AfterCommit(func() {
+		if dErr := s.deliverTalkNoAnswers(ctx, ids, now); dErr != nil {
+			s.Log.Warn("failed to deliver talk no-answer notice", "err", dErr)
+		}
+	})
+}
+
+func (s *Service) lockJobRunners(ctx context.Context, q *store.Q, jobs []AgentJob) error {
+	var runnerIDs []string
+	for _, j := range jobs {
+		if j.RunnerID != nil && *j.RunnerID != "" {
+			runnerIDs = append(runnerIDs, *j.RunnerID)
+		}
+	}
+	if len(runnerIDs) == 0 {
+		return nil
+	}
+	slices.Sort(runnerIDs)
+	runnerIDs = slices.Compact(runnerIDs)
+	for _, rid := range runnerIDs {
+		if err := q.Share(ctx, "runners", rid); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// cancelReassignedJobs ends waiting and queued, unhanded non-review jobs on is that
+// belong to the previous assignee (or any non-assignee-exempt reason when prevAssignee
+// is nil) and no longer match is.AssigneeID. Closed talk waiters are notified after commit.
+func (s *Service) cancelReassignedJobs(ctx context.Context, q *store.Q, a Actor, is *Issue, prevAssignee *string) ([]string, error) {
+	var jobs []AgentJob
+	if err := q.Select(ctx, &jobs, jobSelect+`WHERE j.issue_id = ? AND j.talk_id IS NULL AND j.reason <> ? AND ((j.state = 'queued' AND j.handed_at IS NULL) OR j.state = 'waiting') ORDER BY j.id`, is.ID, jobReasonReview); err != nil {
+		return nil, err
+	}
+	var toCancel []AgentJob
+	for _, j := range jobs {
+		if j.AgentID == nil {
+			continue
+		}
+		if is.AssigneeID != nil {
+			same, err := sameAgent(ctx, q, *is.AssigneeID, *j.AgentID)
+			if err != nil {
+				return nil, err
+			}
+			if same {
+				continue
+			}
+		}
+		belongs := isAssigneeBoundJobReason(j.Reason)
+		if !belongs && prevAssignee != nil && *prevAssignee != "" {
+			var err error
+			belongs, err = sameAgent(ctx, q, *prevAssignee, *j.AgentID)
+			if err != nil {
+				return nil, err
+			}
+		}
+		if belongs {
+			toCancel = append(toCancel, j)
+		}
+	}
+	if len(toCancel) == 0 {
+		return nil, nil
+	}
+	if err := s.lockJobRunners(ctx, q, toCancel); err != nil {
+		return nil, err
+	}
+	var canceledIDs []string
+	var waiterIDs []string
+	for _, cand := range toCancel {
+		if err := q.Lock(ctx, "agent_jobs", cand.ID); err != nil {
+			return nil, err
+		}
+		j, err := loadJob(ctx, q, cand.ID)
+		if store.NotFound(err) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if j.TalkID != nil || j.Reason == jobReasonReview || !((j.State == jobQueued && j.HandedAt == nil) || j.State == jobWaiting) {
+			continue
+		}
+		wids, err := s.waitingTalkWaitersOfJobs(ctx, q, []string{j.ID})
+		if err != nil {
+			return nil, err
+		}
+		waiterIDs = append(waiterIDs, wids...)
+		if err := s.endJobRow(ctx, q, a, j, jobCanceled, jobCanceledReassignedDetail, true); err != nil {
+			return nil, err
+		}
+		canceledIDs = append(canceledIDs, j.ID)
+	}
+	s.deliverClosedTalkWaitersAfterCommit(ctx, q, waiterIDs)
+	return canceledIDs, nil
+}
+
+// stopReassignedIssueJobs stops open jobs of an issue for setAgentState. When the
+// issue is not resolved, review jobs and talks stay alive; talk waiters on stopped
+// jobs receive no-answer notices after commit.
+func (s *Service) stopReassignedIssueJobs(ctx context.Context, q *store.Q, a Actor, is *Issue, jobState, detail string) error {
+	if is.ResolvedAt != nil {
+		return s.stopJobsOfIssue(ctx, q, a, is.ID, "", jobState, detail)
+	}
+	skip := func(j AgentJob) bool {
+		return jobState != jobStopped && isOwnActiveJob(a, j)
+	}
+	var jobs []AgentJob
+	if err := q.Select(ctx, &jobs, jobSelect+`WHERE j.state IN ('queued', 'running', 'waiting') AND j.issue_id = ? AND j.talk_id IS NULL AND j.reason <> ? ORDER BY j.id`, is.ID, jobReasonReview); err != nil {
+		return err
+	}
+	var stopIDs []string
+	for _, j := range jobs {
+		if j.State == jobWaiting && jobState == jobWaiting {
+			continue
+		}
+		if skip(j) {
+			continue
+		}
+		stopIDs = append(stopIDs, j.ID)
+	}
+	if len(stopIDs) == 0 {
+		return nil
+	}
+	waiterIDs, err := s.waitingTalkWaitersOfJobs(ctx, q, stopIDs)
+	if err != nil {
+		return err
+	}
+	if err := s.stopJobsWhereSkip(ctx, q, a, jobState, detail, skip, `j.issue_id = ? AND j.talk_id IS NULL AND j.reason <> ?`, is.ID, jobReasonReview); err != nil {
+		return err
+	}
+	s.deliverClosedTalkWaitersAfterCommit(ctx, q, waiterIDs)
+	return nil
+}
+
+// handoverAndAssign cancels waiting jobs of prevAssignee, runs assignAgent, and moves
+// unread messages from those canceled jobs to the new agent's open job when one exists.
+func (s *Service) handoverAndAssign(ctx context.Context, q *store.Q, a Actor, p Project, is *Issue, prevAssignee *string) error {
+	if is.AssigneeID == nil || is.ResolvedAt != nil {
+		if is.ResolvedAt == nil {
+			if _, err := s.cancelReassignedJobs(ctx, q, a, is, prevAssignee); err != nil {
+				return err
+			}
+		}
+		return s.assignAgent(ctx, q, a, p, is)
+	}
+	var kind string
+	if err := q.Get(ctx, &kind, `SELECT kind FROM users WHERE id = ?`, *is.AssigneeID); err != nil {
+		return err
+	}
+	if kind != "agent" {
+		if _, err := s.cancelReassignedJobs(ctx, q, a, is, prevAssignee); err != nil {
+			return err
+		}
+		return s.assignAgent(ctx, q, a, p, is)
+	}
+	canceledIDs, err := s.cancelReassignedJobs(ctx, q, a, is, prevAssignee)
+	if err != nil {
+		return err
+	}
+	if err := s.assignAgent(ctx, q, a, p, is); err != nil {
+		return err
+	}
+	if len(canceledIDs) == 0 || oneOf(deref(is.AgentState), agentNeedsApproval, agentStopped) {
+		return nil
+	}
+	issueCopy := *is
+	fromIDs := slices.Clone(canceledIDs)
+	return q.BeforeCommit(func() error {
+		return s.moveReassignedInputs(ctx, q, p, &issueCopy, fromIDs)
+	})
+}
+
+// moveReassignedInputs transfers unread movable inputs from canceled old-agent jobs
+// to the new assignee's open non-review job, keeping id (order), author_id, outside,
+// outside_job, meta, group_key, available_at, and created_at intact.
+func (s *Service) moveReassignedInputs(ctx context.Context, q *store.Q, p Project, is *Issue, fromJobIDs []string) error {
+	if len(fromJobIDs) == 0 || is.AssigneeID == nil {
+		return nil
+	}
+	newMain, err := mainAgent(ctx, q, *is.AssigneeID)
+	if err != nil {
+		return err
+	}
+	var targets []AgentJob
+	if err := q.Select(ctx, &targets, jobSelect+`WHERE j.agent_id = ? AND j.issue_id = ? AND j.talk_id IS NULL AND j.reason <> ? AND j.state IN ('queued', 'running', 'waiting') LIMIT 1`, newMain, is.ID, jobReasonReview); err != nil {
+		return err
+	}
+	if len(targets) == 0 {
+		return nil
+	}
+	target := targets[0]
+	if err := s.lockJobRunners(ctx, q, []AgentJob{target}); err != nil {
+		return err
+	}
+	if err := q.Lock(ctx, "agent_jobs", target.ID); err != nil {
+		return err
+	}
+	var f filter
+	f.in("job_id", fromJobIDs)
+	f.add("delivered_at IS NULL")
+	f.in("kind", movableHandoverInputKinds)
+	var rows []struct {
+		ID         string `db:"id"`
+		Outside    bool   `db:"outside"`
+		OutsideJob bool   `db:"outside_job"`
+	}
+	if err := q.Select(ctx, &rows, `SELECT id, outside, outside_job FROM agent_job_inputs WHERE `+f.String()+` ORDER BY id`, f.args...); err != nil {
+		return err
+	}
+	if len(rows) == 0 {
+		return nil
+	}
+	inputIDs := make([]string, len(rows))
+	var anyOutside, anyOutsideJob bool
+	for i, r := range rows {
+		inputIDs[i] = r.ID
+		anyOutside = anyOutside || r.Outside
+		anyOutsideJob = anyOutsideJob || r.OutsideJob
+	}
+	var uf filter
+	uf.in("id", inputIDs)
+	uf.add("delivered_at IS NULL")
+	if err := q.Exec(ctx, `UPDATE agent_job_inputs SET job_id = ? WHERE `+uf.String(), append([]any{target.ID}, uf.args...)...); err != nil {
+		return err
+	}
+	if anyOutside || anyOutsideJob {
+		if err := q.Exec(ctx, `UPDATE agent_jobs SET outside_issue = (outside_issue OR ?), brain_outside = (brain_outside OR ?) WHERE id = ?`,
+			anyOutsideJob, anyOutside || anyOutsideJob, target.ID); err != nil {
+			return err
+		}
+	}
+	if err := s.publishJobTarget(ctx, q, target.ID, target.IssueID, nil, p.ID, "job.changed", nil); err != nil {
+		return err
+	}
+	if target.State != jobWaiting && !isWaitDetailText(target.Detail) {
+		s.wakeRunners(q, deref(target.RunnerID))
+	}
+	return nil
+}
+
+// cancelIfReassignedAtHandoff re-checks assignment under lock before a runner starts
+// a queued job so a concurrent reassignment never starts the old agent.
+func (s *Service) cancelIfReassignedAtHandoff(ctx context.Context, q *store.Q, is Issue, j AgentJob) (bool, error) {
+	if j.TalkID != nil || j.IssueID == nil || j.AgentID == nil || !isAssigneeBoundJobReason(j.Reason) {
+		return false, nil
+	}
+	same := false
+	if is.AssigneeID != nil {
+		var err error
+		same, err = sameAgent(ctx, q, *is.AssigneeID, *j.AgentID)
+		if err != nil {
+			return false, err
+		}
+	}
+	if same {
+		return false, nil
+	}
+	waiterIDs, err := s.waitingTalkWaitersOfJobs(ctx, q, []string{j.ID})
+	if err != nil {
+		return false, err
+	}
+	if err := s.endJobRow(ctx, q, systemActor, j, jobCanceled, jobCanceledReassignedDetail, true); err != nil {
+		return false, err
+	}
+	s.deliverClosedTalkWaitersAfterCommit(ctx, q, waiterIDs)
+	return true, nil
+}

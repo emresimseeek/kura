@@ -26,6 +26,8 @@ const (
 	defaultCIAttempts     int64 = 3
 	maxCIAttemptsLimit    int64 = 20
 	maxCILogBytes               = 8 * 1024
+	maxMergeOnlyCommits         = 20
+	maxCompareFiles             = 300
 	codeGitPermissions          = "git_permissions"
 	waitPermissionsPrefix       = "GitHub App needs permission approval"
 	botLookupTimeout            = 2 * time.Second
@@ -847,7 +849,7 @@ func (s *Service) RunnerPullRequest(ctx context.Context, ra RunnerActor, jobID s
 			return err
 		}
 		issueID, projectID, workspaceID, agentID = is.ID, p.ID, p.WorkspaceID, j.AgentID
-		if err := q.Get(ctx, &hasOpenQ, `SELECT EXISTS (SELECT 1 FROM questions WHERE issue_id = ? AND state = 'open')`, is.ID); err != nil {
+		if err := q.Get(ctx, &hasOpenQ, `SELECT EXISTS (SELECT 1 FROM questions WHERE issue_id = ? AND state = 'open' AND holds)`, is.ID); err != nil {
 			return err
 		}
 		return nil
@@ -1272,12 +1274,15 @@ func (s *Service) checkAgentPulls(ctx context.Context, v *gitVisit) error {
 		}
 
 		var (
-			mergeProj  Project
-			mergeIssue Issue
-			mergeCheck bool
-			mergeGreen bool
-			hasOpenQ   bool
-			noChecksEx bool
+			mergeProj       Project
+			mergeIssue      Issue
+			mergeCheck      bool
+			mergeGreen      bool
+			hasOpenQ        bool
+			noChecksEx      bool
+			changesReviewID string
+			changesHead     string
+			followedFrom    map[string]string
 		)
 		// Never overwrite git_changes.build_state or build_url here; readBuilds owns the full rollup.
 		if err := s.DB.Tx(ctx, func(q *store.Q) error {
@@ -1384,8 +1389,40 @@ func (s *Service) checkAgentPulls(ctx context.Context, v *gitVisit) error {
 					}
 				}
 			}
-			if err := q.Get(ctx, &hasOpenQ, `SELECT EXISTS (SELECT 1 FROM questions WHERE issue_id = ? AND state = 'open')`, is.ID); err != nil {
+			if err := q.Get(ctx, &hasOpenQ, `SELECT EXISTS (SELECT 1 FROM questions WHERE issue_id = ? AND state = 'open' AND holds)`, is.ID); err != nil {
 				return err
+			}
+			if isGreen {
+				if _, forward, rErr := s.nextReviewStatus(ctx, q, p, is); rErr != nil {
+					return rErr
+				} else if forward {
+					var already bool
+					if err := q.Get(ctx, &already, `SELECT EXISTS (SELECT 1 FROM agent_pr_events
+						WHERE repo_id = ? AND pr_number = ? AND head_sha = ? AND kind = 'review' AND event_key = 'review')`,
+						v.repo.ID, c.Number, pr.Head); err != nil {
+						return err
+					}
+					if !already {
+						var rev struct {
+							ID      string `db:"id"`
+							Verdict string `db:"verdict"`
+							HeadSHA string `db:"head_sha"`
+						}
+						revErr := q.Get(ctx, &rev, `SELECT id, verdict, head_sha FROM issue_reviews WHERE issue_id = ? ORDER BY id DESC LIMIT 1`, is.ID)
+						if revErr != nil && !store.NotFound(revErr) {
+							return revErr
+						}
+						if revErr == nil && rev.Verdict == "changes" {
+							changesReviewID = rev.ID
+							changesHead = rev.HeadSHA
+							if changesHead != "" && changesHead != pr.Head {
+								if followedFrom, err = loadFollowedMerges(ctx, q, is.ID, v.repo.ID, c.Number); err != nil {
+									return err
+								}
+							}
+						}
+					}
+				}
 			}
 			mergeProj, mergeIssue, mergeCheck, mergeGreen = p, is, true, isGreen
 			return nil
@@ -1404,6 +1441,20 @@ func (s *Service) checkAgentPulls(ctx context.Context, v *gitVisit) error {
 			}
 		}
 		if mergeGreen {
+			skipChangesReviewID := ""
+			if changesReviewID != "" && changesHead != "" {
+				if changesHead == pr.Head {
+					skipChangesReviewID = changesReviewID
+				} else {
+					hasNew, nErr := s.hasNewWorkSinceChanges(ctx, v, pr, defaultHead, changesHead, followedFrom)
+					if nErr != nil {
+						return nErr
+					}
+					if !hasNew {
+						skipChangesReviewID = changesReviewID
+					}
+				}
+			}
 			if err := s.DB.Tx(ctx, func(q *store.Q) error {
 				if err := q.Share(ctx, "workspaces", v.repo.WorkspaceID); err != nil {
 					return err
@@ -1424,7 +1475,7 @@ func (s *Service) checkAgentPulls(ctx context.Context, v *gitVisit) error {
 				} else if err != nil {
 					return err
 				}
-				if err := s.moveIssueToReviewOnce(ctx, q, p, is, v.repo.ID, c.Number, pr.Head); err != nil {
+				if err := s.moveIssueToReviewOnce(ctx, q, p, is, v.repo.ID, c.Number, pr.Head, skipChangesReviewID); err != nil {
 					return err
 				}
 				is, err = loadIssue(ctx, q, mergeIssue.ID)
@@ -1654,21 +1705,223 @@ func (s *Service) wakeAgentForPRIssue(ctx context.Context, q *store.Q, p Project
 	return nil
 }
 
-func (s *Service) moveIssueToReviewOnce(ctx context.Context, q *store.Q, p Project, is Issue, repoID string, prNumber int64, headSHA string) error {
+func (s *Service) nextReviewStatus(ctx context.Context, q *store.Q, p Project, is Issue) (Status, bool, error) {
 	var review Status
 	err := q.Get(ctx, &review, `SELECT `+statusColumns+` FROM statuses
 		WHERE project_id = ? AND category = 'in_progress'
 			AND (slug = 'in-review' OR LOWER(name) IN ('in review', 'review'))
 		ORDER BY CASE WHEN slug = 'in-review' THEN 0 ELSE 1 END, rank, id LIMIT 1`, p.ID)
 	if store.NotFound(err) || err != nil {
-		return err
+		return Status{}, false, err
 	}
 	if is.StatusID == review.ID {
-		return nil
+		return review, false, nil
 	}
 	from, err := loadStatus(ctx, q, p.ID, is.StatusID)
 	if err != nil || !movesForward(from, review) {
+		return review, false, err
+	}
+	return review, true, nil
+}
+
+func loadFollowedMerges(ctx context.Context, q *store.Q, issueID, repoID string, prNumber int64) (map[string]string, error) {
+	var rows []struct {
+		OldHead string `db:"old_head"`
+		NewHead string `db:"new_head"`
+	}
+	if err := q.Select(ctx, &rows, `SELECT e.old_value AS old_head, e.new_value AS new_head
+		FROM events e
+		JOIN agent_job_pushes ajp ON ajp.issue_id = e.issue_id AND ajp.head_sha = e.new_value
+		WHERE e.issue_id = ? AND e.kind = 'issue.pull_followed' AND e.field = 'head'
+			AND e.old_value IS NOT NULL AND e.new_value IS NOT NULL
+			AND ajp.repo_id = ? AND ajp.pr_number = ? AND ajp.job_id IS NULL`, issueID, repoID, prNumber); err != nil {
+		return nil, err
+	}
+	out := make(map[string]string, len(rows))
+	for _, r := range rows {
+		if r.OldHead != "" && r.NewHead != "" && r.OldHead != r.NewHead {
+			out[r.NewHead] = r.OldHead
+		}
+	}
+	return out, nil
+}
+
+func isGitAuthOrLimitErr(err error) bool {
+	kind := github.KindOf(err)
+	return kind == github.Limited || kind == github.SignIn || kind == github.NoAccess
+}
+
+var patchHunkRange = regexp.MustCompile(`(?m)^@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@`)
+
+func normalizePatchHunks(patch string) string {
+	return patchHunkRange.ReplaceAllString(strings.ReplaceAll(patch, "\r\n", "\n"), "@@")
+}
+
+func sameMergeFiles(mergeFiles, baseFiles []github.CommitFile) bool {
+	if mergeFiles == nil || baseFiles == nil || len(mergeFiles) >= maxCompareFiles || len(baseFiles) >= maxCompareFiles {
+		return false
+	}
+	if len(mergeFiles) != len(baseFiles) {
+		return false
+	}
+	byName := make(map[string]github.CommitFile, len(baseFiles))
+	for _, f := range baseFiles {
+		if _, dup := byName[f.Filename]; dup {
+			return false
+		}
+		byName[f.Filename] = f
+	}
+	seen := make(map[string]bool, len(mergeFiles))
+	for _, mf := range mergeFiles {
+		if seen[mf.Filename] {
+			return false
+		}
+		seen[mf.Filename] = true
+		bf, ok := byName[mf.Filename]
+		if !ok || !sameMergeFile(mf, bf) {
+			return false
+		}
+	}
+	return true
+}
+
+func sameMergeFile(a, b github.CommitFile) bool {
+	if a.Filename != b.Filename || a.PreviousFilename != b.PreviousFilename ||
+		a.Status != b.Status || a.Additions != b.Additions ||
+		a.Deletions != b.Deletions || a.Changes != b.Changes {
+		return false
+	}
+	if a.SHA != "" && a.SHA == b.SHA {
+		return true
+	}
+	if a.Patch == "" || b.Patch == "" {
+		return false
+	}
+	return normalizePatchHunks(a.Patch) == normalizePatchHunks(b.Patch)
+}
+
+// hasNewWorkSinceChanges reports whether pr.Head contains any work beyond oldHead.
+// It returns false only when every first-parent commit from pr.Head back to oldHead
+// is either a clean runner follow merge or a clean two-parent merge of pr.Base whose
+// file diff against its first parent matches the changes brought from pr.Base.
+// Unknown history, errors other than auth/rate-limit, too many commits, and merges
+// with manual conflict resolutions return true so review proceeds safely.
+func (s *Service) hasNewWorkSinceChanges(ctx context.Context, v *gitVisit, pr github.PullDetail, defaultHead, oldHead string, followedFrom map[string]string) (bool, error) {
+	if oldHead == "" {
+		return true, nil
+	}
+	if pr.Head == oldHead {
+		return false, nil
+	}
+	cur := pr.Head
+	seen := map[string]bool{}
+	var baseHead string
+	baseLoaded := false
+	for steps := 0; cur != oldHead; steps++ {
+		if steps >= maxMergeOnlyCommits || seen[cur] {
+			return true, nil
+		}
+		seen[cur] = true
+		if prev, ok := followedFrom[cur]; ok {
+			cur = prev
+			continue
+		}
+		if !baseLoaded {
+			baseLoaded = true
+			if pr.Base == v.repo.branch() && defaultHead != "" {
+				baseHead = defaultHead
+			} else if pr.Base != "" {
+				h, _, err := v.client.Head(ctx, v.repo.Name, pr.Base, "")
+				if isGitAuthOrLimitErr(err) {
+					return false, err
+				}
+				if err != nil {
+					s.Log.Warn("reading base branch head for review check failed", "repo", v.repo.Name, "pr", pr.Number, "base", pr.Base, "err", err)
+					return true, nil
+				}
+				baseHead = h
+			}
+			if baseHead == "" {
+				return true, nil
+			}
+		}
+		cm, err := v.client.Commit(ctx, v.repo.Name, cur)
+		if isGitAuthOrLimitErr(err) {
+			return false, err
+		}
+		if err != nil {
+			s.Log.Warn("reading commit for review check failed", "repo", v.repo.Name, "pr", pr.Number, "sha", cur, "err", err)
+			return true, nil
+		}
+		if len(cm.Parents) != 2 || cm.Parents[0].SHA == "" || cm.Parents[1].SHA == "" {
+			return true, nil
+		}
+		p1, p2 := cm.Parents[0].SHA, cm.Parents[1].SHA
+		if p2 != baseHead {
+			onBase, err := v.client.CompareCommits(ctx, v.repo.Name, p2, baseHead)
+			if isGitAuthOrLimitErr(err) {
+				return false, err
+			}
+			if err != nil {
+				s.Log.Warn("comparing merge parent against base branch failed", "repo", v.repo.Name, "pr", pr.Number, "sha", cur, "err", err)
+				return true, nil
+			}
+			if onBase.BehindBy != 0 || !oneOf(onBase.Status, "identical", "ahead") {
+				return true, nil
+			}
+		}
+		mergeCmp, err := v.client.CompareCommits(ctx, v.repo.Name, p1, cur)
+		if isGitAuthOrLimitErr(err) {
+			return false, err
+		}
+		if err != nil {
+			s.Log.Warn("comparing merge commit against first parent failed", "repo", v.repo.Name, "pr", pr.Number, "sha", cur, "err", err)
+			return true, nil
+		}
+		if mergeCmp.BehindBy != 0 || !oneOf(mergeCmp.Status, "ahead", "identical") {
+			return true, nil
+		}
+		baseCmp, err := v.client.CompareCommits(ctx, v.repo.Name, p1, p2)
+		if isGitAuthOrLimitErr(err) {
+			return false, err
+		}
+		if err != nil {
+			s.Log.Warn("comparing merge parents failed", "repo", v.repo.Name, "pr", pr.Number, "sha", cur, "err", err)
+			return true, nil
+		}
+		var baseFiles []github.CommitFile
+		switch baseCmp.Status {
+		case "identical", "behind":
+			baseFiles = []github.CommitFile{}
+		case "ahead", "diverged":
+			baseFiles = baseCmp.Files
+		default:
+			return true, nil
+		}
+		if !sameMergeFiles(mergeCmp.Files, baseFiles) {
+			return true, nil
+		}
+		cur = p1
+	}
+	return false, nil
+}
+
+func (s *Service) moveIssueToReviewOnce(ctx context.Context, q *store.Q, p Project, is Issue, repoID string, prNumber int64, headSHA, skipChangesReviewID string) error {
+	review, forward, err := s.nextReviewStatus(ctx, q, p, is)
+	if err != nil || !forward {
 		return err
+	}
+	var rev struct {
+		ID      string `db:"id"`
+		Verdict string `db:"verdict"`
+		HeadSHA string `db:"head_sha"`
+	}
+	revErr := q.Get(ctx, &rev, `SELECT id, verdict, head_sha FROM issue_reviews WHERE issue_id = ? ORDER BY id DESC LIMIT 1`, is.ID)
+	if revErr != nil && !store.NotFound(revErr) {
+		return revErr
+	}
+	if revErr == nil && rev.Verdict == "changes" && ((rev.HeadSHA != "" && rev.HeadSHA == headSHA) || (skipChangesReviewID != "" && rev.ID == skipChangesReviewID)) {
+		return nil
 	}
 	now := s.clock().UnixMilli()
 	n, err := q.ExecN(ctx, `INSERT INTO agent_pr_events (issue_id, repo_id, pr_number, head_sha, kind, event_key, created_at)

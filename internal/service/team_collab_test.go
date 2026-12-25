@@ -283,8 +283,12 @@ func TestAnswerQuestionRightsAndCorrection(t *testing.T) {
 		e.sql(`UPDATE issues SET outside = TRUE WHERE id = ?`, outsideIs.ID)
 		pOff := e.p.Project
 		pOff.AgentsAnswer = answerPeople
+		otherPerson := e.join("Other Person", "member")
 		qForPerson := q
 		qForPerson.ForPerson = true
+		qForOther := q
+		qForOther.ForPerson = true
+		qForOther.ToUserID = &otherPerson.UserID
 
 		cases := []struct {
 			name string
@@ -302,7 +306,8 @@ func TestAnswerQuestionRightsAndCorrection(t *testing.T) {
 			{"other_owner", Actor{UserID: otherAgent.UserID, Kind: "agent", KeyID: aboveKey.KeyID, AgentID: otherAgent.UserID, JobID: aboveKey.JobID, JobProjectID: e.p.ID, Scopes: []string{ScopeRead, ScopeWrite}}, e.p.Project, is.Issue, q, false},
 			{"outside_issue", aboveKey, e.p.Project, outsideIs.Issue, q, false},
 			{"setting_off", aboveKey, pOff, is.Issue, q, false},
-			{"for_person", aboveKey, e.p.Project, is.Issue, qForPerson, false},
+			{"for_person_own_owner", aboveKey, e.p.Project, is.Issue, qForPerson, true},
+			{"for_person_other_person", aboveKey, e.p.Project, is.Issue, qForOther, false},
 		}
 		for _, tc := range cases {
 			got, err := mayAnswerQuestion(ctx, e.DB.Q(), tc.a, tc.p, tc.is, tc.q)

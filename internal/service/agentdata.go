@@ -30,13 +30,22 @@ const (
 
 	maxHandoverPart = 2000
 
-	maxQuestion       = 1000
-	maxExplanation    = 4000
-	minQuestionAnswer = 2
-	maxQuestionAnswer = 4
-	maxReadyAnswer    = 200
-	maxAnswer         = 4000
-	maxPlan           = 10_000
+	maxQuestion           = 1000
+	maxExplanation        = 4000
+	minQuestionAnswer     = 2
+	maxQuestionAnswer     = 4
+	maxReadyAnswer        = 200
+	maxAnswer             = 4000
+	maxPlan               = 10_000
+	maxAgentQuestionTexts = 10
+)
+
+const (
+	closedIssueFinished = "issue_finished"
+	closedIssueTaken    = "issue_taken"
+	closedAgentStopped  = "agent_stopped"
+	closedAgentRemoved  = "agent_removed"
+	closedImported      = "imported"
 )
 
 // agentQuietTimes are the minutes a project can choose. 0 is off.
@@ -87,12 +96,25 @@ const (
 	kindPlan = "plan"
 )
 
+// QuestionText is one follow-up message in an ask-back exchange on a question.
+type QuestionText struct {
+	ID         string  `db:"id" json:"id"`
+	QuestionID string  `db:"question_id" json:"question_id"`
+	AuthorID   *string `db:"author_id" json:"author_id"`
+	Imported   *string `db:"imported_name" json:"imported_name"`
+	Body       string  `db:"body" json:"body"`
+	CreatedAt  int64   `db:"created_at" json:"created_at"`
+}
+
+const questionTextColumns = "id, question_id, author_id, imported_name, body, created_at"
+
 // Question is what an agent needs from a person to go on. A plan is one too: Body is its
 // text, and Answer what the person wrote, which is empty when they only approved.
 type Question struct {
 	ID          string   `db:"id" json:"id"`
 	Kind        string   `db:"kind" json:"kind" enum:"question,plan"`
-	IssueID     string   `db:"issue_id" json:"issue_id"`
+	IssueID     *string  `db:"issue_id" json:"issue_id"`
+	ProjectID   *string  `db:"project_id" json:"project_id" doc:"Set exactly when issue_id is null"`
 	AskedBy     *string  `db:"asked_by" json:"asked_by"`
 	Imported    *string  `db:"imported_name" json:"imported_name"`
 	Body        string   `db:"body" json:"body"`
@@ -108,15 +130,22 @@ type Question struct {
 	AnsweredName *string `db:"answered_name" json:"answered_name"`
 	// CommentID is the answer in the thread.
 	CommentID *string `db:"comment_id" json:"comment_id"`
-	// ForPerson marks a question that only a person may answer.
-	ForPerson  bool    `db:"for_person" json:"for_person"`
-	PassedOnBy *string `db:"passed_on_by" json:"passed_on_by"`
-	ToUserID   *string `db:"to_user" json:"to_user_id"`
-	CreatedAt  int64   `db:"created_at" json:"created_at"`
-	ClosedAt   *int64  `db:"closed_at" json:"closed_at"`
+	// ForPerson marks a question that only a person (or their own agent) may answer.
+	ForPerson     bool           `db:"for_person" json:"for_person"`
+	PassedOnBy    *string        `db:"passed_on_by" json:"passed_on_by"`
+	ToUserID      *string        `db:"to_user" json:"to_user_id"`
+	Holds         bool           `db:"holds" json:"holds" doc:"True when this question or plan holds the issue until settled"`
+	WaitsForAsker bool           `db:"waits_for_asker" json:"waits_for_asker" doc:"True when open and asked back to the asker"`
+	SeenAt        *int64         `db:"seen_at" json:"seen_at"`
+	SeenBy        *string        `db:"seen_by" json:"seen_by"`
+	ClosedReason  *string        `db:"closed_reason" json:"closed_reason" enum:"issue_finished,issue_taken,agent_stopped,agent_removed,imported"`
+	AskedTalk     *string        `db:"asked_talk" json:"-"`
+	CreatedAt     int64          `db:"created_at" json:"created_at"`
+	ClosedAt      *int64         `db:"closed_at" json:"closed_at"`
+	Texts         []QuestionText `db:"-" json:"texts"`
 }
 
-const questionColumns = "id, issue_id, kind, asked_by, imported_name, body, explanation, options, state, answer, approved, answered_by, answered_name, comment_id, for_person, passed_on_by, to_user, created_at, closed_at"
+const questionColumns = "id, issue_id, project_id, kind, asked_by, imported_name, body, explanation, options, state, answer, approved, answered_by, answered_name, comment_id, for_person, passed_on_by, to_user, holds, waits_for_asker, seen_at, seen_by, closed_reason, asked_talk, created_at, closed_at"
 
 var lineBreaks = strings.NewReplacer("\r\n", "\n", "\r", "\n")
 
@@ -157,18 +186,57 @@ func (x *Question) check() (err error) {
 }
 
 func insertQuestion(ctx context.Context, q *store.Q, x Question) error {
-	return q.Insert(ctx, "questions", questionColumns, x.ID, x.IssueID, x.Kind, x.AskedBy, x.Imported, x.Body, x.Explanation, x.OptionsRaw, x.State,
-		x.Answer, x.Approved, x.AnsweredBy, x.AnsweredName, x.CommentID, x.ForPerson, x.PassedOnBy, x.ToUserID, x.CreatedAt, x.ClosedAt)
+	return q.Insert(ctx, "questions", questionColumns, x.ID, x.IssueID, x.ProjectID, x.Kind, x.AskedBy, x.Imported, x.Body, x.Explanation, x.OptionsRaw, x.State,
+		x.Answer, x.Approved, x.AnsweredBy, x.AnsweredName, x.CommentID, x.ForPerson, x.PassedOnBy, x.ToUserID,
+		x.Holds, x.WaitsForAsker, x.SeenAt, x.SeenBy, x.ClosedReason, x.AskedTalk, x.CreatedAt, x.ClosedAt)
+}
+
+func insertQuestionText(ctx context.Context, q *store.Q, t QuestionText) error {
+	return q.Insert(ctx, "question_texts", questionTextColumns, t.ID, t.QuestionID, t.AuthorID, t.Imported, t.Body, t.CreatedAt)
+}
+
+// loadQuestionTexts attaches follow-up texts in creation order to each question.
+func loadQuestionTexts(ctx context.Context, q *store.Q, qs []*Question) error {
+	if len(qs) == 0 {
+		return nil
+	}
+	ids := make([]string, len(qs))
+	byID := make(map[string]*Question, len(qs))
+	for i, x := range qs {
+		x.Texts = []QuestionText{}
+		ids[i] = x.ID
+		byID[x.ID] = x
+	}
+	for chunk := range slices.Chunk(ids, 500) {
+		var rows []QuestionText
+		if err := q.SelectIn(ctx, &rows, `SELECT `+questionTextColumns+` FROM question_texts WHERE question_id IN (?) ORDER BY question_id, id`, chunk); err != nil {
+			return err
+		}
+		for _, row := range rows {
+			if target := byID[row.QuestionID]; target != nil {
+				target.Texts = append(target.Texts, row)
+			}
+		}
+	}
+	return nil
 }
 
 // selectQuestions runs rest after "FROM questions". It does not check access.
 func selectQuestions(ctx context.Context, q *store.Q, rest string, args ...any) ([]Question, error) {
 	out := []Question{}
 	err := q.Select(ctx, &out, `SELECT `+questionColumns+` FROM questions `+rest, args...)
+	if err != nil {
+		return nil, err
+	}
+	ptrs := make([]*Question, len(out))
 	for i := range out {
 		out[i].Options = orEmpty(fromJSON[[]string](out[i].OptionsRaw))
+		ptrs[i] = &out[i]
 	}
-	return out, err
+	if err := loadQuestionTexts(ctx, q, ptrs); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 // SystemNotice tells an administrator about the installation. It stands in the

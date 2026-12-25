@@ -65,6 +65,7 @@ type Service struct {
 	hashMemory  uint32
 	calls       callLog
 	waiting     waitingQuestions
+	mailbox     mailboxHub
 	git         gitClients
 	oidc        oidcState
 	runners     runnerHub

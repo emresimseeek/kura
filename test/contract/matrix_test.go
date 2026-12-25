@@ -398,6 +398,17 @@ var cases = map[string]func(x *env) request{
 	"POST /issues/{issue}/questions": func(x *env) request {
 		return request{path: x.issuePath() + "/questions", body: whichOne}
 	},
+	"POST /projects/{id}/questions": func(x *env) request {
+		return request{path: x.projectPath() + "/questions", body: with(whichOne, obj{"to_user_id": x.callers[member].id})}
+	},
+	"GET /questions/{id}": func(x *env) request {
+		_, id := x.question(x.t)
+		return get("/questions/" + id)
+	},
+	"POST /questions/{id}/seen": func(x *env) request {
+		_, id := x.question(x.t)
+		return get("/questions/" + id + "/seen")
+	},
 	"POST /questions/{id}/answer": func(x *env) request {
 		_, id := x.question(x.t)
 		return request{path: "/questions/" + id + "/answer", body: obj{"answer": "Red"}}

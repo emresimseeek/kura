@@ -326,7 +326,7 @@ Report = {since: time, until: time, projects: {project_id: id, released: {id, na
 ReportItem = {id, key, title, status_id, assignee_id, reason: ""|"question"|"plan"|"not_started"|"quiet"|"stopped"|"approval"|"waiting"|"failed",
   detail?: string, next_step?: string, by: id|null, at: time, comment: {author_id, imported_name: string|null, text: string, created_at, github: boolean}|null, github: boolean}
 NeedsYou = {total: number, items: {reason: "question"|"plan"|"approval"|"waiting"|"failed"|"not_started"|"quiet"|"status", since: time, wait_cause?: string, detail?: string, next_step?: string, issue: Issue, question: Question|null, talk_agent_id?: id}[],
-  github: {project_id, issues: number, later: number}[], agents: AgentNeed[]}
+  questions: Question[], github: {project_id, issues: number, later: number}[], agents: AgentNeed[]}
 AgentNeed = {kind: "signed_out"|"runner_away"|"disk_low"|"unpushed"|"proposal"|"brain_change", id, project_id?: id, runner_id?: id, runner_name?: string, agent_id?: id, issue_id?: id, issue_key?: string, program?: string, title?: string, commits?: number, reason: string, next_step: string, since: time}
 Label = {id, workspace_id, name, color}   // color: gray red orange amber green teal blue indigo purple pink
 ```
@@ -752,8 +752,11 @@ in progress, counts as having worked on it. An agent cannot finish an issue that
 | GET `/issues/{issue}/runs` | | AgentRun[] (`from_job: true` when started by a runner job key), newest first |
 | PATCH `/issues/{issue}/run` | `{line?, url?}` | AgentRun |
 | POST `/issues/{issue}/questions` | `{body, explanation?, options: string[]}` or `{plan}` | Question |
-| POST `/questions/{id}/answer` | `{answer}` | Question |
-| POST `/questions/{id}/agent-answer` | `{answer, to_person?}` | Question (401 without sign-in; 403 unless authorized agent) |
+| POST `/projects/{id}/questions` | `{body, explanation?, options: string[], to_user_id}` | Question (401 without sign-in; standalone, visible only to the two people and their agents) |
+| GET `/questions/{id}` | | Question (404 for standalone questions if caller is not one of the two people or their agents) |
+| POST `/questions/{id}/seen` | | Question (marks `seen_at`/`seen_by` once when a caller who may answer opens it; asker ignored) |
+| POST `/questions/{id}/answer` | `{answer, ask_back?}` | Question |
+| POST `/questions/{id}/agent-answer` | `{answer, ask_back?, to_person?, to_user_id?}` | Question (401 without sign-in; 403 unless authorized agent) |
 | POST `/questions/{id}/agent-plan` | `{decision: "approve"|"send_back"|"pass_on", note?}` | Question (401 without sign-in; 403 unless agent strictly above) |
 | POST `/issues/{issue}/agent-messages` | `{to, text, waits?}` | MessageAgentResult (401 without sign-in; 403 unless agent) |
 | POST `/questions/{id}/withdraw` | | Question |
@@ -818,8 +821,10 @@ IssueDetail = Issue & {description, imported_name: string|null, urls: IssueUrl[]
   question: Question|null, plan: Question|null, run: AgentRun|null, run_count: number, job: AgentJob|null, review: IssueReview|null, error: IssueError|null, stop: {by: id|null, at: time, handover: boolean}|null,
   github: IssueGitHub|null, outside: boolean}
 Handover = {id, issue_id, author_id, imported_name: string|null, done: string, not_done: string, location: string, watch_out: string, created_at}
-Question = {id, issue_id, kind: "question"|"plan", asked_by, imported_name: string|null, body: string, explanation: string, options: string[],
-  state: "open"|"answered"|"withdrawn"|"closed", answer: string|null, approved: boolean|null, answered_by, answered_name: string|null, for_person: boolean, passed_on_by: id|null, to_user_id: id|null, comment_id, created_at, closed_at}
+Question = {id, issue_id: id|null, project_id: id|null, kind: "question"|"plan", asked_by, imported_name: string|null, body: string, explanation: string, options: string[],
+  state: "open"|"answered"|"withdrawn"|"closed", answer: string|null, approved: boolean|null, answered_by, answered_name: string|null, for_person: boolean, passed_on_by: id|null, to_user_id: id|null,
+  holds: boolean, waits_for_asker: boolean, seen_at: time|null, seen_by: id|null, closed_reason: null|"issue_finished"|"issue_taken"|"agent_stopped"|"agent_removed"|"imported", texts: QuestionText[], comment_id, created_at, closed_at}
+QuestionText = {id, question_id: id, author_id: id|null, imported_name: string|null, body: string, created_at}
 AgentRun = {id, issue_id, agent_id, program: string, started_at, last_seen_at: time|null, ended_at,
   result: null|"done"|"review"|"given_back"|"taken_back"|"stopped"|"replaced", line: string, line_at: time|null, url: string, usage: RunUsage|null, from_job: boolean}
 RunUsage = {tokens: number, input: number, cache_write: number, cache_read: number, output: number, lines: UsageLine[]}
@@ -1666,9 +1671,9 @@ WikiImport = {pages: {path: string, parent: string|null, title, icon, state: "dr
 - A page has `replaced_by`, the ID of another one in the file, otherwise `null`. Its `confirmed` is a Confirmation or `null`, only for the
   reader: an import leaves it out, because nobody confirmed the page there. Reminders are in no file.
 - `handovers: [{id, issue_id, author_id, imported_name, done, not_done, location, watch_out, created_at}]` are the
-  handover notes of the issues, and `questions: [{id, issue_id, kind, asked_by, imported_name, body, explanation,
-  options: string[], state, answer, approved, answered_by, answered_name, comment_id, created_at, closed_at}]` what agents
-  asked and planned. `state` is `open`, `answered`, `withdrawn` or `closed`; an open question arrives as `closed`, because an
+  handover notes of the issues, and `questions: [{id, issue_id, project_id, kind, asked_by, imported_name, body, explanation,
+  options: string[], state, answer, approved, answered_by, answered_name, holds, waits_for_asker, seen_at, seen_by, closed_reason, texts, comment_id, created_at, closed_at}]` what agents
+  asked and planned. Questions without an issue are included in an export only when the exporting person is one of the two sides. `state` is `open`, `answered`, `withdrawn` or `closed`; an open question arrives as `closed`, because an
   import starts no agent, and so does an approved plan that an API key imports, because no key approves one; `failed` says so. `project` carries `agent_quiet_minutes`, `agent_take_back` and `agent_text`; the text
   is left out when an API key imports, and `failed` says so. Who works on an issue right now is not included, and neither are the runs of agents.
 - Anybody can write such a file, so it proves nothing about others. Issues, comments, time entries,
@@ -2032,7 +2037,7 @@ AgentMCPServer = {id, name, url, has_key: boolean, enabled: boolean, builtin: st
 - A pull request closed without merging stops the open job, moves the issue to `waiting` with `"The pull request was closed without merging"`, and emits `issue.pull_closed`. Reopening, retry, or a human comment continues the work.
 - Human edits to an issue's title or description coalesce for 2 minutes into a single `issue_changed` input on a running job (agent edits, labels, rank, and dates send nothing). Moving an issue to backlog or adding an open blocker sends `issue_backlog` or `issue_blocked` to a running job while queued jobs wait as before.
 - When a job with a repository ends `done` without any commit and without a pull request, its `detail` is `"Done without changes to code"`.
-- Completed failing CI suites and merge conflicts on open non-fork pull requests whose head commit was pushed by a runner job wake the same agent in the same session (reasons `ci` and `conflict`, `repo.merge_default: true` for conflicts), once per `(head, check_suite)` and `(head, conflict)`, up to `agents_ci_attempts` per issue (then the issue and job move to `waiting`). Failed CI prompts and mid-job `ci` inputs wrap check names, URLs, and sanitized logs inside nonce-tagged untrusted external data markers (at most 8 KB total, extracted from the failed workflow step(s) by API step timestamps with error lines first, or the log tail when timestamps do not match, streaming at most 512 KB in memory). Green CI moves the issue to review once per head commit; a new push while already in review with a stale `ok` verdict queues another review round (within `agents_review_rounds`).
+- Completed failing CI suites and merge conflicts on open non-fork pull requests whose head commit was pushed by a runner job wake the same agent in the same session (reasons `ci` and `conflict`, `repo.merge_default: true` for conflicts), once per `(head, check_suite)` and `(head, conflict)`, up to `agents_ci_attempts` per issue (then the issue and job move to `waiting`). Failed CI prompts and mid-job `ci` inputs wrap check names, URLs, and sanitized logs inside nonce-tagged untrusted external data markers (at most 8 KB total, extracted from the failed workflow step(s) by API step timestamps with error lines first, or the log tail when timestamps do not match, streaming at most 512 KB in memory). Green CI moves the issue to review once per head commit, except that after a `changes` verdict it does not move the issue back to review or count a round while every first-parent commit since that verdict's head is a clean merge of the base branch (a commit of work, a merge with manual conflict resolutions, or unknown history/errors count as new work); a new push while already in review with a stale `ok` verdict queues another review round (within `agents_review_rounds`).
 - At most one job of an issue is handed out at a time across all agents and runners; other queued jobs of that issue wait with `detail` explaining why and wake automatically when the handed-out job ends, stops, or is canceled.
 - A handed-out job counts as `running` only when the next poll names it in `running`; otherwise (including after a canceled poll response) it is handed out again with the same `attempt` and a new key (revoking the old one). A running job absent from `running` is re-queued once with reason `resume`, and moved to `waiting` on the second interruption.
 - Changes made with the key of a running or handed-out job (such as resolving the issue or reassigning it to a reviewer) never end that job; it stays active until `/runner/jobs/{id}/end`. Changes by anyone else, trash, lost access, and pause still end it.
@@ -2121,7 +2126,7 @@ follow the rules of this document and call the same services. `task_id` takes an
 | `update_task_link` | `link_id, title?, state?` | write |
 | `delete_task_link` | `link_id` | delete |
 | `claim_task` | `task_id?, project?, workspace?, due_date?`; without `task_id` the next ready task of `project` | write |
-| `ask_question` | `task_id, workspace?, question, explanation?, options`, `task_id, workspace?, plan` or `task_id, workspace?, withdraw`; optional `for_person?, to?` (human member with write access; `"me"` refused for agents) | write |
+| `ask_question` | `task_id?, project?, question_id?, workspace?, question, explanation?, options`, `plan`, or `withdraw`; optional `for_person?, to?` (`to` lets any writable agent ask on any task or without a task using `project`; `"me"` refused for agents) | write |
 | `duplicate_task` | `task_id, workspace?, title?` | write |
 | `update_tasks` | `task_ids` (at most 100), `workspace?, status?, priority?, assignee?, sprint?, parent?, start_date?, due_date?, add_labels?, remove_labels?, archived?` | write |
 | `update_project` | `project, workspace?, name?, description?, icon?` | write |
@@ -2145,8 +2150,8 @@ follow the rules of this document and call the same services. `task_id` takes an
 | `watch` | `task_id?` or `page_id?`, `workspace?, stop?` | write |
 | `team_status` | `project, workspace?, since?` (fresh team states, waiting counts, finished work since ISO timestamp, waiting items with optional `for`, ready PRs) | read |
 | `stop_agent_job` | `task_id, workspace?` (external agent in `works_for_agents` or team ancestor) | write |
-| `answer_question` | `task_id, workspace?, answer, to_person?, to?` (agent strictly above on active job when `agents_answer=above`, or pass on to a person, optionally naming one with `to`) | write |
-| `decide_plan` | `task_id, workspace?, decision: approve\|send_back\|pass_on, note?, to?` (agent strictly above on active job when `agents_plans=above`, unless `plan_person`; `to` only with `pass_on`) | write |
+| `answer_question` | `task_id?` or `question_id?`, `workspace?, answer, ask_back?, to_person?, to?` (owner's connected program or non-confined chat job, agent above on active job when `agents_answer=above`, or asker replying when `waits_for_asker`; 10 agent follow-ups max) | write |
+| `decide_plan` | `task_id?` or `question_id?`, `workspace?, decision: approve\|send_back\|pass_on, note?, to?` (owner's connected program or non-confined chat job even when `plan_person`; agent above on active job when `agents_plans=above` unless `plan_person`; `to` only with `pass_on`) | write |
 | `message_agent` | `to, task, text (<=4000), waits?` (marked comment + fenced input; above/below, or siblings when `agents_side=true`; replies to messages from a talk return to that talk; 20/h, 60/d per issue) | write |
 | `propose_agent` | `project, workspace?, role, program, model?, effort?, instructions?, reason?` (top team agent only, max 5 open) | write |
 | `order_builds` | `project, workspace?, task_ids: string[]` (top team agent only; project issues only) | write |
@@ -2166,8 +2171,7 @@ follow the rules of this document and call the same services. `task_id` takes an
   12 KB at most, its description included. `cut` says for each part that did not fit how much is there
   and which tool reads the rest. Without `include` nothing is cut, and `handover_at` and `handover_count` say when there are notes.
 - `update_task` takes `handover: {done, not_done, where, watch_out}`, a new note.
-- `get_task` has `question: {state, by, at, question, explanation?, options?, for_person?, for?, passed_on_by?, answer?, answered_by?, answered_at?}`, the newest
-  one of the task, also when a plan came after it. `ask_question` answers `{question?, plan?, next?}`; `next` says how to read the answer later.
+- `get_task` accepts `task_id` or standalone `question_id` (marking seen when an answering agent opens it). On tasks, `question` is `{id, project_id?, state, by, at, question, explanation?, options?, for_person?, for?, passed_on_by?, holds?, waits_for_asker?, seen_at?, seen_by?, closed_reason?, texts?, answer?, answered_by?, answered_at?}` (the open holding one, else newest open, else newest), with `open_questions` listing all open questions when more than one exists. `ask_question` answers `{question?, plan?, next?}`.
 - `get_task` and `claim_task` have `plan: {state: "needed"|"waiting"|"approved"|"sent_back", by?, at?, plan?, for_person?, for?, passed_on_by?, answer?, answered_by?, answered_at?,
   next?}` when there is one or an agent has to hand one in, and not one that was taken back, and `stopped: {by?, at, note}` when a person stopped the agent.
 - `update_task` takes `doing`, the `line` of the run. Alone it answers `{key, doing}`. When it could not be kept beside another change, `next` says why.
@@ -2362,7 +2366,7 @@ Projects expose two reviewer settings on `PATCH /projects/{id}` (signed-in proje
 - `agents_reviewer_id`: user or agent ID with write access to the project (`""` clears it). Setting an agent requires `mayStartAgentSetup` for the person who sets it, and that check runs again before every review job starts.
 - `agents_review_rounds`: integer from `1` to `10` (default `3`).
 
-When an agent moves an issue into the review stage (directly or through green CI in `checkAgentPulls`), the reviewer is woken: a human receives an `issue.review_needed` notification, and an agent receives a queued job with reason `review` on the same issue. An author never reviews its own work; project managers are notified instead. Review rounds count per issue since the latest `restarted_at` on `agent_jobs`. When the limit is reached, the issue waits (`agent_state: "waiting"`) and notifies project managers.
+When an agent moves an issue into the review stage (directly or through green CI in `checkAgentPulls`), the reviewer is woken: a human receives an `issue.review_needed` notification, and an agent receives a queued job with reason `review` on the same issue. An author never reviews its own work; project managers are notified instead. For automated review checks, an agent that only had the issue before it was in progress (`backlog` or `todo`), wrote or received messages on it, and pushed no commits is not counted as an author; any agent that had it while in progress or pushed any commit for it (including an earlier head) stays an author, and rules for people (and the `other` standard) remain unchanged. After a `changes` verdict, green CI re-opens review only when there is new work since that verdict's head commit (not for the same commit or clean merges of the base branch; conflicts resolved by hand and unknown history count as new work). Review rounds count per issue since the latest `restarted_at` on `agent_jobs`. When the limit is reached, the issue waits (`agent_state: "waiting"`) and notifies project managers.
 
 | Method and path | Body | Answer |
 |---|---|---|

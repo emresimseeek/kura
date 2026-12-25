@@ -18,6 +18,8 @@ All notable changes are listed here. The format follows
 - A job that waits ends when its issue is given to somebody else.
 - An agent that asks other agents from its chat gets their answers back in that chat, and says who did not answer and why.
 - Agents can name the person a question or plan waits for (when asking or passing it on), so only that person is notified and sees it in Needs you while they can still write in the project.
+- Questions can now be asked without an issue (visible only to the two people and their agents, with no email or webhook), without holding another agent's issue when `to` is named, with follow-up ask-back exchanges (up to 10 texts by agents), seen tracking (`POST /questions/{id}/seen` and MCP reads), and close reasons (`closed_reason`).
+- A person's connected program or non-confined chat agent can answer questions and decide plans that wait for its owner (including `for_person` questions and `plan_person` plans), and an agent above may answer `for_person` questions for its own owner. The MCP waiting notice asks agents to answer what they know and ask their owner only when they do not know.
 - A person's own MCP client hears when open questions or plans in projects its key reaches wait for its owner: once in the connect instructions and once after the next tool call for new ones, by key and count only.
 - Questions and plans of agents that wait for you stand in the chat with the agent, with their choices as buttons, and can be answered there.
 - The menu of a GitHub App in the settings leads to the Kura logo and to the page at GitHub where it is uploaded.
@@ -31,6 +33,11 @@ All notable changes are listed here. The format follows
 - `get_task` with `include` (and `claim_task`) now shortens blockers, comments, pages and other supporting lists first so the whole description, newest handover, question and plan stay intact unless they exceed the 12 KB limit on their own.
 - `get_project` over MCP now includes `agents` with `merge`, `rights` (noting `full rights only` when not `full`), `reviewer` name (or `null`), `review_rounds`, and `ci_attempts`.
 - Lists of tasks over MCP now omit `id` (use `key`), replace `parent_id` with `parent` (the parent's key), and omit `assignee_id` when `assignee` uniquely identifies that member in the workspace. The REST API is unchanged.
+- An agent that only hands an issue out before it is in progress (and pushes nothing for it, even if it wrote or received messages on it) can now
+  review the issue instead of falling back to a manager. Any agent that had it in progress or pushed any commit, including an earlier one, stays an
+  author, and rules for people remain unchanged.
+- After a review requests changes, green CI no longer opens another review round until there is new work beyond the reviewed commit (ignoring clean
+  merges of the base branch). Merges with conflict resolutions and unknown history still count as new work.
 - On the project **Agents** page, the selected agent's panel (**Chat**, **Runs**, **Brain**, **Settings**) now sits beside the team tree or indented list with a resizable divider; narrow windows show the list first and open the chat over the full area with Back support.
 - The **Talk** tab is now called **Chat**, and old links with `view=canvas` or `view=list` drop `view` automatically.
 - The page **MCP servers** in the account settings is now called **Documentation servers**, because agents on a runner read documentation there.
@@ -65,6 +72,7 @@ All notable changes are listed here. The format follows
   of the agent instead of a page that only administrators can see.
 - The time fields of the quiet hours of a runner show the whole time on a phone.
 - `browser_act` understands key chords such as `Shift+Enter`, `Control+A` and `Meta+Enter`.
+- Handing an issue over now cancels all waiting and queued jobs of the old agent (not only `assigned`), moves unread human, agent, and pull-request messages once to the new agent's job with their author, order, and outside-text marks intact, notifies waiting chats right away that the old agent's job ended, and keeps `review` jobs and chats untouched.
 
 ## [2.2.1] - 2026-12-25
 

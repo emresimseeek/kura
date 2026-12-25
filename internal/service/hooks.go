@@ -124,6 +124,9 @@ func (e Event) hookKind() (kind string, fields []string) {
 		}
 		return e.Kind, nil
 	case "agent.answered":
+		if e.IssueID == nil || e.Field != "" {
+			return "", nil
+		}
 		// The agent is to go on, as if it was assigned again.
 		return "agent.assigned", nil
 	case "sprint.updated":

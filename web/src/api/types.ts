@@ -1030,9 +1030,19 @@ export interface IssueError {
  * What the agent of an issue needs to know from a person. While it is open the agent waits. A plan
  * is one too: body is its text, and answer what the person wrote, which can be empty.
  */
+export interface QuestionText {
+  id: string;
+  question_id: string;
+  author_id: string | null;
+  imported_name: string | null;
+  body: string;
+  created_at: number;
+}
+
 export interface Question {
   id: string;
-  issue_id: string;
+  issue_id: string | null;
+  project_id?: string | null;
   kind: "question" | "plan";
   asked_by: string | null;
   /** The agent in an imported file, when asked_by is null. */
@@ -1050,6 +1060,18 @@ export interface Question {
   for_person?: boolean;
   passed_on_by?: string | null;
   to_user_id?: string | null;
+  holds?: boolean;
+  waits_for_asker?: boolean;
+  seen_at?: number | null;
+  seen_by?: string | null;
+  closed_reason?:
+    | "issue_finished"
+    | "issue_taken"
+    | "agent_stopped"
+    | "agent_removed"
+    | "imported"
+    | null;
+  texts?: QuestionText[];
   answered_name: string | null;
   /** The answer in the thread. */
   comment_id: string | null;
@@ -2391,6 +2413,8 @@ export interface NeedsYou {
   /** Of all of them. The answer holds the first ones. */
   total: number;
   items: Need[];
+  /** Open questions without an issue waiting for the caller. Counted in total. */
+  questions?: Question[];
   /** Projects with a box in which something waits. Not in the total. A stored answer may lack it. */
   github?: GitNeed[];
   /** Runner, program, proposal, and brain items waiting for the caller. Not in the total. */

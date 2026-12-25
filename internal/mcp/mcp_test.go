@@ -273,12 +273,12 @@ func TestBatchLimit(t *testing.T) {
 }
 
 // Every agent pays for the definitions in every session.
-// Every session pays for these texts. The teamwork tools of 2.2 took the limit from 48,000 to 49,500.
+// Every session pays for these texts. The teamwork tools of 2.2 took the limit from 48,000 to 49,500, and question IDs/ask-back/standalone support took it to 50,300.
 func TestDefinitionsStaySmall(t *testing.T) {
 	each(t, func(t *testing.T, w *world) {
 		c := connect(t, w.Service, w.owner, service.APIKeyInput{Scopes: []string{"read", "write", "delete"}})
 		size := len(must(json.Marshal(c.tools()))(t))
-		if t.Logf("%d bytes of tools, %d of instructions", size, len(instructions)); size > 49_500 || len(instructions) > 3_000 {
+		if t.Logf("%d bytes of tools, %d of instructions", size, len(instructions)); size > 50_300 || len(instructions) > 3_000 {
 			t.Error("the definitions have become too large. Make texts shorter or put tools together")
 		}
 	})

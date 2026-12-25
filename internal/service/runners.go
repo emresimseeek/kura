@@ -1895,7 +1895,7 @@ func (s *Service) RetryJobWith(ctx context.Context, a Actor, id string, in Retry
 					if err := is.goesOn(ctx, q, a); err != nil {
 						return err
 					}
-					if err := s.releaseAgent(ctx, q, a, &is); err != nil {
+					if err := s.releaseAgent(ctx, q, a, &is, closedIssueTaken); err != nil {
 						return err
 					}
 					if err := q.Exec(ctx, `UPDATE issues SET agent_state = ?, agent_state_at = ? WHERE id = ?`, agentQueued, s.clock().UnixMilli(), is.ID); err != nil {
@@ -3052,17 +3052,8 @@ func (s *Service) handoffJob(ctx context.Context, ra RunnerActor, seq, now int64
 		if !allowed {
 			return s.endJobRow(ctx, q, systemActor, j, jobCanceled, "Access or setup changed", true)
 		}
-		if j.TalkID == nil && j.IssueID != nil && j.Reason == "assigned" {
-			same := false
-			if is.AssigneeID != nil {
-				same, err = sameAgent(ctx, q, *is.AssigneeID, *j.AgentID)
-				if err != nil {
-					return err
-				}
-			}
-			if !same {
-				return s.endJobRow(ctx, q, systemActor, j, jobCanceled, "Given to somebody else", true)
-			}
+		if canceled, err := s.cancelIfReassignedAtHandoff(ctx, q, is, j); err != nil || canceled {
+			return err
 		}
 		if err := applyTeamNodeOverrides(ctx, q, p.ID, *j.AgentID, &setup); err != nil {
 			return err
@@ -4686,12 +4677,91 @@ func callerHasActiveJobInProject(ctx context.Context, q *store.Q, a Actor, proje
 	return ok, err
 }
 
-// mayAnswerQuestion reports whether agent actor a may answer open question x on is.
-func mayAnswerQuestion(ctx context.Context, q *store.Q, a Actor, p Project, is Issue, x Question) (bool, error) {
-	if a.Kind != "agent" || a.UserID == "" || !a.allows(ScopeWrite) {
+// isOwnerDirectCaller reports whether a is a connected program or an active,
+// non-confined chat job of its owner in projectID.
+func isOwnerDirectCaller(ctx context.Context, q *store.Q, a Actor, projectID string) (bool, error) {
+	if a.Kind != "agent" || a.UserID == "" || !a.allows(ScopeWrite) || a.outsideConfined() {
 		return false, nil
 	}
-	if p.AgentsAnswer != answerAbove || x.Kind != kindQuestion || x.ForPerson || x.State != "open" || x.AskedBy == nil {
+	if a.JobID == "" {
+		return a.agentType == agentProgram, nil
+	}
+	active, err := callerHasActiveJobInProject(ctx, q, a, projectID)
+	if err != nil || !active {
+		return false, err
+	}
+	var isTalk bool
+	if err := q.Get(ctx, &isTalk, `SELECT talk_id IS NOT NULL AND issue_id IS NULL AND NOT outside_issue FROM agent_jobs WHERE id = ?`, a.JobID); store.NotFound(err) {
+		return false, nil
+	} else if err != nil {
+		return false, err
+	}
+	return isTalk, nil
+}
+
+// waitsForOwner reports whether open question or plan x currently waits for
+// human ownerID in project p, reusing needsCaller for issue-linked items.
+func waitsForOwner(ctx context.Context, q *store.Q, ownerID string, p Project, x Question) (bool, error) {
+	if ownerID == "" || x.State != "open" {
+		return false, nil
+	}
+	if x.WaitsForAsker {
+		askerOwner, _, err := questionParties(ctx, q, x)
+		if err != nil || askerOwner == "" || ownerID != askerOwner {
+			return false, err
+		}
+		lvl, err := actorProjectLevel(ctx, q, ownerID, p.ID)
+		return err == nil && lvl >= canWrite, err
+	}
+	if x.IssueID == nil {
+		if x.ToUserID == nil || *x.ToUserID != ownerID {
+			return false, nil
+		}
+		lvl, err := actorProjectLevel(ctx, q, ownerID, p.ID)
+		return err == nil && lvl >= canWrite, err
+	}
+	var waits bool
+	err := q.Get(ctx, &waits, `SELECT COALESCE((`+needsCaller+`), FALSE)
+		FROM issues i
+		JOIN projects p ON p.id = i.project_id
+		JOIN statuses st ON st.id = i.status_id
+		JOIN workspace_members wm ON wm.workspace_id = p.workspace_id AND wm.user_id = ?
+		JOIN questions x ON x.id = ? AND x.issue_id = i.id AND x.state = 'open'
+		LEFT JOIN users ag ON ag.id = i.assignee_id AND ag.kind = 'agent'
+		WHERE i.id = ?`, ownerID, ownerID, ownerID, ownerID, ownerID, ownerID, x.ID, *x.IssueID)
+	if store.NotFound(err) {
+		return false, nil
+	}
+	return waits, err
+}
+
+// mayAnswerForOwner reports whether a (a connected program or non-confined chat job)
+// belongs to the person x currently waits for and may answer or decide it directly.
+func mayAnswerForOwner(ctx context.Context, q *store.Q, a Actor, p Project, x Question) (bool, error) {
+	ok, err := isOwnerDirectCaller(ctx, q, a, p.ID)
+	if err != nil || !ok {
+		return false, err
+	}
+	if x.Kind == kindPlan && x.WaitsForAsker {
+		return false, nil
+	}
+	callerMain, err := mainAgent(ctx, q, a.UserID)
+	if err != nil || callerMain == "" {
+		return false, err
+	}
+	callerOwner, err := agentOwner(ctx, q, callerMain)
+	if err != nil || callerOwner == "" {
+		return false, err
+	}
+	return waitsForOwner(ctx, q, callerOwner, p, x)
+}
+
+// mayAnswerQuestion reports whether agent actor a may answer open question x on is.
+func mayAnswerQuestion(ctx context.Context, q *store.Q, a Actor, p Project, is Issue, x Question) (bool, error) {
+	if a.Kind != "agent" || a.UserID == "" || !a.allows(ScopeWrite) || a.outsideConfined() {
+		return false, nil
+	}
+	if p.AgentsAnswer != answerAbove || x.Kind != kindQuestion || x.State != "open" || x.AskedBy == nil || x.WaitsForAsker {
 		return false, nil
 	}
 	if outside, err := isOutsideIssue(ctx, q, is.ID); err != nil || outside {
@@ -4708,7 +4778,20 @@ func mayAnswerQuestion(ctx context.Context, q *store.Q, a Actor, p Project, is I
 	if active, err := callerHasActiveJobInProject(ctx, q, a, p.ID); err != nil {
 		return false, err
 	} else if !active {
+		if x.ForPerson {
+			return false, nil
+		}
 		return worksForAgent(ctx, q, a, askedMain, p.ID)
+	}
+	if x.ForPerson {
+		callerOwner, err := agentOwner(ctx, q, callerMain)
+		if err != nil || callerOwner == "" {
+			return false, err
+		}
+		waits, err := waitsForOwner(ctx, q, callerOwner, p, x)
+		if err != nil || !waits {
+			return false, err
+		}
 	}
 	if setup, sErr := loadSetup(ctx, q, askedMain); sErr == nil && setup.WorksFor == worksForOwner {
 		callerOwner, err := agentOwner(ctx, q, callerMain)
@@ -5547,7 +5630,7 @@ func (s *Service) RunnerHasOpenQuestion(ctx context.Context, ra RunnerActor, job
 		if j.IssueID == nil {
 			return nil
 		}
-		return q.Get(ctx, &out.Open, `SELECT EXISTS (SELECT 1 FROM questions WHERE issue_id = ? AND state = 'open')`, *j.IssueID)
+		return q.Get(ctx, &out.Open, `SELECT EXISTS (SELECT 1 FROM questions WHERE issue_id = ? AND state = 'open' AND holds)`, *j.IssueID)
 	})
 	return out, err
 }

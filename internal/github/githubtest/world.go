@@ -366,6 +366,7 @@ type commit struct {
 	at      time.Time
 	pulls   []int64
 	build   string
+	files   []github.CommitFile
 }
 
 type pull struct {
@@ -634,9 +635,53 @@ func (r *Repo) commit(message, author string, parents []string) *commit {
 // Commit adds a commit to a branch and returns its ID. An author that ends with
 // [bot] is a bot.
 func (r *Repo) Commit(branch, author, message string) string {
+	return r.CommitWithFiles(branch, author, message)
+}
+
+// CommitWithFiles adds a commit with explicit changed file metadata to branch.
+func (r *Repo) CommitWithFiles(branch, author, message string, files ...github.CommitFile) string {
 	r.f.mu.Lock()
 	defer r.f.mu.Unlock()
 	c := r.commit(message, author, []string{r.branches[branch]})
+	c.files = append([]github.CommitFile(nil), files...)
+	r.branches[branch] = c.sha
+	r.f.tick()
+	r.tell("push", map[string]any{"ref": "refs/heads/" + branch, "after": c.sha})
+	return c.sha
+}
+
+// MergeBranch appends a two-parent merge commit merging other into branch.
+// Leave files empty to represent a clean merge, or pass files to simulate conflict
+// resolution or manual edits inside the merge commit.
+func (r *Repo) MergeBranch(branch, other, author, message string, files ...github.CommitFile) string {
+	r.f.mu.Lock()
+	defer r.f.mu.Unlock()
+	p1 := r.branches[branch]
+	p2 := r.resolve(other)
+	if p1 == "" || p2 == "" {
+		panic(fmt.Sprintf("unknown branch or commit: %q %q", branch, other))
+	}
+	c := r.commit(message, author, []string{p1, p2})
+	if len(files) > 0 {
+		c.files = append([]github.CommitFile(nil), files...)
+	}
+	r.branches[branch] = c.sha
+	r.f.tick()
+	r.tell("push", map[string]any{"ref": "refs/heads/" + branch, "after": c.sha})
+	return c.sha
+}
+
+// MultiParentCommit appends a commit with arbitrary parent refs to branch (for testing octopus or orphan commits).
+func (r *Repo) MultiParentCommit(branch, author, message string, parents ...string) string {
+	r.f.mu.Lock()
+	defer r.f.mu.Unlock()
+	resolved := make([]string, 0, len(parents))
+	for _, p := range parents {
+		if sha := r.resolve(p); sha != "" {
+			resolved = append(resolved, sha)
+		}
+	}
+	c := r.commit(message, author, resolved)
 	r.branches[branch] = c.sha
 	r.f.tick()
 	r.tell("push", map[string]any{"ref": "refs/heads/" + branch, "after": c.sha})

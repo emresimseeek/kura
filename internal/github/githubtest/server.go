@@ -567,6 +567,30 @@ func (f *Fake) asReader(r *http.Request, g *grant, repo *Repo, rest []string) an
 			return ok(map[string]any{"state": "pending", "total_count": 0, "statuses": []any{}})
 		}
 		return ok(map[string]any{"state": state, "total_count": 1, "statuses": []map[string]any{{"state": state}}})
+	case len(rest) == 2 && rest[0] == "commits" && r.Method == http.MethodGet:
+		if !g.allows("contents", "read") {
+			return refuse(http.StatusForbidden, "Resource not accessible by integration")
+		}
+		sha := repo.resolve(rest[1])
+		c := repo.commits[sha]
+		if c == nil {
+			return notFound
+		}
+		parents := make([]map[string]any, 0, len(c.parents))
+		for _, p := range c.parents {
+			if p != "" {
+				parents = append(parents, map[string]any{"sha": p})
+			}
+		}
+		files := c.files
+		if files == nil {
+			files = []github.CommitFile{}
+		}
+		return ok(map[string]any{
+			"sha":     c.sha,
+			"parents": parents,
+			"files":   files,
+		})
 	case len(rest) == 2 && rest[0] == "compare" && r.Method == http.MethodGet:
 		if !g.allows("contents", "read") {
 			return refuse(http.StatusForbidden, "Resource not accessible by integration")
@@ -583,8 +607,9 @@ func (f *Fake) asReader(r *http.Request, g *grant, repo *Repo, rest []string) an
 		for _, c := range repo.upTo(baseSHA) {
 			baseSet[c.sha] = true
 		}
+		headList := repo.upTo(headSHA)
 		headSet := map[string]bool{}
-		for _, c := range repo.upTo(headSHA) {
+		for _, c := range headList {
 			headSet[c.sha] = true
 		}
 		ahead, behind := 0, 0
@@ -598,6 +623,35 @@ func (f *Fake) asReader(r *http.Request, g *grant, repo *Repo, rest []string) an
 				behind++
 			}
 		}
+		mergeBase := ""
+		var mergeBaseOrder int64 = -1
+		for _, c := range headList {
+			if baseSet[c.sha] && c.order > mergeBaseOrder {
+				mergeBase = c.sha
+				mergeBaseOrder = c.order
+			}
+		}
+		files := []github.CommitFile{}
+		if headCommit := repo.commits[headSHA]; headCommit != nil && len(headCommit.parents) == 2 && headCommit.parents[0] == baseSHA && headCommit.files != nil {
+			files = append(files, headCommit.files...)
+		} else {
+			byFile := map[string]github.CommitFile{}
+			var order []string
+			for _, c := range headList {
+				if baseSet[c.sha] {
+					continue
+				}
+				for _, f := range c.files {
+					if _, seen := byFile[f.Filename]; !seen {
+						order = append(order, f.Filename)
+					}
+					byFile[f.Filename] = f
+				}
+			}
+			for _, name := range order {
+				files = append(files, byFile[name])
+			}
+		}
 		status := "identical"
 		switch {
 		case ahead > 0 && behind > 0:
@@ -608,12 +662,14 @@ func (f *Fake) asReader(r *http.Request, g *grant, repo *Repo, rest []string) an
 			status = "behind"
 		}
 		return ok(map[string]any{
-			"status":    status,
-			"ahead_by":  ahead,
-			"behind_by": behind,
+			"status":        status,
+			"ahead_by":      ahead,
+			"behind_by":     behind,
+			"total_commits": ahead,
 			"merge_base_commit": map[string]any{
-				"sha": "",
+				"sha": mergeBase,
 			},
+			"files": files,
 		})
 	case len(rest) == 3 && rest[0] == "commits" && rest[2] == "check-suites" && r.Method == http.MethodGet:
 		if !g.allows("checks", "read") {

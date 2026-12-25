@@ -208,12 +208,12 @@ func TestImportAgentWork(t *testing.T) {
 		q := e.DB.Q()
 		e.ok(insertHandover(ctx, q, Handover{ID: "h", IssueID: is.ID, AuthorID: by, Done: "Half, see " + other.Key, Location: "branch x", CreatedAt: 5}))
 		options := toJSON([]string{"Red", "Blue"})
-		e.ok(insertQuestion(ctx, q, Question{ID: "q1", IssueID: is.ID, Kind: kindQuestion, AskedBy: by, Body: "Which color?", OptionsRaw: options, State: "answered",
-			Answer: ptr("Blue"), AnsweredBy: by, CommentID: &answer.ID, CreatedAt: 5, ClosedAt: ptr(int64(6))}))
-		e.ok(insertQuestion(ctx, q, Question{ID: "q2", IssueID: is.ID, Kind: kindQuestion, AskedBy: by, Body: "And now?", OptionsRaw: options, State: "open", CreatedAt: 7}))
+		e.ok(insertQuestion(ctx, q, Question{ID: "q1", IssueID: &is.ID, Kind: kindQuestion, AskedBy: by, Body: "Which color?", OptionsRaw: options, State: "answered",
+			Answer: ptr("Blue"), AnsweredBy: by, CommentID: &answer.ID, Holds: true, CreatedAt: 5, ClosedAt: ptr(int64(6))}))
+		e.ok(insertQuestion(ctx, q, Question{ID: "q2", IssueID: &is.ID, Kind: kindQuestion, AskedBy: by, Body: "And now?", OptionsRaw: options, State: "open", Holds: true, CreatedAt: 7}))
 		// An approved plan has no answer in words.
-		e.ok(insertQuestion(ctx, q, Question{ID: "q3", IssueID: is.ID, Kind: kindPlan, AskedBy: by, Body: "First this, then that", OptionsRaw: "[]", State: "answered",
-			Answer: ptr(""), Approved: ptr(true), AnsweredBy: by, CreatedAt: 8, ClosedAt: ptr(int64(9))}))
+		e.ok(insertQuestion(ctx, q, Question{ID: "q3", IssueID: &is.ID, Kind: kindPlan, AskedBy: by, Body: "First this, then that", OptionsRaw: "[]", State: "answered",
+			Answer: ptr(""), Approved: ptr(true), AnsweredBy: by, Holds: true, CreatedAt: 8, ClosedAt: ptr(int64(9))}))
 		file := []byte(e.export(e.p.ID))
 
 		res := must(e.Import(ctx, e.owner, e.ws.ID, ImportInput{Data: file, Key: "COPY"}))(t)
@@ -550,9 +550,9 @@ func TestImportQuestionPassedOnByAgent(t *testing.T) {
 		bot := e.agent(e.owner, "PassBot")
 		is := e.issue("Passed question", IssueInput{})
 		e.ok(insertQuestion(ctx, e.DB.Q(), Question{
-			ID: "q-pass", IssueID: is.ID, Kind: kindQuestion, AskedBy: &e.owner.UserID,
+			ID: "q-pass", IssueID: &is.ID, Kind: kindQuestion, AskedBy: &e.owner.UserID,
 			Body: "Which path?", OptionsRaw: toJSON([]string{"A", "B"}), State: "open",
-			ForPerson: true, PassedOnBy: &bot.UserID, CreatedAt: 10,
+			ForPerson: true, PassedOnBy: &bot.UserID, Holds: true, CreatedAt: 10,
 		}))
 		file := []byte(e.export(e.p.ID))
 

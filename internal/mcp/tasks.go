@@ -73,6 +73,7 @@ type taskDetail struct {
 	Handover      *handover  `json:"handover,omitempty"`
 	Handovers     []handover `json:"handovers,omitempty"`
 	Question      *question  `json:"question,omitempty"`
+	OpenQuestions []question `json:"open_questions,omitempty"`
 	Plan          *plan      `json:"plan,omitempty"`
 	Stopped       *stopped   `json:"stopped,omitempty"`
 	Blockers      []blocker  `json:"blockers,omitempty"`
@@ -347,12 +348,27 @@ func (c *call) detail(ctx context.Context, d service.IssueDetail, include []stri
 	if err != nil {
 		return out, err
 	}
+	var openQs []service.Question
+	if d.Question != nil || d.Plan != nil {
+		if openQs, err = c.s.OpenQuestions(ctx, c.a, d.ID); err != nil {
+			return out, err
+		}
+		for i := range openQs {
+			c.s.TryMarkQuestionSeen(ctx, c.a, &openQs[i])
+		}
+	}
 	asked := d.Question
 	if asked != nil && asked.Kind == kindPlan {
 		// What was answered before the plan is still of use.
 		if asked, err = c.s.LastQuestion(ctx, d.Issue); err != nil {
 			return out, err
 		}
+	}
+	if asked != nil {
+		c.s.TryMarkQuestionSeen(ctx, c.a, asked)
+	}
+	if d.Plan != nil {
+		c.s.TryMarkQuestionSeen(ctx, c.a, d.Plan)
 	}
 	var full service.ProjectDetail
 	personIDs := []string{deref(d.AssigneeID), deref(d.ReporterID)}
@@ -365,10 +381,13 @@ func (c *call) detail(ctx context.Context, d service.IssueDetail, include []stri
 		}
 	}
 	if asked != nil {
-		personIDs = append(personIDs, deref(asked.AskedBy), deref(asked.AnsweredBy), deref(asked.ToUserID), deref(asked.PassedOnBy))
+		personIDs = append(personIDs, questionPersonIDs(*asked)...)
+	}
+	if len(openQs) > 1 {
+		personIDs = append(personIDs, questionPersonIDs(openQs...)...)
 	}
 	if d.Plan != nil {
-		personIDs = append(personIDs, deref(d.Plan.AskedBy), deref(d.Plan.AnsweredBy), deref(d.Plan.ToUserID), deref(d.Plan.PassedOnBy))
+		personIDs = append(personIDs, questionPersonIDs(*d.Plan)...)
 	}
 	if d.Stop != nil {
 		personIDs = append(personIDs, deref(d.Stop.By))
@@ -405,6 +424,12 @@ func (c *call) detail(ctx context.Context, d service.IssueDetail, include []stri
 	}
 	if asked != nil {
 		out.Question = questionView(people, *asked)
+	}
+	if len(openQs) > 1 {
+		out.OpenQuestions = make([]question, len(openQs))
+		for i, oq := range openQs {
+			out.OpenQuestions[i] = *questionView(people, oq)
+		}
 	}
 	if out.Plan, err = c.planOf(ctx, people, d); err != nil {
 		return out, err
@@ -1266,17 +1291,41 @@ func (t *toolset) tasks() {
 		func(ctx context.Context, c *call, in listTasks) (any, error) { return c.listTasks(ctx, in) })
 
 	type getTask struct {
-		TaskRef
-		Include []string `json:"include,omitempty" jsonschema:"handover (newest note), handovers (all), comments, blockers, pages, code (pull requests, commits, builds)"`
+		TaskID     string   `json:"task_id,omitempty" jsonschema:"key/ID"`
+		QuestionID string   `json:"question_id,omitempty" jsonschema:"standalone question ID"`
+		Workspace  string   `json:"workspace,omitempty"`
+		Include    []string `json:"include,omitempty" jsonschema:"handover (newest note), handovers (all), comments, blockers, pages, code (pull requests, commits, builds)"`
 	}
 	get := func(ctx context.Context, c *call, in getTask) (any, error) {
-		d, _, err := c.task(ctx, in.TaskRef)
+		if in.QuestionID != "" && in.TaskID == "" {
+			x, err := c.s.Question(ctx, c.a, in.QuestionID)
+			if err != nil {
+				return nil, err
+			}
+			c.s.TryMarkQuestionSeen(ctx, c.a, &x)
+			p, err := c.questionProject(ctx, x)
+			if err != nil {
+				return nil, err
+			}
+			people, err := c.peopleFor(ctx, p.WorkspaceID, questionPersonIDs(x)...)
+			if err != nil {
+				return nil, err
+			}
+			if x.Kind == kindPlan {
+				return asked{Plan: planView(people, x)}, nil
+			}
+			return asked{Question: questionView(people, x)}, nil
+		}
+		if in.TaskID == "" {
+			return nil, refuse("Give task_id or question_id")
+		}
+		d, _, err := c.task(ctx, TaskRef{TaskID: in.TaskID, Workspace: in.Workspace})
 		if err != nil {
 			return nil, err
 		}
 		return c.detail(ctx, d, in.Include)
 	}
-	add(t, "get_task", reads, "Read one task with description, releases, subtasks, relations, linked pages, pull requests and files. With include, stays within 12 KB; cut says what was shortened and how to read it.", get)
+	add(t, "get_task", reads, "Read one task (or question_id). With include, stays within 12 KB; cut says what was shortened.", get)
 	t.claiming()
 	t.asking()
 
