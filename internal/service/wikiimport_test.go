@@ -481,7 +481,7 @@ func TestImportMentionsGone(t *testing.T) {
 // TestImportOnePage covers a Markdown file that is no ZIP.
 func TestImportOnePage(t *testing.T) {
 	for _, x := range []struct{ name, text, title, refused string }{
-		{"Nova_ Yatay ölçeklenebilir mimari.md", "Text", "Nova_ Yatay ölçeklenebilir mimari", ""},
+		{"Nova_ Ölçek ve mimari.md", "Text", "Nova_ Ölçek ve mimari", ""},
 		{"notes.MARKDOWN", "# Plan\n\nText", "Plan", ""},
 		{"README.md", "Text", "README", ""},
 		{`C:\docs\.hidden.md`, "Text", "hidden", ""},
