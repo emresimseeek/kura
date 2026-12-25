@@ -1,9 +1,8 @@
 package service
 
 import (
+	"cmp"
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"regexp"
 	"slices"
 	"strings"
@@ -202,7 +201,7 @@ func (s *Service) StartGitApp(ctx context.Context, a Actor, workspaceID string, 
 	}
 	receive := s.Cfg.BaseURL + "/api/v1/git/github/"
 	form.Manifest = github.Manifest(github.ManifestInput{
-		Name: gitAppName(slug), URL: s.Cfg.BaseURL, EventsURL: receive + st.Account + "/events", Quiet: !s.reachable(),
+		Name: gitAppName(cmp.Or(organization, slug)), URL: s.Cfg.BaseURL, EventsURL: receive + st.Account + "/events", Quiet: !s.reachable(),
 		CreatedURL: receive + "created", InstalledURL: receive + "installed",
 	})
 	return form, s.seal("git-app", toJSON(st)), nil
@@ -211,11 +210,11 @@ func (s *Service) StartGitApp(ctx context.Context, a Actor, workspaceID string, 
 // reachable is a guess: GitHub sends messages to https only, as we ask it to.
 func (s *Service) reachable() bool { return strings.HasPrefix(s.Cfg.BaseURL, "https://") }
 
-// gitAppName is a name that no other app at GitHub has. They end at 34 characters.
-func gitAppName(slug string) string {
-	b := make([]byte, 3)
-	rand.Read(b)
-	return "Kura " + strings.Trim(slug[:min(len(slug), 22)], "-") + " " + hex.EncodeToString(b)
+// gitAppName suggests how the app is called. Commits and pull requests of agents
+// appear under this name, so it says what works there and for whom. It can be changed
+// on the page of GitHub, which also says when it is taken. Names end at 34 characters.
+func gitAppName(owner string) string {
+	return "Kura Agent " + strings.Trim(owner[:min(len(owner), 23)], "-")
 }
 
 var errGitConnected = fail(409, "git_connected", "This GitHub account is connected already")

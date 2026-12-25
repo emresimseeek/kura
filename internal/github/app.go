@@ -97,6 +97,7 @@ func Manifest(in ManifestInput) string {
 	raw, _ := json.Marshal(map[string]any{
 		"name":                in.Name,
 		"url":                 in.URL,
+		"description":         "Connects Kura, an issue tracker, with repositories, and is the author of what its agents push.",
 		"hook_attributes":     map[string]any{"url": in.EventsURL, "active": !in.Quiet},
 		"redirect_url":        in.CreatedURL,
 		"setup_url":           in.InstalledURL,

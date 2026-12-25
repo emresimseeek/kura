@@ -15,6 +15,7 @@ All notable changes are listed here. The format follows
 ### Changed
 
 - The GitHub App of a workspace can be renamed at GitHub. Kura asks once an hour how each app is called and what it may do, and takes over the answer.
+- A new GitHub App is called "Kura Agent" and the name of the organization or workspace, instead of a name with random characters at its end. The name can be changed on the page of GitHub while the app is created.
 
 ### Fixed
 
