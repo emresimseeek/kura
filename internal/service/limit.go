@@ -42,9 +42,12 @@ type limit struct {
 // one is reached. It counts before the outcome is known, so that parallel
 // requests cannot get past a limit; undo takes the attempt back.
 func (l *limiter) take(limits ...limit) (undo func(), err error) {
+	return l.takeAt(time.Now(), limits...)
+}
+
+func (l *limiter) takeAt(now time.Time, limits ...limit) (undo func(), err error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	now := time.Now()
 	if len(l.hits) > 10_000 {
 		for k := range l.hits {
 			l.recent(k, now)
@@ -71,10 +74,14 @@ func (l *limiter) take(limits ...limit) (undo func(), err error) {
 
 // full reports whether one of the limits is reached.
 func (l *limiter) full(limits ...limit) bool {
+	return l.fullAt(time.Now(), limits...)
+}
+
+func (l *limiter) fullAt(now time.Time, limits ...limit) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	for _, x := range limits {
-		if len(l.recent(x.key, time.Now())) >= x.max {
+		if len(l.recent(x.key, now)) >= x.max {
 			return true
 		}
 	}

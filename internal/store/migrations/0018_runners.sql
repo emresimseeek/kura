@@ -364,3 +364,33 @@ CREATE TABLE issue_reviews (
   created_at BIGINT NOT NULL
 );
 CREATE INDEX issue_reviews_issue ON issue_reviews (issue_id, id);
+
+-- Error ingestion sources and deduplicated error issues (KUR-44).
+CREATE TABLE error_sources (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL REFERENCES projects (id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  token_hash TEXT NOT NULL UNIQUE,
+  token_prefix TEXT NOT NULL DEFAULT '',
+  enabled BOOLEAN NOT NULL DEFAULT TRUE,
+  max_per_hour BIGINT NOT NULL DEFAULT 10 CHECK (max_per_hour >= 1 AND max_per_hour <= 100),
+  dropped_count BIGINT NOT NULL DEFAULT 0 CHECK (dropped_count >= 0),
+  dropped_since BIGINT,
+  created_by TEXT REFERENCES users (id) ON DELETE SET NULL,
+  created_at BIGINT NOT NULL,
+  last_used_at BIGINT
+);
+CREATE INDEX error_sources_project ON error_sources (project_id, id);
+
+CREATE TABLE error_issues (
+  issue_id TEXT PRIMARY KEY REFERENCES issues (id) ON DELETE CASCADE,
+  project_id TEXT NOT NULL REFERENCES projects (id) ON DELETE CASCADE,
+  source_id TEXT REFERENCES error_sources (id) ON DELETE SET NULL,
+  fingerprint TEXT NOT NULL,
+  level TEXT NOT NULL DEFAULT 'error' CHECK (level IN ('error', 'warning')),
+  count BIGINT NOT NULL DEFAULT 1 CHECK (count >= 1),
+  first_at BIGINT NOT NULL,
+  last_at BIGINT NOT NULL,
+  UNIQUE (project_id, fingerprint)
+);
+CREATE INDEX error_issues_source ON error_issues (source_id, first_at);

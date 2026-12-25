@@ -3155,6 +3155,11 @@ func (s *Service) queueRunnerJobs(ctx context.Context, q *store.Q, notices []*no
 			if is.ResolvedAt != nil || is.ArchivedAt != nil || is.DeletedAt != nil {
 				continue
 			}
+			if isErr, err := unacceptedErrorIssue(ctx, q, is.ID); err != nil {
+				return err
+			} else if isErr {
+				continue
+			}
 			if ok, err := s.wakes(ctx, q, target, n, p); err != nil {
 				return err
 			} else if !ok {
@@ -3443,6 +3448,11 @@ func (s *Service) jobAccessOK(ctx context.Context, q *store.Q, runnerID, runnerO
 	}
 	active := j.State == jobRunning || (j.State == jobQueued && j.HandedAt != nil)
 	if is.DeletedAt != nil || is.ArchivedAt != nil || deref(is.AgentState) == agentStopped {
+		return false, AgentSetup{}, Issue{}, Project{}, "", nil
+	}
+	if isErr, err := unacceptedErrorIssue(ctx, q, is.ID); err != nil {
+		return false, AgentSetup{}, Issue{}, Project{}, "", err
+	} else if isErr {
 		return false, AgentSetup{}, Issue{}, Project{}, "", nil
 	}
 	if !active && (is.ResolvedAt != nil || deref(is.AgentState) == agentNeedsApproval) {

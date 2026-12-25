@@ -108,7 +108,7 @@ func isAPI(path string) bool {
 
 // safePath hides tokens that are part of a path. Queries are never logged.
 func safePath(path string) string {
-	for _, p := range []string{prefix + "/invitations/", prefix + "/calendar/", prefix + "/uploads/", prefix + "/downloads/", gitPath} {
+	for _, p := range []string{prefix + "/invitations/", prefix + "/calendar/", prefix + "/uploads/", prefix + "/downloads/", prefix + "/errors/", gitPath} {
 		if strings.HasPrefix(path, p) {
 			return p + "..."
 		}
@@ -176,6 +176,12 @@ func (srv *Server) authenticated(next http.Handler) http.Handler {
 		if isGitMessage(r.URL.Path) {
 			// Whoever sends it is nobody here, whatever cookies or keys come along.
 			r.Body = http.MaxBytesReader(w, r.Body, github.MaxMessage)
+			next.ServeHTTP(w, r)
+			return
+		}
+		if isErrorIngest(r.URL.Path) {
+			// The error token in Authorization or the path is the right. Cookies and keys mean nothing here.
+			r.Body = http.MaxBytesReader(w, r.Body, maxErrorRequestBytes)
 			next.ServeHTTP(w, r)
 			return
 		}

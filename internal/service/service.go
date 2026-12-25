@@ -54,8 +54,8 @@ type Service struct {
 	diskSpace func() (free, total uint64, ok bool, err error)
 	aead      cipher.AEAD
 	hooks     *http.Client
-	// limits counts for 15 minutes, daily for a day.
-	limits, daily *limiter
+	// limits counts for 15 minutes, daily for a day, errorLimits for a minute.
+	limits, daily, errorLimits *limiter
 	// uploads and downloads are the one-use links for prepare_upload and get_file.
 	uploads   ticketStore[uploadTicket]
 	downloads ticketStore[downloadTicket]
@@ -95,7 +95,7 @@ func New(db *store.DB, cfg config.Config, log *slog.Logger, version string) (*Se
 		DB: db, Cfg: cfg, Live: live.NewHub(), Files: blobs, Archives: archives, Log: log, Started: time.Now(), Version: version,
 		HTTP: &http.Client{Timeout: 15 * time.Second},
 		Wake: make(chan struct{}, 1), WakeCalls: make(chan struct{}, 1), WakeGit: make(chan struct{}, 1),
-		clock: time.Now, diskSpace: blobs.Space, aead: aead, hooks: webhook.NewClient(cfg.AllowPrivateWebhooks), limits: newLimiter(15 * time.Minute), daily: newLimiter(24 * time.Hour), hashing: make(chan struct{}, 2),
+		clock: time.Now, diskSpace: blobs.Space, aead: aead, hooks: webhook.NewClient(cfg.AllowPrivateWebhooks), limits: newLimiter(15 * time.Minute), daily: newLimiter(24 * time.Hour), errorLimits: newLimiter(time.Minute), hashing: make(chan struct{}, 2),
 		importing: make(chan struct{}, 1), hashMemory: argonMemory, pollTimeout: runnerPollTimeout,
 	}, nil
 }

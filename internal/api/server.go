@@ -88,6 +88,7 @@ func New(s *service.Service, app fs.FS) *Server {
 	registerGit(r)
 	registerRunners(r)
 	registerBrain(r)
+	registerErrorSources(r)
 
 	srv.Mux.HandleFunc("GET /api/openapi.json", srv.openAPI())
 	srv.Mux.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) {
