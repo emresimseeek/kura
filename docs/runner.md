@@ -287,6 +287,8 @@ docker run --rm --entrypoint /bin/sh --user 65532:65532 --read-only \
   'bwrap --unshare-user --unshare-pid --unshare-net --unshare-ipc --unshare-uts --ro-bind / / --dev /dev --proc /proc --tmpfs /tmp --die-with-parent --new-session -- /bin/sh -c "cat /proc/net/dev"'
 ```
 
+Without a container, newer Ubuntu versions (seen on 26.04) load a profile of their own, `/etc/apparmor.d/bwrap-userns-restrict`, that forbids a sandbox inside a sandbox, so no job starts and `kura runner status` says that the sandbox is unavailable. Run the runner in the container there. Unloading that profile also works, but then every program on the machine that uses `bubblewrap` loses this protection.
+
 On an Ubuntu host, verify with `sudo aa-status | grep kura-runner` and `sudo dmesg | grep apparmor | tail` that `kura-runner` is enforced, that `bwrap` runs and masks `runner.json`, that `/proc/keys`, `/proc/timer_list`, `/proc/interrupts`, and `/proc/kcore` are denied inside the container, and that `kura runner status` reports `sandbox: ok` for Claude Code and Codex.
 
 ### Runner protections

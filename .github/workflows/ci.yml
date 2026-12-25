@@ -110,7 +110,10 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends bubblewrap socat
+          # Ubuntu's own profile for bwrap forbids a second sandbox inside the first one.
+          sudo apparmor_parser -R /etc/apparmor.d/bwrap-userns-restrict
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          bwrap --unshare-user --unshare-pid --ro-bind / / --proc /proc --dev /dev -- bwrap --unshare-user --unshare-pid --ro-bind / / --proc /proc --dev /dev -- true
       - name: gofmt
         run: |
           out="$(gofmt -l $(git ls-files '*.go'))"
