@@ -401,3 +401,84 @@ func TestLandlockRefusedWhenUnavailable(t *testing.T) {
 	cancel()
 	<-done
 }
+
+func TestTempDirRegisteredBeforeCreation(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		projectID string
+		prefix    string
+	}{
+		{"project_run", "proj-a", "run-"},
+		{"worker_git", "", "kura-git-"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			w, err := New(Options{Dir: dir, Socket: filepath.Join(dir, "build.sock"), Unconfined: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			tmpDir := w.tmpDir
+			if tc.projectID != "" {
+				tmpDir = filepath.Join(dir, "projects", tc.projectID, "tmp")
+			}
+			if err := os.MkdirAll(tmpDir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			staleDir := filepath.Join(tmpDir, tc.prefix+"stale")
+			if err := os.MkdirAll(staleDir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+
+			dirRoot, err := os.OpenRoot(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer dirRoot.Close()
+			tmpRoot, err := os.OpenRoot(tmpDir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tmpRoot.Close()
+
+			hookRan := false
+			w.afterRegisterTmp = func(key string) {
+				hookRan = true
+				w.mu.Lock()
+				registered := w.activeTmp[key]
+				w.mu.Unlock()
+				if !registered {
+					t.Errorf("temp key %q was not registered before creation", key)
+				}
+				name := key
+				if tc.projectID != "" {
+					_, name, _ = strings.Cut(key, "/")
+				}
+				if _, err := os.Stat(filepath.Join(tmpDir, name)); !errors.Is(err, os.ErrNotExist) {
+					t.Errorf("expected temp dir %q not yet created when registered, err=%v", name, err)
+				}
+				w.cleanTmpLeftovers(context.Background(), dirRoot, func(context.Context, string) int64 { return 0 })
+				if pathExists(staleDir) {
+					t.Errorf("expected stale temp dir removed during hook cleanup")
+				}
+			}
+
+			name, key, err := w.mkdirRegisteredTemp(tmpRoot, tc.projectID, tc.prefix)
+			if err != nil {
+				t.Fatalf("mkdirRegisteredTemp: %v", err)
+			}
+			if !hookRan {
+				t.Fatal("expected afterRegisterTmp hook to run")
+			}
+			created := filepath.Join(tmpDir, name)
+			if !pathExists(created) {
+				t.Fatalf("expected created temp dir %s to exist", created)
+			}
+			// A subsequent cleanup pass while still active must preserve the folder.
+			w.cleanTmpLeftovers(context.Background(), dirRoot, func(context.Context, string) int64 { return 0 })
+			if !pathExists(created) {
+				t.Fatalf("expected registered active temp dir %s kept during cleanup", created)
+			}
+			w.unregisterActiveTmp(key)
+		})
+	}
+}
