@@ -96,7 +96,7 @@ func (s *Service) applyWebhook(ctx context.Context, q *store.Q, w *Webhook, in W
 	if in.EventKinds != nil {
 		for _, kind := range *in.EventKinds {
 			if !slices.Contains(hookKinds, kind) {
-				return invalid("Unknown event kind " + kind)
+				return invalid("Unknown event kind " + QuoteName(kind))
 			}
 		}
 		if len(*in.EventKinds) == 0 {

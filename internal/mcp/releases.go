@@ -98,8 +98,8 @@ type releaseTask struct {
 
 // releaseTasks change what is in a release.
 type releaseTasks struct {
-	Add     []string `json:"add_tasks,omitempty" jsonschema:"keys or IDs"`
-	AddDone bool     `json:"add_done,omitempty" jsonschema:"also add every finished task that is in no release"`
+	Add     []string `json:"add_tasks,omitempty" jsonschema:"keys/IDs"`
+	AddDone bool     `json:"add_done,omitempty" jsonschema:"add finished tasks with no release"`
 }
 
 const maxReleaseTasks = 200
@@ -107,9 +107,9 @@ const maxReleaseTasks = 200
 func (t *toolset) releases() {
 	type list struct {
 		inProject
-		State string `json:"state,omitempty" jsonschema:"planned, released or archived"`
+		State string `json:"state,omitempty" jsonschema:"planned/released/archived"`
 	}
-	add(t, "list_releases", reads, "Releases of a project with state, date, tag and progress. Use it to see what ships next or what a version was.",
+	add(t, "list_releases", reads, "Project releases with state, date, tag and progress.",
 		func(ctx context.Context, c *call, in list) (any, error) {
 			p, err := c.project(ctx, in.Project, in.Workspace)
 			if err != nil {
@@ -130,10 +130,10 @@ func (t *toolset) releases() {
 
 	type get struct {
 		inProject
-		Release string `json:"release" jsonschema:"name or ID"`
-		Draft   bool   `json:"draft_notes,omitempty" jsonschema:"also write notes from its finished tasks"`
+		Release string `json:"release" jsonschema:"name/ID"`
+		Draft   bool   `json:"draft_notes,omitempty" jsonschema:"draft notes from finished tasks"`
 	}
-	add(t, "get_release", reads, "Read one release with its notes, tasks and code, for example to check before publishing what is still open.",
+	add(t, "get_release", reads, "Read a release with notes, tasks and code.",
 		func(ctx context.Context, c *call, in get) (any, error) {
 			p, err := c.project(ctx, in.Project, in.Workspace)
 			if err != nil {
@@ -209,15 +209,15 @@ func (t *toolset) releases() {
 
 	type save struct {
 		inProject
-		Release *string `json:"release,omitempty" jsonschema:"name or ID of one to change; absent makes a new one"`
-		Name    *string `json:"name,omitempty" jsonschema:"such as 1.4.0; needed for a new one"`
+		Release *string `json:"release,omitempty" jsonschema:"name/ID to edit; absent creates"`
+		Name    *string `json:"name,omitempty" jsonschema:"e.g. 1.4.0; required if new"`
 		Notes   *string `json:"notes,omitempty" jsonschema:"Markdown"`
 		Date    *string `json:"release_date,omitempty" jsonschema:"YYYY-MM-DD; empty clears"`
-		State   *string `json:"state,omitempty" jsonschema:"planned or archived; to release use publish_release"`
+		State   *string `json:"state,omitempty" jsonschema:"planned/archived; publish_release releases"`
 		releaseTasks
-		Remove []string `json:"remove_tasks,omitempty" jsonschema:"keys or IDs"`
+		Remove []string `json:"remove_tasks,omitempty" jsonschema:"keys/IDs"`
 	}
-	add(t, "save_release", changes, "Plan a release or change one: name, notes, date, and which tasks are in it. For the releases of one task, update_task has releases.",
+	add(t, "save_release", changes, "Create or edit a release and its tasks.",
 		func(ctx context.Context, c *call, in save) (any, error) {
 			p, err := c.project(ctx, in.Project, in.Workspace)
 			if err != nil {
@@ -261,13 +261,13 @@ func (t *toolset) releases() {
 
 	type publish struct {
 		inProject
-		Release string  `json:"release" jsonschema:"name such as 1.4.0; it is made when there is none"`
-		Notes   *string `json:"notes,omitempty" jsonschema:"Markdown; made from the finished tasks when there are none"`
-		Date    *string `json:"release_date,omitempty" jsonschema:"YYYY-MM-DD; the planned date or today when absent"`
+		Release string  `json:"release" jsonschema:"name e.g. 1.4.0; created if missing"`
+		Notes   *string `json:"notes,omitempty" jsonschema:"Markdown; auto-generated if absent"`
+		Date    *string `json:"release_date,omitempty" jsonschema:"YYYY-MM-DD; default planned/today"`
 		releaseTasks
-		MoveOpenTo string `json:"move_open_to,omitempty" jsonschema:"planned release for unfinished tasks, or none; absent keeps them"`
+		MoveOpenTo string `json:"move_open_to,omitempty" jsonschema:"planned release or none; absent keeps"`
 	}
-	add(t, "publish_release", changes, "Mark a version as released right after it shipped: finds or makes the release, adds tasks, writes notes, sets the date and tells webhooks. Can be repeated, also when GitHub was first.",
+	add(t, "publish_release", changes, "Publish a shipped release (creates if missing, notifies webhooks; repeatable).",
 		func(ctx context.Context, c *call, in publish) (any, error) {
 			p, err := c.project(ctx, in.Project, in.Workspace)
 			if err != nil {

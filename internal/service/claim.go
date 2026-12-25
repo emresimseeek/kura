@@ -272,7 +272,7 @@ func (is Issue) heldByOther(ctx context.Context, q *store.Q) error {
 	if err != nil {
 		return err
 	}
-	text := name + " has this issue"
+	text := QuoteName(name) + " has this issue"
 	if since != nil {
 		text += " since " + time.UnixMilli(*since).UTC().Format(time.RFC3339)
 	}
@@ -628,4 +628,40 @@ func responsibleFor(ctx context.Context, q *store.Q, issueID string, audience ma
 		JOIN workspace_members wm ON wm.workspace_id = p.workspace_id JOIN users u ON u.id = wm.user_id
 		WHERE i.id = ? AND u.kind = 'human' AND u.disabled_at IS NULL AND `+levelSQL+` = ? ORDER BY wm.user_id`, issueID, int(canManage))
 	return managers, err
+}
+
+// assignedBy returns the name of whoever assigned is to the calling agent when
+// that is neither the agent's owner nor itself.
+func assignedBy(ctx context.Context, q *store.Q, a Actor, is Issue) (string, error) {
+	if a.Kind != "agent" || is.AssigneeID == nil {
+		return "", nil
+	}
+	if own, err := a.owns(ctx, q, is.AssigneeID); err != nil || !own {
+		return "", err
+	}
+	var actorID *string
+	err := q.Get(ctx, &actorID, `SELECT actor_id FROM events
+		WHERE issue_id = ? AND new_value = ? AND (field = 'assignee_id' OR kind IN ('agent.assigned', 'agent.approval_needed'))
+		ORDER BY id DESC LIMIT 1`, is.ID, *is.AssigneeID)
+	if store.NotFound(err) || (err == nil && actorID == nil) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if self, err := a.owns(ctx, q, actorID); err != nil || self {
+		return "", err
+	}
+	var ownerID *string
+	err = q.Get(ctx, &ownerID, `SELECT owner_id FROM users WHERE id = ?`, firstNonEmpty(a.AgentID, a.UserID))
+	if store.NotFound(err) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if ownerID != nil && *ownerID == *actorID {
+		return "", nil
+	}
+	return targetName(ctx, q, "user", *actorID)
 }

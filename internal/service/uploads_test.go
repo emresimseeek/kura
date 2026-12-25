@@ -242,3 +242,23 @@ func TestOpenUploadsLimit(t *testing.T) {
 		must(e.PrepareUpload(ctx, key, is.ID, "", "", "a.txt", 1))(t)
 	})
 }
+
+func TestWrongUploadsDoNotBlockValidLink(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx, key := t.Context(), e.key(e.owner, "", []string{ScopeRead, ScopeWrite})
+		key.Via = "mcp"
+		is := e.issue("Task", IssueInput{})
+		const ip = "192.0.2.50"
+		ticket := must(e.PrepareUpload(ctx, key, is.ID, "", "", "ok.txt", 5))(t)
+		for range maxWrongUploads {
+			e.refused(skip(e.UploadFile(ctx, "wrong", ip, 5, strings.NewReader("hello"))), "expired")
+		}
+		e.refused(skip(e.UploadFile(ctx, "wrong", ip, 5, strings.NewReader("hello"))), "rate_limited")
+		f := must(e.UploadFile(ctx, ticketToken(ticket), ip, 5, strings.NewReader("hello")))(t)
+		if f.Name != "ok.txt" {
+			t.Errorf("got %+v", f)
+		}
+		// A used link counts as a miss and hits 429 once the limit is full.
+		e.refused(skip(e.UploadFile(ctx, ticketToken(ticket), ip, 5, strings.NewReader("hello"))), "rate_limited")
+	})
+}

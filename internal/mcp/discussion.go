@@ -262,7 +262,7 @@ func (t *toolset) discussion() {
 		Body    string `json:"body" jsonschema:"Markdown as in create_page"`
 		ReplyTo string `json:"reply_to,omitempty" jsonschema:"comment to answer"`
 	}
-	add(t, "create_task_comment", adds, "Say what happened on a task: a result and how you checked it, a reason you stopped.",
+	add(t, "create_task_comment", adds, "Comment result, checks, or reason for stopping.",
 		func(ctx context.Context, c *call, in add_) (any, error) {
 			d, _, err := c.task(ctx, in.TaskRef)
 			if err != nil {
@@ -274,7 +274,7 @@ func (t *toolset) discussion() {
 		TaskRef
 		pageArgs
 	}
-	add(t, "list_task_comments", reads, "Read the comments of a task, oldest first. Do it before you work on it, they can change what is wanted.",
+	add(t, "list_task_comments", reads, "Task comments, oldest first.",
 		func(ctx context.Context, c *call, in taskComments) (any, error) {
 			d, p, err := c.task(ctx, in.TaskRef)
 			if err != nil {
@@ -284,10 +284,10 @@ func (t *toolset) discussion() {
 		})
 	type edit struct {
 		CommentID string  `json:"comment_id"`
-		Body      *string `json:"body,omitempty" jsonschema:"Markdown as in create_page; only for your own"`
-		Resolved  *bool   `json:"resolved,omitempty" jsonschema:"resolve or reopen a thread"`
+		Body      *string `json:"body,omitempty" jsonschema:"Markdown as in create_page; own only"`
+		Resolved  *bool   `json:"resolved,omitempty" jsonschema:"resolve/reopen thread"`
 	}
-	add(t, "update_task_comment", changes, "Edit your comment on a task or page, or resolve a thread that is answered.",
+	add(t, "update_task_comment", changes, "Edit your comment or resolve/reopen a thread.",
 		func(ctx context.Context, c *call, in edit) (any, error) {
 			m, err := c.s.UpdateComment(ctx, c.a, in.CommentID, service.CommentInput{Body: in.Body, Resolved: in.Resolved})
 			if err != nil {
@@ -310,10 +310,10 @@ func (t *toolset) discussion() {
 
 	type history struct {
 		TaskRef
-		Before string `json:"before,omitempty" jsonschema:"id of the last entry you have"`
-		Limit  int    `json:"limit,omitempty" jsonschema:"default 50, at most 200"`
+		Before string `json:"before,omitempty" jsonschema:"last entry ID"`
+		Limit  int    `json:"limit,omitempty" jsonschema:"default 50, max 200"`
 	}
-	add(t, "list_task_activity", reads, "History of one task, newest first: who changed what and when. For a project or page use list_activity.",
+	add(t, "list_task_activity", reads, "Task history, newest first.",
 		func(ctx context.Context, c *call, in history) (any, error) {
 			d, p, err := c.task(ctx, in.TaskRef)
 			if err != nil {
@@ -339,14 +339,14 @@ func (t *toolset) discussion() {
 		})
 
 	type feed struct {
-		Workspace string `json:"workspace,omitempty" jsonschema:"if there are several and no project or page"`
-		Project   string `json:"project,omitempty" jsonschema:"key, name or ID"`
-		PageID    string `json:"page_id,omitempty" jsonschema:"only this wiki page"`
-		Since     string `json:"since,omitempty" jsonschema:"date or time: answers with a report instead"`
-		Before    string `json:"before,omitempty" jsonschema:"id of the last entry you have"`
-		Limit     int    `json:"limit,omitempty" jsonschema:"default 50, at most 200"`
+		Workspace string `json:"workspace,omitempty" jsonschema:"if multiple, no project/page"`
+		Project   string `json:"project,omitempty" jsonschema:"key/name/ID"`
+		PageID    string `json:"page_id,omitempty" jsonschema:"this page only"`
+		Since     string `json:"since,omitempty" jsonschema:"date/time; returns report"`
+		Before    string `json:"before,omitempty" jsonschema:"last entry ID"`
+		Limit     int    `json:"limit,omitempty" jsonschema:"default 50, max 200"`
 	}
-	add(t, "list_activity", reads, "What happened to all tasks and pages of a project or workspace, or to one page, newest first. With since a report, to catch up: tasks that wait for review, are stuck, finished and new.",
+	add(t, "list_activity", reads, "Project, workspace or page history, newest first; with since, returns catch-up report.",
 		func(ctx context.Context, c *call, in feed) (any, error) {
 			if in.Since != "" {
 				if in.PageID != "" || in.Before != "" {
@@ -359,12 +359,12 @@ func (t *toolset) discussion() {
 
 	type spent struct {
 		TaskRef
-		Minutes   float64 `json:"minutes,omitempty" jsonschema:"time spent; or give started_at and ended_at"`
-		StartedAt string  `json:"started_at,omitempty" jsonschema:"such as 2026-01-31T14:00:00Z"`
+		Minutes   float64 `json:"minutes,omitempty" jsonschema:"or started_at + ended_at"`
+		StartedAt string  `json:"started_at,omitempty" jsonschema:"ISO 8601"`
 		EndedAt   string  `json:"ended_at,omitempty" jsonschema:"ISO 8601"`
 		Note      *string `json:"note,omitempty"`
 	}
-	add(t, "create_time_entry", adds, "Log time spent on a task, when it is done or paused.",
+	add(t, "create_time_entry", adds, "Log time on a task.",
 		func(ctx context.Context, c *call, in spent) (any, error) {
 			input := service.TimeInput{Note: in.Note}
 			if in.StartedAt != "" {
@@ -400,8 +400,8 @@ func (t *toolset) discussion() {
 			return timeView(map[string]string{c.a.UserID: c.a.Name}, e), nil
 		})
 	type respent struct {
-		EntryID   string   `json:"time_entry_id" jsonschema:"id from list_task_time_entries"`
-		Minutes   *float64 `json:"minutes,omitempty" jsonschema:"time spent"`
+		EntryID   string   `json:"time_entry_id" jsonschema:"from list_task_time_entries"`
+		Minutes   *float64 `json:"minutes,omitempty"`
 		StartedAt *string  `json:"started_at,omitempty" jsonschema:"ISO 8601"`
 		Note      *string  `json:"note,omitempty"`
 	}
@@ -452,12 +452,12 @@ func (t *toolset) discussion() {
 
 	type inbox struct {
 		Workspace string `json:"workspace,omitempty"`
-		Unread    bool   `json:"unread,omitempty" jsonschema:"only unread ones"`
-		Kind      string `json:"kind,omitempty" jsonschema:"assigned, mentioned, commented, status or due"`
-		Before    string `json:"before,omitempty" jsonschema:"id of the last item you have"`
-		Limit     int    `json:"limit,omitempty" jsonschema:"default 50, at most 200"`
+		Unread    bool   `json:"unread,omitempty"`
+		Kind      string `json:"kind,omitempty" jsonschema:"assigned, mentioned, commented, status, due"`
+		Before    string `json:"before,omitempty" jsonschema:"last item ID"`
+		Limit     int    `json:"limit,omitempty" jsonschema:"default 50, max 200"`
 	}
-	add(t, "list_notifications", reads, "Your inbox, what waits for you: assignments, mentions, and changes to what you watch. Use mark_notifications_read to mark them read.",
+	add(t, "list_notifications", reads, "Your inbox (assignments, mentions, watched changes).",
 		func(ctx context.Context, c *call, in inbox) (any, error) {
 			query := service.NotificationQuery{Unread: in.Unread, Kind: one(in.Kind), Before: in.Before, Limit: max(min(in.Limit, 200), 0)}
 			if in.Workspace != "" {
@@ -505,10 +505,10 @@ func (t *toolset) discussion() {
 		})
 
 	type markRead struct {
-		IDs []string `json:"ids,omitempty" jsonschema:"notification IDs from list_notifications"`
-		All bool     `json:"all,omitempty" jsonschema:"mark all of your unread notifications as read"`
+		IDs []string `json:"ids,omitempty" jsonschema:"from list_notifications"`
+		All bool     `json:"all,omitempty" jsonschema:"mark all unread"`
 	}
-	add(t, "mark_notifications_read", changes, "Mark some or all of your own unread notifications as read (agents only; needs write scope).",
+	add(t, "mark_notifications_read", changes, "Mark your unread notifications read (agents, write scope).",
 		func(ctx context.Context, c *call, in markRead) (any, error) {
 			if in.All == (len(in.IDs) > 0) {
 				return nil, refuse("Give either ids or all: true")
@@ -517,13 +517,13 @@ func (t *toolset) discussion() {
 		})
 
 	type search struct {
-		Query     string `json:"query" jsonschema:"words, or a task key"`
-		Workspace string `json:"workspace,omitempty" jsonschema:"if there are several and no project"`
-		Project   string `json:"project,omitempty" jsonschema:"only this project and its wiki"`
-		Kind      string `json:"kind,omitempty" jsonschema:"task, page or comment"`
+		Query     string `json:"query" jsonschema:"words or task key"`
+		Workspace string `json:"workspace,omitempty" jsonschema:"if multiple, no project"`
+		Project   string `json:"project,omitempty" jsonschema:"project and its wiki"`
+		Kind      string `json:"kind,omitempty" jsonschema:"task, page, comment"`
 		pageArgs
 	}
-	add(t, "search", reads, "Find tasks, wiki pages and comments by words. passage is the sentence found, the words in **.",
+	add(t, "search", reads, "Search tasks, wiki pages and comments (matches in passage).",
 		func(ctx context.Context, c *call, in search) (any, error) {
 			query := service.SearchInput{Q: in.Query, Kind: in.Kind}
 			switch in.Kind {

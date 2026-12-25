@@ -492,3 +492,22 @@ func TestChangeHeader(t *testing.T) {
 		}
 	})
 }
+
+func TestStrictTransportSecurity(t *testing.T) {
+	each(t, func(w *world) {
+		header := func(base, path string) string {
+			w.s.Cfg.BaseURL = base
+			rec := httptest.NewRecorder()
+			w.ServeHTTP(rec, httptest.NewRequest("GET", path, nil))
+			return rec.Header().Get("Strict-Transport-Security")
+		}
+		for _, path := range []string{"/", prefix + "/instance"} {
+			if got := header("http://kura.test", path); got != "" {
+				t.Errorf("http %s sent HSTS %q", path, got)
+			}
+			if got := header("https://kura.test", path); got != "max-age=31536000" {
+				t.Errorf("https %s sent HSTS %q, want %q", path, got, "max-age=31536000")
+			}
+		}
+	})
+}

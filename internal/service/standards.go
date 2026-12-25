@@ -304,7 +304,7 @@ func requiredSections(text string, had []string, in *[]SectionInput) ([]string, 
 		for _, sec := range *in {
 			key := typeKey(sec.Heading)
 			if !known[key] {
-				return nil, invalid("The text has no heading " + sec.Heading)
+				return nil, invalid("The text has no heading " + QuoteName(sec.Heading))
 			}
 			need[key] = need[key] || sec.Required
 		}
@@ -322,7 +322,7 @@ func requiredSections(text string, had []string, in *[]SectionInput) ([]string, 
 			return nil, invalid("A required heading needs a letter or digit")
 		}
 		if seen[key] {
-			return nil, invalid("The text has the required heading " + sec.Heading + " twice")
+			return nil, invalid("The text has the required heading " + QuoteName(sec.Heading) + " twice")
 		}
 		seen[key] = true
 		out = append(out, sec.Heading)
@@ -342,7 +342,7 @@ func workspaceField(name string) (string, error) {
 		return fieldPrefix + custom, err
 	}
 	if standardFields[name] == "" {
-		return "", invalid("Unknown field " + name)
+		return "", invalid("Unknown field " + QuoteName(name))
 	}
 	return name, nil
 }
@@ -355,7 +355,7 @@ func projectField(fields []CustomField) func(string) (string, error) {
 		case custom && !slices.ContainsFunc(fields, func(f CustomField) bool { return f.ID == id }):
 			return "", invalid("A custom field is not in this project")
 		case !custom && standardFields[name] == "":
-			return "", invalid("Unknown field " + name)
+			return "", invalid("Unknown field " + QuoteName(name))
 		}
 		return name, nil
 	}

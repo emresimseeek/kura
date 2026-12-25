@@ -116,6 +116,9 @@ type IssueDetail struct {
 	Outside bool         `json:"outside" doc:"Somebody without write rights at GitHub wrote this issue, or the one that it is a copy of"`
 	// TakenFrom is who had the issue until this change took it from them.
 	TakenFrom string `json:"-"`
+	// AssignedBy names who assigned the issue to the calling agent when that is
+	// neither its owner nor itself.
+	AssignedBy string `json:"-"`
 }
 
 type IssueLink struct {
@@ -319,7 +322,7 @@ func (s *Service) issueID(ctx context.Context, q *store.Q, a Actor, workspaceID,
 	case 1:
 		return found[0], nil
 	}
-	return "", fail(409, "ambiguous", "Several of your workspaces have an issue "+strings.ToUpper(strings.TrimSpace(ref))+". Add workspace_id or use its ID")
+	return "", fail(409, "ambiguous", "Several of your workspaces have an issue "+QuoteName(strings.ToUpper(strings.TrimSpace(ref)))+". Add workspace_id or use its ID")
 }
 
 // readableIssues returns those of the IDs that the caller can read.
@@ -474,6 +477,10 @@ func (s *Service) Issue(ctx context.Context, a Actor, ref string) (IssueDetail, 
 		return d, err
 	}
 	d.SecondsTaken, err = secondsTaken(ctx, q, d.Issue)
+	if err != nil {
+		return d, err
+	}
+	d.AssignedBy, err = assignedBy(ctx, q, a, d.Issue)
 	return d, err
 }
 
@@ -680,7 +687,7 @@ func known(what, name string, allowed ...string) func(alt *filter, values []stri
 	return func(alt *filter, values []string) error {
 		for _, v := range values {
 			if !oneOf(v, allowed...) {
-				return invalid("Unknown " + what + " " + v)
+				return invalid("Unknown " + what + " " + QuoteName(v))
 			}
 		}
 		alt.in(name, values)
@@ -776,7 +783,7 @@ func (in IssueFilter) conditions(ctx context.Context, q *store.Q, a Actor, f *fi
 		case p.filled:
 			f.add(p.column + " IS NOT NULL")
 		default:
-			return invalid("Unknown " + p.name + " " + p.value)
+			return invalid("Unknown " + p.name + " " + QuoteName(p.value))
 		}
 	}
 	if in.Ready {
@@ -938,7 +945,7 @@ func (f *CustomField) bound(to *filter, op, value string) error {
 		}
 		arg = toJSON(value)
 	default:
-		return invalid(f.Name + " has no range")
+		return invalid(QuoteName(f.Name) + " has no range")
 	}
 	to.add("i.id IN (SELECT v.issue_id FROM custom_field_values v WHERE v.field_id = ? AND "+column+" "+op+" ?)", append(args, arg)...)
 	return nil
@@ -947,7 +954,7 @@ func (f *CustomField) bound(to *filter, op, value string) error {
 func (f *CustomField) number(value string) (float64, error) {
 	n, err := strconv.ParseFloat(value, 64)
 	if err != nil || math.IsNaN(n) || math.IsInf(n, 0) {
-		return 0, invalid(f.Name + " is compared with a number")
+		return 0, invalid(QuoteName(f.Name) + " is compared with a number")
 	}
 	return n, nil
 }
@@ -988,7 +995,7 @@ func (f *CustomField) matches(alt *filter, values []string) error {
 			c.add("v.value = ?", toJSON(n))
 		case "checkbox":
 			if !oneOf(v, "true", "false") {
-				return invalid(f.Name + " is true or false")
+				return invalid(QuoteName(f.Name) + " is true or false")
 			}
 			missing = missing || v == "false"
 			c.add("v.value = ?", v)
@@ -1551,7 +1558,7 @@ func (s *Service) setIssueParts(ctx context.Context, q *store.Q, p Project, is I
 			value, given = f.DefaultValue, true
 		}
 		if f.Required && (given || isNew) && isEmptyValue(value) && !in.FromTemplate {
-			return nil, invalid(f.Name + " is required")
+			return nil, invalid(QuoteName(f.Name) + " is required")
 		}
 		if !given {
 			continue
@@ -1568,13 +1575,13 @@ func (s *Service) setIssueParts(ctx context.Context, q *store.Q, p Project, is I
 				return nil, err
 			}
 			if o := f.newlyHidden(fromJSON[any](firstNonEmpty(strings.Join(before, ""), "null")), value); o != "" && in.Fields[f.ID] != nil {
-				return nil, invalid("The option " + o + " of " + f.Name + " is not offered any more")
+				return nil, invalid("The option " + QuoteName(o) + " of " + QuoteName(f.Name) + " is not offered any more")
 			}
 			if f.Type == "user" {
 				if people, err := s.audience(ctx, q, p.WorkspaceID, p.ID); err != nil {
 					return nil, err
 				} else if !people[value.(string)] {
-					return nil, invalid(f.Name + " must be someone with access to this project")
+					return nil, invalid(QuoteName(f.Name) + " must be someone with access to this project")
 				}
 			}
 			after = toJSON(value)

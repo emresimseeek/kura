@@ -388,6 +388,8 @@ export const details: Record<string, string> = {
   "The body must be exactly the size that prepare_upload was told":
     "İçerik, prepare_upload'a bildirilen boyutla tam olarak aynı olmalı",
   "The file did not arrive completely": "Dosya tam olarak ulaşmadı",
+  "Not enough free disk space on the server to store this file":
+    "Sunucuda bu dosyayı kaydetmek için yeterli boş disk alanı yok",
   "This download link is not valid any more": "Bu indirme linki artık geçerli değil",
   "Too many download links are open for this key. Wait for one to expire or use it":
     "Bu key için çok fazla açık indirme linki var. Birinin süresinin dolmasını bekle ya da kullan",

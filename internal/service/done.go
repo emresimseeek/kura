@@ -30,7 +30,7 @@ var doneOrder = []string{DoneChecked, DoneBoxes, DoneCode, DoneOther}
 func doneRules(names []string) ([]string, error) {
 	for _, name := range names {
 		if !slices.Contains(doneOrder, name) {
-			return nil, invalid("Unknown rule " + name)
+			return nil, invalid("Unknown rule " + QuoteName(name))
 		}
 	}
 	return slices.DeleteFunc(slices.Clone(doneOrder), func(name string) bool { return !slices.Contains(names, name) }), nil

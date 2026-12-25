@@ -44,7 +44,7 @@ func TestTaskTemplateThroughTools(t *testing.T) {
 		use("create_task", map[string]any{"project": "NOVA", "title": "Ship 1.4", "template": "release", "priority": "high"}, true, `"title":"Ship 1.4"`, `"priority":"high"`,
 			`"subtasks":[{"key":"NOVA-6","title":"Tag it","status":"Todo"}],"left_out":[{"field":"label","name":"ops"}],"next":"What left_out names`)
 		use("get_task", map[string]any{"task_id": "NOVA-5"}, true, `"description":"Steps as always"`)
-		use("create_task", map[string]any{"project": "NOVA", "title": "X", "template": "Relase", "status": "Tood"}, false, `There is no status "Tood"`, `There is no task template "Relase". Available: Release`)
+		use("create_task", map[string]any{"project": "NOVA", "title": "X", "template": "Relase", "status": "Tood"}, false, `There is no status "Tood"`, `There is no task template "Relase". Available: "Release"`)
 		use("create_task", map[string]any{"project": "NOVA", "title": "X", "template": "Release", "plan": []any{map[string]any{"title": "Y"}}}, false, "not both")
 		use("create_task", map[string]any{"project": "NOVA", "title": "X", "template": "Release", "type": "Subtask", "parent": "NOVA-1"}, false, "The template has sub-issues, which a subtask cannot have. Choose another type")
 		use("list_tasks", map[string]any{"project": "NOVA"}, true, `"total":6`)

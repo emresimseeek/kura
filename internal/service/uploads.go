@@ -179,6 +179,13 @@ func (s *Service) PrepareUpload(ctx context.Context, a Actor, issueID, pageID, w
 	if size > s.Cfg.MaxUploadBytes {
 		return UploadTicket{}, fail(http.StatusRequestEntityTooLarge, "too_large", "The file is too large")
 	}
+	check, err := s.checkDiskSpace()
+	if err == nil && check != nil {
+		err = check(size)
+	}
+	if err != nil {
+		return UploadTicket{}, err
+	}
 	token, expires, err := s.uploads.put(a.KeyID, uploadTicket{
 		actor: a, issueID: issueID, pageID: pageID, workspaceID: workspaceID, name: clean, size: size,
 	}, s.clock(), uploadLifetime, maxOpenUploads, "Too many upload links are open for this key. Wait for one to expire or use it")
@@ -266,15 +273,13 @@ func (s *Service) DownloadFile(ctx context.Context, token, ip string, consume bo
 	if token == "" {
 		return File{}, nil, errDownloadGone
 	}
-	undo, err := s.limits.take(wrongDownloads(ip))
-	if err != nil {
-		return File{}, nil, err
-	}
 	hash, ticket, err := s.downloads.lookup(token, s.clock(), errDownloadGone, consume)
 	if err != nil {
+		if _, limitErr := s.limits.take(wrongDownloads(ip)); limitErr != nil {
+			return File{}, nil, limitErr
+		}
 		return File{}, nil, err
 	}
-	undo()
 	failUse := func(err error) {
 		if !consume {
 			return
@@ -316,6 +321,7 @@ func (s *Service) DownloadFile(ctx context.Context, token, ip string, consume bo
 	if consume {
 		s.downloads.finish(hash)
 	}
+	noteActor(ctx, actor)
 	return f, content, nil
 }
 
@@ -325,15 +331,13 @@ func (s *Service) UploadFile(ctx context.Context, token, ip string, contentLengt
 	if token == "" {
 		return File{}, errUploadGone
 	}
-	undo, err := s.limits.take(wrongUploads(ip))
-	if err != nil {
-		return File{}, err
-	}
 	hash, ticket, err := s.uploads.lookup(token, s.clock(), errUploadGone, true)
 	if err != nil {
+		if _, limitErr := s.limits.take(wrongUploads(ip)); limitErr != nil {
+			return File{}, limitErr
+		}
 		return File{}, err
 	}
-	undo()
 	if contentLength >= 0 && contentLength != ticket.size {
 		s.uploads.release(hash)
 		return File{}, invalid("The body must be exactly the size that prepare_upload was told")
@@ -343,12 +347,20 @@ func (s *Service) UploadFile(ctx context.Context, token, ip string, contentLengt
 		s.uploads.release(hash)
 		return File{}, err
 	}
+	check, err := s.checkDiskSpace()
+	if err == nil && check != nil {
+		err = check(ticket.size)
+	}
+	if err != nil {
+		s.uploads.release(hash)
+		return File{}, err
+	}
 	body := &exactReader{r: r, left: ticket.size}
 	var f File
 	if ticket.issueID != "" || ticket.pageID != "" {
-		f, err = s.AddFile(ctx, actor, ticket.issueID, ticket.pageID, ticket.name, body)
+		f, err = s.addFile(ctx, actor, ticket.issueID, ticket.pageID, ticket.name, body, nil)
 	} else {
-		f, err = s.AddWorkspaceFile(ctx, actor, ticket.workspaceID, ticket.name, body)
+		f, err = s.addWorkspaceFile(ctx, actor, ticket.workspaceID, ticket.name, body, nil)
 	}
 	if err != nil {
 		s.uploads.release(hash)
@@ -361,6 +373,7 @@ func (s *Service) UploadFile(ctx context.Context, token, ip string, contentLengt
 		return File{}, err
 	}
 	s.uploads.finish(hash)
+	noteActor(ctx, actor)
 	return f, nil
 }
 

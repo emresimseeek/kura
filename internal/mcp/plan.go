@@ -176,7 +176,7 @@ func readEntry(raw map[string]any) (e planned, problems []string) {
 		if _, ok := errors.AsType[*json.UnmarshalTypeError](err); ok {
 			problems = append(problems, name+" must be "+kindOf(name))
 		} else if err != nil {
-			problems = append(problems, "There is no input "+name)
+			problems = append(problems, "There is no input "+service.QuoteName(name))
 		} else {
 			e = next
 		}

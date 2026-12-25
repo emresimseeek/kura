@@ -178,8 +178,8 @@ func TestPlanNotNeeded(t *testing.T) {
 		for want, err := range map[string]error{
 			"The issue cannot go to another project before": skip(e.TransferIssue(ctx, two, passed.ID, TransferInput{ProjectID: other.ID})),
 			"The issue cannot get another type before":      skip(e.UpdateIssue(ctx, two, passed.ID, IssueInput{TypeID: ptr(e.p.kind("Bug"))})),
-			"The issue cannot go to Done before":            skip(e.UpdateIssue(ctx, two, passed.ID, done)),
-			"A new issue cannot go to Done before":          skip(e.CreateIssue(ctx, two, e.p.ID, IssueInput{Title: ptr("New"), StatusID: done.StatusID})),
+			`The issue cannot go to "Done" before`:          skip(e.UpdateIssue(ctx, two, passed.ID, done)),
+			`A new issue cannot go to "Done" before`:        skip(e.CreateIssue(ctx, two, e.p.ID, IssueInput{Title: ptr("New"), StatusID: done.StatusID})),
 		} {
 			if e.refused(err, "plan_needed"); !strings.HasPrefix(err.Error(), want) {
 				t.Errorf("refused with %v, want %s", err, want)

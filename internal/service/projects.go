@@ -1646,7 +1646,7 @@ func (in FieldInput) apply(f *CustomField) (err error) {
 				return err
 			}
 			if slices.Contains(f.Options, o) {
-				return invalid("The option " + o + " is listed twice")
+				return invalid("The option " + QuoteName(o) + " is listed twice")
 			}
 			f.Options = append(f.Options, o)
 		}
@@ -1682,7 +1682,7 @@ func (in FieldInput) apply(f *CustomField) (err error) {
 		return nil
 	}
 	if o := f.newlyHidden(nil, f.DefaultValue); o != "" {
-		return invalid("The default value uses the hidden option " + o)
+		return invalid("The default value uses the hidden option " + QuoteName(o))
 	}
 	return f.check(f.DefaultValue)
 }
@@ -1745,7 +1745,7 @@ func (f *CustomField) check(v any) error {
 		ok = isText && err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != "" && len(str) <= 2000
 	}
 	if !ok {
-		return invalid(f.Name + " has a value that does not fit its type")
+		return invalid(QuoteName(f.Name) + " has a value that does not fit its type")
 	}
 	return nil
 }
@@ -1847,7 +1847,7 @@ func (s *Service) checkDefaultUser(ctx context.Context, q *store.Q, p Project, f
 	}
 	people, err := s.audience(ctx, q, p.WorkspaceID, p.ID)
 	if err == nil && !people[id] {
-		return invalid(f.Name + " must be someone with access to this project")
+		return invalid(QuoteName(f.Name) + " must be someone with access to this project")
 	}
 	return err
 }
@@ -1869,7 +1869,7 @@ func optionsInUse(ctx context.Context, q *store.Q, before, after CustomField) er
 		}
 		for _, o := range removed {
 			if slices.Contains(chosen, any(o)) {
-				return fail(409, "in_use", "Issues still use the option "+o)
+				return fail(409, "in_use", "Issues still use the option "+QuoteName(o))
 			}
 		}
 	}

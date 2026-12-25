@@ -86,6 +86,7 @@ export const common: Translation<typeof english> = {
   "error.no_email": "Bu sunucu e-posta göndermiyor.",
   "error.mail_failed": "E-posta gönderilemedi. Sunucunun yanıtı: {detail}",
   "error.too_large": "Bu, sunucunun kabul ettiğinden büyük.",
+  "error.no_space": "Sunucuda bu dosyayı kaydetmek için yeterli boş disk alanı yok.",
   "error.oauth_expired": "Giriş çok uzun sürdü. Tekrar dene.",
   "error.oauth_failed": "Sağlayıcı girişi onaylamadı. Tekrar dene.",
   "error.oauth_unreachable": "Giriş sunucusu şu anda yanıt vermiyor. Parolanla giriş yapabilirsin.",

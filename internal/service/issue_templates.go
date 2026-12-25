@@ -619,7 +619,7 @@ func (s *Service) CreateIssueFrom(ctx context.Context, a Actor, projectID string
 			return err
 		}
 		if len(rows) == 0 {
-			return invalid("The project has no issue template " + strconv.Quote(brief(ref, 80)))
+			return invalid("The project has no issue template " + QuoteName(brief(ref, 80)))
 		}
 		top, children := rows[0].top(), rows[0].children()
 		parts, err := s.templateParts(ctx, q, acc.Project, rows...)

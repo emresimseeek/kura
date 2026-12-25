@@ -74,5 +74,14 @@ func TestUploadEndpoint(t *testing.T) {
 		if strings.Contains(log.String(), token) {
 			t.Errorf("the token appears in the log: %s", log.String())
 		}
+		if !strings.Contains(log.String(), "status=200") || !strings.Contains(log.String(), "user="+key.UserID) {
+			t.Errorf("the upload log lacks the user: %s", log.String())
+		}
+		must(0, w.s.FlushCalls(w.t.Context()))(w.t)
+		calls := must(w.s.APIKeyCalls(w.t.Context(), w.owner, key.KeyID, service.APIKeyCallQuery{}))(w.t)
+		if len(calls) != 1 || calls[0].Action != "POST /uploads/{token}" || !calls[0].Writes || calls[0].Status != "ok" ||
+			calls[0].IssueID == nil || *calls[0].IssueID != w.ids["issues"] || strings.Contains(calls[0].Action, token) {
+			t.Errorf("recorded calls = %+v", calls)
+		}
 	})
 }

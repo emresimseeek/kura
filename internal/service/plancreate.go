@@ -116,7 +116,7 @@ func checkPlan(in IssuePlanInput) *planCheck {
 				c.parents[i] = belowOther
 			case above >= i:
 				c.parents[i], c.lost[i] = belowOther, true
-				c.wrong(i, `Its parent "`+parent+`" has to stand above it in the plan`)
+				c.wrong(i, "Its parent "+QuoteName(brief(parent, 60))+" has to stand above it in the plan")
 			default:
 				c.parents[i] = above
 			}
@@ -195,10 +195,10 @@ func (c *planCheck) name(i int) string {
 	}
 	var about []string
 	if ref := c.in.Plan[i].Ref; ref != "" {
-		about = append(about, "ref "+brief(ref, 60))
+		about = append(about, "ref "+QuoteName(brief(ref, 60)))
 	}
 	if title != "" {
-		about = append(about, `"`+brief(title, 60)+`"`)
+		about = append(about, QuoteName(brief(title, 60)))
 	}
 	name := "Entry " + strconv.Itoa(i+1)
 	if len(about) > 0 {
@@ -503,7 +503,7 @@ func (s *Service) eachInput(ctx context.Context, q *store.Q, a Actor, acc projec
 func (s *Service) outsidePlan(ctx context.Context, q *store.Q, a Actor, acc projectAccess, c *planCheck) ([][]string, error) {
 	out := make([][]string, len(c.in.Plan))
 	unknown := func(what, ref, where string) string {
-		return what + ` "` + brief(ref, 60) + `" is neither the ref of an entry nor an issue ` + where
+		return what + " " + QuoteName(brief(ref, 60)) + " is neither the ref of an entry nor an issue " + where
 	}
 	for i, e := range c.in.Plan {
 		parent := strings.TrimSpace(deref(e.Parent))

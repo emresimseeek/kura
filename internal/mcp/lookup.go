@@ -56,13 +56,18 @@ func pick[T any](what, ref string, items []T, keys func(T) (id string, names []s
 		for i, item := range found {
 			ids[i], _ = keys(item)
 		}
-		return none, refuse("Several match the " + what + " \"" + ref + "\". Use an ID: " + strings.Join(ids, ", "))
+		return none, refuse("Several match the " + what + " " + service.QuoteName(ref) + ". Use an ID: " + strings.Join(ids, ", "))
 	}
 	available := "none"
 	if len(known) > 0 {
-		available = strings.Join(known[:min(len(known), 50)], ", ")
+		shown := known[:min(len(known), 50)]
+		quoted := make([]string, len(shown))
+		for i, n := range shown {
+			quoted[i] = service.QuoteName(n)
+		}
+		available = strings.Join(quoted, ", ")
 	}
-	return none, refuse("There is no " + what + " \"" + ref + "\". Available: " + available)
+	return none, refuse("There is no " + what + " " + service.QuoteName(ref) + ". Available: " + available)
 }
 
 func (c *call) workspaces(ctx context.Context) ([]service.Workspace, error) {
@@ -89,7 +94,7 @@ func (c *call) workspace(ctx context.Context, ref string) (service.Workspace, er
 	if ref == "" {
 		names := make([]string, len(all))
 		for i, w := range all {
-			names[i] = w.Slug
+			names[i] = service.QuoteName(w.Slug)
 		}
 		return service.Workspace{}, refuse("Say which workspace: " + strings.Join(names, ", "))
 	}

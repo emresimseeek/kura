@@ -205,9 +205,9 @@ func notAName(ctx context.Context, q *store.Q, id string, about matter) error {
 		return err
 	}
 	if about == itsRole {
-		return invalid("It has the role of " + agent)
+		return invalid("It has the role of " + QuoteName(agent))
 	}
-	return invalid("This is the name of a program. Do that with its agent " + agent)
+	return invalid("This is the name of a program. Do that with its agent " + QuoteName(agent))
 }
 
 // matter is what somebody wants to change of an account.

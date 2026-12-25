@@ -1185,7 +1185,7 @@ func (s *Service) CreateAPIKey(ctx context.Context, a Actor, in APIKeyInput) (AP
 	}
 	for _, sc := range in.Scopes {
 		if !oneOf(sc, ScopeRead, ScopeWrite, ScopeDelete) {
-			return k, "", invalid("Unknown scope " + sc)
+			return k, "", invalid("Unknown scope " + QuoteName(sc))
 		}
 	}
 	if !slices.Contains(in.Scopes, ScopeRead) {

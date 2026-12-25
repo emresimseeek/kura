@@ -581,7 +581,7 @@ func (s *Service) Notifications(ctx context.Context, a Actor, in NotificationQue
 		for i, k := range in.Kind {
 			sql, ok := notificationEvents[k]
 			if !ok {
-				return out, invalid("Unknown kind " + k)
+				return out, invalid("Unknown kind " + QuoteName(k))
 			}
 			kinds[i] = "(" + sql + ")"
 		}

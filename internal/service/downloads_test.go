@@ -78,6 +78,32 @@ func TestDownloadThroughLink(t *testing.T) {
 	})
 }
 
+func TestWrongDownloadsDoNotBlockValidLink(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		key := e.key(e.owner, "", []string{ScopeRead})
+		is := e.issue("Task", IssueInput{})
+		f := must(e.AddFile(ctx, e.owner, is.ID, "", "a.bin", strings.NewReader("abc")))(t)
+		const ip = "192.0.2.51"
+		ticket := must(e.PrepareDownload(ctx, key, f.ID))(t)
+		for range maxWrongDownloads {
+			_, _, err := readDownload(t, e, "wrong", ip, true)
+			e.refused(err, "expired")
+		}
+		_, _, err := readDownload(t, e, "wrong", ip, true)
+		e.refused(err, "rate_limited")
+		if _, _, err := readDownload(t, e, downloadToken(ticket), ip, false); err != nil {
+			t.Fatalf("HEAD valid link after misses: %v", err)
+		}
+		if got, data, err := readDownload(t, e, downloadToken(ticket), ip, true); err != nil || got.ID != f.ID || data != "abc" {
+			t.Fatalf("GET valid link after misses: %+v %q %v", got, data, err)
+		}
+		// A used link counts as a miss and hits 429 once the limit is full.
+		_, _, err = readDownload(t, e, downloadToken(ticket), ip, true)
+		e.refused(err, "rate_limited")
+	})
+}
+
 func TestDownloadLinkIsOneUseInParallel(t *testing.T) {
 	each(t, func(t *testing.T, e *env) {
 		ctx := t.Context()

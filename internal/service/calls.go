@@ -50,6 +50,7 @@ type subject struct {
 	workspace, project, issue, page string
 	changed, many, manyWorkspaces   bool
 	code                            string
+	actor                           Actor
 }
 
 type subjectKey struct{}
@@ -86,6 +87,24 @@ func CallCode(ctx context.Context, otherwise string) string {
 		return firstNonEmpty(s.code, otherwise)
 	}
 	return otherwise
+}
+
+func noteActor(ctx context.Context, a Actor) {
+	if s := subjectOf(ctx); s != nil {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.actor = a
+	}
+}
+
+// CallActor returns the actor reloaded during a link upload or download.
+func CallActor(ctx context.Context) Actor {
+	if s := subjectOf(ctx); s != nil {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return s.actor
+	}
+	return Actor{}
 }
 
 // aboutMany is for calls that change a list, so that no single issue or page

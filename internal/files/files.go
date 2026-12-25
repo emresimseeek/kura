@@ -85,7 +85,14 @@ func (h *head) Write(p []byte) (int, error) {
 // Save streams r into the store. It fails with ErrTooLarge when r holds more
 // than limit bytes.
 func (s *Store) Save(ctx context.Context, r io.Reader, limit int64) (Blob, error) {
-	return s.save(ctx, r, limit, "")
+	return s.save(ctx, r, limit, "", nil)
+}
+
+// SaveChecked is Save, calling check with the received size before the blob is
+// stored. If check returns an error the temporary file is removed and nothing
+// is stored.
+func (s *Store) SaveChecked(ctx context.Context, r io.Reader, limit int64, check func(size int64) error) (Blob, error) {
+	return s.save(ctx, r, limit, "", check)
 }
 
 // SaveAs streams a blob with a known hash into the store. It fails with
@@ -94,10 +101,20 @@ func (s *Store) SaveAs(ctx context.Context, sha string, r io.Reader) (Blob, erro
 	if !valid(sha) {
 		return Blob{}, ErrInvalidHash
 	}
-	return s.save(ctx, r, math.MaxInt64, sha)
+	return s.save(ctx, r, math.MaxInt64, sha, nil)
 }
 
-func (s *Store) save(ctx context.Context, r io.Reader, limit int64, want string) (Blob, error) {
+// Space reports the free and total bytes of the local volume storing blobs.
+// ok is false for object storage, where volume space is not known.
+func (s *Store) Space() (free, total uint64, ok bool, err error) {
+	if _, isDisk := s.storage.(disk); !isDisk {
+		return 0, 0, false, nil
+	}
+	free, total, err = freeSpace(s.dir)
+	return free, total, err == nil, err
+}
+
+func (s *Store) save(ctx context.Context, r io.Reader, limit int64, want string, check func(size int64) error) (Blob, error) {
 	if limit < 0 {
 		return Blob{}, ErrTooLarge
 	}
@@ -131,6 +148,11 @@ func (s *Store) save(ctx context.Context, r io.Reader, limit int64, want string)
 	blob := Blob{SHA256: hex.EncodeToString(hash.Sum(nil)), Size: size, MIME: http.DetectContentType(sniff.b)}
 	if want != "" && blob.SHA256 != want {
 		return Blob{}, ErrDamaged
+	}
+	if check != nil {
+		if err := check(size); err != nil {
+			return Blob{}, err
+		}
 	}
 	lock := s.lock(blob.SHA256)
 	lock.RLock()

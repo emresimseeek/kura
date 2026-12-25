@@ -247,7 +247,11 @@ func (is Issue) heldBack(ctx context.Context, q *store.Q, a Actor) error {
 		if err != nil {
 			return err
 		}
-		return fail(http.StatusConflict, codeStopped, firstNonEmpty(name, "Somebody")+" stopped the work on "+is.Key+". Do not go on")
+		who := "Somebody"
+		if name != "" {
+			who = QuoteName(name)
+		}
+		return fail(http.StatusConflict, codeStopped, who+" stopped the work on "+is.Key+". Do not go on")
 	case a.paused && !mine:
 		// Only a note comes this far, and it belongs to work that was stopped.
 		return errPaused

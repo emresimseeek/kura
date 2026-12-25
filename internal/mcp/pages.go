@@ -201,13 +201,13 @@ func (c *call) written(ctx context.Context, p service.PageDetail) (partOfPage, e
 // textParts change a part of a text. Tools that take the whole text embed them.
 type textParts struct {
 	Edits []struct {
-		Old string `json:"old" jsonschema:"must stand in the text exactly once"`
+		Old string `json:"old" jsonschema:"exact unique match"`
 		New string `json:"new"`
-	} `json:"edits,omitempty" jsonschema:"replace passages, all or none"`
+	} `json:"edits,omitempty" jsonschema:"replace passages, all/none"`
 	Section *struct {
 		Heading string `json:"heading"`
 		Text    string `json:"text"`
-	} `json:"section,omitempty" jsonschema:"new text for all below a heading"`
+	} `json:"section,omitempty" jsonschema:"replace text under heading"`
 }
 
 func (p textParts) change() (c service.TextChange) {
@@ -285,7 +285,7 @@ func (t *toolset) pages() {
 		Outline bool   `json:"outline,omitempty" jsonschema:"only the headings"`
 		Section string `json:"section,omitempty" jsonschema:"only what stands below this heading"`
 	}
-	add(t, "get_page", reads, "Read a wiki page as Markdown, with linked tasks, files and its revision. Of a long page read the outline, then a section.",
+	add(t, "get_page", reads, "Read wiki page with links, files and revision; use outline then section for long pages.",
 		func(ctx context.Context, c *call, in read) (any, error) {
 			p, err := c.s.Page(ctx, c.a, in.PageID)
 			if err != nil {
@@ -316,11 +316,11 @@ func (t *toolset) pages() {
 		inWiki
 		Title    string  `json:"title"`
 		Body     *string "json:\"body,omitempty\" jsonschema:\"Markdown: [@Name](/u/USER_ID) mention, [Title](/p/PAGE_ID) page, NOVA-12 issue, - [ ]/- [x] checklist, |a|b| table, top-level > [!NOTE|TIP|IMPORTANT|WARNING|CAUTION] callout, ```mermaid, ```issues (pages), ![alt](/api/v1/files/ID#width=320)\""
-		ParentID *string `json:"parent_page_id,omitempty" jsonschema:"page it goes below"`
-		State    *string `json:"state,omitempty" jsonschema:"draft or published"`
-		Template *string `json:"template,omitempty" jsonschema:"name or ID from get_project_standards; gives the text when there is no body"`
+		ParentID *string `json:"parent_page_id,omitempty" jsonschema:"parent page"`
+		State    *string `json:"state,omitempty" jsonschema:"draft/published"`
+		Template *string `json:"template,omitempty" jsonschema:"name/ID from get_project_standards; used if no body"`
 	}
-	add(t, "create_page", adds, "Write down knowledge that stays useful: a decision with its reason, how something works or is done. Without state, a page that lacks required sections of its template starts as a draft, and missing names them.",
+	add(t, "create_page", adds, "Write lasting knowledge. Without state, pages lacking required template sections start as draft (missing lists them).",
 		func(ctx context.Context, c *call, in create) (any, error) {
 			if deref(in.ParentID) != "" && in.SpaceID == "" && in.Project == "" {
 				parent, err := c.s.Page(ctx, c.a, *in.ParentID)
@@ -351,16 +351,16 @@ func (t *toolset) pages() {
 	type update struct {
 		PageID   string    `json:"page_id"`
 		Title    *string   `json:"title,omitempty"`
-		Body     *string   `json:"body,omitempty" jsonschema:"the whole text; Markdown as in create_page"`
-		State    *string   `json:"state,omitempty" jsonschema:"draft or published"`
+		Body     *string   `json:"body,omitempty" jsonschema:"whole text; Markdown as in create_page"`
+		State    *string   `json:"state,omitempty" jsonschema:"draft/published"`
 		Archived *bool     `json:"archived,omitempty"`
-		Labels   *[]string `json:"labels,omitempty" jsonschema:"names or IDs; replaces the whole set"`
-		Revision *int64    `json:"revision,omitempty" jsonschema:"the one you read; protects changes of others to title and body"`
-		Note     *string   `json:"note,omitempty" jsonschema:"what changed in this version"`
-		Replaced *string   `json:"replaced_by,omitempty" jsonschema:"ID of the page to read instead; empty clears"`
+		Labels   *[]string `json:"labels,omitempty" jsonschema:"names/IDs; replaces all"`
+		Revision *int64    `json:"revision,omitempty" jsonschema:"read revision; guards title/body"`
+		Note     *string   `json:"note,omitempty" jsonschema:"version note"`
+		Replaced *string   `json:"replaced_by,omitempty" jsonschema:"replacement ID; empty clears"`
 		textParts
 	}
-	add(t, "update_page", changes, "Change a wiki page, also to keep it true after your work. Read it first and send its revision. Send edits or a section for a part of the text, body only for all of it.",
+	add(t, "update_page", changes, "Update a wiki page. Read first and send revision. Use edits/section for parts, body for all.",
 		func(ctx context.Context, c *call, in update) (any, error) {
 			input := service.PageInput{Title: in.Title, Body: in.Body, State: in.State, Archived: in.Archived, Revision: in.Revision, Note: in.Note, Parts: in.change(), ReplacedBy: in.Replaced}
 			if in.Labels != nil {
@@ -387,11 +387,11 @@ func (t *toolset) pages() {
 
 	type move struct {
 		PageID   string  `json:"page_id"`
-		ParentID *string `json:"parent_page_id,omitempty" jsonschema:"new parent; empty is the top level"`
-		AfterID  *string `json:"after_page_id,omitempty" jsonschema:"sibling to follow; empty puts it first, absent puts it last"`
-		SpaceID  *string `json:"space_id,omitempty" jsonschema:"another wiki"`
+		ParentID *string `json:"parent_page_id,omitempty" jsonschema:"empty: top level"`
+		AfterID  *string `json:"after_page_id,omitempty" jsonschema:"empty: first, absent: last"`
+		SpaceID  *string `json:"space_id,omitempty" jsonschema:"target wiki"`
 	}
-	add(t, "move_page", changes, "Move a wiki page, with the pages below it, in the tree or to another wiki.",
+	add(t, "move_page", changes, "Move page and its children.",
 		func(ctx context.Context, c *call, in move) (any, error) {
 			p, err := c.s.MovePage(ctx, c.a, in.PageID, service.MovePageInput{ParentID: in.ParentID, AfterID: in.AfterID, SpaceID: in.SpaceID})
 			if err != nil {
@@ -405,7 +405,7 @@ func (t *toolset) pages() {
 		PageID string `json:"page_id"`
 		Unlink bool   `json:"unlink,omitempty" jsonschema:"take the link away"`
 	}
-	add(t, "link_page_to_task", changes, "Link a wiki page and a task, so each shows the other. A page or description that mentions the other is linked by itself.",
+	add(t, "link_page_to_task", changes, "Link or unlink a page and task (mentions link automatically).",
 		func(ctx context.Context, c *call, in linkPage) (any, error) {
 			d, _, err := c.task(ctx, in.TaskRef)
 			if err != nil {
@@ -419,9 +419,9 @@ func (t *toolset) pages() {
 
 	type versions struct {
 		PageID   string `json:"page_id"`
-		Revision *int64 `json:"revision,omitempty" jsonschema:"read the text of this version"`
+		Revision *int64 `json:"revision,omitempty" jsonschema:"read this version"`
 	}
-	add(t, "list_page_versions", reads, "Earlier versions of a wiki page: who changed it, when and why. With revision, the text of that one. restore_item brings one back.",
+	add(t, "list_page_versions", reads, "Page history; pass revision for its text. restore_item restores one.",
 		func(ctx context.Context, c *call, in versions) (any, error) {
 			p, err := c.s.Page(ctx, c.a, in.PageID)
 			if err != nil {
@@ -461,7 +461,7 @@ func (t *toolset) pages() {
 		onePage
 		pageArgs
 	}
-	add(t, "list_page_comments", reads, "Read the comments of a wiki page, oldest first.",
+	add(t, "list_page_comments", reads, "Page comments, oldest first.",
 		func(ctx context.Context, c *call, in pageComments) (any, error) {
 			p, err := c.s.Page(ctx, c.a, in.PageID)
 			if err != nil {
@@ -478,7 +478,7 @@ func (t *toolset) pages() {
 		Body    string `json:"body" jsonschema:"Markdown as in create_page"`
 		ReplyTo string `json:"reply_to,omitempty" jsonschema:"comment to answer"`
 	}
-	add(t, "create_page_comment", adds, "Ask or say something about a wiki page without changing it.",
+	add(t, "create_page_comment", adds, "Comment on a wiki page.",
 		func(ctx context.Context, c *call, in pageComment) (any, error) {
 			return c.addComment(ctx, "", in.PageID, in.Body, in.ReplyTo)
 		})

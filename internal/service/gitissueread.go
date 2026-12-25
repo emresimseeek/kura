@@ -691,9 +691,9 @@ func (s *Service) carryState(ctx context.Context, q *store.Q, a Actor, h gitHome
 		}
 		name := "a status for finished issues"
 		if len(done) > 0 {
-			name = done[0].Name
+			name = QuoteName(done[0].Name)
 		}
-		return refusedPart{"state", "The rules of the project do not allow " + name + " from " + from.Name}
+		return refusedPart{"state", "The rules of the project do not allow " + name + " from " + QuoteName(from.Name)}
 	}
 	in := IssueInput{StatusID: &done[i].ID}
 	if gi.StateReason == github.NotPlanned {

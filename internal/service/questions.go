@@ -79,9 +79,12 @@ func (s *Service) AskQuestion(ctx context.Context, a Actor, ref string, in Quest
 	return x, err
 }
 
-// AnswerQuestion answers for a person. The answer also becomes a comment, and
-// the agent works again.
+// AnswerQuestion answers for a signed-in person. The answer also becomes a
+// comment, and the agent works again.
 func (s *Service) AnswerQuestion(ctx context.Context, a Actor, id, answer string) (Question, error) {
+	if err := a.Person(); err != nil {
+		return Question{}, err
+	}
 	return s.endQuestion(ctx, a, id, func(q *store.Q, p Project, x *Question) error {
 		if a.Kind != "human" {
 			return fail(http.StatusForbidden, "forbidden", "Only people answer the questions of agents")
@@ -290,10 +293,10 @@ func planHolds(ctx context.Context, q *store.Q, a Actor, before *Issue, is Issue
 	if err != nil || state == planApproved {
 		return err
 	}
-	what := "The issue cannot go to " + to.Name
+	what := "The issue cannot go to " + QuoteName(to.Name)
 	switch {
 	case before == nil:
-		return fail(http.StatusConflict, codePlanNeeded, "A new issue cannot go to "+to.Name+" before a person has approved a plan for it. Create it with another status first, then hand one in")
+		return fail(http.StatusConflict, codePlanNeeded, "A new issue cannot go to "+QuoteName(to.Name)+" before a person has approved a plan for it. Create it with another status first, then hand one in")
 	case is.ProjectID != was.ProjectID:
 		what = "The issue cannot go to another project"
 	case !moves || retyped && to.Category != "done" && !to.Waits:

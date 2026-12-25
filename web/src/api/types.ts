@@ -50,6 +50,7 @@ export type ErrorCode =
   | "mail_failed"
   | "expired"
   | "too_large"
+  | "no_space"
   | "invalid"
   | "standard_unmet"
   | "done_unmet"

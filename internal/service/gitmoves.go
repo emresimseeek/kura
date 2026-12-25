@@ -272,7 +272,7 @@ func refusedMove(step, from, to string, why *Error) string {
 		begin = "Merged"
 	}
 	if why.Code == "transition" {
-		return fmt.Sprintf("%s, but the rules of the project do not allow %s from %s", begin, to, from)
+		return fmt.Sprintf("%s, but the rules of the project do not allow %s from %s", begin, QuoteName(to), QuoteName(from))
 	}
-	return fmt.Sprintf("%s, but the issue could not go to %s. %s", begin, to, why.Message)
+	return fmt.Sprintf("%s, but the issue could not go to %s. %s", begin, QuoteName(to), why.Message)
 }

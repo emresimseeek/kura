@@ -66,7 +66,7 @@ session is over.
 | 413 | `too_large` |
 | 422 | `invalid`, `standard_unmet`, `done_unmet` (both with `missing`, see Standards), `git_token`, `git_token_classic`, `git_no_repos`, `git_branch` |
 | 429 | `rate_limited`, `too_many_codes` |
-| 500, 502, 503 | `internal`, `oauth_failed`, `oauth_unreachable`, `mail_failed`, `git_down`, `git_limited`, `busy` |
+| 500, 502, 503, 507 | `internal`, `oauth_failed`, `oauth_unreachable`, `mail_failed`, `git_down`, `git_limited`, `busy`, `no_space` (free space on the local data volume would fall below the floor) |
 
 ### Limits
 
@@ -370,6 +370,7 @@ Label = {id, workspace_id, name, color}   // color: gray red orange amber green 
   standard. Only the uploader can read such a file until their issue, comment, page, template
   or standard in that workspace uses its address; then it belongs there. Unused ones are removed
   after 24 hours.
+- When files are kept in a local folder (not S3), uploads, avatars, workspace files and `prepare_upload` are refused with 507 `no_space` if storing the file would leave less free space than the smaller of 1 GiB and 5% of the volume.
 - `POST /uploads/{token}` is the link that `prepare_upload` gives an agent. It needs no session
   or key, ignores cookies and sends no CORS headers. The body is the raw bytes of exactly the
   announced size; reading stops one byte after it. A link is valid for 10 minutes and has one
@@ -935,7 +936,7 @@ TimeEntry = {id, issue_id, user_id, imported_name: string|null, note, started_at
   agent, and whoever the question mentions.
   - Only agents ask, and only the assignee; else 403 `forbidden`, 409 `held` or `wrong_state`. While a question is open
     another one is 409 `question_open`.
-  - Only people with write access answer, with one of the `options` or any other text of up to 4,000 characters. The
+  - Only people with write access answer, and not with a key (403 `session_required`), with one of the `options` or any other text of up to 4,000 characters. The
     answer becomes a comment below a quotation of the question (`comment_id`), the state goes back to `working`, `agent.answered`
     is written, and the agent is woken as if it was assigned. Of two answers at once the second is 409 `wrong_state`.
   - The agent that asked can take the question back (`withdraw`, writes `agent.withdrew`). When the issue is taken back,
@@ -1980,7 +1981,7 @@ follow the rules of this document and call the same services. `task_id` takes an
   rights are checked again when the bytes arrive.
 - `link_page_to_task` takes the link away with `unlink`.
 - `claim_task` answers `{run?, task, already_held?, for_agents?, linking_code?}`, the task as `get_task` has it with
-  `handover`, `comments`, `blockers`, `pages` and `code` (including `handover_count`), without `run`. A write that takes a task away from somebody names them in `taken_from`, `update_tasks` by key.
+  `handover`, `comments`, `blockers`, `pages` and `code` (including `handover_count`), without `run`. For an agent, `get_task` and `claim_task` include `assigned_by` (name) when someone other than its owner or itself assigned the task; otherwise it is omitted. A write that takes a task away from somebody names them in `taken_from`, `update_tasks` by key.
 - `create_page` takes `template` (name or ID). Pages in answers have `state` and `missing`.
 - Pages in answers, also those of `search`, have `confirmed: {by?, at, changed}` when a person confirmed them, and `replaced_by: {id, title}` when
   another page took their place, or `{}` when the caller cannot read that one. The `pages` of a task have only `replaced_by`. `get_page` then begins with a `note`

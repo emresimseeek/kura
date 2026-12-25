@@ -86,6 +86,7 @@ export const common = {
   "error.no_email": "This server does not send email.",
   "error.mail_failed": "The email was not sent. The server says: {detail}",
   "error.too_large": "This is larger than the server accepts.",
+  "error.no_space": "The server does not have enough free disk space to store this file.",
   "error.oauth_expired": "The sign-in took too long. Try again.",
   "error.oauth_failed": "The provider did not confirm the sign-in. Try again.",
   "error.oauth_unreachable":

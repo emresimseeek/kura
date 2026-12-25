@@ -176,7 +176,7 @@ func shortName(value string) string {
 	if len(r) > 80 {
 		value = string(r[:80]) + "…"
 	}
-	return `"` + value + `"`
+	return QuoteName(value)
 }
 
 // someOf joins names without repeats, and leaves out what is too much to read.
