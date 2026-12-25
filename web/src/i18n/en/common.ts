@@ -150,6 +150,10 @@ export const common = {
   "nav.expand": "Show the pages of {name}",
 
   "workspace.switch": "Switch workspace",
+  "workspace.unreadElsewhere": {
+    one: "{count} unread notification in other workspaces",
+    other: "{count} unread notifications in other workspaces",
+  },
   "workspace.new": "New workspace",
   "workspace.create": "Create workspace",
   "workspace.settings": "Workspace settings",

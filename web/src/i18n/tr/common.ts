@@ -149,6 +149,7 @@ export const common: Translation<typeof english> = {
   "nav.expand": "{name} sayfalarını göster",
 
   "workspace.switch": "Workspace değiştir",
+  "workspace.unreadElsewhere": "Diğer workspace'lerde {count} okunmamış bildirim",
   "workspace.new": "Yeni workspace",
   "workspace.create": "Workspace oluştur",
   "workspace.settings": "Workspace ayarları",
