@@ -22,6 +22,10 @@ const (
 	browserWaitTimeout  = 5 * time.Minute
 )
 
+// proxyRenewEvery keeps the proxy session of an app or browser that is in use for longer
+// than one session lasts.
+const proxyRenewEvery = 20 * time.Minute
+
 type jobAppState struct {
 	id         string
 	port       int
@@ -40,10 +44,7 @@ type jobBrowserState struct {
 	port      int
 	idleTimer *time.Timer
 	lastUsed  time.Time
-	shotsDir  string
-	shots     map[string]shotRecord
-	shotOrder []string
-	shotSeq   int
+	done      chan struct{} // closed when the browser is given back
 	mu        sync.Mutex
 }
 
@@ -158,6 +159,34 @@ func (m *buildManager) cleanupBrowserForJob(reg *buildJobReg) {
 	}
 }
 
+// renewProxy extends a proxy session until done is closed.
+func (m *buildManager) renewProxy(req buildproxy.RegisterRequest, done <-chan struct{}) {
+	tick := time.NewTicker(proxyRenewEvery)
+	defer tick.Stop()
+	for {
+		select {
+		case <-done:
+			return
+		case <-tick.C:
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			err := m.proxyClient.Register(ctx, req)
+			cancel()
+			if err != nil {
+				m.log.Warn("build proxy session could not be extended", "id", req.ID, "err", err)
+			}
+			select {
+			case <-done:
+				// It ended while the session was extended; do not leave a new one behind.
+				ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+				_, _ = m.proxyClient.Unregister(ctx, req.ID)
+				cancel()
+				return
+			default:
+			}
+		}
+	}
+}
+
 func (m *buildManager) touchAppIdle(reg *buildJobReg) {
 	reg.mu.Lock()
 	app := reg.app
@@ -205,6 +234,10 @@ func (m *buildManager) startAppForJob(reg *buildJobReg, command string, port, ti
 	if timeoutSec > buildproto.MaxAppTimeoutSec {
 		timeoutSec = buildproto.MaxAppTimeoutSec
 	}
+	if !reg.startMu.TryLock() {
+		return buildproto.JobRPCResponse{OK: false, Error: "an app of this job is starting already"}
+	}
+	defer reg.startMu.Unlock()
 	reg.mu.Lock()
 	if reg.app != nil {
 		oldPort := reg.app.port
@@ -238,6 +271,7 @@ func (m *buildManager) startAppForJob(reg *buildJobReg, command string, port, ti
 		proxyID   string
 		proxyURL  string
 		proxyPass string
+		proxyReq  buildproxy.RegisterRequest
 	)
 	onOut := func(chunk []byte) {
 		logMu.Lock()
@@ -268,14 +302,15 @@ func (m *buildManager) startAppForJob(reg *buildJobReg, command string, port, ti
 			return buildproto.JobRPCResponse{OK: false, Error: "build proxy credentials: " + credErr.Error()}
 		}
 		proxyID = appID
-		if regErr := m.proxyClient.Register(reg.ctx, buildproxy.RegisterRequest{
+		proxyReq = buildproxy.RegisterRequest{
 			ID:       proxyID,
 			User:     user,
 			Pass:     pass,
 			AllowAll: !proj.BuildNetList,
 			Hosts:    proj.BuildNetHosts,
-			TTLSec:   int(buildproto.AppIdleTimeout.Seconds()) + 600,
-		}); regErr != nil {
+			TTLSec:   int((2 * proxyRenewEvery).Seconds()),
+		}
+		if regErr := m.proxyClient.Register(reg.ctx, proxyReq); regErr != nil {
 			_ = outFile.Close()
 			return buildproto.JobRPCResponse{OK: false, Error: "build proxy unavailable: " + regErr.Error()}
 		}
@@ -297,7 +332,7 @@ func (m *buildManager) startAppForJob(reg *buildJobReg, command string, port, ti
 		}
 	}
 
-	startCtx, cancel := context.WithTimeout(reg.ctx, time.Duration(timeoutSec+60)*time.Second)
+	startCtx, cancel := context.WithTimeout(reg.ctx, time.Duration(timeoutSec+buildproto.AppStartExtraSec)*time.Second)
 	defer cancel()
 	_, entries, err := m.r.repo.SnapshotWorktree(startCtx, repoName, workKey)
 	if err != nil {
@@ -359,6 +394,33 @@ func (m *buildManager) startAppForJob(reg *buildJobReg, command string, port, ti
 			err = errors.New("build copy missing on builder after full sync")
 		}
 	}
+	if h != nil && h.synced {
+		// What an app writes into its copy is not sent back, so only what was sent counts.
+		nextEntries := map[string]repo.TreeEntry{}
+		savedHash := ""
+		if !full {
+			savedHash = prev.SetupHash
+			for k, v := range prev.Entries {
+				nextEntries[k] = v
+			}
+		}
+		for _, rel := range deleted {
+			delete(nextEntries, rel)
+		}
+		for _, ref := range h.sent {
+			nextEntries[ref.Path] = ref.Entry
+		}
+		if (h.setupRan && h.setupOK) || setupCmd == "" {
+			savedHash = setupHash
+		}
+		m.mu.Lock()
+		m.copyState[workKey] = buildCopyState{ProjectID: projectID, Entries: nextEntries, SetupHash: savedHash, RepoName: repoName}
+		m.saveCopyStatesLocked()
+		m.mu.Unlock()
+	} else {
+		// Nobody knows how much has arrived.
+		m.dropCopyState(workKey)
+	}
 	if err != nil {
 		releaseProxy()
 		_ = outFile.Close()
@@ -387,40 +449,21 @@ func (m *buildManager) startAppForJob(reg *buildJobReg, command string, port, ti
 	})
 
 	reg.mu.Lock()
-	if reg.app != nil {
+	if reg.ctx.Err() != nil {
 		reg.mu.Unlock()
 		st.idleTimer.Stop()
 		h.Stop()
 		releaseProxy()
 		_ = outFile.Close()
-		return buildproto.JobRPCResponse{OK: false, Error: "another app started concurrently for this job"}
+		return buildproto.JobRPCResponse{OK: false, Error: "the job has ended"}
 	}
 	reg.app = st
 	reg.builds[appID] = outPath
 	reg.mu.Unlock()
 
-	// Record synced entries (app does not sync changes back on exit).
-	if !full && prev.Entries != nil {
-		nextEntries := make(map[string]repo.TreeEntry, len(prev.Entries))
-		for k, v := range prev.Entries {
-			nextEntries[k] = v
-		}
-		for _, rel := range deleted {
-			delete(nextEntries, rel)
-		}
-		for _, ref := range toSend {
-			nextEntries[ref.Path] = ref.Entry
-		}
-		savedHash := prev.SetupHash
-		if (h.setupRan && h.setupOK) || setupCmd == "" {
-			savedHash = setupHash
-		}
-		m.mu.Lock()
-		m.copyState[workKey] = buildCopyState{ProjectID: projectID, Entries: nextEntries, SetupHash: savedHash, RepoName: repoName}
-		m.saveCopyStatesLocked()
-		m.mu.Unlock()
+	if proxyID != "" {
+		go m.renewProxy(proxyReq, h.done)
 	}
-
 	// Clean up proxy & log file when the app exits.
 	go func() {
 		<-h.done
@@ -440,12 +483,19 @@ func (m *buildManager) startAppForJob(reg *buildJobReg, command string, port, ti
 			}
 			uCancel()
 		}
+		logMu.Lock()
 		_ = outFile.Close()
+		logMu.Unlock()
 		reg.mu.Lock()
-		if reg.app == st {
+		ended := reg.app == st
+		if ended {
 			reg.app = nil
 		}
 		reg.mu.Unlock()
+		if ended {
+			// Its port is free again and may next belong to the app of another job.
+			m.closeBrowserForJob(reg)
+		}
 	}()
 
 	logMu.Lock()
@@ -457,7 +507,7 @@ func (m *buildManager) startAppForJob(reg *buildJobReg, command string, port, ti
 		Port:       port,
 		State:      "running",
 		OutputTail: tailText,
-		Message:    fmt.Sprintf("app is listening on http://127.0.0.1:%d; use browser_open to view it and build_output with id=%s to read logs", port, appID),
+		Message:    fmt.Sprintf("app is listening on http://localhost:%d; use browser_open to view it and build_output with id=%s to read logs", port, appID),
 	}
 }
 
@@ -502,6 +552,7 @@ func (m *buildManager) closeBrowserForJob(reg *buildJobReg) {
 	br.proxyID = ""
 	conn := br.conn
 	br.mu.Unlock()
+	close(br.done)
 	if conn != nil {
 		conn.Close()
 	}
@@ -513,10 +564,26 @@ func (m *buildManager) closeBrowserForJob(reg *buildJobReg) {
 	m.releaseBrowserSlot()
 }
 
+// dropBroken gives the place of a browser back whose session has ended by itself.
+func (m *buildManager) dropBroken(reg *buildJobReg, br *jobBrowserState) {
+	if !br.conn.isClosed() {
+		return
+	}
+	reg.mu.Lock()
+	isCur := reg.browser == br
+	reg.mu.Unlock()
+	if isCur {
+		m.closeBrowserForJob(reg)
+	}
+}
+
 func (m *buildManager) browserOpenForJob(reg *buildJobReg, rawURL string, width, height int, theme string) buildproto.JobRPCResponse {
 	if !m.browserEnabled(reg.job) {
 		return buildproto.JobRPCResponse{OK: false, Error: "browser tools are not enabled for this job"}
 	}
+	// One after another: a job has one browser, and two calls at once would take two.
+	reg.openMu.Lock()
+	defer reg.openMu.Unlock()
 	reg.mu.Lock()
 	app := reg.app
 	br := reg.browser
@@ -556,7 +623,10 @@ func (m *buildManager) browserOpenForJob(reg *buildJobReg, rawURL string, width,
 		return buildproto.JobRPCResponse{OK: false, Error: err.Error()}
 	}
 
-	var proxyID, proxyAddr, proxyUser, proxyPass string
+	var (
+		proxyID, proxyAddr, proxyUser, proxyPass string
+		proxyReq                                 buildproxy.RegisterRequest
+	)
 	proj := reg.job.Project
 	if proj.BuildNetList && (m.proxyClient == nil || m.proxyAddr == "") {
 		m.releaseBrowserSlot()
@@ -572,14 +642,15 @@ func (m *buildManager) browserOpenForJob(reg *buildJobReg, rawURL string, width,
 		m.seqCounter++
 		proxyID = fmt.Sprintf("br-%d-%d", m.r.now().UnixMilli(), m.seqCounter)
 		m.mu.Unlock()
-		if regErr := m.proxyClient.Register(reg.ctx, buildproxy.RegisterRequest{
+		proxyReq = buildproxy.RegisterRequest{
 			ID:       proxyID,
 			User:     user,
 			Pass:     pass,
 			AllowAll: !proj.BuildNetList,
 			Hosts:    proj.BuildNetHosts,
-			TTLSec:   int(buildproto.AppIdleTimeout.Seconds()) + 600,
-		}); regErr != nil {
+			TTLSec:   int((2 * proxyRenewEvery).Seconds()),
+		}
+		if regErr := m.proxyClient.Register(reg.ctx, proxyReq); regErr != nil {
 			m.releaseBrowserSlot()
 			return buildproto.JobRPCResponse{OK: false, Error: "build proxy unavailable: " + regErr.Error()}
 		}
@@ -625,6 +696,10 @@ func (m *buildManager) browserOpenForJob(reg *buildJobReg, rawURL string, width,
 		proxyID:  proxyID,
 		port:     app.port,
 		lastUsed: m.r.now(),
+		done:     make(chan struct{}),
+	}
+	if proxyID != "" {
+		go m.renewProxy(proxyReq, newBr.done)
 	}
 	newBr.idleTimer = time.AfterFunc(buildproto.BrowserIdleTimeout, func() {
 		reg.mu.Lock()
@@ -636,7 +711,12 @@ func (m *buildManager) browserOpenForJob(reg *buildJobReg, rawURL string, width,
 	})
 	reg.mu.Lock()
 	reg.browser = newBr
+	ended := reg.ctx.Err() != nil || reg.app != app
 	reg.mu.Unlock()
+	if ended {
+		m.closeBrowserForJob(reg)
+		return buildproto.JobRPCResponse{OK: false, Error: "the app was stopped while the browser opened"}
+	}
 
 	return buildproto.JobRPCResponse{
 		OK:            true,
@@ -659,6 +739,7 @@ func (m *buildManager) browserActForJob(reg *buildJobReg, steps []buildproto.Bro
 	defer cancel()
 	resp, err := br.conn.Call(ctx, buildproto.WorkerMsg{Type: buildproto.MsgBrowserAct, Steps: steps})
 	if err != nil {
+		m.dropBroken(reg, br)
 		return buildproto.JobRPCResponse{
 			OK:             false,
 			Error:          err.Error(),
@@ -694,6 +775,7 @@ func (m *buildManager) browserLookForJob(reg *buildJobReg, fullPage bool, select
 		Format:   format,
 	})
 	if err != nil {
+		m.dropBroken(reg, br)
 		return buildproto.JobRPCResponse{OK: false, Error: err.Error()}
 	}
 	mime, w, h, err := browser.CheckImage(data, browser.MaxScreenshotBytes, browser.MaxScreenshotEdge)
@@ -767,6 +849,7 @@ func (m *buildManager) browserReadForJob(reg *buildJobReg, mode string) buildpro
 	defer cancel()
 	resp, err := br.conn.Call(ctx, buildproto.WorkerMsg{Type: buildproto.MsgBrowserRead, ReadMode: mode})
 	if err != nil {
+		m.dropBroken(reg, br)
 		return buildproto.JobRPCResponse{OK: false, Error: err.Error()}
 	}
 	return buildproto.JobRPCResponse{

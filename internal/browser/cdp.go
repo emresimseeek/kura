@@ -339,20 +339,9 @@ func (c *CDPConn) handleRaw(raw []byte) {
 		return
 	}
 	if m.Method != "" && c.onEvent != nil {
-		ev := CDPEvent{SessionID: m.SessionID, Method: m.Method, Params: m.Params}
-		select {
-		case c.eventCh <- ev:
-		default:
-			// Drop oldest event rather than blocking the reader loop.
-			select {
-			case <-c.eventCh:
-			default:
-			}
-			select {
-			case c.eventCh <- ev:
-			default:
-			}
-		}
+		// Never drop one: a lost Fetch.requestPaused would leave its request hanging.
+		// onEvent must not wait for a reply itself, so the reader always goes on.
+		c.eventCh <- CDPEvent{SessionID: m.SessionID, Method: m.Method, Params: m.Params}
 	}
 }
 
@@ -423,13 +412,13 @@ func (c *CDPConn) Call(ctx context.Context, sessionID, method string, params, ou
 	}
 }
 
-// Close closes the outbound pipe and wakes pending calls.
+// Close closes the outbound pipe and wakes pending calls. The reader ends when the
+// other side closes its end, so a caller must not wait for it before the process is gone.
 func (c *CDPConn) Close() error {
 	var err error
 	c.closeOnce.Do(func() {
 		c.failAll(io.EOF)
 		err = c.out.Close()
-		<-c.done
 	})
 	return err
 }
@@ -1346,10 +1335,18 @@ func (s *Session) Look(ctx context.Context, opts LookOptions) (LookResult, error
 		if len(raw) == 0 || string(raw) == "null" {
 			return LookResult{}, errors.New("element not found or not visible")
 		}
-		var clip map[string]any
+		var clip struct {
+			X      float64 `json:"x"`
+			Y      float64 `json:"y"`
+			Width  float64 `json:"width"`
+			Height float64 `json:"height"`
+			Scale  float64 `json:"scale"`
+		}
 		if err := json.Unmarshal(raw, &clip); err != nil {
 			return LookResult{}, err
 		}
+		// The page decides how large an element is, so its picture is bounded here.
+		clip.Width, clip.Height = min(clip.Width, maxViewportDim), min(clip.Height, maxFullPageHeight)
 		params["clip"] = clip
 		params["captureBeyondViewport"] = true
 	case opts.FullPage:
@@ -1359,15 +1356,19 @@ func (s *Session) Look(ctx context.Context, opts LookOptions) (LookResult, error
 				Height float64 `json:"height"`
 			} `json:"contentSize"`
 		}
-		if err := s.cdp.Call(ctx, s.sessionID, "Page.getLayoutMetrics", nil, &metrics); err == nil && metrics.ContentSize.Width > 0 && metrics.ContentSize.Height > 0 {
-			h := min(metrics.ContentSize.Height, float64(maxFullPageHeight))
-			params["clip"] = map[string]any{
-				"x": 0, "y": 0, "width": metrics.ContentSize.Width, "height": h, "scale": 1,
-			}
-			params["captureBeyondViewport"] = true
-		} else {
-			params["captureBeyondViewport"] = true
+		if err := s.cdp.Call(ctx, s.sessionID, "Page.getLayoutMetrics", nil, &metrics); err != nil {
+			return LookResult{}, err
 		}
+		if metrics.ContentSize.Width <= 0 || metrics.ContentSize.Height <= 0 {
+			return LookResult{}, errors.New("page is empty")
+		}
+		params["clip"] = map[string]any{
+			"x": 0, "y": 0,
+			"width":  min(metrics.ContentSize.Width, maxViewportDim),
+			"height": min(metrics.ContentSize.Height, maxFullPageHeight),
+			"scale":  1,
+		}
+		params["captureBeyondViewport"] = true
 	}
 	var shot struct {
 		Data string `json:"data"`

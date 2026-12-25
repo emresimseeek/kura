@@ -56,6 +56,8 @@ const (
 	MaxConcurrentBrowsers   = 8
 	DefaultAppTimeoutSec    = 60
 	MaxAppTimeoutSec        = 300
+	AppStartExtraSec        = MaxAppTimeoutSec + 120 // build_setup, sending the files, cleaning
+	AppPortWait             = 10 * time.Second
 	AppIdleTimeout          = 30 * time.Minute
 	BrowserIdleTimeout      = 5 * time.Minute
 	MaxBrowserRPCBytes      = 1 << 20
@@ -393,14 +395,16 @@ type WorkerMsg struct {
 	Data []byte     `json:"data,omitempty"`
 
 	// Result fields.
-	ExitCode   int    `json:"exit_code,omitempty"`
-	DurationMS int64  `json:"duration_ms,omitempty"`
-	TimedOut   bool   `json:"timed_out,omitempty"`
-	Canceled   bool   `json:"canceled,omitempty"`
-	SetupRan   bool   `json:"setup_ran,omitempty"`
-	SetupOK    bool   `json:"setup_ok,omitempty"`
-	NeedFull   bool   `json:"need_full,omitempty"`
-	Error      string `json:"error,omitempty"`
+	ExitCode   int   `json:"exit_code,omitempty"`
+	DurationMS int64 `json:"duration_ms,omitempty"`
+	TimedOut   bool  `json:"timed_out,omitempty"`
+	Canceled   bool  `json:"canceled,omitempty"`
+	SetupRan   bool  `json:"setup_ran,omitempty"`
+	SetupOK    bool  `json:"setup_ok,omitempty"`
+	NeedFull   bool  `json:"need_full,omitempty"`
+	// Synced says in the answer to app_start that the files had all arrived.
+	Synced bool   `json:"synced,omitempty"`
+	Error  string `json:"error,omitempty"`
 	// App and browser fields.
 	Port           int           `json:"port,omitempty"`
 	URL            string        `json:"url,omitempty"`

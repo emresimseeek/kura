@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -109,9 +110,11 @@ func (w *Worker) handleAppStop(conn net.Conn, req buildproto.WorkerMsg) {
 
 func (w *Worker) handleAppStart(parentCtx context.Context, conn net.Conn, req buildproto.WorkerMsg) {
 	var writeMu sync.Mutex
+	synced := false // set before anything else writes, then only read
 	send := func(m buildproto.WorkerMsg) error {
 		writeMu.Lock()
 		defer writeMu.Unlock()
+		m.Synced = synced && m.Type != buildproto.MsgOutput
 		return buildproto.WriteFrame(conn, m)
 	}
 	failMsg := func(err error) {
@@ -190,13 +193,31 @@ func (w *Worker) handleAppStart(parentCtx context.Context, conn net.Conn, req bu
 	}
 
 	w.mu.Lock()
-	if _, exists := w.apps[req.ID]; exists {
-		w.mu.Unlock()
+	_, exists := w.apps[req.ID]
+	w.mu.Unlock()
+	if exists {
 		failMsg(errors.New("duplicate app id"))
 		w.drainSyncFrames(conn, conn)
 		return
 	}
-	w.mu.Unlock()
+
+	// Like a build: nothing starts in a copy that is being cleaned or removed.
+	waitCtx, waitCancel := context.WithTimeout(parentCtx, time.Minute)
+	defer waitCancel()
+	if err := w.waitIfDrainingOrRemoving(waitCtx, req.ID, buildproto.BuildCopyRef{ProjectID: req.ProjectID, WorkKey: req.WorkKey}); err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			err = errors.New("the builder was still cleaning its disk; try again")
+		}
+		failMsg(err)
+		w.drainSyncFrames(conn, conn)
+		return
+	}
+	defer func() {
+		w.mu.Lock()
+		delete(w.starting, req.ID)
+		w.mu.Unlock()
+		w.maybeDrainClean(parentCtx)
+	}()
 
 	projRoot, err := w.openProjectRoot(req.ProjectID, true)
 	if err != nil {
@@ -265,6 +286,7 @@ func (w *Worker) handleAppStart(parentCtx context.Context, conn net.Conn, req bu
 
 	ar := &activeRun{projectID: req.ProjectID, workKey: req.WorkKey, runToken: runToken, tmpDir: appTmpDir, cancel: cancel}
 	w.mu.Lock()
+	delete(w.starting, req.ID)
 	w.apps[req.ID] = ar
 	w.mu.Unlock()
 	defer func() {
@@ -275,10 +297,17 @@ func (w *Worker) handleAppStart(parentCtx context.Context, conn net.Conn, req bu
 		w.reapOrphans()
 	}()
 
-	if _, err := w.receiveSync(conn, copyRoot); err != nil {
+	received, err := w.receiveSync(conn, copyRoot)
+	if err != nil {
 		failMsg(err)
 		return
 	}
+	if req.FullSync {
+		if err := w.removeExtraneousNonIgnored(appCtx, copyRoot, buildDir, received); err != nil {
+			w.log.Warn("prune extraneous build files failed", "project_id", req.ProjectID, "work_key", req.WorkKey, "err", err)
+		}
+	}
+	synced = true
 	w.touchCopy(req.ProjectID, req.WorkKey)
 
 	// Listen for MsgAppStop / MsgCancel / EOF on the persistent app socket.
@@ -296,6 +325,16 @@ func (w *Worker) handleAppStart(parentCtx context.Context, conn net.Conn, req bu
 				return
 			}
 		}
+	}()
+
+	watchStop, watchDone := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(watchDone)
+		w.watchDiskDuringRun(watchStop, ar)
+	}()
+	defer func() {
+		close(watchStop)
+		<-watchDone
 	}()
 
 	env := w.buildEnv(projDir, req.Env, appTmpDir, runToken, req.ProxyURL)
@@ -329,7 +368,16 @@ func (w *Worker) handleAppStart(parentCtx context.Context, conn net.Conn, req bu
 		}
 	}
 
-	// Start the app process group and wait until 127.0.0.1:<port> accepts TCP connections.
+	// The builder has one loopback for all jobs. An app that already listens there belongs
+	// to another job, or to the one that this job has just stopped, and must not be taken
+	// for the one that starts now.
+	if !waitPortFree(appCtx, req.Port, buildproto.AppPortWait) {
+		_ = send(buildproto.WorkerMsg{Type: buildproto.MsgError, ID: req.ID, SetupRan: setupRan, SetupOK: setupOK,
+			Error: fmt.Sprintf("port %d is in use by another app on this builder; start yours on another port", req.Port)})
+		return
+	}
+
+	// Start the app process group and wait until the port accepts TCP connections.
 	exitCh := make(chan struct {
 		code int
 		err  error
@@ -342,7 +390,6 @@ func (w *Worker) handleAppStart(parentCtx context.Context, conn net.Conn, req bu
 		}{code: code, err: err}
 	}()
 
-	addr := fmt.Sprintf("127.0.0.1:%d", req.Port)
 	readyDeadline := time.NewTimer(time.Duration(startTimeout) * time.Second)
 	defer readyDeadline.Stop()
 	tick := time.NewTicker(150 * time.Millisecond)
@@ -350,10 +397,7 @@ func (w *Worker) handleAppStart(parentCtx context.Context, conn net.Conn, req bu
 
 	ready := false
 	for !ready {
-		d := net.Dialer{Timeout: 400 * time.Millisecond}
-		c, dialErr := d.DialContext(appCtx, "tcp", addr)
-		if dialErr == nil {
-			_ = c.Close()
+		if portOpen(appCtx, req.Port) {
 			ready = true
 			break
 		}
@@ -400,14 +444,45 @@ func (w *Worker) handleAppStart(parentCtx context.Context, conn net.Conn, req bu
 	// Keep streaming app logs until process exits or caller closes/stops the app.
 	res := <-exitCh
 	streamWriter.Flush()
+	endErr := ""
+	if diskErr := ar.diskErr.Load(); diskErr != nil {
+		endErr = *diskErr
+	}
 	_ = send(buildproto.WorkerMsg{
 		Type:     buildproto.MsgDone,
 		ID:       req.ID,
 		ExitCode: res.code,
+		Error:    endErr,
 		Canceled: appCtx.Err() != nil,
 		SetupRan: setupRan,
 		SetupOK:  setupOK,
 	})
+}
+
+// portOpen asks both loopback addresses: servers that listen on "localhost" may take only ::1.
+func portOpen(ctx context.Context, port int) bool {
+	d := net.Dialer{Timeout: 400 * time.Millisecond}
+	for _, host := range []string{"127.0.0.1", "::1"} {
+		if c, err := d.DialContext(ctx, "tcp", net.JoinHostPort(host, strconv.Itoa(port))); err == nil {
+			_ = c.Close()
+			return true
+		}
+	}
+	return false
+}
+
+// waitPortFree gives an app that was just stopped a moment to let go of its port.
+func waitPortFree(ctx context.Context, port int, wait time.Duration) bool {
+	ctx, cancel := context.WithTimeout(ctx, wait)
+	defer cancel()
+	for portOpen(ctx, port) {
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(150 * time.Millisecond):
+		}
+	}
+	return ctx.Err() == nil
 }
 
 func (w *Worker) handleBrowserSession(parentCtx context.Context, conn net.Conn, req buildproto.WorkerMsg) {

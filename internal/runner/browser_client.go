@@ -136,6 +136,8 @@ type workerAppHandle struct {
 	needFull bool
 	setupRan bool
 	setupOK  bool
+	synced   bool // the copy on the builder holds exactly what was sent
+	sent     []syncFileRef
 	done     chan struct{}
 	once     sync.Once
 	mu       sync.Mutex
@@ -149,6 +151,9 @@ func (h *workerAppHandle) Stop() {
 	})
 }
 
+// StartApp sends the files and waits until the app listens. With an error it may still
+// return a handle, which then only says what the builder has received. Ending ctx ends
+// the start, not an app that runs.
 func (c *BuildWorkerClient) StartApp(ctx context.Context, rm *repo.Manager, p workerAppParams) (*workerAppHandle, error) {
 	if err := buildproto.ValidateProjectID(p.ProjectID); err != nil {
 		return nil, err
@@ -161,6 +166,8 @@ func (c *BuildWorkerClient) StartApp(ctx context.Context, rm *repo.Manager, p wo
 	if err != nil {
 		return nil, err
 	}
+	stopWatch := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer stopWatch()
 	if err := buildproto.WriteFrame(conn, buildproto.WorkerMsg{
 		Type:       buildproto.MsgAppStart,
 		Protocol:   buildproto.ProtocolVersion,
@@ -207,6 +214,7 @@ func (c *BuildWorkerClient) StartApp(ctx context.Context, rm *repo.Manager, p wo
 		defer br.Close()
 	}
 	var totalBytes int64
+	sent := make([]syncFileRef, 0, len(p.ToSend))
 	for _, ref := range p.ToSend {
 		data, err := br.Read(ref.Entry.OID, buildproto.MaxSyncInFileBytes)
 		if err != nil {
@@ -226,6 +234,7 @@ func (c *BuildWorkerClient) StartApp(ctx context.Context, rm *repo.Manager, p wo
 				_ = conn.Close()
 				return nil, err
 			}
+			sent = append(sent, ref)
 			continue
 		}
 		totalBytes += int64(len(data))
@@ -256,6 +265,7 @@ func (c *BuildWorkerClient) StartApp(ctx context.Context, rm *repo.Manager, p wo
 			_ = conn.Close()
 			return nil, err
 		}
+		sent = append(sent, ref)
 	}
 	if br != nil {
 		if err := br.Close(); err != nil {
@@ -272,6 +282,7 @@ func (c *BuildWorkerClient) StartApp(ctx context.Context, rm *repo.Manager, p wo
 		conn: conn,
 		id:   p.ID,
 		port: p.Port,
+		sent: sent,
 		done: make(chan struct{}),
 	}
 	// Wait for MsgAppReady (streaming any startup logs meanwhile).
@@ -279,8 +290,12 @@ func (c *BuildWorkerClient) StartApp(ctx context.Context, rm *repo.Manager, p wo
 		var m buildproto.WorkerMsg
 		if err := buildproto.ReadFrame(conn, &m); err != nil {
 			_ = conn.Close()
+			if ctx.Err() != nil {
+				return nil, fmt.Errorf("starting the app was ended: %w", context.Cause(ctx))
+			}
 			return nil, errors.New("build worker disconnected before app became ready")
 		}
+		h.setupRan, h.setupOK, h.synced = m.SetupRan, m.SetupOK, m.Synced
 		switch m.Type {
 		case buildproto.MsgNeedFull:
 			_ = conn.Close()
@@ -290,8 +305,10 @@ func (c *BuildWorkerClient) StartApp(ctx context.Context, rm *repo.Manager, p wo
 				p.OnOutput(m.Data)
 			}
 		case buildproto.MsgAppReady:
-			h.setupRan = m.SetupRan
-			h.setupOK = m.SetupOK
+			if !stopWatch() {
+				_ = conn.Close()
+				return nil, fmt.Errorf("starting the app was ended: %w", context.Cause(ctx))
+			}
 			go func() {
 				defer close(h.done)
 				defer conn.Close()
@@ -321,13 +338,13 @@ func (c *BuildWorkerClient) StartApp(ctx context.Context, rm *repo.Manager, p wo
 			return h, nil
 		case buildproto.MsgError:
 			_ = conn.Close()
-			return nil, errors.New(m.Error)
+			return h, errors.New(m.Error)
 		case buildproto.MsgDone:
 			_ = conn.Close()
 			if m.Error != "" {
-				return nil, errors.New(m.Error)
+				return h, errors.New(m.Error)
 			}
-			return nil, fmt.Errorf("app exited (code %d) before opening port %d", m.ExitCode, p.Port)
+			return h, fmt.Errorf("app exited (code %d) before opening port %d", m.ExitCode, p.Port)
 		}
 	}
 }
@@ -394,6 +411,36 @@ func (c *BuildWorkerClient) OpenBrowser(ctx context.Context, p workerBrowserOpen
 	return &workerBrowserConn{conn: conn, id: p.ID}, resp, nil
 }
 
+// bound lets the deadline and the end of ctx reach the socket until the answer is there.
+func (bc *workerBrowserConn) bound(ctx context.Context) func() {
+	if dl, ok := ctx.Deadline(); ok {
+		_ = bc.conn.SetDeadline(dl)
+	}
+	// Closing is right: without its answer the session cannot be used any more.
+	stop := context.AfterFunc(ctx, func() { _ = bc.conn.Close() })
+	return func() {
+		if stop() {
+			_ = bc.conn.SetDeadline(time.Time{})
+		} else {
+			bc.closed = true
+		}
+	}
+}
+
+// broken ends the session after a failed read or write: a late answer would otherwise
+// be taken for the answer to the next call. The caller holds bc.mu.
+func (bc *workerBrowserConn) broken(err error) error {
+	bc.closed = true
+	_ = bc.conn.Close()
+	return fmt.Errorf("the browser session ended (%w); call browser_open again", err)
+}
+
+func (bc *workerBrowserConn) isClosed() bool {
+	bc.mu.Lock()
+	defer bc.mu.Unlock()
+	return bc.closed
+}
+
 func (bc *workerBrowserConn) Call(ctx context.Context, msg buildproto.WorkerMsg) (buildproto.WorkerMsg, error) {
 	bc.mu.Lock()
 	defer bc.mu.Unlock()
@@ -401,16 +448,13 @@ func (bc *workerBrowserConn) Call(ctx context.Context, msg buildproto.WorkerMsg)
 		return buildproto.WorkerMsg{}, errors.New("browser session is closed")
 	}
 	msg.ID = bc.id
-	if dl, ok := ctx.Deadline(); ok {
-		_ = bc.conn.SetDeadline(dl)
-		defer func() { _ = bc.conn.SetDeadline(time.Time{}) }()
-	}
+	defer bc.bound(ctx)()
 	if err := buildproto.WriteFrame(bc.conn, msg); err != nil {
-		return buildproto.WorkerMsg{}, err
+		return buildproto.WorkerMsg{}, bc.broken(err)
 	}
 	var resp buildproto.WorkerMsg
 	if err := buildproto.ReadFrame(bc.conn, &resp); err != nil {
-		return buildproto.WorkerMsg{}, err
+		return buildproto.WorkerMsg{}, bc.broken(err)
 	}
 	if resp.Type == buildproto.MsgError {
 		return resp, errors.New(resp.Error)
@@ -426,25 +470,22 @@ func (bc *workerBrowserConn) Look(ctx context.Context, msg buildproto.WorkerMsg)
 	}
 	msg.ID = bc.id
 	msg.Type = buildproto.MsgBrowserLook
-	if dl, ok := ctx.Deadline(); ok {
-		_ = bc.conn.SetDeadline(dl)
-		defer func() { _ = bc.conn.SetDeadline(time.Time{}) }()
-	}
+	defer bc.bound(ctx)()
 	if err := buildproto.WriteFrame(bc.conn, msg); err != nil {
-		return nil, buildproto.WorkerMsg{}, err
+		return nil, buildproto.WorkerMsg{}, bc.broken(err)
 	}
 	var img []byte
 	for {
 		var m buildproto.WorkerMsg
 		if err := buildproto.ReadFrame(bc.conn, &m); err != nil {
-			return nil, buildproto.WorkerMsg{}, err
+			return nil, buildproto.WorkerMsg{}, bc.broken(err)
 		}
 		switch m.Type {
 		case buildproto.MsgFileStart:
 			img = nil
 		case buildproto.MsgFileData:
 			if len(img)+len(m.Data) > browser.MaxScreenshotBytes+1024 {
-				return nil, buildproto.WorkerMsg{}, errors.New("screenshot exceeds limit")
+				return nil, buildproto.WorkerMsg{}, bc.broken(errors.New("screenshot exceeds limit"))
 			}
 			img = append(img, m.Data...)
 		case buildproto.MsgFileEnd:

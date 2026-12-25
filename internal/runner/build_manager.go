@@ -74,6 +74,8 @@ type buildJobReg struct {
 	shots     map[string]shotRecord
 	shotOrder []string
 	shotSeq   int
+	startMu   sync.Mutex // held while an app starts
+	openMu    sync.Mutex // held while a page opens
 	mu        sync.Mutex
 }
 

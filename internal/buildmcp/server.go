@@ -238,7 +238,7 @@ func NewServer(version string, c Client) *sdk.Server {
 func registerBrowserTools(srv *sdk.Server, c Client) {
 	sdk.AddTool(srv, &sdk.Tool{
 		Name:        "start_app",
-		Description: "Start the job's app inside the isolated build copy and wait until 127.0.0.1:<port> accepts connections. One app per job; stops on stop_app, when the job ends, or after 30 minutes idle. Output is readable with build_output.",
+		Description: "Start the job's app inside the isolated build copy and wait until localhost:<port> accepts connections. Choose a port that is not a common default, other jobs run beside this one. One app per job; stops on stop_app, when the job ends, or after 30 minutes idle. Output is readable with build_output.",
 		Annotations: &sdk.ToolAnnotations{ReadOnlyHint: false, OpenWorldHint: new(false)},
 	}, func(ctx context.Context, _ *sdk.CallToolRequest, in struct {
 		Command        string `json:"command" jsonschema:"Shell command that starts the app"`
@@ -252,7 +252,7 @@ func registerBrowserTools(srv *sdk.Server, c Client) {
 		if timeout > buildproto.MaxAppTimeoutSec {
 			timeout = buildproto.MaxAppTimeoutSec
 		}
-		callCtx, cancel := context.WithTimeout(ctx, time.Duration(timeout+60)*time.Second)
+		callCtx, cancel := context.WithTimeout(ctx, time.Duration(timeout+buildproto.AppStartExtraSec+10)*time.Second)
 		defer cancel()
 		resp, err := c.call(callCtx, buildproto.JobRPCRequest{
 			Method:         "start_app",
@@ -288,7 +288,7 @@ func registerBrowserTools(srv *sdk.Server, c Client) {
 
 	sdk.AddTool(srv, &sdk.Tool{
 		Name:        "browser_open",
-		Description: "Open an http://localhost:<port> or http://127.0.0.1:<port> URL of this job's running app in the isolated headless browser with optional viewport size and light/dark theme.",
+		Description: "Open an http://localhost:<port> or http://127.0.0.1:<port> URL of this job's running app in the isolated headless browser with optional viewport size and light/dark theme. The job has one page: open, act and look one after another, not at once.",
 		Annotations: &sdk.ToolAnnotations{ReadOnlyHint: false, OpenWorldHint: new(false)},
 	}, func(ctx context.Context, _ *sdk.CallToolRequest, in struct {
 		URL    string `json:"url" jsonschema:"Page URL on http://localhost:<app port> or http://127.0.0.1:<app port>"`

@@ -22,6 +22,8 @@ const (
 	MaxUploadImageBytes = 2 << 20
 	// MaxUploadImageDim is the hard cap on width or height for decoded uploads.
 	MaxUploadImageDim = 4096
+	// maxShotPixels bounds what FitImage decodes, four bytes of memory for each pixel.
+	maxShotPixels = 32 << 20
 )
 
 var (
@@ -69,9 +71,12 @@ func FitImage(data []byte, format string, maxEdge, maxBytes int) (out []byte, mi
 	if maxBytes <= 0 {
 		maxBytes = MaxScreenshotBytes
 	}
-	inMIME, _, _, err := CheckImage(data, MaxUploadImageBytes*4, 16384)
+	inMIME, inW, inH, err := CheckImage(data, MaxUploadImageBytes*6, 16384)
 	if err != nil {
 		return nil, "", 0, 0, err
+	}
+	if inW*inH > maxShotPixels {
+		return nil, "", 0, 0, errImageDims
 	}
 	img, _, err := image.Decode(bytes.NewReader(data))
 	if err != nil {
