@@ -34,7 +34,7 @@ func (e *env) runnerSetup(name string, worksFor string) *runnerFixture {
 	bot := e.agent(e.owner, "RunnerBot")
 	f.bot = bot
 	code := must(e.CreateRunnerCode(ctx, e.owner))(e.t)
-	paired := must(e.PairRunner(ctx, PairRunnerInput{Code: code.Code, Name: name, Platform: "darwin/arm64", Version: "2.1.0"}, "192.0.2.1"))(e.t)
+	paired := must(e.PairRunner(ctx, PairRunnerInput{Code: code.Code, Name: name, Platform: "darwin/arm64", Version: "2.2.0"}, "192.0.2.1"))(e.t)
 	f.runner, f.token = paired.Runner, paired.Token
 	f.ra = must(e.RunnerActor(ctx, f.token, "192.0.2.1"))(e.t)
 
@@ -50,7 +50,7 @@ func (e *env) runnerSetup(name string, worksFor string) *runnerFixture {
 func (f *runnerFixture) poll(instance string, running []RunnerRunningRef, free int) RunnerPollOutput {
 	f.t.Helper()
 	return must(f.PollRunner(f.t.Context(), f.ra, RunnerPollInput{
-		Instance: instance, Version: "2.1.0", Platform: "darwin/arm64",
+		Instance: instance, Version: "2.2.0", Platform: "darwin/arm64",
 		Programs: map[string]RunnerProgram{"codex": {Version: "1.0", SignedIn: true}},
 		Running:  running, Free: free,
 	}))(f.t)
@@ -943,7 +943,7 @@ func TestRunnerCanceledPollAndRepeatedInputsSynctest(t *testing.T) {
 			// Use the synctest bubble's context so PollRunner's select is durably blocked.
 			poll := func(instance string, running []RunnerRunningRef, free int) RunnerPollOutput {
 				return must(e.PollRunner(ctx, f.ra, RunnerPollInput{
-					Instance: instance, Version: "2.1.0", Platform: "darwin/arm64",
+					Instance: instance, Version: "2.2.0", Platform: "darwin/arm64",
 					Programs: map[string]RunnerProgram{"codex": {Version: "1.0", SignedIn: true}},
 					Running:  running, Free: free,
 				}))(t)
@@ -1125,8 +1125,8 @@ func TestRunnerPollSeqStaleSuperseded(t *testing.T) {
 		j2 := f.jobID(is2.ID)
 
 		// Poll 1 begins with stale empty running list; before it runs reconcile/handoff, Poll 2 begins with j1 running.
-		inStale := RunnerPollInput{Instance: "inst-A", Version: "2.1.0", Platform: "darwin/arm64", Free: 2}
-		inFresh := RunnerPollInput{Instance: "inst-A", Version: "2.1.0", Platform: "darwin/arm64", Running: []RunnerRunningRef{{Job: j1, Attempt: 1}}, Free: 1}
+		inStale := RunnerPollInput{Instance: "inst-A", Version: "2.2.0", Platform: "darwin/arm64", Free: 2}
+		inFresh := RunnerPollInput{Instance: "inst-A", Version: "2.2.0", Platform: "darwin/arm64", Running: []RunnerRunningRef{{Job: j1, Attempt: 1}}, Free: 1}
 		_, seq1, rep1, err := e.beginPoll(ctx, f.ra, inStale, `{}`)
 		e.ok(err)
 		_, seq2, rep2, err := e.beginPoll(ctx, f.ra, inFresh, `{}`)
@@ -1187,7 +1187,7 @@ func TestRunnerHoldsSuppressesResendAndWakeSynctest(t *testing.T) {
 			// Use the synctest bubble's context so PollRunner's select is durably blocked.
 			poll := func(instance string, running []RunnerRunningRef, free int) RunnerPollOutput {
 				return must(e.PollRunner(ctx, f.ra, RunnerPollInput{
-					Instance: instance, Version: "2.1.0", Platform: "darwin/arm64",
+					Instance: instance, Version: "2.2.0", Platform: "darwin/arm64",
 					Programs: map[string]RunnerProgram{"codex": {Version: "1.0", SignedIn: true}},
 					Running:  running, Free: free,
 				}))(t)

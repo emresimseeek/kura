@@ -168,7 +168,7 @@ func TestBlockedJobResumesWhenBlockerDone(t *testing.T) {
 		}
 
 		// While blocker is open, runner must not receive the blocked job (check synchronously without waiting).
-		inBlocked := RunnerPollInput{Instance: "inst-blocked", Version: "2.1.0", Platform: "darwin/arm64", Free: 1}
+		inBlocked := RunnerPollInput{Instance: "inst-blocked", Version: "2.2.0", Platform: "darwin/arm64", Free: 1}
 		_, seq, replaced, err := f.beginPoll(ctx, f.ra, inBlocked, "{}")
 		e.ok(err)
 		pBlocked, _, _, err := f.pollStep(ctx, f.ra, seq, replaced, inBlocked, nil)

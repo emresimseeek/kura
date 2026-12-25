@@ -27,7 +27,7 @@ func TestRunnerProgramQueueStateAndBackoff(t *testing.T) {
 
 		poll := func(progs map[string]RunnerProgram, free int) RunnerPollOutput {
 			return must(e.PollRunner(ctx, f.ra, RunnerPollInput{
-				Instance: "inst-1", Version: "2.1.0", Platform: "darwin/arm64",
+				Instance: "inst-1", Version: "2.2.0", Platform: "darwin/arm64",
 				Programs: progs, Free: free,
 			}))(t)
 		}

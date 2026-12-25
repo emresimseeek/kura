@@ -94,6 +94,14 @@ func TestSubresourceAndNavigationURLs(t *testing.T) {
 	if IsAllowedSubresourceURL("ws://127.0.0.1:9999/ws", 3000) {
 		t.Fatal("other loopback websocket must be blocked")
 	}
+	for _, host := range []string{"x.localhost", "localhost.", "127.0.0.1.", "0.0.0.0", "169.254.169.254", "[fe80::1]"} {
+		if IsAllowedSubresourceURL("http://"+host+":9222/secret", 3000) {
+			t.Fatalf("non-app local/link-local host %s must be blocked", host)
+		}
+	}
+	if !IsAllowedSubresourceURL("http://localhost:3000/ok", 3000) {
+		t.Fatal("localhost on app port must be allowed")
+	}
 }
 
 func TestSanitizeAndWrapUntrusted(t *testing.T) {

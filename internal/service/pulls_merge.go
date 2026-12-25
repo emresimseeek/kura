@@ -49,6 +49,9 @@ type agentPullRow struct {
 	MergeRefusedReason string  `db:"merge_refused_reason"`
 	MergedByRule       string  `db:"merged_by_rule"`
 	ClosedNoticedAt    *int64  `db:"closed_noticed_at"`
+	DefaultRedChecks   string  `db:"default_red_checks"`
+	DefaultRedHead     string  `db:"default_red_head"`
+	DefaultRedBase     string  `db:"default_red_base"`
 	BaseBranch         string  `db:"base_branch"`
 	BasePRNumber       *int64  `db:"base_pr_number"`
 	BaseHeadSHA        string  `db:"base_head_sha"`

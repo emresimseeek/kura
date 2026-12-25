@@ -66,7 +66,7 @@ func TestProjectBuildSettingsAndEnv(t *testing.T) {
 
 		// Poll with build_ready=true updates runner and clears build_no_worker.
 		must(e.PollRunner(ctx, f.ra, RunnerPollInput{
-			Instance: "inst-1", Version: "2.1.0", Platform: "linux/arm64",
+			Instance: "inst-1", Version: "2.2.0", Platform: "linux/arm64",
 			Programs:   map[string]RunnerProgram{"codex": {Version: "1.0", SignedIn: true}},
 			Free:       1,
 			BuildReady: true,
@@ -80,7 +80,7 @@ func TestProjectBuildSettingsAndEnv(t *testing.T) {
 		is1 := e.issue("Build one", IssueInput{AssigneeID: &f.bot.UserID})
 		is2 := e.issue("Build two", IssueInput{AssigneeID: &f.bot.UserID})
 		pOut := must(e.PollRunner(ctx, f.ra, RunnerPollInput{
-			Instance: "inst-1", Version: "2.1.0", Platform: "linux/arm64",
+			Instance: "inst-1", Version: "2.2.0", Platform: "linux/arm64",
 			Programs:   map[string]RunnerProgram{"codex": {Version: "1.0", SignedIn: true}},
 			Free:       2,
 			BuildReady: true,
@@ -184,7 +184,7 @@ func TestProjectBuildSettingsAndEnv(t *testing.T) {
 		sbOK := false
 		sbMsg := "Sandbox cannot create unprivileged user namespaces; apply runner/seccomp-bwrap.json."
 		must(e.PollRunner(ctx, f.ra, RunnerPollInput{
-			Instance: "inst-1", Version: "2.1.0", Platform: "linux/arm64",
+			Instance: "inst-1", Version: "2.2.0", Platform: "linux/arm64",
 			Programs: map[string]RunnerProgram{
 				"codex": {Version: "1.0", SignedIn: true, SandboxOK: &sbOK, SandboxDetail: sbMsg},
 			},
@@ -192,7 +192,7 @@ func TestProjectBuildSettingsAndEnv(t *testing.T) {
 		}))(t)
 		is3 := e.issue("Blocked by sandbox", IssueInput{AssigneeID: &f.bot.UserID})
 		pBlocked := must(e.PollRunner(ctx, f.ra, RunnerPollInput{
-			Instance: "inst-1", Version: "2.1.0", Platform: "linux/arm64",
+			Instance: "inst-1", Version: "2.2.0", Platform: "linux/arm64",
 			Programs: map[string]RunnerProgram{
 				"codex": {Version: "1.0", SignedIn: true, SandboxOK: &sbOK, SandboxDetail: sbMsg},
 			},
@@ -207,7 +207,7 @@ func TestProjectBuildSettingsAndEnv(t *testing.T) {
 		}
 		sbFixed := true
 		must(e.PollRunner(ctx, f.ra, RunnerPollInput{
-			Instance: "inst-1", Version: "2.1.0", Platform: "linux/arm64",
+			Instance: "inst-1", Version: "2.2.0", Platform: "linux/arm64",
 			Programs: map[string]RunnerProgram{
 				"codex": {Version: "1.0", SignedIn: true, SandboxOK: &sbFixed},
 			},

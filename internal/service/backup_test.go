@@ -150,6 +150,10 @@ func (e *env) fill() {
 		{"project_env", "project_id, name, value, updated_by, updated_at", []any{e.p.ID, "APP_ENV", "test", e.owner.UserID, now}},
 		{"project_leak_allows", "id, project_id, pattern, created_by, created_at", []any{store.NewID(), e.p.ID, "testdata/fake_key.txt", e.owner.UserID, now}},
 		{"runner_worktree_actions", "id, runner_id, issue_key, branch, commits, action, state, detail, requested_by, created_at, updated_at", []any{store.NewID(), runner, first.Key, "kura/NOVA-1", 2, "push", "queued", "", e.owner.UserID, now, now}},
+		{"runner_git_actions", "id, runner_id, repo_id, project_id, issue_id, agent_id, pr_number, kind, branch, target_branch, expected_head, target_sha, state, not_before, created_at, updated_at", []any{store.NewID(), runner, repo, e.p.ID, first.ID, bot.UserID, 4, "follow", "kura/NOVA-1", "main", "abc1234", "def5678", "queued", now, now, now}},
+		{"work_paths", "id, project_id, repo_id, source_kind, source_id, path, updated_at", []any{store.NewID(), e.p.ID, repo, "job", job, "internal/service/backup.go", now}},
+		{"work_path_notices", "project_id, later_job_id, other_job_id, paths_hash, created_at", []any{e.p.ID, job, job, "hash-1", now}},
+		{"runner_model_limits", "runner_id, program, model, limit_until, limit_hits, limit_detail, updated_at", []any{runner, "codex", "gpt-5", now + 60_000, 1, "rate limit", now}},
 	} {
 		if x.table == "team_nodes" || x.table == "brain_pages" || e.count(`SELECT COUNT(*) FROM `+x.table) == 0 {
 			e.ok(e.DB.Q().Insert(ctx, x.table, x.columns, x.values...))

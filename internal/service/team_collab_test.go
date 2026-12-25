@@ -551,10 +551,10 @@ func TestWorksForAgentsExternalControl(t *testing.T) {
 			RunnerID: &f.runner.ID, Program: "claude code", WorksFor: worksForOwner, WorksForAgents: &[]string{named.UserID}, Enabled: true,
 		}))(t)
 
-		namedWrite := Actor{UserID: named.UserID, Kind: "agent", KeyID: "k-named", Scopes: []string{ScopeWrite}}
-		namedRead := Actor{UserID: named.UserID, Kind: "agent", KeyID: "k-named-ro", Scopes: []string{ScopeRead}}
-		unnamedWrite := Actor{UserID: unnamed.UserID, Kind: "agent", KeyID: "k-unnamed", Scopes: []string{ScopeWrite}}
-		otherWrite := Actor{UserID: otherAgent.UserID, Kind: "agent", KeyID: "k-other", Scopes: []string{ScopeWrite}}
+		namedWrite := Actor{UserID: named.UserID, Kind: "agent", KeyID: "k-named", Via: "mcp", Scopes: []string{ScopeWrite}}
+		namedRead := Actor{UserID: named.UserID, Kind: "agent", KeyID: "k-named-ro", Via: "mcp", Scopes: []string{ScopeRead}}
+		unnamedWrite := Actor{UserID: unnamed.UserID, Kind: "agent", KeyID: "k-unnamed", Via: "mcp", Scopes: []string{ScopeWrite}}
+		otherWrite := Actor{UserID: otherAgent.UserID, Kind: "agent", KeyID: "k-other", Via: "mcp", Scopes: []string{ScopeWrite}}
 
 		is := e.issue("From outside agent", IssueInput{StatusID: ptr(e.p.status("Todo"))})
 		outside := e.issue("Stranger issue", IssueInput{StatusID: ptr(e.p.status("Todo"))})

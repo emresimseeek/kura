@@ -122,7 +122,7 @@ func (s *Service) RunnerScreenshot(ctx context.Context, ra RunnerActor, jobID st
 	}
 
 	// Resolve and enforce the exact rights of the job's own API key.
-	agentActor, err := s.KeyActorByID(ctx, keyID, "runner", ip)
+	agentActor, err := s.KeyActorByID(ctx, keyID, "api", ip)
 	if err != nil {
 		return RunnerScreenshotOutput{}, err
 	}

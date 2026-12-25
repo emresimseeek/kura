@@ -173,7 +173,7 @@ func TestQuietHoursAndRunnerMetrics(t *testing.T) {
 		f.now = time.Date(2026, 12, 25, 18, 55, 0, 0, time.UTC)
 		is1 := e.issue("Running before quiet", IssueInput{AssigneeID: &f.bot.UserID})
 		pollResp := must(e.PollRunner(ctx, f.ra, RunnerPollInput{
-			Instance: "i1", Version: "2.1.0", Platform: "linux/amd64",
+			Instance: "i1", Version: "2.2.0", Platform: "linux/amd64",
 			Programs:      map[string]RunnerProgram{"codex": {Version: "1.0", SignedIn: true}},
 			Free:          2,
 			DiskUsedBytes: 123456,
@@ -191,7 +191,7 @@ func TestQuietHoursAndRunnerMetrics(t *testing.T) {
 		e.pollTimeout = 5 * time.Millisecond
 		pollResp = must(e.PollRunner(ctx, f.ra, RunnerPollInput{
 			Instance:      "i1",
-			Version:       "2.1.0",
+			Version:       "2.2.0",
 			Platform:      "darwin/arm64",
 			Programs:      map[string]RunnerProgram{"codex": {Version: "1.0", SignedIn: true}},
 			Running:       []RunnerRunningRef{{Job: j1.ID, Attempt: j1.Attempt}},
@@ -211,7 +211,7 @@ func TestQuietHoursAndRunnerMetrics(t *testing.T) {
 		f.now = time.Date(2026, 12, 26, 4, 1, 0, 0, time.UTC)
 		pollResp = must(e.PollRunner(ctx, f.ra, RunnerPollInput{
 			Instance:      "i1",
-			Version:       "2.1.0",
+			Version:       "2.2.0",
 			Platform:      "darwin/arm64",
 			Programs:      map[string]RunnerProgram{"codex": {Version: "1.0", SignedIn: true}},
 			Running:       []RunnerRunningRef{{Job: j1.ID, Attempt: j1.Attempt}},

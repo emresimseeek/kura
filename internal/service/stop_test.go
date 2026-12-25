@@ -25,9 +25,8 @@ func TestStop(t *testing.T) {
 		must(e.ClaimIssue(ctx, bot, is.ID, ClaimInput{}))(t)
 		x := e.ask(bot, is.ID)
 		e.refused(skip(e.StopAgent(ctx, viewer, is.ID)), "forbidden")
-		for _, a := range []Actor{bot, e.key(e.owner, "", nil)} {
-			e.refused(skip(e.StopAgent(ctx, a, is.ID)), "session_required")
-		}
+		e.refused(skip(e.StopAgent(ctx, bot, is.ID)), "forbidden")
+		e.refused(skip(e.StopAgent(ctx, e.key(e.owner, "", nil), is.ID)), "session_required")
 		e.stop(is.Issue, mia)
 		e.refused(skip(e.StopAgent(ctx, mia, is.ID)), "wrong_state")
 		// Whoever answers at the same moment and comes second.

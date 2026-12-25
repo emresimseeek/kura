@@ -476,6 +476,7 @@ type Change struct {
 	Branch     string  `db:"branch" json:"-"`
 	Base       string  `db:"base" json:"-"`
 	Head       *string `db:"head" json:"-"`
+	PathsHead  string  `db:"paths_head" json:"-"`
 	State      string  `db:"state" json:"state" enum:"open,draft,merged,closed"`
 	BuildState *string `db:"build_state" json:"build_state" enum:"running,passed,failed"`
 	BuildURL   *string `db:"build_url" json:"build_url"`
