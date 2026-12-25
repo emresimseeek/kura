@@ -65,6 +65,29 @@ export default function WorkspaceGithubRoute() {
             <Rows
               items={data}
               rowKey={(account) => account.id}
+              below={(account) => {
+                const hasMissing =
+                  account.missing_permissions.length > 0 || account.missing_events.length > 0;
+                if (!hasMissing) return null;
+                return (
+                  <div className="grid gap-0.5 pb-3 text-xs">
+                    {account.missing_permissions.length > 0 && (
+                      <p className="text-[var(--tag-amber)]">
+                        {t("git.missingPermissions", {
+                          permissions: account.missing_permissions.join(", "),
+                        })}
+                      </p>
+                    )}
+                    {account.missing_events.length > 0 && (
+                      <p className="text-[var(--tag-amber)]">
+                        {t("git.missingEvents", {
+                          events: account.missing_events.join(", "),
+                        })}
+                      </p>
+                    )}
+                  </div>
+                );
+              }}
               empty={{
                 icon: FolderGit2,
                 title: t("git.empty"),
@@ -183,9 +206,19 @@ function AccountRow({
   onAgain: () => void;
   onRemove: () => void;
 }) {
-  const { name, kind, state, install_url: install, url } = account;
+  const {
+    name,
+    kind,
+    state,
+    install_url: install,
+    url,
+    missing_events: missingEvents,
+    missing_permissions: missingPermissions,
+    permissions_url: permissionsUrl,
+  } = account;
   const trouble = troubleOf(account);
   const disconnect = t("git.disconnectAccount", { name });
+  const hasMissing = missingPermissions.length > 0 || missingEvents.length > 0;
   return (
     <>
       <RowText
@@ -199,6 +232,13 @@ function AccountRow({
         }
       />
       <Actions>
+        {hasMissing && permissionsUrl && (
+          <Button variant="outline" size="sm" asChild>
+            <a href={permissionsUrl} target="_blank" rel="noreferrer">
+              {t("git.approveOnGitHub")}
+            </a>
+          </Button>
+        )}
         {install && (state === "pending" || state === "no_access") && (
           <Button variant="outline" size="sm" asChild>
             <a href={install}>{t("git.chooseRepos")}</a>

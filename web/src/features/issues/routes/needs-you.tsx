@@ -1,10 +1,10 @@
 import { Link, useSearch } from "@tanstack/react-router";
-import { Hand } from "lucide-react";
+import { Bot, Hand, Server } from "lucide-react";
 import { Fragment, useMemo } from "react";
 import { useFindUser } from "@/api/members";
 import { useNeedsYou } from "@/api/needs-you";
 import { useProjects } from "@/api/projects";
-import type { GitNeed, Need, NeedReason } from "@/api/types";
+import type { AgentNeed, GitNeed, Need, NeedReason } from "@/api/types";
 import { Markdown } from "@/components/editor";
 import { EmptyState } from "@/components/empty-state";
 import { ErrorState } from "@/components/error-state";
@@ -29,9 +29,13 @@ import { useIssueKeys } from "../selection";
 import { NeedsYouSkeleton } from "../skeletons";
 
 /** In the order of the server, which puts what holds up work first. */
-const groups: { name: "question" | "approval" | "idle" | "status"; of: NeedReason[] }[] = [
+const groups: {
+  name: "question" | "approval" | "blocked" | "idle" | "status";
+  of: NeedReason[];
+}[] = [
   { name: "question", of: ["question"] },
   { name: "approval", of: ["plan", "approval"] },
+  { name: "blocked", of: ["waiting", "failed"] },
   { name: "idle", of: ["not_started", "quiet"] },
   { name: "status", of: ["status"] },
 ];
@@ -43,6 +47,7 @@ export default function NeedsYouRoute() {
   const { data } = needs;
   const items = data?.items ?? noNeeds;
   const boxes = data?.github ?? [];
+  const agents = data?.agents ?? [];
   const follow = useIssueKeys(useMemo(() => items.map(({ issue }) => issue), [items]));
 
   return (
@@ -53,7 +58,7 @@ export default function NeedsYouRoute() {
         {needs.isError && !data && (
           <ErrorState error={needs.error} onRetry={() => void needs.refetch()} />
         )}
-        {data && items.length + boxes.length === 0 && (
+        {data && items.length + boxes.length + agents.length === 0 && (
           <EmptyState
             icon={Hand}
             title={t("issues.needs.empty")}
@@ -83,6 +88,19 @@ export default function NeedsYouRoute() {
           <p className="px-(--gutter) py-2 text-muted-foreground text-xs">
             {t("issues.needs.cutOff", { shown: items.length, total: data.total })}
           </p>
+        )}
+        {agents.length > 0 && (
+          <section>
+            <GroupHeader
+              title={t("issues.needs.group.agents")}
+              facts={<span>{formatNumber(agents.length)}</span>}
+            />
+            <ul className="divide-y border-b">
+              {agents.map((item) => (
+                <AgentNeedRow key={`${item.kind}:${item.id}`} item={item} />
+              ))}
+            </ul>
+          </section>
         )}
         {boxes.length > 0 && (
           <section>
@@ -148,7 +166,7 @@ function NeedRow({ need, onSettle }: { need: Need; onSettle: (id: string) => voi
               touchRowClass,
             )}
           >
-            {reason === "status" ? (
+            {reason === "status" || reason === "waiting" || reason === "failed" ? (
               <Button variant="outline" size="sm" onClick={() => openIssue(issue.key)}>
                 {t("issues.needs.open")}
               </Button>
@@ -183,6 +201,92 @@ function NeedRow({ need, onSettle }: { need: Need; onSettle: (id: string) => voi
   );
 }
 
+function agentNeedSentence(item: AgentNeed): string {
+  switch (item.kind) {
+    case "signed_out":
+      return t("issues.needs.agent.signed_out", { program: item.program || t("common.agent") });
+    case "runner_away":
+      return t("issues.needs.agent.runner_away");
+    case "disk_low":
+      return t("issues.needs.agent.disk_low");
+    case "unpushed":
+      return t("issues.needs.agent.unpushed", { key: item.issue_key || "—" });
+    case "proposal":
+      return t("issues.needs.agent.proposal");
+    case "brain_change":
+      return t("issues.needs.agent.brain_change");
+  }
+}
+
+/** Runner, program, proposal, and brain items that cannot proceed without a person. */
+function AgentNeedRow({ item }: { item: AgentNeed }) {
+  const workspace = useWorkspace();
+  const project = useProjects(workspace.id).data?.find(({ id }) => id === item.project_id);
+  const isRunner =
+    item.kind === "signed_out" ||
+    item.kind === "runner_away" ||
+    item.kind === "disk_low" ||
+    item.kind === "unpushed";
+  const Icon = isRunner ? Server : Bot;
+  const actionLabel =
+    item.kind === "brain_change"
+      ? t("issues.needs.agent.openBrain")
+      : isRunner
+        ? t("issues.needs.agent.openRunners")
+        : t("issues.needs.agent.openAgents");
+
+  const meta = [item.reason, item.next_step].filter(Boolean).join(" · ");
+
+  const content = (
+    <>
+      <Icon aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
+      <span className="min-w-0 flex-1">
+        <span className="block truncate">{agentNeedSentence(item)}</span>
+        <span className="flex min-w-0 text-muted-foreground text-xs tabular-nums">
+          <span className="truncate">{meta}</span>
+          <span className="shrink-0 whitespace-pre">
+            {" · "}
+            <RelativeTime short value={item.since} />
+          </span>
+        </span>
+      </span>
+      <span className="shrink-0 text-muted-foreground text-xs">{actionLabel}</span>
+    </>
+  );
+
+  const className = cn(
+    needRowClass,
+    "outline-none hover:bg-muted/60 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset active:bg-muted",
+  );
+
+  if (isRunner || !project) {
+    return (
+      <li>
+        <Link to="/settings/runners" className={className}>
+          {content}
+        </Link>
+      </li>
+    );
+  }
+
+  return (
+    <li>
+      <Link
+        to="/w/$slug/p/$projectKey/agents"
+        params={{ slug: workspace.slug, projectKey: project.key }}
+        search={
+          item.kind === "brain_change"
+            ? { agent: item.agent_id, tab: "brain", view: "list" }
+            : { view: "list" }
+        }
+        className={className}
+      >
+        {content}
+      </Link>
+    </li>
+  );
+}
+
 /** What strangers wrote at GitHub. It is decided in the box of the project. */
 function BoxRow({ box: { project_id, issues, later } }: { box: GitNeed }) {
   const workspace = useWorkspace();
@@ -212,7 +316,7 @@ function BoxRow({ box: { project_id, issues, later } }: { box: GitNeed }) {
 }
 
 /** Who it is about: the agent, or for a status its name and who has the issue. */
-function About({ need: { reason, issue, question } }: { need: Need }) {
+function About({ need: { reason, issue, question, detail, next_step: nextStep } }: { need: Need }) {
   const workspace = useWorkspace();
   const findUser = useFindUser(workspace.id);
   const project = useProjects(workspace.id).data?.find(({ id }) => id === issue.project_id);
@@ -225,6 +329,11 @@ function About({ need: { reason, issue, question } }: { need: Need }) {
         return t(`issues.needs.${reason}`, {
           name: creditName(findUser(question?.asked_by), question?.imported_name ?? null),
         });
+      case "waiting":
+      case "failed":
+        return [detail || t(`issues.needs.${reason}`, { name }), nextStep]
+          .filter(Boolean)
+          .join(" · ");
       case "quiet":
         return t("issues.needs.quiet", {
           name,

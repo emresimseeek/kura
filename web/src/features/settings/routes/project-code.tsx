@@ -280,6 +280,42 @@ function Repo({
               {trouble}
             </p>
           )}
+          {repo.missing_permissions.length > 0 && (
+            <p role="status" className="text-[var(--tag-amber)] text-xs">
+              {t("git.missingPermissions", { permissions: repo.missing_permissions.join(", ") })}
+              {repo.permissions_url && (
+                <>
+                  {" "}
+                  <a
+                    href={repo.permissions_url}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="underline underline-offset-2 hover:text-foreground"
+                  >
+                    {t("git.approveOnGitHub")}
+                  </a>
+                </>
+              )}
+            </p>
+          )}
+          {repo.missing_events.length > 0 && (
+            <p role="status" className="text-[var(--tag-amber)] text-xs">
+              {t("git.missingEvents", { events: repo.missing_events.join(", ") })}
+              {repo.permissions_url && (
+                <>
+                  {" "}
+                  <a
+                    href={repo.permissions_url}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="underline underline-offset-2 hover:text-foreground"
+                  >
+                    {t("git.approveOnGitHub")}
+                  </a>
+                </>
+              )}
+            </p>
+          )}
           <Facts
             items={[
               [
