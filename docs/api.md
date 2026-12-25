@@ -2306,23 +2306,48 @@ Projects expose two reviewer settings on `PATCH /projects/{id}` (signed-in proje
 
 When an agent moves an issue into the review stage (directly or through green CI in `checkAgentPulls`), the reviewer is woken: a human receives an `issue.review_needed` notification, and an agent receives a queued job with reason `review` on the same issue. An author never reviews its own work; project managers are notified instead. Review rounds count per issue since the latest `restarted_at` on `agent_jobs`. When the limit is reached, the issue waits (`agent_state: "waiting"`) and notifies project managers.
 
-| Method | Path | Who | Notes |
-|---|---|---|---|
-| `POST` | `/issues/{issue}/review` | Signed-in writer (web session) or active `review` job key | Body `{verdict: "ok" \| "changes", findings?: [{where, problem}]}` (at most 20 findings; required for `changes`). `ok` leaves the issue in review and records the reviewer and head commit on `IssueDetail.review` (`stale` becomes `true` when the head commit changes). `changes` adds one comment from the reviewer with fenced findings as data, moves the issue back to work, and wakes the author agent with reason `review_changes` in the same session unless rounds are used up. |
+| Method and path | Body | Answer |
+|---|---|---|
+| POST `/issues/{issue}/review` | `{verdict: "ok" \| "changes", findings?: [{where, problem}]}` | IssueReview |
+
+```ts
+ReviewFinding = {where, problem}
+IssueReview = {id, issue_id, reviewer_id: string|null, author_id: string|null, job_id: string|null,
+  head_sha, verdict: "ok"|"changes", findings: ReviewFinding[], comment_id: string|null,
+  stale: boolean, rounds: int, max_rounds: int, created_at}
+```
+
+- `POST /issues/{issue}/review` is allowed for a signed-in writer (browser session) or an active `review` job key. At most 20 findings; required for `changes`. `ok` leaves the issue in review and records the reviewer and head commit on `IssueDetail.review` (`stale` becomes `true` when the head commit changes). `changes` adds one comment from the reviewer with fenced findings as data, moves the issue back to work, and wakes the author agent with reason `review_changes` in the same session unless rounds are used up.
 
 ## Error sources and ingestion
 
 Error sources let monitoring tools create and deduplicate issues in a project. Management endpoints require a signed-in browser session with project `manage` rights.
 
-| Method | Path | Notes |
+| Method and path | Body | Answer |
 |---|---|---|
-| `GET` | `/projects/{id}/error-sources` | Lists sources with `token_prefix`, `dropped_count`, and `dropped_note` when new errors were left out above the hourly limit. Never returns the token or hash. |
-| `POST` | `/projects/{id}/error-sources` | Body `{name, max_per_hour?: 1..100, enabled?: boolean}` (default `max_per_hour`: `10`). Returns `{source, token, url}` with the `kura_err_...` token shown once. |
-| `PATCH` | `/error-sources/{id}` | Updates `name`, `enabled`, or `max_per_hour`. |
-| `DELETE` | `/error-sources/{id}` | Deletes the source; existing error issues remain. |
-| `POST` | `/issues/{issue}/accept` | Signed-in writer (web session only). Clears `outside` on an outside or error issue so agents may work on it. |
-| `POST` | `/errors` | `Authorization: Bearer kura_err_...`. Ignores cookies and regular API keys. |
-| `POST` | `/errors/{token}` | Same as `POST /errors` for monitors that cannot send headers; the token is redacted from logs. |
+| GET `/projects/{id}/error-sources` | — | ErrorSource[] |
+| POST `/projects/{id}/error-sources` | `{name, max_per_hour?: 1..100, enabled?: boolean}` | CreatedErrorSource |
+| PATCH `/error-sources/{id}` | `{name?, enabled?, max_per_hour?}` | ErrorSource |
+| DELETE `/error-sources/{id}` | — | 204 |
+| POST `/issues/{issue}/accept` | — | IssueDetail |
+| POST `/errors` | `{title, fingerprint?, body?, url?, level?: "error" \| "warning"}` | ErrorIngestResult |
+| POST `/errors/{token}` | `{title, fingerprint?, body?, url?, level?: "error" \| "warning"}` | ErrorIngestResult |
+
+```ts
+ErrorSource = {id, project_id, name, token_prefix, enabled: boolean, max_per_hour: int,
+  dropped_count: int, dropped_since: time|null, dropped_note, created_by: string|null,
+  created_at, last_used_at: time|null}
+CreatedErrorSource = {source: ErrorSource, token, url}
+IssueError = {source_id: string|null, source_name, fingerprint, level: "error"|"warning",
+  count: int, first_at, last_at}
+ErrorIngestResult = {status: "created"|"updated"|"reopened"|"limited"|"ignored", id?, key?, count?}
+```
+
+- `GET /projects/{id}/error-sources` returns `token_prefix`, `dropped_count`, and `dropped_note` when new errors were left out above the hourly limit; it never returns the token or hash.
+- `POST /projects/{id}/error-sources` defaults `max_per_hour` to `10` and returns the `kura_err_...` token once.
+- `DELETE /error-sources/{id}` deletes the source; existing error issues remain.
+- `POST /issues/{issue}/accept` requires a signed-in writer (browser session only) and clears `outside` on an outside or error issue so agents may work on it.
+- `POST /errors` uses `Authorization: Bearer kura_err_...` and ignores cookies and regular API keys. `POST /errors/{token}` is the same for monitors that cannot send headers; the token is redacted from logs.
 
 `POST /errors` accepts `{title, fingerprint?, body?, url?, level?: "error" | "warning"}`. Titles are cut to 300 characters, bodies are limited to 64 KB (`413` above the limit), and the full request payload is capped at 128 KB (`413` above the limit). Bodies and URLs are stored inside a backtick code fence longer than any run inside the text so backticks, HTML, mentions, issue keys, and links remain literal. It also maps default webhook JSON from common uptime monitors such as Uptime Kuma and Better Stack, ignoring recovery notices.
 

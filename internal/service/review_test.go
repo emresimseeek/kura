@@ -31,7 +31,7 @@ func TestReviewWorkflowAndGuards(t *testing.T) {
 		inProgressStatus := e.p.status("In Progress")
 
 		// Moving to review by the author wakes a review job with read-only rights.
-		must(e.UpdateIssue(ctx, Actor{UserID: f.bot.UserID, Kind: "agent", KeyID: "k-author"}, is.ID, IssueInput{StatusID: &reviewStatus}))(t)
+		must(e.UpdateIssue(ctx, Actor{UserID: f.bot.UserID, Kind: "agent", KeyID: "k-author", Via: "mcp", Scopes: []string{ScopeRead, ScopeWrite}}, is.ID, IssueInput{StatusID: &reviewStatus}))(t)
 		e.ok(e.RunnerEnd(ctx, f.ra, authorJob.ID, RunnerEndInput{Attempt: authorJob.Attempt, Outcome: "done"}))
 
 		reviewJob := f.handoffOne("inst-1")
@@ -51,7 +51,7 @@ func TestReviewWorkflowAndGuards(t *testing.T) {
 		// Active review job requests changes -> comment added, moved back to in progress, author woken.
 		reviewKeyID := ""
 		e.ok(e.DB.Q().Get(ctx, &reviewKeyID, `SELECT key_id FROM agent_jobs WHERE id = ?`, reviewJob.ID))
-		revActor := Actor{UserID: reviewer.UserID, Kind: "agent", KeyID: reviewKeyID, JobID: reviewJob.ID}
+		revActor := Actor{UserID: reviewer.UserID, Kind: "agent", KeyID: reviewKeyID, JobID: reviewJob.ID, Via: "mcp", Scopes: []string{ScopeRead, ScopeWrite}}
 		rev := must(e.ReviewIssue(ctx, revActor, is.ID, ReviewInput{
 			Verdict: "changes",
 			Findings: []ReviewFinding{{
@@ -80,14 +80,14 @@ func TestReviewWorkflowAndGuards(t *testing.T) {
 			t.Fatalf("expected review_changes job, got %q", fixJob.Reason)
 		}
 		f.now = f.now.Add(time.Minute)
-		must(e.UpdateIssue(ctx, Actor{UserID: f.bot.UserID, Kind: "agent", KeyID: "k-author2"}, is.ID, IssueInput{StatusID: &reviewStatus}))(t)
+		must(e.UpdateIssue(ctx, Actor{UserID: f.bot.UserID, Kind: "agent", KeyID: "k-author2", Via: "mcp", Scopes: []string{ScopeRead, ScopeWrite}}, is.ID, IssueInput{StatusID: &reviewStatus}))(t)
 		e.ok(e.RunnerEnd(ctx, f.ra, fixJob.ID, RunnerEndInput{Attempt: fixJob.Attempt, Outcome: "done"}))
 
 		// Round 2: ok verdict marks the issue; newer push makes it stale.
 		reviewJob2 := f.handoffOne("inst-1")
 		var reviewKey2 string
 		e.ok(e.DB.Q().Get(ctx, &reviewKey2, `SELECT key_id FROM agent_jobs WHERE id = ?`, reviewJob2.ID))
-		revActor2 := Actor{UserID: reviewer.UserID, Kind: "agent", KeyID: reviewKey2, JobID: reviewJob2.ID}
+		revActor2 := Actor{UserID: reviewer.UserID, Kind: "agent", KeyID: reviewKey2, JobID: reviewJob2.ID, Via: "mcp", Scopes: []string{ScopeRead, ScopeWrite}}
 		e.sql(`UPDATE agent_jobs SET head_sha = ? WHERE id = ?`, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", reviewJob2.ID)
 		must(e.ReviewIssue(ctx, revActor2, is.ID, ReviewInput{Verdict: "ok"}))(t)
 		detail := must(e.Issue(ctx, e.owner, is.ID))(t)
@@ -109,7 +109,7 @@ func TestReviewSelfReviewAndRoundLimit(t *testing.T) {
 		// Author == reviewer never wakes a self-review job; notifies manager instead.
 		is := e.issue("Self work", IssueInput{AssigneeID: &f.bot.UserID})
 		authorJob := f.handoffOne("inst-1")
-		must(e.UpdateIssue(ctx, Actor{UserID: f.bot.UserID, Kind: "agent", KeyID: "k-self"}, is.ID, IssueInput{StatusID: &reviewStatus}))(t)
+		must(e.UpdateIssue(ctx, Actor{UserID: f.bot.UserID, Kind: "agent", KeyID: "k-self", Via: "mcp", Scopes: []string{ScopeRead, ScopeWrite}}, is.ID, IssueInput{StatusID: &reviewStatus}))(t)
 		e.ok(e.RunnerEnd(ctx, f.ra, authorJob.ID, RunnerEndInput{Attempt: authorJob.Attempt, Outcome: "done"}))
 		if poll := f.poll("inst-1", nil, 2); len(poll.Jobs) != 0 {
 			t.Fatalf("author must not receive own review job, got %+v", poll.Jobs)
@@ -126,7 +126,7 @@ func TestReviewSelfReviewAndRoundLimit(t *testing.T) {
 			t.Fatalf("expected waiting state when rounds exhausted, got %q", deref(got.AgentState))
 		}
 		// Re-entering review with rounds used up keeps waiting without starting jobs.
-		must(e.UpdateIssue(ctx, Actor{UserID: f.bot.UserID, Kind: "agent", KeyID: "k-self2"}, is.ID, IssueInput{StatusID: &reviewStatus}))(t)
+		must(e.UpdateIssue(ctx, Actor{UserID: f.bot.UserID, Kind: "agent", KeyID: "k-self2", Via: "mcp", Scopes: []string{ScopeRead, ScopeWrite}}, is.ID, IssueInput{StatusID: &reviewStatus}))(t)
 		if n := e.count(`SELECT COUNT(*) FROM agent_jobs WHERE issue_id = ? AND reason = 'review'`, is.ID); n != 0 {
 			t.Fatalf("expected no review job when rounds exhausted, got %d", n)
 		}

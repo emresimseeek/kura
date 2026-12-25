@@ -1065,6 +1065,7 @@ type APIKey struct {
 	KeyHash    string   `db:"key_hash" json:"-"`
 	ScopesRaw  string   `db:"scopes" json:"-"`
 	Limited    bool     `db:"limited" json:"limited"`
+	Hidden     bool     `db:"hidden" json:"-"`
 	Scopes     []string `db:"-" json:"scopes"`
 	ProjectIDs []string `db:"-" json:"project_ids"`
 	OwnNames   bool     `db:"own_names" json:"own_names" doc:"Each program that uses the key of an agent works under its own name"`

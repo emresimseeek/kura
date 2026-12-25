@@ -136,7 +136,7 @@ func TestProjectInternetAndHandoffMCPServers(t *testing.T) {
 
 		// Only signed-in managers may change agents_internet.
 		e.refused(skip(e.UpdateProject(ctx, member, e.p.ID, ProjectInput{AgentsInternet: ptr(internetOff)})), "forbidden")
-		e.refused(skip(e.UpdateProject(ctx, keyActor, e.p.ID, ProjectInput{AgentsInternet: ptr(internetOff)})), "forbidden")
+		e.refused(skip(e.UpdateProject(ctx, keyActor, e.p.ID, ProjectInput{AgentsInternet: ptr(internetOff)})), "session_required")
 		e.refused(skip(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{AgentsInternet: ptr("invalid")})), "invalid")
 
 		// Default for a new project is read.

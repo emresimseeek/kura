@@ -109,11 +109,16 @@ describe("words", () => {
     );
     const without = important.filter((path) => !wordsFor(path));
     expect(without).toEqual([
+      "PUT /pages/{id}/skill",
+      "DELETE /pages/{id}/skill",
+      "POST /pages/{id}/skill/approve",
       "POST /issues/{issue}/agent/approve",
       "POST /issues/{issue}/agent/resend",
+      "POST /issues/{issue}/accept",
       // Only people decide about texts of GitHub. A key is refused.
       "POST /issues/{issue}/github/text",
       "DELETE /issues/{issue}/github",
+      "POST /issues/{issue}/review",
       // Nor is a program reminded, and it never says that it read a page.
       "PUT /pages/{id}/confirmation",
       "DELETE /pages/{id}/confirmation",

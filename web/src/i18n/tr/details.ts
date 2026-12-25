@@ -398,4 +398,117 @@ export const details: Record<string, string> = {
   "This download link is not valid any more": "Bu indirme linki artık geçerli değil",
   "Too many download links are open for this key. Wait for one to expire or use it":
     "Bu key için çok fazla açık indirme linki var. Birinin süresinin dolmasını bekle ya da kullan",
+
+  // Runners, brain, team, reviews, skills, error sources and limits (2.1).
+  "{x} must be between 1 and {y}": "{x}, 1 ile {y} arasında olmalı",
+  "job_steps_days must be between 1 and 3650": "job_steps_days 1 ile 3650 arasında olmalı",
+  "scope must be common or project": "scope, common ya da project olmalı",
+  "action must be add, update, remove or core": "action, add, update, remove ya da core olmalı",
+  "title and body are required to add a note": "Not eklemek için title ve body gerekli",
+  "note_id and title or body are required to update a note":
+    "Not güncellemek için note_id ile title ya da body gerekli",
+  "The note is unchanged": "Not değişmedi",
+  "note_id is required to remove a note": "Not silmek için note_id gerekli",
+  "The core is unchanged": "Core değişmedi",
+  "old_text matched more than once in the core": "old_text core içinde birden fazla yerde geçti",
+  "new_text must not be empty": "new_text boş olamaz",
+  "Provide body, new_text, or old_text with new_text for a core change":
+    "Core değişikliği için body, new_text ya da old_text ile new_text gönderilmeli",
+  "Provide title or body": "title ya da body gönderilmeli",
+  "Brain text must not contain secrets, tokens or private keys":
+    "Brain metninde secret, token ya da private key olamaz",
+  "Total project environment variables cannot exceed 64 KB (65536 bytes)":
+    "Projenin ortam değişkenleri toplam 64 KB (65536 bayt) sınırını aşamaz",
+  "At most 100 build reports at once": "Tek seferde en fazla 100 build raporu gönderilebilir",
+  "At most 100 task IDs allowed": "En fazla 100 task ID verilebilir",
+  "Issue {x} does not belong to project {y}": "{x} issue'su {y} projesine ait değil",
+  "Request body must be valid JSON": "İstek gövdesi geçerli bir JSON olmalı",
+  "level must be error or warning": "level, error ya da warning olmalı",
+  "max_per_hour must be between 1 and 100": "max_per_hour 1 ile 100 arasında olmalı",
+  "The repository is not connected to this project": "Repository bu projeye bağlı değil",
+  "Quiet hours time must be HH:MM": "Sessiz saatler HH:MM biçiminde olmalı",
+  "Quiet hours days must be mon, tue, wed, thu, fri, sat or sun":
+    "Sessiz saat günleri mon, tue, wed, thu, fri, sat ya da sun olmalı",
+  "Select at least one day for quiet hours": "Sessiz saatler için en az bir gün seç",
+  "Quiet hours require both from and to times":
+    "Sessiz saatler için başlangıç ve bitiş saati birlikte gerekli",
+  "Quiet hours from and to must differ": "Sessiz saatlerin başlangıcı ve bitişi farklı olmalı",
+  "Program must be one of claude code, codex, antigravity or opencode":
+    "Program claude code, codex, antigravity ya da opencode olmalı",
+  "Select an active agent": "Etkin bir agent seç",
+  "This agent cannot write in the project": "Bu agent bu projeye yazamaz",
+  "A team node cannot report to itself": "Bir ekip düğümü kendisine bağlı olamaz",
+  "Team tree cannot contain a cycle": "Ekip ağacında döngü olamaz",
+  "Moving this node there would create a cycle": "Bu düğümü oraya taşımak döngü oluşturur",
+  "Parent node does not belong to this project": "Üst düğüm bu projeye ait değil",
+  "at_once must be between 1 and 8": "at_once 1 ile 8 arasında olmalı",
+  "max_minutes must be between 1 and 1440": "max_minutes 1 ile 1440 arasında olmalı",
+  "max_job_tokens must be between 0 and 1,000,000,000":
+    "max_job_tokens 0 ile 1.000.000.000 arasında olmalı",
+  "max_day_tokens must be between 0 and 1,000,000,000":
+    "max_day_tokens 0 ile 1.000.000.000 arasında olmalı",
+  "Pair a runner first or pass runner_id": "Önce bir runner eşleştir ya da runner_id gönder",
+  "Issue template not found in this project": "Bu projede issue şablonu bulunamadı",
+  "Recurrence must be 1 to 999 followed by d, w, m or y (weeks may add days like 1w:mon,thu)":
+    "Tekrar 1-999 arası bir sayı ve ardından d, w, m ya da y olmalı (haftalıkta 1w:mon,thu gibi gün eklenebilir)",
+  "A project can have at most 100 planned work entries":
+    "Bir projede en fazla 100 planlı iş kaydı olabilir",
+  "Agent not found": "Agent bulunamadı",
+  "Server name must be 1 to 32 lowercase letters, digits, or hyphens":
+    "Sunucu adı 1-32 küçük harf, rakam ya da tireden oluşmalı",
+  "Server name cannot be kura": "Sunucu adı kura olamaz",
+  "Invalid server URL": "Geçersiz sunucu URL'si",
+  "Server URL must use https": "Sunucu URL'si https ile başlamalı",
+  "Server key must not contain control characters": "Sunucu key'inde kontrol karakteri olamaz",
+  "Built-in server name cannot be changed": "Yerleşik sunucunun adı değiştirilemez",
+  "Built-in server URL cannot be changed": "Yerleşik sunucunun URL'si değiştirilemez",
+  "Build time limit must be between 1 and 60 minutes": "Build süre sınırı 1 ile 60 dakika olmalı",
+  "Build setup command must be at most 16 KB": "Build kurulum komutu en fazla 16 KB olabilir",
+  "New issue limit per job must be between 0 and 50":
+    "Job başına yeni issue sınırı 0 ile 50 arasında olmalı",
+  "CI attempt limit must be between 0 and 20": "CI deneme sınırı 0 ile 20 arasında olmalı",
+  "Monthly token limit must be between 0 and 10,000,000,000":
+    "Aylık token sınırı 0 ile 10.000.000.000 arasında olmalı",
+  "Review rounds must be between 1 and 10": "Review tur sayısı 1 ile 10 arasında olmalı",
+  "Reviewer not found": "Reviewer bulunamadı",
+  "Reviewer is disabled": "Reviewer devre dışı",
+  "Reviewer must have write access to this project": "Reviewer'ın bu projeye yazma erişimi olmalı",
+  "verdict must be ok or changes": "verdict, ok ya da changes olmalı",
+  "At most 20 findings are allowed": "En fazla 20 bulgu eklenebilir",
+  "At least one finding is required when requesting changes":
+    "Değişiklik istendiğinde en az bir bulgu gerekli",
+  "for must be read or push": "for, read ya da push olmalı",
+  "head must be a commit SHA": "head bir commit SHA olmalı",
+  "at most 100 commits may be listed": "En fazla 100 commit listelenebilir",
+  "commits must contain commit SHAs": "commits yalnızca commit SHA içermeli",
+  "Branch must match the branch of the job": "Branch, job'ın branch'iyle aynı olmalı",
+  "Too many unpushed worktrees reported": "Çok fazla push edilmemiş worktree bildirildi",
+  "unpushed_worktrees bytes must not be negative": "unpushed_worktrees bytes negatif olamaz",
+  "unpushed_worktrees commits must not be negative": "unpushed_worktrees commits negatif olamaz",
+  "This issue has more than one worktree; name the branch":
+    "Bu issue'da birden fazla worktree var; branch adını belirt",
+  "Confirmation must match the issue key and number of unpushed commits":
+    "Onay metni issue key'i ve push edilmemiş commit sayısıyla eşleşmeli",
+  "Maximum jobs must be between 1 and 32": "Maksimum job sayısı 1 ile 32 arasında olmalı",
+  "Build places must be between 1 and 8": "Build yeri sayısı 1 ile 8 arasında olmalı",
+  "Enter a valid git email address": "Geçerli bir git e-posta adresi gir",
+  "Too many programs reported": "Çok fazla program bildirildi",
+  "Too many running jobs reported": "Çok fazla çalışan job bildirildi",
+  "Invalid running job reference": "Geçersiz çalışan job referansı",
+  "Duplicate job in running list": "Çalışan listede tekrarlanan job var",
+  "Too many held input IDs": "Çok fazla tutulan input ID bildirildi",
+  "Invalid held input ID": "Geçersiz tutulan input ID",
+  "disk_used_bytes must not be negative": "disk_used_bytes negatif olamaz",
+  "disk_runner_bytes must not be negative": "disk_runner_bytes negatif olamaz",
+  "disk_build_bytes must not be negative": "disk_build_bytes negatif olamaz",
+  "disk_free_bytes must not be negative": "disk_free_bytes negatif olamaz",
+  "disk_total_bytes must not be negative": "disk_total_bytes negatif olamaz",
+  "memory_bytes must not be negative": "memory_bytes negatif olamaz",
+  "Too many input IDs": "Çok fazla input ID",
+  "At most 100 steps at once": "Tek seferde en fazla 100 adım gönderilebilir",
+  "Step seq must not be negative": "Step seq negatif olamaz",
+  "Only published wiki pages can be marked as skills":
+    "Yalnızca yayımlanmış wiki sayfaları skill olarak işaretlenebilir",
+  "Only published wiki pages can be approved as skills":
+    "Yalnızca yayımlanmış wiki sayfaları skill olarak onaylanabilir",
 };

@@ -27,6 +27,7 @@ func (e *env) runnerSetup(name string, worksFor string) *runnerFixture {
 	now := time.Date(2026, 12, 25, 10, 0, 0, 0, time.UTC)
 	e.clock = func() time.Time { return now }
 	f := &runnerFixture{env: e, now: now}
+	f.pollTimeout = time.Millisecond
 	e.clock = func() time.Time { return f.now }
 
 	bot := e.agent(e.owner, "RunnerBot")
