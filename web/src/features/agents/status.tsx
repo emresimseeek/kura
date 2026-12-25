@@ -68,7 +68,8 @@ export function programDisplayName(program: string | null | undefined): string {
   return findAgentProgram(program)?.label ?? program ?? t("common.agent");
 }
 
-export function jobStateTone(state: AgentJob["state"]): LiveTone {
+export function jobStateTone(state: AgentJob["state"], runnerAway?: boolean): LiveTone {
+  if (runnerAway && (state === "running" || state === "queued")) return "waiting";
   if (state === "running") return "running";
   if (state === "queued" || state === "waiting") return "waiting";
   if (state === "failed") return "error";
@@ -86,6 +87,48 @@ export function jobStateLabel(job: AgentJob, now = Date.now()): string {
     }
   }
   return t(`agents.state.${job.state}`);
+}
+
+const knownJobReasons = new Set([
+  "assigned",
+  "answered",
+  "comment",
+  "mentioned",
+  "ci",
+  "message",
+  "review",
+  "resume",
+  "conflict",
+  "child_done",
+  "child_question",
+  "child_failed",
+]);
+
+export function jobReasonLabel(reason: string): string {
+  if (knownJobReasons.has(reason)) {
+    return t(`agents.run.reason.${reason}` as `agents.run.reason.assigned`);
+  }
+  return reason;
+}
+
+const knownWaitCauses = new Set([
+  "signed_out",
+  "program_missing",
+  "sandbox",
+  "limit",
+  "day_limit",
+  "month_limit",
+  "runner_gone",
+  "permissions",
+  "leak",
+  "repo",
+]);
+
+export function jobWaitText(job: Pick<AgentJob, "wait_cause" | "detail">): string {
+  if (job.wait_cause && knownWaitCauses.has(job.wait_cause)) {
+    return t(`agents.run.wait.${job.wait_cause}` as `agents.run.wait.sandbox`);
+  }
+  return job.detail;
 }
 
 /** Derives the single calm status line for a team node from its talk job and assigned issues. */
@@ -120,9 +163,10 @@ export function deriveAgentStatus(
     talkJob &&
     (talkJob.state === "running" || talkJob.state === "waiting" || talkJob.state === "queued")
   ) {
+    const waitText = jobWaitText(talkJob);
     return {
-      tone: jobStateTone(talkJob.state),
-      line: talkJob.detail ? talkJob.detail : jobStateLabel(talkJob, now),
+      tone: jobStateTone(talkJob.state, talkJob.runner_away),
+      line: waitText || jobStateLabel(talkJob, now),
       job: talkJob,
       issue: activeIssue ?? null,
     };
@@ -149,7 +193,7 @@ export function deriveAgentStatus(
   if (talkJob?.state === "failed") {
     return {
       tone: "error",
-      line: talkJob.detail || t("agents.state.failed"),
+      line: jobWaitText(talkJob) || t("agents.state.failed"),
       job: talkJob,
       issue: null,
     };

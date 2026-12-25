@@ -354,6 +354,7 @@ export default function ProjectAgentsPageRoute() {
                       talks.find((item) => item.agent_id === selectedNode.agent_id)?.job ?? null
                     }
                     canWrite={canWrite}
+                    canManage={canManage}
                   />
                 )}
                 {tab === "brain" && (

@@ -28,10 +28,13 @@ import type {
   BrainView,
   IssueDetail,
   JobStep,
+  JobsPage,
   ProjectEnvVar,
+  ProjectLeakAllow,
   ProjectTalk,
   Runner,
   RunnerInput,
+  RunnerWorktreeAction,
   StoredFile,
   TalkMessage,
   TeamNode,
@@ -196,6 +199,140 @@ export function useProjectBuilds(projectId: string | undefined, enabled = true) 
   });
 }
 
+export function useOrderProjectBuilds(projectId: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (taskIds: string[]) =>
+      api.put<string[]>(`/projects/${projectId}/builds/order`, { task_ids: taskIds }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: keys.projectBuilds(projectId), exact: true });
+      void queryClient.invalidateQueries({ queryKey: keys.runnerBuildsAll });
+    },
+  });
+}
+
+export function useRunnerWorktreeActions(runnerId: string | undefined, enabled = true) {
+  return useQuery({
+    queryKey: keys.runnerWorktreeActions(runnerId ?? ""),
+    queryFn: ({ signal }) =>
+      api.get<RunnerWorktreeAction[]>(`/runners/${runnerId}/worktrees/actions`, undefined, signal),
+    enabled: Boolean(runnerId) && enabled,
+  });
+}
+
+export function useDiscardRunnerWorktree(runnerId: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({
+      issueKey,
+      confirmIssueKey,
+      confirmCommits,
+      branch,
+    }: {
+      issueKey: string;
+      confirmIssueKey: string;
+      confirmCommits: number;
+      branch?: string;
+    }) =>
+      api.post<RunnerWorktreeAction>(
+        `/runners/${runnerId}/worktrees/${encodeURIComponent(issueKey)}/discard`,
+        {
+          confirm_issue_key: confirmIssueKey,
+          confirm_commits: confirmCommits,
+          ...(branch ? { branch } : {}),
+        },
+      ),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: keys.runnerWorktreeActions(runnerId) });
+      void queryClient.invalidateQueries({ queryKey: keys.runners });
+    },
+    meta: { silent: true },
+  });
+}
+
+export function usePushRunnerWorktree(runnerId: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ issueKey, branch }: { issueKey: string; branch?: string }) =>
+      api.post<RunnerWorktreeAction>(
+        `/runners/${runnerId}/worktrees/${encodeURIComponent(issueKey)}/push`,
+        branch ? { branch } : {},
+      ),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: keys.runnerWorktreeActions(runnerId) });
+      void queryClient.invalidateQueries({ queryKey: keys.runners });
+    },
+    meta: { silent: true },
+  });
+}
+
+export function useProjectLeakAllows(projectId: string | undefined, enabled = true) {
+  return useQuery({
+    queryKey: keys.projectLeakAllows(projectId ?? ""),
+    queryFn: ({ signal }) =>
+      api.get<ProjectLeakAllow[]>(`/projects/${projectId}/leak-allows`, undefined, signal),
+    enabled: Boolean(projectId) && enabled,
+  });
+}
+
+export function useAddProjectLeakAllow(projectId: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (pattern: string) =>
+      api.post<ProjectLeakAllow>(`/projects/${projectId}/leak-allows`, { pattern }),
+    onSuccess: (created) => {
+      queryClient.setQueryData<ProjectLeakAllow[]>(keys.projectLeakAllows(projectId), (old) =>
+        old ? [...old, created].sort((a, b) => a.pattern.localeCompare(b.pattern)) : [created],
+      );
+    },
+    meta: { silent: true },
+  });
+}
+
+export function useDeleteProjectLeakAllow(projectId: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (allowId: string) =>
+      api.delete<void>(`/projects/${projectId}/leak-allows/${allowId}`),
+    onSuccess: (_data, allowId) => {
+      queryClient.setQueryData<ProjectLeakAllow[]>(keys.projectLeakAllows(projectId), (old) =>
+        old ? old.filter((item) => item.id !== allowId) : old,
+      );
+    },
+    meta: { silent: true },
+  });
+}
+
+export function useAgentJobs(agentId: string | undefined, state?: string, enabled = true) {
+  return useInfiniteQuery({
+    queryKey: keys.agentJobs(agentId ?? "", state),
+    initialPageParam: undefined as string | undefined,
+    queryFn: ({ pageParam, signal }) =>
+      api.get<JobsPage>(
+        `/agents/${agentId}/jobs`,
+        { ...(state ? { state } : {}), ...(pageParam ? { cursor: pageParam } : {}), limit: 25 },
+        signal,
+      ),
+    getNextPageParam: (last) => last.next_cursor ?? undefined,
+    enabled: Boolean(agentId) && enabled,
+  });
+}
+
+export function useProjectJobs(projectId: string | undefined, state?: string, enabled = true) {
+  return useInfiniteQuery({
+    queryKey: keys.projectJobs(projectId ?? "", state),
+    initialPageParam: undefined as string | undefined,
+    queryFn: ({ pageParam, signal }) =>
+      api.get<JobsPage>(
+        `/projects/${projectId}/jobs`,
+        { ...(state ? { state } : {}), ...(pageParam ? { cursor: pageParam } : {}), limit: 25 },
+        signal,
+      ),
+    getNextPageParam: (last) => last.next_cursor ?? undefined,
+    enabled: Boolean(projectId) && enabled,
+  });
+}
+
 export function projectEnvQuery(projectId: string) {
   return queryOptions({
     queryKey: keys.projectEnv(projectId),
@@ -352,13 +489,25 @@ export function useStopJob() {
 export function useRetryJob() {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: (id: string) => api.post<AgentJob>(`/jobs/${id}/retry`),
+    mutationFn: (arg: string | { id: string; fresh?: boolean }) => {
+      const id = typeof arg === "string" ? arg : arg.id;
+      const fresh = typeof arg === "string" ? false : Boolean(arg.fresh);
+      return api.post<AgentJob>(`/jobs/${id}/retry`, fresh ? { fresh: true } : undefined);
+    },
     onSuccess: (job) => {
       patchJobInCache(queryClient, job);
       if (job.talk_id && job.agent_id) {
         void queryClient.invalidateQueries({
           queryKey: keys.projectTalkJobs(job.project_id, job.agent_id),
         });
+      }
+      if (job.issue_id) {
+        void queryClient.invalidateQueries({ queryKey: keys.issueJobs(job.issue_id) });
+        void queryClient.invalidateQueries({ queryKey: ["issue"] });
+      }
+      void queryClient.invalidateQueries({ queryKey: ["project-jobs", job.project_id] });
+      if (job.agent_id) {
+        void queryClient.invalidateQueries({ queryKey: ["agent-jobs", job.agent_id] });
       }
     },
   });

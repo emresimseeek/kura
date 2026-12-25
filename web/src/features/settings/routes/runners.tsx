@@ -4,11 +4,20 @@ import {
   type RunnerCode,
   useCreateRunnerCode,
   useDeleteRunner,
+  useDiscardRunnerWorktree,
+  usePushRunnerWorktree,
   useRunnerBuilds,
   useRunners,
+  useRunnerWorktreeActions,
   useUpdateRunner,
 } from "@/api/runners";
-import type { QuietHours, QuietWeekday, Runner } from "@/api/types";
+import type {
+  QuietHours,
+  QuietWeekday,
+  Runner,
+  RunnerWorktreeAction,
+  UnpushedWorktree,
+} from "@/api/types";
 import { Choice } from "@/components/choice";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { EmptyState } from "@/components/empty-state";
@@ -28,6 +37,7 @@ import { BuildsList } from "@/features/agents/builds-list";
 import { ProgramTile, programDisplayName, StatusDot } from "@/features/agents/status";
 import { t } from "@/i18n";
 import { copyText } from "@/lib/clipboard";
+import { errorMessage } from "@/lib/errors";
 import { formatBytes, formatClockTime, formatRelative } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { CopyField, DoneFooter, Form, Modal } from "../components/form";
@@ -37,6 +47,7 @@ import { RunnersScreenSkeleton } from "../skeletons";
 
 const weekdays: readonly QuietWeekday[] = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
 
+/** Commands matching docs/runner.md ("Signing in without a browser"), typed inside the runner machine or container. */
 const signInCommands: Record<string, string> = {
   "claude code": "claude auth login",
   codex: "codex login --device-auth",
@@ -100,6 +111,21 @@ export default function RunnersRoute() {
   );
 }
 
+function worktreeKey(wt: Pick<UnpushedWorktree, "issue_key" | "branch">): string {
+  return `${wt.issue_key}::${wt.branch ?? ""}`;
+}
+
+function latestActionFor(
+  actions: readonly RunnerWorktreeAction[],
+  wt: UnpushedWorktree,
+): RunnerWorktreeAction | undefined {
+  return actions.find(
+    (act) =>
+      act.issue_key.toLowerCase() === wt.issue_key.toLowerCase() &&
+      (act.branch || "") === (wt.branch || ""),
+  );
+}
+
 function RunnerSection({
   runner,
   onRename,
@@ -111,14 +137,18 @@ function RunnerSection({
 }) {
   const update = useUpdateRunner();
   const buildsQuery = useRunnerBuilds(runner.id);
+  const actionsQuery = useRunnerWorktreeActions(runner.id);
   const [from, setFrom] = useState(runner.quiet_hours.from ?? "01:00");
   const [to, setTo] = useState(runner.quiet_hours.to ?? "08:00");
+  const [discardTarget, setDiscardTarget] = useState<UnpushedWorktree | null>(null);
+  const [pushTarget, setPushTarget] = useState<UnpushedWorktree | null>(null);
   const isPaused = runner.paused_at !== null;
   const programEntries = Object.entries(runner.programs ?? {});
   const dotTone =
     runner.state === "online" ? "running" : runner.state === "quiet" ? "waiting" : "idle";
   const now = Date.now();
   const builds = buildsQuery.data ?? [];
+  const actions = actionsQuery.data ?? [];
 
   const metaLine = runner.online
     ? t("agents.runners.meta", {
@@ -163,10 +193,27 @@ function RunnerSection({
           </div>
           <p className="text-muted-foreground text-[13px] tabular-nums">
             {metaLine}
-            {runner.disk_used_bytes > 0
-              ? ` · ${t("agents.runners.disk", { size: formatBytes(runner.disk_used_bytes) })}`
-              : ""}
-            {runner.disk_low && (
+            {runner.restart_due && (
+              <>
+                {" · "}
+                <span className="text-[var(--tag-amber)]">
+                  {runner.restart_version
+                    ? t("agents.runners.restartDue", { version: runner.restart_version })
+                    : t("agents.runners.restartDuePlain")}
+                </span>
+              </>
+            )}
+            {runner.disk_used_bytes > 0 && (
+              <>
+                {" · "}
+                <span className={runner.disk_low ? "text-[var(--tag-amber)]" : undefined}>
+                  {t(runner.disk_low ? "agents.runners.diskWithLow" : "agents.runners.disk", {
+                    size: formatBytes(runner.disk_used_bytes),
+                  })}
+                </span>
+              </>
+            )}
+            {runner.disk_used_bytes === 0 && runner.disk_low && (
               <>
                 {" · "}
                 <span className="text-[var(--tag-amber)]">{t("agents.runners.diskLow")}</span>
@@ -211,6 +258,18 @@ function RunnerSection({
             const isSignedOut = info.signed_out || !info.signed_in;
             const isLimited = Boolean(info.limit_until && info.limit_until > now);
             const repairCmd = isSignedOut ? signInCommands[name.toLowerCase()] : undefined;
+            const sandboxBroken = info.sandbox_ok === false;
+            const statusText = isSignedOut
+              ? info.signed_out_at
+                ? now - info.signed_out_at < 60_000
+                  ? t("agents.runners.signedOutJustNow")
+                  : t("agents.runners.signedOutSince", { when: formatRelative(info.signed_out_at) })
+                : t("agents.runners.signedOut")
+              : isLimited && info.limit_until
+                ? t("agents.runners.limitedUntil", { time: formatClockTime(info.limit_until, now) })
+                : info.detail || t("agents.runners.signedIn");
+            const showWarning =
+              isSignedOut || isLimited || (!isSignedOut && !isLimited && Boolean(info.detail));
             return (
               <li key={name} className="border-t py-2.5 text-sm">
                 <div className="flex min-h-9 items-center gap-3">
@@ -224,22 +283,30 @@ function RunnerSection({
                   <span
                     className={cn(
                       "flex shrink-0 items-center gap-2 text-[13px]",
-                      info.detail || isSignedOut || isLimited
-                        ? "text-foreground"
-                        : "text-muted-foreground",
+                      showWarning ? "text-foreground" : "text-muted-foreground",
                     )}
                   >
-                    {(info.detail || isSignedOut || isLimited) && <StatusDot tone="waiting" />}
-                    {info.detail ||
-                      (isLimited && info.limit_until
-                        ? formatClockTime(info.limit_until, now)
-                        : t(
-                            info.signed_in && !info.signed_out
-                              ? "agents.runners.signedIn"
-                              : "agents.runners.signedOut",
-                          ))}
+                    {showWarning && <StatusDot tone="waiting" />}
+                    {statusText}
                   </span>
                 </div>
+                {sandboxBroken && (
+                  <div className="mt-1.5 pl-11 text-[13px] max-sm:pl-0">
+                    <span className="text-[var(--tag-amber)]">
+                      {t("agents.runners.sandboxUnavailable")}
+                    </span>
+                    {info.sandbox_detail && (
+                      <details className="mt-0.5 text-muted-foreground text-xs">
+                        <summary className="cursor-pointer select-none hover:text-foreground">
+                          {t("agents.runners.sandboxHelp")}
+                        </summary>
+                        <p className="mt-1 font-mono text-[12px] break-words">
+                          {info.sandbox_detail}
+                        </p>
+                      </details>
+                    )}
+                  </div>
+                )}
                 {repairCmd && <RepairCommandRow command={repairCmd} />}
               </li>
             );
@@ -289,7 +356,7 @@ function RunnerSection({
           </div>
         </div>
 
-        <div className="flex items-start gap-6 max-sm:flex-col max-sm:gap-2">
+        <div className="flex items-start gap-6 max-sm:flex-col max-sm:items-start max-sm:gap-2">
           <span className="w-[168px] shrink-0 pt-1 text-muted-foreground text-sm max-sm:w-auto max-sm:pt-0">
             {t("agents.runners.quietHours")}
           </span>
@@ -349,20 +416,67 @@ function RunnerSection({
         <div className="mt-5 border-t pt-4">
           <h3 className="mb-2 font-medium text-sm">{t("agents.runners.unpushed")}</h3>
           <ul className="divide-y border-t">
-            {runner.unpushed_worktrees.map((wt) => (
-              <li
-                key={wt.issue_key}
-                className="flex min-h-10 items-center gap-3 py-2 text-[13px] max-sm:flex-wrap max-sm:gap-y-0.5"
-              >
-                <span className="shrink-0 font-medium tabular-nums">{wt.issue_key}</span>
-                <span className="min-w-0 flex-1 truncate text-muted-foreground">
-                  {wt.reason || "—"}
-                </span>
-                <span className="shrink-0 text-muted-foreground tabular-nums">
-                  {formatBytes(wt.bytes)}
-                </span>
-              </li>
-            ))}
+            {runner.unpushed_worktrees.map((wt) => {
+              const action = latestActionFor(actions, wt);
+              const busy = action?.state === "queued" || action?.state === "sent";
+              const commits = wt.commits ?? 0;
+              return (
+                <li
+                  key={worktreeKey(wt)}
+                  className="flex min-h-11 flex-wrap items-center gap-x-3 gap-y-1 py-2 text-[13px]"
+                >
+                  <span className="shrink-0 font-medium tabular-nums">{wt.issue_key}</span>
+                  {wt.branch && (
+                    <code className="shrink-0 truncate rounded bg-muted px-1.5 py-0.5 font-mono text-xs">
+                      {wt.branch}
+                    </code>
+                  )}
+                  <span className="min-w-0 flex-1 truncate text-muted-foreground">
+                    {commits > 0
+                      ? t("agents.runners.unpushedCommits", { count: commits })
+                      : !wt.reason || wt.reason.toLowerCase() === "local changes"
+                        ? t("agents.runners.unpushedLocal")
+                        : wt.reason}
+                  </span>
+                  {action && (
+                    <span
+                      title={action.detail || undefined}
+                      className={cn(
+                        "shrink-0 text-xs",
+                        action.state === "failed"
+                          ? "text-[var(--tag-red)]"
+                          : "text-muted-foreground",
+                      )}
+                    >
+                      {t(`agents.runners.actionState.${action.state}`)}
+                    </span>
+                  )}
+                  <span className="shrink-0 text-muted-foreground tabular-nums">
+                    {formatBytes(wt.bytes)}
+                  </span>
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    {commits > 0 && (
+                      <Button
+                        variant="outline"
+                        size="xs"
+                        disabled={busy}
+                        onClick={() => setPushTarget(wt)}
+                      >
+                        {t("agents.runners.unpushedPush")}
+                      </Button>
+                    )}
+                    <Button
+                      variant="outline"
+                      size="xs"
+                      disabled={busy}
+                      onClick={() => setDiscardTarget(wt)}
+                    >
+                      {t("agents.runners.unpushedRemove")}
+                    </Button>
+                  </div>
+                </li>
+              );
+            })}
           </ul>
         </div>
       )}
@@ -370,26 +484,155 @@ function RunnerSection({
       {builds.length > 0 && (
         <div className="mt-5 border-t pt-4">
           <h3 className="mb-2 font-medium text-sm">{t("agents.runners.builds")}</h3>
-          <BuildsList builds={builds} now={now} />
+          <BuildsList builds={builds} fold now={now} />
         </div>
       )}
+
+      {discardTarget && (
+        <DiscardWorktreeDialog
+          runnerId={runner.id}
+          worktree={discardTarget}
+          onClose={() => setDiscardTarget(null)}
+        />
+      )}
+      {pushTarget && (
+        <PushWorktreeDialog
+          runnerId={runner.id}
+          worktree={pushTarget}
+          onClose={() => setPushTarget(null)}
+        />
+      )}
     </section>
+  );
+}
+
+function DiscardWorktreeDialog({
+  runnerId,
+  worktree,
+  onClose,
+}: {
+  runnerId: string;
+  worktree: UnpushedWorktree;
+  onClose: () => void;
+}) {
+  const discard = useDiscardRunnerWorktree(runnerId);
+  const [confirmKey, setConfirmKey] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const commits = worktree.commits ?? 0;
+  const branchLabel = worktree.branch || `kura/${worktree.issue_key.toLowerCase()}`;
+  const matches = confirmKey.trim().toLowerCase() === worktree.issue_key.toLowerCase();
+
+  return (
+    <Modal
+      open
+      onOpenChange={(open) => !open && onClose()}
+      title={t("agents.runners.unpushedRemoveTitle", { key: worktree.issue_key })}
+    >
+      <Form
+        submitLabel={t("agents.runners.unpushedRemove")}
+        pending={discard.isPending}
+        disabled={!matches}
+        onSubmit={async () => {
+          setError(null);
+          try {
+            await discard.mutateAsync({
+              issueKey: worktree.issue_key,
+              confirmIssueKey: confirmKey.trim(),
+              confirmCommits: commits,
+              branch: worktree.branch,
+            });
+            onClose();
+          } catch (err) {
+            setError(errorMessage(err));
+          }
+        }}
+      >
+        <p className="text-muted-foreground text-sm">
+          {t("agents.runners.unpushedRemoveDescription", {
+            key: worktree.issue_key,
+            branch: branchLabel,
+            count: commits,
+          })}
+        </p>
+        <TextField
+          label={t("agents.runners.unpushedConfirmKey", { key: worktree.issue_key })}
+          value={confirmKey}
+          placeholder={worktree.issue_key}
+          onChange={(event) => setConfirmKey(event.target.value)}
+        />
+        {error && <p className="text-[var(--tag-red)] text-xs">{error}</p>}
+      </Form>
+    </Modal>
+  );
+}
+
+function PushWorktreeDialog({
+  runnerId,
+  worktree,
+  onClose,
+}: {
+  runnerId: string;
+  worktree: UnpushedWorktree;
+  onClose: () => void;
+}) {
+  const push = usePushRunnerWorktree(runnerId);
+  const [error, setError] = useState<string | null>(null);
+  const commits = worktree.commits ?? 0;
+  const branchLabel = worktree.branch || `kura/${worktree.issue_key.toLowerCase()}`;
+
+  return (
+    <Modal
+      open
+      onOpenChange={(open) => !open && onClose()}
+      title={t("agents.runners.unpushedPushTitle", {
+        key: worktree.issue_key,
+        branch: branchLabel,
+      })}
+    >
+      <Form
+        submitLabel={t("agents.runners.unpushedPush")}
+        pending={push.isPending}
+        onSubmit={async () => {
+          setError(null);
+          try {
+            await push.mutateAsync({
+              issueKey: worktree.issue_key,
+              branch: worktree.branch,
+            });
+            onClose();
+          } catch (err) {
+            setError(errorMessage(err));
+          }
+        }}
+      >
+        <p className="text-muted-foreground text-sm">
+          {t("agents.runners.unpushedPushDescription", {
+            branch: branchLabel,
+            count: commits,
+          })}
+        </p>
+        {error && <p className="text-[var(--tag-red)] text-xs">{error}</p>}
+      </Form>
+    </Modal>
   );
 }
 
 function RepairCommandRow({ command }: { command: string }) {
   const [copied, setCopied] = useState(false);
   return (
-    <div className="mt-1.5 flex items-center gap-2 pl-11 max-sm:pl-0">
-      <span className="text-muted-foreground text-xs">{t("agents.runners.repairCommand")}</span>
-      <code className="truncate rounded bg-muted px-1.5 py-0.5 font-mono text-xs">{command}</code>
-      <IconButton
-        label={copied ? t("agents.run.copied") : t("agents.run.copy")}
-        className="size-7"
-        onClick={() => void copyText(command).then(setCopied)}
-      >
-        {copied ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}
-      </IconButton>
+    <div className="mt-1.5 grid gap-1 pl-11 max-sm:pl-0">
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="text-muted-foreground text-xs">{t("agents.runners.repairCommand")}</span>
+        <code className="truncate rounded bg-muted px-1.5 py-0.5 font-mono text-xs">{command}</code>
+        <IconButton
+          label={copied ? t("agents.run.copied") : t("agents.run.copy")}
+          className="size-7"
+          onClick={() => void copyText(command).then(setCopied)}
+        >
+          {copied ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}
+        </IconButton>
+      </div>
+      <p className="text-muted-foreground text-xs">{t("agents.runners.repairWhere")}</p>
     </div>
   );
 }

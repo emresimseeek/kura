@@ -1,16 +1,20 @@
 import { Link } from "@tanstack/react-router";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { limits } from "@/api/limits";
 import { useMembers } from "@/api/members";
 import { useSaveIssueType, useUpdateProject } from "@/api/projects";
 import type { ProjectDetail } from "@/api/types";
+import { FormError } from "@/components/error-state";
 import { Section } from "@/components/layout";
 import { TextAreaField, TextField } from "@/components/text-field";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { useProject, useWorkspace } from "@/features/shell";
 import { t } from "@/i18n";
 import { formatCompact, formatGroupedInt, formatNumber, parseGroupedInt } from "@/lib/format";
 import { ChoiceRow, Form, SwitchRow } from "../components/form";
 import { DummyEnvSection } from "../project/dummy-env";
+import { LeakAllowsSection } from "../project/leak-allows";
 import { QuietAgents } from "../project/quiet-agents";
 import { useManage } from "../project/use-manage";
 import { SettingsPage } from "../settings-page";
@@ -43,28 +47,6 @@ function RunnerProjectSettings({ project, locked }: { project: ProjectDetail; lo
   const update = useUpdateProject(project.id);
   const membersQuery = useMembers(workspace.id);
   const members = membersQuery.data ?? [];
-
-  const [buildMinutes, setBuildMinutes] = useState(String(project.build_minutes ?? 10));
-  const [buildSetup, setBuildSetup] = useState(project.build_setup ?? "");
-  const [reviewRounds, setReviewRounds] = useState(String(project.agents_review_rounds ?? 3));
-  const [ciAttempts, setCiAttempts] = useState(String(project.agents_ci_attempts ?? 3));
-  const [monthTokens, setMonthTokens] = useState(() =>
-    formatGroupedInt(project.agents_month_tokens ?? 100_000_000),
-  );
-
-  useEffect(() => {
-    setBuildMinutes(String(project.build_minutes ?? 10));
-    setBuildSetup(project.build_setup ?? "");
-    setReviewRounds(String(project.agents_review_rounds ?? 3));
-    setCiAttempts(String(project.agents_ci_attempts ?? 3));
-    setMonthTokens(formatGroupedInt(project.agents_month_tokens ?? 100_000_000));
-  }, [
-    project.agents_ci_attempts,
-    project.agents_month_tokens,
-    project.agents_review_rounds,
-    project.build_minutes,
-    project.build_setup,
-  ]);
 
   const showMerge = project.agents_rights === "full" || project.agents_merge !== "person";
   const showCiAttempts = project.agents_rights !== "local";
@@ -147,8 +129,10 @@ function RunnerProjectSettings({ project, locked }: { project: ProjectDetail; lo
                     ]}
                     onChange={(agents_merge) => update.mutate({ agents_merge })}
                   />
-                  {project.agents_merge_note && (
-                    <p className="text-[var(--tag-amber)] text-xs">{project.agents_merge_note}</p>
+                  {project.agents_merge !== "person" && project.agents_rights !== "full" && (
+                    <p className="text-[var(--tag-amber)] text-xs">
+                      {t("agents.project.merge.note")}
+                    </p>
                   )}
                 </div>
               )}
@@ -179,6 +163,10 @@ function RunnerProjectSettings({ project, locked }: { project: ProjectDetail; lo
                 ]}
                 onChange={(agents_found) => update.mutate({ agents_found })}
               />
+              <NewIssuesForm project={project} locked={locked} />
+              <div className="border-t pt-4">
+                <LeakAllowsSection projectId={project.id} locked={locked} />
+              </div>
             </div>
 
             <div className="grid gap-4 border-t pt-5">
@@ -201,39 +189,7 @@ function RunnerProjectSettings({ project, locked }: { project: ProjectDetail; lo
               </div>
               {project.agents_build && (
                 <>
-                  <Form
-                    inline
-                    submitLabel={t("settings.save")}
-                    pending={update.isPending}
-                    error={update.error}
-                    disabled={locked}
-                    onSubmit={() =>
-                      update.mutateAsync({
-                        build_minutes: Math.max(1, Math.min(60, Number(buildMinutes) || 10)),
-                        build_setup: buildSetup,
-                      })
-                    }
-                  >
-                    <TextField
-                      type="number"
-                      min={1}
-                      max={60}
-                      label={t("agents.project.buildMinutes")}
-                      disabled={locked}
-                      value={buildMinutes}
-                      onChange={(event) => setBuildMinutes(event.target.value)}
-                      className="max-w-xs tabular-nums"
-                    />
-                    <TextAreaField
-                      label={t("agents.project.buildSetup")}
-                      description={t("agents.project.buildSetupHint")}
-                      placeholder="pnpm install --frozen-lockfile"
-                      className="min-h-24 font-mono text-[12.5px]"
-                      disabled={locked}
-                      value={buildSetup}
-                      onChange={(event) => setBuildSetup(event.target.value)}
-                    />
-                  </Form>
+                  <BuildSettingsForm project={project} locked={locked} />
                   <div className="border-t pt-4">
                     <DummyEnvSection projectId={project.id} locked={locked} />
                   </div>
@@ -253,57 +209,12 @@ function RunnerProjectSettings({ project, locked }: { project: ProjectDetail; lo
                 onChange={(agents_reviewer_id) => update.mutate({ agents_reviewer_id })}
               />
               {(hasReviewer || showCiAttempts) && (
-                <Form
-                  inline
-                  submitLabel={t("settings.save")}
-                  pending={update.isPending}
-                  error={update.error}
-                  disabled={locked}
-                  onSubmit={() =>
-                    update.mutateAsync({
-                      ...(hasReviewer
-                        ? {
-                            agents_review_rounds: Math.max(
-                              1,
-                              Math.min(10, Number(reviewRounds) || 3),
-                            ),
-                          }
-                        : {}),
-                      ...(showCiAttempts
-                        ? {
-                            agents_ci_attempts: Math.max(0, Math.min(20, Number(ciAttempts) || 0)),
-                          }
-                        : {}),
-                    })
-                  }
-                >
-                  <div className="grid grid-cols-2 gap-4 max-sm:grid-cols-1">
-                    {hasReviewer && (
-                      <TextField
-                        type="number"
-                        min={1}
-                        max={10}
-                        label={t("agents.project.reviewRounds")}
-                        disabled={locked}
-                        value={reviewRounds}
-                        onChange={(event) => setReviewRounds(event.target.value)}
-                        className="tabular-nums"
-                      />
-                    )}
-                    {showCiAttempts && (
-                      <TextField
-                        type="number"
-                        min={0}
-                        max={20}
-                        label={t("agents.project.ciAttempts")}
-                        disabled={locked}
-                        value={ciAttempts}
-                        onChange={(event) => setCiAttempts(event.target.value)}
-                        className="tabular-nums"
-                      />
-                    )}
-                  </div>
-                </Form>
+                <ReviewSettingsForm
+                  project={project}
+                  locked={locked}
+                  hasReviewer={hasReviewer}
+                  showCiAttempts={showCiAttempts}
+                />
               )}
             </div>
 
@@ -311,36 +222,222 @@ function RunnerProjectSettings({ project, locked }: { project: ProjectDetail; lo
               <h3 className="font-medium text-muted-foreground text-xs">
                 {t("agents.project.group.limits")}
               </h3>
-              <Form
-                inline
-                submitLabel={t("settings.save")}
-                pending={update.isPending}
-                error={update.error}
-                disabled={locked}
-                onSubmit={() =>
-                  update.mutateAsync({
-                    agents_month_tokens: parseGroupedInt(monthTokens),
-                  })
-                }
-              >
-                <TextField
-                  inputMode="numeric"
-                  label={t("agents.project.monthTokens")}
-                  description={t("agents.project.monthTokensHint", {
-                    used: formatCompact(project.agents_month_tokens_used),
-                  })}
-                  disabled={locked}
-                  value={monthTokens}
-                  onChange={(event) => setMonthTokens(event.target.value)}
-                  onBlur={() => setMonthTokens(formatGroupedInt(monthTokens))}
-                  className="max-w-xs tabular-nums"
-                />
-              </Form>
+              <MonthTokensForm project={project} locked={locked} />
             </div>
           </>
         )}
       </div>
     </Section>
+  );
+}
+
+function NewIssuesForm({ project, locked }: { project: ProjectDetail; locked: boolean }) {
+  const update = useUpdateProject(project.id);
+  const [typed, setTyped] = useState<string | null>(null);
+  const value = typed ?? String(project.agents_new_issues ?? 10);
+  const dirty = typed !== null && Number(value) !== (project.agents_new_issues ?? 10);
+  const save = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (locked || !dirty) return;
+    const next = Math.max(0, Math.min(50, Number(value) || 0));
+    await update.mutateAsync({ agents_new_issues: next });
+    setTyped((curr) => (curr === typed ? null : curr));
+  };
+  return (
+    <form onSubmit={(e) => void save(e)} className="grid gap-1">
+      <div className="flex items-start justify-between gap-4">
+        <div className="min-w-0">
+          <label htmlFor="project-agents-new-issues" className="font-medium">
+            {t("agents.project.newIssues")}
+          </label>
+          <p className="text-muted-foreground">{t("agents.project.newIssuesHint")}</p>
+        </div>
+        <div className="flex shrink-0 items-center gap-2">
+          {dirty && !locked && (
+            <Button type="submit" size="sm" pending={update.isPending}>
+              {t("settings.save")}
+            </Button>
+          )}
+          <Input
+            id="project-agents-new-issues"
+            type="number"
+            min={0}
+            max={50}
+            disabled={locked}
+            value={value}
+            onChange={(event) => setTyped(event.target.value)}
+            className="w-40 shrink-0 tabular-nums"
+          />
+        </div>
+      </div>
+      {update.error && <FormError error={update.error} />}
+    </form>
+  );
+}
+
+function BuildSettingsForm({ project, locked }: { project: ProjectDetail; locked: boolean }) {
+  const update = useUpdateProject(project.id);
+  const [minutesTyped, setMinutesTyped] = useState<string | null>(null);
+  const [setupTyped, setSetupTyped] = useState<string | null>(null);
+  const minutes = minutesTyped ?? String(project.build_minutes ?? 10);
+  const setup = setupTyped ?? project.build_setup ?? "";
+  const minutesDirty = minutesTyped !== null && Number(minutes) !== (project.build_minutes ?? 10);
+  const saveMinutes = async () => {
+    await update.mutateAsync({ build_minutes: Math.max(1, Math.min(60, Number(minutes) || 10)) });
+    setMinutesTyped((curr) => (curr === minutesTyped ? null : curr));
+  };
+  const saveSetup = async () => {
+    await update.mutateAsync({ build_setup: setup });
+    setSetupTyped((curr) => (curr === setupTyped ? null : curr));
+  };
+  return (
+    <div className="grid gap-4">
+      <div className="flex items-center justify-between gap-4">
+        <div className="min-w-0">
+          <label htmlFor="project-build-minutes" className="font-medium">
+            {t("agents.project.buildMinutes")}
+          </label>
+        </div>
+        <div className="flex shrink-0 items-center gap-2">
+          {minutesDirty && !locked && (
+            <Button
+              type="button"
+              size="sm"
+              pending={update.isPending}
+              onClick={() => void saveMinutes()}
+            >
+              {t("settings.save")}
+            </Button>
+          )}
+          <Input
+            id="project-build-minutes"
+            type="number"
+            min={1}
+            max={60}
+            disabled={locked}
+            value={minutes}
+            onChange={(event) => setMinutesTyped(event.target.value)}
+            className="w-40 shrink-0 tabular-nums"
+          />
+        </div>
+      </div>
+      <Form
+        inline
+        submitLabel={t("settings.save")}
+        pending={update.isPending}
+        error={update.error}
+        disabled={locked}
+        onSubmit={saveSetup}
+      >
+        <TextAreaField
+          label={t("agents.project.buildSetup")}
+          description={t("agents.project.buildSetupHint")}
+          placeholder="pnpm install --frozen-lockfile"
+          className="min-h-24 font-mono text-[12.5px]"
+          disabled={locked}
+          value={setup}
+          onChange={(event) => setSetupTyped(event.target.value)}
+        />
+      </Form>
+    </div>
+  );
+}
+
+function ReviewSettingsForm({
+  project,
+  locked,
+  hasReviewer,
+  showCiAttempts,
+}: {
+  project: ProjectDetail;
+  locked: boolean;
+  hasReviewer: boolean;
+  showCiAttempts: boolean;
+}) {
+  const update = useUpdateProject(project.id);
+  const [roundsTyped, setRoundsTyped] = useState<string | null>(null);
+  const [ciTyped, setCiTyped] = useState<string | null>(null);
+  const rounds = roundsTyped ?? String(project.agents_review_rounds ?? 3);
+  const ci = ciTyped ?? String(project.agents_ci_attempts ?? 3);
+  const save = async () => {
+    await update.mutateAsync({
+      ...(hasReviewer
+        ? { agents_review_rounds: Math.max(1, Math.min(10, Number(rounds) || 3)) }
+        : {}),
+      ...(showCiAttempts ? { agents_ci_attempts: Math.max(0, Math.min(20, Number(ci) || 0)) } : {}),
+    });
+    setRoundsTyped((curr) => (curr === roundsTyped ? null : curr));
+    setCiTyped((curr) => (curr === ciTyped ? null : curr));
+  };
+  return (
+    <Form
+      inline
+      submitLabel={t("settings.save")}
+      pending={update.isPending}
+      error={update.error}
+      disabled={locked}
+      onSubmit={save}
+    >
+      <div className="grid grid-cols-2 gap-4 max-sm:grid-cols-1">
+        {hasReviewer && (
+          <TextField
+            type="number"
+            min={1}
+            max={10}
+            label={t("agents.project.reviewRounds")}
+            disabled={locked}
+            value={rounds}
+            onChange={(event) => setRoundsTyped(event.target.value)}
+            className="tabular-nums"
+          />
+        )}
+        {showCiAttempts && (
+          <TextField
+            type="number"
+            min={0}
+            max={20}
+            label={t("agents.project.ciAttempts")}
+            disabled={locked}
+            value={ci}
+            onChange={(event) => setCiTyped(event.target.value)}
+            className="tabular-nums"
+          />
+        )}
+      </div>
+    </Form>
+  );
+}
+
+function MonthTokensForm({ project, locked }: { project: ProjectDetail; locked: boolean }) {
+  const update = useUpdateProject(project.id);
+  const [typed, setTyped] = useState<string | null>(null);
+  const value = typed ?? formatGroupedInt(project.agents_month_tokens ?? 100_000_000);
+  const save = async () => {
+    await update.mutateAsync({ agents_month_tokens: parseGroupedInt(value) });
+    setTyped((curr) => (curr === typed ? null : curr));
+  };
+  return (
+    <Form
+      inline
+      submitLabel={t("settings.save")}
+      pending={update.isPending}
+      error={update.error}
+      disabled={locked}
+      onSubmit={save}
+    >
+      <TextField
+        inputMode="numeric"
+        label={t("agents.project.monthTokens")}
+        description={t("agents.project.monthTokensHint", {
+          used: formatCompact(project.agents_month_tokens_used),
+        })}
+        disabled={locked}
+        value={value}
+        onChange={(event) => setTyped(event.target.value)}
+        onBlur={() => setTyped((curr) => (curr === null ? null : formatGroupedInt(curr)))}
+        className="max-w-xs tabular-nums"
+      />
+    </Form>
   );
 }
 

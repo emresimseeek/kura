@@ -3,15 +3,18 @@ import { useVirtualizer } from "@tanstack/react-virtual";
 import { Check, Copy, FileText, MessageSquare, Pencil, Search, Terminal, X } from "lucide-react";
 import { useMemo, useRef, useState } from "react";
 import {
+  useAgentJobs,
   useJob,
   useJobSteps,
   useMessageJob,
+  useOrderProjectBuilds,
   useProjectBuilds,
+  useProjectJobs,
   useRetryJob,
   useStopJob,
   useTalkJobs,
 } from "@/api/runners";
-import type { AgentJob, Issue, JobStep, TeamNode } from "@/api/types";
+import type { AgentBuild, AgentJob, AgentJobState, Issue, JobStep, TeamNode } from "@/api/types";
 import { Choice } from "@/components/choice";
 import { ErrorState } from "@/components/error-state";
 import { IconButton } from "@/components/icon-button";
@@ -29,7 +32,7 @@ import { t } from "@/i18n";
 import { copyText } from "@/lib/clipboard";
 import { formatClockTime, formatCompact } from "@/lib/format";
 import { cn } from "@/lib/utils";
-import { BuildsList } from "./builds-list";
+import { BuildsList, sortBuilds } from "./builds-list";
 import { AgentComposer } from "./composer";
 import {
   buildTimelineSegments,
@@ -38,7 +41,8 @@ import {
   parseDiffStat,
   splitStepTitle,
 } from "./logic";
-import { jobStateLabel, jobStateTone, StatusDot } from "./status";
+import { jobReasonLabel, jobStateLabel, jobStateTone, jobWaitText, StatusDot } from "./status";
+import { AllowPathDialog, ChooseRepoDialog, FreshRetryDialog } from "./wait-cause-actions";
 
 interface RunViewProps {
   workspaceId: string;
@@ -50,6 +54,7 @@ interface RunViewProps {
   issues: readonly Issue[];
   talkJob: AgentJob | null;
   canWrite: boolean;
+  canManage: boolean;
 }
 
 const virtualizeThreshold = 200;
@@ -65,17 +70,36 @@ export function RunView({
   issues,
   talkJob,
   canWrite,
+  canManage,
 }: RunViewProps) {
   useMinute();
   const talkJobs = useTalkJobs(projectId, node.agent_id);
   const explicitJob = useJob(selectedJobId);
   const buildsQuery = useProjectBuilds(projectId);
+  const orderBuilds = useOrderProjectBuilds(projectId);
   const stop = useStopJob();
   const retry = useRetryJob();
   const sendMsg = useMessageJob();
   const [draft, setDraft] = useState("");
   const [selectedSeq, setSelectedSeq] = useState<number | null>(null);
   const [detailOpen, setDetailOpen] = useState(false);
+  const [freshOpen, setFreshOpen] = useState(false);
+  const [allowPathOpen, setAllowPathOpen] = useState(false);
+  const [chooseRepoOpen, setChooseRepoOpen] = useState(false);
+  const [jobsScope, setJobsScope] = useState<"agent" | "project">("agent");
+  const [jobsState, setJobsState] = useState<string>("");
+
+  const agentJobsQuery = useAgentJobs(node.agent_id, jobsState || undefined, jobsScope === "agent");
+  const projectJobsQuery = useProjectJobs(
+    projectId,
+    jobsState || undefined,
+    jobsScope === "project",
+  );
+  const activeJobsListQuery = jobsScope === "agent" ? agentJobsQuery : projectJobsQuery;
+  const historyJobs = useMemo(
+    () => activeJobsListQuery.data?.pages.flatMap((p) => p.jobs) ?? [],
+    [activeJobsListQuery.data],
+  );
 
   const jobs = useMemo(() => {
     const map = new Map<string, AgentJob>();
@@ -84,18 +108,45 @@ export function RunView({
     }
     if (talkJob) map.set(talkJob.id, talkJob);
     for (const item of talkJobs.data ?? []) map.set(item.id, item);
+    for (const item of agentJobsQuery.data?.pages.flatMap((p) => p.jobs) ?? []) {
+      if (item.project_id === projectId) map.set(item.id, item);
+    }
     return [...map.values()].sort((a, b) => b.created_at - a.created_at);
-  }, [explicitJob.data, projectId, talkJob, talkJobs.data]);
+  }, [agentJobsQuery.data, explicitJob.data, projectId, talkJob, talkJobs.data]);
 
   const activeJob =
     (selectedJobId ? jobs.find((item) => item.id === selectedJobId) : undefined) ?? jobs[0] ?? null;
 
   const stepsQuery = useJobSteps(activeJob?.id, Boolean(activeJob));
   const steps = stepsQuery.data ?? [];
-  const jobBuilds = useMemo(
-    () => (activeJob ? (buildsQuery.data ?? []).filter((b) => b.job_id === activeJob.id) : []),
-    [activeJob, buildsQuery.data],
-  );
+  const projectBuilds = buildsQuery.data ?? [];
+  const visibleBuilds = useMemo(() => {
+    if (!activeJob) return [];
+    const own = projectBuilds.filter((b) => b.job_id === activeJob.id);
+    if (canManage) {
+      // Include sibling waiting builds of the project so managers can reorder the queue.
+      const ownIds = new Set(own.map((b) => b.id));
+      const otherWaiting = projectBuilds.filter((b) => b.state === "waiting" && !ownIds.has(b.id));
+      if (otherWaiting.length > 0) return [...own, ...otherWaiting];
+    }
+    return own;
+  }, [activeJob, canManage, projectBuilds]);
+
+  const handleMoveWaiting = (build: AgentBuild, dir: -1 | 1) => {
+    const ordered = sortBuilds(visibleBuilds).filter((b) => b.state === "waiting" && b.issue_id);
+    const issueIds: string[] = [];
+    for (const item of ordered) {
+      if (item.issue_id && !issueIds.includes(item.issue_id)) issueIds.push(item.issue_id);
+    }
+    const idx = build.issue_id ? issueIds.indexOf(build.issue_id) : -1;
+    const target = idx + dir;
+    if (idx === -1 || target < 0 || target >= issueIds.length) return;
+    const next = issueIds.slice();
+    const [moved] = next.splice(idx, 1);
+    if (!moved) return;
+    next.splice(target, 0, moved);
+    orderBuilds.mutate(next);
+  };
 
   const linkedIssue = activeJob?.issue_id
     ? issues.find((item) => item.id === activeJob.issue_id)
@@ -137,9 +188,12 @@ export function RunView({
       activeJob.state === "waiting");
   const canRetry =
     canWrite &&
-    (activeJob.state === "failed" ||
+    (activeJob.state === "waiting" ||
+      activeJob.state === "failed" ||
       activeJob.state === "stopped" ||
       activeJob.state === "canceled");
+  const canFreshRetry = canRetry && Boolean(activeJob.issue_id);
+  const waitText = jobWaitText(activeJob);
 
   const handleSend = async () => {
     const body = draft.trim();
@@ -152,49 +206,82 @@ export function RunView({
     <div className="flex min-h-0 flex-1 flex-col">
       {/* Header + timeline */}
       <div className="shrink-0 px-6 pt-3.5 max-md:px-4">
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
           <h1 className="min-w-0 flex-1 truncate font-semibold text-lg leading-[26px]">
-            {linkedIssue?.title ?? activeJob.detail ?? t("agents.run.titleFallback")}
+            {linkedIssue?.title ?? waitText ?? t("agents.run.titleFallback")}
           </h1>
-          {jobs.length > 1 && (
-            <Choice
-              label={t("agents.run.chooseJob")}
-              className="w-40 shrink-0 max-md:hidden"
-              value={activeJob.id}
-              options={jobs.map((job) => ({
-                value: job.id,
-                label: `${formatClockTime(job.created_at)} · ${t(`agents.state.${job.state}`)}`,
-              }))}
-              onChange={onSelectJob}
-            />
-          )}
-          {canStop && (
-            <Button
-              variant="outline"
-              size="sm"
-              pending={stop.isPending}
-              className="shrink-0 max-md:h-9"
-              onClick={() => stop.mutate(activeJob.id)}
-            >
-              {t("agents.composer.stop")}
-            </Button>
-          )}
-          {canRetry && (
-            <Button
-              variant="outline"
-              size="sm"
-              pending={retry.isPending}
-              className="shrink-0 max-md:h-9"
-              onClick={() =>
-                retry.mutate(activeJob.id, { onSuccess: (next) => onSelectJob(next.id) })
-              }
-            >
-              {t("agents.composer.retry")}
-            </Button>
-          )}
+          <div className="ml-auto flex shrink-0 items-center gap-2">
+            {jobs.length > 1 && (
+              <Choice
+                label={t("agents.run.chooseJob")}
+                className="h-8 w-40 shrink-0 data-[size=default]:h-8 max-md:hidden"
+                value={activeJob.id}
+                options={jobs.map((job) => ({
+                  value: job.id,
+                  label: `${formatClockTime(job.created_at)} · ${t(`agents.state.${job.state}`)}`,
+                }))}
+                onChange={onSelectJob}
+              />
+            )}
+            {activeJob.wait_cause === "leak" && canManage && (
+              <Button
+                variant="outline"
+                size="sm"
+                className="shrink-0 max-md:h-9"
+                onClick={() => setAllowPathOpen(true)}
+              >
+                {t("agents.run.wait.allowPath")}
+              </Button>
+            )}
+            {activeJob.wait_cause === "repo" && canWrite && linkedIssue && (
+              <Button
+                variant="outline"
+                size="sm"
+                className="shrink-0 max-md:h-9"
+                onClick={() => setChooseRepoOpen(true)}
+              >
+                {t("agents.run.wait.chooseRepo")}
+              </Button>
+            )}
+            {canFreshRetry && (
+              <Button
+                variant="outline"
+                size="sm"
+                pending={retry.isPending}
+                className="shrink-0 max-md:h-9"
+                onClick={() => setFreshOpen(true)}
+              >
+                {t("agents.composer.retryFresh")}
+              </Button>
+            )}
+            {canRetry && (
+              <Button
+                variant="outline"
+                size="sm"
+                pending={retry.isPending}
+                className="shrink-0 max-md:h-9"
+                onClick={() =>
+                  retry.mutate(activeJob.id, { onSuccess: (next) => onSelectJob(next.id) })
+                }
+              >
+                {t("agents.composer.retry")}
+              </Button>
+            )}
+            {canStop && (
+              <Button
+                variant="outline"
+                size="sm"
+                pending={stop.isPending}
+                className="shrink-0 max-md:h-9"
+                onClick={() => stop.mutate(activeJob.id)}
+              >
+                {t("agents.composer.stop")}
+              </Button>
+            )}
+          </div>
         </div>
 
-        <div className="mt-1 flex flex-wrap items-center gap-x-4 gap-y-1 text-muted-foreground text-[13px]">
+        <div className="mt-1 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-muted-foreground text-[13px]">
           {linkedIssue && (
             <Link
               to="/w/$slug/issue/$key"
@@ -204,9 +291,16 @@ export function RunView({
               {linkedIssue.key}
             </Link>
           )}
-          {activeJob.reason && <span>{t("agents.run.reason", { reason: activeJob.reason })}</span>}
+          {activeJob.branch && (
+            <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-[11.5px] text-foreground">
+              {activeJob.branch}
+            </code>
+          )}
+          {activeJob.reason && (
+            <span>{t("agents.run.reason", { reason: jobReasonLabel(activeJob.reason) })}</span>
+          )}
           <span className="inline-flex items-center gap-2 text-foreground">
-            <StatusDot tone={jobStateTone(activeJob.state)} />
+            <StatusDot tone={jobStateTone(activeJob.state, activeJob.runner_away)} />
             {jobStateLabel(activeJob, now)}
           </span>
           {activeJob.tokens_used > 0 && (
@@ -223,6 +317,9 @@ export function RunView({
 
         {activeJob.runner_away && (
           <p className="mt-1.5 text-[var(--tag-amber)] text-[13px]">{t("agents.run.runnerAway")}</p>
+        )}
+        {!activeJob.runner_away && activeJob.wait_cause && waitText && (
+          <p className="mt-1.5 text-[var(--tag-amber)] text-[13px]">{waitText}</p>
         )}
 
         <fieldset
@@ -262,17 +359,24 @@ export function RunView({
             {activeJob.ended_at ? formatClockTime(activeJob.ended_at) : t("agents.run.now")}
           </span>
         </div>
-        {jobBuilds.length > 0 && (
+        {visibleBuilds.length > 0 && (
           <div className="mt-3">
             <div className="mb-1 text-muted-foreground text-xs">{t("agents.runners.builds")}</div>
-            <BuildsList builds={jobBuilds} showIssueKey={false} now={now} />
+            <BuildsList
+              builds={visibleBuilds}
+              showIssueKey={canManage}
+              fold
+              onMoveWaiting={canManage ? handleMoveWaiting : undefined}
+              reorderPending={orderBuilds.isPending}
+              now={now}
+            />
           </div>
         )}
       </div>
 
       {/* Steps list + right detail pane */}
-      <div className="mt-3.5 flex min-h-0 flex-1 border-t">
-        <div className="min-w-0 flex-1">
+      <div className="mt-3.5 flex min-h-0 flex-1 overflow-hidden border-t">
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
           {stepsQuery.isError ? (
             <ErrorState
               error={stepsQuery.error}
@@ -339,7 +443,136 @@ export function RunView({
           disabled={!canWrite}
           error={sendMsg.error}
         />
+
+        <details className="mt-3 border-t pt-2.5">
+          <summary className="cursor-pointer select-none text-muted-foreground text-xs hover:text-foreground">
+            {t("agents.run.jobs.heading")}
+          </summary>
+          <div className="mt-2 grid gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="flex items-center gap-1 rounded-md border p-0.5 text-xs">
+                <button
+                  type="button"
+                  onClick={() => setJobsScope("agent")}
+                  className={cn(
+                    "rounded px-2 py-1",
+                    jobsScope === "agent"
+                      ? "bg-muted font-medium text-foreground"
+                      : "text-muted-foreground hover:text-foreground",
+                  )}
+                >
+                  {t("agents.run.jobs.scopeAgent")}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setJobsScope("project")}
+                  className={cn(
+                    "rounded px-2 py-1",
+                    jobsScope === "project"
+                      ? "bg-muted font-medium text-foreground"
+                      : "text-muted-foreground hover:text-foreground",
+                  )}
+                >
+                  {t("agents.run.jobs.scopeProject")}
+                </button>
+              </div>
+              <Choice
+                label={t("agents.run.jobs.heading")}
+                className="h-8 w-40 data-[size=default]:h-8"
+                value={jobsState || "__all__"}
+                options={[
+                  { value: "__all__", label: t("agents.run.jobs.filterAll") },
+                  ...(
+                    [
+                      "queued",
+                      "running",
+                      "waiting",
+                      "done",
+                      "failed",
+                      "stopped",
+                      "canceled",
+                    ] as AgentJobState[]
+                  ).map((st) => ({ value: st, label: t(`agents.state.${st}`) })),
+                ]}
+                onChange={(val) => setJobsState(val === "__all__" ? "" : val)}
+              />
+            </div>
+
+            {historyJobs.length === 0 ? (
+              <p className="text-muted-foreground text-xs">
+                {activeJobsListQuery.isPending ? t("common.loading") : t("agents.run.jobs.empty")}
+              </p>
+            ) : (
+              <ul className="max-h-56 divide-y overflow-y-auto border-t">
+                {historyJobs.map((job) => {
+                  const iss = job.issue_id ? issues.find((i) => i.id === job.issue_id) : undefined;
+                  return (
+                    <li key={job.id}>
+                      <button
+                        type="button"
+                        onClick={() => onSelectJob(job.id)}
+                        className={cn(
+                          "flex min-h-9 w-full items-center gap-2.5 px-1 py-1.5 text-left text-xs hover:bg-muted/60",
+                          job.id === activeJob.id && "bg-muted",
+                        )}
+                      >
+                        <StatusDot tone={jobStateTone(job.state, job.runner_away)} />
+                        <span className="shrink-0 tabular-nums text-muted-foreground">
+                          {iss?.key ?? (job.talk_id ? t("agents.tab.talk") : "—")}
+                        </span>
+                        <span className="min-w-0 flex-1 truncate">
+                          {iss?.title ?? jobWaitText(job) ?? t("agents.run.titleFallback")}
+                        </span>
+                        <span className="shrink-0 text-muted-foreground">
+                          {t(`agents.state.${job.state}`)}
+                        </span>
+                        <span className="shrink-0 tabular-nums text-muted-foreground">
+                          {formatClockTime(job.created_at, now)}
+                        </span>
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+
+            {activeJobsListQuery.hasNextPage && (
+              <div>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="xs"
+                  pending={activeJobsListQuery.isFetchingNextPage}
+                  onClick={() => void activeJobsListQuery.fetchNextPage()}
+                >
+                  {t("agents.run.jobs.loadMore")}
+                </Button>
+              </div>
+            )}
+          </div>
+        </details>
       </div>
+
+      <FreshRetryDialog
+        open={freshOpen}
+        onOpenChange={setFreshOpen}
+        issueKey={linkedIssue?.key ?? activeJob.id}
+        onConfirm={async () => {
+          const next = await retry.mutateAsync({ id: activeJob.id, fresh: true });
+          onSelectJob(next.id);
+        }}
+      />
+      <AllowPathDialog open={allowPathOpen} onOpenChange={setAllowPathOpen} projectId={projectId} />
+      {linkedIssue && chooseRepoOpen && (
+        <ChooseRepoDialog
+          open
+          onOpenChange={setChooseRepoOpen}
+          projectId={projectId}
+          issueId={linkedIssue.id}
+          currentRepoId={linkedIssue.repo_id}
+          currentRepoNone={linkedIssue.repo_none}
+        />
+      )}
 
       {/* Mobile step detail sheet */}
       <Sheet open={detailOpen && selectedStep !== null} onOpenChange={setDetailOpen}>

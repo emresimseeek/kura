@@ -15,7 +15,7 @@ type NeedsYou struct {
 	Items []Need `json:"items"`
 	// GitHub is not in the total, because it is about no issue of the caller.
 	GitHub []GitNeed `json:"github" doc:"Projects in which something that strangers wrote at GitHub waits for a look. Empty for API keys"`
-	// Agents is not in the total, because it covers runners, programs, proposals, and brain changes.
+	// Agents counts runners, programs, proposals, and brain changes waiting on the caller.
 	Agents []AgentNeed `json:"agents" doc:"Runner, program, proposal, and brain items waiting for the caller. Empty for API keys"`
 }
 
@@ -31,10 +31,11 @@ type GitNeed struct {
 type Need struct {
 	Reason string `db:"reason" json:"reason" enum:"question,plan,approval,waiting,failed,not_started,quiet,status"`
 	// Since is when it began to wait.
-	Since    int64  `db:"since" json:"since"`
-	Detail   string `db:"-" json:"detail,omitempty"`
-	NextStep string `db:"-" json:"next_step,omitempty"`
-	Issue    Issue  `db:"-" json:"issue"`
+	Since     int64  `db:"since" json:"since"`
+	WaitCause string `db:"-" json:"wait_cause,omitempty"`
+	Detail    string `db:"-" json:"detail,omitempty"`
+	NextStep  string `db:"-" json:"next_step,omitempty"`
+	Issue     Issue  `db:"-" json:"issue"`
 	// Question is what to answer or to approve, with the reasons question and plan only.
 	Question *Question `db:"-" json:"question"`
 
@@ -104,6 +105,7 @@ func (s *Service) NeedsYou(ctx context.Context, a Actor, workspaceID string) (Ne
 		return out, err
 	}
 	if len(cand) == 0 {
+		out.Total = len(out.Agents)
 		return out, nil
 	}
 	f := filter{args: []any{a.UserID, a.UserID}}
@@ -123,7 +125,7 @@ func (s *Service) NeedsYou(ctx context.Context, a Actor, workspaceID string) (Ne
 		f.args...); err != nil {
 		return out, err
 	}
-	out.Total = len(all)
+	out.Total = len(all) + len(out.Agents)
 	all = all[:min(len(all), maxNeeds)]
 	if len(all) == 0 {
 		return out, nil
@@ -171,6 +173,7 @@ func (s *Service) NeedsYou(ctx context.Context, a Actor, workspaceID string) (Ne
 			continue
 		}
 		if jd, ok := jobDetails[n.IssueID]; ok && oneOf(n.Reason, "waiting", "failed") {
+			n.WaitCause = jd.WaitCause
 			n.Detail = jd.Detail
 			n.NextStep = jd.NextStep
 		}

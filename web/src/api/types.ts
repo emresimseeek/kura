@@ -2189,10 +2189,13 @@ export interface AgentNeed {
   id: string;
   project_id?: string;
   runner_id?: string;
+  runner_name?: string;
   agent_id?: string;
   issue_id?: string;
   issue_key?: string;
   program?: string;
+  title?: string;
+  commits?: number;
   reason: string;
   next_step: string;
   since: number;
@@ -2203,6 +2206,7 @@ export interface Need {
   reason: NeedReason;
   /** When it began to wait. */
   since: number;
+  wait_cause?: string;
   detail?: string;
   next_step?: string;
   issue: Issue;
@@ -2241,10 +2245,12 @@ export interface LiveMessage {
   talk_id?: string;
   page_id?: string;
   actor_id?: string;
-  /** Job ID for job.changed and job.steps. */
+  /** Job ID for job.changed and job.steps, or build ID for build.changed. */
   id?: string;
   /** Newest step sequence number for job.steps. */
   seq?: number;
+  /** Runner ID for build.changed so clients refresh only that runner's list. */
+  runner_id?: string;
   /** Only of the kind "build": the web app that the server has. */
   build?: string;
 }
@@ -2632,6 +2638,7 @@ export interface RunnerProgram {
   signed_in: boolean;
   detail: string;
   signed_out?: boolean;
+  signed_out_at?: number;
   limit_until?: number;
   sandbox_ok?: boolean;
   sandbox_detail?: string;
@@ -2641,6 +2648,8 @@ export interface Runner {
   id: string;
   name: string;
   version: string;
+  restart_due: boolean;
+  restart_version?: string;
   platform: string;
   programs: Record<string, RunnerProgram>;
   max_jobs: number;
@@ -2760,6 +2769,7 @@ export interface AgentJob {
   state: AgentJobState;
   attempt: number;
   detail: string;
+  wait_cause?: string;
   branch?: string;
   not_before: number | null;
   created_at: number;
