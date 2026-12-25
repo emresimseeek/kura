@@ -492,14 +492,9 @@ func jobHasOutside(ctx context.Context, q *store.Q, j AgentJob, workspaceID stri
 	if agentsNetwork {
 		return true, nil
 	}
-	// CI, conflict, and external PR data expose the job to untrusted outside text.
-	if oneOf(j.Reason, "ci", "conflict") || j.PromptExtra != "" {
-		return true, nil
-	}
-	var prInputOutside bool
-	if err := q.Get(ctx, &prInputOutside, `SELECT EXISTS (SELECT 1 FROM agent_job_inputs WHERE job_id = ? AND kind IN ('ci', 'conflict'))`, j.ID); err != nil || prInputOutside {
-		return prInputOutside, err
-	}
+	// A failed check or a conflict alone is not outside text: jobs are only woken for a head commit
+	// that a runner job pushed itself (checkAgentPulls), and what comes from forks counts below.
+	// Otherwise everything learned from a failed check would wait for a person.
 	if j.IssueID == nil {
 		return false, nil
 	}

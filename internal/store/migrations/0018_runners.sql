@@ -227,8 +227,6 @@ CREATE UNIQUE INDEX agent_jobs_talk_one_open ON agent_jobs (agent_id, talk_id) W
 CREATE UNIQUE INDEX agent_jobs_talk_one_handed ON agent_jobs (talk_id) WHERE talk_id IS NOT NULL AND (state = 'running' OR (state = 'queued' AND handed_at IS NOT NULL));
 CREATE INDEX agent_jobs_talk ON agent_jobs (talk_id, id) WHERE talk_id IS NOT NULL;
 
-ALTER TABLE agent_job_inputs ADD COLUMN author_id TEXT REFERENCES users (id) ON DELETE SET NULL;
-
 CREATE TABLE agent_proposals (
   id TEXT PRIMARY KEY,
   project_id TEXT NOT NULL REFERENCES projects (id) ON DELETE CASCADE,
