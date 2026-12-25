@@ -105,6 +105,8 @@ it("takes all parts of one selection back together, and offers that by itself", 
   expect(await screen.findByText(`${ids.length} issues changed`)).toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "Undo" }));
   await waitFor(() => expect(sent()).toEqual([{ action_ids: ["part-1", "part-2"] }]));
+  // The message goes a moment after its button was used. Ending before that leaves its timer behind.
+  await waitFor(() => expect(screen.queryByText(`${ids.length} issues changed`)).toBeNull());
 });
 
 it("says which issues stay as they are, and why", async () => {
