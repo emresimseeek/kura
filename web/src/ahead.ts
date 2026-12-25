@@ -52,9 +52,20 @@ async function quiet(client: QueryClient) {
   }
 }
 
-function savesData(): boolean {
-  const { connection } = navigator as { connection?: { saveData?: boolean } };
-  return connection?.saveData === true;
+interface ConnectionInfo {
+  saveData?: boolean;
+  effectiveType?: "slow-2g" | "2g" | "3g" | "4g";
+}
+
+/** Skips background loading when the browser asks to save data or reports a slow connection. */
+export function savesData(): boolean {
+  const { connection } = navigator as { connection?: ConnectionInfo };
+  if (connection?.saveData === true) return true;
+  return (
+    connection?.effectiveType === "slow-2g" ||
+    connection?.effectiveType === "2g" ||
+    connection?.effectiveType === "3g"
+  );
 }
 
 /**

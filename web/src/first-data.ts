@@ -16,7 +16,7 @@ import { canWriteProject, projectQuery, projectsQuery } from "@/api/projects";
 import { atHand } from "@/api/query-client";
 import { remindersQuery } from "@/api/reminders";
 import { checksIssues, projectStandardsQuery } from "@/api/standards";
-import type { Account, Issue, IssueQuery, Project, Workspace } from "@/api/types";
+import type { Account, Issue, IssueList, IssueQuery, Project, Workspace } from "@/api/types";
 import { projectUsageQuery } from "@/api/usage";
 import { pageQuery, pagesQuery, spacesQuery } from "@/api/wiki";
 import { workspacesQuery } from "@/api/workspaces";
@@ -98,12 +98,18 @@ async function inProject(place: Place, load: (place: InProject) => Load): Load {
   });
 }
 
-/** Loads all of it at once, only what is missing or stale. */
-function all({ client, onlyMissing }: Place, ...queries: { queryKey: QueryKey }[]): Load {
+/** Loads all of it, one at a time when loading ahead so it never crowds the active screen. */
+async function all({ client, onlyMissing }: Place, ...queries: { queryKey: QueryKey }[]): Load {
+  if (onlyMissing) {
+    for (const query of queries) {
+      if (client.getQueryData(query.queryKey) !== undefined) continue;
+      await client.prefetchQuery(query as FetchQueryOptions);
+    }
+    return;
+  }
   // Known data is shown at once, so nobody waits until it is loaded again.
-  return Promise.all(
+  await Promise.all(
     queries.map((query) => {
-      if (onlyMissing && client.getQueryData(query.queryKey) !== undefined) return undefined;
       const loading = client.prefetchQuery(query as FetchQueryOptions);
       return client.getQueryData(query.queryKey) === undefined && loading;
     }),
@@ -172,14 +178,17 @@ const views = {
     const filters = filtersFor(place, project, boardWithout(project));
     return lists(place, boardQuery(project, filters, known(boardSort.get(), projectSorts)));
   },
-  list: (place) => {
+  list: async (place) => {
     const { project } = place;
     const sort = known(listSort.get(), projectSorts);
     const filters = filtersFor(place, project, []);
-    return Promise.all([
-      lists(place, listQuery(project, filters, { sort, done: listDone.get() })),
-      waitingAbove(place),
-    ]);
+    const list = lists(place, listQuery(project, filters, { sort, done: listDone.get() }));
+    if (place.onlyMissing) {
+      await list;
+      await waitingAbove(place);
+      return;
+    }
+    return Promise.all([list, waitingAbove(place)]);
   },
   backlog: async (place) => {
     const { client, project } = place;
@@ -252,8 +261,19 @@ export type ProjectView = keyof typeof views;
 
 export const viewData = (view: ProjectView, place: Place) => inProject(place, views[view]);
 
-/** Lists of larger projects are loaded when they are asked for, not ahead of that. */
-const mostAhead = 2_000;
+/** Lists larger than this are loaded when asked for, not ahead of that. */
+const mostAhead = 1_000;
+
+function hasLargeCachedList(client: QueryClient, workspaceId: string, projectId: string): boolean {
+  for (const [key, data] of client.getQueriesData<IssueList>({
+    queryKey: ["issues", workspaceId],
+  })) {
+    if (key.length !== 3 || !data || !("total" in data)) continue;
+    const query = key[2] as IssueQuery;
+    if (query.project_id === projectId && data.total > mostAhead) return true;
+  }
+  return false;
+}
 
 /**
  * Loads what the other screens of a project show, one after another, so that it never stands in the
@@ -261,25 +281,90 @@ const mostAhead = 2_000;
  */
 export const dataAhead = (place: Place, pause: () => Promise<void>) =>
   inProject(place, async (here) => {
-    const { project } = here;
-    const small = project.issue_count <= mostAhead;
-    const listed: readonly ProjectView[] = ["board", "list", "backlog", "timeline", "calendar"];
-    const others: readonly ProjectView[] = ["sprints", "reports", "wiki"];
-    for (const view of small ? [...listed, ...others] : others) {
-      if (!project.sprints_enabled && view === "sprints") continue;
+    const { client, project } = here;
+    const total = project.issue_count;
+    const open = Math.max(0, project.issue_count - project.done_count);
+    const sprints = project.sprints_enabled
+      ? await atHand(client, sprintsQuery(project.id)).catch(() => [])
+      : [];
+    const openSprintList = openSprints(sprints);
+    const activeSprint = openSprintList.find((sprint) => sprint.state === "active");
+    const openSprintsTotal = openSprintList.reduce((sum, sprint) => sum + sprint.issue_count, 0);
+    const projectLarge = () => hasLargeCachedList(client, here.workspace.id, project.id);
+
+    if (
+      project.sprints_enabled ? (activeSprint?.issue_count ?? 0) <= mostAhead : total <= mostAhead
+    ) {
       await pause();
-      await views[view](here).catch(() => {});
+      await views.board(here).catch(() => {});
+    }
+    if ((listDone.get() ? total : open) <= mostAhead && !projectLarge()) {
+      await pause();
+      await views.list(here).catch(() => {});
+    }
+    const backlogFilters = filtersFor(here, project, backlogWithout);
+    const loadWaiting = open <= mostAhead && !projectLarge();
+    const loadPlanned =
+      project.sprints_enabled && openSprintList.length > 0 && openSprintsTotal <= mostAhead;
+    if (loadWaiting) {
+      await pause();
+      await lists(here, waitingQuery(project, backlogFilters)).catch(() => {});
+    }
+    if (loadPlanned) {
+      await pause();
+      await lists(here, plannedQuery(project, backlogFilters, openSprintList)).catch(() => {});
+    }
+    if (loadWaiting || loadPlanned) {
+      await pause();
+      await waitingAbove(here);
+    }
+    if (total <= mostAhead && !projectLarge()) {
+      await pause();
+      await views.timeline(here).catch(() => {});
+      await pause();
+      await views.calendar(here).catch(() => {});
+    }
+    if (project.sprints_enabled) {
+      await pause();
+      await views.sprints(here).catch(() => {});
     }
     await pause();
-    if (small && project.types.some((type) => type.level === "subtask")) {
-      await lists(here, parentsQuery(project));
-    }
-    if (checksIssues(project)) await all(here, projectStandardsQuery(project.id));
+    await views.reports(here).catch(() => {});
     await pause();
-    await workspaceViews.home(here);
-    await workspaceViews.myIssues(here);
-    await workspaceViews.allIssues(here);
-    await workspaceViews.inbox(here);
+    await views.wiki(here).catch(() => {});
+    if (
+      total <= mostAhead &&
+      !projectLarge() &&
+      project.types.some((type) => type.level === "subtask")
+    ) {
+      await pause();
+      await lists(here, parentsQuery(project)).catch(() => {});
+    }
+    if (checksIssues(project)) {
+      await pause();
+      await all(here, projectStandardsQuery(project.id)).catch(() => {});
+    }
+    await pause();
+    await workspaceViews.home(here).catch(() => {});
+
+    const projects = (await atHand(client, projectsQuery(here.workspace.id))).filter(
+      (item) => !item.archived_at,
+    );
+    const workspaceTotal = projects.reduce((sum, item) => sum + item.issue_count, 0);
+    const workspaceOpen = projects.reduce(
+      (sum, item) => sum + Math.max(0, item.issue_count - item.done_count),
+      0,
+    );
+    if ((ownDone.get() ? workspaceTotal : workspaceOpen) <= mostAhead) {
+      await pause();
+      await workspaceViews.myIssues(here).catch(() => {});
+    }
+    if ((allDone.get() ? workspaceTotal : workspaceOpen) <= mostAhead) {
+      await pause();
+      await workspaceViews.allIssues(here).catch(() => {});
+    }
+    await pause();
+    await workspaceViews.inbox(here).catch(() => {});
   });
 
 // Screens of a workspace
