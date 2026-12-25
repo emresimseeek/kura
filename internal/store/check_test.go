@@ -1,6 +1,7 @@
 package store
 
 import (
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -34,6 +35,31 @@ func TestCheckDump(t *testing.T) {
 	} {
 		if got, err := CheckDump(strings.NewReader(dump), SQLite, version); err == nil {
 			t.Errorf("%s was accepted: %+v", name, got)
+		}
+	}
+}
+
+// A backup is loaded in the order in which the tables were made, so a column that
+// points at a younger table has to wait with its check until the end.
+func TestReferencesToYoungerTablesWait(t *testing.T) {
+	all, err := migrationsFor(SQLite)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tables, err := tablesUpTo(SQLite, all[len(all)-1].version)
+	if err != nil {
+		t.Fatal(err)
+	}
+	place := map[string]int{}
+	for i, x := range tables {
+		place[x.name] = i
+	}
+	added := regexp.MustCompile(`(?m)^ALTER TABLE (\w+) ADD COLUMN (\w+) .*REFERENCES (\w+) .*;`)
+	for _, m := range all {
+		for _, f := range added.FindAllStringSubmatch(m.sql, -1) {
+			if place[f[3]] > place[f[1]] && !strings.Contains(f[0], "DEFERRABLE INITIALLY DEFERRED") {
+				t.Errorf("%s: %s.%s points at the younger table %s and must be DEFERRABLE INITIALLY DEFERRED", m.version, f[1], f[2], f[3])
+			}
 		}
 	}
 }

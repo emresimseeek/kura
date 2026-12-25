@@ -1634,12 +1634,12 @@ func (s *Service) CreateBrainNote(ctx context.Context, a Actor, agentID string, 
 
 func (s *Service) UpdateBrainNote(ctx context.Context, a Actor, agentID, noteID string, in BrainNoteUpdateInput) (BrainNoteDetail, error) {
 	var out BrainNoteDetail
-	if in.Title == nil && in.Body == nil {
-		return out, invalid("Provide title or body")
-	}
 	err := s.DB.Tx(ctx, func(q *store.Q) error {
 		if err := s.requireBrainOwner(ctx, q, a, agentID); err != nil {
 			return err
+		}
+		if in.Title == nil && in.Body == nil {
+			return invalid("Provide title or body")
 		}
 		var pg brainPage
 		if err := q.Get(ctx, &pg, `SELECT id, agent_id, project_id, kind, title, body, revision, created_by, updated_by, created_at, updated_at, deleted_at

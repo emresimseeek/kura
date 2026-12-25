@@ -129,7 +129,7 @@ ALTER TABLE git_changes ADD COLUMN fork BOOLEAN NOT NULL DEFAULT FALSE;
 
 ALTER TABLE projects ADD COLUMN agents_ci_attempts BIGINT NOT NULL DEFAULT 3 CHECK (agents_ci_attempts >= 0 AND agents_ci_attempts <= 20);
 
-ALTER TABLE issues ADD COLUMN repo_id TEXT REFERENCES git_repos (id) ON DELETE SET NULL;
+ALTER TABLE issues ADD COLUMN repo_id TEXT REFERENCES git_repos (id) ON DELETE SET NULL DEFERRABLE INITIALLY DEFERRED;
 
 ALTER TABLE agent_jobs ADD COLUMN repo_id TEXT REFERENCES git_repos (id) ON DELETE SET NULL;
 ALTER TABLE agent_jobs ADD COLUMN branch TEXT NOT NULL DEFAULT '';
@@ -222,7 +222,7 @@ CREATE TABLE project_talks (
 );
 CREATE INDEX project_talks_project ON project_talks (project_id, updated_at, id);
 
-ALTER TABLE agent_jobs ADD COLUMN talk_id TEXT REFERENCES project_talks (id) ON DELETE CASCADE;
+ALTER TABLE agent_jobs ADD COLUMN talk_id TEXT REFERENCES project_talks (id) ON DELETE CASCADE DEFERRABLE INITIALLY DEFERRED;
 CREATE UNIQUE INDEX agent_jobs_talk_one_open ON agent_jobs (agent_id, talk_id) WHERE talk_id IS NOT NULL AND state IN ('queued', 'running', 'waiting');
 CREATE UNIQUE INDEX agent_jobs_talk_one_handed ON agent_jobs (talk_id) WHERE talk_id IS NOT NULL AND (state = 'running' OR (state = 'queued' AND handed_at IS NOT NULL));
 CREATE INDEX agent_jobs_talk ON agent_jobs (talk_id, id) WHERE talk_id IS NOT NULL;
@@ -413,7 +413,7 @@ CREATE INDEX agent_mcp_servers_owner ON agent_mcp_servers (owner_id);
 -- Handling of issues discovered by agents during a job (KUR-138 part 2).
 ALTER TABLE projects ADD COLUMN agents_found TEXT NOT NULL DEFAULT 'backlog' CHECK (agents_found IN ('backlog', 'todo'));
 ALTER TABLE agent_jobs ADD COLUMN issues_created BIGINT NOT NULL DEFAULT 0 CHECK (issues_created >= 0);
-ALTER TABLE issues ADD COLUMN created_by_job_id TEXT REFERENCES agent_jobs (id) ON DELETE SET NULL;
+ALTER TABLE issues ADD COLUMN created_by_job_id TEXT REFERENCES agent_jobs (id) ON DELETE SET NULL DEFERRABLE INITIALLY DEFERRED;
 CREATE INDEX issues_created_by_job ON issues (created_by_job_id) WHERE created_by_job_id IS NOT NULL;
 
 -- Runner program state, disk/unpushed reporting, and offline notices (KUR-139).

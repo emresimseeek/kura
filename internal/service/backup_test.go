@@ -155,8 +155,10 @@ func (e *env) fill() {
 			e.ok(e.DB.Q().Insert(ctx, x.table, x.columns, x.values...))
 		}
 	}
-	// This table is older than the one it points at.
+	// These tables are older than the ones they point at.
 	e.sql(`UPDATE issue_urls SET change_id = ? WHERE issue_id = ?`, change, first.ID)
+	e.sql(`UPDATE issues SET repo_id = ?, created_by_job_id = ? WHERE id = ?`, repo, job, first.ID)
+	e.sql(`UPDATE agent_jobs SET talk_id = ?, repo_id = ? WHERE id = ?`, talk, repo, job)
 }
 
 // tables returns the rows of each table, sorted.
