@@ -5,6 +5,9 @@ data
 dist
 tmp
 **/node_modules
+# Tests read files outside of web/, which the web stage does not have.
+web/src/**/*.test.ts
+web/src/**/*.test.tsx
 web/dist/*
 !web/dist/.gitkeep
 **/*.db
