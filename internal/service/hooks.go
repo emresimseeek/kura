@@ -427,7 +427,7 @@ const (
 // mayWake decides whether something a did can wake an agent. e is the event,
 // which may not be written yet.
 func (s *Service) mayWake(ctx context.Context, q *store.Q, a Actor, agentID string, e Event) (wakeAnswer, error) {
-	if a.UserID == "" || a.UserID == agentID || !oneOf(a.Via, "web", "api", "mcp") {
+	if a.UserID == "" || a.UserID == agentID || a.Via == "import" {
 		return noWake, nil
 	}
 	var owner string
