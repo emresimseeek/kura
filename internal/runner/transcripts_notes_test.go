@@ -1,10 +1,16 @@
 package runner
 
 import (
+	"context"
+	"encoding/json"
+	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/emresimseeek/kura/internal/runner/program"
 	"github.com/emresimseeek/kura/internal/runner/repo"
@@ -46,4 +52,212 @@ func TestRemoveTranscriptsCleansSessionFile(t *testing.T) {
 	if _, err := os.Stat(transcriptFile); !os.IsNotExist(err) {
 		t.Fatalf("expected transcript %s to be removed, stat err=%v", transcriptFile, err)
 	}
+}
+
+func TestTalkWithoutRepoResumesTranscript(t *testing.T) {
+	dir := t.TempDir()
+	fs := newFakeServer(t, "kura_runner_talk")
+
+	gotResume := make(chan string, 2)
+	var starts atomic.Int32
+	prog := &fakeProgram{
+		name: program.Codex,
+		onStart: func(_ context.Context, spec program.Spec) (*fakeSession, error) {
+			n := starts.Add(1)
+			gotResume <- spec.Resume
+			sid := "talk-sess-1"
+			if n > 1 {
+				sid = spec.Resume
+			}
+			s := newFakeSession(sid)
+			go func() {
+				s.events <- program.Event{Kind: program.Turn, At: time.UnixMilli(1)}
+				s.res = program.Result{Outcome: program.Done}
+				close(s.events)
+			}()
+			return s, nil
+		},
+	}
+
+	firstDone := make(chan struct{})
+	var polls atomic.Int32
+	fs.pollHook = func(w http.ResponseWriter, r *http.Request, _ PollRequest) bool {
+		switch polls.Add(1) {
+		case 1:
+			_ = json.NewEncoder(w).Encode(PollResponse{
+				Jobs: []Job{{
+					ID: "talk-1", Attempt: 1, Key: "k1", MCPURL: fs.srv.URL + "/mcp",
+					Reason:  "talk",
+					Issue:   JobIssue{ID: "i-talk", Key: "KUR-50", Title: "Talk"},
+					Project: JobProject{ID: "p1", Key: "KUR", Rights: RightsPullRequest},
+					Program: program.Codex,
+					Prompt:  "first message",
+				}},
+			})
+			return true
+		case 2:
+			<-firstDone
+			_ = json.NewEncoder(w).Encode(PollResponse{
+				Jobs: []Job{{
+					ID: "talk-2", Attempt: 1, Key: "k2", MCPURL: fs.srv.URL + "/mcp",
+					Reason:  "talk",
+					Session: "talk-sess-1",
+					Issue:   JobIssue{ID: "i-talk", Key: "KUR-50", Title: "Talk"},
+					Project: JobProject{ID: "p1", Key: "KUR", Rights: RightsPullRequest},
+					Program: program.Codex,
+					Prompt:  "second message",
+				}},
+			})
+			return true
+		default:
+			<-r.Context().Done()
+			return true
+		}
+	}
+
+	r, err := New(Options{
+		Dir: dir, Config: Config{ServerURL: fs.srv.URL, Token: "kura_runner_talk", Name: "r"},
+		Programs:       map[string]program.Program{program.Codex: prog},
+		StepFlushDelay: time.Millisecond,
+		IdlePollPause:  time.Millisecond,
+		Sleep:          func(context.Context, time.Duration) error { return nil },
+		Jitter:         func(d time.Duration) time.Duration { return d },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- r.Run(ctx) }()
+
+	firstResume := <-gotResume
+	if firstResume != "" {
+		t.Fatalf("first talk job expected empty resume, got %q", firstResume)
+	}
+	<-fs.endCh
+	close(firstDone)
+
+	secondResume := <-gotResume
+	if secondResume != "talk-sess-1" {
+		t.Fatalf("second talk job expected resume talk-sess-1, got %q", secondResume)
+	}
+	<-fs.endCh
+	cancel()
+	<-done
+}
+
+func TestStackedJobMergesBaseBranchNotDefault(t *testing.T) {
+	dir := t.TempDir()
+	fs := newFakeServer(t, "kura_runner_stack")
+	cloneURL := startLocalGitRemote(t, fs.gitToken, "acme/stack")
+	gitCmd := func(dir string, args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(), "GIT_HTTP_LOW_SPEED_LIMIT=0")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	authURL := strings.Replace(cloneURL, "http://", "http://x-access-token:"+fs.gitToken+"@", 1)
+	seed := t.TempDir()
+	gitCmd("", "clone", "--branch", "main", authURL, seed)
+	gitCmd(seed, "config", "user.name", "Author")
+	gitCmd(seed, "config", "user.email", "author@example.test")
+
+	// Initial commit on main -> base branch -> upper branch.
+	if err := os.WriteFile(filepath.Join(seed, "common.txt"), []byte("common\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	gitCmd(seed, "add", "common.txt")
+	gitCmd(seed, "commit", "-m", "common")
+	gitCmd(seed, "push", "origin", "HEAD:refs/heads/main")
+
+	gitCmd(seed, "checkout", "-b", "kura/kur-1")
+	if err := os.WriteFile(filepath.Join(seed, "base-only.txt"), []byte("base\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	gitCmd(seed, "add", "base-only.txt")
+	gitCmd(seed, "commit", "-m", "base move")
+	gitCmd(seed, "push", "origin", "HEAD:refs/heads/kura/kur-1")
+
+	gitCmd(seed, "checkout", "-b", "kura/kur-2", "main")
+	if err := os.WriteFile(filepath.Join(seed, "upper.txt"), []byte("upper\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	gitCmd(seed, "add", "upper.txt")
+	gitCmd(seed, "commit", "-m", "upper")
+	gitCmd(seed, "push", "origin", "HEAD:refs/heads/kura/kur-2")
+
+	// Move main forward with a commit that must NOT be merged into the stacked job.
+	gitCmd(seed, "checkout", "main")
+	if err := os.WriteFile(filepath.Join(seed, "main-only.txt"), []byte("main\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	gitCmd(seed, "add", "main-only.txt")
+	gitCmd(seed, "commit", "-m", "main move")
+	gitCmd(seed, "push", "origin", "HEAD:refs/heads/main")
+
+	gotDir := make(chan string, 1)
+	prog := &fakeProgram{
+		name: program.Codex,
+		onStart: func(_ context.Context, spec program.Spec) (*fakeSession, error) {
+			gotDir <- spec.Dir
+			s := newFakeSession("s-stack")
+			go func() {
+				s.events <- program.Event{Kind: program.Turn, At: time.UnixMilli(1)}
+				s.res = program.Result{Outcome: program.Done}
+				close(s.events)
+			}()
+			return s, nil
+		},
+	}
+
+	var polls atomic.Int32
+	fs.pollHook = func(w http.ResponseWriter, r *http.Request, _ PollRequest) bool {
+		if polls.Add(1) == 1 {
+			_ = json.NewEncoder(w).Encode(PollResponse{
+				Jobs: []Job{{
+					ID: "job-stack", Attempt: 1, Key: "k", MCPURL: fs.srv.URL + "/mcp",
+					Issue:   JobIssue{ID: "i2", Key: "KUR-2", Title: "Stacked"},
+					Project: JobProject{ID: "p1", Key: "KUR", Rights: RightsPullRequest},
+					Program: program.Codex,
+					Prompt:  "do stacked work",
+					Repo: &JobRepo{
+						Name: "acme/stack", CloneURL: cloneURL, DefaultBranch: "main",
+						BaseBranch: "kura/kur-1", Branch: "kura/kur-2", MergeDefault: true,
+					},
+				}},
+			})
+			return true
+		}
+		<-r.Context().Done()
+		return true
+	}
+
+	r, err := New(Options{
+		Dir: dir, Config: Config{ServerURL: fs.srv.URL, Token: "kura_runner_stack", Name: "r"},
+		Programs:       map[string]program.Program{program.Codex: prog},
+		StepFlushDelay: time.Millisecond,
+		IdlePollPause:  time.Millisecond,
+		Sleep:          func(context.Context, time.Duration) error { return nil },
+		Jitter:         func(d time.Duration) time.Duration { return d },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- r.Run(ctx) }()
+
+	wtDir := <-gotDir
+	if _, err := os.Stat(filepath.Join(wtDir, "base-only.txt")); err != nil {
+		t.Fatalf("expected base-only.txt in stacked worktree, err=%v", err)
+	}
+	if _, err := os.Stat(filepath.Join(wtDir, "main-only.txt")); !os.IsNotExist(err) {
+		t.Fatalf("main-only.txt must not be merged into stacked worktree, err=%v", err)
+	}
+	<-fs.endCh
+	cancel()
+	<-done
 }
