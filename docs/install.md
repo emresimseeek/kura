@@ -27,7 +27,7 @@ the version and system):
 
 ```sh
 sha256sum --ignore-missing -c SHA256SUMS      # macOS: shasum -a 256 --ignore-missing -c SHA256SUMS
-tar -xzf kura_2.0.0_linux_amd64.tar.gz
+tar -xzf kura_2.1.0_linux_amd64.tar.gz
 ./kura serve
 ```
 
@@ -556,6 +556,12 @@ in their sections.
 | `./kura restore [--new-key] ARCHIVE` | Fill an empty installation from a backup |
 | `./kura restore [--new-key] --from s3 NAME` | The same with an archive in the bucket |
 | `./kura health` | Exit with an error if the server does not answer |
+| `./kura runner` | Run paired agent jobs on this machine ([runner](runner.md)) |
+| `./kura runner pair [--name N] URL CODE` | Pair this machine with a Kura server |
+| `./kura runner install [--version V] [--dir DIR] PROGRAM` | Install or update one agent program |
+| `./kura runner status` | Show pairing, disk use, sandbox status, and program sign-ins |
+| `./kura build-worker` | Run the isolated build worker container |
+| `./kura build-mcp` | Serve local build MCP tools over stdio (launched by the runner) |
 | `./kura update [--check] [--version V]` | Update `kura` from a signed release (matches the configured server, or newest release when run manually without a server) |
 | `./kura update --auto on\|off` | Turn automatic updates on or off (on by default) |
 | `./kura update --undo` | Restore `kura.old` and skip that version until a newer release |
@@ -699,15 +705,17 @@ an address there changes nothing here.
 ## Following GitHub repositories
 
 A workspace can connect GitHub, so that its projects show the releases, pull requests, commits and build results
-of their repositories. Kura only reads there. This has nothing to do with signing in through GitHub, and there is
-nothing to configure on the server.
+of their repositories, and so that [runners](runner.md) can push job branches and open or merge pull requests. This has
+nothing to do with signing in through GitHub, and there is nothing to configure on the server.
 
 1. Whoever manages the workspace opens Settings, GitHub and connects an account. GitHub creates an app that belongs
-   to this account and can only read. For an organization, one of its owners has to do it.
-2. Install the app at GitHub and choose the repositories that Kura may read.
+   to this account. New apps ask for `metadata`, `checks`, `statuses`, `issues`, and `actions` read plus `contents`
+   and `pull_requests` write, and subscribe to `release`, `create`, `push`, `pull_request`, `pull_request_review`,
+   `pull_request_review_comment`, `check_suite`, `issues`, and `issue_comment`. For an organization, one of its owners has to do it.
+2. Install the app at GitHub and choose the repositories that Kura may access.
 3. In the settings of a project, under Code, choose its repository. Kura shows first what it will take over.
 
-Where an organization allows no apps, connect a fine-grained token instead. It gives no build results.
+Where an organization allows no apps, connect a fine-grained token instead. It gives no build results and stays read-only.
 
 **What the server needs**
 
@@ -723,8 +731,7 @@ Where an organization allows no apps, connect a fine-grained token instead. It g
   held back: everything works all the same. Kura looks every 5 minutes, with and without messages. The one thing that
   only comes by message is a draft of a release, which otherwise appears once it is published.
 - A server that was off for a while finds everything at its next look.
-- An app that was created before Kura followed issues gets no messages about them, and Kura sees them at its next look. For messages,
-  choose `Issues` and `Issue comment` under Permissions & events in the settings of the app at GitHub.
+- An app that was created before 2.1 keeps following repositories without changes. To receive issue or pull request review events, enable `Issues`, `Issue comment`, `Pull request review`, and `Pull request review comment` under Permissions & events at GitHub. To let runners push, open or merge pull requests, and read failed CI logs, also approve `Contents: write`, `Pull requests: write`, and `Actions: read` there. Reader tokens remain read-only.
 
 Under Settings, GitHub, stands when the last message came. The access is stored encrypted with
 `KURA_SECRET_KEY`. Disconnecting deletes it here; the app or token itself you delete at GitHub.

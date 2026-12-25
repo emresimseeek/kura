@@ -425,7 +425,7 @@ about itself, so it proves nothing and gives no right.
 | Method and path | Body | Answer |
 |---|---|---|
 | GET, POST `/workspaces/{id}/projects` | `{name, key?, description, icon, copy_from?}` | Project[] (`?archived=true` includes archived) |
-| GET, PATCH, DELETE `/projects/{id}` | `{name, key, description, icon, visibility, sprints_enabled, agent_approval, agent_quiet_minutes, agent_take_back, agents_run, agents_rights, agents_build, build_minutes, build_setup, agents_internet, agents_found, agents_new_issues, agents_merge, agents_ci_attempts, agents_month_tokens, release_auto, agent_text, parent_done, archive_after_days, sprints_auto, standards, archived, after_id}` | ProjectDetail |
+| GET, PATCH, DELETE `/projects/{id}` | `{name, key, description, icon, visibility, sprints_enabled, agent_approval, agent_quiet_minutes, agent_take_back, agents_run, agents_rights, agents_build, build_minutes, build_setup, agents_internet, agents_found, agents_new_issues, agents_merge, agents_ci_attempts, agents_month_tokens, agents_reviewer_id, agents_review_rounds, release_auto, agent_text, parent_done, archive_after_days, sprints_auto, standards, archived, after_id}` | ProjectDetail |
 | POST `/projects/{id}/move` | `{workspace_id, key?}` | `{project: ProjectDetail, unassigned: number}` |
 | PUT, DELETE `/projects/{id}/members/{user_id}` | `{role}` | `{user_id, role}` |
 | POST `/projects/{id}/statuses` | `{name, category, color, icon, waits_for_person}` | Status |
@@ -436,7 +436,7 @@ about itself, so it proves nothing and gives no right.
 
 ```ts
 Project = {id, workspace_id, key, name, description, icon, visibility: "workspace"|"private"|"public", sprints_enabled, agent_approval, release_auto,
-  agent_quiet_minutes, agent_take_back, agents_run: boolean, agents_rights: "local"|"pull_request"|"full", agents_build: boolean, build_minutes: int, build_setup: string, agents_internet: "off"|"read"|"open", agents_found: "backlog"|"todo", agents_new_issues: int, agents_merge: "person"|"auto"|"top_agent", agents_ci_attempts: number, agents_month_tokens: int, parent_done: "off"|"tell"|"finish", archive_after_days: number, sprints_auto: boolean, sprints_auto_by: id|null, standards: "inherit"|"on"|"off", standards_enabled: boolean, dates: "inherit"|"on"|"off", dates_from: number|null, rank, archived_at, created_at, updated_at, access: "read"|"write"|"manage", issue_count, done_count,
+  agent_quiet_minutes, agent_take_back, agents_run: boolean, agents_rights: "local"|"pull_request"|"full", agents_build: boolean, build_minutes: int, build_setup: string, agents_internet: "off"|"read"|"open", agents_found: "backlog"|"todo", agents_new_issues: int, agents_merge: "person"|"auto"|"top_agent", agents_ci_attempts: number, agents_month_tokens: int, agents_reviewer_id: id|null, agents_review_rounds: int, parent_done: "off"|"tell"|"finish", archive_after_days: number, sprints_auto: boolean, sprints_auto_by: id|null, standards: "inherit"|"on"|"off", standards_enabled: boolean, dates: "inherit"|"on"|"off", dates_from: number|null, rank, archived_at, created_at, updated_at, access: "read"|"write"|"manage", issue_count, done_count,
   finished_recently: number, next_due_date, statuses: Status[], types: IssueType[]}
 ProjectDetail = Project & {agent_text, agents_month_tokens_used: int, agents_merge_note?: string, build_no_worker: boolean, transitions: Transition[], fields: CustomField[], members: {user_id, role}[], space_id,
   required_fields: {[type_id]: string[]}}
@@ -780,10 +780,10 @@ Multi-value filters are comma separated.
   Ties go by `rank`, then ID.
 
 ```ts
-IssueInput = {title, description, type_id, status_id, priority, assignee_id, parent_id, sprint_id, repo_id, estimate, start_date, due_date,
+IssueInput = {title, description, type_id, status_id, priority, assignee_id, parent_id, sprint_id, repo_id, repo_none, estimate, start_date, due_date,
   recurrence, label_ids: string[], add_label_ids: string[], remove_label_ids: string[], fields: {[field_id]: value},
   release_ids: string[], archived: boolean, revision, page_id, handover: {done, not_done, location, watch_out}, done_reason}
-Issue = {id, project_id, number, key, type_id, parent_id, status_id, sprint_id, repo_id: id|null, title, priority: "none"|"low"|"medium"|"high"|"urgent",
+Issue = {id, project_id, number, key, type_id, parent_id, status_id, sprint_id, repo_id: id|null, repo_none: boolean, active_branch: string, title, priority: "none"|"low"|"medium"|"high"|"urgent",
   assignee_id, reporter_id, estimate, start_date, due_date, recurrence, agent_state: null|"needs_approval"|"queued"|"working"|"not_started"|"quiet"|"waiting"|"stopped",
   open_question: null|"question"|"plan", agent_seen_at, rank, revision, resolved_at, archived_at, deleted_at, created_at, updated_at,
   label_ids: string[], fields: {[field_id]: value}, comment_count, blocked: boolean, child_count, child_done_count,
@@ -794,7 +794,7 @@ Issue = {id, project_id, number, key, type_id, parent_id, status_id, sprint_id, 
 IssueDetail = Issue & {description, imported_name: string|null, urls: IssueUrl[], code: IssueCode[], release_ids, links: IssueLink[], children: Issue[], parent: Issue|null,
   pages: {id, title, space_id, origin}[], files: File[], watching: boolean, seconds_spent,
   seconds_taken: number|null, handover: Handover|null, handover_count: number,
-  question: Question|null, plan: Question|null, run: AgentRun|null, run_count: number, job: AgentJob|null, stop: {by: id|null, at: time, handover: boolean}|null,
+  question: Question|null, plan: Question|null, run: AgentRun|null, run_count: number, job: AgentJob|null, review: IssueReview|null, error: IssueError|null, stop: {by: id|null, at: time, handover: boolean}|null,
   github: IssueGitHub|null, outside: boolean}
 Handover = {id, issue_id, author_id, imported_name: string|null, done: string, not_done: string, location: string, watch_out: string, created_at}
 Question = {id, issue_id, kind: "question"|"plan", asked_by, imported_name: string|null, body: string, explanation: string, options: string[],
@@ -2295,7 +2295,7 @@ A comment in HTML in the description becomes text that everybody sees, and words
 
 ## Automated code reviews
 
-Projects expose three reviewer settings on `PATCH /projects/{id}` (signed-in project managers only):
+Projects expose two reviewer settings on `PATCH /projects/{id}` (signed-in project managers only):
 
 - `agents_reviewer_id`: user or agent ID with write access to the project (`""` clears it). Setting an agent requires `mayStartAgentSetup` for the person who sets it, and that check runs again before every review job starts.
 - `agents_review_rounds`: integer from `1` to `10` (default `3`).
@@ -2320,6 +2320,6 @@ Error sources let monitoring tools create and deduplicate issues in a project. M
 | `POST` | `/errors` | `Authorization: Bearer kura_err_...`. Ignores cookies and regular API keys. |
 | `POST` | `/errors/{token}` | Same as `POST /errors` for monitors that cannot send headers; the token is redacted from logs. |
 
-`POST /errors` accepts `{title, fingerprint?, body?, url?, level?: "error" | "warning"}`. Titles are cut to 300 characters and bodies are limited to 64 KB (`413` above the limit). Bodies and URLs are stored inside a backtick code fence longer than any run inside the text so backticks, HTML, mentions, issue keys, and links remain literal. It also maps default webhook JSON from common uptime monitors such as Uptime Kuma and Better Stack, ignoring recovery notices.
+`POST /errors` accepts `{title, fingerprint?, body?, url?, level?: "error" | "warning"}`. Titles are cut to 300 characters, bodies are limited to 64 KB (`413` above the limit), and the full request payload is capped at 128 KB (`413` above the limit). Bodies and URLs are stored inside a backtick code fence longer than any run inside the text so backticks, HTML, mentions, issue keys, and links remain literal. It also maps default webhook JSON from common uptime monitors such as Uptime Kuma and Better Stack, ignoring recovery notices.
 
 Matching by `fingerprint` (or by normalized `title` without digits and hex tokens) in the same project updates `count`, `first_at`, and `last_at` on `IssueDetail.error` without extra comments or notifications. If the issue was done, it reopens to the first `todo` status with one comment. Requests are limited per source (60/min) and unknown tokens per IP (60/min) with `429`. New issues above `max_per_hour` are counted on the source and return `202` (`status: "limited"`). Unknown, malformed, or disabled tokens return `401` without revealing whether a project exists. Issues created from errors keep `outside: true` until a person accepts them via `POST /issues/{issue}/accept`; before that, agents cannot claim, assign, accept, or start jobs on them.

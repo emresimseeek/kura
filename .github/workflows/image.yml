@@ -1,17 +1,25 @@
 name: Image
 
-# Checks that the container image still builds when something about its build
-# changes. The release workflow builds and publishes the real one.
+# Checks that the container images still build when something about their build
+# changes. The release workflow builds and publishes the real ones.
 on:
   push:
     branches: [main]
     paths:
       - Dockerfile
       - runner/Dockerfile
+      - runner/builder.Dockerfile
+      - runner/seccomp-bwrap.json
+      - runner/apparmor-kura-runner
       - .dockerignore
       - go.mod
+      - go.sum
       - cmd/kura/**
       - internal/runner/**
+      - internal/buildworker/**
+      - internal/buildproto/**
+      - internal/buildenv/**
+      - internal/buildmcp/**
       - web/package.json
       - web/pnpm-lock.yaml
       - .github/workflows/image.yml
@@ -19,10 +27,18 @@ on:
     paths:
       - Dockerfile
       - runner/Dockerfile
+      - runner/builder.Dockerfile
+      - runner/seccomp-bwrap.json
+      - runner/apparmor-kura-runner
       - .dockerignore
       - go.mod
+      - go.sum
       - cmd/kura/**
       - internal/runner/**
+      - internal/buildworker/**
+      - internal/buildproto/**
+      - internal/buildenv/**
+      - internal/buildmcp/**
       - web/package.json
       - web/pnpm-lock.yaml
       - .github/workflows/image.yml
@@ -38,6 +54,16 @@ jobs:
   image:
     runs-on: ubuntu-26.04
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - scope: server
+            file: Dockerfile
+          - scope: runner
+            file: runner/Dockerfile
+          - scope: builder
+            file: runner/builder.Dockerfile
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -46,15 +72,8 @@ jobs:
       - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
+          file: ${{ matrix.file }}
           platforms: linux/amd64,linux/arm64
           push: false
-          cache-from: type=gha,scope=server
-          cache-to: type=gha,mode=max,scope=server
-      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        with:
-          context: .
-          file: runner/Dockerfile
-          platforms: linux/amd64,linux/arm64
-          push: false
-          cache-from: type=gha,scope=runner
-          cache-to: type=gha,mode=max,scope=runner
+          cache-from: type=gha,scope=${{ matrix.scope }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.scope }}

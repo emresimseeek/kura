@@ -37,3 +37,25 @@ and similar choices, such as the daily look for a
 | `KURA_VERSION` | `2.0.0` | Compose only: the version to run |
 
 When neither `GOMEMLIMIT` nor `GOGC` is set, `kura serve` adjusts Go's soft memory limit after each garbage collection to `max(30 MiB, non-heap runtime memory + 1.6 * live heap)`; setting either variable leaves Go's runtime tuning unchanged.
+
+## Runner, build worker, and client settings
+
+These variables apply to `kura runner`, `kura build-worker`, `kura build-mcp`, `kura mcp`, `kura usage`, `kura update`, and `runner/compose.yaml`.
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `KURA_URL` | empty | Server address for `kura mcp`, `kura usage`, and `kura update` (falls back to the paired runner's address for `kura update`) |
+| `KURA_API_KEY` | empty | API key for `kura mcp` and `kura usage` |
+| `KURA_MCP_URL` | empty | Exact MCP endpoint URL when `kura mcp` proxies a specific server |
+| `KURA_RUNNER_DIR` | `<user config dir>/kura/runner` (image: `/data/runner`) | Folder holding `runner.json`, clones, worktrees, jobs, and state |
+| `KURA_RUNNER_RESTART` | `false` | `1`, `on`, `true`, or `yes`: exit cleanly when idle after an update so systemd or launchd restarts `kura runner` |
+| `KURA_BUILD_DIR` | `/work` | Root volume for `kura build-worker` |
+| `KURA_BUILD_SOCKET` | `/run/kura-build/build.sock` | Unix socket between `kura runner` and `kura build-worker` (overridden by `build_socket` in `runner.json`) |
+| `KURA_BUILD_WAIT_SEC` | `1200` | Wait window in seconds for `kura build-mcp` (max `7200`; OpenCode sets `20`, Antigravity sets `120`) |
+| `KURA_AUTO_UPDATE` | empty (on) | `off`, `false`, `0`, or `no` disables automatic 24-hour update checks for `kura mcp`, `kura usage`, and `kura runner` |
+| `KURA_UPDATE_STATE_DIR` | `<user config dir>/kura` | Folder holding `update.json` and `update.lock` |
+| `KURA_BUILDER_IMAGE` | `ghcr.io/emresimseeek/kura-builder:${KURA_VERSION}` | `runner/compose.yaml` only: custom builder image providing `/usr/local/bin/kura` |
+| `KURA_APPARMOR` | `docker-default` | `runner/compose.yaml` only: set to `kura-runner` on Ubuntu 24.04+ after loading `runner/apparmor-kura-runner` |
+| `CLAUDE_CODE_OAUTH_TOKEN` | empty | Optional headless token forwarded by `kura runner` only to `claude`, scrubbed from logs and never stored |
+
+Runner job step retention (`job_steps_days`, default `30`, range `1..3650`) is configured under Settings, Administration. Project runner policies (`agents_run`, `agents_rights`, `agents_build`, `build_minutes`, `build_setup`, `agents_internet`, `agents_found`, `agents_new_issues`, `agents_merge`, `agents_ci_attempts`, `agents_month_tokens`, `agents_reviewer_id`, `agents_review_rounds`) and per-agent limits (`max_job_tokens`, `max_day_tokens`, `brain_after_web`, `at_once`, `max_minutes`) are configured in the web app or [API](api.md).
