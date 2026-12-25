@@ -270,7 +270,9 @@ and [Review and merge tools](#review-and-merge-tools).
   It never touches those of a person, another agent, or another program name under the same key.
 - `get_task` always reports `handover_count` when there are handover notes. With `include` it adds the newest handover note (`handover`) or all of them newest first (`handovers`), the comments, the open tasks that
   block it, the start of the linked pages, and its pull requests and commits with their build results. The whole answer then stays within about 12
-  KB, and `cut` says what was shortened and which tool reads the rest.
+  KB, and `cut` says what was shortened and which tool reads the rest. Blockers, comments, pages, code, children, relations, links, files, custom fields and older handovers are shortened first; `description`, the newest `handover`, `question` and `plan` are shortened only if they do not fit even after everything else has been shortened. `claim_task` answers the same way.
+- `get_project` includes `agents`: `merge` (`person`, `auto`, `top_agent`), `rights` (`local`, `pull_request`, `full`), `merge_note` (`full rights only` when `rights` is not `full`), `reviewer` (name, or `null` when unset), `review_rounds`, and `ci_attempts`.
+- Lists of tasks over MCP (`list_tasks`, `children`, `relations`, `blockers`, `subtasks`) leave out `id` (use `key`), replace `parent_id` with `parent` (the parent's key), and leave out `assignee_id` when `assignee` uniquely matches that member in the workspace (when names collide or the member is missing, `assignee_id` stays; otherwise pass `assignee`, using `Name · Owner` for agents). Single-task responses (`get_task`, `claim_task`, `create_task`, `update_task`, etc.) still include `id` (and `get_task` keeps `parent: {id, key, title}`), while omitting `assignee_id` under the same rule. `project_id`, `status`, and relation `id` stay. The REST API is unchanged.
 - `recurrence` of `create_task` and `update_task` repeats a task after it is
   done: `1d`, `2w`, `1m`, `1y`, or `1w:mon,thu` for days of the week.
 - `get_file` shows pictures up to 2 MiB and text. For anything else it gives a

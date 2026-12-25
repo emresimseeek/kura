@@ -929,3 +929,263 @@ func TestPersonOwnerNames(t *testing.T) {
 		}
 	})
 }
+
+func TestGetTaskBriefPriorityThroughTools(t *testing.T) {
+	each(t, func(t *testing.T, w *world) {
+		ctx := t.Context()
+		bot := must(w.CreateAgent(ctx, w.owner, w.ws, "Bot"))(t)
+		must(w.UpdateType(ctx, w.owner, w.p.Types[1].ID, service.TypeInput{PlanFirst: ptr(true)}))(t)
+		var space string
+		for _, sp := range must(w.Spaces(ctx, w.owner, w.ws))(t) {
+			if sp.ProjectID != nil {
+				space = sp.ID
+			}
+		}
+		callJSON := func(c client, name string, args map[string]any) (string, map[string]any) {
+			t.Helper()
+			res := must(c.CallTool(ctx, &sdk.CallToolParams{Name: name, Arguments: args}))(t)
+			if res.IsError {
+				t.Fatalf("%s failed: %+v", name, res.Content)
+			}
+			raw := res.Content[0].(*sdk.TextContent).Text
+			var out map[string]any
+			must(0, json.Unmarshal([]byte(raw), &out))(t)
+			return raw, out
+		}
+		setup := func(desc string) (string, client) {
+			is := must(w.CreateIssue(ctx, w.owner, w.p.ID, service.IssueInput{
+				Title:       ptr("Big task"),
+				Description: ptr(desc),
+				TypeID:      &w.p.Types[1].ID,
+				Handover:    &service.HandoverInput{Done: "Started", NotDone: "Finish", Location: "branch-a"},
+			}))(t)
+			agent := connect(t, w.Service, w.owner, service.APIKeyInput{UserID: bot.User.ID, Scopes: []string{"read", "write"}})
+			callJSON(agent, "claim_task", map[string]any{"task_id": is.Key})
+			callJSON(agent, "ask_question", map[string]any{"task_id": is.Key, "plan": "Plan body kept intact"})
+			p := must(w.Issue(ctx, w.owner, is.Key))(t).Plan
+			must(w.ApprovePlan(ctx, w.owner, p.ID, "Approved"))(t)
+			callJSON(agent, "ask_question", map[string]any{"task_id": is.Key, "question": "Open decision?", "options": []string{"A", "B"}})
+			long := strings.Repeat("Supporting text ", 200)
+			for i := range 5 {
+				b := must(w.CreateIssue(ctx, w.owner, w.p.ID, service.IssueInput{Title: ptr(fmt.Sprintf("Blocker %d", i)), Description: ptr(long)}))(t)
+				must(w.LinkIssue(ctx, w.owner, b.ID, "blocks", is.ID))(t)
+				must(w.AddComment(ctx, w.owner, is.ID, "", fmt.Sprintf("Comment %d %s", i, long), ""))(t)
+				pg := must(w.CreatePage(ctx, w.owner, space, service.NewPageInput{Title: fmt.Sprintf("Page %d", i), Body: ptr(long)}))(t)
+				must(0, w.LinkPageIssue(ctx, w.owner, pg.ID, is.ID))(t)
+			}
+			return is.Key, agent
+		}
+
+		desc6k := strings.Repeat("Spec paragraph for agents. ", 230) + "FINAL_CRITERION"
+		key6k, agent := setup(desc6k)
+		raw6k, got6k := callJSON(agent, "get_task", map[string]any{"task_id": key6k, "include": included})
+		if len(raw6k) > maxBrief {
+			t.Errorf("6k get_task size %d > %d", len(raw6k), maxBrief)
+		}
+		if got6k["description"] != desc6k {
+			t.Errorf("6k description was cut: len=%d want=%d", len(got6k["description"].(string)), len(desc6k))
+		}
+		if got6k["handover"] == nil || got6k["question"] == nil || got6k["plan"] == nil {
+			t.Errorf("6k missing core field: h=%v q=%v p=%v", got6k["handover"], got6k["question"], got6k["plan"])
+		}
+		rawClaim, gotClaim := callJSON(agent, "claim_task", map[string]any{"task_id": key6k})
+		if len(rawClaim) > maxBrief || gotClaim["task"].(map[string]any)["description"] != desc6k {
+			t.Errorf("6k claim_task size=%d desc_match=%v", len(rawClaim), gotClaim["task"].(map[string]any)["description"] == desc6k)
+		}
+
+		desc14k := strings.Repeat("Long spec paragraph. ", 700)
+		key14k, agent2 := setup(desc14k)
+		raw14k, got14k := callJSON(agent2, "get_task", map[string]any{"task_id": key14k, "include": included})
+		if len(raw14k) > maxBrief {
+			t.Errorf("14k get_task size %d > %d", len(raw14k), maxBrief)
+		}
+		if gotDesc := got14k["description"].(string); len(gotDesc) >= len(desc14k) || !strings.HasSuffix(gotDesc, "…") {
+			t.Errorf("14k description not shortened: len=%d", len(gotDesc))
+		}
+		if got14k["handover"] == nil || got14k["question"] == nil || got14k["plan"] == nil {
+			t.Errorf("14k missing core field: h=%v q=%v p=%v", got14k["handover"], got14k["question"], got14k["plan"])
+		}
+		cutJSON := must(json.Marshal(got14k["cut"]))(t)
+		if !strings.Contains(string(cutJSON), "description:") {
+			t.Errorf("14k cut missing description note: %s", cutJSON)
+		}
+	})
+}
+
+func TestGetProjectAgentRules(t *testing.T) {
+	each(t, func(t *testing.T, w *world) {
+		ctx := t.Context()
+		c := connect(t, w.Service, w.owner, service.APIKeyInput{Scopes: []string{"read"}})
+		callJSON := func(name string, args map[string]any) (string, map[string]any) {
+			t.Helper()
+			res := must(c.CallTool(ctx, &sdk.CallToolParams{Name: name, Arguments: args}))(t)
+			if res.IsError {
+				t.Fatalf("%s failed: %+v", name, res.Content)
+			}
+			raw := res.Content[0].(*sdk.TextContent).Text
+			var out map[string]any
+			must(0, json.Unmarshal([]byte(raw), &out))(t)
+			return raw, out
+		}
+
+		// Default: no reviewer, pull_request rights, person merges, limits 3/3.
+		rawDefault, proj := callJSON("get_project", map[string]any{"project": "NOVA"})
+		ag, ok := proj["agents"].(map[string]any)
+		if !ok {
+			t.Fatalf("missing agents field in %s", rawDefault)
+		}
+		if ag["merge"] != "person" || ag["rights"] != "pull_request" || ag["merge_note"] != "full rights only" || ag["reviewer"] != nil || ag["review_rounds"] != float64(3) || ag["ci_attempts"] != float64(3) {
+			t.Errorf("default agents = %+v", ag)
+		}
+		if _, present := ag["reviewer"]; !present {
+			t.Errorf("reviewer key missing when unset: %+v", ag)
+		}
+		defaultBytes := len(must(json.Marshal(ag))(t)) + len(`,"agents":`)
+		t.Logf("get_project agents bytes (default, no reviewer, non-full rights): %d", defaultBytes)
+
+		// list_projects must stay unchanged without agents.
+		_, listProj := callJSON("list_projects", map[string]any{})
+		firstProj := listProj["projects"].([]any)[0].(map[string]any)
+		if _, has := firstProj["agents"]; has {
+			t.Errorf("list_projects should not include agents: %+v", firstProj)
+		}
+
+		// Configure human reviewer, full rights, auto merge, custom limits.
+		must(w.UpdateProject(ctx, w.owner, w.p.ID, service.ProjectInput{
+			AgentsRights:       ptr("full"),
+			AgentsMerge:        ptr("auto"),
+			AgentsReviewerID:   ptr(w.owner.UserID),
+			AgentsReviewRounds: ptr(int64(5)),
+			AgentsCIAttempts:   ptr(int64(7)),
+		}))(t)
+		_, projFull := callJSON("get_project", map[string]any{"project": "NOVA"})
+		agFull := projFull["agents"].(map[string]any)
+		if agFull["merge"] != "auto" || agFull["rights"] != "full" || agFull["merge_note"] != nil || agFull["reviewer"] != "Olga" || agFull["review_rounds"] != float64(5) || agFull["ci_attempts"] != float64(7) {
+			t.Errorf("configured agents = %+v", agFull)
+		}
+		fullBytes := len(must(json.Marshal(agFull))(t)) + len(`,"agents":`)
+		t.Logf("get_project agents bytes (full rights, with reviewer): %d", fullBytes)
+	})
+}
+
+func TestListTasksOmitsRepeatedIDs(t *testing.T) {
+	each(t, func(t *testing.T, w *world) {
+		ctx := t.Context()
+		addHuman := func(name, email string) string {
+			u := must(w.AddUser(ctx, name, email, "correct horse battery", false))(t)
+			must(0, w.DB.Q().Exec(ctx, `INSERT INTO workspace_members (workspace_id, user_id, role, joined_at) VALUES (?, ?, 'member', 1)`, w.ws, u.ID))(t)
+			return u.ID
+		}
+		ada1 := addHuman("Ada", "ada1@example.com")
+		addHuman("Ada", "ada2@example.com")
+		samHuman := addHuman("Sam", "sam@example.com")
+		samBot := must(w.CreateAgent(ctx, w.owner, w.ws, "Sam"))(t)
+		codexBot := must(w.CreateAgent(ctx, w.owner, w.ws, "Codex"))(t)
+		botDup1 := must(w.CreateAgent(ctx, w.owner, w.ws, "Bot"))(t)
+		must(w.CreateAgent(ctx, w.owner, w.ws, "Bot"))(t)
+
+		epic := must(w.CreateIssue(ctx, w.owner, w.p.ID, service.IssueInput{Title: ptr("Parent epic"), TypeID: &w.p.Types[0].ID}))(t)
+		childOlga := must(w.CreateIssue(ctx, w.owner, w.p.ID, service.IssueInput{Title: ptr("Unique human"), AssigneeID: ptr(w.owner.UserID), ParentID: ptr(epic.ID)}))(t)
+		childCodex := must(w.CreateIssue(ctx, w.owner, w.p.ID, service.IssueInput{Title: ptr("Unique agent"), AssigneeID: ptr(codexBot.User.ID), ParentID: ptr(epic.ID)}))(t)
+		childAda := must(w.CreateIssue(ctx, w.owner, w.p.ID, service.IssueInput{Title: ptr("Dup human"), AssigneeID: ptr(ada1), ParentID: ptr(epic.ID)}))(t)
+		childBot := must(w.CreateIssue(ctx, w.owner, w.p.ID, service.IssueInput{Title: ptr("Dup agent"), AssigneeID: ptr(botDup1.User.ID), ParentID: ptr(epic.ID)}))(t)
+		childSamH := must(w.CreateIssue(ctx, w.owner, w.p.ID, service.IssueInput{Title: ptr("Sam human"), AssigneeID: ptr(samHuman), ParentID: ptr(epic.ID)}))(t)
+		childSamB := must(w.CreateIssue(ctx, w.owner, w.p.ID, service.IssueInput{Title: ptr("Sam agent"), AssigneeID: ptr(samBot.User.ID), ParentID: ptr(epic.ID)}))(t)
+
+		c := connect(t, w.Service, w.owner, service.APIKeyInput{Scopes: []string{"read"}})
+		res := must(c.CallTool(ctx, &sdk.CallToolParams{Name: "list_tasks", Arguments: map[string]any{"project": "NOVA"}}))(t)
+		if res.IsError {
+			t.Fatalf("list_tasks failed: %+v", res.Content)
+		}
+		raw := res.Content[0].(*sdk.TextContent).Text
+		var list struct {
+			Tasks []map[string]any `json:"tasks"`
+		}
+		must(0, json.Unmarshal([]byte(raw), &list))(t)
+		byKey := map[string]map[string]any{}
+		for _, row := range list.Tasks {
+			byKey[row["key"].(string)] = row
+			if _, hasID := row["id"]; hasID {
+				t.Errorf("list_tasks row %s still has id: %+v", row["key"], row)
+			}
+			if _, hasParentID := row["parent_id"]; hasParentID {
+				t.Errorf("list_tasks row %s still has parent_id: %+v", row["key"], row)
+			}
+			if row["project_id"] != w.p.ID {
+				t.Errorf("list_tasks row %s missing project_id: %+v", row["key"], row)
+			}
+		}
+
+		// Unique names omit assignee_id; ambiguous names keep it.
+		for _, k := range []string{childOlga.Key, childCodex.Key, childSamB.Key} {
+			row := byKey[k]
+			if _, has := row["assignee_id"]; has {
+				t.Errorf("%s has unique assignee %v but kept assignee_id: %+v", k, row["assignee"], row)
+			}
+			if row["parent"] != epic.Key {
+				t.Errorf("%s parent = %v, want %s", k, row["parent"], epic.Key)
+			}
+		}
+		for k, wantID := range map[string]string{childAda.Key: ada1, childBot.Key: botDup1.User.ID, childSamH.Key: samHuman} {
+			row := byKey[k]
+			if row["assignee_id"] != wantID {
+				t.Errorf("%s assignee_id = %v, want %s", k, row["assignee_id"], wantID)
+			}
+			if row["parent"] != epic.Key {
+				t.Errorf("%s parent = %v, want %s", k, row["parent"], epic.Key)
+			}
+		}
+
+		// Compute before size using the service rows that still hold id, assignee_id and parent_id.
+		svcList := must(w.Issues(ctx, w.owner, w.ws, service.IssueFilter{ProjectID: []string{w.p.ID}}))(t)
+		oldBytes := len(raw)
+		for _, is := range svcList.Items {
+			row := byKey[is.Key]
+			oldBytes += len(`,"id":""`) + len(is.ID)
+			if is.ParentID != nil {
+				oldBytes += len(`,"parent_id":""`) + len(*is.ParentID) - (len(`,"parent":""`) + len(row["parent"].(string)))
+			}
+			if is.AssigneeID != nil {
+				if _, kept := row["assignee_id"]; !kept {
+					oldBytes += len(`,"assignee_id":""`) + len(*is.AssigneeID)
+				}
+			}
+		}
+		t.Logf("list_tasks (%d rows): before=%d bytes, after=%d bytes (saved %d bytes)", len(list.Tasks), oldBytes, len(raw), oldBytes-len(raw))
+
+		// REST/service struct still keeps id, assignee_id, parent_id.
+		for _, is := range svcList.Items {
+			if is.Key == childOlga.Key {
+				if is.ID == "" || deref(is.AssigneeID) != w.owner.UserID || deref(is.ParentID) != epic.ID {
+					t.Errorf("service.Issue changed: %+v", is)
+				}
+			}
+		}
+
+		// get_task keeps id and parent object, while children omit id and carry parent key.
+		gtRes := must(c.CallTool(ctx, &sdk.CallToolParams{Name: "get_task", Arguments: map[string]any{"task_id": childOlga.Key}}))(t)
+		var gt map[string]any
+		must(0, json.Unmarshal([]byte(gtRes.Content[0].(*sdk.TextContent).Text), &gt))(t)
+		if gt["id"] != childOlga.ID || gt["parent"].(map[string]any)["key"] != epic.Key {
+			t.Errorf("get_task child = %+v", gt)
+		}
+		epRes := must(c.CallTool(ctx, &sdk.CallToolParams{Name: "get_task", Arguments: map[string]any{"task_id": epic.Key}}))(t)
+		var ep map[string]any
+		must(0, json.Unmarshal([]byte(epRes.Content[0].(*sdk.TextContent).Text), &ep))(t)
+		firstChild := ep["children"].([]any)[0].(map[string]any)
+		if _, hasID := firstChild["id"]; hasID || firstChild["parent"] != epic.Key {
+			t.Errorf("get_task children row = %+v", firstChild)
+		}
+		// get_task_relations keeps relation id while omitting repeated task id.
+		relRes := must(c.CallTool(ctx, &sdk.CallToolParams{Name: "get_task_relations", Arguments: map[string]any{"task_id": "NOVA-1"}}))(t)
+		var rel map[string]any
+		must(0, json.Unmarshal([]byte(relRes.Content[0].(*sdk.TextContent).Text), &rel))(t)
+		firstRel := rel["relations"].([]any)[0].(map[string]any)
+		if firstRel["id"] == "" {
+			t.Errorf("relation id missing: %+v", firstRel)
+		}
+		if _, hasID := firstRel["task"].(map[string]any)["id"]; hasID {
+			t.Errorf("relation task still has id: %+v", firstRel)
+		}
+	})
+}

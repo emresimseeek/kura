@@ -270,23 +270,45 @@ func (t *taskDetail) fit(limit int, wanted []string) {
 		return
 	}
 	room -= notesRoom
-	if len(wanted) == 1 {
+	// Keep the description, newest handover, question and plan whole until
+	// shortening every other part is no longer enough.
+	var core, rest []string
+	coreNeed := 0
+	for _, name := range names {
+		switch name {
+		case "description", "handover", "question", "plan":
+			core = append(core, name)
+			coreNeed += parts[name].need
+		default:
+			rest = append(rest, name)
+		}
+	}
+	cutGroup := func(group []string, avail int) {
+		needs := make([]int, len(group))
+		for i, name := range group {
+			needs[i] = parts[name].need
+		}
+		for i, n := range share(avail, needs) {
+			if n < needs[i] {
+				t.Cut = append(t.Cut, parts[group[i]].cut(n))
+			}
+		}
+	}
+	restRoom := max(room-coreNeed, 0)
+	if len(wanted) == 1 && slices.Contains(rest, wanted[0]) {
 		first := parts[wanted[0]]
-		n := min(first.need, room*4/5)
-		if room -= n; n < first.need {
+		cap := restRoom
+		if slices.ContainsFunc(rest, func(name string) bool { return name != wanted[0] && parts[name].need > 0 }) {
+			cap = restRoom * 4 / 5
+		}
+		n := min(first.need, cap)
+		if restRoom -= n; n < first.need {
 			t.Cut = append(t.Cut, first.cut(n))
 		}
-		names = slices.DeleteFunc(names, func(name string) bool { return name == wanted[0] })
+		rest = slices.DeleteFunc(rest, func(name string) bool { return name == wanted[0] })
 	}
-	needs := make([]int, len(names))
-	for i, name := range names {
-		needs[i] = parts[name].need
-	}
-	for i, n := range share(room, needs) {
-		if n < needs[i] {
-			t.Cut = append(t.Cut, parts[names[i]].cut(n))
-		}
-	}
+	cutGroup(rest, restRoom)
+	cutGroup(core, room)
 }
 
 // share divides room so that small needs are met in full and the others get

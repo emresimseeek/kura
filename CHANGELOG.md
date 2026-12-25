@@ -28,6 +28,9 @@ All notable changes are listed here. The format follows
 
 ### Changed
 
+- `get_task` with `include` (and `claim_task`) now shortens blockers, comments, pages and other supporting lists first so the whole description, newest handover, question and plan stay intact unless they exceed the 12 KB limit on their own.
+- `get_project` over MCP now includes `agents` with `merge`, `rights` (noting `full rights only` when not `full`), `reviewer` name (or `null`), `review_rounds`, and `ci_attempts`.
+- Lists of tasks over MCP now omit `id` (use `key`), replace `parent_id` with `parent` (the parent's key), and omit `assignee_id` when `assignee` uniquely identifies that member in the workspace. The REST API is unchanged.
 - On the project **Agents** page, the selected agent's panel (**Chat**, **Runs**, **Brain**, **Settings**) now sits beside the team tree or indented list with a resizable divider; narrow windows show the list first and open the chat over the full area with Back support.
 - The **Talk** tab is now called **Chat**, and old links with `view=canvas` or `view=list` drop `view` automatically.
 - The page **MCP servers** in the account settings is now called **Documentation servers**, because agents on a runner read documentation there.
