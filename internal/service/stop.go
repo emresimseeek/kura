@@ -126,6 +126,11 @@ func (s *Service) PauseAgent(ctx context.Context, a Actor, id string) (AgentPaus
 	}
 	// From here on nothing new comes along, so each issue can have a transaction of its own.
 	out.Issues, err = s.stopAll(ctx, a, id)
+	if err == nil {
+		if dErr := s.deliverPendingTalkNotices(ctx, s.clock()); dErr != nil {
+			s.Log.Warn("failed to deliver talk no-answer notice", "err", dErr)
+		}
+	}
 	return out, err
 }
 

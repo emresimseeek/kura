@@ -798,7 +798,7 @@ func (s *Service) MessageAgent(ctx context.Context, a Actor, in MessageAgentInpu
 
 		// If this message answers a question asked from a project talk, return it
 		// directly to that chat instead of starting a job of the asker on the issue.
-		if replyTalkID, waiterID, late, matched, err := matchTalkWaiterForReply(ctx, q, is.ID, callerMain, recvMain, now); err != nil {
+		if replyTalkID, waiterID, late, matched, err := matchTalkWaiterForReply(ctx, q, is.ID, callerMain, recvMain, a.JobID, senderTalkID, now); err != nil {
 			return err
 		} else if matched {
 			talkMeta := talkInputMeta{IssueID: is.ID, IssueKey: is.Key, WaiterID: waiterID, Late: late}

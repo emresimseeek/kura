@@ -19,6 +19,7 @@ const (
 	talkAnswerGatherWindow = 10 * time.Second
 	talkAnswerMaxGather    = 30 * time.Second
 	talkWaitMaxDuration    = 15 * time.Minute
+	talkLateAnswerMaxAge   = 24 * time.Hour
 
 	talkNoAnswerPaused     = "paused"
 	talkNoAnswerNoRunner   = "no_runner"
@@ -122,7 +123,10 @@ func formatTalkNoAnswerText(agentName, issueKey, reason string) string {
 }
 
 func runnerAwayForTalkWait(pausedAt, lastSeenAt *int64, targetRunning bool, nowMs int64) bool {
-	if pausedAt != nil || lastSeenAt == nil {
+	if lastSeenAt == nil {
+		return true
+	}
+	if !targetRunning && pausedAt != nil {
 		return true
 	}
 	window := runnerOnlineWindow
@@ -194,42 +198,109 @@ func (s *Service) recordTalkWaiter(ctx context.Context, q *store.Q, talkID, proj
 }
 
 // matchTalkWaiterForReply checks whether a message from askedAgentID to askerAgentID
-// on issueID answers a question previously asked from a project talk (including a late
-// reply after the waiter ended with no_answer).
-func matchTalkWaiterForReply(ctx context.Context, q *store.Q, issueID, askedAgentID, askerAgentID string, now int64) (talkID, waiterID string, late, matched bool, err error) {
-	var row struct {
-		ID     string `db:"id"`
-		TalkID string `db:"talk_id"`
-		State  string `db:"state"`
+// on issueID answers a question previously asked from a project talk (including
+// follow-up messages from the same target job, or a recent late reply after no_answer).
+// It matches only when askedAgentID is not writing from its own talk and askerAgentID's
+// latest message to askedAgentID on issueID came from that talk.
+func matchTalkWaiterForReply(ctx context.Context, q *store.Q, issueID, askedAgentID, askerAgentID, senderJobID, senderTalkID string, now int64) (talkID, waiterID string, late, matched bool, err error) {
+	if senderTalkID != "" {
+		return "", "", false, false, nil
 	}
-	err = q.Get(ctx, &row, `SELECT id, talk_id, state FROM talk_waiters
-		WHERE issue_id = ? AND asked_agent_id = ? AND asker_agent_id = ? AND state = 'waiting'
-		ORDER BY created_at ASC, id ASC LIMIT 1`, issueID, askedAgentID, askerAgentID)
+	var latestMsg struct {
+		ID     string  `db:"id"`
+		TalkID *string `db:"talk_id"`
+	}
+	err = q.Get(ctx, &latestMsg, `SELECT c.id, j.talk_id
+		FROM comments c
+		LEFT JOIN agent_jobs j ON j.id = c.job_id
+		WHERE c.issue_id = ? AND c.agent_message = TRUE AND c.author_id = ? AND c.to_agent_id = ?
+		ORDER BY c.created_at DESC, c.id DESC LIMIT 1`,
+		issueID, askerAgentID, askedAgentID)
 	if store.NotFound(err) {
-		err = q.Get(ctx, &row, `SELECT id, talk_id, state FROM talk_waiters
-			WHERE issue_id = ? AND asked_agent_id = ? AND asker_agent_id = ?
-			ORDER BY created_at DESC, id DESC LIMIT 1`, issueID, askedAgentID, askerAgentID)
-		if store.NotFound(err) {
-			return "", "", false, false, nil
-		}
-		if err != nil {
-			return "", "", false, false, err
-		}
-		if row.State != "no_answer" {
-			return "", "", false, false, nil
-		}
-		late = true
-	} else if err != nil {
-		return "", "", false, false, err
+		return "", "", false, false, nil
 	}
-	n, err := q.ExecN(ctx, `UPDATE talk_waiters SET state = 'answered', closed_at = ? WHERE id = ? AND state IN ('waiting', 'no_answer')`, now, row.ID)
 	if err != nil {
 		return "", "", false, false, err
 	}
-	if n == 0 {
+	if latestMsg.TalkID == nil || *latestMsg.TalkID == "" {
 		return "", "", false, false, nil
 	}
-	return row.TalkID, row.ID, late, true, nil
+
+	var row struct {
+		ID          string  `db:"id"`
+		TalkID      string  `db:"talk_id"`
+		TargetJobID *string `db:"target_job_id"`
+		State       string  `db:"state"`
+		Reason      string  `db:"reason"`
+		CreatedAt   int64   `db:"created_at"`
+		ClosedAt    *int64  `db:"closed_at"`
+	}
+	err = q.Get(ctx, &row, `SELECT id, talk_id, target_job_id, state, reason, created_at, closed_at
+		FROM talk_waiters
+		WHERE talk_id = ? AND issue_id = ? AND asked_agent_id = ? AND asker_agent_id = ? AND comment_id = ?
+		ORDER BY created_at DESC, id DESC LIMIT 1`,
+		*latestMsg.TalkID, issueID, askedAgentID, askerAgentID, latestMsg.ID)
+	if store.NotFound(err) {
+		return "", "", false, false, nil
+	}
+	if err != nil {
+		return "", "", false, false, err
+	}
+
+	sameTargetJob := senderJobID != "" && row.TargetJobID != nil && *row.TargetJobID == senderJobID
+	switch row.State {
+	case "waiting":
+		n, err := q.ExecN(ctx, `UPDATE talk_waiters SET state = 'answered', closed_at = ? WHERE id = ? AND state = 'waiting'`, now, row.ID)
+		if err != nil {
+			return "", "", false, false, err
+		}
+		if n == 0 {
+			if !sameTargetJob {
+				return "", "", false, false, nil
+			}
+			var cur struct {
+				State  string `db:"state"`
+				Reason string `db:"reason"`
+			}
+			if err := q.Get(ctx, &cur, `SELECT state, reason FROM talk_waiters WHERE id = ?`, row.ID); err != nil {
+				return "", "", false, false, err
+			}
+			if cur.State == "no_answer" {
+				if _, err := q.ExecN(ctx, `UPDATE talk_waiters SET state = 'answered', closed_at = ? WHERE id = ? AND state = 'no_answer'`, now, row.ID); err != nil {
+					return "", "", false, false, err
+				}
+				return row.TalkID, row.ID, true, true, nil
+			}
+			return row.TalkID, row.ID, cur.Reason != "", true, nil
+		}
+		return row.TalkID, row.ID, false, true, nil
+	case "answered":
+		if !sameTargetJob {
+			return "", "", false, false, nil
+		}
+		return row.TalkID, row.ID, row.Reason != "", true, nil
+	case "no_answer":
+		closedAt := row.CreatedAt
+		if row.ClosedAt != nil {
+			closedAt = *row.ClosedAt
+		}
+		if !sameTargetJob && now-closedAt > talkLateAnswerMaxAge.Milliseconds() {
+			return "", "", false, false, nil
+		}
+		n, err := q.ExecN(ctx, `UPDATE talk_waiters SET state = 'answered', closed_at = ? WHERE id = ? AND state = 'no_answer'`, now, row.ID)
+		if err != nil {
+			return "", "", false, false, err
+		}
+		if n == 0 {
+			if !sameTargetJob {
+				return "", "", false, false, nil
+			}
+			return row.TalkID, row.ID, true, true, nil
+		}
+		return row.TalkID, row.ID, true, true, nil
+	default:
+		return "", "", false, false, nil
+	}
 }
 
 func talkHasPendingWaitersOrNotices(ctx context.Context, q *store.Q, talkID string) (bool, error) {
@@ -459,18 +530,31 @@ func (s *Service) closeTalkWaitersForEndedJob(ctx context.Context, q *store.Q, j
 		return nil, nil
 	}
 	var rows []struct {
-		ID        string `db:"id"`
-		TalkID    string `db:"talk_id"`
-		ProjectID string `db:"project_id"`
+		ID         string `db:"id"`
+		TalkID     string `db:"talk_id"`
+		ProjectID  string `db:"project_id"`
+		PausedAt   *int64 `db:"agent_paused_at"`
+		DisabledAt *int64 `db:"agent_disabled_at"`
+		OwnerDisAt *int64 `db:"owner_disabled_at"`
 	}
-	if err := q.Select(ctx, &rows, `SELECT id, talk_id, project_id FROM talk_waiters WHERE target_job_id = ? AND state = 'waiting' ORDER BY id`, jobID); err != nil || len(rows) == 0 {
+	if err := q.Select(ctx, &rows, `SELECT w.id, w.talk_id, w.project_id,
+		u.agent_paused_at, u.disabled_at AS agent_disabled_at, o.disabled_at AS owner_disabled_at
+		FROM talk_waiters w
+		JOIN users u ON u.id = w.asked_agent_id
+		LEFT JOIN users o ON o.id = u.owner_id
+		WHERE w.target_job_id = ? AND w.state = 'waiting'
+		ORDER BY w.id`, jobID); err != nil || len(rows) == 0 {
 		return nil, err
 	}
 	var closed []string
 	seenTalks := map[string]string{}
 	for _, r := range rows {
+		reason := talkNoAnswerJobEnded
+		if r.PausedAt != nil || r.DisabledAt != nil || r.OwnerDisAt != nil {
+			reason = talkNoAnswerPaused
+		}
 		n, err := q.ExecN(ctx, `UPDATE talk_waiters SET state = 'no_answer', reason = ?, closed_at = ?, notice_sent_at = NULL WHERE id = ? AND state = 'waiting'`,
-			talkNoAnswerJobEnded, now, r.ID)
+			reason, now, r.ID)
 		if err != nil {
 			return closed, err
 		}

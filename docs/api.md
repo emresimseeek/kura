@@ -1939,7 +1939,7 @@ JobSummary = {job_id, state, empty, pull_request?: {number, title, url, state, b
   tokens_used, cache_read_tokens, work_ms, open_ends: {kind: "question"|"plan"|"unpushed", count?, detail?}[]}
 TeamNode = {id, project_id, role, agent_id, agent_name, owner_id, parent_id: string|null, position, program: string|null, model: string|null, effort: string|null, instructions: string|null,
   created_at, updated_at, effective_program, effective_model, effective_effort, effective_instructions, has_setup, setup_enabled, has_runner, active_job?: AgentJob, tokens_today}
-TalkWaiter = {id, agent_id, agent_name, issue_id, issue_key, since}
+TalkWaiter = {id, agent_id, agent_name: string, issue_id, issue_key: string, since}
 ProjectTalk = {id, project_id, agent_id, agent_name, created_at, updated_at, job: AgentJob|null, waiting_for: TalkWaiter[]}
 TalkMessage = {id, job_id, kind: "message"|"answer"|"agent_answer"|"no_answer", author_id: string|null, agent_id?: string, agent_name?: string, issue_id?: string, issue_key?: string, reason?: "paused"|"no_runner"|"runner_away"|"job_ended"|"timeout", late?: boolean, body, created_at, delivered_at: number|null}
 AgentProposal = {id, project_id, proposed_by: string|null, role, program: "claude code"|"codex"|"antigravity"|"opencode", model, effort, fallback_program, fallback_model, fallback_effort, fallback_signed_out, instructions, reason,
