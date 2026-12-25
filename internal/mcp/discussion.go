@@ -555,14 +555,16 @@ func (t *toolset) discussion() {
 			return done, c.s.MarkNotifications(ctx, c.a, in.IDs, in.All, true)
 		})
 
+	const defaultSearchLimit = 10
 	type search struct {
 		Query     string `json:"query" jsonschema:"words or task key"`
 		Workspace string `json:"workspace,omitempty" jsonschema:"if multiple, no project"`
 		Project   string `json:"project,omitempty" jsonschema:"project and its wiki"`
 		Kind      string `json:"kind,omitempty" jsonschema:"task, page, comment"`
-		pageArgs
+		Limit     int    `json:"limit,omitempty" jsonschema:"default 10, max 200"`
+		Offset    int    `json:"offset,omitempty"`
 	}
-	add(t, "search", reads, "Search tasks, wiki pages and comments (matches in passage).",
+	add(t, "search", reads, "Search tasks, wiki pages and comments (matches in passage). Returns up to 10 results by default with total; pass limit (max 200) and offset to get more.",
 		func(ctx context.Context, c *call, in search) (any, error) {
 			query := service.SearchInput{Q: in.Query, Kind: in.Kind}
 			switch in.Kind {
@@ -586,8 +588,12 @@ func (t *toolset) discussion() {
 				}
 				workspaceID = w.ID
 			}
+			limit := in.Limit
+			if limit <= 0 {
+				limit = defaultSearchLimit
+			}
 			offset := max(in.Offset, 0)
-			list, err := c.s.SearchPage(ctx, c.a, workspaceID, query, in.Limit, offset)
+			list, err := c.s.SearchPage(ctx, c.a, workspaceID, query, limit, offset)
 			if err != nil {
 				return nil, err
 			}
@@ -625,9 +631,9 @@ func (t *toolset) discussion() {
 				out = append(out, hit{h.Kind, h.ID, h.Title, h.Key, deref(h.IssueID), deref(h.PageID), deref(h.ProjectID),
 					confirmationView(people, h.Confirmed), replacementView(h.ReplacedBy), marked(h.Passage)})
 			}
-			res := map[string]any{"results": out}
-			if list.HasMore && len(out) > 0 {
-				res["cut"] = fmt.Sprintf("More results after these %d. Call again with offset %d (or narrow query, project or kind)", len(out), offset+len(out))
+			res := map[string]any{"results": out, "total": list.Total}
+			if cut := offsetCut("results", offset, len(out), list.Total); cut != "" {
+				res["cut"] = cut + " (or pass a higher limit up to 200, or narrow query, project or kind)"
 			}
 			return res, nil
 		})

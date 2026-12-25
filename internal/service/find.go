@@ -252,6 +252,7 @@ type SearchHit struct {
 
 type SearchList struct {
 	Items   []SearchHit `json:"items"`
+	Total   int         `json:"total"`
 	HasMore bool        `json:"has_more"`
 }
 
@@ -264,12 +265,16 @@ const draftVisible = `pg.state = 'published' OR ` + levelSQL + ` >= 2`
 // they start with. An issue whose key is the query comes first. With a project,
 // only that project and its wiki are searched.
 func (s *Service) Search(ctx context.Context, a Actor, workspaceID string, in SearchInput) ([]SearchHit, error) {
-	list, err := s.SearchPage(ctx, a, workspaceID, in, maxHits, 0)
+	list, err := s.searchPage(ctx, a, workspaceID, in, maxHits, 0, false)
 	return list.Items, err
 }
 
-// SearchPage is Search with limit and offset. HasMore is true when another hit follows.
+// SearchPage is Search with limit, offset and Total. HasMore is true when another hit follows.
 func (s *Service) SearchPage(ctx context.Context, a Actor, workspaceID string, in SearchInput, limit, offset int) (SearchList, error) {
+	return s.searchPage(ctx, a, workspaceID, in, limit, offset, true)
+}
+
+func (s *Service) searchPage(ctx context.Context, a Actor, workspaceID string, in SearchInput, limit, offset int, wantTotal bool) (SearchList, error) {
 	if limit <= 0 {
 		limit = maxHits
 	}
@@ -324,6 +329,7 @@ func (s *Service) SearchPage(ctx context.Context, a Actor, workspaceID string, i
 	join, match, order, arg, ok := q.SearchClause(in.Q)
 	if !ok {
 		res.Items = out
+		res.Total = len(out)
 		return res, nil
 	}
 	// The match comes first, because it holds the first placeholder.
@@ -374,6 +380,24 @@ func (s *Service) SearchPage(ctx context.Context, a Actor, workspaceID string, i
 	}
 	if len(hits) > want {
 		res.HasMore, hits = true, hits[:want]
+	}
+	if wantTotal {
+		if !res.HasMore && (offset == 0 || len(hits) > 0) {
+			res.Total = offset + len(out) + len(hits)
+		} else {
+			var total int
+			if err := q.Get(ctx, &total, `SELECT COUNT(*) FROM search_documents d `+join+`
+				LEFT JOIN issues i ON i.id = d.issue_id
+				LEFT JOIN pages pg ON pg.id = d.page_id
+				LEFT JOIN spaces sp ON sp.id = pg.space_id
+				WHERE `+strings.Join(f.parts, " AND "), f.args...); err != nil {
+				return res, err
+			}
+			res.Total = total
+			if keyID != "" {
+				res.Total++
+			}
+		}
 	}
 	byKey := len(out)
 	out = append(out, hits...)

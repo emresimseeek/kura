@@ -140,19 +140,27 @@ func TestListsSayWhenCut(t *testing.T) {
 			t.Errorf("last page of comments should not be cut: %s", out)
 		}
 
-		// Search: 50 exact vs 51 cut.
-		for i := range 48 {
+		// Search: default 10 exact vs 11 cut with total; explicit limit 50 exact vs 51 cut.
+		for i := range 10 {
 			must(w.CreateIssue(ctx, w.owner, w.p.ID, service.IssueInput{Title: ptr(fmt.Sprintf("quasarword %d", i)), ReleaseIDs: &[]string{rel.ID}}))(t)
 		}
-		// 48 issues + NOVA-1, NOVA-2 -> create 2 more to hit 50 search matches.
-		must(w.CreateIssue(ctx, w.owner, w.p.ID, service.IssueInput{Title: ptr("quasarword 48"), ReleaseIDs: &[]string{rel.ID}}))(t)
-		must(w.CreateIssue(ctx, w.owner, w.p.ID, service.IssueInput{Title: ptr("quasarword 49"), ReleaseIDs: &[]string{rel.ID}}))(t)
-		if out := use("search", map[string]any{"query": "quasarword", "project": "NOVA"}, true); strings.Contains(out, `"cut"`) {
+		if out := use("search", map[string]any{"query": "quasarword", "project": "NOVA"}, true, `"total":10`); strings.Contains(out, `"cut"`) {
+			t.Errorf("10 search hits unexpectedly cut: %s", out)
+		}
+		must(w.CreateIssue(ctx, w.owner, w.p.ID, service.IssueInput{Title: ptr("quasarword 10"), ReleaseIDs: &[]string{rel.ID}}))(t)
+		use("search", map[string]any{"query": "quasarword", "project": "NOVA"}, true, `"total":11`, "offset 10")
+		if out := use("search", map[string]any{"query": "quasarword", "project": "NOVA", "offset": 10}, true, `"total":11`, "quasarword 10"); strings.Contains(out, `"cut"`) {
+			t.Errorf("search tail unexpectedly cut: %s", out)
+		}
+		for i := 11; i < 50; i++ {
+			must(w.CreateIssue(ctx, w.owner, w.p.ID, service.IssueInput{Title: ptr(fmt.Sprintf("quasarword %d", i)), ReleaseIDs: &[]string{rel.ID}}))(t)
+		}
+		if out := use("search", map[string]any{"query": "quasarword", "project": "NOVA", "limit": 50}, true, `"total":50`); strings.Contains(out, `"cut"`) {
 			t.Errorf("50 search hits unexpectedly cut: %s", out)
 		}
 		must(w.CreateIssue(ctx, w.owner, w.p.ID, service.IssueInput{Title: ptr("quasarword 50"), ReleaseIDs: &[]string{rel.ID}}))(t)
-		use("search", map[string]any{"query": "quasarword", "project": "NOVA"}, true, "offset 50")
-		if out := use("search", map[string]any{"query": "quasarword", "project": "NOVA", "offset": 50}, true, "quasarword 50"); strings.Contains(out, `"cut"`) {
+		use("search", map[string]any{"query": "quasarword", "project": "NOVA", "limit": 50}, true, `"total":51`, "offset 50")
+		if out := use("search", map[string]any{"query": "quasarword", "project": "NOVA", "limit": 50, "offset": 50}, true, `"total":51`, "quasarword 50"); strings.Contains(out, `"cut"`) {
 			t.Errorf("search tail unexpectedly cut: %s", out)
 		}
 
