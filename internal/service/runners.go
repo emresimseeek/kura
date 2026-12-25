@@ -2397,7 +2397,13 @@ func (s *Service) handoffJob(ctx context.Context, ra RunnerActor, seq, now int64
 		)
 		if !isTalk {
 			issueK = issueKey(p.Key, is.Number)
-			repo, chosenRepoID, chosenBranch, err = s.resolveJobRepo(ctx, q, p.ID, is.ID, is.RepoID, j.RepoID, j.Branch, issueK)
+			repo, chosenRepoID, chosenBranch, err = s.resolveJobRepo(ctx, q, p.ID, is.ID, is.RepoNone, is.RepoID, j.RepoID, j.Branch, issueK)
+			if errors.Is(err, errRepoChoiceNeeded) {
+				if err := s.endJobRowCause(ctx, q, systemActor, j, jobWaiting, "Choose which repository to use for this issue (or set no repository)", waitCauseRepo, false); err != nil {
+					return err
+				}
+				return nil
+			}
 			if err != nil {
 				return err
 			}
@@ -2480,7 +2486,7 @@ func (s *Service) handoffJob(ctx context.Context, ra RunnerActor, seq, now int64
 					return err
 				}
 			}
-			prompt, brainStats, err = composeJobPrompt(ctx, q, j, is, p, agName, issueK)
+			prompt, brainStats, err = composeJobPrompt(ctx, q, j, is, p, agName, issueK, repo != nil)
 			if err != nil {
 				return err
 			}

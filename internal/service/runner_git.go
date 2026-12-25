@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -171,11 +172,16 @@ func (s *Service) retryPermissionAccount(ctx context.Context, a Actor, jobID str
 	return *row.AccountID, true, nil
 }
 
+var errRepoChoiceNeeded = errors.New("multiple enabled repositories; choose one on the issue")
+
 // resolveJobRepo chooses the repository and branch for a job handoff.
-// Priority: existing job repo (when still enabled on a resumed job), issue.repo_id
-// (manager choice), repo of an active issue link (non-by_key first, open/draft first,
-// newest first), else the first connected enabled repository (enabled_at, pr.id).
-func (s *Service) resolveJobRepo(ctx context.Context, q *store.Q, projectID, issueID string, issueRepoID, jobRepoID *string, jobBranch, issueK string) (*RunnerJobRepo, string, string, error) {
+// Priority: repo_none (no repository), existing job repo (when still enabled on a resumed job),
+// issue.repo_id (manager choice), repo of an active issue link (non-by_key first, open/draft first,
+// newest first), the sole enabled repository, else errRepoChoiceNeeded when more than one is enabled.
+func (s *Service) resolveJobRepo(ctx context.Context, q *store.Q, projectID, issueID string, repoNone bool, issueRepoID, jobRepoID *string, jobBranch, issueK string) (*RunnerJobRepo, string, string, error) {
+	if repoNone {
+		return nil, "", "", nil
+	}
 	loadEnabled := func(repoID string) (struct {
 		ID            string  `db:"id"`
 		Name          string  `db:"name"`
@@ -236,14 +242,25 @@ func (s *Service) resolveJobRepo(ctx context.Context, q *store.Q, projectID, iss
 		}
 	}
 	if !found {
-		err = q.Get(ctx, &rr, `SELECT gr.id, gr.name, gr.default_branch, gr.branch
+		var enabled []struct {
+			ID            string  `db:"id"`
+			Name          string  `db:"name"`
+			DefaultBranch string  `db:"default_branch"`
+			Branch        *string `db:"branch"`
+		}
+		err = q.Select(ctx, &enabled, `SELECT gr.id, gr.name, gr.default_branch, gr.branch
 			FROM project_repos pr JOIN git_repos gr ON gr.id = pr.repo_id
 			WHERE pr.project_id = ? AND pr.enabled
-			ORDER BY pr.enabled_at, pr.id LIMIT 1`, projectID)
-		if err == nil {
-			found = true
-		} else if !store.NotFound(err) {
+			ORDER BY pr.enabled_at, pr.id LIMIT 2`, projectID)
+		if err != nil {
 			return nil, "", "", err
+		}
+		if len(enabled) > 1 {
+			return nil, "", "", errRepoChoiceNeeded
+		}
+		if len(enabled) == 1 {
+			rr = enabled[0]
+			found = true
 		}
 	}
 	if !found {
@@ -264,7 +281,10 @@ func (s *Service) resolveJobRepo(ctx context.Context, q *store.Q, projectID, iss
 func (s *Service) loadJobGitTarget(ctx context.Context, q *store.Q, p Project, j AgentJob, is Issue) (jobGitTarget, string, error) {
 	repoID := deref(j.RepoID)
 	if repoID == "" {
-		_, resolvedID, resolvedBranch, err := s.resolveJobRepo(ctx, q, p.ID, is.ID, is.RepoID, j.RepoID, j.Branch, issueKey(p.Key, is.Number))
+		_, resolvedID, resolvedBranch, err := s.resolveJobRepo(ctx, q, p.ID, is.ID, is.RepoNone, is.RepoID, j.RepoID, j.Branch, issueKey(p.Key, is.Number))
+		if errors.Is(err, errRepoChoiceNeeded) {
+			return jobGitTarget{}, "", fail(http.StatusConflict, "repo_required", "Choose which repository to use for this issue (or set no repository)")
+		}
 		if err != nil {
 			return jobGitTarget{}, "", err
 		}

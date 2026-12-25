@@ -26,6 +26,7 @@ type Issue struct {
 	StatusID     string   `db:"status_id" json:"status_id"`
 	SprintID     *string  `db:"sprint_id" json:"sprint_id"`
 	RepoID       *string  `db:"repo_id" json:"repo_id" doc:"Connected repository chosen for runner jobs. null uses the automatic choice"`
+	RepoNone     bool     `db:"repo_none" json:"repo_none" doc:"True when this issue intentionally uses no repository (research, wiki, decision)"`
 	ActiveBranch string   `db:"active_branch" json:"active_branch" doc:"Branch of the newest job on this issue, or empty"`
 	Title        string   `db:"title" json:"title"`
 	Description  string   `db:"description" json:"-"`
@@ -164,7 +165,7 @@ func (is Issue) shown() Issue {
 	return is
 }
 
-const issueColumns = `i.id, i.project_id, i.number, p.key || '-' || i.number AS key, i.type_id, ` + parentColumn + ` AS parent_id, i.status_id, i.sprint_id, i.repo_id, i.title,
+const issueColumns = `i.id, i.project_id, i.number, p.key || '-' || i.number AS key, i.type_id, ` + parentColumn + ` AS parent_id, i.status_id, i.sprint_id, i.repo_id, i.repo_none, i.title,
 	i.priority, i.assignee_id, i.reporter_id, i.estimate, i.start_date, i.due_date, i.recurrence, i.recurrence_day, i.agent_state, i.agent_state_at, i.agent_seen_at, i.claimed_at, i.claimed_key_id, i.created_by_job_id,
 	EXISTS (SELECT 1 FROM statuses w WHERE w.id = i.status_id AND w.waits_for_person) AS status_waits,
 	CASE WHEN i.agent_state = 'waiting' THEN (SELECT x.kind FROM questions x WHERE x.issue_id = i.id AND x.state = 'open') END AS open_question, i.rank, i.revision,
@@ -1202,7 +1203,8 @@ type IssueInput struct {
 	AssigneeID  *string        `json:"assignee_id,omitempty"`
 	ParentID    *string        `json:"parent_id,omitempty"`
 	SprintID    *string        `json:"sprint_id,omitempty"`
-	RepoID      *string        `json:"repo_id,omitempty" doc:"Connected repository to use for runner jobs. Empty clears it; managers only"`
+	RepoID      *string        `json:"repo_id,omitempty" doc:"Connected repository to use for runner jobs. 'none' disables repository use; empty clears it; managers only"`
+	RepoNone    *bool          `json:"repo_none,omitempty" doc:"True when this issue uses no repository (research, wiki, decision); managers only"`
 	Estimate    *float64       `json:"estimate,omitempty" doc:"0 clears the estimate"`
 	StartDate   *string        `json:"start_date,omitempty"`
 	DueDate     *string        `json:"due_date,omitempty"`
@@ -1337,20 +1339,50 @@ func (s *Service) editIssue(ctx context.Context, q *store.Q, a Actor, acc projec
 		}
 		is.SprintID = optional(*in.SprintID)
 	}
-	if in.RepoID != nil && *in.RepoID != deref(is.RepoID) {
+	if in.RepoID != nil {
+		raw := strings.TrimSpace(*in.RepoID)
+		switch raw {
+		case "none":
+			if !is.RepoNone || is.RepoID != nil {
+				if acc.Level < canManage {
+					return errForbidden
+				}
+				is.RepoID = nil
+				is.RepoNone = true
+			}
+		case "":
+			if is.RepoID != nil || is.RepoNone {
+				if acc.Level < canManage {
+					return errForbidden
+				}
+				is.RepoID = nil
+				is.RepoNone = false
+			}
+		default:
+			if raw != deref(is.RepoID) || is.RepoNone {
+				if acc.Level < canManage {
+					return errForbidden
+				}
+				var connected bool
+				if err := q.Get(ctx, &connected, `SELECT EXISTS (SELECT 1 FROM project_repos WHERE project_id = ? AND repo_id = ? AND enabled)`, is.ProjectID, raw); err != nil {
+					return err
+				}
+				if !connected {
+					return invalid("The repository is not connected to this project")
+				}
+				is.RepoID = optional(raw)
+				is.RepoNone = false
+			}
+		}
+	}
+	if in.RepoNone != nil && *in.RepoNone != is.RepoNone {
 		if acc.Level < canManage {
 			return errForbidden
 		}
-		if *in.RepoID != "" {
-			var connected bool
-			if err := q.Get(ctx, &connected, `SELECT EXISTS (SELECT 1 FROM project_repos WHERE project_id = ? AND repo_id = ? AND enabled)`, is.ProjectID, *in.RepoID); err != nil {
-				return err
-			}
-			if !connected {
-				return invalid("The repository is not connected to this project")
-			}
+		is.RepoNone = *in.RepoNone
+		if is.RepoNone {
+			is.RepoID = nil
 		}
-		is.RepoID = optional(*in.RepoID)
 	}
 	if in.TypeID != nil {
 		is.TypeID = *in.TypeID
@@ -1666,6 +1698,9 @@ func issueChanges(p Project, before, after Issue) []Event {
 	add("parent_id", before.ParentID, after.ParentID)
 	add("sprint_id", before.SprintID, after.SprintID)
 	add("repo_id", before.RepoID, after.RepoID)
+	if before.RepoNone != after.RepoNone {
+		add("repo_none", new(strconv.FormatBool(before.RepoNone)), new(strconv.FormatBool(after.RepoNone)))
+	}
 	add("estimate", number(before.Estimate), number(after.Estimate))
 	if after.Started {
 		events = append(events, startedEvent(p, after.ID, before.StartDate, after.StartDate))
@@ -1696,9 +1731,9 @@ func insertIssue(ctx context.Context, q *store.Q, a Actor, p Project, is *Issue)
 		return err
 	}
 	is.ChecklistTotal, is.ChecklistDone = refs.Checklist(is.Description)
-	return q.Insert(ctx, "issues", `id, project_id, number, type_id, parent_id, status_id, sprint_id, repo_id, title, description, priority, assignee_id, reporter_id,
+	return q.Insert(ctx, "issues", `id, project_id, number, type_id, parent_id, status_id, sprint_id, repo_id, repo_none, title, description, priority, assignee_id, reporter_id,
 		estimate, start_date, due_date, recurrence, recurrence_day, rank, revision, resolved_at, archived_at, created_at, updated_at, checklist_total, checklist_done, created_by_job_id`,
-		is.ID, is.ProjectID, is.Number, is.TypeID, is.ParentID, is.StatusID, is.SprintID, is.RepoID, is.Title, is.Description, is.Priority, is.AssigneeID, is.ReporterID,
+		is.ID, is.ProjectID, is.Number, is.TypeID, is.ParentID, is.StatusID, is.SprintID, is.RepoID, is.RepoNone, is.Title, is.Description, is.Priority, is.AssigneeID, is.ReporterID,
 		is.Estimate, is.StartDate, is.DueDate, is.Recurrence, is.RecurrenceDay, is.Rank, is.Revision, is.ResolvedAt, is.ArchivedAt, now, now, is.ChecklistTotal, is.ChecklistDone, is.CreatedByJobID)
 }
 
@@ -2029,9 +2064,9 @@ func (s *Service) changeIssue(ctx context.Context, q *store.Q, a Actor, acc proj
 		}
 	}
 	is.UpdatedAt = store.Now()
-	if err := q.Exec(ctx, `UPDATE issues SET type_id = ?, status_id = ?, sprint_id = ?, repo_id = ?, title = ?, description = ?, priority = ?, assignee_id = ?, estimate = ?,
+	if err := q.Exec(ctx, `UPDATE issues SET type_id = ?, status_id = ?, sprint_id = ?, repo_id = ?, repo_none = ?, title = ?, description = ?, priority = ?, assignee_id = ?, estimate = ?,
 		start_date = ?, due_date = ?, recurrence = ?, recurrence_day = ?, checklist_total = ?, checklist_done = ?, revision = ?, resolved_at = ?, archived_at = ?, standard_missing = ?, updated_at = ? WHERE id = ?`,
-		is.TypeID, is.StatusID, is.SprintID, is.RepoID, is.Title, is.Description, is.Priority, is.AssigneeID, is.Estimate,
+		is.TypeID, is.StatusID, is.SprintID, is.RepoID, is.RepoNone, is.Title, is.Description, is.Priority, is.AssigneeID, is.Estimate,
 		is.StartDate, is.DueDate, is.Recurrence, is.RecurrenceDay, is.ChecklistTotal, is.ChecklistDone, is.Revision, is.ResolvedAt, is.ArchivedAt, is.StandardMissing, is.UpdatedAt, is.ID); err != nil {
 		return err
 	}
