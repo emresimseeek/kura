@@ -38,6 +38,8 @@ type Need struct {
 	Issue     Issue  `db:"-" json:"issue"`
 	// Question is what to answer or to approve, with the reasons question and plan only.
 	Question *Question `db:"-" json:"question"`
+	// TalkAgentID names the agent whose chat holds this question or plan when the caller owns that chat.
+	TalkAgentID string `db:"-" json:"talk_agent_id,omitempty"`
 
 	IssueID string `db:"id" json:"-"`
 }
@@ -186,6 +188,9 @@ func (s *Service) NeedsYou(ctx context.Context, a Actor, workspaceID string) (Ne
 		}
 		n.Issue = is
 		out.Items = append(out.Items, n)
+	}
+	if err := fillNeedTalkAgents(ctx, q, a.UserID, out.Items); err != nil {
+		return out, err
 	}
 	return out, nil
 }

@@ -122,11 +122,20 @@ export default function NeedsYouRoute() {
 
 /** onSettle gives the focus to the next entry once this one is gone. */
 function NeedRow({ need, onSettle }: { need: Need; onSettle: (id: string) => void }) {
-  const { reason, issue, question, since } = need;
+  const { reason, issue, question, since, talk_agent_id: talkAgentId } = need;
   const workspace = useWorkspace();
+  const project = useProjects(workspace.id).data?.find(({ id }) => id === issue.project_id);
   const { issue: openRef } = useSearch({ strict: false });
   const open = openRef === issue.key || openRef === issue.id;
   const settle = () => onSettle(issue.id);
+  const chatLink =
+    talkAgentId && question && project
+      ? {
+          to: "/w/$slug/p/$projectKey/agents" as const,
+          params: { slug: workspace.slug, projectKey: project.key },
+          search: { agent: talkAgentId, tab: "talk" as const, question: question.id },
+        }
+      : null;
 
   return (
     <li
@@ -139,16 +148,27 @@ function NeedRow({ need, onSettle }: { need: Need; onSettle: (id: string) => voi
       <div className={needRowClass}>
         <PriorityIcon priority={issue.priority} className="size-4 shrink-0" />
         <div className="min-w-0 flex-1">
-          <PanelLink
-            issueKey={issue.key}
-            data-row-link=""
-            data-issue={issue.id}
-            aria-current={open || undefined}
-            // The link covers the whole entry, below the buttons.
-            className="block truncate outline-none after:absolute after:inset-0 focus-visible:ring-0"
-          >
-            {issue.title}
-          </PanelLink>
+          {chatLink ? (
+            <Link
+              {...chatLink}
+              data-row-link=""
+              data-issue={issue.id}
+              className="block truncate outline-none after:absolute after:inset-0 focus-visible:ring-0"
+            >
+              {issue.title}
+            </Link>
+          ) : (
+            <PanelLink
+              issueKey={issue.key}
+              data-row-link=""
+              data-issue={issue.id}
+              aria-current={open || undefined}
+              // The link covers the whole entry, below the buttons.
+              className="block truncate outline-none after:absolute after:inset-0 focus-visible:ring-0"
+            >
+              {issue.title}
+            </PanelLink>
+          )}
           <p className="flex min-w-0 text-muted-foreground text-xs tabular-nums">
             <span className="shrink-0 whitespace-pre">{`${issue.key} · `}</span>
             <About need={need} />

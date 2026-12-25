@@ -448,6 +448,7 @@ var endpoints = []endpoint{
 	{method: "GET", path: "/projects/{id}/talks/{agent_id}/jobs", area: open, answer: "AgentJob[]", flow: "TestRunnersAndBrain"},
 	{method: "GET", path: "/projects/{id}/talks/{agent_id}/messages", area: open, answer: "TalkMessage[]", flow: "TestRunnersAndBrain"},
 	{method: "POST", path: "/projects/{id}/talks/{agent_id}/messages", area: open, answer: "AgentJob", flow: "TestRunnersAndBrain"},
+	{method: "POST", path: "/projects/{id}/talks/{agent_id}/read", area: open, flow: "TestRunnersAndBrain"},
 	{method: "GET", path: "/projects/{id}/proposals", area: open, answer: "AgentProposal[]", flow: "TestRunnersAndBrain"},
 	{method: "POST", path: "/projects/{id}/proposals/{proposal_id}/accept", area: open, answer: "AcceptedProposal", flow: "TestRunnersAndBrain"},
 	{method: "POST", path: "/projects/{id}/proposals/{proposal_id}/refuse", area: open, answer: "AgentProposal", flow: "TestRunnersAndBrain"},

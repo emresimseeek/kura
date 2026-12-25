@@ -104,6 +104,9 @@ func registerTeam(r *router) {
 	}) (service.AgentJob, error) {
 		return r.s.PostTalkMessage(ctx, a, in.ID, in.AgentID, in.Body.Body)
 	})
+	action(r, "POST", "/projects/{id}/talks/{agent_id}/read", "Mark a project talk as read", func(ctx context.Context, a service.Actor, in *ProjectAgentPath) error {
+		return r.s.MarkTalkRead(ctx, a, in.ID, in.AgentID)
+	})
 
 	// Agent proposals.
 	route(r, "GET", "/projects/{id}/proposals", "List agent proposals", func(ctx context.Context, a service.Actor, in *struct {

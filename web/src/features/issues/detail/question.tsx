@@ -27,7 +27,7 @@ export function ForPersonLine({
   lookup,
 }: {
   question: Pick<Question, "for_person" | "passed_on_by" | "to_user_id">;
-  lookup: Lookup;
+  lookup: Pick<Lookup, "user">;
 }) {
   const account = useAccount();
   if (!question.for_person && !question.to_user_id) return null;

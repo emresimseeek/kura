@@ -1,0 +1,375 @@
+package service
+
+import (
+	"context"
+	"strings"
+
+	"github.com/emresimseeek/kura/internal/store"
+)
+
+const talkQuestionIDPrefix = "q-"
+
+// talkQuestionOwnerJoins joins a talk_questions row (tq) through its live question (x)
+// and issue (i) to the asking agent's owner (ow).
+const talkQuestionOwnerJoins = `
+	LEFT JOIN users u ON u.id = x.asked_by
+	LEFT JOIN users m ON m.id = u.program_of
+	LEFT JOIN users ow ON u.kind = 'agent' AND ow.id = COALESCE(u.owner_id, m.owner_id)`
+
+// talkQuestionVisibleSQL holds when a linked question still belongs in its chat:
+// the issue is live in the same project and does not name a person other than the
+// asking agent's owner.
+const talkQuestionVisibleSQL = `i.deleted_at IS NULL AND i.project_id = tq.project_id AND (x.to_user IS NULL OR x.to_user = ow.id)`
+
+func prefixedColumns(alias, cols string) string {
+	parts := strings.Split(cols, ",")
+	for i, part := range parts {
+		parts[i] = alias + "." + strings.TrimSpace(part)
+	}
+	return strings.Join(parts, ", ")
+}
+
+// questionNeedsPerson reports whether x currently waits only for a person.
+func questionNeedsPerson(p Project, is Issue, x Question, hasAbove bool) bool {
+	if x.ForPerson {
+		return true
+	}
+	if x.Kind == kindPlan {
+		return is.PlanPerson || p.AgentsPlans != answerAbove || !hasAbove
+	}
+	return p.AgentsAnswer != answerAbove || !hasAbove
+}
+
+// chooseQuestionTalkAgent selects the agent whose project chat receives a question
+// or plan waiting for a person: the direct parent in the owner's project team tree
+// when one exists, otherwise the asking agent itself. Returns ok=false when no chat
+// applies (no owner, no asking agent, or an agent above may still answer or decide).
+func chooseQuestionTalkAgent(ctx context.Context, q *store.Q, p Project, is Issue, x Question) (agentID string, ok bool, err error) {
+	if x.AskedBy == nil || *x.AskedBy == "" {
+		return "", false, nil
+	}
+	askedMain, err := mainAgent(ctx, q, *x.AskedBy)
+	if err != nil || askedMain == "" {
+		return "", false, err
+	}
+	owner, err := agentOwner(ctx, q, askedMain)
+	if err != nil || owner == "" {
+		return "", false, err
+	}
+	if x.ToUserID != nil && *x.ToUserID != "" && *x.ToUserID != owner {
+		return "", false, nil
+	}
+	target := askedMain
+	hasAbove := false
+	var parentAgentID string
+	err = q.Get(ctx, &parentAgentID, `SELECT par.agent_id
+		FROM team_nodes n
+		JOIN team_nodes par ON par.id = n.parent_id AND par.project_id = n.project_id AND par.team_of = n.team_of
+		WHERE n.project_id = ? AND n.agent_id = ? AND n.team_of = ?`, p.ID, askedMain, owner)
+	if err != nil && !store.NotFound(err) {
+		return "", false, err
+	}
+	if err == nil && parentAgentID != "" {
+		parentMain, err := mainAgent(ctx, q, parentAgentID)
+		if err != nil {
+			return "", false, err
+		}
+		if parentMain != "" {
+			parentOwner, err := agentOwner(ctx, q, parentMain)
+			if err != nil {
+				return "", false, err
+			}
+			if parentOwner == owner {
+				target = parentMain
+				hasAbove = true
+			}
+		}
+	}
+	if !questionNeedsPerson(p, is, x, hasAbove) {
+		return "", false, nil
+	}
+	return target, true, nil
+}
+
+// ensureTalkRow returns the talk ID for (projectID, agentID), creating an empty
+// project_talks row without starting any job when it does not exist yet.
+func ensureTalkRow(ctx context.Context, q *store.Q, projectID, agentID string, now int64) (string, error) {
+	var talkID string
+	err := q.Get(ctx, &talkID, `SELECT id FROM project_talks WHERE project_id = ? AND agent_id = ?`, projectID, agentID)
+	if err == nil {
+		return talkID, nil
+	}
+	if !store.NotFound(err) {
+		return "", err
+	}
+	newID := store.NewID()
+	if err := q.Exec(ctx, `INSERT INTO project_talks (id, project_id, agent_id, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?) ON CONFLICT (project_id, agent_id) DO NOTHING`, newID, projectID, agentID, now, now); err != nil {
+		return "", err
+	}
+	if err := q.Get(ctx, &talkID, `SELECT id FROM project_talks WHERE project_id = ? AND agent_id = ?`, projectID, agentID); err != nil {
+		return "", err
+	}
+	return talkID, nil
+}
+
+// syncQuestionTalkEntry links an open question or plan to the chosen chat when it
+// waits for a person. It never stores a copy of the text or starts an agent job.
+func (s *Service) syncQuestionTalkEntry(ctx context.Context, q *store.Q, p Project, is Issue, x Question) error {
+	if x.State != "open" {
+		return nil
+	}
+	targetAgent, ok, err := chooseQuestionTalkAgent(ctx, q, p, is, x)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		// Refresh an existing chat if a previously linked question was passed on to someone else.
+		return s.publishQuestionTalksChanged(ctx, q, x.ID)
+	}
+	now := s.clock().UnixMilli()
+	talkID, err := ensureTalkRow(ctx, q, p.ID, targetAgent, now)
+	if err != nil {
+		return err
+	}
+	n, err := q.ExecN(ctx, `INSERT INTO talk_questions (question_id, talk_id, project_id, issue_id, created_at)
+		VALUES (?, ?, ?, ?, ?) ON CONFLICT (question_id) DO NOTHING`, x.ID, talkID, p.ID, is.ID, now)
+	if err != nil || n == 0 {
+		return err
+	}
+	if err := q.Exec(ctx, `UPDATE project_talks SET unread = TRUE, updated_at = CASE WHEN updated_at < ? THEN ? ELSE updated_at END WHERE id = ?`,
+		now, now, talkID); err != nil {
+		return err
+	}
+	return s.publishTalkChanged(ctx, q, p.ID, talkID)
+}
+
+// syncOpenPlanTalkEntry links an issue's open plan to its chat when plan_person is turned on.
+func (s *Service) syncOpenPlanTalkEntry(ctx context.Context, q *store.Q, p Project, is Issue) error {
+	if !is.PlanPerson {
+		return nil
+	}
+	open, err := selectQuestions(ctx, q, `WHERE issue_id = ? AND kind = ? AND state = 'open'`, is.ID, kindPlan)
+	if err != nil || len(open) == 0 {
+		return err
+	}
+	return s.syncQuestionTalkEntry(ctx, q, p, is, open[0])
+}
+
+type talkRef struct {
+	ProjectID string `db:"project_id"`
+	TalkID    string `db:"talk_id"`
+}
+
+func (s *Service) publishTalkRefs(ctx context.Context, q *store.Q, refs []talkRef) error {
+	seen := make(map[string]bool, len(refs))
+	for _, r := range refs {
+		if r.TalkID == "" || seen[r.TalkID] {
+			continue
+		}
+		seen[r.TalkID] = true
+		if err := s.publishTalkChanged(ctx, q, r.ProjectID, r.TalkID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// publishQuestionTalksChanged notifies the chat holding questionID, if any.
+func (s *Service) publishQuestionTalksChanged(ctx context.Context, q *store.Q, questionID string) error {
+	var refs []talkRef
+	if err := q.Select(ctx, &refs, `SELECT project_id, talk_id FROM talk_questions WHERE question_id = ?`, questionID); err != nil || len(refs) == 0 {
+		return err
+	}
+	return s.publishTalkRefs(ctx, q, refs)
+}
+
+// closeQuestionsAndPublish ends open questions for issues matching where and notifies their chats.
+func (s *Service) closeQuestionsAndPublish(ctx context.Context, q *store.Q, where string, args ...any) error {
+	var refs []talkRef
+	if err := q.Select(ctx, &refs, `SELECT tq.project_id, tq.talk_id FROM talk_questions tq
+		JOIN questions x ON x.id = tq.question_id
+		WHERE x.state = 'open' AND x.issue_id IN (SELECT id FROM issues WHERE `+where+`)`, args...); err != nil {
+		return err
+	}
+	if err := closeQuestions(ctx, q, where, args...); err != nil {
+		return err
+	}
+	return s.publishTalkRefs(ctx, q, refs)
+}
+
+// MarkTalkRead clears the unread flag of the caller's project chat and broadcasts talk.changed.
+func (s *Service) MarkTalkRead(ctx context.Context, a Actor, projectID, agentID string) error {
+	if err := a.Person(); err != nil {
+		return err
+	}
+	return s.DB.Tx(ctx, func(q *store.Q) error {
+		acc, err := s.project(ctx, q, a, projectID, canRead)
+		if err != nil {
+			return err
+		}
+		main, err := mainAgent(ctx, q, agentID)
+		if err != nil {
+			return err
+		}
+		if err := canReadTalk(ctx, q, a, acc, main); err != nil {
+			return err
+		}
+		var talk struct {
+			ID     string `db:"id"`
+			Unread bool   `db:"unread"`
+		}
+		err = q.Get(ctx, &talk, `SELECT id, unread FROM project_talks WHERE project_id = ? AND agent_id = ?`, projectID, main)
+		if store.NotFound(err) {
+			_, err = noTalkYet[ProjectTalk](ctx, q, projectID, main)
+			return err
+		}
+		if err != nil || !talk.Unread {
+			return err
+		}
+		if err := q.Exec(ctx, `UPDATE project_talks SET unread = FALSE WHERE id = ?`, talk.ID); err != nil {
+			return err
+		}
+		return s.publishTalkChanged(ctx, q, projectID, talk.ID)
+	})
+}
+
+// loadTalkOpenQuestionsMap counts visible open linked questions and plans per talk in one query.
+func loadTalkOpenQuestionsMap(ctx context.Context, q *store.Q, talkIDs []string) (map[string]int, error) {
+	out := make(map[string]int, len(talkIDs))
+	if len(talkIDs) == 0 {
+		return out, nil
+	}
+	var f filter
+	f.in("tq.talk_id", talkIDs)
+	f.add("x.state = 'open'")
+	f.add(talkQuestionVisibleSQL)
+	var rows []struct {
+		TalkID string `db:"talk_id"`
+		Count  int    `db:"n"`
+	}
+	if err := q.Select(ctx, &rows, `SELECT tq.talk_id, COUNT(*) AS n
+		FROM talk_questions tq
+		JOIN questions x ON x.id = tq.question_id
+		JOIN issues i ON i.id = x.issue_id`+talkQuestionOwnerJoins+`
+		WHERE `+f.String()+`
+		GROUP BY tq.talk_id`, f.args...); err != nil {
+		return nil, err
+	}
+	for _, r := range rows {
+		out[r.TalkID] = r.Count
+	}
+	return out, nil
+}
+
+// fillNeedTalkAgents sets TalkAgentID on question and plan needs whose chat belongs to the caller.
+func fillNeedTalkAgents(ctx context.Context, q *store.Q, callerID string, items []Need) error {
+	var qIDs []string
+	for _, n := range items {
+		if n.Question != nil && oneOf(n.Reason, kindQuestion, kindPlan) {
+			qIDs = append(qIDs, n.Question.ID)
+		}
+	}
+	if len(qIDs) == 0 {
+		return nil
+	}
+	var f filter
+	f.in("tq.question_id", qIDs)
+	f.add("ag.owner_id = ?", callerID)
+	f.add(talkQuestionVisibleSQL)
+	var rows []struct {
+		QuestionID string `db:"question_id"`
+		AgentID    string `db:"agent_id"`
+	}
+	if err := q.Select(ctx, &rows, `SELECT tq.question_id, t.agent_id
+		FROM talk_questions tq
+		JOIN project_talks t ON t.id = tq.talk_id
+		JOIN users ag ON ag.id = t.agent_id
+		JOIN questions x ON x.id = tq.question_id
+		JOIN issues i ON i.id = x.issue_id`+talkQuestionOwnerJoins+`
+		WHERE `+f.String(), f.args...); err != nil {
+		return err
+	}
+	byQ := make(map[string]string, len(rows))
+	for _, r := range rows {
+		byQ[r.QuestionID] = r.AgentID
+	}
+	for i := range items {
+		if items[i].Question != nil {
+			items[i].TalkAgentID = byQ[items[i].Question.ID]
+		}
+	}
+	return nil
+}
+
+// loadTalkQuestionMessages reads live question and plan entries linked to talkID.
+func loadTalkQuestionMessages(ctx context.Context, q *store.Q, talkID, before string, hasAnchor bool, anchorAt int64, anchorID string) ([]TalkMessage, error) {
+	f := filter{}
+	f.add("tq.talk_id = ?", talkID)
+	f.add(talkQuestionVisibleSQL)
+	if before != "" && hasAnchor {
+		f.add("tq.created_at <= ?", anchorAt)
+	}
+	var rows []struct {
+		EntryAt        int64   `db:"entry_at"`
+		IssueKey       string  `db:"issue_key"`
+		AskedKind      string  `db:"asked_kind"`
+		AskedName      string  `db:"asked_name"`
+		AskedOwnerName *string `db:"asked_owner_name"`
+		Question
+	}
+	err := q.Select(ctx, &rows, `SELECT tq.created_at AS entry_at,
+		p.key || '-' || i.number AS issue_key,
+		COALESCE(u.kind, '') AS asked_kind, COALESCE(u.name, '') AS asked_name,
+		CASE WHEN u.kind = 'agent' THEN ow.name END AS asked_owner_name,
+		`+prefixedColumns("x", questionColumns)+`
+		FROM talk_questions tq
+		JOIN questions x ON x.id = tq.question_id
+		JOIN issues i ON i.id = x.issue_id
+		JOIN projects p ON p.id = i.project_id`+talkQuestionOwnerJoins+`
+		WHERE `+f.String()+`
+		ORDER BY tq.created_at DESC, tq.question_id DESC LIMIT 200`, f.args...)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]TalkMessage, 0, len(rows))
+	for _, r := range rows {
+		msgID := talkQuestionIDPrefix + r.ID
+		if before != "" {
+			if hasAnchor {
+				if r.EntryAt > anchorAt || (r.EntryAt == anchorAt && msgID >= anchorID) {
+					continue
+				}
+			} else if msgID >= before {
+				continue
+			}
+		}
+		x := r.Question
+		x.Options = orEmpty(fromJSON[[]string](x.OptionsRaw))
+		issueID := x.IssueID
+		out = append(out, TalkMessage{
+			ID:        msgID,
+			Kind:      x.Kind,
+			AgentID:   x.AskedBy,
+			AgentName: PersonName(r.AskedKind, r.AskedName, r.AskedOwnerName),
+			IssueID:   &issueID,
+			IssueKey:  r.IssueKey,
+			Question:  &x,
+			CreatedAt: r.EntryAt,
+		})
+	}
+	return out, nil
+}
+
+func talkQuestionCreatedAt(ctx context.Context, q *store.Q, talkID, before string) (int64, bool, error) {
+	qID, ok := strings.CutPrefix(before, talkQuestionIDPrefix)
+	if !ok || qID == "" {
+		return 0, false, nil
+	}
+	var at int64
+	err := q.Get(ctx, &at, `SELECT created_at FROM talk_questions WHERE question_id = ? AND talk_id = ?`, qID, talkID)
+	if store.NotFound(err) {
+		return 0, false, nil
+	}
+	return at, err == nil, err
+}

@@ -711,6 +711,22 @@ export function usePostTalkMessage(projectId: string, agentId: string) {
   });
 }
 
+export function useMarkTalkRead(projectId: string, agentId: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: () => api.post<void>(`/projects/${projectId}/talks/${agentId}/read`),
+    meta: { silent: true },
+    onSuccess: () => {
+      queryClient.setQueryData<ProjectTalk[]>(keys.projectTalks(projectId), (old) =>
+        old?.map((talk) => (talk.agent_id === agentId ? { ...talk, unread: false } : talk)),
+      );
+      queryClient.setQueryData<ProjectTalk>(keys.projectTalk(projectId, agentId), (old) =>
+        old ? { ...old, unread: false } : old,
+      );
+    },
+  });
+}
+
 /** Uploads a file in the workspace so a talk or job message can reference it by URL. */
 export function useAttachWorkspaceFile(workspaceId: string) {
   const { mutateAsync } = useMutation({

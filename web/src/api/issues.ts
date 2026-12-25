@@ -402,10 +402,10 @@ export function useProjectLinks(workspaceId: string, projectId: string) {
 
 // Writing
 
-function useRefreshIssues() {
+function useRefreshIssues(extraKeys: readonly (readonly string[])[] = []) {
   const queryClient = useQueryClient();
   return () => {
-    for (const queryKey of [["issues"], ["issue"], ["page"], ["workspace"]]) {
+    for (const queryKey of [["issues"], ["issue"], ["page"], ["workspace"], ...extraKeys]) {
       void queryClient.invalidateQueries({ queryKey });
     }
   };
@@ -591,9 +591,17 @@ export function useBulkIssues() {
 
 export function useIssueAction<Input, Answer>(
   mutationFn: (input: Input, change: Change) => Promise<Answer>,
-  { told, ...meta }: { silent?: boolean; told?: (answer: Answer, input: Input) => Told } = {},
+  {
+    told,
+    extraKeys,
+    ...meta
+  }: {
+    silent?: boolean;
+    told?: (answer: Answer, input: Input) => Told;
+    extraKeys?: readonly (readonly string[])[];
+  } = {},
 ) {
-  const refresh = useRefreshIssues();
+  const refresh = useRefreshIssues(extraKeys);
   const onError = (error: Error) => {
     // Somebody else was first, so what the screen offers is old.
     if (isApiError(error) && [403, 404, 409].includes(error.status)) refresh();
@@ -755,8 +763,10 @@ export function useAgentAction() {
 
 /** Answers the question of an agent, which then goes on. The answer becomes a comment too. */
 export function useAnswerQuestion() {
-  return useIssueAction(({ id, answer }: { id: string; answer: string }) =>
-    api.post<Question>(`/questions/${id}/answer`, { answer }),
+  return useIssueAction(
+    ({ id, answer }: { id: string; answer: string }) =>
+      api.post<Question>(`/questions/${id}/answer`, { answer }),
+    { extraKeys: [["talks"]] },
   );
 }
 

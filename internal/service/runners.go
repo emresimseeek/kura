@@ -1895,7 +1895,7 @@ func (s *Service) RetryJobWith(ctx context.Context, a Actor, id string, in Retry
 					if err := is.goesOn(ctx, q, a); err != nil {
 						return err
 					}
-					if err := releaseAgent(ctx, q, a, &is); err != nil {
+					if err := s.releaseAgent(ctx, q, a, &is); err != nil {
 						return err
 					}
 					if err := q.Exec(ctx, `UPDATE issues SET agent_state = ?, agent_state_at = ? WHERE id = ?`, agentQueued, s.clock().UnixMilli(), is.ID); err != nil {
