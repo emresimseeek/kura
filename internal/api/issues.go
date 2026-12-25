@@ -96,6 +96,12 @@ func registerIssues(r *router) {
 	}) (service.Claim, error) {
 		return r.s.ClaimIssue(ctx, a, in.Issue, *cmp.Or(in.Body, &service.ClaimInput{}))
 	})
+	route(r, "POST", "/issues/{issue}/review", "Record a review verdict", func(ctx context.Context, a service.Actor, in *struct {
+		IssuePath
+		Body service.ReviewInput
+	}) (service.IssueReview, error) {
+		return r.s.ReviewIssue(ctx, a, in.Issue, in.Body)
+	})
 	route(r, "POST", "/projects/{id}/claim", "Claim the next ready issue", func(ctx context.Context, a service.Actor, in *struct {
 		IDPath
 		Body *service.ClaimInput

@@ -345,3 +345,22 @@ CREATE TABLE brain_changes (
 CREATE INDEX brain_changes_agent ON brain_changes (agent_id, project_id, created_at);
 CREATE INDEX brain_changes_job ON brain_changes (job_id, created_at);
 CREATE INDEX brain_changes_status ON brain_changes (agent_id, status, created_at);
+
+-- Automated code review settings and history (KUR-132).
+ALTER TABLE projects ADD COLUMN agents_reviewer_id TEXT REFERENCES users (id) ON DELETE SET NULL;
+ALTER TABLE projects ADD COLUMN agents_reviewer_set_by TEXT REFERENCES users (id) ON DELETE SET NULL;
+ALTER TABLE projects ADD COLUMN agents_review_rounds BIGINT NOT NULL DEFAULT 3 CHECK (agents_review_rounds >= 1 AND agents_review_rounds <= 10);
+
+CREATE TABLE issue_reviews (
+  id TEXT PRIMARY KEY,
+  issue_id TEXT NOT NULL REFERENCES issues (id) ON DELETE CASCADE,
+  reviewer_id TEXT REFERENCES users (id) ON DELETE SET NULL,
+  author_id TEXT REFERENCES users (id) ON DELETE SET NULL,
+  job_id TEXT REFERENCES agent_jobs (id) ON DELETE SET NULL,
+  head_sha TEXT NOT NULL DEFAULT '',
+  verdict TEXT NOT NULL CHECK (verdict IN ('ok', 'changes')),
+  findings TEXT NOT NULL DEFAULT '[]',
+  comment_id TEXT REFERENCES comments (id) ON DELETE SET NULL,
+  created_at BIGINT NOT NULL
+);
+CREATE INDEX issue_reviews_issue ON issue_reviews (issue_id, id);

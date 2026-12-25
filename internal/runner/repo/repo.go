@@ -163,6 +163,8 @@ type PrepareRequest struct {
 	DefaultBranch string
 	Branch        string
 	IssueKey      string
+	WorktreeKey   string
+	ReadOnly      bool
 	ReadToken     string
 }
 
@@ -196,7 +198,11 @@ func (m *Manager) Prepare(ctx context.Context, req PrepareRequest) (PrepareResul
 	if err != nil {
 		return res, err
 	}
-	wtPath, err := m.WorktreePath(req.IssueKey)
+	wtKey := req.IssueKey
+	if req.WorktreeKey != "" {
+		wtKey = req.WorktreeKey
+	}
+	wtPath, err := m.WorktreePath(wtKey)
 	if err != nil {
 		return res, err
 	}
@@ -210,6 +216,12 @@ func (m *Manager) Prepare(ctx context.Context, req PrepareRequest) (PrepareResul
 	wtExists, err := pathExistsNoFollow(wtPath)
 	if err != nil {
 		return res, err
+	}
+	if wtExists && req.ReadOnly {
+		if err := os.RemoveAll(wtPath); err != nil {
+			return res, err
+		}
+		wtExists = false
 	}
 	if wtExists {
 		if err := validateWorkDir(wtPath); err != nil {
@@ -311,12 +323,25 @@ func (m *Manager) Prepare(ctx context.Context, req PrepareRequest) (PrepareResul
 	}
 	// Strip the local remote reference so the agent's copy points nowhere.
 	wtGitDir := filepath.Join(wtPath, ".git")
+	if req.ReadOnly {
+		// Provide the default branch locally so diffs work offline without keeping origin.
+		_, _, _ = m.gitRun(ctx, gitOpts{
+			gitDir:    wtGitDir,
+			allowFile: true,
+			emptyHome: m.emptyHome,
+		}, "fetch", "--no-tags", "--", repoPath, "refs/remotes/origin/"+req.DefaultBranch+":refs/heads/"+req.DefaultBranch)
+	}
 	_, _, _ = m.gitRun(ctx, gitOpts{gitDir: wtGitDir, emptyHome: m.emptyHome}, "remote", "remove", "origin")
 	return res, nil
 }
 
 // ReopenExisting validates an existing work directory on restart when the remote is unreachable.
 func (m *Manager) ReopenExisting(ctx context.Context, repoName, issueKey, branch, defaultBranch string) (string, error) {
+	return m.ReopenExistingAt(ctx, repoName, issueKey, issueKey, branch, defaultBranch)
+}
+
+// ReopenExistingAt validates an existing work directory at worktreeKey when the remote is unreachable.
+func (m *Manager) ReopenExistingAt(ctx context.Context, repoName, issueKey, worktreeKey, branch, defaultBranch string) (string, error) {
 	if err := ValidateJobBranch(branch, issueKey, defaultBranch); err != nil {
 		return "", err
 	}
@@ -324,7 +349,10 @@ func (m *Manager) ReopenExisting(ctx context.Context, repoName, issueKey, branch
 	if err != nil {
 		return "", err
 	}
-	wtPath, err := m.WorktreePath(issueKey)
+	if worktreeKey == "" {
+		worktreeKey = issueKey
+	}
+	wtPath, err := m.WorktreePath(worktreeKey)
 	if err != nil {
 		return "", err
 	}
@@ -373,6 +401,7 @@ type ResetRequest struct {
 	DefaultBranch string
 	Branch        string
 	IssueKey      string
+	WorktreeKey   string
 }
 
 // ResetResult reports whether any working-tree changes were discarded.
@@ -595,7 +624,11 @@ func (m *Manager) ResetWorktree(ctx context.Context, req ResetRequest) (ResetRes
 	if err != nil {
 		return res, err
 	}
-	wtPath, err := m.WorktreePath(req.IssueKey)
+	wtKey := req.IssueKey
+	if req.WorktreeKey != "" {
+		wtKey = req.WorktreeKey
+	}
+	wtPath, err := m.WorktreePath(wtKey)
 	if err != nil {
 		return res, err
 	}
@@ -1732,6 +1765,28 @@ func (m *Manager) CheckUnpushed(ctx context.Context, repoName, issueKey, branch,
 		return true, "unpushed commits", nil
 	}
 	return false, "", nil
+}
+
+// RemoveReadOnlyWorktree removes a disposable review working copy without
+// touching the author's branch ref in repos/<name>.git.
+func (m *Manager) RemoveReadOnlyWorktree(ctx context.Context, worktreeKey string) (bool, int64, string, error) {
+	wtPath, err := m.WorktreePath(worktreeKey)
+	if err != nil {
+		return false, 0, "invalid worktree", err
+	}
+	exists, err := pathExistsNoFollow(wtPath)
+	if err != nil {
+		return false, 0, "cannot inspect worktree", err
+	}
+	var freed int64
+	if exists {
+		freed, _ = DirSize(wtPath)
+		if err := os.RemoveAll(wtPath); err != nil {
+			return false, 0, "worktree remove failed", err
+		}
+	}
+	_ = ctx
+	return true, freed, "", nil
 }
 
 // RemoveWorktree removes a clean finished working copy, deletes its local branch ref,

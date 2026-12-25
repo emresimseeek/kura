@@ -180,6 +180,7 @@ func newServer(s *service.Service, schemas *sdk.SchemaCache, deletable, jobKey b
 	t.pages()
 	if jobKey {
 		t.brain()
+		t.review()
 	}
 	t.standards()
 	t.filters()

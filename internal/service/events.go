@@ -224,7 +224,7 @@ func (s *Service) notify(ctx context.Context, q *store.Q, a Actor, e Event, audi
 		err = q.Select(ctx, &users, `SELECT owner_id FROM users WHERE id = ? AND owner_id IS NOT NULL`, e.NewValue)
 	case e.Kind == "agent.quiet", e.Kind == "agent.asked":
 		users, err = responsibleFor(ctx, q, *e.IssueID, audience)
-	case oneOf(e.Kind, "issue.children_done", "issue.planned"):
+	case oneOf(e.Kind, "issue.children_done", "issue.planned", "issue.review_needed"):
 		users = e.Tell
 	case kind == "assigned":
 		users = []string{*e.NewValue}
@@ -248,7 +248,7 @@ func (e Event) notificationKind() string {
 	switch {
 	case e.Kind == "mentioned":
 		return "mentioned"
-	case e.Field == "assignee_id" && e.NewValue != nil, oneOf(e.Kind, "agent.approval_needed", "agent.quiet", "agent.asked", "issue.planned"):
+	case e.Field == "assignee_id" && e.NewValue != nil, oneOf(e.Kind, "agent.approval_needed", "agent.quiet", "agent.asked", "issue.planned", "issue.review_needed"):
 		return "assigned"
 	case e.Kind == "comment.created":
 		return "commented"
@@ -479,6 +479,8 @@ func (e Event) mailReason(locale string) string {
 		}
 	case "issue.planned":
 		kind = "planned"
+	case "issue.review_needed":
+		kind = "asked"
 	case "issue.children_done":
 		kind = "children"
 	case "repository.moved":

@@ -1123,9 +1123,10 @@ func (r *Runner) flushOrphan(ctx context.Context, st *jobState, spool *stepSpool
 }
 
 func (r *Runner) saveWorktreeRecord(rec worktreeRecord) {
+	key := rec.storageKey()
 	r.wtMu.Lock()
 	defer r.wtMu.Unlock()
-	if prev, ok := r.worktrees[rec.IssueKey]; ok {
+	if prev, ok := r.worktrees[key]; ok {
 		if rec.BaseOID == "" {
 			rec.BaseOID = prev.BaseOID
 		}
@@ -1137,7 +1138,7 @@ func (r *Runner) saveWorktreeRecord(rec worktreeRecord) {
 			rec.ConflictFiles = slices.Clone(prev.ConflictFiles)
 		}
 	}
-	r.worktrees[rec.IssueKey] = rec
+	r.worktrees[key] = rec
 	if err := saveWorktrees(r.stateDir, r.worktrees); err != nil {
 		r.log.Warn("could not save worktree index", "err", err)
 	}
@@ -1253,34 +1254,42 @@ func (r *Runner) cleanupWorktrees(ctx context.Context, forceLimit bool) {
 	changed := false
 	removedKeys := make(map[string]bool)
 
+	removeRec := func(rec worktreeRecord) (bool, int64, string, error) {
+		if rec.WorktreeKey != "" {
+			return r.repo.RemoveReadOnlyWorktree(ctx, rec.WorktreeKey)
+		}
+		return r.repo.RemoveWorktree(ctx, rec.RepoName, rec.IssueKey, rec.Branch, rec.DefaultBranch, rec.BaseOID, rec.RemoteOID)
+	}
+
 	// Pass 1: remove finished worktrees older than WorktreeDays.
 	for _, rec := range snapshot {
 		if rec.FinishedAt > cutoff {
 			continue
 		}
-		done, ok := r.tryBeginClean(rec.IssueKey)
+		key := rec.storageKey()
+		done, ok := r.tryBeginClean(key)
 		if !ok {
 			continue
 		}
-		removed, _, reason, err := r.repo.RemoveWorktree(ctx, rec.RepoName, rec.IssueKey, rec.Branch, rec.DefaultBranch, rec.BaseOID, rec.RemoteOID)
-		r.endClean(rec.IssueKey, done)
+		removed, _, reason, err := removeRec(rec)
+		r.endClean(key, done)
 		if removed {
 			r.wtMu.Lock()
-			delete(r.worktrees, rec.IssueKey)
+			delete(r.worktrees, key)
 			r.wtMu.Unlock()
-			removedKeys[rec.IssueKey] = true
+			removedKeys[key] = true
 			changed = true
 			continue
 		}
 		if reason != "" && reason != rec.UnpushedReason {
 			r.wtMu.Lock()
-			if cur, exists := r.worktrees[rec.IssueKey]; exists {
+			if cur, exists := r.worktrees[key]; exists {
 				cur.UnpushedReason = reason
-				r.worktrees[rec.IssueKey] = cur
+				r.worktrees[key] = cur
 				changed = true
 			}
 			r.wtMu.Unlock()
-			r.log.Warn("keeping worktree with unsaved work", "issue", rec.IssueKey, "reason", reason, "err", err)
+			r.log.Warn("keeping worktree with unsaved work", "issue", key, "reason", reason, "err", err)
 		}
 	}
 
@@ -1293,7 +1302,7 @@ func (r *Runner) cleanupWorktrees(ctx context.Context, forceLimit bool) {
 	if err == nil && (size >= limitBytes || forceLimit) {
 		var candidates []worktreeRecord
 		for _, rec := range snapshot {
-			if removedKeys[rec.IssueKey] {
+			if removedKeys[rec.storageKey()] {
 				continue
 			}
 			candidates = append(candidates, rec)
@@ -1305,15 +1314,16 @@ func (r *Runner) cleanupWorktrees(ctx context.Context, forceLimit bool) {
 			if size < limitBytes {
 				break
 			}
-			done, ok := r.tryBeginClean(rec.IssueKey)
+			key := rec.storageKey()
+			done, ok := r.tryBeginClean(key)
 			if !ok {
 				continue
 			}
-			removed, freed, reason, rmErr := r.repo.RemoveWorktree(ctx, rec.RepoName, rec.IssueKey, rec.Branch, rec.DefaultBranch, rec.BaseOID, rec.RemoteOID)
-			r.endClean(rec.IssueKey, done)
+			removed, freed, reason, rmErr := removeRec(rec)
+			r.endClean(key, done)
 			if removed {
 				r.wtMu.Lock()
-				delete(r.worktrees, rec.IssueKey)
+				delete(r.worktrees, key)
 				r.wtMu.Unlock()
 				size = max(0, size-freed)
 				changed = true
@@ -1321,13 +1331,13 @@ func (r *Runner) cleanupWorktrees(ctx context.Context, forceLimit bool) {
 			}
 			if reason != "" && reason != rec.UnpushedReason {
 				r.wtMu.Lock()
-				if cur, exists := r.worktrees[rec.IssueKey]; exists {
+				if cur, exists := r.worktrees[key]; exists {
 					cur.UnpushedReason = reason
-					r.worktrees[rec.IssueKey] = cur
+					r.worktrees[key] = cur
 					changed = true
 				}
 				r.wtMu.Unlock()
-				r.log.Warn("keeping worktree with unsaved work", "issue", rec.IssueKey, "reason", reason, "err", rmErr)
+				r.log.Warn("keeping worktree with unsaved work", "issue", key, "reason", reason, "err", rmErr)
 			}
 		}
 		if size >= limitBytes {

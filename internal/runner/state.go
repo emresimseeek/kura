@@ -42,6 +42,7 @@ type jobState struct {
 // worktreeRecord tracks a working copy across jobs for merge conflict state and cleanup.
 type worktreeRecord struct {
 	IssueKey          string   `json:"issue_key"`
+	WorktreeKey       string   `json:"worktree_key,omitempty"`
 	RepoName          string   `json:"repo_name"`
 	Branch            string   `json:"branch"`
 	DefaultBranch     string   `json:"default_branch"`
@@ -52,6 +53,13 @@ type worktreeRecord struct {
 	LastJobID         string   `json:"last_job_id,omitempty"`
 	FinishedAt        int64    `json:"finished_at"`
 	UnpushedReason    string   `json:"unpushed_reason,omitempty"`
+}
+
+func (w worktreeRecord) storageKey() string {
+	if w.WorktreeKey != "" {
+		return w.WorktreeKey
+	}
+	return w.IssueKey
 }
 
 func validateJobID(id string) error {

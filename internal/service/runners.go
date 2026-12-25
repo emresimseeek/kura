@@ -2281,6 +2281,7 @@ func (s *Service) handoffJob(ctx context.Context, ra RunnerActor, seq, now int64
 			newSession = true
 			prompt     string
 			brainStats JobBrainStats
+			headSHA    = j.HeadSHA
 		)
 		if isTalk {
 			err = q.Get(ctx, &session, `SELECT session FROM project_talks WHERE id = ? AND runner_id = ? AND program = ?`, *j.TalkID, ra.RunnerID, setup.Program)
@@ -2293,22 +2294,29 @@ func (s *Service) handoffJob(ctx context.Context, ra RunnerActor, seq, now int64
 				return err
 			}
 		} else {
-			// Decide session continuation: keep only for the same agent, issue, program and runner
-			// when updated within brainSessionMaxIdle.
-			var sessRow struct {
-				RunnerID  *string `db:"runner_id"`
-				Session   string  `db:"session"`
-				UpdatedAt int64   `db:"updated_at"`
-			}
-			err = q.Get(ctx, &sessRow, `SELECT runner_id, session, updated_at FROM agent_sessions WHERE agent_id = ? AND issue_id = ? AND program = ?`,
-				*j.AgentID, is.ID, setup.Program)
-			if err == nil {
-				if deref(sessRow.RunnerID) == ra.RunnerID && sessRow.Session != "" && now-sessRow.UpdatedAt < brainSessionMaxIdle.Milliseconds() {
-					session = sessRow.Session
-					newSession = false
+			if j.Reason == jobReasonReview {
+				// Start each review round fresh and pin the commit being reviewed.
+				if curHead, _, headErr := currentIssueHeadSHA(ctx, q, is.ID); headErr == nil && curHead != "" {
+					headSHA = curHead
 				}
-			} else if !store.NotFound(err) {
-				return err
+			} else {
+				// Decide session continuation: keep only for the same agent, issue, program and runner
+				// when updated within brainSessionMaxIdle.
+				var sessRow struct {
+					RunnerID  *string `db:"runner_id"`
+					Session   string  `db:"session"`
+					UpdatedAt int64   `db:"updated_at"`
+				}
+				err = q.Get(ctx, &sessRow, `SELECT runner_id, session, updated_at FROM agent_sessions WHERE agent_id = ? AND issue_id = ? AND program = ?`,
+					*j.AgentID, is.ID, setup.Program)
+				if err == nil {
+					if deref(sessRow.RunnerID) == ra.RunnerID && sessRow.Session != "" && now-sessRow.UpdatedAt < brainSessionMaxIdle.Milliseconds() {
+						session = sessRow.Session
+						newSession = false
+					}
+				} else if !store.NotFound(err) {
+					return err
+				}
 			}
 			prompt, brainStats, err = composeJobPrompt(ctx, q, j, is, p, agName, issueK)
 			if err != nil {
@@ -2322,11 +2330,11 @@ func (s *Service) handoffJob(ctx context.Context, ra RunnerActor, seq, now int64
 		brainStats.NewSession = newSession
 		brainStats.Outside = outside
 
-		if err := q.Exec(ctx, `UPDATE agent_jobs SET attempt = ?, program = ?, key_id = ?, repo_id = ?, branch = ?, handed_at = ?, handed_seq = ?,
+		if err := q.Exec(ctx, `UPDATE agent_jobs SET attempt = ?, program = ?, key_id = ?, repo_id = ?, branch = ?, head_sha = ?, handed_at = ?, handed_seq = ?,
 			brain_role_bytes = ?, brain_common_bytes = ?, brain_project_bytes = ?, brain_task_bytes = ?, brain_skills_bytes = ?,
 			brain_new_session = ?, brain_outside = ?,
 			detail = CASE WHEN detail IN (?, ?, ?, ?, ?, ?) THEN '' ELSE detail END WHERE id = ?`,
-			attempt, setup.Program, keyID, optional(chosenRepoID), chosenBranch, now, seq,
+			attempt, setup.Program, keyID, optional(chosenRepoID), chosenBranch, headSHA, now, seq,
 			brainStats.RoleBytes, brainStats.CommonBytes, brainStats.ProjectBytes, brainStats.TaskBytes, brainStats.SkillsBytes,
 			brainStats.NewSession, brainStats.Outside,
 			waitBlocker, waitBacklog, waitIssueBusy, waitDayLimit, waitMonthLimit, waitQuietHours, j.ID); err != nil {
@@ -2367,6 +2375,13 @@ func (s *Service) handoffJob(ctx context.Context, ra RunnerActor, seq, now int64
 			handed = true
 			return s.publishJobTarget(ctx, q, j.ID, nil, j.TalkID, p.ID, "job.changed", nil)
 		}
+		projectRights := p.AgentsRights
+		if j.Reason == jobReasonReview {
+			projectRights = rightsLocal
+			if repo != nil {
+				repo.MergeDefault = false
+			}
+		}
 		out = RunnerJob{
 			ID:           j.ID,
 			Attempt:      attempt,
@@ -2374,7 +2389,7 @@ func (s *Service) handoffJob(ctx context.Context, ra RunnerActor, seq, now int64
 			Key:          keyToken,
 			MCPURL:       s.Cfg.BaseURL + "/mcp",
 			Issue:        RunnerJobIssue{ID: is.ID, Key: issueK, Title: is.Title, URL: s.Cfg.BaseURL + "/i/" + is.ID},
-			Project:      RunnerJobProject{Key: p.Key, Rights: p.AgentsRights, Build: p.AgentsBuild, Network: p.AgentsNetwork},
+			Project:      RunnerJobProject{Key: p.Key, Rights: projectRights, Build: p.AgentsBuild, Network: p.AgentsNetwork},
 			Agent:        RunnerJobAgent{ID: *j.AgentID, Name: agName, GitName: setup.GitName, GitEmail: setup.GitEmail},
 			Program:      setup.Program,
 			Model:        setup.Model,
@@ -2890,7 +2905,7 @@ func (s *Service) followUpJob(ctx context.Context, q *store.Q, ra RunnerActor, e
 			mergeDefault = true
 		}
 	}
-	for _, want := range []string{"assigned", "answered", "message", "conflict", "ci", "child_done", "child_question", "child_failed", "mentioned", "comment"} {
+	for _, want := range []string{"assigned", "answered", "message", "review_changes", "review", "conflict", "ci", "child_done", "child_question", "child_failed", "mentioned", "comment"} {
 		if slices.ContainsFunc(inputs, func(in struct {
 			ID   string `db:"id"`
 			Kind string `db:"kind"`
@@ -3461,6 +3476,18 @@ func (s *Service) jobAccessOK(ctx context.Context, q *store.Q, runnerID, runnerO
 	}
 	if lvl < canWrite {
 		return false, AgentSetup{}, Issue{}, Project{}, "", nil
+	}
+	if j.Reason == jobReasonReview {
+		if p.AgentsReviewerID == nil {
+			return false, AgentSetup{}, Issue{}, Project{}, "", nil
+		}
+		same, err := sameAgent(ctx, q, *p.AgentsReviewerID, *j.AgentID)
+		if err != nil || !same {
+			return false, AgentSetup{}, Issue{}, Project{}, "", err
+		}
+		if _, ok, err := s.reviewerCanStart(ctx, q, p, *j.AgentID); err != nil || !ok {
+			return false, AgentSetup{}, Issue{}, Project{}, "", err
+		}
 	}
 	return true, setup, is, p, ag.Name, nil
 }

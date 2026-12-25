@@ -677,6 +677,17 @@ func (j *runningJob) execute(jobDir string) (EndRequest, bool) {
 				}
 				shouldFinish := !ev.More && (ev.Failed || (!j.hasInbox() && !j.hasQueuedInputs()))
 				isFinalMain := shouldFinish && !ev.Failed && turnPushErr == nil
+				if j.isReview() {
+					j.resetReviewWorktree()
+					if isFinalMain {
+						mainCommitted = true
+					}
+					if shouldFinish {
+						mainDone = !ev.Failed
+						startFinish()
+					}
+					continue
+				}
 				if err := j.commitAndMaybePush(isFinalMain); err != nil {
 					if errors.Is(err, repo.ErrTamperedWorktree) {
 						turnPushErr = err
@@ -798,7 +809,11 @@ func (j *runningJob) execute(jobDir string) (EndRequest, bool) {
 	}
 	if reason == stopShutdown || reason == stopReplaced {
 		if reason == stopShutdown && !mainCommitted && !closingTurnRan {
-			j.commitLocalOnStop()
+			if j.isReview() {
+				j.resetReviewWorktree()
+			} else {
+				j.commitLocalOnStop()
+			}
 		}
 		return EndRequest{Attempt: j.job.Attempt, Outcome: OutcomeStopped, Detail: detail, Usage: res.Usage, BrainTurn: brainTurn}, true
 	}
@@ -807,7 +822,11 @@ func (j *runningJob) execute(jobDir string) (EndRequest, bool) {
 	}
 	if reason == stopTimeout {
 		if !mainCommitted && !closingTurnRan {
-			j.commitLocalOnStop()
+			if j.isReview() {
+				j.resetReviewWorktree()
+			} else {
+				j.commitLocalOnStop()
+			}
 		}
 		return EndRequest{Attempt: j.job.Attempt, Outcome: OutcomeTime, Detail: "time limit reached", Usage: res.Usage, BrainTurn: brainTurn}, false
 	}
@@ -816,7 +835,11 @@ func (j *runningJob) execute(jobDir string) (EndRequest, bool) {
 			return EndRequest{Attempt: j.job.Attempt, Outcome: OutcomeFailed, Detail: turnPushErr.Error(), Usage: res.Usage, BrainTurn: brainTurn}, false
 		}
 		if !mainCommitted && !closingTurnRan {
-			j.commitLocalOnStop()
+			if j.isReview() {
+				j.resetReviewWorktree()
+			} else {
+				j.commitLocalOnStop()
+			}
 		}
 		if detail == "" {
 			detail = "stopped"
@@ -827,7 +850,9 @@ func (j *runningJob) execute(jobDir string) (EndRequest, bool) {
 	// Unread queued inputs stay unacknowledged so the server hands them to the next job.
 	// Final commit + push + PR check (skipped if already committed before the closing turn).
 	if j.job.Repo != nil && !mainCommitted && !closingTurnRan {
-		if err := j.commitAndMaybePush(true); err != nil {
+		if j.isReview() {
+			j.resetReviewWorktree()
+		} else if err := j.commitAndMaybePush(true); err != nil {
 			if reason, detail := j.stopInfo(); reason != stopNone {
 				return j.stoppedEndWithUsage(reason, detail, res.Usage), reason == stopShutdown || reason == stopReplaced
 			}
@@ -897,6 +922,45 @@ func (j *runningJob) commitLocalOnStop() {
 	if com.Committed {
 		j.runner.clearWorktreeConflicts(j.job.Issue.Key)
 		j.recordStep(StepStatus, "Committed "+shortOID(com.HeadOID), msg, j.runner.now(), 0)
+	}
+}
+
+func (j *runningJob) isReview() bool {
+	return j.job.Reason == "review"
+}
+
+func (j *runningJob) worktreeKey() string {
+	if j.isReview() {
+		return j.job.Issue.Key + "-review"
+	}
+	return j.job.Issue.Key
+}
+
+func (j *runningJob) resetReviewWorktree() {
+	if j.job.Repo == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	res, err := j.runner.repo.ResetWorktree(ctx, repo.ResetRequest{
+		RepoName:      j.job.Repo.Name,
+		DefaultBranch: j.job.Repo.DefaultBranch,
+		Branch:        j.job.Repo.Branch,
+		IssueKey:      j.job.Issue.Key,
+		WorktreeKey:   j.worktreeKey(),
+	})
+	if err != nil {
+		j.runner.log.Warn("reset review worktree failed", "job", j.job.ID, "err", j.redactor.Scrub(err.Error()))
+		j.recordStep(StepError, "Review changed files; reset failed", j.redactor.Scrub(err.Error()), j.runner.now(), 0)
+		return
+	}
+	if res.Changed {
+		summary := strings.Join(res.Files, ", ")
+		if len(res.Files) > 20 {
+			summary = fmt.Sprintf("%s (+%d more)", strings.Join(res.Files[:20], ", "), len(res.Files)-20)
+		}
+		j.recordStep(StepStatus, "Discarded review edits", j.redactor.Scrub(summary), j.runner.now(), 0)
 	}
 }
 
@@ -1008,13 +1072,14 @@ func (j *runningJob) deliverPendingInputs(session program.Session) {
 }
 
 func (j *runningJob) prepareRepo() (string, error) {
+	wtKey := j.worktreeKey()
 	readTok, err := j.getGitTokenWithRetry("read")
 	if err != nil {
 		if j.ctx.Err() != nil || errors.Is(err, ErrReplaced) || errors.Is(err, ErrStopped) {
 			return "", err
 		}
-		if _, reopenErr := j.runner.repo.ReopenExisting(j.ctx, j.job.Repo.Name, j.job.Issue.Key, j.job.Repo.Branch, j.job.Repo.DefaultBranch); reopenErr == nil {
-			wt, _ := j.runner.repo.WorktreePath(j.job.Issue.Key)
+		if _, reopenErr := j.runner.repo.ReopenExistingAt(j.ctx, j.job.Repo.Name, j.job.Issue.Key, wtKey, j.job.Repo.Branch, j.job.Repo.DefaultBranch); reopenErr == nil {
+			wt, _ := j.runner.repo.WorktreePath(wtKey)
 			return wt, nil
 		}
 		return "", err
@@ -1027,12 +1092,14 @@ func (j *runningJob) prepareRepo() (string, error) {
 		DefaultBranch: j.job.Repo.DefaultBranch,
 		Branch:        j.job.Repo.Branch,
 		IssueKey:      j.job.Issue.Key,
+		WorktreeKey:   wtKey,
+		ReadOnly:      j.isReview(),
 		ReadToken:     readTok,
 	})
 	if err != nil {
 		// Only fall back to ReopenExisting when the remote itself is unreachable.
 		if errors.Is(err, repo.ErrRemoteUnreachable) && j.ctx.Err() == nil {
-			if wt, reopenErr := j.runner.repo.ReopenExisting(j.ctx, j.job.Repo.Name, j.job.Issue.Key, j.job.Repo.Branch, j.job.Repo.DefaultBranch); reopenErr == nil {
+			if wt, reopenErr := j.runner.repo.ReopenExistingAt(j.ctx, j.job.Repo.Name, j.job.Issue.Key, wtKey, j.job.Repo.Branch, j.job.Repo.DefaultBranch); reopenErr == nil {
 				j.recordStep(StepStatus, "Using existing worktree", "Could not refresh remote; continuing locally", j.runner.now(), 0)
 				return wt, nil
 			}
@@ -1049,6 +1116,11 @@ func (j *runningJob) prepareRepo() (string, error) {
 		j.state.LastPushedOID = res.RemoteOID
 	}
 	j.stateMu.Unlock()
+
+	if j.isReview() {
+		_ = j.saveState()
+		return res.WorktreeDir, nil
+	}
 
 	// While unresolved conflicts remain open for this issue, integrate nothing more;
 	// let the agent start with the conflict prompt and merge default later once resolved.
@@ -1617,6 +1689,9 @@ func (j *runningJob) updateWorktreeRecord(finished bool) {
 		BaseOID:       j.state.BaseOID,
 		RemoteOID:     j.state.RemoteOID,
 		LastJobID:     j.job.ID,
+	}
+	if j.isReview() {
+		rec.WorktreeKey = j.worktreeKey()
 	}
 	if finished {
 		rec.FinishedAt = j.runner.now().UnixMilli()

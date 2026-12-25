@@ -114,6 +114,8 @@ type IssueDetail struct {
 	Stop *AgentStop `json:"stop" doc:"Who stopped the agent. null unless agent_state is stopped"`
 	// Job is the open runner job of the issue, or the newest one when none is open.
 	Job *AgentJob `json:"job" doc:"The current or newest runner job for this issue. null when there is none"`
+	// Review is the latest review verdict on the issue.
+	Review *IssueReview `json:"review" doc:"The latest review verdict on this issue. null when none exists"`
 	// GitHub is where the issue came from.
 	GitHub  *IssueGitHub `json:"github" doc:"The issue at GitHub that this one follows. null for one that was made here"`
 	Outside bool         `json:"outside" doc:"Somebody without write rights at GitHub wrote this issue, or the one that it is a copy of"`
@@ -480,6 +482,9 @@ func (s *Service) Issue(ctx context.Context, a Actor, ref string) (IssueDetail, 
 		return d, err
 	}
 	if d.Job, err = latestIssueJob(ctx, q, is.ID, s.clock().UnixMilli()); err != nil {
+		return d, err
+	}
+	if d.Review, err = s.latestIssueReview(ctx, q, acc.Project, is.ID); err != nil {
 		return d, err
 	}
 	d.SecondsTaken, err = secondsTaken(ctx, q, d.Issue)
@@ -2029,6 +2034,9 @@ func (s *Service) changeIssue(ctx context.Context, q *store.Q, a Actor, acc proj
 			return err
 		}
 		if err := s.refreshJobWait(ctx, q, is.ID); err != nil {
+			return err
+		}
+		if err := s.afterStatusToReview(ctx, q, a, p, before, *is); err != nil {
 			return err
 		}
 	}
