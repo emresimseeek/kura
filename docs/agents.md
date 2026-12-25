@@ -799,6 +799,8 @@ This is the only text in Kura that agents are told to follow. No API key can wri
 even one of the owner, so an agent cannot change the rules for the next one. Write no
 passwords or keys into it: everyone who can read the project can read it.
 
+To run your agents automatically on your own machine or container, see [runner.md](runner.md).
+
 ## Webhooks
 
 Kura can notify a URL about what happens in a workspace. An administrator adds
