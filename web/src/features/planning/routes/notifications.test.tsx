@@ -43,8 +43,8 @@ function makeNotice(id: string, kind: string, details: Notification["details"]):
 const signedOutNotice = makeNotice("n-1", "runner.signed_out", {
   runner_id: "r-1",
   runner: "laptop",
-  program: "claude code",
-  detail: "Waiting: claude code is signed out on this runner",
+  program: "codex",
+  detail: "Waiting: codex is signed out on this runner",
 });
 const awayNotice = makeNotice("n-2", "runner.away", {
   runner_id: "r-1",
@@ -134,7 +134,7 @@ describe("runner notices in Inbox and Home", () => {
     renderApp("/w/acme/inbox");
 
     expect(await screen.findByText("Bir runner'daki program çıkış yapmış")).toBeInTheDocument();
-    expect(screen.getByText("laptop üzerinde Claude Code · Yeniden giriş yap")).toBeInTheDocument();
+    expect(screen.getByText("laptop üzerinde Codex · Yeniden giriş yap")).toBeInTheDocument();
     expect(screen.getByText("Bir runner 15 dakikadır görünmüyor")).toBeInTheDocument();
     expect(screen.getByText("laptop · 2 açık job")).toBeInTheDocument();
     expect(screen.getByText("Bir runner'da disk alanı az")).toBeInTheDocument();

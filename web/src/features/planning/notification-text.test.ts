@@ -43,13 +43,13 @@ describe("runner notices", () => {
     const signedOutDetails = {
       runner_id: "r-1",
       runner: "laptop",
-      program: "claude code",
-      detail: "Waiting: claude code is signed out on this runner",
+      program: "codex",
+      detail: "Waiting: codex is signed out on this runner",
     };
     const signedOut = makeNotice("runner.signed_out", signedOutDetails);
     expect(notificationTitle(signedOut)).toBe("A program on a runner is signed out");
     expect(noticeText(signedOutDetails, signedOut.event.kind)).toBe(
-      "Claude Code on laptop · Sign in again",
+      "Codex on laptop · Sign in again",
     );
 
     const signedOutCustomDetails = {
@@ -153,8 +153,8 @@ describe("runner notices", () => {
         makeNotice("runner.signed_out", {
           runner_id: "r-1",
           runner: "laptop",
-          program: "claude code",
-          detail: "Waiting: claude code is signed out on this runner",
+          program: "codex",
+          detail: "Waiting: codex is signed out on this runner",
         }),
       ),
     ).toBe("Bir runner'daki program çıkış yapmış");
@@ -163,12 +163,12 @@ describe("runner notices", () => {
         {
           runner_id: "r-1",
           runner: "laptop",
-          program: "claude code",
-          detail: "Waiting: claude code is signed out on this runner",
+          program: "codex",
+          detail: "Waiting: codex is signed out on this runner",
         },
         "runner.signed_out",
       ),
-    ).toBe("laptop üzerinde Claude Code · Yeniden giriş yap");
+    ).toBe("laptop üzerinde Codex · Yeniden giriş yap");
 
     expect(notificationTitle(makeNotice("runner.away", { runner: "laptop", jobs: 2 }))).toBe(
       "Bir runner 15 dakikadır görünmüyor",
