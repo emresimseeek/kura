@@ -13,6 +13,7 @@ import { UserAvatar } from "@/components/user-avatar";
 import { t } from "@/i18n";
 import { codeMessage } from "@/lib/errors";
 import { formatDay, formatNumber } from "@/lib/format";
+import { personName } from "@/lib/person";
 import { priorities } from "../filters";
 import type { Lookup } from "../lookup";
 import { repeatText } from "./repeat";
@@ -87,7 +88,10 @@ function useDescribe({ issue, project, lookup }: HistoryProps) {
   const projects = useProjects(lookup.workspaceId, { archived: true }).data;
   const related = [issue.parent, ...issue.children, ...issue.links.map((link) => link.issue)];
 
-  const person = (id: string) => lookup.user(id)?.name ?? t("common.unknownUser");
+  const person = (id: string) => {
+    const found = lookup.user(id);
+    return found ? personName(found) : t("common.unknownUser");
+  };
   const issueName = (id: string) =>
     related.find((item) => item?.id === id)?.key ?? t("issues.history.otherIssue");
 

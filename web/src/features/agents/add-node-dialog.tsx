@@ -6,6 +6,7 @@ import { ConfirmDialog } from "@/components/confirm-dialog";
 import { TextField } from "@/components/text-field";
 import { Form, Modal } from "@/features/settings/components/form";
 import { t } from "@/i18n";
+import { personName } from "@/lib/person";
 
 interface AddTeamNodeDialogProps {
   open: boolean;
@@ -68,7 +69,10 @@ export function AddTeamNodeDialog({
             label={t("agents.team.agent")}
             className="w-full"
             value={chosenAgentId}
-            options={availableAgents.map((agent) => ({ value: agent.id, label: agent.name }))}
+            options={availableAgents.map((agent) => ({
+              value: agent.id,
+              label: personName(agent),
+            }))}
             onChange={(nextId) => {
               setAgentId(nextId);
               const found = availableAgents.find((a) => a.id === nextId);

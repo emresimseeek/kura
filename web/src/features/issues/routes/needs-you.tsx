@@ -19,6 +19,7 @@ import { TopBar, useWorkspace } from "@/features/shell";
 import { t } from "@/i18n";
 import { creditName } from "@/lib/credit";
 import { formatNumber, formatRelative } from "@/lib/format";
+import { personName } from "@/lib/person";
 import { cn } from "@/lib/utils";
 import { AgentActions } from "../detail/agent-actions";
 import { PlanDecision, PlanText } from "../detail/plan";
@@ -342,7 +343,7 @@ function About({
   const findUser = useFindUser(workspace.id);
   const project = useProjects(workspace.id).data?.find(({ id }) => id === issue.project_id);
   const assignee = findUser(issue.assignee_id);
-  const name = assignee?.name ?? t("common.agent");
+  const name = assignee ? personName(assignee) : t("common.agent");
   const text = () => {
     switch (reason) {
       case "question":
@@ -373,7 +374,7 @@ function About({
         });
       case "status": {
         const status = project?.statuses.find(({ id }) => id === issue.status_id);
-        return [status?.name, assignee?.name].filter(Boolean).join(" · ");
+        return [status?.name, assignee && personName(assignee)].filter(Boolean).join(" · ");
       }
       default:
         return t(`issues.needs.${reason}`, { name });

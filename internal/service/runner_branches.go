@@ -133,14 +133,19 @@ func dropOtherIssueSessions(ctx context.Context, q *store.Q, issueID, agentID, p
 // or model worked on issueID before jobID.
 func previousIssueActorNote(ctx context.Context, q *store.Q, issueID, jobID, agentID, program, model, branch string) (string, error) {
 	var prev struct {
-		AgentID *string `db:"agent_id"`
-		Name    string  `db:"name"`
-		Program string  `db:"program"`
-		Model   string  `db:"model"`
-		Branch  string  `db:"branch"`
+		AgentID   *string `db:"agent_id"`
+		Kind      string  `db:"kind"`
+		Name      string  `db:"name"`
+		OwnerName *string `db:"owner_name"`
+		Program   string  `db:"program"`
+		Model     string  `db:"model"`
+		Branch    string  `db:"branch"`
 	}
-	err := q.Get(ctx, &prev, `SELECT j.agent_id, COALESCE(u.name, 'another agent') AS name, j.program, j.model, j.branch
+	err := q.Get(ctx, &prev, `SELECT j.agent_id, COALESCE(u.kind, '') AS kind, COALESCE(u.name, 'another agent') AS name,
+		CASE WHEN u.kind = 'agent' THEN ow.name END AS owner_name, j.program, j.model, j.branch
 		FROM agent_jobs j LEFT JOIN users u ON u.id = j.agent_id
+		LEFT JOIN users m ON m.id = u.program_of
+		LEFT JOIN users ow ON u.kind = 'agent' AND ow.id = COALESCE(u.owner_id, m.owner_id)
 		WHERE j.issue_id = ? AND j.id <> ? AND j.reason <> 'review'
 			AND (j.started_at IS NOT NULL OR j.handed_at IS NOT NULL)
 		ORDER BY j.id DESC LIMIT 1`, issueID, jobID)
@@ -153,7 +158,7 @@ func previousIssueActorNote(ctx context.Context, q *store.Q, issueID, jobID, age
 	if deref(prev.AgentID) == agentID && prev.Program == program && (prev.Model == model || prev.Model == "") {
 		return "", nil
 	}
-	who := strings.TrimSpace(prev.Name)
+	who := strings.TrimSpace(PersonName(prev.Kind, prev.Name, prev.OwnerName))
 	if who == "" {
 		who = "another agent"
 	}

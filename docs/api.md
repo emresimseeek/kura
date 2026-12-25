@@ -171,8 +171,8 @@ caller's own keys together with those of all their agents. With `revoked=true` i
 were revoked, until they are removed.
 
 ```ts
-User = {id, kind: "human"|"agent", owner_id, program_of: id|null, program: string|null, email, name, avatar_file_id, locale, time_zone, is_admin, disabled_at, created_at, updated_at}
-MemberUser = {id, kind: "human"|"agent", owner_id, program_of: id|null, program: string|null, programs: string[], suggested_name: string|null, email: string|null, name, avatar_file_id, disabled_at, paused_at: time|null,
+User = {id, kind: "human"|"agent", owner_id, owner_name: string|null, program_of: id|null, program: string|null, email, name, avatar_file_id, locale, time_zone, is_admin, disabled_at, created_at, updated_at}
+MemberUser = {id, kind: "human"|"agent", owner_id, owner_name: string|null, program_of: id|null, program: string|null, programs: string[], suggested_name: string|null, email: string|null, name, avatar_file_id, disabled_at, paused_at: time|null,
   created_at, updated_at}
 Account = User & {has_password, two_factor, providers: string[], email_verified: boolean, pending_email: string|null,
   week_start: "monday"|"sunday"|"saturday", project_view: "board"|"list"|"backlog"|"calendar"|"timeline",
@@ -181,7 +181,7 @@ Account = User & {has_password, two_factor, providers: string[], email_verified:
   theme_font: "geist"|"inter"|"ibm-plex-sans"|"source-sans-3"|"figtree"|
     "nunito-sans"|"atkinson-hyperlegible-next"|"source-serif-4"|"system",
   theme_code_font: "geist-mono"|"jetbrains-mono"|"ibm-plex-mono"|"system"}
-Person = {id, kind: "human"|"agent", name, avatar_file_id, program: string|null}
+Person = {id, kind: "human"|"agent", name, owner_name: string|null, avatar_file_id, program: string|null}
 Session = {id, ip, user_agent, last_seen_at, expires_at, created_at, current}
 ApiKey = {id, user_id, name, prefix, scopes: ("read"|"write"|"delete")[], limited: boolean, project_ids, own_names: boolean, last_used_at, last_used_ip,
   last_used_via: "api"|"mcp"|null, last_used_client, last_action, last_kura_version, expires_at, revoked_at, created_at, last_call: ApiKeyCall|null}

@@ -9,6 +9,7 @@ All notable changes are listed here. The format follows
 ### Changed
 
 - Emails now include an HTML part alongside the plain-text part, with inline logos and no external requests.
+- Agent names now show their owner alongside them as `Name · Owner` across the web app, server messages, and MCP responses, while `list_workspace_members` adds an `owner` field and person lookups accept `Name · Owner` and refuse ambiguous bare names.
 
 ## [2.2.0] - 2026-12-25
 

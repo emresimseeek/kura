@@ -4,11 +4,13 @@ import { membersQuery } from "@/api/members";
 import { projectsQuery } from "@/api/projects";
 import type { ApiKey, ApiKeyScope, Person, Project } from "@/api/types";
 import { useWorkspaces } from "@/api/workspaces";
+import { PersonName } from "@/components/person-name";
 import { RelativeTime } from "@/components/relative-time";
 import { Badge } from "@/components/ui/badge";
 import { UserAvatar } from "@/components/user-avatar";
 import { t } from "@/i18n";
 import { formatDateTime, formatDay, toDay } from "@/lib/format";
+import { personName } from "@/lib/person";
 import { keyState } from "./key-words";
 
 /** Every project the signed-in person can see, across workspaces. */
@@ -18,7 +20,8 @@ export function useAllProjects(): Project[] {
   return lists.flatMap((list) => list.data ?? []);
 }
 
-export interface KeyOwner extends Pick<Person, "id" | "name" | "kind" | "avatar_file_id"> {
+export interface KeyOwner
+  extends Pick<Person, "id" | "name" | "kind" | "avatar_file_id" | "owner_name"> {
   program?: string | null;
   /** Where an agent works. Empty for the signed-in person. */
   workspaces: string[];
@@ -55,7 +58,7 @@ export function useKeyOwners(): KeyOwner[] {
 /** The signed-in person is "You". An agent that works nowhere any more has lost its name. */
 export function ownerName(owner?: KeyOwner): string {
   if (!owner) return t("common.agent");
-  return owner.kind === "agent" ? owner.name : t("keys.you");
+  return owner.kind === "agent" ? personName(owner) : t("keys.you");
 }
 
 /** A picture and a name. */
@@ -64,9 +67,13 @@ export function OwnerName({ owner }: { owner?: KeyOwner }) {
   return (
     <span className="flex min-w-0 items-center gap-1.5">
       <UserAvatar user={owner} size="xs" decorative />
-      <span className="truncate" title={owner.name}>
-        {ownerName(owner)}
-      </span>
+      {owner.kind === "agent" ? (
+        <PersonName user={owner} />
+      ) : (
+        <span className="truncate" title={owner.name}>
+          {ownerName(owner)}
+        </span>
+      )}
     </span>
   );
 }

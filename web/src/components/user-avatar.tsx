@@ -3,6 +3,7 @@ import { fileUrl } from "@/api/client";
 import type { Person } from "@/api/types";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { t } from "@/i18n";
+import { personName } from "@/lib/person";
 import { initials } from "@/lib/text";
 import { cn } from "@/lib/utils";
 import { findAgentProgram, ProgramLogo } from "./agent-programs";
@@ -42,7 +43,10 @@ const sizes = {
 interface UserAvatarProps {
   /** Nothing shows the empty outline used for "unassigned". */
   user:
-    | (Pick<Person, "name" | "kind" | "avatar_file_id"> & { program?: string | null })
+    | (Pick<Person, "name" | "kind" | "avatar_file_id"> & {
+        owner_name?: string | null;
+        program?: string | null;
+      })
     | null
     | undefined;
   size?: keyof typeof sizes;
@@ -74,7 +78,8 @@ export function UserAvatar({ user, size = "md", decorative = false, className }:
 
   const agent = user.kind === "agent";
   const shape = agent ? "rounded-sm" : "rounded-full";
-  const name = agent ? `${user.name} (${t("common.agent")})` : user.name;
+  const display = personName(user);
+  const name = agent ? `${display} (${t("common.agent")})` : display;
   const program = agent && !user.avatar_file_id ? findAgentProgram(user.program) : undefined;
   if (program) {
     return (

@@ -17,6 +17,7 @@ import {
 import { useWorkspace } from "@/features/shell";
 import { t } from "@/i18n";
 import { formatClockTime, formatCompact, formatSpan } from "@/lib/format";
+import { personName } from "@/lib/person";
 import { cn } from "@/lib/utils";
 import { formatElapsed } from "../duration";
 import type { Lookup } from "../lookup";
@@ -101,7 +102,7 @@ function JobRow({
       <UserAvatar user={agent} size="sm" decorative />
       <span className="min-w-0 flex-1 truncate">
         {[
-          agent?.name ?? t("common.agent"),
+          agent ? personName(agent) : t("common.agent"),
           job.program ? programDisplayName(job.program) : "",
           detailText,
         ]
@@ -144,7 +145,7 @@ function JobRow({
 function RunRow({ run, issue, lookup }: { run: AgentRun; issue: IssueDetail; lookup: Lookup }) {
   useMinute();
   const agent = lookup.user(run.agent_id);
-  const name = agent?.name ?? t("common.agent");
+  const name = agent ? personName(agent) : t("common.agent");
   const { started_at: start, ended_at: end } = run;
   const length = formatElapsed(((end ?? Date.now()) - start) / 1000, true);
   const result = () => {

@@ -360,8 +360,8 @@ func authorRole(roles map[string]string, id, imported *string) string {
 	return "outside"
 }
 
-// person turns a name, email address, ID or "me" into a user ID. "none" and
-// an empty ref are nobody.
+// person turns a name, "Name · Owner", email address, ID or "me" into a user ID.
+// "none" and an empty ref are nobody.
 func (c *call) person(ctx context.Context, workspaceID, ref string) (string, error) {
 	switch strings.ToLower(ref) {
 	case "", "none":
@@ -373,13 +373,46 @@ func (c *call) person(ctx context.Context, workspaceID, ref string) (string, err
 	if err != nil {
 		return "", err
 	}
-	m, err := pick("person", ref, members, func(m service.Member) (string, []string) {
-		if service.SameEmail(deref(m.User.Email), strings.TrimSpace(ref)) {
-			return m.User.ID, []string{m.User.Name, strings.TrimSpace(ref)}
+	trimmed := strings.TrimSpace(ref)
+	normRef := service.NormalizePersonRef(trimmed)
+	var found []service.Member
+	var known []string
+	for _, m := range members {
+		if m.User.ID == ref {
+			return m.User.ID, nil
 		}
-		return m.User.ID, []string{m.User.Name}
-	})
-	return m.User.ID, err
+		display := service.PersonName(m.User.Kind, m.User.Name, m.User.OwnerName)
+		emailMatch := service.SameEmail(deref(m.User.Email), trimmed)
+		bareMatch := m.User.Name != "" && strings.EqualFold(m.User.Name, trimmed)
+		longMatch := m.User.Kind == "agent" && m.User.OwnerName != nil && *m.User.OwnerName != "" && service.NormalizePersonRef(display) == normRef
+		if emailMatch || bareMatch || longMatch {
+			found = append(found, m)
+		}
+		if display != "" && !slices.Contains(known, display) {
+			known = append(known, display)
+		}
+	}
+	switch {
+	case len(found) == 1:
+		return found[0].User.ID, nil
+	case len(found) > 1:
+		choices := make([]string, len(found))
+		for i, m := range found {
+			display := service.PersonName(m.User.Kind, m.User.Name, m.User.OwnerName)
+			choices[i] = service.QuoteName(display) + " (" + m.User.ID + ")"
+		}
+		return "", refuse("Several match the person " + service.QuoteName(ref) + ": " + strings.Join(choices, ", "))
+	}
+	available := "none"
+	if len(known) > 0 {
+		shown := known[:min(len(known), 50)]
+		quoted := make([]string, len(shown))
+		for i, n := range shown {
+			quoted[i] = service.QuoteName(n)
+		}
+		available = strings.Join(quoted, ", ")
+	}
+	return "", refuse("There is no person " + service.QuoteName(ref) + ". Available: " + available)
 }
 
 func (c *call) labels(ctx context.Context, workspaceID string) ([]service.Label, error) {

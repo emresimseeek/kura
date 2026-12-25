@@ -11,8 +11,10 @@ import type { AdminWorkspace, AdminWorkspaceDetail, UserKind, WorkspaceRole } fr
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { IconButton } from "@/components/icon-button";
 import { Actions, Section } from "@/components/layout";
+import { PersonName } from "@/components/person-name";
 import { DialogBody } from "@/components/ui/dialog";
 import { t } from "@/i18n";
+import { personName } from "@/lib/person";
 import { AgentsHint } from "../components/agents-hint";
 import { Form, Modal, SelectField } from "../components/form";
 import { Loaded, Rows, RowText } from "../components/layout";
@@ -55,7 +57,8 @@ export default function AdminWorkspacesRoute() {
                     "settings.workspaces.owners",
                     {
                       names:
-                        workspace.owners.map((owner) => owner.name).join(", ") || t("common.none"),
+                        workspace.owners.map((owner) => personName(owner)).join(", ") ||
+                        t("common.none"),
                     },
                   )}`}
                 />
@@ -131,9 +134,9 @@ function MemberList({ workspace }: { workspace: AdminWorkspaceDetail }) {
       >
         {(member) => (
           <>
-            <RowText title={member.user.name} meta={member.user.email} />
+            <RowText title={<PersonName user={member.user} />} meta={member.user.email} />
             <RoleChoice
-              label={t("settings.members.roleFor", { name: member.user.name })}
+              label={t("settings.members.roleFor", { name: personName(member.user) })}
               value={member.role}
               options={roleOptions(member.user.kind)}
               onChange={(next) =>
@@ -143,7 +146,7 @@ function MemberList({ workspace }: { workspace: AdminWorkspaceDetail }) {
             <IconButton
               edge="end"
               className="text-muted-foreground"
-              label={t("settings.removeItem", { name: member.user.name })}
+              label={t("settings.removeItem", { name: personName(member.user) })}
               onClick={() => setRemoving(member.user)}
             >
               <Trash2 aria-hidden="true" />
@@ -173,7 +176,12 @@ function MemberList({ workspace }: { workspace: AdminWorkspaceDetail }) {
             { value: "", label: t("common.none") },
             ...others.map((user) => ({
               value: user.id,
-              label: user.kind === "agent" ? `${user.name} · ${t("common.agent")}` : user.name,
+              label:
+                user.kind === "agent"
+                  ? user.owner_name
+                    ? personName(user)
+                    : `${user.name} · ${t("common.agent")}`
+                  : user.name,
             })),
           ]}
         />

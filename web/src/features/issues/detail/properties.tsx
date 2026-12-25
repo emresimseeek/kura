@@ -9,6 +9,7 @@ import type { IssueDetail, IssueInput, ProjectDetail } from "@/api/types";
 import { DatePicker } from "@/components/date-picker";
 import { IssueTypeIcon, PriorityIcon, StatusIcon } from "@/components/issue-icons";
 import { LabelBadge } from "@/components/label-badge";
+import { PersonName } from "@/components/person-name";
 import { RelativeTime } from "@/components/relative-time";
 import { Button } from "@/components/ui/button";
 import { UserAvatar } from "@/components/user-avatar";
@@ -19,6 +20,7 @@ import { t } from "@/i18n";
 import { creditName } from "@/lib/credit";
 import { formatDay, formatNumber } from "@/lib/format";
 import { persisted } from "@/lib/persisted";
+import { personName } from "@/lib/person";
 import { cn } from "@/lib/utils";
 import { formatElapsed } from "../duration";
 import type { Lookup } from "../lookup";
@@ -78,7 +80,11 @@ export function Properties({ issue, project, lookup, editable, onUpdate }: Prope
   const labels = lookup.labels(issue);
   const releases = useReleases(project.id).data ?? [];
   const repos = useProjectRepos(project.id).data ?? [];
-  const person = (id: string | null) => id && (lookup.user(id)?.name ?? t("common.unknownUser"));
+  const person = (id: string | null) => {
+    if (!id) return null;
+    const found = lookup.user(id);
+    return found ? personName(found) : t("common.unknownUser");
+  };
 
   const statusValue = (
     <Value
@@ -104,13 +110,23 @@ export function Properties({ issue, project, lookup, editable, onUpdate }: Prope
       editable={editable}
     />
   );
+  const assignee = lookup.user(issue.assignee_id);
+  const assigneeIcon = <UserAvatar user={assignee} size="xs" decorative />;
   const assigneeValue = (
     <Value
       label={t("issues.field.assignee")}
       text={person(issue.assignee_id) || t("common.userPicker.unassigned")}
-      icon={<UserAvatar user={lookup.user(issue.assignee_id)} size="xs" decorative />}
+      icon={assigneeIcon}
       editable={editable}
-    />
+      nowrap
+    >
+      {assignee ? (
+        <>
+          {assigneeIcon}
+          <PersonName user={assignee} />
+        </>
+      ) : undefined}
+    </Value>
   );
   const labelsValue = (
     <Value
@@ -471,16 +487,28 @@ export function Properties({ issue, project, lookup, editable, onUpdate }: Prope
   const past: Fact[] = [
     {
       name: "reporter_id",
-      content: (
-        <Property label={t("issues.field.reporter")}>
-          <Value
-            label={t("issues.field.reporter")}
-            text={creditName(lookup.user(issue.reporter_id), issue.imported_name)}
-            icon={<UserAvatar user={lookup.user(issue.reporter_id)} size="xs" decorative />}
-            editable={false}
-          />
-        </Property>
-      ),
+      content: (() => {
+        const reporter = lookup.user(issue.reporter_id);
+        const icon = <UserAvatar user={reporter} size="xs" decorative />;
+        return (
+          <Property label={t("issues.field.reporter")}>
+            <Value
+              label={t("issues.field.reporter")}
+              text={creditName(reporter, issue.imported_name)}
+              icon={icon}
+              editable={false}
+              nowrap
+            >
+              {reporter ? (
+                <>
+                  {icon}
+                  <PersonName user={reporter} />
+                </>
+              ) : undefined}
+            </Value>
+          </Property>
+        );
+      })(),
     },
     {
       name: "created_at",

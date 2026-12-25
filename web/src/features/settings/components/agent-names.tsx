@@ -12,6 +12,7 @@ import { UserAvatar } from "@/components/user-avatar";
 import { useKept } from "@/hooks/use-kept";
 import { t } from "@/i18n";
 import { listText } from "@/lib/format";
+import { personName } from "@/lib/person";
 import { cn } from "@/lib/utils";
 import { Form, SelectField } from "./form";
 import { RowText, rowClass } from "./layout";
@@ -160,9 +161,10 @@ export function MergeForm({
         label={t("settings.agents.mergeInto")}
         value={into}
         onChange={setInto}
-        options={others.map((user) => ({ value: user.id, label: user.name }))}
+        options={others.map((user) => ({ value: user.id, label: personName(user) }))}
         description={
-          other && t("settings.agents.mergeHint", { name: name.name, other: other.name })
+          other &&
+          t("settings.agents.mergeHint", { name: personName(name), other: personName(other) })
         }
       />
     </Form>
@@ -205,7 +207,7 @@ export function RemoveAgentDialog({
     <ConfirmDialog
       open={removal !== null}
       onOpenChange={onClose}
-      title={t("settings.members.removeTitle", { name: shown?.user.name ?? "" })}
+      title={t("settings.members.removeTitle", { name: shown ? personName(shown.user) : "" })}
       description={
         shown?.agent ? (
           t("settings.agents.removeNameHint", { agent: shown.agent.name })
@@ -214,7 +216,7 @@ export function RemoveAgentDialog({
             {names.length > 0 && (
               <p>
                 {t("settings.agents.removesNames", {
-                  names: listText(names.map((user) => user.name)),
+                  names: listText(names.map((user) => personName(user))),
                 })}
               </p>
             )}

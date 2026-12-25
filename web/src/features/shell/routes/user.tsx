@@ -8,6 +8,7 @@ import { UserAvatar } from "@/components/user-avatar";
 import { AuthShell, linkClass } from "@/features/auth/shell";
 import { useDocumentTitle } from "@/hooks/use-document-title";
 import { t } from "@/i18n";
+import { personName } from "@/lib/person";
 import { NotFound } from "../not-found";
 import { PendingScreen } from "../pending";
 
@@ -29,7 +30,7 @@ export default function UserRoute() {
   const email = accounts.find((account) => account.email)?.email;
   const owner = everyone.find((person) => person.id === accounts[0]?.owner_id);
   const failed = workspaces.isError ? workspaces : people.find((query) => query.isError);
-  useDocumentTitle(user?.name ?? "");
+  useDocumentTitle(user ? personName(user) : "");
 
   if (!user) {
     if (workspaces.isPending || people.some((query) => query.isPending)) return <PendingScreen />;

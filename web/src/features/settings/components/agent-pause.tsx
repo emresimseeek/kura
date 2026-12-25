@@ -10,6 +10,7 @@ import { Line, Loading } from "@/components/skeletons";
 import { useKept } from "@/hooks/use-kept";
 import { t } from "@/i18n";
 import { listText } from "@/lib/format";
+import { personName } from "@/lib/person";
 import { CheckRow } from "./form";
 
 interface AgentDialogProps {
@@ -93,7 +94,9 @@ export function PauseDialog({ agent, members, onClose }: AgentDialogProps) {
               )}
           {names.length > 0 && (
             <p>
-              {t("settings.agents.stopsNames", { names: listText(names.map((user) => user.name)) })}
+              {t("settings.agents.stopsNames", {
+                names: listText(names.map((user) => personName(user))),
+              })}
             </p>
           )}
           <p>{t("settings.agents.stopAllHint")}</p>

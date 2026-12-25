@@ -158,7 +158,10 @@ names go to the agent.
 
 Tasks are Kura's issues. Tools take a task ID or a key such as `NOVA-12`, and
 accept names as well as IDs for workspaces, projects, statuses, types, labels,
-sprints, releases and people. `me` is the agent itself, under the name that its program has. Times are ISO 8601 in UTC.
+sprints, releases and people. Agents appear as `Name · Owner`; person lookups
+accept that form (ignoring case and spaces around `·`) and refuse ambiguous bare
+names, while `list_workspace_members` keeps `name` bare and adds `owner`. `me`
+is the agent itself, under the name that its program has. Times are ISO 8601 in UTC.
 
 | Area | Tools |
 |---|---|

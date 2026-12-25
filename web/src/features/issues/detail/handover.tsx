@@ -6,6 +6,7 @@ import type { Handover, HandoverInput, IssueDetail } from "@/api/types";
 import { Markdown } from "@/components/editor";
 import { ErrorState, FormError } from "@/components/error-state";
 import { IconButton } from "@/components/icon-button";
+import { PersonName } from "@/components/person-name";
 import { RelativeTime } from "@/components/relative-time";
 import { ListSkeleton } from "@/components/skeletons";
 import { TextAreaField } from "@/components/text-field";
@@ -94,7 +95,11 @@ function Note({ note, lookup }: { note: Handover; lookup: Lookup }) {
     <article className="grid grid-cols-1 gap-1">
       <div className="flex min-h-6 items-center gap-2">
         <UserAvatar user={author} size="sm" decorative />
-        <span className="truncate font-medium">{creditName(author, note.imported_name)}</span>
+        {author ? (
+          <PersonName user={author} className="font-medium" />
+        ) : (
+          <span className="truncate font-medium">{creditName(author, note.imported_name)}</span>
+        )}
         <RelativeTime value={note.created_at} className="shrink-0 text-muted-foreground text-xs" />
       </div>
       <dl className="grid grid-cols-1 gap-2 pl-7">

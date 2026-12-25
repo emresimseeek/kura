@@ -426,8 +426,10 @@ type TeamNode struct {
 	Purpose      string  `db:"purpose" json:"purpose"`
 	Duty         string  `db:"duty" json:"duty" enum:"auto,divides,works"`
 	AgentID      string  `db:"agent_id" json:"agent_id"`
+	AgentKind    string  `db:"agent_kind" json:"-"`
 	AgentName    string  `db:"agent_name" json:"agent_name"`
 	OwnerID      string  `db:"owner_id" json:"owner_id"`
+	OwnerName    *string `db:"owner_name" json:"-"`
 	ParentID     *string `db:"parent_id" json:"parent_id"`
 	Position     int64   `db:"position" json:"position"`
 	Program      *string `db:"program" json:"program"`
@@ -477,7 +479,8 @@ type TeamNodePatch struct {
 	Instructions *string `json:"instructions,omitempty" doc:"Empty string clears override"`
 }
 
-const teamNodeSelect = `SELECT n.id, n.project_id, n.role, n.purpose, n.duty, n.agent_id, u.name AS agent_name, COALESCE(u.owner_id, '') AS owner_id,
+const teamNodeSelect = `SELECT n.id, n.project_id, n.role, n.purpose, n.duty, n.agent_id, u.kind AS agent_kind, u.name AS agent_name, COALESCE(u.owner_id, '') AS owner_id,
+	CASE WHEN u.kind = 'agent' THEN ow.name END AS owner_name,
 	n.parent_id, n.position, n.program, n.model, n.effort, n.instructions, n.added_by, n.created_at, n.updated_at,
 	COALESCE(n.program, s.program, '') AS effective_program,
 	COALESCE(n.model, s.model, '') AS effective_model,
@@ -489,12 +492,15 @@ const teamNodeSelect = `SELECT n.id, n.project_id, n.role, n.purpose, n.duty, n.
 	CASE WHEN s.runner_id IS NOT NULL THEN TRUE ELSE FALSE END AS has_runner
 	FROM team_nodes n
 	JOIN users u ON u.id = n.agent_id
+	LEFT JOIN users m ON m.id = u.program_of
+	LEFT JOIN users ow ON u.kind = 'agent' AND ow.id = COALESCE(u.owner_id, m.owner_id)
 	LEFT JOIN agent_setups s ON s.agent_id = n.agent_id `
 
 func loadTeamNode(ctx context.Context, q *store.Q, id string) (TeamNode, error) {
 	var n TeamNode
 	err := q.Get(ctx, &n, teamNodeSelect+`WHERE n.id = ?`, id)
 	if err == nil {
+		n.AgentName = PersonName(n.AgentKind, n.AgentName, n.OwnerName)
 		n.EffectiveDuty = effectiveNodeDuty(n.Duty, n.HasChildren)
 	}
 	return n, orNotFound(err)
@@ -517,6 +523,7 @@ func (s *Service) TeamNodes(ctx context.Context, a Actor, projectID string) ([]T
 	if len(out) > 0 {
 		ownerByAgent := make(map[string]string, len(out))
 		for i := range out {
+			out[i].AgentName = PersonName(out[i].AgentKind, out[i].AgentName, out[i].OwnerName)
 			ownerByAgent[out[i].AgentID] = out[i].OwnerID
 		}
 		nowTime := s.clock()
@@ -1358,11 +1365,19 @@ type ProjectTalk struct {
 	ID        string    `db:"id" json:"id"`
 	ProjectID string    `db:"project_id" json:"project_id"`
 	AgentID   string    `db:"agent_id" json:"agent_id"`
+	AgentKind string    `db:"agent_kind" json:"-"`
 	AgentName string    `db:"agent_name" json:"agent_name"`
+	OwnerName *string   `db:"owner_name" json:"-"`
 	CreatedAt int64     `db:"created_at" json:"created_at"`
 	UpdatedAt int64     `db:"updated_at" json:"updated_at"`
 	Job       *AgentJob `db:"-" json:"job"`
 }
+
+const projectTalkSelect = `SELECT t.id, t.project_id, t.agent_id, u.kind AS agent_kind, u.name AS agent_name,
+	CASE WHEN u.kind = 'agent' THEN ow.name END AS owner_name, t.created_at, t.updated_at
+	FROM project_talks t JOIN users u ON u.id = t.agent_id
+	LEFT JOIN users m ON m.id = u.program_of
+	LEFT JOIN users ow ON u.kind = 'agent' AND ow.id = COALESCE(u.owner_id, m.owner_id) `
 
 type TalkMessage struct {
 	ID          string  `db:"id" json:"id"`
@@ -1375,15 +1390,19 @@ type TalkMessage struct {
 
 func loadTalk(ctx context.Context, q *store.Q, id string) (ProjectTalk, error) {
 	var t ProjectTalk
-	err := q.Get(ctx, &t, `SELECT t.id, t.project_id, t.agent_id, u.name AS agent_name, t.created_at, t.updated_at
-		FROM project_talks t JOIN users u ON u.id = t.agent_id WHERE t.id = ?`, id)
+	err := q.Get(ctx, &t, projectTalkSelect+`WHERE t.id = ?`, id)
+	if err == nil {
+		t.AgentName = PersonName(t.AgentKind, t.AgentName, t.OwnerName)
+	}
 	return t, orNotFound(err)
 }
 
 func loadTalkByAgent(ctx context.Context, q *store.Q, projectID, agentID string) (ProjectTalk, error) {
 	var t ProjectTalk
-	err := q.Get(ctx, &t, `SELECT t.id, t.project_id, t.agent_id, u.name AS agent_name, t.created_at, t.updated_at
-		FROM project_talks t JOIN users u ON u.id = t.agent_id WHERE t.project_id = ? AND t.agent_id = ?`, projectID, agentID)
+	err := q.Get(ctx, &t, projectTalkSelect+`WHERE t.project_id = ? AND t.agent_id = ?`, projectID, agentID)
+	if err == nil {
+		t.AgentName = PersonName(t.AgentKind, t.AgentName, t.OwnerName)
+	}
 	return t, orNotFound(err)
 }
 
@@ -1423,19 +1442,16 @@ func (s *Service) ProjectTalks(ctx context.Context, a Actor, projectID string) (
 	}
 	out := []ProjectTalk{}
 	if acc.Level >= canWrite {
-		err = q.Select(ctx, &out, `SELECT t.id, t.project_id, t.agent_id, u.name AS agent_name, t.created_at, t.updated_at
-			FROM project_talks t JOIN users u ON u.id = t.agent_id
-			WHERE t.project_id = ? ORDER BY t.updated_at DESC, t.id`, projectID)
+		err = q.Select(ctx, &out, projectTalkSelect+`WHERE t.project_id = ? ORDER BY t.updated_at DESC, t.id`, projectID)
 	} else {
-		err = q.Select(ctx, &out, `SELECT t.id, t.project_id, t.agent_id, u.name AS agent_name, t.created_at, t.updated_at
-			FROM project_talks t JOIN users u ON u.id = t.agent_id
-			WHERE t.project_id = ? AND u.owner_id = ? ORDER BY t.updated_at DESC, t.id`, projectID, a.UserID)
+		err = q.Select(ctx, &out, projectTalkSelect+`WHERE t.project_id = ? AND u.owner_id = ? ORDER BY t.updated_at DESC, t.id`, projectID, a.UserID)
 	}
 	if err != nil {
 		return nil, err
 	}
 	now := s.clock().UnixMilli()
 	for i := range out {
+		out[i].AgentName = PersonName(out[i].AgentKind, out[i].AgentName, out[i].OwnerName)
 		j, err := latestTalkJob(ctx, q, out[i].ID, now)
 		if err != nil {
 			return nil, err

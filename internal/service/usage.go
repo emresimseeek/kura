@@ -436,15 +436,21 @@ func (s *Service) usage(ctx context.Context, q *store.Q, a Actor, projects []str
 	f.add("r.started_at >= ?", since.UnixMilli())
 	f.add("i.deleted_at IS NULL")
 	// An epic is at most two levels above. One in the trash holds nothing.
-	if err := q.Select(ctx, &r.runs, `SELECT r.id, r.started_at, r.agent_id, COALESCE(a.name, '') AS agent, p.id AS project_id, p.name AS project,
+	if err := q.Select(ctx, &r.runs, `SELECT r.id, r.started_at, r.agent_id, COALESCE(a.kind, '') AS agent_kind, COALESCE(a.name, '') AS agent,
+			CASE WHEN a.kind = 'agent' THEN ow.name END AS owner_name, p.id AS project_id, p.name AS project,
 			COALESCE(e0.id, e1.id, e2.id) AS epic_id, COALESCE(e0.title, e1.title, e2.title, '') AS epic
 		FROM agent_runs r JOIN issues i ON i.id = r.issue_id JOIN projects p ON p.id = i.project_id LEFT JOIN users a ON a.id = r.agent_id
+		LEFT JOIN users m ON m.id = a.program_of
+		LEFT JOIN users ow ON a.kind = 'agent' AND ow.id = COALESCE(a.owner_id, m.owner_id)
 		LEFT JOIN issues above ON above.id = i.parent_id
 		LEFT JOIN issues e0 ON e0.id = i.id AND `+isEpic("e0")+`
 		LEFT JOIN issues e1 ON e1.id = i.parent_id AND `+isEpic("e1")+`
 		LEFT JOIN issues e2 ON e2.id = above.parent_id AND `+isEpic("e2")+`
 		WHERE `+f.String()+` ORDER BY r.id`, f.args...); err != nil {
 		return UsageReport{}, err
+	}
+	for i := range r.runs {
+		r.runs[i].Agent = PersonName(r.runs[i].AgentKind, r.runs[i].Agent, r.runs[i].OwnerName)
 	}
 	if err := q.Select(ctx, &r.lines, `SELECT u.run_id, u.model, `+sumTokens+` FROM run_usage u
 		WHERE u.run_id IN (SELECT r.id FROM agent_runs r JOIN issues i ON i.id = r.issue_id WHERE `+f.String()+`) GROUP BY u.run_id, u.model`, f.args...); err != nil {
@@ -477,7 +483,9 @@ type countedRun struct {
 	ID        string  `db:"id"`
 	StartedAt int64   `db:"started_at"`
 	AgentID   *string `db:"agent_id"`
+	AgentKind string  `db:"agent_kind"`
 	Agent     string  `db:"agent"`
+	OwnerName *string `db:"owner_name"`
 	ProjectID *string `db:"project_id"`
 	Project   string  `db:"project"`
 	EpicID    *string `db:"epic_id"`

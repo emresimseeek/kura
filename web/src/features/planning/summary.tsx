@@ -14,6 +14,7 @@ import { useWorkspace } from "@/features/shell";
 import { t } from "@/i18n";
 import { creditName } from "@/lib/credit";
 import { formatDateTime, formatNumber } from "@/lib/format";
+import { personName } from "@/lib/person";
 import { cn } from "@/lib/utils";
 import { SummarySkeleton, summaryRowClass } from "./skeletons";
 
@@ -164,7 +165,10 @@ function saidBy(
   comment: NonNullable<ReportItem["comment"]>,
   findUser: ReturnType<typeof useFindUser>,
 ) {
-  if (comment.author_id) return findUser(comment.author_id)?.name;
+  if (comment.author_id) {
+    const found = findUser(comment.author_id);
+    return found ? personName(found) : undefined;
+  }
   return comment.github ? "GitHub" : creditName(undefined, comment.imported_name);
 }
 
@@ -176,7 +180,8 @@ function Row({ group, item }: { group: ReportGroup; item: ReportItem }) {
   const { comment } = item;
   const author = comment ? saidBy(comment, findUser) : undefined;
   const stuck = group === "stuck";
-  const about = stuck ? reason(item, findUser) : findUser(item.by)?.name;
+  const byUser = findUser(item.by);
+  const about = stuck ? reason(item, findUser) : byUser ? personName(byUser) : undefined;
   // In one line with a comment of the same person the name would stand there twice.
   const twice = !stuck && comment?.text && author === about;
   const aboutClass = cn("text-xs", stuck ? "text-destructive" : "text-muted-foreground");
@@ -247,8 +252,10 @@ function Row({ group, item }: { group: ReportGroup; item: ReportItem }) {
 
 /** Why the agent of an issue cannot go on. */
 function reason(item: ReportItem, findUser: ReturnType<typeof useFindUser>): string {
-  const name = findUser(item.assignee_id)?.name ?? t("common.agent");
-  const by = findUser(item.by)?.name;
+  const assignee = findUser(item.assignee_id);
+  const name = assignee ? personName(assignee) : t("common.agent");
+  const byUser = findUser(item.by);
+  const by = byUser ? personName(byUser) : undefined;
   switch (item.reason) {
     case "question":
       return t("issues.needs.question", { name: by ?? name });

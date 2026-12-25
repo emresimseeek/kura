@@ -76,6 +76,8 @@ interface ValueProps extends Omit<ComponentProps<typeof Button>, "value"> {
   offer?: string;
   icon?: ReactNode;
   editable: boolean;
+  /** Keeps avatar and custom single-line content on one row. */
+  nowrap?: boolean;
 }
 
 /** The value of a property: a button that opens a picker, or plain text without write access. */
@@ -85,6 +87,7 @@ export function Value({
   offer,
   icon,
   editable,
+  nowrap,
   children,
   className,
   ...props
@@ -99,7 +102,12 @@ export function Value({
   );
   if (!editable) {
     return (
-      <div className={cn("flex min-h-8 min-w-0 items-center gap-1.5", children && "flex-wrap")}>
+      <div
+        className={cn(
+          "flex min-h-8 min-w-0 items-center gap-1.5",
+          children && !nowrap && "flex-wrap",
+        )}
+      >
         <span className="sr-only">{label}:</span>
         {content}
       </div>

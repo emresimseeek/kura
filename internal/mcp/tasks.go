@@ -479,7 +479,7 @@ type taskFields struct {
 	Status      *string   `json:"status,omitempty" jsonschema:"name/ID"`
 	Priority    *string   `json:"priority,omitempty" jsonschema:"none, low, medium, high, urgent"`
 	Type        *string   `json:"type,omitempty" jsonschema:"name/ID"`
-	Assignee    *string   `json:"assignee,omitempty" jsonschema:"name/email/ID/me/none"`
+	Assignee    *string   `json:"assignee,omitempty" jsonschema:"name (Name · Owner)/email/ID/me/none"`
 	Labels      *[]string `json:"labels,omitempty" jsonschema:"names/IDs; replaces all"`
 	Parent      *string   `json:"parent,omitempty" jsonschema:"key/ID; empty clears"`
 	Sprint      *string   `json:"sprint,omitempty" jsonschema:"name/ID/active/none"`
@@ -672,7 +672,7 @@ type listTasks struct {
 	Category   terms          `json:"category,omitempty" jsonschema:"backlog, todo, in_progress, done"`
 	Type       terms          `json:"type,omitempty" jsonschema:"name/ID"`
 	Priority   terms          `json:"priority,omitempty" jsonschema:"none, low, medium, high, urgent"`
-	Assignee   terms          `json:"assignee,omitempty" jsonschema:"name/email/ID/me/none"`
+	Assignee   terms          `json:"assignee,omitempty" jsonschema:"name (Name · Owner)/email/ID/me/none"`
 	Reporter   terms          `json:"reporter,omitempty" jsonschema:"as assignee"`
 	Label      terms          `json:"label,omitempty" jsonschema:"name/ID"`
 	Sprint     terms          `json:"sprint,omitempty" jsonschema:"active/none/name/ID (needs project)"`
@@ -1512,7 +1512,7 @@ func (t *toolset) tasks() {
 		})
 	type setAssignee struct {
 		TaskRef
-		Assignee string `json:"assignee" jsonschema:"name/email/ID/me/none"`
+		Assignee string `json:"assignee" jsonschema:"name (Name · Owner)/email/ID/me/none"`
 	}
 	add(t, "update_task_assignee", changes, "Set assignee; assigning an agent may start it.",
 		func(ctx context.Context, c *call, in setAssignee) (any, error) {

@@ -15,6 +15,7 @@ import type { Invitation, InvitationRole, Member, WorkspaceRole } from "@/api/ty
 import { canManageWorkspace } from "@/api/workspaces";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { Actions, Section } from "@/components/layout";
+import { PersonName } from "@/components/person-name";
 import { RowMenu } from "@/components/row-menu";
 import { TextField } from "@/components/text-field";
 import { Button } from "@/components/ui/button";
@@ -23,6 +24,7 @@ import { UserAvatar } from "@/components/user-avatar";
 import { useWorkspace } from "@/features/shell";
 import { t } from "@/i18n";
 import { formatDateTime } from "@/lib/format";
+import { personName } from "@/lib/person";
 import { AgentsHint } from "../components/agents-hint";
 import { CheckRow, CopyField, DoneFooter, Form, Modal, SelectField } from "../components/form";
 import { Loaded, NoMenu, Rows, RowText } from "../components/layout";
@@ -84,7 +86,7 @@ export default function WorkspaceMembersRoute() {
                 <>
                   <UserAvatar user={member.user} size="sm" decorative />
                   <RowText
-                    title={member.user.name}
+                    title={<PersonName user={member.user} />}
                     meta={
                       <>
                         {member.user.email}
@@ -104,14 +106,18 @@ export default function WorkspaceMembersRoute() {
                       ) : (
                         <>
                           <RoleChoice
-                            label={t("settings.members.roleFor", { name: member.user.name })}
+                            label={t("settings.members.roleFor", {
+                              name: personName(member.user),
+                            })}
                             value={member.role}
                             options={roles.map(roleOption)}
                             onChange={(role) =>
                               update.mutate({ userId: member.user.id, role: role as WorkspaceRole })
                             }
                           />
-                          <RowMenu label={t("common.actionsFor", { name: member.user.name })}>
+                          <RowMenu
+                            label={t("common.actionsFor", { name: personName(member.user) })}
+                          >
                             {limitable(member.role) && (
                               <>
                                 <DropdownMenuItem onSelect={() => setLimiting(member)}>
@@ -147,14 +153,16 @@ export default function WorkspaceMembersRoute() {
       <Modal
         open={limiting !== null}
         onOpenChange={() => setLimiting(null)}
-        title={t("settings.members.access", { name: limiting?.user.name ?? "" })}
+        title={t("settings.members.access", { name: limiting ? personName(limiting.user) : "" })}
       >
         {limiting && <LimitForm member={limiting} onDone={() => setLimiting(null)} />}
       </Modal>
       <ConfirmDialog
         open={removing !== null}
         onOpenChange={() => setRemoving(null)}
-        title={t("settings.members.removeTitle", { name: removing?.user.name ?? "" })}
+        title={t("settings.members.removeTitle", {
+          name: removing ? personName(removing.user) : "",
+        })}
         description={t("settings.members.removeHint")}
         confirmLabel={t("settings.remove")}
         onConfirm={() => remove.mutateAsync(removing?.user.id ?? "")}

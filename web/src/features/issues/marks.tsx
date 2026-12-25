@@ -14,11 +14,13 @@ import {
 } from "lucide-react";
 import type { ComponentProps, ReactNode } from "react";
 import type { AgentState, CustomField, FieldValue, Issue, ProjectDetail } from "@/api/types";
+import { PersonName } from "@/components/person-name";
 import { UserAvatar } from "@/components/user-avatar";
 import { ChecklistCount, FailedBuildMark, PullRequestMark } from "@/features/issue-extras";
 import { missingName } from "@/features/standards";
 import { t } from "@/i18n";
 import { formatDateTime, formatDay, formatNumber, formatRelative, toDay } from "@/lib/format";
+import { personName } from "@/lib/person";
 import { cn } from "@/lib/utils";
 import type { Lookup } from "./lookup";
 import type { ShownFields } from "./shown-fields";
@@ -125,7 +127,10 @@ function fieldText(field: CustomField, value: FieldValue | undefined, lookup: Lo
   if (typeof value === "number") return formatNumber(value);
   if (typeof value === "boolean") return null;
   if (field.type === "date") return formatDay(value);
-  if (field.type === "user") return lookup.user(value)?.name ?? t("common.unknownUser");
+  if (field.type === "user") {
+    const user = lookup.user(value);
+    return user ? personName(user) : t("common.unknownUser");
+  }
   return field.type === "url" ? value.replace(/^https?:\/\//i, "") : value;
 }
 
@@ -227,11 +232,11 @@ export function FieldMarks({
       )}
       {reporter && (
         <Mark
-          className="min-w-0 max-w-40 shrink"
-          title={`${t("issues.field.reporter")}: ${reporter.name}`}
+          className="min-w-0 max-w-48 shrink"
+          title={`${t("issues.field.reporter")}: ${personName(reporter)}`}
         >
           <UserAvatar user={reporter} size="sm" decorative />
-          <span className="truncate">{reporter.name}</span>
+          <PersonName user={reporter} />
         </Mark>
       )}
       {shown.has("created") && (

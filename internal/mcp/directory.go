@@ -238,7 +238,7 @@ func (t *toolset) directory() {
 			spaces, err := c.workspaceViews(ctx)
 			return map[string]any{"workspaces": spaces}, err
 		})
-	add(t, "list_workspace_members", reads, "Workspace people and agents (for assignees or mentions).",
+	add(t, "list_workspace_members", reads, "Workspace people and agents with owner (for assignees or mentions).",
 		func(ctx context.Context, c *call, in inWorkspace) (any, error) {
 			w, err := c.workspace(ctx, in.Workspace)
 			if err != nil {
@@ -252,12 +252,17 @@ func (t *toolset) directory() {
 				UserID string `json:"user_id"`
 				Name   string `json:"name"`
 				Kind   string `json:"kind"`
+				Owner  string `json:"owner,omitempty"`
 				Email  string `json:"email,omitempty"`
 				Role   string `json:"role"`
 			}
 			out := []member{}
 			for _, m := range members {
-				out = append(out, member{m.User.ID, m.User.Name, m.User.Kind, deref(m.User.Email), m.Role})
+				owner := ""
+				if m.User.Kind == "agent" {
+					owner = deref(m.User.OwnerName)
+				}
+				out = append(out, member{m.User.ID, m.User.Name, m.User.Kind, owner, deref(m.User.Email), m.Role})
 			}
 			return map[string]any{"members": out}, nil
 		})

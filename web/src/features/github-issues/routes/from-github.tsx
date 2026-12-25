@@ -22,6 +22,7 @@ import { IssuePicker, openIssue, PanelLink } from "@/features/issues";
 import { TopBar, useProject, useWorkspace } from "@/features/shell";
 import { t } from "@/i18n";
 import { formatRelative } from "@/lib/format";
+import { personName } from "@/lib/person";
 import { cn } from "@/lib/utils";
 import { boxColumn } from "../measures";
 import { IssueAddress, MoreComments, Notice, OutsideComment, OutsideText } from "../parts";
@@ -205,7 +206,8 @@ function BoxIssue({
     accept.reset();
     heading.current?.focus();
   };
-  const decidedBy = findUser(issue.decided_by)?.name;
+  const decider = findUser(issue.decided_by);
+  const decidedBy = decider ? personName(decider) : undefined;
   const opened = formatRelative(issue.created_at);
 
   // At the bottom it would cover the buttons for the next one.

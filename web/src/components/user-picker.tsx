@@ -2,6 +2,7 @@ import type { ReactElement } from "react";
 import { useFindUser, useMembers } from "@/api/members";
 import type { MemberUser } from "@/api/types";
 import { ErrorState } from "@/components/error-state";
+import { PersonName } from "@/components/person-name";
 import { ListSkeleton } from "@/components/skeletons";
 import { Button } from "@/components/ui/button";
 import {
@@ -16,6 +17,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { UserAvatar } from "@/components/user-avatar";
 import { type PopupProps, usePopup } from "@/hooks/use-popup";
 import { t } from "@/i18n";
+import { personName } from "@/lib/person";
 import { commandFilter } from "@/lib/text";
 import { cn } from "@/lib/utils";
 
@@ -59,7 +61,7 @@ export function UserPicker({
   // Someone who left the workspace can still be chosen here, but is not offered again.
   const selected = users.find((user) => user.id === value) ?? findUser(value ?? null);
   const missing = members.isPending ? t("common.loading") : t("common.unknownUser");
-  const name = value ? (selected?.name ?? missing) : noneLabel;
+  const name = value ? (selected ? personName(selected) : missing) : noneLabel;
 
   const choose = (userId: string | null) => {
     onChange(userId);
@@ -83,11 +85,11 @@ export function UserPicker({
             )}
           >
             <UserAvatar user={selected} size="sm" decorative />
-            <span className="truncate">{name}</span>
+            {selected ? <PersonName user={selected} /> : <span className="truncate">{name}</span>}
           </Button>
         )}
       </PopoverTrigger>
-      <PopoverContent align="start" instant={instant} className="w-64 p-0" aria-label={label}>
+      <PopoverContent align="start" instant={instant} className="w-72 p-0" aria-label={label}>
         <Command filter={commandFilter}>
           <CommandInput
             placeholder={t("common.userPicker.search")}
@@ -121,14 +123,16 @@ export function UserPicker({
                   <CommandItem
                     key={user.id}
                     value={user.id}
-                    keywords={[user.name, user.email ?? ""]}
+                    keywords={[user.name, user.owner_name ?? "", user.email ?? ""]}
                     data-checked={user.id === value}
                     onSelect={() => choose(user.id)}
                   >
                     <UserAvatar user={user} size="sm" decorative />
-                    <span className="truncate">{user.name}</span>
-                    {user.kind === "agent" && (
-                      <span className="text-muted-foreground text-xs">{t("common.agent")}</span>
+                    <PersonName user={user} />
+                    {user.kind === "agent" && !user.owner_name && (
+                      <span className="shrink-0 text-muted-foreground text-xs">
+                        {t("common.agent")}
+                      </span>
                     )}
                   </CommandItem>
                 ))}

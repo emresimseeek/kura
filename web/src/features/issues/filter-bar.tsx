@@ -22,6 +22,7 @@ import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { UserAvatar } from "@/components/user-avatar";
 import { t } from "@/i18n";
 import { formatDay, formatNumber } from "@/lib/format";
+import { personName } from "@/lib/person";
 import { cn } from "@/lib/utils";
 import {
   agentStates,
@@ -323,7 +324,7 @@ function useDimensions(workspaceId: string, projectId: string | undefined, neede
     },
     ...members.map(({ user }) => ({
       value: user.id,
-      label: user.name,
+      label: personName(user),
       icon: <UserAvatar user={user} size="sm" decorative />,
     })),
   ];

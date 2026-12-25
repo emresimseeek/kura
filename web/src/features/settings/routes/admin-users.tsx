@@ -13,6 +13,7 @@ import { ConfirmDialog } from "@/components/confirm-dialog";
 import { FormError } from "@/components/error-state";
 import { IconButton } from "@/components/icon-button";
 import { Actions } from "@/components/layout";
+import { PersonName } from "@/components/person-name";
 import { SearchField } from "@/components/search-field";
 import { TextField } from "@/components/text-field";
 import { Button } from "@/components/ui/button";
@@ -21,6 +22,7 @@ import { UserAvatar } from "@/components/user-avatar";
 import { useDebounced } from "@/hooks/use-debounced";
 import { t } from "@/i18n";
 import { formatRelative } from "@/lib/format";
+import { personName } from "@/lib/person";
 import { UserAccess } from "../admin/user-access";
 import { AgentKeysLink } from "../components/agents";
 import { AgentsHint } from "../components/agents-hint";
@@ -58,7 +60,7 @@ export default function AdminUsersRoute() {
                 <>
                   <UserAvatar user={user} size="sm" decorative />
                   <RowText
-                    title={user.name}
+                    title={<PersonName user={user} />}
                     meta={[
                       user.email,
                       user.kind === "agent" && kindOf(user, agentOf(user, data)),
@@ -77,7 +79,7 @@ export default function AdminUsersRoute() {
                       <AgentKeysLink agent={user} />
                     )}
                     <IconButton
-                      label={t("settings.users.manage", { name: user.name })}
+                      label={t("settings.users.manage", { name: personName(user) })}
                       onClick={() => setEditing(user)}
                     >
                       <Pencil aria-hidden="true" />
@@ -92,7 +94,7 @@ export default function AdminUsersRoute() {
       <Modal
         open={editing !== null}
         onOpenChange={() => setEditing(null)}
-        title={editing === "new" ? t("settings.users.create") : (current?.name ?? "")}
+        title={editing === "new" ? t("settings.users.create") : current ? personName(current) : ""}
         className="sm:max-w-lg"
       >
         {editing === "new" ? (
@@ -281,7 +283,7 @@ function EditUser({
       <ConfirmDialog
         open={asking === "disable"}
         onOpenChange={() => setAsking(null)}
-        title={t("settings.users.disableTitle", { name: user.name })}
+        title={t("settings.users.disableTitle", { name: personName(user) })}
         description={t("settings.users.disableHint")}
         confirmLabel={t("settings.users.disable")}
         onConfirm={async () => {
@@ -292,7 +294,7 @@ function EditUser({
       <ConfirmDialog
         open={asking === "delete"}
         onOpenChange={() => setAsking(null)}
-        title={t("settings.deleteTitle", { name: user.name })}
+        title={t("settings.deleteTitle", { name: personName(user) })}
         description={
           !isName
             ? t("settings.users.deleteHint")

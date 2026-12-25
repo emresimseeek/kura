@@ -1,0 +1,97 @@
+import { screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { expect, it, vi } from "vitest";
+import type { Member } from "@/api/types";
+import { makeUser } from "@/test/fixtures";
+import { mockApi } from "@/test/mock-api";
+import { renderWithClient } from "@/test/render";
+import { UserPicker } from "./user-picker";
+
+const members: Member[] = [
+  {
+    user: {
+      ...makeUser({ id: "u1", name: "Nora Reed", kind: "human" }),
+      paused_at: null,
+      programs: [],
+      suggested_name: null,
+    },
+    role: "owner",
+    limited: false,
+    project_ids: [],
+    joined_at: 1,
+  },
+  {
+    user: {
+      ...makeUser({
+        id: "a1",
+        name: "Claude Code",
+        kind: "agent",
+        owner_id: "u1",
+        owner_name: "Nora Reed",
+        email: null,
+      }),
+      paused_at: null,
+      programs: ["claude code"],
+      suggested_name: null,
+    },
+    role: "member",
+    limited: false,
+    project_ids: [],
+    joined_at: 1,
+  },
+  {
+    user: {
+      ...makeUser({
+        id: "a2",
+        name: "Claude Code",
+        kind: "agent",
+        owner_id: "u2",
+        owner_name: "Ada Stone",
+        email: null,
+      }),
+      paused_at: null,
+      programs: ["claude code"],
+      suggested_name: null,
+    },
+    role: "member",
+    limited: false,
+    project_ids: [],
+    joined_at: 1,
+  },
+];
+
+it("shows and searches both agents by owner name and displays the owner on the trigger", async () => {
+  mockApi({
+    "GET /workspaces/ws/members": members,
+    "GET /workspaces/ws/people": members.map(({ user }) => ({
+      id: user.id,
+      kind: user.kind,
+      name: user.name,
+      owner_name: user.owner_name,
+      avatar_file_id: user.avatar_file_id,
+      program: user.program,
+    })),
+  });
+  const onChange = vi.fn();
+  renderWithClient(<UserPicker workspaceId="ws" value="a1" onChange={onChange} label="Assignee" />);
+  const trigger = await screen.findByRole("button", {
+    name: "Assignee: Claude Code · Nora Reed",
+  });
+  expect(trigger).toHaveTextContent("Claude Code · Nora Reed");
+
+  const actor = userEvent.setup();
+  await actor.click(trigger);
+  const dialog = await screen.findByRole("dialog", { name: "Assignee" });
+  const options = await screen.findAllByRole("option");
+  const texts = options.map((el) => el.textContent ?? "");
+  expect(texts.some((text) => text.includes("Claude Code · Nora Reed"))).toBe(true);
+  expect(texts.some((text) => text.includes("Claude Code · Ada Stone"))).toBe(true);
+  expect(dialog.querySelector('[title="Claude Code · Nora Reed"]')).not.toBeNull();
+  expect(dialog.querySelector('[title="Claude Code · Ada Stone"]')).not.toBeNull();
+
+  await actor.type(screen.getByRole("combobox"), "Ada");
+  const filtered = screen.getAllByRole("option").map((el) => el.textContent ?? "");
+  expect(filtered.some((text) => text.includes("Claude Code · Ada Stone"))).toBe(true);
+  expect(filtered.some((text) => text.includes("Claude Code · Nora Reed"))).toBe(false);
+  expect(dialog).toBeVisible();
+});

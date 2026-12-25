@@ -39,6 +39,7 @@ import { TopBar } from "@/features/shell";
 import { useShortcut } from "@/hooks/use-shortcut";
 import { t } from "@/i18n";
 import { showFocusRing } from "@/lib/focus-ring";
+import { personName } from "@/lib/person";
 import { ariaKeys } from "@/lib/shortcuts";
 import { cn } from "@/lib/utils";
 import { DayGroups } from "../day-groups";
@@ -314,7 +315,9 @@ export default function InboxRoute() {
                           item.key,
                           item.details
                             ? noticeText(item.details)
-                            : [item.actor?.name, notificationText(item)].filter(Boolean).join(" "),
+                            : [item.actor && personName(item.actor), notificationText(item)]
+                                .filter(Boolean)
+                                .join(" "),
                           !filter && workspaces.length > 1 && from?.name,
                         ]
                           .filter(Boolean)

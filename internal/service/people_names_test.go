@@ -2,6 +2,8 @@ package service
 
 import (
 	"testing"
+
+	"github.com/emresimseeek/kura/internal/store"
 )
 
 func TestPeopleNamesMatchesPeople(t *testing.T) {
@@ -115,7 +117,7 @@ func TestPeopleNamesMatchesPeople(t *testing.T) {
 			full := must(e.People(ctx, caller.actor, e.ws.ID))(t)
 			want := make(map[string]string, len(full))
 			for _, p := range full {
-				want[p.ID] = p.Name
+				want[p.ID] = p.DisplayName()
 			}
 			batch := must(e.PeopleNames(ctx, caller.actor, e.ws.ID, allIDs))(t)
 			for _, p := range persons {
@@ -124,6 +126,131 @@ func TestPeopleNamesMatchesPeople(t *testing.T) {
 					t.Errorf("caller %s person %s: want %q, batch %q, single %q", caller.name, p.name, want[p.id], batch[p.id], single[p.id])
 				}
 			}
+		}
+	})
+}
+
+func TestAgentOwnerNames(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		admin := e.owner
+		admin.IsAdmin = true
+		e.sql(`UPDATE users SET is_admin = TRUE WHERE id = ?`, admin.UserID)
+		emre := e.join("Nora Reed", "admin")
+		ada := e.join("Ada Stone", "member")
+		botEmre := e.agent(emre, "Claude Code")
+		botAda := e.agent(ada, "Claude Code")
+
+		// Program name below an agent inherits its agent's owner.
+		subID := store.NewID()
+		e.sql(`INSERT INTO users (id, kind, owner_id, program_of, name, created_at, updated_at) VALUES (?, 'agent', ?, ?, 'Codex', 1, 1)`, subID, emre.UserID, botEmre.UserID)
+		e.sql(`INSERT INTO workspace_members (workspace_id, user_id, role, joined_at) VALUES (?, ?, 'member', 1)`, e.ws.ID, subID)
+
+		// Missing owner name leaves an agent name bare.
+		if got := PersonName("agent", "Orphan Bot", nil); got != "Orphan Bot" {
+			t.Errorf("PersonName without owner = %q, want %q", got, "Orphan Bot")
+		}
+
+		checkNames := func(emreName, adaName string) {
+			t.Helper()
+			names := must(e.PeopleNames(ctx, e.owner, e.ws.ID, []string{emre.UserID, botEmre.UserID, botAda.UserID, subID}))(t)
+			cases := []struct {
+				id, want string
+			}{
+				{emre.UserID, emreName},
+				{botEmre.UserID, "Claude Code · " + emreName},
+				{botAda.UserID, "Claude Code · " + adaName},
+				{subID, "Codex · " + emreName},
+			}
+			for _, tc := range cases {
+				if names[tc.id] != tc.want {
+					t.Errorf("PeopleNames[%s] = %q, want %q", tc.id, names[tc.id], tc.want)
+				}
+			}
+
+			people := must(e.People(ctx, e.owner, e.ws.ID))(t)
+			byID := make(map[string]Person, len(people))
+			for _, p := range people {
+				byID[p.ID] = p
+			}
+			if byID[emre.UserID].OwnerName != nil {
+				t.Errorf("human owner_name = %v, want nil", *byID[emre.UserID].OwnerName)
+			}
+			if got := deref(byID[botEmre.UserID].OwnerName); got != emreName {
+				t.Errorf("botEmre owner_name = %q, want %q", got, emreName)
+			}
+			if got := deref(byID[botAda.UserID].OwnerName); got != adaName {
+				t.Errorf("botAda owner_name = %q, want %q", got, adaName)
+			}
+			if got := deref(byID[subID].OwnerName); got != emreName {
+				t.Errorf("sub owner_name = %q, want %q", got, emreName)
+			}
+
+			members := must(e.Members(ctx, e.owner, e.ws.ID))(t)
+			mByID := make(map[string]MemberUser, len(members))
+			for _, m := range members {
+				mByID[m.User.ID] = m.User
+			}
+			if got := deref(mByID[botEmre.UserID].OwnerName); got != emreName {
+				t.Errorf("member botEmre owner_name = %q, want %q", got, emreName)
+			}
+			if got := deref(mByID[subID].OwnerName); got != emreName {
+				t.Errorf("member sub owner_name = %q, want %q", got, emreName)
+			}
+			if mByID[emre.UserID].OwnerName != nil {
+				t.Errorf("member human owner_name = %v, want nil", *mByID[emre.UserID].OwnerName)
+			}
+
+			admins := must(e.AdminUsers(ctx, admin, ""))(t)
+			for _, u := range admins {
+				if u.ID == botEmre.UserID && deref(u.OwnerName) != emreName {
+					t.Errorf("AdminUsers botEmre owner_name = %q, want %q", deref(u.OwnerName), emreName)
+				}
+				if u.ID == emre.UserID && u.OwnerName != nil {
+					t.Errorf("AdminUsers human owner_name = %v, want nil", *u.OwnerName)
+				}
+			}
+
+			// Notification actor carries owner_name.
+			is := must(e.CreateIssue(ctx, emre, e.p.ID, IssueInput{Title: ptr("Ping")}))(t)
+			must(e.AddComment(ctx, botAda, is.ID, "", "Hello from "+emreName, ""))(t)
+			notifs := must(e.Notifications(ctx, emre, NotificationQuery{Limit: 10}))(t)
+			found := false
+			for _, n := range notifs.Items {
+				if n.Actor != nil && n.Actor.ID == botAda.UserID {
+					found = true
+					if got := deref(n.Actor.OwnerName); got != adaName {
+						t.Errorf("notification actor owner_name = %q, want %q", got, adaName)
+					}
+				}
+			}
+			if !found {
+				t.Errorf("missing notification from botAda")
+			}
+
+			// UpdateAgent returns owner_name on User.
+			updated := must(e.UpdateAgent(ctx, emre, botEmre.UserID, AgentInput{Name: ptr("Claude Code")}))(t)
+			if got := deref(updated.OwnerName); got != emreName {
+				t.Errorf("UpdateAgent owner_name = %q, want %q", got, emreName)
+			}
+		}
+
+		checkNames("Nora Reed", "Ada Stone")
+
+		// Rename owner and confirm every read reflects the new owner name immediately.
+		e.ok(skip(e.AdminUpdateUser(ctx, admin, emre.UserID, AdminUserInput{Name: ptr("Nora Renamed")})))
+		checkNames("Nora Renamed", "Ada Stone")
+
+		// TeamNode and ProjectTalk format agent_name with owner.
+		node := must(e.CreateTeamNode(ctx, emre, e.p.ID, TeamNodeInput{Role: "Lead", AgentID: botEmre.UserID}))(t)
+		if node.AgentName != "Claude Code · Nora Renamed" {
+			t.Errorf("TeamNode agent_name = %q", node.AgentName)
+		}
+		talkID := store.NewID()
+		e.sql(`INSERT INTO project_talks (id, project_id, agent_id, created_at, updated_at) VALUES (?, ?, ?, 1, 1)`, talkID, e.p.ID, botEmre.UserID)
+		talk := must(e.ProjectTalk(ctx, emre, e.p.ID, botEmre.UserID))(t)
+		if talk.AgentName != "Claude Code · Nora Renamed" {
+			t.Errorf("ProjectTalk agent_name = %q", talk.AgentName)
 		}
 	})
 }

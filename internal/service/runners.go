@@ -3158,16 +3158,21 @@ func (s *Service) revokeJobKey(ctx context.Context, q *store.Q, _ Actor, keyID s
 
 func undeliveredInputs(ctx context.Context, q *store.Q, jobID string, issueID *string, holds map[string]bool, now int64) (*RunnerJobInputs, error) {
 	var rows []struct {
-		ID         string `db:"id"`
-		Kind       string `db:"kind"`
-		Body       string `db:"body"`
-		AuthorName string `db:"author_name"`
-		Outside    bool   `db:"outside"`
-		MetaRaw    string `db:"meta"`
+		ID              string  `db:"id"`
+		Kind            string  `db:"kind"`
+		Body            string  `db:"body"`
+		AuthorKind      string  `db:"author_kind"`
+		AuthorName      string  `db:"author_name"`
+		AuthorOwnerName *string `db:"author_owner_name"`
+		Outside         bool    `db:"outside"`
+		MetaRaw         string  `db:"meta"`
 	}
-	if err := q.Select(ctx, &rows, `SELECT inp.id, inp.kind, inp.body, COALESCE(u.name, '') AS author_name, inp.outside, inp.meta
+	if err := q.Select(ctx, &rows, `SELECT inp.id, inp.kind, inp.body, COALESCE(u.kind, '') AS author_kind, COALESCE(u.name, '') AS author_name,
+		CASE WHEN u.kind = 'agent' THEN ow.name END AS author_owner_name, inp.outside, inp.meta
 		FROM agent_job_inputs inp
 		LEFT JOIN users u ON u.id = inp.author_id
+		LEFT JOIN users m ON m.id = u.program_of
+		LEFT JOIN users ow ON u.kind = 'agent' AND ow.id = COALESCE(u.owner_id, m.owner_id)
 		WHERE inp.job_id = ? AND inp.delivered_at IS NULL AND (inp.available_at IS NULL OR inp.available_at <= ?) ORDER BY inp.id`, jobID, now); err != nil {
 		return nil, err
 	}
@@ -3189,14 +3194,15 @@ func undeliveredInputs(ctx context.Context, q *store.Q, jobID string, issueID *s
 				return nil, err
 			}
 		}
+		authorName := PersonName(r.AuthorKind, r.AuthorName, r.AuthorOwnerName)
 		var text string
 		switch r.Kind {
 		case "agent_message":
-			text = formatAgentMessageInput(r.AuthorName, r.Body, r.Outside, fromJSON[agentMessageMeta](r.MetaRaw))
+			text = formatAgentMessageInput(authorName, r.Body, r.Outside, fromJSON[agentMessageMeta](r.MetaRaw))
 		case "message_limit":
 			text = r.Body
 		default:
-			text = inputText(r.Kind, issueK, r.Body, r.AuthorName)
+			text = inputText(r.Kind, issueK, r.Body, authorName)
 		}
 		if issueID != nil && oneOf(r.Kind, "child_done", "child_question", "child_failed") {
 			if !summaryLoaded {

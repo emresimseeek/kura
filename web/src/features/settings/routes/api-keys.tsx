@@ -7,6 +7,7 @@ import { EmptyState } from "@/components/empty-state";
 import { Button } from "@/components/ui/button";
 import { UserAvatar } from "@/components/user-avatar";
 import { t } from "@/i18n";
+import { personName } from "@/lib/person";
 import { AgentsHint } from "../components/agents-hint";
 import { type KeyGroup, KeyGroupList } from "../components/api-keys";
 import { CheckRow } from "../components/form";
@@ -129,7 +130,7 @@ export default function ApiKeysRoute() {
                   action={
                     <Button variant="outline" onClick={() => setCreating(true)}>
                       {owner?.kind === "agent"
-                        ? t("keys.createFor", { name: owner.name })
+                        ? t("keys.createFor", { name: personName(owner) })
                         : t("settings.keys.create")}
                     </Button>
                   }

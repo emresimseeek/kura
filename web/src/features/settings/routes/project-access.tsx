@@ -10,6 +10,7 @@ import { Button } from "@/components/ui/button";
 import { UserAvatar } from "@/components/user-avatar";
 import { useProject, useWorkspace } from "@/features/shell";
 import { t } from "@/i18n";
+import { personName } from "@/lib/person";
 import { CopyField, Form, Modal, SelectField } from "../components/form";
 import { Rows, RowText } from "../components/layout";
 import { RoleChoice } from "../components/role";
@@ -157,7 +158,7 @@ function AddForm({ onDone }: { onDone: () => void }) {
         onChange={setUserId}
         options={[
           { value: "", label: t("common.none") },
-          ...others.map((member) => ({ value: member.user.id, label: member.user.name })),
+          ...others.map((member) => ({ value: member.user.id, label: personName(member.user) })),
         ]}
       />
       <SelectField

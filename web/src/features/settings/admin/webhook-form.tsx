@@ -4,6 +4,7 @@ import type { AgentWebhookKind, Webhook, WebhookKind } from "@/api/types";
 import { TextField } from "@/components/text-field";
 import { lastWorkspace } from "@/features/shell";
 import { t } from "@/i18n";
+import { personName } from "@/lib/person";
 import { CheckRow, CopyField, DoneFooter, Form, SelectField } from "../components/form";
 
 /** What a webhook for one agent can ask for. A stop is the only one that does not wake it. */
@@ -170,7 +171,7 @@ function Targets({
         onChange={onAgent}
         options={[
           { value: "", label: t("settings.webhooks.anyAgent") },
-          ...agents.map((member) => ({ value: member.user.id, label: member.user.name })),
+          ...agents.map((member) => ({ value: member.user.id, label: personName(member.user) })),
         ]}
       />
     </>

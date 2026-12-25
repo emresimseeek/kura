@@ -3,6 +3,7 @@ import type { ActivityEntry, Priority } from "@/api/types";
 import { findAgentProgram } from "@/components/agent-programs";
 import { t } from "@/i18n";
 import { formatDay } from "@/lib/format";
+import { personName } from "@/lib/person";
 
 const priorities: Priority[] = ["none", "low", "medium", "high", "urgent"];
 
@@ -12,7 +13,10 @@ type Happened = Pick<ActivityEntry, "event" | "old_name" | "new_name">;
 /** Turns what happened to an issue or page into a sentence that starts with who did it. */
 export function useActivityText(workspaceId: string): (entry: Happened) => string {
   const findUser = useFindUser(workspaceId);
-  const person = (id: string | null) => findUser(id)?.name ?? t("common.unknownUser");
+  const person = (id: string | null) => {
+    const found = findUser(id);
+    return found ? personName(found) : t("common.unknownUser");
+  };
 
   const change = (entry: Happened, actor: string): string => {
     const { event, old_name: from, new_name: to } = entry;

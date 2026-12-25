@@ -14,6 +14,7 @@ import { searchQuery } from "@/api/planning";
 import { UserAvatar } from "@/components/user-avatar";
 import { t } from "@/i18n";
 import { errorMessage } from "@/lib/errors";
+import { personName } from "@/lib/person";
 import { fold } from "@/lib/text";
 import { type Choice, ChoiceList, type ChoiceListProps, choiceId } from "./choice-list";
 import { type GetContext, isInCode, onEscape } from "./context";
@@ -198,13 +199,13 @@ export const Suggestions = Extension.create<{ getContext: GetContext | null }>({
         return members
           .map(({ user }) => user)
           .filter((user) => {
-            const text = fold(`${user.name} ${user.email ?? ""}`);
+            const text = fold(`${user.name} ${user.owner_name ?? ""} ${user.email ?? ""}`);
             return !user.disabled_at && words.every((word) => text.includes(word));
           })
           .slice(0, most)
           .map((user) => ({
             id: user.id,
-            label: user.name,
+            label: personName(user),
             detail: user.kind === "agent" ? t("common.agent") : (user.email ?? undefined),
             icon: <UserAvatar user={user} size="sm" decorative />,
             run: (editor, range) =>

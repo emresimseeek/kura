@@ -12,6 +12,7 @@ import { Input } from "@/components/ui/input";
 import { useProject, useWorkspace } from "@/features/shell";
 import { t } from "@/i18n";
 import { formatCompact, formatGroupedInt, formatNumber, parseGroupedInt } from "@/lib/format";
+import { personName } from "@/lib/person";
 import { ChoiceRow, Form, SwitchRow } from "../components/form";
 import { DummyEnvSection } from "../project/dummy-env";
 import { LeakAllowsSection } from "../project/leak-allows";
@@ -55,7 +56,7 @@ function RunnerProjectSettings({ project, locked }: { project: ProjectDetail; lo
     { value: "", label: t("agents.project.reviewerNone") },
     ...members
       .filter((m) => !m.user.program_of && m.user.disabled_at === null)
-      .map((m) => ({ value: m.user.id, label: m.user.name })),
+      .map((m) => ({ value: m.user.id, label: personName(m.user) })),
   ];
 
   const internetHint = (

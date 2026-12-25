@@ -504,8 +504,33 @@ type Person struct {
 	ID           string  `json:"id"`
 	Kind         string  `json:"kind" enum:"human,agent"`
 	Name         string  `json:"name"`
+	OwnerName    *string `json:"owner_name" doc:"Name of the owner of an agent. null for people and when missing"`
 	AvatarFileID *string `json:"avatar_file_id"`
 	Program      *string `json:"program"`
+}
+
+// PersonName returns "Name · Owner" for an agent with an owner, and the bare
+// name otherwise.
+func PersonName(kind, name string, ownerName *string) string {
+	if kind == "agent" && ownerName != nil && *ownerName != "" {
+		return name + " · " + *ownerName
+	}
+	return name
+}
+
+// DisplayName formats a person for display.
+func (p Person) DisplayName() string {
+	return PersonName(p.Kind, p.Name, p.OwnerName)
+}
+
+// NormalizePersonRef folds case and spaces around middle dots so
+// "Name · Owner" matches regardless of spacing or letter case.
+func NormalizePersonRef(ref string) string {
+	parts := strings.Split(ref, "·")
+	for i := range parts {
+		parts[i] = strings.TrimSpace(parts[i])
+	}
+	return strings.ToLower(strings.Join(parts, " · "))
 }
 
 type Notification struct {
@@ -558,7 +583,8 @@ const (
 		LEFT JOIN spaces sp ON sp.id = pg.space_id
 		LEFT JOIN projects p ON p.id = CASE WHEN e.kind IN ('repository.moved', 'agent.proposal_created') THEN e.project_id ELSE COALESCE(i.project_id, sp.project_id) END
 		LEFT JOIN project_members pm ON pm.project_id = p.id AND pm.user_id = wm.user_id
-		LEFT JOIN users u ON u.id = e.actor_id`
+		LEFT JOIN users u ON u.id = e.actor_id
+		LEFT JOIN users o ON u.kind = 'agent' AND o.id = u.owner_id`
 
 	// notificationSubject names the issue or page, or the project when it is about that.
 	notificationSubject = `COALESCE(i.title, pg.title, p.name) AS title,
@@ -708,20 +734,21 @@ func (s *Service) Notifications(ctx context.Context, a Actor, in NotificationQue
 		Key            string  `db:"subject_key"`
 		ActorKind      *string `db:"actor_kind"`
 		ActorName      *string `db:"actor_name"`
+		ActorOwnerName *string `db:"actor_owner_name"`
 		ActorAvatar    *string `db:"actor_avatar"`
 		ActorProgram   *string `db:"actor_program"`
 	}
 	if err := q.Select(ctx, &rows, `SELECT e.id, e.workspace_id, e.project_id, e.issue_id, e.page_id, e.actor_id, e.via, e.kind, e.field,
 		e.old_value, e.new_value, e.created_at, n.id AS notification_id, n.read_at, n.created_at AS notified_at,
 		`+notificationSubject+`,
-		u.kind AS actor_kind, u.name AS actor_name, u.avatar_file_id AS actor_avatar, u.program AS actor_program `+notificationJoins+
+		u.kind AS actor_kind, u.name AS actor_name, CASE WHEN u.kind = 'agent' THEN o.name END AS actor_owner_name, u.avatar_file_id AS actor_avatar, u.program AS actor_program `+notificationJoins+
 		` WHERE `+f.String()+` ORDER BY n.id DESC LIMIT ?`, append(f.args, look.Limit)...); err != nil {
 		return out, err
 	}
 	for _, r := range rows {
 		item := Notification{ID: r.NotificationID, Event: r.Event, Title: r.Title, Key: r.Key, ReadAt: r.ReadAt, CreatedAt: r.NotifiedAt}
 		if r.ActorID != nil && r.ActorName != nil {
-			item.Actor = &Person{ID: *r.ActorID, Kind: deref(r.ActorKind), Name: *r.ActorName, AvatarFileID: r.ActorAvatar, Program: r.ActorProgram}
+			item.Actor = &Person{ID: *r.ActorID, Kind: deref(r.ActorKind), Name: *r.ActorName, OwnerName: r.ActorOwnerName, AvatarFileID: r.ActorAvatar, Program: r.ActorProgram}
 		}
 		out.Items = append(out.Items, item)
 	}

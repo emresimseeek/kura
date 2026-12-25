@@ -38,6 +38,7 @@ type MemberUser struct {
 	Program      *string `db:"program" json:"program" doc:"The program of an agent, such as claude code. null for people and unknown"`
 	Email        *string `db:"email" json:"email"`
 	Name         string  `db:"name" json:"name"`
+	OwnerName    *string `db:"owner_name" json:"owner_name" doc:"Name of the owner of an agent. null for people and when missing"`
 	AvatarFileID *string `db:"avatar_file_id" json:"avatar_file_id"`
 	// DisabledAt keeps such accounts out of the lists to choose people from.
 	DisabledAt *int64 `db:"disabled_at" json:"disabled_at"`
@@ -338,9 +339,11 @@ func (s *Service) eraseWorkspace(ctx context.Context, q *store.Q, a Actor, id st
 
 // memberSQL shows a name below an agent as stopped or disabled when the agent is.
 const memberSQL = `SELECT u.id AS "user.id", u.kind AS "user.kind", u.owner_id AS "user.owner_id", u.program_of AS "user.program_of", u.program AS "user.program", u.email AS "user.email", u.name AS "user.name",
+	CASE WHEN u.kind = 'agent' THEN o.name END AS "user.owner_name",
 	u.avatar_file_id AS "user.avatar_file_id", m.disabled_at AS "user.disabled_at", m.agent_paused_at AS "user.paused_at",
 	u.created_at AS "user.created_at", u.updated_at AS "user.updated_at", wm.role, wm.limited, wm.joined_at
-	FROM workspace_members wm JOIN users u ON u.id = wm.user_id JOIN users m ON m.id = COALESCE(u.program_of, u.id) WHERE wm.workspace_id = ?`
+	FROM workspace_members wm JOIN users u ON u.id = wm.user_id JOIN users m ON m.id = COALESCE(u.program_of, u.id)
+	LEFT JOIN users o ON u.kind = 'agent' AND o.id = COALESCE(u.owner_id, m.owner_id) WHERE wm.workspace_id = ?`
 
 // loadMembers lists the members of a workspace, or one of them, with the
 // projects that limited ones are limited to. It does not check access.
@@ -491,12 +494,16 @@ func (s *Service) People(ctx context.Context, a Actor, workspaceID string) ([]Pe
 		ID           string  `db:"id"`
 		Kind         string  `db:"kind"`
 		Name         string  `db:"name"`
+		OwnerName    *string `db:"owner_name"`
 		AvatarFileID *string `db:"avatar_file_id"`
 		Program      *string `db:"program"`
 	}
 	var f filter
-	f.in("id", slices.Sorted(maps.Keys(ids)))
-	if err := q.Select(ctx, &rows, `SELECT id, kind, name, avatar_file_id, program FROM users WHERE `+f.String()+` ORDER BY LOWER(name), id`, f.args...); err != nil {
+	f.in("u.id", slices.Sorted(maps.Keys(ids)))
+	if err := q.Select(ctx, &rows, `SELECT u.id, u.kind, u.name, CASE WHEN u.kind = 'agent' THEN o.name END AS owner_name, u.avatar_file_id, u.program
+		FROM users u LEFT JOIN users m ON m.id = u.program_of
+		LEFT JOIN users o ON u.kind = 'agent' AND o.id = COALESCE(u.owner_id, m.owner_id)
+		WHERE `+f.String()+` ORDER BY LOWER(u.name), u.id`, f.args...); err != nil {
 		return nil, err
 	}
 	out := make([]Person, len(rows))
@@ -589,16 +596,21 @@ func (s *Service) PeopleNames(ctx context.Context, a Actor, workspaceID string, 
 		return out, nil
 	}
 	var rows []struct {
-		ID   string `db:"id"`
-		Name string `db:"name"`
+		ID        string  `db:"id"`
+		Kind      string  `db:"kind"`
+		Name      string  `db:"name"`
+		OwnerName *string `db:"owner_name"`
 	}
 	var f filter
-	f.in("id", slices.Sorted(maps.Keys(allowed)))
-	if err := q.Select(ctx, &rows, `SELECT id, name FROM users WHERE `+f.String(), f.args...); err != nil {
+	f.in("u.id", slices.Sorted(maps.Keys(allowed)))
+	if err := q.Select(ctx, &rows, `SELECT u.id, u.kind, u.name, CASE WHEN u.kind = 'agent' THEN o.name END AS owner_name
+		FROM users u LEFT JOIN users m ON m.id = u.program_of
+		LEFT JOIN users o ON u.kind = 'agent' AND o.id = COALESCE(u.owner_id, m.owner_id)
+		WHERE `+f.String(), f.args...); err != nil {
 		return nil, err
 	}
 	for _, r := range rows {
-		out[r.ID] = r.Name
+		out[r.ID] = PersonName(r.Kind, r.Name, r.OwnerName)
 	}
 	return out, nil
 }
@@ -967,6 +979,14 @@ func (s *Service) UpdateAgent(ctx context.Context, a Actor, id string, in AgentI
 		}
 		if err := q.Get(ctx, &u, `SELECT * FROM users WHERE id = ?`, id); err != nil {
 			return err
+		}
+		if u.Kind == "agent" && u.OwnerID != nil {
+			var owner string
+			if err := q.Get(ctx, &owner, `SELECT name FROM users WHERE id = ?`, *u.OwnerID); err == nil {
+				u.OwnerName = &owner
+			} else if !store.NotFound(err) {
+				return err
+			}
 		}
 		var workspaces []string
 		if err := q.Select(ctx, &workspaces, `SELECT workspace_id FROM workspace_members WHERE user_id = ?`, id); err != nil {

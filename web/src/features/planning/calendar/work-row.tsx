@@ -3,6 +3,7 @@ import { CalendarCog, ChevronDown, ChevronRight, Plus } from "lucide-react";
 import type { ReactNode, RefObject } from "react";
 import type { Issue, Person, Status } from "@/api/types";
 import { IconButton } from "@/components/icon-button";
+import { PersonName } from "@/components/person-name";
 import { UserAvatar } from "@/components/user-avatar";
 import { BlockedMark, openIssue } from "@/features/issues";
 import { t } from "@/i18n";
@@ -112,9 +113,7 @@ export function WorkRow({
           {person && (
             <>
               <UserAvatar user={person} size="sm" decorative={wide} />
-              {wide && (
-                <span className={cn(cut, "text-muted-foreground text-xs")}>{person.name}</span>
-              )}
+              {wide && <PersonName user={person} className="text-muted-foreground text-xs" />}
             </>
           )}
         </span>

@@ -1,9 +1,10 @@
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Extension } from "@tiptap/core";
 import { type Editor, EditorContent, useEditor, useEditorState } from "@tiptap/react";
 import { Paperclip } from "lucide-react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
+import { peopleQuery } from "@/api/members";
 import { IconButton } from "@/components/icon-button";
 import { openIssue } from "@/features/issues";
 import { t } from "@/i18n";
@@ -18,7 +19,7 @@ import { focusBar } from "./floating-bar";
 import { HeadingLinks } from "./heading-links";
 import { IssueList } from "./issue-list";
 import { PictureToolbar } from "./picture-toolbar";
-import { contentExtensions } from "./schema";
+import { contentExtensions, type MentionStorage } from "./schema";
 import { Suggestions } from "./suggestions";
 import { TableToolbar } from "./table-toolbar";
 import { Toolbar } from "./toolbar";
@@ -173,6 +174,28 @@ export default function RichEditor(props: EditorProps) {
   useEffect(() => {
     editor.view.dispatch(editor.state.tr.setMeta(chipsKey, issues));
   }, [editor, issues]);
+
+  const hasMentions = useEditorState({
+    editor,
+    selector: ({ editor }) => {
+      let found = false;
+      editor.state.doc.descendants((node) => {
+        if (node.type.name === "mention") found = true;
+        return !found;
+      });
+      return found;
+    },
+  });
+  const { data: peopleList } = useQuery({
+    ...peopleQuery(workspaceId ?? ""),
+    enabled: Boolean(workspaceId) && hasMentions,
+  });
+  useEffect(() => {
+    const storage = (editor.storage as unknown as { mention?: MentionStorage }).mention;
+    if (!storage) return;
+    storage.people = new Map(peopleList?.map((person) => [person.id, person]));
+    for (const paint of storage.refresh) paint();
+  }, [editor, peopleList]);
 
   const upload = (files: File[]) => void uploadFiles(editor, () => latest.current, files);
   return (

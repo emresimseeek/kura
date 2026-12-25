@@ -10,6 +10,7 @@ import { Button } from "@/components/ui/button";
 import { t } from "@/i18n";
 import { deviceName } from "@/lib/device";
 import { formatDateTime } from "@/lib/format";
+import { personName } from "@/lib/person";
 import { KeyExpiry, origin } from "../components/key-parts";
 import { Loaded, Rows, RowText } from "../components/layout";
 import { RowsSkeleton } from "../skeletons";
@@ -139,7 +140,7 @@ export function UserAccess({ user }: { user: AdminUser }) {
         open={asking !== null}
         onOpenChange={() => setAsking(null)}
         title={asking?.label ?? ""}
-        description={user.name}
+        description={personName(user)}
         confirmLabel={asking?.action ?? asking?.label ?? ""}
         onConfirm={() => asking?.run()}
       />

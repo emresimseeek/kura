@@ -178,8 +178,10 @@ type TeamStatusResult struct {
 type teamStatusRow struct {
 	ID            string  `db:"id"`
 	AgentID       string  `db:"agent_id"`
+	AgentKind     string  `db:"agent_kind"`
 	AgentName     string  `db:"agent_name"`
 	OwnerID       string  `db:"owner_id"`
+	OwnerName     *string `db:"owner_name"`
 	Role          string  `db:"role"`
 	Purpose       string  `db:"purpose"`
 	Duty          string  `db:"duty"`
@@ -202,6 +204,7 @@ type teamStatusRow struct {
 }
 
 func (r *teamStatusRow) fill(nowMs int64) {
+	r.AgentName = PersonName(r.AgentKind, r.AgentName, r.OwnerName)
 	r.EffectiveDuty = effectiveNodeDuty(r.Duty, r.HasChildren)
 	online := r.HasRunner && r.RunnerPaused == nil && r.RunnerSeenAt != nil && nowMs-*(r.RunnerSeenAt) <= runnerOnlineWindow.Milliseconds()
 	switch {
@@ -220,7 +223,8 @@ func (r *teamStatusRow) fill(nowMs int64) {
 
 func loadTeamStatusRows(ctx context.Context, q *store.Q, projectID string, nowMs int64) ([]teamStatusRow, error) {
 	var rows []teamStatusRow
-	err := q.Select(ctx, &rows, `SELECT n.id, n.agent_id, u.name AS agent_name, COALESCE(u.owner_id, '') AS owner_id,
+	err := q.Select(ctx, &rows, `SELECT n.id, n.agent_id, u.kind AS agent_kind, u.name AS agent_name, COALESCE(u.owner_id, '') AS owner_id,
+		CASE WHEN u.kind = 'agent' THEN ow.name END AS owner_name,
 		n.role, n.purpose, n.duty, n.parent_id, n.position,
 		COALESCE(n.program, s.program, '') AS effective_program,
 		COALESCE(n.model, s.model, '') AS effective_model,
@@ -241,6 +245,8 @@ func loadTeamStatusRows(ctx context.Context, q *store.Q, projectID string, nowMs
 		EXISTS (SELECT 1 FROM team_nodes c WHERE c.parent_id = n.id AND c.project_id = n.project_id) AS has_children
 		FROM team_nodes n
 		JOIN users u ON u.id = n.agent_id
+		LEFT JOIN users m ON m.id = u.program_of
+		LEFT JOIN users ow ON u.kind = 'agent' AND ow.id = COALESCE(u.owner_id, m.owner_id)
 		LEFT JOIN agent_setups s ON s.agent_id = n.agent_id
 		LEFT JOIN runners r ON r.id = s.runner_id
 		WHERE n.project_id = ?
@@ -313,13 +319,26 @@ func (s *Service) TeamStatusSince(ctx context.Context, a Actor, projectID string
 			HasChildren:   r.HasChildren,
 		})
 	}
-	var finished []TeamFinishedItem
-	if err := q.Select(ctx, &finished, `SELECT p.key || '-' || i.number AS key, i.title, COALESCE(u.name, '') AS assignee, i.resolved_at
+	var finishedRows []struct {
+		TeamFinishedItem
+		Kind      string  `db:"assignee_kind"`
+		OwnerName *string `db:"owner_name"`
+	}
+	if err := q.Select(ctx, &finishedRows, `SELECT p.key || '-' || i.number AS key, i.title, COALESCE(u.name, '') AS assignee,
+		COALESCE(u.kind, '') AS assignee_kind, CASE WHEN u.kind = 'agent' THEN ow.name END AS owner_name, i.resolved_at
 		FROM issues i JOIN projects p ON p.id = i.project_id
 		LEFT JOIN users u ON u.id = i.assignee_id
+		LEFT JOIN users m ON m.id = u.program_of
+		LEFT JOIN users ow ON u.kind = 'agent' AND ow.id = COALESCE(u.owner_id, m.owner_id)
 		WHERE i.project_id = ? AND i.deleted_at IS NULL AND i.resolved_at IS NOT NULL AND i.resolved_at >= ?`+onlyVisible+`
 		ORDER BY i.resolved_at DESC, i.id DESC LIMIT 20`, append([]any{projectID, sinceMs}, visible.args...)...); err != nil {
 		return TeamStatusResult{}, err
+	}
+	finished := make([]TeamFinishedItem, len(finishedRows))
+	for i, r := range finishedRows {
+		item := r.TeamFinishedItem
+		item.Assignee = PersonName(r.Kind, item.Assignee, r.OwnerName)
+		finished[i] = item
 	}
 	out.Finished = finished
 
@@ -553,17 +572,47 @@ func resolveProjectAgentByRef(ctx context.Context, q *store.Q, workspaceID, ref 
 	if ref == "" {
 		return "", invalid("Receiver agent is required")
 	}
-	var id string
-	err := q.Get(ctx, &id, `SELECT u.id FROM users u JOIN workspace_members wm ON wm.user_id = u.id
-		WHERE wm.workspace_id = ? AND u.kind = 'agent' AND u.program_of IS NULL AND (u.id = ? OR LOWER(u.name) = LOWER(?))
-		ORDER BY CASE WHEN u.id = ? THEN 0 ELSE 1 END, u.id LIMIT 1`, workspaceID, ref, ref, ref)
-	if store.NotFound(err) {
-		return "", fail(http.StatusNotFound, "not_found", "Receiver agent not found")
+	var rows []struct {
+		ID        string  `db:"id"`
+		Name      string  `db:"name"`
+		OwnerName *string `db:"owner_name"`
 	}
+	err := q.Select(ctx, &rows, `SELECT u.id, u.name, ow.name AS owner_name
+		FROM users u JOIN workspace_members wm ON wm.user_id = u.id
+		LEFT JOIN users ow ON ow.id = u.owner_id
+		WHERE wm.workspace_id = ? AND u.kind = 'agent' AND u.program_of IS NULL
+		ORDER BY u.id`, workspaceID)
 	if err != nil {
 		return "", err
 	}
-	return mainAgent(ctx, q, id)
+	want := NormalizePersonRef(ref)
+	var matches []struct {
+		ID    string
+		Label string
+	}
+	for _, r := range rows {
+		if r.ID == ref {
+			return mainAgent(ctx, q, r.ID)
+		}
+		display := PersonName("agent", r.Name, r.OwnerName)
+		if strings.EqualFold(r.Name, ref) || NormalizePersonRef(display) == want {
+			matches = append(matches, struct {
+				ID    string
+				Label string
+			}{r.ID, display})
+		}
+	}
+	if len(matches) == 0 {
+		return "", fail(http.StatusNotFound, "not_found", "Receiver agent not found")
+	}
+	if len(matches) > 1 {
+		parts := make([]string, len(matches))
+		for i, m := range matches {
+			parts[i] = QuoteName(m.Label) + " (" + m.ID + ")"
+		}
+		return "", invalid("Several match the agent " + QuoteName(ref) + ": " + strings.Join(parts, ", "))
+	}
+	return mainAgent(ctx, q, matches[0].ID)
 }
 
 func (s *Service) notifyMessageLimit(ctx context.Context, q *store.Q, p Project, is Issue, recvAgent, senderAgent string, nowMs int64, windowMs int64, limitLabel string) error {

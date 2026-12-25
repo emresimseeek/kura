@@ -5,6 +5,7 @@ import { ProjectIcon } from "@/components/project-icon";
 import { UserAvatar } from "@/components/user-avatar";
 import { t } from "@/i18n";
 import { parseDay, toDay } from "@/lib/format";
+import { personName } from "@/lib/person";
 import { priorities } from "./filters";
 import type { Lookup } from "./lookup";
 
@@ -121,7 +122,7 @@ function plan(
         .map((id) => ({ id, user: lookup.user(id) }))
         .map(({ id, user }) => ({
           id,
-          title: user?.name ?? t("common.unknownUser"),
+          title: user ? personName(user) : t("common.unknownUser"),
           icon: <UserAvatar user={user} size="sm" decorative />,
         }))
         .sort((a, b) => a.title.localeCompare(b.title));

@@ -94,7 +94,7 @@ export function AgentSettingsView({
   const [maxMinutes, setMaxMinutes] = useState("120");
   const [maxDayTokens, setMaxDayTokens] = useState(() => formatGroupedInt(15_000_000));
   const [maxJobTokens, setMaxJobTokens] = useState(() => formatGroupedInt(3_000_000));
-  const [gitName, setGitName] = useState(node.agent_name);
+  const [gitName, setGitName] = useState(agentMember?.name ?? node.agent_name);
   const [gitEmail, setGitEmail] = useState("");
   const [brainAfterWeb, setBrainAfterWeb] = useState(false);
   const [enabled, setEnabled] = useState(() =>

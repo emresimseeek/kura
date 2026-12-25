@@ -11,6 +11,7 @@ import { UserAvatar } from "@/components/user-avatar";
 import { UserPicker } from "@/components/user-picker";
 import { t } from "@/i18n";
 import { formatDay } from "@/lib/format";
+import { personName } from "@/lib/person";
 import { cn } from "@/lib/utils";
 import { type DragLink, useIssueDrag } from "./drag";
 import type { Lookup } from "./lookup";
@@ -319,7 +320,8 @@ function RowLabels({
 
 export function assigneeName(issue: Issue, lookup: Lookup): string {
   if (!issue.assignee_id) return t("common.userPicker.unassigned");
-  return lookup.user(issue.assignee_id)?.name ?? t("common.unknownUser");
+  const assignee = lookup.user(issue.assignee_id);
+  return assignee ? personName(assignee) : t("common.unknownUser");
 }
 
 function DueButton({

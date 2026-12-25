@@ -70,13 +70,23 @@ type AdminUser struct {
 }
 
 func (s *Service) adminUsers(ctx context.Context, q *store.Q, where string, args ...any) ([]AdminUser, error) {
-	var out []AdminUser
-	if err := q.Select(ctx, &out, `SELECT u.*,
+	var rows []struct {
+		AdminUser
+		OwnerName *string `db:"owner_name"`
+	}
+	if err := q.Select(ctx, &rows, `SELECT u.*, CASE WHEN u.kind = 'agent' THEN o.name END AS owner_name,
 		COALESCE((SELECT MAX(last_seen_at) FROM sessions WHERE user_id = u.id), (SELECT MAX(last_used_at) FROM api_keys WHERE user_id = u.id)) AS last_seen_at,
 		EXISTS (SELECT 1 FROM passwords WHERE user_id = u.id) AS has_password,
 		EXISTS (SELECT 1 FROM two_factor WHERE user_id = u.id AND confirmed_at IS NOT NULL) AS two_factor
-		FROM users u WHERE `+where+` ORDER BY LOWER(u.name), u.id`, args...); err != nil {
+		FROM users u LEFT JOIN users m ON m.id = u.program_of
+		LEFT JOIN users o ON u.kind = 'agent' AND o.id = COALESCE(u.owner_id, m.owner_id)
+		WHERE `+where+` ORDER BY LOWER(u.name), u.id`, args...); err != nil {
 		return nil, err
+	}
+	out := make([]AdminUser, len(rows))
+	for i := range rows {
+		out[i] = rows[i].AdminUser
+		out[i].OwnerName = rows[i].OwnerName
 	}
 	id := ""
 	if len(out) == 1 {
@@ -347,15 +357,19 @@ func (s *Service) AdminWorkspaces(ctx context.Context, a Actor) ([]AdminWorkspac
 	}
 	var owners []struct {
 		User
-		WorkspaceID string `db:"workspace_id"`
+		OwnerName   *string `db:"owner_name"`
+		WorkspaceID string  `db:"workspace_id"`
 	}
-	if err := q.Select(ctx, &owners, `SELECT u.*, wm.workspace_id FROM workspace_members wm JOIN users u ON u.id = wm.user_id
+	if err := q.Select(ctx, &owners, `SELECT u.*, CASE WHEN u.kind = 'agent' THEN o.name END AS owner_name, wm.workspace_id
+		FROM workspace_members wm JOIN users u ON u.id = wm.user_id
+		LEFT JOIN users m ON m.id = u.program_of
+		LEFT JOIN users o ON u.kind = 'agent' AND o.id = COALESCE(u.owner_id, m.owner_id)
 		WHERE wm.role = 'owner' ORDER BY LOWER(u.name), u.id`); err != nil {
 		return nil, err
 	}
 	of := map[string][]Person{}
 	for _, o := range owners {
-		of[o.WorkspaceID] = append(of[o.WorkspaceID], Person{o.ID, o.Kind, o.Name, o.AvatarFileID, o.Program})
+		of[o.WorkspaceID] = append(of[o.WorkspaceID], Person{ID: o.ID, Kind: o.Kind, Name: o.Name, OwnerName: o.OwnerName, AvatarFileID: o.AvatarFileID, Program: o.Program})
 	}
 	for i := range out {
 		out[i].Owners = orEmpty(of[out[i].ID])

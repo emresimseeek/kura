@@ -12,6 +12,7 @@ import { UserAvatar } from "@/components/user-avatar";
 import { WorkspaceUsage } from "@/features/planning/usage-report";
 import { useWorkspace } from "@/features/shell";
 import { t } from "@/i18n";
+import { personName } from "@/lib/person";
 import { CreateAgentForm, EditAgentForm } from "../components/agent-form";
 import {
   MergeForm,
@@ -110,7 +111,7 @@ export default function WorkspaceAgentsRoute() {
                         <Button
                           variant="ghost"
                           size="sm"
-                          aria-label={t("keys.createFor", { name: member.user.name })}
+                          aria-label={t("keys.createFor", { name: personName(member.user) })}
                           className="@max-xl:w-7 @max-xl:px-0"
                           onClick={() => setKeyFor(member.user.id)}
                         >
@@ -119,7 +120,7 @@ export default function WorkspaceAgentsRoute() {
                         </Button>
                       )}
                       <RoleChoice
-                        label={t("settings.members.roleFor", { name: member.user.name })}
+                        label={t("settings.members.roleFor", { name: personName(member.user) })}
                         value={member.role}
                         options={(["member", "viewer"] as const).map((value) => ({
                           value,
@@ -129,7 +130,7 @@ export default function WorkspaceAgentsRoute() {
                           update.mutate({ userId: member.user.id, role: role as WorkspaceRole })
                         }
                       />
-                      <RowMenu label={t("common.actionsFor", { name: member.user.name })}>
+                      <RowMenu label={t("common.actionsFor", { name: personName(member.user) })}>
                         {own && (
                           <>
                             <DropdownMenuItem onSelect={() => setEditing(member.user)}>

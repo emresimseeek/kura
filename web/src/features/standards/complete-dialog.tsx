@@ -35,6 +35,7 @@ import { useWorkspace } from "@/features/shell";
 import { type TextChange, useDraft } from "@/hooks/use-draft";
 import { t } from "@/i18n";
 import { markErrorShown } from "@/lib/errors";
+import { personName } from "@/lib/person";
 import { DoneGaps, ReasonField } from "./before-done";
 import { missingName } from "./checklist";
 import { isFilled } from "./fields";
@@ -163,7 +164,7 @@ function CompleteIssue({ refused, ...props }: PartProps<"issue">) {
   const purpose = status
     ? t("standards.complete.forStatus", { status: status.name })
     : assignee
-      ? t("standards.complete.forAgent", { name: assignee.name })
+      ? t("standards.complete.forAgent", { name: personName(assignee) })
       : t(
           change.description === undefined
             ? "standards.complete.forOther"

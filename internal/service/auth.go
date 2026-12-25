@@ -32,6 +32,7 @@ type User struct {
 	Email        *string `db:"email" json:"email"`
 	VerifiedAt   *int64  `db:"email_verified_at" json:"-"`
 	Name         string  `db:"name" json:"name"`
+	OwnerName    *string `db:"-" json:"owner_name" doc:"Name of the owner of an agent. null for people and when missing"`
 	AvatarFileID *string `db:"avatar_file_id" json:"avatar_file_id"`
 	Locale       string  `db:"locale" json:"locale"`
 	TimeZone     string  `db:"time_zone" json:"time_zone"`

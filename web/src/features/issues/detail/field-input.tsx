@@ -1,11 +1,13 @@
 import { ExternalLink } from "lucide-react";
 import type { CustomField, FieldValue } from "@/api/types";
 import { DatePicker } from "@/components/date-picker";
+import { PersonName } from "@/components/person-name";
 import { Checkbox } from "@/components/ui/checkbox";
 import { UserAvatar } from "@/components/user-avatar";
 import { UserPicker } from "@/components/user-picker";
 import { t } from "@/i18n";
 import { formatDay, formatNumber } from "@/lib/format";
+import { personName } from "@/lib/person";
 import type { Lookup } from "../lookup";
 import { OptionPicker } from "../picker";
 import { none } from "../property-pickers";
@@ -143,13 +145,22 @@ export function FieldInput({ field, value = null, onChange, lookup, editable }: 
     }
     case "user": {
       const user = lookup.user(text);
+      const icon = text ? <UserAvatar user={user} size="sm" decorative /> : undefined;
       const button = (
         <Value
           label={label}
-          text={text && (user?.name ?? t("common.unknownUser"))}
-          icon={text ? <UserAvatar user={user} size="sm" decorative /> : undefined}
+          text={text && (user ? personName(user) : t("common.unknownUser"))}
+          icon={icon}
           editable={editable}
-        />
+          nowrap
+        >
+          {user ? (
+            <>
+              {icon}
+              <PersonName user={user} />
+            </>
+          ) : undefined}
+        </Value>
       );
       if (!editable) return button;
       return (

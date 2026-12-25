@@ -267,20 +267,26 @@ func (s *Service) notifyJobPathOverlaps(ctx context.Context, p Project, is Issue
 	f.add("o.state IN ('queued', 'running', 'waiting') AND o.issue_id IS NOT NULL")
 	f.in("wp.path", paths)
 	var rows []struct {
-		OtherJobID  string `db:"other_job_id"`
-		OtherIssue  string `db:"other_issue"`
-		OtherNum    int64  `db:"other_num"`
-		OtherAgent  string `db:"other_agent"`
-		OtherCreate int64  `db:"other_created"`
-		OtherRunner string `db:"other_runner"`
-		Path        string `db:"path"`
+		OtherJobID  string  `db:"other_job_id"`
+		OtherIssue  string  `db:"other_issue"`
+		OtherNum    int64   `db:"other_num"`
+		OtherKind   string  `db:"other_kind"`
+		OtherAgent  string  `db:"other_agent"`
+		OtherOwner  *string `db:"other_owner"`
+		OtherCreate int64   `db:"other_created"`
+		OtherRunner string  `db:"other_runner"`
+		Path        string  `db:"path"`
 	}
 	if err := s.DB.Q().Select(ctx, &rows, `SELECT o.id AS other_job_id, o.issue_id AS other_issue, i2.number AS other_num,
-		COALESCE(u.name, '') AS other_agent, o.created_at AS other_created, COALESCE(o.runner_id, '') AS other_runner, wp.path
+		COALESCE(u.kind, '') AS other_kind, COALESCE(u.name, '') AS other_agent,
+		CASE WHEN u.kind = 'agent' THEN ow.name END AS other_owner,
+		o.created_at AS other_created, COALESCE(o.runner_id, '') AS other_runner, wp.path
 		FROM work_paths wp
 		JOIN agent_jobs o ON o.id = wp.source_id
 		JOIN issues i2 ON i2.id = o.issue_id
 		LEFT JOIN users u ON u.id = o.agent_id
+		LEFT JOIN users m ON m.id = u.program_of
+		LEFT JOIN users ow ON u.kind = 'agent' AND ow.id = COALESCE(u.owner_id, m.owner_id)
 		WHERE `+f.String()+` ORDER BY wp.source_id, wp.path`, f.args...); err != nil || len(rows) == 0 {
 		return err
 	}
@@ -303,7 +309,7 @@ func (s *Service) notifyJobPathOverlaps(ctx context.Context, p Project, is Issue
 				otherID:     r.OtherJobID,
 				otherIssue:  r.OtherIssue,
 				otherKey:    issueKey(p.Key, r.OtherNum),
-				otherAgent:  r.OtherAgent,
+				otherAgent:  PersonName(r.OtherKind, r.OtherAgent, r.OtherOwner),
 				otherCreate: r.OtherCreate,
 				otherRunner: r.OtherRunner,
 			}
@@ -318,7 +324,17 @@ func (s *Service) notifyJobPathOverlaps(ctx context.Context, p Project, is Issue
 	thisKey := issueKey(p.Key, is.Number)
 	var thisAgent string
 	if j.AgentID != nil {
-		_ = s.DB.Q().Get(ctx, &thisAgent, `SELECT name FROM users WHERE id = ?`, *j.AgentID)
+		var self struct {
+			Kind      string  `db:"kind"`
+			Name      string  `db:"name"`
+			OwnerName *string `db:"owner_name"`
+		}
+		if err := s.DB.Q().Get(ctx, &self, `SELECT u.kind, u.name, CASE WHEN u.kind = 'agent' THEN ow.name END AS owner_name
+			FROM users u LEFT JOIN users m ON m.id = u.program_of
+			LEFT JOIN users ow ON u.kind = 'agent' AND ow.id = COALESCE(u.owner_id, m.owner_id)
+			WHERE u.id = ?`, *j.AgentID); err == nil {
+			thisAgent = PersonName(self.Kind, self.Name, self.OwnerName)
+		}
 	}
 	for _, otherID := range order {
 		pr := pairs[otherID]
@@ -493,11 +509,13 @@ func projectOpenPaths(ctx context.Context, q *store.Q, p Project, excludeIssueID
 		f.in("wp.path", onlyPaths)
 	}
 	var jobRows []struct {
-		SourceID string `db:"source_id"`
-		IssueID  string `db:"issue_id"`
-		Num      int64  `db:"num"`
-		Agent    string `db:"agent_name"`
-		Path     string `db:"path"`
+		SourceID  string  `db:"source_id"`
+		IssueID   string  `db:"issue_id"`
+		Num       int64   `db:"num"`
+		AgentKind string  `db:"agent_kind"`
+		Agent     string  `db:"agent_name"`
+		OwnerName *string `db:"owner_name"`
+		Path      string  `db:"path"`
 	}
 	jf := filter{}
 	jf.add(f.String(), f.args...)
@@ -505,11 +523,14 @@ func projectOpenPaths(ctx context.Context, q *store.Q, p Project, excludeIssueID
 	if excludeIssueID != "" {
 		jf.add("j.issue_id <> ?", excludeIssueID)
 	}
-	if err := q.Select(ctx, &jobRows, `SELECT wp.source_id, j.issue_id, i.number AS num, COALESCE(u.name, '') AS agent_name, wp.path
+	if err := q.Select(ctx, &jobRows, `SELECT wp.source_id, j.issue_id, i.number AS num, COALESCE(u.kind, '') AS agent_kind, COALESCE(u.name, '') AS agent_name,
+		CASE WHEN u.kind = 'agent' THEN ow.name END AS owner_name, wp.path
 		FROM work_paths wp
 		JOIN agent_jobs j ON j.id = wp.source_id
 		JOIN issues i ON i.id = j.issue_id
 		LEFT JOIN users u ON u.id = j.agent_id
+		LEFT JOIN users m ON m.id = u.program_of
+		LEFT JOIN users ow ON u.kind = 'agent' AND ow.id = COALESCE(u.owner_id, m.owner_id)
 		WHERE `+jf.String()+` ORDER BY i.number, wp.path`, jf.args...); err != nil {
 		return nil, err
 	}
@@ -542,7 +563,7 @@ func projectOpenPaths(ctx context.Context, q *store.Q, p Project, excludeIssueID
 		ent, ok := byKey[k]
 		if !ok {
 			seenIssues[r.IssueID] = true
-			ent = &OpenPathEntry{SourceKind: "job", IssueKey: issueKey(p.Key, r.Num), AgentName: cleanWorkPath(r.Agent)}
+			ent = &OpenPathEntry{SourceKind: "job", IssueKey: issueKey(p.Key, r.Num), AgentName: cleanWorkPath(PersonName(r.AgentKind, r.Agent, r.OwnerName))}
 			byKey[k] = ent
 			order = append(order, k)
 		}

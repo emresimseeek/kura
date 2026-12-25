@@ -14,6 +14,7 @@ import type { Comment } from "@/api/types";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { Editor, Markdown } from "@/components/editor";
 import { ErrorState, FormError } from "@/components/error-state";
+import { PersonName } from "@/components/person-name";
 import { RelativeTime } from "@/components/relative-time";
 import { CommentsSkeleton } from "@/components/skeletons";
 import { Button } from "@/components/ui/button";
@@ -27,6 +28,7 @@ import { UserAvatar } from "@/components/user-avatar";
 import { useDraft } from "@/hooks/use-draft";
 import { t } from "@/i18n";
 import { creditName } from "@/lib/credit";
+import { personName } from "@/lib/person";
 
 interface CommentsProps {
   owner: Owner;
@@ -179,12 +181,16 @@ function CommentItem({
     <article className="grid grid-cols-1 gap-1">
       <div className="flex min-h-6 items-center gap-2">
         <UserAvatar user={author} size="sm" decorative />
-        <span className="truncate font-medium">{creditName(author, comment.imported_name)}</span>
+        {author ? (
+          <PersonName user={author} className="font-medium" />
+        ) : (
+          <span className="truncate font-medium">{creditName(author, comment.imported_name)}</span>
+        )}
         {comment.agent_message && (
           <span className="truncate text-muted-foreground text-xs">
             {recipient
               ? t(comment.message_waits ? "agents.message.toWaits" : "agents.message.to", {
-                  name: recipient.name,
+                  name: personName(recipient),
                 })
               : t(comment.message_waits ? "agents.message.labelWaits" : "agents.message.label")}
           </span>

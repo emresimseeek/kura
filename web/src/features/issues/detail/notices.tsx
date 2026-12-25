@@ -20,6 +20,7 @@ import { ReminderLine } from "@/features/planning/remind";
 import { useWorkspace } from "@/features/shell";
 import { t } from "@/i18n";
 import { formatClockTime, formatRelative } from "@/lib/format";
+import { personName } from "@/lib/person";
 import { formatElapsed } from "../duration";
 import type { Lookup } from "../lookup";
 import { AgentActions } from "./agent-actions";
@@ -181,7 +182,8 @@ function AgentNotice({
   const agent = members?.find((member) => member.user.id === issue.assignee_id)?.user;
   const state = issue.agent_state;
   const job = issue.job ?? null;
-  const name = agent?.name ?? t("common.agent");
+  const name = agent ? personName(agent) : t("common.agent");
+  const bareName = agent?.name ?? t("common.agent");
   const isOwner = agent?.owner_id === account.id;
   const owner = lookup.user(agent?.owner_id ?? null)?.name ?? t("common.unknownUser");
   const paused = state === "stopped" && Boolean(agent?.paused_at);
@@ -211,11 +213,12 @@ function AgentNotice({
     }
     const seconds = run ? (Date.now() - run.started_at) / 1000 : 0;
     if (state === "needs_approval" && !isOwner) {
-      return t("issues.agent.waitsFor", { name, owner });
+      return t("issues.agent.waitsFor", { name: bareName, owner });
     }
     if (state === "stopped" && stop) {
+      const stopper = lookup.user(stop.by);
       return t(stop.handover ? "issues.agent.stoppedLeft" : "issues.agent.stoppedBy", {
-        name: lookup.user(stop.by)?.name ?? t("common.unknownUser"),
+        name: stopper ? personName(stopper) : t("common.unknownUser"),
         time: formatClockTime(stop.at),
       });
     }

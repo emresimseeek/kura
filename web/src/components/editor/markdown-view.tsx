@@ -9,9 +9,12 @@ import {
   use,
   useMemo,
 } from "react";
+import { peopleQuery } from "@/api/members";
+import type { Person } from "@/api/types";
 import { workspacesQuery } from "@/api/workspaces";
 import { openIssue } from "@/features/issues";
 import { t } from "@/i18n";
+import { personName } from "@/lib/person";
 import { CodeBlock } from "./code-view";
 import "./folds";
 import { inOrder } from "./in-order";
@@ -33,6 +36,7 @@ import "./content.css";
 
 interface Surroundings {
   issues: IssueRefs;
+  people: Map<string, Person>;
   /** The slug of the workspace, for the address of an issue. */
   slug: string | undefined;
   /** The headings that a link can lead to, in their order. */
@@ -45,6 +49,7 @@ interface Surroundings {
 
 const SurroundingsContext = createContext<Surroundings>({
   issues: new Map(),
+  people: new Map(),
   slug: undefined,
   headings: [],
   issueLists: [],
@@ -71,22 +76,59 @@ export function Markdown({ value, workspaceId, onHeadingLink, liveIssues }: Mark
       headings: inner.filter(({ type }) => type === "heading"),
     };
   }, [value]);
-  const found = useMemo(() => [...new Set(keysInBlocks(blocks))], [blocks]);
+  const { found, hasMentions } = useMemo(
+    () => ({ found: [...new Set(keysInBlocks(blocks))], hasMentions: blocksHaveMentions(blocks) }),
+    [blocks],
+  );
   const issues = useIssueRefs(workspaceId, found);
+  const { data: peopleList } = useQuery({
+    ...peopleQuery(workspaceId ?? ""),
+    enabled: Boolean(workspaceId) && hasMentions,
+  });
+  const people = useMemo(
+    () => new Map(peopleList?.map((person) => [person.id, person])),
+    [peopleList],
+  );
   const { data: workspaces } = useQuery({
     ...workspacesQuery,
     enabled: Boolean(workspaceId) && issues.size > 0,
   });
   const slug = workspaces?.find((workspace) => workspace.id === workspaceId)?.slug;
   const surroundings = useMemo(
-    () => ({ issues, slug, headings, onHeadingLink, issueLists, liveIssues }),
-    [issues, slug, headings, onHeadingLink, issueLists, liveIssues],
+    () => ({ issues, people, slug, headings, onHeadingLink, issueLists, liveIssues }),
+    [issues, people, slug, headings, onHeadingLink, issueLists, liveIssues],
   );
   return (
     <SurroundingsContext value={surroundings}>
       <div className="rich-text">{renderBlocks(blocks)}</div>
     </SurroundingsContext>
   );
+}
+
+function blocksHaveMentions(blocks: Block[]): boolean {
+  return blocks.some((block) => {
+    switch (block.type) {
+      case "paragraph":
+      case "heading":
+        return inlineHasMentions(block.children);
+      case "quote":
+      case "fold":
+        return blocksHaveMentions(block.children);
+      case "list":
+        return block.items.some((item) => blocksHaveMentions(item.children));
+      case "table":
+        return block.rows.some((row) => row.some(inlineHasMentions));
+      default:
+        return false;
+    }
+  });
+}
+
+function inlineHasMentions(nodes: Inline[]): boolean {
+  return nodes.some((node) => {
+    if (node.type === "link") return userLink(node) !== null;
+    return "children" in node && Array.isArray(node.children) && inlineHasMentions(node.children);
+  });
 }
 
 function keysInBlocks(blocks: Block[]): string[] {
@@ -301,7 +343,11 @@ function renderNode(node: Inline, inLink: boolean): ReactNode {
       const user = userLink(node);
       return (
         <SafeLink href={node.href} title={node.title} className={user ? "mention" : undefined}>
-          {renderInline(node.children, true)}
+          {user ? (
+            <MentionText user={user} fallback={node.children} />
+          ) : (
+            renderInline(node.children, true)
+          )}
         </SafeLink>
       );
     }
@@ -335,6 +381,18 @@ function renderNode(node: Inline, inLink: boolean): ReactNode {
       return inLink ? image : <SafeLink href={src}>{image}</SafeLink>;
     }
   }
+}
+
+function MentionText({
+  user,
+  fallback,
+}: {
+  user: { id: string; label: string };
+  fallback: Inline[];
+}) {
+  const { people } = use(SurroundingsContext);
+  const known = people.get(user.id);
+  return known ? `@${personName(known)}` : renderInline(fallback, true);
 }
 
 interface SafeLinkProps {

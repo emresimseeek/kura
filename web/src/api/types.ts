@@ -96,6 +96,8 @@ export interface Person {
   id: string;
   kind: UserKind;
   name: string;
+  /** Name of the owner of an agent. null for people and when missing. */
+  owner_name: string | null;
   avatar_file_id: string | null;
   /** The program of an agent, such as "claude code". null for people and unknown. */
   program: string | null;
@@ -106,6 +108,8 @@ export interface User {
   kind: UserKind;
   /** The person an agent belongs to. */
   owner_id: string | null;
+  /** Name of the owner of an agent. null for people and when missing. */
+  owner_name: string | null;
   /** The agent whose key a program uses that works under this name. null for all others. */
   program_of: string | null;
   /** The program of an agent, such as "claude code". null for people and unknown. */

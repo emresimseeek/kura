@@ -14,7 +14,9 @@ import { Image } from "@tiptap/extension-image";
 import { BulletList, ListItem, OrderedList, TaskItem, TaskList } from "@tiptap/extension-list";
 import { Placeholder, Selection } from "@tiptap/extensions";
 import StarterKit from "@tiptap/starter-kit";
+import type { Person } from "@/api/types";
 import { t } from "@/i18n";
+import { personName } from "@/lib/person";
 import { isOwnPath, isSafeHref } from "../references";
 import { Callouts } from "./callout";
 import { CodeBlock } from "./code-block";
@@ -140,11 +142,17 @@ const RawBlock = Node.create({
   renderHTML: () => ["pre", { "data-raw-html": "", class: "raw-html" }, 0],
 });
 
-const Mention = Node.create({
+export interface MentionStorage {
+  people: Map<string, Person>;
+  refresh: Set<() => void>;
+}
+
+const Mention = Node.create<Record<string, never>, MentionStorage>({
   name: "mention",
   group: "inline",
   inline: true,
   atom: true,
+  addStorage: () => ({ people: new Map(), refresh: new Set() }),
   addAttributes: () => ({
     id: { default: "", parseHTML: (element) => element.dataset.user, rendered: false },
     label: {
@@ -160,6 +168,38 @@ const Mention = Node.create({
     `@${node.attrs.label}`,
   ],
   renderText: ({ node }) => `@${node.attrs.label}`,
+  addNodeView() {
+    const storage = this.storage;
+    return ({ node: initial }) => {
+      let node = initial;
+      const dom = document.createElement("a");
+      dom.className = "mention";
+      dom.contentEditable = "false";
+      const paint = () => {
+        dom.dataset.user = node.attrs.id;
+        dom.href = `/u/${node.attrs.id}`;
+        const known = storage.people.get(node.attrs.id);
+        const text = known ? personName(known) : node.attrs.label;
+        dom.textContent = `@${text}`;
+        if (known) dom.title = text;
+        else dom.removeAttribute("title");
+      };
+      paint();
+      storage.refresh.add(paint);
+      return {
+        dom,
+        update: (updated) => {
+          if (updated.type !== node.type) return false;
+          node = updated;
+          paint();
+          return true;
+        },
+        destroy: () => {
+          storage.refresh.delete(paint);
+        },
+      };
+    };
+  },
 });
 
 /** The server only allows its own files as pictures. Others are named instead. */

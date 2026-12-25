@@ -15,6 +15,7 @@ import { type Lookup, PanelLink, useLookup, useProjectDetails } from "@/features
 import { CreateProjectDialog, TopBar, useWorkspace } from "@/features/shell";
 import { t } from "@/i18n";
 import { formatDay } from "@/lib/format";
+import { personName } from "@/lib/person";
 import { cn } from "@/lib/utils";
 import { useActivityText } from "../activity-text";
 import { EntryRow } from "../entry-row";
@@ -132,7 +133,9 @@ function Overview({ data }: { data: ReturnType<typeof useHome>["data"] }) {
                     <span className="block truncate text-muted-foreground text-xs tabular-nums">
                       {[
                         item.key,
-                        [item.actor?.name, notificationText(item)].filter(Boolean).join(" "),
+                        [item.actor && personName(item.actor), notificationText(item)]
+                          .filter(Boolean)
+                          .join(" "),
                       ]
                         .filter(Boolean)
                         .join(" · ")}
