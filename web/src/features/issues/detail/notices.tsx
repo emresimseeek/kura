@@ -9,6 +9,7 @@ import type { AgentState, IssueDetail, ProjectDetail } from "@/api/types";
 import { useMinute } from "@/components/relative-time";
 import { Blank, Line, Loading } from "@/components/skeletons";
 import { Button } from "@/components/ui/button";
+import { jobStateLabel } from "@/features/agents/status";
 import { ReminderLine } from "@/features/planning/remind";
 import { useWorkspace } from "@/features/shell";
 import { t } from "@/i18n";
@@ -102,7 +103,9 @@ export function Notices({ issue, project, lookup, complete }: NoticesProps) {
       ) : !complete && saysMore(issue.agent_state) ? (
         <AgentNoticeSkeleton state={issue.agent_state} writable={writable} />
       ) : (
-        issue.agent_state && <AgentNotice issue={issue} lookup={lookup} writable={writable} />
+        (issue.agent_state || issue.job) && (
+          <AgentNotice issue={issue} project={project} lookup={lookup} writable={writable} />
+        )
       )}
     </>
   );
@@ -144,23 +147,28 @@ function AgentNoticeSkeleton({ state, writable }: { state: AgentState | null; wr
 
 function AgentNotice({
   issue,
+  project,
   lookup,
   writable,
-}: Omit<NoticesProps, "project" | "complete"> & { writable: boolean }) {
+}: Omit<NoticesProps, "complete"> & { writable: boolean }) {
   const { slug } = useWorkspace();
   const account = useAccount();
   const members = useMembers(lookup.workspaceId).data;
   const agent = members?.find((member) => member.user.id === issue.assignee_id)?.user;
   const state = issue.agent_state;
+  const job = issue.job ?? null;
   const name = agent?.name ?? t("common.agent");
   const isOwner = agent?.owner_id === account.id;
   const owner = lookup.user(agent?.owner_id ?? null)?.name ?? t("common.unknownUser");
   const paused = state === "stopped" && Boolean(agent?.paused_at);
   useMinute();
-  if (!state) return null;
+  if (!state && !job) return null;
 
   const { run, stop } = issue;
   const text = () => {
+    if (!state) {
+      return job ? t("agents.run.issueStatus", { state: jobStateLabel(job) }) : null;
+    }
     const seconds = run ? (Date.now() - run.started_at) / 1000 : 0;
     if (state === "needs_approval" && !isOwner) {
       return t("issues.agent.waitsFor", { name, owner });
@@ -186,6 +194,10 @@ function AgentNotice({
       text={
         <>
           <p>{text()}</p>
+          {job?.detail && <p className="text-muted-foreground wrap-anywhere">{job.detail}</p>}
+          {job?.runner_away && (job.state === "running" || job.state === "queued") && (
+            <p className="text-[var(--tag-amber)]">{t("agents.run.runnerAway")}</p>
+          )}
           {run?.line && run.line_at !== null && (state === "working" || state === "quiet") && (
             // The words of a program, so they stand as a quotation with their time.
             <p className="text-muted-foreground wrap-anywhere">
@@ -204,6 +216,22 @@ function AgentNotice({
         </>
       }
     >
+      {job && writable && (
+        <Button asChild variant="outline" size="sm">
+          <Link
+            to="/w/$slug/p/$projectKey/agents"
+            params={{ slug, projectKey: project.key }}
+            search={{
+              view: "list",
+              agent: job.agent_id ?? undefined,
+              tab: "runs",
+              job: job.id,
+            }}
+          >
+            {t("agents.run.jobLink")}
+          </Link>
+        </Button>
+      )}
       {paused && isOwner && (
         <Button asChild variant="outline" size="sm">
           <Link to="/settings/w/$slug/agents" params={{ slug }}>
@@ -211,7 +239,7 @@ function AgentNotice({
           </Link>
         </Button>
       )}
-      {(state === "needs_approval" ? isOwner : writable) && (
+      {state && (state === "needs_approval" ? isOwner : writable) && (
         <AgentActions issueId={issue.id} state={state} paused={paused} />
       )}
     </Notice>

@@ -3,11 +3,11 @@ import { limits } from "@/api/limits";
 import { useSaveIssueType, useUpdateProject } from "@/api/projects";
 import type { ProjectDetail } from "@/api/types";
 import { Section } from "@/components/layout";
-import { TextAreaField } from "@/components/text-field";
+import { TextAreaField, TextField } from "@/components/text-field";
 import { useProject } from "@/features/shell";
 import { t } from "@/i18n";
-import { formatNumber } from "@/lib/format";
-import { Form, SwitchRow } from "../components/form";
+import { formatCompact, formatNumber } from "@/lib/format";
+import { ChoiceRow, Form, SwitchRow } from "../components/form";
 import { QuietAgents } from "../project/quiet-agents";
 import { useManage } from "../project/use-manage";
 import { SettingsPage } from "../settings-page";
@@ -29,7 +29,83 @@ export default function ProjectAgentsRoute() {
       />
       <PlanFirst project={project} locked={locked} />
       <QuietAgents project={project} locked={locked} />
+      <RunnerProjectSettings project={project} locked={locked} />
     </SettingsPage>
+  );
+}
+
+/** Runner execution rules and budgets for the project. */
+function RunnerProjectSettings({ project, locked }: { project: ProjectDetail; locked: boolean }) {
+  const update = useUpdateProject(project.id);
+  const [ciAttempts, setCiAttempts] = useState(String(project.agents_ci_attempts ?? 2));
+  const [monthTokens, setMonthTokens] = useState(String(project.agents_month_tokens ?? 100000000));
+
+  return (
+    <Section title={t("agents.project.section")}>
+      <div className="grid gap-5 pt-2">
+        <SwitchRow
+          label={t("agents.project.run")}
+          description={t("agents.project.runHint")}
+          checked={project.agents_run}
+          disabled={locked || update.isPending}
+          onChange={(agents_run) => update.mutate({ agents_run })}
+        />
+        <ChoiceRow
+          label={t("agents.project.rights")}
+          value={project.agents_rights}
+          disabled={locked || update.isPending}
+          options={[
+            { value: "local", label: t("agents.project.rights.local") },
+            { value: "pull_request", label: t("agents.project.rights.pull_request") },
+            { value: "full", label: t("agents.project.rights.full") },
+          ]}
+          onChange={(agents_rights) => update.mutate({ agents_rights })}
+        />
+        <SwitchRow
+          label={t("agents.project.build")}
+          description={t("agents.project.buildHint")}
+          checked={project.agents_build}
+          disabled={locked || update.isPending}
+          onChange={(agents_build) => update.mutate({ agents_build })}
+        />
+        <Form
+          inline
+          submitLabel={t("settings.save")}
+          pending={update.isPending}
+          error={update.error}
+          disabled={locked}
+          onSubmit={() =>
+            update.mutateAsync({
+              agents_ci_attempts: Math.max(0, Number(ciAttempts) || 0),
+              agents_month_tokens: Math.max(0, Number(monthTokens) || 0),
+            })
+          }
+        >
+          <div className="grid grid-cols-2 gap-4 max-sm:grid-cols-1">
+            <TextField
+              type="number"
+              min={0}
+              label={t("agents.project.ciAttempts")}
+              disabled={locked}
+              value={ciAttempts}
+              onChange={(event) => setCiAttempts(event.target.value)}
+            />
+            <TextField
+              type="number"
+              min={0}
+              label={t("agents.project.monthTokens")}
+              description={t("agents.project.monthTokensHint", {
+                used: formatCompact(project.agents_month_tokens_used),
+              })}
+              disabled={locked}
+              value={monthTokens}
+              onChange={(event) => setMonthTokens(event.target.value)}
+            />
+          </div>
+        </Form>
+        {/* Reserved slot: agents_internet (Off, Reading, Open), personal MCP servers, agents_found, reviewer and review rounds. */}
+      </div>
+    </Section>
   );
 }
 

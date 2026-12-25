@@ -191,12 +191,14 @@ function Rest({
               )}
             </TabsTrigger>
             <TabsTrigger value="history">{t("issues.history.title")}</TabsTrigger>
-            {issue.run_count > 0 && (
+            {(issue.run_count > 0 || issue.job != null) && (
               <TabsTrigger value="runs">
                 {t("issues.runs.title")}
-                <span className="text-muted-foreground text-xs tabular-nums">
-                  {formatNumber(issue.run_count)}
-                </span>
+                {issue.run_count > 0 && (
+                  <span className="text-muted-foreground text-xs tabular-nums">
+                    {formatNumber(issue.run_count)}
+                  </span>
+                )}
               </TabsTrigger>
             )}
           </TabsList>
@@ -213,7 +215,7 @@ function Rest({
           <History issue={issue} project={project} lookup={lookup} />
         </TabsContent>
         <TabsContent value="runs">
-          <Runs issue={issue} lookup={lookup} />
+          <Runs issue={issue} project={project} lookup={lookup} />
         </TabsContent>
       </Tabs>
     </>

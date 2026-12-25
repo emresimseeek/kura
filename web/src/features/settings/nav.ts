@@ -18,6 +18,7 @@ import {
   type LucideIcon,
   Package,
   ScrollText,
+  Server,
   Settings,
   ShieldCheck,
   SlidersHorizontal,
@@ -36,6 +37,7 @@ export const accountPages = [
   { to: "/settings/notifications", label: "settings.page.notifications", icon: Bell },
   { to: "/settings/security", label: "settings.page.security", icon: ShieldCheck },
   { to: "/settings/api-keys", label: "settings.page.apiKeys", icon: KeyRound },
+  { to: "/settings/runners", label: "settings.page.runners", icon: Server },
   { to: "/settings/calendar", label: "settings.page.calendar", icon: CalendarDays },
 ] as const;
 
