@@ -35,11 +35,13 @@ type GitAccount struct {
 	URL                *string  `db:"-" json:"url" doc:"The page of the app, where it can be removed. null for a token"`
 	InstallURL         *string  `db:"-" json:"install_url" doc:"Where repositories are chosen for the app. null for a token"`
 	MissingPermissions []string `db:"-" json:"missing_permissions" doc:"Permissions the GitHub App installation has not approved yet"`
+	MissingEvents      []string `db:"-" json:"missing_events" doc:"Webhook events the GitHub App installation is not subscribed to yet"`
 	PermissionsURL     *string  `db:"permissions_url" json:"permissions_url" doc:"Where the owner approves requested permissions at GitHub. null when none are missing"`
 	CreatedBy          *string  `db:"created_by" json:"created_by"`
 	CreatedAt          int64    `db:"created_at" json:"created_at"`
 
 	MissingPermissionsRaw string  `db:"missing_permissions" json:"-"`
+	MissingEventsRaw      string  `db:"missing_events" json:"-"`
 	ExternalID            int64   `db:"external_id" json:"-"`
 	AppID                 *int64  `db:"app_id" json:"-"`
 	AppClientID           *string `db:"app_client_id" json:"-"`
@@ -51,7 +53,7 @@ type GitAccount struct {
 // gitAccountSelect leaves the secrets in the database. Only gitClient and
 // gitMessageSecret read them.
 const gitAccountSelect = `SELECT ga.id, ga.workspace_id, ga.kind, ga.external_id, ga.name, ga.app_id, ga.app_client_id, ga.app_slug, ga.installation_id,
-	ga.messages, ga.state, ga.state_at, ga.expires_at, ga.warned_at, ga.last_message_at, ga.missing_permissions, ga.permissions_url, ga.created_by, ga.created_at,
+	ga.messages, ga.state, ga.state_at, ga.expires_at, ga.warned_at, ga.last_message_at, ga.missing_permissions, ga.missing_events, ga.permissions_url, ga.created_by, ga.created_at,
 	(SELECT COUNT(*) FROM git_repos gr WHERE gr.account_id = ga.id AND EXISTS (SELECT 1 FROM project_repos pr WHERE pr.repo_id = gr.id AND pr.enabled)) AS repo_count
 	FROM git_accounts ga `
 
@@ -60,6 +62,7 @@ func selectGitAccounts(ctx context.Context, q *store.Q, rest string, args ...any
 	err := q.Select(ctx, &out, gitAccountSelect+rest, args...)
 	for i := range out {
 		out[i].MissingPermissions = orEmpty(fromJSON[[]string](out[i].MissingPermissionsRaw))
+		out[i].MissingEvents = orEmpty(fromJSON[[]string](out[i].MissingEventsRaw))
 		if slug := deref(out[i].AppSlug); slug != "" {
 			out[i].URL, out[i].InstallURL = new(github.AppURL(slug)), new(github.InstallURL(slug, out[i].ID))
 		}
@@ -330,6 +333,8 @@ type ProjectRepo struct {
 	AccountKind           *string  `db:"account_kind" json:"account_kind" enum:"app,token" doc:"Only apps get build results"`
 	MissingPermissionsRaw string   `db:"account_missing_permissions" json:"-"`
 	MissingPermissions    []string `db:"-" json:"missing_permissions" doc:"Permissions the GitHub App installation has not approved yet"`
+	MissingEventsRaw      string   `db:"account_missing_events" json:"-"`
+	MissingEvents         []string `db:"-" json:"missing_events" doc:"Webhook events the GitHub App installation is not subscribed to yet"`
 	PermissionsURL        *string  `db:"account_permissions_url" json:"permissions_url" doc:"Where the owner approves requested permissions at GitHub. null when none are missing"`
 	Messages              bool     `db:"messages" json:"messages" doc:"Whether GitHub was told to send messages. Kura looks every 5 minutes with and without them"`
 	// LastMessageAt stays null when a firewall keeps the messages away.
@@ -348,7 +353,7 @@ const projectRepoSelect = `SELECT pr.id, pr.project_id, pr.repo_id, pr.enabled, 
 	pr.merged_status_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM statuses st WHERE st.id = pr.merged_status_id AND st.project_id = pr.project_id) AS merged_status_gone,
 	gr.name, gr.private, gr.default_branch, gr.branch, gr.state, gr.read_at, gr.failing_since, gr.last_error, gr.build_state, gr.build_url,
 	gr.last_message_at, COALESCE(ga.messages, FALSE) AS messages, ga.state AS account_state, ga.kind AS account_kind,
-	COALESCE(ga.missing_permissions, '[]') AS account_missing_permissions, ga.permissions_url AS account_permissions_url
+	COALESCE(ga.missing_permissions, '[]') AS account_missing_permissions, COALESCE(ga.missing_events, '[]') AS account_missing_events, ga.permissions_url AS account_permissions_url
 	FROM project_repos pr JOIN git_repos gr ON gr.id = pr.repo_id LEFT JOIN git_accounts ga ON ga.id = gr.account_id `
 
 func selectProjectRepos(ctx context.Context, q *store.Q, rest string, args ...any) ([]ProjectRepo, error) {
@@ -357,6 +362,7 @@ func selectProjectRepos(ctx context.Context, q *store.Q, rest string, args ...an
 	for i := range out {
 		out[i].URL = github.RepoURL(out[i].Name)
 		out[i].MissingPermissions = orEmpty(fromJSON[[]string](out[i].MissingPermissionsRaw))
+		out[i].MissingEvents = orEmpty(fromJSON[[]string](out[i].MissingEventsRaw))
 	}
 	return out, err
 }
