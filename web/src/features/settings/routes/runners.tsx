@@ -1,5 +1,6 @@
+import { Link, useSearch } from "@tanstack/react-router";
 import { Check, Copy, Ellipsis, Pencil, Plus, Server, Trash2 } from "lucide-react";
-import { useId, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import {
   type RunnerCode,
   useCleanRunner,
@@ -58,13 +59,40 @@ const signInCommands: Record<string, string> = {
   opencode: "opencode auth login",
 };
 
+function safeBackPath(back: string | undefined): string | null {
+  if (!back?.startsWith("/w/")) return null;
+  if (back.includes("//") || back.includes("\\") || back.includes(":")) return null;
+  return back;
+}
+
 /** Runners in personal settings, matching D-runner-dark.png / D-runner-light.png. */
 export default function RunnersRoute() {
   const runners = useRunners();
+  const search = useSearch({ strict: false }) as {
+    signIn?: string;
+    runner?: string;
+    back?: string;
+  };
+  const backPath = safeBackPath(search.back);
+  const signInProgram = search.signIn?.toLowerCase();
+  const signInRunnerId = search.runner;
   const [connecting, setConnecting] = useState(false);
   const [renaming, setRenaming] = useState<Runner | null>(null);
   const [removing, setRemoving] = useState<Runner | null>(null);
   const remove = useDeleteRunner();
+
+  useEffect(() => {
+    const hash = window.location.hash.replace(/^#/, "");
+    if (!hash || !runners.data) return;
+    document.getElementById(hash)?.scrollIntoView({ block: "center" });
+  }, [runners.data]);
+
+  const targetRunner = signInRunnerId
+    ? runners.data?.find((r) => r.id === signInRunnerId)
+    : runners.data?.[0];
+  const targetProgramInfo =
+    signInProgram && targetRunner ? targetRunner.programs[signInProgram] : undefined;
+  const signInDone = Boolean(targetProgramInfo?.signed_in && !targetProgramInfo.signed_out);
 
   const connectButton = (
     <Button variant="outline" size="sm" onClick={() => setConnecting(true)}>
@@ -75,6 +103,17 @@ export default function RunnersRoute() {
 
   return (
     <SettingsPage title={t("agents.runners.title")} actions={connectButton}>
+      {backPath && signInDone && (
+        <div className="mb-4 flex items-center justify-between gap-3 rounded-lg border px-4 py-2.5 text-sm">
+          <span>
+            {t("agents.runners.signedIn")}
+            {signInProgram ? ` · ${programDisplayName(signInProgram)}` : ""}
+          </span>
+          <Button asChild variant="outline" size="sm">
+            <Link to={backPath as never}>{t("agents.runners.backToAgents")}</Link>
+          </Button>
+        </div>
+      )}
       <Loaded query={runners} skeleton={<RunnersScreenSkeleton inline />}>
         {(list) =>
           list.length === 0 ? (
@@ -91,6 +130,9 @@ export default function RunnersRoute() {
                 <RunnerSection
                   key={runner.id}
                   runner={runner}
+                  signInProgram={
+                    !signInRunnerId || signInRunnerId === runner.id ? signInProgram : undefined
+                  }
                   onRename={() => setRenaming(runner)}
                   onRemove={() => setRemoving(runner)}
                 />
@@ -131,10 +173,12 @@ function latestActionFor(
 
 function RunnerSection({
   runner,
+  signInProgram,
   onRename,
   onRemove,
 }: {
   runner: Runner;
+  signInProgram?: string;
   onRename: () => void;
   onRemove: () => void;
 }) {
@@ -207,7 +251,7 @@ function RunnerSection({
   };
 
   return (
-    <section className="py-7 first:pt-2">
+    <section id={`runner-${runner.id}`} className="scroll-mt-6 py-7 first:pt-2">
       <div className="flex items-start gap-3">
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-2.5">
@@ -283,7 +327,11 @@ function RunnerSection({
           {programEntries.map(([name, info]) => {
             const isSignedOut = info.signed_out || !info.signed_in;
             const isLimited = Boolean(info.limit_until && info.limit_until > now);
-            const repairCmd = isSignedOut ? signInCommands[name.toLowerCase()] : undefined;
+            const isRequestedSignIn = Boolean(
+              signInProgram && name.toLowerCase() === signInProgram,
+            );
+            const repairCmd =
+              isSignedOut || isRequestedSignIn ? signInCommands[name.toLowerCase()] : undefined;
             const sandboxBroken = info.sandbox_ok === false;
             const statusText = isSignedOut
               ? info.signed_out_at
@@ -297,7 +345,16 @@ function RunnerSection({
             const showWarning =
               isSignedOut || isLimited || (!isSignedOut && !isLimited && Boolean(info.detail));
             return (
-              <li key={name} className="border-t py-2.5 text-sm">
+              <li
+                key={name}
+                id={`runner-${runner.id}-program-${name.toLowerCase().replaceAll(" ", "-")}`}
+                className={cn(
+                  "scroll-mt-6 border-t py-2.5 text-sm",
+                  isRequestedSignIn &&
+                    isSignedOut &&
+                    "-mx-3 rounded-lg border-transparent bg-muted/50 px-3",
+                )}
+              >
                 <div className="flex min-h-9 items-center gap-3">
                   <ProgramTile program={name} size={32} />
                   <div className="min-w-0 flex-1">
@@ -333,7 +390,12 @@ function RunnerSection({
                     )}
                   </div>
                 )}
-                {repairCmd && <RepairCommandRow command={repairCmd} />}
+                {repairCmd && isSignedOut && (
+                  <RepairCommandRow
+                    command={repairCmd}
+                    label={isRequestedSignIn ? t("agents.runners.signInNow") : undefined}
+                  />
+                )}
               </li>
             );
           })}
@@ -341,7 +403,10 @@ function RunnerSection({
       )}
 
       <div className="mt-2 grid gap-4 border-t pt-5">
-        <div className="flex items-center gap-6 max-sm:flex-col max-sm:items-start max-sm:gap-2">
+        <div
+          id={`runner-${runner.id}-max-jobs`}
+          className="flex scroll-mt-6 items-center gap-6 max-sm:flex-col max-sm:items-start max-sm:gap-2"
+        >
           <span className="w-[168px] shrink-0 text-muted-foreground text-sm max-sm:w-auto">
             {t("agents.runners.maxJobs")}
           </span>
@@ -359,7 +424,10 @@ function RunnerSection({
           />
         </div>
 
-        <div className="flex items-start gap-6 max-sm:flex-col max-sm:items-start max-sm:gap-2">
+        <div
+          id={`runner-${runner.id}-quiet-hours`}
+          className="flex scroll-mt-6 items-start gap-6 max-sm:flex-col max-sm:items-start max-sm:gap-2"
+        >
           <span className="w-[168px] shrink-0 pt-1.5 text-muted-foreground text-sm max-sm:w-auto max-sm:pt-0">
             {t("agents.runners.buildPlaces")}
           </span>
@@ -382,7 +450,10 @@ function RunnerSection({
           </div>
         </div>
 
-        <div className="flex items-start gap-6 max-sm:flex-col max-sm:items-start max-sm:gap-2">
+        <div
+          id={`runner-${runner.id}-quiet-hours`}
+          className="flex scroll-mt-6 items-start gap-6 max-sm:flex-col max-sm:items-start max-sm:gap-2"
+        >
           <span className="w-[168px] shrink-0 pt-1 text-muted-foreground text-sm max-sm:w-auto max-sm:pt-0">
             {t("agents.runners.quietHours")}
           </span>
@@ -934,12 +1005,14 @@ function PushWorktreeDialog({
   );
 }
 
-function RepairCommandRow({ command }: { command: string }) {
+function RepairCommandRow({ command, label }: { command: string; label?: string }) {
   const [copied, setCopied] = useState(false);
   return (
     <div className="mt-1.5 grid gap-1 pl-11 max-sm:pl-0">
       <div className="flex flex-wrap items-center gap-2">
-        <span className="text-muted-foreground text-xs">{t("agents.runners.repairCommand")}</span>
+        <span className="text-muted-foreground text-xs">
+          {label ?? t("agents.runners.repairCommand")}
+        </span>
         <code className="truncate rounded bg-muted px-1.5 py-0.5 font-mono text-xs">{command}</code>
         <IconButton
           label={copied ? t("agents.run.copied") : t("agents.run.copy")}

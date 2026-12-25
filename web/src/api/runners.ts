@@ -34,6 +34,8 @@ import type {
   ProjectLeakAllow,
   ProjectTalk,
   ProjectTeamSummary,
+  QuickTeamAgentInput,
+  QuickTeamAgentResult,
   Runner,
   RunnerInput,
   RunnerWorktreeAction,
@@ -581,6 +583,27 @@ export function useCreateTeamNode(projectId: string) {
       );
       void queryClient.invalidateQueries({ queryKey: ["team", projectId] });
       void queryClient.invalidateQueries({ queryKey: keys.projectTeams(projectId) });
+    },
+  });
+}
+
+export function useCreateQuickTeamAgent(projectId: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (input: QuickTeamAgentInput) =>
+      api.post<QuickTeamAgentResult>(`/projects/${projectId}/team/agents`, input),
+    meta: { silent: true },
+    onSuccess: (created) => {
+      queryClient.setQueryData<TeamNode[]>(keys.projectTeam(projectId), (old) =>
+        old ? [...old, created.node] : [created.node],
+      );
+      void queryClient.invalidateQueries({ queryKey: ["team", projectId] });
+      void queryClient.invalidateQueries({ queryKey: keys.projectTeams(projectId) });
+      void queryClient.invalidateQueries({ queryKey: ["workspace"] });
+      if (created.project_changed.length > 0) {
+        void queryClient.invalidateQueries({ queryKey: keys.project(projectId) });
+        void queryClient.invalidateQueries({ queryKey: ["projects"] });
+      }
     },
   });
 }

@@ -38,6 +38,7 @@ interface TeamCanvasProps {
   onSelectNode: (node: TeamNode) => void;
   onExpandTalk: () => void;
   onOpenRun: (jobId: string) => void;
+  renderAddBelow?: (node: TeamNode) => React.ReactNode;
   canManage: boolean;
   canWrite: boolean;
   readOnly?: boolean;
@@ -59,6 +60,7 @@ export function TeamCanvas({
   onSelectNode,
   onExpandTalk,
   onOpenRun,
+  renderAddBelow,
   canManage,
   canWrite,
   readOnly = false,
@@ -356,45 +358,58 @@ export function TeamCanvas({
           const offsetY = isDragging ? dragState.dy / zoom : 0;
 
           return (
-            <button
-              key={node.id}
-              type="button"
-              data-canvas-node={node.id}
-              onPointerDown={(e) => handleNodePointerDown(e, node)}
-              onPointerMove={(e) => handleNodePointerMove(e, node)}
-              onPointerUp={(e) => handleNodePointerUp(e, node)}
-              onPointerCancel={() => setDragState(null)}
-              onClick={() => {
-                if (!canManage || readOnly) onSelectNode(node);
-              }}
-              onDoubleClick={() => {
-                onSelectNode(node);
-                onExpandTalk();
-              }}
-              style={{
-                left: x + offsetX,
-                top: y + offsetY,
-                width: canvasNodeWidth,
-                height: canvasNodeHeight,
-              }}
-              className={cn(
-                "absolute flex items-center gap-3 rounded-[20px] border px-[15px] text-left transition-shadow",
-                "bg-[color-mix(in_oklab,var(--muted)_35%,var(--background))] shadow-[0_6px_20px_rgb(0_0_0/0.10)] dark:shadow-[0_6px_20px_rgb(0_0_0/0.35)]",
-                isSelected && "border-[color-mix(in_oklab,var(--foreground)_55%,transparent)]",
-                isDropTarget && "border-dashed border-foreground ring-2 ring-foreground/20",
-                isDragging &&
-                  "z-20 cursor-grabbing opacity-90 shadow-[0_14px_30px_rgb(0_0_0/0.24)]",
-              )}
-            >
-              <ProgramTile program={status.job?.program || node.effective_program} size={40} />
-              <div className="min-w-0 flex-1">
-                <div className="truncate font-semibold text-[15px] leading-5">{node.role}</div>
-                <div className="mt-0.5 flex items-center gap-2 text-muted-foreground text-[13px] leading-[18px]">
-                  <StatusDot tone={status.tone} />
-                  <span className="truncate">{status.line}</span>
+            <div key={node.id}>
+              <button
+                type="button"
+                data-canvas-node={node.id}
+                onPointerDown={(e) => handleNodePointerDown(e, node)}
+                onPointerMove={(e) => handleNodePointerMove(e, node)}
+                onPointerUp={(e) => handleNodePointerUp(e, node)}
+                onPointerCancel={() => setDragState(null)}
+                onClick={() => {
+                  if (!canManage || readOnly) onSelectNode(node);
+                }}
+                onDoubleClick={() => {
+                  onSelectNode(node);
+                  onExpandTalk();
+                }}
+                style={{
+                  left: x + offsetX,
+                  top: y + offsetY,
+                  width: canvasNodeWidth,
+                  height: canvasNodeHeight,
+                }}
+                className={cn(
+                  "absolute flex items-center gap-3 rounded-[20px] border px-[15px] text-left transition-shadow",
+                  "bg-[color-mix(in_oklab,var(--muted)_35%,var(--background))] shadow-[0_6px_20px_rgb(0_0_0/0.10)] dark:shadow-[0_6px_20px_rgb(0_0_0/0.35)]",
+                  isSelected && "border-[color-mix(in_oklab,var(--foreground)_55%,transparent)]",
+                  isDropTarget && "border-dashed border-foreground ring-2 ring-foreground/20",
+                  isDragging &&
+                    "z-20 cursor-grabbing opacity-90 shadow-[0_14px_30px_rgb(0_0_0/0.24)]",
+                )}
+              >
+                <ProgramTile program={status.job?.program || node.effective_program} size={40} />
+                <div className="min-w-0 flex-1">
+                  <div className="truncate font-semibold text-[15px] leading-5">{node.role}</div>
+                  <div className="mt-0.5 flex items-center gap-2 text-muted-foreground text-[13px] leading-[18px]">
+                    <StatusDot tone={status.tone} />
+                    <span className="truncate">{status.line}</span>
+                  </div>
                 </div>
-              </div>
-            </button>
+              </button>
+              {isSelected && canManage && !readOnly && renderAddBelow && (
+                <div
+                  data-canvas-ui=""
+                  style={{
+                    left: x + offsetX + canvasNodeWidth / 2 - 14,
+                    top: y + offsetY + canvasNodeHeight + 14,
+                  }}
+                  className="absolute z-10"
+                >
+                  {renderAddBelow(node)}
+                </div>
+              )}
+            </div>
           );
         })}
       </div>

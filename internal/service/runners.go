@@ -63,6 +63,13 @@ const (
 	waitBacklog          = "Waiting in backlog"
 	waitIssueBusy        = "Waiting for another job on this issue"
 	waitCausePermissions = "permissions"
+
+	waitCauseRunnerFull   = "runner_full"
+	waitCauseAgentFull    = "agent_full"
+	waitCauseProjectFull  = "project_full"
+	waitCauseRunnerPaused = "runner_paused"
+	waitCauseQuietHours   = "quiet_hours"
+	waitCauseRunnerAway   = "runner_away"
 )
 
 const (
@@ -333,6 +340,7 @@ type AgentSetup struct {
 	WorksFor          string     `db:"works_for" json:"works_for" enum:"owner,managers,members"`
 	WorksForAgentsRaw string     `db:"works_for_agents" json:"-"`
 	WorksForAgents    []string   `db:"-" json:"works_for_agents"`
+	OwnPrograms       bool       `db:"own_programs" json:"own_programs"`
 	AtOnce            int64      `db:"at_once" json:"at_once"`
 	MaxMinutes        int64      `db:"max_minutes" json:"max_minutes"`
 	MaxJobTokens      int64      `db:"max_job_tokens" json:"max_job_tokens"`
@@ -361,6 +369,7 @@ type AgentSetupInput struct {
 	Wakes             *SetupWakes `json:"wakes,omitempty"`
 	WorksFor          string      `json:"works_for,omitempty" enum:"owner,managers,members"`
 	WorksForAgents    *[]string   `json:"works_for_agents,omitempty" doc:"IDs of other agents of the same owner allowed to assign, message, answer (not for_person or plans) and stop jobs for this agent"`
+	OwnPrograms       *bool       `json:"own_programs,omitempty" doc:"When true, connected programs of the same owner may give work to, message and stop this agent"`
 	AtOnce            int64       `json:"at_once,omitempty"`
 	MaxMinutes        int64       `json:"max_minutes,omitempty"`
 	MaxJobTokens      *int64      `json:"max_job_tokens,omitempty" doc:"Max counted tokens per job (0 is unlimited, default 3,000,000)"`
@@ -441,8 +450,13 @@ type AgentJob struct {
 	UnpushedCommits *int64 `db:"unpushed_commits" json:"-"`
 	WorkMS          int64  `db:"work_ms" json:"-"`
 
-	RunnerLastSeenAt *int64 `db:"runner_last_seen_at" json:"-"`
-	RunnerPausedAt   *int64 `db:"runner_paused_at" json:"-"`
+	RunnerLastSeenAt    *int64 `db:"runner_last_seen_at" json:"-"`
+	RunnerPausedAt      *int64 `db:"runner_paused_at" json:"-"`
+	RunnerName          string `db:"runner_name" json:"-"`
+	RunnerMaxJobs       int64  `db:"runner_max_jobs" json:"-"`
+	RunnerQuietHoursRaw string `db:"runner_quiet_hours" json:"-"`
+	RunnerOwnerID       string `db:"runner_owner_id" json:"-"`
+	RunnerOwnerTimeZone string `db:"runner_owner_time_zone" json:"-"`
 }
 
 const jobSelect = `SELECT j.id, j.agent_id, j.issue_id, j.talk_id, j.project_id, j.runner_id, j.program,
@@ -459,8 +473,11 @@ const jobSelect = `SELECT j.id, j.agent_id, j.issue_id, j.talk_id, j.project_id,
 	j.commits_count, j.files_changed, j.lines_added, j.lines_removed, j.unpushed_commits, j.work_ms,
 	j.brain_role_bytes, j.brain_common_bytes, j.brain_project_bytes, j.brain_task_bytes, j.brain_skills_bytes,
 	j.brain_new_session, j.brain_outside, j.brain_turn_ran, j.brain_turn_input, j.brain_turn_cache_write, j.brain_turn_cache_read, j.brain_turn_output,
-	r.last_seen_at AS runner_last_seen_at, r.paused_at AS runner_paused_at
-	FROM agent_jobs j LEFT JOIN runners r ON r.id = j.runner_id `
+	r.last_seen_at AS runner_last_seen_at, r.paused_at AS runner_paused_at,
+	COALESCE(r.name, '') AS runner_name, COALESCE(r.max_jobs, 0) AS runner_max_jobs,
+	COALESCE(r.quiet_hours, '') AS runner_quiet_hours, COALESCE(r.user_id, '') AS runner_owner_id,
+	COALESCE(ru.time_zone, '') AS runner_owner_time_zone
+	FROM agent_jobs j LEFT JOIN runners r ON r.id = j.runner_id LEFT JOIN users ru ON ru.id = r.user_id `
 
 func (j *AgentJob) fill(now int64) {
 	switch j.State {
@@ -487,6 +504,181 @@ func (j *AgentJob) fill(now int64) {
 	if j.TalkTitle != "" {
 		j.TalkTitle = firstNonEmptyLine(j.TalkTitle, 160)
 	}
+}
+
+// fillJobs populates computed fields on jobs and derives live capacity/runner wait causes
+// with at most three batched queries across the entire slice (zero per-job queries).
+func fillJobs(ctx context.Context, q *store.Q, jobs []AgentJob, now int64) error {
+	if len(jobs) == 0 {
+		return nil
+	}
+	var needCap []int
+	var runnerIDs, agentIDs, projectIDs []string
+	runnerSeen := map[string]bool{}
+	agentSeen := map[string]bool{}
+	projectSeen := map[string]bool{}
+	nowTime := time.UnixMilli(now)
+
+	for i := range jobs {
+		j := &jobs[i]
+		j.fill(now)
+		if j.State != jobQueued || j.HandedAt != nil || j.RunnerID == nil || j.AgentID == nil {
+			continue
+		}
+		if j.WaitCause != "" && j.WaitCause != waitCauseProjectFull {
+			continue
+		}
+		if j.Detail != "" && j.Detail != waitProjectLimit {
+			continue
+		}
+		rName := cmp.Or(j.RunnerName, "runner")
+		if j.RunnerPausedAt != nil {
+			j.WaitCause = waitCauseRunnerPaused
+			j.Detail = fmt.Sprintf("Runner %s is paused", rName)
+			continue
+		}
+		if j.RunnerLastSeenAt == nil || now-*j.RunnerLastSeenAt > runnerOnlineWindow.Milliseconds() {
+			j.WaitCause = waitCauseRunnerAway
+			j.Detail = fmt.Sprintf("Runner %s is away", rName)
+			continue
+		}
+		zone := location(j.RunnerOwnerTimeZone)
+		if quiet, quietEnd := inQuietHours(fromJSON[QuietHours](j.RunnerQuietHoursRaw), zone, nowTime); quiet {
+			j.WaitCause = waitCauseQuietHours
+			until := time.UnixMilli(quietEnd).In(zone).Format("15:04")
+			j.Detail = fmt.Sprintf("Quiet hours on %s (until %s)", rName, until)
+			continue
+		}
+		needCap = append(needCap, i)
+		if !runnerSeen[*j.RunnerID] {
+			runnerSeen[*j.RunnerID] = true
+			runnerIDs = append(runnerIDs, *j.RunnerID)
+		}
+		if !agentSeen[*j.AgentID] {
+			agentSeen[*j.AgentID] = true
+			agentIDs = append(agentIDs, *j.AgentID)
+		}
+		if j.IssueID != nil && !projectSeen[j.ProjectID] {
+			projectSeen[j.ProjectID] = true
+			projectIDs = append(projectIDs, j.ProjectID)
+		}
+	}
+	if len(needCap) == 0 {
+		return nil
+	}
+
+	runnerActive := map[string]int64{}
+	{
+		var f filter
+		f.in("runner_id", runnerIDs)
+		var rows []struct {
+			RunnerID string `db:"runner_id"`
+			Cnt      int64  `db:"cnt"`
+		}
+		if err := q.Select(ctx, &rows, `SELECT runner_id, COUNT(*) AS cnt FROM agent_jobs
+			WHERE `+f.String()+` AND (state = 'running' OR (state = 'queued' AND handed_at IS NOT NULL))
+			GROUP BY runner_id`, f.args...); err != nil {
+			return err
+		}
+		for _, r := range rows {
+			runnerActive[r.RunnerID] = r.Cnt
+		}
+	}
+
+	agentLimit := map[string]int64{}
+	agentActive := map[string]int64{}
+	{
+		var f1, f2 filter
+		f1.in("s.agent_id", agentIDs)
+		f2.in("agent_id", agentIDs)
+		var rows []struct {
+			AgentID string `db:"agent_id"`
+			AtOnce  int64  `db:"at_once"`
+			Cnt     int64  `db:"cnt"`
+		}
+		args := append(slices.Clone(f2.args), f1.args...)
+		if err := q.Select(ctx, &rows, `SELECT s.agent_id, s.at_once, COALESCE(c.cnt, 0) AS cnt
+			FROM agent_setups s
+			LEFT JOIN (
+				SELECT agent_id, COUNT(*) AS cnt FROM agent_jobs
+				WHERE `+f2.String()+` AND (state = 'running' OR (state = 'queued' AND handed_at IS NOT NULL))
+				GROUP BY agent_id
+			) c ON c.agent_id = s.agent_id
+			WHERE `+f1.String(), args...); err != nil {
+			return err
+		}
+		for _, r := range rows {
+			agentLimit[r.AgentID] = r.AtOnce
+			agentActive[r.AgentID] = r.Cnt
+		}
+	}
+
+	projLimit := map[string]int64{}
+	projActive := map[string]int64{}
+	if len(projectIDs) > 0 {
+		var fp, fj filter
+		fp.in("id", projectIDs)
+		fj.in("j.project_id", projectIDs)
+		var rows []struct {
+			ID           string `db:"id"`
+			AgentsAtOnce int64  `db:"agents_at_once"`
+		}
+		if err := q.Select(ctx, &rows, `SELECT id, agents_at_once FROM projects WHERE `+fp.String(), fp.args...); err != nil {
+			return err
+		}
+		for _, r := range rows {
+			projLimit[r.ID] = r.AgentsAtOnce
+		}
+		var arows []struct {
+			ProjectID string `db:"project_id"`
+			OwnerID   string `db:"owner_id"`
+			Cnt       int64  `db:"cnt"`
+		}
+		if err := q.Select(ctx, &arows, `SELECT j.project_id, COALESCE(u.owner_id, m.owner_id) AS owner_id, COUNT(DISTINCT j.issue_id) AS cnt
+			FROM agent_jobs j
+			JOIN users u ON u.id = j.agent_id
+			LEFT JOIN users m ON m.id = u.program_of
+			WHERE `+fj.String()+` AND j.issue_id IS NOT NULL
+				AND (j.state = 'running' OR (j.state = 'queued' AND j.handed_at IS NOT NULL))
+			GROUP BY j.project_id, COALESCE(u.owner_id, m.owner_id)`, fj.args...); err != nil {
+			return err
+		}
+		for _, r := range arows {
+			projActive[r.ProjectID+"\x00"+r.OwnerID] = r.Cnt
+		}
+	}
+
+	for _, idx := range needCap {
+		j := &jobs[idx]
+		rName := cmp.Or(j.RunnerName, "runner")
+		if j.IssueID != nil {
+			pLim := projLimit[j.ProjectID]
+			pAct := projActive[j.ProjectID+"\x00"+j.RunnerOwnerID]
+			if pLim > 0 && pAct >= pLim {
+				j.WaitCause = waitCauseProjectFull
+				j.Detail = fmt.Sprintf("%d of %d issues run in this project", pAct, pLim)
+				continue
+			}
+		}
+		if aLim := agentLimit[*j.AgentID]; aLim > 0 {
+			if aAct := agentActive[*j.AgentID]; aAct >= aLim {
+				j.WaitCause = waitCauseAgentFull
+				j.Detail = fmt.Sprintf("%d of %d jobs run for this agent", aAct, aLim)
+				continue
+			}
+		}
+		if j.RunnerMaxJobs > 0 {
+			if rAct := runnerActive[*j.RunnerID]; rAct >= j.RunnerMaxJobs {
+				j.WaitCause = waitCauseRunnerFull
+				j.Detail = fmt.Sprintf("%d of %d jobs run on %s", rAct, j.RunnerMaxJobs, rName)
+				continue
+			}
+		}
+		if j.Detail == waitProjectLimit {
+			j.Detail = ""
+		}
+	}
+	return nil
 }
 
 type JobStep struct {
@@ -910,7 +1102,7 @@ func (s *Service) AgentSetup(ctx context.Context, a Actor, agentID string) (*Age
 
 func loadSetup(ctx context.Context, q *store.Q, agentID string) (AgentSetup, error) {
 	var st AgentSetup
-	err := q.Get(ctx, &st, `SELECT agent_id, runner_id, program, model, effort, instructions, wakes, works_for, works_for_agents, at_once, max_minutes, max_job_tokens, max_day_tokens, git_name, git_email, brain_after_web, fallback_program, fallback_model, fallback_effort, fallback_signed_out, enabled
+	err := q.Get(ctx, &st, `SELECT agent_id, runner_id, program, model, effort, instructions, wakes, works_for, works_for_agents, own_programs, at_once, max_minutes, max_job_tokens, max_day_tokens, git_name, git_email, brain_after_web, fallback_program, fallback_model, fallback_effort, fallback_signed_out, enabled
 		FROM agent_setups WHERE agent_id = ?`, agentID)
 	if err != nil {
 		return st, err
@@ -1004,12 +1196,14 @@ func (s *Service) SetAgentSetup(ctx context.Context, a Actor, agentID string, in
 		var prevJobTokens = defaultMaxJobTokens
 		var prevDayTokens = defaultMaxDayTokens
 		var prevBrainAfterWeb bool
+		prevOwnPrograms := true
 		prevWorksForAgents := []string{}
 		prev, err := loadSetup(ctx, q, agentID)
 		if err == nil {
 			prevRunner, prevEnabled = prev.RunnerID, prev.Enabled
 			prevJobTokens, prevDayTokens = prev.MaxJobTokens, prev.MaxDayTokens
 			prevBrainAfterWeb = prev.BrainAfterWeb
+			prevOwnPrograms = prev.OwnPrograms
 			prevWorksForAgents = prev.WorksForAgents
 		} else if !store.NotFound(err) {
 			return err
@@ -1020,6 +1214,10 @@ func (s *Service) SetAgentSetup(ctx context.Context, a Actor, agentID string, in
 			if err != nil {
 				return err
 			}
+		}
+		ownPrograms := prevOwnPrograms
+		if in.OwnPrograms != nil {
+			ownPrograms = *in.OwnPrograms
 		}
 		maxJobTokens := prevJobTokens
 		if in.MaxJobTokens != nil {
@@ -1052,13 +1250,13 @@ func (s *Service) SetAgentSetup(ctx context.Context, a Actor, agentID string, in
 			}
 		}
 
-		if err := q.Exec(ctx, `INSERT INTO agent_setups (agent_id, runner_id, program, model, effort, instructions, wakes, works_for, works_for_agents, at_once, max_minutes, max_job_tokens, max_day_tokens, git_name, git_email, brain_after_web, fallback_program, fallback_model, fallback_effort, fallback_signed_out, enabled)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		if err := q.Exec(ctx, `INSERT INTO agent_setups (agent_id, runner_id, program, model, effort, instructions, wakes, works_for, works_for_agents, own_programs, at_once, max_minutes, max_job_tokens, max_day_tokens, git_name, git_email, brain_after_web, fallback_program, fallback_model, fallback_effort, fallback_signed_out, enabled)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT (agent_id) DO UPDATE SET runner_id = excluded.runner_id, program = excluded.program, model = excluded.model, effort = excluded.effort,
-				instructions = excluded.instructions, wakes = excluded.wakes, works_for = excluded.works_for, works_for_agents = excluded.works_for_agents, at_once = excluded.at_once, max_minutes = excluded.max_minutes,
+				instructions = excluded.instructions, wakes = excluded.wakes, works_for = excluded.works_for, works_for_agents = excluded.works_for_agents, own_programs = excluded.own_programs, at_once = excluded.at_once, max_minutes = excluded.max_minutes,
 				max_job_tokens = excluded.max_job_tokens, max_day_tokens = excluded.max_day_tokens, git_name = excluded.git_name, git_email = excluded.git_email, brain_after_web = excluded.brain_after_web,
 				fallback_program = excluded.fallback_program, fallback_model = excluded.fallback_model, fallback_effort = excluded.fallback_effort, fallback_signed_out = excluded.fallback_signed_out, enabled = excluded.enabled`,
-			agentID, runnerID, program, model, effort, instructions, toJSON(wakes), worksFor, toJSON(worksForAgents), atOnce, maxMinutes, maxJobTokens, maxDayTokens, gitName, gitEmail, brainAfterWeb, fallbackProgram, fallbackModel, fallbackEffort, fallbackSignedOut, in.Enabled); err != nil {
+			agentID, runnerID, program, model, effort, instructions, toJSON(wakes), worksFor, toJSON(worksForAgents), ownPrograms, atOnce, maxMinutes, maxJobTokens, maxDayTokens, gitName, gitEmail, brainAfterWeb, fallbackProgram, fallbackModel, fallbackEffort, fallbackSignedOut, in.Enabled); err != nil {
 			return err
 		}
 		if err := withdrawAgentFromTeams(ctx, q, agentID, a.UserID, worksFor); err != nil {
@@ -1069,7 +1267,7 @@ func (s *Service) SetAgentSetup(ctx context.Context, a Actor, agentID string, in
 				return err
 			}
 		}
-		if err := q.Exec(ctx, `UPDATE users SET program = ?, updated_at = ? WHERE id = ? AND kind = 'agent' AND program IS NULL`,
+		if err := q.Exec(ctx, `UPDATE users SET program = COALESCE(program, ?), updated_at = ? WHERE id = ? AND kind = 'agent'`,
 			program, s.clock().UnixMilli(), agentID); err != nil {
 			return err
 		}
@@ -1101,7 +1299,7 @@ func (s *Service) SetAgentSetup(ctx context.Context, a Actor, agentID string, in
 		}
 		out = AgentSetup{
 			AgentID: agentID, RunnerID: runnerID, Program: program, Model: model, Effort: effort,
-			Instructions: instructions, Wakes: wakes, WorksFor: worksFor, WorksForAgents: worksForAgents, AtOnce: atOnce, MaxMinutes: maxMinutes,
+			Instructions: instructions, Wakes: wakes, WorksFor: worksFor, WorksForAgents: worksForAgents, OwnPrograms: ownPrograms, AtOnce: atOnce, MaxMinutes: maxMinutes,
 			MaxJobTokens: maxJobTokens, MaxDayTokens: maxDayTokens, DayTokensUsed: dayUsed,
 			GitName: gitName, GitEmail: gitEmail, BrainAfterWeb: brainAfterWeb,
 			FallbackProgram: fallbackProgram, FallbackModel: fallbackModel, FallbackEffort: fallbackEffort, FallbackSignedOut: fallbackSignedOut,
@@ -1252,8 +1450,8 @@ func (s *Service) IssueJobs(ctx context.Context, a Actor, ref string) ([]AgentJo
 	if err := q.Select(ctx, &out, jobSelect+`WHERE j.issue_id = ? ORDER BY j.id DESC LIMIT 50`, is.ID); err != nil {
 		return nil, err
 	}
-	for i := range out {
-		out[i].fill(now)
+	if err := fillJobs(ctx, q, out, now); err != nil {
+		return nil, err
 	}
 	return out, nil
 }
@@ -1283,8 +1481,11 @@ func (s *Service) Job(ctx context.Context, a Actor, id string) (AgentJob, error)
 			return AgentJob{}, err
 		}
 	}
-	j.fill(s.clock().UnixMilli())
-	return j, nil
+	single := []AgentJob{j}
+	if err := fillJobs(ctx, q, single, s.clock().UnixMilli()); err != nil {
+		return AgentJob{}, err
+	}
+	return single[0], nil
 }
 
 func (s *Service) JobSteps(ctx context.Context, a Actor, id string, after int64) ([]JobStep, error) {
@@ -1331,7 +1532,9 @@ func latestIssueJob(ctx context.Context, q *store.Q, issueID string, now int64) 
 	if len(jobs) == 0 {
 		return nil, nil
 	}
-	jobs[0].fill(now)
+	if err := fillJobs(ctx, q, jobs, now); err != nil {
+		return nil, err
+	}
 	return &jobs[0], nil
 }
 
@@ -1442,8 +1645,11 @@ func (s *Service) MessageJob(ctx context.Context, a Actor, id string, body strin
 		if !isWaitDetailText(target.Detail) {
 			s.wakeRunners(q, deref(target.RunnerID))
 		}
-		target.fill(now)
-		out = target
+		single := []AgentJob{target}
+		if err := fillJobs(ctx, q, single, now); err != nil {
+			return err
+		}
+		out = single[0]
 		return nil
 	})
 	return out, err
@@ -1505,7 +1711,9 @@ func (s *Service) StopJob(ctx context.Context, a Actor, id string) (AgentJob, er
 		s.wakeRunners(q, deref(j.RunnerID))
 		out, err = loadJob(ctx, q, j.ID)
 		if err == nil {
-			out.fill(s.clock().UnixMilli())
+			single := []AgentJob{out}
+			err = fillJobs(ctx, q, single, s.clock().UnixMilli())
+			out = single[0]
 		}
 		return err
 	})
@@ -1559,8 +1767,11 @@ func (s *Service) RetryJobWith(ctx context.Context, a Actor, id string, in Retry
 			if !ok {
 				return errForbidden
 			}
-			j.fill(s.clock().UnixMilli())
-			out = j
+			single := []AgentJob{j}
+			if err := fillJobs(ctx, q, single, s.clock().UnixMilli()); err != nil {
+				return err
+			}
+			out = single[0]
 			return nil
 		})
 		if err != nil || out.ID != "" {
@@ -1618,7 +1829,9 @@ func (s *Service) RetryJobWith(ctx context.Context, a Actor, id string, in Retry
 			}
 			out, err = loadJob(ctx, q, j.ID)
 			if err == nil {
-				out.fill(s.clock().UnixMilli())
+				single := []AgentJob{out}
+				err = fillJobs(ctx, q, single, s.clock().UnixMilli())
+				out = single[0]
 			}
 			return err
 		}
@@ -1744,7 +1957,9 @@ func (s *Service) RetryJobWith(ctx context.Context, a Actor, id string, in Retry
 		}
 		out, err = loadJob(ctx, q, targetID)
 		if err == nil {
-			out.fill(now)
+			single := []AgentJob{out}
+			err = fillJobs(ctx, q, single, now)
+			out = single[0]
 		}
 		return err
 	})
@@ -2766,6 +2981,18 @@ func (s *Service) handoffJob(ctx context.Context, ra RunnerActor, seq, now int64
 		}
 		if !allowed {
 			return s.endJobRow(ctx, q, systemActor, j, jobCanceled, "Access or setup changed", true)
+		}
+		if j.TalkID == nil && j.IssueID != nil && j.Reason == "assigned" {
+			same := false
+			if is.AssigneeID != nil {
+				same, err = sameAgent(ctx, q, *is.AssigneeID, *j.AgentID)
+				if err != nil {
+					return err
+				}
+			}
+			if !same {
+				return s.endJobRow(ctx, q, systemActor, j, jobCanceled, "Given to somebody else", true)
+			}
 		}
 		if err := applyTeamNodeOverrides(ctx, q, p.ID, *j.AgentID, &setup); err != nil {
 			return err
@@ -4193,7 +4420,19 @@ func worksForAgent(ctx context.Context, q *store.Q, a Actor, targetAgentID, proj
 	if err != nil {
 		return false, err
 	}
-	return slices.Contains(setup.WorksForAgents, callerMain), nil
+	if slices.Contains(setup.WorksForAgents, callerMain) {
+		return true, nil
+	}
+	if !setup.OwnPrograms || a.JobID != "" || a.outsideConfined() {
+		return false, nil
+	}
+	var callerType *string
+	if err := q.Get(ctx, &callerType, `SELECT agent_type FROM users WHERE id = ?`, callerMain); store.NotFound(err) {
+		return false, nil
+	} else if err != nil {
+		return false, err
+	}
+	return deref(callerType) == agentProgram, nil
 }
 
 // mayStopAgentJob reports whether actor a may stop targetAgentID's work on targetIssue (or talk when nil).

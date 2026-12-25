@@ -2807,6 +2807,7 @@ export interface AgentSetup {
   wakes: SetupWakes;
   works_for: "owner" | "managers" | "members";
   works_for_agents: string[];
+  own_programs: boolean;
   at_once: number;
   max_minutes: number;
   max_job_tokens: number;
@@ -2831,6 +2832,7 @@ export interface AgentSetupInput {
   wakes?: SetupWakes;
   works_for?: "owner" | "managers" | "members";
   works_for_agents?: string[];
+  own_programs?: boolean;
   at_once?: number;
   max_minutes?: number;
   max_job_tokens?: number;
@@ -3133,6 +3135,23 @@ export interface AcceptedProposal {
   agent: Member;
   setup: AgentSetup;
   node: TeamNode;
+}
+
+export interface QuickTeamAgentInput {
+  program: RunnerProgramName;
+  model?: string;
+  effort?: string;
+  name?: string;
+  runner_id?: string;
+  parent_id?: string | null;
+}
+
+export interface QuickTeamAgentResult {
+  agent: Member;
+  setup: AgentSetup;
+  node: TeamNode;
+  project_changed: string[];
+  needs_manager?: string[];
 }
 
 export interface PlannedWork {

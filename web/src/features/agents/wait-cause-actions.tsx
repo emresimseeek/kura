@@ -1,13 +1,16 @@
+import { Link } from "@tanstack/react-router";
 import { useState } from "react";
 import { useProjectRepos } from "@/api/git";
 import { useUpdateIssue } from "@/api/issues";
 import { useAddProjectLeakAllow } from "@/api/runners";
+import type { AgentJob } from "@/api/types";
 import { Choice } from "@/components/choice";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { TextField } from "@/components/text-field";
 import { Form, Modal } from "@/features/settings/components/form";
 import { t } from "@/i18n";
 import { errorMessage } from "@/lib/errors";
+import { cn } from "@/lib/utils";
 
 /** Quick modal to allow a repository-relative path or glob through the commit secret guard. */
 export function AllowPathDialog({
@@ -156,4 +159,100 @@ export function FreshRetryDialog({
       onConfirm={onConfirm}
     />
   );
+}
+
+/** Single calm repair link for dynamic runner/concurrency wait causes. */
+export function WaitCauseAction({
+  job,
+  slug,
+  projectKey,
+  className,
+}: {
+  job: Pick<AgentJob, "wait_cause" | "runner_id" | "agent_id" | "program">;
+  slug: string;
+  projectKey: string;
+  className?: string;
+}) {
+  const linkClass = cn(
+    "shrink-0 text-foreground underline decoration-foreground/30 underline-offset-4 hover:decoration-foreground",
+    className,
+  );
+  switch (job.wait_cause) {
+    case "runner_full":
+      return (
+        <Link
+          to="/settings/runners"
+          hash={job.runner_id ? `runner-${job.runner_id}-max-jobs` : undefined}
+          className={linkClass}
+        >
+          {t("agents.run.wait.action.runnerFull")}
+        </Link>
+      );
+    case "quiet_hours":
+      return (
+        <Link
+          to="/settings/runners"
+          hash={job.runner_id ? `runner-${job.runner_id}-quiet-hours` : undefined}
+          className={linkClass}
+        >
+          {t("agents.run.wait.action.quietHours")}
+        </Link>
+      );
+    case "runner_paused":
+    case "runner_away":
+      return (
+        <Link
+          to="/settings/runners"
+          hash={job.runner_id ? `runner-${job.runner_id}` : undefined}
+          className={linkClass}
+        >
+          {t(
+            job.wait_cause === "runner_paused"
+              ? "agents.run.wait.action.runnerPaused"
+              : "agents.run.wait.action.runnerAway",
+          )}
+        </Link>
+      );
+    case "signed_out":
+      return (
+        <Link
+          to="/settings/runners"
+          search={
+            {
+              signIn: job.program,
+              runner: job.runner_id ?? undefined,
+              back: `/w/${slug}/p/${projectKey}/agents`,
+            } as never
+          }
+          className={linkClass}
+        >
+          {t("agents.run.wait.action.signedOut")}
+        </Link>
+      );
+    case "agent_full":
+      if (!job.agent_id) return null;
+      return (
+        <Link
+          to="/w/$slug/p/$projectKey/agents"
+          params={{ slug, projectKey }}
+          search={{ view: "list", agent: job.agent_id, tab: "settings" }}
+          className={linkClass}
+        >
+          {t("agents.run.wait.action.agentFull")}
+        </Link>
+      );
+    case "project_full":
+      return (
+        <Link
+          to="/settings/w/$slug/p/$projectKey/agents"
+          params={{ slug, projectKey }}
+          hash="project-agents-at-once"
+          className={linkClass}
+        >
+          {t("agents.run.wait.action.projectFull")}
+        </Link>
+      );
+    default:
+      return null;
+  }
 }

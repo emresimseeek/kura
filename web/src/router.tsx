@@ -640,6 +640,13 @@ const apiKeyRoute = createRoute({
 const runnersRoute = createRoute({
   getParentRoute: () => settingsRoute,
   path: "/runners",
+  validateSearch: (
+    search: Record<string, unknown>,
+  ): { signIn?: string; runner?: string; back?: string } => ({
+    signIn: typeof search.signIn === "string" ? search.signIn : undefined,
+    runner: typeof search.runner === "string" ? search.runner : undefined,
+    back: typeof search.back === "string" ? search.back : undefined,
+  }),
   ...screen(RunnersScreenSkeleton, () => import("@/features/settings/routes/runners")),
 });
 

@@ -14,6 +14,7 @@ import {
   programDisplayName,
   StatusDot,
 } from "@/features/agents/status";
+import { WaitCauseAction } from "@/features/agents/wait-cause-actions";
 import { useWorkspace } from "@/features/shell";
 import { t } from "@/i18n";
 import { formatClockTime, formatCompact, formatSpan } from "@/lib/format";
@@ -123,6 +124,7 @@ function JobRow({
         </span>
       )}
       <span className="shrink-0 text-xs">{jobStateLabel(job)}</span>
+      <WaitCauseAction job={job} slug={slug} projectKey={projectKey} className="text-xs" />
       {writable && (
         <Link
           to="/w/$slug/p/$projectKey/agents"
