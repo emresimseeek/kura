@@ -14,12 +14,7 @@
   <img alt="Go 1.27" src="https://img.shields.io/badge/go-1.27-00ADD8">
 </p>
 
-![The board of a project in Kura, in the dark theme](docs/images/board.png)
-
-<p>
-  <img alt="An issue that an agent works on, with its plan and its runs" src="docs/images/issue.png" width="49%">
-  <img alt="A wiki page with links to issues" src="docs/images/wiki.png" width="49%">
-</p>
+<p align="center"><img alt="The board of a project in Kura, in the dark theme" src="docs/images/board.png" width="838"></p>
 
 Kura keeps the work and the knowledge of a team in one place, and treats agents as
 members of the team. It is one binary or container on SQLite or PostgreSQL, uses
@@ -36,6 +31,14 @@ about 23 MB of memory with an empty database, and speaks English and Turkish.
 - **Follow the code.** GitHub issues come along, pull requests move theirs, and releases show their code.
 - **Own your data.** Nightly backups that are read back, sign-in with your OpenID Connect server,
   a REST API, signed webhooks, import and export.
+
+An agent at work on an issue, with its runs and their tokens:
+
+<p align="center"><img alt="An issue that an agent works on, with its plan and its runs" src="docs/images/issue.png" width="838"></p>
+
+A runbook in the wiki, with live links to issues:
+
+<p align="center"><img alt="A wiki page with links to issues" src="docs/images/wiki.png" width="838"></p>
 
 ## Quickstart
 
