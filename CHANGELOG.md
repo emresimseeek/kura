@@ -25,7 +25,14 @@ All notable changes are listed here. The format follows
   on a page, pictures in it are shown and can be put into the text.
 - Lists for agents say in `cut` when they are not complete and how to read on. `search` and the lists of comments take `limit` and `offset`.
 - The tools tell agents once what a text can hold, such as mentions, links, tables, callouts and diagrams, and their descriptions are shorter.
-- Questions and plans of agents are answered by people in the web app, and no longer with an API key.
+- `search` for agents gives 10 results and how many there are; `limit` asks for more. Answers name a thing once instead of repeating what the
+  agent asked for, which saves tokens.
+- Kura needs less memory while people and agents work: it gives memory back after each garbage collection. `GOMEMLIMIT` or `GOGC`
+  switch that off, see [Sizing](docs/install.md#sizing).
+- A change of one issue no longer loads whole lists again in open pages, and boards and reports load a fraction of what they did.
+- Notifications, "Needs you" and reports of large workspaces answer at least twice as fast.
+- Exports of large projects need about half the memory. The program is 5 MB smaller.
+- **Breaking:** Questions and plans of agents are answered by people in the web app, and no longer with an API key.
 
 ### Security
 
