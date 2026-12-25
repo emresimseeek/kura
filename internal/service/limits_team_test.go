@@ -965,6 +965,12 @@ func TestTalkAnswerFailedAndStopped(t *testing.T) {
 		if len(poll.Jobs) != 1 || poll.Jobs[0].ID != j1.ID {
 			t.Fatalf("expected j1 handed, got %+v", poll.Jobs)
 		}
+		// The agent has read the message, so the answer does not say that one is waiting.
+		in := f.poll("i-fail", []RunnerRunningRef{{Job: j1.ID, Attempt: poll.Jobs[0].Attempt}}, 0)
+		if len(in.Inputs) != 1 || len(in.Inputs[0].Items) != 1 {
+			t.Fatalf("expected the message as input, got %+v", in.Inputs)
+		}
+		e.ok(e.RunnerInputs(ctx, f.ra, j1.ID, RunnerInputsAck{Delivered: []string{in.Inputs[0].Items[0].ID}}))
 		f.now = f.now.Add(5 * time.Second)
 		e.ok(e.RunnerEnd(ctx, f.ra, j1.ID, RunnerEndInput{Attempt: poll.Jobs[0].Attempt, Outcome: "failed", Detail: "crash"}))
 
