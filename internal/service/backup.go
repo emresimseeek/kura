@@ -424,10 +424,11 @@ func (s *Service) loadDatabase(ctx context.Context, name string, m manifest, oth
 			`DELETE FROM jobs`,
 			`DELETE FROM notification_mails`,
 			`UPDATE webhook_deliveries SET state = 'failed', last_error = 'Not sent before the backup was restored' WHERE state = 'pending'`,
-			// Sessions and links that ended after the backup must not come back.
+			// Sessions, links and pairing codes from before the backup must not come back.
 			`DELETE FROM sessions`,
 			`DELETE FROM password_resets`,
 			`DELETE FROM email_verifications`,
+			`DELETE FROM runner_codes`,
 			// How the nightly backups of the old installation went.
 			`DELETE FROM settings WHERE key IN ('backup_disk', 'backup_s3', 'backup_check_disk', 'backup_check_s3', 'backup_alarm')`,
 		}

@@ -353,7 +353,7 @@ func (s *Service) takeBack(ctx context.Context, q *store.Q, a Actor, p Project, 
 	if err := dropWakes(ctx, q, is.ID); err != nil {
 		return err
 	}
-	if err := setAgentState(ctx, q, a, is, ""); err != nil {
+	if err := s.setAgentState(ctx, q, a, is, ""); err != nil {
 		return err
 	}
 	events := issueChanges(p, before, *is)

@@ -614,6 +614,9 @@ func (s *Service) UpdateMember(ctx context.Context, a Actor, workspaceID, userID
 		}
 		// Their browser connects again and loads what they can see now.
 		q.AfterCommit(func() { s.Live.Disconnect(userID) })
+		if err := s.cancelInaccessibleJobs(ctx, q, a, "j.project_id IN (SELECT id FROM projects WHERE workspace_id = ?)", workspaceID); err != nil {
+			return err
+		}
 		return s.record(ctx, q, a, events...)
 	})
 	return m, err
@@ -690,6 +693,9 @@ func (s *Service) dropMember(ctx context.Context, q *store.Q, a Actor, workspace
 	}
 	// After all of them left, so that none of them is told.
 	for _, id := range gone {
+		if err := s.stopJobsOfAgentInWorkspace(ctx, q, a, id, workspaceID, jobCanceled, "Member was removed from the workspace"); err != nil {
+			return err
+		}
 		if err := s.giveBack(ctx, q, a, "i.assignee_id = ? AND p.workspace_id = ?", id, workspaceID); err != nil {
 			return err
 		}

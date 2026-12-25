@@ -111,6 +111,8 @@ type IssueDetail struct {
 	RunCount int `json:"run_count"`
 	// Stop tells who stopped the agent.
 	Stop *AgentStop `json:"stop" doc:"Who stopped the agent. null unless agent_state is stopped"`
+	// Job is the open runner job of the issue, or the newest one when none is open.
+	Job *AgentJob `json:"job" doc:"The current or newest runner job for this issue. null when there is none"`
 	// GitHub is where the issue came from.
 	GitHub  *IssueGitHub `json:"github" doc:"The issue at GitHub that this one follows. null for one that was made here"`
 	Outside bool         `json:"outside" doc:"Somebody without write rights at GitHub wrote this issue, or the one that it is a copy of"`
@@ -474,6 +476,9 @@ func (s *Service) Issue(ctx context.Context, a Actor, ref string) (IssueDetail, 
 		return d, err
 	}
 	if d.Stop, err = stopOf(ctx, q, d.Issue); err != nil {
+		return d, err
+	}
+	if d.Job, err = latestIssueJob(ctx, q, is.ID, s.clock().UnixMilli()); err != nil {
 		return d, err
 	}
 	d.SecondsTaken, err = secondsTaken(ctx, q, d.Issue)
@@ -2005,6 +2010,14 @@ func (s *Service) changeIssue(ctx context.Context, q *store.Q, a Actor, acc proj
 		if err := followRun(ctx, q, a, *is); err != nil {
 			return err
 		}
+		if err := s.refreshJobWait(ctx, q, is.ID); err != nil {
+			return err
+		}
+	}
+	if (before.ResolvedAt == nil) != (is.ResolvedAt == nil) {
+		if err := s.refreshBlockedJobs(ctx, q, is.ID); err != nil {
+			return err
+		}
 	}
 	if repeats {
 		if err := s.repeatIssue(ctx, q, a, p, *is, *rule, day); err != nil {
@@ -2503,9 +2516,33 @@ func (s *Service) DeleteIssue(ctx context.Context, a Actor, ref string, permanen
 			if is.DeletedAt == nil {
 				return fail(409, "not_deleted", "Move the issue to the trash first")
 			}
+			var doomed []string
+			if err := q.Select(ctx, &doomed, `SELECT id FROM issues WHERE id = ? OR (parent_id = ? AND type_id IN (SELECT id FROM issue_types WHERE project_id = ? AND level = 'subtask'))`,
+				is.ID, is.ID, is.ProjectID); err != nil {
+				return err
+			}
+			if err := s.cancelJobsOfIssues(ctx, q, a, doomed, "The issue was deleted"); err != nil {
+				return err
+			}
+			var blockedTargets []string
+			if len(doomed) > 0 {
+				var f filter
+				f.add("kind = 'blocks'")
+				f.in("source_id", doomed)
+				if err := q.Select(ctx, &blockedTargets, `SELECT DISTINCT target_id FROM issue_links WHERE `+f.String()+` ORDER BY target_id`, f.args...); err != nil {
+					return err
+				}
+			}
 			if err := q.Exec(ctx, `DELETE FROM issues WHERE id = ? OR (parent_id = ? AND type_id IN (SELECT id FROM issue_types WHERE project_id = ? AND level = 'subtask'))`,
 				is.ID, is.ID, is.ProjectID); err != nil {
 				return err
+			}
+			for _, tid := range blockedTargets {
+				if !slices.Contains(doomed, tid) {
+					if err := s.refreshJobWait(ctx, q, tid); err != nil {
+						return err
+					}
+				}
 			}
 			// The history of the issue is gone with it, so this belongs to the project.
 			return s.record(ctx, q, a, projectEvent(acc.Project, "issue.deleted").changed("", &is.Key, nil))
@@ -2540,6 +2577,9 @@ func (s *Service) setDeleted(ctx context.Context, q *store.Q, a Actor, p Project
 		return err
 	}
 	if value != nil {
+		if err := s.cancelJobsOfIssues(ctx, q, a, ids, "The issue was moved to the trash"); err != nil {
+			return err
+		}
 		for _, id := range ids {
 			if err := s.stopIssueTimers(ctx, q, a, "issue_id = ?", id); err != nil {
 				return err
@@ -2555,6 +2595,9 @@ func (s *Service) setDeleted(ctx context.Context, q *store.Q, a Actor, p Project
 			if err := lookAtGitHub(ctx, q, id); err != nil {
 				return err
 			}
+		}
+		if err := s.refreshBlockedJobs(ctx, q, id); err != nil {
+			return err
 		}
 		events[i] = issueEvent(p, id, kind)
 	}
@@ -2593,12 +2636,24 @@ func (s *Service) RestoreIssue(ctx context.Context, a Actor, ref string) (Issue,
 
 // setAgentState starts a state in which no agent holds the issue. For the others
 // see agentAlive.
-func setAgentState(ctx context.Context, q *store.Q, a Actor, is *Issue, state string) error {
+func (s *Service) setAgentState(ctx context.Context, q *store.Q, a Actor, is *Issue, state string) error {
 	if deref(is.AgentState) == state {
 		return nil
 	}
 	is.AgentState = optional(state)
-	return releaseAgent(ctx, q, a, is)
+	if err := releaseAgent(ctx, q, a, is); err != nil {
+		return err
+	}
+	if state == "" || state == agentNeedsApproval || state == agentStopped {
+		jobState, detail := jobCanceled, "Agent no longer holds this issue"
+		if state == agentStopped {
+			jobState, detail = jobStopped, "Stopped"
+		} else if state == agentNeedsApproval {
+			detail = "Waiting for approval"
+		}
+		return s.stopJobsOfIssue(ctx, q, a, is.ID, "", jobState, detail)
+	}
+	return nil
 }
 
 // releaseAgent saves the state of is and forgets who held the issue. A question
@@ -2621,7 +2676,7 @@ func releaseAgent(ctx context.Context, q *store.Q, a Actor, is *Issue) error {
 // by a stranger. An agent that takes an issue itself is already working.
 func (s *Service) assignAgent(ctx context.Context, q *store.Q, a Actor, p Project, is *Issue) error {
 	if is.AssigneeID == nil || is.ResolvedAt != nil {
-		return setAgentState(ctx, q, a, is, "")
+		return s.setAgentState(ctx, q, a, is, "")
 	}
 	var u User
 	if err := q.Get(ctx, &u, `SELECT * FROM users WHERE id = ?`, *is.AssigneeID); err != nil {
@@ -2633,9 +2688,24 @@ func (s *Service) assignAgent(ctx context.Context, q *store.Q, a Actor, p Projec
 	}
 	switch {
 	case u.Kind != "agent":
-		return setAgentState(ctx, q, a, is, "")
+		return s.setAgentState(ctx, q, a, is, "")
 	case a.UserID != deref(u.OwnerID) && (p.AgentApproval || a.Kind == "agent" && outside):
 		return s.askApproval(ctx, q, a, p, is)
+	}
+	if setup, owner, ok, err := hasRunnerSetup(ctx, q, u.ID, p); err != nil {
+		return err
+	} else if ok {
+		actorLvl, err := actorProjectLevel(ctx, q, a.UserID, p.ID)
+		if err != nil {
+			return err
+		}
+		ok, err := mayStartAgentSetup(ctx, q, a, p.ID, setup, owner, actorLvl)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return s.askApproval(ctx, q, a, p, is)
+		}
 	}
 	if paused, err := isPaused(ctx, q, u.ID); err != nil {
 		return err
@@ -2650,7 +2720,7 @@ func (s *Service) assignAgent(ctx context.Context, q *store.Q, a Actor, p Projec
 
 // askApproval makes the assigned agent wait until its owner approves.
 func (s *Service) askApproval(ctx context.Context, q *store.Q, a Actor, p Project, is *Issue) error {
-	if err := setAgentState(ctx, q, a, is, agentNeedsApproval); err != nil {
+	if err := s.setAgentState(ctx, q, a, is, agentNeedsApproval); err != nil {
 		return err
 	}
 	return s.record(ctx, q, a, issueEvent(p, is.ID, "agent.approval_needed").changed("", nil, is.AssigneeID))
@@ -2676,7 +2746,13 @@ func (s *Service) queueAgent(ctx context.Context, q *store.Q, a Actor, p Project
 		return err
 	}
 	is.AgentState = nil
-	if slices.ContainsFunc(hooks, func(h hook) bool {
+	hasRunner := false
+	if setup, _, ok, err := hasRunnerSetup(ctx, q, *is.AssigneeID, p); err != nil {
+		return err
+	} else if ok && setup.Wakes.allows("assigned") && oneOf(a.Via, "web", "api", "mcp") {
+		hasRunner = true
+	}
+	if hasRunner || slices.ContainsFunc(hooks, func(h hook) bool {
 		return h.wants(kind) && (h.AgentID == nil || *h.AgentID == *is.AssigneeID || *h.AgentID == agent)
 	}) {
 		answer, err := s.mayWake(ctx, q, a, *is.AssigneeID, issueEvent(p, is.ID, kind))
@@ -2706,7 +2782,10 @@ func (s *Service) queueAgent(ctx context.Context, q *store.Q, a Actor, p Project
 // the state.
 func (s *Service) agentWorked(ctx context.Context, q *store.Q, a Actor, is *Issue) error {
 	if is.ResolvedAt != nil {
-		return setAgentState(ctx, q, a, is, "")
+		if err := s.setAgentState(ctx, q, a, is, ""); err != nil {
+			return err
+		}
+		return s.stopJobsOfIssue(ctx, q, a, is.ID, "", jobCanceled, "The issue was resolved")
 	}
 	if a.Kind == "agent" && a.UserID == deref(is.AssigneeID) && !oneOf(deref(is.AgentState), agentNeedsApproval, agentStopped) {
 		return agentAlive(ctx, q, a, is)

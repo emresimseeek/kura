@@ -206,6 +206,9 @@ func (s *Service) AdminUpdateUser(ctx context.Context, a Actor, id string, in Ad
 			if err := q.Exec(ctx, `DELETE FROM password_resets WHERE user_id = ?`, id); err != nil {
 				return err
 			}
+			if err := s.stopJobsOfUser(ctx, q, a, id, jobCanceled, "Account was disabled"); err != nil {
+				return err
+			}
 		}
 		if err := s.audit(ctx, q, a, "user.updated", "user", id, map[string]any{"is_admin": u.IsAdmin, "disabled": u.DisabledAt != nil,
 			"email_verified": u.VerifiedAt != nil, "name": u.Name}); err != nil {
@@ -310,7 +313,7 @@ func (s *Service) AdminAPIKeys(ctx context.Context, a Actor, userID string) ([]A
 func (s *Service) AdminRevokeAPIKey(ctx context.Context, a Actor, userID, keyID string) error {
 	return s.adminTx(ctx, a, func(q *store.Q) error {
 		var n int
-		if err := q.Get(ctx, &n, `SELECT COUNT(*) FROM api_keys WHERE id = ? AND user_id = ? AND revoked_at IS NULL`, keyID, userID); err != nil {
+		if err := q.Get(ctx, &n, `SELECT COUNT(*) FROM api_keys WHERE id = ? AND user_id = ? AND revoked_at IS NULL AND NOT hidden`, keyID, userID); err != nil {
 			return err
 		}
 		if n == 0 {
@@ -555,6 +558,7 @@ type SettingsInput struct {
 	OIDC                     *bool   `json:"oidc,omitempty"`
 	OIDCJoin                 *bool   `json:"oidc_join,omitempty"`
 	VersionCheck             *bool   `json:"version_check,omitempty"`
+	JobStepsDays             *int    `json:"job_steps_days,omitempty" minimum:"1" maximum:"3650"`
 }
 
 func (s *Service) SetSettings(ctx context.Context, a Actor, in SettingsInput) (Settings, error) {
@@ -608,6 +612,12 @@ func (s *Service) SetSettings(ctx context.Context, a Actor, in SettingsInput) (S
 		}
 		if in.VersionCheck != nil {
 			values["version_check"] = *in.VersionCheck
+		}
+		if in.JobStepsDays != nil {
+			if *in.JobStepsDays < 1 || *in.JobStepsDays > 3650 {
+				return invalid("job_steps_days must be between 1 and 3650")
+			}
+			values["job_steps_days"] = strconv.Itoa(*in.JobStepsDays)
 		}
 		for key, value := range values {
 			raw, ok := value.(string)

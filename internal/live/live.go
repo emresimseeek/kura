@@ -15,6 +15,9 @@ type Message struct {
 	IssueID     string `json:"issue_id,omitempty"`
 	PageID      string `json:"page_id,omitempty"`
 	ActorID     string `json:"actor_id,omitempty"`
+	// ID and Seq are used by job.changed and job.steps.
+	ID  string `json:"id,omitempty"`
+	Seq *int64 `json:"seq,omitempty"`
 	// Build is only in a message of the kind Build.
 	Build string `json:"build,omitempty"`
 }

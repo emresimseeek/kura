@@ -28,6 +28,11 @@ type Project struct {
 	AgentQuietMinutes int64 `db:"agent_quiet_minutes" json:"agent_quiet_minutes"`
 	// AgentTakeBack frees an issue after twice that time.
 	AgentTakeBack bool `db:"agent_take_back" json:"agent_take_back"`
+	// AgentsRun lets paired runners take jobs for issues in this project.
+	AgentsRun     bool   `db:"agents_run" json:"agents_run"`
+	AgentsRights  string `db:"agents_rights" json:"agents_rights" enum:"local,pull_request,full"`
+	AgentsBuild   bool   `db:"agents_build" json:"agents_build"`
+	AgentsNetwork bool   `db:"agents_network" json:"agents_network"`
 	// ParentDone is what Kura does when the last open child of an issue is finished.
 	ParentDone string `db:"parent_done" json:"parent_done" enum:"off,tell,finish" doc:"When the last open child of an issue is finished: tell somebody, or finish the parent too"`
 	// ArchiveAfterDays is how long finished issues stay before Kura archives them, 0 for ever.
@@ -247,6 +252,10 @@ type ProjectInput struct {
 	ReleaseAuto    *bool   `json:"release_auto,omitempty" doc:"Finished issues that are in no release join the next planned one"`
 	QuietMinutes   *int64  `json:"agent_quiet_minutes,omitempty" enum:"0,30,60,120,240" doc:"How long an agent may work without a sign of life. 0 is off"`
 	TakeBack       *bool   `json:"agent_take_back,omitempty" doc:"Takes an issue back from its agent after twice that time"`
+	AgentsRun      *bool   `json:"agents_run,omitempty" doc:"Lets paired runners execute jobs for this project"`
+	AgentsRights   *string `json:"agents_rights,omitempty" enum:"local,pull_request,full" doc:"What a runner may do with git for this project"`
+	AgentsBuild    *bool   `json:"agents_build,omitempty" doc:"Allows runners to build and test in this project"`
+	AgentsNetwork  *bool   `json:"agents_network,omitempty" doc:"Allows agent shells to access the network beyond Kura"`
 	ParentDone     *string `json:"parent_done,omitempty" enum:"off,tell,finish" doc:"What happens when the last open child of an issue is finished"`
 	ArchiveAfter   *int64  `json:"archive_after_days,omitempty" enum:"0,7,14,30,90" doc:"Archives issues this long after they were finished. 0 is off"`
 	SprintsAuto    *bool   `json:"sprints_auto,omitempty" doc:"The next sprint begins by itself on its first day, and the one before it is closed"`
@@ -317,6 +326,21 @@ func (in ProjectInput) apply(p *Project) (err error) {
 	}
 	if in.TakeBack != nil {
 		p.AgentTakeBack = *in.TakeBack
+	}
+	if in.AgentsRun != nil {
+		p.AgentsRun = *in.AgentsRun
+	}
+	if in.AgentsRights != nil {
+		if !oneOf(*in.AgentsRights, rightsLocal, rightsPullRequest, rightsFull) {
+			return invalid("Unknown agent rights")
+		}
+		p.AgentsRights = *in.AgentsRights
+	}
+	if in.AgentsBuild != nil {
+		p.AgentsBuild = *in.AgentsBuild
+	}
+	if in.AgentsNetwork != nil {
+		p.AgentsNetwork = *in.AgentsNetwork
 	}
 	if in.ParentDone != nil {
 		if !oneOf(*in.ParentDone, parentOff, parentTell, parentFinish) {
@@ -417,7 +441,7 @@ func (s *Service) CreateProject(ctx context.Context, a Actor, workspaceID string
 // those that every new one has.
 func (s *Service) createProject(ctx context.Context, a Actor, workspaceID string, in ProjectInput, from string) (ProjectDetail, error) {
 	now := store.Now()
-	p := Project{ID: store.NewID(), WorkspaceID: workspaceID, Visibility: "workspace", Standards: "inherit", Dates: "inherit", ParentDone: parentOff, AgentQuietMinutes: defaultQuietMinutes, CreatedAt: now, UpdatedAt: now}
+	p := Project{ID: store.NewID(), WorkspaceID: workspaceID, Visibility: "workspace", Standards: "inherit", Dates: "inherit", ParentDone: parentOff, AgentQuietMinutes: defaultQuietMinutes, AgentsRights: rightsPullRequest, CreatedAt: now, UpdatedAt: now}
 	err := s.DB.Tx(ctx, func(q *store.Q) error {
 		if _, err := s.workspaceRole(ctx, q, a, workspaceID, canWrite); err != nil {
 			return err
@@ -469,8 +493,8 @@ func (s *Service) createProject(ctx context.Context, a Actor, workspaceID string
 		if p.Rank, err = nextRank(ctx, q, "projects", "workspace_id = ?", workspaceID); err != nil {
 			return err
 		}
-		if err := q.Insert(ctx, "projects", "id, workspace_id, key, name, description, icon, visibility, sprints_enabled, agent_approval, release_auto, agent_quiet_minutes, agent_take_back, parent_done, archive_after_days, sprints_auto, sprints_auto_by, agent_text, standards, dates, dates_since, rank, archived_at, created_at, updated_at",
-			p.ID, p.WorkspaceID, p.Key, p.Name, p.Description, p.Icon, p.Visibility, p.SprintsEnabled, p.AgentApproval, p.ReleaseAuto, p.AgentQuietMinutes, p.AgentTakeBack, p.ParentDone, p.ArchiveAfterDays, p.SprintsAuto, p.SprintsAutoBy, p.AgentText, p.Standards, p.Dates, p.DatesSince, p.Rank, p.ArchivedAt, now, now); err != nil {
+		if err := q.Insert(ctx, "projects", "id, workspace_id, key, name, description, icon, visibility, sprints_enabled, agent_approval, release_auto, agent_quiet_minutes, agent_take_back, agents_run, agents_rights, agents_build, agents_network, parent_done, archive_after_days, sprints_auto, sprints_auto_by, agent_text, standards, dates, dates_since, rank, archived_at, created_at, updated_at",
+			p.ID, p.WorkspaceID, p.Key, p.Name, p.Description, p.Icon, p.Visibility, p.SprintsEnabled, p.AgentApproval, p.ReleaseAuto, p.AgentQuietMinutes, p.AgentTakeBack, p.AgentsRun, p.AgentsRights, p.AgentsBuild, p.AgentsNetwork, p.ParentDone, p.ArchiveAfterDays, p.SprintsAuto, p.SprintsAutoBy, p.AgentText, p.Standards, p.Dates, p.DatesSince, p.Rank, p.ArchivedAt, now, now); err != nil {
 			return orConflict(err, keyTaken)
 		}
 		if err := q.Insert(ctx, "spaces", "id, workspace_id, project_id, name, created_at, updated_at", store.NewID(), workspaceID, p.ID, p.Name, now, now); err != nil {
@@ -616,6 +640,10 @@ func (s *Service) UpdateProject(ctx context.Context, a Actor, id string, in Proj
 		events.addText(e, "agent_text", before.AgentText, p.AgentText)
 		events.add(e, "agent_quiet_minutes", strconv.FormatInt(before.AgentQuietMinutes, 10), strconv.FormatInt(p.AgentQuietMinutes, 10))
 		events.add(e, "agent_take_back", strconv.FormatBool(before.AgentTakeBack), strconv.FormatBool(p.AgentTakeBack))
+		events.add(e, "agents_run", strconv.FormatBool(before.AgentsRun), strconv.FormatBool(p.AgentsRun))
+		events.add(e, "agents_rights", before.AgentsRights, p.AgentsRights)
+		events.add(e, "agents_build", strconv.FormatBool(before.AgentsBuild), strconv.FormatBool(p.AgentsBuild))
+		events.add(e, "agents_network", strconv.FormatBool(before.AgentsNetwork), strconv.FormatBool(p.AgentsNetwork))
 		events.add(e, "parent_done", before.ParentDone, p.ParentDone)
 		events.add(e, "archive_after_days", strconv.FormatInt(before.ArchiveAfterDays, 10), strconv.FormatInt(p.ArchiveAfterDays, 10))
 		events.add(e, "sprints_auto", strconv.FormatBool(before.SprintsAuto), strconv.FormatBool(p.SprintsAuto))
@@ -644,9 +672,9 @@ func (s *Service) UpdateProject(ctx context.Context, a Actor, id string, in Proj
 		}
 		now := store.Now()
 		if err := q.Exec(ctx, `UPDATE projects SET key = ?, name = ?, description = ?, icon = ?, visibility = ?, sprints_enabled = ?, agent_approval = ?,
-			release_auto = ?, agent_quiet_minutes = ?, agent_take_back = ?, parent_done = ?, archive_after_days = ?, sprints_auto = ?, sprints_auto_by = ?,
+			release_auto = ?, agent_quiet_minutes = ?, agent_take_back = ?, agents_run = ?, agents_rights = ?, agents_build = ?, agents_network = ?, parent_done = ?, archive_after_days = ?, sprints_auto = ?, sprints_auto_by = ?,
 			agent_text = ?, standards = ?, rank = ?, archived_at = ?, updated_at = ? WHERE id = ?`,
-			p.Key, p.Name, p.Description, p.Icon, p.Visibility, p.SprintsEnabled, p.AgentApproval, p.ReleaseAuto, p.AgentQuietMinutes, p.AgentTakeBack, p.ParentDone, p.ArchiveAfterDays, p.SprintsAuto, p.SprintsAutoBy,
+			p.Key, p.Name, p.Description, p.Icon, p.Visibility, p.SprintsEnabled, p.AgentApproval, p.ReleaseAuto, p.AgentQuietMinutes, p.AgentTakeBack, p.AgentsRun, p.AgentsRights, p.AgentsBuild, p.AgentsNetwork, p.ParentDone, p.ArchiveAfterDays, p.SprintsAuto, p.SprintsAutoBy,
 			p.AgentText, p.Standards, p.Rank, p.ArchivedAt, now, id); err != nil {
 			return orConflict(err, keyTaken)
 		}
@@ -667,9 +695,19 @@ func (s *Service) UpdateProject(ctx context.Context, a Actor, id string, in Proj
 			if err := s.stopIssueTimers(ctx, q, a, "issue_id IN (SELECT id FROM issues WHERE project_id = ?)", id); err != nil {
 				return err
 			}
+			if err := s.stopJobsOfProject(ctx, q, a, id, jobCanceled, "The project was archived"); err != nil {
+				return err
+			}
+		} else if before.AgentsRun && !p.AgentsRun {
+			if err := s.stopJobsOfProject(ctx, q, a, id, jobCanceled, "Automatic agent runs were turned off"); err != nil {
+				return err
+			}
 		}
 		if p.Visibility != before.Visibility {
 			if err := s.audit(ctx, q, a, "project.visibility", "project", id, map[string]any{"from": before.Visibility, "to": p.Visibility}); err != nil {
+				return err
+			}
+			if err := s.cancelInaccessibleJobs(ctx, q, a, "j.project_id = ?", id); err != nil {
 				return err
 			}
 			if err := s.disconnectLost(ctx, q, p, saw); err != nil {
@@ -720,6 +758,9 @@ func (s *Service) DeleteProject(ctx context.Context, a Actor, id string) error {
 			return err
 		}
 		if err := s.audit(ctx, q, a, "project.deleted", "project", id, map[string]any{"key": acc.Project.Key, "name": acc.Project.Name}); err != nil {
+			return err
+		}
+		if err := s.stopJobsOfProject(ctx, q, a, id, jobCanceled, "The project was deleted"); err != nil {
 			return err
 		}
 		// Pages that moved to another wiki lose their template with the project.
@@ -863,6 +904,9 @@ func (s *Service) MoveProject(ctx context.Context, a Actor, id string, in MovePr
 			return err
 		}
 		if out.Unassigned, err = s.unassignOthers(ctx, q, a, p, see); err != nil {
+			return err
+		}
+		if err := s.cancelInaccessibleJobs(ctx, q, a, "j.project_id = ?", id); err != nil {
 			return err
 		}
 		if !checked {
@@ -1049,8 +1093,11 @@ func (s *Service) SetProjectMember(ctx context.Context, a Actor, id, userID, rol
 			return nil, err
 		}
 		events = changes{projectEvent(p, "project.updated").changed("members", nil, &userID)}
-		return events, q.Exec(ctx, `INSERT INTO project_members (project_id, user_id, role) VALUES (?, ?, ?)
-			ON CONFLICT (project_id, user_id) DO UPDATE SET role = excluded.role`, id, userID, role)
+		if err := q.Exec(ctx, `INSERT INTO project_members (project_id, user_id, role) VALUES (?, ?, ?)
+			ON CONFLICT (project_id, user_id) DO UPDATE SET role = excluded.role`, id, userID, role); err != nil {
+			return nil, err
+		}
+		return events, s.cancelInaccessibleJobs(ctx, q, a, "j.project_id = ?", id)
 	})
 	return ProjectMember{UserID: userID, Role: role}, err
 }
@@ -1067,6 +1114,9 @@ func (s *Service) RemoveProjectMember(ctx context.Context, a Actor, id, userID s
 		}
 		if n == 0 {
 			return nil, errNotFound
+		}
+		if err := s.cancelInaccessibleJobs(ctx, q, a, "j.project_id = ?", id); err != nil {
+			return nil, err
 		}
 		events = changes{projectEvent(p, "project.updated").changed("members", &userID, nil)}
 		return events, s.disconnectLost(ctx, q, p, saw)
@@ -1272,6 +1322,18 @@ func (s *Service) refileIssues(ctx context.Context, q *store.Q, a Actor, p Proje
 	}
 	if err := followRuns(ctx, q, a, "project_id = ? AND status_id = ?", p.ID, to.ID); err != nil {
 		return err
+	}
+	if from.Category == "backlog" || to.Category == "backlog" || from.Category == "done" || to.Category == "done" {
+		for _, is := range issues {
+			if err := s.refreshJobWait(ctx, q, is.ID); err != nil {
+				return err
+			}
+			if (is.ResolvedAt == nil) != (to.Category != "done") {
+				if err := s.refreshBlockedJobs(ctx, q, is.ID); err != nil {
+					return err
+				}
+			}
+		}
 	}
 	var events []Event
 	for _, is := range issues {

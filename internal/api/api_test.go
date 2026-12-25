@@ -147,6 +147,11 @@ func (w *world) build() {
 		"git-accounts":  account.ID,
 		"project-repos": must(s.ConnectProjectRepo(ctx, a, p.ID, service.ProjectRepoInput{AccountID: account.ID, ExternalID: repo.ID()}))(t).ID,
 	}
+	pairCode := must(s.CreateRunnerCode(ctx, a))(t)
+	paired := must(s.PairRunner(ctx, service.PairRunnerInput{Code: pairCode.Code, Name: "Box", Platform: "darwin/arm64", Version: "2.1"}, "192.0.2.1"))(t)
+	w.ids["runners"] = paired.Runner.ID
+	w.ids["jobs"] = store.NewID()
+	w.sql(`INSERT INTO agent_jobs (id, agent_id, issue_id, project_id, runner_id, program, reason, state, attempt, created_at) VALUES (?, ?, ?, ?, ?, 'codex', 'assigned', 'queued', 0, 1)`, w.ids["jobs"], bot.User.ID, one.ID, p.ID, paired.Runner.ID)
 	w.ids["changes"] = store.NewID()
 	w.sql(`INSERT INTO git_changes (id, repo_id, number, title, url, state, changed_at, created_at) SELECT ?, repo_id, 1, 'Faster lists', 'https://example.com/pull/1', 'open', 1, 1 FROM project_repos`, w.ids["changes"])
 	w.sql(`INSERT INTO git_change_issues (change_id, issue_id, found_in, created_at) VALUES (?, ?, 'title', 1)`, w.ids["changes"], one.ID)
@@ -174,6 +179,8 @@ func (ep endpoint) String() string { return ep.method + " " + ep.path }
 // forGitHub tells whether GitHub calls it or sends a browser there. A signature takes
 // the place of a session, and a page that of an error. git_test.go has them.
 func (ep endpoint) forGitHub() bool { return strings.HasPrefix(ep.path, "/git/github/") }
+
+func (ep endpoint) forRunner() bool { return strings.HasPrefix(ep.path, "/runner/") }
 
 // ownReminder tells whether it sets or removes a reminder of the caller. Like watching, that
 // is for everybody who can read, and nobody else sees it.
@@ -344,7 +351,7 @@ func TestEveryEndpointRefuses(t *testing.T) {
 		w.unchanged("nobody", func() {
 			together(all, func(ep endpoint) {
 				open := strings.HasPrefix(ep.path, "/auth/") || strings.HasPrefix(ep.path, "/public/") || strings.HasPrefix(ep.path, "/calendar/") || ep.forGitHub() ||
-					slices.Contains([]string{"GET /instance", "POST /setup", "GET /invitations/{token}", "POST /uploads/{token}", "GET /downloads/{token}"}, ep.String())
+					slices.Contains([]string{"GET /instance", "POST /setup", "GET /invitations/{token}", "POST /uploads/{token}", "GET /downloads/{token}", "POST /runner/pair"}, ep.String())
 				if status, body := w.call(ep, nil); !open && status != 401 {
 					w.t.Errorf("nobody: %s answers %d %.150s", ep, status, body)
 				} else if strings.HasPrefix(ep.path, "/public/") && status != 404 {
@@ -354,7 +361,7 @@ func TestEveryEndpointRefuses(t *testing.T) {
 		})
 		w.unchanged("an outsider", func() {
 			together(all, func(ep endpoint) {
-				if !strings.Contains(ep.path, "{") || strings.HasPrefix(ep.path, "/auth/") || strings.HasPrefix(ep.path, "/invitations/{token}") || strings.HasPrefix(ep.path, "/uploads/") || strings.HasPrefix(ep.path, "/downloads/") || ep.forGitHub() {
+				if !strings.Contains(ep.path, "{") || strings.HasPrefix(ep.path, "/auth/") || strings.HasPrefix(ep.path, "/invitations/{token}") || strings.HasPrefix(ep.path, "/uploads/") || strings.HasPrefix(ep.path, "/downloads/") || ep.forGitHub() || ep.forRunner() {
 					return
 				}
 				if status, body := w.call(ep, w.session("Oscar")); status != 403 && status != 404 && ep.path != "/me/notification-settings/workspaces/{id}" {
@@ -365,7 +372,7 @@ func TestEveryEndpointRefuses(t *testing.T) {
 		w.unchanged("a viewer", func() {
 			together(all, func(ep endpoint) {
 				if ep.method == "GET" || !strings.Contains(ep.path, "{") || strings.HasPrefix(ep.path, "/auth/") || strings.HasPrefix(ep.path, "/me/") ||
-					strings.HasSuffix(ep.path, "/watch") || strings.HasSuffix(ep.path, "/pin") || strings.HasSuffix(ep.path, "/visit") || ep.ownReminder() || strings.HasPrefix(ep.path, "/invitations/{token}") || strings.HasPrefix(ep.path, "/uploads/") || ep.path == "/workspaces/{id}/filters" || ep.forGitHub() {
+					strings.HasSuffix(ep.path, "/watch") || strings.HasSuffix(ep.path, "/pin") || strings.HasSuffix(ep.path, "/visit") || ep.ownReminder() || strings.HasPrefix(ep.path, "/invitations/{token}") || strings.HasPrefix(ep.path, "/uploads/") || ep.path == "/workspaces/{id}/filters" || ep.forGitHub() || ep.forRunner() {
 					return
 				}
 				if status, body := w.call(ep, w.session("Vera")); status != 403 && status != 404 {
@@ -376,7 +383,7 @@ func TestEveryEndpointRefuses(t *testing.T) {
 		read, write := w.key("read"), w.key("read", "write")
 		w.unchanged("a read key", func() {
 			together(all, func(ep endpoint) {
-				if ep.method == "GET" || strings.HasPrefix(ep.path, "/auth/") || ep.path == "/setup" || strings.HasPrefix(ep.path, "/uploads/") || ep.forGitHub() {
+				if ep.method == "GET" || strings.HasPrefix(ep.path, "/auth/") || ep.path == "/setup" || strings.HasPrefix(ep.path, "/uploads/") || ep.forGitHub() || ep.forRunner() {
 					return
 				}
 				if status, body := w.call(ep, read); status != 403 && status != 404 {
