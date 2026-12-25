@@ -48,17 +48,20 @@ export function ProgramTile({
   className,
 }: {
   program: string | null | undefined;
-  size?: 24 | 32 | 40;
+  size?: 24 | 32 | 36 | 40;
   className?: string;
 }) {
   const known = findAgentProgram(program);
-  const iconSize = size === 40 ? "size-5" : size === 32 ? "size-4" : "size-3.5";
+  const iconSize =
+    size === 40 ? "size-5" : size === 36 ? "size-[18px]" : size === 32 ? "size-4" : "size-3.5";
   const boxSize =
     size === 40
       ? "size-10 rounded-[10px]"
-      : size === 32
-        ? "size-8 rounded-[10px]"
-        : "size-6 rounded-[7px]";
+      : size === 36
+        ? "size-9 rounded-[9px]"
+        : size === 32
+          ? "size-8 rounded-[10px]"
+          : "size-6 rounded-[7px]";
   return (
     <span
       aria-hidden="true"

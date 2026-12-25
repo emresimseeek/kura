@@ -235,7 +235,7 @@ export function WaitCauseAction({
         <Link
           to="/w/$slug/p/$projectKey/agents"
           params={{ slug, projectKey }}
-          search={{ view: "list", agent: job.agent_id, tab: "settings" }}
+          search={{ agent: job.agent_id, tab: "settings" }}
           className={linkClass}
         >
           {t("agents.run.wait.action.agentFull")}

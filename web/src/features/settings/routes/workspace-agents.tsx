@@ -146,7 +146,7 @@ export default function WorkspaceAgentsRoute() {
     void navigate({
       to: "/w/$slug/p/$projectKey/agents",
       params: { slug: workspace.slug, projectKey },
-      search: { view: "list", agent: agentId },
+      search: { agent: agentId },
     });
   };
 

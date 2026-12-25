@@ -130,7 +130,6 @@ function JobRow({
           to="/w/$slug/p/$projectKey/agents"
           params={{ slug, projectKey }}
           search={{
-            view: "list",
             agent: job.agent_id ?? undefined,
             tab: "runs",
             job: job.id,

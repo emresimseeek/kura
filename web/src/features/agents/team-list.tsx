@@ -1,10 +1,10 @@
-import { GitFork, Plus } from "lucide-react";
-import type { TeamNode } from "@/api/types";
-import { IconButton } from "@/components/icon-button";
+import { ChevronRight } from "lucide-react";
+import type { AgentProposal, TeamNode } from "@/api/types";
 import { ScrollArea } from "@/components/layout";
 import { t } from "@/i18n";
 import { cn } from "@/lib/utils";
-import { flattenTree } from "./logic";
+import { buildTree, type TreeItem } from "./logic";
+import { ProposalCard } from "./proposal-card";
 import { type AgentLiveStatus, ProgramTile, StatusDot } from "./status";
 
 interface TeamListProps {
@@ -12,91 +12,113 @@ interface TeamListProps {
   statuses: ReadonlyMap<string, AgentLiveStatus>;
   selectedId: string | null;
   onSelect: (node: TeamNode) => void;
-  canManage: boolean;
-  addControl?: React.ReactNode;
-  onAdd?: () => void;
-  onShowCanvas?: () => void;
+  phone?: boolean;
+  projectId?: string;
+  canManageProposals?: boolean;
+  proposals?: readonly AgentProposal[];
   className?: string;
 }
 
-/** Indented team tree sidebar matching B-dark.png / B-light.png and phone list. */
+/** Indented team tree list with curved rails matching As.png and P1.png. */
 export function TeamList({
   nodes,
   statuses,
   selectedId,
   onSelect,
-  canManage,
-  addControl,
-  onAdd,
-  onShowCanvas,
+  phone = false,
+  projectId,
+  canManageProposals = false,
+  proposals = [],
   className,
 }: TeamListProps) {
-  const flat = flattenTree(nodes);
+  const roots = buildTree(nodes);
+
+  const renderItem = (item: TreeItem, isLast: boolean) => {
+    const { node, depth, children } = item;
+    const status = statuses.get(node.agent_id) ?? {
+      tone: "idle" as const,
+      line: t("agents.state.free"),
+      job: null,
+      issue: null,
+    };
+    const selected = !phone && node.id === selectedId;
+    const showRail = depth > 0;
+    const indentNext = depth < 3;
+
+    return (
+      <li key={node.id} className="relative min-w-0">
+        {showRail && (
+          <>
+            <span
+              aria-hidden="true"
+              className={cn(
+                "pointer-events-none absolute top-0 left-[-6px] w-3 rounded-bl-[9px] border-b-[1.5px] border-l-[1.5px] border-border",
+                phone ? "h-8" : "h-[29px]",
+              )}
+            />
+            {!isLast && (
+              <span
+                aria-hidden="true"
+                className="pointer-events-none absolute top-[20px] bottom-0 left-[-6px] border-l-[1.5px] border-border"
+              />
+            )}
+          </>
+        )}
+        <button
+          type="button"
+          onClick={() => onSelect(node)}
+          aria-current={selected ? "true" : undefined}
+          className={cn(
+            "flex w-full min-w-0 items-center gap-3 overflow-hidden rounded-[12px] px-3 text-left transition-colors",
+            phone ? "h-16" : "h-[58px]",
+            selected ? "bg-muted" : "hover:bg-muted/50",
+          )}
+        >
+          <ProgramTile
+            program={status.job?.program || node.effective_program}
+            size={36}
+            className={cn(selected && "bg-background")}
+          />
+          <div className="min-w-0 flex-1 overflow-hidden">
+            <div className="truncate font-semibold text-sm leading-5">{node.role}</div>
+            <div className="flex items-center gap-1.5 text-muted-foreground text-[13px] leading-[18px]">
+              <StatusDot tone={status.tone} />
+              <span className="truncate">{status.line}</span>
+            </div>
+          </div>
+          {phone && (
+            <ChevronRight aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
+          )}
+        </button>
+        {children.length > 0 && (
+          <ul
+            className={cn("relative grid min-w-0 grid-cols-1", indentNext ? "pl-[26px]" : "pl-3")}
+          >
+            {children.map((child, index) => renderItem(child, index === children.length - 1))}
+          </ul>
+        )}
+      </li>
+    );
+  };
 
   return (
-    <aside className={cn("flex min-h-0 flex-col border-r", className)}>
-      <div className="flex h-[52px] shrink-0 items-center gap-1 pr-3.5 pl-6 max-md:h-14 max-md:pl-4">
-        <h2 className="min-w-0 flex-1 truncate font-semibold text-sm">{t("agents.title")}</h2>
-        {onShowCanvas && (
-          <IconButton
-            label={t("agents.talk.showCanvas")}
-            onClick={onShowCanvas}
-            className="text-muted-foreground hover:text-foreground max-md:hidden"
-          >
-            <GitFork aria-hidden="true" />
-          </IconButton>
-        )}
-        {canManage &&
-          (addControl ??
-            (onAdd ? (
-              <IconButton
-                label={t("agents.addAgent")}
-                onClick={onAdd}
-                className="text-muted-foreground hover:text-foreground"
-              >
-                <Plus aria-hidden="true" />
-              </IconButton>
-            ) : null))}
-      </div>
+    <aside className={cn("flex min-h-0 flex-col", className)}>
       <ScrollArea>
-        <ul className="grid min-w-0 grid-cols-1 gap-0.5 px-2.5 pt-1.5 pb-4 max-md:px-2">
-          {flat.map(({ node, depth }) => {
-            const status = statuses.get(node.agent_id) ?? {
-              tone: "idle" as const,
-              line: t("agents.state.free"),
-              job: null,
-              issue: null,
-            };
-            const selected = node.id === selectedId;
-            return (
-              <li key={node.id} className="min-w-0">
-                <button
-                  type="button"
-                  onClick={() => onSelect(node)}
-                  aria-current={selected ? "true" : undefined}
-                  style={{ paddingLeft: `${10 + Math.min(depth, 4) * 20}px` }}
-                  className={cn(
-                    "flex h-14 w-full min-w-0 items-center gap-2.5 overflow-hidden rounded-[10px] pr-3 text-left transition-colors max-md:h-16",
-                    selected ? "bg-muted" : "hover:bg-muted/50",
-                  )}
-                >
-                  <ProgramTile
-                    program={status.job?.program || node.effective_program}
-                    size={32}
-                    className={cn(selected && "bg-background")}
-                  />
-                  <div className="min-w-0 flex-1 overflow-hidden">
-                    <div className="truncate font-medium text-sm leading-5">{node.role}</div>
-                    <div className="truncate text-muted-foreground text-[13px] leading-[18px]">
-                      {status.line}
-                    </div>
-                  </div>
-                  <StatusDot tone={status.tone} />
-                </button>
-              </li>
-            );
-          })}
+        <ul className={cn("grid min-w-0 grid-cols-1 gap-0.5 py-3", phone ? "px-2.5" : "px-2.5")}>
+          {roots.map((root, index) => renderItem(root, index === roots.length - 1))}
         </ul>
+        {projectId && proposals.length > 0 && (
+          <div className="mt-1 grid gap-2 px-2.5 pb-4">
+            {proposals.map((proposal) => (
+              <ProposalCard
+                key={proposal.id}
+                projectId={projectId}
+                proposal={proposal}
+                canManage={canManageProposals}
+              />
+            ))}
+          </div>
+        )}
       </ScrollArea>
     </aside>
   );

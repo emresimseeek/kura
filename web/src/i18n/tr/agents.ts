@@ -10,7 +10,7 @@ export const agents: Translation<typeof english> = {
   tokensToday: "bugün {tokens} token",
   workingAndTokens: "{count} çalışıyor, bugün {tokens} token",
 
-  "tab.talk": "Talk",
+  "tab.talk": "Chat",
   "tab.runs": "Runs",
   "tab.brain": "Brain",
   "tab.settings": "Ayarlar",
@@ -46,7 +46,7 @@ export const agents: Translation<typeof english> = {
   "composer.placeholder": "{name} için yaz…",
   "composer.placeholderWorking": "Çalışırken {name} için yaz…",
   "composer.placeholderEnded":
-    "Bu run bitti. Yeni bir tane başlatmak için Talk veya issue üzerinden yaz.",
+    "Bu run bitti. Yeni bir tane başlatmak için Chat veya issue üzerinden yaz.",
   "composer.attach": "Dosya ekle",
   "composer.send": "Mesaj gönder",
   "composer.stop": "Durdur",
@@ -57,8 +57,6 @@ export const agents: Translation<typeof english> = {
     "En yeni default branch'ten yeni bir session ve yeni bir branch (kura/{key}-N) açar. Eski branch ve pull request olduğu gibi kalır.",
   "composer.uploading": "Yükleniyor…",
 
-  "talk.expand": "Geniş talk görünümünü aç",
-  "talk.showCanvas": "Canvas'ı göster",
   "talk.loadOlder": "Eski mesajları yükle",
   "talk.sharedHint": "Bu konuşmayı yalnızca sen okuyabilirsin.",
   "talk.steps": { one: "{count} step", other: "{count} step" },
@@ -110,6 +108,7 @@ export const agents: Translation<typeof english> = {
   "team.zoomReset": "Zoom'u sıfırla",
   "team.canvasLabel": "Ekip canvas'ı",
   "team.backToList": "Agent'lara dön",
+  "team.panelWidth": "Agent paneli genişliği",
   "team.hasRoot": "Bu projedeki ekibinde zaten bir üst agent var.",
   "canvas.addBelow": "{role} altına agent ekle",
   "addMenu.connectRunner": "Önce bir bilgisayar bağla",
@@ -136,7 +135,7 @@ export const agents: Translation<typeof english> = {
   "runners.backToAgents": "Agent'lara dön",
   "runners.signInNow": "Giriş yapmak için bu komutu bu bilgisayarda çalıştır:",
 
-  "run.titleFallback": "Doğrudan talk",
+  "run.titleFallback": "Doğrudan chat",
   "run.attempt": "Deneme {count}",
   "run.reason": "Neden: {reason}",
   "run.reason.assigned": "atama",

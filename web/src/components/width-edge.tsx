@@ -14,12 +14,14 @@ interface WidthEdgeProps {
   onChange: (width: number) => void;
   /** Back to the usual width. */
   onReset: () => void;
+  /** Which side of the line grows when dragged toward the other side. Defaults to "left". */
+  side?: "left" | "right";
   /** Its place. The line itself is the one left of `left`. */
   className?: string;
   left: string | number;
 }
 
-/** The line between two parts beside each other. Dragging it gives the first one more or less room. */
+/** The line between two parts beside each other. Dragging it gives the chosen side more or less room. */
 export function WidthEdge({
   label,
   width,
@@ -28,10 +30,12 @@ export function WidthEdge({
   onDrag,
   onChange,
   onReset,
+  side = "left",
   className,
   left,
 }: WidthEdgeProps) {
   const within = (wanted: number) => Math.round(Math.min(max, Math.max(min, wanted)));
+  const direction = side === "right" ? -1 : 1;
 
   const onPointerDown = (event: PointerEvent<HTMLElement>) => {
     if (event.button !== 0 || !event.isPrimary) return;
@@ -42,7 +46,7 @@ export function WidthEdge({
     // The edge keeps the pointer, so nothing else on the page notices it until it is let go.
     element.setPointerCapture(event.pointerId);
     const move = (next: globalThis.PointerEvent) => {
-      const wanted = within(width + next.clientX - start);
+      const wanted = within(width + (next.clientX - start) * direction);
       if (wanted === chosen) return;
       chosen = wanted;
       moved = true;
@@ -63,8 +67,8 @@ export function WidthEdge({
   const onKeyDown = (event: KeyboardEvent) => {
     if (event.altKey || event.ctrlKey || event.metaKey) return;
     const wanted = {
-      ArrowLeft: width - 16,
-      ArrowRight: width + 16,
+      ArrowLeft: width - 16 * direction,
+      ArrowRight: width + 16 * direction,
       Home: min,
       End: max,
     }[event.key];

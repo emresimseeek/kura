@@ -32,11 +32,11 @@ export interface TreeLayout {
   height: number;
 }
 
-export const canvasNodeWidth = 248;
-export const canvasNodeHeight = 72;
-export const canvasColGap = 40;
-export const canvasRowGap = 88;
-export const canvasPadding = 64;
+export const canvasNodeWidth = 212;
+export const canvasNodeHeight = 64;
+export const canvasColGap = 16;
+export const canvasRowGap = 80;
+export const canvasPadding = 16;
 
 function byPosition(a: TeamNode, b: TeamNode): number {
   return a.position - b.position || a.created_at - b.created_at || a.id.localeCompare(b.id);
@@ -152,7 +152,7 @@ function connectorPath(fromX: number, fromY: number, toX: number, toY: number): 
     return `M${x1} ${y1}V${y2}`;
   }
   const midY = y1 + (y2 - y1) * 0.45;
-  const r = Math.min(24, Math.abs(x2 - x1) / 2, Math.abs(midY - y1), Math.abs(y2 - midY));
+  const r = Math.min(16, Math.abs(x2 - x1) / 2, Math.abs(midY - y1), Math.abs(y2 - midY));
   const dir = x2 > x1 ? 1 : -1;
   return [
     `M${x1} ${y1}`,
