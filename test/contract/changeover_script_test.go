@@ -1,6 +1,7 @@
 package contract
 
 import (
+	"bytes"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -27,11 +28,11 @@ func TestChangeoverScript(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			mode := os.FileMode(0o644)
 			if rel == "changeover.sh" {
-				mode = 0o755
+				writeProgram(t, filepath.Join(dst, rel), raw)
+				continue
 			}
-			if err := os.WriteFile(filepath.Join(dst, rel), raw, mode); err != nil {
+			if err := os.WriteFile(filepath.Join(dst, rel), raw, 0o644); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -122,9 +123,7 @@ case "$cmd" in
 		;;
 esac
 `
-		if err := os.WriteFile(filepath.Join(binDir, "docker"), []byte(script), 0o755); err != nil {
-			t.Fatal(err)
-		}
+		writeProgram(t, filepath.Join(binDir, "docker"), []byte(script))
 		return binDir, logFile
 	}
 
@@ -480,4 +479,16 @@ esac
 			t.Fatalf("expected .env to remain absent, stat err=%v", err)
 		}
 	})
+}
+
+// writeProgram has another process write the file. Were it open here, a server
+// that another test starts at that moment would inherit it, and Linux refuses
+// to run a file that somebody has open for writing ("text file busy").
+func writeProgram(t *testing.T, path string, content []byte) {
+	t.Helper()
+	cmd := exec.Command("sh", "-c", `cat >"$1" && chmod 755 "$1"`, "sh", path)
+	cmd.Stdin = bytes.NewReader(content)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("write %s: %v\n%s", path, err, out)
+	}
 }
