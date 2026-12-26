@@ -310,6 +310,7 @@ export function useDeleteNotifications() {
 export interface SearchInput {
   q: string;
   project_id?: string;
+  prefer_project_id?: string;
   kind?: SearchKind;
 }
 

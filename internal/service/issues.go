@@ -297,6 +297,56 @@ func splitKey(ref string) (project string, number int64, ok bool) {
 	return project, number, err == nil && number > 0
 }
 
+func isDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := range len(s) {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// parseSearchKey reads NOVA-12, 12 or #12 for search without widening splitKey,
+// which also reads references in git, wiki and transfer code.
+func parseSearchKey(ref string) (project string, number int64, ok bool) {
+	trimmed := strings.TrimSpace(ref)
+	if project, number, ok := splitKey(trimmed); ok {
+		return project, number, true
+	}
+	digits := strings.TrimPrefix(trimmed, "#")
+	if !isDigits(digits) {
+		return "", 0, false
+	}
+	number, err := strconv.ParseInt(digits, 10, 64)
+	if err != nil || number <= 0 {
+		return "", 0, false
+	}
+	return "", number, true
+}
+
+// numberPrefixRanges returns inclusive ranges of positive int64 values strictly
+// longer than n whose decimal digits start with n (for 21: 210..219, 2100..2199, ...).
+func numberPrefixRanges(n int64) [][2]int64 {
+	if n <= 0 {
+		return nil
+	}
+	var ranges [][2]int64
+	lo, hi := n, n
+	for lo <= math.MaxInt64/10 {
+		lo *= 10
+		if hi > (math.MaxInt64-9)/10 {
+			hi = math.MaxInt64
+		} else {
+			hi = hi*10 + 9
+		}
+		ranges = append(ranges, [2]int64{lo, hi})
+	}
+	return ranges
+}
+
 // issueID turns an ID or key into an ID. Keys are looked up in one workspace,
 // or without workspaceID in the one the caller named, or else in all of theirs.
 // Former keys of moved issues and renamed projects work too.
@@ -1247,15 +1297,39 @@ func (s *Service) Issues(ctx context.Context, a Actor, workspaceID string, in Is
 	return out, err
 }
 
-// search matches issues by the words of their text or by a current or former key.
+// issuesByNumber finds issues of the given projects by exact current or former number.
+func issuesByNumber(ctx context.Context, q *store.Q, projects []string, number int64) ([]string, error) {
+	if len(projects) == 0 {
+		return nil, nil
+	}
+	var current, former filter
+	current.in("project_id", projects)
+	current.add("number = ?", number)
+	former.in("project_id", projects)
+	former.add("number = ?", number)
+	var out []string
+	err := q.Select(ctx, &out, `SELECT id FROM issues WHERE `+current.String()+`
+		UNION SELECT issue_id FROM issue_keys WHERE `+former.String(), append(current.args, former.args...)...)
+	return out, err
+}
+
+// search matches issues by the words of their text, by a current or former key, or by an exact number.
 func (f *filter) search(ctx context.Context, q *store.Q, projects []string, input string) error {
 	var alt filter
 	if join, where, _, arg, ok := q.SearchClause(input); ok {
 		alt.add("i.id IN (SELECT d.id FROM search_documents d "+join+" WHERE d.kind = 'issue' AND "+where+")", arg)
 	}
-	ids, err := issuesByKey(ctx, q, projects, []string{input})
-	if err != nil {
-		return err
+	var ids []string
+	var err error
+	if project, number, ok := parseSearchKey(input); ok {
+		if project != "" {
+			ids, err = issuesByKey(ctx, q, projects, []string{input})
+		} else {
+			ids, err = issuesByNumber(ctx, q, projects, number)
+		}
+		if err != nil {
+			return err
+		}
 	}
 	if len(ids) > 0 {
 		alt.in("i.id", ids)
