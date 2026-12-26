@@ -169,7 +169,8 @@ func (db *DB) Q() *Q { return &Q{x: db.x, db: db, Dialect: db.Dialect} }
 
 // Tx runs fn in a transaction. Functions passed to AfterCommit run only when
 // the transaction succeeded.
-func (db *DB) Tx(ctx context.Context, fn func(q *Q) error) error {
+func (db *DB) Tx(ctx context.Context, fn func(q *Q) error) (err error) {
+	defer func() { err = givenUp(ctx, err) }()
 	tx, err := db.x.BeginTxx(ctx, nil)
 	if err != nil {
 		return err
@@ -205,9 +206,19 @@ func (db *DB) Tx(ctx context.Context, fn func(q *Q) error) error {
 	return nil
 }
 
+// givenUp names the real cause when a transaction ended below its user: the caller gave up,
+// and database/sql rolled back by itself. What comes next only hears that it is over.
+func givenUp(ctx context.Context, err error) error {
+	if errors.Is(err, sql.ErrTxDone) && ctx.Err() != nil {
+		return ctx.Err()
+	}
+	return err
+}
+
 // ReadTx runs fn in a read-only transaction with one consistent snapshot on
 // SQLite (WAL) and PostgreSQL (REPEATABLE READ).
-func (db *DB) ReadTx(ctx context.Context, fn func(q *Q) error) error {
+func (db *DB) ReadTx(ctx context.Context, fn func(q *Q) error) (err error) {
+	defer func() { err = givenUp(ctx, err) }()
 	opts := &sql.TxOptions{ReadOnly: true}
 	if db.Dialect == Postgres {
 		opts.Isolation = sql.LevelRepeatableRead
