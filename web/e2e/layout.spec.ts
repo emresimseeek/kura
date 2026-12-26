@@ -754,6 +754,106 @@ test("a long title of a dialog ends before the button that closes it", { tag: "@
   }
 });
 
+test("an agent's owner shows whole with room and shrinks before the name", {
+  tag: "@layout",
+}, async ({ page }) => {
+  const owner = "Deniz Çeliktaşoğlu";
+  const longOwner = "Deniz Çeliktaşoğlu Yılmazdemir";
+  const agents = [
+    { id: "agent-short", name: "A", owner_name: owner },
+    { id: "agent-codex", name: "Codex", owner_name: owner },
+    { id: "agent-long", name: "Northbound Assistant", owner_name: longOwner },
+  ];
+  await page.route("**/api/v1/admin/users*", async (route) => {
+    const response = await route.fetch();
+    const [first] = await response.json();
+    await route.fulfill({
+      response,
+      json: [
+        first,
+        ...agents.map((agent) => ({
+          ...first,
+          ...agent,
+          email: null,
+          kind: "agent",
+          agent_type: "runner",
+          program_of: null,
+          owner_id: first.id,
+          is_admin: false,
+          disabled_at: null,
+          avatar_file_id: null,
+          last_seen_at: null,
+        })),
+      ],
+    });
+  });
+
+  for (const [width, height] of [
+    [2000, 1000],
+    [1280, 800],
+    [375, 812],
+  ] as const) {
+    await page.setViewportSize({ width, height });
+    await page.goto("/settings/admin/users");
+    await expect(
+      page.getByRole("button", { name: `Manage Northbound Assistant · ${longOwner}` }),
+    ).toBeVisible();
+    await loaded(page);
+    await page.evaluate(() => document.fonts.ready.then(() => undefined));
+    await page.evaluate(drawn, { width, height });
+
+    for (const agent of agents) {
+      const full = `${agent.name} · ${agent.owner_name}`;
+      const parts = await page
+        .locator("main ul > li", { has: page.getByRole("button", { name: `Manage ${full}` }) })
+        .locator(`[title="${full}"]`)
+        .evaluate((el) => {
+          const [name, , owner] = el.children;
+          if (!name || !owner) throw new Error("Missing name or owner span");
+          const box = el.getBoundingClientRect();
+          const nameRect = name.getBoundingClientRect();
+          const ownerRect = owner.getBoundingClientRect();
+          return {
+            height: box.height,
+            nameScroll: name.scrollWidth,
+            nameClient: name.clientWidth,
+            nameHeight: nameRect.height,
+            nameBottom: nameRect.bottom,
+            ownerScroll: owner.scrollWidth,
+            ownerClient: owner.clientWidth,
+            ownerHeight: ownerRect.height,
+            ownerBottom: ownerRect.bottom,
+          };
+        });
+      const label = `${agent.name} at ${width}`;
+      expect(parts.nameScroll, `${label} name`).toBeLessThanOrEqual(parts.nameClient);
+      if (width >= 1280) {
+        expect(parts.ownerScroll, `${label} owner`).toBeLessThanOrEqual(parts.ownerClient);
+      } else {
+        expect(parts.height, `${label} single line`).toBeLessThanOrEqual(28);
+        expect(parts.nameHeight, `${label} name line`).toBeLessThanOrEqual(24);
+        expect(parts.ownerHeight, `${label} owner line`).toBeLessThanOrEqual(24);
+        expect(Math.abs(parts.nameBottom - parts.ownerBottom), `${label} baseline`).toBeLessThan(3);
+        if (agent.id === "agent-long") {
+          expect(parts.ownerClient, `${label} owner visible`).toBeGreaterThan(0);
+          expect(parts.ownerScroll, `${label} owner truncated`).toBeGreaterThan(parts.ownerClient);
+        }
+      }
+    }
+
+    if (width === 375) {
+      const overflow = await page.evaluate(() => {
+        const area = document.querySelector("[data-slot=scroll-area]");
+        return {
+          doc: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+          area: area ? area.scrollWidth - area.clientWidth : 0,
+        };
+      });
+      expect(overflow, "no horizontal overflow at 375").toEqual({ doc: 0, area: 0 });
+    }
+  }
+});
+
 test("the parts of a page of settings end with what is seen of them", { tag: "@layout" }, async ({
   page,
 }) => {

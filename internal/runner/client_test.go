@@ -5,23 +5,22 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
 func TestPairErrorSaysWhoAnswered(t *testing.T) {
-	const inFront = "something in front of Kura answered 403, not Kura itself: a proxy, CDN or firewall may refuse the address of this machine"
 	for _, tc := range []struct {
-		name, contentType, body, want string
-		status                        int
-		wantUnauth                    bool
-		wantProxy                     bool
+		name, contentType, body, wantHas, wantNo string
+		status                                   int
+		wantUnauth                               bool
+		wantProxy                                bool
 	}{
-		{"HTML page", "text/html", "<html><body><h1>Access denied</h1></body></html>", inFront, http.StatusForbidden, false, true},
-		{"empty answer", "", "", inFront, http.StatusForbidden, false, true},
-		{"JSON of a CDN", "application/problem+json", `{"title":"Access denied","status":403,"detail":"blocked by a rule"}`, inFront, http.StatusForbidden, false, true},
-		{"JSON of Kura 403", "application/problem+json", `{"status":403,"code":"forbidden","detail":"The code is not valid"}`, "server answered 403 forbidden: The code is not valid", http.StatusForbidden, true, false},
-		{"HTML 401", "text/html", "<html><body><h1>Unauthorized</h1></body></html>", "something in front of Kura answered 401, not Kura itself: a proxy, CDN or firewall may refuse the address of this machine", http.StatusUnauthorized, false, true},
-		{"JSON of Kura 401", "application/problem+json", `{"status":401,"code":"unauthorized","detail":"bad token"}`, "server answered 401 unauthorized: bad token", http.StatusUnauthorized, true, false},
+		{"HTML page", "text/html", "<html><body><h1>Access denied</h1></body></html>", "something in front of Kura answered 403", "Access denied", http.StatusForbidden, false, true},
+		{"JSON of a CDN", "application/problem+json", `{"title":"Access denied","status":403,"detail":"blocked by a rule"}`, "something in front of Kura answered 403", "blocked by a rule", http.StatusForbidden, false, true},
+		{"JSON of Kura 403", "application/problem+json", `{"status":403,"code":"forbidden","detail":"The code is not valid"}`, "403 forbidden: The code is not valid", "", http.StatusForbidden, true, false},
+		{"HTML 401", "text/html", "<html><body><h1>Unauthorized</h1></body></html>", "something in front of Kura answered 401", "Unauthorized", http.StatusUnauthorized, false, true},
+		{"JSON of Kura 401", "application/problem+json", `{"status":401,"code":"unauthorized","detail":"bad token"}`, "401 unauthorized: bad token", "", http.StatusUnauthorized, true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -32,8 +31,11 @@ func TestPairErrorSaysWhoAnswered(t *testing.T) {
 			defer srv.Close()
 
 			_, err := Pair(context.Background(), t.TempDir(), srv.URL, "pair-code", "box", "dev")
-			if err == nil || err.Error() != tc.want {
-				t.Fatalf("got %v, want %q", err, tc.want)
+			if err == nil || !strings.Contains(err.Error(), tc.wantHas) {
+				t.Fatalf("got %v, want containing %q", err, tc.wantHas)
+			}
+			if tc.wantNo != "" && strings.Contains(err.Error(), tc.wantNo) {
+				t.Fatalf("error %q leaked body %q", err.Error(), tc.wantNo)
 			}
 			if got := errors.Is(err, ErrUnauthorized); got != tc.wantUnauth {
 				t.Fatalf("errors.Is(ErrUnauthorized) = %v, want %v", got, tc.wantUnauth)

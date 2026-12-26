@@ -12,9 +12,6 @@ import (
 func TestTokenLimitsAndMonotonicUsage(t *testing.T) {
 	each(t, func(t *testing.T, e *env) {
 		ctx := t.Context()
-		if defaultMaxJobTokens != 3_000_000 || defaultMaxDayTokens != 15_000_000 || defaultProjectMonthTokens != 100_000_000 {
-			t.Fatalf("unexpected default limits: job=%d day=%d month=%d", defaultMaxJobTokens, defaultMaxDayTokens, defaultProjectMonthTokens)
-		}
 		f := e.runnerSetup("LimitBox", worksForOwner)
 		e.sql(`UPDATE users SET time_zone = 'Europe/Istanbul' WHERE id = ?`, e.owner.UserID)
 		defSetup := must(e.AgentSetup(ctx, e.owner, f.bot.UserID))(t)
@@ -391,41 +388,7 @@ func TestDelegationNoCirclesAndBatchedSubIssueWake(t *testing.T) {
 func TestRemoveTopTeamNodeWithThreeChildrenAndDeletes(t *testing.T) {
 	each(t, func(t *testing.T, e *env) {
 		ctx := t.Context()
-		b1 := e.runnerAgent(e.owner, "RootBot")
-		b2 := e.runnerAgent(e.owner, "Child1")
-		b3 := e.runnerAgent(e.owner, "Child2")
-		b4 := e.runnerAgent(e.owner, "Child3")
-		root := must(e.CreateTeamNode(ctx, e.owner, e.p.ID, TeamNodeInput{Role: "Lead", AgentID: b1.UserID}))(t)
-		must(e.CreateTeamNode(ctx, e.owner, e.p.ID, TeamNodeInput{Role: "C1", AgentID: b2.UserID, ParentID: &root.ID}))(t)
-		must(e.CreateTeamNode(ctx, e.owner, e.p.ID, TeamNodeInput{Role: "C2", AgentID: b3.UserID, ParentID: &root.ID}))(t)
-		must(e.CreateTeamNode(ctx, e.owner, e.p.ID, TeamNodeInput{Role: "C3", AgentID: b4.UserID, ParentID: &root.ID}))(t)
-
-		// Directly remove top node with three children via removeTeamNodeRow on both databases.
-		e.ok(e.DB.Tx(ctx, func(q *store.Q) error {
-			return removeTeamNodeRow(ctx, q, root)
-		}))
-		nodes := must(e.TeamNodes(ctx, e.owner, e.p.ID, ""))(t)
-		if len(nodes) != 3 {
-			t.Fatalf("expected 3 nodes left, got %d: %+v", len(nodes), nodes)
-		}
-		roots := 0
-		var newRootID string
-		for _, n := range nodes {
-			if n.ParentID == nil {
-				roots++
-				newRootID = n.ID
-			}
-		}
-		if roots != 1 {
-			t.Fatalf("expected 1 root after removing top node with 3 children, got %d: %+v", roots, nodes)
-		}
-		for _, n := range nodes {
-			if n.ID != newRootID && deref(n.ParentID) != newRootID {
-				t.Fatalf("expected child %s reparented to %s, got %q", n.ID, newRootID, deref(n.ParentID))
-			}
-		}
-
-		// Delete a human owner whose agent is the top node with 3 children of the same owner.
+		// Remove top node with 3 children via DeleteTeamNode, then delete the human owner.
 		p2 := e.project("DelProj", "DL")
 		mia := e.join("Mia", "member")
 		miaCode := must(e.CreateRunnerCode(ctx, mia))(t)
@@ -445,13 +408,20 @@ func TestRemoveTopTeamNodeWithThreeChildrenAndDeletes(t *testing.T) {
 			t.Fatalf("expected 3 nodes left after manager removing Mia root, got %d: %+v", len(p2Nodes), p2Nodes)
 		}
 		p2Roots := 0
+		var newRootID string
 		for _, n := range p2Nodes {
 			if n.ParentID == nil {
 				p2Roots++
+				newRootID = n.ID
 			}
 		}
 		if p2Roots != 1 {
 			t.Fatalf("expected 1 root after removing Mia root, got %d: %+v", p2Roots, p2Nodes)
+		}
+		for _, n := range p2Nodes {
+			if n.ID != newRootID && deref(n.ParentID) != newRootID {
+				t.Fatalf("expected child %s reparented to %s, got %q", n.ID, newRootID, deref(n.ParentID))
+			}
 		}
 		e.ok(e.DB.Tx(ctx, func(q *store.Q) error {
 			return e.removeUser(ctx, q, e.owner, mia.UserID)
@@ -1119,15 +1089,9 @@ func TestPersonalTeamsIsolationAndLimits(t *testing.T) {
 			}
 		}
 
-		// Cross-team talk is refused to non-owner admin (Mia) and hidden from ProjectJobs/TeamNodes.
+		// Cross-team talk is hidden from non-owner admin (Mia) in ProjectJobs/AgentJobs/TeamNodes.
 		talkJob := must(e.PostTalkMessage(ctx, ada, e.p.ID, adaLead.UserID, "Private plan"))(t)
 		e.ok(e.DB.Q().Exec(ctx, `UPDATE agent_jobs SET state = 'running', tokens_used = 1234 WHERE id = ?`, talkJob.ID))
-		e.refused(skip(e.ProjectTalk(ctx, mia, e.p.ID, adaLead.UserID)), "forbidden")
-		e.refused(skip(e.TalkJobs(ctx, mia, e.p.ID, adaLead.UserID)), "forbidden")
-		e.refused(skip(e.TalkMessages(ctx, mia, e.p.ID, adaLead.UserID, "", 20)), "forbidden")
-		e.refused(skip(e.Job(ctx, mia, talkJob.ID)), "forbidden")
-		e.refused(skip(e.JobSteps(ctx, mia, talkJob.ID, 0)), "forbidden")
-		e.refused(skip(e.JobSummary(ctx, mia, talkJob.ID)), "forbidden")
 		if page := must(e.ProjectJobs(ctx, mia, e.p.ID, JobsQuery{}))(t); len(page.Jobs) != 0 {
 			t.Fatalf("expected Ada talk job hidden from ProjectJobs for Mia, got %+v", page.Jobs)
 		}

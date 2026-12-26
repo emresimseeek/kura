@@ -2399,6 +2399,9 @@ func (s *Service) PollRunner(ctx context.Context, ra RunnerActor, in RunnerPollI
 	if in.MemoryBytes < 0 {
 		return RunnerPollOutput{}, invalid("memory_bytes must not be negative")
 	}
+	if s.isStopping() {
+		return emptyPollOutput(0, false), nil
+	}
 
 	// Assign poll_seq once for the lifetime of this poll before registering a waiter.
 	runner, seq, replaced, err := s.beginPollFull(ctx, ra, in, programsJSON, unpushedRaw, hasUnpushed)
@@ -2422,6 +2425,9 @@ func (s *Service) PollRunner(ctx context.Context, ra RunnerActor, in RunnerPollI
 		if err := ctx.Err(); err != nil {
 			return RunnerPollOutput{}, err
 		}
+		if s.isStopping() {
+			return emptyPollOutput(baseMaxJobs, basePaused), nil
+		}
 		select {
 		case <-w.superseded:
 			return emptyPollOutput(baseMaxJobs, basePaused), nil
@@ -2434,9 +2440,12 @@ func (s *Service) PollRunner(ctx context.Context, ra RunnerActor, in RunnerPollI
 			return RunnerPollOutput{}, err
 		}
 		if stale {
+			if out.MaxJobs == 0 {
+				return emptyPollOutput(baseMaxJobs, basePaused), nil
+			}
 			return emptyPollOutput(out.MaxJobs, out.Paused), nil
 		}
-		if len(out.Jobs) > 0 || len(out.Inputs) > 0 || len(out.Stop) > 0 || len(out.WorktreeActions) > 0 || out.MaxJobs != baseMaxJobs || out.Paused != basePaused || out.BuildPlaces != baseBuildPlaces || !buildOrdersEqual(out.BuildOrder, baseBuildOrder) || out.CheckPrograms || (out.Disk != nil && (out.Disk.CleanNow || !runnerDiskLimitsEqual(out.Disk, baseDisk))) {
+		if len(out.Jobs) > 0 || len(out.Inputs) > 0 || len(out.Stop) > 0 || len(out.WorktreeActions) > 0 || len(out.GitActions) > 0 || out.MaxJobs != baseMaxJobs || out.Paused != basePaused || out.BuildPlaces != baseBuildPlaces || !buildOrdersEqual(out.BuildOrder, baseBuildOrder) || out.CheckPrograms || (out.Disk != nil && (out.Disk.CleanNow || !runnerDiskLimitsEqual(out.Disk, baseDisk))) {
 			return out, nil
 		}
 		if s.runners.genOf(ra.RunnerID) != gen {
@@ -2456,6 +2465,9 @@ func (s *Service) PollRunner(ctx context.Context, ra RunnerActor, in RunnerPollI
 		case <-ctx.Done():
 			timer.Stop()
 			return RunnerPollOutput{}, ctx.Err()
+		case <-s.stoppingDone():
+			timer.Stop()
+			return emptyPollOutput(baseMaxJobs, basePaused), nil
 		case <-w.superseded:
 			timer.Stop()
 			return emptyPollOutput(baseMaxJobs, basePaused), nil
@@ -2558,6 +2570,9 @@ func (s *Service) beginPollFull(ctx context.Context, ra RunnerActor, in RunnerPo
 
 func (s *Service) pollStep(ctx context.Context, ra RunnerActor, seq int64, replaced bool, in RunnerPollInput, runningMap map[string]runningEntry) (RunnerPollOutput, int64, bool, error) {
 	out := emptyPollOutput(0, false)
+	if s.isStopping() {
+		return out, 0, true, nil
+	}
 	now := s.clock().UnixMilli()
 
 	// Tx 1: check poll_seq under runner lock, refresh heartbeat, collect candidate jobs.
@@ -2581,7 +2596,7 @@ func (s *Service) pollStep(ctx context.Context, ra RunnerActor, seq int64, repla
 		}
 		out.MaxJobs, out.Paused, out.BuildPlaces = runner.MaxJobs, runner.PausedAt != nil, runner.BuildPlaces
 		out.BuildOrder, _ = buildOrderForRunner(ctx, q, ra.RunnerID)
-		if runner.PollSeq != seq {
+		if s.isStopping() || runner.PollSeq != seq {
 			stale = true
 			return nil
 		}
@@ -2631,11 +2646,32 @@ func (s *Service) pollStep(ctx context.Context, ra RunnerActor, seq int64, repla
 		return emptyPollOutput(out.MaxJobs, out.Paused), 0, true, nil
 	}
 
+	var cleanMarked, checkMarked bool
+	finishStopped := func() (RunnerPollOutput, int64, bool, error) {
+		// Unmarked clean/check requests stay eligible for the next poll; keep
+		// anything this poll already committed so claimed work is not dropped.
+		if !cleanMarked && out.Disk != nil {
+			out.Disk.CleanNow = false
+			out.Disk.CleanRequestID = ""
+		}
+		if !checkMarked {
+			out.CheckPrograms = false
+			out.CheckRequestID = ""
+		}
+		if len(out.Jobs) == 0 && len(out.Inputs) == 0 && len(out.Stop) == 0 && len(out.WorktreeActions) == 0 && len(out.GitActions) == 0 && !out.CheckPrograms && (out.Disk == nil || !out.Disk.CleanNow) {
+			return emptyPollOutput(out.MaxJobs, out.Paused), 0, true, nil
+		}
+		return out, 0, false, nil
+	}
+
 	// Tx 2 (per job, short): reconcile running/interrupted/unconfirmed jobs.
 	// Lock order everywhere: workspaces -> projects -> users -> issues -> runners -> agent_jobs -> api_keys.
 	var confirmedRunning int
 	var nextWake int64
 	for _, jobID := range checkIDs {
+		if s.isStopping() {
+			return finishStopped()
+		}
 		entry, isReported := runningMap[jobID]
 		stopReason, inputBlock, stillRunning, jobStale, err := s.reconcileJob(ctx, ra, seq, replaced, now, jobID, entry.attempt, entry.holds, isReported)
 		if err != nil {
@@ -2663,6 +2699,9 @@ func (s *Service) pollStep(ctx context.Context, ra RunnerActor, seq int64, repla
 		nextWake = quietEnd
 	}
 	if !out.Paused && !quiet && slots > 0 {
+		if s.isStopping() {
+			return finishStopped()
+		}
 		var candidates []string
 		if err := s.DB.Q().Select(ctx, &candidates, `SELECT j.id FROM agent_jobs j
 			LEFT JOIN issues i ON i.id = j.issue_id
@@ -2701,9 +2740,15 @@ func (s *Service) pollStep(ctx context.Context, ra RunnerActor, seq int64, repla
 			if slots <= 0 {
 				break
 			}
+			if s.isStopping() {
+				return finishStopped()
+			}
 			// Do not immediately re-hand a job already handed in this same poll sequence.
 			s.prepareJobBotEmail(ctx, jobID)
 			rj, hi, handed, limitWake, jobStale, err := s.handoffJob(ctx, ra, seq, now, jobID, runner.MaxJobs, runningMap)
+			if errors.Is(err, errPollStopping) {
+				return finishStopped()
+			}
 			if err != nil {
 				return out, 0, false, err
 			}
@@ -2747,18 +2792,26 @@ func (s *Service) pollStep(ctx context.Context, ra RunnerActor, seq int64, repla
 		}
 	}
 	if out.Disk != nil && out.Disk.CleanNow {
+		if s.isStopping() {
+			return finishStopped()
+		}
 		if cleanStale, err := s.markPollCleanSent(ctx, ra.RunnerID, out.Disk.CleanRequestID, seq); err != nil {
 			return out, 0, false, err
 		} else if cleanStale {
 			return emptyPollOutput(out.MaxJobs, out.Paused), 0, true, nil
 		}
+		cleanMarked = true
 	}
 	if out.CheckPrograms {
+		if s.isStopping() {
+			return finishStopped()
+		}
 		if checkStale, err := s.markPollCheckSent(ctx, ra.RunnerID, out.CheckRequestID, seq); err != nil {
 			return out, 0, false, err
 		} else if checkStale {
 			return emptyPollOutput(out.MaxJobs, out.Paused), 0, true, nil
 		}
+		checkMarked = true
 	}
 	return out, nextWake, false, nil
 }
@@ -3034,6 +3087,9 @@ func (s *Service) handoffJob(ctx context.Context, ra RunnerActor, seq, now int64
 		if runnerObj.PollSeq != seq {
 			stale = true
 			return nil
+		}
+		if s.isStopping() {
+			return errPollStopping
 		}
 		if err := q.Lock(ctx, "agent_jobs", jobID); err != nil {
 			return err
@@ -3458,7 +3514,10 @@ func (s *Service) handoffJob(ctx context.Context, ra RunnerActor, seq, now int64
 	return out, handoffInputs, handed, limitWake, stale, err
 }
 
-var errIssueJobTaken = fmt.Errorf("another job is already handed out for this issue")
+var (
+	errIssueJobTaken = fmt.Errorf("another job is already handed out for this issue")
+	errPollStopping  = errors.New("runner polling stopped for shutdown")
+)
 
 func (s *Service) mintJobKey(ctx context.Context, q *store.Q, agentID, projectID, keyName string, now, maxMinutes int64) (id, token string, err error) {
 	id = store.NewID()

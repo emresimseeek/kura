@@ -252,6 +252,80 @@ func TestMarkNotificationsReadThroughTools(t *testing.T) {
 	})
 }
 
+func TestSearchAndListByNumber(t *testing.T) {
+	each(t, func(t *testing.T, w *world) {
+		ctx := t.Context()
+		other := must(w.CreateProject(ctx, w.owner, w.ws, service.ProjectInput{Name: ptr("Other"), Key: ptr("OTH")}))(t)
+		secret := must(w.CreateProject(ctx, w.owner, w.ws, service.ProjectInput{Name: ptr("Secret"), Key: ptr("SEC")}))(t)
+
+		setNum := func(id string, num int64, createdAt int64) {
+			t.Helper()
+			if err := w.DB.Q().Exec(ctx, `UPDATE issues SET number = ?, created_at = ? WHERE id = ?`, num, createdAt, id); err != nil {
+				t.Fatal(err)
+			}
+		}
+		i21 := must(w.CreateIssue(ctx, w.owner, w.p.ID, service.IssueInput{Title: ptr("Target twenty one"), Description: ptr("mentions 21")}))(t)
+		i210 := must(w.CreateIssue(ctx, w.owner, w.p.ID, service.IssueInput{Title: ptr("Two ten")}))(t)
+		i213 := must(w.CreateIssue(ctx, w.owner, w.p.ID, service.IssueInput{Title: ptr("Two thirteen"), Description: ptr("mentions 213")}))(t)
+		iText := must(w.CreateIssue(ctx, w.owner, w.p.ID, service.IssueInput{Title: ptr("Talks about 21")}))(t)
+		o21 := must(w.CreateIssue(ctx, w.owner, other.ID, service.IssueInput{Title: ptr("Other twenty one")}))(t)
+		s21 := must(w.CreateIssue(ctx, w.owner, secret.ID, service.IssueInput{Title: ptr("Secret twenty one")}))(t)
+		setNum(i21.ID, 21, 100)
+		setNum(i210.ID, 210, 200)
+		setNum(i213.ID, 213, 300)
+		setNum(iText.ID, 900, 400)
+		setNum(o21.ID, 21, 500)
+		setNum(s21.ID, 21, 600)
+
+		limited := connect(t, w.Service, w.owner, service.APIKeyInput{
+			Scopes:     []string{"read"},
+			ProjectIDs: []string{w.p.ID, other.ID},
+		})
+		use := uses(t, limited)
+
+		// 213, #213, NOVA-213 return NOVA-213 first and once.
+		for _, q := range []string{"213", "#213", "NOVA-213"} {
+			out := use("search", map[string]any{"query": q}, true, `"key":"NOVA-213"`, `"total":1`)
+			if strings.Count(out, `"key":"NOVA-213"`) != 1 {
+				t.Fatalf("search %q repeated or missed NOVA-213: %s", q, out)
+			}
+		}
+
+		// Bare prefix 21 finds exact readable 21 issues (newer first), then prefix issues (newer first), then text, never secret.
+		out := use("search", map[string]any{"query": "21", "limit": 2, "offset": 0}, true, `"total":5`, `"cut":`)
+		if strings.Contains(out, "SEC-21") {
+			t.Fatalf("search leaked unreadable SEC-21: %s", out)
+		}
+		if strings.Index(out, "OTH-21") < 0 || strings.Index(out, "NOVA-21") < 0 || strings.Index(out, "OTH-21") > strings.Index(out, "NOVA-21") {
+			t.Fatalf("expected OTH-21 before NOVA-21, got %s", out)
+		}
+		page2 := use("search", map[string]any{"query": "21", "limit": 2, "offset": 2}, true, `"total":5`, `"cut":`)
+		if strings.Index(page2, "NOVA-213") < 0 || strings.Index(page2, "NOVA-210") < 0 || strings.Index(page2, "NOVA-213") > strings.Index(page2, "NOVA-210") {
+			t.Fatalf("expected NOVA-213 before NOVA-210 on page 2, got %s", page2)
+		}
+		page3 := use("search", map[string]any{"query": "21", "limit": 2, "offset": 4}, true, `"total":5`, "NOVA-900")
+		if strings.Contains(page3, `"cut":`) || strings.Contains(page3, "SEC-21") {
+			t.Fatalf("unexpected page 3: %s", page3)
+		}
+
+		// Prefix key NOVA-21 stays inside NOVA.
+		novaPrefix := use("search", map[string]any{"query": "NOVA-21"}, true, `"key":"NOVA-21"`, `"key":"NOVA-213"`, `"key":"NOVA-210"`)
+		if strings.Contains(novaPrefix, "OTH-21") || strings.Contains(novaPrefix, "SEC-21") {
+			t.Fatalf("NOVA-21 leaked other projects: %s", novaPrefix)
+		}
+
+		// list_tasks matches exact number only, not prefix.
+		for _, q := range []string{"213", "#213"} {
+			use("list_tasks", map[string]any{"project": "NOVA", "query": q}, true, `"key":"NOVA-213"`, `"total":1`)
+		}
+		// NOVA-213 matches here only because its description contains "213"; NOVA-210 has no text match and must stay out.
+		exactList := use("list_tasks", map[string]any{"project": "NOVA", "query": "21"}, true, `"key":"NOVA-21"`, `"key":"NOVA-213"`, `"key":"NOVA-900"`, `"total":3`)
+		if strings.Contains(exactList, "NOVA-210") {
+			t.Fatalf("list_tasks query=21 matched prefix number NOVA-210: %s", exactList)
+		}
+	})
+}
+
 type bearerToken string
 
 func (b bearerToken) RoundTrip(r *http.Request) (*http.Response, error) {
