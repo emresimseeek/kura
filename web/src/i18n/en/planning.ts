@@ -262,6 +262,7 @@ export const planning = {
   "inbox.questionAnswered": "answered a question",
   "inbox.questionCorrected": "corrected an answer",
   "inbox.questionAskedBack": "asked back on a question",
+  "inbox.questionNoted": "added to a question",
   "inbox.questionClosed": "closed a question",
   "inbox.questionWithdrawn": "withdrew a question",
   "inbox.questionPlanDecided": "decided on a plan",

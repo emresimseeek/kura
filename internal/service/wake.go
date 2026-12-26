@@ -812,6 +812,7 @@ func isWakeInboxKind(kind string) bool {
 		"question.corrected",
 		"question.plan_decided",
 		"question.asked_back",
+		"question.noted",
 		"question.closed",
 		"agent.messaged",
 		"mentioned",

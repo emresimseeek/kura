@@ -20,6 +20,7 @@ var mailboxOnlyKinds = []string{
 	"question.corrected",
 	"question.plan_decided",
 	"question.asked_back",
+	"question.noted",
 	"question.closed",
 	"agent.messaged",
 }
@@ -316,7 +317,7 @@ func (s *Service) questionNotifyUsers(ctx context.Context, q *store.Q, x Questio
 func isStandaloneQuestionEvent(e Event) bool {
 	return e.IssueID == nil && e.PageID == nil && oneOf(e.Kind,
 		"agent.asked", "agent.answered", "agent.passed_question", "agent.withdrew",
-		"question.answered", "question.corrected", "question.asked_back", "question.closed")
+		"question.answered", "question.corrected", "question.asked_back", "question.noted", "question.closed")
 }
 
 func noMailEvent(e Event) bool {

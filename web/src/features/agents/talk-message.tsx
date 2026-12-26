@@ -13,6 +13,7 @@ import {
   QuestionResult,
   QuestionStateLine,
   QuestionTexts,
+  splitTexts,
   useQuestionPerspective,
   useQuestionSeen,
 } from "@/features/issues/detail/question";
@@ -174,6 +175,7 @@ function TalkQuestionItem({
   const open = question.state === "open";
   const forPersonLookup = { user: findUser };
   const answeredBy = creditName(findUser(question.answered_by), question.answered_name);
+  const [before, after] = splitTexts(question);
   const perspective = useQuestionPerspective(question, workspaceId, writable);
   const seenRef = useQuestionSeen(question, perspective.canMarkSeen);
   const frameClass = cn(
@@ -257,7 +259,7 @@ function TalkQuestionItem({
           <Markdown value={question.explanation} workspaceId={workspaceId} />
         </div>
       )}
-      <QuestionTexts texts={question.texts} workspaceId={workspaceId} lookup={forPersonLookup} />
+      <QuestionTexts texts={before} workspaceId={workspaceId} lookup={forPersonLookup} />
       {open ? (
         perspective.canAnswer ? (
           <Answers
@@ -283,6 +285,7 @@ function TalkQuestionItem({
           perspective={perspective}
         />
       )}
+      <QuestionTexts texts={after} workspaceId={workspaceId} lookup={forPersonLookup} />
     </section>
   );
 }

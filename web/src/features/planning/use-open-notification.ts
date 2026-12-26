@@ -20,6 +20,7 @@ const standaloneQuestionKinds = new Set([
   "question.corrected",
   "question.plan_decided",
   "question.asked_back",
+  "question.noted",
   "question.closed",
 ]);
 

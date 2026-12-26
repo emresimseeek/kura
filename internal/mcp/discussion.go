@@ -506,7 +506,7 @@ func (t *toolset) discussion() {
 	type inbox struct {
 		Workspace string `json:"workspace,omitempty"`
 		Unread    bool   `json:"unread,omitempty"`
-		Kind      string `json:"kind,omitempty" jsonschema:"assigned,mentioned,commented,status,due,question.answered,question.corrected,question.plan_decided,question.asked_back,question.closed,agent.messaged"`
+		Kind      string `json:"kind,omitempty" jsonschema:"assigned,mentioned,commented,status,due,question.answered,question.corrected,question.plan_decided,question.asked_back,question.noted,question.closed,agent.messaged"`
 		Before    string `json:"before,omitempty" jsonschema:"last item ID"`
 		Limit     int    `json:"limit,omitempty" jsonschema:"default 50, max 200"`
 	}

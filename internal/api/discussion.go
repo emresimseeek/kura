@@ -333,6 +333,17 @@ func registerIssueActions(r *router) {
 		}
 		return r.s.AnswerOrAskBackAsAgent(ctx, a, "", in.ID, in.Body.Answer, in.Body.ToPerson, in.Body.ToUserID, in.Body.AskBack)
 	})
+	route(r, "POST", "/questions/{id}/note", "Add news to a question without asking or answering", func(ctx context.Context, a service.Actor, in *struct {
+		IDPath
+		Body struct {
+			Text string `json:"text" doc:"In Markdown. The other side is told; the state of the question stays"`
+		}
+	}) (service.Question, error) {
+		if a.UserID == "" {
+			return service.Question{}, &service.Error{Status: http.StatusUnauthorized, Code: "unauthenticated", Message: "Sign in first"}
+		}
+		return r.s.NoteOnQuestion(ctx, a, in.ID, in.Body.Text)
+	})
 	route(r, "POST", "/questions/{id}/withdraw", "Take a question back", func(ctx context.Context, a service.Actor, in *IDPath) (service.Question, error) {
 		return r.s.WithdrawQuestion(ctx, a, in.ID)
 	})

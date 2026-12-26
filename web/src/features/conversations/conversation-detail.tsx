@@ -13,6 +13,7 @@ import type {
   MemberUser,
   Project,
   Question,
+  QuestionText,
 } from "@/api/types";
 import { Markdown } from "@/components/editor";
 import { EmptyState } from "@/components/empty-state";
@@ -30,8 +31,10 @@ import {
   Answers,
   ForPersonLine,
   KeptDraftNotice,
+  NoteForm,
   QuestionResult,
   QuestionStateLine,
+  splitTexts,
   useQuestionPerspective,
   useQuestionSeen,
 } from "@/features/issues/detail/question";
@@ -261,6 +264,15 @@ function QuestionConversationView({
   const asker = findUser(question.asked_by);
   const askerName = asker ? asker.name : creditName(undefined, question.imported_name);
   const askerOwnerName = asker?.kind === "agent" ? asker.owner_name : null;
+  const [before, after] = splitTexts(question);
+  const to = question.to_user_id;
+  const askedForMe = ownerOf(question.asked_by) === account.id && Boolean(to) && to !== account.id;
+  const askedMe = to ? to === account.id : ownerOf(question.answered_by) === account.id;
+  const canAdd =
+    writable &&
+    question.state !== "withdrawn" &&
+    (question.state === "open" ? !perspective.canAnswer : true) &&
+    (askedForMe || askedMe);
 
   return (
     <article ref={seenRef} className="grid min-w-0 grid-cols-1 gap-5">
@@ -343,49 +355,7 @@ function QuestionConversationView({
             )}
           </div>
 
-          {question.texts && question.texts.length > 0 && (
-            <ol aria-label={t("issues.question.textsLabel")} className="grid min-w-0 gap-3">
-              {question.texts.map((entry) => {
-                const author = findUser(entry.author_id);
-                const own = ownerOf(entry.author_id) === account.id;
-                const time = formatClockTime(entry.created_at);
-                const meta = own
-                  ? author?.kind === "agent"
-                    ? `${t("conversations.question.askedBackYou")}, ${time}`
-                    : time
-                  : time;
-                return (
-                  <li
-                    key={entry.id}
-                    className={cn(
-                      "flex min-w-0 items-end gap-2.5",
-                      own ? "justify-end" : "justify-start",
-                    )}
-                  >
-                    {!own && <UserAvatar user={author} size="md" decorative />}
-                    <div
-                      className={cn(
-                        "grid min-w-0 max-w-[85%] gap-1.5 rounded-2xl px-4 py-2.5 text-sm wrap-anywhere sm:max-w-[78%]",
-                        own ? "border bg-background" : "bg-muted",
-                      )}
-                    >
-                      <div className="min-w-0 overflow-x-auto [&_p:last-child]:mb-0">
-                        <Markdown value={entry.body} workspaceId={workspaceId} />
-                      </div>
-                      <time
-                        dateTime={new Date(entry.created_at).toISOString()}
-                        title={formatDateTime(entry.created_at)}
-                        className="text-muted-foreground text-xs tabular-nums"
-                      >
-                        {meta}
-                      </time>
-                    </div>
-                    {own && <UserAvatar user={author} size="md" decorative />}
-                  </li>
-                );
-              })}
-            </ol>
-          )}
+          <Thread texts={before} workspaceId={workspaceId} findUser={findUser} ownerOf={ownerOf} />
 
           {question.state === "open" ? (
             perspective.canAnswer ? (
@@ -393,7 +363,8 @@ function QuestionConversationView({
                 key={question.id}
                 question={question}
                 mode={perspective.answerMode}
-                canAskBack={perspective.canAskBack}
+                canAskBack={perspective.canAskBack && !askedForMe}
+                canNote={askedForMe && !perspective.waitsForAsker}
                 layout="conversation"
                 placeholder={t("conversations.question.ownPlaceholder")}
                 onSend={onBeforeSettle}
@@ -439,9 +410,68 @@ function QuestionConversationView({
               answerLayout="conversation"
             />
           )}
+
+          <Thread texts={after} workspaceId={workspaceId} findUser={findUser} ownerOf={ownerOf} />
+          {canAdd && <NoteForm key={question.id} questionId={question.id} />}
         </div>
       )}
     </article>
+  );
+}
+
+/** The texts below a question, own ones on the right. */
+function Thread({
+  texts,
+  workspaceId,
+  findUser,
+  ownerOf,
+}: {
+  texts: readonly QuestionText[];
+  workspaceId: string;
+  findUser: (id: string | null | undefined) => MemberUser | undefined;
+  ownerOf: (id: string | null | undefined) => string | null;
+}) {
+  const account = useAccount();
+  if (texts.length === 0) return null;
+  return (
+    <ol aria-label={t("issues.question.textsLabel")} className="grid min-w-0 gap-3">
+      {texts.map((entry) => {
+        const author = findUser(entry.author_id);
+        const own = ownerOf(entry.author_id) === account.id;
+        const time = formatClockTime(entry.created_at);
+        const meta = own
+          ? author?.kind === "agent"
+            ? `${t("conversations.question.yourAgent")}, ${time}`
+            : time
+          : time;
+        return (
+          <li
+            key={entry.id}
+            className={cn("flex min-w-0 items-end gap-2.5", own ? "justify-end" : "justify-start")}
+          >
+            {!own && <UserAvatar user={author} size="md" decorative />}
+            <div
+              className={cn(
+                "grid min-w-0 max-w-[85%] gap-1.5 rounded-2xl px-4 py-2.5 text-sm wrap-anywhere sm:max-w-[78%]",
+                own ? "border bg-background" : "bg-muted",
+              )}
+            >
+              <div className="min-w-0 overflow-x-auto [&_p:last-child]:mb-0">
+                <Markdown value={entry.body} workspaceId={workspaceId} />
+              </div>
+              <time
+                dateTime={new Date(entry.created_at).toISOString()}
+                title={formatDateTime(entry.created_at)}
+                className="text-muted-foreground text-xs tabular-nums"
+              >
+                {meta}
+              </time>
+            </div>
+            {own && <UserAvatar user={author} size="md" decorative />}
+          </li>
+        );
+      })}
+    </ol>
   );
 }
 

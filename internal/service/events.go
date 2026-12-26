@@ -239,7 +239,7 @@ func (s *Service) notify(ctx context.Context, q *store.Q, a Actor, e Event, audi
 			err = q.Select(ctx, &users, `SELECT id FROM users WHERE id = ? AND agent_type = 'program' AND disabled_at IS NULL`, e.NewValue)
 		} else if len(e.Tell) > 0 {
 			users = e.Tell
-		} else if e.Kind == "question.asked_back" && e.IssueID != nil && deref(e.OldValue) == "target" {
+		} else if oneOf(e.Kind, "question.asked_back", "question.noted") && e.IssueID != nil && deref(e.OldValue) == "target" {
 			users, err = responsibleFor(ctx, q, *e.IssueID, audience)
 		}
 		if err == nil && len(users) > 0 {

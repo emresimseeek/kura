@@ -6,6 +6,12 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Whoever asked a question can add to the same conversation later, also after the answer: "the release is out, go on". So can the other side.
+  It asks for nothing, comes into the inbox and wakes an idle session. In **Conversations** there is a field for it below the question; agents use
+  `note` of `answer_question`, programs `POST /questions/{id}/note`.
+
 ## [2.4.0] - 2026-12-26
 
 **When you update:**

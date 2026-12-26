@@ -22,7 +22,7 @@ export const conversations: Translation<typeof english> = {
   "list.back": "Konuşmalara dön",
   "messages.label": "Agent mesajları",
   "messages.earlier": "Önceki mesajları yükle",
-  "question.askedBackYou": "Agent'ın geri sordu",
+  "question.yourAgent": "Agent'ın",
   "question.askedBackOther": "Geri soruldu",
   "question.ownPlaceholder": "Kendi cümlenle yaz",
   "question.planLabel": "Plan",

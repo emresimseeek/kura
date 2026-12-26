@@ -313,10 +313,11 @@ func (t *toolset) asking() {
 		Workspace  string `json:"workspace,omitempty"`
 		Answer     string `json:"answer" jsonschema:"answer or follow-up"`
 		AskBack    bool   `json:"ask_back,omitempty" jsonschema:"ask back"`
+		Note       bool   `json:"note,omitempty" jsonschema:"only news for the other side, also after the answer; needs question_id"`
 		ToPerson   bool   `json:"to_person,omitempty" jsonschema:"pass on"`
 		To         string `json:"to,omitempty" jsonschema:"person if passing on"`
 	}
-	add(t, "answer_question", adds, "Answer, ask back, or pass on an open question.",
+	add(t, "answer_question", adds, "Answer, ask back, or pass on an open question, or add news to one.",
 		func(ctx context.Context, c *call, in ans) (any, error) {
 			var (
 				ref string
@@ -347,7 +348,15 @@ func (t *toolset) asking() {
 			if err != nil {
 				return nil, err
 			}
-			x, err := c.s.AnswerOrAskBackAsAgent(ctx, c.a, ref, in.QuestionID, in.Answer, in.ToPerson, toID, in.AskBack)
+			var x service.Question
+			if in.Note {
+				if in.QuestionID == "" || in.AskBack || in.ToPerson || toID != "" {
+					return nil, refuse("note needs question_id and goes with none of ask_back, to_person and to")
+				}
+				x, err = c.s.NoteOnQuestion(ctx, c.a, in.QuestionID, in.Answer)
+			} else {
+				x, err = c.s.AnswerOrAskBackAsAgent(ctx, c.a, ref, in.QuestionID, in.Answer, in.ToPerson, toID, in.AskBack)
+			}
 			if err != nil {
 				return nil, err
 			}

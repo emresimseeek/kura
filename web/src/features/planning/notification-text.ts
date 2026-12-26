@@ -30,6 +30,7 @@ const byKind: Record<string, MessageKey> = {
   "question.corrected": "planning.inbox.questionCorrected",
   "question.plan_decided": "planning.inbox.questionPlanDecided",
   "question.asked_back": "planning.inbox.questionAskedBack",
+  "question.noted": "planning.inbox.questionNoted",
   "question.closed": "planning.inbox.questionClosed",
   "issue.children_done": "planning.inbox.childrenDone",
   "issue.planned": "planning.inbox.createdMany",
@@ -93,6 +94,7 @@ const questionKinds = new Set([
   "question.corrected",
   "question.plan_decided",
   "question.asked_back",
+  "question.noted",
   "question.closed",
 ]);
 
