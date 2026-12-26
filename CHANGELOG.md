@@ -7,6 +7,11 @@ number rises with every release, also for new features, and after 9 the middle o
 
 ## [Unreleased]
 
+### Added
+
+- A link to Kura that you share in WhatsApp, Slack or another chat shows a card with the logo and what the address says itself, such as the key of the
+  issue. Titles never stand there, because whoever draws the card is not signed in.
+
 ### Fixed
 
 - An HTML page in the wiki follows the light or dark look of Kura when it knows both. Until now it was always shown light.

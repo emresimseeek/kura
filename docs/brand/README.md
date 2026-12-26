@@ -24,7 +24,7 @@ mark is its doorway seen from above, with both doors swung open to form a K.
 | `../images/logo-light.svg`, `../images/logo-dark.svg` | Logo for light and dark backgrounds |
 | `../images/social.svg`, `../images/social.png` | Link preview, 1280 x 640 |
 
-The favicon and the PNG icons are also in `web/public`. Change both copies together.
+The favicon, the PNG icons and `social.png` are also in `web/public`. Change both copies together.
 
 ## Clear space and sizes
 

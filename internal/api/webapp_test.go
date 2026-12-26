@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"strings"
 	"testing"
 	"testing/fstest"
 )
@@ -29,7 +30,7 @@ func mustGzip(t *testing.T, raw []byte) []byte {
 func TestWebAppPrecompressed(t *testing.T) {
 	js := []byte("console.log('hello world');")
 	jsGz := mustGzip(t, js)
-	html := []byte(`<!doctype html><head><meta name="app-build" content="deadbeef01234567"></head>`)
+	html := []byte(`<!doctype html><head><title>Kura</title><meta name="app-build" content="deadbeef01234567"></head>` + strings.Repeat(" ", 2048))
 	htmlGz := mustGzip(t, html)
 
 	app := fstest.MapFS{
@@ -40,7 +41,7 @@ func TestWebAppPrecompressed(t *testing.T) {
 		t.Fatalf("buildOf = %q, want deadbeef01234567", got)
 	}
 
-	h := compressed(webApp(app))
+	h := compressed(webApp(app, "https://kura.example.com"))
 
 	t.Run("asset gzip", func(t *testing.T) {
 		req := httptest.NewRequest(http.MethodGet, "/assets/app-123.js", nil)
@@ -148,28 +149,40 @@ func TestWebAppPrecompressed(t *testing.T) {
 		}
 	})
 
-	t.Run("index fallback gzip and plain", func(t *testing.T) {
-		req := httptest.NewRequest(http.MethodGet, "/projects/OPS", nil)
+	t.Run("index with a card for shared links", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/w/ops/issue/OPS-12", nil)
 		req.Header.Set("Accept-Encoding", "gzip")
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, req)
 		if rec.Code != http.StatusOK || rec.Header().Get("Content-Encoding") != "gzip" ||
-			rec.Header().Get("Content-Type") != "text/html; charset=utf-8" ||
-			rec.Header().Get("Cache-Control") != "no-cache" || !bytes.Equal(rec.Body.Bytes(), htmlGz) {
-			t.Fatalf("unexpected gzip index response: code=%d headers=%v", rec.Code, rec.Header())
+			rec.Header().Get("Content-Type") != "text/html; charset=utf-8" || rec.Header().Get("Cache-Control") != "no-cache" {
+			t.Fatalf("unexpected index response: code=%d headers=%v", rec.Code, rec.Header())
+		}
+		page, err := gunzipBytes(rec.Body.Bytes())
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, want := range []string{
+			`<meta name="app-build" content="deadbeef01234567">`,
+			`<meta property="og:title" content="OPS-12 · Kura" />`,
+			`<meta property="og:image" content="https://kura.example.com/social.png" />`,
+		} {
+			if !strings.Contains(string(page), want) {
+				t.Errorf("the page lacks %s", want)
+			}
 		}
 
-		req2 := httptest.NewRequest(http.MethodGet, "/projects/OPS", nil)
+		// Text that somebody puts into a link never gets into the page.
+		req2 := httptest.NewRequest(http.MethodGet, "/w/ops/issue/%22%3E%3Cb%3Eevil", nil)
 		rec2 := httptest.NewRecorder()
 		h.ServeHTTP(rec2, req2)
-		if rec2.Code != http.StatusOK || rec2.Header().Get("Content-Encoding") != "" ||
-			!bytes.Equal(rec2.Body.Bytes(), html) {
+		if rec2.Code != http.StatusOK || rec2.Header().Get("Content-Encoding") != "" || strings.Contains(rec2.Body.String(), "evil") {
 			t.Fatalf("unexpected plain index response: code=%d headers=%v", rec2.Code, rec2.Header())
 		}
 	})
 
 	t.Run("missing web app behaves as dev mode", func(t *testing.T) {
-		empty := webApp(fstest.MapFS{".gitkeep": {}})
+		empty := webApp(fstest.MapFS{".gitkeep": {}}, "")
 		req := httptest.NewRequest(http.MethodGet, "/", nil)
 		rec := httptest.NewRecorder()
 		empty.ServeHTTP(rec, req)

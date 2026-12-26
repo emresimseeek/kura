@@ -79,7 +79,7 @@ func (srv *Server) oauthAuthorizePage(app fs.FS) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("Referrer-Policy", "no-referrer")
-		serveIndex(w, r, app)
+		serveIndex(w, r, app, srv.s.Cfg.BaseURL)
 	}
 }
 

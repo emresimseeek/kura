@@ -101,7 +101,7 @@ func New(s *service.Service, app fs.FS) *Server {
 	srv.Mux.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) {
 		writeError(w, http.StatusNotFound, "not_found", "There is no such endpoint")
 	})
-	srv.Mux.Handle("/", webApp(app))
+	srv.Mux.Handle("/", webApp(app, s.Cfg.BaseURL))
 
 	srv.handler = srv.logged(srv.secured(compressed(srv.authenticated(srv.Mux))))
 	return srv
@@ -360,7 +360,7 @@ func cacheControlOf(name string) string {
 	return "no-cache"
 }
 
-func webApp(app fs.FS) http.Handler {
+func webApp(app fs.FS, baseURL string) http.Handler {
 	files := http.FileServerFS(app)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
@@ -375,6 +375,10 @@ func webApp(app fs.FS) http.Handler {
 		if name != "" && name != "index.html" && name != ".gitkeep" && fs.ValidPath(name) {
 			if info, err := fs.Stat(app, name); err == nil && !info.IsDir() {
 				w.Header().Set("Cache-Control", cacheControlOf(name))
+				if r.URL.Path == linkCardImage {
+					// Some chats show the picture of a link card from its own address.
+					w.Header().Set("Cross-Origin-Resource-Policy", "cross-origin")
+				}
 				files.ServeHTTP(w, r)
 				return
 			}
@@ -388,25 +392,29 @@ func webApp(app fs.FS) http.Handler {
 			http.NotFound(w, r)
 			return
 		}
-		serveIndex(w, r, app)
+		serveIndex(w, r, app, baseURL)
 	})
 }
 
-func serveIndex(w http.ResponseWriter, r *http.Request, app fs.FS) {
-	if index, err := fs.ReadFile(app, "index.html"); err == nil {
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		if w.Header().Get("Cache-Control") == "" {
-			w.Header().Set("Cache-Control", "no-cache")
+func serveIndex(w http.ResponseWriter, r *http.Request, app fs.FS, baseURL string) {
+	index, err := fs.ReadFile(app, "index.html")
+	if err != nil {
+		var gz []byte
+		if gz, err = fs.ReadFile(app, "index.html.gz"); err == nil {
+			index, err = gunzipBytes(gz)
 		}
-		_, _ = w.Write(index)
+	}
+	if errors.Is(err, fs.ErrNotExist) {
+		http.Error(w, "The web app is not part of this build. Run the web build first.", http.StatusNotFound)
 		return
 	}
-	if gz, err := fs.ReadFile(app, "index.html.gz"); err == nil {
-		if w.Header().Get("Cache-Control") == "" {
-			w.Header().Set("Cache-Control", "no-cache")
-		}
-		servePrecompressed(w, r, "index.html", "text/html; charset=utf-8", gz)
+	if err != nil {
+		http.Error(w, "Invalid compressed asset", http.StatusInternalServerError)
 		return
 	}
-	http.Error(w, "The web app is not part of this build. Run the web build first.", http.StatusNotFound)
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	if w.Header().Get("Cache-Control") == "" {
+		w.Header().Set("Cache-Control", "no-cache")
+	}
+	_, _ = w.Write(withLinkCard(index, baseURL, r.URL.Path))
 }
