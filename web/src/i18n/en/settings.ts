@@ -777,4 +777,25 @@ export const settings = {
   "connect.copyCommand": "Copy command",
   "connect.copyConfig": "Copy configuration",
   "connect.copyUrl": "Copy server address",
+  "connect.stepWake": "Wake an idle session (optional)",
+  "connect.wakeNone": "This program hears about waiting questions and answers on its next call.",
+  "connect.wakeConnectFirst":
+    "Connect the program above first, then create a wake key for it here.",
+  "connect.wakeConnection": "Connection",
+  "connect.wakeCreate": "Create wake key",
+  "connect.wakeReplace": "Replace wake key",
+  "connect.wakeRemove": "Remove",
+  "connect.wakeActive": "Active wake key: {prefix}…",
+  "connect.wakeCreatedOnce":
+    "Shown once. Paste it when the command below asks for it; it can only check what waits for this connection.",
+  "connect.wakeCopyKey": "Copy wake key",
+  "connect.wakeCommandHint":
+    "Run this once to save the key in ~/.config/kura/wake-key (readable only by you) and set up the hook:",
+  "connect.hookWaiterNote":
+    "Starts a single background waiter per session (tested in stream-json mode; terminal not yet tried).",
+  "connect.hookCodexNote":
+    "Checks once at the end of a turn and before your next prompt. Run /hooks in Codex to review and trust it.",
+  "connect.hookOpencodeNote":
+    "Installs a local plugin that notifies idle sessions through the OpenCode API (not yet tried live).",
+  "connect.hookWindowsBashNote": "On Windows, run this command in Git Bash.",
 } as const;

@@ -6,6 +6,7 @@ import { instance, makeAccount, makeUser, makeWorkspace } from "@/test/fixtures"
 import { mockApi } from "@/test/mock-api";
 import { renderApp } from "@/test/render";
 import {
+  getProgramHookInstructions,
   getProgramInstructions,
   lastConnectProgram,
   parseConnectProgram,
@@ -156,6 +157,40 @@ describe("connect-programs helpers", () => {
 
     const other = getProgramInstructions("other", "https://kura.example.com", false);
     expect(other).toEqual({ kind: "url", url: "https://kura.example.com/mcp" });
+
+    const claudeHook = getProgramHookInstructions(
+      "claude code",
+      "https://kura.example.com/",
+      false,
+    );
+    expect(claudeHook.kind).toBe("command");
+    if (claudeHook.kind === "command") {
+      expect(claudeHook.command).toContain("/hooks/wake.sh");
+      expect(claudeHook.command).toContain("asyncRewake");
+      expect(claudeHook.command).not.toContain("kura_wk_");
+      expect(claudeHook.windowsNoteKey).toBeUndefined();
+    }
+
+    const codexHook = getProgramHookInstructions("codex", "https://kura.example.com", true);
+    expect(codexHook.kind).toBe("command");
+    if (codexHook.kind === "command") {
+      expect(codexHook.command).toContain("UserPromptSubmit");
+      expect(codexHook.command).toContain("wake.sh check");
+      expect(codexHook.windowsNoteKey).toBe("settings.connect.hookWindowsBashNote");
+    }
+
+    const ocHook = getProgramHookInstructions("opencode", "https://kura.example.com", false);
+    expect(ocHook.kind).toBe("command");
+    if (ocHook.kind === "command") {
+      expect(ocHook.command).toContain("/hooks/wake-plugin.mjs");
+    }
+
+    expect(getProgramHookInstructions("antigravity", "https://kura.example.com", false)).toEqual({
+      kind: "none",
+    });
+    expect(getProgramHookInstructions("other", "https://kura.example.com", false)).toEqual({
+      kind: "none",
+    });
   });
 
   it("parses query parameter values and resolves connection states", () => {

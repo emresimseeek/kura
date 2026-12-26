@@ -825,9 +825,11 @@ func (s *Service) ResetPassword(ctx context.Context, token, next, ip string) err
 				return err
 			}
 			if n > 0 {
+				wakeIDs := s.wakeEndedIDs(ctx, q, userID, false)
 				if err := dropOtherAccess(ctx, q, userID); err != nil {
 					return err
 				}
+				s.wakeEnded(q, wakeIDs...)
 			}
 		}
 		if err := s.replacePassword(ctx, q, userID, hash, ""); err != nil {
@@ -864,10 +866,12 @@ func (s *Service) replacePassword(ctx context.Context, q *store.Q, userID, hash,
 	if err := q.Exec(ctx, `DELETE FROM password_resets WHERE user_id = ?`, userID); err != nil {
 		return err
 	}
+	wakeIDs := s.wakeEndedIDs(ctx, q, userID, true)
 	if err := q.Exec(ctx, `UPDATE api_keys SET revoked_at = ? WHERE kind = 'browser' AND revoked_at IS NULL
 		AND user_id IN (SELECT id FROM users WHERE owner_id = ?)`, store.Now(), userID); err != nil {
 		return err
 	}
+	s.wakeEnded(q, wakeIDs...)
 	return s.endSessions(ctx, q, userID, "", keepSession)
 }
 
@@ -1404,12 +1408,13 @@ func (s *Service) revokeKey(ctx context.Context, q *store.Q, a Actor, id string)
 	if err := q.Exec(ctx, `UPDATE api_keys SET revoked_at = ? WHERE id = ?`, store.Now(), id); err != nil {
 		return err
 	}
+	s.wakeEnded(q, id)
 	return s.audit(ctx, q, a, "api_key.revoked", "api_key", id, nil)
 }
 
 // KeyActor resolves a bearer API key. RecordCall or UseKey note that it was used.
 func (s *Service) KeyActor(ctx context.Context, token, via, ip string) (Actor, error) {
-	if strings.HasPrefix(token, runnerTokenPrefix) || strings.HasPrefix(token, OAuthAccessPrefix) || strings.HasPrefix(token, OAuthRefreshPrefix) {
+	if strings.HasPrefix(token, runnerTokenPrefix) || strings.HasPrefix(token, OAuthAccessPrefix) || strings.HasPrefix(token, OAuthRefreshPrefix) || strings.HasPrefix(token, WakeKeyPrefix) {
 		return Actor{}, fail(401, "bad_key", "The API key is not valid")
 	}
 	return s.keyActorQ(ctx, s.DB.Q(), "k.key_hash = ? AND k.kind = 'key'", hashToken(token), via, ip)

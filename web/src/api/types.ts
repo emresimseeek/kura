@@ -238,6 +238,23 @@ export interface Session {
 
 export type ApiKeyScope = "read" | "write" | "delete";
 
+export interface WakeKeyStatus {
+  exists: boolean;
+  connection_id: string;
+  id?: string;
+  prefix?: string;
+  last_used_at?: number | null;
+  created_at?: number;
+}
+
+export interface WakeKeyCreated {
+  id: string;
+  connection_id: string;
+  prefix: string;
+  token: string;
+  created_at: number;
+}
+
 export interface ApiKey {
   id: string;
   user_id: string;

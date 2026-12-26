@@ -94,6 +94,17 @@ Add Kura's MCP URL, then start sign-in. Your browser opens the consent screen wh
 
 Tokens are refreshed automatically and can be revoked anytime from your connections list (or by revoking the `browser` row in `api_keys`).
 
+### Wake an idle session (optional hook)
+
+Programs that support hooks or plugins can listen to `POST /api/v1/wake/poll` with a narrow wake key (`kura_wk_...`) created on **Connect a program**. The key can call only that endpoint, ends automatically when its connection ends, and is stored in `~/.config/kura/wake-key` (mode `0600` on macOS and Linux, read interactively so it never appears in a command line or log). The hook strips user names and tokens from the folder's git remote URL before sending it.
+
+- **Claude Code**: installs `~/.config/kura/wake.sh` and registers `SessionStart` and `Stop` hooks with `asyncRewake: true` and `timeout: 3600` in `~/.claude/settings.json`. Exit code `2` writes a short notice with keys and counts to stderr to start a new turn, replacing any older waiter for the same session. Tried in `stream-json` mode with Claude Code 2.1.358; terminal mode not yet tried. On Windows, run the setup command in Git Bash.
+- **Codex**: installs `~/.config/kura/wake.sh` and registers synchronous `Stop` and `UserPromptSubmit` hooks (`timeout: 10`) in `$CODEX_HOME/hooks.json` (default `~/.codex/hooks.json`). Background hooks in Codex cannot start a new turn, so it checks once at the end of a turn and before your next prompt; an idle session hears it when you write. Run `/hooks` in Codex to review and trust the hooks. On Windows, run the setup command in Git Bash.
+- **OpenCode**: installs `~/.config/opencode/plugins/wake-plugin.mjs` to notify idle sessions through the OpenCode plugin API. Not yet tried live. On Windows, run the setup command in Git Bash.
+- **Antigravity and other clients**: no wake hook; they hear of waiting items on their next MCP call.
+
+The setup commands on **Connect a program** require `curl` and `python3` (and `jq` or `python3` at runtime for `wake.sh`). Without the hook, without network access, or after a key ends, sessions continue silently without retrying quickly.
+
 ### Use an API key (scripts and CI)
 
 For headless scripts and CI, send an API key as a bearer token:

@@ -435,6 +435,9 @@ func (s *Service) loadDatabase(ctx context.Context, name string, m manifest, oth
 		if m.Migration >= "0031_oauth_server" {
 			statements = append(statements, `DELETE FROM oauth_codes`, `DELETE FROM oauth_tokens`)
 		}
+		if m.Migration >= "0040_wake_keys" {
+			statements = append(statements, `DELETE FROM wake_sessions`)
+		}
 		if otherKey {
 			statements = append(statements, `DELETE FROM recovery_codes`, `DELETE FROM two_factor`, `UPDATE webhooks SET enabled = FALSE`)
 		}

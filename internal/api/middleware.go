@@ -28,6 +28,7 @@ type exchange struct {
 	ip, agent string
 	actor     service.Actor
 	runner    service.RunnerActor
+	wake      service.WakeActor
 }
 
 type exchangeKey struct{}
@@ -45,6 +46,9 @@ func ActorOf(ctx context.Context) service.Actor { return exchangeOf(ctx).actor }
 
 // RunnerOf returns the paired runner caller for /runner/* routes.
 func RunnerOf(ctx context.Context) service.RunnerActor { return exchangeOf(ctx).runner }
+
+// WakeOf returns the narrow wake caller for POST /wake/poll.
+func WakeOf(ctx context.Context) service.WakeActor { return exchangeOf(ctx).wake }
 
 type statusWriter struct {
 	http.ResponseWriter
@@ -176,6 +180,33 @@ func (srv *Server) authenticated(next http.Handler) http.Handler {
 		if !isAPI(r.URL.Path) {
 			next.ServeHTTP(w, r)
 			return
+		}
+		if r.URL.Path == prefix+"/wake/poll" && r.Method == http.MethodPost {
+			// Only wake keys open POST /wake/poll; cookies, API keys, OAuth tokens, and runner tokens are rejected.
+			header := r.Header.Get("Authorization")
+			scheme, token, _ := strings.Cut(header, " ")
+			if header == "" || !strings.EqualFold(scheme, "Bearer") {
+				writeError(w, http.StatusUnauthorized, "unauthenticated", "Use Authorization: Bearer with a wake key")
+				return
+			}
+			x := exchangeOf(r.Context())
+			wa, err := srv.s.WakeKeyActor(r.Context(), strings.TrimSpace(token), x.ip)
+			if err != nil {
+				srv.writeFailure(w, err)
+				return
+			}
+			x.wake = wa
+			x.actor = service.Actor{Via: "wake", IP: x.ip}
+			r.Body = http.MaxBytesReader(w, r.Body, maxWakeBody)
+			next.ServeHTTP(w, r)
+			return
+		}
+		if header := r.Header.Get("Authorization"); header != "" {
+			if scheme, token, _ := strings.Cut(header, " "); strings.EqualFold(scheme, "Bearer") &&
+				strings.HasPrefix(strings.TrimSpace(token), service.WakeKeyPrefix) {
+				writeError(w, http.StatusUnauthorized, "bad_key", "This wake key can only call POST /api/v1/wake/poll")
+				return
+			}
 		}
 		if isGitMessage(r.URL.Path) {
 			// Whoever sends it is nobody here, whatever cookies or keys come along.

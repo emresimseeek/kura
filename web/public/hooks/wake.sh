@@ -1,0 +1,411 @@
+#!/bin/sh
+# Long-poll or check Kura for waiting items without leaving duplicate processes
+# or exposing the wake key in command-line arguments or logs.
+# Usage: wake.sh [wait|check] [url]
+# Reads the hook event JSON from stdin and the wake key from $KURA_WAKE_DIR/wake-key
+# (default ~/.config/kura/wake-key, mode 0600 or 0400).
+
+set -u
+
+MODE="${1:-wait}"
+URL="${2:-${KURA_WAKE_URL:-}}"
+STATE_DIR="${KURA_WAKE_DIR:-${HOME:-}/.config/kura}"
+KEY_FILE="$STATE_DIR/wake-key"
+if [ -z "$URL" ] && [ -f "$STATE_DIR/wake-url" ]; then
+  IFS= read -r URL < "$STATE_DIR/wake-url" || true
+fi
+
+# Never disturb the session when unconfigured or missing prerequisites.
+[ -n "$URL" ] || exit 0
+case "$URL" in
+  https://*|http://*) ;;
+  *) exit 0 ;;
+esac
+[ -f "$KEY_FILE" ] || exit 0
+command -v curl >/dev/null 2>&1 || exit 0
+
+if command -v jq >/dev/null 2>&1; then
+  PARSER="jq"
+elif command -v python3 >/dev/null 2>&1; then
+  PARSER="python3"
+else
+  exit 0
+fi
+
+# Require owner-only permissions on the key file (no group/other bits) on Unix.
+case "$(uname -s 2>/dev/null || true)" in
+  MINGW*|MSYS*|CYGWIN*) ;;
+  *)
+    PERMS=""
+    if PERMS=$(stat -c '%a' "$KEY_FILE" 2>/dev/null); then
+      :
+    elif PERMS=$(stat -f '%Lp' "$KEY_FILE" 2>/dev/null); then
+      :
+    else
+      exit 0
+    fi
+    case "$PERMS" in
+      400|600) ;;
+      *) exit 0 ;;
+    esac
+    ;;
+esac
+
+IFS= read -r KEY < "$KEY_FILE" || true
+KEY=$(printf '%s' "$KEY" | tr -d '\r\n"\\')
+[ -n "$KEY" ] || exit 0
+
+INPUT=$(cat 2>/dev/null || true)
+[ -n "$INPUT" ] || exit 0
+
+json_get() {
+  field="$1"
+  if [ "$PARSER" = "jq" ]; then
+    printf '%s' "$INPUT" | jq -r --arg f "$field" '.[$f] // "" | tostring' 2>/dev/null || true
+  else
+    printf '%s' "$INPUT" | python3 -c '
+import json, sys
+try:
+    d = json.load(sys.stdin)
+    v = d.get(sys.argv[1], "")
+    if isinstance(v, bool):
+        print("true" if v else "false")
+    elif v is None:
+        print("")
+    else:
+        print(str(v))
+except Exception:
+    print("")
+' "$field" 2>/dev/null || true
+  fi
+}
+
+SESSION_ID=$(json_get session_id)
+CWD=$(json_get cwd)
+EVENT=$(json_get hook_event_name)
+STOP_ACTIVE=$(json_get stop_hook_active)
+
+[ -n "$SESSION_ID" ] || exit 0
+if [ "$MODE" = "check" ] && [ "$EVENT" = "Stop" ] && [ "$STOP_ACTIVE" = "true" ]; then
+  exit 0
+fi
+
+# Read the folder's git remote URL and strip user name, token, query, and fragment.
+strip_repo_url() {
+  raw="$1"
+  [ -n "$raw" ] || return 0
+  if [ "$PARSER" = "python3" ]; then
+    python3 -c '
+import re, sys
+from urllib.parse import urlsplit, urlunsplit
+s = sys.argv[1].strip()
+if not s:
+    sys.exit(0)
+if "://" in s:
+    p = urlsplit(s)
+    netloc = p.hostname or ""
+    if p.port:
+        netloc = f"{netloc}:{p.port}"
+    path = re.sub(r"\.git$", "", p.path.rstrip("/"), flags=re.I)
+    print(urlunsplit((p.scheme, netloc, path, "", "")))
+else:
+    s = re.split(r"[?#]", s, 1)[0]
+    if "@" in s:
+        s = s.rsplit("@", 1)[1]
+    m = re.match(r"^([^:/]+):(.+)$", s)
+    if m:
+        s = f"{m.group(1)}/{m.group(2)}"
+    s = re.sub(r"\.git$", "", s.rstrip("/"), flags=re.I)
+    print(s)
+' "$raw" 2>/dev/null || true
+  else
+    printf '%s' "$raw" | sed -E \
+      -e 's/[?#].*$//' \
+      -e 's#^([a-zA-Z][a-zA-Z0-9+.-]*://)[^/@]+@#\1#' \
+      -e 's#^[^@/:]+@([^:/]+):(.+)$#\1/\2#' \
+      -e 's#/*$##' \
+      -e 's#\.[gG][iI][tT]$##'
+  fi
+}
+
+REPO=""
+if [ -n "$CWD" ] && [ -d "$CWD" ] && command -v git >/dev/null 2>&1; then
+  RAW_REPO=$(git -C "$CWD" remote get-url origin 2>/dev/null || true)
+  if [ -n "$RAW_REPO" ]; then
+    REPO=$(strip_repo_url "$RAW_REPO")
+  fi
+fi
+
+build_body() {
+  wsec="$1"
+  active="$2"
+  if [ "$PARSER" = "jq" ]; then
+    jq -nc --arg sid "$SESSION_ID" --arg repo "$REPO" --argjson ws "$wsec" --argjson act "$active" \
+      '{session_id: $sid, repo: $repo, wait_seconds: $ws, active: $act}'
+  else
+    python3 -c '
+import json, sys
+print(json.dumps({
+    "session_id": sys.argv[1],
+    "repo": sys.argv[2],
+    "wait_seconds": int(sys.argv[3]),
+    "active": sys.argv[4] == "true",
+}))
+' "$SESSION_ID" "$REPO" "$wsec" "$active"
+  fi
+}
+
+format_notice() {
+  file="$1"
+  if [ "$PARSER" = "jq" ]; then
+    jq -r '
+      def plural($n; $s; $p): if $n == 1 then "\($n) \($s)" else "\($n) \($p)" end;
+      if (.count // 0) <= 0 then ""
+      else
+        ([
+          (if (.questions // 0) > 0 then plural(.questions; "question"; "questions") else empty end),
+          (if (.plans // 0) > 0 then plural(.plans; "plan"; "plans") else empty end)
+        ] | join(" and ")) as $what |
+        ([(.items // [])[] | (.key // "" | if . == "" then .id else . end)] | .[0:10] | join(", ")) as $keys |
+        if $keys == "" then "Kura: \($what) waiting for your owner. Call get_task to inspect."
+        else "Kura: \($what) waiting for your owner: \($keys). Call get_task to inspect."
+        end
+      end
+    ' "$file" 2>/dev/null || true
+  else
+    python3 -c '
+import json, sys
+try:
+    d = json.load(sys.stdin)
+except Exception:
+    sys.exit(0)
+if (d.get("count") or 0) <= 0:
+    sys.exit(0)
+parts = []
+qn = d.get("questions") or 0
+pn = d.get("plans") or 0
+if qn > 0:
+    parts.append(f"{qn} question" if qn == 1 else f"{qn} questions")
+if pn > 0:
+    parts.append(f"{pn} plan" if pn == 1 else f"{pn} plans")
+what = " and ".join(parts) or f"{d.get(\"count\")} items"
+keys = [((it.get("key") or it.get("id") or "")) for it in (d.get("items") or [])[:10]]
+keys = [k for k in keys if k]
+if keys:
+    print(f"Kura: {what} waiting for your owner: " + ", ".join(keys) + ". Call get_task to inspect.")
+else:
+    print(f"Kura: {what} waiting for your owner. Call get_task to inspect.")
+' < "$file" 2>/dev/null || true
+  fi
+}
+
+json_field() {
+  file="$1"
+  field="$2"
+  if [ "$PARSER" = "jq" ]; then
+    jq -r --arg f "$field" '.[$f] // "" | tostring' "$file" 2>/dev/null || true
+  else
+    python3 -c '
+import json, sys
+try:
+    d = json.load(sys.stdin)
+    v = d.get(sys.argv[1], "")
+    if isinstance(v, bool):
+        print("true" if v else "false")
+    elif v is None:
+        print("")
+    else:
+        print(str(v))
+except Exception:
+    print("")
+' "$field" < "$file" 2>/dev/null || true
+  fi
+}
+
+emit_check_json() {
+  ev="$1"
+  msg="$2"
+  if [ "$PARSER" = "jq" ]; then
+    if [ "$ev" = "Stop" ]; then
+      jq -nc --arg r "$msg" '{decision: "block", reason: $r}'
+    else
+      jq -nc --arg ev "$ev" --arg r "$msg" '{hookSpecificOutput: {hookEventName: $ev, additionalContext: $r}}'
+    fi
+  else
+    python3 -c '
+import json, sys
+ev, msg = sys.argv[1], sys.argv[2]
+if ev == "Stop":
+    print(json.dumps({"decision": "block", "reason": msg}))
+else:
+    print(json.dumps({"hookSpecificOutput": {"hookEventName": ev, "additionalContext": msg}}))
+' "$ev" "$msg"
+  fi
+}
+
+mkdir -p "$STATE_DIR" 2>/dev/null || exit 0
+chmod 700 "$STATE_DIR" 2>/dev/null || true
+
+RESP_FILE=$(mktemp "$STATE_DIR/.wake-resp.XXXXXX" 2>/dev/null) || exit 0
+CURL_PID=""
+SLEEP_PID=""
+PID_FILE=""
+
+cleanup() {
+  if [ -n "$CURL_PID" ]; then
+    kill -TERM "$CURL_PID" 2>/dev/null || true
+    wait "$CURL_PID" 2>/dev/null || true
+    CURL_PID=""
+  fi
+  if [ -n "$SLEEP_PID" ]; then
+    kill -TERM "$SLEEP_PID" 2>/dev/null || true
+    wait "$SLEEP_PID" 2>/dev/null || true
+    SLEEP_PID=""
+  fi
+  rm -f "$RESP_FILE" 2>/dev/null || true
+  if [ -n "$PID_FILE" ] && [ -f "$PID_FILE" ]; then
+    cur_pid=""
+    IFS=' ' read -r cur_pid _ < "$PID_FILE" 2>/dev/null || true
+    if [ "$cur_pid" = "$$" ]; then
+      rm -f "$PID_FILE" 2>/dev/null || true
+    fi
+  fi
+}
+
+trap 'cleanup; exit 0' INT TERM HUP
+trap 'cleanup' EXIT
+
+if [ "$MODE" = "check" ]; then
+  BODY=$(build_body 0 true) || exit 0
+  CODE=$(printf 'header = "Authorization: Bearer %s"\n' "$KEY" | \
+    curl -sS --max-time 4 -o "$RESP_FILE" -w '%{http_code}' \
+      -X POST -H 'Content-Type: application/json' \
+      --data "$BODY" --config - "$URL" 2>/dev/null) || CODE="000"
+  if [ "$CODE" = "200" ]; then
+    NOTICE=$(format_notice "$RESP_FILE")
+    if [ -n "$NOTICE" ]; then
+      emit_check_json "$EVENT" "$NOTICE"
+    fi
+  fi
+  exit 0
+fi
+
+# Hash session_id so PID file names stay safe and short.
+if command -v sha256sum >/dev/null 2>&1; then
+  SESS_HASH=$(printf '%s' "$SESSION_ID" | sha256sum | cut -d' ' -f1)
+elif command -v shasum >/dev/null 2>&1; then
+  SESS_HASH=$(printf '%s' "$SESSION_ID" | shasum -a 256 | cut -d' ' -f1)
+else
+  SESS_HASH=$(printf '%s' "$SESSION_ID" | cksum | tr ' ' '_')
+fi
+
+PID_FILE="$STATE_DIR/wake-$SESS_HASH.pid"
+LOCK_DIR="$STATE_DIR/wake-$SESS_HASH.lock"
+
+# Acquire a short per-session lock so replacing an older waiter is atomic.
+LOCK_HELD=0
+tries=0
+while [ "$tries" -lt 10 ]; do
+  if mkdir "$LOCK_DIR" 2>/dev/null; then
+    LOCK_HELD=1
+    break
+  fi
+  # Clear a stale lock left by a killed process.
+  if [ -f "$LOCK_DIR/pid" ]; then
+    lpid=""
+    IFS= read -r lpid < "$LOCK_DIR/pid" 2>/dev/null || true
+    if [ -n "$lpid" ] && ! kill -0 "$lpid" 2>/dev/null; then
+      rm -rf "$LOCK_DIR" 2>/dev/null || true
+      continue
+    fi
+  fi
+  tries=$((tries + 1))
+  sleep 0.05 2>/dev/null || sleep 1
+done
+if [ "$LOCK_HELD" = "1" ]; then
+  printf '%s\n' "$$" > "$LOCK_DIR/pid" 2>/dev/null || true
+  if [ -f "$PID_FILE" ]; then
+    old_pid=""
+    old_curl=""
+    IFS=' ' read -r old_pid old_curl < "$PID_FILE" 2>/dev/null || true
+    if [ -n "$old_curl" ] && [ "$old_curl" != "$$" ]; then
+      kill -TERM "$old_curl" 2>/dev/null || true
+    fi
+    if [ -n "$old_pid" ] && [ "$old_pid" != "$$" ]; then
+      kill -TERM "$old_pid" 2>/dev/null || true
+    fi
+  fi
+  TMP_PID="$PID_FILE.$$"
+  printf '%s %s\n' "$$" "" > "$TMP_PID" 2>/dev/null && mv -f "$TMP_PID" "$PID_FILE" 2>/dev/null || true
+  rm -rf "$LOCK_DIR" 2>/dev/null || true
+else
+  # Another instance is actively replacing right now; avoid running two waiters.
+  exit 0
+fi
+
+ACTIVE="true"
+ERRS=0
+POLL=0
+MAX_POLLS=130
+
+while [ "$POLL" -lt "$MAX_POLLS" ]; do
+  # Exit quietly if a newer hook for this session took over.
+  if [ -f "$PID_FILE" ]; then
+    cur_pid=""
+    IFS=' ' read -r cur_pid _ < "$PID_FILE" 2>/dev/null || true
+    if [ -n "$cur_pid" ] && [ "$cur_pid" != "$$" ]; then
+      exit 0
+    fi
+  fi
+  POLL=$((POLL + 1))
+  BODY=$(build_body 25 "$ACTIVE") || exit 0
+  ACTIVE="false"
+  CODE_FILE="$RESP_FILE.code"
+  : > "$RESP_FILE"
+  : > "$CODE_FILE"
+  (
+    printf 'header = "Authorization: Bearer %s"\n' "$KEY" | \
+      curl -sS --max-time 35 -o "$RESP_FILE" -w '%{http_code}' \
+        -X POST -H 'Content-Type: application/json' \
+        --data "$BODY" --config - "$URL" > "$CODE_FILE" 2>/dev/null
+  ) &
+  CURL_PID=$!
+  TMP_PID="$PID_FILE.$$"
+  printf '%s %s\n' "$$" "$CURL_PID" > "$TMP_PID" 2>/dev/null && mv -f "$TMP_PID" "$PID_FILE" 2>/dev/null || true
+  wait "$CURL_PID" 2>/dev/null || true
+  CURL_PID=""
+  CODE=""
+  IFS= read -r CODE < "$CODE_FILE" 2>/dev/null || true
+  rm -f "$CODE_FILE" 2>/dev/null || true
+
+  case "$CODE" in
+    200)
+      ERRS=0
+      REPLACED=$(json_field "$RESP_FILE" replaced)
+      if [ "$REPLACED" = "true" ]; then
+        exit 0
+      fi
+      NOTICE=$(format_notice "$RESP_FILE")
+      if [ -n "$NOTICE" ]; then
+        printf '%s\n' "$NOTICE" >&2
+        exit 2
+      fi
+      ;;
+    401|403|404)
+      exit 0
+      ;;
+    *)
+      ERRS=$((ERRS + 1))
+      if [ "$ERRS" -ge 3 ]; then
+        exit 0
+      fi
+      DELAY=$((ERRS * 15))
+      sleep "$DELAY" &
+      SLEEP_PID=$!
+      wait "$SLEEP_PID" 2>/dev/null || true
+      SLEEP_PID=""
+      ;;
+  esac
+done
+
+exit 0

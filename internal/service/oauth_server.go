@@ -802,6 +802,7 @@ func (s *Service) exchangeOAuthCode(ctx context.Context, in OAuthTokenInput, ip 
 				if n, err := q.ExecN(ctx, `UPDATE api_keys SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL`, now, *row.APIKeyID); err != nil {
 					return err
 				} else if n > 0 {
+					s.wakeEnded(q, *row.APIKeyID)
 					if err := s.audit(ctx, q, owner, "oauth.code_reused", "api_key", *row.APIKeyID, map[string]any{"client": row.ClientName}); err != nil {
 						return err
 					}
@@ -865,6 +866,7 @@ func (s *Service) exchangeOAuthCode(ctx context.Context, in OAuthTokenInput, ip 
 			if err := q.Exec(ctx, `UPDATE api_keys SET revoked_at = ? WHERE id = ?`, now, oldID); err != nil {
 				return err
 			}
+			s.wakeEnded(q, oldID)
 			if err := s.audit(ctx, q, owner, "oauth.ended", "api_key", oldID, map[string]any{"reason": "replaced", "computer": row.Computer}); err != nil {
 				return err
 			}
@@ -1110,6 +1112,7 @@ func (s *Service) refreshOAuthToken(ctx context.Context, in OAuthTokenInput, ip 
 		if err := q.Exec(ctx, `UPDATE api_keys SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL`, now, tok.APIKeyID); err != nil {
 			return err
 		}
+		s.wakeEnded(q, tok.APIKeyID)
 		if err := s.audit(ctx, q, Actor{UserID: ownerID, Via: "web", IP: ip}, "oauth.refresh_reused", "api_key", tok.APIKeyID, nil); err != nil {
 			return err
 		}
@@ -1154,6 +1157,7 @@ func (s *Service) RevokeOAuthToken(ctx context.Context, token, ip string) error 
 		if n, err := q.ExecN(ctx, `UPDATE api_keys SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL`, now, row.APIKeyID); err != nil {
 			return err
 		} else if n > 0 {
+			s.wakeEnded(q, row.APIKeyID)
 			return s.audit(ctx, q, Actor{UserID: row.OwnerID, Via: "web", IP: ip}, "oauth.ended", "api_key", row.APIKeyID, map[string]any{"reason": "revoked"})
 		}
 		return nil

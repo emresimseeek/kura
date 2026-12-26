@@ -62,14 +62,16 @@ type Service struct {
 	// hashing and importing hold one value for each that runs.
 	hashing, importing chan struct{}
 	// hashMemory is what a new password hash needs, in KiB.
-	hashMemory  uint32
-	calls       callLog
-	waiting     waitingQuestions
-	mailbox     mailboxHub
-	git         gitClients
-	oidc        oidcState
-	runners     runnerHub
-	pollTimeout time.Duration
+	hashMemory      uint32
+	calls           callLog
+	waiting         waitingQuestions
+	mailbox         mailboxHub
+	wake            wakeHub
+	git             gitClients
+	oidc            oidcState
+	runners         runnerHub
+	pollTimeout     time.Duration
+	wakePollTimeout time.Duration
 }
 
 func New(db *store.DB, cfg config.Config, log *slog.Logger, version string) (*Service, error) {

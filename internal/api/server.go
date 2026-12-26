@@ -92,6 +92,7 @@ func New(s *service.Service, app fs.FS) *Server {
 	registerBrain(r)
 	registerErrorSources(r)
 	registerOAuth(r, app)
+	registerWake(r)
 
 	srv.Mux.HandleFunc("GET /api/openapi.json", srv.openAPI())
 	srv.Mux.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) {
@@ -151,7 +152,7 @@ func compressed(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Messages are answered before their work is done, and compressing holds an answer back.
 		// Project exports are already prepared on disk (optionally gzipped) with Content-Length set.
-		if r.URL.Path == prefix+"/live" || r.URL.Path == prefix+"/runner/poll" || isGitMessage(r.URL.Path) || isExport(r.URL.Path) {
+		if r.URL.Path == prefix+"/live" || r.URL.Path == prefix+"/runner/poll" || r.URL.Path == prefix+"/wake/poll" || isGitMessage(r.URL.Path) || isExport(r.URL.Path) {
 			next.ServeHTTP(w, r)
 			return
 		}

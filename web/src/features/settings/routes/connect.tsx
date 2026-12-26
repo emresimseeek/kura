@@ -1,10 +1,10 @@
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate, useSearch } from "@tanstack/react-router";
 import { Check, Copy } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "@/api/client";
 import { keys } from "@/api/keys";
-import type { ApiKey } from "@/api/types";
+import type { ApiKey, WakeKeyCreated, WakeKeyStatus } from "@/api/types";
 import { useWorkspaces } from "@/api/workspaces";
 import { ProgramLogo } from "@/components/agent-programs";
 import { Button } from "@/components/ui/button";
@@ -18,7 +18,10 @@ import {
   type ConnectProgramId,
   connectPrograms,
   findConnectProgram,
+  findProgramConnections,
+  getProgramHookInstructions,
   getProgramInstructions,
+  type HookInstructions,
   lastConnectProgram,
   type ProgramInstructions,
   parseConnectProgram,
@@ -60,6 +63,10 @@ export default function ConnectRoute() {
     () => getProgramInstructions(selected, window.location.origin, isWindows),
     [selected],
   );
+  const hookInstructions = useMemo(
+    () => getProgramHookInstructions(selected, window.location.origin, isWindows),
+    [selected],
+  );
 
   const pollQuery = useQuery({
     queryKey: connectKeysQueryKey,
@@ -82,6 +89,10 @@ export default function ConnectRoute() {
 
   const state = resolveConnectState(pollQuery.data, selected, newestBefore.current, ownersById);
   const connected = state === "connected";
+  const programConnections = useMemo(
+    () => findProgramConnections(pollQuery.data, selected, ownersById),
+    [pollQuery.data, selected, ownersById],
+  );
 
   // Re-fetch workspace members once when a brand-new connection points to an agent not cached yet.
   useEffect(() => {
@@ -219,6 +230,14 @@ export default function ConnectRoute() {
               onCheckAgain={checkAgain}
             />
           </div>
+        </Step>
+
+        <Step number={4} title={t("settings.connect.stepWake")}>
+          <WakeSection
+            key={selected}
+            instructions={hookInstructions}
+            connections={programConnections}
+          />
         </Step>
       </div>
     </SettingsPage>
@@ -423,6 +442,127 @@ function StatusLine({
             ? t("settings.connect.waitingOther")
             : t("settings.connect.waiting", { program: programName })}
       </span>
+    </div>
+  );
+}
+
+function WakeSection({
+  instructions,
+  connections,
+}: {
+  instructions: HookInstructions;
+  connections: ApiKey[];
+}) {
+  const queryClient = useQueryClient();
+  const [selectedConnId, setSelectedConnId] = useState<string>("");
+  const [createdToken, setCreatedToken] = useState<WakeKeyCreated | null>(null);
+
+  const activeConn =
+    connections.find((item) => item.id === selectedConnId) ?? connections[0] ?? null;
+  const connId = activeConn?.id ?? "";
+  const wakeKeyQueryKey = [...keys.apiKeys, connId, "wake-key"] as const;
+
+  const statusQuery = useQuery({
+    queryKey: wakeKeyQueryKey,
+    queryFn: ({ signal }) =>
+      api.get<WakeKeyStatus>(`/me/api-keys/${connId}/wake-key`, undefined, signal),
+    enabled: instructions.kind === "command" && connId !== "",
+  });
+
+  const createMutation = useMutation({
+    mutationFn: (id: string) => api.post<WakeKeyCreated>(`/me/api-keys/${id}/wake-key`),
+    onSuccess: (created) => {
+      setCreatedToken(created);
+      void queryClient.invalidateQueries({
+        queryKey: [...keys.apiKeys, created.connection_id, "wake-key"],
+      });
+    },
+  });
+
+  const deleteMutation = useMutation({
+    mutationFn: (id: string) => api.delete<void>(`/me/api-keys/${id}/wake-key`),
+    onSuccess: (_data, id) => {
+      setCreatedToken((prev) => (prev?.connection_id === id ? null : prev));
+      void queryClient.invalidateQueries({ queryKey: [...keys.apiKeys, id, "wake-key"] });
+    },
+  });
+
+  if (instructions.kind === "none") {
+    return <p className="text-muted-foreground">{t("settings.connect.wakeNone")}</p>;
+  }
+
+  const status = statusQuery.data;
+  const hasKey = Boolean(status?.exists);
+
+  return (
+    <div className="grid gap-3">
+      <p className="text-muted-foreground">{t(instructions.noteKey)}</p>
+      {instructions.windowsNoteKey && (
+        <p className="text-muted-foreground">{t(instructions.windowsNoteKey)}</p>
+      )}
+
+      {connections.length === 0 ? (
+        <p className="text-muted-foreground">{t("settings.connect.wakeConnectFirst")}</p>
+      ) : (
+        <div className="grid gap-3">
+          <div className="flex flex-wrap items-center gap-2">
+            {connections.length > 1 && (
+              <label className="flex items-center gap-2 text-muted-foreground text-sm">
+                <span>{t("settings.connect.wakeConnection")}</span>
+                <select
+                  value={connId}
+                  onChange={(event) => {
+                    setSelectedConnId(event.target.value);
+                    setCreatedToken(null);
+                  }}
+                  className="h-8 rounded-md border border-border bg-background px-2.5 text-foreground text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  {connections.map((item) => (
+                    <option key={item.id} value={item.id}>
+                      {item.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={createMutation.isPending || deleteMutation.isPending}
+              onClick={() => createMutation.mutate(connId)}
+            >
+              {hasKey ? t("settings.connect.wakeReplace") : t("settings.connect.wakeCreate")}
+            </Button>
+            {hasKey && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                disabled={createMutation.isPending || deleteMutation.isPending}
+                onClick={() => deleteMutation.mutate(connId)}
+              >
+                {t("settings.connect.wakeRemove")}
+              </Button>
+            )}
+            {hasKey && status?.prefix && (
+              <span className="text-muted-foreground text-xs tabular-nums">
+                {t("settings.connect.wakeActive", { prefix: status.prefix })}
+              </span>
+            )}
+          </div>
+
+          {createdToken && createdToken.connection_id === connId && (
+            <div className="grid gap-2">
+              <p className="text-muted-foreground">{t("settings.connect.wakeCreatedOnce")}</p>
+              <CodeBox value={createdToken.token} copyLabel={t("settings.connect.wakeCopyKey")} />
+            </div>
+          )}
+        </div>
+      )}
+
+      <p className="text-muted-foreground">{t("settings.connect.wakeCommandHint")}</p>
+      <CodeBox value={instructions.command} copyLabel={t("settings.connect.copyCommand")} />
     </div>
   );
 }
