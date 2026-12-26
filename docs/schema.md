@@ -259,11 +259,28 @@ thing is renamed.
 ## Search
 
 One index covers issues, pages and comments. `search_documents` has one row per
-text: (kind, id) PK, workspace_id, project_id, issue_id, page_id, title, body.
+text: unique `(kind, id)`, `workspace_id`, `project_id`, `issue_id`, `page_id`,
+`title`, `body`, and `sort_at` (Unix ms of the last title or body change,
+added in migration `0045` with a backfill from issue/page `updated_at` and
+comment `edited_at`/`created_at`, and a live current-time default so older
+instances keep inserting rows during a rolling upgrade).
 
-- SQLite: an FTS5 table, `search_fts`, kept up to date by triggers.
+- SQLite: an explicit `seq INTEGER PRIMARY KEY` (so `VACUUM` cannot renumber
+  rowids), an FTS5 table `search_fts` (`content_rowid = 'seq'`), and triggers
+  with `search_documents_update` narrowed to `AFTER UPDATE OF title, body` so
+  metadata updates never rewrite FTS5. There is no date index on SQLite;
+  bounded newest-first walks order by `search_fts.rowid DESC`, and `IndexDoc`
+  deletes and re-inserts a row when its title or body changes so it receives
+  a new highest `seq`.
 - PostgreSQL: a generated `tsvector` column `tsv` (`simple` configuration) on
-  `search_documents`, with a GIN index.
+  `search_documents` with a GIN index (`search_documents_tsv`), plus
+  `search_documents_workspace_sort (workspace_id, sort_at DESC)` and
+  `search_documents_project_sort (project_id, sort_at DESC)` so bounded
+  newest-first walks stop early for both wide and single-project searches.
+
+Dumps exclude SQLite's `seq` and write `search_documents` ordered by
+`(sort_at, kind, id)` so both databases keep identical dump schemas and
+loading into SQLite assigns `seq` in last-text-change order.
 
 Text is normalized in Go before indexing and before querying, including the
 Turkish dotted and dotless i, so both databases return the same matches.
