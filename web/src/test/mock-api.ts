@@ -6,6 +6,7 @@ export interface ApiCall {
   path: string;
   query: Record<string, string>;
   body: unknown;
+  signal?: AbortSignal;
 }
 
 /** An answer: any JSON value, undefined for 204, undoable(...), or problem(...) for an error. */
@@ -53,11 +54,13 @@ export function mockApi(routes: Record<string, Answer>): ApiCall[] {
       path: url.pathname.replace("/api/v1", ""),
       query: Object.fromEntries(url.searchParams),
       body: typeof init.body === "string" ? JSON.parse(init.body) : init.body,
+      signal: init.signal ?? undefined,
     };
     calls.push(call);
     const name = `${call.method} ${call.path}`;
     const route = name in routes ? routes[name] : problem(404, "not_found");
     const given = typeof route === "function" ? await route(call) : route;
+    if (given instanceof Response) return given;
     const result = given instanceof Undoable ? given.answer : given;
     const headers = given instanceof Undoable ? { "Kura-Change": given.action } : undefined;
     if (result === undefined) return new Response(null, { status: 204, headers });

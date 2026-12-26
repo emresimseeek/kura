@@ -8,7 +8,7 @@ import {
   makeProjectDetail,
   makeWorkspace,
 } from "@/test/fixtures";
-import { mockApi } from "@/test/mock-api";
+import { type ApiCall, mockApi } from "@/test/mock-api";
 import { renderApp } from "@/test/render";
 
 const lamp: Partial<SearchResult> = {
@@ -114,5 +114,87 @@ describe("command palette", () => {
         prefer_project_id: "project-1",
       });
     });
+  });
+
+  it("waits 80 ms after typing, aborts older requests, and ignores late answers", async () => {
+    const requests: {
+      q: string;
+      signal?: AbortSignal;
+      resolve: (items: Partial<SearchResult>[]) => void;
+    }[] = [];
+    mockApi({
+      "GET /instance": instance,
+      "GET /me": makeAccount(),
+      "GET /me/notifications": { unread: 0, items: [] },
+      "GET /workspaces": [makeWorkspace()],
+      "GET /workspaces/workspace-1/projects": [makeProject()],
+      "GET /projects/project-1": makeProjectDetail(),
+      "GET /workspaces/workspace-1/issues": { items: [], total: 0 },
+      "GET /workspaces/workspace-1/members": [],
+      "GET /workspaces/workspace-1/labels": [],
+      "GET /workspaces/workspace-1/filters": [],
+      "GET /workspaces/workspace-1/search": ({ query, signal }: ApiCall) =>
+        new Promise((resolve) => {
+          requests.push({
+            q: query.q ?? "",
+            signal,
+            resolve: (items) => resolve(Response.json(items)),
+          });
+        }),
+    });
+    renderApp("/w/acme/inbox");
+    await screen.findByRole("button", { name: /^Switch workspace/ });
+    await userEvent.click(screen.getByRole("button", { name: "Search" }));
+    const input = await screen.findByPlaceholderText("Search or jump to…");
+
+    vi.useFakeTimers();
+    try {
+      const type = (value: string) => fireEvent.change(input, { target: { value } });
+      type("c");
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(50);
+      });
+      type("ca");
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(50);
+      });
+      type("cat");
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(79);
+      });
+      expect(requests).toHaveLength(0);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1);
+      });
+      expect(requests.map((r) => r.q)).toEqual(["cat"]);
+      expect(requests[0]?.signal?.aborted).toBe(false);
+
+      type("dog");
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(80);
+      });
+      expect(requests.map((r) => r.q)).toEqual(["cat", "dog"]);
+      expect(requests[0]?.signal?.aborted).toBe(true);
+      expect(requests[1]?.signal?.aborted).toBe(false);
+
+      await act(async () => {
+        requests[1]?.resolve([
+          { kind: "page", id: "dog-1", title: "Dog food", project_id: "project-1" },
+        ]);
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      await act(async () => {
+        requests[0]?.resolve([
+          { kind: "page", id: "cat-1", title: "Cat toy", project_id: "project-1" },
+        ]);
+        await vi.advanceTimersByTimeAsync(0);
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+
+    expect(await selected(/Dog food/)).toBeInTheDocument();
+    expect(screen.queryByRole("option", { name: /Cat toy/ })).not.toBeInTheDocument();
   });
 });

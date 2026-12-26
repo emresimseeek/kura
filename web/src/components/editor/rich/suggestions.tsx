@@ -238,7 +238,7 @@ export const Suggestions = Extension.create<{ getContext: GetContext | null }>({
         const id = workspaceId() ?? "";
         const q = query.replace(/\]+$/, "");
         if (!q) return [];
-        const results = await getContext().queryClient.fetchQuery({
+        const { items: results } = await getContext().queryClient.fetchQuery({
           ...searchQuery(id, { q, kind: "page" }),
           retry: false,
         });

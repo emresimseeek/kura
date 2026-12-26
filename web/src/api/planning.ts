@@ -314,16 +314,38 @@ export interface SearchInput {
   kind?: SearchKind;
 }
 
+export interface SearchPage {
+  items: SearchResult[];
+  /** Number of matching results up to 1000, or "1000+", from X-Total-Count. */
+  total: string | null;
+}
+
 export function searchQuery(workspaceId: string, input: SearchInput) {
   return queryOptions({
     queryKey: keys.search(workspaceId, input),
-    queryFn: ({ signal }) =>
-      api.get<SearchResult[]>(`/workspaces/${workspaceId}/search`, { ...input }, signal),
+    queryFn: async ({ signal }): Promise<SearchPage> => {
+      const { data, headers } = await api.getWithHeaders<SearchResult[]>(
+        `/workspaces/${workspaceId}/search`,
+        { ...input },
+        signal,
+      );
+      return { items: data, total: headers.get("X-Total-Count") };
+    },
   });
 }
 
 /** Asks from the given length on. While the text changes, the previous matches stay on screen. */
 export function useSearchResults(workspaceId: string, input: SearchInput, minLength = 1) {
+  return useQuery({
+    ...searchQuery(workspaceId, input),
+    enabled: input.q.length >= minLength,
+    placeholderData: keepPreviousData,
+    select: (page) => page.items,
+  });
+}
+
+/** Full search response including the X-Total-Count header. */
+export function useSearchPage(workspaceId: string, input: SearchInput, minLength = 1) {
   return useQuery({
     ...searchQuery(workspaceId, input),
     enabled: input.q.length >= minLength,
