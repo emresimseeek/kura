@@ -6,6 +6,8 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+## [2.3.0] - 2026-12-26
+
 ### Added
 
 - Programs connect to Kura by a sign-in in the browser, without an API key. A new page **Connect a program** in the account settings shows
@@ -853,6 +855,7 @@ To upgrade, make a backup and start the new version; there are no new settings o
   `kura files copy` to move them.
 - SQLite or PostgreSQL, one binary and a container image.
 
+[2.3.0]: https://github.com/emresimseeek/kura/releases/tag/v2.3.0
 [2.2.1]: https://github.com/emresimseeek/kura/releases/tag/v2.2.1
 [2.1.1]: https://github.com/emresimseeek/kura/releases/tag/v2.1.1
 [2.1.0]: https://github.com/emresimseeek/kura/releases/tag/v2.1.0
