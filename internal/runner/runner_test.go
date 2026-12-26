@@ -536,7 +536,8 @@ func TestFullJobChainRedactsSecretsAndOpensPR(t *testing.T) {
 	}
 
 	pr := <-fs.prCh
-	if pr.Title != "KUR-1 add login" || pr.Branch != "kura/kur-1" || pr.Body != "Add login" {
+	// Without private:true the runner treats the repo as public and strips the issue key.
+	if pr.Title != "add login" || pr.Branch != "kura/kur-1" || pr.Body != "Add login" {
 		t.Fatalf("unexpected PR: %+v", pr)
 	}
 	if strings.Contains(pr.Body, jobKey) || strings.Contains(pr.Body, runnerTok) {
