@@ -108,7 +108,9 @@ body { font-family: sans-serif; padding: 20px; background: #fff; color: #111; }
 	if shot.MIME != "image/jpeg" || len(shot.Data) == 0 || len(shot.Data) > MaxScreenshotBytes || max(shot.Width, shot.Height) > MaxScreenshotEdge {
 		t.Fatalf("unexpected shot: mime=%q bytes=%d w=%d h=%d", shot.MIME, len(shot.Data), shot.Width, shot.Height)
 	}
-	sess.Close()
+	if err := sess.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
 	if _, err := os.Stat(profile); !os.IsNotExist(err) {
 		t.Fatalf("expected profile dir removed, stat err=%v", err)
 	}
