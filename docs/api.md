@@ -192,6 +192,8 @@ ApiKey = {id, user_id, kind: "key"|"browser", name, prefix, scopes: ("read"|"wri
   last_used_via: "api"|"mcp"|null, last_used_client, last_action, last_kura_version, expires_at, revoked_at, created_at, last_call: ApiKeyCall|null}
 ApiKeyCall = {id, via: "api"|"mcp", action, writes, status, ip, client, workspace_id, project_id, issue_id, page_id, key, title, created_at}
 NotificationRule = {workspace_id, enabled: boolean, email: boolean, project_ids: string[]|null}
+WakeKeyStatus = {exists: boolean, connection_id, id?, prefix?, last_used_at?, created_at?}
+WakeKeyCreated = {id, connection_id, prefix, token, created_at}
 ```
 
 - Sign-in: failed attempts within 15 minutes are limited to 10 per account and address
@@ -1548,7 +1550,7 @@ Template = {id, workspace_id, project_id, name, icon, body, sections: {heading, 
 | Method and path | Answer |
 |---|---|
 | GET `/workspaces/{id}/search?q=&project_id=&kind=` | `[{kind: "issue"\|"page"\|"comment", id, title, key?, issue_id?, page_id?, project_id?, status_id?, title_parts?: TextPart[], passage?: TextPart[], state?: "draft"\|"published", confirmed?: Confirmation, replaced_by?: Replacement}]` |
-| GET `/me/notifications?unread=&workspace_id=&include_system=&kind=&before=&limit=` | `{unread, unread_by_workspace, unread_system, items: [{id, event: Event, actor: Person\|null, title, key?, read_at, created_at, details?, note?, status_id?}]}` |
+| GET `/me/notifications?unread=&workspace_id=&include_system=&kind=&before=&limit=` | `{unread, unread_by_workspace, unread_system, items: [{id, event: Event, actor: Person\|null, title, key?, read_at, created_at, details?, note?, status_id?, question_id?: id, question_state?: string, question_body?: string, closed_reason?: string, approved?: boolean}]}` |
 | POST `/me/notifications/read` | body `{ids}` or `{all: true}`, with `read: false` to mark as unread; 204. Agent keys with `write` scope may mark their own visible notifications only |
 | DELETE `/me/notifications?ids=&read=&all=` | the given ones, those already read (`read=true`) or all (`all=true`); 204 |
 | GET `/me/reminders` | Reminder[], the next one first |
