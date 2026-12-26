@@ -438,6 +438,9 @@ func (s *Service) loadDatabase(ctx context.Context, name string, m manifest, oth
 		if m.Migration >= "0040_wake_keys" {
 			statements = append(statements, `DELETE FROM wake_sessions`)
 		}
+		if m.Migration >= "0047_file_tickets" {
+			statements = append(statements, `DELETE FROM file_tickets`)
+		}
 		if otherKey {
 			statements = append(statements, `DELETE FROM recovery_codes`, `DELETE FROM two_factor`, `UPDATE webhooks SET enabled = FALSE`)
 		}
