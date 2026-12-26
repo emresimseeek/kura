@@ -202,7 +202,7 @@ func TestWakeHookScriptProcessesAndSafety(t *testing.T) {
 
 	startHook := func(hookMode, event, sessionID string) (*exec.Cmd, *bytes.Buffer, *bytes.Buffer) {
 		c := exec.Command("sh", script, hookMode)
-		c.Env = append(os.Environ(), "KURA_WAKE_DIR="+wakeDir)
+		c.Env = append(stripEnv(os.Environ(), "CLAUDE_PID", "CLAUDE_CODE_ENTRYPOINT"), "KURA_WAKE_DIR="+wakeDir)
 		input, _ := json.Marshal(map[string]any{
 			"session_id":      sessionID,
 			"cwd":             repoDir,
@@ -416,6 +416,9 @@ func TestWakeHookSetupScript(t *testing.T) {
 		t.Fatal(err)
 	}
 	settingsPath := filepath.Join(settingsDir, "settings.json")
+	ownScript := filepath.Join(home, ".config", "kura", "wake.sh")
+	ownDir := filepath.Join(home, ".config", "kura", "demo-wait")
+	otherKuraDir := filepath.Join(home, ".config", "kura", "other-folder")
 	initial := `{
   "theme": "dark",
   "hooks": {
@@ -425,6 +428,34 @@ func TestWakeHookSetupScript(t *testing.T) {
           {
             "type": "command",
             "command": "echo keep-me"
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/opt/other/wake.sh run"
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "KURA_WAKE_DIR=\"` + otherKuraDir + `\" \"` + ownScript + `\" wait"
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "KURA_WAKE_DIR=\"` + ownDir + `\" \"` + ownScript + `\" wait"
+          },
+          {
+            "type": "command",
+            "command": "echo shared-group-keep"
           }
         ]
       }
@@ -502,19 +533,50 @@ func TestWakeHookSetupScript(t *testing.T) {
 		t.Fatalf("existing theme setting lost: %v", doc)
 	}
 	hooks := doc["hooks"].(map[string]any)
-	if countWakeEntries(hooks, "SessionStart") != 1 || countWakeEntries(hooks, "Stop") != 1 {
-		t.Fatalf("expected 1 wake entry on SessionStart and Stop: %v", hooks)
+	countOwnEntries := func(hooks map[string]any, event, folder string) int {
+		list, _ := hooks[event].([]any)
+		wantDir := filepath.Join(home, ".config", "kura", folder)
+		n := 0
+		for _, g := range list {
+			gm, _ := g.(map[string]any)
+			items, _ := gm["hooks"].([]any)
+			for _, it := range items {
+				im, _ := it.(map[string]any)
+				c := strVal(im["command"])
+				if strings.Contains(c, ownScript) && strings.Contains(c, wantDir) {
+					n++
+				}
+			}
+		}
+		return n
+	}
+	if countOwnEntries(hooks, "SessionStart", "demo-wait") != 1 || countOwnEntries(hooks, "Stop", "demo-wait") != 1 || countOwnEntries(hooks, "PostToolUse", "demo-wait") != 1 {
+		t.Fatalf("expected 1 own wake entry on SessionStart, Stop, and PostToolUse: %v", hooks)
 	}
 	ssList := hooks["SessionStart"].([]any)
-	if len(ssList) != 2 {
-		t.Fatalf("expected kept entry + wake entry on SessionStart, got %d", len(ssList))
+	if len(ssList) != 5 {
+		t.Fatalf("expected 4 kept entries + 1 new own entry on SessionStart, got %d: %v", len(ssList), ssList)
+	}
+	rawSS, _ := json.Marshal(ssList)
+	for _, keep := range []string{"echo keep-me", "/opt/other/wake.sh run", "other-folder", "echo shared-group-keep"} {
+		if !strings.Contains(string(rawSS), keep) {
+			t.Fatalf("missing preserved hook %q in SessionStart: %s", keep, rawSS)
+		}
 	}
 	if len(hooks["OtherEvent"].([]any)) != 1 {
 		t.Fatalf("OtherEvent was lost: %v", hooks)
 	}
-	wakeGroup := ssList[1].(map[string]any)["hooks"].([]any)[0].(map[string]any)
+	wakeGroup := ssList[len(ssList)-1].(map[string]any)["hooks"].([]any)[0].(map[string]any)
 	if wakeGroup["asyncRewake"] != true || wakeGroup["timeout"] != float64(3600) {
 		t.Fatalf("unexpected wait hook entry: %v", wakeGroup)
+	}
+	postGroup := hooks["PostToolUse"].([]any)[0].(map[string]any)
+	postHook := postGroup["hooks"].([]any)[0].(map[string]any)
+	if postGroup["matcher"] != "mcp__.*__(ask_question|answer_question|message_agent)" ||
+		postHook["async"] != true ||
+		postHook["timeout"] != float64(10) ||
+		!strings.HasSuffix(strVal(postHook["command"]), " wrote") {
+		t.Fatalf("unexpected PostToolUse hook entry: %v", postGroup)
 	}
 
 	// 2. Running setup a second time replaces the old wake.sh entry instead of duplicating it.
@@ -523,15 +585,33 @@ func TestWakeHookSetupScript(t *testing.T) {
 	}
 	doc = parseHooks(settingsPath)
 	hooks = doc["hooks"].(map[string]any)
-	if countWakeEntries(hooks, "SessionStart") != 1 || countWakeEntries(hooks, "Stop") != 1 {
+	if countOwnEntries(hooks, "SessionStart", "demo-wait") != 1 || countOwnEntries(hooks, "Stop", "demo-wait") != 1 || countOwnEntries(hooks, "PostToolUse", "demo-wait") != 1 {
 		t.Fatalf("duplicate wake entries after re-run: %v", hooks)
 	}
-	if len(hooks["SessionStart"].([]any)) != 2 {
+	if len(hooks["SessionStart"].([]any)) != 5 {
 		t.Fatalf("existing entry lost on re-run: %v", hooks["SessionStart"])
 	}
 	gotKey, err := os.ReadFile(filepath.Join(home, ".config", "kura", "demo-wait", "wake-key"))
 	if err != nil || strings.TrimSpace(string(gotKey)) != "kura_wk_setup_secret_2" {
 		t.Fatalf("updated key mismatch: %q err=%v", string(gotKey), err)
+	}
+	// 2b. Updating with empty input (Enter) keeps the existing valid key and avoids duplicates.
+	if out, err := runSetup(home, srv.URL, "demo-wait", settingsPath, "wait", ""); err != nil {
+		t.Fatalf("update without re-entering key failed: %v\n%s", err, out)
+	}
+	gotKey, err = os.ReadFile(filepath.Join(home, ".config", "kura", "demo-wait", "wake-key"))
+	if err != nil || strings.TrimSpace(string(gotKey)) != "kura_wk_setup_secret_2" {
+		t.Fatalf("existing key changed on update: %q err=%v", string(gotKey), err)
+	}
+	if countOwnEntries(parseHooks(settingsPath)["hooks"].(map[string]any), "PostToolUse", "demo-wait") != 1 {
+		t.Fatalf("duplicate PostToolUse after update")
+	}
+	// Loose permissions on the existing key are not treated as valid.
+	if err := os.Chmod(filepath.Join(home, ".config", "kura", "demo-wait", "wake-key"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := runSetup(home, srv.URL, "demo-wait", settingsPath, "wait", ""); err == nil {
+		t.Fatalf("expected failure when existing key has mode 0644, got: %s", out)
 	}
 
 	// 3. Symlink settings file updates the target without replacing the symlink.
@@ -554,24 +634,56 @@ func TestWakeHookSetupScript(t *testing.T) {
 		t.Fatalf("target keep field lost: %v", checkDoc)
 	}
 	checkHooks := checkDoc["hooks"].(map[string]any)
-	if countWakeEntries(checkHooks, "Stop") != 1 || countWakeEntries(checkHooks, "UserPromptSubmit") != 1 {
-		t.Fatalf("expected 1 check entry on Stop and UserPromptSubmit: %v", checkHooks)
+	if countWakeEntries(checkHooks, "Stop") != 1 || countWakeEntries(checkHooks, "UserPromptSubmit") != 1 || countWakeEntries(checkHooks, "PostToolUse") != 1 {
+		t.Fatalf("expected 1 check entry on Stop, UserPromptSubmit, and PostToolUse: %v", checkHooks)
 	}
 	checkEntry := checkHooks["Stop"].([]any)[0].(map[string]any)["hooks"].([]any)[0].(map[string]any)
 	if _, hasAsync := checkEntry["asyncRewake"]; hasAsync || checkEntry["timeout"] != float64(10) {
 		t.Fatalf("unexpected check hook entry: %v", checkEntry)
 	}
+	checkPost := checkHooks["PostToolUse"].([]any)[0].(map[string]any)
+	checkPostHook := checkPost["hooks"].([]any)[0].(map[string]any)
+	if checkPost["matcher"] != "mcp__.*__(ask_question|answer_question|message_agent)" ||
+		checkPostHook["async"] != true ||
+		checkPostHook["timeout"] != float64(10) ||
+		!strings.HasSuffix(strVal(checkPostHook["command"]), " wrote") {
+		t.Fatalf("unexpected check PostToolUse hook entry: %v", checkPost)
+	}
 
-	// 4. Plugin mode downloads wake-plugin.mjs and stores mode 0600 key/url.
+	// 4. Plugin mode installs kura-wake.js, removes our own old wake-plugin.mjs, and keeps a foreign one.
 	pluginDir := filepath.Join(home, "plugins")
+	if err := os.MkdirAll(pluginDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	oldPlugin := filepath.Join(pluginDir, "wake-plugin.mjs")
+	if err := os.WriteFile(oldPlugin, []byte("// Kura wake plugin for OpenCode (not yet tried live).\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	if out, err := runSetup(home, srv.URL, "demo-plugin", pluginDir, "plugin", "kura_wk_plugin_1"); err != nil {
 		t.Fatalf("plugin setup failed: %v\n%s", err, out)
 	}
-	if _, err := os.Stat(filepath.Join(pluginDir, "wake-plugin.mjs")); err != nil {
-		t.Fatalf("plugin file missing: %v", err)
+	if _, err := os.Stat(filepath.Join(pluginDir, "kura-wake.js")); err != nil {
+		t.Fatalf("plugin file kura-wake.js missing: %v", err)
 	}
-	if st, err := os.Stat(filepath.Join(home, ".config", "kura", "demo-plugin", "wake-key")); err != nil || st.Mode().Perm() != 0o600 {
+	if _, err := os.Stat(oldPlugin); !os.IsNotExist(err) {
+		t.Fatalf("old Kura wake-plugin.mjs was not removed: err=%v", err)
+	}
+	pluginKeyPath := filepath.Join(home, ".config", "kura", "demo-plugin", "wake-key")
+	if st, err := os.Stat(pluginKeyPath); err != nil || st.Mode().Perm() != 0o600 {
 		t.Fatalf("plugin wake-key missing or wrong mode: err=%v st=%v", err, st)
+	}
+	foreignContent := "// Someone else's plugin\n"
+	if err := os.WriteFile(oldPlugin, []byte(foreignContent), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := runSetup(home, srv.URL, "demo-plugin", pluginDir, "plugin", ""); err != nil {
+		t.Fatalf("plugin update without re-entering key failed: %v\n%s", err, out)
+	}
+	if got, err := os.ReadFile(oldPlugin); err != nil || string(got) != foreignContent {
+		t.Fatalf("foreign wake-plugin.mjs was modified or removed: %q err=%v", string(got), err)
+	}
+	if got, err := os.ReadFile(pluginKeyPath); err != nil || strings.TrimSpace(string(got)) != "kura_wk_plugin_1" {
+		t.Fatalf("plugin key changed on update: %q err=%v", string(got), err)
 	}
 
 	// 5. Broken JSON stays untouched with a clear error message.
@@ -607,4 +719,525 @@ func TestWakeHookSetupScript(t *testing.T) {
 func strVal(v any) string {
 	s, _ := v.(string)
 	return s
+}
+
+func stripEnv(env []string, drop ...string) []string {
+	out := make([]string, 0, len(env))
+	for _, kv := range env {
+		skip := false
+		for _, k := range drop {
+			if strings.HasPrefix(kv, k+"=") {
+				skip = true
+				break
+			}
+		}
+		if !skip {
+			out = append(out, kv)
+		}
+	}
+	return out
+}
+
+func makeNoJQBinDir(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	for _, tool := range []string{"curl", "python3", "stat", "uname", "tr", "cat", "mkdir", "chmod", "mktemp", "rm", "mv", "git", "sh", "shasum", "sha256sum", "cksum", "cut", "sleep"} {
+		if p, err := exec.LookPath(tool); err == nil {
+			if err := os.Symlink(p, filepath.Join(dir, tool)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	return dir
+}
+
+func TestWakeHookWroteMode(t *testing.T) {
+	script, err := filepath.Abs(filepath.Join("..", "..", "web", "public", "hooks", "wake.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	type recorded struct {
+		path string
+		auth string
+		body map[string]any
+	}
+	var mu sync.Mutex
+	var got []recorded
+	status := http.StatusNoContent
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		var body map[string]any
+		_ = json.Unmarshal(raw, &body)
+		mu.Lock()
+		got = append(got, recorded{path: r.URL.Path, auth: r.Header.Get("Authorization"), body: body})
+		code := status
+		mu.Unlock()
+		w.WriteHeader(code)
+	}))
+	defer srv.Close()
+
+	wakeDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(wakeDir, "wake-key"), []byte("kura_wk_wrote_secret\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wakeDir, "wake-url"), []byte(srv.URL+"/api/v1/wake/poll\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	repoDir := t.TempDir()
+	if out, err := exec.Command("git", "init", repoDir).CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v %s", err, out)
+	}
+	if out, err := exec.Command("git", "-C", repoDir, "remote", "add", "origin", "https://tok:pass@github.com/nova/app.git").CombinedOutput(); err != nil {
+		t.Fatalf("git remote add: %v %s", err, out)
+	}
+
+	modes := []struct {
+		name string
+		env  []string
+	}{
+		{name: "jq", env: append(stripEnv(os.Environ(), "CLAUDE_PID", "CLAUDE_CODE_ENTRYPOINT"), "KURA_WAKE_DIR="+wakeDir)},
+	}
+	if _, err := exec.LookPath("python3"); err == nil {
+		modes = append(modes, struct {
+			name string
+			env  []string
+		}{name: "python", env: []string{"HOME=" + wakeDir, "KURA_WAKE_DIR=" + wakeDir, "PATH=" + makeNoJQBinDir(t)}})
+	}
+
+	runWrote := func(env []string, payload map[string]any) {
+		t.Helper()
+		raw, _ := json.Marshal(payload)
+		c := exec.Command("sh", script, "wrote")
+		c.Env = env
+		c.Stdin = bytes.NewReader(raw)
+		var stdout, stderr bytes.Buffer
+		c.Stdout = &stdout
+		c.Stderr = &stderr
+		if err := c.Run(); err != nil {
+			t.Fatalf("wrote exited with error: %v stdout=%q stderr=%q", err, stdout.String(), stderr.String())
+		}
+		if stdout.Len() != 0 || stderr.Len() != 0 {
+			t.Fatalf("wrote was not silent: stdout=%q stderr=%q", stdout.String(), stderr.String())
+		}
+	}
+
+	cases := []struct {
+		name    string
+		payload map[string]any
+		wantKey string
+		wantVal string
+	}{
+		{
+			name: "ask_question string response",
+			payload: map[string]any{
+				"session_id":    "s-1",
+				"cwd":           repoDir,
+				"tool_name":     "mcp__kura__ask_question",
+				"tool_input":    map[string]any{"task_id": "NOVA-1"},
+				"tool_response": `{"question":{"id":"q-str","state":"open"}}`,
+			},
+			wantKey: "question_id",
+			wantVal: "q-str",
+		},
+		{
+			name: "ask_question plan object response",
+			payload: map[string]any{
+				"session_id":    "s-1",
+				"cwd":           repoDir,
+				"tool_name":     "mcp__kura__ask_question",
+				"tool_input":    map[string]any{"task_id": "NOVA-1"},
+				"tool_response": map[string]any{"plan": map[string]any{"id": "p-obj", "state": "waiting"}},
+			},
+			wantKey: "question_id",
+			wantVal: "p-obj",
+		},
+		{
+			name: "answer_question content blocks array",
+			payload: map[string]any{
+				"session_id":    "s-1",
+				"cwd":           repoDir,
+				"tool_name":     "mcp__kura__answer_question",
+				"tool_input":    map[string]any{"task_id": "NOVA-2"},
+				"tool_response": []any{map[string]any{"type": "text", "text": `{"question":{"id":"q-arr","state":"answered"}}`}},
+			},
+			wantKey: "question_id",
+			wantVal: "q-arr",
+		},
+		{
+			name: "answer_question MCP envelope object",
+			payload: map[string]any{
+				"session_id": "s-1",
+				"cwd":        repoDir,
+				"tool_name":  "mcp__kura__answer_question",
+				"tool_input": map[string]any{"question_id": "q-in"},
+				"tool_response": map[string]any{
+					"isError": false,
+					"content": []any{map[string]any{"type": "text", "text": `{"question":{"id":"q-env"}}`}},
+				},
+			},
+			wantKey: "question_id",
+			wantVal: "q-env",
+		},
+		{
+			name: "question without own id falls back to task_id",
+			payload: map[string]any{
+				"session_id":    "s-1",
+				"cwd":           repoDir,
+				"tool_name":     "mcp__kura__ask_question",
+				"tool_input":    map[string]any{"task_id": "NOVA-4"},
+				"tool_response": map[string]any{"question": map[string]any{"id": "", "state": "open"}},
+			},
+			wantKey: "task_id",
+			wantVal: "NOVA-4",
+		},
+		{
+			name: "message_agent string response uses comment.issue_id",
+			payload: map[string]any{
+				"session_id":    "s-1",
+				"cwd":           repoDir,
+				"tool_name":     "mcp__kura__message_agent",
+				"tool_input":    map[string]any{"task": "NOVA-9"},
+				"tool_response": `{"comment":{"id":"c-1","issue_id":"iss-9"},"queued":true}`,
+			},
+			wantKey: "task_id",
+			wantVal: "iss-9",
+		},
+		{
+			name: "failed tool call isError sends nothing",
+			payload: map[string]any{
+				"session_id":    "s-1",
+				"cwd":           repoDir,
+				"tool_name":     "mcp__kura__ask_question",
+				"tool_input":    map[string]any{"task_id": "NOVA-1"},
+				"tool_response": map[string]any{"isError": true, "question": map[string]any{"id": "q-bad"}},
+			},
+		},
+		{
+			name: "failed tool call plain error string sends nothing",
+			payload: map[string]any{
+				"session_id":    "s-1",
+				"cwd":           repoDir,
+				"tool_name":     "mcp__kura__message_agent",
+				"tool_input":    map[string]any{"task": "NOVA-1"},
+				"tool_response": "Error: forbidden",
+			},
+		},
+		{
+			name: "non-JSON content block sends nothing",
+			payload: map[string]any{
+				"session_id":    "s-1",
+				"cwd":           repoDir,
+				"tool_name":     "mcp__kura__answer_question",
+				"tool_input":    map[string]any{"question_id": "q-x"},
+				"tool_response": []any{map[string]any{"type": "text", "text": "not json"}},
+			},
+		},
+		{
+			name: "unrelated tool sends nothing",
+			payload: map[string]any{
+				"session_id":    "s-1",
+				"cwd":           repoDir,
+				"tool_name":     "mcp__kura__get_task",
+				"tool_input":    map[string]any{"task_id": "NOVA-1"},
+				"tool_response": `{"question":{"id":"q-x"}}`,
+			},
+		},
+	}
+
+	for _, m := range modes {
+		t.Run(m.name, func(t *testing.T) {
+			for _, tc := range cases {
+				mu.Lock()
+				got = nil
+				status = http.StatusNoContent
+				mu.Unlock()
+				runWrote(m.env, tc.payload)
+				mu.Lock()
+				recs := append([]recorded(nil), got...)
+				mu.Unlock()
+				if tc.wantKey == "" {
+					if len(recs) != 0 {
+						t.Fatalf("%s: expected no request, got %v", tc.name, recs)
+					}
+					continue
+				}
+				if len(recs) != 1 {
+					t.Fatalf("%s: expected 1 request, got %d", tc.name, len(recs))
+				}
+				r := recs[0]
+				if r.path != "/api/v1/wake/wrote" || r.auth != "Bearer kura_wk_wrote_secret" {
+					t.Fatalf("%s: unexpected path/auth: %+v", tc.name, r)
+				}
+				if r.body["session_id"] != "s-1" || r.body["repo"] != "https://github.com/nova/app" || r.body[tc.wantKey] != tc.wantVal {
+					t.Fatalf("%s: unexpected body: %v", tc.name, r.body)
+				}
+			}
+		})
+	}
+
+	// Older server returning 404 or server error 500 stays completely silent.
+	for _, code := range []int{http.StatusNotFound, http.StatusInternalServerError} {
+		mu.Lock()
+		got = nil
+		status = code
+		mu.Unlock()
+		runWrote(modes[0].env, cases[0].payload)
+	}
+}
+
+func TestWakeHookOneShotAndOtherProject(t *testing.T) {
+	script, err := filepath.Abs(filepath.Join("..", "..", "web", "public", "hooks", "wake.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	var hits int
+	respBody := `{"items":[{"id":"q1","kind":"question","key":"NOVA-4","other_project":"NOVA"}],"count":1,"questions":1,"plans":0}`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		mu.Lock()
+		hits++
+		body := respBody
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(body))
+	}))
+	defer srv.Close()
+
+	wakeDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(wakeDir, "wake-key"), []byte("kura_wk_oneshot\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wakeDir, "wake-url"), []byte(srv.URL+"/api/v1/wake/poll\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Spawn a helper shell whose argv stays visible via ps until its stdin closes.
+	spawnHolder := func(args ...string) string {
+		t.Helper()
+		cmdArgs := append([]string{"-c", "read _ || true", "_"}, args...)
+		c := exec.Command("sh", cmdArgs...)
+		in, err := c.StdinPipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := c.Start(); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			_ = in.Close()
+			_ = c.Wait()
+		})
+		return strconv.Itoa(c.Process.Pid)
+	}
+
+	runWait := func(env []string) (int, string, string) {
+		t.Helper()
+		c := exec.Command("sh", script, "wait")
+		c.Env = env
+		c.Stdin = strings.NewReader(`{"session_id":"s-one","hook_event_name":"SessionStart"}`)
+		var out, errBuf bytes.Buffer
+		c.Stdout = &out
+		c.Stderr = &errBuf
+		err := c.Run()
+		code := 0
+		if err != nil {
+			if ee, ok := err.(*exec.ExitError); ok {
+				code = ee.ExitCode()
+			} else {
+				t.Fatal(err)
+			}
+		}
+		return code, out.String(), errBuf.String()
+	}
+
+	baseEnv := append(stripEnv(os.Environ(), "CLAUDE_PID", "CLAUDE_CODE_ENTRYPOINT"), "KURA_WAKE_DIR="+wakeDir)
+
+	// One-shot runs exit 0 immediately without polling, even with inherited non-sdk entrypoint.
+	for _, tc := range []struct {
+		name  string
+		entry string
+		args  []string
+	}{
+		{"-p with inherited entrypoint", "t3-code", []string{"-p", "hi"}},
+		{"--print with inherited entrypoint", "t3-code", []string{"--print", "hi"}},
+		{"missing pid with sdk-cli entrypoint", "sdk-cli", nil},
+	} {
+		mu.Lock()
+		hits = 0
+		mu.Unlock()
+		env := append(append([]string(nil), baseEnv...), "CLAUDE_CODE_ENTRYPOINT="+tc.entry)
+		if tc.args != nil {
+			env = append(env, "CLAUDE_PID="+spawnHolder(tc.args...))
+		}
+		code, out, errOut := runWait(env)
+		mu.Lock()
+		gotHits := hits
+		mu.Unlock()
+		if code != 0 || out != "" || errOut != "" || gotHits != 0 {
+			t.Fatalf("%s: got code=%d out=%q err=%q hits=%d", tc.name, code, out, errOut, gotHits)
+		}
+	}
+
+	// Lasting stream-json sessions still wait and wake even when entrypoint is sdk-cli.
+	for _, tc := range []struct {
+		name string
+		args []string
+	}{
+		{"stream-json space", []string{"-p", "--input-format", "stream-json"}},
+		{"stream-json equals", []string{"-p", "--input-format=stream-json"}},
+	} {
+		env := append(append([]string(nil), baseEnv...), "CLAUDE_CODE_ENTRYPOINT=sdk-cli", "CLAUDE_PID="+spawnHolder(tc.args...))
+		code, _, errOut := runWait(env)
+		if code != 2 || !strings.Contains(errOut, " This is about project NOVA, not about this folder.") {
+			t.Fatalf("%s: got code=%d err=%q", tc.name, code, errOut)
+		}
+	}
+
+	// Verify Python fallback produces the same other_project suffix (including deduplicated multiple projects).
+	if _, err := exec.LookPath("python3"); err == nil {
+		mu.Lock()
+		respBody = `{"items":[{"id":"q1","kind":"question","key":"NOVA-4","other_project":"NOVA"},{"id":"q2","kind":"question","key":"NOVA-2","other_project":"NOVA"},{"id":"q3","kind":"question","key":"NOVA-5","other_project":"NOVA"}],"count":3,"questions":3,"plans":0}`
+		mu.Unlock()
+		pyEnv := []string{"HOME=" + wakeDir, "KURA_WAKE_DIR=" + wakeDir, "PATH=" + makeNoJQBinDir(t)}
+		code, _, errOut := runWait(pyEnv)
+		if code != 2 || !strings.Contains(errOut, " This is about projects NOVA, NOVA, not about this folder.") {
+			t.Fatalf("python other_project: got code=%d err=%q", code, errOut)
+		}
+		code, _, jqErr := runWait(baseEnv)
+		if code != 2 || jqErr != errOut {
+			t.Fatalf("jq and python notices differ:\njq: %q\npy: %q", jqErr, errOut)
+		}
+	}
+}
+
+func TestWakePluginScript(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node not installed")
+	}
+	plugin, err := filepath.Abs(filepath.Join("..", "..", "web", "public", "hooks", "wake-plugin.mjs"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	var wrote []map[string]any
+	wroteDone := make(chan struct{}, 4)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/wake/wrote" {
+			raw, _ := io.ReadAll(r.Body)
+			var body map[string]any
+			_ = json.Unmarshal(raw, &body)
+			mu.Lock()
+			wrote = append(wrote, body)
+			mu.Unlock()
+			wroteDone <- struct{}{}
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"items":[{"id":"q1","kind":"question","key":"NOVA-4","other_project":"NOVA"}],"count":1,"questions":1,"plans":0}`))
+	}))
+	defer srv.Close()
+
+	wakeDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(wakeDir, "wake-key"), []byte("kura_wk_plugin_test\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wakeDir, "wake-url"), []byte(srv.URL+"/api/v1/wake/poll\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	driver := `
+import { pathToFileURL } from "node:url";
+const mod = await import(pathToFileURL(process.env.PLUGIN_PATH).href);
+let afterHook;
+let resolvePrompt;
+const prompted = new Promise((r) => { resolvePrompt = r; });
+const ctx = {
+  location: { directory: "" },
+  event: {
+    async *subscribe() {
+      yield { type: "session.execution.succeeded", data: { sessionID: "ses-1" } };
+    },
+  },
+  session: {
+    async prompt(p) {
+      await afterHook({
+        status: "completed",
+        sessionID: "ses-1",
+        tool: "kura_ask_question",
+        info: { name: "ask_question" },
+        input: { task_id: "NOVA-1" },
+        result: { output: { question: { id: "q-99" } } },
+      });
+      await afterHook({
+        status: "error",
+        sessionID: "ses-1",
+        tool: "kura_ask_question",
+        info: { name: "ask_question" },
+        input: { task_id: "NOVA-1" },
+        error: new Error("failed"),
+      });
+      await afterHook({
+        status: "completed",
+        sessionID: "ses-1",
+        tool: "kura_message_agent",
+        info: { name: "message_agent" },
+        input: { task: "NOVA-7" },
+        result: { content: [{ type: "text", text: JSON.stringify({ comment: { issue_id: "iss-7" } }) }] },
+      });
+      resolvePrompt(p);
+    },
+  },
+  tool: {
+    async hook(name, fn) {
+      if (name === "execute.after") afterHook = fn;
+    },
+  },
+};
+const stop = await mod.default.setup(ctx);
+console.log(JSON.stringify(await prompted));
+// Keep the plugin alive until Go confirms both wrote requests arrived and closes stdin.
+process.stdin.resume();
+await new Promise((r) => process.stdin.once("end", r));
+stop();
+`
+	c := exec.Command(node, "--input-type=module", "-e", driver)
+	c.Env = append(os.Environ(), "KURA_WAKE_DIR="+wakeDir, "PLUGIN_PATH="+plugin)
+	in, err := c.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out, errBuf bytes.Buffer
+	c.Stdout = &out
+	c.Stderr = &errBuf
+	if err := c.Start(); err != nil {
+		t.Fatal(err)
+	}
+	<-wroteDone
+	<-wroteDone
+	_ = in.Close()
+	if err := c.Wait(); err != nil {
+		t.Fatalf("node plugin driver failed: %v\nstdout=%s\nstderr=%s", err, out.String(), errBuf.String())
+	}
+	if !strings.Contains(out.String(), " This is about project NOVA, not about this folder.") {
+		t.Fatalf("plugin notice missing other_project suffix: %s", out.String())
+	}
+	mu.Lock()
+	gotWrote := append([]map[string]any(nil), wrote...)
+	mu.Unlock()
+	if len(gotWrote) != 2 {
+		t.Fatalf("expected 2 wrote calls, got %v", gotWrote)
+	}
+	sawQ, sawT := false, false
+	for _, body := range gotWrote {
+		if body["session_id"] == "ses-1" && body["question_id"] == "q-99" {
+			sawQ = true
+		}
+		if body["session_id"] == "ses-1" && body["task_id"] == "iss-7" {
+			sawT = true
+		}
+	}
+	if !sawQ || !sawT {
+		t.Fatalf("unexpected wrote payloads: %v", gotWrote)
+	}
 }
