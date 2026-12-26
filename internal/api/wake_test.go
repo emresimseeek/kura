@@ -314,6 +314,19 @@ func TestWakeHookScriptProcessesAndSafety(t *testing.T) {
 		if !strings.Contains(stopOut, `"decision":"block"`) || !strings.Contains(stopOut, "NOVA-12") {
 			t.Fatalf("unexpected python3 fallback Stop output: %q", stopOut)
 		}
+		// As on Windows: python3 only points to the store, Python 3 is called python and ends lines with CR LF.
+		python, _ := exec.LookPath("python3")
+		if err := os.Remove(filepath.Join(noJQDir, "python3")); err != nil {
+			t.Fatal(err)
+		}
+		for name, body := range map[string]string{
+			"python3": "exit 49",
+			"python":  python + ` "$@" > "$HOME/out" || exit $?; while IFS= read -r l; do printf '%s\r\n' "$l"; done < "$HOME/out"`,
+		} {
+			if err := os.WriteFile(filepath.Join(noJQDir, name), []byte("#!/bin/sh\n"+body+"\n"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
 		promptOut := runNoJQ("UserPromptSubmit", "sess-check-py-prompt")
 		if !strings.Contains(promptOut, `"hookSpecificOutput":{"hookEventName":"UserPromptSubmit","additionalContext":`) || !strings.Contains(promptOut, "NOVA-12") {
 			t.Fatalf("unexpected python3 fallback UserPromptSubmit output: %q", promptOut)
@@ -384,6 +397,17 @@ func TestWakeHookSetupScript(t *testing.T) {
 		c.Stdin = strings.NewReader(key + "\n")
 		out, err := c.CombinedOutput()
 		return string(out), err
+	}
+
+	// As on Windows, where python3 only points to the store and Python 3 is called python.
+	if python, err := exec.LookPath("python3"); err == nil {
+		names := t.TempDir()
+		for name, body := range map[string]string{"python3": "exit 49", "python": "exec " + python + ` "$@"`} {
+			if err := os.WriteFile(filepath.Join(names, name), []byte("#!/bin/sh\n"+body+"\n"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		t.Setenv("PATH", names+string(os.PathListSeparator)+os.Getenv("PATH"))
 	}
 
 	home := t.TempDir()
