@@ -356,6 +356,7 @@ Added in `0018_runners.sql`:
 | `events.job_id`, `comments.job_id`, `page_revisions.job_id` | Nullable deferred FK to `agent_jobs (id)` (`ON DELETE SET NULL`) with partial index `WHERE job_id IS NOT NULL`, recording the active job for activity, comments, and wiki revisions (old rows stay null). |
 | `agent_jobs.commits_count`, `files_changed`, `lines_added`, `lines_removed`, `unpushed_commits` | Nullable non-negative git counts reported by the runner via `/paths` and `/end` for the job summary (`unpushed_commits` is of the last attempt and clears when the work is pushed or discarded). |
 | `agent_jobs.work_ms` | Time the attempts of a job ran, without the waiting between them. |
+| `agent_jobs.branch_deleted_at`, `branch_delete_tries`, `branch_delete_next_at` | Added in `0050_branch_cleanup.sql` (add-only for Kura 2.4.0 compatibility). Tracks when a Kura-created GitHub branch was deleted (or confirmed absent), failed deletion attempts (up to 5 before stopping with a log line), and the next retry time. |
 | `agent_job_usage` | `(job_id, attempt, model, helper)` PK, `input`, `cache_write`, `cache_read`, `output`, `updated_at`. Cumulative token counts recorded by the server per runner job attempt, model, and helper flag; sole source for usage reports and run usage. |
 | `0029_drop_run_usage.sql` | Deletes legacy `run_usage` rows, index `run_usage_session`, and table `run_usage`. |
 | `0030_agent_types.sql` | Adds `users.agent_type`: `runner` for agents with a setup or a place in a team, `program` for all others. |

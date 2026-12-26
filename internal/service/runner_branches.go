@@ -182,7 +182,6 @@ func lastIssueBranch(ctx context.Context, q *store.Q, issueID, repoID, defaultBr
 }
 
 func nextIssueBranch(ctx context.Context, q *store.Q, p Project, is Issue, repoID string) (string, error) {
-	var base string
 	if repoID == "" {
 		return "", nil
 	}
@@ -190,17 +189,25 @@ func nextIssueBranch(ctx context.Context, q *store.Q, p Project, is Issue, repoI
 	if err != nil {
 		return "", err
 	}
+	return nextIssueBranchFor(ctx, q, is.ID, issueKey(p.Key, is.Number), repoID, private)
+}
+
+func nextIssueBranchFor(ctx context.Context, q *store.Q, issueID, issueK, repoID string, private bool) (string, error) {
+	if repoID == "" {
+		return "", nil
+	}
+	var base string
 	if private {
-		base = "kura/" + strings.ToLower(issueKey(p.Key, is.Number))
+		base = "kura/" + strings.ToLower(issueK)
 	} else {
-		base = neutralIssueBranch(is.ID)
+		base = neutralIssueBranch(issueID)
 	}
 	var existing []string
-	if err := q.Select(ctx, &existing, `SELECT DISTINCT branch FROM agent_jobs WHERE issue_id = ? AND branch <> ''`, is.ID); err != nil {
+	if err := q.Select(ctx, &existing, `SELECT DISTINCT branch FROM agent_jobs WHERE issue_id = ? AND branch <> ''`, issueID); err != nil {
 		return "", err
 	}
 	var pulls []string
-	if err := q.Select(ctx, &pulls, `SELECT DISTINCT branch FROM agent_pulls WHERE issue_id = ? AND branch <> ''`, is.ID); err != nil {
+	if err := q.Select(ctx, &pulls, `SELECT DISTINCT branch FROM agent_pulls WHERE issue_id = ? AND branch <> ''`, issueID); err != nil {
 		return "", err
 	}
 	var repoBranches []string
@@ -229,6 +236,18 @@ func nextIssueBranch(ctx context.Context, q *store.Q, p Project, is Issue, repoI
 			return cand, nil
 		}
 	}
+}
+
+func branchWasDeleted(ctx context.Context, q *store.Q, issueID, repoID, branch string) (bool, error) {
+	if issueID == "" || branch == "" {
+		return false, nil
+	}
+	var deleted bool
+	err := q.Get(ctx, &deleted, `SELECT EXISTS (
+		SELECT 1 FROM agent_jobs
+		WHERE issue_id = ? AND (repo_id IS NULL OR repo_id = ?) AND branch = ? AND branch_deleted_at IS NOT NULL
+	)`, issueID, repoID, branch)
+	return deleted, err
 }
 
 // dropOtherIssueSessions clears all saved sessions for issueID when a different agent

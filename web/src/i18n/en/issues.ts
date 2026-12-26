@@ -623,6 +623,8 @@ export const issues = {
     one: "{actor} created {count} issue in one go",
     other: "{actor} created {count} issues in one go",
   },
+  "history.branchDeleted":
+    "{actor} deleted the branch {branch}. Its last commit was {commit}, which is on no other branch",
   "history.commentEdited": "{actor} edited a comment",
   "history.commentDeleted": "{actor} deleted a comment",
   "history.threadResolved": "{actor} resolved a thread",

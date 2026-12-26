@@ -245,6 +245,9 @@ func (a API) call(ctx context.Context, method, target, token, etag string, in, o
 		_ = json.NewDecoder(io.LimitReader(res.Body, 64<<10)).Decode(&said)
 		return res.Header, failure(res.StatusCode, res.Header, said.Message, a.now())
 	}
+	if res.StatusCode == http.StatusNoContent || out == nil {
+		return res.Header, nil
+	}
 	if err := json.NewDecoder(&limited{res.Body, maxAnswer}).Decode(out); err != nil {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()

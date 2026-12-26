@@ -148,7 +148,7 @@ func write(w http.ResponseWriter, a answer) {
 		_, _ = w.Write(rp.body)
 		return
 	}
-	if a.value == nil && a.status >= 300 && a.status < 400 {
+	if a.value == nil && (a.status == http.StatusNoContent || a.status >= 300 && a.status < 400) {
 		w.WriteHeader(a.status)
 		return
 	}
@@ -273,7 +273,8 @@ func (f *Fake) rest(r *http.Request) answer {
 	isCreatePull := r.Method == http.MethodPost && len(parts) == 4 && parts[0] == "repos" && parts[3] == "pulls"
 	isPatchPull := r.Method == http.MethodPatch && len(parts) == 5 && parts[0] == "repos" && parts[3] == "pulls"
 	isMergePull := r.Method == http.MethodPut && len(parts) == 6 && parts[0] == "repos" && parts[3] == "pulls" && parts[5] == "merge"
-	if r.Method != http.MethodGet && !isCreatePull && !isPatchPull && !isMergePull {
+	isDeleteRef := r.Method == http.MethodDelete && len(parts) >= 7 && parts[0] == "repos" && parts[3] == "git" && parts[4] == "refs" && parts[5] == "heads"
+	if r.Method != http.MethodGet && !isCreatePull && !isPatchPull && !isMergePull && !isDeleteRef {
 		return refuse(http.StatusForbidden, "Resource not accessible by integration")
 	}
 	switch strings.Join(parts, "/") {
@@ -479,6 +480,23 @@ func (f *Fake) asReader(r *http.Request, g *grant, repo *Repo, rest []string) an
 			return refuse(http.StatusNotFound, "Branch not found")
 		}
 		return ok(map[string]any{"name": rest[1], "commit": map[string]any{"sha": sha}, "protected": false})
+	case len(rest) >= 4 && rest[0] == "git" && rest[1] == "refs" && rest[2] == "heads" && r.Method == http.MethodDelete:
+		if !g.allows("contents", "write") {
+			return refuse(http.StatusForbidden, "Resource not accessible by integration")
+		}
+		if repo.deleteRefStatus != 0 {
+			msg := repo.deleteRefMsg
+			if msg == "" {
+				msg = "Delete failed"
+			}
+			return refuse(repo.deleteRefStatus, msg)
+		}
+		branch := strings.Join(rest[3:], "/")
+		if repo.branches[branch] == "" {
+			return refuse(http.StatusUnprocessableEntity, "Reference does not exist")
+		}
+		delete(repo.branches, branch)
+		return answer{status: http.StatusNoContent}
 	case len(rest) == 1 && rest[0] == "pulls":
 		if r.Method == http.MethodPost {
 			return f.createPull(r, g, repo)

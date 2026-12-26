@@ -916,6 +916,7 @@ type RunnerEndInput struct {
 	LinesAdded      *int64          `json:"lines_added,omitempty"`
 	LinesRemoved    *int64          `json:"lines_removed,omitempty"`
 	UnpushedCommits *int64          `json:"unpushed_commits,omitempty"`
+	HeadSHA         string          `json:"head_sha,omitempty"`
 }
 
 // Errors
@@ -4577,6 +4578,10 @@ func (s *Service) RunnerEnd(ctx context.Context, ra RunnerActor, jobID string, i
 	if err := validateJobCodeStats(in.CommitsCount, in.FilesChanged, in.LinesAdded, in.LinesRemoved, in.UnpushedCommits); err != nil {
 		return err
 	}
+	headSHA := strings.ToLower(strings.TrimSpace(in.HeadSHA))
+	if headSHA != "" && !github.CommitID.MatchString(headSHA) {
+		return invalid("head_sha must be a commit SHA")
+	}
 	if in.BrainTurn != nil {
 		for _, n := range []int64{in.BrainTurn.Input, in.BrainTurn.CacheWrite, in.BrainTurn.CacheRead, in.BrainTurn.Output} {
 			if n < 0 || n > maxTokens {
@@ -4679,6 +4684,11 @@ func (s *Service) RunnerEnd(ctx context.Context, ra RunnerActor, jobID string, i
 		}
 		if err := saveJobCodeStats(ctx, q, j.ID, in.CommitsCount, in.FilesChanged, in.LinesAdded, in.LinesRemoved, in.UnpushedCommits); err != nil {
 			return err
+		}
+		if headSHA != "" && j.Branch != "" {
+			if err := q.Exec(ctx, `UPDATE agent_jobs SET head_sha = ? WHERE id = ?`, headSHA, j.ID); err != nil {
+				return err
+			}
 		}
 		if in.SessionFull && j.AgentID != nil {
 			if j.IssueID != nil {

@@ -11,6 +11,9 @@ All notable changes are listed here. The format follows
 - Whoever asked a question can add to the same conversation later, also after the answer: "the release is out, go on". So can the other side.
   It asks for nothing, comes into the inbox and wakes an idle session. In **Conversations** there is a field for it below the question; agents use
   `note` of `answer_question`, programs `POST /questions/{id}/note`.
+- Kura now deletes GitHub branches it created once their pull requests are merged or closed (or once the issue is finished or trashed with no pull
+  request), unless a job or stacked pull request still uses them or somebody else pushed onto them. If unmerged commits are lost, one
+  `issue.branch_deleted` event records the branch and last commit SHA; reopening the issue starts a fresh numbered branch.
 
 ### Fixed
 

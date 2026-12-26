@@ -257,6 +257,12 @@ function useDescribe({ issue, project, lookup }: HistoryProps) {
               reason: codeMessage(event.new_value as ErrorCode),
             })
           : t("issues.history.childrenDone");
+      case "issue.branch_deleted":
+        return t("issues.history.branchDeleted", {
+          actor,
+          branch: event.old_value ?? "",
+          commit: event.new_value ?? "",
+        });
       case "issue.planned":
         return t("issues.history.createdMany", { actor, count: Number(event.new_value) });
       case "issue.merge_refused": {

@@ -1450,6 +1450,9 @@ func (j *runningJob) fillEndCodeStats(req *EndRequest) {
 	if commits > 0 {
 		req.CommitsCount = &commits
 	}
+	if remoteOID != "" {
+		req.HeadSHA = remoteOID
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	if stats, err := j.runner.repo.DiffStatsFor(ctx, j.job.Repo.Name, j.job.Issue.ID, j.job.Issue.Key, j.job.Repo.Branch, j.job.Repo.DefaultBranch, baseOID, j.job.Issue.FormerKeys); err == nil {
