@@ -410,7 +410,8 @@ func TestAgentAccount(t *testing.T) {
 	me := agent.object(t, "GET", "/me", nil, "Account")
 	same(t, "agent", []any{me["id"], me["kind"], me["owner_id"], me["has_password"], me["is_admin"]}, []any{agent.id, "agent", w.admin.id, false, false})
 	keys := w.admin.list(t, "/me/api-keys?user_id="+agent.id, "ApiKey[]")
-	same(t, "keys of the agent", pluck(keys, "user_id"), []string{agent.id})
+	// Tests that had this server before may have made more keys for the agent.
+	same(t, "whose keys these are", slices.Compact(pluck(keys, "user_id")), []string{agent.id})
 	if find(w.admin.list(t, "/me/api-keys", "ApiKey[]"), "user_id", agent.id) != nil {
 		t.Error("the list without user_id holds the keys of an agent")
 	}
