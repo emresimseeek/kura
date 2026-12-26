@@ -123,20 +123,27 @@ export function getProgramInstructions(
   }
 }
 
+/** CLI command that removes an existing MCP entry before adding a browser sign-in. */
+export function getProgramRemoveCommand(program: ConnectProgramId): string | null {
+  switch (program) {
+    case "claude code":
+      return "claude mcp remove kura -s user";
+    case "codex":
+      return "codex mcp remove kura";
+    case "antigravity":
+    case "opencode":
+    case "other":
+      return null;
+  }
+}
+
 export type ConnectState = "waiting" | "allowed" | "connected";
 
-/** True when a non-revoked connection belongs to the selected program tab. */
-export function matchesProgramConnection(
+function matchesProgramOwner(
   key: ApiKey,
   program: ConnectProgramId,
   ownersById: ReadonlyMap<string, Pick<KeyOwner, "name" | "program">>,
 ): boolean {
-  if (key.revoked_at !== null) return false;
-  if (key.kind === "key") return false;
-  if (program === "other") {
-    return key.kind === "browser" || key.last_used_via === "mcp";
-  }
-
   const owner = ownersById.get(key.user_id);
   const ownerProgram = owner?.program?.trim().toLowerCase() ?? "";
   if (ownerProgram) return ownerProgram === program;
@@ -153,6 +160,44 @@ export function matchesProgramConnection(
 
   const ownerName = owner?.name.trim().toLowerCase() ?? "";
   return ownerName === program;
+}
+
+/** True when a non-revoked connection belongs to the selected program tab. */
+export function matchesProgramConnection(
+  key: ApiKey,
+  program: ConnectProgramId,
+  ownersById: ReadonlyMap<string, Pick<KeyOwner, "name" | "program">>,
+): boolean {
+  if (key.revoked_at !== null) return false;
+  if (key.kind === "key") return false;
+  if (program === "other") {
+    return key.kind === "browser" || key.last_used_via === "mcp";
+  }
+
+  return matchesProgramOwner(key, program, ownersById);
+}
+
+/**
+ * True when the selected program has an active API key used over MCP and no active browser
+ * connection (so a wake key cannot be created until it signs in through the browser).
+ */
+export function hasApiKeyOnlyConnection(
+  keys: readonly ApiKey[] | undefined,
+  program: ConnectProgramId,
+  ownersById: ReadonlyMap<string, Pick<KeyOwner, "name" | "program">>,
+  now = Date.now(),
+): boolean {
+  if (!keys || program === "other") return false;
+  let hasApiKey = false;
+  for (const key of keys) {
+    if (key.revoked_at !== null) continue;
+    if (matchesProgramConnection(key, program, ownersById)) return false;
+    if (key.kind !== "key") continue;
+    if (key.last_used_via !== "mcp") continue;
+    if (key.expires_at !== null && key.expires_at <= now) continue;
+    if (matchesProgramOwner(key, program, ownersById)) hasApiKey = true;
+  }
+  return hasApiKey;
 }
 
 /**

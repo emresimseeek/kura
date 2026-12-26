@@ -11,6 +11,7 @@ import { Button } from "@/components/ui/button";
 import { lastWorkspace } from "@/features/shell/scope";
 import { t } from "@/i18n";
 import { copyText } from "@/lib/clipboard";
+import { formatDay, toDay } from "@/lib/format";
 import { isWindows } from "@/lib/platform";
 import { cn } from "@/lib/utils";
 import { useKeyOwners } from "../components/key-parts";
@@ -21,7 +22,9 @@ import {
   findProgramConnections,
   getProgramHookInstructions,
   getProgramInstructions,
+  getProgramRemoveCommand,
   type HookInstructions,
+  hasApiKeyOnlyConnection,
   lastConnectProgram,
   type ProgramInstructions,
   parseConnectProgram,
@@ -91,6 +94,10 @@ export default function ConnectRoute() {
   const connected = state === "connected";
   const programConnections = useMemo(
     () => findProgramConnections(pollQuery.data, selected, ownersById),
+    [pollQuery.data, selected, ownersById],
+  );
+  const apiKeyOnly = useMemo(
+    () => hasApiKeyOnlyConnection(pollQuery.data, selected, ownersById),
     [pollQuery.data, selected, ownersById],
   );
 
@@ -213,7 +220,12 @@ export default function ConnectRoute() {
         </Step>
 
         <Step number={2} title={stepTwoTitle}>
-          <InstructionsView instructions={instructions} programId={selected} />
+          <InstructionsView
+            instructions={instructions}
+            programId={selected}
+            apiKeyOnly={apiKeyOnly}
+            connectedProgramsSlug={targetWorkspace?.slug}
+          />
         </Step>
 
         <Step number={3} title={t("settings.connect.stepAllow")}>
@@ -237,6 +249,8 @@ export default function ConnectRoute() {
             key={selected}
             instructions={hookInstructions}
             connections={programConnections}
+            apiKeyOnly={apiKeyOnly}
+            programName={programName}
           />
         </Step>
       </div>
@@ -269,19 +283,61 @@ function Step({
   );
 }
 
+function DisconnectOldKeyHint({ connectedProgramsSlug }: { connectedProgramsSlug?: string }) {
+  return (
+    <p className="text-muted-foreground">
+      {t("settings.connect.apiKeyDisconnectLast")}
+      {connectedProgramsSlug && (
+        <>
+          {" "}
+          <Link
+            to="/settings/w/$slug/connected-programs"
+            params={{ slug: connectedProgramsSlug }}
+            className="rounded-sm text-foreground underline underline-offset-4 outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            {t("settings.connect.connectedPrograms")}
+          </Link>
+        </>
+      )}
+    </p>
+  );
+}
+
 function InstructionsView({
   instructions,
   programId,
+  apiKeyOnly,
+  connectedProgramsSlug,
 }: {
   instructions: ProgramInstructions;
   programId: ConnectProgramId;
+  apiKeyOnly: boolean;
+  connectedProgramsSlug?: string;
 }) {
   switch (instructions.kind) {
-    case "command":
+    case "command": {
+      const removeCommand = apiKeyOnly ? getProgramRemoveCommand(programId) : null;
+      if (removeCommand) {
+        return (
+          <div className="grid gap-3">
+            <p className="text-muted-foreground">{t("settings.connect.apiKeyRemoveHint")}</p>
+            <CodeBox value={removeCommand} copyLabel={t("settings.connect.copyCommand")} />
+            <p className="text-muted-foreground">{t("settings.connect.apiKeyAddHint")}</p>
+            <CodeBox value={instructions.command} copyLabel={t("settings.connect.copyCommand")} />
+            <DisconnectOldKeyHint connectedProgramsSlug={connectedProgramsSlug} />
+          </div>
+        );
+      }
       return <CodeBox value={instructions.command} copyLabel={t("settings.connect.copyCommand")} />;
+    }
     case "config":
       return (
         <div className="grid gap-3">
+          {apiKeyOnly && programId === "antigravity" && (
+            <p className="text-muted-foreground">
+              {t("settings.connect.apiKeyReplaceAntigravity")}
+            </p>
+          )}
           <p className="text-muted-foreground">
             <code className="block font-mono text-[13px] text-foreground">
               {instructions.filePath}
@@ -289,11 +345,15 @@ function InstructionsView({
             {programId === "antigravity" && t("settings.connect.antigravityOpen")}
           </p>
           <CodeBox value={instructions.config} copyLabel={t("settings.connect.copyConfig")} />
+          {apiKeyOnly && <DisconnectOldKeyHint connectedProgramsSlug={connectedProgramsSlug} />}
         </div>
       );
     case "config_and_command":
       return (
         <div className="grid gap-3">
+          {apiKeyOnly && (
+            <p className="text-muted-foreground">{t("settings.connect.apiKeyReplaceOpencode")}</p>
+          )}
           <p className="text-muted-foreground">
             <code className="block font-mono text-[13px] text-foreground">
               {instructions.filePath}
@@ -303,6 +363,7 @@ function InstructionsView({
           <CodeBox value={instructions.config} copyLabel={t("settings.connect.copyConfig")} />
           <p className="text-muted-foreground">{t("settings.connect.opencodeAuthHint")}</p>
           <CodeBox value={instructions.command} copyLabel={t("settings.connect.copyCommand")} />
+          {apiKeyOnly && <DisconnectOldKeyHint connectedProgramsSlug={connectedProgramsSlug} />}
         </div>
       );
     case "url":
@@ -449,9 +510,13 @@ function StatusLine({
 function WakeSection({
   instructions,
   connections,
+  apiKeyOnly,
+  programName,
 }: {
   instructions: HookInstructions;
   connections: ApiKey[];
+  apiKeyOnly: boolean;
+  programName: string;
 }) {
   const queryClient = useQueryClient();
   const [selectedConnId, setSelectedConnId] = useState<string>("");
@@ -505,7 +570,11 @@ function WakeSection({
       )}
 
       {connections.length === 0 ? (
-        <p className="text-muted-foreground">{t("settings.connect.wakeConnectFirst")}</p>
+        <p className="text-muted-foreground">
+          {apiKeyOnly
+            ? t("settings.connect.wakeApiKeyOnly", { program: programName })
+            : t("settings.connect.wakeConnectFirst")}
+        </p>
       ) : (
         <div className="grid gap-3">
           <div className="flex flex-wrap items-center gap-2">
@@ -522,7 +591,10 @@ function WakeSection({
                 >
                   {connections.map((item) => (
                     <option key={item.id} value={item.id}>
-                      {item.name}
+                      {t("settings.connect.wakeConnectionOption", {
+                        name: item.name,
+                        date: formatDay(toDay(new Date(item.created_at))),
+                      })}
                     </option>
                   ))}
                 </select>
