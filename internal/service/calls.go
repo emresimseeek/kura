@@ -229,7 +229,7 @@ func (s *Service) RecordCall(ctx context.Context, a Actor, c Call) {
 		return
 	}
 	row := keyCall{ID: store.NewID(), KeyID: a.KeyID, Via: a.Via, Action: c.Action, Writes: c.Writes, Status: c.Status,
-		IP: a.IP, Client: clientName(c.Client), CreatedAt: store.Now()}
+		IP: a.IP, Client: clientName(c.Client), CreatedAt: s.clock().UnixMilli()}
 	if about := subjectOf(ctx); about != nil {
 		about.mu.Lock()
 		row.WorkspaceID, row.ProjectID, row.IssueID, row.PageID = optional(about.workspace), optional(about.project), optional(about.issue), optional(about.page)
@@ -248,6 +248,9 @@ func (s *Service) RecordCall(ctx context.Context, a Actor, c Call) {
 		l.signs.note(sign{a.UserID, *row.IssueID}, row.CreatedAt)
 	}
 	l.mu.Unlock()
+	if a.JobID == "" && c.Action != reportsUsage {
+		s.wake.noteCall(a.KeyID, row.CreatedAt)
+	}
 	s.wakeCalls()
 }
 
@@ -382,6 +385,20 @@ func writeCalls(ctx context.Context, q *store.Q, calls []keyCall, used map[strin
 	calls = slices.DeleteFunc(slices.Clone(calls), func(c keyCall) bool { return gone[c.KeyID] })
 	if len(calls) == 0 {
 		return nil
+	}
+	clearWoken := map[string]int64{}
+	for _, c := range calls {
+		if c.Action == reportsUsage {
+			continue
+		}
+		if cur, ok := clearWoken[c.KeyID]; !ok || c.CreatedAt > cur {
+			clearWoken[c.KeyID] = c.CreatedAt
+		}
+	}
+	for _, id := range slices.Sorted(maps.Keys(clearWoken)) {
+		if err := q.Exec(ctx, `UPDATE wake_sessions SET last_woken_at = NULL WHERE connection_id = ? AND last_woken_at IS NOT NULL AND last_woken_at < ?`, id, clearWoken[id]); err != nil {
+			return err
+		}
 	}
 	const marks = "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
 	args := make([]any, 0, 13*len(calls))

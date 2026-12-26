@@ -26,6 +26,7 @@ type waitingQuestion struct {
 	Kind     string `db:"kind"`
 	Key      string `db:"issue_key"`
 	MailItem string `db:"-"`
+	Wake     bool   `db:"-"`
 }
 
 // OwnerWaitingQuestion is one open question or plan waiting for the key's owner,
@@ -582,6 +583,7 @@ func (s *Service) waitingInboxItems(ctx context.Context, q *store.Q, a Actor) ([
 			Kind:     kind,
 			Key:      ref,
 			MailItem: notificationMailItem(r.ID),
+			Wake:     isWakeInboxEvent(a.UserID, kind, r.EventKind, r.Field, r.NewValue),
 		})
 	}
 	return out, nil
