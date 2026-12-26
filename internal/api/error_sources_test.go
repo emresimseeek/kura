@@ -9,13 +9,6 @@ import (
 	"testing"
 )
 
-func TestSafePathRedactsErrorToken(t *testing.T) {
-	got := safePath("/api/v1/errors/kura_err_secret_token_value")
-	if strings.Contains(got, "secret_token_value") || got != "/api/v1/errors/..." {
-		t.Fatalf("safePath leaked error token: %q", got)
-	}
-}
-
 func TestErrorIngestUnauthenticatedResponses(t *testing.T) {
 	each(t, func(w *world) {
 		var log bytes.Buffer

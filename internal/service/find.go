@@ -565,6 +565,10 @@ func (s *Service) searchPage(ctx context.Context, a Actor, workspaceID string, i
 			return res, err
 		}
 	}
+	var projects int
+	if err := q.Get(ctx, &projects, `SELECT COUNT(*) FROM projects WHERE workspace_id = ?`, workspaceID); err != nil {
+		return res, err
+	}
 	nonArchived := slices.DeleteFunc(slices.Clone(visible), func(id string) bool { return slices.Contains(archived, id) })
 	textVisible := nonArchived
 	if in.ProjectID != "" {
@@ -638,6 +642,13 @@ func (s *Service) searchPage(ctx context.Context, a Actor, workspaceID string, i
 		}
 		if in.ProjectID == "" && a.limited() {
 			f.in("d.project_id", textVisible)
+		} else if in.ProjectID == "" && len(visible) < projects {
+			// Without this the walk reads the documents of all projects to find
+			// those of the few that the caller sees. Who sees all is better off
+			// without it: PostgreSQL would join two indexes for nothing.
+			var few filter
+			few.in("d.project_id", textVisible)
+			f.add("d.project_id IS NULL OR "+few.String(), few.args...)
 		}
 		var issues filter
 		issues.in("i.project_id", textVisible)

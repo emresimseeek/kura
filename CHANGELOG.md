@@ -17,10 +17,6 @@ All notable changes are listed here. The format follows
 - Known MCP programs now receive their own agent name on their first call of a tool that writes or deletes (with a writable key) instead of on read-only calls such as `whoami`. Connection tests and read-only calls work as the agent itself until then, and programs that already have a name keep signing with it on reads too.
 - Search now returns each issue or page once (folding matching comments in with the winning comment's passage; `kind=comment` keeps at most one comment per issue or page), orders key/number hits first, then title matches (all words before some, then text-only), open before finished issues, newer first, and replaced pages last, bounds large queries (>5,000 matches) to the newest 200 readable matches plus up to 200 title matches so old titled items are not lost, and caps totals at `1000` / `1000+` (`X-Total-Count` header on REST, `total` on MCP, with `cut` shown only when another page exists).
 
-### Changed
-
-- Search now returns each issue or page once (folding matching comments in with the winning comment's passage; `kind=comment` keeps at most one comment per issue or page), orders key/number hits first, then title matches (all words before some, then text-only), open before finished issues, newer first, and replaced pages last, bounds large queries (>5,000 matches) to the newest 200 readable matches plus up to 200 title matches so old titled items are not lost, and caps totals at `1000` / `1000+` (`X-Total-Count` header on REST, `total` on MCP, with `cut` shown only when another page exists).
-
 ### Fixed
 
 - The wake hook now wakes only for actionable items created since the wake key was created (for asked-back or passed-on questions and plans, the newest text or pass-on event counts), skips comments, assignments to others, and non-actionable inbox events while still waking for assignments to the agent itself and `issue.review_needed`, merges multiple entries for the same issue into one (preferring question over plan over news), and pauses a woken hook session (including across restarts) until a later call arrives on the same connection.

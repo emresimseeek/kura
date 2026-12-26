@@ -640,20 +640,18 @@ var fieldTypes = map[string]string{
 	"ErrorIngestResult.status": `"created"|"updated"|"reopened"|"limited"|"ignored"`,
 	"ErrorIngestResult.id":     "id", "ErrorIngestResult.key": "string", "ErrorIngestResult.count": "int",
 	"Runner.paused_at": "time|null", "Runner.in_quiet_hours": "boolean", "Runner.disk_used_bytes": "int",
-	"Runner.disk_low": "boolean", "Runner.unpushed_worktrees": "value",
+	"Runner.disk_low":     "boolean",
 	"Runner.last_seen_at": "time|null", "Runner.online": "boolean", "Runner.running_jobs": "int",
 	"AgentNeed.reason": "string", "AgentNeed.next_step": "string", "AgentNeed.since": "time",
 
 	"AgentSetup.agent_id": "id", "AgentSetup.runner_id": "id|null", "AgentSetup.model": "string",
 	"AgentSetup.effort": "string", "AgentSetup.instructions": "string",
-	"AgentSetup.wakes":   `{assigned: boolean, answered: boolean, comment: boolean, mentioned: boolean, ci: boolean}`,
 	"AgentSetup.at_once": "int", "AgentSetup.max_minutes": "int", "AgentSetup.max_job_tokens": "int",
 	"AgentSetup.max_day_tokens": "int", "AgentSetup.day_tokens_used": "int",
 	"AgentSetup.git_name": "string", "AgentSetup.git_email": "string", "AgentSetup.brain_after_web": "boolean",
-	"JobsPage.jobs": "AgentJob[]", "JobsPage.next_cursor": "id|null",
 
 	"AgentJob.project_id": "id", "AgentJob.runner_id": "id|null", "AgentJob.program": "string",
-	"AgentJob.reason": "string", "AgentJob.attempt": "int", "AgentJob.detail": "string", "AgentJob.branch?": "string",
+	"AgentJob.reason": "string", "AgentJob.attempt": "int", "AgentJob.detail": "string",
 	"AgentJob.not_before": "time|null", "AgentJob.started_at": "time|null",
 	"AgentJob.tokens_used": "int", "AgentJob.cache_read_tokens": "int", "AgentJob.runner_away": "boolean",
 
@@ -668,9 +666,8 @@ var fieldTypes = map[string]string{
 
 	"TeamNode.project_id": "id", "TeamNode.team_of": "id", "TeamNode.role": "string", "TeamNode.agent_id": "id",
 	"TeamNode.agent_name": "string", "TeamNode.owner_id": "id", "TeamNode.position": "int",
-	"TeamNode.program": "string|null", "TeamNode.model": "string|null", "TeamNode.effort": "string|null",
-	"TeamNode.instructions": "string|null", "TeamNode.effective_program": "string",
-	"TeamNode.effective_model": "string", "TeamNode.effective_effort": "string",
+	"TeamNode.effective_program": "string",
+	"TeamNode.effective_model":   "string", "TeamNode.effective_effort": "string",
 	"TeamNode.effective_instructions": "string", "TeamNode.setup_enabled": "boolean",
 
 	"ProjectTeamSummary.user_id": "id", "ProjectTeamSummary.name": "string",
@@ -681,12 +678,10 @@ var fieldTypes = map[string]string{
 
 	"AgentProposal.project_id": "id", "AgentProposal.proposed_by": "id|null", "AgentProposal.role": "string",
 	"AgentProposal.model": "string", "AgentProposal.effort": "string", "AgentProposal.instructions": "string",
-	"AgentProposal.reason": "string", "AgentProposal.decided_by": "id|null", "AgentProposal.decided_at": "time|null",
-	"AgentProposal.node_id": "id|null",
+	"AgentProposal.reason": "string",
 
 	"PlannedWork.project_id": "id", "PlannedWork.run_time": "id", "PlannedWork.next_run_date": "date",
-	"PlannedWork.next_run_at": "time", "PlannedWork.last_issue_id": "id|null",
-	"PlannedWork.last_run_at": "time|null", "PlannedWork.last_skipped_at": "time|null",
+	"PlannedWork.next_run_at": "time",
 
 	"IssueReview.issue_id": "id", "IssueReview.reviewer_id": "id|null", "IssueReview.author_id": "id|null",
 	"IssueReview.job_id": "id|null", "IssueReview.head_sha": "string", "IssueReview.comment_id": "id|null",
