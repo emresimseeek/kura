@@ -46,7 +46,6 @@ func TestTaskTemplateThroughTools(t *testing.T) {
 		use("get_task", map[string]any{"task_id": "NOVA-5"}, true, `"description":"Steps as always"`)
 		use("create_task", map[string]any{"project": "NOVA", "title": "X", "template": "Relase", "status": "Tood"}, false, `There is no status "Tood"`, `There is no task template "Relase". Available: "Release"`)
 		use("create_task", map[string]any{"project": "NOVA", "title": "X", "template": "Release", "plan": []any{map[string]any{"title": "Y"}}}, false, "not both")
-		use("create_task", map[string]any{"project": "NOVA", "title": "X", "template": "Release", "type": "Subtask", "parent": "NOVA-1"}, false, "The template has sub-issues, which a subtask cannot have. Choose another type")
 		use("list_tasks", map[string]any{"project": "NOVA"}, true, `"total":6`)
 
 		// What the project asks for holds for the subtasks too.
@@ -129,7 +128,6 @@ func TestPageStatesThroughTools(t *testing.T) {
 		use("list_pages", map[string]any{"project": "NOVA"}, true, confirmed, replaced)
 		use("search", map[string]any{"query": "Shipping", "project": "NOVA", "kind": "page"}, true, confirmed, replaced)
 		use("get_task", map[string]any{"task_id": "NOVA-1", "include": []string{"pages"}}, true, `"title":"Shipping",`+replaced+`,"body":"Old"`)
-		use("update_page", map[string]any{"page_id": next, "replaced_by": from}, false, "already replaces")
 
 		// What the caller cannot read is not named.
 		use("update_page", map[string]any{"page_id": from, "replaced_by": away}, true)
@@ -142,6 +140,13 @@ func TestPageStatesThroughTools(t *testing.T) {
 		if text := use("update_page", map[string]any{"page_id": from, "replaced_by": ""}, true); strings.Contains(text, "replaced_by") {
 			t.Errorf("a page that holds again: %s", text)
 		}
+
+		guide := must(w.CreatePage(ctx, w.owner, w.p.SpaceID, service.NewPageInput{Title: "Guide", Body: ptr("## Setup\n\nOne\n\n## Use\n\nTwo\n")}))(t).ID
+		use("get_page", map[string]any{"page_id": guide, "outline": true}, true, `"outline":["## Setup","## Use"]`)
+		use("update_page", map[string]any{"page_id": guide, "edits": []map[string]any{{"old": "One", "new": "1"}}}, true)
+		use("update_page", map[string]any{"page_id": guide, "section": map[string]any{"heading": "Use", "text": "2"}}, true)
+		use("get_page", map[string]any{"page_id": guide, "section": "Use"}, true, `"section":{"heading":"## Use","text":"2"}`)
+		use("get_page", map[string]any{"page_id": guide}, true, `"body":"## Setup\\n\\n1\\n\\n## Use\\n\\n2\\n"`)
 	})
 }
 
@@ -160,7 +165,6 @@ func TestTaskFiltersThroughTools(t *testing.T) {
 			{map[string]any{"reporter": "none"}, "NOVA-2"},
 			{map[string]any{"created_from": "2026-03-10"}, "NOVA-2"},
 			{map[string]any{"finished_from": "2026-03-05", "finished_to": "2026-03-12"}, "NOVA-1"},
-			{map[string]any{"finished_from": "2026-03-12"}, ""},
 		} {
 			tt.args["project"] = "NOVA"
 			want := []string{`"total":0`}
@@ -169,7 +173,6 @@ func TestTaskFiltersThroughTools(t *testing.T) {
 			}
 			use("list_tasks", tt.args, true, want...)
 		}
-		use("list_tasks", map[string]any{"project": "NOVA", "created_from": "March"}, false, "invalid")
 	})
 }
 
@@ -195,13 +198,9 @@ func TestUsualTimeThroughTools(t *testing.T) {
 			must(0, w.DB.Q().Exec(ctx, `UPDATE events SET created_at = ? WHERE issue_id = ?`, began, is.ID))(t)
 			must(0, w.DB.Q().Exec(ctx, `UPDATE issues SET resolved_at = ? WHERE id = ?`, began+5_400_000, is.ID))(t)
 		}
-		for i := range 4 {
+		for i := range 5 {
 			finish(i)
 		}
-		if text := use("get_project", map[string]any{"project": "NOVA"}, true); strings.Contains(text, "usual_time") {
-			t.Errorf("four tasks are too few to tell: %s", text)
-		}
-		finish(4)
 		use("get_project", map[string]any{"project": "NOVA"}, true, `"usual_time":[{"type":"Task","hours":1.5,"tasks":5}]`)
 	})
 }

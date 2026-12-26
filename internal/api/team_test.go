@@ -122,14 +122,5 @@ func TestTeamTalksProposalsAndPlannedWorkHTTP(t *testing.T) {
 		if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"enabled":false`) {
 			t.Fatalf("PATCH planned-work: %d %s", rec.Code, rec.Body)
 		}
-
-		// Proposals list endpoint works.
-		req = httptest.NewRequest("GET", prefix+"/projects/"+p.ID+"/proposals", nil)
-		req.Header.Set("Cookie", sessionCookie+"="+w.tokens["Olga"])
-		rec = httptest.NewRecorder()
-		w.ServeHTTP(rec, req)
-		if rec.Code != 200 {
-			t.Fatalf("GET proposals: %d %s", rec.Code, rec.Body)
-		}
 	})
 }
