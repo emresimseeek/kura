@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"os"
@@ -617,6 +618,10 @@ func TestBrowserSlotsSharedAcrossTwoManagers(t *testing.T) {
 	bmB.releaseBrowserSlot()
 }
 
+// helperLocks keeps the locks of the helper process. In a local variable the garbage collector
+// would close their files while the process waits, and with that release them.
+var helperLocks []*repo.FileLock
+
 func TestLockOwnerHelperProcess(t *testing.T) {
 	if os.Getenv("KURA_TEST_LOCK_HELPER") != "1" {
 		return
@@ -626,14 +631,13 @@ func TestLockOwnerHelperProcess(t *testing.T) {
 	jobID := os.Getenv("KURA_TEST_LOCK_JOB")
 	stateDir := filepath.Join(dir, "state")
 	tbl := ownerTableLockPath(stateDir)
-	var held []*repo.FileLock
 	mustAcquire := func(path string, shared bool) {
 		fl, ok, err := repo.AcquireOwnerLock(tbl, path, shared)
 		if err != nil || !ok {
 			fmt.Fprintf(os.Stderr, "lock failed %s: ok=%v err=%v\n", path, ok, err)
 			os.Exit(2)
 		}
-		held = append(held, fl)
+		helperLocks = append(helperLocks, fl)
 	}
 	mustAcquire(procLockPath(stateDir, inst), false)
 	mustAcquire(jobLockPath(stateDir, jobID), false)
@@ -648,11 +652,12 @@ func TestLockOwnerHelperProcess(t *testing.T) {
 		fmt.Fprintln(os.Stderr, "slot lock failed")
 		os.Exit(2)
 	}
-	held = append(held, sl)
+	helperLocks = append(helperLocks, sl)
 
 	fmt.Fprintln(os.Stdout, "READY")
-	// Block forever until killed with SIGKILL.
-	select {}
+	// Wait until killed with SIGKILL, or until the test is gone. With select {} the runtime can take
+	// the process for deadlocked and end it, because nothing else runs here.
+	_, _ = io.Copy(io.Discard, os.Stdin)
 }
 
 func TestCrashRecoveryAfterSIGKILL(t *testing.T) {
@@ -697,6 +702,12 @@ func TestCrashRecoveryAfterSIGKILL(t *testing.T) {
 		"KURA_TEST_LOCK_INST="+inst,
 		"KURA_TEST_LOCK_JOB="+jobID,
 	)
+	// Stays open while the test runs, see TestLockOwnerHelperProcess.
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = stdin.Close() }()
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		t.Fatal(err)
