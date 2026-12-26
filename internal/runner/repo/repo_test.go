@@ -230,7 +230,7 @@ func TestValidateNamesAndURLs(t *testing.T) {
 		t.Errorf("expected KUR-12 valid: %v", err)
 	}
 
-	badBranches := []string{"", "-main", "a..b", "a//b", "a@{0}", "@", "HEAD", "foo.lock", "foo/.bar", "bad name", "a:b"}
+	badBranches := []string{"", "-main", "a..b", "a//b", "a@{0}", "@", "HEAD", "foo.lock", "foo/.bar", "bad name", "a~1", "a:b"}
 	for _, b := range badBranches {
 		if err := ValidateBranchName(b); err == nil {
 			t.Errorf("expected branch %q to be rejected", b)

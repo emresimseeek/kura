@@ -35,6 +35,8 @@ func TestRenderAutostartGolden(t *testing.T) {
 			`ExecStart="/home/alice/.local/bin/kura" runner`,
 			`Environment="KURA_RUNNER_RESTART=1"`,
 			"Restart=always",
+			"RestartSec=5",
+			"WantedBy=default.target",
 		)
 		if !strings.Contains(got.ExtraNote, "enable-linger") {
 			t.Fatalf("expected lingering note, got %q", got.ExtraNote)
@@ -82,9 +84,9 @@ func TestRenderAutostartGolden(t *testing.T) {
 			"<string>io.kura.runner</string>",
 			"<string>/Users/alice/.local/bin/kura</string>",
 			"<string>runner</string>",
-			"<key>KURA_RUNNER_RESTART</key>",
-			"<key>RunAtLoad</key>",
-			"<key>KeepAlive</key>",
+			"<key>KURA_RUNNER_RESTART</key>\n    <string>1</string>",
+			"<key>RunAtLoad</key>\n  <true/>",
+			"<key>KeepAlive</key>\n  <true/>",
 			"<key>StandardOutPath</key>\n  <string>"+wantLog+"</string>",
 			"<key>StandardErrorPath</key>\n  <string>"+wantLog+"</string>",
 		)
@@ -107,8 +109,14 @@ func TestRenderAutostartGolden(t *testing.T) {
 			AutostartMarker,
 			"<LogonTrigger>",
 			`<UserId>PC\Alice</UserId>`,
+			"<LogonType>InteractiveToken</LogonType>",
+			"<RunLevel>LeastPrivilege</RunLevel>",
 			"<MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>",
+			"<DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>",
+			"<StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>",
+			"<StartWhenAvailable>true</StartWhenAvailable>",
 			"<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>",
+			"<RestartOnFailure>\n      <Interval>PT1M</Interval>\n      <Count>999</Count>\n    </RestartOnFailure>",
 			`<Command>C:\Users\Alice\AppData\Local\kura\bin\kura.exe</Command>`,
 			"<Arguments>runner</Arguments>",
 		)

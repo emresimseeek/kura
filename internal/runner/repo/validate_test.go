@@ -19,7 +19,7 @@ func TestValidateJobBranchForNeutralAndWorktreeKey(t *testing.T) {
 			t.Errorf("ValidateJobBranchFor(%q) unexpected error: %v", br, err)
 		}
 	}
-	for _, br := range []string{"main", base + "-0", base + "-1", base + "-02", base + "-foo", NeutralJobBranch(otherID), "feat/invented", "kura/nova-13"} {
+	for _, br := range []string{"main", base + "-0", base + "-1", base + "-02", base + "-foo", NeutralJobBranch(otherID), "feat/invented", "kura/nova-13", "kura/old-13", "kura/other-12"} {
 		if err := ValidateJobBranchFor(br, id, "NOVA-12", "main", []string{"OLD"}); !errors.Is(err, ErrInvalidName) {
 			t.Errorf("ValidateJobBranchFor(%q) = %v, want ErrInvalidName", br, err)
 		}
