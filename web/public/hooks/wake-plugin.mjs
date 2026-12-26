@@ -1,5 +1,5 @@
-// Kura wake plugin for OpenCode (not yet tried live).
-// Place in ~/.config/opencode/plugins/wake-plugin.mjs with wake-url and wake-key (mode 0600)
+// Kura wake plugin for OpenCode 2.
+// Place in ~/.config/opencode/plugins/kura-wake.js with wake-url and wake-key (mode 0600)
 // in ~/.config/kura/ (or KURA_WAKE_DIR).
 import { execFile } from "node:child_process";
 import { readFile, stat } from "node:fs/promises";
@@ -88,19 +88,138 @@ function formatNotice(data) {
     .filter(Boolean)
     .join(", ");
   const hasStandalone = wItems.some((it) => !it.key || it.key === it.id);
+  const otherProjects = [];
+  for (const it of items) {
+    const op = it?.other_project;
+    if (typeof op === "string" && op && !otherProjects.includes(op)) {
+      otherProjects.push(op);
+    }
+  }
+  const otherShown = otherProjects.slice(0, 10);
+  const otherTail =
+    otherShown.length === 1
+      ? ` This is about project ${otherShown[0]}, not about this folder.`
+      : otherShown.length > 1
+        ? ` This is about projects ${otherShown.join(", ")}, not about this folder.`
+        : "";
   const wTail = wKeys ? `: ${wKeys}` : "";
   const nTail = nKeys ? `: ${nKeys}` : "";
   if (q + p > 0 && n > 0) {
-    return `Kura: ${wWhat} waiting for your owner${wTail}; ${nWhat} for you${nTail}. Call list_notifications and get_task to read them.`;
+    return `Kura: ${wWhat} waiting for your owner${wTail}; ${nWhat} for you${nTail}. Call list_notifications and get_task to read them.${otherTail}`;
   }
   if (n > 0) {
     const pron = n === 1 ? "it" : "them";
-    return `Kura: ${nWhat} for you${nTail}. Call list_notifications to read ${pron}.`;
+    return `Kura: ${nWhat} for you${nTail}. Call list_notifications to read ${pron}.${otherTail}`;
   }
   if (hasStandalone) {
-    return `Kura: ${wWhat} waiting for your owner${wTail}. Call list_notifications or get_task with question_id to inspect.`;
+    return `Kura: ${wWhat} waiting for your owner${wTail}. Call list_notifications or get_task with question_id to inspect.${otherTail}`;
   }
-  return `Kura: ${wWhat} waiting for your owner${wTail}. Call get_task to inspect.`;
+  return `Kura: ${wWhat} waiting for your owner${wTail}. Call get_task to inspect.${otherTail}`;
+}
+
+function deriveWroteUrl(pollUrl) {
+  if (pollUrl.endsWith("/api/v1/wake/poll")) {
+    return `${pollUrl.slice(0, -"/api/v1/wake/poll".length)}/api/v1/wake/wrote`;
+  }
+  if (pollUrl.endsWith("/api/v1/wake/poll/")) {
+    return `${pollUrl.slice(0, -"/api/v1/wake/poll/".length)}/api/v1/wake/wrote`;
+  }
+  if (pollUrl.endsWith("/api/v1/wake/wrote")) return pollUrl;
+  return "";
+}
+
+function hasToolError(obj) {
+  if (!obj || typeof obj !== "object") return false;
+  if (obj.isError === true || obj.is_error === true) return true;
+  const err = obj.error;
+  return err !== undefined && err !== null && err !== false && String(err) !== "";
+}
+
+function unwrapResponse(val) {
+  if (typeof val === "string") {
+    try {
+      const parsed = JSON.parse(val);
+      return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : null;
+    } catch {
+      return null;
+    }
+  }
+  if (Array.isArray(val)) {
+    for (const item of val) {
+      if (
+        item &&
+        typeof item === "object" &&
+        item.type === "text" &&
+        typeof item.text === "string"
+      ) {
+        const parsed = unwrapResponse(item.text);
+        if (parsed) return parsed;
+      }
+    }
+    return null;
+  }
+  if (val && typeof val === "object") {
+    if (val.isError === true || val.is_error === true) return val;
+    if (
+      val.structuredContent &&
+      typeof val.structuredContent === "object" &&
+      !Array.isArray(val.structuredContent)
+    ) {
+      return val.structuredContent;
+    }
+    if (
+      (val.question && typeof val.question === "object") ||
+      (val.plan && typeof val.plan === "object") ||
+      (val.comment && typeof val.comment === "object")
+    ) {
+      return val;
+    }
+    if (Array.isArray(val.content)) return unwrapResponse(val.content);
+    return val;
+  }
+  return null;
+}
+
+function firstString(...vals) {
+  for (const v of vals) {
+    if (typeof v === "string" && v) return v;
+  }
+  return "";
+}
+
+function wrotePayload(event, repo) {
+  if (event?.status !== "completed" || !event.sessionID) return null;
+  const names = [event.info?.name, event.tool].filter((v) => typeof v === "string" && v);
+  let kind = "";
+  for (const name of names) {
+    if (/(?:^|[_.])(ask_question|answer_question)$/.test(name)) {
+      kind = "q";
+      break;
+    }
+    if (/(?:^|[_.])message_agent$/.test(name)) {
+      kind = "m";
+      break;
+    }
+  }
+  if (!kind) return null;
+  const result = event.result;
+  if (!result || typeof result !== "object" || hasToolError(result)) return null;
+  const resp = unwrapResponse(result.output) ?? unwrapResponse(result.content);
+  if (!resp || hasToolError(resp)) return null;
+  const input =
+    event.input && typeof event.input === "object" && !Array.isArray(event.input)
+      ? event.input
+      : {};
+  if (kind === "q") {
+    const qid = firstString(resp.question?.id, resp.plan?.id, input.question_id);
+    if (qid) return { session_id: event.sessionID, repo, question_id: qid };
+    const tid = firstString(input.task_id);
+    if (tid) return { session_id: event.sessionID, repo, task_id: tid };
+    return null;
+  }
+  const tid = firstString(resp.comment?.issue_id, input.task, input.task_id);
+  if (tid) return { session_id: event.sessionID, repo, task_id: tid };
+  return null;
 }
 
 const retryDelays = [2_000, 15_000, 30_000];
@@ -128,6 +247,32 @@ export default {
     const root = new AbortController();
     const waiters = new Map();
     const repo = await readRepo(ctx.location?.directory);
+    const wroteUrl = deriveWroteUrl(cfg.url);
+
+    const reportWrote = (event) => {
+      if (!wroteUrl || root.signal.aborted) return;
+      const body = wrotePayload(event, repo);
+      if (!body) return;
+      const ctrl = new AbortController();
+      const onRootAbort = () => ctrl.abort();
+      root.signal.addEventListener("abort", onRootAbort, { once: true });
+      const timer = setTimeout(() => ctrl.abort(), 5_000);
+      timer.unref?.();
+      void fetch(wroteUrl, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${cfg.key}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(body),
+        signal: ctrl.signal,
+      })
+        .catch(() => {})
+        .finally(() => {
+          clearTimeout(timer);
+          root.signal.removeEventListener("abort", onRootAbort);
+        });
+    };
 
     const stopWaiter = (sessionID) => {
       const prev = waiters.get(sessionID);
@@ -198,18 +343,45 @@ export default {
       })();
     };
 
+    if (wroteUrl && typeof ctx.tool?.hook === "function") {
+      try {
+        await ctx.tool.hook("execute.after", (event) => {
+          reportWrote(event);
+        });
+      } catch {
+        // Silent if the host does not support execute.after.
+      }
+    }
+
     void (async () => {
       try {
         for await (const event of ctx.event.subscribe({
-          types: ["session.created", "session.idle", "session.deleted"],
+          types: [
+            "session.created",
+            "session.idle",
+            "session.execution.succeeded",
+            "session.execution.failed",
+            "session.execution.interrupted",
+            "session.deleted",
+          ],
           signal: root.signal,
         })) {
           const sid =
-            event?.properties?.sessionID ?? event?.sessionID ?? event?.properties?.info?.id;
+            event?.data?.sessionID ??
+            event?.properties?.sessionID ??
+            event?.sessionID ??
+            event?.data?.info?.id ??
+            event?.properties?.info?.id;
           if (!sid) continue;
           if (event.type === "session.deleted") {
             stopWaiter(sid);
-          } else if (event.type === "session.created" || event.type === "session.idle") {
+          } else if (
+            event.type === "session.created" ||
+            event.type === "session.idle" ||
+            event.type === "session.execution.succeeded" ||
+            event.type === "session.execution.failed" ||
+            (event.type === "session.execution.interrupted" && event?.data?.reason !== "shutdown")
+          ) {
             startWaiter(sid);
           }
         }
