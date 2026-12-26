@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/url"
 	"slices"
@@ -921,14 +922,24 @@ func (s *Service) PollWake(ctx context.Context, wa WakeActor, in WakePollInput) 
 	}
 	active := in.Active == nil || *in.Active
 
+	if s.isStopping() {
+		return empty, nil
+	}
+
 	now := s.clock()
 	nowMs := now.UnixMilli()
 	// Confirm the key is still valid before registering.
 	wa, err = s.wakeKeyActorByID(ctx, wa.WakeKeyID, wa.ReadActor.IP)
+	if errors.Is(err, errWakeStopping) {
+		return empty, nil
+	}
 	if err != nil {
 		return empty, err
 	}
 	lastActiveAt, lastWokenAt, err := s.recordWakeSession(ctx, wa, sessionID, repo, active, nowMs)
+	if errors.Is(err, errWakeStopping) {
+		return empty, nil
+	}
 	if err != nil {
 		return empty, err
 	}
@@ -961,6 +972,9 @@ func (s *Service) PollWake(ctx context.Context, wa WakeActor, in WakePollInput) 
 	for {
 		if err := ctx.Err(); err != nil {
 			return empty, err
+		}
+		if s.isStopping() {
+			return empty, nil
 		}
 		select {
 		case <-w.revoked:
@@ -998,6 +1012,9 @@ func (s *Service) PollWake(ctx context.Context, wa WakeActor, in WakePollInput) 
 		case <-ctx.Done():
 			timer.Stop()
 			return empty, ctx.Err()
+		case <-s.stoppingDone():
+			timer.Stop()
+			return empty, nil
 		case <-w.revoked:
 			timer.Stop()
 			return empty, fail(http.StatusUnauthorized, "bad_key", "The wake key is not valid")
@@ -1023,8 +1040,13 @@ func (s *Service) PollWake(ctx context.Context, wa WakeActor, in WakePollInput) 
 	}
 }
 
+var errWakeStopping = errors.New("wake polling stopped for shutdown")
+
 func (s *Service) tryClaimWake(ctx context.Context, wa WakeActor, w *wakeWaiter, now time.Time) (WakePollOutput, error) {
 	empty := WakePollOutput{Items: []WakeItem{}}
+	if s.isStopping() {
+		return empty, nil
+	}
 	q := s.DB.Q()
 	var lastWokenAt int64
 	if err := q.Get(ctx, &lastWokenAt, `SELECT COALESCE(last_woken_at, 0) FROM wake_sessions WHERE connection_id = ? AND session_id = ?`,
@@ -1039,6 +1061,9 @@ func (s *Service) tryClaimWake(ctx context.Context, wa WakeActor, w *wakeWaiter,
 		return empty, nil
 	}
 	candidates, reposByProject, err := s.wakeCandidates(ctx, items)
+	if errors.Is(err, errWakeStopping) {
+		return empty, nil
+	}
 	if err != nil {
 		return empty, err
 	}
@@ -1073,12 +1098,18 @@ func (s *Service) tryClaimWake(ctx context.Context, wa WakeActor, w *wakeWaiter,
 	}
 
 	nowMs := now.UnixMilli()
+	if s.isStopping() {
+		return empty, nil
+	}
 	var claimed []wakeCandidate
 	err = s.DB.Tx(ctx, func(tx *store.Q) error {
 		// Serialize wake claims per owner so two sessions never wake for the same item,
 		// even if claimWake later allows expired holds to be reclaimed.
 		if err := tx.Lock(ctx, "users", wa.OwnerID); err != nil {
 			return err
+		}
+		if s.isStopping() {
+			return errWakeStopping
 		}
 		var curWokenAt int64
 		if err := tx.Get(ctx, &curWokenAt, `SELECT COALESCE(last_woken_at, 0) FROM wake_sessions WHERE connection_id = ? AND session_id = ?`,
@@ -1089,6 +1120,9 @@ func (s *Service) tryClaimWake(ctx context.Context, wa WakeActor, w *wakeWaiter,
 			return nil
 		}
 		for _, c := range unwoken {
+			if s.isStopping() {
+				return errWakeStopping
+			}
 			winner := s.wake.preferred(wa.OwnerID, c.projectID, reposByProject[c.projectID])
 			if winner != nil && winner != w {
 				winner.signal()
@@ -1128,6 +1162,9 @@ func (s *Service) tryClaimWake(ctx context.Context, wa WakeActor, w *wakeWaiter,
 		})
 		return nil
 	})
+	if errors.Is(err, errWakeStopping) {
+		return empty, nil
+	}
 	if err != nil {
 		return empty, err
 	}

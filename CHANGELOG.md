@@ -13,7 +13,12 @@ All notable changes are listed here. The format follows
 ### Fixed
 
 - The wake hook now wakes only for actionable items created since the wake key was created (for asked-back or passed-on questions and plans, the newest text or pass-on event counts), skips comments, assignments to others, and non-actionable inbox events while still waking for assignments to the agent itself and `issue.review_needed`, merges multiple entries for the same issue into one (preferring question over plan over news), and pauses a woken hook session (including across restarts) until a later call arrives on the same connection.
+- When Kura stops, open `/api/v1/runner/poll` and `/api/v1/wake/poll` requests
+  return at once without taking new work, so restarts no longer wait for
+  long-poll timeouts. Wake hooks also retry sooner (after 2 seconds) on a
+  transient connection error during a restart.
 - With little room, the owner of an agent is shortened before the name of the agent.
+- Searching by a bare number or `#number` (such as `213` or `#213`) or a key prefix (`21`, `#21`, `KUR-21`) now finds matching issues first in search and the command palette, with exact matches before up to 10 prefix matches, current numbers before former numbers of moved issues, the open project first in the palette (while keeping text hits scoped to it), and newer issues first, without duplicating issues in text hits below. One digit now triggers search in the command palette when it is a number, and board/list search matches exact numbers and keys.
 
 ## [2.3.0] - 2026-12-26
 

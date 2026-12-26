@@ -72,6 +72,8 @@ type Service struct {
 	runners         runnerHub
 	pollTimeout     time.Duration
 	wakePollTimeout time.Duration
+	stop            context.CancelFunc
+	stopped         context.Context
 }
 
 func New(db *store.DB, cfg config.Config, log *slog.Logger, version string) (*Service, error) {
@@ -95,13 +97,33 @@ func New(db *store.DB, cfg config.Config, log *slog.Logger, version string) (*Se
 			return nil, fmt.Errorf("the bucket for backups: %w", err)
 		}
 	}
+	stopped, stop := context.WithCancel(context.Background())
 	return &Service{
 		DB: db, Cfg: cfg, Live: live.NewHub(), Files: blobs, Archives: archives, Log: log, Started: time.Now(), Version: version,
 		HTTP: &http.Client{Timeout: 15 * time.Second},
 		Wake: make(chan struct{}, 1), WakeCalls: make(chan struct{}, 1), WakeGit: make(chan struct{}, 1),
 		clock: time.Now, diskSpace: blobs.Space, aead: aead, hooks: webhook.NewClient(cfg.AllowPrivateWebhooks), limits: newLimiter(15 * time.Minute), daily: newLimiter(24 * time.Hour), errorLimits: newLimiter(time.Minute), hashing: make(chan struct{}, 2),
 		importing: make(chan struct{}, 1), hashMemory: argonMemory, pollTimeout: runnerPollTimeout,
+		stop: stop, stopped: stopped,
 	}, nil
+}
+
+// Shutdown signals waiting polls to answer empty at once without taking work.
+func (s *Service) Shutdown() {
+	if s.stop != nil {
+		s.stop()
+	}
+}
+
+func (s *Service) isStopping() bool {
+	return s.stopped != nil && s.stopped.Err() != nil
+}
+
+func (s *Service) stoppingDone() <-chan struct{} {
+	if s.stopped == nil {
+		return nil
+	}
+	return s.stopped.Done()
 }
 
 // Error is a failure the caller can act on. Anything else is a server error.
