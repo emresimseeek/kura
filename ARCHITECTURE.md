@@ -170,6 +170,25 @@ keeps one comment per issue or page with `kind=comment`), orders key hits first,
 then title matches, open before finished, newer first, and replaced pages last,
 and caps the reported total at `1000` / `1000+`.
 
+When exact search finds fewer than 10 results in total, `searchPage` appends
+tolerant matches strictly below them without repeating exact hits: known strict
+prefixes of at least 4 letters (longest first), edit distance 1 (4–7 letters)
+and 2 (8+ letters, restricted Damerau-Levenshtein), and finally OR instead of
+AND ranked by matched word count. The candidate vocabulary lives in
+`search_words` (normalized words of 4–40 letters with no digits), kept in an
+immutable length-bucketed in-memory snapshot in `internal/store` synced by
+`seq` so multiple processes pick up new words and rolled-back transactions
+never leak words into memory. New words are flushed by `DB.Tx` after all
+`BeforeCommit` hooks and right before commit (using PostgreSQL advisory lock
+`727374` so `seq` commits in order without waiting on row locks), and existing
+rows are backfilled in the background by the leader in `internal/jobs`
+(`runLeader` -> `BackfillSearchWords`).
+Candidate words run in one flat OR-per-word query per tier with caller rights
+(title ranking uses `TitleRankExpr` with FTS5 subqueries on SQLite and
+`to_tsquery` weight `:A` on PostgreSQL) and are never returned, logged, or
+capped ahead of rights checks, so words from unreadable projects cannot leak or
+push out readable matches.
+
 The sentence shown with a hit is cut in Go (`internal/service/found.go`): it reads the original
 texts of the hits, at most 50, and finds the words in them with `store.EachWord`, which follows the
 rules of `Normalize`. Matches are parts of a text and never markup.

@@ -264,8 +264,17 @@ func (db *DB) Load(ctx context.Context, r io.Reader, then func(q *Q) error) erro
 		if err := l.finish(ctx); err != nil {
 			return err
 		}
-		if err := then(q); err != nil || db.Dialect == SQLite {
+		if err := then(q); err != nil {
 			return err
+		}
+		q.AfterCommit(func() { db.ResetSearchWords() })
+		if db.Dialect == SQLite {
+			return nil
+		}
+		if slices.ContainsFunc(tables, func(t table) bool { return t.name == "search_words" }) {
+			if err := q.Exec(ctx, `SELECT setval(pg_get_serial_sequence('search_words', 'seq'), COALESCE((SELECT MAX(seq) FROM search_words), 0) + 1, false)`); err != nil {
+				return err
+			}
 		}
 		// Without statistics about the new rows, PostgreSQL plans badly at first.
 		names := make([]string, len(tables))

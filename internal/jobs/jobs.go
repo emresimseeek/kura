@@ -69,7 +69,32 @@ func runLeader(ctx context.Context, s *service.Service) {
 	running.Go(func() { upkeep(ctx, s) })
 	running.Go(func() { guard(ctx, s) })
 	running.Go(func() { read(ctx, s) })
+	running.Go(func() { backfill(ctx, s) })
 	running.Wait()
+}
+
+// backfill fills search_words from existing documents after an upgrade without
+// delaying server startup or the other loops.
+func backfill(ctx context.Context, s *service.Service) {
+	tick := time.NewTicker(remindEvery)
+	defer tick.Stop()
+	for ctx.Err() == nil {
+		done := false
+		try(ctx, s, "search words", func(ctx context.Context) error {
+			if err := s.BackfillSearchWords(ctx); err != nil {
+				return err
+			}
+			done = true
+			return nil
+		})
+		if done {
+			return
+		}
+		select {
+		case <-ctx.Done():
+		case <-tick.C:
+		}
+	}
 }
 
 func runWithLock(ctx context.Context, s *service.Service, tryLock func(context.Context) (jobsLock, error), retryEvery time.Duration, work func(context.Context)) {
@@ -124,7 +149,6 @@ func runOnceLocked(ctx context.Context, lock jobsLock, work func(context.Context
 	<-done
 	lock.Release()
 }
-
 func deliver(ctx context.Context, s *service.Service) {
 	tick := time.NewTicker(deliverEvery)
 	defer tick.Stop()
