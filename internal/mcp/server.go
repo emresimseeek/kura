@@ -190,6 +190,7 @@ func newServer(s *service.Service, schemas *sdk.SchemaCache, deletable, jobKey b
 	t.items()
 	t.uploads()
 	t.team()
+	t.conversations()
 	t.builds()
 	t.paths()
 	return t.server

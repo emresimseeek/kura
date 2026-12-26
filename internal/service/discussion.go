@@ -323,6 +323,11 @@ func (s *Service) DeleteComment(ctx context.Context, a Actor, id string) error {
 		if err != nil {
 			return err
 		}
+		if cm.AgentMessage && cm.IssueID != nil {
+			if err := syncAgentConversation(ctx, q, *cm.IssueID, c.ProjectID, deref(cm.AuthorID), deref(cm.ToAgentID)); err != nil {
+				return err
+			}
+		}
 		if err := q.UnindexDoc(ctx, "comment", cm.ID); err != nil {
 			return err
 		}
@@ -1725,7 +1730,7 @@ func (s *Service) relocate(ctx context.Context, q *store.Q, a Actor, t transfer,
 	}
 	// The history and the search entries follow the issue. Otherwise they would
 	// be shown to, and deleted with, the old project.
-	for _, table := range []string{"events", "search_documents"} {
+	for _, table := range []string{"events", "search_documents", "agent_conversations"} {
 		if err := q.Exec(ctx, "UPDATE "+table+" SET project_id = ? WHERE issue_id = ?", t.to.ID, is.ID); err != nil {
 			return err
 		}

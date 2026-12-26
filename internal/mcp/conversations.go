@@ -1,0 +1,115 @@
+package mcp
+
+import (
+	"context"
+	"strings"
+
+	"github.com/emresimseeek/kura/internal/service"
+)
+
+const maxMCPConvText = 200
+
+type conversationItem struct {
+	ID    string `json:"id"`
+	Type  string `json:"type"`
+	Issue string `json:"issue,omitempty"`
+	From  string `json:"from,omitempty"`
+	To    string `json:"to,omitempty"`
+	State string `json:"state"`
+	Since string `json:"since,omitempty"`
+	Text  string `json:"text"`
+}
+
+func (t *toolset) conversations() {
+	type inArgs struct {
+		Tab       string `json:"tab,omitempty" jsonschema:"you, others or finished"`
+		Project   string `json:"project,omitempty"`
+		With      string `json:"with,omitempty"`
+		Before    string `json:"before,omitempty"`
+		Limit     int    `json:"limit,omitempty"`
+		Workspace string `json:"workspace,omitempty"`
+	}
+	add(t, "list_conversations", reads, "List questions, plans and agent messages (you: waiting for your owner).",
+		func(ctx context.Context, c *call, in inArgs) (any, error) {
+			ws, err := c.workspace(ctx, in.Workspace)
+			if err != nil {
+				return nil, err
+			}
+			var q service.ConversationQuery
+			q.Tab = in.Tab
+			q.Before = in.Before
+			q.Limit = in.Limit
+			if in.Project != "" {
+				p, err := c.projectMeta(ctx, in.Project, ws.ID)
+				if err != nil {
+					return nil, err
+				}
+				q.ProjectID = p.ID
+			}
+			if in.With != "" {
+				u, err := c.person(ctx, ws.ID, in.With)
+				if err != nil {
+					return nil, err
+				}
+				q.With = u
+			}
+			res, err := c.s.Conversations(ctx, c.a, ws.ID, q)
+			if err != nil {
+				return nil, err
+			}
+			var pids []string
+			for _, it := range res.Items {
+				pids = append(pids, deref(it.FromID), deref(it.ToID))
+			}
+			people, err := c.peopleFor(ctx, ws.ID, pids...)
+			if err != nil {
+				return nil, err
+			}
+			items := make([]conversationItem, 0, len(res.Items))
+			for _, it := range res.Items {
+				state := "finished"
+				if it.Question != nil {
+					state = it.Question.State
+					if state == "open" && it.Question.WaitsForAsker {
+						state = "asked_back"
+					}
+				} else if it.WaitsSince != nil {
+					state = "waiting"
+				}
+				id := it.ID
+				issueKey := ""
+				if it.Issue != nil {
+					issueKey = it.Issue.Key
+					if it.Type == "messages" {
+						id = it.ID
+					}
+				}
+				since := ""
+				if it.WaitsSince != nil {
+					since = at(*it.WaitsSince)
+				} else if it.LastAt > 0 {
+					since = at(it.LastAt)
+				}
+				items = append(items, conversationItem{
+					ID:    id,
+					Type:  it.Type,
+					Issue: issueKey,
+					From:  people[deref(it.FromID)],
+					To:    people[deref(it.ToID)],
+					State: state,
+					Since: since,
+					Text:  cutRunesMCP(it.Text, maxMCPConvText),
+				})
+			}
+			return map[string]any{"items": items, "next": res.Next, "counts": res.Counts}, nil
+		})
+}
+
+func cutRunesMCP(s string, max int) string {
+	s = strings.TrimSpace(s)
+	r := []rune(s)
+	if len(r) <= max {
+		return s
+	}
+	return strings.TrimSpace(string(r[:max-1])) + "…"
+}
