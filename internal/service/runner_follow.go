@@ -372,23 +372,26 @@ func gitActionHasDrainJob(ctx context.Context, q *store.Q, runnerID, drainInstan
 	err := q.Get(ctx, &busy, `SELECT EXISTS (
 		SELECT 1 FROM agent_jobs j
 		WHERE j.runner_id = ? AND j.instance = ?
-			AND (j.state = 'running' OR (j.state = 'queued' AND j.handed_at IS NOT NULL))
 			AND (j.issue_id = ? OR (? <> '' AND j.branch = ?))
 	)`, runnerID, drainInstance, issueID, branch, branch)
 	return busy, err
 }
 
-func gitActionBlocksExpiry(ctx context.Context, q *store.Q, runnerID, drainInstance, issueID, branch string, createdAt, minEndedAt int64) (bool, error) {
-	if busy, err := gitActionHasDrainJob(ctx, q, runnerID, drainInstance, issueID, branch); err != nil || busy {
-		return busy, err
+func releaseHeldGitActions(ctx context.Context, q *store.Q, runnerID string, j AgentJob, now int64) error {
+	if j.IssueID == nil && j.Branch == "" {
+		return nil
 	}
-	var extended bool
-	err := q.Get(ctx, &extended, `SELECT EXISTS (
-		SELECT 1 FROM agent_jobs j
-		WHERE j.runner_id = ? AND j.ended_at IS NOT NULL AND j.ended_at > ? AND j.ended_at >= ?
-			AND (j.issue_id = ? OR (? <> '' AND j.branch = ?))
-	)`, runnerID, createdAt, minEndedAt, issueID, branch, branch)
-	return extended, err
+	if j.IssueID == nil {
+		return q.Exec(ctx, `UPDATE runner_git_actions SET drain_held_at = ?
+			WHERE runner_id = ? AND state IN ('queued', 'sent') AND branch = ?
+				AND created_at <= ? AND (drain_held_at IS NULL OR drain_held_at < ?)`,
+			now, runnerID, j.Branch, now, now)
+	}
+	return q.Exec(ctx, `UPDATE runner_git_actions SET drain_held_at = ?
+		WHERE runner_id = ? AND state IN ('queued', 'sent')
+			AND created_at <= ? AND (drain_held_at IS NULL OR drain_held_at < ?)
+			AND (issue_id = ? OR (? <> '' AND branch = ?))`,
+		now, runnerID, now, now, *j.IssueID, j.Branch, j.Branch)
 }
 
 func claimGitActions(ctx context.Context, q *store.Q, runnerID, drainInstance string, now int64) ([]RunnerGitActionRef, error) {
@@ -397,22 +400,25 @@ func claimGitActions(ctx context.Context, q *store.Q, runnerID, drainInstance st
 		return nil, err
 	}
 	var expired []struct {
-		ID        string `db:"id"`
-		IssueID   string `db:"issue_id"`
-		Branch    string `db:"branch"`
-		CreatedAt int64  `db:"created_at"`
+		ID      string `db:"id"`
+		IssueID string `db:"issue_id"`
+		Branch  string `db:"branch"`
 	}
-	if err := q.Select(ctx, &expired, `SELECT id, issue_id, branch, created_at FROM runner_git_actions
-		WHERE runner_id = ? AND state IN ('queued', 'sent') AND created_at < ? ORDER BY id`,
+	if err := q.Select(ctx, &expired, `SELECT id, issue_id, branch FROM runner_git_actions
+		WHERE runner_id = ? AND state IN ('queued', 'sent') AND COALESCE(drain_held_at, created_at) < ? ORDER BY id`,
 		runnerID, now-gitActionLife.Milliseconds()); err != nil {
 		return nil, err
 	}
 	for _, r := range expired {
-		hold, err := gitActionBlocksExpiry(ctx, q, runnerID, drainInstance, r.IssueID, r.Branch, r.CreatedAt, now-gitActionLife.Milliseconds())
+		busy, err := gitActionHasDrainJob(ctx, q, runnerID, drainInstance, r.IssueID, r.Branch)
 		if err != nil {
 			return nil, err
 		}
-		if hold {
+		if busy {
+			if err := q.Exec(ctx, `UPDATE runner_git_actions SET drain_held_at = ?
+				WHERE id = ? AND (drain_held_at IS NULL OR drain_held_at < ?)`, now, r.ID, now); err != nil {
+				return nil, err
+			}
 			continue
 		}
 		if err := q.Exec(ctx, `UPDATE runner_git_actions SET state = 'failed', detail = 'The runner did not answer in time', updated_at = ?
@@ -469,6 +475,10 @@ func claimGitActions(ctx context.Context, q *store.Q, runnerID, drainInstance st
 			return nil, err
 		}
 		if busy {
+			if err := q.Exec(ctx, `UPDATE runner_git_actions SET drain_held_at = ?
+				WHERE id = ? AND (drain_held_at IS NULL OR drain_held_at < ?)`, now, r.ID, now); err != nil {
+				return nil, err
+			}
 			continue
 		}
 		formerKeys, err := projectFormerKeys(ctx, q, r.ProjectID)

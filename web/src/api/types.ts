@@ -3582,3 +3582,44 @@ export interface SkillPage {
   needs_approval: boolean;
   updated_at: number;
 }
+
+export type ConversationTab = "you" | "others" | "finished";
+
+export interface ConversationIssue {
+  id: string;
+  key: string;
+  title: string;
+}
+
+export interface Conversation {
+  id: string;
+  type: "question" | "messages";
+  question: Question | null;
+  issue: ConversationIssue | null;
+  project_id: string;
+  from_id: string | null;
+  to_id: string | null;
+  text: string;
+  waits_since: number | null;
+  last_at: number;
+}
+
+export interface ConversationCounts {
+  you: number;
+  others: number;
+}
+
+export interface ConversationList {
+  items: Conversation[];
+  next: string | null;
+  counts: ConversationCounts;
+}
+
+export interface ConversationMessagesPage {
+  items: Comment[];
+  next: string | null;
+  issue: ConversationIssue;
+  project_id: string;
+  agent_a: string | null;
+  agent_b: string | null;
+}

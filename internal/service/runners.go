@@ -619,7 +619,8 @@ func fillJobs(ctx context.Context, q *store.Q, jobs []AgentJob, viewer string, n
 			Cnt      int64  `db:"cnt"`
 		}
 		if err := q.Select(ctx, &rows, `SELECT runner_id, COUNT(*) AS cnt FROM agent_jobs
-			WHERE `+f.String()+` AND (state = 'running' OR (state = 'queued' AND handed_at IS NOT NULL))
+			WHERE `+f.String()+` AND (state = 'running' OR (state = 'queued' AND handed_at IS NOT NULL)
+				OR (instance <> '' AND EXISTS (SELECT 1 FROM runners dr WHERE dr.id = agent_jobs.runner_id AND dr.drain_instance = agent_jobs.instance)))
 			GROUP BY runner_id`, f.args...); err != nil {
 			return err
 		}
@@ -644,7 +645,8 @@ func fillJobs(ctx context.Context, q *store.Q, jobs []AgentJob, viewer string, n
 			FROM agent_setups s
 			LEFT JOIN (
 				SELECT agent_id, COUNT(*) AS cnt FROM agent_jobs
-				WHERE `+f2.String()+` AND (state = 'running' OR (state = 'queued' AND handed_at IS NOT NULL))
+				WHERE `+f2.String()+` AND (state = 'running' OR (state = 'queued' AND handed_at IS NOT NULL)
+					OR (instance <> '' AND EXISTS (SELECT 1 FROM runners dr WHERE dr.id = agent_jobs.runner_id AND dr.drain_instance = agent_jobs.instance)))
 				GROUP BY agent_id
 			) c ON c.agent_id = s.agent_id
 			WHERE `+f1.String(), args...); err != nil {
@@ -682,7 +684,8 @@ func fillJobs(ctx context.Context, q *store.Q, jobs []AgentJob, viewer string, n
 			JOIN users u ON u.id = j.agent_id
 			LEFT JOIN users m ON m.id = u.program_of
 			WHERE `+fj.String()+` AND j.issue_id IS NOT NULL
-				AND (j.state = 'running' OR (j.state = 'queued' AND j.handed_at IS NOT NULL))
+				AND (j.state = 'running' OR (j.state = 'queued' AND j.handed_at IS NOT NULL)
+					OR (j.instance <> '' AND EXISTS (SELECT 1 FROM runners dr WHERE dr.id = j.runner_id AND dr.drain_instance = j.instance)))
 			GROUP BY j.project_id, COALESCE(u.owner_id, m.owner_id)`, fj.args...); err != nil {
 			return err
 		}
@@ -978,7 +981,7 @@ func (s *Service) Runners(ctx context.Context, a Actor) ([]Runner, error) {
 		r.unpushed_worktrees, r.memory_bytes, r.missing_notified_at, r.in_container, r.created_at, r.last_seen_at,
 		r.instance, r.instance_can_finish, r.drain_instance, r.drain_version, r.drain_poll_seq, r.drain_last_seen_at, r.old_instances, r.poll_seq, u.time_zone AS owner_time_zone,
 		(SELECT COUNT(*) FROM agent_jobs j WHERE j.runner_id = r.id AND j.state = 'running') AS running_jobs,
-		CASE WHEN r.drain_instance = '' THEN 0 ELSE (SELECT COUNT(*) FROM agent_jobs j WHERE j.runner_id = r.id AND j.instance = r.drain_instance AND (j.state = 'running' OR (j.state = 'queued' AND j.handed_at IS NOT NULL))) END AS drain_running_jobs
+		CASE WHEN r.drain_instance = '' THEN 0 ELSE (SELECT COUNT(*) FROM agent_jobs j WHERE j.runner_id = r.id AND j.instance = r.drain_instance) END AS drain_running_jobs
 		FROM runners r JOIN users u ON u.id = r.user_id WHERE r.user_id = ? ORDER BY LOWER(r.name), r.id`, a.UserID)
 	if err != nil {
 		return nil, err
@@ -1000,7 +1003,7 @@ func (s *Service) loadRunner(ctx context.Context, q *store.Q, id string) (Runner
 		r.unpushed_worktrees, r.memory_bytes, r.missing_notified_at, r.in_container, r.created_at, r.last_seen_at,
 		r.instance, r.instance_can_finish, r.drain_instance, r.drain_version, r.drain_poll_seq, r.drain_last_seen_at, r.old_instances, r.poll_seq, u.time_zone AS owner_time_zone,
 		(SELECT COUNT(*) FROM agent_jobs j WHERE j.runner_id = r.id AND j.state = 'running') AS running_jobs,
-		CASE WHEN r.drain_instance = '' THEN 0 ELSE (SELECT COUNT(*) FROM agent_jobs j WHERE j.runner_id = r.id AND j.instance = r.drain_instance AND (j.state = 'running' OR (j.state = 'queued' AND j.handed_at IS NOT NULL))) END AS drain_running_jobs
+		CASE WHEN r.drain_instance = '' THEN 0 ELSE (SELECT COUNT(*) FROM agent_jobs j WHERE j.runner_id = r.id AND j.instance = r.drain_instance) END AS drain_running_jobs
 		FROM runners r JOIN users u ON u.id = r.user_id WHERE r.id = ?`, id)
 	if err != nil {
 		return r, orNotFound(err)
@@ -1494,10 +1497,19 @@ func (s *Service) finishMoveJobToTarget(ctx context.Context, q *store.Q, j Agent
 			detail = waitDetail
 		}
 	}
+	wasDrain, err := isJobOnDrainInstance(ctx, q, j)
+	if err != nil {
+		return err
+	}
 	if err := q.Exec(ctx, `UPDATE agent_jobs SET state = 'queued', wait_cause = '', reason = `+resumeReason+`, runner_id = ?, program = ?, model = '', effort = '', fallback_reason = '', fallback_from = '',
 		move_to_runner_id = NULL, move_to_program = '', detail = ?, instance = '', handed_at = NULL, handed_seq = 0, started_at = NULL, ended_at = NULL WHERE id = ?`,
 		newRunner, newProgram, detail, j.ID); err != nil {
 		return err
+	}
+	if wasDrain {
+		if err := releaseHeldActionsForJob(ctx, q, oldRunner, j, now); err != nil {
+			return err
+		}
 	}
 	if j.IssueID != nil {
 		if err := s.setIssueJobState(ctx, q, *j.IssueID, agentQueued, agentWorking, agentWaiting); err != nil {
@@ -1984,17 +1996,25 @@ func (s *Service) RetryJobWith(ctx context.Context, a Actor, id string, in Retry
 			if j.Reason == jobReasonReview {
 				nextReason = jobReasonReview
 			}
+			keepInst := ""
+			if deref(j.RunnerID) == deref(setup.RunnerID) {
+				if onDrain, dErr := isJobOnDrainInstance(ctx, q, j); dErr != nil {
+					return dErr
+				} else if onDrain {
+					keepInst = j.Instance
+				}
+			}
 			if in.Fresh && talkID == "" {
 				if err := q.Exec(ctx, `UPDATE agent_jobs SET state = 'queued', wait_cause = '', reason = ?, runner_id = ?, program = ?, detail = ?,
 					branch = ?, head_sha = '', pr_number = NULL, merge_default = FALSE,
-					instance = '', handed_at = NULL, handed_seq = 0, not_before = NULL, started_at = NULL, ended_at = NULL, interrupts = 0, restarted_at = ? WHERE id = ?`,
-					nextReason, setup.RunnerID, setup.Program, waitDetail, nextBranch, now, j.ID); err != nil {
+					instance = ?, handed_at = NULL, handed_seq = 0, not_before = NULL, started_at = NULL, ended_at = NULL, interrupts = 0, restarted_at = ? WHERE id = ?`,
+					nextReason, setup.RunnerID, setup.Program, waitDetail, nextBranch, keepInst, now, j.ID); err != nil {
 					return err
 				}
 			} else {
 				if err := q.Exec(ctx, `UPDATE agent_jobs SET state = 'queued', wait_cause = '', reason = ?, runner_id = ?, program = ?, detail = ?,
-					instance = '', handed_at = NULL, handed_seq = 0, not_before = NULL, started_at = NULL, ended_at = NULL, interrupts = 0, restarted_at = ? WHERE id = ?`,
-					nextReason, setup.RunnerID, setup.Program, waitDetail, now, j.ID); err != nil {
+					instance = ?, handed_at = NULL, handed_seq = 0, not_before = NULL, started_at = NULL, ended_at = NULL, interrupts = 0, restarted_at = ? WHERE id = ?`,
+					nextReason, setup.RunnerID, setup.Program, waitDetail, keepInst, now, j.ID); err != nil {
 					return err
 				}
 			}
@@ -2582,8 +2602,7 @@ func (s *Service) beginPollWith(ctx context.Context, ra RunnerActor, in RunnerPo
 		if runner.DrainInstance != "" && in.Instance == runner.DrainInstance {
 			isDrain = true
 			var activeCount int
-			if err := q.Get(ctx, &activeCount, `SELECT COUNT(*) FROM agent_jobs
-				WHERE runner_id = ? AND instance = ? AND (state = 'running' OR (state = 'queued' AND handed_at IS NOT NULL))`,
+			if err := q.Get(ctx, &activeCount, `SELECT COUNT(*) FROM agent_jobs WHERE runner_id = ? AND instance = ?`,
 				ra.RunnerID, in.Instance); err != nil {
 				return err
 			}
@@ -2646,8 +2665,7 @@ func (s *Service) beginPollWith(ctx context.Context, ra RunnerActor, in RunnerPo
 				}
 			}
 			var activeCount int
-			if err := q.Get(ctx, &activeCount, `SELECT COUNT(*) FROM agent_jobs
-				WHERE runner_id = ? AND instance = ? AND (state = 'running' OR (state = 'queued' AND handed_at IS NOT NULL))`,
+			if err := q.Get(ctx, &activeCount, `SELECT COUNT(*) FROM agent_jobs WHERE runner_id = ? AND instance = ?`,
 				ra.RunnerID, in.Instance); err != nil {
 				return err
 			}
@@ -2691,8 +2709,8 @@ func (s *Service) beginPollWith(ctx context.Context, ra RunnerActor, in RunnerPo
 			var oldRunning int
 			if runner.InstanceCanFinish && oldAlive {
 				if err := q.Get(ctx, &oldRunning, `SELECT COUNT(*) FROM agent_jobs
-					WHERE runner_id = ? AND state = 'running' AND (instance = ? OR instance = '')`,
-					ra.RunnerID, runner.Instance); err != nil {
+					WHERE runner_id = ? AND ((state = 'running' AND (instance = ? OR instance = '')) OR (instance = ? AND NOT (state = 'queued' AND handed_at IS NOT NULL)))`,
+					ra.RunnerID, runner.Instance, runner.Instance); err != nil {
 					return err
 				}
 			}
@@ -2798,8 +2816,7 @@ func (s *Service) finishDrainIfIdle(ctx context.Context, runnerID, inst string, 
 			return nil
 		}
 		var active int
-		if err := q.Get(ctx, &active, `SELECT COUNT(*) FROM agent_jobs
-			WHERE runner_id = ? AND instance = ? AND (state = 'running' OR (state = 'queued' AND handed_at IS NOT NULL))`,
+		if err := q.Get(ctx, &active, `SELECT COUNT(*) FROM agent_jobs WHERE runner_id = ? AND instance = ?`,
 			runnerID, inst); err != nil {
 			return err
 		}
@@ -2896,7 +2913,7 @@ func (s *Service) requeueJobsOfInstance(ctx context.Context, runnerID, instance 
 	}
 	if err := s.DB.Q().Select(ctx, &rows, `SELECT j.id, j.issue_id, j.talk_id, j.project_id, p.workspace_id
 		FROM agent_jobs j JOIN projects p ON p.id = j.project_id
-		WHERE j.runner_id = ? AND j.instance = ? AND (j.state = 'running' OR (j.state = 'queued' AND j.handed_at IS NOT NULL))
+		WHERE j.runner_id = ? AND j.instance = ?
 		ORDER BY j.id`, runnerID, instance); err != nil {
 		return err
 	}
@@ -2945,6 +2962,9 @@ func (s *Service) requeueJobsOfInstance(ctx context.Context, runnerID, instance 
 				if err := q.Exec(ctx, `UPDATE agent_jobs SET instance = '', handed_at = NULL, handed_seq = 0 WHERE id = ?`, j.ID); err != nil {
 					return err
 				}
+				if err := releaseHeldActionsForJob(ctx, q, runnerID, j, now); err != nil {
+					return err
+				}
 				s.wakeRunners(q, runnerID)
 				if err := s.publishJobTarget(ctx, q, j.ID, j.IssueID, j.TalkID, j.ProjectID, "job.changed", nil); err != nil {
 					return err
@@ -2955,6 +2975,21 @@ func (s *Service) requeueJobsOfInstance(ctx context.Context, runnerID, instance 
 				return nil
 			}
 			if j.State != jobRunning {
+				// Server-ended job (stopped, canceled, waiting, done, failed, or unhanded queued)
+				// whose finishing process was evicted or expired: release working-copy ownership now.
+				if err := q.Exec(ctx, `UPDATE agent_jobs SET instance = '' WHERE id = ?`, j.ID); err != nil {
+					return err
+				}
+				if err := releaseHeldActionsForJob(ctx, q, runnerID, j, now); err != nil {
+					return err
+				}
+				s.wakeRunners(q, runnerID)
+				if err := s.publishJobTarget(ctx, q, j.ID, j.IssueID, j.TalkID, j.ProjectID, "job.changed", nil); err != nil {
+					return err
+				}
+				if j.IssueID != nil {
+					return s.refreshJobWait(ctx, q, *j.IssueID)
+				}
 				return nil
 			}
 			allowed, _, _, _, _, err := s.jobAccessOK(ctx, q, runnerID, runnerOwner, j)
@@ -2962,7 +2997,10 @@ func (s *Service) requeueJobsOfInstance(ctx context.Context, runnerID, instance 
 				return err
 			}
 			if !allowed {
-				return s.endJobRow(ctx, q, systemActor, j, jobCanceled, "Access or setup changed", true)
+				if err := s.endJobRowKeep(ctx, q, systemActor, j, jobCanceled, "Access or setup changed", "", true, false); err != nil {
+					return err
+				}
+				return releaseHeldActionsForJob(ctx, q, runnerID, j, now)
 			}
 			if j.MoveToRunnerID != nil {
 				return s.finishMoveJobToTarget(ctx, q, j, *j.MoveToRunnerID, j.MoveToProgram, "Continuing after move to another runner")
@@ -2988,6 +3026,9 @@ func (s *Service) requeueJobsOfInstance(ctx context.Context, runnerID, instance 
 					detail = 'Interrupted twice', instance = '', handed_at = NULL, handed_seq = 0 WHERE id = ?`, j.ID); err != nil {
 					return err
 				}
+			}
+			if err := releaseHeldActionsForJob(ctx, q, runnerID, j, now); err != nil {
+				return err
 			}
 			s.wakeRunners(q, runnerID)
 			if err := s.publishJobTarget(ctx, q, j.ID, j.IssueID, j.TalkID, j.ProjectID, "job.changed", nil); err != nil {
@@ -3064,7 +3105,7 @@ func (s *Service) pollStepWith(ctx context.Context, ra RunnerActor, seq int64, r
 				checkIDs = append(checkIDs, id)
 			}
 			var dbOpen []string
-			if err := q.Select(ctx, &dbOpen, `SELECT id FROM agent_jobs WHERE runner_id = ? AND instance = ? AND state IN ('running', 'queued') ORDER BY id`, ra.RunnerID, in.Instance); err != nil {
+			if err := q.Select(ctx, &dbOpen, `SELECT id FROM agent_jobs WHERE runner_id = ? AND instance = ? ORDER BY id`, ra.RunnerID, in.Instance); err != nil {
 				return err
 			}
 			for _, id := range dbOpen {
@@ -3106,8 +3147,8 @@ func (s *Service) pollStepWith(ctx context.Context, ra RunnerActor, seq int64, r
 			checkIDs = append(checkIDs, id)
 		}
 		var dbOpen []string
-		if err := q.Select(ctx, &dbOpen, `SELECT id FROM agent_jobs WHERE runner_id = ? AND state IN ('running', 'queued') AND (? = '' OR instance <> ?) ORDER BY id`,
-			ra.RunnerID, drainInstance, drainInstance); err != nil {
+		if err := q.Select(ctx, &dbOpen, `SELECT id FROM agent_jobs WHERE runner_id = ? AND (state IN ('running', 'queued') OR (? <> '' AND instance = ?)) AND (? = '' OR instance <> ?) ORDER BY id`,
+			ra.RunnerID, in.Instance, in.Instance, drainInstance, drainInstance); err != nil {
 			return err
 		}
 		for _, id := range dbOpen {
@@ -3178,8 +3219,7 @@ func (s *Service) pollStepWith(ctx context.Context, ra RunnerActor, seq int64, r
 	// respecting quiet hours, token limits, each agent's at_once limit, blockers/backlog, one handed job per issue/talk, and the queue order.
 	var drainRunning int
 	if drainInstance != "" {
-		if err := s.DB.Q().Get(ctx, &drainRunning, `SELECT COUNT(*) FROM agent_jobs
-			WHERE runner_id = ? AND instance = ? AND (state = 'running' OR (state = 'queued' AND handed_at IS NOT NULL))`,
+		if err := s.DB.Q().Get(ctx, &drainRunning, `SELECT COUNT(*) FROM agent_jobs WHERE runner_id = ? AND instance = ?`,
 			ra.RunnerID, drainInstance); err != nil {
 			return out, 0, false, err
 		}
@@ -3195,6 +3235,7 @@ func (s *Service) pollStepWith(ctx context.Context, ra RunnerActor, seq int64, r
 			LEFT JOIN issues i ON i.id = j.issue_id
 			LEFT JOIN statuses st ON st.id = i.status_id
 			WHERE j.runner_id = ? AND j.state = 'queued'
+				AND (j.instance = '' OR j.runner_id IS NULL OR NOT EXISTS (SELECT 1 FROM runners dr WHERE dr.id = j.runner_id AND dr.drain_instance = j.instance))
 				AND (j.not_before IS NULL OR j.not_before <= ?)
 				AND (j.talk_id IS NOT NULL OR (
 					st.category <> 'backlog'
@@ -3203,11 +3244,13 @@ func (s *Service) pollStepWith(ctx context.Context, ra RunnerActor, seq int64, r
 						OR EXISTS (SELECT 1 FROM projects sp WHERE sp.id = j.project_id AND sp.agents_stack))
 					AND NOT EXISTS (SELECT 1 FROM agent_jobs o
 						WHERE o.issue_id = j.issue_id AND o.id <> j.id
-							AND (o.state = 'running' OR (o.state = 'queued' AND o.handed_at IS NOT NULL)))
+							AND (o.state = 'running' OR (o.state = 'queued' AND o.handed_at IS NOT NULL)
+								OR (o.instance <> '' AND EXISTS (SELECT 1 FROM runners dr WHERE dr.id = o.runner_id AND dr.drain_instance = o.instance))))
 				))
 				AND (j.talk_id IS NULL OR NOT EXISTS (SELECT 1 FROM agent_jobs o
 					WHERE o.talk_id = j.talk_id AND o.id <> j.id
-						AND (o.state = 'running' OR (o.state = 'queued' AND o.handed_at IS NOT NULL))))
+						AND (o.state = 'running' OR (o.state = 'queued' AND o.handed_at IS NOT NULL)
+							OR (o.instance <> '' AND EXISTS (SELECT 1 FROM runners dr WHERE dr.id = o.runner_id AND dr.drain_instance = o.instance)))))
 			ORDER BY
 				CASE WHEN j.reason IN ('message', 'answered') OR j.talk_id IS NOT NULL
 					OR EXISTS (SELECT 1 FROM agent_job_inputs inp WHERE inp.job_id = j.id AND inp.delivered_at IS NULL AND inp.kind IN ('message', 'answered'))
@@ -3441,7 +3484,11 @@ func (s *Service) reconcileJobWith(ctx context.Context, ra RunnerActor, seq int6
 						if err := s.revokeJobKey(ctx, q, systemActor, deref(j.KeyID)); err != nil {
 							return err
 						}
-						if err := q.Exec(ctx, `UPDATE agent_jobs SET detail = ?, instance = '', handed_at = NULL, handed_seq = 0 WHERE id = ?`, wait, j.ID); err != nil {
+						nextInst := ""
+						if isDrain {
+							nextInst = j.Instance
+						}
+						if err := q.Exec(ctx, `UPDATE agent_jobs SET detail = ?, instance = ?, handed_at = NULL, handed_seq = 0 WHERE id = ?`, wait, nextInst, j.ID); err != nil {
 							return err
 						}
 						if err := s.publishJobTarget(ctx, q, j.ID, j.IssueID, j.TalkID, j.ProjectID, "job.changed", nil); err != nil {
@@ -3502,7 +3549,13 @@ func (s *Service) reconcileJobWith(ctx context.Context, ra RunnerActor, seq int6
 				return err
 			}
 			if !allowed {
-				return s.endJobRow(ctx, q, systemActor, j, jobCanceled, "Access or setup changed", true)
+				if err := s.endJobRowKeep(ctx, q, systemActor, j, jobCanceled, "Access or setup changed", "", true, false); err != nil {
+					return err
+				}
+				if isDrain {
+					return releaseHeldActionsForJob(ctx, q, ra.RunnerID, j, now)
+				}
+				return nil
 			}
 			if j.MoveToRunnerID != nil {
 				return s.finishMoveJobToTarget(ctx, q, j, *j.MoveToRunnerID, j.MoveToProgram, "Continuing after move to another runner")
@@ -3529,6 +3582,11 @@ func (s *Service) reconcileJobWith(ctx context.Context, ra RunnerActor, seq int6
 					return err
 				}
 			}
+			if isDrain {
+				if err := releaseHeldActionsForJob(ctx, q, ra.RunnerID, j, now); err != nil {
+					return err
+				}
+			}
 			s.wakeRunners(q, ra.RunnerID)
 			if err := s.publishJobTarget(ctx, q, j.ID, j.IssueID, j.TalkID, j.ProjectID, "job.changed", nil); err != nil {
 				return err
@@ -3547,6 +3605,30 @@ func (s *Service) reconcileJobWith(ctx context.Context, ra RunnerActor, seq int6
 			if err := q.Exec(ctx, `UPDATE agent_jobs SET instance = '', handed_at = NULL, handed_seq = 0 WHERE id = ?`, j.ID); err != nil {
 				return err
 			}
+			if isDrain {
+				if err := releaseHeldActionsForJob(ctx, q, ra.RunnerID, j, now); err != nil {
+					return err
+				}
+			}
+			if j.IssueID != nil {
+				return s.refreshJobWait(ctx, q, *j.IssueID)
+			}
+			return nil
+		}
+
+		// Server-ended job (stopped, canceled, waiting, done, failed, or unhanded queued)
+		// whose process stopped reporting it: release working-copy ownership now.
+		if j.Instance != "" && (j.Instance == callerInst || (!isDrain && j.Instance != rState.DrainInstance)) {
+			wasDrain := rState.DrainInstance != "" && j.Instance == rState.DrainInstance
+			if err := q.Exec(ctx, `UPDATE agent_jobs SET instance = '' WHERE id = ?`, j.ID); err != nil {
+				return err
+			}
+			if wasDrain {
+				if err := releaseHeldActionsForJob(ctx, q, ra.RunnerID, j, now); err != nil {
+					return err
+				}
+			}
+			s.wakeRunners(q, ra.RunnerID)
 			if j.IssueID != nil {
 				return s.refreshJobWait(ctx, q, *j.IssueID)
 			}
@@ -3617,7 +3699,8 @@ func (s *Service) handoffJobWith(ctx context.Context, ra RunnerActor, seq, now i
 		}
 		var runnerActive int64
 		if err := q.Get(ctx, &runnerActive, `SELECT COUNT(*) FROM agent_jobs
-			WHERE runner_id = ? AND id <> ? AND (state = 'running' OR (state = 'queued' AND handed_at IS NOT NULL))`, ra.RunnerID, jobID); err != nil {
+			WHERE runner_id = ? AND id <> ? AND (state = 'running' OR (state = 'queued' AND handed_at IS NOT NULL) OR (? <> '' AND instance = ?))`,
+			ra.RunnerID, jobID, runnerObj.DrainInstance, runnerObj.DrainInstance); err != nil {
 			return err
 		}
 		if runnerObj.PausedAt != nil || runnerActive >= min(maxJobs, runnerObj.MaxJobs) {
@@ -3632,6 +3715,9 @@ func (s *Service) handoffJobWith(ctx context.Context, ra RunnerActor, seq, now i
 			return err
 		}
 		if deref(j.IssueID) != deref(ref.IssueID) || deref(j.TalkID) != deref(ref.TalkID) || deref(j.RunnerID) != ra.RunnerID || j.State != jobQueued {
+			return nil
+		}
+		if j.Instance != "" && runnerObj.DrainInstance != "" && j.Instance == runnerObj.DrainInstance {
 			return nil
 		}
 		if j.NotBefore != nil && *j.NotBefore > now {
@@ -3731,7 +3817,8 @@ func (s *Service) handoffJobWith(ctx context.Context, ra RunnerActor, seq, now i
 		fallbackFrom := chosen.FallbackFrom
 		var agentActive int64
 		if err := q.Get(ctx, &agentActive, `SELECT COUNT(*) FROM agent_jobs
-			WHERE agent_id = ? AND id <> ? AND (state = 'running' OR (state = 'queued' AND handed_at IS NOT NULL))`, *j.AgentID, j.ID); err != nil {
+			WHERE agent_id = ? AND id <> ? AND (state = 'running' OR (state = 'queued' AND handed_at IS NOT NULL)
+				OR (instance <> '' AND EXISTS (SELECT 1 FROM runners dr WHERE dr.id = agent_jobs.runner_id AND dr.drain_instance = agent_jobs.instance)))`, *j.AgentID, j.ID); err != nil {
 			return err
 		}
 		if agentActive >= setup.AtOnce {
@@ -4307,9 +4394,13 @@ func (s *Service) RunnerSteps(ctx context.Context, ra RunnerActor, jobID string,
 				if limitKind == limitKindMonth {
 					cause, waitText = waitCauseMonthLimit, waitMonthLimit
 				}
+				keepInst, err := keepJobInstance(ctx, q, j)
+				if err != nil {
+					return err
+				}
 				if err := q.Exec(ctx, `UPDATE agent_jobs SET state = 'queued', reason = `+limitReason+`, wait_cause = ?, detail = ?,
-					instance = '', handed_at = NULL, handed_seq = 0, started_at = NULL, not_before = ? WHERE id = ?`,
-					cause, waitText, nextWake, j.ID); err != nil {
+					instance = ?, handed_at = NULL, handed_seq = 0, started_at = NULL, not_before = ? WHERE id = ?`,
+					cause, waitText, keepInst, nextWake, j.ID); err != nil {
 					return err
 				}
 				if j.IssueID != nil {
@@ -4429,6 +4520,29 @@ func (s *Service) RunnerEnd(ctx context.Context, ra RunnerActor, jobID string, i
 		}
 		now := s.clock().UnixMilli()
 		endedAt = now
+		wasDrain, err := isJobOnDrainInstance(ctx, q, j)
+		if err != nil {
+			return err
+		}
+		releaseOnEnd := func() error {
+			if j.Instance != "" {
+				if err := q.Exec(ctx, `UPDATE agent_jobs SET instance = '' WHERE id = ?`, j.ID); err != nil {
+					return err
+				}
+			}
+			if wasDrain {
+				if err := releaseHeldActionsForJob(ctx, q, ra.RunnerID, j, now); err != nil {
+					return err
+				}
+			}
+			if j.Instance != "" {
+				s.wakeRunners(q, ra.RunnerID)
+				if j.IssueID != nil {
+					return s.refreshJobWait(ctx, q, *j.IssueID)
+				}
+			}
+			return nil
+		}
 		if j.State == jobStopped || j.State == jobCanceled {
 			if changed, err := saveAgentJobUsage(ctx, q, j.ID, in.Attempt, usageLines, now); err != nil {
 				return err
@@ -4440,6 +4554,9 @@ func (s *Service) RunnerEnd(ctx context.Context, ra RunnerActor, jobID string, i
 			if err := saveBrainTurn(ctx, q, j); err != nil {
 				return err
 			}
+			if err := releaseOnEnd(); err != nil {
+				return err
+			}
 			stopped = true
 			return nil
 		}
@@ -4448,6 +4565,9 @@ func (s *Service) RunnerEnd(ctx context.Context, ra RunnerActor, jobID string, i
 			(j.State == jobWaiting && in.Outcome == "waiting") ||
 			(j.State == jobQueued && j.HandedAt == nil && in.Outcome == "signed_out" && (j.WaitCause == waitCauseSignedOut || j.FallbackReason == "signed_out")) ||
 			(j.State == jobQueued && j.HandedAt == nil && in.Outcome == "limit" && (j.WaitCause == waitCauseLimit || j.FallbackReason == "limit")) {
+			if err := releaseOnEnd(); err != nil {
+				return err
+			}
 			return saveBrainTurn(ctx, q, j)
 		}
 		lateOK, err := lateRunnerEndAllowed(ctx, q, j)
@@ -4496,6 +4616,11 @@ func (s *Service) RunnerEnd(ctx context.Context, ra RunnerActor, jobID string, i
 		// A job that was done before it heard of the move needs nobody to go on with it.
 		if j.MoveToRunnerID != nil && in.Outcome != "done" {
 			return s.finishMoveJobToTarget(ctx, q, j, *j.MoveToRunnerID, j.MoveToProgram, "Continuing after move to another runner")
+		}
+		if wasDrain {
+			if err := releaseHeldActionsForJob(ctx, q, ra.RunnerID, j, now); err != nil {
+				return err
+			}
 		}
 		switch in.Outcome {
 		case "done":
@@ -4620,10 +4745,22 @@ func (s *Service) RunnerEnd(ctx context.Context, ra RunnerActor, jobID string, i
 				}
 			}
 		case "signed_out":
+			if j.Instance != "" {
+				if err := q.Exec(ctx, `UPDATE agent_jobs SET instance = '' WHERE id = ?`, j.ID); err != nil {
+					return err
+				}
+				j.Instance = ""
+			}
 			if err := s.handleLimitOrSignedOutEnd(ctx, q, ra, j, "signed_out", detail, nil, in.LastMessages, now); err != nil {
 				return err
 			}
 		case "limit":
+			if j.Instance != "" {
+				if err := q.Exec(ctx, `UPDATE agent_jobs SET instance = '' WHERE id = ?`, j.ID); err != nil {
+					return err
+				}
+				j.Instance = ""
+			}
 			if err := s.handleLimitOrSignedOutEnd(ctx, q, ra, j, "limit", detail, in.Until, in.LastMessages, now); err != nil {
 				return err
 			}
@@ -5759,11 +5896,47 @@ func isOwnActiveJob(a Actor, j AgentJob) bool {
 		(j.State == jobRunning || (j.State == jobQueued && j.HandedAt != nil))
 }
 
+func isJobOnDrainInstance(ctx context.Context, q *store.Q, j AgentJob) (bool, error) {
+	if j.Instance == "" || j.RunnerID == nil {
+		return false, nil
+	}
+	var drainInst string
+	err := q.Get(ctx, &drainInst, `SELECT drain_instance FROM runners WHERE id = ?`, *j.RunnerID)
+	if store.NotFound(err) {
+		return false, nil
+	}
+	return drainInst != "" && drainInst == j.Instance, err
+}
+
+func keepJobInstance(ctx context.Context, q *store.Q, j AgentJob) (string, error) {
+	if j.Instance == "" || j.RunnerID == nil || (j.State != jobRunning && !(j.State == jobQueued && j.HandedAt != nil)) {
+		return "", nil
+	}
+	var rInst struct {
+		Instance          string `db:"instance"`
+		InstanceCanFinish bool   `db:"instance_can_finish"`
+		DrainInstance     string `db:"drain_instance"`
+	}
+	if err := q.Get(ctx, &rInst, `SELECT instance, instance_can_finish, drain_instance FROM runners WHERE id = ?`, *j.RunnerID); store.NotFound(err) {
+		return "", nil
+	} else if err != nil {
+		return "", err
+	}
+	if j.Instance == rInst.DrainInstance || (j.Instance == rInst.Instance && rInst.InstanceCanFinish) {
+		return j.Instance, nil
+	}
+	return "", nil
+}
+
 func (s *Service) endJobRow(ctx context.Context, q *store.Q, a Actor, j AgentJob, state, detail string, clearEnded bool) error {
 	return s.endJobRowCause(ctx, q, a, j, state, detail, "", clearEnded)
 }
 
 func (s *Service) endJobRowCause(ctx context.Context, q *store.Q, a Actor, j AgentJob, state, detail, waitCause string, clearEnded bool) error {
+	return s.endJobRowKeep(ctx, q, a, j, state, detail, waitCause, clearEnded, true)
+}
+
+func (s *Service) endJobRowKeep(ctx context.Context, q *store.Q, a Actor, j AgentJob, state, detail, waitCause string, clearEnded, keepDrain bool) error {
 	if err := s.revokeJobKey(ctx, q, a, deref(j.KeyID)); err != nil {
 		return err
 	}
@@ -5777,8 +5950,15 @@ func (s *Service) endJobRowCause(ctx context.Context, q *store.Q, a Actor, j Age
 	if oneOf(state, jobDone, jobFailed, jobStopped, jobCanceled) && clearEnded {
 		endedAt = new(s.clock().UnixMilli())
 	}
-	if err := q.Exec(ctx, `UPDATE agent_jobs SET state = ?, detail = ?, wait_cause = ?, instance = '', handed_at = NULL, handed_seq = 0, ended_at = ? WHERE id = ?`,
-		state, cutRunes(detail, 300), waitCause, endedAt, j.ID); err != nil {
+	keepInst := ""
+	if keepDrain {
+		var err error
+		if keepInst, err = keepJobInstance(ctx, q, j); err != nil {
+			return err
+		}
+	}
+	if err := q.Exec(ctx, `UPDATE agent_jobs SET state = ?, detail = ?, wait_cause = ?, instance = ?, handed_at = NULL, handed_seq = 0, ended_at = ? WHERE id = ?`,
+		state, cutRunes(detail, 300), waitCause, keepInst, endedAt, j.ID); err != nil {
 		return err
 	}
 	if oneOf(state, jobDone, jobFailed, jobStopped, jobCanceled, jobWaiting) {
@@ -5997,7 +6177,8 @@ func jobWaitReasonFor(ctx context.Context, q *store.Q, jobID, issueID, statusID,
 	}
 	var busy bool
 	if err := q.Get(ctx, &busy, `SELECT EXISTS (SELECT 1 FROM agent_jobs
-		WHERE issue_id = ? AND id <> ? AND (state = 'running' OR (state = 'queued' AND handed_at IS NOT NULL)))`, issueID, jobID); err != nil {
+		WHERE issue_id = ? AND id <> ? AND (state = 'running' OR (state = 'queued' AND handed_at IS NOT NULL)
+			OR (instance <> '' AND EXISTS (SELECT 1 FROM runners dr WHERE dr.id = agent_jobs.runner_id AND dr.drain_instance = agent_jobs.instance))))`, issueID, jobID); err != nil {
 		return "", err
 	}
 	if busy {

@@ -8,3 +8,7 @@ ALTER TABLE runners ADD COLUMN drain_poll_seq BIGINT NOT NULL DEFAULT 0;
 ALTER TABLE runners ADD COLUMN drain_last_seen_at BIGINT;
 
 ALTER TABLE agent_jobs ADD COLUMN instance TEXT NOT NULL DEFAULT '';
+CREATE INDEX agent_jobs_runner_instance ON agent_jobs (runner_id, instance) WHERE instance <> '';
+
+ALTER TABLE runner_worktree_actions ADD COLUMN drain_held_at BIGINT;
+ALTER TABLE runner_git_actions ADD COLUMN drain_held_at BIGINT;

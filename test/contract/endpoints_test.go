@@ -113,6 +113,8 @@ var endpoints = []endpoint{
 		except: also(except(notFound, limitedHere, limitedThere), notFound|sessionRequired, agentKey, weakAgent)},
 	{method: "GET", path: "/workspaces/{id}/home", area: workspace, answer: "Home"},
 	{method: "GET", path: "/workspaces/{id}/needs-you", area: workspace, answer: "NeedsYou"},
+	{method: "GET", path: "/workspaces/{id}/conversations", area: workspace, answer: "ConversationList"},
+	{method: "GET", path: "/conversations/{id}", area: open, answer: "ConversationMessagesPage", flow: "TestConversations"},
 	{method: "GET", path: "/workspaces/{id}/report", area: workspace, answer: "Report"},
 	{method: "POST", path: "/workspaces/{id}/visit", area: workspace, session: true},
 	{method: "GET", path: "/workspaces/{id}/members", area: workspace, answer: "Member[]"},

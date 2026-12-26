@@ -723,5 +723,6 @@ var fieldTypes = map[string]string{
 	"JobSummary.builds.more": "int",
 	"JobSummary.tokens_used": "int", "JobSummary.cache_read_tokens": "int", "JobSummary.work_ms": "int",
 	"JobSummary.open_ends.count": "int", "JobSummary.open_ends.detail": "string",
+	"Conversation.from_id": "id|null", "ConversationMessagesPage.agent_a": "id|null", "ConversationMessagesPage.agent_b": "id|null",
 	"connection_id": "id",
 }

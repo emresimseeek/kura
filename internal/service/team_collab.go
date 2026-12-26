@@ -893,6 +893,9 @@ func (s *Service) MessageAgent(ctx context.Context, a Actor, in MessageAgentInpu
 			cm.ID, cm.IssueID, nil, nil, cm.AuthorID, nil, optional(a.JobID), cm.AgentMessage, cm.ToAgentID, cm.MessageWaits, cm.Body, cm.CreatedAt); err != nil {
 			return err
 		}
+		if err := syncAgentConversation(ctx, q, is.ID, acc.Project.ID, callerMain, recvMain); err != nil {
+			return err
+		}
 		if err := s.record(ctx, q, a, issueEvent(acc.Project, is.ID, "agent.messaged").changed("", nil, &recvMain)); err != nil {
 			return err
 		}
