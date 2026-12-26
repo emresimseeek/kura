@@ -440,8 +440,11 @@ func TestHandoverToPersonNobodyAndBack(t *testing.T) {
 		if got := must(e.Job(ctx, e.owner, j2))(t); got.State != jobCanceled || got.Detail != jobCanceledReassignedDetail {
 			t.Fatalf("expected j2 canceled on unassign, got %s (%q)", got.State, got.Detail)
 		}
-		if n := e.count(`SELECT COUNT(*) FROM agent_job_inputs WHERE job_id = ? AND delivered_at IS NULL`, j2); n != 1 {
-			t.Fatalf("expected unread message to remain on j2, got %d", n)
+		if n := e.count(`SELECT COUNT(*) FROM comments WHERE issue_id = ? AND body LIKE '%stay on j2%'`, is2.ID); n != 1 {
+			t.Fatalf("expected unread message posted once as comment on unassigned issue, got %d", n)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM agent_job_inputs WHERE job_id = ? AND delivered_at IS NULL`, j2); n != 0 {
+			t.Fatalf("expected posted message marked handled on j2, got %d unread", n)
 		}
 
 		// 3. Hand over bot1 -> bot2 -> bot1 while unread, then after read.
@@ -704,6 +707,200 @@ func TestHandoverTalkWaiterNotLeftWaiting(t *testing.T) {
 			if n := e.count(`SELECT COUNT(*) FROM agent_job_inputs inp JOIN agent_jobs j ON j.id = inp.job_id WHERE j.talk_id = ? AND inp.kind = ? AND inp.author_id = ?`,
 				*talkJob.TalkID, inputKindTalkNoAnswer, tf.w1.UserID); n != 1 {
 				t.Fatalf("expected 1 talk_no_answer notice for w1, got %d", n)
+			}
+		})
+	})
+}
+
+func TestHandoverFollowUpApprovalReviewAndReadableComments(t *testing.T) {
+	t.Run("old running job ending with unread agent_message does not restart old agent and delivers once to new agent", func(t *testing.T) {
+		each(t, func(t *testing.T, e *env) {
+			ctx := t.Context()
+			f := e.runnerSetup("Box", worksForMembers)
+			bot2 := e.runnerAgent(e.owner, "Bot2")
+			sender := e.runnerAgent(e.owner, "Sender")
+			must(e.SetAgentSetup(ctx, e.owner, bot2.UserID, AgentSetupInput{
+				RunnerID: &f.runner.ID, Program: "codex", WorksFor: worksForMembers, Enabled: true,
+			}))(t)
+
+			is := e.issue("Running handover", IssueInput{StatusID: ptr(e.p.status("Todo"))})
+			must(e.UpdateIssue(ctx, e.owner, is.ID, IssueInput{AssigneeID: &f.bot.UserID}))(t)
+			p1 := f.poll("inst-fu", nil, 2)
+			j1 := p1.Jobs[0]
+			now := e.clock().UnixMilli()
+			inID := store.NewID()
+			e.sql(`INSERT INTO agent_job_inputs (id, job_id, kind, body, author_id, outside, outside_job, created_at)
+				VALUES (?, ?, 'agent_message', 'late agent note', ?, TRUE, TRUE, ?)`, inID, j1.ID, sender.UserID, now)
+
+			must(e.UpdateIssue(ctx, e.owner, is.ID, IssueInput{AssigneeID: &bot2.UserID}))(t)
+			e.ok(e.RunnerEnd(ctx, f.ra, j1.ID, RunnerEndInput{Attempt: j1.Attempt, Outcome: "done"}))
+
+			if n := e.count(`SELECT COUNT(*) FROM agent_jobs WHERE issue_id = ? AND agent_id = ? AND state IN ('queued', 'running', 'waiting')`, is.ID, f.bot.UserID); n != 0 {
+				t.Fatalf("old agent must not start a follow-up job after handover, got %d", n)
+			}
+			p2 := f.poll("inst-fu", nil, 2)
+			if len(p2.Jobs) != 1 || p2.Jobs[0].Agent.ID != bot2.UserID {
+				t.Fatalf("expected only bot2 job handed out, got %+v", p2.Jobs)
+			}
+			var got struct {
+				JobID      string  `db:"job_id"`
+				AuthorID   *string `db:"author_id"`
+				Outside    bool    `db:"outside"`
+				OutsideJob bool    `db:"outside_job"`
+			}
+			e.ok(e.DB.Q().Get(ctx, &got, `SELECT job_id, author_id, outside, outside_job FROM agent_job_inputs WHERE id = ?`, inID))
+			if got.JobID != p2.Jobs[0].ID || deref(got.AuthorID) != sender.UserID || !got.Outside || !got.OutsideJob {
+				t.Fatalf("unexpected moved agent_message: %+v", got)
+			}
+		})
+	})
+
+	t.Run("handoff cancellation approval and open review job deliver unread messages once", func(t *testing.T) {
+		each(t, func(t *testing.T, e *env) {
+			ctx := t.Context()
+			f := e.runnerSetup("Box", worksForMembers)
+			bot2 := e.runnerAgent(e.owner, "Bot2")
+			mia := e.join("Mia", "member")
+			must(e.SetAgentSetup(ctx, e.owner, bot2.UserID, AgentSetupInput{
+				RunnerID: &f.runner.ID, Program: "codex", WorksFor: worksForMembers, Enabled: true,
+			}))(t)
+
+			// 1. Running job re-queued and canceled at handoff forwards unread message to bot2.
+			isRace := e.issue("Handoff race msg", IssueInput{StatusID: ptr(e.p.status("Todo"))})
+			must(e.UpdateIssue(ctx, e.owner, isRace.ID, IssueInput{AssigneeID: &f.bot.UserID}))(t)
+			jOld := f.jobID(isRace.ID)
+			raceMsgID := store.NewID()
+			now := e.clock().UnixMilli()
+			e.sql(`INSERT INTO agent_job_inputs (id, job_id, kind, body, author_id, outside, outside_job, created_at)
+				VALUES (?, ?, 'message', 'from handoff cancel', ?, TRUE, FALSE, ?)`, raceMsgID, jOld, mia.UserID, now)
+			e.sql(`UPDATE agent_jobs SET state = 'running', handed_at = ? WHERE id = ?`, now, jOld)
+			must(e.UpdateIssue(ctx, e.owner, isRace.ID, IssueInput{AssigneeID: &bot2.UserID}))(t)
+			e.sql(`UPDATE agent_jobs SET state = 'queued', handed_at = NULL WHERE id = ?`, jOld)
+			pRace := f.poll("inst-hr", nil, 2)
+			var jNewID string
+			for _, rj := range pRace.Jobs {
+				if rj.Agent.ID == bot2.UserID {
+					jNewID = rj.ID
+				}
+			}
+			if jNewID == "" {
+				t.Fatalf("expected bot2 job started, got %+v", pRace.Jobs)
+			}
+			var raceIn struct {
+				JobID    string  `db:"job_id"`
+				AuthorID *string `db:"author_id"`
+				Outside  bool    `db:"outside"`
+			}
+			e.ok(e.DB.Q().Get(ctx, &raceIn, `SELECT job_id, author_id, outside FROM agent_job_inputs WHERE id = ?`, raceMsgID))
+			if raceIn.JobID != jNewID || deref(raceIn.AuthorID) != mia.UserID || !raceIn.Outside {
+				t.Fatalf("expected handoff-canceled unread input delivered to bot2 with marks, got %+v (want job %s)", raceIn, jNewID)
+			}
+			att1 := int64(1)
+			e.ok(e.RunnerInputs(ctx, f.ra, jNewID, RunnerInputsAck{Attempt: &att1, Delivered: []string{raceMsgID}}))
+			e.ok(e.RunnerEnd(ctx, f.ra, jNewID, RunnerEndInput{Attempt: 1, Outcome: "done"}))
+
+			// 2. Handover requiring approval holds message until ApproveAgent, then delivers once.
+			must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{AgentApproval: ptr(true)}))(t)
+			isApp := e.issue("Approval carry", IssueInput{StatusID: ptr(e.p.status("Todo"))})
+			must(e.UpdateIssue(ctx, e.owner, isApp.ID, IssueInput{AssigneeID: &f.bot.UserID}))(t)
+			jAppOld := f.jobID(isApp.ID)
+			appMsgID := store.NewID()
+			e.sql(`INSERT INTO agent_job_inputs (id, job_id, kind, body, author_id, outside, outside_job, created_at)
+				VALUES (?, ?, 'message', 'after approval', ?, TRUE, TRUE, ?)`, appMsgID, jAppOld, mia.UserID, now)
+			must(e.UpdateIssue(ctx, mia, isApp.ID, IssueInput{AssigneeID: &bot2.UserID}))(t)
+			if e.load(isApp.ID).AgentState == nil || *e.load(isApp.ID).AgentState != agentNeedsApproval {
+				t.Fatalf("expected needs_approval, got %+v", e.load(isApp.ID).AgentState)
+			}
+			must(e.ApproveAgent(ctx, e.owner, isApp.ID))(t)
+			pApp := f.poll("inst-hr", nil, 2)
+			if len(pApp.Jobs) != 1 || pApp.Jobs[0].Issue.ID != isApp.ID || pApp.Jobs[0].Agent.ID != bot2.UserID {
+				t.Fatalf("expected bot2 job after approval, got %+v", pApp.Jobs)
+			}
+			var appIn struct {
+				JobID      string  `db:"job_id"`
+				AuthorID   *string `db:"author_id"`
+				Outside    bool    `db:"outside"`
+				OutsideJob bool    `db:"outside_job"`
+			}
+			e.ok(e.DB.Q().Get(ctx, &appIn, `SELECT job_id, author_id, outside, outside_job FROM agent_job_inputs WHERE id = ?`, appMsgID))
+			if appIn.JobID != pApp.Jobs[0].ID || deref(appIn.AuthorID) != mia.UserID || !appIn.Outside || !appIn.OutsideJob {
+				t.Fatalf("expected message delivered once after approval with marks, got %+v", appIn)
+			}
+			att2 := pApp.Jobs[0].Attempt
+			e.ok(e.RunnerInputs(ctx, f.ra, pApp.Jobs[0].ID, RunnerInputsAck{Attempt: &att2, Delivered: []string{appMsgID}}))
+			e.ok(e.RunnerEnd(ctx, f.ra, pApp.Jobs[0].ID, RunnerEndInput{Attempt: att2, Outcome: "done"}))
+
+			// 3. New agent with an open review job does not receive the message on the review job;
+			// its subsequent non-review job receives it once.
+			must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{AgentApproval: ptr(false), AgentsReviewerID: &bot2.UserID}))(t)
+			isRev := e.issue("Review open carry", IssueInput{StatusID: ptr(e.p.status("In Review"))})
+			must(e.UpdateIssue(ctx, e.owner, isRev.ID, IssueInput{AssigneeID: &f.bot.UserID}))(t)
+			jRevOld := f.jobID(isRev.ID)
+			revMsgID := store.NewID()
+			e.sql(`INSERT INTO agent_job_inputs (id, job_id, kind, body, author_id, created_at)
+				VALUES (?, ?, 'message', 'not for review job', ?, ?)`, revMsgID, jRevOld, mia.UserID, now)
+			revJobID := store.NewID()
+			e.sql(`INSERT INTO agent_jobs (id, agent_id, issue_id, project_id, runner_id, program, reason, state, attempt, detail, created_at)
+				VALUES (?, ?, ?, ?, ?, 'codex', ?, 'queued', 0, '', ?)`, revJobID, bot2.UserID, isRev.ID, e.p.ID, f.runner.ID, jobReasonReview, now)
+			must(e.UpdateIssue(ctx, e.owner, isRev.ID, IssueInput{AssigneeID: &bot2.UserID}))(t)
+			if n := e.count(`SELECT COUNT(*) FROM agent_job_inputs WHERE job_id = ? AND kind IN ('message', 'agent_message', 'pr_comment')`, revJobID); n != 0 {
+				t.Fatalf("review job must not receive handed-over messages, got %d", n)
+			}
+			pRev := f.poll("inst-hr", nil, 2)
+			var bot2WorkID string
+			var revAtt int64
+			for _, rj := range pRev.Jobs {
+				if rj.ID == revJobID {
+					revAtt = rj.Attempt
+				} else if rj.Agent.ID == bot2.UserID && rj.Issue.ID == isRev.ID {
+					bot2WorkID = rj.ID
+				}
+			}
+			if bot2WorkID == "" {
+				if revAtt == 0 {
+					t.Fatalf("expected review job %s handed out, got %+v", revJobID, pRev.Jobs)
+				}
+				e.ok(e.RunnerEnd(ctx, f.ra, revJobID, RunnerEndInput{Attempt: revAtt, Outcome: "done"}))
+				pWork := f.poll("inst-hr", nil, 2)
+				if len(pWork.Jobs) != 1 || pWork.Jobs[0].Issue.ID != isRev.ID || pWork.Jobs[0].Agent.ID != bot2.UserID {
+					t.Fatalf("expected bot2 non-review job after review, got %+v", pWork.Jobs)
+				}
+				bot2WorkID = pWork.Jobs[0].ID
+			}
+			var gotRevJobID string
+			e.ok(e.DB.Q().Get(ctx, &gotRevJobID, `SELECT job_id FROM agent_job_inputs WHERE id = ?`, revMsgID))
+			if gotRevJobID != bot2WorkID {
+				t.Fatalf("expected message swept to bot2 work job %s, got %s", bot2WorkID, gotRevJobID)
+			}
+		})
+	})
+
+	t.Run("handover to person or nobody posts unread message and pr_comment on the issue once", func(t *testing.T) {
+		each(t, func(t *testing.T, e *env) {
+			ctx := t.Context()
+			f := e.runnerSetup("Box", worksForMembers)
+			mia := e.join("Mia", "member")
+			now := e.clock().UnixMilli()
+
+			is := e.issue("Readable on issue", IssueInput{StatusID: ptr(e.p.status("Todo"))})
+			must(e.UpdateIssue(ctx, e.owner, is.ID, IssueInput{AssigneeID: &f.bot.UserID}))(t)
+			jOld := f.jobID(is.ID)
+			must(e.MessageJob(ctx, mia, jOld, "important human note"))(t)
+			e.sql(`INSERT INTO agent_job_inputs (id, job_id, kind, body, author_id, created_at)
+				VALUES (?, ?, 'pr_comment', 'review comment on PR #7', ?, ?)`, store.NewID(), jOld, mia.UserID, now+1)
+
+			must(e.UpdateIssue(ctx, e.owner, is.ID, IssueInput{AssigneeID: &mia.UserID}))(t)
+			if n := e.count(`SELECT COUNT(*) FROM comments WHERE issue_id = ? AND author_id = ? AND body LIKE '%important human note%'`, is.ID, mia.UserID); n != 1 {
+				t.Fatalf("expected person message readable once as comment on issue, got %d", n)
+			}
+			if n := e.count(`SELECT COUNT(*) FROM comments WHERE issue_id = ? AND author_id = ? AND body LIKE '%review comment on PR #7%'`, is.ID, mia.UserID); n != 1 {
+				t.Fatalf("expected pr_comment readable once as comment on issue, got %d", n)
+			}
+			// Reassigning back to agent does not re-send already posted comments.
+			must(e.UpdateIssue(ctx, e.owner, is.ID, IssueInput{AssigneeID: &f.bot.UserID}))(t)
+			pBack := f.poll("inst-readable", nil, 2)
+			if len(pBack.Inputs) != 0 {
+				t.Fatalf("expected posted comments not re-sent as unread inputs, got %+v", pBack.Inputs)
 			}
 		})
 	})

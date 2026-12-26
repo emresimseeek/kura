@@ -3068,8 +3068,16 @@ func (s *Service) handoffJob(ctx context.Context, ra RunnerActor, seq, now int64
 		if !allowed {
 			return s.endJobRow(ctx, q, systemActor, j, jobCanceled, "Access or setup changed", true)
 		}
-		if canceled, err := s.cancelIfReassignedAtHandoff(ctx, q, is, j); err != nil || canceled {
+		if canceled, err := s.cancelIfReassignedAtHandoff(ctx, q, p, is, j); err != nil || canceled {
 			return err
+		}
+		if moved, err := s.sweepHandoverInputsToJob(ctx, q, p, &is, j); err != nil {
+			return err
+		} else if moved {
+			j, err = loadJob(ctx, q, j.ID)
+			if err != nil {
+				return err
+			}
 		}
 		if err := applyTeamNodeOverrides(ctx, q, p.ID, *j.AgentID, &setup); err != nil {
 			return err
@@ -4099,9 +4107,27 @@ func (s *Service) followUpJob(ctx context.Context, q *store.Q, ra RunnerActor, e
 	}
 	// The job has ended; check access as non-active so resolved issues do not spawn follow-up jobs.
 	ended.State, ended.HandedAt = jobDone, nil
-	allowed, setup, is, _, _, err := s.jobAccessOK(ctx, q, ra.RunnerID, ra.UserID, ended)
+	allowed, setup, is, p, _, err := s.jobAccessOK(ctx, q, ra.RunnerID, ra.UserID, ended)
 	if err != nil || !allowed {
 		return err
+	}
+	if ended.IssueID != nil && ended.TalkID == nil && ended.Reason != jobReasonReview {
+		isCurrentAssignee := false
+		if is.AssigneeID != nil {
+			var err error
+			if isCurrentAssignee, err = sameAgent(ctx, q, *is.AssigneeID, *ended.AgentID); err != nil {
+				return err
+			}
+		}
+		if !isCurrentAssignee {
+			lost, err := lostIssueByHandover(ctx, q, *ended.IssueID, *ended.AgentID, ended.ID)
+			if err != nil {
+				return err
+			}
+			if lost {
+				return s.deliverUnreceivedInputsAfterHandover(ctx, q, p, is, []string{ended.ID})
+			}
+		}
 	}
 	if len(inputs) == 0 {
 		if ended.IssueID == nil || ended.TalkID != nil || is.AssigneeID == nil {

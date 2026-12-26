@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"slices"
+	"strings"
 
 	"github.com/emresimseeek/kura/internal/store"
 )
@@ -193,13 +194,20 @@ func (s *Service) stopReassignedIssueJobs(ctx context.Context, q *store.Q, a Act
 	return nil
 }
 
-// handoverAndAssign cancels waiting jobs of prevAssignee, runs assignAgent, and moves
-// unread messages from those canceled jobs to the new agent's open job when one exists.
+// handoverAndAssign cancels waiting jobs of prevAssignee, runs assignAgent, and either
+// moves unread messages to the new agent's open job or posts unread messages from people
+// and pull-request comments onto the issue when handing over to a person or nobody.
 func (s *Service) handoverAndAssign(ctx context.Context, q *store.Q, a Actor, p Project, is *Issue, prevAssignee *string) error {
 	if is.AssigneeID == nil || is.ResolvedAt != nil {
 		if is.ResolvedAt == nil {
-			if _, err := s.cancelReassignedJobs(ctx, q, a, is, prevAssignee); err != nil {
+			canceledIDs, err := s.cancelReassignedJobs(ctx, q, a, is, prevAssignee)
+			if err != nil {
 				return err
+			}
+			if len(canceledIDs) > 0 {
+				if err := s.postUnreceivedInputsToIssue(ctx, q, p, *is, canceledIDs); err != nil {
+					return err
+				}
 			}
 		}
 		return s.assignAgent(ctx, q, a, p, is)
@@ -209,8 +217,14 @@ func (s *Service) handoverAndAssign(ctx context.Context, q *store.Q, a Actor, p 
 		return err
 	}
 	if kind != "agent" {
-		if _, err := s.cancelReassignedJobs(ctx, q, a, is, prevAssignee); err != nil {
+		canceledIDs, err := s.cancelReassignedJobs(ctx, q, a, is, prevAssignee)
+		if err != nil {
 			return err
+		}
+		if len(canceledIDs) > 0 {
+			if err := s.postUnreceivedInputsToIssue(ctx, q, p, *is, canceledIDs); err != nil {
+				return err
+			}
 		}
 		return s.assignAgent(ctx, q, a, p, is)
 	}
@@ -227,34 +241,150 @@ func (s *Service) handoverAndAssign(ctx context.Context, q *store.Q, a Actor, p 
 	issueCopy := *is
 	fromIDs := slices.Clone(canceledIDs)
 	return q.BeforeCommit(func() error {
-		return s.moveReassignedInputs(ctx, q, p, &issueCopy, fromIDs)
+		_, err := s.moveReassignedInputs(ctx, q, p, &issueCopy, fromIDs)
+		return err
 	})
 }
 
-// moveReassignedInputs transfers unread movable inputs from canceled old-agent jobs
+func (s *Service) deliverUnreceivedInputsAfterHandover(ctx context.Context, q *store.Q, p Project, is Issue, fromJobIDs []string) error {
+	if len(fromJobIDs) == 0 || is.ResolvedAt != nil {
+		return nil
+	}
+	if is.AssigneeID != nil {
+		var kind string
+		if err := q.Get(ctx, &kind, `SELECT kind FROM users WHERE id = ?`, *is.AssigneeID); err != nil {
+			return err
+		}
+		if kind == "agent" {
+			_, err := s.moveReassignedInputs(ctx, q, p, &is, fromJobIDs)
+			return err
+		}
+	}
+	return s.postUnreceivedInputsToIssue(ctx, q, p, is, fromJobIDs)
+}
+
+// postUnreceivedInputsToIssue posts unread messages sent to a job and unread pull-request
+// comments as comments on the issue when no agent receives them, marking them delivered so
+// they are never posted twice or re-delivered later.
+func (s *Service) postUnreceivedInputsToIssue(ctx context.Context, q *store.Q, p Project, is Issue, fromJobIDs []string) error {
+	if len(fromJobIDs) == 0 {
+		return nil
+	}
+	var f filter
+	f.in("job_id", fromJobIDs)
+	f.add("delivered_at IS NULL")
+	f.in("kind", []string{"message", jobReasonPRComment})
+	var rows []struct {
+		ID       string  `db:"id"`
+		Kind     string  `db:"kind"`
+		AuthorID *string `db:"author_id"`
+		Body     string  `db:"body"`
+	}
+	if err := q.Select(ctx, &rows, `SELECT id, kind, author_id, body FROM agent_job_inputs WHERE `+f.String()+` ORDER BY id`, f.args...); err != nil {
+		return err
+	}
+	if len(rows) == 0 {
+		return nil
+	}
+	now := s.clock().UnixMilli()
+	c := container{WorkspaceID: p.WorkspaceID, ProjectID: p.ID, IssueID: &is.ID}
+	for _, r := range rows {
+		n, err := q.ExecN(ctx, `UPDATE agent_job_inputs SET delivered_at = ? WHERE id = ? AND delivered_at IS NULL`, now, r.ID)
+		if err != nil {
+			return err
+		}
+		if n == 0 || strings.TrimSpace(r.Body) == "" {
+			continue
+		}
+		prefix := "Unread message to the previous job:\n\n"
+		if r.Kind == jobReasonPRComment {
+			prefix = "Unread pull request comment:\n\n"
+		}
+		cm := Comment{ID: store.NewID(), IssueID: &is.ID, AuthorID: r.AuthorID, CreatedAt: now, Body: prefix + r.Body}
+		if err := q.Insert(ctx, "comments", "id, issue_id, page_id, parent_id, author_id, job_id, body, created_at",
+			cm.ID, cm.IssueID, nil, nil, cm.AuthorID, nil, cm.Body, cm.CreatedAt); err != nil {
+			return err
+		}
+		if err := s.commentSaved(ctx, q, systemActor, c, cm, ""); err != nil {
+			return err
+		}
+		e := c.event("comment.created").changed("", nil, &cm.ID)
+		e.Ref = cm.ID
+		if err := s.record(ctx, q, systemActor, e); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// sweepHandoverInputsToJob moves unread movable inputs left on canceled or ended
+// non-review jobs of previous assignees to target before target starts running.
+func (s *Service) sweepHandoverInputsToJob(ctx context.Context, q *store.Q, p Project, is *Issue, target AgentJob) (bool, error) {
+	if target.TalkID != nil || target.IssueID == nil || target.AgentID == nil || target.Reason == jobReasonReview || is.AssigneeID == nil {
+		return false, nil
+	}
+	same, err := sameAgent(ctx, q, *is.AssigneeID, *target.AgentID)
+	if err != nil || !same {
+		return false, err
+	}
+	var cands []struct {
+		ID      string `db:"id"`
+		AgentID string `db:"agent_id"`
+	}
+	if err := q.Select(ctx, &cands, `SELECT j.id, j.agent_id FROM agent_jobs j
+		WHERE j.issue_id = ? AND j.talk_id IS NULL AND j.reason <> ? AND j.id <> ? AND j.agent_id IS NOT NULL
+			AND j.state IN ('canceled', 'done', 'failed', 'stopped')
+			AND EXISTS (SELECT 1 FROM agent_job_inputs i WHERE i.job_id = j.id AND i.delivered_at IS NULL AND i.kind IN ('message', 'agent_message', 'pr_comment'))
+		ORDER BY j.id`, is.ID, jobReasonReview, target.ID); err != nil {
+		return false, err
+	}
+	var fromIDs []string
+	for _, c := range cands {
+		isTarget, err := sameAgent(ctx, q, c.AgentID, *target.AgentID)
+		if err != nil {
+			return false, err
+		}
+		if isTarget {
+			continue
+		}
+		lost, err := lostIssueByHandover(ctx, q, is.ID, c.AgentID, c.ID)
+		if err != nil {
+			return false, err
+		}
+		if lost {
+			fromIDs = append(fromIDs, c.ID)
+		}
+	}
+	if len(fromIDs) == 0 {
+		return false, nil
+	}
+	return s.moveReassignedInputs(ctx, q, p, is, fromIDs)
+}
+
+// moveReassignedInputs transfers unread movable inputs from canceled or ended old-agent jobs
 // to the new assignee's open non-review job, keeping id (order), author_id, outside,
 // outside_job, meta, group_key, available_at, and created_at intact.
-func (s *Service) moveReassignedInputs(ctx context.Context, q *store.Q, p Project, is *Issue, fromJobIDs []string) error {
+func (s *Service) moveReassignedInputs(ctx context.Context, q *store.Q, p Project, is *Issue, fromJobIDs []string) (bool, error) {
 	if len(fromJobIDs) == 0 || is.AssigneeID == nil {
-		return nil
+		return false, nil
 	}
 	newMain, err := mainAgent(ctx, q, *is.AssigneeID)
 	if err != nil {
-		return err
+		return false, err
 	}
 	var targets []AgentJob
 	if err := q.Select(ctx, &targets, jobSelect+`WHERE j.agent_id = ? AND j.issue_id = ? AND j.talk_id IS NULL AND j.reason <> ? AND j.state IN ('queued', 'running', 'waiting') LIMIT 1`, newMain, is.ID, jobReasonReview); err != nil {
-		return err
+		return false, err
 	}
 	if len(targets) == 0 {
-		return nil
+		return false, nil
 	}
 	target := targets[0]
 	if err := s.lockJobRunners(ctx, q, []AgentJob{target}); err != nil {
-		return err
+		return false, err
 	}
 	if err := q.Lock(ctx, "agent_jobs", target.ID); err != nil {
-		return err
+		return false, err
 	}
 	var f filter
 	f.in("job_id", fromJobIDs)
@@ -266,10 +396,10 @@ func (s *Service) moveReassignedInputs(ctx context.Context, q *store.Q, p Projec
 		OutsideJob bool   `db:"outside_job"`
 	}
 	if err := q.Select(ctx, &rows, `SELECT id, outside, outside_job FROM agent_job_inputs WHERE `+f.String()+` ORDER BY id`, f.args...); err != nil {
-		return err
+		return false, err
 	}
 	if len(rows) == 0 {
-		return nil
+		return false, nil
 	}
 	inputIDs := make([]string, len(rows))
 	var anyOutside, anyOutsideJob bool
@@ -282,28 +412,28 @@ func (s *Service) moveReassignedInputs(ctx context.Context, q *store.Q, p Projec
 	uf.in("id", inputIDs)
 	uf.add("delivered_at IS NULL")
 	if err := q.Exec(ctx, `UPDATE agent_job_inputs SET job_id = ? WHERE `+uf.String(), append([]any{target.ID}, uf.args...)...); err != nil {
-		return err
+		return false, err
 	}
 	if anyOutside || anyOutsideJob {
 		if err := q.Exec(ctx, `UPDATE agent_jobs SET outside_issue = (outside_issue OR ?), brain_outside = (brain_outside OR ?) WHERE id = ?`,
 			anyOutsideJob, anyOutside || anyOutsideJob, target.ID); err != nil {
-			return err
+			return false, err
 		}
 	}
 	if err := s.publishJobTarget(ctx, q, target.ID, target.IssueID, nil, p.ID, "job.changed", nil); err != nil {
-		return err
+		return false, err
 	}
 	if target.State != jobWaiting && !isWaitDetailText(target.Detail) {
 		s.wakeRunners(q, deref(target.RunnerID))
 	}
-	return nil
+	return true, nil
 }
 
 // cancelIfReassignedAtHandoff re-checks assignment under lock before a runner starts
 // a queued job so an agent that lost the issue by handover never starts again,
 // regardless of whether the job reason changed (resume, limit, retry, message).
 // Review jobs and jobs of agents that were never assigned the issue keep running.
-func (s *Service) cancelIfReassignedAtHandoff(ctx context.Context, q *store.Q, is Issue, j AgentJob) (bool, error) {
+func (s *Service) cancelIfReassignedAtHandoff(ctx context.Context, q *store.Q, p Project, is Issue, j AgentJob) (bool, error) {
 	if j.TalkID != nil || j.IssueID == nil || j.AgentID == nil || j.Reason == jobReasonReview {
 		return false, nil
 	}
@@ -325,6 +455,9 @@ func (s *Service) cancelIfReassignedAtHandoff(ctx context.Context, q *store.Q, i
 		return false, err
 	}
 	if err := s.endJobRow(ctx, q, systemActor, j, jobCanceled, jobCanceledReassignedDetail, true); err != nil {
+		return false, err
+	}
+	if err := s.deliverUnreceivedInputsAfterHandover(ctx, q, p, is, []string{j.ID}); err != nil {
 		return false, err
 	}
 	s.deliverClosedTalkWaitersAfterCommit(ctx, q, waiterIDs)
