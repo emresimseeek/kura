@@ -44,10 +44,8 @@ func TestDownloadThroughLink(t *testing.T) {
 			t.Fatalf("the link is %+v", ticket)
 		}
 		token := downloadToken(ticket)
-		e.downloads.mu.Lock()
-		_, hasRaw := e.downloads.tickets[token]
-		_, hasHash := e.downloads.tickets[hashToken(token)]
-		e.downloads.mu.Unlock()
+		hasRaw := e.count(`SELECT COUNT(*) FROM file_tickets WHERE token_hash = ?`, token) > 0
+		hasHash := e.count(`SELECT COUNT(*) FROM file_tickets WHERE token_hash = ? AND kind = 'download'`, hashToken(token)) == 1
 		if hasRaw || !hasHash {
 			t.Fatalf("raw stored=%v hash stored=%v", hasRaw, hasHash)
 		}
@@ -143,10 +141,7 @@ func TestDownloadLinkExpiresAndLimits(t *testing.T) {
 		e.refused(skip(e.PrepareDownload(ctx, key, f.ID)), "rate_limited")
 		e.clock = func() time.Time { return now.Add(2 * downloadLifetime) }
 		must(e.PrepareDownload(ctx, key, f.ID))(t)
-		e.downloads.mu.Lock()
-		open := len(e.downloads.tickets)
-		e.downloads.mu.Unlock()
-		if open != 1 {
+		if open := e.count(`SELECT COUNT(*) FROM file_tickets WHERE kind = 'download'`); open != 1 {
 			t.Errorf("%d links are open, expired ones were not swept", open)
 		}
 	})
