@@ -24,6 +24,12 @@ describe("nextLean", () => {
     expect(tilt).toBeGreaterThanOrEqual(-MAX_CARD_TILT);
   });
 
+  it("smoothly ramps up instead of snapping on a single frame", () => {
+    const first = nextLean(0, 6, frameMs);
+    expect(first).toBeGreaterThan(0);
+    expect(first).toBeLessThan(MAX_CARD_TILT / 2);
+  });
+
   it("decays back to zero once the pointer stops", () => {
     let tilt = 3.5;
     for (let i = 0; i < 40; i += 1) tilt = nextLean(tilt, 0, frameMs);

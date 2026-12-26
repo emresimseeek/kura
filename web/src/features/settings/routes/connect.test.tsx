@@ -445,6 +445,15 @@ describe("/settings/connect", () => {
 });
 
 describe("entry points and documentation servers rename", () => {
+  it("opens the Documentation servers page", async () => {
+    mockApi({ ...baseRoutes, "GET /me/mcp-servers": [] });
+    renderApp("/settings/mcp-servers");
+
+    expect(
+      await screen.findByRole("heading", { level: 1, name: "Documentation servers" }),
+    ).toBeInTheDocument();
+  });
+
   it("links to Connect a program from API keys and workspace agents empty state", async () => {
     mockApi({ ...baseRoutes, "GET /me/api-keys": [] });
     const keysView = renderApp("/settings/api-keys");
