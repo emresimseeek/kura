@@ -264,9 +264,9 @@ emit_check_json() {
 import json, sys
 ev, msg = sys.argv[1], sys.argv[2]
 if ev == "Stop":
-    print(json.dumps({"decision": "block", "reason": msg}))
+    print(json.dumps({"decision": "block", "reason": msg}, separators=(",", ":")))
 else:
-    print(json.dumps({"hookSpecificOutput": {"hookEventName": ev, "additionalContext": msg}}))
+    print(json.dumps({"hookSpecificOutput": {"hookEventName": ev, "additionalContext": msg}}, separators=(",", ":")))
 ' "$ev" "$msg"
   fi
 }
