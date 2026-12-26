@@ -22,14 +22,16 @@ type conversationItem struct {
 
 func (t *toolset) conversations() {
 	type inArgs struct {
-		Tab       string `json:"tab,omitempty" jsonschema:"you, others or finished"`
+		Tab       string `json:"tab,omitempty" jsonschema:"you, others, finished, all"`
 		Project   string `json:"project,omitempty"`
 		With      string `json:"with,omitempty"`
+		From      string `json:"from,omitempty"`
+		To        string `json:"to,omitempty"`
 		Before    string `json:"before,omitempty"`
 		Limit     int    `json:"limit,omitempty"`
 		Workspace string `json:"workspace,omitempty"`
 	}
-	add(t, "list_conversations", reads, "List questions, plans and agent messages (you: waiting for your owner).",
+	add(t, "list_conversations", reads, "List questions, plans, agent messages (you: waits for your owner).",
 		func(ctx context.Context, c *call, in inArgs) (any, error) {
 			var (
 				wsID string
@@ -52,12 +54,18 @@ func (t *toolset) conversations() {
 				}
 				wsID = ws.ID
 			}
-			if in.With != "" {
-				u, err := c.person(ctx, wsID, in.With)
+			for _, side := range []struct {
+				name string
+				id   *string
+			}{{in.With, &q.With}, {in.From, &q.From}, {in.To, &q.To}} {
+				if side.name == "" {
+					continue
+				}
+				u, err := c.person(ctx, wsID, side.name)
 				if err != nil {
 					return nil, err
 				}
-				q.With = u
+				*side.id = u
 			}
 			res, err := c.s.Conversations(ctx, c.a, wsID, q)
 			if err != nil {

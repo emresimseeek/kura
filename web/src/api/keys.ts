@@ -112,7 +112,7 @@ export const keys = {
   conversations: (workspaceId: string) => ["workspace", workspaceId, "conversations"],
   conversationList: (
     workspaceId: string,
-    query: { tab: string; project_id?: string; with?: string },
+    query: { tab: string; project_id?: string; with?: string; from?: string; to?: string },
   ) => ["workspace", workspaceId, "conversations", "list", query],
   conversationCount: (workspaceId: string) => ["workspace", workspaceId, "conversations", "count"],
   conversationMessages: (id: string) => ["conversation-messages", id],

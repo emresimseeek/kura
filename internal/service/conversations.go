@@ -16,6 +16,7 @@ const (
 	ConversationTabYou      = "you"
 	ConversationTabOthers   = "others"
 	ConversationTabFinished = "finished"
+	ConversationTabAll      = "all"
 
 	maxConversationText = 300
 	defaultConvLimit    = 50
@@ -24,9 +25,11 @@ const (
 
 // ConversationQuery filters and pages workspace conversations.
 type ConversationQuery struct {
-	Tab       string `query:"tab" enum:"you,others,finished" default:"you"`
+	Tab       string `query:"tab" enum:"you,others,finished,all" default:"you" doc:"all: those of everybody, for admins of the workspace"`
 	ProjectID string `query:"project_id"`
-	With      string `query:"with"`
+	With      string `query:"with" doc:"Person or agent on either side"`
+	From      string `query:"from" doc:"Who asked or wrote. A person stands for their agents too"`
+	To        string `query:"to" doc:"Who was asked or written to. A person stands for their agents too"`
 	Before    string `query:"before"`
 	Limit     int    `query:"limit" minimum:"1" maximum:"100" default:"50"`
 }
@@ -324,9 +327,13 @@ type convScope struct {
 	archivedVisible []string
 	withID          string
 	withIDs         []string
-	confined        bool
-	allowedIssues   []string
-	isJobKey        bool
+	fromIDs         []string
+	toIDs           []string
+	// all leaves out the question whose side the caller is on, for admins.
+	all           bool
+	confined      bool
+	allowedIssues []string
+	isJobKey      bool
 }
 
 func (sc *convScope) applyIssueAccess(f *filter, issueAlias string) bool {
@@ -339,7 +346,21 @@ func (sc *convScope) applyIssueAccess(f *filter, issueAlias string) bool {
 	return true
 }
 
-func (sc *convScope) withClauseForQuestion(f *filter) {
+// peopleClauseForQuestion narrows questions to those with, from and to the chosen people.
+func (sc *convScope) peopleClauseForQuestion(f *filter) {
+	if len(sc.fromIDs) > 0 {
+		f.in("x.asked_by", sc.fromIDs)
+	}
+	if len(sc.toIDs) > 0 {
+		var to, by, owner, assignee filter
+		to.in("x.to_user", sc.toIDs)
+		by.in("x.answered_by", sc.toIDs)
+		owner.in("ag.owner_id", sc.toIDs)
+		assignee.in("i.assignee_id", sc.toIDs)
+		// Like the receiver in toConversation: a question to nobody waits for whoever has the issue.
+		f.add(to.String()+" OR "+by.String()+" OR (x.to_user IS NULL AND x.answered_by IS NULL AND ("+owner.String()+" OR "+assignee.String()+"))",
+			slices.Concat(to.args, by.args, owner.args, assignee.args)...)
+	}
 	if sc.withID == "" {
 		return
 	}
@@ -361,6 +382,9 @@ func (sc *convScope) withClauseForQuestion(f *filter) {
 }
 
 func (sc *convScope) questionSideMatch(qAlias, iAlias, agAlias string) (string, []any) {
+	if sc.all {
+		return "TRUE", nil
+	}
 	if sc.callerOwner == "" {
 		return "FALSE", nil
 	}
@@ -466,15 +490,16 @@ func afterCursorDesc(c Conversation, cur *convCursor) bool {
 }
 
 // Conversations lists questions, plans, and agent-message pairs for a person (or agent).
-// "you" matches the question/plan rules of NeedsYou identically.
+// "you" matches the question/plan rules of NeedsYou identically. "all" is for admins of
+// the workspace: the conversations of everybody in the projects they can read.
 func (s *Service) Conversations(ctx context.Context, a Actor, workspaceID string, in ConversationQuery) (ConversationList, error) {
 	out := ConversationList{Items: []Conversation{}}
 	tab := in.Tab
 	if tab == "" {
 		tab = ConversationTabYou
 	}
-	if !oneOf(tab, ConversationTabYou, ConversationTabOthers, ConversationTabFinished) {
-		return out, invalid("tab must be you, others or finished")
+	if !oneOf(tab, ConversationTabYou, ConversationTabOthers, ConversationTabFinished, ConversationTabAll) {
+		return out, invalid("tab must be you, others, finished or all")
 	}
 	limit := in.Limit
 	if limit == 0 {
@@ -489,8 +514,12 @@ func (s *Service) Conversations(ctx context.Context, a Actor, workspaceID string
 	}
 
 	q := s.DB.Q()
-	if _, err := s.workspaceRole(ctx, q, a, workspaceID, canRead); err != nil {
+	role, err := s.workspaceRole(ctx, q, a, workspaceID, canRead)
+	if err != nil {
 		return out, err
+	}
+	if tab == ConversationTabAll && !readsAllConversations(a, role) {
+		return out, fail(403, "forbidden", "Only admins of the workspace see the conversations of everybody. Your own are in the tabs you, others and finished")
 	}
 	visible, err := s.visibleProjects(ctx, q, a, workspaceID)
 	if err != nil {
@@ -540,6 +569,14 @@ func (s *Service) Conversations(ctx context.Context, a Actor, workspaceID string
 		sc.withID = with
 		sc.withIDs = ids
 	}
+	for _, side := range []struct {
+		id  string
+		ids *[]string
+	}{{in.From, &sc.fromIDs}, {in.To, &sc.toIDs}} {
+		if _, *side.ids, err = userSideIDs(ctx, q, strings.TrimSpace(side.id)); err != nil {
+			return out, err
+		}
+	}
 
 	// Counts only read open questions and waiting message pairs.
 	youRows, err := loadYouQuestionRows(ctx, q, sc)
@@ -570,7 +607,14 @@ func (s *Service) Conversations(ctx context.Context, a Actor, workspaceID string
 		}
 		all = append(all, mRows...)
 		picked = filterAndPageAsc(all, cur, limit)
-	case ConversationTabFinished:
+	case ConversationTabFinished, ConversationTabAll:
+		var all []Conversation
+		if tab == ConversationTabAll {
+			sc.all = true
+			if all, err = loadOthersQuestionRows(ctx, q, sc, nil); err != nil {
+				return out, err
+			}
+		}
 		qRows, err := loadFinishedQuestionRows(ctx, q, sc, cur, limit+1)
 		if err != nil {
 			return out, err
@@ -583,7 +627,6 @@ func (s *Service) Conversations(ctx context.Context, a Actor, workspaceID string
 		if err != nil {
 			return out, err
 		}
-		all := make([]Conversation, 0, len(qRows)+len(archRows)+len(mRows))
 		all = append(all, qRows...)
 		all = append(all, archRows...)
 		all = append(all, mRows...)
@@ -593,7 +636,7 @@ func (s *Service) Conversations(ctx context.Context, a Actor, workspaceID string
 	if len(picked) > limit {
 		picked = picked[:limit]
 		last := picked[len(picked)-1]
-		if tab == ConversationTabFinished {
+		if oneOf(tab, ConversationTabFinished, ConversationTabAll) {
 			out.Next = encodeConvCursor(convCursor{T: last.LastAt, K: convKindRankDesc(last.Type), I: last.sortID})
 		} else {
 			out.Next = encodeConvCursor(convCursor{T: int64OrZero(last.WaitsSince), K: convKindRankAsc(last.Type), I: last.sortID})
@@ -614,6 +657,12 @@ func (s *Service) Conversations(ctx context.Context, a Actor, workspaceID string
 	}
 	out.Items = picked
 	return out, nil
+}
+
+// readsAllConversations reports whether the caller may read conversations between others:
+// a person who is an admin or owner of the workspace, never an agent.
+func readsAllConversations(a Actor, role string) bool {
+	return a.UserID != "" && a.Kind == "human" && workspaceLevel(role) == canManage
 }
 
 func filterAndPageAsc(items []Conversation, cur *convCursor, limit int) []Conversation {
@@ -740,7 +789,7 @@ func loadYouQuestionRows(ctx context.Context, q *store.Q, sc convScope) ([]Conve
 	hf.in("i.project_id", sc.visible)
 	hf.add("x.state = 'open' AND x.holds AND p.archived_at IS NULL AND i.resolved_at IS NULL AND i.archived_at IS NULL AND i.deleted_at IS NULL")
 	hf.add(needsCaller, ownerID, ownerID, ownerID, ownerID, ownerID, ownerID)
-	sc.withClauseForQuestion(&hf)
+	sc.peopleClauseForQuestion(&hf)
 	var held []convQuestionRow
 	if err := q.Select(ctx, &held, convQuestionSelect+`
 		FROM questions x
@@ -762,7 +811,7 @@ func loadYouQuestionRows(ctx context.Context, q *store.Q, sc convScope) ([]Conve
 	lf := filter{args: []any{ownerID}}
 	lf.in("p.id", sc.visible)
 	lf.add(looseQuestionWhere, ownerID)
-	sc.withClauseForQuestion(&lf)
+	sc.peopleClauseForQuestion(&lf)
 	var loose []convQuestionRow
 	if err := q.Select(ctx, &loose, convQuestionSelect+`
 		FROM questions x
@@ -803,7 +852,7 @@ func loadOthersQuestionRows(ctx context.Context, q *store.Q, sc convScope, youRo
 	}
 	sideSQL, sideArgs := sc.questionSideMatch("x", "i", "ag")
 	f.add(sideSQL, sideArgs...)
-	sc.withClauseForQuestion(&f)
+	sc.peopleClauseForQuestion(&f)
 
 	var rows []convQuestionRow
 	if err := q.Select(ctx, &rows, convQuestionSelect+`
@@ -836,7 +885,7 @@ func buildFinishedQuestionBranch(sc convScope, extraWhere string, extraArgs []an
 	if extraWhere != "" {
 		f.add(extraWhere, extraArgs...)
 	}
-	sc.withClauseForQuestion(&f)
+	sc.peopleClauseForQuestion(&f)
 	if cur != nil {
 		if cur.K == 0 {
 			f.add("(x.closed_at < ? OR (x.closed_at = ? AND x.id < ?))", cur.T, cur.T, cur.I)
@@ -882,6 +931,12 @@ func loadFinishedQuestionRows(ctx context.Context, q *store.Q, sc convScope, cur
 			}{where: "x.issue_id IS NULL AND x.to_user = ?", args: []any{sc.callerOwner}})
 		}
 		return queryQuestionBranches(ctx, q, sc, branches, cur, fetchLimit)
+	}
+	if sc.all {
+		return queryQuestionBranches(ctx, q, sc, []struct {
+			where string
+			args  []any
+		}{{}}, cur, fetchLimit)
 	}
 	if len(sc.sideIDs) == 0 {
 		return nil, nil
@@ -943,7 +998,7 @@ func queryIssueFinishedQuestionBranches(ctx context.Context, q *store.Q, sc conv
 			f.in("i.id", sc.allowedIssues)
 		}
 		f.add(b.where, b.args...)
-		sc.withClauseForQuestion(&f)
+		sc.peopleClauseForQuestion(&f)
 		if cur != nil {
 			if cur.K == 0 {
 				f.add("(x.closed_at < ? OR (x.closed_at = ? AND x.id < ?))", cur.T, cur.T, cur.I)
@@ -997,13 +1052,19 @@ func queryQuestionBranches(ctx context.Context, q *store.Q, sc convScope, branch
 }
 
 func loadArchivedOpenQuestionRows(ctx context.Context, q *store.Q, sc convScope, cur *convCursor, fetchLimit int) ([]Conversation, error) {
-	if len(sc.archivedVisible) == 0 {
+	projects := sc.archivedVisible
+	f := filter{}
+	if sc.all {
+		// Everything open that loadOthersQuestionRows leaves out.
+		projects = sc.visible
+		f.add("p.archived_at IS NOT NULL OR i.resolved_at IS NOT NULL OR i.archived_at IS NOT NULL")
+	}
+	if len(projects) == 0 {
 		return nil, nil
 	}
-	f := filter{}
 	f.add("x.state = 'open'")
 	f.add("i.id IS NULL OR i.deleted_at IS NULL")
-	f.in("COALESCE(x.project_id, i.project_id)", sc.archivedVisible)
+	f.in("COALESCE(x.project_id, i.project_id)", projects)
 	if sc.confined {
 		if len(sc.allowedIssues) == 0 {
 			return nil, nil
@@ -1012,7 +1073,7 @@ func loadArchivedOpenQuestionRows(ctx context.Context, q *store.Q, sc convScope,
 	}
 	sideSQL, sideArgs := sc.questionSideMatch("x", "i", "ag")
 	f.add(sideSQL, sideArgs...)
-	sc.withClauseForQuestion(&f)
+	sc.peopleClauseForQuestion(&f)
 	if cur != nil {
 		if cur.K == 0 {
 			f.add("(x.created_at < ? OR (x.created_at = ? AND x.id < ?))", cur.T, cur.T, cur.I)
@@ -1050,6 +1111,7 @@ type convMsgRow struct {
 	LastToID      *string `db:"last_to_id"`
 	LastAt        int64   `db:"last_at"`
 	WaitsSince    *int64  `db:"waits_since"`
+	Live          bool    `db:"live"` // neither the project nor the issue is archived, and the issue is open
 }
 
 func (r convMsgRow) toConversation(waiting bool) Conversation {
@@ -1076,13 +1138,28 @@ func (r convMsgRow) toConversation(waiting bool) Conversation {
 
 const convMsgSelect = `SELECT ac.issue_id, ac.agent_a, ac.agent_b, ac.project_id,
 	p.key || '-' || i.number AS issue_key, i.title AS issue_title,
-	ac.last_comment_id, ac.last_from_id, ac.last_to_id, ac.last_at, ac.waits_since
+	ac.last_comment_id, ac.last_from_id, ac.last_to_id, ac.last_at, ac.waits_since,
+	(p.archived_at IS NULL AND i.resolved_at IS NULL AND i.archived_at IS NULL) AS live
 	FROM agent_conversations ac
 	JOIN comments lc ON lc.id = ac.last_comment_id
 	JOIN issues i ON i.id = ac.issue_id
 	JOIN projects p ON p.id = ac.project_id`
 
-func (sc *convScope) applyMsgWith(f *filter) {
+// applyMsgPeople narrows agent messages to pairs with, from and to the chosen people.
+func (sc *convScope) applyMsgPeople(f *filter) {
+	if len(sc.fromIDs)+len(sc.toIDs) > 0 {
+		var m filter
+		m.add("m.issue_id = ac.issue_id AND m.agent_message = TRUE")
+		m.add(`(COALESCE(m.author_id, '') = ac.agent_a AND COALESCE(m.to_agent_id, '') = ac.agent_b)
+			OR (COALESCE(m.author_id, '') = ac.agent_b AND COALESCE(m.to_agent_id, '') = ac.agent_a)`)
+		if len(sc.fromIDs) > 0 {
+			m.in("m.author_id", sc.fromIDs)
+		}
+		if len(sc.toIDs) > 0 {
+			m.in("m.to_agent_id", sc.toIDs)
+		}
+		f.add("EXISTS (SELECT 1 FROM comments m WHERE "+m.String()+")", m.args...)
+	}
 	if sc.withID == "" {
 		return
 	}
@@ -1096,7 +1173,7 @@ func (sc *convScope) msgSideBranches() []struct {
 	where string
 	args  []any
 } {
-	if sc.isJobKey {
+	if sc.isJobKey || sc.all {
 		return []struct {
 			where string
 			args  []any
@@ -1134,7 +1211,7 @@ func countOthersMessageConvs(ctx context.Context, q *store.Q, sc convScope) (int
 		if b.where != "" {
 			f.add(b.where, b.args...)
 		}
-		sc.applyMsgWith(&f)
+		sc.applyMsgPeople(&f)
 		var rows []struct {
 			IssueID string `db:"issue_id"`
 			AgentA  string `db:"agent_a"`
@@ -1173,7 +1250,7 @@ func loadOthersMessageConvs(ctx context.Context, q *store.Q, sc convScope, cur *
 		if b.where != "" {
 			f.add(b.where, b.args...)
 		}
-		sc.applyMsgWith(&f)
+		sc.applyMsgPeople(&f)
 		if cur != nil {
 			f.add("ac.waits_since >= ?", cur.T)
 		}
@@ -1211,7 +1288,7 @@ func loadFinishedMessageConvs(ctx context.Context, q *store.Q, sc convScope, cur
 		if b.where != "" {
 			f.add(b.where, b.args...)
 		}
-		sc.applyMsgWith(&f)
+		sc.applyMsgPeople(&f)
 		if cur != nil {
 			if cur.K == 1 {
 				f.add("(ac.last_at < ? OR (ac.last_at = ? AND ac.last_comment_id < ?))", cur.T, cur.T, cur.I)
@@ -1232,11 +1309,14 @@ func loadFinishedMessageConvs(ctx context.Context, q *store.Q, sc convScope, cur
 			out = append(out, c)
 		}
 	}
-	// 2. Waiting agent conversations whose project is archived or issue is resolved/archived.
+	// 2. Waiting agent conversations whose project is archived or issue is resolved/archived,
+	// and for "all" the ones that still wait for an answer too.
 	for _, b := range branches {
 		f := filter{}
 		f.add("ac.waits_since IS NOT NULL AND i.deleted_at IS NULL")
-		f.add("(p.archived_at IS NOT NULL OR i.resolved_at IS NOT NULL OR i.archived_at IS NOT NULL)")
+		if !sc.all {
+			f.add("(p.archived_at IS NOT NULL OR i.resolved_at IS NOT NULL OR i.archived_at IS NOT NULL)")
+		}
 		f.in("ac.project_id", sc.visible)
 		if !sc.applyIssueAccess(&f, "i") {
 			return nil, nil
@@ -1244,7 +1324,7 @@ func loadFinishedMessageConvs(ctx context.Context, q *store.Q, sc convScope, cur
 		if b.where != "" {
 			f.add(b.where, b.args...)
 		}
-		sc.applyMsgWith(&f)
+		sc.applyMsgPeople(&f)
 		if cur != nil {
 			if cur.K == 1 {
 				f.add("(ac.last_at < ? OR (ac.last_at = ? AND ac.last_comment_id < ?))", cur.T, cur.T, cur.I)
@@ -1262,6 +1342,9 @@ func loadFinishedMessageConvs(ctx context.Context, q *store.Q, sc convScope, cur
 				continue
 			}
 			seen[c.ID] = true
+			if r.Live {
+				c.WaitsSince = r.WaitsSince
+			}
 			out = append(out, c)
 		}
 	}
@@ -1376,7 +1459,13 @@ func (s *Service) ConversationMessages(ctx context.Context, a Actor, id, before 
 			return out, err
 		}
 		if !slices.Contains(sideIDs, agentA) && !slices.Contains(sideIDs, agentB) {
-			return out, errNotFound
+			role, err := s.workspaceRole(ctx, q, a, acc.Project.WorkspaceID, canRead)
+			if err != nil {
+				return out, err
+			}
+			if !readsAllConversations(a, role) {
+				return out, errNotFound
+			}
 		}
 	}
 

@@ -6,6 +6,16 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Admins of a workspace have a tab **All** in **Conversations**: the questions, plans and agent messages of everybody in the projects they can read.
+  In every tab, **Asked by** and **Asked to** show who asked whom; a person stands for their agents too. Over the API: `tab=all`, `from` and `to`.
+
+### Changed
+
+- Admins and owners of a workspace can now read questions without an issue between two other people, also those asked before this version. They
+  cannot answer them. Until now only the two people and their agents could read them.
+
 ## [2.4.1] - 2026-12-26
 
 **When you update:**
