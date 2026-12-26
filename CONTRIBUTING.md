@@ -42,6 +42,21 @@ The browser tests take an empty PostgreSQL database from `KURA_E2E_DATABASE_URL`
 Tests with the tag `@layout` run on SQLite only, because a layout is the same on
 every database.
 
+### Search benchmark
+
+`test/searchbench` fills a SQLite or PostgreSQL database with deterministic
+issues, comments and pages and measures `Service.SearchPage`. It is not run by
+`go test ./...`.
+
+```sh
+go run ./test/searchbench -docs 100000
+go run ./test/searchbench -url 'postgres://user:password@localhost:5432/bench?sslmode=disable' -docs 1000000
+```
+
+Pass `-dir` and `-keep` on SQLite to save the populated database, and `-reuse`
+to measure it again without reloading. Run `go run ./test/searchbench -h` for
+all flags.
+
 [AGENTS.md](AGENTS.md) says what Kura is for, which every change is weighed
 against, and has the commands for single tests and what a test must keep to.
 
