@@ -57,7 +57,7 @@ func (r *Runner) runGitAction(ctx context.Context, act GitAction) {
 		report(GitActionResult{Status: "failed", TargetOID: act.TargetSHA, Detail: err.Error()})
 		return
 	}
-	if err := repo.ValidateJobBranchAny(act.Branch, act.IssueKey, act.DefaultBranch, act.FormerKeys); err != nil {
+	if err := repo.ValidateJobBranchFor(act.Branch, act.IssueID, act.IssueKey, act.DefaultBranch, act.FormerKeys); err != nil {
 		report(GitActionResult{Status: "failed", TargetOID: act.TargetSHA, Detail: err.Error()})
 		return
 	}
@@ -98,8 +98,10 @@ func (r *Runner) runGitAction(ctx context.Context, act GitAction) {
 		DefaultBranch: act.DefaultBranch,
 		TargetBranch:  act.TargetBranch,
 		Branch:        act.Branch,
+		IssueID:       act.IssueID,
 		IssueKey:      act.IssueKey,
 		FormerKeys:    act.FormerKeys,
+		Public:        !act.isPrivate(),
 		ExpectedHead:  act.ExpectedHead,
 		OldBaseSHA:    act.OldBaseSHA,
 		AuthorName:    act.AuthorName,
@@ -216,13 +218,14 @@ func (j *runningJob) syncTargetBetweenTurns(session program.Session, isFinal boo
 	}
 	j.redactor.Add(readTok)
 
-	targetOID, remoteBranchOID, err := j.runner.repo.FetchTargetAndBranch(
+	targetOID, remoteBranchOID, err := j.runner.repo.FetchTargetAndBranchFor(
 		j.ctx,
 		j.job.Repo.Name,
 		j.job.Repo.CloneURL,
 		j.job.Repo.DefaultBranch,
 		targetBranch,
 		j.job.Repo.Branch,
+		j.job.Issue.ID,
 		j.job.Issue.Key,
 		j.job.Issue.FormerKeys,
 		readTok,
@@ -299,12 +302,12 @@ func (j *runningJob) reportChangedPaths() {
 	j.stateMu.Unlock()
 	ctx, cancel := context.WithTimeout(j.ctx, 5*time.Second)
 	defer cancel()
-	paths, err := j.runner.repo.ChangedPaths(ctx, j.job.Repo.Name, j.job.Issue.Key, j.job.Repo.Branch, j.job.Repo.DefaultBranch, baseOID, j.job.Issue.FormerKeys)
+	paths, err := j.runner.repo.ChangedPathsFor(ctx, j.job.Repo.Name, j.job.Issue.ID, j.job.Issue.Key, j.job.Repo.Branch, j.job.Repo.DefaultBranch, baseOID, j.job.Issue.FormerKeys)
 	if err != nil {
 		return
 	}
 	req := PathsRequest{Attempt: j.job.Attempt, Paths: paths, CommitsCount: &commits}
-	if stats, sErr := j.runner.repo.DiffStats(ctx, j.job.Repo.Name, j.job.Issue.Key, j.job.Repo.Branch, j.job.Repo.DefaultBranch, baseOID, j.job.Issue.FormerKeys); sErr == nil {
+	if stats, sErr := j.runner.repo.DiffStatsFor(ctx, j.job.Repo.Name, j.job.Issue.ID, j.job.Issue.Key, j.job.Repo.Branch, j.job.Repo.DefaultBranch, baseOID, j.job.Issue.FormerKeys); sErr == nil {
 		req.FilesChanged = &stats.FilesChanged
 		req.LinesAdded = &stats.LinesAdded
 		req.LinesRemoved = &stats.LinesRemoved

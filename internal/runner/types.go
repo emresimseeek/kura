@@ -107,6 +107,7 @@ type GitAction struct {
 	IssueKey      string   `json:"issue_key"`
 	FormerKeys    []string `json:"former_keys,omitempty"`
 	RepoName      string   `json:"repo_name"`
+	Private       *bool    `json:"private,omitempty"`
 	CloneURL      string   `json:"clone_url"`
 	Branch        string   `json:"branch"`
 	DefaultBranch string   `json:"default_branch"`
@@ -259,13 +260,23 @@ type JobAgent struct {
 
 // JobRepo describes the repository and branch for a job.
 type JobRepo struct {
-	Name          string `json:"name"`
-	GitHubID      int64  `json:"github_id,omitempty"`
-	CloneURL      string `json:"clone_url"`
-	DefaultBranch string `json:"default_branch"`
-	BaseBranch    string `json:"base_branch,omitempty"`
-	Branch        string `json:"branch"`
-	MergeDefault  bool   `json:"merge_default,omitempty"`
+	Name            string `json:"name"`
+	GitHubID        int64  `json:"github_id,omitempty"`
+	CloneURL        string `json:"clone_url"`
+	DefaultBranch   string `json:"default_branch"`
+	BaseBranch      string `json:"base_branch,omitempty"`
+	Branch          string `json:"branch"`
+	MergeDefault    bool   `json:"merge_default,omitempty"`
+	Private         *bool  `json:"private,omitempty"`
+	ExpectNewBranch bool   `json:"expect_new_branch,omitempty"`
+}
+
+func (r *JobRepo) isPrivate() bool {
+	return r != nil && r.Private != nil && *r.Private
+}
+
+func (a GitAction) isPrivate() bool {
+	return a.Private != nil && *a.Private
 }
 
 // InputsAckRequest is sent to POST /api/v1/runner/jobs/{id}/inputs.

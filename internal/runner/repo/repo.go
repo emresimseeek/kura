@@ -304,18 +304,19 @@ func (m *Manager) WorktreePath(issueKey string) (string, error) {
 
 // PrepareRequest describes how to prepare or reopen an issue working copy.
 type PrepareRequest struct {
-	RepoName      string
-	RepoID        string
-	CloneURL      string
-	DefaultBranch string
-	BaseBranch    string
-	Branch        string
-	IssueID       string
-	IssueKey      string
-	WorktreeKey   string
-	FormerKeys    []string
-	ReadOnly      bool
-	ReadToken     string
+	RepoName        string
+	RepoID          string
+	CloneURL        string
+	DefaultBranch   string
+	BaseBranch      string
+	Branch          string
+	IssueID         string
+	IssueKey        string
+	WorktreeKey     string
+	FormerKeys      []string
+	ReadOnly        bool
+	ReadToken       string
+	ExpectNewBranch bool
 }
 
 // PrepareResult reports the prepared working copy and its baseline commit IDs.
@@ -348,7 +349,7 @@ type PrepareResult struct {
 // otherwise the folder is removed and cloned again.
 func (m *Manager) Prepare(ctx context.Context, req PrepareRequest) (PrepareResult, error) {
 	var res PrepareResult
-	if err := ValidateJobBranchAny(req.Branch, req.IssueKey, req.DefaultBranch, req.FormerKeys); err != nil {
+	if err := ValidateJobBranchFor(req.Branch, req.IssueID, req.IssueKey, req.DefaultBranch, req.FormerKeys); err != nil {
 		return res, err
 	}
 	u, allowHTTP, err := ValidateCloneURL(req.CloneURL)
@@ -463,6 +464,14 @@ func (m *Manager) Prepare(ctx context.Context, req PrepareRequest) (PrepareResul
 	}
 	remoteRef := "refs/remotes/origin/" + req.Branch
 	defaultRef := "refs/remotes/origin/" + startBranch
+
+	// Never take over a branch that already exists on the remote when the server expects a new branch.
+	if req.ExpectNewBranch && remoteOID != "" {
+		ownedLocally := hasLocal && (localOID == remoteOID || func() bool { ok, _ := m.isAncestor(ctx, repoPath, remoteOID, localOID); return ok }())
+		if !ownedLocally {
+			return res, fmt.Errorf("%w: remote branch %s already exists and does not belong to this issue", ErrRemoteMoved, req.Branch)
+		}
+	}
 
 	if wtExists {
 		if !hasLocal {
@@ -900,7 +909,7 @@ func (m *Manager) ReopenExistingAny(ctx context.Context, repoName, issueKey, wor
 // ReopenExistingFor validates an existing work directory against its stored identity
 // record when the remote is unreachable.
 func (m *Manager) ReopenExistingFor(ctx context.Context, repoName, repoID, issueID, issueKey, worktreeKey, branch, defaultBranch string, formerKeys []string) (string, error) {
-	if err := ValidateJobBranchAny(branch, issueKey, defaultBranch, formerKeys); err != nil {
+	if err := ValidateJobBranchFor(branch, issueID, issueKey, defaultBranch, formerKeys); err != nil {
 		return "", err
 	}
 	repoPath, err := m.repoPath(repoName)
@@ -957,6 +966,7 @@ type CommitRequest struct {
 	MergeSecondParent string
 	ConflictFiles     []string
 	LeakAllow         []string
+	Public            bool
 }
 
 // CommitResult reports whether a new commit was created.
@@ -1004,6 +1014,7 @@ type IntegrateRequest struct {
 	MergeSecondParent string
 	ConflictFiles     []string
 	LeakAllow         []string
+	Public            bool
 }
 
 // IntegrateResult reports the outcome of integrating a commit into the branch and worktree.
@@ -1020,12 +1031,17 @@ type IntegrateResult struct {
 // FetchRemoteBranch fetches refs/heads/<branch> (if present) into repos/<name>.git
 // via an isolated bare directory and returns its remote commit ID.
 func (m *Manager) FetchRemoteBranch(ctx context.Context, repoName, cloneURL, defaultBranch, branch, issueKey, token string) (string, bool, error) {
-	return m.FetchRemoteBranchAny(ctx, repoName, cloneURL, defaultBranch, branch, issueKey, nil, token)
+	return m.FetchRemoteBranchFor(ctx, repoName, cloneURL, defaultBranch, branch, "", issueKey, nil, token)
 }
 
 // FetchRemoteBranchAny fetches refs/heads/<branch> accepting former project keys.
 func (m *Manager) FetchRemoteBranchAny(ctx context.Context, repoName, cloneURL, defaultBranch, branch, issueKey string, formerKeys []string, token string) (string, bool, error) {
-	if err := ValidateJobBranchAny(branch, issueKey, defaultBranch, formerKeys); err != nil {
+	return m.FetchRemoteBranchFor(ctx, repoName, cloneURL, defaultBranch, branch, "", issueKey, formerKeys, token)
+}
+
+// FetchRemoteBranchFor fetches refs/heads/<branch> accepting neutral or key-based issue branches.
+func (m *Manager) FetchRemoteBranchFor(ctx context.Context, repoName, cloneURL, defaultBranch, branch, issueID, issueKey string, formerKeys []string, token string) (string, bool, error) {
+	if err := ValidateJobBranchFor(branch, issueID, issueKey, defaultBranch, formerKeys); err != nil {
 		return "", false, err
 	}
 	u, allowHTTP, err := ValidateCloneURL(cloneURL)
@@ -1057,7 +1073,7 @@ func (m *Manager) FetchRemoteBranchAny(ctx context.Context, repoName, cloneURL, 
 // the working copy. Returns Committed=false when nothing changed.
 func (m *Manager) CommitTurn(ctx context.Context, req CommitRequest) (CommitResult, error) {
 	var res CommitResult
-	if err := ValidateJobBranchAny(req.Branch, req.IssueKey, req.DefaultBranch, req.FormerKeys); err != nil {
+	if err := ValidateJobBranchFor(req.Branch, req.IssueID, req.IssueKey, req.DefaultBranch, req.FormerKeys); err != nil {
 		return res, err
 	}
 	repoPath, err := m.repoPath(req.RepoName)
@@ -1161,8 +1177,15 @@ func (m *Manager) commitTurnLocked(ctx context.Context, repoPath, wtPath string,
 	}
 
 	msg := strings.TrimSpace(stripTrailers(refs.StripRunnerPathsWith(req.Message, []string{wtPath}, []string{filepath.Dir(m.WorkDir)})))
+	if req.Public {
+		msg = strings.TrimSpace(StripProjectKeys(msg, req.IssueKey, req.FormerKeys))
+	}
 	if msg == "" {
-		msg = req.IssueKey
+		if req.Public {
+			msg = NeutralCommitMessage
+		} else {
+			msg = req.IssueKey
+		}
 	}
 	if coauthor := cleanCoauthorLine(req.Coauthor); coauthor != "" && req.MergeSecondParent == "" {
 		msg += "\n\n" + coauthor
@@ -1217,7 +1240,7 @@ func (m *Manager) commitTurnLocked(ctx context.Context, repoPath, wtPath string,
 // Ignored files survive, and symlink parents are never traversed.
 func (m *Manager) ResetWorktree(ctx context.Context, req ResetRequest) (ResetResult, error) {
 	var res ResetResult
-	if err := ValidateJobBranchAny(req.Branch, req.IssueKey, req.DefaultBranch, req.FormerKeys); err != nil {
+	if err := ValidateJobBranchFor(req.Branch, req.IssueID, req.IssueKey, req.DefaultBranch, req.FormerKeys); err != nil {
 		return res, err
 	}
 	repoPath, err := m.repoPath(req.RepoName)
@@ -1375,7 +1398,7 @@ func (m *Manager) ResetWorktree(ctx context.Context, req ResetRequest) (ResetRes
 // Ignored files survive, and symlinks never lead writes outside work/<issueKey>.
 func (m *Manager) Integrate(ctx context.Context, req IntegrateRequest) (IntegrateResult, error) {
 	var res IntegrateResult
-	if err := ValidateJobBranchAny(req.Branch, req.IssueKey, req.DefaultBranch, req.FormerKeys); err != nil {
+	if err := ValidateJobBranchFor(req.Branch, req.IssueID, req.IssueKey, req.DefaultBranch, req.FormerKeys); err != nil {
 		return res, err
 	}
 	if !isHexOID(req.TargetOID) {
@@ -1425,12 +1448,14 @@ func (m *Manager) Integrate(ctx context.Context, req IntegrateRequest) (Integrat
 		IssueID:           req.IssueID,
 		IssueKey:          req.IssueKey,
 		WorktreeKey:       wtKey,
+		FormerKeys:        req.FormerKeys,
 		Message:           req.CommitMessage,
 		AuthorName:        req.AuthorName,
 		AuthorEmail:       req.AuthorEmail,
 		MergeSecondParent: req.MergeSecondParent,
 		ConflictFiles:     req.ConflictFiles,
 		LeakAllow:         req.LeakAllow,
+		Public:            req.Public,
 	})
 	if err != nil {
 		return res, err
@@ -1477,8 +1502,15 @@ func (m *Manager) Integrate(ctx context.Context, req IntegrateRequest) (Integrat
 			return res, fmt.Errorf("unexpected merge-tree result")
 		}
 		msg := strings.TrimSpace(stripTrailers(req.MergeMessage))
+		if req.Public {
+			msg = strings.TrimSpace(StripProjectKeys(msg, req.IssueKey, req.FormerKeys))
+		}
 		if msg == "" {
-			msg = req.IssueKey + " merge"
+			if req.Public {
+				msg = NeutralMergeMessage
+			} else {
+				msg = req.IssueKey + " merge"
+			}
 		}
 		name := cleanGitIdent(req.AuthorName)
 		if name == "" {
@@ -2083,7 +2115,12 @@ func (m *Manager) BranchHead(ctx context.Context, repoName, issueKey, branch, de
 
 // BranchHeadAny returns the commit ID of refs/heads/<branch> accepting former project keys.
 func (m *Manager) BranchHeadAny(ctx context.Context, repoName, issueKey, branch, defaultBranch string, formerKeys []string) (string, error) {
-	if err := ValidateJobBranchAny(branch, issueKey, defaultBranch, formerKeys); err != nil {
+	return m.BranchHeadFor(ctx, repoName, "", issueKey, branch, defaultBranch, formerKeys)
+}
+
+// BranchHeadFor returns the commit ID of refs/heads/<branch> accepting neutral or key-based issue branches.
+func (m *Manager) BranchHeadFor(ctx context.Context, repoName, issueID, issueKey, branch, defaultBranch string, formerKeys []string) (string, error) {
+	if err := ValidateJobBranchFor(branch, issueID, issueKey, defaultBranch, formerKeys); err != nil {
 		return "", err
 	}
 	repoPath, err := m.repoPath(repoName)
@@ -2116,6 +2153,7 @@ type PushRequest struct {
 	DefaultBranch string
 	BaseBranch    string
 	Branch        string
+	IssueID       string
 	IssueKey      string
 	FormerKeys    []string
 	// BaseOID is the commit the job started from when no remote branch existed.
@@ -2138,7 +2176,7 @@ type PushResult struct {
 // only refs/heads/<branch> without rewriting history.
 func (m *Manager) Push(ctx context.Context, req PushRequest) (PushResult, error) {
 	var res PushResult
-	if err := ValidateJobBranchAny(req.Branch, req.IssueKey, req.DefaultBranch, req.FormerKeys); err != nil {
+	if err := ValidateJobBranchFor(req.Branch, req.IssueID, req.IssueKey, req.DefaultBranch, req.FormerKeys); err != nil {
 		return res, err
 	}
 	u, allowHTTP, err := ValidateCloneURL(req.CloneURL)
@@ -2282,7 +2320,12 @@ func (m *Manager) CheckUnpushed(ctx context.Context, repoName, issueKey, branch,
 
 // CheckUnpushedAt inspects work/<worktreeKey> accepting former project keys.
 func (m *Manager) CheckUnpushedAt(ctx context.Context, repoName, issueKey, worktreeKey, branch, defaultBranch, baseOID, remoteOID string, formerKeys []string) (bool, string, error) {
-	if err := ValidateJobBranchAny(branch, issueKey, defaultBranch, formerKeys); err != nil {
+	return m.CheckUnpushedFor(ctx, repoName, "", issueKey, worktreeKey, branch, defaultBranch, baseOID, remoteOID, formerKeys)
+}
+
+// CheckUnpushedFor inspects work/<worktreeKey> accepting neutral or key-based issue branches.
+func (m *Manager) CheckUnpushedFor(ctx context.Context, repoName, issueID, issueKey, worktreeKey, branch, defaultBranch, baseOID, remoteOID string, formerKeys []string) (bool, string, error) {
+	if err := ValidateJobBranchFor(branch, issueID, issueKey, defaultBranch, formerKeys); err != nil {
 		return true, "invalid branch metadata", err
 	}
 	repoPath, err := m.repoPath(repoName)
@@ -2410,19 +2453,29 @@ func (m *Manager) RemoveWorktree(ctx context.Context, repoName, issueKey, branch
 
 // RemoveWorktreeAt removes a clean finished working copy at work/<worktreeKey>.
 func (m *Manager) RemoveWorktreeAt(ctx context.Context, repoName, issueKey, worktreeKey, branch, defaultBranch, baseOID, remoteOID string, formerKeys []string) (bool, int64, string, error) {
-	return m.removeWorktree(ctx, repoName, issueKey, worktreeKey, branch, defaultBranch, baseOID, remoteOID, formerKeys, false)
+	return m.RemoveWorktreeAtFor(ctx, repoName, "", issueKey, worktreeKey, branch, defaultBranch, baseOID, remoteOID, formerKeys)
+}
+
+// RemoveWorktreeAtFor removes a clean finished working copy accepting neutral or key-based issue branches.
+func (m *Manager) RemoveWorktreeAtFor(ctx context.Context, repoName, issueID, issueKey, worktreeKey, branch, defaultBranch, baseOID, remoteOID string, formerKeys []string) (bool, int64, string, error) {
+	return m.removeWorktree(ctx, repoName, issueID, issueKey, worktreeKey, branch, defaultBranch, baseOID, remoteOID, formerKeys, false)
 }
 
 // RemoveWorktreeKeepRef removes a clean finished working copy while keeping refs/heads/<branch>.
 func (m *Manager) RemoveWorktreeKeepRef(ctx context.Context, repoName, issueKey, worktreeKey, branch, defaultBranch, baseOID, remoteOID string, formerKeys []string) (bool, int64, string, error) {
-	return m.removeWorktree(ctx, repoName, issueKey, worktreeKey, branch, defaultBranch, baseOID, remoteOID, formerKeys, true)
+	return m.RemoveWorktreeKeepRefFor(ctx, repoName, "", issueKey, worktreeKey, branch, defaultBranch, baseOID, remoteOID, formerKeys)
 }
 
-func (m *Manager) removeWorktree(ctx context.Context, repoName, issueKey, worktreeKey, branch, defaultBranch, baseOID, remoteOID string, formerKeys []string, keepRef bool) (bool, int64, string, error) {
+// RemoveWorktreeKeepRefFor removes a clean finished working copy while keeping refs/heads/<branch>, accepting neutral branches.
+func (m *Manager) RemoveWorktreeKeepRefFor(ctx context.Context, repoName, issueID, issueKey, worktreeKey, branch, defaultBranch, baseOID, remoteOID string, formerKeys []string) (bool, int64, string, error) {
+	return m.removeWorktree(ctx, repoName, issueID, issueKey, worktreeKey, branch, defaultBranch, baseOID, remoteOID, formerKeys, true)
+}
+
+func (m *Manager) removeWorktree(ctx context.Context, repoName, issueID, issueKey, worktreeKey, branch, defaultBranch, baseOID, remoteOID string, formerKeys []string, keepRef bool) (bool, int64, string, error) {
 	if worktreeKey == "" {
 		worktreeKey = issueKey
 	}
-	unpushed, reason, err := m.CheckUnpushedAt(ctx, repoName, issueKey, worktreeKey, branch, defaultBranch, baseOID, remoteOID, formerKeys)
+	unpushed, reason, err := m.CheckUnpushedFor(ctx, repoName, issueID, issueKey, worktreeKey, branch, defaultBranch, baseOID, remoteOID, formerKeys)
 	if err != nil {
 		return false, 0, reason, err
 	}

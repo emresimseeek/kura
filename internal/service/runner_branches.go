@@ -2,6 +2,8 @@ package service
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"strconv"
 	"strings"
@@ -9,9 +11,11 @@ import (
 	"github.com/emresimseeek/kura/internal/store"
 )
 
+const neutralBranchSuffixLen = 12
+
 // RetryJobInput configures how a job is retried.
 type RetryJobInput struct {
-	Fresh bool `json:"fresh,omitempty" doc:"Start with a fresh session and a new branch (kura/<key>-2, -3, ...), leaving the old branch and pull request untouched"`
+	Fresh bool `json:"fresh,omitempty" doc:"Start with a fresh session and a new branch (-2, -3, ...), leaving the old branch and pull request untouched"`
 }
 
 func projectFormerKeys(ctx context.Context, q *store.Q, projectID string) ([]string, error) {
@@ -22,8 +26,42 @@ func projectFormerKeys(ctx context.Context, q *store.Q, projectID string) ([]str
 	return keys, nil
 }
 
-func matchesIssueBranchKey(branch, key string) bool {
-	base := "kura/" + strings.ToLower(key)
+// neutralIDSuffix returns a 12-character lowercase alphanumeric suffix derived from issueID.
+// The fixed 12-character length keeps branchKeyRe from ever reading a board key out of
+// kura/<suffix> or kura/<suffix>-<n>.
+func neutralIDSuffix(issueID string) string {
+	raw := issueID
+	if len(raw) > neutralBranchSuffixLen {
+		raw = raw[len(raw)-neutralBranchSuffixLen:]
+	}
+	if len(raw) == neutralBranchSuffixLen {
+		safe := true
+		for i := 0; i < len(raw); i++ {
+			c := raw[i]
+			if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')) {
+				safe = false
+				break
+			}
+		}
+		if safe {
+			return strings.ToLower(raw)
+		}
+	}
+	sum := sha256.Sum256([]byte(issueID))
+	return hex.EncodeToString(sum[:6])
+}
+
+func neutralIssueBranch(issueID string) string {
+	if issueID == "" {
+		return ""
+	}
+	return "kura/" + neutralIDSuffix(issueID)
+}
+
+func matchesIssueBranchBase(branch, base string) bool {
+	if base == "" {
+		return false
+	}
 	if branch == base {
 		return true
 	}
@@ -42,27 +80,94 @@ func matchesIssueBranchKey(branch, key string) bool {
 	return true
 }
 
-func isValidIssueBranch(ctx context.Context, q *store.Q, p Project, issueNum int64, branch string) (bool, error) {
-	if branch == "" {
+func matchesIssueBranchKey(branch, key string) bool {
+	return matchesIssueBranchBase(branch, "kura/"+strings.ToLower(key))
+}
+
+func matchesNeutralBranch(branch, issueID string) bool {
+	return matchesIssueBranchBase(branch, neutralIssueBranch(issueID))
+}
+
+func repoIsPrivate(ctx context.Context, q *store.Q, repoID string) (bool, error) {
+	if repoID == "" {
 		return false, nil
 	}
-	if matchesIssueBranchKey(branch, issueKey(p.Key, issueNum)) {
-		return true, nil
-	}
-	former, err := projectFormerKeys(ctx, q, p.ID)
-	if err != nil {
+	var private bool
+	if err := q.Get(ctx, &private, `SELECT private FROM git_repos WHERE id = ?`, repoID); store.NotFound(err) {
+		return false, nil
+	} else if err != nil {
 		return false, err
 	}
-	for _, fk := range former {
-		if matchesIssueBranchKey(branch, issueKey(fk, issueNum)) {
-			return true, nil
+	return private, nil
+}
+
+func repoDefaultBranch(ctx context.Context, q *store.Q, repoID string) (string, error) {
+	if repoID == "" {
+		return "", nil
+	}
+	var row struct {
+		DefaultBranch string  `db:"default_branch"`
+		Branch        *string `db:"branch"`
+	}
+	if err := q.Get(ctx, &row, `SELECT default_branch, branch FROM git_repos WHERE id = ?`, repoID); store.NotFound(err) {
+		return "", nil
+	} else if err != nil {
+		return "", err
+	}
+	return firstNonEmpty(deref(row.Branch), row.DefaultBranch), nil
+}
+
+// isValidIssueBranch reports whether branch is non-empty, is not the repository's
+// default branch, and exactly matches a branch the server keeps for issueID in repoID
+// (agent_jobs.branch or agent_pulls.branch).
+func isValidIssueBranch(ctx context.Context, q *store.Q, issueID, repoID, defaultBranch, branch string) (bool, error) {
+	if branch == "" || issueID == "" {
+		return false, nil
+	}
+	if defaultBranch == "" && repoID != "" {
+		var err error
+		if defaultBranch, err = repoDefaultBranch(ctx, q, repoID); err != nil {
+			return false, err
 		}
 	}
-	return false, nil
+	if defaultBranch != "" && branch == defaultBranch {
+		return false, nil
+	}
+	if repoID != "" {
+		var ok bool
+		err := q.Get(ctx, &ok, `SELECT EXISTS (
+			SELECT 1 FROM agent_pulls WHERE repo_id = ? AND issue_id = ? AND branch = ?
+			UNION ALL
+			SELECT 1 FROM agent_jobs WHERE issue_id = ? AND (repo_id IS NULL OR repo_id = ?) AND branch = ?
+		)`, repoID, issueID, branch, issueID, repoID, branch)
+		return ok, err
+	}
+	var isDefault bool
+	if err := q.Get(ctx, &isDefault, `SELECT EXISTS (
+		SELECT 1 FROM git_repos gr
+		JOIN agent_jobs j ON j.repo_id = gr.id
+		WHERE j.issue_id = ? AND j.branch = ? AND COALESCE(NULLIF(gr.branch, ''), gr.default_branch) = ?
+		UNION ALL
+		SELECT 1 FROM git_repos gr
+		JOIN agent_pulls ap ON ap.repo_id = gr.id
+		WHERE ap.issue_id = ? AND ap.branch = ? AND COALESCE(NULLIF(gr.branch, ''), gr.default_branch) = ?
+	)`, issueID, branch, branch, issueID, branch, branch); err != nil {
+		return false, err
+	}
+	if isDefault {
+		return false, nil
+	}
+	var ok bool
+	err := q.Get(ctx, &ok, `SELECT EXISTS (
+		SELECT 1 FROM agent_pulls WHERE issue_id = ? AND branch = ?
+		UNION ALL
+		SELECT 1 FROM agent_jobs WHERE issue_id = ? AND branch = ?
+	)`, issueID, branch, issueID, branch)
+	return ok, err
 }
 
 // lastIssueBranch returns the branch that the newest job of an issue worked on in repoID, or "".
-func lastIssueBranch(ctx context.Context, q *store.Q, projectID, issueID, repoID, issueK string) (string, error) {
+func lastIssueBranch(ctx context.Context, q *store.Q, issueID, repoID, defaultBranch string) (string, error) {
 	var branch string
 	if err := q.Get(ctx, &branch, `SELECT branch FROM agent_jobs WHERE issue_id = ? AND branch LIKE 'kura/%' AND (repo_id IS NULL OR repo_id = ?)
 		ORDER BY id DESC LIMIT 1`, issueID, repoID); store.NotFound(err) {
@@ -70,21 +175,26 @@ func lastIssueBranch(ctx context.Context, q *store.Q, projectID, issueID, repoID
 	} else if err != nil {
 		return "", err
 	}
-	_, num, _ := strings.Cut(issueK, "-")
-	number, err := strconv.ParseInt(num, 10, 64)
-	if err != nil {
+	if branch == "" || (defaultBranch != "" && branch == defaultBranch) {
 		return "", nil
-	}
-	var p Project
-	p.ID, p.Key = projectID, strings.TrimSuffix(issueK, "-"+num)
-	if ok, err := isValidIssueBranch(ctx, q, p, number, branch); err != nil || !ok {
-		return "", err
 	}
 	return branch, nil
 }
 
-func nextIssueBranch(ctx context.Context, q *store.Q, p Project, is Issue) (string, error) {
-	base := "kura/" + strings.ToLower(issueKey(p.Key, is.Number))
+func nextIssueBranch(ctx context.Context, q *store.Q, p Project, is Issue, repoID string) (string, error) {
+	var base string
+	if repoID == "" {
+		return "", nil
+	}
+	private, err := repoIsPrivate(ctx, q, repoID)
+	if err != nil {
+		return "", err
+	}
+	if private {
+		base = "kura/" + strings.ToLower(issueKey(p.Key, is.Number))
+	} else {
+		base = neutralIssueBranch(is.ID)
+	}
 	var existing []string
 	if err := q.Select(ctx, &existing, `SELECT DISTINCT branch FROM agent_jobs WHERE issue_id = ? AND branch <> ''`, is.ID); err != nil {
 		return "", err
@@ -93,9 +203,15 @@ func nextIssueBranch(ctx context.Context, q *store.Q, p Project, is Issue) (stri
 	if err := q.Select(ctx, &pulls, `SELECT DISTINCT branch FROM agent_pulls WHERE issue_id = ? AND branch <> ''`, is.ID); err != nil {
 		return "", err
 	}
+	var repoBranches []string
+	if err := q.Select(ctx, &repoBranches, `SELECT DISTINCT branch FROM agent_jobs WHERE repo_id = ? AND branch LIKE ?
+		UNION SELECT DISTINCT branch FROM agent_pulls WHERE repo_id = ? AND branch LIKE ?`,
+		repoID, base+"%", repoID, base+"%"); err != nil {
+		return "", err
+	}
 	existing = append(existing, pulls...)
 	var maxNum int64 = 1
-	used := make(map[string]bool, len(existing))
+	used := make(map[string]bool, len(existing)+len(repoBranches))
 	for _, b := range existing {
 		used[b] = true
 		if suf, ok := strings.CutPrefix(b, base+"-"); ok {
@@ -103,6 +219,9 @@ func nextIssueBranch(ctx context.Context, q *store.Q, p Project, is Issue) (stri
 				maxNum = n
 			}
 		}
+	}
+	for _, b := range repoBranches {
+		used[b] = true
 	}
 	for n := maxNum + 1; ; n++ {
 		cand := fmt.Sprintf("%s-%d", base, n)

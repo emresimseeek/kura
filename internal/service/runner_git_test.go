@@ -1548,3 +1548,203 @@ func TestGreenCIAfterChangesRequiresNewWork(t *testing.T) {
 		}
 	})
 }
+
+func TestPublicRepoNeutralBranchEndToEnd(t *testing.T) {
+	if !lacksNeutralBranch("2.2.1") || !lacksNeutralBranch("2.2.0") {
+		t.Fatal("expected 2.2.x runners to lack neutral branch support")
+	}
+	for _, v := range []string{"2.3.0", "2.3.0-rc.1", "dev"} {
+		if lacksNeutralBranch(v) {
+			t.Fatalf("expected version %q to support neutral branches", v)
+		}
+	}
+
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		fake := githubtest.New()
+		e.HTTP = fake.Client()
+		e.clock = fake.Now
+		f := e.runnerSetup("Box", worksForOwner)
+
+		repo := fake.NewRepo("nova-works/open-app", false)
+		app := fake.NewApp("nova-works")
+		instID := app.Install(repo)
+		_, repoID, prID := e.connected(app, instID, repo)
+		e.sql(`UPDATE git_repos SET private = FALSE WHERE id = ?`, repoID)
+		doneID := e.p.status("Done")
+		e.sql(`UPDATE project_repos SET merged_status_id = ? WHERE id = ?`, doneID, prID)
+		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{AgentsRights: ptr(rightsFull)}))(t)
+
+		pollV := func(version string, free int) RunnerPollOutput {
+			return must(e.PollRunner(ctx, f.ra, RunnerPollInput{
+				Instance: "inst-pub", Version: version, Platform: "darwin/arm64",
+				Programs: map[string]RunnerProgram{"codex": {Version: "1.0", SignedIn: true}},
+				Free:     free,
+			}))(t)
+		}
+
+		// Two issues with the same title get two distinct neutral branches without the board key.
+		is1 := e.issue("Add widget", IssueInput{AssigneeID: &f.bot.UserID})
+		is2 := e.issue("Add widget", IssueInput{AssigneeID: &f.bot.UserID})
+
+		// A 2.2.1 runner must not receive jobs needing a neutral branch and never falls back to the key.
+		pOld := pollV("2.2.1", 2)
+		if len(pOld.Jobs) != 0 {
+			t.Fatalf("expected 2.2.1 runner not to receive neutral-branch jobs, got %+v", pOld.Jobs)
+		}
+		if got := must(e.Job(ctx, e.owner, f.jobID(is1.ID)))(t); got.Detail != waitNeutralBranchRunner || got.Branch != neutralIssueBranch(is1.ID) {
+			t.Fatalf("unexpected waiting job for 2.2.1 runner: detail=%q branch=%q", got.Detail, got.Branch)
+		}
+
+		// Updating to 2.3.0 hands out both jobs with neutral branches, private=false, expect_new_branch=true.
+		pNew := pollV("2.3.0", 2)
+		if len(pNew.Jobs) != 2 {
+			t.Fatalf("expected 2 jobs handed out on 2.3.0, got %d", len(pNew.Jobs))
+		}
+		jobsByIssue := map[string]RunnerJob{}
+		for _, j := range pNew.Jobs {
+			jobsByIssue[j.Issue.ID] = j
+		}
+		rj1, rj2 := jobsByIssue[is1.ID], jobsByIssue[is2.ID]
+		if rj1.Repo == nil || rj2.Repo == nil {
+			t.Fatalf("expected repos on handed jobs: %+v %+v", rj1.Repo, rj2.Repo)
+		}
+		if rj1.Repo.Branch == rj2.Repo.Branch {
+			t.Fatalf("two issues with same title got same branch %q", rj1.Repo.Branch)
+		}
+		if rj1.Repo.Branch != neutralIssueBranch(is1.ID) || strings.Contains(strings.ToUpper(rj1.Repo.Branch), e.p.Key) {
+			t.Fatalf("unexpected neutral branch for issue 1: %q", rj1.Repo.Branch)
+		}
+		if rj1.Repo.Private == nil || *rj1.Repo.Private || !rj1.Repo.ExpectNewBranch {
+			t.Fatalf("expected private=false and expect_new_branch=true, got %+v", rj1.Repo)
+		}
+
+		// Refused for PR creation: default branch, another issue's branch, invented name.
+		repo.Branch(rj1.Repo.Branch, "main")
+		head1 := repo.Commit(rj1.Repo.Branch, "bot", "Add widget support")
+		for _, badBranch := range []string{"main", rj2.Repo.Branch, "feat/invented"} {
+			e.refused(skip(e.RunnerPullRequest(ctx, f.ra, rj1.ID, RunnerPullRequestInput{
+				Attempt: rj1.Attempt, Branch: badBranch, Head: head1, Title: "Bad", Body: "",
+			})), "invalid")
+		}
+
+		// Opening PR with no board key links to issue, survives ReadGitRepos, shows builds, and merge finishes issue.
+		pr1 := must(e.RunnerPullRequest(ctx, f.ra, rj1.ID, RunnerPullRequestInput{
+			Attempt: rj1.Attempt, Branch: rj1.Repo.Branch, Head: head1, Title: "Add widget support", Body: "Adds the widget.",
+		}))(t)
+		repo.EditPull(pr1.Number, "Add widget support", "Adds the widget.", false)
+		repo.Build(head1, "SUCCESS")
+		suite1 := repo.AddCheckSuite(head1, "completed", "success")
+		repo.AddCheckRun(suite1, "ci", "completed", "success", "https://example.test/ci")
+		e.sql(`UPDATE git_repos SET next_read_at = 0`)
+		e.ok(e.ReadGitRepos(ctx))
+
+		d1 := e.load(is1.ID)
+		if len(d1.Code) != 1 || d1.Code[0].Number == nil || *d1.Code[0].Number != pr1.Number {
+			t.Fatalf("expected PR link kept after ReadGitRepos without key, got %+v", d1.Code)
+		}
+		if d1.Code[0].BuildState == nil || *d1.Code[0].BuildState != "passed" {
+			t.Fatalf("expected build state shown on linked PR, got %+v", d1.Code[0])
+		}
+
+		// Refused for merge check: default branch, another issue's branch, invented name.
+		var pRow Project
+		if err := e.DB.Q().Get(ctx, &pRow, `SELECT * FROM projects WHERE id = ?`, e.p.ID); err != nil {
+			t.Fatal(err)
+		}
+		is1Row := must(loadIssue(ctx, e.DB.Q(), is1.ID))(t)
+		mergeable := true
+		for _, badBranch := range []string{"main", rj2.Repo.Branch, "feat/invented"} {
+			badPR := github.PullDetail{
+				Pull:           github.Pull{Number: pr1.Number, State: github.Open, Branch: badBranch, Base: "main", Head: head1},
+				Mergeable:      &mergeable,
+				MergeableState: "clean",
+			}
+			ok, _, _, err := e.checkPullMergeConditions(ctx, e.DB.Q(), pRow, is1Row, repoID, "main", badPR, true, true, true)
+			if err != nil || ok {
+				t.Fatalf("expected merge check to refuse branch %q (ok=%v err=%v)", badBranch, ok, err)
+			}
+		}
+		goodPR := github.PullDetail{
+			Pull:           github.Pull{Number: pr1.Number, State: github.Open, Branch: rj1.Repo.Branch, Base: "main", Head: head1},
+			Mergeable:      &mergeable,
+			MergeableState: "clean",
+		}
+		if ok, reason, _, err := e.checkPullMergeConditions(ctx, e.DB.Q(), pRow, is1Row, repoID, "main", goodPR, true, true, true); err != nil || !ok {
+			t.Fatalf("expected merge check to accept neutral branch %q: ok=%v reason=%q err=%v", rj1.Repo.Branch, ok, reason, err)
+		}
+
+		// Neutral-branch git actions stay queued for 2.2.1 runners.
+		actID := store.NewID()
+		now := e.clock().UnixMilli()
+		e.sql(`INSERT INTO runner_git_actions (id, runner_id, repo_id, project_id, issue_id, agent_id, pr_number, kind, branch, target_branch, expected_head, target_sha, state, not_before, created_at, updated_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, 'follow', ?, 'main', ?, 'def5678', 'queued', ?, ?, ?)`,
+			actID, f.runner.ID, repoID, e.p.ID, is1.ID, f.bot.UserID, pr1.Number, rj1.Repo.Branch, head1, now, now, now)
+		if pActOld := pollV("2.2.1", 0); len(pActOld.GitActions) != 0 {
+			t.Fatalf("expected 2.2.1 runner not to claim neutral-branch git action, got %+v", pActOld.GitActions)
+		}
+		e.sql(`DELETE FROM runner_git_actions WHERE id = ?`, actID)
+
+		// Merging the PR moves the issue to Done even without any key in branch, title, or text.
+		repo.Merge(pr1.Number, "squash")
+		e.sql(`UPDATE git_repos SET next_read_at = 0`)
+		e.ok(e.ReadGitRepos(ctx))
+		if e.load(is1.ID).StatusID != doneID {
+			t.Fatalf("expected merged neutral-branch PR to finish issue")
+		}
+
+		// Fresh retries on public repo get -2, then -3.
+		e.ok(e.RunnerEnd(ctx, f.ra, rj2.ID, RunnerEndInput{Attempt: rj2.Attempt, Outcome: "done"}))
+		retry2 := must(e.RetryJobWith(ctx, e.owner, rj2.ID, RetryJobInput{Fresh: true}))(t)
+		if retry2.Branch != rj2.Repo.Branch+"-2" {
+			t.Fatalf("expected first fresh retry branch %q, got %q", rj2.Repo.Branch+"-2", retry2.Branch)
+		}
+		pR2 := pollV("2.3.0", 1)
+		if len(pR2.Jobs) != 1 || pR2.Jobs[0].Repo.Branch != rj2.Repo.Branch+"-2" {
+			t.Fatalf("unexpected fresh retry handoff: %+v", pR2.Jobs)
+		}
+		e.ok(e.RunnerEnd(ctx, f.ra, pR2.Jobs[0].ID, RunnerEndInput{Attempt: pR2.Jobs[0].Attempt, Outcome: "done"}))
+		retry3 := must(e.RetryJobWith(ctx, e.owner, pR2.Jobs[0].ID, RetryJobInput{Fresh: true}))(t)
+		if retry3.Branch != rj2.Repo.Branch+"-3" {
+			t.Fatalf("expected second fresh retry branch %q, got %q", rj2.Repo.Branch+"-3", retry3.Branch)
+		}
+
+		// Existing kura/<key> branch from 2.2.1 keeps its name in a public repo and works on 2.2.1.
+		legacy := e.issue("Legacy branch", IssueInput{AssigneeID: &f.bot.UserID})
+		legacyBranch := "kura/" + strings.ToLower(legacy.Key)
+		e.sql(`UPDATE agent_jobs SET repo_id = ?, branch = ? WHERE issue_id = ?`, repoID, legacyBranch, legacy.ID)
+		pLegacy := pollV("2.2.1", 1)
+		if len(pLegacy.Jobs) != 1 || pLegacy.Jobs[0].Issue.ID != legacy.ID || pLegacy.Jobs[0].Repo.Branch != legacyBranch {
+			t.Fatalf("expected legacy kura/<key> job to run on 2.2.1: %+v", pLegacy.Jobs)
+		}
+		e.ok(e.RunnerEnd(ctx, f.ra, pLegacy.Jobs[0].ID, RunnerEndInput{Attempt: pLegacy.Jobs[0].Attempt, Outcome: "done"}))
+
+		// Renaming project key keeps both legacy and neutral branches working.
+		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{Key: ptr("STAR")}))(t)
+		if got, err := lastIssueBranch(ctx, e.DB.Q(), legacy.ID, repoID, "main"); err != nil || got != legacyBranch {
+			t.Fatalf("project key rename lost legacy branch: %q err=%v", got, err)
+		}
+		if got, err := lastIssueBranch(ctx, e.DB.Q(), is2.ID, repoID, "main"); err != nil || got != rj2.Repo.Branch+"-3" {
+			t.Fatalf("project key rename lost neutral branch: %q err=%v", got, err)
+		}
+
+		// Moving issues to another project keeps both legacy and neutral branches working.
+		otherProj := e.project("Second", "BETA")
+		e.sql(`INSERT INTO project_repos (id, project_id, repo_id, follows_releases, enabled_at, created_at) VALUES (?, ?, ?, FALSE, ?, ?)`,
+			store.NewID(), otherProj.ID, repoID, now, now)
+		must(e.TransferIssue(ctx, e.owner, legacy.ID, TransferInput{ProjectID: otherProj.ID}))(t)
+		must(e.TransferIssue(ctx, e.owner, is2.ID, TransferInput{ProjectID: otherProj.ID}))(t)
+		if got, err := lastIssueBranch(ctx, e.DB.Q(), legacy.ID, repoID, "main"); err != nil || got != legacyBranch {
+			t.Fatalf("moving issue lost legacy branch: %q err=%v", got, err)
+		}
+		if got, err := lastIssueBranch(ctx, e.DB.Q(), is2.ID, repoID, "main"); err != nil || got != rj2.Repo.Branch+"-3" {
+			t.Fatalf("moving issue lost neutral branch: %q err=%v", got, err)
+		}
+		if ok, err := isValidIssueBranch(ctx, e.DB.Q(), legacy.ID, repoID, "main", legacyBranch); err != nil || !ok {
+			t.Fatalf("moved legacy branch must remain valid: ok=%v err=%v", ok, err)
+		}
+		if ok, err := isValidIssueBranch(ctx, e.DB.Q(), is2.ID, repoID, "main", rj2.Repo.Branch+"-3"); err != nil || !ok {
+			t.Fatalf("moved neutral branch must remain valid: ok=%v err=%v", ok, err)
+		}
+	})
+}

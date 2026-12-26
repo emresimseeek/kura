@@ -17,8 +17,10 @@ type FollowRequest struct {
 	DefaultBranch string
 	TargetBranch  string
 	Branch        string
+	IssueID       string
 	IssueKey      string
 	FormerKeys    []string
+	Public        bool
 	ExpectedHead  string
 	// OldBaseSHA is the merge base for a stacked branch whose lower pull request was merged.
 	// With it a squash or rebase merge of the lower one neither repeats changes nor conflicts.
@@ -45,7 +47,7 @@ type FollowResult struct {
 // an active agent worktree.
 func (m *Manager) FollowMerge(ctx context.Context, req FollowRequest) (FollowResult, error) {
 	var res FollowResult
-	if err := ValidateJobBranchAny(req.Branch, req.IssueKey, req.DefaultBranch, req.FormerKeys); err != nil {
+	if err := ValidateJobBranchFor(req.Branch, req.IssueID, req.IssueKey, req.DefaultBranch, req.FormerKeys); err != nil {
 		return res, err
 	}
 	targetBranch := req.TargetBranch
@@ -144,7 +146,7 @@ func (m *Manager) FollowMerge(ctx context.Context, req FollowRequest) (FollowRes
 		return res, fmt.Errorf("unexpected merge-tree result")
 	}
 
-	msg := strings.TrimSpace(stripTrailers("Merge " + targetBranch))
+	msg := strings.TrimSpace(stripTrailers(MergeCommitMessage(targetBranch, false, req.IssueKey, req.FormerKeys, req.Public)))
 	name := cleanGitIdent(req.AuthorName)
 	if name == "" {
 		name = "Kura Agent"
@@ -245,7 +247,12 @@ func (m *Manager) FollowMerge(ctx context.Context, req FollowRequest) (FollowRes
 // FetchTargetAndBranch fetches targetBranch and branch into the runner's bare repository
 // and returns both remote commit IDs (targetOID, branchOID).
 func (m *Manager) FetchTargetAndBranch(ctx context.Context, repoName, cloneURL, defaultBranch, targetBranch, branch, issueKey string, formerKeys []string, token string) (string, string, error) {
-	if err := ValidateJobBranchAny(branch, issueKey, defaultBranch, formerKeys); err != nil {
+	return m.FetchTargetAndBranchFor(ctx, repoName, cloneURL, defaultBranch, targetBranch, branch, "", issueKey, formerKeys, token)
+}
+
+// FetchTargetAndBranchFor fetches targetBranch and branch accepting neutral or key-based issue branches.
+func (m *Manager) FetchTargetAndBranchFor(ctx context.Context, repoName, cloneURL, defaultBranch, targetBranch, branch, issueID, issueKey string, formerKeys []string, token string) (string, string, error) {
+	if err := ValidateJobBranchFor(branch, issueID, issueKey, defaultBranch, formerKeys); err != nil {
 		return "", "", err
 	}
 	if targetBranch == "" {

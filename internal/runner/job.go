@@ -771,7 +771,7 @@ func (j *runningJob) execute(jobDir string) (EndRequest, bool) {
 			j.recordStep(StepError, "Invalid repository URL", endReq.Detail, j.runner.now(), 0)
 			return endReq, false
 		}
-		if err := repo.ValidateJobBranchAny(j.job.Repo.Branch, j.job.Issue.Key, j.job.Repo.DefaultBranch, j.job.Issue.FormerKeys); err != nil {
+		if err := repo.ValidateJobBranchFor(j.job.Repo.Branch, j.job.Issue.ID, j.job.Issue.Key, j.job.Repo.DefaultBranch, j.job.Issue.FormerKeys); err != nil {
 			endReq.Detail = err.Error()
 			j.recordStep(StepError, "Invalid branch", endReq.Detail, j.runner.now(), 0)
 			return endReq, false
@@ -1419,15 +1419,15 @@ func (j *runningJob) fillEndCodeStats(req *EndRequest) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if stats, err := j.runner.repo.DiffStats(ctx, j.job.Repo.Name, j.job.Issue.Key, j.job.Repo.Branch, j.job.Repo.DefaultBranch, baseOID, j.job.Issue.FormerKeys); err == nil {
+	if stats, err := j.runner.repo.DiffStatsFor(ctx, j.job.Repo.Name, j.job.Issue.ID, j.job.Issue.Key, j.job.Repo.Branch, j.job.Repo.DefaultBranch, baseOID, j.job.Issue.FormerKeys); err == nil {
 		if stats.FilesChanged > 0 || commits > 0 {
 			req.FilesChanged = &stats.FilesChanged
 			req.LinesAdded = &stats.LinesAdded
 			req.LinesRemoved = &stats.LinesRemoved
 		}
 	}
-	if unpushed, _, err := j.runner.repo.CheckUnpushedAt(ctx, j.job.Repo.Name, j.job.Issue.Key, j.worktreeKey(), j.job.Repo.Branch, j.job.Repo.DefaultBranch, baseOID, remoteOID, j.job.Issue.FormerKeys); err == nil && unpushed {
-		n := int64(max(0, j.runner.repo.CountUnpushedCommits(ctx, j.job.Repo.Name, j.job.Issue.Key, j.job.Repo.Branch, j.job.Repo.DefaultBranch, baseOID, remoteOID, j.job.Issue.FormerKeys)))
+	if unpushed, _, err := j.runner.repo.CheckUnpushedFor(ctx, j.job.Repo.Name, j.job.Issue.ID, j.job.Issue.Key, j.worktreeKey(), j.job.Repo.Branch, j.job.Repo.DefaultBranch, baseOID, remoteOID, j.job.Issue.FormerKeys); err == nil && unpushed {
+		n := int64(max(0, j.runner.repo.CountUnpushedCommitsFor(ctx, j.job.Repo.Name, j.job.Issue.ID, j.job.Issue.Key, j.job.Repo.Branch, j.job.Repo.DefaultBranch, baseOID, remoteOID, j.job.Issue.FormerKeys)))
 		if n > 0 {
 			req.UnpushedCommits = &n
 		}
@@ -1444,7 +1444,8 @@ func (j *runningJob) commitLocalOnStop() {
 	secondParent, conflicts := j.runner.worktreeConflicts(j.worktreeKey())
 
 	workDirs, runnerDirs := j.pathDirs()
-	msg := repo.FormatCommitMessageIn(j.textBuf.TakeTurnText(), j.job.Issue.Key, j.job.Issue.Title, workDirs, runnerDirs)
+	public := !j.job.Repo.isPrivate()
+	msg := repo.FormatCommitMessageFor(j.textBuf.TakeTurnText(), j.job.Issue.Key, j.job.Issue.Title, j.job.Issue.FormerKeys, public, workDirs, runnerDirs)
 	authorName := j.job.Agent.GitName
 	if authorName == "" {
 		authorName = j.job.Agent.Name
@@ -1465,6 +1466,7 @@ func (j *runningJob) commitLocalOnStop() {
 		MergeSecondParent: secondParent,
 		ConflictFiles:     conflicts,
 		LeakAllow:         j.job.Project.LeakAllow,
+		Public:            public,
 	})
 	if err != nil {
 		var leakErr *repo.LeakError
@@ -1682,18 +1684,19 @@ func (j *runningJob) prepareRepo() (string, error) {
 	j.redactor.Add(readTok)
 
 	res, err := j.runner.repo.Prepare(j.ctx, repo.PrepareRequest{
-		RepoName:      j.job.Repo.Name,
-		RepoID:        repoID,
-		CloneURL:      j.job.Repo.CloneURL,
-		DefaultBranch: j.job.Repo.DefaultBranch,
-		BaseBranch:    j.job.Repo.BaseBranch,
-		Branch:        j.job.Repo.Branch,
-		IssueID:       j.job.Issue.ID,
-		IssueKey:      j.job.Issue.Key,
-		WorktreeKey:   wtKey,
-		FormerKeys:    j.job.Issue.FormerKeys,
-		ReadOnly:      j.isReadOnly(),
-		ReadToken:     readTok,
+		RepoName:        j.job.Repo.Name,
+		RepoID:          repoID,
+		CloneURL:        j.job.Repo.CloneURL,
+		DefaultBranch:   j.job.Repo.DefaultBranch,
+		BaseBranch:      j.job.Repo.BaseBranch,
+		Branch:          j.job.Repo.Branch,
+		IssueID:         j.job.Issue.ID,
+		IssueKey:        j.job.Issue.Key,
+		WorktreeKey:     wtKey,
+		FormerKeys:      j.job.Issue.FormerKeys,
+		ReadOnly:        j.isReadOnly(),
+		ReadToken:       readTok,
+		ExpectNewBranch: j.job.Repo.ExpectNewBranch,
 	})
 	if err != nil {
 		// Only fall back to ReopenExisting when the remote itself is unreachable.
@@ -1781,6 +1784,11 @@ func (j *runningJob) integrateTarget(targetOID, label string, isRemoteJobBranch 
 	if authorName == "" {
 		authorName = j.job.Agent.Name
 	}
+	public := !j.job.Repo.isPrivate()
+	commitMsg := cmp.Or(j.job.Issue.Title, j.job.Issue.Key)
+	if public {
+		commitMsg = cmp.Or(strings.TrimSpace(repo.StripProjectKeys(j.job.Issue.Title, j.job.Issue.Key, j.job.Issue.FormerKeys)), repo.NeutralCommitMessage)
+	}
 	intRes, err := j.runner.repo.Integrate(j.ctx, repo.IntegrateRequest{
 		RepoName:          j.job.Repo.Name,
 		RepoID:            repo.RepoIdentity(j.job.Repo.GitHubID, j.job.Repo.Name),
@@ -1791,13 +1799,14 @@ func (j *runningJob) integrateTarget(targetOID, label string, isRemoteJobBranch 
 		WorktreeKey:       wtKey,
 		FormerKeys:        j.job.Issue.FormerKeys,
 		TargetOID:         targetOID,
-		CommitMessage:     cmp.Or(j.job.Issue.Title, j.job.Issue.Key),
-		MergeMessage:      "Merge " + label,
+		CommitMessage:     commitMsg,
+		MergeMessage:      repo.MergeCommitMessage(label, isRemoteJobBranch, j.job.Issue.Key, j.job.Issue.FormerKeys, public),
 		AuthorName:        authorName,
 		AuthorEmail:       j.job.Agent.GitEmail,
 		MergeSecondParent: secondParent,
 		ConflictFiles:     conflicts,
 		LeakAllow:         j.job.Project.LeakAllow,
+		Public:            public,
 	})
 	if err != nil {
 		return err
@@ -1841,12 +1850,18 @@ func (j *runningJob) commitAndMaybePush(isFinal bool) error {
 	}
 	j.captureWorkMessages()
 	answer := j.textBuf.TakeTurnText()
+	public := !j.job.Repo.isPrivate()
 	workDirs, runnerDirs := j.pathDirs()
 	subject, foundSubject, subjectTooLong := repo.ParseCommitSubjectIn(answer, workDirs, runnerDirs)
 	if foundSubject {
-		j.stateMu.Lock()
-		j.lastCommitSubject = subject
-		j.stateMu.Unlock()
+		if public {
+			subject = strings.TrimSpace(repo.StripProjectKeys(subject, j.job.Issue.Key, j.job.Issue.FormerKeys))
+		}
+		if subject != "" {
+			j.stateMu.Lock()
+			j.lastCommitSubject = subject
+			j.stateMu.Unlock()
+		}
 	}
 
 	wtKey := j.worktreeKey()
@@ -1871,6 +1886,7 @@ func (j *runningJob) commitAndMaybePush(isFinal bool) error {
 		MergeSecondParent: secondParent,
 		ConflictFiles:     conflicts,
 		LeakAllow:         j.job.Project.LeakAllow,
+		Public:            public,
 	}
 	if isFinal && j.commitSubjectRetries < 1 {
 		j.stateMu.Lock()
@@ -1895,13 +1911,18 @@ func (j *runningJob) commitAndMaybePush(isFinal bool) error {
 		}
 	}
 
-	msg := repo.FormatCommitMessageIn(answer, j.job.Issue.Key, j.job.Issue.Title, workDirs, runnerDirs)
+	msg := repo.FormatCommitMessageFor(answer, j.job.Issue.Key, j.job.Issue.Title, j.job.Issue.FormerKeys, public, workDirs, runnerDirs)
 	if !foundSubject {
 		j.stateMu.Lock()
 		savedSubject := j.lastCommitSubject
 		j.stateMu.Unlock()
 		if savedSubject != "" {
-			msg = savedSubject
+			if public {
+				savedSubject = strings.TrimSpace(repo.StripProjectKeys(savedSubject, j.job.Issue.Key, j.job.Issue.FormerKeys))
+			}
+			if savedSubject != "" {
+				msg = savedSubject
+			}
 		}
 	}
 	commitReq.Message = msg
@@ -1964,12 +1985,13 @@ func (j *runningJob) integrateAndRetryPush() error {
 		return err
 	}
 	j.redactor.Add(tok)
-	remoteOID, exists, err := j.runner.repo.FetchRemoteBranchAny(
+	remoteOID, exists, err := j.runner.repo.FetchRemoteBranchFor(
 		j.ctx,
 		j.job.Repo.Name,
 		j.job.Repo.CloneURL,
 		j.job.Repo.DefaultBranch,
 		j.job.Repo.Branch,
+		j.job.Issue.ID,
 		j.job.Issue.Key,
 		j.job.Issue.FormerKeys,
 		tok,
@@ -1993,7 +2015,7 @@ func (j *runningJob) pushAndPR(isFinal bool) error {
 	if j.job.Repo == nil || j.job.Project.Rights == RightsLocal || j.isReadOnly() {
 		return nil
 	}
-	headOID, err := j.runner.repo.BranchHeadAny(j.ctx, j.job.Repo.Name, j.job.Issue.Key, j.job.Repo.Branch, j.job.Repo.DefaultBranch, j.job.Issue.FormerKeys)
+	headOID, err := j.runner.repo.BranchHeadFor(j.ctx, j.job.Repo.Name, j.job.Issue.ID, j.job.Issue.Key, j.job.Repo.Branch, j.job.Repo.DefaultBranch, j.job.Issue.FormerKeys)
 	if err != nil {
 		if errors.Is(err, repo.ErrTamperedWorktree) {
 			j.recordStep(StepError, "Worktree tampered", err.Error(), j.runner.now(), 0)
@@ -2033,6 +2055,7 @@ func (j *runningJob) pushAndPR(isFinal bool) error {
 		CloneURL:          j.job.Repo.CloneURL,
 		DefaultBranch:     j.job.Repo.DefaultBranch,
 		Branch:            j.job.Repo.Branch,
+		IssueID:           j.job.Issue.ID,
 		IssueKey:          j.job.Issue.Key,
 		FormerKeys:        j.job.Issue.FormerKeys,
 		BaseOID:           baseOID,
@@ -2087,7 +2110,7 @@ func (j *runningJob) doneWithoutCodeChanges() bool {
 	if j.job.Repo != nil && baseOID != "" {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		headOID, err := j.runner.repo.BranchHeadAny(ctx, j.job.Repo.Name, j.job.Issue.Key, j.job.Repo.Branch, j.job.Repo.DefaultBranch, j.job.Issue.FormerKeys)
+		headOID, err := j.runner.repo.BranchHeadFor(ctx, j.job.Repo.Name, j.job.Issue.ID, j.job.Issue.Key, j.job.Repo.Branch, j.job.Repo.DefaultBranch, j.job.Issue.FormerKeys)
 		if err != nil || headOID != baseOID {
 			return false
 		}
@@ -2144,19 +2167,25 @@ func (j *runningJob) hasUnsentExplicitPR() bool {
 		return false
 	}
 	workDirs, runnerDirs := j.pathDirs()
+	public := !j.job.Repo.isPrivate()
 	title := j.resolvePRTitleLocked(workDirs, runnerDirs)
-	body := repo.CleanPRBodyIn(j.state.PRBody, workDirs, runnerDirs)
+	body := repo.CleanPRBodyFor(j.state.PRBody, j.job.Issue.Key, j.job.Issue.FormerKeys, public, workDirs, runnerDirs)
 	return title != j.state.LastSentPRTitle || body != j.state.LastSentPRBody
 }
 
 func (j *runningJob) resolvePRTitleLocked(workDirs, runnerDirs []string) string {
+	public := !j.job.Repo.isPrivate()
 	switch {
 	case j.state.PRHasTitle && j.state.PRTitle != "":
-		return repo.CleanPRTitleIn(j.state.PRTitle, j.job.Issue.Title, workDirs, runnerDirs)
+		return repo.CleanPRTitleFor(j.state.PRTitle, j.job.Issue.Title, j.job.Issue.Key, j.job.Issue.FormerKeys, public, workDirs, runnerDirs)
 	case j.lastCommitSubject != "":
-		return repo.CleanPRTitleIn(j.lastCommitSubject, j.job.Issue.Title, workDirs, runnerDirs)
+		return repo.CleanPRTitleFor(j.lastCommitSubject, j.job.Issue.Title, j.job.Issue.Key, j.job.Issue.FormerKeys, public, workDirs, runnerDirs)
 	default:
-		return repo.CleanPRTitleIn(j.job.Issue.Title, j.job.Issue.Key, workDirs, runnerDirs)
+		fallback := j.job.Issue.Key
+		if public {
+			fallback = repo.NeutralPRTitle
+		}
+		return repo.CleanPRTitleFor(j.job.Issue.Title, fallback, j.job.Issue.Key, j.job.Issue.FormerKeys, public, workDirs, runnerDirs)
 	}
 }
 
@@ -2189,12 +2218,13 @@ func (j *runningJob) openPR(headOID string) error {
 	commits := slices.Clone(j.state.CreatedCommits)
 	j.stateMu.Unlock()
 
+	public := !j.job.Repo.isPrivate()
 	var body string
 	if explicit {
-		body = repo.CleanPRBodyIn(rawBody, workDirs, runnerDirs)
+		body = repo.CleanPRBodyFor(rawBody, j.job.Issue.Key, j.job.Issue.FormerKeys, public, workDirs, runnerDirs)
 	} else {
 		// Never fall back to the agent's last message; use only cleaned issue metadata.
-		body = repo.FormatFallbackPRBody(j.job.Issue.Key, j.job.Issue.Title, j.job.Issue.Description, j.job.Issue.Outside, workDirs, runnerDirs)
+		body = repo.FormatFallbackPRBodyFor(j.job.Issue.Key, j.job.Issue.Title, j.job.Issue.Description, j.job.Issue.FormerKeys, j.job.Issue.Outside, public, workDirs, runnerDirs)
 	}
 	title = j.redactor.Scrub(title)
 	body = j.redactor.Scrub(truncateUTF8(body, 16<<10))

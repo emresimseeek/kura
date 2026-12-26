@@ -36,13 +36,153 @@ type PRText struct {
 	HasBody  bool
 }
 
+// Neutral fallback texts used in public repositories when no key-free text remains.
+const (
+	NeutralCommitMessage = "Update changes"
+	NeutralPRTitle       = "Update changes"
+	NeutralMergeMessage  = "Merge branch updates"
+)
+
+// StripProjectKeys removes keys of the issue's project (present and former, with any number
+// and optional retry suffix or kura/ prefix) while preserving unrelated tokens like UTF-8 or SHA-256.
+func StripProjectKeys(s, issueKey string, formerKeys []string) string {
+	prefixes := projectKeyPrefixes(issueKey, formerKeys)
+	if len(prefixes) == 0 || s == "" {
+		return s
+	}
+	var quoted []string
+	for _, p := range prefixes {
+		quoted = append(quoted, regexp.QuoteMeta(p))
+	}
+	re := regexp.MustCompile(`(?i)(?:kura/)?(?:` + strings.Join(quoted, "|") + `)-[0-9]+(?:-[0-9]+)?`)
+	lines := strings.Split(s, "\n")
+	for i, line := range lines {
+		lines[i] = stripProjectKeysLine(line, re)
+	}
+	return strings.Join(lines, "\n")
+}
+
+func projectKeyPrefixes(issueKey string, formerKeys []string) []string {
+	seen := make(map[string]bool, 1+len(formerKeys))
+	var out []string
+	add := func(p string) {
+		p = strings.ToUpper(strings.TrimSpace(p))
+		if p == "" || seen[p] {
+			return
+		}
+		seen[p] = true
+		out = append(out, p)
+	}
+	if idx := strings.LastIndexByte(issueKey, '-'); idx > 0 && issueNumberSuffix(issueKey) != "" {
+		add(issueKey[:idx])
+	}
+	for _, fk := range formerKeys {
+		add(fk)
+	}
+	return out
+}
+
+func isKeyWordRune(r rune) bool {
+	return unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_'
+}
+
+func stripProjectKeysLine(line string, re *regexp.Regexp) string {
+	locs := re.FindAllStringIndex(line, -1)
+	if len(locs) == 0 {
+		return line
+	}
+	var b strings.Builder
+	b.Grow(len(line))
+	cursor := 0
+	changed := false
+	for _, loc := range locs {
+		from, to := loc[0], loc[1]
+		if from < cursor {
+			continue
+		}
+		left, _ := utf8.DecodeLastRuneInString(line[:from])
+		right, _ := utf8.DecodeRuneInString(line[to:])
+		if (from > 0 && isKeyWordRune(left)) || (to < len(line) && isKeyWordRune(right)) {
+			continue
+		}
+		delFrom, delTo := from, to
+		if delFrom > cursor && delTo < len(line) {
+			if (line[delFrom-1] == '[' && line[delTo] == ']') || (line[delFrom-1] == '(' && line[delTo] == ')') {
+				delFrom--
+				delTo++
+			}
+		}
+		if delTo < len(line) && line[delTo] == ':' {
+			after := delTo + 1
+			if after == len(line) || line[after] == ' ' || line[after] == '\t' {
+				delTo = after
+			}
+		}
+		b.WriteString(line[cursor:delFrom])
+		cursor = delTo
+		changed = true
+	}
+	if !changed {
+		return line
+	}
+	b.WriteString(line[cursor:])
+	cleaned := b.String()
+	// Preserve leading indentation while collapsing spaces introduced by removal.
+	leadLen := 0
+	for leadLen < len(cleaned) && (cleaned[leadLen] == ' ' || cleaned[leadLen] == '\t') {
+		leadLen++
+	}
+	indent := cleaned[:leadLen]
+	rest := strings.TrimSpace(cleaned[leadLen:])
+	for _, sep := range []string{": ", "- ", "– ", "— ", "· "} {
+		if after, ok := strings.CutPrefix(rest, sep); ok {
+			rest = strings.TrimSpace(after)
+		}
+	}
+	if rest == "" || rest == ":" || rest == "-" || rest == "–" || rest == "—" {
+		return ""
+	}
+	var out strings.Builder
+	out.Grow(len(indent) + len(rest))
+	out.WriteString(indent)
+	prevSpace := false
+	for _, r := range rest {
+		if r == ' ' || r == '\t' {
+			if !prevSpace {
+				out.WriteByte(' ')
+				prevSpace = true
+			}
+			continue
+		}
+		prevSpace = false
+		out.WriteRune(r)
+	}
+	return strings.TrimRight(out.String(), " \t")
+}
+
+// MergeCommitMessage returns the merge commit message for label, replacing branch
+// names that are runner branches or carry project keys when public is true.
+func MergeCommitMessage(label string, isRemoteJobBranch bool, issueKey string, formerKeys []string, public bool) string {
+	if !public {
+		if strings.TrimSpace(label) == "" {
+			return issueKey + " merge"
+		}
+		return "Merge " + label
+	}
+	trimmed := strings.TrimSpace(label)
+	if isRemoteJobBranch || trimmed == "" || strings.HasPrefix(strings.ToLower(trimmed), "kura/") || StripProjectKeys(trimmed, issueKey, formerKeys) != trimmed {
+		return NeutralMergeMessage
+	}
+	return "Merge " + trimmed
+}
+
 // HasUncommittedChanges reports whether work/<wtKey> has staged/unstaged changes
 // against refs/heads/<branch> (or an unresolved merge second parent).
 func (m *Manager) HasUncommittedChanges(ctx context.Context, req CommitRequest) (bool, error) {
 	if req.MergeSecondParent != "" {
 		return true, nil
 	}
-	if err := ValidateJobBranchAny(req.Branch, req.IssueKey, req.DefaultBranch, req.FormerKeys); err != nil {
+	if err := ValidateJobBranchFor(req.Branch, req.IssueID, req.IssueKey, req.DefaultBranch, req.FormerKeys); err != nil {
 		return false, err
 	}
 	repoPath, err := m.repoPath(req.RepoName)
@@ -239,6 +379,29 @@ func ParsePRTextIn(answer string, workDirs, runnerDirs []string) PRText {
 	return out
 }
 
+// FormatCommitMessageFor behaves like FormatCommitMessageIn and, when public is true,
+// strips project keys (present and former) and uses NeutralCommitMessage instead of the key.
+func FormatCommitMessageFor(answer, issueKey, issueTitle string, formerKeys []string, public bool, workDirs, runnerDirs []string) string {
+	if !public {
+		return FormatCommitMessageIn(answer, issueKey, issueTitle, workDirs, runnerDirs)
+	}
+	if subject, found, _ := ParseCommitSubjectIn(answer, workDirs, runnerDirs); found {
+		if clean := strings.TrimSpace(StripProjectKeys(subject, issueKey, formerKeys)); clean != "" {
+			return clampLine(clean, 512)
+		}
+	}
+	title := strings.TrimSpace(StripProjectKeys(issueTitle, issueKey, formerKeys))
+	if title == "" {
+		return NeutralCommitMessage
+	}
+	fallback := refs.StripRunnerPathsWith(title, workDirs, runnerDirs)
+	fallback = strings.TrimSpace(StripProjectKeys(fallback, issueKey, formerKeys))
+	if fallback == "" {
+		return NeutralCommitMessage
+	}
+	return clampLine(fallback, 256)
+}
+
 // FormatCommitMessageIn extracts the last valid Commit: line using workDirs and
 // runnerDirs to rewrite runner paths, falling back to the title of the issue. Its
 // key means nothing to the readers of a repository; Kura finds the work by its branch.
@@ -251,6 +414,25 @@ func FormatCommitMessageIn(answer, issueKey, issueTitle string, workDirs, runner
 	return clampLine(strings.TrimSpace(fallback), 256)
 }
 
+// CleanPRTitleFor behaves like CleanPRTitleIn and, when public is true, strips project keys
+// from both title and fallback and uses NeutralPRTitle when nothing remains.
+func CleanPRTitleFor(title, fallback, issueKey string, formerKeys []string, public bool, workDirs, runnerDirs []string) string {
+	if !public {
+		return CleanPRTitleIn(title, fallback, workDirs, runnerDirs)
+	}
+	t := strings.TrimSpace(StripProjectKeys(title, issueKey, formerKeys))
+	fb := strings.TrimSpace(StripProjectKeys(fallback, issueKey, formerKeys))
+	if fb == "" {
+		fb = NeutralPRTitle
+	}
+	cleaned := CleanPRTitleIn(t, fb, workDirs, runnerDirs)
+	cleaned = strings.TrimSpace(StripProjectKeys(cleaned, issueKey, formerKeys))
+	if cleaned == "" {
+		return NeutralPRTitle
+	}
+	return clampLine(cleaned, 256)
+}
+
 // CleanPRTitleIn applies path stripping and commit-message cleaning rules to a
 // pull request title, falling back to cleaned fallback when empty or rejected.
 func CleanPRTitleIn(title, fallback string, workDirs, runnerDirs []string) string {
@@ -261,6 +443,16 @@ func CleanPRTitleIn(title, fallback string, workDirs, runnerDirs []string) strin
 	}
 	fb := refs.StripRunnerPathsWith(strings.TrimSpace(fallback), workDirs, runnerDirs)
 	return clampLine(strings.TrimSpace(fb), 256)
+}
+
+// CleanPRBodyFor behaves like CleanPRBodyIn and, when public is true, strips project keys
+// while preserving Markdown indentation and blank lines.
+func CleanPRBodyFor(msg, issueKey string, formerKeys []string, public bool, workDirs, runnerDirs []string) string {
+	cleaned := CleanPRBodyIn(msg, workDirs, runnerDirs)
+	if !public || cleaned == "" {
+		return cleaned
+	}
+	return CleanPRBodyIn(StripProjectKeys(cleaned, issueKey, formerKeys), workDirs, runnerDirs)
 }
 
 // CleanPRBodyIn removes runner paths, Commit:/PR marker lines outside code fences,
@@ -320,6 +512,30 @@ func CleanPRBodyIn(msg string, workDirs, runnerDirs []string) string {
 		kept = kept[:len(kept)-1]
 	}
 	return strings.Join(kept, "\n")
+}
+
+// FormatFallbackPRBodyFor behaves like FormatFallbackPRBody and, when public is true,
+// strips project keys from title and description and uses NeutralPRTitle when empty.
+func FormatFallbackPRBodyFor(issueKey, issueTitle, issueDesc string, formerKeys []string, outside, public bool, workDirs, runnerDirs []string) string {
+	if !public {
+		return FormatFallbackPRBody(issueKey, issueTitle, issueDesc, outside, workDirs, runnerDirs)
+	}
+	title := CleanPRTitleFor(issueTitle, "", issueKey, formerKeys, true, workDirs, runnerDirs)
+	desc := CleanFallbackDescription(issueDesc, outside, workDirs, runnerDirs)
+	if desc != "" {
+		desc = CleanPRBodyIn(StripProjectKeys(desc, issueKey, formerKeys), workDirs, runnerDirs)
+	}
+	var parts []string
+	if title != "" {
+		parts = append(parts, title)
+	}
+	if desc != "" && !strings.EqualFold(strings.TrimSpace(desc), strings.TrimSpace(title)) {
+		parts = append(parts, desc)
+	}
+	if len(parts) == 0 {
+		return NeutralPRTitle
+	}
+	return strings.Join(parts, "\n\n")
 }
 
 // FormatFallbackPRBody builds a short pull request body from the issue title and

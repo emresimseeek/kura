@@ -510,3 +510,47 @@ func TestRootBlocksSymlinkSwapOnWrite(t *testing.T) {
 		t.Fatalf("expected symlinked conflict file ignored, got has=%v err=%v", has, err)
 	}
 }
+
+func TestPrepareRefusesForeignExistingRemoteBranch(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	const tok = "secret_git_token_foreign"
+	srv := newGitHTTPServer(t, tok)
+	bare, _ := srv.createRepo(t, "acme/pub", "main")
+	foreignID := "01a2af9e-b3c4-79d5-8a0c-b8d2a90b8ad8"
+	branch := NeutralJobBranch(foreignID)
+
+	seed := t.TempDir()
+	runPlainGit(t, "", "clone", bare, seed)
+	runPlainGit(t, seed, "config", "user.name", "Stranger")
+	runPlainGit(t, seed, "config", "user.email", "stranger@example.test")
+	runPlainGit(t, seed, "checkout", "-b", branch)
+	if err := os.WriteFile(filepath.Join(seed, "stranger.txt"), []byte("foreign commit\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runPlainGit(t, seed, "add", "stranger.txt")
+	runPlainGit(t, seed, "commit", "-m", "foreign change")
+	runPlainGit(t, seed, "push", "origin", "HEAD:refs/heads/"+branch)
+
+	m, err := NewManager(t.TempDir(), t.TempDir(), t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.SetStateDir(t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	_, err = m.Prepare(ctx, PrepareRequest{
+		RepoName:        "acme/pub",
+		RepoID:          "gh:42",
+		CloneURL:        srv.url("acme/pub"),
+		DefaultBranch:   "main",
+		Branch:          branch,
+		IssueID:         foreignID,
+		IssueKey:        "NOVA-12",
+		ReadToken:       tok,
+		ExpectNewBranch: true,
+	})
+	if !errors.Is(err, ErrRemoteMoved) {
+		t.Fatalf("expected ErrRemoteMoved for pre-existing foreign branch, got %v", err)
+	}
+}

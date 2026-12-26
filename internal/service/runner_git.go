@@ -315,16 +315,18 @@ func (s *Service) resolveJobRepo(ctx context.Context, q *store.Q, projectID, iss
 	loadEnabled := func(repoID string) (struct {
 		ID            string  `db:"id"`
 		Name          string  `db:"name"`
+		Private       bool    `db:"private"`
 		DefaultBranch string  `db:"default_branch"`
 		Branch        *string `db:"branch"`
 	}, bool, error) {
 		var rr struct {
 			ID            string  `db:"id"`
 			Name          string  `db:"name"`
+			Private       bool    `db:"private"`
 			DefaultBranch string  `db:"default_branch"`
 			Branch        *string `db:"branch"`
 		}
-		err := q.Get(ctx, &rr, `SELECT gr.id, gr.name, gr.default_branch, gr.branch
+		err := q.Get(ctx, &rr, `SELECT gr.id, gr.name, gr.private, gr.default_branch, gr.branch
 			FROM project_repos pr JOIN git_repos gr ON gr.id = pr.repo_id
 			WHERE pr.project_id = ? AND pr.repo_id = ? AND pr.enabled`, projectID, repoID)
 		if store.NotFound(err) {
@@ -336,6 +338,7 @@ func (s *Service) resolveJobRepo(ctx context.Context, q *store.Q, projectID, iss
 	var rr struct {
 		ID            string  `db:"id"`
 		Name          string  `db:"name"`
+		Private       bool    `db:"private"`
 		DefaultBranch string  `db:"default_branch"`
 		Branch        *string `db:"branch"`
 	}
@@ -355,7 +358,7 @@ func (s *Service) resolveJobRepo(ctx context.Context, q *store.Q, projectID, iss
 		}
 	}
 	if !found {
-		err = q.Get(ctx, &rr, `SELECT gr.id, gr.name, gr.default_branch, gr.branch
+		err = q.Get(ctx, &rr, `SELECT gr.id, gr.name, gr.private, gr.default_branch, gr.branch
 			FROM git_change_issues ci
 			JOIN git_changes gc ON gc.id = ci.change_id
 			JOIN project_repos pr ON pr.project_id = ? AND pr.repo_id = gc.repo_id AND pr.enabled
@@ -375,10 +378,11 @@ func (s *Service) resolveJobRepo(ctx context.Context, q *store.Q, projectID, iss
 		var enabled []struct {
 			ID            string  `db:"id"`
 			Name          string  `db:"name"`
+			Private       bool    `db:"private"`
 			DefaultBranch string  `db:"default_branch"`
 			Branch        *string `db:"branch"`
 		}
-		err = q.Select(ctx, &enabled, `SELECT gr.id, gr.name, gr.default_branch, gr.branch
+		err = q.Select(ctx, &enabled, `SELECT gr.id, gr.name, gr.private, gr.default_branch, gr.branch
 			FROM project_repos pr JOIN git_repos gr ON gr.id = pr.repo_id
 			WHERE pr.project_id = ? AND pr.enabled
 			ORDER BY pr.enabled_at, pr.id LIMIT 2`, projectID)
@@ -396,22 +400,40 @@ func (s *Service) resolveJobRepo(ctx context.Context, q *store.Q, projectID, iss
 	if !found {
 		return nil, "", "", nil
 	}
+	defBranch := firstNonEmpty(deref(rr.Branch), rr.DefaultBranch)
 	branch := jobBranch
+	if branch == defBranch {
+		branch = ""
+	}
 	if branch == "" {
-		// A new job goes on where the last one stopped: on the branch of a fresh start,
-		// or on the one from before the project got another key.
-		if branch, err = lastIssueBranch(ctx, q, projectID, issueID, rr.ID, issueK); err != nil {
+		// A new job goes on where the last one stopped, regardless of repo privacy,
+		// project key renames, or moves between projects.
+		if branch, err = lastIssueBranch(ctx, q, issueID, rr.ID, defBranch); err != nil {
 			return nil, "", "", err
 		}
 	}
 	if branch == "" {
-		branch = "kura/" + strings.ToLower(issueK)
+		if rr.Private {
+			branch = "kura/" + strings.ToLower(issueK)
+		} else {
+			branch = neutralIssueBranch(issueID)
+		}
+	}
+	var hasWork bool
+	if err := q.Get(ctx, &hasWork, `SELECT EXISTS (
+		SELECT 1 FROM agent_pulls WHERE repo_id = ? AND issue_id = ? AND branch = ?
+		UNION ALL
+		SELECT 1 FROM agent_jobs WHERE issue_id = ? AND (repo_id IS NULL OR repo_id = ?) AND branch = ? AND (head_sha <> '' OR pr_number IS NOT NULL)
+	)`, rr.ID, issueID, branch, issueID, rr.ID, branch); err != nil {
+		return nil, "", "", err
 	}
 	return &RunnerJobRepo{
-		Name:          rr.Name,
-		CloneURL:      github.RepoURL(rr.Name) + ".git",
-		DefaultBranch: firstNonEmpty(deref(rr.Branch), rr.DefaultBranch),
-		Branch:        branch,
+		Name:            rr.Name,
+		CloneURL:        github.RepoURL(rr.Name) + ".git",
+		DefaultBranch:   defBranch,
+		Branch:          branch,
+		Private:         new(rr.Private),
+		ExpectNewBranch: !hasWork,
 	}, rr.ID, branch, nil
 }
 
@@ -438,6 +460,7 @@ func (s *Service) loadJobGitTarget(ctx context.Context, q *store.Q, p Project, j
 		WorkspaceID    string  `db:"workspace_id"`
 		ExternalID     int64   `db:"external_id"`
 		RepoName       string  `db:"repo_name"`
+		Private        bool    `db:"private"`
 		DefaultBranch  string  `db:"default_branch"`
 		Branch         *string `db:"branch"`
 		AccountID      *string `db:"account_id"`
@@ -447,7 +470,7 @@ func (s *Service) loadJobGitTarget(ctx context.Context, q *store.Q, p Project, j
 		MissingRaw     *string `db:"missing_permissions"`
 		PermissionsURL *string `db:"permissions_url"`
 	}
-	err := q.Get(ctx, &row, `SELECT gr.id AS repo_id, gr.workspace_id, gr.external_id, gr.name AS repo_name,
+	err := q.Get(ctx, &row, `SELECT gr.id AS repo_id, gr.workspace_id, gr.external_id, gr.name AS repo_name, gr.private,
 		gr.default_branch, gr.branch, gr.account_id,
 		ga.kind AS account_kind, ga.state AS account_state, ga.installation_id,
 		ga.missing_permissions, ga.permissions_url
@@ -478,7 +501,11 @@ func (s *Service) loadJobGitTarget(ctx context.Context, q *store.Q, p Project, j
 	}
 	branch := j.Branch
 	if branch == "" {
-		branch = "kura/" + strings.ToLower(issueKey(p.Key, is.Number))
+		if row.Private {
+			branch = "kura/" + strings.ToLower(issueKey(p.Key, is.Number))
+		} else {
+			branch = neutralIssueBranch(is.ID)
+		}
 	}
 	return jobGitTarget{
 		RepoID:         row.RepoID,
@@ -731,8 +758,15 @@ func (s *Service) RunnerGitToken(ctx context.Context, ra RunnerActor, jobID stri
 		if in.For == "push" && (p.AgentsRights == rightsLocal || readOnly) {
 			return fail(http.StatusForbidden, "forbidden", "Push tokens are not allowed for this job")
 		}
-		target, _, err = s.loadJobGitTarget(ctx, q, p, j, is)
-		return err
+		var expectedBranch string
+		target, expectedBranch, err = s.loadJobGitTarget(ctx, q, p, j, is)
+		if err != nil {
+			return err
+		}
+		if in.For == "push" && (expectedBranch == "" || expectedBranch == target.DefaultBranch) {
+			return invalid("Branch cannot be empty or the default branch")
+		}
+		return nil
 	})
 	if err != nil {
 		return RunnerGitTokenOutput{}, err
@@ -828,7 +862,7 @@ func (s *Service) RunnerPullRequest(ctx context.Context, ra RunnerActor, jobID s
 		if err != nil {
 			return err
 		}
-		if branch != expectedBranch {
+		if expectedBranch == "" || expectedBranch == target.DefaultBranch || branch != expectedBranch {
 			return invalid("Branch must match the branch of the job")
 		}
 		prBaseBranch = j.BaseBranch

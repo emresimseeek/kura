@@ -88,6 +88,13 @@ func ValidateJobBranch(branch, issueKey, defaultBranch string) error {
 // ValidateJobBranchAny checks that branch is valid, not the default branch, and matches
 // kura/<lower key> or kura/<lower key>-<n> (n >= 2) for issueKey or any former project key.
 func ValidateJobBranchAny(branch, issueKey, defaultBranch string, formerKeys []string) error {
+	return ValidateJobBranchFor(branch, "", issueKey, defaultBranch, formerKeys)
+}
+
+// ValidateJobBranchFor checks that branch is valid, not the default branch, and matches
+// either the neutral issue branch kura/<id tail> (when issueID is set), kura/<lower key>,
+// or a former project key, each optionally followed by a fresh retry suffix -<n> (n >= 2).
+func ValidateJobBranchFor(branch, issueID, issueKey, defaultBranch string, formerKeys []string) error {
 	if err := ValidateIssueKey(issueKey); err != nil {
 		return err
 	}
@@ -100,6 +107,9 @@ func ValidateJobBranchAny(branch, issueKey, defaultBranch string, formerKeys []s
 	if branch == defaultBranch {
 		return fmt.Errorf("%w: job branch cannot be the default branch", ErrInvalidName)
 	}
+	if issueID != "" && matchesJobBranchBase(branch, NeutralJobBranch(issueID)) {
+		return nil
+	}
 	if matchesJobBranchKey(branch, issueKey) {
 		return nil
 	}
@@ -111,11 +121,17 @@ func ValidateJobBranchAny(branch, issueKey, defaultBranch string, formerKeys []s
 			}
 		}
 	}
-	return fmt.Errorf("%w: job branch %q does not match %q", ErrInvalidName, branch, "kura/"+strings.ToLower(issueKey))
+	return fmt.Errorf("%w: job branch %q does not match allowed branch for %q", ErrInvalidName, branch, issueKey)
 }
 
 func matchesJobBranchKey(branch, key string) bool {
-	base := "kura/" + strings.ToLower(key)
+	return matchesJobBranchBase(branch, "kura/"+strings.ToLower(key))
+}
+
+func matchesJobBranchBase(branch, base string) bool {
+	if base == "" {
+		return false
+	}
 	if branch == base {
 		return true
 	}

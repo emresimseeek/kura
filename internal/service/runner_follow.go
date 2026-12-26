@@ -30,6 +30,7 @@ type RunnerGitActionRef struct {
 	IssueKey      string   `json:"issue_key"`
 	FormerKeys    []string `json:"former_keys,omitempty"`
 	RepoName      string   `json:"repo_name"`
+	Private       *bool    `json:"private,omitempty"`
 	CloneURL      string   `json:"clone_url"`
 	Branch        string   `json:"branch"`
 	DefaultBranch string   `json:"default_branch"`
@@ -166,6 +167,13 @@ func (s *Service) checkPullBehind(ctx context.Context, client *github.Client, re
 func lacksRunnerWork(name string) bool {
 	v, ok := parseVersion(name)
 	return ok && len(v.pre) == 0 && slices.Compare(v.numbers, []int64{2, 2}) < 0
+}
+
+// lacksNeutralBranch tells whether a runner is a released version before 2.3, which
+// rejects neutral branch names (kura/<id tail>) in public repositories.
+func lacksNeutralBranch(name string) bool {
+	v, ok := parseVersion(name)
+	return ok && len(v.pre) == 0 && slices.Compare(v.numbers, []int64{2, 3}) < 0
 }
 
 // oldRunnerWait says why a job cannot run on a runner before 2.2, or nothing when it can.
@@ -365,6 +373,11 @@ func claimGitActions(ctx context.Context, q *store.Q, runnerID string, now int64
 		WHERE runner_id = ? AND state IN ('queued', 'sent') AND created_at < ?`, now, runnerID, now-gitActionLife.Milliseconds()); err != nil {
 		return nil, err
 	}
+	var runnerVersion string
+	if err := q.Get(ctx, &runnerVersion, `SELECT version FROM runners WHERE id = ?`, runnerID); err != nil {
+		return nil, err
+	}
+	oldNeutral := lacksNeutralBranch(runnerVersion)
 	var rows []struct {
 		ID            string `db:"id"`
 		Kind          string `db:"kind"`
@@ -373,6 +386,7 @@ func claimGitActions(ctx context.Context, q *store.Q, runnerID string, now int64
 		IssueNumber   int64  `db:"issue_number"`
 		ProjectKey    string `db:"project_key"`
 		RepoName      string `db:"repo_name"`
+		Private       bool   `db:"private"`
 		Branch        string `db:"branch"`
 		DefaultBranch string `db:"default_branch"`
 		RepoBranch    string `db:"repo_branch"`
@@ -384,7 +398,7 @@ func claimGitActions(ctx context.Context, q *store.Q, runnerID string, now int64
 		AuthorEmail   string `db:"author_email"`
 	}
 	if err := q.Select(ctx, &rows, `SELECT a.id, a.kind, a.issue_id, a.project_id, i.number AS issue_number, p.key AS project_key,
-		gr.name AS repo_name, a.branch, gr.default_branch, COALESCE(gr.branch, '') AS repo_branch,
+		gr.name AS repo_name, gr.private, a.branch, gr.default_branch, COALESCE(gr.branch, '') AS repo_branch,
 		a.target_branch, a.expected_head, a.target_sha, a.old_base_sha, a.author_name, a.author_email
 		FROM runner_git_actions a
 		JOIN issues i ON i.id = a.issue_id
@@ -400,6 +414,9 @@ func claimGitActions(ctx context.Context, q *store.Q, runnerID string, now int64
 	}
 	out := make([]RunnerGitActionRef, 0, len(rows))
 	for _, r := range rows {
+		if oldNeutral && matchesNeutralBranch(r.Branch, r.IssueID) {
+			continue
+		}
 		formerKeys, err := projectFormerKeys(ctx, q, r.ProjectID)
 		if err != nil {
 			return nil, err
@@ -414,6 +431,7 @@ func claimGitActions(ctx context.Context, q *store.Q, runnerID string, now int64
 			IssueKey:      issueKey(r.ProjectKey, r.IssueNumber),
 			FormerKeys:    formerKeys,
 			RepoName:      r.RepoName,
+			Private:       new(r.Private),
 			CloneURL:      github.RepoURL(r.RepoName) + ".git",
 			Branch:        r.Branch,
 			DefaultBranch: firstNonEmpty(r.RepoBranch, r.DefaultBranch),
@@ -497,7 +515,15 @@ func (s *Service) RunnerGitActionToken(ctx context.Context, ra RunnerActor, acti
 		}
 		fakeJob := AgentJob{RepoID: &act.RepoID, Branch: act.Branch}
 		target, _, err = s.loadJobGitTarget(ctx, q, p, fakeJob, is)
-		return err
+		if err != nil {
+			return err
+		}
+		if ok, vErr := isValidIssueBranch(ctx, q, act.IssueID, act.RepoID, target.DefaultBranch, act.Branch); vErr != nil {
+			return vErr
+		} else if !ok {
+			return fail(http.StatusConflict, "wrong_state", "The branch does not match the branch Kura keeps for this issue")
+		}
+		return nil
 	})
 	if err != nil {
 		return RunnerGitTokenOutput{}, err

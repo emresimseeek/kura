@@ -2200,9 +2200,9 @@ func (r *Runner) cleanupWorktreesTo(ctx context.Context, forceLimit bool, limitB
 			return r.repo.RemoveReadOnlyWorktree(ctx, rec.storageKey())
 		}
 		if r.hasOtherWorktreeForBranch(rec.storageKey(), rec.RepoName, rec.Branch) {
-			return r.repo.RemoveWorktreeKeepRef(ctx, rec.RepoName, rec.IssueKey, rec.storageKey(), rec.Branch, rec.DefaultBranch, rec.BaseOID, rec.RemoteOID, rec.FormerKeys)
+			return r.repo.RemoveWorktreeKeepRefFor(ctx, rec.RepoName, rec.IssueID, rec.IssueKey, rec.storageKey(), rec.Branch, rec.DefaultBranch, rec.BaseOID, rec.RemoteOID, rec.FormerKeys)
 		}
-		return r.repo.RemoveWorktreeAt(ctx, rec.RepoName, rec.IssueKey, rec.storageKey(), rec.Branch, rec.DefaultBranch, rec.BaseOID, rec.RemoteOID, rec.FormerKeys)
+		return r.repo.RemoveWorktreeAtFor(ctx, rec.RepoName, rec.IssueID, rec.IssueKey, rec.storageKey(), rec.Branch, rec.DefaultBranch, rec.BaseOID, rec.RemoteOID, rec.FormerKeys)
 	}
 
 	// Pass 1: remove finished worktrees older than WorktreeDays.
@@ -2241,7 +2241,7 @@ func (r *Runner) cleanupWorktreesTo(ctx context.Context, forceLimit bool, limitB
 					size = sz
 				}
 			}
-			commits := r.repo.CountUnpushedCommits(ctx, rec.RepoName, rec.IssueKey, rec.Branch, rec.DefaultBranch, rec.BaseOID, rec.RemoteOID, rec.FormerKeys)
+			commits := r.repo.CountUnpushedCommitsFor(ctx, rec.RepoName, rec.IssueID, rec.IssueKey, rec.Branch, rec.DefaultBranch, rec.BaseOID, rec.RemoteOID, rec.FormerKeys)
 			if reason != rec.UnpushedReason || size != rec.UnpushedBytes || commits != rec.UnpushedCommits {
 				r.wtMu.Lock()
 				if cur, exists := r.worktrees[key]; exists {
@@ -2311,7 +2311,7 @@ func (r *Runner) cleanupWorktreesTo(ctx context.Context, forceLimit bool, limitB
 						szBytes = sz
 					}
 				}
-				commits := r.repo.CountUnpushedCommits(ctx, rec.RepoName, rec.IssueKey, rec.Branch, rec.DefaultBranch, rec.BaseOID, rec.RemoteOID, rec.FormerKeys)
+				commits := r.repo.CountUnpushedCommitsFor(ctx, rec.RepoName, rec.IssueID, rec.IssueKey, rec.Branch, rec.DefaultBranch, rec.BaseOID, rec.RemoteOID, rec.FormerKeys)
 				if reason != rec.UnpushedReason || szBytes != rec.UnpushedBytes || commits != rec.UnpushedCommits {
 					r.wtMu.Lock()
 					if cur, exists := r.worktrees[key]; exists {

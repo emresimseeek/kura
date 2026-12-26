@@ -11,7 +11,12 @@ import (
 // CountUnpushedCommits returns the number of commits on refs/heads/<branch>
 // that are not reachable from remoteOID (or baseOID when remoteOID is empty).
 func (m *Manager) CountUnpushedCommits(ctx context.Context, repoName, issueKey, branch, defaultBranch, baseOID, remoteOID string, formerKeys []string) int {
-	if err := ValidateJobBranchAny(branch, issueKey, defaultBranch, formerKeys); err != nil {
+	return m.CountUnpushedCommitsFor(ctx, repoName, "", issueKey, branch, defaultBranch, baseOID, remoteOID, formerKeys)
+}
+
+// CountUnpushedCommitsFor returns the number of unpushed commits accepting neutral or key-based issue branches.
+func (m *Manager) CountUnpushedCommitsFor(ctx context.Context, repoName, issueID, issueKey, branch, defaultBranch, baseOID, remoteOID string, formerKeys []string) int {
+	if err := ValidateJobBranchFor(branch, issueID, issueKey, defaultBranch, formerKeys); err != nil {
 		return 0
 	}
 	repoPath, err := m.repoPath(repoName)
@@ -56,13 +61,23 @@ func (m *Manager) countUnpushedCommitsLocked(ctx context.Context, repoPath, issu
 // commits or uncommitted changes, and deletes refs/heads/<branch> in repos/<name>.git.
 // Callers must only invoke this after explicit human confirmation.
 func (m *Manager) ForceRemoveWorktreeAt(ctx context.Context, repoName, issueKey, worktreeKey, branch, defaultBranch string, formerKeys []string) (int64, error) {
-	return m.forceRemoveWorktree(ctx, repoName, issueKey, worktreeKey, branch, defaultBranch, formerKeys, false)
+	return m.ForceRemoveWorktreeAtFor(ctx, repoName, "", issueKey, worktreeKey, branch, defaultBranch, formerKeys)
+}
+
+// ForceRemoveWorktreeAtFor removes a worktree directory accepting neutral or key-based issue branches.
+func (m *Manager) ForceRemoveWorktreeAtFor(ctx context.Context, repoName, issueID, issueKey, worktreeKey, branch, defaultBranch string, formerKeys []string) (int64, error) {
+	return m.forceRemoveWorktree(ctx, repoName, issueID, issueKey, worktreeKey, branch, defaultBranch, formerKeys, false)
 }
 
 // ForceRemoveWorktreeKeepRef removes a worktree directory and its metadata while
 // leaving refs/heads/<branch> intact (used when another worktree still tracks it).
 func (m *Manager) ForceRemoveWorktreeKeepRef(ctx context.Context, repoName, issueKey, worktreeKey, branch, defaultBranch string, formerKeys []string) (int64, error) {
-	return m.forceRemoveWorktree(ctx, repoName, issueKey, worktreeKey, branch, defaultBranch, formerKeys, true)
+	return m.ForceRemoveWorktreeKeepRefFor(ctx, repoName, "", issueKey, worktreeKey, branch, defaultBranch, formerKeys)
+}
+
+// ForceRemoveWorktreeKeepRefFor removes a worktree directory while keeping refs/heads/<branch>, accepting neutral branches.
+func (m *Manager) ForceRemoveWorktreeKeepRefFor(ctx context.Context, repoName, issueID, issueKey, worktreeKey, branch, defaultBranch string, formerKeys []string) (int64, error) {
+	return m.forceRemoveWorktree(ctx, repoName, issueID, issueKey, worktreeKey, branch, defaultBranch, formerKeys, true)
 }
 
 // RemoveWorktreeDir removes a worktree directory and its metadata without touching
@@ -82,8 +97,8 @@ func (m *Manager) RemoveWorktreeDir(worktreeKey string) (int64, error) {
 	return freed, nil
 }
 
-func (m *Manager) forceRemoveWorktree(ctx context.Context, repoName, issueKey, worktreeKey, branch, defaultBranch string, formerKeys []string, keepRef bool) (int64, error) {
-	if err := ValidateJobBranchAny(branch, issueKey, defaultBranch, formerKeys); err != nil {
+func (m *Manager) forceRemoveWorktree(ctx context.Context, repoName, issueID, issueKey, worktreeKey, branch, defaultBranch string, formerKeys []string, keepRef bool) (int64, error) {
+	if err := ValidateJobBranchFor(branch, issueID, issueKey, defaultBranch, formerKeys); err != nil {
 		return 0, err
 	}
 	repoPath, err := m.repoPath(repoName)

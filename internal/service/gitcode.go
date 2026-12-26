@@ -261,6 +261,17 @@ func (s *Service) linkChange(ctx context.Context, q *store.Q, v *gitVisit, c see
 	for _, is := range linked {
 		project[is.ID] = is.ProjectID
 	}
+	agentLinked := map[string]bool{}
+	if c.Number != nil {
+		var apIssues []namedIssue
+		if err := q.Select(ctx, &apIssues, `SELECT i.id, i.project_id FROM agent_pulls ap JOIN issues i ON i.id = ap.issue_id WHERE ap.repo_id = ? AND ap.pr_number = ?`, v.repo.ID, *c.Number); err != nil {
+			return err
+		}
+		for _, is := range apIssues {
+			project[is.ID] = is.ProjectID
+			agentLinked[is.ID] = true
+		}
+	}
 	if len(project) == 0 {
 		return nil
 	}
@@ -305,6 +316,13 @@ func (s *Service) linkChange(ctx context.Context, q *store.Q, v *gitVisit, c see
 		}
 		if !found && old != nil && old.FoundIn == "hand" {
 			w, found = wish{"hand", true}, true
+		}
+		if !found && agentLinked[id] {
+			in := "branch"
+			if old != nil && old.FoundIn != "" {
+				in = old.FoundIn
+			}
+			w, found = wish{in, true}, true
 		}
 		if !found {
 			if old == nil {

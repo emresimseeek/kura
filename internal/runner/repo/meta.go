@@ -116,6 +116,48 @@ func issueIDSuffix(issueID string) string {
 	return hex.EncodeToString(sum[:6])
 }
 
+// neutralIDSuffix returns a 12-character lowercase alphanumeric suffix derived from issueID.
+// The fixed 12-character length keeps branch key matching from reading a board key out of
+// kura/<suffix> or kura/<suffix>-<n>.
+func neutralIDSuffix(issueID string) string {
+	raw := issueID
+	if len(raw) > issueIDSuffixLen {
+		raw = raw[len(raw)-issueIDSuffixLen:]
+	}
+	if len(raw) == issueIDSuffixLen {
+		safe := true
+		for i := 0; i < len(raw); i++ {
+			c := raw[i]
+			if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')) {
+				safe = false
+				break
+			}
+		}
+		if safe {
+			return strings.ToLower(raw)
+		}
+	}
+	sum := sha256.Sum256([]byte(issueID))
+	return hex.EncodeToString(sum[:6])
+}
+
+// NeutralJobBranch returns the neutral branch name (kura/<id tail>) for an issue in a public repository.
+func NeutralJobBranch(issueID string) string {
+	if issueID == "" {
+		return ""
+	}
+	return "kura/" + neutralIDSuffix(issueID)
+}
+
+func branchRetrySuffixFor(branch, issueID, issueKey string, formerKeys []string) string {
+	if issueID != "" {
+		if suf, ok := retrySuffixForBase(branch, NeutralJobBranch(issueID)); ok {
+			return suf
+		}
+	}
+	return branchRetrySuffix(branch, issueKey, formerKeys)
+}
+
 func branchRetrySuffix(branch, issueKey string, formerKeys []string) string {
 	if issueKey != "" {
 		if suf, ok := retrySuffixForKey(branch, issueKey); ok {
@@ -134,9 +176,18 @@ func branchRetrySuffix(branch, issueKey string, formerKeys []string) string {
 }
 
 func retrySuffixForKey(branch, key string) (string, bool) {
-	base := "kura/" + strings.ToLower(key)
+	return retrySuffixForBase(branch, "kura/"+strings.ToLower(key))
+}
+
+func retrySuffixForBase(branch, base string) (string, bool) {
+	if base == "" {
+		return "", false
+	}
 	suf, ok := strings.CutPrefix(branch, base+"-")
-	if !ok || suf == "" {
+	if !ok || suf == "" || suf[0] == '0' {
+		return "", false
+	}
+	if len(suf) == 1 && suf[0] == '1' {
 		return "", false
 	}
 	for i := 0; i < len(suf); i++ {
@@ -168,7 +219,7 @@ func WorktreeKey(issueKey, issueID, branch string, formerKeys []string, review b
 	tail := ""
 	if review {
 		tail = "-review"
-	} else if suf := branchRetrySuffix(branch, issueKey, formerKeys); suf != "" {
+	} else if suf := branchRetrySuffixFor(branch, issueID, issueKey, formerKeys); suf != "" {
 		tail = "-" + suf
 	}
 	maxPrefix := maxWorktreeKeyLen - 1 - len(idPart) - len(tail)

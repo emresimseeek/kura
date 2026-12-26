@@ -54,8 +54,8 @@ var ignoredGeneratedSuffixes = []string{
 	".map",
 }
 
-func (m *Manager) branchMergeBase(ctx context.Context, repoName, issueKey, branch, defaultBranch, baseOID string, formerKeys []string) (repoPath, mergeBase, headOID string, ok bool, err error) {
-	if err := ValidateJobBranchAny(branch, issueKey, defaultBranch, formerKeys); err != nil {
+func (m *Manager) branchMergeBase(ctx context.Context, repoName, issueID, issueKey, branch, defaultBranch, baseOID string, formerKeys []string) (repoPath, mergeBase, headOID string, ok bool, err error) {
+	if err := ValidateJobBranchFor(branch, issueID, issueKey, defaultBranch, formerKeys); err != nil {
 		return "", "", "", false, err
 	}
 	repoPath, err = m.repoPath(repoName)
@@ -90,9 +90,14 @@ func (m *Manager) branchMergeBase(ctx context.Context, repoName, issueKey, branc
 // When the default branch came into the branch meanwhile, its changes would count as the job's own;
 // the whole branch relative to the merge base is counted then.
 func (m *Manager) DiffStats(ctx context.Context, repoName, issueKey, branch, defaultBranch, baseOID string, formerKeys []string) (DiffStats, error) {
+	return m.DiffStatsFor(ctx, repoName, "", issueKey, branch, defaultBranch, baseOID, formerKeys)
+}
+
+// DiffStatsFor returns the changed file count and added/removed lines accepting neutral or key-based issue branches.
+func (m *Manager) DiffStatsFor(ctx context.Context, repoName, issueID, issueKey, branch, defaultBranch, baseOID string, formerKeys []string) (DiffStats, error) {
 	unlock := m.lockRepo(repoName)
 	defer unlock()
-	repoPath, mergeBase, headOID, ok, err := m.branchMergeBase(ctx, repoName, issueKey, branch, defaultBranch, baseOID, formerKeys)
+	repoPath, mergeBase, headOID, ok, err := m.branchMergeBase(ctx, repoName, issueID, issueKey, branch, defaultBranch, baseOID, formerKeys)
 	if err != nil || !ok {
 		return DiffStats{}, err
 	}
@@ -151,10 +156,15 @@ func parseNumstatZ(raw []byte) DiffStats {
 // ChangedPaths returns the sanitized, deduplicated, non-ignored file paths changed
 // on branch relative to the merge base with defaultBranch (renames emit both old and new names).
 func (m *Manager) ChangedPaths(ctx context.Context, repoName, issueKey, branch, defaultBranch, baseOID string, formerKeys []string) ([]string, error) {
+	return m.ChangedPathsFor(ctx, repoName, "", issueKey, branch, defaultBranch, baseOID, formerKeys)
+}
+
+// ChangedPathsFor returns the changed file paths accepting neutral or key-based issue branches.
+func (m *Manager) ChangedPathsFor(ctx context.Context, repoName, issueID, issueKey, branch, defaultBranch, baseOID string, formerKeys []string) ([]string, error) {
 	unlock := m.lockRepo(repoName)
 	defer unlock()
 
-	repoPath, mergeBase, headOID, ok, err := m.branchMergeBase(ctx, repoName, issueKey, branch, defaultBranch, baseOID, formerKeys)
+	repoPath, mergeBase, headOID, ok, err := m.branchMergeBase(ctx, repoName, issueID, issueKey, branch, defaultBranch, baseOID, formerKeys)
 	if err != nil || !ok {
 		return nil, err
 	}

@@ -447,7 +447,7 @@ func (s *Service) afterStatusToReview(ctx context.Context, q *store.Q, a Actor, 
 	if err != nil {
 		return err
 	}
-	if ok, err := isValidIssueBranch(ctx, q, p, is.Number, branch); err != nil {
+	if ok, err := isValidIssueBranch(ctx, q, is.ID, "", "", branch); err != nil {
 		return err
 	} else if !ok {
 		branch = ""

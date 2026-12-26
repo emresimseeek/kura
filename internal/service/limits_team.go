@@ -31,10 +31,11 @@ const (
 )
 
 const (
-	waitOldRunner  = "Waiting: the runner needs Kura 2.2 or newer for this job, update it"
-	waitDayLimit   = "Waiting: daily token limit reached"
-	waitMonthLimit = "Waiting: monthly token limit reached"
-	waitQuietHours = "Waiting for quiet hours to end"
+	waitOldRunner           = "Waiting: the runner needs Kura 2.2 or newer for this job, update it"
+	waitNeutralBranchRunner = "Waiting: the runner needs Kura 2.3 or newer for a neutral branch in a public repository, update it"
+	waitDayLimit            = "Waiting: daily token limit reached"
+	waitMonthLimit          = "Waiting: monthly token limit reached"
+	waitQuietHours          = "Waiting for quiet hours to end"
 )
 
 var quietWeekdays = []string{"mon", "tue", "wed", "thu", "fri", "sat", "sun"}

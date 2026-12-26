@@ -134,15 +134,15 @@ func (r *Runner) runWorktreeAction(ctx context.Context, act WorktreeAction) {
 				return
 			}
 		} else {
-			if n := r.repo.CountUnpushedCommits(ctx, rec.RepoName, rec.IssueKey, rec.Branch, rec.DefaultBranch, rec.BaseOID, rec.RemoteOID, rec.FormerKeys); n > act.Commits {
+			if n := r.repo.CountUnpushedCommitsFor(ctx, rec.RepoName, rec.IssueID, rec.IssueKey, rec.Branch, rec.DefaultBranch, rec.BaseOID, rec.RemoteOID, rec.FormerKeys); n > act.Commits {
 				report(false, "The worktree has more unpushed commits than were confirmed")
 				return
 			}
 			var err error
 			if r.hasOtherWorktreeForBranch(key, rec.RepoName, rec.Branch) {
-				_, err = r.repo.ForceRemoveWorktreeKeepRef(ctx, rec.RepoName, rec.IssueKey, rec.storageKey(), rec.Branch, rec.DefaultBranch, rec.FormerKeys)
+				_, err = r.repo.ForceRemoveWorktreeKeepRefFor(ctx, rec.RepoName, rec.IssueID, rec.IssueKey, rec.storageKey(), rec.Branch, rec.DefaultBranch, rec.FormerKeys)
 			} else {
-				_, err = r.repo.ForceRemoveWorktreeAt(ctx, rec.RepoName, rec.IssueKey, rec.storageKey(), rec.Branch, rec.DefaultBranch, rec.FormerKeys)
+				_, err = r.repo.ForceRemoveWorktreeAtFor(ctx, rec.RepoName, rec.IssueID, rec.IssueKey, rec.storageKey(), rec.Branch, rec.DefaultBranch, rec.FormerKeys)
 			}
 			if err != nil {
 				report(false, err.Error())
@@ -181,6 +181,7 @@ func (r *Runner) runWorktreeAction(ctx context.Context, act WorktreeAction) {
 			CloneURL:          cloneURL,
 			DefaultBranch:     rec.DefaultBranch,
 			Branch:            rec.Branch,
+			IssueID:           rec.IssueID,
 			IssueKey:          rec.IssueKey,
 			FormerKeys:        rec.FormerKeys,
 			BaseOID:           rec.BaseOID,

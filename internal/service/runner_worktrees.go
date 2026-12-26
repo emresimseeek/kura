@@ -254,7 +254,15 @@ func (s *Service) RunnerWorktreeGitToken(ctx context.Context, ra RunnerActor, ac
 			return err
 		}
 		target, _, err = s.loadJobGitTarget(ctx, q, acc.Project, latestJob, is)
-		return err
+		if err != nil {
+			return err
+		}
+		if ok, vErr := isValidIssueBranch(ctx, q, is.ID, target.RepoID, target.DefaultBranch, act.Branch); vErr != nil {
+			return vErr
+		} else if !ok {
+			return fail(http.StatusConflict, "wrong_state", "The branch does not match the branch Kura keeps for this issue")
+		}
+		return nil
 	})
 	if err != nil {
 		return out, err
