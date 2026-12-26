@@ -9,6 +9,20 @@ import { openIssue } from "@/features/issues";
 import { useWorkspace } from "@/features/shell";
 import { gitNotice, runnerNotice } from "./notification-text";
 
+const standaloneQuestionKinds = new Set([
+  "agent.asked",
+  "agent.answered",
+  "agent.withdrew",
+  "agent.passed_question",
+  "agent.passed_plan",
+  "agent.messaged",
+  "question.answered",
+  "question.corrected",
+  "question.plan_decided",
+  "question.asked_back",
+  "question.closed",
+]);
+
 /** Marks a notification as read and opens what it is about. */
 export function useOpenNotification(): (item: Notification) => void {
   const here = useWorkspace();
@@ -58,7 +72,15 @@ export function useOpenNotification(): (item: Notification) => void {
       void navigate({ to: "/settings/admin/system" });
       return;
     }
-    const { kind, issue_id: issue, page_id: page, workspace_id: workspaceId } = item.event;
+    const {
+      kind,
+      issue_id: issue,
+      page_id: page,
+      project_id: projectId,
+      workspace_id: workspaceId,
+      field,
+      new_value: newValue,
+    } = item.event;
     if (kind === "repository.moved") {
       const slug = workspaces.find((workspace) => workspace.id === workspaceId)?.slug;
       if (slug && item.key) {
@@ -69,5 +91,37 @@ export function useOpenNotification(): (item: Notification) => void {
     if (issue && workspaceId === here.id) openIssue(issue);
     else if (issue) void navigate({ to: "/i/$ref", params: { ref: issue } });
     else if (page) void navigate({ to: "/p/$id", params: { id: page } });
+    else if (standaloneQuestionKinds.has(kind)) {
+      const slug = workspaces.find((workspace) => workspace.id === workspaceId)?.slug ?? here.slug;
+      const waitsForCaller =
+        kind === "agent.asked" ||
+        kind === "question.asked_back" ||
+        (kind === "agent.answered" && field === "ask_back");
+      if (waitsForCaller || !projectId) {
+        void navigate({ to: "/w/$slug/needs-you", params: { slug } });
+        return;
+      }
+      const openTalk = (targetSlug: string, projectKey: string) =>
+        void navigate({
+          to: "/w/$slug/p/$projectKey/agents",
+          params: { slug: targetSlug, projectKey },
+          search: { tab: "talk", question: newValue || undefined },
+        });
+      const local = projects.find((project) => project.id === projectId);
+      if (local) {
+        openTalk(here.slug, local.key);
+        return;
+      }
+      void atHand(queryClient, projectQuery(projectId)).then(
+        (project) => {
+          const place = workspaces.find((workspace) => workspace.id === project.workspace_id);
+          if (place) openTalk(place.slug, project.key);
+          else void navigate({ to: "/w/$slug/needs-you", params: { slug } });
+        },
+        () => {
+          void navigate({ to: "/w/$slug/needs-you", params: { slug } });
+        },
+      );
+    }
   };
 }

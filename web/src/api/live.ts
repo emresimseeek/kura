@@ -73,6 +73,33 @@ export function staleKeys(message: LiveMessage): QueryKey[] {
       return project ? [keys.issueTemplates(project)] : [];
     case "talk.changed":
       return project ? [keys.projectTalks(project)] : [];
+    case "question.updated":
+    case "question.answered":
+    case "question.corrected":
+    case "question.plan_decided":
+    case "question.asked_back":
+    case "question.closed":
+      if (!message.issue_id && !message.page_id) {
+        return [
+          keys.needsYou(workspace),
+          ["question"],
+          ...(project ? [keys.projectTalks(project)] : []),
+        ];
+      }
+      break;
+    case "agent.asked":
+    case "agent.answered":
+    case "agent.withdrew":
+    case "agent.passed_question":
+    case "agent.messaged":
+      if (!message.issue_id && !message.page_id) {
+        return [
+          keys.needsYou(workspace),
+          ["question"],
+          ...(project ? [keys.projectTalks(project)] : []),
+        ];
+      }
+      break;
     case "git.updated":
       // An account, a connected repository, or what was read from it.
       return project
@@ -177,7 +204,9 @@ function needsYouMayChange(
   after: IssueDetail,
   kinds: Set<string>,
 ): boolean {
-  if ([...kinds].some((kind) => kind.startsWith("agent."))) return true;
+  if ([...kinds].some((kind) => kind.startsWith("agent.") || kind.startsWith("question."))) {
+    return true;
+  }
   const needs = queryClient.getQueryData<NeedsYou>(keys.needsYou(workspace));
   const prev = before ?? needs?.items.find((item) => item.issue.id === after.id)?.issue;
   if (!prev) {
@@ -333,6 +362,8 @@ function refreshAround(
   refresh(["page"]);
   // A new link says only that its issues have changed.
   if (project) refresh(keys.issueLinks(workspace, project));
+  // Marking an issue question seen sends question.updated without talk.changed.
+  if (project && kinds.has("question.updated")) refresh(keys.projectTalks(project));
   if (projects.size > 0) {
     refresh(keys.projects(workspace));
     for (const id of projects) refresh(keys.project(id), true);

@@ -2409,12 +2409,19 @@ export interface Need {
   talk_agent_id?: string;
 }
 
+export interface NeedQuestion extends Question {
+  /** Key of the issue when this non-holding question was asked on someone else's issue. */
+  issue_key?: string;
+  /** Title of the issue when this non-holding question was asked on someone else's issue. */
+  issue_title?: string;
+}
+
 export interface NeedsYou {
   /** Of all of them. The answer holds the first ones. */
   total: number;
   items: Need[];
-  /** Open questions without an issue waiting for the caller. Counted in total. */
-  questions?: Question[];
+  /** Open questions that hold no issue and wait for the caller, with or without an issue. Counted in total. */
+  questions?: NeedQuestion[];
   /** Projects with a box in which something waits. Not in the total. A stored answer may lack it. */
   github?: GitNeed[];
   /** Runner, program, proposal, and brain items waiting for the caller. Not in the total. */

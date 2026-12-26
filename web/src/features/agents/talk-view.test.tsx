@@ -701,4 +701,116 @@ describe("TalkView waiters and agent messages", () => {
       ).toBe(true);
     });
   });
+
+  it("renders standalone questions without an issue, follow-up texts, closed reason, and agent answer correction", async () => {
+    const qAnswered: Question = {
+      id: "q-standalone-done",
+      kind: "question",
+      issue_id: null,
+      project_id: "p1",
+      asked_by: "solo",
+      imported_name: null,
+      body: "Which format should exports use?",
+      explanation: "",
+      options: ["CSV", "JSON"],
+      state: "answered",
+      answer: "CSV",
+      approved: null,
+      answered_by: "lead",
+      answered_name: null,
+      comment_id: null,
+      for_person: true,
+      to_user_id: "u1",
+      texts: [
+        {
+          id: "t1",
+          question_id: "q-standalone-done",
+          author_id: "u1",
+          imported_name: null,
+          body: "Does it need Excel support?",
+          created_at: 2_500,
+        },
+      ],
+      created_at: 2_000,
+      closed_at: 3_000,
+    };
+    const qClosed: Question = {
+      ...qAnswered,
+      id: "q-standalone-closed",
+      state: "closed",
+      answer: null,
+      answered_by: null,
+      closed_reason: "issue_taken",
+      texts: [],
+      created_at: 1_000,
+      closed_at: 1_500,
+    };
+    const calls = mockApi({
+      "GET /me": { id: "u1", name: "Emre", email: "emre@example.com", kind: "human" },
+      "GET /workspaces/w1/people": [
+        { id: "u1", name: "Emre", kind: "human" },
+        { id: "lead", name: "Lead", kind: "agent" },
+        { id: "solo", name: "Solo", kind: "agent" },
+      ],
+      "GET /projects/p1/talks/solo/messages": [
+        makeMessage({
+          id: "q-q-standalone-done",
+          job_id: "",
+          kind: "question",
+          agent_id: "solo",
+          agent_name: "Solo",
+          question: qAnswered,
+          created_at: 2_000,
+        }),
+        makeMessage({
+          id: "q-q-standalone-closed",
+          job_id: "",
+          kind: "question",
+          agent_id: "solo",
+          agent_name: "Solo",
+          question: qClosed,
+          created_at: 1_000,
+        }),
+      ],
+      "POST /questions/q-standalone-done/answer": {
+        ...qAnswered,
+        answer: "JSON",
+        answered_by: "u1",
+      },
+    });
+
+    renderWithClient(
+      <TalkView
+        workspaceId="w1"
+        slug="acme"
+        projectId="p1"
+        node={{ ...leadNode, agent_id: "solo", role: "Solo", has_setup: false }}
+        talkJob={null}
+        canWrite
+        canManage
+        proposals={[]}
+        onOpenRun={vi.fn()}
+      />,
+    );
+
+    expect(await screen.findByText("Which format should exports use?")).toBeInTheDocument();
+    expect(screen.getByText("Does it need Excel support?")).toBeInTheDocument();
+    expect(screen.getByText("Closed — issue taken by someone else")).toBeInTheDocument();
+
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "Correct answer" }));
+    await user.type(screen.getByLabelText("Corrected answer"), "JSON");
+    await user.click(screen.getByRole("button", { name: "Save correction" }));
+
+    await waitFor(() => {
+      expect(
+        calls.some(
+          (c) =>
+            c.method === "POST" &&
+            c.path === "/questions/q-standalone-done/answer" &&
+            JSON.stringify(c.body) === JSON.stringify({ answer: "JSON" }),
+        ),
+      ).toBe(true);
+    });
+  });
 });

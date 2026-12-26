@@ -1,7 +1,13 @@
 import type { Notification } from "@/api/types";
 import { setLocale } from "@/i18n";
 import { formatBytes } from "@/lib/format";
-import { gitNotice, noticeText, notificationTitle, runnerNotice } from "./notification-text";
+import {
+  gitNotice,
+  noticeText,
+  notificationText,
+  notificationTitle,
+  runnerNotice,
+} from "./notification-text";
 
 const now = Date.UTC(2026, 0, 15, 9);
 
@@ -273,5 +279,30 @@ describe("runner notices", () => {
     const diskLow = makeNotice("runner.disk_low", { runner_id: "r-1", runner: "box" });
     expect(gitNotice(diskLow)).toBeUndefined();
     expect(runnerNotice(diskLow)).toEqual({ runner_id: "r-1", runner: "box" });
+  });
+});
+
+describe("question and agent message notices", () => {
+  it("formats all new question kinds and safely falls back for unknown kinds", () => {
+    setLocale("en");
+    expect(notificationText(makeNotice("question.answered"))).toBe("answered a question");
+    expect(notificationText(makeNotice("question.corrected"))).toBe("corrected an answer");
+    expect(notificationText(makeNotice("question.plan_decided"))).toBe("decided on a plan");
+    expect(notificationText(makeNotice("question.asked_back"))).toBe("asked back on a question");
+    expect(notificationText(makeNotice("question.closed"))).toBe("closed a question");
+    expect(notificationText(makeNotice("agent.messaged"))).toBe("sent a message to an agent");
+    expect(notificationText(makeNotice("future.unknown_kind"))).toBe("made a change");
+    expect(notificationText(makeNotice("toString"))).toBe("made a change");
+    expect(notificationTitle(makeNotice("question.answered", undefined, ""))).toBe("Question");
+
+    setLocale("tr");
+    expect(notificationText(makeNotice("question.answered"))).toBe("bir soruyu yanıtladı");
+    expect(notificationText(makeNotice("question.corrected"))).toBe("bir yanıtı düzeltti");
+    expect(notificationText(makeNotice("question.plan_decided"))).toBe("bir planı karara bağladı");
+    expect(notificationText(makeNotice("question.asked_back"))).toBe("soruyla ilgili geri sordu");
+    expect(notificationText(makeNotice("question.closed"))).toBe("bir soruyu kapattı");
+    expect(notificationText(makeNotice("agent.messaged"))).toBe("bir agent'a mesaj gönderdi");
+    expect(notificationText(makeNotice("future.unknown_kind"))).toBe("değişiklik yaptı");
+    expect(notificationTitle(makeNotice("question.closed", undefined, ""))).toBe("Soru");
   });
 });

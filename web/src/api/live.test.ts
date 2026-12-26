@@ -28,6 +28,27 @@ describe("staleKeys", () => {
     ).toEqual([keys.projectTalks("p")]);
   });
 
+  it("refreshes needs you, talks, and kept questions for standalone question events", () => {
+    for (const kind of [
+      "question.updated",
+      "question.answered",
+      "question.corrected",
+      "question.plan_decided",
+      "question.asked_back",
+      "question.closed",
+      "agent.asked",
+      "agent.answered",
+      "agent.withdrew",
+      "agent.messaged",
+    ]) {
+      expect(staleKeys({ kind, workspace_id: "w", project_id: "p" })).toEqual([
+        keys.needsYou("w"),
+        ["question"],
+        keys.projectTalks("p"),
+      ]);
+    }
+  });
+
   it("covers what waits from GitHub when a repository was read", () => {
     const stale = staleKeys({ kind: "repository.read", workspace_id: "w", project_id: "p" });
     expect(stale).toContainEqual(["github-box", "p"]);

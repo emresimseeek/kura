@@ -6,7 +6,16 @@ import type { Question, TalkMessage, TalkNoAnswerReason } from "@/api/types";
 import { Markdown } from "@/components/editor";
 import { RelativeTime } from "@/components/relative-time";
 import { PlanDecision, PlanText } from "@/features/issues/detail/plan";
-import { Answers, cardClass, ForPersonLine } from "@/features/issues/detail/question";
+import {
+  Answers,
+  cardClass,
+  ForPersonLine,
+  QuestionResult,
+  QuestionStateLine,
+  QuestionTexts,
+  useQuestionPerspective,
+  useQuestionSeen,
+} from "@/features/issues/detail/question";
 import { t as defaultT } from "@/i18n";
 import { creditName } from "@/lib/credit";
 import { cn } from "@/lib/utils";
@@ -165,6 +174,8 @@ function TalkQuestionItem({
   const open = question.state === "open";
   const forPersonLookup = { user: findUser };
   const answeredBy = creditName(findUser(question.answered_by), question.answered_name);
+  const perspective = useQuestionPerspective(question, workspaceId, writable);
+  const seenRef = useQuestionSeen(question, perspective.canMarkSeen);
   const frameClass = cn(
     open ? cardClass : "grid min-w-0 grid-cols-1 gap-2 rounded-lg border px-3.5 py-2.5",
     highlighted && "ring-2 ring-ring",
@@ -182,6 +193,7 @@ function TalkQuestionItem({
           );
     return (
       <section
+        ref={seenRef}
         id={`talk-question-${question.id}`}
         aria-labelledby={headingId}
         data-talk-message-kind="plan"
@@ -214,6 +226,7 @@ function TalkQuestionItem({
 
   return (
     <section
+      ref={seenRef}
       id={`talk-question-${question.id}`}
       aria-labelledby={headingId}
       data-talk-message-kind="question"
@@ -232,38 +245,43 @@ function TalkQuestionItem({
           className="shrink-0 text-xs leading-5"
         />
       </div>
-      <div className="font-medium">
+      <div className="min-w-0 font-medium wrap-anywhere">
         <Markdown value={question.body} workspaceId={workspaceId} />
       </div>
       {open && <ForPersonLine question={question} lookup={forPersonLookup} />}
-      {open && question.explanation && (
-        <Markdown value={question.explanation} workspaceId={workspaceId} />
+      {open && (
+        <QuestionStateLine question={question} lookup={forPersonLookup} perspective={perspective} />
       )}
+      {open && question.explanation && (
+        <div className="min-w-0 wrap-anywhere">
+          <Markdown value={question.explanation} workspaceId={workspaceId} />
+        </div>
+      )}
+      <QuestionTexts texts={question.texts} workspaceId={workspaceId} lookup={forPersonLookup} />
       {open ? (
-        writable ? (
-          <Answers key={question.id} question={question} />
-        ) : (
+        perspective.canAnswer ? (
+          <Answers
+            key={question.id}
+            question={question}
+            mode={perspective.answerMode}
+            canAskBack={perspective.canAskBack}
+          />
+        ) : !perspective.waitsForAsker ? (
           <ul className="grid list-disc gap-1 pl-5">
             {question.options.map((option) => (
-              <li key={option}>{option}</li>
+              <li key={option} className="wrap-anywhere">
+                {option}
+              </li>
             ))}
           </ul>
-        )
-      ) : question.state === "answered" ? (
-        <div className="grid gap-1 border-t pt-2 text-sm">
-          <p className="text-muted-foreground text-xs">
-            {defaultT("agents.talk.questionAnsweredBy", { name: answeredBy })}
-          </p>
-          <Markdown value={question.answer ?? ""} workspaceId={workspaceId} />
-        </div>
+        ) : null
       ) : (
-        <p className="text-muted-foreground text-xs">
-          {defaultT(
-            question.state === "withdrawn"
-              ? "agents.talk.questionWithdrawn"
-              : "agents.talk.questionClosed",
-          )}
-        </p>
+        <QuestionResult
+          question={question}
+          workspaceId={workspaceId}
+          lookup={forPersonLookup}
+          perspective={perspective}
+        />
       )}
     </section>
   );

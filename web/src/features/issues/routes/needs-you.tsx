@@ -1,10 +1,13 @@
+import { useQuery } from "@tanstack/react-query";
 import { Link, useSearch } from "@tanstack/react-router";
 import { Bot, Hand, Server } from "lucide-react";
-import { Fragment, useMemo } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
+import { useAccount } from "@/api/account";
+import { api } from "@/api/client";
 import { useFindUser } from "@/api/members";
 import { useNeedsYou } from "@/api/needs-you";
 import { useProjects } from "@/api/projects";
-import type { AgentNeed, GitNeed, Need, NeedReason } from "@/api/types";
+import type { AgentNeed, GitNeed, Need, NeedQuestion, NeedReason, Question } from "@/api/types";
 import { Markdown } from "@/components/editor";
 import { EmptyState } from "@/components/empty-state";
 import { ErrorState } from "@/components/error-state";
@@ -18,12 +21,20 @@ import { waitingText } from "@/features/github-issues/box-line";
 import { TopBar, useWorkspace } from "@/features/shell";
 import { t } from "@/i18n";
 import { creditName } from "@/lib/credit";
+import { readDraft } from "@/lib/drafts";
 import { formatNumber, formatRelative } from "@/lib/format";
 import { personName } from "@/lib/person";
 import { cn } from "@/lib/utils";
 import { AgentActions } from "../detail/agent-actions";
 import { PlanDecision, PlanText } from "../detail/plan";
-import { Answers } from "../detail/question";
+import {
+  Answers,
+  QuestionResult,
+  QuestionStateLine,
+  QuestionTexts,
+  useQuestionPerspective,
+  useQuestionSeen,
+} from "../detail/question";
 import { Controls, PanelLink } from "../marks";
 import { needRowClass, touchRowClass } from "../measures";
 import { openIssue } from "../open-issue";
@@ -42,15 +53,75 @@ const groups: {
   { name: "status", of: ["status"] },
 ];
 
+/** Finds the project behind a non-holding question, whether standalone or on someone else's issue. */
+function projectOfQuestion<T extends { id: string; key: string }>(
+  question: NeedQuestion,
+  projects: T[] | undefined,
+): T | undefined {
+  if (!projects) return undefined;
+  if (question.project_id) return projects.find(({ id }) => id === question.project_id);
+  if (!question.issue_key) return undefined;
+  const dash = question.issue_key.lastIndexOf("-");
+  if (dash <= 0) return undefined;
+  const key = question.issue_key.slice(0, dash);
+  return projects.find((project) => project.key === key);
+}
+
 /** What cannot go on without the person. An entry leaves when it is settled, not when it was seen. */
 export default function NeedsYouRoute() {
   const workspace = useWorkspace();
+  const account = useAccount();
   const needs = useNeedsYou(workspace.id);
   const { data } = needs;
   const items = data?.items ?? noNeeds;
+  const loose = data?.questions ?? noQuestions;
   const boxes = data?.github ?? [];
   const agents = data?.agents ?? [];
   const follow = useIssueKeys(useMemo(() => items.map(({ issue }) => issue), [items]));
+  const [keptIds, setKeptIds] = useState<NeedQuestion[]>([]);
+  const seenQuestionsRef = useRef<Map<string, NeedQuestion>>(new Map());
+  const sentByMeRef = useRef<Set<string>>(new Set());
+
+  // When a question disappears while the user has an unsent draft (answered elsewhere), keep it visible.
+  useEffect(() => {
+    if (!data) return;
+    const current = new Map<string, NeedQuestion>();
+    for (const q of loose) current.set(q.id, q);
+    for (const item of items) {
+      if (item.question && item.reason === "question") {
+        current.set(item.question.id, {
+          ...item.question,
+          issue_key: item.issue.key,
+          issue_title: item.issue.title,
+        });
+      }
+    }
+    const vanished: NeedQuestion[] = [];
+    for (const [id, prev] of seenQuestionsRef.current) {
+      if (current.has(id)) continue;
+      if (sentByMeRef.current.delete(id)) continue;
+      const draft = readDraft<string>(`${account.id}.answer.${id}`);
+      if (draft?.trim()) vanished.push(prev);
+    }
+    seenQuestionsRef.current = current;
+    if (vanished.length > 0) {
+      setKeptIds((prev) => {
+        const known = new Set(prev.map((q) => q.id));
+        const next = [...prev];
+        for (const q of vanished) {
+          if (!known.has(q.id)) next.push(q);
+        }
+        return next;
+      });
+    }
+  }, [account.id, data, items, loose]);
+
+  const keptActive = keptIds.filter(
+    (q) =>
+      !loose.some((cur) => cur.id === q.id) && !items.some((item) => item.question?.id === q.id),
+  );
+  const shownCount = items.length + loose.length + agents.length;
+  const totalCount = data?.total ?? 0;
 
   return (
     <>
@@ -60,36 +131,63 @@ export default function NeedsYouRoute() {
         {needs.isError && !data && (
           <ErrorState error={needs.error} onRetry={() => void needs.refetch()} />
         )}
-        {data && items.length + boxes.length + agents.length === 0 && (
-          <EmptyState
-            icon={Hand}
-            title={t("issues.needs.empty")}
-            description={t("issues.needs.emptyDescription")}
-          />
-        )}
+        {data &&
+          items.length + loose.length + keptActive.length + boxes.length + agents.length === 0 && (
+            <EmptyState
+              icon={Hand}
+              title={t("issues.needs.empty")}
+              description={t("issues.needs.emptyDescription")}
+            />
+          )}
         {groups.map(({ name, of }) => {
           const group = items.filter(({ reason }) => of.includes(reason));
-          if (group.length === 0) return null;
+          const extraQuestions = name === "question" ? loose : noQuestions;
+          const keptQuestions = name === "question" ? keptActive : noQuestions;
+          const count = group.length + extraQuestions.length;
+          if (count === 0 && keptQuestions.length === 0) return null;
           // The last group that is shown goes on after the last entry.
           const isCut =
-            data && data.total > items.length + agents.length && group.at(-1) === items.at(-1);
+            data &&
+            totalCount > shownCount &&
+            (group.length > 0 ? group.at(-1) === items.at(-1) : items.length === 0);
           return (
             <section key={name}>
               <GroupHeader
                 title={t(`issues.needs.group.${name}`)}
-                facts={<span>{`${formatNumber(group.length)}${isCut ? "+" : ""}`}</span>}
+                facts={<span>{`${formatNumber(count)}${isCut ? "+" : ""}`}</span>}
               />
               <ul className="divide-y border-b">
                 {group.map((need) => (
-                  <NeedRow key={need.issue.id} need={need} onSettle={follow} />
+                  <NeedRow
+                    key={need.issue.id}
+                    need={need}
+                    onSettle={follow}
+                    onQuestionAnswered={(id) => sentByMeRef.current.add(id)}
+                  />
+                ))}
+                {extraQuestions.map((question) => (
+                  <NeedQuestionRow
+                    key={question.id}
+                    question={question}
+                    onAnswered={() => sentByMeRef.current.add(question.id)}
+                  />
+                ))}
+                {keptQuestions.map((question) => (
+                  <KeptQuestionRow
+                    key={`kept:${question.id}`}
+                    snapshot={question}
+                    onDismiss={() =>
+                      setKeptIds((prev) => prev.filter((item) => item.id !== question.id))
+                    }
+                  />
                 ))}
               </ul>
             </section>
           );
         })}
-        {data && data.total > items.length + agents.length && (
+        {data && totalCount > shownCount && (
           <p className="px-(--gutter) py-2 text-muted-foreground text-xs">
-            {t("issues.needs.cutOff", { shown: items.length, total: data.total })}
+            {t("issues.needs.cutOff", { shown: items.length + loose.length, total: totalCount })}
           </p>
         )}
         {agents.length > 0 && (
@@ -120,10 +218,178 @@ export default function NeedsYouRoute() {
   );
 }
 
+/** Shows a non-holding question (standalone or on someone else's issue) directly in Needs you. */
+function NeedQuestionRow({
+  question,
+  onAnswered,
+}: {
+  question: NeedQuestion;
+  onAnswered: () => void;
+}) {
+  const workspace = useWorkspace();
+  const findUser = useFindUser(workspace.id);
+  const projects = useProjects(workspace.id).data;
+  const project = projectOfQuestion(question, projects);
+  const { issue: openRef } = useSearch({ strict: false });
+  const open = Boolean(question.issue_key && openRef === question.issue_key);
+  const asker = creditName(findUser(question.asked_by), question.imported_name);
+  const lookup = { user: findUser };
+  const perspective = useQuestionPerspective(question, workspace.id, true);
+  const seenRef = useQuestionSeen(question, perspective.canMarkSeen);
+  const headingId = `need-q-${question.id}`;
+
+  const subtitleParts: React.ReactNode[] = [];
+  if (question.issue_key) subtitleParts.push(question.issue_key);
+  if (project) subtitleParts.push(project.name);
+  if (question.issue_key) {
+    subtitleParts.push(t("issues.needs.question", { name: asker }));
+  } else {
+    subtitleParts.push(t("issues.needs.noIssue"));
+  }
+
+  return (
+    <li
+      ref={seenRef}
+      data-need-question-id={question.id}
+      aria-labelledby={headingId}
+      className={cn(
+        "relative hover:bg-muted/60 keyboard:has-[a[data-row-link]:focus-visible]:ring-2 keyboard:has-[a[data-row-link]:focus-visible]:ring-ring keyboard:has-[a[data-row-link]:focus-visible]:ring-inset",
+        open && "bg-muted",
+      )}
+    >
+      <div className={needRowClass}>
+        <Bot aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
+        <div className="min-w-0 flex-1">
+          {question.issue_key ? (
+            <PanelLink
+              issueKey={question.issue_key}
+              data-row-link=""
+              aria-current={open || undefined}
+              className="block truncate outline-none after:absolute after:inset-0 focus-visible:ring-0"
+            >
+              <span id={headingId}>{question.issue_title || question.issue_key}</span>
+            </PanelLink>
+          ) : (
+            <span id={headingId} className="block truncate">
+              {t("issues.question.asks", { name: asker })}
+            </span>
+          )}
+          <p className="flex min-w-0 flex-wrap items-center gap-x-1.5 text-muted-foreground text-xs tabular-nums">
+            <span className="min-w-0 truncate">{subtitleParts.join(" · ")}</span>
+            <span aria-hidden="true" className="shrink-0">
+              ·
+            </span>
+            <RelativeTime short value={question.created_at} className="shrink-0" />
+          </p>
+        </div>
+      </div>
+      <div className="relative z-10 ml-6 grid min-w-0 grid-cols-1 gap-3 px-(--gutter) pt-1 pb-4">
+        <div className="min-w-0 font-medium wrap-anywhere">
+          <Markdown value={question.body} workspaceId={workspace.id} />
+        </div>
+        <QuestionStateLine question={question} lookup={lookup} perspective={perspective} />
+        {question.explanation && (
+          <div className="min-w-0 wrap-anywhere">
+            <Markdown value={question.explanation} workspaceId={workspace.id} />
+          </div>
+        )}
+        <QuestionTexts texts={question.texts} workspaceId={workspace.id} lookup={lookup} />
+        {perspective.canAnswer ? (
+          <Answers
+            key={question.id}
+            question={question}
+            mode={perspective.answerMode}
+            canAskBack={perspective.canAskBack}
+            onSuccess={onAnswered}
+          />
+        ) : !perspective.waitsForAsker ? (
+          <ul className="grid list-disc gap-1 pl-5">
+            {question.options.map((option) => (
+              <li key={option} className="wrap-anywhere">
+                {option}
+              </li>
+            ))}
+          </ul>
+        ) : null}
+      </div>
+    </li>
+  );
+}
+
+/** Keeps a question visible in Needs you after someone else answered it while the user was typing. */
+function KeptQuestionRow({
+  snapshot,
+  onDismiss,
+}: {
+  snapshot: NeedQuestion;
+  onDismiss: () => void;
+}) {
+  const workspace = useWorkspace();
+  const findUser = useFindUser(workspace.id);
+  const projects = useProjects(workspace.id).data;
+  const project = projectOfQuestion(snapshot, projects);
+  const latest = useQuery({
+    queryKey: ["question", snapshot.id],
+    queryFn: ({ signal }) => api.get<Question>(`/questions/${snapshot.id}`, undefined, signal),
+  });
+  const question = latest.data ?? snapshot;
+  const asker = creditName(findUser(question.asked_by), question.imported_name);
+  const lookup = { user: findUser };
+  const perspective = useQuestionPerspective(question, workspace.id, true);
+
+  return (
+    <li data-need-kept-question-id={snapshot.id} className="relative">
+      <div className={needRowClass}>
+        <Bot aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
+        <div className="min-w-0 flex-1">
+          {snapshot.issue_key ? (
+            <PanelLink issueKey={snapshot.issue_key} className="block truncate outline-none">
+              {snapshot.issue_title || snapshot.issue_key}
+            </PanelLink>
+          ) : (
+            <span className="block truncate">{t("issues.question.asks", { name: asker })}</span>
+          )}
+          <p className="truncate text-muted-foreground text-xs tabular-nums">
+            {[snapshot.issue_key, project?.name, !snapshot.issue_key && t("issues.needs.noIssue")]
+              .filter(Boolean)
+              .join(" · ")}
+          </p>
+        </div>
+        <Controls className={cn("gap-2", touchRowClass)}>
+          <Button variant="ghost" size="sm" onClick={onDismiss}>
+            {t("issues.needs.questionDismiss")}
+          </Button>
+        </Controls>
+      </div>
+      <div className="relative z-10 ml-6 grid min-w-0 grid-cols-1 gap-3 px-(--gutter) pt-1 pb-4">
+        <div className="min-w-0 font-medium wrap-anywhere">
+          <Markdown value={question.body} workspaceId={workspace.id} />
+        </div>
+        <QuestionTexts texts={question.texts} workspaceId={workspace.id} lookup={lookup} />
+        <QuestionResult
+          question={question}
+          workspaceId={workspace.id}
+          lookup={lookup}
+          perspective={perspective}
+        />
+      </div>
+    </li>
+  );
+}
+
 /** onSettle gives the focus to the next entry once this one is gone. */
-function NeedRow({ need, onSettle }: { need: Need; onSettle: (id: string) => void }) {
+function NeedRow({
+  need,
+  onSettle,
+  onQuestionAnswered,
+}: {
+  need: Need;
+  onSettle: (id: string) => void;
+  onQuestionAnswered: (questionId: string) => void;
+}) {
   const { reason, issue, question, since, talk_agent_id: talkAgentId } = need;
   const workspace = useWorkspace();
+  const findUser = useFindUser(workspace.id);
   const project = useProjects(workspace.id).data?.find(({ id }) => id === issue.project_id);
   const { issue: openRef } = useSearch({ strict: false });
   const open = openRef === issue.key || openRef === issue.id;
@@ -201,26 +467,73 @@ function NeedRow({ need, onSettle }: { need: Need; onSettle: (id: string) => voi
       </div>
       {question && (
         // Its text can be selected, so the link lies below it.
-        <div className="relative z-10 ml-6 grid grid-cols-1 gap-3 px-(--gutter) pt-1 pb-4">
+        <div className="relative z-10 ml-6 grid min-w-0 grid-cols-1 gap-3 px-(--gutter) pt-1 pb-4">
           {reason === "plan" ? (
             <Fragment key={question.id}>
               <PlanText text={question.body} workspaceId={workspace.id} />
               <PlanDecision plan={question} onSend={settle} />
             </Fragment>
           ) : (
-            <>
-              <div className="font-medium">
-                <Markdown value={question.body} workspaceId={workspace.id} />
-              </div>
-              {question.explanation && (
-                <Markdown value={question.explanation} workspaceId={workspace.id} />
-              )}
-              <Answers key={question.id} question={question} onSend={settle} />
-            </>
+            <NeedIssueQuestion
+              question={question}
+              lookup={{ user: findUser }}
+              workspaceId={workspace.id}
+              onSend={settle}
+              onAnswered={() => onQuestionAnswered(question.id)}
+            />
           )}
         </div>
       )}
     </li>
+  );
+}
+
+function NeedIssueQuestion({
+  question,
+  lookup,
+  workspaceId,
+  onSend,
+  onAnswered,
+}: {
+  question: Question;
+  lookup: { user: ReturnType<typeof useFindUser> };
+  workspaceId: string;
+  onSend: () => void;
+  onAnswered: () => void;
+}) {
+  const perspective = useQuestionPerspective(question, workspaceId, true);
+  const seenRef = useQuestionSeen(question, perspective.canMarkSeen);
+  return (
+    <div ref={seenRef} className="grid min-w-0 grid-cols-1 gap-3">
+      <div className="min-w-0 font-medium wrap-anywhere">
+        <Markdown value={question.body} workspaceId={workspaceId} />
+      </div>
+      <QuestionStateLine question={question} lookup={lookup} perspective={perspective} />
+      {question.explanation && (
+        <div className="min-w-0 wrap-anywhere">
+          <Markdown value={question.explanation} workspaceId={workspaceId} />
+        </div>
+      )}
+      <QuestionTexts texts={question.texts} workspaceId={workspaceId} lookup={lookup} />
+      {perspective.canAnswer ? (
+        <Answers
+          key={question.id}
+          question={question}
+          mode={perspective.answerMode}
+          canAskBack={perspective.canAskBack}
+          onSend={onSend}
+          onSuccess={onAnswered}
+        />
+      ) : !perspective.waitsForAsker ? (
+        <ul className="grid list-disc gap-1 pl-5">
+          {question.options.map((option) => (
+            <li key={option} className="wrap-anywhere">
+              {option}
+            </li>
+          ))}
+        </ul>
+      ) : null}
+    </div>
   );
 }
 
@@ -404,3 +717,4 @@ function About({
 }
 
 const noNeeds: Need[] = [];
+const noQuestions: NeedQuestion[] = [];

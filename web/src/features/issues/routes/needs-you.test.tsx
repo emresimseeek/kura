@@ -1,0 +1,315 @@
+import { screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { NeedQuestion, NeedsYou, Question } from "@/api/types";
+import { setLocale } from "@/i18n";
+import {
+  instance,
+  makeAccount,
+  makeProject,
+  makeProjectDetail,
+  makeUser,
+  makeWorkspace,
+} from "@/test/fixtures";
+import { mockApi } from "@/test/mock-api";
+import { renderApp } from "@/test/render";
+
+const owner = makeUser({ id: "u-owner", name: "Nora" });
+const other = makeUser({ id: "u-other", name: "Mia" });
+const otherAgent = makeUser({ id: "a-mia", name: "Helper", kind: "agent" });
+const ownAgent = makeUser({ id: "a-nora", name: "Lead", kind: "agent" });
+
+function makeStandaloneQuestion(overrides: Partial<NeedQuestion> = {}): NeedQuestion {
+  return {
+    id: "q-standalone",
+    issue_id: null,
+    project_id: "project-1",
+    kind: "question",
+    asked_by: otherAgent.id,
+    imported_name: null,
+    body: "Which region should host the archive?",
+    explanation: "Only one bucket is needed.",
+    options: ["EU", "US"],
+    state: "open",
+    answer: null,
+    approved: null,
+    answered_by: null,
+    answered_name: null,
+    comment_id: null,
+    for_person: true,
+    to_user_id: owner.id,
+    holds: false,
+    waits_for_asker: false,
+    seen_at: null,
+    seen_by: null,
+    closed_reason: null,
+    texts: [],
+    created_at: Date.UTC(2026, 0, 15, 9),
+    closed_at: null,
+    ...overrides,
+  };
+}
+
+function setup(needs: NeedsYou, extra: Record<string, unknown> = {}) {
+  return mockApi({
+    "GET /instance": instance,
+    "GET /me": makeAccount({ id: owner.id, name: owner.name }),
+    "GET /workspaces": [makeWorkspace()],
+    "GET /workspaces/workspace-1/projects": [
+      makeProject({ id: "project-1", key: "NOVA", name: "Nova" }),
+    ],
+    "GET /workspaces/workspace-1/people": [owner, other, otherAgent, ownAgent],
+    "GET /workspaces/workspace-1/members": [
+      {
+        user: {
+          ...owner,
+          owner_id: null,
+          program_of: null,
+          email: "nora@example.com",
+          disabled_at: null,
+          created_at: 1,
+          updated_at: 1,
+          paused_at: null,
+          programs: [],
+          suggested_name: null,
+        },
+        role: "owner",
+        limited: false,
+        project_ids: [],
+      },
+      {
+        user: {
+          ...other,
+          owner_id: null,
+          program_of: null,
+          email: "mia@example.com",
+          disabled_at: null,
+          created_at: 1,
+          updated_at: 1,
+          paused_at: null,
+          programs: [],
+          suggested_name: null,
+        },
+        role: "member",
+        limited: false,
+        project_ids: [],
+      },
+      {
+        user: {
+          ...otherAgent,
+          owner_id: other.id,
+          owner_name: other.name,
+          program_of: null,
+          email: null,
+          disabled_at: null,
+          created_at: 1,
+          updated_at: 1,
+          paused_at: null,
+          programs: [],
+          suggested_name: null,
+        },
+        role: "member",
+        limited: false,
+        project_ids: [],
+      },
+      {
+        user: {
+          ...ownAgent,
+          owner_id: owner.id,
+          owner_name: owner.name,
+          program_of: null,
+          email: null,
+          disabled_at: null,
+          created_at: 1,
+          updated_at: 1,
+          paused_at: null,
+          programs: [],
+          suggested_name: null,
+        },
+        role: "member",
+        limited: false,
+        project_ids: [],
+      },
+    ],
+    "GET /workspaces/workspace-1/needs-you": needs,
+    "GET /projects/project-1": makeProjectDetail({ id: "project-1", key: "NOVA", name: "Nova" }),
+    ...extra,
+  });
+}
+
+afterEach(() => {
+  setLocale("en");
+});
+
+describe("Needs you questions", () => {
+  it("lists standalone and non-holding issue questions and allows answering or asking back", async () => {
+    const standalone = makeStandaloneQuestion();
+    const onIssue = makeStandaloneQuestion({
+      id: "q-issue",
+      issue_id: "issue-12",
+      project_id: null,
+      issue_key: "NOVA-12",
+      issue_title: "Export schedule",
+      body: "Include weekends?",
+      options: ["Yes", "No"],
+    });
+    const calls = setup(
+      { total: 2, items: [], questions: [standalone, onIssue], github: [], agents: [] },
+      {
+        "POST /questions/q-standalone/answer": {
+          ...standalone,
+          waits_for_asker: true,
+        },
+        "POST /questions/q-issue/answer": {
+          ...onIssue,
+          state: "answered",
+          answer: "Yes",
+        },
+      },
+    );
+
+    renderApp("/w/acme/needs-you");
+
+    expect(await screen.findByText("Which region should host the archive?")).toBeInTheDocument();
+    expect(screen.getByText("Include weekends?")).toBeInTheDocument();
+    expect(screen.getByText("Export schedule")).toBeInTheDocument();
+    expect(screen.getByText(/NOVA-12/)).toBeInTheDocument();
+
+    const user = userEvent.setup();
+    const inputs = screen.getAllByLabelText("Or in your own words");
+    const firstInput = inputs[0];
+    if (!firstInput) throw new Error("expected standalone answer textarea");
+    await user.type(firstInput, "Is Frankfurt okay?");
+    const askBackButtons = screen.getAllByRole("button", { name: "Ask back" });
+    const firstAskBack = askBackButtons[0];
+    if (!firstAskBack) throw new Error("expected ask back button");
+    await user.click(firstAskBack);
+
+    await waitFor(() => {
+      expect(
+        calls.some(
+          (call) =>
+            call.method === "POST" &&
+            call.path === "/questions/q-standalone/answer" &&
+            JSON.stringify(call.body) ===
+              JSON.stringify({ answer: "Is Frankfurt okay?", ask_back: true }),
+        ),
+      ).toBe(true);
+    });
+
+    await user.click(screen.getByRole("button", { name: "Yes" }));
+    await waitFor(() => {
+      expect(
+        calls.some(
+          (call) =>
+            call.method === "POST" &&
+            call.path === "/questions/q-issue/answer" &&
+            JSON.stringify(call.body) === JSON.stringify({ answer: "Yes" }),
+        ),
+      ).toBe(true);
+    });
+  });
+
+  it("hides the answer field when asked back to someone else, and keeps it for own agent", async () => {
+    const waitingOther = makeStandaloneQuestion({
+      id: "q-other",
+      asked_by: otherAgent.id,
+      waits_for_asker: true,
+      body: "Waiting on Mia side",
+    });
+    const waitingOwn = makeStandaloneQuestion({
+      id: "q-own",
+      asked_by: ownAgent.id,
+      waits_for_asker: true,
+      body: "Waiting on own agent",
+    });
+    setup({ total: 2, items: [], questions: [waitingOther, waitingOwn], github: [], agents: [] });
+
+    renderApp("/w/acme/needs-you");
+
+    expect(await screen.findByText("Waiting on Mia side")).toBeInTheDocument();
+    expect(screen.getByText("Asked back — waits for the asker to reply")).toBeInTheDocument();
+    expect(
+      screen.getByText("Asked back — waits for your agent to reply. You can still answer."),
+    ).toBeInTheDocument();
+    // Only the own-agent question renders an answer textarea.
+    expect(screen.getAllByLabelText("Or in your own words")).toHaveLength(1);
+  });
+
+  it("marks a visible question seen only when intersecting and visible", async () => {
+    const listeners: IntersectionObserverCallback[] = [];
+    class FakeObserver {
+      constructor(cb: IntersectionObserverCallback) {
+        listeners.push(cb);
+      }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    }
+    vi.stubGlobal("IntersectionObserver", FakeObserver);
+    const q = makeStandaloneQuestion({ id: "q-seen" });
+    const calls = setup(
+      { total: 1, items: [], questions: [q], github: [], agents: [] },
+      {
+        "POST /questions/q-seen/seen": {
+          ...q,
+          seen_at: Date.UTC(2026, 0, 15, 10),
+          seen_by: owner.id,
+        },
+      },
+    );
+
+    renderApp("/w/acme/needs-you");
+    expect(await screen.findByText("Which region should host the archive?")).toBeInTheDocument();
+    expect(calls.some((call) => call.path === "/questions/q-seen/seen")).toBe(false);
+
+    for (const cb of listeners) {
+      cb([{ isIntersecting: true } as IntersectionObserverEntry], {} as IntersectionObserver);
+    }
+    await waitFor(() => {
+      expect(
+        calls.some((call) => call.method === "POST" && call.path === "/questions/q-seen/seen"),
+      ).toBe(true);
+    });
+  });
+
+  it("keeps the user's draft and shows the external answer when a question disappears", async () => {
+    const q = makeStandaloneQuestion({ id: "q-race" });
+    const answered: Question = {
+      ...q,
+      state: "answered",
+      answer: "Use Frankfurt",
+      answered_by: other.id,
+      closed_at: Date.UTC(2026, 0, 15, 10),
+    };
+    let gone = false;
+    mockApi({
+      "GET /instance": instance,
+      "GET /me": makeAccount({ id: owner.id, name: owner.name }),
+      "GET /workspaces": [makeWorkspace()],
+      "GET /workspaces/workspace-1/projects": [
+        makeProject({ id: "project-1", key: "NOVA", name: "Nova" }),
+      ],
+      "GET /workspaces/workspace-1/people": [owner, other, otherAgent, ownAgent],
+      "GET /workspaces/workspace-1/needs-you": () =>
+        gone
+          ? { total: 0, items: [], questions: [], github: [], agents: [] }
+          : { total: 1, items: [], questions: [q], github: [], agents: [] },
+      "GET /questions/q-race": answered,
+    });
+
+    const user = userEvent.setup();
+    const { queryClient } = renderApp("/w/acme/needs-you");
+    const input = await screen.findByLabelText("Or in your own words");
+    await user.type(input, "Maybe Paris");
+
+    gone = true;
+    await queryClient.invalidateQueries({ queryKey: ["workspace", "workspace-1", "needs-you"] });
+
+    expect(await screen.findByText("Use Frankfurt")).toBeInTheDocument();
+    expect(screen.getByText("Maybe Paris")).toBeInTheDocument();
+    expect(
+      screen.getByText("This question changed while you were writing. Your text is kept:"),
+    ).toBeInTheDocument();
+  });
+});

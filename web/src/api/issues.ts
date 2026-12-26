@@ -761,13 +761,31 @@ export function useAgentAction() {
   );
 }
 
-/** Answers the question of an agent, which then goes on. The answer becomes a comment too. */
+/** Answers or asks back on a question, or corrects an agent's answer. */
 export function useAnswerQuestion() {
   return useIssueAction(
-    ({ id, answer }: { id: string; answer: string }) =>
-      api.post<Question>(`/questions/${id}/answer`, { answer }),
-    { extraKeys: [["talks"]] },
+    ({ id, answer, ask_back }: { id: string; answer: string; ask_back?: boolean }) =>
+      api.post<Question>(
+        `/questions/${id}/answer`,
+        ask_back ? { answer, ask_back: true } : { answer },
+      ),
+    { extraKeys: [["talks"], ["question"]] },
   );
+}
+
+/** Marks an open question seen once when the person who may answer really has it in view. */
+export function useMarkQuestionSeen() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) => api.post<Question>(`/questions/${id}/seen`),
+    onSuccess: (updated) => {
+      if (!updated.seen_at || isLive()) return;
+      void queryClient.invalidateQueries({ queryKey: ["issue"] });
+      void queryClient.invalidateQueries({ queryKey: ["talks"] });
+      void queryClient.invalidateQueries({ queryKey: ["workspace"] });
+    },
+    meta: { silent: true },
+  });
 }
 
 /** Archives the done issues of a project. The dialog that asks shows the error. */

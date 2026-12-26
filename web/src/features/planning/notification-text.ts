@@ -21,8 +21,16 @@ const byKind: Record<string, MessageKey> = {
   "agent.approval_needed": "planning.inbox.approval",
   "agent.quiet": "planning.inbox.quiet",
   "agent.asked": "planning.inbox.asked",
+  "agent.answered": "planning.inbox.questionAnswered",
+  "agent.withdrew": "planning.inbox.questionWithdrawn",
   "agent.passed_question": "planning.inbox.asked",
   "agent.passed_plan": "planning.inbox.planned",
+  "agent.messaged": "planning.inbox.agentMessaged",
+  "question.answered": "planning.inbox.questionAnswered",
+  "question.corrected": "planning.inbox.questionCorrected",
+  "question.plan_decided": "planning.inbox.questionPlanDecided",
+  "question.asked_back": "planning.inbox.questionAskedBack",
+  "question.closed": "planning.inbox.questionClosed",
   "issue.children_done": "planning.inbox.childrenDone",
   "issue.planned": "planning.inbox.createdMany",
 };
@@ -74,16 +82,32 @@ export function runnerNotice(item: Notification): RunnerNotice | undefined {
   return details;
 }
 
+const questionKinds = new Set([
+  "agent.asked",
+  "agent.answered",
+  "agent.withdrew",
+  "agent.passed_question",
+  "agent.passed_plan",
+  "agent.messaged",
+  "question.answered",
+  "question.corrected",
+  "question.plan_decided",
+  "question.asked_back",
+  "question.closed",
+]);
+
 /** The title of the issue, page or project, or of a notice about the installation. */
 export function notificationTitle(item: Notification): string {
-  if (item.event.kind === "backup.failed") return t("planning.inbox.backupFailed");
-  if (item.event.kind === "backup.good") return t("planning.inbox.backupGood");
-  if (item.event.kind === "version.security") return t("planning.inbox.versionSecurity");
-  const git = gitTitles[item.event.kind];
+  const kind = item.event.kind;
+  if (kind === "backup.failed") return t("planning.inbox.backupFailed");
+  if (kind === "backup.good") return t("planning.inbox.backupGood");
+  if (kind === "version.security") return t("planning.inbox.versionSecurity");
+  const git = Object.hasOwn(gitTitles, kind) ? gitTitles[kind] : undefined;
   if (git) return t(git as "planning.inbox.gitExpired");
-  const runner = runnerTitles[item.event.kind];
+  const runner = Object.hasOwn(runnerTitles, kind) ? runnerTitles[kind] : undefined;
   if (runner) return t(runner as "planning.inbox.runnerAway");
-  return item.title;
+  if (!item.title && questionKinds.has(kind)) return t("planning.inbox.questionTitle");
+  return item.title || "";
 }
 
 /** What a notice of the server is about. */
@@ -176,11 +200,19 @@ export function notificationText({ event, note }: Notification): string {
   }
   if (event.kind === "agent.asked" && event.old_value === "plan")
     return t("planning.inbox.planned");
+  if (event.kind === "agent.answered" && event.field === "ask_back") {
+    return t("planning.inbox.questionAskedBack");
+  }
+  if (event.kind === "agent.answered" || event.kind === "question.plan_decided") {
+    const decision = event.old_value || event.new_value;
+    if (decision === "approved") return t("planning.inbox.planApproved");
+    if (decision === "sent_back") return t("planning.inbox.planSentBack");
+  }
   if (event.kind === "repository.moved") {
     return t("planning.inbox.moved", { count: Number(event.new_value) });
   }
   const key =
-    byKind[event.kind] ??
+    (Object.hasOwn(byKind, event.kind) ? byKind[event.kind] : undefined) ??
     (event.field === "assignee_id"
       ? "planning.inbox.assigned"
       : event.field === "status_id"

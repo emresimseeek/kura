@@ -20,6 +20,7 @@ import { Notices } from "./notices";
 import { SurfaceContext } from "./parts";
 import { DecidedPlan } from "./plan";
 import { Properties } from "./properties";
+import { PastQuestion } from "./question";
 import { Runs } from "./runs";
 import {
   useFilesPart,
@@ -177,6 +178,14 @@ function Rest({
       {issue.plan?.state === "answered" && (
         // A newer plan starts folded.
         <DecidedPlan key={issue.plan.id} plan={issue.plan} lookup={lookup} />
+      )}
+      {issue.question && issue.question.state !== "open" && (
+        <PastQuestion
+          key={issue.question.id}
+          question={issue.question}
+          lookup={lookup}
+          writable={editable}
+        />
       )}
       <Tabs defaultValue="comments" className="gap-3 print:mt-6">
         {/* Stays in view above a long discussion. */}
