@@ -8,6 +8,7 @@ import type {
   GitAppForm,
   GitRepoChoice,
   ProjectRepo,
+  ProjectRepoAddress,
   ReleaseCode,
   ReleaseFormLink,
   RepoChange,
@@ -167,6 +168,29 @@ export function useDisconnectRepo(workspaceId: string, projectId: string) {
   return useAction(
     (id: string) => api.delete(`/project-repos/${id}`),
     [keys.projectRepos(projectId), keys.gitAccounts(workspaceId)],
+  );
+}
+
+export function useProjectRepoAddresses(projectId: string) {
+  return useQuery({
+    queryKey: keys.projectRepoAddresses(projectId),
+    queryFn: ({ signal }) =>
+      api.get<ProjectRepoAddress[]>(`/projects/${projectId}/repo-addresses`, undefined, signal),
+  });
+}
+
+export function useAddProjectRepoAddress(projectId: string) {
+  return useAction(
+    (address: string) =>
+      api.post<ProjectRepoAddress>(`/projects/${projectId}/repo-addresses`, { address }),
+    [keys.projectRepoAddresses(projectId)],
+  );
+}
+
+export function useDeleteProjectRepoAddress(projectId: string) {
+  return useAction(
+    (addressId: string) => api.delete<void>(`/projects/${projectId}/repo-addresses/${addressId}`),
+    [keys.projectRepoAddresses(projectId)],
   );
 }
 

@@ -5,6 +5,8 @@ import (
 	"slices"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/emresimseeek/kura/internal/service"
 )
 
 type programKey struct{}
@@ -16,67 +18,34 @@ func programOf(ctx context.Context) string {
 	return requestOf(ctx).agent
 }
 
-// waitingQuestions tells a person's own agent (never a runner job) when open
-// questions, plans, or unread inbox items wait and have not yet been told to
-// this session (or held by another session).
+// waitingQuestions tells a person's own agent (never a runner job) after a tool
+// call when open questions, plans, or unread inbox items of projects used by this
+// session (or without a project) wait and have not yet been told or held. Nothing
+// is appended at connect because no project is known yet.
 func (t *toolset) waitingQuestions(next sdk.MethodHandler) sdk.MethodHandler {
 	return func(ctx context.Context, method string, req sdk.Request) (sdk.Result, error) {
 		ri := requestOf(ctx)
-		if ri.actor.JobID != "" || (method != "initialize" && method != "server/discover" && method != "tools/call") {
+		if ri.actor.JobID != "" || method != "tools/call" {
 			return next(ctx, method, req)
 		}
 		_, program := t.program(ri, req)
-		if method == "tools/call" && program != "" {
+		if program != "" {
 			ctx = context.WithValue(ctx, programKey{}, program)
 		}
 		res, err := next(ctx, method, req)
 		if err != nil || res == nil {
 			return res, err
 		}
-		switch out := res.(type) {
-		case *sdk.InitializeResult:
-			if method != "initialize" || out == nil {
-				return res, nil
-			}
-			notice := t.s.WaitingQuestionsNotice(ctx, ri.actor, ri.session, program)
-			if notice == "" {
-				return res, nil
-			}
-			cp := *out
-			cp.Instructions = appendNotice(cp.Instructions, notice)
-			return &cp, nil
-		case *sdk.DiscoverResult:
-			if method != "server/discover" || out == nil {
-				return res, nil
-			}
-			notice := t.s.WaitingQuestionsNotice(ctx, ri.actor, ri.session, program)
-			if notice == "" {
-				return res, nil
-			}
-			cp := *out
-			cp.Instructions = appendNotice(cp.Instructions, notice)
-			cp.Cacheable = sdk.Cacheable{}
-			return &cp, nil
-		case *sdk.CallToolResult:
-			if method != "tools/call" || out == nil {
-				return res, nil
-			}
-			notice := t.s.WaitingQuestionsNotice(ctx, ri.actor, ri.session, program)
-			if notice == "" {
-				return res, nil
-			}
-			cp := *out
-			cp.Content = append(slices.Clone(out.Content), &sdk.TextContent{Text: notice})
-			return &cp, nil
-		default:
+		out, ok := res.(*sdk.CallToolResult)
+		if !ok || out == nil {
 			return res, nil
 		}
+		notice := t.s.WaitingQuestionsNotice(ctx, ri.actor, ri.session, program, service.CallProject(ctx))
+		if notice == "" {
+			return res, nil
+		}
+		cp := *out
+		cp.Content = append(slices.Clone(out.Content), &sdk.TextContent{Text: notice})
+		return &cp, nil
 	}
-}
-
-func appendNotice(base, notice string) string {
-	if base == "" {
-		return notice
-	}
-	return base + "\n\n" + notice
 }

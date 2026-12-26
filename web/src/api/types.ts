@@ -2210,6 +2210,14 @@ export interface ProjectRepo {
   build_url: string | null;
 }
 
+export interface ProjectRepoAddress {
+  id: string;
+  project_id: string;
+  address: string;
+  created_by: string | null;
+  created_at: number;
+}
+
 export interface ConnectRepo {
   account_id: string;
   external_id: number;

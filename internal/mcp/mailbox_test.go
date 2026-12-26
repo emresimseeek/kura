@@ -126,7 +126,7 @@ func TestListNotificationsNewKindsAndOwnerWaitingMCP(t *testing.T) {
 		}
 		aliceTxt, ok := cAlice.call("list_notifications", map[string]any{"kind": "question.answered"})
 		aliceTxt = unescape(aliceTxt)
-		if !ok || !strings.Contains(aliceTxt, `"kind":"question.answered"`) || !strings.Contains(aliceTxt, `"question_id":"`+qID) || !strings.Contains(aliceTxt, `"question_state":"answered"`) {
+		if !ok || !strings.Contains(aliceTxt, `"kind":"question.answered"`) || !strings.Contains(aliceTxt, `"question_id":"`+qID) || !strings.Contains(aliceTxt, `"question_state":"answered"`) || !strings.Contains(aliceTxt, `"project_id":"`+w.p.ID+`"`) {
 			t.Fatalf("alice list_notifications missing question.answered metadata: ok=%v %s", ok, aliceTxt)
 		}
 	})

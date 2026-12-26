@@ -557,6 +557,13 @@ export const details: Record<string, string> = {
   "The named person is disabled": "Belirtilen kişi devre dışı",
   "The named person can only read this project":
     "Belirtilen kişi bu projede yalnızca okuma yetkisine sahip",
+  "Enter a repository address such as owner/name or a URL":
+    "owner/name veya bir URL gibi geçerli bir repository adresi gir",
+  "The repository address is too long": "Repository adresi çok uzun",
+  "At most 50 repository addresses per project":
+    "Proje başına en fazla 50 repository adresi olabilir",
+  "This repository address is already listed for this project":
+    "Bu repository adresi bu projede zaten ekli",
   "to_user_id can only be used when passing on to a person":
     "to_user_id yalnızca bir kişiye aktarırken kullanılabilir",
   "to_user_id can only be used when passing on a plan":

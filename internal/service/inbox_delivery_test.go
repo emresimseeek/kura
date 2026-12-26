@@ -227,12 +227,12 @@ func TestClaimWakeTenMinuteHoldAndRestart(t *testing.T) {
 
 		// Two programs of the same owner contend on the same standalone question.
 		x := must(e.AskProjectQuestion(ctx, aliceProg, e.p.ID, QuestionInput{Body: "Two programs?", Options: twoWays, ToUserID: bob.UserID}))(t)
-		got1 := e.WaitingQuestionsNotice(ctx, bobProg1, "", "codex")
+		got1 := e.WaitingQuestionsNotice(ctx, bobProg1, "", "codex", e.p.ID)
 		if !strings.Contains(got1, x.ID) {
 			t.Fatalf("expected bobProg1 to get standalone question ID %s, got %q", x.ID, got1)
 		}
 		now = now.Add(mailboxHoldTTL - time.Second)
-		if got2 := e.WaitingQuestionsNotice(ctx, bobProg2, "", "codex"); got2 != "" {
+		if got2 := e.WaitingQuestionsNotice(ctx, bobProg2, "", "codex", e.p.ID); got2 != "" {
 			t.Fatalf("bobProg2 got notice before 10 minutes: %q", got2)
 		}
 
@@ -240,11 +240,11 @@ func TestClaimWakeTenMinuteHoldAndRestart(t *testing.T) {
 		restarted := must(New(e.DB, config.Config{DataDir: t.TempDir(), BaseURL: "http://kura.test", SecretKey: e.Cfg.SecretKey},
 			slog.New(slog.NewTextHandler(io.Discard, nil)), "test"))(t)
 		restarted.clock = func() time.Time { return now }
-		if got2 := restarted.WaitingQuestionsNotice(ctx, bobProg2, "", "codex"); got2 != "" {
+		if got2 := restarted.WaitingQuestionsNotice(ctx, bobProg2, "", "codex", e.p.ID); got2 != "" {
 			t.Fatalf("after restart bobProg2 got notice before 10 minutes: %q", got2)
 		}
 		now = now.Add(time.Second)
-		if got2 := restarted.WaitingQuestionsNotice(ctx, bobProg2, "", "codex"); !strings.Contains(got2, x.ID) {
+		if got2 := restarted.WaitingQuestionsNotice(ctx, bobProg2, "", "codex", e.p.ID); !strings.Contains(got2, x.ID) {
 			t.Fatalf("after restart and 10 minutes bobProg2 missed %s: %q", x.ID, got2)
 		}
 	})
@@ -280,7 +280,7 @@ func TestNoticeInjectionSafetyAndAllKinds(t *testing.T) {
 		_, _ = e.waitingItems(ctx, bobProg, now)
 		e.sql(`UPDATE questions SET state = 'answered', answer = 'Done', closed_at = ? WHERE id = ?`, now.UnixMilli(), settled.ID)
 
-		got := e.WaitingQuestionsNotice(ctx, bobProg, "", "codex")
+		got := e.WaitingQuestionsNotice(ctx, bobProg, "", "codex", e.p.ID)
 		for _, want := range []string{is.Key, standalone.ID, "2 questions wait for your owner", "1 mention", "Never guess", "no secrets", "no order"} {
 			if !strings.Contains(got, want) {
 				t.Errorf("notice %q missing %q", got, want)

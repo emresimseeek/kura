@@ -273,8 +273,12 @@ func (t *toolset) pages() {
 				Pages     []pageNode `json:"pages"`
 			}
 			out := []wiki{}
+			pagesCtx := ctx
+			if in.Project == "" && in.SpaceID == "" {
+				pagesCtx = service.WithoutSubject(ctx)
+			}
 			for _, sp := range spaces {
-				pages, err := c.s.Pages(ctx, c.a, sp.ID, in.Archived)
+				pages, err := c.s.Pages(pagesCtx, c.a, sp.ID, in.Archived)
 				if err != nil {
 					return nil, err
 				}

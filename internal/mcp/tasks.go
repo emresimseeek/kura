@@ -167,6 +167,8 @@ func linkView(u service.IssueURL) taskLink {
 
 // view writes issues with names and keys instead of repeated IDs.
 func (c *call) view(ctx context.Context, issues []service.Issue) ([]task, error) {
+	// Formatting rows from a list or relation must not change which project the call is about.
+	ctx = service.WithoutSubject(ctx)
 	projects := make([]service.Project, len(issues))
 	byWS := map[string][]string{}
 	var parentIDs []string

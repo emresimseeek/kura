@@ -87,8 +87,9 @@ func (c *call) report(ctx context.Context, workspace, project, since string, lim
 	out := report{Since: at(r.Since), Until: at(r.Until), Projects: make([]reportProject, len(r.Projects))}
 	statuses := map[string]string{}
 	all, shown := 0, 0
+	metaCtx := service.WithoutSubject(ctx)
 	for i, rp := range r.Projects {
-		p, err := c.projectByID(ctx, rp.ProjectID)
+		p, err := c.projectByID(metaCtx, rp.ProjectID)
 		if err != nil {
 			return nil, err
 		}

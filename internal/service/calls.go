@@ -46,11 +46,11 @@ type Call struct {
 // subject is found out while a call runs. What the call changed goes before
 // what it only looked at, and an issue or page before the project around it.
 type subject struct {
-	mu                              sync.Mutex
-	workspace, project, issue, page string
-	changed, many, manyWorkspaces   bool
-	code                            string
-	actor                           Actor
+	mu                                          sync.Mutex
+	workspace, project, issue, page             string
+	changed, many, manyWorkspaces, manyProjects bool
+	code                                        string
+	actor                                       Actor
 }
 
 type subjectKey struct{}
@@ -60,9 +60,29 @@ func WithCall(ctx context.Context) context.Context {
 	return context.WithValue(ctx, subjectKey{}, &subject{})
 }
 
+// WithoutSubject marks work that follows from a call (or formats lists across
+// multiple projects) so it does not change what the call itself is recorded as being about.
+func WithoutSubject(ctx context.Context) context.Context {
+	return withoutSubject(ctx)
+}
+
 // withoutSubject is for what follows from a call and is not what it is about.
 func withoutSubject(ctx context.Context) context.Context {
 	return context.WithValue(ctx, subjectKey{}, (*subject)(nil))
+}
+
+// CallProject returns the single project that the call was about, or "" when none
+// or several projects were read without a single item or write.
+func CallProject(ctx context.Context) string {
+	if s := subjectOf(ctx); s != nil {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if s.manyProjects {
+			return ""
+		}
+		return s.project
+	}
+	return ""
 }
 
 func subjectOf(ctx context.Context) *subject {
@@ -147,15 +167,24 @@ func (s *subject) note(change bool, workspace, project, issue, page string) {
 	was, is := s.depth(), depthOf(workspace, project, issue+page)
 	first := change && !s.changed && is >= was
 	switch {
-	case first || is > was && !(is == 1 && s.manyWorkspaces):
+	case first || is > was && !(is == 1 && s.manyWorkspaces) && !(is == 2 && s.manyProjects):
 		if workspace == "" && project == s.project {
 			workspace = s.workspace
 		}
 		s.workspace, s.project, s.issue, s.page = workspace, project, issue, page
+		if is >= 2 && workspace != "" {
+			s.manyWorkspaces = false
+		}
+		if is >= 3 || change {
+			s.manyProjects = false
+		}
 		s.changed = s.changed || change
 	case is == 1 && was == 1 && workspace != s.workspace:
 		// A look through all workspaces is about none of them.
 		s.workspace, s.manyWorkspaces = "", true
+	case is == 2 && was == 2 && !s.changed && project != s.project:
+		// A read across several projects is about none of them.
+		s.project, s.manyProjects = "", true
 	}
 }
 
