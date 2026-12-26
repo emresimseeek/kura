@@ -274,7 +274,7 @@ follows:
 | Wake channels (`Wake`, `WakeCalls`, `WakeGit`) | `internal/service/service.go` | Holds. `WakeCalls` is consumed locally by each process's `record` loop; `Wake` and `WakeGit` only nudge the local process while the lock holder picks up queued work and repository reads every 10 s. |
 | Concurrency gates (`hashing`, `importing`, `turns`) | `internal/service/service.go`, `internal/api/git.go` | Holds. Each process limits its own password hashes (2), imports (1) and GitHub webhook deliveries (4), protecting per-process memory during overlap. |
 | Lifecycle state (`stop`/`stopped`, `ready`, `lives`) | `internal/service/service.go`, `internal/api/server.go` | Holds; intentionally per-process so each server tracks its own readiness, shutdown signal and open WebSockets. |
-| File placing locks (`placing`) and startup `RemoveTemp` | `internal/files/files.go`, `internal/files/sweep.go` | `placing` holds because `Sweep` only removes blobs older than 24 h. **`RemoveTemp` does not hold when sharing one local `KURA_DATA_DIR`**: it deletes all `tmp-*` files of any age at startup, which can remove an active temp file of the running process. |
+| File placing locks (`placing`) and temporary files | `internal/files/files.go`, `internal/files/sweep.go` | Holds. `Sweep` only removes blobs older than 24 h. A server on PostgreSQL that starts leaves temporary files of the last hour alone, because the running one may still be receiving an upload; `Sweep` removes them later. |
 
 ---
 
