@@ -70,6 +70,7 @@ func (e *env) fill() {
 	space := e.space(e.p.ID)
 	tpl := must(e.CreateTemplate(ctx, e.owner, e.ws.ID, TemplateInput{Name: ptr("Report"), Body: ptr("## Result\n")}))(t)
 	child := must(e.CreatePage(ctx, e.owner, space, NewPageInput{Title: "Child", TemplateID: &tpl.ID}))(t)
+	must(e.CreatePage(ctx, e.owner, space, NewPageInput{Title: "Report", Kind: ptr("html"), Body: ptr("<h1>Report</h1>")}))(t)
 	parent := must(e.CreatePage(ctx, e.owner, space, NewPageInput{Title: "Parent", Body: ptr("See /pages/" + child.ID + " and " + first.Key)}))(t)
 	must(e.MovePage(ctx, e.owner, child.ID, MovePageInput{ParentID: &parent.ID}))(t)
 	must(e.UpdatePage(ctx, e.owner, child.ID, PageInput{Body: ptr("## Result\nDone\n"), Note: ptr("Result"), LabelIDs: &[]string{label.ID}}))(t)
