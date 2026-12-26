@@ -156,6 +156,7 @@ export const keys = {
   "what.time": "the logged time of {itemOf}",
   "what.timer": "the timer",
   "what.inbox": "the inbox",
+  "what.conversations": "the conversations",
   "what.trash": "the trash",
   "what.labels": "the labels of {placeOf}",
   "what.label": "a label",

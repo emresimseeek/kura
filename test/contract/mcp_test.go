@@ -346,6 +346,7 @@ func (w *world) everyTool(t *testing.T, way string) {
 	m.refused(t, "forbidden", "order_builds", obj{"project": key, "task_ids": []string{}})
 	m.refused(t, "forbidden", "propose_agent", obj{"project": key, "role": "Helper", "program": "codex"})
 	m.use(t, "team_status", obj{"project": key})
+	m.use(t, "list_conversations", obj{"tab": "you"})
 	same(t, "open paths", m.use(t, "open_paths", obj{"project": key})["total_files"], 0)
 	m.refused(t, "forbidden", "answer_question", obj{"task_id": ref, "answer": "Yes"})
 	m.refused(t, "forbidden", "decide_plan", obj{"task_id": ref, "decision": "approve"})

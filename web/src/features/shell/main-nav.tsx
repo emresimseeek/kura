@@ -9,6 +9,7 @@ import {
   Inbox,
   ListTodo,
   Lock,
+  MessagesSquare,
   Search,
   Settings,
 } from "lucide-react";
@@ -45,6 +46,8 @@ interface MainNavProps {
   unread?: number;
   /** How many issues wait for the person. */
   waiting?: number;
+  /** How many conversations wait for the person. */
+  conversations?: number;
   /** Whether the shared wiki may be opened. Undefined until it is known, which keeps its place. */
   wiki: boolean | undefined;
   /** Whether a pinned filter is what the screen shows. */
@@ -56,6 +59,7 @@ export function MainNav({
   slug,
   unread = 0,
   waiting = 0,
+  conversations = 0,
   wiki,
   isPinOpen,
   onSearch,
@@ -98,6 +102,16 @@ export function MainNav({
           <Hand aria-hidden="true" />
           {t("common.nav.needsYou")}
           <NavCount count={waiting} label={t("common.nav.waiting", { count: waiting })} />
+        </Link>
+      </li>
+      <li>
+        <Link to="/w/$slug/conversations" params={params} className={navItem}>
+          <MessagesSquare aria-hidden="true" />
+          {t("common.nav.conversations")}
+          <NavCount
+            count={conversations}
+            label={t("common.nav.conversationsWaiting", { count: conversations })}
+          />
         </Link>
       </li>
       <li>

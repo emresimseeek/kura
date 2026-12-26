@@ -121,6 +121,11 @@ export const common = {
   "nav.unread": { one: "{count} unread notification", other: "{count} unread notifications" },
   "nav.needsYou": "Needs you",
   "nav.waiting": { one: "{count} issue waits for you", other: "{count} issues wait for you" },
+  "nav.conversations": "Conversations",
+  "nav.conversationsWaiting": {
+    one: "{count} conversation waits for you",
+    other: "{count} conversations wait for you",
+  },
   "nav.myIssues": "My issues",
   "nav.allIssues": "All issues",
   "nav.workspaceWiki": "Workspace wiki",
