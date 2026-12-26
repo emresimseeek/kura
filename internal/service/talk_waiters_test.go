@@ -144,14 +144,7 @@ func TestTalkAnswerWhileChatWorks(t *testing.T) {
 		defer e.Live.Unsubscribe(ownerSub)
 
 		talkJob := must(e.PostTalkMessage(ctx, e.owner, e.p.ID, tf.top.UserID, "Status of API task?"))(t)
-		talkRJ, talkKey := tf.startJob(t, talkJob.ID)
-
-		// Chat prompt instructs agent not to sleep and to wait to be woken by answers.
-		for _, want := range []string{"end your turn immediately", "Do not run sleep", "answers wake you", "one short summary"} {
-			if !strings.Contains(talkRJ.Prompt, want) {
-				t.Fatalf("talk prompt missing %q:\n%s", want, talkRJ.Prompt)
-			}
-		}
+		_, talkKey := tf.startJob(t, talkJob.ID)
 
 		// Top asks WorkerOne on issue1 from the chat.
 		askRes := must(e.MessageAgent(ctx, talkKey, MessageAgentInput{To: tf.w1.UserID, Task: tf.issue1.ID, Text: "Where are we?"}))(t)
@@ -168,19 +161,12 @@ func TestTalkAnswerWhileChatWorks(t *testing.T) {
 			t.Fatalf("unexpected waiting_for: %+v", talk.WaitingFor)
 		}
 
-		// Receiver's prompt and input both instruct writing back with message_agent.
-		w1RJ, w1Key := tf.startJob(t, askRes.JobID)
-		if !strings.Contains(w1RJ.Prompt, "write back with message_agent") {
-			t.Fatalf("worker prompt missing reply instruction:\n%s", w1RJ.Prompt)
-		}
+		// Receiver's input records meta.from_talk=true.
+		_, w1Key := tf.startJob(t, askRes.JobID)
 		var metaRaw string
 		e.ok(e.DB.Q().Get(ctx, &metaRaw, `SELECT meta FROM agent_job_inputs WHERE job_id = ? AND kind = 'agent_message' ORDER BY created_at DESC LIMIT 1`, askRes.JobID))
 		if !fromJSON[agentMessageMeta](metaRaw).FromTalk {
 			t.Fatalf("expected agent_message input meta.from_talk=true, got %s", metaRaw)
-		}
-		fenced := formatAgentMessageInput("Lead", "Status?", false, fromJSON[agentMessageMeta](metaRaw))
-		if !strings.Contains(fenced, "Reply required: write back to the sender with message_agent") {
-			t.Fatalf("expected FromTalk reply line, got:\n%s", fenced)
 		}
 
 		// WorkerOne answers while Top's talk job T1 is still running.

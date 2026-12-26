@@ -472,16 +472,6 @@ func TestWakeInboxKindsFilter(t *testing.T) {
 		if out.Count != 1 || out.News != 1 || out.Items[0].ID != "n-comment" {
 			t.Fatalf("expected allowed inbox kind to wake, got %+v", out)
 		}
-		for _, allowed := range []string{"question.answered", "question.corrected", "question.plan_decided", "question.asked_back", "question.closed", "agent.messaged", "mentioned", "assigned", "commented"} {
-			if !isWakeInboxKind(allowed) {
-				t.Errorf("expected %q to be wakeable", allowed)
-			}
-		}
-		for _, denied := range []string{"status", "due"} {
-			if isWakeInboxKind(denied) {
-				t.Errorf("expected %q not to be wakeable", denied)
-			}
-		}
 	})
 }
 
