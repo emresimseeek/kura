@@ -10,13 +10,16 @@ import (
 	"net/http"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/emresimseeek/kura/internal/files"
+	"github.com/emresimseeek/kura/internal/store"
 )
 
 const (
+	ticketUpload   = "upload"
+	ticketDownload = "download"
+
 	// uploadLifetime is how long a link from prepare_upload works.
 	uploadLifetime = 10 * time.Minute
 	// maxOpenUploads is how many links one key can have waiting at once.
@@ -52,98 +55,121 @@ func uploadNext(url string) string {
 		"' (curl.exe in PowerShell). Then put markdown from the answer where the picture or file should show: in a description, comment or page."
 }
 
-type ticketEntry[T any] struct {
-	keyID     string
-	expiresAt time.Time
-	busy      bool
-	data      T
+const fileTicketColumns = `token_hash, kind, key_id, expires_at, actor_workspace_id, actor_program, signer_user_id, signer_name, file_id, workspace_id, project_id, issue_id, page_id, template_id, standard_id, file_name, file_size`
+
+type fileTicket struct {
+	TokenHash        string `db:"token_hash"`
+	Kind             string `db:"kind"`
+	KeyID            string `db:"key_id"`
+	ExpiresAt        int64  `db:"expires_at"`
+	ActorWorkspaceID string `db:"actor_workspace_id"`
+	ActorProgram     string `db:"actor_program"`
+	SignerUserID     string `db:"signer_user_id"`
+	SignerName       string `db:"signer_name"`
+	FileID           string `db:"file_id"`
+	WorkspaceID      string `db:"workspace_id"`
+	ProjectID        string `db:"project_id"`
+	IssueID          string `db:"issue_id"`
+	PageID           string `db:"page_id"`
+	TemplateID       string `db:"template_id"`
+	StandardID       string `db:"standard_id"`
+	FileName         string `db:"file_name"`
+	FileSize         int64  `db:"file_size"`
 }
 
-type ticketStore[T any] struct {
-	mu      sync.Mutex
-	tickets map[string]*ticketEntry[T]
-}
-
-// sweep deletes expired tickets. The caller holds the lock.
-func (u *ticketStore[T]) sweep(now time.Time) {
-	for hash, t := range u.tickets {
-		if !now.Before(t.expiresAt) {
-			delete(u.tickets, hash)
-		}
+func newFileTicket(kind string, a Actor) fileTicket {
+	t := fileTicket{
+		Kind:             kind,
+		KeyID:            a.KeyID,
+		ActorWorkspaceID: a.WorkspaceID,
+		ActorProgram:     a.Program,
 	}
+	if a.AgentID != "" && a.UserID != a.AgentID {
+		t.SignerUserID, t.SignerName = a.UserID, a.Name
+	}
+	return t
 }
 
-// put stores a random-token ticket by hash, enforcing maxOpen per key.
-func (u *ticketStore[T]) put(keyID string, data T, now time.Time, lifetime time.Duration, maxOpen int, tooMany string) (string, time.Time, error) {
+// putTicket stores a random-token ticket by hash in file_tickets, enforcing
+// maxOpen per key and kind. Expired rows are ignored and swept for that key.
+func (s *Service) putTicket(ctx context.Context, t fileTicket, now time.Time, lifetime time.Duration, maxOpen int, tooMany string) (string, time.Time, error) {
 	raw := make([]byte, 32)
 	if _, err := rand.Read(raw); err != nil {
 		return "", time.Time{}, err
 	}
 	token := base64.RawURLEncoding.EncodeToString(raw)
-	hash := hashToken(token)
+	t.TokenHash = hashToken(token)
 	expires := now.Add(lifetime)
-	u.mu.Lock()
-	defer u.mu.Unlock()
-	if u.tickets == nil {
-		u.tickets = map[string]*ticketEntry[T]{}
-	}
-	u.sweep(now)
-	open := 0
-	for _, t := range u.tickets {
-		if t.keyID == keyID {
-			open++
+	t.ExpiresAt = expires.UnixMilli()
+	nowMS := now.UnixMilli()
+	err := s.DB.Tx(ctx, func(q *store.Q) error {
+		if err := q.Lock(ctx, "api_keys", t.KeyID); err != nil {
+			return err
 		}
+		if err := q.Exec(ctx, `DELETE FROM file_tickets WHERE key_id = ? AND kind = ? AND expires_at <= ?`, t.KeyID, t.Kind, nowMS); err != nil {
+			return err
+		}
+		var open int
+		if err := q.Get(ctx, &open, `SELECT COUNT(*) FROM file_tickets WHERE key_id = ? AND kind = ? AND expires_at > ?`, t.KeyID, t.Kind, nowMS); err != nil {
+			return err
+		}
+		if open >= maxOpen {
+			return fail(http.StatusTooManyRequests, "rate_limited", tooMany)
+		}
+		return q.Insert(ctx, "file_tickets", fileTicketColumns,
+			t.TokenHash, t.Kind, t.KeyID, t.ExpiresAt, t.ActorWorkspaceID, t.ActorProgram, t.SignerUserID, t.SignerName,
+			t.FileID, t.WorkspaceID, t.ProjectID, t.IssueID, t.PageID, t.TemplateID, t.StandardID, t.FileName, t.FileSize)
+	})
+	if err != nil {
+		return "", time.Time{}, err
 	}
-	if open >= maxOpen {
-		return "", time.Time{}, fail(http.StatusTooManyRequests, "rate_limited", tooMany)
-	}
-	u.tickets[hash] = &ticketEntry[T]{keyID: keyID, expiresAt: expires, data: data}
 	return token, expires, nil
 }
 
-// lookup finds a valid ticket. With take, it marks it busy so only one use can
-// proceed. Unknown, used and expired tickets all fail with gone.
-func (u *ticketStore[T]) lookup(token string, now time.Time, gone error, take bool) (string, T, error) {
-	var zero T
+// takeTicket finds a valid ticket. With take, one conditional UPDATE claims it
+// first so only one caller across all servers proceeds. Unknown, used, wrong-kind
+// and expired tickets all fail with gone.
+func (s *Service) takeTicket(ctx context.Context, token, kind string, now time.Time, gone error, take bool) (fileTicket, error) {
 	hash := hashToken(token)
-	u.mu.Lock()
-	defer u.mu.Unlock()
-	found := u.tickets[hash]
-	if found == nil || !now.Before(found.expiresAt) || found.busy {
-		if found != nil && !now.Before(found.expiresAt) {
-			delete(u.tickets, hash)
+	nowMS := now.UnixMilli()
+	var t fileTicket
+	if !take {
+		err := s.DB.Q().Get(ctx, &t, `SELECT `+fileTicketColumns+` FROM file_tickets
+			WHERE token_hash = ? AND kind = ? AND claimed_at IS NULL AND expires_at > ?`, hash, kind, nowMS)
+		if store.NotFound(err) {
+			return fileTicket{}, gone
 		}
-		return "", zero, gone
+		return t, err
 	}
-	if take {
-		found.busy = true
+	err := s.DB.Tx(ctx, func(q *store.Q) error {
+		n, err := q.ExecN(ctx, `UPDATE file_tickets SET claimed_at = ?
+			WHERE token_hash = ? AND kind = ? AND claimed_at IS NULL AND expires_at > ?`, nowMS, hash, kind, nowMS)
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return gone
+		}
+		return q.Get(ctx, &t, `SELECT `+fileTicketColumns+` FROM file_tickets WHERE token_hash = ?`, hash)
+	})
+	if err != nil {
+		return fileTicket{}, err
 	}
-	return hash, found.data, nil
+	return t, nil
 }
 
-// release makes a claimed ticket usable again after a failed transfer.
-func (u *ticketStore[T]) release(hash string) {
-	u.mu.Lock()
-	defer u.mu.Unlock()
-	if found := u.tickets[hash]; found != nil {
-		found.busy = false
+// releaseTicket makes a claimed ticket usable again after a failed transfer.
+func (s *Service) releaseTicket(ctx context.Context, hash string) {
+	if err := s.DB.Q().Exec(context.WithoutCancel(ctx), `UPDATE file_tickets SET claimed_at = NULL WHERE token_hash = ?`, hash); err != nil {
+		s.Log.Error("could not release file link", "err", err)
 	}
 }
 
-// finish uses a ticket up for good.
-func (u *ticketStore[T]) finish(hash string) {
-	u.mu.Lock()
-	defer u.mu.Unlock()
-	delete(u.tickets, hash)
-}
-
-type uploadTicket struct {
-	actor       Actor
-	issueID     string
-	pageID      string
-	workspaceID string
-	name        string
-	size        int64
+// finishTicket uses a ticket up for good.
+func (s *Service) finishTicket(ctx context.Context, hash string) {
+	if err := s.DB.Q().Exec(context.WithoutCancel(ctx), `DELETE FROM file_tickets WHERE token_hash = ?`, hash); err != nil {
+		s.Log.Error("could not finish file link", "err", err)
+	}
 }
 
 // PrepareUpload checks the target and the size and gives a one-use link. The
@@ -186,9 +212,9 @@ func (s *Service) PrepareUpload(ctx context.Context, a Actor, issueID, pageID, w
 	if err != nil {
 		return UploadTicket{}, err
 	}
-	token, expires, err := s.uploads.put(a.KeyID, uploadTicket{
-		actor: a, issueID: issueID, pageID: pageID, workspaceID: workspaceID, name: clean, size: size,
-	}, s.clock(), uploadLifetime, maxOpenUploads, "Too many upload links are open for this key. Wait for one to expire or use it")
+	t := newFileTicket(ticketUpload, a)
+	t.IssueID, t.PageID, t.WorkspaceID, t.FileName, t.FileSize = issueID, pageID, workspaceID, clean, size
+	token, expires, err := s.putTicket(ctx, t, s.clock(), uploadLifetime, maxOpenUploads, "Too many upload links are open for this key. Wait for one to expire or use it")
 	if err != nil {
 		return UploadTicket{}, err
 	}
@@ -209,17 +235,6 @@ func downloadNext(url string) string {
 	return "Save it once with: curl -sS --fail-with-body -o 'FILE' '" + url + "' (curl.exe in PowerShell); FILE is a new path you choose. Works once within 10 minutes without your key; HEAD checks without using it."
 }
 
-type downloadTicket struct {
-	actor       Actor
-	fileID      string
-	workspaceID string
-	projectID   string
-	issueID     string
-	pageID      string
-	templateID  string
-	standardID  string
-}
-
 // PrepareDownload checks read access to fileID and returns a one-use link.
 func (s *Service) PrepareDownload(ctx context.Context, a Actor, fileID string) (DownloadTicket, error) {
 	if a.KeyID == "" || a.UserID == "" || !a.allows(ScopeRead) {
@@ -235,10 +250,10 @@ func (s *Service) PrepareDownload(ctx context.Context, a Actor, fileID string) (
 			return DownloadTicket{}, err
 		}
 	}
-	token, expires, err := s.downloads.put(a.KeyID, downloadTicket{
-		actor: a, fileID: f.ID, workspaceID: deref(f.WorkspaceID), projectID: c.ProjectID,
-		issueID: deref(f.IssueID), pageID: deref(f.PageID), templateID: deref(f.TemplateID), standardID: deref(f.StandardID),
-	}, s.clock(), downloadLifetime, maxOpenDownloads, "Too many download links are open for this key. Wait for one to expire or use it")
+	t := newFileTicket(ticketDownload, a)
+	t.FileID, t.WorkspaceID, t.ProjectID = f.ID, deref(f.WorkspaceID), c.ProjectID
+	t.IssueID, t.PageID, t.TemplateID, t.StandardID = deref(f.IssueID), deref(f.PageID), deref(f.TemplateID), deref(f.StandardID)
+	token, expires, err := s.putTicket(ctx, t, s.clock(), downloadLifetime, maxOpenDownloads, "Too many download links are open for this key. Wait for one to expire or use it")
 	if err != nil {
 		return DownloadTicket{}, err
 	}
@@ -249,14 +264,14 @@ func (s *Service) PrepareDownload(ctx context.Context, a Actor, fileID string) (
 // ticketActor reloads the key of the caller. Revoked keys, stopped agents and
 // rights that changed since the link was issued are noticed here, and the file
 // methods check the target again.
-func (s *Service) ticketActor(ctx context.Context, saved Actor, ip string) (Actor, error) {
-	a, err := s.KeyActorByID(ctx, saved.KeyID, "mcp", ip)
+func (s *Service) ticketActor(ctx context.Context, t fileTicket, ip string) (Actor, error) {
+	a, err := s.KeyActorByID(ctx, t.KeyID, "mcp", ip)
 	if err != nil {
 		return Actor{}, err
 	}
-	a.WorkspaceID, a.Program = saved.WorkspaceID, saved.Program
-	if saved.AgentID != "" && saved.UserID != saved.AgentID && a.ownNames {
-		if i := slices.IndexFunc(a.signatures, func(x signature) bool { return x.UserID == saved.UserID && x.Name == saved.Name }); i >= 0 {
+	a.WorkspaceID, a.Program = t.ActorWorkspaceID, t.ActorProgram
+	if t.SignerUserID != "" && a.AgentID != "" && t.SignerUserID != a.AgentID && a.ownNames {
+		if i := slices.IndexFunc(a.signatures, func(x signature) bool { return x.UserID == t.SignerUserID && x.Name == t.SignerName }); i >= 0 {
 			a.UserID, a.Name = a.signatures[i].UserID, a.signatures[i].Name
 		}
 	}
@@ -273,10 +288,12 @@ func (s *Service) DownloadFile(ctx context.Context, token, ip string, consume bo
 	if token == "" {
 		return File{}, nil, errDownloadGone
 	}
-	hash, ticket, err := s.downloads.lookup(token, s.clock(), errDownloadGone, consume)
+	ticket, err := s.takeTicket(ctx, token, ticketDownload, s.clock(), errDownloadGone, consume)
 	if err != nil {
-		if _, limitErr := s.limits.take(wrongDownloads(ip)); limitErr != nil {
-			return File{}, nil, limitErr
+		if errors.Is(err, errDownloadGone) {
+			if _, limitErr := s.limits.take(wrongDownloads(ip)); limitErr != nil {
+				return File{}, nil, limitErr
+			}
 		}
 		return File{}, nil, err
 	}
@@ -285,18 +302,18 @@ func (s *Service) DownloadFile(ctx context.Context, token, ip string, consume bo
 			return
 		}
 		if status, _, _ := StatusOf(err); status >= http.StatusInternalServerError {
-			s.downloads.release(hash)
+			s.releaseTicket(ctx, ticket.TokenHash)
 		} else {
-			s.downloads.finish(hash)
+			s.finishTicket(ctx, ticket.TokenHash)
 		}
 	}
-	actor, err := s.ticketActor(ctx, ticket.actor, ip)
+	actor, err := s.ticketActor(ctx, ticket, ip)
 	if err != nil {
 		failUse(err)
 		return File{}, nil, err
 	}
 	q := s.DB.Q()
-	f, c, err := s.file(ctx, q, actor, ticket.fileID, canRead)
+	f, c, err := s.file(ctx, q, actor, ticket.FileID, canRead)
 	if err != nil {
 		failUse(err)
 		return File{}, nil, err
@@ -307,9 +324,9 @@ func (s *Service) DownloadFile(ctx context.Context, token, ip string, consume bo
 			return File{}, nil, err
 		}
 	}
-	if deref(f.WorkspaceID) != ticket.workspaceID || c.ProjectID != ticket.projectID ||
-		deref(f.IssueID) != ticket.issueID || deref(f.PageID) != ticket.pageID ||
-		deref(f.TemplateID) != ticket.templateID || deref(f.StandardID) != ticket.standardID {
+	if deref(f.WorkspaceID) != ticket.WorkspaceID || c.ProjectID != ticket.ProjectID ||
+		deref(f.IssueID) != ticket.IssueID || deref(f.PageID) != ticket.PageID ||
+		deref(f.TemplateID) != ticket.TemplateID || deref(f.StandardID) != ticket.StandardID {
 		failUse(errDownloadGone)
 		return File{}, nil, errDownloadGone
 	}
@@ -319,7 +336,7 @@ func (s *Service) DownloadFile(ctx context.Context, token, ip string, consume bo
 		return File{}, nil, err
 	}
 	if consume {
-		s.downloads.finish(hash)
+		s.finishTicket(ctx, ticket.TokenHash)
 	}
 	noteActor(ctx, actor)
 	return f, content, nil
@@ -331,39 +348,41 @@ func (s *Service) UploadFile(ctx context.Context, token, ip string, contentLengt
 	if token == "" {
 		return File{}, errUploadGone
 	}
-	hash, ticket, err := s.uploads.lookup(token, s.clock(), errUploadGone, true)
+	ticket, err := s.takeTicket(ctx, token, ticketUpload, s.clock(), errUploadGone, true)
 	if err != nil {
-		if _, limitErr := s.limits.take(wrongUploads(ip)); limitErr != nil {
-			return File{}, limitErr
+		if errors.Is(err, errUploadGone) {
+			if _, limitErr := s.limits.take(wrongUploads(ip)); limitErr != nil {
+				return File{}, limitErr
+			}
 		}
 		return File{}, err
 	}
-	if contentLength >= 0 && contentLength != ticket.size {
-		s.uploads.release(hash)
+	if contentLength >= 0 && contentLength != ticket.FileSize {
+		s.releaseTicket(ctx, ticket.TokenHash)
 		return File{}, invalid("The body must be exactly the size that prepare_upload was told")
 	}
-	actor, err := s.ticketActor(ctx, ticket.actor, ip)
+	actor, err := s.ticketActor(ctx, ticket, ip)
 	if err != nil {
-		s.uploads.release(hash)
+		s.releaseTicket(ctx, ticket.TokenHash)
 		return File{}, err
 	}
 	check, err := s.checkDiskSpace()
 	if err == nil && check != nil {
-		err = check(ticket.size)
+		err = check(ticket.FileSize)
 	}
 	if err != nil {
-		s.uploads.release(hash)
+		s.releaseTicket(ctx, ticket.TokenHash)
 		return File{}, err
 	}
-	body := &exactReader{r: r, left: ticket.size}
+	body := &exactReader{r: r, left: ticket.FileSize}
 	var f File
-	if ticket.issueID != "" || ticket.pageID != "" {
-		f, err = s.addFile(ctx, actor, ticket.issueID, ticket.pageID, ticket.name, body, nil)
-	} else if err = s.writesSomewhere(ctx, s.DB.Q(), actor, ticket.workspaceID); err == nil {
-		f, err = s.addWorkspaceFile(ctx, actor, ticket.workspaceID, ticket.name, body, nil)
+	if ticket.IssueID != "" || ticket.PageID != "" {
+		f, err = s.addFile(ctx, actor, ticket.IssueID, ticket.PageID, ticket.FileName, body, nil)
+	} else if err = s.writesSomewhere(ctx, s.DB.Q(), actor, ticket.WorkspaceID); err == nil {
+		f, err = s.addWorkspaceFile(ctx, actor, ticket.WorkspaceID, ticket.FileName, body, nil)
 	}
 	if err != nil {
-		s.uploads.release(hash)
+		s.releaseTicket(ctx, ticket.TokenHash)
 		switch {
 		case errors.Is(err, errUploadSize):
 			return File{}, invalid("The body must be exactly the size that prepare_upload was told")
@@ -372,7 +391,7 @@ func (s *Service) UploadFile(ctx context.Context, token, ip string, contentLengt
 		}
 		return File{}, err
 	}
-	s.uploads.finish(hash)
+	s.finishTicket(ctx, ticket.TokenHash)
 	noteActor(ctx, actor)
 	return f, nil
 }
