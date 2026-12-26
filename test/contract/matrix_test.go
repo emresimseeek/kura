@@ -43,8 +43,16 @@ func (x *env) release() string {
 	return x.make(x.projectPath()+"/releases", x.releaseBody(), "Release & {skipped: string[]}")
 }
 
+// issueTemplate goes again with its test. A project can have 50, and one server
+// may get all the tests that make one.
 func (x *env) issueTemplate() string {
-	return x.make(x.issuePath()+"/template", obj{"name": "Bug " + letters(6)}, "IssueTemplate")
+	id := x.make(x.issuePath()+"/template", obj{"name": "Bug " + letters(6)}, "IssueTemplate")
+	x.t.Cleanup(func() {
+		if r := x.admin.send(x.t, "DELETE", "/issue-templates/"+id, nil); r.status != 404 {
+			r.want(x.t, 204)
+		}
+	})
+	return id
 }
 
 // inTwoDays is a day that is still to come in every time zone.
