@@ -265,6 +265,7 @@ function QuestionConversationView({
   const askerName = asker ? asker.name : creditName(undefined, question.imported_name);
   const askerOwnerName = asker?.kind === "agent" ? asker.owner_name : null;
   const [before, after] = splitTexts(question);
+  const showsReceiver = tab === "others" || tab === "all";
   const to = question.to_user_id;
   const askedForMe = ownerOf(question.asked_by) === account.id && Boolean(to) && to !== account.id;
   const askedMe = to ? to === account.id : ownerOf(question.answered_by) === account.id;
@@ -298,7 +299,7 @@ function QuestionConversationView({
           <h2 className="font-semibold text-xl leading-snug tracking-tight">
             {t("conversations.question.planLabel")}
           </h2>
-          {question.state === "open" && tab === "others" && (
+          {question.state === "open" && showsReceiver && (
             <div className="grid gap-1">
               <ForPersonLine question={question} lookup={lookup} />
               <QuestionStateLine question={question} lookup={lookup} perspective={perspective} />
@@ -350,7 +351,7 @@ function QuestionConversationView({
                 <Markdown value={question.explanation} workspaceId={workspaceId} />
               </div>
             )}
-            {question.state === "open" && tab === "others" && (
+            {question.state === "open" && showsReceiver && (
               <div className="grid gap-1">
                 <ForPersonLine question={question} lookup={lookup} />
                 <QuestionStateLine question={question} lookup={lookup} perspective={perspective} />
@@ -358,7 +359,13 @@ function QuestionConversationView({
             )}
           </div>
 
-          <Thread texts={before} workspaceId={workspaceId} findUser={findUser} ownerOf={ownerOf} />
+          <Thread
+            texts={before}
+            workspaceId={workspaceId}
+            findUser={findUser}
+            ownerOf={ownerOf}
+            named={tab === "all"}
+          />
 
           {question.state === "open" ? (
             <div className="grid min-w-0 gap-3">
@@ -376,7 +383,7 @@ function QuestionConversationView({
                 />
               ) : (
                 <>
-                  {tab !== "others" && (
+                  {!showsReceiver && (
                     <QuestionStateLine
                       question={question}
                       lookup={lookup}
@@ -417,7 +424,13 @@ function QuestionConversationView({
             />
           )}
 
-          <Thread texts={after} workspaceId={workspaceId} findUser={findUser} ownerOf={ownerOf} />
+          <Thread
+            texts={after}
+            workspaceId={workspaceId}
+            findUser={findUser}
+            ownerOf={ownerOf}
+            named={tab === "all"}
+          />
           {canAdd && <NoteForm key={question.id} questionId={question.id} />}
         </div>
       )}
@@ -445,11 +458,14 @@ function Thread({
   workspaceId,
   findUser,
   ownerOf,
+  named,
 }: {
   texts: readonly QuestionText[];
   workspaceId: string;
   findUser: (id: string | null | undefined) => MemberUser | undefined;
   ownerOf: (id: string | null | undefined) => string | null;
+  /** Names the others, where both sides can be somebody else. */
+  named: boolean;
 }) {
   const account = useAccount();
   if (texts.length === 0) return null;
@@ -463,7 +479,9 @@ function Thread({
           ? author?.kind === "agent"
             ? `${t("conversations.question.yourAgent")}, ${time}`
             : time
-          : time;
+          : named
+            ? `${conversationSenderLabel(author)}, ${time}`
+            : time;
         return (
           <li
             key={entry.id}

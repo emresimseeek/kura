@@ -17,6 +17,8 @@ export interface ConversationFilter {
   tab: ConversationTab;
   project_id?: string;
   with?: string;
+  from?: string;
+  to?: string;
 }
 
 export function conversationsQuery(workspaceId: string, filter: ConversationFilter) {
@@ -30,6 +32,8 @@ export function conversationsQuery(workspaceId: string, filter: ConversationFilt
           tab: filter.tab,
           ...(filter.project_id ? { project_id: filter.project_id } : {}),
           ...(filter.with ? { with: filter.with } : {}),
+          ...(filter.from ? { from: filter.from } : {}),
+          ...(filter.to ? { to: filter.to } : {}),
           ...(pageParam ? { before: pageParam } : {}),
           limit: 50,
         },

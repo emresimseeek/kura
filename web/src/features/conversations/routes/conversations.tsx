@@ -8,6 +8,7 @@ import { keys } from "@/api/keys";
 import { useMembers } from "@/api/members";
 import { useProjects } from "@/api/projects";
 import type { Conversation, ConversationTab, MemberUser } from "@/api/types";
+import { canManageWorkspace } from "@/api/workspaces";
 import { Choice } from "@/components/choice";
 import { EmptyState } from "@/components/empty-state";
 import { IconButton } from "@/components/icon-button";
@@ -17,19 +18,32 @@ import { TopBar, useWorkspace } from "@/features/shell";
 import { useShortcut } from "@/hooks/use-shortcut";
 import { t } from "@/i18n";
 import { readDraft } from "@/lib/drafts";
-import { personName } from "@/lib/person";
 import { cn } from "@/lib/utils";
 import {
   ConversationDetailPane,
   ConversationHeaderActions,
   ConversationHeaderTitle,
 } from "../conversation-detail";
-import { ConversationListPane } from "../conversation-list";
+import { ConversationListPane, conversationSenderLabel } from "../conversation-list";
 
-function parseTab(raw: unknown): ConversationTab {
-  if (raw === "others" || raw === "finished") return raw;
-  return "you";
+function parseTab(raw: unknown, tabs: readonly ConversationTab[]): ConversationTab {
+  return tabs.find((tab) => tab === raw) ?? "you";
 }
+
+const ownTabs: readonly ConversationTab[] = ["you", "others", "finished"];
+const adminTabs: readonly ConversationTab[] = [...ownTabs, "all"];
+
+interface SearchPatch {
+  tab?: ConversationTab;
+  id?: string | undefined;
+  project?: string | undefined;
+  with?: string | undefined;
+  from?: string | undefined;
+  to?: string | undefined;
+}
+
+const noFilters = { project: undefined, with: undefined, from: undefined, to: undefined };
+const peopleFilters = ["with", "from", "to"] as const;
 
 export default function ConversationsRoute() {
   const workspace = useWorkspace();
@@ -41,17 +55,24 @@ export default function ConversationsRoute() {
     id?: string;
     project?: string;
     with?: string;
+    from?: string;
+    to?: string;
   };
-  const tab = parseTab(search.tab);
+  const tabs = canManageWorkspace(workspace) ? adminTabs : ownTabs;
+  const tab = parseTab(search.tab, tabs);
   const selectedId = search.id || undefined;
   const projectFilter = search.project || undefined;
   const withFilter = search.with || undefined;
+  const fromFilter = search.from || undefined;
+  const toFilter = search.to || undefined;
   const [filterOpen, setFilterOpen] = useState(false);
 
   const list = useConversations(workspace.id, {
     tab,
     project_id: projectFilter,
     with: withFilter,
+    from: fromFilter,
+    to: toFilter,
   });
   const projects = useProjects(workspace.id, { archived: true }).data ?? [];
   const members = useMembers(workspace.id).data ?? [];
@@ -93,30 +114,24 @@ export default function ConversationsRoute() {
     prevItemRef.current = current;
   }, [account.id, items, list.data, selectedId, tab]);
 
-  const buildSearch = (patch: {
-    tab?: ConversationTab;
-    id?: string | undefined;
-    project?: string | undefined;
-    with?: string | undefined;
-  }) => {
+  const buildSearch = (patch: SearchPatch) => {
     const nextTab = patch.tab ?? tab;
     const nextId = "id" in patch ? patch.id : selectedId;
     const nextProject = "project" in patch ? patch.project : projectFilter;
     const nextWith = "with" in patch ? patch.with : withFilter;
+    const nextFrom = "from" in patch ? patch.from : fromFilter;
+    const nextTo = "to" in patch ? patch.to : toFilter;
     return {
       ...(nextTab !== "you" ? { tab: nextTab } : {}),
       ...(nextId ? { id: nextId } : {}),
       ...(nextProject ? { project: nextProject } : {}),
       ...(nextWith ? { with: nextWith } : {}),
+      ...(nextFrom ? { from: nextFrom } : {}),
+      ...(nextTo ? { to: nextTo } : {}),
     };
   };
 
-  const updateSearch = (patch: {
-    tab?: ConversationTab;
-    id?: string | undefined;
-    project?: string | undefined;
-    with?: string | undefined;
-  }) => {
+  const updateSearch = (patch: SearchPatch) => {
     void navigate({
       to: "/w/$slug/conversations",
       params: { slug: workspace.slug },
@@ -138,10 +153,13 @@ export default function ConversationsRoute() {
         id: items[0]?.id,
         ...(projectFilter ? { project: projectFilter } : {}),
         ...(withFilter ? { with: withFilter } : {}),
+        ...(fromFilter ? { from: fromFilter } : {}),
+        ...(toFilter ? { to: toFilter } : {}),
       },
       replace: true,
     });
   }, [
+    fromFilter,
     isWide,
     items,
     keptId,
@@ -150,6 +168,7 @@ export default function ConversationsRoute() {
     projectFilter,
     selectedId,
     tab,
+    toFilter,
     withFilter,
     workspace.slug,
   ]);
@@ -179,7 +198,8 @@ export default function ConversationsRoute() {
     }
   };
 
-  const hasFilters = Boolean(projectFilter || withFilter);
+  const hasFilters = Boolean(projectFilter || withFilter || fromFilter || toFilter);
+  const people = { with: withFilter, from: fromFilter, to: toFilter };
   const mobileDetailOpen = Boolean(selectedId);
 
   const filterButton = (
@@ -215,36 +235,32 @@ export default function ConversationsRoute() {
             ]}
           />
         </div>
-        <div className="grid gap-1.5">
-          <span className="font-medium text-muted-foreground text-xs">
-            {t("conversations.filter.with")}
-          </span>
-          <Choice
-            label={t("conversations.filter.with")}
-            value={withFilter ?? "all"}
-            onChange={(value) =>
-              updateSearch({ with: value === "all" ? undefined : value, id: undefined })
-            }
-            options={[
-              { value: "all", label: t("conversations.filter.allPeople") },
-              ...allUsers
-                .filter((u) => u.id !== account.id)
-                .map((u) => ({
-                  value: u.id,
-                  label:
-                    u.kind === "agent" && u.owner_name
-                      ? `${u.name} · ${u.owner_name}`
-                      : personName(u),
-                })),
-            ]}
-          />
-        </div>
+        {peopleFilters.map((side) => (
+          <div key={side} className="grid gap-1.5">
+            <span className="font-medium text-muted-foreground text-xs">
+              {t(`conversations.filter.${side}`)}
+            </span>
+            <Choice
+              label={t(`conversations.filter.${side}`)}
+              value={people[side] ?? "all"}
+              onChange={(value) =>
+                updateSearch({ [side]: value === "all" ? undefined : value, id: undefined })
+              }
+              options={[
+                { value: "all", label: t("conversations.filter.allPeople") },
+                ...allUsers
+                  .filter((u) => side !== "with" || tab === "all" || u.id !== account.id)
+                  .map((u) => ({ value: u.id, label: conversationSenderLabel(u) })),
+              ]}
+            />
+          </div>
+        ))}
         {hasFilters && (
           <Button
             variant="ghost"
             size="sm"
             onClick={() => {
-              updateSearch({ project: undefined, with: undefined, id: undefined });
+              updateSearch({ ...noFilters, id: undefined });
               setFilterOpen(false);
             }}
           >
@@ -315,6 +331,7 @@ export default function ConversationsRoute() {
           )}
         >
           <ConversationListPane
+            tabs={tabs}
             tab={tab}
             onTabChange={(nextTab) => {
               setKeptId(undefined);
@@ -330,9 +347,7 @@ export default function ConversationsRoute() {
             findUser={findUser}
             projectsById={projectsById}
             filtered={hasFilters}
-            onClearFilters={() =>
-              updateSearch({ project: undefined, with: undefined, id: undefined })
-            }
+            onClearFilters={() => updateSearch({ ...noFilters, id: undefined })}
             isPending={list.isPending}
             isError={list.isError}
             error={list.error}

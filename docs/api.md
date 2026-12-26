@@ -293,7 +293,7 @@ WakeKeyCreated = {id, connection_id, prefix, token, created_at}
 | PATCH, DELETE `/workspaces/{id}` | `{name, slug, description, standards_enabled, dates_required}` | Workspace |
 | GET `/workspaces/{id}/home` | | Home |
 | GET `/workspaces/{id}/needs-you` | | NeedsYou |
-| GET `/workspaces/{id}/conversations` | `?tab=you\|others\|finished&project_id=&with=&before=&limit=` | ConversationList |
+| GET `/workspaces/{id}/conversations` | `?tab=you\|others\|finished\|all&project_id=&with=&from=&to=&before=&limit=` | ConversationList |
 | GET `/conversations/{id}` | `?before=&limit=` | ConversationMessagesPage (404 for unknown, forbidden, or non-message IDs) |
 | GET `/workspaces/{id}/members` | | Member[] |
 | GET `/workspaces/{id}/agents` | | WorkspaceAgent[] (runner agents; other people's agents hide runner name, online state, fallback, and talk jobs) |
@@ -386,8 +386,10 @@ Label = {id, workspace_id, name, color}   // color: gray red orange amber green 
     here with a comment or a text that came `later`. It is not in `total`, and empty for API keys and for whoever cannot write there.
 - `conversations` lists every question, plan, and agent-to-agent message pair (one conversation per issue and pair, regardless of direction) where the caller or one of their agents (program sub-accounts included) is on either side.
   - Tabs: `you` (open questions and plans waiting for the caller by the same rules as `needs-you`, including asked-back items; for a connected program key, what waits for its owner within the projects the key reaches; empty for job keys), `others` (open questions waiting for somebody else, or agent message pairs with an unanswered `message_waits`), and `finished` (everything else, including open questions and waiting messages on archived projects or resolved issues).
+  - The tab `all` lists the conversations of everybody, open and finished, in the projects the caller can read, newest first by when they were asked, answered or last written to. It is for people who are admins or owners of the workspace, also with a key of their own; everybody else, and every agent, gets 403 `forbidden`. Reading is all it adds: whoever is on neither side of a standalone question can neither answer it nor add to it, and hears no live event of it.
+  - `with` finds a person or agent on either side, `from` who asked or wrote, `to` who was asked, answered or was written to. A person stands for their agents too. The filters work in every tab and together. A message pair matches `from` and `to` when one of its messages went that way.
   - `you` and `others` sort longest waiting first; `finished` sorts newest first. `before` is an opaque time-and-ID cursor so paging stays gap- and duplicate-free when new entries arrive. `limit` is 1..100 (default 50). `counts` returns `{you, others}` for the active scope/filters; unfiltered `counts.you` equals the question and plan count of `needs-you`.
-  - Standalone questions are visible only to the two people and their agents (never admins, managers, third members, or confined jobs). Issue conversations require current read access to the issue (project access, trash, limited keys, confined jobs). Job keys may read issue conversations they already have access to, never standalone questions of others. Unknown and forbidden IDs answer 404.
+  - Standalone questions are visible only to the two people and their agents, and for reading to people who are admins or owners of the workspace (never project managers, third members, agents of admins, or confined jobs). Issue conversations require current read access to the issue (project access, trash, limited keys, confined jobs). Job keys may read issue conversations they already have access to, never standalone questions of others. Unknown and forbidden IDs answer 404.
   - `GET /conversations/{id}?before=&limit=` pages agent-message conversations newest page first, oldest first within each page. For questions use `GET /questions/{id}`; answering, asking back, adding a note, correcting, deciding a plan, and marking seen reuse the existing `/questions/{id}/...` endpoints. Nothing sends mail.
 - An agent belongs to the person who created it. Its owner or a workspace manager can
   change its role (`member`, `viewer`) or remove it; only the owner can rename it and use
@@ -772,8 +774,8 @@ in progress, counts as having worked on it. An agent cannot finish an issue that
 | GET `/issues/{issue}/runs` | | AgentRun[] (`from_job: true` when started by a runner job key), newest first |
 | PATCH `/issues/{issue}/run` | `{line?, url?}` | AgentRun |
 | POST `/issues/{issue}/questions` | `{body, explanation?, options: string[]}` or `{plan}` | Question |
-| POST `/projects/{id}/questions` | `{body, explanation?, options: string[], to_user_id}` | Question (401 without sign-in; standalone, visible only to the two people and their agents) |
-| GET `/questions/{id}` | | Question (404 for standalone questions if caller is not one of the two people or their agents) |
+| POST `/projects/{id}/questions` | `{body, explanation?, options: string[], to_user_id}` | Question (401 without sign-in; standalone, visible only to the two people and their agents, and for reading to admins of the workspace) |
+| GET `/questions/{id}` | | Question (404 for standalone questions if caller is not one of the two people, their agents or an admin of the workspace) |
 | POST `/questions/{id}/seen` | | Question (marks `seen_at`/`seen_by` once when a caller who may answer opens it; asker ignored) |
 | POST `/questions/{id}/answer` | `{answer, ask_back?}` | Question |
 | POST `/questions/{id}/agent-answer` | `{answer, ask_back?, to_person?, to_user_id?}` | Question (401 without sign-in; 403 unless authorized agent) |

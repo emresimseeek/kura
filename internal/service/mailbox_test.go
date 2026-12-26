@@ -73,9 +73,12 @@ func TestStandaloneQuestionPrivacyAndNoMail(t *testing.T) {
 			}
 		}
 
-		// Third member, admin, and their agents find nothing anywhere.
+		// Third member, admin, and their agents find nothing anywhere. Only the admin can read
+		// the question itself, see TestAllConversations.
 		for _, other := range []Actor{carol, admin, carolProg, adminProg, viewer} {
-			e.refused(skip(e.Question(ctx, other, x.ID)), "not_found")
+			if other.UserID != admin.UserID {
+				e.refused(skip(e.Question(ctx, other, x.ID)), "not_found")
+			}
 			e.refused(skip(e.MarkQuestionSeen(ctx, other, x.ID)), "not_found")
 			wantCode := "not_found"
 			if other.Kind != "agent" {

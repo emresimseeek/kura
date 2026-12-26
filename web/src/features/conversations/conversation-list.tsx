@@ -19,8 +19,6 @@ import { formatNumber } from "@/lib/format";
 import { personName } from "@/lib/person";
 import { cn } from "@/lib/utils";
 
-const tabs: readonly ConversationTab[] = ["you", "others", "finished"];
-
 export function conversationSenderLabel(
   user: MemberUser | undefined,
   importedName?: string | null,
@@ -44,6 +42,7 @@ export function conversationRowHeadline(item: Conversation): string {
 }
 
 interface ConversationListProps {
+  tabs: readonly ConversationTab[];
   tab: ConversationTab;
   onTabChange: (tab: ConversationTab) => void;
   counts: ConversationCounts;
@@ -64,6 +63,7 @@ interface ConversationListProps {
 }
 
 export function ConversationListPane({
+  tabs,
   tab,
   onTabChange,
   counts,
@@ -200,6 +200,11 @@ export function ConversationListPane({
                       </span>
                       <span className="flex min-w-0 items-baseline gap-2 text-muted-foreground text-xs">
                         <span className="min-w-0 flex-1 truncate">{subtitle}</span>
+                        {tab === "all" && item.waits_since !== null && (
+                          <span className="shrink-0 text-foreground">
+                            {t("conversations.state.waiting")}
+                          </span>
+                        )}
                         {rightLabel && (
                           <span className="max-w-28 shrink-0 truncate tabular-nums">
                             {rightLabel}

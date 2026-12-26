@@ -310,3 +310,92 @@ func TestConversationsPagingNoGapsOrDuplicates(t *testing.T) {
 		}
 	})
 }
+
+// Admins read what others wrote to each other and find who asked whom. Nobody else does,
+// and reading is all they can do.
+func TestAllConversations(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		alice, bob, carol := e.join("Alice", "member"), e.join("Bob", "member"), e.join("Carol", "member")
+		admin := e.join("Admin", "admin")
+		aliceProg, bobProg, adminProg := e.agent(alice, "AliceProg"), e.agent(bob, "BobProg"), e.agent(admin, "AdminProg")
+		aliceRunner := e.runnerAgent(alice, "AliceBot")
+		e.sql(`INSERT INTO agent_setups (agent_id, program, own_programs, works_for_agents) VALUES (?, 'codex', TRUE, '[]')
+			ON CONFLICT (agent_id) DO UPDATE SET own_programs = TRUE`, aliceRunner.UserID)
+		hidden := e.project("Hidden", "HID")
+
+		ask := func(from Actor, to Actor, project, body string) string {
+			t.Helper()
+			return must(e.AskProjectQuestion(ctx, from, project, QuestionInput{Body: body, Options: []string{"Yes", "No"}, ToUserID: to.UserID}))(t).ID
+		}
+		aliceToBob := ask(aliceProg, bob, e.p.ID, "Alice asks Bob?")
+		bobToAlice := ask(bobProg, alice, e.p.ID, "Bob asks Alice?")
+		bobToCarol := ask(bobProg, carol, e.p.ID, "Bob asks Carol?")
+		inHidden := ask(aliceProg, bob, hidden.ID, "Asked elsewhere?")
+		must(e.AnswerQuestion(ctx, bob, aliceToBob, "Yes"))(t)
+
+		is := must(e.CreateIssue(ctx, alice, e.p.ID, IssueInput{Title: ptr("Shared work")}))(t)
+		must(e.MessageAgent(ctx, aliceProg, MessageAgentInput{To: aliceRunner.UserID, Task: is.ID, Text: "Can you check?", Waits: true}))(t)
+		messages := messageConvID(is.ID, aliceProg.UserID, aliceRunner.UserID)
+		// A question that holds nothing stays open when its issue is finished.
+		loose := must(e.AskQuestion(ctx, bobProg, is.ID, QuestionInput{Body: "Later?", Options: []string{"Yes", "No"}, ToUserID: carol.UserID}))(t).ID
+		e.sql(`UPDATE issues SET resolved_at = created_at WHERE id = ?`, is.ID)
+
+		ids := func(in ConversationQuery) []string {
+			t.Helper()
+			in.Tab = ConversationTabAll
+			var out []string
+			for {
+				list := must(e.Conversations(ctx, admin, e.ws.ID, in))(t)
+				for _, c := range list.Items {
+					out = append(out, c.ID)
+				}
+				if list.Next == nil {
+					slices.Sort(out)
+					return out
+				}
+				in.Before = *list.Next
+			}
+		}
+		for name, c := range map[string]struct {
+			in   ConversationQuery
+			want []string
+		}{
+			"everything, page by page": {ConversationQuery{Limit: 1}, []string{aliceToBob, bobToAlice, bobToCarol, inHidden, messages, loose}},
+			"one project":              {ConversationQuery{ProjectID: hidden.ID}, []string{inHidden}},
+			"asked by a person":        {ConversationQuery{From: bob.UserID}, []string{bobToAlice, bobToCarol, loose}},
+			"asked by an agent":        {ConversationQuery{From: bobProg.UserID}, []string{bobToAlice, bobToCarol, loose}},
+			"asked to":                 {ConversationQuery{To: bob.UserID}, []string{aliceToBob, inHidden}},
+			"from one to another":      {ConversationQuery{From: bob.UserID, To: alice.UserID}, []string{bobToAlice}},
+			"messages one way":         {ConversationQuery{From: aliceProg.UserID, To: aliceRunner.UserID}, []string{messages}},
+			"messages the other way":   {ConversationQuery{From: aliceRunner.UserID, To: aliceProg.UserID}, nil},
+		} {
+			slices.Sort(c.want)
+			if got := ids(c.in); !slices.Equal(got, c.want) {
+				t.Errorf("%s: got %v, want %v", name, got, c.want)
+			}
+		}
+
+		// Members and agents, also the agent of an admin, see no more than before.
+		for _, who := range []Actor{alice, carol, adminProg} {
+			e.refused(skip(e.Conversations(ctx, who, e.ws.ID, ConversationQuery{Tab: ConversationTabAll})), "forbidden")
+		}
+		for _, who := range []Actor{carol, adminProg} {
+			e.refused(skip(e.Question(ctx, who, aliceToBob)), "not_found")
+			e.refused(skip(e.ConversationMessages(ctx, who, messages, "", 50)), "not_found")
+		}
+
+		// An admin reads both kinds, but does not answer in the place of somebody else.
+		if x := must(e.Question(ctx, admin, bobToCarol))(t); x.Body != "Bob asks Carol?" {
+			t.Errorf("the admin read %q", x.Body)
+		}
+		if page := must(e.ConversationMessages(ctx, admin, messages, "", 50))(t); len(page.Items) != 1 {
+			t.Errorf("the admin read %d messages, want 1", len(page.Items))
+		}
+		e.refused(skip(e.AnswerQuestion(ctx, admin, bobToCarol, "Yes")), "not_found")
+		// The own tabs of an admin stay their own.
+		if list := must(e.Conversations(ctx, admin, e.ws.ID, ConversationQuery{Tab: ConversationTabFinished}))(t); len(list.Items) != 0 || list.Counts.Others != 0 {
+			t.Errorf("the own tabs of the admin hold %+v, %+v", list.Items, list.Counts)
+		}
+	})
+}

@@ -37,6 +37,17 @@ func TestConversations(t *testing.T) {
 		t.Fatalf("expected %s in ada others list, got %v", qID, adaIDs)
 	}
 
+	// An admin of the workspace finds it by who asked whom. Members and agents do not get that tab.
+	boss := w.register(t, w.ws, "Boss "+letters(4), "admin")
+	all := "/workspaces/" + w.ws + "/conversations?tab=all&from=" + ada.id + "&to=" + ben.id
+	if got := pluck(objects(boss.object(t, "GET", all, nil, "ConversationList")["items"]), "id"); !slices.Equal(got, []string{qID}) {
+		t.Fatalf("the admin found %v, want %s", got, qID)
+	}
+	boss.object(t, "GET", "/questions/"+qID, nil, "Question")
+	cleo.send(t, "GET", all, nil).refused(t, 403, "forbidden")
+	w.program(t, boss, "looks").send(t, "GET", all, nil).refused(t, 403, "forbidden")
+	cleo.send(t, "GET", "/questions/"+qID, nil).refused(t, 404, "not_found")
+
 	// Wrong input.
 	ben.send(t, "GET", "/workspaces/"+w.ws+"/conversations?tab=invalid", nil).refused(t, 422, "invalid")
 	ben.send(t, "GET", "/workspaces/"+w.ws+"/conversations?limit=500", nil).refused(t, 422, "invalid")
