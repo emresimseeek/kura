@@ -172,4 +172,40 @@ describe("runner notices in Inbox and Home", () => {
     await user.click(await screen.findByRole("button", { name: /Disk space is low on a runner/ }));
     await waitFor(() => expect(router.state.location.pathname).toBe("/settings/runners"));
   });
+
+  it("asks the server for unread and mentions when switching inbox views", async () => {
+    const user = userEvent.setup();
+    const calls = setupRoutes([]);
+    renderApp("/w/acme/inbox");
+
+    const unread = await screen.findByRole("radio", { name: "Unread" });
+    const mentions = screen.getByRole("radio", { name: "Mentions" });
+    const listCalls = () =>
+      calls.filter((call) => call.path === "/me/notifications" && call.query.limit !== "1");
+
+    await waitFor(() => expect(listCalls().length).toBeGreaterThan(0));
+    expect(listCalls().every((call) => !call.query.unread && !call.query.kind)).toBe(true);
+
+    const beforeUnread = listCalls().length;
+    await user.click(unread);
+    expect(unread).toBeChecked();
+    await waitFor(() =>
+      expect(
+        listCalls()
+          .slice(beforeUnread)
+          .some((call) => call.query.unread === "true" && !call.query.kind),
+      ).toBe(true),
+    );
+
+    const beforeMentions = listCalls().length;
+    await user.click(mentions);
+    expect(mentions).toBeChecked();
+    await waitFor(() =>
+      expect(
+        listCalls()
+          .slice(beforeMentions)
+          .some((call) => call.query.kind === "mentioned" && !call.query.unread),
+      ).toBe(true),
+    );
+  });
 });

@@ -137,7 +137,7 @@ it("shows the logo menu entry for ok, pending, and paused apps, and hides it for
   expect(screen.queryByRole("button", { name: "Actions for token-acc" })).toBeNull();
 });
 
-it("shows missing permissions and events below a row", async () => {
+it("shows missing permissions and events below a row and nothing below when none are missing", async () => {
   await open([
     makeGitAccount({
       id: "warn",
@@ -145,9 +145,11 @@ it("shows missing permissions and events below a row", async () => {
       missing_permissions: ["contents:write"],
       missing_events: ["issues"],
     }),
+    makeGitAccount({ id: "clean", name: "clean-app" }),
   ]);
   const warnRow = (await screen.findByText("warn-app")).closest("li");
-  if (!warnRow) throw new Error("expected account row");
+  const cleanRow = screen.getByText("clean-app").closest("li");
+  if (!warnRow || !cleanRow) throw new Error("expected account rows");
   expect(
     within(warnRow).getByText(
       "Missing app permissions: contents:write. Runner jobs wait until approved on GitHub.",
@@ -158,6 +160,7 @@ it("shows missing permissions and events below a row", async () => {
       "Missing webhook events: issues. Review comments are not delivered until approved on GitHub.",
     ),
   ).toBeVisible();
+  expect(within(cleanRow).queryByText(/Missing app permissions|Missing webhook events/)).toBeNull();
 });
 
 it("ignores non-GitHub app URLs and unsafe owner names when building settings links", () => {
