@@ -2075,6 +2075,12 @@ export interface RunnerNotice {
   reason?: string;
   bytes?: number;
   agent_id?: string;
+  agent?: string;
+  cause?: string;
+  used?: number;
+  allowed?: number;
+  resume_at?: number;
+  waiting?: number;
   change_id?: string;
   title?: string;
   project_id?: string;
@@ -3218,6 +3224,14 @@ export interface ProjectTeamSummary {
   working: number;
 }
 
+export interface AgentLimitWait {
+  cause: "day_limit" | "month_limit" | "limit" | "signed_out" | "program_missing" | "sandbox";
+  used?: number;
+  allowed?: number;
+  resume_at?: number;
+  waiting: number;
+}
+
 export interface TeamNode {
   id: string;
   project_id: string;
@@ -3246,6 +3260,7 @@ export interface TeamNode {
   setup_enabled: boolean;
   has_runner: boolean;
   active_job?: AgentJob;
+  limit_wait?: AgentLimitWait;
   tokens_today: number;
 }
 

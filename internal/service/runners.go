@@ -997,6 +997,10 @@ func (s *Service) Runners(ctx context.Context, a Actor) ([]Runner, error) {
 }
 
 func (s *Service) loadRunner(ctx context.Context, q *store.Q, id string) (Runner, error) {
+	return loadRunnerStateAt(ctx, q, id, s.clock().UnixMilli())
+}
+
+func loadRunnerStateAt(ctx context.Context, q *store.Q, id string, now int64) (Runner, error) {
 	var r Runner
 	err := q.Get(ctx, &r, `SELECT r.id, r.user_id, r.name, r.version, r.restart_due, r.restart_version, r.platform, r.programs, r.programs_checked_at, r.check_request_id, r.check_requested_at, r.check_sent_seq, r.max_jobs, r.build_places, r.build_ready, r.browser_ready, r.paused_at,
 		r.quiet_hours, r.disk_used_bytes, r.disk_runner_bytes, r.disk_build_bytes, r.disk_free_bytes, r.disk_total_bytes, r.disk_low,
@@ -1009,7 +1013,6 @@ func (s *Service) loadRunner(ctx context.Context, q *store.Q, id string) (Runner
 	if err != nil {
 		return r, orNotFound(err)
 	}
-	now := s.clock().UnixMilli()
 	r.fill(now)
 	slice := []Runner{r}
 	if err := fillRunnerProgramStates(ctx, q, slice, now); err != nil {
@@ -1365,9 +1368,7 @@ func (s *Service) SetAgentSetup(ctx context.Context, a Actor, agentID string, in
 			}
 		}
 		// What waits for a program may go on with the new choice.
-		if err := q.Exec(ctx, `UPDATE agent_jobs SET wait_cause = '', detail = '', not_before = NULL
-			WHERE agent_id = ? AND state = 'queued' AND handed_at IS NULL AND wait_cause IN (?, ?, ?)`,
-			agentID, waitCauseLimit, waitCauseSignedOut, waitCauseProgramMissing); err != nil {
+		if err := releaseProgramWaits(ctx, q, agentID); err != nil {
 			return err
 		}
 		s.wakeRunners(q, deref(prevRunner), deref(runnerID))
@@ -3831,7 +3832,11 @@ func (s *Service) handoffJobWith(ctx context.Context, ra RunnerActor, seq, now i
 		if err := applyTeamNodeOverrides(ctx, q, p.ID, *j.AgentID, &setup); err != nil {
 			return err
 		}
-		var wait, waitCause string
+		var (
+			wait, waitCause string
+			waitUntil       int64
+			limitNotice     *AgentLimitWait
+		)
 		if j.IssueID != nil {
 			wait, err = jobWaitReasonFor(ctx, q, j.ID, is.ID, is.StatusID, *j.AgentID)
 			if err != nil {
@@ -3840,18 +3845,17 @@ func (s *Service) handoffJobWith(ctx context.Context, ra RunnerActor, seq, now i
 		}
 		// Kura's own token limits count both programs together and are checked before any fallback.
 		if wait == "" {
-			var nextLim int64
-			wait, nextLim, err = tokenLimitWait(ctx, q, setup, p, ra.UserID, time.UnixMilli(now))
-			if err != nil {
-				return err
+			tok, tokErr := tokenLimitState(ctx, q, setup, p, ra.UserID, time.UnixMilli(now))
+			if tokErr != nil {
+				return tokErr
 			}
-			if wait == waitDayLimit {
-				waitCause = waitCauseDayLimit
-			} else if wait == waitMonthLimit {
-				waitCause = waitCauseMonthLimit
+			wait, waitCause, waitUntil = tok.Detail, tok.Cause, tok.ResumeAt
+			if tok.Cause != "" {
+				used, allowed, resume := tok.Used, tok.Allowed, tok.ResumeAt
+				limitNotice = &AgentLimitWait{Cause: tok.Cause, Used: &used, Allowed: &allowed, ResumeAt: &resume, Zone: tok.Zone}
 			}
-			if nextLim > 0 && (limitWake == 0 || nextLim < limitWake) {
-				limitWake = nextLim
+			if tok.ResumeAt > 0 && (limitWake == 0 || tok.ResumeAt < limitWake) {
+				limitWake = tok.ResumeAt
 			}
 		}
 		var chosen jobChoiceResult
@@ -3869,6 +3873,10 @@ func (s *Service) handoffJobWith(ctx context.Context, ra RunnerActor, seq, now i
 				limitWake = chosen.WakeAt
 			}
 			wait, waitCause = chosen.WaitDetail, chosen.WaitCause
+			if waitCause == waitCauseLimit {
+				waitUntil = chosen.WakeAt
+				limitNotice = &AgentLimitWait{Cause: waitCauseLimit, ResumeAt: optionalTime(chosen.WakeAt)}
+			}
 		}
 		if wait == "" && lacksRunnerWork(runnerObj.Version) {
 			if wait, err = oldRunnerWait(ctx, q, p, j); err != nil {
@@ -3885,10 +3893,23 @@ func (s *Service) handoffJobWith(ctx context.Context, ra RunnerActor, seq, now i
 			if isProgramWaitCause(waitCause) && chosen.Choice.Program != "" {
 				prog = chosen.Choice.Program
 			}
-			if j.Detail != wait || j.WaitCause != waitCause || j.Program != prog || j.HandedAt != nil {
-				if err := q.Exec(ctx, `UPDATE agent_jobs SET program = ?, detail = ?, wait_cause = ?, instance = '', handed_at = NULL, handed_seq = 0 WHERE id = ?`, prog, wait, waitCause, j.ID); err != nil {
+			nextNB := j.NotBefore
+			if limitNotice != nil {
+				nextNB = optionalTime(waitUntil)
+			}
+			changed := j.Detail != wait || j.WaitCause != waitCause || j.Program != prog || j.HandedAt != nil ||
+				(limitNotice != nil && ((j.NotBefore == nil) != (nextNB == nil) || (j.NotBefore != nil && nextNB != nil && *j.NotBefore != *nextNB)))
+			if changed {
+				if err := q.Exec(ctx, `UPDATE agent_jobs SET program = ?, detail = ?, wait_cause = ?, not_before = ?, instance = '', handed_at = NULL, handed_seq = 0 WHERE id = ?`, prog, wait, waitCause, nextNB, j.ID); err != nil {
 					return err
 				}
+			}
+			if limitNotice != nil && j.AgentID != nil {
+				if err := s.notifyAgentLimitWait(ctx, q, p.ID, *j.AgentID, ra.UserID, runnerObj.ID, runnerObj.Name, prog, chosen.LimitScope, *limitNotice, now); err != nil {
+					return err
+				}
+			}
+			if changed {
 				return s.publishJobTarget(ctx, q, j.ID, j.IssueID, j.TalkID, p.ID, "job.changed", nil)
 			}
 			return nil
@@ -4463,10 +4484,11 @@ func (s *Service) RunnerSteps(ctx context.Context, ra RunnerActor, jobID string,
 					return err
 				}
 			}
-			limitKind, detail, nextWake, err := checkRunningJobLimitsKind(ctx, q, j, setup, proj, ra.UserID, time.UnixMilli(now))
+			limitCheck, err := checkRunningJobLimitsState(ctx, q, j, setup, proj, ra.UserID, time.UnixMilli(now))
 			if err != nil {
 				return err
 			}
+			limitKind, detail, nextWake := limitCheck.Kind, limitCheck.Detail, limitCheck.ResumeAt
 			if limitKind == limitKindDay || limitKind == limitKindMonth {
 				if j.MoveToRunnerID != nil {
 					return s.finishMoveJobToTarget(ctx, q, j, *j.MoveToRunnerID, j.MoveToProgram, "Continuing after move to another runner")
@@ -4492,6 +4514,14 @@ func (s *Service) RunnerSteps(ctx context.Context, ra RunnerActor, jobID string,
 						return err
 					}
 					if err := s.refreshJobWait(ctx, q, *j.IssueID); err != nil {
+						return err
+					}
+				}
+				if j.AgentID != nil {
+					used, allowed, resume := limitCheck.Used, limitCheck.Allowed, limitCheck.ResumeAt
+					if err := s.notifyAgentLimitWait(ctx, q, proj.ID, *j.AgentID, ra.UserID, ra.RunnerID, ra.Name, j.Program, "", AgentLimitWait{
+						Cause: cause, Used: &used, Allowed: &allowed, ResumeAt: &resume, Zone: limitCheck.Zone,
+					}, now); err != nil {
 						return err
 					}
 				}

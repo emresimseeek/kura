@@ -266,6 +266,7 @@ export const planning: Translation<typeof english> = {
   "inbox.runnerDiskLow": "Bir runner'da disk alanı az",
   "inbox.runnerUnpushed": "Bir runner'daki iş push edilmemiş",
   "inbox.runnerBrainPending": "Bir brain değişikliği onay bekliyor",
+  "inbox.runnerLimitReached": "Bir agent limitine ulaştı ve bekliyor",
   "inbox.runnerProgramOn": "{runner} üzerinde {program}",
   "inbox.runnerSignedOutSub": "Yeniden giriş yap",
   "inbox.runnerAwayJobs": "{count} açık job",

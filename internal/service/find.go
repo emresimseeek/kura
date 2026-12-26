@@ -2004,6 +2004,7 @@ var noticeTitles = map[string]string{
 	noticeRunnerDiskLow:   "Disk space is low on a runner",
 	noticeRunnerUnpushed:  "Work on a runner has not been pushed",
 	noticeBrainPending:    "A brain change waits for approval",
+	noticeRunnerLimit:     "An agent waits at its limit",
 }
 
 func (n SystemNotice) notification() Notification {

@@ -42,22 +42,27 @@ export function useOpenNotification(): (item: Notification) => void {
     }
     const runner = runnerNotice(item);
     if (runner) {
-      if (item.event.kind === "runner.brain_pending" && runner.project_id) {
-        const openBrain = (slug: string, projectKey: string) =>
+      if (
+        (item.event.kind === "runner.brain_pending" ||
+          item.event.kind === "runner.limit_reached") &&
+        runner.project_id
+      ) {
+        const targetTab = item.event.kind === "runner.limit_reached" ? "runs" : "brain";
+        const openAgent = (slug: string, projectKey: string) =>
           void navigate({
             to: "/w/$slug/p/$projectKey/agents",
             params: { slug, projectKey },
-            search: { agent: runner.agent_id || undefined, tab: "brain" },
+            search: { agent: runner.agent_id || undefined, tab: targetTab },
           });
         const local = projects.find((project) => project.id === runner.project_id);
         if (local) {
-          openBrain(here.slug, local.key);
+          openAgent(here.slug, local.key);
           return;
         }
         void atHand(queryClient, projectQuery(runner.project_id)).then(
           (project) => {
             const place = workspaces.find((workspace) => workspace.id === project.workspace_id);
-            if (place) openBrain(place.slug, project.key);
+            if (place) openAgent(place.slug, project.key);
             else void navigate({ to: "/settings/runners" });
           },
           () => {

@@ -400,10 +400,17 @@ export function TeamCanvas({
                   <ProgramTile program={status.job?.program || node.effective_program} size={36} />
                   <div className="min-w-0 flex-1">
                     <div className="truncate font-semibold text-sm leading-5">{node.role}</div>
-                    <div className="mt-0.5 flex items-center gap-1.5 text-muted-foreground text-[13px] leading-[18px]">
+                    <div className="mt-0.5 flex items-center gap-1.5 text-muted-foreground text-[12px] leading-[17px]">
                       <StatusDot tone={status.tone} />
-                      <span className="truncate">{status.line}</span>
+                      <span className="truncate tabular-nums" title={status.line}>
+                        {status.headline ?? status.line}
+                      </span>
                     </div>
+                    {status.meta && (
+                      <div className="truncate pl-[13px] text-muted-foreground text-[11px] leading-[15px] tabular-nums">
+                        {status.meta}
+                      </div>
+                    )}
                   </div>
                   {unreadAgentIds?.has(node.agent_id) && (
                     <>

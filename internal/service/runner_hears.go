@@ -17,6 +17,7 @@ const (
 	noticeRunnerDiskLow   = "runner.disk_low"
 	noticeRunnerUnpushed  = "runner.unpushed"
 	noticeBrainPending    = "runner.brain_pending"
+	noticeRunnerLimit     = "runner.limit_reached"
 
 	maxUnpushedWorktrees = 50
 
@@ -284,9 +285,19 @@ func (s *Service) markProgramSignedOut(ctx context.Context, q *store.Q, runnerID
 }
 
 func (s *Service) recordProgramLimit(ctx context.Context, q *store.Q, runnerID, program, detail string, until *int64, now int64) (int64, error) {
-	if until != nil && *until > now {
-		next := *until
-		if slices.Contains(runnerPrograms, program) {
+	if slices.Contains(runnerPrograms, program) {
+		st, has, err := loadRunnerProgramState(ctx, q, runnerID, program)
+		if err != nil {
+			return 0, err
+		}
+		// Reset notice deduplication when the previous limit was already lifted or expired.
+		if !has || st.LimitUntil == nil || *st.LimitUntil <= now {
+			if err := clearLimitNotice(ctx, q, waitCauseLimit, programLimitNoticeScope(runnerID, program, "")); err != nil {
+				return 0, err
+			}
+		}
+		if until != nil && *until > now {
+			next := *until
 			if err := q.Exec(ctx, `INSERT INTO runner_program_states (runner_id, program, signed_out, limit_until, limit_hits, limit_detail, updated_at)
 				VALUES (?, ?, FALSE, ?, 0, ?, ?)
 				ON CONFLICT (runner_id, program) DO UPDATE SET
@@ -296,22 +307,14 @@ func (s *Service) recordProgramLimit(ctx context.Context, q *store.Q, runnerID, 
 				runnerID, program, next, detail, now); err != nil {
 				return 0, err
 			}
+			return next, nil
 		}
-		return next, nil
-	}
-	var hits int64
-	if slices.Contains(runnerPrograms, program) {
-		st, has, err := loadRunnerProgramState(ctx, q, runnerID, program)
-		if err != nil {
-			return 0, err
-		}
+		var hits int64
 		if has {
 			hits = st.LimitHits
 		}
-	}
-	idx := min(int(hits), len(programLimitBackoff)-1)
-	next := now + programLimitBackoff[idx].Milliseconds()
-	if slices.Contains(runnerPrograms, program) {
+		idx := min(int(hits), len(programLimitBackoff)-1)
+		next := now + programLimitBackoff[idx].Milliseconds()
 		if err := q.Exec(ctx, `INSERT INTO runner_program_states (runner_id, program, signed_out, limit_until, limit_hits, limit_detail, updated_at)
 			VALUES (?, ?, FALSE, ?, ?, ?, ?)
 			ON CONFLICT (runner_id, program) DO UPDATE SET
@@ -322,18 +325,33 @@ func (s *Service) recordProgramLimit(ctx context.Context, q *store.Q, runnerID, 
 			runnerID, program, next, hits+1, detail, now); err != nil {
 			return 0, err
 		}
+		return next, nil
 	}
-	return next, nil
+	if until != nil && *until > now {
+		return *until, nil
+	}
+	return now + programLimitBackoff[0].Milliseconds(), nil
 }
 
 func resetProgramAfterSuccess(ctx context.Context, q *store.Q, runnerID, program string, now int64) error {
 	if !slices.Contains(runnerPrograms, program) {
 		return nil
 	}
-	return q.Exec(ctx, `UPDATE runner_program_states
+	if err := clearLimitNotice(ctx, q, waitCauseLimit, programLimitNoticeScope(runnerID, program, "")); err != nil {
+		return err
+	}
+	if err := q.Exec(ctx, `UPDATE runner_program_states
 		SET signed_out = FALSE, signed_out_at = NULL, signed_out_notified_at = NULL,
 			signed_out_hits = 0, signed_out_until = NULL, limit_until = NULL, limit_hits = 0, limit_detail = '', updated_at = ?
-		WHERE runner_id = ? AND program = ?`, now, runnerID, program)
+		WHERE runner_id = ? AND program = ?`, now, runnerID, program); err != nil {
+		return err
+	}
+	return q.Exec(ctx, `UPDATE agent_jobs SET detail = '', wait_cause = '', not_before = NULL
+		WHERE runner_id = ? AND state = 'queued' AND handed_at IS NULL AND wait_cause = ? AND (
+			program = ? OR EXISTS (
+				SELECT 1 FROM agent_setups st WHERE st.agent_id = agent_jobs.agent_id AND st.fallback_program = ?
+			)
+		)`, runnerID, waitCauseLimit, program, program)
 }
 
 func (s *Service) clearProgramWaitJobs(ctx context.Context, q *store.Q, runnerID, program string, fallbackReady bool) error {

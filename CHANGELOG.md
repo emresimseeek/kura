@@ -14,6 +14,10 @@ All notable changes are listed here. The format follows
 - Kura now deletes GitHub branches it created once their pull requests are merged or closed (or once the issue is finished or trashed with no pull
   request), unless a job or stacked pull request still uses them or somebody else pushed onto them. If unmerged commits are lost, one
   `issue.branch_deleted` event records the branch and last commit SHA; reopening the issue starts a fresh numbered branch.
+- When an agent's queued jobs wait at a daily, monthly, or program usage limit (or because the program is signed out, missing, or lacks its sandbox),
+  `team_status` and the project **Agents** page show that wait, with used/allowed tokens where numeric, resume time, and waiting count instead of "free"
+  (other owners never see used/allowed numbers). Owners receive one inbox notice per limit episode with no mail, opening the agent's **Runs** tab, and
+  `message_agent` and MCP task assignments note the wait and resume time.
 
 ### Fixed
 

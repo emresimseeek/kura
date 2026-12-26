@@ -130,18 +130,29 @@ func waitBothLimitsDetail(aLabel string, aWake int64, bLabel string, bWake int64
 }
 
 func programChoiceWaitReason(ctx context.Context, q *store.Q, runner Runner, program, model string, now int64) (waitDetail, waitCause string, wakeAt int64, needNotify bool, err error) {
+	waitDetail, waitCause, wakeAt, needNotify, _, err = programChoiceWaitReasonScope(ctx, q, runner, program, model, now)
+	return waitDetail, waitCause, wakeAt, needNotify, err
+}
+
+func programChoiceWaitReasonScope(ctx context.Context, q *store.Q, runner Runner, program, model string, now int64) (waitDetail, waitCause string, wakeAt int64, needNotify bool, limitScope string, err error) {
 	waitDetail, waitCause, wakeAt, needNotify, err = programWaitReason(ctx, q, runner, program, now)
-	if err != nil || waitDetail != "" {
-		return waitDetail, waitCause, wakeAt, needNotify, err
+	if err != nil {
+		return "", "", 0, false, "", err
+	}
+	if waitDetail != "" {
+		if waitCause == waitCauseLimit {
+			limitScope = programLimitNoticeScope(runner.ID, program, "")
+		}
+		return waitDetail, waitCause, wakeAt, needNotify, limitScope, nil
 	}
 	ml, has, err := loadRunnerModelLimit(ctx, q, runner.ID, program, model)
 	if err != nil {
-		return "", "", 0, false, err
+		return "", "", 0, false, "", err
 	}
 	if has && ml.LimitUntil != nil && *ml.LimitUntil > now {
-		return waitChoiceLimitDetail(program, model, ml.LimitDetail, true), waitCauseLimit, *ml.LimitUntil, false, nil
+		return waitChoiceLimitDetail(program, model, ml.LimitDetail, true), waitCauseLimit, *ml.LimitUntil, false, programLimitNoticeScope(runner.ID, program, model), nil
 	}
-	return "", "", 0, false, nil
+	return "", "", 0, false, "", nil
 }
 
 func (s *Service) recordJobLimit(ctx context.Context, q *store.Q, runnerID, program, model string, modelOnly bool, detail string, until *int64, now int64) (int64, error) {
@@ -151,6 +162,16 @@ func (s *Service) recordJobLimit(ctx context.Context, q *store.Q, runnerID, prog
 	if !slices.Contains(runnerPrograms, program) {
 		idx := 0
 		return now + programLimitBackoff[idx].Milliseconds(), nil
+	}
+	ml, has, err := loadRunnerModelLimit(ctx, q, runnerID, program, model)
+	if err != nil {
+		return 0, err
+	}
+	// Reset notice deduplication when the previous limit was already lifted or expired.
+	if !has || ml.LimitUntil == nil || *ml.LimitUntil <= now {
+		if err := clearLimitNotice(ctx, q, waitCauseLimit, programLimitNoticeScope(runnerID, program, model)); err != nil {
+			return 0, err
+		}
 	}
 	if until != nil && *until > now {
 		next := *until
@@ -166,9 +187,7 @@ func (s *Service) recordJobLimit(ctx context.Context, q *store.Q, runnerID, prog
 		return next, nil
 	}
 	var hits int64
-	if ml, has, err := loadRunnerModelLimit(ctx, q, runnerID, program, model); err != nil {
-		return 0, err
-	} else if has {
+	if has {
 		hits = ml.LimitHits
 	}
 	idx := min(int(hits), len(programLimitBackoff)-1)
@@ -190,8 +209,19 @@ func resetModelLimitAfterSuccess(ctx context.Context, q *store.Q, runnerID, prog
 	if !slices.Contains(runnerPrograms, program) {
 		return nil
 	}
-	return q.Exec(ctx, `UPDATE runner_model_limits SET limit_until = NULL, limit_hits = 0, limit_detail = '', updated_at = ?
-		WHERE runner_id = ? AND program = ? AND model = ?`, now, runnerID, program, model)
+	if err := clearLimitNotice(ctx, q, waitCauseLimit, programLimitNoticeScope(runnerID, program, model)); err != nil {
+		return err
+	}
+	if err := q.Exec(ctx, `UPDATE runner_model_limits SET limit_until = NULL, limit_hits = 0, limit_detail = '', updated_at = ?
+		WHERE runner_id = ? AND program = ? AND model = ?`, now, runnerID, program, model); err != nil {
+		return err
+	}
+	return q.Exec(ctx, `UPDATE agent_jobs SET detail = '', wait_cause = '', not_before = NULL
+		WHERE runner_id = ? AND state = 'queued' AND handed_at IS NULL AND wait_cause = ? AND (
+			(program = ? AND model = ?) OR EXISTS (
+				SELECT 1 FROM agent_setups st WHERE st.agent_id = agent_jobs.agent_id AND st.fallback_program = ? AND st.fallback_model = ?
+			)
+		)`, runnerID, waitCauseLimit, program, model, program, model)
 }
 
 type jobChoiceResult struct {
@@ -204,6 +234,7 @@ type jobChoiceResult struct {
 	WaitDetail    string
 	WaitCause     string
 	WakeAt        int64
+	LimitScope    string
 	NotifyProgram string
 	NotifyDetail  string
 }
@@ -224,7 +255,7 @@ func chooseJobProgram(ctx context.Context, q *store.Q, runner Runner, setup Agen
 	sameProg := usable && fallback.Program == primary.Program
 	pLabel, fLabel := choiceLabel(primary.Program, primary.Model, sameProg), choiceLabel(fallback.Program, fallback.Model, sameProg)
 
-	pWait, pCause, pWake, pNotify, err := programChoiceWaitReason(ctx, q, runner, primary.Program, primary.Model, now)
+	pWait, pCause, pWake, pNotify, pScope, err := programChoiceWaitReasonScope(ctx, q, runner, primary.Program, primary.Model, now)
 	if err != nil {
 		return jobChoiceResult{}, err
 	}
@@ -236,14 +267,14 @@ func chooseJobProgram(ctx context.Context, q *store.Q, runner Runner, setup Agen
 	eligible := onFallback || usable &&
 		(pCause == waitCauseLimit || (pCause == waitCauseSignedOut && setup.FallbackSignedOut && !sameProg))
 	if !eligible {
-		res := jobChoiceResult{Choice: primary, WaitDetail: pWait, WaitCause: pCause, WakeAt: pWake}
+		res := jobChoiceResult{Choice: primary, WaitDetail: pWait, WaitCause: pCause, WakeAt: pWake, LimitScope: pScope}
 		if pNotify {
 			res.NotifyProgram, res.NotifyDetail = primary.Program, pWait
 		}
 		return res, nil
 	}
 
-	fWait, fCause, fWake, _, err := programChoiceWaitReason(ctx, q, runner, fallback.Program, fallback.Model, now)
+	fWait, fCause, fWake, _, fScope, err := programChoiceWaitReasonScope(ctx, q, runner, fallback.Program, fallback.Model, now)
 	if err != nil {
 		return jobChoiceResult{}, err
 	}
@@ -274,12 +305,16 @@ func chooseJobProgram(ctx context.Context, q *store.Q, runner Runner, setup Agen
 	case pCause == waitCauseLimit && fCause == waitCauseLimit:
 		res.WaitDetail = waitBothLimitsDetail(pLabel, pWake, fLabel, fWake)
 		res.WaitCause, res.WakeAt = waitCauseLimit, earlier(pWake, fWake)
+		res.LimitScope = pScope
+		if fWake > 0 && (pWake == 0 || fWake < pWake) {
+			res.LimitScope = fScope
+		}
 	case pCause == waitCauseLimit:
 		res.WaitDetail = fmt.Sprintf("Waiting: %s reached its usage limit (%s is %s)", pLabel, fLabel, waitShortReason(fCause))
-		res.WaitCause, res.WakeAt = waitCauseLimit, pWake
+		res.WaitCause, res.WakeAt, res.LimitScope = waitCauseLimit, pWake, pScope
 	case fCause == waitCauseLimit:
 		res.WaitDetail = fmt.Sprintf("Waiting: %s is %s and %s reached its usage limit", pLabel, waitShortReason(pCause), fLabel)
-		res.WaitCause, res.WakeAt = waitCauseLimit, fWake
+		res.WaitCause, res.WakeAt, res.LimitScope = waitCauseLimit, fWake, fScope
 	default:
 		res.WaitDetail = fmt.Sprintf("Waiting: %s is %s (%s is %s)", pLabel, waitShortReason(pCause), fLabel, waitShortReason(fCause))
 		res.WaitCause = pCause
@@ -332,18 +367,18 @@ func (s *Service) handleLimitOrSignedOutEnd(ctx context.Context, q *store.Q, ra 
 
 	// Enforce Kura's own token limits before ever considering a fallback switch.
 	if hasSetup && hasProj {
-		limitKind, limitDetail, limitWake, err := checkRunningJobLimitsKind(ctx, q, j, setup, proj, ra.UserID, time.UnixMilli(now))
+		limitCheck, err := checkRunningJobLimitsState(ctx, q, j, setup, proj, ra.UserID, time.UnixMilli(now))
 		if err != nil {
 			return err
 		}
-		if limitKind == limitKindDay || limitKind == limitKindMonth {
+		if limitCheck.Kind == limitKindDay || limitCheck.Kind == limitKindMonth {
 			cause, waitText := waitCauseDayLimit, waitDayLimit
-			if limitKind == limitKindMonth {
+			if limitCheck.Kind == limitKindMonth {
 				cause, waitText = waitCauseMonthLimit, waitMonthLimit
 			}
 			if err := q.Exec(ctx, `UPDATE agent_jobs SET state = 'queued', reason = `+limitReason+`, wait_cause = ?, detail = ?,
 				instance = '', handed_at = NULL, handed_seq = 0, started_at = NULL, ended_at = NULL, not_before = ? WHERE id = ?`,
-				cause, waitText, limitWake, j.ID); err != nil {
+				cause, waitText, limitCheck.ResumeAt, j.ID); err != nil {
 				return err
 			}
 			if j.IssueID != nil {
@@ -351,15 +386,23 @@ func (s *Service) handleLimitOrSignedOutEnd(ctx context.Context, q *store.Q, ra 
 					return err
 				}
 			}
-			return nil
-		}
-		if limitKind == limitKindJob {
-			if hasIssue && j.AgentID != nil && is.ResolvedAt == nil && deref(is.AssigneeID) != "" {
-				if same, sErr := sameAgent(ctx, q, deref(is.AssigneeID), *j.AgentID); sErr == nil && same && !oneOf(deref(is.AgentState), agentNeedsApproval, agentStopped) {
-					return s.stopWorkWithDetail(ctx, q, systemActor, proj, &is, false, limitDetail)
+			if j.AgentID != nil {
+				used, allowed, resume := limitCheck.Used, limitCheck.Allowed, limitCheck.ResumeAt
+				if err := s.notifyAgentLimitWait(ctx, q, proj.ID, *j.AgentID, ra.UserID, ra.RunnerID, ra.Name, j.Program, "", AgentLimitWait{
+					Cause: cause, Used: &used, Allowed: &allowed, ResumeAt: &resume, Zone: limitCheck.Zone,
+				}, now); err != nil {
+					return err
 				}
 			}
-			return s.endJobRow(ctx, q, systemActor, j, jobStopped, limitDetail, true)
+			return s.publishJobTarget(ctx, q, j.ID, j.IssueID, j.TalkID, j.ProjectID, "job.changed", nil)
+		}
+		if limitCheck.Kind == limitKindJob {
+			if hasIssue && j.AgentID != nil && is.ResolvedAt == nil && deref(is.AssigneeID) != "" {
+				if same, sErr := sameAgent(ctx, q, deref(is.AssigneeID), *j.AgentID); sErr == nil && same && !oneOf(deref(is.AgentState), agentNeedsApproval, agentStopped) {
+					return s.stopWorkWithDetail(ctx, q, systemActor, proj, &is, false, limitCheck.Detail)
+				}
+			}
+			return s.endJobRow(ctx, q, systemActor, j, jobStopped, limitCheck.Detail, true)
 		}
 	}
 
@@ -369,8 +412,13 @@ func (s *Service) handleLimitOrSignedOutEnd(ctx context.Context, q *store.Q, ra 
 	}
 	res := jobChoiceResult{WaitCause: waitCauseSignedOut, WaitDetail: waitProgramSignedOutDetail(j.Program)}
 	if outcome == "limit" {
-		res = jobChoiceResult{WaitCause: waitCauseLimit, WaitDetail: waitProgramLimitDetail(j.Program, detail)}
-		if res.WakeAt, err = s.recordJobLimit(ctx, q, ra.RunnerID, j.Program, j.RequestedModel, hasSetup && hasSameProgramFallback(setup), detail, until, now); err != nil {
+		modelOnly := hasSetup && hasSameProgramFallback(setup)
+		scopeModel := ""
+		if modelOnly {
+			scopeModel = j.RequestedModel
+		}
+		res = jobChoiceResult{WaitCause: waitCauseLimit, WaitDetail: waitProgramLimitDetail(j.Program, detail), LimitScope: programLimitNoticeScope(ra.RunnerID, j.Program, scopeModel)}
+		if res.WakeAt, err = s.recordJobLimit(ctx, q, ra.RunnerID, j.Program, j.RequestedModel, modelOnly, detail, until, now); err != nil {
 			return err
 		}
 	} else if j.Program != "" {
@@ -401,8 +449,15 @@ func (s *Service) handleLimitOrSignedOutEnd(ctx context.Context, q *store.Q, ra 
 			return err
 		}
 	}
+	if res.WaitCause == waitCauseLimit && j.AgentID != nil {
+		if err := s.notifyAgentLimitWait(ctx, q, j.ProjectID, *j.AgentID, ra.UserID, ra.RunnerID, ra.Name, j.Program, res.LimitScope, AgentLimitWait{
+			Cause: waitCauseLimit, ResumeAt: optionalTime(res.WakeAt),
+		}, now); err != nil {
+			return err
+		}
+	}
 	s.wakeRunners(q, ra.RunnerID)
-	return nil
+	return s.publishJobTarget(ctx, q, j.ID, j.IssueID, j.TalkID, j.ProjectID, "job.changed", nil)
 }
 
 func optionalTime(ms int64) *int64 {

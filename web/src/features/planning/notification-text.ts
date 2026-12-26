@@ -6,9 +6,9 @@ import type {
   RunnerNotice,
   VersionNotice,
 } from "@/api/types";
-import { programDisplayName } from "@/features/agents/status";
+import { agentLimitLabel, programDisplayName } from "@/features/agents/status";
 import { type MessageKey, t } from "@/i18n";
-import { formatBytes, formatDay, toDay } from "@/lib/format";
+import { formatBytes, formatClockTime, formatCompact, formatDay, toDay } from "@/lib/format";
 
 const byKind: Record<string, MessageKey> = {
   "comment.created": "planning.inbox.commented",
@@ -50,6 +50,7 @@ const runnerTitles: Record<string, MessageKey> = {
   "runner.disk_low": "planning.inbox.runnerDiskLow",
   "runner.unpushed": "planning.inbox.runnerUnpushed",
   "runner.brain_pending": "planning.inbox.runnerBrainPending",
+  "runner.limit_reached": "planning.inbox.runnerLimitReached",
 };
 
 const runnerUnpushedReasons: Record<string, MessageKey> = {
@@ -174,6 +175,22 @@ function runnerText(details: RunnerNotice, kind?: string): string {
   }
   if (kind === "runner.brain_pending") {
     return title || t("planning.inbox.runnerBrainSub");
+  }
+  if (kind === "runner.limit_reached") {
+    const { agent, cause, used, allowed, resume_at: resumeAt, waiting } = details;
+    const quota =
+      used !== undefined && allowed !== undefined
+        ? `${formatCompact(used)}/${formatCompact(allowed)}`
+        : undefined;
+    const resumes =
+      resumeAt && resumeAt > 0
+        ? t("agents.state.limit.resumes", { time: formatClockTime(resumeAt) })
+        : undefined;
+    const queued =
+      waiting && waiting > 0 ? t("agents.state.limit.waiting", { count: waiting }) : undefined;
+    return [agent, cause ? agentLimitLabel(cause) : undefined, quota, resumes, queued]
+      .filter(Boolean)
+      .join(" · ");
   }
   const programLabel = program ? programDisplayName(program) : undefined;
   const open = jobs && jobs > 0 ? t("planning.inbox.runnerAwayJobs", { count: jobs }) : undefined;

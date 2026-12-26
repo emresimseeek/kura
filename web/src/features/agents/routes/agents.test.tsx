@@ -300,26 +300,26 @@ describe("ProjectAgentsPageRoute side-by-side chat", () => {
       makeNode("n-2", "u-nora", noraHelper, "Helper", "n-1", 0),
       makeNode("n-3", "u-nora", noraSecond, "Second", "n-1", 1),
     ];
-    // Tree width for 1 + 2 is 2 * 212 + 16 + 2 * 16 = 472 px.
+    // Tree width for 1 + 2 is 2 * 248 + 16 + 2 * 16 = 544 px.
     // With stored panel 450 (within 60% limit), left = container - 450.
     panelWidthStore.set(450);
-    mockContainerWidth = 930;
+    mockContainerWidth = 1002;
     renderWithClient(<ProjectAgentsPageRoute />);
     expect(screen.getByRole("application", { name: "Team canvas" })).toBeInTheDocument();
 
-    // Dropping left to 471 switches to list.
-    fireResize(921);
+    // Dropping left to 543 switches to list.
+    fireResize(993);
     expect(screen.queryByRole("application", { name: "Team canvas" })).not.toBeInTheDocument();
     expect(screen.getByRole("complementary")).toBeInTheDocument();
 
-    // Returning to 472 and 495 stays list (deadband of 24 px).
-    fireResize(922);
+    // Returning to 544 and 567 stays list (deadband of 24 px).
+    fireResize(994);
     expect(screen.queryByRole("application", { name: "Team canvas" })).not.toBeInTheDocument();
-    fireResize(945);
+    fireResize(1017);
     expect(screen.queryByRole("application", { name: "Team canvas" })).not.toBeInTheDocument();
 
-    // Reaching 496 (472 + 24) switches back to tree.
-    fireResize(946);
+    // Reaching 568 (544 + 24) switches back to tree.
+    fireResize(1018);
     expect(screen.getByRole("application", { name: "Team canvas" })).toBeInTheDocument();
   });
 
