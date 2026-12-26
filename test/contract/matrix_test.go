@@ -96,6 +96,7 @@ func get(path string) request { return request{path: path} }
 // each time where the request changes or removes it.
 var cases = map[string]func(x *env) request{
 	"GET /instance": func(x *env) request { return get("/instance") },
+	"GET /ready":    func(x *env) request { return get("/ready") },
 	"GET /invitations/{token}": func(x *env) request {
 		return get("/invitations/" + x.invite(x.t, x.ws, x.newEmail(), "member"))
 	},
@@ -181,8 +182,10 @@ var cases = map[string]func(x *env) request{
 	"POST /workspaces/{id}/members/{user_id}/merge": func(x *env) request {
 		agent := str(x.admin.object(x.t, "POST", x.wsPath()+"/agents", obj{"name": "Shared " + letters(6)}, "Member"), "user", "id")
 		key := x.admin.key(x.t, "shared key", obj{"user_id": agent})
-		key.toolsOf(x.t, "http", "codex-mcp-client").use(x.t, "whoami", nil)
-		name := str(key.toolsOf(x.t, "http", "opencode").use(x.t, "whoami", nil), "id")
+		key.toolsOf(x.t, "http", "codex-mcp-client").use(x.t, "mark_notifications_read", obj{"all": true})
+		second := key.toolsOf(x.t, "http", "opencode")
+		second.use(x.t, "mark_notifications_read", obj{"all": true})
+		name := str(second.use(x.t, "whoami", nil), "id")
 		return request{path: x.wsPath() + "/members/" + name + "/merge", body: obj{"into": agent}, watch: x.wsPath() + "/members"}
 	},
 	"PATCH /agents/{id}": func(x *env) request {

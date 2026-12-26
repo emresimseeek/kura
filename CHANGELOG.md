@@ -9,10 +9,13 @@ All notable changes are listed here. The format follows
 ### Added
 
 - Projects can now list repository addresses (`owner/name` or a URL on any host, up to 50 per project) under **Project settings → Code** without connecting GitHub, so wake hooks match folders of non-GitHub projects as well. **Connect a program** explains that folders without a listed repository are not woken and links to the setting.
+- A replaced or retiring runner process that opts in (`finishing`) can finish its running jobs alongside the new runner process while the new one picks up new work, git actions, and worktree actions; the Runners page shows the finishing process with its version and job count until it completes.
 - New **Conversations** page (`/w/$slug/conversations`) brings questions, plans, and agent-to-agent messages together in one split view with **Waiting for you**, **Waiting for an answer**, and **Finished** tabs, project/person filters, cursor pagination, keyboard shortcuts (`J`/`K` and `1`–`4`), draft preservation, and live updates. Adds `GET /workspaces/{id}/conversations`, `GET /conversations/{id}`, and MCP tool `list_conversations`.
+- Adds `GET /api/v1/ready` (returns `200` once startup work including migrations finishes, and `503` before that or while stopping) and guards PostgreSQL background jobs with a dedicated session advisory lock so two servers can briefly share one PostgreSQL database during a change-over without duplicating reminders, emails, webhooks, or other scheduled work. API key calls continue to be flushed by every process.
 
 ### Changed
 
+- Known MCP programs now receive their own agent name on their first call of a tool that writes or deletes (with a writable key) instead of on read-only calls such as `whoami`. Connection tests and read-only calls work as the agent itself until then, and programs that already have a name keep signing with it on reads too.
 - Search now returns each issue or page once (folding matching comments in with the winning comment's passage; `kind=comment` keeps at most one comment per issue or page), orders key/number hits first, then title matches (all words before some, then text-only), open before finished issues, newer first, and replaced pages last, bounds large queries (>5,000 matches) to the newest 200 readable matches plus up to 200 title matches so old titled items are not lost, and caps totals at `1000` / `1000+` (`X-Total-Count` header on REST, `total` on MCP, with `cut` shown only when another page exists).
 
 ### Fixed

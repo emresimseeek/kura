@@ -101,7 +101,7 @@ func (srv *Server) logged(next http.Handler) http.Handler {
 func isQuietHealthCheck(r *http.Request, status int) bool {
 	return status == http.StatusOK &&
 		(r.Method == http.MethodGet || r.Method == http.MethodHead) &&
-		r.URL.Path == prefix+"/instance" &&
+		(r.URL.Path == prefix+"/instance" || r.URL.Path == prefix+"/ready") &&
 		r.Header.Get("Authorization") == "" &&
 		r.Header.Get("Cookie") == ""
 }

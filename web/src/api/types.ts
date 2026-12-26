@@ -2910,6 +2910,12 @@ export interface RunnerDiskInput {
   min_free_gb?: number | null;
 }
 
+export interface RunnerFinishing {
+  version: string;
+  running_jobs: number;
+  last_seen_at: number | null;
+}
+
 export interface Runner {
   id: string;
   name: string;
@@ -2943,6 +2949,7 @@ export interface Runner {
   online: boolean;
   state: RunnerState;
   running_jobs: number;
+  finishing?: RunnerFinishing;
 }
 
 export interface RunnerInput {

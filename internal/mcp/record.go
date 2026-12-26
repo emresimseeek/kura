@@ -30,8 +30,12 @@ func (t *toolset) recorded(next sdk.MethodHandler) sdk.MethodHandler {
 		name := call.Params.Name
 		k, known := t.kinds[name]
 		if known && t.offers(k) {
-			// A program that only looks at the list of tools leaves nothing behind.
-			signed, err := t.s.Sign(ctx, a, client)
+			// A program that only reads leaves nothing behind; one with a name still signs with it.
+			sign := t.s.SignExisting
+			if k != reads {
+				sign = t.s.Sign
+			}
+			signed, err := sign(ctx, a, client)
 			if err != nil {
 				t.s.Log.ErrorContext(ctx, "a program got no name", "err", err)
 				return nil, errors.New("internal: Something went wrong on the server")

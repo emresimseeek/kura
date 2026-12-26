@@ -28,7 +28,7 @@ func TestExportTempFileAndFailures(t *testing.T) {
 			w.t.Fatal(err)
 		}
 		_ = stale.Close()
-		w.s.Files.RemoveTemp()
+		w.s.Files.RemoveTemp(0)
 		assertNoExportTempFiles(w.t, filesDir)
 
 		// Plain and gzip exports set Content-Length, release DB connections, and remove temp files.

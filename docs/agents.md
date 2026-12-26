@@ -214,7 +214,7 @@ You can give the same key to several programs. Each one that Kura knows then wor
 comments, history and runs say which one it was, and none takes the work of another. There is nothing to set up:
 
 - The first program works as the agent itself and keeps everything that is there. The next one appears as
-  "Codex", for example, with its first call of a tool. Below your agent under Settings, Workspace, Agents you see all of them.
+  "Codex", for example, with its first call of a tool that writes or deletes (not when it only connects or reads). Once it has a name, it uses it for reads too. Below your agent under Settings, Workspace, Agents you see all of them.
 - A name can be assigned, mentioned and filtered by like every agent. It has the rights, the role and the projects of its agent,
   never more.
 - **All names of one agent are one** when you stop its work, when a project asks for a plan first, and when
