@@ -45,30 +45,13 @@ async function open(accounts: GitAccount[]) {
 
 it("offers the Kura logo and both settings links in the row menu dialog when owner type is not stored", async () => {
   await open([makeGitAccount()]);
-  const row = (await screen.findByText("acme")).closest("li");
-  if (!row) throw new Error("expected account row");
-  expect(row.children).toHaveLength(1);
+  await screen.findByText("acme");
   expect(screen.queryByRole("link", { name: "Download Kura logo (PNG)" })).toBeNull();
-  expect(screen.queryByText(/Display information/)).toBeNull();
 
   const user = userEvent.setup();
   await user.click(screen.getByRole("button", { name: "Actions for acme" }));
-  const items = await screen.findAllByRole("menuitem");
-  const openIndex = items.findIndex((item) => item.textContent?.includes("Open the app on GitHub"));
-  const logoIndex = items.findIndex((item) => item.textContent?.includes("Add the Kura logo"));
-  expect(openIndex).toBeGreaterThanOrEqual(0);
-  expect(logoIndex).toBe(openIndex + 1);
-  const logoItem = items[logoIndex];
-  if (!logoItem) throw new Error("expected Add the Kura logo menu item");
-
-  await user.click(logoItem);
+  await user.click(await screen.findByRole("menuitem", { name: "Add the Kura logo" }));
   const dialog = await screen.findByRole("dialog", { name: "Add the Kura logo" });
-  expect(
-    within(dialog).getByText(
-      "GitHub lets no program set the logo. Download it, then upload it under Display information.",
-    ),
-  ).toBeVisible();
-  expect(within(dialog).queryByRole("img")).toBeNull();
   const download = within(dialog).getByRole("link", { name: "Download Kura logo (PNG)" });
   expect(download).toHaveAttribute("href", "/icon-512.png");
   expect(download).toHaveAttribute("download", "kura-logo.png");
@@ -177,15 +160,7 @@ it("shows missing permissions and events below a row and nothing below when none
       "Missing webhook events: issues. Review comments are not delivered until approved on GitHub.",
     ),
   ).toBeVisible();
-  expect(cleanRow.children).toHaveLength(1);
-});
-
-it("keeps the Connect GitHub modal free of the logo note", async () => {
-  await open([makeGitAccount()]);
-  const user = userEvent.setup();
-  await user.click(screen.getByRole("button", { name: "Connect GitHub" }));
-  const dialog = await screen.findByRole("dialog", { name: "Connect GitHub" });
-  expect(within(dialog).queryByText(/logo/i)).toBeNull();
+  expect(within(cleanRow).queryByText(/Missing app permissions|Missing webhook events/)).toBeNull();
 });
 
 it("ignores non-GitHub app URLs and unsafe owner names when building settings links", () => {

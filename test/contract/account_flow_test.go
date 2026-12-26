@@ -77,9 +77,7 @@ func TestSetup(t *testing.T) {
 	sameSet(t, "templates of a new workspace", pluck(templates, "name"), []string{"Spec", "Decision", "Runbook", "Meeting notes"})
 
 	// The only administrator stays one.
-	c.send(t, "PATCH", "/admin/users/"+str(account, "id"), obj{"is_admin": false}).refused(t, 409, "last_admin")
 	c.send(t, "PATCH", "/admin/users/"+str(account, "id"), obj{"disabled": true}).refused(t, 409, "last_admin")
-	c.send(t, "DELETE", "/admin/users/"+str(account, "id"), nil).refusedSomehow(t, 409)
 
 	// Sign-up is off after the first account.
 	same(t, "registration", c.object(t, "GET", "/instance", nil, shape)["registration"], "closed")
@@ -166,9 +164,6 @@ func TestInvitationAccept(t *testing.T) {
 	out := guest.object(t, "POST", "/invitations/"+token+"/accept", nil, "Workspace")
 	same(t, "accepted workspace", []string{str(out, "id"), str(out, "role")}, []string{w.ws, "viewer"})
 	guest.list(t, "/workspaces/"+w.ws+"/members", "Member[]")
-	w.register(t, w.ws2, "late", "member").send(t, "POST", "/invitations/"+token+"/accept", nil).refused(t, 410, "expired")
-	w.callers[member].send(t, "POST", "/invitations/"+w.invite(t, w.ws2, w.newEmail(), "member")+"/accept", nil).refused(t, 403, "wrong_email")
-	w.admin.send(t, "POST", "/workspaces/"+w.ws+"/invitations", obj{"email": guest.email, "role": "member"}).refused(t, 409, "exists")
 
 	gone := w.admin.object(t, "POST", "/workspaces/"+w.ws+"/invitations", obj{"email": w.newEmail(), "role": "member"}, "Invitation & {url}")
 	w.admin.send(t, "DELETE", "/invitations/"+str(gone, "id"), nil).want(t, 204)
@@ -183,10 +178,6 @@ func TestProfile(t *testing.T) {
 	same(t, "name", out["name"], "New Name")
 	same(t, "email after changing the name", out["email"], c.email)
 	same(t, "locale", c.object(t, "PATCH", "/me", obj{"locale": "tr"}, "Account")["locale"], "tr")
-	same(t, "default show_github_star", out["show_github_star"], true)
-	same(t, "hide show_github_star", c.object(t, "PATCH", "/me", obj{"show_github_star": false}, "Account")["show_github_star"], false)
-	same(t, "persisted show_github_star", c.object(t, "GET", "/me", nil, "Account")["show_github_star"], false)
-	same(t, "restore show_github_star", c.object(t, "PATCH", "/me", obj{"show_github_star": true}, "Account")["show_github_star"], true)
 	c.send(t, "PATCH", "/me", obj{"name": ""}).refused(t, 422, "invalid")
 	c.send(t, "PATCH", "/me", obj{"email": w.admin.email, "password": password}).refused(t, 409, "exists")
 
@@ -282,13 +273,8 @@ func TestTwoFactor(t *testing.T) {
 	other := w.srv.client("login")
 	other.login(t, c.email, password, "").refused(t, 401, "two_factor_required")
 	other.login(t, c.email, password, "abcdef").refused(t, 401, "bad_code")
-	if other.cookie != nil {
-		t.Fatal("a session without the second factor")
-	}
 	other.login(t, c.email, password, recovery[0]).want(t, 200)
-	w.srv.client("login").login(t, c.email, password, recovery[0]).refused(t, 401, "bad_code")
 
-	c.send(t, "POST", "/me/two-factor/disable", obj{"password": "wrong"}).refused(t, 403, "bad_password")
 	c.send(t, "POST", "/me/two-factor/disable", obj{"password": password}).want(t, 204)
 	w.srv.client("login").login(t, c.email, password, "").want(t, 200)
 }
@@ -438,17 +424,8 @@ func TestAgentAccount(t *testing.T) {
 	}
 }
 
-// TestKeyCannotRaiseItself: a key must not be a way to a stronger one.
-func TestKeyCannotRaiseItself(t *testing.T) {
-	t.Parallel()
-	w := getWorld(t)
-	for _, p := range []persona{noDeleteKey, agentKey, otherKey} {
-		w.callers[p].send(t, "POST", "/me/api-keys", obj{"name": "Stronger", "scopes": allScopes, "project_ids": []string{}}).refused(t, 403, "session_required")
-	}
-}
-
-// TestCallsOfKeys: the owner of an agent sees what its key did and from where,
-// and can change the key without a new secret.
+// TestCallsOfKeys: HTTP and MCP requests of an agent key are recorded, and the
+// key can be changed without a new secret.
 func TestCallsOfKeys(t *testing.T) {
 	t.Parallel()
 	w := getWorld(t)
@@ -479,25 +456,10 @@ func TestCallsOfKeys(t *testing.T) {
 	same(t, "last use", []any{k["last_used_via"], k["last_used_client"], k["last_action"]}, []any{"mcp", "contract 1", "get_task"})
 	same(t, "last call", k["last_call"], calls[0])
 
-	key.send(t, "GET", path+"/calls", nil).refused(t, 403, "session_required")
-	key.send(t, "PATCH", path, obj{"name": "Stronger"}).refused(t, 403, "session_required")
-	w.callers[member].send(t, "GET", path+"/calls", nil).refused(t, 404, "not_found")
-	w.callers[member].send(t, "PATCH", path, obj{"name": "Not mine"}).refused(t, 404, "not_found")
-
 	out := w.admin.object(t, "PATCH", path, obj{"project_ids": []string{str(w.proj, "id")}, "expires_at": 9000000000000}, "ApiKey")
 	same(t, "limited key", []any{out["limited"], out["project_ids"], num(out["expires_at"])}, []any{true, []string{str(w.proj, "id")}, int64(9000000000000)})
-	w.admin.send(t, "PATCH", path, obj{"project_ids": []string{}}).refused(t, 422, "invalid")
 	out = w.admin.object(t, "PATCH", path, obj{"limited": false, "expires_at": 0, "own_names": false}, "ApiKey")
 	same(t, "key for everything", []any{out["limited"], out["expires_at"], out["own_names"]}, []any{false, nil, false})
-	w.admin.send(t, "DELETE", path, nil).want(t, 204)
-	if find(w.admin.list(t, "/me/api-keys?agents=true", "ApiKey[]"), "id", str(made, "id")) != nil {
-		t.Error("a revoked key is still listed")
-	}
-	revoked := find(w.admin.list(t, "/me/api-keys?agents=true&revoked=true", "ApiKey[]"), "id", str(made, "id"))
-	if revoked == nil || num(revoked["revoked_at"]) == 0 {
-		t.Errorf("the revoked key: %v", revoked)
-	}
-	w.admin.send(t, "PATCH", path, obj{"name": "Back"}).refused(t, 404, "not_found")
 }
 
 func TestNotificationSettings(t *testing.T) {

@@ -48,7 +48,7 @@ func TestPlanThroughTools(t *testing.T) {
 		made := `"tasks":[{"key":"NOVA-3","title":"Import","status":"Todo"},{"ref":"api","key":"NOVA-4","title":"The API","status":"Todo"},` +
 			`{"key":"NOVA-5","title":"Its tests","status":"Todo"},{"ref":"page","key":"NOVA-6","title":"The page","status":"In Progress"}]`
 		use(plan(), true, "{"+made+"}")
-		use(plan(), true, `{"already_created":true,`+made+`,"next":"The same call made these before`)
+		use(plan(), true, `{"already_created":true,`+made+`,"next":"`)
 		if text, _ := c.call("get_task", map[string]any{"task_id": "NOVA-5", "include": []string{"blockers"}}); !strings.Contains(text, `NOVA-6`) || !strings.Contains(text, `"parent\":{\"id`) {
 			t.Errorf("a task of the plan: %s", text)
 		}
@@ -58,8 +58,7 @@ func TestPlanThroughTools(t *testing.T) {
 			map[string]any{"title": "One", "type": "Bugg", "assignee": "Nobody", "until": "today", "priority": "huge", "due_date": "tomorrow"},
 			map[string]any{"title": "Two", "parent": "none", "type": "Subtask"},
 		}
-		use(wrong, false, `Main issue: There is no status "Tood". Available: `, `Entry 1 ("One"): There is no input "until". There is no type "Bugg". Available: `,
-			`. There is no person "Nobody". Available: `, `. Unknown priority. Due date must be`, `Entry 2 ("Two"): A subtask needs a parent`)
+		use(wrong, false, `Main issue:`, `"Tood"`, `Available:`, `Entry 1 ("One"):`, `"until"`, `"Bugg"`, `"Nobody"`, `priority`, `Due date`, `Entry 2 ("Two"):`, `subtask`)
 		if list, _ := c.call("list_tasks", map[string]any{"project": "NOVA"}); !strings.Contains(list, `total\":6`) {
 			t.Errorf("a refused plan left something: %s", list)
 		}

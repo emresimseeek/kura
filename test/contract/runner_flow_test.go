@@ -115,10 +115,16 @@ func TestRunnerProgramCheckFlow(t *testing.T) {
 	key.send(t, "POST", "/runners/"+runnerID+"/check", nil).refused(t, 403, "session_required")
 	owner.send(t, "POST", "/runners/"+runnerID+"/check", nil).refused(t, 409, "wrong_state")
 
-	// Start a poll omitting programs_checked_at (older runner format).
+	// Start a poll reporting programs_checked_at.
+	const checkedAt int64 = 1_760_000_000_000
 	pollDone := make(chan *response, 1)
 	go func() {
-		pollDone <- runnerClient.send(t, "POST", "/runner/poll", obj{"instance": "chk-i1", "free": 1, "build_ready": false})
+		pollDone <- runnerClient.send(t, "POST", "/runner/poll", obj{
+			"instance":            "chk-i1",
+			"free":                1,
+			"build_ready":         false,
+			"programs_checked_at": checkedAt,
+		})
 	}()
 	var online bool
 	var lastList []obj
@@ -132,8 +138,8 @@ func TestRunnerProgramCheckFlow(t *testing.T) {
 		for _, item := range lastList {
 			if str(item, "id") == runnerID && item["online"] == true {
 				online = true
-				if _, exists := item["programs_checked_at"]; exists {
-					t.Fatalf("expected programs_checked_at omitted before first report, got %v", item["programs_checked_at"])
+				if num(item, "programs_checked_at") != checkedAt {
+					t.Fatalf("expected programs_checked_at=%d, got %v", checkedAt, item["programs_checked_at"])
 				}
 			}
 		}
@@ -159,39 +165,65 @@ func TestRunnerProgramCheckFlow(t *testing.T) {
 	if p1["check_programs"] != true || str(p1, "check_request_id") != reqID {
 		t.Fatalf("expected check_programs=true and matching id on woken poll, got %v", p1)
 	}
+}
 
-	// Second poll clears check_programs and stores programs_checked_at even with no program changes.
-	const checkedAt int64 = 1_760_000_000_000
-	poll2Done := make(chan *response, 1)
+// TestRunnerFinishingProtocol checks the finishing request field, response shape,
+// Runner.finishing exposure, legacy 409 replaced, and 422 validation over HTTP.
+func TestRunnerFinishingProtocol(t *testing.T) {
+	t.Parallel()
+	w := getWorld(t)
+	owner := w.callers[member]
+	code := owner.object(t, "POST", "/runners/code", nil, answerOf("POST /runners/code"))
+	paired := w.callers[signedOut].object(t, "POST", "/runner/pair", obj{
+		"code":     str(code, "code"),
+		"name":     "DrainBox-" + str(code, "code"),
+		"platform": "linux/amd64",
+		"version":  "2.4.0",
+	}, answerOf("POST /runner/pair"))
+	runnerID := str(paired, "runner", "id")
+	runnerToken := str(paired, "token")
+	runnerClient := &client{srv: w.srv, name: "runner", token: runnerToken, ip: "10.99.99.2"}
+
+	// Invalid type for finishing returns 422 invalid.
+	runnerClient.send(t, "POST", "/runner/poll", obj{"instance": "d-bad", "finishing": "yes", "free": 0, "build_ready": false}).refused(t, 422, "invalid")
+
+	// Start an active poll that opts in with finishing: false, then finish cleanly when idle.
+	pollDone := make(chan *response, 1)
 	go func() {
-		poll2Done <- runnerClient.send(t, "POST", "/runner/poll", obj{
-			"instance":            "chk-i1",
-			"free":                1,
-			"build_ready":         false,
-			"programs_checked_at": checkedAt,
-		})
+		pollDone <- runnerClient.send(t, "POST", "/runner/poll", obj{"instance": "d-i1", "version": "2.4.0", "finishing": false, "free": 1, "build_ready": false})
 	}()
-	// Wait until programs_checked_at is persisted, then wake poll2 via a paused toggle.
-	var stored bool
+	var online bool
 	for range 400 {
-		list := owner.list(t, "/runners", "Runner[]")
-		for _, item := range list {
-			if str(item, "id") == runnerID && num(item, "programs_checked_at") == checkedAt {
-				stored = true
+		select {
+		case early := <-pollDone:
+			t.Fatalf("poll returned early before finishing request: %s\nserver log:\n%s", early, w.srv.log.tail(20))
+		default:
+		}
+		for _, item := range owner.list(t, "/runners", "Runner[]") {
+			if str(item, "id") == runnerID && item["online"] == true {
+				online = true
+				if _, exists := item["finishing"]; exists {
+					t.Fatalf("expected finishing omitted when idle, got %v", item["finishing"])
+				}
 			}
 		}
-		if stored {
+		if online {
 			break
 		}
 	}
-	if !stored {
-		t.Fatalf("programs_checked_at=%d not stored after poll2 began", checkedAt)
+	if !online {
+		t.Fatalf("runner %s did not become online", runnerID)
 	}
-	owner.must(t, "PATCH", "/runners/"+runnerID, obj{"paused": true})
-	p2Resp := <-poll2Done
-	p2Resp.want(t, 200)
-	p2, _ := p2Resp.decode(t, answerOf("POST /runner/poll")).(obj)
-	if p2["check_programs"] == true {
-		t.Fatalf("expected check_programs cleared on second poll, got %v", p2)
+	// Self-initiated finishing on idle runner returns 200 finishing:true immediately and supersedes d-i1.
+	finResp := runnerClient.send(t, "POST", "/runner/poll", obj{"instance": "d-i1", "version": "2.4.0", "finishing": true, "free": 0, "build_ready": false})
+	finResp.want(t, 200)
+	finBody, _ := finResp.decode(t, answerOf("POST /runner/poll")).(obj)
+	if finBody["finishing"] != true {
+		t.Fatalf("expected finishing=true, got %v", finBody)
 	}
+	(<-pollDone).want(t, 200)
+	// Subsequent poll from finished instance returns 409 replaced.
+	runnerClient.send(t, "POST", "/runner/poll", obj{"instance": "d-i1", "finishing": false, "free": 1, "build_ready": false}).refused(t, 409, "replaced")
+	// Unknown instance sending finishing:true also returns 409 replaced.
+	runnerClient.send(t, "POST", "/runner/poll", obj{"instance": "d-ghost", "finishing": true, "free": 0, "build_ready": false}).refused(t, 409, "replaced")
 }

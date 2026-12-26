@@ -108,7 +108,7 @@ func (w *world) start() {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		jobs.Run(ctx, w.Service)
+		jobs.RunWithoutLock(ctx, w.Service)
 	}()
 	w.stop = func() {
 		cancel()

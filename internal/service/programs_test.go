@@ -381,6 +381,10 @@ func TestFirstProgram(t *testing.T) {
 			for said, n := range test.calls {
 				e.worked(agent, said, "", n)
 			}
+			// Reads and refused calls do not count, however many there are.
+			e.sql(`INSERT INTO api_key_calls (id, api_key_id, via, action, writes, status, client, created_at) VALUES
+				(?, ?, 'mcp', 'whoami', FALSE, 'ok', 'opencode 1.0', ?), (?, ?, 'mcp', 'update_task', TRUE, 'forbidden', 'opencode 1.0', ?)`,
+				store.NewID(), agent.KeyID, store.Now(), store.NewID(), agent.KeyID, store.Now())
 			// Old ones do not count.
 			e.sql(`INSERT INTO api_key_calls (id, api_key_id, via, action, status, client, created_at) VALUES (?, ?, 'mcp', 'whoami', 'ok', 'ancient', 1)`, store.IDAt(1), agent.KeyID)
 			for range 2 {
@@ -1058,6 +1062,65 @@ func TestProgramOfAnAgent(t *testing.T) {
 					t.Errorf("after %s its program is %q, not %q", step.calls, deref(m.User.Program), step.want)
 				}
 			}
+		}
+	})
+}
+
+func TestSignExistingAndReadOnlyKey(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		agent := e.agent(e.owner, "Probe").UserID
+		writeTok, _ := e.newKey(agent, ScopeRead, ScopeWrite)
+		readTok, _ := e.newKey(agent, ScopeRead)
+		checkEmpty := func(label string) {
+			t.Helper()
+			if n := e.count(`SELECT COUNT(*) FROM users WHERE program_of = ?`, agent); n != 0 {
+				t.Errorf("%s: created %d child accounts", label, n)
+			}
+			if n := e.count(`SELECT COUNT(*) FROM agent_programs WHERE agent_id = ?`, agent); n != 0 {
+				t.Errorf("%s: created %d agent_programs rows", label, n)
+			}
+			if n := e.count(`SELECT COUNT(*) FROM users WHERE id = ? AND program IS NOT NULL`, agent); n != 0 {
+				t.Errorf("%s: set program on agent", label)
+			}
+		}
+
+		writeActor := must(e.KeyActor(ctx, writeTok, "mcp", ""))(t)
+		if got := must(e.SignExisting(ctx, writeActor, Client{Name: "codex-mcp-client", Version: "1.0"}))(t); got.UserID != agent || got.Name != "Probe" {
+			t.Errorf("SignExisting without row returned %+v", got)
+		}
+		checkEmpty("SignExisting")
+
+		readActor := must(e.KeyActor(ctx, readTok, "mcp", ""))(t)
+		if got := must(e.Sign(ctx, readActor, Client{Name: "opencode", Version: "1.0"}))(t); got.UserID != agent || got.Name != "Probe" {
+			t.Errorf("Sign with read-only key returned %+v", got)
+		}
+		checkEmpty("read-only Sign")
+
+		// A writable call registers codex as the agent and creates a child account for opencode.
+		first := must(e.Sign(ctx, writeActor, Client{Name: "codex-mcp-client", Version: "1.0"}))(t)
+		if first.UserID != agent {
+			t.Fatalf("first program returned %+v", first)
+		}
+		writeActor = must(e.KeyActor(ctx, writeTok, "mcp", ""))(t)
+		second := must(e.Sign(ctx, writeActor, Client{Name: "opencode", Version: "1.0"}))(t)
+		if second.UserID == agent || second.Name != "OpenCode" {
+			t.Fatalf("second program returned %+v", second)
+		}
+
+		// SignExisting uses existing names on reads, including legacy unknown ones.
+		writeActor = must(e.KeyActor(ctx, writeTok, "mcp", ""))(t)
+		if got := must(e.SignExisting(ctx, writeActor, Client{Name: "opencode", Version: "2.0"}))(t); got.UserID != second.UserID || got.Name != "OpenCode" {
+			t.Errorf("SignExisting for known existing name returned %+v", got)
+		}
+		legacyID := store.NewID()
+		now := store.Now()
+		e.sql(`INSERT INTO users (id, name, kind, owner_id, program_of, created_at, updated_at) VALUES (?, 'legacy', 'agent', ?, ?, ?, ?)`, legacyID, e.owner.UserID, agent, now, now)
+		e.sql(`INSERT INTO workspace_members (workspace_id, user_id, role, joined_at) VALUES (?, ?, 'member', ?)`, e.ws.ID, legacyID, now)
+		e.sql(`INSERT INTO agent_programs (agent_id, program, user_id, created_at) VALUES (?, 'legacy', ?, ?)`, agent, legacyID, now)
+		writeActor = must(e.KeyActor(ctx, writeTok, "mcp", ""))(t)
+		if got := must(e.SignExisting(ctx, writeActor, Client{Name: "legacy", Version: "1.0"}))(t); got.UserID != legacyID || got.Name != "legacy" {
+			t.Errorf("SignExisting for legacy name returned %+v", got)
 		}
 	})
 }

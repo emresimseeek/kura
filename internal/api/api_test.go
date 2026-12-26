@@ -51,6 +51,7 @@ func each(t *testing.T, fn func(w *world)) {
 			t.Fatal(err)
 		}
 		s.HTTP = servicetest.LocalHTTP(t)
+		s.SetReady()
 		w := &world{t: t, Server: New(s, fstest.MapFS{"index.html": {Data: []byte("app")}}), tokens: map[string]string{}}
 		t.Cleanup(w.Shutdown)
 		w.build()
@@ -389,7 +390,7 @@ func TestEveryEndpointRefuses(t *testing.T) {
 		w.unchanged("nobody", func() {
 			together(all, func(ep endpoint) {
 				open := strings.HasPrefix(ep.path, "/auth/") || strings.HasPrefix(ep.path, "/public/") || strings.HasPrefix(ep.path, "/calendar/") || ep.forGitHub() ||
-					slices.Contains([]string{"GET /instance", "POST /setup", "GET /invitations/{token}", "POST /uploads/{token}", "GET /downloads/{token}", "POST /runner/pair"}, ep.String())
+					slices.Contains([]string{"GET /instance", "GET /ready", "POST /setup", "GET /invitations/{token}", "POST /uploads/{token}", "GET /downloads/{token}", "POST /runner/pair"}, ep.String())
 				if status, body := w.call(ep, nil); !open && status != 401 {
 					w.t.Errorf("nobody: %s answers %d %.150s", ep, status, body)
 				} else if strings.HasPrefix(ep.path, "/public/") && status != 404 {

@@ -18,6 +18,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -74,6 +75,7 @@ type Service struct {
 	wakePollTimeout time.Duration
 	stop            context.CancelFunc
 	stopped         context.Context
+	ready           atomic.Bool
 }
 
 func New(db *store.DB, cfg config.Config, log *slog.Logger, version string) (*Service, error) {
@@ -124,6 +126,25 @@ func (s *Service) stoppingDone() <-chan struct{} {
 		return nil
 	}
 	return s.stopped.Done()
+}
+
+// Readiness is returned by GET /ready.
+type Readiness struct {
+	Ready bool `json:"ready"`
+}
+
+// SetReady marks startup work (such as database migrations) complete.
+func (s *Service) SetReady() { s.ready.Store(true) }
+
+// Ready reports whether startup work finished and the server is not stopping.
+func (s *Service) Ready() bool { return s.ready.Load() && !s.isStopping() }
+
+// Readiness reports whether the server can take traffic, or fails with 503 not_ready.
+func (s *Service) Readiness() (Readiness, error) {
+	if !s.Ready() {
+		return Readiness{}, fail(http.StatusServiceUnavailable, "not_ready", "The server is not ready")
+	}
+	return Readiness{Ready: true}, nil
 }
 
 // Error is a failure the caller can act on. Anything else is a server error.

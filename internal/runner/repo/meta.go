@@ -258,16 +258,64 @@ func displacedWorktreeKey(workRoot *os.Root, wtKey string) (string, error) {
 }
 
 // SetStateDir configures where durable worktree identity records are stored
-// (state/worktree-meta/, outside work/ and sync/).
+// (state/worktree-meta/, outside work/ and sync/) and enables cross-process
+// locks under state/locks/.
 func (m *Manager) SetStateDir(stateDir string) error {
 	metaDir := filepath.Join(stateDir, "worktree-meta")
 	if err := os.MkdirAll(metaDir, 0o700); err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Join(stateDir, "locks"), 0o700); err != nil {
 		return err
 	}
 	m.mu.Lock()
 	m.stateDir = stateDir
 	m.mu.Unlock()
 	return nil
+}
+
+// SetInstance isolates temporary sync repositories, packs, and index files for
+// this runner process under sync/run-<instance>/ so two processes sharing sync/
+// never delete each other's in-flight temp directories on startup.
+func (m *Manager) SetInstance(instance string) {
+	m.mu.Lock()
+	m.instance = instance
+	m.mu.Unlock()
+}
+
+func (m *Manager) tempDir() (string, error) {
+	m.mu.Lock()
+	inst := m.instance
+	m.mu.Unlock()
+	if inst == "" {
+		return m.SyncDir, nil
+	}
+	dir := filepath.Join(m.SyncDir, "run-"+inst)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", err
+	}
+	return dir, nil
+}
+
+// RemoveTempDir removes this process's isolated sync/run-<instance>/ directory.
+func (m *Manager) RemoveTempDir() {
+	m.mu.Lock()
+	inst := m.instance
+	m.mu.Unlock()
+	if inst == "" {
+		return
+	}
+	_ = RemoveTree(filepath.Join(m.SyncDir, "run-"+inst))
+}
+
+func (m *Manager) locksDir() string {
+	m.mu.Lock()
+	sd := m.stateDir
+	m.mu.Unlock()
+	if sd == "" {
+		return ""
+	}
+	return filepath.Join(sd, "locks")
 }
 
 func (m *Manager) metaDir() string {
@@ -396,5 +444,14 @@ func (m *Manager) lockWorktree(key string) func() {
 	}
 	m.mu.Unlock()
 	wm.Lock()
-	return wm.Unlock
+	var fl *FileLock
+	if ld := m.locksDir(); ld != "" {
+		if locked, err := LockFile(filepath.Join(ld, "wt-op-"+lockStripe(key)+".lock")); err == nil {
+			fl = locked
+		}
+	}
+	return func() {
+		fl.Unlock()
+		wm.Unlock()
+	}
 }
