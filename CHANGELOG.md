@@ -5,7 +5,12 @@ All notable changes are listed here. The format follows
 number rises with every release, also for new features, and after 9 the middle one:
 2.4.9, then 2.5.0. What you have to do for a version stands under **When you update**.
 
-## [Unreleased]
+## [2.4.2] - 2026-12-27
+
+**When you update:**
+
+- With `deploy/changeover.sh` the change over from 2.4.0 or 2.4.1 fails no request. The migrations only add tables.
+- Leads of teams look after waiting and stuck work from now on. Whoever does not want that switches it off in the project.
 
 ### Added
 
@@ -969,6 +974,7 @@ To upgrade, make a backup and start the new version; there are no new settings o
   `kura files copy` to move them.
 - SQLite or PostgreSQL, one binary and a container image.
 
+[2.4.2]: https://github.com/emresimseeek/kura/releases/tag/v2.4.2
 [2.4.1]: https://github.com/emresimseeek/kura/releases/tag/v2.4.1
 [2.4.0]: https://github.com/emresimseeek/kura/releases/tag/v2.4.0
 [2.3.0]: https://github.com/emresimseeek/kura/releases/tag/v2.3.0
