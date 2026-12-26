@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"net"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -88,24 +87,16 @@ func (db *DB) TryJobsLock(ctx context.Context) (*JobsLock, error) {
 		return nil, nil
 	}
 	cfg := db.pgConfig.Copy()
-	if cfg.DialFunc == nil {
-		tcpDialer := &net.Dialer{
-			Timeout: jobsLockTimeout,
-			KeepAliveConfig: net.KeepAliveConfig{
-				Enable:   true,
-				Idle:     jobsLockKeepIdle,
-				Interval: jobsLockKeepInterval,
-				Count:    jobsLockKeepCount,
-			},
-		}
-		plainDialer := &net.Dialer{Timeout: jobsLockTimeout}
-		cfg.DialFunc = func(ctx context.Context, network, addr string) (net.Conn, error) {
-			if strings.HasPrefix(network, "tcp") {
-				return tcpDialer.DialContext(ctx, network, addr)
-			}
-			return plainDialer.DialContext(ctx, network, addr)
-		}
-	}
+	// ParseConfig has set a dialer already, with the slower defaults of Go.
+	cfg.DialFunc = (&net.Dialer{
+		Timeout: jobsLockTimeout,
+		KeepAliveConfig: net.KeepAliveConfig{
+			Enable:   true,
+			Idle:     jobsLockKeepIdle,
+			Interval: jobsLockKeepInterval,
+			Count:    jobsLockKeepCount,
+		},
+	}).DialContext
 
 	connCtx, cancelConn := context.WithTimeout(ctx, jobsLockTimeout)
 	conn, err := pgx.ConnectConfig(connCtx, cfg)
