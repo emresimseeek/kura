@@ -153,13 +153,78 @@ func generateText(rng *rand.Rand, vocab []string, forceRare bool) (title, body s
 	return strings.Join(words[:titleWords], " "), strings.Join(words[titleWords:], " ")
 }
 
-func seedFixture(ctx context.Context, db *store.DB, o options, progress io.Writer) (fixture, error) {
-	var existing int
-	if err := db.Q().Get(ctx, &existing, `SELECT COUNT(*) FROM workspaces WHERE slug = ?`, benchWorkspaceSlug); err != nil {
-		return fixture{}, err
+func listTables(ctx context.Context, db *store.DB) (map[string]bool, error) {
+	var names []string
+	var err error
+	if db.Dialect == store.SQLite {
+		err = db.Q().Select(ctx, &names, `SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'`)
+	} else {
+		err = db.Q().Select(ctx, &names, `SELECT table_name FROM information_schema.tables WHERE table_schema = ANY (current_schemas(false)) AND table_type = 'BASE TABLE'`)
 	}
-	if existing > 0 {
-		return fixture{}, errors.New("database already contains benchmark workspace; use an empty database or pass -reuse")
+	if err != nil {
+		return nil, err
+	}
+	tables := make(map[string]bool, len(names))
+	for _, n := range names {
+		tables[n] = true
+	}
+	return tables, nil
+}
+
+func checkEmptyAccounts(ctx context.Context, q *store.Q) error {
+	var wsCount, userCount int
+	if err := q.Get(ctx, &wsCount, `SELECT COUNT(*) FROM workspaces`); err != nil {
+		return err
+	}
+	if err := q.Get(ctx, &userCount, `SELECT COUNT(*) FROM users`); err != nil {
+		return err
+	}
+	if wsCount > 0 || userCount > 0 {
+		return errors.New("database already contains workspaces or users; use an empty database or pass -reuse")
+	}
+	return nil
+}
+
+func checkOnlyBenchData(ctx context.Context, q *store.Q) error {
+	var otherWS, otherUsers int
+	if err := q.Get(ctx, &otherWS, `SELECT COUNT(*) FROM workspaces WHERE slug <> ?`, benchWorkspaceSlug); err != nil {
+		return err
+	}
+	if err := q.Get(ctx, &otherUsers, `SELECT COUNT(*) FROM users WHERE email IS NULL OR email NOT IN (?, ?)`, allUserEmail, smallUserEmail); err != nil {
+		return err
+	}
+	if otherWS > 0 || otherUsers > 0 {
+		return errors.New("database contains non-benchmark workspaces or users; refusing -reuse")
+	}
+	return nil
+}
+
+func checkDatabaseBeforeMigrate(ctx context.Context, db *store.DB, reuse bool) error {
+	tables, err := listTables(ctx, db)
+	if err != nil {
+		return fmt.Errorf("inspect tables: %w", err)
+	}
+	if reuse {
+		if len(tables) == 0 {
+			return errors.New("database is empty; run without -reuse to seed a new benchmark database")
+		}
+		if !tables["workspaces"] || !tables["users"] || !tables["search_documents"] {
+			return errors.New("database does not contain a benchmark fixture; pass a searchbench database with -reuse")
+		}
+		return checkOnlyBenchData(ctx, db.Q())
+	}
+	if len(tables) == 0 {
+		return nil
+	}
+	if !tables["workspaces"] || !tables["users"] {
+		return errors.New("database already has tables; use an empty database")
+	}
+	return checkEmptyAccounts(ctx, db.Q())
+}
+
+func seedFixture(ctx context.Context, db *store.DB, o options, progress io.Writer) (fixture, error) {
+	if err := checkEmptyAccounts(ctx, db.Q()); err != nil {
+		return fixture{}, err
 	}
 
 	rng := rand.New(rand.NewPCG(o.seed, 0x5345415243484243))

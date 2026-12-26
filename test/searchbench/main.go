@@ -16,6 +16,7 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -127,13 +128,26 @@ func run(ctx context.Context, o options, out, errOut io.Writer) error {
 		}
 	}
 
+	if o.reuse && o.databaseURL == "" {
+		if _, err := os.Stat(filepath.Join(dir, "kura.db")); err != nil {
+			return fmt.Errorf("reuse fixture: %w", err)
+		}
+	}
+
 	db, err := store.Open(ctx, o.databaseURL, dir)
 	if err != nil {
 		return err
 	}
 	defer db.Close()
-	if err := db.Migrate(ctx); err != nil {
-		return fmt.Errorf("migrate: %w", err)
+
+	// Check existing databases before Migrate can change their schema.
+	if err := checkDatabaseBeforeMigrate(ctx, db, o.reuse); err != nil {
+		return err
+	}
+	if !o.reuse {
+		if err := db.Migrate(ctx); err != nil {
+			return fmt.Errorf("migrate: %w", err)
+		}
 	}
 
 	version, err := dbVersion(ctx, db)
@@ -228,7 +242,11 @@ func run(ctx context.Context, o options, out, errOut io.Writer) error {
 	fmt.Fprintf(out, "database: %s %s\n", db.Dialect, version)
 	fmt.Fprintf(out, "documents: %d (issues: %d, pages: %d, comments: %d)\n", meta.totalDocs, meta.issues, meta.pages, meta.comments)
 	fmt.Fprintf(out, "projects: %d (small project %s: %d docs)\n", meta.projects, meta.smallProjectKey, meta.smallDocs)
-	fmt.Fprintf(out, "seed: %d, runs: %d, warmup: %d, limit: %d\n", o.seed, o.runs, o.warmup, o.limit)
+	if o.reuse {
+		fmt.Fprintf(out, "runs: %d, warmup: %d, limit: %d\n", o.runs, o.warmup, o.limit)
+	} else {
+		fmt.Fprintf(out, "seed: %d, runs: %d, warmup: %d, limit: %d\n", o.seed, o.runs, o.warmup, o.limit)
+	}
 	if !o.reuse {
 		fmt.Fprintf(out, "load time: %s\n", formatDuration(loadDur))
 	}
