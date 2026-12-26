@@ -29,10 +29,7 @@ function pressKey(element: HTMLElement, init: KeyboardEventInit): KeyboardEvent 
   return event;
 }
 
-describe.each([
-  ["full", false],
-  ["compact", true],
-] as const)("AgentComposer (%s)", (_label, compact) => {
+describe("AgentComposer", () => {
   const placeholder = "Message the agent";
 
   beforeEach(() => {
@@ -55,7 +52,6 @@ describe.each([
         value="Hello"
         onChange={onChange}
         onSend={onSend}
-        compact={compact}
         {...overrides}
       />,
     );

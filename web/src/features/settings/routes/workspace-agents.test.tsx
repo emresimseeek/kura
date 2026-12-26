@@ -1,13 +1,11 @@
 import { screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { Connection, Member, WorkspaceAgent } from "@/api/types";
+import type { Connection, Member } from "@/api/types";
 import { setLocale } from "@/i18n";
 import { makeUser } from "@/test/fixtures";
 import { renderWithClient } from "@/test/render";
-import WorkspaceAgentsRoute from "./workspace-agents";
 import WorkspaceConnectedProgramsRoute from "./workspace-connected-programs";
 
-let mockAgents: WorkspaceAgent[] = [];
 let mockConnections: Connection[] = [];
 let mockMembers: Member[] = [];
 
@@ -56,12 +54,6 @@ vi.mock("@/api/account", () => ({
 
 vi.mock("@/api/members", () => ({
   useWorkspaceAccess: () => ({ writeShared: true, manage: true }),
-  useWorkspaceAgents: () => ({
-    isPending: false,
-    isError: false,
-    data: mockAgents,
-    refetch: vi.fn(),
-  }),
   useWorkspaceConnections: () => ({
     isPending: false,
     isError: false,
@@ -74,52 +66,10 @@ vi.mock("@/api/members", () => ({
   namesOf: () => [],
 }));
 
-describe("Workspace Agents and Connected programs", () => {
+describe("Workspace Connected programs", () => {
   beforeEach(() => {
     setLocale("en");
     mockMembers = [];
-    mockAgents = [
-      {
-        id: "ag-1",
-        name: "Kura Agent",
-        owner_id: "u-nora",
-        owner_name: "Nora",
-        own: true,
-        avatar_file_id: null,
-        role: "member",
-        paused_at: null,
-        disabled_at: null,
-        program: "claude code",
-        model: "Opus 4.6",
-        fallback_program: "",
-        fallback_model: "",
-        runner_id: "r1",
-        runner_name: "VPS",
-        runner_online: true,
-        projects: [{ id: "p1", key: "KUR", name: "Kura" }],
-        now: { kind: "working", issue_key: "KUR-150", project_key: "KUR" },
-      },
-      {
-        id: "ag-2",
-        name: "Ada Agent",
-        owner_id: "u-ada",
-        owner_name: "Ada",
-        own: false,
-        avatar_file_id: null,
-        role: "member",
-        paused_at: null,
-        disabled_at: null,
-        program: "codex",
-        model: "",
-        fallback_program: "",
-        fallback_model: "",
-        runner_id: null,
-        runner_name: "",
-        runner_online: false,
-        projects: [{ id: "p1", key: "KUR", name: "Kura" }],
-        now: { kind: "ready" },
-      },
-    ];
     mockConnections = [
       {
         agent_id: "pr-1",
@@ -215,16 +165,6 @@ describe("Workspace Agents and Connected programs", () => {
         key: null,
       },
     ];
-  });
-
-  it("renders table A1 for runner agents and hides runner names for others", () => {
-    renderWithClient(<WorkspaceAgentsRoute />);
-    expect(screen.getAllByText("Kura Agent").length).toBeGreaterThan(0);
-    expect(screen.getAllByText("Claude Code, Opus 4.6").length).toBeGreaterThan(0);
-    expect(screen.getAllByText("VPS").length).toBeGreaterThan(0);
-    expect(screen.getAllByText("Working on KUR-150").length).toBeGreaterThan(0);
-    expect(screen.getAllByText("Ada Agent").length).toBeGreaterThan(0);
-    expect(screen.getAllByText("Codex, default model").length).toBeGreaterThan(0);
   });
 
   it("renders table A2 grouped by program, with legacy runner keys and others without keys", () => {

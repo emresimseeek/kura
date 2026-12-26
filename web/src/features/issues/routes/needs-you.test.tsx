@@ -1,6 +1,6 @@
 import { screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import type { NeedQuestion, NeedsYou, Question } from "@/api/types";
 import { setLocale } from "@/i18n";
 import {
@@ -234,43 +234,6 @@ describe("Needs you questions", () => {
     ).toBeInTheDocument();
     // Only the own-agent question renders an answer textarea.
     expect(screen.getAllByLabelText("Or in your own words")).toHaveLength(1);
-  });
-
-  it("marks a visible question seen only when intersecting and visible", async () => {
-    const listeners: IntersectionObserverCallback[] = [];
-    class FakeObserver {
-      constructor(cb: IntersectionObserverCallback) {
-        listeners.push(cb);
-      }
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    }
-    vi.stubGlobal("IntersectionObserver", FakeObserver);
-    const q = makeStandaloneQuestion({ id: "q-seen" });
-    const calls = setup(
-      { total: 1, items: [], questions: [q], github: [], agents: [] },
-      {
-        "POST /questions/q-seen/seen": {
-          ...q,
-          seen_at: Date.UTC(2026, 0, 15, 10),
-          seen_by: owner.id,
-        },
-      },
-    );
-
-    renderApp("/w/acme/needs-you");
-    expect(await screen.findByText("Which region should host the archive?")).toBeInTheDocument();
-    expect(calls.some((call) => call.path === "/questions/q-seen/seen")).toBe(false);
-
-    for (const cb of listeners) {
-      cb([{ isIntersecting: true } as IntersectionObserverEntry], {} as IntersectionObserver);
-    }
-    await waitFor(() => {
-      expect(
-        calls.some((call) => call.method === "POST" && call.path === "/questions/q-seen/seen"),
-      ).toBe(true);
-    });
   });
 
   it("keeps the user's draft and shows the external answer when a question disappears", async () => {

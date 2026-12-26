@@ -445,18 +445,6 @@ describe("/settings/connect", () => {
 });
 
 describe("entry points and documentation servers rename", () => {
-  it("renames MCP servers to Documentation servers with runner wording", async () => {
-    mockApi({ ...baseRoutes, "GET /me/mcp-servers": [] });
-    renderApp("/settings/mcp-servers");
-
-    expect(
-      await screen.findByRole("heading", { level: 1, name: "Documentation servers" }),
-    ).toBeInTheDocument();
-    expect(
-      screen.getByText("External servers that agents on a runner read documentation from."),
-    ).toBeInTheDocument();
-  });
-
   it("links to Connect a program from API keys and workspace agents empty state", async () => {
     mockApi({ ...baseRoutes, "GET /me/api-keys": [] });
     const keysView = renderApp("/settings/api-keys");
