@@ -201,6 +201,9 @@ func (ep endpoint) forGitHub() bool { return strings.HasPrefix(ep.path, "/git/gi
 
 func (ep endpoint) forRunner() bool { return strings.HasPrefix(ep.path, "/runner/") }
 
+// forWake tells whether a narrow wake key calls it. wake_test.go checks every other caller.
+func (ep endpoint) forWake() bool { return ep.path == "/wake/poll" }
+
 func (ep endpoint) forErrors() bool {
 	return ep.path == "/errors" || strings.HasPrefix(ep.path, "/errors/")
 }
@@ -388,7 +391,7 @@ func TestEveryEndpointRefuses(t *testing.T) {
 		})
 		w.unchanged("an outsider", func() {
 			together(all, func(ep endpoint) {
-				if !strings.Contains(ep.path, "{") || strings.HasPrefix(ep.path, "/auth/") || strings.HasPrefix(ep.path, "/invitations/{token}") || strings.HasPrefix(ep.path, "/uploads/") || strings.HasPrefix(ep.path, "/downloads/") || ep.forGitHub() || ep.forRunner() || ep.forErrors() {
+				if !strings.Contains(ep.path, "{") || strings.HasPrefix(ep.path, "/auth/") || strings.HasPrefix(ep.path, "/invitations/{token}") || strings.HasPrefix(ep.path, "/uploads/") || strings.HasPrefix(ep.path, "/downloads/") || ep.forGitHub() || ep.forRunner() || ep.forWake() || ep.forErrors() {
 					return
 				}
 				if status, body := w.call(ep, w.session("Oscar")); status != 403 && status != 404 && ep.path != "/me/notification-settings/workspaces/{id}" {
@@ -399,7 +402,7 @@ func TestEveryEndpointRefuses(t *testing.T) {
 		w.unchanged("a viewer", func() {
 			together(all, func(ep endpoint) {
 				if ep.method == "GET" || !strings.Contains(ep.path, "{") || strings.HasPrefix(ep.path, "/auth/") || strings.HasPrefix(ep.path, "/me/") ||
-					strings.HasSuffix(ep.path, "/watch") || strings.HasSuffix(ep.path, "/pin") || strings.HasSuffix(ep.path, "/visit") || ep.ownReminder() || strings.HasPrefix(ep.path, "/invitations/{token}") || strings.HasPrefix(ep.path, "/uploads/") || ep.path == "/workspaces/{id}/filters" || ep.forGitHub() || ep.forRunner() || ep.forErrors() {
+					strings.HasSuffix(ep.path, "/watch") || strings.HasSuffix(ep.path, "/pin") || strings.HasSuffix(ep.path, "/visit") || ep.ownReminder() || strings.HasPrefix(ep.path, "/invitations/{token}") || strings.HasPrefix(ep.path, "/uploads/") || ep.path == "/workspaces/{id}/filters" || ep.forGitHub() || ep.forRunner() || ep.forWake() || ep.forErrors() {
 					return
 				}
 				if status, body := w.call(ep, w.session("Vera")); status != 403 && status != 404 {
@@ -410,7 +413,7 @@ func TestEveryEndpointRefuses(t *testing.T) {
 		read, write := w.key("read"), w.key("read", "write")
 		w.unchanged("a read key", func() {
 			together(all, func(ep endpoint) {
-				if ep.method == "GET" || strings.HasPrefix(ep.path, "/auth/") || ep.path == "/setup" || strings.HasPrefix(ep.path, "/uploads/") || ep.forGitHub() || ep.forRunner() || ep.forErrors() {
+				if ep.method == "GET" || strings.HasPrefix(ep.path, "/auth/") || ep.path == "/setup" || strings.HasPrefix(ep.path, "/uploads/") || ep.forGitHub() || ep.forRunner() || ep.forWake() || ep.forErrors() {
 					return
 				}
 				if status, body := w.call(ep, read); status != 403 && status != 404 {
