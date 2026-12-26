@@ -1371,15 +1371,15 @@ func TestWakeRoutingConversationStepsAndGap(t *testing.T) {
 		e.sql(`UPDATE notifications SET read_at = ? WHERE id = 'n-route-assign'`, now.UnixMilli())
 		e.waiting.dropOwners(alice.UserID)
 
-		// Busy writer (woken at its last poll, or paused) still counts as open for delivery and holds back step 2
+		// Busy writer (woken, and has not polled again) still counts as open for delivery and holds back step 2
 		// until 10 minutes after entry creation; returning before 10m wakes the writer and nobody else.
 		now = t0.Add(70 * time.Minute)
 		q4At := now
 		q4 := must(e.AskQuestion(ctx, conn2Actor, e.issue("RouteBusy", IssueInput{}).ID, QuestionInput{Body: "Busy?", Options: twoWays, ToUserID: alice.UserID}))(t)
 		e.sql(`UPDATE wake_conversation_sessions SET connection_id = ?, session_id = 's-busy-w', updated_at = ?
 			WHERE owner_id = ? AND question_id = ?`, conn1Row.ID, now.UnixMilli(), alice.UserID, q4.ID)
-		// last_polled_at is older than 60s, but last_woken_at >= last_polled_at within 10m so it is busy (not closed).
-		e.sql(`INSERT INTO wake_sessions (connection_id, session_id, repo, last_active_at, last_polled_at, last_woken_at)
+		// It polled more than 60s ago and has called Kura since, which clears last_woken_at. It still works until it polls again.
+		e.sql(`INSERT INTO wake_sessions (connection_id, session_id, repo, last_active_at, last_polled_at, working_since)
 			VALUES (?, 's-busy-w', ?, ?, ?, ?)`, conn1Row.ID, otherRepo, q4At.Add(-3*time.Minute).UnixMilli(), q4At.Add(-3*time.Minute).UnixMilli(), q4At.Add(-3*time.Minute).UnixMilli())
 		if d := must(e.Question(ctx, conn2Actor, q4.ID))(t).Delivery; d != nil {
 			t.Fatalf("busy session should still count as open, got delivery=%+v", d)
@@ -1409,7 +1409,7 @@ func TestWakeRoutingConversationStepsAndGap(t *testing.T) {
 		e.waiting.dropOwners(alice.UserID)
 		e.sql(`UPDATE wake_conversation_sessions SET connection_id = ?, session_id = 's-away-w', updated_at = ?
 			WHERE owner_id = ? AND question_id = ?`, conn1Row.ID, q5At.UnixMilli(), alice.UserID, q5.ID)
-		e.sql(`INSERT INTO wake_sessions (connection_id, session_id, repo, last_active_at, last_polled_at, last_woken_at)
+		e.sql(`INSERT INTO wake_sessions (connection_id, session_id, repo, last_active_at, last_polled_at, working_since)
 			VALUES (?, 's-away-w', ?, ?, ?, ?)`, conn1Row.ID, otherRepo, q5At.UnixMilli(), q5At.UnixMilli(), q5At.UnixMilli())
 		now = q5At.Add(9*time.Minute + 59*time.Second)
 		if out := must(e.PollWake(ctx, wa1, WakePollInput{SessionID: "s-unpaused-repo-2", Repo: projRepo, WaitSeconds: &zero}))(t); out.Count != 0 {
@@ -1429,7 +1429,7 @@ func TestWakeRoutingConversationStepsAndGap(t *testing.T) {
 		q6 := must(e.AskQuestion(ctx, conn2Actor, e.issue("RouteBusyRepo", IssueInput{}).ID, QuestionInput{Body: "RepoBusy?", Options: twoWays, ToUserID: alice.UserID}))(t)
 		e.sql(`UPDATE questions SET created_at = ? WHERE id = ?`, q6At.UnixMilli(), q6.ID)
 		e.waiting.dropOwners(alice.UserID)
-		e.sql(`INSERT INTO wake_sessions (connection_id, session_id, repo, last_active_at, last_polled_at, last_woken_at)
+		e.sql(`INSERT INTO wake_sessions (connection_id, session_id, repo, last_active_at, last_polled_at, working_since)
 			VALUES (?, 's-busy-repo', ?, ?, ?, ?)`, conn1Row.ID, projRepo, q6At.UnixMilli(), q6At.UnixMilli(), q6At.UnixMilli())
 		now = q6At.Add(5 * time.Minute)
 		if out := must(e.PollWake(ctx, wa1, WakePollInput{SessionID: "s-step3-wait", Repo: otherRepo, WaitSeconds: &zero}))(t); out.Count != 0 {

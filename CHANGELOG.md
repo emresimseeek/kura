@@ -8,8 +8,12 @@ All notable changes are listed here. The format follows
 
 ## [2.4.1] - 2026-12-26
 
-**When you update:** nothing to do. With `deploy/changeover.sh` the change over from 2.4.0 fails no request. A branch without a pull request is only deleted
-when its last job ran on a runner of 2.4.1.
+**When you update:**
+
+- With `deploy/changeover.sh` the change over from 2.4.0 fails no request.
+- Whoever has the wake hook runs the setup command of **Connect a program** once more and presses Enter to keep the key. Only the new hook tells Kura
+  which session asked. The old one goes on working.
+- A branch without a pull request is only deleted when its last job ran on a runner of 2.4.1.
 
 ### Added
 
@@ -25,7 +29,12 @@ when its last job ran on a runner of 2.4.1.
 
 ### Changed
 
-- Directed wake items (questions, plans, answers, corrections, ask-backs, notes, closed questions, agent messages, and mentions) now wake the session that wrote last in that conversation first, then a matching project session, then any other open session that can read the project after 2 minutes (marking `other_project` with the project key), keeping a 60-second open window across poll gaps, restarts, and change-overs. Unopened directed items retry up to 3 different sessions 10 minutes apart, and open unseen questions show a quiet delivery state (`no_session` or `unopened` with try count) in the API, `get_task`, and **Conversations**. Added `POST /api/v1/wake/wrote` for hooks to bind their session to a conversation they wrote in.
+- What is written to somebody wakes the session that knows the matter: the one that asked, or answered last, also when its folder belongs to another
+  project. While it works, the entry waits for it up to 10 minutes. When it is closed, a session in a folder of the project is woken, after
+  2 minutes any other open one of the same person, and without an open session the first one that opens. The notice says when it is about another
+  project. News of an issue, such as comments, still wakes only sessions of its project.
+- A session that was woken and does not open the entry within 10 minutes is not the last word: the next one is woken, up to three. Whoever asked reads
+  in **Conversations** and in `get_task` when nobody opened the question.
 
 ### Fixed
 
@@ -39,8 +48,9 @@ when its last job ran on a runner of 2.4.1.
 - `list_conversations` with a project no longer asks for the workspace.
 - A change of the program or model of an agent in the team lets its waiting jobs go on at once. They waited until the limit of the former one ended.
 - The browser of the runner leaves no processes and no folder behind when it is closed.
-- `claude -p` no longer stands still with the wake hook installed.
-- The OpenCode wake plugin is now loaded by OpenCode.
+- `claude -p` no longer stands still when the wake hook is installed.
+- OpenCode loads the wake plugin. It was installed under a name that OpenCode 2 passes over.
+- An issue of another workspace opens from the inbox at once. The page loaded twice before.
 
 ## [2.4.0] - 2026-12-26
 

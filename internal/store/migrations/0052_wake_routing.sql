@@ -1,6 +1,8 @@
 -- Track per-session polling time, per-conversation writer sessions, and wake retry state.
 -- Add-only so the previous release keeps running against this schema during changeover.
 ALTER TABLE wake_sessions ADD COLUMN last_polled_at BIGINT;
+-- From the wake until the next poll. last_woken_at is gone with the first call the session makes.
+ALTER TABLE wake_sessions ADD COLUMN working_since BIGINT;
 
 ALTER TABLE mailbox_items ADD COLUMN tries INT NOT NULL DEFAULT 0;
 ALTER TABLE mailbox_items ADD COLUMN last_tried_at BIGINT;

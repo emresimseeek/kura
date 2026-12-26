@@ -375,12 +375,6 @@ func (h *wakeHub) lastCall(connectionID string) int64 {
 	return h.lastCallByConn[connectionID]
 }
 
-func (h *wakeHub) isWaiting(connectionID, sessionID string) bool {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	return h.bySession[wakeSessionKey{connectionID: connectionID, sessionID: sessionID}] != nil
-}
-
 func (h *wakeHub) seqOf(connectionID, sessionID string) uint64 {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -782,7 +776,8 @@ func (s *Service) recordWakeSession(ctx context.Context, wa WakeActor, sessionID
 			ON CONFLICT (connection_id, session_id) DO UPDATE SET
 				repo = excluded.repo,
 				last_active_at = excluded.last_active_at,
-				last_polled_at = excluded.last_polled_at
+				last_polled_at = excluded.last_polled_at,
+				working_since = NULL
 			RETURNING COALESCE(last_woken_at, 0)`,
 			wa.ConnectionID, sessionID, repo, nowMs, nowMs)
 		if err != nil {
@@ -798,7 +793,8 @@ func (s *Service) recordWakeSession(ctx context.Context, wa WakeActor, sessionID
 		VALUES (?, ?, ?, ?, ?)
 		ON CONFLICT (connection_id, session_id) DO UPDATE SET
 			repo = excluded.repo,
-			last_polled_at = excluded.last_polled_at
+			last_polled_at = excluded.last_polled_at,
+				working_since = NULL
 		RETURNING last_active_at, COALESCE(last_woken_at, 0) AS last_woken_at`,
 		wa.ConnectionID, sessionID, repo, nowMs, nowMs)
 	if err != nil {
@@ -972,6 +968,7 @@ type wakeOpenSession struct {
 	LastActiveAt  int64  `db:"last_active_at"`
 	LastWokenAt   int64  `db:"last_woken_at"`
 	LastPolledAt  int64  `db:"last_polled_at"`
+	WorkingSince  int64  `db:"working_since"`
 	WakeCreatedAt int64  `db:"wake_created_at"`
 	Limited       bool   `db:"limited"`
 	Projects      []string
@@ -1007,6 +1004,7 @@ func (s *Service) loadOpenWakeSessions(ctx context.Context, q *store.Q, ownerID 
 	if err := q.Select(ctx, &rows, `SELECT ws.connection_id, ws.session_id, ws.repo, ws.last_active_at,
 			COALESCE(ws.last_woken_at, 0) AS last_woken_at,
 			COALESCE(ws.last_polled_at, ws.last_active_at) AS last_polled_at,
+			COALESCE(ws.working_since, 0) AS working_since,
 			wk.created_at AS wake_created_at,
 			k.limited
 		FROM wake_sessions ws
@@ -1023,7 +1021,7 @@ func (s *Service) loadOpenWakeSessions(ctx context.Context, q *store.Q, ownerID 
 			AND u.disabled_at IS NULL AND o.disabled_at IS NULL
 			AND (',' || k.scopes || ',') LIKE '%,read,%'
 			AND (COALESCE(ws.last_polled_at, ws.last_active_at) >= ?
-				OR (ws.last_woken_at IS NOT NULL AND ws.last_woken_at > ?))
+				OR ws.working_since > ?)
 		ORDER BY ws.last_active_at DESC, ws.session_id ASC
 		LIMIT ?`,
 		ownerID, ownerID, ownerID, nowMs, cutoff, busyCutoff, wakeMaxOpenSessions); err != nil {
@@ -1033,8 +1031,8 @@ func (s *Service) loadOpenWakeSessions(ctx context.Context, q *store.Q, ownerID 
 	open := rows[:0]
 	for _, r := range rows {
 		r.Paused = r.LastWokenAt > 0 && s.wake.lastCall(r.ConnectionID) <= r.LastWokenAt
-		wokenAtLastPoll := r.LastWokenAt > 0 && r.LastWokenAt >= r.LastPolledAt && !s.wake.isWaiting(r.ConnectionID, r.SessionID)
-		r.Busy = (r.Paused || wokenAtLastPoll) && nowMs < r.LastWokenAt+wakeBusyWindow.Milliseconds()
+		// The hook polls again only when the turn that it started has ended.
+		r.Busy = r.WorkingSince > busyCutoff
 		if r.LastPolledAt < cutoff && !r.Busy {
 			continue
 		}
@@ -1903,8 +1901,8 @@ func (s *Service) tryClaimWake(ctx context.Context, wa WakeActor, w *wakeWaiter,
 		if len(claimed) == 0 {
 			return nil
 		}
-		if err := tx.Exec(ctx, `UPDATE wake_sessions SET last_woken_at = ? WHERE connection_id = ? AND session_id = ?`,
-			nowMs, wa.ConnectionID, w.sessionID); err != nil {
+		if err := tx.Exec(ctx, `UPDATE wake_sessions SET last_woken_at = ?, working_since = ? WHERE connection_id = ? AND session_id = ?`,
+			nowMs, nowMs, wa.ConnectionID, w.sessionID); err != nil {
 			return err
 		}
 		tx.AfterCommit(func() {
