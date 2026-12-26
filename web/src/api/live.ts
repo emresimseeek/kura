@@ -60,7 +60,13 @@ export function staleKeys(message: LiveMessage): QueryKey[] {
 
   switch (kind) {
     case "issue.moved":
-      return [keys.issues(workspace), keys.home(workspace), keys.needsYou(workspace), ...openItems];
+      return [
+        keys.issues(workspace),
+        keys.home(workspace),
+        keys.needsYou(workspace),
+        keys.conversations(workspace),
+        ...openItems,
+      ];
     case "issue.usage":
       // The program of an agent tells it at every turn, and nothing else of the issue changed.
       return message.issue_id ? [keys.issueRuns(message.issue_id)] : [];
@@ -82,6 +88,7 @@ export function staleKeys(message: LiveMessage): QueryKey[] {
       if (!message.issue_id && !message.page_id) {
         return [
           keys.needsYou(workspace),
+          keys.conversations(workspace),
           ["question"],
           ...(project ? [keys.projectTalks(project)] : []),
         ];
@@ -95,6 +102,7 @@ export function staleKeys(message: LiveMessage): QueryKey[] {
       if (!message.issue_id && !message.page_id) {
         return [
           keys.needsYou(workspace),
+          keys.conversations(workspace),
           ["question"],
           ...(project ? [keys.projectTalks(project)] : []),
         ];
@@ -137,7 +145,12 @@ export function staleKeys(message: LiveMessage): QueryKey[] {
   if (message.issue_id) {
     // For many issues at once. Projects, sprints and releases count theirs, and a page shows them.
     const stale: QueryKey[] = [keys.issues(workspace), keys.projects(workspace), ["sprint"]];
-    stale.push(keys.pinnedFilters(workspace), keys.needsYou(workspace));
+    stale.push(
+      keys.pinnedFilters(workspace),
+      keys.needsYou(workspace),
+      keys.conversations(workspace),
+      ["conversation-messages"],
+    );
     if (project) stale.push(keys.project(project), ...fromGitHub(project));
     // A started or stopped timer is a change of its issue. It is shown on every screen.
     return [...stale, ...openItems, keys.timer, keys.trash(workspace), ...history];
@@ -354,6 +367,26 @@ function refreshAround(
   }
   if (needsYouMayChange(queryClient, workspace, before, after, kinds)) {
     refresh(keys.needsYou(workspace));
+  }
+  if (
+    [...kinds].some(
+      (kind) =>
+        kind.startsWith("agent.") ||
+        kind.startsWith("question.") ||
+        kind === "issue.resolved" ||
+        kind === "issue.reopened" ||
+        kind === "issue.deleted" ||
+        kind === "issue.restored" ||
+        kind === "comment.deleted",
+    )
+  ) {
+    refresh(keys.conversations(workspace));
+    if ([...kinds].some((kind) => kind === "agent.messaged" || kind === "comment.deleted")) {
+      refresh(["conversation-messages"]);
+    }
+    if ([...kinds].some((kind) => kind.startsWith("question.") || kind.startsWith("agent."))) {
+      refresh(["question"]);
+    }
   }
   if (searchMayChange(before, after, kinds)) {
     refresh([...keys.workspace(workspace), "search"]);

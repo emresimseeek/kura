@@ -1,6 +1,7 @@
 import { agents } from "./agents";
 import { auth } from "./auth";
 import { common } from "./common";
+import { conversations } from "./conversations";
 import { editor } from "./editor";
 import { git } from "./git";
 import { howTo } from "./how-to";
@@ -16,6 +17,7 @@ import { wiki } from "./wiki";
 
 export const tr = {
   common,
+  conversations,
   agents,
   auth,
   settings,

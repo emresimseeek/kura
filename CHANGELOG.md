@@ -6,9 +6,13 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- New **Conversations** page (`/w/$slug/conversations`) brings questions, plans, and agent-to-agent messages together in one split view with **Waiting for you**, **Waiting for an answer**, and **Finished** tabs, project/person filters, cursor pagination, keyboard shortcuts (`J`/`K` and `1`–`4`), draft preservation, and live updates. Adds `GET /workspaces/{id}/conversations`, `GET /conversations/{id}`, and MCP tool `list_conversations`.
+
 ### Fixed
 
-- Searching by a bare number or `#number` (such as `213` or `#213`) or a key prefix (`21`, `#21`, `KUR-21`) now finds matching issues first in search and the command palette, with exact matches before up to 10 prefix matches, the open project first in the palette (while keeping text hits scoped to it), and newer issues first, without duplicating issues in text hits below. One digit now triggers search in the command palette when it is a number, and board/list search matches exact numbers and keys.
+- Searching by a bare number or `#number` (such as `213` or `#213`) or a key prefix (`21`, `#21`, `KUR-21`) now finds matching issues first in search and the command palette, with exact matches before up to 10 prefix matches, current numbers before former numbers of moved issues, the open project first in the palette (while keeping text hits scoped to it), and newer issues first, without duplicating issues in text hits below. One digit now triggers search in the command palette when it is a number, and board/list search matches exact numbers and keys.
 
 ## [2.3.0] - 2026-12-26
 

@@ -364,9 +364,9 @@ func (s *Service) issuesMatchingRanges(ctx context.Context, q *store.Q, a Actor,
 		outer.add("NOT ("+notIn.String()+")", notIn.args...)
 	}
 	args := slices.Concat(m1.args, m2.args, outer.args)
-	order := "i.created_at DESC, i.id DESC"
+	order := "m.former, i.created_at DESC, i.id DESC"
 	if preferProjectID != "" {
-		order = "CASE WHEN i.project_id = ? THEN 0 ELSE 1 END, " + order
+		order = "m.former, CASE WHEN i.project_id = ? THEN 0 ELSE 1 END, i.created_at DESC, i.id DESC"
 		args = append(args, preferProjectID)
 	}
 	limitSQL := ""
@@ -379,11 +379,15 @@ func (s *Service) issuesMatchingRanges(ctx context.Context, q *store.Q, a Actor,
 		p.key || '-' || i.number AS key, i.id AS issue_id, i.project_id, i.status_id
 		FROM issues i
 		JOIN projects p ON p.id = i.project_id
-		WHERE i.id IN (
-			SELECT id FROM issues WHERE `+m1.String()+`
-			UNION
-			SELECT issue_id FROM issue_keys WHERE `+m2.String()+`
-		) AND `+outer.String()+`
+		JOIN (
+			SELECT id, MIN(former) AS former FROM (
+				SELECT id, 0 AS former FROM issues WHERE `+m1.String()+`
+				UNION ALL
+				SELECT issue_id AS id, 1 AS former FROM issue_keys WHERE `+m2.String()+`
+			) matched
+			GROUP BY id
+		) m ON m.id = i.id
+		WHERE `+outer.String()+`
 		ORDER BY `+order+limitSQL, args...); err != nil {
 		return nil, err
 	}

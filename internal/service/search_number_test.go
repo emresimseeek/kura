@@ -264,6 +264,48 @@ func TestSearchByNumberRightsAndFormerKeys(t *testing.T) {
 			t.Fatalf("outside job leaked issue by number: %+v", leaked)
 		}
 
+		// Current number matches come before former numbers of moved issues, even when the moved issue is newer.
+		other := e.project("Other", "OTH")
+		other213 := makeIssue(other.ID, "Other issue moved", 213, 500)
+		movedIntoNova := must(e.TransferIssue(ctx, e.owner, other213.ID, TransferInput{ProjectID: e.p.ID}))(t)
+		both := e.join("Ben Both", "member", e.p.ID, other.ID)
+		for _, q := range []string{"213", "#213"} {
+			for _, in := range []SearchInput{
+				{Q: q},
+				{Q: q, ProjectID: e.p.ID, PreferProjectID: e.p.ID},
+			} {
+				orderHits := must(e.Search(ctx, both, e.ws.ID, in))(t)
+				orderIDs := make([]string, len(orderHits))
+				for i, h := range orderHits {
+					orderIDs[i] = h.ID
+				}
+				if !slices.Equal(orderIDs, []string{visible.ID, movedIntoNova.ID, visiblePrefix.ID}) {
+					t.Fatalf("current-before-former (%+v) got %v, want [%s %s %s]", in, orderIDs, visible.ID, movedIntoNova.ID, visiblePrefix.ID)
+				}
+			}
+		}
+		for _, tc := range []struct {
+			in   SearchInput
+			want []string
+		}{
+			{SearchInput{Q: "213"}, []string{hidden.ID, visible.ID, movedIntoNova.ID}},
+			{SearchInput{Q: "213", ProjectID: e.p.ID, PreferProjectID: e.p.ID}, []string{visible.ID, hidden.ID, movedIntoNova.ID}},
+		} {
+			orderHits := must(e.Search(ctx, e.owner, e.ws.ID, tc.in))(t)
+			orderIDs := make([]string, len(orderHits))
+			seen := map[string]bool{}
+			for i, h := range orderHits {
+				if seen[h.ID] {
+					t.Fatalf("owner current-before-former (%+v) duplicated %s in %v", tc.in, h.ID, orderIDs)
+				}
+				seen[h.ID] = true
+				orderIDs[i] = h.ID
+			}
+			if len(orderIDs) < len(tc.want) || !slices.Equal(orderIDs[:len(tc.want)], tc.want) {
+				t.Fatalf("owner current-before-former (%+v) got %v, want prefix %v", tc.in, orderIDs, tc.want)
+			}
+		}
+
 		// Former key of moved issue and renamed project.
 		dest := e.project("Dest", "DST")
 		moved := must(e.TransferIssue(ctx, e.owner, visible.ID, TransferInput{ProjectID: dest.ID}))(t)

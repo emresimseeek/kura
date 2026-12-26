@@ -291,6 +291,8 @@ WakeKeyCreated = {id, connection_id, prefix, token, created_at}
 | PATCH, DELETE `/workspaces/{id}` | `{name, slug, description, standards_enabled, dates_required}` | Workspace |
 | GET `/workspaces/{id}/home` | | Home |
 | GET `/workspaces/{id}/needs-you` | | NeedsYou |
+| GET `/workspaces/{id}/conversations` | `?tab=you\|others\|finished&project_id=&with=&before=&limit=` | ConversationList |
+| GET `/conversations/{id}` | `?before=&limit=` | ConversationMessagesPage (404 for unknown, forbidden, or non-message IDs) |
 | GET `/workspaces/{id}/members` | | Member[] |
 | GET `/workspaces/{id}/agents` | | WorkspaceAgent[] (runner agents; other people's agents hide runner name, online state, fallback, and talk jobs) |
 | GET `/workspaces/{id}/connections` | | Connection[] (caller's own connected programs, own runner agents' legacy keys with `of_runner_agent: true`, and for workspace managers other people's programs without keys) |
@@ -331,6 +333,9 @@ ReportItem = {id, key, title, status_id, assignee_id, reason: ""|"question"|"pla
   detail?: string, next_step?: string, by: id|null, at: time, comment: {author_id, imported_name: string|null, text: string, created_at, github: boolean}|null, github: boolean}
 NeedsYou = {total: number, items: {reason: "question"|"plan"|"approval"|"waiting"|"failed"|"not_started"|"quiet"|"status", since: time, wait_cause?: string, detail?: string, next_step?: string, issue: Issue, question: Question|null, talk_agent_id?: id}[],
   questions: (Question & {issue_key?: string, issue_title?: string})[], github: {project_id, issues: number, later: number}[], agents: AgentNeed[]}
+Conversation = {id, type: "question"|"messages", question: Question|null, issue: {id, key, title}|null, project_id, from_id: id|null, to_id: id|null, text: string, waits_since: time|null, last_at: time}
+ConversationList = {items: Conversation[], next: string|null, counts: {you: number, others: number}}
+ConversationMessagesPage = {items: Comment[], next: string|null, issue: {id, key, title}, project_id, agent_a: id|null, agent_b: id|null}
 AgentNeed = {kind: "signed_out"|"runner_away"|"disk_low"|"unpushed"|"proposal"|"brain_change", id, project_id?: id, runner_id?: id, runner_name?: string, agent_id?: id, issue_id?: id, issue_key?: string, program?: string, title?: string, commits?: number, reason: string, next_step: string, since: time}
 Label = {id, workspace_id, name, color}   // color: gray red orange amber green teal blue indigo purple pink
 ```
@@ -377,6 +382,11 @@ Label = {id, workspace_id, name, color}   // color: gray red orange amber green 
   - A question with `waits_for_asker` waits for the person behind the asker, no longer for the one who asked back.
   - `github` names the projects in which something that strangers wrote at GitHub waits for a look: new issues, and issues that are
     here with a comment or a text that came `later`. It is not in `total`, and empty for API keys and for whoever cannot write there.
+- `conversations` lists every question, plan, and agent-to-agent message pair (one conversation per issue and pair, regardless of direction) where the caller or one of their agents (program sub-accounts included) is on either side.
+  - Tabs: `you` (open questions and plans waiting for the caller by the same rules as `needs-you`, including asked-back items; for a connected program key, what waits for its owner within the projects the key reaches; empty for job keys), `others` (open questions waiting for somebody else, or agent message pairs with an unanswered `message_waits`), and `finished` (everything else, including open questions and waiting messages on archived projects or resolved issues).
+  - `you` and `others` sort longest waiting first; `finished` sorts newest first. `before` is an opaque time-and-ID cursor so paging stays gap- and duplicate-free when new entries arrive. `limit` is 1..100 (default 50). `counts` returns `{you, others}` for the active scope/filters; unfiltered `counts.you` equals the question and plan count of `needs-you`.
+  - Standalone questions are visible only to the two people and their agents (never admins, managers, third members, or confined jobs). Issue conversations require current read access to the issue (project access, trash, limited keys, confined jobs). Job keys may read issue conversations they already have access to, never standalone questions of others. Unknown and forbidden IDs answer 404.
+  - `GET /conversations/{id}?before=&limit=` pages agent-message conversations newest page first, oldest first within each page. For questions use `GET /questions/{id}`; answering, asking back, correcting, deciding a plan, and marking seen reuse the existing `/questions/{id}/...` endpoints. Nothing sends mail.
 - An agent belongs to the person who created it. Its owner or a workspace manager can
   change its role (`member`, `viewer`) or remove it; only the owner can rename it and use
   its keys.
@@ -1575,8 +1585,9 @@ of a comment is that of its issue or page and has no parts.
 
 A key or number query (`213`, `#213`, `KUR-213`, and prefixes such as `21`, `#21` or `KUR-21`) looks up
 issues by `(project_id, number)` and former keys of moved issues and renamed projects. Exact matches come
-first, then up to 10 issues whose number begins with those digits, ordered by `prefer_project_id` first and
-then newer issues first. Text hits follow below without repeating issues already returned by key or number.
+first, then up to 10 issues whose number begins with those digits; within each group, issues whose current
+number matches come before those matching only by a former number, then `prefer_project_id` first, then
+newer issues first. Text hits follow below without repeating issues already returned by key or number.
 `prefer_project_id` puts that project first and searches other readable non-archived projects for numbers and
 keys while keeping text hits limited to `project_id` when given (if `project_id` is an archived project the
 caller may read, it stays included for numbers and keys). Without `prefer_project_id`, `project_id` limits

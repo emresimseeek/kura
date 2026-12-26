@@ -12,6 +12,7 @@ import {
   ListTodo,
   LogOut,
   MessageSquare,
+  MessagesSquare,
   Search,
   Settings,
   SquareCheck,
@@ -331,6 +332,12 @@ function PaletteContent({ onClose, onCloseThen, onNewIssue }: PaletteContentProp
             <Hand aria-hidden="true" />,
             () => void navigate({ to: "/w/$slug/needs-you", params }),
             "goNeedsYou",
+          )}
+          {item(
+            t("common.nav.conversations"),
+            <MessagesSquare aria-hidden="true" />,
+            () => void navigate({ to: "/w/$slug/conversations", params }),
+            "goConversations",
           )}
           {item(
             t("common.nav.myIssues"),
