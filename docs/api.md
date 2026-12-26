@@ -439,7 +439,7 @@ about itself, so it proves nothing and gives no right.
   of a tool that writes or deletes (with a key that may write), not when a program connects or only reads, in every workspace of the agent. Once made, the program signs with that name on reads too. It is
   the usual name of the program, such as "Codex", or "Codex · Agent" where somebody has that name already.
 - The first program gets no account. It works as the agent, with all that is there: the one that the agent is named after, else the one with the
-  most calls in the last 30 days, else the first one that comes. This is decided once. When another one gets its name, the open issues of the agent that this
+  most calls that wrote something in the last 30 days, else the first one that comes. This is decided once. When another one gets its name, the open issues of the agent that this
   program claimed last go to it, with the run that goes on. Where the record has no claim, the last change counts, and a comment never does. Nobody is told and nobody is woken.
 - `programs` are the programs that work with an account, for the agent and for its names. `suggested_name` is the name of the first one, while the
   agent has a general name such as "Agent". PATCH `/agents/{id}` with a `name` or with `keep_name: true` ends the offer.
