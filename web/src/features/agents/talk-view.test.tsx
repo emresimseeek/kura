@@ -737,6 +737,7 @@ describe("TalkView waiters and agent messages", () => {
     const qClosed: Question = {
       ...qAnswered,
       id: "q-standalone-closed",
+      body: "Include archived items in export?",
       state: "closed",
       answer: null,
       answered_by: null,
@@ -794,11 +795,12 @@ describe("TalkView waiters and agent messages", () => {
     );
 
     expect(await screen.findByText("Which format should exports use?")).toBeInTheDocument();
+    expect(screen.getByText("Include archived items in export?")).toBeInTheDocument();
     expect(screen.getByText("Does it need Excel support?")).toBeInTheDocument();
     expect(screen.getByText("Closed — issue taken by someone else")).toBeInTheDocument();
 
     const user = userEvent.setup();
-    await user.click(screen.getByRole("button", { name: "Correct answer" }));
+    await user.click(await screen.findByRole("button", { name: "Correct answer" }));
     await user.type(screen.getByLabelText("Corrected answer"), "JSON");
     await user.click(screen.getByRole("button", { name: "Save correction" }));
 

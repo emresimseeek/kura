@@ -204,7 +204,7 @@ it("renders follow-up texts in order and keeps draft on 409 wrong_state", async 
     </Suspense>,
   );
 
-  expect(screen.getByText("First follow-up")).toBeInTheDocument();
+  expect(await screen.findByText("First follow-up")).toBeInTheDocument();
   expect(screen.getByText("Second follow-up")).toBeInTheDocument();
 
   const user = userEvent.setup();
