@@ -820,7 +820,7 @@ func TestStoppedThroughTools(t *testing.T) {
 		if text, ok := rook.call("update_task_status", done); ok || !strings.Contains(text, "held: ") || !strings.Contains(text, "take another one") || strings.Contains(text, "handover") {
 			t.Errorf("another agent hears %s", text)
 		}
-		if text, ok := bot.call("get_task", map[string]any{"task_id": "NOVA-1"}); !ok || !strings.Contains(text, `"stopped":{"by":"Olga"`) {
+		if text, ok := bot.call("get_task", map[string]any{"task_id": "NOVA-1"}); !ok || !strings.Contains(text, `\"stopped\":{\"by\":\"Olga\"`) {
 			t.Errorf("the task does not say who stopped the work: %s", text)
 		}
 		if text, ok := bot.call("update_task", map[string]any{"task_id": "NOVA-1", "handover": map[string]any{"done": "Half"}}); !ok {
