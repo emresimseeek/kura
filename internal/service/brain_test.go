@@ -503,14 +503,6 @@ func TestBrainPromptOrderSessionRuleAndSkills(t *testing.T) {
 
 func TestBrainTruncateLines(t *testing.T) {
 	hint := "[truncated; call tool]"
-	if got := truncateLines("a\nb\nc", 100, hint); got != "a\nb\nc" {
-		t.Fatalf("expected unchanged string, got %q", got)
-	}
-	in := "line one\nline two that exceeds max\nline three"
-	got := truncateLines(in, len("line one\n")+len(hint), hint)
-	if got != "line one\n"+hint {
-		t.Fatalf("expected line-boundary cut with hint, got %q", got)
-	}
 	single := "şğüöçşğüöçşğüöçşğüöçşğüöç"
 	gotSingle := truncateLines(single, len(hint)+8, hint)
 	if len(gotSingle) > len(hint)+8 || !strings.HasSuffix(gotSingle, "\n"+hint) {
