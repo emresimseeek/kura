@@ -6,6 +6,10 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- With little room, the owner of an agent is shortened before the name of the agent.
+
 ## [2.3.0] - 2026-12-26
 
 ### Added
