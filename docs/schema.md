@@ -18,7 +18,7 @@ full-text search differs.
 | Rich text | Markdown is the stored form, for issues, comments and pages alike. |
 | Concurrent edits | `revision BIGINT`, raised only when the title or text changes; a text change with a stale revision is rejected. |
 | Deletion | Issues and pages get `deleted_at` and stay in the trash for 30 days. What goes together (a page and the pages below it, an issue and its subtasks) shares the same value. |
-| Secrets | Session tokens, API keys and invitation tokens are stored as hashes only. |
+| Secrets | Session tokens, API keys, invitation tokens and upload/download link tokens are stored as hashes only. |
 | Foreign keys | Enforced on both databases. The few IDs without one are named below. |
 
 Rows that can belong to an issue or a page have two nullable foreign keys,
@@ -160,6 +160,7 @@ required sections are always the current ones of `template_id`.
 |---|---|
 | `comments` | id, issue_id / page_id, parent_id, author_id, imported_name, body, resolved_at, edited_at, created_at |
 | `files` | id, workspace_id, issue_id / page_id / template_id / standard_id (at most one), uploaded_by, name, mime_type, size, sha256 (also its place in the data folder or bucket), created_at |
+| `file_tickets` | token_hash (PK), kind (`upload`, `download`), key_id (api_keys, cascade), expires_at, claimed_at, actor_workspace_id, actor_program, signer_user_id, signer_name, file_id, workspace_id, project_id, issue_id, page_id, template_id, standard_id, file_name, file_size. One-use links from `prepare_upload` and `get_file` (10 minutes, 20 open per key and kind); claimed with one conditional `UPDATE`, stripped on backup restore and deleted after expiry. |
 | `labels` | id, workspace_id, name, color; unique (workspace_id, name) |
 | `issue_labels` | (issue_id, label_id) PK |
 | `page_labels` | (page_id, label_id) PK |
@@ -259,11 +260,28 @@ thing is renamed.
 ## Search
 
 One index covers issues, pages and comments. `search_documents` has one row per
-text: (kind, id) PK, workspace_id, project_id, issue_id, page_id, title, body.
+text: unique `(kind, id)`, `workspace_id`, `project_id`, `issue_id`, `page_id`,
+`title`, `body`, and `sort_at` (Unix ms of the last title or body change,
+added in migration `0045` with a backfill from issue/page `updated_at` and
+comment `edited_at`/`created_at`, and a live current-time default so older
+instances keep inserting rows during a rolling upgrade).
 
-- SQLite: an FTS5 table, `search_fts`, kept up to date by triggers.
+- SQLite: an explicit `seq INTEGER PRIMARY KEY` (so `VACUUM` cannot renumber
+  rowids), an FTS5 table `search_fts` (`content_rowid = 'seq'`), and triggers
+  with `search_documents_update` narrowed to `AFTER UPDATE OF title, body` so
+  metadata updates never rewrite FTS5. There is no date index on SQLite;
+  bounded newest-first walks order by `search_fts.rowid DESC`, and `IndexDoc`
+  deletes and re-inserts a row when its title or body changes so it receives
+  a new highest `seq`.
 - PostgreSQL: a generated `tsvector` column `tsv` (`simple` configuration) on
-  `search_documents`, with a GIN index.
+  `search_documents` with a GIN index (`search_documents_tsv`), plus
+  `search_documents_workspace_sort (workspace_id, sort_at DESC)` and
+  `search_documents_project_sort (project_id, sort_at DESC)` so bounded
+  newest-first walks stop early for both wide and single-project searches.
+
+Dumps exclude SQLite's `seq` and write `search_documents` ordered by
+`(sort_at, kind, id)` so both databases keep identical dump schemas and
+loading into SQLite assigns `seq` in last-text-change order.
 
 Text is normalized in Go before indexing and before querying, including the
 Turkish dotted and dotless i, so both databases return the same matches.
