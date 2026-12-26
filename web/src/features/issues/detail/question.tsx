@@ -579,12 +579,15 @@ export function Answers({
 
   const send = (text: string, askBack: boolean, done: () => void) => {
     onSend?.();
-    answer.mutate(askBack ? { id, answer: text, ask_back: true } : { id, answer: text }, {
-      onSuccess: () => {
+    // The live update can take this form away before the answer arrives. The callbacks of mutate
+    // would then never run, those of its promise do.
+    answer.mutateAsync(askBack ? { id, answer: text, ask_back: true } : { id, answer: text }).then(
+      () => {
         done();
         onSuccess?.();
       },
-    });
+      () => undefined, // The form shows the error of the mutation.
+    );
   };
   const submit = (event: FormEvent) => {
     event.preventDefault();
