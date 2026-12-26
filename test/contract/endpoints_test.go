@@ -313,7 +313,7 @@ var endpoints = []endpoint{
 	{method: "GET", path: "/projects/{id}/repos", area: project, answer: "ProjectRepo[]"},
 	{method: "GET", path: "/projects/{id}/repo-addresses", area: project, answer: "ProjectRepoAddress[]"},
 	{method: "POST", path: "/projects/{id}/repo-addresses", area: project, level: manage, keyManages: true, answer: "ProjectRepoAddress"},
-	{method: "DELETE", path: "/projects/{id}/repo-addresses/{addressId}", area: project, level: manage, keyManages: true},
+	{method: "DELETE", path: "/projects/{id}/repo-addresses/{address_id}", area: project, level: manage, keyManages: true},
 	{method: "POST", path: "/projects/{id}/repos", area: open, answer: "ProjectRepo", flow: "TestNoGitHub"},
 	{method: "PATCH", path: "/project-repos/{id}", area: open, answer: "ProjectRepo", flow: "TestNoGitHub"},
 	{method: "DELETE", path: "/project-repos/{id}", area: open, flow: "TestNoGitHub"},

@@ -572,7 +572,7 @@ var cases = map[string]func(x *env) request{
 	"POST /projects/{id}/repo-addresses": func(x *env) request {
 		return request{path: x.projectPath() + "/repo-addresses", body: obj{"address": "acme/repo-" + strings.ToLower(letters(8))}, watch: x.projectPath() + "/repo-addresses"}
 	},
-	"DELETE /projects/{id}/repo-addresses/{addressId}": func(x *env) request {
+	"DELETE /projects/{id}/repo-addresses/{address_id}": func(x *env) request {
 		id := x.make(x.projectPath()+"/repo-addresses", obj{"address": "acme/repo-" + strings.ToLower(letters(8))}, "ProjectRepoAddress")
 		return request{path: x.projectPath() + "/repo-addresses/" + id, watch: x.projectPath() + "/repo-addresses"}
 	},

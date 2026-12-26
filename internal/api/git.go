@@ -85,9 +85,9 @@ func registerGit(r *router) {
 	}) (service.ProjectRepoAddress, error) {
 		return r.s.AddProjectRepoAddress(ctx, a, in.ID, in.Body)
 	})
-	action(r, "DELETE", "/projects/{id}/repo-addresses/{addressId}", "Delete a repository address from a project", func(ctx context.Context, a service.Actor, in *struct {
+	action(r, "DELETE", "/projects/{id}/repo-addresses/{address_id}", "Delete a repository address from a project", func(ctx context.Context, a service.Actor, in *struct {
 		ID        string `path:"id"`
-		AddressID string `path:"addressId"`
+		AddressID string `path:"address_id"`
 	}) error {
 		return r.s.DeleteProjectRepoAddress(ctx, a, in.ID, in.AddressID)
 	})

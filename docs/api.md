@@ -1315,7 +1315,7 @@ A workspace connects GitHub accounts, and a project then follows repositories of
 | GET, POST `/projects/{id}/repos` | `{account_id, external_id, branch?, follows_releases?, release_source?, take_past?, opened_status_id?, merged_status_id?}` | ProjectRepo[] |
 | GET `/projects/{id}/repo-addresses` | | ProjectRepoAddress[] |
 | POST `/projects/{id}/repo-addresses` | `{address}` (owner/name or URL on any host; project manage, API keys allowed with `write`, max 50, max 300 bytes) | ProjectRepoAddress |
-| DELETE `/projects/{id}/repo-addresses/{addressId}` | (project manage, API keys allowed with `write` and `delete`) | 204 |
+| DELETE `/projects/{id}/repo-addresses/{address_id}` | (project manage, API keys allowed with `write` and `delete`) | 204 |
 | PATCH, DELETE `/project-repos/{id}` | `{branch, follows_releases, release_source, take_past, follows_issues, opened_status_id, merged_status_id}` | ProjectRepo |
 | POST `/project-repos/{id}/read` | | ProjectRepo |
 | POST `/project-repos/{id}/issues/preview` | `{state: "none"\|"open"\|"all", labels?, since?, make_labels?}` | GitIssuePreview |
