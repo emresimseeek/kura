@@ -276,7 +276,10 @@ and [Review and merge tools](#review-and-merge-tools).
   Each task or page appears once (comment matches fold in with the comment's `passage`; `kind=comment` keeps
   comments, at most one per task or page). Results put key/number hits first, then title matches, open before
   finished, newer first, and replaced pages last. It takes `limit` (default 10, max 200) and `offset`, and
-  returns `total` as a number up to `1000` or `"1000+"` above it. Above 5,000 matching documents, only the
+  returns `total` as a number up to `1000` or `"1000+"` above it. When exact matches total fewer than 10,
+  tolerant matches follow below them (known word beginnings of at least 4 letters longest first, edit distance
+  1 for 4–7 letters and 2 from 8 letters, then OR with more matched words first), never revealing words from
+  unreadable projects. Above 5,000 matching documents, only the
   newest 200 and up to 200 title matches are paged, and `cut` appears only when another page actually exists.
   Every bounded list tool (`list_tasks`, `list_task_comments`,
   `list_page_comments`, `list_task_activity`, `list_activity`, `list_notifications`, `search`, `get_release`) adds

@@ -256,6 +256,9 @@ type SearchHit struct {
 	// (which differs from Kind and ID when a comment folds into its issue or page).
 	MatchKind string `db:"match_kind" json:"-"`
 	MatchID   string `db:"match_id" json:"-"`
+	// matchGroups holds the exact/prefix term groups used to mark TitleParts and
+	// Passage for tolerant hits. Nil uses prefix matching on the query words.
+	matchGroups []searchGroup `db:"-" json:"-"`
 	// TitleParts is the title in pieces, when words of the search stand in it.
 	TitleParts []TextPart `db:"-" json:"title_parts,omitempty"`
 	// Passage is the sentence of the text that was found.
@@ -283,12 +286,14 @@ func (l SearchList) TotalText() string {
 }
 
 const (
-	maxHits          = 50
-	maxPrefixHits    = 10
-	searchFastLimit  = 5000
-	searchWalkLimit  = 200
-	searchTotalLimit = 1000
-	searchCountScan  = 5000
+	maxHits           = 50
+	maxPrefixHits     = 10
+	searchFastLimit   = 5000
+	searchWalkLimit   = 200
+	searchTotalLimit  = 1000
+	searchCountScan   = 5000
+	tolerantThreshold = 10
+	fuzzyBatchSize    = 64
 )
 
 // searchDateExpr orders matching documents newest-first by last text change.
@@ -298,6 +303,8 @@ const searchDateExpr = `COALESCE(i.updated_at, pg.updated_at, cm.edited_at, cm.c
 type searchCandidate struct {
 	SearchHit
 	IsReplaced int   `db:"is_replaced"`
+	MatchCount int   `db:"match_count"`
+	Penalty    int   `db:"-"`
 	TitleRank  int   `db:"title_rank"`
 	IsDone     int   `db:"is_done"`
 	SortAt     int64 `db:"sort_at"`
@@ -311,19 +318,31 @@ func setSearchTotal(res *SearchList, total int) {
 	res.Total, res.TotalMore = total, false
 }
 
-// titleRankSQL ranks documents matching all query words in their title (0)
+// titleRankGroupsSQL ranks documents matching all groups in their title (0)
 // before partial title matches (1) and text-only or comment matches (2).
-func titleRankSQL(words []string) (string, []any) {
-	if len(words) == 0 {
+func titleRankGroupsSQL(groups []searchGroup) (string, []any) {
+	if len(groups) == 0 {
 		return "1", nil
 	}
-	parts := make([]string, len(words))
-	args := make([]any, len(words))
-	for i, w := range words {
-		parts[i] = `(' ' || d.title || ' ') LIKE ?`
-		args[i] = "% " + w + "%"
+	parts := make([]string, len(groups))
+	var args []any
+	for i, g := range groups {
+		sub := make([]string, len(g))
+		for j, t := range g {
+			sub[j] = `(' ' || d.title || ' ') LIKE ?`
+			if t.Prefix {
+				args = append(args, "% "+t.Word+"%")
+			} else {
+				args = append(args, "% "+t.Word+" %")
+			}
+		}
+		if len(sub) == 1 {
+			parts[i] = sub[0]
+		} else {
+			parts[i] = "(" + strings.Join(sub, " OR ") + ")"
+		}
 	}
-	if len(words) == 1 {
+	if len(groups) == 1 {
 		return `CASE WHEN d.kind <> 'comment' AND ` + parts[0] + ` THEN 0 ELSE 1 END`, args
 	}
 	allCond := "(" + strings.Join(parts, " AND ") + ")"
@@ -332,8 +351,34 @@ func titleRankSQL(words []string) (string, []any) {
 		slices.Concat(args, args)
 }
 
+func wordHitsSQL(words []string) (string, []any) {
+	if len(words) == 0 {
+		return "0", nil
+	}
+	parts := make([]string, len(words))
+	args := make([]any, len(words))
+	for i, w := range words {
+		parts[i] = `CASE WHEN (' ' || d.title || ' ' || d.body || ' ') LIKE ? THEN 1 ELSE 0 END`
+		args[i] = "% " + w + "%"
+	}
+	return "(" + strings.Join(parts, " + ") + ")", args
+}
+
+func targetKeyOf(issueID, pageID *string, fallbackKind, fallbackID string) string {
+	switch {
+	case issueID != nil:
+		return "issue:" + *issueID
+	case pageID != nil:
+		return "page:" + *pageID
+	default:
+		return fallbackKind + ":" + fallbackID
+	}
+}
+
 func compareWithinTarget(a, b searchCandidate) int {
 	return cmp.Or(
+		cmp.Compare(b.MatchCount, a.MatchCount),
+		cmp.Compare(a.Penalty, b.Penalty),
 		cmp.Compare(a.TitleRank, b.TitleRank),
 		cmp.Compare(a.IsDone, b.IsDone),
 		cmp.Compare(b.SortAt, a.SortAt),
@@ -344,6 +389,8 @@ func compareWithinTarget(a, b searchCandidate) int {
 func compareSearchCandidates(a, b searchCandidate) int {
 	return cmp.Or(
 		cmp.Compare(a.IsReplaced, b.IsReplaced),
+		cmp.Compare(b.MatchCount, a.MatchCount),
+		cmp.Compare(a.Penalty, b.Penalty),
 		cmp.Compare(a.TitleRank, b.TitleRank),
 		cmp.Compare(a.IsDone, b.IsDone),
 		cmp.Compare(b.SortAt, a.SortAt),
@@ -355,17 +402,9 @@ func dedupCandidates(groups ...[]searchCandidate) []searchCandidate {
 	byTarget := make(map[string]searchCandidate)
 	for _, g := range groups {
 		for _, c := range g {
-			var targetKey string
-			switch {
-			case c.IssueID != nil:
-				targetKey = "issue:" + *c.IssueID
-			case c.PageID != nil:
-				targetKey = "page:" + *c.PageID
-			default:
-				targetKey = c.Kind + ":" + c.ID
-			}
-			if prev, ok := byTarget[targetKey]; !ok || compareWithinTarget(c, prev) < 0 {
-				byTarget[targetKey] = c
+			k := targetKeyOf(c.IssueID, c.PageID, c.Kind, c.ID)
+			if prev, ok := byTarget[k]; !ok || compareWithinTarget(c, prev) < 0 {
+				byTarget[k] = c
 			}
 		}
 	}
@@ -374,13 +413,53 @@ func dedupCandidates(groups ...[]searchCandidate) []searchCandidate {
 	return out
 }
 
-func countDistinctTargets(ctx context.Context, q *store.Q, rightJoins, join, match string, matchArg any, userID string, scope filter, limit int, streamFirst bool) (int, error) {
+type targetSet struct {
+	issues map[string]struct{}
+	pages  map[string]struct{}
+}
+
+func newTargetSet() *targetSet {
+	return &targetSet{issues: map[string]struct{}{}, pages: map[string]struct{}{}}
+}
+
+func (ts *targetSet) add(issueID, pageID *string) {
+	if issueID != nil {
+		ts.issues[*issueID] = struct{}{}
+	} else if pageID != nil {
+		ts.pages[*pageID] = struct{}{}
+	}
+}
+
+func (ts *targetSet) addIssue(id string) { ts.issues[id] = struct{}{} }
+
+func (ts *targetSet) apply(f *filter) {
+	if ts == nil {
+		return
+	}
+	if len(ts.issues) > 0 {
+		var notIn filter
+		notIn.in("d.issue_id", slices.Collect(maps.Keys(ts.issues)))
+		f.add("NOT (d.issue_id IS NOT NULL AND "+notIn.String()+")", notIn.args...)
+	}
+	if len(ts.pages) > 0 {
+		var notIn filter
+		notIn.in("d.page_id", slices.Collect(maps.Keys(ts.pages)))
+		f.add("NOT (d.page_id IS NOT NULL AND "+notIn.String()+")", notIn.args...)
+	}
+}
+
+func countDistinctTargetsInto(ctx context.Context, q *store.Q, rightJoins, join, match string, matchArg any, userID string, scope filter, limit int, streamFirst bool, seen map[string]struct{}) (int, error) {
 	if limit <= 0 {
-		return 0, nil
+		return len(seen), nil
+	}
+	if seen == nil {
+		seen = make(map[string]struct{}, min(limit, 256))
+	}
+	if len(seen) >= limit {
+		return len(seen), nil
 	}
 	baseArgs := slices.Concat([]any{userID, matchArg}, scope.args)
 	if streamFirst {
-		seen := make(map[string]struct{}, min(limit, 256))
 		rowsRead := 0
 		query := `SELECT d.issue_id, d.page_id FROM search_documents d ` + rightJoins + ` ` + join + `
 			WHERE ` + match + ` AND (` + scope.String() + `) LIMIT ?`
@@ -404,17 +483,25 @@ func countDistinctTargets(ctx context.Context, q *store.Q, rightJoins, join, mat
 			return len(seen), nil
 		}
 	}
-	var total int
-	query := `SELECT COUNT(*) FROM (
-		SELECT 1 FROM search_documents d ` + rightJoins + ` ` + join + `
+	var pairs []struct {
+		IssueID *string `db:"issue_id"`
+		PageID  *string `db:"page_id"`
+	}
+	query := `SELECT d.issue_id, d.page_id FROM search_documents d ` + rightJoins + ` ` + join + `
 		WHERE ` + match + ` AND (` + scope.String() + `)
 		GROUP BY d.issue_id, d.page_id
-		LIMIT ?
-	) counted`
-	if err := q.Get(ctx, &total, query, append(slices.Clone(baseArgs), limit)...); err != nil {
+		LIMIT ?`
+	if err := q.Select(ctx, &pairs, query, append(slices.Clone(baseArgs), limit)...); err != nil {
 		return 0, err
 	}
-	return total, nil
+	for _, p := range pairs {
+		if p.IssueID != nil {
+			seen["i:"+*p.IssueID] = struct{}{}
+		} else if p.PageID != nil {
+			seen["p:"+*p.PageID] = struct{}{}
+		}
+	}
+	return len(seen), nil
 }
 
 // draftVisible hides drafts of pages pg from people who cannot edit the wiki.
@@ -584,6 +671,7 @@ func (s *Service) searchPage(ctx context.Context, a Actor, workspaceID string, i
 
 	var keyHits []SearchHit
 	var keyIDs []string
+	_, _, isKeyQuery := parseSearchKey(in.Q)
 	if in.Kind == "" || in.Kind == "issue" {
 		keyHits, err = s.searchByNumber(ctx, q, a, workspaceID, keyVisible, visible, in.PreferProjectID, in.Q)
 		if err != nil {
@@ -604,82 +692,14 @@ func (s *Service) searchPage(ctx context.Context, a Actor, workspaceID string, i
 	byKey := len(out)
 	keyMore := offset+byKey < len(keyHits)
 
-	join, match, _, arg, ok := q.SearchClause(in.Q)
-	if !ok {
+	words := store.SearchWords(in.Q)
+	if len(words) == 0 {
 		res.Items = out
 		setSearchTotal(&res, len(keyHits))
 		res.HasMore = keyMore
 		return res, nil
 	}
 
-	var kindCond string
-	switch in.Kind {
-	case "issue":
-		kindCond = "d.issue_id IS NOT NULL"
-	case "page":
-		kindCond = "d.page_id IS NOT NULL"
-	case "comment":
-		kindCond = "d.kind = 'comment'"
-	}
-	buildScope := func(includeRights bool) (filter, error) {
-		var f filter
-		f.add("d.workspace_id = ?", workspaceID)
-		if kindCond != "" {
-			f.add(kindCond)
-		}
-		if len(keyIDs) > 0 && in.Kind != "comment" {
-			var notKey filter
-			notKey.in("d.issue_id", keyIDs)
-			f.add("NOT (d.issue_id IS NOT NULL AND "+notKey.String()+")", notKey.args...)
-		}
-		if !includeRights {
-			return f, nil
-		}
-		// The project is read from the issue or page itself, which may have moved
-		// since it was indexed.
-		var issues filter
-		issues.in("i.project_id", textVisible)
-		if err := s.outsideIssueFilter(ctx, q, a, &issues, "i.id"); err != nil {
-			return filter{}, err
-		}
-		var pages filter
-		pages.add("pg.deleted_at IS NULL")
-		pages.add(pageVisible)
-		if in.ProjectID != "" || a.limited() {
-			pages.in("sp.project_id", textVisible)
-		} else {
-			var shared filter
-			shared.in("sp.project_id", textVisible)
-			pages.add("sp.project_id IS NULL OR "+shared.String(), shared.args...)
-		}
-		if err := s.outsidePageFilter(ctx, q, a, &pages, "pg.id"); err != nil {
-			return filter{}, err
-		}
-		f.add("((i.id IS NOT NULL AND i.deleted_at IS NULL AND "+issues.String()+") OR (pg.id IS NOT NULL AND "+pages.String()+"))",
-			append(issues.args, pages.args...)...)
-		return f, nil
-	}
-
-	probeScope, err := buildScope(false)
-	if err != nil {
-		return res, err
-	}
-	// Decide between ranking all matches and walking newest+titles without
-	// evaluating caller rights, since nobody sees this probe count.
-	var probeCount int
-	if err := q.Get(ctx, &probeCount, `SELECT COUNT(*) FROM (
-		SELECT 1 FROM search_documents d `+join+`
-		WHERE `+match+` AND (`+probeScope.String()+`)
-		LIMIT ?
-	) probe`, slices.Concat([]any{arg}, probeScope.args, []any{searchFastLimit + 1})...); err != nil {
-		return res, err
-	}
-	fastPath := probeCount <= searchFastLimit
-
-	scope, err := buildScope(true)
-	if err != nil {
-		return res, err
-	}
 	// Placing rightJoins before join keeps the placeholder order identical on
 	// SQLite (match in WHERE) and PostgreSQL (tsquery in CROSS JOIN).
 	const rightJoins = `LEFT JOIN issues i ON i.id = d.issue_id
@@ -692,110 +712,175 @@ func (s *Service) searchPage(ctx context.Context, a Actor, workspaceID string, i
 		LEFT JOIN projects ip ON ip.id = i.project_id
 		LEFT JOIN comments cm ON d.kind = 'comment' AND cm.id = d.id`
 
-	words := store.SearchWords(in.Q)
-	titleExpr, titleArgs := titleRankSQL(words)
+	var kindCond string
+	switch in.Kind {
+	case "issue":
+		kindCond = "d.issue_id IS NOT NULL"
+	case "page":
+		kindCond = "d.page_id IS NOT NULL"
+	case "comment":
+		kindCond = "d.kind = 'comment'"
+	}
 	kindExpr := `CASE WHEN d.issue_id IS NOT NULL THEN 'issue' ELSE 'page' END AS kind, COALESCE(d.issue_id, d.page_id) AS id`
 	if in.Kind == "comment" {
 		kindExpr = `d.kind AS kind, d.id AS id`
 	}
-	selectCols := kindExpr + `,
-		COALESCE(i.title, pg.title) AS title,
-		COALESCE(ip.key || '-' || i.number, '') AS key,
-		d.issue_id, d.page_id,
-		COALESCE(i.project_id, sp.project_id) AS project_id,
-		i.status_id,
-		d.kind AS match_kind, d.id AS match_id,
-		CASE WHEN pg.id IS NOT NULL AND ` + replacedSQL + ` THEN 1 ELSE 0 END AS is_replaced,
-		` + titleExpr + ` AS title_rank,
-		CASE WHEN i.id IS NOT NULL AND st.category = 'done' THEN 1 ELSE 0 END AS is_done,
-		` + searchDateExpr + ` AS sort_at`
 
-	sqlOffset, want := max(offset-len(keyHits), 0), limit-byKey
-	var hits []SearchHit
-	var candidateCount int
-	if keyMore {
-		res.HasMore = true
-	} else if fastPath {
-		var rows []searchCandidate
-		query := `WITH matched AS (
-			SELECT ` + selectCols + `,
-				ROW_NUMBER() OVER (
-					PARTITION BY d.issue_id, d.page_id
-					ORDER BY ` + titleExpr + `, CASE WHEN i.id IS NOT NULL AND st.category = 'done' THEN 1 ELSE 0 END, ` + searchDateExpr + ` DESC, d.id DESC
-				) AS rn
-			FROM search_documents d ` + candidateJoins + ` ` + join + `
-			WHERE ` + match + ` AND (` + scope.String() + `)
-		)
-		SELECT kind, id, title, key, issue_id, page_id, project_id, status_id, match_kind, match_id, is_replaced, title_rank, is_done, sort_at
-		FROM matched
-		WHERE rn = 1
-		ORDER BY is_replaced, title_rank, is_done, sort_at DESC, id DESC
-		LIMIT ? OFFSET ?`
-		args := slices.Concat(titleArgs, titleArgs, []any{a.UserID, arg}, scope.args, []any{want + 1, sqlOffset})
-		if err := q.Select(ctx, &rows, query, args...); err != nil {
-			return res, err
-		}
-		if len(rows) > want {
-			res.HasMore, rows = true, rows[:want]
-		}
-		hits = make([]SearchHit, len(rows))
-		for i, r := range rows {
-			hits[i] = r.SearchHit
-		}
-	} else {
-		var newest []searchCandidate
-		newestQuery := `SELECT ` + selectCols + `
-			FROM search_documents d ` + candidateJoins + ` ` + join + `
-			WHERE ` + match + ` AND (` + scope.String() + `)
-			ORDER BY ` + searchDateExpr + ` DESC, d.id DESC
-			LIMIT ?`
-		newestArgs := slices.Concat(titleArgs, []any{a.UserID, arg}, scope.args, []any{searchWalkLimit})
-		if err := q.Select(ctx, &newest, newestQuery, newestArgs...); err != nil {
-			return res, err
-		}
-		var titled []searchCandidate
-		if in.Kind != "comment" {
-			if tJoin, tMatch, tArg, tOK := q.TitleSearchClause(in.Q); tOK {
-				titleQuery := `SELECT ` + selectCols + `
-					FROM search_documents d ` + candidateJoins + ` ` + tJoin + `
-					WHERE ` + tMatch + ` AND d.kind <> 'comment' AND (` + scope.String() + `)
-					ORDER BY ` + searchDateExpr + ` DESC, d.id DESC
-					LIMIT ?`
-				titledArgs := slices.Concat(titleArgs, []any{a.UserID, tArg}, scope.args, []any{searchWalkLimit})
-				if err := q.Select(ctx, &titled, titleQuery, titledArgs...); err != nil {
-					return res, err
-				}
-			}
-		}
-		all := dedupCandidates(newest, titled)
-		candidateCount = len(all)
-		if sqlOffset < len(all) {
-			end := min(len(all), sqlOffset+want)
-			hits = make([]SearchHit, end-sqlOffset)
-			for i := sqlOffset; i < end; i++ {
-				hits[i-sqlOffset] = all[i].SearchHit
-			}
-			res.HasMore = end < len(all)
+	exec := searchExec{
+		s:           s,
+		a:           a,
+		workspaceID: workspaceID,
+		in:          in,
+		textVisible: textVisible,
+		kindCond:    kindCond,
+		kindExpr:    kindExpr,
+		rightJoins:  rightJoins,
+		candJoins:   candidateJoins,
+	}
+
+	excluded := newTargetSet()
+	if in.Kind != "comment" {
+		for _, id := range keyIDs {
+			excluded.addIssue(id)
 		}
 	}
 
-	if wantTotal {
-		if fastPath && !res.HasMore && (sqlOffset == 0 || len(hits) > 0) {
-			setSearchTotal(&res, offset+byKey+len(hits))
+	exactGroups := prefixGroups(words)
+	exactTerms := groupsToStoreTerms(exactGroups)
+	sqlOffset, want := max(offset-len(keyHits), 0), limit-byKey
+	exactNeed := searchTotalLimit + 1 - len(keyHits)
+	exactCountNeed := exactNeed
+	if !wantTotal {
+		exactCountNeed = max(tolerantThreshold-len(keyHits), 0)
+	}
+
+	exactBatch, err := exec.runBatch(ctx, q, exactTerms, exactGroups, nil, excluded, sqlOffset, want, false, exactCountNeed, wantTotal || (!isKeyQuery && len(keyHits) < tolerantThreshold))
+	if err != nil {
+		return res, err
+	}
+
+	// Determine whether exact results already reach the tolerant threshold.
+	// Key and number queries (such as "NOVA-213") never fall back to tolerant
+	// prefix/typo/OR matching, which would split the key into unrelated terms.
+	skipTolerant := isKeyQuery ||
+		len(keyHits) >= tolerantThreshold ||
+		(exactBatch.counted && len(keyHits)+exactBatch.total >= tolerantThreshold) ||
+		(!exactBatch.counted && len(keyHits)+sqlOffset+len(exactBatch.hits) >= tolerantThreshold)
+
+	if skipTolerant {
+		if keyMore {
+			res.HasMore = true
 		} else {
-			need := searchTotalLimit + 1 - len(keyHits)
-			if !fastPath && candidateCount >= need {
-				setSearchTotal(&res, searchTotalLimit+1)
+			res.HasMore = exactBatch.hasMore
+			for _, c := range exactBatch.hits {
+				out = append(out, c.SearchHit)
+			}
+		}
+		if wantTotal {
+			if exactBatch.counted {
+				setSearchTotal(&res, len(keyHits)+exactBatch.total)
 			} else {
-				distinctCount, err := countDistinctTargets(ctx, q, rightJoins, join, match, arg, a.UserID, scope, need, !fastPath)
+				n, err := exec.countBatch(ctx, q, exactTerms, excluded, exactNeed, !exactBatch.fastPath, nil)
 				if err != nil {
 					return res, err
 				}
-				setSearchTotal(&res, len(keyHits)+distinctCount)
+				setSearchTotal(&res, len(keyHits)+n)
+			}
+		}
+		if err := s.showStates(ctx, q, a, out[byKey:]); err != nil {
+			return res, err
+		}
+		if err := showFound(ctx, q, out[byKey:], words); err != nil {
+			return res, err
+		}
+		res.Items = out
+		return res, nil
+	}
+
+	// Fewer than 10 exact results exist: collect all exact targets so tolerant
+	// results never repeat one, then append tolerant tiers strictly below them.
+	if !exactBatch.counted {
+		n, err := exec.countBatch(ctx, q, exactTerms, excluded, max(exactNeed, tolerantThreshold-len(keyHits)), !exactBatch.fastPath, nil)
+		if err != nil {
+			return res, err
+		}
+		exactBatch.total, exactBatch.counted = n, true
+	}
+	exactCount := len(keyHits) + exactBatch.total
+	if exactBatch.total > 0 {
+		if sqlOffset == 0 && len(exactBatch.hits) == exactBatch.total {
+			for _, c := range exactBatch.hits {
+				excluded.add(c.IssueID, c.PageID)
+			}
+		} else {
+			targets, err := exec.fetchTargets(ctx, q, exactTerms, excluded, tolerantThreshold)
+			if err != nil {
+				return res, err
+			}
+			for _, t := range targets {
+				excluded.add(t.IssueID, t.PageID)
 			}
 		}
 	}
-	out = append(out, hits...)
+
+	if !keyMore {
+		for _, c := range exactBatch.hits {
+			out = append(out, c.SearchHit)
+		}
+	}
+	pageHasMore := keyMore
+	if !keyMore {
+		pageHasMore = exactBatch.hasMore
+	}
+	tolOffset := max(offset-exactCount, 0)
+	tolWant := limit - len(out)
+	totalSoFar := exactCount
+	candidatesSoFar := exactCount
+
+	snap, err := s.DB.SyncSearchWords(ctx)
+	if err != nil {
+		return res, err
+	}
+	tiers := buildTolerantTiers(words, snap)
+	for _, tier := range tiers {
+		if err := ctx.Err(); err != nil {
+			return res, err
+		}
+		if !wantTotal && tolWant == 0 && pageHasMore {
+			break
+		}
+		if totalSoFar > searchTotalLimit && candidatesSoFar >= searchWalkLimit {
+			break
+		}
+		need := searchTotalLimit + 1 - totalSoFar
+		tr, err := exec.runTolerantTier(ctx, q, tier, words, excluded, tolOffset, tolWant, need, wantTotal || totalSoFar <= searchTotalLimit)
+		if err != nil {
+			return res, err
+		}
+		if len(tr.pageHits) > 0 {
+			out = append(out, tr.pageHits...)
+			tolWant -= len(tr.pageHits)
+			tolOffset = 0
+		} else {
+			tolOffset = max(tolOffset-tr.available, 0)
+		}
+		if tr.hasMore {
+			pageHasMore = true
+		}
+		candidatesSoFar += tr.available
+		totalSoFar += tr.total
+		if tr.walkFull && totalSoFar > searchTotalLimit {
+			candidatesSoFar = max(candidatesSoFar, searchWalkLimit)
+		}
+		for _, t := range tr.excludeTargets {
+			excluded.add(t.IssueID, t.PageID)
+		}
+	}
+
+	res.HasMore = pageHasMore
+	if wantTotal {
+		setSearchTotal(&res, totalSoFar)
+	}
 	if err := s.showStates(ctx, q, a, out[byKey:]); err != nil {
 		return res, err
 	}
@@ -804,6 +889,657 @@ func (s *Service) searchPage(ctx context.Context, a Actor, workspaceID string, i
 	}
 	res.Items = out
 	return res, nil
+}
+
+type targetPair struct {
+	IssueID *string `db:"issue_id"`
+	PageID  *string `db:"page_id"`
+}
+
+type searchExec struct {
+	s           *Service
+	a           Actor
+	workspaceID string
+	in          SearchInput
+	textVisible []string
+	kindCond    string
+	kindExpr    string
+	rightJoins  string
+	candJoins   string
+}
+
+func (e searchExec) buildScope(ctx context.Context, q *store.Q, excluded *targetSet, includeRights bool) (filter, error) {
+	var f filter
+	f.add("d.workspace_id = ?", e.workspaceID)
+	if e.kindCond != "" {
+		f.add(e.kindCond)
+	}
+	excluded.apply(&f)
+	if !includeRights {
+		return f, nil
+	}
+	// The project is read from the issue or page itself, which may have moved
+	// since it was indexed.
+	var issues filter
+	issues.in("i.project_id", e.textVisible)
+	if err := e.s.outsideIssueFilter(ctx, q, e.a, &issues, "i.id"); err != nil {
+		return filter{}, err
+	}
+	var pages filter
+	pages.add("pg.deleted_at IS NULL")
+	pages.add(pageVisible)
+	if e.in.ProjectID != "" || e.a.limited() {
+		pages.in("sp.project_id", e.textVisible)
+	} else {
+		var shared filter
+		shared.in("sp.project_id", e.textVisible)
+		pages.add("sp.project_id IS NULL OR "+shared.String(), shared.args...)
+	}
+	if err := e.s.outsidePageFilter(ctx, q, e.a, &pages, "pg.id"); err != nil {
+		return filter{}, err
+	}
+	f.add("((i.id IS NOT NULL AND i.deleted_at IS NULL AND "+issues.String()+") OR (pg.id IS NOT NULL AND "+pages.String()+"))",
+		append(issues.args, pages.args...)...)
+	return f, nil
+}
+
+type batchResult struct {
+	fastPath  bool
+	walkFull  bool
+	truncated bool
+	hits      []searchCandidate
+	all       []searchCandidate
+	hasMore   bool
+	total     int
+	counted   bool
+}
+
+func (e searchExec) runBatch(ctx context.Context, q *store.Q, matchGroups [][]store.SearchTerm, rankGroups []searchGroup, orWords []string, excluded *targetSet, sqlOffset, want int, collectAll bool, countNeed int, wantCount bool) (batchResult, error) {
+	var out batchResult
+	join, match, arg, ok := q.MatchTermsClause(matchGroups)
+	if !ok {
+		return out, nil
+	}
+	probeScope, err := e.buildScope(ctx, q, excluded, false)
+	if err != nil {
+		return out, err
+	}
+	// Decide between ranking all matches and walking newest+titles without
+	// evaluating caller rights, since nobody sees this probe count.
+	var probeCount int
+	if err := q.Get(ctx, &probeCount, `SELECT COUNT(*) FROM (
+		SELECT 1 FROM search_documents d `+join+`
+		WHERE `+match+` AND (`+probeScope.String()+`)
+		LIMIT ?
+	) probe`, slices.Concat([]any{arg}, probeScope.args, []any{searchFastLimit + 1})...); err != nil {
+		return out, err
+	}
+	out.fastPath = probeCount <= searchFastLimit
+
+	scope, err := e.buildScope(ctx, q, excluded, true)
+	if err != nil {
+		return out, err
+	}
+	titleExpr, titleArgs := titleRankGroupsSQL(rankGroups)
+	matchCountExpr, matchCountArgs := wordHitsSQL(orWords)
+	selectCols := e.kindExpr + `,
+		COALESCE(i.title, pg.title) AS title,
+		COALESCE(ip.key || '-' || i.number, '') AS key,
+		d.issue_id, d.page_id,
+		COALESCE(i.project_id, sp.project_id) AS project_id,
+		i.status_id,
+		d.kind AS match_kind, d.id AS match_id,
+		CASE WHEN pg.id IS NOT NULL AND ` + replacedSQL + ` THEN 1 ELSE 0 END AS is_replaced,
+		` + matchCountExpr + ` AS match_count,
+		` + titleExpr + ` AS title_rank,
+		CASE WHEN i.id IS NOT NULL AND st.category = 'done' THEN 1 ELSE 0 END AS is_done,
+		` + searchDateExpr + ` AS sort_at`
+	selectArgs := slices.Concat(matchCountArgs, titleArgs)
+
+	if out.fastPath {
+		if collectAll {
+			fetchLimit := max(countNeed, searchWalkLimit)
+			var rows []searchCandidate
+			query := `WITH matched AS (
+				SELECT ` + selectCols + `,
+					ROW_NUMBER() OVER (
+						PARTITION BY d.issue_id, d.page_id
+						ORDER BY ` + matchCountExpr + ` DESC, ` + titleExpr + `, CASE WHEN i.id IS NOT NULL AND st.category = 'done' THEN 1 ELSE 0 END, ` + searchDateExpr + ` DESC, d.id DESC
+					) AS rn
+				FROM search_documents d ` + e.candJoins + ` ` + join + `
+				WHERE ` + match + ` AND (` + scope.String() + `)
+			)
+			SELECT kind, id, title, key, issue_id, page_id, project_id, status_id, match_kind, match_id, is_replaced, match_count, title_rank, is_done, sort_at
+			FROM matched
+			WHERE rn = 1
+			ORDER BY is_replaced, match_count DESC, title_rank, is_done, sort_at DESC, id DESC
+			LIMIT ?`
+			args := slices.Concat(selectArgs, selectArgs, []any{e.a.UserID, arg}, scope.args, []any{fetchLimit + 1})
+			if err := q.Select(ctx, &rows, query, args...); err != nil {
+				return out, err
+			}
+			if len(rows) > fetchLimit {
+				out.truncated = true
+				rows = rows[:fetchLimit]
+			}
+			out.all = rows
+			if !out.truncated {
+				out.total, out.counted = len(rows), true
+			}
+			return out, nil
+		}
+		if want > 0 {
+			var rows []searchCandidate
+			query := `WITH matched AS (
+				SELECT ` + selectCols + `,
+					ROW_NUMBER() OVER (
+						PARTITION BY d.issue_id, d.page_id
+						ORDER BY ` + matchCountExpr + ` DESC, ` + titleExpr + `, CASE WHEN i.id IS NOT NULL AND st.category = 'done' THEN 1 ELSE 0 END, ` + searchDateExpr + ` DESC, d.id DESC
+					) AS rn
+				FROM search_documents d ` + e.candJoins + ` ` + join + `
+				WHERE ` + match + ` AND (` + scope.String() + `)
+			)
+			SELECT kind, id, title, key, issue_id, page_id, project_id, status_id, match_kind, match_id, is_replaced, match_count, title_rank, is_done, sort_at
+			FROM matched
+			WHERE rn = 1
+			ORDER BY is_replaced, match_count DESC, title_rank, is_done, sort_at DESC, id DESC
+			LIMIT ? OFFSET ?`
+			args := slices.Concat(selectArgs, selectArgs, []any{e.a.UserID, arg}, scope.args, []any{want + 1, sqlOffset})
+			if err := q.Select(ctx, &rows, query, args...); err != nil {
+				return out, err
+			}
+			if len(rows) > want {
+				out.hasMore, rows = true, rows[:want]
+			}
+			out.hits = rows
+			if !out.hasMore && (sqlOffset == 0 || len(rows) > 0) {
+				out.total, out.counted = sqlOffset+len(rows), true
+			}
+		}
+		if !out.counted && wantCount && countNeed > 0 {
+			n, err := countDistinctTargetsInto(ctx, q, e.rightJoins, join, match, arg, e.a.UserID, scope, countNeed, false, nil)
+			if err != nil {
+				return out, err
+			}
+			out.total, out.counted = n, true
+			if want == 0 && n > sqlOffset {
+				out.hasMore = true
+			}
+		}
+		return out, nil
+	}
+
+	var newest []searchCandidate
+	newestQuery := `SELECT ` + selectCols + `
+		FROM search_documents d ` + e.candJoins + ` ` + join + `
+		WHERE ` + match + ` AND (` + scope.String() + `)
+		ORDER BY ` + searchDateExpr + ` DESC, d.id DESC
+		LIMIT ?`
+	newestArgs := slices.Concat(selectArgs, []any{e.a.UserID, arg}, scope.args, []any{searchWalkLimit})
+	if err := q.Select(ctx, &newest, newestQuery, newestArgs...); err != nil {
+		return out, err
+	}
+	out.walkFull = len(newest) == searchWalkLimit
+
+	var titled []searchCandidate
+	if e.in.Kind != "comment" {
+		if tJoin, tMatch, tArg, tOK := q.TitleTermsClause(matchGroups); tOK {
+			titleQuery := `SELECT ` + selectCols + `
+				FROM search_documents d ` + e.candJoins + ` ` + tJoin + `
+				WHERE ` + tMatch + ` AND d.kind <> 'comment' AND (` + scope.String() + `)
+				ORDER BY ` + searchDateExpr + ` DESC, d.id DESC
+				LIMIT ?`
+			titledArgs := slices.Concat(selectArgs, []any{e.a.UserID, tArg}, scope.args, []any{searchWalkLimit})
+			if err := q.Select(ctx, &titled, titleQuery, titledArgs...); err != nil {
+				return out, err
+			}
+		}
+	}
+	out.all = dedupCandidates(newest, titled)
+	if sqlOffset < len(out.all) {
+		end := min(len(out.all), sqlOffset+want)
+		out.hits = out.all[sqlOffset:end]
+		out.hasMore = end < len(out.all)
+	}
+	if !out.walkFull {
+		out.total, out.counted = len(out.all), true
+	} else if wantCount && countNeed > 0 {
+		if len(out.all) >= countNeed {
+			out.total, out.counted = countNeed, true
+		} else {
+			n, err := countDistinctTargetsInto(ctx, q, e.rightJoins, join, match, arg, e.a.UserID, scope, countNeed, true, nil)
+			if err != nil {
+				return out, err
+			}
+			out.total, out.counted = n, true
+		}
+	}
+	return out, nil
+}
+
+func (e searchExec) countBatch(ctx context.Context, q *store.Q, matchGroups [][]store.SearchTerm, excluded *targetSet, limit int, streamFirst bool, seen map[string]struct{}) (int, error) {
+	join, match, arg, ok := q.MatchTermsClause(matchGroups)
+	if !ok {
+		return len(seen), nil
+	}
+	scope, err := e.buildScope(ctx, q, excluded, true)
+	if err != nil {
+		return 0, err
+	}
+	return countDistinctTargetsInto(ctx, q, e.rightJoins, join, match, arg, e.a.UserID, scope, limit, streamFirst, seen)
+}
+
+func (e searchExec) fetchTargets(ctx context.Context, q *store.Q, matchGroups [][]store.SearchTerm, excluded *targetSet, limit int) ([]targetPair, error) {
+	join, match, arg, ok := q.MatchTermsClause(matchGroups)
+	if !ok || limit <= 0 {
+		return nil, nil
+	}
+	scope, err := e.buildScope(ctx, q, excluded, true)
+	if err != nil {
+		return nil, err
+	}
+	var pairs []targetPair
+	args := slices.Concat([]any{e.a.UserID, arg}, scope.args, []any{limit})
+	if err := q.Select(ctx, &pairs, `SELECT d.issue_id, d.page_id
+		FROM search_documents d `+e.rightJoins+` `+join+`
+		WHERE `+match+` AND (`+scope.String()+`)
+		GROUP BY d.issue_id, d.page_id
+		LIMIT ?`, args...); err != nil {
+		return nil, err
+	}
+	return pairs, nil
+}
+
+type tolerantBatch struct {
+	matchGroups [][]store.SearchTerm
+	rankGroups  []searchGroup
+	markGroups  []searchGroup
+}
+
+type tolerantTier struct {
+	batches     []tolerantBatch
+	orWords     []string
+	prefixes    [][]string // populated when penaltySort is true
+	penaltySort bool
+}
+
+func groupsToStoreTerms(groups []searchGroup) [][]store.SearchTerm {
+	out := make([][]store.SearchTerm, len(groups))
+	for i, g := range groups {
+		out[i] = []store.SearchTerm(g)
+	}
+	return out
+}
+
+func storeTermsToGroups(terms [][]store.SearchTerm) []searchGroup {
+	out := make([]searchGroup, len(terms))
+	for i, g := range terms {
+		out[i] = searchGroup(g)
+	}
+	return out
+}
+
+func splitTermGroups(groups [][]store.SearchTerm, maxTerms int) [][][]store.SearchTerm {
+	if len(groups) == 1 && len(groups[0]) > maxTerms {
+		var out [][][]store.SearchTerm
+		for i := 0; i < len(groups[0]); i += maxTerms {
+			end := min(i+maxTerms, len(groups[0]))
+			out = append(out, [][]store.SearchTerm{groups[0][i:end]})
+		}
+		return out
+	}
+	total := 0
+	largest, largestLen := -1, 1
+	for i, g := range groups {
+		total += len(g)
+		if len(g) > largestLen {
+			largest, largestLen = i, len(g)
+		}
+	}
+	if total <= maxTerms || largest < 0 {
+		return [][][]store.SearchTerm{groups}
+	}
+	mid := largestLen / 2
+	left := slices.Clone(groups)
+	left[largest] = groups[largest][:mid]
+	right := slices.Clone(groups)
+	right[largest] = groups[largest][mid:]
+	return append(splitTermGroups(left, maxTerms), splitTermGroups(right, maxTerms)...)
+}
+
+func buildTolerantTiers(words []string, snap *store.WordSnapshot) []tolerantTier {
+	if len(words) == 0 {
+		return nil
+	}
+	var tiers []tolerantTier
+	prefixes := make([][]string, len(words))
+	hasPrefix := false
+	for i, w := range words {
+		prefixes[i] = snap.PrefixMatches(w)
+		if len(prefixes[i]) > 0 {
+			hasPrefix = true
+		}
+	}
+
+	// Tier 1: known words that are strict beginnings of typed words (>=4 letters), longest first.
+	if hasPrefix {
+		if len(words) == 1 {
+			for _, p := range prefixes[0] {
+				g := []searchGroup{{{Word: p, Prefix: false}}}
+				tiers = append(tiers, tolerantTier{
+					batches: []tolerantBatch{{
+						matchGroups: groupsToStoreTerms(g),
+						rankGroups:  g,
+						markGroups:  g,
+					}},
+				})
+			}
+		} else {
+			groups := make([][]store.SearchTerm, len(words))
+			for i, w := range words {
+				g := make([]store.SearchTerm, 0, 1+len(prefixes[i]))
+				g = append(g, store.SearchTerm{Word: w, Prefix: true})
+				for _, p := range prefixes[i] {
+					g = append(g, store.SearchTerm{Word: p, Prefix: false})
+				}
+				groups[i] = g
+			}
+			var batches []tolerantBatch
+			for _, bg := range splitTermGroups(groups, fuzzyBatchSize) {
+				sg := storeTermsToGroups(bg)
+				batches = append(batches, tolerantBatch{matchGroups: bg, rankGroups: sg, markGroups: sg})
+			}
+			tiers = append(tiers, tolerantTier{batches: batches, prefixes: prefixes, penaltySort: true})
+		}
+	}
+
+	// Tier 2: edit distance 1 (4..7 letters) then 2 (8+ letters).
+	d1 := make([][]string, len(words))
+	d2 := make([][]string, len(words))
+	hasD1, hasD2 := false, false
+	for i, w := range words {
+		var skip map[string]struct{}
+		if len(prefixes[i]) > 0 {
+			skip = make(map[string]struct{}, len(prefixes[i]))
+			for _, p := range prefixes[i] {
+				skip[p] = struct{}{}
+			}
+		}
+		d1[i], d2[i] = snap.FuzzyMatches(w, skip)
+		if len(d1[i]) > 0 {
+			hasD1 = true
+		}
+		if len(d2[i]) > 0 {
+			hasD2 = true
+		}
+	}
+
+	addFuzzyTier := func(includeD2 bool) {
+		if len(words) == 1 {
+			cands := d1[0]
+			if includeD2 {
+				cands = d2[0]
+			}
+			if len(cands) == 0 {
+				return
+			}
+			terms := make([]store.SearchTerm, len(cands))
+			for i, c := range cands {
+				terms[i] = store.SearchTerm{Word: c, Prefix: false}
+			}
+			var batches []tolerantBatch
+			for _, bg := range splitTermGroups([][]store.SearchTerm{terms}, fuzzyBatchSize) {
+				sg := storeTermsToGroups(bg)
+				batches = append(batches, tolerantBatch{matchGroups: bg, rankGroups: sg, markGroups: sg})
+			}
+			tiers = append(tiers, tolerantTier{batches: batches})
+			return
+		}
+		groups := make([][]store.SearchTerm, len(words))
+		for i, w := range words {
+			g := make([]store.SearchTerm, 0, 1+len(prefixes[i])+len(d1[i])+len(d2[i]))
+			g = append(g, store.SearchTerm{Word: w, Prefix: true})
+			for _, p := range prefixes[i] {
+				g = append(g, store.SearchTerm{Word: p, Prefix: false})
+			}
+			for _, c := range d1[i] {
+				g = append(g, store.SearchTerm{Word: c, Prefix: false})
+			}
+			if includeD2 {
+				for _, c := range d2[i] {
+					g = append(g, store.SearchTerm{Word: c, Prefix: false})
+				}
+			}
+			groups[i] = g
+		}
+		var batches []tolerantBatch
+		for _, bg := range splitTermGroups(groups, fuzzyBatchSize) {
+			sg := storeTermsToGroups(bg)
+			batches = append(batches, tolerantBatch{matchGroups: bg, rankGroups: sg, markGroups: sg})
+		}
+		tiers = append(tiers, tolerantTier{batches: batches})
+	}
+	if hasD1 {
+		addFuzzyTier(false)
+	}
+	if hasD2 {
+		addFuzzyTier(true)
+	}
+
+	// Tier 3: OR instead of AND, more matched words first.
+	if len(words) >= 2 {
+		orGroup := make([]store.SearchTerm, len(words))
+		for i, w := range words {
+			orGroup[i] = store.SearchTerm{Word: w, Prefix: true}
+		}
+		rankGroups := prefixGroups(words)
+		tiers = append(tiers, tolerantTier{
+			batches: []tolerantBatch{{
+				matchGroups: [][]store.SearchTerm{orGroup},
+				rankGroups:  rankGroups,
+				markGroups:  rankGroups,
+			}},
+			orWords: words,
+		})
+	}
+	return tiers
+}
+
+type tierOutcome struct {
+	pageHits       []SearchHit
+	hasMore        bool
+	available      int
+	total          int
+	walkFull       bool
+	excludeTargets []targetPair
+}
+
+func (e searchExec) runTolerantTier(ctx context.Context, q *store.Q, tier tolerantTier, words []string, excluded *targetSet, sqlOffset, want, need int, wantCount bool) (tierOutcome, error) {
+	var out tierOutcome
+	if len(tier.batches) == 1 && !tier.penaltySort {
+		b := tier.batches[0]
+		res, err := e.runBatch(ctx, q, b.matchGroups, b.rankGroups, tier.orWords, excluded, sqlOffset, want, false, need, wantCount)
+		if err != nil {
+			return out, err
+		}
+		out.hasMore = res.hasMore
+		out.walkFull = res.walkFull
+		out.total = res.total
+		out.pageHits = make([]SearchHit, len(res.hits))
+		for i, c := range res.hits {
+			h := c.SearchHit
+			h.matchGroups = b.markGroups
+			out.pageHits[i] = h
+		}
+		if res.fastPath {
+			out.available = res.total
+			if !res.counted {
+				out.available = sqlOffset + len(res.hits)
+			}
+			if res.total > 0 && res.total < need {
+				if sqlOffset == 0 && len(res.hits) == res.total {
+					for _, c := range res.hits {
+						out.excludeTargets = append(out.excludeTargets, targetPair{IssueID: c.IssueID, PageID: c.PageID})
+					}
+				} else {
+					targets, err := e.fetchTargets(ctx, q, b.matchGroups, excluded, res.total)
+					if err != nil {
+						return out, err
+					}
+					out.excludeTargets = targets
+				}
+			}
+		} else {
+			out.available = len(res.all)
+			if res.total < need && len(res.all) < res.total {
+				targets, err := e.fetchTargets(ctx, q, b.matchGroups, excluded, res.total)
+				if err != nil {
+					return out, err
+				}
+				out.excludeTargets = targets
+			} else {
+				for _, c := range res.all {
+					out.excludeTargets = append(out.excludeTargets, targetPair{IssueID: c.IssueID, PageID: c.PageID})
+				}
+			}
+		}
+		return out, nil
+	}
+
+	// Multiple batches (or multi-word prefix penalty scoring): collect readable
+	// candidates from every batch so no private-word batch pushes out a readable one.
+	var allRaw []searchCandidate
+	type overflowBatch struct {
+		matchGroups [][]store.SearchTerm
+		streamFirst bool
+	}
+	var overflow []overflowBatch
+	for _, b := range tier.batches {
+		if err := ctx.Err(); err != nil {
+			return out, err
+		}
+		res, err := e.runBatch(ctx, q, b.matchGroups, b.rankGroups, tier.orWords, excluded, 0, 0, true, need, false)
+		if err != nil {
+			return out, err
+		}
+		for i := range res.all {
+			res.all[i].matchGroups = b.markGroups
+		}
+		allRaw = append(allRaw, res.all...)
+		if res.walkFull {
+			out.walkFull = true
+			overflow = append(overflow, overflowBatch{matchGroups: b.matchGroups, streamFirst: true})
+		} else if res.truncated {
+			overflow = append(overflow, overflowBatch{matchGroups: b.matchGroups, streamFirst: false})
+		}
+	}
+	if len(allRaw) == 0 {
+		return out, nil
+	}
+	if tier.penaltySort && len(allRaw) > 1 {
+		if err := scorePrefixPenalties(ctx, q, allRaw, words, tier.prefixes); err != nil {
+			return out, err
+		}
+	}
+	deduped := dedupCandidates(allRaw)
+	out.available = len(deduped)
+	if sqlOffset < len(deduped) {
+		end := min(len(deduped), sqlOffset+want)
+		out.pageHits = make([]SearchHit, end-sqlOffset)
+		for i := sqlOffset; i < end; i++ {
+			out.pageHits[i-sqlOffset] = deduped[i].SearchHit
+		}
+		out.hasMore = end < len(deduped)
+	}
+
+	seen := make(map[string]struct{}, min(len(deduped), max(need, 1)))
+	for _, c := range deduped {
+		if c.IssueID != nil {
+			seen["i:"+*c.IssueID] = struct{}{}
+		} else if c.PageID != nil {
+			seen["p:"+*c.PageID] = struct{}{}
+		}
+	}
+	if wantCount && need > 0 && len(seen) < need {
+		for _, ob := range overflow {
+			if len(seen) >= need {
+				break
+			}
+			if _, err := e.countBatch(ctx, q, ob.matchGroups, excluded, need, ob.streamFirst, seen); err != nil {
+				return out, err
+			}
+		}
+	}
+	out.total = min(len(seen), need)
+	if len(seen) < need {
+		for _, c := range deduped {
+			out.excludeTargets = append(out.excludeTargets, targetPair{IssueID: c.IssueID, PageID: c.PageID})
+		}
+	}
+	return out, nil
+}
+
+func scorePrefixPenalties(ctx context.Context, q *store.Q, cands []searchCandidate, words []string, prefixes [][]string) error {
+	needScore := false
+	for _, p := range prefixes {
+		if len(p) > 0 {
+			needScore = true
+			break
+		}
+	}
+	if !needScore {
+		return nil
+	}
+	var conds []string
+	var args []any
+	seenDoc := map[string]bool{}
+	for _, c := range cands {
+		key := c.MatchKind + ":" + c.MatchID
+		if seenDoc[key] {
+			continue
+		}
+		seenDoc[key] = true
+		conds = append(conds, "(kind = ? AND id = ?)")
+		args = append(args, c.MatchKind, c.MatchID)
+	}
+	if len(conds) == 0 {
+		return nil
+	}
+	var docs []struct {
+		Kind  string `db:"kind"`
+		ID    string `db:"id"`
+		Title string `db:"title"`
+		Body  string `db:"body"`
+	}
+	if err := q.Select(ctx, &docs, `SELECT kind, id, title, body FROM search_documents WHERE `+strings.Join(conds, " OR "), args...); err != nil {
+		return err
+	}
+	penalties := make(map[string]int, len(docs))
+	for _, d := range docs {
+		text := " " + d.Title + " " + d.Body + " "
+		totalPenalty := 0
+		for i, w := range words {
+			if strings.Contains(text, " "+w) {
+				continue
+			}
+			wLen := len([]rune(w))
+			best := wLen
+			for _, p := range prefixes[i] {
+				if strings.Contains(text, " "+p+" ") {
+					if pen := wLen - len([]rune(p)); pen < best {
+						best = pen
+					}
+					break
+				}
+			}
+			totalPenalty += best
+		}
+		penalties[d.Kind+":"+d.ID] = totalPenalty
+	}
+	for i := range cands {
+		cands[i].Penalty = penalties[cands[i].MatchKind+":"+cands[i].MatchID]
+	}
+	return nil
 }
 
 // showStates adds to the pages among the hits whether they are drafts, confirmed or replaced.
@@ -863,24 +1599,29 @@ func showFound(ctx context.Context, q *store.Q, hits []SearchHit, words []string
 	for _, r := range rows {
 		texts[r.ID] = r.Body
 	}
+	defaultGroups := prefixGroups(words)
 	for i := range hits {
 		h, least := &hits[i], 1
 		matchKind, matchID := h.Kind, h.ID
 		if h.MatchKind != "" {
 			matchKind, matchID = h.MatchKind, h.MatchID
 		}
+		groups := defaultGroups
+		if len(h.matchGroups) > 0 {
+			groups = h.matchGroups
+		}
 		// The title of a comment is that of its issue or page, where nothing was looked for.
 		if h.Kind != "comment" {
-			found := findWords(h.Title, words)
+			found := findGroups(h.Title, groups)
 			if len(found) > 0 {
 				h.TitleParts = markWords(h.Title, 0, len(h.Title), found)
 			}
 			// A title with all the words says enough. Some of them in the text add nothing.
-			if matchKind != "comment" && distinct(found) == len(words) {
-				least = len(words)
+			if matchKind != "comment" && distinct(found) == len(groups) {
+				least = len(groups)
 			}
 		}
-		h.Passage = passage(texts[matchID], words, least)
+		h.Passage = passageGroups(texts[matchID], groups, least)
 	}
 	return nil
 }

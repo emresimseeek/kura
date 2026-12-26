@@ -108,11 +108,14 @@ func (q *Q) IndexDoc(ctx context.Context, d SearchDoc) error {
 	if len(body) > maxSearchBody {
 		body = strings.ToValidUTF8(body[:maxSearchBody], "")
 	}
-	return q.Exec(ctx, `INSERT INTO search_documents (kind, id, workspace_id, project_id, issue_id, page_id, title, body)
+	if err := q.Exec(ctx, `INSERT INTO search_documents (kind, id, workspace_id, project_id, issue_id, page_id, title, body)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (kind, id) DO UPDATE SET workspace_id = excluded.workspace_id, project_id = excluded.project_id,
 			title = excluded.title, body = excluded.body`,
-		d.Kind, d.ID, d.WorkspaceID, d.ProjectID, d.IssueID, d.PageID, title, body)
+		d.Kind, d.ID, d.WorkspaceID, d.ProjectID, d.IssueID, d.PageID, title, body); err != nil {
+		return err
+	}
+	return q.recordDocWords(ctx, title, body)
 }
 
 func (q *Q) UnindexDoc(ctx context.Context, kind, id string) error {
@@ -172,6 +175,115 @@ func (q *Q) TitleClause(words []string) (join, where string, arg any, ok bool) {
 		return `JOIN search_fts ON search_fts.rowid = d.rowid`, `search_fts MATCH ?`, "title : (" + strings.Join(terms, " OR ") + ")", true
 	}
 	return `CROSS JOIN (SELECT to_tsquery('simple', ?) AS query) sq`, `d.tsv @@ sq.query`, strings.Join(terms, " | "), true
+}
+
+// SearchTerm is one normalized word for matching in search_documents. When
+// Prefix is true, it matches words starting with Word; otherwise it matches
+// Word exactly.
+type SearchTerm struct {
+	Word   string
+	Prefix bool
+}
+
+func (q *Q) formatTerm(t SearchTerm, titleOnly bool) string {
+	if q.Dialect == SQLite {
+		if t.Prefix {
+			return `"` + t.Word + `"*`
+		}
+		return `"` + t.Word + `"`
+	}
+	switch {
+	case t.Prefix && titleOnly:
+		return t.Word + ":*A"
+	case titleOnly:
+		return t.Word + ":A"
+	case t.Prefix:
+		return t.Word + ":*"
+	default:
+		return t.Word
+	}
+}
+
+// MatchTermsClause returns SQL for matching search_documents d where every
+// inner group of alternatives is satisfied (AND of ORs). ok is false when any
+// group is empty or groups is empty.
+func (q *Q) MatchTermsClause(groups [][]SearchTerm) (join, where string, arg any, ok bool) {
+	if len(groups) == 0 {
+		return "", "", nil, false
+	}
+	parts := make([]string, len(groups))
+	sep, andOp := " OR ", " AND "
+	if q.Dialect == Postgres {
+		sep, andOp = " | ", " & "
+	}
+	for i, g := range groups {
+		if len(g) == 0 {
+			return "", "", nil, false
+		}
+		terms := make([]string, len(g))
+		for j, t := range g {
+			if t.Word == "" {
+				return "", "", nil, false
+			}
+			terms[j] = q.formatTerm(t, false)
+		}
+		if len(terms) == 1 {
+			parts[i] = terms[0]
+		} else {
+			parts[i] = "(" + strings.Join(terms, sep) + ")"
+		}
+	}
+	expr := strings.Join(parts, andOp)
+	if q.Dialect == SQLite {
+		return `JOIN search_fts ON search_fts.rowid = d.rowid`, `search_fts MATCH ?`, expr, true
+	}
+	return `CROSS JOIN (SELECT to_tsquery('simple', ?) AS query) sq`, `d.tsv @@ sq.query`, expr, true
+}
+
+// TitleTermsClause returns SQL for matching search_documents d where every
+// inner group is satisfied somewhere in the document and at least one term from
+// any group matches in the title.
+func (q *Q) TitleTermsClause(groups [][]SearchTerm) (join, where string, arg any, ok bool) {
+	if len(groups) == 0 {
+		return "", "", nil, false
+	}
+	allParts := make([]string, len(groups))
+	var titleTerms []string
+	sep, andOp := " OR ", " AND "
+	if q.Dialect == Postgres {
+		sep, andOp = " | ", " & "
+	}
+	for i, g := range groups {
+		if len(g) == 0 {
+			return "", "", nil, false
+		}
+		terms := make([]string, len(g))
+		for j, t := range g {
+			if t.Word == "" {
+				return "", "", nil, false
+			}
+			terms[j] = q.formatTerm(t, false)
+			titleTerms = append(titleTerms, q.formatTerm(t, true))
+		}
+		if len(terms) == 1 {
+			allParts[i] = terms[0]
+		} else {
+			allParts[i] = "(" + strings.Join(terms, sep) + ")"
+		}
+	}
+	var expr string
+	if q.Dialect == SQLite {
+		expr = "title : (" + strings.Join(titleTerms, sep) + ")"
+		if len(groups) > 1 {
+			expr = "(" + strings.Join(allParts, andOp) + ") AND " + expr
+		}
+		return `JOIN search_fts ON search_fts.rowid = d.rowid`, `search_fts MATCH ?`, expr, true
+	}
+	expr = strings.Join(titleTerms, sep)
+	if len(groups) > 1 {
+		expr = "(" + strings.Join(allParts, andOp) + ") & (" + expr + ")"
+	}
+	return `CROSS JOIN (SELECT to_tsquery('simple', ?) AS query) sq`, `d.tsv @@ sq.query`, expr, true
 }
 
 // TitleSearchClause returns SQL for matching search_documents d where every word

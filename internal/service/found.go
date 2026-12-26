@@ -28,15 +28,39 @@ type foundWord struct {
 	words      uint
 }
 
+type searchGroup []store.SearchTerm
+
+func prefixGroups(words []string) []searchGroup {
+	groups := make([]searchGroup, len(words))
+	for i, w := range words {
+		groups[i] = searchGroup{{Word: w, Prefix: true}}
+	}
+	return groups
+}
+
 // findWords finds the words of text that start with one of words, by the same
 // rules as the index.
 func findWords(text string, words []string) []foundWord {
+	return findGroups(text, prefixGroups(words))
+}
+
+// findGroups finds the words of text that match any group of exact or prefix
+// terms, setting one bit per matched group index.
+func findGroups(text string, groups []searchGroup) []foundWord {
 	var out []foundWord
 	store.EachWord(text, func(word []byte, start, end int) {
 		var of uint
-		for i, w := range words {
-			if len(w) <= len(word) && string(word[:len(w)]) == w {
-				of |= 1 << i
+		for i, g := range groups {
+			for _, t := range g {
+				if t.Prefix {
+					if len(t.Word) <= len(word) && string(word[:len(t.Word)]) == t.Word {
+						of |= 1 << i
+						break
+					}
+				} else if string(word) == t.Word {
+					of |= 1 << i
+					break
+				}
 			}
 		}
 		if of != 0 {
@@ -79,18 +103,22 @@ func markWords(text string, start, end int, found []foundWord) []TextPart {
 // passage returns the sentence of a Markdown text that has the most words of
 // the search, the first one of several. It returns nil below least words.
 func passage(text string, words []string, least int) []TextPart {
+	return passageGroups(text, prefixGroups(words), least)
+}
+
+func passageGroups(text string, groups []searchGroup, least int) []TextPart {
 	var out []TextPart
 	most := least - 1
 	eachBlock(text, func(block string, code bool) bool {
-		if distinct(findWords(block, words)) <= most {
+		if distinct(findGroups(block, groups)) <= most {
 			return true
 		}
 		shown := plain(block, code)
-		found := findWords(shown, words)
+		found := findGroups(shown, groups)
 		if len(found) == 0 {
 			// It stands in what is not shown, such as the address of a link.
 			shown = oneLine(block)
-			found = findWords(shown, words)
+			found = findGroups(shown, groups)
 		}
 		first, last, n := densest(found)
 		if n <= most {
@@ -98,7 +126,7 @@ func passage(text string, words []string, least int) []TextPart {
 		}
 		most = n
 		out = sentence(shown, first, last, found)
-		return most < len(words)
+		return most < len(groups)
 	})
 	return out
 }
