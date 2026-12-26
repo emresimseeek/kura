@@ -21,7 +21,7 @@ const (
 	rareWord    = "alabaster"
 	missingWord = "nohitzzqxy"
 
-	// Frequencies match the KUR-220 distribution:
+	// Word frequencies, as shares of all documents:
 	// common ~75%, medium ~1.44% (common+medium ~1.08%), rare ~0.034%,
 	// and each of the six words ~2.3% (1-(1-0.023)^6 ~= 13% when OR'd).
 	probCommon = 0.75
