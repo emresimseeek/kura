@@ -309,7 +309,7 @@ func TestBackupAndRestore(t *testing.T) {
 						t.Fatal(err)
 					}
 					got := tables(t, db)
-					for _, name := range []string{"jobs", "sessions", "oauth_codes", "oauth_tokens", "password_resets", "email_verifications", "notification_mails", "runner_codes"} {
+					for _, name := range []string{"jobs", "sessions", "oauth_codes", "oauth_tokens", "password_resets", "email_verifications", "notification_mails", "runner_codes", "wake_sessions"} {
 						if len(got[name]) != 1 {
 							t.Errorf("%d rows of %s came back", len(got[name])-1, name)
 						}
