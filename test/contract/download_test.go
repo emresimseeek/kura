@@ -25,6 +25,7 @@ func TestDownload(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	recordFlowCall(t, "POST", "/uploads/x", false, upResp.StatusCode)
 	upRaw, err := io.ReadAll(upResp.Body)
 	upResp.Body.Close()
 	if err != nil {
@@ -47,6 +48,7 @@ func TestDownload(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	recordFlowCall(t, "GET", "/downloads/"+token, false, resp.StatusCode)
 	raw, err := io.ReadAll(resp.Body)
 	resp.Body.Close()
 	if err != nil {

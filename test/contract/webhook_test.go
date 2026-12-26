@@ -240,6 +240,54 @@ func TestQuestion(t *testing.T) {
 	if seen["seen_at"] == nil || seen["seen_by"] != person.id {
 		t.Errorf("expected seen_at/seen_by set for %s, got %+v", person.id, seen)
 	}
+	person.object(t, "POST", "/questions/"+one+"/note", obj{"text": "Noted"}, "Question")
+
+	// Agent-to-agent answer, plan approval, and message using a two-agent team.
+	teamProj := w.newProject(t, obj{"agents_run": true, "agents_plans": "above"})
+	teamProjID := str(teamProj, "id")
+	code := w.admin.object(t, "POST", "/runners/code", nil, answerOf("POST /runners/code"))
+	paired := w.callers[signedOut].object(t, "POST", "/runner/pair", obj{
+		"code":     str(code, "code"),
+		"name":     "QBox-" + str(code, "code"),
+		"platform": "linux/amd64",
+		"version":  "2.4.0",
+	}, answerOf("POST /runner/pair"))
+	runnerID := str(paired, "runner", "id")
+	rc := &client{srv: w.srv, name: "q-runner", token: str(paired, "token"), ip: "10.99.97.1"}
+	makeRunnerBot := func(name string) string {
+		t.Helper()
+		id := str(w.admin.object(t, "POST", "/workspaces/"+w.ws+"/agents", obj{"name": name + " " + letters(4)}, "Member"), "user", "id")
+		w.admin.object(t, "PUT", "/agents/"+id+"/setup", obj{"runner_id": runnerID, "program": "codex", "enabled": true}, "AgentSetup")
+		w.admin.must(t, "PUT", "/projects/"+teamProjID+"/members/"+id, obj{"role": "member"})
+		return id
+	}
+	leadBotID := makeRunnerBot("lead")
+	workerBotID := makeRunnerBot("worker")
+	leadNode := w.admin.object(t, "POST", "/projects/"+teamProjID+"/team", obj{"role": "Lead", "agent_id": leadBotID}, "TeamNode")
+	w.admin.object(t, "POST", "/projects/"+teamProjID+"/team", obj{"role": "Worker", "agent_id": workerBotID, "parent_id": leadNode["id"]}, "TeamNode")
+	w.admin.issue(t, teamProj, obj{"title": "Lead job", "assignee_id": leadBotID})
+	ti := w.admin.issue(t, teamProj, obj{"title": "Team question", "assignee_id": workerBotID})
+	tiID := str(ti, "id")
+	tiPath := "/issues/" + tiID
+	poll := rc.object(t, "POST", "/runner/poll", obj{"instance": "q-i1", "free": 2, "build_ready": false}, answerOf("POST /runner/poll"))
+	var leadBot, workerBot *client
+	for _, j := range objects(poll["jobs"]) {
+		c := &client{srv: w.srv, name: "job-" + str(j, "id"), token: str(j, "key"), ip: "10.99.97.2"}
+		if str(j, "issue", "id") == tiID {
+			workerBot = c
+		} else {
+			leadBot = c
+		}
+	}
+	if leadBot == nil || workerBot == nil {
+		t.Fatalf("expected both lead and worker jobs, got %+v", poll)
+	}
+	aq := workerBot.object(t, "POST", tiPath+"/questions", whichOne, "Question")
+	same(t, "agent-answer", leadBot.object(t, "POST", "/questions/"+str(aq, "id")+"/agent-answer", obj{"answer": "Blue"}, "Question")["state"], "answered")
+	pq := workerBot.object(t, "POST", tiPath+"/questions", obj{"plan": "Run the checks"}, "Question")
+	planRes := leadBot.object(t, "POST", "/questions/"+str(pq, "id")+"/agent-plan", obj{"decision": "approve"}, "Question")
+	same(t, "agent-plan", []any{planRes["state"], planRes["approved"]}, []any{"answered", true})
+	leadBot.object(t, "POST", tiPath+"/agent-messages", obj{"to": workerBotID, "text": "Proceed"}, "MessageAgentResult")
 }
 
 // TestAgentRun covers what the program of an agent says about its work.

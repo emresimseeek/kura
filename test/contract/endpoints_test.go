@@ -1,8 +1,11 @@
 package contract
 
 import (
+	"net/http"
 	"regexp"
 	"strings"
+	"sync"
+	"testing"
 )
 
 // endpoint is one row of the table that drives the suite.
@@ -28,6 +31,9 @@ type endpoint struct {
 	// cannot, because success needs steps before it or changes the caller.
 	// The matrix then only runs the callers that must be refused.
 	flow string
+	// noSuccess marks a flow endpoint whose success answer needs an external
+	// GitHub or OAuth account that this suite does not run.
+	noSuccess bool
 	// root: outside /api/v1, at an address that a standard of the web sets. The
 	// document of OpenAPI holds only what is below /api/v1.
 	root bool
@@ -85,7 +91,7 @@ var endpoints = []endpoint{
 	{method: "POST", path: "/me/two-factor", area: account, answer: "{secret, uri: id}", flow: "TestTwoFactor"},
 	{method: "POST", path: "/me/two-factor/confirm", area: account, answer: "{recovery_codes: id[]}", flow: "TestTwoFactor"},
 	{method: "POST", path: "/me/two-factor/disable", area: account, flow: "TestTwoFactor"},
-	{method: "DELETE", path: "/me/providers/{provider}", area: account, flow: "TestProviderNotLinked"},
+	{method: "DELETE", path: "/me/providers/{provider}", area: account, flow: "TestProviderNotLinked", noSuccess: true},
 	{method: "GET", path: "/me/api-keys", area: account, answer: "ApiKey[]"},
 	{method: "POST", path: "/me/api-keys", area: account, answer: "ApiKey & {token}"},
 	{method: "PATCH", path: "/me/api-keys/{id}", area: account, answer: "ApiKey"},
@@ -221,7 +227,7 @@ var endpoints = []endpoint{
 	{method: "POST", path: "/questions/{id}/answer", area: project, level: write, session: true, answer: "Question", flow: "TestQuestion"},
 	{method: "POST", path: "/questions/{id}/agent-answer", area: open, answer: "Question", flow: "TestQuestion"},
 	{method: "POST", path: "/questions/{id}/agent-plan", area: open, answer: "Question", flow: "TestQuestion"},
-	{method: "POST", path: "/issues/{issue}/agent-messages", area: open, answer: "{}", flow: "TestQuestion"},
+	{method: "POST", path: "/issues/{issue}/agent-messages", area: open, answer: "MessageAgentResult", flow: "TestQuestion"},
 	{method: "POST", path: "/questions/{id}/note", area: project, level: write, answer: "Question", flow: "TestQuestion"},
 	{method: "POST", path: "/questions/{id}/withdraw", area: project, level: write, answer: "Question", flow: "TestQuestion"},
 	{method: "POST", path: "/questions/{id}/approve", area: project, level: write, session: true, answer: "Question"},
@@ -288,7 +294,7 @@ var endpoints = []endpoint{
 	{method: "POST", path: "/releases/{id}/issues", area: project, level: write, answer: "Release & {skipped: string[]}"},
 	{method: "GET", path: "/releases/{id}/notes", area: project, answer: "{notes}"},
 	{method: "POST", path: "/releases/{id}/release", area: project, level: write, answer: "Release"},
-	{method: "GET", path: "/releases/{id}/github-form", area: project, answer: "{url, notes_left_out: boolean}", flow: "TestNoGitHub"},
+	{method: "GET", path: "/releases/{id}/github-form", area: project, answer: "{url, notes_left_out: boolean}", flow: "TestNoGitHub", noSuccess: true},
 	{method: "POST", path: "/projects/{id}/releases/publish", area: project, level: write, answer: "Release & {published: boolean, skipped: string[]}"},
 	{method: "GET", path: "/sprints/{id}/burndown", area: project, answer: `{unit: "points"|"issues", total: number, days: {date: date, remaining: number|null, ideal: number}[]}`},
 	{method: "GET", path: "/projects/{id}/velocity", area: project, answer: "{sprint_id: id, name, committed: number, completed: number}[]"},
@@ -307,36 +313,36 @@ var endpoints = []endpoint{
 	{method: "GET", path: "/workspaces/{id}/git-accounts", area: workspace, level: manage, answer: "GitAccount[]"},
 	{method: "POST", path: "/workspaces/{id}/git-accounts/app", area: workspace, level: manage, answer: "{action, manifest: string}"},
 	{method: "GET", path: "/workspaces/{id}/git-accounts/token", area: workspace, level: manage, answer: "{url}"},
-	{method: "POST", path: "/workspaces/{id}/git-accounts/token", area: workspace, level: manage, answer: "GitAccount", flow: "TestNoGitHub"},
-	{method: "DELETE", path: "/git-accounts/{id}", area: open, flow: "TestNoGitHub"},
-	{method: "GET", path: "/git-accounts/{id}/repos", area: open, answer: "GitRepoChoice[]", flow: "TestNoGitHub"},
-	{method: "POST", path: "/projects/{id}/repos/preview", area: open, answer: "RepoPreview", flow: "TestNoGitHub"},
+	{method: "POST", path: "/workspaces/{id}/git-accounts/token", area: workspace, level: manage, answer: "GitAccount", flow: "TestNoGitHub", noSuccess: true},
+	{method: "DELETE", path: "/git-accounts/{id}", area: open, flow: "TestNoGitHub", noSuccess: true},
+	{method: "GET", path: "/git-accounts/{id}/repos", area: open, answer: "GitRepoChoice[]", flow: "TestNoGitHub", noSuccess: true},
+	{method: "POST", path: "/projects/{id}/repos/preview", area: open, answer: "RepoPreview", flow: "TestNoGitHub", noSuccess: true},
 	{method: "GET", path: "/projects/{id}/repos", area: project, answer: "ProjectRepo[]"},
 	{method: "GET", path: "/projects/{id}/repo-addresses", area: project, answer: "ProjectRepoAddress[]"},
 	{method: "POST", path: "/projects/{id}/repo-addresses", area: project, level: manage, keyManages: true, answer: "ProjectRepoAddress"},
 	{method: "DELETE", path: "/projects/{id}/repo-addresses/{address_id}", area: project, level: manage, keyManages: true},
-	{method: "POST", path: "/projects/{id}/repos", area: open, answer: "ProjectRepo", flow: "TestNoGitHub"},
-	{method: "PATCH", path: "/project-repos/{id}", area: open, answer: "ProjectRepo", flow: "TestNoGitHub"},
-	{method: "DELETE", path: "/project-repos/{id}", area: open, flow: "TestNoGitHub"},
-	{method: "POST", path: "/project-repos/{id}/read", area: open, answer: "ProjectRepo", flow: "TestNoGitHub"},
-	{method: "POST", path: "/project-repos/{id}/issues/preview", area: open, answer: "GitIssuePreview", flow: "TestNoGitHub"},
-	{method: "POST", path: "/project-repos/{id}/issues", area: open, answer: "ProjectRepo", flow: "TestNoGitHub"},
+	{method: "POST", path: "/projects/{id}/repos", area: open, answer: "ProjectRepo", flow: "TestNoGitHub", noSuccess: true},
+	{method: "PATCH", path: "/project-repos/{id}", area: open, answer: "ProjectRepo", flow: "TestNoGitHub", noSuccess: true},
+	{method: "DELETE", path: "/project-repos/{id}", area: open, flow: "TestNoGitHub", noSuccess: true},
+	{method: "POST", path: "/project-repos/{id}/read", area: open, answer: "ProjectRepo", flow: "TestNoGitHub", noSuccess: true},
+	{method: "POST", path: "/project-repos/{id}/issues/preview", area: open, answer: "GitIssuePreview", flow: "TestNoGitHub", noSuccess: true},
+	{method: "POST", path: "/project-repos/{id}/issues", area: open, answer: "ProjectRepo", flow: "TestNoGitHub", noSuccess: true},
 	{method: "GET", path: "/projects/{id}/github-issues", area: project, level: write, session: true, answer: "GitBox"},
-	{method: "POST", path: "/github-issues/{id}/accept", area: open, answer: "IssueDetail", flow: "TestNoGitHub"},
-	{method: "POST", path: "/github-issues/{id}/decline", area: open, flow: "TestNoGitHub"},
-	{method: "POST", path: "/github-issues/{id}/duplicate", area: open, flow: "TestNoGitHub"},
-	{method: "POST", path: "/github-comments/{id}/accept", area: open, flow: "TestNoGitHub"},
-	{method: "POST", path: "/github-comments/{id}/decline", area: open, flow: "TestNoGitHub"},
-	{method: "GET", path: "/issues/{issue}/github", area: open, answer: "GitHubText", flow: "TestNoGitHub"},
-	{method: "DELETE", path: "/issues/{issue}/github", area: open, flow: "TestNoGitHub"},
-	{method: "POST", path: "/issues/{issue}/github/text", area: open, answer: "IssueDetail", flow: "TestNoGitHub"},
+	{method: "POST", path: "/github-issues/{id}/accept", area: open, answer: "IssueDetail", flow: "TestNoGitHub", noSuccess: true},
+	{method: "POST", path: "/github-issues/{id}/decline", area: open, flow: "TestNoGitHub", noSuccess: true},
+	{method: "POST", path: "/github-issues/{id}/duplicate", area: open, flow: "TestNoGitHub", noSuccess: true},
+	{method: "POST", path: "/github-comments/{id}/accept", area: open, flow: "TestNoGitHub", noSuccess: true},
+	{method: "POST", path: "/github-comments/{id}/decline", area: open, flow: "TestNoGitHub", noSuccess: true},
+	{method: "GET", path: "/issues/{issue}/github", area: open, answer: "GitHubText", flow: "TestNoGitHub", noSuccess: true},
+	{method: "DELETE", path: "/issues/{issue}/github", area: open, flow: "TestNoGitHub", noSuccess: true},
+	{method: "POST", path: "/issues/{issue}/github/text", area: open, answer: "IssueDetail", flow: "TestNoGitHub", noSuccess: true},
 	{method: "GET", path: "/projects/{id}/code", area: project, answer: "Code"},
 	{method: "GET", path: "/releases/{id}/code", area: project, answer: "Code"},
-	{method: "POST", path: "/changes/{id}/issues/{issue}", area: open, answer: "CodeChange", flow: "TestNoGitHub"},
-	{method: "DELETE", path: "/changes/{id}/issues/{issue}", area: open, flow: "TestNoGitHub"},
+	{method: "POST", path: "/changes/{id}/issues/{issue}", area: open, answer: "CodeChange", flow: "TestNoGitHub", noSuccess: true},
+	{method: "DELETE", path: "/changes/{id}/issues/{issue}", area: open, flow: "TestNoGitHub", noSuccess: true},
 	{method: "GET", path: "/git/github/created", area: open, answer: file, flow: "TestNoGitHub"},
 	{method: "GET", path: "/git/github/installed", area: open, answer: file, flow: "TestNoGitHub"},
-	{method: "POST", path: "/git/github/{account}/events", area: open, flow: "TestNoGitHub"},
+	{method: "POST", path: "/git/github/{account}/events", area: open, flow: "TestNoGitHub", noSuccess: true},
 
 	// Wiki
 	{method: "GET", path: "/workspaces/{id}/spaces", area: workspace, answer: "Space[]"},
@@ -451,7 +457,7 @@ var endpoints = []endpoint{
 	{method: "POST", path: "/jobs/{id}/retry", area: open, answer: "AgentJob", flow: "TestRunnersAndBrain"},
 	{method: "GET", path: "/projects/{id}/teams", area: open, answer: "ProjectTeamSummary[]", flow: "TestRunnersAndBrain"},
 	{method: "GET", path: "/projects/{id}/team", area: open, answer: "TeamNode[]", flow: "TestRunnersAndBrain"},
-	{method: "GET", path: "/projects/{id}/team/status", area: open, answer: "{}", flow: "TestRunnersAndBrain"},
+	{method: "GET", path: "/projects/{id}/team/status", area: open, answer: "TeamStatusResult", flow: "TestRunnersAndBrain"},
 	{method: "POST", path: "/projects/{id}/team", area: open, answer: "TeamNode", flow: "TestRunnersAndBrain"},
 	{method: "POST", path: "/projects/{id}/team/agents", area: open, answer: file, flow: "TestTeamAgentsFlow"},
 	{method: "PATCH", path: "/projects/{id}/team/{node_id}", area: open, answer: "TeamNode", flow: "TestRunnersAndBrain"},
@@ -487,13 +493,13 @@ var endpoints = []endpoint{
 	{method: "POST", path: "/runner/jobs/{id}/steps", area: open, answer: "{}", flow: "TestRunnersAndBrain"},
 	{method: "GET", path: "/runner/jobs/{id}/open-question", area: open, answer: "{open: boolean}", flow: "TestRunnersAndBrain"},
 	{method: "POST", path: "/runner/jobs/{id}/paths", area: open, answer: "{}", flow: "TestRunnersAndBrain"},
-	{method: "POST", path: "/runner/git-actions/{id}/git", area: open, answer: "{token: id, expires_at: time}", flow: "TestRunnersAndBrain"},
-	{method: "POST", path: "/runner/git-actions/{id}/result", area: open, answer: "{}", flow: "TestRunnersAndBrain"},
+	{method: "POST", path: "/runner/git-actions/{id}/git", area: open, answer: "{token: id, expires_at: time}", flow: "TestRunnersAndBrain", noSuccess: true},
+	{method: "POST", path: "/runner/git-actions/{id}/result", area: open, answer: "{}", flow: "TestRunnersAndBrain", noSuccess: true},
 	{method: "POST", path: "/runner/jobs/{id}/end", area: open, answer: "{}", flow: "TestRunnersAndBrain"},
-	{method: "POST", path: "/runner/jobs/{id}/git", area: open, answer: "{token: id, expires_at: time}", flow: "TestRunnersAndBrain"},
-	{method: "POST", path: "/runner/jobs/{id}/pull-request", area: open, answer: "{number: int, url: id}", flow: "TestRunnersAndBrain"},
+	{method: "POST", path: "/runner/jobs/{id}/git", area: open, answer: "{token: id, expires_at: time}", flow: "TestRunnersAndBrain", noSuccess: true},
+	{method: "POST", path: "/runner/jobs/{id}/pull-request", area: open, answer: "{number: int, url: id}", flow: "TestRunnersAndBrain", noSuccess: true},
 	{method: "POST", path: "/runner/jobs/{id}/screenshot", area: open, answer: "{}", flow: "TestRunnersAndBrain"},
-	{method: "POST", path: "/runner/worktrees/{id}/git", area: open, answer: "{token: id, expires_at: time}", flow: "TestRunnersAndBrain"},
+	{method: "POST", path: "/runner/worktrees/{id}/git", area: open, answer: "{token: id, expires_at: time}", flow: "TestRunnersAndBrain", noSuccess: true},
 	{method: "POST", path: "/runner/worktrees/{id}/result", area: open, answer: "{}", flow: "TestRunnersAndBrain"},
 
 	// Agent brain and wiki skills
@@ -577,4 +583,115 @@ func matchesPath(pattern, path string) bool {
 	re := regexp.QuoteMeta(pattern)
 	re = regexp.MustCompile(`\\\{[a-z_]+\\\}`).ReplaceAllString(re, `[^/]+`)
 	return regexp.MustCompile("^" + re + "$").MatchString(path)
+}
+
+type compiledEndpoint struct {
+	ep     endpoint
+	re     *regexp.Regexp
+	params int
+}
+
+var compiledEndpoints = sync.OnceValue(func() []compiledEndpoint {
+	out := make([]compiledEndpoint, len(endpoints))
+	paramRe := regexp.MustCompile(`\\\{[a-zA-Z_]+\\\}`)
+	for i, e := range endpoints {
+		re := paramRe.ReplaceAllString(regexp.QuoteMeta(e.path), `[^/]+`)
+		out[i] = compiledEndpoint{
+			ep:     e,
+			re:     regexp.MustCompile("^" + re + "$"),
+			params: len(params(e.path)),
+		}
+	}
+	return out
+})
+
+var (
+	flowMu       sync.Mutex
+	flowOK       = map[string]map[string]bool{}
+	flowSkipped  = map[string]map[string]bool{}
+	flowWatching = map[string]bool{}
+)
+
+func topTestName(t *testing.T) string {
+	name, _, _ := strings.Cut(t.Name(), "/")
+	return name
+}
+
+func matchEndpointKey(method, path string, root bool) string {
+	path, _, _ = strings.Cut(path, "?")
+	bestKey, bestParams := "", 1<<30
+	for _, ce := range compiledEndpoints() {
+		if ce.ep.method != method || ce.ep.root != root || !ce.re.MatchString(path) {
+			continue
+		}
+		if ce.params < bestParams {
+			bestKey, bestParams = ce.ep.key(), ce.params
+		}
+	}
+	return bestKey
+}
+
+func recordFlowCall(t *testing.T, method, path string, root bool, status int) {
+	if status != http.StatusSwitchingProtocols && (status < 200 || status >= 400) {
+		return
+	}
+	key := matchEndpointKey(method, path, root)
+	if key == "" {
+		return
+	}
+	top := topTestName(t)
+	flowMu.Lock()
+	if flowOK[top] == nil {
+		flowOK[top] = map[string]bool{}
+	}
+	flowOK[top][key] = true
+	flowMu.Unlock()
+}
+
+func skipFlowCall(t *testing.T, key string) {
+	top := topTestName(t)
+	flowMu.Lock()
+	if flowSkipped[top] == nil {
+		flowSkipped[top] = map[string]bool{}
+	}
+	flowSkipped[top][key] = true
+	flowMu.Unlock()
+}
+
+func watchFlowCalls(t *testing.T) {
+	if strings.Contains(t.Name(), "/") {
+		return
+	}
+	name := t.Name()
+	flowMu.Lock()
+	if flowWatching[name] {
+		flowMu.Unlock()
+		return
+	}
+	flowWatching[name] = true
+	flowMu.Unlock()
+
+	var missing []string
+	for _, e := range endpoints {
+		if e.flow == name && !e.noSuccess {
+			missing = append(missing, e.key())
+		}
+	}
+	if len(missing) == 0 {
+		return
+	}
+	t.Cleanup(func() {
+		if t.Failed() {
+			return
+		}
+		flowMu.Lock()
+		ok := flowOK[name]
+		skipped := flowSkipped[name]
+		flowMu.Unlock()
+		for _, key := range missing {
+			if !ok[key] && !skipped[key] {
+				t.Errorf("flow %s did not call %s with a success answer", name, key)
+			}
+		}
+	})
 }

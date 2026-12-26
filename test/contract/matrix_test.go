@@ -1060,7 +1060,7 @@ func TestPermissions(t *testing.T) {
 		t.Run(strings.ReplaceAll(e.key(), "/", "."), func(t *testing.T) {
 			t.Parallel()
 			w := getWorld(t)
-			if e.flow != "" {
+			if e.flow != "" && !e.noSuccess {
 				t.Log("success is tested by " + e.flow)
 			}
 			for _, p := range personas {

@@ -334,6 +334,7 @@ func needServer(t *testing.T) {
 func ownServer(t *testing.T, env map[string]string) *server {
 	t.Helper()
 	needServer(t)
+	watchFlowCalls(t)
 	s, err := startServer(env)
 	if err != nil {
 		t.Fatal(err)

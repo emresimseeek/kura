@@ -19,12 +19,18 @@ func TestConversations(t *testing.T) {
 		"body": "Which port " + letters(4) + "?", "options": []string{"8080", "9090"}, "to_user_id": ben.id,
 	}, "Question"), "id")
 
-	// Success: recipient sees it in you, asker sees it in others.
+	// Success: recipient sees it in you, asker sees it in others, and can read a message conversation.
 	benList := ben.object(t, "GET", "/workspaces/"+w.ws+"/conversations?tab=you", nil, "ConversationList")
 	benIDs := pluck(objects(benList["items"]), "id")
 	if !slices.Contains(benIDs, qID) {
 		t.Fatalf("expected %s in ben you list, got %v", qID, benIDs)
 	}
+	is := ada.issue(t, p, nil)
+	agentA, agentB := asker.id, ben.id
+	if agentA > agentB {
+		agentA, agentB = agentB, agentA
+	}
+	ben.object(t, "GET", "/conversations/m:"+str(is, "id")+":"+agentA+":"+agentB, nil, "ConversationMessagesPage")
 	adaList := ada.object(t, "GET", "/workspaces/"+w.ws+"/conversations?tab=others", nil, "ConversationList")
 	adaIDs := pluck(objects(adaList["items"]), "id")
 	if !slices.Contains(adaIDs, qID) {

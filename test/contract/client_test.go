@@ -151,6 +151,7 @@ func (c *client) send(t *testing.T, method, path string, body any, header ...str
 	if r.status >= 500 {
 		t.Errorf("%s: %s\nserver log:\n%s", r.sent, r, c.srv.log.tail(15))
 	}
+	recordFlowCall(t, method, path, false, r.status)
 	return r
 }
 
