@@ -76,7 +76,8 @@ export function useQuestionPerspective(
     let canAnswer = false;
     if (writable && question.state === "open" && question.kind === "question") {
       if (waitsForAsker) canAnswer = isOwnAgentToMe || isAskerSide;
-      else if (toUser) canAnswer = toUser === account.id;
+      // On an issue everybody who can write may answer, so that an absence blocks nothing.
+      else if (toUser && !question.issue_id) canAnswer = toUser === account.id;
       else canAnswer = true;
     }
 
@@ -93,7 +94,7 @@ export function useQuestionPerspective(
       question.state === "open" &&
       !question.seen_at &&
       question.asked_by !== account.id &&
-      (question.kind === "plan" ? !toUser || toUser === account.id : canAnswer);
+      (waitsForAsker ? canAnswer : !toUser || toUser === account.id);
 
     return {
       isOwnAgentToMe,
