@@ -190,6 +190,9 @@ function AutoUpdateSection({ system }: { system: System }) {
     Boolean(installCandidate) &&
     auto.install_now_version !== installCandidate;
 
+  // While it is off there is nothing to report and nothing to pause.
+  const on = auto.mode !== "off";
+
   return (
     <Section title={t("settings.autoUpdate.title")}>
       {auto.bad_signature && (
@@ -201,43 +204,46 @@ function AutoUpdateSection({ system }: { system: System }) {
           })}
         </p>
       )}
-      <Facts
-        items={[
-          [
-            t("settings.autoUpdate.lastServiceCheck"),
-            auto.last_next_at ? formatDateTime(auto.last_next_at) : t("settings.never"),
-          ],
-          [t("settings.autoUpdate.status"), autoUpdateReasonText(auto)],
-          [t("settings.autoUpdate.paused"), yes(auto.paused)],
-        ]}
-      />
-      <div className="mt-3 flex flex-wrap items-center gap-3">
-        <Button
-          variant="outline"
-          pending={save.isPending}
-          onClick={() => save.mutate({ auto_update_paused: !auto.paused })}
-        >
-          {auto.paused ? t("settings.autoUpdate.resume") : t("settings.autoUpdate.pause")}
-        </Button>
-        {canAllow && (
-          <Button
-            variant="outline"
-            pending={allow.isPending}
-            onClick={() => allow.mutate(auto.last_candidate)}
-          >
-            {t("settings.autoUpdate.allow", { version: auto.last_candidate })}
-          </Button>
-        )}
-        {canInstallNow && (
-          <Button
-            variant="outline"
-            pending={installNow.isPending}
-            onClick={() => installNow.mutate(installCandidate)}
-          >
-            {t("settings.autoUpdate.installNow", { version: installCandidate })}
-          </Button>
-        )}
-      </div>
+      {on && (
+        <>
+          <Facts
+            items={[
+              [
+                t("settings.autoUpdate.lastServiceCheck"),
+                auto.last_next_at ? formatDateTime(auto.last_next_at) : t("settings.never"),
+              ],
+              [t("settings.autoUpdate.status"), autoUpdateReasonText(auto)],
+            ]}
+          />
+          <div className="mt-3 flex flex-wrap items-center gap-3">
+            <Button
+              variant="outline"
+              pending={save.isPending}
+              onClick={() => save.mutate({ auto_update_paused: !auto.paused })}
+            >
+              {auto.paused ? t("settings.autoUpdate.resume") : t("settings.autoUpdate.pause")}
+            </Button>
+            {canAllow && (
+              <Button
+                variant="outline"
+                pending={allow.isPending}
+                onClick={() => allow.mutate(auto.last_candidate)}
+              >
+                {t("settings.autoUpdate.allow", { version: auto.last_candidate })}
+              </Button>
+            )}
+            {canInstallNow && (
+              <Button
+                variant="outline"
+                pending={installNow.isPending}
+                onClick={() => installNow.mutate(installCandidate)}
+              >
+                {t("settings.autoUpdate.installNow", { version: installCandidate })}
+              </Button>
+            )}
+          </div>
+        </>
+      )}
       <FormError error={allow.error ?? installNow.error} />
       <div className="mt-4">
         <Form
@@ -259,6 +265,7 @@ function AutoUpdateSection({ system }: { system: System }) {
           <FieldGroup>
             <SelectField
               label={t("settings.autoUpdate.mode")}
+              description={t("settings.autoUpdate.modeHint")}
               value={draft.mode}
               options={[
                 { value: "off", label: t("settings.autoUpdate.mode.off") },
@@ -276,47 +283,51 @@ function AutoUpdateSection({ system }: { system: System }) {
                 setDraft({ ...draft, mode: value as AutoUpdateMode });
               }}
             />
-            <TextField
-              label={t("settings.autoUpdate.waitHours")}
-              description={t("settings.autoUpdate.waitHoursHint")}
-              type="number"
-              min={0}
-              max={720}
-              value={draft.wait_hours}
-              onChange={(event) => {
-                save.reset();
-                setDraft({ ...draft, wait_hours: event.target.value });
-              }}
-            />
-            <div className="grid gap-3 sm:grid-cols-3">
-              <TextField
-                label={t("settings.autoUpdate.quietStart")}
-                placeholder="09:00"
-                value={draft.quiet_start}
-                onChange={(event) => {
-                  save.reset();
-                  setDraft({ ...draft, quiet_start: event.target.value });
-                }}
-              />
-              <TextField
-                label={t("settings.autoUpdate.quietEnd")}
-                placeholder="17:00"
-                value={draft.quiet_end}
-                onChange={(event) => {
-                  save.reset();
-                  setDraft({ ...draft, quiet_end: event.target.value });
-                }}
-              />
-              <TextField
-                label={t("settings.autoUpdate.quietTZ")}
-                placeholder="UTC"
-                value={draft.quiet_tz}
-                onChange={(event) => {
-                  save.reset();
-                  setDraft({ ...draft, quiet_tz: event.target.value });
-                }}
-              />
-            </div>
+            {draft.mode !== "off" && (
+              <>
+                <TextField
+                  label={t("settings.autoUpdate.waitHours")}
+                  description={t("settings.autoUpdate.waitHoursHint")}
+                  type="number"
+                  min={0}
+                  max={720}
+                  value={draft.wait_hours}
+                  onChange={(event) => {
+                    save.reset();
+                    setDraft({ ...draft, wait_hours: event.target.value });
+                  }}
+                />
+                <div className="grid gap-3 sm:grid-cols-3">
+                  <TextField
+                    label={t("settings.autoUpdate.quietStart")}
+                    placeholder="09:00"
+                    value={draft.quiet_start}
+                    onChange={(event) => {
+                      save.reset();
+                      setDraft({ ...draft, quiet_start: event.target.value });
+                    }}
+                  />
+                  <TextField
+                    label={t("settings.autoUpdate.quietEnd")}
+                    placeholder="17:00"
+                    value={draft.quiet_end}
+                    onChange={(event) => {
+                      save.reset();
+                      setDraft({ ...draft, quiet_end: event.target.value });
+                    }}
+                  />
+                  <TextField
+                    label={t("settings.autoUpdate.quietTZ")}
+                    placeholder="UTC"
+                    value={draft.quiet_tz}
+                    onChange={(event) => {
+                      save.reset();
+                      setDraft({ ...draft, quiet_tz: event.target.value });
+                    }}
+                  />
+                </div>
+              </>
+            )}
           </FieldGroup>
           {save.isSuccess && <p role="status">{t("settings.saved")}</p>}
         </Form>
