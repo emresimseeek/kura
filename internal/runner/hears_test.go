@@ -21,13 +21,13 @@ func TestUnpushedWorktreesSnapshotCappedAndSorted(t *testing.T) {
 	}
 	for i := 0; i < 60; i++ {
 		key := fmt.Sprintf("KUR-%02d", 60-i)
-		r.worktrees[key] = worktreeRecord{
+		r.saveWorktreeRecord(worktreeRecord{
 			IssueKey:       key,
 			UnpushedReason: "unpushed commits",
 			UnpushedBytes:  int64(i * 100),
-		}
+		})
 	}
-	r.worktrees["CLEAN-1"] = worktreeRecord{IssueKey: "CLEAN-1"}
+	r.saveWorktreeRecord(worktreeRecord{IssueKey: "CLEAN-1"})
 
 	got := r.unpushedWorktreesSnapshot()
 	if len(got) != maxUnpushedWorktrees {

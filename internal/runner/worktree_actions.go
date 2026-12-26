@@ -39,14 +39,21 @@ func (r *Runner) isWorktreeRunning(wtKey string, rec worktreeRecord) bool {
 }
 
 func (r *Runner) findWorktreeRecord(issueKey, branch string) (string, worktreeRecord, bool, bool) {
-	r.wtMu.Lock()
-	defer r.wtMu.Unlock()
+	wtMap, err := r.readWorktrees()
+	if err != nil {
+		r.wtMu.Lock()
+		wtMap = make(map[string]worktreeRecord, len(r.worktrees))
+		for k, v := range r.worktrees {
+			wtMap[k] = v
+		}
+		r.wtMu.Unlock()
+	}
 	var (
 		foundKey string
 		foundRec worktreeRecord
 		count    int
 	)
-	for k, rec := range r.worktrees {
+	for k, rec := range wtMap {
 		if rec.isReview() {
 			continue
 		}
@@ -67,9 +74,16 @@ func (r *Runner) hasOtherWorktreeForBranch(excludeKey, repoName, branch string) 
 	if repoName == "" || branch == "" {
 		return false
 	}
-	r.wtMu.Lock()
-	defer r.wtMu.Unlock()
-	for k, rec := range r.worktrees {
+	wtMap, err := r.readWorktrees()
+	if err != nil {
+		r.wtMu.Lock()
+		wtMap = make(map[string]worktreeRecord, len(r.worktrees))
+		for k, v := range r.worktrees {
+			wtMap[k] = v
+		}
+		r.wtMu.Unlock()
+	}
+	for k, rec := range wtMap {
 		if k == excludeKey || rec.isReview() {
 			continue
 		}
@@ -150,10 +164,13 @@ func (r *Runner) runWorktreeAction(ctx context.Context, act WorktreeAction) {
 			}
 		}
 		r.builds.removeWorkCopy(ctx, key)
-		r.wtMu.Lock()
-		delete(r.worktrees, key)
-		_ = saveWorktrees(r.stateDir, r.worktrees)
-		r.wtMu.Unlock()
+		_ = r.updateWorktrees(func(list map[string]worktreeRecord) bool {
+			if _, ok := list[key]; !ok {
+				return false
+			}
+			delete(list, key)
+			return true
+		})
 		r.refreshDiskUsed(true)
 		report(true, "Worktree removed")
 
@@ -192,16 +209,18 @@ func (r *Runner) runWorktreeAction(ctx context.Context, act WorktreeAction) {
 			report(false, strings.ReplaceAll(err.Error(), tok.Token, "[redacted]"))
 			return
 		}
-		r.wtMu.Lock()
-		if cur, exists := r.worktrees[key]; exists {
+		_ = r.updateWorktrees(func(list map[string]worktreeRecord) bool {
+			cur, exists := list[key]
+			if !exists {
+				return false
+			}
 			cur.RemoteOID = res.HeadOID
 			cur.UnpushedReason = ""
 			cur.UnpushedBytes = 0
 			cur.UnpushedCommits = 0
-			r.worktrees[key] = cur
-			_ = saveWorktrees(r.stateDir, r.worktrees)
-		}
-		r.wtMu.Unlock()
+			list[key] = cur
+			return true
+		})
 		report(true, "Pushed "+rec.Branch+" ("+shortOID(res.HeadOID)+")")
 
 	default:

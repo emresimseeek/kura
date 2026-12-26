@@ -350,11 +350,11 @@ func TestNeedFullTriggersExactlyOneFullSyncAndDoubleNeedFullFails(t *testing.T) 
 	bm := newTestBuildManager(t, 1)
 	bm.r.repo = rm
 	bm.client = &BuildWorkerClient{Socket: sock}
-	bm.copyState["KUR-NF"] = buildCopyState{
+	bm.setCopyState("KUR-NF", buildCopyState{
 		ProjectID: "proj-kur",
 		Entries:   map[string]repo.TreeEntry{"a.go": {Mode: "100644", OID: "deadbeef"}},
 		RepoName:  "org/app",
-	}
+	})
 	regCtx, regCancel := context.WithCancel(context.Background())
 	defer regCancel()
 	reg := &buildJobReg{
@@ -379,7 +379,7 @@ func TestNeedFullTriggersExactlyOneFullSyncAndDoubleNeedFullFails(t *testing.T) 
 	fullFlags = nil
 	alwaysNeedFull = true
 	mu.Unlock()
-	bm.copyState["KUR-NF"] = buildCopyState{ProjectID: "proj-kur", Entries: map[string]repo.TreeEntry{}, RepoName: "org/app"}
+	bm.setCopyState("KUR-NF", buildCopyState{ProjectID: "proj-kur", Entries: map[string]repo.TreeEntry{}, RepoName: "org/app"})
 	it2 := &buildQueueItem{id: "b2", reg: reg, command: "ok", timeoutSec: 30, state: "running", ready: make(chan struct{}), done: make(chan struct{}), outputPath: filepath.Join(base, "b2.log")}
 	resp2 := bm.execOnWorker(it2)
 	mu.Lock()

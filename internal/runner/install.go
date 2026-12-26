@@ -1179,6 +1179,10 @@ func resolveCodexTargetDir(shareDir, linkPath string) string {
 // <shareDir>/codex/, keeping the current symlink target(s) in binDir and any
 // directory in keepDirs (used by running Codex jobs).
 func pruneOldCodexVersions(shareDir, binDir string, keepDirs map[string]bool) []string {
+	return pruneOldCodexVersionsWithGuard(shareDir, binDir, keepDirs, nil)
+}
+
+func pruneOldCodexVersionsWithGuard(shareDir, binDir string, keepDirs map[string]bool, lockDir func(dir string) func()) []string {
 	codexRoot := filepath.Clean(filepath.Join(shareDir, "codex"))
 	st, err := os.Lstat(codexRoot)
 	if err != nil || st.Mode()&os.ModeSymlink != 0 || !st.IsDir() {
@@ -1213,8 +1217,18 @@ func pruneOldCodexVersions(shareDir, binDir string, keepDirs map[string]bool) []
 		if keep[dir] {
 			continue
 		}
+		var unlock func()
+		if lockDir != nil {
+			unlock = lockDir(dir)
+			if unlock == nil {
+				continue
+			}
+		}
 		if err := os.RemoveAll(dir); err == nil {
 			removed = append(removed, dir)
+		}
+		if unlock != nil {
+			unlock()
 		}
 	}
 	return removed

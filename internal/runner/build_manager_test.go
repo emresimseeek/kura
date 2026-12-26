@@ -85,11 +85,17 @@ func TestBuildManagerSerializesSameWorkKey(t *testing.T) {
 		t.Fatalf("expected b2 waiting behind b1, got %v", bm.waiting)
 	}
 	delete(bm.running, "b1")
+	it1.slotLock.Unlock()
+	it1.slotLock = nil
 	bm.dispatchLocked()
 	if bm.running["b2"] == nil || len(bm.waiting) != 0 {
 		bm.mu.Unlock()
 		t.Fatalf("expected b2 dispatched after b1 finished, running=%v waiting=%v", bm.running, bm.waiting)
 	}
+	it2.slotLock.Unlock()
+	it2.slotLock = nil
+	it3.slotLock.Unlock()
+	it3.slotLock = nil
 	bm.mu.Unlock()
 }
 
@@ -130,6 +136,8 @@ func TestBuildManagerWaitCancelBothOrdersNoLeak(t *testing.T) {
 	if bm2.running["b3"] == nil {
 		t.Fatal("expected b3 dispatched into released place")
 	}
+	it3.slotLock.Unlock()
+	it3.slotLock = nil
 }
 
 func TestBuildManagerReportChunksRetryAndRuneCut(t *testing.T) {
@@ -255,8 +263,8 @@ func TestBuildManagerReconcileCopies(t *testing.T) {
 	bm := newTestBuildManager(t, 1)
 	bm.r.repo = rm
 	bm.client = &BuildWorkerClient{Socket: sock}
-	bm.copyState["KUR-OLD"] = buildCopyState{ProjectID: "proj-1", Entries: map[string]repo.TreeEntry{"a.go": {Mode: "100644", OID: "1234"}}}
-	bm.copyState["KUR-1"] = buildCopyState{ProjectID: "proj-1", Entries: map[string]repo.TreeEntry{"b.go": {Mode: "100644", OID: "5678"}}}
+	bm.setCopyState("KUR-OLD", buildCopyState{ProjectID: "proj-1", Entries: map[string]repo.TreeEntry{"a.go": {Mode: "100644", OID: "1234"}}})
+	bm.setCopyState("KUR-1", buildCopyState{ProjectID: "proj-1", Entries: map[string]repo.TreeEntry{"b.go": {Mode: "100644", OID: "5678"}}})
 
 	bm.reconcileCopies(context.Background())
 	if len(removed) != 2 || removed[0].ProjectID != "proj-2" || removed[0].WorkKey != "KUR-1" || removed[1].ProjectID != "proj-1" || removed[1].WorkKey != "KUR-OLD" {
@@ -424,7 +432,7 @@ func TestBuildManagerSyncConflictAndCopyState(t *testing.T) {
 
 	// Changing ProjectID for the same workKey forces a full sync.
 	failNext = false
-	bm.copyState["KUR-2"] = buildCopyState{ProjectID: "proj-other", Entries: pre, RepoName: repoName}
+	bm.setCopyState("KUR-2", buildCopyState{ProjectID: "proj-other", Entries: pre, RepoName: repoName})
 	it3 := &buildQueueItem{
 		id: "b-pid", reg: reg, command: "ok", timeoutSec: 30, state: "running",
 		ready: make(chan struct{}), done: make(chan struct{}),
@@ -438,7 +446,7 @@ func TestBuildManagerSyncConflictAndCopyState(t *testing.T) {
 func TestBuildManagerRegisterJobRequiresValidProjectID(t *testing.T) {
 	bm := newTestBuildManager(t, 1)
 	bm.ready = true
-	if _, err := bm.registerJob(Job{
+	if _, err := bm.registerJob(t.Context(), Job{
 		ID:      "j-bad",
 		Issue:   JobIssue{ID: "i-1", Key: "KUR-1"},
 		Project: JobProject{ID: "../x", Key: "KUR", Build: true},
