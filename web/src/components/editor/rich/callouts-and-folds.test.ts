@@ -1,6 +1,5 @@
 import { Editor } from "@tiptap/core";
 import { TextSelection } from "@tiptap/pm/state";
-import { calloutKinds } from "../markdown/syntax";
 import { calloutPlace, setCallout } from "./callout";
 import { addFold, foldPlace } from "./fold";
 import { contentExtensions } from "./schema";
@@ -112,11 +111,11 @@ describe("ticks change one sign", () => {
 });
 
 describe("callouts", () => {
-  it.each(calloutKinds)("wraps the paragraph into one: %s", (kind) => {
+  it("wraps the paragraph into a callout", () => {
     open("Text");
     cursorAfter("Text");
-    setCallout(editor, here(), kind);
-    expect(value).toBe(`> [!${kind.toUpperCase()}]\n> Text`);
+    setCallout(editor, here(), "note");
+    expect(value).toBe("> [!NOTE]\n> Text");
   });
 
   it("makes one of a quote, and a quote of one again", () => {

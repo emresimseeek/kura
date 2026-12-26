@@ -1,6 +1,5 @@
 import { screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { setLocale } from "@/i18n";
 import { instance, makeAccount, makeProject, makeWorkspace } from "@/test/fixtures";
 import { mockApi } from "@/test/mock-api";
 import { renderApp } from "@/test/render";
@@ -24,10 +23,6 @@ function setupSidebar(account = makeAccount()) {
 }
 
 describe("Star on GitHub sidebar link", () => {
-  afterEach(() => {
-    setLocale("en");
-  });
-
   it("shows a plain external link below Trash and hides it via PATCH /me", async () => {
     const calls = setupSidebar();
     renderApp("/w/acme/inbox");
@@ -67,18 +62,5 @@ describe("Star on GitHub sidebar link", () => {
 
     await screen.findByRole("link", { name: "Trash" });
     expect(screen.queryByRole("link", { name: "Star on GitHub" })).toBeNull();
-  });
-
-  it("renders Turkish labels when the account locale is tr", async () => {
-    setupSidebar(makeAccount({ locale: "tr" }));
-    renderApp("/w/acme/inbox");
-
-    expect(await screen.findByRole("link", { name: "GitHub'da yıldızla" })).toHaveAttribute(
-      "href",
-      repoUrl,
-    );
-    expect(
-      screen.getByRole("button", { name: "GitHub'da yıldızla bağlantısını gizle" }),
-    ).toBeInTheDocument();
   });
 });

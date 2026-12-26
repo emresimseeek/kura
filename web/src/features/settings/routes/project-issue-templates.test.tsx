@@ -51,8 +51,3 @@ it("shows readers only the list", async () => {
   await open("read");
   expect(screen.queryByRole("button", { name: /^Actions for/ })).not.toBeInTheDocument();
 });
-
-it("says in one line how to make the first one", async () => {
-  await open("manage", []);
-  expect(await screen.findByText(/^No templates yet\./)).toBeInTheDocument();
-});

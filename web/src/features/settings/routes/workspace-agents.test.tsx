@@ -114,7 +114,7 @@ describe("Workspace Agents and Connected programs", () => {
         fallback_program: "",
         fallback_model: "",
         runner_id: null,
-        runner_name: "",
+        runner_name: "Ada Box",
         runner_online: false,
         projects: [{ id: "p1", key: "KUR", name: "Kura" }],
         now: { kind: "ready" },
@@ -225,6 +225,7 @@ describe("Workspace Agents and Connected programs", () => {
     expect(screen.getAllByText("Working on KUR-150").length).toBeGreaterThan(0);
     expect(screen.getAllByText("Ada Agent").length).toBeGreaterThan(0);
     expect(screen.getAllByText("Codex, default model").length).toBeGreaterThan(0);
+    expect(screen.queryByText(/Ada Box/)).toBeNull();
   });
 
   it("renders table A2 grouped by program, with legacy runner keys and others without keys", () => {

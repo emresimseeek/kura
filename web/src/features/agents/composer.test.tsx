@@ -1,5 +1,6 @@
 import { createEvent, fireEvent, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setLocale, t } from "@/i18n";
 import { renderWithClient } from "@/test/render";
@@ -29,10 +30,21 @@ function pressKey(element: HTMLElement, init: KeyboardEventInit): KeyboardEvent 
   return event;
 }
 
-describe.each([
-  ["full", false],
-  ["compact", true],
-] as const)("AgentComposer (%s)", (_label, compact) => {
+function CompactHarness({ placeholder, onSend }: { placeholder: string; onSend: () => void }) {
+  const [value, setValue] = useState("");
+  return (
+    <AgentComposer
+      workspaceId="ws-1"
+      placeholder={placeholder}
+      value={value}
+      onChange={setValue}
+      onSend={onSend}
+      compact
+    />
+  );
+}
+
+describe("AgentComposer", () => {
   const placeholder = "Message the agent";
 
   beforeEach(() => {
@@ -55,7 +67,6 @@ describe.each([
         value="Hello"
         onChange={onChange}
         onSend={onSend}
-        compact={compact}
         {...overrides}
       />,
     );
@@ -182,5 +193,25 @@ describe.each([
 
     await user.click(sendButton);
     expect(onSend).toHaveBeenCalledTimes(3);
+  });
+
+  it("types, sends with Enter, and offers attach and send buttons when compact", async () => {
+    const user = userEvent.setup();
+    const onSend = vi.fn();
+
+    renderWithClient(<CompactHarness placeholder={placeholder} onSend={onSend} />);
+    const textarea = screen.getByRole("textbox", { name: placeholder });
+    const attachButton = screen.getByRole("button", { name: t("agents.composer.attach") });
+    const sendButton = screen.getByRole("button", { name: t("agents.composer.send") });
+    expect(attachButton).toBeEnabled();
+    expect(sendButton).toBeDisabled();
+
+    await user.type(textarea, "Hi");
+    expect(textarea).toHaveValue("Hi");
+    expect(sendButton).toBeEnabled();
+
+    const event = pressKey(textarea, {});
+    expect(event.defaultPrevented).toBe(true);
+    expect(onSend).toHaveBeenCalledTimes(1);
   });
 });

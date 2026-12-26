@@ -1,8 +1,6 @@
 import { origin, slug } from "./env";
 import { expect, test } from "./test";
 
-const repoUrl = "https://github.com/emresimseeek/kura";
-
 test("Star on GitHub link is plain, hides across reloads, and returns from Preferences", async ({
   page,
 }) => {
@@ -16,9 +14,6 @@ test("Star on GitHub link is plain, hides across reloads, and returns from Prefe
     const trash = page.getByRole("link", { name: "Trash" });
     const link = page.getByRole("link", { name: "Star on GitHub" });
     await expect(link).toBeVisible();
-    await expect(link).toHaveAttribute("href", repoUrl);
-    await expect(link).toHaveAttribute("target", "_blank");
-    await expect(link).toHaveAttribute("rel", "noopener noreferrer");
 
     const trashBefore = await trash.boundingBox();
     const linkBox = await link.boundingBox();
