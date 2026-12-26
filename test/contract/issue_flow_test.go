@@ -321,6 +321,7 @@ func TestStandards(t *testing.T) {
 	undone := c.send(t, "PATCH", issuePath(ready), obj{"status_id": status(p, "done")})
 	undone.refused(t, 422, "done_unmet")
 	same(t, "missing before done", undone.errorBody(t).(obj)["missing"], []obj{{"kind": "done", "name": "checked"}, {"kind": "done", "name": "boxes", "count": 2}})
+	c.object(t, "PATCH", issuePath(ready), obj{"status_id": status(p, "done"), "done_reason": "Not needed any more"}, "IssueDetail")
 }
 
 // TestIssuePlan covers many issues in one call: once, again, and refused as a whole.

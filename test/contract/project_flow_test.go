@@ -37,6 +37,11 @@ func TestProjectSettings(t *testing.T) {
 	first := c.object(t, "PATCH", "/statuses/"+status(p, "done"), obj{"after_id": ""}, "Status")
 	same(t, "first status", str(objects(c.object(t, "GET", path, nil, "ProjectDetail")["statuses"])[0], "id"), first["id"])
 
+	// Transitions.
+	c.call(t, "PUT", path+"/transitions", []obj{{"from_status_id": status(p, "todo"), "to_status_id": status(p, "in_progress"), "min_role": "member"},
+		{"from_status_id": nil, "to_status_id": status(p, "done"), "min_role": "admin"}}, "Transition[]")
+	issues.send(t, "POST", issuePath(issue)+"/move", obj{"status_id": status(p, "done")}).refused(t, 409, "transition")
+
 	// People.
 	w.admin.send(t, "PUT", path+"/members/"+w.callers[outsider].id, obj{"role": "member"}).refusedSomehow(t, 404, 422)
 	w.admin.send(t, "PUT", path+"/members/"+w.callers[member].id, obj{"role": "owner"}).refused(t, 422, "invalid")
@@ -401,6 +406,9 @@ func TestKeysOfTwoWorkspaces(t *testing.T) {
 	for _, ws := range []string{w.ws, w.ws2} {
 		p := c.object(t, "POST", "/workspaces/"+ws+"/projects", obj{"name": "Twin", "key": key}, "ProjectDetail")
 		ids[ws] = str(c.issue(t, p, nil), "id")
+	}
+	for ws, id := range ids {
+		same(t, "issue", str(c.getIssue(t, key+"-1?workspace_id="+ws), "id"), id)
 	}
 	same(t, "issue for somebody in one of them", str(w.callers[member].getIssue(t, key+"-1"), "id"), ids[w.ws])
 	c.send(t, "POST", "/workspaces/"+w.ws+"/projects", obj{"name": "Twin", "key": key}).refused(t, 409, "exists")

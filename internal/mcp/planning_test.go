@@ -140,6 +140,13 @@ func TestPageStatesThroughTools(t *testing.T) {
 		if text := use("update_page", map[string]any{"page_id": from, "replaced_by": ""}, true); strings.Contains(text, "replaced_by") {
 			t.Errorf("a page that holds again: %s", text)
 		}
+
+		guide := must(w.CreatePage(ctx, w.owner, w.p.SpaceID, service.NewPageInput{Title: "Guide", Body: ptr("## Setup\n\nOne\n\n## Use\n\nTwo\n")}))(t).ID
+		use("get_page", map[string]any{"page_id": guide, "outline": true}, true, `"outline":["## Setup","## Use"]`)
+		use("update_page", map[string]any{"page_id": guide, "edits": []map[string]any{{"old": "One", "new": "1"}}}, true)
+		use("update_page", map[string]any{"page_id": guide, "section": map[string]any{"heading": "Use", "text": "2"}}, true)
+		use("get_page", map[string]any{"page_id": guide, "section": "Use"}, true, `"section":{"heading":"## Use","text":"2"}`)
+		use("get_page", map[string]any{"page_id": guide}, true, `"body":"## Setup\\n\\n1\\n\\n## Use\\n\\n2\\n"`)
 	})
 }
 

@@ -424,7 +424,8 @@ func TestAgentAccount(t *testing.T) {
 	}
 }
 
-// TestCallsOfKeys: HTTP and MCP requests of an agent key are recorded.
+// TestCallsOfKeys: HTTP and MCP requests of an agent key are recorded, and the
+// key can be changed without a new secret.
 func TestCallsOfKeys(t *testing.T) {
 	t.Parallel()
 	w := getWorld(t)
@@ -454,6 +455,11 @@ func TestCallsOfKeys(t *testing.T) {
 	k := find(w.admin.list(t, "/me/api-keys?agents=true", "ApiKey[]"), "id", str(made, "id"))
 	same(t, "last use", []any{k["last_used_via"], k["last_used_client"], k["last_action"]}, []any{"mcp", "contract 1", "get_task"})
 	same(t, "last call", k["last_call"], calls[0])
+
+	out := w.admin.object(t, "PATCH", path, obj{"project_ids": []string{str(w.proj, "id")}, "expires_at": 9000000000000}, "ApiKey")
+	same(t, "limited key", []any{out["limited"], out["project_ids"], num(out["expires_at"])}, []any{true, []string{str(w.proj, "id")}, int64(9000000000000)})
+	out = w.admin.object(t, "PATCH", path, obj{"limited": false, "expires_at": 0, "own_names": false}, "ApiKey")
+	same(t, "key for everything", []any{out["limited"], out["expires_at"], out["own_names"]}, []any{false, nil, false})
 }
 
 func TestNotificationSettings(t *testing.T) {
