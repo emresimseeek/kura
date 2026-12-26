@@ -21,6 +21,9 @@ func registerAccount(r *router) {
 		out.Build = r.appBuild
 		return out, err
 	})
+	route(r, "GET", "/ready", "Get readiness", func(_ context.Context, _ service.Actor, _ *struct{}) (service.Readiness, error) {
+		return r.s.Readiness()
+	})
 	registerSignIn(r)
 
 	route(r, "GET", "/me", "Get my account", func(ctx context.Context, a service.Actor, _ *struct{}) (service.Account, error) {

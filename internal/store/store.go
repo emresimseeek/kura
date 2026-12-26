@@ -33,8 +33,9 @@ func init() { sqlx.BindDriver("sqlite", sqlx.QUESTION) }
 
 // DB is a connection pool. Queries use ? placeholders on both databases.
 type DB struct {
-	x       *sqlx.DB
-	Dialect Dialect
+	x        *sqlx.DB
+	pgConfig *pgx.ConnConfig
+	Dialect  Dialect
 	// Path is the database file, empty for PostgreSQL.
 	Path string
 }
@@ -81,7 +82,7 @@ func Open(ctx context.Context, databaseURL, dataDir string) (*DB, error) {
 		x.Close()
 		return nil, fmt.Errorf("connect to postgres: %w", err)
 	}
-	return &DB{x: x, Dialect: Postgres}, nil
+	return &DB{x: x, pgConfig: c, Dialect: Postgres}, nil
 }
 
 // maybeClosed reports whether a connection from the pool should be asked before
