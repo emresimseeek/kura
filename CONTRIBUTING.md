@@ -66,7 +66,25 @@ against, and has the commands for single tests and what a test must keep to.
   permissions live in `internal/service`.
 - Every endpoint has a test for success, invalid input and denied access.
 - Store and service tests pass on both databases.
-- Migrations only move forward. Never edit a released one.
+- Migrations only move forward. Never edit a released one. Every migration
+  must leave the previous release working against the new schema, because old
+  and new servers share one database during a change-over (CI checks this on
+  PostgreSQL in `old-release` with `TestOldRelease`):
+  - Add a column, table or index in one version and remove or stop using the
+    old one in a later version; do not drop or rename anything the previous
+    release still reads or writes.
+  - Do not add a required (`NOT NULL`) column without a `DEFAULT`.
+  - Build indexes on large tables without blocking writes (for example
+    `CREATE INDEX CONCURRENTLY` on PostgreSQL).
+  - Change many rows in batches instead of one large `UPDATE`.
+  - Current migrator limits (`internal/store/migrate.go`): each migration
+    file runs inside a single transaction, so statements PostgreSQL forbids
+    inside a transaction block (such as `CREATE INDEX CONCURRENTLY`) cannot
+    run in a migration file yet, and there is no separate batched backfill
+    step. `serve` and `migrate` ignore unknown newer entries in
+    `schema_migrations`, so an older release still starts on a newer schema,
+    but `backup` (on PostgreSQL) and `backup --check` refuse databases whose
+    latest migration version they do not know.
 - Interface texts exist in English and Turkish.
 - Test data is made up.
 - Pin every dependency to an exact version, without `^` or `~`, and images and
