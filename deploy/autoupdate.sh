@@ -144,12 +144,35 @@ else
 	have_mkdir_lock=1
 fi
 
+# Compose reads an override file by itself only as long as nobody names one with -f.
+compose_in() {
+	in_dir=$1
+	shift
+	for in_file in "$in_dir/compose.override.yaml" "$in_dir/compose.override.yml"; do
+		if [ -f "$in_file" ]; then
+			docker compose --project-directory "$in_dir" -f "$in_dir/compose.yaml" -f "$in_file" "$@"
+			return
+		fi
+	done
+	docker compose --project-directory "$in_dir" -f "$in_dir/compose.yaml" "$@"
+}
+
+# with_env NAME=VALUE ... -- COMMAND runs a function of this script with these settings.
+with_env() (
+	while [ "$1" != "--" ]; do
+		export "$1"
+		shift
+	done
+	shift
+	"$@"
+)
+
 compose() {
-	docker compose --project-directory "$dir" -f "$compose_file" "$@"
+	compose_in "$dir" "$@"
 }
 
 runner_compose() {
-	docker compose --project-directory "$runner_dir" -f "$runner_dir/compose.yaml" "$@"
+	compose_in "$runner_dir" "$@"
 }
 
 is_running() {
@@ -186,8 +209,8 @@ active_bg_slot() {
 	green_addr=${green_upstream:-kura-green:8080}
 	blue_re=$(printf '%s' "$blue_addr" | sed 's/[][\\.^$*+?(){}|]/\\&/g')
 	green_re=$(printf '%s' "$green_addr" | sed 's/[][\\.^$*+?(){}|]/\\&/g')
-	bh=$(grep -Ec "^[[:space:]]*reverse_proxy[[:space:]]+${blue_re}([[:space:]{]|$)" "$up" || true)
-	gh=$(grep -Ec "^[[:space:]]*reverse_proxy[[:space:]]+${green_re}([[:space:]{]|$)" "$up" || true)
+	bh=$(grep -Ec "^[[:space:]]*(reverse_proxy|to)[[:space:]]+${blue_re}([[:space:]{]|$)" "$up" || true)
+	gh=$(grep -Ec "^[[:space:]]*(reverse_proxy|to)[[:space:]]+${green_re}([[:space:]{]|$)" "$up" || true)
 	if [ "$bh" -eq 1 ] && [ "$gh" -eq 0 ]; then
 		printf 'blue\n'
 	elif [ "$gh" -eq 1 ] && [ "$bh" -eq 0 ]; then
@@ -688,8 +711,8 @@ update_runners() {
 			pull_list=$rsvc
 			[ "$has_builder" -eq 1 ] && pull_list="$pull_list $bsvc"
 			[ "$has_proxy" -eq 1 ] && pull_list="$pull_list $psvc"
-			if ! env KURA_VERSION="$ver" KURA_RUNNER_DIGEST="$r_dig" KURA_BUILDER_DIGEST="$b_dig" \
-				docker compose --project-directory "$runner_dir" -f "$runner_dir/compose.yaml" pull $pull_list; then
+			if ! with_env KURA_VERSION="$ver" KURA_RUNNER_DIGEST="$r_dig" KURA_BUILDER_DIGEST="$b_dig" -- \
+				runner_compose pull $pull_list; then
 				warn "failed to pull images for $rsvc"
 				env_ok=0
 				continue
@@ -700,9 +723,8 @@ update_runners() {
 				env_ok=0
 				continue
 			fi
-			if ! env KURA_VERSION="$ver" KURA_RUNNER_DIGEST="$r_dig" KURA_BUILDER_DIGEST="$b_dig" \
-				docker compose --project-directory "$runner_dir" -f "$runner_dir/compose.yaml" \
-				up -d --no-deps --no-recreate --scale "${rsvc}=2" "$rsvc"; then
+			if ! with_env KURA_VERSION="$ver" KURA_RUNNER_DIGEST="$r_dig" KURA_BUILDER_DIGEST="$b_dig" -- \
+				runner_compose up -d --no-deps --no-recreate --scale "${rsvc}=2" "$rsvc"; then
 				warn "failed to start new $rsvc container"
 				env_ok=0
 				continue
@@ -739,9 +761,8 @@ update_runners() {
 		[ "$has_builder" -eq 1 ] && up_bp="$up_bp $bsvc"
 		[ "$has_proxy" -eq 1 ] && up_bp="$up_bp $psvc"
 		if [ -n "$up_bp" ]; then
-			if ! env KURA_VERSION="$ver" KURA_RUNNER_DIGEST="$r_dig" KURA_BUILDER_DIGEST="$b_dig" \
-				docker compose --project-directory "$runner_dir" -f "$runner_dir/compose.yaml" \
-				up -d --no-deps $up_bp; then
+			if ! with_env KURA_VERSION="$ver" KURA_RUNNER_DIGEST="$r_dig" KURA_BUILDER_DIGEST="$b_dig" -- \
+				runner_compose up -d --no-deps $up_bp; then
 				warn "failed to recreate $up_bp"
 				env_ok=0
 			fi
@@ -792,8 +813,8 @@ do_rollback() {
 	else
 		save_env_var "$dir" KURA_DIGEST "" 1 || :
 	fi
-	if env KURA_VERSION="$st_old_ver" KURA_DIGEST="$old_dig_ref" \
-		docker compose --project-directory "$dir" -f "$compose_file" up -d --no-deps --force-recreate kura &&
+	if with_env KURA_VERSION="$st_old_ver" KURA_DIGEST="$old_dig_ref" -- \
+		compose up -d --no-deps --force-recreate kura &&
 		wait_single_ready kura; then
 		add_rejected "$st_target_ver"
 		report_state "kura" "" "rolled-back" "$st_target_ver" "$reason"
@@ -1079,8 +1100,8 @@ fi
 
 # Single-container update: pull first, record state, stop, start new version, wait ready, watch 5 minutes.
 target_dig_ref="@$target_digest"
-if ! env KURA_VERSION="$target_ver" KURA_DIGEST="$target_dig_ref" \
-	docker compose --project-directory "$dir" -f "$compose_file" pull kura; then
+if ! with_env KURA_VERSION="$target_ver" KURA_DIGEST="$target_dig_ref" -- \
+	compose pull kura; then
 	report_state kura "" "failed" "$target_ver" "image pull failed; previous version stays running"
 	die "pull failed for $target_ver; keeping current version"
 fi
@@ -1092,15 +1113,15 @@ compose stop kura || :
 if ! save_env_var "$dir" KURA_VERSION "$target_ver" 0 || ! save_env_var "$dir" KURA_DIGEST "$target_dig_ref" 0; then
 	old_dig_ref=""
 	valid_digest "$old_digest" && old_dig_ref="@$old_digest"
-	env KURA_VERSION="$running_ver" KURA_DIGEST="$old_dig_ref" \
-		docker compose --project-directory "$dir" -f "$compose_file" up -d --no-deps --force-recreate kura >/dev/null 2>&1 || :
+	with_env KURA_VERSION="$running_ver" KURA_DIGEST="$old_dig_ref" -- \
+		compose up -d --no-deps --force-recreate kura >/dev/null 2>&1 || :
 	rm -f "$state_file"
 	report_state kura "" "failed" "$target_ver" "could not update .env"
 	die "could not update .env for $target_ver"
 fi
 
-if ! env KURA_VERSION="$target_ver" KURA_DIGEST="$target_dig_ref" \
-	docker compose --project-directory "$dir" -f "$compose_file" up -d --no-deps --force-recreate kura; then
+if ! with_env KURA_VERSION="$target_ver" KURA_DIGEST="$target_dig_ref" -- \
+	compose up -d --no-deps --force-recreate kura; then
 	do_rollback "failed to start new container" || :
 	exit 1
 fi

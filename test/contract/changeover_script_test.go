@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"testing"
@@ -502,6 +503,43 @@ esac
 		}
 		if !strings.Contains(readFile(t, logFile), "pull kura-green") {
 			t.Fatalf("expected pull in log")
+		}
+	})
+
+	t.Run("keeps the lines of the person, their override file and a database elsewhere", func(t *testing.T) {
+		dir := copyDeploy(t)
+		state := t.TempDir()
+		bin, log := makeFakeDocker(t, state)
+		compose := readFile(t, filepath.Join(dir, "compose.yaml"))
+		without := regexp.MustCompile(`(?m)^  db:\n(    .*\n)+`).ReplaceAllString(compose, "")
+		for name, content := range map[string]string{
+			filepath.Join(dir, "compose.yaml"):          without,
+			filepath.Join(dir, "compose.override.yaml"): "services: {}\n",
+			filepath.Join(state, "running"):             "kura-blue\n",
+			filepath.Join(dir, ".env"):                  "COMPOSE_PROFILES=blue\n",
+			filepath.Join(state, "upstream.caddy"):      "# mine\nto 127.0.0.1:8090\nheader_up X-Mine 127.0.0.1:8090\n",
+		} {
+			if err := os.WriteFile(name, []byte(content), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		writeProgram(t, filepath.Join(bin, "curl"), []byte("#!/bin/sh\nprintf '{\"ready\":true}\\n'\n"))
+		up := filepath.Join(state, "upstream.caddy")
+		out, err := run(t, dir, bin, state, nil, "--no-pull", "--upstream-file", up, "--caddy-reload", "true",
+			"--blue-upstream", "127.0.0.1:8090", "--green-upstream", "127.0.0.1:8091", "2.4.3")
+		if err != nil {
+			t.Fatalf("change over failed: %v\n%s", err, out)
+		}
+		if got, want := readFile(t, up), "# mine\nto 127.0.0.1:8091\nheader_up X-Mine 127.0.0.1:8090\n"; got != want {
+			t.Errorf("upstream file = %q, want %q", got, want)
+		}
+		if got := readFile(t, filepath.Join(dir, ".env")); !strings.Contains(got, "COMPOSE_PROFILES=green\n") {
+			t.Errorf(".env = %q, want the new place", got)
+		}
+		for line := range strings.Lines(readFile(t, log)) {
+			if !strings.Contains(line, "compose.override.yaml") {
+				t.Errorf("Compose was called without the override file: %s", line)
+			}
 		}
 	})
 

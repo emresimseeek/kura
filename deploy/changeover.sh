@@ -13,7 +13,7 @@
 #   --no-pull              Skip pulling the target image before starting it
 #   --dir PATH             Directory holding compose.yaml and caddy/ (default: script dir)
 #   --digest sha256:HEX    Pin the target image to this manifest digest
-#   --upstream-file PATH   Caddy upstream file (default: DIR/caddy/upstream.caddy)
+#   --upstream-file PATH   Caddy file with the line "reverse_proxy ADDR" or "to ADDR" (default: DIR/caddy/upstream.caddy)
 #   --caddy-reload CMD     Reload command for Caddy running on the host (e.g. "sudo systemctl reload caddy")
 #   --blue-upstream ADDR   Upstream address for kura-blue (default: kura-blue:8080)
 #   --green-upstream ADDR  Upstream address for kura-green (default: kura-green:8080)
@@ -146,6 +146,14 @@ done
 [ "$blue_upstream" != "$green_upstream" ] || die "--blue-upstream and --green-upstream must differ"
 
 compose_file="$dir/compose.yaml"
+# Compose reads this file by itself only as long as nobody names one with -f.
+override_file=""
+for f in "$dir/compose.override.yaml" "$dir/compose.override.yml"; do
+	if [ -f "$f" ]; then
+		override_file=$f
+		break
+	fi
+done
 host_caddy=0
 if [ -n "$caddy_reload" ]; then
 	host_caddy=1
@@ -214,7 +222,11 @@ have_lock=1
 printf '%s\n' "$$" >"$lock_dir/pid"
 
 compose() {
-	docker compose --project-directory "$dir" -f "$compose_file" "$@"
+	if [ -n "$override_file" ]; then
+		docker compose --project-directory "$dir" -f "$compose_file" -f "$override_file" "$@"
+	else
+		docker compose --project-directory "$dir" -f "$compose_file" "$@"
+	fi
 }
 
 is_running() {
@@ -345,8 +357,8 @@ escape_re() {
 
 blue_re=$(escape_re "$blue_upstream")
 green_re=$(escape_re "$green_upstream")
-blue_hits=$(grep -Ec "^[[:space:]]*reverse_proxy[[:space:]]+${blue_re}([[:space:]{]|$)" "$upstream" || true)
-green_hits=$(grep -Ec "^[[:space:]]*reverse_proxy[[:space:]]+${green_re}([[:space:]{]|$)" "$upstream" || true)
+blue_hits=$(grep -Ec "^[[:space:]]*(reverse_proxy|to)[[:space:]]+${blue_re}([[:space:]{]|$)" "$upstream" || true)
+green_hits=$(grep -Ec "^[[:space:]]*(reverse_proxy|to)[[:space:]]+${green_re}([[:space:]{]|$)" "$upstream" || true)
 
 if [ "$blue_hits" -eq 1 ] && [ "$green_hits" -eq 0 ]; then
 	old_slot=blue
@@ -361,7 +373,7 @@ elif [ "$green_hits" -eq 1 ] && [ "$blue_hits" -eq 0 ]; then
 	new_digest_var=KURA_BLUE_DIGEST
 	new_upstream=$blue_upstream
 else
-	die "$upstream must contain exactly one reverse_proxy line for $blue_upstream or $green_upstream"
+	die "$upstream must contain exactly one line "reverse_proxy ADDR" or "to ADDR" with $blue_upstream or $green_upstream"
 fi
 
 old_service="kura-$old_slot"
@@ -370,7 +382,10 @@ new_service="kura-$new_slot"
 if [ "$host_caddy" -eq 0 ]; then
 	is_running proxy || die "proxy is not running; start it with: docker compose -f \"$compose_file\" --profile $old_slot up -d"
 fi
-is_running db || die "db is not running; start it with: docker compose -f \"$compose_file\" --profile $old_slot up -d"
+# A database of its own may run elsewhere; then the file has no such service.
+if awk '/^[^ #]/ { in_services = /^services:/ } in_services && /^  db:/ { found = 1 } END { exit !found }' "$compose_file"; then
+	is_running db || die "db is not running; start it with: docker compose -f \"$compose_file\" --profile $old_slot up -d"
+fi
 
 digest_ref=""
 if [ -n "$digest" ]; then
@@ -392,12 +407,16 @@ else
 	fi
 	if [ "$no_pull" -eq 0 ]; then
 		printf 'Pulling %s (%s)...\n' "$new_service" "$version"
-		env "$new_var=$version" "$new_digest_var=$digest_ref" docker compose --project-directory "$dir" -f "$compose_file" \
-			--profile "$new_slot" pull "$new_service"
+		(
+			export "$new_var=$version" "$new_digest_var=$digest_ref"
+			compose --profile "$new_slot" pull "$new_service"
+		)
 	fi
 	printf 'Starting %s (%s) beside %s...\n' "$new_service" "$version" "$old_service"
-	env "$new_var=$version" "$new_digest_var=$digest_ref" docker compose --project-directory "$dir" -f "$compose_file" \
-		--profile "$new_slot" up -d --no-deps --force-recreate "$new_service"
+	(
+		export "$new_var=$version" "$new_digest_var=$digest_ref"
+		compose --profile "$new_slot" up -d --no-deps --force-recreate "$new_service"
+	)
 	if [ "$host_caddy" -eq 1 ]; then
 		printf 'Waiting for http://%s/api/v1/ready (limit %ss)...\n' "$new_upstream" "$timeout"
 	else
@@ -417,27 +436,20 @@ fi
 bak_upstream="$upstream_dir/.upstream.caddy.bak.$$"
 tmp_upstream="$upstream_dir/.upstream.caddy.tmp.$$"
 
-upstream_content="# active: ${new_service} (${label})
-reverse_proxy ${new_upstream} {
-	lb_try_duration 10s
-	fail_duration 1s
-	health_uri /api/v1/ready
-	health_interval 5s
-	# Stay below Kura's 2-minute idle timeout to avoid reuse races on POST.
-	transport http {
-		keepalive 90s
-	}
-}
-"
+# Only the address changes, so whatever else stands in the file stays.
+if [ "$new_slot" = blue ]; then old_re=$green_re; else old_re=$blue_re; fi
+upstream_content=$(sed -E \
+	-e "s/^([[:space:]]*(reverse_proxy|to)[[:space:]]+)${old_re}([[:space:]{]|\$)/\\1${new_upstream}\\3/" \
+	-e "s/^# active: .*/# active: ${new_service} (${label})/" "$upstream")
 
 if [ "$use_sudo" -eq 1 ]; then
 	sudo cp -p "$upstream" "$bak_upstream"
-	printf '%s' "$upstream_content" | sudo tee "$tmp_upstream" >/dev/null
+	printf '%s\n' "$upstream_content" | sudo tee "$tmp_upstream" >/dev/null
 	sudo chmod 644 "$tmp_upstream"
 	sudo mv -f "$tmp_upstream" "$upstream"
 else
 	cp -p "$upstream" "$bak_upstream"
-	printf '%s' "$upstream_content" >"$tmp_upstream"
+	printf '%s\n' "$upstream_content" >"$tmp_upstream"
 	chmod 644 "$tmp_upstream"
 	mv -f "$tmp_upstream" "$upstream"
 fi
@@ -482,6 +494,11 @@ if [ "$rollback" -eq 0 ]; then
 			env_ok=0
 		fi
 	fi
+fi
+
+# Whoever names the place there gets it with "docker compose up -d" as well.
+if [ -f "$dir/.env" ] && grep -qx "COMPOSE_PROFILES=$old_slot" "$dir/.env"; then
+	save_env_var COMPOSE_PROFILES "$new_slot" 1 || env_ok=0
 fi
 
 if [ "$keep_old" -eq 1 ]; then

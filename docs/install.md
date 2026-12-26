@@ -627,6 +627,13 @@ running on the host instead of in a container: `--upstream-file PATH`,
 `--caddy-reload CMD` (include `sudo` when needed), `--blue-upstream ADDR`, and
 `--green-upstream ADDR`.
 
+Your own settings stay. In the upstream file the script changes only the address
+in the line `reverse_proxy ADDR` or `to ADDR`, so that file may also hold just
+`to 127.0.0.1:8090` for an `import` inside your own `reverse_proxy` block. A
+`compose.override.yaml` beside `compose.yaml` is used. A database that runs
+elsewhere is fine: leave the service `db` out. When `.env` names the active place
+in `COMPOSE_PROFILES`, the script keeps it up to date.
+
 **What happens during the switch:**
 
 - **Live connections (`/api/v1/live`):** Caddy closes WebSockets on reload
@@ -695,8 +702,9 @@ access to your server, and Kura itself never receives access to Docker.
 
 **How to switch it on:**
 
-1. Copy `autoupdate.sh`, `kura-autoupdate.service`, and `kura-autoupdate.timer`
-   onto the host. Adjust `WorkingDirectory` and `ExecStart` in the service unit
+1. Copy `autoupdate.sh`, `changeover.sh` (for blue-green), `kura-autoupdate.service`,
+   and `kura-autoupdate.timer` onto the host. The service runs as root unless you
+   name a user who may use Docker and, with Caddy on the host, change its files. Adjust `WorkingDirectory` and `ExecStart` in the service unit
    for your Compose directory (pass `--runner-dir PATH` to update a paired
    runner on the same host, and `--upstream-file` / `--caddy-reload` /
    `--blue-upstream` / `--green-upstream` when Caddy runs on the host).
