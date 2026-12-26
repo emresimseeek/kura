@@ -411,7 +411,11 @@ func TestToolsAccess(t *testing.T) {
 			// Two programs share a key and are told apart, also behind kura mcp.
 			agent := str(w.admin.object(t, "POST", "/workspaces/"+w.ws+"/agents", obj{"name": "Shared " + letters(4)}, "Member"), "user", "id")
 			key := w.admin.key(t, "shared key", obj{"user_id": agent})
-			first, second := key.toolsOf(t, way, "codex-mcp-client").use(t, "whoami", nil), key.toolsOf(t, way, "opencode").use(t, "whoami", nil)
+			codexTool, openCodeTool := key.toolsOf(t, way, "codex-mcp-client"), key.toolsOf(t, way, "opencode")
+			same(t, "reading before writing", openCodeTool.use(t, "whoami", nil)["id"], agent)
+			codexTool.use(t, "mark_notifications_read", obj{"all": true})
+			openCodeTool.use(t, "mark_notifications_read", obj{"all": true})
+			first, second := codexTool.use(t, "whoami", nil), openCodeTool.use(t, "whoami", nil)
 			same(t, "the first program", first["id"], agent)
 			// In a workspace that already has an "OpenCode", the name says whose it is.
 			name, _, _ := strings.Cut(str(second, "name"), " · ")
@@ -612,17 +616,20 @@ func TestMarkNotificationsRead(t *testing.T) {
 			// Program isolation with one shared key: claude-code and codex get separate accounts.
 			claude := oneWrite.toolsOf(t, way, "claude-code")
 			codex := oneWrite.toolsOf(t, way, "codex-mcp-client")
+			claude.use(t, "mark_notifications_read", obj{"ids": []string{"none"}})
+			codex.use(t, "mark_notifications_read", obj{"ids": []string{"none"}})
 			claudeID := str(claude.use(t, "whoami", nil), "id")
 			codexID := str(codex.use(t, "whoami", nil), "id")
-			if claudeID != codexID {
-				w.admin.issue(t, p, obj{"assignee_id": claudeID})
-				w.admin.issue(t, p, obj{"assignee_id": codexID})
-				codexNews := objects(codex.use(t, "list_notifications", obj{"unread": true})["notifications"])
-				if len(codexNews) > 0 {
-					codexNoteID := str(codexNews[0], "id")
-					claude.use(t, "mark_notifications_read", obj{"ids": []string{codexNoteID}})
-					same(t, "codex notification still unread", num(codex.use(t, "list_notifications", obj{"unread": true}), "unread"), len(codexNews))
-				}
+			if claudeID == codexID {
+				t.Fatalf("expected distinct program accounts for claude-code and codex, both got %s", claudeID)
+			}
+			w.admin.issue(t, p, obj{"assignee_id": claudeID})
+			w.admin.issue(t, p, obj{"assignee_id": codexID})
+			codexNews := objects(codex.use(t, "list_notifications", obj{"unread": true})["notifications"])
+			if len(codexNews) > 0 {
+				codexNoteID := str(codexNews[0], "id")
+				claude.use(t, "mark_notifications_read", obj{"ids": []string{codexNoteID}})
+				same(t, "codex notification still unread", num(codex.use(t, "list_notifications", obj{"unread": true}), "unread"), len(codexNews))
 			}
 
 			// Passing other agent's and admin's IDs leaves them untouched.

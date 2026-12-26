@@ -228,6 +228,8 @@ func TestMarkNotificationsReadThroughTools(t *testing.T) {
 		}
 		claude := dial("claude-code")
 		codex := dial("codex-mcp-client")
+		uses(t, claude)("mark_notifications_read", map[string]any{"all": true}, true)
+		uses(t, codex)("mark_notifications_read", map[string]any{"all": true}, true)
 		cName := claude.whoami().Name
 		xName := codex.whoami().Name
 		var cID, xID string
