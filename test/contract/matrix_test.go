@@ -197,6 +197,10 @@ var cases = map[string]func(x *env) request{
 		x.question(x.t)
 		return get(x.wsPath() + "/needs-you")
 	},
+	"GET /workspaces/{id}/conversations": func(x *env) request {
+		x.question(x.t)
+		return get(x.wsPath() + "/conversations")
+	},
 	"GET /workspaces/{id}/report": func(x *env) request {
 		x.question(x.t)
 		return get(x.wsPath() + "/report")

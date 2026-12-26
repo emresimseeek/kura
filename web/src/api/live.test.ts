@@ -28,7 +28,7 @@ describe("staleKeys", () => {
     ).toEqual([keys.projectTalks("p")]);
   });
 
-  it("refreshes needs you, talks, and kept questions for standalone question events", () => {
+  it("refreshes needs you, conversations, talks, and kept questions for standalone question events", () => {
     for (const kind of [
       "question.updated",
       "question.answered",
@@ -43,6 +43,7 @@ describe("staleKeys", () => {
     ]) {
       expect(staleKeys({ kind, workspace_id: "w", project_id: "p" })).toEqual([
         keys.needsYou("w"),
+        keys.conversations("w"),
         ["question"],
         keys.projectTalks("p"),
       ]);
