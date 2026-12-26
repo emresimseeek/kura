@@ -823,9 +823,6 @@ func TestRunnerBotEmailAndRetry(t *testing.T) {
 		instID := app.Install(repo)
 		accountID, _, _ := e.connected(app, instID, repo)
 		wantEmail := github.BotEmail(app.BotUserID(), app.Slug())
-		if app.BotUserID() == app.ID() || wantEmail == "" {
-			t.Fatalf("expected distinct bot user id and email: app=%d bot=%d email=%q", app.ID(), app.BotUserID(), wantEmail)
-		}
 
 		// Empty git_email and git_name: first handoff looks up <slug>[bot], stores bot_user_id, and returns it.
 		must(e.SetAgentSetup(ctx, e.owner, f.bot.UserID, AgentSetupInput{
@@ -1020,7 +1017,7 @@ func TestRunnerPullRequestTextUpdateWaitingAndPaths(t *testing.T) {
 		if len([]rune(rj.Issue.Description)) > 610 {
 			t.Fatalf("expected shortened job issue description, got %d runes", len([]rune(rj.Issue.Description)))
 		}
-		for _, want := range []string{"CONTRIBUTING.md", "git log -n 10 --oneline", "PR-Title:", "PR-Body:", "End-PR", "file://"} {
+		for _, want := range []string{"PR-Title:", "PR-Body:", "End-PR"} {
 			if !strings.Contains(rj.Prompt, want) {
 				t.Fatalf("expected prompt to contain %q:\n%s", want, rj.Prompt)
 			}

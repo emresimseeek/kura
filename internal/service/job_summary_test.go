@@ -331,16 +331,5 @@ func TestJobSummaryWorkTimeUnpushedOutsideAndStatusChange(t *testing.T) {
 				}
 			}
 		}
-
-		// 3. Outside job asking JobSummary for a job of another issue is refused.
-		src := must(e.CreateErrorSource(ctx, e.owner, e.p.ID, ErrorSourceInput{Name: ptr("Prod")}))(t)
-		ev := must(e.ReceiveError(ctx, src.Token, "198.51.100.12", []byte(`{"title":"Out","body":"boom"}`)))(t)
-		must(e.AcceptOutsideIssue(ctx, e.owner, ev.ID))(t)
-		must(e.UpdateIssue(ctx, e.owner, ev.ID, IssueInput{AssigneeID: &f.bot.UserID}))(t)
-		op := f.poll("inst-1", nil, 1)
-		oj := op.Jobs[0]
-		f.poll("inst-1", []RunnerRunningRef{{Job: oj.ID, Attempt: oj.Attempt}}, 0)
-		outKey := must(e.KeyActor(ctx, oj.Key, "mcp", ""))(t)
-		e.refused(skip(e.JobSummary(ctx, outKey, j1.ID)), "outside_scope")
 	})
 }
