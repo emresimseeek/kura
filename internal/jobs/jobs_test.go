@@ -102,7 +102,8 @@ func (w *world) ok(err error) {
 	}
 }
 
-// start runs the background work until stop.
+// start runs the background work until stop. A webhook whose answer is not there
+// yet when the server ends is sent again later, so stop lets the answer arrive.
 func (w *world) start() {
 	ctx, cancel := context.WithCancel(w.t.Context())
 	done := make(chan struct{})
@@ -111,6 +112,7 @@ func (w *world) start() {
 		jobs.RunWithoutLock(ctx, w.Service)
 	}()
 	w.stop = func() {
+		synctest.Wait()
 		cancel()
 		<-done
 	}
