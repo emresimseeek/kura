@@ -47,7 +47,7 @@ at most 200, and fewer items than `limit` mean the end.
 | History, activity, notifications, audit log, deliveries, revisions, keys, calls of a key, sessions, invitations | Newest first |
 | Projects, statuses, types, fields, sprints, releases, templates, issue templates, pages | `rank` |
 | Workspaces, members, people, labels, filters, workspace standards | Name |
-| Search | Relevance, at most 50 |
+| Search | Number/key hits, title matches, open before finished, newer first, replaced pages last; at most 50, `X-Total-Count` up to `1000+` |
 
 ### Errors
 
@@ -1582,6 +1582,18 @@ parts together to get the whole. It is what people wrote, so show it as text and
 `state`, `confirmed` and `replaced_by` are those of a page, and replaced pages come after all other hits.
 There is no `passage` when the title says it all, or when the issue was found by its key or number. The title
 of a comment is that of its issue or page and has no parts.
+
+Each issue or page appears at most once: when a match is in a comment, the issue or page is returned with the
+winning comment's `passage`. With `kind=comment`, hits stay comments, at most one per issue or page. With
+`kind=issue` or `kind=page`, matches in comments of that issue or page fold into it as well.
+After key and number hits, results are ordered by matches in the title (all query words before some, then
+text-only or comment matches), open issues before finished ones, and newer before older by last text change;
+replaced pages stay last.
+
+When up to 5,000 documents match the text query in the workspace, all matches are ranked; above 5,000, the
+search walks back from the newest matching readable documents (stopping at 200) and separately looks up up to
+200 readable matches in titles so old titled items are not lost. The response header `X-Total-Count` gives
+the number of readable matching results up to `1000`, and `1000+` above it.
 
 A key or number query (`213`, `#213`, `KUR-213`, and prefixes such as `21`, `#21` or `KUR-21`) looks up
 issues by `(project_id, number)` and former keys of moved issues and renamed projects. Exact matches come

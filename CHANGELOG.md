@@ -10,6 +10,10 @@ All notable changes are listed here. The format follows
 
 - New **Conversations** page (`/w/$slug/conversations`) brings questions, plans, and agent-to-agent messages together in one split view with **Waiting for you**, **Waiting for an answer**, and **Finished** tabs, project/person filters, cursor pagination, keyboard shortcuts (`J`/`K` and `1`–`4`), draft preservation, and live updates. Adds `GET /workspaces/{id}/conversations`, `GET /conversations/{id}`, and MCP tool `list_conversations`.
 
+### Changed
+
+- Search now returns each issue or page once (folding matching comments in with the winning comment's passage; `kind=comment` keeps at most one comment per issue or page), orders key/number hits first, then title matches (all words before some, then text-only), open before finished issues, newer first, and replaced pages last, bounds large queries (>5,000 matches) to the newest 200 readable matches plus up to 200 title matches so old titled items are not lost, and caps totals at `1000` / `1000+` (`X-Total-Count` header on REST, `total` on MCP, with `cut` shown only when another page exists).
+
 ### Fixed
 
 - When Kura stops, open `/api/v1/runner/poll` and `/api/v1/wake/poll` requests
