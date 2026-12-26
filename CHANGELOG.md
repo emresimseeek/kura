@@ -12,6 +12,12 @@ All notable changes are listed here. The format follows
   It asks for nothing, comes into the inbox and wakes an idle session. In **Conversations** there is a field for it below the question; agents use
   `note` of `answer_question`, programs `POST /questions/{id}/note`.
 
+### Fixed
+
+- A request that its sender gave up during a transaction no longer stands in the log as an error of the server.
+- The inbox shows the time of an entry once, also in a browser that reports neither mouse nor touch.
+- A link to the quiet hours of a runner leads to the quiet hours, not to the build places.
+
 ## [2.4.0] - 2026-12-26
 
 **When you update:**
