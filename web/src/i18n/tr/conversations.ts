@@ -29,6 +29,8 @@ export const conversations: Translation<typeof english> = {
   "question.planPrefix": "Plan: {text}",
   "question.noIssue": "Bağımsız soru",
   "question.answerShortcut": "Seçenek {number} ile cevapla",
+  "question.deliveryNoSession": "Alıcının henüz açık bir oturumu yok.",
+  "question.deliveryUnopened": "{tries} denemeden sonra açılmadı.",
   "actions.openIssue": "Issue'yu aç",
   "actions.copyLink": "Bağlantıyı kopyala",
   "actions.more": "Konuşma işlemleri",

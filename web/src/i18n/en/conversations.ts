@@ -26,6 +26,8 @@ export const conversations = {
   "question.planPrefix": "Plan: {text}",
   "question.noIssue": "Standalone question",
   "question.answerShortcut": "Answer option {number}",
+  "question.deliveryNoSession": "No open session of the receiver yet.",
+  "question.deliveryUnopened": "Not opened after {tries} tries.",
   "actions.openIssue": "Open issue",
   "actions.copyLink": "Copy link",
   "actions.more": "Conversation actions",

@@ -1056,6 +1056,11 @@ export interface QuestionText {
   created_at: number;
 }
 
+export interface QuestionDelivery {
+  state: "no_session" | "unopened";
+  tries?: number;
+}
+
 export interface Question {
   id: string;
   issue_id: string | null;
@@ -1078,6 +1083,7 @@ export interface Question {
   passed_on_by?: string | null;
   to_user_id?: string | null;
   holds?: boolean;
+  delivery?: QuestionDelivery | null;
   waits_for_asker?: boolean;
   seen_at?: number | null;
   seen_by?: string | null;
