@@ -147,6 +147,9 @@ func TestSprintAndReports(t *testing.T) {
 	publish := answerOf("POST /projects/{id}/releases/publish")
 	first := c.object(t, "POST", path+"/releases/publish", obj{"name": "1.1", "issue_keys": []any{inSprint["key"], "NOPE-1"}}, publish)
 	same(t, "published", []any{first["published"], first["state"], num(first, "issue_count"), first["skipped"]}, []any{true, "released", 1, []any{"NOPE-1"}})
+	two := c.object(t, "POST", path+"/sprints", obj{"name": "Two"}, "Sprint")
+	same(t, "closed sprint", c.object(t, "POST", "/sprints/"+str(one, "id")+"/close", obj{"move_open_to": two["id"]}, "Sprint")["state"], "closed")
+	same(t, "sprint of the open issue", c.getIssue(t, str(inSprint, "id"))["sprint_id"], two["id"])
 }
 
 func TestWiki(t *testing.T) {
