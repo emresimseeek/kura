@@ -1157,3 +1157,217 @@ func TestPersonalTeamsIsolationAndLimits(t *testing.T) {
 		}
 	})
 }
+
+func TestTeamLimitStatusNoticeAndPrivacy(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		f := e.runnerSetup("QuotaBox", worksForMembers)
+		e.sql(`UPDATE users SET time_zone = 'Europe/Istanbul' WHERE id = ?`, e.owner.UserID)
+		other := e.join("Mia Reader", "member")
+		leadNode := must(e.CreateTeamNode(ctx, e.owner, e.p.ID, TeamNodeInput{Role: "Lead", AgentID: f.bot.UserID}))(t)
+		helper := e.runnerAgent(e.owner, "HelperBot")
+		must(e.SetAgentSetup(ctx, e.owner, helper.UserID, AgentSetupInput{
+			RunnerID: &f.runner.ID, Program: "codex", WorksFor: worksForMembers, WorksForAgents: &[]string{f.bot.UserID}, Enabled: true,
+		}))(t)
+		must(e.CreateTeamNode(ctx, e.owner, e.p.ID, TeamNodeInput{Role: "Helper", AgentID: helper.UserID, ParentID: &leadNode.ID}))(t)
+		must(e.SetAgentSetup(ctx, e.owner, f.bot.UserID, AgentSetupInput{
+			RunnerID: &f.runner.ID, Program: "codex", WorksFor: worksForMembers, WorksForAgents: &[]string{helper.UserID},
+			MaxJobTokens: ptr(int64(1000)), MaxDayTokens: ptr(int64(150)), Enabled: true,
+		}))(t)
+		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{AgentsMonthTokens: ptr(int64(400))}))(t)
+
+		// Set clock before Istanbul midnight (20:00Z = 23:00+03:00).
+		f.now = time.Date(2026, 12, 25, 20, 0, 0, 0, time.UTC)
+		wantResume := time.Date(2026, 12, 25, 21, 0, 0, 0, time.UTC).UnixMilli()
+		f.poll("inst-collab", nil, 1)
+
+		// First job spends 150 tokens and hits the daily limit; second and third jobs wait behind it.
+		is1 := e.issue("First job", IssueInput{AssigneeID: &f.bot.UserID})
+		poll := f.poll("inst-collab", nil, 1)
+		if len(poll.Jobs) != 1 || poll.Jobs[0].Issue.ID != is1.ID {
+			t.Fatalf("expected job1, got %+v", poll.Jobs)
+		}
+		j1 := poll.Jobs[0]
+		f.poll("inst-collab", []RunnerRunningRef{{Job: j1.ID, Attempt: j1.Attempt}}, 0)
+		e.refused(e.RunnerSteps(ctx, f.ra, j1.ID, RunnerStepsInput{
+			Attempt: j1.Attempt,
+			Usage:   []UsageLine{{Model: "m1", Tokens: Tokens{Input: 100, Output: 50}}},
+		}), codeStopped)
+
+		is2 := e.issue("Second job", IssueInput{AssigneeID: &f.bot.UserID})
+		e.issue("Third job", IssueInput{AssigneeID: &f.bot.UserID})
+		e.pollTimeout = 5 * time.Millisecond
+		if p := f.poll("inst-collab", nil, 3); len(p.Jobs) != 0 {
+			t.Fatalf("expected no jobs handed out at daily limit, got %d", len(p.Jobs))
+		}
+
+		// team_status shows daily limit, numbers, resume timestamp and waiting count instead of "free".
+		st := must(e.TeamStatus(ctx, e.owner, e.p.ID))(t)
+		var leadStatus TeamMemberStatus
+		for _, m := range st.Members {
+			if m.AgentID == f.bot.UserID {
+				leadStatus = m
+			}
+		}
+		if leadStatus.State == "free" || !strings.Contains(leadStatus.State, "daily token limit") || !strings.Contains(leadStatus.State, "150/150") || !strings.Contains(leadStatus.State, "2026-12-26T00:00:00+03:00") {
+			t.Fatalf("unexpected team_status state: %q", leadStatus.State)
+		}
+		if leadStatus.Limit == nil || leadStatus.Limit.Cause != waitCauseDayLimit || derefInt(leadStatus.Limit.Used) != 150 || derefInt(leadStatus.Limit.Allowed) != 150 || derefInt(leadStatus.Limit.ResumeAt) != wantResume || leadStatus.Limit.Waiting != 3 {
+			t.Fatalf("unexpected team_status limit: %+v", leadStatus.Limit)
+		}
+
+		// Owner sees numbers on TeamNodes; another member sees no numbers.
+		ownNodes := must(e.TeamNodes(ctx, e.owner, e.p.ID, ""))((t))
+		var ownLead TeamNode
+		for _, n := range ownNodes {
+			if n.AgentID == f.bot.UserID {
+				ownLead = n
+			}
+		}
+		if ownLead.LimitWait == nil || ownLead.LimitWait.Cause != waitCauseDayLimit || derefInt(ownLead.LimitWait.Used) != 150 || derefInt(ownLead.LimitWait.Allowed) != 150 || derefInt(ownLead.LimitWait.ResumeAt) != wantResume || ownLead.LimitWait.Waiting != 3 {
+			t.Fatalf("unexpected owner TeamNode limit_wait: %+v", ownLead.LimitWait)
+		}
+		otherNodes := must(e.TeamNodes(ctx, other, e.p.ID, e.owner.UserID))(t)
+		var otherLead TeamNode
+		for _, n := range otherNodes {
+			if n.AgentID == f.bot.UserID {
+				otherLead = n
+			}
+		}
+		if otherLead.LimitWait == nil || otherLead.LimitWait.Cause != waitCauseDayLimit || otherLead.LimitWait.Used != nil || otherLead.LimitWait.Allowed != nil {
+			t.Fatalf("expected other owner to see cause without numbers, got %+v", otherLead.LimitWait)
+		}
+
+		// Exactly one inbox notice, no mail queued, with structured details.
+		if n := e.count(`SELECT COUNT(*) FROM system_notices WHERE user_id = ? AND kind = ?`, e.owner.UserID, noticeRunnerLimit); n != 1 {
+			t.Fatalf("expected 1 limit notice, got %d", n)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM notification_mails`); n != 0 {
+			t.Fatalf("expected no mail queued for limit notice, got %d", n)
+		}
+
+		// message_agent and AgentLimitNote report the limit and resume time.
+		helperKey, _ := activeJobActor(t, e, f, helper, e.p.ID)
+		msgRes := must(e.MessageAgent(ctx, helperKey, MessageAgentInput{To: f.bot.UserID, Task: is2.ID, Text: "Status?"}))(t)
+		if !msgRes.Queued || !strings.Contains(msgRes.Note, "daily token limit") || !strings.Contains(msgRes.Note, "2026-12-26T00:00:00+03:00") {
+			t.Fatalf("unexpected message_agent note at limit: queued=%v note=%q", msgRes.Queued, msgRes.Note)
+		}
+		otherNote := must(e.AgentLimitNote(ctx, other, e.p.ID, f.bot.UserID))(t)
+		if !strings.Contains(otherNote, "daily token limit") || strings.Contains(otherNote, "150/150") {
+			t.Fatalf("expected other owner note without numbers, got %q", otherNote)
+		}
+
+		// Raising the daily limit lifts the wait immediately and allows a new notice if hit again today.
+		must(e.SetAgentSetup(ctx, e.owner, f.bot.UserID, AgentSetupInput{
+			RunnerID: &f.runner.ID, Program: "codex", WorksFor: worksForMembers, WorksForAgents: &[]string{helper.UserID},
+			MaxJobTokens: ptr(int64(1000)), MaxDayTokens: ptr(int64(250)), Enabled: true,
+		}))(t)
+		st = must(e.TeamStatus(ctx, e.owner, e.p.ID))(t)
+		for _, m := range st.Members {
+			if m.AgentID == f.bot.UserID && (m.State != "free" || m.Limit != nil) {
+				t.Fatalf("expected free after raising limit, got state=%q limit=%+v", m.State, m.Limit)
+			}
+		}
+		poll = f.poll("inst-collab", nil, 1)
+		if len(poll.Jobs) != 1 {
+			t.Fatalf("expected job resumed after lifting limit, got %d", len(poll.Jobs))
+		}
+		j1 = poll.Jobs[0]
+		f.poll("inst-collab", []RunnerRunningRef{{Job: j1.ID, Attempt: j1.Attempt}}, 0)
+		e.refused(e.RunnerSteps(ctx, f.ra, j1.ID, RunnerStepsInput{
+			Attempt: j1.Attempt,
+			Usage:   []UsageLine{{Model: "m1", Tokens: Tokens{Input: 200, Output: 50}}},
+		}), codeStopped)
+		if p := f.poll("inst-collab", nil, 2); len(p.Jobs) != 0 {
+			t.Fatalf("expected jobs blocked after hitting raised limit, got %d", len(p.Jobs))
+		}
+		if n := e.count(`SELECT COUNT(*) FROM system_notices WHERE user_id = ? AND kind = ?`, e.owner.UserID, noticeRunnerLimit); n != 2 {
+			t.Fatalf("expected second limit notice after lifting and hitting anew, got %d", n)
+		}
+
+		// Advancing past Istanbul midnight clears day_limit even before the runner polls again;
+		// the project monthly cap (150 + 250 = 400) is now shown until raised.
+		f.now = time.Date(2026, 12, 25, 21, 1, 0, 0, time.UTC)
+		e.sql(`UPDATE runners SET last_seen_at = ? WHERE id = ?`, f.now.UnixMilli(), f.runner.ID)
+		st = must(e.TeamStatus(ctx, e.owner, e.p.ID))(t)
+		for _, m := range st.Members {
+			if m.AgentID == f.bot.UserID {
+				if m.Limit == nil || m.Limit.Cause != waitCauseMonthLimit || derefInt(m.Limit.Used) != 400 || derefInt(m.Limit.Allowed) != 400 {
+					t.Fatalf("expected month_limit after midnight rollover, got state=%q limit=%+v", m.State, m.Limit)
+				}
+			}
+		}
+		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{AgentsMonthTokens: ptr(int64(1000))}))(t)
+		st = must(e.TeamStatus(ctx, e.owner, e.p.ID))(t)
+		for _, m := range st.Members {
+			if m.AgentID == f.bot.UserID && (m.State != "free" || m.Limit != nil) {
+				t.Fatalf("expected free after raising monthly limit, got state=%q limit=%+v", m.State, m.Limit)
+			}
+		}
+
+		// Program usage limit also replaces "free" without numbers and sends one notice per episode.
+		until1 := f.now.Add(15 * time.Minute).UnixMilli()
+		until2 := f.now.Add(30 * time.Minute).UnixMilli()
+		e.ok(e.DB.Tx(ctx, func(q *store.Q) error {
+			_, err := e.recordProgramLimit(ctx, q, f.runner.ID, "codex", "rate limit", &until1, f.now.UnixMilli())
+			return err
+		}))
+		if p := f.poll("inst-collab", nil, 2); len(p.Jobs) != 0 {
+			t.Fatalf("expected blocked by program limit, got %d", len(p.Jobs))
+		}
+		st = must(e.TeamStatus(ctx, e.owner, e.p.ID))(t)
+		for _, m := range st.Members {
+			if m.AgentID == f.bot.UserID {
+				if m.Limit == nil || m.Limit.Cause != waitCauseLimit || m.Limit.Used != nil || m.Limit.Allowed != nil || derefInt(m.Limit.ResumeAt) != until1 {
+					t.Fatalf("unexpected program limit status: %+v", m.Limit)
+				}
+			}
+		}
+		if n := e.count(`SELECT COUNT(*) FROM system_notices WHERE user_id = ? AND kind = ?`, e.owner.UserID, noticeRunnerLimit); n != 3 {
+			t.Fatalf("expected 3rd notice for program limit, got %d", n)
+		}
+		// Extending an active limit does not send another notice.
+		e.ok(e.DB.Tx(ctx, func(q *store.Q) error {
+			_, err := e.recordProgramLimit(ctx, q, f.runner.ID, "codex", "rate limit", &until2, f.now.UnixMilli())
+			return err
+		}))
+		if p := f.poll("inst-collab", nil, 2); len(p.Jobs) != 0 {
+			t.Fatalf("expected still blocked by extended program limit, got %d", len(p.Jobs))
+		}
+		if n := e.count(`SELECT COUNT(*) FROM system_notices WHERE user_id = ? AND kind = ?`, e.owner.UserID, noticeRunnerLimit); n != 3 {
+			t.Fatalf("expected still 3 notices after extending active limit, got %d", n)
+		}
+		// After success clears the limit, hitting it anew notifies once more.
+		e.ok(e.DB.Tx(ctx, func(q *store.Q) error {
+			return resetProgramAfterSuccess(ctx, q, f.runner.ID, "codex", f.now.UnixMilli())
+		}))
+		f.now = f.now.Add(time.Minute)
+		until3 := f.now.Add(15 * time.Minute).UnixMilli()
+		e.ok(e.DB.Tx(ctx, func(q *store.Q) error {
+			_, err := e.recordProgramLimit(ctx, q, f.runner.ID, "codex", "rate limit", &until3, f.now.UnixMilli())
+			return err
+		}))
+		if p := f.poll("inst-collab", nil, 2); len(p.Jobs) != 0 {
+			t.Fatalf("expected blocked by new program limit, got %d", len(p.Jobs))
+		}
+		if n := e.count(`SELECT COUNT(*) FROM system_notices WHERE user_id = ? AND kind = ?`, e.owner.UserID, noticeRunnerLimit); n != 4 {
+			t.Fatalf("expected 4th notice after reset and new program limit, got %d", n)
+		}
+
+		// Another program in the team starts the waiting work at once, not when the limit of the former one ends.
+		must(e.UpdateTeamNode(ctx, e.owner, e.p.ID, leadNode.ID, TeamNodePatch{Program: ptr("claude code")}))(t)
+		if p := must(e.PollRunner(ctx, f.ra, RunnerPollInput{
+			Instance: "inst-collab", Version: "2.2.0", Platform: "darwin/arm64", Free: 1,
+			Programs: map[string]RunnerProgram{"codex": {Version: "1.0", SignedIn: true}, "claude code": {Version: "2.0", SignedIn: true}},
+		}))(t); len(p.Jobs) != 1 || p.Jobs[0].Program != "claude code" {
+			t.Fatalf("after a change of the program the runner got %+v, want one job for it", p.Jobs)
+		}
+	})
+}
+
+func derefInt(p *int64) int64 {
+	if p == nil {
+		return 0
+	}
+	return *p
+}

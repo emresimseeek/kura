@@ -75,7 +75,7 @@ export function TeamList({
           aria-current={selected ? "true" : undefined}
           className={cn(
             "flex w-full min-w-0 items-center gap-3 overflow-hidden rounded-[12px] px-3 text-left transition-colors",
-            phone ? "h-16" : "h-[58px]",
+            phone ? "min-h-16 py-2.5" : "min-h-[58px] py-2",
             selected ? "bg-muted" : "hover:bg-muted/50",
           )}
         >
@@ -88,8 +88,15 @@ export function TeamList({
             <div className="truncate font-semibold text-sm leading-5">{node.role}</div>
             <div className="flex items-center gap-1.5 text-muted-foreground text-[13px] leading-[18px]">
               <StatusDot tone={status.tone} />
-              <span className="truncate">{status.line}</span>
+              <span className="truncate tabular-nums" title={status.line}>
+                {status.headline ?? status.line}
+              </span>
             </div>
+            {status.meta && (
+              <div className="truncate pl-[13px] text-muted-foreground text-xs leading-4 tabular-nums">
+                {status.meta}
+              </div>
+            )}
           </div>
           {unread && (
             <>

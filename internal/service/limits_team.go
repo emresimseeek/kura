@@ -285,38 +285,92 @@ func projectMonthTokens(ctx context.Context, q *store.Q, projectID string, zone 
 	return n, err
 }
 
-// tokenLimitWait returns a wait reason and earliest rollover timestamp if starting a new job
-// for setup in p would violate the agent's daily limit or the project's monthly limit.
-func tokenLimitWait(ctx context.Context, q *store.Q, setup AgentSetup, p Project, owner string, now time.Time) (string, int64, error) {
+// AgentLimitWait reports the limit or program block keeping an agent's queued jobs from starting.
+// Used and Allowed are omitted for non-numeric causes and for viewers who do not own the agent.
+type AgentLimitWait struct {
+	Cause    string `json:"cause" enum:"day_limit,month_limit,limit,signed_out,program_missing,sandbox"`
+	Used     *int64 `json:"used,omitempty"`
+	Allowed  *int64 `json:"allowed,omitempty"`
+	ResumeAt *int64 `json:"resume_at,omitempty"`
+	Waiting  int    `json:"waiting"`
+	Zone     string `json:"-"`
+}
+
+type tokenLimitCheck struct {
+	Cause    string
+	Detail   string
+	Used     int64
+	Allowed  int64
+	ResumeAt int64
+	Zone     string
+}
+
+type runningLimitCheck struct {
+	Kind     string
+	Detail   string
+	Used     int64
+	Allowed  int64
+	ResumeAt int64
+	Zone     string
+}
+
+func programLimitNoticeScope(runnerID, program, model string) string {
+	if model == "" {
+		return runnerID + ":" + program
+	}
+	return runnerID + ":" + program + "\x00" + model
+}
+
+func clearLimitNotice(ctx context.Context, q *store.Q, kind, scopeID string) error {
+	if scopeID == "" {
+		return nil
+	}
+	return q.Exec(ctx, `DELETE FROM agent_limit_notices WHERE kind = ? AND scope_id = ?`, kind, scopeID)
+}
+
+func tokenLimitState(ctx context.Context, q *store.Q, setup AgentSetup, p Project, owner string, now time.Time) (tokenLimitCheck, error) {
 	if setup.MaxDayTokens > 0 {
 		z, err := ownerZone(ctx, q, owner)
 		if err != nil {
-			return "", 0, err
+			return tokenLimitCheck{}, err
 		}
 		used, err := agentDayTokens(ctx, q, setup.AgentID, z, now)
 		if err != nil {
-			return "", 0, err
+			return tokenLimitCheck{}, err
 		}
 		if used >= setup.MaxDayTokens {
 			_, nextMs := dayBounds(now, z)
-			return waitDayLimit, nextMs, nil
+			return tokenLimitCheck{
+				Cause: waitCauseDayLimit, Detail: waitDayLimit,
+				Used: used, Allowed: setup.MaxDayTokens, ResumeAt: nextMs, Zone: z.String(),
+			}, nil
 		}
 	}
 	if p.AgentsMonthTokens > 0 {
 		z, err := projectZone(ctx, q, p.ID)
 		if err != nil {
-			return "", 0, err
+			return tokenLimitCheck{}, err
 		}
 		used, err := projectMonthTokens(ctx, q, p.ID, z, now)
 		if err != nil {
-			return "", 0, err
+			return tokenLimitCheck{}, err
 		}
 		if used >= p.AgentsMonthTokens {
 			_, nextMs := monthBounds(now, z)
-			return waitMonthLimit, nextMs, nil
+			return tokenLimitCheck{
+				Cause: waitCauseMonthLimit, Detail: waitMonthLimit,
+				Used: used, Allowed: p.AgentsMonthTokens, ResumeAt: nextMs, Zone: z.String(),
+			}, nil
 		}
 	}
-	return "", 0, nil
+	return tokenLimitCheck{}, nil
+}
+
+// tokenLimitWait returns a wait reason and earliest rollover timestamp if starting a new job
+// for setup in p would violate the agent's daily limit or the project's monthly limit.
+func tokenLimitWait(ctx context.Context, q *store.Q, setup AgentSetup, p Project, owner string, now time.Time) (string, int64, error) {
+	st, err := tokenLimitState(ctx, q, setup, p, owner, now)
+	return st.Detail, st.ResumeAt, err
 }
 
 const (
@@ -333,47 +387,282 @@ func checkRunningJobLimits(ctx context.Context, q *store.Q, j AgentJob, setup Ag
 }
 
 func checkRunningJobLimitsKind(ctx context.Context, q *store.Q, j AgentJob, setup AgentSetup, p Project, owner string, now time.Time) (string, string, int64, error) {
+	st, err := checkRunningJobLimitsState(ctx, q, j, setup, p, owner, now)
+	return st.Kind, st.Detail, st.ResumeAt, err
+}
+
+func checkRunningJobLimitsState(ctx context.Context, q *store.Q, j AgentJob, setup AgentSetup, p Project, owner string, now time.Time) (runningLimitCheck, error) {
 	if setup.MaxJobTokens > 0 {
 		used, err := jobCountedTokens(ctx, q, j.ID)
 		if err != nil {
-			return limitKindNone, "", 0, err
+			return runningLimitCheck{}, err
 		}
 		if used >= setup.MaxJobTokens {
-			return limitKindJob, fmt.Sprintf("Job token limit reached (%d / %d)", used, setup.MaxJobTokens), 0, nil
+			return runningLimitCheck{
+				Kind: limitKindJob, Detail: fmt.Sprintf("Job token limit reached (%d / %d)", used, setup.MaxJobTokens),
+				Used: used, Allowed: setup.MaxJobTokens,
+			}, nil
 		}
 	}
 	if setup.MaxDayTokens > 0 && j.AgentID != nil {
 		z, err := ownerZone(ctx, q, owner)
 		if err != nil {
-			return limitKindNone, "", 0, err
+			return runningLimitCheck{}, err
 		}
 		used, err := agentDayTokens(ctx, q, *j.AgentID, z, now)
 		if err != nil {
-			return limitKindNone, "", 0, err
+			return runningLimitCheck{}, err
 		}
 		if used >= setup.MaxDayTokens {
 			_, nextMs := dayBounds(now, z)
-			return limitKindDay, fmt.Sprintf("Daily token limit reached for this agent (%d / %d)", used, setup.MaxDayTokens), nextMs, nil
+			return runningLimitCheck{
+				Kind: limitKindDay, Detail: fmt.Sprintf("Daily token limit reached for this agent (%d / %d)", used, setup.MaxDayTokens),
+				Used: used, Allowed: setup.MaxDayTokens, ResumeAt: nextMs, Zone: z.String(),
+			}, nil
 		}
 	}
 	if p.AgentsMonthTokens > 0 {
 		z, err := projectZone(ctx, q, p.ID)
 		if err != nil {
-			return limitKindNone, "", 0, err
+			return runningLimitCheck{}, err
 		}
 		used, err := projectMonthTokens(ctx, q, p.ID, z, now)
 		if err != nil {
-			return limitKindNone, "", 0, err
+			return runningLimitCheck{}, err
 		}
 		if used >= p.AgentsMonthTokens {
 			_, nextMs := monthBounds(now, z)
-			return limitKindMonth, fmt.Sprintf("Monthly token limit reached for this project (%d / %d)", used, p.AgentsMonthTokens), nextMs, nil
+			return runningLimitCheck{
+				Kind: limitKindMonth, Detail: fmt.Sprintf("Monthly token limit reached for this project (%d / %d)", used, p.AgentsMonthTokens),
+				Used: used, Allowed: p.AgentsMonthTokens, ResumeAt: nextMs, Zone: z.String(),
+			}, nil
 		}
 	}
-	return limitKindNone, "", 0, nil
+	return runningLimitCheck{}, nil
+}
+
+// resolveAgentLimitWait reuses tokenLimitState and chooseJobProgram to report whether an agent's
+// queued jobs are currently held back by a token limit or program availability wait.
+func resolveAgentLimitWait(ctx context.Context, q *store.Q, p Project, agentID string, nowMs int64, waitingCount int, sampleJob AgentJob, ignoreQueue bool) (*AgentLimitWait, string, error) {
+	if agentID == "" || (!ignoreQueue && waitingCount <= 0) {
+		return nil, "", nil
+	}
+	setup, err := loadSetup(ctx, q, agentID)
+	if store.NotFound(err) {
+		return nil, "", nil
+	}
+	if err != nil {
+		return nil, "", err
+	}
+	if !setup.Enabled {
+		return nil, "", nil
+	}
+	if err := applyTeamNodeOverrides(ctx, q, p.ID, agentID, &setup); err != nil {
+		return nil, "", err
+	}
+	owner, err := agentOwner(ctx, q, agentID)
+	if err != nil || owner == "" {
+		return nil, "", err
+	}
+	tok, err := tokenLimitState(ctx, q, setup, p, owner, time.UnixMilli(nowMs))
+	if err != nil {
+		return nil, "", err
+	}
+	if tok.Cause != "" {
+		used, allowed, resume := tok.Used, tok.Allowed, tok.ResumeAt
+		return &AgentLimitWait{
+			Cause: tok.Cause, Used: &used, Allowed: &allowed, ResumeAt: &resume, Waiting: waitingCount, Zone: tok.Zone,
+		}, owner, nil
+	}
+	if setup.RunnerID == nil {
+		return nil, owner, nil
+	}
+	runner, err := loadRunnerStateAt(ctx, q, *setup.RunnerID, nowMs)
+	if store.NotFound(err) {
+		return nil, owner, nil
+	}
+	if err != nil {
+		return nil, "", err
+	}
+	chosen, err := chooseJobProgram(ctx, q, runner, setup, sampleJob, nowMs)
+	if err != nil {
+		return nil, "", err
+	}
+	if chosen.WaitCause != "" {
+		return &AgentLimitWait{
+			Cause: chosen.WaitCause, ResumeAt: optionalTime(chosen.WakeAt), Waiting: waitingCount,
+		}, owner, nil
+	}
+	return nil, owner, nil
+}
+
+func formatLimitWaitResume(ms int64, zone string) string {
+	loc := time.UTC
+	if zone != "" {
+		loc = location(zone)
+	}
+	return time.UnixMilli(ms).In(loc).Format(time.RFC3339)
+}
+
+func limitWaitLabel(cause string) string {
+	switch cause {
+	case waitCauseDayLimit:
+		return "daily token limit"
+	case waitCauseMonthLimit:
+		return "monthly token limit"
+	case waitCauseLimit:
+		return "usage limit"
+	case waitCauseSignedOut:
+		return "signed out"
+	case waitCauseProgramMissing:
+		return "program not installed"
+	case waitCauseSandbox:
+		return "sandbox unavailable"
+	default:
+		return cause
+	}
+}
+
+func formatLimitWaitState(w AgentLimitWait, showNumbers bool) string {
+	label := limitWaitLabel(w.Cause)
+	var parts []string
+	if showNumbers && w.Used != nil && w.Allowed != nil {
+		parts = append(parts, fmt.Sprintf("%d/%d", *w.Used, *w.Allowed))
+	}
+	if w.ResumeAt != nil && *w.ResumeAt > 0 {
+		parts = append(parts, "until "+formatLimitWaitResume(*w.ResumeAt, w.Zone))
+	}
+	if len(parts) == 0 {
+		return label
+	}
+	return label + " (" + strings.Join(parts, ", ") + ")"
+}
+
+func formatLimitWaitNote(w AgentLimitWait, showNumbers bool) string {
+	label := limitWaitLabel(w.Cause)
+	if showNumbers && w.Used != nil && w.Allowed != nil {
+		label = fmt.Sprintf("%s (%d/%d)", label, *w.Used, *w.Allowed)
+	}
+	if w.ResumeAt != nil && *w.ResumeAt > 0 {
+		return fmt.Sprintf("Waits at %s; starts at %s.", label, formatLimitWaitResume(*w.ResumeAt, w.Zone))
+	}
+	return fmt.Sprintf("Waits at %s.", label)
+}
+
+// AgentLimitNote returns a short sentence when agentID is currently blocked by a token or program limit in projectID.
+func (s *Service) AgentLimitNote(ctx context.Context, a Actor, projectID, agentID string) (string, error) {
+	if projectID == "" || agentID == "" {
+		return "", nil
+	}
+	q := s.DB.Q()
+	acc, err := s.project(ctx, q, a, projectID, canRead)
+	if err != nil {
+		return "", err
+	}
+	mainID, err := mainAgent(ctx, q, agentID)
+	if err != nil || mainID == "" {
+		return "", err
+	}
+	lw, owner, err := resolveAgentLimitWait(ctx, q, acc.Project, mainID, s.clock().UnixMilli(), 0, AgentJob{}, true)
+	if err != nil || lw == nil {
+		return "", err
+	}
+	callerOwner := a.UserID
+	if a.Kind == "agent" {
+		callerOwner, err = agentOwner(ctx, q, a.UserID)
+		if err != nil {
+			return "", err
+		}
+	}
+	return formatLimitWaitNote(*lw, callerOwner == owner), nil
+}
+
+// notifyAgentLimitWait records at most one owner inbox notice per limit episode when work waits.
+func (s *Service) notifyAgentLimitWait(ctx context.Context, q *store.Q, projectID, agentID, ownerID, runnerID, runnerName, program, limitScope string, w AgentLimitWait, nowMs int64) error {
+	if ownerID == "" || agentID == "" {
+		return nil
+	}
+	var (
+		n   int64
+		err error
+	)
+	switch w.Cause {
+	case waitCauseDayLimit:
+		if w.ResumeAt == nil {
+			return nil
+		}
+		n, err = q.ExecN(ctx, `INSERT INTO agent_limit_notices (owner_id, kind, scope_id, notified_for, notified_at)
+			VALUES (?, ?, ?, ?, ?)
+			ON CONFLICT (owner_id, kind, scope_id) DO UPDATE SET
+				notified_for = excluded.notified_for,
+				notified_at = excluded.notified_at
+			WHERE agent_limit_notices.notified_for <> excluded.notified_for`,
+			ownerID, w.Cause, agentID, *w.ResumeAt, nowMs)
+	case waitCauseMonthLimit:
+		if w.ResumeAt == nil {
+			return nil
+		}
+		n, err = q.ExecN(ctx, `INSERT INTO agent_limit_notices (owner_id, kind, scope_id, notified_for, notified_at)
+			VALUES (?, ?, ?, ?, ?)
+			ON CONFLICT (owner_id, kind, scope_id) DO UPDATE SET
+				notified_for = excluded.notified_for,
+				notified_at = excluded.notified_at
+			WHERE agent_limit_notices.notified_for <> excluded.notified_for`,
+			ownerID, w.Cause, projectID, *w.ResumeAt, nowMs)
+	case waitCauseLimit:
+		scope := firstNonEmpty(limitScope, programLimitNoticeScope(runnerID, program, ""))
+		var resume *int64
+		if w.ResumeAt != nil && *w.ResumeAt > 0 {
+			resume = w.ResumeAt
+		}
+		n, err = q.ExecN(ctx, `INSERT INTO agent_limit_notices (owner_id, kind, scope_id, notified_for, notified_at)
+			VALUES (?, ?, ?, ?, ?)
+			ON CONFLICT (owner_id, kind, scope_id) DO NOTHING`,
+			ownerID, w.Cause, scope, resume, nowMs)
+	default:
+		return nil
+	}
+	if err != nil || n == 0 {
+		return err
+	}
+	var waiting int
+	if err := q.Get(ctx, &waiting, `SELECT COUNT(*) FROM agent_jobs WHERE project_id = ? AND agent_id = ? AND state = 'queued' AND handed_at IS NULL`, projectID, agentID); err != nil {
+		return err
+	}
+	var agName string
+	if err := q.Get(ctx, &agName, `SELECT name FROM users WHERE id = ?`, agentID); err != nil && !store.NotFound(err) {
+		return err
+	}
+	details := map[string]any{
+		"agent_id":   agentID,
+		"agent":      agName,
+		"project_id": projectID,
+		"cause":      w.Cause,
+		"waiting":    waiting,
+	}
+	if runnerID != "" {
+		details["runner_id"] = runnerID
+	}
+	if runnerName != "" {
+		details["runner"] = runnerName
+	}
+	if program != "" {
+		details["program"] = program
+	}
+	if w.Used != nil && w.Allowed != nil {
+		details["used"] = *w.Used
+		details["allowed"] = *w.Allowed
+	}
+	if w.ResumeAt != nil && *w.ResumeAt > 0 {
+		details["resume_at"] = *w.ResumeAt
+	}
+	return s.addNotice(ctx, q, ownerID, noticeRunnerLimit, details)
 }
 
 func (s *Service) wakeAgentLimitJobs(ctx context.Context, q *store.Q, agentID string) error {
+	if err := clearLimitNotice(ctx, q, waitCauseDayLimit, agentID); err != nil {
+		return err
+	}
 	var jobs []struct {
 		ID        string  `db:"id"`
 		IssueID   *string `db:"issue_id"`
@@ -397,7 +686,35 @@ func (s *Service) wakeAgentLimitJobs(ctx context.Context, q *store.Q, agentID st
 	return nil
 }
 
+// releaseProgramWaits lets the jobs of an agent choose their program anew, because its
+// choice of programs changed. Otherwise they would sit out the limit of the former one.
+func releaseProgramWaits(ctx context.Context, q *store.Q, agentID string) error {
+	return q.Exec(ctx, `UPDATE agent_jobs SET wait_cause = '', detail = '', not_before = NULL
+		WHERE agent_id = ? AND state = 'queued' AND handed_at IS NULL AND wait_cause IN (?, ?, ?)`,
+		agentID, waitCauseLimit, waitCauseSignedOut, waitCauseProgramMissing)
+}
+
+func (s *Service) chooseProgramAnew(ctx context.Context, q *store.Q, agentIDs ...string) error {
+	for _, id := range uniqueNonEmpty(agentIDs) {
+		if err := releaseProgramWaits(ctx, q, id); err != nil {
+			return err
+		}
+		setup, err := loadSetup(ctx, q, id)
+		if store.NotFound(err) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		s.wakeRunners(q, deref(setup.RunnerID))
+	}
+	return nil
+}
+
 func (s *Service) wakeProjectLimitJobs(ctx context.Context, q *store.Q, projectID string) error {
+	if err := clearLimitNotice(ctx, q, waitCauseMonthLimit, projectID); err != nil {
+		return err
+	}
 	var jobs []struct {
 		ID       string  `db:"id"`
 		IssueID  *string `db:"issue_id"`
@@ -444,17 +761,18 @@ type TeamNode struct {
 	CreatedAt    int64   `db:"created_at" json:"created_at"`
 	UpdatedAt    int64   `db:"updated_at" json:"updated_at"`
 
-	EffectiveProgram      string    `db:"effective_program" json:"effective_program"`
-	EffectiveModel        string    `db:"effective_model" json:"effective_model"`
-	EffectiveEffort       string    `db:"effective_effort" json:"effective_effort"`
-	EffectiveInstructions string    `db:"effective_instructions" json:"effective_instructions"`
-	EffectiveDuty         string    `db:"-" json:"effective_duty" enum:"divides,works"`
-	HasChildren           bool      `db:"has_children" json:"has_children"`
-	HasSetup              bool      `db:"has_setup" json:"has_setup"`
-	SetupEnabled          bool      `db:"setup_enabled" json:"setup_enabled"`
-	HasRunner             bool      `db:"has_runner" json:"has_runner"`
-	ActiveJob             *AgentJob `db:"-" json:"active_job,omitempty"`
-	TokensToday           int64     `db:"-" json:"tokens_today"`
+	EffectiveProgram      string          `db:"effective_program" json:"effective_program"`
+	EffectiveModel        string          `db:"effective_model" json:"effective_model"`
+	EffectiveEffort       string          `db:"effective_effort" json:"effective_effort"`
+	EffectiveInstructions string          `db:"effective_instructions" json:"effective_instructions"`
+	EffectiveDuty         string          `db:"-" json:"effective_duty" enum:"divides,works"`
+	HasChildren           bool            `db:"has_children" json:"has_children"`
+	HasSetup              bool            `db:"has_setup" json:"has_setup"`
+	SetupEnabled          bool            `db:"setup_enabled" json:"setup_enabled"`
+	HasRunner             bool            `db:"has_runner" json:"has_runner"`
+	ActiveJob             *AgentJob       `db:"-" json:"active_job,omitempty"`
+	LimitWait             *AgentLimitWait `db:"-" json:"limit_wait,omitempty"`
+	TokensToday           int64           `db:"-" json:"tokens_today"`
 }
 
 type TeamNodeInput struct {
@@ -595,17 +913,48 @@ func (s *Service) TeamNodes(ctx context.Context, a Actor, projectID, of string) 
 			return nil, err
 		}
 		activeByAgent := make(map[string]*AgentJob, len(out))
+		queuedCountByAgent := make(map[string]int, len(out))
+		sampleQueuedByAgent := make(map[string]AgentJob, len(out))
 		for i := range openJobs {
 			aid := deref(openJobs[i].AgentID)
-			if aid == "" || activeByAgent[aid] != nil {
+			if aid == "" {
 				continue
 			}
 			// Talk jobs are visible only to the owner of the agent.
 			if openJobs[i].IssueID == nil && ownerByAgent[aid] != a.UserID {
 				continue
 			}
-			jobCopy := openJobs[i]
-			activeByAgent[aid] = &jobCopy
+			if openJobs[i].State == jobQueued && openJobs[i].HandedAt == nil {
+				queuedCountByAgent[aid]++
+				if _, has := sampleQueuedByAgent[aid]; !has {
+					sampleQueuedByAgent[aid] = openJobs[i]
+				}
+			}
+			if activeByAgent[aid] == nil {
+				jobCopy := openJobs[i]
+				activeByAgent[aid] = &jobCopy
+			}
+		}
+
+		var proj Project
+		hasProj := false
+		for i := range out {
+			aid := out[i].AgentID
+			active := activeByAgent[aid]
+			if !out[i].HasSetup || !out[i].SetupEnabled || !out[i].HasRunner || queuedCountByAgent[aid] == 0 || (active != nil && active.State == jobRunning) {
+				continue
+			}
+			if !hasProj {
+				if err := q.Get(ctx, &proj, `SELECT * FROM projects WHERE id = ?`, projectID); err != nil {
+					return nil, err
+				}
+				hasProj = true
+			}
+			lw, _, err := resolveAgentLimitWait(ctx, q, proj, aid, nowMs, queuedCountByAgent[aid], sampleQueuedByAgent[aid], false)
+			if err != nil {
+				return nil, err
+			}
+			out[i].LimitWait = lw
 		}
 
 		zone := time.UTC
@@ -657,6 +1006,10 @@ func (s *Service) TeamNodes(ctx context.Context, a Actor, projectID, of string) 
 			out[i].EffectiveModel = ""
 			out[i].EffectiveEffort = ""
 			out[i].EffectiveInstructions = ""
+			if out[i].LimitWait != nil {
+				out[i].LimitWait.Used = nil
+				out[i].LimitWait.Allowed = nil
+			}
 		}
 	}
 	return out, nil
@@ -827,6 +1180,9 @@ func (s *Service) CreateTeamNode(ctx context.Context, a Actor, projectID string,
 			id, projectID, a.UserID, role, purpose, duty, agentID, parentID, pos, prog, model, effort, instructions, a.UserID, now, now); err != nil {
 			return orConflict(err, "This agent is already in your team for this project, or your team already has a top node")
 		}
+		if err := s.chooseProgramAnew(ctx, q, agentID); err != nil {
+			return err
+		}
 		out, err = loadTeamNode(ctx, q, id)
 		if err != nil {
 			return err
@@ -924,6 +1280,11 @@ func (s *Service) UpdateTeamNode(ctx context.Context, a Actor, projectID, nodeID
 			role, purpose, duty, agentID, parentID, pos, prog, model, effort, instructions, now, nodeID); err != nil {
 			return orConflict(err, "This agent is already in your team for this project, or your team already has a top node")
 		}
+		if in.AgentID != nil || in.Program != nil || in.Model != nil {
+			if err := s.chooseProgramAnew(ctx, q, cur.AgentID, agentID); err != nil {
+				return err
+			}
+		}
 		out, err = loadTeamNode(ctx, q, nodeID)
 		if err != nil {
 			return err
@@ -956,6 +1317,9 @@ func (s *Service) DeleteTeamNode(ctx context.Context, a Actor, projectID, nodeID
 			return errForbidden
 		}
 		if err := removeTeamNodeRow(ctx, q, cur); err != nil {
+			return err
+		}
+		if err := s.chooseProgramAnew(ctx, q, cur.AgentID); err != nil {
 			return err
 		}
 		return s.audit(ctx, q, a, "team.node_deleted", "project", projectID, map[string]any{"node_id": nodeID, "agent_id": cur.AgentID})

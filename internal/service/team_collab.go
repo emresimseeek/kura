@@ -137,19 +137,20 @@ func (s *Service) wakeProjectAtOnceJobs(ctx context.Context, q *store.Q, project
 
 // TeamMemberStatus is the fresh state of one team member returned by TeamStatus / team_status.
 type TeamMemberStatus struct {
-	AgentID       string  `json:"agent_id"`
-	Name          string  `json:"name"`
-	Role          string  `json:"role"`
-	Purpose       string  `json:"purpose"`
-	Duty          string  `json:"duty" enum:"auto,divides,works"`
-	EffectiveDuty string  `json:"effective_duty" enum:"divides,works"`
-	Program       string  `json:"program"`
-	Model         string  `json:"model,omitempty"`
-	State         string  `json:"state"`
-	IssueKey      string  `json:"issue_key,omitempty"`
-	Waiting       int     `json:"waiting"`
-	ParentID      *string `json:"parent_id,omitempty"`
-	HasChildren   bool    `json:"has_children"`
+	AgentID       string          `json:"agent_id"`
+	Name          string          `json:"name"`
+	Role          string          `json:"role"`
+	Purpose       string          `json:"purpose"`
+	Duty          string          `json:"duty" enum:"auto,divides,works"`
+	EffectiveDuty string          `json:"effective_duty" enum:"divides,works"`
+	Program       string          `json:"program"`
+	Model         string          `json:"model,omitempty"`
+	State         string          `json:"state"`
+	Limit         *AgentLimitWait `json:"limit,omitempty"`
+	IssueKey      string          `json:"issue_key,omitempty"`
+	Waiting       int             `json:"waiting"`
+	ParentID      *string         `json:"parent_id,omitempty"`
+	HasChildren   bool            `json:"has_children"`
 }
 
 // TeamFinishedItem is one issue resolved since TeamStatusSince's cutoff.
@@ -187,31 +188,32 @@ type TeamStatusResult struct {
 }
 
 type teamStatusRow struct {
-	ID            string  `db:"id"`
-	AgentID       string  `db:"agent_id"`
-	AgentKind     string  `db:"agent_kind"`
-	AgentName     string  `db:"agent_name"`
-	OwnerID       string  `db:"owner_id"`
-	OwnerName     *string `db:"owner_name"`
-	Role          string  `db:"role"`
-	Purpose       string  `db:"purpose"`
-	Duty          string  `db:"duty"`
-	ParentID      *string `db:"parent_id"`
-	Position      int64   `db:"position"`
-	Program       string  `db:"effective_program"`
-	Model         string  `db:"effective_model"`
-	PausedAt      *int64  `db:"agent_paused_at"`
-	HasRunner     bool    `db:"has_runner"`
-	RunnerPaused  *int64  `db:"runner_paused_at"`
-	RunnerSeenAt  *int64  `db:"runner_last_seen_at"`
-	ActiveIssueK  string  `db:"active_issue_key"`
-	ActiveTalk    bool    `db:"active_talk"`
-	WaitingCount  int     `db:"waiting_count"`
-	SetupEnabled  bool    `db:"setup_enabled"`
-	HasSetup      bool    `db:"has_setup"`
-	HasChildren   bool    `db:"has_children"`
-	EffectiveDuty string  `db:"-"`
-	State         string  `db:"-"`
+	ID            string          `db:"id"`
+	AgentID       string          `db:"agent_id"`
+	AgentKind     string          `db:"agent_kind"`
+	AgentName     string          `db:"agent_name"`
+	OwnerID       string          `db:"owner_id"`
+	OwnerName     *string         `db:"owner_name"`
+	Role          string          `db:"role"`
+	Purpose       string          `db:"purpose"`
+	Duty          string          `db:"duty"`
+	ParentID      *string         `db:"parent_id"`
+	Position      int64           `db:"position"`
+	Program       string          `db:"effective_program"`
+	Model         string          `db:"effective_model"`
+	PausedAt      *int64          `db:"agent_paused_at"`
+	HasRunner     bool            `db:"has_runner"`
+	RunnerPaused  *int64          `db:"runner_paused_at"`
+	RunnerSeenAt  *int64          `db:"runner_last_seen_at"`
+	ActiveIssueK  string          `db:"active_issue_key"`
+	ActiveTalk    bool            `db:"active_talk"`
+	WaitingCount  int             `db:"waiting_count"`
+	SetupEnabled  bool            `db:"setup_enabled"`
+	HasSetup      bool            `db:"has_setup"`
+	HasChildren   bool            `db:"has_children"`
+	EffectiveDuty string          `db:"-"`
+	State         string          `db:"-"`
+	LimitWait     *AgentLimitWait `db:"-"`
 }
 
 func (r *teamStatusRow) fill(nowMs int64) {
@@ -227,6 +229,8 @@ func (r *teamStatusRow) fill(nowMs int64) {
 		r.State = "works on talk"
 	case !r.HasSetup || !r.SetupEnabled || !online:
 		r.State = "runner away"
+	case r.LimitWait != nil:
+		r.State = formatLimitWaitState(*r.LimitWait, true)
 	default:
 		r.State = "free"
 	}
@@ -270,6 +274,48 @@ func loadTeamStatusRows(ctx context.Context, q *store.Q, projectID, teamOf strin
 	}
 	for i := range rows {
 		rows[i].fill(nowMs)
+	}
+	var freeAgents []string
+	for i := range rows {
+		if rows[i].State == "free" && rows[i].WaitingCount > 0 {
+			freeAgents = append(freeAgents, rows[i].AgentID)
+		}
+	}
+	if len(freeAgents) > 0 {
+		var proj Project
+		if err := q.Get(ctx, &proj, `SELECT * FROM projects WHERE id = ?`, projectID); err != nil {
+			return nil, err
+		}
+		var queued []AgentJob
+		if err := q.SelectIn(ctx, &queued, jobSelect+`WHERE j.project_id = ? AND j.state = 'queued' AND j.handed_at IS NULL AND j.agent_id IN (?)
+			ORDER BY j.created_at DESC, j.id DESC`, projectID, freeAgents); err != nil {
+			return nil, err
+		}
+		qCount := make(map[string]int, len(freeAgents))
+		qSample := make(map[string]AgentJob, len(freeAgents))
+		for i := range queued {
+			aid := deref(queued[i].AgentID)
+			if aid == "" {
+				continue
+			}
+			qCount[aid]++
+			if _, ok := qSample[aid]; !ok {
+				qSample[aid] = queued[i]
+			}
+		}
+		for i := range rows {
+			if rows[i].State != "free" || qCount[rows[i].AgentID] == 0 {
+				continue
+			}
+			lw, _, err := resolveAgentLimitWait(ctx, q, proj, rows[i].AgentID, nowMs, qCount[rows[i].AgentID], qSample[rows[i].AgentID], false)
+			if err != nil {
+				return nil, err
+			}
+			if lw != nil {
+				rows[i].LimitWait = lw
+				rows[i].fill(nowMs)
+			}
+		}
 	}
 	return rows, nil
 }
@@ -322,8 +368,18 @@ func (s *Service) TeamStatusSince(ctx context.Context, a Actor, projectID string
 			r.ActiveIssueK, r.State = "", "works on another issue"
 		}
 		model := r.Model
+		limit := r.LimitWait
 		if r.OwnerID != teamOf {
 			model = ""
+			if limit != nil {
+				copyLim := *limit
+				copyLim.Used = nil
+				copyLim.Allowed = nil
+				limit = &copyLim
+				if r.ActiveIssueK == "" && r.State != "paused" && r.State != "runner away" && r.State != "works on talk" {
+					r.State = formatLimitWaitState(copyLim, false)
+				}
+			}
 		}
 		out.Members = append(out.Members, TeamMemberStatus{
 			AgentID:       r.AgentID,
@@ -335,6 +391,7 @@ func (s *Service) TeamStatusSince(ctx context.Context, a Actor, projectID string
 			Program:       r.Program,
 			Model:         model,
 			State:         r.State,
+			Limit:         limit,
 			IssueKey:      r.ActiveIssueK,
 			Waiting:       r.WaitingCount,
 			ParentID:      r.ParentID,
@@ -930,6 +987,17 @@ func (s *Service) MessageAgent(ctx context.Context, a Actor, in MessageAgentInpu
 			}
 			return nil
 		}
+		limitNote := func(sample AgentJob) (string, error) {
+			lw, lwOwner, lwErr := resolveAgentLimitWait(ctx, q, acc.Project, recvMain, now, 0, sample, true)
+			if lwErr != nil || lw == nil {
+				return "", lwErr
+			}
+			callerOwner, coErr := agentOwner(ctx, q, a.UserID)
+			if coErr != nil {
+				return "", coErr
+			}
+			return "Queued; " + formatLimitWaitNote(*lw, callerOwner == lwOwner), nil
+		}
 		var open []AgentJob
 		if err := q.Select(ctx, &open, jobSelect+`WHERE j.agent_id = ? AND j.issue_id = ? AND j.state IN ('queued', 'running', 'waiting') LIMIT 1`, recvMain, is.ID); err != nil {
 			return err
@@ -973,6 +1041,13 @@ func (s *Service) MessageAgent(ctx context.Context, a Actor, in MessageAgentInpu
 				return err
 			}
 			out.JobID, out.Queued = open[0].ID, true
+			if open[0].State == jobQueued && open[0].HandedAt == nil {
+				note, nErr := limitNote(open[0])
+				if nErr != nil {
+					return nErr
+				}
+				out.Note = note
+			}
 			return nil
 		}
 
@@ -1052,6 +1127,11 @@ func (s *Service) MessageAgent(ctx context.Context, a Actor, in MessageAgentInpu
 			return err
 		}
 		out.JobID, out.Queued = jobID, true
+		note, nErr := limitNote(AgentJob{})
+		if nErr != nil {
+			return nErr
+		}
+		out.Note = note
 		return nil
 	})
 	if err != nil {

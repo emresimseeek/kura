@@ -294,6 +294,7 @@ export const planning = {
   "inbox.runnerDiskLow": "Disk space is low on a runner",
   "inbox.runnerUnpushed": "Work on a runner has not been pushed",
   "inbox.runnerBrainPending": "A brain change waits for approval",
+  "inbox.runnerLimitReached": "An agent waits at its limit",
   "inbox.runnerProgramOn": "{program} on {runner}",
   "inbox.runnerSignedOutSub": "Sign in again",
   "inbox.runnerAwayJobs": { one: "{count} open job", other: "{count} open jobs" },

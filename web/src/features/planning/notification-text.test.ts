@@ -149,6 +149,23 @@ describe("runner notices", () => {
     };
     const brainEmpty = makeNotice("runner.brain_pending", brainEmptyDetails);
     expect(noticeText(brainEmptyDetails, brainEmpty.event.kind)).toBe("Accept or reject");
+
+    const limitDetails = {
+      agent_id: "agent-1",
+      agent: "LeadBot",
+      project_id: "project-1",
+      cause: "day_limit",
+      used: 150,
+      allowed: 150,
+      resume_at: now + 3_600_000,
+      waiting: 6,
+    };
+    const limitNotice = makeNotice("runner.limit_reached", limitDetails);
+    expect(notificationTitle(limitNotice)).toBe("An agent waits at its limit");
+    expect(noticeText(limitDetails, limitNotice.event.kind)).toContain(
+      "LeadBot · Daily token limit · 150/150",
+    );
+    expect(noticeText(limitDetails, limitNotice.event.kind)).toContain("6 waiting");
   });
 
   it("formats titles and details in Turkish for all five kinds", () => {
@@ -225,6 +242,30 @@ describe("runner notices", () => {
     expect(
       noticeText({ agent_id: "a-1", change_id: "c-1", title: "" }, "runner.brain_pending"),
     ).toBe("Kabul et veya reddet");
+
+    expect(
+      notificationTitle(
+        makeNotice("runner.limit_reached", {
+          agent_id: "a-1",
+          agent: "LeadBot",
+          cause: "day_limit",
+          waiting: 6,
+        }),
+      ),
+    ).toBe("Bir agent limitine ulaştı ve bekliyor");
+    expect(
+      noticeText(
+        {
+          agent_id: "a-1",
+          agent: "LeadBot",
+          cause: "day_limit",
+          used: 150,
+          allowed: 150,
+          waiting: 6,
+        },
+        "runner.limit_reached",
+      ),
+    ).toBe("LeadBot · Günlük token limiti · 150/150 · 6 bekliyor");
   });
 
   it("handles missing fields and never treats runner notices as GitHub, backup, or version notices", () => {

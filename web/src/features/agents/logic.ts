@@ -32,8 +32,8 @@ export interface TreeLayout {
   height: number;
 }
 
-export const canvasNodeWidth = 212;
-export const canvasNodeHeight = 64;
+export const canvasNodeWidth = 248;
+export const canvasNodeHeight = 76;
 export const canvasColGap = 16;
 export const canvasRowGap = 80;
 export const canvasPadding = 16;

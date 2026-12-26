@@ -1,8 +1,9 @@
 import { Bot } from "lucide-react";
-import type { AgentJob, Issue, ProjectTalk, TeamNode } from "@/api/types";
+import type { AgentJob, AgentLimitWait, Issue, ProjectTalk, TeamNode } from "@/api/types";
 import { findAgentProgram, ProgramLogo } from "@/components/agent-programs";
 import { formatElapsed } from "@/features/issues/duration";
 import { t } from "@/i18n";
+import { formatClockTime, formatCompact } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
 export type LiveTone = "running" | "waiting" | "idle" | "error";
@@ -10,6 +11,8 @@ export type LiveTone = "running" | "waiting" | "idle" | "error";
 export interface AgentLiveStatus {
   tone: LiveTone;
   line: string;
+  headline?: string;
+  meta?: string;
   job: AgentJob | null;
   issue: Issue | null;
 }
@@ -210,6 +213,49 @@ function pickBestOpenJob(
   return a ?? b ?? null;
 }
 
+const knownLimitCauses = new Set([
+  "day_limit",
+  "month_limit",
+  "limit",
+  "signed_out",
+  "program_missing",
+  "sandbox",
+]);
+
+export function agentLimitLabel(cause: string): string {
+  if (knownLimitCauses.has(cause)) {
+    return t(`agents.state.limit.${cause}` as "agents.state.limit.day_limit");
+  }
+  return cause;
+}
+
+export function agentLimitWaitParts(
+  limit: Pick<AgentLimitWait, "cause" | "used" | "allowed" | "resume_at" | "waiting">,
+  now = Date.now(),
+): { headline: string; meta?: string; line: string } {
+  const head: string[] = [agentLimitLabel(limit.cause)];
+  if (limit.used !== undefined && limit.allowed !== undefined) {
+    head.push(`${formatCompact(limit.used)}/${formatCompact(limit.allowed)}`);
+  }
+  const rest: string[] = [];
+  if (limit.resume_at !== undefined && limit.resume_at > 0) {
+    rest.push(t("agents.state.limit.resumes", { time: formatClockTime(limit.resume_at, now) }));
+  }
+  if (limit.waiting > 0) {
+    rest.push(t("agents.state.limit.waiting", { count: limit.waiting }));
+  }
+  const headline = head.join(" · ");
+  const meta = rest.length > 0 ? rest.join(" · ") : undefined;
+  return { headline, meta, line: meta ? `${headline} · ${meta}` : headline };
+}
+
+export function agentLimitWaitText(
+  limit: Pick<AgentLimitWait, "cause" | "used" | "allowed" | "resume_at" | "waiting">,
+  now = Date.now(),
+): string {
+  return agentLimitWaitParts(limit, now).line;
+}
+
 /** Derives the single calm status line for a team node from its jobs and (when no runner) issues. */
 export function deriveAgentStatus(
   node: TeamNode,
@@ -238,6 +284,21 @@ export function deriveAgentStatus(
   const talk = talks?.find((item) => item.agent_id === node.agent_id);
   const talkJob = talk?.job ?? null;
   const openJob = pickBestOpenJob(node.active_job ?? null, talkJob);
+
+  if (node.limit_wait && openJob?.state !== "running" && !openJob?.runner_away) {
+    const jobIssue = openJob?.issue_id
+      ? (issues?.find((item) => item.id === openJob.issue_id) ?? null)
+      : null;
+    const parts = agentLimitWaitParts(node.limit_wait, now);
+    return {
+      tone: "waiting",
+      line: parts.line,
+      headline: parts.headline,
+      meta: parts.meta,
+      job: openJob,
+      issue: jobIssue,
+    };
+  }
 
   if (openJob) {
     const jobIssue = openJob.issue_id

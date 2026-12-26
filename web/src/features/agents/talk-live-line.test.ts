@@ -274,4 +274,47 @@ describe("deriveAgentStatus", () => {
     expect(status.tone).toBe("running");
     expect(status.line).toBe("KUR-10, Fix sidebar");
   });
+
+  it("shows limit wait instead of free, omitting numbers when hidden for other owners", () => {
+    const now = Date.UTC(2026, 11, 25, 20, 0, 0);
+    const resumeAt = Date.UTC(2026, 11, 25, 21, 0, 0);
+    const queuedJob = makeJob({ id: "j-q", state: "queued", wait_cause: "day_limit" });
+    const own = deriveAgentStatus(
+      makeNode({
+        has_runner: true,
+        active_job: queuedJob,
+        limit_wait: {
+          cause: "day_limit",
+          used: 150,
+          allowed: 150,
+          resume_at: resumeAt,
+          waiting: 6,
+        },
+      }),
+      [],
+      [],
+      false,
+      now,
+    );
+    expect(own.tone).toBe("waiting");
+    expect(own.line).toContain("Daily token limit");
+    expect(own.line).toContain("150/150");
+    expect(own.line).toContain("6 waiting");
+
+    const other = deriveAgentStatus(
+      makeNode({
+        has_runner: true,
+        active_job: queuedJob,
+        limit_wait: { cause: "day_limit", resume_at: resumeAt, waiting: 6 },
+      }),
+      [],
+      [],
+      false,
+      now,
+    );
+    expect(other.tone).toBe("waiting");
+    expect(other.line).toContain("Daily token limit");
+    expect(other.line).not.toContain("150/150");
+    expect(other.line).toContain("6 waiting");
+  });
 });

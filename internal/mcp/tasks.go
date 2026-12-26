@@ -640,8 +640,16 @@ func (c *call) update(ctx context.Context, ref TaskRef, build func(d service.Iss
 		return nil, err
 	}
 	out, err := c.saved(ctx, d.Issue, d.ReleaseIDs)
-	if err != nil || d.TakenFrom == "" {
+	if err != nil {
 		return out, err
+	}
+	if in.AssigneeID != nil && *in.AssigneeID != "" {
+		if note, nErr := c.s.AgentLimitNote(ctx, c.a, p.ID, *in.AssigneeID); nErr == nil && note != "" {
+			out.Next = strings.TrimSpace(note + " " + out.Next)
+		}
+	}
+	if d.TakenFrom == "" {
+		return out, nil
 	}
 	if out.TakenFrom, err = c.nameOf(ctx, p.WorkspaceID, d.TakenFrom); err != nil {
 		return nil, err
@@ -1385,6 +1393,11 @@ func (t *toolset) tasks() {
 			out, err := c.saved(ctx, d.Issue, d.ReleaseIDs)
 			if err != nil {
 				return nil, err
+			}
+			if input.AssigneeID != nil && *input.AssigneeID != "" {
+				if note, nErr := c.s.AgentLimitNote(ctx, c.a, p.ID, *input.AssigneeID); nErr == nil && note != "" {
+					out.Next = strings.TrimSpace(note + " " + out.Next)
+				}
 			}
 			if err := c.fromTemplate(ctx, p, &out, d); err != nil {
 				return nil, err
