@@ -805,6 +805,7 @@ func (s *Service) recordWakeSession(ctx context.Context, wa WakeActor, sessionID
 
 // recordWakeWriter remembers which connection wrote last on its owner's side of a
 // question or issue conversation so POST /api/v1/wake/wrote only binds that connection's session.
+// Only connections with a wake key count, because no other one has a session to wake.
 func (s *Service) recordWakeWriter(ctx context.Context, q *store.Q, a Actor, questionID, issueID string) error {
 	if a.KeyID == "" || a.JobID != "" || a.Via == "web" || a.UserID == "" {
 		return nil
@@ -819,20 +820,20 @@ func (s *Service) recordWakeWriter(ctx context.Context, q *store.Q, a Actor, que
 	nowMs := s.clock().UnixMilli()
 	if questionID != "" {
 		return q.Exec(ctx, `INSERT INTO wake_conversation_sessions (owner_id, question_id, connection_id, session_id, updated_at)
-			VALUES (?, ?, ?, '', ?)
+			SELECT ?, ?, w.connection_id, '', ? FROM wake_keys w WHERE w.connection_id = ?
 			ON CONFLICT (owner_id, question_id) WHERE question_id IS NOT NULL DO UPDATE SET
 				connection_id = excluded.connection_id,
 				session_id = CASE WHEN wake_conversation_sessions.connection_id = excluded.connection_id THEN wake_conversation_sessions.session_id ELSE '' END,
 				updated_at = excluded.updated_at`,
-			ownerID, questionID, a.KeyID, nowMs)
+			ownerID, questionID, nowMs, a.KeyID)
 	}
 	return q.Exec(ctx, `INSERT INTO wake_conversation_sessions (owner_id, issue_id, connection_id, session_id, updated_at)
-		VALUES (?, ?, ?, '', ?)
+		SELECT ?, ?, w.connection_id, '', ? FROM wake_keys w WHERE w.connection_id = ?
 		ON CONFLICT (owner_id, issue_id) WHERE issue_id IS NOT NULL DO UPDATE SET
 			connection_id = excluded.connection_id,
 			session_id = CASE WHEN wake_conversation_sessions.connection_id = excluded.connection_id THEN wake_conversation_sessions.session_id ELSE '' END,
 			updated_at = excluded.updated_at`,
-		ownerID, issueID, a.KeyID, nowMs)
+		ownerID, issueID, nowMs, a.KeyID)
 }
 
 // NoteWakeWrote binds session_id to a question or issue conversation only when the
