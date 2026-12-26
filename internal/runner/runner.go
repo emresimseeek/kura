@@ -61,6 +61,7 @@ type Options struct {
 	InContainer             func() bool
 	CheckSandbox            func(ctx context.Context) program.SandboxProbe
 	UpdateCheckInterval     time.Duration
+	RecoverInterval         time.Duration
 	SleepCheckInterval      time.Duration
 	SleepGapThreshold       time.Duration
 }
@@ -125,19 +126,27 @@ type Runner struct {
 	codexShareDir     string
 	codexBinDir       string
 
-	mu           sync.Mutex
-	maxJobs      int
-	paused       bool
-	active       map[string]*runningJob
-	pendingStart map[string]int
-	pendingEnds  map[string]*pendingEnd
-	orphanFlush  map[string]*pendingEnd
-	worktrees    map[string]worktreeRecord
-	shuttingDown bool
-	replaced     bool
-	proxyBlocked atomic.Bool
-	runCtx       context.Context
-	stopRoot     context.CancelFunc
+	mu             sync.Mutex
+	maxJobs        int
+	paused         bool
+	active         map[string]*runningJob
+	pendingStart   map[string]int
+	pendingEnds    map[string]*pendingEnd
+	orphanFlush    map[string]*pendingEnd
+	worktrees      map[string]worktreeRecord
+	shuttingDown   bool
+	replaced       bool
+	finishing      bool
+	finishExpired  bool
+	finishDone     bool
+	finishDeadline time.Time
+	finishTimer    *time.Timer
+	noFinishing    atomic.Bool
+	noFinishLog    atomic.Bool
+	auxOps         atomic.Int64
+	proxyBlocked   atomic.Bool
+	runCtx         context.Context
+	stopRoot       context.CancelFunc
 
 	pollMu       sync.Mutex
 	pollCancel   context.CancelFunc
@@ -158,6 +167,7 @@ type Runner struct {
 	cleanLocks     map[string]cleanLockPair
 
 	updateCheckedAt time.Time
+	recoverStateAt  time.Time
 	restartLogged   string
 	restartBad      string
 	restartDue      bool
@@ -236,6 +246,9 @@ func New(opts Options) (*Runner, error) {
 	}
 	if opts.UpdateCheckInterval <= 0 {
 		opts.UpdateCheckInterval = time.Hour
+	}
+	if opts.RecoverInterval <= 0 {
+		opts.RecoverInterval = defaultRecoverInterval
 	}
 	if opts.WillRestart == nil {
 		opts.WillRestart = defaultWillRestart
@@ -367,6 +380,7 @@ func (r *Runner) Run(ctx context.Context) error {
 	r.cleanTempDirs()
 	r.checkPrograms(runCtx)
 	r.recoverState(runCtx)
+	r.recoverStateAt = r.now()
 	r.cleanupWorktrees(runCtx, false)
 	r.pruneCodexPackages()
 	r.refreshDiskUsed(true)
@@ -399,6 +413,9 @@ func (r *Runner) Run(ctx context.Context) error {
 		if runCtx.Err() != nil {
 			break
 		}
+		if r.checkFinishExpired() {
+			break
+		}
 		if nextWait > 0 {
 			wait := r.jitter(nextWait)
 			if capToProxyLimit {
@@ -408,11 +425,24 @@ func (r *Runner) Run(ctx context.Context) error {
 					}
 				}
 			}
+			if rem, ok := r.finishRemaining(); ok {
+				if rem <= 0 {
+					r.markFinishExpired()
+					break
+				}
+				if wait > rem {
+					wait = rem
+				}
+			}
 			if err := r.opts.Sleep(runCtx, wait); err != nil {
+				break
+			}
+			if r.checkFinishExpired() {
 				break
 			}
 		}
 
+		r.maybeRecoverState(runCtx)
 		if r.hasPendingEnds() {
 			r.flushPendingEnds(runCtx)
 			if runCtx.Err() != nil {
@@ -420,7 +450,7 @@ func (r *Runner) Run(ctx context.Context) error {
 			}
 		}
 
-		if r.maybeUpdateAndRestart(runCtx) {
+		if !r.isFinishing() && r.maybeUpdateAndRestart(runCtx) {
 			break
 		}
 
@@ -433,21 +463,26 @@ func (r *Runner) Run(ctx context.Context) error {
 		r.pollMu.Unlock()
 
 		r.refreshDiskUsed(false)
-		r.checkDiskLow(runCtx)
+		if !r.isFinishing() {
+			r.checkDiskLow(runCtx)
+		}
 		r.mu.Lock()
 		restartDue, restartVersion := r.restartDue, r.restartVersion
 		r.mu.Unlock()
 		usedBytes, runnerBytes, buildBytes, freeBytes, totalBytes, buildReady := r.diskReport()
 		inContainer := r.opts.InContainer()
+		running := r.runningList()
+		sentEmpty := len(running) == 0
 		req := PollRequest{
 			Instance:          r.instance,
+			Finishing:         r.pollFinishingFlag(),
 			Version:           r.opts.Version,
 			RestartDue:        restartDue,
 			RestartVersion:    restartVersion,
 			Platform:          platformName(),
 			Programs:          r.programStatusesSnapshot(),
 			ProgramsCheckedAt: r.programsCheckedAtSnapshot(),
-			Running:           r.runningList(),
+			Running:           running,
 			Free:              r.freeSlots(),
 			DiskUsedBytes:     usedBytes,
 			DiskRunnerBytes:   runnerBytes,
@@ -488,6 +523,16 @@ func (r *Runner) Run(ctx context.Context) error {
 			}
 			if runCtx.Err() != nil {
 				break
+			}
+			if !r.noFinishing.Load() && isUnexpectedFinishingError(err) {
+				r.noFinishing.Store(true)
+				if r.noFinishLog.CompareAndSwap(false, true) {
+					r.log.Warn("server does not support finishing runners; using legacy replacement")
+				}
+				backoff = 0
+				nextWait = 0
+				capToProxyLimit = false
+				continue
 			}
 			if errors.Is(err, context.Canceled) && woken {
 				// Poll canceled intentionally by wakePoll; ask again immediately.
@@ -546,9 +591,30 @@ func (r *Runner) Run(ctx context.Context) error {
 			r.flushOrphans(runCtx)
 		}
 		changed := r.applyPollResponse(runCtx, resp)
+		if r.checkFinishExpired() {
+			break
+		}
+		if r.isFinishing() && r.isFinishingIdle() {
+			if sentEmpty && len(resp.Inputs) == 0 && len(resp.Stop) == 0 {
+				r.markFinishDone()
+				break
+			}
+			// Poll again immediately with Running: [] so the server clears drain_instance.
+			continue
+		}
 		if !changed && !r.consumePollWake() && runCtx.Err() == nil {
+			pause := r.opts.IdlePollPause
+			if rem, ok := r.finishRemaining(); ok {
+				if rem <= 0 {
+					r.markFinishExpired()
+					break
+				}
+				if pause > rem {
+					pause = rem
+				}
+			}
 			// Pause briefly after an answer that brought nothing new to avoid spin loops.
-			if err := r.opts.Sleep(runCtx, r.opts.IdlePollPause); err != nil {
+			if err := r.opts.Sleep(runCtx, pause); err != nil {
 				break
 			}
 		}
@@ -637,6 +703,11 @@ func (r *Runner) wakePoll() {
 func (r *Runner) applyPollResponse(ctx context.Context, resp PollResponse) bool {
 	changed := false
 
+	if resp.Finishing {
+		r.enterFinishing()
+	}
+	finishing := r.isFinishing()
+
 	r.mu.Lock()
 	if resp.MaxJobs >= 1 && resp.MaxJobs <= 32 {
 		r.maxJobs = resp.MaxJobs
@@ -644,19 +715,21 @@ func (r *Runner) applyPollResponse(ctx context.Context, resp PollResponse) bool 
 	r.paused = resp.Paused
 	r.mu.Unlock()
 	r.builds.applyPollConfig(resp.BuildPlaces, resp.BuildOrder)
-	if r.applyRemoteDiskSettings(ctx, resp.Disk) {
-		changed = true
-	}
-	if r.applyRemoteCheckRequest(ctx, resp.CheckPrograms, resp.CheckRequestID) {
-		changed = true
-	}
-	if len(resp.WorktreeActions) > 0 {
-		r.handleWorktreeActions(ctx, resp.WorktreeActions)
-		changed = true
-	}
-	if len(resp.GitActions) > 0 {
-		r.handleGitActions(ctx, resp.GitActions)
-		changed = true
+	if !finishing {
+		if r.applyRemoteDiskSettings(ctx, resp.Disk) {
+			changed = true
+		}
+		if r.applyRemoteCheckRequest(ctx, resp.CheckPrograms, resp.CheckRequestID) {
+			changed = true
+		}
+		if len(resp.WorktreeActions) > 0 {
+			r.handleWorktreeActions(ctx, resp.WorktreeActions)
+			changed = true
+		}
+		if len(resp.GitActions) > 0 {
+			r.handleGitActions(ctx, resp.GitActions)
+			changed = true
+		}
 	}
 
 	for _, s := range resp.Stop {
@@ -672,10 +745,12 @@ func (r *Runner) applyPollResponse(ctx context.Context, resp PollResponse) bool 
 		}
 	}
 
-	// Start new jobs before applying inputs so inputs delivered in the same handoff attach at once.
-	for _, job := range resp.Jobs {
-		if r.handleIncomingJob(ctx, job) {
-			changed = true
+	if !finishing {
+		// Start new jobs before applying inputs so inputs delivered in the same handoff attach at once.
+		for _, job := range resp.Jobs {
+			if r.handleIncomingJob(ctx, job) {
+				changed = true
+			}
 		}
 	}
 
@@ -701,7 +776,7 @@ func (r *Runner) handleIncomingJob(ctx context.Context, job Job) bool {
 	}
 
 	r.mu.Lock()
-	if r.shuttingDown || r.replaced {
+	if r.shuttingDown || r.replaced || r.finishing {
 		r.mu.Unlock()
 		return false
 	}
@@ -750,7 +825,7 @@ func (r *Runner) handleIncomingJob(ctx context.Context, job Job) bool {
 			if wanted == job.Attempt {
 				delete(r.pendingStart, job.ID)
 			}
-			stop := r.shuttingDown || r.replaced || wanted != job.Attempt
+			stop := r.shuttingDown || r.replaced || r.finishing || wanted != job.Attempt
 			r.mu.Unlock()
 			if !stop && ctx.Err() == nil {
 				r.startJob(job)
@@ -1061,7 +1136,7 @@ func (r *Runner) startJob(job Job) bool {
 	}
 
 	r.mu.Lock()
-	if r.shuttingDown || r.replaced {
+	if r.shuttingDown || r.replaced || r.finishing {
 		r.mu.Unlock()
 		r.releaseJob(issueKey, wtKey, job.ID)
 		releaseIfUnused()
@@ -1309,9 +1384,145 @@ func (r *Runner) clearPendingEndLocked(jobID string, pe *pendingEnd) {
 	}
 }
 
+func (r *Runner) pollFinishingFlag() *bool {
+	if r.noFinishing.Load() {
+		return nil
+	}
+	r.mu.Lock()
+	f := r.finishing
+	r.mu.Unlock()
+	return &f
+}
+
+func (r *Runner) isFinishing() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.finishing
+}
+
+func (r *Runner) isFinishingIdle() bool {
+	r.mu.Lock()
+	idle := len(r.active) == 0 && len(r.pendingStart) == 0 && len(r.pendingEnds) == 0 && len(r.orphanFlush) == 0
+	r.mu.Unlock()
+	return idle && r.auxOps.Load() == 0
+}
+
+func (r *Runner) finishAuxOp() {
+	if r.auxOps.Add(-1) == 0 && r.isFinishing() && r.isFinishingIdle() {
+		r.wakePoll()
+	}
+}
+
+func (r *Runner) enterFinishing() bool {
+	r.mu.Lock()
+	if r.finishing || r.shuttingDown || r.replaced {
+		r.mu.Unlock()
+		return false
+	}
+	r.finishing = true
+	limitMin := r.cfg.finishMinutes()
+	limit := time.Duration(limitMin) * time.Minute
+	now := r.now()
+	r.finishDeadline = now.Add(limit)
+	if limit <= 0 {
+		r.finishExpired = true
+		r.mu.Unlock()
+		r.log.Info("runner was replaced; finish_minutes is 0, stopping running jobs now")
+		return true
+	}
+	r.finishTimer = time.AfterFunc(limit, r.onFinishDeadline)
+	r.mu.Unlock()
+	r.log.Info("runner was replaced; finishing running jobs before exiting",
+		"limit_minutes", limitMin,
+		"deadline", now.Add(limit).UTC().Format(time.RFC3339),
+	)
+	return true
+}
+
+func (r *Runner) finishRemaining() (time.Duration, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !r.finishing || r.finishDeadline.IsZero() {
+		return 0, false
+	}
+	return r.finishDeadline.Sub(r.now()), true
+}
+
+func (r *Runner) checkFinishExpired() bool {
+	r.mu.Lock()
+	if !r.finishing || r.shuttingDown || r.replaced {
+		r.mu.Unlock()
+		return false
+	}
+	if r.finishExpired {
+		r.mu.Unlock()
+		return true
+	}
+	if !r.finishDeadline.IsZero() && !r.now().Before(r.finishDeadline) {
+		r.finishExpired = true
+		if r.finishTimer != nil {
+			r.finishTimer.Stop()
+			r.finishTimer = nil
+		}
+		r.mu.Unlock()
+		r.log.Warn("runner finishing time limit reached; stopping remaining jobs and returning them to the queue")
+		return true
+	}
+	r.mu.Unlock()
+	return false
+}
+
+func (r *Runner) markFinishExpired() {
+	r.mu.Lock()
+	if !r.finishExpired {
+		r.finishExpired = true
+		r.log.Warn("runner finishing time limit reached; stopping remaining jobs and returning them to the queue")
+	}
+	if r.finishTimer != nil {
+		r.finishTimer.Stop()
+		r.finishTimer = nil
+	}
+	r.mu.Unlock()
+}
+
+func (r *Runner) markFinishDone() {
+	r.mu.Lock()
+	r.finishDone = true
+	if r.finishTimer != nil {
+		r.finishTimer.Stop()
+		r.finishTimer = nil
+	}
+	r.mu.Unlock()
+}
+
+func (r *Runner) onFinishDeadline() {
+	r.mu.Lock()
+	if !r.finishing || r.shuttingDown || r.replaced || r.finishExpired || r.finishDone {
+		r.mu.Unlock()
+		return
+	}
+	if rem := r.finishDeadline.Sub(r.now()); rem > 0 {
+		r.finishTimer = time.AfterFunc(rem, r.onFinishDeadline)
+		r.mu.Unlock()
+		return
+	}
+	r.finishExpired = true
+	r.finishTimer = nil
+	cancel := r.stopRoot
+	r.mu.Unlock()
+	r.log.Warn("runner finishing time limit reached; stopping remaining jobs and returning them to the queue")
+	if cancel != nil {
+		cancel()
+	}
+}
+
 func (r *Runner) triggerReplaced() {
 	r.mu.Lock()
 	r.replaced = true
+	if r.finishTimer != nil {
+		r.finishTimer.Stop()
+		r.finishTimer = nil
+	}
 	cancel := r.stopRoot
 	jobs := make([]*runningJob, 0, len(r.active))
 	for _, rj := range r.active {
@@ -1330,6 +1541,11 @@ func (r *Runner) triggerReplaced() {
 func (r *Runner) shutdown(replaced bool) {
 	r.mu.Lock()
 	r.shuttingDown = true
+	skipFinalPoll := r.finishDone
+	if r.finishTimer != nil {
+		r.finishTimer.Stop()
+		r.finishTimer = nil
+	}
 	jobs := make([]*runningJob, 0, len(r.active))
 	for _, rj := range r.active {
 		jobs = append(jobs, rj)
@@ -1362,6 +1578,10 @@ func (r *Runner) shutdown(replaced bool) {
 	r.flushPendingEnds(ctx)
 	defer r.releaseAllOwnedJobs()
 
+	if skipFinalPoll {
+		return
+	}
+
 	pollCtx, pollCancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer pollCancel()
 	rb := r.diskUsedBytes.Load()
@@ -1375,6 +1595,7 @@ func (r *Runner) shutdown(replaced bool) {
 	inContainer := r.opts.InContainer()
 	_, _ = r.client.Poll(pollCtx, PollRequest{
 		Instance:          r.instance,
+		Finishing:         r.pollFinishingFlag(),
 		Version:           r.opts.Version,
 		Platform:          platformName(),
 		Programs:          r.programStatusesSnapshot(),
@@ -1431,6 +1652,7 @@ const (
 	diskLowCleanCooldown   = 5 * time.Minute
 	repoGCInterval         = 24 * time.Hour
 	defaultProxyMaxBackoff = 5 * time.Minute
+	defaultRecoverInterval = 5 * time.Minute
 )
 
 func (r *Runner) effectiveCfg() Config {
@@ -1694,7 +1916,7 @@ func (r *Runner) unpushedWorktreesSnapshot() []UnpushedWorktree {
 
 func (r *Runner) freeSlots() int {
 	r.mu.Lock()
-	paused := r.paused || r.shuttingDown || r.replaced
+	paused := r.paused || r.shuttingDown || r.replaced || r.finishing
 	free := r.maxJobs - len(r.active)
 	r.mu.Unlock()
 	if paused || free <= 0 || r.isDiskLow() {
@@ -1972,7 +2194,22 @@ func (r *Runner) cleanTempDirs() {
 	}
 }
 
+func (r *Runner) maybeRecoverState(ctx context.Context) {
+	if r.isFinishing() || r.isProxyBlocked() || ctx.Err() != nil {
+		return
+	}
+	now := r.now()
+	if !r.recoverStateAt.IsZero() && now.Sub(r.recoverStateAt) < r.opts.RecoverInterval {
+		return
+	}
+	r.recoverStateAt = now
+	r.recoverState(ctx)
+}
+
 func (r *Runner) recoverState(ctx context.Context) {
+	if r.isFinishing() || r.isProxyBlocked() {
+		return
+	}
 	states, err := listJobStates(r.stateDir)
 	if err != nil {
 		r.log.Warn("could not list saved job states", "err", err)
@@ -1988,6 +2225,14 @@ func (r *Runner) recoverState(ctx context.Context) {
 			continue
 		}
 		st = cur
+		r.mu.Lock()
+		skip := r.shuttingDown || r.replaced || r.finishing ||
+			r.active[st.JobID] != nil || r.pendingEnds[st.JobID] != nil || r.orphanFlush[st.JobID] != nil
+		r.mu.Unlock()
+		if skip {
+			r.releaseOwnedJobLock(st.JobID)
+			continue
+		}
 		spoolPath, err := jobSpoolPath(r.stateDir, st.JobID)
 		if err != nil {
 			r.releaseOwnedJobLock(st.JobID)
@@ -2341,6 +2586,9 @@ func (r *Runner) ensureDiskRoom() {
 }
 
 func (r *Runner) maybeCleanup() {
+	if r.isFinishing() {
+		return
+	}
 	ctx := r.runCtx
 	if ctx == nil {
 		ctx = context.Background()
@@ -2363,7 +2611,7 @@ func (r *Runner) isRepoInUse(repoName string) bool {
 }
 
 func (r *Runner) gcIdleRepos(ctx context.Context) {
-	if ctx.Err() != nil || r.repo == nil {
+	if ctx.Err() != nil || r.repo == nil || r.isFinishing() {
 		return
 	}
 	if !r.gcRunning.CompareAndSwap(false, true) {
