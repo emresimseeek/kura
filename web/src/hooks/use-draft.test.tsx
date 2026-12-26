@@ -191,3 +191,13 @@ it("keeps a title that was typed while a tick failed that had been taken back", 
   await page.fail();
   expect(page.now()).toMatchObject({ title: "New title", text: none, dirty: true, quiet: false });
 });
+
+it("keeps words typed while a save is running", async () => {
+  const page = open(none);
+  await page.do((draft) => draft.setText(`${none}\n\nFirst`));
+  await page.do((draft) => void draft.save());
+  await page.do((draft) => draft.setText(`${none}\n\nFirst more`));
+  await page.answer();
+  expect(page.now()).toMatchObject({ text: `${none}\n\nFirst more`, dirty: true, conflict: false });
+  expect(page.server).toMatchObject({ text: `${none}\n\nFirst`, revision: 2 });
+});

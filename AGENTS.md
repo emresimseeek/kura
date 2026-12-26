@@ -47,8 +47,8 @@ longer true.
   `internal/mcp` only decode, call it and encode.
 - Everything works on SQLite and PostgreSQL. A schema change is a new migration;
   never edit a released one.
-- A new or changed endpoint or tool changes its document too, and has tests for
-  success, invalid input and denied access.
+- A new or changed endpoint or tool changes its document too, and is checked
+  once in the contract for success, invalid input and denied access.
 - Interface texts exist in English and Turkish (`web/src/i18n`).
 - Screens are built from the shared parts in `web/src/components`. Color only with
   a meaning, equal padding on opposite sides, usable by keyboard, touch and on a
@@ -88,6 +88,10 @@ PostgreSQL to the Go tests; the contract also needs `KURA_CONTRACT=postgres`.
 
 ## Tests
 
+- Write a test only when a user would notice the fault: behaviour, rights,
+  separation, loss of data, migrations, contract, sending, merging, or a fault
+  that was really there. Write none for trivial code, a library, mocks,
+  coverage, how the code is written, or a rule that another test already checks.
 - Test a rule where it lives, at the cheapest level that can catch the mistake:
   without a database, then `internal/service` on both databases, then the
   contract, and in the browser only what needs one.
