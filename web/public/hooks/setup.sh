@@ -54,8 +54,17 @@ if ! command -v curl >/dev/null 2>&1; then
   printf 'curl is required.\n' >&2
   exit 1
 fi
-if [ "$MODE" != "plugin" ] && ! command -v python3 >/dev/null 2>&1; then
-  printf 'python3 is required.\n' >&2
+# On Windows Python 3 is often called python or py, and python3 can be a stub that only points to the store.
+PY=""
+for name in python3 python py; do
+  if command -v "$name" >/dev/null 2>&1 &&
+    "$name" -c 'import sys; sys.exit(sys.version_info[0] != 3)' </dev/null >/dev/null 2>&1; then
+    PY="$name"
+    break
+  fi
+done
+if [ "$MODE" != "plugin" ] && [ -z "$PY" ]; then
+  printf 'Python 3 is required (python3, python or py).\n' >&2
   exit 1
 fi
 
@@ -158,7 +167,8 @@ KURA_SETUP_TARGET="$TARGET" \
 KURA_SETUP_STATE_DIR="$STATE_DIR" \
 KURA_SETUP_SCRIPT="$SCRIPT_PATH" \
 KURA_SETUP_MODE="$MODE" \
-python3 - <<'PY'
+PYTHONUTF8=1 \
+"$PY" - <<'PY'
 import json, os, sys, tempfile
 
 target = os.environ["KURA_SETUP_TARGET"]

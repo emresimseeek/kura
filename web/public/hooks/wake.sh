@@ -24,10 +24,28 @@ esac
 [ -f "$KEY_FILE" ] || exit 0
 command -v curl >/dev/null 2>&1 || exit 0
 
+# On Windows Python 3 is often called python or py, and python3 can be a stub that only points to the store.
+PY=""
+find_python() {
+  for name in python3 python py; do
+    if command -v "$name" >/dev/null 2>&1 &&
+      "$name" -c 'import sys; sys.exit(sys.version_info[0] != 3)' </dev/null >/dev/null 2>&1; then
+      PY="$name"
+      return 0
+    fi
+  done
+  return 1
+}
+
+# Python on Windows ends lines with a carriage return and does not read UTF-8 by itself.
+py3() {
+  PYTHONUTF8=1 "$PY" "$@" | tr -d '\r'
+}
+
 if command -v jq >/dev/null 2>&1; then
   PARSER="jq"
-elif command -v python3 >/dev/null 2>&1; then
-  PARSER="python3"
+elif find_python; then
+  PARSER="python"
 else
   exit 0
 fi
@@ -63,7 +81,7 @@ json_get() {
   if [ "$PARSER" = "jq" ]; then
     printf '%s' "$INPUT" | jq -r --arg f "$field" '.[$f] // "" | tostring' 2>/dev/null || true
   else
-    printf '%s' "$INPUT" | python3 -c '
+    printf '%s' "$INPUT" | py3 -c '
 import json, sys
 try:
     d = json.load(sys.stdin)
@@ -94,8 +112,8 @@ fi
 strip_repo_url() {
   raw="$1"
   [ -n "$raw" ] || return 0
-  if [ "$PARSER" = "python3" ]; then
-    python3 -c '
+  if [ "$PARSER" = "python" ]; then
+    py3 -c '
 import re, sys
 from urllib.parse import urlsplit, urlunsplit
 s = sys.argv[1].strip()
@@ -143,7 +161,7 @@ build_body() {
     jq -nc --arg sid "$SESSION_ID" --arg repo "$REPO" --argjson ws "$wsec" --argjson act "$active" \
       '{session_id: $sid, repo: $repo, wait_seconds: $ws, active: $act}'
   else
-    python3 -c '
+    py3 -c '
 import json, sys
 print(json.dumps({
     "session_id": sys.argv[1],
@@ -188,7 +206,7 @@ format_notice() {
       end
     ' "$file" 2>/dev/null || true
   else
-    python3 -c '
+    py3 -c '
 import json, sys
 try:
     d = json.load(sys.stdin)
@@ -233,7 +251,7 @@ json_field() {
   if [ "$PARSER" = "jq" ]; then
     jq -r --arg f "$field" '.[$f] // "" | tostring' "$file" 2>/dev/null || true
   else
-    python3 -c '
+    py3 -c '
 import json, sys
 try:
     d = json.load(sys.stdin)
@@ -260,7 +278,7 @@ emit_check_json() {
       jq -nc --arg ev "$ev" --arg r "$msg" '{hookSpecificOutput: {hookEventName: $ev, additionalContext: $r}}'
     fi
   else
-    python3 -c '
+    py3 -c '
 import json, sys
 ev, msg = sys.argv[1], sys.argv[2]
 if ev == "Stop":
