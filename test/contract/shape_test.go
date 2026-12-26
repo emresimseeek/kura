@@ -723,4 +723,5 @@ var fieldTypes = map[string]string{
 	"JobSummary.builds.more": "int",
 	"JobSummary.tokens_used": "int", "JobSummary.cache_read_tokens": "int", "JobSummary.work_ms": "int",
 	"JobSummary.open_ends.count": "int", "JobSummary.open_ends.detail": "string",
+	"connection_id": "id",
 }
