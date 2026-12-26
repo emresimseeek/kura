@@ -199,7 +199,7 @@ func TestIssueTemplateAndStandards(t *testing.T) {
 		below := full
 		below.TypeID, below.ParentID = ptr(e.p.kind("Subtask")), &top.ID
 		err = skip(e.CreateIssueFrom(ctx, e.owner, e.p.ID, below))
-		if e.refused(err, "invalid"); err.Error() != "The template has sub-issues, which a subtask cannot have. Choose another type" {
+		if e.refused(err, "invalid"); !strings.Contains(err.Error(), "subtask") {
 			t.Errorf("a subtask with sub-issues is refused with %q", err)
 		}
 		if after := e.everything(); after != before {

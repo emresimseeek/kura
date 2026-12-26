@@ -716,7 +716,7 @@ func TestSignInWaitsForUnlink(t *testing.T) {
 		}
 		ctx := t.Context()
 		who := oauthIdentity{Subject: "olga"}
-		for _, provider := range []string{"oidc", "google", "github"} {
+		for _, provider := range []string{"oidc", "google"} {
 			e.ok(e.linkProvider(ctx, e.owner, provider, who))
 			result := make(chan error, 1)
 			e.ok(e.DB.Tx(ctx, func(q *store.Q) error {

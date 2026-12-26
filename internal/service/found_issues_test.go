@@ -20,11 +20,10 @@ func TestFoundIssuesBacklogAndRefusedMoves(t *testing.T) {
 			t.Fatalf("foundRulesPrompt is %d bytes, limit is 900", len(foundRulesPrompt))
 		}
 
-		// Find backlog, todo, and done status IDs plus subtask type ID.
-		var backlogID, todoID, doneID, subtaskTypeID string
+		// Find backlog and todo status IDs plus subtask type ID.
+		var backlogID, todoID, subtaskTypeID string
 		e.ok(e.DB.Q().Get(ctx, &backlogID, `SELECT id FROM statuses WHERE project_id = ? AND category = 'backlog' ORDER BY rank LIMIT 1`, e.p.ID))
 		e.ok(e.DB.Q().Get(ctx, &todoID, `SELECT id FROM statuses WHERE project_id = ? AND category = 'todo' ORDER BY rank LIMIT 1`, e.p.ID))
-		e.ok(e.DB.Q().Get(ctx, &doneID, `SELECT id FROM statuses WHERE project_id = ? AND category = 'done' ORDER BY rank LIMIT 1`, e.p.ID))
 		e.ok(e.DB.Q().Get(ctx, &subtaskTypeID, `SELECT id FROM issue_types WHERE project_id = ? AND level = 'subtask' ORDER BY rank LIMIT 1`, e.p.ID))
 
 		own, rj, jobKey := f.startJob("Main work", IssueInput{})
@@ -70,7 +69,6 @@ func TestFoundIssuesBacklogAndRefusedMoves(t *testing.T) {
 		if delegated.StatusID != todoID || deref(delegated.AssigneeID) != worker.UserID {
 			t.Fatalf("expected top team agent in talk to create planned assigned issue, got status=%s assignee=%s", delegated.StatusID, deref(delegated.AssigneeID))
 		}
-		_ = doneID
 	})
 }
 

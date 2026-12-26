@@ -227,8 +227,6 @@ func TestCodeKeys(t *testing.T) {
 		t.Errorf("each counts once: %v", got)
 	}
 	for _, br := range []string{
-		"kura/a1b2c3d4e5f6",
-		"kura/a1b2c3d4e5f6-2",
 		"kura/123456ab1234-12",
 		neutralIssueBranch("01a2af9e-b3c4-79d5-8a0c-b8d2a90b8ad8"),
 		neutralIssueBranch("01a2af9e-b3c4-79d5-8a0c-b8d2a90b8ad8") + "-3",

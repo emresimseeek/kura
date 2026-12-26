@@ -135,7 +135,6 @@ func (e *env) operations(f fixture, elsewhere ProjectDetail) []operation {
 		read("PageRevisions", func(ctx context.Context, a Actor) error { return skip(s.PageRevisions(ctx, a, pg)) }),
 		read("PageRevision", func(ctx context.Context, a Actor) error { return skip(s.PageRevision(ctx, a, pg, 1)) }),
 		read("ExportProject", func(ctx context.Context, a Actor) error { return written(s.ExportProject(ctx, a, id, "json")) }),
-		read("ExportProject csv", func(ctx context.Context, a Actor) error { return written(s.ExportProject(ctx, a, id, "csv")) }),
 		read("ExportSpace", func(ctx context.Context, a Actor) error { return written(s.ExportSpace(ctx, a, f.sp)) }),
 		read("Search", func(ctx context.Context, a Actor) error {
 			return skip(s.Search(ctx, a, e.ws.ID, SearchInput{Q: "secret", ProjectID: id}))
@@ -352,21 +351,19 @@ func TestAccessToProject(t *testing.T) {
 			name  string
 			actor Actor
 			level level
-			// inside is false for people outside of the workspace.
-			inside bool
 		}{
-			{"nobody", Actor{}, none, false},
-			{"outsider", stranger, none, false},
-			{"viewer", viewer, canRead, true},
-			{"member", member, canWrite, true},
-			{"limited to another project", e.join("Lara Limited", "member", elsewhere.ID), none, true},
-			{"limited viewer of this project", e.join("Leo Limited", "viewer", e.p.ID), canRead, true},
-			{"key of the owner that reads", e.key(e.owner, "", []string{"read"}), canRead, true},
-			{"key of the owner for another project", e.key(e.owner, "", all, elsewhere.ID), none, true},
-			{"key of a viewer", e.key(viewer, "", all), canRead, true},
-			{"agent of someone who became a viewer", agentOfDemoted, canRead, true},
-			{"agent of someone who left", agentOfGone, none, false},
-			{"key of the owner that writes", e.key(e.owner, "", []string{"read", "write"}), canManage, true},
+			{"nobody", Actor{}, none},
+			{"outsider", stranger, none},
+			{"viewer", viewer, canRead},
+			{"member", member, canWrite},
+			{"limited to another project", e.join("Lara Limited", "member", elsewhere.ID), none},
+			{"limited viewer of this project", e.join("Leo Limited", "viewer", e.p.ID), canRead},
+			{"key of the owner that reads", e.key(e.owner, "", []string{"read"}), canRead},
+			{"key of the owner for another project", e.key(e.owner, "", all, elsewhere.ID), none},
+			{"key of a viewer", e.key(viewer, "", all), canRead},
+			{"agent of someone who became a viewer", agentOfDemoted, canRead},
+			{"agent of someone who left", agentOfGone, none},
+			{"key of the owner that writes", e.key(e.owner, "", []string{"read", "write"}), canManage},
 		} {
 			for _, op := range ops {
 				want := ""

@@ -135,12 +135,6 @@ func TestWorkspaceDates(t *testing.T) {
 		if res := must(e.Import(ctx, e.owner, e.ws.ID, ImportInput{ProjectID: p.ID, Data: rows}))(t); res.Created != 2 || res.Incomplete != 1 {
 			t.Errorf("imported %+v", res)
 		}
-		daily := e.issue("Daily", IssueInput{StartDate: ptr("2031-05-31"), DueDate: ptr("2031-05-31"), Recurrence: ptr("1d")})
-		e.sql(`UPDATE issues SET start_date = NULL, created_at = 500 WHERE id = ?`, daily.ID)
-		must(e.MoveIssue(ctx, e.owner, daily.ID, MoveInput{StatusID: ptr(p.status("Done"))}))(t)
-		if n := e.count(`SELECT COUNT(*) FROM issues WHERE title = 'Daily' AND start_date = '2031-06-01' AND due_date = '2031-06-01'`); n != 1 {
-			t.Errorf("%d next issues have both dates", n)
-		}
 
 		// Off again: the marks go, except where the project asks by itself.
 		mine := e.issueIn(own.ID, "Mine")

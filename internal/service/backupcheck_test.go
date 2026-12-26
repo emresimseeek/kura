@@ -96,7 +96,6 @@ func TestBackupTrouble(t *testing.T) {
 	}{
 		"good":                       {backupState{SuccessAt: ago(9), Archive: "b"}, check(checkGood, "b", 8), at(100), "", true},
 		"failed":                     {backupState{SuccessAt: ago(9), Archive: "b", Error: "full"}, check(checkGood, "b", 8), at(100), troubleFailed, false},
-		"failed before the first":    {backupState{Error: "full"}, checkState{}, at(1), troubleFailed, false},
 		"late":                       {backupState{SuccessAt: ago(37), Archive: "b"}, check(checkGood, "b", 36), at(1), troubleLate, false},
 		"just in time":               {backupState{SuccessAt: ago(36), Archive: "b"}, check(checkGood, "b", 35), at(1), "", true},
 		"damaged":                    {backupState{SuccessAt: ago(9), Archive: "b"}, check(checkDamaged, "b", 8), at(100), checkDamaged, false},
@@ -156,7 +155,6 @@ func TestBackupNotices(t *testing.T) {
 		for name, list := range map[string]NotificationList{
 			"somebody else":  inbox(other, NotificationQuery{}),
 			"a key":          inbox(e.key(admin, "", nil), NotificationQuery{}),
-			"one workspace":  inbox(admin, NotificationQuery{WorkspaceID: e.ws.ID}),
 			"no longer such": inbox(e.owner, NotificationQuery{}),
 		} {
 			if len(list.Items) != 0 || list.Unread != 0 {

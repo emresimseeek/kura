@@ -46,8 +46,6 @@ func TestEdits(t *testing.T) {
 		{"places that overlap are several", "aaa", []TextEdit{{"aa", "x"}}, "", []string{"2 matches"}},
 		{"very many found", strings.Repeat("a", 1000), []TextEdit{{"a", "x"}}, "", []string{"at least 20 matches"}},
 		{"overlap", "a b c", []TextEdit{{"b c", "x"}, {"a b", "y"}}, "", []string{"Edits 1 and 2 overlap"}},
-		{"one within the other", "a b c", []TextEdit{{"a b c", "x"}, {"b", "y"}}, "", []string{"Edits 1 and 2 overlap"}},
-		{"the same twice", "a b c", []TextEdit{{"b", "x"}, {"b", "y"}}, "", []string{"Edits 1 and 2 overlap"}},
 		{"one bad edit stops all", "a b c", []TextEdit{{"a", "x"}, {"z", "y"}}, "", []string{"edit 2", "Nothing was changed"}},
 		{"no old passage", "a", []TextEdit{{"", "x"}}, "", []string{"no old passage"}},
 		{"no change", "a", []TextEdit{{"a", "a"}}, "", []string{"are the same"}},

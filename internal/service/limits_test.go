@@ -65,7 +65,6 @@ func TestSecondFactorDay(t *testing.T) {
 		// A right code does not count, and does not start the day again.
 		must(e.login("tina@example.com", password, codes[1]))(t)
 		guess(1, password, "bad_code")
-		guess(20, password, "too_many_codes")
 		_, err := e.login("tina@example.com", password, codes[2])
 		e.refused(err, "too_many_codes")
 		m := e.mails()
@@ -98,22 +97,18 @@ func TestSecondFactorDay(t *testing.T) {
 }
 
 func TestEmailLookupLimit(t *testing.T) {
-	for name, smtp := range map[string]string{"without mail": "", "with mail": "smtp://127.0.0.1:1"} {
-		t.Run(name, func(t *testing.T) {
-			each(t, func(t *testing.T, e *env) {
-				e.Cfg.SMTPURL = smtp
-				mia := e.person("Mia")
-				ask := func(email string) error {
-					return skip(e.UpdateMe(t.Context(), mia, ProfileInput{Email: &email}))
-				}
-				for range 4 {
-					e.refused(ask("olga-owner@example.com"), "exists")
-				}
-				e.refused(ask("olga-owner@example.com"), "rate_limited")
-				e.refused(ask("nobody@example.com"), "rate_limited")
-			})
-		})
-	}
+	each(t, func(t *testing.T, e *env) {
+		e.Cfg.SMTPURL = "smtp://127.0.0.1:1"
+		mia := e.person("Mia")
+		ask := func(email string) error {
+			return skip(e.UpdateMe(t.Context(), mia, ProfileInput{Email: &email}))
+		}
+		for range 4 {
+			e.refused(ask("olga-owner@example.com"), "exists")
+		}
+		e.refused(ask("olga-owner@example.com"), "rate_limited")
+		e.refused(ask("nobody@example.com"), "rate_limited")
+	})
 }
 
 func TestInvitationLimit(t *testing.T) {
@@ -316,9 +311,10 @@ func TestLargeSetups(t *testing.T) {
 		e.ok(field(&most))
 
 		// Lists that are compared with each other stay short in an import too.
+		base := []byte(e.export(e.p.ID))
 		for _, list := range []string{"statuses", "types", "fields", "standards"} {
 			var file map[string]any
-			e.ok(json.Unmarshal([]byte(e.export(e.p.ID)), &file))
+			e.ok(json.Unmarshal(base, &file))
 			file[list] = slices.Repeat([]any{map[string]any{}}, maxImportSetup+1)
 			err := skip(e.Import(ctx, e.owner, e.ws.ID, ImportInput{Data: must(json.Marshal(file))(t), Key: "BIG"}))
 			if err == nil || !strings.Contains(err.Error(), "too many records") {

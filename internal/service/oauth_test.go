@@ -75,7 +75,11 @@ func (e *providerEnv) signIn(ctx context.Context, a Actor, invite string) (strin
 // Whoever ends the sessions of somebody else in their account, for example with a new
 // password, must not find an account linked that was on its way at that moment.
 func TestLinkAfterTheSession(t *testing.T) {
-	eachProvider(t, func(t *testing.T, e *providerEnv) {
+	each(t, func(t *testing.T, base *env) {
+		e := &providerEnv{env: base, provider: "google"}
+		app := config.OAuthApp{ClientID: "id", ClientSecret: "secret"}
+		e.Cfg.Google = app
+		e.HTTP = &http.Client{Transport: roundTrip(e.answer)}
 		ctx := t.Context()
 		must(e.AddUser(ctx, "Tina", "tina@example.com", password, false))(t)
 		tina := must(e.login("tina@example.com", password, ""))(t)

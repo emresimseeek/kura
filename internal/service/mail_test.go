@@ -10,7 +10,6 @@ import (
 	"net/textproto"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/emresimseeek/kura/internal/config"
 	"github.com/emresimseeek/kura/internal/mailer"
@@ -22,9 +21,6 @@ func TestMailTemplates(t *testing.T) {
 		untrusted = `<script>alert(1)</script> https://evil.example mail@evil.example`
 		expDate   = 1799366400000 // 2027-01-08 00:00:00 UTC
 	)
-	if got := time.UnixMilli(expDate).UTC().Format("2006-01-02"); got != "2027-01-08" {
-		t.Fatalf("unexpected fixture date %s", got)
-	}
 
 	cases := []struct {
 		name      string

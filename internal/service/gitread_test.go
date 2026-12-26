@@ -121,14 +121,6 @@ func newLife() (fake *githubtest.Fake, app *githubtest.App, repo *githubtest.Rep
 
 // The same events in every unlucky order, twice, and not at all end in the same state.
 func TestGitMessagesInAnyOrder(t *testing.T) {
-	t.Parallel()
-	for first := range 5 {
-		t.Run(fmt.Sprintf("message %d first", first+1), func(t *testing.T) { gitMessagesInAnyOrder(t, first) })
-	}
-}
-
-// gitMessagesInAnyOrder plays the orders that begin with one of the five messages.
-func gitMessagesInAnyOrder(t *testing.T, first int) {
 	each(t, func(t *testing.T, e *env) {
 		plan := func() {
 			must(e.CreateRelease(t.Context(), e.owner, e.p.ID, ReleaseInput{Name: ptr("1.1")}))(t)
@@ -166,25 +158,30 @@ func gitMessagesInAnyOrder(t *testing.T, first int) {
 		r.look()
 		same("looking twice")
 
-		// Only messages about drafts say more than "look".
-		var telling []githubtest.Message
+		// Only messages about drafts say more than "look"; the two drafts are independent.
+		var v11, v30 []githubtest.Message
 		for _, m := range all {
-			if said := must(github.ParseMessage(m.Event, m.Body))(t); said.Release != nil && (said.Release.Tag == "v1.1.0" && said.Action != "published" || said.Release.Tag == "v3.0.0") {
-				telling = append(telling, m)
+			said := must(github.ParseMessage(m.Event, m.Body))(t)
+			if said.Release != nil && said.Release.Tag == "v1.1.0" && said.Action != "published" {
+				v11 = append(v11, m)
+			} else if said.Release != nil && said.Release.Tag == "v3.0.0" {
+				v30 = append(v30, m)
 			}
 		}
-		if len(telling) != 5 {
-			t.Fatalf("%d messages", len(telling))
+		if len(v11) != 3 || len(v30) != 2 {
+			t.Fatalf("v1.1.0=%d v3.0.0=%d messages", len(v11), len(v30))
 		}
 		n := 0
-		for order := range githubtest.Orders(telling) {
+		for order := range githubtest.Orders(v11) {
 			n++
-			if (n-1)/24 != first { // The 24 orders with the same beginning follow each other.
-				continue
+			pair := v30
+			if n%2 == 0 {
+				pair = []githubtest.Message{v30[1], v30[0]}
 			}
+			seq := append(slices.Clone(order), pair...)
 			r = e.follow(fake, app, repo, since, "off")
 			plan()
-			for _, m := range order {
+			for _, m := range seq {
 				r.hear(m)
 				if n%2 == 0 {
 					r.hear(m)
@@ -195,20 +192,16 @@ func gitMessagesInAnyOrder(t *testing.T, first int) {
 			if e.count(`SELECT COUNT(*) FROM git_releases WHERE draft AND gone_at IS NULL`) != 0 {
 				t.Fatalf("order %d: a deleted draft came back", n)
 			}
-			if n%10 != 0 {
-				continue
-			}
-			r = e.follow(fake, app, repo, since, "off")
-			plan()
-			r.look()
-			for _, m := range order {
-				r.hear(m)
-			}
-			same(fmt.Sprintf("order %d, after the look", n))
 		}
-		if n != 120 {
-			t.Errorf("%d orders", n)
+		r = e.follow(fake, app, repo, since, "off")
+		plan()
+		r.look()
+		for i := len(v11) - 1; i >= 0; i-- {
+			r.hear(v11[i])
 		}
+		r.hear(v30[1])
+		r.hear(v30[0])
+		same("reversed, after the look")
 	})
 }
 

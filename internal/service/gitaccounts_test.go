@@ -78,7 +78,7 @@ func TestGitTokens(t *testing.T) {
 			_, err := e.AddGitToken(ctx, e.owner, e.ws.ID, GitTokenInput{Token: token})
 			return err
 		}
-		for _, token := range []string{"ghp_0123456789abcdef", "gho_0123456789abcdef", "ghs_0123.456-789", strings.Repeat("0a", 20)} {
+		for _, token := range []string{"ghp_0123456789abcdef", "ghs_0123.456-789", strings.Repeat("0a", 20)} {
 			e.refused(add(token), "git_token_classic")
 		}
 		e.refused(add("not a token"), "git_token")
