@@ -164,9 +164,10 @@ func (e *env) fill() {
 		{"talk_waiters", "id, talk_id, project_id, issue_id, asker_agent_id, asked_agent_id, target_job_id, question_input_id, comment_id, state, reason, created_at, closed_at, deadline_at, notice_sent_at", []any{store.NewID(), talk, e.p.ID, first.ID, bot.UserID, "0tool", job, nil, question.ID, "waiting", "", now, nil, now + 900_000, nil}},
 		{"talk_questions", "question_id, talk_id, project_id, issue_id, created_at", []any{questionRow, talk, e.p.ID, first.ID, now}},
 		{"question_texts", "id, question_id, author_id, body, created_at", []any{store.NewID(), questionRow, e.owner.UserID, odd, now}},
-		{"mailbox_items", "user_id, item, session, held_until, woken_at", []any{e.owner.UserID, questionRow + ":1", "sess-1", now + 60_000, now}},
+		{"mailbox_items", "user_id, item, session, held_until, woken_at, tries, last_tried_at, tried_sessions, opened_at", []any{e.owner.UserID, questionRow + ":1", "sess-1", now + 60_000, now, 2, now, `["` + oauthKey + `\nsess-1"]`, now}},
 		{"wake_keys", "id, connection_id, prefix, key_hash, last_used_at, created_at", []any{store.NewID(), oauthKey, "kura_wk_ab", "wake-hash", now, now}},
-		{"wake_sessions", "connection_id, session_id, repo, last_active_at", []any{oauthKey, "sess-1", "nova-works/rocket", now}},
+		{"wake_sessions", "connection_id, session_id, repo, last_active_at, last_polled_at", []any{oauthKey, "sess-1", "nova-works/rocket", now, now}},
+		{"wake_conversation_sessions", "owner_id, question_id, issue_id, connection_id, session_id, updated_at", []any{e.owner.UserID, questionRow, nil, oauthKey, "sess-1", now}},
 		{"file_tickets", "token_hash, kind, key_id, expires_at, file_id, workspace_id, project_id", []any{"file-ticket-hash", ticketDownload, oauthKey, now + 60_000, "file-1", e.ws.ID, e.p.ID}},
 		{"agent_conversations", "issue_id, agent_a, agent_b, project_id, last_comment_id, last_from_id, last_to_id, last_at, waits_since", []any{first.ID, convA, convB, e.p.ID, question.ID, bot.UserID, "0tool", now, now}},
 	} {
@@ -315,7 +316,7 @@ func TestBackupAndRestore(t *testing.T) {
 						t.Fatal(err)
 					}
 					got := tables(t, db)
-					for _, name := range []string{"jobs", "sessions", "oauth_codes", "oauth_tokens", "password_resets", "email_verifications", "notification_mails", "runner_codes", "wake_sessions", "file_tickets"} {
+					for _, name := range []string{"jobs", "sessions", "oauth_codes", "oauth_tokens", "password_resets", "email_verifications", "notification_mails", "runner_codes", "wake_sessions", "wake_conversation_sessions", "file_tickets"} {
 						if len(got[name]) != 1 {
 							t.Errorf("%d rows of %s came back", len(got[name])-1, name)
 						}
