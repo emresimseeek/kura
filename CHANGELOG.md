@@ -8,6 +8,7 @@ All notable changes are listed here. The format follows
 
 ### Added
 
+- Projects can now list repository addresses (`owner/name` or a URL on any host, up to 50 per project) under **Project settings → Code** without connecting GitHub, so wake hooks match folders of non-GitHub projects as well. **Connect a program** explains that folders without a listed repository are not woken and links to the setting.
 - A replaced or retiring runner process that opts in (`finishing`) can finish its running jobs alongside the new runner process while the new one picks up new work, git actions, and worktree actions; the Runners page shows the finishing process with its version and job count until it completes.
 - New **Conversations** page (`/w/$slug/conversations`) brings questions, plans, and agent-to-agent messages together in one split view with **Waiting for you**, **Waiting for an answer**, and **Finished** tabs, project/person filters, cursor pagination, keyboard shortcuts (`J`/`K` and `1`–`4`), draft preservation, and live updates. Adds `GET /workspaces/{id}/conversations`, `GET /conversations/{id}`, and MCP tool `list_conversations`.
 - Adds `GET /api/v1/ready` (returns `200` once startup work including migrations finishes, and `503` before that or while stopping) and guards PostgreSQL background jobs with a dedicated session advisory lock so two servers can briefly share one PostgreSQL database during a change-over without duplicating reminders, emails, webhooks, or other scheduled work. API key calls continue to be flushed by every process.
@@ -19,6 +20,8 @@ All notable changes are listed here. The format follows
 
 ### Fixed
 
+- Wake hooks now wake only sessions whose folder belongs to the entry's project (matching known host and full path, never falling back to another project's session). Entries without a matching open session wait unread until one opens, entries without a project wake nobody, and the same repository name on two hosts or nested groups no longer collides.
+- MCP waiting notices are now sent only after tool calls (never at connect) and include only entries of projects the session has used (or entries without a project), without holding untold items; stateless clients without a session ID scope only to the current call's project. `list_notifications` keeps returning everything with `project_id` on entries, and a busy project can no longer crowd out unread entries of a quiet project.
 - One-use upload and download links from `prepare_upload` and `get_file` now keep working after a server restart or a change-over between two servers sharing one database, while still working only once (including under simultaneous requests) and being cleared when a backup is restored.
 - The wake hook now wakes only for actionable items created since the wake key was created (for asked-back or passed-on questions and plans, the newest text or pass-on event counts), skips comments, assignments to others, and non-actionable inbox events while still waking for assignments to the agent itself and `issue.review_needed`, merges multiple entries for the same issue into one (preferring question over plan over news), and pauses a woken hook session (including across restarts) until a later call arrives on the same connection.
 - When Kura stops, open `/api/v1/runner/poll` and `/api/v1/wake/poll` requests
