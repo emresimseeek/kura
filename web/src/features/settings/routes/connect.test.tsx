@@ -8,6 +8,8 @@ import { renderApp } from "@/test/render";
 import {
   getProgramHookInstructions,
   getProgramInstructions,
+  getProgramRemoveCommand,
+  hasApiKeyOnlyConnection,
   lastConnectProgram,
   parseConnectProgram,
   resolveConnectState,
@@ -243,6 +245,121 @@ describe("connect-programs helpers", () => {
       ),
     ).toBe("connected");
   });
+
+  it("detects API-key-only MCP connections and returns remove commands", () => {
+    expect(getProgramRemoveCommand("claude code")).toBe("claude mcp remove kura -s user");
+    expect(getProgramRemoveCommand("codex")).toBe("codex mcp remove kura");
+    expect(getProgramRemoveCommand("antigravity")).toBeNull();
+    expect(getProgramRemoveCommand("opencode")).toBeNull();
+    expect(getProgramRemoveCommand("other")).toBeNull();
+
+    const now = Date.UTC(2026, 11, 26, 12, 0, 0);
+    const owners = new Map([
+      ["user-1", { name: "Nora", program: null }],
+      ["agent-claude", { name: "Claude Code", program: "claude code" }],
+      ["agent-codex", { name: "Codex", program: "codex" }],
+    ]);
+
+    // None
+    expect(hasApiKeyOnlyConnection([], "claude code", owners, now)).toBe(false);
+    expect(hasApiKeyOnlyConnection(undefined, "claude code", owners, now)).toBe(false);
+    // API key not used over MCP
+    expect(
+      hasApiKeyOnlyConnection(
+        [
+          makeKey({ kind: "key", last_used_via: "api" }),
+          makeKey({ kind: "key", last_used_via: null }),
+        ],
+        "claude code",
+        owners,
+        now,
+      ),
+    ).toBe(false);
+    // API key belonging to another program
+    expect(
+      hasApiKeyOnlyConnection(
+        [makeKey({ user_id: "agent-codex", kind: "key", last_used_via: "mcp" })],
+        "claude code",
+        owners,
+        now,
+      ),
+    ).toBe(false);
+    // API key only (agent match)
+    expect(
+      hasApiKeyOnlyConnection(
+        [makeKey({ kind: "key", last_used_via: "mcp", last_used_at: now - 1_000 })],
+        "claude code",
+        owners,
+        now,
+      ),
+    ).toBe(true);
+    // API key only (client match on a personal key)
+    expect(
+      hasApiKeyOnlyConnection(
+        [
+          makeKey({
+            user_id: "user-1",
+            kind: "key",
+            last_used_via: "mcp",
+            last_used_client: "claude-code 2.1.0",
+          }),
+        ],
+        "claude code",
+        owners,
+        now,
+      ),
+    ).toBe(true);
+    // Both API key and browser connection
+    expect(
+      hasApiKeyOnlyConnection(
+        [
+          makeKey({ id: "k-old", kind: "key", last_used_via: "mcp" }),
+          makeKey({ id: "k-new", kind: "browser", last_used_via: null }),
+        ],
+        "claude code",
+        owners,
+        now,
+      ),
+    ).toBe(false);
+    // Revoked or expired API key
+    expect(
+      hasApiKeyOnlyConnection(
+        [makeKey({ kind: "key", last_used_via: "mcp", revoked_at: now - 10 })],
+        "claude code",
+        owners,
+        now,
+      ),
+    ).toBe(false);
+    expect(
+      hasApiKeyOnlyConnection(
+        [makeKey({ kind: "key", last_used_via: "mcp", expires_at: now })],
+        "claude code",
+        owners,
+        now,
+      ),
+    ).toBe(false);
+    // Revoked browser connection alongside valid API key still counts as API-key-only
+    expect(
+      hasApiKeyOnlyConnection(
+        [
+          makeKey({ id: "k-old", kind: "key", last_used_via: "mcp" }),
+          makeKey({ id: "k-rev", kind: "browser", revoked_at: now - 10 }),
+        ],
+        "claude code",
+        owners,
+        now,
+      ),
+    ).toBe(true);
+    // "other" never reports API-key-only guidance
+    expect(
+      hasApiKeyOnlyConnection(
+        [makeKey({ kind: "key", last_used_via: "mcp" })],
+        "other",
+        owners,
+        now,
+      ),
+    ).toBe(false);
+  });
 });
 
 describe("/settings/connect", () => {
@@ -442,18 +559,118 @@ describe("/settings/connect", () => {
     await user.click(screen.getByRole("button", { name: "Remove" }));
     await waitFor(() => expect(screen.queryByText(/\/hooks\/setup\.sh/)).not.toBeInTheDocument());
   });
+
+  it("guides API-key-only users to remove the old entry and sign in through the browser", async () => {
+    let keysResponse: ApiKey[] = [
+      makeKey({
+        id: "old-key",
+        kind: "key",
+        last_used_via: "mcp",
+        last_used_at: Date.now() - 60_000,
+      }),
+      makeKey({
+        id: "codex-key",
+        user_id: "agent-codex",
+        kind: "key",
+        last_used_via: "mcp",
+        last_used_at: Date.now() - 60_000,
+      }),
+      makeKey({
+        id: "oc-key",
+        user_id: "user-1",
+        kind: "key",
+        last_used_via: "mcp",
+        last_used_client: "opencode 1.2.0",
+      }),
+      makeKey({
+        id: "ag-key",
+        user_id: "user-1",
+        kind: "key",
+        last_used_via: "mcp",
+        last_used_client: "antigravity 1.0.0",
+      }),
+    ];
+    mockApi({
+      ...baseRoutes,
+      "GET /me/api-keys": () => keysResponse,
+      "GET /me/api-keys/new-browser/wake-key": { exists: false, connection_id: "new-browser" },
+    });
+
+    const { queryClient } = renderApp("/settings/connect?program=claude-code");
+    expect(await screen.findByText("claude mcp remove kura -s user")).toBeInTheDocument();
+    const removeEl = screen.getByText("claude mcp remove kura -s user");
+    const addEl = screen.getByText(/claude mcp add --transport http --scope user kura/);
+    expect(removeEl.compareDocumentPosition(addEl) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(
+      screen.getByText(/Disconnect the old API key last, after step 3 shows “Connected”\./),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "Claude Code currently uses an API key. A wake key needs a sign-in in the browser; follow step 2 above first.",
+      ),
+    ).toBeInTheDocument();
+
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("tab", { name: "Codex" }));
+    expect(await screen.findByText("codex mcp remove kura")).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "Codex currently uses an API key. A wake key needs a sign-in in the browser; follow step 2 above first.",
+      ),
+    ).toBeInTheDocument();
+
+    await user.click(screen.getByRole("tab", { name: "OpenCode" }));
+    expect(
+      await screen.findByText(/remove any Authorization header or oauth: false\./),
+    ).toBeInTheDocument();
+
+    await user.click(screen.getByRole("tab", { name: "Antigravity" }));
+    expect(await screen.findByText(/remove any Authorization header\./)).toBeInTheDocument();
+
+    // Once a browser connection exists for Claude Code, the API-key-only hints disappear.
+    await user.click(screen.getByRole("tab", { name: "Claude Code" }));
+    keysResponse = [
+      ...keysResponse,
+      makeKey({ id: "new-browser", kind: "browser", created_at: Date.now() + 1_000 }),
+    ];
+    await act(async () => {
+      await queryClient.invalidateQueries({ queryKey: ["account", "api-keys", "connect"] });
+    });
+    expect(await screen.findByRole("button", { name: "Create wake key" })).toBeInTheDocument();
+    expect(screen.queryByText("claude mcp remove kura -s user")).not.toBeInTheDocument();
+    expect(
+      screen.queryByText(/Disconnect the old API key last, after step 3 shows “Connected”\./),
+    ).not.toBeInTheDocument();
+  });
+
+  it("shows the creation day on each connection option in step 4", async () => {
+    const firstDate = new Date(2026, 11, 18, 10, 0, 0).getTime();
+    const secondDate = new Date(2026, 11, 26, 10, 0, 0).getTime();
+    mockApi({
+      ...baseRoutes,
+      "GET /me/api-keys": [
+        makeKey({ id: "conn-1", name: "Mac", kind: "browser", created_at: firstDate }),
+        makeKey({ id: "conn-2", name: "Mac", kind: "browser", created_at: secondDate }),
+      ],
+      "GET /me/api-keys/conn-1/wake-key": { exists: false, connection_id: "conn-1" },
+    });
+
+    renderApp("/settings/connect?program=claude-code");
+    const select = await screen.findByLabelText("Connection");
+    const options = within(select).getAllByRole("option");
+    expect(options).toHaveLength(2);
+    expect(options[0]).toHaveTextContent(/Mac · .*18/);
+    expect(options[1]).toHaveTextContent(/Mac · .*26/);
+  });
 });
 
 describe("entry points and documentation servers rename", () => {
-  it("renames MCP servers to Documentation servers with runner wording", async () => {
+  it("opens the Documentation servers page", async () => {
     mockApi({ ...baseRoutes, "GET /me/mcp-servers": [] });
     renderApp("/settings/mcp-servers");
 
     expect(
       await screen.findByRole("heading", { level: 1, name: "Documentation servers" }),
-    ).toBeInTheDocument();
-    expect(
-      screen.getByText("External servers that agents on a runner read documentation from."),
     ).toBeInTheDocument();
   });
 

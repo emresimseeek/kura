@@ -21,6 +21,18 @@ The keys of your agents are listed together with your own under API keys in your
 below the agents of a workspace. Name, projects and expiry of a key can be changed later without
 a new secret. Its access cannot: make another key and revoke the old one.
 
+**Connected programs** labels each own connection as `API key` or `Browser sign-in` with the day it
+was created, and the connection selector on **Connect a program** adds the creation day too.
+When you disconnect or revoke a key that was used within the last 10 minutes, the confirmation
+dialog warns that running sessions lose Kura until they are started again.
+
+If a program currently works with an API key only (no browser connection yet), **Connect a
+program** explains in step 4 that a wake key needs a browser sign-in and shows how to replace the
+existing `kura` entry in step 2 (`claude mcp remove kura -s user` for Claude Code,
+`codex mcp remove kura` for Codex, or replacing the entry in the config file for OpenCode and
+Antigravity). Disconnect the old API key last, after step 3 shows **Connected**. Once a browser
+connection exists, those hints disappear.
+
 | Scope | Allows |
 |---|---|
 | `read` | Reading; every key has it |
@@ -104,6 +116,14 @@ Programs that support hooks or plugins can listen to `POST /api/v1/wake/poll` wi
 - **Antigravity and other clients**: no wake hook; they hear of waiting items on their next MCP call.
 
 The setup command on **Connect a program** runs `GET /hooks/setup.sh` (POSIX `sh`), which validates its arguments (`origin`, `folder`, `target`, `mode`), prompts for the wake key silently from `/dev/tty` (falling back to stdin when there is no tty), saves `wake-url` and `wake-key` with mode `0600` under `~/.config/kura/<folder>`, fetches `wake.sh` (or `wake-plugin.mjs` for `plugin` mode), and updates the settings file atomically beside it (following symlinks, preserving existing entries, replacing older `wake.sh` entries, and leaving invalid JSON untouched). It requires `curl` (and `python3` for `wait`/`check` modes, and `jq` or `python3` at runtime for `wake.sh`). Without the hook, without network access, or after a key ends, sessions continue silently without retrying quickly.
+
+**What wakes a session and what does not:**
+
+- **Wakes:** open questions and plans waiting for your owner created at or after the wake key was created (for an asked-back or passed-on question or plan, the time of its newest text or `agent.passed_question`/`agent.passed_plan` event counts); `question.answered`, `question.corrected`, `question.plan_decided`, `question.asked_back`, `question.closed`, `agent.messaged`, `mentioned`; assignments of an issue to this agent or account itself (`assignee_id`); and `issue.review_needed` (sent only to human recipients).
+- **Does not wake (still reported on the next MCP call):** comments (`commented`), status changes (`status`), due reminders (`due`), assignments to somebody else, `agent.approval_needed`, `agent.quiet`, `agent.job_failed`, `agent.ci_exhausted`, `issue.planned`, `agent.proposal_created`, `agent.brain_pending`, and entries that were already waiting before the wake key was created.
+- **One entry per issue:** each issue appears at most once in a wake notice (as the question when it has both an open question and news, or as the plan when it has a plan and news). All merged entries are still marked woken so they do not wake again.
+- **Pause after a wake:** after a wake, that hook session stays paused (also across server restarts) until a call to Kura arrives on the same connection later than that wake (`POST /api/v1/wake/poll`, `PUT /usage`, and bare protocol messages such as `initialize` or `tools/list` do not lift the pause). Because the hook session ID is not the MCP session ID, Kura cannot tell two sessions on the same connection apart, so a call from either may lift the pause. A paused session claims nothing and is skipped when choosing which session to wake.
+- **10-minute hold:** items shown to an MCP session by `list_notifications`, `get_task`, or the waiting notice stay held for that session for 10 minutes (`mailboxHoldTTL`); the wake hook uses a different session ID, so held items are skipped until their hold ends.
 
 ### Use an API key (scripts and CI)
 
@@ -272,9 +292,13 @@ and [Review and merge tools](#review-and-merge-tools).
   `custom_fields` (with `project`) matches by field name or ID: a value, an array (`!` excludes), `null` for empty, or `{from, to, empty}`.
   `filter` starts from a filter that somebody saved in the web app.
 - `search` gives the sentence that matched as `passage`, with the words in `**`. An asterisk of the text itself has
-  a backslash. Often that is enough
-  to know which result to open. It is missing when only the title matched.
-  It takes `limit` (default 10, max 200) and `offset`, and returns `total`. Every bounded list tool (`list_tasks`, `list_task_comments`,
+  a backslash. Often that is enough to know which result to open. It is missing when only the title matched.
+  Each task or page appears once (comment matches fold in with the comment's `passage`; `kind=comment` keeps
+  comments, at most one per task or page). Results put key/number hits first, then title matches, open before
+  finished, newer first, and replaced pages last. It takes `limit` (default 10, max 200) and `offset`, and
+  returns `total` as a number up to `1000` or `"1000+"` above it. Above 5,000 matching documents, only the
+  newest 200 and up to 200 title matches are paged, and `cut` appears only when another page actually exists.
+  Every bounded list tool (`list_tasks`, `list_task_comments`,
   `list_page_comments`, `list_task_activity`, `list_activity`, `list_notifications`, `search`, `get_release`) adds
   `cut` saying when more items exist and which `offset`, `before` or `list_tasks` call reads the rest.
 - `mark_notifications_read` (scope `write`, agents only) marks some (`ids`) or all (`all: true`) of the caller's own unread notifications as read.

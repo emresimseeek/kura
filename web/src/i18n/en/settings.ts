@@ -215,6 +215,7 @@ export const settings = {
   "keys.revokeItem": "Revoke {name}",
   "keys.revokeTitle": "Revoke {name}?",
   "keys.revokeHint": "Programs using this key stop working.",
+  "keys.revokeRecent": "Running sessions lose Kura until they are started again.",
   "calendar.hint":
     "A private address your calendar app can subscribe to for due dates. Shown only once when created.",
   "calendar.scope": "What it lists",
@@ -292,8 +293,11 @@ export const settings = {
   "programs.renameComputer": "Rename computer",
   "programs.computerName": "Computer name",
   "programs.rightsAndProjects": "Rights and projects",
+  "programs.kind.key": "API key",
+  "programs.kind.browser": "Browser sign-in",
   "programs.disconnect": "Disconnect",
   "programs.disconnectTitle": "Disconnect {name}?",
+  "programs.disconnectKeyTitle": "Disconnect {name} ({kind})?",
   "programs.disconnectHint": "The program on {name} will lose access to Kura.",
   "programs.runnerKeys": "Keys of runner agents",
   "programs.runnerKeysHint": "Old keys kept from before runner agents got keys per job.",
@@ -779,9 +783,20 @@ export const settings = {
   "connect.copyUrl": "Copy server address",
   "connect.stepWake": "Wake an idle session (optional)",
   "connect.wakeNone": "This program hears about waiting questions and answers on its next call.",
+  "connect.apiKeyRemoveHint": "This program currently uses an API key. Remove the old entry first:",
+  "connect.apiKeyAddHint": "Then add it again and sign in:",
+  "connect.apiKeyReplaceAntigravity":
+    "This program currently uses an API key. Replace the existing kura entry in the file below and remove any Authorization header.",
+  "connect.apiKeyReplaceOpencode":
+    "This program currently uses an API key. Replace the existing kura entry in the file below and remove any Authorization header or oauth: false.",
+  "connect.apiKeyDisconnectLast":
+    "Disconnect the old API key last, after step 3 shows “Connected”.",
   "connect.wakeConnectFirst":
     "Connect the program above first, then create a wake key for it here.",
+  "connect.wakeApiKeyOnly":
+    "{program} currently uses an API key. A wake key needs a sign-in in the browser; follow step 2 above first.",
   "connect.wakeConnection": "Connection",
+  "connect.wakeConnectionOption": "{name} · {date}",
   "connect.wakeCreate": "Create wake key",
   "connect.wakeReplace": "Replace wake key",
   "connect.wakeRemove": "Remove",

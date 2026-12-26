@@ -173,3 +173,35 @@ func (q *Q) TitleClause(words []string) (join, where string, arg any, ok bool) {
 	}
 	return `CROSS JOIN (SELECT to_tsquery('simple', ?) AS query) sq`, `d.tsv @@ sq.query`, strings.Join(terms, " | "), true
 }
+
+// TitleSearchClause returns SQL for matching search_documents d where every word
+// prefix of input appears in the document and at least one appears in its title.
+// ok is false for empty input.
+func (q *Q) TitleSearchClause(input string) (join, where string, arg any, ok bool) {
+	words := SearchWords(input)
+	if len(words) == 0 {
+		return "", "", nil, false
+	}
+	allTerms := make([]string, len(words))
+	titleTerms := make([]string, len(words))
+	if q.Dialect == SQLite {
+		for i, w := range words {
+			term := `"` + w + `"*`
+			allTerms[i], titleTerms[i] = term, term
+		}
+		expr := "title : (" + strings.Join(titleTerms, " OR ") + ")"
+		if len(words) > 1 {
+			expr = "(" + strings.Join(allTerms, " AND ") + ") AND " + expr
+		}
+		return `JOIN search_fts ON search_fts.rowid = d.rowid`, `search_fts MATCH ?`, expr, true
+	}
+	for i, w := range words {
+		allTerms[i] = w + ":*"
+		titleTerms[i] = w + ":*A"
+	}
+	expr := strings.Join(titleTerms, " | ")
+	if len(words) > 1 {
+		expr = "(" + strings.Join(allTerms, " & ") + ") & (" + expr + ")"
+	}
+	return `CROSS JOIN (SELECT to_tsquery('simple', ?) AS query) sq`, `d.tsv @@ sq.query`, expr, true
+}

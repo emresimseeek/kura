@@ -10,7 +10,14 @@ import { DropdownMenuItem, DropdownMenuSeparator } from "@/components/ui/dropdow
 import { t } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { EditKeyDialog } from "./key-form";
-import { KeyExpiry, keyProjects, origin, ScopeBadges, useAllProjects } from "./key-parts";
+import {
+  KeyExpiry,
+  keyProjects,
+  origin,
+  revokeHintText,
+  ScopeBadges,
+  useAllProjects,
+} from "./key-parts";
 import {
   GroupedKeyHead,
   groupedKeyFromMedium,
@@ -261,7 +268,7 @@ export function RevokeDialog({
       open={apiKey !== null}
       onOpenChange={onClose}
       title={t("settings.keys.revokeTitle", { name: apiKey?.name ?? "" })}
-      description={t("settings.keys.revokeHint")}
+      description={revokeHintText(t("settings.keys.revokeHint"), apiKey?.last_used_at)}
       confirmLabel={t("settings.revoke")}
       onConfirm={() => onConfirm(apiKey?.id ?? "")}
     />
