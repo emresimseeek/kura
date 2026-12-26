@@ -23,6 +23,7 @@ Kura keeps work and knowledge in one place, and runs agent teams on your own mac
 - **Run an agent team.** Pair `kura runner` to run Claude Code, Codex, Antigravity and OpenCode on assigned issues by themselves, with a top agent, direct talks, persistent brains and isolated builds. Signing in to the agent programs uses your own accounts.
 - **Keep the overview and limits.** "Needs you" lists what waits for a person. Follow live job steps, set per-job, daily and monthly token limits, quiet hours, internet levels and secret checks before commits.
 - **Follow the code.** Sync GitHub issues, pull requests, CI and releases; wake agents on red CI, conflicts or review comments, and ingest errors from monitoring tools into issues.
+- **Update without downtime.** On PostgreSQL, the new version starts beside the old one and takes over when it is ready, [without a failed request](docs/install.md#change-over-without-downtime-postgresql).
 - **Own your data.** Verified nightly backups, OpenID Connect sign-in, REST API, signed webhooks, import and export, and signed client updates.
 
 The lead of a team splits a request into issues for the others:
