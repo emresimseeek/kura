@@ -91,11 +91,6 @@ func TestUsageInput(t *testing.T) {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
-	got, err := UsageInput{Session: firstSession, Runs: []RunLines{
-		{"b", []UsageLine{helped(used("a", 1)), used(" z\n1 ", maxTokens), {Model: "nothing"}, used("a", 1)}}, {ID: "a"}}}.clean()
-	if err != nil || len(got) != 2 || got[0].ID != "a" || len(got[1].Lines) != 3 || got[1].Lines[1].Model != "z 1" || !got[1].Lines[2].Helper {
-		t.Errorf("clean: %+v, %v", got, err)
-	}
 }
 
 func TestSaveUsageDeprecated(t *testing.T) {

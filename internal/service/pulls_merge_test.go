@@ -5,7 +5,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/emresimseeek/kura/internal/github"
 	"github.com/emresimseeek/kura/internal/github/githubtest"
 	"github.com/emresimseeek/kura/internal/store"
 )
@@ -314,9 +313,6 @@ func TestTopAgentMergeAndStaleReviewRequeue(t *testing.T) {
 		e.ok(e.ReadGitRepos(ctx))
 		if e.count(`SELECT COUNT(*) FROM agent_jobs WHERE issue_id = ? AND agent_id = ? AND reason = ? AND head_sha = ?`, isRev.ID, lead.UserID, jobReasonReview, h2) != 1 {
 			t.Fatal("expected stale ok review to re-queue reviewer for new head")
-		}
-		if github.KindOf(nil) != 0 {
-			t.Fatal("unreachable")
 		}
 	})
 }

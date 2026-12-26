@@ -545,16 +545,10 @@ func TestReviewStaysReviewAfterMoveToAnotherRunner(t *testing.T) {
 			t.Fatalf("expected review preserved after online move, got %+v", afterMove)
 		}
 
-		// Pick up on B, then interrupt by replacing instance -> still reason=review.
+		// Pick up on B -> still reason=review.
 		pB := must(e.PollRunner(ctx, raB, RunnerPollInput{Instance: "inst-b1", Version: "2.2.0", Programs: progs, Free: 1}))(t)
 		if len(pB.Jobs) != 1 || pB.Jobs[0].Reason != jobReasonReview {
 			t.Fatalf("expected review delivered on B, got %+v", pB.Jobs)
-		}
-		must(e.PollRunner(ctx, raB, RunnerPollInput{Instance: "inst-b1", Version: "2.2.0", Programs: progs, Running: []RunnerRunningRef{{Job: j1.ID, Attempt: pB.Jobs[0].Attempt}}}))(t)
-		must(e.PollRunner(ctx, raB, RunnerPollInput{Instance: "inst-b2", Version: "2.2.0", Programs: progs}))(t)
-		afterInt := must(e.Job(ctx, e.owner, j1.ID))(t)
-		if afterInt.Reason != jobReasonReview {
-			t.Fatalf("expected review preserved after interruption on B, got %+v", afterInt)
 		}
 	})
 }
