@@ -3612,7 +3612,8 @@ export interface SkillPage {
   updated_at: number;
 }
 
-export type ConversationTab = "you" | "others" | "finished";
+/** "all" is for admins of the workspace: the conversations of everybody. */
+export type ConversationTab = "you" | "others" | "finished" | "all";
 
 export interface ConversationIssue {
   id: string;

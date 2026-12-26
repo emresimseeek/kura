@@ -423,11 +423,23 @@ const conversationsRoute = createRoute({
   path: "/conversations",
   validateSearch: (
     search: Record<string, unknown>,
-  ): { tab?: "you" | "others" | "finished"; id?: string; project?: string; with?: string } => ({
-    tab: search.tab === "others" || search.tab === "finished" ? search.tab : undefined,
+  ): {
+    tab?: "you" | "others" | "finished" | "all";
+    id?: string;
+    project?: string;
+    with?: string;
+    from?: string;
+    to?: string;
+  } => ({
+    tab:
+      search.tab === "others" || search.tab === "finished" || search.tab === "all"
+        ? search.tab
+        : undefined,
     id: text(search.id),
     project: text(search.project),
     with: text(search.with),
+    from: text(search.from),
+    to: text(search.to),
   }),
   ...screen(
     ConversationsScreenSkeleton,

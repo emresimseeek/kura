@@ -247,7 +247,8 @@ func (s *Service) AskProjectQuestion(ctx context.Context, a Actor, projectID str
 }
 
 // Question loads one question by ID after verifying access. Standalone questions
-// return not_found for everyone except the two people and their agents.
+// return not_found for everyone except the two people, their agents and the admins
+// of the workspace, who can only read them.
 func (s *Service) Question(ctx context.Context, a Actor, id string) (Question, error) {
 	q := s.DB.Q()
 	found, err := selectQuestions(ctx, q, `WHERE id = ?`, id)
@@ -270,7 +271,8 @@ func (s *Service) Question(ctx context.Context, a Actor, id string) (Question, e
 	if x.ProjectID == nil {
 		return Question{}, errNotFound
 	}
-	if _, err := s.project(ctx, q, a, *x.ProjectID, canRead); err != nil {
+	acc, err := s.project(ctx, q, a, *x.ProjectID, canRead)
+	if err != nil {
 		return Question{}, err
 	}
 	party, err := isStandaloneQuestionParty(ctx, q, a, x)
@@ -278,7 +280,13 @@ func (s *Service) Question(ctx context.Context, a Actor, id string) (Question, e
 		return Question{}, err
 	}
 	if !party {
-		return Question{}, errNotFound
+		role, err := s.workspaceRole(ctx, q, a, acc.Project.WorkspaceID, canRead)
+		if err != nil {
+			return Question{}, err
+		}
+		if !readsAllConversations(a, role) {
+			return Question{}, errNotFound
+		}
 	}
 	if err := s.attachQuestionDelivery(ctx, q, []*Question{&x}); err != nil {
 		return Question{}, err
