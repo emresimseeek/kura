@@ -135,6 +135,7 @@ session is over.
 | Method and path | Body | Answer |
 |---|---|---|
 | GET `/instance` | | `{needs_setup, name, registration, workspace_creation, providers: ["google"], oidc_name, email, max_upload_bytes, version, build}` |
+| GET `/ready` | | `{ready: boolean}` (200 once migrations are done and until stopping begins; 503 `not_ready` otherwise) |
 | POST `/setup` | `{name, email, password, workspace, locale, time_zone?}` | Account, sets cookie |
 | POST `/auth/login` | `{email, password, code?}` | Account, sets cookie |
 | POST `/auth/register` | `{name, email, password, invite?, time_zone?}` | Account, sets cookie |
@@ -2374,7 +2375,7 @@ What has no tool, and why:
 | Import, export | Large contents do not belong into a tool call. A key can use the API |
 | `/workspaces/{id}/needs-you` | What waits there waits for people, not for an agent |
 | Start page, counts of incomplete work, addresses of an issue, wiki spaces | Other tools say the same: `list_tasks` with `total`, `list_activity`, `get_task`, `list_pages` |
-| `/public/*`, calendar feed, `/instance` | Made for browsers and calendars |
+| `/public/*`, calendar feed, `/instance`, `/ready` | Made for browsers and calendars |
 
 ## Web addresses
 

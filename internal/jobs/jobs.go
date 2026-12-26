@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/emresimseeek/kura/internal/service"
+	"github.com/emresimseeek/kura/internal/store"
 )
 
 const (
@@ -17,22 +18,111 @@ const (
 	cleanEvery   = time.Hour
 	guardEvery   = time.Hour
 	// Which repository is due stands in the database. This only finds out.
-	readEvery  = 10 * time.Second
-	watchEvery = time.Hour
+	readEvery      = 10 * time.Second
+	watchEvery     = time.Hour
+	lockRetryEvery = 2 * time.Second
 )
+
+type jobsLock interface {
+	Lost() <-chan struct{}
+	Release()
+}
 
 // Run does due work until ctx ends, and returns when nothing runs any more.
 // Mails and webhooks go out at once when something is queued. The upkeep has a
 // loop of its own, because a backup can take long, and so have repositories,
 // because the other side can be slow.
+//
+// Recording API key calls runs in every process because calls wait in memory.
+// On PostgreSQL the remaining loops run only in the process holding the
+// session advisory lock; when that connection breaks or stops, the background
+// work ends before the lock is released or retried.
 func Run(ctx context.Context, s *service.Service) {
+	var running sync.WaitGroup
+	running.Go(func() { record(ctx, s) })
+	if s.DB.Dialect == store.Postgres {
+		running.Go(func() {
+			runWithLock(ctx, s, func(lctx context.Context) (jobsLock, error) {
+				l, err := s.DB.TryJobsLock(lctx)
+				if l == nil || err != nil {
+					return nil, err
+				}
+				return l, nil
+			}, lockRetryEvery, func(wctx context.Context) { runLeader(wctx, s) })
+		})
+	} else {
+		running.Go(func() { runLeader(ctx, s) })
+	}
+	running.Wait()
+}
+
+func runAll(ctx context.Context, s *service.Service) {
+	var running sync.WaitGroup
+	running.Go(func() { record(ctx, s) })
+	running.Go(func() { runLeader(ctx, s) })
+	running.Wait()
+}
+
+func runLeader(ctx context.Context, s *service.Service) {
 	var running sync.WaitGroup
 	running.Go(func() { deliver(ctx, s) })
 	running.Go(func() { upkeep(ctx, s) })
-	running.Go(func() { record(ctx, s) })
 	running.Go(func() { guard(ctx, s) })
 	running.Go(func() { read(ctx, s) })
 	running.Wait()
+}
+
+func runWithLock(ctx context.Context, s *service.Service, tryLock func(context.Context) (jobsLock, error), retryEvery time.Duration, work func(context.Context)) {
+	waiting := false
+	for ctx.Err() == nil {
+		lock, err := tryLock(ctx)
+		if ctx.Err() != nil {
+			if lock != nil {
+				lock.Release()
+			}
+			return
+		}
+		if err != nil {
+			s.Log.Warn("could not take the background work lock", "err", err)
+		} else if lock != nil {
+			waiting = false
+			s.Log.Info("running background work")
+			runOnceLocked(ctx, lock, work)
+			if ctx.Err() != nil {
+				return
+			}
+			s.Log.Warn("lost the background work lock; stopped background work before trying again")
+		} else if !waiting {
+			waiting = true
+			s.Log.Info("another server runs background work; waiting")
+		}
+		timer := time.NewTimer(retryEvery)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-timer.C:
+		}
+	}
+}
+
+// runOnceLocked runs work until ctx ends, lock is lost, or work returns. It
+// waits for work to return before releasing lock.
+func runOnceLocked(ctx context.Context, lock jobsLock, work func(context.Context)) {
+	workCtx, stopWork := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		work(workCtx)
+	}()
+	select {
+	case <-ctx.Done():
+	case <-lock.Lost():
+	case <-done:
+	}
+	stopWork()
+	<-done
+	lock.Release()
 }
 
 func deliver(ctx context.Context, s *service.Service) {

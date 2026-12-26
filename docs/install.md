@@ -306,7 +306,8 @@ project 1 to 2 seconds.
 
 What else to know:
 
-- One Kura instance per database. It cannot be spread over several machines.
+- One Kura instance per database, or two briefly side by side during a
+  change-over on PostgreSQL only. It cannot be spread over several machines.
 - Keep the SQLite data folder on a local disk. SQLite's write-ahead log does not
   work over a network file system.
 - With PostgreSQL, Kura opens at most 10 connections.

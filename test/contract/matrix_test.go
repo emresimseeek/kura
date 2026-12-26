@@ -96,6 +96,7 @@ func get(path string) request { return request{path: path} }
 // each time where the request changes or removes it.
 var cases = map[string]func(x *env) request{
 	"GET /instance": func(x *env) request { return get("/instance") },
+	"GET /ready":    func(x *env) request { return get("/ready") },
 	"GET /invitations/{token}": func(x *env) request {
 		return get("/invitations/" + x.invite(x.t, x.ws, x.newEmail(), "member"))
 	},
