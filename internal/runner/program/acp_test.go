@@ -33,8 +33,6 @@ func fakeAgyCheck(args []string, signedIn bool) int {
 			fmt.Println("gemini-4-argon-high   Gemini 4 Argon (High)")
 			fmt.Println("gemini-neon           Gemini Neon")
 			return 0
-		case "empty":
-			return 0
 		case "broken":
 			fmt.Fprintln(os.Stderr, "Error: failed")
 			return 1
@@ -61,8 +59,6 @@ func fakeOpenCodeCheck(args []string, signedIn bool) int {
 		case "good":
 			fmt.Println("opencode/deepseek-v4.1-flash-free")
 			fmt.Println("anthropic/claude-sonnet-5")
-			return 0
-		case "empty":
 			return 0
 		case "broken":
 			fmt.Println("Error: unavailable")
@@ -537,10 +533,15 @@ func TestOpenCodeQueueAndConfigIsolation(t *testing.T) {
 	}
 
 	var texts []string
+	var reads []string
+	sawFinal := false
 	queued := false
 	for ev := range sess.Events() {
 		if ev.Kind == Text {
 			texts = append(texts, ev.Body)
+		}
+		if ev.Kind == InputRead {
+			reads = append(reads, ev.Body)
 		}
 		if ev.Kind == Tool && !queued {
 			queued = true
@@ -553,7 +554,8 @@ func TestOpenCodeQueueAndConfigIsolation(t *testing.T) {
 				t.Fatalf("releaseFIFO: %v", err)
 			}
 		}
-		if ev.Kind == Turn && len(texts) >= 3 {
+		if ev.Kind == Turn && !ev.More && len(texts) >= 3 {
+			sawFinal = true
 			if err := sess.Finish(context.Background()); err != nil {
 				t.Fatalf("Finish: %v", err)
 			}
@@ -566,6 +568,9 @@ func TestOpenCodeQueueAndConfigIsolation(t *testing.T) {
 	// Verify order: rules+p1, p2, p3.
 	if len(texts) != 3 || !strings.Contains(texts[0], "rules here\n\np1") || texts[1] != "oc:p2" || texts[2] != "oc:p3" {
 		t.Fatalf("unexpected delivery order: %+v", texts)
+	}
+	if !slices.Equal(reads, []string{"p2", "p3"}) || !sawFinal {
+		t.Fatalf("expected InputRead [p2 p3] then final Turn, got reads=%v sawFinal=%v", reads, sawFinal)
 	}
 	// Sum across 3 turns: (10+4+4)=18 input, (5+6+6)=17 cache read, (3+2+7+1+7+1)=21 output.
 	if len(res.Usage) != 1 || res.Usage[0].Model != "oc-model-1" || res.Usage[0].Input != 18 || res.Usage[0].CacheRead != 17 || res.Usage[0].Output != 21 {
@@ -826,54 +831,6 @@ func TestACPCompactionUpdateNotice(t *testing.T) {
 	}
 	if len(got) != 1 || got[0].Kind != Notice || got[0].Title != "Context compacted" {
 		t.Fatalf("expected 1 Context compacted notice on completed status, got %+v", got)
-	}
-}
-
-func TestACPQueueEmitsInputReadWhenLaunched(t *testing.T) {
-	if !platformSupported {
-		t.Skip(ErrUnsupported.Error())
-	}
-	withoutWallIfUnavailable(t)
-	workDir := t.TempDir()
-	gatePath := filepath.Join(workDir, "gate.fifo")
-	if err := makeFIFO(gatePath); err != nil {
-		t.Fatalf("makeFIFO: %v", err)
-	}
-	oc := &OpenCodeCLI{Binary: os.Args[0]}
-	sess, err := oc.Start(context.Background(), Spec{
-		Dir:    workDir,
-		Prompt: "p1",
-		Env: []string{
-			"KURA_TEST_FAKE_PROGRAM=acp-agent",
-			"KURA_TEST_MODE=oc-queue",
-			"KURA_TEST_GATE=" + gatePath,
-		},
-	})
-	if err != nil {
-		t.Fatalf("Start: %v", err)
-	}
-	var reads []string
-	queued := false
-	for ev := range sess.Events() {
-		if ev.Kind == InputRead {
-			reads = append(reads, ev.Body)
-		}
-		if ev.Kind == Tool && !queued {
-			queued = true
-			if now, err := sess.Send(context.Background(), "p2"); err != nil || now {
-				t.Fatalf("Send p2: now=%v err=%v", now, err)
-			}
-			if err := releaseFIFO(gatePath); err != nil {
-				t.Fatalf("releaseFIFO: %v", err)
-			}
-		}
-		if ev.Kind == Turn && !ev.More {
-			_ = sess.Finish(context.Background())
-		}
-	}
-	_ = sess.Wait()
-	if !slices.Equal(reads, []string{"p2"}) {
-		t.Fatalf("expected InputRead [p2], got %v", reads)
 	}
 }
 

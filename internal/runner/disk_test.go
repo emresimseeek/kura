@@ -274,6 +274,12 @@ func TestCleanupRemovesFreshStartCopySkipsReviewAndKeepsUnpushedWorktree(t *test
 	if _, err := os.Stat(prepDirty.WorktreeDir); err != nil {
 		t.Fatalf("unpushed worktree must be kept: %v", err)
 	}
+	r.wtMu.Lock()
+	reason := r.worktrees["KUR-2"].UnpushedReason
+	r.wtMu.Unlock()
+	if reason == "" {
+		t.Fatal("expected unpushed reason recorded")
+	}
 	got := strings.Join(removedCopies, ",")
 	if !strings.Contains(got, "proj-1/KUR-1-2") || !strings.Contains(got, "proj-2/KUR-2") || strings.Contains(got, "KUR-1-review") {
 		t.Fatalf("unexpected removed build copies: %v", removedCopies)

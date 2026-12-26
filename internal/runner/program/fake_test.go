@@ -167,16 +167,6 @@ func fakeClaudeCheck(args []string, loggedIn bool) int {
 				},
 			})
 			return 0
-		case "empty":
-			writeLine(os.Stdout, map[string]any{
-				"type": "control_response",
-				"response": map[string]any{
-					"subtype":    "success",
-					"request_id": "models",
-					"response":   map[string]any{"models": []any{}},
-				},
-			})
-			return 0
 		case "broken":
 			fmt.Println("not-json{{{")
 			return 1
@@ -479,10 +469,6 @@ func fakeCodexCheck(args []string, loggedIn bool) int {
 					Cursor string `json:"cursor"`
 				}
 				_ = json.Unmarshal(msg.Params, &params)
-				if mode == "empty" {
-					writeLine(os.Stdout, map[string]any{"id": msg.ID, "result": map[string]any{"data": []any{}, "nextCursor": nil}})
-					continue
-				}
 				if params.Cursor == "" {
 					writeLine(os.Stdout, map[string]any{
 						"id": msg.ID,

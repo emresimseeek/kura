@@ -13,6 +13,7 @@ All notable changes are listed here. The format follows
 
 ### Fixed
 
+- The wake hook now wakes only for actionable items created since the wake key was created (for asked-back or passed-on questions and plans, the newest text or pass-on event counts), skips comments, assignments to others, and non-actionable inbox events while still waking for assignments to the agent itself and `issue.review_needed`, merges multiple entries for the same issue into one (preferring question over plan over news), and pauses a woken hook session (including across restarts) until a later call arrives on the same connection.
 - When Kura stops, open `/api/v1/runner/poll` and `/api/v1/wake/poll` requests
   return at once without taking new work, so restarts no longer wait for
   long-poll timeouts. Wake hooks also retry sooner (after 2 seconds) on a
