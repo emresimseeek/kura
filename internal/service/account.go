@@ -403,8 +403,17 @@ func (s *Service) removeUser(ctx context.Context, q *store.Q, a Actor, id string
 	if err := removeAgentFromTeams(ctx, q, "n.agent_id "+leaving, id); err != nil {
 		return err
 	}
+	affectedConvs, err := agentConversationIssuesOfUsers(ctx, q, id)
+	if err != nil {
+		return err
+	}
 	if err := q.Exec(ctx, `DELETE FROM users WHERE ? IN (id, program_of)`, id); err != nil {
 		return err
+	}
+	for _, issueID := range affectedConvs {
+		if err := rebuildIssueAgentConversations(ctx, q, issueID); err != nil {
+			return err
+		}
 	}
 	return markIssueIDs(ctx, q, assigned)
 }
