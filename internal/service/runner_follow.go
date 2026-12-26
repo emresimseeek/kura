@@ -76,6 +76,7 @@ type gitActionRow struct {
 	State        string  `db:"state"`
 	Detail       string  `db:"detail"`
 	NotBefore    int64   `db:"not_before"`
+	DrainHeldAt  *int64  `db:"drain_held_at"`
 	CreatedAt    int64   `db:"created_at"`
 	UpdatedAt    int64   `db:"updated_at"`
 }

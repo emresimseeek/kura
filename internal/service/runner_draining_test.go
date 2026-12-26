@@ -6,6 +6,9 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/emresimseeek/kura/internal/github"
+	"github.com/emresimseeek/kura/internal/github/githubtest"
+	"github.com/emresimseeek/kura/internal/live"
 	"github.com/emresimseeek/kura/internal/store"
 )
 
@@ -807,6 +810,223 @@ func TestRunnerActionExpiryWithoutFinishingProcess(t *testing.T) {
 		}
 		if n := e.count(`SELECT COUNT(*) FROM runner_git_actions WHERE id = 'gt-h' AND state = 'failed'`); n != 1 {
 			t.Fatal("held git action was prolonged past its fresh hour by a normal job")
+		}
+	})
+}
+
+func drainLiveJobChanged(sub *live.Subscriber, jobID string) bool {
+	saw := false
+	for {
+		select {
+		case m := <-sub.C:
+			if m.Kind == "job.changed" && m.ID == jobID {
+				saw = true
+			}
+		default:
+			return saw
+		}
+	}
+}
+
+func TestRunnerFinishingLiveUpdates(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		f := e.runnerSetup("LiveBox", worksForOwner)
+		must(e.UpdateRunner(ctx, e.owner, f.runner.ID, RunnerInput{MaxJobs: ptr(int64(2))}))(t)
+		must(e.SetAgentSetup(ctx, e.owner, f.bot.UserID, AgentSetupInput{
+			RunnerID: &f.runner.ID, Program: "codex", WorksFor: worksForOwner, AtOnce: 2, MaxMinutes: 60, Enabled: true,
+		}))(t)
+		ownerSub := e.Live.Subscribe(e.owner.UserID, 0)
+		defer e.Live.Unsubscribe(ownerSub)
+
+		// Part 1: replacement enters finishing slot (publishes job.changed); StopJob keeps finishing=1
+		// until A polls without the job, at which point finishing is omitted and job.changed is published.
+		is1 := e.issue("Live stop poll", IssueInput{AssigneeID: &f.bot.UserID})
+		j1 := f.jobID(is1.ID)
+		pA := f.pollVer("inst-A", "2.4.0", ptr(false), nil, 2)
+		if len(pA.Jobs) != 1 || pA.Jobs[0].ID != j1 {
+			t.Fatalf("expected j1 handed to A, got %+v", pA.Jobs)
+		}
+		f.pollVer("inst-A", "2.4.0", ptr(false), []RunnerRunningRef{{Job: j1, Attempt: 1}}, 1)
+		drainLiveJobChanged(ownerSub, j1)
+
+		f.pollVer("inst-B", "2.4.1", ptr(false), nil, 2)
+		if !drainLiveJobChanged(ownerSub, j1) {
+			t.Fatal("expected job.changed when A entered finishing slot via replacement")
+		}
+		if r := f.loadMyRunner(); r.Finishing == nil || r.Finishing.RunningJobs != 1 {
+			t.Fatalf("expected finishing=1 after replacement, got %+v", r.Finishing)
+		}
+
+		must(e.StopJob(ctx, e.owner, j1))(t)
+		drainLiveJobChanged(ownerSub, j1)
+		if r := f.loadMyRunner(); r.Finishing == nil || r.Finishing.RunningJobs != 1 {
+			t.Fatalf("expected finishing=1 still shown after StopJob before A drops it, got %+v", r.Finishing)
+		}
+		pAStop := f.pollVer("inst-A", "2.4.0", ptr(true), []RunnerRunningRef{{Job: j1, Attempt: 1}}, 0)
+		if len(pAStop.Stop) != 1 || pAStop.Stop[0].Job != j1 || pAStop.Stop[0].Reason != jobStopped {
+			t.Fatalf("expected stopped order for A, got %+v", pAStop.Stop)
+		}
+		drainLiveJobChanged(ownerSub, j1)
+		if r := f.loadMyRunner(); r.Finishing == nil || r.Finishing.RunningJobs != 1 {
+			t.Fatalf("expected finishing=1 still shown while A reports stopped j1, got %+v", r.Finishing)
+		}
+
+		f.pollVer("inst-A", "2.4.0", ptr(true), nil, 0)
+		if !drainLiveJobChanged(ownerSub, j1) {
+			t.Fatal("expected job.changed when A released stopped j1 via poll without it")
+		}
+		if r := f.loadMyRunner(); r.Finishing != nil {
+			t.Fatalf("expected finishing omitted after A dropped j1, got %+v", r.Finishing)
+		}
+
+		// Part 2: self-initiated finishing enters finishing slot (publishes job.changed); StopJob keeps
+		// finishing=1 until RunnerEnd on the stopped job clears instance and publishes job.changed.
+		is2 := e.issue("Live stop RunnerEnd", IssueInput{AssigneeID: &f.bot.UserID})
+		j2 := f.jobID(is2.ID)
+		pB := f.pollVer("inst-B", "2.4.1", ptr(false), nil, 2)
+		if len(pB.Jobs) != 1 || pB.Jobs[0].ID != j2 {
+			t.Fatalf("expected j2 handed to B, got %+v", pB.Jobs)
+		}
+		f.pollVer("inst-B", "2.4.1", ptr(false), []RunnerRunningRef{{Job: j2, Attempt: 1}}, 1)
+		drainLiveJobChanged(ownerSub, j2)
+
+		pBDrain := f.pollVer("inst-B", "2.4.1", ptr(true), []RunnerRunningRef{{Job: j2, Attempt: 1}}, 0)
+		if !pBDrain.Finishing {
+			t.Fatal("expected B in finishing mode")
+		}
+		if !drainLiveJobChanged(ownerSub, j2) {
+			t.Fatal("expected job.changed when B entered finishing slot via self-drain")
+		}
+		if r := f.loadMyRunner(); r.Finishing == nil || r.Finishing.RunningJobs != 1 {
+			t.Fatalf("expected finishing=1 during self-drain, got %+v", r.Finishing)
+		}
+
+		must(e.StopJob(ctx, e.owner, j2))(t)
+		drainLiveJobChanged(ownerSub, j2)
+		if r := f.loadMyRunner(); r.Finishing == nil || r.Finishing.RunningJobs != 1 {
+			t.Fatalf("expected finishing=1 still shown after StopJob before RunnerEnd, got %+v", r.Finishing)
+		}
+
+		e.refused(e.RunnerEnd(ctx, f.ra, j2, RunnerEndInput{Attempt: 1, Outcome: "stopped"}), codeStopped)
+		if !drainLiveJobChanged(ownerSub, j2) {
+			t.Fatal("expected job.changed when RunnerEnd released stopped j2")
+		}
+		if r := f.loadMyRunner(); r.Finishing != nil {
+			t.Fatalf("expected finishing omitted after RunnerEnd on stopped j2, got %+v", r.Finishing)
+		}
+	})
+}
+
+func TestRunnerFinishingBlockedDayLimitAndPermissions(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		fake := githubtest.New()
+		e.HTTP = fake.Client()
+		f := e.runnerSetup("KeepInstBox", worksForOwner)
+		e.clock = fake.Now
+		must(e.UpdateRunner(ctx, e.owner, f.runner.ID, RunnerInput{MaxJobs: ptr(int64(4))}))(t)
+		must(e.SetAgentSetup(ctx, e.owner, f.bot.UserID, AgentSetupInput{
+			RunnerID: &f.runner.ID, Program: "codex", WorksFor: worksForOwner, AtOnce: 4, MaxMinutes: 60, MaxDayTokens: ptr(int64(100)), Enabled: true,
+		}))(t)
+
+		repo := fake.NewRepo("nova-works/rocket", true)
+		app := fake.NewApp("nova-works")
+		instID := app.Install(repo)
+		accountID, repoID, _ := e.connected(app, instID, repo)
+		e.sql(`UPDATE git_accounts SET external_id = ? WHERE id = ?`, ownerIDs(e, accountID)[0], accountID)
+
+		// Case 1: day limit hit in RunnerSteps on a finishing job whose issue has an open blocker.
+		// refreshJobWait changes detail to waitBlocker and must keep agent_jobs.instance.
+		is1 := e.issue("Day limit blocked", IssueInput{AssigneeID: &f.bot.UserID})
+		j1 := f.jobID(is1.ID)
+		pA := f.pollVer("inst-A", "2.4.0", ptr(false), nil, 4)
+		if len(pA.Jobs) != 1 || pA.Jobs[0].ID != j1 {
+			t.Fatalf("expected j1 handed to A, got %+v", pA.Jobs)
+		}
+		f.pollVer("inst-A", "2.4.0", ptr(false), []RunnerRunningRef{{Job: j1, Attempt: 1}}, 3)
+		e.sql(`UPDATE agent_jobs SET branch = 'kura/dlim' WHERE id = ?`, j1)
+		f.pollVer("inst-B", "2.4.1", ptr(false), nil, 4)
+
+		blocker := e.issue("Open blocker", IssueInput{})
+		e.sql(`INSERT INTO issue_links (id, kind, source_id, target_id, created_at) VALUES ('lnk-dlim', 'blocks', ?, ?, ?)`, blocker.ID, is1.ID, fake.Now().UnixMilli())
+
+		e.refused(e.RunnerSteps(ctx, f.ra, j1, RunnerStepsInput{
+			Attempt: 1,
+			Usage:   []UsageLine{{Model: "m1", Tokens: Tokens{Input: 200, Output: 50}}},
+		}), codeStopped)
+		got1 := must(e.Job(ctx, e.owner, j1))(t)
+		if got1.State != jobQueued || got1.Detail != waitBlocker {
+			t.Fatalf("expected queued with blocker detail after day limit + refreshJobWait, got %+v", got1)
+		}
+		nowMs := fake.Now().UnixMilli()
+		e.sql(`INSERT INTO runner_worktree_actions (id, runner_id, issue_key, branch, commits, action, state, detail, created_at, updated_at)
+			VALUES ('wt-dlim', ?, ?, 'kura/dlim', 1, 'discard', 'queued', '', ?, ?)`, f.runner.ID, is1.Key, nowMs, nowMs)
+		e.sql(`INSERT INTO runner_git_actions (id, runner_id, repo_id, project_id, issue_id, agent_id, pr_number, kind, branch, target_branch, expected_head, target_sha, reason, author_name, author_email, state, detail, not_before, created_at, updated_at)
+			VALUES ('gt-dlim', ?, ?, ?, ?, ?, 1, 'follow', 'kura/dlim', 'main', 'abc', 'def', 'behind', 'Bot', 'b@example.com', 'queued', '', ?, ?, ?)`,
+			f.runner.ID, repoID, e.p.ID, is1.ID, f.bot.UserID, nowMs, nowMs, nowMs)
+
+		pB1 := f.pollVer("inst-B", "2.4.1", ptr(false), nil, 4)
+		if len(pB1.Jobs) != 0 || len(pB1.WorktreeActions) != 0 || len(pB1.GitActions) != 0 {
+			t.Fatalf("B received job or actions while A still held day-limited blocked j1: jobs=%+v wt=%+v git=%+v", pB1.Jobs, pB1.WorktreeActions, pB1.GitActions)
+		}
+		pA1 := f.pollVer("inst-A", "2.4.0", ptr(true), []RunnerRunningRef{{Job: j1, Attempt: 1}}, 0)
+		if len(pA1.Stop) != 1 || pA1.Stop[0].Job != j1 || pA1.Stop[0].Reason != "ended" {
+			t.Fatalf("expected ended stop order for A, got %+v", pA1.Stop)
+		}
+		f.pollVer("inst-A", "2.4.0", ptr(true), nil, 0)
+		pBAfter1 := f.pollVer("inst-B", "2.4.1", ptr(false), nil, 4)
+		if len(pBAfter1.WorktreeActions) != 1 || pBAfter1.WorktreeActions[0].ID != "wt-dlim" || len(pBAfter1.GitActions) != 1 || pBAfter1.GitActions[0].ID != "gt-dlim" {
+			t.Fatalf("expected held actions delivered to B after A dropped j1, got wt=%+v git=%+v", pBAfter1.WorktreeActions, pBAfter1.GitActions)
+		}
+
+		// Raise day limit so Case 2 runs cleanly on a fresh agent on the same runner.
+		botPerm := e.runnerAgent(e.owner, "Perm Bot")
+		must(e.SetAgentSetup(ctx, e.owner, botPerm.UserID, AgentSetupInput{
+			RunnerID: &f.runner.ID, Program: "codex", WorksFor: worksForOwner, AtOnce: 4, MaxMinutes: 60, Enabled: true,
+		}))(t)
+
+		// Case 2: permission wait on a finishing job requeued via checkGitAccount must keep instance.
+		is2 := e.issue("Perm wait draining", IssueInput{AssigneeID: &botPerm.UserID})
+		j2 := f.jobID(is2.ID)
+		pBStart := f.pollVer("inst-B", "2.4.1", ptr(false), nil, 4)
+		if len(pBStart.Jobs) != 1 || pBStart.Jobs[0].ID != j2 {
+			t.Fatalf("expected j2 handed to B, got %+v", pBStart.Jobs)
+		}
+		branch2 := pBStart.Jobs[0].Repo.Branch
+		f.pollVer("inst-B", "2.4.1", ptr(false), []RunnerRunningRef{{Job: j2, Attempt: 1}}, 3)
+		f.pollVer("inst-C", "2.4.2", ptr(false), nil, 4)
+
+		app.SetPermissions(github.ReadPermissions)
+		e.refused(skip(e.RunnerGitToken(ctx, f.ra, j2, RunnerGitTokenInput{Attempt: 1, For: "push"})), codeGitPermissions)
+		if got2 := must(e.Job(ctx, e.owner, j2))(t); got2.State != jobWaiting || got2.WaitCause != waitCausePermissions {
+			t.Fatalf("expected j2 waiting on permissions, got %+v", got2)
+		}
+		app.SetPermissions(github.Permissions)
+		if state := must(e.checkGitAccount(ctx, accountID, false))(t); state != "ok" {
+			t.Fatalf("expected checkGitAccount ok, got %q", state)
+		}
+		if got2 := must(e.Job(ctx, e.owner, j2))(t); got2.State != jobQueued || got2.WaitCause != "" {
+			t.Fatalf("expected j2 requeued after permissions restored, got %+v", got2)
+		}
+		e.sql(`INSERT INTO runner_worktree_actions (id, runner_id, issue_key, branch, commits, action, state, detail, created_at, updated_at)
+			VALUES ('wt-perm', ?, ?, ?, 1, 'push', 'queued', '', ?, ?)`, f.runner.ID, is2.Key, branch2, nowMs, nowMs)
+		e.sql(`INSERT INTO runner_git_actions (id, runner_id, repo_id, project_id, issue_id, agent_id, pr_number, kind, branch, target_branch, expected_head, target_sha, reason, author_name, author_email, state, detail, not_before, created_at, updated_at)
+			VALUES ('gt-perm', ?, ?, ?, ?, ?, 2, 'follow', ?, 'main', 'abc', 'def', 'behind', 'Bot', 'b@example.com', 'queued', '', ?, ?, ?)`,
+			f.runner.ID, repoID, e.p.ID, is2.ID, botPerm.UserID, branch2, nowMs, nowMs, nowMs)
+
+		pC1 := f.pollVer("inst-C", "2.4.2", ptr(false), nil, 4)
+		if len(pC1.Jobs) != 0 || len(pC1.WorktreeActions) != 0 || len(pC1.GitActions) != 0 {
+			t.Fatalf("C received job or actions while B still held requeued permission j2: jobs=%+v wt=%+v git=%+v", pC1.Jobs, pC1.WorktreeActions, pC1.GitActions)
+		}
+		pBWait := f.pollVer("inst-B", "2.4.1", ptr(true), []RunnerRunningRef{{Job: j2, Attempt: 1}}, 0)
+		if len(pBWait.Stop) != 1 || pBWait.Stop[0].Job != j2 || pBWait.Stop[0].Reason != "ended" {
+			t.Fatalf("expected ended stop order for B, got %+v", pBWait.Stop)
+		}
+		f.pollVer("inst-B", "2.4.1", ptr(true), nil, 0)
+		pCAfter := f.pollVer("inst-C", "2.4.2", ptr(false), nil, 4)
+		if len(pCAfter.Jobs) != 1 || pCAfter.Jobs[0].ID != j2 || len(pCAfter.WorktreeActions) != 1 || pCAfter.WorktreeActions[0].ID != "wt-perm" || len(pCAfter.GitActions) != 1 || pCAfter.GitActions[0].ID != "gt-perm" {
+			t.Fatalf("expected j2 and held actions delivered to C after B dropped j2, got jobs=%+v wt=%+v git=%+v", pCAfter.Jobs, pCAfter.WorktreeActions, pCAfter.GitActions)
 		}
 	})
 }

@@ -6,7 +6,12 @@ import type {
   SearchKind,
 } from "./types";
 
-type SearchQuery = { q: string; project_id?: string; kind?: SearchKind };
+type SearchQuery = {
+  q: string;
+  project_id?: string;
+  prefer_project_id?: string;
+  kind?: SearchKind;
+};
 type AuditQuery = { action?: string; actor_id?: string; target_type?: string; target_id?: string };
 
 /**

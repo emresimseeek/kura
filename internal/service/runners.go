@@ -2454,6 +2454,9 @@ func (s *Service) PollRunner(ctx context.Context, ra RunnerActor, in RunnerPollI
 	if in.MemoryBytes < 0 {
 		return RunnerPollOutput{}, invalid("memory_bytes must not be negative")
 	}
+	if s.isStopping() {
+		return emptyPollOutput(0, false), nil
+	}
 
 	// Assign poll_seq (or drain_poll_seq) once for the lifetime of this poll before registering a waiter.
 	runner, seq, replaced, isDrain, drainDone, err := s.beginPollWith(ctx, ra, in, programsJSON, unpushedRaw, hasUnpushed)
@@ -2483,6 +2486,11 @@ func (s *Service) PollRunner(ctx context.Context, ra RunnerActor, in RunnerPollI
 		if err := ctx.Err(); err != nil {
 			return RunnerPollOutput{}, err
 		}
+		if s.isStopping() {
+			res := emptyPollOutput(baseMaxJobs, basePaused)
+			res.Finishing = isDrain
+			return res, nil
+		}
 		select {
 		case <-w.superseded:
 			out := emptyPollOutput(baseMaxJobs, basePaused)
@@ -2498,6 +2506,9 @@ func (s *Service) PollRunner(ctx context.Context, ra RunnerActor, in RunnerPollI
 		}
 		if stale {
 			res := emptyPollOutput(out.MaxJobs, out.Paused)
+			if out.MaxJobs == 0 {
+				res = emptyPollOutput(baseMaxJobs, basePaused)
+			}
 			res.Finishing = isDrain
 			return res, nil
 		}
@@ -2534,6 +2545,11 @@ func (s *Service) PollRunner(ctx context.Context, ra RunnerActor, in RunnerPollI
 		case <-ctx.Done():
 			timer.Stop()
 			return RunnerPollOutput{}, ctx.Err()
+		case <-s.stoppingDone():
+			timer.Stop()
+			res := emptyPollOutput(baseMaxJobs, basePaused)
+			res.Finishing = isDrain
+			return res, nil
 		case <-w.superseded:
 			timer.Stop()
 			res := emptyPollOutput(baseMaxJobs, basePaused)
@@ -2689,6 +2705,9 @@ func (s *Service) beginPollWith(ctx context.Context, ra RunnerActor, in RunnerPo
 				in.Instance, drainVersion, seq, now, toJSON(olds), now, ra.RunnerID); err != nil {
 				return err
 			}
+			if err := s.publishDrainJobChanged(ctx, q, ra.RunnerID, in.Instance); err != nil {
+				return err
+			}
 			s.wakeRunners(q, ra.RunnerID)
 			return nil
 		}
@@ -2770,6 +2789,11 @@ func (s *Service) beginPollWith(ctx context.Context, ra RunnerActor, in RunnerPo
 		if err := q.Exec(ctx, `UPDATE runners SET instance = ?, instance_can_finish = ?, drain_instance = ?, drain_version = ?, drain_poll_seq = ?, drain_last_seen_at = ?, old_instances = ?, poll_seq = ?, version = ?, restart_due = ?, restart_version = ?, platform = ?, programs = ?, programs_checked_at = ?, disk_used_bytes = ?, disk_runner_bytes = ?, disk_build_bytes = ?, disk_free_bytes = ?, disk_total_bytes = ?, disk_low = ?, unpushed_worktrees = ?, memory_bytes = ?, missing_notified_at = NULL, build_ready = ?, in_container = ?, browser_ready = ?, last_seen_at = ? WHERE id = ?`,
 			in.Instance, nextInstanceCanFinish, nextDrainInstance, nextDrainVersion, nextDrainPollSeq, nextDrainLastSeenAt, toJSON(olds), seq, in.Version, in.RestartDue, in.RestartVersion, in.Platform, nextPrograms, nextProgramsCheckedAt, in.DiskUsedBytes, in.DiskRunnerBytes, in.DiskBuildBytes, in.DiskFreeBytes, in.DiskTotalBytes, in.DiskLow, nextUnpushed, in.MemoryBytes, in.BuildReady, nextInContainer, in.BrowserReady, now, ra.RunnerID); err != nil {
 			return err
+		}
+		if nextDrainInstance != "" && nextDrainInstance != runner.DrainInstance {
+			if err := s.publishDrainJobChanged(ctx, q, ra.RunnerID, nextDrainInstance); err != nil {
+				return err
+			}
 		}
 		runner.DrainInstance = nextDrainInstance
 		runner.DrainVersion = nextDrainVersion
@@ -3052,6 +3076,9 @@ func (s *Service) pollStep(ctx context.Context, ra RunnerActor, seq int64, repla
 func (s *Service) pollStepWith(ctx context.Context, ra RunnerActor, seq int64, replaced, isDrain bool, in RunnerPollInput, runningMap map[string]runningEntry) (RunnerPollOutput, int64, bool, error) {
 	out := emptyPollOutput(0, false)
 	out.Finishing = isDrain
+	if s.isStopping() {
+		return out, 0, true, nil
+	}
 	now := s.clock().UnixMilli()
 
 	// Before locking runners exclusively in Tx 1, expire a silent finishing process in global lock order.
@@ -3084,6 +3111,10 @@ func (s *Service) pollStepWith(ctx context.Context, ra RunnerActor, seq int64, r
 		}
 		out.MaxJobs, out.Paused, out.BuildPlaces = runner.MaxJobs, runner.PausedAt != nil, runner.BuildPlaces
 		out.BuildOrder, _ = buildOrderForRunner(ctx, q, ra.RunnerID)
+		if s.isStopping() {
+			stale = true
+			return nil
+		}
 		if isDrain {
 			if runner.DrainInstance != in.Instance || runner.DrainPollSeq != seq {
 				stale = true
@@ -3174,6 +3205,26 @@ func (s *Service) pollStepWith(ctx context.Context, ra RunnerActor, seq int64, r
 		return res, 0, true, nil
 	}
 
+	var cleanMarked, checkMarked bool
+	finishStopped := func() (RunnerPollOutput, int64, bool, error) {
+		// Unmarked clean/check requests stay eligible for the next poll; keep
+		// anything this poll already committed so claimed work is not dropped.
+		if !cleanMarked && out.Disk != nil {
+			out.Disk.CleanNow = false
+			out.Disk.CleanRequestID = ""
+		}
+		if !checkMarked {
+			out.CheckPrograms = false
+			out.CheckRequestID = ""
+		}
+		if len(out.Jobs) == 0 && len(out.Inputs) == 0 && len(out.Stop) == 0 && len(out.WorktreeActions) == 0 && len(out.GitActions) == 0 && !out.CheckPrograms && (out.Disk == nil || !out.Disk.CleanNow) {
+			res := emptyPollOutput(out.MaxJobs, out.Paused)
+			res.Finishing = isDrain
+			return res, 0, true, nil
+		}
+		return out, 0, false, nil
+	}
+
 	// Tx 2 (per job, short): reconcile running/interrupted/unconfirmed jobs.
 	// Lock order everywhere: workspaces -> projects -> users -> issues -> runners -> agent_jobs -> api_keys.
 	var confirmedRunning int
@@ -3182,6 +3233,9 @@ func (s *Service) pollStepWith(ctx context.Context, ra RunnerActor, seq int64, r
 		nextWake = drainWake
 	}
 	for _, jobID := range checkIDs {
+		if s.isStopping() {
+			return finishStopped()
+		}
 		entry, isReported := runningMap[jobID]
 		stopReason, inputBlock, stillRunning, jobStale, err := s.reconcileJobWith(ctx, ra, seq, replaced, isDrain, in.Instance, now, jobID, entry.attempt, entry.holds, isReported)
 		if err != nil {
@@ -3230,6 +3284,9 @@ func (s *Service) pollStepWith(ctx context.Context, ra RunnerActor, seq int64, r
 		nextWake = quietEnd
 	}
 	if !out.Paused && !quiet && slots > 0 {
+		if s.isStopping() {
+			return finishStopped()
+		}
 		var candidates []string
 		if err := s.DB.Q().Select(ctx, &candidates, `SELECT j.id FROM agent_jobs j
 			LEFT JOIN issues i ON i.id = j.issue_id
@@ -3271,9 +3328,15 @@ func (s *Service) pollStepWith(ctx context.Context, ra RunnerActor, seq int64, r
 			if slots <= 0 {
 				break
 			}
+			if s.isStopping() {
+				return finishStopped()
+			}
 			// Do not immediately re-hand a job already handed in this same poll sequence.
 			s.prepareJobBotEmail(ctx, jobID)
 			rj, hi, handed, limitWake, jobStale, err := s.handoffJobWith(ctx, ra, seq, now, jobID, in.Instance, runner.MaxJobs, runningMap)
+			if errors.Is(err, errPollStopping) {
+				return finishStopped()
+			}
 			if err != nil {
 				return out, 0, false, err
 			}
@@ -3318,18 +3381,26 @@ func (s *Service) pollStepWith(ctx context.Context, ra RunnerActor, seq int64, r
 		}
 	}
 	if out.Disk != nil && out.Disk.CleanNow {
+		if s.isStopping() {
+			return finishStopped()
+		}
 		if cleanStale, err := s.markPollCleanSent(ctx, ra.RunnerID, out.Disk.CleanRequestID, seq); err != nil {
 			return out, 0, false, err
 		} else if cleanStale {
 			return emptyPollOutput(out.MaxJobs, out.Paused), 0, true, nil
 		}
+		cleanMarked = true
 	}
 	if out.CheckPrograms {
+		if s.isStopping() {
+			return finishStopped()
+		}
 		if checkStale, err := s.markPollCheckSent(ctx, ra.RunnerID, out.CheckRequestID, seq); err != nil {
 			return out, 0, false, err
 		} else if checkStale {
 			return emptyPollOutput(out.MaxJobs, out.Paused), 0, true, nil
 		}
+		checkMarked = true
 	}
 	return out, nextWake, false, nil
 }
@@ -3609,6 +3680,9 @@ func (s *Service) reconcileJobWith(ctx context.Context, ra RunnerActor, seq int6
 				if err := releaseHeldActionsForJob(ctx, q, ra.RunnerID, j, now); err != nil {
 					return err
 				}
+				if err := s.publishJobTarget(ctx, q, j.ID, j.IssueID, j.TalkID, j.ProjectID, "job.changed", nil); err != nil {
+					return err
+				}
 			}
 			if j.IssueID != nil {
 				return s.refreshJobWait(ctx, q, *j.IssueID)
@@ -3629,6 +3703,9 @@ func (s *Service) reconcileJobWith(ctx context.Context, ra RunnerActor, seq int6
 				}
 			}
 			s.wakeRunners(q, ra.RunnerID)
+			if err := s.publishJobTarget(ctx, q, j.ID, j.IssueID, j.TalkID, j.ProjectID, "job.changed", nil); err != nil {
+				return err
+			}
 			if j.IssueID != nil {
 				return s.refreshJobWait(ctx, q, *j.IssueID)
 			}
@@ -3693,6 +3770,9 @@ func (s *Service) handoffJobWith(ctx context.Context, ra RunnerActor, seq, now i
 		if runnerObj.PollSeq != seq {
 			stale = true
 			return nil
+		}
+		if s.isStopping() {
+			return errPollStopping
 		}
 		if err := q.Lock(ctx, "agent_jobs", jobID); err != nil {
 			return err
@@ -4127,7 +4207,10 @@ func (s *Service) handoffJobWith(ctx context.Context, ra RunnerActor, seq, now i
 	return out, handoffInputs, handed, limitWake, stale, err
 }
 
-var errIssueJobTaken = fmt.Errorf("another job is already handed out for this issue")
+var (
+	errIssueJobTaken = fmt.Errorf("another job is already handed out for this issue")
+	errPollStopping  = errors.New("runner polling stopped for shutdown")
+)
 
 func (s *Service) mintJobKey(ctx context.Context, q *store.Q, agentID, projectID, keyName string, now, maxMinutes int64) (id, token string, err error) {
 	id = store.NewID()
@@ -4537,6 +4620,9 @@ func (s *Service) RunnerEnd(ctx context.Context, ra RunnerActor, jobID string, i
 			}
 			if j.Instance != "" {
 				s.wakeRunners(q, ra.RunnerID)
+				if err := s.publishJobTarget(ctx, q, j.ID, j.IssueID, j.TalkID, j.ProjectID, "job.changed", nil); err != nil {
+					return err
+				}
 				if j.IssueID != nil {
 					return s.refreshJobWait(ctx, q, *j.IssueID)
 				}
@@ -5908,8 +5994,8 @@ func isJobOnDrainInstance(ctx context.Context, q *store.Q, j AgentJob) (bool, er
 	return drainInst != "" && drainInst == j.Instance, err
 }
 
-func keepJobInstance(ctx context.Context, q *store.Q, j AgentJob) (string, error) {
-	if j.Instance == "" || j.RunnerID == nil || (j.State != jobRunning && !(j.State == jobQueued && j.HandedAt != nil)) {
+func keepQueuedJobInstance(ctx context.Context, q *store.Q, j AgentJob) (string, error) {
+	if j.Instance == "" || j.RunnerID == nil {
 		return "", nil
 	}
 	var rInst struct {
@@ -5926,6 +6012,13 @@ func keepJobInstance(ctx context.Context, q *store.Q, j AgentJob) (string, error
 		return j.Instance, nil
 	}
 	return "", nil
+}
+
+func keepJobInstance(ctx context.Context, q *store.Q, j AgentJob) (string, error) {
+	if j.State != jobRunning && !(j.State == jobQueued && j.HandedAt != nil) {
+		return "", nil
+	}
+	return keepQueuedJobInstance(ctx, q, j)
 }
 
 func (s *Service) endJobRow(ctx context.Context, q *store.Q, a Actor, j AgentJob, state, detail string, clearEnded bool) error {
@@ -6235,7 +6328,18 @@ func (s *Service) refreshJobWait(ctx context.Context, q *store.Q, issueID string
 				}
 			}
 			if j.Detail != wait || j.HandedAt != nil {
-				if err := q.Exec(ctx, `UPDATE agent_jobs SET detail = ?, instance = '', handed_at = NULL, handed_seq = 0 WHERE id = ?`, wait, j.ID); err != nil {
+				keepInst := ""
+				if j.HandedAt == nil {
+					keepInst, err = keepQueuedJobInstance(ctx, q, j)
+					if err != nil {
+						return err
+					}
+				} else if onDrain, dErr := isJobOnDrainInstance(ctx, q, j); dErr != nil {
+					return dErr
+				} else if onDrain {
+					keepInst = j.Instance
+				}
+				if err := q.Exec(ctx, `UPDATE agent_jobs SET detail = ?, instance = ?, handed_at = NULL, handed_seq = 0 WHERE id = ?`, wait, keepInst, j.ID); err != nil {
 					return err
 				}
 				if err := s.publishJobTarget(ctx, q, j.ID, j.IssueID, j.TalkID, j.ProjectID, "job.changed", nil); err != nil {
@@ -6282,6 +6386,25 @@ func (s *Service) setIssueJobState(ctx context.Context, q *store.Q, issueID, nex
 		return err
 	}
 	return s.announce(ctx, q, systemActor, issueEvent(p, issueID, "issue.updated"))
+}
+
+func (s *Service) publishDrainJobChanged(ctx context.Context, q *store.Q, runnerID, drainInst string) error {
+	if runnerID == "" || drainInst == "" {
+		return nil
+	}
+	var j struct {
+		ID        string  `db:"id"`
+		IssueID   *string `db:"issue_id"`
+		TalkID    *string `db:"talk_id"`
+		ProjectID string  `db:"project_id"`
+	}
+	if err := q.Get(ctx, &j, `SELECT id, issue_id, talk_id, project_id FROM agent_jobs WHERE runner_id = ? AND instance = ? ORDER BY id LIMIT 1`,
+		runnerID, drainInst); store.NotFound(err) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	return s.publishJobTarget(ctx, q, j.ID, j.IssueID, j.TalkID, j.ProjectID, "job.changed", nil)
 }
 
 func (s *Service) publishJob(ctx context.Context, q *store.Q, jobID, issueID, projectID, kind string, seq *int64) error {
