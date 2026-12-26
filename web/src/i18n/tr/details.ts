@@ -528,6 +528,7 @@ export const details: Record<string, string> = {
     "Fallback program, claude code, codex, antigravity ya da opencode olmalı",
   "Fallback program and model must differ from the primary program and model":
     "Fallback program ve model, birincil program ve modelden farklı olmalı",
+  "head_sha must be a commit SHA": "head_sha bir commit SHA olmalı",
   "head_oid must be a commit SHA": "head_oid bir commit SHA olmalı",
   "target_oid must be a commit SHA": "target_oid bir commit SHA olmalı",
   "At most 50 agents may be listed in works_for_agents":
