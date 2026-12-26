@@ -56,8 +56,7 @@ type dueMove struct {
 	URL       string  `db:"url"`
 	OpenedAt  int64   `db:"created_at"`
 	MergedAt  *int64  `db:"merged_at"`
-	// Waits says that another pull request for the issue is open, and was when this one
-	// was merged.
+	// Waits says that another pull request or an open question keeps the issue open.
 	Waits bool `db:"waits"`
 }
 
@@ -98,9 +97,10 @@ func (pr ProjectRepo) target(step string) *string {
 func (s *Service) moveIssues(ctx context.Context, v *gitVisit) error {
 	var due []dueMove
 	if err := s.DB.Q().Select(ctx, &due, `SELECT ci.change_id, ci.issue_id, i.project_id, ci.due, ci.moved, c.state, c.url, c.created_at, c.merged_at,
-			EXISTS (SELECT 1 FROM git_change_issues oi JOIN git_changes o ON o.id = oi.change_id JOIN project_repos pr ON pr.repo_id = o.repo_id
+			(EXISTS (SELECT 1 FROM git_change_issues oi JOIN git_changes o ON o.id = oi.change_id JOIN project_repos pr ON pr.repo_id = o.repo_id
 				WHERE oi.issue_id = ci.issue_id AND oi.change_id <> ci.change_id AND NOT oi.removed AND o.state IN ('open', 'draft') AND o.created_at <= c.merged_at
-				AND pr.project_id = i.project_id AND pr.enabled) AS waits
+				AND pr.project_id = i.project_id AND pr.enabled)
+			 OR EXISTS (SELECT 1 FROM questions q WHERE q.issue_id = ci.issue_id AND q.state = 'open')) AS waits
 		FROM git_change_issues ci JOIN git_changes c ON c.id = ci.change_id JOIN issues i ON i.id = ci.issue_id
 		WHERE c.repo_id = ? AND ci.due IS NOT NULL AND NOT ci.removed
 		ORDER BY COALESCE(c.merged_at, c.created_at), c.id, ci.issue_id`, v.repo.ID); err != nil || len(due) == 0 {
@@ -193,6 +193,21 @@ func (s *Service) moveByCode(ctx context.Context, v *gitVisit, pr ProjectRepo, m
 					return err
 				}
 			}
+			if refused != nil && step == moveMerged && deref(l.Refused) != *refused {
+				var p Project
+				if err := q.Get(ctx, &p, `SELECT * FROM projects WHERE id = ?`, m.ProjectID); err != nil {
+					return err
+				}
+				managers, err := projectManagers(ctx, q, p.WorkspaceID, p.ID)
+				if err != nil {
+					return err
+				}
+				e := issueEvent(p, m.IssueID, "issue.merge_refused").changed("move", optional(m.URL), optional(cutRunes(*refused, 300)))
+				e.Tell = managers
+				if err := s.record(ctx, q, systemActor, e); err != nil {
+					return err
+				}
+			}
 			l.Moved, l.Refused = &step, refused
 			if over {
 				l.Due = nil
@@ -259,6 +274,30 @@ func (s *Service) advance(ctx context.Context, q *store.Q, pr ProjectRepo, m due
 		return false, refusal{refusedMove(step, from.Name, to.Name, no)}
 	}
 	return err == nil, err
+}
+
+func firstDoneStatusID(ctx context.Context, q *store.Q, projectID string) (string, error) {
+	var id string
+	if err := q.Get(ctx, &id, `SELECT id FROM statuses WHERE project_id = ? AND category = 'done' ORDER BY rank, id LIMIT 1`, projectID); store.NotFound(err) {
+		return "", nil
+	} else if err != nil {
+		return "", err
+	}
+	return id, nil
+}
+
+func (s *Service) wakeMergedMoveRepos(ctx context.Context, q *store.Q, issueID string) error {
+	var repos []string
+	if err := q.Select(ctx, &repos, `SELECT DISTINCT c.repo_id FROM git_change_issues ci JOIN git_changes c ON c.id = ci.change_id
+		WHERE ci.issue_id = ? AND ci.due = ? AND NOT ci.removed`, issueID, moveMerged); err != nil {
+		return err
+	}
+	for _, repoID := range repos {
+		if err := s.askGitRepo(ctx, q, repoID, true); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func loadStatus(ctx context.Context, q *store.Q, projectID, id string) (st Status, err error) {

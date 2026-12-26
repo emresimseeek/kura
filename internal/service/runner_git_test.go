@@ -1268,6 +1268,8 @@ func TestSameMergeFiles(t *testing.T) {
 	conflict := base
 	conflict.SHA = "blob3"
 	conflict.Patch = "@@ -10,3 +10,3 @@ func run()\n ctx\n-ours\n+new"
+	resolvedToBase := base
+	resolvedToBase.Patch = "@@ -10,3 +10,3 @@ func run()\n ctx\n-branch\n+new"
 	binary := github.CommitFile{SHA: "bin1", Filename: "img.png", Status: "added", Additions: 0, Deletions: 0, Changes: 0}
 	binaryChanged := binary
 	binaryChanged.SHA = "bin2"
@@ -1289,9 +1291,10 @@ func TestSameMergeFiles(t *testing.T) {
 		{"matching disjoint", []github.CommitFile{base}, []github.CommitFile{base}, true},
 		{"shifted hunk headers", []github.CommitFile{shifted}, []github.CommitFile{base}, true},
 		{"conflict resolution patch", []github.CommitFile{conflict}, []github.CommitFile{base}, false},
+		{"conflict resolved to base with same sha", []github.CommitFile{resolvedToBase}, []github.CommitFile{base}, false},
 		{"dropped base change", []github.CommitFile{}, []github.CommitFile{base}, false},
 		{"extra file in merge", []github.CommitFile{base, extra}, []github.CommitFile{base}, false},
-		{"binary same sha", []github.CommitFile{binary}, []github.CommitFile{binary}, true},
+		{"binary same sha", []github.CommitFile{binary}, []github.CommitFile{binary}, false},
 		{"binary diff sha", []github.CommitFile{binaryChanged}, []github.CommitFile{binary}, false},
 		{"rename prev mismatch", []github.CommitFile{renamedDiff}, []github.CommitFile{renamed}, false},
 		{"duplicate filename in merge", []github.CommitFile{base, base}, []github.CommitFile{base, extra}, false},
@@ -1453,6 +1456,21 @@ func TestGreenCIAfterChangesRequiresNewWork(t *testing.T) {
 		}
 		rjConf := f.handoffOne("inst-1")
 		e.ok(e.RunnerEnd(ctx, f.ra, rjConf.ID, RunnerEndInput{Attempt: rjConf.Attempt, Outcome: "done"}))
+
+		// Conflict resolved to base version (same blob SHA and counts, different removed line) counts as new work.
+		isToBase, prToBase, brToBase, _ := openWithChanges("Conflict resolved to base")
+		repo.CommitWithFiles("main", "alice", "Base edit same blob", mainFile)
+		toBase := mainFile
+		toBase.Patch = "@@ -1 +1 @@\n-b\n+y"
+		mToBase := repo.MergeBranch(brToBase, "main", "bot", "Merge main taking base", toBase)
+		repo.SetPullHead(prToBase, mToBase)
+		recordPush(isToBase.ID, prToBase, mToBase, nil)
+		passCI(mToBase)
+		if e.load(isToBase.ID).StatusID != review || reviewJobCount(isToBase.ID) != 2 {
+			t.Fatalf("conflict resolved to base version must open review")
+		}
+		rjToBase := f.handoffOne("inst-1")
+		e.ok(e.RunnerEnd(ctx, f.ra, rjToBase.ID, RunnerEndInput{Attempt: rjToBase.Attempt, Outcome: "done"}))
 
 		// Merge of a non-base branch counts as new work.
 		isSide, prSide, brSide, _ := openWithChanges("Side branch merge")

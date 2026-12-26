@@ -873,6 +873,13 @@ func (s *Service) PreviewProjectRepo(ctx context.Context, a Actor, projectID str
 	if len(first) > 0 {
 		out.OpenedStatusID = &first[0]
 	}
+	if acc.Project.AgentsMergeReviewed && acc.Project.AgentsMerge != mergePerson {
+		if doneID, err := firstDoneStatusID(ctx, q, projectID); err != nil {
+			return out, err
+		} else if doneID != "" {
+			out.MergedStatusID = &doneID
+		}
+	}
 	return out, nil
 }
 
@@ -1060,9 +1067,18 @@ func (s *Service) ConnectProjectRepo(ctx context.Context, a Actor, projectID str
 		if err != nil {
 			return err
 		}
-		merged, err := repoStatus(ctx, q, projectID, deref(in.MergedStatusID))
-		if err != nil {
-			return err
+		var merged *string
+		if in.MergedStatusID == nil && acc.Project.AgentsMergeReviewed && acc.Project.AgentsMerge != mergePerson {
+			if doneID, err := firstDoneStatusID(ctx, q, projectID); err != nil {
+				return err
+			} else if doneID != "" {
+				merged = &doneID
+			}
+		} else {
+			merged, err = repoStatus(ctx, q, projectID, deref(in.MergedStatusID))
+			if err != nil {
+				return err
+			}
 		}
 		workspaceID := acc.Project.WorkspaceID
 		if err := q.Exec(ctx, `INSERT INTO git_repos (id, workspace_id, account_id, external_id, name, private, default_branch, next_read_at, created_at)

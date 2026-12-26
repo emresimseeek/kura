@@ -255,9 +255,16 @@ func (s *Service) closeQuestionsAndPublish(ctx context.Context, q *store.Q, reas
 		return err
 	}
 	var wake []string
+	wokenIssues := map[string]bool{}
 	for _, r := range closedRows {
 		wake = append(wake, deref(r.ToUser), deref(r.AskerOwner), deref(r.AskedBy))
 		pid, iid, qid := r.ProjectID, r.IssueID, r.ID
+		if reason != closedIssueFinished && !wokenIssues[iid] {
+			wokenIssues[iid] = true
+			if err := s.wakeMergedMoveRepos(ctx, q, iid); err != nil {
+				return err
+			}
+		}
 		if r.AskedBy != nil && *r.AskedBy != "" {
 			e := Event{
 				WorkspaceID: r.WorkspaceID,

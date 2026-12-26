@@ -194,6 +194,7 @@ func TestFollowBeforeAutoMergeAndActiveJobInput(t *testing.T) {
 		e.HTTP = fake.Client()
 		f := e.runnerSetup("Box", worksForOwner)
 		e.clock = fake.Now
+		e.sql(`UPDATE projects SET agents_merge_reviewed = FALSE WHERE id = ?`, e.p.ID)
 		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{
 			AgentsRights: ptr(rightsFull),
 			AgentsMerge:  ptr(mergeAuto),

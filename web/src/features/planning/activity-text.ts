@@ -205,6 +205,13 @@ export function useActivityText(workspaceId: string): (entry: Happened) => strin
         return t("planning.activity.childrenDone");
       case "issue.planned":
         return t("planning.activity.createdMany", { actor, count: Number(event.new_value) });
+      case "issue.merge_refused":
+        return t(
+          event.field === "move"
+            ? "planning.activity.pullMoveRefused"
+            : "planning.activity.mergeRefused",
+          { actor },
+        );
       case "agent.removed":
         return t("planning.activity.agentRemoved", { name: person(event.old_value) });
       default:

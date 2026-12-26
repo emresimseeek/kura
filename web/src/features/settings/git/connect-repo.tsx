@@ -55,8 +55,9 @@ export function ConnectRepoForm({
   const [follow, setFollow] = useState(true);
   const [past, setPast] = useState(true);
   const [opened, setOpened] = useState<string | null>(null);
-  const [merged, setMerged] = useState("");
+  const [merged, setMerged] = useState<string | null>(null);
   const openedTo = opened ?? preview.data?.opened_status_id ?? "";
+  const mergedTo = merged ?? preview.data?.merged_status_id ?? "";
   const follows = follow && !giver;
 
   const options = (choices.data ?? [])
@@ -80,7 +81,7 @@ export function ConnectRepoForm({
           follows_releases: follows,
           take_past: follows && past,
           opened_status_id: openedTo,
-          merged_status_id: merged,
+          merged_status_id: mergedTo,
         });
         onDone();
       }}
@@ -116,6 +117,7 @@ export function ConnectRepoForm({
           onChange={([next]) => {
             setRepo(choices.data?.find((item) => String(item.external_id) === next) ?? null);
             setOpened(null);
+            setMerged(null);
             connect.reset();
           }}
           trigger={
@@ -178,7 +180,7 @@ export function ConnectRepoForm({
           />
           <SelectField
             label={t("git.repo.merged")}
-            value={merged}
+            value={mergedTo}
             options={statuses}
             onChange={setMerged}
           />

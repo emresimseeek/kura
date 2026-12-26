@@ -419,6 +419,8 @@ export const planning: Translation<typeof english> = {
   "activity.githubLeft": "{actor} bunu tamamen devraldı. GitHub'dan artık bir şey gelmez",
   "activity.pullOpened": "{actor} açılan pull request için işlem yaptı",
   "activity.pullMerged": "{actor} merge edilen pull request için işlem yaptı",
+  "activity.mergeRefused": "{actor} otomatik merge etmedi",
+  "activity.pullMoveRefused": "{actor} merge sonrasında issue'yu taşıyamadı",
   "activity.fileAdded": "{actor} dosya ekledi: {name}",
   "activity.fileDeleted": "{actor} dosyayı kaldırdı: {name}",
   "activity.handover": "{actor} devir notu yazdı",

@@ -93,7 +93,29 @@ func TestAutoMergeDraftReadyAndRefusal(t *testing.T) {
 			t.Fatal("expected one merge_refused event explaining no CI checks")
 		}
 
-		// Repo with green CI and no reviewer set: promotes draft and auto-merges using merge (squash disabled).
+		// New project with green CI and no reviewer set must not auto-merge.
+		isNoReviewer := e.issue("No reviewer PR", IssueInput{AssigneeID: &f.bot.UserID})
+		rjNoRev := f.handoffOne("inst-1")
+		repo.Branch(rjNoRev.Repo.Branch, "main")
+		headNoRev := repo.Commit(rjNoRev.Repo.Branch, "bot", "No reviewer change")
+		prNoRev := must(e.RunnerPullRequest(ctx, f.ra, rjNoRev.ID, RunnerPullRequestInput{
+			Attempt: rjNoRev.Attempt, Branch: rjNoRev.Repo.Branch, Head: headNoRev, Title: isNoReviewer.Key + " No reviewer PR", Body: "",
+		}))(t)
+		e.ok(e.RunnerEnd(ctx, f.ra, rjNoRev.ID, RunnerEndInput{Attempt: rjNoRev.Attempt, Outcome: "done"}))
+		suiteNoRev := repo.AddCheckSuite(headNoRev, "completed", "success")
+		repo.AddCheckRun(suiteNoRev, "test", "completed", "success", "")
+		repo.Build(headNoRev, "SUCCESS")
+		e.sql(`UPDATE git_repos SET next_read_at = 0`)
+		e.ok(e.ReadGitRepos(ctx))
+		if repo.MergedMethod(prNoRev.Number) != "" {
+			t.Fatal("new project without reviewer must not auto-merge")
+		}
+		if e.count(`SELECT COUNT(*) FROM events WHERE issue_id = ? AND kind = 'issue.merge_refused'`, isNoReviewer.ID) != 1 {
+			t.Fatal("expected one merge_refused event explaining missing reviewer")
+		}
+
+		// Legacy project (from before the update) with green CI and no reviewer still auto-merges using merge.
+		e.sql(`UPDATE projects SET agents_merge_reviewed = FALSE WHERE id = ?`, e.p.ID)
 		isGreen := e.issue("Green PR", IssueInput{AssigneeID: &f.bot.UserID})
 		rj2 := f.handoffOne("inst-1")
 		repo.Branch(rj2.Repo.Branch, "main")
@@ -254,6 +276,10 @@ func TestTopAgentMergeAndStaleReviewRequeue(t *testing.T) {
 		}
 		e.sql(`UPDATE agent_jobs SET key_id = 'k-lead' WHERE id = ?`, rjLead.ID)
 		leadActor := Actor{UserID: lead.UserID, Kind: "agent", KeyID: "k-lead", JobID: rjLead.ID, Via: "mcp", Scopes: []string{ScopeRead, ScopeWrite}}
+		// New project without a reviewer refuses top_agent merge.
+		e.refused(skip(e.MergeIssuePullRequest(ctx, leadActor, is.ID)), "wrong_state")
+		// Legacy project without a reviewer keeps previous behavior.
+		e.sql(`UPDATE projects SET agents_merge_reviewed = FALSE WHERE id = ?`, e.p.ID)
 		res := must(e.MergeIssuePullRequest(ctx, leadActor, is.ID))(t)
 		if res.Number != pr.Number || res.Rule != mergeTopAgent || repo.MergedMethod(pr.Number) != "squash" {
 			t.Fatalf("unexpected top_agent merge result: %+v method=%q", res, repo.MergedMethod(pr.Number))

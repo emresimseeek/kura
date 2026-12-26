@@ -182,7 +182,7 @@ func TestQuickTeamAgentDefaultsAndSettings(t *testing.T) {
 		if second.Setup.Model != "gemini-neon" || second.Setup.Effort != "high" {
 			t.Fatalf("expected last-used model/effort gemini-neon/high, got %q/%q", second.Setup.Model, second.Setup.Effort)
 		}
-		for _, want := range []string{"agents_plans", "agents_side", "agents_reviewer_id"} {
+		for _, want := range []string{"agents_plans", "agents_side", "agents_reviewer_id", "agents_rights", "agents_merge"} {
 			if !slices.Contains(second.ProjectChanged, want) {
 				t.Fatalf("expected %s in project_changed, got %v", want, second.ProjectChanged)
 			}
@@ -191,8 +191,13 @@ func TestQuickTeamAgentDefaultsAndSettings(t *testing.T) {
 		if !proj.AgentsRun || proj.AgentsPlans != answerAbove || !proj.AgentsSide || deref(proj.AgentsReviewerID) != first.Agent.User.ID {
 			t.Fatalf("unexpected project settings after 2nd agent: run=%v plans=%s side=%v rev=%v", proj.AgentsRun, proj.AgentsPlans, proj.AgentsSide, deref(proj.AgentsReviewerID))
 		}
-		if proj.AgentsRights != rightsPullRequest || proj.AgentsMerge != mergePerson || proj.AgentsInternet != internetDocs {
-			t.Fatalf("must not touch rights/merge/internet: %s %s %s", proj.AgentsRights, proj.AgentsMerge, proj.AgentsInternet)
+		if proj.AgentsRights != rightsFull || proj.AgentsMerge != mergeAuto || proj.AgentsInternet != internetDocs {
+			t.Fatalf("expected full/auto/docs after 2nd agent, got %s %s %s", proj.AgentsRights, proj.AgentsMerge, proj.AgentsInternet)
+		}
+		for _, field := range []string{"agents_rights", "agents_merge"} {
+			if e.count(`SELECT COUNT(*) FROM events WHERE project_id = ? AND kind = 'project.updated' AND field = ?`, e.p.ID, field) != 1 {
+				t.Fatalf("expected project.updated event for %s", field)
+			}
 		}
 		// Third agent with same name gets "Helium 3" and changes no project settings.
 		third := must(e.CreateQuickTeamAgent(ctx, e.owner, e.p.ID, QuickTeamAgentInput{
@@ -228,22 +233,39 @@ func TestQuickTeamAgentDefaultsAndSettings(t *testing.T) {
 			t.Fatalf("non-manager first agent expected needs_manager=[agents_run], got changed=%v needs=%v", a1.ProjectChanged, a1.NeedsManager)
 		}
 		a2 := must(e.CreateQuickTeamAgent(ctx, ada, p2.ID, QuickTeamAgentInput{Program: "claude code"}))(t)
-		if len(a2.ProjectChanged) != 0 || !slices.Equal(a2.NeedsManager, []string{"agents_run", "agents_plans", "agents_side", "agents_reviewer_id"}) {
+		if len(a2.ProjectChanged) != 0 || !slices.Equal(a2.NeedsManager, []string{"agents_run", "agents_plans", "agents_side", "agents_reviewer_id", "agents_merge", "agents_rights"}) {
 			t.Fatalf("non-manager second agent expected needs_manager list, got changed=%v needs=%v", a2.ProjectChanged, a2.NeedsManager)
 		}
 
 		// Settings explicitly changed by a person (even back to their first value) are never overwritten.
 		p3 := must(e.CreateProject(ctx, e.owner, e.ws.ID, ProjectInput{Name: ptr("Gamma"), Visibility: ptr("workspace")}))(t)
-		must(e.UpdateProject(ctx, e.owner, p3.ID, ProjectInput{AgentsPlans: ptr(answerAbove), AgentsSide: ptr(true)}))(t)
-		must(e.UpdateProject(ctx, e.owner, p3.ID, ProjectInput{AgentsPlans: ptr(answerPeople), AgentsSide: ptr(false)}))(t)
+		must(e.UpdateProject(ctx, e.owner, p3.ID, ProjectInput{AgentsPlans: ptr(answerAbove), AgentsSide: ptr(true), AgentsMerge: ptr(mergeAuto)}))(t)
+		must(e.UpdateProject(ctx, e.owner, p3.ID, ProjectInput{AgentsPlans: ptr(answerPeople), AgentsSide: ptr(false), AgentsMerge: ptr(mergePerson)}))(t)
 		must(e.CreateQuickTeamAgent(ctx, e.owner, p3.ID, QuickTeamAgentInput{Program: "antigravity"}))(t)
 		g2 := must(e.CreateQuickTeamAgent(ctx, e.owner, p3.ID, QuickTeamAgentInput{Program: "antigravity"}))(t)
-		if slices.Contains(g2.ProjectChanged, "agents_plans") || slices.Contains(g2.ProjectChanged, "agents_side") {
+		if slices.Contains(g2.ProjectChanged, "agents_plans") || slices.Contains(g2.ProjectChanged, "agents_side") || slices.Contains(g2.ProjectChanged, "agents_merge") || slices.Contains(g2.ProjectChanged, "agents_rights") {
 			t.Fatalf("must not overwrite person-changed settings, got %v", g2.ProjectChanged)
 		}
 		if !slices.Contains(g2.ProjectChanged, "agents_reviewer_id") {
 			t.Fatalf("expected untouched agents_reviewer_id to be set, got %v", g2.ProjectChanged)
 		}
+
+		// No valid reviewer (cleared beforehand): neither agents_merge nor agents_rights is changed.
+		p4 := must(e.CreateProject(ctx, e.owner, e.ws.ID, ProjectInput{Name: ptr("Delta"), Visibility: ptr("workspace")}))(t)
+		must(e.UpdateProject(ctx, e.owner, p4.ID, ProjectInput{AgentsReviewerID: ptr("")}))(t)
+		must(e.CreateQuickTeamAgent(ctx, e.owner, p4.ID, QuickTeamAgentInput{Program: "antigravity"}))(t)
+		d2 := must(e.CreateQuickTeamAgent(ctx, e.owner, p4.ID, QuickTeamAgentInput{Program: "antigravity"}))(t)
+		if slices.Contains(d2.ProjectChanged, "agents_merge") || slices.Contains(d2.ProjectChanged, "agents_rights") {
+			t.Fatalf("must not enable merge/rights without valid reviewer, got %v", d2.ProjectChanged)
+		}
+		p4Detail := must(e.Project(ctx, e.owner, p4.ID))(t)
+		if p4Detail.AgentsMerge != mergePerson || p4Detail.AgentsRights != rightsPullRequest {
+			t.Fatalf("expected person/pull_request without reviewer, got %s/%s", p4Detail.AgentsMerge, p4Detail.AgentsRights)
+		}
+
+		// API key cannot bypass browser-session requirement via CreateQuickTeamAgent.
+		keyActor := e.key(e.owner, "", []string{ScopeRead, ScopeWrite}, p4.ID)
+		e.refused(skip(e.CreateQuickTeamAgent(ctx, keyActor, p4.ID, QuickTeamAgentInput{Program: "antigravity"})), "session_required")
 	})
 }
 

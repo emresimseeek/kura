@@ -1316,6 +1316,7 @@ func (s *Service) checkAgentPulls(ctx context.Context, v *gitVisit) error {
 			noChecksEx      bool
 			changesReviewID string
 			changesHead     string
+			okReviewHead    string
 			followedFrom    map[string]string
 		)
 		// Never overwrite git_changes.build_state or build_url here; readBuilds owns the full rollup.
@@ -1427,6 +1428,20 @@ func (s *Service) checkAgentPulls(ctx context.Context, v *gitVisit) error {
 				return err
 			}
 			if isGreen {
+				var rev struct {
+					ID      string `db:"id"`
+					Verdict string `db:"verdict"`
+					HeadSHA string `db:"head_sha"`
+				}
+				revErr := q.Get(ctx, &rev, `SELECT id, verdict, head_sha FROM issue_reviews WHERE issue_id = ? ORDER BY id DESC LIMIT 1`, is.ID)
+				if revErr != nil && !store.NotFound(revErr) {
+					return revErr
+				}
+				needFollowed := false
+				if revErr == nil && rev.Verdict == "ok" && rev.HeadSHA != "" && rev.HeadSHA != pr.Head && p.AgentsReviewerID != nil && *p.AgentsReviewerID != "" {
+					okReviewHead = rev.HeadSHA
+					needFollowed = true
+				}
 				if _, forward, rErr := s.nextReviewStatus(ctx, q, p, is); rErr != nil {
 					return rErr
 				} else if forward {
@@ -1436,25 +1451,17 @@ func (s *Service) checkAgentPulls(ctx context.Context, v *gitVisit) error {
 						v.repo.ID, c.Number, pr.Head); err != nil {
 						return err
 					}
-					if !already {
-						var rev struct {
-							ID      string `db:"id"`
-							Verdict string `db:"verdict"`
-							HeadSHA string `db:"head_sha"`
+					if !already && revErr == nil && rev.Verdict == "changes" {
+						changesReviewID = rev.ID
+						changesHead = rev.HeadSHA
+						if changesHead != "" && changesHead != pr.Head {
+							needFollowed = true
 						}
-						revErr := q.Get(ctx, &rev, `SELECT id, verdict, head_sha FROM issue_reviews WHERE issue_id = ? ORDER BY id DESC LIMIT 1`, is.ID)
-						if revErr != nil && !store.NotFound(revErr) {
-							return revErr
-						}
-						if revErr == nil && rev.Verdict == "changes" {
-							changesReviewID = rev.ID
-							changesHead = rev.HeadSHA
-							if changesHead != "" && changesHead != pr.Head {
-								if followedFrom, err = loadFollowedMerges(ctx, q, is.ID, v.repo.ID, c.Number); err != nil {
-									return err
-								}
-							}
-						}
+					}
+				}
+				if needFollowed {
+					if followedFrom, err = loadFollowedMerges(ctx, q, is.ID, v.repo.ID, c.Number); err != nil {
+						return err
 					}
 				}
 			}
@@ -1474,6 +1481,8 @@ func (s *Service) checkAgentPulls(ctx context.Context, v *gitVisit) error {
 				s.Log.Warn("promoting draft pull request failed", "repo", v.repo.Name, "pr", c.Number, "err", promErr)
 			}
 		}
+		okValidForHead := ""
+		okCheckBlocked := false
 		if mergeGreen {
 			skipChangesReviewID := ""
 			if changesReviewID != "" && changesHead != "" {
@@ -1487,6 +1496,15 @@ func (s *Service) checkAgentPulls(ctx context.Context, v *gitVisit) error {
 					if !hasNew {
 						skipChangesReviewID = changesReviewID
 					}
+				}
+			}
+			if okReviewHead != "" {
+				hasNew, nErr := s.hasNewWorkSinceChanges(ctx, v, pr, defaultHead, okReviewHead, followedFrom)
+				if nErr != nil {
+					s.Log.Warn("checking approved merge history failed", "repo", v.repo.Name, "pr", c.Number, "err", nErr)
+					okCheckBlocked = true
+				} else if !hasNew {
+					okValidForHead = okReviewHead
 				}
 			}
 			if err := s.DB.Tx(ctx, func(q *store.Q) error {
@@ -1517,13 +1535,19 @@ func (s *Service) checkAgentPulls(ctx context.Context, v *gitVisit) error {
 					return err
 				}
 				mergeIssue = is
-				return s.requeueStaleReviewOnce(ctx, q, p, is, v.repo.ID, c.Number, pr.Head, c.Branch)
+				if okCheckBlocked {
+					return nil
+				}
+				return s.requeueStaleReviewOnce(ctx, q, p, is, v.repo.ID, c.Number, pr.Head, c.Branch, okValidForHead)
 			}); err != nil {
 				s.Log.Warn("moving pull request issue to review failed", "repo", v.repo.Name, "pr", c.Number, "err", err)
 				continue
 			}
 		}
-		if err := s.tryAutoMergePull(ctx, v, mergeProj, mergeIssue, pr, defaultHead, c.AgentID, hasAnyChecks, mergeGreen, suitesOK, noChecksEx); err != nil {
+		if okCheckBlocked {
+			continue
+		}
+		if err := s.tryAutoMergePull(ctx, v, mergeProj, mergeIssue, pr, defaultHead, c.AgentID, hasAnyChecks, mergeGreen, suitesOK, noChecksEx, okValidForHead); err != nil {
 			s.Log.Warn("auto-merging pull request failed", "repo", v.repo.Name, "pr", c.Number, "err", err)
 		}
 	}
@@ -1824,9 +1848,6 @@ func sameMergeFile(a, b github.CommitFile) bool {
 		a.Status != b.Status || a.Additions != b.Additions ||
 		a.Deletions != b.Deletions || a.Changes != b.Changes {
 		return false
-	}
-	if a.SHA != "" && a.SHA == b.SHA {
-		return true
 	}
 	if a.Patch == "" || b.Patch == "" {
 		return false

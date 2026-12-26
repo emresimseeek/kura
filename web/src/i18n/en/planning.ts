@@ -457,6 +457,8 @@ export const planning = {
   "activity.githubLeft": "{actor} took this over completely. Nothing comes from GitHub any more",
   "activity.pullOpened": "{actor} acted on an opened pull request",
   "activity.pullMerged": "{actor} acted on a merged pull request",
+  "activity.mergeRefused": "{actor} did not merge automatically",
+  "activity.pullMoveRefused": "{actor} could not move the issue after merging",
   "activity.fileAdded": "{actor} attached {name}",
   "activity.fileDeleted": "{actor} removed {name}",
   "activity.handover": "{actor} wrote a handover note",

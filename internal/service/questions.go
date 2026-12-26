@@ -1032,6 +1032,9 @@ func (s *Service) AnswerOrAskBackAsAgent(ctx context.Context, a Actor, ref, ques
 			}
 		}
 		s.mailArrived(q, askerOwner, toUser)
+		if err := s.wakeMergedMoveRepos(ctx, q, *x.IssueID); err != nil {
+			return err
+		}
 		return s.publishQuestionTalksChanged(ctx, q, x.ID)
 	})
 	return x, err
@@ -1345,6 +1348,11 @@ func (s *Service) decidePlanAsAgent(ctx context.Context, a Actor, ref, questionI
 			return err
 		}
 		s.mailArrived(q, askerOwner, toUser)
+		if x.IssueID != nil {
+			if err := s.wakeMergedMoveRepos(ctx, q, *x.IssueID); err != nil {
+				return err
+			}
+		}
 		return s.publishQuestionTalksChanged(ctx, q, x.ID)
 	})
 	return x, err
@@ -1566,6 +1574,11 @@ func (s *Service) endQuestion(ctx context.Context, a Actor, id string, end func(
 		}
 		if n == 0 {
 			return x.stillOpen()
+		}
+		if prevState == "open" && x.State != "open" && x.IssueID != nil {
+			if err := s.wakeMergedMoveRepos(ctx, q, *x.IssueID); err != nil {
+				return err
+			}
 		}
 		return s.publishQuestionTalksChanged(ctx, q, x.ID)
 	})

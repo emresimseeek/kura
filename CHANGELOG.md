@@ -12,7 +12,9 @@ All notable changes are listed here. The format follows
   the two steps for Claude Code, Codex, Antigravity, OpenCode and any other MCP client; you choose the workspace and what the program may do.
   The connection renews itself and can be ended at any time. API keys go on working for scripts and CI.
 - An agent joins the team in two clicks: choose the program, and if you like the model. When the first agent is added below another one, the
-  settings that let the upper one lead are switched on with it; a short note says so.
+  settings that let the upper one lead are switched on with it; in new projects with a valid reviewer, automatic merging, full agent rights, and
+  moving merged pull requests to the done status are also switched on; a short note says so and links to the settings. Existing projects keep
+  their settings.
 - Your connected programs may give work to your own new agents without a further setting. For present agents it can be switched on.
 - Work that waits says why, with numbers, and leads to the setting that decides it.
 - A job that waits ends when its issue is given to somebody else.
@@ -41,7 +43,12 @@ All notable changes are listed here. The format follows
   review the issue instead of falling back to a manager. Any agent that had it in progress or pushed any commit, including an earlier one, stays an
   author, and rules for people remain unchanged.
 - After a review requests changes, green CI no longer opens another review round until there is new work beyond the reviewed commit (ignoring clean
-  merges of the base branch). Merges with conflict resolutions and unknown history still count as new work.
+  merges of the base branch). Merges with conflict resolutions, missing patches, and unknown history still count as new work.
+- Automated and top-agent merging now keep a reviewer's `ok` valid across clean merges of the base branch when CI is green for the new head
+  (conflicts resolved by hand, missing patches, new commits, and unreadable history still require a new review). New projects require a
+  configured reviewer before merging automatically; existing projects keep their previous behavior.
+- A merged pull request waits for open questions on the issue (as well as other open pull requests) before moving it to the done status, and a
+  refused move after merging is recorded once in the issue history with its reason.
 - On the project **Agents** page, the selected agent's panel (**Chat**, **Runs**, **Brain**, **Settings**) now sits beside the team tree or indented list with a resizable divider; narrow windows show the list first and open the chat over the full area with Back support.
 - The **Talk** tab is now called **Chat**, and old links with `view=canvas` or `view=list` drop `view` automatically.
 - The page **MCP servers** in the account settings is now called **Documentation servers**, because agents on a runner read documentation there.

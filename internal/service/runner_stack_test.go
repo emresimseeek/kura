@@ -56,7 +56,8 @@ func TestStackStartsOnGreenBlockerLimitsDepthAndStopsOnClose(t *testing.T) {
 			t.Fatal("expected blocked issue to wait when agents_stack is off")
 		}
 
-		// Enable agents_stack: step 2 starts from step 1's branch.
+		// Enable agents_stack on a legacy project (auto-merge without reviewer).
+		e.sql(`UPDATE projects SET agents_merge_reviewed = FALSE WHERE id = ?`, e.p.ID)
 		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{
 			AgentsStack:  ptr(true),
 			AgentsRights: ptr(rightsFull),

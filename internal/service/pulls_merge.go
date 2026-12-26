@@ -258,7 +258,7 @@ func (s *Service) promoteDraftIfReady(ctx context.Context, v *gitVisit, ap agent
 	return noChecksExpired, nil
 }
 
-func (s *Service) requeueStaleReviewOnce(ctx context.Context, q *store.Q, p Project, is Issue, repoID string, prNumber int64, headSHA, branch string) error {
+func (s *Service) requeueStaleReviewOnce(ctx context.Context, q *store.Q, p Project, is Issue, repoID string, prNumber int64, headSHA, branch, okValidForHead string) error {
 	if p.AgentsReviewerID == nil || *p.AgentsReviewerID == "" {
 		return nil
 	}
@@ -267,7 +267,7 @@ func (s *Service) requeueStaleReviewOnce(ctx context.Context, q *store.Q, p Proj
 		return err
 	}
 	latest, err := s.latestIssueReview(ctx, q, p, is.ID)
-	if err != nil || latest == nil || latest.Verdict != "ok" || latest.HeadSHA == headSHA {
+	if err != nil || latest == nil || latest.Verdict != "ok" || latest.HeadSHA == headSHA || (okValidForHead != "" && latest.HeadSHA == okValidForHead) {
 		return err
 	}
 	now := s.clock().UnixMilli()
@@ -384,7 +384,7 @@ func isMergeableStateOK(state string) bool {
 	}
 }
 
-func (s *Service) checkPullMergeConditions(ctx context.Context, q *store.Q, p Project, is Issue, repoID, defaultBranch string, pr github.PullDetail, hasAnyChecks, isGreen, checksKnown bool) (ok bool, reason string, refuseOnce bool, err error) {
+func (s *Service) checkPullMergeConditions(ctx context.Context, q *store.Q, p Project, is Issue, repoID, defaultBranch string, pr github.PullDetail, hasAnyChecks, isGreen, checksKnown bool, okValidForHead string) (ok bool, reason string, refuseOnce bool, err error) {
 	if !p.AgentsRun || p.ArchivedAt != nil {
 		return false, "Automated merging is unavailable for this project", false, nil
 	}
@@ -459,8 +459,16 @@ func (s *Service) checkPullMergeConditions(ctx context.Context, q *store.Q, p Pr
 	if revErr == nil && latestRev.Verdict == "changes" {
 		return false, "The latest review requested changes", false, nil
 	}
+	if p.AgentsMergeReviewed && (p.AgentsReviewerID == nil || *p.AgentsReviewerID == "") {
+		return false, "No reviewer is configured; a person must merge this pull request", true, nil
+	}
 	if p.AgentsReviewerID != nil && *p.AgentsReviewerID != "" {
-		if store.NotFound(revErr) || latestRev.Verdict != "ok" || latestRev.HeadSHA != pr.Head {
+		approved := revErr == nil && latestRev.Verdict == "ok" &&
+			(latestRev.HeadSHA == pr.Head || (okValidForHead != "" && latestRev.HeadSHA == okValidForHead))
+		if !approved {
+			if revErr == nil && latestRev.Verdict == "ok" && latestRev.HeadSHA != pr.Head {
+				return false, "New work was pushed after the reviewer approved; waiting for a new review", false, nil
+			}
 			return false, "The configured reviewer has not approved the current head commit", false, nil
 		}
 	}
@@ -689,16 +697,16 @@ func (s *Service) claimAndMergePull(ctx context.Context, actor Actor, rule strin
 	return MergePullResult{Number: pr.Number, SHA: pr.Head, Method: method, Rule: rule}, true, nil
 }
 
-func (s *Service) tryAutoMergePull(ctx context.Context, v *gitVisit, p Project, is Issue, pr github.PullDetail, defaultHead, agentID string, hasAnyChecks, isGreen, checksKnown, noChecksExpired bool) error {
+func (s *Service) tryAutoMergePull(ctx context.Context, v *gitVisit, p Project, is Issue, pr github.PullDetail, defaultHead, agentID string, hasAnyChecks, isGreen, checksKnown, noChecksExpired bool, okValidForHead string) error {
 	if p.AgentsMerge != mergeAuto || p.AgentsRights != rightsFull {
 		return nil
 	}
-	ok, reason, refuseOnce, err := s.checkPullMergeConditions(ctx, s.DB.Q(), p, is, v.repo.ID, v.repo.branch(), pr, hasAnyChecks, isGreen, checksKnown)
+	ok, reason, refuseOnce, err := s.checkPullMergeConditions(ctx, s.DB.Q(), p, is, v.repo.ID, v.repo.branch(), pr, hasAnyChecks, isGreen, checksKnown, okValidForHead)
 	if err != nil {
 		return err
 	}
 	if !ok {
-		if refuseOnce && noChecksExpired {
+		if refuseOnce && (noChecksExpired || (hasAnyChecks && isGreen)) {
 			return s.recordMergeRefusalOnce(ctx, p, is.ID, v.repo.ID, pr.Number, pr.Head, reason)
 		}
 		return nil
@@ -845,8 +853,25 @@ func (s *Service) MergeIssuePullRequest(ctx context.Context, a Actor, ref string
 		}
 	}
 	isGreen := suitesOK && buildPassed && hasAnyChecks && !anyFailed && !anyPending && !anyInconclusive
+	okValidForHead := ""
+	if isGreen && p.AgentsReviewerID != nil && *p.AgentsReviewerID != "" {
+		var latestRev struct {
+			Verdict string `db:"verdict"`
+			HeadSHA string `db:"head_sha"`
+		}
+		if rErr := s.DB.Q().Get(ctx, &latestRev, `SELECT verdict, head_sha FROM issue_reviews WHERE issue_id = ? ORDER BY id DESC LIMIT 1`, is.ID); rErr == nil &&
+			latestRev.Verdict == "ok" && latestRev.HeadSHA != "" && latestRev.HeadSHA != pr.Head {
+			if followedFrom, fErr := loadFollowedMerges(ctx, s.DB.Q(), is.ID, repo.ID, pr.Number); fErr == nil {
+				defaultHead, _, _ := readClient.Head(ctx, repo.Name, repo.branch(), "")
+				visit := gitVisit{repo: repo, client: readClient}
+				if hasNew, nErr := s.hasNewWorkSinceChanges(ctx, &visit, pr, defaultHead, latestRev.HeadSHA, followedFrom); nErr == nil && !hasNew {
+					okValidForHead = latestRev.HeadSHA
+				}
+			}
+		}
+	}
 
-	ok, reason, _, err := s.checkPullMergeConditions(ctx, s.DB.Q(), p, is, repo.ID, repo.branch(), pr, hasAnyChecks, isGreen, suitesOK)
+	ok, reason, _, err := s.checkPullMergeConditions(ctx, s.DB.Q(), p, is, repo.ID, repo.branch(), pr, hasAnyChecks, isGreen, suitesOK, okValidForHead)
 	if err != nil {
 		return MergePullResult{}, err
 	}

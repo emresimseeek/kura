@@ -140,12 +140,17 @@ export const agents: Translation<typeof english> = {
   "addMenu.item.answer": "soruları yanıtlıyor",
   "addMenu.item.plans": "plan onaylıyor",
   "addMenu.item.review": "review yapıyor",
+  "addMenu.item.merge": "review'dan geçen işleri otomatik merge ediyor",
+  "addMenu.item.mergeWithRights":
+    "review'dan geçen işleri otomatik merge ediyor (Git yetkisi: Tam yetki)",
   "addMenu.item.side": "kardeş agent'ların konuşmasına izin veriyor",
   "addMenu.needsManager": "Bir manager'dan şunları açmasını iste: {items}",
   "addMenu.setting.agents_run": "otomatik çalışma",
   "addMenu.setting.agents_plans": "plan onayı",
   "addMenu.setting.agents_side": "kardeş mesajları",
   "addMenu.setting.agents_reviewer_id": "reviewer",
+  "addMenu.setting.agents_merge": "otomatik merge",
+  "addMenu.setting.agents_rights": "Git yetkisi (Tam yetki)",
   "addMenu.listAnd": "{head} ve {last}",
   "runners.backToAgents": "Agent'lara dön",
   "runners.signInNow": "Giriş yapmak için bu komutu bu bilgisayarda çalıştır:",
@@ -639,7 +644,8 @@ export const agents: Translation<typeof english> = {
   "project.merge.person": "Bir kişi",
   "project.merge.auto": "Otomatik",
   "project.merge.top_agent": "Üst agent",
-  "project.merge.autoHint": "Check'ler geçince, review onaylayınca ve branch temizse merge eder.",
+  "project.merge.autoHint":
+    "CI check'leri geçince, reviewer onaylayınca ve branch temizse merge eder.",
   "project.merge.topAgentHint":
     "Üst agent aynı check'lerden sonra merge_pull_request ile merge edebilir.",
   "project.merge.note":

@@ -10,7 +10,7 @@ import { RelativeTime } from "@/components/relative-time";
 import { ListSkeleton } from "@/components/skeletons";
 import { Button } from "@/components/ui/button";
 import { UserAvatar } from "@/components/user-avatar";
-import { t } from "@/i18n";
+import { t, translateDetail } from "@/i18n";
 import { codeMessage } from "@/lib/errors";
 import { formatDay, formatNumber } from "@/lib/format";
 import { personName } from "@/lib/person";
@@ -259,6 +259,14 @@ function useDescribe({ issue, project, lookup }: HistoryProps) {
           : t("issues.history.childrenDone");
       case "issue.planned":
         return t("issues.history.createdMany", { actor, count: Number(event.new_value) });
+      case "issue.merge_refused": {
+        const raw = event.new_value ?? "";
+        const reason = translateDetail(raw) ?? raw;
+        return t(
+          event.field === "move" ? "issues.history.pullMoveRefused" : "issues.history.mergeRefused",
+          { actor, reason },
+        );
+      }
       case "agent.removed":
         return t("issues.history.agentRemoved", { name: person(event.old_value ?? "") });
       default:

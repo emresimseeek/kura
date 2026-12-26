@@ -190,6 +190,33 @@ describe("buildProgramOfferings", () => {
         "agents_reviewer_id",
       ]),
     ).toBe("Kura Orchestrator now answers questions, approves plans and reviews");
+    expect(
+      formatSettingsChangedMessage("Team lead", [
+        "agents_plans",
+        "agents_side",
+        "agents_reviewer_id",
+        "agents_merge",
+        "agents_rights",
+      ]),
+    ).toBe(
+      "Team lead now answers questions, approves plans, reviews and merges reviewed work automatically (Git rights: Full)",
+    );
+    expect(formatSettingsChangedMessage("Team lead", ["agents_merge"])).toBe(
+      "Team lead now merges reviewed work automatically",
+    );
+    setLocale("tr");
+    expect(
+      formatSettingsChangedMessage("Takım lideri", [
+        "agents_plans",
+        "agents_side",
+        "agents_reviewer_id",
+        "agents_merge",
+        "agents_rights",
+      ]),
+    ).toBe(
+      "Takım lideri artık soruları yanıtlıyor, plan onaylıyor, review yapıyor ve review'dan geçen işleri otomatik merge ediyor (Git yetkisi: Tam yetki)",
+    );
+    setLocale("en");
   });
 });
 

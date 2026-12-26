@@ -392,6 +392,8 @@ type RepoPreview struct {
 	WiderReaders bool `json:"wider_readers" doc:"The repository is private, and everybody who can read the project will see titles of its pull requests and commits"`
 	// OpenedStatusID is what is offered for an opened pull request.
 	OpenedStatusID *string `json:"opened_status_id" doc:"The first status in progress"`
+	// MergedStatusID is offered for a merged pull request when the project uses automated merging.
+	MergedStatusID *string `json:"merged_status_id" doc:"The first done status when automated team merging is configured, otherwise null"`
 }
 
 // Asking for a look

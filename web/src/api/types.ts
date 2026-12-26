@@ -2140,6 +2140,8 @@ export interface RepoPreview {
   wider_readers: boolean;
   /** What is offered for an opened pull request. */
   opened_status_id: string | null;
+  /** What is offered for a merged pull request when automated team merging is configured. */
+  merged_status_id: string | null;
 }
 
 /** A repository that is connected to a project. */

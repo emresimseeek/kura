@@ -565,6 +565,8 @@ export const issues: Translation<typeof english> = {
   "history.urlRemoved": "{actor} bağlantıyı kaldırdı: {url}",
   "history.pullOpened": "{actor} açılan pull request için işlem yaptı: {url}",
   "history.pullMerged": "{actor} merge edilen pull request için işlem yaptı: {url}",
+  "history.mergeRefused": "{actor} otomatik merge etmedi: {reason}",
+  "history.pullMoveRefused": "{actor}: {reason}",
   "history.githubClosed": "{actor} bunu GitHub'da kapandığı için bitirdi",
   "history.githubLeft": "{actor} bunu tamamen devraldı. GitHub'dan artık bir şey gelmez",
   "history.fileAdded": "{actor} dosya ekledi: {name}",

@@ -215,6 +215,15 @@ export function formatSettingsChangedMessage(topName: string, changed: readonly 
   if (changed.includes("agents_reviewer_id")) {
     parts.push(t("agents.addMenu.item.review"));
   }
+  if (changed.includes("agents_merge")) {
+    parts.push(
+      t(
+        changed.includes("agents_rights")
+          ? "agents.addMenu.item.mergeWithRights"
+          : "agents.addMenu.item.merge",
+      ),
+    );
+  }
   if (changed.includes("agents_side") && parts.length === 0) {
     parts.push(t("agents.addMenu.item.side"));
   }
@@ -229,6 +238,8 @@ function formatNeedsManagerMessage(needs: readonly string[]): string {
       case "agents_plans":
       case "agents_side":
       case "agents_reviewer_id":
+      case "agents_merge":
+      case "agents_rights":
         return t(`agents.addMenu.setting.${key}` as "agents.addMenu.setting.agents_run");
       default:
         return key;
@@ -343,7 +354,12 @@ export function AddAgentMenu({
     };
     const rootNode = nodes.find((n) => n.parent_id === null) ?? createdNode;
     const interesting = res.project_changed.filter(
-      (k) => k === "agents_plans" || k === "agents_side" || k === "agents_reviewer_id",
+      (k) =>
+        k === "agents_plans" ||
+        k === "agents_side" ||
+        k === "agents_reviewer_id" ||
+        k === "agents_merge" ||
+        k === "agents_rights",
     );
     if (interesting.length > 0) {
       const msg = formatSettingsChangedMessage(rootNode.role, res.project_changed);

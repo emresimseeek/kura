@@ -2279,7 +2279,7 @@ func (s *Service) applyTeamProjectDefaults(ctx context.Context, q *store.Q, a Ac
 	var changedFields []string
 	if err := q.Select(ctx, &changedFields, `SELECT DISTINCT field FROM events
 		WHERE project_id = ? AND kind = 'project.updated'
-			AND field IN ('agents_run', 'agents_plans', 'agents_side', 'agents_reviewer_id')`, acc.Project.ID); err != nil {
+			AND field IN ('agents_run', 'agents_plans', 'agents_side', 'agents_reviewer_id', 'agents_merge', 'agents_rights')`, acc.Project.ID); err != nil {
 		return nil, nil, err
 	}
 	everChanged := make(map[string]bool, len(changedFields))
@@ -2288,7 +2288,7 @@ func (s *Service) applyTeamProjectDefaults(ctx context.Context, q *store.Q, a Ac
 	}
 	p := acc.Project
 	before := p
-	var revChanged bool
+	var revChanged, mergeChanged bool
 	if !p.AgentsRun && !everChanged["agents_run"] {
 		if acc.Level >= canManage {
 			p.AgentsRun = true
@@ -2317,13 +2317,38 @@ func (s *Service) applyTeamProjectDefaults(ctx context.Context, q *store.Q, a Ac
 		if p.AgentsReviewerID == nil && !everChanged["agents_reviewer_id"] && rootAgentID != "" {
 			if acc.Level >= canManage {
 				revID, setBy, err := s.validateReviewer(ctx, q, a, p.ID, rootAgentID, acc.Level)
-				if err == nil {
+				if err == nil && revID != nil {
 					p.AgentsReviewerID, p.AgentsReviewerSetBy = revID, setBy
 					revChanged = true
 					projectChanged = append(projectChanged, "agents_reviewer_id")
 				}
 			} else {
 				needsManager = append(needsManager, "agents_reviewer_id")
+			}
+		}
+		if p.AgentsMergeReviewed && p.AgentsMerge == mergePerson && !everChanged["agents_merge"] {
+			if acc.Level >= canManage && a.Person() == nil {
+				validReviewer := revChanged
+				if !validReviewer && p.AgentsReviewerID != nil && *p.AgentsReviewerID != "" {
+					if revID, _, err := s.validateReviewer(ctx, q, a, p.ID, *p.AgentsReviewerID, acc.Level); err == nil && revID != nil {
+						validReviewer = true
+					}
+				}
+				canSetRights := p.AgentsRights == rightsFull || !everChanged["agents_rights"]
+				if validReviewer && canSetRights {
+					if p.AgentsRights != rightsFull {
+						p.AgentsRights = rightsFull
+						projectChanged = append(projectChanged, "agents_rights")
+					}
+					p.AgentsMerge = mergeAuto
+					mergeChanged = true
+					projectChanged = append(projectChanged, "agents_merge")
+				}
+			} else {
+				needsManager = append(needsManager, "agents_merge")
+				if p.AgentsRights != rightsFull && !everChanged["agents_rights"] {
+					needsManager = append(needsManager, "agents_rights")
+				}
 			}
 		}
 	}
@@ -2333,18 +2358,35 @@ func (s *Service) applyTeamProjectDefaults(ctx context.Context, q *store.Q, a Ac
 	e := projectEvent(p, "project.updated")
 	var events changes
 	events.add(e, "agents_run", strconv.FormatBool(before.AgentsRun), strconv.FormatBool(p.AgentsRun))
+	events.add(e, "agents_rights", before.AgentsRights, p.AgentsRights)
+	events.add(e, "agents_merge", before.AgentsMerge, p.AgentsMerge)
 	events.add(e, "agents_plans", before.AgentsPlans, p.AgentsPlans)
 	events.add(e, "agents_side", strconv.FormatBool(before.AgentsSide), strconv.FormatBool(p.AgentsSide))
 	if revChanged {
 		events.add(e, "agents_reviewer_id", deref(before.AgentsReviewerID), deref(p.AgentsReviewerID))
 	}
 	now := s.clock().UnixMilli()
-	if err := q.Exec(ctx, `UPDATE projects SET agents_run = ?, agents_plans = ?, agents_side = ?, agents_reviewer_id = ?, agents_reviewer_set_by = ?, updated_at = ? WHERE id = ?`,
-		p.AgentsRun, p.AgentsPlans, p.AgentsSide, p.AgentsReviewerID, p.AgentsReviewerSetBy, now, p.ID); err != nil {
+	if err := q.Exec(ctx, `UPDATE projects SET agents_run = ?, agents_rights = ?, agents_merge = ?, agents_plans = ?, agents_side = ?, agents_reviewer_id = ?, agents_reviewer_set_by = ?, updated_at = ? WHERE id = ?`,
+		p.AgentsRun, p.AgentsRights, p.AgentsMerge, p.AgentsPlans, p.AgentsSide, p.AgentsReviewerID, p.AgentsReviewerSetBy, now, p.ID); err != nil {
 		return nil, nil, err
 	}
 	if err := s.record(ctx, q, a, events...); err != nil {
 		return nil, nil, err
+	}
+	if mergeChanged {
+		if doneID, err := firstDoneStatusID(ctx, q, p.ID); err != nil {
+			return nil, nil, err
+		} else if doneID != "" {
+			n, err := q.ExecN(ctx, `UPDATE project_repos SET merged_status_id = ? WHERE project_id = ? AND enabled AND merged_status_id IS NULL`, doneID, p.ID)
+			if err != nil {
+				return nil, nil, err
+			}
+			if n > 0 {
+				if err := s.gitChanged(ctx, q, p.WorkspaceID, p.ID); err != nil {
+					return nil, nil, err
+				}
+			}
+		}
 	}
 	return projectChanged, needsManager, nil
 }
