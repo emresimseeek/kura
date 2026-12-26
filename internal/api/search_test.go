@@ -58,9 +58,9 @@ func TestSearchTotalHeaderAndAccess(t *testing.T) {
 				to := min(from+batch, 1005)
 				var ib, sb strings.Builder
 				ib.WriteString(`INSERT INTO issues (id, project_id, number, type_id, status_id, title, description, priority, rank, revision, created_at, updated_at) VALUES `)
-				sb.WriteString(`INSERT INTO search_documents (kind, id, workspace_id, project_id, issue_id, page_id, title, body) VALUES `)
+				sb.WriteString(`INSERT INTO search_documents (kind, id, workspace_id, project_id, issue_id, page_id, title, body, sort_at) VALUES `)
 				iArgs := make([]any, 0, (to-from)*12)
-				sArgs := make([]any, 0, (to-from)*8)
+				sArgs := make([]any, 0, (to-from)*9)
 				for i := from; i < to; i++ {
 					if i > from {
 						ib.WriteByte(',')
@@ -69,8 +69,8 @@ func TestSearchTotalHeaderAndAccess(t *testing.T) {
 					id := fmt.Sprintf("bh-%04d", i)
 					ib.WriteString(`(?,?,?,?,?,?,?,?,?,?,?,?)`)
 					iArgs = append(iArgs, id, secret.ID, 100+i, secType, secTodo, "Bigheader", "", "none", fmt.Sprintf("z%04d", i), 1, 100+i, 100+i)
-					sb.WriteString(`(?,?,?,?,?,?,?,?)`)
-					sArgs = append(sArgs, "issue", id, w.ws, secret.ID, id, nil, "bigheader", "")
+					sb.WriteString(`(?,?,?,?,?,?,?,?,?)`)
+					sArgs = append(sArgs, "issue", id, w.ws, secret.ID, id, nil, "bigheader", "", 100+i)
 				}
 				if err := q.Exec(ctx, ib.String(), iArgs...); err != nil {
 					return err
@@ -85,8 +85,8 @@ func TestSearchTotalHeaderAndAccess(t *testing.T) {
 					id, p.ID, 100+i, taskType, todo, "Bigheader public", "", "none", fmt.Sprintf("a%d", i), 1, 50+i, 50+i); err != nil {
 					return err
 				}
-				if err := q.Insert(ctx, "search_documents", "kind, id, workspace_id, project_id, issue_id, page_id, title, body",
-					"issue", id, w.ws, p.ID, id, nil, "bigheader public", ""); err != nil {
+				if err := q.Insert(ctx, "search_documents", "kind, id, workspace_id, project_id, issue_id, page_id, title, body, sort_at",
+					"issue", id, w.ws, p.ID, id, nil, "bigheader public", "", 50+i); err != nil {
 					return err
 				}
 			}

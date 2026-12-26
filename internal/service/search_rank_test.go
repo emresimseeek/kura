@@ -19,9 +19,9 @@ func bulkInsertSearchIssues(t *testing.T, e *env, projectID, typeID, statusID st
 			to := min(from+batch, count)
 			var ib, sb strings.Builder
 			ib.WriteString(`INSERT INTO issues (id, project_id, number, type_id, status_id, title, description, priority, rank, revision, resolved_at, created_at, updated_at) VALUES `)
-			sb.WriteString(`INSERT INTO search_documents (kind, id, workspace_id, project_id, issue_id, page_id, title, body) VALUES `)
+			sb.WriteString(`INSERT INTO search_documents (kind, id, workspace_id, project_id, issue_id, page_id, title, body, sort_at) VALUES `)
 			iArgs := make([]any, 0, (to-from)*13)
-			sArgs := make([]any, 0, (to-from)*8)
+			sArgs := make([]any, 0, (to-from)*9)
 			for i := from; i < to; i++ {
 				if i > from {
 					ib.WriteByte(',')
@@ -37,8 +37,8 @@ func bulkInsertSearchIssues(t *testing.T, e *env, projectID, typeID, statusID st
 				}
 				ib.WriteString(`(?,?,?,?,?,?,?,?,?,?,?,?,?)`)
 				iArgs = append(iArgs, id, projectID, startNum+int64(i), typeID, statusID, title, body, "none", fmt.Sprintf("z%05d", i), 1, resolvedAt, ts, ts)
-				sb.WriteString(`(?,?,?,?,?,?,?,?)`)
-				sArgs = append(sArgs, "issue", id, e.ws.ID, projectID, id, nil, store.Normalize(title), store.Normalize(body))
+				sb.WriteString(`(?,?,?,?,?,?,?,?,?)`)
+				sArgs = append(sArgs, "issue", id, e.ws.ID, projectID, id, nil, store.Normalize(title), store.Normalize(body), ts)
 			}
 			if err := q.Exec(ctx, ib.String(), iArgs...); err != nil {
 				return err
@@ -65,22 +65,28 @@ func TestSearchFoldsCommentsAndDeduplicates(t *testing.T) {
 		// Issue matching in description (older) and comment (newer), not title -> single issue hit with comment passage.
 		descAndComment := e.issue("Plain topic", IssueInput{Description: ptr("Description mentions " + word + ".")})
 		e.sql(`UPDATE issues SET updated_at = 100 WHERE id = ?`, descAndComment.ID)
+		e.sql(`UPDATE search_documents SET sort_at = 100 WHERE kind = 'issue' AND id = ?`, descAndComment.ID)
 		cNew := must(e.AddComment(ctx, e.owner, descAndComment.ID, "", "Comment wins "+word+".", ""))(t)
 		e.sql(`UPDATE comments SET created_at = 500 WHERE id = ?`, cNew.ID)
+		e.sql(`UPDATE search_documents SET sort_at = 500 WHERE kind = 'comment' AND id = ?`, cNew.ID)
 
 		// Issue matching only in two comments -> single issue hit with newer comment passage.
 		commentOnly := e.issue("Silent issue", IssueInput{})
 		cOld := must(e.AddComment(ctx, e.owner, commentOnly.ID, "", "First "+word+" note.", ""))(t)
 		cLatest := must(e.AddComment(ctx, e.owner, commentOnly.ID, "", "Latest "+word+" note.", ""))(t)
 		e.sql(`UPDATE comments SET created_at = 200 WHERE id = ?`, cOld.ID)
+		e.sql(`UPDATE search_documents SET sort_at = 200 WHERE kind = 'comment' AND id = ?`, cOld.ID)
 		e.sql(`UPDATE comments SET created_at = 600 WHERE id = ?`, cLatest.ID)
+		e.sql(`UPDATE search_documents SET sort_at = 600 WHERE kind = 'comment' AND id = ?`, cLatest.ID)
 
 		// Page matching only in two comments -> single page hit with newer comment passage and page state.
 		commentPage := must(e.CreatePage(ctx, e.owner, space, NewPageInput{Title: "Quiet page", Body: ptr("Nothing.")}))(t)
 		pcOld := must(e.AddComment(ctx, e.owner, "", commentPage.ID, "Older page "+word+".", ""))(t)
 		pcNew := must(e.AddComment(ctx, e.owner, "", commentPage.ID, "Newer page "+word+".", ""))(t)
 		e.sql(`UPDATE comments SET created_at = 300 WHERE id = ?`, pcOld.ID)
+		e.sql(`UPDATE search_documents SET sort_at = 300 WHERE kind = 'comment' AND id = ?`, pcOld.ID)
 		e.sql(`UPDATE comments SET created_at = 700 WHERE id = ?`, pcNew.ID)
+		e.sql(`UPDATE search_documents SET sort_at = 700 WHERE kind = 'comment' AND id = ?`, pcNew.ID)
 
 		// Full search returns each issue and page once.
 		all := must(e.SearchPage(ctx, e.owner, e.ws.ID, SearchInput{Q: word}, 50, 0))(t)
@@ -170,12 +176,13 @@ func TestSearchOrderTitleOpenNewerReplaced(t *testing.T) {
 		done := e.p.status("Done")
 		todo := e.p.status("Todo")
 
-		setTime := func(table, id string, ts int64) {
+		setTime := func(table, kind, id string, ts int64) {
 			e.sql("UPDATE "+table+" SET updated_at = ? WHERE id = ?", ts, id)
+			e.sql("UPDATE search_documents SET sort_at = ? WHERE kind = ? AND id = ?", ts, kind, id)
 		}
 		makeIssue := func(title, desc, status string, ts int64) IssueDetail {
 			is := e.issue(title, IssueInput{Description: ptr(desc), StatusID: ptr(status)})
-			setTime("issues", is.ID, ts)
+			setTime("issues", "issue", is.ID, ts)
 			return is
 		}
 
@@ -190,11 +197,12 @@ func TestSearchOrderTitleOpenNewerReplaced(t *testing.T) {
 		current := must(e.CreatePage(ctx, e.owner, space, NewPageInput{Title: "Current guide"}))(t)
 		replacedTitle := must(e.CreatePage(ctx, e.owner, space, NewPageInput{Title: "Replaced " + word}))(t)
 		must(e.UpdatePage(ctx, e.owner, replacedTitle.ID, PageInput{ReplacedBy: &current.ID}))(t)
-		setTime("pages", replacedTitle.ID, 1000)
+		setTime("pages", "page", replacedTitle.ID, 1000)
 		replacedByComment := must(e.CreatePage(ctx, e.owner, space, NewPageInput{Title: "Replaced quiet"}))(t)
 		must(e.UpdatePage(ctx, e.owner, replacedByComment.ID, PageInput{ReplacedBy: &current.ID}))(t)
 		rpc := must(e.AddComment(ctx, e.owner, "", replacedByComment.ID, "note with "+word, ""))(t)
 		e.sql(`UPDATE comments SET created_at = 1100 WHERE id = ?`, rpc.ID)
+		e.sql(`UPDATE search_documents SET sort_at = 1100 WHERE kind = 'comment' AND id = ?`, rpc.ID)
 
 		hits := must(e.Search(ctx, e.owner, e.ws.ID, SearchInput{Q: word}))(t)
 		gotIDs := make([]string, len(hits))
@@ -254,8 +262,8 @@ func TestSearchManyMatchesWalkTitlesAndTotalCap(t *testing.T) {
 				if err := q.Insert(ctx, "comments", "id, issue_id, author_id, body, created_at", cid, iid, e.owner.UserID, "capword extra", 2000+int64(i)); err != nil {
 					return err
 				}
-				if err := q.Insert(ctx, "search_documents", "kind, id, workspace_id, project_id, issue_id, page_id, title, body",
-					"comment", cid, e.ws.ID, e.p.ID, iid, nil, "", "capword extra"); err != nil {
+				if err := q.Insert(ctx, "search_documents", "kind, id, workspace_id, project_id, issue_id, page_id, title, body, sort_at",
+					"comment", cid, e.ws.ID, e.p.ID, iid, nil, "", "capword extra", 2000+int64(i)); err != nil {
 					return err
 				}
 			}
@@ -283,8 +291,10 @@ func TestSearchManyMatchesWalkTitlesAndTotalCap(t *testing.T) {
 		// Part 2: >5,000 matches (Way 2). Old issue with title match must not be lost.
 		oldTitled := e.issue("Beaconz legacy guide", IssueInput{StatusID: ptr(todo)})
 		e.sql(`UPDATE issues SET updated_at = 1 WHERE id = ?`, oldTitled.ID)
+		e.sql(`UPDATE search_documents SET sort_at = 1 WHERE kind = 'issue' AND id = ?`, oldTitled.ID)
 		oldMultiTitled := e.issue("Sparkz handbook", IssueInput{Description: ptr("covers driftz"), StatusID: ptr(todo)})
 		e.sql(`UPDATE issues SET updated_at = 1 WHERE id = ?`, oldMultiTitled.ID)
+		e.sql(`UPDATE search_documents SET sort_at = 1 WHERE kind = 'issue' AND id = ?`, oldMultiTitled.ID)
 
 		bulkInsertSearchIssues(t, e, e.p.ID, taskType, todo, "walk", 5010, 10000, 1000,
 			func(i int) string { return "Routine " + strconv.Itoa(i) },
@@ -321,8 +331,10 @@ func TestSearchManyMatchesWalkTitlesAndTotalCap(t *testing.T) {
 		// Part 3: Rights are checked inside the walk before stopping at 200, and total counts only readable items.
 		narrowOpen := e.issue("Old open", IssueInput{Description: ptr("narrowz"), StatusID: ptr(todo)})
 		e.sql(`UPDATE issues SET updated_at = 1 WHERE id = ?`, narrowOpen.ID)
+		e.sql(`UPDATE search_documents SET sort_at = 1 WHERE kind = 'issue' AND id = ?`, narrowOpen.ID)
 		narrowDone := e.issue("Newer done", IssueInput{Description: ptr("narrowz"), StatusID: ptr(done)})
 		e.sql(`UPDATE issues SET updated_at = 2 WHERE id = ?`, narrowDone.ID)
+		e.sql(`UPDATE search_documents SET sort_at = 2 WHERE kind = 'issue' AND id = ?`, narrowDone.ID)
 		bulkInsertSearchIssues(t, e, secret.ID, secretType, secretTodo, "sec", 5010, 20000, 1000,
 			func(i int) string { return "Narrowz hidden " + strconv.Itoa(i) },
 			func(int) string { return "narrowz" }, false)
