@@ -194,7 +194,18 @@ rules of `Normalize`. Matches are parts of a text and never markup.
   4. Accounts of people.
 - Manual ordering uses a `rank` string (a fractional index), so a move updates
   one row.
-- Migrations only move forward. SQLite is backed up before they run.
+- Migrations only move forward, and SQLite is backed up before they run.
+  Because old and new servers share one database during a change-over, every
+  migration must keep the previous release working (checked in CI on PostgreSQL
+  by `old-release` running `TestOldRelease` in `test/contract/compat_test.go`):
+  add in one version and remove in a later one; never add a `NOT NULL` column
+  without a `DEFAULT`; build indexes on large tables without blocking writes;
+  and update many rows in batches. Today `internal/store/migrate.go` runs each
+  migration file in a single transaction, so `CREATE INDEX CONCURRENTLY` and
+  other non-transactional PostgreSQL statements cannot run in a migration file
+  yet, and there is no separate batched backfill runner. `serve` and `migrate`
+  ignore newer unknown entries in `schema_migrations`, while PostgreSQL
+  `backup` and `backup --check` refuse unknown versions (`store.Known`).
 - Uploaded files are stored by SHA-256, in the data folder or in a bucket, and
   served only after a permission check.
 
