@@ -1995,10 +1995,10 @@ ProjectEnvVar = {name, value, updated_by: string|null, updated_at}
 ProjectLeakAllow = {id, project_id, pattern, created_by: string|null, created_at}
 AgentSetup = {agent_id, runner_id, program: "claude code"|"codex"|"antigravity"|"opencode", model, effort,
   fallback_program: ""|"claude code"|"codex"|"antigravity"|"opencode", fallback_model, fallback_effort, fallback_signed_out, instructions,
-  wakes: {assigned, answered, comment, mentioned, ci}, works_for: "owner"|"managers"|"members", at_once, max_minutes, max_job_tokens, max_day_tokens, day_tokens_used, git_name, git_email, brain_after_web, enabled}
+  wakes: {assigned, answered, comment, mentioned, ci}, works_for: "owner"|"managers"|"members", works_for_agents: id[], own_programs: boolean, at_once, max_minutes, max_job_tokens, max_day_tokens, day_tokens_used, git_name, git_email, brain_after_web, enabled}
 JobsPage = {jobs: AgentJob[], next_cursor: string|null}
 AgentJob = {id, agent_id, issue_id: string|null, talk_id: string|null, project_id, runner_id, program, model?: string, effort?: string, fallback_reason?: "limit"|"signed_out"|"", reason, state: "queued"|"running"|"waiting"|"done"|"failed"|"stopped"|"canceled",
-  attempt, detail, wait_cause?: string, branch?, talk_title?: string, not_before, created_at, started_at, ended_at, tokens_used, cache_read_tokens, runner_away, brain: JobBrainStats}
+  attempt, detail, wait_cause?: string, branch?, talk_title?: string, started_by?: id|null, not_before, created_at, started_at, ended_at, tokens_used, cache_read_tokens, runner_away, brain: JobBrainStats}
 JobBrainStats = {role_bytes, common_bytes, project_bytes, task_bytes, skills_bytes, total_bytes, new_session, outside,
   turn_ran, turn_input, turn_cache_write, turn_cache_read, turn_output, turn_tokens}
 JobStep = {job_id, seq, attempt, kind: "text"|"tool"|"result"|"message"|"status"|"error", title, body, at, ms}
@@ -2009,8 +2009,11 @@ JobSummary = {job_id, state, empty, pull_request?: {number, title, url, state, b
   brain: {items: {id, target, action, status, title}[], total, more, hidden},
   builds?: {total, failed, items: {id, command, state, exit_code?}[], more},
   tokens_used, cache_read_tokens, work_ms, open_ends: {kind: "question"|"plan"|"unpushed", count?, detail?}[]}
-TeamNode = {id, project_id, team_of, role, agent_id, agent_name, owner_id, parent_id: string|null, position, program: string|null, model: string|null, effort: string|null, instructions: string|null,
-  created_at, updated_at, effective_program, effective_model, effective_effort, effective_instructions, has_setup, setup_enabled, has_runner, active_job?: AgentJob, tokens_today}
+TeamNode = {id, project_id, team_of, role, purpose: string, duty: "auto"|"divides"|"works", agent_id, agent_name, owner_id, parent_id: string|null, position, program: string|null, model: string|null, effort: string|null, instructions: string|null,
+  created_at, updated_at, effective_program, effective_model, effective_effort, effective_instructions, effective_duty: "divides"|"works", has_children: boolean, has_setup, setup_enabled, has_runner, active_job?: AgentJob, tokens_today}
+TeamMemberStatus = {agent_id, name, role, purpose, duty: "auto"|"divides"|"works", effective_duty: "divides"|"works", program, model?: string, state, issue_key?: string, waiting: int, parent_id?: id|null, has_children: boolean}
+TeamStatusResult = {project_key: id, since: time, members: TeamMemberStatus[], finished?: {key: id, title, assignee?: string, resolved_at: time}[], waiting_for_person?: {key: id, reason, for_person?: boolean, for?: string}[], ready_pull_requests?: {key: id, url, title, build_state?: string}[]}
+MessageAgentResult = {comment: Comment, job_id?: id, queued: boolean, note?: string}
 ProjectTeamSummary = {user_id, name, agent_count, working}
 TalkWaiter = {id, agent_id, agent_name: string, issue_id, issue_key: string, since}
 ProjectTalk = {id, project_id, agent_id, agent_name, unread: boolean, open_questions: number, has_setup: boolean, created_at, updated_at, job: AgentJob|null, waiting_for: TalkWaiter[]}
@@ -2062,11 +2065,11 @@ External documentation MCP servers belong to one signed-in person and are passed
 | DELETE `/me/mcp-servers/{id}` | — | `204` |
 
 ```ts
-AgentMCPServer = {id, name, url, has_key: boolean, enabled: boolean, builtin: string|null, created_at, updated_at}
+AgentMCPServer = {id, name, url, has_key: boolean, enabled: boolean, builtin: string|null, created_at: int, updated_at: int}
 ```
 
 - Responses expose `has_key` only, never the stored key. Keys are sealed at rest with purpose `mcp-server:<id>`.
-- Context7 (`https://mcp.context7.com/mcp`, `Authorization: Bearer`) appears as `builtin: "context7"` and enabled without a database row until disabled or given a key via `PATCH /me/mcp-servers/context7`. Built-in servers cannot be deleted (409 `builtin`), renamed, or repointed.
+- Context7 (`https://mcp.context7.com/mcp`, `Authorization: Bearer`) appears as `builtin: "context7"` and enabled without a database row (`created_at` and `updated_at` are `0`) until disabled or given a key via `PATCH /me/mcp-servers/context7`. Built-in servers cannot be deleted (409 `builtin`), renamed, or repointed.
 - Names must match `[a-z0-9-]{1,32}` and cannot be `kura`. URLs must use `https`, have no userinfo or fragment, and reject `localhost`, private, loopback, link-local, and reserved addresses (same rules as webhooks). Command-started MCP servers are not accepted. At most 10 servers per person (including built-in Context7; 409 `limit_reached`).
 - `PATCH` with `key: ""` removes the stored key. Changing `url` clears the stored key unless a new `key` arrives in the same request, so a key cannot be redirected to another host.
 

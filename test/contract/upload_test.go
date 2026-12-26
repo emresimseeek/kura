@@ -29,6 +29,7 @@ func TestUpload(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	recordFlowCall(t, "POST", "/uploads/"+token, false, resp.StatusCode)
 	defer resp.Body.Close()
 	raw, err := io.ReadAll(resp.Body)
 	if err != nil {
@@ -63,6 +64,7 @@ func TestUploadWorkspaceFileIntoPage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	recordFlowCall(t, "POST", "/uploads/x", false, resp.StatusCode)
 	defer resp.Body.Close()
 	raw, err := io.ReadAll(resp.Body)
 	if err != nil {

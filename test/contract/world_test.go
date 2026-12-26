@@ -42,6 +42,7 @@ var (
 func getWorld(t *testing.T) *world {
 	t.Helper()
 	needServer(t)
+	watchFlowCalls(t)
 	var w *world
 	freeMu.Lock()
 	if n := len(free); n > 0 {

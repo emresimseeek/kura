@@ -44,6 +44,7 @@ func sendRoot(t *testing.T, srv *server, method, path, contentType string, body 
 	if err != nil {
 		t.Fatal(err)
 	}
+	recordFlowCall(t, method, path, true, resp.StatusCode)
 	return resp.StatusCode, resp.Header, raw
 }
 
@@ -119,6 +120,9 @@ func TestOAuthConnect(t *testing.T) {
 	status, hdr, page := sendRoot(t, w.srv, "GET", "/oauth/authorize?"+rawQuery, "", nil, "")
 	if status != 200 && (status != 404 || !strings.Contains(string(page), "The web app is not part of this build")) {
 		t.Fatalf("GET /oauth/authorize: status %d", status)
+	}
+	if status == 404 {
+		skipFlowCall(t, "GET /oauth/authorize")
 	}
 	if !strings.Contains(hdr.Get("Cache-Control"), "no-store") || hdr.Get("Referrer-Policy") != "no-referrer" {
 		t.Fatalf("GET /oauth/authorize headers: Cache-Control=%q Referrer-Policy=%q", hdr.Get("Cache-Control"), hdr.Get("Referrer-Policy"))

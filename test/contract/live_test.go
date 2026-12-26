@@ -30,9 +30,12 @@ func (c *client) liveSince(t *testing.T, query string) *live {
 	if c.cookie != nil {
 		header.Set("Cookie", c.cookie.String())
 	}
-	conn, _, err := websocket.Dial(t.Context(), c.srv.url+"/api/v1/live"+query, &websocket.DialOptions{HTTPHeader: header})
+	conn, resp, err := websocket.Dial(t.Context(), c.srv.url+"/api/v1/live"+query, &websocket.DialOptions{HTTPHeader: header})
 	if err != nil {
 		t.Fatalf("GET /live as %s: %v", c.name, err)
+	}
+	if resp != nil {
+		recordFlowCall(t, "GET", "/live", false, resp.StatusCode)
 	}
 	t.Cleanup(func() { conn.CloseNow() })
 	l := &live{conn, make(chan obj, 100)}
