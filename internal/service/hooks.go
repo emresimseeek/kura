@@ -23,6 +23,9 @@ var hookKinds = []string{
 // that applies is sent.
 var wakeKinds = []string{"agent.assigned", "mentioned", "comment.created"}
 
+// runnerWakeKinds adds internal wakes that start runner jobs without sending external webhooks.
+var runnerWakeKinds = []string{"agent.assigned", "mentioned", "comment.created", "agent.asked_back"}
+
 const (
 	// Agents wake each other on one issue or page this many times before a
 	// person has to do something there. So does a person's key, which an agent
@@ -98,7 +101,17 @@ func (n *notice) subject() string {
 // all of its changes are told together.
 func (s *Service) collect(ctx context.Context, q *store.Q, a Actor, e Event) error {
 	n := &notice{Event: e, by: a}
-	if n.kind, n.fields = e.hookKind(); n.kind == "" || e.Via == "import" {
+	n.kind, n.fields = e.hookKind()
+	if n.kind == "" && e.Kind == "question.asked_back" && e.IssueID != nil && e.Field == "ask_back" && deref(e.OldValue) == "asker" && e.NewValue != nil {
+		var holds bool
+		if err := q.Get(ctx, &holds, `SELECT holds FROM questions WHERE id = ?`, *e.NewValue); err != nil {
+			return err
+		}
+		if holds {
+			n.kind = "agent.asked_back"
+		}
+	}
+	if n.kind == "" || e.Via == "import" {
 		return nil
 	}
 	return q.Collect(n, func(all []any) error {
@@ -396,7 +409,7 @@ func (n *notice) target(p place) string {
 	switch n.kind {
 	case "agent.assigned", "mentioned":
 		return deref(n.NewValue)
-	case "comment.created":
+	case "comment.created", "agent.asked_back":
 		return deref(p.AssigneeID)
 	}
 	return ""
@@ -446,7 +459,7 @@ func (s *Service) mayWake(ctx context.Context, q *store.Q, a Actor, agentID stri
 	if err != nil || !audience[agentID] {
 		return noWake, err
 	}
-	if !oneOf(e.Kind, "agent.assigned", "agent.answered") && (e.Kind != "mentioned" || a.UserID != owner) {
+	if !oneOf(e.Kind, "agent.assigned", "agent.answered", "question.asked_back") && (e.Kind != "mentioned" || a.UserID != owner) {
 		if ok, err := approved(ctx, q, agentID, owner, e); err != nil || !ok {
 			return noWake, err
 		}

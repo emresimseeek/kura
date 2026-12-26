@@ -547,8 +547,13 @@ type Notification struct {
 	Details map[string]any `json:"details,omitempty"`
 	// Note and StatusID belong to a reminder, whose event has the kind reminder and
 	// neither an ID in the history nor somebody who did it. No key gets one.
-	Note     *string `json:"note,omitempty"`
-	StatusID *string `json:"status_id,omitempty" doc:"What the issue of a reminder is now"`
+	Note          *string `json:"note,omitempty"`
+	StatusID      *string `json:"status_id,omitempty" doc:"What the issue of a reminder is now"`
+	QuestionID    *string `json:"question_id,omitempty"`
+	QuestionState *string `json:"question_state,omitempty"`
+	QuestionBody  *string `json:"question_body,omitempty"`
+	ClosedReason  *string `json:"closed_reason,omitempty"`
+	Approved      *bool   `json:"approved,omitempty"`
 }
 
 type NotificationList struct {
@@ -563,7 +568,7 @@ type NotificationQuery struct {
 	Unread        bool     `query:"unread" doc:"Only unread ones"`
 	WorkspaceID   string   `query:"workspace_id"`
 	IncludeSystem bool     `query:"include_system" doc:"With workspace_id, also include notices that belong to no workspace"`
-	Kind          []string `query:"kind" doc:"assigned, mentioned, commented, status or due"`
+	Kind          []string `query:"kind" doc:"assigned, mentioned, commented, status, due, question.answered, question.corrected, question.plan_decided, question.asked_back, question.closed or agent.messaged"`
 	Before        string   `query:"before" doc:"The ID of the last item received"`
 	Limit         int      `query:"limit" minimum:"0" maximum:"200" doc:"50 when not given"`
 }
@@ -571,15 +576,21 @@ type NotificationQuery struct {
 // notificationEvents tells the events behind each kind of notification, as
 // notify sorts them.
 var notificationEvents = map[string]string{
-	"assigned":  "e.field = 'assignee_id' OR e.kind IN ('agent.approval_needed', 'agent.quiet', 'agent.asked', 'agent.passed_question', 'agent.passed_plan', 'agent.job_failed', 'agent.ci_exhausted', 'agent.proposal_created', 'agent.brain_pending', 'issue.planned', 'issue.review_needed')",
-	"mentioned": "e.kind = 'mentioned'",
-	"commented": "e.kind = 'comment.created'",
-	"status":    "e.field = 'status_id' OR e.kind IN ('issue.children_done', 'repository.moved')",
-	"due":       "e.kind IN ('issue.due', 'issue.overdue')",
+	"assigned":              "e.field = 'assignee_id' OR e.kind IN ('agent.approval_needed', 'agent.quiet', 'agent.asked', 'agent.passed_question', 'agent.passed_plan', 'agent.job_failed', 'agent.ci_exhausted', 'agent.proposal_created', 'agent.brain_pending', 'issue.planned', 'issue.review_needed')",
+	"mentioned":             "e.kind = 'mentioned'",
+	"commented":             "e.kind = 'comment.created'",
+	"status":                "e.field = 'status_id' OR e.kind IN ('issue.children_done', 'repository.moved')",
+	"due":                   "e.kind IN ('issue.due', 'issue.overdue')",
+	"question.answered":     "e.kind = 'question.answered'",
+	"question.corrected":    "e.kind = 'question.corrected'",
+	"question.plan_decided": "e.kind = 'question.plan_decided'",
+	"question.asked_back":   "e.kind = 'question.asked_back'",
+	"question.closed":       "e.kind = 'question.closed'",
+	"agent.messaged":        "e.kind = 'agent.messaged'",
 }
 
 const (
-	standaloneQuestionEventKinds = `'agent.asked', 'agent.answered', 'agent.passed_question', 'agent.withdrew'`
+	standaloneQuestionEventKinds = `'agent.asked', 'agent.answered', 'agent.passed_question', 'agent.withdrew', 'question.answered', 'question.corrected', 'question.asked_back', 'question.closed'`
 
 	notificationJoins = `FROM notifications n
 		JOIN events e ON e.id = n.event_id
@@ -788,6 +799,9 @@ func (s *Service) Notifications(ctx context.Context, a Actor, in NotificationQue
 		}
 		out.Items = append(out.Items, item)
 	}
+	if err := attachNotificationQuestions(ctx, q, out.Items); err != nil {
+		return out, err
+	}
 	if len(in.Kind) > 0 {
 		if len(out.Items) > in.Limit {
 			out.More, out.Items = true, out.Items[:in.Limit]
@@ -816,6 +830,53 @@ func (s *Service) Notifications(ctx context.Context, a Actor, in NotificationQue
 		out.More, out.Items = true, out.Items[:in.Limit]
 	}
 	return out, nil
+}
+
+func isQuestionNotificationEvent(kind string) bool {
+	return oneOf(kind, "agent.asked", "agent.passed_question", "agent.passed_plan",
+		"question.answered", "question.corrected", "question.plan_decided", "question.asked_back", "question.closed")
+}
+
+func attachNotificationQuestions(ctx context.Context, q *store.Q, items []Notification) error {
+	var ids []string
+	for _, it := range items {
+		if isQuestionNotificationEvent(it.Event.Kind) && it.Event.NewValue != nil && *it.Event.NewValue != "" {
+			ids = append(ids, *it.Event.NewValue)
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	type qRow struct {
+		ID           string  `db:"id"`
+		State        string  `db:"state"`
+		Body         string  `db:"body"`
+		ClosedReason *string `db:"closed_reason"`
+		Approved     *bool   `db:"approved"`
+	}
+	var rows []qRow
+	if err := q.SelectIn(ctx, &rows, `SELECT id, state, body, closed_reason, approved FROM questions WHERE id IN (?)`, uniqueNonEmpty(ids)); err != nil {
+		return err
+	}
+	byID := make(map[string]qRow, len(rows))
+	for _, r := range rows {
+		byID[r.ID] = r
+	}
+	for i := range items {
+		if !isQuestionNotificationEvent(items[i].Event.Kind) || items[i].Event.NewValue == nil {
+			continue
+		}
+		qid := *items[i].Event.NewValue
+		r, ok := byID[qid]
+		if !ok {
+			continue
+		}
+		id, state, body := r.ID, r.State, r.Body
+		items[i].QuestionID, items[i].QuestionState, items[i].QuestionBody = &id, &state, &body
+		items[i].ClosedReason = r.ClosedReason
+		items[i].Approved = r.Approved
+	}
+	return nil
 }
 
 // noticeTitles say what a notice is about that belongs to no issue or page. The web app

@@ -653,6 +653,65 @@ func resolveProjectAgentByRef(ctx context.Context, q *store.Q, workspaceID, ref 
 	return mainAgent(ctx, q, matches[0].ID)
 }
 
+// resolveMessageReceiverByRef resolves a runner agent, or a connected program that
+// previously sent an agent_message to senderMain on issueID.
+func resolveMessageReceiverByRef(ctx context.Context, q *store.Q, workspaceID, issueID, senderMain, ref string) (id, agentType string, err error) {
+	ref = strings.TrimSpace(ref)
+	if ref == "" {
+		return "", "", invalid("Receiver agent is required")
+	}
+	var rows []struct {
+		ID        string  `db:"id"`
+		Name      string  `db:"name"`
+		OwnerName *string `db:"owner_name"`
+		AgentType string  `db:"agent_type"`
+	}
+	err = q.Select(ctx, &rows, `SELECT u.id, u.name, ow.name AS owner_name, u.agent_type
+		FROM users u JOIN workspace_members wm ON wm.user_id = u.id
+		LEFT JOIN users ow ON ow.id = u.owner_id
+		WHERE wm.workspace_id = ? AND u.kind = 'agent' AND u.program_of IS NULL
+			AND (u.agent_type = 'runner' OR (u.agent_type = 'program' AND u.disabled_at IS NULL AND EXISTS (
+				SELECT 1 FROM comments c
+				WHERE c.issue_id = ? AND c.agent_message = TRUE AND c.author_id = u.id AND c.to_agent_id = ?
+			)))
+		ORDER BY u.id`, workspaceID, issueID, senderMain)
+	if err != nil {
+		return "", "", err
+	}
+	want := NormalizePersonRef(ref)
+	var matches []struct {
+		ID        string
+		Label     string
+		AgentType string
+	}
+	for _, r := range rows {
+		if r.ID == ref {
+			main, err := mainAgent(ctx, q, r.ID)
+			return main, r.AgentType, err
+		}
+		display := PersonName("agent", r.Name, r.OwnerName)
+		if strings.EqualFold(r.Name, ref) || NormalizePersonRef(display) == want {
+			matches = append(matches, struct {
+				ID        string
+				Label     string
+				AgentType string
+			}{r.ID, display, r.AgentType})
+		}
+	}
+	if len(matches) == 0 {
+		return "", "", fail(http.StatusNotFound, "not_found", "Receiver agent not found")
+	}
+	if len(matches) > 1 {
+		parts := make([]string, len(matches))
+		for i, m := range matches {
+			parts[i] = QuoteName(m.Label) + " (" + m.ID + ")"
+		}
+		return "", "", invalid("Several match the agent " + QuoteName(ref) + ": " + strings.Join(parts, ", "))
+	}
+	main, err := mainAgent(ctx, q, matches[0].ID)
+	return main, matches[0].AgentType, err
+}
+
 func (s *Service) notifyMessageLimit(ctx context.Context, q *store.Q, p Project, is Issue, recvAgent, senderAgent string, nowMs int64, windowMs int64, limitLabel string) error {
 	var already bool
 	if err := q.Get(ctx, &already, `SELECT EXISTS (SELECT 1 FROM events WHERE issue_id = ? AND kind = 'agent.message_limit' AND created_at >= ?)`,
@@ -732,20 +791,33 @@ func (s *Service) MessageAgent(ctx context.Context, a Actor, in MessageAgentInpu
 		if deref(is.AgentState) == agentStopped {
 			return fail(http.StatusConflict, codeStopped, "Cannot send a message to a stopped issue")
 		}
-		recvMain, err := resolveProjectAgentByRef(ctx, q, acc.Project.WorkspaceID, in.To)
+		callerMain, err := mainAgent(ctx, q, a.UserID)
 		if err != nil {
 			return err
 		}
-		callerMain, err := mainAgent(ctx, q, a.UserID)
+		recvMain, recvType, err := resolveMessageReceiverByRef(ctx, q, acc.Project.WorkspaceID, is.ID, callerMain, in.To)
 		if err != nil {
 			return err
 		}
 		if callerMain == recvMain {
 			return fail(http.StatusForbidden, "forbidden", "Cannot send a message to yourself")
 		}
-		ok, err := mayMessageAgent(ctx, q, a, acc.Project, is, recvMain)
-		if err != nil {
-			return err
+		var ok bool
+		if recvType == agentProgram {
+			outside, oErr := isOutsideIssue(ctx, q, is.ID)
+			if oErr != nil {
+				return oErr
+			}
+			lvl, lErr := agentProjectLevel(ctx, q, recvMain, acc.Project.ID)
+			if lErr != nil {
+				return lErr
+			}
+			ok = a.allows(ScopeWrite) && !outside && lvl >= canRead
+		} else {
+			ok, err = mayMessageAgent(ctx, q, a, acc.Project, is, recvMain)
+			if err != nil {
+				return err
+			}
 		}
 		if !ok {
 			return fail(http.StatusForbidden, "forbidden", "You are not allowed to message this agent on this issue")
@@ -825,6 +897,11 @@ func (s *Service) MessageAgent(ctx context.Context, a Actor, in MessageAgentInpu
 			return err
 		}
 		out.Comment = cm
+		if recvType == agentProgram {
+			out.Queued = false
+			out.Note = "Comment saved; delivered to the connected program's inbox"
+			return nil
+		}
 
 		// If this message answers a question asked from a project talk, return it
 		// directly to that chat instead of starting a job of the asker on the issue.

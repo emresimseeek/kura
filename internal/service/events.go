@@ -234,6 +234,17 @@ func (s *Service) notify(ctx context.Context, q *store.Q, a Actor, e Event, audi
 	switch {
 	case kind == "" || kind == "mentioned":
 		return nil
+	case isMailboxOnlyKind(e.Kind):
+		if e.Kind == "agent.messaged" {
+			err = q.Select(ctx, &users, `SELECT id FROM users WHERE id = ? AND agent_type = 'program' AND disabled_at IS NULL`, e.NewValue)
+		} else if len(e.Tell) > 0 {
+			users = e.Tell
+		} else if e.Kind == "question.asked_back" && e.IssueID != nil && deref(e.OldValue) == "target" {
+			users, err = responsibleFor(ctx, q, *e.IssueID, audience)
+		}
+		if err == nil && len(users) > 0 {
+			err = s.mailArrivedForUsers(ctx, q, users...)
+		}
 	case e.Kind == "agent.approval_needed":
 		err = q.Select(ctx, &users, `SELECT owner_id FROM users WHERE id = ? AND owner_id IS NOT NULL`, e.NewValue)
 	case e.Kind == "agent.brain_pending":
@@ -292,6 +303,8 @@ func (s *Service) notify(ctx context.Context, q *store.Q, a Actor, e Event, audi
 // in their settings, or empty.
 func (e Event) notificationKind() string {
 	switch {
+	case isMailboxOnlyKind(e.Kind):
+		return e.Kind
 	case e.Kind == "mentioned":
 		return "mentioned"
 	case e.Field == "assignee_id" && e.NewValue != nil, oneOf(e.Kind, "agent.approval_needed", "agent.quiet", "agent.asked", "agent.passed_question", "agent.passed_plan", "agent.job_failed", "agent.ci_exhausted", "agent.proposal_created", "agent.brain_pending", "issue.planned", "issue.review_needed"):
@@ -311,7 +324,7 @@ func (e Event) notificationKind() string {
 // text again. Comments, approvals and reminders are news of their own.
 func (e Event) topic() *string {
 	kind := e.notificationKind()
-	if kind != "mentioned" && e.Field == "" || kind == "due" {
+	if isMailboxOnlyKind(e.Kind) || (kind != "mentioned" && e.Field == "") || kind == "due" {
 		return nil
 	}
 	return optional(kind + ":" + e.subject() + ":" + e.Ref + ":" + deref(e.ActorID))
@@ -357,11 +370,12 @@ func (s *Service) addNotifications(ctx context.Context, q *store.Q, e Event, kin
 		return err
 	}
 	notified := map[string]bool{}
+	mailboxOnly := isMailboxOnlyKind(e.Kind)
 	for _, p := range people {
-		if !p.wants(kind, deref(e.ProjectID)) {
+		if !mailboxOnly && !p.wants(kind, deref(e.ProjectID)) {
 			continue
 		}
-		mail := !noMailEvent(e) && p.ByEmail && p.Address != nil && s.Cfg.SMTPURL != ""
+		mail := !mailboxOnly && !noMailEvent(e) && p.ByEmail && p.Address != nil && s.Cfg.SMTPURL != ""
 		if mail {
 			// Before the entry, in the order of mailWaiting, or the two could wait for each other.
 			if err := s.planMail(ctx, q, p.ID, e.subject()); err != nil {
@@ -372,6 +386,15 @@ func (s *Service) addNotifications(ctx context.Context, q *store.Q, e Event, kin
 			return err
 		}
 		notified[p.ID] = true
+	}
+	if !mailboxOnly && len(notified) > 0 {
+		ids := make([]string, 0, len(notified))
+		for id := range notified {
+			ids = append(ids, id)
+		}
+		if err := s.mailArrivedForUsers(ctx, q, ids...); err != nil {
+			return err
+		}
 	}
 	m := e.message()
 	m.Kind = "notification"

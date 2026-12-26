@@ -4314,7 +4314,7 @@ func (s *Service) queueRunnerJobs(ctx context.Context, q *store.Q, notices []*no
 	}
 	now := s.clock().UnixMilli()
 	woken := map[[2]string]bool{}
-	for _, kind := range wakeKinds {
+	for _, kind := range runnerWakeKinds {
 		for _, n := range notices {
 			if n.kind != kind || n.IssueID == nil {
 				continue
@@ -4439,7 +4439,7 @@ func (s *Service) queueRunnerJobs(ctx context.Context, q *store.Q, notices []*no
 				if err != nil {
 					return err
 				}
-				if callerInTeam || targetInTeam {
+				if kind != "agent.asked_back" && (callerInTeam || targetInTeam) {
 					planEvent := kind == "agent.answered" && oneOf(deref(n.Event.NewValue), "approved", "sent_back")
 					answerEvent := kind == "agent.answered" && !planEvent
 					if kind != "agent.assigned" && !(answerEvent && proj.AgentsAnswer == answerAbove) && !(planEvent && proj.AgentsPlans == answerAbove) {
@@ -4531,7 +4531,7 @@ func (s *Service) queueRunnerJobs(ctx context.Context, q *store.Q, notices []*no
 
 func jobReason(n *notice) string {
 	switch n.Event.Kind {
-	case "agent.answered":
+	case "agent.answered", "question.asked_back":
 		return "answered"
 	case "agent.assigned":
 		return "assigned"

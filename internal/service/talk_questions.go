@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"fmt"
 	"strings"
 
 	"github.com/emresimseeek/kura/internal/store"
@@ -188,8 +189,35 @@ func (s *Service) publishQuestionTalksChanged(ctx context.Context, q *store.Q, q
 	return s.publishTalkRefs(ctx, q, refs)
 }
 
-// closeQuestionsAndPublish ends open questions for issues matching where, notifies their chats,
-// and wakes mailbox waiters on both sides.
+// deliverQuestionTalkUpdate appends a question answer, correction, plan decision,
+// ask-back, or close notice to the runner agent chat where the question was asked.
+func (s *Service) deliverQuestionTalkUpdate(ctx context.Context, q *store.Q, p Project, is *Issue, x Question, authorID, heading, detail string, outside, outsideJob, late bool) error {
+	if x.AskedTalk == nil || *x.AskedTalk == "" {
+		return nil
+	}
+	var b strings.Builder
+	b.WriteString(heading)
+	if is != nil && is.Key != "" {
+		fmt.Fprintf(&b, " (%s)", is.Key)
+	}
+	fmt.Fprintf(&b, " [question %s]", x.ID)
+	if detail != "" {
+		b.WriteString(":\n")
+		b.WriteString(detail)
+	}
+	meta := talkInputMeta{Late: late}
+	if is != nil {
+		meta.IssueID = is.ID
+		meta.IssueKey = is.Key
+	}
+	now := s.clock().UnixMilli()
+	_, _, _, err := s.deliverTalkInput(ctx, q, *x.AskedTalk, p.ID, authorID, inputKindTalkAgentAnswer, b.String(), outside, outsideJob, meta, now, false)
+	return err
+}
+
+// closeQuestionsAndPublish ends open questions for issues matching where, records
+// question.closed inbox entries for their asking agents, delivers close notices to
+// any asking chat, refreshes linked chats, and wakes mailbox waiters on both sides.
 func (s *Service) closeQuestionsAndPublish(ctx context.Context, q *store.Q, reason, where string, args ...any) error {
 	holdSQL := ""
 	if reason != closedIssueFinished {
@@ -201,13 +229,23 @@ func (s *Service) closeQuestionsAndPublish(ctx context.Context, q *store.Q, reas
 		WHERE x.state = 'open'`+holdSQL+` AND x.issue_id IN (SELECT id FROM issues WHERE `+where+`)`, args...); err != nil {
 		return err
 	}
-	var users []struct {
-		ToUser     *string `db:"to_user"`
-		AskerOwner *string `db:"asker_owner"`
+	var closedRows []struct {
+		ID          string  `db:"id"`
+		IssueID     string  `db:"issue_id"`
+		IssueKey    string  `db:"issue_key"`
+		ProjectID   string  `db:"project_id"`
+		WorkspaceID string  `db:"workspace_id"`
+		AskedBy     *string `db:"asked_by"`
+		ToUser      *string `db:"to_user"`
+		AskedTalk   *string `db:"asked_talk"`
+		AskerOwner  *string `db:"asker_owner"`
 	}
-	if err := q.Select(ctx, &users, `SELECT x.to_user,
+	if err := q.Select(ctx, &closedRows, `SELECT x.id, x.issue_id, p.key || '-' || i.number AS issue_key,
+		i.project_id, p.workspace_id, x.asked_by, x.to_user, x.asked_talk,
 		CASE WHEN u.id IS NOT NULL THEN COALESCE(u.owner_id, m.owner_id, u.id) END AS asker_owner
 		FROM questions x
+		JOIN issues i ON i.id = x.issue_id
+		JOIN projects p ON p.id = i.project_id
 		LEFT JOIN users u ON u.id = x.asked_by
 		LEFT JOIN users m ON m.id = u.program_of
 		WHERE x.state = 'open'`+holdSQL+` AND x.issue_id IN (SELECT id FROM issues WHERE `+where+`)`, args...); err != nil {
@@ -217,8 +255,32 @@ func (s *Service) closeQuestionsAndPublish(ctx context.Context, q *store.Q, reas
 		return err
 	}
 	var wake []string
-	for _, u := range users {
-		wake = append(wake, deref(u.ToUser), deref(u.AskerOwner))
+	for _, r := range closedRows {
+		wake = append(wake, deref(r.ToUser), deref(r.AskerOwner), deref(r.AskedBy))
+		pid, iid, qid := r.ProjectID, r.IssueID, r.ID
+		if r.AskedBy != nil && *r.AskedBy != "" {
+			e := Event{
+				WorkspaceID: r.WorkspaceID,
+				ProjectID:   &pid,
+				IssueID:     &iid,
+				Kind:        "question.closed",
+				Field:       "closed_reason",
+				OldValue:    optional(reason),
+				NewValue:    &qid,
+				BySystem:    true,
+				Tell:        []string{*r.AskedBy},
+			}
+			if err := s.record(ctx, q, systemActor, e); err != nil {
+				return err
+			}
+		}
+		if r.AskedTalk != nil && *r.AskedTalk != "" {
+			is := &Issue{ID: iid, Key: r.IssueKey}
+			qx := Question{ID: qid, AskedTalk: r.AskedTalk}
+			if err := s.deliverQuestionTalkUpdate(ctx, q, Project{ID: pid, WorkspaceID: r.WorkspaceID}, is, qx, "", "Question closed ("+reason+")", "", false, false, false); err != nil {
+				return err
+			}
+		}
 	}
 	s.mailArrived(q, wake...)
 	return s.publishTalkRefs(ctx, q, refs)

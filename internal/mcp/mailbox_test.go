@@ -96,3 +96,46 @@ func TestStandaloneAskBackSeenAndOpenQuestionsMCP(t *testing.T) {
 		}
 	})
 }
+
+func TestListNotificationsNewKindsAndOwnerWaitingMCP(t *testing.T) {
+	each(t, func(t *testing.T, w *world) {
+		ctx := t.Context()
+		id := store.NewID()
+		if err := w.DB.Q().Insert(ctx, "users", "id, kind, email, name, created_at, updated_at", id, "human", "bob@example.com", "Bob", 1, 1); err != nil {
+			t.Fatal(err)
+		}
+		if err := w.DB.Q().Insert(ctx, "workspace_members", "workspace_id, user_id, role, joined_at", w.ws, id, "member", 1); err != nil {
+			t.Fatal(err)
+		}
+		bob := service.Actor{UserID: id, Name: "Bob", Kind: "human", Via: "web"}
+
+		aliceBot := must(w.CreateAgent(ctx, w.owner, w.ws, "AliceInbox"))(t)
+		bobBot := must(w.CreateAgent(ctx, bob, w.ws, "BobInbox"))(t)
+		cAlice := connect(t, w.Service, w.owner, service.APIKeyInput{UserID: aliceBot.User.ID, Scopes: []string{"read", "write"}})
+		cBob := connect(t, w.Service, bob, service.APIKeyInput{UserID: bobBot.User.ID, Scopes: []string{"read", "write"}})
+
+		if txt, ok := cAlice.call("ask_question", map[string]any{
+			"project": "NOVA", "to": "Bob", "question": "Deploy window?", "options": []string{"Morning", "Evening"},
+		}); !ok {
+			t.Fatalf("ask_question failed: %s", txt)
+		}
+		qID := must(w.NeedsYou(ctx, bob, w.ws))(t).Questions[0].ID
+
+		unescape := func(s string) string { return strings.ReplaceAll(s, `\"`, `"`) }
+		inboxTxt, ok := cBob.call("list_notifications", map[string]any{})
+		inboxTxt = unescape(inboxTxt)
+		if !ok || !strings.Contains(inboxTxt, `"waiting"`) || !strings.Contains(inboxTxt, qID) || !strings.Contains(inboxTxt, "Deploy window?") || !strings.Contains(inboxTxt, `"state":"open"`) {
+			t.Fatalf("bob list_notifications missing waiting standalone question: ok=%v %s", ok, inboxTxt)
+		}
+
+		// Bob answers; Alice's list_notifications shows question.answered with question_id, text, and state.
+		if txt, ok := cBob.call("answer_question", map[string]any{"question_id": qID, "answer": "Morning"}); !ok {
+			t.Fatalf("answer_question failed: %s", txt)
+		}
+		aliceTxt, ok := cAlice.call("list_notifications", map[string]any{"kind": "question.answered"})
+		aliceTxt = unescape(aliceTxt)
+		if !ok || !strings.Contains(aliceTxt, `"kind":"question.answered"`) || !strings.Contains(aliceTxt, `"question_id":"`+qID) || !strings.Contains(aliceTxt, `"question_state":"answered"`) {
+			t.Fatalf("alice list_notifications missing question.answered metadata: ok=%v %s", ok, aliceTxt)
+		}
+	})
+}

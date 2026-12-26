@@ -349,7 +349,9 @@ func TestAskedBackWaitsForAsker(t *testing.T) {
 			}
 			got = nil
 			for _, item := range items {
-				got = append(got, item.ID)
+				if oneOf(item.Kind, kindQuestion, kindPlan) {
+					got = append(got, item.ID)
+				}
 			}
 			for _, id := range want {
 				if must(e.Question(ctx, a, id))(t).IssueID != nil && !slices.Contains(got, id) {

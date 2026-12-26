@@ -353,8 +353,11 @@ func (c *call) detail(ctx context.Context, d service.IssueDetail, include []stri
 		if openQs, err = c.s.OpenQuestions(ctx, c.a, d.ID); err != nil {
 			return out, err
 		}
+		ri := requestOf(ctx)
+		prog := programOf(ctx)
 		for i := range openQs {
 			c.s.TryMarkQuestionSeen(ctx, c.a, &openQs[i])
+			c.s.HoldQuestionWake(ctx, c.a, ri.session, prog, openQs[i])
 		}
 	}
 	asked := d.Question
@@ -364,11 +367,15 @@ func (c *call) detail(ctx context.Context, d service.IssueDetail, include []stri
 			return out, err
 		}
 	}
+	ri := requestOf(ctx)
+	prog := programOf(ctx)
 	if asked != nil {
 		c.s.TryMarkQuestionSeen(ctx, c.a, asked)
+		c.s.HoldQuestionWake(ctx, c.a, ri.session, prog, *asked)
 	}
 	if d.Plan != nil {
 		c.s.TryMarkQuestionSeen(ctx, c.a, d.Plan)
+		c.s.HoldQuestionWake(ctx, c.a, ri.session, prog, *d.Plan)
 	}
 	var full service.ProjectDetail
 	personIDs := []string{deref(d.AssigneeID), deref(d.ReporterID)}
@@ -1303,6 +1310,7 @@ func (t *toolset) tasks() {
 				return nil, err
 			}
 			c.s.TryMarkQuestionSeen(ctx, c.a, &x)
+			c.s.HoldQuestionWake(ctx, c.a, requestOf(ctx).session, programOf(ctx), x)
 			p, err := c.questionProject(ctx, x)
 			if err != nil {
 				return nil, err

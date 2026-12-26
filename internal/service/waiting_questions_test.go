@@ -118,13 +118,15 @@ func TestWaitingQuestionsRules(t *testing.T) {
 			}
 		}
 
-		// Person's own key sees isNamed, isForPerson, isPlan, isOther, isPriv.
+		// Person's own key sees isNamed, isForPerson, isPlan, isOther, isPriv after the 10-minute hold expires.
+		now = now.Add(mailboxHoldTTL)
 		personGot := e.WaitingQuestionsNotice(ctx, noraKey, "", "codex")
 		if !strings.Contains(personGot, "4 questions and 1 plan wait for your owner") || !strings.Contains(personGot, isPriv.Key) {
 			t.Errorf("person key got %q", personGot)
 		}
 
-		// Limited key sees ONLY e.p (neither key nor count of otherProj/privProj).
+		// Limited key sees ONLY e.p (neither key nor count of otherProj/privProj) after the 10-minute hold expires.
+		now = now.Add(mailboxHoldTTL)
 		limitedKey := e.key(nora, noraBot.UserID, []string{ScopeRead}, e.p.ID)
 		limGot := e.WaitingQuestionsNotice(ctx, limitedKey, "", "codex")
 		if !strings.Contains(limGot, "2 questions and 1 plan wait for your owner") {
@@ -218,7 +220,11 @@ func TestWaitingQuestionsClockSessionsAndDuplicates(t *testing.T) {
 			t.Fatalf("s1 repeated notice: %q", again)
 		}
 
-		// Second session of the same key is also told once (from cache).
+		// Second session of the same owner is suppressed during the 10-minute hold, then told once.
+		if early := e.WaitingQuestionsNotice(ctx, noraBot, s2, "codex 1"); early != "" {
+			t.Fatalf("s2 got notice inside 10-minute hold: %q", early)
+		}
+		now = now.Add(mailboxHoldTTL)
 		got2 := e.WaitingQuestionsNotice(ctx, noraBot, s2, "codex 1")
 		if !strings.Contains(got2, "1 question waits for your owner: DUP-1.") {
 			t.Fatalf("s2 got %q", got2)
@@ -239,7 +245,8 @@ func TestWaitingQuestionsClockSessionsAndDuplicates(t *testing.T) {
 		if !strings.Contains(dupGot, "1 question waits for your owner: DUP-1.") {
 			t.Fatalf("second DUP-1 was hidden from s1: %q", dupGot)
 		}
-		// A brand new session s3 sees BOTH DUP-1 entries counted together.
+		// A brand new session s3 sees BOTH DUP-1 entries counted together once both holds expire.
+		now = now.Add(mailboxHoldTTL)
 		s3 := e.SealClient(noraBot, Client{Name: "codex", Version: "1"})
 		dupBoth := e.WaitingQuestionsNotice(ctx, noraBot, s3, "codex 1")
 		if !strings.Contains(dupBoth, "2 questions wait for your owner: DUP-1, DUP-1.") {

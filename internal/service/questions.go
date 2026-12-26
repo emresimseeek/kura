@@ -579,13 +579,20 @@ func (s *Service) AnswerOrAskBack(ctx context.Context, a Actor, id, answer strin
 			}
 			x.Texts = append(x.Texts, qt)
 			x.WaitsForAsker = !reply
+			if x.Holds && x.IssueID != nil && !x.WaitsForAsker {
+				if err := turnAgent(ctx, q, *x.IssueID, agentWaiting); err != nil {
+					return err
+				}
+			}
 			askerOwner, toUser, err := questionParties(ctx, q, *x)
 			if err != nil {
 				return err
 			}
 			nextSide := toUser
+			side, tell := "target", uniqueNonEmpty([]string{toUser})
 			if x.WaitsForAsker {
 				nextSide = askerOwner
+				side, tell = "asker", uniqueNonEmpty([]string{deref(x.AskedBy)})
 			}
 			if x.IssueID == nil {
 				if err := s.record(ctx, q, a, Event{
@@ -598,7 +605,29 @@ func (s *Service) AnswerOrAskBack(ctx context.Context, a Actor, id, answer strin
 			} else if err := s.announceQuestion(ctx, q, a, p, *x, "question.updated"); err != nil {
 				return err
 			}
-			s.mailArrived(q, nextSide)
+			if err := s.record(ctx, q, a, Event{
+				WorkspaceID: p.WorkspaceID, ProjectID: &p.ID, IssueID: x.IssueID,
+				Kind: "question.asked_back", Field: "ask_back", OldValue: optional(side), NewValue: &x.ID,
+				Tell: tell,
+			}); err != nil {
+				return err
+			}
+			if x.WaitsForAsker && x.AskedTalk != nil && *x.AskedTalk != "" {
+				var isPtr *Issue
+				if x.IssueID != nil {
+					loaded, err := loadIssue(ctx, q, *x.IssueID)
+					if err != nil && !store.NotFound(err) {
+						return err
+					}
+					if err == nil {
+						isPtr = &loaded
+					}
+				}
+				if err := s.deliverQuestionTalkUpdate(ctx, q, p, isPtr, *x, a.UserID, "Question asked back", words, false, false, false); err != nil {
+					return err
+				}
+			}
+			s.mailArrived(q, nextSide, askerOwner, toUser)
 			return nil
 		}
 		correction := false
@@ -641,12 +670,26 @@ func (s *Service) AnswerOrAskBack(ctx context.Context, a Actor, id, answer strin
 			prefix = "(Correction) "
 		}
 		x.State, x.WaitsForAsker, x.Answer, x.AnsweredBy, x.AnsweredName = "answered", false, &answer, &a.UserID, nil
+		evKind, talkHeading := "question.answered", "Question answered"
+		if correction {
+			evKind, talkHeading = "question.corrected", "Question answer corrected"
+		}
 		if x.IssueID == nil {
 			if err := s.record(ctx, q, a, Event{
 				WorkspaceID: p.WorkspaceID, ProjectID: x.ProjectID,
 				Kind: "agent.answered", NewValue: &x.ID,
 				Tell: uniqueNonEmpty([]string{askerOwner}),
 			}); err != nil {
+				return err
+			}
+			if err := s.record(ctx, q, a, Event{
+				WorkspaceID: p.WorkspaceID, ProjectID: &p.ID,
+				Kind: evKind, NewValue: &x.ID,
+				Tell: uniqueNonEmpty([]string{deref(x.AskedBy)}),
+			}); err != nil {
+				return err
+			}
+			if err := s.deliverQuestionTalkUpdate(ctx, q, p, nil, *x, a.UserID, talkHeading, answer, false, false, correction); err != nil {
 				return err
 			}
 			s.mailArrived(q, askerOwner, toUser)
@@ -664,6 +707,26 @@ func (s *Service) AnswerOrAskBack(ctx context.Context, a Actor, id, answer strin
 		// Before the comment, which would count as one more reason to wake the agent.
 		if err := s.recordAnswer(ctx, q, a, p, *x, nil); err != nil {
 			return err
+		}
+		if err := s.record(ctx, q, a, Event{
+			WorkspaceID: p.WorkspaceID, ProjectID: &p.ID, IssueID: x.IssueID,
+			Kind: evKind, NewValue: &x.ID,
+			Tell: uniqueNonEmpty([]string{deref(x.AskedBy)}),
+		}); err != nil {
+			return err
+		}
+		if x.AskedTalk != nil && *x.AskedTalk != "" {
+			loaded, err := loadIssue(ctx, q, *x.IssueID)
+			if err != nil && !store.NotFound(err) {
+				return err
+			}
+			var isPtr *Issue
+			if err == nil {
+				isPtr = &loaded
+			}
+			if err := s.deliverQuestionTalkUpdate(ctx, q, p, isPtr, *x, a.UserID, talkHeading, answer, false, false, correction); err != nil {
+				return err
+			}
 		}
 		s.mailArrived(q, askerOwner, toUser)
 		return s.insertComment(ctx, q, a, c, cm, answer)
@@ -837,13 +900,20 @@ func (s *Service) AnswerOrAskBackAsAgent(ctx context.Context, a Actor, ref, ques
 			}
 			x.WaitsForAsker = nextWaits
 			x.Texts = append(x.Texts, qt)
+			if x.Holds && x.IssueID != nil && !x.WaitsForAsker {
+				if err := turnAgent(ctx, q, *x.IssueID, agentWaiting); err != nil {
+					return err
+				}
+			}
 			askerOwner, toUser, err := questionParties(ctx, q, x)
 			if err != nil {
 				return err
 			}
 			nextSide := toUser
+			side, tell := "target", uniqueNonEmpty([]string{toUser})
 			if x.WaitsForAsker {
 				nextSide = askerOwner
+				side, tell = "asker", uniqueNonEmpty([]string{deref(x.AskedBy)})
 			}
 			if x.IssueID == nil {
 				if err := s.record(ctx, q, a, Event{
@@ -856,7 +926,23 @@ func (s *Service) AnswerOrAskBackAsAgent(ctx context.Context, a Actor, ref, ques
 			} else if err := s.announceQuestion(ctx, q, a, p, x, "question.updated"); err != nil {
 				return err
 			}
-			s.mailArrived(q, nextSide)
+			if err := s.record(ctx, q, a, Event{
+				WorkspaceID: p.WorkspaceID, ProjectID: &p.ID, IssueID: x.IssueID,
+				Kind: "question.asked_back", Field: "ask_back", OldValue: optional(side), NewValue: &x.ID,
+				Tell: tell,
+			}); err != nil {
+				return err
+			}
+			if x.WaitsForAsker && x.AskedTalk != nil && *x.AskedTalk != "" {
+				senderOutside, err := s.questionSenderOutside(ctx, q, a, p.WorkspaceID)
+				if err != nil {
+					return err
+				}
+				if err := s.deliverQuestionTalkUpdate(ctx, q, p, is, x, callerMain, "Question asked back", words, senderOutside, false, false); err != nil {
+					return err
+				}
+			}
+			s.mailArrived(q, nextSide, askerOwner, toUser)
 			return s.publishQuestionTalksChanged(ctx, q, x.ID)
 		}
 		if x.Holds && is != nil && deref(is.AgentState) == agentStopped {
@@ -887,6 +973,22 @@ func (s *Service) AnswerOrAskBackAsAgent(ctx context.Context, a Actor, ref, ques
 			}); err != nil {
 				return err
 			}
+			if err := s.record(ctx, q, a, Event{
+				WorkspaceID: p.WorkspaceID, ProjectID: &p.ID,
+				Kind: "question.answered", NewValue: &x.ID,
+				Tell: uniqueNonEmpty([]string{deref(x.AskedBy)}),
+			}); err != nil {
+				return err
+			}
+			if x.AskedTalk != nil && *x.AskedTalk != "" {
+				senderOutside, err := s.questionSenderOutside(ctx, q, a, p.WorkspaceID)
+				if err != nil {
+					return err
+				}
+				if err := s.deliverQuestionTalkUpdate(ctx, q, p, nil, x, callerMain, "Question answered", words, senderOutside, false, false); err != nil {
+					return err
+				}
+			}
 			s.mailArrived(q, askerOwner, toUser)
 			return s.publishQuestionTalksChanged(ctx, q, x.ID)
 		}
@@ -912,6 +1014,22 @@ func (s *Service) AnswerOrAskBackAsAgent(ctx context.Context, a Actor, ref, ques
 		}
 		if n == 0 {
 			return x.stillOpen()
+		}
+		if err := s.record(ctx, q, a, Event{
+			WorkspaceID: p.WorkspaceID, ProjectID: &p.ID, IssueID: x.IssueID,
+			Kind: "question.answered", NewValue: &x.ID,
+			Tell: uniqueNonEmpty([]string{deref(x.AskedBy)}),
+		}); err != nil {
+			return err
+		}
+		if x.AskedTalk != nil && *x.AskedTalk != "" {
+			senderOutside, err := s.questionSenderOutside(ctx, q, a, p.WorkspaceID)
+			if err != nil {
+				return err
+			}
+			if err := s.deliverQuestionTalkUpdate(ctx, q, p, is, x, callerMain, "Question answered", words, senderOutside, false, false); err != nil {
+				return err
+			}
 		}
 		s.mailArrived(q, askerOwner, toUser)
 		return s.publishQuestionTalksChanged(ctx, q, x.ID)
@@ -1006,8 +1124,38 @@ func (s *Service) decidePlan(ctx context.Context, a Actor, id string, approved b
 		}
 		s.mailArrived(q, askerOwner, toUser)
 		// As with an answer, the comment is no reason of its own to wake the agent.
-		if err := s.recordAnswer(ctx, q, a, p, *x, &what); err != nil || words == "" {
+		if err := s.recordAnswer(ctx, q, a, p, *x, &what); err != nil {
 			return err
+		}
+		if err := s.record(ctx, q, a, Event{
+			WorkspaceID: p.WorkspaceID, ProjectID: &p.ID, IssueID: x.IssueID,
+			Kind: "question.plan_decided", OldValue: optional(what), NewValue: &x.ID,
+			Tell: uniqueNonEmpty([]string{deref(x.AskedBy)}),
+		}); err != nil {
+			return err
+		}
+		if x.AskedTalk != nil && *x.AskedTalk != "" {
+			loaded, err := loadIssue(ctx, q, *x.IssueID)
+			if err != nil && !store.NotFound(err) {
+				return err
+			}
+			var isPtr *Issue
+			if err == nil {
+				isPtr = &loaded
+			}
+			heading := "Plan approved"
+			if !approved {
+				heading = "Plan sent back"
+				if overrideAgent {
+					heading = "Plan sent back (override)"
+				}
+			}
+			if err := s.deliverQuestionTalkUpdate(ctx, q, p, isPtr, *x, a.UserID, heading, words, false, false, overrideAgent); err != nil {
+				return err
+			}
+		}
+		if words == "" {
+			return nil
 		}
 		return s.insertComment(ctx, q, a, container{WorkspaceID: p.WorkspaceID, ProjectID: p.ID, IssueID: x.IssueID}, cm, words)
 	})
@@ -1171,6 +1319,26 @@ func (s *Service) decidePlanAsAgent(ctx context.Context, a Actor, ref, questionI
 		}
 		if n == 0 {
 			return x.stillOpen()
+		}
+		if err := s.record(ctx, q, a, Event{
+			WorkspaceID: p.WorkspaceID, ProjectID: &p.ID, IssueID: x.IssueID,
+			Kind: "question.plan_decided", OldValue: optional(what), NewValue: &x.ID,
+			Tell: uniqueNonEmpty([]string{deref(x.AskedBy)}),
+		}); err != nil {
+			return err
+		}
+		if x.AskedTalk != nil && *x.AskedTalk != "" {
+			senderOutside, err := s.questionSenderOutside(ctx, q, a, p.WorkspaceID)
+			if err != nil {
+				return err
+			}
+			heading := "Plan approved"
+			if !approved {
+				heading = "Plan sent back"
+			}
+			if err := s.deliverQuestionTalkUpdate(ctx, q, p, is, x, callerMain, heading, cleanWords, senderOutside, false, false); err != nil {
+				return err
+			}
 		}
 		askerOwner, toUser, err := questionParties(ctx, q, x)
 		if err != nil {
@@ -1421,4 +1589,18 @@ func (x Question) stillOpen() error {
 // turnAgent lets an agent wait, or work again. It keeps the issue.
 func turnAgent(ctx context.Context, q *store.Q, issueID, state string) error {
 	return q.Exec(ctx, `UPDATE issues SET agent_state = ?, agent_state_at = ? WHERE id = ?`, state, store.Now(), issueID)
+}
+
+func (s *Service) questionSenderOutside(ctx context.Context, q *store.Q, a Actor, wsID string) (bool, error) {
+	if a.outsideConfined() {
+		return true, nil
+	}
+	if a.JobID == "" {
+		return false, nil
+	}
+	job, err := loadJob(ctx, q, a.JobID)
+	if err != nil {
+		return false, err
+	}
+	return jobHasOutside(ctx, q, job, wsID)
 }

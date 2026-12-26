@@ -506,11 +506,11 @@ func (t *toolset) discussion() {
 	type inbox struct {
 		Workspace string `json:"workspace,omitempty"`
 		Unread    bool   `json:"unread,omitempty"`
-		Kind      string `json:"kind,omitempty" jsonschema:"assigned, mentioned, commented, status, due"`
+		Kind      string `json:"kind,omitempty" jsonschema:"assigned,mentioned,commented,status,due,question.answered,question.corrected,question.plan_decided,question.asked_back,question.closed,agent.messaged"`
 		Before    string `json:"before,omitempty" jsonschema:"last item ID"`
 		Limit     int    `json:"limit,omitempty" jsonschema:"default 50, max 200"`
 	}
-	add(t, "list_notifications", reads, "Your inbox (assignments, mentions, watched changes).",
+	add(t, "list_notifications", reads, "Inbox and owner's waiting questions.",
 		func(ctx context.Context, c *call, in inbox) (any, error) {
 			query := service.NotificationQuery{Unread: in.Unread, Kind: one(in.Kind), Before: in.Before, Limit: max(min(in.Limit, 200), 0)}
 			if in.Workspace != "" {
@@ -525,32 +525,60 @@ func (t *toolset) discussion() {
 				return nil, err
 			}
 			type item struct {
-				ID     string `json:"id"`
-				At     string `json:"at"`
-				Kind   string `json:"kind"`
-				Field  string `json:"field,omitempty"`
-				Actor  string `json:"actor,omitempty"`
-				Title  string `json:"title"`
-				Key    string `json:"key,omitempty"`
-				TaskID string `json:"task_id,omitempty"`
-				PageID string `json:"page_id,omitempty"`
+				ID            string `json:"id"`
+				At            string `json:"at"`
+				Kind          string `json:"kind"`
+				Field         string `json:"field,omitempty"`
+				Actor         string `json:"actor,omitempty"`
+				Title         string `json:"title"`
+				Key           string `json:"key,omitempty"`
+				TaskID        string `json:"task_id,omitempty"`
+				PageID        string `json:"page_id,omitempty"`
+				QuestionID    string `json:"question_id,omitempty"`
+				QuestionState string `json:"question_state,omitempty"`
+				Text          string `json:"text,omitempty"`
+				ClosedReason  string `json:"closed_reason,omitempty"`
+				Approved      *bool  `json:"approved,omitempty"`
 				// Tasks is how many pull requests moved at once. Then title and key are those of the project.
 				Tasks  int    `json:"tasks,omitempty"`
 				ReadAt string `json:"read_at,omitempty"`
 			}
 			out := []item{}
+			var unreadIDs []string
 			for _, n := range list.Items {
 				v := item{ID: n.ID, At: at(n.CreatedAt), Kind: n.Event.Kind, Field: n.Event.Field, Title: n.Title, Key: n.Key,
-					TaskID: deref(n.Event.IssueID), PageID: deref(n.Event.PageID), ReadAt: atPtr(n.ReadAt)}
+					TaskID: deref(n.Event.IssueID), PageID: deref(n.Event.PageID),
+					QuestionID: deref(n.QuestionID), QuestionState: deref(n.QuestionState), Text: deref(n.QuestionBody),
+					ClosedReason: deref(n.ClosedReason), Approved: n.Approved, ReadAt: atPtr(n.ReadAt)}
 				if n.Actor != nil {
 					v.Actor = n.Actor.Name
 				}
 				if n.Event.Kind == "repository.moved" {
 					v.Tasks, _ = strconv.Atoi(deref(n.Event.NewValue))
 				}
+				if n.ReadAt == nil && n.Event.WorkspaceID != "" && n.Event.Kind != "reminder" {
+					unreadIDs = append(unreadIDs, n.ID)
+				}
 				out = append(out, v)
 			}
+			ri := requestOf(ctx)
+			prog := programOf(ctx)
+			if len(unreadIDs) > 0 {
+				c.s.HoldNotificationWakes(ctx, c.a, ri.session, prog, unreadIDs)
+			}
 			res := map[string]any{"notifications": out, "unread": list.Unread}
+			if in.Kind == "" {
+				waiting, qs, err := c.s.OwnerWaitingQuestions(ctx, c.a, query.WorkspaceID)
+				if err != nil {
+					return nil, err
+				}
+				if len(waiting) > 0 {
+					res["waiting"] = waiting
+					for _, x := range qs {
+						c.s.HoldQuestionWake(ctx, c.a, ri.session, prog, x)
+					}
+				}
+			}
 			if list.More && len(out) > 0 {
 				res["cut"] = beforeCut("notifications", out[len(out)-1].ID)
 			}

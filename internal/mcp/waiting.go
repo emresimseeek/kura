@@ -7,15 +7,27 @@ import (
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
+type programKey struct{}
+
+func programOf(ctx context.Context) string {
+	if p, ok := ctx.Value(programKey{}).(string); ok && p != "" {
+		return p
+	}
+	return requestOf(ctx).agent
+}
+
 // waitingQuestions tells a person's own agent (never a runner job) when open
-// questions or plans wait for its owner: once in the instructions on connect
-// (initialize or server/discover), and once as an extra text block after the
-// next tool call result when new ones appear.
+// questions, plans, or unread inbox items wait and have not yet been told to
+// this session (or held by another session).
 func (t *toolset) waitingQuestions(next sdk.MethodHandler) sdk.MethodHandler {
 	return func(ctx context.Context, method string, req sdk.Request) (sdk.Result, error) {
 		ri := requestOf(ctx)
 		if ri.actor.JobID != "" || (method != "initialize" && method != "server/discover" && method != "tools/call") {
 			return next(ctx, method, req)
+		}
+		_, program := t.program(ri, req)
+		if method == "tools/call" && program != "" {
+			ctx = context.WithValue(ctx, programKey{}, program)
 		}
 		res, err := next(ctx, method, req)
 		if err != nil || res == nil {
@@ -26,7 +38,6 @@ func (t *toolset) waitingQuestions(next sdk.MethodHandler) sdk.MethodHandler {
 			if method != "initialize" || out == nil {
 				return res, nil
 			}
-			_, program := t.program(ri, req)
 			notice := t.s.WaitingQuestionsNotice(ctx, ri.actor, ri.session, program)
 			if notice == "" {
 				return res, nil
@@ -38,7 +49,6 @@ func (t *toolset) waitingQuestions(next sdk.MethodHandler) sdk.MethodHandler {
 			if method != "server/discover" || out == nil {
 				return res, nil
 			}
-			_, program := t.program(ri, req)
 			notice := t.s.WaitingQuestionsNotice(ctx, ri.actor, ri.session, program)
 			if notice == "" {
 				return res, nil
@@ -51,7 +61,6 @@ func (t *toolset) waitingQuestions(next sdk.MethodHandler) sdk.MethodHandler {
 			if method != "tools/call" || out == nil {
 				return res, nil
 			}
-			_, program := t.program(ri, req)
 			notice := t.s.WaitingQuestionsNotice(ctx, ri.actor, ri.session, program)
 			if notice == "" {
 				return res, nil

@@ -74,8 +74,10 @@ func TestWaitingQuestionsOnConnect(t *testing.T) {
 		visible := w.askForOwner(w.p.ID, "SECRET_VISIBLE_TITLE")
 		hidden := w.askForOwner(other.ID, "SECRET_HIDDEN_TITLE")
 
-		// Full key on both legacy initialize and server/discover: two sessions each are told once.
+		// Full key on both legacy initialize and server/discover: first session is told once,
+		// second session of the same owner is suppressed during the 10-minute hold.
 		for _, ver := range versions {
+			must(0, w.DB.Q().Exec(ctx, `DELETE FROM mailbox_items`))(t)
 			key, _ := w.newAgentKeyActor("Full-"+ver, []string{service.ScopeRead, service.ScopeWrite})
 			name1, name2 := "same-client", "same-client"
 			if ver == "2026-07-28" {
@@ -84,30 +86,32 @@ func TestWaitingQuestionsOnConnect(t *testing.T) {
 			}
 			c1 := connectActor(t, w.Service, key, name1, ver)
 			c2 := connectActor(t, w.Service, key, name2, ver)
-			for i, cs := range []*sdk.ClientSession{c1, c2} {
-				got := cs.InitializeResult().Instructions
-				if !strings.HasPrefix(got, instructions+"\n\n") {
-					t.Fatalf("%s session %d missing prefix instructions: %q", ver, i, got)
-				}
-				tail := strings.TrimPrefix(got, instructions+"\n\n")
-				if !strings.Contains(tail, "2 questions wait for your owner:") ||
-					!strings.Contains(tail, visible.Key) || !strings.Contains(tail, hidden.Key) {
-					t.Errorf("%s session %d unexpected notice: %q", ver, i, tail)
-				}
-				if strings.Contains(tail, "SECRET_") {
-					t.Errorf("%s session %d leaked secret text: %q", ver, i, tail)
-				}
-				// Next tool call must NOT repeat what connect already said.
-				res := must(cs.CallTool(ctx, &sdk.CallToolParams{Name: "whoami"}))(t)
-				if len(res.Content) != 1 {
-					t.Errorf("%s session %d repeated notice on next tool call: %+v", ver, i, res.Content)
-				}
+			got := c1.InitializeResult().Instructions
+			if !strings.HasPrefix(got, instructions+"\n\n") {
+				t.Fatalf("%s session 0 missing prefix instructions: %q", ver, got)
+			}
+			tail := strings.TrimPrefix(got, instructions+"\n\n")
+			if !strings.Contains(tail, "2 questions wait for your owner:") ||
+				!strings.Contains(tail, visible.Key) || !strings.Contains(tail, hidden.Key) {
+				t.Errorf("%s session 0 unexpected notice: %q", ver, tail)
+			}
+			if strings.Contains(tail, "SECRET_") {
+				t.Errorf("%s session 0 leaked secret text: %q", ver, tail)
+			}
+			// Next tool call must NOT repeat what connect already said.
+			res := must(c1.CallTool(ctx, &sdk.CallToolParams{Name: "whoami"}))(t)
+			if len(res.Content) != 1 {
+				t.Errorf("%s session 0 repeated notice on next tool call: %+v", ver, res.Content)
+			}
+			if got2 := c2.InitializeResult().Instructions; got2 != instructions {
+				t.Errorf("%s session 1 got notice inside 10-minute hold: %q", ver, got2)
 			}
 		}
 
 		// Limited key hears only visible.Key, neither key nor count of hidden.Key.
 		lim, _ := w.newAgentKeyActor("Limited", []string{service.ScopeRead}, w.p.ID)
 		for _, ver := range versions {
+			must(0, w.DB.Q().Exec(ctx, `DELETE FROM mailbox_items`))(t)
 			cs := connectActor(t, w.Service, lim, "lim-"+ver, ver)
 			tail := strings.TrimPrefix(cs.InitializeResult().Instructions, instructions+"\n\n")
 			if !strings.Contains(tail, "1 question waits for your owner: "+visible.Key+".") || strings.Contains(tail, hidden.Key) {
@@ -209,6 +213,7 @@ func TestWaitingQuestionsToolCallBatchAndErrors(t *testing.T) {
 		}
 
 		// StructuredContent stays intact on a normal tool call.
+		must(0, w.DB.Q().Exec(ctx, `DELETE FROM mailbox_items`))(t)
 		structBot, tok2 := w.newAgentKeyActor("StructBot", []string{service.ScopeRead})
 		srv2 := httptest.NewServer(Handler(w.Service, func(context.Context) service.Actor { return structBot }))
 		t.Cleanup(srv2.Close)
@@ -231,6 +236,7 @@ func TestWaitingQuestionsToolCallBatchAndErrors(t *testing.T) {
 		}
 
 		// Concurrent JSON-RPC batch (2025-03-26 / header omitted) delivers the waiting question notice exactly once.
+		must(0, w.DB.Q().Exec(ctx, `DELETE FROM mailbox_items`))(t)
 		batchBot, batchTok := w.newAgentKeyActor("BatchRace", []string{service.ScopeRead})
 		srv3 := httptest.NewServer(Handler(w.Service, func(context.Context) service.Actor { return batchBot }))
 		t.Cleanup(srv3.Close)
