@@ -103,6 +103,8 @@ function formatNotice(data) {
   return `Kura: ${wWhat} waiting for your owner${wTail}. Call get_task to inspect.`;
 }
 
+const retryDelays = [2_000, 15_000, 30_000];
+
 function sleep(ms, signal) {
   return new Promise((resolve) => {
     const timer = setTimeout(resolve, ms);
@@ -167,17 +169,17 @@ export default {
               });
             } catch {
               if (ctrl.signal.aborted) return;
+              if (errs >= retryDelays.length) return;
+              await sleep(retryDelays[errs], ctrl.signal);
               errs += 1;
-              if (errs >= 3) return;
-              await sleep(errs * 15_000, ctrl.signal);
               continue;
             }
             active = false;
             if (res.status === 401 || res.status === 403 || res.status === 404) return;
             if (!res.ok) {
+              if (errs >= retryDelays.length) return;
+              await sleep(retryDelays[errs], ctrl.signal);
               errs += 1;
-              if (errs >= 3) return;
-              await sleep(errs * 15_000, ctrl.signal);
               continue;
             }
             errs = 0;

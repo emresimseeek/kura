@@ -434,10 +434,12 @@ while [ "$POLL" -lt "$MAX_POLLS" ]; do
       ;;
     *)
       ERRS=$((ERRS + 1))
-      if [ "$ERRS" -ge 3 ]; then
-        exit 0
-      fi
-      DELAY=$((ERRS * 15))
+      case "$ERRS" in
+        1) DELAY=2 ;;
+        2) DELAY=15 ;;
+        3) DELAY=30 ;;
+        *) exit 0 ;;
+      esac
       sleep "$DELAY" &
       SLEEP_PID=$!
       wait "$SLEEP_PID" 2>/dev/null || true
