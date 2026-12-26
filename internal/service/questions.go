@@ -313,7 +313,7 @@ func (s *Service) lockQuestionForAccess(ctx context.Context, q *store.Q, a Actor
 		if x.ProjectID == nil {
 			return x, p, nil, errNotFound
 		}
-		acc, err := s.project(ctx, q, a, *x.ProjectID, need)
+		acc, err := s.project(ctx, q, a, *x.ProjectID, canRead)
 		if err != nil {
 			return x, p, nil, err
 		}
@@ -323,6 +323,12 @@ func (s *Service) lockQuestionForAccess(ctx context.Context, q *store.Q, a Actor
 		}
 		if !party {
 			return x, p, nil, errNotFound
+		}
+		if err := a.permits(acc.Level, need); err != nil {
+			return x, p, nil, err
+		}
+		if need > canRead && acc.Project.ArchivedAt != nil {
+			return x, p, nil, fail(409, "archived", "The project is archived")
 		}
 		if err := q.Share(ctx, "workspaces", acc.Project.WorkspaceID); err != nil {
 			return x, p, nil, err
