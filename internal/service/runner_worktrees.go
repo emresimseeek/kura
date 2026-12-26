@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/emresimseeek/kura/internal/github"
 	"github.com/emresimseeek/kura/internal/store"
 )
 
@@ -52,8 +53,9 @@ type PushWorktreeInput struct {
 
 // RunnerWorktreeActionResultInput is posted by the runner when an action finishes.
 type RunnerWorktreeActionResultInput struct {
-	OK     bool   `json:"ok"`
-	Detail string `json:"detail,omitempty"`
+	OK      bool   `json:"ok"`
+	Detail  string `json:"detail,omitempty"`
+	HeadSHA string `json:"head_sha,omitempty"`
 }
 
 // ListRunnerWorktreeActions returns recent worktree actions for a runner owned by a.
@@ -379,6 +381,10 @@ func (s *Service) RunnerWorktreeGitToken(ctx context.Context, ra RunnerActor, ac
 // RunnerWorktreeActionResult records completion of a runner worktree discard or push action.
 func (s *Service) RunnerWorktreeActionResult(ctx context.Context, ra RunnerActor, actionID string, in RunnerWorktreeActionResultInput) error {
 	detail, _ := line("Detail", in.Detail, 0, 240)
+	headSHA := strings.ToLower(strings.TrimSpace(in.HeadSHA))
+	if headSHA != "" && !github.CommitID.MatchString(headSHA) {
+		return invalid("head_sha must be a commit SHA")
+	}
 	return s.DB.Tx(ctx, func(q *store.Q) error {
 		if err := q.Lock(ctx, "runners", ra.RunnerID); err != nil {
 			return err
@@ -417,6 +423,14 @@ func (s *Service) RunnerWorktreeActionResult(ctx context.Context, ra RunnerActor
 			}
 			if err := q.Exec(ctx, `UPDATE agent_jobs SET unpushed_commits = NULL WHERE runner_id = ? AND branch = ? AND unpushed_commits IS NOT NULL`, ra.RunnerID, act.Branch); err != nil {
 				return err
+			}
+			if headSHA != "" && act.Action == "push" {
+				var latestJobID string
+				if err := q.Get(ctx, &latestJobID, `SELECT id FROM agent_jobs WHERE runner_id = ? AND branch = ? AND issue_id IS NOT NULL ORDER BY id DESC LIMIT 1`, ra.RunnerID, act.Branch); err == nil && latestJobID != "" {
+					if err := q.Exec(ctx, `UPDATE agent_jobs SET head_sha = ? WHERE id = ?`, headSHA, latestJobID); err != nil {
+						return err
+					}
+				}
 			}
 		}
 		return nil

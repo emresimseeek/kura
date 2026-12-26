@@ -583,6 +583,8 @@ export const issues: Translation<typeof english> = {
   "history.childrenDone": "Son açık alt issue bitti",
   "history.childrenDoneNot": "Son açık alt issue bitti ama bu issue açık kaldı. {reason}",
   "history.createdMany": "{actor} tek seferde {count} issue oluşturdu",
+  "history.branchDeleted":
+    "{actor}, {branch} branch'ini sildi. Son commit'i {commit} idi ve başka bir branch'te yok",
   "history.commentEdited": "{actor} bir yorumu düzenledi",
   "history.commentDeleted": "{actor} bir yorumu sildi",
   "history.threadResolved": "{actor} bir konuşmayı çözüldü olarak işaretledi",

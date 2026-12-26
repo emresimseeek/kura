@@ -412,6 +412,15 @@ func (s *Service) resolveJobRepo(ctx context.Context, q *store.Q, projectID, iss
 			return nil, "", "", err
 		}
 	}
+	if branch != "" {
+		if deleted, err := branchWasDeleted(ctx, q, issueID, rr.ID, branch); err != nil {
+			return nil, "", "", err
+		} else if deleted {
+			if branch, err = nextIssueBranchFor(ctx, q, issueID, issueK, rr.ID, rr.Private); err != nil {
+				return nil, "", "", err
+			}
+		}
+	}
 	if branch == "" {
 		if rr.Private {
 			branch = "kura/" + strings.ToLower(issueK)

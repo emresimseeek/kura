@@ -132,6 +132,20 @@ func (c *Client) UpdatePullBase(ctx context.Context, repo string, number int64, 
 	return out.detail(), err
 }
 
+// DeleteBranch removes refs/heads/{branch} in repo via DELETE /git/refs/heads/{branch}.
+func (c *Client) DeleteBranch(ctx context.Context, repo, branch string) error {
+	parts := strings.Split(branch, "/")
+	for i, part := range parts {
+		parts[i] = url.PathEscape(part)
+	}
+	target, err := path(repo, "/git/refs/heads/"+strings.Join(parts, "/"))
+	if err != nil {
+		return err
+	}
+	_, err = c.do(ctx, http.MethodDelete, target, "", nil, nil)
+	return err
+}
+
 // CommitParent identifies one parent commit.
 type CommitParent struct {
 	SHA string `json:"sha"`

@@ -72,6 +72,9 @@ func (s *Service) readChanges(ctx context.Context, v *gitVisit) (err error) {
 	if err := s.handleStackTransitions(ctx, v); err != nil {
 		return err
 	}
+	if err := s.deleteEndedBranches(ctx, v); err != nil {
+		return err
+	}
 	return s.checkAgentPulls(ctx, v)
 }
 

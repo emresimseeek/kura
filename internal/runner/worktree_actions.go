@@ -103,11 +103,12 @@ func (r *Runner) handleWorktreeActions(ctx context.Context, actions []WorktreeAc
 
 func (r *Runner) runWorktreeAction(ctx context.Context, act WorktreeAction) {
 	defer r.finishAuxOp()
-	report := func(ok bool, detail string) {
+	reportWith := func(ok bool, detail, headSHA string) {
 		detail = r.scrubRunnerToken(singleLine(detail, 240))
-		_ = r.client.ReportWorktreeAction(ctx, act.ID, WorktreeActionResult{OK: ok, Detail: detail})
+		_ = r.client.ReportWorktreeAction(ctx, act.ID, WorktreeActionResult{OK: ok, Detail: detail, HeadSHA: headSHA})
 		r.wakePoll()
 	}
+	report := func(ok bool, detail string) { reportWith(ok, detail, "") }
 	// The server sends an action again when it hears nothing about it.
 	if _, busy := r.worktreeActions.LoadOrStore(act.ID, true); busy {
 		return
@@ -223,7 +224,7 @@ func (r *Runner) runWorktreeAction(ctx context.Context, act WorktreeAction) {
 			list[key] = cur
 			return true
 		})
-		report(true, "Pushed "+rec.Branch+" ("+shortOID(res.HeadOID)+")")
+		reportWith(true, "Pushed "+rec.Branch+" ("+shortOID(res.HeadOID)+")", res.HeadOID)
 
 	default:
 		report(false, "Unknown worktree action")

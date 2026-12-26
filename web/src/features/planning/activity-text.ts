@@ -203,6 +203,8 @@ export function useActivityText(workspaceId: string): (entry: Happened) => strin
         return t("planning.activity.agentStopped", { actor, name: person(event.new_value) });
       case "issue.children_done":
         return t("planning.activity.childrenDone");
+      case "issue.branch_deleted":
+        return t("planning.activity.branchDeleted", { actor, name: event.old_value ?? "" });
       case "issue.planned":
         return t("planning.activity.createdMany", { actor, count: Number(event.new_value) });
       case "issue.merge_refused":

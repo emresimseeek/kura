@@ -2336,6 +2336,11 @@ func (s *Service) changeIssue(ctx context.Context, q *store.Q, a Actor, acc proj
 		if err := s.refreshBlockedJobs(ctx, q, is.ID); err != nil {
 			return err
 		}
+		if before.ResolvedAt == nil && is.ResolvedAt != nil {
+			if err := s.askGitReposForIssue(ctx, q, is.ID); err != nil {
+				return err
+			}
+		}
 	}
 	if repeats {
 		if err := s.repeatIssue(ctx, q, a, p, *is, *rule, day); err != nil {
@@ -2913,6 +2918,9 @@ func (s *Service) setDeleted(ctx context.Context, q *store.Q, a Actor, p Project
 		}
 		for _, id := range ids {
 			if err := s.stopIssueTimers(ctx, q, a, "issue_id = ?", id); err != nil {
+				return err
+			}
+			if err := s.askGitReposForIssue(ctx, q, id); err != nil {
 				return err
 			}
 		}

@@ -457,20 +457,22 @@ type Repo struct {
 	rights   map[string]string
 	noIssues bool
 
-	checkSuites    []*checkSuite
-	checkRuns      []*checkRun
-	workflowRuns   []*workflowRun
-	workflowJobs   []*workflowJob
-	logRedirect    bool
-	noSquash       bool
-	noMergeCommit  bool
-	noRebase       bool
-	noDrafts       bool
-	mergeStatus    int
-	mergeMsg       string
-	mergedMethod   map[int64]string
-	commitStatuses map[string]string
-	pullFiles      map[int64][]github.PullFile
+	checkSuites     []*checkSuite
+	checkRuns       []*checkRun
+	workflowRuns    []*workflowRun
+	workflowJobs    []*workflowJob
+	logRedirect     bool
+	noSquash        bool
+	noMergeCommit   bool
+	noRebase        bool
+	noDrafts        bool
+	mergeStatus     int
+	mergeMsg        string
+	deleteRefStatus int
+	deleteRefMsg    string
+	mergedMethod    map[int64]string
+	commitStatuses  map[string]string
+	pullFiles       map[int64][]github.PullFile
 }
 
 // SetPullFiles configures the files returned by GET /pulls/{number}/files.
@@ -525,6 +527,14 @@ func (r *Repo) SetMergeFailure(status int, msg string) {
 	defer r.f.mu.Unlock()
 	r.mergeStatus = status
 	r.mergeMsg = msg
+}
+
+// SetDeleteRefFailure makes DELETE /git/refs/heads/{branch} return status and message (0 clears it).
+func (r *Repo) SetDeleteRefFailure(status int, msg string) {
+	r.f.mu.Lock()
+	defer r.f.mu.Unlock()
+	r.deleteRefStatus = status
+	r.deleteRefMsg = msg
 }
 
 // SetCommitStatus sets a legacy combined commit status for sha (empty clears it).

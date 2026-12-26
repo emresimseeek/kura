@@ -422,6 +422,7 @@ export const planning = {
   "activity.planSentBack": "{actor} sent the plan back",
   "activity.planWithdrew": "{actor} took a plan back",
   "activity.agentStopped": "{actor} stopped {name}",
+  "activity.branchDeleted": "{actor} deleted the branch {name}",
   "activity.childrenDone": "The last open issue below it was finished",
   "activity.createdMany": {
     one: "{actor} created {count} issue in one go",

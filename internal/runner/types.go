@@ -95,8 +95,9 @@ type WorktreeAction struct {
 
 // WorktreeActionResult reports the outcome of a WorktreeAction.
 type WorktreeActionResult struct {
-	OK     bool   `json:"ok"`
-	Detail string `json:"detail,omitempty"`
+	OK      bool   `json:"ok"`
+	Detail  string `json:"detail,omitempty"`
+	HeadSHA string `json:"head_sha,omitempty"`
 }
 
 // GitAction requests a program-free git operation (such as following a moved default branch).
@@ -334,6 +335,7 @@ type EndRequest struct {
 	LinesAdded      *int64          `json:"lines_added,omitempty"`
 	LinesRemoved    *int64          `json:"lines_removed,omitempty"`
 	UnpushedCommits *int64          `json:"unpushed_commits,omitempty"`
+	HeadSHA         string          `json:"head_sha,omitempty"`
 }
 
 // GitTokenRequest is sent to POST /api/v1/runner/jobs/{id}/git.

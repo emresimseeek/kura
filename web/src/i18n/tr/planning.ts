@@ -387,6 +387,7 @@ export const planning: Translation<typeof english> = {
   "activity.planSentBack": "{actor} planı geri gönderdi",
   "activity.planWithdrew": "{actor} bir planını geri aldı",
   "activity.agentStopped": "{actor} durdurdu: {name}",
+  "activity.branchDeleted": "{actor}, {name} branch'ini sildi",
   "activity.childrenDone": "Altındaki son açık issue bitti",
   "activity.createdMany": "{actor} tek seferde {count} issue oluşturdu",
   "activity.agentRemoved": "{name} workspace'ten çıkarıldı",
