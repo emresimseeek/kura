@@ -477,12 +477,13 @@ func TestBuildPlacesSharedAcrossTwoManagers(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		t.Cleanup(cancel)
 		return &buildJobReg{
-			workKey: wk,
-			job:     Job{ID: id, Issue: JobIssue{ID: id, Key: wk}, Project: JobProject{ID: "proj-1", Key: "KUR"}, Repo: &JobRepo{Name: "org/app"}},
-			ctx:     ctx,
-			cancel:  cancel,
-			builds:  map[string]string{},
-			items:   map[string]*buildQueueItem{},
+			workKey:   wk,
+			outputDir: t.TempDir(),
+			job:       Job{ID: id, Issue: JobIssue{ID: id, Key: wk}, Project: JobProject{ID: "proj-1", Key: "KUR"}, Repo: &JobRepo{Name: "org/app"}},
+			ctx:       ctx,
+			cancel:    cancel,
+			builds:    map[string]string{},
+			items:     map[string]*buildQueueItem{},
 		}
 	}
 
@@ -783,5 +784,383 @@ func TestCrashRecoveryAfterSIGKILL(t *testing.T) {
 	raw, _ := json.Marshal(fs.steps[0])
 	if !strings.Contains(string(raw), "before") {
 		t.Fatalf("unexpected recovered step payload: %s", raw)
+	}
+}
+
+func TestJobStartsDuringGCAndSessionCleanup(t *testing.T) {
+	fs := newFakeServer(t, "kura_runner_wait")
+	cloneURL := startLocalGitRemote(t, fs.gitToken, "acme/gcwait")
+	dir := t.TempDir()
+	now := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
+
+	gcStarted := make(chan struct{}, 2)
+	prog := &fakeProgram{
+		name:   program.Codex,
+		status: program.Status{Version: "0.2.0", SignedIn: true},
+		onStart: func(ctx context.Context, spec program.Spec) (*fakeSession, error) {
+			s := newFakeSession("sess-wait")
+			gcStarted <- struct{}{}
+			go func() {
+				s.res = program.Result{Outcome: program.Done}
+				s.events <- program.Event{Kind: program.Turn, Title: "done"}
+				close(s.events)
+			}()
+			return s, nil
+		},
+	}
+
+	r, err := New(Options{
+		Dir:      dir,
+		Config:   Config{ServerURL: fs.srv.URL, Token: "kura_runner_wait", Name: "r"},
+		Programs: map[string]program.Program{program.Codex: prog},
+		Now:      func() time.Time { return now },
+		Log:      slog.New(slog.DiscardHandler),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tbl := ownerTableLockPath(r.stateDir)
+
+	// 1. Job arriving while git gc holds repo-use-<hash>.lock starts once gc finishes.
+	repoLock, ok, err := repo.AcquireOwnerLock(tbl, repoUseLockPath(r.stateDir, "acme/gcwait"), false)
+	if err != nil || !ok {
+		t.Fatalf("acquire repo-use lock: ok=%v err=%v", ok, err)
+	}
+	repoJob := Job{
+		ID:      "job-gc-wait",
+		Attempt: 1,
+		Key:     "kura_job_tok",
+		MCPURL:  fs.srv.URL + "/mcp",
+		Program: program.Codex,
+		Prompt:  "do work",
+		Issue:   JobIssue{ID: "iss-gc", Key: "KUR-GC", Title: "gc wait"},
+		Project: JobProject{ID: "proj-gc", Key: "KUR", Rights: RightsLocal},
+		Repo:    &JobRepo{Name: "acme/gcwait", CloneURL: cloneURL, DefaultBranch: "main", Branch: "kura/kur-gc"},
+	}
+	if !r.startJob(repoJob) {
+		repo.ReleaseOwnerLock(tbl, repoLock)
+		t.Fatal("startJob refused job arriving during gc")
+	}
+	select {
+	case <-gcStarted:
+		repo.ReleaseOwnerLock(tbl, repoLock)
+		t.Fatal("job started before gc released repo-use lock")
+	default:
+	}
+	repo.ReleaseOwnerLock(tbl, repoLock)
+	select {
+	case <-gcStarted:
+	case <-time.After(10 * time.Second):
+		t.Fatal("timed out waiting for job to start after gc released lock")
+	}
+	select {
+	case end := <-fs.endCh:
+		if end.Outcome != OutcomeDone {
+			t.Fatalf("expected job after gc to finish done, got %+v", end)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("timed out waiting for job after gc to end")
+	}
+
+	// 2. Job arriving while cleanupSessions holds proj-<hash>.lock starts once cleanup finishes.
+	projLock, ok, err := repo.AcquireOwnerLock(tbl, projLockPath(r.stateDir, "proj-sess"), false)
+	if err != nil || !ok {
+		t.Fatalf("acquire proj lock: ok=%v err=%v", ok, err)
+	}
+	sessJob := Job{
+		ID:      "job-sess-wait",
+		Attempt: 1,
+		Key:     "kura_job_tok",
+		MCPURL:  fs.srv.URL + "/mcp",
+		Program: program.Codex,
+		Prompt:  "talk",
+		Project: JobProject{ID: "proj-sess", Key: "SES", Rights: RightsLocal},
+	}
+	if !r.startJob(sessJob) {
+		repo.ReleaseOwnerLock(tbl, projLock)
+		t.Fatal("startJob refused job arriving during session cleanup")
+	}
+	select {
+	case <-gcStarted:
+		repo.ReleaseOwnerLock(tbl, projLock)
+		t.Fatal("job started before session cleanup released proj lock")
+	default:
+	}
+	repo.ReleaseOwnerLock(tbl, projLock)
+	select {
+	case <-gcStarted:
+	case <-time.After(10 * time.Second):
+		t.Fatal("timed out waiting for job to start after session cleanup released lock")
+	}
+	select {
+	case end := <-fs.endCh:
+		if end.Outcome != OutcomeDone {
+			t.Fatalf("expected job after session cleanup to finish done, got %+v", end)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("timed out waiting for job after session cleanup to end")
+	}
+	r.jobsWG.Wait()
+}
+
+func TestHandleIncomingJobReturnsFalseWhenRefused(t *testing.T) {
+	fs := newFakeServer(t, "kura_runner_refuse")
+	dir := t.TempDir()
+	r, err := New(Options{
+		Dir:      dir,
+		Config:   Config{ServerURL: fs.srv.URL, Token: "kura_runner_refuse", Name: "r"},
+		Programs: map[string]program.Program{program.Codex: &fakeProgram{name: program.Codex}},
+		Log:      slog.New(slog.DiscardHandler),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tbl := ownerTableLockPath(r.stateDir)
+	fl, ok, err := repo.AcquireOwnerLock(tbl, jobLockPath(r.stateDir, "job-owned-elsewhere"), false)
+	if err != nil || !ok {
+		t.Fatalf("acquire owner lock: ok=%v err=%v", ok, err)
+	}
+	defer repo.ReleaseOwnerLock(tbl, fl)
+
+	job := Job{
+		ID:      "job-owned-elsewhere",
+		Attempt: 1,
+		Key:     "kura_job_tok",
+		MCPURL:  fs.srv.URL + "/mcp",
+		Program: program.Codex,
+		Prompt:  "do work",
+		Project: JobProject{ID: "proj-1", Key: "KUR", Rights: RightsLocal},
+	}
+	if r.handleIncomingJob(context.Background(), job) {
+		t.Fatal("expected handleIncomingJob to return false when job is refused")
+	}
+	if r.applyPollResponse(context.Background(), PollResponse{Jobs: []Job{job}}) {
+		t.Fatal("expected applyPollResponse to return false when only job is refused")
+	}
+}
+
+func TestUpdateWorktreesStateHealsInvalidJSON(t *testing.T) {
+	dir := t.TempDir()
+	stateDir := filepath.Join(dir, "state")
+	if err := os.MkdirAll(stateDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	corrupt := []byte("{broken json")
+	if err := os.WriteFile(worktreesPath(stateDir), corrupt, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r, err := New(Options{
+		Dir:    dir,
+		Config: Config{ServerURL: "https://kura.example", Token: "tok", Name: "r"},
+		Log:    slog.New(slog.DiscardHandler),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := worktreeRecord{
+		IssueID: "iss-heal", IssueKey: "KUR-HEAL", WorktreeKey: "KUR-HEAL",
+		RepoName: "acme/app", Branch: "kura/kur-heal", DefaultBranch: "main",
+	}
+	r.saveWorktreeRecord(rec)
+
+	backupRaw, err := os.ReadFile(worktreesPath(stateDir) + ".corrupt")
+	if err != nil || string(backupRaw) != string(corrupt) {
+		t.Fatalf("expected corrupt worktrees.json moved aside, got %q err=%v", backupRaw, err)
+	}
+	wts, err := readWorktreesState(stateDir)
+	if err != nil || wts["KUR-HEAL"].IssueID != "iss-heal" {
+		t.Fatalf("expected healed worktrees.json with KUR-HEAL, got %+v err=%v", wts, err)
+	}
+}
+
+func TestDiskSettingsMemoryFallbackWhenSaveOrLockFails(t *testing.T) {
+	dir := t.TempDir()
+	cfg := Config{ServerURL: "https://kura.example", Token: "tok", Name: "r", BuildDiskLimitGB: 15}
+	r, err := New(Options{
+		Dir:    dir,
+		Config: cfg,
+		Log:    slog.New(slog.DiscardHandler),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.codexShareDir = filepath.Join(dir, "codex-share")
+	r.codexBinDir = filepath.Join(dir, "codex-bin")
+	ctx := context.Background()
+
+	// 1. Force disk_settings.json save failure with a directory in its place (fails even as root).
+	dsPath := diskSettingsStatePath(r.stateDir)
+	if err := os.Mkdir(dsPath, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ds := &DiskSettings{
+		BuildDiskLimitGB: intPtr(30),
+		CleanNow:         true,
+		CleanRequestID:   "clean-mem-1",
+	}
+	if !r.applyRemoteDiskSettings(ctx, ds) {
+		t.Fatal("expected first applyRemoteDiskSettings to report changed even when save fails")
+	}
+	if got := r.effectiveCfg().BuildDiskLimitGB; got != 30 {
+		t.Fatalf("expected effectiveCfg to keep in-memory BuildDiskLimitGB=30 after failed save, got %d", got)
+	}
+	if r.applyRemoteDiskSettings(ctx, ds) {
+		t.Fatal("expected repeated CleanRequestID deduped in memory after failed save")
+	}
+	if !r.applyRemoteCheckRequest(ctx, true, "check-mem-1") {
+		t.Fatal("expected first check request accepted when save fails")
+	}
+	if r.applyRemoteCheckRequest(ctx, true, "check-mem-1") {
+		t.Fatal("expected repeated CheckRequestID deduped in memory after failed save")
+	}
+
+	// Remove the blocker: the next call flushes the dirty memory state to disk.
+	if err := os.Remove(dsPath); err != nil {
+		t.Fatal(err)
+	}
+	if r.applyRemoteDiskSettings(ctx, ds) {
+		t.Fatal("expected already-applied settings and clean ID not to re-trigger on flush")
+	}
+	reloaded, err := New(Options{Dir: dir, Config: cfg, Log: slog.New(slog.DiscardHandler)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := reloaded.effectiveCfg().BuildDiskLimitGB; got != 30 {
+		t.Fatalf("expected flushed BuildDiskLimitGB=30 after reload, got %d", got)
+	}
+	if reloaded.applyRemoteDiskSettings(ctx, ds) {
+		t.Fatal("expected flushed CleanRequestID persisted across reload")
+	}
+	if reloaded.applyRemoteCheckRequest(ctx, true, "check-mem-1") {
+		t.Fatal("expected flushed CheckRequestID persisted across reload")
+	}
+
+	// 2. Force file lock failure with a directory at the lock path (fails even as root).
+	lockPath := stateFileLockPath(r.stateDir, "disk-settings")
+	_ = os.Remove(lockPath)
+	if err := os.MkdirAll(lockPath, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Remove(lockPath)
+	dsLock := &DiskSettings{
+		BuildDiskLimitGB: intPtr(45),
+		CleanNow:         true,
+		CleanRequestID:   "clean-lock-1",
+	}
+	if !r.applyRemoteDiskSettings(ctx, dsLock) {
+		t.Fatal("expected applyRemoteDiskSettings to apply in memory when lock fails")
+	}
+	if got := r.effectiveCfg().BuildDiskLimitGB; got != 45 {
+		t.Fatalf("expected effectiveCfg to keep BuildDiskLimitGB=45 when lock fails, got %d", got)
+	}
+	if r.applyRemoteDiskSettings(ctx, dsLock) {
+		t.Fatal("expected repeated CleanRequestID deduped in memory when lock fails")
+	}
+}
+
+func TestStartJobFailureKeepsOrphanFlushLock(t *testing.T) {
+	fsA := newFakeServer(t, "kura_runner_orphan")
+	fsB := newFakeServer(t, "kura_runner_orphan")
+	dir := t.TempDir()
+	rA, err := New(Options{
+		Dir:      dir,
+		Config:   Config{ServerURL: fsA.srv.URL, Token: "kura_runner_orphan", Name: "rA"},
+		Programs: map[string]program.Program{program.Codex: &fakeProgram{name: program.Codex}},
+		Log:      slog.New(slog.DiscardHandler),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rB, err := New(Options{
+		Dir:      dir,
+		Config:   Config{ServerURL: fsB.srv.URL, Token: "kura_runner_orphan", Name: "rB"},
+		Programs: map[string]program.Program{program.Codex: &fakeProgram{name: program.Codex}},
+		Log:      slog.New(slog.DiscardHandler),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const jobID = "job-orphan-keep"
+	if err := saveJobState(rA.stateDir, jobState{JobID: jobID, Attempt: 1, IssueKey: "KUR-ORP", NextSeq: 2}); err != nil {
+		t.Fatal(err)
+	}
+	spPath, _ := jobSpoolPath(rA.stateDir, jobID)
+	if err := os.WriteFile(spPath, []byte(`{"seq":1,"kind":"status","title":"orphan","body":"keep","at":1}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	spool, _, err := newStepSpool(spPath, 1<<20, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := rA.acquireOwnedJobLock(jobID, false); !ok {
+		t.Fatal("failed to acquire orphan job lock on rA")
+	}
+	t.Cleanup(func() { rA.releaseAllOwnedJobs() })
+	rA.mu.Lock()
+	rA.orphanFlush[jobID] = &pendingEnd{jobID: jobID, attempt: 1, state: jobState{JobID: jobID, Attempt: 1}, spool: spool}
+	rA.mu.Unlock()
+
+	job := Job{
+		ID:      jobID,
+		Attempt: 2,
+		Key:     "kura_job_tok",
+		MCPURL:  fsA.srv.URL + "/mcp",
+		Program: program.Codex,
+		Prompt:  "resume",
+		Issue:   JobIssue{ID: "iss-orp", Key: "KUR-ORP", Title: "orphan"},
+		Project: JobProject{ID: "proj-orp", Key: "KUR", Rights: RightsLocal},
+	}
+	assertStillLocked := func(stage string) {
+		t.Helper()
+		rB.recoverState(context.Background())
+		if _, err := os.Stat(filepath.Join(rA.stateDir, jobID+".json")); err != nil {
+			t.Fatalf("%s: rB removed orphan state file: %v", stage, err)
+		}
+		if _, err := os.Stat(spPath); err != nil {
+			t.Fatalf("%s: rB removed orphan spool file: %v", stage, err)
+		}
+		if fl, ok, err := repo.AcquireOwnerLock(ownerTableLockPath(rA.stateDir), jobLockPath(rA.stateDir, jobID), false); err != nil || ok {
+			repo.ReleaseOwnerLock(ownerTableLockPath(rA.stateDir), fl)
+			t.Fatalf("%s: orphan job lock was released (ok=%v err=%v)", stage, ok, err)
+		}
+	}
+
+	// 1. reserveJob fails.
+	rA.wtMu.Lock()
+	rA.inUseIssues[jobIssueLockKey(job)] = "other-job"
+	rA.wtMu.Unlock()
+	if rA.startJob(job) {
+		t.Fatal("expected startJob to fail when issue is in use")
+	}
+	assertStillLocked("reserveJob failure")
+	rA.wtMu.Lock()
+	delete(rA.inUseIssues, jobIssueLockKey(job))
+	rA.wtMu.Unlock()
+
+	// 2. newRunningJob fails (invalid attempt <= 0).
+	badAttempt := job
+	badAttempt.Attempt = 0
+	if rA.startJob(badAttempt) {
+		t.Fatal("expected startJob to fail when newRunningJob rejects attempt 0")
+	}
+	assertStillLocked("newRunningJob failure")
+
+	// 3. shuttingDown fails after newRunningJob succeeds.
+	rA.mu.Lock()
+	rA.shuttingDown = true
+	rA.mu.Unlock()
+	if rA.startJob(job) {
+		t.Fatal("expected startJob to fail while shutting down")
+	}
+	assertStillLocked("shuttingDown failure")
+	rA.mu.Lock()
+	rA.shuttingDown = false
+	rA.mu.Unlock()
+
+	fsB.mu.Lock()
+	bSteps, bEnds := len(fsB.steps), len(fsB.ends)
+	fsB.mu.Unlock()
+	if bSteps != 0 || bEnds != 0 {
+		t.Fatalf("rB must not flush orphan owned by rA: steps=%d ends=%d", bSteps, bEnds)
 	}
 }

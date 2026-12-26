@@ -123,3 +123,64 @@ func TestBuildSyncSnapshotAndHostileApply(t *testing.T) {
 		t.Fatalf("HashBlob mismatch: got %q want %q err=%v", wantOID, afterIgn["main.go"].OID, err)
 	}
 }
+
+func TestSnapshotWorktreeRecoversStaleIndexLock(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	base := t.TempDir()
+	mgr, err := NewManager(filepath.Join(base, "repos"), filepath.Join(base, "work"), filepath.Join(base, "sync"))
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	repoName := "org/app"
+	repoPath, err := mgr.repoPath(repoName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(repoPath, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := mgr.gitRun(ctx, gitOpts{emptyHome: mgr.emptyHome}, "init", "--bare", repoPath); err != nil {
+		t.Fatalf("git init bare: %v", err)
+	}
+	wtPath, err := mgr.WorktreePath("KUR-LOCK")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(wtPath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wtPath, "a.txt"), []byte("ok\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	idxFile, err := mgr.snapshotIndexPath(repoName, "KUR-LOCK")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lockFile := idxFile + ".lock"
+	if err := os.WriteFile(lockFile, []byte("stale"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	_, entries, err := mgr.SnapshotWorktree(ctx, repoName, "KUR-LOCK")
+	if err != nil {
+		t.Fatalf("SnapshotWorktree with stale .idx.lock: %v", err)
+	}
+	if entries["a.txt"].OID == "" {
+		t.Fatalf("expected a.txt in snapshot, got %+v", entries)
+	}
+	if _, err := os.Stat(lockFile); !os.IsNotExist(err) {
+		t.Fatalf("expected stale .idx.lock removed, err=%v", err)
+	}
+
+	if err := os.WriteFile(lockFile, []byte("stale2"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mgr.RemoveSnapshotIndex(repoName, "KUR-LOCK")
+	if _, err := os.Stat(idxFile); !os.IsNotExist(err) {
+		t.Fatalf("expected .idx removed, err=%v", err)
+	}
+	if _, err := os.Stat(lockFile); !os.IsNotExist(err) {
+		t.Fatalf("expected .idx.lock removed by RemoveSnapshotIndex, err=%v", err)
+	}
+}

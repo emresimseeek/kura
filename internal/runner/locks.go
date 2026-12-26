@@ -1,15 +1,65 @@
 package runner
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"time"
 
 	"github.com/emresimseeek/kura/internal/buildproto"
 	"github.com/emresimseeek/kura/internal/runner/repo"
 )
+
+const ownerLockWaitInterval = 20 * time.Millisecond
+
+func waitOwnerLock(ctx context.Context, tableLockPath, lockPath string, shared bool) (*repo.FileLock, error) {
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		fl, ok, err := repo.AcquireOwnerLock(tableLockPath, lockPath, shared)
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			return fl, nil
+		}
+		timer := time.NewTimer(ownerLockWaitInterval)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return nil, ctx.Err()
+		case <-timer.C:
+		}
+	}
+}
+
+func waitSharedFileLock(ctx context.Context, lockPath string) (*repo.FileLock, error) {
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		fl, ok, err := repo.TryLockFileShared(lockPath)
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			return fl, nil
+		}
+		timer := time.NewTimer(ownerLockWaitInterval)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return nil, ctx.Err()
+		case <-timer.C:
+		}
+	}
+}
 
 func locksDir(stateDir string) string {
 	return filepath.Join(stateDir, "locks")
@@ -165,7 +215,13 @@ func updateWorktreesState(stateDir string, fn func(map[string]worktreeRecord) bo
 	var out map[string]worktreeRecord
 	err := repo.WithFileLock(stateFileLockPath(stateDir, "worktrees"), func() error {
 		cur, loadErr := loadWorktrees(stateDir)
-		if loadErr != nil && !os.IsNotExist(loadErr) {
+		if errors.Is(loadErr, errWorktreesInvalidJSON) {
+			// Move damaged JSON aside under the lock so subsequent updates heal instead of failing forever.
+			backup := worktreesPath(stateDir) + ".corrupt"
+			_ = os.Remove(backup)
+			_ = os.Rename(worktreesPath(stateDir), backup)
+			cur = make(map[string]worktreeRecord)
+		} else if loadErr != nil && !os.IsNotExist(loadErr) {
 			return loadErr
 		}
 		if cur == nil {
@@ -228,30 +284,95 @@ func saveBuildCopies(stateDir string, st map[string]buildCopyState) error {
 	return writeFileAtomic(buildCopiesPath(stateDir), raw, 0o600)
 }
 
-func readDiskSettingsStateLocked(stateDir string) diskSettingsState {
-	var out diskSettingsState
-	err := repo.WithFileLock(stateFileLockPath(stateDir, "disk-settings"), func() error {
-		out = loadDiskSettingsState(stateDir)
+func mergeSeenIDs(diskIDs, memIDs []string) []string {
+	if len(diskIDs) == 0 && len(memIDs) == 0 {
 		return nil
-	})
-	if err != nil {
-		return loadDiskSettingsState(stateDir)
+	}
+	out := make([]string, 0, len(diskIDs)+len(memIDs))
+	for _, id := range diskIDs {
+		if !slices.Contains(out, id) {
+			out = append(out, id)
+		}
+	}
+	for _, id := range memIDs {
+		if !slices.Contains(out, id) {
+			out = append(out, id)
+		}
+	}
+	if len(out) > maxSeenCleanIDs {
+		out = out[len(out)-maxSeenCleanIDs:]
 	}
 	return out
 }
 
-func updateDiskSettingsState(stateDir string, fn func(*diskSettingsState) bool) (diskSettingsState, error) {
+func mergeDiskSettingsState(disk, mem diskSettingsState) diskSettingsState {
+	out := disk
+	if mem.HasRemote {
+		out.HasRemote = true
+		out.Remote = mem.Remote
+	}
+	out.SeenCleanIDs = mergeSeenIDs(disk.SeenCleanIDs, mem.SeenCleanIDs)
+	out.SeenCheckIDs = mergeSeenIDs(disk.SeenCheckIDs, mem.SeenCheckIDs)
+	return out
+}
+
+func readDiskSettingsStateLockedErr(stateDir string) (diskSettingsState, error) {
 	var out diskSettingsState
 	err := repo.WithFileLock(stateFileLockPath(stateDir, "disk-settings"), func() error {
-		st := loadDiskSettingsState(stateDir)
-		changed := fn(&st)
-		out = st
-		if !changed {
-			return nil
-		}
-		return saveDiskSettingsState(stateDir, st)
+		var loadErr error
+		out, loadErr = loadDiskSettingsStateErr(stateDir)
+		return loadErr
 	})
 	return out, err
+}
+
+func readDiskSettingsStateLocked(stateDir string) diskSettingsState {
+	st, err := readDiskSettingsStateLockedErr(stateDir)
+	if err != nil {
+		return loadDiskSettingsState(stateDir)
+	}
+	return st
+}
+
+func updateDiskSettingsStateWithFallback(stateDir string, mem diskSettingsState, memDirty bool, fn func(*diskSettingsState) bool) (diskSettingsState, bool, error) {
+	var out diskSettingsState
+	var dirty bool
+	var saveErr error
+	lockErr := repo.WithFileLock(stateFileLockPath(stateDir, "disk-settings"), func() error {
+		st, loadErr := loadDiskSettingsStateErr(stateDir)
+		if loadErr != nil {
+			st = mem
+			dirty = true
+		} else if memDirty {
+			st = mergeDiskSettingsState(st, mem)
+			dirty = true
+		}
+		changed := fn(&st)
+		out = st
+		if !changed && !dirty {
+			return nil
+		}
+		if err := saveDiskSettingsState(stateDir, st); err != nil {
+			dirty = true
+			saveErr = err
+			return err
+		}
+		dirty = false
+		return nil
+	})
+	if lockErr != nil && saveErr == nil {
+		// The lock itself failed (for example, on a full disk). Apply the change
+		// in memory so limits stay active and clean/check requests still run once.
+		st := mem
+		fn(&st)
+		return st, true, lockErr
+	}
+	return out, dirty, lockErr
+}
+
+func updateDiskSettingsState(stateDir string, fn func(*diskSettingsState) bool) (diskSettingsState, error) {
+	st, _, err := updateDiskSettingsStateWithFallback(stateDir, diskSettingsState{}, false, fn)
+	return st, err
 }
 
 func readRepoGCStateLocked(stateDir string) map[string]int64 {

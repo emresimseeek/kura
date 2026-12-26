@@ -117,12 +117,13 @@ type Runner struct {
 	gcRunning         atomic.Bool
 	cleanNowRunning   atomic.Bool
 
-	diskSettingsMu sync.Mutex
-	diskSettings   diskSettingsState
-	repoGCMu       sync.Mutex
-	repoGC         map[string]int64
-	codexShareDir  string
-	codexBinDir    string
+	diskSettingsMu    sync.Mutex
+	diskSettings      diskSettingsState
+	diskSettingsDirty bool
+	repoGCMu          sync.Mutex
+	repoGC            map[string]int64
+	codexShareDir     string
+	codexBinDir       string
 
 	mu           sync.Mutex
 	maxJobs      int
@@ -723,21 +724,21 @@ func (r *Runner) handleIncomingJob(ctx context.Context, job Job) bool {
 		if job.Attempt <= cur.job.Attempt {
 			r.mu.Unlock()
 			if supersededPE {
-				r.releaseOwnedJobLock(job.ID)
+				r.releaseOwnedJobLockIfUnused(job.ID)
 			}
 			return false
 		}
 		if r.pendingStart[job.ID] >= job.Attempt {
 			r.mu.Unlock()
 			if supersededPE {
-				r.releaseOwnedJobLock(job.ID)
+				r.releaseOwnedJobLockIfUnused(job.ID)
 			}
 			return false
 		}
 		r.pendingStart[job.ID] = job.Attempt
 		r.mu.Unlock()
 		if supersededPE {
-			r.releaseOwnedJobLock(job.ID)
+			r.releaseOwnedJobLockIfUnused(job.ID)
 		}
 		cur.requestStop(stopOldAttempt, "superseded by newer attempt")
 		r.jobsWG.Add(1)
@@ -758,11 +759,11 @@ func (r *Runner) handleIncomingJob(ctx context.Context, job Job) bool {
 		return true
 	}
 	r.mu.Unlock()
-	if !r.startJob(job) && supersededPE {
-		r.releaseOwnedJobLock(job.ID)
-		return false
+	started := r.startJob(job)
+	if !started && supersededPE {
+		r.releaseOwnedJobLockIfUnused(job.ID)
 	}
-	return true
+	return started
 }
 
 func (r *Runner) releaseProcessLock() {
@@ -778,26 +779,35 @@ func (r *Runner) releaseProcessLock() {
 	}
 }
 
-func (r *Runner) acquireOwnedJobLock(jobID string, reuseExisting bool) bool {
+func (r *Runner) acquireOwnedJobLock(jobID string, reuseExisting bool) (acquired, ok bool) {
 	r.ownerMu.Lock()
 	if r.ownedJobs[jobID] != nil {
 		r.ownerMu.Unlock()
-		return reuseExisting
+		return false, reuseExisting
 	}
 	r.ownerMu.Unlock()
-	fl, ok, err := repo.AcquireOwnerLock(ownerTableLockPath(r.stateDir), jobLockPath(r.stateDir, jobID), false)
-	if err != nil || !ok {
-		return false
+	fl, got, err := repo.AcquireOwnerLock(ownerTableLockPath(r.stateDir), jobLockPath(r.stateDir, jobID), false)
+	if err != nil || !got {
+		return false, false
 	}
 	r.ownerMu.Lock()
 	if r.ownedJobs[jobID] != nil {
 		r.ownerMu.Unlock()
 		repo.ReleaseOwnerLock(ownerTableLockPath(r.stateDir), fl)
-		return reuseExisting
+		return false, reuseExisting
 	}
 	r.ownedJobs[jobID] = fl
 	r.ownerMu.Unlock()
-	return true
+	return true, true
+}
+
+func (r *Runner) releaseOwnedJobLockIfUnused(jobID string) {
+	r.mu.Lock()
+	unused := r.active[jobID] == nil && r.pendingEnds[jobID] == nil && r.orphanFlush[jobID] == nil
+	r.mu.Unlock()
+	if unused {
+		r.releaseOwnedJobLock(jobID)
+	}
 }
 
 func (r *Runner) releaseOwnedJobLock(jobID string) {
@@ -967,7 +977,7 @@ func (r *Runner) releaseJob(issueKey, wtKey, jobID string) {
 	}
 }
 
-func (r *Runner) acquireJobResourceLocks(job Job) (repoLock, projLock, codexPending *repo.FileLock, ok bool) {
+func (r *Runner) acquireJobResourceLocks(ctx context.Context, job Job) (repoLock, projLock, codexPending *repo.FileLock, err error) {
 	tbl := ownerTableLockPath(r.stateDir)
 	release := func() {
 		if codexPending != nil {
@@ -981,30 +991,30 @@ func (r *Runner) acquireJobResourceLocks(job Job) (repoLock, projLock, codexPend
 		}
 	}
 	if job.Repo != nil && job.Repo.Name != "" {
-		fl, got, err := repo.AcquireOwnerLock(tbl, repoUseLockPath(r.stateDir, job.Repo.Name), true)
-		if err != nil || !got {
+		fl, lockErr := waitOwnerLock(ctx, tbl, repoUseLockPath(r.stateDir, job.Repo.Name), true)
+		if lockErr != nil {
 			release()
-			return nil, nil, nil, false
+			return nil, nil, nil, lockErr
 		}
 		repoLock = fl
 	}
 	if projID := program.SessionProjectID(job.Project.ID, job.Project.Key); projID != "" {
-		fl, got, err := repo.AcquireOwnerLock(tbl, projLockPath(r.stateDir, projID), true)
-		if err != nil || !got {
+		fl, lockErr := waitOwnerLock(ctx, tbl, projLockPath(r.stateDir, projID), true)
+		if lockErr != nil {
 			release()
-			return nil, nil, nil, false
+			return nil, nil, nil, lockErr
 		}
 		projLock = fl
 	}
 	if job.Program == program.Codex {
-		fl, err := repo.LockFileShared(codexPendingLockPath(r.stateDir))
-		if err != nil {
+		fl, lockErr := waitSharedFileLock(ctx, codexPendingLockPath(r.stateDir))
+		if lockErr != nil {
 			release()
-			return nil, nil, nil, false
+			return nil, nil, nil, lockErr
 		}
 		codexPending = fl
 	}
-	return repoLock, projLock, codexPending, true
+	return repoLock, projLock, codexPending, nil
 }
 
 func (r *Runner) startJob(job Job) bool {
@@ -1026,55 +1036,41 @@ func (r *Runner) startJob(job Job) bool {
 		return false
 	}
 	// Reuse the job lock when taking over our own orphanFlush or superseded pendingEnd.
-	if !r.acquireOwnedJobLock(job.ID, hasOrphan || r.hasOwnedJobLock(job.ID)) {
+	acquired, ok := r.acquireOwnedJobLock(job.ID, hasOrphan || r.hasOwnedJobLock(job.ID))
+	if !ok {
 		r.log.Warn("refusing job already owned by another runner process", "job", job.ID)
 		return false
 	}
-	if !r.reserveJob(ctx, issueKey, wtKey, job.ID) {
-		r.releaseOwnedJobLock(job.ID)
-		return false
+	releaseIfUnused := func() {
+		if acquired {
+			r.releaseOwnedJobLockIfUnused(job.ID)
+		}
 	}
-	repoLock, projLock, codexPending, gotRes := r.acquireJobResourceLocks(job)
-	if !gotRes {
-		r.releaseJob(issueKey, wtKey, job.ID)
-		r.releaseOwnedJobLock(job.ID)
-		r.log.Warn("could not lock job resources for start", "job", job.ID)
+	if !r.reserveJob(ctx, issueKey, wtKey, job.ID) {
+		releaseIfUnused()
 		return false
 	}
 
 	prog := r.programs[job.Program]
 	rj, err := newRunningJob(r, job, prog)
 	if err != nil {
-		if codexPending != nil {
-			codexPending.Unlock()
-		}
-		tbl := ownerTableLockPath(r.stateDir)
-		repo.ReleaseOwnerLock(tbl, projLock)
-		repo.ReleaseOwnerLock(tbl, repoLock)
 		r.releaseJob(issueKey, wtKey, job.ID)
-		r.releaseOwnedJobLock(job.ID)
+		releaseIfUnused()
 		r.log.Error("cannot initialize job", "job", job.ID, "err", r.scrubRunnerToken(err.Error()))
 		return false
 	}
-	rj.ownerMu.Lock()
-	rj.repoUseLock = repoLock
-	rj.projLock = projLock
-	rj.codexPendingLock = codexPending
-	rj.ownerMu.Unlock()
 
 	r.mu.Lock()
 	if r.shuttingDown || r.replaced {
 		r.mu.Unlock()
-		rj.releaseResourceLocks()
 		r.releaseJob(issueKey, wtKey, job.ID)
-		r.releaseOwnedJobLock(job.ID)
+		releaseIfUnused()
 		return false
 	}
 	if _, exists := r.active[job.ID]; exists {
 		r.mu.Unlock()
-		rj.releaseResourceLocks()
 		r.releaseJob(issueKey, wtKey, job.ID)
-		r.releaseOwnedJobLock(job.ID)
+		releaseIfUnused()
 		return false
 	}
 	r.active[job.ID] = rj
@@ -1438,9 +1434,16 @@ const (
 )
 
 func (r *Runner) effectiveCfg() Config {
-	st := readDiskSettingsStateLocked(r.stateDir)
 	r.diskSettingsMu.Lock()
-	r.diskSettings = st
+	st, err := readDiskSettingsStateLockedErr(r.stateDir)
+	if err != nil {
+		st = r.diskSettings
+	} else if r.diskSettingsDirty {
+		st = mergeDiskSettingsState(st, r.diskSettings)
+		r.diskSettings = st
+	} else {
+		r.diskSettings = st
+	}
 	r.diskSettingsMu.Unlock()
 	if !st.HasRemote {
 		return r.cfg
@@ -1459,7 +1462,8 @@ func (r *Runner) applyRemoteDiskSettings(ctx context.Context, ds *DiskSettings) 
 	}
 
 	var limitsChanged, triggerClean bool
-	stCopy, err := updateDiskSettingsState(r.stateDir, func(st *diskSettingsState) bool {
+	r.diskSettingsMu.Lock()
+	stCopy, dirty, err := updateDiskSettingsStateWithFallback(r.stateDir, r.diskSettings, r.diskSettingsDirty, func(st *diskSettingsState) bool {
 		limitsChanged = !st.HasRemote || !diskSettingsLimitsEqual(st.Remote, clean)
 		st.Remote = clean
 		st.HasRemote = true
@@ -1474,12 +1478,12 @@ func (r *Runner) applyRemoteDiskSettings(ctx context.Context, ds *DiskSettings) 
 		}
 		return limitsChanged || triggerClean
 	})
+	r.diskSettings = stCopy
+	r.diskSettingsDirty = dirty
+	r.diskSettingsMu.Unlock()
 	if err != nil {
 		r.log.Warn("could not save server disk settings", "err", err)
 	}
-	r.diskSettingsMu.Lock()
-	r.diskSettings = stCopy
-	r.diskSettingsMu.Unlock()
 
 	if limitsChanged {
 		if r.runCtx != nil {
@@ -1511,7 +1515,8 @@ func (r *Runner) applyRemoteCheckRequest(ctx context.Context, checkNow bool, che
 		return false
 	}
 	var added bool
-	stCopy, err := updateDiskSettingsState(r.stateDir, func(st *diskSettingsState) bool {
+	r.diskSettingsMu.Lock()
+	stCopy, dirty, err := updateDiskSettingsStateWithFallback(r.stateDir, r.diskSettings, r.diskSettingsDirty, func(st *diskSettingsState) bool {
 		if slices.Contains(st.SeenCheckIDs, checkID) {
 			return false
 		}
@@ -1522,12 +1527,12 @@ func (r *Runner) applyRemoteCheckRequest(ctx context.Context, checkNow bool, che
 		added = true
 		return true
 	})
+	r.diskSettings = stCopy
+	r.diskSettingsDirty = dirty
+	r.diskSettingsMu.Unlock()
 	if err != nil {
 		r.log.Warn("could not save program check request state", "err", err)
 	}
-	r.diskSettingsMu.Lock()
-	r.diskSettings = stCopy
-	r.diskSettingsMu.Unlock()
 	if !added {
 		return false
 	}
@@ -1974,7 +1979,7 @@ func (r *Runner) recoverState(ctx context.Context) {
 		return
 	}
 	for _, st := range states {
-		if !r.acquireOwnedJobLock(st.JobID, false) {
+		if _, ok := r.acquireOwnedJobLock(st.JobID, false); !ok {
 			continue
 		}
 		cur, exists, err := loadJobState(r.stateDir, st.JobID)

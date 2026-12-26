@@ -765,7 +765,6 @@ func (j *runningJob) execute(jobDir string) (EndRequest, bool) {
 		return endReq, false
 	}
 
-	workDir := filepath.Join(jobDir, "work")
 	if j.job.Repo != nil {
 		if err := repo.ValidateRepoName(j.job.Repo.Name); err != nil {
 			endReq.Detail = err.Error()
@@ -782,7 +781,29 @@ func (j *runningJob) execute(jobDir string) (EndRequest, bool) {
 			j.recordStep(StepError, "Invalid branch", endReq.Detail, j.runner.now(), 0)
 			return endReq, false
 		}
+	}
 
+	// Wait here instead of in startJob so GC or session cleanup never stalls the poll loop.
+	repoLock, projLock, codexPending, lockErr := j.runner.acquireJobResourceLocks(j.ctx, j.job)
+	if lockErr != nil {
+		if reason, detail := j.stopInfo(); reason != stopNone {
+			return j.stoppedEnd(reason, detail), reason == stopShutdown || reason == stopReplaced
+		}
+		endReq.Detail = "cannot lock job resources: " + j.redactor.Scrub(lockErr.Error())
+		j.recordStep(StepError, "Job setup failed", endReq.Detail, j.runner.now(), 0)
+		return endReq, false
+	}
+	j.ownerMu.Lock()
+	j.repoUseLock = repoLock
+	j.projLock = projLock
+	j.codexPendingLock = codexPending
+	j.ownerMu.Unlock()
+	if reason, detail := j.stopInfo(); reason != stopNone {
+		return j.stoppedEnd(reason, detail), reason == stopShutdown || reason == stopReplaced
+	}
+
+	workDir := filepath.Join(jobDir, "work")
+	if j.job.Repo != nil {
 		j.runner.ensureDiskRoom()
 
 		j.recordStep(StepStatus, "Preparing repository", j.job.Repo.Name+" ("+j.job.Repo.Branch+")", j.runner.now(), 0)

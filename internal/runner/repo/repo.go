@@ -661,7 +661,7 @@ func (m *Manager) handleMismatchedWorktree(ctx context.Context, workRoot *os.Roo
 		}
 		m.removeWorktreeMeta(wtKey)
 		if meta.RepoName != "" {
-			m.removeSnapshotIndex(meta.RepoName, wtKey)
+			m.RemoveSnapshotIndex(meta.RepoName, wtKey)
 		}
 		return nil, nil
 	}
@@ -675,7 +675,7 @@ func (m *Manager) handleMismatchedWorktree(ctx context.Context, workRoot *os.Roo
 	}
 	m.removeWorktreeMeta(wtKey)
 	if meta.RepoName != "" {
-		m.removeSnapshotIndex(meta.RepoName, wtKey)
+		m.RemoveSnapshotIndex(meta.RepoName, wtKey)
 	}
 	asideSize, _ := DirSize(filepath.Join(m.WorkDir, asideKey))
 	dispMeta := meta
