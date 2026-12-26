@@ -150,6 +150,8 @@ var extra = map[string]map[string]any{
 	"save_filter": {"project": "NOVA", "name": "Mine"}, "save_page_template": {"project": "NOVA", "name": "Meeting"},
 	"watch": {"task_id": "NOVA-1"}, "restore_item": {"task_id": "NOVA-1"}, "prepare_upload": {"task_id": "NOVA-1"},
 	"mark_notifications_read": {"all": true},
+	// These take a question or a task, so the schema asks for neither.
+	"get_task": {"task_id": "NOVA-1"}, "ask_question": {"task_id": "NOVA-1"}, "answer_question": {"task_id": "NOVA-1"}, "decide_plan": {"task_id": "NOVA-1"},
 }
 
 func (w *world) argsFor(tool *sdk.Tool) map[string]any {

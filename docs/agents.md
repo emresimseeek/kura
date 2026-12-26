@@ -362,7 +362,7 @@ project when an agent or nobody reported it. Pass `to` on `ask_question`, or on 
 - A webhook for the agent is called when the answer is there, see "Wake an agent". It can start a new session.
 - A task has one open holding question. `withdraw` takes yours back (pass `question_id` for a standalone question).
 - When somebody takes the task back or finishes it, holding questions (and all open questions on finish) are `closed`, keeping `closed_reason`.
-- A connected program or non-confined chat job of the person a question or plan waits for may answer or decide on their behalf (including `for_person` questions and `plan_person` plans), and an agent above may answer `for_person` questions for its own owner (`plan_person` stays closed to agents above). Use `ask_back: true` on `answer_question` to append a follow-up text and turn the question back (up to 10 agent texts).
+- A connected program or non-confined chat job of the person a question or plan waits for may answer or decide on their behalf (including `for_person` questions and `plan_person` plans), and an agent above may answer `for_person` questions for its own owner (`plan_person` stays closed to agents above). Use `ask_back: true` on `answer_question` to append a follow-up text and turn the question back (up to 10 agent texts). When your own question was asked back (`waits_for_asker`), `answer_question` is your reply: it turns the question round again and never ends it, with or without `ask_back`.
 
 **A plan before you begin**
 

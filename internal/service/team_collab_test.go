@@ -289,6 +289,8 @@ func TestAnswerQuestionRightsAndCorrection(t *testing.T) {
 		qForOther := q
 		qForOther.ForPerson = true
 		qForOther.ToUserID = &otherPerson.UserID
+		// For whom a question waits is read from the database.
+		setTo := func(to *string) { e.sql(`UPDATE questions SET to_user = ? WHERE id = ?`, to, q.ID) }
 
 		cases := []struct {
 			name string
@@ -310,12 +312,15 @@ func TestAnswerQuestionRightsAndCorrection(t *testing.T) {
 			{"for_person_other_person", aboveKey, e.p.Project, is.Issue, qForOther, false},
 		}
 		for _, tc := range cases {
+			setTo(tc.q.ToUserID)
 			got, err := mayAnswerQuestion(ctx, e.DB.Q(), tc.a, tc.p, tc.is, tc.q)
 			e.ok(err)
 			if got != tc.want {
 				t.Errorf("mayAnswerQuestion(%s) = %v, want %v", tc.name, got, tc.want)
 			}
 		}
+
+		setTo(nil)
 
 		// Answer from above wakes asker once.
 		ans := must(e.AnswerQuestionAsAgent(ctx, aboveKey, is.ID, "Use A", false, ""))(t)
@@ -335,11 +340,11 @@ func TestAnswerQuestionRightsAndCorrection(t *testing.T) {
 			t.Fatalf("expected correction input for mid job, got %d", n)
 		}
 
-		// Passing on marks for_person=true and refuses further agent answers.
+		// Passing on marks for_person=true. Agents of others cannot answer it then.
 		is2 := e.issue("Pass on", IssueInput{StatusID: ptr(e.p.status("Todo"))})
 		must(e.UpdateIssue(ctx, e.owner, is2.ID, IssueInput{AssigneeID: &mid.UserID}))(t)
 		must(e.AskQuestion(ctx, mid, is2.ID, QuestionInput{Body: "Pricing?", Options: []string{"Free", "Paid"}}))(t)
-		passed := must(e.AnswerQuestionAsAgent(ctx, aboveKey, is2.ID, "Lean toward Paid", true, ""))(t)
+		passed := must(e.AnswerQuestionAsAgent(ctx, aboveKey, is2.ID, "Lean toward Paid", true, otherPerson.UserID))(t)
 		if !passed.ForPerson || deref(passed.PassedOnBy) != above.UserID || passed.State != "open" {
 			t.Fatalf("unexpected passed question: %+v", passed)
 		}

@@ -326,7 +326,7 @@ Report = {since: time, until: time, projects: {project_id: id, released: {id, na
 ReportItem = {id, key, title, status_id, assignee_id, reason: ""|"question"|"plan"|"not_started"|"quiet"|"stopped"|"approval"|"waiting"|"failed",
   detail?: string, next_step?: string, by: id|null, at: time, comment: {author_id, imported_name: string|null, text: string, created_at, github: boolean}|null, github: boolean}
 NeedsYou = {total: number, items: {reason: "question"|"plan"|"approval"|"waiting"|"failed"|"not_started"|"quiet"|"status", since: time, wait_cause?: string, detail?: string, next_step?: string, issue: Issue, question: Question|null, talk_agent_id?: id}[],
-  questions: Question[], github: {project_id, issues: number, later: number}[], agents: AgentNeed[]}
+  questions: (Question & {issue_key?: string, issue_title?: string})[], github: {project_id, issues: number, later: number}[], agents: AgentNeed[]}
 AgentNeed = {kind: "signed_out"|"runner_away"|"disk_low"|"unpushed"|"proposal"|"brain_change", id, project_id?: id, runner_id?: id, runner_name?: string, agent_id?: id, issue_id?: id, issue_key?: string, program?: string, title?: string, commits?: number, reason: string, next_step: string, since: time}
 Label = {id, workspace_id, name, color}   // color: gray red orange amber green teal blue indigo purple pink
 ```
@@ -367,6 +367,10 @@ Label = {id, workspace_id, name, color}   // color: gray red orange amber green 
     it, and an agent gets an empty list.
   - Questions come first, then plans and approvals, then idle agents and statuses; within them the most urgent and then the one that has waited longest,
     `since` a timestamp. `items` holds the first 100, `total` counts all. `question` is there with the reasons `question` and `plan` only.
+  - `questions` has every open question that holds no issue and waits for the caller, the longest waiting first: those without an issue, and those
+    with `to_user_id` on an issue of somebody else, which `issue_key` and `issue_title` name. It holds the first 100 and `total` counts all. The issue
+    itself is not in `items` because of them.
+  - A question with `waits_for_asker` waits for the person behind the asker, no longer for the one who asked back.
   - `github` names the projects in which something that strangers wrote at GitHub waits for a look: new issues, and issues that are
     here with a comment or a text that came `later`. It is not in `total`, and empty for API keys and for whoever cannot write there.
 - An agent belongs to the person who created it. Its owner or a workspace manager can
@@ -967,6 +971,9 @@ TimeEntry = {id, issue_id, user_id, imported_name: string|null, note, started_at
   - Only people with write access answer, and not with a key (403 `session_required`), with one of the `options` or any other text of up to 4,000 characters. The
     answer becomes a comment below a quotation of the question (`comment_id`), the state goes back to `working`, `agent.answered`
     is written, and the agent is woken as if it was assigned. Of two answers at once the second is 409 `wrong_state`.
+  - With `ask_back` the text goes below the question (`texts`) and `waits_for_asker` is set. What the asking side writes then is always a reply: it turns the
+    question round again and never ends it, whatever `ask_back` says. That side is the agent that asked, and when the question waits for somebody else also its
+    owner and the other agents of that owner. The owner who asked their own agent back can still answer.
   - The agent that asked can take the question back (`withdraw`, writes `agent.withdrew`). When the issue is taken back,
     finished or given to somebody else, its question is `closed` without an answer.
   - `question` of an issue is the newest one, whatever became of it.

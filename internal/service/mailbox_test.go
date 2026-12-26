@@ -210,8 +210,7 @@ func TestMultipleNonHoldingQuestionsAndCloseReasons(t *testing.T) {
 		if deref(detail.AgentState) != agentWorking || detail.OpenQuestion != nil {
 			t.Fatalf("issue state changed by non-holding questions: %s %v", deref(detail.AgentState), detail.OpenQuestion)
 		}
-		e.needsAre(bob)
-		if n := must(e.NeedsYou(ctx, bob, e.ws.ID))(t); len(n.Questions) != 2 || n.Total != 2 {
+		if n := must(e.NeedsYou(ctx, bob, e.ws.ID))(t); len(n.Items) != 0 || len(n.Questions) != 2 || n.Total != 2 {
 			t.Fatalf("bob does not see the two questions for him: %+v", n)
 		}
 		e.needsAre(e.owner)
@@ -624,7 +623,7 @@ func TestExportImportPreservesQuestionFields(t *testing.T) {
 		must(e.AnswerOrAskBackAsAgent(ctx, bobProg, "", x2.ID, "Agent follow-up", false, "", true))(t)
 		file2 := []byte(e.export(e.p.ID))
 		res2 := must(e.Import(ctx, e.owner, e.ws.ID, ImportInput{Data: file2, Key: "IMPQ2"}))(t)
-		qs2 := must(selectQuestions(ctx, e.DB.Q(), `WHERE project_id = ? AND issue_id IS NULL AND body = 'Agent text?'`, res2.ProjectID))(t)
+		qs2 := must(selectQuestions(ctx, e.DB.Q(), `WHERE project_id = ? AND issue_id IS NULL AND body = ?`, res2.ProjectID, "Agent text?"))(t)
 		if len(qs2) != 1 || len(qs2[0].Texts) != 1 || deref(qs2[0].Texts[0].Imported) != "BobProg" {
 			t.Fatalf("imported agent follow-up lost imported_name: %+v", qs2)
 		}

@@ -143,7 +143,7 @@ func TestWorkedOnForAgents(t *testing.T) {
 		{"agent unassigns itself in todo", []workStep{assign("boss", "", "lead"), assign("lead", "lead", ""), assign("boss", "", "member")}, "todo", "member", agents, nil},
 		{"person gives away in backlog stays author", []workStep{assign("boss", "", "ada"), assign("ada", "ada", "member"), status("member", "backlog", inProgress)}, inProgress, "member", agents, []string{"ada", "member"}},
 		{"person gives away in todo stays author", []workStep{assign("boss", "", "ada"), assign("ada", "ada", "member"), status("member", "todo", inProgress)}, inProgress, "member", agents, []string{"ada", "member"}},
-		{"agent gives away in progress stays author", []workStep{assign("boss", "", "lead"), status("boss", "todo", inProgress), assign("lead", "lead", "member")}, inProgress, "member", agents, []string{"lead", "member"}},
+		{"agent gives away in progress stays author", []workStep{assign("boss", "", "lead"), status("boss", "todo", inProgress), assign("lead", "lead", "member")}, inProgress, "member", agents, []string{"boss", "lead", "member"}},
 		{"agent had it in progress then gave away in todo", []workStep{assign("boss", "", "lead"), status("lead", "todo", inProgress), status("lead", inProgress, "todo"), assign("lead", "lead", "member")}, "todo", "member", agents, []string{"lead"}},
 		{"nil agents keeps strict rule for DoneOther", []workStep{assign("boss", "", "lead"), assign("lead", "lead", "member"), status("member", "todo", inProgress)}, inProgress, "member", nil, []string{"lead", "member"}},
 	} {

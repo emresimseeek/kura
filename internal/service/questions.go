@@ -353,7 +353,7 @@ func (s *Service) lockQuestionForAccess(ctx context.Context, q *store.Q, a Actor
 func (s *Service) MarkQuestionSeen(ctx context.Context, a Actor, id string) (Question, error) {
 	var out Question
 	err := s.DB.Tx(ctx, func(q *store.Q) error {
-		x, p, is, err := s.lockQuestionForAccess(ctx, q, a, id, canRead)
+		x, p, is, err := s.lockQuestionForAccess(ctx, q, a, id, canWrite)
 		if err != nil {
 			return err
 		}

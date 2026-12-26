@@ -65,6 +65,24 @@ func TestBriefFits(t *testing.T) {
 	}
 }
 
+func TestBriefShortensOpenQuestions(t *testing.T) {
+	d := taskDetail{task: task{Key: "NOVA-1", Title: "Many questions"}, Description: strings.Repeat("Whole. ", 700)}
+	for i := range 12 {
+		d.OpenQuestions = append(d.OpenQuestions, question{ID: "q" + string(rune('a'+i)), State: "open", Question: strings.Repeat("Why? ", 190)})
+	}
+	want := d.Description
+	d.fit(maxBrief, included)
+	if size := jsonSize(d); size > maxBrief {
+		t.Errorf("%d bytes, want at most %d", size, maxBrief)
+	}
+	if d.Description != want {
+		t.Error("the description was shortened before the open questions")
+	}
+	if n := len(d.OpenQuestions); n == 0 || n == 12 || !strings.Contains(strings.Join(d.Cut, "\n"), "open_questions: ") {
+		t.Errorf("%d open questions, cut %q", n, d.Cut)
+	}
+}
+
 func TestBriefKeepsCore(t *testing.T) {
 	makeTask := func(desc string) taskDetail {
 		long := strings.Repeat("Çok \"uzun\"\n", 2000)
