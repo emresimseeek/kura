@@ -1353,14 +1353,32 @@ func TestTeamLimitStatusNoticeAndPrivacy(t *testing.T) {
 		if n := e.count(`SELECT COUNT(*) FROM system_notices WHERE user_id = ? AND kind = ?`, e.owner.UserID, noticeRunnerLimit); n != 4 {
 			t.Fatalf("expected 4th notice after reset and new program limit, got %d", n)
 		}
+	})
+}
 
-		// Another program in the team starts the waiting work at once, not when the limit of the former one ends.
-		must(e.UpdateTeamNode(ctx, e.owner, e.p.ID, leadNode.ID, TeamNodePatch{Program: ptr("claude code")}))(t)
-		if p := must(e.PollRunner(ctx, f.ra, RunnerPollInput{
-			Instance: "inst-collab", Version: "2.2.0", Platform: "darwin/arm64", Free: 1,
-			Programs: map[string]RunnerProgram{"codex": {Version: "1.0", SignedIn: true}, "claude code": {Version: "2.0", SignedIn: true}},
-		}))(t); len(p.Jobs) != 1 || p.Jobs[0].Program != "claude code" {
-			t.Fatalf("after a change of the program the runner got %+v, want one job for it", p.Jobs)
+// A job that ran into the limit of its program does not sit it out when the team gives its agent another one.
+func TestTeamProgramChangeStartsWaitingJob(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		f := e.runnerSetup("Box", worksForOwner)
+		node := must(e.CreateTeamNode(ctx, e.owner, e.p.ID, TeamNodeInput{Role: "Lead", AgentID: f.bot.UserID}))(t)
+		poll := func(running ...RunnerRunningRef) []RunnerJob {
+			return must(e.PollRunner(ctx, f.ra, RunnerPollInput{
+				Instance: "inst-1", Version: "2.4.1", Platform: "darwin/arm64", Free: 1 - len(running), Running: running,
+				Programs: map[string]RunnerProgram{"codex": {Version: "1.0", SignedIn: true}, "claude code": {Version: "2.0", SignedIn: true}},
+			}))(t).Jobs
+		}
+		e.issue("Work", IssueInput{AssigneeID: &f.bot.UserID})
+		j := poll()[0]
+		poll(RunnerRunningRef{Job: j.ID, Attempt: j.Attempt})
+		until := f.now.Add(5 * time.Hour).UnixMilli()
+		e.ok(e.RunnerEnd(ctx, f.ra, j.ID, RunnerEndInput{Attempt: j.Attempt, Outcome: "limit", Detail: "limit", Until: &until}))
+		if got := poll(); len(got) != 0 {
+			t.Fatalf("at the limit the runner got %+v, want nothing", got)
+		}
+		must(e.UpdateTeamNode(ctx, e.owner, e.p.ID, node.ID, TeamNodePatch{Program: ptr("claude code")}))(t)
+		if got := poll(); len(got) != 1 || got[0].Program != "claude code" {
+			t.Fatalf("after the change of the program the runner got %+v, want the job for it", got)
 		}
 	})
 }
