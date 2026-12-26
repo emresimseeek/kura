@@ -64,7 +64,9 @@ against, and has the commands for single tests and what a test must keep to.
 
 - `internal/api` and `internal/mcp` decode, call a service and encode. Rules and
   permissions live in `internal/service`.
-- Every endpoint has a test for success, invalid input and denied access.
+- Every endpoint is checked once in the contract for success, invalid input
+  and denied access. See the "Tests" section of [AGENTS.md](AGENTS.md) for when
+  to write a test at all.
 - Store and service tests pass on both databases.
 - Migrations only move forward. Never edit a released one. Every migration
   must leave the previous release working against the new schema, because old
