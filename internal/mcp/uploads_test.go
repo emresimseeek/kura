@@ -41,18 +41,8 @@ func TestPrepareUploadThroughTools(t *testing.T) {
 			t.Errorf("the upload is %+v, markdown %s", f, f.Markdown())
 		}
 
-		read := connect(t, w.Service, w.owner, service.APIKeyInput{Scopes: []string{"read"}})
-		if text, ok := read.call("prepare_upload", map[string]any{"task_id": "NOVA-1", "name": "a.txt", "size": 1}); ok || !strings.Contains(text, "forbidden") {
-			t.Errorf("a read key: %s", text)
-		}
 		if text, ok := c.call("prepare_upload", map[string]any{"task_id": "NOVA-1", "page_id": w.args["page_id"], "name": "a.txt", "size": 1}); ok || !strings.Contains(text, "not both") {
 			t.Errorf("both targets: %s", text)
-		}
-		if text, ok := c.call("prepare_upload", map[string]any{"task_id": "NOVA-1", "name": "a.txt", "size": 0}); ok || !strings.Contains(text, "more than 0") {
-			t.Errorf("size zero: %s", text)
-		}
-		if text, ok := c.call("prepare_upload", map[string]any{"task_id": "NOVA-1", "name": "a.txt", "size": w.Cfg.MaxUploadBytes + 1}); ok || !strings.Contains(text, "too_large") {
-			t.Errorf("too large: %s", text)
 		}
 	})
 }

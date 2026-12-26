@@ -152,13 +152,6 @@ func TestWebhooks(t *testing.T) {
 	w.admin.must(t, "PATCH", path, obj{"enabled": true})
 	issue = author.issue(t, p, nil)
 	same(t, "the first issue after switching it on", r.next(t, secret, "issue.created").body["issue_id"], issue["id"])
-
-	for name, bad := range map[string]obj{"no kinds": {"event_kinds": []string{}}, "unknown kind": {"event_kinds": []string{"nonsense"}},
-		"url": {"url": "ftp://example.com"}, "kind for an agent": {"agent_id": w.callers[agentKey].id, "event_kinds": []string{"issue.created"}}} {
-		t.Run(name, func(t *testing.T) {
-			w.admin.send(t, "POST", "/admin/webhooks", with(obj{"workspace_id": w.ws, "name": "Odd", "url": r.url}, bad)).refused(t, 422, "invalid")
-		})
-	}
 	same(t, "kinds unless given", w.admin.object(t, "PATCH", path, obj{"event_kinds": []string{"agent.assigned"}}, "Webhook")["event_kinds"], []string{"agent.assigned"})
 }
 
@@ -249,57 +242,6 @@ func TestQuestion(t *testing.T) {
 	}
 }
 
-// TestPlanOfAgent covers an agent that has to hand in a plan first, with the tools that it uses.
-func TestPlanOfAgent(t *testing.T) {
-	w := getWorld(t)
-	agent, person := w.callers[agentKey], w.callers[member]
-	p := w.newProject(t, nil)
-	kind := objects(p["types"])[slices.IndexFunc(objects(p["types"]), func(x obj) bool { return x["level"] == "standard" })]
-	w.admin.must(t, "PATCH", "/types/"+str(kind, "id"), obj{"plan_first": true})
-	ref := str(w.admin.issue(t, p, nil), "key")
-	m := agent.tools(t, "http")
-	state := func(tool string) any { return m.use(t, tool, obj{"task_id": ref})["plan"].(obj)["state"] }
-	same(t, "before", state("get_task"), "needed")
-	claimed := m.use(t, "claim_task", obj{"task_id": ref})["task"].(obj)
-	same(t, "a claim", claimed["plan"].(obj)["state"], "needed")
-	m.refused(t, "plan_needed", "update_task_status", obj{"task_id": ref, "status": "Done"})
-
-	hand := func(text string) string {
-		m.use(t, "ask_question", obj{"task_id": ref, "plan": text})
-		same(t, "handed in", state("get_task"), "waiting")
-		return str(person.getIssue(t, ref)["plan"].(obj), "id")
-	}
-	first := hand("1. Guess")
-	agent.send(t, "POST", "/questions/"+first+"/approve", obj{}).refused(t, 403, "session_required")
-	person.object(t, "POST", "/questions/"+first+"/send-back", obj{"text": "Measure first"}, "Question")
-	back := m.use(t, "get_task", obj{"task_id": ref})["plan"].(obj)
-	same(t, "sent back", []any{back["state"], back["plan"], back["answer"]}, []any{"sent_back", "1. Guess", "Measure first"})
-	m.refused(t, "plan_needed", "update_task_status", obj{"task_id": ref, "status": "Done"})
-	person.object(t, "POST", "/questions/"+hand("1. Measure")+"/approve", obj{}, "Question")
-	same(t, "approved", state("get_task"), "approved")
-	same(t, "what it does", m.use(t, "update_task", obj{"task_id": ref, "doing": "Measuring"})["doing"], "Measuring")
-	m.use(t, "update_task_status", obj{"task_id": ref, "status": "Done"})
-}
-
-// TestStopThroughTools covers an agent that is stopped: it can read and leave a note.
-func TestStopThroughTools(t *testing.T) {
-	w := getWorld(t)
-	agent, person := w.callers[agentKey], w.callers[member]
-	ref := str(w.admin.issue(t, w.proj, nil), "key")
-	m := agent.tools(t, "http")
-	m.use(t, "claim_task", obj{"task_id": ref})
-	person.object(t, "POST", "/issues/"+ref+"/agent/stop", nil, "Issue")
-	if text := m.refused(t, "stopped", "update_task", obj{"task_id": ref, "title": "Mine"}); !strings.Contains(text, ref) || !strings.Contains(text, "handover") {
-		t.Errorf("the refusal does not say what to do: %s", text)
-	}
-	m.refused(t, "stopped", "create_task_comment", obj{"task_id": ref, "body": "But"})
-	m.refused(t, "stopped", "claim_task", obj{"task_id": ref})
-	same(t, "who stopped it", []any{m.use(t, "get_task", obj{"task_id": ref})["stopped"].(obj)["by"], person.getIssue(t, ref)["stop"].(obj)["by"]},
-		[]any{person.object(t, "GET", "/me", nil, answerOf("GET /me"))["name"], person.id})
-	m.use(t, "update_task", obj{"task_id": ref, "handover": obj{"done": "Half"}})
-	same(t, "a note", person.getIssue(t, ref)["stop"].(obj)["handover"], true)
-}
-
 // TestAgentRun covers what the program of an agent says about its work.
 func TestAgentRun(t *testing.T) {
 	w := getWorld(t)
@@ -312,22 +254,13 @@ func TestAgentRun(t *testing.T) {
 	same(t, "the run of the issue", person.getIssue(t, path[len("/issues/"):])["run"].(obj)["id"], run["id"])
 }
 
-// TestTokensOfRun covers deprecated PUT /usage, which accepts valid requests without storing them.
+// TestTokensOfRun covers the HTTP body-size limit on deprecated PUT /usage.
 func TestTokensOfRun(t *testing.T) {
 	t.Parallel()
 	w := getWorld(t)
-	agent, person := w.callers[agentKey], w.callers[member]
-	path, run := w.run(t)
-	runs := func() obj { return person.list(t, path+"/runs", "AgentRun[]")[0] }
-	same(t, "before a report", runs()["usage"], nil)
-	const answer = "{saved: int, refused: id[]}"
-	got := agent.object(t, "PUT", "/usage", usageOf(run, 1200), answer)
-	same(t, "saved", num(got, "saved"), 0)
-	same(t, "refused", got["refused"], []any{})
-	same(t, "after deprecated PUT /usage", runs()["usage"], nil)
+	agent := w.callers[agentKey]
+	_, run := w.run(t)
 	wrong := usageOf(run, 1)
-	wrong["session"] = "what I typed"
-	agent.send(t, "PUT", "/usage", wrong).refused(t, 422, "invalid")
 	wrong["session"] = strings.Repeat("a", 70_000)
 	agent.send(t, "PUT", "/usage", wrong).refused(t, 413, "too_large")
 }

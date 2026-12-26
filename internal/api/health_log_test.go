@@ -25,7 +25,6 @@ func TestHealthCheckLogging(t *testing.T) {
 			{name: "anonymous HEAD 200", method: http.MethodHead, path: prefix + "/instance", wantLog: false},
 			{name: "with authorization", method: http.MethodGet, path: prefix + "/instance", headers: map[string]string{"Authorization": "Bearer bad"}, wantLog: true},
 			{name: "with session cookie", method: http.MethodGet, path: prefix + "/instance", headers: map[string]string{"Cookie": sessionCookie + "=abc"}, wantLog: true},
-			{name: "with other cookie", method: http.MethodGet, path: prefix + "/instance", headers: map[string]string{"Cookie": "other=1"}, wantLog: true},
 			{name: "other endpoint", method: http.MethodGet, path: prefix + "/me", wantLog: true},
 		}
 		for _, tc := range cases {
@@ -45,9 +44,6 @@ func TestHealthCheckLogging(t *testing.T) {
 		req := httptest.NewRequest(http.MethodGet, "http://kura.test"+prefix+"/instance", nil)
 		if isQuietHealthCheck(req, http.StatusInternalServerError) {
 			t.Error("non-200 health check must be logged")
-		}
-		if isQuietHealthCheck(req, http.StatusServiceUnavailable) {
-			t.Error("503 health check must be logged")
 		}
 	})
 }

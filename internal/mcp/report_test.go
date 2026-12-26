@@ -83,7 +83,7 @@ func TestDoing(t *testing.T) {
 				t.Errorf("the run is %+v, want %q", run, want)
 			}
 		}
-		use("update_task", map[string]any{"doing": "Reading"}, false, "Claim it first")
+		use("update_task", map[string]any{"doing": "Reading"}, false, "wrong_state")
 		// In the call that takes the task the run begins with it.
 		use("update_task", map[string]any{"status": "In Progress", "doing": "Reading"}, true, `"status":"In Progress"`)
 		line("Reading")

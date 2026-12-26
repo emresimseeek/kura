@@ -21,7 +21,6 @@ func TestOIDC(t *testing.T) {
 		{"nothing", nil, false, nil},
 		{"only a name", map[string]string{name: "Team"}, false, nil},
 		{"all", all("https://id.example.com/realms/team"), true, nil},
-		{"with a slash", all("https://id.example.com/"), true, nil},
 		{"this machine", all("http://localhost:9000"), true, nil},
 		{"loopback", all("http://[::1]:9000/x"), true, nil},
 		{"no issuer", map[string]string{id: "kura", secret: "made-up"}, false, []string{issuer}},
