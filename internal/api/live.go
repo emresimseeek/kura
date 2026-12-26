@@ -64,6 +64,10 @@ func (srv *Server) live(w http.ResponseWriter, r *http.Request, a service.Actor)
 		defer cancel()
 		return do(ctx)
 	}
+	if srv.stopped.Err() != nil {
+		_ = c.Close(websocket.StatusGoingAway, "restarting")
+		return nil
+	}
 	if srv.appBuild != "" {
 		hello := live.Message{Kind: live.Build, Build: srv.appBuild}
 		if err := timed(func(ctx context.Context) error { return wsjson.Write(ctx, c, hello) }); err != nil {
@@ -71,6 +75,10 @@ func (srv *Server) live(w http.ResponseWriter, r *http.Request, a service.Actor)
 		}
 	}
 	for {
+		if srv.stopped.Err() != nil {
+			_ = c.Close(websocket.StatusGoingAway, "restarting")
+			return nil
+		}
 		var err error
 		select {
 		case <-ctx.Done():
