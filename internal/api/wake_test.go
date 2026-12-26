@@ -244,7 +244,7 @@ func TestWakeHookScriptProcessesAndSafety(t *testing.T) {
 		fields := strings.Fields(string(raw))
 		for _, f := range fields {
 			if pid, err := strconv.Atoi(f); err == nil && pid > 0 {
-				if err := syscall.Kill(pid, 0); err == nil {
+				if p, err := os.FindProcess(pid); err == nil && p.Signal(syscall.Signal(0)) == nil {
 					t.Errorf("process %d from %s still alive after hook exit", pid, pf)
 				}
 			}
