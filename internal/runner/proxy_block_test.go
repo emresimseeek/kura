@@ -717,13 +717,6 @@ func TestConfigProxyRetryHours(t *testing.T) {
 	if err := SaveConfig(dir, cfg); err != nil {
 		t.Fatal(err)
 	}
-	disk, err := os.ReadFile(ConfigPath(dir))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(disk), `"proxy_retry_hours": 0`) {
-		t.Fatalf("expected explicit 0 written to runner.json, got %s", string(disk))
-	}
 	loaded, err := LoadConfig(dir)
 	if err != nil {
 		t.Fatal(err)

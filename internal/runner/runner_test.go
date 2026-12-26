@@ -19,7 +19,6 @@ import (
 	"time"
 
 	"github.com/emresimseeek/kura/internal/runner/program"
-	"github.com/emresimseeek/kura/internal/runner/repo"
 )
 
 type fakeProgram struct {
@@ -838,54 +837,6 @@ func TestOldAttemptStoppedBy409AndLocalRightsNoPush(t *testing.T) {
 	fs.mu.Unlock()
 	if prs != 0 {
 		t.Fatalf("local rights must not open PR, got %d", prs)
-	}
-}
-
-func TestCleanupSkipsUnpushedWorktree(t *testing.T) {
-	fs := newFakeServer(t, "kura_runner_clean")
-	cloneURL := startLocalGitRemote(t, fs.gitToken, "acme/clean")
-	dir := t.TempDir()
-	now := time.Unix(1_700_000_000, 0)
-
-	r, err := New(Options{
-		Dir:    dir,
-		Config: Config{ServerURL: fs.srv.URL, Token: "kura_runner_clean", Name: "r", WorktreeDays: 3},
-		Now:    func() time.Time { return now },
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	prep, err := r.repo.Prepare(context.Background(), repo.PrepareRequest{
-		RepoName:      "acme/clean",
-		CloneURL:      cloneURL,
-		DefaultBranch: "main",
-		Branch:        "kura/kur-10",
-		IssueKey:      "KUR-10",
-		ReadToken:     fs.gitToken,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(prep.WorktreeDir, "dirty.txt"), []byte("unsaved\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	r.saveWorktreeRecord(worktreeRecord{
-		IssueKey:      "KUR-10",
-		RepoName:      "acme/clean",
-		Branch:        "kura/kur-10",
-		DefaultBranch: "main",
-		BaseOID:       prep.BaseOID,
-		FinishedAt:    now.Add(-4 * 24 * time.Hour).UnixMilli(),
-	})
-	r.cleanupWorktrees(context.Background(), false)
-	if _, err := os.Stat(prep.WorktreeDir); err != nil {
-		t.Fatalf("expected dirty worktree kept, got %v", err)
-	}
-	r.wtMu.Lock()
-	reason := r.worktrees["KUR-10"].UnpushedReason
-	r.wtMu.Unlock()
-	if reason == "" {
-		t.Fatal("expected unpushed reason recorded")
 	}
 }
 

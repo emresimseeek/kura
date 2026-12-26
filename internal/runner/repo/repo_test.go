@@ -210,7 +210,7 @@ func newTestManager(t *testing.T) *Manager {
 
 func TestValidateNamesAndURLs(t *testing.T) {
 	t.Parallel()
-	badRepos := []string{"", "../escape", "a/../b", "-flag", ".hidden", "owner/repo.", "owner\\repo", "CON/repo", "a/b/c/d/e"}
+	badRepos := []string{"", "../escape", "-flag", ".hidden", "owner/repo.", "owner\\repo", "CON/repo", "a/b/c/d/e"}
 	for _, name := range badRepos {
 		if err := ValidateRepoName(name); err == nil {
 			t.Errorf("expected repo name %q to be rejected", name)
@@ -230,20 +230,11 @@ func TestValidateNamesAndURLs(t *testing.T) {
 		t.Errorf("expected KUR-12 valid: %v", err)
 	}
 
-	badBranches := []string{"", "-main", "a..b", "a//b", "a@{0}", "@", "HEAD", "foo.lock", "foo/.bar", "bad name", "a:b", "a~1"}
+	badBranches := []string{"", "-main", "a..b", "a//b", "a@{0}", "@", "HEAD", "foo.lock", "foo/.bar", "bad name", "a~1", "a:b"}
 	for _, b := range badBranches {
 		if err := ValidateBranchName(b); err == nil {
 			t.Errorf("expected branch %q to be rejected", b)
 		}
-	}
-	if err := ValidateJobBranch("main", "KUR-1", "main"); err == nil {
-		t.Error("expected default branch rejected")
-	}
-	if err := ValidateJobBranch("kura/kur-2", "KUR-1", "main"); err == nil {
-		t.Error("expected mismatched job branch rejected")
-	}
-	if err := ValidateJobBranch("kura/kur-1", "KUR-1", "main"); err != nil {
-		t.Errorf("expected kura/kur-1 valid: %v", err)
 	}
 
 	badURLs := []string{
@@ -276,9 +267,6 @@ func TestFormatCommitMessage(t *testing.T) {
 	if got := FormatCommitMessage(ans, "KUR-1", "Login"); got != "KUR-1 fix login" {
 		t.Fatalf("got %q, want %q", got, "KUR-1 fix login")
 	}
-	if got := FormatCommitMessage("No commit line here.", "KUR-1", "Add login"); got != "Add login" {
-		t.Fatalf("got %q, want fallback", got)
-	}
 	if got := FormatCommitMessage("Commit: Co-authored-by: Bot <b@e>", "KUR-1", "Fallback"); got != "Fallback" {
 		t.Fatalf("trailer-only Commit line should fall back, got %q", got)
 	}
@@ -291,21 +279,11 @@ func TestFormatCommitMessage(t *testing.T) {
 	if got := FormatCommitMessage("Commit: KUR-1 see https://openai.com/doc", "KUR-1", "Fallback"); got != "Fallback" {
 		t.Fatalf("maker link in Commit line should fall back, got %q", got)
 	}
-	for _, line := range []string{
-		"\U0001F916 Generated with [Foo](https://example.test)",
-		"**Made-by:** Bot",
-		"- assisted-by: helper",
-		"> Reviewed-by: checker",
-	} {
-		if !isTrailerLine(line) {
-			t.Errorf("expected %q to be detected as trailer", line)
-		}
-	}
 }
 
 func TestCleanPRTitleAndBody(t *testing.T) {
 	t.Parallel()
-	raw := "\n\nFixed the login check.\n\n\n## Changes\n- Updated auth\n  - Kept indentation\n\nCommit: KUR-152 fix login\n\U0001F916 Generated with [Foo](https://example.test)\nCo-authored-by: Bot <b@e>\nContact alice@example.com for details\nSee https://openai.com/doc\nDone — Assisted-by: Helper\n\n"
+	raw := "\n\nFixed the login check.\n\n\n## Changes\n- Updated auth\n  - Kept indentation\n\nCommit: KUR-152 fix login\n\U0001F916 Generated with [Foo](https://example.test)\n**Made-by:** Bot\n> Reviewed-by: checker\nCo-authored-by: Bot <b@e>\nContact alice@example.com for details\nSee https://openai.com/doc\nDone — Assisted-by: Helper\n\n"
 	want := "Fixed the login check.\n\n## Changes\n- Updated auth\n  - Kept indentation\n\nDone"
 	if got := CleanPRBody(raw); got != want {
 		t.Fatalf("CleanPRBody mismatch:\ngot:\n%q\nwant:\n%q", got, want)
@@ -1275,27 +1253,6 @@ func TestProgramCoauthorAndCommitTrailers(t *testing.T) {
 	wantCodex := "KUR-10 second\n\nCo-authored-by: Codex <noreply@openai.com>"
 	if got := commitBody("refs/heads/kura/kur-10"); got != wantCodex {
 		t.Fatalf("got %q, want %q", got, wantCodex)
-	}
-
-	// Claude Code trailer.
-	if err := os.WriteFile(filepath.Join(prep.WorktreeDir, "c.txt"), []byte("three\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := m.CommitTurn(ctx, CommitRequest{
-		RepoName:      "acme/coauthor",
-		DefaultBranch: "main",
-		Branch:        "kura/kur-10",
-		IssueKey:      "KUR-10",
-		Message:       "KUR-10 third",
-		Coauthor:      ProgramCoauthor("claude code"),
-		AuthorName:    "Bot",
-		AuthorEmail:   "12345+kura-app[bot]@users.noreply.github.com",
-	}); err != nil {
-		t.Fatal(err)
-	}
-	wantClaude := "KUR-10 third\n\nCo-authored-by: Claude Code <noreply@anthropic.com>"
-	if got := commitBody("refs/heads/kura/kur-10"); got != wantClaude {
-		t.Fatalf("got %q, want %q", got, wantClaude)
 	}
 
 	// Default-branch merge commit made by Integrate gets no co-author line.

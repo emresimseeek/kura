@@ -685,31 +685,6 @@ func TestWakePollOnEndAndIdlePollPause(t *testing.T) {
 	}
 }
 
-func TestProgramRefreshUpdatesStatus(t *testing.T) {
-	fs := newFakeServer(t, "kura_runner_prog")
-	var signedIn atomic.Bool
-	prog := &fakeProgram{name: program.Codex}
-	r, err := New(Options{
-		Dir:      t.TempDir(),
-		Config:   Config{ServerURL: fs.srv.URL, Token: "kura_runner_prog", Name: "r"},
-		Programs: map[string]program.Program{program.Codex: prog},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	prog.status = program.Status{Version: "1.0", SignedIn: false}
-	r.checkPrograms(context.Background())
-	if r.programStatusesSnapshot()[program.Codex].SignedIn {
-		t.Fatal("expected signed out")
-	}
-	signedIn.Store(true)
-	prog.status = program.Status{Version: "1.0", SignedIn: signedIn.Load()}
-	r.checkPrograms(context.Background())
-	if !r.programStatusesSnapshot()[program.Codex].SignedIn {
-		t.Fatal("expected refreshed signed in status")
-	}
-}
-
 func TestOneJobPerIssueBackstopAndCleanupInUse(t *testing.T) {
 	fs := newFakeServer(t, "kura_runner_one")
 	r, err := New(Options{

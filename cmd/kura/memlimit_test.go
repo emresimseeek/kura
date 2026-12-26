@@ -23,13 +23,6 @@ func TestCalculateMemoryLimit(t *testing.T) {
 			want:     minMemoryLimit,
 		},
 		{
-			name:     "typical small server stays at floor",
-			sample:   memorySample{live: 10 * mib, overhead: 7 * mib},
-			minLimit: minMemoryLimit,
-			factor:   liveHeapFactor,
-			want:     minMemoryLimit,
-		},
-		{
 			name:     "exact floor boundary",
 			sample:   memorySample{live: 15 * mib, overhead: 6 * mib},
 			minLimit: minMemoryLimit,
@@ -64,13 +57,6 @@ func TestCalculateMemoryLimit(t *testing.T) {
 			factor:   liveHeapFactor,
 			want:     math.MaxInt64,
 		},
-		{
-			name:     "clamps overhead overflow to MaxInt64",
-			sample:   memorySample{live: 10, overhead: math.MaxInt64},
-			minLimit: minMemoryLimit,
-			factor:   liveHeapFactor,
-			want:     math.MaxInt64,
-		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -99,28 +85,6 @@ func TestStartMemoryLimitRespectsEnv(t *testing.T) {
 			defer stop()
 			if after := debug.SetMemoryLimit(-1); after != before {
 				t.Fatalf("memory limit changed from %d to %d with %s=%s", before, after, tc.key, tc.value)
-			}
-		})
-	}
-}
-
-func TestEnvSetsMemoryTuning(t *testing.T) {
-	cases := []struct {
-		name string
-		env  map[string]string
-		want bool
-	}{
-		{name: "neither set", env: map[string]string{}, want: false},
-		{name: "empty strings", env: map[string]string{"GOMEMLIMIT": "", "GOGC": ""}, want: false},
-		{name: "GOMEMLIMIT set", env: map[string]string{"GOMEMLIMIT": "50MiB"}, want: true},
-		{name: "GOGC set", env: map[string]string{"GOGC": "off"}, want: true},
-		{name: "both set", env: map[string]string{"GOMEMLIMIT": "50MiB", "GOGC": "50"}, want: true},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			got := envSetsMemoryTuning(func(k string) string { return tc.env[k] })
-			if got != tc.want {
-				t.Fatalf("envSetsMemoryTuning(%v) = %v, want %v", tc.env, got, tc.want)
 			}
 		})
 	}

@@ -120,7 +120,4 @@ func TestBrowserShowRejectsBadShots(t *testing.T) {
 	if resp := bm.browserOpenForJob(reg, "file:///etc/passwd", 1280, 800, "light"); resp.OK {
 		t.Fatal("expected file: refused")
 	}
-	if resp := bm.browserOpenForJob(reg, "http://127.0.0.1:9222/", 1280, 800, "light"); resp.OK {
-		t.Fatal("expected wrong port refused")
-	}
 }

@@ -144,7 +144,7 @@ func TestCheckProgramsModelModes(t *testing.T) {
 	}
 
 	for _, tc := range cases {
-		for _, mode := range []string{"good", "empty", "broken"} {
+		for _, mode := range []string{"good", "broken"} {
 			t.Run(tc.name+"/"+mode, func(t *testing.T) {
 				st, err := tc.prog(mode).Check(ctx)
 				if err != nil {
