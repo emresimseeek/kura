@@ -137,5 +137,29 @@ export function KeyExpiry({ apiKey }: { apiKey: ApiKey }) {
   );
 }
 
+/** Human label for how a connection key was created. */
+export function keyKindLabel(kind: ApiKey["kind"]): string {
+  return kind === "browser" ? t("settings.programs.kind.browser") : t("settings.programs.kind.key");
+}
+
+/** Window within which revoking a key warns that running sessions lose access immediately. */
+export const recentlyUsedMs = 10 * 60_000;
+
+/** True when a key was used within the last 10 minutes. */
+export function wasRecentlyUsed(lastUsedAt: number | null | undefined, now = Date.now()): boolean {
+  if (lastUsedAt == null) return false;
+  const elapsed = now - lastUsedAt;
+  return elapsed >= 0 && elapsed <= recentlyUsedMs;
+}
+
+/** Appends the running-session warning when a key was used within the last 10 minutes. */
+export function revokeHintText(
+  base: string,
+  lastUsedAt: number | null | undefined,
+  now = Date.now(),
+): string {
+  return wasRecentlyUsed(lastUsedAt, now) ? `${base} ${t("settings.keys.revokeRecent")}` : base;
+}
+
 /** The program and the address of a use. */
 export const origin = (client: string, ip: string) => [client, ip].filter(Boolean).join(" · ");
