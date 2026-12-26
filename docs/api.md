@@ -2010,8 +2010,9 @@ JobSummary = {job_id, state, empty, pull_request?: {number, title, url, state, b
   builds?: {total, failed, items: {id, command, state, exit_code?}[], more},
   tokens_used, cache_read_tokens, work_ms, open_ends: {kind: "question"|"plan"|"unpushed", count?, detail?}[]}
 TeamNode = {id, project_id, team_of, role, purpose: string, duty: "auto"|"divides"|"works", agent_id, agent_name, owner_id, parent_id: string|null, position, program: string|null, model: string|null, effort: string|null, instructions: string|null,
-  created_at, updated_at, effective_program, effective_model, effective_effort, effective_instructions, effective_duty: "divides"|"works", has_children: boolean, has_setup, setup_enabled, has_runner, active_job?: AgentJob, tokens_today}
-TeamMemberStatus = {agent_id, name, role, purpose, duty: "auto"|"divides"|"works", effective_duty: "divides"|"works", program, model?: string, state, issue_key?: string, waiting: int, parent_id?: id|null, has_children: boolean}
+  created_at, updated_at, effective_program, effective_model, effective_effort, effective_instructions, effective_duty: "divides"|"works", has_children: boolean, has_setup, setup_enabled, has_runner, active_job?: AgentJob, limit_wait?: AgentLimitWait, tokens_today}
+AgentLimitWait = {cause: "day_limit"|"month_limit"|"limit"|"signed_out"|"program_missing"|"sandbox", used?: int, allowed?: int, resume_at?: time, waiting: int}
+TeamMemberStatus = {agent_id, name, role, purpose, duty: "auto"|"divides"|"works", effective_duty: "divides"|"works", program, model?: string, state, limit?: AgentLimitWait, issue_key?: string, waiting: int, parent_id?: id|null, has_children: boolean}
 TeamStatusResult = {project_key: id, since: time, members: TeamMemberStatus[], finished?: {key: id, title, assignee?: string, resolved_at: time}[], waiting_for_person?: {key: id, reason, for_person?: boolean, for?: string}[], ready_pull_requests?: {key: id, url, title, build_state?: string}[]}
 MessageAgentResult = {comment: Comment, job_id?: id, queued: boolean, note?: string}
 ProjectTeamSummary = {user_id, name, agent_count, working}
