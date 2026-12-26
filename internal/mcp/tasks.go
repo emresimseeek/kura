@@ -380,6 +380,7 @@ func (c *call) detail(ctx context.Context, d service.IssueDetail, include []stri
 		c.s.TryMarkQuestionSeen(ctx, c.a, d.Plan)
 		c.s.HoldQuestionWake(ctx, c.a, ri.session, prog, *d.Plan)
 	}
+	c.s.MarkConversationOpened(ctx, c.a, "", d.ID)
 	var full service.ProjectDetail
 	personIDs := []string{deref(d.AssigneeID), deref(d.ReporterID)}
 	for _, ch := range d.Children {
@@ -1322,6 +1323,7 @@ func (t *toolset) tasks() {
 			}
 			c.s.TryMarkQuestionSeen(ctx, c.a, &x)
 			c.s.HoldQuestionWake(ctx, c.a, requestOf(ctx).session, programOf(ctx), x)
+			c.s.MarkConversationOpened(ctx, c.a, x.ID, "")
 			p, err := c.questionProject(ctx, x)
 			if err != nil {
 				return nil, err

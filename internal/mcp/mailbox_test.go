@@ -47,11 +47,14 @@ func TestStandaloneAskBackSeenAndOpenQuestionsMCP(t *testing.T) {
 
 		unescape := func(s string) string { return strings.ReplaceAll(s, `\"`, `"`) }
 
-		// Bob reads via get_task(question_id) which sets seen_at and seen_by.
+		// Bob reads via get_task(question_id) which sets seen_at and seen_by, and exposes delivery state with no private fields.
 		got, ok := cBob.call("get_task", map[string]any{"question_id": qID})
 		got = unescape(got)
-		if !ok || !strings.Contains(got, `"seen_by":"BobBot`) || !strings.Contains(got, `"id":"`+qID) {
+		if !ok || !strings.Contains(got, `"seen_by":"BobBot`) || !strings.Contains(got, `"id":"`+qID) || !strings.Contains(got, `"delivery":{"state":"no_session"}`) {
 			t.Fatalf("bob get_task(question_id) failed: ok=%v %s", ok, got)
+		}
+		if strings.Contains(got, "session_id") || strings.Contains(got, "repo") || strings.Contains(got, "program") {
+			t.Fatalf("get_task delivery leaked private wake field: %s", got)
 		}
 
 		// Bob asks back, Alice replies, Bob answers.

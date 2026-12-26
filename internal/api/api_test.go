@@ -213,7 +213,7 @@ func (ep endpoint) forGitHub() bool { return strings.HasPrefix(ep.path, "/git/gi
 func (ep endpoint) forRunner() bool { return strings.HasPrefix(ep.path, "/runner/") }
 
 // forWake tells whether a narrow wake key calls it. wake_test.go checks every other caller.
-func (ep endpoint) forWake() bool { return ep.path == "/wake/poll" }
+func (ep endpoint) forWake() bool { return ep.path == "/wake/poll" || ep.path == "/wake/wrote" }
 
 func (ep endpoint) forErrors() bool {
 	return ep.path == "/errors" || strings.HasPrefix(ep.path, "/errors/")
