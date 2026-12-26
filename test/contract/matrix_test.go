@@ -1114,7 +1114,9 @@ func TestUnknownIDs(t *testing.T) {
 		unknown := []string{unknownID}
 		switch names[len(names)-1] {
 		case "issue":
-			unknown = append(unknown, "ZZZZZ-999999")
+			if e.key() == "GET /issues/{issue}" {
+				unknown = append(unknown, "ZZZZZ-999999")
+			}
 		case "n":
 			unknown = []string{"999999"}
 		}

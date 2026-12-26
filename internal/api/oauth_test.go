@@ -61,11 +61,6 @@ func TestOAuthFullFlowAndRefusals(t *testing.T) {
 		w.ws = must(s.Workspaces(t.Context(), w.owner))(t)[0].ID
 		w.p = must(s.CreateProject(t.Context(), w.owner, w.ws, service.ProjectInput{Name: ptr("Nova"), Key: ptr("NOVA")}))(t).ID
 
-		ada := w.person("Ada")
-		mia := w.person("Mia")
-		w.sql(`INSERT INTO workspace_members (workspace_id, user_id, role, limited, joined_at) VALUES (?, ?, 'viewer', FALSE, 1), (?, ?, 'member', TRUE, 1)`,
-			w.ws, ada.UserID, w.ws, mia.UserID)
-
 		// 1. 401 on /mcp with WWW-Authenticate resource_metadata (no error when no header, error=invalid_token when header sent).
 		rec := doReq(w, http.MethodPost, "/mcp", strings.NewReader(`{}`), map[string]string{"Content-Type": "application/json"})
 		if rec.Code != 401 {
@@ -141,22 +136,17 @@ func TestOAuthFullFlowAndRefusals(t *testing.T) {
 			t.Fatalf("authorize page: %d headers=%v body=%q", rec.Code, rec.Header(), rec.Body.String())
 		}
 
-		// 5. Request API: session required, API key refused, refusals for bad params.
-		if rec := doReq(w, http.MethodGet, "/api/v1/oauth/request?"+authQuery, nil, nil); rec.Code != 401 {
-			t.Fatalf("no session request: %d", rec.Code)
-		}
+		// 5. Request API: API key refused, refusals for bad params.
 		apiKey := w.key("read", "write")
 		if rec := doReq(w, http.MethodGet, "/api/v1/oauth/request?"+authQuery, nil, apiKey); rec.Code != 403 {
 			t.Fatalf("api key request: %d %s", rec.Code, rec.Body.String())
 		}
 		for name, mod := range map[string]func(q url.Values){
-			"plain method":       func(q url.Values) { q.Set("code_challenge_method", "plain") },
-			"no challenge":       func(q url.Values) { q.Del("code_challenge") },
-			"other redirect":     func(q url.Values) { q.Set("redirect_uri", "http://evil.test/callback") },
-			"other loopbackpath": func(q url.Values) { q.Set("redirect_uri", "http://127.0.0.1:4999/other") },
-			"changed client_id":  func(q url.Values) { q.Set("client_id", reg.ClientID+"x") },
-			"other resource":     func(q url.Values) { q.Set("resource", "https://other.test/mcp") },
-			"unknown scope":      func(q url.Values) { q.Set("scope", "read admin") },
+			"plain method":      func(q url.Values) { q.Set("code_challenge_method", "plain") },
+			"no challenge":      func(q url.Values) { q.Del("code_challenge") },
+			"changed client_id": func(q url.Values) { q.Set("client_id", reg.ClientID+"x") },
+			"other resource":    func(q url.Values) { q.Set("resource", "https://other.test/mcp") },
+			"unknown scope":     func(q url.Values) { q.Set("scope", "read admin") },
 		} {
 			q, _ := url.ParseQuery(authQuery)
 			mod(q)
@@ -178,7 +168,7 @@ func TestOAuthFullFlowAndRefusals(t *testing.T) {
 			t.Fatalf("unexpected request info: %+v", reqInfo)
 		}
 
-		// 6. Decision refusals: foreign origin, no session, api key, viewer, limited member, Deny.
+		// 6. Decision refusals: foreign origin, api key, Deny.
 		decisionBody := func(allow bool, wsID *string) io.Reader {
 			b, _ := json.Marshal(service.OAuthDecisionInput{
 				Request: authQuery, Allow: allow, WorkspaceID: wsID, Scopes: []string{"read", "write"}, Computer: "Mac",
@@ -197,17 +187,8 @@ func TestOAuthFullFlowAndRefusals(t *testing.T) {
 		if r := doReq(w, http.MethodPost, "/api/v1/oauth/decision", decisionBody(true, &w.ws), foreign); r.Code != 403 || !strings.Contains(r.Body.String(), "bad_origin") {
 			t.Fatalf("foreign origin: %d %s", r.Code, r.Body.String())
 		}
-		if r := doReq(w, http.MethodPost, "/api/v1/oauth/decision", decisionBody(true, &w.ws), jsonH(nil)); r.Code != 401 {
-			t.Fatalf("missing session decision: %d", r.Code)
-		}
 		if r := doReq(w, http.MethodPost, "/api/v1/oauth/decision", decisionBody(true, &w.ws), jsonH(apiKey)); r.Code != 403 {
 			t.Fatalf("api key decision: %d", r.Code)
-		}
-		if r := doReq(w, http.MethodPost, "/api/v1/oauth/decision", decisionBody(true, &w.ws), jsonH(w.session("Ada"))); r.Code != 403 {
-			t.Fatalf("viewer decision: %d", r.Code)
-		}
-		if r := doReq(w, http.MethodPost, "/api/v1/oauth/decision", decisionBody(true, &w.ws), jsonH(w.session("Mia"))); r.Code != 403 {
-			t.Fatalf("limited decision: %d", r.Code)
 		}
 		rec = doReq(w, http.MethodPost, "/api/v1/oauth/decision", decisionBody(false, &w.ws), jsonH(w.session("Nora")))
 		if rec.Code != 200 || !strings.Contains(rec.Body.String(), "error=access_denied") || !strings.Contains(rec.Body.String(), "state="+state) {

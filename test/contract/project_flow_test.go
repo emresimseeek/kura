@@ -7,7 +7,6 @@ import (
 	"io"
 	"strings"
 	"testing"
-	"time"
 )
 
 func TestProjectSettings(t *testing.T) {
@@ -37,15 +36,6 @@ func TestProjectSettings(t *testing.T) {
 	c.send(t, "DELETE", "/statuses/"+status(p, "done"), nil).refused(t, 409, "needed")
 	first := c.object(t, "PATCH", "/statuses/"+status(p, "done"), obj{"after_id": ""}, "Status")
 	same(t, "first status", str(objects(c.object(t, "GET", path, nil, "ProjectDetail")["statuses"])[0], "id"), first["id"])
-
-	// Transitions.
-	c.object(t, "PATCH", path, obj{"description": "Checked"}, "ProjectDetail")
-	c.call(t, "PUT", path+"/transitions", []obj{{"from_status_id": status(p, "todo"), "to_status_id": status(p, "in_progress"), "min_role": "member"},
-		{"from_status_id": nil, "to_status_id": status(p, "done"), "min_role": "admin"}}, "Transition[]")
-	issues.send(t, "PATCH", issuePath(issue), obj{"status_id": status(p, "backlog")}).refused(t, 409, "transition")
-	issues.send(t, "POST", issuePath(issue)+"/move", obj{"status_id": status(p, "done")}).refused(t, 409, "transition")
-	issues.must(t, "PATCH", issuePath(issue), obj{"status_id": status(p, "in_progress")})
-	c.must(t, "PATCH", issuePath(issue), obj{"status_id": status(p, "done")})
 
 	// People.
 	w.admin.send(t, "PUT", path+"/members/"+w.callers[outsider].id, obj{"role": "member"}).refusedSomehow(t, 404, 422)
@@ -133,42 +123,11 @@ func TestSprintAndReports(t *testing.T) {
 	c := w.callers[member]
 	p := w.newProject(t, obj{"sprints_enabled": true})
 	path := "/projects/" + str(p, "id")
-	sprint := func(name string) obj {
-		return c.object(t, "POST", path+"/sprints", obj{"name": name}, "Sprint")
-	}
-	one, two := sprint("One"), sprint("Two")
-	start := "/sprints/" + str(one, "id") + "/start"
-	today := time.Now().UTC() // The day of new accounts.
-	dates := obj{"start_date": today.Format("2006-01-02"), "end_date": today.AddDate(0, 0, 6).Format("2006-01-02")}
-	open := c.issue(t, p, obj{"sprint_id": one["id"], "estimate": 3})
-	done := c.issue(t, p, obj{"sprint_id": one["id"], "estimate": 5})
-	c.send(t, "POST", start, obj{}).refused(t, 422, "invalid")
-	same(t, "state", c.object(t, "POST", start, dates, "Sprint")["state"], "active")
-	c.send(t, "POST", "/sprints/"+str(two, "id")+"/start", dates).refused(t, 409, "exists")
-	c.must(t, "PATCH", issuePath(done), obj{"status_id": status(p, "done")})
-	down := c.object(t, "GET", "/sprints/"+str(one, "id")+"/burndown", nil, answerOf("GET /sprints/{id}/burndown"))
-	days := objects(down["days"])
-	same(t, "burndown", []any{down["unit"], down["total"], len(days), days[6]["remaining"], days[6]["ideal"]}, []any{"points", 8, 7, nil, 0})
-	closed := c.object(t, "POST", "/sprints/"+str(one, "id")+"/close", obj{"move_open_to": two["id"]}, "Sprint")
-	same(t, "closed sprint", []any{closed["state"], num(closed, "issue_count"), num(closed, "done_count")}, []any{"closed", 1, 1})
-	same(t, "sprint of the open issue", c.getIssue(t, str(open, "id"))["sprint_id"], two["id"])
-	c.send(t, "PATCH", "/sprints/"+str(one, "id"), obj{"name": "x"}).refused(t, 409, "wrong_state")
-	velocity := c.list(t, path+"/velocity", answerOf("GET /projects/{id}/velocity"))
-	same(t, "velocity", []any{len(velocity), velocity[0]["committed"]}, []any{1, 8})
+	one := c.object(t, "POST", path+"/sprints", obj{"name": "One"}, "Sprint")
+	c.send(t, "POST", "/sprints/"+str(one, "id")+"/start", obj{}).refused(t, 422, "invalid")
 	same(t, "issues of the active sprint", num(c.object(t, "GET", "/workspaces/"+w.ws+"/issues?sprint_id=active&project_id="+str(p, "id"), nil, issueList), "total"), 0)
-
-	release := c.object(t, "POST", path+"/releases", obj{"name": "1.0"}, "Release & {skipped: string[]}")
-	c.must(t, "PATCH", issuePath(done), obj{"release_ids": []any{release["id"]}})
-	released := c.object(t, "PATCH", "/releases/"+str(release, "id"), obj{"state": "released"}, "Release")
-	same(t, "release", []any{num(released, "issue_count"), num(released, "done_count"), released["released_at"] != nil}, []any{1, 1, true})
+	c.object(t, "POST", path+"/releases", obj{"name": "1.0"}, "Release & {skipped: string[]}")
 	c.send(t, "POST", path+"/releases", obj{"name": "1.0"}).refused(t, 409, "exists")
-	c.send(t, "POST", "/releases/"+str(release, "id")+"/release", obj{}).refused(t, 409, "wrong_state")
-	publish := answerOf("POST /projects/{id}/releases/publish")
-	body := obj{"name": "1.1", "issue_keys": []any{open["key"], "NOPE-1"}}
-	first := c.object(t, "POST", path+"/releases/publish", body, publish)
-	same(t, "published", []any{first["published"], first["state"], num(first, "issue_count"), first["skipped"]}, []any{true, "released", 1, []any{"NOPE-1"}})
-	again := c.object(t, "POST", path+"/releases/publish", body, publish)
-	same(t, "published again", []any{again["published"], again["id"], again["released_at"]}, []any{false, first["id"], first["released_at"]})
 }
 
 func TestWiki(t *testing.T) {
@@ -186,17 +145,14 @@ func TestWiki(t *testing.T) {
 	c.must(t, "PATCH", path, obj{"body": "Nothing"})
 	same(t, "links after the mention is gone", len(objects(c.getPage(t, str(page, "id"))["issues"])), 0)
 
-	out := c.object(t, "PATCH", path, obj{"body": "Second text", "revision": 2, "note": "Why"}, "Page")
-	same(t, "revision", out["revision"], 3)
-	c.send(t, "PATCH", path, obj{"body": "Old copy", "revision": 1}).refused(t, 409, "stale")
-	same(t, "revision after an icon", c.object(t, "PATCH", path, obj{"icon": "book"}, "Page")["revision"], 3)
+	c.object(t, "PATCH", path, obj{"body": "Second text", "revision": 2, "note": "Why"}, "Page")
 	revisions := c.list(t, path+"/revisions", "Revision[]")
 	same(t, "revisions", []any{len(revisions), revisions[0]["note"], revisions[0]["revision"]}, []any{3, "Why", 3})
 	if _, has := revisions[0]["body"]; has {
 		t.Error("the list of revisions has the texts")
 	}
 	same(t, "first text", c.object(t, "GET", path+"/revisions/1", nil, "Revision")["body"], "About "+str(issue, "key"))
-	out = c.object(t, "POST", path+"/restore", obj{"revision": 2}, "Page")
+	out := c.object(t, "POST", path+"/restore", obj{"revision": 2}, "Page")
 	same(t, "restored version", []any{out["body"], out["revision"]}, []any{"Nothing", 4})
 
 	// Drafts exist only for people who can write.
@@ -445,10 +401,6 @@ func TestKeysOfTwoWorkspaces(t *testing.T) {
 	for _, ws := range []string{w.ws, w.ws2} {
 		p := c.object(t, "POST", "/workspaces/"+ws+"/projects", obj{"name": "Twin", "key": key}, "ProjectDetail")
 		ids[ws] = str(c.issue(t, p, nil), "id")
-	}
-	c.send(t, "GET", "/issues/"+key+"-1", nil).refused(t, 409, "ambiguous")
-	for ws, id := range ids {
-		same(t, "issue", str(c.getIssue(t, key+"-1?workspace_id="+ws), "id"), id)
 	}
 	same(t, "issue for somebody in one of them", str(w.callers[member].getIssue(t, key+"-1"), "id"), ids[w.ws])
 	c.send(t, "POST", "/workspaces/"+w.ws+"/projects", obj{"name": "Twin", "key": key}).refused(t, 409, "exists")

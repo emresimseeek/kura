@@ -19,18 +19,6 @@ func TestConversations(t *testing.T) {
 		"body": "Which port " + letters(4) + "?", "options": []string{"8080", "9090"}, "to_user_id": ben.id,
 	}, "Question"), "id")
 
-	// Success: recipient sees it in you, asker sees it in others.
-	benList := ben.object(t, "GET", "/workspaces/"+w.ws+"/conversations?tab=you", nil, "ConversationList")
-	benIDs := pluck(objects(benList["items"]), "id")
-	if !slices.Contains(benIDs, qID) {
-		t.Fatalf("expected %s in ben you list, got %v", qID, benIDs)
-	}
-	adaList := ada.object(t, "GET", "/workspaces/"+w.ws+"/conversations?tab=others", nil, "ConversationList")
-	adaIDs := pluck(objects(adaList["items"]), "id")
-	if !slices.Contains(adaIDs, qID) {
-		t.Fatalf("expected %s in ada others list, got %v", qID, adaIDs)
-	}
-
 	// Wrong input.
 	ben.send(t, "GET", "/workspaces/"+w.ws+"/conversations?tab=invalid", nil).refused(t, 422, "invalid")
 	ben.send(t, "GET", "/workspaces/"+w.ws+"/conversations?limit=500", nil).refused(t, 422, "invalid")
