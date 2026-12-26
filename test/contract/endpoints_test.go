@@ -370,8 +370,9 @@ var endpoints = []endpoint{
 	{method: "GET", path: "/workspaces/{id}/search", area: workspace,
 		answer: `{kind: "issue"|"page"|"comment", id, title, key?, issue_id?, page_id?, project_id?, status_id?, title_parts?: TextPart[], passage?: TextPart[],
 			state?: "draft"|"published", confirmed?: Confirmation, replaced_by?: Replacement}[]`},
+	// The event of a notice of the server belongs to no workspace.
 	{method: "GET", path: "/me/notifications", area: account, keys: true,
-		answer: "{unread: int, unread_by_workspace: object, unread_system: int, items: {id, event: Event, actor: Person|null, title, key?, read_at, created_at, note?, status_id?, question_id?: id, question_state?: string, question_body?: string, closed_reason?: string, approved?: boolean}[]}"},
+		answer: "{unread: int, unread_by_workspace: object, unread_system: int, items: {id, event: Event|{id, workspace_id: \"\", project_id: null, issue_id: null, page_id: null, actor_id: null, via: \"system\", kind, field: \"\", old_value: null, new_value: null, created_at}, actor: Person|null, title, key?, read_at, created_at, note?, status_id?, question_id?: id, question_state?: string, question_body?: string, closed_reason?: string, approved?: boolean, details?: object}[]}"},
 	{method: "POST", path: "/me/notifications/read", area: account,
 		except: except(allowed, agentKey, weakAgent)},
 	{method: "DELETE", path: "/me/notifications", area: account},
