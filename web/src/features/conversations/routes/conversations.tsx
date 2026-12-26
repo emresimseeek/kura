@@ -74,6 +74,8 @@ export default function ConversationsRoute() {
   const selectedQuestion = useQuestionDetail(!isMessages ? selectedId : undefined);
 
   const sentByMeRef = useRef<Set<string>>(new Set());
+  const selectedIdRef = useRef(selectedId);
+  selectedIdRef.current = selectedId;
   const prevItemRef = useRef<Map<string, Conversation>>(new Map());
   const [keptId, setKeptId] = useState<string | undefined>(undefined);
 
@@ -169,7 +171,8 @@ export default function ConversationsRoute() {
     setKeptId((cur) => (cur === id ? undefined : cur));
     void queryClient.invalidateQueries({ queryKey: keys.conversations(workspace.id) });
     void queryClient.invalidateQueries({ queryKey: keys.needsYou(workspace.id) });
-    if (tab === "you") {
+    // Whoever went on to another conversation in the meantime stays there.
+    if (tab === "you" && selectedIdRef.current === id) {
       const idx = items.findIndex((item) => item.id === id);
       const next = items[idx + 1] ?? items[idx - 1];
       updateSearch({ id: next?.id });

@@ -39,9 +39,17 @@ test("opens Conversations, answers a question, and moves to the next waiting one
   const first = await ask(firstText);
   const second = await ask(secondText);
 
-  await page.goto(`/w/${slug}/conversations?id=${first.id}`);
+  // Other tests ask the same person at the same time.
+  await page.goto(`/w/${slug}/conversations?id=${first.id}&project=${project.id}`);
   await expect(page.getByText(firstText).first()).toBeVisible();
-  await page.getByRole("button", { name: /First option/ }).click();
+  // The answer comes back only after the live update has taken the form away.
+  const option = page.getByRole("button", { name: /First option/ });
+  await page.route(`**/api/v1/questions/${first.id}/answer`, async (route) => {
+    const response = await route.fetch();
+    await expect(option).toHaveCount(0);
+    await route.fulfill({ response });
+  });
+  await option.click();
 
   await expect(page).toHaveURL(new RegExp(`id=${second.id}`));
   await expect(page.getByText(secondText).first()).toBeVisible();
