@@ -37,7 +37,8 @@ type DB struct {
 	pgConfig *pgx.ConnConfig
 	Dialect  Dialect
 	// Path is the database file, empty for PostgreSQL.
-	Path string
+	Path  string
+	words *wordIndex
 }
 
 const (
@@ -82,7 +83,7 @@ func Open(ctx context.Context, databaseURL, dataDir string) (*DB, error) {
 		x.Close()
 		return nil, fmt.Errorf("connect to postgres: %w", err)
 	}
-	return &DB{x: x, pgConfig: c, Dialect: Postgres}, nil
+	return &DB{x: x, pgConfig: c, Dialect: Postgres, words: newWordIndex()}, nil
 }
 
 // maybeClosed reports whether a connection from the pool should be asked before
@@ -130,7 +131,7 @@ func openSQLite(ctx context.Context, path string) (*DB, error) {
 		x.Close()
 		return nil, fmt.Errorf("open %s: %w", path, err)
 	}
-	return &DB{x: x, Dialect: SQLite, Path: path}, nil
+	return &DB{x: x, Dialect: SQLite, Path: path, words: newWordIndex()}, nil
 }
 
 // private creates a missing database file that only its owner can read. SQLite
@@ -154,15 +155,17 @@ type Q struct {
 		GetContext(ctx context.Context, dest any, query string, args ...any) error
 		SelectContext(ctx context.Context, dest any, query string, args ...any) error
 	}
+	db      *DB
 	Dialect Dialect
 	before  *[]func() error
 	after   *[]func()
 	// What Collect was given in this transaction, and who gets it.
-	collected []any
-	handle    func([]any) error
+	collected   []any
+	handle      func([]any) error
+	searchWords map[string]struct{}
 }
 
-func (db *DB) Q() *Q { return &Q{x: db.x, Dialect: db.Dialect} }
+func (db *DB) Q() *Q { return &Q{x: db.x, db: db, Dialect: db.Dialect} }
 
 // Tx runs fn in a transaction. Functions passed to AfterCommit run only when
 // the transaction succeeded.
@@ -174,7 +177,7 @@ func (db *DB) Tx(ctx context.Context, fn func(q *Q) error) error {
 	defer tx.Rollback()
 	var before []func() error
 	var after []func()
-	q := &Q{x: tx, Dialect: db.Dialect, before: &before, after: &after}
+	q := &Q{x: tx, db: db, Dialect: db.Dialect, before: &before, after: &after}
 	if err := fn(q); err != nil {
 		return err
 	}
@@ -187,6 +190,11 @@ func (db *DB) Tx(ctx context.Context, fn func(q *Q) error) error {
 		if err := f(); err != nil {
 			return err
 		}
+	}
+	// Flush new search words after all BeforeCommit hooks and immediately before
+	// Commit so searchWordLockKey is never held while waiting on row locks.
+	if err := q.flushSearchWords(ctx); err != nil {
+		return err
 	}
 	if err := tx.Commit(); err != nil {
 		return err
@@ -209,7 +217,7 @@ func (db *DB) ReadTx(ctx context.Context, fn func(q *Q) error) error {
 		return err
 	}
 	defer tx.Rollback()
-	return fn(&Q{x: tx, Dialect: db.Dialect})
+	return fn(&Q{x: tx, db: db, Dialect: db.Dialect})
 }
 
 // BeforeCommit runs f inside the transaction after Collect handlers (such as

@@ -11,9 +11,14 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// jobsLockKey is the PostgreSQL session advisory lock key for background work.
-// It is distinct from the migration transaction lock key (727372 in migrate.go).
-const jobsLockKey int64 = 727373
+// jobsLockKey is the PostgreSQL session advisory lock key for background work,
+// and searchWordLockKey is the transaction advisory lock key that serializes
+// search_words inserts so seq commits in order. Both are distinct from the
+// migration transaction lock key (727372 in migrate.go).
+const (
+	jobsLockKey       int64 = 727373
+	searchWordLockKey int64 = 727374
+)
 
 const (
 	jobsLockTimeout       = 5 * time.Second

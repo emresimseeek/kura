@@ -1600,6 +1600,20 @@ search walks back from the newest matching readable documents (stopping at 200) 
 200 readable matches in titles so old titled items are not lost. The response header `X-Total-Count` gives
 the number of readable matching results up to `1000`, and `1000+` above it.
 
+When exact matching finds fewer than 10 results in total (key/number hits plus exact text hits), tolerant
+results follow strictly below them without repeating any exact result:
+
+1. Known words that are strict beginnings of a typed word (at least 4 letters), longest first (for example,
+   `surumleri` finds `surum`).
+2. Words within edit distance 1 (for 4 to 7 letters) or 2 (from 8 letters), with distance 1 before distance 2.
+   Shorter words and words containing digits must match exactly.
+3. For multi-word queries, OR instead of AND, with results matching more query words first.
+
+`title_parts` and `passage` mark the words that were actually found in the readable item. The vocabulary used
+for steps 1 and 2 is internal to search and is never returned, logged, or suggested; words from unreadable
+projects never appear in results, totals, or marks, and never crowd out readable matches. Paging,
+`X-Total-Count`, and `cut` cover both exact and tolerant results together.
+
 A key or number query (`213`, `#213`, `KUR-213`, and prefixes such as `21`, `#21` or `KUR-21`) looks up
 issues by `(project_id, number)` and former keys of moved issues and renamed projects. Exact matches come
 first, then up to 10 issues whose number begins with those digits; within each group, issues whose current
