@@ -12,6 +12,7 @@ All notable changes are listed here. The format follows
 - A replaced or retiring runner process that opts in (`finishing`) can finish its running jobs alongside the new runner process while the new one picks up new work, git actions, and worktree actions; the Runners page shows the finishing process with its version and job count until it completes.
 - New **Conversations** page (`/w/$slug/conversations`) brings questions, plans, and agent-to-agent messages together in one split view with **Waiting for you**, **Waiting for an answer**, and **Finished** tabs, project/person filters, cursor pagination, keyboard shortcuts (`J`/`K` and `1`–`4`), draft preservation, and live updates. Adds `GET /workspaces/{id}/conversations`, `GET /conversations/{id}`, and MCP tool `list_conversations`.
 - Adds `GET /api/v1/ready` (returns `200` once startup work including migrations finishes, and `503` before that or while stopping) and guards PostgreSQL background jobs with a dedicated session advisory lock so two servers can briefly share one PostgreSQL database during a change-over without duplicating reminders, emails, webhooks, or other scheduled work. API key calls continue to be flushed by every process.
+- Adds a PostgreSQL blue-green Compose and Caddy example (`deploy/`) with `deploy/changeover.sh` (including failure cleanup and `--rollback` while the old container runs) and documents it in `docs/install.md` (supported from 2.4.0 to a later version).
 
 ### Changed
 
