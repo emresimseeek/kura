@@ -31,8 +31,13 @@ test: test-go test-web
 
 # Set KURA_TEST_POSTGRES_URL to also run the tests on PostgreSQL. The race
 # detector leaves out the translated C code of SQLite, which it makes very slow.
+# internal/service is half of the work and runs alone: beside the others it
+# needed more than the 10 minutes that Go gives a package on a slow machine.
+GO_TEST := go test -race -gcflags=modernc.org/sqlite/lib=-race=false -shuffle=on
 test-go:
-	go test -race -gcflags=modernc.org/sqlite/lib=-race=false -shuffle=on ./...
+	@fail=0; $(GO_TEST) ./internal/service || fail=1; \
+	$(GO_TEST) $$(go list ./... | grep -v '/internal/service$$') || fail=1; \
+	exit $$fail
 
 test-web: web/node_modules
 	pnpm -C web test
