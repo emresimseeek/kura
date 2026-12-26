@@ -293,6 +293,10 @@ const (
 	searchTotalLimit  = 1000
 	searchCountScan   = 5000
 	tolerantThreshold = 10
+	// In a longer question every word would need a similar one in the same text.
+	// That finds next to nothing and is by far the most expensive query. The
+	// texts with most of the words follow anyway.
+	maxFuzzyWords = 6
 )
 
 type searchBatchCounterKey struct{}
@@ -968,6 +972,10 @@ func (e searchExec) runBatch(ctx context.Context, q *store.Q, matchGroups [][]st
 		return out, err
 	}
 	out.fastPath = probeCount <= searchFastLimit
+	if probeCount == 0 {
+		out.counted = true
+		return out, nil
+	}
 
 	scope, err := e.buildScope(ctx, q, excluded, true)
 	if err != nil {
@@ -982,7 +990,7 @@ func (e searchExec) runBatch(ctx context.Context, q *store.Q, matchGroups [][]st
 		COALESCE(i.project_id, sp.project_id) AS project_id,
 		i.status_id,
 		d.kind AS match_kind, d.id AS match_id,
-		CASE WHEN pg.id IS NOT NULL AND ` + replacedSQL + ` THEN 1 ELSE 0 END AS is_replaced,
+		CASE WHEN pg.replaced_by IS NOT NULL AND ` + replacedSQL + ` THEN 1 ELSE 0 END AS is_replaced,
 		` + matchCountExpr + ` AS match_count,
 		` + titleExpr + ` AS title_rank,
 		CASE WHEN i.id IS NOT NULL AND st.category = 'done' THEN 1 ELSE 0 END AS is_done,
@@ -1083,13 +1091,31 @@ func (e searchExec) runBatch(ctx context.Context, q *store.Q, matchGroups [][]st
 
 	var titled []searchCandidate
 	if e.in.Kind != "comment" {
-		if tJoin, tMatch, tArg, tOK := q.TitleTermsClause(matchGroups); tOK {
+		if tJoin, tMatch, tArgs, tOK := q.TitleTermsClause(matchGroups); tOK {
+			titleOrder := walkOrder
+			if q.Dialect == store.Postgres {
+				// PostgreSQL guesses that every beginning of a word stands in 2 of
+				// 100 titles and walks along the date. For a rare word that reads
+				// hundreds of thousands of documents. With few titles it has to take
+				// the index on titles, which it does when no index has the order.
+				var titles int
+				if err := q.Get(ctx, &titles, `SELECT COUNT(*) FROM (
+					SELECT 1 FROM search_documents d `+tJoin+`
+					WHERE `+tMatch+` AND d.kind <> 'comment' AND (`+probeScope.String()+`)
+					LIMIT ?
+				) probe`, slices.Concat(tArgs, probeScope.args, []any{searchFastLimit + 1})...); err != nil {
+					return out, err
+				}
+				if titles <= searchFastLimit {
+					titleOrder = `d.sort_at + 0 DESC`
+				}
+			}
 			titleQuery := `SELECT ` + selectCols + `
 				FROM search_documents d ` + e.candJoins + ` ` + tJoin + `
 				WHERE ` + tMatch + ` AND d.kind <> 'comment' AND (` + scope.String() + `)
-				ORDER BY ` + walkOrder + `
+				ORDER BY ` + titleOrder + `
 				LIMIT ?`
-			titledArgs := slices.Concat(selectArgs, []any{e.a.UserID, tArg}, scope.args, []any{searchWalkLimit})
+			titledArgs := slices.Concat(selectArgs, []any{e.a.UserID}, tArgs, scope.args, []any{searchWalkLimit})
 			if err := q.Select(ctx, &titled, titleQuery, titledArgs...); err != nil {
 				return out, err
 			}
@@ -1225,6 +1251,9 @@ func buildTolerantTiers(words []string, snap *store.WordSnapshot) []tolerantTier
 	d2 := make([][]string, len(words))
 	hasD1, hasD2 := false, false
 	for i, w := range words {
+		if len(words) > maxFuzzyWords {
+			break
+		}
 		var skip map[string]struct{}
 		if len(prefixes[i]) > 0 {
 			skip = make(map[string]struct{}, len(prefixes[i]))
