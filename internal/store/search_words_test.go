@@ -129,11 +129,11 @@ func TestSearchWordRulesAndMatching(t *testing.T) {
 		if !slices.Equal(ids, []string{"m1", "m3"}) {
 			t.Errorf("exact MatchTermsClause = %v, want [m1 m3]", ids)
 		}
-		tJoin, tWhere, tArg, ok := q.TitleTermsClause([][]store.SearchTerm{{{Word: "surum", Prefix: false}}})
+		tJoin, tWhere, tArgs, ok := q.TitleTermsClause([][]store.SearchTerm{{{Word: "surum", Prefix: false}}})
 		if !ok {
 			t.Fatal("TitleTermsClause ok=false")
 		}
-		if err := q.Select(ctx, &ids, "SELECT d.id FROM search_documents d "+tJoin+" WHERE "+tWhere+" ORDER BY d.id", tArg); err != nil {
+		if err := q.Select(ctx, &ids, "SELECT d.id FROM search_documents d "+tJoin+" WHERE "+tWhere+" ORDER BY d.id", tArgs...); err != nil {
 			t.Fatal(err)
 		}
 		if !slices.Equal(ids, []string{"m1"}) {

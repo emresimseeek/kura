@@ -1,0 +1,2 @@
+-- Nothing to do: search_fts keeps titles apart. The file is here because a
+-- backup of one database is restored into the other one at the same version.

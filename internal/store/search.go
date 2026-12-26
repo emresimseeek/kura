@@ -298,48 +298,34 @@ func (q *Q) MatchTermsClause(groups [][]SearchTerm) (join, where string, arg any
 
 // TitleTermsClause returns SQL for matching search_documents d where every
 // inner group is satisfied somewhere in the document and at least one term from
-// any group matches in the title.
-func (q *Q) TitleTermsClause(groups [][]SearchTerm) (join, where string, arg any, ok bool) {
-	if len(groups) == 0 {
+// any group matches in the title. The caller leaves out comments, whose title is
+// that of their issue or page; the index on titles does not have them either.
+func (q *Q) TitleTermsClause(groups [][]SearchTerm) (join, where string, args []any, ok bool) {
+	join, where, all, ok := q.MatchTermsClause(groups)
+	if !ok {
 		return "", "", nil, false
 	}
-	allParts := make([]string, len(groups))
 	var titleTerms []string
-	sep, andOp := " OR ", " AND "
-	if q.Dialect == Postgres {
-		sep, andOp = " | ", " & "
-	}
-	for i, g := range groups {
-		if len(g) == 0 {
-			return "", "", nil, false
-		}
-		terms := make([]string, len(g))
-		for j, t := range g {
-			if t.Word == "" {
-				return "", "", nil, false
-			}
-			terms[j] = q.formatTerm(t, false)
-			titleTerms = append(titleTerms, q.formatTerm(t, true))
-		}
-		if len(terms) == 1 {
-			allParts[i] = terms[0]
-		} else {
-			allParts[i] = "(" + strings.Join(terms, sep) + ")"
+	for _, g := range groups {
+		for _, t := range g {
+			titleTerms = append(titleTerms, q.formatTerm(t, false))
 		}
 	}
-	var expr string
 	if q.Dialect == SQLite {
-		expr = "title : (" + strings.Join(titleTerms, sep) + ")"
+		expr := "title : (" + strings.Join(titleTerms, " OR ") + ")"
 		if len(groups) > 1 {
-			expr = "(" + strings.Join(allParts, andOp) + ") AND " + expr
+			expr = "(" + all.(string) + ") AND " + expr
 		}
-		return `JOIN search_fts ON search_fts.rowid = d.rowid`, `search_fts MATCH ?`, expr, true
+		return join, where, []any{expr}, true
 	}
-	expr = strings.Join(titleTerms, sep)
-	if len(groups) > 1 {
-		expr = "(" + strings.Join(allParts, andOp) + ") & (" + expr + ")"
+	// The same expression as in the index search_documents_title.
+	const inTitle = `to_tsvector('simple', d.title) @@ sq.title`
+	titles := strings.Join(titleTerms, " | ")
+	if len(groups) == 1 {
+		return `CROSS JOIN (SELECT to_tsquery('simple', ?) AS title) sq`, inTitle, []any{titles}, true
 	}
-	return `CROSS JOIN (SELECT to_tsquery('simple', ?) AS query) sq`, `d.tsv @@ sq.query`, expr, true
+	return `CROSS JOIN (SELECT to_tsquery('simple', ?) AS title, to_tsquery('simple', ?) AS query) sq`,
+		inTitle + ` AND d.tsv @@ sq.query`, []any{titles, all}, true
 }
 
 // TitleRankExpr returns a SQL CASE expression and its arguments ranking

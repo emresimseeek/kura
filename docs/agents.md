@@ -300,7 +300,7 @@ and [Review and merge tools](#review-and-merge-tools).
   finished, newer first, and replaced pages last. It takes `limit` (default 10, max 200) and `offset`, and
   returns `total` as a number up to `1000` or `"1000+"` above it. When exact matches total fewer than 10,
   tolerant matches follow below them (known word beginnings of at least 4 letters longest first, edit distance
-  1 for 4–7 letters and 2 from 8 letters, then OR with more matched words first), never revealing words from
+  1 for 4–7 letters and 2 from 8 letters in queries of up to 6 words, then OR with more matched words first), never revealing words from
   unreadable projects. Above 5,000 matching documents, only the
   newest 200 and up to 200 title matches are paged, and `cut` appears only when another page actually exists.
   Every bounded list tool (`list_tasks`, `list_task_comments`,
