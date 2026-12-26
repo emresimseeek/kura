@@ -6,6 +6,10 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- A replaced or retiring runner process that opts in (`finishing`) can finish its running jobs alongside the new runner process while the new one picks up new work, git actions, and worktree actions; the Runners page shows the finishing process with its version and job count until it completes.
+
 ## [2.3.0] - 2026-12-26
 
 ### Added

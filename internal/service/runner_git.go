@@ -626,7 +626,7 @@ func (s *Service) requeuePermissionJobs(ctx context.Context, q *store.Q, account
 			return err
 		}
 		if err := q.Exec(ctx, `UPDATE agent_jobs SET state = ?, wait_cause = '', detail = ?,
-			handed_at = NULL, handed_seq = 0, not_before = NULL, started_at = NULL, ended_at = NULL
+			instance = '', handed_at = NULL, handed_seq = 0, not_before = NULL, started_at = NULL, ended_at = NULL
 			WHERE id = ?`, jobQueued, waitDetail, j.ID); err != nil {
 			return err
 		}

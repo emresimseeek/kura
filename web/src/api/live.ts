@@ -538,6 +538,9 @@ function createUpdater(queryClient: QueryClient) {
               if (queryClient.getQueryCache().find({ queryKey: summaryKey })) {
                 void queryClient.invalidateQueries({ queryKey: summaryKey, exact: true });
               }
+              if (queryClient.getQueryCache().find({ queryKey: keys.runners, type: "active" })) {
+                void queryClient.invalidateQueries({ queryKey: keys.runners, exact: true });
+              }
               const teamPrefix = ["team", job.project_id];
               if (queryClient.getQueryCache().find({ queryKey: teamPrefix, type: "active" })) {
                 void queryClient.invalidateQueries({ queryKey: teamPrefix });

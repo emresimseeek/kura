@@ -122,7 +122,17 @@ All runner state, clones, installed agent binaries, and sign-in files live insid
 No ports are published and no container engine socket is mounted.
 
 A second `kura runner` started with the same token replaces the first one.
-The replaced process stops its running programs and exits.
+If the old process does not opt into finishing (runners before 2.4 omit `finishing` in `POST /runner/poll`), it receives 409 `replaced` and stops its running programs immediately as before.
+When the old process sent `finishing: false` (active 2.4+ runner) and was seen within 15 minutes with at least one running job, Kura moves it into the runner's single finishing slot instead of refusing it:
+
+- A process can also enter the finishing slot itself by sending `finishing: true` in `POST /runner/poll` (returning `finishing: true` with empty lists once done, or 409 `replaced` if the instance is not the active or finishing one).
+- The active process and the finishing process poll side by side with independent sequences (`poll_seq` and `drain_poll_seq`), and each receives messages, stops, and move orders only for its own jobs (`agent_jobs.instance`). Neither poll declares a job of the other lost.
+- New jobs, disk cleanup requests, program checks, worktree actions, and git actions go only to the active process. Worktree and git actions targeting a copy held by a finishing job wait without expiring until that job finishes.
+- `max_jobs`, project `agents_at_once`, agent `at_once`, and one job per issue or talk count both processes together.
+- Only one finishing process is kept per runner. If a second active process with running jobs is itself replaced (or starts finishing), the oldest finishing process is added to `old_instances` (receiving 409 `replaced`) and its jobs are re-queued once (or moved to `waiting` if already interrupted once).
+- If a finishing process stays silent longer than 15 minutes (`runnerMissingAfter`), Kura adds it to `old_instances` and re-queues its jobs once (or moves them to `waiting` on a second interruption), checked on active polls and by `CheckMissingRunners`.
+- While an active process is present, polls from the finishing process update only its own sequence, last-seen timestamp, and version, leaving the active process's metadata and health untouched.
+- A newer runner talking to a Kura 2.3.0 server detects the lack of support when `POST /runner/poll` rejects `finishing` with `422 invalid` (`unexpected property`); it should omit `finishing` and fall back to legacy replacement behavior.
 
 At most one job per issue runs at a time.
 On `SIGTERM` or `SIGINT`, the runner stops active programs, commits uncommitted work locally without pushing, flushes buffered steps best effort, and sends a final poll.

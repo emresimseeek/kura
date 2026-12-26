@@ -200,16 +200,81 @@ func (s *Service) PushRunnerWorktree(ctx context.Context, a Actor, runnerID, iss
 	return out, err
 }
 
+func issueHasDrainJob(ctx context.Context, q *store.Q, runnerID, drainInstance, issueKey, branch string) (bool, error) {
+	if drainInstance == "" {
+		return false, nil
+	}
+	var busy bool
+	err := q.Get(ctx, &busy, `SELECT EXISTS (
+		SELECT 1 FROM agent_jobs j
+		LEFT JOIN issues i ON i.id = j.issue_id
+		LEFT JOIN projects p ON p.id = i.project_id
+		WHERE j.runner_id = ? AND j.instance = ?
+			AND (j.state = 'running' OR (j.state = 'queued' AND j.handed_at IS NOT NULL))
+			AND (
+				(? <> '' AND j.branch = ?)
+				OR (? <> '' AND i.id IS NOT NULL AND (
+					LOWER(p.key || '-' || i.number) = LOWER(?)
+					OR EXISTS (SELECT 1 FROM project_keys pk WHERE pk.project_id = p.id AND LOWER(pk.key || '-' || i.number) = LOWER(?))
+				))
+			)
+	)`, runnerID, drainInstance, branch, branch, issueKey, issueKey, issueKey)
+	return busy, err
+}
+
+func issueBlocksWorktreeExpiry(ctx context.Context, q *store.Q, runnerID, drainInstance, issueKey, branch string, createdAt, minEndedAt int64) (bool, error) {
+	if busy, err := issueHasDrainJob(ctx, q, runnerID, drainInstance, issueKey, branch); err != nil || busy {
+		return busy, err
+	}
+	var extended bool
+	err := q.Get(ctx, &extended, `SELECT EXISTS (
+		SELECT 1 FROM agent_jobs j
+		LEFT JOIN issues i ON i.id = j.issue_id
+		LEFT JOIN projects p ON p.id = i.project_id
+		WHERE j.runner_id = ? AND j.ended_at IS NOT NULL AND j.ended_at > ? AND j.ended_at >= ?
+			AND (
+				(? <> '' AND j.branch = ?)
+				OR (? <> '' AND i.id IS NOT NULL AND (
+					LOWER(p.key || '-' || i.number) = LOWER(?)
+					OR EXISTS (SELECT 1 FROM project_keys pk WHERE pk.project_id = p.id AND LOWER(pk.key || '-' || i.number) = LOWER(?))
+				))
+			)
+	)`, runnerID, createdAt, minEndedAt, branch, branch, issueKey, issueKey, issueKey)
+	return extended, err
+}
+
 // claimWorktreeActions hands out waiting actions, and again those that nothing was heard of.
 // An action that no runner took within an hour ends, so that it does not surprise anybody later.
-func claimWorktreeActions(ctx context.Context, q *store.Q, runnerID string, now int64) ([]RunnerWorktreeActionRef, error) {
+// Actions on a copy held by a job of the finishing process wait without expiring, and get a fresh
+// hour once that job ends.
+func claimWorktreeActions(ctx context.Context, q *store.Q, runnerID, drainInstance string, now int64) ([]RunnerWorktreeActionRef, error) {
 	var open bool
 	if err := q.Get(ctx, &open, `SELECT EXISTS (SELECT 1 FROM runner_worktree_actions WHERE runner_id = ? AND state IN ('queued', 'sent'))`, runnerID); err != nil || !open {
 		return nil, err
 	}
-	if err := q.Exec(ctx, `UPDATE runner_worktree_actions SET state = 'failed', detail = 'The runner did not answer in time', updated_at = ?
-		WHERE runner_id = ? AND state IN ('queued', 'sent') AND created_at < ?`, now, runnerID, now-worktreeActionLife.Milliseconds()); err != nil {
+	var expired []struct {
+		ID        string `db:"id"`
+		IssueKey  string `db:"issue_key"`
+		Branch    string `db:"branch"`
+		CreatedAt int64  `db:"created_at"`
+	}
+	if err := q.Select(ctx, &expired, `SELECT id, issue_key, branch, created_at FROM runner_worktree_actions
+		WHERE runner_id = ? AND state IN ('queued', 'sent') AND created_at < ? ORDER BY id`,
+		runnerID, now-worktreeActionLife.Milliseconds()); err != nil {
 		return nil, err
+	}
+	for _, row := range expired {
+		hold, err := issueBlocksWorktreeExpiry(ctx, q, runnerID, drainInstance, row.IssueKey, row.Branch, row.CreatedAt, now-worktreeActionLife.Milliseconds())
+		if err != nil {
+			return nil, err
+		}
+		if hold {
+			continue
+		}
+		if err := q.Exec(ctx, `UPDATE runner_worktree_actions SET state = 'failed', detail = 'The runner did not answer in time', updated_at = ?
+			WHERE id = ? AND state IN ('queued', 'sent')`, now, row.ID); err != nil {
+			return nil, err
+		}
 	}
 	var rows []RunnerWorktreeActionRef
 	if err := q.Select(ctx, &rows, `SELECT id, issue_key, branch, commits, action FROM runner_worktree_actions
@@ -217,12 +282,21 @@ func claimWorktreeActions(ctx context.Context, q *store.Q, runnerID string, now 
 		runnerID, now-worktreeActionResend.Milliseconds()); err != nil {
 		return nil, err
 	}
+	out := make([]RunnerWorktreeActionRef, 0, len(rows))
 	for _, row := range rows {
+		busy, err := issueHasDrainJob(ctx, q, runnerID, drainInstance, row.IssueKey, row.Branch)
+		if err != nil {
+			return nil, err
+		}
+		if busy {
+			continue
+		}
 		if err := q.Exec(ctx, `UPDATE runner_worktree_actions SET state = 'sent', updated_at = ? WHERE id = ?`, now, row.ID); err != nil {
 			return nil, err
 		}
+		out = append(out, row)
 	}
-	return rows, nil
+	return out, nil
 }
 
 // RunnerWorktreeGitToken mints a short-lived push token for a queued/sent push action.
