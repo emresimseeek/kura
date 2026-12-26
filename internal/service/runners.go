@@ -3834,7 +3834,6 @@ func (s *Service) handoffJobWith(ctx context.Context, ra RunnerActor, seq, now i
 		}
 		var (
 			wait, waitCause string
-			waitUntil       int64
 			limitNotice     *AgentLimitWait
 		)
 		if j.IssueID != nil {
@@ -3849,7 +3848,7 @@ func (s *Service) handoffJobWith(ctx context.Context, ra RunnerActor, seq, now i
 			if tokErr != nil {
 				return tokErr
 			}
-			wait, waitCause, waitUntil = tok.Detail, tok.Cause, tok.ResumeAt
+			wait, waitCause = tok.Detail, tok.Cause
 			if tok.Cause != "" {
 				used, allowed, resume := tok.Used, tok.Allowed, tok.ResumeAt
 				limitNotice = &AgentLimitWait{Cause: tok.Cause, Used: &used, Allowed: &allowed, ResumeAt: &resume, Zone: tok.Zone}
@@ -3874,7 +3873,6 @@ func (s *Service) handoffJobWith(ctx context.Context, ra RunnerActor, seq, now i
 			}
 			wait, waitCause = chosen.WaitDetail, chosen.WaitCause
 			if waitCause == waitCauseLimit {
-				waitUntil = chosen.WakeAt
 				limitNotice = &AgentLimitWait{Cause: waitCauseLimit, ResumeAt: optionalTime(chosen.WakeAt)}
 			}
 		}
@@ -3893,14 +3891,10 @@ func (s *Service) handoffJobWith(ctx context.Context, ra RunnerActor, seq, now i
 			if isProgramWaitCause(waitCause) && chosen.Choice.Program != "" {
 				prog = chosen.Choice.Program
 			}
-			nextNB := j.NotBefore
-			if limitNotice != nil {
-				nextNB = optionalTime(waitUntil)
-			}
-			changed := j.Detail != wait || j.WaitCause != waitCause || j.Program != prog || j.HandedAt != nil ||
-				(limitNotice != nil && ((j.NotBefore == nil) != (nextNB == nil) || (j.NotBefore != nil && nextNB != nil && *j.NotBefore != *nextNB)))
+			// not_before stays as it is, so that the next poll looks again: a limit can end early.
+			changed := j.Detail != wait || j.WaitCause != waitCause || j.Program != prog || j.HandedAt != nil
 			if changed {
-				if err := q.Exec(ctx, `UPDATE agent_jobs SET program = ?, detail = ?, wait_cause = ?, not_before = ?, instance = '', handed_at = NULL, handed_seq = 0 WHERE id = ?`, prog, wait, waitCause, nextNB, j.ID); err != nil {
+				if err := q.Exec(ctx, `UPDATE agent_jobs SET program = ?, detail = ?, wait_cause = ?, instance = '', handed_at = NULL, handed_seq = 0 WHERE id = ?`, prog, wait, waitCause, j.ID); err != nil {
 					return err
 				}
 			}
