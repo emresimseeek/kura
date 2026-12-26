@@ -529,6 +529,147 @@ when you no longer need them. It does not do this for PostgreSQL.
 Do not start an older version on an upgraded database. To go back, restore the
 backup made before the update.
 
+### Change-over without downtime (PostgreSQL)
+
+Use the blue-green Compose setup when startup or a migration takes long enough
+that restarting one container would pause or fail requests past the proxy wait
+window. SQLite keeps the short single-container restart because only one server
+can write to SQLite at a time. After a successful switch, `changeover.sh` writes
+the new slot's version (`KURA_BLUE_VERSION` or `KURA_GREEN_VERSION`) into
+`.env` so later `docker compose` commands keep that version.
+
+> **From 2.4.0 to a later version only.** Version 2.3.0 does not hold the
+> PostgreSQL lock for background work, so running 2.3.0 beside 2.4.0 would send
+> reminders, emails and webhooks twice. Update from 2.3.0 to 2.4.0 with the
+> normal stop-and-start update first.
+
+What it needs:
+
+- PostgreSQL with session-mode connections (not transaction pooling, because the
+  background-job lock is a session advisory lock).
+- A reverse proxy that switches backends without dropping traffic (the example
+  uses Caddy).
+- The same `KURA_SECRET_KEY` on both servers (or the same shared `data` volume
+  holding `secret.key`). Keep `KURA_TRUST_PROXY=true`.
+
+The root `compose.yaml` binds `127.0.0.1:8080:8080` on the host, so two Kura
+containers cannot run side by side with it. The setup in `deploy/` removes the
+fixed host port from `kura-blue` and `kura-green`; only Caddy (`proxy`)
+publishes ports `80` and `443` and reaches both servers by service name
+(`kura-blue:8080` and `kura-green:8080`) on a private Docker network. If you
+run Caddy on the host instead of in Compose, publish distinct loopback ports
+such as `127.0.0.1:8081:8080` and `127.0.0.1:8082:8080` and update the proxy
+config accordingly.
+
+**Files to copy into one directory on your server:**
+
+- [deploy/compose.yaml](../deploy/compose.yaml)
+- [deploy/changeover.sh](../deploy/changeover.sh) (make it executable with `chmod +x changeover.sh`)
+- [deploy/caddy/Caddyfile](../deploy/caddy/Caddyfile)
+- [deploy/caddy/upstream.caddy](../deploy/caddy/upstream.caddy)
+
+Keep `caddy/` mounted as a directory (`/etc/caddy`), not as single files, so
+atomic updates to `upstream.caddy` are visible to `caddy reload`.
+
+**First start:**
+
+Create `.env` next to `compose.yaml` (using your real domain for
+`KURA_BASE_URL` and `KURA_SITE_ADDRESS` to get automatic HTTPS from Caddy):
+
+```sh
+cat > .env <<EOF
+POSTGRES_PASSWORD=$(openssl rand -hex 24)
+KURA_SECRET_KEY=$(openssl rand -hex 32)
+KURA_BASE_URL=https://kura.example.com
+KURA_SITE_ADDRESS=kura.example.com
+KURA_BLUE_VERSION=2.4.0
+EOF
+docker compose --profile blue up -d
+```
+
+If you already run PostgreSQL with the root `compose.yaml` on version 2.4.0,
+stop it and start `deploy/compose.yaml` in a folder with the same Compose
+project name (`name: kura` keeps the existing `kura_data` and `kura_db`
+volumes), setting `KURA_SECRET_KEY` to your existing key if you set one.
+
+**Changing over to a new version:**
+
+Back up first, then run `changeover.sh` with the target version:
+
+```sh
+./changeover.sh 2.4.1
+```
+
+The script works in this order:
+
+1. Pulls the new image into the idle slot (`kura-green` when `kura-blue` is
+   active, or the other way round).
+2. Starts the new container beside the old one with `--no-deps --force-recreate`.
+   Migrations run on startup while the old server keeps answering traffic.
+3. Polls `http://kura-<new>:8080/api/v1/ready` from the `proxy` container up to
+   `--timeout` seconds (default `120`). If it never answers `{"ready":true}`,
+   the script prints the last 50 log lines, removes the failed container, and
+   exits without touching Caddy or the old container.
+4. Atomically rewrites `caddy/upstream.caddy` and runs
+   `caddy reload --config /etc/caddy/Caddyfile`. If reloading fails, it
+   restores the previous `upstream.caddy`, removes the new container, and leaves
+   `.env` untouched.
+5. Writes the new slot's version (`KURA_BLUE_VERSION` or `KURA_GREEN_VERSION`)
+   into `.env` atomically (keeping all other lines, owner, and mode unchanged;
+   if there is no `.env`, it prints which line to set), then stops the old
+   container (unless `--keep-old` is passed).
+
+Options: `--timeout SECONDS` (readiness limit), `--keep-old` (leave the old
+container running for quick rollback), `--no-pull` (skip pulling when using a
+locally built image), and `--dir PATH` (if running the script from another
+folder).
+
+**What happens during the switch:**
+
+- **Live connections (`/api/v1/live`):** Caddy closes WebSockets on reload
+  (default `stream_close_delay` is `0`), and stopping the old container also
+  sends `1001 Going Away`. Open browsers reconnect to the new server and refetch
+  everything, so events written between the two are not lost.
+- **Runner and wake polls (`/api/v1/runner/poll`, `/api/v1/wake/poll`):**
+  stopping the old container ends waiting polls immediately with an empty `200`
+  without taking new work, so they reopen on the new server right away. With
+  `--keep-old`, open polls finish within their 25-second timeout and then move
+  to the new server.
+- **Idle connections:** Caddy closes connections that carry no request at that
+  moment. Browsers and HTTP libraries open a new one; a client of your own must
+  not send on a connection that the other side has closed.
+- **In-flight writes:** Caddy lets active requests finish on the old container,
+  and Kura waits up to 15 seconds (`stop_grace_period: 20s`) before exiting.
+- **Background jobs:** only the server holding the PostgreSQL advisory lock
+  runs reminders, emails, webhooks, and repository reads. Stopping the old
+  container finishes running work and releases the lock so the new server takes
+  over right away.
+- **Upload and download links:** one-use links from `prepare_upload` and
+  `get_file` are stored hashed in PostgreSQL, so links created before the
+  switch keep working after it.
+- **Backups during overlap:** `kura backup` and `kura backup --check` on
+  PostgreSQL refuse databases whose latest migration version they do not know,
+  so run them with the new version after switching.
+
+**Going back (rollback):**
+
+Pass `--keep-old` when you want the option to switch back immediately:
+
+```sh
+./changeover.sh --keep-old 2.4.1
+# If something looks wrong while kura-blue is still running:
+./changeover.sh --rollback
+```
+
+`--rollback` checks that the old container is still running and reports ready,
+switches Caddy back to it, and stops the rejected container (unless
+`--keep-old` is passed). Because each forward switch only updates the target
+slot's version in `.env`, the previous slot keeps its version line there and
+rollback leaves `.env` unchanged. Rollback only switches traffic back; it does
+**not** undo database migrations (which remain compatible with the previous
+release). If the old container has already stopped, start a version compatible
+with the schema or restore the backup taken before the update.
+
 ### News of versions
 
 Once a day Kura asks GitHub for the list of its releases and shows administrators under Settings, Administration,
