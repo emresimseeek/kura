@@ -1,0 +1,15 @@
+[Unit]
+Description=Check and apply signed Kura updates
+After=docker.service network-online.target
+Requires=docker.service
+
+[Service]
+Type=oneshot
+# Adjust WorkingDirectory and ExecStart flags for your server.
+# Kura itself never receives access to Docker.
+WorkingDirectory=/srv/kura
+ExecStart=/srv/kura/autoupdate.sh --dir /srv/kura
+# Sum of internal limits: ~20m (backup, check, pulls, readiness) + 30m (watch) + 130m (one runner finish wait) = 180m; add 30m margin (raise by 130m per additional runner).
+TimeoutStartSec=210m
+NoNewPrivileges=true
+PrivateTmp=true

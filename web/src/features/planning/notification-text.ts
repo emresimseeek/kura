@@ -1,5 +1,6 @@
 import type { Reminded } from "@/api/reminders";
 import type {
+  AutoUpdateNotice,
   BackupNotice,
   GitNotice,
   Notification,
@@ -99,12 +100,22 @@ const questionKinds = new Set([
   "question.closed",
 ]);
 
+const autoUpdateTitles: Record<string, MessageKey> = {
+  "autoupdate.installed": "planning.inbox.autoUpdateInstalled",
+  "autoupdate.rolled_back": "planning.inbox.autoUpdateRolledBack",
+  "autoupdate.failed": "planning.inbox.autoUpdateFailed",
+  "autoupdate.bad_signature": "planning.inbox.autoUpdateBadSig",
+  "autoupdate.overdue": "planning.inbox.autoUpdateOverdue",
+};
+
 /** The title of the issue, page or project, or of a notice about the installation. */
 export function notificationTitle(item: Notification): string {
   const kind = item.event.kind;
   if (kind === "backup.failed") return t("planning.inbox.backupFailed");
   if (kind === "backup.good") return t("planning.inbox.backupGood");
   if (kind === "version.security") return t("planning.inbox.versionSecurity");
+  const auto = Object.hasOwn(autoUpdateTitles, kind) ? autoUpdateTitles[kind] : undefined;
+  if (auto) return t(auto as "planning.inbox.autoUpdateInstalled");
   const git = Object.hasOwn(gitTitles, kind) ? gitTitles[kind] : undefined;
   if (git) return t(git as "planning.inbox.gitExpired");
   const runner = Object.hasOwn(runnerTitles, kind) ? runnerTitles[kind] : undefined;
@@ -115,9 +126,17 @@ export function notificationTitle(item: Notification): string {
 
 /** What a notice of the server is about. */
 export function noticeText(
-  details: BackupNotice | GitNotice | VersionNotice | RunnerNotice,
+  details: BackupNotice | GitNotice | VersionNotice | RunnerNotice | AutoUpdateNotice,
   kind?: string,
 ): string {
+  if (kind?.startsWith("autoupdate.")) {
+    if ("version" in details) {
+      return [details.version, "detail" in details ? details.detail : undefined]
+        .filter(Boolean)
+        .join(" · ");
+    }
+    return "";
+  }
   if (kind?.startsWith("runner.")) {
     return "place" in details || "version" in details || "workspace_id" in details
       ? ""

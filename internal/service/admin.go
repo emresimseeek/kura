@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"runtime"
 	"slices"
@@ -573,85 +574,156 @@ type SettingsInput struct {
 	OIDCJoin                 *bool   `json:"oidc_join,omitempty"`
 	VersionCheck             *bool   `json:"version_check,omitempty"`
 	JobStepsDays             *int    `json:"job_steps_days,omitempty" minimum:"1" maximum:"3650"`
+	AutoUpdateMode           *string `json:"auto_update_mode,omitempty" enum:"off,minor,major"`
+	AutoUpdateWaitHours      *int    `json:"auto_update_wait_hours,omitempty" minimum:"0" maximum:"720"`
+	AutoUpdateQuietStart     *string `json:"auto_update_quiet_start,omitempty"`
+	AutoUpdateQuietEnd       *string `json:"auto_update_quiet_end,omitempty"`
+	AutoUpdateQuietTZ        *string `json:"auto_update_quiet_tz,omitempty"`
+	AutoUpdatePaused         *bool   `json:"auto_update_paused,omitempty"`
 }
 
 func (s *Service) SetSettings(ctx context.Context, a Actor, in SettingsInput) (Settings, error) {
 	var out Settings
-	err := s.adminTx(ctx, a, func(q *store.Q) error {
-		values := map[string]any{}
-		if in.Name != nil {
-			name, err := line("Name", *in.Name, 0, 80)
+	for range 5 {
+		err := s.adminTx(ctx, a, func(q *store.Q) error {
+			values := map[string]any{}
+			if in.Name != nil {
+				name, err := line("Name", *in.Name, 0, 80)
+				if err != nil {
+					return err
+				}
+				values["name"] = strings.Join(strings.Fields(name), " ")
+			}
+			if in.Registration != nil {
+				if !oneOf(*in.Registration, "closed", "open") {
+					return invalid("Registration is closed or open")
+				}
+				values["registration"] = *in.Registration
+			}
+			if in.WorkspaceCreation != nil {
+				if !oneOf(*in.WorkspaceCreation, "everyone", "admins") {
+					return invalid("Workspaces are created by everyone or by admins")
+				}
+				values["workspace_creation"] = *in.WorkspaceCreation
+			}
+			for _, p := range []struct {
+				key        string
+				value      *bool
+				configured bool
+			}{{"google", in.Google, s.Cfg.Google.Enabled()}, {"github", in.GitHub, s.Cfg.GitHub.Enabled()},
+				{"oidc", in.OIDC, s.Cfg.OIDC.Enabled()}, {"oidc_join", in.OIDCJoin, s.Cfg.OIDC.Enabled()}} {
+				if p.value == nil {
+					continue
+				}
+				if *p.value && !p.configured && strings.HasPrefix(p.key, ownProvider) {
+					return invalid("Set KURA_OIDC_ISSUER and the client on the server first")
+				}
+				if *p.value && !p.configured {
+					return invalid("Set the client ID and secret of " + p.key + " on the server first")
+				}
+				// Off without being configured would stay off when it is set up later.
+				if p.configured {
+					values[p.key] = *p.value
+				}
+			}
+			if in.RequireEmailVerification != nil {
+				if *in.RequireEmailVerification && s.Cfg.SMTPURL == "" {
+					return fail(409, "no_email", "This server does not send email")
+				}
+				values["require_email_verification"] = *in.RequireEmailVerification
+			}
+			if in.VersionCheck != nil {
+				values["version_check"] = *in.VersionCheck
+			}
+			if in.JobStepsDays != nil {
+				if *in.JobStepsDays < 1 || *in.JobStepsDays > 3650 {
+					return invalid("job_steps_days must be between 1 and 3650")
+				}
+				values["job_steps_days"] = strconv.Itoa(*in.JobStepsDays)
+			}
+			cur, err := s.settings(ctx, q)
 			if err != nil {
 				return err
 			}
-			values["name"] = strings.Join(strings.Fields(name), " ")
+			if in.AutoUpdateMode != nil {
+				if !oneOf(*in.AutoUpdateMode, "off", "minor", "major") {
+					return invalid("auto_update_mode must be off, minor or major")
+				}
+				values["auto_update_mode"] = *in.AutoUpdateMode
+			}
+			if in.AutoUpdateWaitHours != nil {
+				if *in.AutoUpdateWaitHours < 0 || *in.AutoUpdateWaitHours > maxAutoUpdateWaitHours {
+					return invalid("auto_update_wait_hours must be between 0 and 720")
+				}
+				values["auto_update_wait_hours"] = strconv.Itoa(*in.AutoUpdateWaitHours)
+			}
+			if in.AutoUpdateQuietStart != nil || in.AutoUpdateQuietEnd != nil || in.AutoUpdateQuietTZ != nil {
+				qStart, qEnd, qTZ := cur.AutoUpdateQuietStart, cur.AutoUpdateQuietEnd, cur.AutoUpdateQuietTZ
+				if in.AutoUpdateQuietStart != nil {
+					qStart = strings.TrimSpace(*in.AutoUpdateQuietStart)
+				}
+				if in.AutoUpdateQuietEnd != nil {
+					qEnd = strings.TrimSpace(*in.AutoUpdateQuietEnd)
+				}
+				if in.AutoUpdateQuietTZ != nil {
+					qTZ = strings.TrimSpace(*in.AutoUpdateQuietTZ)
+					if qTZ == "" {
+						qTZ = "UTC"
+					}
+				}
+				if err := validateAutoUpdateQuietWindow(qStart, qEnd, qTZ); err != nil {
+					return err
+				}
+				if in.AutoUpdateQuietStart != nil {
+					values["auto_update_quiet_start"] = qStart
+				}
+				if in.AutoUpdateQuietEnd != nil {
+					values["auto_update_quiet_end"] = qEnd
+				}
+				if in.AutoUpdateQuietTZ != nil {
+					values["auto_update_quiet_tz"] = qTZ
+				}
+			}
+			if in.AutoUpdatePaused != nil {
+				values["auto_update_paused"] = *in.AutoUpdatePaused
+			}
+			for key, value := range values {
+				raw, ok := value.(string)
+				if !ok {
+					raw = strconv.FormatBool(value.(bool))
+				}
+				if err := saveSetting(ctx, q, key, raw); err != nil {
+					return err
+				}
+			}
+			enabledNow := (in.AutoUpdateMode != nil && cur.AutoUpdateMode == "off" && *in.AutoUpdateMode != "off") ||
+				(in.AutoUpdatePaused != nil && cur.AutoUpdatePaused && !*in.AutoUpdatePaused)
+			if enabledNow {
+				ok, err := updateAutoUpdateStateTx(ctx, q, func(_ *store.Q, st *autoUpdateState) error {
+					st.EnabledAt = s.clock().UnixMilli()
+					return nil
+				})
+				if err != nil {
+					return err
+				}
+				if !ok {
+					return errAutoUpdateStateRetry
+				}
+			}
+			if len(values) > 0 {
+				if err := s.audit(ctx, q, a, "settings.updated", "settings", "", values); err != nil {
+					return err
+				}
+			}
+			out, err = s.settings(ctx, q)
+			return err
+		})
+		if errors.Is(err, errAutoUpdateStateRetry) {
+			continue
 		}
-		if in.Registration != nil {
-			if !oneOf(*in.Registration, "closed", "open") {
-				return invalid("Registration is closed or open")
-			}
-			values["registration"] = *in.Registration
-		}
-		if in.WorkspaceCreation != nil {
-			if !oneOf(*in.WorkspaceCreation, "everyone", "admins") {
-				return invalid("Workspaces are created by everyone or by admins")
-			}
-			values["workspace_creation"] = *in.WorkspaceCreation
-		}
-		for _, p := range []struct {
-			key        string
-			value      *bool
-			configured bool
-		}{{"google", in.Google, s.Cfg.Google.Enabled()}, {"github", in.GitHub, s.Cfg.GitHub.Enabled()},
-			{"oidc", in.OIDC, s.Cfg.OIDC.Enabled()}, {"oidc_join", in.OIDCJoin, s.Cfg.OIDC.Enabled()}} {
-			if p.value == nil {
-				continue
-			}
-			if *p.value && !p.configured && strings.HasPrefix(p.key, ownProvider) {
-				return invalid("Set KURA_OIDC_ISSUER and the client on the server first")
-			}
-			if *p.value && !p.configured {
-				return invalid("Set the client ID and secret of " + p.key + " on the server first")
-			}
-			// Off without being configured would stay off when it is set up later.
-			if p.configured {
-				values[p.key] = *p.value
-			}
-		}
-		if in.RequireEmailVerification != nil {
-			if *in.RequireEmailVerification && s.Cfg.SMTPURL == "" {
-				return fail(409, "no_email", "This server does not send email")
-			}
-			values["require_email_verification"] = *in.RequireEmailVerification
-		}
-		if in.VersionCheck != nil {
-			values["version_check"] = *in.VersionCheck
-		}
-		if in.JobStepsDays != nil {
-			if *in.JobStepsDays < 1 || *in.JobStepsDays > 3650 {
-				return invalid("job_steps_days must be between 1 and 3650")
-			}
-			values["job_steps_days"] = strconv.Itoa(*in.JobStepsDays)
-		}
-		for key, value := range values {
-			raw, ok := value.(string)
-			if !ok {
-				raw = strconv.FormatBool(value.(bool))
-			}
-			if err := saveSetting(ctx, q, key, raw); err != nil {
-				return err
-			}
-		}
-		if len(values) > 0 {
-			if err := s.audit(ctx, q, a, "settings.updated", "settings", "", values); err != nil {
-				return err
-			}
-		}
-		var err error
-		out, err = s.settings(ctx, q)
-		return err
-	})
-	return out, err
+		return out, err
+	}
+	return out, errStale
 }
 
 // SendTestEmail sends a message to the caller and reports what went wrong.
@@ -726,7 +798,8 @@ type System struct {
 		OIDC         bool   `json:"oidc"`
 		Registration string `json:"registration" enum:"closed,open"`
 	} `json:"sign_in"`
-	Update Update `json:"update"`
+	Update     Update           `json:"update"`
+	AutoUpdate AutoUpdateStatus `json:"auto_update"`
 }
 
 // System shows the state of the installation. A part that does not work is
@@ -760,6 +833,9 @@ func (s *Service) System(ctx context.Context, a Actor) (System, error) {
 	out.SignIn.Password, out.SignIn.Google, out.SignIn.GitHub, out.SignIn.Registration = true, set.Google, set.GitHub, set.Registration
 	out.SignIn.OIDC = set.OIDC
 	if out.Update, err = s.update(ctx, q, set); err != nil {
+		return out, err
+	}
+	if out.AutoUpdate, err = s.autoUpdateStatus(ctx, q); err != nil {
 		return out, err
 	}
 

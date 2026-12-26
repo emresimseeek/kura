@@ -785,6 +785,12 @@ var cases = map[string]func(x *env) request{
 	"PATCH /admin/settings": func(x *env) request {
 		return request{path: "/admin/settings", body: obj{"registration": "closed"}, watch: "/admin/settings"}
 	},
+	"POST /admin/autoupdate/allow": func(x *env) request {
+		return request{path: "/admin/autoupdate/allow", body: obj{"version": "2.4.3"}}
+	},
+	"POST /admin/autoupdate/install-now": func(x *env) request {
+		return request{path: "/admin/autoupdate/install-now", body: obj{"version": "9.9.9"}}
+	},
 	"POST /admin/test-email": func(x *env) request { return get("/admin/test-email") },
 	"GET /admin/webhooks":    func(x *env) request { x.webhook(); return get("/admin/webhooks") },
 	"POST /admin/webhooks": func(x *env) request {

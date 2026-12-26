@@ -222,6 +222,7 @@ func guard(ctx context.Context, s *service.Service) {
 		case <-tick.C:
 			try(ctx, s, "watching backups", s.WatchBackups)
 			try(ctx, s, "looking for a new version", func(ctx context.Context) error { return s.CheckVersion(ctx, time.Now()) })
+			try(ctx, s, "watching automatic updates", func(ctx context.Context) error { return s.WatchAutoUpdate(ctx, time.Now()) })
 		}
 	}
 }

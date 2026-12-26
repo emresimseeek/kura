@@ -11,6 +11,7 @@ number rises with every release, also for new features, and after 9 the middle o
 
 - Admins of a workspace have a tab **All** in **Conversations**: the questions, plans and agent messages of everybody in the projects they can read.
   In every tab, **Asked by** and **Asked to** show who asked whom; a person stands for their agents too. Over the API: `tab=all`, `from` and `to`.
+- Servers running Kura with Compose can opt in to signed automatic updates with rollback (`deploy/autoupdate.sh`, systemd timer, or cron), controlled under Settings, Administration, System (off by default, `2.4.x only` or `all of 2.x`, configurable delay and quiet hours, pause, one-click approval, and install now). `deploy/changeover.sh` also accepts an image digest and options for Caddy running on the host. Releases now include `images.json` signed through `SHA256SUMS.sig`.
 
 ### Changed
 

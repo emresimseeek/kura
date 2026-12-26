@@ -1808,7 +1808,9 @@ Only administrators, only with a browser session.
 | PUT, DELETE `/admin/workspaces/{id}/members/{user_id}` | `{role}`; Member. PUT also adds someone |
 | GET `/admin/audit?before=&limit=&action=&actor_id=&target_type=&target_id=` | `[{id, actor_id, actor_name, action, target_type, target_id, target_name, details, ip, created_at}]` |
 | GET `/admin/system` | see below |
-| GET, PATCH `/admin/settings` | `{name, registration: "closed"\|"open", google: boolean, github: boolean, workspace_creation: "everyone"\|"admins", require_email_verification: boolean, oidc: boolean, oidc_join: boolean, version_check: boolean, job_steps_days: int}` |
+| GET, PATCH `/admin/settings` | `{name, registration: "closed"\|"open", google: boolean, github: boolean, workspace_creation: "everyone"\|"admins", require_email_verification: boolean, oidc: boolean, oidc_join: boolean, version_check: boolean, job_steps_days: int, auto_update_mode: "off"\|"minor"\|"major", auto_update_wait_hours: int, auto_update_quiet_start: string, auto_update_quiet_end: string, auto_update_quiet_tz: string, auto_update_paused: boolean}` |
+| POST `/admin/autoupdate/allow` | `{version}`; answers AutoUpdateStatus |
+| POST `/admin/autoupdate/install-now` | `{version?}`; answers AutoUpdateStatus |
 | POST `/admin/test-email` | 204 |
 | GET, POST `/admin/webhooks`; PATCH, DELETE `/admin/webhooks/{id}` | Webhook; POST adds `secret` once |
 | POST `/admin/webhooks/{id}/rotate-secret` | `{secret}`, shown once; the old one stops working |
@@ -1824,7 +1826,13 @@ System = {checked_at, version, go_version, uptime_seconds, memory_bytes, live_co
       problem: ""|"failed"|"late"|"damaged"|"unchecked", check: BackupCheck|null}]},
   jobs: {waiting, failed}, webhooks: {waiting, failed},
   email: {configured}, sign_in: {password, google, github, oidc: boolean, registration},
-  update: {state: "off"|"unknown"|"current"|"available", version, url: string, released_at, security: boolean, checked_at: number|null}}
+  update: {state: "off"|"unknown"|"current"|"available", version, url: string, released_at, security: boolean, checked_at: number|null},
+  auto_update: AutoUpdateStatus}
+AutoUpdateStatus = {mode: "off"|"minor"|"major", wait_hours: int, quiet_start: string, quiet_end: string, quiet_tz: string, paused: boolean,
+  last_next_at: number|null, last_action: string, last_reason: string, last_candidate: string, wait_until: number|null,
+  approved_version: string, install_now_version: string, bad_signature: AutoUpdateBadSig|null, reports: AutoUpdateReport[]}
+AutoUpdateBadSig = {version: string, error: string, at: number}
+AutoUpdateReport = {state: "started"|"installed"|"rolled-back"|"failed", version: string, detail: string, at: number}
 BackupCheck = {archive, checked_at, state: "good"|"damaged"|"unchecked", error, issues, pages, files,
   skipped: ("rows"|"load")[]}
 Webhook = {id, workspace_id, project_id, agent_id, name, url, event_kinds: WebhookKind[], enabled, created_at}

@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -27,7 +28,7 @@ func main() {
 
 func run(args []string, out, errOut io.Writer) error {
 	if len(args) == 0 {
-		return errors.New("usage: go run ./internal/update/sign <keygen|sign|verify> [flags]")
+		return errors.New("usage: go run ./internal/update/sign <keygen|sign|verify|images> [flags]")
 	}
 	switch args[0] {
 	case "keygen":
@@ -36,8 +37,10 @@ func run(args []string, out, errOut io.Writer) error {
 		return runSign(args[1:], out)
 	case "verify":
 		return runVerify(args[1:], out)
+	case "images":
+		return runImages(args[1:], out)
 	default:
-		return fmt.Errorf("unknown subcommand %q (expected keygen, sign, or verify)", args[0])
+		return fmt.Errorf("unknown subcommand %q (expected keygen, sign, verify, or images)", args[0])
 	}
 }
 
@@ -183,5 +186,71 @@ func runVerify(args []string, out io.Writer) error {
 		return err
 	}
 	fmt.Fprintf(out, "Valid signature for version %s.\n", normVer)
+	return nil
+}
+
+func runImages(args []string, out io.Writer) error {
+	flags := flag.NewFlagSet("images", flag.ContinueOnError)
+	flags.SetOutput(out)
+	ver := flags.String("version", "", "release version (e.g. 2.4.2)")
+	kuraDigest := flags.String("kura", "", "sha256:... digest of kura image")
+	runnerDigest := flags.String("runner", "", "sha256:... digest of kura-runner image")
+	builderDigest := flags.String("builder", "", "sha256:... digest of kura-builder image")
+	notesPath := flags.String("notes", "", "path to release notes extracted from CHANGELOG.md")
+	addedList := flags.String("added-migrations", "", "path to newline-separated list of newly added migration files")
+	minChangeover := flags.String("min-changeover", "", "oldest version allowed to change over side by side")
+	outPath := flags.String("out", "", "path to write images.json")
+	appendSums := flags.String("append-sums", "", "append images.json checksum to this SHA256SUMS file")
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+	if flags.NArg() != 0 || *ver == "" || *outPath == "" {
+		return errors.New("usage: images --version X.Y.Z --kura sha256:... --runner sha256:... --builder sha256:... [--notes FILE] [--added-migrations FILE] [--min-changeover X.Y.Z] --out images.json [--append-sums SHA256SUMS]")
+	}
+	var notes string
+	if *notesPath != "" {
+		raw, err := os.ReadFile(*notesPath)
+		if err != nil {
+			return err
+		}
+		notes = string(raw)
+	}
+	added := map[string]string{}
+	if *addedList != "" {
+		raw, err := os.ReadFile(*addedList)
+		if err != nil {
+			return err
+		}
+		for line := range strings.Lines(string(raw)) {
+			p := strings.TrimSpace(line)
+			if p == "" {
+				continue
+			}
+			body, err := os.ReadFile(p)
+			if err != nil {
+				return err
+			}
+			added[p] = string(body)
+		}
+	}
+	needsApproval := update.DetectNeedsApproval(notes, added)
+	m, err := update.BuildImageManifest(*ver, *kuraDigest, *runnerDigest, *builderDigest, needsApproval, *minChangeover)
+	if err != nil {
+		return err
+	}
+	data, err := json.MarshalIndent(m, "", "  ")
+	if err != nil {
+		return err
+	}
+	data = append(data, '\n')
+	if err := os.WriteFile(*outPath, data, 0o644); err != nil {
+		return err
+	}
+	if *appendSums != "" {
+		if err := update.AppendImagesChecksum(*appendSums, data); err != nil {
+			return err
+		}
+	}
+	fmt.Fprintf(out, "Wrote %s for version %s (needs_approval=%t, min_changeover_version=%s)\n", *outPath, m.Version, m.NeedsApproval, m.MinChangeoverVersion)
 	return nil
 }

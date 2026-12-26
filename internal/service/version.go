@@ -36,6 +36,8 @@ type versionSeen struct {
 	Security string `json:"security,omitempty"`
 	// Told is the one that administrators were told about.
 	Told string `json:"told,omitempty"`
+	// Candidates keeps published stable releases for automatic update overdue checks.
+	Candidates []releaseBrief `json:"candidates,omitempty"`
 }
 
 // Update says whether there is a newer Kura.
@@ -72,7 +74,7 @@ func versionURL(name string) string { return github.Web + "/" + home + "/release
 // readReleases finds the highest version and the highest one that repairs a security
 // fault. GitHub sorts by date, so a repair of an old version can come first.
 func (seen *versionSeen) readReleases(list []github.Release) {
-	seen.Newest, seen.ReleasedAt, seen.Security = "", 0, ""
+	seen.Newest, seen.ReleasedAt, seen.Security, seen.Candidates = "", 0, "", nil
 	var newest, security version
 	for _, r := range list {
 		name, tagged := strings.CutPrefix(r.Tag, "v")
@@ -80,6 +82,7 @@ func (seen *versionSeen) readReleases(list []github.Release) {
 		if !tagged || !ok || !isVersionTag(name) || len(v.pre) > 0 || r.Draft || r.Prerelease {
 			continue
 		}
+		seen.Candidates = append(seen.Candidates, releaseBrief{Tag: r.Tag, PublishedAt: r.PublishedAt.UnixMilli()})
 		if seen.Newest == "" || newest.compare(v) < 0 {
 			newest, seen.Newest, seen.ReleasedAt = v, name, r.PublishedAt.UnixMilli()
 		}

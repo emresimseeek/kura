@@ -42,7 +42,8 @@ type Server struct {
 	// appBuild names the web app, and is empty without one.
 	appBuild string
 	// lives counts the live connections.
-	lives sync.WaitGroup
+	lives  sync.WaitGroup
+	health *healthCounter
 }
 
 // router is what the register functions add their endpoints to.
@@ -52,7 +53,7 @@ type router struct {
 
 // New builds the server. app is the built web app.
 func New(s *service.Service, app fs.FS) *Server {
-	srv := &Server{Mux: http.NewServeMux(), s: s, origins: http.NewCrossOriginProtection(), appBuild: buildOf(app)}
+	srv := &Server{Mux: http.NewServeMux(), s: s, origins: http.NewCrossOriginProtection(), appBuild: buildOf(app), health: newHealthCounter()}
 	srv.stopped, srv.stop = context.WithCancel(context.Background())
 	if err := srv.origins.AddTrustedOrigin(s.Cfg.BaseURL); err != nil {
 		s.Log.Error("base URL is not a valid origin", "err", err)
@@ -95,6 +96,7 @@ func New(s *service.Service, app fs.FS) *Server {
 	registerOAuth(r, app)
 	registerWake(r)
 
+	srv.Mux.HandleFunc("GET "+internalHealthPath, srv.handleAutoupdateHealth)
 	srv.Mux.HandleFunc("GET /api/openapi.json", srv.openAPI())
 	srv.Mux.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) {
 		writeError(w, http.StatusNotFound, "not_found", "There is no such endpoint")

@@ -2021,7 +2021,7 @@ export interface Notification {
   read_at: number | null;
   created_at: number;
   /** Only in a notice of the server itself, whose event has no workspace. */
-  details?: BackupNotice | GitNotice | VersionNotice | RunnerNotice;
+  details?: BackupNotice | GitNotice | VersionNotice | RunnerNotice | AutoUpdateNotice;
   /** Only in a reminder, when something was noted. */
   note?: string;
   /** Only in a reminder of an issue: what its status is now. */
@@ -2060,6 +2060,12 @@ export interface GitNotice {
 export interface VersionNotice {
   version: string;
   url: string;
+}
+
+/** What a notice about automatic updates is about. */
+export interface AutoUpdateNotice {
+  version: string;
+  detail?: string;
 }
 
 /** What a notice of the kind backup.failed or backup.good is about. */
@@ -2724,6 +2730,40 @@ export interface System {
     registration: Registration;
   };
   update: VersionUpdate;
+  auto_update: AutoUpdateStatus;
+}
+
+export type AutoUpdateMode = "off" | "minor" | "major";
+
+export interface AutoUpdateReport {
+  state: "started" | "installed" | "rolled-back" | "failed";
+  version: string;
+  detail: string;
+  at: number;
+}
+
+export interface AutoUpdateBadSig {
+  version: string;
+  error: string;
+  at: number;
+}
+
+export interface AutoUpdateStatus {
+  mode: AutoUpdateMode;
+  wait_hours: number;
+  quiet_start: string;
+  quiet_end: string;
+  quiet_tz: string;
+  paused: boolean;
+  last_next_at: number | null;
+  last_action: string;
+  last_reason: string;
+  last_candidate: string;
+  wait_until: number | null;
+  approved_version: string;
+  install_now_version: string;
+  bad_signature: AutoUpdateBadSig | null;
+  reports: AutoUpdateReport[];
 }
 
 /** Whether there is a newer Kura. */
@@ -2752,6 +2792,12 @@ export interface AdminSettings {
   oidc_join: boolean;
   /** Look for new versions once a day. */
   version_check: boolean;
+  auto_update_mode: AutoUpdateMode;
+  auto_update_wait_hours: number;
+  auto_update_quiet_start: string;
+  auto_update_quiet_end: string;
+  auto_update_quiet_tz: string;
+  auto_update_paused: boolean;
 }
 
 /** What a webhook can be about. */

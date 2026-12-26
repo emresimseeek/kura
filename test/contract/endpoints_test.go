@@ -56,7 +56,7 @@ const (
 	bulkResult   = "{changed: int, failed: {id, code: id, detail: id, missing?: StandardMissing[]}[]}"
 	notifyRules  = `{email: boolean, kinds: ("assigned"|"mentioned"|"commented"|"status"|"due")[], due_reminder_minutes: int, workspaces: NotificationRule[]}`
 	calendarFeed = "{active: boolean, project_id, url?}"
-	settings     = `{name, registration, google, github, workspace_creation: "everyone"|"admins", require_email_verification: boolean, oidc: boolean, oidc_join: boolean, version_check: boolean, job_steps_days: int}`
+	settings     = `{name, registration, google, github, workspace_creation: "everyone"|"admins", require_email_verification: boolean, oidc: boolean, oidc_join: boolean, version_check: boolean, job_steps_days: int, auto_update_mode: "off"|"minor"|"major", auto_update_wait_hours: int, auto_update_quiet_start: string, auto_update_quiet_end: string, auto_update_quiet_tz: string, auto_update_paused: boolean}`
 )
 
 // endpoints holds every endpoint of docs/api.md, in the order of the document.
@@ -415,6 +415,8 @@ var endpoints = []endpoint{
 	{method: "GET", path: "/admin/system", area: administration, answer: "System"},
 	{method: "GET", path: "/admin/settings", area: administration, answer: settings},
 	{method: "PATCH", path: "/admin/settings", area: administration, answer: settings},
+	{method: "POST", path: "/admin/autoupdate/allow", area: administration, answer: "AutoUpdateStatus", flow: "TestAutoupdateEndpoints"},
+	{method: "POST", path: "/admin/autoupdate/install-now", area: administration, answer: "AutoUpdateStatus", flow: "TestAutoupdateEndpoints", noSuccess: true},
 	{method: "POST", path: "/admin/test-email", area: administration, flow: "TestForgottenPassword"},
 	{method: "GET", path: "/admin/webhooks", area: administration, answer: "Webhook[]"},
 	{method: "POST", path: "/admin/webhooks", area: administration, answer: "Webhook & {secret}"},

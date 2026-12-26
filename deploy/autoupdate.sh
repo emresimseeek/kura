@@ -1,0 +1,1122 @@
+#!/bin/sh
+# Runs signed Kura updates from the host using Docker Compose. Kura itself
+# never receives access to Docker.
+#
+# Cron example (runs every 5 minutes; flock prevents overlap):
+#   */5 * * * * /srv/kura/autoupdate.sh --dir /srv/kura >>/var/log/kura-autoupdate.log 2>&1
+#
+# Options:
+#   --dir PATH                Directory holding compose.yaml and .env (default: script dir)
+#   --mode auto|blue-green|single
+#                             Deployment layout (default: auto)
+#   --backup-dir PATH         Host folder for backups made before updating (default: DIR/autoupdate-backups)
+#   --runner-dir PATH         Optional folder holding runner/compose.yaml to update after Kura
+#   --runner-services "LIST"  Optional space-separated runner service names (default: auto-detect runner-*)
+#   --upstream-file PATH      Passed through to changeover.sh
+#   --caddy-reload CMD        Passed through to changeover.sh
+#   --blue-upstream ADDR      Passed through to changeover.sh
+#   --green-upstream ADDR     Passed through to changeover.sh
+#   --timeout SECONDS         Readiness wait limit (default: 120)
+#   --watch-bg SECONDS        Watch time after blue-green switch (default: 1800)
+#   --watch-single SECONDS    Watch time after single-container start (default: 300)
+#   --poll-interval SECONDS   Health check interval while watching (default: 15)
+#   --runner-wait SECONDS     Max wait for a finishing runner to exit (default: 7800)
+#   -h, --help                Show this help text
+set -eu
+
+usage() {
+	sed -n '2,25p' "$0" | sed 's/^# \{0,1\}//'
+}
+
+log() {
+	printf 'autoupdate: %s\n' "$*"
+}
+
+warn() {
+	printf 'autoupdate: %s\n' "$*" >&2
+}
+
+die() {
+	warn "$*"
+	exit 1
+}
+
+dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+mode="auto"
+backup_dir=""
+runner_dir=""
+runner_services=""
+upstream_file=""
+caddy_reload=""
+blue_upstream=""
+green_upstream=""
+timeout=120
+watch_bg=1800
+watch_single=300
+poll_interval=15
+runner_wait=7800
+
+while [ $# -gt 0 ]; do
+	case "$1" in
+		--dir) [ $# -ge 2 ] || die "--dir needs a path"; dir=$2; shift 2 ;;
+		--mode) [ $# -ge 2 ] || die "--mode needs auto, blue-green, or single"; mode=$2; shift 2 ;;
+		--backup-dir) [ $# -ge 2 ] || die "--backup-dir needs a path"; backup_dir=$2; shift 2 ;;
+		--runner-dir) [ $# -ge 2 ] || die "--runner-dir needs a path"; runner_dir=$2; shift 2 ;;
+		--runner-services) [ $# -ge 2 ] || die "--runner-services needs a list"; runner_services=$2; shift 2 ;;
+		--upstream-file) [ $# -ge 2 ] || die "--upstream-file needs a path"; upstream_file=$2; shift 2 ;;
+		--caddy-reload) [ $# -ge 2 ] || die "--caddy-reload needs a command"; caddy_reload=$2; shift 2 ;;
+		--blue-upstream) [ $# -ge 2 ] || die "--blue-upstream needs host:port"; blue_upstream=$2; shift 2 ;;
+		--green-upstream) [ $# -ge 2 ] || die "--green-upstream needs host:port"; green_upstream=$2; shift 2 ;;
+		--timeout) [ $# -ge 2 ] || die "--timeout needs seconds"; timeout=$2; shift 2 ;;
+		--watch-bg) [ $# -ge 2 ] || die "--watch-bg needs seconds"; watch_bg=$2; shift 2 ;;
+		--watch-single) [ $# -ge 2 ] || die "--watch-single needs seconds"; watch_single=$2; shift 2 ;;
+		--poll-interval) [ $# -ge 2 ] || die "--poll-interval needs seconds"; poll_interval=$2; shift 2 ;;
+		--runner-wait) [ $# -ge 2 ] || die "--runner-wait needs seconds"; runner_wait=$2; shift 2 ;;
+		-h|--help) usage; exit 0 ;;
+		*) die "unknown option: $1 (see --help)" ;;
+	esac
+done
+
+for num in "$timeout" "$watch_bg" "$watch_single" "$poll_interval" "$runner_wait"; do
+	case "$num" in
+		''|*[!0-9]*) die "time values must be non-negative integers" ;;
+	esac
+done
+[ "$timeout" -gt 0 ] || die "--timeout must be positive"
+[ "$poll_interval" -gt 0 ] || die "--poll-interval must be positive"
+case "$mode" in
+	auto|blue-green|single) ;;
+	*) die "--mode must be auto, blue-green, or single" ;;
+esac
+
+compose_file="$dir/compose.yaml"
+[ -f "$compose_file" ] || die "missing $compose_file"
+[ -n "$backup_dir" ] || backup_dir="$dir/autoupdate-backups"
+state_file="$dir/.autoupdate-state"
+rejected_file="$dir/.autoupdate-rejected"
+pending_reports_file="$dir/.autoupdate-pending-reports"
+lock_path="$dir/.autoupdate.lock"
+tmp_state=""
+tmp_env=""
+tmp_aux=""
+have_mkdir_lock=0
+
+cleanup() {
+	[ -n "$tmp_state" ] && rm -f "$tmp_state" 2>/dev/null || :
+	[ -n "$tmp_env" ] && rm -f "$tmp_env" 2>/dev/null || :
+	[ -n "$tmp_aux" ] && rm -f "$tmp_aux" 2>/dev/null || :
+	if [ "$have_mkdir_lock" -eq 1 ]; then
+		rm -f "$lock_path/pid" 2>/dev/null || :
+		rmdir "$lock_path" 2>/dev/null || :
+	fi
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+# Acquire an exclusive lock so only one instance runs at a time.
+if command -v flock >/dev/null 2>&1; then
+	exec 9>"$lock_path"
+	if ! flock -n 9; then
+		exit 0
+	fi
+else
+	if ! mkdir "$lock_path" 2>/dev/null; then
+		if [ -f "$lock_path/pid" ]; then
+			old_pid=$(cat "$lock_path/pid" 2>/dev/null || true)
+			case "$old_pid" in
+				''|*[!0-9]*) ;;
+				*)
+					if ! kill -0 "$old_pid" 2>/dev/null; then
+						rm -f "$lock_path/pid" 2>/dev/null || :
+						rmdir "$lock_path" 2>/dev/null || :
+						mkdir "$lock_path" 2>/dev/null || exit 0
+					else
+						exit 0
+					fi
+					;;
+			esac
+		else
+			exit 0
+		fi
+	fi
+	printf '%s\n' "$$" >"$lock_path/pid"
+	have_mkdir_lock=1
+fi
+
+compose() {
+	docker compose --project-directory "$dir" -f "$compose_file" "$@"
+}
+
+runner_compose() {
+	docker compose --project-directory "$runner_dir" -f "$runner_dir/compose.yaml" "$@"
+}
+
+is_running() {
+	svc=$1
+	shift
+	running=$(compose "$@" ps --status running --services 2>/dev/null) || return 1
+	printf '%s\n' "$running" | grep -Fxq "$svc"
+}
+
+detect_mode() {
+	if [ "$mode" != "auto" ]; then
+		printf '%s\n' "$mode"
+		return 0
+	fi
+	if grep -Eq '^[[:space:]]+kura-blue:' "$compose_file" && grep -Eq '^[[:space:]]+kura-green:' "$compose_file"; then
+		printf 'blue-green\n'
+	else
+		printf 'single\n'
+	fi
+}
+
+upstream_path() {
+	if [ -n "$upstream_file" ]; then
+		printf '%s\n' "$upstream_file"
+	else
+		printf '%s/caddy/upstream.caddy\n' "$dir"
+	fi
+}
+
+active_bg_slot() {
+	up=$(upstream_path)
+	[ -f "$up" ] || return 1
+	blue_addr=${blue_upstream:-kura-blue:8080}
+	green_addr=${green_upstream:-kura-green:8080}
+	blue_re=$(printf '%s' "$blue_addr" | sed 's/[][\\.^$*+?(){}|]/\\&/g')
+	green_re=$(printf '%s' "$green_addr" | sed 's/[][\\.^$*+?(){}|]/\\&/g')
+	bh=$(grep -Ec "^[[:space:]]*reverse_proxy[[:space:]]+${blue_re}([[:space:]{]|$)" "$up" || true)
+	gh=$(grep -Ec "^[[:space:]]*reverse_proxy[[:space:]]+${green_re}([[:space:]{]|$)" "$up" || true)
+	if [ "$bh" -eq 1 ] && [ "$gh" -eq 0 ]; then
+		printf 'blue\n'
+	elif [ "$gh" -eq 1 ] && [ "$bh" -eq 0 ]; then
+		printf 'green\n'
+	else
+		return 1
+	fi
+}
+
+json_str() {
+	json=$1
+	key=$2
+	printf '%s\n' "$json" | sed -n "s/.*\"${key}\"[[:space:]]*:[[:space:]]*\"\([^\"]*\)\".*/\1/p" | head -n 1
+}
+
+json_bool() {
+	json=$1
+	key=$2
+	if printf '%s\n' "$json" | grep -Eq "\"${key}\"[[:space:]]*:[[:space:]]*true([^a-zA-Z0-9_]|$)"; then
+		printf 'true\n'
+	else
+		printf 'false\n'
+	fi
+}
+
+json_num() {
+	json=$1
+	key=$2
+	val=$(printf '%s\n' "$json" | sed -n "s/.*\"${key}\"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p" | head -n 1)
+	[ -n "$val" ] && printf '%s\n' "$val" || printf '0\n'
+}
+
+json_image_digest() {
+	json=$1
+	name=$2
+	printf '%s\n' "$json" | sed -n "s/.*\"${name}\"[[:space:]]*:[[:space:]]*\"\(sha256:[0-9a-fA-F]\{64\}\)\".*/\1/p" | head -n 1 | tr 'A-F' 'a-f'
+}
+
+valid_version() {
+	printf '%s\n' "$1" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'
+}
+
+valid_digest() {
+	printf '%s\n' "$1" | grep -Eq '^sha256:[0-9a-f]{64}$'
+}
+
+# Reads one key from a .env file without sourcing or printing secrets.
+read_env_var() {
+	file=$1
+	key=$2
+	[ -f "$file" ] || return 0
+	LC_ALL=C awk -v key="$key" '
+		index($0, key "=") == 1 {
+			val = substr($0, length(key) + 2)
+			sub(/\r$/, "", val)
+			print val
+			exit
+		}
+	' "$file"
+}
+
+# Updates one variable in an .env file atomically, preserving other lines and mode.
+save_env_var() {
+	env_dir=$1
+	key=$2
+	val=$3
+	only_if_present=${4:-0}
+	env_file="$env_dir/.env"
+	if [ ! -e "$env_file" ] && [ ! -L "$env_file" ]; then
+		return 0
+	fi
+	if [ -L "$env_file" ] || [ ! -f "$env_file" ]; then
+		warn "$env_file is not a regular file; set $key manually."
+		return 1
+	fi
+	if [ "$only_if_present" -eq 1 ] && ! LC_ALL=C grep -Eq "^${key}=" "$env_file"; then
+		return 0
+	fi
+	old_umask=$(umask)
+	umask 077
+	tmp_env="$env_dir/.env.tmp.$$"
+	if ! cp -p "$env_file" "$tmp_env" 2>/dev/null; then
+		umask "$old_umask"
+		tmp_env=""
+		return 1
+	fi
+	umask "$old_umask"
+
+	has_nl=1
+	if [ -s "$env_file" ]; then
+		last_byte=$(tail -c 1 "$env_file" | od -An -tx1 | tr -d ' \n')
+		[ "$last_byte" = "0a" ] || has_nl=0
+	fi
+	if LC_ALL=C grep -Eq "^${key}=" "$env_file"; then
+		LC_ALL=C awk -v key="$key" -v val="$val" -v has_nl="$has_nl" '
+			{
+				if (NR > 1) printf "\n"
+				if (index($0, key "=") == 1) {
+					cr = (substr($0, length($0)) == "\r") ? "\r" : ""
+					printf "%s=%s%s", key, val, cr
+				} else {
+					printf "%s", $0
+				}
+			}
+			END { if (has_nl == 1 && NR > 0) printf "\n" }
+		' "$env_file" >"$tmp_env" || { rm -f "$tmp_env"; tmp_env=""; return 1; }
+	else
+		{
+			cat "$env_file"
+			[ "$has_nl" -eq 0 ] && printf '\n'
+			printf '%s=%s\n' "$key" "$val"
+		} >"$tmp_env" || { rm -f "$tmp_env"; tmp_env=""; return 1; }
+	fi
+	mv -f "$tmp_env" "$env_file" || { rm -f "$tmp_env"; tmp_env=""; return 1; }
+	tmp_env=""
+}
+
+read_state_var() {
+	key=$1
+	[ -f "$state_file" ] || return 0
+	LC_ALL=C awk -v key="$key" '
+		index($0, key "=") == 1 {
+			print substr($0, length(key) + 2)
+			exit
+		}
+	' "$state_file"
+}
+
+write_state() {
+	old_umask=$(umask)
+	umask 077
+	tmp_state="$dir/.autoupdate-state.tmp.$$"
+	cat >"$tmp_state" <<EOF
+PHASE=${st_phase}
+MODE=${st_mode}
+TARGET_VERSION=${st_target_ver}
+TARGET_DIGEST=${st_target_digest}
+RUNNER_DIGEST=${st_runner_digest}
+BUILDER_DIGEST=${st_builder_digest}
+OLD_VERSION=${st_old_ver}
+OLD_DIGEST=${st_old_digest}
+OLD_SLOT=${st_old_slot}
+NEW_SLOT=${st_new_slot}
+NEW_CONTAINER_ID=${st_new_cid}
+WATCH_UNTIL=${st_watch_until}
+UNHEALTHY_STREAK=${st_unhealthy}
+RESTART_COUNT_BASE=${st_restart_base}
+CHANGEOVER_ALLOWED=${st_changeover_ok}
+NEEDS_APPROVAL=${st_needs_approval}
+EOF
+	chmod 600 "$tmp_state"
+	mv -f "$tmp_state" "$state_file"
+	umask "$old_umask"
+	tmp_state=""
+}
+
+load_state() {
+	st_phase=$(read_state_var PHASE)
+	st_mode=$(read_state_var MODE)
+	st_target_ver=$(read_state_var TARGET_VERSION)
+	st_target_digest=$(read_state_var TARGET_DIGEST)
+	st_runner_digest=$(read_state_var RUNNER_DIGEST)
+	st_builder_digest=$(read_state_var BUILDER_DIGEST)
+	st_old_ver=$(read_state_var OLD_VERSION)
+	st_old_digest=$(read_state_var OLD_DIGEST)
+	st_old_slot=$(read_state_var OLD_SLOT)
+	st_new_slot=$(read_state_var NEW_SLOT)
+	st_new_cid=$(read_state_var NEW_CONTAINER_ID)
+	st_watch_until=$(read_state_var WATCH_UNTIL)
+	st_unhealthy=$(read_state_var UNHEALTHY_STREAK)
+	st_restart_base=$(read_state_var RESTART_COUNT_BASE)
+	st_changeover_ok=$(read_state_var CHANGEOVER_ALLOWED)
+	st_needs_approval=$(read_state_var NEEDS_APPROVAL)
+	[ -n "$st_unhealthy" ] || st_unhealthy=0
+	[ -n "$st_restart_base" ] || st_restart_base=0
+}
+
+is_rejected() {
+	v=$1
+	[ -f "$rejected_file" ] && grep -Fxq "$v" "$rejected_file"
+}
+
+add_rejected() {
+	v=$1
+	valid_version "$v" || return 0
+	is_rejected "$v" && return 0
+	old_umask=$(umask)
+	umask 077
+	tmp_aux="$dir/.autoupdate-rejected.tmp.$$"
+	{
+		[ -f "$rejected_file" ] && cat "$rejected_file"
+		printf '%s\n' "$v"
+	} >"$tmp_aux"
+	chmod 600 "$tmp_aux"
+	mv -f "$tmp_aux" "$rejected_file"
+	umask "$old_umask"
+	tmp_aux=""
+}
+
+remove_rejected() {
+	v=$1
+	[ -f "$rejected_file" ] || return 0
+	old_umask=$(umask)
+	umask 077
+	tmp_aux="$dir/.autoupdate-rejected.tmp.$$"
+	grep -Fxv "$v" "$rejected_file" >"$tmp_aux" || true
+	if [ -s "$tmp_aux" ]; then
+		chmod 600 "$tmp_aux"
+		mv -f "$tmp_aux" "$rejected_file"
+	else
+		rm -f "$tmp_aux" "$rejected_file"
+	fi
+	umask "$old_umask"
+	tmp_aux=""
+}
+
+send_report_once() {
+	r_svc=$1
+	r_profile=$2
+	r_state=$3
+	r_ver=$4
+	r_detail=${5:-}
+	if [ -n "$r_profile" ]; then
+		if [ -n "$r_detail" ]; then
+			compose --profile "$r_profile" exec -T "$r_svc" /usr/local/bin/kura autoupdate report --state "$r_state" --version "$r_ver" --detail "$r_detail" >/dev/null 2>&1
+		else
+			compose --profile "$r_profile" exec -T "$r_svc" /usr/local/bin/kura autoupdate report --state "$r_state" --version "$r_ver" >/dev/null 2>&1
+		fi
+	else
+		if [ -n "$r_detail" ]; then
+			compose exec -T "$r_svc" /usr/local/bin/kura autoupdate report --state "$r_state" --version "$r_ver" --detail "$r_detail" >/dev/null 2>&1
+		else
+			compose exec -T "$r_svc" /usr/local/bin/kura autoupdate report --state "$r_state" --version "$r_ver" >/dev/null 2>&1
+		fi
+	fi
+}
+
+queue_pending_report() {
+	q_state=$1
+	q_ver=$2
+	q_detail=$(printf '%s' "${3:-}" | tr '|\r\n\t' '    ')
+	line="${q_state}|${q_ver}|${q_detail}"
+	if [ -f "$pending_reports_file" ] && grep -Fxq "$line" "$pending_reports_file"; then
+		return 0
+	fi
+	old_umask=$(umask)
+	umask 077
+	tmp_aux="$dir/.autoupdate-pending-reports.tmp.$$"
+	{
+		[ -f "$pending_reports_file" ] && cat "$pending_reports_file"
+		printf '%s\n' "$line"
+	} | tail -n 50 >"$tmp_aux"
+	chmod 600 "$tmp_aux"
+	mv -f "$tmp_aux" "$pending_reports_file"
+	umask "$old_umask"
+	tmp_aux=""
+}
+
+flush_pending_reports() {
+	f_svc=$1
+	f_profile=$2
+	[ -f "$pending_reports_file" ] || return 0
+	old_umask=$(umask)
+	umask 077
+	tmp_aux="$dir/.autoupdate-pending-reports.tmp.$$"
+	: >"$tmp_aux"
+	while IFS='|' read -r p_state p_ver p_detail || [ -n "$p_state" ]; do
+		[ -n "$p_state" ] && [ -n "$p_ver" ] || continue
+		if ! send_report_once "$f_svc" "$f_profile" "$p_state" "$p_ver" "$p_detail"; then
+			printf '%s|%s|%s\n' "$p_state" "$p_ver" "$p_detail" >>"$tmp_aux"
+		fi
+	done <"$pending_reports_file"
+	if [ -s "$tmp_aux" ]; then
+		chmod 600 "$tmp_aux"
+		mv -f "$tmp_aux" "$pending_reports_file"
+	else
+		rm -f "$tmp_aux" "$pending_reports_file"
+	fi
+	umask "$old_umask"
+	tmp_aux=""
+}
+
+report_state() {
+	r_svc=$1
+	r_profile=$2
+	r_state=$3
+	r_ver=$4
+	r_detail=${5:-}
+	if ! send_report_once "$r_svc" "$r_profile" "$r_state" "$r_ver" "$r_detail"; then
+		queue_pending_report "$r_state" "$r_ver" "$r_detail"
+	fi
+}
+
+free_bytes_of() {
+	path=$1
+	kb=$(df -Pk "$path" 2>/dev/null | awk 'NR==2 {print $4}')
+	case "$kb" in
+		''|*[!0-9]*) return 1 ;;
+	esac
+	printf '%s\n' "$((kb * 1024))"
+}
+
+make_backup_and_verify() {
+	b_svc=$1
+	b_profile=$2
+	mkdir -p "$backup_dir"
+	chmod 700 "$backup_dir" 2>/dev/null || :
+
+	if [ -n "$b_profile" ]; then
+		b_out=$(compose --profile "$b_profile" exec -T "$b_svc" /usr/local/bin/kura backup /data/.kura-autoupdate.tar.gz 2>&1) || {
+			warn "backup failed"
+			compose --profile "$b_profile" exec -T "$b_svc" /usr/local/bin/kura autoupdate clean-backup >/dev/null 2>&1 || :
+			return 1
+		}
+		if ! compose --profile "$b_profile" exec -T "$b_svc" /usr/local/bin/kura backup --check /data/.kura-autoupdate.tar.gz >/dev/null 2>&1; then
+			warn "backup check failed"
+			compose --profile "$b_profile" exec -T "$b_svc" /usr/local/bin/kura autoupdate clean-backup >/dev/null 2>&1 || :
+			return 1
+		fi
+	else
+		b_out=$(compose exec -T "$b_svc" /usr/local/bin/kura backup /data/.kura-autoupdate.tar.gz 2>&1) || {
+			warn "backup failed"
+			compose exec -T "$b_svc" /usr/local/bin/kura autoupdate clean-backup >/dev/null 2>&1 || :
+			return 1
+		}
+		if ! compose exec -T "$b_svc" /usr/local/bin/kura backup --check /data/.kura-autoupdate.tar.gz >/dev/null 2>&1; then
+			warn "backup check failed"
+			compose exec -T "$b_svc" /usr/local/bin/kura autoupdate clean-backup >/dev/null 2>&1 || :
+			return 1
+		fi
+	fi
+
+	# Pre-check estimated size from `kura backup` output before copying to host.
+	est_mb=$(printf '%s\n' "$b_out" | sed -n 's/.* \([0-9][0-9.]*\) MB\..*/\1/p' | head -n 1)
+	if [ -n "$est_mb" ]; then
+		est_bytes=$(awk -v m="$est_mb" 'BEGIN { printf "%d", (m * 1000000) + 2097152 }')
+		need=$((est_bytes * 2))
+		free_b=$(free_bytes_of "$backup_dir") || return 1
+		if [ "$free_b" -lt "$need" ]; then
+			warn "not enough free disk space in $backup_dir for backup"
+			if [ -n "$b_profile" ]; then
+				compose --profile "$b_profile" exec -T "$b_svc" /usr/local/bin/kura autoupdate clean-backup >/dev/null 2>&1 || :
+			else
+				compose exec -T "$b_svc" /usr/local/bin/kura autoupdate clean-backup >/dev/null 2>&1 || :
+			fi
+			return 1
+		fi
+	fi
+
+	ts=$(date -u +%Y%m%d-%H%M%S)
+	host_backup="$backup_dir/kura-autoupdate-${ts}.tar.gz"
+	old_umask=$(umask)
+	umask 077
+	if [ -n "$b_profile" ]; then
+		if ! compose --profile "$b_profile" cp "$b_svc:/data/.kura-autoupdate.tar.gz" "$host_backup" >/dev/null 2>&1; then
+			umask "$old_umask"
+			rm -f "$host_backup" 2>/dev/null || :
+			compose --profile "$b_profile" exec -T "$b_svc" /usr/local/bin/kura autoupdate clean-backup >/dev/null 2>&1 || :
+			warn "could not copy backup archive from container"
+			return 1
+		fi
+		umask "$old_umask"
+		compose --profile "$b_profile" exec -T "$b_svc" /usr/local/bin/kura autoupdate clean-backup >/dev/null 2>&1 || :
+	else
+		if ! compose cp "$b_svc:/data/.kura-autoupdate.tar.gz" "$host_backup" >/dev/null 2>&1; then
+			umask "$old_umask"
+			rm -f "$host_backup" 2>/dev/null || :
+			compose exec -T "$b_svc" /usr/local/bin/kura autoupdate clean-backup >/dev/null 2>&1 || :
+			warn "could not copy backup archive from container"
+			return 1
+		fi
+		umask "$old_umask"
+		compose exec -T "$b_svc" /usr/local/bin/kura autoupdate clean-backup >/dev/null 2>&1 || :
+	fi
+
+	if [ ! -f "$host_backup" ] || ! head -c 1 "$host_backup" >/dev/null 2>&1; then
+		rm -f "$host_backup" 2>/dev/null || :
+		warn "copied backup archive is not readable"
+		return 1
+	fi
+	b_size=$(wc -c <"$host_backup" | tr -d '[:space:]')
+	case "$b_size" in
+		''|0|*[!0-9]*)
+			rm -f "$host_backup" 2>/dev/null || :
+			warn "backup archive is empty"
+			return 1
+			;;
+	esac
+	need=$((b_size * 2))
+	free_b=$(free_bytes_of "$backup_dir") || { warn "cannot measure free space on $backup_dir"; return 1; }
+	free_d=$(free_bytes_of "$dir") || { warn "cannot measure free space on $dir"; return 1; }
+	if [ "$free_b" -lt "$need" ] || [ "$free_d" -lt "$need" ]; then
+		warn "refusing update: less than twice the backup size is free on disk"
+		return 1
+	fi
+
+	# Keep only the newest 3 backups made by autoupdate.sh; never delete others.
+	old_list=$(find "$backup_dir" -maxdepth 1 -type f -name 'kura-autoupdate-[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9][0-9][0-9].tar.gz' | sort | awk '
+		{ lines[NR] = $0 }
+		END {
+			for (i = 1; i <= NR - 3; i++) print lines[i]
+		}
+	')
+	if [ -n "$old_list" ]; then
+		printf '%s\n' "$old_list" | while IFS= read -r old_file; do
+			[ -n "$old_file" ] && rm -f "$old_file"
+		done
+	fi
+	return 0
+}
+
+call_changeover_forward() {
+	ver=$1
+	dig=$2
+	set -- "$dir/changeover.sh" --dir "$dir" --timeout "$timeout" --keep-old --digest "$dig"
+	[ -n "$upstream_file" ] && set -- "$@" --upstream-file "$upstream_file"
+	[ -n "$caddy_reload" ] && set -- "$@" --caddy-reload "$caddy_reload"
+	[ -n "$blue_upstream" ] && set -- "$@" --blue-upstream "$blue_upstream"
+	[ -n "$green_upstream" ] && set -- "$@" --green-upstream "$green_upstream"
+	set -- "$@" "$ver"
+	"$@"
+}
+
+call_changeover_rollback() {
+	set -- "$dir/changeover.sh" --dir "$dir" --timeout "$timeout" --rollback
+	[ -n "$upstream_file" ] && set -- "$@" --upstream-file "$upstream_file"
+	[ -n "$caddy_reload" ] && set -- "$@" --caddy-reload "$caddy_reload"
+	[ -n "$blue_upstream" ] && set -- "$@" --blue-upstream "$blue_upstream"
+	[ -n "$green_upstream" ] && set -- "$@" --green-upstream "$green_upstream"
+	"$@"
+}
+
+wait_single_ready() {
+	svc=$1
+	now=$(date +%s)
+	deadline=$((now + timeout))
+	while :; do
+		if hj=$(compose exec -T "$svc" /usr/local/bin/kura autoupdate health 2>/dev/null); then
+			if [ "$(json_bool "$hj" ready)" = "true" ]; then
+				return 0
+			fi
+		fi
+		now=$(date +%s)
+		[ "$now" -ge "$deadline" ] && return 1
+		sleep 1
+	done
+}
+
+# Updates runner containers side by side, waits for finishing jobs, then
+# recreates matching builder and proxy services as documented in docs/runner.md.
+update_runners() {
+	[ -n "$runner_dir" ] || return 0
+	[ -f "$runner_dir/compose.yaml" ] || { warn "runner compose.yaml not found in $runner_dir"; return 1; }
+	ver=$st_target_ver
+	r_dig=""
+	b_dig=""
+	valid_digest "$st_runner_digest" && r_dig="@$st_runner_digest"
+	custom_builder=$(read_env_var "$runner_dir/.env" KURA_BUILDER_IMAGE)
+	if [ -z "$custom_builder" ] && valid_digest "$st_builder_digest"; then
+		b_dig="@$st_builder_digest"
+	fi
+
+	services=$runner_services
+	if [ -z "$services" ]; then
+		services=$(awk '/^  runner-[A-Za-z0-9_-]+:/ { sub(/^  /, ""); sub(/:.*/, ""); print }' "$runner_dir/compose.yaml")
+	fi
+	[ -n "$services" ] || return 0
+
+	env_ok=1
+	for rsvc in $services; do
+		suffix=${rsvc#runner-}
+		bsvc="builder-$suffix"
+		psvc="proxy-$suffix"
+		has_builder=0
+		has_proxy=0
+		grep -Eq "^  ${bsvc}:" "$runner_dir/compose.yaml" && has_builder=1
+		grep -Eq "^  ${psvc}:" "$runner_dir/compose.yaml" && has_proxy=1
+
+		old_ids=$(runner_compose ps -q "$rsvc" 2>/dev/null || true)
+		count=$(printf '%s\n' "$old_ids" | grep -c . || true)
+		if [ "$count" -eq 0 ]; then
+			continue
+		fi
+		if [ "$count" -eq 2 ]; then
+			# Resuming after a restart while the older runner finishes its jobs.
+			# shellcheck disable=SC2086
+			old_id=$(docker inspect --format '{{.Created}} {{.Id}}' $old_ids 2>/dev/null | sort | head -n 1 | awk '{print $2}')
+			if [ -z "$old_id" ]; then
+				warn "could not determine older container for $rsvc"
+				env_ok=0
+				continue
+			fi
+			docker update --restart=no "$old_id" >/dev/null 2>&1 || :
+		elif [ "$count" -eq 1 ]; then
+			old_id=$(printf '%s\n' "$old_ids" | head -n 1)
+
+			pull_list=$rsvc
+			[ "$has_builder" -eq 1 ] && pull_list="$pull_list $bsvc"
+			[ "$has_proxy" -eq 1 ] && pull_list="$pull_list $psvc"
+			if ! env KURA_VERSION="$ver" KURA_RUNNER_DIGEST="$r_dig" KURA_BUILDER_DIGEST="$b_dig" \
+				docker compose --project-directory "$runner_dir" -f "$runner_dir/compose.yaml" pull $pull_list; then
+				warn "failed to pull images for $rsvc"
+				env_ok=0
+				continue
+			fi
+
+			if ! docker update --restart=no "$old_id" >/dev/null; then
+				warn "failed to disable restart on old $rsvc container"
+				env_ok=0
+				continue
+			fi
+			if ! env KURA_VERSION="$ver" KURA_RUNNER_DIGEST="$r_dig" KURA_BUILDER_DIGEST="$b_dig" \
+				docker compose --project-directory "$runner_dir" -f "$runner_dir/compose.yaml" \
+				up -d --no-deps --no-recreate --scale "${rsvc}=2" "$rsvc"; then
+				warn "failed to start new $rsvc container"
+				env_ok=0
+				continue
+			fi
+		else
+			warn "skipping $rsvc: expected 1 or 2 running containers, found $count"
+			env_ok=0
+			continue
+		fi
+
+		now=$(date +%s)
+		deadline=$((now + runner_wait))
+		exited=0
+		while :; do
+			running=$(docker inspect --format '{{.State.Running}}' "$old_id" 2>/dev/null || printf 'false')
+			if [ "$running" != "true" ]; then
+				exited=1
+				break
+			fi
+			now=$(date +%s)
+			if [ "$now" -ge "$deadline" ]; then
+				break
+			fi
+			sleep "$poll_interval"
+		done
+		if [ "$exited" -ne 1 ]; then
+			warn "old $rsvc container is still finishing jobs after ${runner_wait}s; skipping builder/proxy recreate"
+			env_ok=0
+			continue
+		fi
+		docker rm "$old_id" >/dev/null 2>&1 || :
+
+		up_bp=""
+		[ "$has_builder" -eq 1 ] && up_bp="$up_bp $bsvc"
+		[ "$has_proxy" -eq 1 ] && up_bp="$up_bp $psvc"
+		if [ -n "$up_bp" ]; then
+			if ! env KURA_VERSION="$ver" KURA_RUNNER_DIGEST="$r_dig" KURA_BUILDER_DIGEST="$b_dig" \
+				docker compose --project-directory "$runner_dir" -f "$runner_dir/compose.yaml" \
+				up -d --no-deps $up_bp; then
+				warn "failed to recreate $up_bp"
+				env_ok=0
+			fi
+		fi
+	done
+
+	save_env_var "$runner_dir" KURA_VERSION "$ver" 0 || env_ok=0
+	if [ -n "$r_dig" ]; then
+		save_env_var "$runner_dir" KURA_RUNNER_DIGEST "$r_dig" 0 || env_ok=0
+	fi
+	if [ -n "$b_dig" ]; then
+		save_env_var "$runner_dir" KURA_BUILDER_DIGEST "$b_dig" 0 || env_ok=0
+	fi
+	[ "$env_ok" -eq 1 ]
+}
+
+do_rollback() {
+	reason=$1
+	st_phase="rolling_back"
+	write_state
+	if [ "$st_mode" = "blue-green" ]; then
+		if call_changeover_rollback; then
+			add_rejected "$st_target_ver"
+			report_state "kura-$st_old_slot" "$st_old_slot" "rolled-back" "$st_target_ver" "$reason"
+			rm -f "$state_file"
+			warn "rolled back $st_target_ver: $reason"
+			return 0
+		fi
+		report_state "kura-$st_new_slot" "$st_new_slot" "failed" "$st_target_ver" "rollback failed after: $reason"
+		warn "rollback failed after: $reason"
+		return 1
+	fi
+
+	# Single container: only start the previous version when the release keeps it working.
+	if [ "$st_needs_approval" != "0" ] || [ "$st_changeover_ok" != "1" ] || ! valid_version "$st_old_ver"; then
+		add_rejected "$st_target_ver"
+		report_state "kura" "" "failed" "$st_target_ver" "unhealthy ($reason); previous version not started because migrations may break it"
+		rm -f "$state_file"
+		warn "update $st_target_ver unhealthy ($reason); refusing automatic downgrade"
+		return 1
+	fi
+	old_dig_ref=""
+	valid_digest "$st_old_digest" && old_dig_ref="@$st_old_digest"
+	compose stop kura >/dev/null 2>&1 || :
+	save_env_var "$dir" KURA_VERSION "$st_old_ver" 0 || :
+	if [ -n "$old_dig_ref" ]; then
+		save_env_var "$dir" KURA_DIGEST "$old_dig_ref" 0 || :
+	else
+		save_env_var "$dir" KURA_DIGEST "" 1 || :
+	fi
+	if env KURA_VERSION="$st_old_ver" KURA_DIGEST="$old_dig_ref" \
+		docker compose --project-directory "$dir" -f "$compose_file" up -d --no-deps --force-recreate kura &&
+		wait_single_ready kura; then
+		add_rejected "$st_target_ver"
+		report_state "kura" "" "rolled-back" "$st_target_ver" "$reason"
+		rm -f "$state_file"
+		warn "rolled back $st_target_ver to $st_old_ver: $reason"
+		return 0
+	fi
+	add_rejected "$st_target_ver"
+	queue_pending_report "failed" "$st_target_ver" "failed to restore previous version $st_old_ver after: $reason"
+	rm -f "$state_file"
+	warn "failed to restore previous version $st_old_ver after: $reason"
+	return 1
+}
+
+watch_and_finish() {
+	if [ "$st_mode" = "blue-green" ]; then
+		w_svc="kura-$st_new_slot"
+		w_prof="$st_new_slot"
+	else
+		w_svc="kura"
+		w_prof=""
+	fi
+	while :; do
+		if [ -n "$st_new_cid" ]; then
+			c_run=$(docker inspect --format '{{.State.Running}}' "$st_new_cid" 2>/dev/null || printf 'false')
+			c_rst=$(docker inspect --format '{{.RestartCount}}' "$st_new_cid" 2>/dev/null || printf '0')
+			case "$c_rst" in
+				''|*[!0-9]*) c_rst=0 ;;
+			esac
+			if [ "$c_run" != "true" ]; then
+				do_rollback "container stopped during watch" || :
+				exit 1
+			fi
+			if [ "$c_rst" -gt "$st_restart_base" ]; then
+				do_rollback "container restarted during watch" || :
+				exit 1
+			fi
+		fi
+
+		if [ -n "$w_prof" ]; then
+			hj=$(compose --profile "$w_prof" exec -T "$w_svc" /usr/local/bin/kura autoupdate health 2>/dev/null || true)
+		else
+			hj=$(compose exec -T "$w_svc" /usr/local/bin/kura autoupdate health 2>/dev/null || true)
+		fi
+		ready=$(json_bool "$hj" ready)
+		if [ "$ready" != "true" ]; then
+			st_unhealthy=$((st_unhealthy + 1))
+			write_state
+			if [ "$st_unhealthy" -ge 3 ]; then
+				do_rollback "not ready three times in a row" || :
+				exit 1
+			fi
+		else
+			if [ "$st_unhealthy" -ne 0 ]; then
+				st_unhealthy=0
+				write_state
+			fi
+			errs=$(json_num "$hj" errors)
+			total=$(json_num "$hj" total)
+			if [ "$total" -ge 200 ] && [ $((errs * 100)) -gt $((total * 2)) ]; then
+				do_rollback "server error rate ${errs}/${total} exceeded 2%" || :
+				exit 1
+			fi
+			if [ "$total" -lt 200 ] && [ "$errs" -ge 20 ]; then
+				do_rollback "server returned ${errs}/${total} errors" || :
+				exit 1
+			fi
+		fi
+
+		now=$(date +%s)
+		if [ "$now" -ge "$st_watch_until" ]; then
+			break
+		fi
+		rem=$((st_watch_until - now))
+		if [ "$rem" -lt "$poll_interval" ]; then
+			sleep "$rem"
+		else
+			sleep "$poll_interval"
+		fi
+	done
+
+	if [ "$st_mode" = "blue-green" ]; then
+		if is_running "kura-$st_old_slot" --profile "$st_old_slot"; then
+			compose --profile "$st_old_slot" stop "kura-$st_old_slot" || :
+		fi
+	fi
+	remove_rejected "$st_target_ver"
+	flush_pending_reports "$w_svc" "$w_prof"
+	report_state "$w_svc" "$w_prof" "installed" "$st_target_ver"
+
+	if [ -n "$runner_dir" ]; then
+		st_phase="runner_update"
+		write_state
+		if ! update_runners; then
+			rm -f "$state_file"
+			warn "Kura $st_target_ver installed, but runner update needs attention"
+			exit 1
+		fi
+	fi
+	rm -f "$state_file"
+	log "installed $st_target_ver"
+	exit 0
+}
+
+# Resume an interrupted run after a reboot or crash.
+if [ -f "$state_file" ]; then
+	load_state
+	case "$st_phase" in
+		switching)
+			cur_slot=$(active_bg_slot || printf '')
+			if [ "$cur_slot" = "$st_new_slot" ]; then
+				log "resuming watch after switch to $st_target_ver ($st_new_slot)"
+				st_new_cid=$(compose --profile "$st_new_slot" ps -q "kura-$st_new_slot" 2>/dev/null | head -n 1 || true)
+				if [ -n "$st_new_cid" ]; then
+					st_restart_base=$(docker inspect --format '{{.RestartCount}}' "$st_new_cid" 2>/dev/null || printf '0')
+					case "$st_restart_base" in
+						''|*[!0-9]*) st_restart_base=0 ;;
+					esac
+				fi
+				st_phase="watching"
+				st_watch_until=$(($(date +%s) + watch_bg))
+				write_state
+				watch_and_finish
+			fi
+			log "interrupted before proxy switched to $st_target_ver; removing $st_new_slot"
+			compose --profile "$st_new_slot" rm -s -f "kura-$st_new_slot" >/dev/null 2>&1 || :
+			report_state "kura-$st_old_slot" "$st_old_slot" "failed" "$st_target_ver" "interrupted before proxy switch"
+			rm -f "$state_file"
+			exit 1
+			;;
+		replacing)
+			env_ver=$(read_env_var "$dir/.env" KURA_VERSION)
+			if is_running kura && [ "$env_ver" = "$st_target_ver" ] && wait_single_ready kura; then
+				log "resuming watch after single-container replace to $st_target_ver"
+				st_new_cid=$(compose ps -q kura 2>/dev/null | head -n 1 || true)
+				if [ -n "$st_new_cid" ]; then
+					st_restart_base=$(docker inspect --format '{{.RestartCount}}' "$st_new_cid" 2>/dev/null || printf '0')
+					case "$st_restart_base" in
+						''|*[!0-9]*) st_restart_base=0 ;;
+					esac
+				fi
+				st_phase="watching"
+				st_watch_until=$(($(date +%s) + watch_single))
+				write_state
+				watch_and_finish
+			fi
+			log "interrupted during single-container replace to $st_target_ver; attempting recovery"
+			do_rollback "interrupted during replace" || :
+			exit 1
+			;;
+		watching)
+			log "resuming watch for $st_target_ver"
+			watch_and_finish
+			;;
+		rolling_back)
+			log "resuming rollback from $st_target_ver"
+			do_rollback "resumed after interruption" || :
+			exit 1
+			;;
+		runner_update)
+			log "resuming runner update for $st_target_ver"
+			if update_runners; then
+				rm -f "$state_file"
+				exit 0
+			fi
+			rm -f "$state_file"
+			exit 1
+			;;
+		*)
+			rm -f "$state_file"
+			die "unknown saved phase: $st_phase"
+			;;
+	esac
+fi
+
+layout=$(detect_mode)
+if [ "$layout" = "blue-green" ]; then
+	old_slot=$(active_bg_slot) || die "cannot determine active slot from $(upstream_path)"
+	if [ "$old_slot" = "blue" ]; then
+		new_slot="green"
+		old_dig_var="KURA_BLUE_DIGEST"
+	else
+		new_slot="blue"
+		old_dig_var="KURA_GREEN_DIGEST"
+	fi
+	active_svc="kura-$old_slot"
+	active_prof="$old_slot"
+	is_running "$active_svc" --profile "$active_prof" || die "$active_svc is not running"
+	flush_pending_reports "$active_svc" "$active_prof"
+	next_json=$(compose --profile "$active_prof" exec -T "$active_svc" /usr/local/bin/kura autoupdate next --layout "$layout") || die "kura autoupdate next failed"
+else
+	old_slot=""
+	new_slot=""
+	old_dig_var="KURA_DIGEST"
+	active_svc="kura"
+	active_prof=""
+	is_running "$active_svc" || die "$active_svc is not running"
+	flush_pending_reports "$active_svc" "$active_prof"
+	next_json=$(compose exec -T "$active_svc" /usr/local/bin/kura autoupdate next --layout "$layout") || die "kura autoupdate next failed"
+fi
+
+action=$(json_str "$next_json" action)
+if [ "$action" = "bad_signature" ]; then
+	bad_ver=$(json_str "$next_json" version)
+	die "release signature verification failed for ${bad_ver:-unknown}; refusing to install"
+fi
+if [ "$action" != "install" ]; then
+	exit 0
+fi
+
+target_ver=$(json_str "$next_json" version)
+running_ver=$(json_str "$next_json" running_version)
+target_digest=$(json_image_digest "$next_json" kura)
+runner_digest=$(json_image_digest "$next_json" kura-runner)
+builder_digest=$(json_image_digest "$next_json" kura-builder)
+changeover_ok=0
+[ "$(json_bool "$next_json" changeover_allowed)" = "true" ] && changeover_ok=1
+needs_approval=0
+[ "$(json_bool "$next_json" needs_approval)" = "true" ] && needs_approval=1
+install_now=0
+[ "$(json_bool "$next_json" install_now)" = "true" ] && install_now=1
+
+valid_version "$target_ver" || die "invalid target version from next: $target_ver"
+valid_digest "$target_digest" || die "invalid kura image digest from next"
+
+if is_rejected "$target_ver" && [ "$install_now" -ne 1 ]; then
+	log "skipping $target_ver (recorded in .autoupdate-rejected)"
+	exit 0
+fi
+
+if [ "$layout" = "blue-green" ] && [ "$changeover_ok" -ne 1 ]; then
+	report_state "$active_svc" "$active_prof" "failed" "$target_ver" "cannot change over from $running_ver side by side"
+	die "cannot change over from $running_ver to $target_ver side by side; upgrade with stop and start"
+fi
+
+if ! make_backup_and_verify "$active_svc" "$active_prof"; then
+	report_state "$active_svc" "$active_prof" "failed" "$target_ver" "backup failed or not enough free disk space"
+	die "backup or disk space check failed; keeping current version"
+fi
+
+old_digest_raw=$(read_env_var "$dir/.env" "$old_dig_var")
+old_digest=${old_digest_raw#@}
+valid_digest "$old_digest" || old_digest=""
+
+st_phase="switching"
+st_mode="$layout"
+st_target_ver="$target_ver"
+st_target_digest="$target_digest"
+st_runner_digest="$runner_digest"
+st_builder_digest="$builder_digest"
+st_old_ver="$running_ver"
+st_old_digest="$old_digest"
+st_old_slot="$old_slot"
+st_new_slot="$new_slot"
+st_new_cid=""
+st_watch_until=0
+st_unhealthy=0
+st_restart_base=0
+st_changeover_ok="$changeover_ok"
+st_needs_approval="$needs_approval"
+
+report_state "$active_svc" "$active_prof" "started" "$target_ver"
+
+if [ "$layout" = "blue-green" ]; then
+	write_state
+	if ! call_changeover_forward "$target_ver" "$target_digest"; then
+		rm -f "$state_file"
+		report_state "$active_svc" "$active_prof" "failed" "$target_ver" "changeover failed; previous version stays active"
+		die "changeover to $target_ver failed; previous version stays active"
+	fi
+	st_new_cid=$(compose --profile "$new_slot" ps -q "kura-$new_slot" 2>/dev/null | head -n 1 || true)
+	if [ -n "$st_new_cid" ]; then
+		st_restart_base=$(docker inspect --format '{{.RestartCount}}' "$st_new_cid" 2>/dev/null || printf '0')
+		case "$st_restart_base" in
+			''|*[!0-9]*) st_restart_base=0 ;;
+		esac
+	fi
+	st_phase="watching"
+	st_watch_until=$(($(date +%s) + watch_bg))
+	write_state
+	watch_and_finish
+fi
+
+# Single-container update: pull first, record state, stop, start new version, wait ready, watch 5 minutes.
+target_dig_ref="@$target_digest"
+if ! env KURA_VERSION="$target_ver" KURA_DIGEST="$target_dig_ref" \
+	docker compose --project-directory "$dir" -f "$compose_file" pull kura; then
+	report_state kura "" "failed" "$target_ver" "image pull failed; previous version stays running"
+	die "pull failed for $target_ver; keeping current version"
+fi
+
+st_phase="replacing"
+write_state
+
+compose stop kura || :
+if ! save_env_var "$dir" KURA_VERSION "$target_ver" 0 || ! save_env_var "$dir" KURA_DIGEST "$target_dig_ref" 0; then
+	old_dig_ref=""
+	valid_digest "$old_digest" && old_dig_ref="@$old_digest"
+	env KURA_VERSION="$running_ver" KURA_DIGEST="$old_dig_ref" \
+		docker compose --project-directory "$dir" -f "$compose_file" up -d --no-deps --force-recreate kura >/dev/null 2>&1 || :
+	rm -f "$state_file"
+	report_state kura "" "failed" "$target_ver" "could not update .env"
+	die "could not update .env for $target_ver"
+fi
+
+if ! env KURA_VERSION="$target_ver" KURA_DIGEST="$target_dig_ref" \
+	docker compose --project-directory "$dir" -f "$compose_file" up -d --no-deps --force-recreate kura; then
+	do_rollback "failed to start new container" || :
+	exit 1
+fi
+if ! wait_single_ready kura; then
+	compose logs --tail 50 kura >&2 || :
+	do_rollback "new container did not answer ready within ${timeout}s" || :
+	exit 1
+fi
+
+st_new_cid=$(compose ps -q kura 2>/dev/null | head -n 1 || true)
+if [ -n "$st_new_cid" ]; then
+	st_restart_base=$(docker inspect --format '{{.RestartCount}}' "$st_new_cid" 2>/dev/null || printf '0')
+	case "$st_restart_base" in
+		''|*[!0-9]*) st_restart_base=0 ;;
+	esac
+fi
+st_phase="watching"
+st_watch_until=$(($(date +%s) + watch_single))
+write_state
+watch_and_finish

@@ -479,6 +479,65 @@ esac
 			t.Fatalf("expected .env to remain absent, stat err=%v", err)
 		}
 	})
+
+	t.Run("passes digest and persists it beside version", func(t *testing.T) {
+		dir := copyDeploy(t)
+		state := t.TempDir()
+		bin, logFile := makeFakeDocker(t, state)
+		if err := os.WriteFile(filepath.Join(state, "running"), []byte("proxy\ndb\nkura-blue\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		envPath := filepath.Join(dir, ".env")
+		if err := os.WriteFile(envPath, []byte("KURA_BLUE_VERSION=2.4.1\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		digest := "sha256:" + strings.Repeat("a", 64)
+		out, err := run(t, dir, bin, state, nil, "--digest", digest, "2.4.2")
+		if err != nil {
+			t.Fatalf("digest switch failed: %v\n%s", err, out)
+		}
+		gotEnv := readFile(t, envPath)
+		if !strings.Contains(gotEnv, "KURA_GREEN_VERSION=2.4.2\n") || !strings.Contains(gotEnv, "KURA_GREEN_DIGEST=@"+digest+"\n") {
+			t.Fatalf("unexpected .env after digest switch:\n%s", gotEnv)
+		}
+		if !strings.Contains(readFile(t, logFile), "pull kura-green") {
+			t.Fatalf("expected pull in log")
+		}
+	})
+
+	t.Run("switches host caddy without proxy container", func(t *testing.T) {
+		dir := copyDeploy(t)
+		state := t.TempDir()
+		bin, _ := makeFakeDocker(t, state)
+		if err := os.WriteFile(filepath.Join(state, "running"), []byte("db\nkura-blue\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		hostUp := filepath.Join(state, "host-upstream.caddy")
+		reloaded := filepath.Join(state, "host-reloaded")
+		if err := os.WriteFile(hostUp, []byte("reverse_proxy 127.0.0.1:8081 {\n}\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		// Stand-in curl for host readiness checks.
+		writeProgram(t, filepath.Join(bin, "curl"), []byte("#!/bin/sh\nprintf '{\"ready\":true}\\n'\n"))
+		reloadCmd := "cp " + hostUp + " " + reloaded
+		out, err := run(t, dir, bin, state, nil,
+			"--no-pull",
+			"--upstream-file", hostUp,
+			"--caddy-reload", reloadCmd,
+			"--blue-upstream", "127.0.0.1:8081",
+			"--green-upstream", "127.0.0.1:8082",
+			"2.4.2",
+		)
+		if err != nil {
+			t.Fatalf("host caddy switch failed: %v\n%s", err, out)
+		}
+		if got := readFile(t, hostUp); !strings.Contains(got, "reverse_proxy 127.0.0.1:8082") {
+			t.Fatalf("host upstream = %q, want 127.0.0.1:8082", got)
+		}
+		if got := readFile(t, reloaded); !strings.Contains(got, "127.0.0.1:8082") {
+			t.Fatalf("host reloaded file = %q, want 127.0.0.1:8082", got)
+		}
+	})
 }
 
 // writeProgram has another process write the file. Were it open here, a server

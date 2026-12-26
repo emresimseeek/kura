@@ -23,6 +23,20 @@ func registerAdmin(r *router) {
 	route(r, "PATCH", "/admin/settings", "Update the settings", func(ctx context.Context, a service.Actor, in *struct{ Body service.SettingsInput }) (service.Settings, error) {
 		return r.s.SetSettings(ctx, a, in.Body)
 	})
+	route(r, "POST", "/admin/autoupdate/allow", "Allow an update version", func(ctx context.Context, a service.Actor, in *struct {
+		Body struct {
+			Version string `json:"version"`
+		}
+	}) (service.AutoUpdateStatus, error) {
+		return r.s.AllowAutoUpdateVersion(ctx, a, in.Body.Version)
+	})
+	route(r, "POST", "/admin/autoupdate/install-now", "Install an update version now", func(ctx context.Context, a service.Actor, in *struct {
+		Body struct {
+			Version string `json:"version,omitempty"`
+		}
+	}) (service.AutoUpdateStatus, error) {
+		return r.s.RequestAutoUpdateInstallNow(ctx, a, in.Body.Version)
+	})
 	action(r, "POST", "/admin/test-email", "Send a test email", func(ctx context.Context, a service.Actor, _ *struct{}) error {
 		return r.s.SendTestEmail(ctx, a)
 	})

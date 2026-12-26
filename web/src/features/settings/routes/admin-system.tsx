@@ -1,13 +1,23 @@
 import { RefreshCw } from "lucide-react";
-import { useSystem, useTestEmail } from "@/api/admin";
+import { useState } from "react";
+import {
+  useAllowAutoUpdate,
+  useInstallAutoUpdateNow,
+  useSaveAdminSettings,
+  useSystem,
+  useTestEmail,
+} from "@/api/admin";
 import { useProviderName } from "@/api/instance";
-import type { BackupPlace, System } from "@/api/types";
+import type { AutoUpdateMode, AutoUpdateStatus, BackupPlace, System } from "@/api/types";
 import { FormError } from "@/components/error-state";
 import { Section } from "@/components/layout";
+import { TextField } from "@/components/text-field";
 import { Button } from "@/components/ui/button";
+import { FieldGroup } from "@/components/ui/field";
 import { getLocale, t } from "@/i18n";
 import { formatBytes, formatDateTime, formatNumber, formatRelative } from "@/lib/format";
 import { cn } from "@/lib/utils";
+import { Form, SelectField } from "../components/form";
 import { Facts, Loaded, rowsClass } from "../components/layout";
 import { SettingsPage } from "../settings-page";
 import { SystemSkeleton } from "../skeletons";
@@ -108,6 +118,240 @@ export default function AdminSystemRoute() {
   );
 }
 
+function versionPrefix(version: string): { major: string; minor: string } {
+  const match = version.replace(/^v/, "").match(/^(\d+)\.(\d+)\./);
+  return match ? { major: match[1] ?? "x", minor: match[2] ?? "x" } : { major: "x", minor: "x" };
+}
+
+function autoUpdateReasonText(auto: AutoUpdateStatus): string {
+  if (!auto.last_action) return t("settings.autoUpdate.neverChecked");
+  if (auto.last_action === "install") {
+    return t("settings.autoUpdate.action.install", { version: auto.last_candidate });
+  }
+  if (auto.last_action === "bad_signature") {
+    return t("settings.autoUpdate.action.badSignature", { version: auto.last_candidate });
+  }
+  if (auto.last_action === "nothing") {
+    return t("settings.autoUpdate.action.nothing");
+  }
+  const reasonMap = {
+    off: "settings.autoUpdate.reason.off",
+    paused: "settings.autoUpdate.reason.paused",
+    needs_approval: "settings.autoUpdate.reason.needsApproval",
+    waiting_time: "settings.autoUpdate.reason.waitingTime",
+    out_of_range: "settings.autoUpdate.reason.outOfRange",
+    rolled_back: "settings.autoUpdate.reason.rolledBack",
+    failed_before: "settings.autoUpdate.reason.failedBefore",
+    changeover_not_allowed: "settings.autoUpdate.reason.changeoverNotAllowed",
+    quiet_hours: "settings.autoUpdate.reason.quietHours",
+    no_manifest: "settings.autoUpdate.reason.noManifest",
+  } as const;
+  const key = reasonMap[auto.last_reason as keyof typeof reasonMap];
+  const base = key ? t(key, { version: auto.last_candidate }) : auto.last_reason;
+  if (auto.wait_until) {
+    return t("settings.autoUpdate.waitUntil", {
+      reason: base,
+      time: formatDateTime(auto.wait_until),
+    });
+  }
+  return base;
+}
+
+function AutoUpdateSection({ system }: { system: System }) {
+  const auto = system.auto_update;
+  const save = useSaveAdminSettings();
+  const allow = useAllowAutoUpdate();
+  const installNow = useInstallAutoUpdateNow();
+  const { major, minor } = versionPrefix(system.version);
+  const [draft, setDraft] = useState({
+    mode: auto.mode,
+    wait_hours: String(auto.wait_hours),
+    quiet_start: auto.quiet_start,
+    quiet_end: auto.quiet_end,
+    quiet_tz: auto.quiet_tz,
+  });
+
+  const canAllow =
+    auto.last_reason === "needs_approval" &&
+    Boolean(auto.last_candidate) &&
+    auto.approved_version !== auto.last_candidate;
+  const installCandidate =
+    auto.last_candidate &&
+    auto.last_reason !== "needs_approval" &&
+    auto.last_reason !== "out_of_range" &&
+    auto.last_reason !== "changeover_not_allowed" &&
+    auto.last_reason !== "bad_signature" &&
+    auto.last_reason !== "no_manifest"
+      ? auto.last_candidate
+      : "";
+  const canInstallNow =
+    auto.mode !== "off" &&
+    !auto.paused &&
+    Boolean(installCandidate) &&
+    auto.install_now_version !== installCandidate;
+
+  return (
+    <Section title={t("settings.autoUpdate.title")}>
+      {auto.bad_signature && (
+        <p className={cn("wrap-anywhere mb-3", bad)}>
+          {t("settings.autoUpdate.badSignatureAlert", {
+            version: auto.bad_signature.version,
+            time: formatDateTime(auto.bad_signature.at),
+            error: auto.bad_signature.error,
+          })}
+        </p>
+      )}
+      <Facts
+        items={[
+          [
+            t("settings.autoUpdate.lastServiceCheck"),
+            auto.last_next_at ? formatDateTime(auto.last_next_at) : t("settings.never"),
+          ],
+          [t("settings.autoUpdate.status"), autoUpdateReasonText(auto)],
+          [t("settings.autoUpdate.paused"), yes(auto.paused)],
+        ]}
+      />
+      <div className="mt-3 flex flex-wrap items-center gap-3">
+        <Button
+          variant="outline"
+          pending={save.isPending}
+          onClick={() => save.mutate({ auto_update_paused: !auto.paused })}
+        >
+          {auto.paused ? t("settings.autoUpdate.resume") : t("settings.autoUpdate.pause")}
+        </Button>
+        {canAllow && (
+          <Button
+            variant="outline"
+            pending={allow.isPending}
+            onClick={() => allow.mutate(auto.last_candidate)}
+          >
+            {t("settings.autoUpdate.allow", { version: auto.last_candidate })}
+          </Button>
+        )}
+        {canInstallNow && (
+          <Button
+            variant="outline"
+            pending={installNow.isPending}
+            onClick={() => installNow.mutate(installCandidate)}
+          >
+            {t("settings.autoUpdate.installNow", { version: installCandidate })}
+          </Button>
+        )}
+      </div>
+      <FormError error={allow.error ?? installNow.error} />
+      <div className="mt-4">
+        <Form
+          inline
+          submitLabel={t("settings.instance.save")}
+          pending={save.isPending}
+          error={save.error}
+          onSubmit={() => {
+            const parsedHours = Number.parseInt(draft.wait_hours, 10);
+            return save.mutateAsync({
+              auto_update_mode: draft.mode,
+              auto_update_wait_hours: Number.isNaN(parsedHours) ? 24 : parsedHours,
+              auto_update_quiet_start: draft.quiet_start.trim(),
+              auto_update_quiet_end: draft.quiet_end.trim(),
+              auto_update_quiet_tz: draft.quiet_tz.trim() || "UTC",
+            });
+          }}
+        >
+          <FieldGroup>
+            <SelectField
+              label={t("settings.autoUpdate.mode")}
+              value={draft.mode}
+              options={[
+                { value: "off", label: t("settings.autoUpdate.mode.off") },
+                {
+                  value: "minor",
+                  label: t("settings.autoUpdate.mode.minor", { major, minor }),
+                },
+                {
+                  value: "major",
+                  label: t("settings.autoUpdate.mode.major", { major }),
+                },
+              ]}
+              onChange={(value) => {
+                save.reset();
+                setDraft({ ...draft, mode: value as AutoUpdateMode });
+              }}
+            />
+            <TextField
+              label={t("settings.autoUpdate.waitHours")}
+              description={t("settings.autoUpdate.waitHoursHint")}
+              type="number"
+              min={0}
+              max={720}
+              value={draft.wait_hours}
+              onChange={(event) => {
+                save.reset();
+                setDraft({ ...draft, wait_hours: event.target.value });
+              }}
+            />
+            <div className="grid gap-3 sm:grid-cols-3">
+              <TextField
+                label={t("settings.autoUpdate.quietStart")}
+                placeholder="09:00"
+                value={draft.quiet_start}
+                onChange={(event) => {
+                  save.reset();
+                  setDraft({ ...draft, quiet_start: event.target.value });
+                }}
+              />
+              <TextField
+                label={t("settings.autoUpdate.quietEnd")}
+                placeholder="17:00"
+                value={draft.quiet_end}
+                onChange={(event) => {
+                  save.reset();
+                  setDraft({ ...draft, quiet_end: event.target.value });
+                }}
+              />
+              <TextField
+                label={t("settings.autoUpdate.quietTZ")}
+                placeholder="UTC"
+                value={draft.quiet_tz}
+                onChange={(event) => {
+                  save.reset();
+                  setDraft({ ...draft, quiet_tz: event.target.value });
+                }}
+              />
+            </div>
+          </FieldGroup>
+          {save.isSuccess && <p role="status">{t("settings.saved")}</p>}
+        </Form>
+      </div>
+      {auto.reports.length > 0 && (
+        <ul className={cn(rowsClass, "mt-4")}>
+          {auto.reports.map((rep) => (
+            <li
+              key={`${rep.at}-${rep.state}-${rep.version}-${rep.detail}`}
+              className="grid gap-1 py-2"
+            >
+              <div className="flex items-baseline justify-between gap-4">
+                <span className="font-medium">
+                  {t(`settings.autoUpdate.report.${rep.state}`, { version: rep.version })}
+                </span>
+                <span className="shrink-0 tabular-nums">{formatDateTime(rep.at)}</span>
+              </div>
+              {rep.detail && (
+                <p
+                  className={cn(
+                    "wrap-anywhere",
+                    rep.state === "failed" || rep.state === "rolled-back" ? bad : quiet,
+                  )}
+                >
+                  {rep.detail}
+                </p>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+    </Section>
+  );
+}
+
 function State({ system }: { system: System }) {
   const test = useTestEmail();
   const oidc = useProviderName()("oidc");
@@ -131,6 +375,7 @@ function State({ system }: { system: System }) {
           ]}
         />
       </Section>
+      <AutoUpdateSection system={system} />
       <Section title={t("settings.system.database")}>
         <Facts
           items={[

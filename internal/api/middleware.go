@@ -89,7 +89,11 @@ func (srv *Server) logged(next http.Handler) http.Handler {
 					writeError(sw, http.StatusInternalServerError, "internal", "Something went wrong on the server")
 				}
 			}
-			if (isAPI(r.URL.Path) || strings.HasPrefix(r.URL.Path, "/oauth/")) && !isQuietHealthCheck(r, sw.status) {
+			isTracked := isAPI(r.URL.Path) || strings.HasPrefix(r.URL.Path, "/oauth/")
+			if isTracked && r.URL.Path != prefix+"/ready" && r.URL.Path != prefix+"/instance" {
+				srv.health.record(sw.status)
+			}
+			if isTracked && !isQuietHealthCheck(r, sw.status) {
 				srv.s.Log.Info("request", "method", r.Method, "path", safePath(r.URL.Path), "status", sw.status,
 					"ms", time.Since(start).Milliseconds(), "user", x.actor.UserID, "ip", x.ip)
 			}

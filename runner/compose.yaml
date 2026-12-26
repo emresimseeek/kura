@@ -13,7 +13,7 @@
 name: kura-runners
 
 x-runner-common: &runner-common
-  image: ghcr.io/emresimseeek/kura-runner:${KURA_VERSION:?set KURA_VERSION}
+  image: ghcr.io/emresimseeek/kura-runner:${KURA_VERSION:?set KURA_VERSION}${KURA_RUNNER_DIGEST:-}
   # To build from a source checkout instead:
   # build:
   #   context: ..
@@ -63,7 +63,7 @@ x-runner-common: &runner-common
     TMPDIR: /tmp
 
 x-builder-common: &builder-common
-  image: ${KURA_BUILDER_IMAGE:-ghcr.io/emresimseeek/kura-builder:${KURA_VERSION:?set KURA_VERSION}}
+  image: ${KURA_BUILDER_IMAGE:-ghcr.io/emresimseeek/kura-builder:${KURA_VERSION:?set KURA_VERSION}${KURA_BUILDER_DIGEST:-}}
   # To build from a source checkout instead:
   # build:
   #   context: ..
@@ -101,7 +101,7 @@ x-builder-common: &builder-common
     MISE_DISABLE_UPDATE_WARNING: "1"
 
 x-proxy-common: &proxy-common
-  image: ${KURA_BUILDER_IMAGE:-ghcr.io/emresimseeek/kura-builder:${KURA_VERSION:?set KURA_VERSION}}
+  image: ${KURA_BUILDER_IMAGE:-ghcr.io/emresimseeek/kura-builder:${KURA_VERSION:?set KURA_VERSION}${KURA_BUILDER_DIGEST:-}}
   command: ["build-proxy"]
   restart: unless-stopped
   init: true

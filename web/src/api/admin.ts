@@ -10,6 +10,7 @@ import type {
   AdminWorkspaceDetail,
   ApiKey,
   AuditEntry,
+  AutoUpdateStatus,
   Delivery,
   NewAdminUser,
   NewWebhook,
@@ -35,6 +36,21 @@ export function useSaveAdminSettings() {
   return useAction(
     (input: Partial<AdminSettings>) => api.patch("/admin/settings", input),
     [keys.adminSettings, keys.instance, keys.adminSystem],
+  );
+}
+
+export function useAllowAutoUpdate() {
+  return useAction(
+    (version: string) => api.post<AutoUpdateStatus>("/admin/autoupdate/allow", { version }),
+    [keys.adminSystem],
+  );
+}
+
+export function useInstallAutoUpdateNow() {
+  return useAction(
+    (version?: string) =>
+      api.post<AutoUpdateStatus>("/admin/autoupdate/install-now", version ? { version } : {}),
+    [keys.adminSystem],
   );
 }
 

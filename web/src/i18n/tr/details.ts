@@ -583,4 +583,15 @@ export const details: Record<string, string> = {
   "tab must be you, others, finished or all": "tab, you, others, finished ya da all olmalı",
   "Only admins of the workspace see the conversations of everybody. Your own are in the tabs you, others and finished":
     "Herkesin konuşmalarını yalnızca workspace yöneticileri görür. Seninkiler you, others ve finished sekmelerinde",
+  "auto_update_mode must be off, minor or major": "auto_update_mode, off, minor ya da major olmalı",
+  "auto_update_wait_hours must be between 0 and 720":
+    "auto_update_wait_hours 0 ile 720 arasında olmalı",
+  "version must be a release version like 2.4.2": "version, 2.4.2 gibi bir release sürümü olmalı",
+  "No release version is running": "Çalışan bir release sürümü yok",
+  "No update version is available": "Kurulabilecek bir güncelleme sürümü yok",
+  "Cannot install a version older than or equal to the running one":
+    "Çalışan sürüme eşit veya daha eski bir sürüm kurulamaz",
+  "layout must be auto, blue-green or single": "layout, auto, blue-green ya da single olmalı",
+  "state must be started, installed, rolled-back or failed":
+    "state, started, installed, rolled-back ya da failed olmalı",
 };

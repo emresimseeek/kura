@@ -60,6 +60,7 @@ Usage: kura [command]
   build-mcp                         serve local build MCP tools over stdio
   update [--check] [--version V]    update kura from a signed release
   update --auto on|off | --undo     toggle automatic updates or restore kura.old
+  autoupdate next|health|report     manage host-driven server updates
   version                           print the version
 
 Settings are read from the environment, see the documentation.
@@ -117,6 +118,8 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 		return nil
 	case "update":
 		return updateCommand(ctx, args, out)
+	case "autoupdate":
+		return autoUpdateCommand(ctx, args, out)
 	case "version", "--version":
 		fmt.Fprintln(out, "kura", versionName())
 		return nil

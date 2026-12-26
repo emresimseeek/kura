@@ -621,8 +621,11 @@ The script works in this order:
 
 Options: `--timeout SECONDS` (readiness limit), `--keep-old` (leave the old
 container running for quick rollback), `--no-pull` (skip pulling when using a
-locally built image), and `--dir PATH` (if running the script from another
-folder).
+locally built image), `--dir PATH` (if running the script from another folder),
+`--digest sha256:HEX` (pin the image to a manifest digest), and for Caddy
+running on the host instead of in a container: `--upstream-file PATH`,
+`--caddy-reload CMD` (include `sudo` when needed), `--blue-upstream ADDR`, and
+`--green-upstream ADDR`.
 
 **What happens during the switch:**
 
@@ -669,6 +672,112 @@ rollback leaves `.env` unchanged. Rollback only switches traffic back; it does
 **not** undo database migrations (which remain compatible with the previous
 release). If the old container has already stopped, start a version compatible
 with the schema or restore the backup taken before the update.
+
+### Updates by themselves
+
+A server that runs Kura with Compose can install newer signed releases
+automatically and roll back when the new version does not stay healthy. It is
+**off by default**. GitHub only builds and signs releases; it never receives
+access to your server, and Kura itself never receives access to Docker.
+
+**What it needs:**
+
+- Kura running with Docker Compose (`deploy/compose.yaml` for PostgreSQL
+  blue-green, or `compose.yaml` for a single container).
+- The release includes `images.json` (image digests for `kura`, `kura-runner`,
+  and `kura-builder`, `needs_approval`, and `min_changeover_version`), covered
+  by `SHA256SUMS` and `SHA256SUMS.sig`.
+- The host files [deploy/autoupdate.sh](../deploy/autoupdate.sh) (make it
+  executable with `chmod +x autoupdate.sh`),
+  [deploy/kura-autoupdate.service](../deploy/kura-autoupdate.service), and
+  [deploy/kura-autoupdate.timer](../deploy/kura-autoupdate.timer) (or a cron
+  entry).
+
+**How to switch it on:**
+
+1. Copy `autoupdate.sh`, `kura-autoupdate.service`, and `kura-autoupdate.timer`
+   onto the host. Adjust `WorkingDirectory` and `ExecStart` in the service unit
+   for your Compose directory (pass `--runner-dir PATH` to update a paired
+   runner on the same host, and `--upstream-file` / `--caddy-reload` /
+   `--blue-upstream` / `--green-upstream` when Caddy runs on the host).
+2. Enable the timer so it runs every 5 minutes (one instance at a time):
+
+   ```sh
+   sudo cp kura-autoupdate.service kura-autoupdate.timer /etc/systemd/system/
+   sudo systemctl daemon-reload
+   sudo systemctl enable --now kura-autoupdate.timer
+   ```
+
+   Without systemd, add a cron line (the script locks itself):
+
+   ```cron
+   */5 * * * * /srv/kura/autoupdate.sh --dir /srv/kura >>/var/log/kura-autoupdate.log 2>&1
+   ```
+
+3. Open Settings, Administration, System and choose **Allowed versions**:
+   - **Off** (default).
+   - **2.4.x only** (same second number; note that Kura also ships new features
+     when raising the third number, and `needs_approval` in the release decides
+     when an administrator must approve it).
+   - **All of 2.x** (same first number).
+
+   Keep **Wait before installing** at **24 hours** (recommended so faulty
+   releases are withdrawn or noticed before your server installs them). You can
+   also set an optional quiet window (hours of the day in a chosen time zone
+   when updates wait).
+
+**What happens on each run:**
+
+1. The host script runs `kura autoupdate next --layout <layout>` inside the
+   active container. It stops if updates are off, paused, awaiting approval,
+   waiting for the delay or quiet window, outside the chosen range, previously
+   rolled back (also tracked locally in `.autoupdate-rejected` beside `.env`
+   until **Install now** lifts it), waiting after earlier failures (retried
+   after 1, 6, and 24 hours, then only with **Install now**), incompatible with
+   blue-green change-over, withdrawn, a draft, older than the running version,
+   or unsigned/invalid. A bad signature is reported to administrators once
+   (inbox and email) and never installed.
+2. Before changing anything, it takes a backup with `kura backup` through the
+   active container, reads it back with `kura backup --check`, verifies that it
+   can be read on the host, and refuses to proceed if less than twice the backup
+   size is free on disk. It keeps only the last 3 of its own backups
+   (`kura-autoupdate-YYYYMMDD-HHMMSS.tar.gz`) and never deletes other files.
+3. On blue-green PostgreSQL, it writes `.autoupdate-state` (`switching`) before
+   calling `changeover.sh --keep-old` with the pinned digest, then watches for
+   30 minutes. Three consecutive unready checks, a container restart, or more
+   than 2% server errors (`>= 500`) across at least 200 answers (or 20 errors
+   when fewer) triggers `changeover.sh --rollback`, writes the version to
+   `.autoupdate-rejected`, and records `rolled-back` (retrying the report from
+   `.autoupdate-pending-reports` on later runs if sending failed). If the host
+   restarts in the middle, the next run resumes from `.autoupdate-state`
+   (`switching`, `replacing`, `watching`, `rolling_back`, or `runner_update`).
+4. On a single container (SQLite or single PostgreSQL), it pulls first, writes
+   `.autoupdate-state` (`replacing`), stops, starts the new version, waits until
+   ready, and watches for 5 minutes. It starts the old version again only when
+   the release indicates its migrations leave the previous version working. **A
+   rollback does not undo database migrations**, and for SQLite the
+   pre-migration copy is **not** restored automatically because changes written
+   since the update would be lost.
+5. When `--runner-dir` is set, it updates each runner side by side (disabling
+   restart on the old container so it finishes its jobs first; resuming cleanly
+   if two runner containers remain after a host restart), then recreates its
+   builder and proxy as described in [runner.md](runner.md#updating).
+
+Administrators receive an inbox notice when an update finishes (no email on
+success), inbox and email when a rollback, failure, or signature failure occurs,
+and one notice if a fitting release is still not installed an hour after it
+could have been because `next` has stopped calling in.
+
+**How to stop it:**
+
+Press **Pause** or set **Allowed versions** to **Off** under Settings,
+Administration, System. To stop the host service completely, run
+`sudo systemctl disable --now kura-autoupdate.timer` (or remove the cron line).
+
+**What is not covered:**
+
+Kubernetes, reverse proxies other than Caddy, and non-Compose `kura serve`
+binary installations are not handled by `deploy/autoupdate.sh`.
 
 ### News of versions
 

@@ -1998,13 +1998,18 @@ var noticeTitles = map[string]string{
 	noticeGitNoAccess:  "Kura has no access to GitHub any more",
 	noticeGitPaused:    "The GitHub app is paused",
 
-	noticeVersionSecurity: "A new version repairs a security fault",
-	noticeRunnerSignedOut: "A program on a runner is signed out",
-	noticeRunnerAway:      "A runner has not been seen for 15 minutes",
-	noticeRunnerDiskLow:   "Disk space is low on a runner",
-	noticeRunnerUnpushed:  "Work on a runner has not been pushed",
-	noticeBrainPending:    "A brain change waits for approval",
-	noticeRunnerLimit:     "An agent waits at its limit",
+	noticeVersionSecurity:      "A new version repairs a security fault",
+	noticeAutoUpdateInstalled:  "Automatic update installed",
+	noticeAutoUpdateRolledBack: "Automatic update was rolled back",
+	noticeAutoUpdateFailed:     "Automatic update failed",
+	noticeAutoUpdateBadSig:     "Release signature check failed",
+	noticeAutoUpdateOverdue:    "The update service on the server does not answer",
+	noticeRunnerSignedOut:      "A program on a runner is signed out",
+	noticeRunnerAway:           "A runner has not been seen for 15 minutes",
+	noticeRunnerDiskLow:        "Disk space is low on a runner",
+	noticeRunnerUnpushed:       "Work on a runner has not been pushed",
+	noticeBrainPending:         "A brain change waits for approval",
+	noticeRunnerLimit:          "An agent waits at its limit",
 }
 
 func (n SystemNotice) notification() Notification {

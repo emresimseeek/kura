@@ -1,0 +1,11 @@
+[Unit]
+Description=Run Kura automatic update check every 5 minutes
+
+[Timer]
+OnBootSec=2m
+OnUnitActiveSec=5m
+RandomizedDelaySec=15s
+Persistent=true
+
+[Install]
+WantedBy=timers.target

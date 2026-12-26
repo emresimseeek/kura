@@ -78,12 +78,12 @@ services:
   kura-blue:
     <<: *kura
     profiles: ["blue"]
-    image: ghcr.io/emresimseeek/kura:${KURA_BLUE_VERSION:-2.4.0}
+    image: ghcr.io/emresimseeek/kura:${KURA_BLUE_VERSION:-2.4.0}${KURA_BLUE_DIGEST:-}
 
   kura-green:
     <<: *kura
     profiles: ["green"]
-    image: ghcr.io/emresimseeek/kura:${KURA_GREEN_VERSION:-2.4.0}
+    image: ghcr.io/emresimseeek/kura:${KURA_GREEN_VERSION:-2.4.0}${KURA_GREEN_DIGEST:-}
 
   proxy:
     image: caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0

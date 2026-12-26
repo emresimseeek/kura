@@ -20,6 +20,12 @@ type Settings struct {
 	OIDCJoin                 bool   `json:"oidc_join" doc:"New people may join through the OpenID Connect server"`
 	VersionCheck             bool   `json:"version_check"`
 	JobStepsDays             int    `json:"job_steps_days" doc:"Days to keep runner job step logs"`
+	AutoUpdateMode           string `json:"auto_update_mode" enum:"off,minor,major"`
+	AutoUpdateWaitHours      int    `json:"auto_update_wait_hours"`
+	AutoUpdateQuietStart     string `json:"auto_update_quiet_start"`
+	AutoUpdateQuietEnd       string `json:"auto_update_quiet_end"`
+	AutoUpdateQuietTZ        string `json:"auto_update_quiet_tz"`
+	AutoUpdatePaused         bool   `json:"auto_update_paused"`
 }
 
 // title is the name of the installation in mails.
@@ -44,6 +50,17 @@ func (s *Service) settings(ctx context.Context, q *store.Q) (Settings, error) {
 			stepsDays = n
 		}
 	}
+	waitHours := defaultAutoUpdateWaitHours
+	if raw := v["auto_update_wait_hours"]; raw != "" {
+		var n int
+		if _, err := fmt.Sscanf(raw, "%d", &n); err == nil && n >= 0 && n <= maxAutoUpdateWaitHours {
+			waitHours = n
+		}
+	}
+	autoMode := firstNonEmpty(v["auto_update_mode"], "off")
+	if !oneOf(autoMode, "off", "minor", "major") {
+		autoMode = "off"
+	}
 	return Settings{
 		Name:                     v["name"],
 		Registration:             firstNonEmpty(v["registration"], "closed"),
@@ -55,6 +72,12 @@ func (s *Service) settings(ctx context.Context, q *store.Q) (Settings, error) {
 		OIDCJoin:                 s.Cfg.OIDC.Enabled() && v["oidc_join"] == "true",
 		VersionCheck:             v["version_check"] != "false",
 		JobStepsDays:             stepsDays,
+		AutoUpdateMode:           autoMode,
+		AutoUpdateWaitHours:      waitHours,
+		AutoUpdateQuietStart:     v["auto_update_quiet_start"],
+		AutoUpdateQuietEnd:       v["auto_update_quiet_end"],
+		AutoUpdateQuietTZ:        firstNonEmpty(v["auto_update_quiet_tz"], "UTC"),
+		AutoUpdatePaused:         v["auto_update_paused"] == "true",
 	}, nil
 }
 
