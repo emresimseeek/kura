@@ -23,6 +23,10 @@ when its last job ran on a runner of 2.4.1.
   wait. Before, it was shown as "free". Its owner gets one entry in the inbox for each time the limit is reached, no mail, and who gives it work over
   MCP reads when it will start. The numbers are only for its owner.
 
+### Changed
+
+- Directed wake items (questions, plans, answers, corrections, ask-backs, notes, closed questions, agent messages, and mentions) now wake the session that wrote last in that conversation first, then a matching project session, then any other open session that can read the project after 2 minutes (marking `other_project` with the project key), keeping a 60-second open window across poll gaps, restarts, and change-overs. Unopened directed items retry up to 3 different sessions 10 minutes apart, and open unseen questions show a quiet delivery state (`no_session` or `unopened` with try count) in the API, `get_task`, and **Conversations**. Added `POST /api/v1/wake/wrote` for hooks to bind their session to a conversation they wrote in.
+
 ### Fixed
 
 - A request that its sender gave up during a transaction no longer stands in the log as an error of the server.
