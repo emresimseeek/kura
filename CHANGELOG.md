@@ -23,6 +23,7 @@ All notable changes are listed here. The format follows
   transient connection error during a restart.
 - With little room, the owner of an agent is shortened before the name of the agent.
 - Searching by a bare number or `#number` (such as `213` or `#213`) or a key prefix (`21`, `#21`, `KUR-21`) now finds matching issues first in search and the command palette, with exact matches before up to 10 prefix matches, current numbers before former numbers of moved issues, the open project first in the palette (while keeping text hits scoped to it), and newer issues first, without duplicating issues in text hits below. One digit now triggers search in the command palette when it is a number, and board/list search matches exact numbers and keys.
+- **Connect a program** now detects when a program only has an active API key used over MCP: step 4 explains that a wake key needs a browser sign-in and points to step 2, and step 2 shows how to remove or replace the old `kura` entry (`claude mcp remove kura -s user`, `codex mcp remove kura`, or editing the config file for OpenCode and Antigravity) and disconnect the old key last after step 3 shows **Connected**. **Connected programs** now labels each own connection as **API key** or **Browser sign-in** with the day it was created, the wake connection selector includes the creation day, the disconnect dialog names the connection kind, and revoking or disconnecting a key used in the last 10 minutes warns that running sessions lose Kura until restarted.
 
 ## [2.3.0] - 2026-12-26
 

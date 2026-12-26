@@ -15,12 +15,13 @@ import { Button } from "@/components/ui/button";
 import { DropdownMenuItem, DropdownMenuSeparator } from "@/components/ui/dropdown-menu";
 import { useWorkspace } from "@/features/shell";
 import { t } from "@/i18n";
-import { formatDateTime, formatRelative } from "@/lib/format";
+import { formatDateTime, formatDay, formatRelative, toDay } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { EditAgentForm } from "../components/agent-form";
 import { type Removal, RemoveAgentDialog, removalOf } from "../components/agent-names";
 import { Form, Modal } from "../components/form";
 import { EditKeyDialog } from "../components/key-form";
+import { keyKindLabel, revokeHintText } from "../components/key-parts";
 import { Loaded } from "../components/layout";
 import { SettingsPage } from "../settings-page";
 import { ConnectedProgramsSkeleton } from "../skeletons";
@@ -274,12 +275,22 @@ export default function WorkspaceConnectedProgramsRoute() {
       <ConfirmDialog
         open={disconnecting !== null}
         onOpenChange={() => setDisconnecting(null)}
-        title={t("settings.programs.disconnectTitle", {
-          name: disconnecting?.key?.name ?? disconnecting?.agent_name ?? "",
-        })}
-        description={t("settings.programs.disconnectHint", {
-          name: disconnecting?.key?.name ?? disconnecting?.agent_name ?? "",
-        })}
+        title={
+          disconnecting?.key
+            ? t("settings.programs.disconnectKeyTitle", {
+                name: disconnecting.key.name,
+                kind: keyKindLabel(disconnecting.key.kind),
+              })
+            : t("settings.programs.disconnectTitle", {
+                name: disconnecting?.agent_name ?? "",
+              })
+        }
+        description={revokeHintText(
+          t("settings.programs.disconnectHint", {
+            name: disconnecting?.key?.name ?? disconnecting?.agent_name ?? "",
+          }),
+          disconnecting?.key ? disconnecting.key.last_used_at : disconnecting?.last_used_at,
+        )}
         confirmLabel={t("settings.programs.disconnect")}
         onConfirm={() => revoke.mutateAsync(disconnecting?.key?.id ?? "")}
       />
@@ -356,6 +367,9 @@ function ConnectionTable({
               const isLast = index === group.length - 1;
               const key = row.key;
               const computer = key ? key.name : t("settings.programs.noConnection");
+              const keyMeta = key
+                ? `${keyKindLabel(key.kind)} · ${formatDay(toDay(new Date(key.created_at)))}`
+                : "";
               const rights = key ? rightsText(key) : "—";
               const proj = key ? projectsText(key, projects) : "—";
               const lastUsed = lastUsedText(row.last_used_at);
@@ -405,7 +419,7 @@ function ConnectionTable({
                 <tr
                   key={key ? key.id : `agent-${row.agent_id}`}
                   className={cn(
-                    "min-h-12 items-center border-b @xl:grid @xl:gap-x-4 @max-xl:flex @max-xl:flex-col @max-xl:items-stretch @max-xl:justify-center @max-xl:gap-0.5 @max-xl:py-3",
+                    "min-h-12 items-center border-b @xl:grid @xl:gap-x-4 @xl:py-2 @max-xl:flex @max-xl:flex-col @max-xl:items-stretch @max-xl:justify-center @max-xl:gap-0.5 @max-xl:py-3",
                     !isLast && "border-b-transparent",
                     gridCols,
                   )}
@@ -430,11 +444,19 @@ function ConnectionTable({
                   </td>
                   <td
                     className={cn(
-                      "truncate @max-xl:hidden",
+                      "min-w-0 @max-xl:hidden",
                       key ? "text-foreground" : "text-muted-foreground",
                     )}
                   >
-                    {computer}
+                    <div className="truncate">{computer}</div>
+                    {key && (
+                      <div
+                        className="truncate text-muted-foreground text-xs tabular-nums"
+                        title={formatDateTime(key.created_at)}
+                      >
+                        {keyMeta}
+                      </div>
+                    )}
                   </td>
                   <td className="truncate text-muted-foreground @max-xl:hidden">{rights}</td>
                   <td className="truncate text-muted-foreground @max-xl:hidden">{proj}</td>
@@ -473,8 +495,10 @@ function ConnectionTable({
                       </span>
                       {renderMenu()}
                     </div>
-                    <div className="truncate pl-[28px] text-muted-foreground text-xs">
-                      {[key ? rights : "", key ? proj : "", lastUsed].filter(Boolean).join(" · ")}
+                    <div className="truncate pl-[28px] text-muted-foreground text-xs tabular-nums">
+                      {[keyMeta, key ? rights : "", key ? proj : "", lastUsed]
+                        .filter(Boolean)
+                        .join(" · ")}
                     </div>
                   </td>
                 </tr>
