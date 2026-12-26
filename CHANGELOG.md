@@ -12,6 +12,10 @@ All notable changes are listed here. The format follows
 
 ### Fixed
 
+- When Kura stops, open `/api/v1/runner/poll` and `/api/v1/wake/poll` requests
+  return at once without taking new work, so restarts no longer wait for
+  long-poll timeouts. Wake hooks also retry sooner (after 2 seconds) on a
+  transient connection error during a restart.
 - With little room, the owner of an agent is shortened before the name of the agent.
 
 ## [2.3.0] - 2026-12-26

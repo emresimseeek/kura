@@ -107,9 +107,12 @@ func New(s *service.Service, app fs.FS) *Server {
 
 func (srv *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) { srv.handler.ServeHTTP(w, r) }
 
-// Shutdown ends live connections, which http.Server does not know about. Call
-// Goodbye when it takes no more requests.
-func (srv *Server) Shutdown() { srv.stop() }
+// Shutdown ends live connections and waiting polls, which http.Server does not
+// know how to interrupt. Call Goodbye when it takes no more requests.
+func (srv *Server) Shutdown() {
+	srv.stop()
+	srv.s.Shutdown()
+}
 
 // Goodbye waits a moment until the browsers have been told, so that they do not
 // see a broken connection.

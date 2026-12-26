@@ -127,7 +127,10 @@ kura.example.com {
 With these four lines requests wait while Kura restarts during an update instead
 of failing; this needs Caddy 2.11.4 or newer. A five-second health interval
 keeps repeated checks off the database while `lb_try_duration 30s` covers
-restarts.
+restarts. Keep `lb_retry_match` unset: Caddy retries requests (including writes)
+when connecting to Kura fails before anything is sent, but once connected it
+only retries `GET` requests, so a write is never sent a second time after Kura
+has received it.
 
 ### nginx
 
@@ -317,8 +320,9 @@ What else to know:
 - Uploads are limited to `KURA_MAX_UPLOAD_MB` each.
 - The container writes only to `/data`, so it also runs with a read-only root
   filesystem (`read_only: true` in Compose).
-- When it is stopped, Kura finishes the requests that are running, for at most
-  15 seconds.
+- When it is stopped, Kura answers open polls and live connections at once with
+  an empty result or close message without taking new work, and finishes other
+  requests that are running for at most 15 seconds.
 
 Settings, Administration, System shows memory in use, database size, free disk
 space, the last backup and what reading it back found.
