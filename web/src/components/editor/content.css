@@ -849,6 +849,9 @@
 
     /* An issue key with its status and title. Only the key is text, the rest is drawn here. */
     & .issue-chip {
+      display: inline-flex;
+      max-width: 100%;
+      align-items: center;
       padding: 0.1em 0.375em;
       border: 1px solid var(--border);
       border-radius: 5px;
@@ -858,6 +861,7 @@
       font-size: 0.8125rem;
       font-variant-numeric: tabular-nums;
       text-decoration: none;
+      vertical-align: -0.15em;
       white-space: nowrap;
 
       &:hover {
@@ -867,11 +871,11 @@
       &::before {
         content: "";
         display: inline-block;
+        flex: none;
         width: 0.875rem;
         height: 0.875rem;
         margin-right: 0.3em;
         background: var(--status);
-        vertical-align: -0.15em;
         /* The shape tells the status without the color. */
         mask: var(--shape) center / contain no-repeat;
         --shape: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none'%3E%3Ccircle cx='8' cy='8' r='6' stroke='%23000' stroke-width='1.5'/%3E%3C/svg%3E");
@@ -892,12 +896,13 @@
       &[data-title]::after {
         content: attr(data-title);
         display: inline-block;
+        min-width: 0;
+        flex: 0 1 auto;
         overflow: hidden;
         max-width: min(18rem, 50vw);
         margin-left: 0.4em;
         color: var(--foreground);
         text-overflow: ellipsis;
-        vertical-align: bottom;
         white-space: nowrap;
       }
 
