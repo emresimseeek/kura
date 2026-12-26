@@ -3,9 +3,14 @@ package service
 import (
 	"errors"
 	"io"
+	"log/slog"
+	"net/http"
 	"strings"
+	"sync"
 	"testing"
 	"time"
+
+	"github.com/emresimseeek/kura/internal/service/servicetest"
 )
 
 func ticketToken(ticket UploadTicket) string {
@@ -130,15 +135,111 @@ func TestUploadLinkExpires(t *testing.T) {
 		e.refused(skip(e.UploadFile(ctx, ticketToken(first), "192.0.2.8", 5, strings.NewReader("hello"))), "expired")
 
 		second := must(e.PrepareUpload(ctx, key, is.ID, "", "", "b.txt", 5))(t)
-		e.uploads.mu.Lock()
-		open := len(e.uploads.tickets)
-		e.uploads.mu.Unlock()
-		if open != 1 {
+		if open := e.count(`SELECT COUNT(*) FROM file_tickets WHERE kind = 'upload'`); open != 1 {
 			t.Errorf("%d links are open, the expired one was not removed", open)
 		}
 		e.clock = func() time.Time { return now.Add(2*uploadLifetime - time.Second) }
 		must(e.UploadFile(ctx, ticketToken(second), "192.0.2.8", 5, strings.NewReader("hello")))(t)
+
+		third := must(e.PrepareUpload(ctx, key, is.ID, "", "", "c.txt", 5))(t)
+		e.clock = func() time.Time { return now.Add(3 * uploadLifetime) }
+		e.ok(e.CleanUp(ctx))
+		if n := e.count(`SELECT COUNT(*) FROM file_tickets WHERE token_hash = ?`, hashToken(ticketToken(third))); n != 0 {
+			t.Errorf("CleanUp left %d expired upload link(s)", n)
+		}
 	})
+}
+
+func TestFileLinksAcrossServers(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		s2, err := New(e.DB, e.Cfg, slog.New(slog.NewTextHandler(io.Discard, nil)), "test")
+		if err != nil {
+			t.Fatal(err)
+		}
+		s2.HTTP = servicetest.LocalHTTP(t)
+		key := e.key(e.owner, "", []string{ScopeRead, ScopeWrite})
+		key.Via = "mcp"
+		is := e.issue("Shared links", IssueInput{})
+
+		// An upload link made on one server works on another, and only its hash is stored.
+		up := must(e.PrepareUpload(ctx, key, is.ID, "", "", "shared.txt", 5))(t)
+		upToken := ticketToken(up)
+		if n := e.count(`SELECT COUNT(*) FROM file_tickets WHERE token_hash = ?`, upToken); n != 0 {
+			t.Fatal("raw upload token was stored in file_tickets")
+		}
+		if n := e.count(`SELECT COUNT(*) FROM file_tickets WHERE token_hash = ? AND kind = 'upload'`, hashToken(upToken)); n != 1 {
+			t.Fatalf("got %d upload ticket rows for token hash, want 1", n)
+		}
+		uploaded := must(s2.UploadFile(ctx, upToken, "192.0.2.60", 5, strings.NewReader("hello")))(t)
+		if got := e.read(e.owner, uploaded.ID); got != "hello" {
+			t.Fatalf("uploaded content = %q, want %q", got, "hello")
+		}
+
+		// Two simultaneous uploads across both servers: exactly one succeeds, the other gets 410.
+		upRace := must(e.PrepareUpload(ctx, key, is.ID, "", "", "race.txt", 4))(t)
+		upRaceToken := ticketToken(upRace)
+		servers := []*Service{e.Service, s2}
+		upErrs := raceBoth(func(i int) error {
+			_, err := servers[i].UploadFile(ctx, upRaceToken, "192.0.2.61", 4, strings.NewReader("data"))
+			return err
+		})
+		assertOneWonOneGone(t, "upload", upErrs)
+
+		// A download link made on one server can be checked with HEAD on another, and raced once across both.
+		dl := must(e.PrepareDownload(ctx, key, uploaded.ID))(t)
+		dlToken := downloadToken(dl)
+		if _, content, err := s2.DownloadFile(ctx, dlToken, "192.0.2.62", false); err != nil {
+			t.Fatalf("HEAD on second server: %v", err)
+		} else {
+			_ = content.Close()
+		}
+		dlErrs := raceBoth(func(i int) error {
+			_, content, err := servers[i].DownloadFile(ctx, dlToken, "192.0.2.63", true)
+			if err == nil {
+				_ = content.Close()
+			}
+			return err
+		})
+		assertOneWonOneGone(t, "download", dlErrs)
+	})
+}
+
+func raceBoth(fn func(i int) error) [2]error {
+	var errs [2]error
+	var ready, all sync.WaitGroup
+	ready.Add(2)
+	start := make(chan struct{})
+	for i := range 2 {
+		all.Go(func() {
+			ready.Done()
+			<-start
+			errs[i] = fn(i)
+		})
+	}
+	ready.Wait()
+	close(start)
+	all.Wait()
+	return errs
+}
+
+func assertOneWonOneGone(t *testing.T, what string, errs [2]error) {
+	t.Helper()
+	won, gone := 0, 0
+	for _, err := range errs {
+		if err == nil {
+			won++
+			continue
+		}
+		if status, code, _ := StatusOf(err); status == http.StatusGone && code == "expired" {
+			gone++
+		} else {
+			t.Errorf("%s loser returned %v", what, err)
+		}
+	}
+	if won != 1 || gone != 1 {
+		t.Fatalf("%s race: won=%d gone=%d (errs=%v)", what, won, gone, errs)
+	}
 }
 
 type brokenBody struct{ sent bool }
