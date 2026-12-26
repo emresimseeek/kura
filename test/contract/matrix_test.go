@@ -122,10 +122,13 @@ var cases = map[string]func(x *env) request{
 	"POST /me/api-keys": func(x *env) request {
 		return request{path: "/me/api-keys", body: obj{"name": "Extra", "scopes": []string{"read"}, "project_ids": []string{}}}
 	},
-	"PATCH /me/api-keys/{id}":     func(x *env) request { return request{path: x.apiKey(), body: obj{"name": "Renamed"}} },
-	"DELETE /me/api-keys/{id}":    func(x *env) request { return get(x.apiKey()) },
-	"GET /me/api-keys/{id}/calls": func(x *env) request { return get(x.apiKey() + "/calls") },
-	"GET /oauth/request":          func(x *env) request { return get("/oauth/request") },
+	"PATCH /me/api-keys/{id}":           func(x *env) request { return request{path: x.apiKey(), body: obj{"name": "Renamed"}} },
+	"DELETE /me/api-keys/{id}":          func(x *env) request { return get(x.apiKey()) },
+	"GET /me/api-keys/{id}/calls":       func(x *env) request { return get(x.apiKey() + "/calls") },
+	"GET /me/api-keys/{id}/wake-key":    func(x *env) request { return get(x.apiKey() + "/wake-key") },
+	"POST /me/api-keys/{id}/wake-key":   func(x *env) request { return get(x.apiKey() + "/wake-key") },
+	"DELETE /me/api-keys/{id}/wake-key": func(x *env) request { return get(x.apiKey() + "/wake-key") },
+	"GET /oauth/request":                func(x *env) request { return get("/oauth/request") },
 	"POST /oauth/decision": func(x *env) request {
 		return request{path: "/oauth/decision", body: obj{"request": "", "allow": false, "workspace_id": nil, "scopes": []string{}, "computer": ""}}
 	},

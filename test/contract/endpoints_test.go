@@ -90,6 +90,9 @@ var endpoints = []endpoint{
 	{method: "PATCH", path: "/me/api-keys/{id}", area: account, answer: "ApiKey"},
 	{method: "DELETE", path: "/me/api-keys/{id}", area: account},
 	{method: "GET", path: "/me/api-keys/{id}/calls", area: account, answer: "ApiKeyCall[]"},
+	{method: "GET", path: "/me/api-keys/{id}/wake-key", area: account, answer: "WakeKeyStatus"},
+	{method: "POST", path: "/me/api-keys/{id}/wake-key", area: account, answer: "WakeKeyCreated"},
+	{method: "DELETE", path: "/me/api-keys/{id}/wake-key", area: account},
 	{method: "GET", path: "/oauth/request", area: account, answer: file, flow: "TestOAuthConnect"},
 	{method: "POST", path: "/oauth/decision", area: account, answer: "{redirect_to: id}", flow: "TestOAuthConnect"},
 	{method: "GET", path: "/me/notification-settings", area: account, answer: notifyRules},
@@ -465,6 +468,8 @@ var endpoints = []endpoint{
 	{method: "POST", path: "/me/mcp-servers", area: open, answer: "AgentMCPServer", flow: "TestRunnersAndBrain"},
 	{method: "PATCH", path: "/me/mcp-servers/{id}", area: open, answer: "AgentMCPServer", flow: "TestRunnersAndBrain"},
 	{method: "DELETE", path: "/me/mcp-servers/{id}", area: open, flow: "TestRunnersAndBrain"},
+
+	{method: "POST", path: "/wake/poll", area: open, answer: "{items: value, count: int, questions: int, plans: int, news: int, replaced?: boolean}", flow: "TestQuestionBetweenTwoPrograms"},
 
 	// Runner protocol
 	{method: "POST", path: "/runner/pair", area: open, answer: "{token: id, runner: Runner}", flow: "TestRunnersAndBrain"},
