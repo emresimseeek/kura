@@ -255,15 +255,26 @@ func isKnownProgram(id string) bool {
 	return knownProgramLabel(id) != ""
 }
 
-// Sign returns the caller under the name of the program that calls, which gets one when it
-// calls a tool for the first time. That never fails for what a program says: whoever is
-// unknown works as the agent itself.
+// Sign returns the caller under the name of the program that calls, creating one for a
+// known program when it calls with a writable key. That never fails for what a program says:
+// whoever is unknown works as the agent itself.
 func (s *Service) Sign(ctx context.Context, a Actor, c Client) (Actor, error) {
+	return s.sign(ctx, a, c, true)
+}
+
+// SignExisting returns the caller under its existing program name without creating a new
+// account or recording a program on the agent.
+func (s *Service) SignExisting(ctx context.Context, a Actor, c Client) (Actor, error) {
+	return s.sign(ctx, a, c, false)
+}
+
+func (s *Service) sign(ctx context.Context, a Actor, c Client, create bool) (Actor, error) {
 	if a.Kind != "agent" || a.KeyID == "" {
 		return a, nil
 	}
 	id, label := c.program()
-	if a.agentType != agentRunner && a.program == nil && id != "" && isKnownProgram(id) {
+	canCreate := create && a.allows(ScopeWrite)
+	if canCreate && a.agentType != agentRunner && a.program == nil && id != "" && isKnownProgram(id) {
 		if err := s.setAgentProgram(ctx, a.AgentID, id); err != nil {
 			return a, err
 		}
@@ -274,7 +285,7 @@ func (s *Service) Sign(ctx context.Context, a Actor, c Client) (Actor, error) {
 	}
 	// A name is for a program that people know. A script or a test that calls itself something
 	// would only fill the list of agents, so it gets none; one from an earlier version stays.
-	if named, ok := a.as(id); ok || !isKnownProgram(id) || label == "" || a.agentType == agentRunner {
+	if named, ok := a.as(id); ok || !canCreate || !isKnownProgram(id) || label == "" || a.agentType == agentRunner {
 		return named, nil
 	}
 	return s.newProgram(ctx, a, c, id, label)
@@ -398,14 +409,14 @@ func addProgram(ctx context.Context, q *store.Q, agentID, id, label, userID stri
 const callsOf = `c.via = 'mcp' AND c.api_key_id IN (SELECT id FROM api_keys WHERE user_id = ?)`
 
 // firstProgram writes down which program takes over the agent itself: the one that a person
-// named it after, or the one with the most calls lately, or else whoever comes first. This is
-// decided once.
+// named it after, or the one that did the most lately, or else whoever comes first. Reads and
+// refused calls do not count, because a test of the connection makes those too. This is decided once.
 func firstProgram(ctx context.Context, q *store.Q, a Actor, c Client) error {
 	var rows []struct {
 		Client string `db:"client"`
 		Calls  int    `db:"calls"`
 	}
-	if err := q.Select(ctx, &rows, `SELECT c.client, COUNT(*) AS calls FROM api_key_calls c WHERE `+callsOf+` AND c.id >= ? GROUP BY c.client ORDER BY c.client`,
+	if err := q.Select(ctx, &rows, `SELECT c.client, COUNT(*) AS calls FROM api_key_calls c WHERE `+callsOf+` AND c.id >= ? AND c.writes AND c.status = 'ok' GROUP BY c.client ORDER BY c.client`,
 		a.AgentID, store.IDAt(ago(keepCalls))); err != nil {
 		return err
 	}

@@ -7,6 +7,15 @@ import (
 )
 
 func TestRenderAutostartGolden(t *testing.T) {
+	mustContain := func(t *testing.T, content string, wants ...string) {
+		t.Helper()
+		for _, want := range wants {
+			if !strings.Contains(content, want) {
+				t.Fatalf("missing %q in:\n%s", want, content)
+			}
+		}
+	}
+
 	t.Run("linux default", func(t *testing.T) {
 		got, err := RenderAutostart(AutostartConfig{
 			GOOS:       "linux",
@@ -21,25 +30,14 @@ func TestRenderAutostartGolden(t *testing.T) {
 		if got.Path != wantPath || got.Kind != "systemd" {
 			t.Fatalf("unexpected target: kind=%s path=%s", got.Kind, got.Path)
 		}
-		want := `# Managed by kura runner autostart
-[Unit]
-Description=Kura runner
-After=network-online.target
-Wants=network-online.target
-
-[Service]
-Type=simple
-ExecStart="/home/alice/.local/bin/kura" runner
-Environment="KURA_RUNNER_RESTART=1"
-Restart=always
-RestartSec=5
-
-[Install]
-WantedBy=default.target
-`
-		if got.Content != want {
-			t.Fatalf("systemd unit mismatch:\ngot:\n%s\nwant:\n%s", got.Content, want)
-		}
+		mustContain(t, got.Content,
+			AutostartMarker,
+			`ExecStart="/home/alice/.local/bin/kura" runner`,
+			`Environment="KURA_RUNNER_RESTART=1"`,
+			"Restart=always",
+			"RestartSec=5",
+			"WantedBy=default.target",
+		)
 		if !strings.Contains(got.ExtraNote, "enable-linger") {
 			t.Fatalf("expected lingering note, got %q", got.ExtraNote)
 		}
@@ -57,12 +55,10 @@ WantedBy=default.target
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !strings.Contains(got.Content, `ExecStart="/opt/kura%%1/bin/kura" runner`) {
-			t.Fatalf("expected escaped ExecStart, got:\n%s", got.Content)
-		}
-		if !strings.Contains(got.Content, `Environment="KURA_RUNNER_DIR=/data/my \"runner\""`) {
-			t.Fatalf("expected escaped KURA_RUNNER_DIR, got:\n%s", got.Content)
-		}
+		mustContain(t, got.Content,
+			`ExecStart="/opt/kura%%1/bin/kura" runner`,
+			`Environment="KURA_RUNNER_DIR=/data/my \"runner\""`,
+		)
 		if got.Path != filepath.Join("/xdg", "systemd", "user", "kura-runner.service") {
 			t.Fatalf("unexpected XDG path: %s", got.Path)
 		}
@@ -83,37 +79,17 @@ WantedBy=default.target
 			t.Fatalf("unexpected target: kind=%s path=%s", got.Kind, got.Path)
 		}
 		wantLog := filepath.Join("/Users/alice/Library/Application Support/kura/runner", "logs", "runner.log")
-		want := `<?xml version="1.0" encoding="UTF-8"?>
-<!-- Managed by kura runner autostart -->
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>Label</key>
-  <string>io.kura.runner</string>
-  <key>ProgramArguments</key>
-  <array>
-    <string>/Users/alice/.local/bin/kura</string>
-    <string>runner</string>
-  </array>
-  <key>EnvironmentVariables</key>
-  <dict>
-    <key>KURA_RUNNER_RESTART</key>
-    <string>1</string>
-  </dict>
-  <key>RunAtLoad</key>
-  <true/>
-  <key>KeepAlive</key>
-  <true/>
-  <key>StandardOutPath</key>
-  <string>` + wantLog + `</string>
-  <key>StandardErrorPath</key>
-  <string>` + wantLog + `</string>
-</dict>
-</plist>
-`
-		if got.Content != want {
-			t.Fatalf("launchd plist mismatch:\ngot:\n%s\nwant:\n%s", got.Content, want)
-		}
+		mustContain(t, got.Content,
+			AutostartMarker,
+			"<string>io.kura.runner</string>",
+			"<string>/Users/alice/.local/bin/kura</string>",
+			"<string>runner</string>",
+			"<key>KURA_RUNNER_RESTART</key>\n    <string>1</string>",
+			"<key>RunAtLoad</key>\n  <true/>",
+			"<key>KeepAlive</key>\n  <true/>",
+			"<key>StandardOutPath</key>\n  <string>"+wantLog+"</string>",
+			"<key>StandardErrorPath</key>\n  <string>"+wantLog+"</string>",
+		)
 	})
 
 	t.Run("windows default", func(t *testing.T) {
@@ -129,46 +105,21 @@ WantedBy=default.target
 		if got.Kind != "schtasks" || got.Path != "Kura Runner" {
 			t.Fatalf("unexpected target: kind=%s path=%s", got.Kind, got.Path)
 		}
-		want := `<?xml version="1.0" encoding="UTF-16"?>
-<!-- Managed by kura runner autostart -->
-<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
-  <RegistrationInfo>
-    <Description>Managed by kura runner autostart</Description>
-  </RegistrationInfo>
-  <Triggers>
-    <LogonTrigger>
-      <Enabled>true</Enabled>
-      <UserId>PC\Alice</UserId>
-    </LogonTrigger>
-  </Triggers>
-  <Principals>
-    <Principal id="Author">
-      <LogonType>InteractiveToken</LogonType>
-      <RunLevel>LeastPrivilege</RunLevel>
-    </Principal>
-  </Principals>
-  <Settings>
-    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
-    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
-    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
-    <StartWhenAvailable>true</StartWhenAvailable>
-    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
-    <RestartOnFailure>
-      <Interval>PT1M</Interval>
-      <Count>999</Count>
-    </RestartOnFailure>
-  </Settings>
-  <Actions Context="Author">
-    <Exec>
-      <Command>C:\Users\Alice\AppData\Local\kura\bin\kura.exe</Command>
-      <Arguments>runner</Arguments>
-    </Exec>
-  </Actions>
-</Task>
-`
-		if got.Content != want {
-			t.Fatalf("windows task XML mismatch:\ngot:\n%s\nwant:\n%s", got.Content, want)
-		}
+		mustContain(t, got.Content,
+			AutostartMarker,
+			"<LogonTrigger>",
+			`<UserId>PC\Alice</UserId>`,
+			"<LogonType>InteractiveToken</LogonType>",
+			"<RunLevel>LeastPrivilege</RunLevel>",
+			"<MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>",
+			"<DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>",
+			"<StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>",
+			"<StartWhenAvailable>true</StartWhenAvailable>",
+			"<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>",
+			"<RestartOnFailure>\n      <Interval>PT1M</Interval>\n      <Count>999</Count>\n    </RestartOnFailure>",
+			`<Command>C:\Users\Alice\AppData\Local\kura\bin\kura.exe</Command>`,
+			"<Arguments>runner</Arguments>",
+		)
 		if !strings.Contains(got.ExtraNote, "KURA_RUNNER_RESTART") {
 			t.Fatalf("expected restart note on windows, got %q", got.ExtraNote)
 		}

@@ -78,21 +78,18 @@ func TestTailBufferBoundsMemory(t *testing.T) {
 	}
 }
 
-func TestRedactSecretAndClassifyText(t *testing.T) {
-	if got := redactSecret("Authorization: Bearer s3cr3t!", "s3cr3t"); got != "Authorization: Bearer [redacted]!" {
-		t.Fatalf("unexpected redaction: %q", got)
-	}
+func TestClassifyText(t *testing.T) {
 	cases := []struct {
 		in   string
 		want Outcome
 	}{
 		{"Not logged in", SignedOut},
-		{"HTTP 401 unauthorized", SignedOut},
 		{"401 unauthorized", SignedOut},
 		{"status 401", SignedOut},
+		{"http 401", SignedOut},
 		{"tool printed unauthorized access", Failed},
 		{"usage limit reached", Limit},
-		{"HTTP 429 rate_limit", Limit},
+		{"rate_limit", Limit},
 		{"status 429", Limit},
 		{"http 429", Limit},
 		{"429 too many requests", Limit},

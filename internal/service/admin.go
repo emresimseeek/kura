@@ -807,6 +807,20 @@ func (s *Service) CheckFiles(ctx context.Context, limit time.Duration) error {
 	return s.Files.Check(ctx)
 }
 
+// tempInUse is how long a temporary file can belong to an upload that another
+// server is receiving. Sweep removes what is older later.
+const tempInUse = time.Hour
+
+// RemoveTempFiles removes what a crash left in the data folder. On PostgreSQL
+// the server that this one replaces can still be writing there.
+func (s *Service) RemoveTempFiles() {
+	var keep time.Duration
+	if s.DB.Dialect == store.Postgres {
+		keep = tempInUse
+	}
+	s.Files.RemoveTemp(keep)
+}
+
 func writable(dir string) error {
 	f, err := os.CreateTemp(dir, ".check-*")
 	if err != nil {
