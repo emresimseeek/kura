@@ -112,6 +112,32 @@ func TestSearchAndCascade(t *testing.T) {
 		if len(find("isik")) != 0 || len(find("changed")) != 1 {
 			t.Fatal("index was not updated")
 		}
+		// TitleSearchClause matches documents with all query words where at least one is in the title.
+		for id, doc := range map[string][2]string{
+			"t1": {"Lantern guide", "cobble steps"},
+			"t2": {"Other guide", "cobble lantern"},
+			"t3": {"Lantern only", "nothing else"},
+		} {
+			if err := q.IndexDoc(ctx, store.SearchDoc{Kind: "issue", ID: id, WorkspaceID: "w", Title: doc[0], Body: doc[1]}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for query, want := range map[string][]string{
+			"lantern":        {"t1", "t3"},
+			"cobble lantern": {"t1"},
+		} {
+			tJoin, tWhere, tArg, ok := q.TitleSearchClause(query)
+			if !ok {
+				t.Fatalf("TitleSearchClause(%q) ok=false", query)
+			}
+			var ids []string
+			if err := q.Select(ctx, &ids, "SELECT d.id FROM search_documents d "+tJoin+" WHERE "+tWhere+" ORDER BY d.id", tArg); err != nil {
+				t.Fatalf("TitleSearchClause(%q): %v", query, err)
+			}
+			if strings.Join(ids, ",") != strings.Join(want, ",") {
+				t.Fatalf("TitleSearchClause(%q) = %v, want %v", query, ids, want)
+			}
+		}
 		if err := q.Exec(ctx, "DELETE FROM workspaces WHERE id = ?", "w"); err != nil {
 			t.Fatal(err)
 		}

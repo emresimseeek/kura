@@ -21,6 +21,18 @@ The keys of your agents are listed together with your own under API keys in your
 below the agents of a workspace. Name, projects and expiry of a key can be changed later without
 a new secret. Its access cannot: make another key and revoke the old one.
 
+**Connected programs** labels each own connection as `API key` or `Browser sign-in` with the day it
+was created, and the connection selector on **Connect a program** adds the creation day too.
+When you disconnect or revoke a key that was used within the last 10 minutes, the confirmation
+dialog warns that running sessions lose Kura until they are started again.
+
+If a program currently works with an API key only (no browser connection yet), **Connect a
+program** explains in step 4 that a wake key needs a browser sign-in and shows how to replace the
+existing `kura` entry in step 2 (`claude mcp remove kura -s user` for Claude Code,
+`codex mcp remove kura` for Codex, or replacing the entry in the config file for OpenCode and
+Antigravity). Disconnect the old API key last, after step 3 shows **Connected**. Once a browser
+connection exists, those hints disappear.
+
 | Scope | Allows |
 |---|---|
 | `read` | Reading; every key has it |
@@ -280,9 +292,13 @@ and [Review and merge tools](#review-and-merge-tools).
   `custom_fields` (with `project`) matches by field name or ID: a value, an array (`!` excludes), `null` for empty, or `{from, to, empty}`.
   `filter` starts from a filter that somebody saved in the web app.
 - `search` gives the sentence that matched as `passage`, with the words in `**`. An asterisk of the text itself has
-  a backslash. Often that is enough
-  to know which result to open. It is missing when only the title matched.
-  It takes `limit` (default 10, max 200) and `offset`, and returns `total`. Every bounded list tool (`list_tasks`, `list_task_comments`,
+  a backslash. Often that is enough to know which result to open. It is missing when only the title matched.
+  Each task or page appears once (comment matches fold in with the comment's `passage`; `kind=comment` keeps
+  comments, at most one per task or page). Results put key/number hits first, then title matches, open before
+  finished, newer first, and replaced pages last. It takes `limit` (default 10, max 200) and `offset`, and
+  returns `total` as a number up to `1000` or `"1000+"` above it. Above 5,000 matching documents, only the
+  newest 200 and up to 200 title matches are paged, and `cut` appears only when another page actually exists.
+  Every bounded list tool (`list_tasks`, `list_task_comments`,
   `list_page_comments`, `list_task_activity`, `list_activity`, `list_notifications`, `search`, `get_release`) adds
   `cut` saying when more items exist and which `offset`, `before` or `list_tasks` call reads the rest.
 - `mark_notifications_read` (scope `write`, agents only) marks some (`ids`) or all (`all: true`) of the caller's own unread notifications as read.

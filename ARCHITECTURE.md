@@ -162,7 +162,13 @@ PostgreSQL a generated `tsvector` column with a GIN index.
 
 `store.Normalize` folds case and accents, including the Turkish dotted and
 dotless i, both when indexing and when querying, so the two databases split text
-into the same words. Ranking is each database's own.
+into the same words. `searchPage` probes up to 5,001 matches without rights
+checks to pick between ranking all matches (up to 5,000) and walking the newest
+200 readable matches plus up to 200 title matches (`TitleSearchClause`). It
+checks rights on the joined rows, folds comments into their issue or page (or
+keeps one comment per issue or page with `kind=comment`), orders key hits first,
+then title matches, open before finished, newer first, and replaced pages last,
+and caps the reported total at `1000` / `1000+`.
 
 The sentence shown with a hit is cut in Go (`internal/service/found.go`): it reads the original
 texts of the hits, at most 50, and finds the words in them with `store.EachWord`, which follows the
