@@ -783,18 +783,17 @@ export const settings = {
   "connect.copyUrl": "Copy server address",
   "connect.stepWake": "Wake an idle session (optional)",
   "connect.wakeNone": "This program hears about waiting questions and answers on its next call.",
-  "connect.apiKeyRemoveHint": "This program currently uses an API key. Remove the old entry first:",
+  "connect.apiKeyRemoveHint":
+    "This program works with an API key, and step 4 does too. To change to a sign-in in the browser, remove the old entry first:",
   "connect.apiKeyAddHint": "Then add it again and sign in:",
   "connect.apiKeyReplaceAntigravity":
-    "This program currently uses an API key. Replace the existing kura entry in the file below and remove any Authorization header.",
+    "This program works with an API key, and step 4 does too. To change to a sign-in in the browser, replace the existing kura entry in the file below and remove any Authorization header.",
   "connect.apiKeyReplaceOpencode":
-    "This program currently uses an API key. Replace the existing kura entry in the file below and remove any Authorization header or oauth: false.",
+    "This program works with an API key, and step 4 does too. To change to a sign-in in the browser, replace the existing kura entry in the file below and remove any Authorization header or oauth: false.",
   "connect.apiKeyDisconnectLast":
     "Disconnect the old API key last, after step 3 shows “Connected”.",
   "connect.wakeConnectFirst":
     "Connect the program above first, then create a wake key for it here.",
-  "connect.wakeApiKeyOnly":
-    "{program} currently uses an API key. A wake key needs a sign-in in the browser; follow step 2 above first.",
   "connect.wakeConnection": "Connection",
   "connect.wakeConnectionOption": "{name} · {date}",
   "connect.wakeCreate": "Create wake key",

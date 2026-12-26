@@ -177,9 +177,20 @@ export function matchesProgramConnection(
   return matchesProgramOwner(key, program, ownersById);
 }
 
+function usesApiKey(
+  key: ApiKey,
+  program: ConnectProgramId,
+  ownersById: ReadonlyMap<string, Pick<KeyOwner, "name" | "program">>,
+  now: number,
+): boolean {
+  if (key.kind !== "key" || key.revoked_at !== null || key.last_used_via !== "mcp") return false;
+  if (key.expires_at !== null && key.expires_at <= now) return false;
+  return matchesProgramOwner(key, program, ownersById);
+}
+
 /**
  * True when the selected program has an active API key used over MCP and no active browser
- * connection (so a wake key cannot be created until it signs in through the browser).
+ * connection.
  */
 export function hasApiKeyOnlyConnection(
   keys: readonly ApiKey[] | undefined,
@@ -188,16 +199,8 @@ export function hasApiKeyOnlyConnection(
   now = Date.now(),
 ): boolean {
   if (!keys || program === "other") return false;
-  let hasApiKey = false;
-  for (const key of keys) {
-    if (key.revoked_at !== null) continue;
-    if (matchesProgramConnection(key, program, ownersById)) return false;
-    if (key.kind !== "key") continue;
-    if (key.last_used_via !== "mcp") continue;
-    if (key.expires_at !== null && key.expires_at <= now) continue;
-    if (matchesProgramOwner(key, program, ownersById)) hasApiKey = true;
-  }
-  return hasApiKey;
+  if (keys.some((key) => matchesProgramConnection(key, program, ownersById))) return false;
+  return keys.some((key) => usesApiKey(key, program, ownersById, now));
 }
 
 /**
@@ -233,14 +236,18 @@ export type HookInstructions =
     }
   | { kind: "none" };
 
-/** Returns all active browser connections belonging to the selected program tab. */
-export function findProgramConnections(
+/** Returns what can have a wake key: sign-ins in the browser first, then API keys used over MCP. */
+export function findWakeConnections(
   keys: readonly ApiKey[] | undefined,
   program: ConnectProgramId,
   ownersById: ReadonlyMap<string, Pick<KeyOwner, "name" | "program">>,
+  now = Date.now(),
 ): ApiKey[] {
   if (!keys) return [];
-  return keys.filter((key) => matchesProgramConnection(key, program, ownersById));
+  return [
+    ...keys.filter((key) => matchesProgramConnection(key, program, ownersById)),
+    ...keys.filter((key) => usesApiKey(key, program, ownersById, now)),
+  ];
 }
 
 function shellQuote(value: string): string {

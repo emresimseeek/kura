@@ -20,7 +20,7 @@ import {
   type ConnectProgramId,
   connectPrograms,
   findConnectProgram,
-  findProgramConnections,
+  findWakeConnections,
   getProgramHookInstructions,
   getProgramInstructions,
   getProgramRemoveCommand,
@@ -93,8 +93,8 @@ export default function ConnectRoute() {
 
   const state = resolveConnectState(pollQuery.data, selected, newestBefore.current, ownersById);
   const connected = state === "connected";
-  const programConnections = useMemo(
-    () => findProgramConnections(pollQuery.data, selected, ownersById),
+  const wakeConnections = useMemo(
+    () => findWakeConnections(pollQuery.data, selected, ownersById),
     [pollQuery.data, selected, ownersById],
   );
   const apiKeyOnly = useMemo(
@@ -255,11 +255,9 @@ export default function ConnectRoute() {
           <WakeSection
             key={selected}
             instructions={hookInstructions}
-            connections={programConnections}
+            connections={wakeConnections}
             workspaceSlug={targetWorkspace?.slug}
             projectKey={singleProject?.key}
-            apiKeyOnly={apiKeyOnly}
-            programName={programName}
           />
         </Step>
       </div>
@@ -521,15 +519,11 @@ function WakeSection({
   connections,
   workspaceSlug,
   projectKey,
-  apiKeyOnly,
-  programName,
 }: {
   instructions: HookInstructions;
   connections: ApiKey[];
   workspaceSlug?: string;
   projectKey?: string;
-  apiKeyOnly: boolean;
-  programName: string;
 }) {
   const queryClient = useQueryClient();
   const [selectedConnId, setSelectedConnId] = useState<string>("");
@@ -607,11 +601,7 @@ function WakeSection({
       )}
 
       {connections.length === 0 ? (
-        <p className="text-muted-foreground">
-          {apiKeyOnly
-            ? t("settings.connect.wakeApiKeyOnly", { program: programName })
-            : t("settings.connect.wakeConnectFirst")}
-        </p>
+        <p className="text-muted-foreground">{t("settings.connect.wakeConnectFirst")}</p>
       ) : (
         <div className="grid gap-3">
           <div className="flex flex-wrap items-center gap-2">

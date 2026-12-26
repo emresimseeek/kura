@@ -601,6 +601,9 @@ describe("/settings/connect", () => {
       ...baseRoutes,
       "GET /me/api-keys": () => keysResponse,
       "GET /me/api-keys/new-browser/wake-key": { exists: false, connection_id: "new-browser" },
+      "GET /me/api-keys/old-key/wake-key": { exists: false, connection_id: "old-key" },
+      "GET /me/api-keys/codex-key/wake-key": { exists: false, connection_id: "codex-key" },
+      "GET /me/api-keys/oc-key/wake-key": { exists: false, connection_id: "oc-key" },
     });
 
     const { queryClient } = renderApp("/settings/connect?program=claude-code");
@@ -611,20 +614,14 @@ describe("/settings/connect", () => {
     expect(
       screen.getByText(/Disconnect the old API key last, after step 3 shows “Connected”\./),
     ).toBeInTheDocument();
-    expect(
-      screen.getByText(
-        "Claude Code currently uses an API key. A wake key needs a sign-in in the browser; follow step 2 above first.",
-      ),
-    ).toBeInTheDocument();
+    // What works with an API key can be woken too.
+    expect(await screen.findByRole("button", { name: "Create wake key" })).toBeInTheDocument();
 
     const user = userEvent.setup();
     await user.click(screen.getByRole("tab", { name: "Codex" }));
     expect(await screen.findByText("codex mcp remove kura")).toBeInTheDocument();
-    expect(
-      screen.getByText(
-        "Codex currently uses an API key. A wake key needs a sign-in in the browser; follow step 2 above first.",
-      ),
-    ).toBeInTheDocument();
+    // What works with an API key can be woken too.
+    expect(await screen.findByRole("button", { name: "Create wake key" })).toBeInTheDocument();
 
     await user.click(screen.getByRole("tab", { name: "OpenCode" }));
     expect(

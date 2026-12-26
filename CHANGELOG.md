@@ -30,6 +30,8 @@ when its last job ran on a runner of 2.4.1.
 - A link to the quiet hours of a runner leads to the quiet hours, not to the build places.
 - When GitHub refuses the push of an agent, the job says why. For files in `.github/workflows` it names them and the missing permission, which a
   person decides about; the commit stays on the runner.
+- **Connect a program** offers the wake key for a program with an API key too, without a new sign-in. The setup of the hook finds Python 3 under the
+  names `python` and `py` as well, as on Windows.
 - `list_conversations` with a project no longer asks for the workspace.
 - A change of the program or model of an agent in the team lets its waiting jobs go on at once. They waited until the limit of the former one ended.
 - The browser of the runner leaves no processes and no folder behind when it is closed.
