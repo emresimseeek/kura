@@ -239,6 +239,13 @@ function RunnerProjectSettings({ project, locked }: { project: ProjectDetail; lo
                 disabled={locked || update.isPending}
                 onChange={(agents_side) => update.mutate({ agents_side })}
               />
+              <SwitchRow
+                label={t("agents.project.leadWatch")}
+                description={t("agents.project.leadWatchHint")}
+                checked={project.agents_lead_watch}
+                disabled={locked || update.isPending}
+                onChange={(agents_lead_watch) => update.mutate({ agents_lead_watch })}
+              />
               <NewIssuesForm project={project} locked={locked} />
               <SwitchRow
                 label={t("agents.project.coauthor")}

@@ -269,7 +269,7 @@ and [Review and merge tools](#review-and-merge-tools).
   `delete` scope. Tasks and pages go to the trash, where `restore_item` finds them;
   everything else is gone at once. `delete_item` deletes pages, sprints, releases, filters, page
   templates, time entries and files.
-- `update_project` changes the name, description and icon, and `delete_label`
+- `update_project` changes the name, description, icon and `agents_lead_watch`, and `delete_label`
   removes a label from the whole workspace. Both need a key whose user manages the
   project or workspace.
 - `add_task_link` with `kind` `pull_request` shows the pull request on the issue
@@ -312,7 +312,7 @@ and [Review and merge tools](#review-and-merge-tools).
 - `get_task` always reports `handover_count` when there are handover notes. With `include` it adds the newest handover note (`handover`) or all of them newest first (`handovers`), the comments, the open tasks that
   block it, the start of the linked pages, and its pull requests and commits with their build results. The whole answer then stays within about 12
   KB, and `cut` says what was shortened and which tool reads the rest. Blockers, comments, pages, code, children, relations, links, files, custom fields and older handovers are shortened first; `description`, the newest `handover`, `question` and `plan` are shortened only if they do not fit even after everything else has been shortened. `claim_task` answers the same way.
-- `get_project` includes `agents`: `merge` (`person`, `auto`, `top_agent`), `rights` (`local`, `pull_request`, `full`), `merge_note` (`full rights only` when `merge` is not `person` and `rights` is not `full`), `reviewer` (name, or `null` when unset), `review_rounds`, and `ci_attempts`.
+- `get_project` includes `agents`: `merge` (`person`, `auto`, `top_agent`), `rights` (`local`, `pull_request`, `full`), `merge_note` (`full rights only` when `merge` is not `person` and `rights` is not `full`), `reviewer` (name, or `null` when unset), `review_rounds`, `ci_attempts`, and `lead_watch`.
 - Lists of tasks over MCP (`list_tasks`, `children`, `relations`, `blockers`, `subtasks`) leave out `id` (use `key`), replace `parent_id` with `parent` (the parent's key), and leave out `assignee_id` when `assignee` uniquely matches that member in the workspace (when names collide or the member is missing, `assignee_id` stays; otherwise pass `assignee`, using `Name · Owner` for agents). Single-task responses (`get_task`, `claim_task`, `create_task`, `update_task`, etc.) still include `id` and `assignee_id` (and `get_task` keeps `parent: {id, key, title}`). `project_id`, `status`, and relation `id` stay. The REST API is unchanged.
 - `recurrence` of `create_task` and `update_task` repeats a task after it is
   done: `1d`, `2w`, `1m`, `1y`, or `1w:mon,thu` for days of the week.

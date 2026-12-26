@@ -1,0 +1,577 @@
+package service
+
+import (
+	"fmt"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/emresimseeek/kura/internal/store"
+)
+
+func TestLeadWatchWaitingWorkAndExclusions(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		f := e.runnerSetup("LeadBox", worksForMembers)
+		f.poll("inst-lead", nil, 1)
+
+		leadNode := must(e.CreateTeamNode(ctx, e.owner, e.p.ID, TeamNodeInput{
+			Role: "Lead", AgentID: f.bot.UserID,
+		}))(t)
+		mkWorker := func(name string) Actor {
+			ag := e.runnerAgent(e.owner, name)
+			must(e.SetAgentSetup(ctx, e.owner, ag.UserID, AgentSetupInput{
+				RunnerID: &f.runner.ID, Program: "codex", WorksFor: worksForMembers, Enabled: true,
+			}))(t)
+			must(e.CreateTeamNode(ctx, e.owner, e.p.ID, TeamNodeInput{
+				Role: "Coder", AgentID: ag.UserID, ParentID: &leadNode.ID,
+			}))(t)
+			return ag
+		}
+		free1 := mkWorker("FreeOne")
+		free2 := mkWorker("FreeTwo")
+		busy := mkWorker("BusyBot")
+		_ = free1
+		_ = free2
+
+		// BusyBot runs one issue; nothing else waits yet -> no start.
+		runIs := e.issue("Running task", IssueInput{AssigneeID: &busy.UserID})
+		e.sql(`DELETE FROM agent_jobs WHERE issue_id = ?`, runIs.ID)
+		e.sql(`INSERT INTO agent_jobs (id, agent_id, issue_id, project_id, runner_id, program, reason, state, attempt, detail, branch, created_at, started_at)
+			VALUES (?, ?, ?, ?, ?, 'codex', 'assigned', 'running', 1, '', 'feat/run', ?, ?)`,
+			"job-busy-run", busy.UserID, runIs.ID, e.p.ID, f.runner.ID, f.now.UnixMilli(), f.now.UnixMilli())
+		e.ok(e.SweepLeadWatch(ctx, f.now))
+		if n := e.count(`SELECT COUNT(*) FROM agent_jobs WHERE reason = ?`, jobReasonLeadWaiting); n != 0 {
+			t.Fatalf("expected 0 lead_waiting jobs when nothing waits, got %d", n)
+		}
+
+		// Issues that must NOT be named: blocker, open question, plan needed, limit, branch already started.
+		blocked := e.issue("Blocked task", IssueInput{AssigneeID: &busy.UserID})
+		blocker := e.issue("Blocker", IssueInput{})
+		must(e.LinkIssue(ctx, e.owner, blocker.ID, "blocks", blocked.ID))(t)
+		e.sql(`DELETE FROM agent_jobs WHERE issue_id = ?`, blocked.ID)
+		e.sql(`INSERT INTO agent_jobs (id, agent_id, issue_id, project_id, runner_id, program, reason, state, attempt, detail, created_at)
+			VALUES (?, ?, ?, ?, ?, 'codex', 'assigned', 'queued', 0, '', ?)`,
+			"job-blocked", busy.UserID, blocked.ID, e.p.ID, f.runner.ID, f.now.UnixMilli())
+
+		qIssue := e.issue("Question task", IssueInput{AssigneeID: &busy.UserID})
+		e.sql(`INSERT INTO questions (id, issue_id, project_id, kind, asked_by, body, options, state, holds, created_at)
+			VALUES (?, ?, NULL, 'question', ?, ?, '["a","b"]', 'open', TRUE, ?)`,
+			"q-hold", qIssue.ID, busy.UserID, "Which?", f.now.UnixMilli())
+		e.sql(`DELETE FROM agent_jobs WHERE issue_id = ?`, qIssue.ID)
+		e.sql(`INSERT INTO agent_jobs (id, agent_id, issue_id, project_id, runner_id, program, reason, state, attempt, detail, created_at)
+			VALUES (?, ?, ?, ?, ?, 'codex', 'assigned', 'queued', 0, '', ?)`,
+			"job-q", busy.UserID, qIssue.ID, e.p.ID, f.runner.ID, f.now.UnixMilli())
+
+		limIssue := e.issue("Limited task", IssueInput{AssigneeID: &busy.UserID})
+		e.sql(`DELETE FROM agent_jobs WHERE issue_id = ?`, limIssue.ID)
+		e.sql(`INSERT INTO agent_jobs (id, agent_id, issue_id, project_id, runner_id, program, reason, state, attempt, wait_cause, detail, created_at)
+			VALUES (?, ?, ?, ?, ?, 'codex', 'assigned', 'queued', 0, ?, ?, ?)`,
+			"job-lim", busy.UserID, limIssue.ID, e.p.ID, f.runner.ID, waitCauseDayLimit, waitDayLimit, f.now.UnixMilli())
+
+		branchIssue := e.issue("Branch task", IssueInput{AssigneeID: &busy.UserID})
+		e.sql(`DELETE FROM agent_jobs WHERE issue_id = ?`, branchIssue.ID)
+		e.sql(`INSERT INTO agent_jobs (id, agent_id, issue_id, project_id, runner_id, program, reason, state, attempt, detail, branch, created_at)
+			VALUES (?, ?, ?, ?, ?, 'codex', 'assigned', 'queued', 0, '', 'feat/started', ?)`,
+			"job-branch", busy.UserID, branchIssue.ID, e.p.ID, f.runner.ID, f.now.UnixMilli())
+
+		e.sql(`UPDATE issue_types SET plan_first_at = 1 WHERE id = ?`, e.p.kind("Task"))
+		planIssue := e.issue("Plan task", IssueInput{AssigneeID: &busy.UserID})
+		e.sql(`DELETE FROM agent_jobs WHERE issue_id = ?`, planIssue.ID)
+		e.sql(`INSERT INTO agent_jobs (id, agent_id, issue_id, project_id, runner_id, program, reason, state, attempt, detail, created_at)
+			VALUES (?, ?, ?, ?, ?, 'codex', 'assigned', 'queued', 0, '', ?)`,
+			"job-plan", busy.UserID, planIssue.ID, e.p.ID, f.runner.ID, f.now.UnixMilli())
+
+		e.ok(e.SweepLeadWatch(ctx, f.now))
+		if n := e.count(`SELECT COUNT(*) FROM agent_jobs WHERE reason = ?`, jobReasonLeadWaiting); n != 0 {
+			t.Fatalf("expected 0 lead_waiting jobs for excluded waiting issues, got %d", n)
+		}
+		e.sql(`UPDATE issue_types SET plan_first_at = NULL WHERE id = ?`, e.p.kind("Task"))
+		e.sql(`DELETE FROM agent_jobs WHERE id = 'job-plan'`)
+
+		// Queue 11 real waiting issues behind BusyBot plus 1 agent-found backlog issue -> 1 start, 10 listed + "and 2 more", both free agents in one message.
+		baseAt := f.now.UnixMilli()
+		for i := range 11 {
+			is := e.issue(fmt.Sprintf("Wait %d", i), IssueInput{AssigneeID: &busy.UserID})
+			e.sql(`DELETE FROM agent_jobs WHERE issue_id = ?`, is.ID)
+			e.sql(`INSERT INTO agent_jobs (id, agent_id, issue_id, project_id, runner_id, program, reason, state, attempt, detail, created_at)
+				VALUES (?, ?, ?, ?, ?, 'codex', 'assigned', 'queued', 0, '', ?)`,
+				fmt.Sprintf("job-wait-%02d", i), busy.UserID, is.ID, e.p.ID, f.runner.ID, baseAt+int64(i))
+		}
+		found := e.issue("Agent found bug", IssueInput{StatusID: ptr(e.p.status("Backlog"))})
+		e.sql(`UPDATE issues SET created_by_job_id = 'job-busy-run', created_at = ? WHERE id = ?`, baseAt+11, found.ID)
+
+		// Add an away runner child whose queued issue must NOT be named.
+		awayRunner := e.runnerSetup("AwayBox", worksForMembers)
+		e.sql(`UPDATE runners SET last_seen_at = ? WHERE id = ?`, baseAt-(10*time.Minute).Milliseconds(), awayRunner.runner.ID)
+		must(e.CreateTeamNode(ctx, e.owner, e.p.ID, TeamNodeInput{
+			Role: "Away", AgentID: awayRunner.bot.UserID, ParentID: &leadNode.ID,
+		}))(t)
+		awayIs := e.issue("Away task", IssueInput{AssigneeID: &awayRunner.bot.UserID})
+		e.sql(`DELETE FROM agent_jobs WHERE issue_id = ?`, awayIs.ID)
+		e.sql(`INSERT INTO agent_jobs (id, agent_id, issue_id, project_id, runner_id, program, reason, state, attempt, detail, created_at)
+			VALUES (?, ?, ?, ?, ?, 'codex', 'assigned', 'queued', 0, '', ?)`,
+			"job-away", awayRunner.bot.UserID, awayIs.ID, e.p.ID, awayRunner.runner.ID, baseAt-1000)
+
+		e.ok(e.SweepLeadWatch(ctx, f.now))
+		var msgs []string
+		e.ok(e.DB.Q().Select(ctx, &msgs, `SELECT body FROM agent_job_inputs WHERE kind = ?`, jobReasonLeadWaiting))
+		if len(msgs) != 1 {
+			t.Fatalf("expected 1 lead_waiting message for two free agents, got %d", len(msgs))
+		}
+		msg := msgs[0]
+		for _, want := range []string{"FreeOne", "FreeTwo", "and 2 more", "BusyBot"} {
+			if !strings.Contains(msg, want) {
+				t.Fatalf("message missing %q:\n%s", want, msg)
+			}
+		}
+		for _, forbid := range []string{blocked.Key, qIssue.Key, limIssue.Key, branchIssue.Key, planIssue.Key, awayIs.Key} {
+			if strings.Contains(msg, forbid) {
+				t.Fatalf("message unexpectedly named excluded issue %s:\n%s", forbid, msg)
+			}
+		}
+
+		// Cooldown: another sweep 5 minutes later does not start a second job.
+		e.ok(e.SweepLeadWatch(ctx, f.now.Add(5*time.Minute)))
+		if n := e.count(`SELECT COUNT(*) FROM agent_jobs WHERE reason = ?`, jobReasonLeadWaiting); n != 1 {
+			t.Fatalf("expected still 1 lead_waiting job within 30m cooldown, got %d", n)
+		}
+
+		// Finish the first talk job, advance past 30m while lead has a running non-review issue job -> delivered into running job,
+		// naming only the 2 issues that were behind "and 2 more" (the first 10 stay suppressed for 24h).
+		e.sql(`UPDATE agent_jobs SET state = 'done', ended_at = ? WHERE reason = ?`, baseAt, jobReasonLeadWaiting)
+		leadIs := e.issue("Lead own task", IssueInput{AssigneeID: &f.bot.UserID})
+		e.sql(`DELETE FROM agent_jobs WHERE issue_id = ?`, leadIs.ID)
+		e.sql(`INSERT INTO agent_jobs (id, agent_id, issue_id, project_id, runner_id, program, reason, state, attempt, detail, created_at, started_at)
+			VALUES (?, ?, ?, ?, ?, 'codex', 'assigned', 'running', 1, '', ?, ?)`,
+			"job-lead-run", f.bot.UserID, leadIs.ID, e.p.ID, f.runner.ID, baseAt, baseAt)
+
+		f.now = f.now.Add(31 * time.Minute)
+		e.sql(`UPDATE runners SET last_seen_at = ? WHERE id = ?`, f.now.UnixMilli(), f.runner.ID)
+		e.ok(e.SweepLeadWatch(ctx, f.now))
+		if n := e.count(`SELECT COUNT(*) FROM agent_jobs WHERE reason = ?`, jobReasonLeadWaiting); n != 1 {
+			t.Fatalf("expected message to enter running job instead of opening a new job, got %d", n)
+		}
+		var runMsgs []string
+		e.ok(e.DB.Q().Select(ctx, &runMsgs, `SELECT body FROM agent_job_inputs WHERE job_id = 'job-lead-run' AND kind = ?`, jobReasonLeadWaiting))
+		if len(runMsgs) != 1 {
+			t.Fatalf("expected 1 lead_waiting input on running job, got %d", len(runMsgs))
+		}
+		if strings.Contains(runMsgs[0], "and ") && strings.Contains(runMsgs[0], " more") {
+			t.Fatalf("expected only the 2 previously-unnamed issues, got:\n%s", runMsgs[0])
+		}
+		if !strings.Contains(runMsgs[0], found.Key) {
+			t.Fatalf("expected backlog issue %s in second message:\n%s", found.Key, runMsgs[0])
+		}
+		if n := e.count(`SELECT COUNT(*) FROM lead_waiting_named WHERE project_id = ? AND leader_agent_id = ?`, e.p.ID, f.bot.UserID); n != 12 {
+			t.Fatalf("expected 12 named issues after second sweep, got %d", n)
+		}
+
+		// After another 31m (still within 24h), all 12 were already named -> no new message.
+		f.now = f.now.Add(31 * time.Minute)
+		e.sql(`UPDATE runners SET last_seen_at = ? WHERE id = ?`, f.now.UnixMilli(), f.runner.ID)
+		e.ok(e.SweepLeadWatch(ctx, f.now))
+		if n := e.count(`SELECT COUNT(*) FROM agent_job_inputs WHERE job_id = 'job-lead-run' AND kind = ?`, jobReasonLeadWaiting); n != 1 {
+			t.Fatalf("expected no repeat message when all waiting issues were named within 24h, got %d", n)
+		}
+
+		// Past 24h TTL: expired lead_waiting_named rows are cleaned and waiting issues are named again.
+		f.now = f.now.Add(24 * time.Hour)
+		e.sql(`UPDATE runners SET last_seen_at = ? WHERE id = ?`, f.now.UnixMilli(), f.runner.ID)
+		e.ok(e.SweepLeadWatch(ctx, f.now))
+		if n := e.count(`SELECT COUNT(*) FROM agent_job_inputs WHERE job_id = 'job-lead-run' AND kind = ?`, jobReasonLeadWaiting); n != 2 {
+			t.Fatalf("expected waiting issues named again after 24h TTL, got %d", n)
+		}
+	})
+}
+
+func TestLeadWatchTwoAgentsFreeCooldownAndGates(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		f := e.runnerSetup("GateBox", worksForMembers)
+		f.poll("inst-gate", nil, 1)
+
+		leadNode := must(e.CreateTeamNode(ctx, e.owner, e.p.ID, TeamNodeInput{
+			Role: "Lead", AgentID: f.bot.UserID,
+		}))(t)
+		mkWorker := func(name string) Actor {
+			ag := e.runnerAgent(e.owner, name)
+			must(e.SetAgentSetup(ctx, e.owner, ag.UserID, AgentSetupInput{
+				RunnerID: &f.runner.ID, Program: "codex", WorksFor: worksForMembers, Enabled: true,
+			}))(t)
+			must(e.CreateTeamNode(ctx, e.owner, e.p.ID, TeamNodeInput{
+				Role: "Coder", AgentID: ag.UserID, ParentID: &leadNode.ID,
+			}))(t)
+			return ag
+		}
+		w1 := mkWorker("Worker1")
+		w2 := mkWorker("Worker2")
+		busy := mkWorker("Busy")
+
+		runIs := e.issue("Run", IssueInput{AssigneeID: &busy.UserID})
+		waitIs := e.issue("Wait", IssueInput{AssigneeID: &busy.UserID})
+		e.sql(`DELETE FROM agent_jobs WHERE issue_id IN (?, ?)`, runIs.ID, waitIs.ID)
+		e.sql(`INSERT INTO agent_jobs (id, agent_id, issue_id, project_id, runner_id, program, reason, state, attempt, detail, created_at, started_at)
+			VALUES ('j-run', ?, ?, ?, ?, 'codex', 'assigned', 'running', 1, '', ?, ?)`, busy.UserID, runIs.ID, e.p.ID, f.runner.ID, f.now.UnixMilli(), f.now.UnixMilli())
+		e.sql(`INSERT INTO agent_jobs (id, agent_id, issue_id, project_id, runner_id, program, reason, state, attempt, detail, created_at)
+			VALUES ('j-wait', ?, ?, ?, ?, 'codex', 'assigned', 'queued', 0, '', ?)`, busy.UserID, waitIs.ID, e.p.ID, f.runner.ID, f.now.UnixMilli())
+		// Worker2 is still busy right now.
+		w2Is := e.issue("W2Run", IssueInput{AssigneeID: &w2.UserID})
+		e.sql(`DELETE FROM agent_jobs WHERE issue_id = ?`, w2Is.ID)
+		e.sql(`INSERT INTO agent_jobs (id, agent_id, issue_id, project_id, runner_id, program, reason, state, attempt, detail, created_at, started_at)
+			VALUES ('j-w2', ?, ?, ?, ?, 'codex', 'assigned', 'running', 1, '', ?, ?)`, w2.UserID, w2Is.ID, e.p.ID, f.runner.ID, f.now.UnixMilli(), f.now.UnixMilli())
+
+		// Gate 1: token limit on lead -> no start.
+		must(e.SetAgentSetup(ctx, e.owner, f.bot.UserID, AgentSetupInput{
+			RunnerID: &f.runner.ID, Program: "codex", WorksFor: worksForMembers, Enabled: true, MaxDayTokens: ptr(int64(100)),
+		}))(t)
+		e.sql(`INSERT INTO agent_jobs (id, agent_id, issue_id, project_id, runner_id, program, reason, state, attempt, tokens_used, created_at, started_at)
+			VALUES ('j-tok', ?, ?, ?, ?, 'codex', 'assigned', 'done', 1, 100, ?, ?)`, f.bot.UserID, runIs.ID, e.p.ID, f.runner.ID, f.now.UnixMilli(), f.now.UnixMilli())
+		e.ok(e.SweepLeadWatch(ctx, f.now))
+		if n := e.count(`SELECT COUNT(*) FROM agent_jobs WHERE reason = ?`, jobReasonLeadWaiting); n != 0 {
+			t.Fatalf("expected no start at day token limit, got %d", n)
+		}
+		must(e.SetAgentSetup(ctx, e.owner, f.bot.UserID, AgentSetupInput{
+			RunnerID: &f.runner.ID, Program: "codex", WorksFor: worksForMembers, Enabled: true, MaxDayTokens: ptr(int64(10000)),
+		}))(t)
+
+		// Gate 2: quiet hours -> no start.
+		qh := QuietHours{Enabled: true, Days: quietWeekdays, From: "00:00", To: "23:59"}
+		var ownerTZ string
+		e.ok(e.DB.Q().Get(ctx, &ownerTZ, `SELECT time_zone FROM users WHERE id = ?`, e.owner.UserID))
+		if l := f.now.In(location(ownerTZ)); l.Hour() == 23 && l.Minute() == 59 {
+			qh.From, qh.To = "00:01", "00:00"
+		}
+		e.sql(`UPDATE runners SET quiet_hours = ? WHERE id = ?`, toJSON(qh), f.runner.ID)
+		e.ok(e.SweepLeadWatch(ctx, f.now))
+		if n := e.count(`SELECT COUNT(*) FROM agent_jobs WHERE reason = ?`, jobReasonLeadWaiting); n != 0 {
+			t.Fatalf("expected no start during quiet hours, got %d", n)
+		}
+		e.sql(`UPDATE runners SET quiet_hours = '{}' WHERE id = ?`, f.runner.ID)
+
+		// Gate 3: leader paused -> no start.
+		e.sql(`UPDATE users SET agent_paused_at = ? WHERE id = ?`, f.now.UnixMilli(), f.bot.UserID)
+		e.ok(e.SweepLeadWatch(ctx, f.now))
+		if n := e.count(`SELECT COUNT(*) FROM agent_jobs WHERE reason = ?`, jobReasonLeadWaiting); n != 0 {
+			t.Fatalf("expected no start while leader paused, got %d", n)
+		}
+		e.sql(`UPDATE users SET agent_paused_at = NULL WHERE id = ?`, f.bot.UserID)
+
+		// Gate 4: stopped talk job -> no start.
+		talkID := must(func() (string, error) { return ensureTalkRow(ctx, e.DB.Q(), e.p.ID, f.bot.UserID, f.now.UnixMilli()) }())(t)
+		e.sql(`INSERT INTO agent_jobs (id, agent_id, talk_id, project_id, runner_id, program, reason, state, attempt, detail, created_at, ended_at)
+			VALUES ('j-stop', ?, ?, ?, ?, 'codex', 'message', 'stopped', 1, 'Stopped', ?, ?)`, f.bot.UserID, talkID, e.p.ID, f.runner.ID, f.now.UnixMilli(), f.now.UnixMilli())
+		e.ok(e.SweepLeadWatch(ctx, f.now))
+		if n := e.count(`SELECT COUNT(*) FROM agent_jobs WHERE reason = ?`, jobReasonLeadWaiting); n != 0 {
+			t.Fatalf("expected no start after talk stop, got %d", n)
+		}
+		e.sql(`UPDATE agent_jobs SET state = 'done' WHERE id = 'j-stop'`)
+
+		// All gates lifted -> wakes once now for Worker1.
+		_ = w1
+		e.ok(e.SweepLeadWatch(ctx, f.now))
+		if n := e.count(`SELECT COUNT(*) FROM agent_jobs WHERE reason = ?`, jobReasonLeadWaiting); n != 1 {
+			t.Fatalf("expected 1 start once gates lifted, got %d", n)
+		}
+
+		// Worker2 becomes free 2 minutes later -> still only 1 start.
+		e.sql(`UPDATE agent_jobs SET state = 'done', ended_at = ? WHERE id = 'j-w2'`, f.now.Add(2*time.Minute).UnixMilli())
+		e.ok(e.SweepLeadWatch(ctx, f.now.Add(2*time.Minute)))
+		if n := e.count(`SELECT COUNT(*) FROM agent_jobs WHERE reason = ?`, jobReasonLeadWaiting); n != 1 {
+			t.Fatalf("expected still 1 start when second agent frees shortly after, got %d", n)
+		}
+	})
+}
+
+func TestLeadWatchStuckCausesAndFallback(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		f := e.runnerSetup("StuckBox", worksForMembers)
+		f.poll("inst-stuck", nil, 1)
+		proj := must(e.Project(ctx, e.owner, e.p.ID))(t).Project
+
+		leadNode := must(e.CreateTeamNode(ctx, e.owner, e.p.ID, TeamNodeInput{
+			Role: "Lead", AgentID: f.bot.UserID,
+		}))(t)
+		coder := e.runnerAgent(e.owner, "CoderBot")
+		must(e.SetAgentSetup(ctx, e.owner, coder.UserID, AgentSetupInput{
+			RunnerID: &f.runner.ID, Program: "codex", WorksFor: worksForMembers, Enabled: true,
+		}))(t)
+		must(e.CreateTeamNode(ctx, e.owner, e.p.ID, TeamNodeInput{
+			Role: "Coder", AgentID: coder.UserID, ParentID: &leadNode.ID,
+		}))(t)
+
+		// Helper checks whether issueID is shown in owner's NeedsYou list.
+		inNeedsYou := func(issueID string) (bool, Need) {
+			ny := must(e.NeedsYou(ctx, e.owner, e.ws.ID))(t)
+			for _, it := range ny.Items {
+				if it.Issue.ID == issueID {
+					return true, it
+				}
+			}
+			return false, Need{}
+		}
+
+		// 1. Failed job on issue without parent -> wakes lead once, hidden from NeedsYou until 2h.
+		isFail := e.issue("Fail issue", IssueInput{AssigneeID: &coder.UserID})
+		e.sql(`DELETE FROM agent_jobs WHERE issue_id = ?`, isFail.ID)
+		jFail := AgentJob{ID: "j-fail-1", AgentID: &coder.UserID, IssueID: &isFail.ID, ProjectID: e.p.ID}
+		e.sql(`INSERT INTO agent_jobs (id, agent_id, issue_id, project_id, runner_id, program, reason, state, attempt, detail, created_at, ended_at)
+			VALUES ('j-fail-1', ?, ?, ?, ?, 'codex', 'assigned', 'failed', 1, 'exit 1', ?, ?)`, coder.UserID, isFail.ID, e.p.ID, f.runner.ID, f.now.UnixMilli(), f.now.UnixMilli())
+		e.ok(e.DB.Tx(ctx, func(q *store.Q) error {
+			return e.notifyFailedJob(ctx, q, jFail, "failed", "exit 1")
+		}))
+		if shown, _ := inNeedsYou(isFail.ID); shown {
+			t.Fatal("failed issue should be held from NeedsYou before lead fallback")
+		}
+		if n := e.count(`SELECT COUNT(*) FROM events WHERE issue_id = ? AND kind = 'agent.job_failed'`, isFail.ID); n != 0 {
+			t.Fatalf("expected agent.job_failed deferred, got %d", n)
+		}
+		e.ok(e.SweepLeadWatch(ctx, f.now))
+		e.ok(e.SweepLeadWatch(ctx, f.now.Add(10*time.Minute)))
+		if n := e.count(`SELECT COUNT(*) FROM agent_job_inputs WHERE kind = ?`, jobReasonLeadStuck); n != 1 {
+			t.Fatalf("expected 1 lead_stuck wake for failed job, got %d", n)
+		}
+		if shown, _ := inNeedsYou(isFail.ID); shown {
+			t.Fatal("failed issue should still be hidden from NeedsYou before 2h")
+		}
+		// 2 hours later -> escalated to person + NeedsYou.
+		e.ok(e.SweepLeadWatch(ctx, f.now.Add(2*time.Hour)))
+		if shown, need := inNeedsYou(isFail.ID); !shown || need.Reason != "failed" {
+			t.Fatalf("expected failed issue in NeedsYou after 2h, shown=%v reason=%s", shown, need.Reason)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM events WHERE issue_id = ? AND kind = 'agent.job_failed'`, isFail.ID); n != 1 {
+			t.Fatalf("expected 1 agent.job_failed after escalation, got %d", n)
+		}
+		// A brand-new failed job on the same issue counts anew and wakes the lead once more.
+		origClock := e.clock
+		e.clock = func() time.Time { return f.now.Add(3 * time.Hour) }
+		jFail2 := AgentJob{ID: "j-fail-2", AgentID: &coder.UserID, IssueID: &isFail.ID, ProjectID: e.p.ID}
+		e.sql(`INSERT INTO agent_jobs (id, agent_id, issue_id, project_id, runner_id, program, reason, state, attempt, detail, created_at, ended_at)
+			VALUES ('j-fail-2', ?, ?, ?, ?, 'codex', 'assigned', 'failed', 1, 'exit 2', ?, ?)`, coder.UserID, isFail.ID, e.p.ID, f.runner.ID, f.now.Add(3*time.Hour).UnixMilli(), f.now.Add(3*time.Hour).UnixMilli())
+		e.ok(e.DB.Tx(ctx, func(q *store.Q) error {
+			return e.notifyFailedJob(ctx, q, jFail2, "failed", "exit 2")
+		}))
+		e.clock = origClock
+		e.ok(e.SweepLeadWatch(ctx, f.now.Add(3*time.Hour)))
+		if n := e.count(`SELECT COUNT(*) FROM agent_job_inputs WHERE kind = ?`, jobReasonLeadStuck); n != 2 {
+			t.Fatalf("expected a new failed job cause to wake the lead anew (total 2), got %d", n)
+		}
+
+		// 2. Review round limit -> wakes lead once, falls back after 2h with reason.
+		isRev := e.issue("Review issue", IssueInput{AssigneeID: &coder.UserID})
+		e.sql(`DELETE FROM agent_jobs WHERE issue_id = ?`, isRev.ID)
+		e.sql(`INSERT INTO issue_reviews (id, issue_id, reviewer_id, author_id, head_sha, verdict, findings, created_at)
+			VALUES ('rev-1', ?, ?, ?, 'sha1', 'changes', '[]', ?)`, isRev.ID, f.bot.UserID, coder.UserID, f.now.UnixMilli())
+		e.ok(e.DB.Tx(ctx, func(q *store.Q) error {
+			return e.waitForReviewPerson(ctx, q, proj, isRev.Issue, coder.UserID, "Review limit reached (3/3 rounds); waiting for a person")
+		}))
+		e.ok(e.SweepLeadWatch(ctx, f.now))
+		if shown, _ := inNeedsYou(isRev.ID); shown {
+			t.Fatal("review_limit issue should be held from NeedsYou before lead fallback")
+		}
+		e.ok(e.SweepLeadWatch(ctx, f.now.Add(2*time.Hour)))
+		if shown, need := inNeedsYou(isRev.ID); !shown || !strings.Contains(need.Detail, "Review limit") {
+			t.Fatalf("expected review_limit in NeedsYou after 2h with reason, shown=%v need=%+v", shown, need)
+		}
+
+		// 3. CI limit -> wakes lead once, passing on via ask_question(to=owner) escalates immediately.
+		isCI := e.issue("CI issue", IssueInput{AssigneeID: &coder.UserID})
+		e.sql(`DELETE FROM agent_jobs WHERE issue_id = ?`, isCI.ID)
+		e.sql(`INSERT INTO agent_jobs (id, agent_id, issue_id, project_id, runner_id, program, reason, state, attempt, detail, created_at)
+			VALUES ('j-ci-1', ?, ?, ?, ?, 'codex', 'ci', 'waiting', 0, 'CI failed after 3/3 automatic attempts; waiting for a person', ?)`, coder.UserID, isCI.ID, e.p.ID, f.runner.ID, f.now.UnixMilli())
+		e.ok(e.DB.Tx(ctx, func(q *store.Q) error {
+			deferred, err := e.deferStuckToLead(ctx, q, proj, isCI.Issue, coder.UserID, stuckCauseCILimit, "pr:r:1:sha1:ci", "j-ci-1", "ci", "CI failed after 3/3 automatic attempts")
+			if err != nil {
+				return err
+			}
+			if !deferred {
+				t.Fatal("expected CI limit deferred to lead")
+			}
+			return nil
+		}))
+		e.sql(`UPDATE issues SET agent_state = 'waiting', agent_state_at = ? WHERE id = ?`, f.now.UnixMilli(), isCI.ID)
+		e.ok(e.SweepLeadWatch(ctx, f.now))
+		if shown, _ := inNeedsYou(isCI.ID); shown {
+			t.Fatal("ci_limit issue should be hidden before pass-on")
+		}
+		// Lead passes it on to owner via ask_question(to=owner).
+		leadActor := Actor{UserID: f.bot.UserID, Kind: "agent", AgentID: f.bot.UserID, Via: "mcp", Scopes: []string{ScopeRead, ScopeWrite}}
+		must(e.AskQuestion(ctx, leadActor, isCI.ID, QuestionInput{
+			Body: "CI failed three times, please check", Options: []string{"Take over", "Retry"}, ToUserID: e.owner.UserID,
+		}))(t)
+		if shown, need := inNeedsYou(isCI.ID); !shown || need.Reason != "waiting" {
+			t.Fatalf("expected ci_limit immediately in NeedsYou after lead pass-on, shown=%v need=%+v", shown, need)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM events WHERE issue_id = ? AND kind = 'agent.ci_exhausted'`, isCI.ID); n != 1 {
+			t.Fatalf("expected agent.ci_exhausted on pass-on, got %d", n)
+		}
+
+		// 4. Stuck agent IS the lead itself -> immediately notifies person (never deferred).
+		isLeadFail := e.issue("Lead fail", IssueInput{AssigneeID: &f.bot.UserID})
+		e.sql(`DELETE FROM agent_jobs WHERE issue_id = ?`, isLeadFail.ID)
+		jLead := AgentJob{ID: "j-lead-fail", AgentID: &f.bot.UserID, IssueID: &isLeadFail.ID, ProjectID: e.p.ID}
+		e.sql(`INSERT INTO agent_jobs (id, agent_id, issue_id, project_id, runner_id, program, reason, state, attempt, detail, created_at, ended_at)
+			VALUES ('j-lead-fail', ?, ?, ?, ?, 'codex', 'assigned', 'failed', 1, 'boom', ?, ?)`, f.bot.UserID, isLeadFail.ID, e.p.ID, f.runner.ID, f.now.UnixMilli(), f.now.UnixMilli())
+		e.ok(e.DB.Tx(ctx, func(q *store.Q) error {
+			return e.notifyFailedJob(ctx, q, jLead, "failed", "boom")
+		}))
+		if shown, _ := inNeedsYou(isLeadFail.ID); !shown {
+			t.Fatal("lead's own failed job should go straight to NeedsYou")
+		}
+
+		// 5. At most 3 stuck events per issue within 24h go to the lead; the 4th goes straight to the person.
+		e.sql(`INSERT INTO agent_jobs (id, agent_id, issue_id, project_id, runner_id, program, reason, state, attempt, detail, created_at, ended_at)
+			VALUES ('j-fail-3', ?, ?, ?, ?, 'codex', 'assigned', 'failed', 1, 'exit 3', ?, ?)`, coder.UserID, isFail.ID, e.p.ID, f.runner.ID, f.now.Add(4*time.Hour).UnixMilli(), f.now.Add(4*time.Hour).UnixMilli())
+		e.ok(e.DB.Tx(ctx, func(q *store.Q) error {
+			deferred, err := e.deferStuckToLead(ctx, q, proj, isFail.Issue, coder.UserID, stuckCauseJobFailed, "job:j-fail-3", "j-fail-3", "failed", "exit 3")
+			if err != nil {
+				return err
+			}
+			if !deferred {
+				t.Fatal("expected 3rd stuck event within 24h to still be deferred")
+			}
+			return nil
+		}))
+		jFail4 := AgentJob{ID: "j-fail-4", AgentID: &coder.UserID, IssueID: &isFail.ID, ProjectID: e.p.ID}
+		e.sql(`INSERT INTO agent_jobs (id, agent_id, issue_id, project_id, runner_id, program, reason, state, attempt, detail, created_at, ended_at)
+			VALUES ('j-fail-4', ?, ?, ?, ?, 'codex', 'assigned', 'failed', 1, 'exit 4', ?, ?)`, coder.UserID, isFail.ID, e.p.ID, f.runner.ID, f.now.Add(5*time.Hour).UnixMilli(), f.now.Add(5*time.Hour).UnixMilli())
+		e.ok(e.DB.Tx(ctx, func(q *store.Q) error {
+			return e.notifyFailedJob(ctx, q, jFail4, "failed", "exit 4")
+		}))
+		if n := e.count(`SELECT COUNT(*) FROM events WHERE issue_id = ? AND kind = 'agent.job_failed' AND new_value = 'j-fail-4'`, isFail.ID); n != 1 {
+			t.Fatalf("expected 4th stuck event within 24h to notify person immediately, got %d", n)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM lead_stuck_events WHERE issue_id = ?`, isFail.ID); n != 3 {
+			t.Fatalf("expected only 3 lead_stuck_events for issue within 24h, got %d", n)
+		}
+
+		// 6. Unwoken stuck event (lead stays paused) escalates to person 2h after created_at.
+		e.sql(`UPDATE users SET agent_paused_at = ? WHERE id = ?`, f.now.UnixMilli(), f.bot.UserID)
+		isPausedFail := e.issue("Paused lead fail", IssueInput{AssigneeID: &coder.UserID})
+		e.sql(`DELETE FROM agent_jobs WHERE issue_id = ?`, isPausedFail.ID)
+		jPaused := AgentJob{ID: "j-paused-fail", AgentID: &coder.UserID, IssueID: &isPausedFail.ID, ProjectID: e.p.ID}
+		e.sql(`INSERT INTO agent_jobs (id, agent_id, issue_id, project_id, runner_id, program, reason, state, attempt, detail, created_at, ended_at)
+			VALUES ('j-paused-fail', ?, ?, ?, ?, 'codex', 'assigned', 'failed', 1, 'boom', ?, ?)`, coder.UserID, isPausedFail.ID, e.p.ID, f.runner.ID, f.now.UnixMilli(), f.now.UnixMilli())
+		e.ok(e.DB.Tx(ctx, func(q *store.Q) error {
+			return e.notifyFailedJob(ctx, q, jPaused, "failed", "boom")
+		}))
+		e.ok(e.SweepLeadWatch(ctx, f.now))
+		if n := e.count(`SELECT COUNT(*) FROM lead_stuck_events WHERE issue_id = ? AND woken_at IS NULL AND escalated_at IS NULL`, isPausedFail.ID); n != 1 {
+			t.Fatalf("expected unwoken stuck event while lead is paused, got %d", n)
+		}
+		if shown, _ := inNeedsYou(isPausedFail.ID); shown {
+			t.Fatal("unwoken stuck event should stay hidden before 2h timeout")
+		}
+		e.ok(e.SweepLeadWatch(ctx, f.now.Add(2*time.Hour)))
+		if shown, need := inNeedsYou(isPausedFail.ID); !shown || need.Reason != "failed" {
+			t.Fatalf("expected unwoken stuck event escalated to NeedsYou after 2h, shown=%v reason=%s", shown, need.Reason)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM events WHERE issue_id = ? AND kind = 'agent.job_failed'`, isPausedFail.ID); n != 1 {
+			t.Fatalf("expected agent.job_failed after 2h unwoken escalation, got %d", n)
+		}
+	})
+}
+
+func TestLeadWatchConcurrentStuckWake(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		f := e.runnerSetup("RaceBox", worksForMembers)
+		f.poll("inst-race", nil, 1)
+
+		leadNode := must(e.CreateTeamNode(ctx, e.owner, e.p.ID, TeamNodeInput{
+			Role: "Lead", AgentID: f.bot.UserID,
+		}))(t)
+		coder := e.runnerAgent(e.owner, "RaceCoder")
+		must(e.SetAgentSetup(ctx, e.owner, coder.UserID, AgentSetupInput{
+			RunnerID: &f.runner.ID, Program: "codex", WorksFor: worksForMembers, Enabled: true,
+		}))(t)
+		must(e.CreateTeamNode(ctx, e.owner, e.p.ID, TeamNodeInput{
+			Role: "Coder", AgentID: coder.UserID, ParentID: &leadNode.ID,
+		}))(t)
+
+		for i := range 5 {
+			is := e.issue(fmt.Sprintf("Race issue %d", i), IssueInput{AssigneeID: &coder.UserID})
+			e.sql(`DELETE FROM agent_jobs WHERE issue_id = ?`, is.ID)
+			jobID := fmt.Sprintf("j-race-%d", i)
+			j := AgentJob{ID: jobID, AgentID: &coder.UserID, IssueID: &is.ID, ProjectID: e.p.ID}
+			e.sql(`INSERT INTO agent_jobs (id, agent_id, issue_id, project_id, runner_id, program, reason, state, attempt, detail, created_at, ended_at)
+				VALUES (?, ?, ?, ?, ?, 'codex', 'assigned', 'failed', 1, 'err', ?, ?)`, jobID, coder.UserID, is.ID, e.p.ID, f.runner.ID, f.now.UnixMilli(), f.now.UnixMilli())
+			e.ok(e.DB.Tx(ctx, func(q *store.Q) error {
+				return e.notifyFailedJob(ctx, q, j, "failed", "err")
+			}))
+
+			start := make(chan struct{})
+			errs := make([]error, 2)
+			var wg sync.WaitGroup
+			for g := range 2 {
+				wg.Go(func() {
+					<-start
+					errs[g] = e.sweepLeadStuck(ctx, f.now)
+				})
+			}
+			close(start)
+			wg.Wait()
+			for _, err := range errs {
+				e.ok(err)
+			}
+			if n := e.count(`SELECT COUNT(*) FROM agent_job_inputs WHERE kind = ?`, jobReasonLeadStuck); n != i+1 {
+				t.Fatalf("iteration %d: expected exactly %d lead_stuck inputs after concurrent sweeps, got %d", i, i+1, n)
+			}
+		}
+	})
+}
+
+func TestLeadWatchSwitchAndRights(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		if !e.p.AgentsLeadWatch {
+			t.Fatal("expected agents_lead_watch true by default")
+		}
+
+		// Member key cannot change agents_lead_watch; owner-level key with write scope can.
+		member := e.join("Mina", "member")
+		_, mTok, err := e.CreateAPIKey(ctx, member, APIKeyInput{Name: "m-key", Scopes: []string{ScopeRead, ScopeWrite}})
+		e.ok(err)
+		mKeyActor := must(e.KeyActor(ctx, mTok, "mcp", ""))(t)
+		e.refused(skip(e.UpdateProject(ctx, mKeyActor, e.p.ID, ProjectInput{AgentsLeadWatch: ptr(false)})), "forbidden")
+
+		_, oTok, err := e.CreateAPIKey(ctx, e.owner, APIKeyInput{Name: "o-key", Scopes: []string{ScopeRead, ScopeWrite}})
+		e.ok(err)
+		oKeyActor := must(e.KeyActor(ctx, oTok, "mcp", ""))(t)
+		updated := must(e.UpdateProject(ctx, oKeyActor, e.p.ID, ProjectInput{AgentsLeadWatch: ptr(false)}))(t)
+		if updated.AgentsLeadWatch {
+			t.Fatal("expected manage-level API key to turn off agents_lead_watch")
+		}
+
+		// With switch off, neither waiting nor stuck wakes happen.
+		f := e.runnerSetup("OffBox", worksForMembers)
+		f.poll("inst-off", nil, 1)
+		leadNode := must(e.CreateTeamNode(ctx, e.owner, e.p.ID, TeamNodeInput{
+			Role: "Lead", AgentID: f.bot.UserID,
+		}))(t)
+		coder := e.runnerAgent(e.owner, "OffCoder")
+		must(e.SetAgentSetup(ctx, e.owner, coder.UserID, AgentSetupInput{
+			RunnerID: &f.runner.ID, Program: "codex", WorksFor: worksForMembers, Enabled: true,
+		}))(t)
+		must(e.CreateTeamNode(ctx, e.owner, e.p.ID, TeamNodeInput{
+			Role: "Coder", AgentID: coder.UserID, ParentID: &leadNode.ID,
+		}))(t)
+
+		isFail := e.issue("Switch off fail", IssueInput{AssigneeID: &coder.UserID})
+		e.sql(`DELETE FROM agent_jobs WHERE issue_id = ?`, isFail.ID)
+		jFail := AgentJob{ID: "j-off-fail", AgentID: &coder.UserID, IssueID: &isFail.ID, ProjectID: e.p.ID}
+		e.sql(`INSERT INTO agent_jobs (id, agent_id, issue_id, project_id, runner_id, program, reason, state, attempt, detail, created_at, ended_at)
+			VALUES ('j-off-fail', ?, ?, ?, ?, 'codex', 'assigned', 'failed', 1, 'err', ?, ?)`, coder.UserID, isFail.ID, e.p.ID, f.runner.ID, f.now.UnixMilli(), f.now.UnixMilli())
+		e.ok(e.DB.Tx(ctx, func(q *store.Q) error {
+			return e.notifyFailedJob(ctx, q, jFail, "failed", "err")
+		}))
+		if n := e.count(`SELECT COUNT(*) FROM events WHERE issue_id = ? AND kind = 'agent.job_failed'`, isFail.ID); n != 1 {
+			t.Fatalf("expected immediate agent.job_failed when switch is off, got %d", n)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM lead_stuck_events`); n != 0 {
+			t.Fatalf("expected 0 lead_stuck_events when switch is off, got %d", n)
+		}
+	})
+}

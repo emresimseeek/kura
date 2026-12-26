@@ -596,6 +596,8 @@ export interface Project {
   agents_side: boolean;
   /** Who may approve plans: people or above. */
   agents_plans: "people" | "above";
+  /** Whether the team agent above looks after waiting and stuck work before a person. */
+  agents_lead_watch: boolean;
   /** User or agent that reviews work moved to review by an agent. */
   agents_reviewer_id: string | null;
   /** Max automated review rounds before waiting for a person (1 to 10). */

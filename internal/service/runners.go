@@ -503,7 +503,7 @@ const jobSelect = `SELECT j.id, j.agent_id, j.issue_id, j.talk_id, j.project_id,
 	j.attempt, j.interrupts, j.detail, j.key_id, j.instance, j.handed_at, j.handed_seq, j.not_before, j.created_at, j.started_at, j.ended_at,
 	j.tokens_used, j.cache_read_tokens,
 	j.repo_id, j.branch,
-	CASE WHEN j.talk_id IS NOT NULL THEN COALESCE((SELECT inp.body FROM agent_job_inputs inp WHERE inp.job_id = j.id AND inp.kind = 'message' ORDER BY inp.created_at ASC, inp.id ASC LIMIT 1), '') ELSE '' END AS talk_title,
+	CASE WHEN j.talk_id IS NOT NULL THEN COALESCE((SELECT inp.body FROM agent_job_inputs inp WHERE inp.job_id = j.id AND inp.kind IN ('message', 'lead_waiting', 'lead_stuck') ORDER BY inp.created_at ASC, inp.id ASC LIMIT 1), '') ELSE '' END AS talk_title,
 	j.head_sha, j.pr_number, j.merge_default, j.base_branch, j.base_pr_number, j.base_head_sha, j.prompt_extra, j.wait_cause, j.started_by, j.restarted_at, j.move_to_runner_id, j.move_to_program, j.outside_issue,
 	j.commits_count, j.files_changed, j.lines_added, j.lines_removed, j.unpushed_commits, j.work_ms,
 	j.brain_role_bytes, j.brain_common_bytes, j.brain_project_bytes, j.brain_task_bytes, j.brain_skills_bytes,
@@ -4306,7 +4306,7 @@ func undeliveredInputs(ctx context.Context, q *store.Q, jobID string, issueID *s
 			text = formatAgentMessageInput(authorName, r.Body, r.Outside, agentMessageMeta{FromIssue: issueK, Late: tm.Late})
 		case inputKindTalkNoAnswer:
 			text = r.Body
-		case "message_limit":
+		case "message_limit", jobReasonLeadWaiting, jobReasonLeadStuck:
 			text = r.Body
 		default:
 			text = inputText(r.Kind, issueK, r.Body, authorName)
@@ -4919,13 +4919,28 @@ func (s *Service) notifyFailedJob(ctx context.Context, q *store.Q, j AgentJob, o
 	if err := q.Get(ctx, &p, `SELECT * FROM projects WHERE id = ?`, j.ProjectID); store.NotFound(err) || err != nil {
 		return nil
 	}
+	if is.ParentID == nil {
+		if is.ResolvedAt == nil && is.ArchivedAt == nil && is.DeletedAt == nil && p.ArchivedAt == nil {
+			leadDetail := "Job ended with " + outcome
+			if strings.TrimSpace(detail) != "" {
+				leadDetail += ": " + cutRunes(strings.TrimSpace(detail), 240)
+			}
+			deferred, err := s.deferStuckToLead(ctx, q, p, is, deref(j.AgentID), stuckCauseJobFailed, "job:"+j.ID, j.ID, outcome, leadDetail)
+			if err != nil {
+				return err
+			}
+			if !deferred {
+				if err := s.record(ctx, q, systemActor, issueEvent(p, is.ID, "agent.job_failed").changed("", &outcome, &j.ID)); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	}
 	if is.ResolvedAt == nil && is.ArchivedAt == nil && is.DeletedAt == nil && p.ArchivedAt == nil {
 		if err := s.record(ctx, q, systemActor, issueEvent(p, is.ID, "agent.job_failed").changed("", &outcome, &j.ID)); err != nil {
 			return err
 		}
-	}
-	if is.ParentID == nil {
-		return nil
 	}
 	return s.notifyParentTeamAgent(ctx, q, p, is, "child_failed", detail)
 }
@@ -5000,7 +5015,7 @@ func (s *Service) followUpJob(ctx context.Context, q *store.Q, ra RunnerActor, e
 			mergeDefault = true
 		}
 	}
-	for _, want := range []string{"assigned", "answered", "message", inputKindTalkAgentAnswer, inputKindTalkNoAnswer, "agent_message", "review_changes", "review", "pr_comment", "conflict", "ci", "child_done", "child_question", "child_failed", "mentioned", "comment"} {
+	for _, want := range []string{"assigned", "answered", "message", jobReasonLeadStuck, jobReasonLeadWaiting, inputKindTalkAgentAnswer, inputKindTalkNoAnswer, "agent_message", "review_changes", "review", "pr_comment", "conflict", "ci", "child_done", "child_question", "child_failed", "mentioned", "comment"} {
 		if slices.ContainsFunc(inputs, func(in struct {
 			ID   string `db:"id"`
 			Kind string `db:"kind"`

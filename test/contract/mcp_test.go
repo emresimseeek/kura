@@ -182,8 +182,10 @@ func (w *world) everyTool(t *testing.T, way string) {
 	}
 	key := letters(6)
 	p := m.use(t, "create_project", obj{"name": "Tools " + key, "key": key})
-	m.use(t, "update_project", obj{"project": key, "description": "Made with tools"})
-	same(t, "description", m.use(t, "get_project", obj{"project": key})["description"], "Made with tools")
+	m.use(t, "update_project", obj{"project": key, "description": "Made with tools", "agents_lead_watch": false})
+	gotProj := m.use(t, "get_project", obj{"project": key})
+	same(t, "description", gotProj["description"], "Made with tools")
+	same(t, "lead_watch", gotProj["agents"].(obj)["lead_watch"], false)
 	if find(objects(m.use(t, "list_projects", nil)["projects"]), "key", key) == nil {
 		t.Error("list_projects lacks the new project")
 	}

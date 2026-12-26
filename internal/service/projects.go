@@ -53,6 +53,7 @@ type Project struct {
 	AgentsAnswer        string  `db:"agents_answer" json:"agents_answer" enum:"people,above" doc:"Who may answer questions: people or above"`
 	AgentsSide          bool    `db:"agents_side" json:"agents_side" doc:"Whether sibling agents with the same parent may message each other"`
 	AgentsPlans         string  `db:"agents_plans" json:"agents_plans" enum:"people,above" doc:"Who may approve plans: people or above"`
+	AgentsLeadWatch     bool    `db:"-" json:"agents_lead_watch" doc:"Whether the team agent above looks after waiting and stuck work before a person"`
 	AgentsMonthTokens   int64   `db:"agents_month_tokens" json:"agents_month_tokens" doc:"Monthly token budget across all agents in the project (fresh input, cache writes, output). 0 is unlimited"`
 	AgentsReviewerID    *string `db:"agents_reviewer_id" json:"agents_reviewer_id" doc:"User or agent that reviews work moved to review by an agent"`
 	AgentsReviewerSetBy *string `db:"agents_reviewer_set_by" json:"-"`
@@ -210,9 +211,13 @@ func (s *Service) loadProjects(ctx context.Context, q *store.Q, a Actor, f filte
 	ids := make([]string, len(rows))
 	for i, r := range rows {
 		r.Access = a.usable(level(r.AccessLevel)).String()
+		r.AgentsLeadWatch = true
 		r.Statuses, r.Types = []Status{}, []IssueType{}
 		out[i], ids[i] = r.Project, r.ID
 		at[r.ID] = &out[i]
+	}
+	if err := fillProjectLeadWatch(ctx, q, at, ids); err != nil {
+		return nil, err
 	}
 	if withCounts {
 		finished, err := s.finishedRecently(ctx, q, ids)
@@ -487,6 +492,7 @@ type ProjectInput struct {
 	AgentsAnswer       *string   `json:"agents_answer,omitempty" enum:"people,above" doc:"Who may answer questions: people or above"`
 	AgentsSide         *bool     `json:"agents_side,omitempty" doc:"Whether sibling agents with the same parent may message each other"`
 	AgentsPlans        *string   `json:"agents_plans,omitempty" enum:"people,above" doc:"Who may approve plans: people or above"`
+	AgentsLeadWatch    *bool     `json:"agents_lead_watch,omitempty" doc:"Whether the team agent above looks after waiting and stuck work before a person"`
 	AgentsMonthTokens  *int64    `json:"agents_month_tokens,omitempty" doc:"Monthly token budget across all agents in the project (0 is unlimited, default 100,000,000)"`
 	AgentsReviewerID   *string   `json:"agents_reviewer_id,omitempty" doc:"User or agent that reviews finished agent work (empty clears it)"`
 	AgentsReviewRounds *int64    `json:"agents_review_rounds,omitempty" doc:"Max automated review rounds before waiting for a person (1 to 10, default 3)"`
@@ -499,10 +505,10 @@ type ProjectInput struct {
 	AfterID            *string   `json:"after_id,omitempty"`
 }
 
-// onlyDetails reports whether in changes nothing but what describes a project,
-// which a key may do as well.
+// onlyDetails reports whether in changes nothing but what describes a project
+// or the lead-watch switch, which a key with manage rights may do as well.
 func (in ProjectInput) onlyDetails() bool {
-	in.Name, in.Description, in.Icon = nil, nil, nil
+	in.Name, in.Description, in.Icon, in.AgentsLeadWatch = nil, nil, nil, nil
 	return in == ProjectInput{}
 }
 
@@ -662,6 +668,9 @@ func (in ProjectInput) apply(p *Project) (err error) {
 		}
 		p.AgentsPlans = *in.AgentsPlans
 	}
+	if in.AgentsLeadWatch != nil {
+		p.AgentsLeadWatch = *in.AgentsLeadWatch
+	}
 	if in.AgentsMonthTokens != nil {
 		if *in.AgentsMonthTokens < 0 || *in.AgentsMonthTokens > maxProjectTokenLimit {
 			return invalid("Monthly token limit must be between 0 and 10,000,000,000")
@@ -776,7 +785,7 @@ func (s *Service) createProject(ctx context.Context, a Actor, workspaceID string
 		return ProjectDetail{}, errOutsideScope
 	}
 	now := store.Now()
-	p := Project{ID: store.NewID(), WorkspaceID: workspaceID, Visibility: "workspace", Standards: "inherit", Dates: "inherit", ParentDone: parentOff, AgentQuietMinutes: defaultQuietMinutes, AgentsRights: rightsPullRequest, BuildMinutes: defaultBuildMinutes, BuildNetList: true, BuildNetHostsRaw: "[]", AgentsInternet: internetDocs, AgentsFound: foundBacklog, AgentsNewIssues: defaultAgentsNewIssues, AgentsMerge: mergePerson, AgentsMergeReviewed: true, AgentsFollow: followNeeded, AgentsCIAttempts: defaultCIAttempts, AgentsAtOnce: defaultProjectAgentsAtOnce, AgentsAnswer: answerAbove, AgentsPlans: answerPeople, AgentsMonthTokens: defaultProjectMonthTokens, AgentsReviewRounds: defaultReviewRounds, CreatedAt: now, UpdatedAt: now}
+	p := Project{ID: store.NewID(), WorkspaceID: workspaceID, Visibility: "workspace", Standards: "inherit", Dates: "inherit", ParentDone: parentOff, AgentQuietMinutes: defaultQuietMinutes, AgentsRights: rightsPullRequest, BuildMinutes: defaultBuildMinutes, BuildNetList: true, BuildNetHostsRaw: "[]", AgentsInternet: internetDocs, AgentsFound: foundBacklog, AgentsNewIssues: defaultAgentsNewIssues, AgentsMerge: mergePerson, AgentsMergeReviewed: true, AgentsFollow: followNeeded, AgentsCIAttempts: defaultCIAttempts, AgentsAtOnce: defaultProjectAgentsAtOnce, AgentsAnswer: answerAbove, AgentsPlans: answerPeople, AgentsLeadWatch: true, AgentsMonthTokens: defaultProjectMonthTokens, AgentsReviewRounds: defaultReviewRounds, CreatedAt: now, UpdatedAt: now}
 	err := s.DB.Tx(ctx, func(q *store.Q) error {
 		if _, err := s.workspaceRole(ctx, q, a, workspaceID, canWrite); err != nil {
 			return err
@@ -839,6 +848,11 @@ func (s *Service) createProject(ctx context.Context, a Actor, workspaceID string
 		if err := q.Insert(ctx, "projects", "id, workspace_id, key, name, description, icon, visibility, sprints_enabled, agent_approval, release_auto, agent_quiet_minutes, agent_take_back, agents_run, agents_rights, agents_build, agents_browser, agents_coauthor, build_minutes, build_setup, build_net_list, build_net_hosts, agents_internet, agents_found, agents_new_issues, agents_merge, agents_merge_reviewed, agents_follow, agents_stack, agents_ci_attempts, agents_at_once, agents_answer, agents_side, agents_plans, agents_month_tokens, agents_reviewer_id, agents_reviewer_set_by, agents_review_rounds, parent_done, archive_after_days, sprints_auto, sprints_auto_by, agent_text, standards, dates, dates_since, rank, archived_at, created_at, updated_at",
 			p.ID, p.WorkspaceID, p.Key, p.Name, p.Description, p.Icon, p.Visibility, p.SprintsEnabled, p.AgentApproval, p.ReleaseAuto, p.AgentQuietMinutes, p.AgentTakeBack, p.AgentsRun, p.AgentsRights, p.AgentsBuild, p.AgentsBrowser, p.AgentsCoauthor, p.BuildMinutes, p.BuildSetup, p.BuildNetList, p.BuildNetHostsRaw, p.AgentsInternet, p.AgentsFound, p.AgentsNewIssues, p.AgentsMerge, p.AgentsMergeReviewed, p.AgentsFollow, p.AgentsStack, p.AgentsCIAttempts, p.AgentsAtOnce, p.AgentsAnswer, p.AgentsSide, p.AgentsPlans, p.AgentsMonthTokens, p.AgentsReviewerID, p.AgentsReviewerSetBy, p.AgentsReviewRounds, p.ParentDone, p.ArchiveAfterDays, p.SprintsAuto, p.SprintsAutoBy, p.AgentText, p.Standards, p.Dates, p.DatesSince, p.Rank, p.ArchivedAt, now, now); err != nil {
 			return orConflict(err, keyTaken)
+		}
+		if !p.AgentsLeadWatch {
+			if err := setProjectLeadWatch(ctx, q, p.ID, false, now); err != nil {
+				return err
+			}
 		}
 		if err := q.Insert(ctx, "spaces", "id, workspace_id, project_id, name, created_at, updated_at", store.NewID(), workspaceID, p.ID, p.Name, now, now); err != nil {
 			return err
@@ -1031,6 +1045,7 @@ func (s *Service) UpdateProject(ctx context.Context, a Actor, id string, in Proj
 		events.add(e, "agents_answer", before.AgentsAnswer, p.AgentsAnswer)
 		events.add(e, "agents_side", strconv.FormatBool(before.AgentsSide), strconv.FormatBool(p.AgentsSide))
 		events.add(e, "agents_plans", before.AgentsPlans, p.AgentsPlans)
+		events.add(e, "agents_lead_watch", strconv.FormatBool(before.AgentsLeadWatch), strconv.FormatBool(p.AgentsLeadWatch))
 		events.add(e, "agents_month_tokens", strconv.FormatInt(before.AgentsMonthTokens, 10), strconv.FormatInt(p.AgentsMonthTokens, 10))
 		events.add(e, "agents_reviewer_id", deref(before.AgentsReviewerID), deref(p.AgentsReviewerID))
 		events.add(e, "agents_review_rounds", strconv.FormatInt(before.AgentsReviewRounds, 10), strconv.FormatInt(p.AgentsReviewRounds, 10))
@@ -1067,6 +1082,11 @@ func (s *Service) UpdateProject(ctx context.Context, a Actor, id string, in Proj
 			p.Key, p.Name, p.Description, p.Icon, p.Visibility, p.SprintsEnabled, p.AgentApproval, p.ReleaseAuto, p.AgentQuietMinutes, p.AgentTakeBack, p.AgentsRun, p.AgentsRights, p.AgentsBuild, p.AgentsBrowser, p.AgentsCoauthor, p.BuildMinutes, p.BuildSetup, p.BuildNetList, p.BuildNetHostsRaw, p.AgentsInternet, p.AgentsFound, p.AgentsNewIssues, p.AgentsMerge, p.AgentsFollow, p.AgentsStack, p.AgentsCIAttempts, p.AgentsAtOnce, p.AgentsAnswer, p.AgentsSide, p.AgentsPlans, p.AgentsMonthTokens, p.AgentsReviewerID, p.AgentsReviewerSetBy, p.AgentsReviewRounds, p.ParentDone, p.ArchiveAfterDays, p.SprintsAuto, p.SprintsAutoBy,
 			p.AgentText, p.Standards, p.Rank, p.ArchivedAt, now, id); err != nil {
 			return orConflict(err, keyTaken)
+		}
+		if p.AgentsLeadWatch != before.AgentsLeadWatch {
+			if err := setProjectLeadWatch(ctx, q, id, p.AgentsLeadWatch, now); err != nil {
+				return err
+			}
 		}
 		if p.AgentsMonthTokens != before.AgentsMonthTokens && (p.AgentsMonthTokens == 0 || (before.AgentsMonthTokens > 0 && p.AgentsMonthTokens > before.AgentsMonthTokens)) {
 			if err := s.wakeProjectLimitJobs(ctx, q, id); err != nil {

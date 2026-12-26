@@ -47,7 +47,7 @@ func (s *Service) settingsOf(ctx context.Context, q *store.Q, a Actor, from stri
 	p.AgentsRun, p.AgentsRights, p.AgentsBuild, p.AgentsBrowser, p.AgentsCoauthor, p.AgentsInternet, p.AgentsFound, p.AgentsNewIssues, p.AgentsMerge, p.AgentsFollow, p.AgentsStack, p.AgentsCIAttempts, p.AgentsAtOnce, p.AgentsAnswer, p.AgentsSide, p.AgentsPlans = src.AgentsRun, src.AgentsRights, src.AgentsBuild, src.AgentsBrowser, src.AgentsCoauthor, src.AgentsInternet, src.AgentsFound, src.AgentsNewIssues, src.AgentsMerge, src.AgentsFollow, src.AgentsStack, src.AgentsCIAttempts, src.AgentsAtOnce, src.AgentsAnswer, src.AgentsSide, src.AgentsPlans
 	p.BuildMinutes, p.BuildSetup = src.BuildMinutes, src.BuildSetup
 	p.BuildNetList, p.BuildNetHostsRaw = src.BuildNetList, src.BuildNetHostsRaw
-	p.AgentsMonthTokens, p.AgentsReviewRounds = src.AgentsMonthTokens, src.AgentsReviewRounds
+	p.AgentsMonthTokens, p.AgentsReviewRounds, p.AgentsLeadWatch = src.AgentsMonthTokens, src.AgentsReviewRounds, src.AgentsLeadWatch
 	p.ParentDone, p.ArchiveAfterDays, p.SprintsAuto = src.ParentDone, src.ArchiveAfterDays, src.SprintsAuto
 	p.Standards, p.Dates = src.Standards, src.Dates
 	if p.Dates == "on" {

@@ -174,6 +174,8 @@ export const agents = {
   "run.reason.child_done": "sub-issue done",
   "run.reason.child_question": "sub-issue question",
   "run.reason.child_failed": "sub-issue failed",
+  "run.reason.lead_waiting": "waiting work",
+  "run.reason.lead_stuck": "stuck work",
   "run.wait.signed_out": "Program is signed out on this runner.",
   "run.wait.program_missing": "Program is not installed on this runner.",
   "run.wait.sandbox": "Sandbox is unavailable on this runner.",
@@ -703,6 +705,9 @@ export const agents = {
   "project.plans.above": "Agent above too",
   "project.side": "Sideways messages",
   "project.sideHint": "Lets agents with the same parent message each other.",
+  "project.leadWatch": "The lead looks after waiting and stuck work",
+  "project.leadWatchHint":
+    "Wakes the agent above when a team member is free while work waits, and first when review rounds, CI attempts, or a top-level job gets stuck. Shows in Needs you after 2 hours if it still stands still.",
   "message.to": "to {name}",
   "message.toWaits": "to {name}, waiting",
   "message.label": "agent message",

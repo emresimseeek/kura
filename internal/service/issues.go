@@ -2300,6 +2300,16 @@ func (s *Service) changeIssue(ctx context.Context, q *store.Q, a Actor, acc proj
 		if err := s.watch(ctx, q, *is.AssigneeID, &is.ID, nil); err != nil {
 			return err
 		}
+		if a.Kind == "agent" {
+			var kind string
+			if err := q.Get(ctx, &kind, `SELECT kind FROM users WHERE id = ?`, *is.AssigneeID); err == nil && kind == "human" {
+				if err := s.passOnStuckEventsByLead(ctx, q, a, p, *is, s.clock().UnixMilli()); err != nil {
+					return err
+				}
+			} else if err != nil && !store.NotFound(err) {
+				return err
+			}
+		}
 	}
 	switch {
 	case in.TakesBack.holds(*is):

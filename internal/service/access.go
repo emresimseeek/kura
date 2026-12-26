@@ -334,6 +334,11 @@ func (s *Service) anyProject(ctx context.Context, q *store.Q, a Actor, projectID
 	if err := a.permits(got, need); err != nil {
 		return projectAccess{}, err
 	}
+	leadWatch, err := projectLeadWatchEnabled(ctx, q, projectID)
+	if err != nil {
+		return projectAccess{}, err
+	}
+	row.AgentsLeadWatch = leadWatch
 	return projectAccess{Project: row.Project, Level: got, WorkspaceRole: row.WsRole}, nil
 }
 

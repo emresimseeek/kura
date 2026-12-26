@@ -170,6 +170,10 @@ func (e *env) fill() {
 		{"wake_conversation_sessions", "owner_id, question_id, issue_id, connection_id, session_id, updated_at", []any{e.owner.UserID, questionRow, nil, oauthKey, "sess-1", now}},
 		{"file_tickets", "token_hash, kind, key_id, expires_at, file_id, workspace_id, project_id", []any{"file-ticket-hash", ticketDownload, oauthKey, now + 60_000, "file-1", e.ws.ID, e.p.ID}},
 		{"agent_conversations", "issue_id, agent_a, agent_b, project_id, last_comment_id, last_from_id, last_to_id, last_at, waits_since", []any{first.ID, convA, convB, e.p.ID, question.ID, bot.UserID, "0tool", now, now}},
+		{"project_lead_watch", "project_id, enabled, updated_at", []any{e.p.ID, false, now}},
+		{"lead_waiting_wakes", "project_id, leader_agent_id, last_woken_at, job_id", []any{e.p.ID, bot.UserID, now, job}},
+		{"lead_waiting_named", "project_id, leader_agent_id, issue_id, named_at", []any{e.p.ID, bot.UserID, first.ID, now}},
+		{"lead_stuck_events", "id, project_id, issue_id, leader_agent_id, stuck_agent_id, cause, cause_key, cause_job_id, cause_kind, detail, woken_at, job_id, passed_on_at, escalated_at, resolved_at, created_at", []any{store.NewID(), e.p.ID, first.ID, bot.UserID, bot.UserID, "job_failed", "job:" + job, job, "failed", odd, now, job, nil, nil, nil, now}},
 	} {
 		if x.table == "team_nodes" || x.table == "brain_pages" || e.count(`SELECT COUNT(*) FROM `+x.table) == 0 {
 			e.ok(e.DB.Q().Insert(ctx, x.table, x.columns, x.values...))

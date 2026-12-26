@@ -306,7 +306,7 @@ func (s *Service) requeueStaleReviewOnce(ctx context.Context, q *store.Q, p Proj
 	}
 	if rounds >= p.AgentsReviewRounds {
 		detail := fmt.Sprintf("Review limit reached (%d/%d rounds); waiting for a person", rounds, p.AgentsReviewRounds)
-		return s.waitForReviewPerson(ctx, q, p, is, detail)
+		return s.waitForReviewPerson(ctx, q, p, is, authorMain, detail)
 	}
 	var reviewer struct {
 		ID         string `db:"id"`

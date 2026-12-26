@@ -173,6 +173,11 @@ func (s *Service) AskQuestion(ctx context.Context, a Actor, ref string, in Quest
 		if err := s.syncQuestionTalkEntry(ctx, q, acc.Project, &is, x); err != nil {
 			return err
 		}
+		if toUser != nil {
+			if err := s.passOnStuckEventsByLead(ctx, q, a, acc.Project, is, x.CreatedAt); err != nil {
+				return err
+			}
+		}
 		if holds && is.ParentID != nil {
 			detail := x.Kind
 			if x.Kind == kindQuestion && x.ForPerson {

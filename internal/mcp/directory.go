@@ -61,6 +61,7 @@ type agentRules struct {
 	Reviewer     *string `json:"reviewer"`
 	ReviewRounds int64   `json:"review_rounds"`
 	CIAttempts   int64   `json:"ci_attempts"`
+	LeadWatch    bool    `json:"lead_watch"`
 }
 
 type projectDetail struct {
@@ -109,6 +110,7 @@ func (c *call) projectDetail(ctx context.Context, d service.ProjectDetail) (any,
 		Rights:       d.AgentsRights,
 		ReviewRounds: d.AgentsReviewRounds,
 		CIAttempts:   d.AgentsCIAttempts,
+		LeadWatch:    d.AgentsLeadWatch,
 	}
 	if d.AgentsMerge != "person" && d.AgentsRights != "full" {
 		ar.MergeNote = "full rights only"
@@ -299,7 +301,7 @@ func (t *toolset) directory() {
 		Workspace string `json:"workspace,omitempty" jsonschema:"default: all"`
 		Archived  bool   `json:"include_archived,omitempty"`
 	}
-	add(t, "list_projects", reads, "Projects with their keys, task counts and your access.",
+	add(t, "list_projects", reads, "Projects: keys, task counts, access.",
 		func(ctx context.Context, c *call, in list) (any, error) {
 			all, err := c.allProjects(ctx, in.Workspace)
 			if err != nil {
@@ -317,7 +319,7 @@ func (t *toolset) directory() {
 		Project   string `json:"project" jsonschema:"key/name/ID"`
 		Workspace string `json:"workspace,omitempty"`
 	}
-	add(t, "get_project", reads, "Project details: for_agents, statuses, transitions, types/requirements, custom fields, members, open sprints, planned releases.",
+	add(t, "get_project", reads, "Project details: for_agents, statuses, transitions, types, fields, members, sprints, releases.",
 		func(ctx context.Context, c *call, in get) (any, error) {
 			p, err := c.project(ctx, in.Project, in.Workspace)
 			if err != nil {
@@ -349,26 +351,27 @@ func (t *toolset) directory() {
 			return c.projectDetail(ctx, d)
 		})
 	type edit struct {
-		Project     string  `json:"project" jsonschema:"key/name/ID"`
-		Workspace   string  `json:"workspace,omitempty"`
-		Name        *string `json:"name,omitempty"`
-		Description *string `json:"description,omitempty"`
-		Icon        *string `json:"icon,omitempty" jsonschema:"Lucide icon"`
+		Project         string  `json:"project" jsonschema:"key/name/ID"`
+		Workspace       string  `json:"workspace,omitempty"`
+		Name            *string `json:"name,omitempty"`
+		Description     *string `json:"description,omitempty"`
+		Icon            *string `json:"icon,omitempty" jsonschema:"Lucide icon"`
+		AgentsLeadWatch *bool   `json:"agents_lead_watch,omitempty"`
 	}
-	add(t, "update_project", changes, "Update project name, description or icon (manage required).",
+	add(t, "update_project", changes, "Edit project name, description, icon, agents_lead_watch (manage).",
 		func(ctx context.Context, c *call, in edit) (any, error) {
 			p, err := c.project(ctx, in.Project, in.Workspace)
 			if err != nil {
 				return nil, err
 			}
-			d, err := c.s.UpdateProject(ctx, c.a, p.ID, service.ProjectInput{Name: in.Name, Description: in.Description, Icon: in.Icon})
+			d, err := c.s.UpdateProject(ctx, c.a, p.ID, service.ProjectInput{Name: in.Name, Description: in.Description, Icon: in.Icon, AgentsLeadWatch: in.AgentsLeadWatch})
 			if err != nil {
 				return nil, err
 			}
 			return projectView(d.Project), nil
 		})
 
-	add(t, "list_workspace_labels", reads, "Labels of a workspace, shared by all its projects.",
+	add(t, "list_workspace_labels", reads, "Workspace labels shared by all projects.",
 		func(ctx context.Context, c *call, in inWorkspace) (any, error) {
 			w, err := c.workspace(ctx, in.Workspace)
 			if err != nil {
@@ -396,7 +399,7 @@ func (t *toolset) directory() {
 		Name  *string `json:"name,omitempty"`
 		Color *string `json:"color,omitempty"`
 	}
-	add(t, "update_label", changes, "Rename or recolor a label everywhere it is used.",
+	add(t, "update_label", changes, "Rename or recolor a label.",
 		func(ctx context.Context, c *call, in editLabel) (any, error) {
 			w, err := c.workspace(ctx, in.Workspace)
 			if err != nil {

@@ -56,14 +56,16 @@ type Need struct {
 
 const jobWaitingSQL = `EXISTS (SELECT 1 FROM agent_jobs jw WHERE jw.issue_id = i.id AND (jw.state = 'waiting' OR (jw.state = 'queued' AND jw.wait_cause IN ('signed_out', 'program_missing', 'sandbox'))))`
 const jobFailedSQL = `EXISTS (SELECT 1 FROM agent_jobs jf WHERE jf.issue_id = i.id AND jf.state = 'failed' AND NOT EXISTS (SELECT 1 FROM agent_jobs jf2 WHERE jf2.issue_id = i.id AND jf2.id > jf.id))`
+const leadHeldSQL = `EXISTS (SELECT 1 FROM lead_stuck_events lse WHERE lse.issue_id = i.id AND lse.escalated_at IS NULL AND lse.resolved_at IS NULL)`
+const leadEscalatedSQL = `EXISTS (SELECT 1 FROM lead_stuck_events lse WHERE lse.issue_id = i.id AND lse.escalated_at IS NOT NULL AND lse.resolved_at IS NULL AND lse.cause = 'review_limit' AND i.agent_state = 'waiting')`
 
 // needReason is why an issue waits, null when it does not. An issue in a status
 // that waits for a person is not one whose agent has stopped: it did its part.
 const needReason = `CASE WHEN x.id IS NOT NULL THEN x.kind
 	WHEN i.agent_state = 'needs_approval' AND ag.owner_id = ? THEN 'approval'
-	WHEN ` + jobWaitingSQL + ` THEN 'waiting'
-	WHEN ` + jobFailedSQL + ` THEN 'failed'
-	WHEN st.waits_for_person THEN 'status'
+	WHEN NOT (` + leadHeldSQL + `) AND (` + jobWaitingSQL + ` OR ` + leadEscalatedSQL + `) THEN 'waiting'
+	WHEN NOT (` + leadHeldSQL + `) AND ` + jobFailedSQL + ` THEN 'failed'
+	WHEN NOT (` + leadHeldSQL + `) AND st.waits_for_person THEN 'status'
 	WHEN i.agent_state IN ('not_started', 'quiet') THEN i.agent_state END`
 
 // needsNobody holds for an issue whose assignee and reporter are both no person
@@ -174,6 +176,10 @@ func (s *Service) NeedsYou(ctx context.Context, a Actor, workspaceID string) (Ne
 	if err != nil {
 		return out, err
 	}
+	leadDetails, err := escalatedLeadNeedDetails(ctx, q, jobIDs)
+	if err != nil {
+		return out, err
+	}
 	var open filter
 	open.add("state = 'open' AND holds")
 	open.in("issue_id", ids)
@@ -205,6 +211,9 @@ func (s *Service) NeedsYou(ctx context.Context, a Actor, workspaceID string) (Ne
 			n.WaitCause = jd.WaitCause
 			n.Detail = jd.Detail
 			n.NextStep = jd.NextStep
+		} else if ld, ok := leadDetails[n.IssueID]; ok && n.Reason == "waiting" {
+			n.Detail = ld
+			n.NextStep = "Review the issue and decide how to continue"
 		}
 		n.Issue = is
 		out.Items = append(out.Items, n)
@@ -267,6 +276,28 @@ func questionNeeds(ctx context.Context, q *store.Q, userID string, visible []str
 		out = append(out, NeedQuestion{Question: x, IssueKey: deref(l.IssueKey), IssueTitle: deref(l.IssueTitle)})
 	}
 	return out, total, nil
+}
+
+func escalatedLeadNeedDetails(ctx context.Context, q *store.Q, issueIDs []string) (map[string]string, error) {
+	out := make(map[string]string)
+	if len(issueIDs) == 0 {
+		return out, nil
+	}
+	var rows []struct {
+		IssueID string `db:"issue_id"`
+		Detail  string `db:"detail"`
+	}
+	if err := q.SelectIn(ctx, &rows, `SELECT issue_id, detail FROM lead_stuck_events
+		WHERE issue_id IN (?) AND escalated_at IS NOT NULL AND resolved_at IS NULL AND cause = ?
+		ORDER BY created_at DESC, id DESC`, issueIDs, stuckCauseReviewLimit); err != nil {
+		return nil, err
+	}
+	for _, r := range rows {
+		if _, exists := out[r.IssueID]; !exists {
+			out[r.IssueID] = r.Detail
+		}
+	}
+	return out, nil
 }
 
 // needsYouCandidates narrows the query using the partial issues_agent index,

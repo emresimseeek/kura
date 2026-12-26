@@ -333,13 +333,28 @@ func (s *Service) notifyReviewNeeded(ctx context.Context, q *store.Q, p Project,
 	return s.record(ctx, q, systemActor, e)
 }
 
-func (s *Service) waitForReviewPerson(ctx context.Context, q *store.Q, p Project, is Issue, detail string) error {
+func (s *Service) waitForReviewPerson(ctx context.Context, q *store.Q, p Project, is Issue, stuckAgentID, detail string) error {
 	now := s.clock().UnixMilli()
 	if err := q.Exec(ctx, `UPDATE issues SET agent_state = ?, agent_state_at = ?, updated_at = ? WHERE id = ?`, agentWaiting, now, now, is.ID); err != nil {
 		return err
 	}
 	if err := s.record(ctx, q, systemActor, issueEvent(p, is.ID, "issue.updated").changed("agent_state", is.AgentState, new(agentWaiting))); err != nil {
 		return err
+	}
+	if stuckAgentID == "" && is.AssigneeID != nil {
+		var err error
+		if stuckAgentID, err = mainAgent(ctx, q, *is.AssigneeID); err != nil {
+			return err
+		}
+	}
+	causeKey, err := reviewLimitCauseKey(ctx, q, is.ID)
+	if err != nil {
+		return err
+	}
+	if deferred, err := s.deferStuckToLead(ctx, q, p, is, stuckAgentID, stuckCauseReviewLimit, causeKey, "", "", detail); err != nil {
+		return err
+	} else if deferred {
+		return nil
 	}
 	managers, err := projectManagers(ctx, q, p.WorkspaceID, p.ID)
 	if err != nil {
@@ -398,7 +413,7 @@ func (s *Service) afterStatusToReview(ctx context.Context, q *store.Q, a Actor, 
 	}
 	if rounds >= p.AgentsReviewRounds {
 		detail := fmt.Sprintf("Review limit reached (%d/%d rounds); waiting for a person", rounds, p.AgentsReviewRounds)
-		return s.waitForReviewPerson(ctx, q, p, is, detail)
+		return s.waitForReviewPerson(ctx, q, p, is, authorMain, detail)
 	}
 	var reviewer struct {
 		ID         string `db:"id"`
@@ -683,7 +698,7 @@ func (s *Service) ReviewIssue(ctx context.Context, a Actor, ref string, in Revie
 		if in.Verdict == "changes" {
 			if rounds >= p.AgentsReviewRounds {
 				detail := fmt.Sprintf("Review limit reached (%d/%d rounds); waiting for a person", rounds, p.AgentsReviewRounds)
-				if err := s.waitForReviewPerson(ctx, q, p, is, detail); err != nil {
+				if err := s.waitForReviewPerson(ctx, q, p, is, authorMain, detail); err != nil {
 					return err
 				}
 			} else if authorMain != "" {

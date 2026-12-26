@@ -1689,8 +1689,20 @@ func (s *Service) wakeAgentForPRIssue(ctx context.Context, q *store.Q, p Project
 				return err
 			}
 		}
-		if err := s.record(ctx, q, systemActor, issueEvent(p, is.ID, "agent.ci_exhausted").changed("", &kind, &ciJobID)); err != nil {
+		shortHead := headSHA
+		if len(shortHead) > 7 {
+			shortHead = shortHead[:7]
+		}
+		causeKey := fmt.Sprintf("pr:%s:%d:%s:%s", repoID, prNumber, headSHA, kind)
+		leadDetail := fmt.Sprintf("%s after %d/%d automatic attempts on PR #%d (head %s)", reasonLabel, attempts, p.AgentsCIAttempts, prNumber, shortHead)
+		deferred, err := s.deferStuckToLead(ctx, q, p, is, agentID, stuckCauseCILimit, causeKey, ciJobID, kind, leadDetail)
+		if err != nil {
 			return err
+		}
+		if !deferred {
+			if err := s.record(ctx, q, systemActor, issueEvent(p, is.ID, "agent.ci_exhausted").changed("", &kind, &ciJobID)); err != nil {
+				return err
+			}
 		}
 		if deref(is.AgentState) != agentWaiting {
 			if err := q.Exec(ctx, `UPDATE issues SET agent_state = ?, agent_state_at = ?, updated_at = ? WHERE id = ?`, agentWaiting, now, now, is.ID); err != nil {

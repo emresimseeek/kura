@@ -1022,7 +1022,7 @@ func TestGetProjectAgentRules(t *testing.T) {
 		if !ok {
 			t.Fatalf("missing agents field in %s", rawDefault)
 		}
-		if ag["merge"] != "person" || ag["rights"] != "pull_request" || ag["merge_note"] != nil || ag["reviewer"] != nil || ag["review_rounds"] != float64(3) || ag["ci_attempts"] != float64(3) {
+		if ag["merge"] != "person" || ag["rights"] != "pull_request" || ag["merge_note"] != nil || ag["reviewer"] != nil || ag["review_rounds"] != float64(3) || ag["ci_attempts"] != float64(3) || ag["lead_watch"] != true {
 			t.Errorf("default agents = %+v", ag)
 		}
 		if _, present := ag["reviewer"]; !present {

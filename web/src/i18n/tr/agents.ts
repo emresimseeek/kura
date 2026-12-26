@@ -178,6 +178,8 @@ export const agents: Translation<typeof english> = {
   "run.reason.child_done": "alt issue bitti",
   "run.reason.child_question": "alt issue sorusu",
   "run.reason.child_failed": "alt issue fail",
+  "run.reason.lead_waiting": "bekleyen iş",
+  "run.reason.lead_stuck": "takılan iş",
   "run.wait.signed_out": "Bu runner'da program çıkış yapmış.",
   "run.wait.program_missing": "Bu runner'da program kurulu değil.",
   "run.wait.sandbox": "Bu runner'da sandbox kullanılamıyor.",
@@ -713,6 +715,9 @@ export const agents: Translation<typeof english> = {
   "project.plans.above": "Üstteki agent da",
   "project.side": "Yatay mesajlar",
   "project.sideHint": "Aynı üst düğüme bağlı agent'ların birbirine mesaj atmasına izin verir.",
+  "project.leadWatch": "Takım lideri bekleyen ve takılan işlere bakar",
+  "project.leadWatchHint":
+    "İş beklerken bir takım üyesi boşta kalırsa ve review turu, CI denemesi veya üst seviye bir job takılırsa önce üstteki agent'ı uyandırır. 2 saat sonra hâlâ bekliyorsa Needs you listesinde kişiye gösterir.",
   "message.to": "{name} için",
   "message.toWaits": "{name} için, bekliyor",
   "message.label": "agent mesajı",
