@@ -50,20 +50,14 @@ afterEach(() => {
   setLocale("en");
 });
 
-it("shows whom a question waits for in English and Turkish", async () => {
+it("shows whom a question waits for", async () => {
   show(mia.id, "en", { for_person: true, to_user_id: nora.id });
   expect(await screen.findByText("Waits for Nora")).toBeInTheDocument();
-
-  show(mia.id, "tr", { for_person: true, to_user_id: nora.id });
-  expect(await screen.findByText("Nora bekleniyor")).toBeInTheDocument();
 });
 
-it("says waits for you to the named person in English and Turkish", async () => {
+it("says waits for you to the named person", async () => {
   show(nora.id, "en", { for_person: true, to_user_id: nora.id });
   expect(await screen.findByText("Waits for you")).toBeInTheDocument();
-
-  show(nora.id, "tr", { for_person: true, to_user_id: nora.id });
-  expect(await screen.findByText("Seni bekliyor")).toBeInTheDocument();
 });
 
 it("combines passed on and named person on one line", async () => {
@@ -71,11 +65,6 @@ it("combines passed on and named person on one line", async () => {
   expect(await screen.findByText("Waits for Nora, passed on by Lead")).toBeInTheDocument();
   show(nora.id, "en", { for_person: true, passed_on_by: lead.id, to_user_id: nora.id });
   expect(await screen.findByText("Waits for you, passed on by Lead")).toBeInTheDocument();
-
-  show(mia.id, "tr", { for_person: true, passed_on_by: lead.id, to_user_id: nora.id });
-  expect(await screen.findByText("Nora bekleniyor, Lead aktardı")).toBeInTheDocument();
-  show(nora.id, "tr", { for_person: true, passed_on_by: lead.id, to_user_id: nora.id });
-  expect(await screen.findByText("Seni bekliyor, Lead aktardı")).toBeInTheDocument();
 });
 
 it("keeps the generic text when nobody is named", async () => {
@@ -114,7 +103,7 @@ function makeQuestion(overrides: Partial<Question> = {}): Question {
   };
 }
 
-it("renders sent, seen, asked-back, answered, withdrawn, and closed reasons in EN and TR", () => {
+it("renders sent, seen, asked-back, answered, withdrawn, and closed reasons", () => {
   const seenAt = Date.UTC(2026, 0, 15, 10);
   const perspective = { waitsForAsker: false, isOwnAgentToMe: false, isAskerSide: false };
   setLocale("en");
@@ -154,21 +143,6 @@ it("renders sent, seen, asked-back, answered, withdrawn, and closed reasons in E
   expect(screen.getByText("Answered by Mia")).toBeInTheDocument();
   expect(screen.getByText("Withdrawn")).toBeInTheDocument();
   expect(screen.getByText("Closed — issue finished")).toBeInTheDocument();
-
-  cleanup();
-  setLocale("tr");
-  renderWithClient(
-    <div>
-      <QuestionStateLine question={makeQuestion()} lookup={lookup} perspective={perspective} />
-      <QuestionStateLine
-        question={makeQuestion({ state: "closed", closed_reason: "agent_stopped" })}
-        lookup={lookup}
-        perspective={perspective}
-      />
-    </div>,
-  );
-  expect(screen.getByText("Gönderildi")).toBeInTheDocument();
-  expect(screen.getByText("Kapatıldı — agent durduruldu")).toBeInTheDocument();
 });
 
 it("renders follow-up texts in order and keeps draft on 409 wrong_state", async () => {

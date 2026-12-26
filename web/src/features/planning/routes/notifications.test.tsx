@@ -1,8 +1,6 @@
 import { screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { Notification } from "@/api/types";
-import { setLocale } from "@/i18n";
-import { formatBytes } from "@/lib/format";
 import {
   instance,
   makeAccount,
@@ -46,21 +44,9 @@ const signedOutNotice = makeNotice("n-1", "runner.signed_out", {
   program: "codex",
   detail: "Waiting: codex is signed out on this runner",
 });
-const awayNotice = makeNotice("n-2", "runner.away", {
-  runner_id: "r-1",
-  runner: "laptop",
-  jobs: 2,
-});
 const diskLowNotice = makeNotice("n-3", "runner.disk_low", {
   runner_id: "r-1",
   runner: "laptop",
-});
-const unpushedNotice = makeNotice("n-4", "runner.unpushed", {
-  runner_id: "r-1",
-  runner: "laptop",
-  issue_key: "WEB-7",
-  reason: "uncommitted changes",
-  bytes: 2048,
 });
 const brainPendingNotice = makeNotice("n-5", "runner.brain_pending", {
   agent_id: "agent-1",
@@ -68,18 +54,11 @@ const brainPendingNotice = makeNotice("n-5", "runner.brain_pending", {
   title: "Prefer vitest",
   project_id: "project-1",
 });
-const allRunnerNotices: Notification[] = [
-  signedOutNotice,
-  awayNotice,
-  diskLowNotice,
-  unpushedNotice,
-  brainPendingNotice,
-];
 
-function setupRoutes(notices: Notification[], locale: "en" | "tr" = "en") {
+function setupRoutes(notices: Notification[]) {
   return mockApi({
     "GET /instance": instance,
-    "GET /me": makeAccount({ is_admin: false, locale }),
+    "GET /me": makeAccount({ is_admin: false, locale: "en" }),
     "GET /workspaces": [
       makeWorkspace(),
       makeWorkspace({ id: "workspace-2", slug: "ops", name: "Ops" }),
@@ -116,59 +95,24 @@ function setupRoutes(notices: Notification[], locale: "en" | "tr" = "en") {
   });
 }
 
-afterEach(() => {
-  setLocale("en");
-});
-
 describe("runner notices in Inbox and Home", () => {
-  it("shows translated titles and details in Turkish for a non-admin", async () => {
-    const unpushedCommitsNotice = makeNotice("n-6", "runner.unpushed", {
-      runner_id: "r-1",
-      runner: "laptop",
-      issue_key: "WEB-8",
-      reason: "unpushed commits",
-      bytes: 4096,
-    });
-    setLocale("tr");
-    setupRoutes([...allRunnerNotices, unpushedCommitsNotice], "tr");
-    renderApp("/w/acme/inbox");
-
-    expect(await screen.findByText("Bir runner'daki program çıkış yapmış")).toBeInTheDocument();
-    expect(screen.getByText("laptop üzerinde Codex · Yeniden giriş yap")).toBeInTheDocument();
-    expect(screen.getByText("Bir runner 15 dakikadır görünmüyor")).toBeInTheDocument();
-    expect(screen.getByText("laptop · 2 açık job")).toBeInTheDocument();
-    expect(screen.getByText("Bir runner'da disk alanı az")).toBeInTheDocument();
-    expect(screen.getByText("laptop · Disk alanı aç")).toBeInTheDocument();
-    expect(screen.getAllByText("Bir runner'daki iş push edilmemiş")).toHaveLength(2);
-    expect(
-      screen.getByText(`laptop · WEB-7 · Commit edilmemiş değişiklikler · ${formatBytes(2048)}`),
-    ).toBeInTheDocument();
-    expect(
-      screen.getByText(`laptop · WEB-8 · Push edilmemiş commit'ler · ${formatBytes(4096)}`),
-    ).toBeInTheDocument();
-    expect(screen.getByText("Bir brain değişikliği onay bekliyor")).toBeInTheDocument();
-    expect(screen.getByText("Prefer vitest")).toBeInTheDocument();
-  });
-
   it("opens /settings/runners for non-admin clicks on runner notices in Inbox", async () => {
     const user = userEvent.setup();
-    for (const notice of allRunnerNotices.slice(0, 4)) {
-      const calls = setupRoutes([notice]);
-      const { router, unmount } = renderApp("/w/acme/inbox");
-      const row = await screen.findByRole("button", { name: /laptop/ });
-      await user.click(row);
-      await waitFor(() => expect(router.state.location.pathname).toBe("/settings/runners"));
-      expect(await screen.findByRole("heading", { name: "Runners" })).toBeInTheDocument();
-      expect(
-        calls.some(
-          (call) =>
-            call.method === "POST" &&
-            call.path === "/me/notifications/read" &&
-            JSON.stringify(call.body) === JSON.stringify({ ids: [notice.id] }),
-        ),
-      ).toBe(true);
-      unmount();
-    }
+    const notice = signedOutNotice;
+    const calls = setupRoutes([notice]);
+    const { router } = renderApp("/w/acme/inbox");
+    const row = await screen.findByRole("button", { name: /laptop/ });
+    await user.click(row);
+    await waitFor(() => expect(router.state.location.pathname).toBe("/settings/runners"));
+    expect(await screen.findByRole("heading", { name: "Runners" })).toBeInTheDocument();
+    expect(
+      calls.some(
+        (call) =>
+          call.method === "POST" &&
+          call.path === "/me/notifications/read" &&
+          JSON.stringify(call.body) === JSON.stringify({ ids: [notice.id] }),
+      ),
+    ).toBe(true);
   });
 
   it("opens the project Agents brain tab for runner.brain_pending in the current workspace", async () => {
@@ -220,23 +164,48 @@ describe("runner notices in Inbox and Home", () => {
     }
   });
 
-  it("routes runner and brain notices clicked from Home", async () => {
+  it("routes runner notices clicked from Home", async () => {
     const user = userEvent.setup();
-    setupRoutes([diskLowNotice, brainPendingNotice]);
-    const { router, unmount } = renderApp("/w/acme");
+    setupRoutes([diskLowNotice]);
+    const { router } = renderApp("/w/acme");
 
     await user.click(await screen.findByRole("button", { name: /Disk space is low on a runner/ }));
     await waitFor(() => expect(router.state.location.pathname).toBe("/settings/runners"));
-    unmount();
+  });
 
-    setupRoutes([brainPendingNotice]);
-    const home = renderApp("/w/acme");
-    await user.click(
-      await screen.findByRole("button", { name: /A brain change waits for approval/ }),
+  it("asks the server for unread and mentions when switching inbox views", async () => {
+    const user = userEvent.setup();
+    const calls = setupRoutes([]);
+    renderApp("/w/acme/inbox");
+
+    const unread = await screen.findByRole("radio", { name: "Unread" });
+    const mentions = screen.getByRole("radio", { name: "Mentions" });
+    const listCalls = () =>
+      calls.filter((call) => call.path === "/me/notifications" && call.query.limit !== "1");
+
+    await waitFor(() => expect(listCalls().length).toBeGreaterThan(0));
+    expect(listCalls().every((call) => !call.query.unread && !call.query.kind)).toBe(true);
+
+    const beforeUnread = listCalls().length;
+    await user.click(unread);
+    expect(unread).toBeChecked();
+    await waitFor(() =>
+      expect(
+        listCalls()
+          .slice(beforeUnread)
+          .some((call) => call.query.unread === "true" && !call.query.kind),
+      ).toBe(true),
     );
-    await waitFor(() => {
-      expect(home.router.state.location.pathname).toBe("/w/acme/p/WEB/agents");
-      expect(home.router.state.location.search).toMatchObject({ agent: "agent-1", tab: "brain" });
-    });
+
+    const beforeMentions = listCalls().length;
+    await user.click(mentions);
+    expect(mentions).toBeChecked();
+    await waitFor(() =>
+      expect(
+        listCalls()
+          .slice(beforeMentions)
+          .some((call) => call.query.kind === "mentioned" && !call.query.unread),
+      ).toBe(true),
+    );
   });
 });

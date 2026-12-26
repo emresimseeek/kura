@@ -19,7 +19,6 @@ const (
 	MaxSearchWordRunes = 40
 
 	longFuzzyRunes     = 8 // 4..7 letters allow edit distance 1; 8+ allow 2
-	searchWordLockID   = 727373
 	wordInsertBatch    = 500
 	wordMergeThreshold = 1024
 )
@@ -410,7 +409,7 @@ func (q *Q) LockSearchWords(ctx context.Context) error {
 	if q.Dialect == SQLite {
 		return nil
 	}
-	return q.Exec(ctx, `SELECT pg_advisory_xact_lock(?)`, searchWordLockID)
+	return q.Exec(ctx, `SELECT pg_advisory_xact_lock(?)`, searchWordLockKey)
 }
 
 // AddSearchWords inserts normalized words into search_words, ignoring existing
@@ -497,10 +496,6 @@ func (q *Q) recordDocWords(ctx context.Context, title, body string) error {
 	}
 	if q.before == nil {
 		return q.flushSearchWords(ctx)
-	}
-	if !q.searchWordsQueued {
-		q.searchWordsQueued = true
-		return q.BeforeCommit(func() error { return q.flushSearchWords(ctx) })
 	}
 	return nil
 }

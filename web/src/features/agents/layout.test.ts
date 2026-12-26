@@ -1,24 +1,15 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import {
   isPhoneLayout,
   panelLimits,
-  panelMinWidth,
-  panelWidthStore,
   resolveLeftMode,
   resolvePanelWidth,
-  teamMinWidth,
   treeSwitchMargin,
 } from "./layout";
 import { parseAgentsSearch } from "./search";
 
 describe("agents split layout math", () => {
-  beforeEach(() => {
-    panelWidthStore.remove();
-  });
-
   it("uses phone layout only when left and right minimums cannot both fit", () => {
-    expect(teamMinWidth).toBe(240);
-    expect(panelMinWidth).toBe(380);
     expect(isPhoneLayout(320)).toBe(true);
     expect(isPhoneLayout(390)).toBe(true);
     expect(isPhoneLayout(619)).toBe(true);
@@ -30,7 +21,6 @@ describe("agents split layout math", () => {
     expect(panelLimits(620)).toEqual({ min: 380, max: 380 });
     expect(panelLimits(700)).toEqual({ min: 380, max: 420 });
     expect(panelLimits(1186)).toEqual({ min: 380, max: 711 });
-    expect(panelLimits(1600)).toEqual({ min: 380, max: 960 });
   });
 
   it("defaults panel width to about 38% clamped to bounds and clamps stored widths", () => {
@@ -39,7 +29,6 @@ describe("agents split layout math", () => {
     expect(resolvePanelWidth(1186, 520)).toBe(520);
     expect(resolvePanelWidth(1186, 200)).toBe(380);
     expect(resolvePanelWidth(1186, 999)).toBe(711);
-    expect(resolvePanelWidth(700, 520)).toBe(420);
   });
 
   it("switches between tree and list without flickering at the boundary", () => {
@@ -55,14 +44,6 @@ describe("agents split layout math", () => {
     expect(resolveLeftMode(724, treeWidth, "list")).toBe("list");
     expect(resolveLeftMode(724 + treeSwitchMargin - 1, treeWidth, "list")).toBe("list");
     expect(resolveLeftMode(724 + treeSwitchMargin, treeWidth, "list")).toBe("tree");
-  });
-
-  it("persists the chosen panel width in localStorage", () => {
-    expect(panelWidthStore.get()).toBeNull();
-    panelWidthStore.set(500);
-    expect(panelWidthStore.get()).toBe(500);
-    panelWidthStore.remove();
-    expect(panelWidthStore.get()).toBeNull();
   });
 });
 

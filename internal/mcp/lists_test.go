@@ -228,6 +228,8 @@ func TestMarkNotificationsReadThroughTools(t *testing.T) {
 		}
 		claude := dial("claude-code")
 		codex := dial("codex-mcp-client")
+		uses(t, claude)("mark_notifications_read", map[string]any{"all": true}, true)
+		uses(t, codex)("mark_notifications_read", map[string]any{"all": true}, true)
 		cName := claude.whoami().Name
 		xName := codex.whoami().Name
 		var cID, xID string
@@ -349,9 +351,9 @@ func TestSearchTotalCapAndCut(t *testing.T) {
 				to := min(from+batch, totalRows)
 				var ib, sb strings.Builder
 				ib.WriteString(`INSERT INTO issues (id, project_id, number, type_id, status_id, title, description, priority, rank, revision, created_at, updated_at) VALUES `)
-				sb.WriteString(`INSERT INTO search_documents (kind, id, workspace_id, project_id, issue_id, page_id, title, body) VALUES `)
+				sb.WriteString(`INSERT INTO search_documents (kind, id, workspace_id, project_id, issue_id, page_id, title, body, sort_at) VALUES `)
 				iArgs := make([]any, 0, (to-from)*12)
-				sArgs := make([]any, 0, (to-from)*8)
+				sArgs := make([]any, 0, (to-from)*9)
 				for i := from; i < to; i++ {
 					if i > from {
 						ib.WriteByte(',')
@@ -360,8 +362,8 @@ func TestSearchTotalCapAndCut(t *testing.T) {
 					id := fmt.Sprintf("cw-%05d", i)
 					ib.WriteString(`(?,?,?,?,?,?,?,?,?,?,?,?)`)
 					iArgs = append(iArgs, id, w.p.ID, 100+i, taskType, todo, "Routine", "capwalk", "none", fmt.Sprintf("z%05d", i), 1, 100+i, 100+i)
-					sb.WriteString(`(?,?,?,?,?,?,?,?)`)
-					sArgs = append(sArgs, "issue", id, w.ws, w.p.ID, id, nil, "routine", "capwalk")
+					sb.WriteString(`(?,?,?,?,?,?,?,?,?)`)
+					sArgs = append(sArgs, "issue", id, w.ws, w.p.ID, id, nil, "routine", "capwalk", 100+i)
 				}
 				if err := q.Exec(ctx, ib.String(), iArgs...); err != nil {
 					return err

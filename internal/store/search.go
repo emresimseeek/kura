@@ -98,6 +98,8 @@ type SearchDoc struct {
 	Kind, ID, WorkspaceID      string
 	ProjectID, IssueID, PageID *string
 	Title, Body                string
+	// SortAt is the last text change time in Unix milliseconds; defaults to Now().
+	SortAt int64
 }
 
 // maxSearchBody keeps one document below PostgreSQL's tsvector size limit.
@@ -108,11 +110,65 @@ func (q *Q) IndexDoc(ctx context.Context, d SearchDoc) error {
 	if len(body) > maxSearchBody {
 		body = strings.ToValidUTF8(body[:maxSearchBody], "")
 	}
-	if err := q.Exec(ctx, `INSERT INTO search_documents (kind, id, workspace_id, project_id, issue_id, page_id, title, body)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-		ON CONFLICT (kind, id) DO UPDATE SET workspace_id = excluded.workspace_id, project_id = excluded.project_id,
-			title = excluded.title, body = excluded.body`,
-		d.Kind, d.ID, d.WorkspaceID, d.ProjectID, d.IssueID, d.PageID, title, body); err != nil {
+	sortAt := d.SortAt
+	if sortAt <= 0 {
+		sortAt = Now()
+	}
+	if q.Dialect == Postgres {
+		if err := q.Exec(ctx, `INSERT INTO search_documents (kind, id, workspace_id, project_id, issue_id, page_id, title, body, sort_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+			ON CONFLICT (kind, id) DO UPDATE SET
+				workspace_id = excluded.workspace_id,
+				project_id = excluded.project_id,
+				sort_at = CASE WHEN search_documents.title <> excluded.title OR search_documents.body <> excluded.body
+					THEN excluded.sort_at ELSE search_documents.sort_at END,
+				title = excluded.title,
+				body = excluded.body
+			WHERE search_documents.workspace_id <> excluded.workspace_id
+				OR search_documents.project_id IS DISTINCT FROM excluded.project_id
+				OR search_documents.title <> excluded.title
+				OR search_documents.body <> excluded.body`,
+			d.Kind, d.ID, d.WorkspaceID, d.ProjectID, d.IssueID, d.PageID, title, body, sortAt); err != nil {
+			return err
+		}
+		return q.recordDocWords(ctx, title, body)
+	}
+	// On SQLite, replace the row only when title or body changes so it gets a
+	// new highest seq (FTS5 rowid). Metadata-only updates keep seq and sort_at
+	// and skip the title/body FTS5 update trigger.
+	var existing struct {
+		WorkspaceID string  `db:"workspace_id"`
+		ProjectID   *string `db:"project_id"`
+		Title       string  `db:"title"`
+		Body        string  `db:"body"`
+	}
+	err := q.Get(ctx, &existing, `SELECT workspace_id, project_id, title, body FROM search_documents WHERE kind = ? AND id = ?`, d.Kind, d.ID)
+	if NotFound(err) {
+		if err := q.Exec(ctx, `INSERT INTO search_documents (kind, id, workspace_id, project_id, issue_id, page_id, title, body, sort_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			d.Kind, d.ID, d.WorkspaceID, d.ProjectID, d.IssueID, d.PageID, title, body, sortAt); err != nil {
+			return err
+		}
+		return q.recordDocWords(ctx, title, body)
+	}
+	if err != nil {
+		return err
+	}
+	if existing.Title == title && existing.Body == body {
+		sameProject := (existing.ProjectID == nil && d.ProjectID == nil) ||
+			(existing.ProjectID != nil && d.ProjectID != nil && *existing.ProjectID == *d.ProjectID)
+		if existing.WorkspaceID == d.WorkspaceID && sameProject {
+			return nil
+		}
+		return q.Exec(ctx, `UPDATE search_documents SET workspace_id = ?, project_id = ? WHERE kind = ? AND id = ?`,
+			d.WorkspaceID, d.ProjectID, d.Kind, d.ID)
+	}
+	if err := q.Exec(ctx, `DELETE FROM search_documents WHERE kind = ? AND id = ?`, d.Kind, d.ID); err != nil {
+		return err
+	}
+	if err := q.Exec(ctx, `INSERT INTO search_documents (kind, id, workspace_id, project_id, issue_id, page_id, title, body, sort_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		d.Kind, d.ID, d.WorkspaceID, d.ProjectID, d.IssueID, d.PageID, title, body, sortAt); err != nil {
 		return err
 	}
 	return q.recordDocWords(ctx, title, body)

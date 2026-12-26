@@ -101,7 +101,8 @@ func (db *DB) knownVersion(version string) error {
 	return nil
 }
 
-// columns leaves out generated ones, which the database fills itself.
+// columns leaves out generated ones and SQLite's internal search_documents.seq
+// so dumps match across both databases.
 func (q *Q) columns(ctx context.Context, name string) ([]string, error) {
 	query := `SELECT name FROM pragma_table_info(?) ORDER BY cid`
 	if q.Dialect == Postgres {
@@ -110,7 +111,13 @@ func (q *Q) columns(ctx context.Context, name string) ([]string, error) {
 	}
 	var out []string
 	err := q.Select(ctx, &out, query, name)
-	return out, err
+	if err != nil {
+		return nil, err
+	}
+	if q.Dialect == SQLite && name == "search_documents" {
+		out = slices.DeleteFunc(out, func(col string) bool { return col == "seq" })
+	}
+	return out, nil
 }
 
 // Dump writes all rows as they were at one moment.
@@ -165,7 +172,12 @@ func (db *DB) CountedDump(ctx context.Context, w io.Writer) (map[string]int64, e
 }
 
 func dumpRows(ctx context.Context, q *Q, out *json.Encoder, name string, columns []string) error {
-	rows, err := q.x.QueryxContext(ctx, "SELECT "+strings.Join(columns, ", ")+" FROM "+name)
+	query := "SELECT " + strings.Join(columns, ", ") + " FROM " + name
+	// Dump search_documents in last-text-change order so loading into SQLite assigns seq in the same order.
+	if name == "search_documents" && slices.Contains(columns, "sort_at") {
+		query += " ORDER BY sort_at, kind, id"
+	}
+	rows, err := q.x.QueryxContext(ctx, query)
 	if err != nil {
 		return err
 	}

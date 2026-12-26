@@ -238,3 +238,38 @@ func TestSearchWordsDumpAndLoad(t *testing.T) {
 		}
 	})
 }
+
+// TestSearchWordsWriteWhileJobsLockHeld ensures search_words uses a distinct
+// PostgreSQL advisory lock key from TryJobsLock (727373).
+func TestSearchWordsWriteWhileJobsLockHeld(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	db := storetest.Empty(t, store.Postgres)
+	if err := db.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	lock, err := db.TryJobsLock(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lock == nil {
+		t.Fatal("expected TryJobsLock to succeed")
+	}
+	defer lock.Release()
+
+	if err := db.Q().Insert(ctx, "workspaces", "id, slug, name, created_at, updated_at", "w", "w", "W", 1, 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Tx(ctx, func(q *store.Q) error {
+		return q.IndexDoc(ctx, store.SearchDoc{Kind: "issue", ID: "jl1", WorkspaceID: "w", Title: "locksafeunique"})
+	}); err != nil {
+		t.Fatalf("writing new search word while jobs lock is held failed: %v", err)
+	}
+	snap, err := db.SyncSearchWords(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d1, _ := snap.FuzzyMatches("locksafeuniqu", nil); !slices.Equal(d1, []string{"locksafeunique"}) {
+		t.Fatalf("expected locksafeunique in snapshot, got %v", d1)
+	}
+}

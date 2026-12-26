@@ -44,8 +44,16 @@ func (m *Manager) snapshotIndexPath(repoName, worktreeKey string) (string, error
 	return p, nil
 }
 
-// RemoveSnapshotIndex deletes the cached snapshot index for (repoName, worktreeKey).
+// RemoveSnapshotIndex deletes the cached snapshot index and any stale index lock
+// for (repoName, worktreeKey).
 func (m *Manager) RemoveSnapshotIndex(repoName, worktreeKey string) {
+	if repoName == "" || worktreeKey == "" {
+		return
+	}
+	if ValidateRepoName(repoName) == nil {
+		unlock := m.lockRepo(repoName)
+		defer unlock()
+	}
 	m.removeSnapshotIndex(repoName, worktreeKey)
 }
 
@@ -54,7 +62,27 @@ func (m *Manager) removeSnapshotIndex(repoName, worktreeKey string) {
 		return
 	}
 	sum := sha256.Sum256([]byte(repoName + "\x00" + worktreeKey))
-	_ = os.Remove(filepath.Join(m.SyncDir, "snap-idx", hex.EncodeToString(sum[:])+".idx"))
+	base := filepath.Join(m.SyncDir, "snap-idx", hex.EncodeToString(sum[:])+".idx")
+	_ = os.Remove(base)
+	_ = os.Remove(base + ".lock")
+}
+
+func removeStaleSnapshotIndexLock(idxFile string) error {
+	lockPath := idxFile + ".lock"
+	st, err := os.Lstat(lockPath)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if st.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("%w: snapshot index lock is a symlink", ErrTamperedWorktree)
+	}
+	if err := os.Remove(lockPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
 }
 
 // SnapshotWorktree stages non-ignored files from worktreeKey using the runner's
@@ -87,6 +115,10 @@ func (m *Manager) SnapshotWorktree(ctx context.Context, repoName, worktreeKey st
 	}
 	idxFile, err := m.snapshotIndexPath(repoName, worktreeKey)
 	if err != nil {
+		return "", nil, err
+	}
+	// Because repo-op is held across processes, any leftover .lock file is stale.
+	if err := removeStaleSnapshotIndexLock(idxFile); err != nil {
 		return "", nil, err
 	}
 
@@ -122,8 +154,11 @@ func (m *Manager) SnapshotWorktree(ctx context.Context, repoName, worktreeKey st
 
 	treeOID, err := stage()
 	if err != nil {
-		// Retry once from a clean index in case a previous run left it corrupt.
+		// Retry once from a clean index in case a previous run left it corrupt or locked.
 		_ = os.Remove(idxFile)
+		if rmErr := removeStaleSnapshotIndexLock(idxFile); rmErr != nil {
+			return "", nil, rmErr
+		}
 		treeOID, err = stage()
 		if err != nil {
 			return "", nil, err

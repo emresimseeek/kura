@@ -495,6 +495,14 @@ export const agents = {
   "runners.empty": "Connect a runner on your computer or container to run agents.",
   "runners.meta": "{details}, {state}, {running} of {max} jobs running",
   "runners.metaOffline": "{details}, {state}, away since {when}",
+  "runners.finishing": {
+    one: "Old process ({version}) is finishing {count} job",
+    other: "Old process ({version}) is finishing {count} jobs",
+  },
+  "runners.finishingNoVersion": {
+    one: "Old process is finishing {count} job",
+    other: "Old process is finishing {count} jobs",
+  },
   "runners.kind.container": "Container",
   "runners.kind.home": "Own computer",
   "runners.noOuterWall.darwin":

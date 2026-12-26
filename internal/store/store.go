@@ -33,8 +33,9 @@ func init() { sqlx.BindDriver("sqlite", sqlx.QUESTION) }
 
 // DB is a connection pool. Queries use ? placeholders on both databases.
 type DB struct {
-	x       *sqlx.DB
-	Dialect Dialect
+	x        *sqlx.DB
+	pgConfig *pgx.ConnConfig
+	Dialect  Dialect
 	// Path is the database file, empty for PostgreSQL.
 	Path  string
 	words *wordIndex
@@ -82,7 +83,7 @@ func Open(ctx context.Context, databaseURL, dataDir string) (*DB, error) {
 		x.Close()
 		return nil, fmt.Errorf("connect to postgres: %w", err)
 	}
-	return &DB{x: x, Dialect: Postgres, words: newWordIndex()}, nil
+	return &DB{x: x, pgConfig: c, Dialect: Postgres, words: newWordIndex()}, nil
 }
 
 // maybeClosed reports whether a connection from the pool should be asked before
@@ -159,10 +160,9 @@ type Q struct {
 	before  *[]func() error
 	after   *[]func()
 	// What Collect was given in this transaction, and who gets it.
-	collected         []any
-	handle            func([]any) error
-	searchWords       map[string]struct{}
-	searchWordsQueued bool
+	collected   []any
+	handle      func([]any) error
+	searchWords map[string]struct{}
 }
 
 func (db *DB) Q() *Q { return &Q{x: db.x, db: db, Dialect: db.Dialect} }
@@ -190,6 +190,11 @@ func (db *DB) Tx(ctx context.Context, fn func(q *Q) error) error {
 		if err := f(); err != nil {
 			return err
 		}
+	}
+	// Flush new search words after all BeforeCommit hooks and immediately before
+	// Commit so searchWordLockKey is never held while waiting on row locks.
+	if err := q.flushSearchWords(ctx); err != nil {
+		return err
 	}
 	if err := tx.Commit(); err != nil {
 		return err

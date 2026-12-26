@@ -20,6 +20,7 @@ func TestSearchTolerantEndingsTyposAndOrder(t *testing.T) {
 		// and highlights the exact word found (never surumsuz).
 		exactDoc := e.issue("Old note", IssueInput{Description: ptr("Exact surumleri mention."), StatusID: ptr(done)})
 		e.sql(`UPDATE issues SET updated_at = 10 WHERE id = ?`, exactDoc.ID)
+		e.sql(`UPDATE search_documents SET sort_at = 10 WHERE kind = 'issue' AND id = ?`, exactDoc.ID)
 		pLong := e.issue("Surumler guide", IssueInput{Description: ptr("Details with surumler."), StatusID: ptr(todo)})
 		pMid := e.issue("Release note", IssueInput{Description: ptr("Contains surum and surumsuz."), StatusID: ptr(todo)})
 		pShort := e.issue("Suru topic", IssueInput{Description: ptr("Short prefix suru."), StatusID: ptr(todo)})
@@ -74,7 +75,9 @@ func TestSearchTolerantEndingsTyposAndOrder(t *testing.T) {
 		d1 := e.issue("One edit", IssueInput{Description: ptr("Value is kalemlikx today."), StatusID: ptr(done)})
 		d2 := e.issue("Two edits", IssueInput{Description: ptr("Value is kaxemlxk today."), StatusID: ptr(todo)})
 		e.sql(`UPDATE issues SET updated_at = 1 WHERE id = ?`, d1.ID)
+		e.sql(`UPDATE search_documents SET sort_at = 1 WHERE kind = 'issue' AND id = ?`, d1.ID)
 		e.sql(`UPDATE issues SET updated_at = 999999 WHERE id = ?`, d2.ID)
+		e.sql(`UPDATE search_documents SET sort_at = 999999 WHERE kind = 'issue' AND id = ?`, d2.ID)
 		if hits := must(e.Search(ctx, e.owner, e.ws.ID, SearchInput{Q: "kalemlik"}))(t); len(hits) != 2 || hits[0].ID != d1.ID || hits[1].ID != d2.ID {
 			t.Fatalf("distance 1 must precede distance 2: %+v", hits)
 		}

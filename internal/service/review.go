@@ -759,7 +759,7 @@ func (s *Service) wakeAuthorForChanges(ctx context.Context, q *store.Q, p Projec
 			if err != nil {
 				return err
 			}
-			if err := q.Exec(ctx, `UPDATE agent_jobs SET state = 'queued', reason = ?, wait_cause = '', detail = ?, branch = ?, head_sha = ?, handed_at = NULL, handed_seq = 0, not_before = NULL, started_at = NULL, ended_at = NULL, interrupts = 0 WHERE id = ?`,
+			if err := q.Exec(ctx, `UPDATE agent_jobs SET state = 'queued', reason = ?, wait_cause = '', detail = ?, branch = ?, head_sha = ?, instance = '', handed_at = NULL, handed_seq = 0, not_before = NULL, started_at = NULL, ended_at = NULL, interrupts = 0 WHERE id = ?`,
 				jobReasonReviewChanges, waitDetail, branch, headSHA, open[0].ID); err != nil {
 				return err
 			}
