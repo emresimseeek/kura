@@ -10,6 +10,10 @@ All notable changes are listed here. The format follows
 
 - New **Conversations** page (`/w/$slug/conversations`) brings questions, plans, and agent-to-agent messages together in one split view with **Waiting for you**, **Waiting for an answer**, and **Finished** tabs, project/person filters, cursor pagination, keyboard shortcuts (`J`/`K` and `1`–`4`), draft preservation, and live updates. Adds `GET /workspaces/{id}/conversations`, `GET /conversations/{id}`, and MCP tool `list_conversations`.
 
+### Changed
+
+- Known MCP programs now receive their own agent name on their first call of a tool that writes or deletes (with a writable key) instead of on read-only calls such as `whoami`. Connection tests and read-only calls work as the agent itself until then, and programs that already have a name keep signing with it on reads too.
+
 ## [2.3.0] - 2026-12-26
 
 ### Added

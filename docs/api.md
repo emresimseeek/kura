@@ -436,7 +436,7 @@ about itself, so it proves nothing and gives no right.
   key, holds nothing but the name and version of the program, and no session is kept. A program that Kura does not know, such as a script,
   works as the agent, unless it got a name before 1.9.1. So does everything that comes over this API.
 - A name is an account of kind `agent` whose `program_of` is the agent that the key belongs to. It is made at the first call
-  of a tool, not when a program connects, in every workspace of the agent. It is
+  of a tool that writes or deletes (with a key that may write), not when a program connects or only reads, in every workspace of the agent. Once made, the program signs with that name on reads too. It is
   the usual name of the program, such as "Codex", or "Codex · Agent" where somebody has that name already.
 - The first program gets no account. It works as the agent, with all that is there: the one that the agent is named after, else the one with the
   most calls in the last 30 days, else the first one that comes. This is decided once. When another one gets its name, the open issues of the agent that this
