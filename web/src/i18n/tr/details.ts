@@ -568,4 +568,6 @@ export const details: Record<string, string> = {
   "Cannot ask back and pass on at the same time":
     "Geri sorma ve bir kişiye aktarma aynı anda yapılamaz",
   "user_id and item are required": "user_id ve item gerekli",
+  "Branch cannot be empty or the default branch": "Branch boş ya da default branch olamaz",
+  "wait_seconds must be between 0 and 25": "wait_seconds 0 ile 25 arasında olmalı",
 };
