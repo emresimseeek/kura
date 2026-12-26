@@ -1670,6 +1670,7 @@ func TestPublicRepoNeutralBranchEndToEnd(t *testing.T) {
 		if err := e.DB.Q().Get(ctx, &pRow, `SELECT * FROM projects WHERE id = ?`, e.p.ID); err != nil {
 			t.Fatal(err)
 		}
+		pRow.AgentsMergeReviewed = false
 		is1Row := must(loadIssue(ctx, e.DB.Q(), is1.ID))(t)
 		mergeable := true
 		for _, badBranch := range []string{"main", rj2.Repo.Branch, "feat/invented"} {
@@ -1678,7 +1679,7 @@ func TestPublicRepoNeutralBranchEndToEnd(t *testing.T) {
 				Mergeable:      &mergeable,
 				MergeableState: "clean",
 			}
-			ok, _, _, err := e.checkPullMergeConditions(ctx, e.DB.Q(), pRow, is1Row, repoID, "main", badPR, true, true, true)
+			ok, _, _, err := e.checkPullMergeConditions(ctx, e.DB.Q(), pRow, is1Row, repoID, "main", badPR, true, true, true, "")
 			if err != nil || ok {
 				t.Fatalf("expected merge check to refuse branch %q (ok=%v err=%v)", badBranch, ok, err)
 			}
@@ -1688,7 +1689,7 @@ func TestPublicRepoNeutralBranchEndToEnd(t *testing.T) {
 			Mergeable:      &mergeable,
 			MergeableState: "clean",
 		}
-		if ok, reason, _, err := e.checkPullMergeConditions(ctx, e.DB.Q(), pRow, is1Row, repoID, "main", goodPR, true, true, true); err != nil || !ok {
+		if ok, reason, _, err := e.checkPullMergeConditions(ctx, e.DB.Q(), pRow, is1Row, repoID, "main", goodPR, true, true, true, ""); err != nil || !ok {
 			t.Fatalf("expected merge check to accept neutral branch %q: ok=%v reason=%q err=%v", rj1.Repo.Branch, ok, reason, err)
 		}
 
