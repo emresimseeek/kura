@@ -284,6 +284,42 @@ func TestWakeHookScriptProcessesAndSafety(t *testing.T) {
 		t.Fatalf("unexpected check Stop output: %q", ccOut.String())
 	}
 
+	// Verify the python3 fallback emits the same compact JSON when jq is absent from PATH.
+	if _, err := exec.LookPath("python3"); err == nil {
+		noJQDir := t.TempDir()
+		for _, tool := range []string{"curl", "python3", "stat", "uname", "tr", "cat", "mkdir", "chmod", "mktemp", "rm", "mv", "git", "sh"} {
+			if p, err := exec.LookPath(tool); err == nil {
+				if err := os.Symlink(p, filepath.Join(noJQDir, tool)); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		runNoJQ := func(event, sessionID string) string {
+			t.Helper()
+			c := exec.Command("sh", script, "check")
+			c.Env = []string{"HOME=" + wakeDir, "KURA_WAKE_DIR=" + wakeDir, "PATH=" + noJQDir}
+			input, _ := json.Marshal(map[string]any{
+				"session_id":      sessionID,
+				"cwd":             repoDir,
+				"hook_event_name": event,
+			})
+			c.Stdin = bytes.NewReader(input)
+			out, err := c.Output()
+			if err != nil {
+				t.Fatalf("no-jq check %s failed: %v", event, err)
+			}
+			return string(out)
+		}
+		stopOut := runNoJQ("Stop", "sess-check-py")
+		if !strings.Contains(stopOut, `"decision":"block"`) || !strings.Contains(stopOut, "NOVA-12") {
+			t.Fatalf("unexpected python3 fallback Stop output: %q", stopOut)
+		}
+		promptOut := runNoJQ("UserPromptSubmit", "sess-check-py-prompt")
+		if !strings.Contains(promptOut, `"hookSpecificOutput":{"hookEventName":"UserPromptSubmit","additionalContext":`) || !strings.Contains(promptOut, "NOVA-12") {
+			t.Fatalf("unexpected python3 fallback UserPromptSubmit output: %q", promptOut)
+		}
+	}
+
 	// 4. Ended key (401) exits 0 silently without retrying.
 	mu.Lock()
 	mode = "401"
