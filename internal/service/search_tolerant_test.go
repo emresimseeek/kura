@@ -2,6 +2,7 @@ package service
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"slices"
 	"strings"
@@ -261,6 +262,76 @@ func TestSearchWordsBackfillAndImport(t *testing.T) {
 			if len(hits) != 1 {
 				t.Errorf("imported search %q got %d hits (%+v), want 1", typo, len(hits), hits)
 			}
+		}
+	})
+}
+
+func TestSearchTwelveWordsManyNeighborsBoundedBatches(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		secret := e.project("Secret", "SEC")
+		limited := e.join("Lina Limited", "member", e.p.ID)
+
+		bases := []string{
+			"brackwra", "creckwra", "dreckwra", "fleckwra",
+			"gleckwra", "greckwra", "pleckwra", "preckwra",
+			"steckwra", "treckwra", "brickwra", "crickwra",
+		}
+		makeNeighbors := func(base string, count int) []string {
+			out := make([]string, 0, count)
+			for pos := 0; pos < len(base) && len(out) < count; pos++ {
+				for ch := byte('a'); ch <= 'z' && len(out) < count; ch++ {
+					if ch == base[pos] {
+						continue
+					}
+					b := []byte(base)
+					b[pos] = ch
+					out = append(out, string(b))
+				}
+			}
+			return out
+		}
+		// One readable document matches the last neighbor of each of the 12 words.
+		var targetWords []string
+		for _, base := range bases {
+			n := makeNeighbors(base, 5)
+			targetWords = append(targetWords, n[len(n)-1])
+		}
+		target := e.issue("Twelve target", IssueInput{Description: ptr(strings.Join(targetWords, " "))})
+
+		addCrowd := func(perWord int) {
+			var words []string
+			for _, base := range bases {
+				words = append(words, makeNeighbors(base, perWord)...)
+			}
+			must(e.CreateIssue(ctx, e.owner, secret.ID, IssueInput{
+				Title:       ptr(fmt.Sprintf("Crowd %d", perWord)),
+				Description: ptr(strings.Join(words, " ")),
+			}))(t)
+		}
+		query := strings.Join(bases, " ")
+		runCounted := func() (SearchList, int) {
+			batches := 0
+			c := context.WithValue(ctx, searchBatchCounterKey{}, &batches)
+			res := must(e.SearchPage(c, limited, e.ws.ID, SearchInput{Q: query}, 50, 0))(t)
+			return res, batches
+		}
+
+		addCrowd(5)
+		smallRes, smallBatches := runCounted()
+		if smallBatches > 4 || len(smallRes.Items) != 1 || smallRes.Items[0].ID != target.ID {
+			t.Fatalf("small crowd: batches=%d items=%+v (want <=4 and only %s)", smallBatches, smallRes.Items, target.ID)
+		}
+
+		// Growing from 5 to 60 neighbors per word (720 terms across 12 groups) must
+		// not increase the number of query batches.
+		addCrowd(60)
+		bigRes, bigBatches := runCounted()
+		if bigBatches != smallBatches {
+			t.Fatalf("batch count grew with candidate count: small=%d big=%d", smallBatches, bigBatches)
+		}
+		if len(bigRes.Items) != 1 || bigRes.Items[0].ID != target.ID {
+			t.Fatalf("big crowd lost target %s: %+v", target.ID, bigRes.Items)
 		}
 	})
 }

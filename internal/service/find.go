@@ -293,8 +293,15 @@ const (
 	searchTotalLimit  = 1000
 	searchCountScan   = 5000
 	tolerantThreshold = 10
-	fuzzyBatchSize    = 64
 )
+
+type searchBatchCounterKey struct{}
+
+func countSearchBatch(ctx context.Context) {
+	if n, ok := ctx.Value(searchBatchCounterKey{}).(*int); ok && n != nil {
+		*n++
+	}
+}
 
 type searchCandidate struct {
 	SearchHit
@@ -312,39 +319,6 @@ func setSearchTotal(res *SearchList, total int) {
 		return
 	}
 	res.Total, res.TotalMore = total, false
-}
-
-// titleRankGroupsSQL ranks documents matching all groups in their title (0)
-// before partial title matches (1) and text-only or comment matches (2).
-func titleRankGroupsSQL(groups []searchGroup) (string, []any) {
-	if len(groups) == 0 {
-		return "1", nil
-	}
-	parts := make([]string, len(groups))
-	var args []any
-	for i, g := range groups {
-		sub := make([]string, len(g))
-		for j, t := range g {
-			sub[j] = `(' ' || d.title || ' ') LIKE ?`
-			if t.Prefix {
-				args = append(args, "% "+t.Word+"%")
-			} else {
-				args = append(args, "% "+t.Word+" %")
-			}
-		}
-		if len(sub) == 1 {
-			parts[i] = sub[0]
-		} else {
-			parts[i] = "(" + strings.Join(sub, " OR ") + ")"
-		}
-	}
-	if len(groups) == 1 {
-		return `CASE WHEN d.kind <> 'comment' AND ` + parts[0] + ` THEN 0 ELSE 1 END`, args
-	}
-	allCond := "(" + strings.Join(parts, " AND ") + ")"
-	anyCond := "(" + strings.Join(parts, " OR ") + ")"
-	return `CASE WHEN d.kind <> 'comment' AND ` + allCond + ` THEN 0 WHEN d.kind <> 'comment' AND ` + anyCond + ` THEN 1 ELSE 2 END`,
-		slices.Concat(args, args)
 }
 
 func wordHitsSQL(words []string) (string, []any) {
@@ -755,7 +729,7 @@ func (s *Service) searchPage(ctx context.Context, a Actor, workspaceID string, i
 		exactCountNeed = max(tolerantThreshold-len(keyHits), 0)
 	}
 
-	exactBatch, err := exec.runBatch(ctx, q, exactTerms, exactGroups, nil, excluded, sqlOffset, want, false, exactCountNeed, wantTotal || (!isKeyQuery && len(keyHits) < tolerantThreshold))
+	exactBatch, err := exec.runBatch(ctx, q, exactTerms, exactTerms, nil, excluded, sqlOffset, want, false, exactCountNeed, wantTotal || (!isKeyQuery && len(keyHits) < tolerantThreshold))
 	if err != nil {
 		return res, err
 	}
@@ -972,7 +946,8 @@ type batchResult struct {
 	counted   bool
 }
 
-func (e searchExec) runBatch(ctx context.Context, q *store.Q, matchGroups [][]store.SearchTerm, rankGroups []searchGroup, orWords []string, excluded *targetSet, sqlOffset, want int, collectAll bool, countNeed int, wantCount bool) (batchResult, error) {
+func (e searchExec) runBatch(ctx context.Context, q *store.Q, matchGroups [][]store.SearchTerm, rankGroups [][]store.SearchTerm, orWords []string, excluded *targetSet, sqlOffset, want int, collectAll bool, countNeed int, wantCount bool) (batchResult, error) {
+	countSearchBatch(ctx)
 	var out batchResult
 	join, match, arg, ok := q.MatchTermsClause(matchGroups)
 	if !ok {
@@ -998,7 +973,7 @@ func (e searchExec) runBatch(ctx context.Context, q *store.Q, matchGroups [][]st
 	if err != nil {
 		return out, err
 	}
-	titleExpr, titleArgs := titleRankGroupsSQL(rankGroups)
+	titleExpr, titleArgs := q.TitleRankExpr(rankGroups)
 	matchCountExpr, matchCountArgs := wordHitsSQL(orWords)
 	selectCols := e.kindExpr + `,
 		COALESCE(i.title, pg.title) AS title,
@@ -1175,14 +1150,10 @@ func (e searchExec) fetchTargets(ctx context.Context, q *store.Q, matchGroups []
 	return pairs, nil
 }
 
-type tolerantBatch struct {
-	matchGroups [][]store.SearchTerm
-	rankGroups  []searchGroup
-	markGroups  []searchGroup
-}
-
 type tolerantTier struct {
-	batches     []tolerantBatch
+	matchGroups [][]store.SearchTerm
+	rankGroups  [][]store.SearchTerm
+	markGroups  []searchGroup
 	orWords     []string
 	prefixes    [][]string // populated when penaltySort is true
 	penaltySort bool
@@ -1204,34 +1175,6 @@ func storeTermsToGroups(terms [][]store.SearchTerm) []searchGroup {
 	return out
 }
 
-func splitTermGroups(groups [][]store.SearchTerm, maxTerms int) [][][]store.SearchTerm {
-	if len(groups) == 1 && len(groups[0]) > maxTerms {
-		var out [][][]store.SearchTerm
-		for i := 0; i < len(groups[0]); i += maxTerms {
-			end := min(i+maxTerms, len(groups[0]))
-			out = append(out, [][]store.SearchTerm{groups[0][i:end]})
-		}
-		return out
-	}
-	total := 0
-	largest, largestLen := -1, 1
-	for i, g := range groups {
-		total += len(g)
-		if len(g) > largestLen {
-			largest, largestLen = i, len(g)
-		}
-	}
-	if total <= maxTerms || largest < 0 {
-		return [][][]store.SearchTerm{groups}
-	}
-	mid := largestLen / 2
-	left := slices.Clone(groups)
-	left[largest] = groups[largest][:mid]
-	right := slices.Clone(groups)
-	right[largest] = groups[largest][mid:]
-	return append(splitTermGroups(left, maxTerms), splitTermGroups(right, maxTerms)...)
-}
-
 func buildTolerantTiers(words []string, snap *store.WordSnapshot) []tolerantTier {
 	if len(words) == 0 {
 		return nil
@@ -1250,13 +1193,11 @@ func buildTolerantTiers(words []string, snap *store.WordSnapshot) []tolerantTier
 	if hasPrefix {
 		if len(words) == 1 {
 			for _, p := range prefixes[0] {
-				g := []searchGroup{{{Word: p, Prefix: false}}}
+				mg := [][]store.SearchTerm{{{Word: p, Prefix: false}}}
 				tiers = append(tiers, tolerantTier{
-					batches: []tolerantBatch{{
-						matchGroups: groupsToStoreTerms(g),
-						rankGroups:  g,
-						markGroups:  g,
-					}},
+					matchGroups: mg,
+					rankGroups:  mg,
+					markGroups:  storeTermsToGroups(mg),
 				})
 			}
 		} else {
@@ -1269,16 +1210,17 @@ func buildTolerantTiers(words []string, snap *store.WordSnapshot) []tolerantTier
 				}
 				groups[i] = g
 			}
-			var batches []tolerantBatch
-			for _, bg := range splitTermGroups(groups, fuzzyBatchSize) {
-				sg := storeTermsToGroups(bg)
-				batches = append(batches, tolerantBatch{matchGroups: bg, rankGroups: sg, markGroups: sg})
-			}
-			tiers = append(tiers, tolerantTier{batches: batches, prefixes: prefixes, penaltySort: true})
+			tiers = append(tiers, tolerantTier{
+				matchGroups: groups,
+				rankGroups:  groups,
+				markGroups:  storeTermsToGroups(groups),
+				prefixes:    prefixes,
+				penaltySort: true,
+			})
 		}
 	}
 
-	// Tier 2: edit distance 1 (4..7 letters) then 2 (8+ letters).
+	// Tier 2: edit distance 1 (4..7 letters) then 2 (8+ letters), one query per tier.
 	d1 := make([][]string, len(words))
 	d2 := make([][]string, len(words))
 	hasD1, hasD2 := false, false
@@ -1312,12 +1254,12 @@ func buildTolerantTiers(words []string, snap *store.WordSnapshot) []tolerantTier
 			for i, c := range cands {
 				terms[i] = store.SearchTerm{Word: c, Prefix: false}
 			}
-			var batches []tolerantBatch
-			for _, bg := range splitTermGroups([][]store.SearchTerm{terms}, fuzzyBatchSize) {
-				sg := storeTermsToGroups(bg)
-				batches = append(batches, tolerantBatch{matchGroups: bg, rankGroups: sg, markGroups: sg})
-			}
-			tiers = append(tiers, tolerantTier{batches: batches})
+			mg := [][]store.SearchTerm{terms}
+			tiers = append(tiers, tolerantTier{
+				matchGroups: mg,
+				rankGroups:  mg,
+				markGroups:  storeTermsToGroups(mg),
+			})
 			return
 		}
 		groups := make([][]store.SearchTerm, len(words))
@@ -1337,12 +1279,11 @@ func buildTolerantTiers(words []string, snap *store.WordSnapshot) []tolerantTier
 			}
 			groups[i] = g
 		}
-		var batches []tolerantBatch
-		for _, bg := range splitTermGroups(groups, fuzzyBatchSize) {
-			sg := storeTermsToGroups(bg)
-			batches = append(batches, tolerantBatch{matchGroups: bg, rankGroups: sg, markGroups: sg})
-		}
-		tiers = append(tiers, tolerantTier{batches: batches})
+		tiers = append(tiers, tolerantTier{
+			matchGroups: groups,
+			rankGroups:  groups,
+			markGroups:  storeTermsToGroups(groups),
+		})
 	}
 	if hasD1 {
 		addFuzzyTier(false)
@@ -1359,12 +1300,10 @@ func buildTolerantTiers(words []string, snap *store.WordSnapshot) []tolerantTier
 		}
 		rankGroups := prefixGroups(words)
 		tiers = append(tiers, tolerantTier{
-			batches: []tolerantBatch{{
-				matchGroups: [][]store.SearchTerm{orGroup},
-				rankGroups:  rankGroups,
-				markGroups:  rankGroups,
-			}},
-			orWords: words,
+			matchGroups: [][]store.SearchTerm{orGroup},
+			rankGroups:  groupsToStoreTerms(rankGroups),
+			markGroups:  rankGroups,
+			orWords:     words,
 		})
 	}
 	return tiers
@@ -1381,9 +1320,8 @@ type tierOutcome struct {
 
 func (e searchExec) runTolerantTier(ctx context.Context, q *store.Q, tier tolerantTier, words []string, excluded *targetSet, sqlOffset, want, need int, wantCount bool) (tierOutcome, error) {
 	var out tierOutcome
-	if len(tier.batches) == 1 && !tier.penaltySort {
-		b := tier.batches[0]
-		res, err := e.runBatch(ctx, q, b.matchGroups, b.rankGroups, tier.orWords, excluded, sqlOffset, want, false, need, wantCount)
+	if !tier.penaltySort {
+		res, err := e.runBatch(ctx, q, tier.matchGroups, tier.rankGroups, tier.orWords, excluded, sqlOffset, want, false, need, wantCount)
 		if err != nil {
 			return out, err
 		}
@@ -1393,7 +1331,7 @@ func (e searchExec) runTolerantTier(ctx context.Context, q *store.Q, tier tolera
 		out.pageHits = make([]SearchHit, len(res.hits))
 		for i, c := range res.hits {
 			h := c.SearchHit
-			h.matchGroups = b.markGroups
+			h.matchGroups = tier.markGroups
 			out.pageHits[i] = h
 		}
 		if res.fastPath {
@@ -1407,7 +1345,7 @@ func (e searchExec) runTolerantTier(ctx context.Context, q *store.Q, tier tolera
 						out.excludeTargets = append(out.excludeTargets, targetPair{IssueID: c.IssueID, PageID: c.PageID})
 					}
 				} else {
-					targets, err := e.fetchTargets(ctx, q, b.matchGroups, excluded, res.total)
+					targets, err := e.fetchTargets(ctx, q, tier.matchGroups, excluded, res.total)
 					if err != nil {
 						return out, err
 					}
@@ -1417,7 +1355,7 @@ func (e searchExec) runTolerantTier(ctx context.Context, q *store.Q, tier tolera
 		} else {
 			out.available = len(res.all)
 			if res.total < need && len(res.all) < res.total {
-				targets, err := e.fetchTargets(ctx, q, b.matchGroups, excluded, res.total)
+				targets, err := e.fetchTargets(ctx, q, tier.matchGroups, excluded, res.total)
 				if err != nil {
 					return out, err
 				}
@@ -1431,74 +1369,58 @@ func (e searchExec) runTolerantTier(ctx context.Context, q *store.Q, tier tolera
 		return out, nil
 	}
 
-	// Multiple batches (or multi-word prefix penalty scoring): collect readable
-	// candidates from every batch so no private-word batch pushes out a readable one.
-	var allRaw []searchCandidate
-	type overflowBatch struct {
-		matchGroups [][]store.SearchTerm
-		streamFirst bool
+	// Multi-word prefix tier: single query, then rank longest matched prefixes first.
+	res, err := e.runBatch(ctx, q, tier.matchGroups, tier.rankGroups, tier.orWords, excluded, 0, 0, true, need, false)
+	if err != nil {
+		return out, err
 	}
-	var overflow []overflowBatch
-	for _, b := range tier.batches {
-		if err := ctx.Err(); err != nil {
-			return out, err
-		}
-		res, err := e.runBatch(ctx, q, b.matchGroups, b.rankGroups, tier.orWords, excluded, 0, 0, true, need, false)
-		if err != nil {
-			return out, err
-		}
-		for i := range res.all {
-			res.all[i].matchGroups = b.markGroups
-		}
-		allRaw = append(allRaw, res.all...)
-		if res.walkFull {
-			out.walkFull = true
-			overflow = append(overflow, overflowBatch{matchGroups: b.matchGroups, streamFirst: true})
-		} else if res.truncated {
-			overflow = append(overflow, overflowBatch{matchGroups: b.matchGroups, streamFirst: false})
-		}
-	}
-	if len(allRaw) == 0 {
+	if len(res.all) == 0 {
 		return out, nil
 	}
-	if tier.penaltySort && len(allRaw) > 1 {
-		if err := scorePrefixPenalties(ctx, q, allRaw, words, tier.prefixes); err != nil {
+	if len(res.all) > 1 {
+		if err := scorePrefixPenalties(ctx, q, res.all, words, tier.prefixes); err != nil {
 			return out, err
 		}
 	}
-	deduped := dedupCandidates(allRaw)
+	deduped := dedupCandidates(res.all)
+	out.walkFull = res.walkFull
 	out.available = len(deduped)
 	if sqlOffset < len(deduped) {
 		end := min(len(deduped), sqlOffset+want)
 		out.pageHits = make([]SearchHit, end-sqlOffset)
 		for i := sqlOffset; i < end; i++ {
-			out.pageHits[i-sqlOffset] = deduped[i].SearchHit
+			h := deduped[i].SearchHit
+			h.matchGroups = tier.markGroups
+			out.pageHits[i-sqlOffset] = h
 		}
 		out.hasMore = end < len(deduped)
 	}
-
-	seen := make(map[string]struct{}, min(len(deduped), max(need, 1)))
-	for _, c := range deduped {
-		if c.IssueID != nil {
-			seen["i:"+*c.IssueID] = struct{}{}
-		} else if c.PageID != nil {
-			seen["p:"+*c.PageID] = struct{}{}
-		}
-	}
-	if wantCount && need > 0 && len(seen) < need {
-		for _, ob := range overflow {
-			if len(seen) >= need {
-				break
-			}
-			if _, err := e.countBatch(ctx, q, ob.matchGroups, excluded, need, ob.streamFirst, seen); err != nil {
+	if !res.truncated && !res.walkFull {
+		out.total = len(deduped)
+	} else if wantCount && need > 0 {
+		if len(deduped) >= need {
+			out.total = need
+		} else {
+			n, err := e.countBatch(ctx, q, tier.matchGroups, excluded, need, res.walkFull, nil)
+			if err != nil {
 				return out, err
 			}
+			out.total = min(n, need)
 		}
+	} else {
+		out.total = min(len(deduped), need)
 	}
-	out.total = min(len(seen), need)
-	if len(seen) < need {
-		for _, c := range deduped {
-			out.excludeTargets = append(out.excludeTargets, targetPair{IssueID: c.IssueID, PageID: c.PageID})
+	if out.total > 0 && out.total < need {
+		if len(deduped) < out.total {
+			targets, err := e.fetchTargets(ctx, q, tier.matchGroups, excluded, out.total)
+			if err != nil {
+				return out, err
+			}
+			out.excludeTargets = targets
+		} else {
+			for _, c := range deduped {
+				out.excludeTargets = append(out.excludeTargets, targetPair{IssueID: c.IssueID, PageID: c.PageID})
+			}
 		}
 	}
 	return out, nil

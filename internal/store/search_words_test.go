@@ -273,3 +273,62 @@ func TestSearchWordsWriteWhileJobsLockHeld(t *testing.T) {
 		t.Fatalf("expected locksafeunique in snapshot, got %v", d1)
 	}
 }
+
+// TestSearchTwelveGroupsOfThousandWords checks that MatchTermsClause and
+// TitleRankExpr handle 12 OR groups of 1,000 words each in a single query.
+func TestSearchTwelveGroupsOfThousandWords(t *testing.T) {
+	storetest.Each(t, func(t *testing.T, db *store.DB) {
+		ctx, q := t.Context(), db.Q()
+		if err := q.Insert(ctx, "workspaces", "id, slug, name, created_at, updated_at", "w", "w", "W", 1, 1); err != nil {
+			t.Fatal(err)
+		}
+		groups := make([][]store.SearchTerm, 12)
+		titleAll := make([]string, 12)
+		bodyAll := make([]string, 12)
+		for i := range 12 {
+			g := make([]store.SearchTerm, 1000)
+			for j := range 1000 {
+				w := wordCode(i, j)
+				g[j] = store.SearchTerm{Word: w, Prefix: false}
+			}
+			groups[i] = g
+			titleAll[i] = g[999].Word
+			bodyAll[i] = g[500].Word
+		}
+		for _, doc := range []struct{ id, title, body string }{
+			{"alltitle", strings.Join(titleAll, " "), "none"},
+			{"parttitle", titleAll[0], strings.Join(bodyAll[1:], " ")},
+			{"bodyonly", "unrelated", strings.Join(bodyAll, " ")},
+		} {
+			if err := q.IndexDoc(ctx, store.SearchDoc{Kind: "issue", ID: doc.id, WorkspaceID: "w", Title: doc.title, Body: doc.body}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		join, where, arg, ok := q.MatchTermsClause(groups)
+		if !ok {
+			t.Fatal("MatchTermsClause ok=false")
+		}
+		titleExpr, titleArgs := q.TitleRankExpr(groups)
+		var rows []struct {
+			ID        string `db:"id"`
+			TitleRank int    `db:"title_rank"`
+		}
+		args := append(titleArgs, arg)
+		if err := q.Select(ctx, &rows, `SELECT d.id, `+titleExpr+` AS title_rank FROM search_documents d `+join+` WHERE `+where+` ORDER BY title_rank, d.id`, args...); err != nil {
+			t.Fatalf("12x1000 query failed: %v", err)
+		}
+		if len(rows) != 3 || rows[0].ID != "alltitle" || rows[0].TitleRank != 0 || rows[1].ID != "parttitle" || rows[1].TitleRank != 1 || rows[2].ID != "bodyonly" || rows[2].TitleRank != 2 {
+			t.Fatalf("12x1000 rows = %+v", rows)
+		}
+	})
+}
+
+func wordCode(group, idx int) string {
+	var b [8]byte
+	b[0] = byte('a' + group)
+	b[1] = byte('a' + (idx/26/26)%26)
+	b[2] = byte('a' + (idx/26)%26)
+	b[3] = byte('a' + idx%26)
+	b[4], b[5], b[6], b[7] = 'k', 'm', 'p', 'z'
+	return string(b[:])
+}

@@ -208,6 +208,10 @@ func run(ctx context.Context, o options, out, errOut io.Writer) error {
 		}
 	}
 
+	twelveNoisy, err := twelveNoisyQuery()
+	if err != nil {
+		return fmt.Errorf("twelve noisy query: %w", err)
+	}
 	cases := []benchCase{
 		{name: "common", query: commonWord},
 		{name: "common+medium", query: commonWord + " " + mediumWord},
@@ -220,6 +224,7 @@ func run(ctx context.Context, o options, out, errOut io.Writer) error {
 		{name: "typo rare d2", query: "alxbxster"},
 		{name: "ending rare", query: "alabasters"},
 		{name: "or fallback", query: rareWord + " " + missingWord},
+		{name: "twelve noisy", query: twelveNoisy},
 		{name: "key", query: meta.keyQuery},
 	}
 	scopes := []benchScope{
@@ -357,6 +362,31 @@ func medianDuration(sorted []time.Duration) time.Duration {
 func formatDuration(d time.Duration) string {
 	ms := float64(d) / float64(time.Millisecond)
 	return fmt.Sprintf("%.2f ms", ms)
+}
+
+// twelveNoisyQuery builds 12 eight-letter words by adding "s" to evenly
+// spaced seven-letter words from buildVocab (max vocab length is 7), so each
+// word misses exact matching and expands to many edit-distance-2 neighbors.
+func twelveNoisyQuery() (string, error) {
+	vocab := buildVocab()
+	var seven []string
+	for _, w := range vocab {
+		if len(w) == 7 {
+			seven = append(seven, w)
+		}
+	}
+	if len(seven) < 12 {
+		return "", fmt.Errorf("expected at least 12 seven-letter words in vocab, got %d", len(seven))
+	}
+	chosen := make([]string, 0, 12)
+	step := len(seven) / 12
+	for i := 0; i < len(seven) && len(chosen) < 12; i += step {
+		chosen = append(chosen, seven[i]+"s")
+	}
+	if len(chosen) != 12 {
+		return "", fmt.Errorf("expected 12 noisy words, got %d", len(chosen))
+	}
+	return strings.Join(chosen, " "), nil
 }
 
 func hasTable(ctx context.Context, db *store.DB, name string) (bool, error) {

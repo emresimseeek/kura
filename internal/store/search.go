@@ -342,6 +342,61 @@ func (q *Q) TitleTermsClause(groups [][]SearchTerm) (join, where string, arg any
 	return `CROSS JOIN (SELECT to_tsquery('simple', ?) AS query) sq`, `d.tsv @@ sq.query`, expr, true
 }
 
+// TitleRankExpr returns a SQL CASE expression and its arguments ranking
+// documents whose title matches all groups (0) ahead of partial title
+// matches (1) and text-only or comment matches (2). Uses one FTS5 subquery or
+// tsquery parameter per check so large candidate groups stay flat and bounded.
+func (q *Q) TitleRankExpr(groups [][]SearchTerm) (string, []any) {
+	if len(groups) == 0 {
+		return "1", nil
+	}
+	allParts := make([]string, len(groups))
+	var anyTerms []string
+	sep, andOp := " OR ", " AND "
+	if q.Dialect == Postgres {
+		sep, andOp = " | ", " & "
+	}
+	for i, g := range groups {
+		if len(g) == 0 {
+			return "1", nil
+		}
+		terms := make([]string, len(g))
+		for j, t := range g {
+			if t.Word == "" {
+				return "1", nil
+			}
+			ft := q.formatTerm(t, true)
+			terms[j] = ft
+			if len(groups) > 1 {
+				anyTerms = append(anyTerms, ft)
+			}
+		}
+		if len(terms) == 1 {
+			allParts[i] = terms[0]
+		} else {
+			allParts[i] = "(" + strings.Join(terms, sep) + ")"
+		}
+	}
+	if q.Dialect == SQLite {
+		if len(groups) == 1 {
+			arg := allParts[0]
+			if len(groups[0]) == 1 {
+				arg = "(" + arg + ")"
+			}
+			return `CASE WHEN d.kind <> 'comment' AND d.seq IN (SELECT rowid FROM search_fts WHERE search_fts MATCH ?) THEN 0 ELSE 1 END`, []any{"title : " + arg}
+		}
+		allArg := "title : (" + strings.Join(allParts, andOp) + ")"
+		anyArg := "title : (" + strings.Join(anyTerms, sep) + ")"
+		return `CASE WHEN d.kind <> 'comment' AND d.seq IN (SELECT rowid FROM search_fts WHERE search_fts MATCH ?) THEN 0 WHEN d.kind <> 'comment' AND d.seq IN (SELECT rowid FROM search_fts WHERE search_fts MATCH ?) THEN 1 ELSE 2 END`, []any{allArg, anyArg}
+	}
+	allArg := strings.Join(allParts, andOp)
+	if len(groups) == 1 {
+		return `CASE WHEN d.kind <> 'comment' AND d.tsv @@ to_tsquery('simple', ?) THEN 0 ELSE 1 END`, []any{allArg}
+	}
+	anyArg := strings.Join(anyTerms, sep)
+	return `CASE WHEN d.kind <> 'comment' AND d.tsv @@ to_tsquery('simple', ?) THEN 0 WHEN d.kind <> 'comment' AND d.tsv @@ to_tsquery('simple', ?) THEN 1 ELSE 2 END`, []any{allArg, anyArg}
+}
+
 // TitleSearchClause returns SQL for matching search_documents d where every word
 // prefix of input appears in the document and at least one appears in its title.
 // ok is false for empty input.

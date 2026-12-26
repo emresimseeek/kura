@@ -183,9 +183,11 @@ never leak words into memory. New words are flushed by `DB.Tx` after all
 `727374` so `seq` commits in order without waiting on row locks), and existing
 rows are backfilled in the background by the leader in `internal/jobs`
 (`runLeader` -> `BackfillSearchWords`).
-Candidate words are queried in batches with caller rights and never returned,
-logged, or capped ahead of rights checks, so words from unreadable projects
-cannot leak or push out readable matches.
+Candidate words run in one flat OR-per-word query per tier with caller rights
+(title ranking uses `TitleRankExpr` with FTS5 subqueries on SQLite and
+`to_tsquery` weight `:A` on PostgreSQL) and are never returned, logged, or
+capped ahead of rights checks, so words from unreadable projects cannot leak or
+push out readable matches.
 
 The sentence shown with a hit is cut in Go (`internal/service/found.go`): it reads the original
 texts of the hits, at most 50, and finds the words in them with `store.EachWord`, which follows the
