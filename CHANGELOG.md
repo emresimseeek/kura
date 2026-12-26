@@ -6,35 +6,48 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+## [2.4.0] - 2026-12-26
+
+**When you update:**
+
+- Whoever has the wake hook runs the setup command of **Connect a program** once more. The old hook goes on working, the new one is back sooner
+  after a restart of Kura and leaves no process behind.
+- A project without a connection to GitHub needs its repository address under **Project settings → Code**. Without it, sessions in its folder
+  are no longer woken.
+- This update itself stops Kura and the runner for a moment. Updates without an interruption work from 2.4.0 on.
+
 ### Added
 
-- Projects can now list repository addresses (`owner/name` or a URL on any host, up to 50 per project) under **Project settings → Code** without connecting GitHub, so wake hooks match folders of non-GitHub projects as well. **Connect a program** explains that folders without a listed repository are not woken and links to the setting.
-- A replaced or retiring runner process that opts in (`finishing`) can finish its running jobs alongside the new runner process while the new one picks up new work, git actions, and worktree actions; the Runners page shows the finishing process with its version and job count until it completes.
-- `kura runner` now uses `finishing` when replaced by a newer 2.4+ runner process: it takes no new work, finishes its running jobs (including follow-up turns, test rounds, commits, pushes, and pull requests) up to `KURA_RUNNER_FINISH_MINUTES` / `finish_minutes` (default `120`, range `0..1440`), stops and commits locally returning remaining jobs after the limit or on `SIGTERM`/`SIGINT`, falls back to legacy replacement on Kura 2.3.0 servers, and re-runs state recovery every 5 minutes so orphaned results from a killed process are flushed before timeout. `docs/runner.md` and `runner/compose.yaml` document the container update steps (from 2.4.0 onward; 2.3.0 to 2.4.0 still stops first).
-- New **Conversations** page (`/w/$slug/conversations`) brings questions, plans, and agent-to-agent messages together in one split view with **Waiting for you**, **Waiting for an answer**, and **Finished** tabs, project/person filters, cursor pagination, keyboard shortcuts (`J`/`K` and `1`–`4`), draft preservation, and live updates. Adds `GET /workspaces/{id}/conversations`, `GET /conversations/{id}`, and MCP tool `list_conversations`.
-- Adds `GET /api/v1/ready` (returns `200` once startup work including migrations finishes, and `503` before that or while stopping) and guards PostgreSQL background jobs with a dedicated session advisory lock so two servers can briefly share one PostgreSQL database during a change-over without duplicating reminders, emails, webhooks, or other scheduled work. API key calls continue to be flushed by every process.
-- Adds a PostgreSQL blue-green Compose and Caddy example (`deploy/`) with `deploy/changeover.sh` (including failure cleanup and `--rollback` while the old container runs) and documents it in `docs/install.md` (supported from 2.4.0 to a later version).
+- **Conversations**, a new page with all questions, plans and messages between agents in one place: what waits for you, what waits for an answer,
+  what is finished. You read and answer there, by keyboard too (`J`/`K`, `1` to `4`), and a started answer stays. Agents have it as
+  `list_conversations`, programs as `GET /workspaces/{id}/conversations` and `GET /conversations/{id}`.
+- Search forgives typing errors. When the exact words find fewer than 10 results, results for one or two wrong letters, for another ending of a word
+  and for only some of the words follow below them. What was found is marked.
+- An update no longer breaks off the work of agents. The old runner finishes its jobs, with tests, commits and pull requests, while the new one
+  takes new work. The Runners page shows both. The limit is `KURA_RUNNER_FINISH_MINUTES` (120). The steps are in `docs/runner.md`.
+- With PostgreSQL, Kura can be updated without a failed request: `deploy/` has an example with Compose and Caddy, and `changeover.sh` starts the new
+  version beside the old one, switches over and can go back. `GET /api/v1/ready` says when a server can take requests, and work in the background
+  is done by one server only.
+- A project can list the addresses of its repositories (**Project settings → Code**, up to 50, on any host), without a connection to GitHub.
 
 ### Changed
 
-- Known MCP programs now receive their own agent name on their first call of a tool that writes or deletes (with a writable key) instead of on read-only calls such as `whoami`. Connection tests and read-only calls work as the agent itself until then, and programs that already have a name keep signing with it on reads too.
-- Search now returns each issue or page once (folding matching comments in with the winning comment's passage; `kind=comment` keeps at most one comment per issue or page), orders key/number hits first, then title matches (all words before some, then text-only), open before finished issues, newer first, and replaced pages last, bounds large queries (>5,000 matches) to the newest 200 readable matches plus up to 200 title matches so old titled items are not lost, and caps totals at `1000` / `1000+` (`X-Total-Count` header on REST, `total` on MCP, with `cut` shown only when another page exists).
-- When exact search finds fewer than 10 results, tolerant results now follow below them without duplicates: known word beginnings of at least 4 letters (longest first), edit distance 1 (4–7 letters) or 2 (8+ letters, including swapped adjacent letters, in queries of up to 6 words; shorter words and words with digits stay exact), and OR instead of AND ranked by how many words matched. Highlights mark the actual words found, and the shared word list is never exposed or allowed to hide readable matches from private projects.
-- The command palette now searches 80 ms after the last key instead of 200 ms and cancels superseded requests, and the search page displays the matching count (including `1000+`) above the list with a hint to add another word when fewer results are shown than matched.
+- Search gives each issue and page once. A number or key comes first, then words in the title, then words in the text; open issues stand before
+  finished ones and newer before older. It stays fast with very many issues, and the page says how many results there are (up to `1000+`).
+- The command palette searches sooner after the last key and drops answers that are out of date.
+- A program gets its own agent name only when it writes for the first time, no longer when it only reads or tests the connection.
 
 ### Fixed
 
-- Wake hooks now wake only sessions whose folder belongs to the entry's project (matching known host and full path, never falling back to another project's session). Entries without a matching open session wait unread until one opens, entries without a project wake nobody, and the same repository name on two hosts or nested groups no longer collides.
-- MCP waiting notices are now sent only after tool calls (never at connect) and include only entries of projects the session has used (or entries without a project), without holding untold items; stateless clients without a session ID scope only to the current call's project. `list_notifications` keeps returning everything with `project_id` on entries, and a busy project can no longer crowd out unread entries of a quiet project.
-- One-use upload and download links from `prepare_upload` and `get_file` now keep working after a server restart or a change-over between two servers sharing one database, while still working only once (including under simultaneous requests) and being cleared when a backup is restored.
-- The wake hook now wakes only for actionable items created since the wake key was created (for asked-back or passed-on questions and plans, the newest text or pass-on event counts), skips comments, assignments to others, and non-actionable inbox events while still waking for assignments to the agent itself and `issue.review_needed`, merges multiple entries for the same issue into one (preferring question over plan over news), and pauses a woken hook session (including across restarts) until a later call arrives on the same connection.
-- When Kura stops, open `/api/v1/runner/poll` and `/api/v1/wake/poll` requests
-  return at once without taking new work, so restarts no longer wait for
-  long-poll timeouts. Wake hooks also retry sooner (after 2 seconds) on a
-  transient connection error during a restart.
-- With little room, the owner of an agent is shortened before the name of the agent.
-- Searching by a bare number or `#number` (such as `213` or `#213`) or a key prefix (`21`, `#21`, `KUR-21`) now finds matching issues first in search and the command palette, with exact matches before up to 10 prefix matches, current numbers before former numbers of moved issues, the open project first in the palette (while keeping text hits scoped to it), and newer issues first, without duplicating issues in text hits below. One digit now triggers search in the command palette when it is a number, and board/list search matches exact numbers and keys.
-- **Connect a program** now detects when a program only has an active API key used over MCP: step 4 explains that a wake key needs a browser sign-in and points to step 2, and step 2 shows how to remove or replace the old `kura` entry (`claude mcp remove kura -s user`, `codex mcp remove kura`, or editing the config file for OpenCode and Antigravity) and disconnect the old key last after step 3 shows **Connected**. **Connected programs** now labels each own connection as **API key** or **Browser sign-in** with the day it was created, the wake connection selector includes the creation day, the disconnect dialog names the connection kind, and revoking or disconnecting a key used in the last 10 minutes warns that running sessions lose Kura until restarted.
+- The wake hook wakes only a session whose folder belongs to the project of the news, and only for what needs an answer or work: no longer for
+  comments, for work of others or for old news. Several news of one issue wake once.
+- The notice about waiting news in MCP names only news of projects that the session has worked with, and comes after a tool call only.
+- Upload and download links that work once go on after a restart or a change-over.
+- When Kura stops, waiting requests of runners and wake hooks end at once, so a restart is shorter.
+- A search for a number (`213`, `#213`) or the beginning of a key finds the issue first, in the search and in the command palette.
+- **Connect a program** notices a program that still uses an API key, says why it cannot be woken, and shows how to remove the old entry.
+  **Connected programs** says for each connection how it was made and when, and warns before you end one that is in use.
+- With little room, the name of the owner is shortened before the name of the agent.
 
 ## [2.3.0] - 2026-12-26
 
@@ -885,6 +898,7 @@ To upgrade, make a backup and start the new version; there are no new settings o
   `kura files copy` to move them.
 - SQLite or PostgreSQL, one binary and a container image.
 
+[2.4.0]: https://github.com/emresimseeek/kura/releases/tag/v2.4.0
 [2.3.0]: https://github.com/emresimseeek/kura/releases/tag/v2.3.0
 [2.2.1]: https://github.com/emresimseeek/kura/releases/tag/v2.2.1
 [2.1.1]: https://github.com/emresimseeek/kura/releases/tag/v2.1.1
