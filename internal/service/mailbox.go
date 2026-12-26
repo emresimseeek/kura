@@ -121,6 +121,10 @@ func claimWake(ctx context.Context, q *store.Q, userID, item, session string, ho
 // holdMailboxItem holds an item for one session until holdUntil without modifying woken_at.
 // Another session may reclaim the item once held_until expires (or is NULL).
 func holdMailboxItem(ctx context.Context, q *store.Q, userID, item, session string, holdUntil, now int64) (claimed bool, err error) {
+	return holdMailboxItemRow(ctx, q, userID, item, session, holdUntil, now, false)
+}
+
+func holdMailboxItemRow(ctx context.Context, q *store.Q, userID, item, session string, holdUntil, now int64, markOpened bool) (claimed bool, err error) {
 	if userID == "" || item == "" {
 		return false, invalid("user_id and item are required")
 	}
@@ -128,16 +132,31 @@ func holdMailboxItem(ctx context.Context, q *store.Q, userID, item, session stri
 	if holdUntil > 0 {
 		held = &holdUntil
 	}
-	n, err := q.ExecN(ctx, `INSERT INTO mailbox_items (user_id, item, session, held_until, woken_at)
-		VALUES (?, ?, ?, ?, NULL)
+	var opened *int64
+	if markOpened {
+		opened = &now
+	}
+	n, err := q.ExecN(ctx, `INSERT INTO mailbox_items (user_id, item, session, held_until, woken_at, opened_at)
+		VALUES (?, ?, ?, ?, NULL, ?)
 		ON CONFLICT (user_id, item) DO UPDATE
-		SET session = excluded.session, held_until = excluded.held_until
+		SET session = excluded.session,
+			held_until = excluded.held_until,
+			opened_at = COALESCE(excluded.opened_at, mailbox_items.opened_at)
 		WHERE mailbox_items.session = excluded.session
 			OR mailbox_items.held_until IS NULL
 			OR mailbox_items.held_until <= ?`,
-		userID, item, session, held, now)
+		userID, item, session, held, opened, now)
 	if err != nil {
 		return false, err
+	}
+	if markOpened && n == 0 {
+		// Another session may hold the item from a passive notice; still record the explicit open.
+		if err := q.Exec(ctx, `UPDATE mailbox_items SET opened_at = ?
+			WHERE user_id = ? AND item = ?
+				AND (opened_at IS NULL OR (woken_at IS NOT NULL AND opened_at < woken_at))`,
+			now, userID, item); err != nil {
+			return false, err
+		}
 	}
 	return n == 1, nil
 }
@@ -205,7 +224,7 @@ func (s *Service) HoldQuestionWake(ctx context.Context, a Actor, sessionID, prog
 	now := s.clock()
 	item := questionMailItem(x.ID, textCount)
 	mbSess := s.mailboxSessionID(a, sessionID, program)
-	claimed, err := holdMailboxItem(ctx, q, ownerID, item, mbSess, now.Add(mailboxHoldTTL).UnixMilli(), now.UnixMilli())
+	claimed, err := holdMailboxItemRow(ctx, q, ownerID, item, mbSess, now.Add(mailboxHoldTTL).UnixMilli(), now.UnixMilli(), true)
 	if err != nil || !claimed {
 		return
 	}
@@ -231,7 +250,7 @@ func (s *Service) HoldNotificationWakes(ctx context.Context, a Actor, sessionID,
 	var held []string
 	for _, id := range uniqueNonEmpty(ids) {
 		item := notificationMailItem(id)
-		claimed, err := holdMailboxItem(ctx, q, ownerID, item, mbSess, holdUntil, nowMs)
+		claimed, err := holdMailboxItemRow(ctx, q, ownerID, item, mbSess, holdUntil, nowMs, true)
 		if err != nil {
 			continue
 		}

@@ -88,8 +88,15 @@ func (s *Service) NoteOnQuestion(ctx context.Context, a Actor, id, words string)
 				return fail(http.StatusConflict, "not_reached", "That agent works on a runner and does not read this conversation. Name it in a comment on the issue, which starts it")
 			}
 		}
+		preItem := questionMailItem(x.ID, len(x.Texts))
 		qt := QuestionText{ID: store.NewID(), QuestionID: x.ID, AuthorID: &author, Body: words, CreatedAt: store.Now()}
 		if err := insertQuestionText(ctx, q, qt); err != nil {
+			return err
+		}
+		if err := s.recordWakeWriter(ctx, q, a, x.ID, ""); err != nil {
+			return err
+		}
+		if err := s.markConversationOpened(ctx, q, a, x.ID, "", preItem); err != nil {
 			return err
 		}
 		x.Texts = append(x.Texts, qt)

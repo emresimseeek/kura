@@ -14,7 +14,7 @@ import (
 )
 
 const (
-	// WakeKeyPrefix identifies narrow hook keys accepted only by POST /api/v1/wake/poll.
+	// WakeKeyPrefix identifies narrow hook keys accepted only by POST /api/v1/wake/poll and /api/v1/wake/wrote.
 	WakeKeyPrefix = "kura_wk_"
 
 	wakePollTimeout     = 25 * time.Second
@@ -23,6 +23,13 @@ const (
 	wakeMaxRepoLen      = 300
 	wakeLastUsedMinStep = 60_000
 	wakeMaxCallConns    = 4096
+
+	wakeOpenWindow      = 60 * time.Second
+	wakeBusyWindow      = 10 * time.Minute
+	wakeStep3Delay      = 2 * time.Minute
+	wakeRetryDelay      = 10 * time.Minute
+	wakeMaxTries        = 3
+	wakeMaxOpenSessions = 512
 )
 
 // wakeRepoSet holds normalized repository addresses of one project.
@@ -113,12 +120,21 @@ type WakePollInput struct {
 	Active *bool `json:"active,omitempty"`
 }
 
+// WakeWroteInput is the request body of POST /api/v1/wake/wrote.
+type WakeWroteInput struct {
+	SessionID  string `json:"session_id"`
+	Repo       string `json:"repo,omitempty"`
+	QuestionID string `json:"question_id,omitempty"`
+	TaskID     string `json:"task_id,omitempty"`
+}
+
 // WakeItem identifies one waiting mailbox item without exposing message bodies.
 type WakeItem struct {
-	ID        string `json:"id"`
-	Kind      string `json:"kind"`
-	Key       string `json:"key,omitempty"`
-	ProjectID string `json:"project_id,omitempty"`
+	ID           string `json:"id"`
+	Kind         string `json:"kind"`
+	Key          string `json:"key,omitempty"`
+	ProjectID    string `json:"project_id,omitempty"`
+	OtherProject string `json:"other_project,omitempty"`
 }
 
 // WakePollOutput is the response of POST /api/v1/wake/poll.
@@ -353,6 +369,35 @@ func (h *wakeHub) markWoken(w *wakeWaiter, wokenAt int64) {
 	}
 }
 
+func (h *wakeHub) lastCall(connectionID string) int64 {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.lastCallByConn[connectionID]
+}
+
+func (h *wakeHub) isWaiting(connectionID, sessionID string) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.bySession[wakeSessionKey{connectionID: connectionID, sessionID: sessionID}] != nil
+}
+
+func (h *wakeHub) seqOf(connectionID, sessionID string) uint64 {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if w := h.bySession[wakeSessionKey{connectionID: connectionID, sessionID: sessionID}]; w != nil {
+		return w.seq
+	}
+	return 0
+}
+
+func (h *wakeHub) signalSession(connectionID, sessionID string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if w := h.bySession[wakeSessionKey{connectionID: connectionID, sessionID: sessionID}]; w != nil {
+		w.signal()
+	}
+}
+
 func (h *wakeHub) signalAll() {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -361,32 +406,6 @@ func (h *wakeHub) signalAll() {
 			w.signal()
 		}
 	}
-}
-
-// preferred returns the single waiter whose folder matches one of repos for projectID.
-// Paused waiters, waiters that cannot reach projectID, and waiters in other repositories
-// are skipped; returns nil when no matching session is open (never falls back to another project).
-// Ties break by newest lastActiveAt, then newest seq, then sessionID.
-func (h *wakeHub) preferred(ownerID, projectID string, repos wakeRepoSet) *wakeWaiter {
-	if projectID == "" || repos.empty() {
-		return nil
-	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	set := h.byOwner[ownerID]
-	var best *wakeWaiter
-	for w := range set {
-		if w.paused || !w.reaches(projectID) || !repos.matches(w.repo) {
-			continue
-		}
-		if best == nil ||
-			w.lastActiveAt > best.lastActiveAt ||
-			(w.lastActiveAt == best.lastActiveAt && (w.seq > best.seq ||
-				(w.seq == best.seq && w.sessionID < best.sessionID))) {
-			best = w
-		}
-	}
-	return best
 }
 
 func (s *Service) wakeEnded(q *store.Q, connectionIDs ...string) {
@@ -758,11 +777,14 @@ func (s *Service) recordWakeSession(ctx context.Context, wa WakeActor, sessionID
 		return 0, 0, err
 	}
 	if active {
-		err := q.Get(ctx, &lastWokenAt, `INSERT INTO wake_sessions (connection_id, session_id, repo, last_active_at)
-			VALUES (?, ?, ?, ?)
-			ON CONFLICT (connection_id, session_id) DO UPDATE SET repo = excluded.repo, last_active_at = excluded.last_active_at
+		err := q.Get(ctx, &lastWokenAt, `INSERT INTO wake_sessions (connection_id, session_id, repo, last_active_at, last_polled_at)
+			VALUES (?, ?, ?, ?, ?)
+			ON CONFLICT (connection_id, session_id) DO UPDATE SET
+				repo = excluded.repo,
+				last_active_at = excluded.last_active_at,
+				last_polled_at = excluded.last_polled_at
 			RETURNING COALESCE(last_woken_at, 0)`,
-			wa.ConnectionID, sessionID, repo, nowMs)
+			wa.ConnectionID, sessionID, repo, nowMs, nowMs)
 		if err != nil {
 			return 0, 0, err
 		}
@@ -772,38 +794,508 @@ func (s *Service) recordWakeSession(ctx context.Context, wa WakeActor, sessionID
 		LastActiveAt int64 `db:"last_active_at"`
 		LastWokenAt  int64 `db:"last_woken_at"`
 	}
-	err = q.Get(ctx, &row, `SELECT last_active_at, COALESCE(last_woken_at, 0) AS last_woken_at FROM wake_sessions WHERE connection_id = ? AND session_id = ?`,
-		wa.ConnectionID, sessionID)
-	if store.NotFound(err) {
-		if err := q.Exec(ctx, `INSERT INTO wake_sessions (connection_id, session_id, repo, last_active_at)
-			VALUES (?, ?, ?, ?)
-			ON CONFLICT (connection_id, session_id) DO NOTHING`,
-			wa.ConnectionID, sessionID, repo, nowMs); err != nil {
-			return 0, 0, err
-		}
-		err = q.Get(ctx, &row, `SELECT last_active_at, COALESCE(last_woken_at, 0) AS last_woken_at FROM wake_sessions WHERE connection_id = ? AND session_id = ?`,
-			wa.ConnectionID, sessionID)
-		if err != nil {
-			return 0, 0, err
-		}
-		return row.LastActiveAt, row.LastWokenAt, nil
-	}
+	err = q.Get(ctx, &row, `INSERT INTO wake_sessions (connection_id, session_id, repo, last_active_at, last_polled_at)
+		VALUES (?, ?, ?, ?, ?)
+		ON CONFLICT (connection_id, session_id) DO UPDATE SET
+			repo = excluded.repo,
+			last_polled_at = excluded.last_polled_at
+		RETURNING last_active_at, COALESCE(last_woken_at, 0) AS last_woken_at`,
+		wa.ConnectionID, sessionID, repo, nowMs, nowMs)
 	if err != nil {
-		return 0, 0, err
-	}
-	if err := q.Exec(ctx, `UPDATE wake_sessions SET repo = ? WHERE connection_id = ? AND session_id = ? AND repo <> ?`,
-		repo, wa.ConnectionID, sessionID, repo); err != nil {
 		return 0, 0, err
 	}
 	return row.LastActiveAt, row.LastWokenAt, nil
 }
 
+// recordWakeWriter remembers which connection wrote last on its owner's side of a
+// question or issue conversation so POST /api/v1/wake/wrote only binds that connection's session.
+func (s *Service) recordWakeWriter(ctx context.Context, q *store.Q, a Actor, questionID, issueID string) error {
+	if a.KeyID == "" || a.JobID != "" || a.Via == "web" || a.UserID == "" {
+		return nil
+	}
+	if (questionID == "") == (issueID == "") {
+		return nil
+	}
+	ownerID, err := userHumanOwner(ctx, q, firstNonEmpty(a.AgentID, a.UserID))
+	if err != nil || ownerID == "" {
+		return err
+	}
+	nowMs := s.clock().UnixMilli()
+	if questionID != "" {
+		return q.Exec(ctx, `INSERT INTO wake_conversation_sessions (owner_id, question_id, connection_id, session_id, updated_at)
+			VALUES (?, ?, ?, '', ?)
+			ON CONFLICT (owner_id, question_id) WHERE question_id IS NOT NULL DO UPDATE SET
+				connection_id = excluded.connection_id,
+				session_id = CASE WHEN wake_conversation_sessions.connection_id = excluded.connection_id THEN wake_conversation_sessions.session_id ELSE '' END,
+				updated_at = excluded.updated_at`,
+			ownerID, questionID, a.KeyID, nowMs)
+	}
+	return q.Exec(ctx, `INSERT INTO wake_conversation_sessions (owner_id, issue_id, connection_id, session_id, updated_at)
+		VALUES (?, ?, ?, '', ?)
+		ON CONFLICT (owner_id, issue_id) WHERE issue_id IS NOT NULL DO UPDATE SET
+			connection_id = excluded.connection_id,
+			session_id = CASE WHEN wake_conversation_sessions.connection_id = excluded.connection_id THEN wake_conversation_sessions.session_id ELSE '' END,
+			updated_at = excluded.updated_at`,
+		ownerID, issueID, a.KeyID, nowMs)
+}
+
+// NoteWakeWrote binds session_id to a question or issue conversation only when the
+// wake key's own connection wrote last on its owner's side of that conversation.
+func (s *Service) NoteWakeWrote(ctx context.Context, wa WakeActor, in WakeWroteInput) error {
+	sessionID, err := line("session_id", in.SessionID, 1, wakeMaxSessionLen)
+	if err != nil || strings.ContainsAny(sessionID, " \t\r\n") {
+		return invalid("session_id is required")
+	}
+	// Apply the same length bound as poll; repo is not written to wake_sessions here
+	// so reporting a write never marks a non-polling session as open.
+	_ = normalizeWakeRepo(in.Repo)
+	qID := strings.TrimSpace(in.QuestionID)
+	taskRef := strings.TrimSpace(in.TaskID)
+	if (qID == "") == (taskRef == "") {
+		return invalid("Give question_id or task_id, not both")
+	}
+	if len(qID) > wakeMaxSessionLen || len(taskRef) > wakeMaxSessionLen {
+		return invalid("ID is too long")
+	}
+	wa, err = s.wakeKeyActorByID(ctx, wa.WakeKeyID, wa.ReadActor.IP)
+	if err != nil {
+		return err
+	}
+	nowMs := s.clock().UnixMilli()
+	q := s.DB.Q()
+	if err := q.Exec(ctx, `UPDATE wake_keys SET last_used_at = ? WHERE id = ? AND (last_used_at IS NULL OR last_used_at <= ?)`,
+		nowMs, wa.WakeKeyID, nowMs-wakeLastUsedMinStep); err != nil {
+		return err
+	}
+	if qID != "" {
+		if _, err := s.Question(ctx, wa.ReadActor, qID); err != nil {
+			return err
+		}
+		n, err := q.ExecN(ctx, `UPDATE wake_conversation_sessions SET session_id = ?, updated_at = ?
+			WHERE owner_id = ? AND question_id = ? AND connection_id = ?`,
+			sessionID, nowMs, wa.OwnerID, qID, wa.ConnectionID)
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return errNotFound
+		}
+		return nil
+	}
+	is, _, err := s.issue(ctx, q, wa.ReadActor, taskRef, canRead)
+	if err != nil {
+		return err
+	}
+	n, err := q.ExecN(ctx, `UPDATE wake_conversation_sessions SET session_id = ?, updated_at = ?
+		WHERE owner_id = ? AND issue_id = ? AND connection_id = ?`,
+		sessionID, nowMs, wa.OwnerID, is.ID, wa.ConnectionID)
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return errNotFound
+	}
+	return nil
+}
+
+func wakeTriedKey(connID, sessionID string) string {
+	return connID + "\n" + sessionID
+}
+
+// MarkConversationOpened best-effort marks waiting Rule A entries of a question or
+// issue conversation opened for the caller's owner (including unwoken entries).
+func (s *Service) MarkConversationOpened(ctx context.Context, a Actor, questionID, issueID string) {
+	if err := s.markConversationOpened(withoutSubject(ctx), s.DB.Q(), a, questionID, issueID, ""); err != nil {
+		s.Log.WarnContext(ctx, "conversation wake open could not be written", "err", err)
+	}
+}
+
+func (s *Service) markConversationOpened(ctx context.Context, q *store.Q, a Actor, questionID, issueID, qItem string) error {
+	if a.KeyID == "" || a.JobID != "" || a.Via == "web" || a.Via == "wake" || a.UserID == "" {
+		return nil
+	}
+	if questionID == "" && issueID == "" {
+		return nil
+	}
+	ownerID, err := userHumanOwner(ctx, q, firstNonEmpty(a.AgentID, a.UserID))
+	if err != nil || ownerID == "" {
+		return err
+	}
+	nowMs := s.clock().UnixMilli()
+	if qItem != "" {
+		if err := q.Exec(ctx, `INSERT INTO mailbox_items (user_id, item, session, held_until, woken_at, opened_at)
+			VALUES (?, ?, '', NULL, NULL, ?)
+			ON CONFLICT (user_id, item) DO UPDATE SET opened_at = excluded.opened_at`,
+			ownerID, qItem, nowMs); err != nil {
+			return err
+		}
+	}
+	if questionID != "" {
+		if err := q.Exec(ctx, `INSERT INTO mailbox_items (user_id, item, session, held_until, woken_at, opened_at)
+			SELECT ?, 'n:' || n.id, '', NULL, NULL, ?
+			FROM notifications n
+			JOIN events e ON e.id = n.event_id
+			WHERE n.read_at IS NULL
+				AND n.user_id IN (
+					SELECT id FROM users WHERE id = ? OR owner_id = ? OR program_of IN (SELECT id FROM users WHERE owner_id = ?)
+				)
+				AND e.new_value = ?
+				AND e.kind IN ('question.answered','question.corrected','question.plan_decided','question.asked_back','question.noted','question.closed')
+			ON CONFLICT (user_id, item) DO UPDATE SET opened_at = excluded.opened_at`,
+			ownerID, nowMs, ownerID, ownerID, ownerID, questionID); err != nil {
+			return err
+		}
+	}
+	if issueID != "" {
+		if err := q.Exec(ctx, `INSERT INTO mailbox_items (user_id, item, session, held_until, woken_at, opened_at)
+			SELECT ?, 'n:' || n.id, '', NULL, NULL, ?
+			FROM notifications n
+			JOIN events e ON e.id = n.event_id
+			WHERE n.read_at IS NULL
+				AND n.user_id IN (
+					SELECT id FROM users WHERE id = ? OR owner_id = ? OR program_of IN (SELECT id FROM users WHERE owner_id = ?)
+				)
+				AND e.issue_id = ?
+				AND e.kind IN ('question.answered','question.corrected','question.plan_decided','question.asked_back','question.noted','question.closed','agent.messaged','mentioned')
+			ON CONFLICT (user_id, item) DO UPDATE SET opened_at = excluded.opened_at`,
+			ownerID, nowMs, ownerID, ownerID, ownerID, issueID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+type wakeOpenSession struct {
+	ConnectionID  string `db:"connection_id"`
+	SessionID     string `db:"session_id"`
+	Repo          string `db:"repo"`
+	LastActiveAt  int64  `db:"last_active_at"`
+	LastWokenAt   int64  `db:"last_woken_at"`
+	LastPolledAt  int64  `db:"last_polled_at"`
+	WakeCreatedAt int64  `db:"wake_created_at"`
+	Limited       bool   `db:"limited"`
+	Projects      []string
+	Paused        bool
+	Busy          bool
+}
+
+func (s wakeOpenSession) reaches(projectID string) bool {
+	return projectID == "" || !s.Limited || slices.Contains(s.Projects, projectID)
+}
+
+func (s *Service) wakeSessionBetter(a, b wakeOpenSession) bool {
+	if a.LastActiveAt != b.LastActiveAt {
+		return a.LastActiveAt > b.LastActiveAt
+	}
+	seqA := s.wake.seqOf(a.ConnectionID, a.SessionID)
+	seqB := s.wake.seqOf(b.ConnectionID, b.SessionID)
+	if seqA != seqB {
+		return seqA > seqB
+	}
+	if a.ConnectionID != b.ConnectionID {
+		return a.ConnectionID < b.ConnectionID
+	}
+	return a.SessionID < b.SessionID
+}
+
+// loadOpenWakeSessions reads ownerID's sessions that polled within the last 60 seconds
+// or were woken within the last 10 minutes (busy) across restarts and side-by-side servers.
+func (s *Service) loadOpenWakeSessions(ctx context.Context, q *store.Q, ownerID string, nowMs int64) ([]wakeOpenSession, error) {
+	cutoff := nowMs - wakeOpenWindow.Milliseconds()
+	busyCutoff := nowMs - wakeBusyWindow.Milliseconds()
+	var rows []wakeOpenSession
+	if err := q.Select(ctx, &rows, `SELECT ws.connection_id, ws.session_id, ws.repo, ws.last_active_at,
+			COALESCE(ws.last_woken_at, 0) AS last_woken_at,
+			COALESCE(ws.last_polled_at, ws.last_active_at) AS last_polled_at,
+			wk.created_at AS wake_created_at,
+			k.limited
+		FROM wake_sessions ws
+		JOIN wake_keys wk ON wk.connection_id = ws.connection_id
+		JOIN api_keys k ON k.id = ws.connection_id
+		JOIN users u ON u.id = k.user_id
+		LEFT JOIN users m ON m.id = u.program_of
+		LEFT JOIN users o ON o.id = COALESCE(u.owner_id, m.owner_id)
+		WHERE k.user_id IN (
+				SELECT id FROM users WHERE id = ? OR owner_id = ? OR program_of IN (SELECT id FROM users WHERE owner_id = ?)
+			)
+			AND k.revoked_at IS NULL AND NOT k.hidden
+			AND (k.expires_at IS NULL OR k.expires_at > ?)
+			AND u.disabled_at IS NULL AND o.disabled_at IS NULL
+			AND (',' || k.scopes || ',') LIKE '%,read,%'
+			AND (COALESCE(ws.last_polled_at, ws.last_active_at) >= ?
+				OR (ws.last_woken_at IS NOT NULL AND ws.last_woken_at > ?))
+		ORDER BY ws.last_active_at DESC, ws.session_id ASC
+		LIMIT ?`,
+		ownerID, ownerID, ownerID, nowMs, cutoff, busyCutoff, wakeMaxOpenSessions); err != nil {
+		return nil, err
+	}
+	var limitedIDs []string
+	open := rows[:0]
+	for _, r := range rows {
+		r.Paused = r.LastWokenAt > 0 && s.wake.lastCall(r.ConnectionID) <= r.LastWokenAt
+		wokenAtLastPoll := r.LastWokenAt > 0 && r.LastWokenAt >= r.LastPolledAt && !s.wake.isWaiting(r.ConnectionID, r.SessionID)
+		r.Busy = (r.Paused || wokenAtLastPoll) && nowMs < r.LastWokenAt+wakeBusyWindow.Milliseconds()
+		if r.LastPolledAt < cutoff && !r.Busy {
+			continue
+		}
+		if r.Limited {
+			limitedIDs = append(limitedIDs, r.ConnectionID)
+		}
+		open = append(open, r)
+	}
+	rows = open
+	if len(limitedIDs) > 0 {
+		var projRows []struct {
+			APIKeyID  string `db:"api_key_id"`
+			ProjectID string `db:"project_id"`
+		}
+		if err := q.SelectIn(ctx, &projRows, `SELECT api_key_id, project_id FROM api_key_projects WHERE api_key_id IN (?)`, uniqueNonEmpty(limitedIDs)); err != nil {
+			return nil, err
+		}
+		byKey := map[string][]string{}
+		for _, pr := range projRows {
+			byKey[pr.APIKeyID] = append(byKey[pr.APIKeyID], pr.ProjectID)
+		}
+		for i := range rows {
+			if rows[i].Limited {
+				rows[i].Projects = byKey[rows[i].ConnectionID]
+			}
+		}
+	}
+	return rows, nil
+}
+
+type mailboxItemState struct {
+	Item          string `db:"item"`
+	HeldUntil     *int64 `db:"held_until"`
+	WokenAt       *int64 `db:"woken_at"`
+	Tries         int    `db:"tries"`
+	LastTriedAt   *int64 `db:"last_tried_at"`
+	TriedSessions string `db:"tried_sessions"`
+	OpenedAt      *int64 `db:"opened_at"`
+}
+
+func (ms mailboxItemState) openedFor(createdAt int64) bool {
+	if ms.OpenedAt == nil {
+		return false
+	}
+	if ms.WokenAt != nil {
+		return *ms.OpenedAt >= *ms.WokenAt
+	}
+	return *ms.OpenedAt >= createdAt
+}
+
+func (ms mailboxItemState) retryBase() int64 {
+	if ms.LastTriedAt != nil {
+		return *ms.LastTriedAt
+	}
+	if ms.WokenAt != nil {
+		return *ms.WokenAt
+	}
+	return 0
+}
+
+func loadMailboxStates(ctx context.Context, q *store.Q, userID string, items []string) (map[string]mailboxItemState, error) {
+	out := make(map[string]mailboxItemState, len(items))
+	uniq := uniqueNonEmpty(items)
+	if userID == "" || len(uniq) == 0 {
+		return out, nil
+	}
+	for chunk := range slices.Chunk(uniq, 500) {
+		var rows []mailboxItemState
+		if err := q.SelectIn(ctx, &rows, `SELECT item, held_until, woken_at, tries, last_tried_at, tried_sessions, opened_at
+			FROM mailbox_items WHERE user_id = ? AND item IN (?)`, userID, chunk); err != nil {
+			return nil, err
+		}
+		for _, r := range rows {
+			out[r.Item] = r
+		}
+	}
+	return out, nil
+}
+
+type wakeWriter struct {
+	ConnectionID string
+	SessionID    string
+}
+
+func loadWakeWriters(ctx context.Context, q *store.Q, ownerID string, cands []wakeCandidate) (byQ, byIssue map[string]wakeWriter, err error) {
+	var qIDs, iIDs []string
+	for _, c := range cands {
+		if !c.directed || c.convID == "" {
+			continue
+		}
+		if c.convKind == "question" {
+			qIDs = append(qIDs, c.convID)
+		} else if c.convKind == "issue" {
+			iIDs = append(iIDs, c.convID)
+		}
+	}
+	byQ = map[string]wakeWriter{}
+	byIssue = map[string]wakeWriter{}
+	if len(qIDs) > 0 {
+		var rows []struct {
+			QuestionID   string `db:"question_id"`
+			ConnectionID string `db:"connection_id"`
+			SessionID    string `db:"session_id"`
+		}
+		if err := q.SelectIn(ctx, &rows, `SELECT question_id, connection_id, session_id
+			FROM wake_conversation_sessions
+			WHERE owner_id = ? AND question_id IN (?) AND session_id <> ''`, ownerID, uniqueNonEmpty(qIDs)); err != nil {
+			return nil, nil, err
+		}
+		for _, r := range rows {
+			byQ[r.QuestionID] = wakeWriter{ConnectionID: r.ConnectionID, SessionID: r.SessionID}
+		}
+	}
+	if len(iIDs) > 0 {
+		var rows []struct {
+			IssueID      string `db:"issue_id"`
+			ConnectionID string `db:"connection_id"`
+			SessionID    string `db:"session_id"`
+		}
+		if err := q.SelectIn(ctx, &rows, `SELECT issue_id, connection_id, session_id
+			FROM wake_conversation_sessions
+			WHERE owner_id = ? AND issue_id IN (?) AND session_id <> ''`, ownerID, uniqueNonEmpty(iIDs)); err != nil {
+			return nil, nil, err
+		}
+		for _, r := range rows {
+			byIssue[r.IssueID] = wakeWriter{ConnectionID: r.ConnectionID, SessionID: r.SessionID}
+		}
+	}
+	return byQ, byIssue, nil
+}
+
+func claimDirectedWake(ctx context.Context, q *store.Q, userID, item, sessionID, sessKey string, ms mailboxItemState, createdAt, nowMs int64) (bool, error) {
+	tried := fromJSON[[]string](ms.TriedSessions)
+	if !slices.Contains(tried, sessKey) {
+		tried = append(tried, sessKey)
+	}
+	n, err := q.ExecN(ctx, `INSERT INTO mailbox_items (user_id, item, session, held_until, woken_at, tries, last_tried_at, tried_sessions)
+		VALUES (?, ?, ?, NULL, ?, 1, ?, ?)
+		ON CONFLICT (user_id, item) DO UPDATE SET
+			session = excluded.session,
+			held_until = NULL,
+			woken_at = COALESCE(mailbox_items.woken_at, excluded.woken_at),
+			tries = mailbox_items.tries + 1,
+			last_tried_at = excluded.last_tried_at,
+			tried_sessions = excluded.tried_sessions
+		WHERE (mailbox_items.opened_at IS NULL
+				OR (mailbox_items.woken_at IS NULL AND mailbox_items.opened_at < ?)
+				OR (mailbox_items.woken_at IS NOT NULL AND mailbox_items.opened_at < mailbox_items.woken_at))
+			AND mailbox_items.tries < ?
+			AND (
+				(mailbox_items.tries = 0 AND mailbox_items.woken_at IS NULL AND (mailbox_items.held_until IS NULL OR mailbox_items.held_until <= ?))
+				OR (mailbox_items.tries > 0 AND (mailbox_items.last_tried_at IS NULL OR mailbox_items.last_tried_at + ? <= ?))
+			)`,
+		userID, item, sessionID, nowMs, nowMs, toJSON(tried),
+		createdAt, wakeMaxTries, nowMs, wakeRetryDelay.Milliseconds(), nowMs)
+	if err != nil {
+		return false, err
+	}
+	return n == 1, nil
+}
+
+func (s *Service) pickWakeSession(c wakeCandidate, ms mailboxItemState, writer *wakeWriter, openSessions []wakeOpenSession, repos wakeRepoSet, nowMs int64) (winner *wakeOpenSession, deferUntil int64) {
+	if c.projectID == "" {
+		return nil, 0
+	}
+	var tried []string
+	if !c.directed {
+		if ms.WokenAt != nil {
+			return nil, 0
+		}
+		if ms.HeldUntil != nil && *ms.HeldUntil > nowMs {
+			return nil, *ms.HeldUntil
+		}
+	} else {
+		if ms.Tries == 0 && ms.WokenAt != nil {
+			return nil, 0
+		}
+		if ms.openedFor(c.createdAt) || ms.Tries >= wakeMaxTries {
+			return nil, 0
+		}
+		if ms.Tries == 0 && ms.HeldUntil != nil && *ms.HeldUntil > nowMs {
+			return nil, *ms.HeldUntil
+		}
+		if ms.Tries > 0 {
+			nextAt := ms.retryBase() + wakeRetryDelay.Milliseconds()
+			if nowMs < nextAt {
+				return nil, nextAt
+			}
+			tried = fromJSON[[]string](ms.TriedSessions)
+		}
+	}
+
+	busyDeadline := c.createdAt + wakeBusyWindow.Milliseconds()
+	var (
+		writerBusy, repoBusy bool
+		bestRepo, bestAny    *wakeOpenSession
+	)
+	for i := range openSessions {
+		sess := &openSessions[i]
+		if !sess.reaches(c.projectID) || c.createdAt < sess.WakeCreatedAt {
+			continue
+		}
+		if len(tried) > 0 && slices.Contains(tried, wakeTriedKey(sess.ConnectionID, sess.SessionID)) {
+			continue
+		}
+		isWriter := c.directed && writer != nil && sess.ConnectionID == writer.ConnectionID && sess.SessionID == writer.SessionID
+		isRepo := !repos.empty() && repos.matches(sess.Repo)
+		if isWriter {
+			if sess.Busy {
+				writerBusy = true
+				continue
+			}
+			if !sess.Paused {
+				return sess, 0
+			}
+			continue
+		}
+		if isRepo {
+			if sess.Busy {
+				repoBusy = true
+				continue
+			}
+			if !sess.Paused && (bestRepo == nil || s.wakeSessionBetter(*sess, *bestRepo)) {
+				bestRepo = sess
+			}
+			continue
+		}
+		if c.directed && !sess.Busy && !sess.Paused && (bestAny == nil || s.wakeSessionBetter(*sess, *bestAny)) {
+			bestAny = sess
+		}
+	}
+	if writerBusy && nowMs < busyDeadline {
+		return nil, busyDeadline
+	}
+	if bestRepo != nil {
+		return bestRepo, 0
+	}
+	if !c.directed {
+		return nil, 0
+	}
+	if repoBusy && nowMs < busyDeadline {
+		return nil, busyDeadline
+	}
+	step3At := c.createdAt + wakeStep3Delay.Milliseconds()
+	if nowMs < step3At {
+		return nil, step3At
+	}
+	return bestAny, 0
+}
+
 type wakeCandidate struct {
-	item      WakeItem
-	mailItem  string
-	projectID string
-	createdAt int64
-	isNews    bool
+	item       WakeItem
+	waiting    waitingQuestion
+	mailItem   string
+	projectID  string
+	projectKey string
+	convKind   string
+	convID     string
+	createdAt  int64
+	isNews     bool
+	directed   bool
 }
 
 func isWakeInboxKind(kind string) bool {
@@ -891,6 +1383,7 @@ func (s *Service) wakeCandidates(ctx context.Context, items []waitingQuestion) (
 		ID           string `db:"id"`
 		Kind         string `db:"kind"`
 		ProjectID    string `db:"project_id"`
+		ProjectKey   string `db:"project_key"`
 		TextCount    int    `db:"text_count"`
 		CreatedAt    int64  `db:"created_at"`
 		LastTextAt   int64  `db:"last_text_at"`
@@ -901,12 +1394,14 @@ func (s *Service) wakeCandidates(ctx context.Context, items []waitingQuestion) (
 	if len(questionIDs) > 0 {
 		var metas []qMeta
 		if err := q.SelectIn(ctx, &metas, `SELECT x.id, x.kind, COALESCE(x.project_id, i.project_id) AS project_id,
+				COALESCE(p.key, '') AS project_key,
 				(SELECT COUNT(*) FROM question_texts qt WHERE qt.question_id = x.id) AS text_count,
 				x.created_at,
 				COALESCE((SELECT MAX(qt.created_at) FROM question_texts qt WHERE qt.question_id = x.id), 0) AS last_text_at,
 				COALESCE((SELECT MAX(e.created_at) FROM events e WHERE e.issue_id = x.issue_id AND e.kind IN ('agent.passed_question', 'agent.passed_plan') AND e.new_value = x.id), 0) AS last_passed_at
 			FROM questions x
 			LEFT JOIN issues i ON i.id = x.issue_id
+			LEFT JOIN projects p ON p.id = COALESCE(x.project_id, i.project_id)
 			WHERE x.id IN (?)`, uniqueNonEmpty(questionIDs)); err != nil {
 			return nil, nil, err
 		}
@@ -918,20 +1413,24 @@ func (s *Service) wakeCandidates(ctx context.Context, items []waitingQuestion) (
 		}
 	}
 	type nMeta struct {
-		ID        string `db:"id"`
-		ProjectID string `db:"project_id"`
-		CreatedAt int64  `db:"created_at"`
+		ID         string  `db:"id"`
+		ProjectID  string  `db:"project_id"`
+		ProjectKey string  `db:"project_key"`
+		IssueID    *string `db:"issue_id"`
+		NewValue   *string `db:"new_value"`
+		CreatedAt  int64   `db:"created_at"`
 	}
 	notifByID := make(map[string]nMeta, len(notifIDs))
 	if len(notifIDs) > 0 {
 		var nRows []nMeta
-		if err := q.SelectIn(ctx, &nRows, `SELECT n.id, n.created_at,
-				COALESCE(CASE WHEN e.kind IN ('repository.moved', 'agent.proposal_created') OR (e.issue_id IS NULL AND e.page_id IS NULL AND e.kind IN (`+standaloneQuestionEventKinds+`)) THEN e.project_id ELSE COALESCE(i.project_id, sp.project_id) END, e.project_id, '') AS project_id
+		if err := q.SelectIn(ctx, &nRows, `SELECT n.id, n.created_at, e.issue_id, e.new_value,
+				COALESCE(proj.id, '') AS project_id, COALESCE(proj.key, '') AS project_key
 			FROM notifications n
 			JOIN events e ON e.id = n.event_id
 			LEFT JOIN issues i ON i.id = e.issue_id
 			LEFT JOIN pages pg ON pg.id = e.page_id
 			LEFT JOIN spaces sp ON sp.id = pg.space_id
+			LEFT JOIN projects proj ON proj.id = COALESCE(CASE WHEN e.kind IN ('repository.moved', 'agent.proposal_created') OR (e.issue_id IS NULL AND e.page_id IS NULL AND e.kind IN (`+standaloneQuestionEventKinds+`)) THEN e.project_id ELSE COALESCE(i.project_id, sp.project_id) END, e.project_id)
 			WHERE n.id IN (?)`, uniqueNonEmpty(notifIDs)); err != nil {
 			return nil, nil, err
 		}
@@ -952,6 +1451,17 @@ func (s *Service) wakeCandidates(ctx context.Context, items []waitingQuestion) (
 			if !ok {
 				continue
 			}
+			directed := isWakeInboxKind(it.Kind)
+			convKind, convID := "", ""
+			if directed {
+				if oneOf(it.Kind, "agent.messaged", "mentioned") {
+					if nr.IssueID != nil && *nr.IssueID != "" {
+						convKind, convID = "issue", *nr.IssueID
+					}
+				} else if nr.NewValue != nil && *nr.NewValue != "" {
+					convKind, convID = "question", *nr.NewValue
+				}
+			}
 			candidates = append(candidates, wakeCandidate{
 				item: WakeItem{
 					ID:        it.ID,
@@ -959,10 +1469,15 @@ func (s *Service) wakeCandidates(ctx context.Context, items []waitingQuestion) (
 					Key:       it.Key,
 					ProjectID: nr.ProjectID,
 				},
-				mailItem:  it.MailItem,
-				projectID: nr.ProjectID,
-				createdAt: nr.CreatedAt,
-				isNews:    true,
+				waiting:    it,
+				mailItem:   it.MailItem,
+				projectID:  nr.ProjectID,
+				projectKey: nr.ProjectKey,
+				convKind:   convKind,
+				convID:     convID,
+				createdAt:  nr.CreatedAt,
+				isNews:     true,
+				directed:   directed,
 			})
 			continue
 		}
@@ -971,6 +1486,7 @@ func (s *Service) wakeCandidates(ctx context.Context, items []waitingQuestion) (
 			if mailItem == "" {
 				mailItem = questionMailItem(m.ID, m.TextCount)
 			}
+			it.MailItem = mailItem
 			candidates = append(candidates, wakeCandidate{
 				item: WakeItem{
 					ID:        it.ID,
@@ -978,9 +1494,14 @@ func (s *Service) wakeCandidates(ctx context.Context, items []waitingQuestion) (
 					Key:       it.Key,
 					ProjectID: m.ProjectID,
 				},
-				mailItem:  mailItem,
-				projectID: m.ProjectID,
-				createdAt: max(m.CreatedAt, m.LastTextAt, m.LastPassedAt),
+				waiting:    it,
+				mailItem:   mailItem,
+				projectID:  m.ProjectID,
+				projectKey: m.ProjectKey,
+				convKind:   "question",
+				convID:     m.ID,
+				createdAt:  max(m.CreatedAt, m.LastTextAt, m.LastPassedAt),
+				directed:   true,
 			})
 		}
 	}
@@ -1137,7 +1658,7 @@ func (s *Service) PollWake(ctx context.Context, wa WakeActor, in WakePollInput) 
 		if err != nil {
 			return empty, err
 		}
-		out, err := s.tryClaimWake(ctx, cur, w, checkNow)
+		out, nextCheckAtMs, err := s.tryClaimWake(ctx, cur, w, checkNow)
 		if err != nil {
 			return empty, err
 		}
@@ -1154,7 +1675,13 @@ func (s *Service) PollWake(ctx context.Context, wa WakeActor, in WakePollInput) 
 			}
 			return empty, nil
 		}
-		timer := time.NewTimer(remaining)
+		sleepFor := remaining
+		if nextCheckAtMs > 0 {
+			if d := time.UnixMilli(nextCheckAtMs).Sub(checkNow); d > 0 && d < sleepFor {
+				sleepFor = d
+			}
+		}
+		timer := time.NewTimer(sleepFor)
 		select {
 		case <-ctx.Done():
 			timer.Stop()
@@ -1175,7 +1702,7 @@ func (s *Service) PollWake(ctx context.Context, wa WakeActor, in WakePollInput) 
 		case <-mailCh:
 			timer.Stop()
 		case <-timer.C:
-			waited += remaining
+			waited += sleepFor
 			after := s.clock()
 			if cur.ExpiresAt != nil && after.UnixMilli() >= *cur.ExpiresAt {
 				return empty, fail(http.StatusUnauthorized, "bad_key", "The wake key is not valid")
@@ -1189,35 +1716,72 @@ func (s *Service) PollWake(ctx context.Context, wa WakeActor, in WakePollInput) 
 
 var errWakeStopping = errors.New("wake polling stopped for shutdown")
 
-func (s *Service) tryClaimWake(ctx context.Context, wa WakeActor, w *wakeWaiter, now time.Time) (WakePollOutput, error) {
+func earlierTime(cur, cand int64) int64 {
+	if cand > 0 && (cur == 0 || cand < cur) {
+		return cand
+	}
+	return cur
+}
+
+func (s *Service) tryClaimWake(ctx context.Context, wa WakeActor, w *wakeWaiter, now time.Time) (WakePollOutput, int64, error) {
 	empty := WakePollOutput{Items: []WakeItem{}}
 	if s.isStopping() {
-		return empty, nil
+		return empty, 0, nil
 	}
 	q := s.DB.Q()
 	var lastWokenAt int64
 	if err := q.Get(ctx, &lastWokenAt, `SELECT COALESCE(last_woken_at, 0) FROM wake_sessions WHERE connection_id = ? AND session_id = ?`,
 		wa.ConnectionID, w.sessionID); err != nil && !store.NotFound(err) {
-		return empty, err
+		return empty, 0, err
 	}
 	if s.wake.syncPaused(w, lastWokenAt) {
-		return empty, nil
+		return empty, 0, nil
 	}
 	items, ok := s.waitingItems(ctx, wa.ReadActor, now)
 	if !ok || len(items) == 0 {
-		return empty, nil
+		return empty, 0, nil
 	}
 	candidates, reposByProject, err := s.wakeCandidates(ctx, items)
 	if errors.Is(err, errWakeStopping) {
-		return empty, nil
+		return empty, 0, nil
 	}
 	if err != nil {
-		return empty, err
+		return empty, 0, err
 	}
 	if len(candidates) == 0 {
-		return empty, nil
+		return empty, 0, nil
+	}
+	nowMs := now.UnixMilli()
+	openSessions, err := s.loadOpenWakeSessions(ctx, q, wa.OwnerID, nowMs)
+	if err != nil {
+		return empty, 0, err
+	}
+	mailItems := make([]string, len(candidates))
+	for i, c := range candidates {
+		mailItems[i] = c.mailItem
+	}
+	mbStates, err := loadMailboxStates(ctx, q, wa.OwnerID, mailItems)
+	if err != nil {
+		return empty, 0, err
+	}
+	byQ, byIssue, err := loadWakeWriters(ctx, q, wa.OwnerID, candidates)
+	if err != nil {
+		return empty, 0, err
+	}
+	writerOf := func(c wakeCandidate) *wakeWriter {
+		if c.convKind == "question" {
+			if wr, ok := byQ[c.convID]; ok {
+				return &wr
+			}
+		} else if c.convKind == "issue" {
+			if wr, ok := byIssue[c.convID]; ok {
+				return &wr
+			}
+		}
+		return nil
 	}
 	var unwoken []wakeCandidate
+	var nextCheckAt int64
 	for _, c := range candidates {
 		if c.createdAt < wa.CreatedAt {
 			continue
@@ -1225,35 +1789,29 @@ func (s *Service) tryClaimWake(ctx context.Context, wa WakeActor, w *wakeWaiter,
 		if c.projectID == "" || !w.reaches(c.projectID) {
 			continue
 		}
-		var woken *int64
-		err := q.Get(ctx, &woken, `SELECT woken_at FROM mailbox_items WHERE user_id = ? AND item = ?`, wa.OwnerID, c.mailItem)
-		if err == nil && woken != nil {
+		winner, deferUntil := s.pickWakeSession(c, mbStates[c.mailItem], writerOf(c), openSessions, reposByProject[c.projectID], nowMs)
+		nextCheckAt = earlierTime(nextCheckAt, deferUntil)
+		if winner == nil {
 			continue
 		}
-		if err != nil && !store.NotFound(err) {
-			return empty, err
-		}
-		winner := s.wake.preferred(wa.OwnerID, c.projectID, reposByProject[c.projectID])
-		if winner != w {
-			if winner != nil {
-				winner.signal()
-			}
+		if winner.ConnectionID != w.connectionID || winner.SessionID != w.sessionID {
+			s.wake.signalSession(winner.ConnectionID, winner.SessionID)
 			continue
 		}
 		unwoken = append(unwoken, c)
 	}
 	if len(unwoken) == 0 {
-		return empty, nil
+		return empty, nextCheckAt, nil
 	}
 
-	nowMs := now.UnixMilli()
 	if s.isStopping() {
-		return empty, nil
+		return empty, 0, nil
 	}
+	sessKey := wakeTriedKey(w.connectionID, w.sessionID)
 	var claimed []wakeCandidate
 	err = s.DB.Tx(ctx, func(tx *store.Q) error {
-		// Serialize wake claims per owner so two sessions never wake for the same item,
-		// even if claimWake later allows expired holds to be reclaimed.
+		// Serialize wake claims per owner so two sessions (even on different servers)
+		// never wake for the same item.
 		if err := tx.Lock(ctx, "users", wa.OwnerID); err != nil {
 			return err
 		}
@@ -1268,6 +1826,34 @@ func (s *Service) tryClaimWake(ctx context.Context, wa WakeActor, w *wakeWaiter,
 		if s.wake.syncPaused(w, curWokenAt) {
 			return nil
 		}
+		txSessions, err := s.loadOpenWakeSessions(ctx, tx, wa.OwnerID, nowMs)
+		if err != nil {
+			return err
+		}
+		txMailItems := make([]string, len(unwoken))
+		for i, c := range unwoken {
+			txMailItems[i] = c.mailItem
+		}
+		txStates, err := loadMailboxStates(ctx, tx, wa.OwnerID, txMailItems)
+		if err != nil {
+			return err
+		}
+		txByQ, txByIssue, err := loadWakeWriters(ctx, tx, wa.OwnerID, unwoken)
+		if err != nil {
+			return err
+		}
+		txWriterOf := func(c wakeCandidate) *wakeWriter {
+			if c.convKind == "question" {
+				if wr, ok := txByQ[c.convID]; ok {
+					return &wr
+				}
+			} else if c.convKind == "issue" {
+				if wr, ok := txByIssue[c.convID]; ok {
+					return &wr
+				}
+			}
+			return nil
+		}
 		for _, c := range unwoken {
 			if s.isStopping() {
 				return errWakeStopping
@@ -1275,32 +1861,42 @@ func (s *Service) tryClaimWake(ctx context.Context, wa WakeActor, w *wakeWaiter,
 			if c.projectID == "" {
 				continue
 			}
-			winner := s.wake.preferred(wa.OwnerID, c.projectID, reposByProject[c.projectID])
-			if winner != w {
-				if winner != nil {
-					winner.signal()
-				}
+			ms := txStates[c.mailItem]
+			winner, deferUntil := s.pickWakeSession(c, ms, txWriterOf(c), txSessions, reposByProject[c.projectID], nowMs)
+			nextCheckAt = earlierTime(nextCheckAt, deferUntil)
+			if winner == nil {
 				continue
 			}
-			var woken *int64
-			err := tx.Get(ctx, &woken, `SELECT woken_at FROM mailbox_items WHERE user_id = ? AND item = ?`, wa.OwnerID, c.mailItem)
-			if err == nil && woken != nil {
+			if winner.ConnectionID != w.connectionID || winner.SessionID != w.sessionID {
+				s.wake.signalSession(winner.ConnectionID, winner.SessionID)
 				continue
 			}
-			if err != nil && !store.NotFound(err) {
+			still, err := isMailboxItemStillWaiting(ctx, tx, c.waiting)
+			if err != nil {
 				return err
 			}
-			// holdUntil = 0 so the hook never blocks the woken MCP session from opening the item.
-			didClaim, err := claimWake(ctx, tx, wa.OwnerID, c.mailItem, w.sessionID, 0, nowMs)
+			if !still {
+				continue
+			}
+			var didClaim bool
+			if c.directed {
+				didClaim, err = claimDirectedWake(ctx, tx, wa.OwnerID, c.mailItem, w.sessionID, sessKey, ms, c.createdAt, nowMs)
+			} else {
+				// holdUntil = 0 so the hook never blocks the woken MCP session from opening the item.
+				didClaim, err = claimWake(ctx, tx, wa.OwnerID, c.mailItem, w.sessionID, 0, nowMs)
+				if err == nil && didClaim {
+					err = tx.Exec(ctx, `UPDATE mailbox_items SET woken_at = COALESCE(woken_at, ?) WHERE user_id = ? AND item = ?`,
+						nowMs, wa.OwnerID, c.mailItem)
+				}
+			}
 			if err != nil {
 				return err
 			}
 			if !didClaim {
 				continue
 			}
-			if err := tx.Exec(ctx, `UPDATE mailbox_items SET woken_at = COALESCE(woken_at, ?) WHERE user_id = ? AND item = ?`,
-				nowMs, wa.OwnerID, c.mailItem); err != nil {
-				return err
+			if c.projectKey != "" && !reposByProject[c.projectID].matches(w.repo) {
+				c.item.OtherProject = c.projectKey
 			}
 			claimed = append(claimed, c)
 		}
@@ -1317,13 +1913,167 @@ func (s *Service) tryClaimWake(ctx context.Context, wa WakeActor, w *wakeWaiter,
 		return nil
 	})
 	if errors.Is(err, errWakeStopping) {
-		return empty, nil
+		return empty, 0, nil
 	}
 	if err != nil {
-		return empty, err
+		return empty, 0, err
 	}
 	if len(claimed) == 0 {
-		return empty, nil
+		return empty, nextCheckAt, nil
 	}
-	return mergeWakeCandidates(claimed), nil
+	return mergeWakeCandidates(claimed), 0, nil
+}
+
+// attachQuestionDelivery fills Delivery for open, unseen questions that have a single
+// receiving owner. It reports only "no_session" or "unopened" with the try count.
+func (s *Service) attachQuestionDelivery(ctx context.Context, q *store.Q, qs []*Question) error {
+	type target struct {
+		q          *Question
+		receiverID string
+		projectID  string
+		item       string
+	}
+	var open []*Question
+	var askerIDs, issueIDs []string
+	for _, x := range qs {
+		// On an ask-back (waits_for_asker), seen_at belongs to the other side.
+		if x == nil || x.State != "open" || (x.SeenAt != nil && !x.WaitsForAsker) {
+			continue
+		}
+		open = append(open, x)
+		if x.WaitsForAsker && x.AskedBy != nil && *x.AskedBy != "" {
+			askerIDs = append(askerIDs, *x.AskedBy)
+		}
+		if (x.ProjectID == nil || *x.ProjectID == "") && x.IssueID != nil && *x.IssueID != "" {
+			issueIDs = append(issueIDs, *x.IssueID)
+		}
+	}
+	if len(open) == 0 {
+		return nil
+	}
+	ownerByUser := map[string]string{}
+	if len(askerIDs) > 0 {
+		var rows []struct {
+			ID      string `db:"id"`
+			OwnerID string `db:"owner_id"`
+		}
+		if err := q.SelectIn(ctx, &rows, `SELECT u.id, COALESCE(u.owner_id, m.owner_id, u.id) AS owner_id
+			FROM users u
+			LEFT JOIN users m ON m.id = u.program_of
+			WHERE u.id IN (?)`, uniqueNonEmpty(askerIDs)); err != nil {
+			return err
+		}
+		for _, r := range rows {
+			ownerByUser[r.ID] = r.OwnerID
+		}
+	}
+	projectByIssue := map[string]string{}
+	if len(issueIDs) > 0 {
+		var rows []struct {
+			ID        string `db:"id"`
+			ProjectID string `db:"project_id"`
+		}
+		if err := q.SelectIn(ctx, &rows, `SELECT id, project_id FROM issues WHERE id IN (?)`, uniqueNonEmpty(issueIDs)); err != nil {
+			return err
+		}
+		for _, r := range rows {
+			projectByIssue[r.ID] = r.ProjectID
+		}
+	}
+	var targets []target
+	var userIDs, items []string
+	for _, x := range open {
+		var receiverID string
+		if x.WaitsForAsker {
+			receiverID = ownerByUser[deref(x.AskedBy)]
+		} else {
+			receiverID = deref(x.ToUserID)
+		}
+		projectID := deref(x.ProjectID)
+		if projectID == "" {
+			projectID = projectByIssue[deref(x.IssueID)]
+		}
+		if receiverID == "" || projectID == "" {
+			continue
+		}
+		item := questionMailItem(x.ID, len(x.Texts))
+		targets = append(targets, target{q: x, receiverID: receiverID, projectID: projectID, item: item})
+		userIDs = append(userIDs, receiverID)
+		items = append(items, item)
+	}
+	if len(targets) == 0 {
+		return nil
+	}
+	type mbKey struct{ userID, item string }
+	mbByKey := make(map[mbKey]mailboxItemState, len(targets))
+	uniqUsers := uniqueNonEmpty(userIDs)
+	uniqItems := uniqueNonEmpty(items)
+	for chunk := range slices.Chunk(uniqItems, 500) {
+		var rows []struct {
+			UserID        string `db:"user_id"`
+			Item          string `db:"item"`
+			HeldUntil     *int64 `db:"held_until"`
+			WokenAt       *int64 `db:"woken_at"`
+			Tries         int    `db:"tries"`
+			LastTriedAt   *int64 `db:"last_tried_at"`
+			TriedSessions string `db:"tried_sessions"`
+			OpenedAt      *int64 `db:"opened_at"`
+		}
+		var f filter
+		f.in("user_id", uniqUsers)
+		f.in("item", chunk)
+		if err := q.Select(ctx, &rows, `SELECT user_id, item, held_until, woken_at, tries, last_tried_at, tried_sessions, opened_at
+			FROM mailbox_items WHERE `+f.String(), f.args...); err != nil {
+			return err
+		}
+		for _, r := range rows {
+			mbByKey[mbKey{r.UserID, r.Item}] = mailboxItemState{
+				Item: r.Item, HeldUntil: r.HeldUntil, WokenAt: r.WokenAt,
+				Tries: r.Tries, LastTriedAt: r.LastTriedAt, TriedSessions: r.TriedSessions, OpenedAt: r.OpenedAt,
+			}
+		}
+	}
+	nowMs := s.clock().UnixMilli()
+	sessionsByOwner := map[string][]wakeOpenSession{}
+	for _, t := range targets {
+		ms := mbByKey[mbKey{t.receiverID, t.item}]
+		itemCreatedAt := t.q.CreatedAt
+		for _, qt := range t.q.Texts {
+			if qt.CreatedAt > itemCreatedAt {
+				itemCreatedAt = qt.CreatedAt
+			}
+		}
+		if ms.openedFor(itemCreatedAt) {
+			continue
+		}
+		if ms.Tries >= wakeMaxTries {
+			if nowMs >= ms.retryBase()+wakeRetryDelay.Milliseconds() {
+				t.q.Delivery = &QuestionDelivery{State: "unopened", Tries: ms.Tries}
+			}
+			continue
+		}
+		if ms.Tries > 0 || ms.WokenAt != nil {
+			continue
+		}
+		sessions, loaded := sessionsByOwner[t.receiverID]
+		if !loaded {
+			var err error
+			sessions, err = s.loadOpenWakeSessions(ctx, q, t.receiverID, nowMs)
+			if err != nil {
+				return err
+			}
+			sessionsByOwner[t.receiverID] = sessions
+		}
+		hasOpen := false
+		for _, sess := range sessions {
+			if sess.reaches(t.projectID) {
+				hasOpen = true
+				break
+			}
+		}
+		if !hasOpen {
+			t.q.Delivery = &QuestionDelivery{State: "no_session"}
+		}
+	}
+	return nil
 }

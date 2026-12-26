@@ -199,6 +199,14 @@ func (s *Service) AddComment(ctx context.Context, a Actor, issueID, pageID, mark
 		if err := s.insertComment(ctx, q, a, c, cm, cm.Body); err != nil {
 			return err
 		}
+		if c.IssueID != nil {
+			if err := s.recordWakeWriter(ctx, q, a, "", *c.IssueID); err != nil {
+				return err
+			}
+			if err := s.markConversationOpened(ctx, q, a, "", *c.IssueID, ""); err != nil {
+				return err
+			}
+		}
 		return s.touched(ctx, q, a, c)
 	})
 	return cm, err

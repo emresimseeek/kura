@@ -953,6 +953,12 @@ func (s *Service) MessageAgent(ctx context.Context, a Actor, in MessageAgentInpu
 		if err := syncAgentConversation(ctx, q, is.ID, acc.Project.ID, callerMain, recvMain); err != nil {
 			return err
 		}
+		if err := s.recordWakeWriter(ctx, q, a, "", is.ID); err != nil {
+			return err
+		}
+		if err := s.markConversationOpened(ctx, q, a, "", is.ID, ""); err != nil {
+			return err
+		}
 		if err := s.record(ctx, q, a, issueEvent(acc.Project, is.ID, "agent.messaged").changed("", nil, &recvMain)); err != nil {
 			return err
 		}
