@@ -15,6 +15,7 @@ import { FieldLabel } from "@/components/ui/field";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Textarea } from "@/components/ui/textarea";
 import { useDraft } from "@/hooks/use-draft";
+import { useShortcut } from "@/hooks/use-shortcut";
 import { t } from "@/i18n";
 import { creditName } from "@/lib/credit";
 import { personName } from "@/lib/person";
@@ -297,6 +298,7 @@ export function QuestionResult({
   lookup,
   perspective,
   showStateLine = true,
+  answerLayout = "default",
 }: {
   question: Question;
   workspaceId: string;
@@ -306,6 +308,7 @@ export function QuestionResult({
     "canCorrect" | "waitsForAsker" | "isOwnAgentToMe" | "isAskerSide"
   >;
   showStateLine?: boolean;
+  answerLayout?: "default" | "conversation";
 }) {
   const [correcting, setCorrecting] = useState(false);
   const [correctionSeed, setCorrectionSeed] = useState<string | null>(null);
@@ -324,6 +327,7 @@ export function QuestionResult({
             key={`correct.${question.id}.${correctionSeed ?? ""}`}
             question={question}
             mode="correct"
+            layout={answerLayout}
             initialText={correctionSeed ?? undefined}
             draftKey={correctionSeed !== null ? `answer.${question.id}` : undefined}
             onCancel={() => {
@@ -526,11 +530,20 @@ export function PastQuestion({
   );
 }
 
+const optionShortcuts = [
+  "answerOption1",
+  "answerOption2",
+  "answerOption3",
+  "answerOption4",
+] as const;
+
 /** The ready answers as buttons, and a field for answering, asking back, replying, or correcting. */
 export function Answers({
   question: { id, options },
   mode = "answer",
   canAskBack = false,
+  layout = "default",
+  placeholder,
   draftKey,
   initialText,
   onSend,
@@ -540,6 +553,8 @@ export function Answers({
   question: Question;
   mode?: "answer" | "reply" | "correct";
   canAskBack?: boolean;
+  layout?: "default" | "conversation";
+  placeholder?: string;
   draftKey?: string;
   initialText?: string;
   /** Runs before an answer is sent. */
@@ -564,18 +579,40 @@ export function Answers({
 
   const send = (text: string, askBack: boolean, done: () => void) => {
     onSend?.();
-    answer.mutate(askBack ? { id, answer: text, ask_back: true } : { id, answer: text }, {
-      onSuccess: () => {
+    // The live update can take this form away before the answer arrives. The callbacks of mutate
+    // would then never run, those of its promise do.
+    answer.mutateAsync(askBack ? { id, answer: text, ask_back: true } : { id, answer: text }).then(
+      () => {
         done();
         onSuccess?.();
       },
-    });
+      () => undefined, // The form shows the error of the mutation.
+    );
   };
   const submit = (event: FormEvent) => {
     event.preventDefault();
     if (!own.trim() || answer.isPending) return;
     send(own, mode === "reply", () => draftSent(own));
   };
+
+  const quickAllowed = layout === "conversation" && mode === "answer" && !answer.isPending;
+  const pickOption = (index: number) => {
+    const option = options[index];
+    if (!option || !quickAllowed) return;
+    send(option, false, () => setDraft(null));
+  };
+  useShortcut(optionShortcuts[0], () => pickOption(0), {
+    enabled: quickAllowed && Boolean(options[0]),
+  });
+  useShortcut(optionShortcuts[1], () => pickOption(1), {
+    enabled: quickAllowed && Boolean(options[1]),
+  });
+  useShortcut(optionShortcuts[2], () => pickOption(2), {
+    enabled: quickAllowed && Boolean(options[2]),
+  });
+  useShortcut(optionShortcuts[3], () => pickOption(3), {
+    enabled: quickAllowed && Boolean(options[3]),
+  });
 
   const labelKey =
     mode === "reply"
@@ -589,6 +626,96 @@ export function Answers({
       : mode === "correct"
         ? "issues.question.saveCorrection"
         : "issues.question.send";
+
+  if (layout === "conversation") {
+    return (
+      <div className="grid min-w-0 grid-cols-1 gap-2.5">
+        {mode === "answer" && options.length > 0 && (
+          <div className={cn("grid grid-cols-1 gap-2 pointer-coarse:gap-2.5", touchAnswerClass)}>
+            {options.map((option, index) => (
+              <Button
+                key={option}
+                variant="outline"
+                className="h-auto min-h-10 w-full justify-start gap-3 whitespace-normal border-border bg-background px-3 py-2 text-start font-normal wrap-anywhere hover:bg-muted focus-visible:bg-muted dark:border-border dark:bg-background dark:hover:bg-muted dark:focus-visible:bg-muted"
+                disabled={answer.isPending}
+                pending={sending === option && !sendingAskBack}
+                onClick={() => send(option, false, () => setDraft(null))}
+              >
+                {index < 4 && (
+                  <span
+                    aria-hidden="true"
+                    className="inline-flex size-5 shrink-0 items-center justify-center rounded-sm bg-muted font-sans font-medium text-muted-foreground text-xs tabular-nums"
+                  >
+                    {index + 1}
+                  </span>
+                )}
+                <span className="min-w-0 flex-1">{option}</span>
+              </Button>
+            ))}
+          </div>
+        )}
+        <form onSubmit={submit} className="grid min-w-0 grid-cols-1 gap-1.5">
+          <FieldLabel htmlFor={fieldId} className="sr-only">
+            {t(labelKey)}
+          </FieldLabel>
+          <div className="flex min-w-0 flex-wrap items-center gap-2 rounded-lg border border-input bg-background px-3 py-1.5 focus-within:border-ring focus-within:ring-1 focus-within:ring-ring">
+            <Textarea
+              id={fieldId}
+              rows={1}
+              placeholder={placeholder ?? t(labelKey)}
+              className="min-h-7 min-w-44 flex-1 resize-none border-0 bg-transparent px-0 py-1 shadow-none focus-visible:ring-0 dark:bg-transparent"
+              maxLength={limits.answer}
+              value={own}
+              onChange={(event) => setDraft(event.target.value || null)}
+            />
+            <div className={cn("ml-auto flex shrink-0 items-center gap-1.5", touchAnswerClass)}>
+              {mode === "answer" && canAskBack && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className="text-muted-foreground"
+                  disabled={!own.trim() || answer.isPending}
+                  pending={sendingAskBack}
+                  onClick={() => send(own, true, () => draftSent(own))}
+                >
+                  {t("issues.question.askBack")}
+                </Button>
+              )}
+              {mode === "correct" && onCancel && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  disabled={answer.isPending}
+                  onClick={onCancel}
+                >
+                  {t("common.cancel")}
+                </Button>
+              )}
+              <Button
+                type="submit"
+                size="sm"
+                disabled={!own.trim() || answer.isPending}
+                pending={
+                  sending !== null &&
+                  !sendingAskBack &&
+                  (mode !== "answer" || !options.includes(sending))
+                }
+              >
+                {t(submitKey)}
+              </Button>
+            </div>
+          </div>
+          {alreadyAnswered && (
+            <p role="alert" className="text-muted-foreground text-xs">
+              {t("issues.question.alreadyAnswered")}
+            </p>
+          )}
+        </form>
+      </div>
+    );
+  }
 
   return (
     <>

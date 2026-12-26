@@ -756,12 +756,13 @@ func (s *Service) wakeCandidates(ctx context.Context, items []waitingQuestion) (
 		}
 	}
 	type qMeta struct {
-		ID         string `db:"id"`
-		Kind       string `db:"kind"`
-		ProjectID  string `db:"project_id"`
-		TextCount  int    `db:"text_count"`
-		CreatedAt  int64  `db:"created_at"`
-		LastTextAt int64  `db:"last_text_at"`
+		ID           string `db:"id"`
+		Kind         string `db:"kind"`
+		ProjectID    string `db:"project_id"`
+		TextCount    int    `db:"text_count"`
+		CreatedAt    int64  `db:"created_at"`
+		LastTextAt   int64  `db:"last_text_at"`
+		LastPassedAt int64  `db:"last_passed_at"`
 	}
 	metaByID := make(map[string]qMeta, len(questionIDs))
 	projectSet := map[string]bool{}
@@ -770,7 +771,8 @@ func (s *Service) wakeCandidates(ctx context.Context, items []waitingQuestion) (
 		if err := q.SelectIn(ctx, &metas, `SELECT x.id, x.kind, COALESCE(x.project_id, i.project_id) AS project_id,
 				(SELECT COUNT(*) FROM question_texts qt WHERE qt.question_id = x.id) AS text_count,
 				x.created_at,
-				COALESCE((SELECT MAX(qt.created_at) FROM question_texts qt WHERE qt.question_id = x.id), 0) AS last_text_at
+				COALESCE((SELECT MAX(qt.created_at) FROM question_texts qt WHERE qt.question_id = x.id), 0) AS last_text_at,
+				COALESCE((SELECT MAX(e.created_at) FROM events e WHERE e.issue_id = x.issue_id AND e.kind IN ('agent.passed_question', 'agent.passed_plan') AND e.new_value = x.id), 0) AS last_passed_at
 			FROM questions x
 			LEFT JOIN issues i ON i.id = x.issue_id
 			WHERE x.id IN (?)`, uniqueNonEmpty(questionIDs)); err != nil {
@@ -846,7 +848,7 @@ func (s *Service) wakeCandidates(ctx context.Context, items []waitingQuestion) (
 				},
 				mailItem:  mailItem,
 				projectID: m.ProjectID,
-				createdAt: max(m.CreatedAt, m.LastTextAt),
+				createdAt: max(m.CreatedAt, m.LastTextAt, m.LastPassedAt),
 			})
 		}
 	}

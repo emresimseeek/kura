@@ -6,9 +6,13 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- New **Conversations** page (`/w/$slug/conversations`) brings questions, plans, and agent-to-agent messages together in one split view with **Waiting for you**, **Waiting for an answer**, and **Finished** tabs, project/person filters, cursor pagination, keyboard shortcuts (`J`/`K` and `1`–`4`), draft preservation, and live updates. Adds `GET /workspaces/{id}/conversations`, `GET /conversations/{id}`, and MCP tool `list_conversations`.
+
 ### Fixed
 
-- The wake hook now wakes only for actionable items created since the wake key was created (for asked-back questions, the newest text counts), skips comments, assignments to others, and non-actionable inbox events while still waking for assignments to the agent itself and `issue.review_needed`, merges multiple entries for the same issue into one (preferring question over plan over news), and pauses a woken hook session (including across restarts) until a later call arrives on the same connection.
+- The wake hook now wakes only for actionable items created since the wake key was created (for asked-back or passed-on questions and plans, the newest text or pass-on event counts), skips comments, assignments to others, and non-actionable inbox events while still waking for assignments to the agent itself and `issue.review_needed`, merges multiple entries for the same issue into one (preferring question over plan over news), and pauses a woken hook session (including across restarts) until a later call arrives on the same connection.
 
 ## [2.3.0] - 2026-12-26
 

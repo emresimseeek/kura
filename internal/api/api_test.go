@@ -180,6 +180,14 @@ func (w *world) build() {
 	w.sql(`INSERT INTO brain_pages (id, agent_id, project_id, kind, title, body, revision, created_by, updated_by, created_at, updated_at) VALUES (?, ?, ?, 'note', 'Note', 'Body', 1, ?, ?, 1, 1)`, noteID, bot.User.ID, p.ID, a.UserID, a.UserID)
 	w.sql(`INSERT INTO brain_pins (id, agent_id, project_id, rule, pinned_by, created_at) VALUES (?, ?, ?, 'Rule', ?, 1)`, pinID, bot.User.ID, p.ID, a.UserID)
 	w.sql(`INSERT INTO brain_changes (id, agent_id, project_id, job_id, issue_id, page_id, target, action, status, title, reason, after_title, after_body, after_revision, author_id, created_at) VALUES (?, ?, ?, ?, ?, ?, 'note', 'add', 'pending', 'Note', 'Learned', 'Note', 'Body', 1, ?, 1)`, changeID, bot.User.ID, p.ID, w.ids["jobs"], one.ID, noteID, bot.User.ID)
+	convComment := store.NewID()
+	convA, convB := a.UserID, bot.User.ID
+	if convB < convA {
+		convA, convB = convB, convA
+	}
+	w.sql(`INSERT INTO comments (id, issue_id, author_id, agent_message, to_agent_id, message_waits, body, created_at) VALUES (?, ?, ?, TRUE, ?, TRUE, 'Check this', 1)`, convComment, one.ID, a.UserID, bot.User.ID)
+	w.sql(`INSERT INTO agent_conversations (issue_id, agent_a, agent_b, project_id, last_comment_id, last_from_id, last_to_id, last_at, waits_since) VALUES (?, ?, ?, ?, ?, ?, ?, 1, 1)`, one.ID, convA, convB, p.ID, convComment, a.UserID, bot.User.ID)
+	w.ids["conversations"] = "m:" + one.ID + ":" + convA + ":" + convB
 	w.params = map[string]string{"issue": one.ID, "user_id": member.UserID, "type_id": p.Types[1].ID, "key_id": key.ID, "session_id": a.SessionID,
 		"n": "1", "provider": "google", "account": account.ID, "token": invite[strings.LastIndex(invite, "/")+1:],
 		"changeID": changeID, "noteID": noteID, "pinID": pinID, "name": "APP_ENV", "allowId": allowID,

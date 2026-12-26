@@ -121,10 +121,13 @@ export function PlanText({ text, workspaceId }: { text: string; workspaceId: str
 export function PlanDecision({
   plan: { id },
   onSend,
+  onSuccess,
 }: {
   plan: Question;
   /** Runs before the decision is sent. */
   onSend?: () => void;
+  /** Runs after the decision succeeds. */
+  onSuccess?: () => void;
 }) {
   const fieldId = useId();
   const decide = useDecidePlan();
@@ -138,7 +141,14 @@ export function PlanDecision({
     event.preventDefault();
     if (!text.trim() || decide.isPending) return;
     onSend?.();
-    decide.mutate({ id, approve: false, text }, { onSuccess: () => draftSent(text) });
+    // As for an answer: the live update can take this form away before the promise settles.
+    decide.mutateAsync({ id, approve: false, text }).then(
+      () => {
+        draftSent(text);
+        onSuccess?.();
+      },
+      () => undefined, // The form shows the error of the mutation.
+    );
   };
 
   return (
@@ -151,7 +161,13 @@ export function PlanDecision({
             onSend?.();
             // Words in the open field go along. Folded away they were dropped.
             const words = form && text.trim() ? text : undefined;
-            decide.mutate({ id, approve: true, text: words }, { onSuccess: () => setDraft(null) });
+            decide.mutateAsync({ id, approve: true, text: words }).then(
+              () => {
+                setDraft(null);
+                onSuccess?.();
+              },
+              () => undefined,
+            );
           }}
         >
           {t("issues.plan.approve")}

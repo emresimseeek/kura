@@ -13,6 +13,7 @@ export const shortcuts = {
   "group.issues": "Issues",
   "group.dates": "Calendar and timeline",
   "group.inbox": "Inbox",
+  "group.conversations": "Conversations",
   "group.writing": "Writing",
 
   palette: "Search and command menu",
@@ -26,6 +27,7 @@ export const shortcuts = {
   goProjects: "Projects",
   goInbox: "Inbox",
   goNeedsYou: "Needs you",
+  goConversations: "Conversations",
   goMyIssues: "My issues",
   goAllIssues: "All issues",
   goActivity: "Activity",
@@ -69,6 +71,13 @@ export const shortcuts = {
   toggleRead: "Mark as read or unread",
   readAll: "Mark all as read",
   deleteNotification: "Delete notification",
+
+  nextConversation: "Next conversation",
+  previousConversation: "Previous conversation",
+  answerOption1: "Answer with option 1",
+  answerOption2: "Answer with option 2",
+  answerOption3: "Answer with option 3",
+  answerOption4: "Answer with option 4",
 
   save: "Save the text",
   submit: "Send or save what you wrote",
