@@ -156,7 +156,7 @@ func run(ctx context.Context, o options, out, errOut io.Writer) error {
 	}
 
 	var meta fixture
-	var loadDur time.Duration
+	var loadDur, wordsDur time.Duration
 	if o.reuse {
 		if meta, err = loadFixture(ctx, db); err != nil {
 			return fmt.Errorf("reuse fixture: %w", err)
@@ -189,6 +189,29 @@ func run(ctx context.Context, o options, out, errOut io.Writer) error {
 		return fmt.Errorf("service: %w", err)
 	}
 
+	// Fill search_words after seeding (or when reusing a pre-0046 database) so
+	// tolerant benchmark cases run against the full vocabulary.
+	if hasWords, err := hasTable(ctx, db, "search_words"); err != nil {
+		return fmt.Errorf("inspect search_words: %w", err)
+	} else if hasWords {
+		wt := time.Now()
+		if err := svc.BackfillSearchWords(ctx); err != nil {
+			return fmt.Errorf("backfill search_words: %w", err)
+		}
+		if !o.reuse {
+			if o.analyze && db.Dialect == store.Postgres {
+				if err := db.Q().Exec(ctx, `ANALYZE search_words`); err != nil {
+					return fmt.Errorf("analyze search_words: %w", err)
+				}
+			}
+			wordsDur = time.Since(wt)
+		}
+	}
+
+	twelveNoisy, err := twelveNoisyQuery()
+	if err != nil {
+		return fmt.Errorf("twelve noisy query: %w", err)
+	}
 	cases := []benchCase{
 		{name: "common", query: commonWord},
 		{name: "common+medium", query: commonWord + " " + mediumWord},
@@ -196,6 +219,12 @@ func run(ctx context.Context, o options, out, errOut io.Writer) error {
 		{name: "rare", query: rareWord},
 		{name: "six words", query: strings.Join(sixWords, " ")},
 		{name: "no match", query: missingWord},
+		{name: "typo medium", query: "lantrn"},
+		{name: "typo rare", query: "alabatser"},
+		{name: "typo rare d2", query: "alxbxster"},
+		{name: "ending rare", query: "alabasters"},
+		{name: "or fallback", query: rareWord + " " + missingWord},
+		{name: "twelve noisy", query: twelveNoisy},
 		{name: "key", query: meta.keyQuery},
 	}
 	scopes := []benchScope{
@@ -249,6 +278,9 @@ func run(ctx context.Context, o options, out, errOut io.Writer) error {
 	}
 	if !o.reuse {
 		fmt.Fprintf(out, "load time: %s\n", formatDuration(loadDur))
+		if wordsDur > 0 {
+			fmt.Fprintf(out, "search_words backfill: %s\n", formatDuration(wordsDur))
+		}
 	}
 	if o.databaseURL == "" && o.keep {
 		fmt.Fprintf(out, "sqlite dir: %s\n", dir)
@@ -330,6 +362,39 @@ func medianDuration(sorted []time.Duration) time.Duration {
 func formatDuration(d time.Duration) string {
 	ms := float64(d) / float64(time.Millisecond)
 	return fmt.Sprintf("%.2f ms", ms)
+}
+
+// twelveNoisyQuery builds 12 eight-letter words by adding "s" to evenly
+// spaced seven-letter words from buildVocab (max vocab length is 7), so each
+// word misses exact matching and expands to many edit-distance-2 neighbors.
+func twelveNoisyQuery() (string, error) {
+	vocab := buildVocab()
+	var seven []string
+	for _, w := range vocab {
+		if len(w) == 7 {
+			seven = append(seven, w)
+		}
+	}
+	if len(seven) < 12 {
+		return "", fmt.Errorf("expected at least 12 seven-letter words in vocab, got %d", len(seven))
+	}
+	chosen := make([]string, 0, 12)
+	step := len(seven) / 12
+	for i := 0; i < len(seven) && len(chosen) < 12; i += step {
+		chosen = append(chosen, seven[i]+"s")
+	}
+	if len(chosen) != 12 {
+		return "", fmt.Errorf("expected 12 noisy words, got %d", len(chosen))
+	}
+	return strings.Join(chosen, " "), nil
+}
+
+func hasTable(ctx context.Context, db *store.DB, name string) (bool, error) {
+	tables, err := listTables(ctx, db)
+	if err != nil {
+		return false, err
+	}
+	return tables[name], nil
 }
 
 func dbVersion(ctx context.Context, db *store.DB) (string, error) {
