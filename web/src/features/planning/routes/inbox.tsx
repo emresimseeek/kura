@@ -72,7 +72,7 @@ function focusNotification(id: string) {
 
 // Nothing can hover on a touch screen, and a narrow one has no room for a column of times.
 const wideOnly = "@max-xl:hidden pointer-coarse:hidden";
-const smallOnly = "@xl:pointer-fine:hidden";
+const smallOnly = "@xl:not-pointer-coarse:hidden";
 
 /** What the issue of a reminder is by now, so one sees at once that it is done. */
 function StatusNow({ item }: { item: Notification }) {
