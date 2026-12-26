@@ -82,12 +82,18 @@ func TestSearchShowsWhereItFound(t *testing.T) {
 		}
 		for hit, want := range map[string]string{
 			"issue Işık açılmıyor": "[Işık] açılmıyor|",
-			"issue Kitchen":        "|Then the [ışık] goes out.",
-			"comment Kitchen":      "|A new [ışık] came.",
+			"issue Kitchen":        "|A new [ışık] came.",
 		} {
 			if got[hit] != want {
 				t.Errorf("%s: got %q, want %q", hit, got[hit], want)
 			}
+		}
+		if _, dup := got["comment Kitchen"]; dup {
+			t.Errorf("comment was not folded into its issue: %v", got)
+		}
+		comments := must(e.Search(ctx, e.owner, e.ws.ID, SearchInput{Q: "ISIK", Kind: "comment"}))(t)
+		if len(comments) != 1 || comments[0].Kind != "comment" || shown(comments[0].TitleParts) != "" || shown(comments[0].Passage) != "A new [ışık] came." {
+			t.Errorf("kind=comment: got %+v", comments)
 		}
 		if hits := must(e.Search(ctx, e.owner, e.ws.ID, SearchInput{Q: described.Key}))(t); len(hits) == 0 || hits[0].ID != described.ID || hits[0].Passage != nil {
 			t.Errorf("by key: %+v", hits)

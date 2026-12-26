@@ -116,14 +116,15 @@ func TestSearchByNumberOrderAndPaging(t *testing.T) {
 
 		// With prefer_project_id and project_id set to NOVA, query "21" returns:
 		// exact [n21, o21], then 10 newest NOVA prefix hits (novaPrefix[11]..novaPrefix[2]),
-		// then NOVA text hits only (t1, t2, comment on n21, and n213 which was past the 10-hit
-		// prefix cap so it appears once via its description), never n21 repeated or other project's text.
+		// then NOVA text hits only (t1, t2, and n213 which was past the 10-hit prefix cap so it
+		// appears once via its description). The comment on n21 is folded into n21 (already a key
+		// hit) and must not appear again; other project's text never leaks.
 		full := must(e.SearchPage(ctx, e.owner, e.ws.ID, SearchInput{Q: "21", ProjectID: e.p.ID, PreferProjectID: e.p.ID}, 50, 0))(t)
 		wantKeyIDs := []string{n21.ID, o21.ID}
 		for i := len(novaPrefix) - 1; i >= 2; i-- {
 			wantKeyIDs = append(wantKeyIDs, novaPrefix[i].ID)
 		}
-		if len(full.Items) != 16 || full.Total != 16 || full.HasMore {
+		if len(full.Items) != 15 || full.Total != 15 || full.HasMore {
 			t.Fatalf("full search 21: len=%d total=%d more=%v", len(full.Items), full.Total, full.HasMore)
 		}
 		for i, id := range wantKeyIDs {

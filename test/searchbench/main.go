@@ -91,7 +91,7 @@ type benchResult struct {
 	scope    string
 	conc     int
 	hits     int
-	total    int
+	total    string
 	median   time.Duration
 	slowest  time.Duration
 }
@@ -231,7 +231,7 @@ func run(ctx context.Context, o options, out, errOut io.Writer) error {
 					scope:    sc.name,
 					conc:     c,
 					hits:     len(lastList.Items),
-					total:    lastList.Total,
+					total:    lastList.TotalText(),
 					median:   medianDuration(durs),
 					slowest:  durs[len(durs)-1],
 				})
@@ -258,7 +258,7 @@ func run(ctx context.Context, o options, out, errOut io.Writer) error {
 	tw := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(tw, "CASE\tSCOPE\tCONC\tHITS\tTOTAL\tMEDIAN\tSLOWEST")
 	for _, r := range results {
-		fmt.Fprintf(tw, "%s\t%s\t%d\t%d\t%d\t%s\t%s\n",
+		fmt.Fprintf(tw, "%s\t%s\t%d\t%d\t%s\t%s\t%s\n",
 			r.caseName, r.scope, r.conc, r.hits, r.total, formatDuration(r.median), formatDuration(r.slowest))
 	}
 	return tw.Flush()
