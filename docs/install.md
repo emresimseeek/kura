@@ -635,6 +635,9 @@ folder).
   without taking new work, so they reopen on the new server right away. With
   `--keep-old`, open polls finish within their 25-second timeout and then move
   to the new server.
+- **Idle connections:** Caddy closes connections that carry no request at that
+  moment. Browsers and HTTP libraries open a new one; a client of your own must
+  not send on a connection that the other side has closed.
 - **In-flight writes:** Caddy lets active requests finish on the old container,
   and Kura waits up to 15 seconds (`stop_grace_period: 20s`) before exiting.
 - **Background jobs:** only the server holding the PostgreSQL advisory lock
