@@ -6,6 +6,10 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- The wake hook now wakes only for actionable items created since the wake key was created (for asked-back questions, the newest text counts), skips comments, assignments to others, and non-actionable inbox events while still waking for assignments to the agent itself and `issue.review_needed`, merges multiple entries for the same issue into one (preferring question over plan over news), and pauses a woken hook session (including across restarts) until a later call arrives on the same connection.
+
 ## [2.3.0] - 2026-12-26
 
 ### Added

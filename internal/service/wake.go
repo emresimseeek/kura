@@ -21,6 +21,7 @@ const (
 	wakeMaxSessionLen   = 128
 	wakeMaxRepoLen      = 300
 	wakeLastUsedMinStep = 60_000
+	wakeMaxCallConns    = 4096
 )
 
 // WakeKeyStatus describes whether a connection has a wake key without exposing its secret.
@@ -47,6 +48,7 @@ type WakeActor struct {
 	WakeKeyID    string
 	ConnectionID string
 	OwnerID      string
+	CreatedAt    int64
 	ExpiresAt    *int64
 	ReadActor    Actor
 }
@@ -85,6 +87,8 @@ type wakeWaiter struct {
 	sessionID    string
 	repo         string
 	lastActiveAt int64
+	lastWokenAt  int64
+	paused       bool
 	seq          uint64
 	limited      bool
 	projects     []string
@@ -108,11 +112,12 @@ func (w *wakeWaiter) signal() {
 // per (connection_id, session_id), repo-matching waiters win deterministically,
 // and revoking a connection ends its waiting requests immediately.
 type wakeHub struct {
-	mu        sync.Mutex
-	nextSeq   uint64
-	bySession map[wakeSessionKey]*wakeWaiter
-	byOwner   map[string]map[*wakeWaiter]struct{}
-	byConn    map[string]map[*wakeWaiter]struct{}
+	mu             sync.Mutex
+	nextSeq        uint64
+	bySession      map[wakeSessionKey]*wakeWaiter
+	byOwner        map[string]map[*wakeWaiter]struct{}
+	byConn         map[string]map[*wakeWaiter]struct{}
+	lastCallByConn map[string]int64
 }
 
 type wakeSessionKey struct {
@@ -120,16 +125,19 @@ type wakeSessionKey struct {
 	sessionID    string
 }
 
-func (h *wakeHub) register(w *wakeWaiter) {
+func (h *wakeHub) register(w *wakeWaiter, lastWokenAt int64) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.bySession == nil {
 		h.bySession = map[wakeSessionKey]*wakeWaiter{}
 		h.byOwner = map[string]map[*wakeWaiter]struct{}{}
 		h.byConn = map[string]map[*wakeWaiter]struct{}{}
+		h.lastCallByConn = map[string]int64{}
 	}
 	h.nextSeq++
 	w.seq = h.nextSeq
+	w.lastWokenAt = lastWokenAt
+	w.paused = lastWokenAt > 0 && h.lastCallByConn[w.connectionID] <= lastWokenAt
 	w.ch = make(chan struct{}, 1)
 	w.superseded = make(chan struct{})
 	w.revoked = make(chan struct{})
@@ -215,9 +223,90 @@ func (h *wakeHub) disconnect(connectionIDs ...string) {
 	}
 }
 
+func (h *wakeHub) noteCall(connectionID string, atMs int64) {
+	if connectionID == "" {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.lastCallByConn == nil {
+		h.lastCallByConn = map[string]int64{}
+	}
+	if cur, ok := h.lastCallByConn[connectionID]; !ok {
+		if len(h.lastCallByConn) >= wakeMaxCallConns {
+			var oldestID string
+			var oldestAt int64
+			for id, ts := range h.lastCallByConn {
+				if len(h.byConn[id]) > 0 {
+					continue
+				}
+				if oldestID == "" || ts < oldestAt {
+					oldestID, oldestAt = id, ts
+				}
+			}
+			if oldestID != "" {
+				delete(h.lastCallByConn, oldestID)
+			}
+		}
+		h.lastCallByConn[connectionID] = atMs
+	} else if atMs > cur {
+		h.lastCallByConn[connectionID] = atMs
+	}
+	latest := h.lastCallByConn[connectionID]
+	var owners []string
+	for w := range h.byConn[connectionID] {
+		if w.paused && latest > w.lastWokenAt {
+			w.paused = false
+			if !slices.Contains(owners, w.ownerID) {
+				owners = append(owners, w.ownerID)
+			}
+		}
+	}
+	for _, ownerID := range owners {
+		for other := range h.byOwner[ownerID] {
+			other.signal()
+		}
+	}
+}
+
+func (h *wakeHub) syncPaused(w *wakeWaiter, lastWokenAt int64) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	paused := lastWokenAt > 0 && h.lastCallByConn[w.connectionID] <= lastWokenAt
+	changed := w.paused != paused
+	w.lastWokenAt = lastWokenAt
+	w.paused = paused
+	if changed && paused {
+		for other := range h.byOwner[w.ownerID] {
+			if other != w {
+				other.signal()
+			}
+		}
+	}
+	return paused
+}
+
+func (h *wakeHub) markWoken(w *wakeWaiter, wokenAt int64) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.lastCallByConn[w.connectionID] > wokenAt {
+		return
+	}
+	if wokenAt > w.lastWokenAt {
+		w.lastWokenAt = wokenAt
+	}
+	w.paused = true
+	for other := range h.byOwner[w.ownerID] {
+		if other != w {
+			other.signal()
+		}
+	}
+}
+
 // preferred returns the single waiter that should claim an item in projectID
-// with normalized repository names repos. Waiters whose repo matches beat
-// non-matching ones; ties break by newest lastActiveAt, then newest seq, then sessionID.
+// with normalized repository names repos. Paused waiters are skipped. Waiters
+// whose repo matches beat non-matching ones; ties break by newest lastActiveAt,
+// then newest seq, then sessionID.
 func (h *wakeHub) preferred(ownerID, projectID string, repos map[string]bool) *wakeWaiter {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -225,7 +314,7 @@ func (h *wakeHub) preferred(ownerID, projectID string, repos map[string]bool) *w
 	var best *wakeWaiter
 	bestMatches := false
 	for w := range set {
-		if !w.reaches(projectID) {
+		if w.paused || !w.reaches(projectID) {
 			continue
 		}
 		matches := len(repos) > 0 && w.repo != "" && repos[w.repo]
@@ -396,16 +485,17 @@ func (s *Service) wakeKeyActorByID(ctx context.Context, wakeKeyID, ip string) (W
 func (s *Service) wakeKeyActorQ(ctx context.Context, q *store.Q, where, lookup, ip string) (WakeActor, error) {
 	var row struct {
 		User
-		WakeKeyID    string `db:"wake_key_id"`
-		ConnectionID string `db:"connection_id"`
-		Scopes       string `db:"scopes"`
-		Limited      bool   `db:"limited"`
-		OwnNames     bool   `db:"own_names"`
-		ExpiresAt    *int64 `db:"expires_at"`
-		OwnerUserID  string `db:"owner_user_id"`
+		WakeKeyID        string `db:"wake_key_id"`
+		WakeKeyCreatedAt int64  `db:"wake_key_created_at"`
+		ConnectionID     string `db:"connection_id"`
+		Scopes           string `db:"scopes"`
+		Limited          bool   `db:"limited"`
+		OwnNames         bool   `db:"own_names"`
+		ExpiresAt        *int64 `db:"expires_at"`
+		OwnerUserID      string `db:"owner_user_id"`
 	}
 	now := s.clock().UnixMilli()
-	err := q.Get(ctx, &row, `SELECT u.*, wk.id AS wake_key_id, k.id AS connection_id,
+	err := q.Get(ctx, &row, `SELECT u.*, wk.id AS wake_key_id, wk.created_at AS wake_key_created_at, k.id AS connection_id,
 			k.scopes, k.limited, k.own_names, k.expires_at,
 			COALESCE(u.owner_id, m.owner_id, u.id) AS owner_user_id
 		FROM wake_keys wk
@@ -451,6 +541,7 @@ func (s *Service) wakeKeyActorQ(ctx context.Context, q *store.Q, where, lookup, 
 		WakeKeyID:    row.WakeKeyID,
 		ConnectionID: row.ConnectionID,
 		OwnerID:      row.OwnerUserID,
+		CreatedAt:    row.WakeKeyCreatedAt,
 		ExpiresAt:    row.ExpiresAt,
 		ReadActor:    readActor,
 	}, nil
@@ -528,48 +619,59 @@ func normalizeWakeRepo(raw string) string {
 	return strings.Join(clean, "/")
 }
 
-func (s *Service) recordWakeSession(ctx context.Context, wa WakeActor, sessionID, repo string, active bool, nowMs int64) (int64, error) {
+func (s *Service) recordWakeSession(ctx context.Context, wa WakeActor, sessionID, repo string, active bool, nowMs int64) (lastActiveAt, lastWokenAt int64, err error) {
 	q := s.DB.Q()
 	// Update wake_keys.last_used_at sparsely to avoid unnecessary writes on quiet polls.
 	if err := q.Exec(ctx, `UPDATE wake_keys SET last_used_at = ? WHERE id = ? AND (last_used_at IS NULL OR last_used_at <= ?)`,
 		nowMs, wa.WakeKeyID, nowMs-wakeLastUsedMinStep); err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 	if active {
-		if err := q.Exec(ctx, `INSERT INTO wake_sessions (connection_id, session_id, repo, last_active_at)
+		err := q.Get(ctx, &lastWokenAt, `INSERT INTO wake_sessions (connection_id, session_id, repo, last_active_at)
 			VALUES (?, ?, ?, ?)
-			ON CONFLICT (connection_id, session_id) DO UPDATE SET repo = excluded.repo, last_active_at = excluded.last_active_at`,
-			wa.ConnectionID, sessionID, repo, nowMs); err != nil {
-			return 0, err
+			ON CONFLICT (connection_id, session_id) DO UPDATE SET repo = excluded.repo, last_active_at = excluded.last_active_at
+			RETURNING COALESCE(last_woken_at, 0)`,
+			wa.ConnectionID, sessionID, repo, nowMs)
+		if err != nil {
+			return 0, 0, err
 		}
-		return nowMs, nil
+		return nowMs, lastWokenAt, nil
 	}
-	var existing int64
-	err := q.Get(ctx, &existing, `SELECT last_active_at FROM wake_sessions WHERE connection_id = ? AND session_id = ?`,
+	var row struct {
+		LastActiveAt int64 `db:"last_active_at"`
+		LastWokenAt  int64 `db:"last_woken_at"`
+	}
+	err = q.Get(ctx, &row, `SELECT last_active_at, COALESCE(last_woken_at, 0) AS last_woken_at FROM wake_sessions WHERE connection_id = ? AND session_id = ?`,
 		wa.ConnectionID, sessionID)
 	if store.NotFound(err) {
 		if err := q.Exec(ctx, `INSERT INTO wake_sessions (connection_id, session_id, repo, last_active_at)
 			VALUES (?, ?, ?, ?)
 			ON CONFLICT (connection_id, session_id) DO NOTHING`,
 			wa.ConnectionID, sessionID, repo, nowMs); err != nil {
-			return 0, err
+			return 0, 0, err
 		}
-		return nowMs, nil
+		err = q.Get(ctx, &row, `SELECT last_active_at, COALESCE(last_woken_at, 0) AS last_woken_at FROM wake_sessions WHERE connection_id = ? AND session_id = ?`,
+			wa.ConnectionID, sessionID)
+		if err != nil {
+			return 0, 0, err
+		}
+		return row.LastActiveAt, row.LastWokenAt, nil
 	}
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 	if err := q.Exec(ctx, `UPDATE wake_sessions SET repo = ? WHERE connection_id = ? AND session_id = ? AND repo <> ?`,
 		repo, wa.ConnectionID, sessionID, repo); err != nil {
-		return 0, err
+		return 0, 0, err
 	}
-	return existing, nil
+	return row.LastActiveAt, row.LastWokenAt, nil
 }
 
 type wakeCandidate struct {
 	item      WakeItem
 	mailItem  string
 	projectID string
+	createdAt int64
 	isNews    bool
 }
 
@@ -582,9 +684,59 @@ func isWakeInboxKind(kind string) bool {
 		"question.closed",
 		"agent.messaged",
 		"mentioned",
-		"assigned",
-		"commented",
 	)
+}
+
+func isWakeInboxEvent(userID, kind, eventKind, field string, newValue *string) bool {
+	if isWakeInboxKind(kind) {
+		return true
+	}
+	return (field == "assignee_id" && newValue != nil && userID != "" && *newValue == userID) || eventKind == "issue.review_needed"
+}
+
+func wakeCandidateRank(c wakeCandidate) int {
+	if c.isNews {
+		return 1
+	}
+	if c.item.Kind == kindPlan {
+		return 2
+	}
+	return 3
+}
+
+func wakeMergeKey(c wakeCandidate) string {
+	if c.item.Key != "" {
+		return c.projectID + "\x00" + c.item.Key
+	}
+	return c.item.ID
+}
+
+func mergeWakeCandidates(claimed []wakeCandidate) WakePollOutput {
+	merged := make([]wakeCandidate, 0, len(claimed))
+	posByKey := make(map[string]int, len(claimed))
+	for _, c := range claimed {
+		dk := wakeMergeKey(c)
+		if idx, seen := posByKey[dk]; seen {
+			if wakeCandidateRank(c) > wakeCandidateRank(merged[idx]) {
+				merged[idx] = c
+			}
+			continue
+		}
+		posByKey[dk] = len(merged)
+		merged = append(merged, c)
+	}
+	out := WakePollOutput{Items: make([]WakeItem, 0, len(merged)), Count: len(merged)}
+	for _, c := range merged {
+		out.Items = append(out.Items, c.item)
+		if c.isNews {
+			out.News++
+		} else if c.item.Kind == kindPlan {
+			out.Plans++
+		} else {
+			out.Questions++
+		}
+	}
+	return out
 }
 
 func (s *Service) wakeCandidates(ctx context.Context, items []waitingQuestion) ([]wakeCandidate, map[string]map[string]bool, error) {
@@ -596,7 +748,7 @@ func (s *Service) wakeCandidates(ctx context.Context, items []waitingQuestion) (
 	var notifIDs []string
 	for _, it := range items {
 		if strings.HasPrefix(it.MailItem, "n:") {
-			if isWakeInboxKind(it.Kind) {
+			if it.Wake {
 				notifIDs = append(notifIDs, it.ID)
 			}
 		} else {
@@ -604,17 +756,21 @@ func (s *Service) wakeCandidates(ctx context.Context, items []waitingQuestion) (
 		}
 	}
 	type qMeta struct {
-		ID        string `db:"id"`
-		Kind      string `db:"kind"`
-		ProjectID string `db:"project_id"`
-		TextCount int    `db:"text_count"`
+		ID         string `db:"id"`
+		Kind       string `db:"kind"`
+		ProjectID  string `db:"project_id"`
+		TextCount  int    `db:"text_count"`
+		CreatedAt  int64  `db:"created_at"`
+		LastTextAt int64  `db:"last_text_at"`
 	}
 	metaByID := make(map[string]qMeta, len(questionIDs))
 	projectSet := map[string]bool{}
 	if len(questionIDs) > 0 {
 		var metas []qMeta
 		if err := q.SelectIn(ctx, &metas, `SELECT x.id, x.kind, COALESCE(x.project_id, i.project_id) AS project_id,
-				(SELECT COUNT(*) FROM question_texts qt WHERE qt.question_id = x.id) AS text_count
+				(SELECT COUNT(*) FROM question_texts qt WHERE qt.question_id = x.id) AS text_count,
+				x.created_at,
+				COALESCE((SELECT MAX(qt.created_at) FROM question_texts qt WHERE qt.question_id = x.id), 0) AS last_text_at
 			FROM questions x
 			LEFT JOIN issues i ON i.id = x.issue_id
 			WHERE x.id IN (?)`, uniqueNonEmpty(questionIDs)); err != nil {
@@ -627,13 +783,15 @@ func (s *Service) wakeCandidates(ctx context.Context, items []waitingQuestion) (
 			}
 		}
 	}
-	notifProjectByID := make(map[string]string, len(notifIDs))
+	type nMeta struct {
+		ID        string `db:"id"`
+		ProjectID string `db:"project_id"`
+		CreatedAt int64  `db:"created_at"`
+	}
+	notifByID := make(map[string]nMeta, len(notifIDs))
 	if len(notifIDs) > 0 {
-		var nRows []struct {
-			ID        string `db:"id"`
-			ProjectID string `db:"project_id"`
-		}
-		if err := q.SelectIn(ctx, &nRows, `SELECT n.id,
+		var nRows []nMeta
+		if err := q.SelectIn(ctx, &nRows, `SELECT n.id, n.created_at,
 				COALESCE(CASE WHEN e.kind IN ('repository.moved', 'agent.proposal_created') OR (e.issue_id IS NULL AND e.page_id IS NULL AND e.kind IN (`+standaloneQuestionEventKinds+`)) THEN e.project_id ELSE COALESCE(i.project_id, sp.project_id) END, e.project_id, '') AS project_id
 			FROM notifications n
 			JOIN events e ON e.id = n.event_id
@@ -644,7 +802,7 @@ func (s *Service) wakeCandidates(ctx context.Context, items []waitingQuestion) (
 			return nil, nil, err
 		}
 		for _, nr := range nRows {
-			notifProjectByID[nr.ID] = nr.ProjectID
+			notifByID[nr.ID] = nr
 			if nr.ProjectID != "" {
 				projectSet[nr.ProjectID] = true
 			}
@@ -653,19 +811,23 @@ func (s *Service) wakeCandidates(ctx context.Context, items []waitingQuestion) (
 	candidates := make([]wakeCandidate, 0, len(items))
 	for _, it := range items {
 		if strings.HasPrefix(it.MailItem, "n:") {
-			if !isWakeInboxKind(it.Kind) {
+			if !it.Wake {
 				continue
 			}
-			pid := notifProjectByID[it.ID]
+			nr, ok := notifByID[it.ID]
+			if !ok {
+				continue
+			}
 			candidates = append(candidates, wakeCandidate{
 				item: WakeItem{
 					ID:        it.ID,
 					Kind:      it.Kind,
 					Key:       it.Key,
-					ProjectID: pid,
+					ProjectID: nr.ProjectID,
 				},
 				mailItem:  it.MailItem,
-				projectID: pid,
+				projectID: nr.ProjectID,
+				createdAt: nr.CreatedAt,
 				isNews:    true,
 			})
 			continue
@@ -684,6 +846,7 @@ func (s *Service) wakeCandidates(ctx context.Context, items []waitingQuestion) (
 				},
 				mailItem:  mailItem,
 				projectID: m.ProjectID,
+				createdAt: max(m.CreatedAt, m.LastTextAt),
 			})
 		}
 	}
@@ -763,7 +926,7 @@ func (s *Service) PollWake(ctx context.Context, wa WakeActor, in WakePollInput) 
 	if err != nil {
 		return empty, err
 	}
-	lastActiveAt, err := s.recordWakeSession(ctx, wa, sessionID, repo, active, nowMs)
+	lastActiveAt, lastWokenAt, err := s.recordWakeSession(ctx, wa, sessionID, repo, active, nowMs)
 	if err != nil {
 		return empty, err
 	}
@@ -781,7 +944,7 @@ func (s *Service) PollWake(ctx context.Context, wa WakeActor, in WakePollInput) 
 		limited:      wa.ReadActor.Limited,
 		projects:     slices.Clone(wa.ReadActor.Projects),
 	}
-	s.wake.register(w)
+	s.wake.register(w, lastWokenAt)
 	defer s.wake.unregister(w)
 
 	deadline := now.Add(wait)
@@ -860,6 +1023,15 @@ func (s *Service) PollWake(ctx context.Context, wa WakeActor, in WakePollInput) 
 
 func (s *Service) tryClaimWake(ctx context.Context, wa WakeActor, w *wakeWaiter, now time.Time) (WakePollOutput, error) {
 	empty := WakePollOutput{Items: []WakeItem{}}
+	q := s.DB.Q()
+	var lastWokenAt int64
+	if err := q.Get(ctx, &lastWokenAt, `SELECT COALESCE(last_woken_at, 0) FROM wake_sessions WHERE connection_id = ? AND session_id = ?`,
+		wa.ConnectionID, w.sessionID); err != nil && !store.NotFound(err) {
+		return empty, err
+	}
+	if s.wake.syncPaused(w, lastWokenAt) {
+		return empty, nil
+	}
 	items, ok := s.waitingItems(ctx, wa.ReadActor, now)
 	if !ok || len(items) == 0 {
 		return empty, nil
@@ -872,8 +1044,10 @@ func (s *Service) tryClaimWake(ctx context.Context, wa WakeActor, w *wakeWaiter,
 		return empty, nil
 	}
 	var unwoken []wakeCandidate
-	q := s.DB.Q()
 	for _, c := range candidates {
+		if c.createdAt < wa.CreatedAt {
+			continue
+		}
 		if !w.reaches(c.projectID) {
 			continue
 		}
@@ -904,6 +1078,14 @@ func (s *Service) tryClaimWake(ctx context.Context, wa WakeActor, w *wakeWaiter,
 		if err := tx.Lock(ctx, "users", wa.OwnerID); err != nil {
 			return err
 		}
+		var curWokenAt int64
+		if err := tx.Get(ctx, &curWokenAt, `SELECT COALESCE(last_woken_at, 0) FROM wake_sessions WHERE connection_id = ? AND session_id = ?`,
+			wa.ConnectionID, w.sessionID); err != nil && !store.NotFound(err) {
+			return err
+		}
+		if s.wake.syncPaused(w, curWokenAt) {
+			return nil
+		}
 		for _, c := range unwoken {
 			winner := s.wake.preferred(wa.OwnerID, c.projectID, reposByProject[c.projectID])
 			if winner != nil && winner != w {
@@ -932,6 +1114,16 @@ func (s *Service) tryClaimWake(ctx context.Context, wa WakeActor, w *wakeWaiter,
 			}
 			claimed = append(claimed, c)
 		}
+		if len(claimed) == 0 {
+			return nil
+		}
+		if err := tx.Exec(ctx, `UPDATE wake_sessions SET last_woken_at = ? WHERE connection_id = ? AND session_id = ?`,
+			nowMs, wa.ConnectionID, w.sessionID); err != nil {
+			return err
+		}
+		tx.AfterCommit(func() {
+			s.wake.markWoken(w, nowMs)
+		})
 		return nil
 	})
 	if err != nil {
@@ -940,16 +1132,5 @@ func (s *Service) tryClaimWake(ctx context.Context, wa WakeActor, w *wakeWaiter,
 	if len(claimed) == 0 {
 		return empty, nil
 	}
-	out := WakePollOutput{Items: make([]WakeItem, 0, len(claimed)), Count: len(claimed)}
-	for _, c := range claimed {
-		out.Items = append(out.Items, c.item)
-		if c.isNews {
-			out.News++
-		} else if c.item.Kind == kindPlan {
-			out.Plans++
-		} else {
-			out.Questions++
-		}
-	}
-	return out, nil
+	return mergeWakeCandidates(claimed), nil
 }

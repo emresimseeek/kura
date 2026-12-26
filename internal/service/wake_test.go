@@ -446,38 +446,74 @@ func TestWakeInboxKindsFilter(t *testing.T) {
 	each(t, func(t *testing.T, e *env) {
 		ctx := t.Context()
 		alice := e.join("Alice", "member")
-		progRow, _, _, wa := newWakeConnection(t, e, alice, "FilterClient")
+		bob := e.join("Bob", "member")
+		progRow, mcpActor, _, wa := newWakeConnection(t, e, alice, "FilterClient")
 		is := e.issue("KindCheck", IssueInput{})
 
-		nowMs := store.Now()
-		insertNotif := func(id, kind, field string) {
+		insertNotif := func(userID, id, kind, field, newValue string) {
 			evID := store.NewID()
-			e.sql(`INSERT INTO events (id, workspace_id, project_id, issue_id, via, kind, field, created_at)
-				VALUES (?, ?, ?, ?, 'api', ?, ?, ?)`, evID, e.ws.ID, e.p.ID, is.ID, kind, field, nowMs)
-			e.sql(`INSERT INTO notifications (id, user_id, event_id, created_at) VALUES (?, ?, ?, ?)`, id, progRow.UserID, evID, nowMs)
+			var nv any
+			if newValue != "" {
+				nv = newValue
+			}
+			at := store.Now()
+			e.sql(`INSERT INTO events (id, workspace_id, project_id, issue_id, via, kind, field, new_value, created_at)
+				VALUES (?, ?, ?, ?, 'api', ?, ?, ?, ?)`, evID, e.ws.ID, e.p.ID, is.ID, kind, field, nv, at)
+			e.sql(`INSERT INTO notifications (id, user_id, event_id, created_at) VALUES (?, ?, ?, ?)`, id, userID, evID, at)
 		}
-		// status and due must never wake.
-		insertNotif("n-status", "issue.updated", "status_id")
-		insertNotif("n-due", "issue.due", "")
+		// Non-actionable kinds, comments, assignments to others, and other assigned-bucket events must never wake.
+		insertNotif(progRow.UserID, "n-status", "issue.updated", "status_id", "")
+		insertNotif(progRow.UserID, "n-due", "issue.due", "", "")
+		insertNotif(progRow.UserID, "n-comment", "comment.created", "", "")
+		insertNotif(progRow.UserID, "n-assign-other", "issue.updated", "assignee_id", bob.UserID)
+		insertNotif(progRow.UserID, "n-planned", "issue.planned", "", "3")
+		insertNotif(progRow.UserID, "n-quiet", "agent.quiet", "", "")
+		insertNotif(progRow.UserID, "n-job-failed", "agent.job_failed", "", "")
+		insertNotif(progRow.UserID, "n-ci-exhausted", "agent.ci_exhausted", "", "")
+		insertNotif(progRow.UserID, "n-approval", "agent.approval_needed", "", progRow.UserID)
 		zero := int64(0)
 		out := must(e.PollWake(ctx, wa, WakePollInput{SessionID: "s-none", WaitSeconds: &zero}))(t)
 		if out.Count != 0 || out.News != 0 {
-			t.Fatalf("status/due woke hook: %+v", out)
+			t.Fatalf("non-waking notifications woke hook: %+v", out)
+		}
+		// The next MCP call notice still reports comments, assignments, and planned events.
+		notice := e.WaitingQuestionsNotice(ctx, mcpActor, "", "codex")
+		if !strings.Contains(notice, is.Key) || !strings.Contains(notice, "comment") || !strings.Contains(notice, "assignment") {
+			t.Fatalf("expected WaitingQuestionsNotice to keep non-waking events for %s, got %q", is.Key, notice)
 		}
 
-		// Allowed inbox kind wakes.
-		insertNotif("n-comment", "comment.created", "")
+		// Assigning the issue to this agent itself wakes it.
+		insertNotif(progRow.UserID, "n-assign-self", "issue.updated", "assignee_id", progRow.UserID)
 		e.waiting.dropOwners(alice.UserID)
 		out = must(e.PollWake(ctx, wa, WakePollInput{SessionID: "s-wake", WaitSeconds: &zero}))(t)
-		if out.Count != 1 || out.News != 1 || out.Items[0].ID != "n-comment" {
-			t.Fatalf("expected allowed inbox kind to wake, got %+v", out)
+		if out.Count != 1 || out.News != 1 || out.Items[0].ID != "n-assign-self" {
+			t.Fatalf("expected assignment to self to wake, got %+v", out)
 		}
-		for _, allowed := range []string{"question.answered", "question.corrected", "question.plan_decided", "question.asked_back", "question.closed", "agent.messaged", "mentioned", "assigned", "commented"} {
+
+		// Human-only events: issue.review_needed wakes its recipient, agent.approval_needed does not.
+		ownerKey, _, err := e.CreateAPIKey(ctx, alice, APIKeyInput{Name: "AliceKey", Scopes: []string{ScopeRead, ScopeWrite}})
+		e.ok(err)
+		ownerWK := must(e.CreateWakeKey(ctx, alice, ownerKey.ID))(t)
+		ownerWA := must(e.WakeKeyActor(ctx, ownerWK.Token, "192.0.2.1"))(t)
+		insertNotif(alice.UserID, "n-owner-approval", "agent.approval_needed", "", progRow.UserID)
+		e.waiting.dropOwners(alice.UserID)
+		out = must(e.PollWake(ctx, ownerWA, WakePollInput{SessionID: "s-owner-no", WaitSeconds: &zero}))(t)
+		if out.Count != 0 {
+			t.Fatalf("agent.approval_needed woke human hook: %+v", out)
+		}
+		insertNotif(alice.UserID, "n-owner-review", "issue.review_needed", "", "Ready for review")
+		e.waiting.dropOwners(alice.UserID)
+		out = must(e.PollWake(ctx, ownerWA, WakePollInput{SessionID: "s-owner-review", WaitSeconds: &zero}))(t)
+		if out.Count != 1 || out.News != 1 || out.Items[0].ID != "n-owner-review" {
+			t.Fatalf("expected issue.review_needed to wake human hook, got %+v", out)
+		}
+
+		for _, allowed := range []string{"question.answered", "question.corrected", "question.plan_decided", "question.asked_back", "question.closed", "agent.messaged", "mentioned"} {
 			if !isWakeInboxKind(allowed) {
 				t.Errorf("expected %q to be wakeable", allowed)
 			}
 		}
-		for _, denied := range []string{"status", "due"} {
+		for _, denied := range []string{"assigned", "commented", "status", "due"} {
 			if isWakeInboxKind(denied) {
 				t.Errorf("expected %q not to be wakeable", denied)
 			}
@@ -501,8 +537,8 @@ func TestWakeOutputCountsQuestionsPlansAndNews(t *testing.T) {
 
 		evID := store.NewID()
 		nowMs := store.Now()
-		e.sql(`INSERT INTO events (id, workspace_id, project_id, issue_id, via, kind, field, created_at)
-			VALUES (?, ?, ?, ?, 'api', 'comment.created', '', ?)`, evID, e.ws.ID, e.p.ID, isN.ID, nowMs)
+		e.sql(`INSERT INTO events (id, workspace_id, project_id, issue_id, via, kind, field, new_value, created_at)
+			VALUES (?, ?, ?, ?, 'api', 'mentioned', '', ?, ?)`, evID, e.ws.ID, e.p.ID, isN.ID, progRow.UserID, nowMs)
 		e.sql(`INSERT INTO notifications (id, user_id, event_id, created_at) VALUES ('n-count', ?, ?, ?)`, progRow.UserID, evID, nowMs)
 		e.waiting.dropOwners(alice.UserID)
 
@@ -513,3 +549,351 @@ func TestWakeOutputCountsQuestionsPlansAndNews(t *testing.T) {
 		}
 	})
 }
+
+func TestWakePauseUntilCall(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		now := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
+		e.clock = func() time.Time { return now }
+
+		alice := e.join("Alice", "member")
+		prog1, mcp1, _, wa1 := newWakeConnection(t, e, alice, "PauseClient1")
+		prog2, _, _, wa2 := newWakeConnection(t, e, alice, "PauseClient2")
+		is1 := e.issue("WakeOne", IssueInput{})
+		is2 := e.issue("WakeTwo", IssueInput{})
+		is3 := e.issue("WakeThree", IssueInput{})
+
+		insertMention := func(userID, notifID, issueID string, at int64) {
+			evID := store.NewID()
+			e.sql(`INSERT INTO events (id, workspace_id, project_id, issue_id, via, kind, field, new_value, created_at)
+				VALUES (?, ?, ?, ?, 'api', 'mentioned', '', ?, ?)`, evID, e.ws.ID, e.p.ID, issueID, userID, at)
+			e.sql(`INSERT INTO notifications (id, user_id, event_id, created_at) VALUES (?, ?, ?, ?)`, notifID, userID, evID, at)
+			e.waiting.dropOwners(alice.UserID)
+		}
+
+		// 1. First item wakes s1 and pauses it at now.
+		insertMention(prog1.UserID, "n-p1", is1.ID, now.UnixMilli())
+		zero := int64(0)
+		out := must(e.PollWake(ctx, wa1, WakePollInput{SessionID: "s1", WaitSeconds: &zero}))(t)
+		if out.Count != 1 || out.Items[0].ID != "n-p1" {
+			t.Fatalf("expected s1 to wake for n-p1, got %+v", out)
+		}
+
+		// 2. While s1 has not called Kura, a second item does not wake s1 — even after PUT /usage or UseKey.
+		now = now.Add(time.Second)
+		insertMention(prog1.UserID, "n-p2", is2.ID, now.UnixMilli())
+		e.RecordCall(ctx, mcp1, Call{Action: reportsUsage, Client: "kura 2.3.0", Writes: true})
+		e.UseKey(mcp1, "claude-code 2.1")
+		e.ok(e.FlushCalls(ctx))
+		out = must(e.PollWake(ctx, wa1, WakePollInput{SessionID: "s1", WaitSeconds: &zero}))(t)
+		if out.Count != 0 {
+			t.Fatalf("paused s1 woke after usage/UseKey: %+v", out)
+		}
+
+		// 3. Pause survives a server restart.
+		restarted := must(New(e.DB, config.Config{DataDir: t.TempDir(), BaseURL: "http://kura.test", SecretKey: e.Cfg.SecretKey},
+			slog.New(slog.NewTextHandler(io.Discard, nil)), "test"))(t)
+		restarted.clock = func() time.Time { return now }
+		out = must(restarted.PollWake(ctx, wa1, WakePollInput{SessionID: "s1", WaitSeconds: &zero}))(t)
+		if out.Count != 0 {
+			t.Fatalf("paused s1 woke after restart: %+v", out)
+		}
+
+		// 4. A real call later than the wake lifts the pause immediately (before FlushCalls writes last_used_at),
+		// and after FlushCalls + restart s1 stays unpaused for its next item.
+		now = now.Add(time.Second)
+		restarted.RecordCall(ctx, mcp1, Call{Action: "list_notifications", Client: "claude-code 2.1"})
+		out = must(restarted.PollWake(ctx, wa1, WakePollInput{SessionID: "s1", WaitSeconds: &zero}))(t)
+		if out.Count != 1 || out.Items[0].ID != "n-p2" {
+			t.Fatalf("expected call to lift pause for n-p2 before flush, got %+v", out)
+		}
+		// Now s1 is paused again at the second wake until another call arrives.
+		now = now.Add(time.Second)
+		restarted.RecordCall(ctx, mcp1, Call{Action: "get_task", Client: "claude-code 2.1"})
+		e.ok(restarted.FlushCalls(ctx))
+		restarted2 := must(New(e.DB, config.Config{DataDir: t.TempDir(), BaseURL: "http://kura.test", SecretKey: e.Cfg.SecretKey},
+			slog.New(slog.NewTextHandler(io.Discard, nil)), "test"))(t)
+		restarted2.clock = func() time.Time { return now }
+		insertMention(prog1.UserID, "n-p3", is3.ID, now.UnixMilli())
+		out = must(restarted2.PollWake(ctx, wa1, WakePollInput{SessionID: "s1", WaitSeconds: &zero}))(t)
+		if out.Count != 1 || out.Items[0].ID != "n-p3" {
+			t.Fatalf("expected flushed call to keep pause lifted across restart, got %+v", out)
+		}
+
+		// 5. Concurrent waiters: preferred skips a paused session (even matching repo and newer),
+		// and a call lifts the pause for a poll that is already waiting.
+		t.Run("preferred skips paused and waiting poll resumes on call", func(t *testing.T) {
+			if e.DB.Dialect != store.SQLite {
+				t.Skip("synctest cannot wrap network database sockets")
+			}
+			synctest.Test(t, func(t *testing.T) {
+				ctx := t.Context()
+				e.clock = time.Now
+				e.wakePollTimeout = 5 * time.Second
+				nowMs := store.Now()
+				e.sql(`UPDATE wake_keys SET created_at = ? WHERE id IN (?, ?)`, nowMs-1000, wa1.WakeKeyID, wa2.WakeKeyID)
+				e.sql(`UPDATE wake_sessions SET last_woken_at = ? WHERE connection_id = ? AND session_id = 's1'`, nowMs, wa1.ConnectionID)
+				e.sql(`INSERT INTO git_accounts (id, workspace_id, kind, external_id, name, secret, state, state_at, created_at)
+					VALUES ('ga-pause', ?, 'token', 111, 'acct', 'sec', 'ok', ?, ?)`, e.ws.ID, nowMs, nowMs)
+				e.sql(`INSERT INTO git_repos (id, workspace_id, account_id, external_id, name, default_branch, next_read_at, created_at)
+					VALUES ('gr-pause', ?, 'ga-pause', 112, 'nova-works/pause-repo', 'main', ?, ?)`, e.ws.ID, nowMs, nowMs)
+				e.sql(`INSERT INTO project_repos (id, project_id, repo_id, enabled, enabled_at, created_at)
+					VALUES ('pr-pause', ?, 'gr-pause', TRUE, ?, ?)`, e.p.ID, nowMs, nowMs)
+
+				type pollRes struct {
+					out WakePollOutput
+					err error
+				}
+				waitSec := int64(3)
+				ch1 := make(chan pollRes, 1)
+				ch2 := make(chan pollRes, 1)
+				// Older non-matching s2 registers first.
+				go func() {
+					res, err := e.PollWake(ctx, wa2, WakePollInput{SessionID: "s2", Repo: "nova-works/other", WaitSeconds: &waitSec})
+					ch2 <- pollRes{res, err}
+				}()
+				synctest.Wait()
+				time.Sleep(100 * time.Millisecond)
+				// Newer matching-repo s1 registers while paused.
+				go func() {
+					res, err := e.PollWake(ctx, wa1, WakePollInput{SessionID: "s1", Repo: "nova-works/pause-repo", WaitSeconds: &waitSec})
+					ch1 <- pollRes{res, err}
+				}()
+				synctest.Wait()
+
+				// Item targeting prog2 must go to s2 instead of being blocked by paused s1.
+				is4 := e.issue("WakeFour", IssueInput{})
+				ev4 := store.NewID()
+				e.sql(`INSERT INTO events (id, workspace_id, project_id, issue_id, via, kind, field, new_value, created_at)
+					VALUES (?, ?, ?, ?, 'api', 'mentioned', '', ?, ?)`, ev4, e.ws.ID, e.p.ID, is4.ID, prog2.UserID, store.Now())
+				e.sql(`INSERT INTO notifications (id, user_id, event_id, created_at) VALUES ('n-p4', ?, ?, ?)`, prog2.UserID, ev4, store.Now())
+				e.waiting.dropOwners(alice.UserID)
+				e.mailbox.wake(alice.UserID)
+				synctest.Wait()
+
+				r2 := <-ch2
+				if r2.err != nil || r2.out.Count != 1 || r2.out.Items[0].ID != "n-p4" {
+					t.Fatalf("expected unpaused s2 to win over paused s1, got %+v err=%v", r2.out, r2.err)
+				}
+				// Now insert an item for prog1 while s1 is still waiting and paused.
+				is5 := e.issue("WakeFive", IssueInput{})
+				ev5 := store.NewID()
+				e.sql(`INSERT INTO events (id, workspace_id, project_id, issue_id, via, kind, field, new_value, created_at)
+					VALUES (?, ?, ?, ?, 'api', 'mentioned', '', ?, ?)`, ev5, e.ws.ID, e.p.ID, is5.ID, prog1.UserID, store.Now())
+				e.sql(`INSERT INTO notifications (id, user_id, event_id, created_at) VALUES ('n-p5', ?, ?, ?)`, prog1.UserID, ev5, store.Now())
+				e.waiting.dropOwners(alice.UserID)
+				e.mailbox.wake(alice.UserID)
+				synctest.Wait()
+				select {
+				case r := <-ch1:
+					t.Fatalf("paused s1 woke before call arrived: %+v err=%v", r.out, r.err)
+				default:
+				}
+				// A call arriving later lifts the pause and wakes the waiting poll immediately.
+				time.Sleep(100 * time.Millisecond)
+				e.RecordCall(ctx, mcp1, Call{Action: "list_notifications", Client: "claude-code 2.1"})
+				synctest.Wait()
+				r1 := <-ch1
+				if r1.err != nil || r1.out.Count != 1 || r1.out.Items[0].ID != "n-p5" {
+					t.Fatalf("expected waiting s1 to wake after RecordCall, got %+v err=%v", r1.out, r1.err)
+				}
+			})
+		})
+	})
+}
+
+func TestWakeMergesDuplicateIssues(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		alice := e.join("Alice", "member")
+		asker := e.agent(alice, "Asker")
+		progRow, mcpActor, _, wa := newWakeConnection(t, e, alice, "MergeClient")
+
+		isQ := e.issue("QuestionAndNews", IssueInput{AssigneeID: &asker.UserID})
+		isP := e.issue("PlanAndNews", IssueInput{AssigneeID: &asker.UserID})
+		isN := e.issue("OnlyNews", IssueInput{})
+
+		q := must(e.AskQuestion(ctx, asker, isQ.ID, QuestionInput{Body: "Which way?", Options: twoWays, ToUserID: alice.UserID}))(t)
+		p := must(e.AskQuestion(ctx, asker, isP.ID, QuestionInput{Plan: "Plan steps", ToUserID: alice.UserID}))(t)
+
+		nowMs := store.Now()
+		insertNotif := func(id, issueID, kind, newValue string) {
+			evID := store.NewID()
+			e.sql(`INSERT INTO events (id, workspace_id, project_id, issue_id, via, kind, field, new_value, created_at)
+				VALUES (?, ?, ?, ?, 'api', ?, '', ?, ?)`, evID, e.ws.ID, e.p.ID, issueID, kind, newValue, nowMs)
+			e.sql(`INSERT INTO notifications (id, user_id, event_id, created_at) VALUES (?, ?, ?, ?)`, id, progRow.UserID, evID, nowMs)
+		}
+		insertNotif("n-mq1", isQ.ID, "mentioned", progRow.UserID)
+		insertNotif("n-mq2", isQ.ID, "agent.messaged", progRow.UserID)
+		insertNotif("n-mp1", isP.ID, "mentioned", progRow.UserID)
+		insertNotif("n-mn1", isN.ID, "mentioned", progRow.UserID)
+		insertNotif("n-mn2", isN.ID, "agent.messaged", progRow.UserID)
+		insertNotif("n-mn3", isN.ID, "question.answered", q.ID)
+		e.waiting.dropOwners(alice.UserID)
+
+		zero := int64(0)
+		out := must(e.PollWake(ctx, wa, WakePollInput{SessionID: "s-merge", WaitSeconds: &zero}))(t)
+		if out.Count != 3 || len(out.Items) != 3 || out.Questions != 1 || out.Plans != 1 || out.News != 1 {
+			t.Fatalf("unexpected merged output: %+v", out)
+		}
+		byKey := map[string]WakeItem{}
+		for _, it := range out.Items {
+			if _, dup := byKey[it.Key]; dup {
+				t.Fatalf("duplicate key %s in merged output: %+v", it.Key, out.Items)
+			}
+			byKey[it.Key] = it
+		}
+		if byKey[isQ.Key].ID != q.ID || byKey[isQ.Key].Kind != kindQuestion {
+			t.Fatalf("expected %s to keep question %s, got %+v", isQ.Key, q.ID, byKey[isQ.Key])
+		}
+		if byKey[isP.Key].ID != p.ID || byKey[isP.Key].Kind != kindPlan {
+			t.Fatalf("expected %s to keep plan %s, got %+v", isP.Key, p.ID, byKey[isP.Key])
+		}
+		if _, ok := byKey[isN.Key]; !ok {
+			t.Fatalf("missing news key %s in %+v", isN.Key, out.Items)
+		}
+
+		// Every underlying entry (including merged-away ones) must carry woken_at and never re-wake.
+		for _, item := range []string{
+			questionMailItem(q.ID, 0),
+			questionMailItem(p.ID, 0),
+			notificationMailItem("n-mq1"),
+			notificationMailItem("n-mq2"),
+			notificationMailItem("n-mp1"),
+			notificationMailItem("n-mn1"),
+			notificationMailItem("n-mn2"),
+			notificationMailItem("n-mn3"),
+		} {
+			if n := e.count(`SELECT COUNT(*) FROM mailbox_items WHERE user_id = ? AND item = ? AND woken_at IS NOT NULL`, alice.UserID, item); n != 1 {
+				t.Errorf("expected woken_at set for %s, count=%d", item, n)
+			}
+		}
+		e.clock = func() time.Time { return time.Now().Add(time.Second) }
+		e.RecordCall(ctx, mcpActor, Call{Action: "list_notifications", Client: "claude-code 2.1"})
+		again := must(e.PollWake(ctx, wa, WakePollInput{SessionID: "s-merge", WaitSeconds: &zero}))(t)
+		if again.Count != 0 {
+			t.Fatalf("merged entries re-woke: %+v", again)
+		}
+	})
+}
+
+func TestWakeOldEntriesAndStaggeredHolds(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		t0 := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
+		now := t0
+		e.clock = func() time.Time { return now }
+
+		alice := e.join("Alice", "member")
+		asker := e.agent(alice, "Asker")
+		progRow, mcpActor, err := e.CreateAPIKey(ctx, alice, APIKeyInput{
+			UserID: e.agent(alice, "OldClient").UserID,
+			Name:   "OldClient Key",
+			Scopes: []string{ScopeRead, ScopeWrite},
+		})
+		e.ok(err)
+		mcpActorObj := must(e.KeyActor(ctx, mcpActor, "mcp", "192.0.2.1"))(t)
+
+		isQ := e.issue("OldQ", IssueInput{AssigneeID: &asker.UserID})
+		isP := e.issue("OldP", IssueInput{AssigneeID: &asker.UserID})
+		isBack := e.issue("OldBack", IssueInput{AssigneeID: &asker.UserID})
+		isN1 := e.issue("OldN1", IssueInput{})
+		isN2 := e.issue("OldN2", IssueInput{})
+		isN3 := e.issue("OldN3", IssueInput{})
+
+		qOld := must(e.AskQuestion(ctx, asker, isQ.ID, QuestionInput{Body: "Old question?", Options: twoWays, ToUserID: alice.UserID}))(t)
+		pOld := must(e.AskQuestion(ctx, asker, isP.ID, QuestionInput{Plan: "Old plan", ToUserID: alice.UserID}))(t)
+		qBack := must(e.AskQuestion(ctx, asker, isBack.ID, QuestionInput{Body: "Ask back later?", Options: twoWays, ToUserID: alice.UserID}))(t)
+
+		t0Ms := t0.UnixMilli()
+		e.sql(`UPDATE questions SET created_at = ? WHERE id IN (?, ?, ?)`, t0Ms-2*time.Hour.Milliseconds(), qOld.ID, pOld.ID, qBack.ID)
+		e.sql(`INSERT INTO question_texts (id, question_id, author_id, body, created_at) VALUES ('qt-old', ?, ?, 'Old follow-up', ?)`,
+			qBack.ID, alice.UserID, t0Ms-30*time.Minute.Milliseconds())
+
+		insertMention := func(notifID, issueID string, at int64) {
+			evID := store.NewID()
+			e.sql(`INSERT INTO events (id, workspace_id, project_id, issue_id, via, kind, field, new_value, created_at)
+				VALUES (?, ?, ?, ?, 'api', 'mentioned', '', ?, ?)`, evID, e.ws.ID, e.p.ID, issueID, progRow.UserID, at)
+			e.sql(`INSERT INTO notifications (id, user_id, event_id, created_at) VALUES (?, ?, ?, ?)`, notifID, progRow.UserID, evID, at)
+		}
+		insertMention("n-old1", isN1.ID, t0Ms-time.Hour.Milliseconds())
+		insertMention("n-old2", isN2.ID, t0Ms-time.Hour.Milliseconds())
+		insertMention("n-old3", isN3.ID, t0Ms-time.Hour.Milliseconds())
+
+		// Hold old items so their 10-minute MCP holds expire at different times after wake setup.
+		q := e.DB.Q()
+		e.ok(skipErr(holdMailboxItem(ctx, q, alice.UserID, notificationMailItem("n-old1"), "mcp-sess", t0.Add(10*time.Minute).UnixMilli(), t0Ms)))
+		e.ok(skipErr(holdMailboxItem(ctx, q, alice.UserID, notificationMailItem("n-old2"), "mcp-sess", t0.Add(12*time.Minute).UnixMilli(), t0Ms)))
+		e.ok(skipErr(holdMailboxItem(ctx, q, alice.UserID, notificationMailItem("n-old3"), "mcp-sess", t0.Add(12*time.Minute).UnixMilli(), t0Ms)))
+		e.ok(skipErr(holdMailboxItem(ctx, q, alice.UserID, questionMailItem(qOld.ID, 0), "mcp-sess", t0.Add(15*time.Minute).UnixMilli(), t0Ms)))
+		e.ok(skipErr(holdMailboxItem(ctx, q, alice.UserID, questionMailItem(pOld.ID, 0), "mcp-sess", t0.Add(15*time.Minute).UnixMilli(), t0Ms)))
+		e.ok(skipErr(holdMailboxItem(ctx, q, alice.UserID, questionMailItem(qBack.ID, 1), "mcp-sess", t0.Add(15*time.Minute).UnixMilli(), t0Ms)))
+
+		// Create the wake key at t0, after all old entries exist.
+		wk := must(e.CreateWakeKey(ctx, alice, progRow.ID))(t)
+		wa := must(e.WakeKeyActor(ctx, wk.Token, "192.0.2.1"))(t)
+		e.waiting.dropOwners(alice.UserID)
+
+		zero := int64(0)
+		for _, step := range []time.Duration{0, 10 * time.Minute, 12 * time.Minute, 15 * time.Minute, 20 * time.Minute} {
+			now = t0.Add(step)
+			out := must(e.PollWake(ctx, wa, WakePollInput{SessionID: "s-old", WaitSeconds: &zero}))(t)
+			if out.Count != 0 {
+				t.Fatalf("old entry woke at +%v: %+v", step, out)
+			}
+		}
+
+		// Old entries are still returned by WaitingQuestionsNotice on the next MCP call.
+		notice := e.WaitingQuestionsNotice(ctx, mcpActorObj, "", "codex")
+		if !strings.Contains(notice, isQ.Key) || !strings.Contains(notice, isP.Key) {
+			t.Fatalf("expected WaitingQuestionsNotice to keep old entries, got %q", notice)
+		}
+
+		// Confirm why held items arrive in separate notices: new items whose 10-minute MCP holds
+		// end at different times wake separately as each hold expires.
+		isNew1 := e.issue("NewHeld1", IssueInput{})
+		isNew2 := e.issue("NewHeld2", IssueInput{})
+		newAt := t0.Add(21 * time.Minute)
+		now = newAt
+		insertMention("n-new1", isNew1.ID, newAt.UnixMilli())
+		insertMention("n-new2", isNew2.ID, newAt.UnixMilli())
+		e.ok(skipErr(holdMailboxItem(ctx, q, alice.UserID, notificationMailItem("n-new1"), "mcp-sess", newAt.Add(10*time.Minute).UnixMilli(), newAt.UnixMilli())))
+		e.ok(skipErr(holdMailboxItem(ctx, q, alice.UserID, notificationMailItem("n-new2"), "mcp-sess", newAt.Add(14*time.Minute).UnixMilli(), newAt.UnixMilli())))
+		e.waiting.dropOwners(alice.UserID)
+
+		now = newAt.Add(5 * time.Minute)
+		if out := must(e.PollWake(ctx, wa, WakePollInput{SessionID: "s-old", WaitSeconds: &zero}))(t); out.Count != 0 {
+			t.Fatalf("held new entries woke before hold expiry: %+v", out)
+		}
+		now = newAt.Add(10 * time.Minute)
+		out := must(e.PollWake(ctx, wa, WakePollInput{SessionID: "s-old", WaitSeconds: &zero}))(t)
+		if out.Count != 1 || out.Items[0].ID != "n-new1" {
+			t.Fatalf("expected only n-new1 to wake at first hold expiry, got %+v", out)
+		}
+		now = now.Add(time.Second)
+		e.RecordCall(ctx, mcpActorObj, Call{Action: "list_notifications", Client: "claude-code 2.1"})
+		now = newAt.Add(12 * time.Minute)
+		if out := must(e.PollWake(ctx, wa, WakePollInput{SessionID: "s-old", WaitSeconds: &zero}))(t); out.Count != 0 {
+			t.Fatalf("n-new2 woke before its hold expiry: %+v", out)
+		}
+		now = newAt.Add(14 * time.Minute)
+		out = must(e.PollWake(ctx, wa, WakePollInput{SessionID: "s-old", WaitSeconds: &zero}))(t)
+		if out.Count != 1 || out.Items[0].ID != "n-new2" {
+			t.Fatalf("expected n-new2 to wake at second hold expiry, got %+v", out)
+		}
+		now = now.Add(time.Second)
+		e.RecordCall(ctx, mcpActorObj, Call{Action: "list_notifications", Client: "claude-code 2.1"})
+
+		// Asking back on an old question after wake_keys.created_at counts the newest text time and wakes.
+		now = t0.Add(36 * time.Minute)
+		e.sql(`INSERT INTO question_texts (id, question_id, author_id, body, created_at) VALUES ('qt-new', ?, ?, 'New follow-up', ?)`,
+			qBack.ID, alice.UserID, now.UnixMilli())
+		e.waiting.dropOwners(alice.UserID)
+		out = must(e.PollWake(ctx, wa, WakePollInput{SessionID: "s-old", WaitSeconds: &zero}))(t)
+		if out.Count != 1 || out.Questions != 1 || out.Items[0].ID != qBack.ID {
+			t.Fatalf("expected asked-back old question with new text to wake, got %+v", out)
+		}
+	})
+}
+
+func skipErr(_ bool, err error) error { return err }
