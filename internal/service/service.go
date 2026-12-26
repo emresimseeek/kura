@@ -119,7 +119,8 @@ func (s *Service) isStopping() bool {
 	return s.stopped != nil && s.stopped.Err() != nil
 }
 
-func (s *Service) stoppingDone() <-chan struct{} {
+// StoppingDone is closed when the server begins to stop, for whatever would wait on.
+func (s *Service) StoppingDone() <-chan struct{} {
 	if s.stopped == nil {
 		return nil
 	}

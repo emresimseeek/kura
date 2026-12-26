@@ -1685,7 +1685,7 @@ func (s *Service) PollWake(ctx context.Context, wa WakeActor, in WakePollInput) 
 		case <-ctx.Done():
 			timer.Stop()
 			return empty, ctx.Err()
-		case <-s.stoppingDone():
+		case <-s.StoppingDone():
 			timer.Stop()
 			return empty, nil
 		case <-w.revoked:

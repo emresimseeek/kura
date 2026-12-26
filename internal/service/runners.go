@@ -2547,7 +2547,7 @@ func (s *Service) PollRunner(ctx context.Context, ra RunnerActor, in RunnerPollI
 		case <-ctx.Done():
 			timer.Stop()
 			return RunnerPollOutput{}, ctx.Err()
-		case <-s.stoppingDone():
+		case <-s.StoppingDone():
 			timer.Stop()
 			res := emptyPollOutput(baseMaxJobs, basePaused)
 			res.Finishing = isDrain

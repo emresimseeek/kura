@@ -118,7 +118,22 @@ func Handler(s *service.Service, actor func(context.Context) service.Actor) http
 			w.Header().Set(sessionHeader, session)
 		}
 		ri := requestInfo{actor: a, session: session, agent: r.UserAgent()}
-		stream.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), requestKey{}, ri)))
+		ctx := context.WithValue(r.Context(), requestKey{}, ri)
+		if bytes.Contains(body, []byte(`"subscriptions/listen"`)) {
+			// Such a request lasts as long as the program runs. It ends when the server stops;
+			// calls of tools go on to their end.
+			listening, end := context.WithCancel(ctx)
+			defer end()
+			go func() {
+				select {
+				case <-s.StoppingDone():
+					end()
+				case <-listening.Done():
+				}
+			}()
+			ctx = listening
+		}
+		stream.ServeHTTP(w, r.WithContext(ctx))
 	})
 }
 
