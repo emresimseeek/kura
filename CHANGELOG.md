@@ -1,8 +1,9 @@
 # Changelog
 
 All notable changes are listed here. The format follows
-[Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow
-[Semantic Versioning](https://semver.org/).
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/). From 2.4.1 on the last
+number rises with every release, also for new features, and after 9 the middle one:
+2.4.9, then 2.5.0. What you have to do for a version stands under **When you update**.
 
 ## [Unreleased]
 
