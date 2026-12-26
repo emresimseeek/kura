@@ -151,6 +151,9 @@ func (s *Service) AskQuestion(ctx context.Context, a Actor, ref string, in Quest
 		if err := insertQuestion(ctx, q, x); err != nil {
 			return err
 		}
+		if err := s.recordWakeWriter(ctx, q, a, x.ID, ""); err != nil {
+			return err
+		}
 		if holds {
 			if err := agentAlive(ctx, q, a, &is); err != nil {
 				return err
@@ -227,6 +230,9 @@ func (s *Service) AskProjectQuestion(ctx context.Context, a Actor, projectID str
 		if err := insertQuestion(ctx, q, x); err != nil {
 			return err
 		}
+		if err := s.recordWakeWriter(ctx, q, a, x.ID, ""); err != nil {
+			return err
+		}
 		if err := s.record(ctx, q, a, Event{
 			WorkspaceID: acc.Project.WorkspaceID,
 			ProjectID:   &pid,
@@ -256,6 +262,9 @@ func (s *Service) Question(ctx context.Context, a Actor, id string) (Question, e
 		if _, _, err := s.issue(ctx, q, a, *x.IssueID, canRead); err != nil {
 			return Question{}, err
 		}
+		if err := s.attachQuestionDelivery(ctx, q, []*Question{&x}); err != nil {
+			return Question{}, err
+		}
 		return x, nil
 	}
 	if x.ProjectID == nil {
@@ -271,6 +280,9 @@ func (s *Service) Question(ctx context.Context, a Actor, id string) (Question, e
 	if !party {
 		return Question{}, errNotFound
 	}
+	if err := s.attachQuestionDelivery(ctx, q, []*Question{&x}); err != nil {
+		return Question{}, err
+	}
 	return x, nil
 }
 
@@ -281,7 +293,18 @@ func (s *Service) OpenQuestions(ctx context.Context, a Actor, issueRef string) (
 	if err != nil {
 		return nil, err
 	}
-	return selectQuestions(ctx, q, `WHERE issue_id = ? AND kind = ? AND state = 'open' ORDER BY CASE WHEN holds THEN 0 ELSE 1 END, id DESC`, is.ID, kindQuestion)
+	qs, err := selectQuestions(ctx, q, `WHERE issue_id = ? AND kind = ? AND state = 'open' ORDER BY CASE WHEN holds THEN 0 ELSE 1 END, id DESC`, is.ID, kindQuestion)
+	if err != nil {
+		return nil, err
+	}
+	ptrs := make([]*Question, len(qs))
+	for i := range qs {
+		ptrs[i] = &qs[i]
+	}
+	if err := s.attachQuestionDelivery(ctx, q, ptrs); err != nil {
+		return nil, err
+	}
+	return qs, nil
 }
 
 func (s *Service) lockQuestionForAccess(ctx context.Context, q *store.Q, a Actor, id string, need level) (x Question, p Project, is *Issue, err error) {
@@ -892,6 +915,7 @@ func (s *Service) AnswerOrAskBackAsAgent(ctx context.Context, a Actor, ref, ques
 			return err
 		}
 		if askBack || reply {
+			preItem := questionMailItem(x.ID, len(x.Texts))
 			qt := QuestionText{ID: store.NewID(), QuestionID: x.ID, AuthorID: &callerMain, Body: words, CreatedAt: store.Now()}
 			if err := insertQuestionText(ctx, q, qt); err != nil {
 				return err
@@ -903,6 +927,12 @@ func (s *Service) AnswerOrAskBackAsAgent(ctx context.Context, a Actor, ref, ques
 			}
 			if n == 0 {
 				return x.stillOpen()
+			}
+			if err := s.recordWakeWriter(ctx, q, a, x.ID, ""); err != nil {
+				return err
+			}
+			if err := s.markConversationOpened(ctx, q, a, x.ID, "", preItem); err != nil {
+				return err
 			}
 			x.WaitsForAsker = nextWaits
 			x.Texts = append(x.Texts, qt)
@@ -972,6 +1002,12 @@ func (s *Service) AnswerOrAskBackAsAgent(ctx context.Context, a Actor, ref, ques
 			if n == 0 {
 				return x.stillOpen()
 			}
+			if err := s.recordWakeWriter(ctx, q, a, x.ID, ""); err != nil {
+				return err
+			}
+			if err := s.markConversationOpened(ctx, q, a, x.ID, "", questionMailItem(x.ID, len(x.Texts))); err != nil {
+				return err
+			}
 			if err := s.record(ctx, q, a, Event{
 				WorkspaceID: p.WorkspaceID, ProjectID: x.ProjectID,
 				Kind: "agent.answered", NewValue: &x.ID,
@@ -1020,6 +1056,12 @@ func (s *Service) AnswerOrAskBackAsAgent(ctx context.Context, a Actor, ref, ques
 		}
 		if n == 0 {
 			return x.stillOpen()
+		}
+		if err := s.recordWakeWriter(ctx, q, a, x.ID, ""); err != nil {
+			return err
+		}
+		if err := s.markConversationOpened(ctx, q, a, x.ID, "", questionMailItem(x.ID, len(x.Texts))); err != nil {
+			return err
 		}
 		if err := s.record(ctx, q, a, Event{
 			WorkspaceID: p.WorkspaceID, ProjectID: &p.ID, IssueID: x.IssueID,
@@ -1328,6 +1370,12 @@ func (s *Service) decidePlanAsAgent(ctx context.Context, a Actor, ref, questionI
 		}
 		if n == 0 {
 			return x.stillOpen()
+		}
+		if err := s.recordWakeWriter(ctx, q, a, x.ID, ""); err != nil {
+			return err
+		}
+		if err := s.markConversationOpened(ctx, q, a, x.ID, "", questionMailItem(x.ID, len(x.Texts))); err != nil {
+			return err
 		}
 		if err := s.record(ctx, q, a, Event{
 			WorkspaceID: p.WorkspaceID, ProjectID: &p.ID, IssueID: x.IssueID,

@@ -108,6 +108,13 @@ type QuestionText struct {
 
 const questionTextColumns = "id, question_id, author_id, imported_name, body, created_at"
 
+// QuestionDelivery summarizes whether the receiver's wake hook opened an open question.
+// It never exposes session IDs, folder names, or program names.
+type QuestionDelivery struct {
+	State string `json:"state" enum:"no_session,unopened"`
+	Tries int    `json:"tries,omitempty"`
+}
+
 // Question is what an agent needs from a person to go on. A plan is one too: Body is its
 // text, and Answer what the person wrote, which is empty when they only approved.
 type Question struct {
@@ -131,18 +138,19 @@ type Question struct {
 	// CommentID is the answer in the thread.
 	CommentID *string `db:"comment_id" json:"comment_id"`
 	// ForPerson marks a question that only a person (or their own agent) may answer.
-	ForPerson     bool           `db:"for_person" json:"for_person"`
-	PassedOnBy    *string        `db:"passed_on_by" json:"passed_on_by"`
-	ToUserID      *string        `db:"to_user" json:"to_user_id"`
-	Holds         bool           `db:"holds" json:"holds" doc:"True when this question or plan holds the issue until settled"`
-	WaitsForAsker bool           `db:"waits_for_asker" json:"waits_for_asker" doc:"True when open and asked back to the asker"`
-	SeenAt        *int64         `db:"seen_at" json:"seen_at"`
-	SeenBy        *string        `db:"seen_by" json:"seen_by"`
-	ClosedReason  *string        `db:"closed_reason" json:"closed_reason" enum:"issue_finished,issue_taken,agent_stopped,agent_removed,imported"`
-	AskedTalk     *string        `db:"asked_talk" json:"-"`
-	CreatedAt     int64          `db:"created_at" json:"created_at"`
-	ClosedAt      *int64         `db:"closed_at" json:"closed_at"`
-	Texts         []QuestionText `db:"-" json:"texts"`
+	ForPerson     bool              `db:"for_person" json:"for_person"`
+	PassedOnBy    *string           `db:"passed_on_by" json:"passed_on_by"`
+	ToUserID      *string           `db:"to_user" json:"to_user_id"`
+	Holds         bool              `db:"holds" json:"holds" doc:"True when this question or plan holds the issue until settled"`
+	WaitsForAsker bool              `db:"waits_for_asker" json:"waits_for_asker" doc:"True when open and asked back to the asker"`
+	SeenAt        *int64            `db:"seen_at" json:"seen_at"`
+	SeenBy        *string           `db:"seen_by" json:"seen_by"`
+	ClosedReason  *string           `db:"closed_reason" json:"closed_reason" enum:"issue_finished,issue_taken,agent_stopped,agent_removed,imported"`
+	AskedTalk     *string           `db:"asked_talk" json:"-"`
+	CreatedAt     int64             `db:"created_at" json:"created_at"`
+	ClosedAt      *int64            `db:"closed_at" json:"closed_at"`
+	Texts         []QuestionText    `db:"-" json:"texts"`
+	Delivery      *QuestionDelivery `db:"-" json:"delivery,omitempty"`
 }
 
 const questionColumns = "id, issue_id, project_id, kind, asked_by, imported_name, body, explanation, options, state, answer, approved, answered_by, answered_name, comment_id, for_person, passed_on_by, to_user, holds, waits_for_asker, seen_at, seen_by, closed_reason, asked_talk, created_at, closed_at"

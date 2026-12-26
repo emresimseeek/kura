@@ -603,6 +603,15 @@ func (s *Service) Conversations(ctx context.Context, a Actor, workspaceID string
 	if err != nil {
 		return out, err
 	}
+	var qs []*Question
+	for i := range picked {
+		if picked[i].Question != nil {
+			qs = append(qs, picked[i].Question)
+		}
+	}
+	if err := s.attachQuestionDelivery(ctx, q, qs); err != nil {
+		return out, err
+	}
 	out.Items = picked
 	return out, nil
 }

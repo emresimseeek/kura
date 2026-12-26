@@ -584,6 +584,9 @@ func (s *Service) Issue(ctx context.Context, a Actor, ref string) (IssueDetail, 
 	if len(plans) > 0 {
 		d.Plan = &plans[0]
 	}
+	if err := s.attachQuestionDelivery(ctx, q, []*Question{d.Question, d.Plan}); err != nil {
+		return d, err
+	}
 	if d.Run, err = openRun(ctx, q, is.ID); err != nil {
 		return d, err
 	}

@@ -1226,3 +1226,429 @@ func TestProjectRepoAddressesService(t *testing.T) {
 }
 
 func skipErr(_ bool, err error) error { return err }
+
+func TestWakeRoutingConversationStepsAndGap(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		t0 := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
+		now := t0
+		e.clock = func() time.Time { return now }
+		zero := int64(0)
+
+		alice := e.join("Alice", "member")
+		bob := e.join("Bob", "member")
+		otherProj := e.project("Other", "OTH")
+		const projRepo = "github.com/nova-works/routing-proj"
+		const otherRepo = "github.com/nova-works/unrelated-folder"
+		e.sql(`INSERT INTO project_repo_addresses (id, project_id, address, created_at) VALUES ('pra-route', ?, ?, ?)`, e.p.ID, projRepo, t0.UnixMilli())
+
+		conn1Row, conn1Actor, _, wa1 := newWakeConnection(t, e, alice, "ConnOne")
+		conn2Row, conn2Actor, _, wa2 := newWakeConnection(t, e, alice, "ConnTwo")
+		_, _, _, limWA := newWakeConnection(t, e, alice, "LimitedOther", otherProj.ID)
+		_, _, _, bobWA := newWakeConnection(t, e, bob, "BobConn")
+
+		// 1. Two open sessions of one connection in different folders:
+		// the answer wakes the session that asked (not the matching-folder session), once,
+		// and sets other_project to the project key.
+		is1 := e.issue("RouteAnswer", IssueInput{})
+		q1 := must(e.AskQuestion(ctx, conn1Actor, is1.ID, QuestionInput{Body: "Ship?", Options: twoWays, ToUserID: bob.UserID}))(t)
+		must(0, e.NoteWakeWrote(ctx, wa1, WakeWroteInput{SessionID: "s-writer", Repo: otherRepo, QuestionID: q1.ID}))(t)
+
+		// Another connection of the same owner (and Bob's connection) cannot claim q1.
+		e.refused(e.NoteWakeWrote(ctx, wa2, WakeWroteInput{SessionID: "s-steal", Repo: otherRepo, QuestionID: q1.ID}), "not_found")
+		e.refused(e.NoteWakeWrote(ctx, bobWA, WakeWroteInput{SessionID: "s-bob", Repo: otherRepo, QuestionID: q1.ID}), "not_found")
+
+		// Both sessions poll right now; s-repo is in the matching folder and more recently active.
+		must(e.PollWake(ctx, wa1, WakePollInput{SessionID: "s-writer", Repo: otherRepo, WaitSeconds: &zero}))(t)
+		now = now.Add(5 * time.Second)
+		must(e.PollWake(ctx, wa1, WakePollInput{SessionID: "s-repo", Repo: projRepo, WaitSeconds: &zero}))(t)
+
+		must(e.AnswerQuestion(ctx, bob, q1.ID, "Yes"))(t)
+		// Even in the gap between polls (neither waiter is in memory), s-repo must not steal q1 from s-writer.
+		now = now.Add(10 * time.Second)
+		if out := must(e.PollWake(ctx, wa1, WakePollInput{SessionID: "s-repo", Repo: projRepo, WaitSeconds: &zero}))(t); out.Count != 0 {
+			t.Fatalf("matching-folder session stole answer from asking session: %+v", out)
+		}
+		gotWriter := must(e.PollWake(ctx, wa1, WakePollInput{SessionID: "s-writer", Repo: otherRepo, WaitSeconds: &zero}))(t)
+		if gotWriter.Count != 1 || gotWriter.Items[0].OtherProject != e.p.Key {
+			t.Fatalf("expected asking session to wake with other_project=%q, got %+v", e.p.Key, gotWriter)
+		}
+		e.MarkConversationOpened(ctx, conn1Actor, q1.ID, "")
+		// Once woken, neither s-writer (after pause lifted) nor s-repo wakes again before 10m.
+		now = now.Add(time.Second)
+		e.RecordCall(ctx, conn1Actor, Call{Action: "list_notifications", Client: "test 1.0"})
+		if out := must(e.PollWake(ctx, wa1, WakePollInput{SessionID: "s-writer", Repo: otherRepo, WaitSeconds: &zero}))(t); out.Count != 0 {
+			t.Fatalf("asking session woke twice: %+v", out)
+		}
+		if out := must(e.PollWake(ctx, wa1, WakePollInput{SessionID: "s-repo", Repo: projRepo, WaitSeconds: &zero}))(t); out.Count != 0 {
+			t.Fatalf("matching-folder session woke after asking session: %+v", out)
+		}
+
+		// NoteWakeWrote also works for a closed question (q1 is now answered/closed).
+		must(0, e.NoteWakeWrote(ctx, wa1, WakeWroteInput{SessionID: "s-writer-closed", Repo: otherRepo, QuestionID: q1.ID}))(t)
+
+		// Issue conversation ownership: conn1 writes, then conn2 writes; conn1 can no longer claim it.
+		isMsg := e.issue("RouteMsg", IssueInput{})
+		must(e.AddComment(ctx, conn1Actor, isMsg.ID, "", "First", ""))(t)
+		must(0, e.NoteWakeWrote(ctx, wa1, WakeWroteInput{SessionID: "s-msg-1", TaskID: isMsg.Key}))(t)
+		must(e.AddComment(ctx, conn2Actor, isMsg.ID, "", "Second", ""))(t)
+		e.refused(e.NoteWakeWrote(ctx, wa1, WakeWroteInput{SessionID: "s-msg-late", TaskID: isMsg.ID}), "not_found")
+		must(0, e.NoteWakeWrote(ctx, wa2, WakeWroteInput{SessionID: "s-msg-2", TaskID: isMsg.ID}))(t)
+
+		// 2. Steps 4, 3 (not before 2m, never limited to other projects), 2, and poll gap / restart.
+		now = t0.Add(20 * time.Minute) // expire earlier polls past 60s window
+		q2At := now
+		q2 := must(e.AskQuestion(ctx, conn2Actor, e.issue("RouteStep3", IssueInput{}).ID, QuestionInput{Body: "Step 3?", Options: twoWays, ToUserID: alice.UserID}))(t)
+		e.sql(`UPDATE questions SET created_at = ? WHERE id = ?`, q2At.UnixMilli(), q2.ID)
+		e.waiting.dropOwners(alice.UserID)
+
+		// Step 4: no open session -> delivery reports no_session.
+		q2Read := must(e.Question(ctx, conn2Actor, q2.ID))(t)
+		if q2Read.Delivery == nil || q2Read.Delivery.State != "no_session" {
+			t.Fatalf("expected no_session delivery when no session is open, got %+v", q2Read.Delivery)
+		}
+
+		// Step 3 must not wake before 2 minutes.
+		now = q2At.Add(119 * time.Second)
+		if out := must(e.PollWake(ctx, wa1, WakePollInput{SessionID: "s-step3", Repo: otherRepo, WaitSeconds: &zero}))(t); out.Count != 0 {
+			t.Fatalf("step 3 woke before 2 minutes: %+v", out)
+		}
+		// Limited connection to another project never wakes, even after 2 minutes.
+		now = q2At.Add(3 * time.Minute)
+		if out := must(e.PollWake(ctx, limWA, WakePollInput{SessionID: "s-lim", Repo: otherRepo, WaitSeconds: &zero}))(t); out.Count != 0 {
+			t.Fatalf("limited connection woke for unreadable project on step 3: %+v", out)
+		}
+		// Unrestricted session in another folder wakes at >= 2 minutes with other_project set.
+		gotStep3 := must(e.PollWake(ctx, wa1, WakePollInput{SessionID: "s-step3", Repo: otherRepo, WaitSeconds: &zero}))(t)
+		if gotStep3.Count != 1 || gotStep3.Items[0].ID != q2.ID || gotStep3.Items[0].OtherProject != e.p.Key {
+			t.Fatalf("expected step 3 wake with other_project=%q, got %+v", e.p.Key, gotStep3)
+		}
+		e.HoldQuestionWake(ctx, conn1Actor, "", "codex", q2)
+		e.MarkConversationOpened(ctx, conn1Actor, q2.ID, "")
+
+		// Gap between polls + restart: step 2 session polled within 60s protects against step 3 stealing.
+		now = t0.Add(40 * time.Minute)
+		q3At := now
+		q3 := must(e.AskQuestion(ctx, conn2Actor, e.issue("RouteGap", IssueInput{}).ID, QuestionInput{Body: "Gap?", Options: twoWays, ToUserID: alice.UserID}))(t)
+		e.sql(`UPDATE questions SET created_at = ? WHERE id = ?`, q3At.UnixMilli(), q3.ID)
+		e.waiting.dropOwners(alice.UserID)
+
+		// Lift s-step3 pause (flushed to DB before restart), then let s-gap-repo poll at +2m10s (wait=0, so not in hub memory).
+		now = q3At.Add(130 * time.Second)
+		e.sql(`UPDATE wake_sessions SET last_woken_at = NULL WHERE connection_id = ? AND session_id = 's-step3'`, conn1Row.ID)
+		e.ok(skipErr(holdMailboxItem(ctx, e.DB.Q(), alice.UserID, questionMailItem(q3.ID, 0), "other-mcp", q3At.Add(140*time.Second).UnixMilli(), now.UnixMilli())))
+		must(e.PollWake(ctx, wa1, WakePollInput{SessionID: "s-gap-repo", Repo: projRepo, WaitSeconds: &zero}))(t)
+
+		// Restart server (empty hub) and check at +2m40s (30s after s-gap-repo polled < 60s).
+		restarted := must(New(e.DB, config.Config{DataDir: t.TempDir(), BaseURL: "http://kura.test", SecretKey: e.Cfg.SecretKey},
+			slog.New(slog.NewTextHandler(io.Discard, nil)), "test"))(t)
+		restarted.clock = func() time.Time { return now }
+		now = q3At.Add(160 * time.Second)
+		if out := must(restarted.PollWake(ctx, wa1, WakePollInput{SessionID: "s-step3", Repo: otherRepo, WaitSeconds: &zero}))(t); out.Count != 0 {
+			t.Fatalf("step 3 stole item from step 2 during 60s poll gap after restart: %+v", out)
+		}
+		// Matching session wakes with empty other_project.
+		gotGap := must(restarted.PollWake(ctx, wa1, WakePollInput{SessionID: "s-gap-repo", Repo: projRepo, WaitSeconds: &zero}))(t)
+		if gotGap.Count != 1 || gotGap.Items[0].ID != q3.ID || gotGap.Items[0].OtherProject != "" {
+			t.Fatalf("expected matching session to wake without other_project, got %+v", gotGap)
+		}
+		e.HoldQuestionWake(ctx, conn1Actor, "", "codex", q3)
+		e.MarkConversationOpened(ctx, conn1Actor, q3.ID, "")
+
+		// Non-A item (assigned) never falls back to step 3 even after 5 minutes.
+		now = t0.Add(60 * time.Minute)
+		isAssign := e.issue("RouteAssign", IssueInput{})
+		evID := store.NewID()
+		e.sql(`INSERT INTO events (id, workspace_id, project_id, issue_id, via, kind, field, new_value, created_at)
+			VALUES (?, ?, ?, ?, 'api', 'issue.updated', 'assignee_id', ?, ?)`, evID, e.ws.ID, e.p.ID, isAssign.ID, conn1Row.UserID, now.UnixMilli())
+		e.sql(`INSERT INTO notifications (id, user_id, event_id, created_at) VALUES ('n-route-assign', ?, ?, ?)`, conn1Row.UserID, evID, now.UnixMilli())
+		e.waiting.dropOwners(alice.UserID)
+		now = now.Add(5 * time.Minute)
+		e.RecordCall(ctx, conn1Actor, Call{Action: "get_task", Client: "test 1.0"})
+		if out := must(e.PollWake(ctx, wa1, WakePollInput{SessionID: "s-assign-other", Repo: otherRepo, WaitSeconds: &zero}))(t); out.Count != 0 {
+			t.Fatalf("non-directed assigned item woke unrelated folder on step 3: %+v", out)
+		}
+		e.sql(`UPDATE notifications SET read_at = ? WHERE id = 'n-route-assign'`, now.UnixMilli())
+		e.waiting.dropOwners(alice.UserID)
+
+		// Busy writer (woken at its last poll, or paused) still counts as open for delivery and holds back step 2
+		// until 10 minutes after entry creation; returning before 10m wakes the writer and nobody else.
+		now = t0.Add(70 * time.Minute)
+		q4At := now
+		q4 := must(e.AskQuestion(ctx, conn2Actor, e.issue("RouteBusy", IssueInput{}).ID, QuestionInput{Body: "Busy?", Options: twoWays, ToUserID: alice.UserID}))(t)
+		e.sql(`UPDATE wake_conversation_sessions SET connection_id = ?, session_id = 's-busy-w', updated_at = ?
+			WHERE owner_id = ? AND question_id = ?`, conn1Row.ID, now.UnixMilli(), alice.UserID, q4.ID)
+		// last_polled_at is older than 60s, but last_woken_at >= last_polled_at within 10m so it is busy (not closed).
+		e.sql(`INSERT INTO wake_sessions (connection_id, session_id, repo, last_active_at, last_polled_at, last_woken_at)
+			VALUES (?, 's-busy-w', ?, ?, ?, ?)`, conn1Row.ID, otherRepo, q4At.Add(-3*time.Minute).UnixMilli(), q4At.Add(-3*time.Minute).UnixMilli(), q4At.Add(-3*time.Minute).UnixMilli())
+		if d := must(e.Question(ctx, conn2Actor, q4.ID))(t).Delivery; d != nil {
+			t.Fatalf("busy session should still count as open, got delivery=%+v", d)
+		}
+		// At +5m (< 10m after creation), step 2 must wait for the busy writer.
+		e.sql(`UPDATE questions SET created_at = ? WHERE id = ?`, q4At.UnixMilli(), q4.ID)
+		e.waiting.dropOwners(alice.UserID)
+		now = q4At.Add(5 * time.Minute)
+		if out := must(e.PollWake(ctx, wa1, WakePollInput{SessionID: "s-unpaused-repo", Repo: projRepo, WaitSeconds: &zero}))(t); out.Count != 0 {
+			t.Fatalf("step 2 stole item while writer was busy: %+v", out)
+		}
+		// When the busy writer finishes its turn (calls Kura and polls again) before 10m, it gets q4.
+		now = q4At.Add(6 * time.Minute)
+		e.RecordCall(ctx, conn1Actor, Call{Action: "get_task", Client: "test 1.0"})
+		gotWriterBusy := must(e.PollWake(ctx, wa1, WakePollInput{SessionID: "s-busy-w", Repo: otherRepo, WaitSeconds: &zero}))(t)
+		if gotWriterBusy.Count != 1 || gotWriterBusy.Items[0].ID != q4.ID || gotWriterBusy.Items[0].OtherProject != e.p.Key {
+			t.Fatalf("expected returning writer to get q4, got %+v", gotWriterBusy)
+		}
+		e.HoldQuestionWake(ctx, conn1Actor, "", "codex", q4)
+		e.MarkConversationOpened(ctx, conn1Actor, q4.ID, "")
+
+		// If the busy writer stays away past 10 minutes after entry creation, step 2 gets the next question.
+		now = t0.Add(90 * time.Minute)
+		q5At := now
+		q5 := must(e.AskQuestion(ctx, conn2Actor, e.issue("RouteBusyExpire", IssueInput{}).ID, QuestionInput{Body: "Away?", Options: twoWays, ToUserID: alice.UserID}))(t)
+		e.sql(`UPDATE questions SET created_at = ? WHERE id = ?`, q5At.UnixMilli(), q5.ID)
+		e.waiting.dropOwners(alice.UserID)
+		e.sql(`UPDATE wake_conversation_sessions SET connection_id = ?, session_id = 's-away-w', updated_at = ?
+			WHERE owner_id = ? AND question_id = ?`, conn1Row.ID, q5At.UnixMilli(), alice.UserID, q5.ID)
+		e.sql(`INSERT INTO wake_sessions (connection_id, session_id, repo, last_active_at, last_polled_at, last_woken_at)
+			VALUES (?, 's-away-w', ?, ?, ?, ?)`, conn1Row.ID, otherRepo, q5At.UnixMilli(), q5At.UnixMilli(), q5At.UnixMilli())
+		now = q5At.Add(9*time.Minute + 59*time.Second)
+		if out := must(e.PollWake(ctx, wa1, WakePollInput{SessionID: "s-unpaused-repo-2", Repo: projRepo, WaitSeconds: &zero}))(t); out.Count != 0 {
+			t.Fatalf("step 2 stole item before 10m busy limit: %+v", out)
+		}
+		now = q5At.Add(10 * time.Minute)
+		gotP2 := must(e.PollWake(ctx, wa1, WakePollInput{SessionID: "s-unpaused-repo-2", Repo: projRepo, WaitSeconds: &zero}))(t)
+		if gotP2.Count != 1 || gotP2.Items[0].ID != q5.ID {
+			t.Fatalf("expected step 2 to claim q5 once writer stayed away for 10m, got %+v", gotP2)
+		}
+		e.HoldQuestionWake(ctx, conn1Actor, "", "codex", q5)
+		e.MarkConversationOpened(ctx, conn1Actor, q5.ID, "")
+
+		// Busy step-2 session holds back step 3 until 10 minutes after entry creation.
+		now = t0.Add(110 * time.Minute)
+		q6At := now
+		q6 := must(e.AskQuestion(ctx, conn2Actor, e.issue("RouteBusyRepo", IssueInput{}).ID, QuestionInput{Body: "RepoBusy?", Options: twoWays, ToUserID: alice.UserID}))(t)
+		e.sql(`UPDATE questions SET created_at = ? WHERE id = ?`, q6At.UnixMilli(), q6.ID)
+		e.waiting.dropOwners(alice.UserID)
+		e.sql(`INSERT INTO wake_sessions (connection_id, session_id, repo, last_active_at, last_polled_at, last_woken_at)
+			VALUES (?, 's-busy-repo', ?, ?, ?, ?)`, conn1Row.ID, projRepo, q6At.UnixMilli(), q6At.UnixMilli(), q6At.UnixMilli())
+		now = q6At.Add(5 * time.Minute)
+		if out := must(e.PollWake(ctx, wa1, WakePollInput{SessionID: "s-step3-wait", Repo: otherRepo, WaitSeconds: &zero}))(t); out.Count != 0 {
+			t.Fatalf("step 3 stole item while step 2 session was busy: %+v", out)
+		}
+		now = q6At.Add(10 * time.Minute)
+		gotStep3AfterBusy := must(e.PollWake(ctx, wa1, WakePollInput{SessionID: "s-step3-wait", Repo: otherRepo, WaitSeconds: &zero}))(t)
+		if gotStep3AfterBusy.Count != 1 || gotStep3AfterBusy.Items[0].ID != q6.ID || gotStep3AfterBusy.Items[0].OtherProject != e.p.Key {
+			t.Fatalf("expected step 3 to claim q6 after 10m busy limit, got %+v", gotStep3AfterBusy)
+		}
+		e.HoldQuestionWake(ctx, conn1Actor, "", "codex", q6)
+		e.MarkConversationOpened(ctx, conn1Actor, q6.ID, "")
+
+		// Cascade deletes remove wake_conversation_sessions with question, issue, connection, and person.
+		if n := e.count(`SELECT COUNT(*) FROM wake_conversation_sessions WHERE question_id = ?`, q4.ID); n != 1 {
+			t.Fatalf("expected wake_conversation_sessions row for q4, got %d", n)
+		}
+		e.sql(`DELETE FROM questions WHERE id = ?`, q4.ID)
+		if n := e.count(`SELECT COUNT(*) FROM wake_conversation_sessions WHERE question_id = ?`, q4.ID); n != 0 {
+			t.Fatalf("wake_conversation_sessions row survived question delete")
+		}
+		e.sql(`DELETE FROM issues WHERE id = ?`, isMsg.ID)
+		if n := e.count(`SELECT COUNT(*) FROM wake_conversation_sessions WHERE issue_id = ?`, isMsg.ID); n != 0 {
+			t.Fatalf("wake_conversation_sessions row survived issue delete")
+		}
+		e.sql(`DELETE FROM api_keys WHERE id = ?`, conn1Row.ID)
+		if n := e.count(`SELECT COUNT(*) FROM wake_conversation_sessions WHERE connection_id = ?`, conn1Row.ID); n != 0 {
+			t.Fatalf("wake_conversation_sessions row survived connection delete")
+		}
+		if n := e.count(`SELECT COUNT(*) FROM wake_conversation_sessions WHERE owner_id = ?`, alice.UserID); n == 0 {
+			t.Fatalf("expected remaining wake_conversation_sessions row for alice")
+		}
+		e.sql(`DELETE FROM users WHERE id = ?`, alice.UserID)
+		if n := e.count(`SELECT COUNT(*) FROM wake_conversation_sessions WHERE owner_id = ?`, alice.UserID); n != 0 {
+			t.Fatalf("wake_conversation_sessions row survived person delete")
+		}
+		_ = conn2Row
+	})
+}
+
+func TestWakeRetriesAndDeliveryState(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		t0 := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
+		now := t0
+		e.clock = func() time.Time { return now }
+		zero := int64(0)
+
+		alice := e.join("Alice", "member")
+		asker := e.agent(e.owner, "Asker")
+		const repoURL = "github.com/nova-works/retry-repo"
+		e.sql(`INSERT INTO project_repo_addresses (id, project_id, address, created_at) VALUES ('pra-retry', ?, ?, ?)`, e.p.ID, repoURL, t0.UnixMilli())
+		_, mcpActor, _, wa := newWakeConnection(t, e, alice, "RetryClient")
+
+		// 1. Woken but not opened: next session after 10 minutes, at most 3, then Delivery=unopened(3) and no mail.
+		isRetry := e.issue("RetryTask", IssueInput{AssigneeID: &asker.UserID})
+		qRetry := must(e.AskQuestion(ctx, asker, isRetry.ID, QuestionInput{Body: "Retry me?", Options: twoWays, ToUserID: alice.UserID}))(t)
+		e.sql(`UPDATE questions SET created_at = ? WHERE id = ?`, now.UnixMilli(), qRetry.ID)
+		e.waiting.dropOwners(alice.UserID)
+
+		// Try 1 at t=0 -> s1.
+		got1 := must(e.PollWake(ctx, wa, WakePollInput{SessionID: "s1", Repo: repoURL, WaitSeconds: &zero}))(t)
+		if got1.Count != 1 || got1.Items[0].ID != qRetry.ID {
+			t.Fatalf("expected try 1 on s1, got %+v", got1)
+		}
+		// Lift s1 pause without opening qRetry so we prove tried_sessions excludes s1.
+		now = t0.Add(time.Minute)
+		e.RecordCall(ctx, mcpActor, Call{Action: "list_projects", Client: "test 1.0"})
+
+		// Before 10m: s2 does not wake; delivery is still nil while trying.
+		now = t0.Add(9*time.Minute + 59*time.Second)
+		if out := must(e.PollWake(ctx, wa, WakePollInput{SessionID: "s2", Repo: repoURL, WaitSeconds: &zero}))(t); out.Count != 0 {
+			t.Fatalf("retry happened before 10m: %+v", out)
+		}
+		if d := must(e.Question(ctx, asker, qRetry.ID))(t).Delivery; d != nil {
+			t.Fatalf("expected nil delivery during try 1 window, got %+v", d)
+		}
+
+		// Try 2 at +10m: s1 is skipped (already tried), s2 wakes.
+		now = t0.Add(10 * time.Minute)
+		if out := must(e.PollWake(ctx, wa, WakePollInput{SessionID: "s1", Repo: repoURL, WaitSeconds: &zero}))(t); out.Count != 0 {
+			t.Fatalf("already-tried s1 woke on retry 2: %+v", out)
+		}
+		got2 := must(e.PollWake(ctx, wa, WakePollInput{SessionID: "s2", Repo: repoURL, WaitSeconds: &zero}))(t)
+		if got2.Count != 1 || got2.Items[0].ID != qRetry.ID {
+			t.Fatalf("expected try 2 on s2, got %+v", got2)
+		}
+
+		// Try 3 at +20m: s1/s2 skipped, s3 wakes.
+		now = t0.Add(20 * time.Minute)
+		e.RecordCall(ctx, mcpActor, Call{Action: "list_projects", Client: "test 1.0"})
+		if out := must(e.PollWake(ctx, wa, WakePollInput{SessionID: "s2", Repo: repoURL, WaitSeconds: &zero}))(t); out.Count != 0 {
+			t.Fatalf("already-tried s2 woke on retry 3: %+v", out)
+		}
+		got3 := must(e.PollWake(ctx, wa, WakePollInput{SessionID: "s3", Repo: repoURL, WaitSeconds: &zero}))(t)
+		if got3.Count != 1 || got3.Items[0].ID != qRetry.ID {
+			t.Fatalf("expected try 3 on s3, got %+v", got3)
+		}
+
+		// Before +30m, delivery is still nil (within try 3 window).
+		now = t0.Add(29*time.Minute + 59*time.Second)
+		if d := must(e.Question(ctx, asker, qRetry.ID))(t).Delivery; d != nil {
+			t.Fatalf("expected nil delivery during try 3 window, got %+v", d)
+		}
+
+		// At +30m: s4 must not wake (max 3 tries), and all readers see Delivery=unopened(3) with no mail.
+		now = t0.Add(30 * time.Minute)
+		e.RecordCall(ctx, mcpActor, Call{Action: "list_projects", Client: "test 1.0"})
+		if out := must(e.PollWake(ctx, wa, WakePollInput{SessionID: "s4", Repo: repoURL, WaitSeconds: &zero}))(t); out.Count != 0 {
+			t.Fatalf("fourth session woke after max 3 tries: %+v", out)
+		}
+		checkUnopened := func(label string, d *QuestionDelivery) {
+			t.Helper()
+			if d == nil || d.State != "unopened" || d.Tries != 3 {
+				t.Fatalf("%s: expected unopened/3, got %+v", label, d)
+			}
+		}
+		checkUnopened("Question", must(e.Question(ctx, asker, qRetry.ID))(t).Delivery)
+		checkUnopened("OpenQuestions", must(e.OpenQuestions(ctx, asker, isRetry.ID))(t)[0].Delivery)
+		checkUnopened("Issue", must(e.Issue(ctx, asker, isRetry.ID))(t).Question.Delivery)
+		convs := must(e.Conversations(ctx, e.owner, e.ws.ID, ConversationQuery{Tab: ConversationTabOthers}))(t)
+		var convDelivery *QuestionDelivery
+		for _, it := range convs.Items {
+			if it.ID == qRetry.ID && it.Question != nil {
+				convDelivery = it.Question.Delivery
+			}
+		}
+		checkUnopened("Conversations", convDelivery)
+		if n := e.count(`SELECT COUNT(*) FROM notification_mails WHERE user_id = ?`, alice.UserID); n != 0 {
+			t.Fatalf("unexpected notification mail after 3 tries: %d", n)
+		}
+
+		// 2. Opened in time via HoldQuestionWake (even after hold expires and even if held passively by notice):
+		// nobody else is woken.
+		now = t0.Add(31 * time.Minute)
+		isOpen := e.issue("OpenedTask", IssueInput{AssigneeID: &asker.UserID})
+		qOpen := must(e.AskQuestion(ctx, asker, isOpen.ID, QuestionInput{Body: "Open me?", Options: twoWays, ToUserID: alice.UserID}))(t)
+		e.sql(`UPDATE questions SET created_at = ? WHERE id = ?`, now.UnixMilli(), qOpen.ID)
+		e.waiting.dropOwners(alice.UserID)
+		gotOpen := must(e.PollWake(ctx, wa, WakePollInput{SessionID: "s-open-1", Repo: repoURL, WaitSeconds: &zero}))(t)
+		if gotOpen.Count != 1 || gotOpen.Items[0].ID != qOpen.ID {
+			t.Fatalf("expected qOpen to wake s-open-1, got %+v", gotOpen)
+		}
+		// Passive notice first, then explicit open via HoldQuestionWake.
+		now = t0.Add(32 * time.Minute)
+		_ = e.WaitingQuestionsNotice(ctx, mcpActor, "", "codex", e.p.ID)
+		e.HoldQuestionWake(ctx, mcpActor, "", "codex", qOpen)
+		now = t0.Add(45 * time.Minute)
+		e.RecordCall(ctx, mcpActor, Call{Action: "list_projects", Client: "test 1.0"})
+		if out := must(e.PollWake(ctx, wa, WakePollInput{SessionID: "s-open-2", Repo: repoURL, WaitSeconds: &zero}))(t); out.Count != 0 {
+			t.Fatalf("opened question woke another session: %+v", out)
+		}
+		if d := must(e.Question(ctx, asker, qOpen.ID))(t).Delivery; d != nil {
+			t.Fatalf("opened question reported delivery=%+v", d)
+		}
+
+		// 3. Opened notification via HoldNotificationWakes stops retry too.
+		now = t0.Add(46 * time.Minute)
+		isNotif := e.issue("OpenedNotif", IssueInput{})
+		evID := store.NewID()
+		e.sql(`INSERT INTO events (id, workspace_id, project_id, issue_id, via, kind, field, new_value, created_at)
+			VALUES (?, ?, ?, ?, 'api', 'mentioned', '', ?, ?)`, evID, e.ws.ID, e.p.ID, isNotif.ID, mcpActor.UserID, now.UnixMilli())
+		e.sql(`INSERT INTO notifications (id, user_id, event_id, created_at) VALUES ('n-retry-open', ?, ?, ?)`, mcpActor.UserID, evID, now.UnixMilli())
+		e.waiting.dropOwners(alice.UserID)
+		gotN := must(e.PollWake(ctx, wa, WakePollInput{SessionID: "s-n-1", Repo: repoURL, WaitSeconds: &zero}))(t)
+		if gotN.Count != 1 || gotN.Items[0].ID != "n-retry-open" {
+			t.Fatalf("expected mention notification to wake s-n-1, got %+v", gotN)
+		}
+		now = t0.Add(48 * time.Minute)
+		e.HoldNotificationWakes(ctx, mcpActor, "", "codex", []string{"n-retry-open"})
+		now = t0.Add(65 * time.Minute)
+		e.RecordCall(ctx, mcpActor, Call{Action: "list_projects", Client: "test 1.0"})
+		if out := must(e.PollWake(ctx, wa, WakePollInput{SessionID: "s-n-2", Repo: repoURL, WaitSeconds: &zero}))(t); out.Count != 0 {
+			t.Fatalf("opened notification woke another session: %+v", out)
+		}
+
+		// 4. Ask-back with seen_at set from the other side still reports no_session;
+		// opening it via MarkConversationOpened (get_task question_id) marks both the question item
+		// and its notification opened so nobody else wakes after 10 minutes.
+		now = t0.Add(70 * time.Minute)
+		bob := e.join("Bob", "member")
+		isAB := e.issue("AskBackOpened", IssueInput{})
+		qAB := must(e.AskQuestion(ctx, mcpActor, isAB.ID, QuestionInput{Body: "First?", Options: twoWays, ToUserID: bob.UserID}))(t)
+		// Bob views the question (sets seen_at on the question for Bob's side), then asks back to Alice.
+		must(e.MarkQuestionSeen(ctx, bob, qAB.ID))(t)
+		qAB = must(e.AnswerOrAskBack(ctx, bob, qAB.ID, "Which env?", true))(t)
+		e.sql(`UPDATE questions SET created_at = ? WHERE id = ?`, now.UnixMilli(), qAB.ID)
+		e.sql(`UPDATE question_texts SET created_at = ? WHERE question_id = ?`, now.UnixMilli(), qAB.ID)
+		e.sql(`UPDATE notifications SET created_at = ? WHERE event_id IN (SELECT id FROM events WHERE new_value = ?)`, now.UnixMilli(), qAB.ID)
+		e.waiting.dropOwners(alice.UserID)
+		if d := must(e.Question(ctx, bob, qAB.ID))(t).Delivery; d == nil || d.State != "no_session" {
+			t.Fatalf("expected ask-back with seen_at from other side to report no_session, got %+v", d)
+		}
+		// Alice's session wakes for the ask-back (merged question + n:... notification).
+		gotAB := must(e.PollWake(ctx, wa, WakePollInput{SessionID: "s-ab-1", Repo: repoURL, WaitSeconds: &zero}))(t)
+		if gotAB.Count != 1 || gotAB.Items[0].ID != qAB.ID {
+			t.Fatalf("expected ask-back to wake s-ab-1, got %+v", gotAB)
+		}
+		// Agent reads the question via get_task(question_id) without calling list_notifications.
+		now = t0.Add(72 * time.Minute)
+		e.HoldQuestionWake(ctx, mcpActor, "", "codex", qAB)
+		e.MarkConversationOpened(ctx, mcpActor, qAB.ID, "")
+		now = t0.Add(85 * time.Minute)
+		e.RecordCall(ctx, mcpActor, Call{Action: "list_projects", Client: "test 1.0"})
+		if out := must(e.PollWake(ctx, wa, WakePollInput{SessionID: "s-ab-2", Repo: repoURL, WaitSeconds: &zero}))(t); out.Count != 0 {
+			t.Fatalf("ask-back opened with get_task woke another session after 10m: %+v", out)
+		}
+
+		// 5. Unwoken notification on a conversation already read via MarkConversationOpened never wakes.
+		now = t0.Add(90 * time.Minute)
+		isUnwoken := e.issue("UnwokenOpened", IssueInput{})
+		qUW := must(e.AskQuestion(ctx, mcpActor, isUnwoken.ID, QuestionInput{Body: "Check?", Options: twoWays, ToUserID: bob.UserID}))(t)
+		must(e.AnswerQuestion(ctx, bob, qUW.ID, "Done"))(t)
+		e.sql(`UPDATE notifications SET created_at = ? WHERE event_id IN (SELECT id FROM events WHERE new_value = ?)`, now.UnixMilli(), qUW.ID)
+		e.waiting.dropOwners(alice.UserID)
+		now = t0.Add(91 * time.Minute)
+		e.MarkConversationOpened(ctx, mcpActor, qUW.ID, "")
+		if out := must(e.PollWake(ctx, wa, WakePollInput{SessionID: "s-uw-1", Repo: repoURL, WaitSeconds: &zero}))(t); out.Count != 0 {
+			t.Fatalf("unwoken notification already opened woke session: %+v", out)
+		}
+	})
+}
