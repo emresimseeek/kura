@@ -290,17 +290,20 @@ func (s *Service) SearchPage(ctx context.Context, a Actor, workspaceID string, i
 	return s.searchPage(ctx, a, workspaceID, in, limit, offset, true)
 }
 
-func (s *Service) searchByNumber(ctx context.Context, q *store.Q, a Actor, workspaceID string, visible []string, preferProjectID, raw string) ([]SearchHit, error) {
+func (s *Service) searchByNumber(ctx context.Context, q *store.Q, a Actor, workspaceID string, visible, readable []string, preferProjectID, raw string) ([]SearchHit, error) {
 	project, number, ok := parseSearchKey(raw)
 	if !ok || len(visible) == 0 {
 		return nil, nil
 	}
 	matchProjects := visible
 	if project != "" {
+		// Resolve a typed key across all projects the caller may read (including
+		// archived ones) so former keys of moved issues still work; visible still
+		// restricts which project the returned issue lives in now.
 		var current, former filter
-		current.in("id", visible)
+		current.in("id", readable)
 		current.add("key = ?", project)
-		former.in("project_id", visible)
+		former.in("project_id", readable)
 		former.add("workspace_id = ? AND key = ?", workspaceID, project)
 		matchProjects = nil
 		if err := q.Select(ctx, &matchProjects, `SELECT id FROM projects WHERE `+current.String()+`
@@ -432,7 +435,7 @@ func (s *Service) searchPage(ctx context.Context, a Actor, workspaceID string, i
 	var keyHits []SearchHit
 	var keyIDs []string
 	if in.Kind == "" || in.Kind == "issue" {
-		keyHits, err = s.searchByNumber(ctx, q, a, workspaceID, keyVisible, in.PreferProjectID, in.Q)
+		keyHits, err = s.searchByNumber(ctx, q, a, workspaceID, keyVisible, visible, in.PreferProjectID, in.Q)
 		if err != nil {
 			return res, err
 		}

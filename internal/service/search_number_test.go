@@ -271,6 +271,10 @@ func TestSearchByNumberRightsAndFormerKeys(t *testing.T) {
 		if len(movedHits) != 2 || movedHits[0].ID != moved.ID || movedHits[0].Key != moved.Key || movedHits[1].ID != visiblePrefix.ID {
 			t.Fatalf("former moved key NOVA-213 got %+v, want [%s, %s]", movedHits, moved.Key, visiblePrefix.Key)
 		}
+		movedInDest := must(e.Search(ctx, e.owner, e.ws.ID, SearchInput{Q: "NOVA-213", ProjectID: dest.ID}))(t)
+		if len(movedInDest) != 1 || movedInDest[0].ID != moved.ID || movedInDest[0].Key != moved.Key {
+			t.Fatalf("former moved key NOVA-213 with project_id=DST got %+v, want [%s]", movedInDest, moved.Key)
+		}
 		bareMoved := must(e.Search(ctx, e.owner, e.ws.ID, SearchInput{Q: "213"}))(t)
 		if len(bareMoved) < 1 || !slices.ContainsFunc(bareMoved, func(h SearchHit) bool { return h.ID == moved.ID }) {
 			t.Fatalf("bare 213 did not find moved issue %s: %+v", moved.ID, bareMoved)
@@ -279,6 +283,22 @@ func TestSearchByNumberRightsAndFormerKeys(t *testing.T) {
 		leaked := must(e.Search(ctx, limited, e.ws.ID, SearchInput{Q: "NOVA-213"}))(t)
 		if len(leaked) != 1 || leaked[0].ID != visiblePrefix.ID {
 			t.Fatalf("limited member search NOVA-213 got %+v, want only [%s]", leaked, visiblePrefix.Key)
+		}
+		// Limited member who can read DST but not NOVA must not resolve NOVA's key.
+		destOnly := e.join("Dana Dest", "member", dest.ID)
+		if noKey := must(e.Search(ctx, destOnly, e.ws.ID, SearchInput{Q: "NOVA-213", ProjectID: dest.ID}))(t); len(noKey) != 0 {
+			t.Fatalf("dest-only member resolved unreadable former key NOVA-213: %+v", noKey)
+		}
+		// Archiving the former project still finds the moved issue in unarchived DST via its former key.
+		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{Archived: ptr(true)}))(t)
+		for _, in := range []SearchInput{
+			{Q: "NOVA-213"},
+			{Q: "NOVA-213", ProjectID: dest.ID, PreferProjectID: dest.ID},
+		} {
+			arcFormerHits := must(e.Search(ctx, e.owner, e.ws.ID, in))(t)
+			if len(arcFormerHits) != 1 || arcFormerHits[0].ID != moved.ID || arcFormerHits[0].Key != moved.Key {
+				t.Fatalf("former moved key with archived NOVA (%+v) got %+v, want [%s]", in, arcFormerHits, moved.Key)
+			}
 		}
 
 		// Renamed project key still matches exact and prefix searches.
