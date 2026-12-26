@@ -16,7 +16,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -43,14 +42,6 @@ type switchingProxy struct {
 	hits     map[string]int
 	wsConns  map[*wsPair]struct{}
 	proxyErr []string
-	// routeWaiters fires once a request for a path is routed to a backend URL.
-	routeWaiters []routeWaiter
-}
-
-type routeWaiter struct {
-	target string
-	path   string
-	ch     chan struct{}
 }
 
 func newSwitchingProxy(t *testing.T) *switchingProxy {
@@ -75,15 +66,6 @@ func newSwitchingProxy(t *testing.T) *switchingProxy {
 			}
 			p.mu.Lock()
 			p.hits[target.String()]++
-			kept := p.routeWaiters[:0]
-			for _, w := range p.routeWaiters {
-				if w.target == target.String() && w.path == pr.In.URL.Path {
-					close(w.ch)
-				} else {
-					kept = append(kept, w)
-				}
-			}
-			p.routeWaiters = kept
 			p.mu.Unlock()
 		},
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
@@ -141,14 +123,6 @@ func (p *switchingProxy) errors() []string {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return append([]string(nil), p.proxyErr...)
-}
-
-func (p *switchingProxy) watchRoute(targetURL, path string) <-chan struct{} {
-	ch := make(chan struct{})
-	p.mu.Lock()
-	p.routeWaiters = append(p.routeWaiters, routeWaiter{target: targetURL, path: path, ch: ch})
-	p.mu.Unlock()
-	return ch
 }
 
 func (p *switchingProxy) proxyWS(w http.ResponseWriter, r *http.Request) {
@@ -283,21 +257,24 @@ func assertReady(t *testing.T, srv *server) {
 	}
 }
 
-func waitRunnerOnline(t *testing.T, admin *client, runnerID string, pollDone <-chan pollResult, where string) {
+// waitPollOpen asks open until the server shows that it holds the poll.
+func waitPollOpen(t *testing.T, done <-chan pollResult, what string, open func() bool) {
 	t.Helper()
-	ctx := t.Context()
-	for {
-		if r := find(rawList(t, admin, "/runners"), "id", runnerID); r != nil && r["online"] == true {
-			return
-		}
+	for !open() {
 		select {
-		case early := <-pollDone:
-			t.Fatalf("runner poll on %s returned early: status=%d err=%v body=%s", where, early.status, early.err, early.body)
-		case <-ctx.Done():
-			t.Fatalf("runner did not come online on %s before test ended", where)
+		case early := <-done:
+			t.Fatalf("%s returned early: status=%d err=%v body=%s", what, early.status, early.err, early.body)
+		case <-t.Context().Done():
+			t.Fatalf("%s was not open before the test ended", what)
 		default:
-			runtime.Gosched()
 		}
+	}
+}
+
+func runnerOnline(t *testing.T, admin *client, runnerID string) func() bool {
+	return func() bool {
+		r := find(rawList(t, admin, "/runners"), "id", runnerID)
+		return r != nil && r["online"] == true
 	}
 }
 
@@ -390,7 +367,8 @@ func TestChangeoverOnPostgres(t *testing.T) {
 	})
 	agentKey := viaProxy.client("co-mcp")
 	agentKey.token, agentKey.id = str(agentKeyObj, "token"), agent
-	wakeKeyObj := rawObject(t, admin, "POST", "/me/api-keys/"+str(agentKeyObj, "id")+"/wake-key", nil)
+	wakeKeyPath := "/me/api-keys/" + str(agentKeyObj, "id") + "/wake-key"
+	wakeKeyObj := rawObject(t, admin, "POST", wakeKeyPath, nil)
 	wakeToken := str(wakeKeyObj, "token")
 
 	// Also verify a separate real binary that fails to connect leaves sA untouched.
@@ -756,20 +734,17 @@ func TestChangeoverOnPostgres(t *testing.T) {
 	go func() {
 		runnerPollDone <- postPoll(proxy.srv.URL, runnerToken, obj{"instance": "co-r1", "free": 1, "build_ready": false})
 	}()
-	waitRunnerOnline(t, admin, runnerID, runnerPollDone, "sA")
+	waitPollOpen(t, runnerPollDone, "runner poll on sA", runnerOnline(t, admin, runnerID))
 
-	wakeRouted := proxy.watchRoute(sA.url, "/api/v1/wake/poll")
 	wakePollDone := make(chan pollResult, 1)
 	go func() {
 		wakePollDone <- postWakePoll(proxy.srv.URL, wakeToken, obj{"session_id": "co-sess-1", "wait_seconds": 25})
 	}()
-	select {
-	case <-wakeRouted:
-	case early := <-wakePollDone:
-		t.Fatalf("wake poll on sA returned before routing finished: status=%d err=%v body=%s", early.status, early.err, early.body)
-	case <-t.Context().Done():
-		t.Fatal("wake poll was not routed to sA before test ended")
-	}
+	// The key counts as used only once a server handles the poll. A poll that is
+	// still on its way when sA closes its port is refused, not ended.
+	waitPollOpen(t, wakePollDone, "wake poll on sA", func() bool {
+		return rawObject(t, admin, "GET", wakeKeyPath, nil)["last_used_at"] != nil
+	})
 
 	// Switch forward to sB again and stop sA.
 	proxy.setActive(sB.url)
@@ -809,7 +784,7 @@ func TestChangeoverOnPostgres(t *testing.T) {
 	go func() {
 		runnerPollB <- postPoll(proxy.srv.URL, runnerToken, obj{"instance": "co-r1", "free": 1, "build_ready": false})
 	}()
-	waitRunnerOnline(t, admin, runnerID, runnerPollB, "sB")
+	waitPollOpen(t, runnerPollB, "runner poll on sB", runnerOnline(t, admin, runnerID))
 	check := rawObject(t, admin, "POST", "/runners/"+runnerID+"/check", nil)
 	pollB := <-runnerPollB
 	if pollB.err != nil || pollB.status != http.StatusOK || !strings.Contains(string(pollB.body), str(check, "check_request_id")) {
