@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { useParams } from "@tanstack/react-router";
-import { Plus, SquarePen, Trash2 } from "lucide-react";
+import { Plus, Sparkles, SquarePen, Trash2 } from "lucide-react";
 import { accountQuery } from "@/api/account";
 import { projectsQuery } from "@/api/projects";
 import { canManageWorkspace, canWriteWorkspace } from "@/api/workspaces";
@@ -84,6 +84,10 @@ export function SidebarSkeleton() {
       </SidebarNav>
       <div className={sidebarFoot}>
         <span className={navItem}>
+          <Sparkles aria-hidden="true" />
+          {t("common.nav.whatsNew")}
+        </span>
+        <span className={navItem}>
           <Trash2 aria-hidden="true" />
           {t("common.nav.trash")}
         </span>
@@ -139,6 +143,32 @@ export function ProjectsScreenSkeleton() {
                   <Line small width={72} className="justify-end" />
                 </span>
               </span>
+            </div>
+          ))}
+        </Loading>
+      </ScrollArea>
+    </>
+  );
+}
+
+/** What a new version brought. */
+export function WhatsNewScreenSkeleton() {
+  return (
+    <>
+      <TopBar title={t("common.nav.whatsNew")} />
+      <ScrollArea tabIndex={-1} className="pb-(--gutter)">
+        <Loading className="max-w-3xl divide-y px-(--gutter) py-6">
+          {range(3).map((row) => (
+            <div key={row} className="space-y-3 py-6 first:pt-0">
+              <div className="flex items-center justify-between gap-4">
+                <Line width="45%" />
+                <Line small width={112} />
+              </div>
+              <div className="space-y-2">
+                <Line small width="92%" />
+                <Line small width="84%" />
+                <Line small width="76%" />
+              </div>
             </div>
           ))}
         </Loading>

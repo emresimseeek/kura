@@ -174,7 +174,7 @@ func (s *Service) Register(ctx context.Context, in RegisterInput, ip, agent stri
 		if err != nil {
 			return err
 		}
-		if u, err = createUser(ctx, q, newUser{Name: in.Name, Email: email, Hash: hash, TimeZone: in.TimeZone}); err != nil {
+		if u, err = createUser(ctx, q, newUser{Name: in.Name, Email: email, Hash: hash, TimeZone: in.TimeZone, SeenVersion: s.newsVersion()}); err != nil {
 			return err
 		}
 		if in.Invite != "" {

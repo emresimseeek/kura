@@ -877,6 +877,9 @@ func (s *Service) exchangeOAuthCode(ctx context.Context, in OAuthTokenInput, ip 
 			keyID, agentID, apiKeyKindBrowser, row.Computer, "oauth", noKeyHash, row.Scopes, false, false, now); err != nil {
 			return err
 		}
+		if err := s.markNewsTold(ctx, q, newsScopeKey, keyID, now); err != nil {
+			return err
+		}
 		if err := q.Exec(ctx, `UPDATE oauth_codes SET api_key_id = ? WHERE code_hash = ?`, keyID, codeHash); err != nil {
 			return err
 		}

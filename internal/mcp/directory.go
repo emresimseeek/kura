@@ -239,8 +239,11 @@ type inWorkspace struct {
 }
 
 func (t *toolset) directory() {
-	add(t, "whoami", reads, "Current user, scopes, reachable workspaces and today's date.",
-		func(ctx context.Context, c *call, _ struct{}) (any, error) {
+	type whoamiIn struct {
+		News bool `json:"news,omitempty" jsonschema:"what new Kura versions brought agents"`
+	}
+	add(t, "whoami", reads, "You: scopes, workspaces, today's date.",
+		func(ctx context.Context, c *call, in whoamiIn) (any, error) {
 			me, err := c.s.Me(ctx, c.a)
 			if err != nil {
 				return nil, err
@@ -261,9 +264,12 @@ func (t *toolset) directory() {
 			if c.a.Limited {
 				out["limited_to_project_ids"] = c.a.Projects
 			}
+			if in.News {
+				out["news"] = c.s.AgentNews()
+			}
 			return out, nil
 		})
-	add(t, "list_workspaces", reads, "List the workspaces you can reach.",
+	add(t, "list_workspaces", reads, "Workspaces you can reach.",
 		func(ctx context.Context, c *call, _ struct{}) (any, error) {
 			spaces, err := c.workspaceViews(ctx)
 			return map[string]any{"workspaces": spaces}, err

@@ -175,7 +175,7 @@ func (s *Service) Setup(ctx context.Context, in SetupInput, ip, agent string) (U
 			return done
 		}
 		var err error
-		if u, err = createUser(ctx, q, newUser{Name: in.Name, Email: in.Email, Hash: hash, Locale: in.Locale, TimeZone: in.TimeZone, Admin: true}); err != nil {
+		if u, err = createUser(ctx, q, newUser{Name: in.Name, Email: in.Email, Hash: hash, Locale: in.Locale, TimeZone: in.TimeZone, Admin: true, SeenVersion: s.newsVersion()}); err != nil {
 			return err
 		}
 		if _, err = createWorkspace(ctx, q, u.ID, in.Workspace); err != nil {
@@ -191,8 +191,8 @@ func (s *Service) Setup(ctx context.Context, in SetupInput, ip, agent string) (U
 }
 
 type newUser struct {
-	Name, Email, Hash, Locale, TimeZone string
-	Admin, Verified                     bool
+	Name, Email, Hash, Locale, TimeZone, SeenVersion string
+	Admin, Verified                                  bool
 }
 
 func createUser(ctx context.Context, q *store.Q, in newUser) (User, error) {
@@ -222,6 +222,9 @@ func createUser(ctx context.Context, q *store.Q, in newUser) (User, error) {
 		u.ID, u.Kind, u.Email, u.VerifiedAt, u.Name, u.Locale, u.TimeZone, u.IsAdmin, now, now)
 	if err != nil {
 		return u, orConflict(err, "An account with this email already exists")
+	}
+	if err := markNewUserNewsSeen(ctx, q, u.ID, in.SeenVersion, now); err != nil {
+		return u, err
 	}
 	if in.Hash != "" {
 		err = q.Insert(ctx, "passwords", "user_id, hash, updated_at", u.ID, in.Hash, now)
@@ -514,6 +517,7 @@ type Account struct {
 	Font          string   `json:"theme_font" enum:"geist,inter,ibm-plex-sans,source-sans-3,figtree,nunito-sans,atkinson-hyperlegible-next,source-serif-4,system"`
 	CodeFont      string   `json:"theme_code_font" enum:"geist-mono,jetbrains-mono,ibm-plex-mono,system"`
 	StarLink      bool     `json:"show_github_star"`
+	HasUnseenNews bool     `json:"has_unseen_news"`
 }
 
 // What a theme is made of. The web app has the colors, in themes.css, and the fonts, in fonts.css.
@@ -548,6 +552,9 @@ func (s *Service) Me(ctx context.Context, a Actor) (Account, error) {
 	out.Mode, out.Ground, out.Accent = out.ThemeMode, out.ThemeGround, out.ThemeAccent
 	out.Font, out.CodeFont = out.ThemeFont, out.ThemeCodeFont
 	out.StarLink = out.ShowGitHubStar
+	if out.HasUnseenNews, err = s.hasUnseenNews(ctx, q, a.UserID); err != nil {
+		return out, err
+	}
 	if out.PendingEmail, err = pendingEmail(ctx, q, out.User); err != nil {
 		return out, err
 	}
@@ -898,7 +905,7 @@ func (s *Service) AddUser(ctx context.Context, name, email, password string, adm
 	hash := s.hashPassword(password)
 	var u User
 	err := s.DB.Tx(ctx, func(q *store.Q) (err error) {
-		u, err = createUser(ctx, q, newUser{Name: name, Email: email, Hash: hash, Admin: admin})
+		u, err = createUser(ctx, q, newUser{Name: name, Email: email, Hash: hash, Admin: admin, SeenVersion: s.newsVersion()})
 		return err
 	})
 	return u, err
@@ -1242,6 +1249,9 @@ func (s *Service) CreateAPIKey(ctx context.Context, a Actor, in APIKeyInput) (AP
 		}
 		if err := q.Insert(ctx, "api_keys", "id, user_id, name, prefix, key_hash, scopes, limited, own_names, expires_at, created_at",
 			k.ID, k.UserID, k.Name, k.Prefix, hashToken(token), strings.Join(k.Scopes, ","), k.Limited, k.OwnNames, k.ExpiresAt, k.CreatedAt); err != nil {
+			return err
+		}
+		if err := s.markNewsTold(ctx, q, newsScopeKey, k.ID, k.CreatedAt); err != nil {
 			return err
 		}
 		for _, p := range k.ProjectIDs {

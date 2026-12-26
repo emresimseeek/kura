@@ -44,6 +44,8 @@ real foreign keys instead of an untyped `target_id`.
 | `oauth_tokens` | token_hash (PK), api_key_id (api_keys, cascade), kind (`access`, `refresh`), client_id, expires_at, replaced_at, successor (sealed), created_at. MCP OAuth access (1 hour) and refresh (90 days sliding) tokens. A replaced refresh token gives out the same successor again for 60 s; any later use ends the connection; stripped on backup restore and deleted after expiry |
 | `api_key_projects` | (api_key_id, project_id) PK. Used when the key is `limited`; no rows then means no project |
 | `api_key_calls` | id, api_key_id, workspace_id, project_id, issue_id, page_id, via (`api`, `mcp`), action, writes, status (`ok` or the code of an error), ip, client, created_at. Kept for 30 days, and the newest 5000 of a key |
+| `release_news_seen` | user_id (PK, users, cascade), version, seen_at. Tracks the newest version whose release notes a person has opened |
+| `release_news_told` | (scope_kind (`key`, `agent`), scope_id) PK, version, told_at. Tracks the newest version an MCP connection or runner agent has heard about |
 | `workspaces` | id, slug (unique), name, description, logo_file_id (not used yet), standards_enabled (default false), dates_from (since when new issues need dates in every project, null while they do not), created_at, updated_at |
 | `workspace_members` | (workspace_id, user_id) PK, role (`owner`, `admin`, `member`, `viewer`), limited (default false), joined_at |
 | `invitations` | id, workspace_id, email, role, project_ids (JSON, null = not limited), token_hash, invited_by, expires_at, accepted_at, created_at |

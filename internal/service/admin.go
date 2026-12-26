@@ -241,7 +241,7 @@ const handedLinkLifetime = 24 * time.Hour
 func (s *Service) AdminCreateUser(ctx context.Context, a Actor, name, email string, isAdmin bool) (NewAdminUser, error) {
 	var out NewAdminUser
 	err := s.adminTx(ctx, a, func(q *store.Q) error {
-		u, err := createUser(ctx, q, newUser{Name: name, Email: email, Admin: isAdmin})
+		u, err := createUser(ctx, q, newUser{Name: name, Email: email, Admin: isAdmin, SeenVersion: s.newsVersion()})
 		if err != nil {
 			return err
 		}

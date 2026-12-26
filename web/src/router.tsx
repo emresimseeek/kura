@@ -113,6 +113,7 @@ import {
   ProjectsScreenSkeleton,
   SidebarSkeleton,
   UserScreenSkeleton,
+  WhatsNewScreenSkeleton,
 } from "@/features/shell/skeletons";
 import { PageLinkScreenSkeleton, WikiScreenSkeleton } from "@/features/wiki/skeletons";
 import {
@@ -482,6 +483,12 @@ const trashRoute = createRoute({
   path: "/trash",
   loader: (from) => workspaceView(from, "trash"),
   ...screen(TrashScreenSkeleton, () => import("@/features/planning/routes/trash")),
+});
+
+const whatsNewRoute = createRoute({
+  getParentRoute: () => workspaceRoute,
+  path: "/whats-new",
+  ...screen(WhatsNewScreenSkeleton, () => import("@/features/shell/routes/whats-new")),
 });
 
 const issueRoute = createRoute({
@@ -979,6 +986,7 @@ const routeTree = rootRoute.addChildren([
       searchRoute,
       activityRoute,
       trashRoute,
+      whatsNewRoute,
       issueRoute,
       workspaceWikiRoute,
       projectRoute.addChildren([

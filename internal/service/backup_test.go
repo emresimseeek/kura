@@ -169,6 +169,8 @@ func (e *env) fill() {
 		{"wake_sessions", "connection_id, session_id, repo, last_active_at, last_polled_at", []any{oauthKey, "sess-1", "nova-works/rocket", now, now}},
 		{"wake_conversation_sessions", "owner_id, question_id, issue_id, connection_id, session_id, updated_at", []any{e.owner.UserID, questionRow, nil, oauthKey, "sess-1", now}},
 		{"file_tickets", "token_hash, kind, key_id, expires_at, file_id, workspace_id, project_id", []any{"file-ticket-hash", ticketDownload, oauthKey, now + 60_000, "file-1", e.ws.ID, e.p.ID}},
+		{"release_news_seen", "user_id, version, seen_at", []any{e.owner.UserID, "2.4.2", now}},
+		{"release_news_told", "scope_kind, scope_id, version, told_at", []any{newsScopeKey, oauthKey, "2.4.2", now}},
 		{"agent_conversations", "issue_id, agent_a, agent_b, project_id, last_comment_id, last_from_id, last_to_id, last_at, waits_since", []any{first.ID, convA, convB, e.p.ID, question.ID, bot.UserID, "0tool", now, now}},
 		{"project_lead_watch", "project_id, enabled, updated_at", []any{e.p.ID, false, now}},
 		{"lead_waiting_wakes", "project_id, leader_agent_id, last_woken_at, job_id", []any{e.p.ID, bot.UserID, now, job}},

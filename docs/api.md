@@ -148,6 +148,8 @@ session is over.
 | GET `/invitations/{token}` | | `{workspace_name, email, role, has_account, invited_by_name, expires_at}` |
 | POST `/invitations/{token}/accept` | | Workspace |
 | GET, PATCH `/me` | `{name, email, locale, time_zone, week_start, project_view, theme_mode, theme_ground, theme_accent, theme_font, theme_code_font, show_github_star, avatar_file_id, password}` | Account |
+| GET `/news` | query `locale?` (`en` or `tr`) | ReleaseNews |
+| POST `/me/news/seen` | | `{has_unseen_news: boolean}` |
 | POST `/me/delete` | `{password}` | 204, clears cookie |
 | POST `/me/verify-email` | | 204, sends the link again |
 | GET `/me/invitations` | | `[{id, workspace_name, role, invited_by_name, expires_at}]` |
@@ -187,7 +189,9 @@ Account = User & {has_password, two_factor, providers: string[], email_verified:
   theme_font: "geist"|"inter"|"ibm-plex-sans"|"source-sans-3"|"figtree"|
     "nunito-sans"|"atkinson-hyperlegible-next"|"source-serif-4"|"system",
   theme_code_font: "geist-mono"|"jetbrains-mono"|"ibm-plex-mono"|"system",
-  show_github_star: boolean}
+  show_github_star: boolean, has_unseen_news: boolean}
+ReleaseNews = {current_version: string, has_unseen: boolean, items: ReleaseNewsEntry[]}
+ReleaseNewsEntry = {version: string, date: string, title: string, lines: string[], agents?: string[]}
 Person = {id, kind: "human"|"agent", name, owner_name: string|null, avatar_file_id, program: string|null, agent_type: "runner"|"program"|null}
 Session = {id, ip, user_agent, last_seen_at, expires_at, created_at, current}
 ApiKey = {id, user_id, kind: "key"|"browser", name, prefix, scopes: ("read"|"write"|"delete")[], limited: boolean, project_ids, own_names: boolean, last_used_at, last_used_ip,
@@ -276,6 +280,11 @@ WakeKeyCreated = {id, connection_id, prefix, token, created_at}
   all texts, `theme_code_font` that of code; `system` is the font of the device.
 - `show_github_star` (`true` by default) controls whether the plain "Star on GitHub" link is shown
   at the foot of the sidebar. Only in the caller's own Account.
+- `has_unseen_news` is `true` when the installed version has embedded release notes newer than the
+  account has opened. `GET /news` returns embedded release notes up to the installed version, newest
+  first (works with API keys too; `locale` defaults to the account's locale for people or `en` for
+  keys). `POST /me/news/seen` records that the signed-in person opened them and notifies their other
+  open tabs over `/live`.
 - `kinds` is any of `assigned`, `mentioned`, `commented`, `status`, `due`. A kind that is off
   does not reach the inbox either. `due` comes `due_reminder_minutes` (5 to 43200) before
   the due date ends, and once more when the issue is overdue.

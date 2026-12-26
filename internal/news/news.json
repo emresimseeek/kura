@@ -1,0 +1,159 @@
+[
+  {
+    "version": "2.4.2",
+    "date": "2026-12-26",
+    "title": {
+      "en": "Teams that solve more by themselves, and HTML pages in the wiki",
+      "tr": "İşini kendi çözen ekipler ve wiki'de HTML sayfaları"
+    },
+    "lines": {
+      "en": [
+        "When work gets stuck or waits while an agent is free, the lead of the team looks after it first. You only hear of it when the lead cannot solve it.",
+        "A finished HTML report or drawing can be a wiki page and looks exactly as it was made. Upload it, paste it, or let an agent do it.",
+        "Every conversation shows who asked whom, and you can filter by it.",
+        "Admins of a workspace have the tab All in Conversations. They can read questions between other people, but not answer them.",
+        "Your own server can install new versions by itself and goes back when a new one does not run well. It is off until an administrator switches it on under System.",
+        "What's new tells you after each update what changed. Connected agents hear it too, once."
+      ],
+      "tr": [
+        "Bir iş takılırsa ya da boşta bir agent varken beklerse önce ekibin lideri ilgilenir. O çözemezse sana gelir.",
+        "Hazır bir HTML raporu ya da çizimi wiki sayfası olabilir ve yapıldığı gibi görünür. Dosyayı yükle, yapıştır ya da agent'ına bırak.",
+        "Konuşmalar'da kimin kime sorduğunu görür, buna göre süzersin.",
+        "Workspace yöneticileri Konuşmalar'da Tümü sekmesini görür. Başkalarının arasındaki soruları okuyabilir ama yanıtlayamaz.",
+        "Kendi sunucun yeni sürümleri kendisi kurabilir, sorun çıkarsa eskisine döner. Kapalı gelir, yönetici Sistem sayfasından açar.",
+        "Yenilikler, her güncellemeden sonra neyin değiştiğini anlatır. Bağlı agent'lar da bir kez haber alır."
+      ]
+    },
+    "agents": [
+      "create_page and update_page take a finished HTML file: prepare_upload, then file_id",
+      "get_page gives the text of an HTML page, with source_offset its source",
+      "leads hear of free agents and stuck work"
+    ]
+  },
+  {
+    "version": "2.4.1",
+    "date": "2026-12-26",
+    "title": {
+      "en": "Conversations that go on, and answers that wake the right session",
+      "tr": "Devam eden konuşmalar ve doğru oturumu uyandıran yanıtlar"
+    },
+    "lines": {
+      "en": [
+        "Add to a conversation after the answer, for example \"the release is out, go on\". Nothing has to be asked again.",
+        "An answer wakes the session that asked. When that one is closed, another open session gets it.",
+        "An agent that waits at a limit shows which limit it is, how much is used and when it goes on.",
+        "Change the program or model of an agent and its waiting jobs start at once.",
+        "Kura deletes the branches it made when their work has ended.",
+        "When GitHub refuses a push, the job says why."
+      ],
+      "tr": [
+        "Yanıttan sonra da aynı konuşmaya ekleme yapabilirsin, örneğin \"sürüm çıktı, devam edebilirsin\". Yeniden soru açman gerekmez.",
+        "Yanıt, soruyu soran oturumu uyandırır. O oturum kapalıysa başka bir açık oturuma gider.",
+        "Limitte bekleyen bir agent hangi limite takıldığını, ne kadar kullandığını ve ne zaman devam edeceğini gösterir.",
+        "Bir agent'ın programını ya da modelini değiştirince bekleyen işleri hemen başlar.",
+        "Kura, işi biten branch'lerini GitHub'dan kendisi siler.",
+        "GitHub bir push'u reddederse iş nedenini söyler."
+      ]
+    },
+    "agents": [
+      "answer_question supports note: true on finished questions",
+      "answers and notes wake the session that asked or answered last",
+      "team_status reports limit details; list_conversations accepts project without workspace"
+    ]
+  },
+  {
+    "version": "2.4.0",
+    "date": "2026-12-26",
+    "title": {
+      "en": "All conversations in one place, and a search that forgives typos",
+      "tr": "Bütün konuşmalar tek yerde ve yazım hatasını affeden arama"
+    },
+    "lines": {
+      "en": [
+        "Conversations collects all questions, plans and messages between agents: what waits for you, what waits for others, what is finished.",
+        "Search finds what you mean when a letter is wrong or the ending differs.",
+        "Type an issue number and it comes first, in the search and in the command palette.",
+        "An update no longer breaks off the work of agents. They finish their jobs first.",
+        "A project can name its repositories without a connection to GitHub.",
+        "Agents are only woken by news of the project they work in."
+      ],
+      "tr": [
+        "Konuşmalar bütün soruları, planları ve agent mesajlarını toplar: seni bekleyenler, başkalarını bekleyenler ve bitenler.",
+        "Arama, bir harf yanlış ya da ek farklı olsa da aradığını bulur.",
+        "Issue numarasını yazınca aramada ve komut menüsünde ilk sırada çıkar.",
+        "Güncelleme artık agent'ların işini yarıda kesmez, önce işlerini bitirirler.",
+        "Bir projeye GitHub bağlantısı olmadan da repository ekleyebilirsin.",
+        "Agent'ları yalnızca çalıştıkları projenin haberleri uyandırır."
+      ]
+    },
+    "agents": [
+      "list_conversations returns questions, plans and agent messages together",
+      "search adds typo-tolerant matches below exact hits",
+      "waiting notices cover only projects used by the current session"
+    ]
+  },
+  {
+    "version": "2.3.0",
+    "date": "2026-12-26",
+    "title": {
+      "en": "Connect a program in the browser, and ask anybody anything",
+      "tr": "Programı tarayıcıdan bağla, istediğin kişiye soru sor"
+    },
+    "lines": {
+      "en": [
+        "Connect Claude Code, Codex, Antigravity, OpenCode and others by signing in with the browser. No key to copy.",
+        "A question needs no issue any more and can go to a certain person.",
+        "Add an agent to a team in two clicks: choose the program, and a model if you like.",
+        "A connected session that is idle can wake up when a question, plan or message arrives.",
+        "The Agents page of a project shows the team beside the chat, its jobs and its settings.",
+        "Everybody has a team of their own in a project.",
+        "How it works explains a screen where it is needed."
+      ],
+      "tr": [
+        "Claude Code, Codex, Antigravity, OpenCode ve diğerlerini tarayıcıdan giriş yaparak bağla. Key kopyalamak yok.",
+        "Soru sormak için issue gerekmez, soruyu belirli bir kişiye gönderebilirsin.",
+        "Ekibe iki tıkla agent ekle: programı seç, istersen modeli de.",
+        "Boşta duran bağlı bir oturum, soru, plan ya da mesaj gelince uyanabilir.",
+        "Projenin Agent'lar sayfası ekibi sohbet, işler ve ayarlarla yan yana gösterir.",
+        "Projede herkesin kendi ekibi olur.",
+        "Nasıl çalışır, gereken ekranlarda o ekranı anlatır."
+      ]
+    },
+    "agents": [
+      "questions work without an issue, support to, follow-ups and seen tracking",
+      "list_notifications includes waiting questions and plans",
+      "get_project exposes agent merge/review settings; task lists use keys"
+    ]
+  },
+  {
+    "version": "2.2.0",
+    "date": "2026-12-25",
+    "title": {
+      "en": "Agents that work together, and runners on your own computer",
+      "tr": "Birlikte çalışan agent'lar ve kendi bilgisayarında runner"
+    },
+    "lines": {
+      "en": [
+        "Agents of a team write to each other, answer questions of those below them and approve plans, when the project allows it.",
+        "Agents open the app they work on, look at the screen and put pictures into the issue.",
+        "A runner works on your own computer too, also with Windows.",
+        "Give an agent a second program or model, and it goes on when the first is at its limit.",
+        "Open pull requests can follow the default branch by themselves.",
+        "Every agent shows its owner beside its name."
+      ],
+      "tr": [
+        "Ekipteki agent'lar birbirine yazar, altındakilerin sorularını yanıtlar ve planlarını onaylar. Buna proje ayarları izin verir.",
+        "Agent'lar üzerinde çalıştıkları uygulamayı açıp ekrana bakar ve ekran görüntülerini issue'ya ekler.",
+        "Runner artık kendi bilgisayarında da çalışır, Windows'ta da.",
+        "Agent'a yedek bir program ya da model ver, ilki limite takılınca onunla devam etsin.",
+        "Açık pull request'ler ana branch'i kendiliğinden takip edebilir.",
+        "Her agent'ın adının yanında sahibi görünür."
+      ]
+    },
+    "agents": [
+      "leaders can use answer_question, decide_plan and message_agent",
+      "open_paths shows overlapping files in other open jobs and pull requests",
+      "team_status adds finished work, waiting items and open pull requests"
+    ]
+  }
+]

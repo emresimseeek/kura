@@ -58,6 +58,10 @@ jobs:
             echo "::error::the CHANGELOG.md section for $version has no release date"
             exit 1
           fi
+          if ! jq -e --arg v "$version" 'any(.[]; .version == $v and (.date | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}$")) and (.title.en | length > 0) and (.title.tr | length > 0) and (.lines.en | length > 0) and (.lines.tr | length > 0))' internal/news/news.json >/dev/null; then
+            echo "::error::internal/news/news.json has no valid entry for $version"
+            exit 1
+          fi
           # A pre-release does not become the version that people start with.
           if [[ "$version" != *-* ]] && ! grep -qF "\${KURA_VERSION:-$version}" compose.yaml; then
             echo "::error::compose.yaml does not start $version"

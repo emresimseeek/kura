@@ -208,6 +208,11 @@ server, so it needs no database:
 
 To check the connection, ask the client to call `whoami`. It answers with the
 name that the program works under, and in `agent` with the name of the agent that the key belongs to.
+Passing `news: true` also returns `news`, the English agent-facing release notes up to the installed
+version (also readable via `GET /api/v1/news`). After an update, each existing connection hears a
+single short line (at most 400 bytes) once on one of its next tool calls (never in the same answer
+as waiting questions, which go first), and runner jobs hear it at most once per agent across jobs.
+New connections and versions without agent notes say nothing.
 
 ### Several programs with one key
 

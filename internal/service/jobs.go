@@ -325,6 +325,7 @@ func (s *Service) CleanUp(ctx context.Context) error {
 			{`DELETE FROM notification_mails WHERE mail_at < ?`, ago(mailPause)},
 			{`DELETE FROM webhook_deliveries WHERE state <> 'pending' AND created_at < ?`, ago(keepFinished)},
 			{`DELETE FROM lead_stuck_events WHERE resolved_at IS NOT NULL AND resolved_at < ?`, ago(keepFinished)},
+			{`DELETE FROM release_news_told WHERE scope_kind = 'key' AND told_at < ? AND NOT EXISTS (SELECT 1 FROM api_keys k WHERE k.id = release_news_told.scope_id)`, ago(keepFinished)},
 			// Uploads that no text took over, and avatars that were replaced.
 			{`DELETE FROM files WHERE workspace_id IS NOT NULL AND issue_id IS NULL AND page_id IS NULL AND template_id IS NULL AND standard_id IS NULL AND created_at < ?`, ago(unusedFiles)},
 			{`DELETE FROM files WHERE workspace_id IS NULL AND created_at < ?

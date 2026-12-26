@@ -21,16 +21,21 @@ func programOf(ctx context.Context) string {
 // waitingQuestions tells a person's own agent (never a runner job) after a tool
 // call when open questions, plans, or unread inbox items of projects used by this
 // session (or without a project) wait and have not yet been told or held. Nothing
-// is appended at connect because no project is known yet.
+// is appended at connect because no project is known yet. When no waiting notice
+// is appended, it appends a one-time release news line for the connection (or
+// for the runner agent, once across its jobs) if a newer version has agent notes.
 func (t *toolset) waitingQuestions(next sdk.MethodHandler) sdk.MethodHandler {
 	return func(ctx context.Context, method string, req sdk.Request) (sdk.Result, error) {
 		ri := requestOf(ctx)
-		if ri.actor.JobID != "" || method != "tools/call" {
+		if method != "tools/call" {
 			return next(ctx, method, req)
 		}
-		_, program := t.program(ri, req)
-		if program != "" {
-			ctx = context.WithValue(ctx, programKey{}, program)
+		var program string
+		if ri.actor.JobID == "" {
+			_, program = t.program(ri, req)
+			if program != "" {
+				ctx = context.WithValue(ctx, programKey{}, program)
+			}
 		}
 		res, err := next(ctx, method, req)
 		if err != nil || res == nil {
@@ -40,7 +45,13 @@ func (t *toolset) waitingQuestions(next sdk.MethodHandler) sdk.MethodHandler {
 		if !ok || out == nil {
 			return res, nil
 		}
-		notice := t.s.WaitingQuestionsNotice(ctx, ri.actor, ri.session, program, service.CallProject(ctx))
+		var notice string
+		if ri.actor.JobID == "" {
+			notice = t.s.WaitingQuestionsNotice(ctx, ri.actor, ri.session, program, service.CallProject(ctx))
+		}
+		if notice == "" {
+			notice = t.s.ReleaseNewsNotice(ctx, ri.actor)
+		}
 		if notice == "" {
 			return res, nil
 		}

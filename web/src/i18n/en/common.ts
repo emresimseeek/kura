@@ -29,6 +29,10 @@ export const common = {
   "update.ready": "A new version is ready",
   "update.reload": "Reload",
 
+  "news.seeAll": "See all",
+  "news.emptyTitle": "No updates yet",
+  "news.emptyDescription": "Release notes for this version will appear here.",
+
   "error.title": "Something went wrong",
   "error.unknown": "The server answered with an unexpected error.",
   "error.app": "This part of the app stopped working. Try again, or reload the page.",
@@ -137,6 +141,8 @@ export const common = {
   "nav.found": { one: "{count} issue", other: "{count} issues" },
   "nav.projects": "Projects",
   "nav.search": "Search",
+  "nav.whatsNew": "What's new",
+  "nav.whatsNewUnseen": "New version notes available",
   "nav.trash": "Trash",
   "nav.starOnGitHub": "Star on GitHub",
   "nav.hideStarOnGitHub": "Hide Star on GitHub link",

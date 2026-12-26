@@ -1,6 +1,6 @@
-import { Link } from "@tanstack/react-router";
-import { Plus, SquarePen, Star, Trash2, XIcon } from "lucide-react";
-import { useState } from "react";
+import { Link, useMatchRoute } from "@tanstack/react-router";
+import { Plus, Sparkles, SquarePen, Star, Trash2, XIcon } from "lucide-react";
+import { Suspense, useRef, useState } from "react";
 import { useAccount, useUpdateAccount } from "@/api/account";
 import { useConversationsCount } from "@/api/conversations";
 import { useWorkspaceAccess } from "@/api/members";
@@ -10,7 +10,9 @@ import { useProjects } from "@/api/projects";
 import { ErrorState } from "@/components/error-state";
 import { IconButton } from "@/components/icon-button";
 import { LogoMark } from "@/components/logo";
+import { PartBoundary } from "@/components/part-boundary";
 import { t } from "@/i18n";
+import { lazyPart } from "@/lib/lazy-part";
 import { CreateProjectDialog } from "./create-dialogs";
 import {
   MainNav,
@@ -33,6 +35,7 @@ interface SidebarProps {
 }
 
 const githubRepoUrl = "https://github.com/emresimseeek/kura";
+const WhatsNewPopover = lazyPart(() => import("./whats-new-popover"));
 
 export function Sidebar({ onSearch, onNewIssue }: SidebarProps) {
   const account = useAccount();
@@ -76,6 +79,7 @@ export function Sidebar({ onSearch, onNewIssue }: SidebarProps) {
         <ProjectList isPinOpen={isPinOpen} />
       </SidebarNav>
       <div className={sidebarFoot}>
+        <WhatsNewEntry slug={workspace.slug} hasUnseen={account.has_unseen_news} />
         <Link to="/w/$slug/trash" params={params} className={navItem}>
           <Trash2 aria-hidden="true" />
           {t("common.nav.trash")}
@@ -83,6 +87,50 @@ export function Sidebar({ onSearch, onNewIssue }: SidebarProps) {
         {account.show_github_star && <GitHubStarRow />}
         <UserMenu />
       </div>
+    </>
+  );
+}
+
+function WhatsNewEntry({ slug, hasUnseen }: { slug: string; hasUnseen: boolean }) {
+  const matchRoute = useMatchRoute();
+  const active = Boolean(matchRoute({ to: "/w/$slug/whats-new", params: { slug } }));
+  const [loaded, setLoaded] = useState(false);
+  const [open, setOpen] = useState(false);
+  const buttonRef = useRef<HTMLButtonElement>(null);
+
+  return (
+    <>
+      <button
+        ref={buttonRef}
+        type="button"
+        data-status={active ? "active" : undefined}
+        aria-expanded={open}
+        aria-haspopup="dialog"
+        className={navItem}
+        onClick={() => {
+          setLoaded(true);
+          setOpen((current) => !current);
+        }}
+      >
+        <Sparkles aria-hidden="true" />
+        <span className="truncate">{t("common.nav.whatsNew")}</span>
+        {hasUnseen && (
+          <>
+            <span
+              aria-hidden="true"
+              className="ml-auto size-1.5 shrink-0 rounded-full bg-primary"
+            />
+            <span className="sr-only">{t("common.nav.whatsNewUnseen")}</span>
+          </>
+        )}
+      </button>
+      {loaded && (
+        <PartBoundary failed={() => null}>
+          <Suspense>
+            <WhatsNewPopover open={open} onOpenChange={setOpen} slug={slug} anchorRef={buttonRef} />
+          </Suspense>
+        </PartBoundary>
+      )}
     </>
   );
 }

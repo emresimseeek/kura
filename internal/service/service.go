@@ -62,6 +62,7 @@ type Service struct {
 	// hashMemory is what a new password hash needs, in KiB.
 	hashMemory      uint32
 	calls           callLog
+	news            newsState
 	waiting         waitingQuestions
 	mailbox         mailboxHub
 	wake            wakeHub

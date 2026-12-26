@@ -29,6 +29,14 @@ func registerAccount(r *router) {
 	route(r, "GET", "/me", "Get my account", func(ctx context.Context, a service.Actor, _ *struct{}) (service.Account, error) {
 		return r.s.Me(ctx, a)
 	})
+	route(r, "GET", "/news", "Get release news", func(ctx context.Context, a service.Actor, in *struct {
+		Locale string `query:"locale"`
+	}) (service.ReleaseNews, error) {
+		return r.s.ReleaseNews(ctx, a, in.Locale)
+	})
+	route(r, "POST", "/me/news/seen", "Mark release news seen", func(ctx context.Context, a service.Actor, _ *struct{}) (service.NewsSeenResult, error) {
+		return r.s.MarkNewsSeen(ctx, a)
+	})
 	route(r, "PATCH", "/me", "Update my account", func(ctx context.Context, a service.Actor, in *struct{ Body service.ProfileInput }) (service.Account, error) {
 		return r.s.UpdateMe(ctx, a, in.Body)
 	})

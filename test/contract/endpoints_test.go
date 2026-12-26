@@ -78,6 +78,8 @@ var endpoints = []endpoint{
 		answer: `{workspace_name: string, email, role: "admin"|"member"|"viewer", has_account: boolean, invited_by_name: string, expires_at: time}`},
 	{method: "POST", path: "/invitations/{token}/accept", area: account, answer: "Workspace", flow: "TestInvitationAccept"},
 	{method: "GET", path: "/me", area: account, answer: "Account", keys: true},
+	{method: "GET", path: "/news", area: account, answer: "ReleaseNews", keys: true},
+	{method: "POST", path: "/me/news/seen", area: account, answer: "{has_unseen_news: boolean}"},
 	{method: "PATCH", path: "/me", area: account, answer: "Account"},
 	{method: "POST", path: "/me/delete", area: account, flow: "TestDeleteAccount"},
 	{method: "POST", path: "/me/verify-email", area: account, flow: "TestEmailVerification"},

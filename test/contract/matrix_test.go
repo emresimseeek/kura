@@ -111,8 +111,10 @@ var cases = map[string]func(x *env) request{
 	"POST /invitations/{token}/accept": func(x *env) request {
 		return get("/invitations/" + x.invite(x.t, x.ws, x.newEmail(), "member") + "/accept")
 	},
-	"GET /me":   func(x *env) request { return get("/me") },
-	"PATCH /me": func(x *env) request { return request{path: "/me", body: obj{"locale": "en"}} },
+	"GET /me":            func(x *env) request { return get("/me") },
+	"GET /news":          func(x *env) request { return get("/news") },
+	"POST /me/news/seen": func(x *env) request { return get("/me/news/seen") },
+	"PATCH /me":          func(x *env) request { return request{path: "/me", body: obj{"locale": "en"}} },
 	"POST /me/password": func(x *env) request {
 		return request{path: "/me/password", body: obj{"current": password, "next": password + "0"}}
 	},

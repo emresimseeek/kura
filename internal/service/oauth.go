@@ -284,7 +284,7 @@ func (s *Service) joinWith(ctx context.Context, q *store.Q, provider string, who
 		}
 	}
 	name := []rune(firstNonEmpty(who.Name, who.Email))
-	u, err := createUser(ctx, q, newUser{Name: string(name[:min(len(name), 80)]), Email: who.Email, Verified: true})
+	u, err := createUser(ctx, q, newUser{Name: string(name[:min(len(name), 80)]), Email: who.Email, Verified: true, SeenVersion: s.newsVersion()})
 	if err != nil {
 		return u, err
 	}

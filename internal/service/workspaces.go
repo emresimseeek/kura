@@ -924,6 +924,11 @@ func (s *Service) CreateAgentWith(ctx context.Context, a Actor, workspaceID stri
 		if err := q.Insert(ctx, "users", "id, kind, agent_type, owner_id, program, name, created_at, updated_at", id, "agent", agentType, a.UserID, program, name, now, now); err != nil {
 			return err
 		}
+		if agentType == agentRunner {
+			if err := s.markNewsTold(ctx, q, newsScopeAgent, id, now); err != nil {
+				return err
+			}
+		}
 		if err := q.Insert(ctx, "workspace_members", "workspace_id, user_id, role, joined_at", workspaceID, id, "member", now); err != nil {
 			return err
 		}

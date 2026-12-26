@@ -165,6 +165,22 @@ export interface Account extends User {
   theme_code_font: ThemeCodeFont;
   /** Whether the plain "Star on GitHub" link is shown at the foot of the sidebar. */
   show_github_star: boolean;
+  /** Whether a newer installed version has release notes the person has not opened yet. */
+  has_unseen_news: boolean;
+}
+
+export interface ReleaseNewsEntry {
+  version: string;
+  date: string;
+  title: string;
+  lines: string[];
+  agents?: string[];
+}
+
+export interface ReleaseNews {
+  current_version: string;
+  has_unseen: boolean;
+  items: ReleaseNewsEntry[];
 }
 
 export type WeekStart = "monday" | "sunday" | "saturday";

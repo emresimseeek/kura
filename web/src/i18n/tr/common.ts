@@ -32,6 +32,10 @@ export const common: Translation<typeof english> = {
   "update.ready": "Yeni sürüm hazır",
   "update.reload": "Yenile",
 
+  "news.seeAll": "Tümünü gör",
+  "news.emptyTitle": "Henüz yenilik yok",
+  "news.emptyDescription": "Bu sürüme ait yenilikler burada görünür.",
+
   "error.title": "Bir şeyler ters gitti",
   "error.unknown": "Sunucu beklenmeyen bir hata döndürdü.",
   "error.app": "Uygulamanın bu bölümü çalışmayı durdurdu. Tekrar dene ya da sayfayı yenile.",
@@ -133,6 +137,8 @@ export const common: Translation<typeof english> = {
   "nav.found": "{count} issue",
   "nav.projects": "Projeler",
   "nav.search": "Arama",
+  "nav.whatsNew": "Yenilikler",
+  "nav.whatsNewUnseen": "Yeni sürüm notları var",
   "nav.trash": "Çöp kutusu",
   "nav.starOnGitHub": "GitHub'da yıldızla",
   "nav.hideStarOnGitHub": "GitHub'da yıldızla bağlantısını gizle",

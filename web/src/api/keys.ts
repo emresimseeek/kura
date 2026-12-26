@@ -23,6 +23,7 @@ export const keys = {
   invitation: (token: string) => ["invitation", token],
 
   account: ["account"],
+  news: (locale: string) => ["news", locale],
   sessions: ["account", "sessions"],
   ownInvitations: ["account", "invitations"],
   timer: ["account", "timer"],

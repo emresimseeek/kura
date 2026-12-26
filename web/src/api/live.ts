@@ -56,6 +56,7 @@ const fromGitHub = (project: string): QueryKey[] => [keys.githubBox(project), ["
 export function staleKeys(message: LiveMessage): QueryKey[] {
   const { kind, workspace_id: workspace, project_id: project } = message;
   if (kind === "notification") return [keys.notifications];
+  if (kind === "news.seen") return [keys.account];
   if (!workspace) return [keys.workspaces, keys.account];
 
   switch (kind) {
