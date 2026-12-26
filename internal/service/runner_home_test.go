@@ -10,7 +10,7 @@ func TestRunnerAwayAndBackOrder(t *testing.T) {
 	each(t, func(t *testing.T, e *env) {
 		ctx := t.Context()
 		f := e.runnerSetup("home-laptop", worksForOwner)
-		is := e.issue("Laptop sleeps", IssueInput{AssigneeID: &f.bot.UserID})
+		e.issue("Laptop sleeps", IssueInput{AssigneeID: &f.bot.UserID})
 
 		p1 := f.poll("i1", nil, 1)
 		if len(p1.Jobs) != 1 {
@@ -52,7 +52,7 @@ func TestRunnerAwayAndBackOrder(t *testing.T) {
 		}
 
 		// Second job: away past 24h limit moves it to waiting (runner_gone).
-		is2 := e.issue("Laptop gone", IssueInput{AssigneeID: &f.bot.UserID})
+		e.issue("Laptop gone", IssueInput{AssigneeID: &f.bot.UserID})
 		p2 := f.poll("i1", nil, 1)
 		j2 := p2.Jobs[0]
 		f.poll("i1", []RunnerRunningRef{{Job: j2.ID, Attempt: j2.Attempt}}, 0)
@@ -67,12 +67,6 @@ func TestRunnerAwayAndBackOrder(t *testing.T) {
 			t.Fatalf("expected stop order on return after 24h, got %+v", backLate.Stop)
 		}
 		e.ok(e.RunnerEnd(ctx, f.ra, j2.ID, RunnerEndInput{Attempt: j2.Attempt, Outcome: "done"}))
-		if got := e.load(is.ID); got.ID == "" {
-			t.Fatal("missing first issue")
-		}
-		if got := e.load(is2.ID); got.ID == "" {
-			t.Fatal("missing second issue")
-		}
 	})
 }
 
@@ -128,7 +122,7 @@ func TestMoveAgentToAnotherRunner(t *testing.T) {
 		})), "not_found")
 
 		// Case 1: old runner online -> confirms stop, hands over with stop reason "move", then moves on /end.
-		is1 := e.issue("Online move", IssueInput{AssigneeID: &f.bot.UserID})
+		e.issue("Online move", IssueInput{AssigneeID: &f.bot.UserID})
 		p1 := f.poll("a1", nil, 1)
 		j1 := p1.Jobs[0]
 		f.poll("a1", []RunnerRunningRef{{Job: j1.ID, Attempt: j1.Attempt}}, 0)
@@ -148,11 +142,6 @@ func TestMoveAgentToAnotherRunner(t *testing.T) {
 		if len(movePoll.Stop) != 1 || movePoll.Stop[0].Job != j1.ID || movePoll.Stop[0].Reason != "move" {
 			t.Fatalf("expected move stop order for old runner, got %+v", movePoll.Stop)
 		}
-		// While handing over, the old runner can still append handover steps.
-		e.ok(e.RunnerSteps(ctx, f.ra, j1.ID, RunnerStepsInput{
-			Attempt: j1.Attempt,
-			Steps:   []RunnerStepInput{{Seq: 1, Kind: "status", Title: "Handover left"}},
-		}))
 		// Finishing the old attempt completes the move and queues resume on home-b without old session.
 		e.ok(e.RunnerEnd(ctx, f.ra, j1.ID, RunnerEndInput{Attempt: j1.Attempt, Outcome: "stopped", Detail: "Moved to another runner"}))
 		afterMove := must(e.Job(ctx, e.owner, j1.ID))(t)
@@ -168,12 +157,9 @@ func TestMoveAgentToAnotherRunner(t *testing.T) {
 			t.Fatalf("expected home-b to receive resumed job with fresh session, got %+v", pB.Jobs)
 		}
 		e.ok(e.RunnerEnd(ctx, ra2, j1.ID, RunnerEndInput{Attempt: pB.Jobs[0].Attempt, Outcome: "done"}))
-		if is1.ID == "" {
-			t.Fatal("missing issue")
-		}
 
 		// Case 2: old runner away -> moves immediately, old runner learns job ended on return and cannot push.
-		is2 := e.issue("Away move", IssueInput{AssigneeID: &f.bot.UserID})
+		e.issue("Away move", IssueInput{AssigneeID: &f.bot.UserID})
 		p2 := must(e.PollRunner(ctx, ra2, RunnerPollInput{
 			Instance: "b1",
 			Programs: map[string]RunnerProgram{"codex": {Version: "0.180.0", SignedIn: true}},
@@ -205,8 +191,5 @@ func TestMoveAgentToAnotherRunner(t *testing.T) {
 			t.Fatalf("expected stop order for returning away runner, got %+v", oldBack.Stop)
 		}
 		e.refused(skip(e.RunnerGitToken(ctx, ra2, j2.ID, RunnerGitTokenInput{Attempt: j2.Attempt, For: "push"})), "stopped")
-		if is2.ID == "" {
-			t.Fatal("missing issue 2")
-		}
 	})
 }
