@@ -534,7 +534,9 @@ backup made before the update.
 Use the blue-green Compose setup when startup or a migration takes long enough
 that restarting one container would pause or fail requests past the proxy wait
 window. SQLite keeps the short single-container restart because only one server
-can write to SQLite at a time.
+can write to SQLite at a time. After a successful switch, `changeover.sh` writes
+the new slot's version (`KURA_BLUE_VERSION` or `KURA_GREEN_VERSION`) into
+`.env` so later `docker compose` commands keep that version.
 
 > **From 2.4.0 to a later version only.** Version 2.3.0 does not hold the
 > PostgreSQL lock for background work, so running 2.3.0 beside 2.4.0 would send
@@ -610,8 +612,12 @@ The script works in this order:
    exits without touching Caddy or the old container.
 4. Atomically rewrites `caddy/upstream.caddy` and runs
    `caddy reload --config /etc/caddy/Caddyfile`. If reloading fails, it
-   restores the previous `upstream.caddy` and removes the new container.
-5. Stops the old container (unless `--keep-old` is passed).
+   restores the previous `upstream.caddy`, removes the new container, and leaves
+   `.env` untouched.
+5. Writes the new slot's version (`KURA_BLUE_VERSION` or `KURA_GREEN_VERSION`)
+   into `.env` atomically (keeping all other lines, owner, and mode unchanged;
+   if there is no `.env`, it prints which line to set), then stops the old
+   container (unless `--keep-old` is passed).
 
 Options: `--timeout SECONDS` (readiness limit), `--keep-old` (leave the old
 container running for quick rollback), `--no-pull` (skip pulling when using a
@@ -654,10 +660,12 @@ Pass `--keep-old` when you want the option to switch back immediately:
 
 `--rollback` checks that the old container is still running and reports ready,
 switches Caddy back to it, and stops the rejected container (unless
-`--keep-old` is passed). Rollback only switches traffic back; it does **not**
-undo database migrations (which remain compatible with the previous release).
-If the old container has already stopped, start a version compatible with the
-schema or restore the backup taken before the update.
+`--keep-old` is passed). Because each forward switch only updates the target
+slot's version in `.env`, the previous slot keeps its version line there and
+rollback leaves `.env` unchanged. Rollback only switches traffic back; it does
+**not** undo database migrations (which remain compatible with the previous
+release). If the old container has already stopped, start a version compatible
+with the schema or restore the backup taken before the update.
 
 ### News of versions
 

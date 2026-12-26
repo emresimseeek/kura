@@ -360,4 +360,124 @@ esac
 			t.Errorf("expected upstream error, got err=%v out=%q", err, out)
 		}
 	})
+
+	t.Run("persists slot version in .env without altering other lines or mode", func(t *testing.T) {
+		dir := copyDeploy(t)
+		state := t.TempDir()
+		bin, _ := makeFakeDocker(t, state)
+		if err := os.WriteFile(filepath.Join(state, "running"), []byte("proxy\ndb\nkura-blue\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		envPath := filepath.Join(dir, ".env")
+		const secret = "s3cr3t$pw&\\value%here"
+		// Deliberately omit trailing newline, include a comment with the key name,
+		// a prefix-similar key, and CRLF on an earlier line.
+		initial := "# keep KURA_GREEN_VERSION=0.0.0\r\n" +
+			"POSTGRES_PASSWORD=" + secret + "\r\n" +
+			"KURA_BLUE_VERSION=2.4.0\n" +
+			"KURA_GREEN_VERSION_NOTE=stay\n" +
+			"KURA_BASE_URL=https://kura.example.com"
+		if err := os.WriteFile(envPath, []byte(initial), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		// Failed readiness must leave .env byte for byte and mode unchanged.
+		out, err := run(t, dir, bin, state, []string{"FAKE_READY=fail"}, "--timeout", "1", "--no-pull", "2.4.1")
+		if err == nil {
+			t.Fatalf("expected failure when unready:\n%s", out)
+		}
+		if got := readFile(t, envPath); got != initial {
+			t.Fatalf(".env changed on failed start:\ngot=%q\nwant=%q", got, initial)
+		}
+		if strings.Contains(out, secret) {
+			t.Fatalf("script output leaked .env secret")
+		}
+		if info, err := os.Stat(envPath); err != nil || info.Mode().Perm() != 0o600 {
+			t.Fatalf(".env mode after failed start = %v (err=%v), want 0600", info.Mode().Perm(), err)
+		}
+
+		// Failed reload must also leave .env untouched.
+		out, err = run(t, dir, bin, state, []string{"FAKE_RELOAD_EXIT=1"}, "--no-pull", "2.4.1")
+		if err == nil {
+			t.Fatalf("expected failure when reload fails:\n%s", out)
+		}
+		if got := readFile(t, envPath); got != initial {
+			t.Fatalf(".env changed on failed reload:\ngot=%q\nwant=%q", got, initial)
+		}
+		if strings.Contains(out, secret) {
+			t.Fatalf("script output leaked .env secret on failed reload")
+		}
+
+		// Successful blue->green appends KURA_GREEN_VERSION=2.4.1 after adding the missing newline.
+		out, err = run(t, dir, bin, state, nil, "--no-pull", "--keep-old", "2.4.1")
+		if err != nil {
+			t.Fatalf("blue->green failed: %v\n%s", err, out)
+		}
+		wantAfterGreen := initial + "\nKURA_GREEN_VERSION=2.4.1\n"
+		if got := readFile(t, envPath); got != wantAfterGreen {
+			t.Fatalf(".env after blue->green:\ngot=%q\nwant=%q", got, wantAfterGreen)
+		}
+		if info, err := os.Stat(envPath); err != nil || info.Mode().Perm() != 0o600 {
+			t.Fatalf(".env mode after blue->green = %v (err=%v), want 0600", info.Mode().Perm(), err)
+		}
+		if strings.Contains(out, secret) {
+			t.Fatalf("script output leaked .env secret after switch")
+		}
+		if leftovers, _ := filepath.Glob(filepath.Join(dir, ".env.tmp.*")); len(leftovers) != 0 {
+			t.Fatalf("leftover temp files: %v", leftovers)
+		}
+
+		// Rollback leaves .env unchanged because KURA_BLUE_VERSION=2.4.0 stayed intact.
+		out, err = run(t, dir, bin, state, nil, "--rollback")
+		if err != nil {
+			t.Fatalf("rollback failed: %v\n%s", err, out)
+		}
+		if got := readFile(t, envPath); got != wantAfterGreen {
+			t.Fatalf(".env changed on rollback:\ngot=%q\nwant=%q", got, wantAfterGreen)
+		}
+
+		// Next switch replaces the existing KURA_GREEN_VERSION line and keeps every other byte and mode.
+		crlfEnv := strings.Replace(wantAfterGreen, "KURA_GREEN_VERSION=2.4.1\n", "KURA_GREEN_VERSION=2.4.1\r\n", 1) + "LAST_NO_NL=1"
+		if err := os.WriteFile(envPath, []byte(crlfEnv), 0o640); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(envPath, 0o640); err != nil {
+			t.Fatal(err)
+		}
+		out, err = run(t, dir, bin, state, nil, "--no-pull", "2.4.3")
+		if err != nil {
+			t.Fatalf("second blue->green failed: %v\n%s", err, out)
+		}
+		wantReplaced := strings.Replace(crlfEnv, "KURA_GREEN_VERSION=2.4.1\r\n", "KURA_GREEN_VERSION=2.4.3\r\n", 1)
+		if got := readFile(t, envPath); got != wantReplaced {
+			t.Fatalf(".env after replacing CRLF line:\ngot=%q\nwant=%q", got, wantReplaced)
+		}
+		if info, err := os.Stat(envPath); err != nil || info.Mode().Perm() != 0o640 {
+			t.Fatalf(".env mode after replace = %v (err=%v), want 0640", info.Mode().Perm(), err)
+		}
+		if strings.Contains(out, secret) {
+			t.Fatalf("script output leaked .env secret after replace")
+		}
+	})
+
+	t.Run("tells which line to set when .env is missing", func(t *testing.T) {
+		dir := copyDeploy(t)
+		state := t.TempDir()
+		bin, _ := makeFakeDocker(t, state)
+		if err := os.WriteFile(filepath.Join(state, "running"), []byte("proxy\ndb\nkura-blue\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		out, err := run(t, dir, bin, state, nil, "--no-pull", "2.4.1")
+		if err != nil {
+			t.Fatalf("switch without .env failed: %v\n%s", err, out)
+		}
+		if !strings.Contains(out, "KURA_GREEN_VERSION=2.4.1") {
+			t.Fatalf("expected output to name KURA_GREEN_VERSION=2.4.1, got:\n%s", out)
+		}
+		if _, err := os.Stat(filepath.Join(dir, ".env")); !os.IsNotExist(err) {
+			t.Fatalf("expected .env to remain absent, stat err=%v", err)
+		}
+	})
 }

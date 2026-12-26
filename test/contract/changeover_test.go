@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -42,6 +43,14 @@ type switchingProxy struct {
 	hits     map[string]int
 	wsConns  map[*wsPair]struct{}
 	proxyErr []string
+	// routeWaiters fires once a request for a path is routed to a backend URL.
+	routeWaiters []routeWaiter
+}
+
+type routeWaiter struct {
+	target string
+	path   string
+	ch     chan struct{}
 }
 
 func newSwitchingProxy(t *testing.T) *switchingProxy {
@@ -66,6 +75,15 @@ func newSwitchingProxy(t *testing.T) *switchingProxy {
 			}
 			p.mu.Lock()
 			p.hits[target.String()]++
+			kept := p.routeWaiters[:0]
+			for _, w := range p.routeWaiters {
+				if w.target == target.String() && w.path == pr.In.URL.Path {
+					close(w.ch)
+				} else {
+					kept = append(kept, w)
+				}
+			}
+			p.routeWaiters = kept
 			p.mu.Unlock()
 		},
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
@@ -123,6 +141,14 @@ func (p *switchingProxy) errors() []string {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return append([]string(nil), p.proxyErr...)
+}
+
+func (p *switchingProxy) watchRoute(targetURL, path string) <-chan struct{} {
+	ch := make(chan struct{})
+	p.mu.Lock()
+	p.routeWaiters = append(p.routeWaiters, routeWaiter{target: targetURL, path: path, ch: ch})
+	p.mu.Unlock()
+	return ch
 }
 
 func (p *switchingProxy) proxyWS(w http.ResponseWriter, r *http.Request) {
@@ -204,7 +230,7 @@ func (w *liveWatch) signal() {
 
 func (w *liveWatch) waitFor(t *testing.T, what string, match func(obj) bool) {
 	t.Helper()
-	deadline := time.After(15 * time.Second)
+	ctx := t.Context()
 	for {
 		w.mu.Lock()
 		for _, m := range w.seen {
@@ -220,15 +246,15 @@ func (w *liveWatch) waitFor(t *testing.T, what string, match func(obj) bool) {
 		}
 		select {
 		case <-w.notify:
-		case <-deadline:
-			t.Fatalf("%s did not arrive within 15 seconds", what)
+		case <-ctx.Done():
+			t.Fatalf("test ended before %s arrived", what)
 		}
 	}
 }
 
 func (w *liveWatch) waitClosed(t *testing.T, after string) {
 	t.Helper()
-	deadline := time.After(10 * time.Second)
+	ctx := t.Context()
 	for {
 		w.mu.Lock()
 		isClosed := w.closed
@@ -238,8 +264,39 @@ func (w *liveWatch) waitClosed(t *testing.T, after string) {
 		}
 		select {
 		case <-w.notify:
-		case <-deadline:
-			t.Fatalf("live connection stayed open 10 seconds after %s", after)
+		case <-ctx.Done():
+			t.Fatalf("live connection stayed open after %s", after)
+		}
+	}
+}
+
+func assertReady(t *testing.T, srv *server) {
+	t.Helper()
+	resp, err := httpClient.Get(srv.url + "/api/v1/ready")
+	if err != nil {
+		t.Fatalf("GET %s/api/v1/ready: %v", srv.url, err)
+	}
+	raw, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(raw), `"ready":true`) {
+		t.Fatalf("GET %s/api/v1/ready: status=%d body=%s, want 200 ready=true", srv.url, resp.StatusCode, raw)
+	}
+}
+
+func waitRunnerOnline(t *testing.T, admin *client, runnerID string, pollDone <-chan pollResult, where string) {
+	t.Helper()
+	ctx := t.Context()
+	for {
+		if r := find(rawList(t, admin, "/runners"), "id", runnerID); r != nil && r["online"] == true {
+			return
+		}
+		select {
+		case early := <-pollDone:
+			t.Fatalf("runner poll on %s returned early: status=%d err=%v body=%s", where, early.status, early.err, early.body)
+		case <-ctx.Done():
+			t.Fatalf("runner did not come online on %s before test ended", where)
+		default:
+			runtime.Gosched()
 		}
 	}
 }
@@ -304,7 +361,7 @@ func TestChangeoverOnPostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(sA.stop)
-	waitReady(t, sA)
+	assertReady(t, sA)
 	waitForLog(t, sA, "running background work")
 	proxy.setActive(sA.url)
 
@@ -372,8 +429,9 @@ func TestChangeoverOnPostgres(t *testing.T) {
 	upPrep := mcpClient.use(t, "prepare_upload", obj{"task_id": seedKey, "name": "after.txt", "size": len(upContent)})
 	preUploadURL := str(upPrep, "upload_url")
 
-	const dlContent = "downloaded after change-over"
-	dlPrep := mcpClient.use(t, "prepare_upload", obj{"task_id": seedKey, "name": "before.txt", "size": len(dlContent)})
+	// Use a PDF so get_file returns a one-use download_url instead of inline text.
+	const dlContent = "%PDF-1.4\ndownloaded after change-over"
+	dlPrep := mcpClient.use(t, "prepare_upload", obj{"task_id": seedKey, "name": "before.pdf", "size": len(dlContent)})
 	dlFile := postRawUpload(t, str(dlPrep, "upload_url"), dlContent)
 	dlGet := mcpClient.use(t, "get_file", obj{"file": str(dlFile, "url")})
 	preDownloadURL := str(dlGet, "download_url")
@@ -424,7 +482,8 @@ func TestChangeoverOnPostgres(t *testing.T) {
 				w.signal()
 			}
 		}()
-		w.waitFor(t, "initial build message", func(m obj) bool { return m["kind"] == "build" })
+		// Dial returns after the server has subscribed to live.Hub and accepted the
+		// WebSocket upgrade (contract builds omit web/dist, so no build frame is sent).
 		return w
 	}
 
@@ -435,6 +494,8 @@ func TestChangeoverOnPostgres(t *testing.T) {
 		writeSeq    atomic.Int64
 		readCount   atomic.Int64
 		writeCount  atomic.Int64
+		writeNotify = make(chan struct{}, 1)
+		readNotify  = make(chan struct{}, 1)
 		failMu      sync.Mutex
 		failures    []string
 		expectedMu  sync.Mutex
@@ -442,23 +503,33 @@ func TestChangeoverOnPostgres(t *testing.T) {
 		stopTraffic = make(chan struct{})
 		trafficWG   sync.WaitGroup
 	)
+	ping := func(ch chan struct{}) {
+		select {
+		case ch <- struct{}{}:
+		default:
+		}
+	}
 	recordFail := func(msg string) {
 		failMu.Lock()
 		failures = append(failures, msg)
 		failMu.Unlock()
+		ping(writeNotify)
+		ping(readNotify)
 	}
-	waitCount := func(counter *atomic.Int64, target int64, what string) {
+	waitCount := func(counter *atomic.Int64, ch <-chan struct{}, target int64, what string) {
 		t.Helper()
-		deadline := time.After(20 * time.Second)
+		ctx := t.Context()
 		for counter.Load() < target {
+			failMu.Lock()
+			f := append([]string(nil), failures...)
+			failMu.Unlock()
+			if len(f) > 0 {
+				t.Fatalf("request failed while waiting for %s (%d/%d): %v", what, counter.Load(), target, f)
+			}
 			select {
-			case <-deadline:
-				failMu.Lock()
-				f := append([]string(nil), failures...)
-				failMu.Unlock()
-				t.Fatalf("only %d/%d %s completed (failures=%v)", counter.Load(), target, what, f)
-			default:
-				time.Sleep(10 * time.Millisecond)
+			case <-ch:
+			case <-ctx.Done():
+				t.Fatalf("only %d/%d %s completed before test ended", counter.Load(), target, what)
 			}
 		}
 	}
@@ -507,6 +578,7 @@ func TestChangeoverOnPostgres(t *testing.T) {
 				expectedSet[title]++
 				expectedMu.Unlock()
 				writeCount.Add(1)
+				ping(writeNotify)
 			}
 		}()
 	}
@@ -541,12 +613,13 @@ func TestChangeoverOnPostgres(t *testing.T) {
 					continue
 				}
 				readCount.Add(1)
+				ping(readNotify)
 			}
 		}()
 	}
 
-	waitCount(&writeCount, 5, "writes on sA")
-	waitCount(&readCount, 5, "reads on sA")
+	waitCount(&writeCount, writeNotify, 5, "writes on sA")
+	waitCount(&readCount, readNotify, 5, "reads on sA")
 
 	// Start sB beside sA and wait until it reports ready and waits for the job lock.
 	sB, err := startBinary(bin, dirB, dbURL, func() {}, env)
@@ -554,7 +627,7 @@ func TestChangeoverOnPostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(sB.stop)
-	waitReady(t, sB)
+	assertReady(t, sB)
 	waitForLog(t, sB, "another server runs background work; waiting")
 
 	listAllTitles := func() map[string]int {
@@ -587,8 +660,8 @@ func TestChangeoverOnPostgres(t *testing.T) {
 
 	wBefore := writeCount.Load()
 	rBefore := readCount.Load()
-	waitCount(&writeCount, wBefore+5, "writes on sB")
-	waitCount(&readCount, rBefore+5, "reads on sB")
+	waitCount(&writeCount, writeNotify, wBefore+5, "writes on sB")
+	waitCount(&readCount, readNotify, rBefore+5, "reads on sB")
 	if proxy.count(sB.url) <= sBHitsBefore {
 		t.Fatalf("expected requests to hit sB after switch (before=%d after=%d)", sBHitsBefore, proxy.count(sB.url))
 	}
@@ -647,7 +720,7 @@ func TestChangeoverOnPostgres(t *testing.T) {
 	same(t, "second GET pre-switch download status on sB", dlAgainResp.StatusCode, http.StatusGone)
 
 	// Roll back to sA while sA is still running.
-	waitReady(t, sA)
+	assertReady(t, sA)
 	onGreen := rawObject(t, admin, "POST", "/projects/"+projID+"/issues", obj{"title": "co-before-rollback"})
 	_ = onGreen
 	expectedMu.Lock()
@@ -672,8 +745,8 @@ func TestChangeoverOnPostgres(t *testing.T) {
 
 	wBefore = writeCount.Load()
 	rBefore = readCount.Load()
-	waitCount(&writeCount, wBefore+3, "writes on sA after rollback")
-	waitCount(&readCount, rBefore+3, "reads on sA after rollback")
+	waitCount(&writeCount, writeNotify, wBefore+3, "writes on sA after rollback")
+	waitCount(&readCount, readNotify, rBefore+3, "reads on sA after rollback")
 	if proxy.count(sA.url) <= sAHitsBeforeRollback {
 		t.Fatalf("expected requests to hit sA after rollback (before=%d after=%d)", sAHitsBeforeRollback, proxy.count(sA.url))
 	}
@@ -683,23 +756,20 @@ func TestChangeoverOnPostgres(t *testing.T) {
 	go func() {
 		runnerPollDone <- postPoll(proxy.srv.URL, runnerToken, obj{"instance": "co-r1", "free": 1, "build_ready": false})
 	}()
-	for deadline := time.After(15 * time.Second); ; {
-		if r := find(rawList(t, admin, "/runners"), "id", runnerID); r != nil && r["online"] == true {
-			break
-		}
-		select {
-		case early := <-runnerPollDone:
-			t.Fatalf("runner poll returned early: status=%d err=%v body=%s", early.status, early.err, early.body)
-		case <-deadline:
-			t.Fatal("runner did not appear online on sA")
-		default:
-			time.Sleep(25 * time.Millisecond)
-		}
-	}
+	waitRunnerOnline(t, admin, runnerID, runnerPollDone, "sA")
+
+	wakeRouted := proxy.watchRoute(sA.url, "/api/v1/wake/poll")
 	wakePollDone := make(chan pollResult, 1)
 	go func() {
 		wakePollDone <- postWakePoll(proxy.srv.URL, wakeToken, obj{"session_id": "co-sess-1", "wait_seconds": 25})
 	}()
+	select {
+	case <-wakeRouted:
+	case early := <-wakePollDone:
+		t.Fatalf("wake poll on sA returned before routing finished: status=%d err=%v body=%s", early.status, early.err, early.body)
+	case <-t.Context().Done():
+		t.Fatal("wake poll was not routed to sA before test ended")
+	}
 
 	// Switch forward to sB again and stop sA.
 	proxy.setActive(sB.url)
@@ -712,7 +782,7 @@ func TestChangeoverOnPostgres(t *testing.T) {
 		if res.err != nil || res.status != http.StatusOK {
 			t.Fatalf("runner poll on stopping sA: status=%d err=%v body=%s", res.status, res.err, res.body)
 		}
-	case <-time.After(10 * time.Second):
+	case <-t.Context().Done():
 		t.Fatal("runner poll on sA did not end when sA stopped")
 	}
 	select {
@@ -727,7 +797,7 @@ func TestChangeoverOnPostgres(t *testing.T) {
 		if len(objects(wakeBody["items"])) != 0 {
 			t.Fatalf("wake poll on stopping sA returned unexpected items: %v", wakeBody["items"])
 		}
-	case <-time.After(10 * time.Second):
+	case <-t.Context().Done():
 		t.Fatal("wake poll on sA did not end when sA stopped")
 	}
 
@@ -739,19 +809,7 @@ func TestChangeoverOnPostgres(t *testing.T) {
 	go func() {
 		runnerPollB <- postPoll(proxy.srv.URL, runnerToken, obj{"instance": "co-r1", "free": 1, "build_ready": false})
 	}()
-	for deadline := time.After(15 * time.Second); ; {
-		if r := find(rawList(t, admin, "/runners"), "id", runnerID); r != nil && r["online"] == true {
-			break
-		}
-		select {
-		case early := <-runnerPollB:
-			t.Fatalf("runner poll on sB returned early: status=%d err=%v body=%s", early.status, early.err, early.body)
-		case <-deadline:
-			t.Fatal("runner did not come online on sB")
-		default:
-			time.Sleep(25 * time.Millisecond)
-		}
-	}
+	waitRunnerOnline(t, admin, runnerID, runnerPollB, "sB")
 	check := rawObject(t, admin, "POST", "/runners/"+runnerID+"/check", nil)
 	pollB := <-runnerPollB
 	if pollB.err != nil || pollB.status != http.StatusOK || !strings.Contains(string(pollB.body), str(check, "check_request_id")) {
@@ -760,8 +818,8 @@ func TestChangeoverOnPostgres(t *testing.T) {
 
 	wBefore = writeCount.Load()
 	rBefore = readCount.Load()
-	waitCount(&writeCount, wBefore+5, "writes on sB after sA stopped")
-	waitCount(&readCount, rBefore+5, "reads on sB after sA stopped")
+	waitCount(&writeCount, writeNotify, wBefore+5, "writes on sB after sA stopped")
+	waitCount(&readCount, readNotify, rBefore+5, "reads on sB after sA stopped")
 
 	close(stopTraffic)
 	trafficWG.Wait()

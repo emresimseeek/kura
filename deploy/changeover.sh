@@ -108,6 +108,7 @@ lock_dir="$dir/.changeover.lock"
 have_lock=0
 tmp_upstream=""
 bak_upstream=""
+tmp_env=""
 
 cleanup() {
 	if [ -n "$tmp_upstream" ] && [ -f "$tmp_upstream" ]; then
@@ -115,6 +116,9 @@ cleanup() {
 	fi
 	if [ -n "$bak_upstream" ] && [ -f "$bak_upstream" ]; then
 		rm -f "$bak_upstream"
+	fi
+	if [ -n "$tmp_env" ] && [ -f "$tmp_env" ]; then
+		rm -f "$tmp_env"
 	fi
 	if [ "$have_lock" -eq 1 ]; then
 		rmdir "$lock_dir" 2>/dev/null || :
@@ -158,6 +162,83 @@ wait_ready() {
 		fi
 		sleep 1
 	done
+}
+
+# Updates one slot's version line in .env atomically, preserving all other lines
+# byte for byte as well as owner and mode. Never prints .env contents.
+save_env_version() {
+	key=$1
+	val=$2
+	env_file="$dir/.env"
+	if [ ! -e "$env_file" ] && [ ! -L "$env_file" ]; then
+		printf 'No .env found; set %s=%s there so future docker compose commands keep this version.\n' "$key" "$val"
+		return 0
+	fi
+	if [ -L "$env_file" ] || [ ! -f "$env_file" ]; then
+		printf 'changeover: %s is not a regular file; set %s=%s there manually.\n' "$env_file" "$key" "$val" >&2
+		return 1
+	fi
+
+	old_umask=$(umask)
+	umask 077
+	tmp_env="$dir/.env.tmp.$$"
+	if ! cp -p "$env_file" "$tmp_env" 2>/dev/null; then
+		umask "$old_umask"
+		tmp_env=""
+		printf 'changeover: could not update %s; set %s=%s there manually.\n' "$env_file" "$key" "$val" >&2
+		return 1
+	fi
+	umask "$old_umask"
+
+	has_nl=1
+	if [ -s "$env_file" ]; then
+		last_byte=$(tail -c 1 "$env_file" | od -An -tx1 | tr -d ' \n')
+		[ "$last_byte" = "0a" ] || has_nl=0
+	fi
+
+	if LC_ALL=C grep -Eq "^${key}=" "$env_file"; then
+		if ! LC_ALL=C awk -v key="$key" -v val="$val" -v has_nl="$has_nl" '
+			{
+				if (NR > 1) printf "\n"
+				if (index($0, key "=") == 1) {
+					cr = (substr($0, length($0)) == "\r") ? "\r" : ""
+					printf "%s=%s%s", key, val, cr
+				} else {
+					printf "%s", $0
+				}
+			}
+			END {
+				if (has_nl == 1 && NR > 0) printf "\n"
+			}
+		' "$env_file" >"$tmp_env" 2>/dev/null; then
+			rm -f "$tmp_env"
+			tmp_env=""
+			printf 'changeover: could not update %s; set %s=%s there manually.\n' "$env_file" "$key" "$val" >&2
+			return 1
+		fi
+	else
+		if ! {
+			cat "$env_file"
+			if [ "$has_nl" -eq 0 ]; then
+				printf '\n'
+			fi
+			printf '%s=%s\n' "$key" "$val"
+		} >"$tmp_env" 2>/dev/null; then
+			rm -f "$tmp_env"
+			tmp_env=""
+			printf 'changeover: could not update %s; set %s=%s there manually.\n' "$env_file" "$key" "$val" >&2
+			return 1
+		fi
+	fi
+
+	if ! mv -f "$tmp_env" "$env_file" 2>/dev/null; then
+		rm -f "$tmp_env"
+		tmp_env=""
+		printf 'changeover: could not update %s; set %s=%s there manually.\n' "$env_file" "$key" "$val" >&2
+		return 1
+	fi
+	tmp_env=""
+	return 0
 }
 
 blue_hits=$(grep -Ec '^[[:space:]]*reverse_proxy[[:space:]]+kura-blue:8080([[:space:]{]|$)' "$upstream" || true)
@@ -248,6 +329,13 @@ fi
 rm -f "$bak_upstream"
 bak_upstream=""
 
+env_ok=1
+if [ "$rollback" -eq 0 ]; then
+	if ! save_env_version "$new_var" "$version"; then
+		env_ok=0
+	fi
+fi
+
 if [ "$keep_old" -eq 1 ]; then
 	printf 'Switched to %s (%s). %s is still running; run ./changeover.sh --rollback to switch back.\n' \
 		"$new_service" "$label" "$old_service"
@@ -258,3 +346,5 @@ else
 	fi
 	printf 'Switched to %s (%s) and stopped %s.\n' "$new_service" "$label" "$old_service"
 fi
+
+[ "$env_ok" -eq 1 ] || exit 1
