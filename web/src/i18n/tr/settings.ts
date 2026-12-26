@@ -783,13 +783,12 @@ export const settings: Translation<typeof english> = {
   "connect.wakeCreatedOnce":
     "Bir kez gösterilir. Aşağıdaki komut sorduğunda yapıştır; yalnızca bu bağlantı için bekleyen işleri kontrol edebilir.",
   "connect.wakeCopyKey": "Wake key'i kopyala",
-  "connect.wakeCommandHint":
-    "Key'i sadece senin okuyabileceğin ~/.config/kura/<program>/wake-key dosyasına kaydedip hook'u kurmak için bir kez çalıştır:",
+  "connect.wakeCommandHint": "Bunu terminalde bir kez çalıştır. Yukarıdaki key'i soracak.",
   "connect.hookWaiterNote":
-    "Her session için tek bir arka plan bekleyicisi başlatır (stream-json modunda denendi; terminal henüz denenmedi).",
+    "Seni bekleyen bir soru ya da cevap olduğunda, bu programın boştaki session'ı kendiliğinden uyanıp ilgilenir.",
   "connect.hookCodexNote":
-    "Her tur sonunda ve sonraki prompt'tan önce bir kez kontrol eder. Hook'u onaylamak için Codex içinde /hooks çalıştır.",
+    "Bir tur bittiğinde ve sen yazdığında kontrol eder; boştaki session uyanmaz. Onaylamak için Codex içinde /hooks çalıştır.",
   "connect.hookOpencodeNote":
-    "Boştaki session'ları OpenCode API üzerinden uyaran bir local plugin kurar (canlı henüz denenmedi).",
+    "Seni bekleyen bir soru ya da cevap olduğunda boştaki session'a haber veren bir local plugin kurar (canlı henüz denenmedi).",
   "connect.hookWindowsBashNote": "Windows'ta bu komutu Git Bash içinde çalıştır.",
 };

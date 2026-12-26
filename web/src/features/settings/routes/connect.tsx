@@ -493,6 +493,9 @@ function WakeSection({
 
   const status = statusQuery.data;
   const hasKey = Boolean(status?.exists);
+  const showCommand =
+    activeConn !== null &&
+    (hasKey || (createdToken !== null && createdToken.connection_id === connId));
 
   return (
     <div className="grid gap-3">
@@ -561,8 +564,12 @@ function WakeSection({
         </div>
       )}
 
-      <p className="text-muted-foreground">{t("settings.connect.wakeCommandHint")}</p>
-      <CodeBox value={instructions.command} copyLabel={t("settings.connect.copyCommand")} />
+      {showCommand && (
+        <>
+          <p className="text-muted-foreground">{t("settings.connect.wakeCommandHint")}</p>
+          <CodeBox value={instructions.command} copyLabel={t("settings.connect.copyCommand")} />
+        </>
+      )}
     </div>
   );
 }

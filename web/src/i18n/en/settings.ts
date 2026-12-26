@@ -789,13 +789,12 @@ export const settings = {
   "connect.wakeCreatedOnce":
     "Shown once. Paste it when the command below asks for it; it can only check what waits for this connection.",
   "connect.wakeCopyKey": "Copy wake key",
-  "connect.wakeCommandHint":
-    "Run this once to save the key in ~/.config/kura/<program>/wake-key (readable only by you) and set up the hook:",
+  "connect.wakeCommandHint": "Run this once in the terminal. It asks for the key above.",
   "connect.hookWaiterNote":
-    "Starts a single background waiter per session (tested in stream-json mode; terminal not yet tried).",
+    "When a question or an answer waits for you, an idle session of this program wakes up by itself and deals with it.",
   "connect.hookCodexNote":
-    "Checks once at the end of a turn and before your next prompt. Run /hooks in Codex to review and trust it.",
+    "Checks when a turn ends and when you write; an idle session does not wake. Run /hooks in Codex to review and trust it.",
   "connect.hookOpencodeNote":
-    "Installs a local plugin that notifies idle sessions through the OpenCode API (not yet tried live).",
+    "Installs a local plugin that tells an idle session when a question or an answer waits for you (not yet tried live).",
   "connect.hookWindowsBashNote": "On Windows, run this command in Git Bash.",
 } as const;

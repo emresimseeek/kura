@@ -165,10 +165,10 @@ describe("connect-programs helpers", () => {
     );
     expect(claudeHook.kind).toBe("command");
     if (claudeHook.kind === "command") {
-      expect(claudeHook.command).toContain("/hooks/wake.sh");
-      expect(claudeHook.command).toContain("~/.config/kura/claude-code");
-      expect(claudeHook.command).toContain("KURA_WAKE_DIR=");
-      expect(claudeHook.command).toContain("asyncRewake");
+      expect(claudeHook.command).toBe(
+        `sh -c "$(curl -fsSL 'https://kura.example.com/hooks/setup.sh')" setup 'https://kura.example.com' claude-code ~/.claude/settings.json wait`,
+      );
+      expect(claudeHook.command).not.toContain("\n");
       expect(claudeHook.command).not.toContain("kura_wk_");
       expect(claudeHook.windowsNoteKey).toBeUndefined();
     }
@@ -176,18 +176,20 @@ describe("connect-programs helpers", () => {
     const codexHook = getProgramHookInstructions("codex", "https://kura.example.com", true);
     expect(codexHook.kind).toBe("command");
     if (codexHook.kind === "command") {
-      expect(codexHook.command).toContain("~/.config/kura/codex");
-      expect(codexHook.command).toContain("KURA_WAKE_DIR=");
-      expect(codexHook.command).toContain("UserPromptSubmit");
-      expect(codexHook.command).toContain("check");
+      expect(codexHook.command).toBe(
+        `sh -c "$(curl -fsSL 'https://kura.example.com/hooks/setup.sh')" setup 'https://kura.example.com' codex "\${CODEX_HOME:-$HOME/.codex}/hooks.json" check`,
+      );
+      expect(codexHook.command).not.toContain("\n");
       expect(codexHook.windowsNoteKey).toBe("settings.connect.hookWindowsBashNote");
     }
 
     const ocHook = getProgramHookInstructions("opencode", "https://kura.example.com", false);
     expect(ocHook.kind).toBe("command");
     if (ocHook.kind === "command") {
-      expect(ocHook.command).toContain("~/.config/kura/opencode");
-      expect(ocHook.command).toContain("/hooks/wake-plugin.mjs");
+      expect(ocHook.command).toBe(
+        `sh -c "$(curl -fsSL 'https://kura.example.com/hooks/setup.sh')" setup 'https://kura.example.com' opencode ~/.config/opencode/plugins plugin`,
+      );
+      expect(ocHook.command).not.toContain("\n");
     }
 
     expect(getProgramHookInstructions("antigravity", "https://kura.example.com", false)).toEqual({
@@ -384,6 +386,61 @@ describe("/settings/connect", () => {
     const user = userEvent.setup();
     await user.click(screen.getByRole("button", { name: "Check again" }));
     await waitFor(() => expect(apiKeyCalls()).toBeGreaterThan(afterStop));
+  });
+
+  it("shows the setup command only when a wake key exists", async () => {
+    let exists = false;
+    mockApi({
+      ...baseRoutes,
+      "GET /me/api-keys": [makeKey({ id: "conn-1" })],
+      "GET /me/api-keys/conn-1/wake-key": () =>
+        exists
+          ? {
+              exists: true,
+              connection_id: "conn-1",
+              id: "wk-1",
+              prefix: "kura_wk_abc",
+              last_used_at: null,
+              created_at: 1,
+            }
+          : { exists: false, connection_id: "conn-1" },
+      "POST /me/api-keys/conn-1/wake-key": () => {
+        exists = true;
+        return {
+          exists: true,
+          connection_id: "conn-1",
+          id: "wk-1",
+          prefix: "kura_wk_abc",
+          token: "kura_wk_abcdef123456",
+          last_used_at: null,
+          created_at: 1,
+        };
+      },
+      "DELETE /me/api-keys/conn-1/wake-key": () => {
+        exists = false;
+        return undefined;
+      },
+    });
+
+    renderApp("/settings/connect?program=claude-code");
+
+    const createBtn = await screen.findByRole("button", { name: "Create wake key" });
+    expect(screen.queryByText(/\/hooks\/setup\.sh/)).not.toBeInTheDocument();
+    expect(
+      screen.queryByText("Run this once in the terminal. It asks for the key above."),
+    ).not.toBeInTheDocument();
+
+    const user = userEvent.setup();
+    await user.click(createBtn);
+
+    expect(await screen.findByText("kura_wk_abcdef123456")).toBeInTheDocument();
+    expect(
+      screen.getByText("Run this once in the terminal. It asks for the key above."),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/\/hooks\/setup\.sh/)).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Remove" }));
+    await waitFor(() => expect(screen.queryByText(/\/hooks\/setup\.sh/)).not.toBeInTheDocument());
   });
 });
 

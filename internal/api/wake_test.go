@@ -321,3 +321,233 @@ func TestWakeHookScriptProcessesAndSafety(t *testing.T) {
 		t.Fatalf("loose-perm hook called server %d times", attempts)
 	}
 }
+
+func TestWakeHookSetupScript(t *testing.T) {
+	hooksDir, err := filepath.Abs(filepath.Join("..", "..", "web", "public", "hooks"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	setupPath := filepath.Join(hooksDir, "setup.sh")
+	setupBytes, err := os.ReadFile(setupPath)
+	if err != nil {
+		t.Fatalf("setup script missing: %v", err)
+	}
+	lowerSetup := strings.ToLower(string(setupBytes))
+	for _, banned := range []string{"cl" + "aude", "anth" + "ropic"} {
+		if strings.Contains(lowerSetup, banned) {
+			t.Fatalf("setup.sh must not contain %q", banned)
+		}
+	}
+
+	srv := httptest.NewServer(http.StripPrefix("/hooks/", http.FileServer(http.Dir(hooksDir))))
+	defer srv.Close()
+
+	runSetup := func(home, origin, folder, target, mode, key string) (string, error) {
+		c := exec.Command("sh", setupPath, origin, folder, target, mode)
+		c.Env = append(os.Environ(), "HOME="+home)
+		c.Stdin = strings.NewReader(key + "\n")
+		out, err := c.CombinedOutput()
+		return string(out), err
+	}
+
+	home := t.TempDir()
+	settingsDir := filepath.Join(home, "cfg")
+	if err := os.MkdirAll(settingsDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	settingsPath := filepath.Join(settingsDir, "settings.json")
+	initial := `{
+  "theme": "dark",
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "echo keep-me"
+          }
+        ]
+      }
+    ],
+    "OtherEvent": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "echo other"
+          }
+        ]
+      }
+    ]
+  }
+}
+`
+	if err := os.WriteFile(settingsPath, []byte(initial), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Wait mode writes key/url with mode 0600, fetches wake.sh, preserves existing entries.
+	const secretKey = "kura_wk_setup_secret_1"
+	out, err := runSetup(home, srv.URL, "demo-wait", settingsPath, "wait", secretKey)
+	if err != nil {
+		t.Fatalf("wait setup failed: %v\n%s", err, out)
+	}
+	if strings.Contains(out, secretKey) {
+		t.Fatalf("setup output leaked wake key: %q", out)
+	}
+	if !strings.Contains(strings.ToLower(out), "set up") || !strings.Contains(strings.ToLower(out), "new sessions") {
+		t.Fatalf("unexpected setup message: %q", out)
+	}
+
+	for _, rel := range []string{"wake-key", "wake-url"} {
+		p := filepath.Join(home, ".config", "kura", "demo-wait", rel)
+		st, err := os.Stat(p)
+		if err != nil {
+			t.Fatalf("missing %s: %v", rel, err)
+		}
+		if st.Mode().Perm() != 0o600 {
+			t.Fatalf("%s mode = %o, want 0600", rel, st.Mode().Perm())
+		}
+	}
+	if st, err := os.Stat(filepath.Join(home, ".config", "kura", "wake.sh")); err != nil || st.Mode().Perm() != 0o700 {
+		t.Fatalf("wake.sh missing or wrong mode: err=%v st=%v", err, st)
+	}
+
+	parseHooks := func(path string) map[string]any {
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var doc map[string]any
+		if err := json.Unmarshal(raw, &doc); err != nil {
+			t.Fatal(err)
+		}
+		return doc
+	}
+	countWakeEntries := func(hooks map[string]any, event string) int {
+		list, _ := hooks[event].([]any)
+		n := 0
+		for _, g := range list {
+			gm, _ := g.(map[string]any)
+			items, _ := gm["hooks"].([]any)
+			for _, it := range items {
+				im, _ := it.(map[string]any)
+				if strings.Contains(strVal(im["command"]), "wake.sh") {
+					n++
+				}
+			}
+		}
+		return n
+	}
+
+	doc := parseHooks(settingsPath)
+	if doc["theme"] != "dark" {
+		t.Fatalf("existing theme setting lost: %v", doc)
+	}
+	hooks := doc["hooks"].(map[string]any)
+	if countWakeEntries(hooks, "SessionStart") != 1 || countWakeEntries(hooks, "Stop") != 1 {
+		t.Fatalf("expected 1 wake entry on SessionStart and Stop: %v", hooks)
+	}
+	ssList := hooks["SessionStart"].([]any)
+	if len(ssList) != 2 {
+		t.Fatalf("expected kept entry + wake entry on SessionStart, got %d", len(ssList))
+	}
+	if len(hooks["OtherEvent"].([]any)) != 1 {
+		t.Fatalf("OtherEvent was lost: %v", hooks)
+	}
+	wakeGroup := ssList[1].(map[string]any)["hooks"].([]any)[0].(map[string]any)
+	if wakeGroup["asyncRewake"] != true || wakeGroup["timeout"] != float64(3600) {
+		t.Fatalf("unexpected wait hook entry: %v", wakeGroup)
+	}
+
+	// 2. Running setup a second time replaces the old wake.sh entry instead of duplicating it.
+	if out, err := runSetup(home, srv.URL, "demo-wait", settingsPath, "wait", "kura_wk_setup_secret_2"); err != nil {
+		t.Fatalf("second wait setup failed: %v\n%s", err, out)
+	}
+	doc = parseHooks(settingsPath)
+	hooks = doc["hooks"].(map[string]any)
+	if countWakeEntries(hooks, "SessionStart") != 1 || countWakeEntries(hooks, "Stop") != 1 {
+		t.Fatalf("duplicate wake entries after re-run: %v", hooks)
+	}
+	if len(hooks["SessionStart"].([]any)) != 2 {
+		t.Fatalf("existing entry lost on re-run: %v", hooks["SessionStart"])
+	}
+	gotKey, err := os.ReadFile(filepath.Join(home, ".config", "kura", "demo-wait", "wake-key"))
+	if err != nil || strings.TrimSpace(string(gotKey)) != "kura_wk_setup_secret_2" {
+		t.Fatalf("updated key mismatch: %q err=%v", string(gotKey), err)
+	}
+
+	// 3. Symlink settings file updates the target without replacing the symlink.
+	realPath := filepath.Join(settingsDir, "real-check.json")
+	linkPath := filepath.Join(settingsDir, "link-check.json")
+	if err := os.WriteFile(realPath, []byte(`{"keep":true}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(realPath, linkPath); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := runSetup(home, srv.URL, "demo-check", linkPath, "check", "kura_wk_check_1"); err != nil {
+		t.Fatalf("check setup on symlink failed: %v\n%s", err, out)
+	}
+	if lst, err := os.Lstat(linkPath); err != nil || lst.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("symlink was replaced: err=%v mode=%v", err, lst)
+	}
+	checkDoc := parseHooks(realPath)
+	if checkDoc["keep"] != true {
+		t.Fatalf("target keep field lost: %v", checkDoc)
+	}
+	checkHooks := checkDoc["hooks"].(map[string]any)
+	if countWakeEntries(checkHooks, "Stop") != 1 || countWakeEntries(checkHooks, "UserPromptSubmit") != 1 {
+		t.Fatalf("expected 1 check entry on Stop and UserPromptSubmit: %v", checkHooks)
+	}
+	checkEntry := checkHooks["Stop"].([]any)[0].(map[string]any)["hooks"].([]any)[0].(map[string]any)
+	if _, hasAsync := checkEntry["asyncRewake"]; hasAsync || checkEntry["timeout"] != float64(10) {
+		t.Fatalf("unexpected check hook entry: %v", checkEntry)
+	}
+
+	// 4. Plugin mode downloads wake-plugin.mjs and stores mode 0600 key/url.
+	pluginDir := filepath.Join(home, "plugins")
+	if out, err := runSetup(home, srv.URL, "demo-plugin", pluginDir, "plugin", "kura_wk_plugin_1"); err != nil {
+		t.Fatalf("plugin setup failed: %v\n%s", err, out)
+	}
+	if _, err := os.Stat(filepath.Join(pluginDir, "wake-plugin.mjs")); err != nil {
+		t.Fatalf("plugin file missing: %v", err)
+	}
+	if st, err := os.Stat(filepath.Join(home, ".config", "kura", "demo-plugin", "wake-key")); err != nil || st.Mode().Perm() != 0o600 {
+		t.Fatalf("plugin wake-key missing or wrong mode: err=%v st=%v", err, st)
+	}
+
+	// 5. Broken JSON stays untouched with a clear error message.
+	brokenPath := filepath.Join(settingsDir, "broken.json")
+	brokenRaw := "{ not valid json"
+	if err := os.WriteFile(brokenPath, []byte(brokenRaw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, err = runSetup(home, srv.URL, "demo-wait", brokenPath, "wait", "kura_wk_broken")
+	if err == nil {
+		t.Fatalf("expected failure on broken JSON, got success: %s", out)
+	}
+	if !strings.Contains(strings.ToLower(out), "not valid json") {
+		t.Fatalf("expected clear JSON error message, got: %q", out)
+	}
+	afterBroken, err := os.ReadFile(brokenPath)
+	if err != nil || string(afterBroken) != brokenRaw {
+		t.Fatalf("broken JSON file was modified: %q err=%v", string(afterBroken), err)
+	}
+
+	// 6. Invalid arguments are refused.
+	for name, args := range map[string][4]string{
+		"bad origin": {"ftp://example.com", "demo-wait", settingsPath, "wait"},
+		"bad folder": {srv.URL, "Bad_Name", settingsPath, "wait"},
+		"bad mode":   {srv.URL, "demo-wait", settingsPath, "bogus"},
+	} {
+		if out, err := runSetup(home, args[0], args[1], args[2], args[3], "kura_wk_x"); err == nil {
+			t.Errorf("%s: expected error, got ok: %s", name, out)
+		}
+	}
+}
+
+func strVal(v any) string {
+	s, _ := v.(string)
+	return s
+}

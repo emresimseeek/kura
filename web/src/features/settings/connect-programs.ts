@@ -213,89 +213,36 @@ export function getProgramHookInstructions(
   windows: boolean,
 ): HookInstructions {
   const origin = serverOrigin.replace(/\/+$/, "");
-  const pollUrl = `${origin}/api/v1/wake/poll`;
-  const keySetupFor = (folder: string) =>
-    [
-      `umask 077 && mkdir -p ~/.config/kura/${folder} && chmod 700 ~/.config/kura ~/.config/kura/${folder}`,
-      `printf '%s\\n' ${shellQuote(pollUrl)} > ~/.config/kura/${folder}/wake-url`,
-      `printf 'Wake key: ' && ( if [ -t 0 ]; then stty -echo; trap 'stty echo' EXIT; fi; IFS= read -r k; printf '\\n'; test -n "$k" && printf '%s\\n' "$k" > ~/.config/kura/${folder}/wake-key && chmod 600 ~/.config/kura/${folder}/wake-key )`,
-    ].join(" && \\\n");
+  const setupCmd = (folder: string, target: string, mode: "wait" | "check" | "plugin") =>
+    `sh -c "$(curl -fsSL ${shellQuote(`${origin}/hooks/setup.sh`)})" setup ${shellQuote(origin)} ${folder} ${target} ${mode}`;
 
   switch (program) {
-    case "claude code": {
-      const cmd = [
-        keySetupFor("claude-code"),
-        `curl -fsSL ${shellQuote(`${origin}/hooks/wake.sh`)} -o ~/.config/kura/wake.sh && chmod 700 ~/.config/kura/wake.sh`,
-        [
-          "python3 - <<'PY'",
-          "import json, os",
-          'p = os.path.expanduser("~/.claude/settings.json")',
-          "os.makedirs(os.path.dirname(p), exist_ok=True)",
-          "d = json.load(open(p)) if os.path.exists(p) else {}",
-          'h = d.setdefault("hooks", {})',
-          'wdir = os.path.expanduser("~/.config/kura/claude-code")',
-          'script = os.path.expanduser("~/.config/kura/wake.sh")',
-          'cmd = f\'KURA_WAKE_DIR="{wdir}" "{script}" wait\'',
-          'entry = {"hooks": [{"type": "command", "command": cmd, "asyncRewake": True, "timeout": 3600}]}',
-          'for ev in ("SessionStart", "Stop"):',
-          '    cur = [g for g in h.get(ev, []) if not any("wake.sh" in str(x.get("command", "")) for x in g.get("hooks", []))]',
-          "    cur.append(entry)",
-          "    h[ev] = cur",
-          'with open(p, "w") as f: json.dump(d, f, indent=2); f.write("\\n")',
-          "PY",
-        ].join("\n"),
-      ].join(" && \\\n");
+    case "claude code":
       return {
         kind: "command",
-        command: cmd,
+        command: setupCmd("claude-code", "~/.claude/settings.json", "wait"),
         noteKey: "settings.connect.hookWaiterNote",
         windowsNoteKey: windows ? "settings.connect.hookWindowsBashNote" : undefined,
       };
-    }
-    case "codex": {
-      const cmd = [
-        keySetupFor("codex"),
-        `curl -fsSL ${shellQuote(`${origin}/hooks/wake.sh`)} -o ~/.config/kura/wake.sh && chmod 700 ~/.config/kura/wake.sh`,
-        [
-          "python3 - <<'PY'",
-          "import json, os",
-          'home = os.environ.get("CODEX_HOME") or os.path.expanduser("~/.codex")',
-          'p = os.path.join(home, "hooks.json")',
-          "os.makedirs(home, exist_ok=True)",
-          "d = json.load(open(p)) if os.path.exists(p) else {}",
-          'h = d.setdefault("hooks", {})',
-          'wdir = os.path.expanduser("~/.config/kura/codex")',
-          'script = os.path.expanduser("~/.config/kura/wake.sh")',
-          'cmd = f\'KURA_WAKE_DIR="{wdir}" "{script}" check\'',
-          'entry = {"hooks": [{"type": "command", "command": cmd, "timeout": 10}]}',
-          'for ev in ("Stop", "UserPromptSubmit"):',
-          '    cur = [g for g in h.get(ev, []) if not any("wake.sh" in str(x.get("command", "")) for x in g.get("hooks", []))]',
-          "    cur.append(entry)",
-          "    h[ev] = cur",
-          'with open(p, "w") as f: json.dump(d, f, indent=2); f.write("\\n")',
-          "PY",
-        ].join("\n"),
-      ].join(" && \\\n");
+    case "codex":
       return {
         kind: "command",
-        command: cmd,
+        command: setupCmd(
+          "codex",
+          // biome-ignore lint/suspicious/noTemplateCurlyInString: shell variable expansion
+          '"${CODEX_HOME:-$HOME/.codex}/hooks.json"',
+          "check",
+        ),
         noteKey: "settings.connect.hookCodexNote",
         windowsNoteKey: windows ? "settings.connect.hookWindowsBashNote" : undefined,
       };
-    }
-    case "opencode": {
-      const cmd = [
-        keySetupFor("opencode"),
-        "mkdir -p ~/.config/opencode/plugins",
-        `curl -fsSL ${shellQuote(`${origin}/hooks/wake-plugin.mjs`)} -o ~/.config/opencode/plugins/wake-plugin.mjs`,
-      ].join(" && \\\n");
+    case "opencode":
       return {
         kind: "command",
-        command: cmd,
+        command: setupCmd("opencode", "~/.config/opencode/plugins", "plugin"),
         noteKey: "settings.connect.hookOpencodeNote",
         windowsNoteKey: windows ? "settings.connect.hookWindowsBashNote" : undefined,
       };
-    }
     case "antigravity":
     case "other":
       return { kind: "none" };

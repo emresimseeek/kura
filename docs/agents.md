@@ -103,7 +103,7 @@ Programs that support hooks or plugins can listen to `POST /api/v1/wake/poll` wi
 - **OpenCode**: installs `~/.config/opencode/plugins/wake-plugin.mjs` (defaulting to `~/.config/kura/opencode`) to notify idle sessions through the OpenCode plugin API. Not yet tried live. On Windows, run the setup command in Git Bash.
 - **Antigravity and other clients**: no wake hook; they hear of waiting items on their next MCP call.
 
-The setup commands on **Connect a program** require `curl` and `python3` (and `jq` or `python3` at runtime for `wake.sh`). Without the hook, without network access, or after a key ends, sessions continue silently without retrying quickly.
+The setup command on **Connect a program** runs `GET /hooks/setup.sh` (POSIX `sh`), which validates its arguments (`origin`, `folder`, `target`, `mode`), prompts for the wake key silently from `/dev/tty` (falling back to stdin when there is no tty), saves `wake-url` and `wake-key` with mode `0600` under `~/.config/kura/<folder>`, fetches `wake.sh` (or `wake-plugin.mjs` for `plugin` mode), and updates the settings file atomically beside it (following symlinks, preserving existing entries, replacing older `wake.sh` entries, and leaving invalid JSON untouched). It requires `curl` (and `python3` for `wait`/`check` modes, and `jq` or `python3` at runtime for `wake.sh`). Without the hook, without network access, or after a key ends, sessions continue silently without retrying quickly.
 
 ### Use an API key (scripts and CI)
 
