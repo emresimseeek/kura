@@ -234,6 +234,7 @@ export const planning: Translation<typeof english> = {
   "inbox.questionAnswered": "bir soruyu yanıtladı",
   "inbox.questionCorrected": "bir yanıtı düzeltti",
   "inbox.questionAskedBack": "soruyla ilgili geri sordu",
+  "inbox.questionNoted": "bir soruya ekleme yaptı",
   "inbox.questionClosed": "bir soruyu kapattı",
   "inbox.questionWithdrawn": "bir soruyu geri çekti",
   "inbox.questionPlanDecided": "bir planı karara bağladı",

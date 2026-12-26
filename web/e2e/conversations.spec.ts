@@ -53,4 +53,11 @@ test("opens Conversations, answers a question, and moves to the next waiting one
 
   await expect(page).toHaveURL(new RegExp(`id=${second.id}`));
   await expect(page.getByText(secondText).first()).toBeVisible();
+
+  // What has an answer can still be added to.
+  await page.goto(`/w/${slug}/conversations?tab=finished&id=${first.id}&project=${project.id}`);
+  await page.getByRole("textbox", { name: "Add a message" }).fill("It is out, go on");
+  await page.getByRole("button", { name: "Add", exact: true }).click();
+  await expect(page.getByRole("listitem").filter({ hasText: "It is out, go on" })).toBeVisible();
+  await expect(page.getByRole("textbox", { name: "Add a message" })).toHaveValue("");
 });

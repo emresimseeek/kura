@@ -431,6 +431,10 @@ var cases = map[string]func(x *env) request{
 		_, id := x.question(x.t)
 		return request{path: "/questions/" + id + "/answer", body: obj{"answer": "Red"}}
 	},
+	"POST /questions/{id}/note": func(x *env) request {
+		_, id := x.question(x.t)
+		return request{path: "/questions/" + id + "/note", body: obj{"text": "It is done"}}
+	},
 	"POST /questions/{id}/withdraw": func(x *env) request {
 		_, id := x.question(x.t)
 		return get("/questions/" + id + "/withdraw")

@@ -857,6 +857,7 @@ func formatWaitingNotice(items []waitingQuestion) string {
 		{"question.corrected", "correction", "corrections"},
 		{"question.plan_decided", "plan decision", "plan decisions"},
 		{"question.asked_back", "follow-up", "follow-ups"},
+		{"question.noted", "note on a question", "notes on questions"},
 		{"question.closed", "closed question", "closed questions"},
 		{"agent.messaged", "message", "messages"},
 		{"mentioned", "mention", "mentions"},

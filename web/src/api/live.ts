@@ -84,6 +84,7 @@ export function staleKeys(message: LiveMessage): QueryKey[] {
     case "question.corrected":
     case "question.plan_decided":
     case "question.asked_back":
+    case "question.noted":
     case "question.closed":
       if (!message.issue_id && !message.page_id) {
         return [

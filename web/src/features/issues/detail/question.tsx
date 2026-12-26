@@ -3,7 +3,7 @@ import { Bot, ChevronRight } from "lucide-react";
 import { type FormEvent, Fragment, useEffect, useId, useMemo, useRef, useState } from "react";
 import { useAccount } from "@/api/account";
 import { isApiError } from "@/api/client";
-import { useAnswerQuestion, useMarkQuestionSeen } from "@/api/issues";
+import { useAnswerQuestion, useMarkQuestionSeen, useNoteOnQuestion } from "@/api/issues";
 import { limits } from "@/api/limits";
 import { membersQuery, useFindUser } from "@/api/members";
 import type { Question, QuestionText } from "@/api/types";
@@ -220,6 +220,19 @@ export function QuestionStateLine({
       ))}
     </p>
   );
+}
+
+/** What was written before the question ended, and what was added afterwards. */
+export function splitTexts({
+  state,
+  closed_at,
+  texts = [],
+}: Pick<Question, "state" | "closed_at" | "texts">): [QuestionText[], QuestionText[]] {
+  if (state === "open" || closed_at === null) return [texts, []];
+  return [
+    texts.filter((entry) => entry.created_at <= closed_at),
+    texts.filter((entry) => entry.created_at > closed_at),
+  ];
 }
 
 /** Follow-up ask-back messages rendered in chronological order below the question. */
@@ -479,6 +492,7 @@ export function PastQuestion({
   const [open, setOpen] = useState(false);
   const textId = useId();
   const perspective = useQuestionPerspective(question, lookup.workspaceId, writable);
+  const [before, after] = splitTexts(question);
   const summary =
     question.state === "answered"
       ? t("issues.question.answeredBy", {
@@ -516,7 +530,7 @@ export function PastQuestion({
           <div className="min-w-0 font-medium wrap-anywhere">
             <Markdown value={question.body} workspaceId={lookup.workspaceId} />
           </div>
-          <QuestionTexts texts={question.texts} workspaceId={lookup.workspaceId} lookup={lookup} />
+          <QuestionTexts texts={before} workspaceId={lookup.workspaceId} lookup={lookup} />
           <QuestionResult
             question={question}
             workspaceId={lookup.workspaceId}
@@ -524,6 +538,7 @@ export function PastQuestion({
             perspective={perspective}
             showStateLine={false}
           />
+          <QuestionTexts texts={after} workspaceId={lookup.workspaceId} lookup={lookup} />
         </div>
       )}
     </div>
@@ -542,6 +557,7 @@ export function Answers({
   question: { id, options },
   mode = "answer",
   canAskBack = false,
+  canNote = false,
   layout = "default",
   placeholder,
   draftKey,
@@ -553,6 +569,8 @@ export function Answers({
   question: Question;
   mode?: "answer" | "reply" | "correct";
   canAskBack?: boolean;
+  /** The writer is on the asking side: a text can also be added without answering. */
+  canNote?: boolean;
   layout?: "default" | "conversation";
   placeholder?: string;
   draftKey?: string;
@@ -566,6 +584,7 @@ export function Answers({
 }) {
   const fieldId = useId();
   const answer = useAnswerQuestion();
+  const note = useNoteOnQuestion();
   const resolvedDraftKey = draftKey ?? (mode === "correct" ? `correction.${id}` : `answer.${id}`);
   const [draft, setDraft, draftSent] = useDraft<string>(resolvedDraftKey);
   const own = draft ?? initialText ?? "";
@@ -682,6 +701,24 @@ export function Answers({
                   {t("issues.question.askBack")}
                 </Button>
               )}
+              {mode === "answer" && canNote && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className="text-muted-foreground"
+                  disabled={!own.trim() || answer.isPending || note.isPending}
+                  pending={note.isPending}
+                  onClick={() =>
+                    note.mutateAsync({ id, text: own }).then(
+                      () => draftSent(own),
+                      () => undefined,
+                    )
+                  }
+                >
+                  {t("issues.question.noteOnly")}
+                </Button>
+              )}
               {mode === "correct" && onCancel && (
                 <Button
                   type="button"
@@ -785,6 +822,47 @@ export function Answers({
         )}
       </form>
     </>
+  );
+}
+
+/** Adds news to a question that does not wait for the writer, or that has ended. */
+export function NoteForm({ questionId }: { questionId: string }) {
+  const fieldId = useId();
+  const note = useNoteOnQuestion();
+  const [draft, setDraft, draftSent] = useDraft<string>(`note.${questionId}`);
+  const own = draft ?? "";
+  const submit = (event: FormEvent) => {
+    event.preventDefault();
+    if (!own.trim() || note.isPending) return;
+    // The text stays when it could not be sent.
+    note.mutateAsync({ id: questionId, text: own }).then(
+      () => draftSent(own),
+      () => undefined,
+    );
+  };
+  return (
+    <form
+      onSubmit={submit}
+      className="flex min-w-0 flex-wrap items-center gap-2 rounded-lg border border-input bg-background px-3 py-1.5 focus-within:border-ring focus-within:ring-1 focus-within:ring-ring"
+    >
+      <FieldLabel htmlFor={fieldId} className="sr-only">
+        {t("issues.question.noteLabel")}
+      </FieldLabel>
+      <Textarea
+        id={fieldId}
+        rows={1}
+        placeholder={t("issues.question.noteLabel")}
+        className="min-h-7 min-w-44 flex-1 resize-none border-0 bg-transparent px-0 py-1 shadow-none focus-visible:ring-0 dark:bg-transparent"
+        maxLength={limits.answer}
+        value={own}
+        onChange={(event) => setDraft(event.target.value || null)}
+      />
+      <div className={cn("ml-auto flex shrink-0 items-center", touchAnswerClass)}>
+        <Button type="submit" size="sm" disabled={!own.trim()} pending={note.isPending}>
+          {t("issues.question.note")}
+        </Button>
+      </div>
+    </form>
   );
 }
 

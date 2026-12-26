@@ -222,6 +222,7 @@ var endpoints = []endpoint{
 	{method: "POST", path: "/questions/{id}/agent-answer", area: open, answer: "Question", flow: "TestQuestion"},
 	{method: "POST", path: "/questions/{id}/agent-plan", area: open, answer: "Question", flow: "TestQuestion"},
 	{method: "POST", path: "/issues/{issue}/agent-messages", area: open, answer: "{}", flow: "TestQuestion"},
+	{method: "POST", path: "/questions/{id}/note", area: project, level: write, answer: "Question", flow: "TestQuestion"},
 	{method: "POST", path: "/questions/{id}/withdraw", area: project, level: write, answer: "Question", flow: "TestQuestion"},
 	{method: "POST", path: "/questions/{id}/approve", area: project, level: write, session: true, answer: "Question"},
 	{method: "POST", path: "/questions/{id}/send-back", area: project, level: write, session: true, answer: "Question"},

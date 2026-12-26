@@ -19,7 +19,7 @@ export const conversations = {
   "list.back": "Back to conversations",
   "messages.label": "Agent messages",
   "messages.earlier": "Load earlier messages",
-  "question.askedBackYou": "Your agent asked back",
+  "question.yourAgent": "Your agent",
   "question.askedBackOther": "Asked back",
   "question.ownPlaceholder": "Write your own answer",
   "question.planLabel": "Plan",

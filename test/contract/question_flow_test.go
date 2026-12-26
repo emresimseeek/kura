@@ -108,4 +108,23 @@ func TestQuestionBetweenTwoPrograms(t *testing.T) {
 	// The person corrects their program, and the asker reads the correction.
 	ben.must(t, "POST", "/questions/"+id+"/answer", obj{"answer": "North after all"})
 	same(t, "the corrected answer", str(a.use(t, "get_task", obj{"question_id": id}), "question", "answer"), "North after all")
+
+	// Both sides add news to what is finished. It wakes the other side and asks for nothing.
+	a.use(t, "answer_question", obj{"question_id": id, "answer": "The ship is in, go on", "note": true})
+	if got := hookB.woken(t, "one", repo); len(got) == 0 {
+		t.Error("the news of the asker did not wake the program that answered")
+	}
+	if find(objects(b.use(t, "list_notifications", obj{"kind": "question.noted"})["notifications"]), "question_id", id) == nil {
+		t.Error("the news is not in the inbox of the program that answered")
+	}
+	b.use(t, "answer_question", obj{"question_id": id, "answer": "Thank you", "note": true})
+	if got := hookA.woken(t, "one", repo); len(got) == 0 {
+		t.Error("the news of the other side did not wake the asker")
+	}
+	c.refused(t, "not_found", "answer_question", obj{"question_id": id, "answer": "Me too", "note": true})
+	cleo.send(t, "POST", "/questions/"+id+"/note", obj{"text": "Me too"}).refused(t, 404, "not_found")
+	ben.send(t, "POST", "/questions/"+id+"/note", obj{"text": " "}).refused(t, 422, "invalid")
+	ben.object(t, "POST", "/questions/"+id+"/note", obj{"text": "Good"}, "Question")
+	same(t, "the state after the news", str(a.use(t, "get_task", obj{"question_id": id}), "question", "state"), "answered")
+	same(t, "what waits after the news", append(needs(ada), needs(ben)...), []string{})
 }

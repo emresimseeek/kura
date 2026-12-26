@@ -1675,7 +1675,7 @@ type NotificationQuery struct {
 	Unread        bool     `query:"unread" doc:"Only unread ones"`
 	WorkspaceID   string   `query:"workspace_id"`
 	IncludeSystem bool     `query:"include_system" doc:"With workspace_id, also include notices that belong to no workspace"`
-	Kind          []string `query:"kind" doc:"assigned, mentioned, commented, status, due, question.answered, question.corrected, question.plan_decided, question.asked_back, question.closed or agent.messaged"`
+	Kind          []string `query:"kind" doc:"assigned, mentioned, commented, status, due, question.answered, question.corrected, question.plan_decided, question.asked_back, question.noted, question.closed or agent.messaged"`
 	Before        string   `query:"before" doc:"The ID of the last item received"`
 	Limit         int      `query:"limit" minimum:"0" maximum:"200" doc:"50 when not given"`
 }
@@ -1692,12 +1692,13 @@ var notificationEvents = map[string]string{
 	"question.corrected":    "e.kind = 'question.corrected'",
 	"question.plan_decided": "e.kind = 'question.plan_decided'",
 	"question.asked_back":   "e.kind = 'question.asked_back'",
+	"question.noted":        "e.kind = 'question.noted'",
 	"question.closed":       "e.kind = 'question.closed'",
 	"agent.messaged":        "e.kind = 'agent.messaged'",
 }
 
 const (
-	standaloneQuestionEventKinds = `'agent.asked', 'agent.answered', 'agent.passed_question', 'agent.withdrew', 'question.answered', 'question.corrected', 'question.asked_back', 'question.closed'`
+	standaloneQuestionEventKinds = `'agent.asked', 'agent.answered', 'agent.passed_question', 'agent.withdrew', 'question.answered', 'question.corrected', 'question.asked_back', 'question.noted', 'question.closed'`
 
 	notificationJoins = `FROM notifications n
 		JOIN events e ON e.id = n.event_id
@@ -1942,7 +1943,7 @@ func (s *Service) Notifications(ctx context.Context, a Actor, in NotificationQue
 
 func isQuestionNotificationEvent(kind string) bool {
 	return oneOf(kind, "agent.asked", "agent.passed_question", "agent.passed_plan",
-		"question.answered", "question.corrected", "question.plan_decided", "question.asked_back", "question.closed")
+		"question.answered", "question.corrected", "question.plan_decided", "question.asked_back", "question.noted", "question.closed")
 }
 
 func attachNotificationQuestions(ctx context.Context, q *store.Q, items []Notification) error {
