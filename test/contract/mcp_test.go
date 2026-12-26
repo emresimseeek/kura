@@ -369,7 +369,11 @@ func TestToolsAccess(t *testing.T) {
 	// Two programs share a key and are told apart behind kura mcp.
 	agent := str(w.admin.object(t, "POST", "/workspaces/"+w.ws+"/agents", obj{"name": "Shared " + letters(4)}, "Member"), "user", "id")
 	key := w.admin.key(t, "shared key", obj{"user_id": agent})
-	first, second := key.toolsOf(t, "stdio", "codex-mcp-client").use(t, "whoami", nil), key.toolsOf(t, "stdio", "opencode").use(t, "whoami", nil)
+	codexTool, openCodeTool := key.toolsOf(t, "stdio", "codex-mcp-client"), key.toolsOf(t, "stdio", "opencode")
+	same(t, "reading before writing", openCodeTool.use(t, "whoami", nil)["id"], agent)
+	codexTool.use(t, "mark_notifications_read", obj{"all": true})
+	openCodeTool.use(t, "mark_notifications_read", obj{"all": true})
+	first, second := codexTool.use(t, "whoami", nil), openCodeTool.use(t, "whoami", nil)
 	same(t, "the first program", first["id"], agent)
 	// In a workspace that already has an "OpenCode", the name says whose it is.
 	name, _, _ := strings.Cut(str(second, "name"), " · ")
