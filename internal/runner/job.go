@@ -137,6 +137,12 @@ type runningJob struct {
 	sentUsage            []program.Usage
 	codexDir             string
 
+	ownerMu          sync.Mutex
+	repoUseLock      *repo.FileLock
+	projLock         *repo.FileLock
+	codexPendingLock *repo.FileLock
+	codexDirLocks    map[string]*repo.FileLock
+
 	sessionMu sync.RWMutex
 	session   program.Session
 
@@ -913,9 +919,11 @@ func (j *runningJob) runOneSession(specPtr *program.Spec, prevUsage *[]program.U
 			binDir, _ = DefaultBinDir()
 		}
 		if shareDir != "" && binDir != "" {
+			dir := resolveCodexVersionDir(shareDir, binDir)
 			j.stateMu.Lock()
-			j.codexDir = resolveCodexVersionDir(shareDir, binDir)
+			j.codexDir = dir
 			j.stateMu.Unlock()
+			j.lockCodexDir(dir)
 		}
 	}
 	session, err := j.prog.Start(progCtx, spec)
@@ -2716,6 +2724,79 @@ func mapOutcome(o program.Outcome) string {
 		return OutcomeStopped
 	default:
 		return OutcomeFailed
+	}
+}
+
+func (j *runningJob) lockCodexDir(dir string) {
+	if dir == "" {
+		return
+	}
+	clean := filepath.Clean(dir)
+	j.ownerMu.Lock()
+	_, already := j.codexDirLocks[clean]
+	pending := j.codexPendingLock
+	j.ownerMu.Unlock()
+	if already {
+		if pending != nil {
+			j.ownerMu.Lock()
+			if j.codexPendingLock == pending {
+				j.codexPendingLock = nil
+			}
+			j.ownerMu.Unlock()
+			pending.Unlock()
+		}
+		return
+	}
+	var tempPending *repo.FileLock
+	if pending == nil {
+		if fl, err := repo.LockFileShared(codexPendingLockPath(j.runner.stateDir)); err == nil {
+			tempPending = fl
+		}
+	}
+	dirLock, err := repo.LockFileShared(codexLockPath(j.runner.stateDir, clean))
+	if err == nil {
+		j.ownerMu.Lock()
+		if j.codexDirLocks == nil {
+			j.codexDirLocks = make(map[string]*repo.FileLock)
+		}
+		j.codexDirLocks[clean] = dirLock
+		if j.codexPendingLock == pending {
+			j.codexPendingLock = nil
+		}
+		j.ownerMu.Unlock()
+		if pending != nil {
+			pending.Unlock()
+		}
+	}
+	if tempPending != nil {
+		tempPending.Unlock()
+	}
+}
+
+func (j *runningJob) releaseResourceLocks() {
+	j.ownerMu.Lock()
+	repoLock := j.repoUseLock
+	projLock := j.projLock
+	codexPending := j.codexPendingLock
+	codexDirs := j.codexDirLocks
+	j.repoUseLock = nil
+	j.projLock = nil
+	j.codexPendingLock = nil
+	j.codexDirLocks = nil
+	j.ownerMu.Unlock()
+
+	if codexPending != nil {
+		codexPending.Unlock()
+	}
+	for _, fl := range codexDirs {
+		fl.Unlock()
+	}
+	tbl := ownerTableLockPath(j.runner.stateDir)
+	if projLock != nil {
+		repo.ReleaseOwnerLock(tbl, projLock)
+	}
+	if repoLock != nil {
+		repo.ReleaseOwnerLock(tbl, repoLock)
 	}
 }
 

@@ -102,6 +102,7 @@ type Manager struct {
 	WorkDir   string
 	SyncDir   string
 	stateDir  string
+	instance  string
 	emptyHome string
 	gitPath   string
 
@@ -137,7 +138,16 @@ func (m *Manager) lockRepo(name string) func() {
 	}
 	m.mu.Unlock()
 	rm.Lock()
-	return rm.Unlock
+	var fl *FileLock
+	if ld := m.locksDir(); ld != "" {
+		if locked, err := LockFile(filepath.Join(ld, "repo-op-"+lockStripe(name)+".lock")); err == nil {
+			fl = locked
+		}
+	}
+	return func() {
+		fl.Unlock()
+		rm.Unlock()
+	}
 }
 
 func (m *Manager) tryLockRepo(name string) (func(), bool) {
@@ -151,7 +161,19 @@ func (m *Manager) tryLockRepo(name string) (func(), bool) {
 	if !rm.TryLock() {
 		return nil, false
 	}
-	return rm.Unlock, true
+	var fl *FileLock
+	if ld := m.locksDir(); ld != "" {
+		locked, ok, err := TryLockFile(filepath.Join(ld, "repo-op-"+lockStripe(name)+".lock"))
+		if err != nil || !ok {
+			rm.Unlock()
+			return nil, false
+		}
+		fl = locked
+	}
+	return func() {
+		fl.Unlock()
+		rm.Unlock()
+	}, true
 }
 
 // ListBareRepos returns validated repository names stored under ReposDir.
@@ -783,7 +805,11 @@ func (m *Manager) refreshWorktreeDefaultRef(ctx context.Context, repoPath, wtKey
 	}
 
 	if defOID != prevOID {
-		packTmp, err := os.MkdirTemp(m.SyncDir, "pack-*")
+		tmpDir, err := m.tempDir()
+		if err != nil {
+			return prevOID
+		}
+		packTmp, err := os.MkdirTemp(tmpDir, "pack-*")
 		if err != nil {
 			return prevOID
 		}
@@ -2557,8 +2583,12 @@ func (m *Manager) revParseTree(ctx context.Context, gitDir, commitOID string) (s
 }
 
 func (m *Manager) newTempIndex() (string, error) {
-	// Return a unique non-existent path inside SyncDir; git read-tree creates it.
-	f, err := os.CreateTemp(m.SyncDir, "idx-*")
+	// Return a unique non-existent path inside the process temp dir; git read-tree creates it.
+	tmpDir, err := m.tempDir()
+	if err != nil {
+		return "", err
+	}
+	f, err := os.CreateTemp(tmpDir, "idx-*")
 	if err != nil {
 		return "", err
 	}
@@ -2569,7 +2599,11 @@ func (m *Manager) newTempIndex() (string, error) {
 }
 
 func (m *Manager) newBareTemp(prefix, objFmt string) (string, error) {
-	dir, err := os.MkdirTemp(m.SyncDir, prefix+"*")
+	tmpDir, err := m.tempDir()
+	if err != nil {
+		return "", err
+	}
+	dir, err := os.MkdirTemp(tmpDir, prefix+"*")
 	if err != nil {
 		return "", err
 	}

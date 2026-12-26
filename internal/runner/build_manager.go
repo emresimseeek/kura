@@ -56,27 +56,30 @@ type buildCopyState struct {
 }
 
 type buildJobReg struct {
-	job       Job
-	jobDir    string
-	sockPath  string
-	token     string
-	listener  net.Listener
-	ctx       context.Context
-	cancel    context.CancelFunc
-	pauseCB   func(delta time.Duration)
-	outputDir string
-	workKey   string                     // worktree and build copy of this job
-	builds    map[string]string          // buildID -> output file path (scoped to this job)
-	items     map[string]*buildQueueItem // buildID -> queue item (scoped to this job)
-	app       *jobAppState
-	browser   *jobBrowserState
-	shotsDir  string
-	shots     map[string]shotRecord
-	shotOrder []string
-	shotSeq   int
-	startMu   sync.Mutex // held while an app starts
-	openMu    sync.Mutex // held while a page opens
-	mu        sync.Mutex
+	job           Job
+	jobDir        string
+	sockPath      string
+	token         string
+	listener      net.Listener
+	ctx           context.Context
+	cancel        context.CancelFunc
+	pauseCB       func(delta time.Duration)
+	outputDir     string
+	workKey       string                     // worktree and build copy of this job
+	builds        map[string]string          // buildID -> output file path (scoped to this job)
+	items         map[string]*buildQueueItem // buildID -> queue item (scoped to this job)
+	app           *jobAppState
+	browser       *jobBrowserState
+	shotsDir      string
+	shots         map[string]shotRecord
+	shotOrder     []string
+	shotSeq       int
+	copyLock      *repo.FileLock
+	copyOwnerPath string
+	refs          int
+	startMu       sync.Mutex // held while an app starts
+	openMu        sync.Mutex // held while a page opens
+	mu            sync.Mutex
 }
 
 type buildQueueItem struct {
@@ -94,6 +97,7 @@ type buildQueueItem struct {
 	doneOnce   sync.Once
 	canceled   bool                      // guarded by m.mu
 	cancelFn   context.CancelFunc        // guarded by m.mu
+	slotLock   *repo.FileLock            // guarded by m.mu
 	result     buildproto.JobRPCResponse // guarded by m.mu
 	outputPath string
 }
@@ -110,25 +114,31 @@ type buildManager struct {
 	proxyAddr   string
 	log         *slog.Logger
 
-	mu             sync.Mutex
-	ready          bool
-	browserReady   bool
-	maxBrowsers    int
-	activeBrowsers int
-	browserWait    []*browserWaiter
-	diskUsed       int64
-	places         int
-	projectOrd     map[string][]string // projectKey -> ordered issue IDs
-	waiting        []*buildQueueItem
-	running        map[string]*buildQueueItem
-	jobs           map[string]*buildJobReg
-	copyState      map[string]buildCopyState
-	knownProjects  map[string]string // workKey -> projectID, kept across dropCopyState
-	reportBuf      []BuildReport
-	reportWake     chan struct{}
-	seqCounter     int64
-	wg             sync.WaitGroup
+	mu                sync.Mutex
+	ready             bool
+	browserReady      bool
+	maxBrowsers       int
+	activeBrowsers    int
+	browserWait       []*browserWaiter
+	browserSlotLocks  []*repo.FileLock
+	buildSlots        *slotPool
+	browserSlots      *slotPool
+	slotRetryInterval time.Duration
+	diskUsed          int64
+	places            int
+	projectOrd        map[string][]string // projectKey -> ordered issue IDs
+	waiting           []*buildQueueItem
+	running           map[string]*buildQueueItem
+	jobs              map[string]*buildJobReg
+	copyState         map[string]buildCopyState
+	knownProjects     map[string]string // workKey -> projectID, kept across dropCopyState
+	reportBuf         []BuildReport
+	reportWake        chan struct{}
+	seqCounter        int64
+	wg                sync.WaitGroup
 }
+
+const defaultSlotRetryInterval = 200 * time.Millisecond
 
 func newBuildManager(r *Runner) *buildManager {
 	sock := strings.TrimSpace(r.cfg.BuildSocket)
@@ -151,22 +161,25 @@ func newBuildManager(r *Runner) *buildManager {
 		proxyClient = &buildproxy.Client{Socket: proxySock}
 	}
 	bm := &buildManager{
-		r:             r,
-		client:        &BuildWorkerClient{Socket: sock},
-		proxyClient:   proxyClient,
-		proxyAddr:     proxyAddr,
-		log:           r.log,
-		places:        1,
-		maxBrowsers:   r.cfg.maxBrowsers(),
-		projectOrd:    map[string][]string{},
-		running:       map[string]*buildQueueItem{},
-		jobs:          map[string]*buildJobReg{},
-		copyState:     map[string]buildCopyState{},
-		knownProjects: map[string]string{},
-		reportWake:    make(chan struct{}, 1),
+		r:                 r,
+		client:            &BuildWorkerClient{Socket: sock},
+		proxyClient:       proxyClient,
+		proxyAddr:         proxyAddr,
+		log:               r.log,
+		places:            1,
+		maxBrowsers:       r.cfg.maxBrowsers(),
+		buildSlots:        newSlotPool(r.stateDir, "build", buildproto.MaxBuildPlaces),
+		browserSlots:      newSlotPool(r.stateDir, "browser", buildproto.MaxBrowsersLimit),
+		slotRetryInterval: defaultSlotRetryInterval,
+		projectOrd:        map[string][]string{},
+		running:           map[string]*buildQueueItem{},
+		jobs:              map[string]*buildJobReg{},
+		copyState:         map[string]buildCopyState{},
+		knownProjects:     map[string]string{},
+		reportWake:        make(chan struct{}, 1),
 	}
-	bm.loadCopyStates()
-	for k, st := range bm.copyState {
+	cs := bm.readCopyStates()
+	for k, st := range cs {
 		if st.ProjectID != "" {
 			bm.knownProjects[k] = st.ProjectID
 		}
@@ -174,27 +187,81 @@ func newBuildManager(r *Runner) *buildManager {
 	return bm
 }
 
-func (m *buildManager) copyStatePath() string {
-	return filepath.Join(m.r.stateDir, "build_copies.json")
+func (m *buildManager) getBuildSlots() *slotPool {
+	if m.buildSlots != nil {
+		return m.buildSlots
+	}
+	if m.r == nil || m.r.stateDir == "" {
+		return nil
+	}
+	return newSlotPool(m.r.stateDir, "build", buildproto.MaxBuildPlaces)
 }
 
-func (m *buildManager) loadCopyStates() {
-	raw, err := readFileNoSymlink(m.copyStatePath(), 8<<20)
-	if err != nil {
-		return
+func (m *buildManager) getBrowserSlots() *slotPool {
+	if m.browserSlots != nil {
+		return m.browserSlots
 	}
-	var st map[string]buildCopyState
-	if json.Unmarshal(raw, &st) == nil && st != nil {
-		m.copyState = st
+	if m.r == nil || m.r.stateDir == "" {
+		return nil
 	}
+	return newSlotPool(m.r.stateDir, "browser", buildproto.MaxBrowsersLimit)
 }
 
-func (m *buildManager) saveCopyStatesLocked() {
-	raw, err := json.Marshal(m.copyState)
+func (m *buildManager) retryInterval() time.Duration {
+	if m.slotRetryInterval > 0 {
+		return m.slotRetryInterval
+	}
+	return defaultSlotRetryInterval
+}
+
+func (m *buildManager) readCopyStates() map[string]buildCopyState {
+	if m == nil || m.r == nil || m.r.stateDir == "" {
+		return map[string]buildCopyState{}
+	}
+	cs, err := readBuildCopiesState(m.r.stateDir)
 	if err != nil {
+		m.mu.Lock()
+		cp := make(map[string]buildCopyState, len(m.copyState))
+		for k, v := range m.copyState {
+			cp[k] = v
+		}
+		m.mu.Unlock()
+		return cp
+	}
+	m.mu.Lock()
+	m.copyState = cs
+	cp := make(map[string]buildCopyState, len(cs))
+	for k, v := range cs {
+		cp[k] = v
+	}
+	m.mu.Unlock()
+	return cp
+}
+
+func (m *buildManager) getCopyState(workKey string) (buildCopyState, bool) {
+	cs := m.readCopyStates()
+	st, ok := cs[workKey]
+	return st, ok
+}
+
+func (m *buildManager) updateCopyStates(fn func(map[string]buildCopyState) bool) {
+	if m == nil || m.r == nil || m.r.stateDir == "" {
 		return
 	}
-	_ = writeFileAtomic(m.copyStatePath(), raw, 0o600)
+	cs, err := updateBuildCopiesState(m.r.stateDir, fn)
+	if err != nil || cs == nil {
+		return
+	}
+	m.mu.Lock()
+	m.copyState = cs
+	m.mu.Unlock()
+}
+
+func (m *buildManager) setCopyState(workKey string, st buildCopyState) {
+	m.updateCopyStates(func(cs map[string]buildCopyState) bool {
+		cs[workKey] = st
+		return true
+	})
 }
 
 func (m *buildManager) workerLimits() WorkerLimits {
@@ -233,6 +300,13 @@ func (m *buildManager) busyCopies() []buildproto.BuildCopyRef {
 		add(reg)
 	}
 	m.mu.Unlock()
+	if m.r != nil && m.r.stateDir != "" {
+		for _, ref := range listLiveCopyOwners(m.r.stateDir) {
+			if buildproto.ValidateProjectID(ref.ProjectID) == nil && buildproto.ValidateWorkKey(ref.WorkKey) == nil {
+				seen[ref] = true
+			}
+		}
+	}
 	out := make([]buildproto.BuildCopyRef, 0, len(seen))
 	for ref := range seen {
 		out = append(out, ref)
@@ -251,20 +325,30 @@ func (m *buildManager) hasJobOrBuild(workKey string) bool {
 		return false
 	}
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	for _, it := range m.running {
 		if it.reg.workKey == workKey {
+			m.mu.Unlock()
 			return true
 		}
 	}
 	for _, it := range m.waiting {
 		if it.reg.workKey == workKey {
+			m.mu.Unlock()
 			return true
 		}
 	}
 	for _, reg := range m.jobs {
 		if reg.workKey == workKey {
+			m.mu.Unlock()
 			return true
+		}
+	}
+	m.mu.Unlock()
+	if m.r != nil && m.r.stateDir != "" {
+		for _, ref := range listLiveCopyOwners(m.r.stateDir) {
+			if ref.WorkKey == workKey {
+				return true
+			}
 		}
 	}
 	return false
@@ -323,22 +407,24 @@ func (m *buildManager) markCopiesRemoved(refs []buildproto.BuildCopyRef) {
 	}
 	type idxDrop struct{ repoName, workKey string }
 	var drops []idxDrop
-	m.mu.Lock()
-	changed := false
-	for _, ref := range refs {
-		if st, ok := m.copyState[ref.WorkKey]; ok && (st.ProjectID == "" || st.ProjectID == ref.ProjectID) {
-			if st.RepoName != "" {
-				drops = append(drops, idxDrop{repoName: st.RepoName, workKey: ref.WorkKey})
+	m.updateCopyStates(func(cs map[string]buildCopyState) bool {
+		changed := false
+		for _, ref := range refs {
+			if st, ok := cs[ref.WorkKey]; ok && (st.ProjectID == "" || st.ProjectID == ref.ProjectID) {
+				if st.RepoName != "" {
+					drops = append(drops, idxDrop{repoName: st.RepoName, workKey: ref.WorkKey})
+				}
+				delete(cs, ref.WorkKey)
+				changed = true
 			}
-			delete(m.copyState, ref.WorkKey)
-			changed = true
 		}
+		return changed
+	})
+	m.mu.Lock()
+	for _, ref := range refs {
 		if pid, ok := m.knownProjects[ref.WorkKey]; ok && (pid == "" || pid == ref.ProjectID) {
 			delete(m.knownProjects, ref.WorkKey)
 		}
-	}
-	if changed {
-		m.saveCopyStatesLocked()
 	}
 	m.mu.Unlock()
 	if m.r != nil && m.r.repo != nil {
@@ -395,27 +481,41 @@ func (m *buildManager) removeWorkCopy(ctx context.Context, workKey string) {
 	if m == nil {
 		return
 	}
+	st, _ := m.getCopyState(workKey)
+	projectID := st.ProjectID
 	m.mu.Lock()
-	projectID := m.copyState[workKey].ProjectID
 	if projectID == "" {
 		projectID = m.knownProjects[workKey]
 	}
 	ready := m.ready
 	if projectID == "" {
-		if _, ok := m.copyState[workKey]; ok {
-			delete(m.copyState, workKey)
-			m.saveCopyStatesLocked()
-		}
 		delete(m.knownProjects, workKey)
 	}
 	m.mu.Unlock()
-	if projectID != "" {
-		m.markCopiesRemoved([]buildproto.BuildCopyRef{{ProjectID: projectID, WorkKey: workKey}})
+	if projectID == "" {
+		m.dropCopyState(workKey)
+		return
 	}
-	if ready && projectID != "" {
-		if err := m.client.Remove(ctx, projectID, workKey); err != nil {
-			m.log.Warn("could not remove build copy", "project_id", projectID, "work_key", workKey, "err", err)
+	if !ready {
+		m.markCopiesRemoved([]buildproto.BuildCopyRef{{ProjectID: projectID, WorkKey: workKey}})
+		return
+	}
+	if m.r != nil && m.r.stateDir != "" {
+		busy, lockErr := repo.WithCleanOwnerLock(ownerTableLockPath(m.r.stateDir), copyLockPath(m.r.stateDir, projectID, workKey), func() error {
+			m.markCopiesRemoved([]buildproto.BuildCopyRef{{ProjectID: projectID, WorkKey: workKey}})
+			if err := m.client.Remove(ctx, projectID, workKey); err != nil {
+				m.log.Warn("could not remove build copy", "project_id", projectID, "work_key", workKey, "err", err)
+			}
+			return nil
+		})
+		if busy || lockErr != nil {
+			return
 		}
+		return
+	}
+	m.markCopiesRemoved([]buildproto.BuildCopyRef{{ProjectID: projectID, WorkKey: workKey}})
+	if err := m.client.Remove(ctx, projectID, workKey); err != nil {
+		m.log.Warn("could not remove build copy", "project_id", projectID, "work_key", workKey, "err", err)
 	}
 }
 
@@ -436,37 +536,34 @@ func (m *buildManager) reconcileCopies(ctx context.Context) {
 			existing[e.Name()] = true
 		}
 	}
-	m.r.wtMu.Lock()
-	for k := range m.r.worktrees {
-		existing[k] = true
+	if wtMap, wtErr := m.r.readWorktrees(); wtErr == nil {
+		for k := range wtMap {
+			existing[k] = true
+		}
+	} else {
+		m.r.wtMu.Lock()
+		for k := range m.r.worktrees {
+			existing[k] = true
+		}
+		m.r.wtMu.Unlock()
 	}
-	m.r.wtMu.Unlock()
 
 	onWorker := make(map[buildproto.BuildCopyRef]bool, len(copies))
 	for _, ref := range copies {
 		onWorker[ref] = true
 	}
 
-	var toRemove []buildproto.BuildCopyRef
-	m.mu.Lock()
 	activeRefs := map[buildproto.BuildCopyRef]bool{}
-	addActive := func(reg *buildJobReg) {
-		if reg.job.Project.ID != "" && reg.workKey != "" {
-			activeRefs[buildproto.BuildCopyRef{ProjectID: reg.job.Project.ID, WorkKey: reg.workKey}] = true
-		}
+	for _, ref := range m.busyCopies() {
+		activeRefs[ref] = true
 	}
-	for _, it := range m.running {
-		addActive(it.reg)
-	}
-	for _, it := range m.waiting {
-		addActive(it.reg)
-	}
-	for _, reg := range m.jobs {
-		addActive(reg)
-	}
+	cs := m.readCopyStates()
+
+	var toRemove []buildproto.BuildCopyRef
 	var dropped []buildproto.BuildCopyRef
+	m.mu.Lock()
 	for _, ref := range copies {
-		knownPID := m.copyState[ref.WorkKey].ProjectID
+		knownPID := cs[ref.WorkKey].ProjectID
 		if knownPID == "" {
 			knownPID = m.knownProjects[ref.WorkKey]
 		}
@@ -474,25 +571,49 @@ func (m *buildManager) reconcileCopies(ctx context.Context) {
 			continue
 		}
 		toRemove = append(toRemove, ref)
-		if st, ok := m.copyState[ref.WorkKey]; ok && (st.ProjectID == "" || st.ProjectID == ref.ProjectID) {
-			dropped = append(dropped, ref)
-		}
-	}
-	for k, st := range m.copyState {
-		ref := buildproto.BuildCopyRef{ProjectID: st.ProjectID, WorkKey: k}
-		if !activeRefs[ref] && (!onWorker[ref] || !existing[k]) {
-			dropped = append(dropped, ref)
-		}
 	}
 	m.mu.Unlock()
-	if len(dropped) > 0 {
-		m.markCopiesRemoved(dropped)
+
+	tbl := ""
+	if m.r.stateDir != "" {
+		tbl = ownerTableLockPath(m.r.stateDir)
+	}
+	for _, ref := range toRemove {
+		rm := func() error {
+			if st, ok := cs[ref.WorkKey]; ok && (st.ProjectID == "" || st.ProjectID == ref.ProjectID) {
+				m.markCopiesRemoved([]buildproto.BuildCopyRef{ref})
+			}
+			if err := m.client.Remove(ctx, ref.ProjectID, ref.WorkKey); err != nil {
+				m.log.Warn("could not remove orphaned build copy", "project_id", ref.ProjectID, "work_key", ref.WorkKey, "err", err)
+			}
+			return nil
+		}
+		if tbl != "" {
+			_, _ = repo.WithCleanOwnerLock(tbl, copyLockPath(m.r.stateDir, ref.ProjectID, ref.WorkKey), rm)
+		} else {
+			_ = rm()
+		}
 	}
 
-	for _, ref := range toRemove {
-		if err := m.client.Remove(ctx, ref.ProjectID, ref.WorkKey); err != nil {
-			m.log.Warn("could not remove orphaned build copy", "project_id", ref.ProjectID, "work_key", ref.WorkKey, "err", err)
+	for k, st := range cs {
+		ref := buildproto.BuildCopyRef{ProjectID: st.ProjectID, WorkKey: k}
+		if activeRefs[ref] || (onWorker[ref] && existing[k]) {
+			continue
 		}
+		if tbl != "" && st.ProjectID != "" {
+			busy, lockErr := repo.WithCleanOwnerLock(tbl, copyLockPath(m.r.stateDir, st.ProjectID, k), func() error {
+				dropped = append(dropped, ref)
+				return nil
+			})
+			if busy || lockErr != nil {
+				continue
+			}
+		} else {
+			dropped = append(dropped, ref)
+		}
+	}
+	if len(dropped) > 0 {
+		m.markCopiesRemoved(dropped)
 	}
 }
 
@@ -576,42 +697,108 @@ func (m *buildManager) registerJob(job Job, workKey, jobDir string, pauseCB func
 	if err := buildproto.ValidateProjectID(job.Project.ID); err != nil {
 		return nil, err
 	}
+	var (
+		copyLock      *repo.FileLock
+		copyOwnerFile string
+	)
+	if m.r != nil && m.r.stateDir != "" && buildproto.ValidateWorkKey(workKey) == nil {
+		fl, ok, err := repo.AcquireOwnerLock(ownerTableLockPath(m.r.stateDir), copyLockPath(m.r.stateDir, job.Project.ID, workKey), false)
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
+			return nil, errors.New("build copy is in use by another runner process")
+		}
+		copyLock = fl
+		if p, err := writeCopyOwner(m.r.stateDir, job.Project.ID, workKey); err != nil {
+			repo.ReleaseOwnerLock(ownerTableLockPath(m.r.stateDir), copyLock)
+			return nil, err
+		} else {
+			copyOwnerFile = p
+		}
+	}
+	releaseCopy := func() {
+		if copyOwnerFile != "" {
+			removeCopyOwner(copyOwnerFile)
+			copyOwnerFile = ""
+		}
+		if copyLock != nil && m.r != nil && m.r.stateDir != "" {
+			repo.ReleaseOwnerLock(ownerTableLockPath(m.r.stateDir), copyLock)
+			copyLock = nil
+		}
+	}
 	tokBytes := make([]byte, 32)
 	if _, err := rand.Read(tokBytes); err != nil {
+		releaseCopy()
 		return nil, err
 	}
 	token := hex.EncodeToString(tokBytes)
 	outDir := filepath.Join(jobDir, "builds")
 	if err := os.MkdirAll(outDir, 0o700); err != nil {
+		releaseCopy()
 		return nil, err
 	}
 	sockPath := filepath.Join(jobDir, "build.sock")
 	_ = os.Remove(sockPath)
 	ln, err := net.Listen("unix", sockPath)
 	if err != nil {
+		releaseCopy()
 		return nil, err
 	}
 	_ = os.Chmod(sockPath, 0o600)
 	ctx, cancel := context.WithCancel(context.Background())
 	reg := &buildJobReg{
-		job:       job,
-		jobDir:    jobDir,
-		sockPath:  sockPath,
-		token:     token,
-		listener:  ln,
-		ctx:       ctx,
-		cancel:    cancel,
-		pauseCB:   pauseCB,
-		outputDir: outDir,
-		workKey:   workKey,
-		builds:    map[string]string{},
-		items:     map[string]*buildQueueItem{},
+		job:           job,
+		jobDir:        jobDir,
+		sockPath:      sockPath,
+		token:         token,
+		listener:      ln,
+		ctx:           ctx,
+		cancel:        cancel,
+		pauseCB:       pauseCB,
+		outputDir:     outDir,
+		workKey:       workKey,
+		builds:        map[string]string{},
+		items:         map[string]*buildQueueItem{},
+		copyLock:      copyLock,
+		copyOwnerPath: copyOwnerFile,
+		refs:          1,
 	}
 	m.mu.Lock()
 	m.jobs[job.ID] = reg
 	m.mu.Unlock()
 	go m.serveJob(reg)
 	return reg, nil
+}
+
+func (m *buildManager) retainJobReg(reg *buildJobReg) {
+	if reg == nil {
+		return
+	}
+	reg.mu.Lock()
+	reg.refs++
+	reg.mu.Unlock()
+}
+
+func (m *buildManager) releaseJobReg(reg *buildJobReg) {
+	if reg == nil {
+		return
+	}
+	reg.mu.Lock()
+	reg.refs--
+	if reg.refs != 0 {
+		reg.mu.Unlock()
+		return
+	}
+	fl := reg.copyLock
+	ownerPath := reg.copyOwnerPath
+	reg.copyLock = nil
+	reg.copyOwnerPath = ""
+	reg.mu.Unlock()
+	removeCopyOwner(ownerPath)
+	if fl != nil && m != nil && m.r != nil && m.r.stateDir != "" {
+		repo.ReleaseOwnerLock(ownerTableLockPath(m.r.stateDir), fl)
+	}
 }
 
 func (m *buildManager) unregisterJob(reg *buildJobReg) {
@@ -667,6 +854,7 @@ func (m *buildManager) unregisterJob(reg *buildJobReg) {
 		_ = m.client.Cancel(context.Background(), it.id)
 	}
 	m.cleanupBrowserForJob(reg)
+	m.releaseJobReg(reg)
 }
 
 func (m *buildManager) serveJob(reg *buildJobReg) {
@@ -1007,6 +1195,9 @@ func (m *buildManager) waitForResult(reg *buildJobReg, it *buildQueueItem, waitS
 }
 
 func (m *buildManager) runItem(it *buildQueueItem, projMin, timeoutMinutes int) {
+	m.retainJobReg(it.reg)
+	defer m.releaseJobReg(it.reg)
+
 	waitStart := m.r.now()
 	if !m.waitForPlace(it, it.reg.ctx.Done()) {
 		return
@@ -1034,25 +1225,37 @@ func (m *buildManager) runItem(it *buildQueueItem, projMin, timeoutMinutes int) 
 // waitForPlace waits until it is dispatched into m.running or canceled.
 // If canceled races with dispatchLocked placing it into m.running, it releases
 // the running slot and dispatches the next eligible waiter so no place leaks.
+// While waiting and local capacity is below m.places, it retries acquiring a
+// shared build slot released by another runner process.
 func (m *buildManager) waitForPlace(it *buildQueueItem, ctxDone <-chan struct{}) bool {
-	select {
-	case <-it.ready:
-		m.mu.Lock()
-		canceled := it.canceled
-		if canceled {
-			m.releaseCanceledItemLocked(it, "build canceled while waiting for a place")
+	ticker := time.NewTicker(m.retryInterval())
+	defer ticker.Stop()
+	for {
+		select {
+		case <-it.ready:
+			m.mu.Lock()
+			canceled := it.canceled
+			if canceled {
+				m.releaseCanceledItemLocked(it, "build canceled while waiting for a place")
+				m.mu.Unlock()
+				it.closeDone()
+				return false
+			}
+			m.mu.Unlock()
+			return true
+		case <-ctxDone:
+			m.mu.Lock()
+			m.releaseCanceledItemLocked(it, "job stopped while waiting for a build place")
 			m.mu.Unlock()
 			it.closeDone()
 			return false
+		case <-ticker.C:
+			m.mu.Lock()
+			if !it.canceled && len(m.running) < m.places && len(m.waiting) > 0 {
+				m.dispatchLocked()
+			}
+			m.mu.Unlock()
 		}
-		m.mu.Unlock()
-		return true
-	case <-ctxDone:
-		m.mu.Lock()
-		m.releaseCanceledItemLocked(it, "job stopped while waiting for a build place")
-		m.mu.Unlock()
-		it.closeDone()
-		return false
 	}
 }
 
@@ -1067,6 +1270,11 @@ func (m *buildManager) releaseCanceledItemLocked(it *buildQueueItem, reason stri
 	}
 	if _, inRun := m.running[it.id]; inRun {
 		delete(m.running, it.id)
+		changed = true
+	}
+	if it.slotLock != nil {
+		it.slotLock.Unlock()
+		it.slotLock = nil
 		changed = true
 	}
 	it.canceled = true
@@ -1156,23 +1364,37 @@ func (m *buildManager) workKeyRunningLocked(workKey string) bool {
 	return false
 }
 
-// dispatchLocked starts eligible waiting builds up to m.places, keeping at most
-// one running build per work key so parallel calls never share the same build copy.
+// dispatchLocked starts eligible waiting builds up to m.places across all
+// runner processes sharing this folder, keeping at most one running build per
+// work key so parallel calls never share the same build copy.
 func (m *buildManager) dispatchLocked() {
 	m.sortWaitingLocked()
 	if len(m.running) >= m.places || len(m.waiting) == 0 {
 		return
 	}
+	pool := m.getBuildSlots()
 	remaining := m.waiting[:0]
+	slotsFull := false
 	for _, it := range m.waiting {
 		workKey := it.reg.workKey
-		if len(m.running) >= m.places || m.workKeyRunningLocked(workKey) {
+		if slotsFull || len(m.running) >= m.places || m.workKeyRunningLocked(workKey) {
 			remaining = append(remaining, it)
 			continue
+		}
+		var sl *repo.FileLock
+		if pool != nil {
+			var ok bool
+			sl, _, ok = pool.tryAcquire(m.places)
+			if !ok {
+				slotsFull = true
+				remaining = append(remaining, it)
+				continue
+			}
 		}
 		nowMS := m.r.now().UnixMilli()
 		it.state = "running"
 		it.startedAt = &nowMS
+		it.slotLock = sl
 		m.running[it.id] = it
 		m.queueReportsLocked(m.snapshotReportLocked(it, 0))
 		close(it.ready)
@@ -1181,12 +1403,13 @@ func (m *buildManager) dispatchLocked() {
 }
 
 func (m *buildManager) dropCopyState(workKey string) {
-	m.mu.Lock()
-	if _, ok := m.copyState[workKey]; ok {
-		delete(m.copyState, workKey)
-		m.saveCopyStatesLocked()
-	}
-	m.mu.Unlock()
+	m.updateCopyStates(func(cs map[string]buildCopyState) bool {
+		if _, ok := cs[workKey]; !ok {
+			return false
+		}
+		delete(cs, workKey)
+		return true
+	})
 }
 
 func (m *buildManager) execOnWorker(it *buildQueueItem) buildproto.JobRPCResponse {
@@ -1207,7 +1430,10 @@ func (m *buildManager) execOnWorker(it *buildQueueItem) buildproto.JobRPCRespons
 		cancel()
 		m.mu.Lock()
 		it.cancelFn = nil
+		sl := it.slotLock
+		it.slotLock = nil
 		delete(m.running, it.id)
+		sl.Unlock()
 		m.dispatchLocked()
 		m.mu.Unlock()
 	}()
@@ -1222,9 +1448,7 @@ func (m *buildManager) execOnWorker(it *buildQueueItem) buildproto.JobRPCRespons
 		return m.finishItem(it, "failed", nil, 0, false, "snapshot failed: "+err.Error(), nil, nil)
 	}
 
-	m.mu.Lock()
-	prev, hasPrev := m.copyState[workKey]
-	m.mu.Unlock()
+	prev, hasPrev := m.getCopyState(workKey)
 	// A copy cached under a different project ID cannot be reused for deltas.
 	if hasPrev && prev.ProjectID != projectID {
 		prev = buildCopyState{}
@@ -1411,10 +1635,7 @@ func (m *buildManager) execOnWorker(it *buildQueueItem) buildproto.JobRPCRespons
 		if (wRes.SetupRan && wRes.SetupOK) || setupCmd == "" {
 			savedHash = setupHash
 		}
-		m.mu.Lock()
-		m.copyState[workKey] = buildCopyState{ProjectID: projectID, Entries: nextEntries, SetupHash: savedHash, RepoName: repoName}
-		m.saveCopyStatesLocked()
-		m.mu.Unlock()
+		m.setCopyState(workKey, buildCopyState{ProjectID: projectID, Entries: nextEntries, SetupHash: savedHash, RepoName: repoName})
 	}
 
 	var kept []string

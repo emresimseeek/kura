@@ -73,6 +73,11 @@ type pendingEnd struct {
 	spool   *stepSpool
 }
 
+type cleanLockPair struct {
+	issue *repo.FileLock
+	wt    *repo.FileLock
+}
+
 // Runner connects outward to Kura, supervises jobs, and manages repositories and disk space.
 type Runner struct {
 	opts   Options
@@ -143,6 +148,13 @@ type Runner struct {
 	inUseIssues    map[string]string
 	inUseWorktrees map[string]string
 	cleaningIssues map[string]chan struct{}
+
+	ownerMu        sync.Mutex
+	procLock       *repo.FileLock
+	ownedJobs      map[string]*repo.FileLock
+	ownedIssues    map[string]*repo.FileLock
+	ownedWorktrees map[string]*repo.FileLock
+	cleanLocks     map[string]cleanLockPair
 
 	updateCheckedAt time.Time
 	restartLogged   string
@@ -278,8 +290,10 @@ func New(opts Options) (*Runner, error) {
 	if _, err := rand.Read(rawID[:]); err != nil {
 		return nil, err
 	}
+	instance := hex.EncodeToString(rawID[:])
+	rm.SetInstance(instance)
 
-	wtMap, err := loadWorktrees(stateDir)
+	wtMap, err := readWorktreesState(stateDir)
 	if err != nil {
 		opts.Log.Warn("could not load worktree index, starting empty", "err", err)
 		wtMap = make(map[string]worktreeRecord)
@@ -291,7 +305,7 @@ func New(opts Options) (*Runner, error) {
 		client:          client,
 		repo:            rm,
 		log:             opts.Log,
-		instance:        hex.EncodeToString(rawID[:]),
+		instance:        instance,
 		reposDir:        reposDir,
 		workDir:         workDir,
 		jobsDir:         jobsDir,
@@ -308,11 +322,15 @@ func New(opts Options) (*Runner, error) {
 		pendingEnds:     make(map[string]*pendingEnd),
 		orphanFlush:     make(map[string]*pendingEnd),
 		worktrees:       wtMap,
-		diskSettings:    loadDiskSettingsState(stateDir),
-		repoGC:          loadRepoGCState(stateDir),
+		diskSettings:    readDiskSettingsStateLocked(stateDir),
+		repoGC:          readRepoGCStateLocked(stateDir),
 		inUseIssues:     make(map[string]string),
 		inUseWorktrees:  make(map[string]string),
 		cleaningIssues:  make(map[string]chan struct{}),
+		ownedJobs:       make(map[string]*repo.FileLock),
+		ownedIssues:     make(map[string]*repo.FileLock),
+		ownedWorktrees:  make(map[string]*repo.FileLock),
+		cleanLocks:      make(map[string]cleanLockPair),
 	}
 	r.builds = newBuildManager(r)
 	return r, nil
@@ -334,6 +352,15 @@ func (r *Runner) Run(ctx context.Context) error {
 	r.stopRoot = cancel
 	r.mu.Unlock()
 	defer cancel()
+
+	if fl, ok, err := repo.AcquireOwnerLock(ownerTableLockPath(r.stateDir), procLockPath(r.stateDir, r.instance), false); err == nil && ok {
+		r.ownerMu.Lock()
+		r.procLock = fl
+		r.ownerMu.Unlock()
+	} else if err != nil {
+		r.log.Warn("could not acquire process lock", "err", err)
+	}
+	defer r.releaseProcessLock()
 
 	r.clearProxyBlock()
 	r.cleanTempDirs()
@@ -677,12 +704,14 @@ func (r *Runner) handleIncomingJob(ctx context.Context, job Job) bool {
 		r.mu.Unlock()
 		return false
 	}
+	supersededPE := false
 	if pe, ok := r.pendingEnds[job.ID]; ok {
 		if job.Attempt <= pe.attempt {
 			r.mu.Unlock()
 			return false
 		}
 		delete(r.pendingEnds, job.ID)
+		supersededPE = true
 		r.mu.Unlock()
 		pe.mu.Lock()
 		pe.spool.Remove()
@@ -693,14 +722,23 @@ func (r *Runner) handleIncomingJob(ctx context.Context, job Job) bool {
 	if cur, ok := r.active[job.ID]; ok {
 		if job.Attempt <= cur.job.Attempt {
 			r.mu.Unlock()
+			if supersededPE {
+				r.releaseOwnedJobLock(job.ID)
+			}
 			return false
 		}
 		if r.pendingStart[job.ID] >= job.Attempt {
 			r.mu.Unlock()
+			if supersededPE {
+				r.releaseOwnedJobLock(job.ID)
+			}
 			return false
 		}
 		r.pendingStart[job.ID] = job.Attempt
 		r.mu.Unlock()
+		if supersededPE {
+			r.releaseOwnedJobLock(job.ID)
+		}
 		cur.requestStop(stopOldAttempt, "superseded by newer attempt")
 		r.jobsWG.Add(1)
 		go func() {
@@ -720,7 +758,91 @@ func (r *Runner) handleIncomingJob(ctx context.Context, job Job) bool {
 		return true
 	}
 	r.mu.Unlock()
-	return r.startJob(job)
+	if !r.startJob(job) && supersededPE {
+		r.releaseOwnedJobLock(job.ID)
+		return false
+	}
+	return true
+}
+
+func (r *Runner) releaseProcessLock() {
+	r.ownerMu.Lock()
+	fl := r.procLock
+	r.procLock = nil
+	r.ownerMu.Unlock()
+	if r.repo != nil {
+		r.repo.RemoveTempDir()
+	}
+	if fl != nil {
+		repo.ReleaseOwnerLock(ownerTableLockPath(r.stateDir), fl)
+	}
+}
+
+func (r *Runner) acquireOwnedJobLock(jobID string, reuseExisting bool) bool {
+	r.ownerMu.Lock()
+	if r.ownedJobs[jobID] != nil {
+		r.ownerMu.Unlock()
+		return reuseExisting
+	}
+	r.ownerMu.Unlock()
+	fl, ok, err := repo.AcquireOwnerLock(ownerTableLockPath(r.stateDir), jobLockPath(r.stateDir, jobID), false)
+	if err != nil || !ok {
+		return false
+	}
+	r.ownerMu.Lock()
+	if r.ownedJobs[jobID] != nil {
+		r.ownerMu.Unlock()
+		repo.ReleaseOwnerLock(ownerTableLockPath(r.stateDir), fl)
+		return reuseExisting
+	}
+	r.ownedJobs[jobID] = fl
+	r.ownerMu.Unlock()
+	return true
+}
+
+func (r *Runner) releaseOwnedJobLock(jobID string) {
+	r.ownerMu.Lock()
+	fl := r.ownedJobs[jobID]
+	delete(r.ownedJobs, jobID)
+	r.ownerMu.Unlock()
+	if fl != nil {
+		repo.ReleaseOwnerLock(ownerTableLockPath(r.stateDir), fl)
+	}
+}
+
+func (r *Runner) releaseAllOwnedJobs() {
+	r.ownerMu.Lock()
+	locks := make([]*repo.FileLock, 0, len(r.ownedJobs))
+	for id, fl := range r.ownedJobs {
+		locks = append(locks, fl)
+		delete(r.ownedJobs, id)
+	}
+	r.ownerMu.Unlock()
+	tbl := ownerTableLockPath(r.stateDir)
+	for _, fl := range locks {
+		repo.ReleaseOwnerLock(tbl, fl)
+	}
+}
+
+func (r *Runner) readWorktrees() (map[string]worktreeRecord, error) {
+	list, err := readWorktreesState(r.stateDir)
+	if err != nil {
+		return nil, err
+	}
+	r.wtMu.Lock()
+	r.worktrees = maps.Clone(list)
+	r.wtMu.Unlock()
+	return list, nil
+}
+
+func (r *Runner) updateWorktrees(fn func(map[string]worktreeRecord) bool) error {
+	list, err := updateWorktreesState(r.stateDir, fn)
+	if list != nil {
+		r.wtMu.Lock()
+		r.worktrees = maps.Clone(list)
+		r.wtMu.Unlock()
+	}
+	return err
 }
 
 func (r *Runner) reserveIssue(ctx context.Context, issueKey, jobID string) bool {
@@ -728,6 +850,7 @@ func (r *Runner) reserveIssue(ctx context.Context, issueKey, jobID string) bool 
 }
 
 func (r *Runner) reserveJob(ctx context.Context, issueKey, wtKey, jobID string) bool {
+	tbl := ownerTableLockPath(r.stateDir)
 	for {
 		r.wtMu.Lock()
 		if holder, busy := r.inUseIssues[issueKey]; busy && holder != jobID {
@@ -765,15 +888,38 @@ func (r *Runner) reserveJob(ctx context.Context, issueKey, wtKey, jobID string) 
 			r.inUseWorktrees[wtKey] = jobID
 		}
 		r.wtMu.Unlock()
+
+		issueLock, ok, err := repo.AcquireOwnerLock(tbl, issueLockPath(r.stateDir, issueKey), false)
+		if err != nil || !ok {
+			r.releaseInMemoryJob(issueKey, wtKey, jobID)
+			if err == nil {
+				r.log.Warn("refusing second concurrent job for issue held by another runner process", "issue", issueKey, "job", jobID)
+			}
+			return false
+		}
+		var wtLock *repo.FileLock
+		if wtKey != "" {
+			wtLock, ok, err = repo.AcquireOwnerLock(tbl, wtLockPath(r.stateDir, wtKey), false)
+			if err != nil || !ok {
+				repo.ReleaseOwnerLock(tbl, issueLock)
+				r.releaseInMemoryJob(issueKey, wtKey, jobID)
+				if err == nil {
+					r.log.Warn("refusing second concurrent job for worktree held by another runner process", "worktree", wtKey, "job", jobID)
+				}
+				return false
+			}
+		}
+		r.ownerMu.Lock()
+		r.ownedIssues[issueKey] = issueLock
+		if wtLock != nil {
+			r.ownedWorktrees[wtKey] = wtLock
+		}
+		r.ownerMu.Unlock()
 		return true
 	}
 }
 
-func (r *Runner) releaseIssue(issueKey, jobID string) {
-	r.releaseJob(issueKey, "", jobID)
-}
-
-func (r *Runner) releaseJob(issueKey, wtKey, jobID string) {
+func (r *Runner) releaseInMemoryJob(issueKey, wtKey, jobID string) {
 	r.wtMu.Lock()
 	if r.inUseIssues[issueKey] == jobID {
 		delete(r.inUseIssues, issueKey)
@@ -784,34 +930,151 @@ func (r *Runner) releaseJob(issueKey, wtKey, jobID string) {
 	r.wtMu.Unlock()
 }
 
+func (r *Runner) releaseIssue(issueKey, jobID string) {
+	r.releaseJob(issueKey, "", jobID)
+}
+
+func (r *Runner) releaseJob(issueKey, wtKey, jobID string) {
+	var issueLock, wtLock *repo.FileLock
+	r.wtMu.Lock()
+	releaseIssue := r.inUseIssues[issueKey] == jobID
+	if releaseIssue {
+		delete(r.inUseIssues, issueKey)
+	}
+	releaseWT := wtKey != "" && r.inUseWorktrees[wtKey] == jobID
+	if releaseWT {
+		delete(r.inUseWorktrees, wtKey)
+	}
+	r.wtMu.Unlock()
+
+	r.ownerMu.Lock()
+	if releaseIssue {
+		issueLock = r.ownedIssues[issueKey]
+		delete(r.ownedIssues, issueKey)
+	}
+	if releaseWT {
+		wtLock = r.ownedWorktrees[wtKey]
+		delete(r.ownedWorktrees, wtKey)
+	}
+	r.ownerMu.Unlock()
+
+	tbl := ownerTableLockPath(r.stateDir)
+	if wtLock != nil {
+		repo.ReleaseOwnerLock(tbl, wtLock)
+	}
+	if issueLock != nil {
+		repo.ReleaseOwnerLock(tbl, issueLock)
+	}
+}
+
+func (r *Runner) acquireJobResourceLocks(job Job) (repoLock, projLock, codexPending *repo.FileLock, ok bool) {
+	tbl := ownerTableLockPath(r.stateDir)
+	release := func() {
+		if codexPending != nil {
+			codexPending.Unlock()
+		}
+		if projLock != nil {
+			repo.ReleaseOwnerLock(tbl, projLock)
+		}
+		if repoLock != nil {
+			repo.ReleaseOwnerLock(tbl, repoLock)
+		}
+	}
+	if job.Repo != nil && job.Repo.Name != "" {
+		fl, got, err := repo.AcquireOwnerLock(tbl, repoUseLockPath(r.stateDir, job.Repo.Name), true)
+		if err != nil || !got {
+			release()
+			return nil, nil, nil, false
+		}
+		repoLock = fl
+	}
+	if projID := program.SessionProjectID(job.Project.ID, job.Project.Key); projID != "" {
+		fl, got, err := repo.AcquireOwnerLock(tbl, projLockPath(r.stateDir, projID), true)
+		if err != nil || !got {
+			release()
+			return nil, nil, nil, false
+		}
+		projLock = fl
+	}
+	if job.Program == program.Codex {
+		fl, err := repo.LockFileShared(codexPendingLockPath(r.stateDir))
+		if err != nil {
+			release()
+			return nil, nil, nil, false
+		}
+		codexPending = fl
+	}
+	return repoLock, projLock, codexPending, true
+}
+
 func (r *Runner) startJob(job Job) bool {
+	if err := validateJobID(job.ID); err != nil {
+		return false
+	}
 	issueKey := jobIssueLockKey(job)
 	wtKey := r.resolveWorktreeKey(job, job.Reason == "review" || job.Project.ReadOnly)
 	ctx := r.runCtx
 	if ctx == nil {
 		ctx = context.Background()
 	}
+
+	r.mu.Lock()
+	_, alreadyActive := r.active[job.ID]
+	_, hasOrphan := r.orphanFlush[job.ID]
+	r.mu.Unlock()
+	if alreadyActive {
+		return false
+	}
+	// Reuse the job lock when taking over our own orphanFlush or superseded pendingEnd.
+	if !r.acquireOwnedJobLock(job.ID, hasOrphan || r.hasOwnedJobLock(job.ID)) {
+		r.log.Warn("refusing job already owned by another runner process", "job", job.ID)
+		return false
+	}
 	if !r.reserveJob(ctx, issueKey, wtKey, job.ID) {
+		r.releaseOwnedJobLock(job.ID)
+		return false
+	}
+	repoLock, projLock, codexPending, gotRes := r.acquireJobResourceLocks(job)
+	if !gotRes {
+		r.releaseJob(issueKey, wtKey, job.ID)
+		r.releaseOwnedJobLock(job.ID)
+		r.log.Warn("could not lock job resources for start", "job", job.ID)
 		return false
 	}
 
 	prog := r.programs[job.Program]
 	rj, err := newRunningJob(r, job, prog)
 	if err != nil {
+		if codexPending != nil {
+			codexPending.Unlock()
+		}
+		tbl := ownerTableLockPath(r.stateDir)
+		repo.ReleaseOwnerLock(tbl, projLock)
+		repo.ReleaseOwnerLock(tbl, repoLock)
 		r.releaseJob(issueKey, wtKey, job.ID)
+		r.releaseOwnedJobLock(job.ID)
 		r.log.Error("cannot initialize job", "job", job.ID, "err", r.scrubRunnerToken(err.Error()))
 		return false
 	}
+	rj.ownerMu.Lock()
+	rj.repoUseLock = repoLock
+	rj.projLock = projLock
+	rj.codexPendingLock = codexPending
+	rj.ownerMu.Unlock()
 
 	r.mu.Lock()
 	if r.shuttingDown || r.replaced {
 		r.mu.Unlock()
+		rj.releaseResourceLocks()
 		r.releaseJob(issueKey, wtKey, job.ID)
+		r.releaseOwnedJobLock(job.ID)
 		return false
 	}
 	if _, exists := r.active[job.ID]; exists {
 		r.mu.Unlock()
+		rj.releaseResourceLocks()
 		r.releaseJob(issueKey, wtKey, job.ID)
+		r.releaseOwnedJobLock(job.ID)
 		return false
 	}
 	r.active[job.ID] = rj
@@ -826,13 +1089,21 @@ func (r *Runner) startJob(job Job) bool {
 	return true
 }
 
+func (r *Runner) hasOwnedJobLock(jobID string) bool {
+	r.ownerMu.Lock()
+	defer r.ownerMu.Unlock()
+	return r.ownedJobs[jobID] != nil
+}
+
 func (r *Runner) finishActive(rj *runningJob) {
 	r.mu.Lock()
 	if r.active[rj.job.ID] == rj {
 		delete(r.active, rj.job.ID)
 	}
 	r.mu.Unlock()
+	rj.releaseResourceLocks()
 	r.releaseJob(rj.issueKey, rj.wtKey, rj.job.ID)
+	r.releaseOwnedJobLock(rj.job.ID)
 }
 
 func (r *Runner) moveToPendingEnd(rj *runningJob, endReq EndRequest) {
@@ -855,6 +1126,7 @@ func (r *Runner) moveToPendingEnd(rj *runningJob, endReq EndRequest) {
 	r.pendingEnds[rj.job.ID] = pe
 	baseCtx := r.runCtx
 	r.mu.Unlock()
+	rj.releaseResourceLocks()
 	r.releaseJob(rj.issueKey, rj.wtKey, rj.job.ID)
 
 	if baseCtx == nil {
@@ -1029,11 +1301,16 @@ func (r *Runner) handlePendingEndErr(jobID string, pe *pendingEnd, err error) bo
 func (r *Runner) clearPendingEndLocked(jobID string, pe *pendingEnd) {
 	pe.spool.Remove()
 	removeJobState(r.stateDir, jobID)
+	releaseLock := false
 	r.mu.Lock()
 	if r.pendingEnds[jobID] == pe {
 		delete(r.pendingEnds, jobID)
+		releaseLock = r.active[jobID] == nil && r.orphanFlush[jobID] == nil
 	}
 	r.mu.Unlock()
+	if releaseLock {
+		r.releaseOwnedJobLock(jobID)
+	}
 }
 
 func (r *Runner) triggerReplaced() {
@@ -1080,12 +1357,14 @@ func (r *Runner) shutdown(replaced bool) {
 	r.jobsWG.Wait()
 
 	if replaced || r.isProxyBlocked() {
+		r.releaseAllOwnedJobs()
 		return
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), r.opts.ShutdownFlushTimeout)
 	defer cancel()
 	r.flushPendingEnds(ctx)
+	defer r.releaseAllOwnedJobs()
 
 	pollCtx, pollCancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer pollCancel()
@@ -1159,14 +1438,14 @@ const (
 )
 
 func (r *Runner) effectiveCfg() Config {
+	st := readDiskSettingsStateLocked(r.stateDir)
 	r.diskSettingsMu.Lock()
-	remote := r.diskSettings.Remote
-	has := r.diskSettings.HasRemote
+	r.diskSettings = st
 	r.diskSettingsMu.Unlock()
-	if !has {
+	if !st.HasRemote {
 		return r.cfg
 	}
-	eff, _ := mergeDiskSettings(r.cfg, remote)
+	eff, _ := mergeDiskSettings(r.cfg, st.Remote)
 	return eff
 }
 
@@ -1179,31 +1458,29 @@ func (r *Runner) applyRemoteDiskSettings(ctx context.Context, ds *DiskSettings) 
 		r.log.Warn("invalid server disk setting", "detail", w)
 	}
 
-	r.diskSettingsMu.Lock()
-	prev := r.diskSettings.Remote
-	hadRemote := r.diskSettings.HasRemote
-	limitsChanged := !hadRemote || !diskSettingsLimitsEqual(prev, clean)
-	r.diskSettings.Remote = clean
-	r.diskSettings.HasRemote = true
-
-	triggerClean := false
-	if ds.CleanNow && ds.CleanRequestID != "" && len(ds.CleanRequestID) <= 128 && safeJobIDRe.MatchString(ds.CleanRequestID) {
-		if !slices.Contains(r.diskSettings.SeenCleanIDs, ds.CleanRequestID) {
-			r.diskSettings.SeenCleanIDs = append(r.diskSettings.SeenCleanIDs, ds.CleanRequestID)
-			if len(r.diskSettings.SeenCleanIDs) > maxSeenCleanIDs {
-				r.diskSettings.SeenCleanIDs = r.diskSettings.SeenCleanIDs[len(r.diskSettings.SeenCleanIDs)-maxSeenCleanIDs:]
+	var limitsChanged, triggerClean bool
+	stCopy, err := updateDiskSettingsState(r.stateDir, func(st *diskSettingsState) bool {
+		limitsChanged = !st.HasRemote || !diskSettingsLimitsEqual(st.Remote, clean)
+		st.Remote = clean
+		st.HasRemote = true
+		if ds.CleanNow && ds.CleanRequestID != "" && len(ds.CleanRequestID) <= 128 && safeJobIDRe.MatchString(ds.CleanRequestID) {
+			if !slices.Contains(st.SeenCleanIDs, ds.CleanRequestID) {
+				st.SeenCleanIDs = append(st.SeenCleanIDs, ds.CleanRequestID)
+				if len(st.SeenCleanIDs) > maxSeenCleanIDs {
+					st.SeenCleanIDs = st.SeenCleanIDs[len(st.SeenCleanIDs)-maxSeenCleanIDs:]
+				}
+				triggerClean = true
 			}
-			triggerClean = true
 		}
+		return limitsChanged || triggerClean
+	})
+	if err != nil {
+		r.log.Warn("could not save server disk settings", "err", err)
 	}
-	stCopy := r.diskSettings
+	r.diskSettingsMu.Lock()
+	r.diskSettings = stCopy
 	r.diskSettingsMu.Unlock()
 
-	if limitsChanged || triggerClean {
-		if err := saveDiskSettingsState(r.stateDir, stCopy); err != nil {
-			r.log.Warn("could not save server disk settings", "err", err)
-		}
-	}
 	if limitsChanged {
 		if r.runCtx != nil {
 			r.jobsWG.Add(1)
@@ -1233,19 +1510,26 @@ func (r *Runner) applyRemoteCheckRequest(ctx context.Context, checkNow bool, che
 	if !checkNow || checkID == "" || len(checkID) > 128 || !safeJobIDRe.MatchString(checkID) {
 		return false
 	}
-	r.diskSettingsMu.Lock()
-	if slices.Contains(r.diskSettings.SeenCheckIDs, checkID) {
-		r.diskSettingsMu.Unlock()
-		return false
-	}
-	r.diskSettings.SeenCheckIDs = append(r.diskSettings.SeenCheckIDs, checkID)
-	if len(r.diskSettings.SeenCheckIDs) > maxSeenCleanIDs {
-		r.diskSettings.SeenCheckIDs = r.diskSettings.SeenCheckIDs[len(r.diskSettings.SeenCheckIDs)-maxSeenCleanIDs:]
-	}
-	stCopy := r.diskSettings
-	r.diskSettingsMu.Unlock()
-	if err := saveDiskSettingsState(r.stateDir, stCopy); err != nil {
+	var added bool
+	stCopy, err := updateDiskSettingsState(r.stateDir, func(st *diskSettingsState) bool {
+		if slices.Contains(st.SeenCheckIDs, checkID) {
+			return false
+		}
+		st.SeenCheckIDs = append(st.SeenCheckIDs, checkID)
+		if len(st.SeenCheckIDs) > maxSeenCleanIDs {
+			st.SeenCheckIDs = st.SeenCheckIDs[len(st.SeenCheckIDs)-maxSeenCleanIDs:]
+		}
+		added = true
+		return true
+	})
+	if err != nil {
 		r.log.Warn("could not save program check request state", "err", err)
+	}
+	r.diskSettingsMu.Lock()
+	r.diskSettings = stCopy
+	r.diskSettingsMu.Unlock()
+	if !added {
+		return false
 	}
 	if r.runCtx != nil {
 		r.triggerProgramCheck()
@@ -1372,9 +1656,14 @@ func (r *Runner) isDiskLow() bool {
 }
 
 func (r *Runner) unpushedWorktreesSnapshot() []UnpushedWorktree {
-	r.wtMu.Lock()
-	out := make([]UnpushedWorktree, 0, min(len(r.worktrees), maxUnpushedWorktrees))
-	for _, rec := range r.worktrees {
+	wtMap, err := r.readWorktrees()
+	if err != nil {
+		r.wtMu.Lock()
+		wtMap = maps.Clone(r.worktrees)
+		r.wtMu.Unlock()
+	}
+	out := make([]UnpushedWorktree, 0, min(len(wtMap), maxUnpushedWorktrees))
+	for _, rec := range wtMap {
 		if rec.UnpushedReason == "" || rec.IssueKey == "" {
 			continue
 		}
@@ -1386,7 +1675,6 @@ func (r *Runner) unpushedWorktreesSnapshot() []UnpushedWorktree {
 			Commits:  max(0, rec.UnpushedCommits),
 		})
 	}
-	r.wtMu.Unlock()
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].IssueKey != out[j].IssueKey {
 			return out[i].IssueKey < out[j].IssueKey
@@ -1654,16 +1942,27 @@ func (r *Runner) runProgramCheckOnce(ctx context.Context) {
 }
 
 func (r *Runner) cleanTempDirs() {
-	for _, dir := range []string{r.jobsDir, r.syncDir} {
-		entries, err := os.ReadDir(dir)
-		if err != nil {
-			continue
-		}
+	tbl := ownerTableLockPath(r.stateDir)
+	if entries, err := os.ReadDir(r.jobsDir); err == nil {
 		for _, e := range entries {
-			if dir == r.syncDir && e.Name() == ".empty-home" {
+			_, _ = repo.WithCleanOwnerLock(tbl, jobLockPath(r.stateDir, e.Name()), func() error {
+				return repo.RemoveTree(filepath.Join(r.jobsDir, e.Name()))
+			})
+		}
+	}
+	if entries, err := os.ReadDir(r.syncDir); err == nil {
+		for _, e := range entries {
+			name := e.Name()
+			if name == ".empty-home" || name == "snap-idx" {
 				continue
 			}
-			_ = repo.RemoveTree(filepath.Join(dir, e.Name()))
+			if inst, ok := strings.CutPrefix(name, "run-"); ok && inst != "" {
+				_, _ = repo.WithCleanOwnerLock(tbl, procLockPath(r.stateDir, inst), func() error {
+					return repo.RemoveTree(filepath.Join(r.syncDir, name))
+				})
+				continue
+			}
+			_ = repo.RemoveTree(filepath.Join(r.syncDir, name))
 		}
 	}
 }
@@ -1675,12 +1974,23 @@ func (r *Runner) recoverState(ctx context.Context) {
 		return
 	}
 	for _, st := range states {
+		if !r.acquireOwnedJobLock(st.JobID, false) {
+			continue
+		}
+		cur, exists, err := loadJobState(r.stateDir, st.JobID)
+		if err != nil || !exists {
+			r.releaseOwnedJobLock(st.JobID)
+			continue
+		}
+		st = cur
 		spoolPath, err := jobSpoolPath(r.stateDir, st.JobID)
 		if err != nil {
+			r.releaseOwnedJobLock(st.JobID)
 			continue
 		}
 		spool, _, err := newStepSpool(spoolPath, r.opts.SpoolBytes, r.opts.SpoolSteps)
 		if err != nil {
+			r.releaseOwnedJobLock(st.JobID)
 			continue
 		}
 		if st.PendingEnd != nil {
@@ -1701,6 +2011,7 @@ func (r *Runner) recoverState(ctx context.Context) {
 		if spool.Len() == 0 && len(st.PendingInputsAck) == 0 && (st.Session == "" || st.Session == st.SessionSynced) {
 			spool.Remove()
 			removeJobState(r.stateDir, st.JobID)
+			r.releaseOwnedJobLock(st.JobID)
 		} else {
 			r.mu.Lock()
 			r.orphanFlush[st.JobID] = &pendingEnd{jobID: st.JobID, attempt: st.Attempt, state: st, spool: spool}
@@ -1740,11 +2051,16 @@ func (r *Runner) flushOrphans(ctx context.Context) {
 		if done {
 			pe.spool.Remove()
 			removeJobState(r.stateDir, id)
+			releaseLock := false
 			r.mu.Lock()
 			if r.orphanFlush[id] == pe {
 				delete(r.orphanFlush, id)
+				releaseLock = r.active[id] == nil && r.pendingEnds[id] == nil
 			}
 			r.mu.Unlock()
+			if releaseLock {
+				r.releaseOwnedJobLock(id)
+			}
 		}
 	}
 }
@@ -1805,18 +2121,20 @@ func (r *Runner) flushOrphan(ctx context.Context, st *jobState, spool *stepSpool
 
 func (r *Runner) resolveWorktreeKey(job Job, review bool) string {
 	if job.Repo != nil && job.Issue.ID != "" {
-		r.wtMu.Lock()
-		for _, rec := range r.worktrees {
+		wtMap, err := r.readWorktrees()
+		if err != nil {
+			r.wtMu.Lock()
+			wtMap = maps.Clone(r.worktrees)
+			r.wtMu.Unlock()
+		}
+		for _, rec := range wtMap {
 			if rec.Displaced || rec.isReview() != review {
 				continue
 			}
 			if rec.IssueID == job.Issue.ID && rec.Branch == job.Repo.Branch {
-				key := rec.storageKey()
-				r.wtMu.Unlock()
-				return key
+				return rec.storageKey()
 			}
 		}
-		r.wtMu.Unlock()
 	}
 	branch := ""
 	if job.Repo != nil {
@@ -1826,40 +2144,41 @@ func (r *Runner) resolveWorktreeKey(job Job, review bool) string {
 }
 
 func (r *Runner) recordDisplacedWorktree(wtKey string, disp *repo.DisplacedWorktree, fallbackIssueKey string) {
-	r.wtMu.Lock()
-	defer r.wtMu.Unlock()
-	prev := r.worktrees[wtKey]
-	delete(r.worktrees, wtKey)
-	rec := worktreeRecord{
-		IssueID:         disp.IssueID,
-		IssueKey:        disp.IssueKey,
-		FormerKeys:      slices.Clone(disp.FormerKeys),
-		WorktreeKey:     disp.WorktreeKey,
-		RepoID:          disp.RepoID,
-		RepoName:        disp.RepoName,
-		Branch:          disp.Branch,
-		DefaultBranch:   disp.DefaultBranch,
-		BaseOID:         disp.BaseOID,
-		RemoteOID:       disp.RemoteOID,
-		Review:          disp.ReadOnly,
-		Displaced:       true,
-		FinishedAt:      disp.FinishedAt,
-		UnpushedReason:  disp.Reason,
-		UnpushedBytes:   disp.Bytes,
-		UnpushedCommits: disp.Commits,
-	}
-	if rec.IssueKey == "" {
-		if prev.IssueKey != "" {
-			rec.IssueKey = prev.IssueKey
-		} else {
-			rec.IssueKey = fallbackIssueKey
+	err := r.updateWorktrees(func(list map[string]worktreeRecord) bool {
+		prev := list[wtKey]
+		delete(list, wtKey)
+		rec := worktreeRecord{
+			IssueID:         disp.IssueID,
+			IssueKey:        disp.IssueKey,
+			FormerKeys:      slices.Clone(disp.FormerKeys),
+			WorktreeKey:     disp.WorktreeKey,
+			RepoID:          disp.RepoID,
+			RepoName:        disp.RepoName,
+			Branch:          disp.Branch,
+			DefaultBranch:   disp.DefaultBranch,
+			BaseOID:         disp.BaseOID,
+			RemoteOID:       disp.RemoteOID,
+			Review:          disp.ReadOnly,
+			Displaced:       true,
+			FinishedAt:      disp.FinishedAt,
+			UnpushedReason:  disp.Reason,
+			UnpushedBytes:   disp.Bytes,
+			UnpushedCommits: disp.Commits,
 		}
-	}
-	if rec.FinishedAt == 0 {
-		rec.FinishedAt = r.now().UnixMilli()
-	}
-	r.worktrees[disp.WorktreeKey] = rec
-	if err := saveWorktrees(r.stateDir, r.worktrees); err != nil {
+		if rec.IssueKey == "" {
+			if prev.IssueKey != "" {
+				rec.IssueKey = prev.IssueKey
+			} else {
+				rec.IssueKey = fallbackIssueKey
+			}
+		}
+		if rec.FinishedAt == 0 {
+			rec.FinishedAt = r.now().UnixMilli()
+		}
+		list[disp.WorktreeKey] = rec
+		return true
+	})
+	if err != nil {
 		r.log.Warn("could not save displaced worktree record", "err", err)
 	}
 }
@@ -1869,15 +2188,19 @@ func (r *Runner) dropWorktreeRecord(wtKey string) {
 }
 
 func (r *Runner) dropWorktreeRecordExcept(wtKey, keepSession string) {
-	r.wtMu.Lock()
-	prev, ok := r.worktrees[wtKey]
-	if ok {
-		delete(r.worktrees, wtKey)
-		if err := saveWorktrees(r.stateDir, r.worktrees); err != nil {
-			r.log.Warn("could not save worktree index", "err", err)
+	var prev worktreeRecord
+	var ok bool
+	err := r.updateWorktrees(func(list map[string]worktreeRecord) bool {
+		prev, ok = list[wtKey]
+		if !ok {
+			return false
 		}
+		delete(list, wtKey)
+		return true
+	})
+	if err != nil {
+		r.log.Warn("could not save worktree index", "err", err)
 	}
-	r.wtMu.Unlock()
 	if !ok {
 		return
 	}
@@ -1891,44 +2214,50 @@ func (r *Runner) dropWorktreeRecordExcept(wtKey, keepSession string) {
 
 func (r *Runner) saveWorktreeRecord(rec worktreeRecord) {
 	key := rec.storageKey()
-	r.wtMu.Lock()
-	defer r.wtMu.Unlock()
-	if prev, ok := r.worktrees[key]; ok {
-		sameIdentity := !prev.Displaced &&
-			prev.IssueID == rec.IssueID &&
-			repo.SameRepo(prev.RepoID, prev.RepoName, rec.RepoID, rec.RepoName) &&
-			prev.Branch == rec.Branch
-		if sameIdentity {
-			if rec.BaseOID == "" {
-				rec.BaseOID = prev.BaseOID
-			}
-			if rec.RemoteOID == "" {
-				rec.RemoteOID = prev.RemoteOID
-			}
-			if rec.ProjectID == "" {
-				rec.ProjectID = prev.ProjectID
-			}
-			for _, tr := range prev.Transcripts {
-				if !slices.Contains(rec.Transcripts, tr) {
-					rec.Transcripts = append(rec.Transcripts, tr)
+	err := r.updateWorktrees(func(list map[string]worktreeRecord) bool {
+		if prev, ok := list[key]; ok {
+			sameIdentity := !prev.Displaced &&
+				prev.IssueID == rec.IssueID &&
+				repo.SameRepo(prev.RepoID, prev.RepoName, rec.RepoID, rec.RepoName) &&
+				prev.Branch == rec.Branch
+			if sameIdentity {
+				if rec.BaseOID == "" {
+					rec.BaseOID = prev.BaseOID
+				}
+				if rec.RemoteOID == "" {
+					rec.RemoteOID = prev.RemoteOID
+				}
+				if rec.ProjectID == "" {
+					rec.ProjectID = prev.ProjectID
+				}
+				for _, tr := range prev.Transcripts {
+					if !slices.Contains(rec.Transcripts, tr) {
+						rec.Transcripts = append(rec.Transcripts, tr)
+					}
+				}
+				if rec.MergeSecondParent == "" && len(rec.ConflictFiles) == 0 {
+					rec.MergeSecondParent = prev.MergeSecondParent
+					rec.ConflictFiles = slices.Clone(prev.ConflictFiles)
 				}
 			}
-			if rec.MergeSecondParent == "" && len(rec.ConflictFiles) == 0 {
-				rec.MergeSecondParent = prev.MergeSecondParent
-				rec.ConflictFiles = slices.Clone(prev.ConflictFiles)
-			}
 		}
-	}
-	r.worktrees[key] = rec
-	if err := saveWorktrees(r.stateDir, r.worktrees); err != nil {
+		list[key] = rec
+		return true
+	})
+	if err != nil {
 		r.log.Warn("could not save worktree index", "err", err)
 	}
 }
 
 func (r *Runner) hasWorktreeRecord(wtKey string) bool {
-	r.wtMu.Lock()
-	defer r.wtMu.Unlock()
-	_, ok := r.worktrees[wtKey]
+	wtMap, err := r.readWorktrees()
+	if err != nil {
+		r.wtMu.Lock()
+		defer r.wtMu.Unlock()
+		_, ok := r.worktrees[wtKey]
+		return ok
+	}
+	_, ok := wtMap[wtKey]
 	return ok
 }
 
@@ -1945,9 +2274,13 @@ func (r *Runner) removeTranscripts(rec worktreeRecord) {
 }
 
 func (r *Runner) worktreeConflicts(wtKey string) (string, []string) {
-	r.wtMu.Lock()
-	defer r.wtMu.Unlock()
-	rec, ok := r.worktrees[wtKey]
+	wtMap, err := r.readWorktrees()
+	if err != nil {
+		r.wtMu.Lock()
+		wtMap = maps.Clone(r.worktrees)
+		r.wtMu.Unlock()
+	}
+	rec, ok := wtMap[wtKey]
 	if !ok {
 		return "", nil
 	}
@@ -1955,39 +2288,41 @@ func (r *Runner) worktreeConflicts(wtKey string) (string, []string) {
 }
 
 func (r *Runner) setWorktreeConflicts(wtKey string, job Job, secondParent string, files []string) {
-	r.wtMu.Lock()
-	defer r.wtMu.Unlock()
-	rec := r.worktrees[wtKey]
-	rec.IssueID = job.Issue.ID
-	rec.IssueKey = job.Issue.Key
-	rec.FormerKeys = slices.Clone(job.Issue.FormerKeys)
-	rec.WorktreeKey = wtKey
-	if job.Repo != nil {
-		rec.RepoID = repo.RepoIdentity(job.Repo.GitHubID, job.Repo.Name)
-		rec.RepoName = job.Repo.Name
-		rec.Branch = job.Repo.Branch
-		rec.DefaultBranch = job.Repo.DefaultBranch
-	}
-	rec.LastJobID = job.ID
-	rec.MergeSecondParent = secondParent
-	rec.ConflictFiles = slices.Clone(files)
-	r.worktrees[wtKey] = rec
-	if err := saveWorktrees(r.stateDir, r.worktrees); err != nil {
+	err := r.updateWorktrees(func(list map[string]worktreeRecord) bool {
+		rec := list[wtKey]
+		rec.IssueID = job.Issue.ID
+		rec.IssueKey = job.Issue.Key
+		rec.FormerKeys = slices.Clone(job.Issue.FormerKeys)
+		rec.WorktreeKey = wtKey
+		if job.Repo != nil {
+			rec.RepoID = repo.RepoIdentity(job.Repo.GitHubID, job.Repo.Name)
+			rec.RepoName = job.Repo.Name
+			rec.Branch = job.Repo.Branch
+			rec.DefaultBranch = job.Repo.DefaultBranch
+		}
+		rec.LastJobID = job.ID
+		rec.MergeSecondParent = secondParent
+		rec.ConflictFiles = slices.Clone(files)
+		list[wtKey] = rec
+		return true
+	})
+	if err != nil {
 		r.log.Warn("could not save worktree index", "err", err)
 	}
 }
 
 func (r *Runner) clearWorktreeConflicts(issueKey string) {
-	r.wtMu.Lock()
-	defer r.wtMu.Unlock()
-	rec, ok := r.worktrees[issueKey]
-	if !ok || (rec.MergeSecondParent == "" && len(rec.ConflictFiles) == 0) {
-		return
-	}
-	rec.MergeSecondParent = ""
-	rec.ConflictFiles = nil
-	r.worktrees[issueKey] = rec
-	if err := saveWorktrees(r.stateDir, r.worktrees); err != nil {
+	err := r.updateWorktrees(func(list map[string]worktreeRecord) bool {
+		rec, ok := list[issueKey]
+		if !ok || (rec.MergeSecondParent == "" && len(rec.ConflictFiles) == 0) {
+			return false
+		}
+		rec.MergeSecondParent = ""
+		rec.ConflictFiles = nil
+		list[issueKey] = rec
+		return true
+	})
+	if err != nil {
 		r.log.Warn("could not save worktree index", "err", err)
 	}
 }
@@ -2035,15 +2370,17 @@ func (r *Runner) gcIdleRepos(ctx context.Context) {
 	if err != nil || len(repos) == 0 {
 		return
 	}
+	tbl := ownerTableLockPath(r.stateDir)
 	nowMS := r.now().UnixMilli()
 	cutoff := nowMS - repoGCInterval.Milliseconds()
-	changed := false
 	for _, name := range repos {
 		if ctx.Err() != nil {
 			break
 		}
+		curGC := readRepoGCStateLocked(r.stateDir)
 		r.repoGCMu.Lock()
-		last := r.repoGC[name]
+		r.repoGC = maps.Clone(curGC)
+		last := curGC[name]
 		r.repoGCMu.Unlock()
 		if last > 0 && last > cutoff {
 			continue
@@ -2051,27 +2388,37 @@ func (r *Runner) gcIdleRepos(ctx context.Context) {
 		if r.isRepoInUse(name) {
 			continue
 		}
-		ran, err := r.repo.GCBareRepo(ctx, name)
+		var (
+			ran   bool
+			gcErr error
+		)
+		busy, lockErr := repo.WithCleanOwnerLock(tbl, repoUseLockPath(r.stateDir, name), func() error {
+			ran, gcErr = r.repo.GCBareRepo(ctx, name)
+			return nil
+		})
 		if ctx.Err() != nil {
 			break
 		}
-		if err != nil {
-			r.log.Warn("git gc failed for bare repository", "repo", name, "err", err)
+		if lockErr != nil || busy {
+			continue
+		}
+		if gcErr != nil {
+			r.log.Warn("git gc failed for bare repository", "repo", name, "err", gcErr)
 		}
 		// A failure also waits for the next day, else every end of a job would try again.
-		if ran || err != nil {
-			r.repoGCMu.Lock()
-			r.repoGC[name] = r.now().UnixMilli()
-			changed = true
-			r.repoGCMu.Unlock()
-		}
-	}
-	if changed {
-		r.repoGCMu.Lock()
-		err := saveRepoGCState(r.stateDir, r.repoGC)
-		r.repoGCMu.Unlock()
-		if err != nil {
-			r.log.Warn("could not save repo gc state", "err", err)
+		if ran || gcErr != nil {
+			ts := r.now().UnixMilli()
+			updated, err := updateRepoGCState(r.stateDir, func(st map[string]int64) bool {
+				st[name] = ts
+				return true
+			})
+			if err != nil {
+				r.log.Warn("could not save repo gc state", "err", err)
+			} else {
+				r.repoGCMu.Lock()
+				r.repoGC = maps.Clone(updated)
+				r.repoGCMu.Unlock()
+			}
 		}
 	}
 }
@@ -2110,7 +2457,19 @@ func (r *Runner) pruneCodexPackages() {
 		keepDirs[dir] = true
 	}
 	r.mu.Unlock()
-	if removed := pruneOldCodexVersions(shareDir, binDir, keepDirs); len(removed) > 0 {
+	pendingLock, ok, err := repo.TryLockFile(codexPendingLockPath(r.stateDir))
+	if err != nil || !ok {
+		return
+	}
+	defer pendingLock.Unlock()
+	guard := func(dir string) func() {
+		fl, ok, err := repo.TryLockFile(codexLockPath(r.stateDir, dir))
+		if err != nil || !ok {
+			return nil
+		}
+		return fl.Unlock
+	}
+	if removed := pruneOldCodexVersionsWithGuard(shareDir, binDir, keepDirs, guard); len(removed) > 0 {
 		r.log.Info("removed old codex packages", "count", len(removed))
 	}
 }
@@ -2135,22 +2494,61 @@ func (r *Runner) tryBeginClean(issueKey string) (chan struct{}, bool) {
 
 func (r *Runner) tryBeginCleanFor(issueLockKey, wtKey string) (chan struct{}, bool) {
 	r.wtMu.Lock()
-	defer r.wtMu.Unlock()
 	if issueLockKey != "" && r.inUseIssues[issueLockKey] != "" {
+		r.wtMu.Unlock()
 		return nil, false
 	}
 	if wtKey != "" && r.inUseWorktrees[wtKey] != "" {
+		r.wtMu.Unlock()
 		return nil, false
 	}
 	if _, already := r.cleaningIssues[wtKey]; already {
+		r.wtMu.Unlock()
 		return nil, false
 	}
 	done := make(chan struct{})
 	r.cleaningIssues[wtKey] = done
+	r.wtMu.Unlock()
+
+	tbl := ownerTableLockPath(r.stateDir)
+	var pair cleanLockPair
+	if issueLockKey != "" {
+		fl, ok, err := repo.AcquireOwnerLock(tbl, issueLockPath(r.stateDir, issueLockKey), false)
+		if err != nil || !ok {
+			r.endClean(wtKey, done)
+			return nil, false
+		}
+		pair.issue = fl
+	}
+	if wtKey != "" {
+		fl, ok, err := repo.AcquireOwnerLock(tbl, wtLockPath(r.stateDir, wtKey), false)
+		if err != nil || !ok {
+			if pair.issue != nil {
+				repo.ReleaseOwnerLock(tbl, pair.issue)
+			}
+			r.endClean(wtKey, done)
+			return nil, false
+		}
+		pair.wt = fl
+	}
+	r.ownerMu.Lock()
+	r.cleanLocks[wtKey] = pair
+	r.ownerMu.Unlock()
 	return done, true
 }
 
 func (r *Runner) endClean(issueKey string, done chan struct{}) {
+	r.ownerMu.Lock()
+	pair := r.cleanLocks[issueKey]
+	delete(r.cleanLocks, issueKey)
+	r.ownerMu.Unlock()
+	tbl := ownerTableLockPath(r.stateDir)
+	if pair.wt != nil {
+		repo.ReleaseOwnerLock(tbl, pair.wt)
+	}
+	if pair.issue != nil {
+		repo.ReleaseOwnerLock(tbl, pair.issue)
+	}
 	r.wtMu.Lock()
 	if r.cleaningIssues[issueKey] == done {
 		delete(r.cleaningIssues, issueKey)
@@ -2177,16 +2575,19 @@ func (r *Runner) cleanupWorktreesTo(ctx context.Context, forceLimit bool, limitB
 	cutoff := now.Add(-maxAge).UnixMilli()
 	copyCutoff := now.Add(-copyMaxAge).UnixMilli()
 
-	r.wtMu.Lock()
-	snapshot := make([]worktreeRecord, 0, len(r.worktrees))
-	for _, rec := range r.worktrees {
+	wtMap, err := r.readWorktrees()
+	if err != nil {
+		r.wtMu.Lock()
+		wtMap = maps.Clone(r.worktrees)
+		r.wtMu.Unlock()
+	}
+	snapshot := make([]worktreeRecord, 0, len(wtMap))
+	for _, rec := range wtMap {
 		if rec.FinishedAt != 0 {
 			snapshot = append(snapshot, rec)
 		}
 	}
-	r.wtMu.Unlock()
 
-	changed := false
 	removedKeys := make(map[string]bool)
 
 	removeRec := func(rec worktreeRecord) (bool, int64, string, error) {
@@ -2205,6 +2606,36 @@ func (r *Runner) cleanupWorktreesTo(ctx context.Context, forceLimit bool, limitB
 		return r.repo.RemoveWorktreeAtFor(ctx, rec.RepoName, rec.IssueID, rec.IssueKey, rec.storageKey(), rec.Branch, rec.DefaultBranch, rec.BaseOID, rec.RemoteOID, rec.FormerKeys)
 	}
 
+	deleteRecord := func(key string) {
+		if err := r.updateWorktrees(func(list map[string]worktreeRecord) bool {
+			if _, ok := list[key]; !ok {
+				return false
+			}
+			delete(list, key)
+			return true
+		}); err != nil {
+			r.log.Warn("could not save worktree index", "err", err)
+		}
+	}
+	updateUnpushed := func(key, reason string, size int64, commits int) {
+		if err := r.updateWorktrees(func(list map[string]worktreeRecord) bool {
+			cur, exists := list[key]
+			if !exists {
+				return false
+			}
+			if cur.UnpushedReason == reason && cur.UnpushedBytes == size && cur.UnpushedCommits == commits {
+				return false
+			}
+			cur.UnpushedReason = reason
+			cur.UnpushedBytes = size
+			cur.UnpushedCommits = commits
+			list[key] = cur
+			return true
+		}); err != nil {
+			r.log.Warn("could not save worktree index", "err", err)
+		}
+	}
+
 	// Pass 1: remove finished worktrees older than WorktreeDays.
 	for _, rec := range snapshot {
 		if rec.FinishedAt > cutoff {
@@ -2218,17 +2649,14 @@ func (r *Runner) cleanupWorktreesTo(ctx context.Context, forceLimit bool, limitB
 		removed, _, reason, err := removeRec(rec)
 		if removed {
 			r.removeTranscripts(rec)
-		}
-		r.endClean(key, done)
-		if removed {
 			if !rec.isReview() {
 				r.builds.removeWorkCopy(ctx, key)
 			}
-			r.wtMu.Lock()
-			delete(r.worktrees, key)
-			r.wtMu.Unlock()
+			deleteRecord(key)
 			removedKeys[key] = true
-			changed = true
+		}
+		r.endClean(key, done)
+		if removed {
 			continue
 		}
 		if reason != "" {
@@ -2243,15 +2671,7 @@ func (r *Runner) cleanupWorktreesTo(ctx context.Context, forceLimit bool, limitB
 			}
 			commits := r.repo.CountUnpushedCommitsFor(ctx, rec.RepoName, rec.IssueID, rec.IssueKey, rec.Branch, rec.DefaultBranch, rec.BaseOID, rec.RemoteOID, rec.FormerKeys)
 			if reason != rec.UnpushedReason || size != rec.UnpushedBytes || commits != rec.UnpushedCommits {
-				r.wtMu.Lock()
-				if cur, exists := r.worktrees[key]; exists {
-					cur.UnpushedReason = reason
-					cur.UnpushedBytes = size
-					cur.UnpushedCommits = commits
-					r.worktrees[key] = cur
-					changed = true
-				}
-				r.wtMu.Unlock()
+				updateUnpushed(key, reason, size, commits)
 			}
 			if reason != rec.UnpushedReason {
 				r.log.Warn("keeping worktree with unsaved work", "issue", key, "reason", reason, "bytes", size, "err", err)
@@ -2288,17 +2708,14 @@ func (r *Runner) cleanupWorktreesTo(ctx context.Context, forceLimit bool, limitB
 			removed, freed, reason, rmErr := removeRec(rec)
 			if removed {
 				r.removeTranscripts(rec)
-			}
-			r.endClean(key, done)
-			if removed {
 				if !rec.isReview() {
 					r.builds.removeWorkCopy(ctx, key)
 				}
-				r.wtMu.Lock()
-				delete(r.worktrees, key)
-				r.wtMu.Unlock()
+				deleteRecord(key)
 				size = max(0, size-freed)
-				changed = true
+			}
+			r.endClean(key, done)
+			if removed {
 				continue
 			}
 			if reason != "" {
@@ -2313,15 +2730,7 @@ func (r *Runner) cleanupWorktreesTo(ctx context.Context, forceLimit bool, limitB
 				}
 				commits := r.repo.CountUnpushedCommitsFor(ctx, rec.RepoName, rec.IssueID, rec.IssueKey, rec.Branch, rec.DefaultBranch, rec.BaseOID, rec.RemoteOID, rec.FormerKeys)
 				if reason != rec.UnpushedReason || szBytes != rec.UnpushedBytes || commits != rec.UnpushedCommits {
-					r.wtMu.Lock()
-					if cur, exists := r.worktrees[key]; exists {
-						cur.UnpushedReason = reason
-						cur.UnpushedBytes = szBytes
-						cur.UnpushedCommits = commits
-						r.worktrees[key] = cur
-						changed = true
-					}
-					r.wtMu.Unlock()
+					updateUnpushed(key, reason, szBytes, commits)
 				}
 				if reason != rec.UnpushedReason {
 					r.log.Warn("keeping worktree with unsaved work", "issue", key, "reason", reason, "bytes", szBytes, "err", rmErr)
@@ -2336,15 +2745,6 @@ func (r *Runner) cleanupWorktreesTo(ctx context.Context, forceLimit bool, limitB
 	}
 
 	r.cleanupSessions(ctx, cutoff, &size, limitBytes)
-
-	if changed {
-		r.wtMu.Lock()
-		err := saveWorktrees(r.stateDir, r.worktrees)
-		r.wtMu.Unlock()
-		if err != nil {
-			r.log.Warn("could not save worktree index", "err", err)
-		}
-	}
 }
 
 // cleanupSessions removes per-project program session folders under state/sessions
@@ -2364,8 +2764,10 @@ func (r *Runner) cleanupSessions(ctx context.Context, cutoffMS int64, size *int6
 	}
 	r.mu.Unlock()
 
+	tbl := ownerTableLockPath(r.stateDir)
 	type sessCandidate struct {
 		path      string
+		projName  string
 		projPath  string
 		newestMS  int64
 		sizeBytes int64
@@ -2379,34 +2781,39 @@ func (r *Runner) cleanupSessions(ctx context.Context, cutoffMS int64, size *int6
 		if !pe.IsDir() || activeProjects[pe.Name()] {
 			continue
 		}
-		projPath := filepath.Join(root, pe.Name())
-		progEntries, err := os.ReadDir(projPath)
-		if err != nil {
-			continue
-		}
-		for _, pge := range progEntries {
-			if !pge.IsDir() {
-				continue
+		projName := pe.Name()
+		projPath := filepath.Join(root, projName)
+		_, _ = repo.WithCleanOwnerLock(tbl, projLockPath(r.stateDir, projName), func() error {
+			progEntries, err := os.ReadDir(projPath)
+			if err != nil {
+				return nil
 			}
-			pPath := filepath.Join(projPath, pge.Name())
-			newestMS, bytes := dirNewestMtimeAndSize(pPath)
-			if newestMS > 0 && newestMS <= cutoffMS {
-				if repo.RemoveTree(pPath) == nil {
-					if size != nil && *size >= 0 {
-						*size = max(0, *size-bytes)
-					}
-					freedAny = true
+			for _, pge := range progEntries {
+				if !pge.IsDir() {
+					continue
 				}
-				continue
+				pPath := filepath.Join(projPath, pge.Name())
+				newestMS, bytes := dirNewestMtimeAndSize(pPath)
+				if newestMS > 0 && newestMS <= cutoffMS {
+					if repo.RemoveTree(pPath) == nil {
+						if size != nil && *size >= 0 {
+							*size = max(0, *size-bytes)
+						}
+						freedAny = true
+					}
+					continue
+				}
+				remaining = append(remaining, sessCandidate{
+					path:      pPath,
+					projName:  projName,
+					projPath:  projPath,
+					newestMS:  newestMS,
+					sizeBytes: bytes,
+				})
 			}
-			remaining = append(remaining, sessCandidate{
-				path:      pPath,
-				projPath:  projPath,
-				newestMS:  newestMS,
-				sizeBytes: bytes,
-			})
-		}
-		_ = os.Remove(projPath) // Removes project dir only if now empty.
+			_ = os.Remove(projPath) // Removes project dir only if now empty.
+			return nil
+		})
 	}
 
 	if size != nil && limitBytes > 0 && *size >= limitBytes {
@@ -2417,11 +2824,14 @@ func (r *Runner) cleanupSessions(ctx context.Context, cutoffMS int64, size *int6
 			if *size < limitBytes || ctx.Err() != nil {
 				break
 			}
-			if repo.RemoveTree(c.path) == nil {
-				*size = max(0, *size-c.sizeBytes)
-				freedAny = true
-				_ = os.Remove(c.projPath)
-			}
+			_, _ = repo.WithCleanOwnerLock(tbl, projLockPath(r.stateDir, c.projName), func() error {
+				if repo.RemoveTree(c.path) == nil {
+					*size = max(0, *size-c.sizeBytes)
+					freedAny = true
+					_ = os.Remove(c.projPath)
+				}
+				return nil
+			})
 		}
 	}
 	if freedAny && size != nil {
