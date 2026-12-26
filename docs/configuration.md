@@ -34,7 +34,7 @@ and similar choices, such as the daily look for a
 | `KURA_BACKUP_S3_ENDPOINT`, `KURA_BACKUP_S3_BUCKET` | empty, meaning none | URL and private bucket of an S3-compatible storage for [nightly backups](install.md#backups-in-a-bucket), besides or instead of the folder |
 | `KURA_BACKUP_S3_ACCESS_KEY_ID`, `KURA_BACKUP_S3_SECRET_ACCESS_KEY` | empty | Access to that bucket, needed with it |
 | `KURA_BACKUP_S3_REGION`, `KURA_BACKUP_S3_PREFIX`, `KURA_BACKUP_S3_PATH_STYLE` | empty | Same meaning as the `KURA_S3_` settings |
-| `KURA_VERSION` | `2.4.0` | Compose only: the version to run |
+| `KURA_VERSION` | `2.4.1` | Compose only: the version to run |
 
 When neither `GOMEMLIMIT` nor `GOGC` is set, `kura serve` adjusts Go's soft memory limit after each garbage collection to `max(30 MiB, non-heap runtime memory + 1.6 * live heap)`; setting either variable leaves Go's runtime tuning unchanged.
 
