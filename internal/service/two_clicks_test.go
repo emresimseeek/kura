@@ -66,8 +66,9 @@ func TestReassignedAssignedJobCanceled(t *testing.T) {
 			must(e.UpdateIssue(ctx, e.owner, is.ID, IssueInput{AssigneeID: &f.bot.UserID}))(t)
 			j1ID := f.jobID(is.ID)
 
-			// Simulate a concurrent reassignment committed just before handoffJob acquires the issue lock.
-			e.sql(`UPDATE issues SET assignee_id = ? WHERE id = ?`, ada.UserID, is.ID)
+			// The job is queued again after the reassignment, as when the runner stops at that moment.
+			must(e.UpdateIssue(ctx, e.owner, is.ID, IssueInput{AssigneeID: &ada.UserID}))(t)
+			e.sql(`UPDATE agent_jobs SET state = 'queued', detail = '', ended_at = NULL WHERE id = ?`, j1ID)
 
 			poll := f.poll("inst-reassign-2", nil, 2)
 			if len(poll.Jobs) != 0 {
@@ -89,8 +90,8 @@ func TestReassignedAssignedJobCanceled(t *testing.T) {
 			must(e.UpdateIssue(ctx, e.owner, is.ID, IssueInput{AssigneeID: &f.bot.UserID}))(t)
 			j1ID := f.jobID(is.ID)
 
-			e.sql(`UPDATE agent_jobs SET reason = 'answered' WHERE id = ?`, j1ID)
-			e.sql(`UPDATE issues SET assignee_id = ? WHERE id = ?`, ada.UserID, is.ID)
+			must(e.UpdateIssue(ctx, e.owner, is.ID, IssueInput{AssigneeID: &ada.UserID}))(t)
+			e.sql(`UPDATE agent_jobs SET state = 'queued', reason = 'answered', detail = '', ended_at = NULL WHERE id = ?`, j1ID)
 
 			poll := f.poll("inst-reassign-3", nil, 2)
 			if len(poll.Jobs) != 0 {
