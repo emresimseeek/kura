@@ -812,4 +812,8 @@ export const settings = {
   "connect.hookOpencodeNote":
     "Installs a local plugin that tells an idle session when a question or an answer waits for you (not yet tried live).",
   "connect.hookWindowsBashNote": "On Windows, run this command in Git Bash.",
+  "connect.wakeRepoHintBefore":
+    "A folder without a repository, or with one that no project lists, is not woken; add it under",
+  "connect.wakeRepoHintLink": "Project settings → Code",
+  "connect.wakeRepoHintAfter": ".",
 } as const;

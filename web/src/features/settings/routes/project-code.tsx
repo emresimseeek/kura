@@ -12,8 +12,11 @@ import {
 } from "lucide-react";
 import { type ReactNode, useState } from "react";
 import {
+  useAddProjectRepoAddress,
+  useDeleteProjectRepoAddress,
   useDisconnectRepo,
   useGitAccounts,
+  useProjectRepoAddresses,
   useProjectRepos,
   useReadRepo,
   useUpdateRepo,
@@ -23,6 +26,7 @@ import type { ProjectRepo, ReleaseSource, RepoChange } from "@/api/types";
 import { canManageWorkspace } from "@/api/workspaces";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { EmptyState } from "@/components/empty-state";
+import { IconButton } from "@/components/icon-button";
 import { Section } from "@/components/layout";
 import { RelativeTime } from "@/components/relative-time";
 import { RowMenu } from "@/components/row-menu";
@@ -30,8 +34,10 @@ import { TextField } from "@/components/text-field";
 import { Button } from "@/components/ui/button";
 import { DropdownMenuItem, DropdownMenuSeparator } from "@/components/ui/dropdown-menu";
 import { FieldGroup } from "@/components/ui/field";
+import { Input } from "@/components/ui/input";
 import { useProject, useWorkspace } from "@/features/shell";
 import { t, translateDetail } from "@/i18n";
+import { errorMessage } from "@/lib/errors";
 import { formatRelative } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { Form, Modal, SelectField, SwitchRow } from "../components/form";
@@ -125,7 +131,109 @@ export default function ProjectCodeRoute() {
           onDone={() => setChoosing(false)}
         />
       </Modal>
+      <RepoAddressesSection projectId={project.id} manage={manage} />
     </SettingsPage>
+  );
+}
+
+/** Repository addresses (owner/name or URL on any host) used by wake hooks without GitHub. */
+function RepoAddressesSection({ projectId, manage }: { projectId: string; manage: boolean }) {
+  const query = useProjectRepoAddresses(projectId);
+  const addAddress = useAddProjectRepoAddress(projectId);
+  const deleteAddress = useDeleteProjectRepoAddress(projectId);
+  const [address, setAddress] = useState("");
+  const [error, setError] = useState<string | null>(null);
+
+  const handleAdd = async (event: React.FormEvent) => {
+    event.preventDefault();
+    const clean = address.trim();
+    if (!clean) return;
+    setError(null);
+    try {
+      await addAddress.mutateAsync(clean);
+      setAddress("");
+    } catch (err) {
+      setError(errorMessage(err));
+    }
+  };
+
+  const handleRemove = async (id: string) => {
+    setError(null);
+    try {
+      await deleteAddress.mutateAsync(id);
+    } catch (err) {
+      setError(errorMessage(err));
+    }
+  };
+
+  return (
+    <Section title={t("git.addresses.title")} description={t("git.addresses.hint")}>
+      <div className="grid gap-3">
+        {manage && (
+          <form
+            onSubmit={(event) => void handleAdd(event)}
+            className="flex flex-wrap items-start gap-2"
+          >
+            <Input
+              value={address}
+              onChange={(event) => setAddress(event.target.value)}
+              placeholder={t("git.addresses.placeholder")}
+              aria-label={t("git.addresses.label")}
+              maxLength={300}
+              autoComplete="off"
+              autoCapitalize="none"
+              spellCheck={false}
+              className="h-9 min-w-[200px] max-w-md flex-1 font-mono text-[12.5px]"
+            />
+            <Button
+              type="submit"
+              variant="outline"
+              size="sm"
+              className="h-9"
+              pending={addAddress.isPending}
+              disabled={!address.trim()}
+            >
+              <Plus aria-hidden="true" />
+              {t("git.addresses.add")}
+            </Button>
+          </form>
+        )}
+
+        {error && (
+          <p role="alert" className="text-destructive text-xs">
+            {error}
+          </p>
+        )}
+
+        {query.isError ? (
+          <p role="alert" className="text-destructive text-xs">
+            {errorMessage(query.error)}
+          </p>
+        ) : query.isPending ? null : query.data.length === 0 ? (
+          <p className="text-muted-foreground text-[13px]">{t("git.addresses.empty")}</p>
+        ) : (
+          <ul className="divide-y border-t">
+            {query.data.map((item) => (
+              <li key={item.id} className="flex min-h-10 items-center gap-3 py-1.5 text-[13px]">
+                <code className="min-w-0 flex-1 break-all font-mono text-[12.5px]">
+                  {item.address}
+                </code>
+                {manage && (
+                  <IconButton
+                    label={t("git.addresses.remove", { address: item.address })}
+                    edge="end"
+                    disabled={deleteAddress.isPending}
+                    onClick={() => void handleRemove(item.id)}
+                  >
+                    <Trash2 aria-hidden="true" />
+                  </IconButton>
+                )}
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+    </Section>
   );
 }
 
