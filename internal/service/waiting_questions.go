@@ -59,7 +59,8 @@ func (w *waitingQuestions) dropOwners(userIDs ...string) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	for _, entry := range w.keys {
-		if want[entry.ownerID] {
+		// During its first read the owner of a key is not known yet.
+		if entry.ownerID == "" || want[entry.ownerID] {
 			entry.gen++
 			entry.checkedAt = time.Time{}
 			entry.items = nil
@@ -343,14 +344,23 @@ func (s *Service) waitingQuestionsFor(ctx context.Context, a Actor) ([]waitingQu
 	f.add("p.archived_at IS NULL AND i.resolved_at IS NULL AND i.archived_at IS NULL AND i.deleted_at IS NULL")
 	f.add("x.id IS NOT NULL")
 	f.add("x.kind IN ('question', 'plan')")
-	f.add(needsToValid + " OR x.for_person")
-	f.add(needsCaller, ownerID, ownerID, ownerID, ownerID, ownerID)
+	f.add(needsToValid + " OR x.for_person OR x.waits_for_asker")
+	f.add(needsCaller, ownerID, ownerID, ownerID, ownerID, ownerID, ownerID)
 	var out []waitingQuestion
 	if err := q.Select(ctx, &out, `SELECT x.id, x.kind, p.key || '-' || i.number AS issue_key
 		FROM issues i `+needJoins+`
 		WHERE `+f.String()+`
 		ORDER BY CASE x.kind WHEN 'question' THEN 0 ELSE 1 END, x.created_at, i.rank, i.id, x.id`, f.args...); err != nil {
 		return nil, ownerID, err
+	}
+	loose, err := looseQuestions(ctx, q, ownerID, visible)
+	if err != nil {
+		return nil, ownerID, err
+	}
+	for _, l := range loose {
+		if l.IssueKey != nil {
+			out = append(out, waitingQuestion{ID: l.ID, Kind: kindQuestion, Key: *l.IssueKey})
+		}
 	}
 	return out, ownerID, nil
 }

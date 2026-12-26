@@ -155,7 +155,7 @@ type part struct {
 // the rest share what is left. What was asked for alone gets most of it.
 func (t *taskDetail) fit(limit int, wanted []string) {
 	base, all := *t, *t
-	base.Description, base.Handover, base.Handovers, base.Question, base.Plan, base.Comments, base.Blockers, base.Pages, base.Code = "", nil, nil, nil, nil, nil, nil, nil, nil
+	base.Description, base.Handover, base.Handovers, base.Question, base.OpenQuestions, base.Plan, base.Comments, base.Blockers, base.Pages, base.Code = "", nil, nil, nil, nil, nil, nil, nil, nil, nil
 	base.Children, base.Relations, base.URLs, base.Files, base.Fields = nil, nil, nil, nil, nil
 
 	const whole = "get_task without include has all"
@@ -197,6 +197,10 @@ func (t *taskDetail) fit(limit int, wanted []string) {
 		"urls": {listSize(all.URLs), func(room int) string {
 			t.URLs = keep(t.URLs, room, nil)
 			return fmt.Sprintf("urls: %d of %d. %s", len(t.URLs), len(all.URLs), whole)
+		}},
+		"open_questions": {listSize(all.OpenQuestions), func(room int) string {
+			t.OpenQuestions = keep(t.OpenQuestions, room, func(x *question) *string { return &x.Question })
+			return fmt.Sprintf("open_questions: %d of %d, long ones only begin here. get_task with question_id reads one", len(t.OpenQuestions), len(all.OpenQuestions))
 		}},
 		"files": {listSize(all.Files), func(room int) string {
 			t.Files = keep(t.Files, room, nil)

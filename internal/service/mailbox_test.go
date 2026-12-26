@@ -211,6 +211,9 @@ func TestMultipleNonHoldingQuestionsAndCloseReasons(t *testing.T) {
 			t.Fatalf("issue state changed by non-holding questions: %s %v", deref(detail.AgentState), detail.OpenQuestion)
 		}
 		e.needsAre(bob)
+		if n := must(e.NeedsYou(ctx, bob, e.ws.ID))(t); len(n.Questions) != 2 || n.Total != 2 {
+			t.Fatalf("bob does not see the two questions for him: %+v", n)
+		}
 		e.needsAre(e.owner)
 		rep := must(e.Report(ctx, e.owner, e.ws.ID, ReportQuery{Since: store.Now() - 3600_000}))(t)
 		for _, p := range rep.Projects {
@@ -285,7 +288,8 @@ func TestAskBackLimitAndNoMail(t *testing.T) {
 				}
 			} else {
 				e.refused(skip(e.AnswerOrAskBackAsAgent(ctx, bobProg, "", x.ID, "Out of turn", false, "", true)), "forbidden")
-				x = must(e.AnswerOrAskBackAsAgent(ctx, aliceProg, "", x.ID, "Alice reply", false, "", true))(t)
+				// The reply of the asker turns the question round, whatever it says.
+				x = must(e.AnswerOrAskBackAsAgent(ctx, aliceProg, "", x.ID, "Alice reply", false, "", i%4 == 1))(t)
 				if x.WaitsForAsker || x.State != "open" {
 					t.Fatalf("turn %d: expected waits_for_asker=false, got %+v", i, x)
 				}
@@ -303,12 +307,101 @@ func TestAskBackLimitAndNoMail(t *testing.T) {
 		if !x.WaitsForAsker || len(x.Texts) != maxAgentQuestionTexts+1 {
 			t.Fatalf("human ask-back failed: %+v", x)
 		}
-		x = must(e.AnswerOrAskBack(ctx, alice, x.ID, "Human final", false))(t)
+		x = must(e.AnswerOrAskBack(ctx, alice, x.ID, "Human reply", false))(t)
+		if x.State != "open" || x.WaitsForAsker || len(x.Texts) != maxAgentQuestionTexts+2 {
+			t.Fatalf("the reply of the asker's owner did not turn the question round: %+v", x)
+		}
+		x = must(e.AnswerOrAskBack(ctx, bob, x.ID, "Human final", false))(t)
 		if x.State != "answered" || deref(x.Answer) != "Human final" {
 			t.Fatalf("human final answer failed: %+v", x)
 		}
 		if e.count(`SELECT COUNT(*) FROM notification_mails`) != 0 || len(e.mails()) != 0 {
 			t.Fatalf("expected zero mail for ask-back and standalone questions")
+		}
+	})
+}
+
+// Who asked back does not wait for itself: the question waits for the side that asked.
+func TestAskedBackWaitsForAsker(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		alice, bob := e.join("Alice", "member"), e.join("Bob", "member")
+		holder, aliceProg, aliceOther, bobProg := e.agent(e.owner, "Holder"), e.agent(alice, "AliceProg"), e.agent(alice, "AliceOther"), e.agent(bob, "BobProg")
+		is := e.issue("Shared work", IssueInput{StatusID: ptr(e.p.status("Todo"))})
+		must(e.ClaimIssue(ctx, holder, is.ID, ClaimInput{}))(t)
+
+		waits := func(who string, a, prog Actor, want ...string) {
+			t.Helper()
+			n := must(e.NeedsYou(ctx, a, e.ws.ID))(t)
+			var got []string
+			for _, x := range n.Questions {
+				got = append(got, x.ID)
+				if (x.IssueID != nil) != (x.IssueKey == is.Key && x.IssueTitle == "Shared work") {
+					t.Errorf("%s: a question names the wrong issue: %+v", who, x)
+				}
+			}
+			if !slices.Equal(got, want) || n.Total != len(want) {
+				t.Errorf("%s: questions %v, total %d, want %v", who, got, n.Total, want)
+			}
+			key := e.key(a, prog.UserID, []string{ScopeRead, ScopeWrite})
+			items, _, err := e.waitingQuestionsFor(ctx, key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got = nil
+			for _, item := range items {
+				got = append(got, item.ID)
+			}
+			for _, id := range want {
+				if must(e.Question(ctx, a, id))(t).IssueID != nil && !slices.Contains(got, id) {
+					t.Errorf("%s: the notice does not know %s", who, id)
+				}
+			}
+			if len(got) > len(want) {
+				t.Errorf("%s: the notice has %v, want at most %v", who, got, want)
+			}
+		}
+
+		on := must(e.AskQuestion(ctx, aliceProg, is.ID, QuestionInput{Body: "On an issue?", Options: twoWays, ToUserID: bob.UserID}))(t)
+		off := must(e.AskProjectQuestion(ctx, aliceProg, e.p.ID, QuestionInput{Body: "Without one?", Options: twoWays, ToUserID: bob.UserID}))(t)
+		waits("bob asked", bob, bobProg, on.ID, off.ID)
+		waits("alice asked", alice, aliceProg)
+		for _, id := range []string{on.ID, off.ID} {
+			must(e.AnswerOrAskBackAsAgent(ctx, bobProg, "", id, "For which version?", false, "", true))(t)
+		}
+		waits("bob asked back", bob, bobProg)
+		waits("alice asked back", alice, aliceProg, on.ID, off.ID)
+		// Her other agent replies on the issue, she herself on the other one.
+		must(e.AnswerOrAskBackAsAgent(ctx, aliceOther, "", on.ID, "For the next one", false, "", false))(t)
+		must(e.AnswerOrAskBack(ctx, alice, off.ID, "For the next one", false))(t)
+		waits("bob got the reply", bob, bobProg, on.ID, off.ID)
+		waits("alice replied", alice, aliceProg)
+		must(e.UpdateIssue(ctx, e.owner, is.ID, IssueInput{StatusID: ptr(e.p.status("Done"))}))(t)
+		waits("the issue is done", bob, bobProg, off.ID)
+
+		// An agent asked its own owner: only its reply turns the question round, the
+		// words of the owner are the answer.
+		own := e.issue("Own work", IssueInput{StatusID: ptr(e.p.status("Todo"))})
+		must(e.ClaimIssue(ctx, aliceProg, own.ID, ClaimInput{}))(t)
+		ask := func() string {
+			x := must(e.AskQuestion(ctx, aliceProg, own.ID, QuestionInput{Body: "Which?", Options: twoWays, ToUserID: alice.UserID}))(t)
+			if x = must(e.AnswerOrAskBack(ctx, alice, x.ID, "What is the difference?", true))(t); !x.WaitsForAsker {
+				t.Fatalf("not asked back: %+v", x)
+			}
+			return x.ID
+		}
+		id := ask()
+		if x := must(e.AnswerOrAskBackAsAgent(ctx, aliceProg, "", id, "The first is faster", false, "", false))(t); x.State != "open" || x.WaitsForAsker {
+			t.Fatalf("the reply of the asker ended its own question: %+v", x)
+		}
+		if x := must(e.AnswerOrAskBack(ctx, alice, id, "The first", false))(t); x.State != "answered" {
+			t.Fatalf("the owner could not answer: %+v", x)
+		}
+		if x := must(e.AnswerOrAskBack(ctx, alice, ask(), "The second, then", false))(t); x.State != "answered" {
+			t.Fatalf("the owner could not answer after asking back: %+v", x)
+		}
+		if x := must(e.AnswerOrAskBackAsAgent(ctx, aliceOther, "", ask(), "She says the first", false, "", false))(t); x.State != "answered" {
+			t.Fatalf("another agent of the owner could not answer after asking back: %+v", x)
 		}
 	})
 }

@@ -481,6 +481,28 @@ func questionDeniedMessage(ctx context.Context, q *store.Q, x Question, isPlan b
 	return "You are not allowed to answer this question. Only who it waits for or an authorized agent can answer"
 }
 
+// repliesForAsker reports whether what a writes now is the reply of the asking side
+// to a question that was asked back. Such a reply never ends the question, it turns
+// it round again. The owner of the asker and the other agents of that owner count as
+// the asking side only when the question waits for somebody else: the answer of a
+// person whose own agent asked is still an answer.
+func repliesForAsker(ctx context.Context, q *store.Q, a Actor, x Question) (bool, error) {
+	if x.State != "open" || !x.WaitsForAsker || x.AskedBy == nil || *x.AskedBy == "" {
+		return false, nil
+	}
+	if a.Kind == "agent" {
+		if same, err := sameAgent(ctx, q, a.UserID, *x.AskedBy); err != nil || same {
+			return same, err
+		}
+	}
+	askerOwner, toUser, err := questionParties(ctx, q, x)
+	if err != nil || askerOwner == "" || toUser == "" || toUser == askerOwner {
+		return false, err
+	}
+	caller, err := userHumanOwner(ctx, q, a.UserID)
+	return caller == askerOwner, err
+}
+
 func checkAgentTextLimit(ctx context.Context, q *store.Q, questionID string) error {
 	var agentTexts int
 	if err := q.Get(ctx, &agentTexts, `SELECT COUNT(*) FROM question_texts qt JOIN users u ON u.id = qt.author_id WHERE qt.question_id = ? AND u.kind = 'agent'`, questionID); err != nil {
@@ -520,6 +542,11 @@ func (s *Service) AnswerOrAskBack(ctx context.Context, a Actor, id, answer strin
 		if a.Kind != "human" {
 			return fail(http.StatusForbidden, "forbidden", "Only people answer the questions of agents")
 		}
+		reply, err := repliesForAsker(ctx, q, a, *x)
+		if err != nil {
+			return err
+		}
+		askBack := askBack || reply
 		if x.Kind == kindPlan {
 			if askBack {
 				return invalid("Plans cannot be asked back. Approve or send back instead")
@@ -551,7 +578,7 @@ func (s *Service) AnswerOrAskBack(ctx context.Context, a Actor, id, answer strin
 				return err
 			}
 			x.Texts = append(x.Texts, qt)
-			x.WaitsForAsker = !x.WaitsForAsker
+			x.WaitsForAsker = !reply
 			askerOwner, toUser, err := questionParties(ctx, q, *x)
 			if err != nil {
 				return err
@@ -791,12 +818,16 @@ func (s *Service) AnswerOrAskBackAsAgent(ctx context.Context, a Actor, ref, ques
 		if err := checkAgentTextLimit(ctx, q, x.ID); err != nil {
 			return err
 		}
-		if askBack {
+		reply, err := repliesForAsker(ctx, q, a, x)
+		if err != nil {
+			return err
+		}
+		if askBack || reply {
 			qt := QuestionText{ID: store.NewID(), QuestionID: x.ID, AuthorID: &callerMain, Body: words, CreatedAt: store.Now()}
 			if err := insertQuestionText(ctx, q, qt); err != nil {
 				return err
 			}
-			nextWaits := !x.WaitsForAsker
+			nextWaits := !reply
 			n, err := q.ExecN(ctx, `UPDATE questions SET waits_for_asker = ? WHERE id = ? AND state = 'open'`, nextWaits, x.ID)
 			if err != nil {
 				return err

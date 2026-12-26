@@ -11,13 +11,22 @@ const maxNeeds = 100
 
 // NeedsYou is what cannot go on without the caller.
 type NeedsYou struct {
-	Total     int        `json:"total"`
-	Items     []Need     `json:"items"`
-	Questions []Question `json:"questions" doc:"Open questions without an issue waiting for the caller"`
+	Total int    `json:"total"`
+	Items []Need `json:"items"`
+	// Questions hold no issue, so no issue is in Items because of them.
+	Questions []NeedQuestion `json:"questions" doc:"Open questions that hold no issue and wait for the caller, with or without an issue"`
 	// GitHub is not in the total, because it is about no issue of the caller.
 	GitHub []GitNeed `json:"github" doc:"Projects in which something that strangers wrote at GitHub waits for a look. Empty for API keys"`
 	// Agents counts runners, programs, proposals, and brain changes waiting on the caller.
 	Agents []AgentNeed `json:"agents" doc:"Runner, program, proposal, and brain items waiting for the caller. Empty for API keys"`
+}
+
+// NeedQuestion is an open question that holds no issue. One that was asked on an
+// issue of somebody else names it.
+type NeedQuestion struct {
+	Question
+	IssueKey   string `json:"issue_key,omitempty"`
+	IssueTitle string `json:"issue_title,omitempty"`
 }
 
 // GitNeed is what strangers wrote at GitHub and nobody decided about.
@@ -69,10 +78,14 @@ const needsToValid = `(x.to_user IS NOT NULL AND EXISTS (SELECT 1 FROM workspace
 	WHERE wm.workspace_id = p.workspace_id AND wm.user_id = x.to_user
 	AND u.kind = 'human' AND u.disabled_at IS NULL AND ` + levelSQL + ` > 1))`
 
+// askerOwnerSQL is the person behind the asker of question x, as userHumanOwner finds it.
+const askerOwnerSQL = `(SELECT COALESCE(ask.owner_id, askp.owner_id, ask.id) FROM users ask LEFT JOIN users askp ON askp.id = ask.program_of WHERE ask.id = x.asked_by)`
+
 // needsCaller holds for an issue that concerns the caller when it waits. It has the caller
-// five times. Whoever can only read cannot settle anything, and the owner of an agent
-// hears of what it needs, but not of what it has finished.
-const needsCaller = `(` + levelSQL + ` > 1 AND CASE WHEN ` + needsToValid + ` THEN x.to_user = ?
+// six times. Whoever can only read cannot settle anything, and the owner of an agent
+// hears of what it needs, but not of what it has finished. A question that was asked
+// back waits for the side that asked.
+const needsCaller = `(` + levelSQL + ` > 1 AND CASE WHEN x.waits_for_asker THEN ` + askerOwnerSQL + ` = ? WHEN ` + needsToValid + ` THEN x.to_user = ?
 	ELSE (i.assignee_id = ? OR i.reporter_id = ? OR (ag.owner_id = ? AND ` + needReason + ` <> 'status') OR ` + needsNobody + `) END)`
 
 // needSince is when an issue began to wait for its reason. It reads a part of a query
@@ -89,11 +102,11 @@ const needJoins = `JOIN projects p ON p.id = i.project_id JOIN statuses st ON st
 	LEFT JOIN questions x ON x.issue_id = i.id AND x.state = 'open' AND x.holds
 	LEFT JOIN users ag ON ag.id = i.assignee_id AND ag.kind = 'agent'`
 
-// NeedsYou lists the issues and standalone questions of a workspace that wait for
+// NeedsYou lists the issues, and the questions that hold no issue, of a workspace that wait for
 // the caller, in the order of the reasons, the most urgent and the longest waiting first.
 // docs/api.md, "Workspaces", says which ones these are.
 func (s *Service) NeedsYou(ctx context.Context, a Actor, workspaceID string) (NeedsYou, error) {
-	out := NeedsYou{Items: []Need{}, Questions: []Question{}, GitHub: []GitNeed{}, Agents: []AgentNeed{}}
+	out := NeedsYou{Items: []Need{}, Questions: []NeedQuestion{}, GitHub: []GitNeed{}, Agents: []AgentNeed{}}
 	q := s.DB.Q()
 	if _, err := s.workspaceRole(ctx, q, a, workspaceID, canRead); err != nil {
 		return out, err
@@ -110,17 +123,16 @@ func (s *Service) NeedsYou(ctx context.Context, a Actor, workspaceID string) (Ne
 			return out, err
 		}
 	}
-	standalone, standaloneTotal, err := standaloneQuestionNeeds(ctx, q, a, visible)
-	if err != nil {
+	questionTotal := 0
+	if out.Questions, questionTotal, err = questionNeeds(ctx, q, a.UserID, visible); err != nil {
 		return out, err
 	}
-	out.Questions = standalone
 	cand, err := needsYouCandidates(ctx, q, visible)
 	if err != nil {
 		return out, err
 	}
 	if len(cand) == 0 {
-		out.Total = standaloneTotal + len(out.Agents)
+		out.Total = questionTotal + len(out.Agents)
 		return out, nil
 	}
 	f := filter{args: []any{a.UserID, a.UserID}}
@@ -130,7 +142,7 @@ func (s *Service) NeedsYou(ctx context.Context, a Actor, workspaceID string) (Ne
 	}
 	f.add("p.archived_at IS NULL AND i.resolved_at IS NULL AND i.archived_at IS NULL AND i.deleted_at IS NULL")
 	f.add("i.agent_state IS NOT NULL OR st.waits_for_person OR " + jobWaitingSQL + " OR " + jobFailedSQL)
-	f.add(needsCaller, a.UserID, a.UserID, a.UserID, a.UserID, a.UserID)
+	f.add(needsCaller, a.UserID, a.UserID, a.UserID, a.UserID, a.UserID, a.UserID)
 	var all []Need
 	if err := q.Select(ctx, &all, `SELECT id, reason, `+needSince+` AS since
 		FROM (SELECT i.id, i.rank, i.created_at, i.agent_state_at, x.created_at AS asked_at, `+urgency+` AS urgency, `+needReason+` AS reason
@@ -140,7 +152,7 @@ func (s *Service) NeedsYou(ctx context.Context, a Actor, workspaceID string) (Ne
 		f.args...); err != nil {
 		return out, err
 	}
-	out.Total = len(all) + standaloneTotal + len(out.Agents)
+	out.Total = len(all) + questionTotal + len(out.Agents)
 	all = all[:min(len(all), maxNeeds)]
 	if len(all) == 0 {
 		return out, nil
@@ -203,36 +215,57 @@ func (s *Service) NeedsYou(ctx context.Context, a Actor, workspaceID string) (Ne
 	return out, nil
 }
 
-// standaloneQuestionNeeds loads open standalone questions waiting for caller a.
-func standaloneQuestionNeeds(ctx context.Context, q *store.Q, a Actor, visible []string) ([]Question, int, error) {
+// looseQuestion is an open question that holds no issue, and the issue it was asked on.
+type looseQuestion struct {
+	ID         string  `db:"id"`
+	IssueKey   *string `db:"issue_key"`
+	IssueTitle *string `db:"issue_title"`
+}
+
+// looseQuestions finds the open questions that hold no issue and wait for userID, the
+// longest waiting first. It goes from the side that a question waits for, like needsCaller.
+func looseQuestions(ctx context.Context, q *store.Q, userID string, visible []string) ([]looseQuestion, error) {
 	if len(visible) == 0 {
-		return []Question{}, 0, nil
+		return nil, nil
 	}
-	f := filter{args: []any{a.UserID}}
-	f.add("x.issue_id IS NULL AND x.state = 'open' AND p.archived_at IS NULL")
-	f.in("x.project_id", visible)
+	f := filter{args: []any{userID}}
+	f.add("x.state = 'open' AND NOT x.holds AND p.archived_at IS NULL")
+	f.add("i.id IS NULL OR (i.resolved_at IS NULL AND i.archived_at IS NULL AND i.deleted_at IS NULL)")
+	f.in("p.id", visible)
 	f.add(levelSQL + " > 1")
-	f.add(`((NOT x.waits_for_asker AND x.to_user = ?) OR (x.waits_for_asker AND COALESCE(u.owner_id, m.owner_id, x.asked_by) = ?))`, a.UserID, a.UserID)
-	joins := `JOIN projects p ON p.id = x.project_id
+	f.add("CASE WHEN x.waits_for_asker THEN "+askerOwnerSQL+" ELSE x.to_user END = ?", userID)
+	var out []looseQuestion
+	return out, q.Select(ctx, &out, `SELECT x.id, p.key || '-' || i.number AS issue_key, i.title AS issue_title
+		FROM questions x LEFT JOIN issues i ON i.id = x.issue_id
+		JOIN projects p ON p.id = COALESCE(x.project_id, i.project_id)
 		JOIN workspace_members wm ON wm.workspace_id = p.workspace_id AND wm.user_id = ?
-		LEFT JOIN users u ON u.id = x.asked_by
-		LEFT JOIN users m ON m.id = u.program_of`
-	var allIDs []string
-	if err := q.Select(ctx, &allIDs, `SELECT x.id FROM questions x `+joins+` WHERE `+f.String()+` ORDER BY x.created_at, x.id`, f.args...); err != nil {
-		return nil, 0, err
+		WHERE `+f.String()+` ORDER BY x.created_at, x.id`, f.args...)
+}
+
+// questionNeeds loads the first of looseQuestions and says how many there are.
+func questionNeeds(ctx context.Context, q *store.Q, userID string, visible []string) ([]NeedQuestion, int, error) {
+	out := []NeedQuestion{}
+	found, err := looseQuestions(ctx, q, userID, visible)
+	if err != nil || len(found) == 0 {
+		return out, 0, err
 	}
-	if len(allIDs) == 0 {
-		return []Question{}, 0, nil
+	total := len(found)
+	found = found[:min(total, maxNeeds)]
+	ids, issueOf := make([]string, len(found)), make(map[string]looseQuestion, len(found))
+	for i, l := range found {
+		ids[i], issueOf[l.ID] = l.ID, l
 	}
-	total := len(allIDs)
-	allIDs = allIDs[:min(len(allIDs), maxNeeds)]
 	var pick filter
-	pick.in("id", allIDs)
+	pick.in("id", ids)
 	rows, err := selectQuestions(ctx, q, "WHERE "+pick.String()+" ORDER BY created_at, id", pick.args...)
 	if err != nil {
-		return nil, 0, err
+		return out, 0, err
 	}
-	return rows, total, nil
+	for _, x := range rows {
+		l := issueOf[x.ID]
+		out = append(out, NeedQuestion{Question: x, IssueKey: deref(l.IssueKey), IssueTitle: deref(l.IssueTitle)})
+	}
+	return out, total, nil
 }
 
 // needsYouCandidates narrows the query using the partial issues_agent index,

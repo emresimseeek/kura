@@ -4728,7 +4728,7 @@ func waitsForOwner(ctx context.Context, q *store.Q, ownerID string, p Project, x
 		JOIN workspace_members wm ON wm.workspace_id = p.workspace_id AND wm.user_id = ?
 		JOIN questions x ON x.id = ? AND x.issue_id = i.id AND x.state = 'open'
 		LEFT JOIN users ag ON ag.id = i.assignee_id AND ag.kind = 'agent'
-		WHERE i.id = ?`, ownerID, ownerID, ownerID, ownerID, ownerID, ownerID, x.ID, *x.IssueID)
+		WHERE i.id = ?`, ownerID, ownerID, ownerID, ownerID, ownerID, ownerID, ownerID, x.ID, *x.IssueID)
 	if store.NotFound(err) {
 		return false, nil
 	}
