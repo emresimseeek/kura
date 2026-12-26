@@ -475,7 +475,7 @@ var endpoints = []endpoint{
 
 	// Runner protocol
 	{method: "POST", path: "/runner/pair", area: open, answer: "{token: id, runner: Runner}", flow: "TestRunnersAndBrain"},
-	{method: "POST", path: "/runner/poll", area: open, answer: "{jobs: value, inputs: value, stop: value, max_jobs: int, paused: boolean, build_places?: int, build_order?: value, worktree_actions?: value, check_programs?: boolean, check_request_id?: id, disk: value}", flow: "TestRunnersAndBrain"},
+	{method: "POST", path: "/runner/poll", area: open, answer: "{jobs: value, inputs: value, stop: value, max_jobs: int, paused: boolean, build_places?: int, build_order?: value, worktree_actions?: value, check_programs?: boolean, check_request_id?: id, finishing?: boolean, disk: value}", flow: "TestRunnersAndBrain"},
 	{method: "POST", path: "/runner/builds", area: open, answer: "{}", flow: "TestRunnersAndBrain"},
 	{method: "POST", path: "/runner/jobs/{id}/inputs", area: open, answer: "{}", flow: "TestRunnersAndBrain"},
 	{method: "POST", path: "/runner/jobs/{id}/session", area: open, answer: "{}", flow: "TestRunnersAndBrain"},

@@ -102,6 +102,11 @@ type RunnerActor struct {
 }
 
 // runnerHub wakes long-polling runner connections in memory without hitting the database.
+type runnerWaitKey struct {
+	runnerID string
+	drain    bool
+}
+
 type runnerWaiter struct {
 	seq        int64
 	ch         chan struct{}
@@ -110,49 +115,49 @@ type runnerWaiter struct {
 
 type runnerHub struct {
 	mu        sync.Mutex
-	gens      map[string]uint64
-	latestSeq map[string]int64
-	waiters   map[string]*runnerWaiter
+	gens      map[runnerWaitKey]uint64
+	latestSeq map[runnerWaitKey]int64
+	waiters   map[runnerWaitKey]*runnerWaiter
 }
 
-func (h *runnerHub) register(runnerID string, seq int64) *runnerWaiter {
+func (h *runnerHub) register(key runnerWaitKey, seq int64) *runnerWaiter {
 	w := &runnerWaiter{seq: seq, ch: make(chan struct{}, 1), superseded: make(chan struct{})}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.waiters == nil {
-		h.waiters = map[string]*runnerWaiter{}
+		h.waiters = map[runnerWaitKey]*runnerWaiter{}
 	}
 	if h.gens == nil {
-		h.gens = map[string]uint64{}
+		h.gens = map[runnerWaitKey]uint64{}
 	}
 	if h.latestSeq == nil {
-		h.latestSeq = map[string]int64{}
+		h.latestSeq = map[runnerWaitKey]int64{}
 	}
-	if seq < h.latestSeq[runnerID] {
+	if seq < h.latestSeq[key] {
 		close(w.superseded)
 		return w
 	}
-	h.latestSeq[runnerID] = seq
-	// Supersede any previous sleeping poll for the same runner so only one waits.
-	if old := h.waiters[runnerID]; old != nil {
+	h.latestSeq[key] = seq
+	// Supersede any previous sleeping poll for the same runner slot so only one waits.
+	if old := h.waiters[key]; old != nil {
 		close(old.superseded)
 	}
-	h.waiters[runnerID] = w
+	h.waiters[key] = w
 	return w
 }
 
-func (h *runnerHub) unregister(runnerID string, w *runnerWaiter) {
+func (h *runnerHub) unregister(key runnerWaitKey, w *runnerWaiter) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if h.waiters[runnerID] == w {
-		delete(h.waiters, runnerID)
+	if h.waiters[key] == w {
+		delete(h.waiters, key)
 	}
 }
 
-func (h *runnerHub) genOf(runnerID string) uint64 {
+func (h *runnerHub) genOf(key runnerWaitKey) uint64 {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	return h.gens[runnerID]
+	return h.gens[key]
 }
 
 func (h *runnerHub) wake(runnerID string) {
@@ -162,13 +167,16 @@ func (h *runnerHub) wake(runnerID string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.gens == nil {
-		h.gens = map[string]uint64{}
+		h.gens = map[runnerWaitKey]uint64{}
 	}
-	h.gens[runnerID]++
-	if w := h.waiters[runnerID]; w != nil {
-		select {
-		case w.ch <- struct{}{}:
-		default:
+	for _, drain := range []bool{false, true} {
+		key := runnerWaitKey{runnerID: runnerID, drain: drain}
+		h.gens[key]++
+		if w := h.waiters[key]; w != nil {
+			select {
+			case w.ch <- struct{}{}:
+			default:
+			}
 		}
 	}
 }
@@ -203,6 +211,12 @@ type RunnerProgram struct {
 	SandboxOK     *bool         `json:"sandbox_ok,omitempty"`
 	SandboxDetail string        `json:"sandbox_detail,omitempty"`
 	Models        []RunnerModel `json:"models,omitempty"`
+}
+
+type RunnerFinishing struct {
+	Version     string `json:"version"`
+	RunningJobs int    `json:"running_jobs"`
+	LastSeenAt  *int64 `json:"last_seen_at"`
 }
 
 type Runner struct {
@@ -253,6 +267,13 @@ type Runner struct {
 	State             string                   `db:"-" json:"state" enum:"online,offline,paused,quiet"`
 	RunningJobs       int                      `db:"running_jobs" json:"running_jobs"`
 	Instance          string                   `db:"instance" json:"-"`
+	InstanceCanFinish bool                     `db:"instance_can_finish" json:"-"`
+	DrainInstance     string                   `db:"drain_instance" json:"-"`
+	DrainVersion      string                   `db:"drain_version" json:"-"`
+	DrainPollSeq      int64                    `db:"drain_poll_seq" json:"-"`
+	DrainLastSeenAt   *int64                   `db:"drain_last_seen_at" json:"-"`
+	DrainRunningJobs  int                      `db:"drain_running_jobs" json:"-"`
+	Finishing         *RunnerFinishing         `db:"-" json:"finishing,omitempty"`
 	OldInstances      string                   `db:"old_instances" json:"-"`
 	PollSeq           int64                    `db:"poll_seq" json:"-"`
 	OwnerTimeZone     string                   `db:"owner_time_zone" json:"-"`
@@ -274,6 +295,15 @@ func (r *Runner) fill(now int64) {
 	r.InQuietHours, _ = inQuietHours(r.QuietHours, location(r.OwnerTimeZone), time.UnixMilli(now))
 	r.Online = r.LastSeenAt != nil && now-*r.LastSeenAt <= runnerOnlineWindow.Milliseconds()
 	r.State = runnerState(r.Online, r.PausedAt != nil, r.InQuietHours)
+	if r.DrainInstance != "" && r.DrainRunningJobs > 0 {
+		r.Finishing = &RunnerFinishing{
+			Version:     r.DrainVersion,
+			RunningJobs: r.DrainRunningJobs,
+			LastSeenAt:  r.DrainLastSeenAt,
+		}
+	} else {
+		r.Finishing = nil
+	}
 	r.fillDisk()
 }
 
@@ -405,6 +435,7 @@ type AgentJob struct {
 	Interrupts      int64   `db:"interrupts" json:"-"`
 	Detail          string  `db:"detail" json:"detail"`
 	KeyID           *string `db:"key_id" json:"-"`
+	Instance        string  `db:"instance" json:"-"`
 	HandedAt        *int64  `db:"handed_at" json:"-"`
 	HandedSeq       int64   `db:"handed_seq" json:"-"`
 	NotBefore       *int64  `db:"not_before" json:"not_before"`
@@ -469,7 +500,7 @@ const jobSelect = `SELECT j.id, j.agent_id, j.issue_id, j.talk_id, j.project_id,
 	CASE WHEN j.attempt > 0 OR j.fallback_reason <> '' THEN j.effort ELSE COALESCE((SELECT tn.effort FROM team_nodes tn WHERE tn.project_id = j.project_id AND tn.agent_id = j.agent_id), (SELECT s.effort FROM agent_setups s WHERE s.agent_id = j.agent_id), '') END AS effort,
 	j.fallback_reason, j.fallback_from, j.fallback_context,
 	j.reason, j.state,
-	j.attempt, j.interrupts, j.detail, j.key_id, j.handed_at, j.handed_seq, j.not_before, j.created_at, j.started_at, j.ended_at,
+	j.attempt, j.interrupts, j.detail, j.key_id, j.instance, j.handed_at, j.handed_seq, j.not_before, j.created_at, j.started_at, j.ended_at,
 	j.tokens_used, j.cache_read_tokens,
 	j.repo_id, j.branch,
 	CASE WHEN j.talk_id IS NOT NULL THEN COALESCE((SELECT inp.body FROM agent_job_inputs inp WHERE inp.job_id = j.id AND inp.kind = 'message' ORDER BY inp.created_at ASC, inp.id ASC LIMIT 1), '') ELSE '' END AS talk_title,
@@ -588,7 +619,8 @@ func fillJobs(ctx context.Context, q *store.Q, jobs []AgentJob, viewer string, n
 			Cnt      int64  `db:"cnt"`
 		}
 		if err := q.Select(ctx, &rows, `SELECT runner_id, COUNT(*) AS cnt FROM agent_jobs
-			WHERE `+f.String()+` AND (state = 'running' OR (state = 'queued' AND handed_at IS NOT NULL))
+			WHERE `+f.String()+` AND (state = 'running' OR (state = 'queued' AND handed_at IS NOT NULL)
+				OR (instance <> '' AND EXISTS (SELECT 1 FROM runners dr WHERE dr.id = agent_jobs.runner_id AND dr.drain_instance = agent_jobs.instance)))
 			GROUP BY runner_id`, f.args...); err != nil {
 			return err
 		}
@@ -613,7 +645,8 @@ func fillJobs(ctx context.Context, q *store.Q, jobs []AgentJob, viewer string, n
 			FROM agent_setups s
 			LEFT JOIN (
 				SELECT agent_id, COUNT(*) AS cnt FROM agent_jobs
-				WHERE `+f2.String()+` AND (state = 'running' OR (state = 'queued' AND handed_at IS NOT NULL))
+				WHERE `+f2.String()+` AND (state = 'running' OR (state = 'queued' AND handed_at IS NOT NULL)
+					OR (instance <> '' AND EXISTS (SELECT 1 FROM runners dr WHERE dr.id = agent_jobs.runner_id AND dr.drain_instance = agent_jobs.instance)))
 				GROUP BY agent_id
 			) c ON c.agent_id = s.agent_id
 			WHERE `+f1.String(), args...); err != nil {
@@ -651,7 +684,8 @@ func fillJobs(ctx context.Context, q *store.Q, jobs []AgentJob, viewer string, n
 			JOIN users u ON u.id = j.agent_id
 			LEFT JOIN users m ON m.id = u.program_of
 			WHERE `+fj.String()+` AND j.issue_id IS NOT NULL
-				AND (j.state = 'running' OR (j.state = 'queued' AND j.handed_at IS NOT NULL))
+				AND (j.state = 'running' OR (j.state = 'queued' AND j.handed_at IS NOT NULL)
+					OR (j.instance <> '' AND EXISTS (SELECT 1 FROM runners dr WHERE dr.id = j.runner_id AND dr.drain_instance = j.instance)))
 			GROUP BY j.project_id, COALESCE(u.owner_id, m.owner_id)`, fj.args...); err != nil {
 			return err
 		}
@@ -723,6 +757,7 @@ type runningEntry struct {
 
 type RunnerPollInput struct {
 	Instance          string                   `json:"instance"`
+	Finishing         *bool                    `json:"finishing,omitempty"`
 	Version           string                   `json:"version,omitempty"`
 	RestartDue        bool                     `json:"restart_due,omitempty"`
 	RestartVersion    string                   `json:"restart_version,omitempty"`
@@ -837,6 +872,7 @@ type RunnerPollOutput struct {
 	GitActions      []RunnerGitActionRef      `json:"git_actions,omitempty"`
 	CheckPrograms   bool                      `json:"check_programs,omitempty"`
 	CheckRequestID  string                    `json:"check_request_id,omitempty"`
+	Finishing       bool                      `json:"finishing,omitempty"`
 	Disk            *RunnerDiskSettings       `json:"disk"`
 }
 
@@ -943,8 +979,9 @@ func (s *Service) Runners(ctx context.Context, a Actor) ([]Runner, error) {
 		r.quiet_hours, r.disk_used_bytes, r.disk_runner_bytes, r.disk_build_bytes, r.disk_free_bytes, r.disk_total_bytes, r.disk_low,
 		r.disk_limit_gb, r.worktree_days, r.build_disk_limit_gb, r.build_copy_hours, r.min_free_gb, r.clean_request_id, r.clean_requested_at, r.clean_sent_seq,
 		r.unpushed_worktrees, r.memory_bytes, r.missing_notified_at, r.in_container, r.created_at, r.last_seen_at,
-		r.instance, r.old_instances, r.poll_seq, u.time_zone AS owner_time_zone,
-		(SELECT COUNT(*) FROM agent_jobs j WHERE j.runner_id = r.id AND j.state = 'running') AS running_jobs
+		r.instance, r.instance_can_finish, r.drain_instance, r.drain_version, r.drain_poll_seq, r.drain_last_seen_at, r.old_instances, r.poll_seq, u.time_zone AS owner_time_zone,
+		(SELECT COUNT(*) FROM agent_jobs j WHERE j.runner_id = r.id AND j.state = 'running') AS running_jobs,
+		CASE WHEN r.drain_instance = '' THEN 0 ELSE (SELECT COUNT(*) FROM agent_jobs j WHERE j.runner_id = r.id AND j.instance = r.drain_instance) END AS drain_running_jobs
 		FROM runners r JOIN users u ON u.id = r.user_id WHERE r.user_id = ? ORDER BY LOWER(r.name), r.id`, a.UserID)
 	if err != nil {
 		return nil, err
@@ -964,8 +1001,9 @@ func (s *Service) loadRunner(ctx context.Context, q *store.Q, id string) (Runner
 		r.quiet_hours, r.disk_used_bytes, r.disk_runner_bytes, r.disk_build_bytes, r.disk_free_bytes, r.disk_total_bytes, r.disk_low,
 		r.disk_limit_gb, r.worktree_days, r.build_disk_limit_gb, r.build_copy_hours, r.min_free_gb, r.clean_request_id, r.clean_requested_at, r.clean_sent_seq,
 		r.unpushed_worktrees, r.memory_bytes, r.missing_notified_at, r.in_container, r.created_at, r.last_seen_at,
-		r.instance, r.old_instances, r.poll_seq, u.time_zone AS owner_time_zone,
-		(SELECT COUNT(*) FROM agent_jobs j WHERE j.runner_id = r.id AND j.state = 'running') AS running_jobs
+		r.instance, r.instance_can_finish, r.drain_instance, r.drain_version, r.drain_poll_seq, r.drain_last_seen_at, r.old_instances, r.poll_seq, u.time_zone AS owner_time_zone,
+		(SELECT COUNT(*) FROM agent_jobs j WHERE j.runner_id = r.id AND j.state = 'running') AS running_jobs,
+		CASE WHEN r.drain_instance = '' THEN 0 ELSE (SELECT COUNT(*) FROM agent_jobs j WHERE j.runner_id = r.id AND j.instance = r.drain_instance) END AS drain_running_jobs
 		FROM runners r JOIN users u ON u.id = r.user_id WHERE r.id = ?`, id)
 	if err != nil {
 		return r, orNotFound(err)
@@ -1373,7 +1411,7 @@ func (s *Service) moveAgentJobs(ctx context.Context, q *store.Q, a Actor, agentI
 				}
 			}
 			if err := q.Exec(ctx, `UPDATE agent_jobs SET state = 'queued', wait_cause = '', runner_id = ?, program = ?, model = '', effort = '', fallback_reason = '', fallback_from = '', detail = ?,
-				move_to_runner_id = NULL, move_to_program = '', handed_at = NULL, handed_seq = 0, started_at = NULL, ended_at = NULL WHERE id = ?`, newRunner, program, waitDetail, j.ID); err != nil {
+				move_to_runner_id = NULL, move_to_program = '', instance = '', handed_at = NULL, handed_seq = 0, started_at = NULL, ended_at = NULL WHERE id = ?`, newRunner, program, waitDetail, j.ID); err != nil {
 				return err
 			}
 			if j.IssueID != nil {
@@ -1459,10 +1497,19 @@ func (s *Service) finishMoveJobToTarget(ctx context.Context, q *store.Q, j Agent
 			detail = waitDetail
 		}
 	}
+	wasDrain, err := isJobOnDrainInstance(ctx, q, j)
+	if err != nil {
+		return err
+	}
 	if err := q.Exec(ctx, `UPDATE agent_jobs SET state = 'queued', wait_cause = '', reason = `+resumeReason+`, runner_id = ?, program = ?, model = '', effort = '', fallback_reason = '', fallback_from = '',
-		move_to_runner_id = NULL, move_to_program = '', detail = ?, handed_at = NULL, handed_seq = 0, started_at = NULL, ended_at = NULL WHERE id = ?`,
+		move_to_runner_id = NULL, move_to_program = '', detail = ?, instance = '', handed_at = NULL, handed_seq = 0, started_at = NULL, ended_at = NULL WHERE id = ?`,
 		newRunner, newProgram, detail, j.ID); err != nil {
 		return err
+	}
+	if wasDrain {
+		if err := releaseHeldActionsForJob(ctx, q, oldRunner, j, now); err != nil {
+			return err
+		}
 	}
 	if j.IssueID != nil {
 		if err := s.setIssueJobState(ctx, q, *j.IssueID, agentQueued, agentWorking, agentWaiting); err != nil {
@@ -1949,17 +1996,25 @@ func (s *Service) RetryJobWith(ctx context.Context, a Actor, id string, in Retry
 			if j.Reason == jobReasonReview {
 				nextReason = jobReasonReview
 			}
+			keepInst := ""
+			if deref(j.RunnerID) == deref(setup.RunnerID) {
+				if onDrain, dErr := isJobOnDrainInstance(ctx, q, j); dErr != nil {
+					return dErr
+				} else if onDrain {
+					keepInst = j.Instance
+				}
+			}
 			if in.Fresh && talkID == "" {
 				if err := q.Exec(ctx, `UPDATE agent_jobs SET state = 'queued', wait_cause = '', reason = ?, runner_id = ?, program = ?, detail = ?,
 					branch = ?, head_sha = '', pr_number = NULL, merge_default = FALSE,
-					handed_at = NULL, handed_seq = 0, not_before = NULL, started_at = NULL, ended_at = NULL, interrupts = 0, restarted_at = ? WHERE id = ?`,
-					nextReason, setup.RunnerID, setup.Program, waitDetail, nextBranch, now, j.ID); err != nil {
+					instance = ?, handed_at = NULL, handed_seq = 0, not_before = NULL, started_at = NULL, ended_at = NULL, interrupts = 0, restarted_at = ? WHERE id = ?`,
+					nextReason, setup.RunnerID, setup.Program, waitDetail, nextBranch, keepInst, now, j.ID); err != nil {
 					return err
 				}
 			} else {
 				if err := q.Exec(ctx, `UPDATE agent_jobs SET state = 'queued', wait_cause = '', reason = ?, runner_id = ?, program = ?, detail = ?,
-					handed_at = NULL, handed_seq = 0, not_before = NULL, started_at = NULL, ended_at = NULL, interrupts = 0, restarted_at = ? WHERE id = ?`,
-					nextReason, setup.RunnerID, setup.Program, waitDetail, now, j.ID); err != nil {
+					instance = ?, handed_at = NULL, handed_seq = 0, not_before = NULL, started_at = NULL, ended_at = NULL, interrupts = 0, restarted_at = ? WHERE id = ?`,
+					nextReason, setup.RunnerID, setup.Program, waitDetail, keepInst, now, j.ID); err != nil {
 					return err
 				}
 			}
@@ -2403,17 +2458,23 @@ func (s *Service) PollRunner(ctx context.Context, ra RunnerActor, in RunnerPollI
 		return emptyPollOutput(0, false), nil
 	}
 
-	// Assign poll_seq once for the lifetime of this poll before registering a waiter.
-	runner, seq, replaced, err := s.beginPollFull(ctx, ra, in, programsJSON, unpushedRaw, hasUnpushed)
+	// Assign poll_seq (or drain_poll_seq) once for the lifetime of this poll before registering a waiter.
+	runner, seq, replaced, isDrain, drainDone, err := s.beginPollWith(ctx, ra, in, programsJSON, unpushedRaw, hasUnpushed)
 	if err != nil {
 		return RunnerPollOutput{}, err
 	}
 	baseMaxJobs, basePaused, baseBuildPlaces := runner.MaxJobs, runner.PausedAt != nil, runner.BuildPlaces
+	if drainDone {
+		out := emptyPollOutput(baseMaxJobs, basePaused)
+		out.Finishing = true
+		return out, nil
+	}
 	baseBuildOrder, _ := buildOrderForRunner(ctx, s.DB.Q(), ra.RunnerID)
 	baseDisk := runner.pollDiskSettings("")
 
-	w := s.runners.register(ra.RunnerID, seq)
-	defer s.runners.unregister(ra.RunnerID, w)
+	waitKey := runnerWaitKey{runnerID: ra.RunnerID, drain: isDrain}
+	w := s.runners.register(waitKey, seq)
+	defer s.runners.unregister(waitKey, w)
 
 	wait := s.pollTimeout
 	if wait <= 0 {
@@ -2426,29 +2487,48 @@ func (s *Service) PollRunner(ctx context.Context, ra RunnerActor, in RunnerPollI
 			return RunnerPollOutput{}, err
 		}
 		if s.isStopping() {
-			return emptyPollOutput(baseMaxJobs, basePaused), nil
+			res := emptyPollOutput(baseMaxJobs, basePaused)
+			res.Finishing = isDrain
+			return res, nil
 		}
 		select {
 		case <-w.superseded:
-			return emptyPollOutput(baseMaxJobs, basePaused), nil
+			out := emptyPollOutput(baseMaxJobs, basePaused)
+			out.Finishing = isDrain
+			return out, nil
 		default:
 		}
-		gen := s.runners.genOf(ra.RunnerID)
-		out, nextWake, stale, err := s.pollStep(ctx, ra, seq, replaced, in, runningMap)
+		gen := s.runners.genOf(waitKey)
+		out, nextWake, stale, err := s.pollStepWith(ctx, ra, seq, replaced, isDrain, in, runningMap)
 		replaced = false
 		if err != nil {
 			return RunnerPollOutput{}, err
 		}
 		if stale {
+			res := emptyPollOutput(out.MaxJobs, out.Paused)
 			if out.MaxJobs == 0 {
-				return emptyPollOutput(baseMaxJobs, basePaused), nil
+				res = emptyPollOutput(baseMaxJobs, basePaused)
 			}
-			return emptyPollOutput(out.MaxJobs, out.Paused), nil
+			res.Finishing = isDrain
+			return res, nil
 		}
-		if len(out.Jobs) > 0 || len(out.Inputs) > 0 || len(out.Stop) > 0 || len(out.WorktreeActions) > 0 || len(out.GitActions) > 0 || out.MaxJobs != baseMaxJobs || out.Paused != basePaused || out.BuildPlaces != baseBuildPlaces || !buildOrdersEqual(out.BuildOrder, baseBuildOrder) || out.CheckPrograms || (out.Disk != nil && (out.Disk.CleanNow || !runnerDiskLimitsEqual(out.Disk, baseDisk))) {
+		if isDrain {
+			if len(out.Inputs) > 0 || len(out.Stop) > 0 || !buildOrdersEqual(out.BuildOrder, baseBuildOrder) {
+				return out, nil
+			}
+			if len(in.Running) == 0 && len(out.Stop) == 0 && len(out.Inputs) == 0 {
+				idle, err := s.finishDrainIfIdle(ctx, ra.RunnerID, in.Instance, seq)
+				if err != nil {
+					return RunnerPollOutput{}, err
+				}
+				if idle {
+					return out, nil
+				}
+			}
+		} else if len(out.Jobs) > 0 || len(out.Inputs) > 0 || len(out.Stop) > 0 || len(out.WorktreeActions) > 0 || len(out.GitActions) > 0 || out.MaxJobs != baseMaxJobs || out.Paused != basePaused || out.BuildPlaces != baseBuildPlaces || !buildOrdersEqual(out.BuildOrder, baseBuildOrder) || out.CheckPrograms || (out.Disk != nil && (out.Disk.CleanNow || !runnerDiskLimitsEqual(out.Disk, baseDisk))) {
 			return out, nil
 		}
-		if s.runners.genOf(ra.RunnerID) != gen {
+		if s.runners.genOf(waitKey) != gen {
 			continue
 		}
 		now := s.clock()
@@ -2467,10 +2547,14 @@ func (s *Service) PollRunner(ctx context.Context, ra RunnerActor, in RunnerPollI
 			return RunnerPollOutput{}, ctx.Err()
 		case <-s.stoppingDone():
 			timer.Stop()
-			return emptyPollOutput(baseMaxJobs, basePaused), nil
+			res := emptyPollOutput(baseMaxJobs, basePaused)
+			res.Finishing = isDrain
+			return res, nil
 		case <-w.superseded:
 			timer.Stop()
-			return emptyPollOutput(baseMaxJobs, basePaused), nil
+			res := emptyPollOutput(baseMaxJobs, basePaused)
+			res.Finishing = isDrain
+			return res, nil
 		case <-w.ch:
 			timer.Stop()
 		case <-timer.C:
@@ -2484,16 +2568,36 @@ func (s *Service) PollRunner(ctx context.Context, ra RunnerActor, in RunnerPollI
 	}
 }
 
+func appendOldInstance(olds []string, inst string) []string {
+	if inst == "" || slices.Contains(olds, inst) {
+		return olds
+	}
+	olds = append(olds, inst)
+	if len(olds) > maxOldInstances {
+		olds = olds[len(olds)-maxOldInstances:]
+	}
+	return olds
+}
+
 func (s *Service) beginPoll(ctx context.Context, ra RunnerActor, in RunnerPollInput, programsJSON string) (Runner, int64, bool, error) {
-	return s.beginPollFull(ctx, ra, in, programsJSON, "", false)
+	runner, seq, replaced, _, _, err := s.beginPollWith(ctx, ra, in, programsJSON, "", false)
+	return runner, seq, replaced, err
 }
 
 func (s *Service) beginPollFull(ctx context.Context, ra RunnerActor, in RunnerPollInput, programsJSON, unpushedRaw string, hasUnpushed bool) (Runner, int64, bool, error) {
+	runner, seq, replaced, _, _, err := s.beginPollWith(ctx, ra, in, programsJSON, unpushedRaw, hasUnpushed)
+	return runner, seq, replaced, err
+}
+
+func (s *Service) beginPollWith(ctx context.Context, ra RunnerActor, in RunnerPollInput, programsJSON, unpushedRaw string, hasUnpushed bool) (Runner, int64, bool, bool, bool, error) {
 	now := s.clock().UnixMilli()
 	var (
 		runner          Runner
 		seq             int64
 		replaced        bool
+		isDrain         bool
+		drainDone       bool
+		evictedDrain    string
 		clearedIssueIDs []string
 	)
 	err := s.DB.Tx(ctx, func(q *store.Q) error {
@@ -2509,15 +2613,146 @@ func (s *Service) beginPollFull(ctx context.Context, ra RunnerActor, in RunnerPo
 		if slices.Contains(olds, in.Instance) {
 			return errRunnerReplaced
 		}
+		// Sticky drain slot: once an instance enters drain_instance, even an in-flight
+		// finishing: false poll from before replacement stays in the finishing slot.
+		if runner.DrainInstance != "" && in.Instance == runner.DrainInstance {
+			isDrain = true
+			var activeCount int
+			if err := q.Get(ctx, &activeCount, `SELECT COUNT(*) FROM agent_jobs WHERE runner_id = ? AND instance = ?`,
+				ra.RunnerID, in.Instance); err != nil {
+				return err
+			}
+			if activeCount == 0 && len(in.Running) == 0 {
+				olds = appendOldInstance(olds, in.Instance)
+				if runner.Instance == "" {
+					if err := q.Exec(ctx, `UPDATE runners SET drain_instance = '', drain_version = '', drain_poll_seq = drain_poll_seq + 1, drain_last_seen_at = NULL, old_instances = ?, last_seen_at = ?, missing_notified_at = NULL WHERE id = ?`,
+						toJSON(olds), now, ra.RunnerID); err != nil {
+						return err
+					}
+				} else {
+					if err := q.Exec(ctx, `UPDATE runners SET drain_instance = '', drain_version = '', drain_poll_seq = drain_poll_seq + 1, drain_last_seen_at = NULL, old_instances = ? WHERE id = ?`,
+						toJSON(olds), ra.RunnerID); err != nil {
+						return err
+					}
+				}
+				s.wakeRunners(q, ra.RunnerID)
+				drainDone = true
+				return nil
+			}
+			seq = runner.DrainPollSeq + 1
+			drainVersion := firstNonEmpty(in.Version, runner.DrainVersion)
+			if runner.Instance == "" {
+				return q.Exec(ctx, `UPDATE runners SET drain_poll_seq = ?, drain_last_seen_at = ?, drain_version = ?, last_seen_at = ?, missing_notified_at = NULL WHERE id = ?`,
+					seq, now, drainVersion, now, ra.RunnerID)
+			}
+			return q.Exec(ctx, `UPDATE runners SET drain_poll_seq = ?, drain_last_seen_at = ?, drain_version = ? WHERE id = ?`,
+				seq, now, drainVersion, ra.RunnerID)
+		}
+		// Self-initiated finishing: only accepted for the current active instance.
+		if in.Finishing != nil && *in.Finishing {
+			if runner.Instance == "" || runner.Instance != in.Instance {
+				return errRunnerReplaced
+			}
+			isDrain = true
+			if err := q.Exec(ctx, `UPDATE agent_jobs SET instance = ? WHERE runner_id = ? AND instance = '' AND (state = 'running' OR (state = 'queued' AND handed_at IS NOT NULL))`,
+				in.Instance, ra.RunnerID); err != nil {
+				return err
+			}
+			var handed []AgentJob
+			if err := q.Select(ctx, &handed, jobSelect+`WHERE j.runner_id = ? AND j.instance = ? AND j.state = 'queued' AND j.handed_at IS NOT NULL ORDER BY j.id`, ra.RunnerID, in.Instance); err != nil {
+				return err
+			}
+			reported := make(map[string]bool, len(in.Running))
+			for _, ref := range in.Running {
+				reported[ref.Job] = true
+			}
+			for _, j := range handed {
+				if reported[j.ID] {
+					continue
+				}
+				if j.IssueID != nil {
+					clearedIssueIDs = append(clearedIssueIDs, *j.IssueID)
+				}
+				if err := s.revokeJobKey(ctx, q, systemActor, deref(j.KeyID)); err != nil {
+					return err
+				}
+				if err := q.Exec(ctx, `UPDATE agent_jobs SET handed_at = NULL, handed_seq = 0, instance = '' WHERE id = ?`, j.ID); err != nil {
+					return err
+				}
+			}
+			var activeCount int
+			if err := q.Get(ctx, &activeCount, `SELECT COUNT(*) FROM agent_jobs WHERE runner_id = ? AND instance = ?`,
+				ra.RunnerID, in.Instance); err != nil {
+				return err
+			}
+			if activeCount == 0 && len(in.Running) == 0 {
+				olds = appendOldInstance(olds, in.Instance)
+				if err := q.Exec(ctx, `UPDATE runners SET instance = '', instance_can_finish = FALSE, poll_seq = poll_seq + 1, old_instances = ?, last_seen_at = ?, missing_notified_at = NULL WHERE id = ?`,
+					toJSON(olds), now, ra.RunnerID); err != nil {
+					return err
+				}
+				s.wakeRunners(q, ra.RunnerID)
+				drainDone = true
+				return nil
+			}
+			if runner.DrainInstance != "" {
+				evictedDrain = runner.DrainInstance
+				olds = appendOldInstance(olds, evictedDrain)
+			}
+			seq = runner.DrainPollSeq + 1
+			drainVersion := firstNonEmpty(in.Version, runner.Version)
+			if err := q.Exec(ctx, `UPDATE runners SET instance = '', instance_can_finish = FALSE, poll_seq = poll_seq + 1, drain_instance = ?, drain_version = ?, drain_poll_seq = ?, drain_last_seen_at = ?, old_instances = ?, last_seen_at = ?, missing_notified_at = NULL WHERE id = ?`,
+				in.Instance, drainVersion, seq, now, toJSON(olds), now, ra.RunnerID); err != nil {
+				return err
+			}
+			if err := s.publishDrainJobChanged(ctx, q, ra.RunnerID, in.Instance); err != nil {
+				return err
+			}
+			s.wakeRunners(q, ra.RunnerID)
+			return nil
+		}
+		nextInstanceCanFinish := in.Finishing != nil
+		nextDrainInstance := runner.DrainInstance
+		nextDrainVersion := runner.DrainVersion
+		nextDrainPollSeq := runner.DrainPollSeq
+		nextDrainLastSeenAt := runner.DrainLastSeenAt
+		if runner.Instance == in.Instance {
+			if err := q.Exec(ctx, `UPDATE agent_jobs SET instance = ? WHERE runner_id = ? AND instance = '' AND (state = 'running' OR (state = 'queued' AND handed_at IS NOT NULL))`,
+				in.Instance, ra.RunnerID); err != nil {
+				return err
+			}
+		}
 		if runner.Instance != "" && runner.Instance != in.Instance {
 			replaced = true
-			olds = append(olds, runner.Instance)
-			if len(olds) > maxOldInstances {
-				olds = olds[len(olds)-maxOldInstances:]
+			oldAlive := runner.LastSeenAt != nil && now-*runner.LastSeenAt <= runnerMissingAfter.Milliseconds()
+			var oldRunning int
+			if runner.InstanceCanFinish && oldAlive {
+				if err := q.Get(ctx, &oldRunning, `SELECT COUNT(*) FROM agent_jobs
+					WHERE runner_id = ? AND ((state = 'running' AND (instance = ? OR instance = '')) OR (instance = ? AND NOT (state = 'queued' AND handed_at IS NOT NULL)))`,
+					ra.RunnerID, runner.Instance, runner.Instance); err != nil {
+					return err
+				}
 			}
-			// Revoke unconfirmed keys handed to the replaced instance so it cannot use them.
+			if runner.InstanceCanFinish && oldAlive && oldRunning > 0 {
+				if runner.DrainInstance != "" && runner.DrainInstance != runner.Instance {
+					evictedDrain = runner.DrainInstance
+					olds = appendOldInstance(olds, evictedDrain)
+				}
+				nextDrainInstance = runner.Instance
+				nextDrainVersion = runner.Version
+				nextDrainPollSeq = runner.DrainPollSeq + 1
+				nextDrainLastSeenAt = runner.LastSeenAt
+				if err := q.Exec(ctx, `UPDATE agent_jobs SET instance = ? WHERE runner_id = ? AND state = 'running' AND instance = ''`,
+					runner.Instance, ra.RunnerID); err != nil {
+					return err
+				}
+			} else {
+				olds = appendOldInstance(olds, runner.Instance)
+			}
+			// Revoke unconfirmed keys handed to the replaced instance (never the finishing instance).
 			var handed []AgentJob
-			if err := q.Select(ctx, &handed, jobSelect+`WHERE j.runner_id = ? AND j.state = 'queued' AND j.handed_at IS NOT NULL ORDER BY j.id`, ra.RunnerID); err != nil {
+			if err := q.Select(ctx, &handed, jobSelect+`WHERE j.runner_id = ? AND j.state = 'queued' AND j.handed_at IS NOT NULL AND (? = '' OR j.instance <> ?) ORDER BY j.id`,
+				ra.RunnerID, nextDrainInstance, nextDrainInstance); err != nil {
 				return err
 			}
 			for _, j := range handed {
@@ -2528,7 +2763,8 @@ func (s *Service) beginPollFull(ctx context.Context, ra RunnerActor, in RunnerPo
 					return err
 				}
 			}
-			if err := q.Exec(ctx, `UPDATE agent_jobs SET handed_at = NULL, handed_seq = 0 WHERE runner_id = ? AND state = 'queued' AND handed_at IS NOT NULL`, ra.RunnerID); err != nil {
+			if err := q.Exec(ctx, `UPDATE agent_jobs SET handed_at = NULL, handed_seq = 0, instance = '' WHERE runner_id = ? AND state = 'queued' AND handed_at IS NOT NULL AND (? = '' OR instance <> ?)`,
+				ra.RunnerID, nextDrainInstance, nextDrainInstance); err != nil {
 				return err
 			}
 			s.wakeRunners(q, ra.RunnerID)
@@ -2550,36 +2786,315 @@ func (s *Service) beginPollFull(ctx context.Context, ra RunnerActor, in RunnerPo
 		if in.InContainer != nil {
 			nextInContainer = in.InContainer
 		}
-		if err := q.Exec(ctx, `UPDATE runners SET instance = ?, old_instances = ?, poll_seq = ?, version = ?, restart_due = ?, restart_version = ?, platform = ?, programs = ?, programs_checked_at = ?, disk_used_bytes = ?, disk_runner_bytes = ?, disk_build_bytes = ?, disk_free_bytes = ?, disk_total_bytes = ?, disk_low = ?, unpushed_worktrees = ?, memory_bytes = ?, missing_notified_at = NULL, build_ready = ?, in_container = ?, browser_ready = ?, last_seen_at = ? WHERE id = ?`,
-			in.Instance, toJSON(olds), seq, in.Version, in.RestartDue, in.RestartVersion, in.Platform, nextPrograms, nextProgramsCheckedAt, in.DiskUsedBytes, in.DiskRunnerBytes, in.DiskBuildBytes, in.DiskFreeBytes, in.DiskTotalBytes, in.DiskLow, nextUnpushed, in.MemoryBytes, in.BuildReady, nextInContainer, in.BrowserReady, now, ra.RunnerID); err != nil {
+		if err := q.Exec(ctx, `UPDATE runners SET instance = ?, instance_can_finish = ?, drain_instance = ?, drain_version = ?, drain_poll_seq = ?, drain_last_seen_at = ?, old_instances = ?, poll_seq = ?, version = ?, restart_due = ?, restart_version = ?, platform = ?, programs = ?, programs_checked_at = ?, disk_used_bytes = ?, disk_runner_bytes = ?, disk_build_bytes = ?, disk_free_bytes = ?, disk_total_bytes = ?, disk_low = ?, unpushed_worktrees = ?, memory_bytes = ?, missing_notified_at = NULL, build_ready = ?, in_container = ?, browser_ready = ?, last_seen_at = ? WHERE id = ?`,
+			in.Instance, nextInstanceCanFinish, nextDrainInstance, nextDrainVersion, nextDrainPollSeq, nextDrainLastSeenAt, toJSON(olds), seq, in.Version, in.RestartDue, in.RestartVersion, in.Platform, nextPrograms, nextProgramsCheckedAt, in.DiskUsedBytes, in.DiskRunnerBytes, in.DiskBuildBytes, in.DiskFreeBytes, in.DiskTotalBytes, in.DiskLow, nextUnpushed, in.MemoryBytes, in.BuildReady, nextInContainer, in.BrowserReady, now, ra.RunnerID); err != nil {
 			return err
 		}
+		if nextDrainInstance != "" && nextDrainInstance != runner.DrainInstance {
+			if err := s.publishDrainJobChanged(ctx, q, ra.RunnerID, nextDrainInstance); err != nil {
+				return err
+			}
+		}
+		runner.DrainInstance = nextDrainInstance
+		runner.DrainVersion = nextDrainVersion
+		runner.DrainPollSeq = nextDrainPollSeq
+		runner.DrainLastSeenAt = nextDrainLastSeenAt
 		return s.syncRunnerPollHealth(ctx, q, runner, in, now)
 	})
 	if err != nil {
-		return runner, 0, false, err
+		return runner, 0, false, false, false, err
+	}
+	if evictedDrain != "" {
+		if err := s.requeueJobsOfInstance(ctx, ra.RunnerID, evictedDrain, now); err != nil {
+			return runner, 0, false, false, false, err
+		}
 	}
 	// Refresh sibling jobs on issues whose unconfirmed handoff was cleared on replacement.
 	for _, issueID := range slices.Compact(slices.Sorted(slices.Values(clearedIssueIDs))) {
 		if err := s.refreshIssueWaitTx(ctx, issueID); err != nil {
-			return runner, 0, false, err
+			return runner, 0, false, false, false, err
 		}
 	}
-	return runner, seq, replaced, nil
+	return runner, seq, replaced, isDrain, drainDone, nil
+}
+
+func (s *Service) finishDrainIfIdle(ctx context.Context, runnerID, inst string, seq int64) (bool, error) {
+	var done bool
+	err := s.DB.Tx(ctx, func(q *store.Q) error {
+		if err := q.Lock(ctx, "runners", runnerID); err != nil {
+			return err
+		}
+		var r struct {
+			Instance      string `db:"instance"`
+			DrainInstance string `db:"drain_instance"`
+			DrainPollSeq  int64  `db:"drain_poll_seq"`
+			OldInstances  string `db:"old_instances"`
+		}
+		if err := q.Get(ctx, &r, `SELECT instance, drain_instance, drain_poll_seq, old_instances FROM runners WHERE id = ?`, runnerID); store.NotFound(err) {
+			done = true
+			return nil
+		} else if err != nil {
+			return err
+		}
+		if r.DrainInstance != inst || r.DrainPollSeq != seq {
+			return nil
+		}
+		var active int
+		if err := q.Get(ctx, &active, `SELECT COUNT(*) FROM agent_jobs WHERE runner_id = ? AND instance = ?`,
+			runnerID, inst); err != nil {
+			return err
+		}
+		if active > 0 {
+			return nil
+		}
+		olds := appendOldInstance(fromJSON[[]string](r.OldInstances), inst)
+		if err := q.Exec(ctx, `UPDATE runners SET drain_instance = '', drain_version = '', drain_poll_seq = drain_poll_seq + 1, drain_last_seen_at = NULL, old_instances = ? WHERE id = ?`,
+			toJSON(olds), runnerID); err != nil {
+			return err
+		}
+		s.wakeRunners(q, runnerID)
+		done = true
+		return nil
+	})
+	return done, err
+}
+
+func (s *Service) expireDrainingRunners(ctx context.Context, now int64) error {
+	before := now - runnerMissingAfter.Milliseconds()
+	var ids []string
+	if err := s.DB.Q().Select(ctx, &ids, `SELECT id FROM runners
+		WHERE drain_instance <> '' AND drain_last_seen_at IS NOT NULL AND drain_last_seen_at < ?
+		ORDER BY id`, before); err != nil {
+		return err
+	}
+	for _, id := range ids {
+		if err := s.expireDrainingRunner(ctx, id, now); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *Service) expireDrainingRunner(ctx context.Context, runnerID string, now int64) error {
+	before := now - runnerMissingAfter.Milliseconds()
+	var expiredInst string
+	// Step 1: mark the silent finishing process in old_instances first so it cannot return mid-requeue,
+	// while leaving drain_instance set until requeueJobsOfInstance completes cleanly.
+	if err := s.DB.Tx(ctx, func(q *store.Q) error {
+		if err := q.Lock(ctx, "runners", runnerID); err != nil {
+			return err
+		}
+		var r struct {
+			DrainInstance   string `db:"drain_instance"`
+			DrainLastSeenAt *int64 `db:"drain_last_seen_at"`
+			OldInstances    string `db:"old_instances"`
+		}
+		if err := q.Get(ctx, &r, `SELECT drain_instance, drain_last_seen_at, old_instances FROM runners WHERE id = ?`, runnerID); store.NotFound(err) {
+			return nil
+		} else if err != nil {
+			return err
+		}
+		if r.DrainInstance == "" || r.DrainLastSeenAt == nil || *r.DrainLastSeenAt >= before {
+			return nil
+		}
+		expiredInst = r.DrainInstance
+		olds := appendOldInstance(fromJSON[[]string](r.OldInstances), expiredInst)
+		return q.Exec(ctx, `UPDATE runners SET old_instances = ? WHERE id = ?`, toJSON(olds), runnerID)
+	}); err != nil || expiredInst == "" {
+		return err
+	}
+	// Step 2: requeue all active/handed jobs owned by expiredInst in global lock order.
+	if err := s.requeueJobsOfInstance(ctx, runnerID, expiredInst, now); err != nil {
+		return err
+	}
+	// Step 3: clear drain_* only if the same expired instance is still there.
+	return s.DB.Tx(ctx, func(q *store.Q) error {
+		if err := q.Lock(ctx, "runners", runnerID); err != nil {
+			return err
+		}
+		n, err := q.ExecN(ctx, `UPDATE runners SET drain_instance = '', drain_version = '', drain_poll_seq = drain_poll_seq + 1, drain_last_seen_at = NULL WHERE id = ? AND drain_instance = ?`,
+			runnerID, expiredInst)
+		if err != nil {
+			return err
+		}
+		if n > 0 {
+			s.wakeRunners(q, runnerID)
+		}
+		return nil
+	})
+}
+
+func (s *Service) requeueJobsOfInstance(ctx context.Context, runnerID, instance string, now int64) error {
+	if runnerID == "" || instance == "" {
+		return nil
+	}
+	var rows []struct {
+		ID          string  `db:"id"`
+		IssueID     *string `db:"issue_id"`
+		TalkID      *string `db:"talk_id"`
+		ProjectID   string  `db:"project_id"`
+		WorkspaceID string  `db:"workspace_id"`
+	}
+	if err := s.DB.Q().Select(ctx, &rows, `SELECT j.id, j.issue_id, j.talk_id, j.project_id, p.workspace_id
+		FROM agent_jobs j JOIN projects p ON p.id = j.project_id
+		WHERE j.runner_id = ? AND j.instance = ?
+		ORDER BY j.id`, runnerID, instance); err != nil {
+		return err
+	}
+	for _, row := range rows {
+		if err := s.DB.Tx(ctx, func(q *store.Q) error {
+			if err := q.Share(ctx, "workspaces", row.WorkspaceID); err != nil {
+				return err
+			}
+			if row.IssueID != nil {
+				if err := q.Lock(ctx, "projects", row.ProjectID); err != nil {
+					return err
+				}
+				if err := q.Lock(ctx, "issues", *row.IssueID); err != nil {
+					return err
+				}
+			} else if row.TalkID != nil {
+				if err := q.Lock(ctx, "project_talks", *row.TalkID); err != nil {
+					return err
+				}
+			}
+			if err := q.Share(ctx, "runners", runnerID); err != nil {
+				return err
+			}
+			var runnerOwner string
+			if err := q.Get(ctx, &runnerOwner, `SELECT user_id FROM runners WHERE id = ?`, runnerID); store.NotFound(err) {
+				return nil
+			} else if err != nil {
+				return err
+			}
+			if err := q.Lock(ctx, "agent_jobs", row.ID); err != nil {
+				return err
+			}
+			j, err := loadJob(ctx, q, row.ID)
+			if store.NotFound(err) {
+				return nil
+			} else if err != nil {
+				return err
+			}
+			if deref(j.RunnerID) != runnerID || j.Instance != instance {
+				return nil
+			}
+			if j.State == jobQueued && j.HandedAt != nil {
+				if err := s.revokeJobKey(ctx, q, systemActor, deref(j.KeyID)); err != nil {
+					return err
+				}
+				if err := q.Exec(ctx, `UPDATE agent_jobs SET instance = '', handed_at = NULL, handed_seq = 0 WHERE id = ?`, j.ID); err != nil {
+					return err
+				}
+				if err := releaseHeldActionsForJob(ctx, q, runnerID, j, now); err != nil {
+					return err
+				}
+				s.wakeRunners(q, runnerID)
+				if err := s.publishJobTarget(ctx, q, j.ID, j.IssueID, j.TalkID, j.ProjectID, "job.changed", nil); err != nil {
+					return err
+				}
+				if j.IssueID != nil {
+					return s.refreshJobWait(ctx, q, *j.IssueID)
+				}
+				return nil
+			}
+			if j.State != jobRunning {
+				// Server-ended job (stopped, canceled, waiting, done, failed, or unhanded queued)
+				// whose finishing process was evicted or expired: release working-copy ownership now.
+				if err := q.Exec(ctx, `UPDATE agent_jobs SET instance = '' WHERE id = ?`, j.ID); err != nil {
+					return err
+				}
+				if err := releaseHeldActionsForJob(ctx, q, runnerID, j, now); err != nil {
+					return err
+				}
+				s.wakeRunners(q, runnerID)
+				if err := s.publishJobTarget(ctx, q, j.ID, j.IssueID, j.TalkID, j.ProjectID, "job.changed", nil); err != nil {
+					return err
+				}
+				if j.IssueID != nil {
+					return s.refreshJobWait(ctx, q, *j.IssueID)
+				}
+				return nil
+			}
+			allowed, _, _, _, _, err := s.jobAccessOK(ctx, q, runnerID, runnerOwner, j)
+			if err != nil {
+				return err
+			}
+			if !allowed {
+				if err := s.endJobRowKeep(ctx, q, systemActor, j, jobCanceled, "Access or setup changed", "", true, false); err != nil {
+					return err
+				}
+				return releaseHeldActionsForJob(ctx, q, runnerID, j, now)
+			}
+			if j.MoveToRunnerID != nil {
+				return s.finishMoveJobToTarget(ctx, q, j, *j.MoveToRunnerID, j.MoveToProgram, "Continuing after move to another runner")
+			}
+			if err := s.revokeJobKey(ctx, q, systemActor, deref(j.KeyID)); err != nil {
+				return err
+			}
+			if err := s.stopOpenJobBuilds(ctx, q, j, now); err != nil {
+				return err
+			}
+			if j.Interrupts == 0 {
+				if err := q.Exec(ctx, `UPDATE agent_jobs SET state = 'queued', interrupts = 1, reason = `+resumeReason+`,
+					detail = 'Interrupted; resuming', instance = '', handed_at = NULL, handed_seq = 0, started_at = NULL, not_before = NULL WHERE id = ?`, j.ID); err != nil {
+					return err
+				}
+				if j.IssueID != nil {
+					if err := s.setIssueJobState(ctx, q, *j.IssueID, agentQueued, agentWorking); err != nil {
+						return err
+					}
+				}
+			} else {
+				if err := q.Exec(ctx, `UPDATE agent_jobs SET state = 'waiting', wait_cause = '', interrupts = interrupts + 1,
+					detail = 'Interrupted twice', instance = '', handed_at = NULL, handed_seq = 0 WHERE id = ?`, j.ID); err != nil {
+					return err
+				}
+			}
+			if err := releaseHeldActionsForJob(ctx, q, runnerID, j, now); err != nil {
+				return err
+			}
+			s.wakeRunners(q, runnerID)
+			if err := s.publishJobTarget(ctx, q, j.ID, j.IssueID, j.TalkID, j.ProjectID, "job.changed", nil); err != nil {
+				return err
+			}
+			if j.IssueID != nil {
+				return s.refreshJobWait(ctx, q, *j.IssueID)
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (s *Service) pollStep(ctx context.Context, ra RunnerActor, seq int64, replaced bool, in RunnerPollInput, runningMap map[string]runningEntry) (RunnerPollOutput, int64, bool, error) {
+	return s.pollStepWith(ctx, ra, seq, replaced, false, in, runningMap)
+}
+
+func (s *Service) pollStepWith(ctx context.Context, ra RunnerActor, seq int64, replaced, isDrain bool, in RunnerPollInput, runningMap map[string]runningEntry) (RunnerPollOutput, int64, bool, error) {
 	out := emptyPollOutput(0, false)
+	out.Finishing = isDrain
 	if s.isStopping() {
 		return out, 0, true, nil
 	}
 	now := s.clock().UnixMilli()
 
-	// Tx 1: check poll_seq under runner lock, refresh heartbeat, collect candidate jobs.
+	// Before locking runners exclusively in Tx 1, expire a silent finishing process in global lock order.
+	if !isDrain {
+		if err := s.expireDrainingRunner(ctx, ra.RunnerID, now); err != nil {
+			return out, 0, false, err
+		}
+	}
+
+	// Tx 1: check poll_seq (or drain_poll_seq) under runner lock, refresh heartbeat, collect candidate jobs.
 	var (
-		runner   Runner
-		stale    bool
-		checkIDs []string
+		runner        Runner
+		stale         bool
+		drainInstance string
+		drainWake     int64
+		checkIDs      []string
 	)
 	err := s.DB.Tx(ctx, func(q *store.Q) error {
 		if err := q.Lock(ctx, "runners", ra.RunnerID); err != nil {
@@ -2596,9 +3111,50 @@ func (s *Service) pollStep(ctx context.Context, ra RunnerActor, seq int64, repla
 		}
 		out.MaxJobs, out.Paused, out.BuildPlaces = runner.MaxJobs, runner.PausedAt != nil, runner.BuildPlaces
 		out.BuildOrder, _ = buildOrderForRunner(ctx, q, ra.RunnerID)
-		if s.isStopping() || runner.PollSeq != seq {
+		if s.isStopping() {
 			stale = true
 			return nil
+		}
+		if isDrain {
+			if runner.DrainInstance != in.Instance || runner.DrainPollSeq != seq {
+				stale = true
+				return nil
+			}
+			out.Disk = runner.pollDiskSettings("")
+			if runner.Instance == "" {
+				if err := q.Exec(ctx, `UPDATE runners SET drain_last_seen_at = ?, last_seen_at = ? WHERE id = ?`, now, now, ra.RunnerID); err != nil {
+					return err
+				}
+			} else {
+				if err := q.Exec(ctx, `UPDATE runners SET drain_last_seen_at = ? WHERE id = ?`, now, ra.RunnerID); err != nil {
+					return err
+				}
+			}
+			seen := map[string]bool{}
+			for id := range runningMap {
+				seen[id] = true
+				checkIDs = append(checkIDs, id)
+			}
+			var dbOpen []string
+			if err := q.Select(ctx, &dbOpen, `SELECT id FROM agent_jobs WHERE runner_id = ? AND instance = ? ORDER BY id`, ra.RunnerID, in.Instance); err != nil {
+				return err
+			}
+			for _, id := range dbOpen {
+				if !seen[id] {
+					seen[id] = true
+					checkIDs = append(checkIDs, id)
+				}
+			}
+			slices.Sort(checkIDs)
+			return nil
+		}
+		if runner.PollSeq != seq {
+			stale = true
+			return nil
+		}
+		drainInstance = runner.DrainInstance
+		if drainInstance != "" && runner.DrainLastSeenAt != nil {
+			drainWake = *runner.DrainLastSeenAt + runnerMissingAfter.Milliseconds() + 1
 		}
 		cleanID, err := preparePollClean(ctx, q, runner, seq, now)
 		if err != nil {
@@ -2622,7 +3178,8 @@ func (s *Service) pollStep(ctx context.Context, ra RunnerActor, seq int64, repla
 			checkIDs = append(checkIDs, id)
 		}
 		var dbOpen []string
-		if err := q.Select(ctx, &dbOpen, `SELECT id FROM agent_jobs WHERE runner_id = ? AND state IN ('running', 'queued') ORDER BY id`, ra.RunnerID); err != nil {
+		if err := q.Select(ctx, &dbOpen, `SELECT id FROM agent_jobs WHERE runner_id = ? AND (state IN ('running', 'queued') OR (? <> '' AND instance = ?)) AND (? = '' OR instance <> ?) ORDER BY id`,
+			ra.RunnerID, in.Instance, in.Instance, drainInstance, drainInstance); err != nil {
 			return err
 		}
 		for _, id := range dbOpen {
@@ -2632,18 +3189,20 @@ func (s *Service) pollStep(ctx context.Context, ra RunnerActor, seq int64, repla
 			}
 		}
 		slices.Sort(checkIDs)
-		out.WorktreeActions, err = claimWorktreeActions(ctx, q, ra.RunnerID, now)
+		out.WorktreeActions, err = claimWorktreeActions(ctx, q, ra.RunnerID, drainInstance, now)
 		if err != nil {
 			return err
 		}
-		out.GitActions, err = claimGitActions(ctx, q, ra.RunnerID, now)
+		out.GitActions, err = claimGitActions(ctx, q, ra.RunnerID, drainInstance, now)
 		return err
 	})
 	if err != nil {
 		return out, 0, false, err
 	}
 	if stale {
-		return emptyPollOutput(out.MaxJobs, out.Paused), 0, true, nil
+		res := emptyPollOutput(out.MaxJobs, out.Paused)
+		res.Finishing = isDrain
+		return res, 0, true, nil
 	}
 
 	var cleanMarked, checkMarked bool
@@ -2659,7 +3218,9 @@ func (s *Service) pollStep(ctx context.Context, ra RunnerActor, seq int64, repla
 			out.CheckRequestID = ""
 		}
 		if len(out.Jobs) == 0 && len(out.Inputs) == 0 && len(out.Stop) == 0 && len(out.WorktreeActions) == 0 && len(out.GitActions) == 0 && !out.CheckPrograms && (out.Disk == nil || !out.Disk.CleanNow) {
-			return emptyPollOutput(out.MaxJobs, out.Paused), 0, true, nil
+			res := emptyPollOutput(out.MaxJobs, out.Paused)
+			res.Finishing = isDrain
+			return res, 0, true, nil
 		}
 		return out, 0, false, nil
 	}
@@ -2668,17 +3229,22 @@ func (s *Service) pollStep(ctx context.Context, ra RunnerActor, seq int64, repla
 	// Lock order everywhere: workspaces -> projects -> users -> issues -> runners -> agent_jobs -> api_keys.
 	var confirmedRunning int
 	var nextWake int64
+	if !isDrain && drainWake > 0 && (nextWake == 0 || drainWake < nextWake) {
+		nextWake = drainWake
+	}
 	for _, jobID := range checkIDs {
 		if s.isStopping() {
 			return finishStopped()
 		}
 		entry, isReported := runningMap[jobID]
-		stopReason, inputBlock, stillRunning, jobStale, err := s.reconcileJob(ctx, ra, seq, replaced, now, jobID, entry.attempt, entry.holds, isReported)
+		stopReason, inputBlock, stillRunning, jobStale, err := s.reconcileJobWith(ctx, ra, seq, replaced, isDrain, in.Instance, now, jobID, entry.attempt, entry.holds, isReported)
 		if err != nil {
 			return out, 0, false, err
 		}
 		if jobStale {
-			return emptyPollOutput(out.MaxJobs, out.Paused), 0, true, nil
+			res := emptyPollOutput(out.MaxJobs, out.Paused)
+			res.Finishing = isDrain
+			return res, 0, true, nil
 		}
 		if stopReason != "" {
 			out.Stop = append(out.Stop, RunnerStopOrder{Job: jobID, Reason: stopReason})
@@ -2691,9 +3257,28 @@ func (s *Service) pollStep(ctx context.Context, ra RunnerActor, seq int64, repla
 		}
 	}
 
-	// Tx 3 (handoff): pick eligible queued jobs up to min(in.Free, runner.MaxJobs - confirmedRunning),
+	if isDrain {
+		var earliestInput *int64
+		if err := s.DB.Q().Get(ctx, &earliestInput, `SELECT MIN(inp.available_at) FROM agent_job_inputs inp JOIN agent_jobs j ON j.id = inp.job_id
+			WHERE j.runner_id = ? AND j.instance = ? AND j.state IN ('queued', 'running') AND inp.delivered_at IS NULL AND inp.available_at > ?`,
+			ra.RunnerID, in.Instance, now); err == nil && earliestInput != nil {
+			if nextWake == 0 || *earliestInput < nextWake {
+				nextWake = *earliestInput
+			}
+		}
+		return out, nextWake, false, nil
+	}
+
+	// Tx 3 (handoff): pick eligible queued jobs up to min(in.Free, runner.MaxJobs - confirmedRunning - drainRunning),
 	// respecting quiet hours, token limits, each agent's at_once limit, blockers/backlog, one handed job per issue/talk, and the queue order.
-	slots := min(in.Free, int(runner.MaxJobs)-confirmedRunning)
+	var drainRunning int
+	if drainInstance != "" {
+		if err := s.DB.Q().Get(ctx, &drainRunning, `SELECT COUNT(*) FROM agent_jobs WHERE runner_id = ? AND instance = ?`,
+			ra.RunnerID, drainInstance); err != nil {
+			return out, 0, false, err
+		}
+	}
+	slots := min(in.Free, int(runner.MaxJobs)-confirmedRunning-drainRunning)
 	quiet, quietEnd := inQuietHours(runner.QuietHours, location(runner.OwnerTimeZone), time.UnixMilli(now))
 	if quiet && quietEnd > 0 && (nextWake == 0 || quietEnd < nextWake) {
 		nextWake = quietEnd
@@ -2707,6 +3292,7 @@ func (s *Service) pollStep(ctx context.Context, ra RunnerActor, seq int64, repla
 			LEFT JOIN issues i ON i.id = j.issue_id
 			LEFT JOIN statuses st ON st.id = i.status_id
 			WHERE j.runner_id = ? AND j.state = 'queued'
+				AND (j.instance = '' OR j.runner_id IS NULL OR NOT EXISTS (SELECT 1 FROM runners dr WHERE dr.id = j.runner_id AND dr.drain_instance = j.instance))
 				AND (j.not_before IS NULL OR j.not_before <= ?)
 				AND (j.talk_id IS NOT NULL OR (
 					st.category <> 'backlog'
@@ -2715,11 +3301,13 @@ func (s *Service) pollStep(ctx context.Context, ra RunnerActor, seq int64, repla
 						OR EXISTS (SELECT 1 FROM projects sp WHERE sp.id = j.project_id AND sp.agents_stack))
 					AND NOT EXISTS (SELECT 1 FROM agent_jobs o
 						WHERE o.issue_id = j.issue_id AND o.id <> j.id
-							AND (o.state = 'running' OR (o.state = 'queued' AND o.handed_at IS NOT NULL)))
+							AND (o.state = 'running' OR (o.state = 'queued' AND o.handed_at IS NOT NULL)
+								OR (o.instance <> '' AND EXISTS (SELECT 1 FROM runners dr WHERE dr.id = o.runner_id AND dr.drain_instance = o.instance))))
 				))
 				AND (j.talk_id IS NULL OR NOT EXISTS (SELECT 1 FROM agent_jobs o
 					WHERE o.talk_id = j.talk_id AND o.id <> j.id
-						AND (o.state = 'running' OR (o.state = 'queued' AND o.handed_at IS NOT NULL))))
+						AND (o.state = 'running' OR (o.state = 'queued' AND o.handed_at IS NOT NULL)
+							OR (o.instance <> '' AND EXISTS (SELECT 1 FROM runners dr WHERE dr.id = o.runner_id AND dr.drain_instance = o.instance)))))
 			ORDER BY
 				CASE WHEN j.reason IN ('message', 'answered') OR j.talk_id IS NOT NULL
 					OR EXISTS (SELECT 1 FROM agent_job_inputs inp WHERE inp.job_id = j.id AND inp.delivered_at IS NULL AND inp.kind IN ('message', 'answered'))
@@ -2745,7 +3333,7 @@ func (s *Service) pollStep(ctx context.Context, ra RunnerActor, seq int64, repla
 			}
 			// Do not immediately re-hand a job already handed in this same poll sequence.
 			s.prepareJobBotEmail(ctx, jobID)
-			rj, hi, handed, limitWake, jobStale, err := s.handoffJob(ctx, ra, seq, now, jobID, runner.MaxJobs, runningMap)
+			rj, hi, handed, limitWake, jobStale, err := s.handoffJobWith(ctx, ra, seq, now, jobID, in.Instance, runner.MaxJobs, runningMap)
 			if errors.Is(err, errPollStopping) {
 				return finishStopped()
 			}
@@ -2786,7 +3374,8 @@ func (s *Service) pollStep(ctx context.Context, ra RunnerActor, seq int64, repla
 	}
 	var earliestInput *int64
 	if err := s.DB.Q().Get(ctx, &earliestInput, `SELECT MIN(inp.available_at) FROM agent_job_inputs inp JOIN agent_jobs j ON j.id = inp.job_id
-		WHERE j.runner_id = ? AND j.state IN ('queued', 'running') AND inp.delivered_at IS NULL AND inp.available_at > ?`, ra.RunnerID, now); err == nil && earliestInput != nil {
+		WHERE j.runner_id = ? AND j.state IN ('queued', 'running') AND (? = '' OR j.instance <> ?) AND inp.delivered_at IS NULL AND inp.available_at > ?`,
+		ra.RunnerID, drainInstance, drainInstance, now); err == nil && earliestInput != nil {
 		if nextWake == 0 || *earliestInput < nextWake {
 			nextWake = *earliestInput
 		}
@@ -2817,6 +3406,10 @@ func (s *Service) pollStep(ctx context.Context, ra RunnerActor, seq int64, repla
 }
 
 func (s *Service) reconcileJob(ctx context.Context, ra RunnerActor, seq int64, replaced bool, now int64, jobID string, reportedAttempt int64, holds map[string]bool, isReported bool) (stopReason string, inputs *RunnerJobInputs, stillRunning bool, stale bool, err error) {
+	return s.reconcileJobWith(ctx, ra, seq, replaced, false, "", now, jobID, reportedAttempt, holds, isReported)
+}
+
+func (s *Service) reconcileJobWith(ctx context.Context, ra RunnerActor, seq int64, replaced, isDrain bool, callerInst string, now int64, jobID string, reportedAttempt int64, holds map[string]bool, isReported bool) (stopReason string, inputs *RunnerJobInputs, stillRunning bool, stale bool, err error) {
 	err = s.DB.Tx(ctx, func(q *store.Q) error {
 		var ref struct {
 			IssueID   *string `db:"issue_id"`
@@ -2859,16 +3452,23 @@ func (s *Service) reconcileJob(ctx context.Context, ra RunnerActor, seq int64, r
 			return err
 		}
 		var rState struct {
-			PollSeq  int64  `db:"poll_seq"`
-			PausedAt *int64 `db:"paused_at"`
+			PollSeq       int64  `db:"poll_seq"`
+			DrainInstance string `db:"drain_instance"`
+			DrainPollSeq  int64  `db:"drain_poll_seq"`
+			PausedAt      *int64 `db:"paused_at"`
 		}
-		if err := q.Get(ctx, &rState, `SELECT poll_seq, paused_at FROM runners WHERE id = ?`, ra.RunnerID); store.NotFound(err) {
+		if err := q.Get(ctx, &rState, `SELECT poll_seq, drain_instance, drain_poll_seq, paused_at FROM runners WHERE id = ?`, ra.RunnerID); store.NotFound(err) {
 			stale = true
 			return nil
 		} else if err != nil {
 			return err
 		}
-		if rState.PollSeq != seq {
+		if isDrain {
+			if rState.DrainInstance != callerInst || rState.DrainPollSeq != seq {
+				stale = true
+				return nil
+			}
+		} else if rState.PollSeq != seq {
 			stale = true
 			return nil
 		}
@@ -2892,6 +3492,32 @@ func (s *Service) reconcileJob(ctx context.Context, ra RunnerActor, seq int64, r
 				stopReason = jobStopped
 			}
 			return nil
+		}
+
+		// Isolate jobs between the active process and the finishing process:
+		// neither process can declare the other's job lost or mutate it.
+		if isDrain {
+			if j.Instance != callerInst {
+				if isReported {
+					stopReason = jobStopped
+				}
+				return nil
+			}
+		} else {
+			if rState.DrainInstance != "" && j.Instance == rState.DrainInstance {
+				if isReported {
+					stopReason = jobStopped
+				}
+				return nil
+			}
+			if callerInst != "" && j.Instance != "" && j.Instance != callerInst {
+				if isReported {
+					stopReason = jobStopped
+					return nil
+				}
+				// If a job belongs to a previously evicted instance (neither active nor drain),
+				// let reconciliation fall through to requeue it cleanly once.
+			}
 		}
 
 		pausedAt := rState.PausedAt
@@ -2929,7 +3555,11 @@ func (s *Service) reconcileJob(ctx context.Context, ra RunnerActor, seq int64, r
 						if err := s.revokeJobKey(ctx, q, systemActor, deref(j.KeyID)); err != nil {
 							return err
 						}
-						if err := q.Exec(ctx, `UPDATE agent_jobs SET detail = ?, handed_at = NULL, handed_seq = 0 WHERE id = ?`, wait, j.ID); err != nil {
+						nextInst := ""
+						if isDrain {
+							nextInst = j.Instance
+						}
+						if err := q.Exec(ctx, `UPDATE agent_jobs SET detail = ?, instance = ?, handed_at = NULL, handed_seq = 0 WHERE id = ?`, wait, nextInst, j.ID); err != nil {
 							return err
 						}
 						if err := s.publishJobTarget(ctx, q, j.ID, j.IssueID, j.TalkID, j.ProjectID, "job.changed", nil); err != nil {
@@ -2944,8 +3574,12 @@ func (s *Service) reconcileJob(ctx context.Context, ra RunnerActor, seq int64, r
 						return nil
 					}
 					// Confirm handoff: previous poll answer reached the runner.
-					if err := q.Exec(ctx, `UPDATE agent_jobs SET state = 'running', wait_cause = '', started_at = ?, detail = CASE WHEN detail IN (?, ?, ?, ?, ?, ?, ?, ?, ?) OR wait_cause IN (?, ?, ?, ?, ?) THEN '' ELSE detail END WHERE id = ?`,
-						now, waitBlocker, waitBacklog, waitIssueBusy, waitProjectLimit, waitDayLimit, waitMonthLimit, waitQuietHours, waitOldRunner, waitNeutralBranchRunner,
+					inst := j.Instance
+					if inst == "" {
+						inst = callerInst
+					}
+					if err := q.Exec(ctx, `UPDATE agent_jobs SET state = 'running', wait_cause = '', started_at = ?, instance = ?, detail = CASE WHEN detail IN (?, ?, ?, ?, ?, ?, ?, ?, ?) OR wait_cause IN (?, ?, ?, ?, ?) THEN '' ELSE detail END WHERE id = ?`,
+						now, inst, waitBlocker, waitBacklog, waitIssueBusy, waitProjectLimit, waitDayLimit, waitMonthLimit, waitQuietHours, waitOldRunner, waitNeutralBranchRunner,
 						waitCauseSignedOut, waitCauseProgramMissing, waitCauseLimit, waitCauseDayLimit, waitCauseMonthLimit, j.ID); err != nil {
 						return err
 					}
@@ -2955,6 +3589,10 @@ func (s *Service) reconcileJob(ctx context.Context, ra RunnerActor, seq int64, r
 						}
 					}
 					if err := s.publishJobTarget(ctx, q, j.ID, j.IssueID, j.TalkID, j.ProjectID, "job.changed", nil); err != nil {
+						return err
+					}
+				} else if !isDrain && callerInst != "" && j.Instance == "" {
+					if err := q.Exec(ctx, `UPDATE agent_jobs SET instance = ? WHERE id = ?`, callerInst, j.ID); err != nil {
 						return err
 					}
 				}
@@ -2982,7 +3620,13 @@ func (s *Service) reconcileJob(ctx context.Context, ra RunnerActor, seq int64, r
 				return err
 			}
 			if !allowed {
-				return s.endJobRow(ctx, q, systemActor, j, jobCanceled, "Access or setup changed", true)
+				if err := s.endJobRowKeep(ctx, q, systemActor, j, jobCanceled, "Access or setup changed", "", true, false); err != nil {
+					return err
+				}
+				if isDrain {
+					return releaseHeldActionsForJob(ctx, q, ra.RunnerID, j, now)
+				}
+				return nil
 			}
 			if j.MoveToRunnerID != nil {
 				return s.finishMoveJobToTarget(ctx, q, j, *j.MoveToRunnerID, j.MoveToProgram, "Continuing after move to another runner")
@@ -2995,7 +3639,7 @@ func (s *Service) reconcileJob(ctx context.Context, ra RunnerActor, seq int64, r
 			}
 			if j.Interrupts == 0 {
 				if err := q.Exec(ctx, `UPDATE agent_jobs SET state = 'queued', interrupts = 1, reason = `+resumeReason+`,
-					detail = 'Interrupted; resuming', handed_at = NULL, handed_seq = 0, started_at = NULL, not_before = NULL WHERE id = ?`, j.ID); err != nil {
+					detail = 'Interrupted; resuming', instance = '', handed_at = NULL, handed_seq = 0, started_at = NULL, not_before = NULL WHERE id = ?`, j.ID); err != nil {
 					return err
 				}
 				if j.IssueID != nil {
@@ -3005,7 +3649,12 @@ func (s *Service) reconcileJob(ctx context.Context, ra RunnerActor, seq int64, r
 				}
 			} else {
 				if err := q.Exec(ctx, `UPDATE agent_jobs SET state = 'waiting', wait_cause = '', interrupts = interrupts + 1,
-					detail = 'Interrupted twice', handed_at = NULL, handed_seq = 0 WHERE id = ?`, j.ID); err != nil {
+					detail = 'Interrupted twice', instance = '', handed_at = NULL, handed_seq = 0 WHERE id = ?`, j.ID); err != nil {
+					return err
+				}
+			}
+			if isDrain {
+				if err := releaseHeldActionsForJob(ctx, q, ra.RunnerID, j, now); err != nil {
 					return err
 				}
 			}
@@ -3019,12 +3668,42 @@ func (s *Service) reconcileJob(ctx context.Context, ra RunnerActor, seq int64, r
 			return nil
 		}
 
-		// Unconfirmed handoff from an earlier poll (lost answer or runner paused).
-		if j.State == jobQueued && j.HandedAt != nil && j.HandedSeq < seq && (replaced || pausedAt != nil) {
+		// Unconfirmed handoff from an earlier poll (lost answer, runner paused, or drain caller did not report it).
+		if j.State == jobQueued && j.HandedAt != nil && (isDrain || (j.HandedSeq < seq && (replaced || pausedAt != nil))) {
 			if err := s.revokeJobKey(ctx, q, systemActor, deref(j.KeyID)); err != nil {
 				return err
 			}
-			if err := q.Exec(ctx, `UPDATE agent_jobs SET handed_at = NULL, handed_seq = 0 WHERE id = ?`, j.ID); err != nil {
+			if err := q.Exec(ctx, `UPDATE agent_jobs SET instance = '', handed_at = NULL, handed_seq = 0 WHERE id = ?`, j.ID); err != nil {
+				return err
+			}
+			if isDrain {
+				if err := releaseHeldActionsForJob(ctx, q, ra.RunnerID, j, now); err != nil {
+					return err
+				}
+				if err := s.publishJobTarget(ctx, q, j.ID, j.IssueID, j.TalkID, j.ProjectID, "job.changed", nil); err != nil {
+					return err
+				}
+			}
+			if j.IssueID != nil {
+				return s.refreshJobWait(ctx, q, *j.IssueID)
+			}
+			return nil
+		}
+
+		// Server-ended job (stopped, canceled, waiting, done, failed, or unhanded queued)
+		// whose process stopped reporting it: release working-copy ownership now.
+		if j.Instance != "" && (j.Instance == callerInst || (!isDrain && j.Instance != rState.DrainInstance)) {
+			wasDrain := rState.DrainInstance != "" && j.Instance == rState.DrainInstance
+			if err := q.Exec(ctx, `UPDATE agent_jobs SET instance = '' WHERE id = ?`, j.ID); err != nil {
+				return err
+			}
+			if wasDrain {
+				if err := releaseHeldActionsForJob(ctx, q, ra.RunnerID, j, now); err != nil {
+					return err
+				}
+			}
+			s.wakeRunners(q, ra.RunnerID)
+			if err := s.publishJobTarget(ctx, q, j.ID, j.IssueID, j.TalkID, j.ProjectID, "job.changed", nil); err != nil {
 				return err
 			}
 			if j.IssueID != nil {
@@ -3037,6 +3716,10 @@ func (s *Service) reconcileJob(ctx context.Context, ra RunnerActor, seq int64, r
 }
 
 func (s *Service) handoffJob(ctx context.Context, ra RunnerActor, seq, now int64, jobID string, maxJobs int64, runningMap map[string]runningEntry) (RunnerJob, *RunnerJobInputs, bool, int64, bool, error) {
+	return s.handoffJobWith(ctx, ra, seq, now, jobID, "", maxJobs, runningMap)
+}
+
+func (s *Service) handoffJobWith(ctx context.Context, ra RunnerActor, seq, now int64, jobID, callerInst string, maxJobs int64, runningMap map[string]runningEntry) (RunnerJob, *RunnerJobInputs, bool, int64, bool, error) {
 	var out RunnerJob
 	var handoffInputs *RunnerJobInputs
 	var handed bool
@@ -3094,7 +3777,13 @@ func (s *Service) handoffJob(ctx context.Context, ra RunnerActor, seq, now int64
 		if err := q.Lock(ctx, "agent_jobs", jobID); err != nil {
 			return err
 		}
-		if runnerObj.PausedAt != nil || int64(runnerObj.RunningJobs) >= min(maxJobs, runnerObj.MaxJobs) {
+		var runnerActive int64
+		if err := q.Get(ctx, &runnerActive, `SELECT COUNT(*) FROM agent_jobs
+			WHERE runner_id = ? AND id <> ? AND (state = 'running' OR (state = 'queued' AND handed_at IS NOT NULL) OR (? <> '' AND instance = ?))`,
+			ra.RunnerID, jobID, runnerObj.DrainInstance, runnerObj.DrainInstance); err != nil {
+			return err
+		}
+		if runnerObj.PausedAt != nil || runnerActive >= min(maxJobs, runnerObj.MaxJobs) {
 			return nil
 		}
 		if quiet, quietEnd := inQuietHours(runnerObj.QuietHours, location(runnerObj.OwnerTimeZone), time.UnixMilli(now)); quiet {
@@ -3106,6 +3795,9 @@ func (s *Service) handoffJob(ctx context.Context, ra RunnerActor, seq, now int64
 			return err
 		}
 		if deref(j.IssueID) != deref(ref.IssueID) || deref(j.TalkID) != deref(ref.TalkID) || deref(j.RunnerID) != ra.RunnerID || j.State != jobQueued {
+			return nil
+		}
+		if j.Instance != "" && runnerObj.DrainInstance != "" && j.Instance == runnerObj.DrainInstance {
 			return nil
 		}
 		if j.NotBefore != nil && *j.NotBefore > now {
@@ -3193,7 +3885,7 @@ func (s *Service) handoffJob(ctx context.Context, ra RunnerActor, seq, now int64
 				prog = chosen.Choice.Program
 			}
 			if j.Detail != wait || j.WaitCause != waitCause || j.Program != prog || j.HandedAt != nil {
-				if err := q.Exec(ctx, `UPDATE agent_jobs SET program = ?, detail = ?, wait_cause = ?, handed_at = NULL, handed_seq = 0 WHERE id = ?`, prog, wait, waitCause, j.ID); err != nil {
+				if err := q.Exec(ctx, `UPDATE agent_jobs SET program = ?, detail = ?, wait_cause = ?, instance = '', handed_at = NULL, handed_seq = 0 WHERE id = ?`, prog, wait, waitCause, j.ID); err != nil {
 					return err
 				}
 				return s.publishJobTarget(ctx, q, j.ID, j.IssueID, j.TalkID, p.ID, "job.changed", nil)
@@ -3205,7 +3897,8 @@ func (s *Service) handoffJob(ctx context.Context, ra RunnerActor, seq, now int64
 		fallbackFrom := chosen.FallbackFrom
 		var agentActive int64
 		if err := q.Get(ctx, &agentActive, `SELECT COUNT(*) FROM agent_jobs
-			WHERE agent_id = ? AND id <> ? AND (state = 'running' OR (state = 'queued' AND handed_at IS NOT NULL))`, *j.AgentID, j.ID); err != nil {
+			WHERE agent_id = ? AND id <> ? AND (state = 'running' OR (state = 'queued' AND handed_at IS NOT NULL)
+				OR (instance <> '' AND EXISTS (SELECT 1 FROM runners dr WHERE dr.id = agent_jobs.runner_id AND dr.drain_instance = agent_jobs.instance)))`, *j.AgentID, j.ID); err != nil {
 			return err
 		}
 		if agentActive >= setup.AtOnce {
@@ -3247,7 +3940,7 @@ func (s *Service) handoffJob(ctx context.Context, ra RunnerActor, seq, now int64
 					}
 				}
 				if j.Detail != waitNeutralBranchRunner || j.WaitCause != "" || j.HandedAt != nil || deref(j.RepoID) != chosenRepoID || j.Branch != chosenBranch {
-					if err := q.Exec(ctx, `UPDATE agent_jobs SET repo_id = ?, branch = ?, detail = ?, wait_cause = '', handed_at = NULL, handed_seq = 0 WHERE id = ?`,
+					if err := q.Exec(ctx, `UPDATE agent_jobs SET repo_id = ?, branch = ?, detail = ?, wait_cause = '', instance = '', handed_at = NULL, handed_seq = 0 WHERE id = ?`,
 						optional(chosenRepoID), chosenBranch, waitNeutralBranchRunner, j.ID); err != nil {
 						return err
 					}
@@ -3389,11 +4082,11 @@ func (s *Service) handoffJob(ctx context.Context, ra RunnerActor, seq, now int64
 		brainStats.NewSession = newSession
 		brainStats.Outside = outside
 
-		if err := q.Exec(ctx, `UPDATE agent_jobs SET attempt = ?, program = ?, model = ?, effort = ?, fallback_reason = ?, fallback_from = ?, key_id = ?, repo_id = ?, branch = ?, head_sha = ?, base_branch = ?, base_pr_number = ?, base_head_sha = ?, handed_at = ?, handed_seq = ?,
+		if err := q.Exec(ctx, `UPDATE agent_jobs SET attempt = ?, program = ?, model = ?, effort = ?, fallback_reason = ?, fallback_from = ?, key_id = ?, repo_id = ?, branch = ?, head_sha = ?, base_branch = ?, base_pr_number = ?, base_head_sha = ?, instance = ?, handed_at = ?, handed_seq = ?,
 			brain_role_bytes = ?, brain_common_bytes = ?, brain_project_bytes = ?, brain_task_bytes = ?, brain_skills_bytes = ?,
 			brain_new_session = ?, brain_outside = ?, outside_issue = (outside_issue OR ?), wait_cause = '',
 			detail = CASE WHEN detail IN (?, ?, ?, ?, ?, ?, ?, ?, ?) OR wait_cause IN (?, ?, ?, ?, ?) THEN '' ELSE detail END WHERE id = ?`,
-			attempt, chosenChoice.Program, chosenChoice.Model, chosenChoice.Effort, fallbackReason, fallbackFrom, keyID, optional(chosenRepoID), chosenBranch, headSHA, j.BaseBranch, j.BasePRNumber, j.BaseHeadSHA, now, seq,
+			attempt, chosenChoice.Program, chosenChoice.Model, chosenChoice.Effort, fallbackReason, fallbackFrom, keyID, optional(chosenRepoID), chosenBranch, headSHA, j.BaseBranch, j.BasePRNumber, j.BaseHeadSHA, firstNonEmpty(callerInst, runnerObj.Instance), now, seq,
 			brainStats.RoleBytes, brainStats.CommonBytes, brainStats.ProjectBytes, brainStats.TaskBytes, brainStats.SkillsBytes,
 			brainStats.NewSession, brainStats.Outside, outsideIssue,
 			waitBlocker, waitBacklog, waitIssueBusy, waitProjectLimit, waitDayLimit, waitMonthLimit, waitQuietHours, waitOldRunner, waitNeutralBranchRunner,
@@ -3784,9 +4477,13 @@ func (s *Service) RunnerSteps(ctx context.Context, ra RunnerActor, jobID string,
 				if limitKind == limitKindMonth {
 					cause, waitText = waitCauseMonthLimit, waitMonthLimit
 				}
+				keepInst, err := keepJobInstance(ctx, q, j)
+				if err != nil {
+					return err
+				}
 				if err := q.Exec(ctx, `UPDATE agent_jobs SET state = 'queued', reason = `+limitReason+`, wait_cause = ?, detail = ?,
-					handed_at = NULL, handed_seq = 0, started_at = NULL, not_before = ? WHERE id = ?`,
-					cause, waitText, nextWake, j.ID); err != nil {
+					instance = ?, handed_at = NULL, handed_seq = 0, started_at = NULL, not_before = ? WHERE id = ?`,
+					cause, waitText, keepInst, nextWake, j.ID); err != nil {
 					return err
 				}
 				if j.IssueID != nil {
@@ -3906,6 +4603,32 @@ func (s *Service) RunnerEnd(ctx context.Context, ra RunnerActor, jobID string, i
 		}
 		now := s.clock().UnixMilli()
 		endedAt = now
+		wasDrain, err := isJobOnDrainInstance(ctx, q, j)
+		if err != nil {
+			return err
+		}
+		releaseOnEnd := func() error {
+			if j.Instance != "" {
+				if err := q.Exec(ctx, `UPDATE agent_jobs SET instance = '' WHERE id = ?`, j.ID); err != nil {
+					return err
+				}
+			}
+			if wasDrain {
+				if err := releaseHeldActionsForJob(ctx, q, ra.RunnerID, j, now); err != nil {
+					return err
+				}
+			}
+			if j.Instance != "" {
+				s.wakeRunners(q, ra.RunnerID)
+				if err := s.publishJobTarget(ctx, q, j.ID, j.IssueID, j.TalkID, j.ProjectID, "job.changed", nil); err != nil {
+					return err
+				}
+				if j.IssueID != nil {
+					return s.refreshJobWait(ctx, q, *j.IssueID)
+				}
+			}
+			return nil
+		}
 		if j.State == jobStopped || j.State == jobCanceled {
 			if changed, err := saveAgentJobUsage(ctx, q, j.ID, in.Attempt, usageLines, now); err != nil {
 				return err
@@ -3917,6 +4640,9 @@ func (s *Service) RunnerEnd(ctx context.Context, ra RunnerActor, jobID string, i
 			if err := saveBrainTurn(ctx, q, j); err != nil {
 				return err
 			}
+			if err := releaseOnEnd(); err != nil {
+				return err
+			}
 			stopped = true
 			return nil
 		}
@@ -3925,6 +4651,9 @@ func (s *Service) RunnerEnd(ctx context.Context, ra RunnerActor, jobID string, i
 			(j.State == jobWaiting && in.Outcome == "waiting") ||
 			(j.State == jobQueued && j.HandedAt == nil && in.Outcome == "signed_out" && (j.WaitCause == waitCauseSignedOut || j.FallbackReason == "signed_out")) ||
 			(j.State == jobQueued && j.HandedAt == nil && in.Outcome == "limit" && (j.WaitCause == waitCauseLimit || j.FallbackReason == "limit")) {
+			if err := releaseOnEnd(); err != nil {
+				return err
+			}
 			return saveBrainTurn(ctx, q, j)
 		}
 		lateOK, err := lateRunnerEndAllowed(ctx, q, j)
@@ -3974,6 +4703,11 @@ func (s *Service) RunnerEnd(ctx context.Context, ra RunnerActor, jobID string, i
 		if j.MoveToRunnerID != nil && in.Outcome != "done" {
 			return s.finishMoveJobToTarget(ctx, q, j, *j.MoveToRunnerID, j.MoveToProgram, "Continuing after move to another runner")
 		}
+		if wasDrain {
+			if err := releaseHeldActionsForJob(ctx, q, ra.RunnerID, j, now); err != nil {
+				return err
+			}
+		}
 		switch in.Outcome {
 		case "done":
 			if detail == "" {
@@ -3981,7 +4715,7 @@ func (s *Service) RunnerEnd(ctx context.Context, ra RunnerActor, jobID string, i
 					detail = emptyDetail
 				}
 			}
-			if err := q.Exec(ctx, `UPDATE agent_jobs SET state = 'done', wait_cause = '', detail = ?, handed_at = NULL, handed_seq = 0, ended_at = ? WHERE id = ?`,
+			if err := q.Exec(ctx, `UPDATE agent_jobs SET state = 'done', wait_cause = '', detail = ?, instance = '', handed_at = NULL, handed_seq = 0, ended_at = ? WHERE id = ?`,
 				detail, now, j.ID); err != nil {
 				return err
 			}
@@ -4019,7 +4753,7 @@ func (s *Service) RunnerEnd(ctx context.Context, ra RunnerActor, jobID string, i
 			if err != nil {
 				return err
 			}
-			if err := q.Exec(ctx, `UPDATE agent_jobs SET state = 'failed', wait_cause = '', detail = ?, handed_at = NULL, handed_seq = 0, ended_at = ? WHERE id = ?`,
+			if err := q.Exec(ctx, `UPDATE agent_jobs SET state = 'failed', wait_cause = '', detail = ?, instance = '', handed_at = NULL, handed_seq = 0, ended_at = ? WHERE id = ?`,
 				detail, now, j.ID); err != nil {
 				return err
 			}
@@ -4046,7 +4780,7 @@ func (s *Service) RunnerEnd(ctx context.Context, ra RunnerActor, jobID string, i
 			if err != nil {
 				return err
 			}
-			if err := q.Exec(ctx, `UPDATE agent_jobs SET state = 'failed', wait_cause = '', detail = ?, handed_at = NULL, handed_seq = 0, ended_at = ? WHERE id = ?`,
+			if err := q.Exec(ctx, `UPDATE agent_jobs SET state = 'failed', wait_cause = '', detail = ?, instance = '', handed_at = NULL, handed_seq = 0, ended_at = ? WHERE id = ?`,
 				detail, now, j.ID); err != nil {
 				return err
 			}
@@ -4070,7 +4804,7 @@ func (s *Service) RunnerEnd(ctx context.Context, ra RunnerActor, jobID string, i
 			if err != nil {
 				return err
 			}
-			if err := q.Exec(ctx, `UPDATE agent_jobs SET state = 'stopped', wait_cause = '', detail = ?, handed_at = NULL, handed_seq = 0, ended_at = ? WHERE id = ?`,
+			if err := q.Exec(ctx, `UPDATE agent_jobs SET state = 'stopped', wait_cause = '', detail = ?, instance = '', handed_at = NULL, handed_seq = 0, ended_at = ? WHERE id = ?`,
 				detail, now, j.ID); err != nil {
 				return err
 			}
@@ -4087,7 +4821,7 @@ func (s *Service) RunnerEnd(ctx context.Context, ra RunnerActor, jobID string, i
 		case "waiting":
 			cause := firstNonEmpty(waitCause, waitCauseLeak)
 			msg := firstNonEmpty(detail, "Waiting for a person")
-			if err := q.Exec(ctx, `UPDATE agent_jobs SET state = 'waiting', wait_cause = ?, detail = ?, handed_at = NULL, handed_seq = 0, ended_at = NULL WHERE id = ?`,
+			if err := q.Exec(ctx, `UPDATE agent_jobs SET state = 'waiting', wait_cause = ?, detail = ?, instance = '', handed_at = NULL, handed_seq = 0, ended_at = NULL WHERE id = ?`,
 				cause, msg, j.ID); err != nil {
 				return err
 			}
@@ -4097,10 +4831,22 @@ func (s *Service) RunnerEnd(ctx context.Context, ra RunnerActor, jobID string, i
 				}
 			}
 		case "signed_out":
+			if j.Instance != "" {
+				if err := q.Exec(ctx, `UPDATE agent_jobs SET instance = '' WHERE id = ?`, j.ID); err != nil {
+					return err
+				}
+				j.Instance = ""
+			}
 			if err := s.handleLimitOrSignedOutEnd(ctx, q, ra, j, "signed_out", detail, nil, in.LastMessages, now); err != nil {
 				return err
 			}
 		case "limit":
+			if j.Instance != "" {
+				if err := q.Exec(ctx, `UPDATE agent_jobs SET instance = '' WHERE id = ?`, j.ID); err != nil {
+					return err
+				}
+				j.Instance = ""
+			}
 			if err := s.handleLimitOrSignedOutEnd(ctx, q, ra, j, "limit", detail, in.Until, in.LastMessages, now); err != nil {
 				return err
 			}
@@ -5236,11 +5982,54 @@ func isOwnActiveJob(a Actor, j AgentJob) bool {
 		(j.State == jobRunning || (j.State == jobQueued && j.HandedAt != nil))
 }
 
+func isJobOnDrainInstance(ctx context.Context, q *store.Q, j AgentJob) (bool, error) {
+	if j.Instance == "" || j.RunnerID == nil {
+		return false, nil
+	}
+	var drainInst string
+	err := q.Get(ctx, &drainInst, `SELECT drain_instance FROM runners WHERE id = ?`, *j.RunnerID)
+	if store.NotFound(err) {
+		return false, nil
+	}
+	return drainInst != "" && drainInst == j.Instance, err
+}
+
+func keepQueuedJobInstance(ctx context.Context, q *store.Q, j AgentJob) (string, error) {
+	if j.Instance == "" || j.RunnerID == nil {
+		return "", nil
+	}
+	var rInst struct {
+		Instance          string `db:"instance"`
+		InstanceCanFinish bool   `db:"instance_can_finish"`
+		DrainInstance     string `db:"drain_instance"`
+	}
+	if err := q.Get(ctx, &rInst, `SELECT instance, instance_can_finish, drain_instance FROM runners WHERE id = ?`, *j.RunnerID); store.NotFound(err) {
+		return "", nil
+	} else if err != nil {
+		return "", err
+	}
+	if j.Instance == rInst.DrainInstance || (j.Instance == rInst.Instance && rInst.InstanceCanFinish) {
+		return j.Instance, nil
+	}
+	return "", nil
+}
+
+func keepJobInstance(ctx context.Context, q *store.Q, j AgentJob) (string, error) {
+	if j.State != jobRunning && !(j.State == jobQueued && j.HandedAt != nil) {
+		return "", nil
+	}
+	return keepQueuedJobInstance(ctx, q, j)
+}
+
 func (s *Service) endJobRow(ctx context.Context, q *store.Q, a Actor, j AgentJob, state, detail string, clearEnded bool) error {
 	return s.endJobRowCause(ctx, q, a, j, state, detail, "", clearEnded)
 }
 
 func (s *Service) endJobRowCause(ctx context.Context, q *store.Q, a Actor, j AgentJob, state, detail, waitCause string, clearEnded bool) error {
+	return s.endJobRowKeep(ctx, q, a, j, state, detail, waitCause, clearEnded, true)
+}
+
+func (s *Service) endJobRowKeep(ctx context.Context, q *store.Q, a Actor, j AgentJob, state, detail, waitCause string, clearEnded, keepDrain bool) error {
 	if err := s.revokeJobKey(ctx, q, a, deref(j.KeyID)); err != nil {
 		return err
 	}
@@ -5254,8 +6043,15 @@ func (s *Service) endJobRowCause(ctx context.Context, q *store.Q, a Actor, j Age
 	if oneOf(state, jobDone, jobFailed, jobStopped, jobCanceled) && clearEnded {
 		endedAt = new(s.clock().UnixMilli())
 	}
-	if err := q.Exec(ctx, `UPDATE agent_jobs SET state = ?, detail = ?, wait_cause = ?, handed_at = NULL, handed_seq = 0, ended_at = ? WHERE id = ?`,
-		state, cutRunes(detail, 300), waitCause, endedAt, j.ID); err != nil {
+	keepInst := ""
+	if keepDrain {
+		var err error
+		if keepInst, err = keepJobInstance(ctx, q, j); err != nil {
+			return err
+		}
+	}
+	if err := q.Exec(ctx, `UPDATE agent_jobs SET state = ?, detail = ?, wait_cause = ?, instance = ?, handed_at = NULL, handed_seq = 0, ended_at = ? WHERE id = ?`,
+		state, cutRunes(detail, 300), waitCause, keepInst, endedAt, j.ID); err != nil {
 		return err
 	}
 	if oneOf(state, jobDone, jobFailed, jobStopped, jobCanceled, jobWaiting) {
@@ -5474,7 +6270,8 @@ func jobWaitReasonFor(ctx context.Context, q *store.Q, jobID, issueID, statusID,
 	}
 	var busy bool
 	if err := q.Get(ctx, &busy, `SELECT EXISTS (SELECT 1 FROM agent_jobs
-		WHERE issue_id = ? AND id <> ? AND (state = 'running' OR (state = 'queued' AND handed_at IS NOT NULL)))`, issueID, jobID); err != nil {
+		WHERE issue_id = ? AND id <> ? AND (state = 'running' OR (state = 'queued' AND handed_at IS NOT NULL)
+			OR (instance <> '' AND EXISTS (SELECT 1 FROM runners dr WHERE dr.id = agent_jobs.runner_id AND dr.drain_instance = agent_jobs.instance))))`, issueID, jobID); err != nil {
 		return "", err
 	}
 	if busy {
@@ -5531,7 +6328,18 @@ func (s *Service) refreshJobWait(ctx context.Context, q *store.Q, issueID string
 				}
 			}
 			if j.Detail != wait || j.HandedAt != nil {
-				if err := q.Exec(ctx, `UPDATE agent_jobs SET detail = ?, handed_at = NULL, handed_seq = 0 WHERE id = ?`, wait, j.ID); err != nil {
+				keepInst := ""
+				if j.HandedAt == nil {
+					keepInst, err = keepQueuedJobInstance(ctx, q, j)
+					if err != nil {
+						return err
+					}
+				} else if onDrain, dErr := isJobOnDrainInstance(ctx, q, j); dErr != nil {
+					return dErr
+				} else if onDrain {
+					keepInst = j.Instance
+				}
+				if err := q.Exec(ctx, `UPDATE agent_jobs SET detail = ?, instance = ?, handed_at = NULL, handed_seq = 0 WHERE id = ?`, wait, keepInst, j.ID); err != nil {
 					return err
 				}
 				if err := s.publishJobTarget(ctx, q, j.ID, j.IssueID, j.TalkID, j.ProjectID, "job.changed", nil); err != nil {
@@ -5578,6 +6386,25 @@ func (s *Service) setIssueJobState(ctx context.Context, q *store.Q, issueID, nex
 		return err
 	}
 	return s.announce(ctx, q, systemActor, issueEvent(p, issueID, "issue.updated"))
+}
+
+func (s *Service) publishDrainJobChanged(ctx context.Context, q *store.Q, runnerID, drainInst string) error {
+	if runnerID == "" || drainInst == "" {
+		return nil
+	}
+	var j struct {
+		ID        string  `db:"id"`
+		IssueID   *string `db:"issue_id"`
+		TalkID    *string `db:"talk_id"`
+		ProjectID string  `db:"project_id"`
+	}
+	if err := q.Get(ctx, &j, `SELECT id, issue_id, talk_id, project_id FROM agent_jobs WHERE runner_id = ? AND instance = ? ORDER BY id LIMIT 1`,
+		runnerID, drainInst); store.NotFound(err) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	return s.publishJobTarget(ctx, q, j.ID, j.IssueID, j.TalkID, j.ProjectID, "job.changed", nil)
 }
 
 func (s *Service) publishJob(ctx context.Context, q *store.Q, jobID, issueID, projectID, kind string, seq *int64) error {

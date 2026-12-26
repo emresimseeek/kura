@@ -499,6 +499,14 @@ export const agents: Translation<typeof english> = {
   "runners.empty": "Agent'ları çalıştırmak için bilgisayarında veya container'da bir runner bağla.",
   "runners.meta": "{details}, {state}, {running} / {max} job çalışıyor",
   "runners.metaOffline": "{details}, {state}, {when} itibarıyla ulaşılamıyor",
+  "runners.finishing": {
+    one: "Eski işlem ({version}) {count} job bitiriyor",
+    other: "Eski işlem ({version}) {count} job bitiriyor",
+  },
+  "runners.finishingNoVersion": {
+    one: "Eski işlem {count} job bitiriyor",
+    other: "Eski işlem {count} job bitiriyor",
+  },
   "runners.kind.container": "Container",
   "runners.kind.home": "Kendi bilgisayarı",
   "runners.noOuterWall.darwin":

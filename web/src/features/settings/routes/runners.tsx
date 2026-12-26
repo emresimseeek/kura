@@ -296,6 +296,21 @@ function RunnerSection({
           {noOuterWallKey && (
             <p className="mt-0.5 text-muted-foreground text-xs">{t(noOuterWallKey)}</p>
           )}
+          {runner.finishing && (
+            <p className="mt-1 flex items-center gap-2 text-foreground text-[13px] tabular-nums">
+              <StatusDot tone="waiting" />
+              <span>
+                {runner.finishing.version
+                  ? t("agents.runners.finishing", {
+                      version: runner.finishing.version,
+                      count: runner.finishing.running_jobs,
+                    })
+                  : t("agents.runners.finishingNoVersion", {
+                      count: runner.finishing.running_jobs,
+                    })}
+              </span>
+            </p>
+          )}
         </div>
         <Button
           variant="outline"

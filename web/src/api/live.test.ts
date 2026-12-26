@@ -1,4 +1,4 @@
-import { QueryClient } from "@tanstack/react-query";
+import { QueryClient, QueryObserver } from "@tanstack/react-query";
 import { makeDetail, makeIssue, makeProject, makeProjectDetail } from "@/test/fixtures";
 import { mockApi } from "@/test/mock-api";
 import * as appBuild from "./app-build";
@@ -427,6 +427,25 @@ describe("connectLive", () => {
     expect(client.getQueryState(otherMsgKey)?.isInvalidated).toBe(false);
     expect(calls).toHaveLength(0);
     disconnect();
+  });
+
+  it("loads an open list of runners again on job.changed", async () => {
+    mockApi({ "GET /jobs/j1": { id: "j1", project_id: "p", state: "stopped" } });
+    const client = new QueryClient();
+    const load = vi.fn(async () => []);
+    const close = new QueryObserver(client, { queryKey: keys.runners, queryFn: load }).subscribe(
+      () => {},
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    const before = load.mock.calls.length;
+    const disconnect = connectLive(client);
+    sockets[0]?.onmessage?.({
+      data: JSON.stringify({ kind: "job.changed", workspace_id: "w", project_id: "p", id: "j1" }),
+    });
+    await vi.advanceTimersByTimeAsync(200);
+    expect(load.mock.calls.length).toBe(before + 1);
+    disconnect();
+    close();
   });
 
   it("refreshes all talks of the project when talk.changed names an uncached talk", async () => {

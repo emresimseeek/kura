@@ -2442,7 +2442,7 @@ func (s *Service) CreateQuickTeamAgent(ctx context.Context, a Actor, projectID s
 			r.quiet_hours, r.disk_used_bytes, r.disk_runner_bytes, r.disk_build_bytes, r.disk_free_bytes, r.disk_total_bytes, r.disk_low,
 			r.disk_limit_gb, r.worktree_days, r.build_disk_limit_gb, r.build_copy_hours, r.min_free_gb, r.clean_request_id, r.clean_requested_at, r.clean_sent_seq,
 			r.unpushed_worktrees, r.memory_bytes, r.missing_notified_at, r.in_container, r.created_at, r.last_seen_at,
-			r.instance, r.old_instances, r.poll_seq, u.time_zone AS owner_time_zone, 0 AS running_jobs
+			r.instance, r.instance_can_finish, r.drain_instance, r.drain_version, r.drain_poll_seq, r.drain_last_seen_at, r.old_instances, r.poll_seq, u.time_zone AS owner_time_zone, 0 AS running_jobs, 0 AS drain_running_jobs
 			FROM runners r JOIN users u ON u.id = r.user_id WHERE r.user_id = ?`, a.UserID); err != nil {
 			return err
 		}

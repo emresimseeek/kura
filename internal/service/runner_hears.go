@@ -530,10 +530,13 @@ func earliestProgramLimitWake(ctx context.Context, q *store.Q, runnerID string, 
 	return best, nil
 }
 
-// CheckMissingRunners notifies the owner once when a runner has not been seen for
-// runnerMissingAfter while work runs or waits to run on it.
+// CheckMissingRunners expires silent finishing runner processes and notifies the owner once
+// when a runner has not been seen for runnerMissingAfter while work runs or waits to run on it.
 func (s *Service) CheckMissingRunners(ctx context.Context, now time.Time) error {
 	nowMs := now.UnixMilli()
+	if err := s.expireDrainingRunners(ctx, nowMs); err != nil {
+		return err
+	}
 	before := nowMs - runnerMissingAfter.Milliseconds()
 	var ids []string
 	if err := s.DB.Q().Select(ctx, &ids, `SELECT r.id FROM runners r

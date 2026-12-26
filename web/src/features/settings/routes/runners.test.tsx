@@ -123,3 +123,31 @@ it("shows cooldown errors inline", async () => {
     ),
   ).toBeInTheDocument();
 });
+
+it("shows finishing old process with version and singular job count", async () => {
+  setup(
+    makeRunner({
+      version: "2.4.0",
+      finishing: { version: "2.3.0", running_jobs: 1, last_seen_at: Date.now() },
+    }),
+  );
+  await screen.findByText("Studio Runner");
+  expect(screen.getByText("Old process (2.3.0) is finishing 1 job")).toBeInTheDocument();
+});
+
+it("shows finishing old process without version and plural job count", async () => {
+  setup(
+    makeRunner({
+      version: "2.4.0",
+      finishing: { version: "", running_jobs: 2, last_seen_at: Date.now() },
+    }),
+  );
+  await screen.findByText("Studio Runner");
+  expect(screen.getByText("Old process is finishing 2 jobs")).toBeInTheDocument();
+});
+
+it("hides finishing notice when no old process is finishing", async () => {
+  setup(makeRunner({ finishing: undefined }));
+  await screen.findByText("Studio Runner");
+  expect(screen.queryByText(/Old process/i)).not.toBeInTheDocument();
+});

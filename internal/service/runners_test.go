@@ -974,7 +974,7 @@ func TestRunnerCanceledPollAndRepeatedInputsSynctest(t *testing.T) {
 				t.Fatalf("expected context.Canceled, got %v", err)
 			}
 			f.runners.mu.Lock()
-			_, stillWaiting := f.runners.waiters[f.runner.ID]
+			_, stillWaiting := f.runners.waiters[runnerWaitKey{runnerID: f.runner.ID, drain: false}]
 			f.runners.mu.Unlock()
 			if stillWaiting {
 				t.Fatal("canceled poll left a waiter registered")

@@ -5,6 +5,7 @@ import (
 	"compress/gzip"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"io"
 	"log/slog"
 	"os"
@@ -241,5 +242,66 @@ func openLists(t *testing.T, db *store.DB, rows map[string]int64) {
 	hits, err := s.Search(ctx, a, ws, service.SearchInput{Q: list.Items[0].Title})
 	if err != nil || len(hits) == 0 {
 		t.Errorf("%d hits for the first title, %v", len(hits), err)
+	}
+}
+
+// readWhole are the tables that Kura reads with SELECT *. A program refuses a
+// column that it does not know, and during an update the last release still
+// works on the new tables.
+var readWhole = []string{
+	"agent_mcp_servers", "agent_pulls", "api_keys", "audit_log", "comments", "custom_fields", "events", "files",
+	"git_change_issues", "git_changes", "git_comments", "git_issues", "git_releases", "git_repos", "invitations",
+	"issue_standards", "issue_templates", "issue_types", "issue_urls", "labels", "pages", "projects", "releases", "runner_git_actions",
+	"saved_filters", "sessions", "spaces", "sprints", "status_transitions", "statuses", "system_notices", "time_entries",
+	"users", "webhook_deliveries", "webhooks", "workspaces",
+}
+
+func TestLastReleaseCanReadNewTables(t *testing.T) {
+	list, err := os.ReadFile("testdata/released_migrations.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	last := ""
+	for line := range strings.Lines(string(list)) {
+		_, name, _ := strings.Cut(strings.TrimSpace(line), "  ")
+		version, _, _ := strings.Cut(name, ".")
+		last = max(last, version)
+	}
+	heads := func(t *testing.T, db *store.DB) map[string]string {
+		t.Helper()
+		var out strings.Builder
+		if err := db.Dump(t.Context(), &out); err != nil {
+			t.Fatal(err)
+		}
+		found := map[string]string{}
+		for line := range strings.Lines(out.String()) {
+			var head struct {
+				Table   string
+				Columns []string
+			}
+			if json.Unmarshal([]byte(line), &head) == nil && head.Table != "" {
+				found[head.Table] = strings.Join(head.Columns, ", ")
+			}
+		}
+		return found
+	}
+	for _, d := range []store.Dialect{store.SQLite, store.Postgres} {
+		t.Run(string(d), func(t *testing.T) {
+			ctx, db := t.Context(), storetest.Empty(t, d)
+			if err := db.MigrateTo(ctx, last); err != nil {
+				t.Fatal(err)
+			}
+			before := heads(t, db)
+			if err := db.Migrate(ctx); err != nil {
+				t.Fatal(err)
+			}
+			after := heads(t, db)
+			for _, name := range readWhole {
+				if before[name] == "" || before[name] != after[name] {
+					t.Errorf("%s changed since %s, and the last release reads it with SELECT *. Put the new column into a table of its own\nbefore: %s\nafter:  %s",
+						name, last, before[name], after[name])
+				}
+			}
+		})
 	}
 }
