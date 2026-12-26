@@ -1,13 +1,70 @@
 #!/bin/sh
 # Long-poll or check Kura for waiting items without leaving duplicate processes
 # or exposing the wake key in command-line arguments or logs.
-# Usage: wake.sh [wait|check] [url]
+# Usage: wake.sh [wait|check|wrote] [url]
 # Reads the hook event JSON from stdin and the wake key from $KURA_WAKE_DIR/wake-key
 # (default ~/.config/kura/wake-key, mode 0600 or 0400).
 
 set -u
 
 MODE="${1:-wait}"
+
+# One-shot runs (-p/--print without --input-format stream-json) wait for SessionStart
+# hooks up to their timeout; exit immediately in wait mode.
+is_oneshot_wait() {
+  pid="${CLAUDE_PID:-}"
+  case "$pid" in
+    ""|*[!0-9]*) pid="" ;;
+  esac
+  if [ -n "$pid" ]; then
+    if [ -r "/proc/$pid/cmdline" ]; then
+      has_print=0
+      has_stream=0
+      skip_first=1
+      prev=""
+      # Replace NUL with newline so POSIX sh can iterate over exact argv entries.
+      while IFS= read -r arg; do
+        if [ "$skip_first" = "1" ]; then
+          skip_first=0
+          continue
+        fi
+        case "$arg" in
+          --) break ;;
+          -p|--print) has_print=1 ;;
+          --input-format=stream-json) has_stream=1 ;;
+          stream-json) [ "$prev" = "--input-format" ] && has_stream=1 ;;
+        esac
+        prev="$arg"
+      done <<EOF
+$(tr '\0' '\n' < "/proc/$pid/cmdline" 2>/dev/null || true)
+EOF
+      if [ "$has_print" = "1" ] && [ "$has_stream" = "0" ]; then
+        return 0
+      fi
+      [ "$skip_first" = "0" ] && return 1
+    fi
+    raw_args=$(ps -o args= -p "$pid" 2>/dev/null || true)
+    if [ -n "$raw_args" ]; then
+      case "$raw_args" in
+        *"--input-format stream-json"*|*"--input-format=stream-json"*)
+          return 1
+          ;;
+      esac
+      case " $raw_args " in
+        *" -p "*|*" --print "*)
+          return 0
+          ;;
+      esac
+      return 1
+    fi
+  fi
+  [ "${CLAUDE_CODE_ENTRYPOINT:-}" = "sdk-cli" ]
+}
+
+if [ "$MODE" = "wait" ] && is_oneshot_wait; then
+  exit 0
+fi
+
 URL="${2:-${KURA_WAKE_URL:-}}"
 STATE_DIR="${KURA_WAKE_DIR:-${HOME:-}/.config/kura}"
 KEY_FILE="$STATE_DIR/wake-key"
@@ -192,16 +249,20 @@ format_notice() {
         ] | join(" and ")) as $wWhat |
         ([(.items // [])[] | select(is_waiting) | item_key] | .[0:10] | join(", ")) as $wKeys |
         ([(.items // [])[] | select(is_waiting | not) | item_key] | .[0:10] | join(", ")) as $nKeys |
+        ([(.items // [])[] | .other_project? | select(type == "string" and length > 0)] | reduce .[] as $x ([]; if index($x) then . else . + [$x] end) | .[0:10]) as $other |
+        (if ($other | length) == 1 then " This is about project \($other[0]), not about this folder."
+         elif ($other | length) > 1 then " This is about projects \($other | join(", ")), not about this folder."
+         else "" end) as $otherTail |
         (any((.items // [])[]; is_standalone)) as $hasStandalone |
         (if $n == 1 then "1 answer or message" else "\($n) answers or messages" end) as $nWhat |
         if ($q + $p) > 0 and $n > 0 then
-          "Kura: \($wWhat) waiting for your owner\(if $wKeys != "" then ": " + $wKeys else "" end); \($nWhat) for you\(if $nKeys != "" then ": " + $nKeys else "" end). Call list_notifications and get_task to read them."
+          "Kura: \($wWhat) waiting for your owner\(if $wKeys != "" then ": " + $wKeys else "" end); \($nWhat) for you\(if $nKeys != "" then ": " + $nKeys else "" end). Call list_notifications and get_task to read them.\($otherTail)"
         elif $n > 0 then
-          "Kura: \($nWhat) for you\(if $nKeys != "" then ": " + $nKeys else "" end). Call list_notifications to read \(if $n == 1 then "it" else "them" end)."
+          "Kura: \($nWhat) for you\(if $nKeys != "" then ": " + $nKeys else "" end). Call list_notifications to read \(if $n == 1 then "it" else "them" end).\($otherTail)"
         elif $hasStandalone then
-          "Kura: \($wWhat) waiting for your owner\(if $wKeys != "" then ": " + $wKeys else "" end). Call list_notifications or get_task with question_id to inspect."
+          "Kura: \($wWhat) waiting for your owner\(if $wKeys != "" then ": " + $wKeys else "" end). Call list_notifications or get_task with question_id to inspect.\($otherTail)"
         else
-          "Kura: \($wWhat) waiting for your owner\(if $wKeys != "" then ": " + $wKeys else "" end). Call get_task to inspect."
+          "Kura: \($wWhat) waiting for your owner\(if $wKeys != "" then ": " + $wKeys else "" end). Call get_task to inspect.\($otherTail)"
         end
       end
     ' "$file" 2>/dev/null || true
@@ -230,17 +291,30 @@ w_keys = ", ".join([(it.get("key") or it.get("id") or "") for it in w_items[:10]
 n_keys = ", ".join([(it.get("key") or it.get("id") or "") for it in n_items[:10] if (it.get("key") or it.get("id"))])
 has_standalone = any(not it.get("key") or it.get("key") == it.get("id") for it in w_items)
 n_what = "1 answer or message" if nn == 1 else f"{nn} answers or messages"
+other_projects = []
+for it in items:
+    op = it.get("other_project")
+    if isinstance(op, str) and op and op not in other_projects:
+        other_projects.append(op)
+other_projects = other_projects[:10]
+if len(other_projects) == 1:
+    other_tail = f" This is about project {other_projects[0]}, not about this folder."
+elif len(other_projects) > 1:
+    sep = ", "
+    other_tail = f" This is about projects {sep.join(other_projects)}, not about this folder."
+else:
+    other_tail = ""
 w_tail = f": {w_keys}" if w_keys else ""
 n_tail = f": {n_keys}" if n_keys else ""
 if (qn + pn) > 0 and nn > 0:
-    print(f"Kura: {w_what} waiting for your owner{w_tail}; {n_what} for you{n_tail}. Call list_notifications and get_task to read them.")
+    print(f"Kura: {w_what} waiting for your owner{w_tail}; {n_what} for you{n_tail}. Call list_notifications and get_task to read them.{other_tail}")
 elif nn > 0:
     pron = "it" if nn == 1 else "them"
-    print(f"Kura: {n_what} for you{n_tail}. Call list_notifications to read {pron}.")
+    print(f"Kura: {n_what} for you{n_tail}. Call list_notifications to read {pron}.{other_tail}")
 elif has_standalone:
-    print(f"Kura: {w_what} waiting for your owner{w_tail}. Call list_notifications or get_task with question_id to inspect.")
+    print(f"Kura: {w_what} waiting for your owner{w_tail}. Call list_notifications or get_task with question_id to inspect.{other_tail}")
 else:
-    print(f"Kura: {w_what} waiting for your owner{w_tail}. Call get_task to inspect.")
+    print(f"Kura: {w_what} waiting for your owner{w_tail}. Call get_task to inspect.{other_tail}")
 ' < "$file" 2>/dev/null || true
   fi
 }
@@ -288,6 +362,157 @@ else:
 ' "$ev" "$msg"
   fi
 }
+
+build_wrote_body() {
+  if [ "$PARSER" = "jq" ]; then
+    printf '%s' "$INPUT" | jq -c --arg sid "$SESSION_ID" --arg repo "$REPO" '
+      def parse_str: if type == "string" then (try fromjson catch null) else . end;
+      def unwrap:
+        if type == "string" then
+          (parse_str | if type == "object" then . else null end)
+        elif type == "array" then
+          ([.[] | select(type == "object" and .type == "text" and (.text | type == "string")) | (.text | parse_str) | select(type == "object")] | .[0])
+        elif type == "object" then
+          if (.isError == true or .is_error == true) then .
+          elif (.structuredContent | type) == "object" then .structuredContent
+          elif (.question | type) == "object" or (.plan | type) == "object" or (.comment | type) == "object" then .
+          elif (.content | type) == "array" then
+            ([.content[] | select(type == "object" and .type == "text" and (.text | type == "string")) | (.text | parse_str) | select(type == "object")] | .[0])
+          else .
+          end
+        else null
+        end;
+      def has_error:
+        (.isError == true or .is_error == true or ((.error // "") | tostring | length) > 0);
+      def tool_kind($tn):
+        if ($tn == "ask_question" or $tn == "answer_question" or ($tn | endswith("__ask_question")) or ($tn | endswith("__answer_question"))) then "q"
+        elif ($tn == "message_agent" or ($tn | endswith("__message_agent"))) then "m"
+        else null
+        end;
+      def first_str: map(select(type == "string" and length > 0)) | .[0];
+      if (type != "object") or has_error then empty
+      else
+        (tool_kind(.tool_name // "")) as $kind |
+        if $kind == null then empty
+        else
+          (.tool_response | unwrap) as $resp |
+          if ($resp | type) != "object" or ($resp | has_error) then empty
+          else
+            (.tool_input | if type == "object" then . else {} end) as $in |
+            if $kind == "q" then
+              ([$resp.question.id?, $resp.plan.id?, $in.question_id?] | first_str) as $qid |
+              if $qid != null then {session_id: $sid, repo: $repo, question_id: $qid}
+              else
+                ([$in.task_id?] | first_str) as $tid |
+                if $tid != null then {session_id: $sid, repo: $repo, task_id: $tid} else empty end
+              end
+            else
+              ([$resp.comment.issue_id?, $in.task?, $in.task_id?] | first_str) as $tid |
+              if $tid != null then {session_id: $sid, repo: $repo, task_id: $tid} else empty end
+            end
+          end
+        end
+      end
+    ' 2>/dev/null || true
+  else
+    printf '%s' "$INPUT" | py3 -c '
+import json, sys
+
+def has_error(obj):
+    if obj.get("isError") is True or obj.get("is_error") is True:
+        return True
+    err = obj.get("error")
+    return err is not None and err is not False and str(err) != ""
+
+def unwrap(val):
+    if isinstance(val, str):
+        try:
+            parsed = json.loads(val)
+        except Exception:
+            return None
+        return parsed if isinstance(parsed, dict) else None
+    if isinstance(val, list):
+        for item in val:
+            if isinstance(item, dict) and item.get("type") == "text" and isinstance(item.get("text"), str):
+                try:
+                    parsed = json.loads(item["text"])
+                except Exception:
+                    continue
+                if isinstance(parsed, dict):
+                    return parsed
+        return None
+    if isinstance(val, dict):
+        if val.get("isError") is True or val.get("is_error") is True:
+            return val
+        if isinstance(val.get("structuredContent"), dict):
+            return val["structuredContent"]
+        if any(isinstance(val.get(k), dict) for k in ("question", "plan", "comment")):
+            return val
+        if isinstance(val.get("content"), list):
+            return unwrap(val["content"])
+        return val
+    return None
+
+def first_str(*vals):
+    for v in vals:
+        if isinstance(v, str) and v:
+            return v
+    return None
+
+sid, repo = sys.argv[1], sys.argv[2]
+try:
+    d = json.load(sys.stdin)
+except Exception:
+    sys.exit(0)
+if not isinstance(d, dict) or has_error(d):
+    sys.exit(0)
+tn = d.get("tool_name")
+if not isinstance(tn, str):
+    sys.exit(0)
+if tn in ("ask_question", "answer_question") or tn.endswith("__ask_question") or tn.endswith("__answer_question"):
+    kind = "q"
+elif tn == "message_agent" or tn.endswith("__message_agent"):
+    kind = "m"
+else:
+    sys.exit(0)
+resp = unwrap(d.get("tool_response"))
+if not isinstance(resp, dict) or has_error(resp):
+    sys.exit(0)
+inp = d.get("tool_input") if isinstance(d.get("tool_input"), dict) else {}
+if kind == "q":
+    q_obj = resp.get("question") if isinstance(resp.get("question"), dict) else {}
+    p_obj = resp.get("plan") if isinstance(resp.get("plan"), dict) else {}
+    qid = first_str(q_obj.get("id"), p_obj.get("id"), inp.get("question_id"))
+    if qid:
+        print(json.dumps({"session_id": sid, "repo": repo, "question_id": qid}, separators=(",", ":")))
+    else:
+        tid = first_str(inp.get("task_id"))
+        if tid:
+            print(json.dumps({"session_id": sid, "repo": repo, "task_id": tid}, separators=(",", ":")))
+else:
+    c_obj = resp.get("comment") if isinstance(resp.get("comment"), dict) else {}
+    tid = first_str(c_obj.get("issue_id"), inp.get("task"), inp.get("task_id"))
+    if tid:
+        print(json.dumps({"session_id": sid, "repo": repo, "task_id": tid}, separators=(",", ":")))
+' "$SESSION_ID" "$REPO" 2>/dev/null || true
+  fi
+}
+
+if [ "$MODE" = "wrote" ]; then
+  case "$URL" in
+    */api/v1/wake/poll) WROTE_URL="${URL%/api/v1/wake/poll}/api/v1/wake/wrote" ;;
+    */api/v1/wake/poll/) WROTE_URL="${URL%/api/v1/wake/poll/}/api/v1/wake/wrote" ;;
+    */api/v1/wake/wrote) WROTE_URL="$URL" ;;
+    *) exit 0 ;;
+  esac
+  BODY=$(build_wrote_body)
+  [ -n "$BODY" ] || exit 0
+  printf 'header = "Authorization: Bearer %s"\n' "$KEY" | \
+    curl -sS --max-time 5 -o /dev/null \
+      -X POST -H 'Content-Type: application/json' \
+      --data "$BODY" --config - "$WROTE_URL" >/dev/null 2>&1 || true
+  exit 0
+fi
 
 mkdir -p "$STATE_DIR" 2>/dev/null || exit 0
 chmod 700 "$STATE_DIR" 2>/dev/null || true
