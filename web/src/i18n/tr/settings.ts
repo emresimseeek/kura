@@ -778,18 +778,16 @@ export const settings: Translation<typeof english> = {
   "connect.stepWake": "Boştaki session'ı uyandır (opsiyonel)",
   "connect.wakeNone": "Bu program bekleyen soru ve cevapları bir sonraki çağrısında öğrenir.",
   "connect.apiKeyRemoveHint":
-    "Bu program şu anda bir API key kullanıyor. Önce eski girdiyi kaldır:",
+    "Bu program API key ile çalışıyor, 4. adım da böyle çalışır. Tarayıcıdan girişe geçmek istersen önce eski girdiyi kaldır:",
   "connect.apiKeyAddHint": "Sonra yeniden ekleyip giriş yap:",
   "connect.apiKeyReplaceAntigravity":
-    "Bu program şu anda bir API key kullanıyor. Aşağıdaki dosyadaki mevcut kura girdisini değiştir ve varsa Authorization başlığını kaldır.",
+    "Bu program API key ile çalışıyor, 4. adım da böyle çalışır. Tarayıcıdan girişe geçmek istersen aşağıdaki dosyadaki mevcut kura girdisini değiştir ve varsa Authorization başlığını kaldır.",
   "connect.apiKeyReplaceOpencode":
-    "Bu program şu anda bir API key kullanıyor. Aşağıdaki dosyadaki mevcut kura girdisini değiştir; varsa Authorization başlığını ve oauth: false ayarını kaldır.",
+    "Bu program API key ile çalışıyor, 4. adım da böyle çalışır. Tarayıcıdan girişe geçmek istersen aşağıdaki dosyadaki mevcut kura girdisini değiştir; varsa Authorization başlığını ve oauth: false ayarını kaldır.",
   "connect.apiKeyDisconnectLast":
     "3. adım “Bağlandı” gösterdikten sonra en son eski API key'in bağlantısını kes.",
   "connect.wakeConnectFirst":
     "Önce yukarıdan programı bağla, sonra burada onun için bir wake key oluştur.",
-  "connect.wakeApiKeyOnly":
-    "{program} şu anda bir API key kullanıyor. Wake key için tarayıcıda giriş yapmak gerekir; önce yukarıdaki 2. adımı izle.",
   "connect.wakeConnection": "Bağlantı",
   "connect.wakeConnectionOption": "{name} · {date}",
   "connect.wakeCreate": "Wake key oluştur",

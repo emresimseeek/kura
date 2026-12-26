@@ -26,9 +26,9 @@ was created, and the connection selector on **Connect a program** adds the creat
 When you disconnect or revoke a key that was used within the last 10 minutes, the confirmation
 dialog warns that running sessions lose Kura until they are started again.
 
-If a program currently works with an API key only (no browser connection yet), **Connect a
-program** explains in step 4 that a wake key needs a browser sign-in and shows how to replace the
-existing `kura` entry in step 2 (`claude mcp remove kura -s user` for Claude Code,
+A program that works with an API key can be woken too: step 4 of **Connect a program** makes the
+wake key for it, without steps 1 to 3. To change to a sign-in in the browser instead, step 2 shows how to
+replace the existing `kura` entry (`claude mcp remove kura -s user` for Claude Code,
 `codex mcp remove kura` for Codex, or replacing the entry in the config file for OpenCode and
 Antigravity). Disconnect the old API key last, after step 3 shows **Connected**. Once a browser
 connection exists, those hints disappear.
@@ -115,7 +115,7 @@ Programs that support hooks or plugins can listen to `POST /api/v1/wake/poll` wi
 - **OpenCode**: installs `~/.config/opencode/plugins/wake-plugin.mjs` (defaulting to `~/.config/kura/opencode`) to notify idle sessions through the OpenCode plugin API. Not yet tried live. On Windows, run the setup command in Git Bash.
 - **Antigravity and other clients**: no wake hook; they hear of waiting items on their next MCP call.
 
-The setup command on **Connect a program** runs `GET /hooks/setup.sh` (POSIX `sh`), which validates its arguments (`origin`, `folder`, `target`, `mode`), prompts for the wake key silently from `/dev/tty` (falling back to stdin when there is no tty), saves `wake-url` and `wake-key` with mode `0600` under `~/.config/kura/<folder>`, fetches `wake.sh` (or `wake-plugin.mjs` for `plugin` mode), and updates the settings file atomically beside it (following symlinks, preserving existing entries, replacing older `wake.sh` entries, and leaving invalid JSON untouched). It requires `curl` (and `python3` for `wait`/`check` modes, and `jq` or `python3` at runtime for `wake.sh`). Without the hook, without network access, or after a key ends, sessions continue silently without retrying quickly.
+The setup command on **Connect a program** runs `GET /hooks/setup.sh` (POSIX `sh`), which validates its arguments (`origin`, `folder`, `target`, `mode`), prompts for the wake key silently from `/dev/tty` (falling back to stdin when there is no tty), saves `wake-url` and `wake-key` with mode `0600` under `~/.config/kura/<folder>`, fetches `wake.sh` (or `wake-plugin.mjs` for `plugin` mode), and updates the settings file atomically beside it (following symlinks, preserving existing entries, replacing older `wake.sh` entries, and leaving invalid JSON untouched). It requires `curl` (and Python 3 for `wait`/`check` modes, and `jq` or Python 3 at runtime for `wake.sh`; the name can be `python3`, `python` or `py`). Without the hook, without network access, or after a key ends, sessions continue silently without retrying quickly.
 
 - **Project matching:** an entry wakes only a session whose folder belongs to the entry's project — either a connected GitHub repository (including former names, matched on `github.com`) or a repository address added under **Project settings → Code** (`owner/name` or a URL on any host, up to 50 per project, no GitHub connection needed). Host and full path are compared when known; hosts without a dot (such as SSH aliases) are treated as unknown, and an `owner/name` address without a host matches any host. One repository listed in several projects wakes for all of them. When no matching session is open, nobody is woken and the entry waits unread until one opens. Folders without a repository, or with an unlisted repository, and entries without a project wake nobody.
 
