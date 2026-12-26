@@ -1038,7 +1038,7 @@ func TestWakeProjectIsolation(t *testing.T) {
 			bob := e.join("Bob", "member")
 			asker := e.agent(e.owner, "Asker")
 			projA := e.p
-			projB := e.project("Koza", "KOZ")
+			projB := e.project("Cedar", "CED")
 			projShared := e.project("Shared", "SHR")
 
 			// projA uses a connected GitHub repo; projB uses a repository address on gitlab.com with the SAME owner/name;

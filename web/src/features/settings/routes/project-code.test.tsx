@@ -139,7 +139,7 @@ it("shows repository addresses read-only to non-managers", async () => {
       {
         id: "addr-1",
         project_id: "project-1",
-        address: "acme/koza",
+        address: "acme/cedar",
         created_by: "user-1",
         created_at: 1,
       },
@@ -147,7 +147,7 @@ it("shows repository addresses read-only to non-managers", async () => {
   });
 
   renderApp("/settings/w/acme/p/WEB/code");
-  expect(await screen.findByText("acme/koza")).toBeInTheDocument();
+  expect(await screen.findByText("acme/cedar")).toBeInTheDocument();
   expect(screen.queryByLabelText("Repository address")).not.toBeInTheDocument();
-  expect(screen.queryByRole("button", { name: "Remove acme/koza" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Remove acme/cedar" })).not.toBeInTheDocument();
 });

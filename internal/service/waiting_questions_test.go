@@ -399,7 +399,7 @@ func TestWaitingQuestionsProjectScopingAndMemory(t *testing.T) {
 		asker := e.agent(e.owner, "Asker")
 		bot := e.agent(alice, "Bot")
 		projA := e.p
-		projB := e.project("Koza", "KOZ")
+		projB := e.project("Cedar", "CED")
 
 		sA := e.SealClient(bot, Client{Name: "claude-code", Version: "1"})
 		sB := e.SealClient(bot, Client{Name: "claude-code", Version: "1"})
