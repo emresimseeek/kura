@@ -1,0 +1,136 @@
+# Kura with PostgreSQL and Caddy for change-overs without downtime.
+# Works from version 2.4.0 to a later version: 2.3.0 does not hold the
+# PostgreSQL lock for background work, so running 2.3.0 beside 2.4.0 would
+# send reminders, emails and webhooks twice.
+#
+# Put POSTGRES_PASSWORD, KURA_SECRET_KEY, KURA_BASE_URL and KURA_SITE_ADDRESS
+# in a .env file next to this one. See "Change-over without downtime" in
+# docs/install.md.
+name: kura
+
+x-kura: &kura
+  # To build from a source checkout instead, set --no-pull on changeover.sh and
+  # add a build section pointing at the repository root.
+  restart: unless-stopped
+  # Longer than the 15 seconds Kura waits for running requests to finish.
+  stop_grace_period: 20s
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  # No fixed host port is published here, so blue and green can run side by
+  # side. Only Caddy reaches them on the proxy network.
+  environment:
+    # The address people type into the browser.
+    KURA_BASE_URL: ${KURA_BASE_URL:-http://localhost}
+    KURA_DATABASE_URL: postgres://kura:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}@db:5432/kura?sslmode=disable
+    # Shared by both containers; also falls back to /data/secret.key in the
+    # shared volume. Generate with: openssl rand -hex 32
+    KURA_SECRET_KEY: ${KURA_SECRET_KEY:-}
+    KURA_TRUST_PROXY: ${KURA_TRUST_PROXY:-true}
+    KURA_SMTP_URL: ${KURA_SMTP_URL:-}
+    KURA_SMTP_FROM: ${KURA_SMTP_FROM:-}
+    KURA_GOOGLE_CLIENT_ID: ${KURA_GOOGLE_CLIENT_ID:-}
+    KURA_GOOGLE_CLIENT_SECRET: ${KURA_GOOGLE_CLIENT_SECRET:-}
+    KURA_GITHUB_CLIENT_ID: ${KURA_GITHUB_CLIENT_ID:-}
+    KURA_GITHUB_CLIENT_SECRET: ${KURA_GITHUB_CLIENT_SECRET:-}
+    # Your own sign-in server (OpenID Connect), see docs/install.md. The issuer
+    # and the client belong together.
+    KURA_OIDC_ISSUER: ${KURA_OIDC_ISSUER:-}
+    KURA_OIDC_CLIENT_ID: ${KURA_OIDC_CLIENT_ID:-}
+    KURA_OIDC_CLIENT_SECRET: ${KURA_OIDC_CLIENT_SECRET:-}
+    KURA_OIDC_NAME: ${KURA_OIDC_NAME:-}
+    KURA_OIDC_TRUST_EMAIL: ${KURA_OIDC_TRUST_EMAIL:-}
+    KURA_MAX_UPLOAD_MB: ${KURA_MAX_UPLOAD_MB:-}
+    KURA_ALLOW_PRIVATE_WEBHOOKS: ${KURA_ALLOW_PRIVATE_WEBHOOKS:-}
+    # A folder for nightly backups, for example /data/backups, and how many
+    # to keep in each place. See docs/install.md.
+    KURA_BACKUP_DIR: ${KURA_BACKUP_DIR:-}
+    KURA_BACKUP_KEEP: ${KURA_BACKUP_KEEP:-}
+    # An S3-compatible bucket for nightly backups, besides or instead of the
+    # folder. It must be private, because the archives are not encrypted.
+    # Endpoint, bucket and both keys belong together.
+    KURA_BACKUP_S3_ENDPOINT: ${KURA_BACKUP_S3_ENDPOINT:-}
+    KURA_BACKUP_S3_BUCKET: ${KURA_BACKUP_S3_BUCKET:-}
+    KURA_BACKUP_S3_REGION: ${KURA_BACKUP_S3_REGION:-}
+    KURA_BACKUP_S3_PREFIX: ${KURA_BACKUP_S3_PREFIX:-}
+    KURA_BACKUP_S3_ACCESS_KEY_ID: ${KURA_BACKUP_S3_ACCESS_KEY_ID:-}
+    KURA_BACKUP_S3_SECRET_ACCESS_KEY: ${KURA_BACKUP_S3_SECRET_ACCESS_KEY:-}
+    KURA_BACKUP_S3_PATH_STYLE: ${KURA_BACKUP_S3_PATH_STYLE:-}
+    # Files in an S3-compatible bucket instead of the volume, see docs/install.md.
+    # Empty means the volume. Endpoint, bucket and both keys belong together.
+    KURA_S3_ENDPOINT: ${KURA_S3_ENDPOINT:-}
+    KURA_S3_BUCKET: ${KURA_S3_BUCKET:-}
+    KURA_S3_REGION: ${KURA_S3_REGION:-}
+    KURA_S3_PREFIX: ${KURA_S3_PREFIX:-}
+    KURA_S3_ACCESS_KEY_ID: ${KURA_S3_ACCESS_KEY_ID:-}
+    KURA_S3_SECRET_ACCESS_KEY: ${KURA_S3_SECRET_ACCESS_KEY:-}
+    KURA_S3_PATH_STYLE: ${KURA_S3_PATH_STYLE:-}
+  volumes:
+    - data:/data
+  depends_on:
+    db:
+      condition: service_healthy
+  networks:
+    - proxy
+    - db
+    - egress
+
+services:
+  kura-blue:
+    <<: *kura
+    profiles: ["blue"]
+    image: ghcr.io/emresimseeek/kura:${KURA_BLUE_VERSION:-2.4.0}
+
+  kura-green:
+    <<: *kura
+    profiles: ["green"]
+    image: ghcr.io/emresimseeek/kura:${KURA_GREEN_VERSION:-2.4.0}
+
+  proxy:
+    image: caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
+    restart: unless-stopped
+    security_opt: ["no-new-privileges:true"]
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      # Set to your domain (for example kura.example.com) for automatic HTTPS.
+      KURA_SITE_ADDRESS: ${KURA_SITE_ADDRESS:-http://localhost}
+    volumes:
+      # Mount the directory rather than single files so atomic renames inside
+      # changeover.sh are visible to caddy reload.
+      - ./caddy:/etc/caddy
+      - caddy_data:/data
+      - caddy_config:/config
+    networks:
+      - proxy
+
+  db:
+    image: postgres:18.7-alpine3.25@sha256:28d7b78a525431923d3d0131e6c35b0daea76c6f05d764fecfadc72f6203e607
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: kura
+      POSTGRES_DB: kura
+      # Letters and digits only, because it is part of a URL: openssl rand -hex 24
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+    volumes:
+      - db:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "kura", "-d", "kura"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    networks:
+      - db
+
+volumes:
+  data:
+  db:
+  caddy_data:
+  caddy_config:
+
+networks:
+  proxy:
+  db:
+    internal: true
+  egress:

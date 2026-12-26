@@ -1,0 +1,11 @@
+# active: kura-blue (version 2.4.0)
+reverse_proxy kura-blue:8080 {
+	lb_try_duration 10s
+	fail_duration 1s
+	health_uri /api/v1/ready
+	health_interval 5s
+	# Stay below Kura's 2-minute idle timeout to avoid reuse races on POST.
+	transport http {
+		keepalive 90s
+	}
+}

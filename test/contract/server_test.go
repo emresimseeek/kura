@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -34,10 +35,14 @@ type server struct {
 	once   sync.Once
 }
 
-// tailLog keeps the last lines the server wrote, for failure messages.
+// tailLog keeps the last lines the server wrote, for failure messages, and all
+// lines that are not about a request, for tests that wait for one of them.
 type tailLog struct {
-	mu   sync.Mutex
-	text []byte
+	mu     sync.Mutex
+	text   []byte
+	line   []byte // the unfinished last line
+	events []string
+	more   chan struct{} // closed when events grows
 }
 
 func (l *tailLog) Write(p []byte) (int, error) {
@@ -51,7 +56,35 @@ func (l *tailLog) Write(p []byte) (int, error) {
 	if len(l.text) > 64<<10 {
 		l.text = append([]byte(nil), l.text[len(l.text)-32<<10:]...)
 	}
-	return len(p), nil
+	l.line = append(l.line, p...)
+	for {
+		end := bytes.IndexByte(l.line, '\n')
+		if end < 0 {
+			return len(p), nil
+		}
+		if line := string(l.line[:end]); !strings.Contains(line, " msg=request ") {
+			l.events = append(l.events, line)
+			if l.more != nil {
+				close(l.more)
+				l.more = nil
+			}
+		}
+		l.line = l.line[end+1:]
+	}
+}
+
+// wrote says whether a line that is not about a request contains text. When
+// not, the channel closes with the next such line.
+func (l *tailLog) wrote(text string) (bool, <-chan struct{}) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if slices.ContainsFunc(l.events, func(line string) bool { return strings.Contains(line, text) }) {
+		return true, nil
+	}
+	if l.more == nil {
+		l.more = make(chan struct{})
+	}
+	return false, l.more
 }
 
 func (l *tailLog) tail(lines int) string {

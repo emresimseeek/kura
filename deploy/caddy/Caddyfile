@@ -1,0 +1,9 @@
+{
+	# Keep the admin API on loopback inside the container so caddy reload works
+	# without exposing it on the network.
+	admin 127.0.0.1:2019
+}
+
+{$KURA_SITE_ADDRESS:http://localhost} {
+	import /etc/caddy/upstream.caddy
+}

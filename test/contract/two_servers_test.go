@@ -36,17 +36,20 @@ func waitReady(t *testing.T, srv *server) {
 	}
 }
 
-func waitForLog(t *testing.T, srv *server, substr string) {
+func waitForLog(t *testing.T, srv *server, text string) {
 	t.Helper()
-	deadline := time.Now().Add(15 * time.Second)
 	for {
-		if strings.Contains(srv.log.tail(200), substr) {
+		found, more := srv.log.wrote(text)
+		if found {
 			return
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("server log did not contain %q within 15s:\n%s", substr, srv.log.tail(40))
+		select {
+		case <-more:
+		case <-srv.exited:
+			t.Fatalf("the server ended without %q in its log:\n%s", text, srv.log.tail(40))
+		case <-t.Context().Done():
+			t.Fatalf("the test ended before the server wrote %q:\n%s", text, srv.log.tail(40))
 		}
-		time.Sleep(50 * time.Millisecond)
 	}
 }
 
