@@ -826,6 +826,115 @@ func TestPushRefusesRemoteMoved(t *testing.T) {
 	}
 }
 
+func TestPushRejectedReasonAndWorkflows(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("shell hook test uses unix shell")
+	}
+	const tok = "secret_push_token_42"
+	const urlTok = "embedded_url_secret_99"
+	srv := newGitHTTPServer(t, tok)
+	ctx := context.Background()
+
+	t.Run("reason_without_credentials", func(t *testing.T) {
+		bare, _ := srv.createRepo(t, "acme/rejected", "main")
+		hookPath := filepath.Join(bare, "hooks", "pre-receive")
+		longTail := strings.Repeat("x", 500)
+		hook := fmt.Sprintf("#!/bin/sh\necho \"blocked by hook policy for https://x-access-token:%s@127.0.0.1/acme/rejected.git token=%s %s\" >&2\nexit 1\n", urlTok, tok, longTail)
+		if err := os.WriteFile(hookPath, []byte(hook), 0o700); err != nil {
+			t.Fatal(err)
+		}
+
+		m := newTestManager(t)
+		prep, err := m.Prepare(ctx, PrepareRequest{
+			RepoName: "acme/rejected", CloneURL: srv.url("acme/rejected"),
+			DefaultBranch: "main", Branch: "kura/rej-1", IssueKey: "REJ-1", ReadToken: tok,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(prep.WorktreeDir, "a.txt"), []byte("change\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := m.CommitTurn(ctx, CommitRequest{
+			RepoName: "acme/rejected", DefaultBranch: "main", Branch: "kura/rej-1", IssueKey: "REJ-1",
+			Message: "change", AuthorName: "Bot", AuthorEmail: "bot@example.test",
+		}); err != nil {
+			t.Fatal(err)
+		}
+		_, err = m.Push(ctx, PushRequest{
+			RepoName: "acme/rejected", CloneURL: srv.url("acme/rejected"),
+			DefaultBranch: "main", Branch: "kura/rej-1", IssueKey: "REJ-1",
+			BaseOID: prep.BaseOID, PushToken: tok,
+		})
+		var pe *PushRejectedError
+		if !errors.Is(err, ErrPushRejected) || !errors.As(err, &pe) {
+			t.Fatalf("expected PushRejectedError, got %v", err)
+		}
+		msg := err.Error()
+		if !strings.Contains(msg, "[remote rejected]") || !strings.Contains(msg, "blocked by hook policy") {
+			t.Fatalf("expected porcelain rejection and remote message, got %q", msg)
+		}
+		for _, secret := range []string{tok, urlTok, "x-access-token:"} {
+			if strings.Contains(msg, secret) {
+				t.Fatalf("secret %q leaked into error: %q", secret, msg)
+			}
+		}
+		if len([]rune(pe.Reason)) > maxPushErrorRunes {
+			t.Fatalf("reason exceeded limit (%d runes): %d", maxPushErrorRunes, len([]rune(pe.Reason)))
+		}
+		if len(pe.WorkflowFiles) != 0 {
+			t.Fatalf("expected no workflow files, got %v", pe.WorkflowFiles)
+		}
+	})
+
+	t.Run("workflow_file", func(t *testing.T) {
+		bare, _ := srv.createRepo(t, "acme/workflows", "main")
+		hookPath := filepath.Join(bare, "hooks", "pre-receive")
+		hook := "#!/bin/sh\necho \"refusing to allow a GitHub App to create or update workflow\" >&2\nexit 1\n"
+		if err := os.WriteFile(hookPath, []byte(hook), 0o700); err != nil {
+			t.Fatal(err)
+		}
+
+		m := newTestManager(t)
+		prep, err := m.Prepare(ctx, PrepareRequest{
+			RepoName: "acme/workflows", CloneURL: srv.url("acme/workflows"),
+			DefaultBranch: "main", Branch: "kura/wf-1", IssueKey: "WF-1", ReadToken: tok,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		wfPath := filepath.Join(prep.WorktreeDir, ".github", "workflows", "ci.yml")
+		if err := os.MkdirAll(filepath.Dir(wfPath), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(wfPath, []byte("name: ci\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := m.CommitTurn(ctx, CommitRequest{
+			RepoName: "acme/workflows", DefaultBranch: "main", Branch: "kura/wf-1", IssueKey: "WF-1",
+			Message: "add workflow", AuthorName: "Bot", AuthorEmail: "bot@example.test",
+		}); err != nil {
+			t.Fatal(err)
+		}
+		_, err = m.Push(ctx, PushRequest{
+			RepoName: "acme/workflows", CloneURL: srv.url("acme/workflows"),
+			DefaultBranch: "main", Branch: "kura/wf-1", IssueKey: "WF-1",
+			BaseOID: prep.BaseOID, PushToken: tok,
+		})
+		var pe *PushRejectedError
+		if !errors.Is(err, ErrPushRejected) || !errors.As(err, &pe) {
+			t.Fatalf("expected PushRejectedError, got %v", err)
+		}
+		if len(pe.WorkflowFiles) != 1 || pe.WorkflowFiles[0] != ".github/workflows/ci.yml" {
+			t.Fatalf("expected workflow file detected, got %v", pe.WorkflowFiles)
+		}
+		if !strings.Contains(pe.Reason, "refusing to allow a GitHub App to create or update workflow") {
+			t.Fatalf("expected remote reason in error, got %q", pe.Reason)
+		}
+	})
+}
+
 func TestAdversarialSecurity(t *testing.T) {
 	t.Parallel()
 	if runtime.GOOS == "windows" {

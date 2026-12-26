@@ -893,6 +893,7 @@ The **Badge background color** field appears after uploading if you want to set 
   only comes by message is a draft of a release, which otherwise appears once it is published.
 - A server that was off for a while finds everything at its next look.
 - An app that was created before 2.1 keeps following repositories without changes. To receive issue or pull request review events, enable `Issues`, `Issue comment`, `Pull request review`, and `Pull request review comment` under Permissions & events at GitHub. To let runners push, open or merge pull requests, and read failed CI logs, also approve `Contents: write`, `Pull requests: write`, and `Actions: read` there. Reader tokens remain read-only.
+- Kura does not ask for GitHub's `Workflows` permission. Pushing commits that add, change, or delete files under `.github/workflows` is rejected by GitHub; a person decides about those changes and the commit stays on the runner.
 
 Under Settings, GitHub, stands when the last message came. The access is stored encrypted with
 `KURA_SECRET_KEY`. Disconnecting deletes it here; the app or token itself you delete at GitHub.

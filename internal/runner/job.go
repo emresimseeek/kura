@@ -1406,7 +1406,12 @@ func (j *runningJob) runOneSession(specPtr *program.Spec, prevUsage *[]program.U
 		} else {
 			outcome = OutcomeFailed
 		}
-		endDetail = turnPushErr.Error()
+		var pushErr *repo.PushRejectedError
+		if errors.As(turnPushErr, &pushErr) && len(pushErr.WorkflowFiles) > 0 {
+			endDetail = j.redactor.Scrub(workflowPushMessage(pushErr))
+		} else {
+			endDetail = turnPushErr.Error()
+		}
 	}
 	if outcome == OutcomeDone && j.job.Repo != nil && !j.isReadOnly() && endDetail == "" {
 		if j.doneWithoutCodeChanges() {
@@ -2102,6 +2107,16 @@ func (j *runningJob) pushAndPR(isFinal bool) error {
 		if j.ctx.Err() != nil {
 			return j.ctx.Err()
 		}
+		var pushErr *repo.PushRejectedError
+		if errors.As(err, &pushErr) && len(pushErr.WorkflowFiles) > 0 {
+			msg := j.redactor.Scrub(workflowPushMessage(pushErr))
+			stepBody := msg
+			if pushErr.Reason != "" {
+				stepBody += "\n" + j.redactor.Scrub(pushErr.Reason)
+			}
+			j.recordStep(StepError, "Push rejected (workflows)", stepBody, j.runner.now(), 0)
+			return err
+		}
 		if !errors.Is(err, repo.ErrRemoteMoved) || isFinal {
 			j.recordStep(StepError, "Push failed", j.redactor.Scrub(err.Error()), j.runner.now(), 0)
 		}
@@ -2120,6 +2135,28 @@ func (j *runningJob) pushAndPR(isFinal bool) error {
 
 	j.recordStep(StepStatus, "Pushed "+j.job.Repo.Branch, "Commit "+shortOID(res.HeadOID), j.runner.now(), 0)
 	return j.openPR(res.HeadOID)
+}
+
+func workflowPushMessage(pe *repo.PushRejectedError) string {
+	const maxListLen = 140
+	var shown []string
+	used := 0
+	for _, f := range pe.WorkflowFiles {
+		add := len(f)
+		if len(shown) > 0 {
+			add += 2
+		}
+		if len(shown) > 0 && used+add > maxListLen {
+			break
+		}
+		shown = append(shown, f)
+		used += add
+	}
+	list := strings.Join(shown, ", ")
+	if rem := len(pe.WorkflowFiles) - len(shown); rem > 0 {
+		list += fmt.Sprintf(" and %d more", rem)
+	}
+	return fmt.Sprintf("Push rejected for workflow files (%s): the GitHub App has no \"Workflows\" permission. A person decides about it; the commit is kept on the runner.", list)
 }
 
 func (j *runningJob) recordCreatedCommitLocked(oid string) {

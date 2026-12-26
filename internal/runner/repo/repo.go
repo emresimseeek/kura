@@ -37,8 +37,9 @@ var (
 	// ErrRemoteUnreachable means the remote git server could not be reached.
 	ErrRemoteUnreachable = errors.New("remote unreachable")
 
-	emailRe      = regexp.MustCompile(`(?i)[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}`)
-	packFileName = regexp.MustCompile(`^pack-[0-9a-f]{40}([0-9a-f]{24})?\.(pack|idx|rev)$`)
+	emailRe       = regexp.MustCompile(`(?i)[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}`)
+	urlUserinfoRe = regexp.MustCompile(`(?i)(https?://)[^\s/]+@`)
+	packFileName  = regexp.MustCompile(`^pack-[0-9a-f]{40}([0-9a-f]{24})?\.(pack|idx|rev)$`)
 	// Domains of agent program makers blocked from runner-picked commit messages.
 	makerDomains = []string{
 		"anthropic.com",
@@ -2306,15 +2307,157 @@ func (m *Manager) Push(ctx context.Context, req PushRequest) (PushResult, error)
 		if ctx.Err() != nil {
 			return res, err
 		}
+		reason := formatPushError(out, errOut, req.PushToken)
 		msg := strings.ToLower(errOut + " " + out)
 		if strings.Contains(msg, "stale info") || strings.Contains(msg, "non-fast-forward") || strings.Contains(msg, "fetch first") {
+			if reason != "" {
+				return res, fmt.Errorf("%w: %s", ErrRemoteMoved, reason)
+			}
 			return res, fmt.Errorf("%w: %v", ErrRemoteMoved, err)
 		}
-		return res, fmt.Errorf("%w: %v", ErrPushRejected, err)
+		if reason == "" {
+			reason = scrubPushText(err.Error(), req.PushToken)
+		}
+		wf := m.changedWorkflowFiles(ctx, pushDir, repoPath, req.RepoName, req.DefaultBranch, req.BaseOID, remoteOID, localOID, remoteExists)
+		return res, &PushRejectedError{Reason: reason, WorkflowFiles: wf}
 	}
 	res.Pushed = true
 	res.RemoteOID = localOID
 	return res, nil
+}
+
+const (
+	maxPushErrorRunes    = 400
+	maxPushWorkflowFiles = 20
+)
+
+// PushRejectedError describes a push refused by the remote, including any
+// files under .github/workflows changed by the rejected commits.
+type PushRejectedError struct {
+	Reason        string
+	WorkflowFiles []string
+}
+
+func (e *PushRejectedError) Error() string {
+	if e.Reason != "" {
+		return ErrPushRejected.Error() + ": " + e.Reason
+	}
+	return ErrPushRejected.Error()
+}
+
+func (e *PushRejectedError) Unwrap() error { return ErrPushRejected }
+
+func scrubPushText(s, token string) string {
+	s = redactSecret(s, token)
+	if token != "" {
+		if esc := url.QueryEscape(token); esc != token {
+			s = redactSecret(s, esc)
+		}
+	}
+	s = urlUserinfoRe.ReplaceAllString(s, "${1}[redacted]@")
+	s = strings.Map(func(r rune) rune {
+		if r == '\r' || r == '\n' || r == '\t' {
+			return ' '
+		}
+		if unicode.IsControl(r) {
+			return -1
+		}
+		return r
+	}, s)
+	return strings.Join(strings.Fields(s), " ")
+}
+
+func formatPushError(out, errOut, token string) string {
+	var parts []string
+	for _, raw := range strings.Split(out, "\n") {
+		line := strings.TrimSpace(raw)
+		if strings.HasPrefix(line, "!") {
+			if clean := scrubPushText(line, token); clean != "" {
+				parts = append(parts, clean)
+			}
+		}
+	}
+	for _, raw := range strings.Split(errOut, "\n") {
+		line := strings.TrimSpace(raw)
+		if rest, ok := strings.CutPrefix(line, "remote:"); ok && strings.TrimSpace(rest) != "" {
+			if clean := scrubPushText(line, token); clean != "" {
+				parts = append(parts, clean)
+			}
+		}
+	}
+	if len(parts) == 0 {
+		fallback := errOut
+		if strings.TrimSpace(fallback) == "" {
+			fallback = out
+		}
+		for _, raw := range strings.Split(fallback, "\n") {
+			if clean := scrubPushText(raw, token); clean != "" {
+				parts = append(parts, clean)
+			}
+		}
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	joined := strings.Join(parts, "; ")
+	runes := []rune(joined)
+	if len(runes) > maxPushErrorRunes {
+		return string(runes[:maxPushErrorRunes-3]) + "..."
+	}
+	return joined
+}
+
+func (m *Manager) changedWorkflowFiles(ctx context.Context, pushDir, repoPath, repoName, defaultBranch, baseOID, remoteOID, localOID string, remoteExists bool) []string {
+	var (
+		out string
+		err error
+	)
+	if remoteExists && remoteOID != "" {
+		out, _, err = m.gitRun(ctx, gitOpts{gitDir: pushDir, emptyHome: m.emptyHome},
+			"diff", "--no-renames", "--name-only", "-z", remoteOID, localOID)
+	} else {
+		unlock := m.lockRepo(repoName)
+		defer unlock()
+		cmpBase := ""
+		if baseOID != "" {
+			if _, ok, bErr := m.revParseCommit(ctx, repoPath, baseOID); bErr == nil && ok {
+				cmpBase = baseOID
+			}
+		}
+		if cmpBase == "" && defaultBranch != "" {
+			if mbOut, _, mbErr := m.gitRun(ctx, gitOpts{gitDir: repoPath, emptyHome: m.emptyHome},
+				"merge-base", "refs/remotes/origin/"+defaultBranch, localOID); mbErr == nil {
+				if mb := strings.TrimSpace(mbOut); isHexOID(mb) {
+					cmpBase = mb
+				}
+			}
+		}
+		if cmpBase != "" {
+			out, _, err = m.gitRun(ctx, gitOpts{gitDir: repoPath, emptyHome: m.emptyHome},
+				"diff", "--no-renames", "--name-only", "-z", cmpBase, localOID)
+		} else {
+			out, _, err = m.gitRun(ctx, gitOpts{gitDir: repoPath, emptyHome: m.emptyHome},
+				"diff-tree", "--root", "--no-commit-id", "--name-only", "-r", "-z", localOID)
+		}
+	}
+	if err != nil || out == "" {
+		return nil
+	}
+	var files []string
+	for _, p := range strings.Split(out, "\x00") {
+		if p != "" && strings.HasPrefix(strings.ToLower(p), ".github/workflows/") {
+			files = append(files, p)
+		}
+	}
+	if len(files) == 0 {
+		return nil
+	}
+	slices.Sort(files)
+	files = slices.Compact(files)
+	if len(files) > maxPushWorkflowFiles {
+		files = files[:maxPushWorkflowFiles]
+	}
+	return files
 }
 
 func (m *Manager) fetchLocalBranch(ctx context.Context, destBareDir, srcBareDir, branch string) (string, error) {
