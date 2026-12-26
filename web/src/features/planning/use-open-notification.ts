@@ -95,8 +95,13 @@ export function useOpenNotification(): (item: Notification) => void {
       return;
     }
     if (issue && workspaceId === here.id) openIssue(issue);
-    else if (issue) void navigate({ to: "/i/$ref", params: { ref: issue } });
-    else if (page) void navigate({ to: "/p/$id", params: { id: page } });
+    else if (issue) {
+      // The workspace is known here. The link without one would load the issue and the frame twice.
+      const slug = workspaces.find((workspace) => workspace.id === workspaceId)?.slug;
+      if (slug) {
+        void navigate({ to: "/w/$slug/issue/$key", params: { slug, key: item.key ?? issue } });
+      } else void navigate({ to: "/i/$ref", params: { ref: issue } });
+    } else if (page) void navigate({ to: "/p/$id", params: { id: page } });
     else if (standaloneQuestionKinds.has(kind)) {
       const slug = workspaces.find((workspace) => workspace.id === workspaceId)?.slug ?? here.slug;
       const waitsForCaller =

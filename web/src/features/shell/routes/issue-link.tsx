@@ -1,6 +1,7 @@
 import { type QueryClient, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, Navigate, useParams } from "@tanstack/react-router";
 import { api, isApiError } from "@/api/client";
+import { keys } from "@/api/keys";
 import { projectQuery } from "@/api/projects";
 import type { IssueDetail, Workspace } from "@/api/types";
 import { workspacesQuery } from "@/api/workspaces";
@@ -28,6 +29,9 @@ async function findIssue(
   try {
     const issue = await api.get<IssueDetail>(path, undefined, signal);
     const project = await queryClient.fetchQuery(projectQuery(issue.project_id));
+    // The screen it leads to asks by the key, and does not have to load it once more.
+    queryClient.setQueryData(keys.issue(issue.id), issue);
+    queryClient.setQueryData(keys.issueByKey(project.workspace_id, issue.key), issue);
     return workspaces
       .filter((workspace) => workspace.id === project.workspace_id)
       .map((workspace) => ({ issue, workspace }));
