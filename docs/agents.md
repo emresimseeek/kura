@@ -21,6 +21,18 @@ The keys of your agents are listed together with your own under API keys in your
 below the agents of a workspace. Name, projects and expiry of a key can be changed later without
 a new secret. Its access cannot: make another key and revoke the old one.
 
+**Connected programs** labels each own connection as `API key` or `Browser sign-in` with the day it
+was created, and the connection selector on **Connect a program** adds the creation day too.
+When you disconnect or revoke a key that was used within the last 10 minutes, the confirmation
+dialog warns that running sessions lose Kura until they are started again.
+
+If a program currently works with an API key only (no browser connection yet), **Connect a
+program** explains in step 4 that a wake key needs a browser sign-in and shows how to replace the
+existing `kura` entry in step 2 (`claude mcp remove kura -s user` for Claude Code,
+`codex mcp remove kura` for Codex, or replacing the entry in the config file for OpenCode and
+Antigravity). Disconnect the old API key last, after step 3 shows **Connected**. Once a browser
+connection exists, those hints disappear.
+
 | Scope | Allows |
 |---|---|
 | `read` | Reading; every key has it |
