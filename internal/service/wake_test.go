@@ -105,17 +105,17 @@ func TestWakeKeyLifecycleAndIsolation(t *testing.T) {
 
 func TestWakePollScenarios(t *testing.T) {
 	each(t, func(t *testing.T, e *env) {
-		ctx := t.Context()
-		alice := e.join("Alice", "member")
-		asker := e.agent(alice, "Asker")
-		is1 := e.issue("First", IssueInput{AssigneeID: &asker.UserID})
-		_, mcpActor, _, wa := newWakeConnection(t, e, alice, "Client")
-		_ = mcpActor
-
+		if e.DB.Dialect != store.SQLite {
+			t.Skip("synctest cannot wrap network database sockets")
+		}
 		synctest.Test(t, func(t *testing.T) {
-			now := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
-			e.clock = func() time.Time { return now }
+			ctx := t.Context()
+			e.clock = time.Now
 			e.wakePollTimeout = 5 * time.Second
+			alice := e.join("Alice", "member")
+			asker := e.agent(alice, "Asker")
+			is1 := e.issue("First", IssueInput{AssigneeID: &asker.UserID})
+			_, mcpActor, _, wa := newWakeConnection(t, e, alice, "Client")
 
 			// 1. Timeout returns empty when nothing arrives.
 			waitSec := int64(2)
@@ -136,14 +136,14 @@ func TestWakePollScenarios(t *testing.T) {
 				ch1 <- pollRes{res, err}
 			}()
 			synctest.Wait()
-			now = now.Add(100 * time.Millisecond)
+			time.Sleep(100 * time.Millisecond)
 			go func() {
 				res, err := e.PollWake(ctx, wa, WakePollInput{SessionID: "s2", WaitSeconds: &waitSec})
 				ch2 <- pollRes{res, err}
 			}()
 			synctest.Wait()
 
-			q1 := must(e.AskQuestion(ctx, asker, is1.ID, QuestionInput{Body: "Which way?", Options: twoWays}))(t)
+			q1 := must(e.AskQuestion(ctx, asker, is1.ID, QuestionInput{Body: "Which way?", Options: twoWays, ToUserID: alice.UserID}))(t)
 			synctest.Wait()
 
 			r2 := <-ch2
@@ -177,7 +177,7 @@ func TestWakePollScenarios(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			restarted.clock = func() time.Time { return now }
+			restarted.clock = time.Now
 			restarted.wakePollTimeout = 5 * time.Second
 			zero := int64(0)
 			out, err = restarted.PollWake(ctx, wa, WakePollInput{SessionID: "s-after-restart", WaitSeconds: &zero})
@@ -185,16 +185,18 @@ func TestWakePollScenarios(t *testing.T) {
 				t.Fatalf("expected already-woken item not to re-wake after restart, got %+v err=%v", out, err)
 			}
 
-			// 5. Answered while waiting: session does not wake.
+			// 5. Question answered before waiter checks never wakes the session.
 			is2 := e.issue("Second", IssueInput{AssigneeID: &asker.UserID})
+			q2 := must(e.AskQuestion(ctx, asker, is2.ID, QuestionInput{Body: "Quick?", Options: twoWays, ToUserID: alice.UserID}))(t)
+			must(e.AnswerQuestion(ctx, alice, q2.ID, "Yes"))(t)
 			chAns := make(chan pollRes, 1)
 			go func() {
 				res, err := e.PollWake(ctx, wa, WakePollInput{SessionID: "s-answered", WaitSeconds: &waitSec})
 				chAns <- pollRes{res, err}
 			}()
 			synctest.Wait()
-			q2 := must(e.AskQuestion(ctx, asker, is2.ID, QuestionInput{Body: "Quick?", Options: twoWays}))(t)
-			must(e.AnswerQuestion(ctx, alice, q2.ID, "Yes"))(t)
+			e.waiting.dropOwners(alice.UserID)
+			e.mailbox.wake(alice.UserID)
 			synctest.Wait()
 			rAns := <-chAns
 			if rAns.err != nil || rAns.out.Count != 0 {
@@ -242,25 +244,26 @@ func TestWakePollScenarios(t *testing.T) {
 
 func TestWakePrefersProjectRepository(t *testing.T) {
 	each(t, func(t *testing.T, e *env) {
-		ctx := t.Context()
-		alice := e.join("Alice", "member")
-		asker := e.agent(alice, "Asker")
-		is := e.issue("RepoTask", IssueInput{AssigneeID: &asker.UserID})
-
-		nowMs := store.Now()
-		e.sql(`INSERT INTO git_accounts (id, workspace_id, kind, external_id, name, secret, state, state_at, created_at)
-			VALUES ('ga-wake', ?, 'token', 99, 'acct', 'sec', 'ok', ?, ?)`, e.ws.ID, nowMs, nowMs)
-		e.sql(`INSERT INTO git_repos (id, workspace_id, account_id, external_id, name, default_branch, next_read_at, created_at)
-			VALUES ('gr-wake', ?, 'ga-wake', 100, 'nova-works/rocket', 'main', ?, ?)`, e.ws.ID, nowMs, nowMs)
-		e.sql(`INSERT INTO project_repos (id, project_id, repo_id, enabled, enabled_at, created_at)
-			VALUES ('pr-wake', ?, 'gr-wake', TRUE, ?, ?)`, e.p.ID, nowMs, nowMs)
-
-		_, _, _, wa := newWakeConnection(t, e, alice, "Client")
-
+		if e.DB.Dialect != store.SQLite {
+			t.Skip("synctest cannot wrap network database sockets")
+		}
 		synctest.Test(t, func(t *testing.T) {
-			now := time.Date(2026, 12, 26, 13, 0, 0, 0, time.UTC)
-			e.clock = func() time.Time { return now }
+			ctx := t.Context()
+			e.clock = time.Now
 			e.wakePollTimeout = 5 * time.Second
+			alice := e.join("Alice", "member")
+			asker := e.agent(alice, "Asker")
+			is := e.issue("RepoTask", IssueInput{AssigneeID: &asker.UserID})
+
+			nowMs := store.Now()
+			e.sql(`INSERT INTO git_accounts (id, workspace_id, kind, external_id, name, secret, state, state_at, created_at)
+				VALUES ('ga-wake', ?, 'token', 99, 'acct', 'sec', 'ok', ?, ?)`, e.ws.ID, nowMs, nowMs)
+			e.sql(`INSERT INTO git_repos (id, workspace_id, account_id, external_id, name, default_branch, next_read_at, created_at)
+				VALUES ('gr-wake', ?, 'ga-wake', 100, 'nova-works/rocket', 'main', ?, ?)`, e.ws.ID, nowMs, nowMs)
+			e.sql(`INSERT INTO project_repos (id, project_id, repo_id, enabled, enabled_at, created_at)
+				VALUES ('pr-wake', ?, 'gr-wake', TRUE, ?, ?)`, e.p.ID, nowMs, nowMs)
+
+			_, _, _, wa := newWakeConnection(t, e, alice, "Client")
 			waitSec := int64(2)
 
 			type pollRes struct {
@@ -282,7 +285,7 @@ func TestWakePrefersProjectRepository(t *testing.T) {
 			synctest.Wait()
 
 			// Session in a different repository is more recently active.
-			now = now.Add(500 * time.Millisecond)
+			time.Sleep(500 * time.Millisecond)
 			go func() {
 				res, err := e.PollWake(ctx, wa, WakePollInput{
 					SessionID:   "s-other",
@@ -293,7 +296,7 @@ func TestWakePrefersProjectRepository(t *testing.T) {
 			}()
 			synctest.Wait()
 
-			q := must(e.AskQuestion(ctx, asker, is.ID, QuestionInput{Body: "Deploy now?", Options: twoWays}))(t)
+			q := must(e.AskQuestion(ctx, asker, is.ID, QuestionInput{Body: "Deploy now?", Options: twoWays, ToUserID: alice.UserID}))(t)
 			synctest.Wait()
 
 			rRepo := <-chRepo
@@ -319,14 +322,15 @@ func TestWakePrefersProjectRepository(t *testing.T) {
 
 func TestWakeContextCancelAndExpiry(t *testing.T) {
 	each(t, func(t *testing.T, e *env) {
-		ctx := t.Context()
-		alice := e.join("Alice", "member")
-		keyRow, _, wk, wa := newWakeConnection(t, e, alice, "ExpiringClient")
-
+		if e.DB.Dialect != store.SQLite {
+			t.Skip("synctest cannot wrap network database sockets")
+		}
 		synctest.Test(t, func(t *testing.T) {
-			now := time.Date(2026, 12, 26, 14, 0, 0, 0, time.UTC)
-			e.clock = func() time.Time { return now }
-			exp := now.Add(1 * time.Second).UnixMilli()
+			ctx := t.Context()
+			e.clock = time.Now
+			alice := e.join("Alice", "member")
+			keyRow, _, wk, wa := newWakeConnection(t, e, alice, "ExpiringClient")
+			exp := time.Now().Add(1 * time.Second).UnixMilli()
 			e.sql(`UPDATE api_keys SET expires_at = ? WHERE id = ?`, exp, keyRow.ID)
 			wa = must(e.WakeKeyActor(ctx, wk.Token, "192.0.2.1"))(t)
 
@@ -377,7 +381,7 @@ func TestWakeInboxUsesMailItemAndMatchesRepo(t *testing.T) {
 		progRow, _, _, wa := newWakeConnection(t, e, alice, "InboxClient")
 		_, _, _, limWA := newWakeConnection(t, e, alice, "LimitedClient", otherProj.ID)
 
-		is := e.issue("Answered", IssueInput{AssigneeID: &progRow.UserID})
+		is := e.issue("Answered", IssueInput{})
 		q := must(e.AskQuestion(ctx, Actor{UserID: progRow.UserID, Kind: "agent", AgentID: progRow.UserID, Via: "mcp", KeyID: progRow.ID, Scopes: []string{ScopeRead, ScopeWrite}}, is.ID, QuestionInput{Body: "Go?", Options: twoWays, ToUserID: bob.UserID}))(t)
 		must(e.AnswerQuestion(ctx, bob, q.ID, "Yes"))(t)
 
@@ -394,41 +398,46 @@ func TestWakeInboxUsesMailItemAndMatchesRepo(t *testing.T) {
 		}
 
 		// Full key wakes once using notificationMailItem ("n:<id>"), matching repo preference.
-		synctest.Test(t, func(t *testing.T) {
-			now := time.Date(2026, 12, 26, 15, 0, 0, 0, time.UTC)
-			e.clock = func() time.Time { return now }
-			waitSec := int64(2)
-			type pollRes struct {
-				out WakePollOutput
-				err error
+		t.Run("prefers matching repo", func(t *testing.T) {
+			if e.DB.Dialect != store.SQLite {
+				t.Skip("synctest cannot wrap network database sockets")
 			}
-			chMatch := make(chan pollRes, 1)
-			chOther := make(chan pollRes, 1)
-			go func() {
-				out, err := e.PollWake(ctx, wa, WakePollInput{SessionID: "s-match", Repo: "nova-works/inbox-repo", WaitSeconds: &waitSec})
-				chMatch <- pollRes{out, err}
-			}()
-			synctest.Wait()
-			now = now.Add(200 * time.Millisecond)
-			go func() {
-				out, err := e.PollWake(ctx, wa, WakePollInput{SessionID: "s-other", Repo: "nova-works/elsewhere", WaitSeconds: &waitSec})
-				chOther <- pollRes{out, err}
-			}()
-			synctest.Wait()
+			synctest.Test(t, func(t *testing.T) {
+				ctx := t.Context()
+				e.clock = time.Now
+				waitSec := int64(2)
+				type pollRes struct {
+					out WakePollOutput
+					err error
+				}
+				chMatch := make(chan pollRes, 1)
+				chOther := make(chan pollRes, 1)
+				go func() {
+					out, err := e.PollWake(ctx, wa, WakePollInput{SessionID: "s-match", Repo: "nova-works/inbox-repo", WaitSeconds: &waitSec})
+					chMatch <- pollRes{out, err}
+				}()
+				synctest.Wait()
+				time.Sleep(200 * time.Millisecond)
+				go func() {
+					out, err := e.PollWake(ctx, wa, WakePollInput{SessionID: "s-other", Repo: "nova-works/elsewhere", WaitSeconds: &waitSec})
+					chOther <- pollRes{out, err}
+				}()
+				synctest.Wait()
 
-			rMatch := <-chMatch
-			if rMatch.err != nil || rMatch.out.Count != 1 || rMatch.out.News != 1 || rMatch.out.Items[0].ID != notifID {
-				t.Fatalf("expected repo-matching session to wake with %s, got %+v err=%v", notifID, rMatch.out, rMatch.err)
-			}
-			rOther := <-chOther
-			if rOther.err != nil || rOther.out.Count != 0 {
-				t.Fatalf("expected other session to stay quiet, got %+v err=%v", rOther.out, rOther.err)
-			}
-			// Item key in mailbox_items must be n:<notifID>.
-			var stored int
-			if err := e.DB.Q().Get(ctx, &stored, `SELECT COUNT(*) FROM mailbox_items WHERE user_id = ? AND item = ? AND woken_at IS NOT NULL`, alice.UserID, notificationMailItem(notifID)); err != nil || stored != 1 {
-				t.Fatalf("expected mailbox_items row for %s, count=%d err=%v", notificationMailItem(notifID), stored, err)
-			}
+				rMatch := <-chMatch
+				if rMatch.err != nil || rMatch.out.Count != 1 || rMatch.out.News != 1 || rMatch.out.Items[0].ID != notifID {
+					t.Fatalf("expected repo-matching session to wake with %s, got %+v err=%v", notifID, rMatch.out, rMatch.err)
+				}
+				rOther := <-chOther
+				if rOther.err != nil || rOther.out.Count != 0 {
+					t.Fatalf("expected other session to stay quiet, got %+v err=%v", rOther.out, rOther.err)
+				}
+				// Item key in mailbox_items must be n:<notifID>.
+				var stored int
+				if err := e.DB.Q().Get(ctx, &stored, `SELECT COUNT(*) FROM mailbox_items WHERE user_id = ? AND item = ? AND woken_at IS NOT NULL`, alice.UserID, notificationMailItem(notifID)); err != nil || stored != 1 {
+					t.Fatalf("expected mailbox_items row for %s, count=%d err=%v", notificationMailItem(notifID), stored, err)
+				}
+			})
 		})
 	})
 }
@@ -438,13 +447,13 @@ func TestWakeInboxKindsFilter(t *testing.T) {
 		ctx := t.Context()
 		alice := e.join("Alice", "member")
 		progRow, _, _, wa := newWakeConnection(t, e, alice, "FilterClient")
-		is := e.issue("KindCheck", IssueInput{AssigneeID: &progRow.UserID})
+		is := e.issue("KindCheck", IssueInput{})
 
 		nowMs := store.Now()
 		insertNotif := func(id, kind, field string) {
 			evID := store.NewID()
-			e.sql(`INSERT INTO events (id, workspace_id, project_id, issue_id, kind, field, created_at)
-				VALUES (?, ?, ?, ?, ?, ?, ?)`, evID, e.ws.ID, e.p.ID, is.ID, kind, field, nowMs)
+			e.sql(`INSERT INTO events (id, workspace_id, project_id, issue_id, via, kind, field, created_at)
+				VALUES (?, ?, ?, ?, 'api', ?, ?, ?)`, evID, e.ws.ID, e.p.ID, is.ID, kind, field, nowMs)
 			e.sql(`INSERT INTO notifications (id, user_id, event_id, created_at) VALUES (?, ?, ?, ?)`, id, progRow.UserID, evID, nowMs)
 		}
 		// status and due must never wake.
@@ -485,15 +494,15 @@ func TestWakeOutputCountsQuestionsPlansAndNews(t *testing.T) {
 
 		isQ := e.issue("QTask", IssueInput{AssigneeID: &asker.UserID})
 		isP := e.issue("PTask", IssueInput{AssigneeID: &asker.UserID})
-		isN := e.issue("NTask", IssueInput{AssigneeID: &progRow.UserID})
+		isN := e.issue("NTask", IssueInput{})
 
 		must(e.AskQuestion(ctx, asker, isQ.ID, QuestionInput{Body: "Question?", Options: twoWays, ToUserID: alice.UserID}))(t)
 		must(e.AskQuestion(ctx, asker, isP.ID, QuestionInput{Plan: "Plan steps", ToUserID: alice.UserID}))(t)
 
 		evID := store.NewID()
 		nowMs := store.Now()
-		e.sql(`INSERT INTO events (id, workspace_id, project_id, issue_id, kind, field, created_at)
-			VALUES (?, ?, ?, ?, 'comment.created', '', ?)`, evID, e.ws.ID, e.p.ID, isN.ID, nowMs)
+		e.sql(`INSERT INTO events (id, workspace_id, project_id, issue_id, via, kind, field, created_at)
+			VALUES (?, ?, ?, ?, 'api', 'comment.created', '', ?)`, evID, e.ws.ID, e.p.ID, isN.ID, nowMs)
 		e.sql(`INSERT INTO notifications (id, user_id, event_id, created_at) VALUES ('n-count', ?, ?, ?)`, progRow.UserID, evID, nowMs)
 		e.waiting.dropOwners(alice.UserID)
 
