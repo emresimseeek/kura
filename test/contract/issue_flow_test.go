@@ -235,8 +235,11 @@ func TestTrash(t *testing.T) {
 	c, p := w.callers[lead], w.proj
 	issue := c.issue(t, p, nil)
 	path := issuePath(issue)
+	c.send(t, "DELETE", path+"?permanent=true", nil).refused(t, 409, "not_deleted")
 	c.send(t, "DELETE", path, nil).want(t, 204)
 	c.send(t, "POST", path+"/comments", obj{"body": "x"}).refused(t, 409, "deleted")
+	c.send(t, "DELETE", path+"?permanent=true", nil).want(t, 204)
+	c.send(t, "GET", path, nil).refused(t, 404, "not_found")
 
 	page := c.page(t, p, nil)
 	child := c.page(t, p, obj{"parent_id": page["id"]})
@@ -244,6 +247,8 @@ func TestTrash(t *testing.T) {
 	c.send(t, "DELETE", pagePath, nil).want(t, 204)
 	restored := c.object(t, "POST", "/pages/"+str(child, "id")+"/restore", nil, "Page")
 	same(t, "page whose parent is in the trash", []any{restored["parent_id"], restored["deleted_at"]}, []any{nil, nil})
+	c.send(t, "DELETE", pagePath+"?permanent=true", nil).want(t, 204)
+	c.send(t, "GET", pagePath, nil).refused(t, 404, "not_found")
 }
 
 func TestTransferAndDuplicate(t *testing.T) {

@@ -739,6 +739,9 @@ func TestAskQuestion(t *testing.T) {
 
 		// A plan takes neither the answer away nor, when it is taken back, what was said about the one before.
 		must(w.UpdateType(ctx, w.owner, w.p.Types[1].ID, service.TypeInput{PlanFirst: ptr(true)}))(t)
+		use("get_task", map[string]any{"task_id": "NOVA-2"}, true, `"state":"needed","next":"`, "")
+		use("claim_task", map[string]any{"task_id": "NOVA-2"}, true, `"state":"needed","next":"`, "")
+		use("update_task_status", map[string]any{"task_id": "NOVA-2", "status": "Done"}, false, "plan_needed", "")
 		plan := func(text string) {
 			use("ask_question", map[string]any{"task_id": "NOVA-1", "plan": text}, true, `"state":"waiting"`, "")
 		}
@@ -749,6 +752,9 @@ func TestAskQuestion(t *testing.T) {
 		plan("Two")
 		use("ask_question", map[string]any{"task_id": "NOVA-1", "withdraw": true}, true, `"state":"withdrawn"`, "")
 		use("get_task", map[string]any{"task_id": "NOVA-1"}, true, `"plan":"One","answer":"Add tests"`, `"plan":"Two"`)
+		use("ask_question", map[string]any{"task_id": "NOVA-2", "plan": "1. Measure"}, true, `"state":"waiting"`, "")
+		must(w.ApprovePlan(ctx, w.owner, must(w.Issue(ctx, w.owner, "NOVA-2"))(t).Plan.ID, ""))(t)
+		use("get_task", map[string]any{"task_id": "NOVA-2"}, true, `"state":"approved"`, "")
 	})
 }
 

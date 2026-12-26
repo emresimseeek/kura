@@ -7,6 +7,7 @@ import (
 	"io"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestProjectSettings(t *testing.T) {
@@ -36,6 +37,10 @@ func TestProjectSettings(t *testing.T) {
 	c.send(t, "DELETE", "/statuses/"+status(p, "done"), nil).refused(t, 409, "needed")
 	first := c.object(t, "PATCH", "/statuses/"+status(p, "done"), obj{"after_id": ""}, "Status")
 	same(t, "first status", str(objects(c.object(t, "GET", path, nil, "ProjectDetail")["statuses"])[0], "id"), first["id"])
+	kind := c.object(t, "PATCH", "/types/"+issueType(p, "standard"), obj{"plan_first": true}, "IssueType")
+	if kind["plan_first_at"] == nil {
+		t.Errorf("plan_first_at is nil after setting plan_first: %v", kind)
+	}
 
 	// Transitions.
 	c.call(t, "PUT", path+"/transitions", []obj{{"from_status_id": status(p, "todo"), "to_status_id": status(p, "in_progress"), "min_role": "member"},
@@ -129,10 +134,19 @@ func TestSprintAndReports(t *testing.T) {
 	p := w.newProject(t, obj{"sprints_enabled": true})
 	path := "/projects/" + str(p, "id")
 	one := c.object(t, "POST", path+"/sprints", obj{"name": "One"}, "Sprint")
-	c.send(t, "POST", "/sprints/"+str(one, "id")+"/start", obj{}).refused(t, 422, "invalid")
-	same(t, "issues of the active sprint", num(c.object(t, "GET", "/workspaces/"+w.ws+"/issues?sprint_id=active&project_id="+str(p, "id"), nil, issueList), "total"), 0)
+	start := "/sprints/" + str(one, "id") + "/start"
+	today := time.Now().UTC() // The day of new accounts.
+	dates := obj{"start_date": today.Format("2006-01-02"), "end_date": today.AddDate(0, 0, 6).Format("2006-01-02")}
+	inSprint := c.issue(t, p, obj{"sprint_id": one["id"]})
+	c.issue(t, p, nil)
+	c.send(t, "POST", start, obj{}).refused(t, 422, "invalid")
+	c.object(t, "POST", start, dates, "Sprint")
+	same(t, "issues of the active sprint", num(c.object(t, "GET", "/workspaces/"+w.ws+"/issues?sprint_id=active&project_id="+str(p, "id"), nil, issueList), "total"), 1)
 	c.object(t, "POST", path+"/releases", obj{"name": "1.0"}, "Release & {skipped: string[]}")
 	c.send(t, "POST", path+"/releases", obj{"name": "1.0"}).refused(t, 409, "exists")
+	publish := answerOf("POST /projects/{id}/releases/publish")
+	first := c.object(t, "POST", path+"/releases/publish", obj{"name": "1.1", "issue_keys": []any{inSprint["key"], "NOPE-1"}}, publish)
+	same(t, "published", []any{first["published"], first["state"], num(first, "issue_count"), first["skipped"]}, []any{true, "released", 1, []any{"NOPE-1"}})
 }
 
 func TestWiki(t *testing.T) {

@@ -115,10 +115,16 @@ func TestRunnerProgramCheckFlow(t *testing.T) {
 	key.send(t, "POST", "/runners/"+runnerID+"/check", nil).refused(t, 403, "session_required")
 	owner.send(t, "POST", "/runners/"+runnerID+"/check", nil).refused(t, 409, "wrong_state")
 
-	// Start a poll omitting programs_checked_at (older runner format).
+	// Start a poll reporting programs_checked_at.
+	const checkedAt int64 = 1_760_000_000_000
 	pollDone := make(chan *response, 1)
 	go func() {
-		pollDone <- runnerClient.send(t, "POST", "/runner/poll", obj{"instance": "chk-i1", "free": 1, "build_ready": false})
+		pollDone <- runnerClient.send(t, "POST", "/runner/poll", obj{
+			"instance":            "chk-i1",
+			"free":                1,
+			"build_ready":         false,
+			"programs_checked_at": checkedAt,
+		})
 	}()
 	var online bool
 	var lastList []obj
@@ -132,6 +138,9 @@ func TestRunnerProgramCheckFlow(t *testing.T) {
 		for _, item := range lastList {
 			if str(item, "id") == runnerID && item["online"] == true {
 				online = true
+				if num(item, "programs_checked_at") != checkedAt {
+					t.Fatalf("expected programs_checked_at=%d, got %v", checkedAt, item["programs_checked_at"])
+				}
 			}
 		}
 		if online {
