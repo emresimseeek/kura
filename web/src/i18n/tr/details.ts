@@ -570,4 +570,6 @@ export const details: Record<string, string> = {
   "user_id and item are required": "user_id ve item gerekli",
   "Branch cannot be empty or the default branch": "Branch boş ya da default branch olamaz",
   "wait_seconds must be between 0 and 25": "wait_seconds 0 ile 25 arasında olmalı",
+  "Invalid before cursor": "Geçersiz before cursor değeri",
+  "tab must be you, others or finished": "tab, you, others ya da finished olmalı",
 };

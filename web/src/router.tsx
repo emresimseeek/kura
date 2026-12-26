@@ -35,6 +35,7 @@ import {
   SignInScreenSkeleton,
   VerifyEmailScreenSkeleton,
 } from "@/features/auth/skeletons";
+import { ConversationsScreenSkeleton } from "@/features/conversations/skeletons";
 import { FromGitHubScreenSkeleton } from "@/features/github-issues/skeletons";
 import { loadIssuePanel } from "@/features/issues/lazy";
 import { parseNewIssueLink } from "@/features/issues/new-link";
@@ -415,6 +416,23 @@ const needsYouRoute = createRoute({
   getParentRoute: () => workspaceRoute,
   path: "/needs-you",
   ...screen(NeedsYouScreenSkeleton, () => import("@/features/issues/routes/needs-you")),
+});
+
+const conversationsRoute = createRoute({
+  getParentRoute: () => workspaceRoute,
+  path: "/conversations",
+  validateSearch: (
+    search: Record<string, unknown>,
+  ): { tab?: "you" | "others" | "finished"; id?: string; project?: string; with?: string } => ({
+    tab: search.tab === "others" || search.tab === "finished" ? search.tab : undefined,
+    id: text(search.id),
+    project: text(search.project),
+    with: text(search.with),
+  }),
+  ...screen(
+    ConversationsScreenSkeleton,
+    () => import("@/features/conversations/routes/conversations"),
+  ),
 });
 
 const myIssuesRoute = createRoute({
@@ -943,6 +961,7 @@ const routeTree = rootRoute.addChildren([
       projectsRoute,
       inboxRoute,
       needsYouRoute,
+      conversationsRoute,
       myIssuesRoute,
       allIssuesRoute,
       searchRoute,

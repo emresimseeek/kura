@@ -154,6 +154,7 @@ export const keys: Translation<typeof english> = {
   "what.time": "{itemOf} süre kayıtlarını",
   "what.timer": "sayacı",
   "what.inbox": "gelen kutusunu",
+  "what.conversations": "konuşmaları",
   "what.trash": "çöp kutusunu",
   "what.labels": "{placeOf} label'larını",
   "what.label": "bir label",

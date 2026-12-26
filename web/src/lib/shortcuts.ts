@@ -12,7 +12,15 @@ interface Shortcut {
   repeat?: boolean;
 }
 
-export const shortcutGroups = ["general", "go", "issues", "dates", "inbox", "writing"] as const;
+export const shortcutGroups = [
+  "general",
+  "go",
+  "issues",
+  "dates",
+  "inbox",
+  "conversations",
+  "writing",
+] as const;
 export type ShortcutGroup = (typeof shortcutGroups)[number];
 
 /**
@@ -32,6 +40,7 @@ const catalog = {
   goProjects: { keys: "g p", group: "go" },
   goInbox: { keys: "g i", group: "go" },
   goNeedsYou: { keys: "g n", group: "go" },
+  goConversations: { keys: "g d", group: "go" },
   goMyIssues: { keys: "g m", group: "go" },
   goAllIssues: { keys: "g e", group: "go" },
   goActivity: { keys: "g a", group: "go" },
@@ -79,6 +88,13 @@ const catalog = {
   toggleRead: { keys: "u", group: "inbox" },
   readAll: { keys: "shift+u", group: "inbox" },
   deleteNotification: { keys: "delete", group: "inbox" },
+
+  nextConversation: { keys: "j", group: "conversations", repeat: true },
+  previousConversation: { keys: "k", group: "conversations", repeat: true },
+  answerOption1: { keys: "1", group: "conversations" },
+  answerOption2: { keys: "2", group: "conversations" },
+  answerOption3: { keys: "3", group: "conversations" },
+  answerOption4: { keys: "4", group: "conversations" },
 
   save: { keys: "mod+s", group: "writing" },
   // Each form answers this one itself.

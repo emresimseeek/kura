@@ -16,6 +16,7 @@ export const shortcuts: Translation<typeof english> = {
   "group.issues": "Issue'lar",
   "group.dates": "Takvim ve zaman çizelgesi",
   "group.inbox": "Gelen kutusu",
+  "group.conversations": "Konuşmalar",
   "group.writing": "Yazarken",
 
   palette: "Arama ve komut menüsü",
@@ -29,6 +30,7 @@ export const shortcuts: Translation<typeof english> = {
   goProjects: "Projeler",
   goInbox: "Gelen kutusu",
   goNeedsYou: "Bekleyen işler",
+  goConversations: "Konuşmalar",
   goMyIssues: "Issue'larım",
   goAllIssues: "Bütün issue'lar",
   goActivity: "Hareketler",
@@ -72,6 +74,13 @@ export const shortcuts: Translation<typeof english> = {
   toggleRead: "Okundu ya da okunmadı olarak işaretle",
   readAll: "Tümünü okundu işaretle",
   deleteNotification: "Bildirimi sil",
+
+  nextConversation: "Sonraki konuşma",
+  previousConversation: "Önceki konuşma",
+  answerOption1: "1. seçenekle cevapla",
+  answerOption2: "2. seçenekle cevapla",
+  answerOption3: "3. seçenekle cevapla",
+  answerOption4: "4. seçenekle cevapla",
 
   save: "Metni kaydet",
   submit: "Yazdığını gönder ya da kaydet",

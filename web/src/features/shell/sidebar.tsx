@@ -2,6 +2,7 @@ import { Link } from "@tanstack/react-router";
 import { Plus, SquarePen, Star, Trash2, XIcon } from "lucide-react";
 import { useState } from "react";
 import { useAccount, useUpdateAccount } from "@/api/account";
+import { useConversationsCount } from "@/api/conversations";
 import { useWorkspaceAccess } from "@/api/members";
 import { useNeedsYouCount } from "@/api/needs-you";
 import { useUnreadHereCount } from "@/api/notifications";
@@ -40,6 +41,7 @@ export function Sidebar({ onSearch, onNewIssue }: SidebarProps) {
   const params = { slug: workspace.slug };
   const unread = useUnreadHereCount(workspace.id);
   const waiting = useNeedsYouCount(workspace.id);
+  const conversations = useConversationsCount(workspace.id);
   const isPinOpen = useIsPinOpen();
 
   return (
@@ -65,6 +67,7 @@ export function Sidebar({ onSearch, onNewIssue }: SidebarProps) {
           slug={workspace.slug}
           unread={unread}
           waiting={waiting}
+          conversations={conversations}
           wiki={access.limited === undefined ? undefined : !access.limited}
           isPinOpen={isPinOpen}
           onSearch={onSearch}

@@ -61,6 +61,7 @@ const tools: Record<string, Words> = {
   update_time_entry: ["change", "time"],
   list_task_time_entries: ["read", "time"],
   list_notifications: ["read", "inbox"],
+  list_conversations: ["read", "conversations"],
   mark_notifications_read: ["markRead", "inbox"],
   search: ["search", "in"],
   list_filters: ["read", "filters"],
