@@ -1036,7 +1036,7 @@ func TestGetProjectAgentRules(t *testing.T) {
 		if !ok {
 			t.Fatalf("missing agents field in %s", rawDefault)
 		}
-		if ag["merge"] != "person" || ag["rights"] != "pull_request" || ag["merge_note"] != "full rights only" || ag["reviewer"] != nil || ag["review_rounds"] != float64(3) || ag["ci_attempts"] != float64(3) {
+		if ag["merge"] != "person" || ag["rights"] != "pull_request" || ag["merge_note"] != nil || ag["reviewer"] != nil || ag["review_rounds"] != float64(3) || ag["ci_attempts"] != float64(3) {
 			t.Errorf("default agents = %+v", ag)
 		}
 		if _, present := ag["reviewer"]; !present {
@@ -1050,6 +1050,16 @@ func TestGetProjectAgentRules(t *testing.T) {
 		firstProj := listProj["projects"].([]any)[0].(map[string]any)
 		if _, has := firstProj["agents"]; has {
 			t.Errorf("list_projects should not include agents: %+v", firstProj)
+		}
+
+		// Auto merge without full rights shows merge_note.
+		must(w.UpdateProject(ctx, w.owner, w.p.ID, service.ProjectInput{
+			AgentsMerge: ptr("auto"),
+		}))(t)
+		_, projAutoLimited := callJSON("get_project", map[string]any{"project": "NOVA"})
+		agAutoLimited := projAutoLimited["agents"].(map[string]any)
+		if agAutoLimited["merge"] != "auto" || agAutoLimited["rights"] != "pull_request" || agAutoLimited["merge_note"] != "full rights only" {
+			t.Errorf("auto merge with pull_request rights = %+v", agAutoLimited)
 		}
 
 		// Configure human reviewer, full rights, auto merge, custom limits.
@@ -1164,12 +1174,22 @@ func TestListTasksOmitsRepeatedIDs(t *testing.T) {
 			}
 		}
 
-		// get_task keeps id and parent object, while children omit id and carry parent key.
+		// get_task and update_task keep id and assignee_id (also for a unique name), while lists omit them.
 		gtRes := must(c.CallTool(ctx, &sdk.CallToolParams{Name: "get_task", Arguments: map[string]any{"task_id": childOlga.Key}}))(t)
 		var gt map[string]any
 		must(0, json.Unmarshal([]byte(gtRes.Content[0].(*sdk.TextContent).Text), &gt))(t)
-		if gt["id"] != childOlga.ID || gt["parent"].(map[string]any)["key"] != epic.Key {
+		if gt["id"] != childOlga.ID || gt["assignee_id"] != w.owner.UserID || gt["parent"].(map[string]any)["key"] != epic.Key {
 			t.Errorf("get_task child = %+v", gt)
+		}
+		wc := connect(t, w.Service, w.owner, service.APIKeyInput{Scopes: []string{"read", "write"}})
+		utRes := must(wc.CallTool(ctx, &sdk.CallToolParams{Name: "update_task", Arguments: map[string]any{"task_id": childOlga.Key, "priority": "high"}}))(t)
+		if utRes.IsError {
+			t.Fatalf("update_task failed: %+v", utRes.Content)
+		}
+		var ut map[string]any
+		must(0, json.Unmarshal([]byte(utRes.Content[0].(*sdk.TextContent).Text), &ut))(t)
+		if ut["id"] != childOlga.ID || ut["assignee_id"] != w.owner.UserID {
+			t.Errorf("update_task child = %+v", ut)
 		}
 		epRes := must(c.CallTool(ctx, &sdk.CallToolParams{Name: "get_task", Arguments: map[string]any{"task_id": epic.Key}}))(t)
 		var ep map[string]any

@@ -252,6 +252,7 @@ func (c *call) one(ctx context.Context, is service.Issue) (task, error) {
 		return task{}, err
 	}
 	out[0].ID = is.ID
+	out[0].AssigneeID = deref(is.AssigneeID)
 	return out[0], nil
 }
 

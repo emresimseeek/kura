@@ -476,9 +476,7 @@ func TestToolsRepair(t *testing.T) {
 			m.refused(t, "standard_unmet", "update_task", obj{"task_id": ref, "description": body, "priority": "high", "status": "In Progress"})
 			fixed := m.use(t, "update_task", obj{"task_id": ref, "description": strings.Replace(body, "Name every click", "Open the form and press Save", 1),
 				"priority": "high", "status": "In Progress", "assignee": "me"})
-			// Unique assignee names omit assignee_id on MCP task responses.
-			same(t, "the repaired task", []any{fixed["category"], fixed["missing"], fixed["assignee_id"], fixed["assignee"]}, []any{"in_progress", nil, nil, "Example agent · Ada Example"})
-			same(t, "assignee_id", w.admin.getIssue(t, str(ref))["assignee_id"], w.callers[agentKey].id)
+			same(t, "the repaired task", []any{fixed["category"], fixed["missing"], fixed["assignee_id"]}, []any{"in_progress", nil, w.callers[agentKey].id})
 			same(t, "marks", w.admin.getIssue(t, str(ref))["standard_missing"], []any{})
 			same(t, "incomplete tasks", len(objects(m.use(t, "list_tasks", obj{"project": p["key"], "incomplete": true})["tasks"])), 0)
 

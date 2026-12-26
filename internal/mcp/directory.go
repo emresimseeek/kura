@@ -110,7 +110,7 @@ func (c *call) projectDetail(ctx context.Context, d service.ProjectDetail) (any,
 		ReviewRounds: d.AgentsReviewRounds,
 		CIAttempts:   d.AgentsCIAttempts,
 	}
-	if d.AgentsRights != "full" {
+	if d.AgentsMerge != "person" && d.AgentsRights != "full" {
 		ar.MergeNote = "full rights only"
 	}
 	if d.AgentsReviewerID != nil {
