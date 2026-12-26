@@ -291,10 +291,6 @@ const (
 	searchCountScan  = 5000
 )
 
-// searchDateExpr orders matching documents newest-first by last text change.
-// Switched to search_documents.sort_at / rowid once the index migration lands.
-const searchDateExpr = `COALESCE(i.updated_at, pg.updated_at, cm.edited_at, cm.created_at)`
-
 type searchCandidate struct {
 	SearchHit
 	IsReplaced int   `db:"is_replaced"`
@@ -569,6 +565,10 @@ func (s *Service) searchPage(ctx context.Context, a Actor, workspaceID string, i
 			return res, err
 		}
 	}
+	var projects int
+	if err := q.Get(ctx, &projects, `SELECT COUNT(*) FROM projects WHERE workspace_id = ?`, workspaceID); err != nil {
+		return res, err
+	}
 	nonArchived := slices.DeleteFunc(slices.Clone(visible), func(id string) bool { return slices.Contains(archived, id) })
 	textVisible := nonArchived
 	if in.ProjectID != "" {
@@ -624,6 +624,11 @@ func (s *Service) searchPage(ctx context.Context, a Actor, workspaceID string, i
 	buildScope := func(includeRights bool) (filter, error) {
 		var f filter
 		f.add("d.workspace_id = ?", workspaceID)
+		if in.ProjectID != "" {
+			// Lets PostgreSQL use (project_id, sort_at DESC); i.project_id and
+			// sp.project_id below remain the authoritative rights check.
+			f.add("d.project_id = ?", in.ProjectID)
+		}
 		if kindCond != "" {
 			f.add(kindCond)
 		}
@@ -635,8 +640,16 @@ func (s *Service) searchPage(ctx context.Context, a Actor, workspaceID string, i
 		if !includeRights {
 			return f, nil
 		}
-		// The project is read from the issue or page itself, which may have moved
-		// since it was indexed.
+		if in.ProjectID == "" && a.limited() {
+			f.in("d.project_id", textVisible)
+		} else if in.ProjectID == "" && len(visible) < projects {
+			// Without this the walk reads the documents of all projects to find
+			// those of the few that the caller sees. Who sees all is better off
+			// without it: PostgreSQL would join two indexes for nothing.
+			var few filter
+			few.in("d.project_id", textVisible)
+			f.add("d.project_id IS NULL OR "+few.String(), few.args...)
+		}
 		var issues filter
 		issues.in("i.project_id", textVisible)
 		if err := s.outsideIssueFilter(ctx, q, a, &issues, "i.id"); err != nil {
@@ -689,8 +702,7 @@ func (s *Service) searchPage(ctx context.Context, a Actor, workspaceID string, i
 		LEFT JOIN workspace_members wm ON wm.workspace_id = sp.workspace_id AND wm.user_id = ?`
 	const candidateJoins = rightJoins + `
 		LEFT JOIN statuses st ON st.id = i.status_id
-		LEFT JOIN projects ip ON ip.id = i.project_id
-		LEFT JOIN comments cm ON d.kind = 'comment' AND cm.id = d.id`
+		LEFT JOIN projects ip ON ip.id = i.project_id`
 
 	words := store.SearchWords(in.Q)
 	titleExpr, titleArgs := titleRankSQL(words)
@@ -708,7 +720,7 @@ func (s *Service) searchPage(ctx context.Context, a Actor, workspaceID string, i
 		CASE WHEN pg.id IS NOT NULL AND ` + replacedSQL + ` THEN 1 ELSE 0 END AS is_replaced,
 		` + titleExpr + ` AS title_rank,
 		CASE WHEN i.id IS NOT NULL AND st.category = 'done' THEN 1 ELSE 0 END AS is_done,
-		` + searchDateExpr + ` AS sort_at`
+		d.sort_at AS sort_at`
 
 	sqlOffset, want := max(offset-len(keyHits), 0), limit-byKey
 	var hits []SearchHit
@@ -721,7 +733,7 @@ func (s *Service) searchPage(ctx context.Context, a Actor, workspaceID string, i
 			SELECT ` + selectCols + `,
 				ROW_NUMBER() OVER (
 					PARTITION BY d.issue_id, d.page_id
-					ORDER BY ` + titleExpr + `, CASE WHEN i.id IS NOT NULL AND st.category = 'done' THEN 1 ELSE 0 END, ` + searchDateExpr + ` DESC, d.id DESC
+					ORDER BY ` + titleExpr + `, CASE WHEN i.id IS NOT NULL AND st.category = 'done' THEN 1 ELSE 0 END, d.sort_at DESC, d.id DESC
 				) AS rn
 			FROM search_documents d ` + candidateJoins + ` ` + join + `
 			WHERE ` + match + ` AND (` + scope.String() + `)
@@ -743,11 +755,18 @@ func (s *Service) searchPage(ctx context.Context, a Actor, workspaceID string, i
 			hits[i] = r.SearchHit
 		}
 	} else {
+		// Walk search_fts.rowid DESC on SQLite so FTS5 scans backward without a
+		// temp B-tree, and d.sort_at DESC alone on PostgreSQL so the index stops
+		// early without sorting all matches; dedupCandidates breaks ties in Go.
+		walkOrder := `d.sort_at DESC`
+		if q.Dialect == store.SQLite {
+			walkOrder = `search_fts.rowid DESC`
+		}
 		var newest []searchCandidate
 		newestQuery := `SELECT ` + selectCols + `
 			FROM search_documents d ` + candidateJoins + ` ` + join + `
 			WHERE ` + match + ` AND (` + scope.String() + `)
-			ORDER BY ` + searchDateExpr + ` DESC, d.id DESC
+			ORDER BY ` + walkOrder + `
 			LIMIT ?`
 		newestArgs := slices.Concat(titleArgs, []any{a.UserID, arg}, scope.args, []any{searchWalkLimit})
 		if err := q.Select(ctx, &newest, newestQuery, newestArgs...); err != nil {
@@ -759,7 +778,7 @@ func (s *Service) searchPage(ctx context.Context, a Actor, workspaceID string, i
 				titleQuery := `SELECT ` + selectCols + `
 					FROM search_documents d ` + candidateJoins + ` ` + tJoin + `
 					WHERE ` + tMatch + ` AND d.kind <> 'comment' AND (` + scope.String() + `)
-					ORDER BY ` + searchDateExpr + ` DESC, d.id DESC
+					ORDER BY ` + walkOrder + `
 					LIMIT ?`
 				titledArgs := slices.Concat(titleArgs, []any{a.UserID, tArg}, scope.args, []any{searchWalkLimit})
 				if err := q.Select(ctx, &titled, titleQuery, titledArgs...); err != nil {
