@@ -92,12 +92,13 @@ Give each person one runner service, one optional builder service (needed when `
 From that directory (or pass `-f runner/compose.yaml` from a source clone):
 
 ```sh
+docker compose run --rm --entrypoint kura runner-alice runner install claude
+docker compose run --rm --entrypoint kura runner-alice runner pair <server-url> <CODE>
 docker compose up -d runner-alice builder-alice proxy-alice
-docker compose exec runner-alice kura runner install claude
-docker compose exec runner-alice kura runner pair <server-url> <CODE>
 docker compose exec runner-alice kura runner status
-docker compose restart runner-alice
 ```
+
+Pair before you start the runner: without a pairing it ends at once, and Docker starts it again and again.
 
 A runner on the same server as Kura may be refused by a CDN in front of it; `kura runner pair` then says that something in front of Kura answered.
 Let it reach Kura inside the server instead: map the host name of `<server-url>` to the server in the runner service, and let the host firewall pass traffic from the runner's network to the HTTPS port.
