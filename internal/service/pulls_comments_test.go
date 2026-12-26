@@ -6,7 +6,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/emresimseeek/kura/internal/github"
 	"github.com/emresimseeek/kura/internal/github/githubtest"
 )
 
@@ -109,6 +108,5 @@ func TestPRCommentsWakeCoalesceAndPermissions(t *testing.T) {
 		if len(poll.Inputs) != 1 || len(poll.Inputs[0].Items) != 1 || !strings.Contains(poll.Inputs[0].Items[0].Text, "file10.go:20") || !strings.Contains(poll.Inputs[0].Items[0].Text, "People of this project commented") {
 			t.Fatalf("unexpected coalesced PR comment text: %+v", poll.Inputs)
 		}
-		_ = github.Events
 	})
 }

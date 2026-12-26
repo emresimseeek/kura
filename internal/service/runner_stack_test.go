@@ -124,7 +124,6 @@ func TestStackStartsOnGreenBlockerLimitsDepthAndStopsOnClose(t *testing.T) {
 		if det2 := must(e.Issue(ctx, e.owner, is2.ID))(t); det2.AgentState == nil || !strings.EqualFold(*det2.AgentState, agentWaiting) {
 			t.Fatalf("expected upper issue agent_state=waiting after blocker closed, got %v", det2.AgentState)
 		}
-		_ = repoID
 	})
 }
 
@@ -515,7 +514,7 @@ func TestStackLowerMergedIntoNonDefaultWaits(t *testing.T) {
 		repo := fake.NewRepo("nova-works/rocket", true)
 		app := fake.NewApp("nova-works")
 		instID := app.Install(repo)
-		_, repoID, _ := e.connected(app, instID, repo)
+		e.connected(app, instID, repo)
 
 		// Step 1 PR targets main (not merged yet).
 		is1 := e.issue("Step 1", IssueInput{AssigneeID: &f.bot.UserID})
@@ -576,6 +575,5 @@ func TestStackLowerMergedIntoNonDefaultWaits(t *testing.T) {
 		if e.count(`SELECT COUNT(*) FROM runner_git_actions WHERE pr_number = ? AND kind = 'retarget' AND state = 'queued'`, pr3.Number) != 1 {
 			t.Fatal("expected Step 3 to retarget once Step 1 merged into main")
 		}
-		_ = repoID
 	})
 }

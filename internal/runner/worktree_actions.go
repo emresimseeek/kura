@@ -96,11 +96,13 @@ func (r *Runner) hasOtherWorktreeForBranch(excludeKey, repoName, branch string) 
 
 func (r *Runner) handleWorktreeActions(ctx context.Context, actions []WorktreeAction) {
 	for _, act := range actions {
+		r.auxOps.Add(1)
 		go r.runWorktreeAction(ctx, act)
 	}
 }
 
 func (r *Runner) runWorktreeAction(ctx context.Context, act WorktreeAction) {
+	defer r.finishAuxOp()
 	report := func(ok bool, detail string) {
 		detail = r.scrubRunnerToken(singleLine(detail, 240))
 		_ = r.client.ReportWorktreeAction(ctx, act.ID, WorktreeActionResult{OK: ok, Detail: detail})

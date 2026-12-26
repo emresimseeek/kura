@@ -136,6 +136,15 @@ export const git: Translation<typeof english> = {
   "repo.trouble.failing": "Kura bunu okuyamıyor, ilk hata {when}. Denemeye devam ediyor.",
   "repo.again": "Yeniden bağla",
 
+  "addresses.title": "Repository adresleri",
+  "addresses.hint":
+    "GitHub bağlamadan wake bildirimleri için klasörleri eşleştir. Herhangi bir host için owner/name veya repository URL'si gir; bir adres birden fazla projeye ait olabilir.",
+  "addresses.label": "Repository adresi",
+  "addresses.placeholder": "owner/name veya https://host/group/repo",
+  "addresses.add": "Ekle",
+  "addresses.empty": "Henüz repository adresi yok.",
+  "addresses.remove": "{address} adresini kaldır",
+
   "issues.follow": "GitHub'daki issue'lar",
   "issues.followHint": "Bu projenin issue'ları olurlar. GitHub'a hiçbir şey yazılmaz.",
   "issues.starting": "Alma birazdan başlıyor.",

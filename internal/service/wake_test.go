@@ -48,13 +48,29 @@ func TestNormalizeWakeRepo(t *testing.T) {
 		in   string
 		want string
 	}{
-		{"https://user:secret@github.com/Nova-Works/Rocket.git?ref=main", "nova-works/rocket"},
-		{"https://token@github.com/nova-works/rocket/", "nova-works/rocket"},
-		{"git@github.com:nova-works/rocket.git", "nova-works/rocket"},
-		{"ssh://git@github.com:22/nova-works/rocket.git", "nova-works/rocket"},
+		{"https://user:secret@github.com/Nova-Works/Rocket.git?ref=main#frag", "github.com/nova-works/rocket"},
+		{"https://token@github.com/nova-works/rocket/", "github.com/nova-works/rocket"},
+		{"https://GitHub.COM./Nova-Works/Rocket.git", "github.com/nova-works/rocket"},
+		{"git@github.com:nova-works/rocket.git", "github.com/nova-works/rocket"},
+		{"ssh://git@github.com:22/nova-works/rocket.git", "github.com/nova-works/rocket"},
+		{"https://gitlab.example.com:8443/Group-A/Team/App.git", "gitlab.example.com/group-a/team/app"},
+		{"git@gitlab.example.com:group-b/team/app.git", "gitlab.example.com/group-b/team/app"},
+		{"https://user:bad%zz@gitlab.com/Acme/App.git?tok=1", "gitlab.com/acme/app"},
+		{"ssh://git@[::1]:22/acme/app.git", "[::1]/acme/app"},
+		{"git@github-work:Acme/App.git", "acme/app"},
+		{"ssh://git@github-work:22/acme/app.git", "acme/app"},
+		{"https://localhost:3000/acme/app.git", "acme/app"},
+		{"github.com/nova-works/rocket", "github.com/nova-works/rocket"},
 		{"nova-works/rocket", "nova-works/rocket"},
+		{"group-a/team/app", "group-a/team/app"},
+		{"my.org/app", "my.org/app"},
+		{"file:///tmp/acme/app.git", ""},
+		{"https://github.com/onlyone", ""},
+		{"https://github.com/onlyone.git", ""},
+		{"acme/../other/app", ""},
 		{"", ""},
 		{"not-a-repo", ""},
+		{strings.Repeat("a", wakeMaxRepoLen+1), ""},
 	}
 	for _, tc := range cases {
 		if got := normalizeWakeRepo(tc.in); got != tc.want {
@@ -116,10 +132,12 @@ func TestWakePollScenarios(t *testing.T) {
 			asker := e.agent(alice, "Asker")
 			is1 := e.issue("First", IssueInput{AssigneeID: &asker.UserID})
 			_, mcpActor, _, wa := newWakeConnection(t, e, alice, "Client")
+			const repoURL = "github.com/nova-works/poll"
+			e.sql(`INSERT INTO project_repo_addresses (id, project_id, address, created_at) VALUES ('pra-poll', ?, ?, ?)`, e.p.ID, repoURL, store.Now())
 
 			// 1. Timeout returns empty when nothing arrives.
 			waitSec := int64(2)
-			out, err := e.PollWake(ctx, wa, WakePollInput{SessionID: "s-timeout", WaitSeconds: &waitSec})
+			out, err := e.PollWake(ctx, wa, WakePollInput{SessionID: "s-timeout", Repo: repoURL, WaitSeconds: &waitSec})
 			if err != nil || len(out.Items) != 0 || out.Count != 0 || out.Replaced {
 				t.Fatalf("timeout result = %+v, err = %v", out, err)
 			}
@@ -132,13 +150,13 @@ func TestWakePollScenarios(t *testing.T) {
 			ch1 := make(chan pollRes, 1)
 			ch2 := make(chan pollRes, 1)
 			go func() {
-				res, err := e.PollWake(ctx, wa, WakePollInput{SessionID: "s1", WaitSeconds: &waitSec})
+				res, err := e.PollWake(ctx, wa, WakePollInput{SessionID: "s1", Repo: repoURL, WaitSeconds: &waitSec})
 				ch1 <- pollRes{res, err}
 			}()
 			synctest.Wait()
 			time.Sleep(100 * time.Millisecond)
 			go func() {
-				res, err := e.PollWake(ctx, wa, WakePollInput{SessionID: "s2", WaitSeconds: &waitSec})
+				res, err := e.PollWake(ctx, wa, WakePollInput{SessionID: "s2", Repo: repoURL, WaitSeconds: &waitSec})
 				ch2 <- pollRes{res, err}
 			}()
 			synctest.Wait()
@@ -167,7 +185,7 @@ func TestWakePollScenarios(t *testing.T) {
 			if row.HeldUntil != nil || row.WokenAt == nil {
 				t.Fatalf("expected held_until=nil and woken_at set, got held=%v woken=%v", row.HeldUntil, row.WokenAt)
 			}
-			if notice := e.WaitingQuestionsNotice(ctx, mcpActor, "", "codex"); !strings.Contains(notice, is1.Key) {
+			if notice := e.WaitingQuestionsNotice(ctx, mcpActor, "", "codex", e.p.ID); !strings.Contains(notice, is1.Key) {
 				t.Fatalf("expected woken MCP session to still see %s, got %q", is1.Key, notice)
 			}
 
@@ -180,7 +198,7 @@ func TestWakePollScenarios(t *testing.T) {
 			restarted.clock = time.Now
 			restarted.wakePollTimeout = 5 * time.Second
 			zero := int64(0)
-			out, err = restarted.PollWake(ctx, wa, WakePollInput{SessionID: "s-after-restart", WaitSeconds: &zero})
+			out, err = restarted.PollWake(ctx, wa, WakePollInput{SessionID: "s-after-restart", Repo: repoURL, WaitSeconds: &zero})
 			if err != nil || out.Count != 0 {
 				t.Fatalf("expected already-woken item not to re-wake after restart, got %+v err=%v", out, err)
 			}
@@ -191,7 +209,7 @@ func TestWakePollScenarios(t *testing.T) {
 			must(e.AnswerQuestion(ctx, alice, q2.ID, "Yes"))(t)
 			chAns := make(chan pollRes, 1)
 			go func() {
-				res, err := e.PollWake(ctx, wa, WakePollInput{SessionID: "s-answered", WaitSeconds: &waitSec})
+				res, err := e.PollWake(ctx, wa, WakePollInput{SessionID: "s-answered", Repo: repoURL, WaitSeconds: &waitSec})
 				chAns <- pollRes{res, err}
 			}()
 			synctest.Wait()
@@ -207,12 +225,12 @@ func TestWakePollScenarios(t *testing.T) {
 			chOld := make(chan pollRes, 1)
 			chNew := make(chan pollRes, 1)
 			go func() {
-				res, err := e.PollWake(ctx, wa, WakePollInput{SessionID: "s-same", WaitSeconds: &waitSec})
+				res, err := e.PollWake(ctx, wa, WakePollInput{SessionID: "s-same", Repo: repoURL, WaitSeconds: &waitSec})
 				chOld <- pollRes{res, err}
 			}()
 			synctest.Wait()
 			go func() {
-				res, err := e.PollWake(ctx, wa, WakePollInput{SessionID: "s-same", WaitSeconds: &waitSec})
+				res, err := e.PollWake(ctx, wa, WakePollInput{SessionID: "s-same", Repo: repoURL, WaitSeconds: &waitSec})
 				chNew <- pollRes{res, err}
 			}()
 			synctest.Wait()
@@ -228,7 +246,7 @@ func TestWakePollScenarios(t *testing.T) {
 			// 7. Ending the connection while waiting immediately stops the poll with 401.
 			chRev := make(chan pollRes, 1)
 			go func() {
-				res, err := e.PollWake(ctx, wa, WakePollInput{SessionID: "s-revoked", WaitSeconds: &waitSec})
+				res, err := e.PollWake(ctx, wa, WakePollInput{SessionID: "s-revoked", Repo: repoURL, WaitSeconds: &waitSec})
 				chRev <- pollRes{res, err}
 			}()
 			synctest.Wait()
@@ -313,7 +331,7 @@ func TestWakePrefersProjectRepository(t *testing.T) {
 			if err := e.DB.Q().Get(ctx, &storedRepo, `SELECT repo FROM wake_sessions WHERE session_id = 's-repo'`); err != nil {
 				t.Fatal(err)
 			}
-			if strings.Contains(storedRepo, "token") || strings.Contains(storedRepo, "user") || storedRepo != "nova-works/rocket" {
+			if strings.Contains(storedRepo, "token") || strings.Contains(storedRepo, "user") || storedRepo != "github.com/nova-works/rocket" {
 				t.Fatalf("unexpected stored repo %q", storedRepo)
 			}
 		})
@@ -451,6 +469,8 @@ func TestWakeInboxKindsFilter(t *testing.T) {
 		alice := e.join("Alice", "member")
 		bob := e.join("Bob", "member")
 		progRow, mcpActor, _, wa := newWakeConnection(t, e, alice, "FilterClient")
+		const repoURL = "github.com/nova-works/filter-repo"
+		e.sql(`INSERT INTO project_repo_addresses (id, project_id, address, created_at) VALUES ('pra-filter', ?, ?, ?)`, e.p.ID, repoURL, now.UnixMilli())
 		is := e.issue("KindCheck", IssueInput{})
 
 		insertNotif := func(userID, issueID, id, kind, field string, newValue any) {
@@ -472,12 +492,12 @@ func TestWakeInboxKindsFilter(t *testing.T) {
 		insertNotif(progRow.UserID, is.ID, "n-ci-exhausted", "agent.ci_exhausted", "", nil)
 		insertNotif(progRow.UserID, is.ID, "n-approval", "agent.approval_needed", "", progRow.UserID)
 		zero := int64(0)
-		out := must(e.PollWake(ctx, wa, WakePollInput{SessionID: "s-none", WaitSeconds: &zero}))(t)
+		out := must(e.PollWake(ctx, wa, WakePollInput{SessionID: "s-none", Repo: repoURL, WaitSeconds: &zero}))(t)
 		if out.Count != 0 || out.News != 0 {
 			t.Fatalf("non-waking notifications woke hook: %+v", out)
 		}
 		// The next MCP call notice still reports comments, assignments, and planned events.
-		notice := e.WaitingQuestionsNotice(ctx, mcpActor, "", "codex")
+		notice := e.WaitingQuestionsNotice(ctx, mcpActor, "", "codex", e.p.ID)
 		if !strings.Contains(notice, is.Key) || !strings.Contains(notice, "comment") || !strings.Contains(notice, "assignment") {
 			t.Fatalf("expected WaitingQuestionsNotice to keep non-waking events for %s, got %q", is.Key, notice)
 		}
@@ -506,7 +526,7 @@ func TestWakeInboxKindsFilter(t *testing.T) {
 			insertNotif(progRow.UserID, itemIs.ID, tc.id, tc.evKind, tc.field, tc.newValue)
 		}
 		e.waiting.dropOwners(alice.UserID)
-		out = must(e.PollWake(ctx, wa, WakePollInput{SessionID: "s-wake", WaitSeconds: &zero}))(t)
+		out = must(e.PollWake(ctx, wa, WakePollInput{SessionID: "s-wake", Repo: repoURL, WaitSeconds: &zero}))(t)
 		got := make(map[string]string, len(out.Items))
 		for _, item := range out.Items {
 			got[item.ID] = item.Kind
@@ -528,14 +548,14 @@ func TestWakeInboxKindsFilter(t *testing.T) {
 		now = now.Add(time.Second)
 		insertNotif(alice.UserID, is.ID, "n-owner-approval", "agent.approval_needed", "", progRow.UserID)
 		e.waiting.dropOwners(alice.UserID)
-		out = must(e.PollWake(ctx, ownerWA, WakePollInput{SessionID: "s-owner-no", WaitSeconds: &zero}))(t)
+		out = must(e.PollWake(ctx, ownerWA, WakePollInput{SessionID: "s-owner-no", Repo: repoURL, WaitSeconds: &zero}))(t)
 		if out.Count != 0 {
 			t.Fatalf("agent.approval_needed woke human hook: %+v", out)
 		}
 		now = now.Add(time.Second)
 		insertNotif(alice.UserID, is.ID, "n-owner-review", "issue.review_needed", "", "Ready for review")
 		e.waiting.dropOwners(alice.UserID)
-		out = must(e.PollWake(ctx, ownerWA, WakePollInput{SessionID: "s-owner-review", WaitSeconds: &zero}))(t)
+		out = must(e.PollWake(ctx, ownerWA, WakePollInput{SessionID: "s-owner-review", Repo: repoURL, WaitSeconds: &zero}))(t)
 		if out.Count != 1 || out.News != 1 || out.Items[0].ID != "n-owner-review" {
 			t.Fatalf("expected issue.review_needed to wake human hook, got %+v", out)
 		}
@@ -559,6 +579,8 @@ func TestWakeOutputCountsQuestionsPlansAndNews(t *testing.T) {
 		alice := e.join("Alice", "member")
 		asker := e.agent(alice, "Asker")
 		progRow, _, _, wa := newWakeConnection(t, e, alice, "CountClient")
+		const repoURL = "github.com/nova-works/count-repo"
+		e.sql(`INSERT INTO project_repo_addresses (id, project_id, address, created_at) VALUES ('pra-count', ?, ?, ?)`, e.p.ID, repoURL, store.Now())
 
 		isQ := e.issue("QTask", IssueInput{AssigneeID: &asker.UserID})
 		isP := e.issue("PTask", IssueInput{AssigneeID: &asker.UserID})
@@ -575,7 +597,7 @@ func TestWakeOutputCountsQuestionsPlansAndNews(t *testing.T) {
 		e.waiting.dropOwners(alice.UserID)
 
 		zero := int64(0)
-		out := must(e.PollWake(ctx, wa, WakePollInput{SessionID: "s-count", WaitSeconds: &zero}))(t)
+		out := must(e.PollWake(ctx, wa, WakePollInput{SessionID: "s-count", Repo: repoURL, WaitSeconds: &zero}))(t)
 		if out.Count != 3 || out.Questions != 1 || out.Plans != 1 || out.News != 1 {
 			t.Fatalf("unexpected counts: %+v", out)
 		}
@@ -591,6 +613,8 @@ func TestWakePauseUntilCall(t *testing.T) {
 		alice := e.join("Alice", "member")
 		prog1, mcp1, _, wa1 := newWakeConnection(t, e, alice, "PauseClient1")
 		prog2, _, _, wa2 := newWakeConnection(t, e, alice, "PauseClient2")
+		const pauseRepo = "github.com/nova-works/pause-repo"
+		e.sql(`INSERT INTO project_repo_addresses (id, project_id, address, created_at) VALUES ('pra-pause', ?, ?, ?)`, e.p.ID, pauseRepo, now.UnixMilli())
 		is1 := e.issue("WakeOne", IssueInput{})
 		is2 := e.issue("WakeTwo", IssueInput{})
 		is3 := e.issue("WakeThree", IssueInput{})
@@ -606,7 +630,7 @@ func TestWakePauseUntilCall(t *testing.T) {
 		// 1. First item wakes s1 and pauses it at now.
 		insertMention(prog1.UserID, "n-p1", is1.ID, now.UnixMilli())
 		zero := int64(0)
-		out := must(e.PollWake(ctx, wa1, WakePollInput{SessionID: "s1", WaitSeconds: &zero}))(t)
+		out := must(e.PollWake(ctx, wa1, WakePollInput{SessionID: "s1", Repo: pauseRepo, WaitSeconds: &zero}))(t)
 		if out.Count != 1 || out.Items[0].ID != "n-p1" {
 			t.Fatalf("expected s1 to wake for n-p1, got %+v", out)
 		}
@@ -617,7 +641,7 @@ func TestWakePauseUntilCall(t *testing.T) {
 		e.RecordCall(ctx, mcp1, Call{Action: reportsUsage, Client: "kura 2.3.0", Writes: true})
 		e.UseKey(mcp1, "claude-code 2.1")
 		e.ok(e.FlushCalls(ctx))
-		out = must(e.PollWake(ctx, wa1, WakePollInput{SessionID: "s1", WaitSeconds: &zero}))(t)
+		out = must(e.PollWake(ctx, wa1, WakePollInput{SessionID: "s1", Repo: pauseRepo, WaitSeconds: &zero}))(t)
 		if out.Count != 0 {
 			t.Fatalf("paused s1 woke after usage/UseKey: %+v", out)
 		}
@@ -626,7 +650,7 @@ func TestWakePauseUntilCall(t *testing.T) {
 		restarted := must(New(e.DB, config.Config{DataDir: t.TempDir(), BaseURL: "http://kura.test", SecretKey: e.Cfg.SecretKey},
 			slog.New(slog.NewTextHandler(io.Discard, nil)), "test"))(t)
 		restarted.clock = func() time.Time { return now }
-		out = must(restarted.PollWake(ctx, wa1, WakePollInput{SessionID: "s1", WaitSeconds: &zero}))(t)
+		out = must(restarted.PollWake(ctx, wa1, WakePollInput{SessionID: "s1", Repo: pauseRepo, WaitSeconds: &zero}))(t)
 		if out.Count != 0 {
 			t.Fatalf("paused s1 woke after restart: %+v", out)
 		}
@@ -635,7 +659,7 @@ func TestWakePauseUntilCall(t *testing.T) {
 		// and after FlushCalls + restart s1 stays unpaused for its next item.
 		now = now.Add(time.Second)
 		restarted.RecordCall(ctx, mcp1, Call{Action: "list_notifications", Client: "claude-code 2.1"})
-		out = must(restarted.PollWake(ctx, wa1, WakePollInput{SessionID: "s1", WaitSeconds: &zero}))(t)
+		out = must(restarted.PollWake(ctx, wa1, WakePollInput{SessionID: "s1", Repo: pauseRepo, WaitSeconds: &zero}))(t)
 		if out.Count != 1 || out.Items[0].ID != "n-p2" {
 			t.Fatalf("expected call to lift pause for n-p2 before flush, got %+v", out)
 		}
@@ -647,12 +671,12 @@ func TestWakePauseUntilCall(t *testing.T) {
 			slog.New(slog.NewTextHandler(io.Discard, nil)), "test"))(t)
 		restarted2.clock = func() time.Time { return now }
 		insertMention(prog1.UserID, "n-p3", is3.ID, now.UnixMilli())
-		out = must(restarted2.PollWake(ctx, wa1, WakePollInput{SessionID: "s1", WaitSeconds: &zero}))(t)
+		out = must(restarted2.PollWake(ctx, wa1, WakePollInput{SessionID: "s1", Repo: pauseRepo, WaitSeconds: &zero}))(t)
 		if out.Count != 1 || out.Items[0].ID != "n-p3" {
 			t.Fatalf("expected flushed call to keep pause lifted across restart, got %+v", out)
 		}
 
-		// 5. Concurrent waiters: preferred skips a paused session (even matching repo and newer),
+		// 5. Concurrent waiters: preferred skips a paused session in the same repo (never waking an unrelated repo),
 		// and a call lifts the pause for a poll that is already waiting.
 		t.Run("preferred skips paused and waiting poll resumes on call", func(t *testing.T) {
 			if e.DB.Dialect != store.SQLite {
@@ -679,21 +703,28 @@ func TestWakePauseUntilCall(t *testing.T) {
 				waitSec := int64(3)
 				ch1 := make(chan pollRes, 1)
 				ch2 := make(chan pollRes, 1)
-				// Older non-matching s2 registers first.
+				chOther := make(chan pollRes, 1)
+				// Unrelated repository session must never be woken even while s1 is paused.
 				go func() {
-					res, err := e.PollWake(ctx, wa2, WakePollInput{SessionID: "s2", Repo: "nova-works/other", WaitSeconds: &waitSec})
+					res, err := e.PollWake(ctx, wa2, WakePollInput{SessionID: "s-unrelated", Repo: "gitlab.com/nova-works/other", WaitSeconds: &waitSec})
+					chOther <- pollRes{res, err}
+				}()
+				synctest.Wait()
+				// Older matching-repo s2 registers next.
+				go func() {
+					res, err := e.PollWake(ctx, wa2, WakePollInput{SessionID: "s2", Repo: pauseRepo, WaitSeconds: &waitSec})
 					ch2 <- pollRes{res, err}
 				}()
 				synctest.Wait()
 				time.Sleep(100 * time.Millisecond)
 				// Newer matching-repo s1 registers while paused.
 				go func() {
-					res, err := e.PollWake(ctx, wa1, WakePollInput{SessionID: "s1", Repo: "nova-works/pause-repo", WaitSeconds: &waitSec})
+					res, err := e.PollWake(ctx, wa1, WakePollInput{SessionID: "s1", Repo: pauseRepo, WaitSeconds: &waitSec})
 					ch1 <- pollRes{res, err}
 				}()
 				synctest.Wait()
 
-				// Item targeting prog2 must go to s2 instead of being blocked by paused s1.
+				// Item targeting prog2 must go to unpaused matching s2 instead of paused s1 or unrelated session.
 				is4 := e.issue("WakeFour", IssueInput{})
 				ev4 := store.NewID()
 				e.sql(`INSERT INTO events (id, workspace_id, project_id, issue_id, via, kind, field, new_value, created_at)
@@ -721,6 +752,11 @@ func TestWakePauseUntilCall(t *testing.T) {
 					t.Fatalf("paused s1 woke before call arrived: %+v err=%v", r.out, r.err)
 				default:
 				}
+				select {
+				case r := <-chOther:
+					t.Fatalf("unrelated repo session woke while matching s1 was paused: %+v err=%v", r.out, r.err)
+				default:
+				}
 				// A call arriving later lifts the pause and wakes the waiting poll immediately.
 				time.Sleep(100 * time.Millisecond)
 				e.RecordCall(ctx, mcp1, Call{Action: "list_notifications", Client: "claude-code 2.1"})
@@ -728,6 +764,10 @@ func TestWakePauseUntilCall(t *testing.T) {
 				r1 := <-ch1
 				if r1.err != nil || r1.out.Count != 1 || r1.out.Items[0].ID != "n-p5" {
 					t.Fatalf("expected waiting s1 to wake after RecordCall, got %+v err=%v", r1.out, r1.err)
+				}
+				rOther := <-chOther
+				if rOther.err != nil || rOther.out.Count != 0 {
+					t.Fatalf("unrelated session woke: %+v err=%v", rOther.out, rOther.err)
 				}
 			})
 		})
@@ -743,6 +783,8 @@ func TestWakeMergesDuplicateIssues(t *testing.T) {
 		alice := e.join("Alice", "member")
 		asker := e.agent(alice, "Asker")
 		progRow, mcpActor, _, wa := newWakeConnection(t, e, alice, "MergeClient")
+		const mergeRepo = "github.com/nova-works/merge-repo"
+		e.sql(`INSERT INTO project_repo_addresses (id, project_id, address, created_at) VALUES ('pra-merge', ?, ?, ?)`, e.p.ID, mergeRepo, now.UnixMilli())
 
 		isQ := e.issue("QuestionAndNews", IssueInput{AssigneeID: &asker.UserID})
 		isP := e.issue("PlanAndNews", IssueInput{AssigneeID: &asker.UserID})
@@ -768,7 +810,7 @@ func TestWakeMergesDuplicateIssues(t *testing.T) {
 		e.waiting.dropOwners(alice.UserID)
 
 		zero := int64(0)
-		out := must(e.PollWake(ctx, wa, WakePollInput{SessionID: "s-merge", WaitSeconds: &zero}))(t)
+		out := must(e.PollWake(ctx, wa, WakePollInput{SessionID: "s-merge", Repo: mergeRepo, WaitSeconds: &zero}))(t)
 		if out.Count != 3 || len(out.Items) != 3 || out.Questions != 1 || out.Plans != 1 || out.News != 1 {
 			t.Fatalf("unexpected merged output: %+v", out)
 		}
@@ -806,7 +848,7 @@ func TestWakeMergesDuplicateIssues(t *testing.T) {
 		}
 		now = now.Add(time.Second)
 		e.RecordCall(ctx, mcpActor, Call{Action: "list_notifications", Client: "claude-code 2.1"})
-		again := must(e.PollWake(ctx, wa, WakePollInput{SessionID: "s-merge", WaitSeconds: &zero}))(t)
+		again := must(e.PollWake(ctx, wa, WakePollInput{SessionID: "s-merge", Repo: mergeRepo, WaitSeconds: &zero}))(t)
 		if again.Count != 0 {
 			t.Fatalf("merged entries re-woke: %+v", again)
 		}
@@ -882,6 +924,8 @@ func TestWakeOldEntriesAndStaggeredHolds(t *testing.T) {
 		e.ok(skipErr(holdMailboxItem(ctx, q, alice.UserID, questionMailItem(qBack.ID, 1), "mcp-sess", t0.Add(15*time.Minute).UnixMilli(), t0Ms)))
 
 		// Create the wake key at t0, after all old entries exist.
+		const oldRepo = "github.com/nova-works/old-repo"
+		e.sql(`INSERT INTO project_repo_addresses (id, project_id, address, created_at) VALUES ('pra-old', ?, ?, ?)`, e.p.ID, oldRepo, t0Ms)
 		wk := must(e.CreateWakeKey(ctx, alice, progRow.ID))(t)
 		wa := must(e.WakeKeyActor(ctx, wk.Token, "192.0.2.1"))(t)
 		e.waiting.dropOwners(alice.UserID)
@@ -889,14 +933,14 @@ func TestWakeOldEntriesAndStaggeredHolds(t *testing.T) {
 		zero := int64(0)
 		for _, step := range []time.Duration{0, 10 * time.Minute, 12 * time.Minute, 15 * time.Minute, 20 * time.Minute} {
 			now = t0.Add(step)
-			out := must(e.PollWake(ctx, wa, WakePollInput{SessionID: "s-old", WaitSeconds: &zero}))(t)
+			out := must(e.PollWake(ctx, wa, WakePollInput{SessionID: "s-old", Repo: oldRepo, WaitSeconds: &zero}))(t)
 			if out.Count != 0 {
 				t.Fatalf("old entry woke at +%v: %+v", step, out)
 			}
 		}
 
 		// Old entries are still returned by WaitingQuestionsNotice on the next MCP call.
-		notice := e.WaitingQuestionsNotice(ctx, mcpActorObj, "", "codex")
+		notice := e.WaitingQuestionsNotice(ctx, mcpActorObj, "", "codex", e.p.ID)
 		if !strings.Contains(notice, isQ.Key) || !strings.Contains(notice, isP.Key) {
 			t.Fatalf("expected WaitingQuestionsNotice to keep old entries, got %q", notice)
 		}
@@ -914,22 +958,22 @@ func TestWakeOldEntriesAndStaggeredHolds(t *testing.T) {
 		e.waiting.dropOwners(alice.UserID)
 
 		now = newAt.Add(5 * time.Minute)
-		if out := must(e.PollWake(ctx, wa, WakePollInput{SessionID: "s-old", WaitSeconds: &zero}))(t); out.Count != 0 {
+		if out := must(e.PollWake(ctx, wa, WakePollInput{SessionID: "s-old", Repo: oldRepo, WaitSeconds: &zero}))(t); out.Count != 0 {
 			t.Fatalf("held new entries woke before hold expiry: %+v", out)
 		}
 		now = newAt.Add(10 * time.Minute)
-		out := must(e.PollWake(ctx, wa, WakePollInput{SessionID: "s-old", WaitSeconds: &zero}))(t)
+		out := must(e.PollWake(ctx, wa, WakePollInput{SessionID: "s-old", Repo: oldRepo, WaitSeconds: &zero}))(t)
 		if out.Count != 1 || out.Items[0].ID != "n-new1" {
 			t.Fatalf("expected only n-new1 to wake at first hold expiry, got %+v", out)
 		}
 		now = now.Add(time.Second)
 		e.RecordCall(ctx, mcpActorObj, Call{Action: "list_notifications", Client: "claude-code 2.1"})
 		now = newAt.Add(12 * time.Minute)
-		if out := must(e.PollWake(ctx, wa, WakePollInput{SessionID: "s-old", WaitSeconds: &zero}))(t); out.Count != 0 {
+		if out := must(e.PollWake(ctx, wa, WakePollInput{SessionID: "s-old", Repo: oldRepo, WaitSeconds: &zero}))(t); out.Count != 0 {
 			t.Fatalf("n-new2 woke before its hold expiry: %+v", out)
 		}
 		now = newAt.Add(14 * time.Minute)
-		out = must(e.PollWake(ctx, wa, WakePollInput{SessionID: "s-old", WaitSeconds: &zero}))(t)
+		out = must(e.PollWake(ctx, wa, WakePollInput{SessionID: "s-old", Repo: oldRepo, WaitSeconds: &zero}))(t)
 		if out.Count != 1 || out.Items[0].ID != "n-new2" {
 			t.Fatalf("expected n-new2 to wake at second hold expiry, got %+v", out)
 		}
@@ -941,7 +985,7 @@ func TestWakeOldEntriesAndStaggeredHolds(t *testing.T) {
 		e.sql(`INSERT INTO question_texts (id, question_id, author_id, body, created_at) VALUES ('qt-new', ?, ?, 'New follow-up', ?)`,
 			qBack.ID, alice.UserID, now.UnixMilli())
 		e.waiting.dropOwners(alice.UserID)
-		out = must(e.PollWake(ctx, wa, WakePollInput{SessionID: "s-old", WaitSeconds: &zero}))(t)
+		out = must(e.PollWake(ctx, wa, WakePollInput{SessionID: "s-old", Repo: oldRepo, WaitSeconds: &zero}))(t)
 		if out.Count != 1 || out.Questions != 1 || out.Items[0].ID != qBack.ID {
 			t.Fatalf("expected asked-back old question with new text to wake, got %+v", out)
 		}
@@ -953,13 +997,13 @@ func TestWakeOldEntriesAndStaggeredHolds(t *testing.T) {
 		e.sql(`UPDATE questions SET for_person = TRUE, to_user = ? WHERE id = ?`, alice.UserID, qPassNew.ID)
 		insertPassEvent(isPassQNew.ID, "agent.passed_question", qPassNew.ID, now.UnixMilli())
 		e.waiting.dropOwners(alice.UserID)
-		out = must(e.PollWake(ctx, wa, WakePollInput{SessionID: "s-old", WaitSeconds: &zero}))(t)
+		out = must(e.PollWake(ctx, wa, WakePollInput{SessionID: "s-old", Repo: oldRepo, WaitSeconds: &zero}))(t)
 		if out.Count != 1 || out.Questions != 1 || out.Items[0].ID != qPassNew.ID {
 			t.Fatalf("expected old question passed on after setup to wake once, got %+v", out)
 		}
 		now = now.Add(time.Second)
 		e.RecordCall(ctx, mcpActorObj, Call{Action: "list_notifications", Client: "claude-code 2.1"})
-		if out := must(e.PollWake(ctx, wa, WakePollInput{SessionID: "s-old", WaitSeconds: &zero}))(t); out.Count != 0 {
+		if out := must(e.PollWake(ctx, wa, WakePollInput{SessionID: "s-old", Repo: oldRepo, WaitSeconds: &zero}))(t); out.Count != 0 {
 			t.Fatalf("passed-on question woke a second time: %+v", out)
 		}
 
@@ -967,15 +1011,217 @@ func TestWakeOldEntriesAndStaggeredHolds(t *testing.T) {
 		e.sql(`UPDATE questions SET for_person = TRUE, to_user = ? WHERE id = ?`, alice.UserID, pPassNew.ID)
 		insertPassEvent(isPassPNew.ID, "agent.passed_plan", pPassNew.ID, now.UnixMilli())
 		e.waiting.dropOwners(alice.UserID)
-		out = must(e.PollWake(ctx, wa, WakePollInput{SessionID: "s-old", WaitSeconds: &zero}))(t)
+		out = must(e.PollWake(ctx, wa, WakePollInput{SessionID: "s-old", Repo: oldRepo, WaitSeconds: &zero}))(t)
 		if out.Count != 1 || out.Plans != 1 || out.Items[0].ID != pPassNew.ID {
 			t.Fatalf("expected old plan passed on after setup to wake once, got %+v", out)
 		}
 		now = now.Add(time.Second)
 		e.RecordCall(ctx, mcpActorObj, Call{Action: "list_notifications", Client: "claude-code 2.1"})
-		if out := must(e.PollWake(ctx, wa, WakePollInput{SessionID: "s-old", WaitSeconds: &zero}))(t); out.Count != 0 {
+		if out := must(e.PollWake(ctx, wa, WakePollInput{SessionID: "s-old", Repo: oldRepo, WaitSeconds: &zero}))(t); out.Count != 0 {
 			t.Fatalf("passed-on plan woke a second time: %+v", out)
 		}
+	})
+}
+
+func TestWakeProjectIsolation(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		if e.DB.Dialect != store.SQLite {
+			t.Skip("synctest cannot wrap network database sockets")
+		}
+		synctest.Test(t, func(t *testing.T) {
+			ctx := t.Context()
+			e.clock = time.Now
+			e.wakePollTimeout = 5 * time.Second
+			nowMs := time.Now().UnixMilli()
+
+			alice := e.join("Alice", "member")
+			bob := e.join("Bob", "member")
+			asker := e.agent(e.owner, "Asker")
+			projA := e.p
+			projB := e.project("Koza", "KOZ")
+			projShared := e.project("Shared", "SHR")
+
+			// projA uses a connected GitHub repo; projB uses a repository address on gitlab.com with the SAME owner/name;
+			// projA and projShared both share a hostless address acme/shared-tool.
+			e.sql(`INSERT INTO git_accounts (id, workspace_id, kind, external_id, name, secret, state, state_at, created_at)
+				VALUES ('ga-iso', ?, 'token', 201, 'acct', 'sec', 'ok', ?, ?)`, e.ws.ID, nowMs, nowMs)
+			e.sql(`INSERT INTO git_repos (id, workspace_id, account_id, external_id, name, default_branch, next_read_at, created_at)
+				VALUES ('gr-iso', ?, 'ga-iso', 202, 'acme/app', 'main', ?, ?)`, e.ws.ID, nowMs, nowMs)
+			e.sql(`INSERT INTO project_repos (id, project_id, repo_id, enabled, enabled_at, created_at)
+				VALUES ('pr-iso', ?, 'gr-iso', TRUE, ?, ?)`, projA.ID, nowMs, nowMs)
+			must(e.AddProjectRepoAddress(ctx, e.owner, projB.ID, ProjectRepoAddressInput{Address: "https://gitlab.com/acme/app.git"}))(t)
+			must(e.AddProjectRepoAddress(ctx, e.owner, projB.ID, ProjectRepoAddressInput{Address: "https://gitlab.com/group-a/team/app.git"}))(t)
+			must(e.AddProjectRepoAddress(ctx, e.owner, projA.ID, ProjectRepoAddressInput{Address: "acme/shared-tool"}))(t)
+			must(e.AddProjectRepoAddress(ctx, e.owner, projShared.ID, ProjectRepoAddressInput{Address: "acme/shared-tool"}))(t)
+
+			_, _, _, aliceWA := newWakeConnection(t, e, alice, "AliceClient")
+			_, _, _, bobWA := newWakeConnection(t, e, bob, "BobClient")
+
+			isA := must(e.CreateIssue(ctx, e.owner, projA.ID, IssueInput{Title: ptr("A")}))(t)
+			must(e.ClaimIssue(ctx, asker, isA.ID, ClaimInput{}))(t)
+			isB := must(e.CreateIssue(ctx, e.owner, projB.ID, IssueInput{Title: ptr("B")}))(t)
+			must(e.ClaimIssue(ctx, asker, isB.ID, ClaimInput{}))(t)
+			isS := must(e.CreateIssue(ctx, e.owner, projShared.ID, IssueInput{Title: ptr("S")}))(t)
+			must(e.ClaimIssue(ctx, asker, isS.ID, ClaimInput{}))(t)
+
+			// 1. Session of another project (same name on different host, nested group mismatch, and empty folder)
+			// must NOT be woken when no session of projA is open; entry stays unread until projA opens.
+			qA := must(e.AskQuestion(ctx, asker, isA.ID, QuestionInput{Body: "For A?", Options: twoWays, ToUserID: alice.UserID}))(t)
+			zero := int64(0)
+			for _, wrongRepo := range []string{
+				"https://gitlab.com/acme/app.git",
+				"https://gitlab.com/group-b/team/app.git",
+				"https://github.com/other/repo.git",
+				"",
+			} {
+				out := must(e.PollWake(ctx, aliceWA, WakePollInput{SessionID: "s-wrong", Repo: wrongRepo, WaitSeconds: &zero}))(t)
+				if out.Count != 0 {
+					t.Fatalf("wrong repo %q woke for projA question: %+v", wrongRepo, out)
+				}
+			}
+			// Entry is still unread in mailbox_items.
+			if n := e.count(`SELECT COUNT(*) FROM mailbox_items WHERE user_id = ? AND item = ? AND woken_at IS NOT NULL`, alice.UserID, questionMailItem(qA.ID, 0)); n != 0 {
+				t.Fatalf("projA question was marked woken by wrong repo")
+			}
+
+			// Another person (Bob) in the exact matching repo hears nothing for Alice's question.
+			bobOut := must(e.PollWake(ctx, bobWA, WakePollInput{SessionID: "s-bob", Repo: "https://github.com/acme/app.git", WaitSeconds: &zero}))(t)
+			if bobOut.Count != 0 {
+				t.Fatalf("Bob heard Alice's question: %+v", bobOut)
+			}
+
+			// 2. When a session of projA opens (including SSH alias without a dot), it hears qA immediately.
+			gotA := must(e.PollWake(ctx, aliceWA, WakePollInput{SessionID: "s-a-open", Repo: "git@github-work:acme/app.git", WaitSeconds: &zero}))(t)
+			if gotA.Count != 1 || gotA.Items[0].ID != qA.ID {
+				t.Fatalf("expected projA session to hear qA, got %+v", gotA)
+			}
+
+			// 3. Two sessions in projB: only the newest one wakes.
+			type pollRes struct {
+				out WakePollOutput
+				err error
+			}
+			waitSec := int64(2)
+			chOld := make(chan pollRes, 1)
+			chNew := make(chan pollRes, 1)
+			go func() {
+				out, err := e.PollWake(ctx, aliceWA, WakePollInput{SessionID: "s-b-old", Repo: "https://gitlab.com/acme/app.git", WaitSeconds: &waitSec})
+				chOld <- pollRes{out, err}
+			}()
+			synctest.Wait()
+			time.Sleep(100 * time.Millisecond)
+			go func() {
+				out, err := e.PollWake(ctx, aliceWA, WakePollInput{SessionID: "s-b-new", Repo: "https://gitlab.com/acme/app.git", WaitSeconds: &waitSec})
+				chNew <- pollRes{out, err}
+			}()
+			synctest.Wait()
+			qB := must(e.AskQuestion(ctx, asker, isB.ID, QuestionInput{Body: "For B?", Options: twoWays, ToUserID: alice.UserID}))(t)
+			synctest.Wait()
+			rNew := <-chNew
+			if rNew.err != nil || rNew.out.Count != 1 || rNew.out.Items[0].ID != qB.ID {
+				t.Fatalf("expected newest projB session to win, got %+v err=%v", rNew.out, rNew.err)
+			}
+			rOld := <-chOld
+			if rOld.err != nil || rOld.out.Count != 0 {
+				t.Fatalf("older projB session also woke: %+v err=%v", rOld.out, rOld.err)
+			}
+
+			// 4. One repository listed in two projects receives entries of both (hostless address matches any host).
+			isA2 := must(e.CreateIssue(ctx, e.owner, projA.ID, IssueInput{Title: ptr("A2")}))(t)
+			must(e.ClaimIssue(ctx, asker, isA2.ID, ClaimInput{}))(t)
+			qA2 := must(e.AskQuestion(ctx, asker, isA2.ID, QuestionInput{Body: "Second A?", Options: twoWays, ToUserID: alice.UserID}))(t)
+			qS := must(e.AskQuestion(ctx, asker, isS.ID, QuestionInput{Body: "For Shared?", Options: twoWays, ToUserID: alice.UserID}))(t)
+			sharedOut := must(e.PollWake(ctx, aliceWA, WakePollInput{SessionID: "s-shared", Repo: "https://gitea.example.net/acme/shared-tool.git", WaitSeconds: &zero}))(t)
+			if sharedOut.Count != 2 {
+				t.Fatalf("expected shared repo to wake for both projects, got %+v", sharedOut)
+			}
+			seenIDs := map[string]bool{}
+			for _, it := range sharedOut.Items {
+				seenIDs[it.ID] = true
+			}
+			if !seenIDs[qA2.ID] || !seenIDs[qS.ID] {
+				t.Fatalf("shared repo missing expected items %s / %s: %+v", qA2.ID, qS.ID, sharedOut.Items)
+			}
+
+			// 5. Entry without a project (shared wiki mention) wakes nobody.
+			sharedSpace := e.space("")
+			sharedPage := must(e.CreatePage(ctx, e.owner, sharedSpace, NewPageInput{Title: "Shared", Body: ptr("Body")}))(t)
+			evShared := store.NewID()
+			e.sql(`INSERT INTO events (id, workspace_id, project_id, page_id, via, kind, field, new_value, created_at)
+				VALUES (?, ?, NULL, ?, 'api', 'mentioned', '', ?, ?)`, evShared, e.ws.ID, sharedPage.ID, alice.UserID, time.Now().UnixMilli())
+			e.sql(`INSERT INTO notifications (id, user_id, event_id, created_at) VALUES ('n-iso-shared', ?, ?, ?)`, alice.UserID, evShared, time.Now().UnixMilli())
+			e.waiting.dropOwners(alice.UserID)
+			aliceKey, _, err := e.CreateAPIKey(ctx, alice, APIKeyInput{Name: "AliceDirect", Scopes: []string{ScopeRead, ScopeWrite}})
+			e.ok(err)
+			aliceDirectWK := must(e.CreateWakeKey(ctx, alice, aliceKey.ID))(t)
+			aliceDirectWA := must(e.WakeKeyActor(ctx, aliceDirectWK.Token, "192.0.2.1"))(t)
+			for _, repo := range []string{"", "https://github.com/acme/app.git"} {
+				if out := must(e.PollWake(ctx, aliceDirectWA, WakePollInput{SessionID: "s-no-proj", Repo: repo, WaitSeconds: &zero}))(t); out.Count != 0 {
+					t.Fatalf("project-less entry woke repo %q: %+v", repo, out)
+				}
+			}
+		})
+	})
+}
+
+func TestProjectRepoAddressesService(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		mem := e.join("Member", "member")
+		vw := e.join("Viewer", "viewer")
+		ownerReadKey := e.key(e.owner, "", []string{ScopeRead})
+		ownerWriteKey := e.key(e.owner, "", []string{ScopeRead, ScopeWrite})
+		ownerAllKey := e.key(e.owner, "", []string{ScopeRead, ScopeWrite, ScopeDelete})
+		memAllKey := e.key(mem, "", []string{ScopeRead, ScopeWrite, ScopeDelete})
+		otherProj := e.project("Second", "SEC")
+
+		// Non-managers and keys without manage level or write scope cannot add.
+		e.refused(skip(e.AddProjectRepoAddress(ctx, mem, e.p.ID, ProjectRepoAddressInput{Address: "acme/app"})), "forbidden")
+		e.refused(skip(e.AddProjectRepoAddress(ctx, vw, e.p.ID, ProjectRepoAddressInput{Address: "acme/app"})), "forbidden")
+		e.refused(skip(e.AddProjectRepoAddress(ctx, ownerReadKey, e.p.ID, ProjectRepoAddressInput{Address: "acme/app"})), "forbidden")
+		e.refused(skip(e.AddProjectRepoAddress(ctx, memAllKey, e.p.ID, ProjectRepoAddressInput{Address: "acme/app"})), "forbidden")
+
+		// Invalid, too long, and whitespace inputs are refused without echoing raw secrets.
+		e.refused(skip(e.AddProjectRepoAddress(ctx, e.owner, e.p.ID, ProjectRepoAddressInput{Address: ""})), "invalid")
+		e.refused(skip(e.AddProjectRepoAddress(ctx, e.owner, e.p.ID, ProjectRepoAddressInput{Address: "not-a-repo"})), "invalid")
+		e.refused(skip(e.AddProjectRepoAddress(ctx, e.owner, e.p.ID, ProjectRepoAddressInput{Address: "acme/app extra"})), "invalid")
+		e.refused(skip(e.AddProjectRepoAddress(ctx, e.owner, e.p.ID, ProjectRepoAddressInput{Address: strings.Repeat("a", wakeMaxRepoLen+1)})), "invalid")
+
+		// Credentials are stripped before storage and audit logging.
+		added := must(e.AddProjectRepoAddress(ctx, e.owner, e.p.ID, ProjectRepoAddressInput{Address: "https://user:topsecret@gitlab.example.com/Group/Sub/App.git"}))(t)
+		if added.Address != "gitlab.example.com/group/sub/app" {
+			t.Fatalf("unexpected normalized address %q", added.Address)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM audit_log WHERE details LIKE '%topsecret%'`); n != 0 {
+			t.Fatalf("credential leaked into audit_log")
+		}
+		// Duplicate in same project refused; same address in another project allowed.
+		e.refused(skip(e.AddProjectRepoAddress(ctx, e.owner, e.p.ID, ProjectRepoAddressInput{Address: "git@gitlab.example.com:group/sub/app.git"})), "exists")
+		must(e.AddProjectRepoAddress(ctx, e.owner, otherProj.ID, ProjectRepoAddressInput{Address: "gitlab.example.com/group/sub/app"}))(t)
+
+		// Manager API key with write scope can add; deleting also requires delete scope.
+		keyAdded := must(e.AddProjectRepoAddress(ctx, ownerWriteKey, e.p.ID, ProjectRepoAddressInput{Address: "acme/key-repo"}))(t)
+		e.refused(e.DeleteProjectRepoAddress(ctx, ownerWriteKey, e.p.ID, keyAdded.ID), "forbidden")
+		e.refused(e.DeleteProjectRepoAddress(ctx, ownerReadKey, e.p.ID, keyAdded.ID), "forbidden")
+		e.refused(e.DeleteProjectRepoAddress(ctx, memAllKey, e.p.ID, keyAdded.ID), "forbidden")
+		e.ok(e.DeleteProjectRepoAddress(ctx, ownerAllKey, e.p.ID, keyAdded.ID))
+
+		// Reader can list; non-manager cannot delete.
+		list := must(e.ListProjectRepoAddresses(ctx, vw, e.p.ID))(t)
+		if len(list) != 1 || list[0].ID != added.ID {
+			t.Fatalf("unexpected list: %+v", list)
+		}
+		e.refused(e.DeleteProjectRepoAddress(ctx, mem, e.p.ID, added.ID), "forbidden")
+
+		// Limit of 50 addresses per project is enforced.
+		for i := 1; i < maxProjectRepoAddresses; i++ {
+			must(e.AddProjectRepoAddress(ctx, e.owner, e.p.ID, ProjectRepoAddressInput{Address: "acme/repo-" + string(rune('a'+i/26)) + string(rune('a'+i%26))}))(t)
+		}
+		e.refused(skip(e.AddProjectRepoAddress(ctx, e.owner, e.p.ID, ProjectRepoAddressInput{Address: "acme/overflow"})), "limit_reached")
+
+		// Manager deletes cleanly.
+		e.ok(e.DeleteProjectRepoAddress(ctx, e.owner, e.p.ID, added.ID))
+		e.refused(e.DeleteProjectRepoAddress(ctx, e.owner, e.p.ID, added.ID), "not_found")
 	})
 }
 

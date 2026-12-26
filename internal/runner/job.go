@@ -741,9 +741,13 @@ func (j *runningJob) run() {
 	j.runner.moveToPendingEnd(j, endReq)
 	if endReq.Outcome == OutcomeSignedOut {
 		j.runner.markProgramSignedOut(j.job.Program, endReq.Detail)
-		j.runner.triggerProgramCheck()
+		if !j.runner.isFinishing() {
+			j.runner.triggerProgramCheck()
+		}
 	}
-	j.runner.maybeCleanup()
+	if !j.runner.isFinishing() {
+		j.runner.maybeCleanup()
+	}
 }
 
 func (j *runningJob) execute(jobDir string) (EndRequest, bool) {

@@ -189,9 +189,11 @@ func (w *world) build() {
 	w.sql(`INSERT INTO comments (id, issue_id, author_id, agent_message, to_agent_id, message_waits, body, created_at) VALUES (?, ?, ?, TRUE, ?, TRUE, 'Check this', 1)`, convComment, one.ID, a.UserID, bot.User.ID)
 	w.sql(`INSERT INTO agent_conversations (issue_id, agent_a, agent_b, project_id, last_comment_id, last_from_id, last_to_id, last_at, waits_since) VALUES (?, ?, ?, ?, ?, ?, ?, 1, 1)`, one.ID, convA, convB, p.ID, convComment, a.UserID, bot.User.ID)
 	w.ids["conversations"] = "m:" + one.ID + ":" + convA + ":" + convB
+	addressID := store.NewID()
+	w.sql(`INSERT INTO project_repo_addresses (id, project_id, address, created_by, created_at) VALUES (?, ?, 'acme/app', ?, 1)`, addressID, p.ID, a.UserID)
 	w.params = map[string]string{"issue": one.ID, "user_id": member.UserID, "type_id": p.Types[1].ID, "key_id": key.ID, "session_id": a.SessionID,
 		"n": "1", "provider": "google", "account": account.ID, "token": invite[strings.LastIndex(invite, "/")+1:],
-		"changeID": changeID, "noteID": noteID, "pinID": pinID, "name": "APP_ENV", "allowId": allowID,
+		"address_id": addressID, "changeID": changeID, "noteID": noteID, "pinID": pinID, "name": "APP_ENV", "allowId": allowID,
 		"work_id": plannedID, "proposal_id": proposalID, "agent_id": bot.User.ID, "node_id": nodeID, "key": one.Key}
 }
 

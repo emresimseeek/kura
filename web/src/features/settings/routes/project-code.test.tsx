@@ -1,6 +1,7 @@
-import { screen } from "@testing-library/react";
+import { screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { expect, it } from "vitest";
-import type { ProjectRepo } from "@/api/types";
+import type { ProjectRepo, ProjectRepoAddress } from "@/api/types";
 import {
   instance,
   makeAccount,
@@ -58,6 +59,7 @@ async function open(access: "read" | "write", values: Partial<ProjectRepo> = {})
     "GET /workspaces/workspace-1/projects": [makeProject({ access })],
     "GET /projects/project-1": makeProjectDetail({ access }),
     "GET /projects/project-1/repos": [{ ...repo, ...values }],
+    "GET /projects/project-1/repo-addresses": [],
   });
   renderApp("/settings/w/acme/p/WEB/code");
   await screen.findByRole("heading", { name: "nova-works/rocket" });
@@ -74,4 +76,78 @@ it("does not lead there for people who only read", async () => {
 
 it("does not lead there for a private repository", async () => {
   expect(await open("write", { private: true })).not.toBeInTheDocument();
+});
+
+it("lets project managers manage repository addresses without a GitHub account", async () => {
+  let addresses: ProjectRepoAddress[] = [];
+  mockApi({
+    "GET /instance": instance,
+    "GET /me": makeAccount(),
+    "GET /me/notifications": { unread: 0, items: [] },
+    "GET /workspaces": [makeWorkspace({ role: "owner" })],
+    "GET /workspaces/workspace-1/projects": [makeProject({ access: "manage" })],
+    "GET /projects/project-1": makeProjectDetail({ access: "manage" }),
+    "GET /workspaces/workspace-1/git-accounts": [],
+    "GET /projects/project-1/repos": [],
+    "GET /projects/project-1/repo-addresses": () => addresses,
+    "POST /projects/project-1/repo-addresses": (call: { body: unknown }) => {
+      const next: ProjectRepoAddress = {
+        id: "addr-1",
+        project_id: "project-1",
+        address: String((call.body as { address?: string })?.address ?? "")
+          .replace(/^https:\/\/[^/]+\//, "gitlab.example.com/")
+          .replace(/\.git$/, "")
+          .toLowerCase(),
+        created_by: "user-1",
+        created_at: 1,
+      };
+      addresses = [next];
+      return next;
+    },
+    "DELETE /projects/project-1/repo-addresses/addr-1": () => {
+      addresses = [];
+      return undefined;
+    },
+  });
+
+  renderApp("/settings/w/acme/p/WEB/code");
+  await screen.findByText("Connect GitHub to the workspace first.");
+  await screen.findByText("No repository addresses yet.");
+
+  const user = userEvent.setup();
+  await user.type(
+    screen.getByLabelText("Repository address"),
+    "https://gitlab.example.com/Team/App.git",
+  );
+  await user.click(screen.getByRole("button", { name: "Add" }));
+
+  expect(await screen.findByText("gitlab.example.com/team/app")).toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "Remove gitlab.example.com/team/app" }));
+  await waitFor(() => expect(screen.getByText("No repository addresses yet.")).toBeInTheDocument());
+});
+
+it("shows repository addresses read-only to non-managers", async () => {
+  mockApi({
+    "GET /instance": instance,
+    "GET /me": makeAccount(),
+    "GET /me/notifications": { unread: 0, items: [] },
+    "GET /workspaces": [makeWorkspace({ role: "member" })],
+    "GET /workspaces/workspace-1/projects": [makeProject({ access: "write" })],
+    "GET /projects/project-1": makeProjectDetail({ access: "write" }),
+    "GET /projects/project-1/repos": [],
+    "GET /projects/project-1/repo-addresses": [
+      {
+        id: "addr-1",
+        project_id: "project-1",
+        address: "acme/koza",
+        created_by: "user-1",
+        created_at: 1,
+      },
+    ],
+  });
+
+  renderApp("/settings/w/acme/p/WEB/code");
+  expect(await screen.findByText("acme/koza")).toBeInTheDocument();
+  expect(screen.queryByLabelText("Repository address")).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Remove acme/koza" })).not.toBeInTheDocument();
 });

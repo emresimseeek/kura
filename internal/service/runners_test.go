@@ -1145,7 +1145,7 @@ func TestRunnerPollSeqStaleSuperseded(t *testing.T) {
 		ctx := t.Context()
 		f := e.runnerSetup("Box", worksForOwner)
 
-		is1 := e.issue("Confirmed job", IssueInput{AssigneeID: &f.bot.UserID})
+		e.issue("Confirmed job", IssueInput{AssigneeID: &f.bot.UserID})
 		p0 := f.poll("inst-A", nil, 1)
 		if len(p0.Jobs) != 1 {
 			t.Fatalf("expected 1 job, got %+v", p0.Jobs)
@@ -1203,7 +1203,6 @@ func TestRunnerPollSeqStaleSuperseded(t *testing.T) {
 		if got2.State != jobQueued || got2.HandedAt != nil {
 			t.Fatalf("stale poll modified j2: %+v", got2)
 		}
-		_ = is1
 	})
 }
 

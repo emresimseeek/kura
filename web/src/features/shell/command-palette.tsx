@@ -108,7 +108,7 @@ function PaletteContent({ onClose, onCloseThen, onNewIssue }: PaletteContentProp
   const [issues] = useState(currentIssues);
   const issueActions = useIssueActions(issues).flat();
   const [text, setText] = useState("");
-  const query = useDebounced(text.trim());
+  const query = useDebounced(text.trim(), 80);
   // What is typed can be the title of a new issue, unless it only looks for the command. It is
   // offered below the results: alone in the list it would be chosen before they come.
   const typed = text.trim();

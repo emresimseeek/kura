@@ -564,7 +564,7 @@ func TestMailArrivedDropsCacheAndWakesChannel(t *testing.T) {
 		nora := e.join("Nora", "member")
 		asker := e.agent(e.owner, "Asker")
 		noraBot := e.agent(nora, "NoraBot")
-		if got := e.WaitingQuestionsNotice(ctx, noraBot, "", "codex"); got != "" {
+		if got := e.WaitingQuestionsNotice(ctx, noraBot, "", "codex", e.p.ID); got != "" {
 			t.Fatalf("expected empty notice, got %q", got)
 		}
 
@@ -585,7 +585,7 @@ func TestMailArrivedDropsCacheAndWakesChannel(t *testing.T) {
 			t.Fatalf("expected mailArrived to wake channel waiter")
 		}
 		// Cache was dropped immediately after commit, without advancing the 1-minute clock.
-		if got := e.WaitingQuestionsNotice(ctx, noraBot, "", "codex"); !strings.Contains(got, is.Key) {
+		if got := e.WaitingQuestionsNotice(ctx, noraBot, "", "codex", e.p.ID); !strings.Contains(got, is.Key) {
 			t.Fatalf("expected immediate notice after mailArrived, got %q", got)
 		}
 	})
