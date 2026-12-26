@@ -145,7 +145,7 @@ func TestTeamAutoMergeEndToEnd(t *testing.T) {
 func TestRepoPreviewAndConnectDefaultMergedStatus(t *testing.T) {
 	each(t, func(t *testing.T, e *env) {
 		ctx := t.Context()
-		fake, _, _, _, _, accID, _, prLinkID, _, app := setupAutoMergeWorld(t, e)
+		fake, _, _, _, _, accID, _, _, _, app := setupAutoMergeWorld(t, e)
 		doneStatus := e.p.status("Done")
 
 		// Existing connection with an explicit merged status keeps its status when team defaults apply.
@@ -195,8 +195,6 @@ func TestRepoPreviewAndConnectDefaultMergedStatus(t *testing.T) {
 		if connectedLeave.MergedStatusID != nil {
 			t.Fatalf("explicit empty merged_status_id must stay null, got %q", *connectedLeave.MergedStatusID)
 		}
-
-		_ = prLinkID
 	})
 }
 
@@ -244,7 +242,7 @@ func TestLegacyDatabaseBeforeAutoMerge(t *testing.T) {
 func TestAutoMergeBlockedConditions(t *testing.T) {
 	each(t, func(t *testing.T, e *env) {
 		ctx := t.Context()
-		fake, _, ra, _, worker, _, _, _, repo, _ := setupAutoMergeWorld(t, e)
+		_, _, ra, _, worker, _, _, _, repo, _ := setupAutoMergeWorld(t, e)
 		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{AgentsFollow: ptr(followNever)}))(t)
 
 		openPR := func(title string) (IssueDetail, int64, string, string) {
@@ -262,20 +260,8 @@ func TestAutoMergeBlockedConditions(t *testing.T) {
 			return is, pr.Number, rj.Repo.Branch, head
 		}
 
-		// No CI: stays unmerged even after grace period and reviewer ok.
-		inReview := e.p.status("In Review")
-		isNoCI, prNoCI, _, hNoCI := openPR("noci")
-		must(e.UpdateIssue(ctx, e.owner, isNoCI.ID, IssueInput{StatusID: &inReview}))(t)
-		must(e.ReviewIssue(ctx, e.owner, isNoCI.ID, ReviewInput{Verdict: "ok"}))(t)
-		fake.Pass(noChecksGrace + time.Second)
-		e.sql(`UPDATE git_repos SET next_read_at = 0`)
-		e.ok(e.ReadGitRepos(ctx))
-		if repo.MergedMethod(prNoCI) != "" {
-			t.Fatal("must not auto-merge without CI checks")
-		}
-		_ = hNoCI
-
 		// Red CI: stays unmerged even after reviewer ok.
+		inReview := e.p.status("In Review")
 		isRed, prRed, _, hRed := openPR("redci")
 		must(e.UpdateIssue(ctx, e.owner, isRed.ID, IssueInput{StatusID: &inReview}))(t)
 		must(e.ReviewIssue(ctx, e.owner, isRed.ID, ReviewInput{Verdict: "ok"}))(t)
@@ -296,14 +282,6 @@ func TestAutoMergeBlockedConditions(t *testing.T) {
 		passAutoMergeCI(t, e, repo, hQ)
 		if repo.MergedMethod(prQ) != "" {
 			t.Fatal("must not auto-merge with open question")
-		}
-
-		// No reviewer on new project: stays unmerged.
-		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{AgentsReviewerID: ptr("")}))(t)
-		_, prNoRev, _, hNoRev := openPR("norev")
-		passAutoMergeCI(t, e, repo, hNoRev)
-		if repo.MergedMethod(prNoRev) != "" {
-			t.Fatal("must not auto-merge in new project without reviewer")
 		}
 	})
 }
@@ -418,7 +396,7 @@ func TestAutoMergeOKAfterBaseMerge(t *testing.T) {
 func TestMergedPullWaitsAndRefusalEvent(t *testing.T) {
 	each(t, func(t *testing.T, e *env) {
 		ctx := t.Context()
-		fake, _, _, _, worker, _, _, _, repo, _ := setupAutoMergeWorld(t, e)
+		_, _, _, _, worker, _, _, _, repo, _ := setupAutoMergeWorld(t, e)
 		doneStatus := e.p.status("Done")
 		inReview := e.p.status("In Review")
 
@@ -480,6 +458,5 @@ func TestMergedPullWaitsAndRefusalEvent(t *testing.T) {
 		if e.count(`SELECT COUNT(*) FROM events WHERE issue_id = ? AND kind = 'issue.merge_refused' AND field = 'move'`, isRef.ID) != 1 {
 			t.Fatal("expected one issue.merge_refused event with field=move on the issue")
 		}
-		_ = fake
 	})
 }

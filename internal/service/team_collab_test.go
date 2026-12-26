@@ -547,8 +547,7 @@ func TestDecidePlanRightsAndHumanSendBack(t *testing.T) {
 		}
 
 		// Re-approve as agent, then mark PR merged: human send-back is now refused.
-		plan2 := must(e.AskQuestion(ctx, mid, is.ID, QuestionInput{Plan: "Updated plan."}))(t)
-		_ = plan2
+		must(e.AskQuestion(ctx, mid, is.ID, QuestionInput{Plan: "Updated plan."}))(t)
 		approved2 := must(e.DecidePlanAsAgent(ctx, topKey, is.ID, "approve", "OK", ""))(t)
 		e.sql(`INSERT INTO issue_urls (id, issue_id, kind, url, title, state, created_at) VALUES (?, ?, 'pull_request', 'https://github.com/o/r/pull/1', 'PR', 'merged', 1)`, store.NewID(), is.ID)
 		e.refused(skip(e.SendBackPlan(ctx, e.owner, approved2.ID, "Too late")), "wrong_state")

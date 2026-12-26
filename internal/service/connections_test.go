@@ -27,7 +27,7 @@ func TestAgentKindRules(t *testing.T) {
 		e.sql(`INSERT INTO workspace_members (workspace_id, user_id, role, joined_at) VALUES (?, ?, 'member', 1)`, e.ws.ID, childID)
 
 		// Rule 1: program with valid key cannot receive a runner setup (409).
-		keyRow, keyTok, err := e.CreateAPIKey(ctx, nora, APIKeyInput{UserID: progID, Name: "Mac", Scopes: []string{ScopeRead, ScopeWrite}})
+		keyRow, _, err := e.CreateAPIKey(ctx, nora, APIKeyInput{UserID: progID, Name: "Mac", Scopes: []string{ScopeRead, ScopeWrite}})
 		e.ok(err)
 		e.refused(skip(e.SetAgentSetup(ctx, nora, progID, AgentSetupInput{RunnerID: &runner.ID, Program: "claude code", Enabled: true})), "wrong_state")
 
@@ -56,7 +56,6 @@ func TestAgentKindRules(t *testing.T) {
 
 		// Rule 1: revoking the last valid key lets a program convert to runner with its names.
 		e.ok(e.RevokeAPIKey(ctx, nora, keyRow.ID))
-		_ = keyTok
 		must(e.SetAgentSetup(ctx, nora, progID, AgentSetupInput{
 			RunnerID:       &runner.ID,
 			Program:        "claude code",

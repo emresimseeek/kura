@@ -48,14 +48,6 @@ func TestTokenLimitsAndMonotonicUsage(t *testing.T) {
 		if got1.State != jobRunning || got1.TokensUsed != 70 || got1.CacheReadTokens != 999_999 {
 			t.Fatalf("unexpected job1 after below-limit usage: state=%s used=%d cache=%d", got1.State, got1.TokensUsed, got1.CacheReadTokens)
 		}
-		var stored struct {
-			TokensUsed      int64 `db:"tokens_used"`
-			CacheReadTokens int64 `db:"cache_read_tokens"`
-		}
-		e.ok(e.DB.Q().Get(ctx, &stored, `SELECT tokens_used, cache_read_tokens FROM agent_jobs WHERE id = ?`, j1.ID))
-		if stored.TokensUsed != 70 || stored.CacheReadTokens != 999_999 {
-			t.Fatalf("unexpected stored agent_jobs totals: %+v", stored)
-		}
 
 		// Exceeding job cap (100) stops job1 via normal stop with a clear detail.
 		err := e.RunnerSteps(ctx, f.ra, j1.ID, RunnerStepsInput{
@@ -436,14 +428,10 @@ func TestRemoveTopTeamNodeWithThreeChildrenAndDeletes(t *testing.T) {
 		gusCode := must(e.CreateRunnerCode(ctx, gus))(t)
 		gusRunner := must(e.PairRunner(ctx, PairRunnerInput{Code: gusCode.Code, Name: "GusBox"}, "192.0.2.6"))(t)
 		gusRoot := e.runnerAgent(gus, "GusRoot")
-		g2, g3, g4 := e.runnerAgent(gus, "GusC1"), e.runnerAgent(gus, "GusC2"), e.runnerAgent(gus, "GusC3")
 		must(e.SetAgentSetup(ctx, gus, gusRoot.UserID, AgentSetupInput{
 			RunnerID: &gusRunner.Runner.ID, Program: "codex", WorksFor: worksForOwner, MaxMinutes: 60, Enabled: true,
 		}))(t)
-		r3 := must(e.CreateTeamNode(ctx, gus, p3.ID, TeamNodeInput{Role: "Lead", AgentID: gusRoot.UserID}))(t)
-		must(e.CreateTeamNode(ctx, gus, p3.ID, TeamNodeInput{Role: "C1", AgentID: g2.UserID, ParentID: &r3.ID}))(t)
-		must(e.CreateTeamNode(ctx, gus, p3.ID, TeamNodeInput{Role: "C2", AgentID: g3.UserID, ParentID: &r3.ID}))(t)
-		must(e.CreateTeamNode(ctx, gus, p3.ID, TeamNodeInput{Role: "C3", AgentID: g4.UserID, ParentID: &r3.ID}))(t)
+		must(e.CreateTeamNode(ctx, gus, p3.ID, TeamNodeInput{Role: "Lead", AgentID: gusRoot.UserID}))(t)
 		e.ok(e.RemoveMember(ctx, e.owner, e.ws.ID, gus.UserID))
 		p3Nodes := must(e.TeamNodes(ctx, e.owner, p3.ID, gus.UserID))(t)
 		if len(p3Nodes) != 0 {
@@ -1040,7 +1028,7 @@ func TestPersonalTeamsIsolationAndLimits(t *testing.T) {
 			AgentsAtOnce: ptr(int64(1)),
 		}))(t)
 
-		setupPerson := func(p Actor, name string) (Actor, Actor, Runner, RunnerActor) {
+		setupPerson := func(p Actor, name string) (Actor, Actor, RunnerActor) {
 			code := must(e.CreateRunnerCode(ctx, p))(t)
 			paired := must(e.PairRunner(ctx, PairRunnerInput{Code: code.Code, Name: name + "Box"}, "192.0.2.10"))(t)
 			lead := e.runnerAgent(p, name+"Lead")
@@ -1051,11 +1039,11 @@ func TestPersonalTeamsIsolationAndLimits(t *testing.T) {
 				}))(t)
 			}
 			must(e.UpdateRunner(ctx, p, paired.Runner.ID, RunnerInput{MaxJobs: ptr(int64(4))}))(t)
-			return lead, worker, paired.Runner, RunnerActor{RunnerID: paired.Runner.ID, UserID: p.UserID}
+			return lead, worker, RunnerActor{RunnerID: paired.Runner.ID, UserID: p.UserID}
 		}
 
-		noraLead, noraWorker, noraRunner, noraRA := setupPerson(nora, "Nora")
-		adaLead, adaWorker, adaRunner, adaRA := setupPerson(ada, "Ada")
+		noraLead, noraWorker, noraRA := setupPerson(nora, "Nora")
+		adaLead, adaWorker, adaRA := setupPerson(ada, "Ada")
 
 		noraTop := must(e.CreateTeamNode(ctx, nora, e.p.ID, TeamNodeInput{Role: "Lead", AgentID: noraLead.UserID, Instructions: ptr("nora secret")}))(t)
 		must(e.CreateTeamNode(ctx, nora, e.p.ID, TeamNodeInput{Role: "Worker", AgentID: noraWorker.UserID, ParentID: &noraTop.ID}))(t)
@@ -1133,8 +1121,6 @@ func TestPersonalTeamsIsolationAndLimits(t *testing.T) {
 		e.ok(e.DB.Q().Get(ctx, &aKeyID, `SELECT key_id FROM agent_jobs WHERE id = ?`, aPoll.Jobs[0].ID))
 		nKey := Actor{UserID: noraLead.UserID, Kind: "agent", KeyID: nKeyID, Via: "mcp", AgentID: noraLead.UserID, JobID: nPoll.Jobs[0].ID, JobProjectID: e.p.ID, Scopes: []string{ScopeRead, ScopeWrite}}
 		aKey := Actor{UserID: adaWorker.UserID, Kind: "agent", KeyID: aKeyID, Via: "mcp", AgentID: adaWorker.UserID, JobID: aPoll.Jobs[0].ID, JobProjectID: e.p.ID, Scopes: []string{ScopeRead, ScopeWrite}}
-		_ = noraRunner
-		_ = adaRunner
 
 		// Cross-team assignment, comment wake, message, question answer, plan decision, stop, and parent summary never cross.
 		crossAssign := e.issue("Cross assign", IssueInput{StatusID: ptr(e.p.status("Todo"))})

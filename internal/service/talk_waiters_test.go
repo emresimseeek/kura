@@ -477,7 +477,7 @@ func TestTalkNoAnswerConditionsAndLateAnswer(t *testing.T) {
 		t3RJ, t3Key := tf.startJob(t, t3.ID)
 		busyAsk := must(e.MessageAgent(ctx, t3Key, MessageAgentInput{To: tf.w2.UserID, Task: tf.issue3.ID, Text: "Busy status?"}))(t)
 		tf.endDone(t, t3RJ, "Asked WorkerTwo.")
-		busyRJ, busyKey := tf.startJob(t, busyAsk.JobID)
+		_, busyKey := tf.startJob(t, busyAsk.JobID)
 
 		// Advance 14m while runner keeps checking in: busy agent is still allowed to answer!
 		tf.f.now = tf.f.now.Add(14 * time.Minute)
@@ -530,7 +530,6 @@ func TestTalkNoAnswerConditionsAndLateAnswer(t *testing.T) {
 		if lateMsg == nil || !lateMsg.Late || lateMsg.Body != "Late reply: all good" {
 			t.Fatalf("expected late agent_answer TalkMessage, got %+v", lateMsg)
 		}
-		_ = busyRJ
 	})
 }
 
@@ -760,7 +759,6 @@ func TestTalkTopAndTwoBelowEndToEndAndAccess(t *testing.T) {
 		if len(page1)+len(page2) != len(msgs) {
 			t.Fatalf("pagination mismatch: %d + %d != %d", len(page1), len(page2), len(msgs))
 		}
-		_ = store.NewID()
 
 		// Non-owner viewer still cannot read the finished answers either.
 		e.refused(skip(e.TalkMessages(ctx, outsider, e.p.ID, tf.top.UserID, "", 50)), "forbidden")

@@ -268,7 +268,7 @@ func TestRunnerFinishingLimitsAndActions(t *testing.T) {
 		is1 := e.issue("Drain task", IssueInput{AssigneeID: &f.bot.UserID})
 		is2 := e.issue("Active task", IssueInput{AssigneeID: &f.bot.UserID})
 		is3 := e.issue("Overflow task", IssueInput{AssigneeID: &f.bot.UserID})
-		j1, j2, j3 := f.jobID(is1.ID), f.jobID(is2.ID), f.jobID(is3.ID)
+		j1, j2 := f.jobID(is1.ID), f.jobID(is2.ID)
 
 		pA := f.pollVer("inst-A", "2.4.0", ptr(false), nil, 1)
 		if len(pA.Jobs) != 1 || pA.Jobs[0].ID != j1 {
@@ -285,7 +285,6 @@ func TestRunnerFinishingLimitsAndActions(t *testing.T) {
 		if pBMore := f.pollVer("inst-B", "2.4.1", ptr(false), []RunnerRunningRef{{Job: j2, Attempt: 1}}, 4); len(pBMore.Jobs) != 0 {
 			t.Fatalf("expected j3 blocked by shared max_jobs, got %+v", pBMore.Jobs)
 		}
-		_ = j3
 
 		// Insert a worktree action on is1 (held by A), one on is3 (free), and a git action on is1 (held by A).
 		e.sql(`INSERT INTO git_accounts (id, workspace_id, kind, external_id, name, secret, state_at, created_at) VALUES ('ga-d', ?, 'token', 1, 'org', 's', 1, 1)`, e.ws.ID)

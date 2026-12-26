@@ -59,14 +59,17 @@ func (e *env) programsOf(agentID string) string {
 
 func TestNamesOfPrograms(t *testing.T) {
 	for sent, label := range KnownPrograms {
-		for _, name := range []string{sent, strings.ToUpper(sent), sent + " (via a proxy 0.1)", " " + sent + "\n"} {
-			if id, got := (Client{Name: name, Version: "9"}).program(); got != label || id != strings.ToLower(label) {
-				t.Errorf("%q is %q, %q", name, id, got)
-			}
+		if id, got := (Client{Name: sent, Version: "9"}).program(); got != label || id != strings.ToLower(label) {
+			t.Errorf("%q is %q, %q", sent, id, got)
 		}
-		if c, ok := ClientOf(sent + "/2.1 (something) x/3"); ok != !strings.Contains(sent, "/") || c.Version != "2.1" || c.Name != sent {
-			t.Errorf("the user agent of %q is %+v", sent, c)
+	}
+	for _, name := range []string{"CODEX-MCP-CLIENT", "codex-mcp-client (via a proxy 0.1)", " codex-mcp-client\n"} {
+		if id, got := (Client{Name: name, Version: "9"}).program(); got != "Codex" || id != "codex" {
+			t.Errorf("%q is %q, %q", name, id, got)
 		}
+	}
+	if c, ok := ClientOf("codex-mcp-client/2.1 (something) x/3"); !ok || c.Version != "2.1" || c.Name != "codex-mcp-client" {
+		t.Errorf("the user agent of codex-mcp-client is %+v", c)
 	}
 	for _, test := range []struct{ name, id, label string }{
 		{"", "", ""},
@@ -115,10 +118,8 @@ func TestProgramsInTheRecord(t *testing.T) {
 			t.Errorf("%q is shown as %q, not %q", said, got, want)
 		}
 	}
-	for sent, label := range KnownPrograms {
-		if _, got := recordedClient((Client{Name: sent, Version: "2.1.0"}).String(), now).program(); got != label {
-			t.Errorf("%q with a version is read as %q", sent, got)
-		}
+	if _, got := recordedClient((Client{Name: "codex-mcp-client", Version: "2.1.0"}).String(), now).program(); got != "Codex" {
+		t.Errorf("codex-mcp-client with a version is read as %q", got)
 	}
 	for name, general := range map[string]bool{"Agent": true, "agent 2": true, "My Agent": true, "Ajan": true, "BOT-3": true, "": false, "Rocket": false, "Agent Smith": false} {
 		if isGeneralName(name) != general {

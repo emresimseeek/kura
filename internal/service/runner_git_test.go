@@ -154,7 +154,6 @@ func TestRunnerRepoSelectionAndTransfer(t *testing.T) {
 		if deref(updated.RepoID) != repo1ID {
 			t.Fatalf("expected repo_id %s, got %v", repo1ID, updated.RepoID)
 		}
-		_ = is1
 		must(e.MessageJob(ctx, e.owner, rj2.ID, "Use first repo"))(t)
 		rj3 := f.handoffOne("inst-1")
 		if rj3.Repo == nil || rj3.Repo.Name != repo1.Name() {
@@ -185,7 +184,7 @@ func TestRunnerUnapprovedPermissionsWaitWithoutLoop(t *testing.T) {
 		accountID, _, _ := e.connected(app, instID, repo)
 		e.sql(`UPDATE git_accounts SET external_id = ? WHERE id = ?`, ownerIDs(e, accountID)[0], accountID)
 
-		is := e.issue("Needs perms", IssueInput{AssigneeID: &f.bot.UserID})
+		e.issue("Needs perms", IssueInput{AssigneeID: &f.bot.UserID})
 		rj := f.handoffOne("inst-1")
 
 		// Push token fails with 409 git_permissions, records missing_permissions + permissions_url, and waits job.
@@ -244,7 +243,6 @@ func TestRunnerUnapprovedPermissionsWaitWithoutLoop(t *testing.T) {
 		if got := must(e.Job(ctx, e.owner, jOther.ID))(t); got.State != jobWaiting {
 			t.Fatalf("expected non-permission waiting job to stay waiting, got %+v", got)
 		}
-		_ = is
 	})
 }
 

@@ -139,13 +139,12 @@ func TestAutoMergeDraftReadyAndRefusal(t *testing.T) {
 		isForeign := e.issue("Foreign commit", IssueInput{AssigneeID: &f.bot.UserID})
 		rj3 := f.handoffOne("inst-1")
 		repo.Branch(rj3.Repo.Branch, "main")
-		humanMid := repo.Commit(rj3.Repo.Branch, "ada", "Human commit")
+		repo.Commit(rj3.Repo.Branch, "ada", "Human commit")
 		agentTip := repo.Commit(rj3.Repo.Branch, "bot", "Agent commit")
 		pr3 := must(e.RunnerPullRequest(ctx, f.ra, rj3.ID, RunnerPullRequestInput{
 			Attempt: rj3.Attempt, Branch: rj3.Repo.Branch, Head: agentTip, Title: isForeign.Key + " Foreign", Body: "",
 		}))(t)
 		e.ok(e.RunnerEnd(ctx, f.ra, rj3.ID, RunnerEndInput{Attempt: rj3.Attempt, Outcome: "done"}))
-		_ = humanMid
 		suite3 := repo.AddCheckSuite(agentTip, "completed", "success")
 		repo.AddCheckRun(suite3, "test", "completed", "success", "")
 		repo.Build(agentTip, "SUCCESS")
