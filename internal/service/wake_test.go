@@ -453,27 +453,24 @@ func TestWakeInboxKindsFilter(t *testing.T) {
 		progRow, mcpActor, _, wa := newWakeConnection(t, e, alice, "FilterClient")
 		is := e.issue("KindCheck", IssueInput{})
 
-		insertNotif := func(userID, id, kind, field, newValue string) {
+		insertNotif := func(userID, issueID, id, kind, field string, newValue any) {
 			evID := store.NewID()
-			var nv any
-			if newValue != "" {
-				nv = newValue
-			}
 			at := now.UnixMilli()
 			e.sql(`INSERT INTO events (id, workspace_id, project_id, issue_id, via, kind, field, new_value, created_at)
-				VALUES (?, ?, ?, ?, 'api', ?, ?, ?, ?)`, evID, e.ws.ID, e.p.ID, is.ID, kind, field, nv, at)
+				VALUES (?, ?, ?, ?, 'api', ?, ?, ?, ?)`, evID, e.ws.ID, e.p.ID, issueID, kind, field, newValue, at)
 			e.sql(`INSERT INTO notifications (id, user_id, event_id, created_at) VALUES (?, ?, ?, ?)`, id, userID, evID, at)
 		}
-		// Non-actionable kinds, comments, assignments to others, and other assigned-bucket events must never wake.
-		insertNotif(progRow.UserID, "n-status", "issue.updated", "status_id", "")
-		insertNotif(progRow.UserID, "n-due", "issue.due", "", "")
-		insertNotif(progRow.UserID, "n-comment", "comment.created", "", "")
-		insertNotif(progRow.UserID, "n-assign-other", "issue.updated", "assignee_id", bob.UserID)
-		insertNotif(progRow.UserID, "n-planned", "issue.planned", "", "3")
-		insertNotif(progRow.UserID, "n-quiet", "agent.quiet", "", "")
-		insertNotif(progRow.UserID, "n-job-failed", "agent.job_failed", "", "")
-		insertNotif(progRow.UserID, "n-ci-exhausted", "agent.ci_exhausted", "", "")
-		insertNotif(progRow.UserID, "n-approval", "agent.approval_needed", "", progRow.UserID)
+		// Non-actionable kinds, comments, assignments to others (including owner), and other assigned-bucket events must never wake.
+		insertNotif(progRow.UserID, is.ID, "n-status", "issue.updated", "status_id", nil)
+		insertNotif(progRow.UserID, is.ID, "n-due", "issue.due", "", nil)
+		insertNotif(progRow.UserID, is.ID, "n-comment", "comment.created", "", nil)
+		insertNotif(progRow.UserID, is.ID, "n-assign-other", "issue.updated", "assignee_id", bob.UserID)
+		insertNotif(progRow.UserID, is.ID, "n-assign-owner", "issue.updated", "assignee_id", alice.UserID)
+		insertNotif(progRow.UserID, is.ID, "n-planned", "issue.planned", "", "3")
+		insertNotif(progRow.UserID, is.ID, "n-quiet", "agent.quiet", "", nil)
+		insertNotif(progRow.UserID, is.ID, "n-job-failed", "agent.job_failed", "", nil)
+		insertNotif(progRow.UserID, is.ID, "n-ci-exhausted", "agent.ci_exhausted", "", nil)
+		insertNotif(progRow.UserID, is.ID, "n-approval", "agent.approval_needed", "", progRow.UserID)
 		zero := int64(0)
 		out := must(e.PollWake(ctx, wa, WakePollInput{SessionID: "s-none", WaitSeconds: &zero}))(t)
 		if out.Count != 0 || out.News != 0 {
@@ -485,13 +482,42 @@ func TestWakeInboxKindsFilter(t *testing.T) {
 			t.Fatalf("expected WaitingQuestionsNotice to keep non-waking events for %s, got %q", is.Key, notice)
 		}
 
-		// Assigning the issue to this agent itself wakes it.
+		// Every allowed inbox kind (plus assigning an issue to this agent itself) wakes PollWake.
+		// Each gets its own issue so per-issue merging does not hide a dropped kind.
 		now = now.Add(time.Second)
-		insertNotif(progRow.UserID, "n-assign-self", "issue.updated", "assignee_id", progRow.UserID)
+		allowed := []struct {
+			id       string
+			evKind   string
+			field    string
+			newValue any
+			wantKind string
+		}{
+			{"n-q-answered", "question.answered", "", nil, "question.answered"},
+			{"n-q-corrected", "question.corrected", "", nil, "question.corrected"},
+			{"n-q-plan-decided", "question.plan_decided", "", nil, "question.plan_decided"},
+			{"n-q-asked-back", "question.asked_back", "", nil, "question.asked_back"},
+			{"n-q-closed", "question.closed", "", nil, "question.closed"},
+			{"n-agent-msg", "agent.messaged", "", nil, "agent.messaged"},
+			{"n-mentioned", "mentioned", "", nil, "mentioned"},
+			{"n-assigned", "issue.updated", "assignee_id", progRow.UserID, "assigned"},
+		}
+		for _, tc := range allowed {
+			itemIs := e.issue(tc.id, IssueInput{})
+			insertNotif(progRow.UserID, itemIs.ID, tc.id, tc.evKind, tc.field, tc.newValue)
+		}
 		e.waiting.dropOwners(alice.UserID)
 		out = must(e.PollWake(ctx, wa, WakePollInput{SessionID: "s-wake", WaitSeconds: &zero}))(t)
-		if out.Count != 1 || out.News != 1 || out.Items[0].ID != "n-assign-self" {
-			t.Fatalf("expected assignment to self to wake, got %+v", out)
+		got := make(map[string]string, len(out.Items))
+		for _, item := range out.Items {
+			got[item.ID] = item.Kind
+		}
+		if out.Count != len(allowed) || out.News != len(allowed) {
+			t.Fatalf("expected %d allowed inbox kinds to wake (no status/due/comment/other-assignee), got %+v", len(allowed), out)
+		}
+		for _, tc := range allowed {
+			if got[tc.id] != tc.wantKind {
+				t.Errorf("expected %s (%s) to wake with kind %q, got %q", tc.id, tc.evKind, tc.wantKind, got[tc.id])
+			}
 		}
 
 		// Human-only events: issue.review_needed wakes its recipient, agent.approval_needed does not.
@@ -500,23 +526,23 @@ func TestWakeInboxKindsFilter(t *testing.T) {
 		ownerWK := must(e.CreateWakeKey(ctx, alice, ownerKey.ID))(t)
 		ownerWA := must(e.WakeKeyActor(ctx, ownerWK.Token, "192.0.2.1"))(t)
 		now = now.Add(time.Second)
-		insertNotif(alice.UserID, "n-owner-approval", "agent.approval_needed", "", progRow.UserID)
+		insertNotif(alice.UserID, is.ID, "n-owner-approval", "agent.approval_needed", "", progRow.UserID)
 		e.waiting.dropOwners(alice.UserID)
 		out = must(e.PollWake(ctx, ownerWA, WakePollInput{SessionID: "s-owner-no", WaitSeconds: &zero}))(t)
 		if out.Count != 0 {
 			t.Fatalf("agent.approval_needed woke human hook: %+v", out)
 		}
 		now = now.Add(time.Second)
-		insertNotif(alice.UserID, "n-owner-review", "issue.review_needed", "", "Ready for review")
+		insertNotif(alice.UserID, is.ID, "n-owner-review", "issue.review_needed", "", "Ready for review")
 		e.waiting.dropOwners(alice.UserID)
 		out = must(e.PollWake(ctx, ownerWA, WakePollInput{SessionID: "s-owner-review", WaitSeconds: &zero}))(t)
 		if out.Count != 1 || out.News != 1 || out.Items[0].ID != "n-owner-review" {
 			t.Fatalf("expected issue.review_needed to wake human hook, got %+v", out)
 		}
 
-		for _, allowed := range []string{"question.answered", "question.corrected", "question.plan_decided", "question.asked_back", "question.closed", "agent.messaged", "mentioned"} {
-			if !isWakeInboxKind(allowed) {
-				t.Errorf("expected %q to be wakeable", allowed)
+		for _, allowedKind := range []string{"question.answered", "question.corrected", "question.plan_decided", "question.asked_back", "question.closed", "agent.messaged", "mentioned"} {
+			if !isWakeInboxKind(allowedKind) {
+				t.Errorf("expected %q to be wakeable", allowedKind)
 			}
 		}
 		for _, denied := range []string{"assigned", "commented", "status", "due"} {
