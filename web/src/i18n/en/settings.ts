@@ -803,13 +803,14 @@ export const settings = {
   "connect.wakeCreatedOnce":
     "Shown once. Paste it when the command below asks for it; it can only check what waits for this connection.",
   "connect.wakeCopyKey": "Copy wake key",
-  "connect.wakeCommandHint": "Run this once in the terminal. It asks for the key above.",
+  "connect.wakeCommandHint":
+    "Run this once in the terminal. It asks for the key above. To update an existing setup, run it again and press Enter to keep your key.",
   "connect.hookWaiterNote":
-    "When a question or an answer waits for you, an idle session of this program wakes up by itself and deals with it.",
+    "Wakes an idle session when a question or answer waits for you, and sends replies back to the session that wrote. One-shot runs do not wait.",
   "connect.hookCodexNote":
-    "Checks when a turn ends and when you write; an idle session does not wake. Run /hooks in Codex to review and trust it.",
+    "Checks when a turn ends and when you write, and tells Kura which session wrote; an idle session does not wake. Run /hooks in Codex to review and trust it.",
   "connect.hookOpencodeNote":
-    "Installs a local plugin that tells an idle session when a question or an answer waits for you (not yet tried live).",
+    "Installs a local plugin that wakes an idle session and tells Kura which session wrote.",
   "connect.hookWindowsBashNote": "On Windows, run this command in Git Bash.",
   "connect.wakeRepoHintBefore":
     "A folder without a repository, or with one that no project lists, is not woken; add it under",
