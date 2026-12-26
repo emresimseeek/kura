@@ -483,6 +483,7 @@ var endpoints = []endpoint{
 	{method: "DELETE", path: "/me/mcp-servers/{id}", area: open, flow: "TestRunnersAndBrain"},
 
 	{method: "POST", path: "/wake/poll", area: open, answer: "{items: value, count: int, questions: int, plans: int, news: int, replaced?: boolean}", flow: "TestQuestionBetweenTwoPrograms"},
+	{method: "POST", path: "/wake/wrote", area: open, flow: "TestQuestionBetweenTwoPrograms"},
 
 	// Runner protocol
 	{method: "POST", path: "/runner/pair", area: open, answer: "{token: id, runner: Runner}", flow: "TestRunnersAndBrain"},

@@ -26,7 +26,7 @@ func (w *world) waker(t *testing.T, owner, program *client) *client {
 // woken says what wakes the session now, without waiting for more.
 func (c *client) woken(t *testing.T, session, repo string) []string {
 	t.Helper()
-	const shape = "{items: {id, kind: string, key?: string, project_id?: id}[], count: int, questions: int, plans: int, news: int, replaced?: boolean}"
+	const shape = "{items: {id, kind: string, key?: string, project_id?: id, other_project?: string}[], count: int, questions: int, plans: int, news: int, replaced?: boolean}"
 	body := obj{"session_id": session, "wait_seconds": 0}
 	if repo != "" {
 		body["repo"] = repo
@@ -52,6 +52,12 @@ func TestQuestionBetweenTwoPrograms(t *testing.T) {
 
 	secret := "Which harbour " + letters(6)
 	id := str(a.use(t, "ask_question", obj{"project": str(p, "key"), "question": secret + "?", "options": []string{"North", "South"}, "to": "Example " + ben.name}), "question", "id")
+	// The hook of the asker tells which session asked. It works in the folder of something else.
+	const elsewhere = "example.test/other/repo"
+	hookA.must(t, "POST", "/wake/wrote", obj{"session_id": "desk", "repo": elsewhere, "question_id": id})
+	hookA.send(t, "POST", "/wake/wrote", obj{"session_id": "desk"}).refused(t, 422, "invalid")
+	hookC.send(t, "POST", "/wake/wrote", obj{"session_id": "desk", "question_id": id}).refused(t, 404, "not_found")
+	asker.send(t, "POST", "/wake/wrote", obj{"session_id": "desk", "question_id": id}).refused(t, 401, "bad_key")
 	needs := func(who *client) []string {
 		t.Helper()
 		return append([]string{}, pluck(objects(who.object(t, "GET", "/workspaces/"+w.ws+"/needs-you", nil, "NeedsYou")["questions"]), "id")...)
@@ -60,7 +66,7 @@ func TestQuestionBetweenTwoPrograms(t *testing.T) {
 	same(t, "what waits for the asker", needs(ada), []string{})
 	same(t, "what waits for a third member", needs(cleo), []string{})
 	same(t, "what wakes without a repo", hookB.woken(t, "no-repo", ""), []string{})
-	same(t, "what wakes an unrelated repo", hookB.woken(t, "wrong", "example.test/other/repo"), []string{})
+	same(t, "what wakes an unrelated repo", hookB.woken(t, "wrong", elsewhere), []string{})
 	same(t, "what wakes the other side", hookB.woken(t, "one", repo), []string{id})
 	same(t, "what wakes it again", append(hookB.woken(t, "one", repo), hookB.woken(t, "two", repo)...), []string{})
 	same(t, "what wakes the asker and a third member", append(hookA.woken(t, "one", repo), hookC.woken(t, "one", repo)...), []string{})
@@ -76,7 +82,7 @@ func TestQuestionBetweenTwoPrograms(t *testing.T) {
 	b.use(t, "answer_question", obj{"question_id": id, "answer": "In winter or in summer?", "ask_back": true})
 	same(t, "what waits for the asker after asking back", needs(ada), []string{id})
 	same(t, "what waits for the one who asked back", needs(ben), []string{})
-	if got := hookA.woken(t, "one", repo); !slices.Contains(got, id) {
+	if got := hookA.woken(t, "desk", elsewhere); !slices.Contains(got, id) {
 		t.Errorf("asking back woke the asker with %v, want the question %s", got, id)
 	}
 	b.refused(t, "forbidden", "answer_question", obj{"question_id": id, "answer": "North"})
@@ -89,7 +95,8 @@ func TestQuestionBetweenTwoPrograms(t *testing.T) {
 		t.Errorf("the reply woke the other side with %v, want the question %s", got, id)
 	}
 	b.use(t, "answer_question", obj{"question_id": id, "answer": "South"})
-	if got := hookA.woken(t, "one", repo); len(got) == 0 {
+	same(t, "what the answer wakes beside the session that asked", hookA.woken(t, "one", repo), []string{})
+	if got := hookA.woken(t, "desk", elsewhere); len(got) == 0 {
 		t.Error("the answer did not wake the asker")
 	}
 	news := find(objects(a.use(t, "list_notifications", obj{"kind": "question.answered"})["notifications"]), "question_id", id)
@@ -118,7 +125,7 @@ func TestQuestionBetweenTwoPrograms(t *testing.T) {
 		t.Error("the news is not in the inbox of the program that answered")
 	}
 	b.use(t, "answer_question", obj{"question_id": id, "answer": "Thank you", "note": true})
-	if got := hookA.woken(t, "one", repo); len(got) == 0 {
+	if got := hookA.woken(t, "desk", elsewhere); len(got) == 0 {
 		t.Error("the news of the other side did not wake the asker")
 	}
 	c.refused(t, "not_found", "answer_question", obj{"question_id": id, "answer": "Me too", "note": true})
