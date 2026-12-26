@@ -174,10 +174,36 @@ The runner uses `KURA_RUNNER_DIR` when set (in the container: `/data/runner`), o
 - `repos/<name>.git`: bare clones owned by the runner; agent working copies never link to them.
 - `work/<KEY>-<id12>`: standalone git clone of the job branch with no remote configured, named by the issue key and the last 12 characters of the issue ID (talks use `talk-<id12>`; numbered retries append `-2`, `-3`, ...; review jobs append `-review`; unpushed folders moved aside because their identity record was missing or mismatched append `-old-<hex>`). The server and web interface show the issue key, never the folder name.
 - `jobs/<id>` (mode `0700`): per-job private directory removed when the job ends.
-- `state/`: non-secret job state, worktree cleanup index, `worktree-meta/` identity records binding each working copy folder to its issue ID, repository, and branch (mode `0600`), per-project program session folders (`state/sessions/<project>/<program>/`), and bounded offline step spool files (mode `0600`).
-- `sync/`: temporary isolated bare repositories, pack staging directories, and index files used for commits, merges, and token-bearing fetch/push.
+- `state/`: non-secret job state, worktree cleanup index, `worktree-meta/` identity records binding each working copy folder to its issue ID, repository, and branch (mode `0600`), `locks/` advisory lock files, `copy-owners/` live build-copy ownership markers (mode `0600`), per-project program session folders (`state/sessions/<project>/<program>/`), and bounded offline step spool files (mode `0600`).
+- `sync/`: shared `.empty-home` and `snap-idx/` snapshot indexes, plus per-process `run-<instance>/` directories holding temporary isolated bare repositories, pack staging directories, and index files used for commits, merges, and token-bearing fetch/push.
 
 In the container, `HOME=/data` places installed binaries in `/data/.local/bin`, Codex packages in `/data/.local/share/kura-runner`, and program sign-in files under `/data/.claude*`, `/data/.codex`, `/data/.gemini`, and `/data/.local/share/opencode` (or `/data/.config/opencode`).
+
+### Sharing one runner folder between two processes
+
+Two `kura runner` processes may share one runner directory without disturbing each other's active work.
+Coordination uses OS advisory file locks under `state/locks/` (`flock` on Unix, `LockFileEx` on Windows), which the kernel releases automatically when a process exits or is killed (including `kill -9`).
+Process IDs are never used as ownership proof because separate containers have separate PID namespaces.
+
+- **What each process owns exclusively**:
+  - Its process lock (`proc-<hash>.lock`) and temporary sync subfolder `sync/run-<instance>/` (`fetch-*`, `push-*`, `follow-*`, `pack-*`, `idx-*`).
+  - Each active, finalizing, or flushing job's lock (`job-<hash>.lock`), directory `jobs/<id>/` (including `build.sock`, `builds/`, `browser/`, and `tmp/`), saved state `state/<id>.json`, and step spool `state/<id>.spool`.
+  - Each active job's issue lock (`issue-<hash>.lock`) and worktree lock (`wt-<hash>.lock`), plus its build-copy lock (`copy-<hash>.lock`) paired with `state/copy-owners/<hash>.json`.
+- **What both processes share safely**:
+  - `repos/<name>.git` and `sync/snap-idx/`: short-lived striped operation locks (`repo-op-00..63.lock` and `wt-op-00..63.lock`, always locked worktree before repo) serialize git commands and snapshot indexes across processes.
+  - Shared repository use, project sessions, and Codex version folders: active jobs hold shared locks (`repo-use-<hash>.lock`, `proj-<hash>.lock`, `codex-pending.lock`, and `codex-<hash>.lock`); `gcIdleRepos`, `cleanupSessions`, and `pruneCodexPackages` skip anything whose exclusive non-blocking lock fails.
+  - Shared JSON state files (`worktrees.json`, `build_copies.json`, `disk_settings.json`, `repo_gc.json`): every change reads, updates only its own entries, and writes atomically under its lock (`state-worktrees.lock`, `state-build-copies.lock`, `state-disk-settings.lock`, `state-repo-gc.lock`).
+  - Build and browser slots: `build-slots/slot-0..7.lock` (under `build-dispatch.lock`) and `browser-slots/slot-0..7.lock` (under `browser-dispatch.lock`) enforce `build_places` and `KURA_BROWSERS` across both processes together. All slots are counted before taking one, so lowering a limit waits until excess slots finish.
+  - Builder `busyCopies` snapshots include every live entry in `state/copy-owners/` so neither process hides the other's copies from builder cleanup or removes them during `reconcileCopies`.
+  - Startup `cleanTempDirs` and `recoverState` leave alone every folder, state file, and spool whose owner lock is held; anything without a living owner is cleaned or recovered as before.
+- **Sockets, ports, and browsers**:
+  - The runner itself opens no listening TCP port. Per-job `jobs/<id>/build.sock` sockets sit inside each locked job directory and cannot collide.
+  - Both processes dial the shared `build_socket` and `build_proxy_socket` per RPC, which handle concurrent connections.
+  - Apps launched by `start_app` share the builder's loopback and `appSem` (`MaxConcurrentApps = 8`); the builder refuses already-taken ports. Browsers share both `browser-slots` (for `KURA_BROWSERS`) and the builder's `browserSem` (`MaxConcurrentBrowsers = 8`).
+- **Filesystem requirements**:
+  - On Linux, `flock` works across two containers sharing one local volume (`ext4`, `xfs`, `btrfs`) because both map the same host kernel inode; dynamic owner lock files are opened and unlinked only under the permanent `owner-table.lock` so inodes never change out from under a contender.
+  - Do not share a runner folder over NFS, SMB/CIFS, FUSE, or Docker Desktop VirtioFS on macOS if you rely on immediate lock release across containers after `kill -9`, as virtualized or network filesystems may lag or drop advisory lock semantics.
+  - On native macOS (`flock`) and Windows (`LockFileEx`), locks are released automatically when the process terminates.
 
 ## Disk limit and cleanup
 

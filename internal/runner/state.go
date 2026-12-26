@@ -195,6 +195,8 @@ func worktreesPath(stateDir string) string {
 	return filepath.Join(stateDir, "worktrees.json")
 }
 
+var errWorktreesInvalidJSON = errors.New("invalid worktrees json")
+
 func loadWorktrees(stateDir string) (map[string]worktreeRecord, error) {
 	raw, err := readFileNoSymlink(worktreesPath(stateDir), 4<<20)
 	if errors.Is(err, os.ErrNotExist) {
@@ -205,7 +207,7 @@ func loadWorktrees(stateDir string) (map[string]worktreeRecord, error) {
 	}
 	var list map[string]worktreeRecord
 	if err := json.Unmarshal(raw, &list); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %w", errWorktreesInvalidJSON, err)
 	}
 	if list == nil {
 		list = make(map[string]worktreeRecord)
@@ -234,14 +236,17 @@ func diskSettingsStatePath(stateDir string) string {
 	return filepath.Join(stateDir, "disk_settings.json")
 }
 
-func loadDiskSettingsState(stateDir string) diskSettingsState {
+func loadDiskSettingsStateErr(stateDir string) (diskSettingsState, error) {
 	raw, err := readFileNoSymlink(diskSettingsStatePath(stateDir), 64<<10)
+	if errors.Is(err, os.ErrNotExist) {
+		return diskSettingsState{}, nil
+	}
 	if err != nil {
-		return diskSettingsState{}
+		return diskSettingsState{}, err
 	}
 	var st diskSettingsState
-	if json.Unmarshal(raw, &st) != nil {
-		return diskSettingsState{}
+	if err := json.Unmarshal(raw, &st); err != nil {
+		return diskSettingsState{}, err
 	}
 	st.Remote, _ = sanitizeRemoteDiskSettings(st.Remote)
 	if len(st.SeenCleanIDs) > maxSeenCleanIDs {
@@ -249,6 +254,14 @@ func loadDiskSettingsState(stateDir string) diskSettingsState {
 	}
 	if len(st.SeenCheckIDs) > maxSeenCleanIDs {
 		st.SeenCheckIDs = st.SeenCheckIDs[len(st.SeenCheckIDs)-maxSeenCleanIDs:]
+	}
+	return st, nil
+}
+
+func loadDiskSettingsState(stateDir string) diskSettingsState {
+	st, err := loadDiskSettingsStateErr(stateDir)
+	if err != nil {
+		return diskSettingsState{}
 	}
 	return st
 }

@@ -131,14 +131,25 @@ func (r *Runner) runGitAction(ctx context.Context, act GitAction) {
 
 func (r *Runner) tryReserveIssueOnly(issueKey, holder string) bool {
 	r.wtMu.Lock()
-	defer r.wtMu.Unlock()
 	if cur, busy := r.inUseIssues[issueKey]; busy && cur != holder {
+		r.wtMu.Unlock()
 		return false
 	}
 	if _, cleaning := r.cleaningIssues[issueKey]; cleaning {
+		r.wtMu.Unlock()
 		return false
 	}
 	r.inUseIssues[issueKey] = holder
+	r.wtMu.Unlock()
+
+	fl, ok, err := repo.AcquireOwnerLock(ownerTableLockPath(r.stateDir), issueLockPath(r.stateDir, issueKey), false)
+	if err != nil || !ok {
+		r.releaseInMemoryJob(issueKey, "", holder)
+		return false
+	}
+	r.ownerMu.Lock()
+	r.ownedIssues[issueKey] = fl
+	r.ownerMu.Unlock()
 	return true
 }
 
