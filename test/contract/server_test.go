@@ -175,34 +175,11 @@ func onPostgres(statement string) error {
 	return db.Q().Exec(ctx, statement)
 }
 
-func startServer(env map[string]string) (*server, error) {
-	bin, err := kuraBinary()
-	if err != nil {
-		return nil, err
-	}
-	l, err := listen()
-	if err != nil {
-		return nil, err
-	}
-	addr := l.Addr().String()
-	l.Close()
-	dir, err := os.MkdirTemp(tempRoot, "data-")
-	if err != nil {
-		return nil, err
-	}
-
-	s := &server{url: "http://" + addr, dir: dir, log: &tailLog{}, exited: make(chan struct{})}
-	var db string
-	if db, s.drop, err = database(); err != nil {
-		return nil, err
-	}
-	s.cmd = exec.Command(bin, "serve")
-	s.cmd.Dir = dir
-	s.cmd.Stdout, s.cmd.Stderr = s.log, s.log
+func serverEnv(addr, baseURL, dir, db string, env map[string]string) []string {
 	settings := map[string]string{
 		"KURA_ADDR":                   addr,
 		"KURA_DATA_DIR":               filepath.Join(dir, "data"),
-		"KURA_BASE_URL":               s.url,
+		"KURA_BASE_URL":               baseURL,
 		"KURA_DATABASE_URL":           db,
 		"KURA_ALLOW_PRIVATE_WEBHOOKS": "true",
 		// Every client of the suite has an address of its own, because sign-in
@@ -219,14 +196,47 @@ func startServer(env map[string]string) (*server, error) {
 		settings[k] = v
 	}
 	// Settings of the person running the suite must not reach the server.
+	var out []string
 	for _, kv := range os.Environ() {
 		if !strings.HasPrefix(kv, "KURA_") {
-			s.cmd.Env = append(s.cmd.Env, kv)
+			out = append(out, kv)
 		}
 	}
 	for k, v := range settings {
-		s.cmd.Env = append(s.cmd.Env, k+"="+v)
+		out = append(out, k+"="+v)
 	}
+	return out
+}
+
+func startServer(env map[string]string) (*server, error) {
+	bin, err := kuraBinary()
+	if err != nil {
+		return nil, err
+	}
+	dir, err := os.MkdirTemp(tempRoot, "data-")
+	if err != nil {
+		return nil, err
+	}
+	db, drop, err := database()
+	if err != nil {
+		return nil, err
+	}
+	return startBinary(bin, dir, db, drop, env)
+}
+
+func startBinary(bin, dir, db string, drop func(), env map[string]string) (*server, error) {
+	l, err := listen()
+	if err != nil {
+		return nil, err
+	}
+	addr := l.Addr().String()
+	l.Close()
+
+	s := &server{url: "http://" + addr, dir: dir, log: &tailLog{}, exited: make(chan struct{}), drop: drop}
+	s.cmd = exec.Command(bin, "serve")
+	s.cmd.Dir = dir
+	s.cmd.Stdout, s.cmd.Stderr = s.log, s.log
+	s.cmd.Env = serverEnv(addr, s.url, dir, db, env)
 	if err := s.cmd.Start(); err != nil {
 		return nil, err
 	}

@@ -153,6 +153,75 @@ jobs:
           KURA_CONTRACT: ${{ matrix.database }}
           KURA_TEST_POSTGRES_URL: postgres://postgres@localhost:5432/postgres?sslmode=disable
 
+  old-release:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:18.7-alpine3.25@sha256:28d7b78a525431923d3d0131e6c35b0daea76c6f05d764fecfadc72f6203e607
+        env: *postgres-env
+        ports: *postgres-ports
+        options: *postgres-options
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: |
+            go.sum
+            test/contract/compat_test.go
+      - name: Download and verify the last release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          tag="$(gh release list --exclude-drafts --exclude-pre-releases --limit 100 \
+            --json tagName --jq '.[].tagName' \
+            | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' \
+            | sort -V | tail -n 1)"
+          if [ -z "$tag" ]; then
+            echo "::error::no published release found"
+            exit 1
+          fi
+          version="${tag#v}"
+          case "$(uname -m)" in
+            x86_64) arch=amd64 ;;
+            aarch64) arch=arm64 ;;
+            *) echo "::error::unsupported architecture $(uname -m)"; exit 1 ;;
+          esac
+          archive="kura_${version}_linux_${arch}.tar.gz"
+          dir="$RUNNER_TEMP/old-release"
+          mkdir -p "$dir"
+          echo "Testing against release $tag ($archive)"
+          gh release download "$tag" --dir "$dir" \
+            --pattern "$archive" \
+            --pattern SHA256SUMS \
+            --pattern SHA256SUMS.sig
+          go run ./internal/update/sign verify --compiled --version "$version" \
+            --sums "$dir/SHA256SUMS" --sig "$dir/SHA256SUMS.sig"
+          line="$(awk -v f="$archive" '$2 == f && NF == 2 { print }' "$dir/SHA256SUMS")"
+          if [ -z "$line" ] || [ "$(printf '%s\n' "$line" | wc -l)" -ne 1 ]; then
+            echo "::error::SHA256SUMS does not contain one entry for $archive"
+            exit 1
+          fi
+          (cd "$dir" && printf '%s\n' "$line" | sha256sum -c -)
+          tar -xzf "$dir/$archive" -C "$dir" kura
+          chmod +x "$dir/kura"
+          echo "KURA_CONTRACT_OLD_BINARY=$dir/kura" >> "$GITHUB_ENV"
+      - name: Build Kura from this commit
+        run: |
+          go build -trimpath -o "$RUNNER_TEMP/kura-new" ./cmd/kura
+          echo "KURA_CONTRACT_BINARY=$RUNNER_TEMP/kura-new" >> "$GITHUB_ENV"
+        env:
+          CGO_ENABLED: 0
+      - run: go test -count=1 -v -run '^TestOldRelease$' -timeout 10m ./test/contract
+        env:
+          KURA_CONTRACT: postgres
+          KURA_TEST_POSTGRES_URL: postgres://postgres@localhost:5432/postgres?sslmode=disable
+
   browser:
     needs: web
     runs-on: ubuntu-26.04
