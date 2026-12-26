@@ -86,6 +86,18 @@ export default defineConfig({
     },
   },
   server: {
+    // Vitest's fsModuleCache adds only the clean file path to safeModulePaths (without ?raw),
+    // so docs/ must be in fs.allow during tests or docs/api.md?raw can fail with Denied ID.
+    ...(process.env.VITEST
+      ? {
+          fs: {
+            allow: [
+              fileURLToPath(new URL(".", import.meta.url)),
+              fileURLToPath(new URL("../docs", import.meta.url)),
+            ],
+          },
+        }
+      : {}),
     proxy: {
       // The server checks Origin, so requests must look like they come from its own address.
       "/api": { target: server, ws: true, changeOrigin: true, headers: { origin: server } },
