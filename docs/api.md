@@ -2159,7 +2159,7 @@ follow the rules of this document and call the same services. `task_id` takes an
 | `stop_agent_job` | `task_id, workspace?` (external agent in `works_for_agents` or team ancestor) | write |
 | `answer_question` | `task_id?` or `question_id?`, `workspace?, answer, ask_back?, to_person?, to?` (owner's connected program or non-confined chat job, agent above on active job when `agents_answer=above`, or asker replying when `waits_for_asker`; 10 agent follow-ups max) | write |
 | `decide_plan` | `task_id?` or `question_id?`, `workspace?, decision: approve\|send_back\|pass_on, note?, to?` (owner's connected program or non-confined chat job even when `plan_person`; agent above on active job when `agents_plans=above` unless `plan_person`; `to` only with `pass_on`) | write |
-| `message_agent` | `to, task, text (<=4000), waits?` (marked comment + fenced input; above/below, or siblings when `agents_side=true`; replies to messages from a talk return to that talk; 20/h, 60/d per issue) | write |
+| `message_agent` | `to, task, text (<=4000), waits?` (marked comment + fenced input; above/below, or siblings when `agents_side=true`; runner agents can also reply to a connected program that wrote to them on that issue; replies to messages from a talk return to that talk; 20/h, 60/d per issue) | write |
 | `propose_agent` | `project, workspace?, role, program, model?, effort?, instructions?, reason?` (top team agent only, max 5 open) | write |
 | `order_builds` | `project, workspace?, task_ids: string[]` (top team agent only; project issues only) | write |
 | `get_file` | `file` (address or ID), `offset?` | read |
@@ -2208,7 +2208,7 @@ follow the rules of this document and call the same services. `task_id` takes an
   `search`, `list_task_comments` and `list_page_comments` take `limit` (default 50, at most 200) and `offset`. Comments include `total` when paged or cut,
   and all bounded list tools (`list_tasks`, `list_task_comments`, `list_page_comments`, `list_task_activity`, `list_activity`, `list_notifications`,
   `search`, `get_release`) add `cut` when more items exist with the `offset`, `before` or `list_tasks` call to fetch the rest.
-  `list_notifications` takes `kind`: assigned, mentioned, commented, status or due. An item of the kind `repository.moved`
+  `list_notifications` takes `kind`: `assigned`, `mentioned`, `commented`, `status`, `due`, `question.answered`, `question.corrected`, `question.plan_decided`, `question.asked_back`, `question.closed` or `agent.messaged`. Question entries carry `question_id`, `question_state`, `text`, and (when applicable) `closed_reason` or `approved`. For a non-job key when `kind` is omitted, `waiting` lists open questions and plans waiting for its owner with `id`, `kind`, `state`, `text`, `key`, `task_id`, `project_id`, `holds`, and `waits_for_asker`. An item of the kind `repository.moved`
   has the name and key of a project, and in `tasks` how many of its tasks pull requests moved at once.
 - `get_project` has `transitions` when the project does not allow every change of status, each
   `{from?, to, only?}` by name, `planned_releases`, `release_auto`, and while something is asked for
