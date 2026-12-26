@@ -16,6 +16,8 @@ export const loaded = (page: Page) =>
 type Json = Record<string, unknown>;
 export type Project = { id: string; key: string; name: string; space_id: string };
 
+let projects = 0;
+
 /** Calls /api/v1 with the session of the test. Throws when the server refuses. */
 export class Api {
   constructor(private request: APIRequestContext) {}
@@ -45,8 +47,12 @@ export class Api {
 
   /** An own project, so tests that run at the same time do not see each other's changes. */
   async createProject(settings: Json = {}): Promise<Project> {
-    const letter = () => String.fromCharCode(65 + Math.floor(Math.random() * 26));
-    const key = `T${Array.from({ length: 5 }, letter).join("")}`;
+    // Counted, not random: two tests of one run never get the same key.
+    const letters = (n: number, length: number) =>
+      Array.from({ length }, (_, i) =>
+        String.fromCharCode(65 + (Math.floor(n / 26 ** (length - 1 - i)) % 26)),
+      ).join("");
+    const key = `T${letters(test.info().workerIndex, 2)}${letters(projects++, 3)}`;
     const project = await this.post<Project>(`/workspaces/${await this.workspaceId()}/projects`, {
       name: `Test ${key}`,
       key,
