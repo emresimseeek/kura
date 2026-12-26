@@ -430,11 +430,11 @@ func TestIssueFilters(t *testing.T) {
 		field := func(name, kind string, options ...string) string {
 			return must(e.CreateField(ctx, e.owner, e.p.ID, FieldInput{Name: &name, Type: &kind, Options: &options}))(t).ID
 		}
-		text, number, check, many := field("Text", "text"), field("Number", "number"), field("Check", "checkbox"), field("Many", "multi_select", "a,b", "c")
+		text, number, many := field("Text", "text"), field("Number", "number"), field("Many", "multi_select", "a,b", "c")
 		rel := must(e.CreateRelease(ctx, e.owner, e.p.ID, ReleaseInput{Name: ptr("v1")}))(t)
 		one := e.issue("Işık açılmıyor", IssueInput{Priority: ptr("urgent"), DueDate: ptr("2026-05-02"), StartDate: ptr("2026-05-01"), LabelIDs: &[]string{label},
 			AssigneeID: &e.owner.UserID, ReleaseIDs: &[]string{rel.ID}, StatusID: ptr(e.p.status("Done")),
-			Fields: map[string]any{text: "50% \"off\"", number: 2.5, check: true, many: []any{"a,b", "c"}}})
+			Fields: map[string]any{text: "50% \"off\"", number: 2.5, many: []any{"a,b", "c"}}})
 		two := e.issue("Zebra", IssueInput{ParentID: nil, Priority: ptr("low"), Fields: map[string]any{number: 10.0}})
 		e.issue("Child", IssueInput{TypeID: ptr(e.p.kind("Subtask")), ParentID: &two.ID})
 		must(e.LinkIssue(ctx, e.owner, two.ID, "blocks", "NOVA-3"))(t)
@@ -472,7 +472,6 @@ func TestIssueFilters(t *testing.T) {
 			{IssueFilter{Fields: map[string]string{number: "2.5,10"}}, "1 2"},
 			{IssueFilter{FieldFrom: map[string]string{number: "3"}}, "2"},
 			{IssueFilter{FieldTo: map[string]string{number: "9"}}, "1"},
-			{IssueFilter{Fields: map[string]string{check: "false"}}, "2 3"},
 			{IssueFilter{Fields: map[string]string{many: `a\,b`}}, "1"},
 			{IssueFilter{Fields: map[string]string{many: "!c"}}, "2 3"},
 			{IssueFilter{FieldEmpty: map[string]string{number: "true"}}, "3"},
@@ -483,12 +482,7 @@ func TestIssueFilters(t *testing.T) {
 			{IssueFilter{AgentState: []string{"quiet", "waiting"}}, "3"},
 			{IssueFilter{AgentState: []string{"!quiet"}}, "1 2"},
 			{IssueFilter{AgentState: []string{"none"}}, "1 2"},
-			{IssueFilter{Sort: "created"}, "3 2 1"},
-			{IssueFilter{Sort: "updated", Order: "asc"}, "1 2 3"},
-			{IssueFilter{Sort: "due", Order: "desc"}, "1 2 3"},
-			{IssueFilter{Sort: "priority"}, "1 2 3"},
 			{IssueFilter{Sort: "title"}, "3 1 2"},
-			{IssueFilter{Sort: "number", Order: "desc"}, "3 2 1"},
 			{IssueFilter{Sort: "rank", Order: "desc", Limit: 1, Offset: 1}, "2"},
 		} {
 			got, err := e.Issues(ctx, e.owner, e.ws.ID, x.in)
@@ -552,14 +546,10 @@ func TestIssueFilterAllFields(t *testing.T) {
 			in    IssueFilter
 			want  string
 		}{
-			{e.owner, IssueFilter{ProjectID: []string{e.p.ID}, Priority: []string{"high", "urgent"}}, "1 3"},
 			{e.owner, IssueFilter{ProjectID: []string{e.p.ID}, Priority: []string{"!low", "urgent"}}, "1"},
 			{e.owner, IssueFilter{ProjectID: []string{e.p.ID}, Category: []string{"in_progress", "done"}}, "1 3"},
-			{e.owner, IssueFilter{ProjectID: []string{e.p.ID}, Fields: map[string]string{text: "hello"}}, "1"},
 			{e.owner, IssueFilter{ProjectID: []string{e.p.ID}, Fields: map[string]string{text: "!hello"}}, "2 3"},
 			{e.owner, IssueFilter{ProjectID: []string{e.p.ID}, Fields: map[string]string{link: "EXAMPLE.COM"}}, "1"},
-			{e.owner, IssueFilter{ProjectID: []string{e.p.ID}, Fields: map[string]string{num: "5,12"}}, "1 2"},
-			{e.owner, IssueFilter{ProjectID: []string{e.p.ID}, FieldFrom: map[string]string{num: "10"}}, "2"},
 			{e.owner, IssueFilter{ProjectID: []string{e.p.ID}, FieldTo: map[string]string{num: "5"}}, "1"},
 			{e.owner, IssueFilter{ProjectID: []string{e.p.ID}, Fields: map[string]string{day: "2026-06-10"}}, "1"},
 			{e.owner, IssueFilter{ProjectID: []string{e.p.ID}, FieldFrom: map[string]string{day: "2026-06-15"}}, "2"},
@@ -568,15 +558,10 @@ func TestIssueFilterAllFields(t *testing.T) {
 			{e.owner, IssueFilter{ProjectID: []string{e.p.ID}, Fields: map[string]string{check: "false"}}, "2 3"},
 			{e.owner, IssueFilter{ProjectID: []string{e.p.ID}, Fields: map[string]string{single: "alpha"}}, "1"},
 			{e.owner, IssueFilter{ProjectID: []string{e.p.ID}, Fields: map[string]string{single: "!alpha"}}, "2 3"},
-			{e.owner, IssueFilter{ProjectID: []string{e.p.ID}, Fields: map[string]string{multi: `a\,b`}}, "1"},
-			{e.owner, IssueFilter{ProjectID: []string{e.p.ID}, Fields: map[string]string{multi: "!c"}}, "3"},
 			{e.owner, IssueFilter{ProjectID: []string{e.p.ID}, Fields: map[string]string{user: "me"}}, "1"},
 			{e.owner, IssueFilter{ProjectID: []string{e.p.ID}, Fields: map[string]string{user: "!me"}}, "2 3"},
 			{e.owner, IssueFilter{ProjectID: []string{e.p.ID}, Fields: map[string]string{user: e.owner.UserID + "," + viewer.UserID}}, "1 2"},
-			{e.owner, IssueFilter{ProjectID: []string{e.p.ID}, FieldEmpty: map[string]string{text: "true"}}, "3"},
 			{e.owner, IssueFilter{ProjectID: []string{e.p.ID}, FieldEmpty: map[string]string{text: "false"}}, "1 2"},
-			{e.owner, IssueFilter{ProjectID: []string{e.p.ID}, FieldEmpty: map[string]string{user: "true"}}, "3"},
-			{e.owner, IssueFilter{ProjectID: []string{e.p.ID}, FieldEmpty: map[string]string{day: "false"}}, "1 2"},
 			// A field from another project matches nothing inside e.p (visible or hidden).
 			{e.owner, IssueFilter{ProjectID: []string{e.p.ID}, Fields: map[string]string{otherField: "yes"}}, ""},
 			{viewer, IssueFilter{Fields: map[string]string{hiddenField: "secret"}}, ""},

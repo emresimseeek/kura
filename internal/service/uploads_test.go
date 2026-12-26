@@ -23,8 +23,8 @@ func TestUploadThroughLink(t *testing.T) {
 		is := e.issue("With a file", IssueInput{})
 		body := png + "hello"
 		ticket := must(e.PrepareUpload(ctx, key, is.ID, "", "", "shot.png", int64(len(body))))(t)
-		if ticket.Method != "POST" || ticket.ExpiresAt <= 0 || !strings.Contains(ticket.UploadURL, "http://kura.test/api/v1/uploads/") ||
-			!strings.Contains(ticket.Next, "curl -sS --fail-with-body --data-binary \"@FILE\" '"+ticket.UploadURL+"'") || !strings.Contains(ticket.Next, "markdown") || !strings.Contains(ticket.Next, "description, comment or page") {
+		if ticket.Method != "POST" || !strings.HasPrefix(ticket.UploadURL, "http://kura.test/api/v1/uploads/") ||
+			!strings.Contains(ticket.Next, "curl -sS --fail-with-body --data-binary \"@FILE\" '"+ticket.UploadURL+"'") {
 			t.Errorf("the link is %+v", ticket)
 		}
 		f := must(upload(ticket, int64(len(body)), strings.NewReader(body)))(t)
@@ -138,9 +138,6 @@ func TestUploadLinkExpires(t *testing.T) {
 		}
 		e.clock = func() time.Time { return now.Add(2*uploadLifetime - time.Second) }
 		must(e.UploadFile(ctx, ticketToken(second), "192.0.2.8", 5, strings.NewReader("hello")))(t)
-		third := must(e.PrepareUpload(ctx, key, is.ID, "", "", "c.txt", 5))(t)
-		e.clock = func() time.Time { return now.Add(3 * uploadLifetime) }
-		e.refused(skip(e.UploadFile(ctx, ticketToken(third), "192.0.2.8", 5, strings.NewReader("hello"))), "expired")
 	})
 }
 

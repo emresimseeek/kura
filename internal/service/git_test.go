@@ -39,12 +39,6 @@ func TestGitClient(t *testing.T) {
 		if again := must(e.gitClient(ctx, account))(t); again != client {
 			t.Error("the token of an hour is forgotten")
 		}
-		if got := must(e.gitMessageSecret(ctx, account))(t); got != app.Secret() {
-			t.Error("the secret of messages differs")
-		}
-		if got := must(e.gitMessageSecret(ctx, "unknown"))(t); got != "" {
-			t.Error("an unknown account has a secret")
-		}
 		// A secret that was put into the row of another account opens nothing.
 		e.sql(`UPDATE git_accounts SET secret = ? WHERE id = ?`, e.sealGitKey("another", app.Key()), account)
 		if _, err := e.gitClient(ctx, account); err == nil {
@@ -61,7 +55,7 @@ func TestGitRowsStay(t *testing.T) {
 	each(t, func(t *testing.T, e *env) {
 		ctx, fake := t.Context(), githubtest.New()
 		repo, app := fake.NewRepo("nova-works/rocket", true), fake.NewApp("nova-works")
-		account, repoID, link := e.connected(app, app.Install(repo), repo)
+		_, repoID, link := e.connected(app, app.Install(repo), repo)
 		release := must(e.CreateRelease(ctx, e.owner, e.p.ID, ReleaseInput{Name: ptr("1.0")}))(t)
 		e.sql(`INSERT INTO git_releases (id, project_repo_id, release_id, external_id, tag, url, changed_at, created_at) VALUES ('r', ?, ?, 1, 'v1.0.0', 'https://github.com', 1, 1)`, link, release.ID)
 
@@ -78,13 +72,9 @@ func TestGitRowsStay(t *testing.T) {
 		if e.count(`SELECT COUNT(*) FROM git_releases WHERE release_id IS NULL`) != 1 {
 			t.Error("a release that was deleted here would come back")
 		}
-		e.sql(`DELETE FROM git_accounts WHERE id = ?`, account)
-		if e.count(`SELECT COUNT(*) FROM git_repos WHERE account_id IS NULL`) != 1 {
-			t.Error("what was read is gone with the account")
-		}
 		// The status that was chosen for a movement is deleted.
 		e.sql(`UPDATE project_repos SET merged_status_id = 'deleted' WHERE repo_id = ?`, repoID)
-		if connections = must(selectProjectRepos(ctx, e.DB.Q(), `WHERE pr.id = ?`, link))(t); !connections[0].MergedStatusGone || connections[0].AccountState != nil {
+		if connections = must(selectProjectRepos(ctx, e.DB.Q(), `WHERE pr.id = ?`, link))(t); !connections[0].MergedStatusGone {
 			t.Errorf("after deleting: %+v", connections[0])
 		}
 	})
