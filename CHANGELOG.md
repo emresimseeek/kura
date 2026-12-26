@@ -9,12 +9,24 @@ All notable changes are listed here. The format follows
 ### Added
 
 - Projects can now list repository addresses (`owner/name` or a URL on any host, up to 50 per project) under **Project settings → Code** without connecting GitHub, so wake hooks match folders of non-GitHub projects as well. **Connect a program** explains that folders without a listed repository are not woken and links to the setting.
+- New **Conversations** page (`/w/$slug/conversations`) brings questions, plans, and agent-to-agent messages together in one split view with **Waiting for you**, **Waiting for an answer**, and **Finished** tabs, project/person filters, cursor pagination, keyboard shortcuts (`J`/`K` and `1`–`4`), draft preservation, and live updates. Adds `GET /workspaces/{id}/conversations`, `GET /conversations/{id}`, and MCP tool `list_conversations`.
+
+### Changed
+
+- Search now returns each issue or page once (folding matching comments in with the winning comment's passage; `kind=comment` keeps at most one comment per issue or page), orders key/number hits first, then title matches (all words before some, then text-only), open before finished issues, newer first, and replaced pages last, bounds large queries (>5,000 matches) to the newest 200 readable matches plus up to 200 title matches so old titled items are not lost, and caps totals at `1000` / `1000+` (`X-Total-Count` header on REST, `total` on MCP, with `cut` shown only when another page exists).
 
 ### Fixed
 
 - Wake hooks now wake only sessions whose folder belongs to the entry's project (matching known host and full path, never falling back to another project's session). Entries without a matching open session wait unread until one opens, entries without a project wake nobody, and the same repository name on two hosts or nested groups no longer collides.
 - MCP waiting notices are now sent only after tool calls (never at connect) and include only entries of projects the session has used (or entries without a project), without holding untold items; stateless clients without a session ID scope only to the current call's project. `list_notifications` keeps returning everything with `project_id` on entries, and a busy project can no longer crowd out unread entries of a quiet project.
-- The wake hook now wakes only for actionable items created since the wake key was created (for asked-back questions, the newest text counts), skips comments, assignments to others, and non-actionable inbox events while still waking for assignments to the agent itself and `issue.review_needed`, merges multiple entries for the same issue into one (preferring question over plan over news), and pauses a woken hook session (including across restarts) until a later call arrives on the same connection.
+- The wake hook now wakes only for actionable items created since the wake key was created (for asked-back or passed-on questions and plans, the newest text or pass-on event counts), skips comments, assignments to others, and non-actionable inbox events while still waking for assignments to the agent itself and `issue.review_needed`, merges multiple entries for the same issue into one (preferring question over plan over news), and pauses a woken hook session (including across restarts) until a later call arrives on the same connection.
+- When Kura stops, open `/api/v1/runner/poll` and `/api/v1/wake/poll` requests
+  return at once without taking new work, so restarts no longer wait for
+  long-poll timeouts. Wake hooks also retry sooner (after 2 seconds) on a
+  transient connection error during a restart.
+- With little room, the owner of an agent is shortened before the name of the agent.
+- Searching by a bare number or `#number` (such as `213` or `#213`) or a key prefix (`21`, `#21`, `KUR-21`) now finds matching issues first in search and the command palette, with exact matches before up to 10 prefix matches, current numbers before former numbers of moved issues, the open project first in the palette (while keeping text hits scoped to it), and newer issues first, without duplicating issues in text hits below. One digit now triggers search in the command palette when it is a number, and board/list search matches exact numbers and keys.
+- **Connect a program** now detects when a program only has an active API key used over MCP: step 4 explains that a wake key needs a browser sign-in and points to step 2, and step 2 shows how to remove or replace the old `kura` entry (`claude mcp remove kura -s user`, `codex mcp remove kura`, or editing the config file for OpenCode and Antigravity) and disconnect the old key last after step 3 shows **Connected**. **Connected programs** now labels each own connection as **API key** or **Browser sign-in** with the day it was created, the wake connection selector includes the creation day, the disconnect dialog names the connection kind, and revoking or disconnecting a key used in the last 10 minutes warns that running sessions lose Kura until restarted.
 
 ## [2.3.0] - 2026-12-26
 

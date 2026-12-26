@@ -68,14 +68,15 @@ func TestProjectRepoAddresses(t *testing.T) {
 	t.Parallel()
 	w := getWorld(t)
 	o, mem, vw, nobody := w.callers[owner], w.callers[member], w.callers[viewer], w.callers[signedOut]
-	apiKey := w.callers[adminKey]
+	keyAdmin, keyNoDelete, keyRead, keyAgent := w.callers[adminKey], w.callers[noDeleteKey], w.callers[readKey], w.callers[agentKey]
 	path := "/projects/" + str(w.proj, "id") + "/repo-addresses"
 
-	// Unauthenticated, non-managers, and API keys are refused for writes.
+	// Unauthenticated, non-managers, read-only keys, and member-level agent keys are refused for writes.
 	nobody.send(t, "POST", path, obj{"address": "acme/app"}).refused(t, 401, "unauthenticated")
 	mem.send(t, "POST", path, obj{"address": "acme/app"}).refused(t, 403, "forbidden")
 	vw.send(t, "POST", path, obj{"address": "acme/app"}).refused(t, 403, "forbidden")
-	apiKey.send(t, "POST", path, obj{"address": "acme/app"}).refused(t, 403, "session_required")
+	keyRead.send(t, "POST", path, obj{"address": "acme/app"}).refused(t, 403, "forbidden")
+	keyAgent.send(t, "POST", path, obj{"address": "acme/app"}).refused(t, 403, "forbidden")
 	o.send(t, "POST", "/projects/"+unknownID+"/repo-addresses", obj{"address": "acme/app"}).refused(t, 404, "not_found")
 
 	// Invalid addresses are rejected with 422.
@@ -96,10 +97,17 @@ func TestProjectRepoAddresses(t *testing.T) {
 		t.Fatalf("unexpected repo addresses list: %+v", list)
 	}
 
-	// Non-managers and API keys cannot delete.
+	// API key with manage level and write scope can add; deleting also requires delete scope.
+	keyCreated := keyNoDelete.object(t, "POST", path, obj{"address": "acme/key-added"}, "ProjectRepoAddress")
+	keyAddrID := str(keyCreated, "id")
+	keyNoDelete.send(t, "DELETE", path+"/"+keyAddrID, nil).refused(t, 403, "forbidden")
+	keyRead.send(t, "DELETE", path+"/"+keyAddrID, nil).refused(t, 403, "forbidden")
+	keyAgent.send(t, "DELETE", path+"/"+keyAddrID, nil).refused(t, 403, "forbidden")
+	keyAdmin.send(t, "DELETE", path+"/"+keyAddrID, nil).want(t, 204)
+
+	// Non-managers cannot delete.
 	nobody.send(t, "DELETE", path+"/"+addrID, nil).refused(t, 401, "unauthenticated")
 	mem.send(t, "DELETE", path+"/"+addrID, nil).refused(t, 403, "forbidden")
-	apiKey.send(t, "DELETE", path+"/"+addrID, nil).refused(t, 403, "session_required")
 
 	// Manager deletes cleanly; deleting again is 404.
 	o.send(t, "DELETE", path+"/"+addrID, nil).want(t, 204)

@@ -6,7 +6,12 @@ import type {
   SearchKind,
 } from "./types";
 
-type SearchQuery = { q: string; project_id?: string; kind?: SearchKind };
+type SearchQuery = {
+  q: string;
+  project_id?: string;
+  prefer_project_id?: string;
+  kind?: SearchKind;
+};
 type AuditQuery = { action?: string; actor_id?: string; target_type?: string; target_id?: string };
 
 /**
@@ -104,6 +109,13 @@ export const keys = {
   incomplete: (workspaceId: string) => ["workspace", workspaceId, "standards", "incomplete"],
   home: (workspaceId: string) => ["workspace", workspaceId, "home"],
   needsYou: (workspaceId: string) => ["workspace", workspaceId, "needs-you"],
+  conversations: (workspaceId: string) => ["workspace", workspaceId, "conversations"],
+  conversationList: (
+    workspaceId: string,
+    query: { tab: string; project_id?: string; with?: string },
+  ) => ["workspace", workspaceId, "conversations", "list", query],
+  conversationCount: (workspaceId: string) => ["workspace", workspaceId, "conversations", "count"],
+  conversationMessages: (id: string) => ["conversation-messages", id],
   gitAccounts: (workspaceId: string) => ["workspace", workspaceId, "git-accounts"],
   gitRepoChoices: (workspaceId: string, accountId: string) => [
     "workspace",

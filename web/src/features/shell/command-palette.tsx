@@ -12,6 +12,7 @@ import {
   ListTodo,
   LogOut,
   MessageSquare,
+  MessagesSquare,
   Search,
   Settings,
   SquareCheck,
@@ -92,6 +93,8 @@ export function CommandPalette({ open, onOpenChange, onNewIssue }: CommandPalett
 }
 
 const resultIcons = { issue: SquareCheck, page: FileText, comment: MessageSquare };
+const isIssueNumber = (value: string) => /^#?\d+$/.test(value);
+const canSearch = (value: string) => value.length >= 2 || isIssueNumber(value);
 
 interface PaletteContentProps {
   onClose: () => void;
@@ -123,14 +126,20 @@ function PaletteContent({ onClose, onCloseThen, onNewIssue }: PaletteContentProp
   const canUndo = useCanUndo();
   const params = { slug: workspace.slug };
 
-  // Starts in the open project. The last entry looks in the whole workspace.
-  const results = useSearchResults(workspace.id, { q: query, project_id: current?.id }, 2);
-  const hits = (query.length >= 2 && results.data?.slice(0, 8)) || [];
+  const searchable = canSearch(query);
+  // Searches the open project first for numbers and keys while keeping text hits in it.
+  // The last entry looks in the whole workspace.
+  const results = useSearchResults(
+    workspace.id,
+    { q: query, project_id: current?.id, prefer_project_id: current?.id },
+    isIssueNumber(query) ? 1 : 2,
+  );
+  const hits = (searchable && results.data?.slice(0, 8)) || [];
   const hitValue = (hit: SearchResult) => `result-${hit.kind}-${hit.id}`;
   const hitValues = hits.map(hitValue);
   // The best match is selected, also when it comes late, until something else is chosen.
   const [chosen, setChosen] = useState("");
-  const best = query.length >= 2 ? (hitValues[0] ?? "all-results") : "";
+  const best = searchable ? (hitValues[0] ?? "all-results") : "";
   const isGone = chosen === "" || (chosen.startsWith("result-") && !hitValues.includes(chosen));
   const selected = isGone ? best : chosen;
 
@@ -174,8 +183,8 @@ function PaletteContent({ onClose, onCloseThen, onNewIssue }: PaletteContentProp
         aria-label={t("common.palette.placeholder")}
       />
       <CommandList className="max-h-96">
-        {text.trim().length < 2 && <CommandEmpty>{t("common.noResults")}</CommandEmpty>}
-        {query.length >= 2 && (
+        {!canSearch(typed) && <CommandEmpty>{t("common.noResults")}</CommandEmpty>}
+        {searchable && (
           <CommandGroup heading={t("common.palette.results")} forceMount>
             {results.isError && (
               <p role="alert" className="px-2 py-1.5 text-destructive">
@@ -323,6 +332,12 @@ function PaletteContent({ onClose, onCloseThen, onNewIssue }: PaletteContentProp
             <Hand aria-hidden="true" />,
             () => void navigate({ to: "/w/$slug/needs-you", params }),
             "goNeedsYou",
+          )}
+          {item(
+            t("common.nav.conversations"),
+            <MessagesSquare aria-hidden="true" />,
+            () => void navigate({ to: "/w/$slug/conversations", params }),
+            "goConversations",
           )}
           {item(
             t("common.nav.myIssues"),

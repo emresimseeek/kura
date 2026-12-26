@@ -223,6 +223,9 @@ type looseQuestion struct {
 	IssueTitle *string `db:"issue_title"`
 }
 
+// looseQuestionWhere is the shared predicate for non-holding open questions waiting for a person.
+const looseQuestionWhere = `x.state = 'open' AND NOT x.holds AND p.archived_at IS NULL AND (i.id IS NULL OR (i.resolved_at IS NULL AND i.archived_at IS NULL AND i.deleted_at IS NULL)) AND ` + levelSQL + ` > 1 AND CASE WHEN x.waits_for_asker THEN ` + askerOwnerSQL + ` ELSE x.to_user END = ?`
+
 // looseQuestions finds the open questions that hold no issue and wait for userID, the
 // longest waiting first. It goes from the side that a question waits for, like needsCaller.
 func looseQuestions(ctx context.Context, q *store.Q, userID string, visible []string) ([]looseQuestion, error) {
@@ -230,11 +233,8 @@ func looseQuestions(ctx context.Context, q *store.Q, userID string, visible []st
 		return nil, nil
 	}
 	f := filter{args: []any{userID}}
-	f.add("x.state = 'open' AND NOT x.holds AND p.archived_at IS NULL")
-	f.add("i.id IS NULL OR (i.resolved_at IS NULL AND i.archived_at IS NULL AND i.deleted_at IS NULL)")
 	f.in("p.id", visible)
-	f.add(levelSQL + " > 1")
-	f.add("CASE WHEN x.waits_for_asker THEN "+askerOwnerSQL+" ELSE x.to_user END = ?", userID)
+	f.add(looseQuestionWhere, userID)
 	var out []looseQuestion
 	return out, q.Select(ctx, &out, `SELECT x.id, p.id AS project_id, p.key || '-' || i.number AS issue_key, i.title AS issue_title
 		FROM questions x LEFT JOIN issues i ON i.id = x.issue_id

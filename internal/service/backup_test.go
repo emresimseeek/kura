@@ -88,6 +88,7 @@ func (e *env) fill() {
 	errSource, issueTpl, questionRow := store.NewID(), store.NewID(), store.NewID()
 	// This row comes before that of the agent that it belongs to.
 	e.sql(`INSERT INTO users (id, kind, owner_id, program_of, name, created_at, updated_at) VALUES ('0tool', 'agent', ?, ?, 'Tool', 1, 1)`, e.owner.UserID, bot.UserID)
+	convA, convB := orderedPair("0tool", bot.UserID)
 	for _, x := range []struct {
 		table, columns string
 		values         []any
@@ -164,6 +165,7 @@ func (e *env) fill() {
 		{"mailbox_items", "user_id, item, session, held_until, woken_at", []any{e.owner.UserID, questionRow + ":1", "sess-1", now + 60_000, now}},
 		{"wake_keys", "id, connection_id, prefix, key_hash, last_used_at, created_at", []any{store.NewID(), oauthKey, "kura_wk_ab", "wake-hash", now, now}},
 		{"wake_sessions", "connection_id, session_id, repo, last_active_at", []any{oauthKey, "sess-1", "nova-works/rocket", now}},
+		{"agent_conversations", "issue_id, agent_a, agent_b, project_id, last_comment_id, last_from_id, last_to_id, last_at, waits_since", []any{first.ID, convA, convB, e.p.ID, question.ID, bot.UserID, "0tool", now, now}},
 	} {
 		if x.table == "team_nodes" || x.table == "brain_pages" || e.count(`SELECT COUNT(*) FROM `+x.table) == 0 {
 			e.ok(e.DB.Q().Insert(ctx, x.table, x.columns, x.values...))

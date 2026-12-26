@@ -59,12 +59,10 @@ func (s *Service) ListProjectRepoAddresses(ctx context.Context, a Actor, project
 }
 
 // AddProjectRepoAddress adds a normalized repository address to a project.
-// Requires manage rights in a browser session. Credentials in URLs are stripped before storage or logging.
+// Requires manage rights (API keys need manage level and write scope).
+// Credentials in URLs are stripped before storage or logging.
 func (s *Service) AddProjectRepoAddress(ctx context.Context, a Actor, projectID string, in ProjectRepoAddressInput) (ProjectRepoAddress, error) {
 	var out ProjectRepoAddress
-	if err := a.Person(); err != nil {
-		return out, err
-	}
 	addr, err := parseProjectRepoAddress(in.Address)
 	if err != nil {
 		return out, err
@@ -74,8 +72,16 @@ func (s *Service) AddProjectRepoAddress(ctx context.Context, a Actor, projectID 
 		if err := lockProject(ctx, q, projectID); err != nil {
 			return err
 		}
-		if _, err := s.project(ctx, q, a, projectID, canManage); err != nil {
+		need := canManage
+		if a.KeyID != "" {
+			need = canWrite
+		}
+		acc, err := s.project(ctx, q, a, projectID, need)
+		if err != nil {
 			return err
+		}
+		if acc.Level < canManage {
+			return errForbidden
 		}
 		var count int64
 		if err := q.Get(ctx, &count, `SELECT COUNT(*) FROM project_repo_addresses WHERE project_id = ?`, projectID); err != nil {
@@ -105,16 +111,24 @@ func (s *Service) AddProjectRepoAddress(ctx context.Context, a Actor, projectID 
 }
 
 // DeleteProjectRepoAddress removes a configured repository address from a project.
-// Requires manage rights in a browser session.
+// Requires manage rights (API keys need manage level, write scope, and delete scope).
 func (s *Service) DeleteProjectRepoAddress(ctx context.Context, a Actor, projectID, addressID string) error {
-	if err := a.Person(); err != nil {
-		return err
-	}
 	return s.DB.Tx(ctx, func(q *store.Q) error {
 		if err := lockProject(ctx, q, projectID); err != nil {
 			return err
 		}
-		if _, err := s.project(ctx, q, a, projectID, canManage); err != nil {
+		need := canManage
+		if a.KeyID != "" {
+			need = canWrite
+		}
+		acc, err := s.project(ctx, q, a, projectID, need)
+		if err != nil {
+			return err
+		}
+		if acc.Level < canManage {
+			return errForbidden
+		}
+		if err := a.mayDelete(); err != nil {
 			return err
 		}
 		var addr string

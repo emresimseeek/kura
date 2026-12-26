@@ -1,10 +1,12 @@
 package service
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/emresimseeek/kura/internal/live"
@@ -235,9 +237,10 @@ func (s *Service) DeleteFilter(ctx context.Context, a Actor, id string) error {
 // Search
 
 type SearchInput struct {
-	Q         string `query:"q"`
-	ProjectID string `query:"project_id"`
-	Kind      string `query:"kind" enum:"issue,page,comment"`
+	Q               string `query:"q"`
+	ProjectID       string `query:"project_id"`
+	PreferProjectID string `query:"prefer_project_id"`
+	Kind            string `query:"kind" enum:"issue,page,comment"`
 }
 
 type SearchHit struct {
@@ -249,6 +252,10 @@ type SearchHit struct {
 	PageID    *string `db:"page_id" json:"page_id,omitempty"`
 	ProjectID *string `db:"project_id" json:"project_id,omitempty"`
 	StatusID  *string `db:"status_id" json:"status_id,omitempty"`
+	// MatchKind and MatchID identify the indexed document whose body gives Passage
+	// (which differs from Kind and ID when a comment folds into its issue or page).
+	MatchKind string `db:"match_kind" json:"-"`
+	MatchID   string `db:"match_id" json:"-"`
 	// TitleParts is the title in pieces, when words of the search stand in it.
 	TitleParts []TextPart `db:"-" json:"title_parts,omitempty"`
 	// Passage is the sentence of the text that was found.
@@ -260,19 +267,165 @@ type SearchHit struct {
 }
 
 type SearchList struct {
-	Items   []SearchHit `json:"items"`
-	Total   int         `json:"total"`
-	HasMore bool        `json:"has_more"`
+	Items []SearchHit `json:"items"`
+	Total int         `json:"total"`
+	// TotalMore is true when more than 1000 results match ("1000+").
+	TotalMore bool `json:"total_more,omitempty"`
+	HasMore   bool `json:"has_more"`
 }
 
-const maxHits = 50
+// TotalText formats Total as a decimal string, or "1000+" when capped.
+func (l SearchList) TotalText() string {
+	if l.TotalMore {
+		return "1000+"
+	}
+	return strconv.Itoa(l.Total)
+}
+
+const (
+	maxHits          = 50
+	maxPrefixHits    = 10
+	searchFastLimit  = 5000
+	searchWalkLimit  = 200
+	searchTotalLimit = 1000
+	searchCountScan  = 5000
+)
+
+// searchDateExpr orders matching documents newest-first by last text change.
+// Switched to search_documents.sort_at / rowid once the index migration lands.
+const searchDateExpr = `COALESCE(i.updated_at, pg.updated_at, cm.edited_at, cm.created_at)`
+
+type searchCandidate struct {
+	SearchHit
+	IsReplaced int   `db:"is_replaced"`
+	TitleRank  int   `db:"title_rank"`
+	IsDone     int   `db:"is_done"`
+	SortAt     int64 `db:"sort_at"`
+}
+
+func setSearchTotal(res *SearchList, total int) {
+	if total > searchTotalLimit {
+		res.Total, res.TotalMore = searchTotalLimit, true
+		return
+	}
+	res.Total, res.TotalMore = total, false
+}
+
+// titleRankSQL ranks documents matching all query words in their title (0)
+// before partial title matches (1) and text-only or comment matches (2).
+func titleRankSQL(words []string) (string, []any) {
+	if len(words) == 0 {
+		return "1", nil
+	}
+	parts := make([]string, len(words))
+	args := make([]any, len(words))
+	for i, w := range words {
+		parts[i] = `(' ' || d.title || ' ') LIKE ?`
+		args[i] = "% " + w + "%"
+	}
+	if len(words) == 1 {
+		return `CASE WHEN d.kind <> 'comment' AND ` + parts[0] + ` THEN 0 ELSE 1 END`, args
+	}
+	allCond := "(" + strings.Join(parts, " AND ") + ")"
+	anyCond := "(" + strings.Join(parts, " OR ") + ")"
+	return `CASE WHEN d.kind <> 'comment' AND ` + allCond + ` THEN 0 WHEN d.kind <> 'comment' AND ` + anyCond + ` THEN 1 ELSE 2 END`,
+		slices.Concat(args, args)
+}
+
+func compareWithinTarget(a, b searchCandidate) int {
+	return cmp.Or(
+		cmp.Compare(a.TitleRank, b.TitleRank),
+		cmp.Compare(a.IsDone, b.IsDone),
+		cmp.Compare(b.SortAt, a.SortAt),
+		cmp.Compare(b.MatchID, a.MatchID),
+	)
+}
+
+func compareSearchCandidates(a, b searchCandidate) int {
+	return cmp.Or(
+		cmp.Compare(a.IsReplaced, b.IsReplaced),
+		cmp.Compare(a.TitleRank, b.TitleRank),
+		cmp.Compare(a.IsDone, b.IsDone),
+		cmp.Compare(b.SortAt, a.SortAt),
+		cmp.Compare(b.ID, a.ID),
+	)
+}
+
+func dedupCandidates(groups ...[]searchCandidate) []searchCandidate {
+	byTarget := make(map[string]searchCandidate)
+	for _, g := range groups {
+		for _, c := range g {
+			var targetKey string
+			switch {
+			case c.IssueID != nil:
+				targetKey = "issue:" + *c.IssueID
+			case c.PageID != nil:
+				targetKey = "page:" + *c.PageID
+			default:
+				targetKey = c.Kind + ":" + c.ID
+			}
+			if prev, ok := byTarget[targetKey]; !ok || compareWithinTarget(c, prev) < 0 {
+				byTarget[targetKey] = c
+			}
+		}
+	}
+	out := slices.Collect(maps.Values(byTarget))
+	slices.SortFunc(out, compareSearchCandidates)
+	return out
+}
+
+func countDistinctTargets(ctx context.Context, q *store.Q, rightJoins, join, match string, matchArg any, userID string, scope filter, limit int, streamFirst bool) (int, error) {
+	if limit <= 0 {
+		return 0, nil
+	}
+	baseArgs := slices.Concat([]any{userID, matchArg}, scope.args)
+	if streamFirst {
+		seen := make(map[string]struct{}, min(limit, 256))
+		rowsRead := 0
+		query := `SELECT d.issue_id, d.page_id FROM search_documents d ` + rightJoins + ` ` + join + `
+			WHERE ` + match + ` AND (` + scope.String() + `) LIMIT ?`
+		err := q.ScanRows(ctx, query, func(scan func(dest ...any) error) (bool, error) {
+			rowsRead++
+			var issueID, pageID *string
+			if err := scan(&issueID, &pageID); err != nil {
+				return false, err
+			}
+			if issueID != nil {
+				seen["i:"+*issueID] = struct{}{}
+			} else if pageID != nil {
+				seen["p:"+*pageID] = struct{}{}
+			}
+			return len(seen) < limit, nil
+		}, append(slices.Clone(baseArgs), searchCountScan)...)
+		if err != nil {
+			return 0, err
+		}
+		if len(seen) >= limit || rowsRead < searchCountScan {
+			return len(seen), nil
+		}
+	}
+	var total int
+	query := `SELECT COUNT(*) FROM (
+		SELECT 1 FROM search_documents d ` + rightJoins + ` ` + join + `
+		WHERE ` + match + ` AND (` + scope.String() + `)
+		GROUP BY d.issue_id, d.page_id
+		LIMIT ?
+	) counted`
+	if err := q.Get(ctx, &total, query, append(slices.Clone(baseArgs), limit)...); err != nil {
+		return 0, err
+	}
+	return total, nil
+}
 
 // draftVisible hides drafts of pages pg from people who cannot edit the wiki.
 const draftVisible = `pg.state = 'published' OR ` + levelSQL + ` >= 2`
 
 // Search finds issues, pages and comments the caller can read, by the words
-// they start with. An issue whose key is the query comes first. With a project,
-// only that project and its wiki are searched.
+// they start with. Issues whose key or number matches come first, followed by
+// up to 10 issues whose number begins with the digits. With project_id alone,
+// only that project and its wiki are searched; prefer_project_id puts that
+// project first and includes other readable non-archived projects for numbers
+// and keys while keeping text hits limited to project_id.
 func (s *Service) Search(ctx context.Context, a Actor, workspaceID string, in SearchInput) ([]SearchHit, error) {
 	list, err := s.searchPage(ctx, a, workspaceID, in, maxHits, 0, false)
 	return list.Items, err
@@ -281,6 +434,113 @@ func (s *Service) Search(ctx context.Context, a Actor, workspaceID string, in Se
 // SearchPage is Search with limit, offset and Total. HasMore is true when another hit follows.
 func (s *Service) SearchPage(ctx context.Context, a Actor, workspaceID string, in SearchInput, limit, offset int) (SearchList, error) {
 	return s.searchPage(ctx, a, workspaceID, in, limit, offset, true)
+}
+
+func (s *Service) searchByNumber(ctx context.Context, q *store.Q, a Actor, workspaceID string, visible, readable []string, preferProjectID, raw string) ([]SearchHit, error) {
+	project, number, ok := parseSearchKey(raw)
+	if !ok || len(visible) == 0 {
+		return nil, nil
+	}
+	matchProjects := visible
+	if project != "" {
+		// Resolve a typed key across all projects the caller may read (including
+		// archived ones) so former keys of moved issues still work; visible still
+		// restricts which project the returned issue lives in now.
+		var current, former filter
+		current.in("id", readable)
+		current.add("key = ?", project)
+		former.in("project_id", readable)
+		former.add("workspace_id = ? AND key = ?", workspaceID, project)
+		matchProjects = nil
+		if err := q.Select(ctx, &matchProjects, `SELECT id FROM projects WHERE `+current.String()+`
+			UNION SELECT project_id FROM project_keys WHERE `+former.String(), append(current.args, former.args...)...); err != nil {
+			return nil, err
+		}
+		if len(matchProjects) == 0 {
+			return nil, nil
+		}
+	}
+	exact, err := s.issuesMatchingRanges(ctx, q, a, visible, matchProjects, preferProjectID, [][2]int64{{number, number}}, nil, 0)
+	if err != nil {
+		return nil, err
+	}
+	exclude := make([]string, len(exact))
+	for i, h := range exact {
+		exclude[i] = h.ID
+	}
+	var prefix []SearchHit
+	if ranges := numberPrefixRanges(number); len(ranges) > 0 {
+		prefix, err = s.issuesMatchingRanges(ctx, q, a, visible, matchProjects, preferProjectID, ranges, exclude, maxPrefixHits)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return append(exact, prefix...), nil
+}
+
+func (s *Service) issuesMatchingRanges(ctx context.Context, q *store.Q, a Actor, visible, matchProjects []string, preferProjectID string, ranges [][2]int64, exclude []string, cap int) ([]SearchHit, error) {
+	addRangeCond := func(f *filter) {
+		if len(ranges) == 1 && ranges[0][0] == ranges[0][1] {
+			f.add("number = ?", ranges[0][0])
+			return
+		}
+		parts := make([]string, len(ranges))
+		args := make([]any, 0, len(ranges)*2)
+		for i, r := range ranges {
+			parts[i] = "(number >= ? AND number <= ?)"
+			args = append(args, r[0], r[1])
+		}
+		f.add(strings.Join(parts, " OR "), args...)
+	}
+	var m1, m2 filter
+	m1.in("project_id", matchProjects)
+	addRangeCond(&m1)
+	m2.in("project_id", matchProjects)
+	addRangeCond(&m2)
+
+	var outer filter
+	outer.add("i.deleted_at IS NULL")
+	outer.in("i.project_id", visible)
+	if err := s.outsideIssueFilter(ctx, q, a, &outer, "i.id"); err != nil {
+		return nil, err
+	}
+	if len(exclude) > 0 {
+		var notIn filter
+		notIn.in("i.id", exclude)
+		outer.add("NOT ("+notIn.String()+")", notIn.args...)
+	}
+	args := slices.Concat(m1.args, m2.args, outer.args)
+	order := "m.former, i.created_at DESC, i.id DESC"
+	if preferProjectID != "" {
+		order = "m.former, CASE WHEN i.project_id = ? THEN 0 ELSE 1 END, i.created_at DESC, i.id DESC"
+		args = append(args, preferProjectID)
+	}
+	limitSQL := ""
+	if cap > 0 {
+		limitSQL = " LIMIT ?"
+		args = append(args, cap)
+	}
+	var hits []SearchHit
+	if err := q.Select(ctx, &hits, `SELECT i.id, i.title,
+		p.key || '-' || i.number AS key, i.id AS issue_id, i.project_id, i.status_id
+		FROM issues i
+		JOIN projects p ON p.id = i.project_id
+		JOIN (
+			SELECT id, MIN(former) AS former FROM (
+				SELECT id, 0 AS former FROM issues WHERE `+m1.String()+`
+				UNION ALL
+				SELECT issue_id AS id, 1 AS former FROM issue_keys WHERE `+m2.String()+`
+			) matched
+			GROUP BY id
+		) m ON m.id = i.id
+		WHERE `+outer.String()+`
+		ORDER BY `+order+limitSQL, args...); err != nil {
+		return nil, err
+	}
+	for i := range hits {
+		hits[i].Kind = "issue"
+	}
+	return hits, nil
 }
 
 func (s *Service) searchPage(ctx context.Context, a Actor, workspaceID string, in SearchInput, limit, offset int, wantTotal bool) (SearchList, error) {
@@ -297,129 +557,249 @@ func (s *Service) searchPage(ctx context.Context, a Actor, workspaceID string, i
 	if err != nil {
 		return res, err
 	}
-	if in.ProjectID != "" {
-		if !slices.Contains(visible, in.ProjectID) {
-			return res, errNotFound
-		}
-		visible = []string{in.ProjectID}
-	} else {
-		var archived []string
+	if in.ProjectID != "" && !slices.Contains(visible, in.ProjectID) {
+		return res, errNotFound
+	}
+	if in.PreferProjectID != "" && !slices.Contains(visible, in.PreferProjectID) {
+		return res, errNotFound
+	}
+	var archived []string
+	if in.ProjectID == "" || in.PreferProjectID != "" {
 		if err := q.Select(ctx, &archived, `SELECT id FROM projects WHERE workspace_id = ? AND archived_at IS NOT NULL`, workspaceID); err != nil {
 			return res, err
 		}
-		visible = slices.DeleteFunc(visible, func(id string) bool { return slices.Contains(archived, id) })
+	}
+	nonArchived := slices.DeleteFunc(slices.Clone(visible), func(id string) bool { return slices.Contains(archived, id) })
+	textVisible := nonArchived
+	if in.ProjectID != "" {
+		textVisible = []string{in.ProjectID}
+	}
+	keyVisible := textVisible
+	if in.PreferProjectID != "" {
+		keyVisible = nonArchived
+		if in.ProjectID != "" && !slices.Contains(keyVisible, in.ProjectID) {
+			keyVisible = append(keyVisible, in.ProjectID)
+		}
+	}
+
+	var keyHits []SearchHit
+	var keyIDs []string
+	if in.Kind == "" || in.Kind == "issue" {
+		keyHits, err = s.searchByNumber(ctx, q, a, workspaceID, keyVisible, visible, in.PreferProjectID, in.Q)
+		if err != nil {
+			return res, err
+		}
+		if len(keyHits) > 0 {
+			keyIDs = make([]string, len(keyHits))
+			for i, h := range keyHits {
+				keyIDs[i] = h.ID
+			}
+		}
 	}
 
 	out := []SearchHit{}
-	keyID := ""
-	if _, _, ok := splitKey(in.Q); ok && (in.Kind == "" || in.Kind == "issue") {
-		id, err := s.issueID(ctx, q, a, workspaceID, in.Q)
-		if err != nil {
-			if status, _, _ := StatusOf(err); status >= 500 {
-				return res, err
-			}
+	if offset < len(keyHits) {
+		out = append(out, keyHits[offset:min(len(keyHits), offset+limit)]...)
+	}
+	byKey := len(out)
+	keyMore := offset+byKey < len(keyHits)
+
+	join, match, _, arg, ok := q.SearchClause(in.Q)
+	if !ok {
+		res.Items = out
+		setSearchTotal(&res, len(keyHits))
+		res.HasMore = keyMore
+		return res, nil
+	}
+
+	var kindCond string
+	switch in.Kind {
+	case "issue":
+		kindCond = "d.issue_id IS NOT NULL"
+	case "page":
+		kindCond = "d.page_id IS NOT NULL"
+	case "comment":
+		kindCond = "d.kind = 'comment'"
+	}
+	buildScope := func(includeRights bool) (filter, error) {
+		var f filter
+		f.add("d.workspace_id = ?", workspaceID)
+		if kindCond != "" {
+			f.add(kindCond)
+		}
+		if len(keyIDs) > 0 && in.Kind != "comment" {
+			var notKey filter
+			notKey.in("d.issue_id", keyIDs)
+			f.add("NOT (d.issue_id IS NOT NULL AND "+notKey.String()+")", notKey.args...)
+		}
+		if !includeRights {
+			return f, nil
+		}
+		// The project is read from the issue or page itself, which may have moved
+		// since it was indexed.
+		var issues filter
+		issues.in("i.project_id", textVisible)
+		if err := s.outsideIssueFilter(ctx, q, a, &issues, "i.id"); err != nil {
+			return filter{}, err
+		}
+		var pages filter
+		pages.add("pg.deleted_at IS NULL")
+		pages.add(pageVisible)
+		if in.ProjectID != "" || a.limited() {
+			pages.in("sp.project_id", textVisible)
 		} else {
-			issues, err := s.visibleIssues(ctx, q, a, []string{id})
-			if err != nil {
-				return res, err
-			}
-			for _, is := range issues {
-				if slices.Contains(visible, is.ProjectID) {
-					keyID = is.ID
-					if offset == 0 {
-						out = append(out, SearchHit{Kind: "issue", ID: is.ID, Title: is.Title, Key: is.Key, IssueID: &is.ID,
-							ProjectID: &is.ProjectID, StatusID: &is.StatusID})
-					}
+			var shared filter
+			shared.in("sp.project_id", textVisible)
+			pages.add("sp.project_id IS NULL OR "+shared.String(), shared.args...)
+		}
+		if err := s.outsidePageFilter(ctx, q, a, &pages, "pg.id"); err != nil {
+			return filter{}, err
+		}
+		f.add("((i.id IS NOT NULL AND i.deleted_at IS NULL AND "+issues.String()+") OR (pg.id IS NOT NULL AND "+pages.String()+"))",
+			append(issues.args, pages.args...)...)
+		return f, nil
+	}
+
+	probeScope, err := buildScope(false)
+	if err != nil {
+		return res, err
+	}
+	// Decide between ranking all matches and walking newest+titles without
+	// evaluating caller rights, since nobody sees this probe count.
+	var probeCount int
+	if err := q.Get(ctx, &probeCount, `SELECT COUNT(*) FROM (
+		SELECT 1 FROM search_documents d `+join+`
+		WHERE `+match+` AND (`+probeScope.String()+`)
+		LIMIT ?
+	) probe`, slices.Concat([]any{arg}, probeScope.args, []any{searchFastLimit + 1})...); err != nil {
+		return res, err
+	}
+	fastPath := probeCount <= searchFastLimit
+
+	scope, err := buildScope(true)
+	if err != nil {
+		return res, err
+	}
+	// Placing rightJoins before join keeps the placeholder order identical on
+	// SQLite (match in WHERE) and PostgreSQL (tsquery in CROSS JOIN).
+	const rightJoins = `LEFT JOIN issues i ON i.id = d.issue_id
+		LEFT JOIN pages pg ON pg.id = d.page_id
+		LEFT JOIN spaces sp ON sp.id = pg.space_id
+		LEFT JOIN projects p ON p.id = sp.project_id
+		LEFT JOIN workspace_members wm ON wm.workspace_id = sp.workspace_id AND wm.user_id = ?`
+	const candidateJoins = rightJoins + `
+		LEFT JOIN statuses st ON st.id = i.status_id
+		LEFT JOIN projects ip ON ip.id = i.project_id
+		LEFT JOIN comments cm ON d.kind = 'comment' AND cm.id = d.id`
+
+	words := store.SearchWords(in.Q)
+	titleExpr, titleArgs := titleRankSQL(words)
+	kindExpr := `CASE WHEN d.issue_id IS NOT NULL THEN 'issue' ELSE 'page' END AS kind, COALESCE(d.issue_id, d.page_id) AS id`
+	if in.Kind == "comment" {
+		kindExpr = `d.kind AS kind, d.id AS id`
+	}
+	selectCols := kindExpr + `,
+		COALESCE(i.title, pg.title) AS title,
+		COALESCE(ip.key || '-' || i.number, '') AS key,
+		d.issue_id, d.page_id,
+		COALESCE(i.project_id, sp.project_id) AS project_id,
+		i.status_id,
+		d.kind AS match_kind, d.id AS match_id,
+		CASE WHEN pg.id IS NOT NULL AND ` + replacedSQL + ` THEN 1 ELSE 0 END AS is_replaced,
+		` + titleExpr + ` AS title_rank,
+		CASE WHEN i.id IS NOT NULL AND st.category = 'done' THEN 1 ELSE 0 END AS is_done,
+		` + searchDateExpr + ` AS sort_at`
+
+	sqlOffset, want := max(offset-len(keyHits), 0), limit-byKey
+	var hits []SearchHit
+	var candidateCount int
+	if keyMore {
+		res.HasMore = true
+	} else if fastPath {
+		var rows []searchCandidate
+		query := `WITH matched AS (
+			SELECT ` + selectCols + `,
+				ROW_NUMBER() OVER (
+					PARTITION BY d.issue_id, d.page_id
+					ORDER BY ` + titleExpr + `, CASE WHEN i.id IS NOT NULL AND st.category = 'done' THEN 1 ELSE 0 END, ` + searchDateExpr + ` DESC, d.id DESC
+				) AS rn
+			FROM search_documents d ` + candidateJoins + ` ` + join + `
+			WHERE ` + match + ` AND (` + scope.String() + `)
+		)
+		SELECT kind, id, title, key, issue_id, page_id, project_id, status_id, match_kind, match_id, is_replaced, title_rank, is_done, sort_at
+		FROM matched
+		WHERE rn = 1
+		ORDER BY is_replaced, title_rank, is_done, sort_at DESC, id DESC
+		LIMIT ? OFFSET ?`
+		args := slices.Concat(titleArgs, titleArgs, []any{a.UserID, arg}, scope.args, []any{want + 1, sqlOffset})
+		if err := q.Select(ctx, &rows, query, args...); err != nil {
+			return res, err
+		}
+		if len(rows) > want {
+			res.HasMore, rows = true, rows[:want]
+		}
+		hits = make([]SearchHit, len(rows))
+		for i, r := range rows {
+			hits[i] = r.SearchHit
+		}
+	} else {
+		var newest []searchCandidate
+		newestQuery := `SELECT ` + selectCols + `
+			FROM search_documents d ` + candidateJoins + ` ` + join + `
+			WHERE ` + match + ` AND (` + scope.String() + `)
+			ORDER BY ` + searchDateExpr + ` DESC, d.id DESC
+			LIMIT ?`
+		newestArgs := slices.Concat(titleArgs, []any{a.UserID, arg}, scope.args, []any{searchWalkLimit})
+		if err := q.Select(ctx, &newest, newestQuery, newestArgs...); err != nil {
+			return res, err
+		}
+		var titled []searchCandidate
+		if in.Kind != "comment" {
+			if tJoin, tMatch, tArg, tOK := q.TitleSearchClause(in.Q); tOK {
+				titleQuery := `SELECT ` + selectCols + `
+					FROM search_documents d ` + candidateJoins + ` ` + tJoin + `
+					WHERE ` + tMatch + ` AND d.kind <> 'comment' AND (` + scope.String() + `)
+					ORDER BY ` + searchDateExpr + ` DESC, d.id DESC
+					LIMIT ?`
+				titledArgs := slices.Concat(titleArgs, []any{a.UserID, tArg}, scope.args, []any{searchWalkLimit})
+				if err := q.Select(ctx, &titled, titleQuery, titledArgs...); err != nil {
+					return res, err
 				}
 			}
 		}
-	}
-
-	join, match, order, arg, ok := q.SearchClause(in.Q)
-	if !ok {
-		res.Items = out
-		res.Total = len(out)
-		return res, nil
-	}
-	// The match comes first, because it holds the first placeholder.
-	f := filter{args: []any{arg}}
-	f.parts = []string{match}
-	f.add("d.workspace_id = ?", workspaceID)
-	if in.Kind != "" {
-		f.add("d.kind = ?", in.Kind)
-	}
-	if keyID != "" {
-		f.add("NOT (d.kind = 'issue' AND d.id = ?)", keyID)
-	}
-
-	// The project is read from the issue or page itself, which may have moved
-	// since it was indexed.
-	var issues filter
-	issues.in("i.project_id", visible)
-	if err := s.outsideIssueFilter(ctx, q, a, &issues, "i.id"); err != nil {
-		return res, err
-	}
-
-	pages := filter{args: []any{a.UserID}}
-	pages.add("pg.deleted_at IS NULL")
-	pages.add(pageVisible)
-	pages.add(draftVisible)
-	if in.ProjectID != "" || a.limited() {
-		pages.in("sp.project_id", visible)
-	} else {
-		var shared filter
-		shared.in("sp.project_id", visible)
-		pages.add("sp.project_id IS NULL OR "+shared.String(), shared.args...)
-	}
-	if err := s.outsidePageFilter(ctx, q, a, &pages, "pg.id"); err != nil {
-		return res, err
-	}
-	f.add("(i.id IS NOT NULL AND i.deleted_at IS NULL AND "+issues.String()+") OR d.page_id IN (SELECT pg.id FROM pages pg "+pageJoins+
-		" WHERE "+pages.String()+")", append(issues.args, pages.args...)...)
-
-	sqlOffset, want := offset, limit-len(out)
-	if keyID != "" && offset > 0 {
-		sqlOffset = offset - 1
-	}
-	var hits []SearchHit
-	if err := q.Select(ctx, &hits, `SELECT d.kind, d.id, COALESCE(i.title, pg.title) AS title,
-		COALESCE(p.key || '-' || i.number, '') AS key, d.issue_id, d.page_id, COALESCE(i.project_id, sp.project_id) AS project_id, i.status_id
-		FROM search_documents d `+join+`
-		LEFT JOIN issues i ON i.id = d.issue_id
-		LEFT JOIN projects p ON p.id = i.project_id
-		LEFT JOIN pages pg ON pg.id = d.page_id
-		LEFT JOIN spaces sp ON sp.id = pg.space_id
-		WHERE `+strings.Join(f.parts, " AND ")+`
-		ORDER BY CASE WHEN d.kind = 'page' AND `+replacedSQL+` THEN 1 ELSE 0 END, `+order+`, d.id LIMIT ? OFFSET ?`, append(f.args, want+1, sqlOffset)...); err != nil {
-		return res, err
-	}
-	if len(hits) > want {
-		res.HasMore, hits = true, hits[:want]
-	}
-	if wantTotal {
-		if !res.HasMore && (offset == 0 || len(hits) > 0) {
-			res.Total = offset + len(out) + len(hits)
-		} else {
-			var total int
-			if err := q.Get(ctx, &total, `SELECT COUNT(*) FROM search_documents d `+join+`
-				LEFT JOIN issues i ON i.id = d.issue_id
-				LEFT JOIN pages pg ON pg.id = d.page_id
-				LEFT JOIN spaces sp ON sp.id = pg.space_id
-				WHERE `+strings.Join(f.parts, " AND "), f.args...); err != nil {
-				return res, err
+		all := dedupCandidates(newest, titled)
+		candidateCount = len(all)
+		if sqlOffset < len(all) {
+			end := min(len(all), sqlOffset+want)
+			hits = make([]SearchHit, end-sqlOffset)
+			for i := sqlOffset; i < end; i++ {
+				hits[i-sqlOffset] = all[i].SearchHit
 			}
-			res.Total = total
-			if keyID != "" {
-				res.Total++
+			res.HasMore = end < len(all)
+		}
+	}
+
+	if wantTotal {
+		if fastPath && !res.HasMore && (sqlOffset == 0 || len(hits) > 0) {
+			setSearchTotal(&res, offset+byKey+len(hits))
+		} else {
+			need := searchTotalLimit + 1 - len(keyHits)
+			if !fastPath && candidateCount >= need {
+				setSearchTotal(&res, searchTotalLimit+1)
+			} else {
+				distinctCount, err := countDistinctTargets(ctx, q, rightJoins, join, match, arg, a.UserID, scope, need, !fastPath)
+				if err != nil {
+					return res, err
+				}
+				setSearchTotal(&res, len(keyHits)+distinctCount)
 			}
 		}
 	}
-	byKey := len(out)
 	out = append(out, hits...)
 	if err := s.showStates(ctx, q, a, out[byKey:]); err != nil {
 		return res, err
 	}
-	if err := showFound(ctx, q, out[byKey:], store.SearchWords(in.Q)); err != nil {
+	if err := showFound(ctx, q, out[byKey:], words); err != nil {
 		return res, err
 	}
 	res.Items = out
@@ -459,7 +839,11 @@ func showFound(ctx context.Context, q *store.Q, hits []SearchHit, words []string
 	}
 	ids := map[string][]string{}
 	for _, h := range hits {
-		ids[h.Kind] = append(ids[h.Kind], h.ID)
+		kind, id := h.Kind, h.ID
+		if h.MatchKind != "" {
+			kind, id = h.MatchKind, h.MatchID
+		}
+		ids[kind] = append(ids[kind], id)
 	}
 	var issues, pages, comments filter
 	issues.in("id", ids["issue"])
@@ -481,6 +865,10 @@ func showFound(ctx context.Context, q *store.Q, hits []SearchHit, words []string
 	}
 	for i := range hits {
 		h, least := &hits[i], 1
+		matchKind, matchID := h.Kind, h.ID
+		if h.MatchKind != "" {
+			matchKind, matchID = h.MatchKind, h.MatchID
+		}
 		// The title of a comment is that of its issue or page, where nothing was looked for.
 		if h.Kind != "comment" {
 			found := findWords(h.Title, words)
@@ -488,11 +876,11 @@ func showFound(ctx context.Context, q *store.Q, hits []SearchHit, words []string
 				h.TitleParts = markWords(h.Title, 0, len(h.Title), found)
 			}
 			// A title with all the words says enough. Some of them in the text add nothing.
-			if distinct(found) == len(words) {
+			if matchKind != "comment" && distinct(found) == len(words) {
 				least = len(words)
 			}
 		}
-		h.Passage = passage(texts[h.ID], words, least)
+		h.Passage = passage(texts[matchID], words, least)
 	}
 	return nil
 }

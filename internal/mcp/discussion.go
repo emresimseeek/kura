@@ -679,8 +679,23 @@ func (t *toolset) discussion() {
 					confirmationView(people, h.Confirmed), replacementView(h.ReplacedBy), marked(h.Passage)})
 			}
 			res := map[string]any{"results": out, "total": list.Total}
-			if cut := offsetCut("results", offset, len(out), list.Total); cut != "" {
-				res["cut"] = cut + " (or pass a higher limit up to 200, or narrow query, project or kind)"
+			if list.TotalMore {
+				res["total"] = list.TotalText()
+			}
+			if list.HasMore {
+				var cut string
+				if list.TotalMore {
+					if offset == 0 {
+						cut = fmt.Sprintf("%d of %s results. Call again with offset %d for the rest", len(out), list.TotalText(), offset+len(out))
+					} else {
+						cut = fmt.Sprintf("%d of %s results (from %d). Call again with offset %d for the rest", len(out), list.TotalText(), offset, offset+len(out))
+					}
+				} else {
+					cut = offsetCut("results", offset, len(out), list.Total)
+				}
+				if cut != "" {
+					res["cut"] = cut + " (or pass a higher limit up to 200, or narrow query, project or kind)"
+				}
 			}
 			return res, nil
 		})

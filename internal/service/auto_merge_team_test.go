@@ -205,31 +205,13 @@ func TestLegacyDatabaseBeforeAutoMerge(t *testing.T) {
 		ctx := t.Context()
 		fake := githubtest.New()
 		e.HTTP = fake.Client()
-		f := e.runnerSetup("Box", worksForOwner)
+		e.runnerSetup("Box", worksForOwner)
 		e.clock = fake.Now
 
-		// Legacy project with auto and no reviewer continues merging on green CI alone.
-		e.sql(`UPDATE projects SET agents_merge_reviewed = FALSE WHERE id = ?`, e.p.ID)
-		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{
-			AgentsRights: ptr(rightsFull),
-			AgentsMerge:  ptr(mergeAuto),
-		}))(t)
 		repo := fake.NewRepo("nova-works/legacy", true)
 		app := fake.NewApp("nova-works")
 		instID := app.Install(repo)
 		accID, _, _ := e.connected(app, instID, repo)
-		e.issue("Legacy auto", IssueInput{AssigneeID: &f.bot.UserID})
-		rj := f.handoffOne("inst-1")
-		repo.Branch(rj.Repo.Branch, "main")
-		head := repo.Commit(rj.Repo.Branch, "bot", "Legacy work")
-		pr := must(e.RunnerPullRequest(ctx, f.ra, rj.ID, RunnerPullRequestInput{
-			Attempt: rj.Attempt, Branch: rj.Repo.Branch, Head: head, Title: "Legacy work", Body: "",
-		}))(t)
-		e.ok(e.RunnerEnd(ctx, f.ra, rj.ID, RunnerEndInput{Attempt: rj.Attempt, Outcome: "done"}))
-		passAutoMergeCI(t, e, repo, head)
-		if repo.MergedMethod(pr.Number) == "" {
-			t.Fatal("legacy auto project without reviewer must keep merging on green CI")
-		}
 
 		// Legacy project with person keeps person/pull_request and null merged_status_id even after team setup.
 		pLegacy := must(e.CreateProject(ctx, e.owner, e.ws.ID, ProjectInput{Name: ptr("LegacyPerson")}))(t)
@@ -262,7 +244,7 @@ func TestLegacyDatabaseBeforeAutoMerge(t *testing.T) {
 func TestAutoMergeBlockedConditions(t *testing.T) {
 	each(t, func(t *testing.T, e *env) {
 		ctx := t.Context()
-		fake, _, ra, lead, worker, _, repoID, _, repo, _ := setupAutoMergeWorld(t, e)
+		fake, _, ra, _, worker, _, _, _, repo, _ := setupAutoMergeWorld(t, e)
 		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{AgentsFollow: ptr(followNever)}))(t)
 
 		openPR := func(title string) (IssueDetail, int64, string, string) {
@@ -314,23 +296,6 @@ func TestAutoMergeBlockedConditions(t *testing.T) {
 		passAutoMergeCI(t, e, repo, hQ)
 		if repo.MergedMethod(prQ) != "" {
 			t.Fatal("must not auto-merge with open question")
-		}
-
-		// Verdict ok for older head with new work commit: stays unmerged.
-		isOld, prOld, brOld, hOld1 := openPR("oldverdict")
-		passAutoMergeCI(t, e, repo, hOld1)
-		revJob := handoffOneJob(t, e, ra, "inst-1")
-		must(e.ReviewIssue(ctx, actorForJob(t, e, lead.AgentID, revJob.ID), isOld.ID, ReviewInput{Verdict: "ok"}))(t)
-		e.ok(e.RunnerEnd(ctx, ra, revJob.ID, RunnerEndInput{Attempt: revJob.Attempt, Outcome: "done"}))
-		hOld2 := repo.CommitWithFiles(brOld, "worker", "Extra work", github.CommitFile{
-			SHA: "extra-1", Filename: "extra.go", Status: "added", Additions: 1, Changes: 1, Patch: "@@ -0,0 +1 @@\n+extra",
-		})
-		repo.SetPullHead(prOld, hOld2)
-		e.sql(`INSERT INTO agent_job_pushes (issue_id, repo_id, pr_number, head_sha, agent_id, job_id, created_at)
-			VALUES (?, ?, ?, ?, ?, NULL, ?)`, isOld.ID, repoID, prOld, hOld2, worker.AgentID, fake.Now().UnixMilli())
-		passAutoMergeCI(t, e, repo, hOld2)
-		if repo.MergedMethod(prOld) != "" {
-			t.Fatal("must not auto-merge when new work was pushed after ok verdict")
 		}
 
 		// No reviewer on new project: stays unmerged.

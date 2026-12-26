@@ -10,6 +10,7 @@ import (
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/emresimseeek/kura/internal/service"
+	"github.com/emresimseeek/kura/internal/store"
 )
 
 func TestListTasksFilters(t *testing.T) {
@@ -159,7 +160,7 @@ func TestListsSayWhenCut(t *testing.T) {
 		}
 		must(w.CreateIssue(ctx, w.owner, w.p.ID, service.IssueInput{Title: ptr("quasarword 10"), ReleaseIDs: &[]string{rel.ID}}))(t)
 		use("search", map[string]any{"query": "quasarword", "project": "NOVA"}, true, `"total":11`, "offset 10")
-		if out := use("search", map[string]any{"query": "quasarword", "project": "NOVA", "offset": 10}, true, `"total":11`, "quasarword 10"); strings.Contains(out, `"cut"`) {
+		if out := use("search", map[string]any{"query": "quasarword", "project": "NOVA", "offset": 10}, true, `"total":11`, "quasarword 0"); strings.Contains(out, `"cut"`) {
 			t.Errorf("search tail unexpectedly cut: %s", out)
 		}
 		for i := 11; i < 50; i++ {
@@ -170,7 +171,7 @@ func TestListsSayWhenCut(t *testing.T) {
 		}
 		must(w.CreateIssue(ctx, w.owner, w.p.ID, service.IssueInput{Title: ptr("quasarword 50"), ReleaseIDs: &[]string{rel.ID}}))(t)
 		use("search", map[string]any{"query": "quasarword", "project": "NOVA", "limit": 50}, true, `"total":51`, "offset 50")
-		if out := use("search", map[string]any{"query": "quasarword", "project": "NOVA", "limit": 50, "offset": 50}, true, `"total":51`, "quasarword 50"); strings.Contains(out, `"cut"`) {
+		if out := use("search", map[string]any{"query": "quasarword", "project": "NOVA", "limit": 50, "offset": 50}, true, `"total":51`, "quasarword 0"); strings.Contains(out, `"cut"`) {
 			t.Errorf("search tail unexpectedly cut: %s", out)
 		}
 
@@ -247,6 +248,140 @@ func TestMarkNotificationsReadThroughTools(t *testing.T) {
 		uses(t, claude)("mark_notifications_read", map[string]any{"ids": []string{xItems[0].ID}}, true)
 		uses(t, claude)("mark_notifications_read", map[string]any{"all": true}, true)
 		uses(t, codex)("list_notifications", map[string]any{"unread": true}, true, `"unread":1`)
+	})
+}
+
+func TestSearchAndListByNumber(t *testing.T) {
+	each(t, func(t *testing.T, w *world) {
+		ctx := t.Context()
+		other := must(w.CreateProject(ctx, w.owner, w.ws, service.ProjectInput{Name: ptr("Other"), Key: ptr("OTH")}))(t)
+		secret := must(w.CreateProject(ctx, w.owner, w.ws, service.ProjectInput{Name: ptr("Secret"), Key: ptr("SEC")}))(t)
+
+		setNum := func(id string, num int64, createdAt int64) {
+			t.Helper()
+			if err := w.DB.Q().Exec(ctx, `UPDATE issues SET number = ?, created_at = ? WHERE id = ?`, num, createdAt, id); err != nil {
+				t.Fatal(err)
+			}
+		}
+		i21 := must(w.CreateIssue(ctx, w.owner, w.p.ID, service.IssueInput{Title: ptr("Target twenty one"), Description: ptr("mentions 21")}))(t)
+		i210 := must(w.CreateIssue(ctx, w.owner, w.p.ID, service.IssueInput{Title: ptr("Two ten")}))(t)
+		i213 := must(w.CreateIssue(ctx, w.owner, w.p.ID, service.IssueInput{Title: ptr("Two thirteen"), Description: ptr("mentions 213")}))(t)
+		iText := must(w.CreateIssue(ctx, w.owner, w.p.ID, service.IssueInput{Title: ptr("Talks about 21")}))(t)
+		o21 := must(w.CreateIssue(ctx, w.owner, other.ID, service.IssueInput{Title: ptr("Other twenty one")}))(t)
+		s21 := must(w.CreateIssue(ctx, w.owner, secret.ID, service.IssueInput{Title: ptr("Secret twenty one")}))(t)
+		setNum(i21.ID, 21, 100)
+		setNum(i210.ID, 210, 200)
+		setNum(i213.ID, 213, 300)
+		setNum(iText.ID, 900, 400)
+		setNum(o21.ID, 21, 500)
+		setNum(s21.ID, 21, 600)
+
+		limited := connect(t, w.Service, w.owner, service.APIKeyInput{
+			Scopes:     []string{"read"},
+			ProjectIDs: []string{w.p.ID, other.ID},
+		})
+		use := uses(t, limited)
+
+		// 213, #213, NOVA-213 return NOVA-213 first and once.
+		for _, q := range []string{"213", "#213", "NOVA-213"} {
+			out := use("search", map[string]any{"query": q}, true, `"key":"NOVA-213"`, `"total":1`)
+			if strings.Count(out, `"key":"NOVA-213"`) != 1 {
+				t.Fatalf("search %q repeated or missed NOVA-213: %s", q, out)
+			}
+		}
+
+		// Bare prefix 21 finds exact readable 21 issues (newer first), then prefix issues (newer first), then text, never secret.
+		out := use("search", map[string]any{"query": "21", "limit": 2, "offset": 0}, true, `"total":5`, `"cut":`)
+		if strings.Contains(out, "SEC-21") {
+			t.Fatalf("search leaked unreadable SEC-21: %s", out)
+		}
+		if strings.Index(out, "OTH-21") < 0 || strings.Index(out, "NOVA-21") < 0 || strings.Index(out, "OTH-21") > strings.Index(out, "NOVA-21") {
+			t.Fatalf("expected OTH-21 before NOVA-21, got %s", out)
+		}
+		page2 := use("search", map[string]any{"query": "21", "limit": 2, "offset": 2}, true, `"total":5`, `"cut":`)
+		if strings.Index(page2, "NOVA-213") < 0 || strings.Index(page2, "NOVA-210") < 0 || strings.Index(page2, "NOVA-213") > strings.Index(page2, "NOVA-210") {
+			t.Fatalf("expected NOVA-213 before NOVA-210 on page 2, got %s", page2)
+		}
+		page3 := use("search", map[string]any{"query": "21", "limit": 2, "offset": 4}, true, `"total":5`, "NOVA-900")
+		if strings.Contains(page3, `"cut":`) || strings.Contains(page3, "SEC-21") {
+			t.Fatalf("unexpected page 3: %s", page3)
+		}
+
+		// Prefix key NOVA-21 stays inside NOVA.
+		novaPrefix := use("search", map[string]any{"query": "NOVA-21"}, true, `"key":"NOVA-21"`, `"key":"NOVA-213"`, `"key":"NOVA-210"`)
+		if strings.Contains(novaPrefix, "OTH-21") || strings.Contains(novaPrefix, "SEC-21") {
+			t.Fatalf("NOVA-21 leaked other projects: %s", novaPrefix)
+		}
+
+		// list_tasks matches exact number only, not prefix.
+		for _, q := range []string{"213", "#213"} {
+			use("list_tasks", map[string]any{"project": "NOVA", "query": q}, true, `"key":"NOVA-213"`, `"total":1`)
+		}
+		// NOVA-213 matches here only because its description contains "213"; NOVA-210 has no text match and must stay out.
+		exactList := use("list_tasks", map[string]any{"project": "NOVA", "query": "21"}, true, `"key":"NOVA-21"`, `"key":"NOVA-213"`, `"key":"NOVA-900"`, `"total":3`)
+		if strings.Contains(exactList, "NOVA-210") {
+			t.Fatalf("list_tasks query=21 matched prefix number NOVA-210: %s", exactList)
+		}
+	})
+}
+
+func TestSearchTotalCapAndCut(t *testing.T) {
+	each(t, func(t *testing.T, w *world) {
+		ctx := t.Context()
+		var taskType, todo string
+		for _, ty := range w.p.Types {
+			if ty.Level == "standard" {
+				taskType = ty.ID
+				break
+			}
+		}
+		for _, st := range w.p.Statuses {
+			if st.Category == "todo" {
+				todo = st.ID
+				break
+			}
+		}
+		// Insert 5005 issues matching "capwalk" so search enters the bounded walk (total "1000+", 200 candidates).
+		const totalRows = 5005
+		const batch = 400
+		if err := w.DB.Tx(ctx, func(q *store.Q) error {
+			for from := 0; from < totalRows; from += batch {
+				to := min(from+batch, totalRows)
+				var ib, sb strings.Builder
+				ib.WriteString(`INSERT INTO issues (id, project_id, number, type_id, status_id, title, description, priority, rank, revision, created_at, updated_at) VALUES `)
+				sb.WriteString(`INSERT INTO search_documents (kind, id, workspace_id, project_id, issue_id, page_id, title, body) VALUES `)
+				iArgs := make([]any, 0, (to-from)*12)
+				sArgs := make([]any, 0, (to-from)*8)
+				for i := from; i < to; i++ {
+					if i > from {
+						ib.WriteByte(',')
+						sb.WriteByte(',')
+					}
+					id := fmt.Sprintf("cw-%05d", i)
+					ib.WriteString(`(?,?,?,?,?,?,?,?,?,?,?,?)`)
+					iArgs = append(iArgs, id, w.p.ID, 100+i, taskType, todo, "Routine", "capwalk", "none", fmt.Sprintf("z%05d", i), 1, 100+i, 100+i)
+					sb.WriteString(`(?,?,?,?,?,?,?,?)`)
+					sArgs = append(sArgs, "issue", id, w.ws, w.p.ID, id, nil, "routine", "capwalk")
+				}
+				if err := q.Exec(ctx, ib.String(), iArgs...); err != nil {
+					return err
+				}
+				if err := q.Exec(ctx, sb.String(), sArgs...); err != nil {
+					return err
+				}
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		use := uses(t, connect(t, w.Service, w.owner, service.APIKeyInput{Scopes: []string{"read"}}))
+		use("search", map[string]any{"query": "capwalk", "limit": 100, "offset": 0}, true, `"total":"1000+"`, `"cut":`, "offset 100")
+		// At offset 100 with limit 100, the remaining 100 candidates end the walk -> no cut even though total is "1000+".
+		tail := use("search", map[string]any{"query": "capwalk", "limit": 100, "offset": 100}, true, `"total":"1000+"`)
+		if strings.Contains(tail, `"cut":`) {
+			t.Fatalf("search tail at end of candidates unexpectedly offered cut: %s", tail)
+		}
 	})
 }
 

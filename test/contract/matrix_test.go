@@ -197,6 +197,10 @@ var cases = map[string]func(x *env) request{
 		x.question(x.t)
 		return get(x.wsPath() + "/needs-you")
 	},
+	"GET /workspaces/{id}/conversations": func(x *env) request {
+		x.question(x.t)
+		return get(x.wsPath() + "/conversations")
+	},
 	"GET /workspaces/{id}/report": func(x *env) request {
 		x.question(x.t)
 		return get(x.wsPath() + "/report")
@@ -562,11 +566,18 @@ var cases = map[string]func(x *env) request{
 	},
 	"GET /projects/{id}/repos":          func(x *env) request { return get(x.projectPath() + "/repos") },
 	"GET /projects/{id}/repo-addresses": func(x *env) request { return get(x.projectPath() + "/repo-addresses") },
-	"GET /projects/{id}/github-issues":  func(x *env) request { return get(x.projectPath() + "/github-issues") },
-	"GET /projects/{id}/similar":        func(x *env) request { return get(x.projectPath() + "/similar?title=Rocket") },
-	"GET /projects/{id}/code":           func(x *env) request { return get(x.projectPath() + "/code") },
-	"GET /releases/{id}/code":           func(x *env) request { return get("/releases/" + x.release() + "/code") },
-	"GET /releases/{id}/github-form":    func(x *env) request { return get("/releases/" + x.release() + "/github-form") },
+	"POST /projects/{id}/repo-addresses": func(x *env) request {
+		return request{path: x.projectPath() + "/repo-addresses", body: obj{"address": "acme/repo-" + strings.ToLower(letters(8))}, watch: x.projectPath() + "/repo-addresses"}
+	},
+	"DELETE /projects/{id}/repo-addresses/{addressId}": func(x *env) request {
+		id := x.make(x.projectPath()+"/repo-addresses", obj{"address": "acme/repo-" + strings.ToLower(letters(8))}, "ProjectRepoAddress")
+		return request{path: x.projectPath() + "/repo-addresses/" + id, watch: x.projectPath() + "/repo-addresses"}
+	},
+	"GET /projects/{id}/github-issues": func(x *env) request { return get(x.projectPath() + "/github-issues") },
+	"GET /projects/{id}/similar":       func(x *env) request { return get(x.projectPath() + "/similar?title=Rocket") },
+	"GET /projects/{id}/code":          func(x *env) request { return get(x.projectPath() + "/code") },
+	"GET /releases/{id}/code":          func(x *env) request { return get("/releases/" + x.release() + "/code") },
+	"GET /releases/{id}/github-form":   func(x *env) request { return get("/releases/" + x.release() + "/github-form") },
 	"GET /projects/{id}/releases": func(x *env) request {
 		x.release()
 		return get(x.projectPath() + "/releases")

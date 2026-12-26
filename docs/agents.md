@@ -21,6 +21,18 @@ The keys of your agents are listed together with your own under API keys in your
 below the agents of a workspace. Name, projects and expiry of a key can be changed later without
 a new secret. Its access cannot: make another key and revoke the old one.
 
+**Connected programs** labels each own connection as `API key` or `Browser sign-in` with the day it
+was created, and the connection selector on **Connect a program** adds the creation day too.
+When you disconnect or revoke a key that was used within the last 10 minutes, the confirmation
+dialog warns that running sessions lose Kura until they are started again.
+
+If a program currently works with an API key only (no browser connection yet), **Connect a
+program** explains in step 4 that a wake key needs a browser sign-in and shows how to replace the
+existing `kura` entry in step 2 (`claude mcp remove kura -s user` for Claude Code,
+`codex mcp remove kura` for Codex, or replacing the entry in the config file for OpenCode and
+Antigravity). Disconnect the old API key last, after step 3 shows **Connected**. Once a browser
+connection exists, those hints disappear.
+
 | Scope | Allows |
 |---|---|
 | `read` | Reading; every key has it |
@@ -109,7 +121,7 @@ The setup command on **Connect a program** runs `GET /hooks/setup.sh` (POSIX `sh
 
 **What wakes a session and what does not:**
 
-- **Wakes:** open questions and plans waiting for your owner created at or after the wake key was created (for a question asked back, the time of its newest text counts); `question.answered`, `question.corrected`, `question.plan_decided`, `question.asked_back`, `question.closed`, `agent.messaged`, `mentioned`; assignments of an issue to this agent or account itself (`assignee_id`); and `issue.review_needed` (sent only to human recipients).
+- **Wakes:** open questions and plans waiting for your owner created at or after the wake key was created (for an asked-back or passed-on question or plan, the time of its newest text or `agent.passed_question`/`agent.passed_plan` event counts); `question.answered`, `question.corrected`, `question.plan_decided`, `question.asked_back`, `question.closed`, `agent.messaged`, `mentioned`; assignments of an issue to this agent or account itself (`assignee_id`); and `issue.review_needed` (sent only to human recipients).
 - **Does not wake (still reported on the next MCP call):** comments (`commented`), status changes (`status`), due reminders (`due`), assignments to somebody else, `agent.approval_needed`, `agent.quiet`, `agent.job_failed`, `agent.ci_exhausted`, `issue.planned`, `agent.proposal_created`, `agent.brain_pending`, and entries that were already waiting before the wake key was created.
 - **One entry per issue:** each issue appears at most once in a wake notice (as the question when it has both an open question and news, or as the plan when it has a plan and news). All merged entries are still marked woken so they do not wake again.
 - **Pause after a wake:** after a wake, that hook session stays paused (also across server restarts) until a call to Kura arrives on the same connection later than that wake (`POST /api/v1/wake/poll`, `PUT /usage`, and bare protocol messages such as `initialize` or `tools/list` do not lift the pause). Because the hook session ID is not the MCP session ID, Kura cannot tell two sessions on the same connection apart, so a call from either may lift the pause. A paused session claims nothing and is skipped when choosing which session to wake.
@@ -241,7 +253,7 @@ is the agent itself, under the name that its program has. Times are ISO 8601 in 
 | Sprints | `list_sprints`, `create_sprint`, `update_sprint`, `start_sprint`, `close_sprint`, `get_sprint_report` |
 | Releases | `list_releases`, `get_release`, `save_release`, `publish_release` |
 | Wiki | `list_pages`, `get_page`, `create_page`, `update_page`, `move_page`, `list_page_versions`, `link_page_to_task`, `list_page_comments`, `create_page_comment` |
-| Finding | `search`, `list_filters`, `save_filter`, `list_activity`, `list_notifications`, `mark_notifications_read`, `watch` |
+| Finding | `search`, `list_filters`, `save_filter`, `list_activity`, `list_notifications`, `mark_notifications_read`, `list_conversations`, `watch` |
 | Files, trash, deleting | `get_file`, `prepare_upload`, `list_trash`, `restore_item`, `delete_item` |
 
 The tools follow the same permissions as the web app, and history shows that a
@@ -282,9 +294,13 @@ and [Review and merge tools](#review-and-merge-tools).
   `custom_fields` (with `project`) matches by field name or ID: a value, an array (`!` excludes), `null` for empty, or `{from, to, empty}`.
   `filter` starts from a filter that somebody saved in the web app.
 - `search` gives the sentence that matched as `passage`, with the words in `**`. An asterisk of the text itself has
-  a backslash. Often that is enough
-  to know which result to open. It is missing when only the title matched.
-  It takes `limit` (default 10, max 200) and `offset`, and returns `total`. Every bounded list tool (`list_tasks`, `list_task_comments`,
+  a backslash. Often that is enough to know which result to open. It is missing when only the title matched.
+  Each task or page appears once (comment matches fold in with the comment's `passage`; `kind=comment` keeps
+  comments, at most one per task or page). Results put key/number hits first, then title matches, open before
+  finished, newer first, and replaced pages last. It takes `limit` (default 10, max 200) and `offset`, and
+  returns `total` as a number up to `1000` or `"1000+"` above it. Above 5,000 matching documents, only the
+  newest 200 and up to 200 title matches are paged, and `cut` appears only when another page actually exists.
+  Every bounded list tool (`list_tasks`, `list_task_comments`,
   `list_page_comments`, `list_task_activity`, `list_activity`, `list_notifications`, `search`, `get_release`) adds
   `cut` saying when more items exist and which `offset`, `before` or `list_tasks` call reads the rest.
 - `mark_notifications_read` (scope `write`, agents only) marks some (`ids`) or all (`all: true`) of the caller's own unread notifications as read.

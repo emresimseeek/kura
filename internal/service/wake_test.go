@@ -463,34 +463,34 @@ func TestWakeInboxUsesMailItemAndMatchesRepo(t *testing.T) {
 func TestWakeInboxKindsFilter(t *testing.T) {
 	each(t, func(t *testing.T, e *env) {
 		ctx := t.Context()
+		now := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
+		e.clock = func() time.Time { return now }
+
 		alice := e.join("Alice", "member")
 		bob := e.join("Bob", "member")
 		progRow, mcpActor, _, wa := newWakeConnection(t, e, alice, "FilterClient")
 		const repoURL = "github.com/nova-works/filter-repo"
-		e.sql(`INSERT INTO project_repo_addresses (id, project_id, address, created_at) VALUES ('pra-filter', ?, ?, ?)`, e.p.ID, repoURL, store.Now())
+		e.sql(`INSERT INTO project_repo_addresses (id, project_id, address, created_at) VALUES ('pra-filter', ?, ?, ?)`, e.p.ID, repoURL, now.UnixMilli())
 		is := e.issue("KindCheck", IssueInput{})
 
-		insertNotif := func(userID, id, kind, field, newValue string) {
+		insertNotif := func(userID, issueID, id, kind, field string, newValue any) {
 			evID := store.NewID()
-			var nv any
-			if newValue != "" {
-				nv = newValue
-			}
-			at := store.Now()
+			at := now.UnixMilli()
 			e.sql(`INSERT INTO events (id, workspace_id, project_id, issue_id, via, kind, field, new_value, created_at)
-				VALUES (?, ?, ?, ?, 'api', ?, ?, ?, ?)`, evID, e.ws.ID, e.p.ID, is.ID, kind, field, nv, at)
+				VALUES (?, ?, ?, ?, 'api', ?, ?, ?, ?)`, evID, e.ws.ID, e.p.ID, issueID, kind, field, newValue, at)
 			e.sql(`INSERT INTO notifications (id, user_id, event_id, created_at) VALUES (?, ?, ?, ?)`, id, userID, evID, at)
 		}
-		// Non-actionable kinds, comments, assignments to others, and other assigned-bucket events must never wake.
-		insertNotif(progRow.UserID, "n-status", "issue.updated", "status_id", "")
-		insertNotif(progRow.UserID, "n-due", "issue.due", "", "")
-		insertNotif(progRow.UserID, "n-comment", "comment.created", "", "")
-		insertNotif(progRow.UserID, "n-assign-other", "issue.updated", "assignee_id", bob.UserID)
-		insertNotif(progRow.UserID, "n-planned", "issue.planned", "", "3")
-		insertNotif(progRow.UserID, "n-quiet", "agent.quiet", "", "")
-		insertNotif(progRow.UserID, "n-job-failed", "agent.job_failed", "", "")
-		insertNotif(progRow.UserID, "n-ci-exhausted", "agent.ci_exhausted", "", "")
-		insertNotif(progRow.UserID, "n-approval", "agent.approval_needed", "", progRow.UserID)
+		// Non-actionable kinds, comments, assignments to others (including owner), and other assigned-bucket events must never wake.
+		insertNotif(progRow.UserID, is.ID, "n-status", "issue.updated", "status_id", nil)
+		insertNotif(progRow.UserID, is.ID, "n-due", "issue.due", "", nil)
+		insertNotif(progRow.UserID, is.ID, "n-comment", "comment.created", "", nil)
+		insertNotif(progRow.UserID, is.ID, "n-assign-other", "issue.updated", "assignee_id", bob.UserID)
+		insertNotif(progRow.UserID, is.ID, "n-assign-owner", "issue.updated", "assignee_id", alice.UserID)
+		insertNotif(progRow.UserID, is.ID, "n-planned", "issue.planned", "", "3")
+		insertNotif(progRow.UserID, is.ID, "n-quiet", "agent.quiet", "", nil)
+		insertNotif(progRow.UserID, is.ID, "n-job-failed", "agent.job_failed", "", nil)
+		insertNotif(progRow.UserID, is.ID, "n-ci-exhausted", "agent.ci_exhausted", "", nil)
+		insertNotif(progRow.UserID, is.ID, "n-approval", "agent.approval_needed", "", progRow.UserID)
 		zero := int64(0)
 		out := must(e.PollWake(ctx, wa, WakePollInput{SessionID: "s-none", Repo: repoURL, WaitSeconds: &zero}))(t)
 		if out.Count != 0 || out.News != 0 {
@@ -502,12 +502,42 @@ func TestWakeInboxKindsFilter(t *testing.T) {
 			t.Fatalf("expected WaitingQuestionsNotice to keep non-waking events for %s, got %q", is.Key, notice)
 		}
 
-		// Assigning the issue to this agent itself wakes it.
-		insertNotif(progRow.UserID, "n-assign-self", "issue.updated", "assignee_id", progRow.UserID)
+		// Every allowed inbox kind (plus assigning an issue to this agent itself) wakes PollWake.
+		// Each gets its own issue so per-issue merging does not hide a dropped kind.
+		now = now.Add(time.Second)
+		allowed := []struct {
+			id       string
+			evKind   string
+			field    string
+			newValue any
+			wantKind string
+		}{
+			{"n-q-answered", "question.answered", "", nil, "question.answered"},
+			{"n-q-corrected", "question.corrected", "", nil, "question.corrected"},
+			{"n-q-plan-decided", "question.plan_decided", "", nil, "question.plan_decided"},
+			{"n-q-asked-back", "question.asked_back", "", nil, "question.asked_back"},
+			{"n-q-closed", "question.closed", "", nil, "question.closed"},
+			{"n-agent-msg", "agent.messaged", "", nil, "agent.messaged"},
+			{"n-mentioned", "mentioned", "", nil, "mentioned"},
+			{"n-assigned", "issue.updated", "assignee_id", progRow.UserID, "assigned"},
+		}
+		for _, tc := range allowed {
+			itemIs := e.issue(tc.id, IssueInput{})
+			insertNotif(progRow.UserID, itemIs.ID, tc.id, tc.evKind, tc.field, tc.newValue)
+		}
 		e.waiting.dropOwners(alice.UserID)
 		out = must(e.PollWake(ctx, wa, WakePollInput{SessionID: "s-wake", Repo: repoURL, WaitSeconds: &zero}))(t)
-		if out.Count != 1 || out.News != 1 || out.Items[0].ID != "n-assign-self" {
-			t.Fatalf("expected assignment to self to wake, got %+v", out)
+		got := make(map[string]string, len(out.Items))
+		for _, item := range out.Items {
+			got[item.ID] = item.Kind
+		}
+		if out.Count != len(allowed) || out.News != len(allowed) {
+			t.Fatalf("expected %d allowed inbox kinds to wake (no status/due/comment/other-assignee), got %+v", len(allowed), out)
+		}
+		for _, tc := range allowed {
+			if got[tc.id] != tc.wantKind {
+				t.Errorf("expected %s (%s) to wake with kind %q, got %q", tc.id, tc.evKind, tc.wantKind, got[tc.id])
+			}
 		}
 
 		// Human-only events: issue.review_needed wakes its recipient, agent.approval_needed does not.
@@ -515,22 +545,24 @@ func TestWakeInboxKindsFilter(t *testing.T) {
 		e.ok(err)
 		ownerWK := must(e.CreateWakeKey(ctx, alice, ownerKey.ID))(t)
 		ownerWA := must(e.WakeKeyActor(ctx, ownerWK.Token, "192.0.2.1"))(t)
-		insertNotif(alice.UserID, "n-owner-approval", "agent.approval_needed", "", progRow.UserID)
+		now = now.Add(time.Second)
+		insertNotif(alice.UserID, is.ID, "n-owner-approval", "agent.approval_needed", "", progRow.UserID)
 		e.waiting.dropOwners(alice.UserID)
 		out = must(e.PollWake(ctx, ownerWA, WakePollInput{SessionID: "s-owner-no", Repo: repoURL, WaitSeconds: &zero}))(t)
 		if out.Count != 0 {
 			t.Fatalf("agent.approval_needed woke human hook: %+v", out)
 		}
-		insertNotif(alice.UserID, "n-owner-review", "issue.review_needed", "", "Ready for review")
+		now = now.Add(time.Second)
+		insertNotif(alice.UserID, is.ID, "n-owner-review", "issue.review_needed", "", "Ready for review")
 		e.waiting.dropOwners(alice.UserID)
 		out = must(e.PollWake(ctx, ownerWA, WakePollInput{SessionID: "s-owner-review", Repo: repoURL, WaitSeconds: &zero}))(t)
 		if out.Count != 1 || out.News != 1 || out.Items[0].ID != "n-owner-review" {
 			t.Fatalf("expected issue.review_needed to wake human hook, got %+v", out)
 		}
 
-		for _, allowed := range []string{"question.answered", "question.corrected", "question.plan_decided", "question.asked_back", "question.closed", "agent.messaged", "mentioned"} {
-			if !isWakeInboxKind(allowed) {
-				t.Errorf("expected %q to be wakeable", allowed)
+		for _, allowedKind := range []string{"question.answered", "question.corrected", "question.plan_decided", "question.asked_back", "question.closed", "agent.messaged", "mentioned"} {
+			if !isWakeInboxKind(allowedKind) {
+				t.Errorf("expected %q to be wakeable", allowedKind)
 			}
 		}
 		for _, denied := range []string{"assigned", "commented", "status", "due"} {
@@ -745,11 +777,14 @@ func TestWakePauseUntilCall(t *testing.T) {
 func TestWakeMergesDuplicateIssues(t *testing.T) {
 	each(t, func(t *testing.T, e *env) {
 		ctx := t.Context()
+		now := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
+		e.clock = func() time.Time { return now }
+
 		alice := e.join("Alice", "member")
 		asker := e.agent(alice, "Asker")
 		progRow, mcpActor, _, wa := newWakeConnection(t, e, alice, "MergeClient")
 		const mergeRepo = "github.com/nova-works/merge-repo"
-		e.sql(`INSERT INTO project_repo_addresses (id, project_id, address, created_at) VALUES ('pra-merge', ?, ?, ?)`, e.p.ID, mergeRepo, store.Now())
+		e.sql(`INSERT INTO project_repo_addresses (id, project_id, address, created_at) VALUES ('pra-merge', ?, ?, ?)`, e.p.ID, mergeRepo, now.UnixMilli())
 
 		isQ := e.issue("QuestionAndNews", IssueInput{AssigneeID: &asker.UserID})
 		isP := e.issue("PlanAndNews", IssueInput{AssigneeID: &asker.UserID})
@@ -758,7 +793,8 @@ func TestWakeMergesDuplicateIssues(t *testing.T) {
 		q := must(e.AskQuestion(ctx, asker, isQ.ID, QuestionInput{Body: "Which way?", Options: twoWays, ToUserID: alice.UserID}))(t)
 		p := must(e.AskQuestion(ctx, asker, isP.ID, QuestionInput{Plan: "Plan steps", ToUserID: alice.UserID}))(t)
 
-		nowMs := store.Now()
+		nowMs := now.UnixMilli()
+		e.sql(`UPDATE questions SET created_at = ? WHERE id IN (?, ?)`, nowMs, q.ID, p.ID)
 		insertNotif := func(id, issueID, kind, newValue string) {
 			evID := store.NewID()
 			e.sql(`INSERT INTO events (id, workspace_id, project_id, issue_id, via, kind, field, new_value, created_at)
@@ -810,7 +846,7 @@ func TestWakeMergesDuplicateIssues(t *testing.T) {
 				t.Errorf("expected woken_at set for %s, count=%d", item, n)
 			}
 		}
-		e.clock = func() time.Time { return time.Now().Add(time.Second) }
+		now = now.Add(time.Second)
 		e.RecordCall(ctx, mcpActor, Call{Action: "list_notifications", Client: "claude-code 2.1"})
 		again := must(e.PollWake(ctx, wa, WakePollInput{SessionID: "s-merge", Repo: mergeRepo, WaitSeconds: &zero}))(t)
 		if again.Count != 0 {
@@ -827,6 +863,7 @@ func TestWakeOldEntriesAndStaggeredHolds(t *testing.T) {
 		e.clock = func() time.Time { return now }
 
 		alice := e.join("Alice", "member")
+		bob := e.join("Bob", "member")
 		asker := e.agent(alice, "Asker")
 		progRow, mcpActor, err := e.CreateAPIKey(ctx, alice, APIKeyInput{
 			UserID: e.agent(alice, "OldClient").UserID,
@@ -839,6 +876,10 @@ func TestWakeOldEntriesAndStaggeredHolds(t *testing.T) {
 		isQ := e.issue("OldQ", IssueInput{AssigneeID: &asker.UserID})
 		isP := e.issue("OldP", IssueInput{AssigneeID: &asker.UserID})
 		isBack := e.issue("OldBack", IssueInput{AssigneeID: &asker.UserID})
+		isPassQOld := e.issue("OldPassQ", IssueInput{AssigneeID: &asker.UserID})
+		isPassPOld := e.issue("OldPassP", IssueInput{AssigneeID: &asker.UserID})
+		isPassQNew := e.issue("NewPassQ", IssueInput{AssigneeID: &asker.UserID})
+		isPassPNew := e.issue("NewPassP", IssueInput{AssigneeID: &asker.UserID})
 		isN1 := e.issue("OldN1", IssueInput{})
 		isN2 := e.issue("OldN2", IssueInput{})
 		isN3 := e.issue("OldN3", IssueInput{})
@@ -846,11 +887,22 @@ func TestWakeOldEntriesAndStaggeredHolds(t *testing.T) {
 		qOld := must(e.AskQuestion(ctx, asker, isQ.ID, QuestionInput{Body: "Old question?", Options: twoWays, ToUserID: alice.UserID}))(t)
 		pOld := must(e.AskQuestion(ctx, asker, isP.ID, QuestionInput{Plan: "Old plan", ToUserID: alice.UserID}))(t)
 		qBack := must(e.AskQuestion(ctx, asker, isBack.ID, QuestionInput{Body: "Ask back later?", Options: twoWays, ToUserID: alice.UserID}))(t)
+		qPassOld := must(e.AskQuestion(ctx, asker, isPassQOld.ID, QuestionInput{Body: "Passed old Q?", Options: twoWays, ToUserID: alice.UserID}))(t)
+		pPassOld := must(e.AskQuestion(ctx, asker, isPassPOld.ID, QuestionInput{Plan: "Passed old P", ToUserID: alice.UserID}))(t)
+		qPassNew := must(e.AskQuestion(ctx, asker, isPassQNew.ID, QuestionInput{Body: "Passed new Q?", Options: twoWays, ToUserID: bob.UserID}))(t)
+		pPassNew := must(e.AskQuestion(ctx, asker, isPassPNew.ID, QuestionInput{Plan: "Passed new P", ToUserID: bob.UserID}))(t)
 
 		t0Ms := t0.UnixMilli()
-		e.sql(`UPDATE questions SET created_at = ? WHERE id IN (?, ?, ?)`, t0Ms-2*time.Hour.Milliseconds(), qOld.ID, pOld.ID, qBack.ID)
+		e.sql(`UPDATE questions SET created_at = ? WHERE id IN (?, ?, ?, ?, ?, ?, ?)`, t0Ms-2*time.Hour.Milliseconds(),
+			qOld.ID, pOld.ID, qBack.ID, qPassOld.ID, pPassOld.ID, qPassNew.ID, pPassNew.ID)
 		e.sql(`INSERT INTO question_texts (id, question_id, author_id, body, created_at) VALUES ('qt-old', ?, ?, 'Old follow-up', ?)`,
 			qBack.ID, alice.UserID, t0Ms-30*time.Minute.Milliseconds())
+		insertPassEvent := func(issueID, kind, qID string, at int64) {
+			e.sql(`INSERT INTO events (id, workspace_id, project_id, issue_id, via, kind, field, new_value, created_at)
+				VALUES (?, ?, ?, ?, 'api', ?, '', ?, ?)`, store.NewID(), e.ws.ID, e.p.ID, issueID, kind, qID, at)
+		}
+		insertPassEvent(isPassQOld.ID, "agent.passed_question", qPassOld.ID, t0Ms-30*time.Minute.Milliseconds())
+		insertPassEvent(isPassPOld.ID, "agent.passed_plan", pPassOld.ID, t0Ms-30*time.Minute.Milliseconds())
 
 		insertMention := func(notifID, issueID string, at int64) {
 			evID := store.NewID()
@@ -936,6 +988,37 @@ func TestWakeOldEntriesAndStaggeredHolds(t *testing.T) {
 		out = must(e.PollWake(ctx, wa, WakePollInput{SessionID: "s-old", Repo: oldRepo, WaitSeconds: &zero}))(t)
 		if out.Count != 1 || out.Questions != 1 || out.Items[0].ID != qBack.ID {
 			t.Fatalf("expected asked-back old question with new text to wake, got %+v", out)
+		}
+		now = now.Add(time.Second)
+		e.RecordCall(ctx, mcpActorObj, Call{Action: "list_notifications", Client: "claude-code 2.1"})
+
+		// Passing on an old question or plan after wake_keys.created_at counts the pass-on event time and wakes once.
+		now = t0.Add(37 * time.Minute)
+		e.sql(`UPDATE questions SET for_person = TRUE, to_user = ? WHERE id = ?`, alice.UserID, qPassNew.ID)
+		insertPassEvent(isPassQNew.ID, "agent.passed_question", qPassNew.ID, now.UnixMilli())
+		e.waiting.dropOwners(alice.UserID)
+		out = must(e.PollWake(ctx, wa, WakePollInput{SessionID: "s-old", Repo: oldRepo, WaitSeconds: &zero}))(t)
+		if out.Count != 1 || out.Questions != 1 || out.Items[0].ID != qPassNew.ID {
+			t.Fatalf("expected old question passed on after setup to wake once, got %+v", out)
+		}
+		now = now.Add(time.Second)
+		e.RecordCall(ctx, mcpActorObj, Call{Action: "list_notifications", Client: "claude-code 2.1"})
+		if out := must(e.PollWake(ctx, wa, WakePollInput{SessionID: "s-old", Repo: oldRepo, WaitSeconds: &zero}))(t); out.Count != 0 {
+			t.Fatalf("passed-on question woke a second time: %+v", out)
+		}
+
+		now = t0.Add(38 * time.Minute)
+		e.sql(`UPDATE questions SET for_person = TRUE, to_user = ? WHERE id = ?`, alice.UserID, pPassNew.ID)
+		insertPassEvent(isPassPNew.ID, "agent.passed_plan", pPassNew.ID, now.UnixMilli())
+		e.waiting.dropOwners(alice.UserID)
+		out = must(e.PollWake(ctx, wa, WakePollInput{SessionID: "s-old", Repo: oldRepo, WaitSeconds: &zero}))(t)
+		if out.Count != 1 || out.Plans != 1 || out.Items[0].ID != pPassNew.ID {
+			t.Fatalf("expected old plan passed on after setup to wake once, got %+v", out)
+		}
+		now = now.Add(time.Second)
+		e.RecordCall(ctx, mcpActorObj, Call{Action: "list_notifications", Client: "claude-code 2.1"})
+		if out := must(e.PollWake(ctx, wa, WakePollInput{SessionID: "s-old", Repo: oldRepo, WaitSeconds: &zero}))(t); out.Count != 0 {
+			t.Fatalf("passed-on plan woke a second time: %+v", out)
 		}
 	})
 }
@@ -1086,13 +1169,17 @@ func TestProjectRepoAddressesService(t *testing.T) {
 		ctx := t.Context()
 		mem := e.join("Member", "member")
 		vw := e.join("Viewer", "viewer")
-		apiKey := e.key(e.owner, "", []string{ScopeRead, ScopeWrite})
+		ownerReadKey := e.key(e.owner, "", []string{ScopeRead})
+		ownerWriteKey := e.key(e.owner, "", []string{ScopeRead, ScopeWrite})
+		ownerAllKey := e.key(e.owner, "", []string{ScopeRead, ScopeWrite, ScopeDelete})
+		memAllKey := e.key(mem, "", []string{ScopeRead, ScopeWrite, ScopeDelete})
 		otherProj := e.project("Second", "SEC")
 
-		// Non-managers and API keys cannot add or delete.
+		// Non-managers and keys without manage level or write scope cannot add.
 		e.refused(skip(e.AddProjectRepoAddress(ctx, mem, e.p.ID, ProjectRepoAddressInput{Address: "acme/app"})), "forbidden")
 		e.refused(skip(e.AddProjectRepoAddress(ctx, vw, e.p.ID, ProjectRepoAddressInput{Address: "acme/app"})), "forbidden")
-		e.refused(skip(e.AddProjectRepoAddress(ctx, apiKey, e.p.ID, ProjectRepoAddressInput{Address: "acme/app"})), "session_required")
+		e.refused(skip(e.AddProjectRepoAddress(ctx, ownerReadKey, e.p.ID, ProjectRepoAddressInput{Address: "acme/app"})), "forbidden")
+		e.refused(skip(e.AddProjectRepoAddress(ctx, memAllKey, e.p.ID, ProjectRepoAddressInput{Address: "acme/app"})), "forbidden")
 
 		// Invalid, too long, and whitespace inputs are refused without echoing raw secrets.
 		e.refused(skip(e.AddProjectRepoAddress(ctx, e.owner, e.p.ID, ProjectRepoAddressInput{Address: ""})), "invalid")
@@ -1112,13 +1199,19 @@ func TestProjectRepoAddressesService(t *testing.T) {
 		e.refused(skip(e.AddProjectRepoAddress(ctx, e.owner, e.p.ID, ProjectRepoAddressInput{Address: "git@gitlab.example.com:group/sub/app.git"})), "exists")
 		must(e.AddProjectRepoAddress(ctx, e.owner, otherProj.ID, ProjectRepoAddressInput{Address: "gitlab.example.com/group/sub/app"}))(t)
 
-		// Reader can list; non-manager and API key cannot delete.
+		// Manager API key with write scope can add; deleting also requires delete scope.
+		keyAdded := must(e.AddProjectRepoAddress(ctx, ownerWriteKey, e.p.ID, ProjectRepoAddressInput{Address: "acme/key-repo"}))(t)
+		e.refused(e.DeleteProjectRepoAddress(ctx, ownerWriteKey, e.p.ID, keyAdded.ID), "forbidden")
+		e.refused(e.DeleteProjectRepoAddress(ctx, ownerReadKey, e.p.ID, keyAdded.ID), "forbidden")
+		e.refused(e.DeleteProjectRepoAddress(ctx, memAllKey, e.p.ID, keyAdded.ID), "forbidden")
+		e.ok(e.DeleteProjectRepoAddress(ctx, ownerAllKey, e.p.ID, keyAdded.ID))
+
+		// Reader can list; non-manager cannot delete.
 		list := must(e.ListProjectRepoAddresses(ctx, vw, e.p.ID))(t)
 		if len(list) != 1 || list[0].ID != added.ID {
 			t.Fatalf("unexpected list: %+v", list)
 		}
 		e.refused(e.DeleteProjectRepoAddress(ctx, mem, e.p.ID, added.ID), "forbidden")
-		e.refused(e.DeleteProjectRepoAddress(ctx, apiKey, e.p.ID, added.ID), "session_required")
 
 		// Limit of 50 addresses per project is enforced.
 		for i := 1; i < maxProjectRepoAddresses; i++ {

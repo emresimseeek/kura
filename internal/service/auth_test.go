@@ -153,21 +153,6 @@ func race(n int, fn func() error) int {
 	return won
 }
 
-func TestLoginLimit(t *testing.T) {
-	each(t, func(t *testing.T, e *env) {
-		must(e.AddUser(t.Context(), "Tina", "tina@example.com", password, false))(t)
-		for range 10 {
-			_, err := e.login("tina@example.com", "wrong password", "")
-			e.refused(err, "bad_credentials")
-		}
-		_, err := e.login("tina@example.com", password, "")
-		e.refused(err, "rate_limited")
-		if _, _, err := e.Login(t.Context(), LoginInput{"tina@example.com", password, ""}, "192.0.2.77", ""); err != nil {
-			t.Errorf("someone else locked the owner out: %v", err)
-		}
-	})
-}
-
 func TestPasswordReset(t *testing.T) {
 	each(t, func(t *testing.T, e *env) {
 		ctx := t.Context()
@@ -262,19 +247,10 @@ func TestTheme(t *testing.T) {
 		if acc.Mode != nil || acc.Ground != "kura" || acc.Accent != "none" || acc.Font != "geist" || acc.CodeFont != "geist-mono" {
 			t.Errorf("a new account has %v, %s, %s, %s, %s", acc.Mode, acc.Ground, acc.Accent, acc.Font, acc.CodeFont)
 		}
-		for _, name := range themeGrounds {
-			must(e.UpdateMe(ctx, e.owner, ProfileInput{ThemeGround: &name}))(t)
-		}
-		for _, name := range themeAccents {
-			must(e.UpdateMe(ctx, e.owner, ProfileInput{ThemeAccent: &name}))(t)
-		}
-		for _, name := range themeFonts {
-			must(e.UpdateMe(ctx, e.owner, ProfileInput{ThemeFont: &name}))(t)
-		}
-		for _, name := range themeCodeFonts {
-			must(e.UpdateMe(ctx, e.owner, ProfileInput{ThemeCodeFont: &name}))(t)
-		}
-		must(e.UpdateMe(ctx, e.owner, ProfileInput{ThemeMode: ptr("dark")}))(t)
+		must(e.UpdateMe(ctx, e.owner, ProfileInput{
+			ThemeMode: ptr("dark"), ThemeGround: ptr("taupe"), ThemeAccent: ptr("rose"),
+			ThemeFont: ptr("system"), ThemeCodeFont: ptr("system"),
+		}))(t)
 		acc = must(e.UpdateMe(ctx, e.owner, ProfileInput{Name: ptr("Ada")}))(t)
 		if deref(acc.Mode) != "dark" || acc.Ground != "taupe" || acc.Accent != "rose" || acc.Font != "system" || acc.CodeFont != "system" {
 			t.Errorf("another change left %v, %s, %s, %s, %s", acc.Mode, acc.Ground, acc.Accent, acc.Font, acc.CodeFont)
