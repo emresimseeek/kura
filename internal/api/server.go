@@ -69,6 +69,7 @@ func New(s *service.Service, app fs.FS) *Server {
 	r := &router{srv}
 	registerAccount(r)
 	registerWorkspaces(r)
+	registerConversations(r)
 	registerProjects(r)
 	registerStandards(r)
 	registerIssues(r)
