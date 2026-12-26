@@ -392,6 +392,7 @@ export const details: Record<string, string> = {
   "A number of tokens must be between 0 and 10,000,000,000":
     "Token sayısı 0 ile 10.000.000.000 arasında olmalı",
   "Give either task_id or page_id, not both": "task_id ya da page_id ver, ikisini birden değil",
+  "Give question_id or task_id, not both": "question_id ya da task_id ver, ikisini birden değil",
   "Give task_id, page_id or workspace": "task_id, page_id ya da workspace ver",
   "size must be more than 0": "size 0'dan büyük olmalı",
   "The body must be exactly the size that prepare_upload was told":

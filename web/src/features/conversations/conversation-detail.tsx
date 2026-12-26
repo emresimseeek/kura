@@ -308,16 +308,19 @@ function QuestionConversationView({
             <PlanText key={`plan.${question.id}`} text={question.body} workspaceId={workspaceId} />
           </div>
           {question.state === "open" ? (
-            writable ? (
-              <PlanDecision
-                key={question.id}
-                plan={question}
-                onSend={onBeforeSettle}
-                onSuccess={onSettled}
-              />
-            ) : (
-              <QuestionStateLine question={question} lookup={lookup} perspective={perspective} />
-            )
+            <div className="grid min-w-0 gap-2">
+              {writable ? (
+                <PlanDecision
+                  key={question.id}
+                  plan={question}
+                  onSend={onBeforeSettle}
+                  onSuccess={onSettled}
+                />
+              ) : (
+                <QuestionStateLine question={question} lookup={lookup} perspective={perspective} />
+              )}
+              <QuestionDeliveryLine question={question} />
+            </div>
           ) : (
             <div className="grid min-w-0 gap-3 border-t pt-4">
               <p className="text-muted-foreground text-xs">
@@ -358,49 +361,52 @@ function QuestionConversationView({
           <Thread texts={before} workspaceId={workspaceId} findUser={findUser} ownerOf={ownerOf} />
 
           {question.state === "open" ? (
-            perspective.canAnswer ? (
-              <Answers
-                key={question.id}
-                question={question}
-                mode={perspective.answerMode}
-                canAskBack={perspective.canAskBack && !askedForMe}
-                canNote={askedForMe && !perspective.waitsForAsker}
-                layout="conversation"
-                placeholder={t("conversations.question.ownPlaceholder")}
-                onSend={onBeforeSettle}
-                onSuccess={onSettled}
-              />
-            ) : (
-              <div className="grid min-w-0 gap-3">
-                {tab !== "others" && (
-                  <QuestionStateLine
-                    question={question}
-                    lookup={lookup}
-                    perspective={perspective}
-                  />
-                )}
-                {!perspective.waitsForAsker && question.options.length > 0 && (
-                  <ul className="grid min-w-0 gap-2">
-                    {question.options.map((option, index) => (
-                      <li
-                        key={option}
-                        className="flex min-w-0 items-center gap-3 rounded-lg border px-3 py-2 text-muted-foreground text-sm wrap-anywhere"
-                      >
-                        {index < 4 && (
-                          <span
-                            aria-hidden="true"
-                            className="inline-flex size-5 shrink-0 items-center justify-center rounded-sm bg-muted font-medium text-xs tabular-nums"
-                          >
-                            {index + 1}
-                          </span>
-                        )}
-                        <span className="min-w-0 flex-1">{option}</span>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </div>
-            )
+            <div className="grid min-w-0 gap-3">
+              {perspective.canAnswer ? (
+                <Answers
+                  key={question.id}
+                  question={question}
+                  mode={perspective.answerMode}
+                  canAskBack={perspective.canAskBack && !askedForMe}
+                  canNote={askedForMe && !perspective.waitsForAsker}
+                  layout="conversation"
+                  placeholder={t("conversations.question.ownPlaceholder")}
+                  onSend={onBeforeSettle}
+                  onSuccess={onSettled}
+                />
+              ) : (
+                <>
+                  {tab !== "others" && (
+                    <QuestionStateLine
+                      question={question}
+                      lookup={lookup}
+                      perspective={perspective}
+                    />
+                  )}
+                  {!perspective.waitsForAsker && question.options.length > 0 && (
+                    <ul className="grid min-w-0 gap-2">
+                      {question.options.map((option, index) => (
+                        <li
+                          key={option}
+                          className="flex min-w-0 items-center gap-3 rounded-lg border px-3 py-2 text-muted-foreground text-sm wrap-anywhere"
+                        >
+                          {index < 4 && (
+                            <span
+                              aria-hidden="true"
+                              className="inline-flex size-5 shrink-0 items-center justify-center rounded-sm bg-muted font-medium text-xs tabular-nums"
+                            >
+                              {index + 1}
+                            </span>
+                          )}
+                          <span className="min-w-0 flex-1">{option}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </>
+              )}
+              <QuestionDeliveryLine question={question} />
+            </div>
           ) : (
             <QuestionResult
               question={question}
@@ -416,6 +422,20 @@ function QuestionConversationView({
         </div>
       )}
     </article>
+  );
+}
+
+/** Quiet delivery notice shown when no session is open or all wake tries went unopened. */
+function QuestionDeliveryLine({ question }: { question: Question }) {
+  if (question.state !== "open" || !question.delivery) return null;
+  const text =
+    question.delivery.state === "unopened"
+      ? t("conversations.question.deliveryUnopened", { tries: question.delivery.tries ?? 0 })
+      : t("conversations.question.deliveryNoSession");
+  return (
+    <p data-question-delivery={question.delivery.state} className="text-muted-foreground text-xs">
+      {text}
+    </p>
   );
 }
 
