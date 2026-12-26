@@ -803,9 +803,9 @@ Multi-value filters are comma separated.
   in `standard_missing` (a missing assignee does not count), not archived, and no epic. `blocked=true` finds issues that an open issue
   blocks. As in `blocked` of an issue, one that the caller cannot read does not count. For an agent, an issue that somebody without
   write rights wrote at GitHub is not `ready`.
-- `q` matches words of the title and description, or a key. `key` takes up to 100 current or
-  former keys and also finds archived issues; use it to draw mentions. A mention without a
-  result stays plain text.
+- `q` matches words of the title and description, a key, or an exact issue number (`213`, `#213`).
+  `key` takes up to 100 current or former keys and also finds archived issues; use it to draw mentions.
+  A mention without a result stays plain text.
 - Archived and trashed issues are left out. `archived=true` and `deleted=true` return only them.
 - Without `order`: `rank`, `title` and `number` ascending, `created` and `updated` newest first,
   `due` earliest first, `priority` most urgent first. Issues without a due date come last.
@@ -1549,7 +1549,7 @@ Template = {id, workspace_id, project_id, name, icon, body, sections: {heading, 
 
 | Method and path | Answer |
 |---|---|
-| GET `/workspaces/{id}/search?q=&project_id=&kind=` | `[{kind: "issue"\|"page"\|"comment", id, title, key?, issue_id?, page_id?, project_id?, status_id?, title_parts?: TextPart[], passage?: TextPart[], state?: "draft"\|"published", confirmed?: Confirmation, replaced_by?: Replacement}]` |
+| GET `/workspaces/{id}/search?q=&project_id=&prefer_project_id=&kind=` | `[{kind: "issue"\|"page"\|"comment", id, title, key?, issue_id?, page_id?, project_id?, status_id?, title_parts?: TextPart[], passage?: TextPart[], state?: "draft"\|"published", confirmed?: Confirmation, replaced_by?: Replacement}]` |
 | GET `/me/notifications?unread=&workspace_id=&include_system=&kind=&before=&limit=` | `{unread, unread_by_workspace, unread_system, items: [{id, event: Event, actor: Person\|null, title, key?, read_at, created_at, details?, note?, status_id?, question_id?: id, question_state?: string, question_body?: string, closed_reason?: string, approved?: boolean}]}` |
 | POST `/me/notifications/read` | body `{ids}` or `{all: true}`, with `read: false` to mark as unread; 204. Agent keys with `write` scope may mark their own visible notifications only |
 | DELETE `/me/notifications?ids=&read=&all=` | the given ones, those already read (`read=true`) or all (`all=true`); 204 |
@@ -1570,8 +1570,17 @@ A search hit says where its words stand. `title_parts` is the title in parts, wh
 shown, such as the address of a link, gives the sentence as it was written, signs included. Put the `text` of all
 parts together to get the whole. It is what people wrote, so show it as text and never as HTML.
 `state`, `confirmed` and `replaced_by` are those of a page, and replaced pages come after all other hits.
-There is no `passage` when the title says it all, or when the issue was found by its key. The title
+There is no `passage` when the title says it all, or when the issue was found by its key or number. The title
 of a comment is that of its issue or page and has no parts.
+
+A key or number query (`213`, `#213`, `KUR-213`, and prefixes such as `21`, `#21` or `KUR-21`) looks up
+issues by `(project_id, number)` and former keys of moved issues and renamed projects. Exact matches come
+first, then up to 10 issues whose number begins with those digits, ordered by `prefer_project_id` first and
+then newer issues first. Text hits follow below without repeating issues already returned by key or number.
+`prefer_project_id` puts that project first and searches other readable non-archived projects for numbers and
+keys while keeping text hits limited to `project_id` when given (if `project_id` is an archived project the
+caller may read, it stays included for numbers and keys). Without `prefer_project_id`, `project_id` limits
+both number/key and text hits to that project. An unreadable `project_id` or `prefer_project_id` returns 404.
 
 The first message on every connection is `{kind: "build", build}`, the same `build` as in GET `/instance`. It names the
 web app that the server has, by its files: another build of the same version has another name. An open page

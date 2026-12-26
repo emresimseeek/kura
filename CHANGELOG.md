@@ -6,6 +6,10 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- Searching by a bare number or `#number` (such as `213` or `#213`) or a key prefix (`21`, `#21`, `KUR-21`) now finds matching issues first in search and the command palette, with exact matches before up to 10 prefix matches, the open project first in the palette (while keeping text hits scoped to it), and newer issues first, without duplicating issues in text hits below. One digit now triggers search in the command palette when it is a number, and board/list search matches exact numbers and keys.
+
 ## [2.3.0] - 2026-12-26
 
 ### Added
