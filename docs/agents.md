@@ -231,7 +231,7 @@ is the agent itself, under the name that its program has. Times are ISO 8601 in 
 | Sprints | `list_sprints`, `create_sprint`, `update_sprint`, `start_sprint`, `close_sprint`, `get_sprint_report` |
 | Releases | `list_releases`, `get_release`, `save_release`, `publish_release` |
 | Wiki | `list_pages`, `get_page`, `create_page`, `update_page`, `move_page`, `list_page_versions`, `link_page_to_task`, `list_page_comments`, `create_page_comment` |
-| Finding | `search`, `list_filters`, `save_filter`, `list_activity`, `list_notifications`, `mark_notifications_read`, `watch` |
+| Finding | `search`, `list_filters`, `save_filter`, `list_activity`, `list_notifications`, `mark_notifications_read`, `list_conversations`, `watch` |
 | Files, trash, deleting | `get_file`, `prepare_upload`, `list_trash`, `restore_item`, `delete_item` |
 
 The tools follow the same permissions as the web app, and history shows that a
