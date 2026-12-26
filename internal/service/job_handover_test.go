@@ -474,20 +474,23 @@ func TestHandoverToPersonNobodyAndBack(t *testing.T) {
 }
 
 func TestHandoverConcurrentWithRunnerHandoff(t *testing.T) {
-	t.Run("direct DB reassignment cancels assignee-bound jobs and keeps review and non-assignee agent_message", func(t *testing.T) {
+	t.Run("reassigned agent jobs of any non-review reason are canceled while review stays", func(t *testing.T) {
 		for _, tc := range []struct {
 			reason     string
 			wantCancel bool
 		}{
 			{"assigned", true},
 			{"message", true},
+			{"resume", true},
+			{"limit", true},
+			{"retry", true},
 			{jobReasonReviewChanges, true},
 			{"ci", true},
 			{"conflict", true},
 			{jobReasonPRComment, true},
 			{"answered", true},
+			{"agent_message", true},
 			{jobReasonReview, false},
-			{"agent_message", false},
 		} {
 			t.Run(tc.reason, func(t *testing.T) {
 				each(t, func(t *testing.T, e *env) {
@@ -502,6 +505,9 @@ func TestHandoverConcurrentWithRunnerHandoff(t *testing.T) {
 					j1ID := f.jobID(is.ID)
 					e.sql(`UPDATE agent_jobs SET reason = ? WHERE id = ?`, tc.reason, j1ID)
 					e.sql(`UPDATE issues SET assignee_id = ? WHERE id = ?`, ada.UserID, is.ID)
+					e.sql(`INSERT INTO events (id, workspace_id, project_id, issue_id, via, kind, field, old_value, new_value, created_at)
+						VALUES (?, ?, ?, ?, 'web', 'issue.updated', 'assignee_id', ?, ?, ?)`,
+						store.NewID(), e.ws.ID, e.p.ID, is.ID, f.bot.UserID, ada.UserID, e.clock().UnixMilli())
 
 					poll := f.poll("inst-race-"+tc.reason, nil, 2)
 					if tc.wantCancel {
@@ -517,6 +523,42 @@ func TestHandoverConcurrentWithRunnerHandoff(t *testing.T) {
 				})
 			})
 		}
+	})
+
+	t.Run("mentioned agent after restart and retried review keep running", func(t *testing.T) {
+		each(t, func(t *testing.T, e *env) {
+			ctx := t.Context()
+			f := e.runnerSetup("Box", worksForMembers)
+			ada := e.join("Ada", "member")
+			is := e.issue("Mentioned restart", IssueInput{StatusID: ptr(e.p.status("Todo")), AssigneeID: &ada.UserID})
+			// Agent was never the assignee; its job became resume after a runner restart.
+			mentionJobID := store.NewID()
+			now := e.clock().UnixMilli()
+			e.sql(`INSERT INTO agent_jobs (id, agent_id, issue_id, project_id, runner_id, program, reason, state, attempt, detail, created_at)
+				VALUES (?, ?, ?, ?, ?, 'codex', 'resume', 'queued', 1, '', ?)`,
+				mentionJobID, f.bot.UserID, is.ID, e.p.ID, f.runner.ID, now)
+			pMention := f.poll("inst-mention", nil, 2)
+			if len(pMention.Jobs) != 1 || pMention.Jobs[0].ID != mentionJobID {
+				t.Fatalf("mentioned agent job after restart must start, got %+v", pMention.Jobs)
+			}
+			e.ok(e.RunnerEnd(ctx, f.ra, mentionJobID, RunnerEndInput{Attempt: pMention.Jobs[0].Attempt, Outcome: "done"}))
+
+			// Retried review job keeps review reason and starts even when assigned to another person.
+			must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{AgentsReviewerID: &f.bot.UserID}))(t)
+			isRev := e.issue("Retried review", IssueInput{StatusID: ptr(e.p.status("In Review")), AssigneeID: &ada.UserID})
+			revJobID := store.NewID()
+			e.sql(`INSERT INTO agent_jobs (id, agent_id, issue_id, project_id, runner_id, program, reason, state, attempt, detail, created_at)
+				VALUES (?, ?, ?, ?, ?, 'codex', ?, 'failed', 1, 'boom', ?)`,
+				revJobID, f.bot.UserID, isRev.ID, e.p.ID, f.runner.ID, jobReasonReview, now)
+			retried := must(e.RetryJob(ctx, e.owner, revJobID))(t)
+			if retried.Reason != jobReasonReview {
+				t.Fatalf("expected retried review to keep reason %q, got %q", jobReasonReview, retried.Reason)
+			}
+			pRev := f.poll("inst-rev", nil, 2)
+			if len(pRev.Jobs) != 1 || pRev.Jobs[0].ID != retried.ID {
+				t.Fatalf("retried review job must start, got %+v", pRev.Jobs)
+			}
+		})
 	})
 
 	t.Run("concurrent UpdateIssue and PollRunner never start both agents", func(t *testing.T) {

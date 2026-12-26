@@ -18,12 +18,25 @@ const jobCanceledReassignedDetail = "Given to somebody else"
 // read fresh by the new agent.
 var movableHandoverInputKinds = []string{"message", "agent_message", jobReasonPRComment}
 
-// isAssigneeBoundJobReason reports whether a queued job of this reason belongs to
-// the issue assignee when no previous assignee is known (for example in handoffJob
-// or fallback setAgentState paths). Review jobs never belong to the assignee, and
-// agent_message or mentioned jobs may target a non-assignee team member.
-func isAssigneeBoundJobReason(reason string) bool {
-	return !oneOf(reason, jobReasonReview, "agent_message", "mentioned")
+// lostIssueByHandover reports whether agentID (or an alias) was reassigned away
+// from issueID at or after jobID was created.
+func lostIssueByHandover(ctx context.Context, q *store.Q, issueID, agentID, jobID string) (bool, error) {
+	var olds []string
+	if err := q.Select(ctx, &olds, `SELECT old_value FROM events
+		WHERE issue_id = ? AND kind = 'issue.updated' AND field = 'assignee_id'
+			AND old_value IS NOT NULL AND old_value <> '' AND id > ?`, issueID, jobID); err != nil {
+		return false, err
+	}
+	for _, old := range olds {
+		same, err := sameAgent(ctx, q, old, agentID)
+		if err != nil {
+			return false, err
+		}
+		if same {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 func (s *Service) waitingTalkWaitersOfJobs(ctx context.Context, q *store.Q, jobIDs []string) ([]string, error) {
@@ -74,9 +87,12 @@ func (s *Service) lockJobRunners(ctx context.Context, q *store.Q, jobs []AgentJo
 }
 
 // cancelReassignedJobs ends waiting and queued, unhanded non-review jobs on is that
-// belong to the previous assignee (or any non-assignee-exempt reason when prevAssignee
-// is nil) and no longer match is.AssigneeID. Closed talk waiters are notified after commit.
+// belonged to prevAssignee (the agent that actually lost the issue in this handover)
+// and no longer match is.AssigneeID. Closed talk waiters are notified after commit.
 func (s *Service) cancelReassignedJobs(ctx context.Context, q *store.Q, a Actor, is *Issue, prevAssignee *string) ([]string, error) {
+	if prevAssignee == nil || *prevAssignee == "" {
+		return nil, nil
+	}
 	var jobs []AgentJob
 	if err := q.Select(ctx, &jobs, jobSelect+`WHERE j.issue_id = ? AND j.talk_id IS NULL AND j.reason <> ? AND ((j.state = 'queued' AND j.handed_at IS NULL) OR j.state = 'waiting') ORDER BY j.id`, is.ID, jobReasonReview); err != nil {
 		return nil, err
@@ -95,13 +111,9 @@ func (s *Service) cancelReassignedJobs(ctx context.Context, q *store.Q, a Actor,
 				continue
 			}
 		}
-		belongs := isAssigneeBoundJobReason(j.Reason)
-		if !belongs && prevAssignee != nil && *prevAssignee != "" {
-			var err error
-			belongs, err = sameAgent(ctx, q, *prevAssignee, *j.AgentID)
-			if err != nil {
-				return nil, err
-			}
+		belongs, err := sameAgent(ctx, q, *prevAssignee, *j.AgentID)
+		if err != nil {
+			return nil, err
 		}
 		if belongs {
 			toCancel = append(toCancel, j)
@@ -288,21 +300,25 @@ func (s *Service) moveReassignedInputs(ctx context.Context, q *store.Q, p Projec
 }
 
 // cancelIfReassignedAtHandoff re-checks assignment under lock before a runner starts
-// a queued job so a concurrent reassignment never starts the old agent.
+// a queued job so an agent that lost the issue by handover never starts again,
+// regardless of whether the job reason changed (resume, limit, retry, message).
+// Review jobs and jobs of agents that were never assigned the issue keep running.
 func (s *Service) cancelIfReassignedAtHandoff(ctx context.Context, q *store.Q, is Issue, j AgentJob) (bool, error) {
-	if j.TalkID != nil || j.IssueID == nil || j.AgentID == nil || !isAssigneeBoundJobReason(j.Reason) {
+	if j.TalkID != nil || j.IssueID == nil || j.AgentID == nil || j.Reason == jobReasonReview {
 		return false, nil
 	}
-	same := false
 	if is.AssigneeID != nil {
-		var err error
-		same, err = sameAgent(ctx, q, *is.AssigneeID, *j.AgentID)
+		same, err := sameAgent(ctx, q, *is.AssigneeID, *j.AgentID)
 		if err != nil {
 			return false, err
 		}
+		if same {
+			return false, nil
+		}
 	}
-	if same {
-		return false, nil
+	lost, err := lostIssueByHandover(ctx, q, is.ID, *j.AgentID, j.ID)
+	if err != nil || !lost {
+		return false, err
 	}
 	waiterIDs, err := s.waitingTalkWaitersOfJobs(ctx, q, []string{j.ID})
 	if err != nil {

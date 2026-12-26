@@ -1945,17 +1945,21 @@ func (s *Service) RetryJobWith(ctx context.Context, a Actor, id string, in Retry
 			if err := s.revokeJobKey(ctx, q, a, deref(j.KeyID)); err != nil {
 				return err
 			}
+			nextReason := "retry"
+			if j.Reason == jobReasonReview {
+				nextReason = jobReasonReview
+			}
 			if in.Fresh && talkID == "" {
-				if err := q.Exec(ctx, `UPDATE agent_jobs SET state = 'queued', wait_cause = '', reason = 'retry', runner_id = ?, program = ?, detail = ?,
+				if err := q.Exec(ctx, `UPDATE agent_jobs SET state = 'queued', wait_cause = '', reason = ?, runner_id = ?, program = ?, detail = ?,
 					branch = ?, head_sha = '', pr_number = NULL, merge_default = FALSE,
 					handed_at = NULL, handed_seq = 0, not_before = NULL, started_at = NULL, ended_at = NULL, interrupts = 0, restarted_at = ? WHERE id = ?`,
-					setup.RunnerID, setup.Program, waitDetail, nextBranch, now, j.ID); err != nil {
+					nextReason, setup.RunnerID, setup.Program, waitDetail, nextBranch, now, j.ID); err != nil {
 					return err
 				}
 			} else {
-				if err := q.Exec(ctx, `UPDATE agent_jobs SET state = 'queued', wait_cause = '', reason = 'retry', runner_id = ?, program = ?, detail = ?,
+				if err := q.Exec(ctx, `UPDATE agent_jobs SET state = 'queued', wait_cause = '', reason = ?, runner_id = ?, program = ?, detail = ?,
 					handed_at = NULL, handed_seq = 0, not_before = NULL, started_at = NULL, ended_at = NULL, interrupts = 0, restarted_at = ? WHERE id = ?`,
-					setup.RunnerID, setup.Program, waitDetail, now, j.ID); err != nil {
+					nextReason, setup.RunnerID, setup.Program, waitDetail, now, j.ID); err != nil {
 					return err
 				}
 			}
@@ -1986,8 +1990,12 @@ func (s *Service) RetryJobWith(ctx context.Context, a Actor, id string, in Retry
 				if err != nil {
 					return err
 				}
+				nextReason := "retry"
+				if j.Reason == jobReasonReview {
+					nextReason = jobReasonReview
+				}
 				if err := q.Insert(ctx, "agent_jobs", "id, agent_id, issue_id, project_id, runner_id, program, reason, state, attempt, detail, branch, created_at, restarted_at",
-					targetID, *j.AgentID, is.ID, is.ProjectID, setup.RunnerID, setup.Program, "retry", jobQueued, 0, waitDetail, nextBranch, now, now); err != nil {
+					targetID, *j.AgentID, is.ID, is.ProjectID, setup.RunnerID, setup.Program, nextReason, jobQueued, 0, waitDetail, nextBranch, now, now); err != nil {
 					return orConflict(err, "Another job is already open for this agent on this issue")
 				}
 			}
