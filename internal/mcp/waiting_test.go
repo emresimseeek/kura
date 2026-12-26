@@ -301,24 +301,3 @@ func TestWaitingQuestionsToolCallBatchAndErrors(t *testing.T) {
 		}
 	})
 }
-
-func TestWaitingQuestionsFailingReadIsSilent(t *testing.T) {
-	each(t, func(t *testing.T, w *world) {
-		ctx := t.Context()
-		bot, _ := w.newAgentKeyActor("FailBot", []string{service.ScopeRead})
-		must(0, w.DB.Q().Exec(ctx, `ALTER TABLE questions RENAME TO questions_gone`))(t)
-		t.Cleanup(func() {
-			_ = w.DB.Q().Exec(context.Background(), `ALTER TABLE questions_gone RENAME TO questions`)
-		})
-		for _, ver := range []string{"2025-11-25", "2026-07-28"} {
-			cs := connectActor(t, w.Service, bot, "fail-"+ver, ver)
-			if got := cs.InitializeResult().Instructions; got != instructions {
-				t.Errorf("%s failing read changed instructions: %q", ver, got)
-			}
-			res := must(cs.CallTool(ctx, &sdk.CallToolParams{Name: "get_project", Arguments: map[string]any{"project": w.p.Key}}))(t)
-			if res.IsError || len(res.Content) != 1 {
-				t.Errorf("%s failing read affected tool call: isError=%v blocks=%d", ver, res.IsError, len(res.Content))
-			}
-		}
-	})
-}

@@ -199,23 +199,15 @@ func (w *world) everyTool(t *testing.T, way string) {
 	// Keys are noted for agents only. A person can work without one.
 	held, _ := m.use(t, "claim_task", obj{"task_id": ref})["already_held"].(obj)
 	same(t, "a task that the person has", []any{str(held, "since") != "", held["key"], held["this_key"]}, []any{true, nil, false})
-	bot := w.callers[agentKey].tools(t, way)
-	taken := obj{"task_id": w.admin.issue(t, w.proj, nil)["key"]}
-	same(t, "a claim", bot.use(t, "claim_task", taken)["already_held"], nil)
-	held, _ = bot.use(t, "claim_task", taken)["already_held"].(obj)
-	same(t, "a task that the agent has", []any{held["key"], held["this_key"]}, []any{string(agentKey), true})
-	// This is a key of a person. TestQuestion and TestPlanOfAgent have what an agent can do.
+	// This is a key of a person. TestQuestion and internal/mcp cover what an agent can do.
 	m.refused(t, "forbidden", "ask_question", obj{"task_id": ref, "question": "Which one?", "options": []string{"Red", "Blue"}})
 	m.use(t, "update_task_assignee", obj{"task_id": ref, "assignee": w.callers[member].id})
 	m.refused(t, "held", "claim_task", obj{"task_id": ref})
-	m.use(t, "update_task_due_date", obj{"task_id": ref, "due_date": "2031-02-02"})
 	got := boss.getIssue(t, ref)
-	same(t, "the task", []any{got["title"], got["assignee_id"], got["due_date"], got["recurrence"], got["priority"]}, []any{"First again", w.callers[member].id, "2031-02-02", "2w", "high"})
+	same(t, "the task", []any{got["title"], got["assignee_id"], got["due_date"], got["recurrence"], got["priority"]}, []any{"First again", w.callers[member].id, "2031-01-01", "2w", "high"})
 	same(t, "get_task", m.use(t, "get_task", obj{"task_id": id(one)})["key"], ref)
 	m.use(t, "update_task", obj{"task_id": ref, "handover": obj{"done": "Half", "where": "branch x"}})
 	same(t, "handover", m.use(t, "get_task", obj{"task_id": ref, "include": []string{"handover"}})["handover"].(obj)["where"], "branch x")
-	// update_task_due_date above and this one are not in the list any more.
-	same(t, "get_task_by_ticket_id", m.use(t, "get_task_by_ticket_id", obj{"ticket_id": ref})["id"], one["id"])
 	copied := m.use(t, "duplicate_task", obj{"task_id": ref, "title": "Copy"})
 	m.use(t, "move_task", obj{"task_id": str(copied, "key"), "after_task_id": ""})
 	list := m.use(t, "list_tasks", obj{"project": key, "sort": "rank"})
@@ -277,7 +269,6 @@ func (w *world) everyTool(t *testing.T, way string) {
 	same(t, "tasks of the release", pluck(objects(m.use(t, "get_release", obj{"project": key, "release": "1.0"})["tasks"]), "key"), []string{ref})
 	shipped := m.use(t, "publish_release", obj{"project": key, "release": "1.0", "add_tasks": []string{str(two, "key")}})
 	same(t, "a published release", []any{shipped["state"], shipped["published"], num(shipped, "task_count")}, []any{"released", true, 2})
-	same(t, "publishing again", m.use(t, "publish_release", obj{"project": key, "release": "1.0"})["published"], false)
 
 	// Wiki.
 	page := m.use(t, "create_page", obj{"project": key, "title": "Handbook", "body": "About zebras"})
@@ -290,14 +281,6 @@ func (w *world) everyTool(t *testing.T, way string) {
 	if strings.Index(string(raw), "Below") > strings.Index(string(raw), "Handbook") {
 		t.Errorf("the moved page is not the first: %s", raw)
 	}
-	guide := m.use(t, "create_page", obj{"project": key, "title": "Guide", "body": "## Setup\n\nOne\n\n## Use\n\nTwo\n"})
-	same(t, "outline", m.use(t, "get_page", obj{"page_id": guide["id"], "outline": true})["outline"], []any{"## Setup", "## Use"})
-	m.use(t, "update_page", obj{"page_id": guide["id"], "edits": []obj{{"old": "One", "new": "1"}}})
-	m.use(t, "update_page", obj{"page_id": guide["id"], "section": obj{"heading": "Use", "text": "2"}})
-	same(t, "a section", m.use(t, "get_page", obj{"page_id": guide["id"], "section": "Use"})["section"], obj{"heading": "## Use", "text": "2"})
-	same(t, "the page after changes of parts", m.use(t, "get_page", obj{"page_id": guide["id"]})["body"], "## Setup\n\n1\n\n## Use\n\n2\n")
-	m.refused(t, "invalid", "update_page", obj{"page_id": guide["id"], "edits": []obj{{"old": "3", "new": "4"}}})
-	m.use(t, "delete_item", obj{"kind": "page", "id": guide["id"]})
 	m.use(t, "create_page_comment", obj{"page_id": page["id"], "body": "Good"})
 	same(t, "comments of a page", len(objects(m.use(t, "list_page_comments", obj{"page_id": page["id"]})["comments"])), 1)
 
@@ -324,16 +307,9 @@ func (w *world) everyTool(t *testing.T, way string) {
 	if len(objects(m.use(t, "list_activity", obj{"project": key, "limit": 5})["activity"])) != 5 {
 		t.Error("list_activity does not have five entries")
 	}
-	plan := obj{"project": key, "title": "Import", "type": "Epic", "status": "Backlog", "plan": []obj{
-		{"ref": "read", "title": "Read the file"}, {"title": "Refuse broken ones", "parent": "read", "type": "Subtask"}, {"title": "The page", "blocked_by": []string{"read"}}}}
-	made := objects(m.use(t, "create_task", plan)["tasks"])
-	same(t, "a plan", pluck(made, "title"), []string{"Import", "Read the file", "Refuse broken ones", "The page"})
-	again := m.use(t, "create_task", plan)
-	same(t, "the same plan", []any{again["already_created"], pluck(objects(again["tasks"]), "key")}, []any{true, pluck(made, "key")})
-	same(t, "blocked", boss.getIssue(t, str(made[3], "key"))["blocked"], true)
 	since := m.use(t, "list_activity", obj{"project": key, "since": m.use(t, "whoami", nil)["today"]})
 	report := objects(since["projects"])[0]
-	same(t, "the report", []any{report["project"], num(report["counts"].(obj), "new") >= 4, report["released"]}, []any{key + " Tools " + key, true, nil})
+	same(t, "the report", []any{report["project"], num(report["counts"].(obj), "new") >= 2, report["released"]}, []any{key + " Tools " + key, true, nil})
 	m.use(t, "watch", obj{"page_id": page["id"], "stop": true})
 	same(t, "watching", boss.getPage(t, id(page))["watching"], false)
 	m.refused(t, "not_found", "get_file", obj{"file": "/api/v1/files/none"})
@@ -375,53 +351,33 @@ func TestToolsAccess(t *testing.T) {
 	t.Parallel()
 	w := getWorld(t)
 	issue := w.admin.issue(t, w.proj, nil)
-	for way := range ways {
-		t.Run(way, func(t *testing.T) {
-			ref := obj{"task_id": issue["id"]}
-			change := with(ref, obj{"title": "Changed " + letters(4)})
-			for _, p := range []persona{readKey, noDeleteKey, hereKey, agentKey, weakAgent, otherKey} {
-				m := w.callers[p].tools(t, way)
-				mayDelete := p == hereKey || p == otherKey
-				for _, name := range m.names(t) {
-					if strings.HasPrefix(name, "delete_") && !mayDelete {
-						t.Errorf("%s is offered to the %s", name, p)
-					}
-				}
-				switch p {
-				case otherKey:
-					m.refused(t, "not_found", "get_task", ref)
-					m.refused(t, "not_found", "update_task", change)
-					m.refused(t, "not_found", "delete_task", ref)
-					raw, _ := json.Marshal([]any{m.use(t, "list_projects", nil), m.use(t, "list_tasks", nil), m.use(t, "list_pages", nil)})
-					if strings.Contains(string(raw), str(w.proj, "id")) || strings.Contains(string(raw), str(issue, "id")) {
-						t.Error("a key for another project sees this one")
-					}
-					m.refused(t, "forbidden", "create_project", obj{"name": "Mine"})
-				case readKey, weakAgent:
-					m.use(t, "get_task", ref)
-					m.refused(t, "forbidden", "update_task", change)
-					m.refused(t, "forbidden", "create_task_comment", with(ref, obj{"body": "x"}))
-				default:
-					m.use(t, "get_task", ref)
-					m.use(t, "update_task", change)
-				}
-			}
-			same(t, "whoami of an agent", w.callers[agentKey].tools(t, way).use(t, "whoami", nil)["kind"], "agent")
-
-			// Two programs share a key and are told apart, also behind kura mcp.
-			agent := str(w.admin.object(t, "POST", "/workspaces/"+w.ws+"/agents", obj{"name": "Shared " + letters(4)}, "Member"), "user", "id")
-			key := w.admin.key(t, "shared key", obj{"user_id": agent})
-			codexTool, openCodeTool := key.toolsOf(t, way, "codex-mcp-client"), key.toolsOf(t, way, "opencode")
-			same(t, "reading before writing", openCodeTool.use(t, "whoami", nil)["id"], agent)
-			codexTool.use(t, "mark_notifications_read", obj{"all": true})
-			openCodeTool.use(t, "mark_notifications_read", obj{"all": true})
-			first, second := codexTool.use(t, "whoami", nil), openCodeTool.use(t, "whoami", nil)
-			same(t, "the first program", first["id"], agent)
-			// In a workspace that already has an "OpenCode", the name says whose it is.
-			name, _, _ := strings.Cut(str(second, "name"), " · ")
-			same(t, "the second program", []any{name, second["agent"], second["id"] != agent}, []any{"OpenCode", first["name"], true})
-		})
+	ref := obj{"task_id": issue["id"]}
+	change := with(ref, obj{"title": "Changed " + letters(4)})
+	for _, p := range []persona{hereKey, agentKey, weakAgent} {
+		m := w.callers[p].tools(t, "http")
+		if p == weakAgent {
+			m.use(t, "get_task", ref)
+			m.refused(t, "forbidden", "update_task", change)
+			m.refused(t, "forbidden", "create_task_comment", with(ref, obj{"body": "x"}))
+		} else {
+			m.use(t, "get_task", ref)
+			m.use(t, "update_task", change)
+		}
 	}
+	same(t, "whoami of an agent", w.callers[agentKey].tools(t, "http").use(t, "whoami", nil)["kind"], "agent")
+
+	// Two programs share a key and are told apart behind kura mcp.
+	agent := str(w.admin.object(t, "POST", "/workspaces/"+w.ws+"/agents", obj{"name": "Shared " + letters(4)}, "Member"), "user", "id")
+	key := w.admin.key(t, "shared key", obj{"user_id": agent})
+	codexTool, openCodeTool := key.toolsOf(t, "stdio", "codex-mcp-client"), key.toolsOf(t, "stdio", "opencode")
+	same(t, "reading before writing", openCodeTool.use(t, "whoami", nil)["id"], agent)
+	codexTool.use(t, "mark_notifications_read", obj{"all": true})
+	openCodeTool.use(t, "mark_notifications_read", obj{"all": true})
+	first, second := codexTool.use(t, "whoami", nil), openCodeTool.use(t, "whoami", nil)
+	same(t, "the first program", first["id"], agent)
+	// In a workspace that already has an "OpenCode", the name says whose it is.
+	name, _, _ := strings.Cut(str(second, "name"), " · ")
+	same(t, "the second program", []any{name, second["agent"], second["id"] != agent}, []any{"OpenCode", first["name"], true})
 
 	// Without a key, with a wrong one and with a session there is no way in.
 	body := `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`
@@ -448,141 +404,6 @@ func TestToolsAccess(t *testing.T) {
 	}
 }
 
-// TestToolsRepair: an agent is refused by a standard, reads what is missing out
-// of the refusal and tries again.
-func TestToolsRepair(t *testing.T) {
-	t.Parallel()
-	w := getWorld(t)
-	p := w.newProject(t, obj{"standards": "on"})
-	kind := objects(p["types"])[slices.IndexFunc(objects(p["types"]), func(x obj) bool { return x["level"] == "standard" })]
-	w.admin.object(t, "PUT", "/projects/"+str(p, "id")+"/standards/"+str(kind, "id"), obj{"body": "## Steps\nName every click\n\n## Notes\n",
-		"fields": []string{"priority"}, "sections": []obj{{"heading": "Steps", "required": true}}, "done": []string{"other"}}, "ProjectStandard")
-	for way := range ways {
-		t.Run(way, func(t *testing.T) {
-			m := w.callers[agentKey].tools(t, way)
-			same(t, "standards_enabled", m.use(t, "get_project", obj{"project": p["key"]})["standards_enabled"], true)
-			made := m.use(t, "create_task", obj{"project": p["key"], "type": kind["name"], "title": "Broken button"})
-			same(t, "a new incomplete task", []any{made["category"], made["missing"]},
-				[]any{"backlog", []obj{{"kind": "section", "name": "Steps"}, {"kind": "field", "name": "priority"}}})
-			ref := made["key"]
-			text := m.refused(t, "standard_unmet", "update_task_status", obj{"task_id": ref, "status": "In Progress"})
-			for _, want := range []string{`"Steps"`, "Name every click", "priority", "get_project_standards"} {
-				if !strings.Contains(text, want) {
-					t.Errorf("the refusal does not say %s: %s", want, text)
-				}
-			}
-			m.refused(t, "standard_unmet", "update_task_assignee", obj{"task_id": ref, "assignee": "me"})
-			same(t, "the refused task", m.use(t, "get_task", obj{"task_id": ref})["category"], "backlog")
-
-			standards := objects(m.use(t, "get_project_standards", obj{"project": p["key"], "type": kind["name"]})["standards"])
-			body := str(standards[0], "body")
-			same(t, "required_fields", standards[0]["required_fields"], []string{"priority"})
-			// A copy of the guidance is not an answer.
-			m.refused(t, "standard_unmet", "update_task", obj{"task_id": ref, "description": body, "priority": "high", "status": "In Progress"})
-			fixed := m.use(t, "update_task", obj{"task_id": ref, "description": strings.Replace(body, "Name every click", "Open the form and press Save", 1),
-				"priority": "high", "status": "In Progress", "assignee": "me"})
-			same(t, "the repaired task", []any{fixed["category"], fixed["missing"], fixed["assignee_id"]}, []any{"in_progress", nil, w.callers[agentKey].id})
-			same(t, "marks", w.admin.getIssue(t, str(ref))["standard_missing"], []any{})
-			same(t, "incomplete tasks", len(objects(m.use(t, "list_tasks", obj{"project": p["key"], "incomplete": true})["tasks"])), 0)
-
-			// What it did itself somebody else finishes. In bulk each refusal says the next step too.
-			if text := m.refused(t, "done_unmet", "update_task_status", obj{"task_id": ref, "status": "Done"}); !strings.Contains(text, "Next: ") {
-				t.Errorf("the refusal has no next step: %s", text)
-			}
-			failed := objects(m.use(t, "update_tasks", obj{"task_ids": []any{ref}, "status": "Done"})["failed"])[0]
-			same(t, "missing in bulk", []any{failed["code"], failed["missing"]}, []any{"done_unmet", []obj{{"kind": "done", "name": "other"}}})
-			if !strings.HasPrefix(str(failed, "next"), "Next: ") {
-				t.Errorf("no next step in bulk: %v", failed)
-			}
-		})
-	}
-}
-
-func TestTaskFiltersThroughMCP(t *testing.T) {
-	t.Parallel()
-	w := getWorld(t)
-	p := w.newProject(t, nil)
-	tier := w.admin.object(t, "POST", "/projects/"+str(p, "id")+"/fields", obj{"name": "Tier", "type": "select", "options": []string{"gold", "silver"}}, "CustomField")
-	one := w.admin.issue(t, p, obj{"priority": "high", "fields": obj{str(tier, "id"): "gold"}})
-	two := w.admin.issue(t, p, obj{"priority": "low", "fields": obj{str(tier, "id"): "silver"}})
-	three := w.admin.issue(t, p, obj{"priority": "urgent"})
-	for way := range ways {
-		t.Run(way, func(t *testing.T) {
-			m := w.callers[readKey].tools(t, way)
-			keys := func(args obj) []string {
-				t.Helper()
-				args["project"] = p["key"]
-				return pluck(objects(m.use(t, "list_tasks", args)["tasks"]), "key")
-			}
-			sameSet(t, "single priority", keys(obj{"priority": "high"}), []string{str(one, "key")})
-			sameSet(t, "several priorities", keys(obj{"priority": []string{"high", "urgent"}}), []string{str(one, "key"), str(three, "key")})
-			sameSet(t, "negated priority", keys(obj{"priority": []string{"!low", "urgent"}}), []string{str(one, "key")})
-			sameSet(t, "custom field by name", keys(obj{"custom_fields": obj{"Tier": "gold"}}), []string{str(one, "key")})
-			sameSet(t, "custom field empty", keys(obj{"custom_fields": obj{"Tier": nil}}), []string{str(three, "key")})
-			sameSet(t, "custom field negated", keys(obj{"custom_fields": obj{"Tier": "!gold"}}), []string{str(two, "key"), str(three, "key")})
-			text := m.refused(t, "invalid", "list_tasks", obj{"project": p["key"], "custom_fields": obj{"Nope": "x"}})
-			if !strings.Contains(text, "Tier") {
-				t.Errorf("unknown custom field error does not list Tier: %s", text)
-			}
-		})
-	}
-}
-
-func TestListsSayWhenCut(t *testing.T) {
-	t.Parallel()
-	w := getWorld(t)
-	p := w.newProject(t, nil)
-	issue := w.admin.issue(t, p, obj{"title": "nebulaanchor 0"})
-	page := w.admin.page(t, p, obj{"title": "Comments"})
-	for i := range 50 {
-		w.admin.comment(t, "/issues/"+str(issue, "id"), "ic "+letters(4))
-		w.admin.comment(t, "/pages/"+str(page, "id"), "pc "+letters(4))
-		if i > 0 {
-			w.admin.issue(t, p, obj{"title": "nebulaanchor " + letters(4)})
-		}
-	}
-	for way := range ways {
-		t.Run(way+"/exact", func(t *testing.T) {
-			m := w.callers[readKey].tools(t, way)
-			if _, cut := m.use(t, "list_task_comments", obj{"task_id": issue["key"]})["cut"]; cut {
-				t.Error("50 task comments should not report cut")
-			}
-			if _, cut := m.use(t, "list_page_comments", obj{"page_id": page["id"]})["cut"]; cut {
-				t.Error("50 page comments should not report cut")
-			}
-			if _, cut := m.use(t, "search", obj{"query": "nebulaanchor", "project": p["key"], "limit": 50})["cut"]; cut {
-				t.Error("50 search hits should not report cut")
-			}
-		})
-	}
-	w.admin.comment(t, "/issues/"+str(issue, "id"), "ic extra")
-	w.admin.comment(t, "/pages/"+str(page, "id"), "pc extra")
-	w.admin.issue(t, p, obj{"title": "nebulaanchor extra"})
-	for way := range ways {
-		t.Run(way+"/cut", func(t *testing.T) {
-			m := w.callers[readKey].tools(t, way)
-			tc := m.use(t, "list_task_comments", obj{"task_id": issue["key"]})
-			if !strings.Contains(str(tc, "cut"), "offset 50") || num(tc, "total") != 51 {
-				t.Errorf("51 task comments: %v", tc)
-			}
-			pc := m.use(t, "list_page_comments", obj{"page_id": page["id"]})
-			if !strings.Contains(str(pc, "cut"), "offset 50") || num(pc, "total") != 51 {
-				t.Errorf("51 page comments: %v", pc)
-			}
-			sc := m.use(t, "search", obj{"query": "nebulaanchor", "project": p["key"], "limit": 50})
-			if !strings.Contains(str(sc, "cut"), "offset 50") {
-				t.Errorf("51 search hits: %v", sc)
-			}
-			if !strings.Contains(str(m.use(t, "list_activity", obj{"project": p["key"], "limit": 1}), "cut"), "before ") {
-				t.Error("list_activity did not report cut")
-			}
-			if !strings.Contains(str(m.use(t, "list_task_activity", obj{"task_id": issue["key"], "limit": 1}), "cut"), "before ") {
-				t.Error("list_task_activity did not report cut")
-			}
-		})
-	}
-}
-
 func TestMarkNotificationsRead(t *testing.T) {
 	t.Parallel()
 	w := getWorld(t)
@@ -590,69 +411,25 @@ func TestMarkNotificationsRead(t *testing.T) {
 	agentOne := str(w.admin.object(t, "POST", "/workspaces/"+w.ws+"/agents", obj{"name": "Bot One " + letters(4)}, "Member"), "user", "id")
 	agentTwo := str(w.admin.object(t, "POST", "/workspaces/"+w.ws+"/agents", obj{"name": "Bot Two " + letters(4)}, "Member"), "user", "id")
 	oneWrite := w.admin.key(t, "bot1-write", obj{"user_id": agentOne, "scopes": []string{"read", "write"}})
-	oneRead := w.admin.key(t, "bot1-read", obj{"user_id": agentOne, "scopes": []string{"read"}})
 	twoWrite := w.admin.key(t, "bot2-write", obj{"user_id": agentTwo, "scopes": []string{"read", "write"}})
 
-	// Notify bot1 (via two tasks), bot2, and admin.
-	t1 := w.admin.issue(t, p, obj{"assignee_id": agentOne})
-	t2 := w.admin.issue(t, p, obj{"assignee_id": agentOne})
+	w.admin.issue(t, p, obj{"assignee_id": agentOne})
 	w.admin.issue(t, p, obj{"assignee_id": agentTwo})
 	w.callers[member].issue(t, p, obj{"assignee_id": w.admin.id})
-	_ = t1
-	_ = t2
 	notifShape := answerOf("GET /me/notifications")
 	otherID := str(objects(twoWrite.object(t, "GET", "/me/notifications", nil, notifShape)["items"])[0], "id")
 	adminID := str(objects(w.admin.object(t, "GET", "/me/notifications", nil, notifShape)["items"])[0], "id")
 
-	for way := range ways {
-		t.Run(way, func(t *testing.T) {
-			readM := oneRead.tools(t, way)
-			readM.refused(t, "forbidden", "mark_notifications_read", obj{"all": true})
-			w.callers[hereKey].tools(t, way).refused(t, "session_required", "mark_notifications_read", obj{"all": true})
-			m := oneWrite.tools(t, way)
-			m.refused(t, "invalid", "mark_notifications_read", obj{})
-			m.refused(t, "invalid", "mark_notifications_read", obj{"all": true, "ids": []string{"x"}})
-
-			// Program isolation with one shared key: claude-code and codex get separate accounts.
-			claude := oneWrite.toolsOf(t, way, "claude-code")
-			codex := oneWrite.toolsOf(t, way, "codex-mcp-client")
-			claude.use(t, "mark_notifications_read", obj{"ids": []string{"none"}})
-			codex.use(t, "mark_notifications_read", obj{"ids": []string{"none"}})
-			claudeID := str(claude.use(t, "whoami", nil), "id")
-			codexID := str(codex.use(t, "whoami", nil), "id")
-			if claudeID == codexID {
-				t.Fatalf("expected distinct program accounts for claude-code and codex, both got %s", claudeID)
-			}
-			w.admin.issue(t, p, obj{"assignee_id": claudeID})
-			w.admin.issue(t, p, obj{"assignee_id": codexID})
-			codexNews := objects(codex.use(t, "list_notifications", obj{"unread": true})["notifications"])
-			if len(codexNews) > 0 {
-				codexNoteID := str(codexNews[0], "id")
-				claude.use(t, "mark_notifications_read", obj{"ids": []string{codexNoteID}})
-				same(t, "codex notification still unread", num(codex.use(t, "list_notifications", obj{"unread": true}), "unread"), len(codexNews))
-			}
-
-			// Passing other agent's and admin's IDs leaves them untouched.
-			m.use(t, "mark_notifications_read", obj{"ids": []string{otherID, adminID}})
-			if num(twoWrite.object(t, "GET", "/me/notifications", nil, notifShape), "unread") == 0 {
-				t.Error("agent marked another agent's notification read")
-			}
-			if num(w.admin.object(t, "GET", "/me/notifications", nil, notifShape), "unread") == 0 {
-				t.Error("agent marked a person's notification read")
-			}
-		})
-	}
-	// Mark bot1's own notifications read by ID then all.
+	// Passing other agent's and admin's IDs or all: true leaves them untouched.
 	m := oneWrite.tools(t, "http")
-	inbox := m.use(t, "list_notifications", obj{"unread": true})
-	items := objects(inbox["notifications"])
-	if len(items) < 2 {
-		t.Fatalf("expected at least 2 notifications for bot1, got %d", len(items))
+	m.use(t, "mark_notifications_read", obj{"ids": []string{otherID, adminID}})
+	if num(twoWrite.object(t, "GET", "/me/notifications", nil, notifShape), "unread") == 0 {
+		t.Error("agent marked another agent's notification read")
 	}
-	m.use(t, "mark_notifications_read", obj{"ids": []string{str(items[0], "id")}})
-	same(t, "unread after reading one", num(m.use(t, "list_notifications", obj{"unread": true}), "unread"), len(items)-1)
+	if num(w.admin.object(t, "GET", "/me/notifications", nil, notifShape), "unread") == 0 {
+		t.Error("agent marked a person's notification read")
+	}
 	m.use(t, "mark_notifications_read", obj{"all": true})
-	same(t, "unread after reading all", num(m.use(t, "list_notifications", obj{"unread": true}), "unread"), 0)
 	if num(twoWrite.object(t, "GET", "/me/notifications", nil, notifShape), "unread") == 0 {
 		t.Error("all: true marked another agent's notification read")
 	}

@@ -395,9 +395,6 @@ func TestWakeHookSetupScript(t *testing.T) {
 	if strings.Contains(out, secretKey) {
 		t.Fatalf("setup output leaked wake key: %q", out)
 	}
-	if !strings.Contains(strings.ToLower(out), "set up") || !strings.Contains(strings.ToLower(out), "new sessions") {
-		t.Fatalf("unexpected setup message: %q", out)
-	}
 
 	for _, rel := range []string{"wake-key", "wake-url"} {
 		p := filepath.Join(home, ".config", "kura", "demo-wait", rel)

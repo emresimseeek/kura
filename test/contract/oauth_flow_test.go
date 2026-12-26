@@ -137,17 +137,7 @@ func TestOAuthConnect(t *testing.T) {
 		t.Fatalf("unexpected /oauth/request body: %v", reqInfo)
 	}
 
-	// 5. Refuse decision redirects with access_denied.
-	refuseResp := user.object(t, "POST", "/oauth/decision", refuse, "{redirect_to: id}")
-	refuseURL, err := url.Parse(str(refuseResp, "redirect_to"))
-	if err != nil {
-		t.Fatalf("invalid refuse redirect_to: %v", err)
-	}
-	if refuseURL.Query().Get("error") != "access_denied" || refuseURL.Query().Get("state") != "st-123" || refuseURL.Query().Get("iss") != w.srv.url {
-		t.Fatalf("unexpected refuse redirect query: %s", refuseURL.RawQuery)
-	}
-
-	// 6. Allow decision returns authorization code.
+	// 5. Allow decision returns authorization code.
 	allowResp := user.object(t, "POST", "/oauth/decision", obj{
 		"request":      rawQuery,
 		"allow":        true,

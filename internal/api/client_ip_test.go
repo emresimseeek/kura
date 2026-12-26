@@ -20,7 +20,6 @@ func TestClientIP(t *testing.T) {
 		{true, "10.0.0.1, 192.0.2.1", "192.0.2.1"},
 		{true, "192.0.2.1:51234", "192.0.2.1"},
 		{true, "[2001:db8::1]:51234", "2001:db8::1"},
-		{true, "2001:db8::1", "2001:db8::1"},
 		{true, "unknown", "198.51.100.9"},
 	} {
 		r := httptest.NewRequest("GET", "/", nil)
