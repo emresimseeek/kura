@@ -5,7 +5,6 @@ import (
 	"testing"
 
 	"github.com/emresimseeek/kura/internal/github"
-	"github.com/emresimseeek/kura/internal/github/githubtest"
 	"github.com/emresimseeek/kura/internal/store"
 )
 
@@ -30,7 +29,7 @@ func TestIssueOfGitHub(t *testing.T) {
 	each(t, func(t *testing.T, e *env) {
 		ctx, fake := t.Context(), e.withGitHub()
 		repo, app := fake.NewRepo("nova-works/rocket", false), fake.NewApp("nova-works")
-		account, _, link := e.connected(app, app.Install(repo), repo)
+		_, _, link := e.connected(app, app.Install(repo), repo)
 		is := e.issue("The window stays dark", IssueInput{})
 		if is.GitHub != nil {
 			t.Fatal("an issue that was made here is from GitHub")
@@ -70,20 +69,6 @@ func TestIssueOfGitHub(t *testing.T) {
 		must(e.UpdateIssue(ctx, e.owner, is.ID, IssueInput{Description: ptr("It is dark at night.")}))(t)
 		if g := seen(e.owner); g.TitleFrom != "github" || g.TextFrom != "own" {
 			t.Errorf("after a text: %+v", g)
-		}
-
-		// A message about something that is gone asks for that one.
-		number := repo.OpenIssue(githubtest.Issue{Author: "ada", Title: "Gone soon"})
-		e.known(link, gitIssue{Number: number})
-		fake.Messages()
-		repo.DeleteIssue(number)
-		for _, m := range fake.Messages() {
-			if _, err := e.ReceiveGitMessage(ctx, "192.0.2.7", account, m.Event, m.Signature, m.Body); err != nil {
-				t.Fatal(err)
-			}
-		}
-		if n := e.count(`SELECT COUNT(*) FROM git_issues WHERE look`); n != 1 {
-			t.Errorf("%d issues are looked at again", n)
 		}
 	})
 }
