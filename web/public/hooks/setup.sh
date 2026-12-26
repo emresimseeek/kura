@@ -68,11 +68,47 @@ if [ "$MODE" != "plugin" ] && [ -z "$PY" ]; then
   exit 1
 fi
 
+STATE_BASE="$HOME/.config/kura"
+STATE_DIR="$STATE_BASE/$FOLDER"
+KEY_FILE="$STATE_DIR/wake-key"
+
+has_good_key() {
+  [ -f "$KEY_FILE" ] || return 1
+  case "$(uname -s 2>/dev/null || true)" in
+    MINGW*|MSYS*|CYGWIN*) ;;
+    *)
+      perms=""
+      if perms=$(stat -c '%a' "$KEY_FILE" 2>/dev/null); then
+        :
+      elif perms=$(stat -f '%Lp' "$KEY_FILE" 2>/dev/null); then
+        :
+      else
+        return 1
+      fi
+      case "$perms" in
+        400|600) ;;
+        *) return 1 ;;
+      esac
+      ;;
+  esac
+  existing=""
+  IFS= read -r existing < "$KEY_FILE" || true
+  existing=$(printf '%s' "$existing" | tr -d '\r\n"\\')
+  [ -n "$existing" ]
+}
+
+HAS_KEY=0
+PROMPT="Wake key: "
+if has_good_key; then
+  HAS_KEY=1
+  PROMPT="Wake key (Enter to keep current): "
+fi
+
 # Read the wake key silently without ever putting it in arguments or output.
 KEY=""
 read_key() {
   if [ -t 0 ] && ( : </dev/tty ) 2>/dev/null; then
-    printf 'Wake key: ' >/dev/tty
+    printf '%s' "$PROMPT" >/dev/tty
     STTY_STATE=""
     if command -v stty >/dev/null 2>&1; then
       STTY_STATE=$(stty -g </dev/tty 2>/dev/null || true)
@@ -88,7 +124,7 @@ read_key() {
     trap - EXIT INT TERM
     printf '\n' >/dev/tty
   elif [ -t 0 ]; then
-    printf 'Wake key: ' >&2
+    printf '%s' "$PROMPT" >&2
     STTY_STATE=""
     if command -v stty >/dev/null 2>&1; then
       STTY_STATE=$(stty -g 2>/dev/null || true)
@@ -111,14 +147,12 @@ read_key() {
 read_key
 CR=$(printf '\r')
 KEY="${KEY%"$CR"}"
-if [ -z "$KEY" ]; then
+if [ -z "$KEY" ] && [ "$HAS_KEY" != "1" ]; then
   printf 'Wake key cannot be empty.\n' >&2
   exit 1
 fi
 
 umask 077
-STATE_BASE="$HOME/.config/kura"
-STATE_DIR="$STATE_BASE/$FOLDER"
 mkdir -p "$STATE_BASE" "$STATE_DIR"
 chmod 700 "$STATE_BASE" "$STATE_DIR"
 
@@ -135,25 +169,37 @@ trap cleanup EXIT INT TERM
 
 if [ "$MODE" = "plugin" ]; then
   mkdir -p "$TARGET"
-  TMP_DL=$(mktemp "$TARGET/.wake-plugin.mjs.XXXXXX")
+  TMP_DL=$(mktemp "$TARGET/.kura-wake.js.XXXXXX")
   curl -fsSL "$ORIGIN/hooks/wake-plugin.mjs" -o "$TMP_DL"
   chmod 644 "$TMP_DL"
-  mv -f "$TMP_DL" "$TARGET/wake-plugin.mjs"
+  mv -f "$TMP_DL" "$TARGET/kura-wake.js"
   TMP_DL=""
 
+  # Remove our former wake-plugin.mjs (not auto-loaded by OpenCode 2) only if it is ours.
+  if [ -f "$TARGET/wake-plugin.mjs" ]; then
+    FIRST_LINE=""
+    IFS= read -r FIRST_LINE < "$TARGET/wake-plugin.mjs" || true
+    case "$FIRST_LINE" in
+      "// Kura wake plugin"*) rm -f "$TARGET/wake-plugin.mjs" ;;
+    esac
+  fi
+
   TMP_URL=$(mktemp "$STATE_DIR/.wake-url.XXXXXX")
-  TMP_KEY=$(mktemp "$STATE_DIR/.wake-key.XXXXXX")
   printf '%s\n' "$ORIGIN/api/v1/wake/poll" > "$TMP_URL"
-  cat > "$TMP_KEY" <<EOF
-$KEY
-EOF
-  chmod 600 "$TMP_URL" "$TMP_KEY"
+  chmod 600 "$TMP_URL"
   mv -f "$TMP_URL" "$STATE_DIR/wake-url"
   TMP_URL=""
-  mv -f "$TMP_KEY" "$STATE_DIR/wake-key"
-  TMP_KEY=""
+  if [ -n "$KEY" ]; then
+    TMP_KEY=$(mktemp "$STATE_DIR/.wake-key.XXXXXX")
+    cat > "$TMP_KEY" <<EOF
+$KEY
+EOF
+    chmod 600 "$TMP_KEY"
+    mv -f "$TMP_KEY" "$STATE_DIR/wake-key"
+    TMP_KEY=""
+  fi
 
-  printf 'Wake plugin is set up in %s/wake-plugin.mjs. New sessions use it.\n' "$TARGET"
+  printf 'Wake plugin is set up in %s/kura-wake.js. New sessions use it.\n' "$TARGET"
   exit 0
 fi
 
@@ -204,31 +250,53 @@ elif not isinstance(hooks, dict):
     sys.exit(1)
 
 cmd = f'KURA_WAKE_DIR="{state_dir}" "{script_path}" {mode}'
+wrote_cmd = f'KURA_WAKE_DIR="{state_dir}" "{script_path}" wrote'
+wrote_matcher = "mcp__.*__(ask_question|answer_question|message_agent)"
+wrote_entry = {
+    "matcher": wrote_matcher,
+    "hooks": [{"type": "command", "command": wrote_cmd, "async": True, "timeout": 10}],
+}
 if mode == "wait":
-    events = ("SessionStart", "Stop")
-    entry = {"hooks": [{"type": "command", "command": cmd, "asyncRewake": True, "timeout": 3600}]}
+    plan = [
+        (("SessionStart", "Stop"), {"hooks": [{"type": "command", "command": cmd, "asyncRewake": True, "timeout": 3600}]}),
+        (("PostToolUse",), wrote_entry),
+    ]
 else:
-    events = ("Stop", "UserPromptSubmit")
-    entry = {"hooks": [{"type": "command", "command": cmd, "timeout": 10}]}
+    plan = [
+        (("Stop", "UserPromptSubmit"), {"hooks": [{"type": "command", "command": cmd, "timeout": 10}]}),
+        (("PostToolUse",), wrote_entry),
+    ]
 
-for ev in events:
-    existing = hooks.get(ev)
-    if existing is None:
-        existing = []
-    elif not isinstance(existing, list):
-        sys.stderr.write(f"Could not update {target}: 'hooks.{ev}' must be a list. Left untouched.\n")
-        sys.exit(1)
-    kept = []
-    for group in existing:
-        items = group.get("hooks") if isinstance(group, dict) else None
-        if isinstance(items, list) and any(
-            isinstance(item, dict) and "wake.sh" in str(item.get("command", ""))
-            for item in items
-        ):
-            continue
-        kept.append(group)
-    kept.append(entry)
-    hooks[ev] = kept
+def is_own_wake_hook(item):
+    if not isinstance(item, dict):
+        return False
+    c = str(item.get("command", ""))
+    refs_script = (f'"{script_path}"' in c) or (c == script_path) or c.startswith(script_path + " ")
+    if not refs_script:
+        return False
+    return (f'KURA_WAKE_DIR="{state_dir}"' in c) or ("KURA_WAKE_DIR=" not in c)
+
+for events, entry in plan:
+    for ev in events:
+        existing = hooks.get(ev)
+        if existing is None:
+            existing = []
+        elif not isinstance(existing, list):
+            sys.stderr.write(f"Could not update {target}: 'hooks.{ev}' must be a list. Left untouched.\n")
+            sys.exit(1)
+        kept = []
+        for group in existing:
+            items = group.get("hooks") if isinstance(group, dict) else None
+            if isinstance(items, list):
+                rem = [item for item in items if not is_own_wake_hook(item)]
+                if len(rem) == len(items):
+                    kept.append(group)
+                elif rem:
+                    kept.append({**group, "hooks": rem})
+                continue
+            kept.append(group)
+        kept.append(entry)
+        hooks[ev] = kept
 
 fd, tmp_path = tempfile.mkstemp(prefix=".kura-wake-", dir=parent)
 try:
@@ -251,15 +319,18 @@ mv -f "$TMP_DL" "$SCRIPT_PATH"
 TMP_DL=""
 
 TMP_URL=$(mktemp "$STATE_DIR/.wake-url.XXXXXX")
-TMP_KEY=$(mktemp "$STATE_DIR/.wake-key.XXXXXX")
 printf '%s\n' "$ORIGIN/api/v1/wake/poll" > "$TMP_URL"
-cat > "$TMP_KEY" <<EOF
-$KEY
-EOF
-chmod 600 "$TMP_URL" "$TMP_KEY"
+chmod 600 "$TMP_URL"
 mv -f "$TMP_URL" "$STATE_DIR/wake-url"
 TMP_URL=""
-mv -f "$TMP_KEY" "$STATE_DIR/wake-key"
-TMP_KEY=""
+if [ -n "$KEY" ]; then
+  TMP_KEY=$(mktemp "$STATE_DIR/.wake-key.XXXXXX")
+  cat > "$TMP_KEY" <<EOF
+$KEY
+EOF
+  chmod 600 "$TMP_KEY"
+  mv -f "$TMP_KEY" "$STATE_DIR/wake-key"
+  TMP_KEY=""
+fi
 
 printf 'Wake hook (%s) is set up in %s. New sessions use it.\n' "$MODE" "$TARGET"
