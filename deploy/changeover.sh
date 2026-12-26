@@ -191,6 +191,7 @@ cleanup() {
 		rm -f "$tmp_env"
 	fi
 	if [ "$have_lock" -eq 1 ]; then
+		rm -f "$lock_dir/pid" 2>/dev/null || :
 		rmdir "$lock_dir" 2>/dev/null || :
 	fi
 }
@@ -198,8 +199,19 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-mkdir "$lock_dir" 2>/dev/null || die "another change-over is already running ($lock_dir exists)"
+if ! mkdir "$lock_dir" 2>/dev/null; then
+	# A host that restarted in the middle leaves the lock behind, and nobody would ever remove it.
+	lock_pid=$(cat "$lock_dir/pid" 2>/dev/null || :)
+	case "$lock_pid" in
+		''|*[!0-9]*) die "another change-over is already running ($lock_dir exists)" ;;
+	esac
+	if ps -p "$lock_pid" -o args= 2>/dev/null | grep -q changeover; then
+		die "another change-over is already running (process $lock_pid)"
+	fi
+	printf 'Taking over the lock of a change-over that was interrupted.\n'
+fi
 have_lock=1
+printf '%s\n' "$$" >"$lock_dir/pid"
 
 compose() {
 	docker compose --project-directory "$dir" -f "$compose_file" "$@"

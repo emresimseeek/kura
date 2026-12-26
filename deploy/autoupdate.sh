@@ -404,6 +404,7 @@ remove_rejected() {
 	tmp_aux=""
 }
 
+# Its standard input is closed: the loop over the kept reports reads its file there.
 send_report_once() {
 	r_svc=$1
 	r_profile=$2
@@ -412,15 +413,15 @@ send_report_once() {
 	r_detail=${5:-}
 	if [ -n "$r_profile" ]; then
 		if [ -n "$r_detail" ]; then
-			compose --profile "$r_profile" exec -T "$r_svc" /usr/local/bin/kura autoupdate report --state "$r_state" --version "$r_ver" --detail "$r_detail" >/dev/null 2>&1
+			compose --profile "$r_profile" exec -T "$r_svc" /usr/local/bin/kura autoupdate report --state "$r_state" --version "$r_ver" --detail "$r_detail" </dev/null >/dev/null 2>&1
 		else
-			compose --profile "$r_profile" exec -T "$r_svc" /usr/local/bin/kura autoupdate report --state "$r_state" --version "$r_ver" >/dev/null 2>&1
+			compose --profile "$r_profile" exec -T "$r_svc" /usr/local/bin/kura autoupdate report --state "$r_state" --version "$r_ver" </dev/null >/dev/null 2>&1
 		fi
 	else
 		if [ -n "$r_detail" ]; then
-			compose exec -T "$r_svc" /usr/local/bin/kura autoupdate report --state "$r_state" --version "$r_ver" --detail "$r_detail" >/dev/null 2>&1
+			compose exec -T "$r_svc" /usr/local/bin/kura autoupdate report --state "$r_state" --version "$r_ver" --detail "$r_detail" </dev/null >/dev/null 2>&1
 		else
-			compose exec -T "$r_svc" /usr/local/bin/kura autoupdate report --state "$r_state" --version "$r_ver" >/dev/null 2>&1
+			compose exec -T "$r_svc" /usr/local/bin/kura autoupdate report --state "$r_state" --version "$r_ver" </dev/null >/dev/null 2>&1
 		fi
 	fi
 }
