@@ -161,8 +161,34 @@ func TestTalkAnswerWhileChatWorks(t *testing.T) {
 			t.Fatalf("unexpected waiting_for: %+v", talk.WaitingFor)
 		}
 
-		// Receiver's input records meta.from_talk=true.
-		_, w1Key := tf.startJob(t, askRes.JobID)
+		// Receiver receives the talk question with meta.from_talk=true and the reply-required marker.
+		polled := tf.pollRunning(t, 8)
+		for _, rj := range polled.Jobs {
+			tf.handed[rj.ID] = rj
+		}
+		if len(polled.Jobs) > 0 {
+			tf.pollRunning(t, 0)
+		}
+		tf.ackInputs(t, polled.Inputs)
+		w1RJ, ok := tf.handed[askRes.JobID]
+		if !ok {
+			t.Fatalf("expected job %s handed out, got %+v", askRes.JobID, polled.Jobs)
+		}
+		delete(tf.handed, askRes.JobID)
+		var askText string
+		for _, bi := range polled.Inputs {
+			if bi.Job == askRes.JobID {
+				for _, item := range bi.Items {
+					if item.Kind == "agent_message" {
+						askText = item.Text
+					}
+				}
+			}
+		}
+		if !strings.Contains(askText, "Reply required") {
+			t.Fatalf("expected agent_message input delivered to worker to carry reply-required marker, got %q", askText)
+		}
+		w1Key := must(e.KeyActor(ctx, w1RJ.Key, "mcp", ""))(t)
 		var metaRaw string
 		e.ok(e.DB.Q().Get(ctx, &metaRaw, `SELECT meta FROM agent_job_inputs WHERE job_id = ? AND kind = 'agent_message' ORDER BY created_at DESC LIMIT 1`, askRes.JobID))
 		if !fromJSON[agentMessageMeta](metaRaw).FromTalk {

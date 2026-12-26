@@ -450,27 +450,55 @@ func TestWakeInboxKindsFilter(t *testing.T) {
 		is := e.issue("KindCheck", IssueInput{})
 
 		nowMs := store.Now()
-		insertNotif := func(id, kind, field string) {
+		insertNotif := func(id, kind, field string, newValue any) {
 			evID := store.NewID()
-			e.sql(`INSERT INTO events (id, workspace_id, project_id, issue_id, via, kind, field, created_at)
-				VALUES (?, ?, ?, ?, 'api', ?, ?, ?)`, evID, e.ws.ID, e.p.ID, is.ID, kind, field, nowMs)
+			e.sql(`INSERT INTO events (id, workspace_id, project_id, issue_id, via, kind, field, new_value, created_at)
+				VALUES (?, ?, ?, ?, 'api', ?, ?, ?, ?)`, evID, e.ws.ID, e.p.ID, is.ID, kind, field, newValue, nowMs)
 			e.sql(`INSERT INTO notifications (id, user_id, event_id, created_at) VALUES (?, ?, ?, ?)`, id, progRow.UserID, evID, nowMs)
 		}
 		// status and due must never wake.
-		insertNotif("n-status", "issue.updated", "status_id")
-		insertNotif("n-due", "issue.due", "")
+		insertNotif("n-status", "issue.updated", "status_id", nil)
+		insertNotif("n-due", "issue.due", "", nil)
 		zero := int64(0)
 		out := must(e.PollWake(ctx, wa, WakePollInput{SessionID: "s-none", WaitSeconds: &zero}))(t)
 		if out.Count != 0 || out.News != 0 {
 			t.Fatalf("status/due woke hook: %+v", out)
 		}
 
-		// Allowed inbox kind wakes.
-		insertNotif("n-comment", "comment.created", "")
+		// Every allowed inbox kind wakes PollWake.
+		allowed := []struct {
+			id       string
+			evKind   string
+			field    string
+			newValue any
+			wantKind string
+		}{
+			{"n-q-answered", "question.answered", "", nil, "question.answered"},
+			{"n-q-corrected", "question.corrected", "", nil, "question.corrected"},
+			{"n-q-plan-decided", "question.plan_decided", "", nil, "question.plan_decided"},
+			{"n-q-asked-back", "question.asked_back", "", nil, "question.asked_back"},
+			{"n-q-closed", "question.closed", "", nil, "question.closed"},
+			{"n-agent-msg", "agent.messaged", "", nil, "agent.messaged"},
+			{"n-mentioned", "mentioned", "", nil, "mentioned"},
+			{"n-assigned", "issue.updated", "assignee_id", alice.UserID, "assigned"},
+			{"n-comment", "comment.created", "", nil, "commented"},
+		}
+		for _, tc := range allowed {
+			insertNotif(tc.id, tc.evKind, tc.field, tc.newValue)
+		}
 		e.waiting.dropOwners(alice.UserID)
 		out = must(e.PollWake(ctx, wa, WakePollInput{SessionID: "s-wake", WaitSeconds: &zero}))(t)
-		if out.Count != 1 || out.News != 1 || out.Items[0].ID != "n-comment" {
-			t.Fatalf("expected allowed inbox kind to wake, got %+v", out)
+		got := make(map[string]string, len(out.Items))
+		for _, item := range out.Items {
+			got[item.ID] = item.Kind
+		}
+		if out.Count != len(allowed) || out.News != len(allowed) {
+			t.Fatalf("expected %d allowed inbox kinds to wake (no status/due), got %+v", len(allowed), out)
+		}
+		for _, tc := range allowed {
+			if got[tc.id] != tc.wantKind {
+				t.Errorf("expected %s (%s) to wake with kind %q, got %q", tc.id, tc.evKind, tc.wantKind, got[tc.id])
+			}
 		}
 	})
 }
