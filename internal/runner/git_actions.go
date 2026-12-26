@@ -13,6 +13,7 @@ import (
 
 func (r *Runner) handleGitActions(ctx context.Context, actions []GitAction) {
 	for _, act := range actions {
+		r.auxOps.Add(1)
 		go r.runGitAction(ctx, act)
 	}
 }
@@ -32,6 +33,7 @@ func (r *Runner) findActiveJobForIssue(issueID, issueKey string) *runningJob {
 }
 
 func (r *Runner) runGitAction(ctx context.Context, act GitAction) {
+	defer r.finishAuxOp()
 	if _, busy := r.gitActions.LoadOrStore(act.ID, true); busy {
 		return
 	}

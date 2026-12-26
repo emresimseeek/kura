@@ -132,10 +132,14 @@ When the old process sent `finishing: false` (active 2.4+ runner) and was seen w
 - Only one finishing process is kept per runner. If a second active process with running jobs is itself replaced (or starts finishing), the oldest finishing process is added to `old_instances` (receiving 409 `replaced`) and its jobs are re-queued once (or moved to `waiting` if already interrupted once).
 - If a finishing process stays silent longer than 15 minutes (`runnerMissingAfter`), Kura adds it to `old_instances` and re-queues its jobs once (or moves them to `waiting` on a second interruption), checked on active polls and by `CheckMissingRunners`.
 - While an active process is present, polls from the finishing process update only its own sequence, last-seen timestamp, and version, leaving the active process's metadata and health untouched.
-- A newer runner talking to a Kura 2.3.0 server detects the lack of support when `POST /runner/poll` rejects `finishing` with `422 invalid` (`unexpected property`); it should omit `finishing` and fall back to legacy replacement behavior.
+- A newer runner talking to a Kura 2.3.0 server detects the lack of support when `POST /runner/poll` rejects `finishing` with `422 invalid` (`unexpected property`), omits `finishing`, and falls back to legacy replacement behavior.
+- When replaced by a newer 2.4+ process on a 2.4+ server, the old runner stops accepting new jobs, disk cleanups, program checks, worktree actions, and git actions, sends `finishing: true` and `free: 0` on subsequent polls, keeps running its own jobs (including follow-up inputs, test rounds, commits, pushes, pull requests, and closing turns) and any already-started worktree or git actions, sends a final empty poll once all work is done, and exits `0`. It still exits immediately on `409 replaced` (for example if evicted by a third process, expired after 15 minutes of silence, or replaced while idle).
+- `finish_minutes` in `runner.json` (default `120`, range `0..1440`, overridden by `KURA_RUNNER_FINISH_MINUTES`) limits how long a replaced runner finishes its jobs. It defaults to Kura's default per-job limit (`120` min) so an in-flight job and its test round can finish normally in the same session without leaving an old process alive indefinitely (`0` stops right away on replacement). When the limit expires, the old process behaves like a clean stop: it stops the agents, commits uncommitted work locally without pushing, flushes buffered steps best-effort, sends a final poll with `finishing: true` so the server returns the remaining jobs to the queue immediately, and exits `0`.
+- `SIGTERM` or `SIGINT` always stops the runner cleanly right away (even while finishing): it stops the agents, commits uncommitted work locally without pushing, flushes buffered steps best-effort, and sends a final poll within `stop_grace_period` (`30s`). A plain stop without a new process stays as short as before.
+- The active runner re-runs `recoverState` every 5 minutes (as well as at startup) so orphaned job results left on disk when a killed or offline old runner exits are flushed before the server's 15-minute missing window expires.
 
 At most one job per issue runs at a time.
-On `SIGTERM` or `SIGINT`, the runner stops active programs, commits uncommitted work locally without pushing, flushes buffered steps best effort, and sends a final poll.
+On `SIGTERM` or `SIGINT` (both normally and while finishing after replacement), the runner stops active programs, commits uncommitted work locally without pushing, flushes buffered steps best effort, and sends a final poll.
 
 ## Signing in without a browser
 
@@ -170,7 +174,7 @@ Otherwise, the runner re-checks after any `signed_out` job end, every 10 minutes
 
 The runner uses `KURA_RUNNER_DIR` when set (in the container: `/data/runner`), otherwise `<user config directory>/kura/runner`:
 
-- `runner.json` (mode `0600`): server address, runner token, name, runner ID (`runner_id`), optional `build_socket` (overrides `KURA_BUILD_SOCKET`), and local limits (`disk_limit_gb`, `worktree_days`, `build_disk_limit_gb`, `build_copy_hours`, `min_free_gb`, `proxy_retry_hours`).
+- `runner.json` (mode `0600`): server address, runner token, name, runner ID (`runner_id`), optional `build_socket` (overrides `KURA_BUILD_SOCKET`), and local limits (`disk_limit_gb`, `worktree_days`, `build_disk_limit_gb`, `build_copy_hours`, `min_free_gb`, `proxy_retry_hours`, `finish_minutes`).
 - `repos/<name>.git`: bare clones owned by the runner; agent working copies never link to them.
 - `work/<KEY>-<id12>`: standalone git clone of the job branch with no remote configured, named by the issue key and the last 12 characters of the issue ID (talks use `talk-<id12>`; numbered retries append `-2`, `-3`, ...; review jobs append `-review`; unpushed folders moved aside because their identity record was missing or mismatched append `-old-<hex>`). The server and web interface show the issue key, never the folder name.
 - `jobs/<id>` (mode `0700`): per-job private directory removed when the job ends.
@@ -234,19 +238,63 @@ docker image prune
 
 ## Updating
 
-Stop the runner before updating so running jobs are not interrupted.
+### With containers
 
-Update the runner and builder images:
+The first update that lets an old runner finish its jobs while the new one takes new work is from **2.4.0 to a later version**.
+A **2.3.0** runner holds no advisory locks under `state/locks/` and does not send `finishing`; starting a 2.4.0 container beside a running 2.3.0 container would clean its job folders and recover its active state files.
+For **2.3.0 to 2.4.0**, stop the old runner first:
 
 ```sh
-docker compose -f runner/compose.yaml pull runner-alice builder-alice proxy-alice
-docker compose -f runner/compose.yaml up -d runner-alice builder-alice proxy-alice
+docker compose stop runner-alice
+docker compose pull runner-alice builder-alice proxy-alice
+docker compose up -d runner-alice builder-alice proxy-alice
 docker image prune
 ```
 
-(Drop `-f runner/compose.yaml` when running from the folder where you downloaded `compose.yaml`.)
+Starting with **2.4.0 to a later version**, update a runner without interrupting its running jobs or test rounds by starting the new container before the old one exits (drop `-f runner/compose.yaml` when running from the folder where you downloaded `compose.yaml`):
 
-Update an agent program:
+```sh
+# 1. Record the single running runner container ID (check that only one exists).
+OLD=$(docker compose ps -q runner-alice)
+test "$(printf '%s\n' "$OLD" | grep -c .)" -eq 1
+
+# 2. Set the new KURA_VERSION in .env and pull the new images.
+docker compose pull runner-alice builder-alice proxy-alice
+
+# 3. Disable restart on the old container BEFORE starting the new one.
+#    With restart: unless-stopped, Docker would restart the old container when
+#    it exits 0 after finishing, creating a new instance that pushes out the new runner.
+docker update --restart=no "$OLD"
+
+# 4. Start the new runner container beside the old one without recreating the
+#    old runner, builder-alice, or proxy-alice.
+#    Do not send SIGTERM to $OLD (SIGTERM stops finishing jobs right away).
+docker compose up -d --no-deps --no-recreate --scale runner-alice=2 runner-alice
+
+# 5. Wait until the old container finishes its jobs (or hits KURA_RUNNER_FINISH_MINUTES,
+#    default 120) and exits 0, then remove it.
+docker wait "$OLD"
+docker rm "$OLD"
+docker image prune
+```
+
+The Runners page in Kura shows the old process (its version and running job count) while it finishes.
+Both containers share `/data`, `/run/kura-build/build.sock`, and `/run/kura-proxy/proxy.sock`, and enforce `build_places` and `KURA_BROWSERS` together through `state/locks/`.
+While finishing, `stop_grace_period: 30s` does not interrupt `$OLD` because the update commands never send `SIGTERM` to it; if you do run `docker stop "$OLD"` (or the host reboots), `SIGTERM` stops its agents, saves uncommitted work in a local commit, flushes steps best-effort, and returns remaining jobs to the queue within 30 seconds.
+
+**Updating `builder-alice` and `proxy-alice`:** step 4 intentionally keeps `builder-alice` and `proxy-alice` running untouched (`--no-deps`).
+Recreating `builder-alice` while the old runner finishes would cancel all running builds, apps, and browsers (`Run` in `internal/buildworker/worker.go`) and unlink `/run/kura-build/build.sock`, and two builder containers sharing `/work` have no cross-process locks on build copies or temp directories.
+Recreating `proxy-alice` would likewise drop active build tunnels and replace `/run/kura-proxy/proxy.sock`.
+While `buildproto` and `buildproxy` protocol versions stay compatible, the new runner uses the running builder and proxy immediately and any test round of the old runner survives intact.
+To apply a new `kura-builder` image (after `$OLD` has exited, or when release notes change the build protocol), pause `runner-alice` in Kura so no new jobs or builds start, wait until no builds are running, recreate them, and unpause:
+
+```sh
+docker compose up -d --no-deps builder-alice proxy-alice
+```
+
+If you need to abort a finishing container early, run `docker stop "$OLD"` and then `docker rm "$OLD"`; it commits uncommitted work locally and returns its remaining jobs to the queue immediately.
+
+### Update an agent program
 
 ```sh
 docker compose -f runner/compose.yaml stop runner-alice
@@ -256,7 +304,11 @@ docker compose -f runner/compose.yaml up -d runner-alice
 
 Pass `--version VERSION` to move to a specific release.
 Single binaries are replaced atomically by rename; Codex extracts to a new version directory and swaps the symlink atomically.
-On a bare machine, replace the `kura` binary and restart `kura runner`.
+
+### Without containers
+
+A service manager (systemd, launchd, or Task Scheduler) runs only one `kura runner` process at a time, so the runner keeps its existing idle-restart behavior (`maybeUpdateAndRestart`): when a newer `kura` binary is installed on disk, it keeps running the old binary for active jobs, reports `restart_due` in logs and `kura runner status`, and exits cleanly when idle only if `KURA_RUNNER_RESTART=1` is set alongside `Restart=always` or `KeepAlive`.
+To update by hand, replace the `kura` binary and restart `kura runner` once idle.
 
 ## Moving to another machine
 

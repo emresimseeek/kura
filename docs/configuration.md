@@ -49,6 +49,7 @@ These variables apply to `kura runner`, `kura build-worker`, `kura build-mcp`, `
 | `KURA_MCP_URL` | empty | Exact MCP endpoint URL when `kura mcp` proxies a specific server |
 | `KURA_RUNNER_DIR` | `<user config dir>/kura/runner` (image: `/data/runner`) | Folder holding `runner.json`, clones, worktrees, jobs, and state |
 | `KURA_RUNNER_RESTART` | `false` | `1`, `on`, `true`, or `yes`: exit cleanly when idle after an update so systemd or launchd restarts `kura runner` |
+| `KURA_RUNNER_FINISH_MINUTES` | `120` | Minutes a replaced `kura runner` keeps running its active jobs before stopping them, committing local work, and returning them to the queue (`0..1440`; `0` stops immediately on replacement; overrides `finish_minutes` in `runner.json`). Matches the default per-job time limit (`120` min) so a running job and its test round can finish in the same session without keeping an old process alive indefinitely |
 | `KURA_BUILD_DIR` | `/work` | Root volume for `kura build-worker` |
 | `KURA_BUILD_SOCKET` | `/run/kura-build/build.sock` | Unix socket between `kura runner` and `kura build-worker` (overridden by `build_socket` in `runner.json`) |
 | `KURA_BUILD_WAIT_SEC` | `1200` | Wait window in seconds for `kura build-mcp` (max `7200`; OpenCode sets `20`, Antigravity sets `120`) |

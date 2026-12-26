@@ -77,6 +77,15 @@ func isProxyAuthError(err error) bool {
 	return errors.As(err, &ae) && ae.notKura && (ae.Status == http.StatusUnauthorized || ae.Status == http.StatusForbidden)
 }
 
+func isUnexpectedFinishingError(err error) bool {
+	var ae *APIError
+	if !errors.As(err, &ae) || ae.Status != http.StatusUnprocessableEntity || ae.Code != "invalid" {
+		return false
+	}
+	d := strings.ToLower(ae.Detail)
+	return strings.Contains(d, "unexpected property") && strings.Contains(d, "finishing")
+}
+
 func isTransient(err error) bool {
 	if err == nil {
 		return false

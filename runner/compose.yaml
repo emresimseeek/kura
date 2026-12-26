@@ -20,10 +20,14 @@ x-runner-common: &runner-common
   #   dockerfile: runner/Dockerfile
   #   args:
   #     VERSION: ${KURA_VERSION}
+  # Disable this on the old container before a rolling update (docker update --restart=no)
+  # so it does not restart after exiting 0 and replace the new runner.
   restart: unless-stopped
   # Reaps processes that a program left behind.
   init: true
-  # Allows kura runner to stop programs, commit local work, and flush steps.
+  # SIGTERM always stops kura runner cleanly within 30s (even while finishing),
+  # committing local work, flushing steps, and returning remaining jobs to the queue.
+  # During an update, do not send SIGTERM to the old container; let it exit on its own.
   stop_grace_period: 30s
   user: "65532:65532"
   read_only: true
@@ -55,6 +59,7 @@ x-runner-common: &runner-common
     KURA_BUILD_SOCKET: /run/kura-build/build.sock
     KURA_BUILD_PROXY_SOCKET: /run/kura-proxy/proxy.sock
     KURA_BROWSERS: ${KURA_BROWSERS:-2} # how many jobs may look at a page at once, 0 is off
+    KURA_RUNNER_FINISH_MINUTES: ${KURA_RUNNER_FINISH_MINUTES:-120}
     TMPDIR: /tmp
 
 x-builder-common: &builder-common
@@ -128,6 +133,7 @@ services:
       KURA_BUILD_SOCKET: /run/kura-build/build.sock
       KURA_BUILD_PROXY_SOCKET: /run/kura-proxy/proxy.sock
       KURA_BROWSERS: ${KURA_BROWSERS:-2} # how many jobs may look at a page at once, 0 is off
+      KURA_RUNNER_FINISH_MINUTES: ${KURA_RUNNER_FINISH_MINUTES:-120}
       KURA_BUILD_PROXY_ADDR: proxy-alice:3128
       TMPDIR: /tmp
     volumes:
@@ -161,6 +167,7 @@ services:
       KURA_BUILD_SOCKET: /run/kura-build/build.sock
       KURA_BUILD_PROXY_SOCKET: /run/kura-proxy/proxy.sock
       KURA_BROWSERS: ${KURA_BROWSERS:-2} # how many jobs may look at a page at once, 0 is off
+      KURA_RUNNER_FINISH_MINUTES: ${KURA_RUNNER_FINISH_MINUTES:-120}
       KURA_BUILD_PROXY_ADDR: proxy-bob:3128
       TMPDIR: /tmp
     volumes:

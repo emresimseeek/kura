@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/emresimseeek/kura/internal/buildproto"
@@ -40,6 +41,14 @@ const (
 	DefaultProxyRetryHours = 24
 	// MaxProxyRetryHours is the upper bound for proxy_retry_hours (one year).
 	MaxProxyRetryHours = 8760
+	// DefaultFinishMinutes is how long a replaced runner keeps running its active
+	// jobs before stopping them, committing local work, and returning them to the
+	// queue. Matches Kura's default per-job time limit (120 minutes) so a running
+	// job and its test round can finish in the same session without keeping an old
+	// process alive indefinitely.
+	DefaultFinishMinutes = 120
+	// MaxFinishMinutes is the upper bound for finish_minutes (24 hours).
+	MaxFinishMinutes = 1440
 )
 
 // Config is persisted in runner.json with mode 0600.
@@ -54,6 +63,7 @@ type Config struct {
 	BuildCopyHours   int    `json:"build_copy_hours,omitempty"`
 	MinFreeGB        int    `json:"min_free_gb,omitempty"`
 	ProxyRetryHours  *int   `json:"proxy_retry_hours,omitempty"`
+	FinishMinutes    *int   `json:"finish_minutes,omitempty"`
 	BuildSocket      string `json:"build_socket,omitempty"`
 	BuildProxySocket string `json:"build_proxy_socket,omitempty"`
 	BuildProxyAddr   string `json:"build_proxy_addr,omitempty"`
@@ -73,6 +83,39 @@ func validateProxyRetryHours(p *int) error {
 	}
 	if *p < 0 || *p > MaxProxyRetryHours {
 		return fmt.Errorf("proxy_retry_hours must be between 0 and %d (got %d)", MaxProxyRetryHours, *p)
+	}
+	return nil
+}
+
+// finishMinutes resolves KURA_RUNNER_FINISH_MINUTES (env), then runner.json
+// finish_minutes, then DefaultFinishMinutes. 0 stops immediately when replaced.
+func (c Config) finishMinutes() int {
+	if raw := strings.TrimSpace(os.Getenv("KURA_RUNNER_FINISH_MINUTES")); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil {
+			if n <= 0 {
+				return 0
+			}
+			if n > MaxFinishMinutes {
+				return MaxFinishMinutes
+			}
+			return n
+		}
+	}
+	if c.FinishMinutes == nil || *c.FinishMinutes < 0 {
+		return DefaultFinishMinutes
+	}
+	if *c.FinishMinutes > MaxFinishMinutes {
+		return MaxFinishMinutes
+	}
+	return *c.FinishMinutes
+}
+
+func validateFinishMinutes(p *int) error {
+	if p == nil {
+		return nil
+	}
+	if *p < 0 || *p > MaxFinishMinutes {
+		return fmt.Errorf("finish_minutes must be between 0 and %d (got %d)", MaxFinishMinutes, *p)
 	}
 	return nil
 }
@@ -346,6 +389,9 @@ func LoadConfig(dir string) (Config, error) {
 	if err := validateProxyRetryHours(cfg.ProxyRetryHours); err != nil {
 		return Config{}, err
 	}
+	if err := validateFinishMinutes(cfg.FinishMinutes); err != nil {
+		return Config{}, err
+	}
 	return cfg, nil
 }
 
@@ -359,6 +405,9 @@ func SaveConfig(dir string, cfg Config) error {
 		return err
 	}
 	if err := validateProxyRetryHours(cfg.ProxyRetryHours); err != nil {
+		return err
+	}
+	if err := validateFinishMinutes(cfg.FinishMinutes); err != nil {
 		return err
 	}
 	cfg.ServerURL = norm
