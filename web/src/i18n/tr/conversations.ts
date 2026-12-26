@@ -32,6 +32,7 @@ export const conversations: Translation<typeof english> = {
   "question.planLabel": "Plan",
   "question.planPrefix": "Plan: {text}",
   "question.noIssue": "Bağımsız soru",
+  "question.readers": "Workspace yöneticileri de bunu okuyabilir.",
   "question.answerShortcut": "Seçenek {number} ile cevapla",
   "question.deliveryNoSession": "Alıcının henüz açık bir oturumu yok.",
   "question.deliveryUnopened": "{tries} denemeden sonra açılmadı.",

@@ -434,6 +434,9 @@ function QuestionConversationView({
           {canAdd && <NoteForm key={question.id} questionId={question.id} />}
         </div>
       )}
+      {!question.issue_id && (
+        <p className="text-muted-foreground text-xs">{t("conversations.question.readers")}</p>
+      )}
     </article>
   );
 }

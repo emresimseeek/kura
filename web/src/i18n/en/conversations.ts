@@ -29,6 +29,7 @@ export const conversations = {
   "question.planLabel": "Plan",
   "question.planPrefix": "Plan: {text}",
   "question.noIssue": "Standalone question",
+  "question.readers": "Admins of the workspace can read this too.",
   "question.answerShortcut": "Answer option {number}",
   "question.deliveryNoSession": "No open session of the receiver yet.",
   "question.deliveryUnopened": "Not opened after {tries} tries.",

@@ -581,4 +581,6 @@ export const details: Record<string, string> = {
   "wait_seconds must be between 0 and 25": "wait_seconds 0 ile 25 arasında olmalı",
   "Invalid before cursor": "Geçersiz before cursor değeri",
   "tab must be you, others, finished or all": "tab, you, others, finished ya da all olmalı",
+  "Only admins of the workspace see the conversations of everybody. Your own are in the tabs you, others and finished":
+    "Herkesin konuşmalarını yalnızca workspace yöneticileri görür. Seninkiler you, others ve finished sekmelerinde",
 };
