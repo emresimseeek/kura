@@ -364,14 +364,71 @@ func shortSHA(sha string) string {
 	return sha
 }
 
-func claimGitActions(ctx context.Context, q *store.Q, runnerID string, now int64) ([]RunnerGitActionRef, error) {
+func gitActionHasDrainJob(ctx context.Context, q *store.Q, runnerID, drainInstance, issueID, branch string) (bool, error) {
+	if drainInstance == "" {
+		return false, nil
+	}
+	var busy bool
+	err := q.Get(ctx, &busy, `SELECT EXISTS (
+		SELECT 1 FROM agent_jobs j
+		WHERE j.runner_id = ? AND j.instance = ?
+			AND (j.issue_id = ? OR (? <> '' AND j.branch = ?))
+	)`, runnerID, drainInstance, issueID, branch, branch)
+	return busy, err
+}
+
+// laterHold keeps the newest time, also when two processes of the runner ask at once.
+const laterHold = ` ON CONFLICT (action_id) DO UPDATE SET held_at = excluded.held_at WHERE runner_git_action_holds.held_at < excluded.held_at`
+
+func holdGitAction(ctx context.Context, q *store.Q, id string, now int64) error {
+	return q.Exec(ctx, `INSERT INTO runner_git_action_holds (action_id, held_at) VALUES (?, ?)`+laterHold, id, now)
+}
+
+func releaseHeldGitActions(ctx context.Context, q *store.Q, runnerID string, j AgentJob, now int64) error {
+	if j.IssueID == nil && j.Branch == "" {
+		return nil
+	}
+	const open = `INSERT INTO runner_git_action_holds (action_id, held_at)
+		SELECT id, CAST(? AS BIGINT) FROM runner_git_actions
+		WHERE runner_id = ? AND state IN ('queued', 'sent') AND created_at <= ?`
+	if j.IssueID == nil {
+		return q.Exec(ctx, open+` AND branch = ?`+laterHold, now, runnerID, now, j.Branch)
+	}
+	return q.Exec(ctx, open+` AND (issue_id = ? OR (? <> '' AND branch = ?))`+laterHold,
+		now, runnerID, now, *j.IssueID, j.Branch, j.Branch)
+}
+
+func claimGitActions(ctx context.Context, q *store.Q, runnerID, drainInstance string, now int64) ([]RunnerGitActionRef, error) {
 	var open bool
 	if err := q.Get(ctx, &open, `SELECT EXISTS (SELECT 1 FROM runner_git_actions WHERE runner_id = ? AND state IN ('queued', 'sent'))`, runnerID); err != nil || !open {
 		return nil, err
 	}
-	if err := q.Exec(ctx, `UPDATE runner_git_actions SET state = 'failed', detail = 'The runner did not answer in time', updated_at = ?
-		WHERE runner_id = ? AND state IN ('queued', 'sent') AND created_at < ?`, now, runnerID, now-gitActionLife.Milliseconds()); err != nil {
+	var expired []struct {
+		ID      string `db:"id"`
+		IssueID string `db:"issue_id"`
+		Branch  string `db:"branch"`
+	}
+	if err := q.Select(ctx, &expired, `SELECT a.id, a.issue_id, a.branch FROM runner_git_actions a
+		LEFT JOIN runner_git_action_holds h ON h.action_id = a.id
+		WHERE a.runner_id = ? AND a.state IN ('queued', 'sent') AND COALESCE(h.held_at, a.created_at) < ? ORDER BY a.id`,
+		runnerID, now-gitActionLife.Milliseconds()); err != nil {
 		return nil, err
+	}
+	for _, r := range expired {
+		busy, err := gitActionHasDrainJob(ctx, q, runnerID, drainInstance, r.IssueID, r.Branch)
+		if err != nil {
+			return nil, err
+		}
+		if busy {
+			if err := holdGitAction(ctx, q, r.ID, now); err != nil {
+				return nil, err
+			}
+			continue
+		}
+		if err := q.Exec(ctx, `UPDATE runner_git_actions SET state = 'failed', detail = 'The runner did not answer in time', updated_at = ?
+			WHERE id = ? AND state IN ('queued', 'sent')`, now, r.ID); err != nil {
+			return nil, err
+		}
 	}
 	var runnerVersion string
 	if err := q.Get(ctx, &runnerVersion, `SELECT version FROM runners WHERE id = ?`, runnerID); err != nil {
@@ -415,6 +472,16 @@ func claimGitActions(ctx context.Context, q *store.Q, runnerID string, now int64
 	out := make([]RunnerGitActionRef, 0, len(rows))
 	for _, r := range rows {
 		if oldNeutral && matchesNeutralBranch(r.Branch, r.IssueID) {
+			continue
+		}
+		busy, err := gitActionHasDrainJob(ctx, q, runnerID, drainInstance, r.IssueID, r.Branch)
+		if err != nil {
+			return nil, err
+		}
+		if busy {
+			if err := holdGitAction(ctx, q, r.ID, now); err != nil {
+				return nil, err
+			}
 			continue
 		}
 		formerKeys, err := projectFormerKeys(ctx, q, r.ProjectID)

@@ -166,3 +166,64 @@ func TestRunnerProgramCheckFlow(t *testing.T) {
 		t.Fatalf("expected check_programs=true and matching id on woken poll, got %v", p1)
 	}
 }
+
+// TestRunnerFinishingProtocol checks the finishing request field, response shape,
+// Runner.finishing exposure, legacy 409 replaced, and 422 validation over HTTP.
+func TestRunnerFinishingProtocol(t *testing.T) {
+	t.Parallel()
+	w := getWorld(t)
+	owner := w.callers[member]
+	code := owner.object(t, "POST", "/runners/code", nil, answerOf("POST /runners/code"))
+	paired := w.callers[signedOut].object(t, "POST", "/runner/pair", obj{
+		"code":     str(code, "code"),
+		"name":     "DrainBox-" + str(code, "code"),
+		"platform": "linux/amd64",
+		"version":  "2.4.0",
+	}, answerOf("POST /runner/pair"))
+	runnerID := str(paired, "runner", "id")
+	runnerToken := str(paired, "token")
+	runnerClient := &client{srv: w.srv, name: "runner", token: runnerToken, ip: "10.99.99.2"}
+
+	// Invalid type for finishing returns 422 invalid.
+	runnerClient.send(t, "POST", "/runner/poll", obj{"instance": "d-bad", "finishing": "yes", "free": 0, "build_ready": false}).refused(t, 422, "invalid")
+
+	// Start an active poll that opts in with finishing: false, then finish cleanly when idle.
+	pollDone := make(chan *response, 1)
+	go func() {
+		pollDone <- runnerClient.send(t, "POST", "/runner/poll", obj{"instance": "d-i1", "version": "2.4.0", "finishing": false, "free": 1, "build_ready": false})
+	}()
+	var online bool
+	for range 400 {
+		select {
+		case early := <-pollDone:
+			t.Fatalf("poll returned early before finishing request: %s\nserver log:\n%s", early, w.srv.log.tail(20))
+		default:
+		}
+		for _, item := range owner.list(t, "/runners", "Runner[]") {
+			if str(item, "id") == runnerID && item["online"] == true {
+				online = true
+				if _, exists := item["finishing"]; exists {
+					t.Fatalf("expected finishing omitted when idle, got %v", item["finishing"])
+				}
+			}
+		}
+		if online {
+			break
+		}
+	}
+	if !online {
+		t.Fatalf("runner %s did not become online", runnerID)
+	}
+	// Self-initiated finishing on idle runner returns 200 finishing:true immediately and supersedes d-i1.
+	finResp := runnerClient.send(t, "POST", "/runner/poll", obj{"instance": "d-i1", "version": "2.4.0", "finishing": true, "free": 0, "build_ready": false})
+	finResp.want(t, 200)
+	finBody, _ := finResp.decode(t, answerOf("POST /runner/poll")).(obj)
+	if finBody["finishing"] != true {
+		t.Fatalf("expected finishing=true, got %v", finBody)
+	}
+	(<-pollDone).want(t, 200)
+	// Subsequent poll from finished instance returns 409 replaced.
+	runnerClient.send(t, "POST", "/runner/poll", obj{"instance": "d-i1", "finishing": false, "free": 1, "build_ready": false}).refused(t, 409, "replaced")
+	// Unknown instance sending finishing:true also returns 409 replaced.
+	runnerClient.send(t, "POST", "/runner/poll", obj{"instance": "d-ghost", "finishing": true, "free": 0, "build_ready": false}).refused(t, 409, "replaced")
+}
