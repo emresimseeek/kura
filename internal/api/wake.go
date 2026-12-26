@@ -31,4 +31,11 @@ func registerWake(r *router) {
 		}
 		return &reply[service.WakePollOutput]{out}, nil
 	})
+
+	wroteOp := operation(http.MethodPost, "/wake/wrote", "Note conversation session")
+	wroteOp.DefaultStatus = http.StatusNoContent
+	wroteOp.MaxBodyBytes = maxWakeBody
+	huma.Register(r.API, wroteOp, func(ctx context.Context, in *struct{ Body service.WakeWroteInput }) (*struct{}, error) {
+		return nil, r.failure(r.s.NoteWakeWrote(ctx, WakeOf(ctx), in.Body))
+	})
 }

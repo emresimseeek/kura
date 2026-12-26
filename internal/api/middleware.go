@@ -47,7 +47,7 @@ func ActorOf(ctx context.Context) service.Actor { return exchangeOf(ctx).actor }
 // RunnerOf returns the paired runner caller for /runner/* routes.
 func RunnerOf(ctx context.Context) service.RunnerActor { return exchangeOf(ctx).runner }
 
-// WakeOf returns the narrow wake caller for POST /wake/poll.
+// WakeOf returns the narrow wake caller for POST /wake/poll and POST /wake/wrote.
 func WakeOf(ctx context.Context) service.WakeActor { return exchangeOf(ctx).wake }
 
 type statusWriter struct {
@@ -181,8 +181,8 @@ func (srv *Server) authenticated(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		if r.URL.Path == prefix+"/wake/poll" && r.Method == http.MethodPost {
-			// Only wake keys open POST /wake/poll; cookies, API keys, OAuth tokens, and runner tokens are rejected.
+		if (r.URL.Path == prefix+"/wake/poll" || r.URL.Path == prefix+"/wake/wrote") && r.Method == http.MethodPost {
+			// Only wake keys open /wake/poll and /wake/wrote; cookies, API keys, OAuth tokens, and runner tokens are rejected.
 			header := r.Header.Get("Authorization")
 			scheme, token, _ := strings.Cut(header, " ")
 			if header == "" || !strings.EqualFold(scheme, "Bearer") {
@@ -204,7 +204,7 @@ func (srv *Server) authenticated(next http.Handler) http.Handler {
 		if header := r.Header.Get("Authorization"); header != "" {
 			if scheme, token, _ := strings.Cut(header, " "); strings.EqualFold(scheme, "Bearer") &&
 				strings.HasPrefix(strings.TrimSpace(token), service.WakeKeyPrefix) {
-				writeError(w, http.StatusUnauthorized, "bad_key", "This wake key can only call POST /api/v1/wake/poll")
+				writeError(w, http.StatusUnauthorized, "bad_key", "This wake key can only call POST /api/v1/wake/poll and POST /api/v1/wake/wrote")
 				return
 			}
 		}

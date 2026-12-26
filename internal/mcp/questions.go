@@ -17,26 +17,27 @@ type questionText struct {
 // question is a question of a task or project. What it was asked with is only of use
 // while it is open.
 type question struct {
-	ID            string         `json:"id,omitempty"`
-	ProjectID     string         `json:"project_id,omitempty"`
-	State         string         `json:"state"`
-	By            string         `json:"by,omitempty"`
-	At            string         `json:"at"`
-	Question      string         `json:"question"`
-	Explanation   string         `json:"explanation,omitempty"`
-	Options       []string       `json:"options,omitempty"`
-	ForPerson     bool           `json:"for_person,omitempty"`
-	For           string         `json:"for,omitempty"`
-	PassedOnBy    string         `json:"passed_on_by,omitempty"`
-	Holds         bool           `json:"holds,omitempty"`
-	WaitsForAsker bool           `json:"waits_for_asker,omitempty"`
-	SeenAt        string         `json:"seen_at,omitempty"`
-	SeenBy        string         `json:"seen_by,omitempty"`
-	ClosedReason  string         `json:"closed_reason,omitempty"`
-	Texts         []questionText `json:"texts,omitempty"`
-	Answer        string         `json:"answer,omitempty"`
-	AnsweredBy    string         `json:"answered_by,omitempty"`
-	AnsweredAt    string         `json:"answered_at,omitempty"`
+	ID            string                    `json:"id,omitempty"`
+	ProjectID     string                    `json:"project_id,omitempty"`
+	State         string                    `json:"state"`
+	By            string                    `json:"by,omitempty"`
+	At            string                    `json:"at"`
+	Question      string                    `json:"question"`
+	Explanation   string                    `json:"explanation,omitempty"`
+	Options       []string                  `json:"options,omitempty"`
+	ForPerson     bool                      `json:"for_person,omitempty"`
+	For           string                    `json:"for,omitempty"`
+	PassedOnBy    string                    `json:"passed_on_by,omitempty"`
+	Holds         bool                      `json:"holds,omitempty"`
+	WaitsForAsker bool                      `json:"waits_for_asker,omitempty"`
+	SeenAt        string                    `json:"seen_at,omitempty"`
+	SeenBy        string                    `json:"seen_by,omitempty"`
+	ClosedReason  string                    `json:"closed_reason,omitempty"`
+	Delivery      *service.QuestionDelivery `json:"delivery,omitempty"`
+	Texts         []questionText            `json:"texts,omitempty"`
+	Answer        string                    `json:"answer,omitempty"`
+	AnsweredBy    string                    `json:"answered_by,omitempty"`
+	AnsweredAt    string                    `json:"answered_at,omitempty"`
 }
 
 func (x *question) texts() []*string {
@@ -74,6 +75,7 @@ func questionView(people map[string]string, x service.Question) *question {
 		SeenAt:        atPtr(x.SeenAt),
 		SeenBy:        credited(people, x.SeenBy, nil),
 		ClosedReason:  deref(x.ClosedReason),
+		Delivery:      x.Delivery,
 	}
 	if len(x.Texts) > 0 {
 		v.Texts = make([]questionText, len(x.Texts))
@@ -92,20 +94,21 @@ func questionView(people map[string]string, x service.Question) *question {
 
 // plan is what an agent wants to do on a task, and what people said about it.
 type plan struct {
-	ID         string `json:"id,omitempty"`
-	State      string `json:"state"`
-	By         string `json:"by,omitempty"`
-	At         string `json:"at,omitempty"`
-	Plan       string `json:"plan,omitempty"`
-	ForPerson  bool   `json:"for_person,omitempty"`
-	For        string `json:"for,omitempty"`
-	PassedOnBy string `json:"passed_on_by,omitempty"`
-	SeenAt     string `json:"seen_at,omitempty"`
-	SeenBy     string `json:"seen_by,omitempty"`
-	Answer     string `json:"answer,omitempty"`
-	AnsweredBy string `json:"answered_by,omitempty"`
-	AnsweredAt string `json:"answered_at,omitempty"`
-	Next       string `json:"next,omitempty"`
+	ID         string                    `json:"id,omitempty"`
+	State      string                    `json:"state"`
+	By         string                    `json:"by,omitempty"`
+	At         string                    `json:"at,omitempty"`
+	Plan       string                    `json:"plan,omitempty"`
+	ForPerson  bool                      `json:"for_person,omitempty"`
+	For        string                    `json:"for,omitempty"`
+	PassedOnBy string                    `json:"passed_on_by,omitempty"`
+	SeenAt     string                    `json:"seen_at,omitempty"`
+	SeenBy     string                    `json:"seen_by,omitempty"`
+	Delivery   *service.QuestionDelivery `json:"delivery,omitempty"`
+	Answer     string                    `json:"answer,omitempty"`
+	AnsweredBy string                    `json:"answered_by,omitempty"`
+	AnsweredAt string                    `json:"answered_at,omitempty"`
+	Next       string                    `json:"next,omitempty"`
 }
 
 func (x *plan) texts() []*string { return []*string{&x.Plan, &x.Answer} }
@@ -128,6 +131,7 @@ func planView(people map[string]string, x service.Question) *plan {
 		PassedOnBy: credited(people, x.PassedOnBy, nil),
 		SeenAt:     atPtr(x.SeenAt),
 		SeenBy:     credited(people, x.SeenBy, nil),
+		Delivery:   x.Delivery,
 	}
 	if x.State == "open" {
 		v.State = "waiting"

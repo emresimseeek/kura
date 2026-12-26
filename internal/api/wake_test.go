@@ -31,7 +31,7 @@ func TestWakeKeyRefusedOnEveryOtherRouteAndMCP(t *testing.T) {
 		wk := must(w.s.CreateWakeKey(ctx, w.owner, parent.KeyID))(w.t)
 		wakeHeader := map[string]string{"Authorization": "Bearer " + wk.Token}
 
-		// Every registered OpenAPI route except POST /wake/poll must refuse the wake key.
+		// Every registered OpenAPI route except POST /wake/poll and POST /wake/wrote must refuse the wake key.
 		paths := w.API.OpenAPI().Paths
 		if len(paths) == 0 {
 			w.t.Fatal("expected registered OpenAPI routes")
@@ -63,7 +63,7 @@ func TestWakeKeyRefusedOnEveryOtherRouteAndMCP(t *testing.T) {
 				if !op.exists {
 					continue
 				}
-				if op.method == http.MethodPost && routePath == "/wake/poll" {
+				if op.method == http.MethodPost && (routePath == "/wake/poll" || routePath == "/wake/wrote") {
 					continue
 				}
 				url := prefix + replacer.Replace(routePath)
@@ -88,6 +88,7 @@ func TestWakeKeyRefusedOnEveryOtherRouteAndMCP(t *testing.T) {
 			{method: http.MethodGet, url: "/mcp"},
 			{method: http.MethodGet, url: prefix + "/live"},
 			{method: http.MethodGet, url: prefix + "/wake/poll"},
+			{method: http.MethodGet, url: prefix + "/wake/wrote"},
 			{method: http.MethodPost, url: prefix + "/runner/poll", body: []byte(`{}`)},
 			{method: http.MethodGet, url: prefix + "/oauth/request"},
 		} {
@@ -97,8 +98,9 @@ func TestWakeKeyRefusedOnEveryOtherRouteAndMCP(t *testing.T) {
 			}
 		}
 
-		// Conversely, POST /wake/poll must refuse anonymous, browser session, regular API key, and invalid tokens.
+		// Conversely, POST /wake/poll and POST /wake/wrote must refuse anonymous, browser session, regular API key, and invalid tokens.
 		poll := endpoint{method: http.MethodPost, url: prefix + "/wake/poll", body: []byte(`{"session_id":"s1","wait_seconds":0}`)}
+		wrote := endpoint{method: http.MethodPost, url: prefix + "/wake/wrote", body: []byte(`{"session_id":"s1","question_id":"missing"}`)}
 		for name, headers := range map[string]map[string]string{
 			"none":    nil,
 			"session": w.session("Olga"),
@@ -108,6 +110,10 @@ func TestWakeKeyRefusedOnEveryOtherRouteAndMCP(t *testing.T) {
 			status, body := w.call(poll, headers)
 			if status != http.StatusUnauthorized {
 				w.t.Errorf("%s on POST /wake/poll returned %d (%s), want 401", name, status, body)
+			}
+			status, body = w.call(wrote, headers)
+			if status != http.StatusUnauthorized {
+				w.t.Errorf("%s on POST /wake/wrote returned %d (%s), want 401", name, status, body)
 			}
 		}
 
@@ -1240,4 +1246,85 @@ stop();
 	if !sawQ || !sawT {
 		t.Fatalf("unexpected wrote payloads: %v", gotWrote)
 	}
+}
+
+func TestWakeWroteContract(t *testing.T) {
+	each(t, func(w *world) {
+		ctx := w.t.Context()
+		bot1 := must(w.s.CreateAgent(ctx, w.owner, w.ws, "BotOne"))(w.t)
+		bot2 := must(w.s.CreateAgent(ctx, w.owner, w.ws, "BotTwo"))(w.t)
+		k1, tok1, err := w.s.CreateAPIKey(ctx, w.owner, service.APIKeyInput{
+			UserID: bot1.User.ID, Name: "K1", Scopes: []string{service.ScopeRead, service.ScopeWrite},
+		})
+		must(tok1, err)(w.t)
+		k2, tok2, err := w.s.CreateAPIKey(ctx, w.owner, service.APIKeyInput{
+			UserID: bot2.User.ID, Name: "K2", Scopes: []string{service.ScopeRead, service.ScopeWrite},
+		})
+		must(tok2, err)(w.t)
+		a1 := must(w.s.KeyActor(ctx, tok1, "mcp", "192.0.2.1"))(w.t)
+		wk1 := must(w.s.CreateWakeKey(ctx, w.owner, k1.ID))(w.t)
+		wk2 := must(w.s.CreateWakeKey(ctx, w.owner, k2.ID))(w.t)
+		h1 := map[string]string{"Authorization": "Bearer " + wk1.Token}
+		h2 := map[string]string{"Authorization": "Bearer " + wk2.Token}
+
+		is := must(w.s.CreateIssue(ctx, w.owner, w.p, service.IssueInput{Title: ptr("Hook contract")}))(w.t)
+		q := must(w.s.AskQuestion(ctx, a1, is.ID, service.QuestionInput{
+			Body: "Proceed?", Options: []string{"Yes", "No"}, ToUserID: w.owner.UserID,
+		}))(w.t)
+		must(w.s.AddComment(ctx, a1, is.ID, "", "Ping", ""))(w.t)
+
+		postWrote := func(headers map[string]string, payload map[string]any) (int, string) {
+			b, _ := json.Marshal(payload)
+			return w.call(endpoint{method: http.MethodPost, url: prefix + "/wake/wrote", body: b}, headers)
+		}
+
+		// Success: 204 for question_id and task_id (key and ID).
+		for _, payload := range []map[string]any{
+			{"session_id": "s-1", "repo": "github.com/acme/app", "question_id": q.ID},
+			{"session_id": "s-1", "repo": "github.com/acme/app", "task_id": is.Key},
+			{"session_id": "s-2", "task_id": is.ID},
+		} {
+			if st, body := postWrote(h1, payload); st != http.StatusNoContent {
+				w.t.Fatalf("POST /wake/wrote %v returned %d: %s", payload, st, body)
+			}
+		}
+
+		// GET /questions/{id} exposes delivery state when no session is open.
+		st, body := w.call(endpoint{method: http.MethodGet, url: prefix + "/questions/" + q.ID}, w.session("Olga"))
+		if st != http.StatusOK || !strings.Contains(body, `"delivery":{"state":"no_session"}`) {
+			w.t.Fatalf("GET /questions/%s returned %d: %s", q.ID, st, body)
+		}
+
+		// Invalid input: 422.
+		for _, bad := range []map[string]any{
+			{"session_id": "", "question_id": q.ID},
+			{"session_id": "has space", "question_id": q.ID},
+			{"session_id": strings.Repeat("a", 129), "question_id": q.ID},
+			{"session_id": "s-1"},
+			{"session_id": "s-1", "question_id": q.ID, "task_id": is.ID},
+			{"session_id": "s-1", "question_id": strings.Repeat("x", 129)},
+		} {
+			if st, b := postWrote(h1, bad); st != http.StatusUnprocessableEntity {
+				w.t.Errorf("invalid POST /wake/wrote %v returned %d: %s", bad, st, b)
+			}
+		}
+
+		// Denied access: another connection gets 404, missing target gets 404, bad/non-wake auth gets 401.
+		for _, denied := range []struct {
+			headers map[string]string
+			payload map[string]any
+			want    int
+		}{
+			{h2, map[string]any{"session_id": "s-x", "question_id": q.ID}, http.StatusNotFound},
+			{h2, map[string]any{"session_id": "s-x", "task_id": is.Key}, http.StatusNotFound},
+			{h1, map[string]any{"session_id": "s-x", "question_id": "missing-q"}, http.StatusNotFound},
+			{h1, map[string]any{"session_id": "s-x", "task_id": "missing-task"}, http.StatusNotFound},
+			{map[string]string{"Authorization": "Bearer " + tok1}, map[string]any{"session_id": "s-x", "question_id": q.ID}, http.StatusUnauthorized},
+			{nil, map[string]any{"session_id": "s-x", "question_id": q.ID}, http.StatusUnauthorized},
+		} {
+			if st, b := postWrote(denied.headers, denied.payload); st != denied.want {
+				w.t.Errorf("denied POST /wake/wrote %v returned %d (%s), want %d", denied.payload, st, b, denied.want)
+			}
+		}
+	})
 }
