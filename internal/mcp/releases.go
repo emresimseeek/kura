@@ -214,7 +214,7 @@ func (t *toolset) releases() {
 		Name    *string `json:"name,omitempty" jsonschema:"e.g. 1.4.0; required if new"`
 		Notes   *string `json:"notes,omitempty" jsonschema:"Markdown"`
 		Date    *string `json:"release_date,omitempty" jsonschema:"YYYY-MM-DD; empty clears"`
-		State   *string `json:"state,omitempty" jsonschema:"planned/archived; publish_release releases"`
+		State   *string `json:"state,omitempty" jsonschema:"planned/archived"`
 		releaseTasks
 		Remove []string `json:"remove_tasks,omitempty" jsonschema:"keys/IDs"`
 	}
@@ -262,9 +262,9 @@ func (t *toolset) releases() {
 
 	type publish struct {
 		inProject
-		Release string  `json:"release" jsonschema:"name e.g. 1.4.0; created if missing"`
-		Notes   *string `json:"notes,omitempty" jsonschema:"Markdown; auto-generated if absent"`
-		Date    *string `json:"release_date,omitempty" jsonschema:"YYYY-MM-DD; default planned/today"`
+		Release string  `json:"release" jsonschema:"name; created if missing"`
+		Notes   *string `json:"notes,omitempty" jsonschema:"Markdown; auto if absent"`
+		Date    *string `json:"release_date,omitempty" jsonschema:"YYYY-MM-DD"`
 		releaseTasks
 		MoveOpenTo string `json:"move_open_to,omitempty" jsonschema:"planned release or none; absent keeps"`
 	}

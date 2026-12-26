@@ -351,6 +351,7 @@ var endpoints = []endpoint{
 	{method: "GET", path: "/pages/{id}", area: project, answer: "Page"},
 	{method: "PATCH", path: "/pages/{id}", area: project, level: write, answer: "Page"},
 	{method: "DELETE", path: "/pages/{id}", area: project, level: write},
+	{method: "GET", path: "/html-pages/{id}", area: project, answer: file, flow: "TestHTMLPage"},
 	{method: "PUT", path: "/pages/{id}/confirmation", area: project, level: write, session: true, answer: "Page"},
 	{method: "DELETE", path: "/pages/{id}/confirmation", area: project, level: write, session: true},
 	{method: "POST", path: "/pages/{id}/move", area: project, level: write, answer: "PageNode"},

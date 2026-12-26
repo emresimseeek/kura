@@ -54,6 +54,7 @@ type zipPage struct {
 	ParentID   *string `db:"parent_id"`
 	Title      string  `db:"title"`
 	Icon       string  `db:"icon"`
+	Kind       string  `db:"kind"`
 	Body       string  `db:"body"`
 	State      string  `db:"state"`
 	Archived   bool    `db:"archived"`
@@ -64,6 +65,18 @@ type zipPage struct {
 	ConfirmedBy *string `db:"confirmed_by"`
 }
 
+type zipPageMeta struct {
+	Title       string            `json:"title,omitempty"`
+	Icon        string            `json:"icon,omitempty"`
+	State       string            `json:"state,omitempty"`
+	Parent      string            `json:"parent,omitempty"`
+	ReplacedBy  string            `json:"replaced_by,omitempty"`
+	Files       []string          `json:"files,omitempty"`
+	FileNames   map[string]string `json:"file_names,omitempty"`
+	Confirmed   string            `json:"confirmed,omitempty"`
+	ConfirmedBy string            `json:"confirmed_by,omitempty"`
+}
+
 // zipMark is the comment of the ZIP. An import knows by it that the files follow the rules
 // of wikiZip.
 const zipMark = "kura-wiki 1"
@@ -71,6 +84,7 @@ const zipMark = "kura-wiki 1"
 const (
 	zipFiles    = "_files"
 	zipArchived = "_archived"
+	zipMeta     = "_meta.json"
 )
 
 var reservedNames = regexp.MustCompile(`(?i)^(con|prn|aux|nul|com[0-9]|lpt[0-9])(\..*)?$`)
@@ -111,10 +125,11 @@ func safely(name string, extension bool) string {
 // ignoring case.
 func freeName(taken map[string]bool, base string) string {
 	name := base
-	for n := 2; taken[strings.ToLower(name)] || taken[strings.ToLower(name)+".md"]; n++ {
+	for n := 2; taken[strings.ToLower(name)] || taken[strings.ToLower(name)+".md"] || taken[strings.ToLower(name)+".html"]; n++ {
 		name = base + " " + strconv.Itoa(n)
 	}
-	taken[strings.ToLower(name)], taken[strings.ToLower(name)+".md"] = true, true
+	lower := strings.ToLower(name)
+	taken[lower], taken[lower+".md"], taken[lower+".html"] = true, true, true
 	return name
 }
 
@@ -169,7 +184,7 @@ func (b *settingsBlock) before(text string) string {
 // form a tree of their own under _archived.
 func (s *Service) wikiZip(ctx context.Context, q *store.Q, spaceID, name string, drafts bool) (Download, error) {
 	var pages []zipPage
-	if err := q.Select(ctx, &pages, `SELECT pg.id, pg.parent_id, pg.title, pg.icon, pg.body, pg.state, pg.archived_at IS NOT NULL AS archived, pg.replaced_by, pg.updated_at,
+	if err := q.Select(ctx, &pages, `SELECT pg.id, pg.parent_id, pg.title, pg.icon, `+pageKindSQL+`, pg.body, pg.state, pg.archived_at IS NOT NULL AS archived, pg.replaced_by, pg.updated_at,
 			CASE WHEN pg.confirmed_revision = pg.revision THEN pg.confirmed_at END AS confirmed_at, u.name AS confirmed_by
 		FROM pages pg LEFT JOIN users u ON u.id = pg.confirmed_by
 		WHERE pg.space_id = ? AND pg.deleted_at IS NULL`+publishedOnly(drafts)+` ORDER BY pg.rank, pg.id`, spaceID); err != nil {
@@ -210,12 +225,16 @@ func (s *Service) wikiZip(ctx context.Context, q *store.Q, spaceID, name string,
 	place = func(list []zipPage, dir string, taken map[string]bool) {
 		for _, p := range list {
 			base := freeName(taken, safeName(p.Title))
-			paths[p.ID], bases[p.ID] = path.Join(dir, base+".md"), base
+			ext := ".md"
+			if p.Kind == pageKindHTML {
+				ext = ".html"
+			}
+			paths[p.ID], bases[p.ID] = path.Join(dir, base+ext), base
 			order = append(order, p)
 			place(children[p.ID], path.Join(dir, base), map[string]bool{})
 		}
 	}
-	place(children[""], "", map[string]bool{zipFiles: true, zipArchived: true})
+	place(children[""], "", map[string]bool{zipFiles: true, zipArchived: true, zipMeta: true})
 	place(archivedTops, zipArchived, map[string]bool{})
 	filePaths, filesOf := map[string]string{}, map[string][]File{}
 	for i, f := range attached {
@@ -223,8 +242,46 @@ func (s *Service) wikiZip(ctx context.Context, q *store.Q, spaceID, name string,
 		filePaths[f.ID] = path.Join(zipFiles, strconv.Itoa(i+1), safeFile(f.Name))
 	}
 
+	htmlMeta := map[string]zipPageMeta{}
 	// textOf is the content of the file of a page.
 	textOf := func(p zipPage) string {
+		if p.Kind == pageKindHTML {
+			var meta zipPageMeta
+			hasMeta := false
+			if titleOf(bases[p.ID]) != p.Title {
+				meta.Title, hasMeta = p.Title, true
+			}
+			if p.Icon != "" {
+				meta.Icon, hasMeta = p.Icon, true
+			}
+			if p.State != "published" {
+				meta.State, hasMeta = p.State, true
+			}
+			if parent := apart[p.ID]; parent != "" {
+				meta.Parent, hasMeta = paths[parent], true
+			}
+			if by := paths[deref(p.ReplacedBy)]; by != "" {
+				meta.ReplacedBy, hasMeta = by, true
+			}
+			for _, f := range filesOf[p.ID] {
+				at := filePaths[f.ID]
+				meta.Files, hasMeta = append(meta.Files, at), true
+				if path.Base(at) != f.Name {
+					if meta.FileNames == nil {
+						meta.FileNames = map[string]string{}
+					}
+					meta.FileNames[at] = f.Name
+				}
+			}
+			if p.ConfirmedAt != nil {
+				meta.Confirmed, hasMeta = time.UnixMilli(*p.ConfirmedAt).UTC().Format(time.DateOnly), true
+				meta.ConfirmedBy = deref(p.ConfirmedBy)
+			}
+			if hasMeta {
+				htmlMeta[paths[p.ID]] = meta
+			}
+			return p.Body
+		}
 		from := paths[p.ID]
 		used := map[string]bool{}
 		text := refs.Retarget(p.Body, func(l refs.Link, _ string) (string, bool) {
@@ -310,6 +367,19 @@ func (s *Service) wikiZip(ctx context.Context, q *store.Q, spaceID, name string,
 				return err
 			}
 			if _, err := io.WriteString(out, textOf(p)); err != nil {
+				return err
+			}
+		}
+		if len(htmlMeta) > 0 {
+			raw, err := json.Marshal(htmlMeta)
+			if err != nil {
+				return err
+			}
+			out, err := z.CreateHeader(zipHeader(zipMeta, time.Now().UnixMilli()))
+			if err != nil {
+				return err
+			}
+			if _, err := out.Write(raw); err != nil {
 				return err
 			}
 		}

@@ -147,6 +147,7 @@ type wikiPage struct {
 	at int
 
 	title, icon, body string
+	html              bool
 	draft, archived   bool
 	// titled says that the title was in the text, and not only the name of the file.
 	titled bool
@@ -193,7 +194,9 @@ type wikiReader struct {
 	// places has the pages, files and folders that links can lead to.
 	places index[any]
 	// names are those of files in an export that the path cannot say.
-	names map[string]string
+	names    map[string]string
+	metaFile *zip.File
+	htmlMeta map[string]zipPageMeta
 	// mentions are all issues and pages outside of the ZIP that the texts mention.
 	mentions mentions
 }
@@ -412,12 +415,17 @@ func (r *wikiReader) open() error {
 			}
 			end++
 		}
+		if r.own && p == zipMeta {
+			r.metaFile = f
+			continue
+		}
 		ext := strings.ToLower(path.Ext(p))
-		if hidden != "" || (ext != ".md" && ext != ".markdown") || r.own && strings.HasPrefix(p, zipFiles+"/") {
+		isHTML := r.own && ext == ".html" && hidden == "" && !strings.HasPrefix(p, zipFiles+"/")
+		if !isHTML && (hidden != "" || (ext != ".md" && ext != ".markdown") || r.own && strings.HasPrefix(p, zipFiles+"/")) {
 			r.files = append(r.files, &wikiFile{path: p, entry: f, hidden: hidden})
 			continue
 		}
-		page := &wikiPage{path: p, id: store.NewID(), at: e.at}
+		page := &wikiPage{path: p, id: store.NewID(), at: e.at, html: isHTML}
 		r.sources = append(r.sources, page)
 		r.entries[page] = f
 	}
@@ -481,12 +489,32 @@ var wikiLinkRe = regexp.MustCompile(`\[\[[^\[\]\n]+\]\]`)
 
 // texts reads all pages.
 func (r *wikiReader) texts(ctx context.Context) error {
+	if r.metaFile != nil {
+		var raw []byte
+		bad, err := r.load(ctx, r.metaFile, 4<<20, func(in io.Reader) (err error) {
+			raw, err = io.ReadAll(in)
+			return err
+		})
+		if err != nil {
+			return err
+		}
+		if bad == "" {
+			var parsed map[string]zipPageMeta
+			if json.Unmarshal(raw, &parsed) == nil {
+				r.htmlMeta = parsed
+			}
+		}
+	}
 	// The links of an export are longer than those in Kura.
 	const limit = 4 * maxBody
 	kept := r.sources[:0]
 	for _, p := range r.sources {
+		pageLimit := int64(limit)
+		if p.html {
+			pageLimit = maxHTMLBody
+		}
 		var raw []byte
-		bad, err := r.load(ctx, r.entries[p], limit, func(in io.Reader) (err error) {
+		bad, err := r.load(ctx, r.entries[p], pageLimit, func(in io.Reader) (err error) {
 			raw, err = io.ReadAll(in)
 			return err
 		})
@@ -503,7 +531,41 @@ func (r *wikiReader) texts(ctx context.Context) error {
 		if r.text += int64(len(raw)); r.text > maxZipText {
 			return errTooMuchText
 		}
-		r.understand(p, string(raw))
+		if p.html {
+			p.body = string(raw)
+			if meta, ok := r.htmlMeta[p.path]; ok {
+				if meta.Title != "" {
+					if title := pageTitle(meta.Title); title != "" {
+						p.title, p.titled = title, true
+					}
+				}
+				if meta.Icon != "" {
+					if icon, err := iconName(meta.Icon); err == nil {
+						p.icon = icon
+					}
+				}
+				if meta.State == "draft" {
+					p.draft = true
+				}
+				if meta.Parent != "" {
+					p.above = norm.NFC.String(meta.Parent)
+				}
+				if meta.ReplacedBy != "" {
+					p.replacedBy = norm.NFC.String(meta.ReplacedBy)
+				}
+				for _, v := range meta.Files {
+					p.attached = append(p.attached, norm.NFC.String(v))
+				}
+				for at, v := range meta.FileNames {
+					r.names[norm.NFC.String(at)] = v
+				}
+				if meta.Confirmed != "" {
+					r.res.Confirmed++
+				}
+			}
+		} else {
+			r.understand(p, string(raw))
+		}
 		kept = append(kept, p)
 	}
 	r.sources = kept
@@ -681,7 +743,11 @@ func has[T any](m map[string]T, k string) bool { _, ok := m[k]; return ok }
 // README or index in it, else an empty one.
 func (r *wikiReader) plant() {
 	named, start := newIndex[*wikiPage](), newIndex[*wikiPage]()
-	for _, ext := range []string{".md", ".markdown"} {
+	exts := []string{".md", ".markdown"}
+	if r.own {
+		exts = append(exts, ".html")
+	}
+	for _, ext := range exts {
 		for _, p := range r.sources {
 			p.parent, p.children = nil, nil
 			if strings.EqualFold(path.Ext(p.path), ext) {
@@ -834,7 +900,11 @@ func (r *wikiReader) place(from, address string) (to any) {
 		} else {
 			name = path.Join(dir, name)
 		}
-		for _, ext := range []string{"", ".md", ".markdown"} {
+		exts := []string{"", ".md", ".markdown"}
+		if r.own {
+			exts = append(exts, ".html")
+		}
+		for _, ext := range exts {
 			if v, ok := r.places.find(name + ext); ok {
 				return v
 			}
@@ -881,38 +951,42 @@ func (r *wikiReader) resolve(ctx context.Context) (again bool, err error) {
 			}
 			return own[f], nil
 		}
-		p.text = refs.Retarget(p.body, func(l refs.Link, address string) (string, bool) {
-			if err != nil || l.Kind == refs.BracketsLink {
-				return "", false
-			}
-			// An export has the full address of what is not in it.
-			if target := l.Target.Of(p.body); r.s.Cfg.BaseURL != "" && strings.HasPrefix(target, r.s.Cfg.BaseURL+"/") {
-				local := strings.TrimPrefix(target, r.s.Cfg.BaseURL)
-				m := localLink.FindStringSubmatch(local)
-				return local, m != nil && oneOf(m[1], "p", "i", "u")
-			}
-			where, fragment, _ := strings.Cut(address, "#")
-			if where == "" || schemeRe.MatchString(where) {
-				return "", false
-			}
-			target := ""
-			switch to := r.place(p.path, where).(type) {
-			case *wikiPage:
-				if l.Kind != refs.PictureLink {
-					target = "/p/" + to.id
+		if p.html {
+			p.text = p.body
+		} else {
+			p.text = refs.Retarget(p.body, func(l refs.Link, address string) (string, bool) {
+				if err != nil || l.Kind == refs.BracketsLink {
+					return "", false
 				}
-			case *wikiFile:
-				target, err = take(to)
-			}
-			if target == "" {
-				missing(p, address)
-				return "", false
-			}
-			if fragment != "" {
-				target += "#" + escapeFragment(fragment)
-			}
-			return target, true
-		})
+				// An export has the full address of what is not in it.
+				if target := l.Target.Of(p.body); r.s.Cfg.BaseURL != "" && strings.HasPrefix(target, r.s.Cfg.BaseURL+"/") {
+					local := strings.TrimPrefix(target, r.s.Cfg.BaseURL)
+					m := localLink.FindStringSubmatch(local)
+					return local, m != nil && oneOf(m[1], "p", "i", "u")
+				}
+				where, fragment, _ := strings.Cut(address, "#")
+				if where == "" || schemeRe.MatchString(where) {
+					return "", false
+				}
+				target := ""
+				switch to := r.place(p.path, where).(type) {
+				case *wikiPage:
+					if l.Kind != refs.PictureLink {
+						target = "/p/" + to.id
+					}
+				case *wikiFile:
+					target, err = take(to)
+				}
+				if target == "" {
+					missing(p, address)
+					return "", false
+				}
+				if fragment != "" {
+					target += "#" + escapeFragment(fragment)
+				}
+				return target, true
+			})
+		}
 		if err != nil {
 			return false, err
 		}
@@ -924,7 +998,11 @@ func (r *wikiReader) resolve(ctx context.Context) (again bool, err error) {
 				return false, err
 			}
 		}
-		if len(p.text) > maxBody {
+		limit := maxBody
+		if p.html {
+			limit = maxHTMLBody
+		}
+		if len(p.text) > limit {
 			tooLarge[p] = true
 			r.leaveOut(p.path, "too_large")
 		}
@@ -1002,6 +1080,9 @@ func (r *wikiReader) gather() error {
 		}
 	}
 	for _, p := range r.pages {
+		if p.html {
+			continue
+		}
 		p.mentions = refs.Parse(p.text)
 		for _, key := range p.mentions.IssueKeys {
 			r.mentions.issues[key] = ""
@@ -1100,8 +1181,11 @@ func (r *wikiReader) write(ctx context.Context, q *store.Q, a Actor, spaceID str
 		return last, err
 	}
 	for _, p := range r.pages {
-		row := Page{PageNode: PageNode{ID: p.id, SpaceID: spaceID, ParentID: below, Title: p.title, Icon: p.icon, State: "published", UpdatedAt: now, Revision: 1},
+		row := Page{PageNode: PageNode{ID: p.id, SpaceID: spaceID, ParentID: below, Title: p.title, Icon: p.icon, Kind: pageKindMarkdown, State: "published", UpdatedAt: now, Revision: 1},
 			Body: p.text, CreatedBy: &a.UserID, UpdatedBy: &a.UserID, CreatedAt: now}
+		if p.html {
+			row.Kind = pageKindHTML
+		}
 		if p.parent != nil {
 			row.ParentID = &p.parent.id
 		}
@@ -1117,6 +1201,11 @@ func (r *wikiReader) write(ctx context.Context, q *store.Q, a Actor, spaceID str
 		if err := q.Insert(ctx, "pages", "id, space_id, parent_id, title, icon, body, state, created_by, updated_by, rank, revision, archived_at, created_at, updated_at",
 			row.ID, row.SpaceID, row.ParentID, row.Title, row.Icon, row.Body, row.State, row.CreatedBy, row.UpdatedBy, row.Rank, row.Revision, row.ArchivedAt, now, now); err != nil {
 			return err
+		}
+		if p.html {
+			if err := q.Insert(ctx, "html_pages", "page_id", row.ID); err != nil {
+				return err
+			}
 		}
 		if err := insertRevision(ctx, q, a, row, "", now); err != nil {
 			return err

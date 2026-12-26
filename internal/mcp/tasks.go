@@ -513,9 +513,9 @@ func (c *call) task(ctx context.Context, ref TaskRef) (service.IssueDetail, serv
 type taskFields struct {
 	Description *string   `json:"description,omitempty" jsonschema:"Markdown as in create_page"`
 	Status      *string   `json:"status,omitempty" jsonschema:"name/ID"`
-	Priority    *string   `json:"priority,omitempty" jsonschema:"none, low, medium, high, urgent"`
+	Priority    *string   `json:"priority,omitempty" jsonschema:"none/low/medium/high/urgent"`
 	Type        *string   `json:"type,omitempty" jsonschema:"name/ID"`
-	Assignee    *string   `json:"assignee,omitempty" jsonschema:"name (Name · Owner)/email/ID/me/none"`
+	Assignee    *string   `json:"assignee,omitempty" jsonschema:"user/email/ID/me/none"`
 	Labels      *[]string `json:"labels,omitempty" jsonschema:"names/IDs; replaces all"`
 	Parent      *string   `json:"parent,omitempty" jsonschema:"key/ID; empty clears"`
 	Sprint      *string   `json:"sprint,omitempty" jsonschema:"name/ID/active/none"`
@@ -712,17 +712,17 @@ type listTasks struct {
 	Filter     string         `json:"filter,omitempty" jsonschema:"saved name/ID; args override"`
 	Query      string         `json:"query,omitempty" jsonschema:"words or key"`
 	Status     terms          `json:"status,omitempty" jsonschema:"name/ID"`
-	Category   terms          `json:"category,omitempty" jsonschema:"backlog, todo, in_progress, done"`
+	Category   terms          `json:"category,omitempty" jsonschema:"backlog/todo/in_progress/done"`
 	Type       terms          `json:"type,omitempty" jsonschema:"name/ID"`
-	Priority   terms          `json:"priority,omitempty" jsonschema:"none, low, medium, high, urgent"`
-	Assignee   terms          `json:"assignee,omitempty" jsonschema:"name (Name · Owner)/email/ID/me/none"`
+	Priority   terms          `json:"priority,omitempty" jsonschema:"none/low/medium/high/urgent"`
+	Assignee   terms          `json:"assignee,omitempty" jsonschema:"user/email/ID/me/none"`
 	Reporter   terms          `json:"reporter,omitempty" jsonschema:"as assignee"`
 	Label      terms          `json:"label,omitempty" jsonschema:"name/ID"`
 	Sprint     terms          `json:"sprint,omitempty" jsonschema:"active/none/name/ID (needs project)"`
 	Release    terms          `json:"release,omitempty" jsonschema:"none/name/ID (needs project)"`
 	Parent     terms          `json:"parent,omitempty" jsonschema:"key/ID/none"`
-	AgentState terms          `json:"agent_state,omitempty" jsonschema:"needs_approval, queued, working, not_started, quiet, waiting, stopped, none"`
-	Fields     map[string]any `json:"custom_fields,omitempty" jsonschema:"name/ID: val/[]/null/{from,to,empty}; needs project"`
+	AgentState terms          `json:"agent_state,omitempty" jsonschema:"agent state or none"`
+	Fields     map[string]any `json:"custom_fields,omitempty" jsonschema:"name/ID: value (needs project)"`
 	DueFrom    string         `json:"due_from,omitempty" jsonschema:"YYYY-MM-DD"`
 	DueTo      string         `json:"due_to,omitempty"`
 	NoDue      bool           `json:"no_due_date,omitempty"`

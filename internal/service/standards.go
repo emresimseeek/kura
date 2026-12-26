@@ -872,6 +872,10 @@ func issueGaps(ctx context.Context, q *store.Q, is *Issue) (StandardGaps, error)
 // published page needs all required sections. Otherwise it may not lack more
 // than before.
 func meetTemplate(ctx context.Context, q *store.Q, before *Page, p *Page) error {
+	if p.Kind == pageKindHTML {
+		p.StandardMissing = nil
+		return nil
+	}
 	r, err := newRuleBook(q, false).pages(ctx, p.SpaceID, p.TemplateID)
 	if err != nil {
 		return err
@@ -990,12 +994,16 @@ func eachPage(ctx context.Context, b *ruleBook, scope filter, fn func(p *Page, g
 		}
 		for last := ""; ; {
 			var batch []Page
-			if err := b.q.Select(ctx, &batch, `SELECT pg.id, pg.standard_missing, pg.body FROM pages pg WHERE `+f.String()+` AND pg.id > ? ORDER BY pg.id LIMIT ?`,
+			if err := b.q.Select(ctx, &batch, `SELECT pg.id, `+pageKindSQL+`, pg.standard_missing, pg.body FROM pages pg WHERE `+f.String()+` AND pg.id > ? ORDER BY pg.id LIMIT ?`,
 				append(slices.Clone(f.args), last, markBatch)...); err != nil {
 				return err
 			}
 			for i := range batch {
-				if err := fn(&batch[i], r.sections(batch[i].Body)); err != nil {
+				var gaps StandardGaps
+				if batch[i].Kind != pageKindHTML {
+					gaps = r.sections(batch[i].Body)
+				}
+				if err := fn(&batch[i], gaps); err != nil {
 					return err
 				}
 			}

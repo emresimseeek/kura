@@ -130,6 +130,7 @@ func (w *world) build() {
 		"workspaces": w.ws, "projects": p.ID, "issues": one.ID, "spaces": space, "users": a.UserID, "invitations": invited.ID,
 		"api-keys": key.ID, "sessions": a.SessionID, "statuses": p.Statuses[0].ID, "types": p.Types[1].ID, "webhooks": hook.ID, "deliveries": delivery,
 		"pages":       must(s.CreatePage(ctx, a, space, service.NewPageInput{Title: "Page"}))(t).ID,
+		"html-pages":  must(s.CreatePage(ctx, a, space, service.NewPageInput{Title: "HTML", Kind: ptr("html"), Body: ptr("<p>Hi</p>")}))(t).ID,
 		"comments":    must(s.AddComment(ctx, a, one.ID, "", "A comment", ""))(t).ID,
 		"files":       must(s.AddFile(ctx, a, one.ID, "", "a.txt", strings.NewReader("x")))(t).ID,
 		"labels":      must(s.CreateLabel(ctx, a, w.ws, service.LabelInput{Name: ptr("Label")}))(t).ID,

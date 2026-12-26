@@ -29,6 +29,7 @@ import { t } from "@/i18n";
 import { creditName } from "@/lib/credit";
 import { cn } from "@/lib/utils";
 import { HistoryDialog } from "./history-dialog";
+import { HtmlPageFrame, ReplaceHtmlDialog } from "./html-page";
 import { IssueBlock } from "./issue-block";
 import { newIssueBlock } from "./issue-query";
 import { useRememberPage } from "./last-page";
@@ -61,6 +62,9 @@ export function PageView({ pageId, treeButton }: PageViewProps) {
     // The address names another wiki, for example after the page was moved.
     if (page.data.space_id !== wiki.spaceId) {
       return <Navigate to="/p/$id" params={{ id: pageId }} hash replace />;
+    }
+    if (page.data.kind === "html") {
+      return <LoadedHtmlPage key={pageId} page={page.data} treeButton={treeButton} />;
     }
     return <LoadedPage key={pageId} page={page.data} treeButton={treeButton} />;
   }
@@ -121,6 +125,175 @@ function issueTitle(text: string): string {
     .replace(/[*_`~]/g, "")
     .trim()
     .slice(0, limits.title);
+}
+
+function LoadedHtmlPage({ page, treeButton }: { page: Page; treeButton: ReactNode }) {
+  const wiki = useWiki();
+  const update = useUpdatePage(page.id);
+  const restore = useRestorePage(page.id);
+  const purge = usePurge(wiki.workspaceId);
+  const navigate = useNavigate();
+  const [history, setHistory] = useState(false);
+  const [replacing, setReplacing] = useState(false);
+  const [purging, setPurging] = useState(false);
+  const [title, setTitle] = useState(page.title);
+  const [seenTitle, setSeenTitle] = useState(page.title);
+  if (page.title !== seenTitle) {
+    setSeenTitle(page.title);
+    setTitle(page.title);
+  }
+  const trashed = page.deleted_at !== null;
+  const editable = useCanEdit(page);
+
+  useRememberPage(page);
+
+  const saveTitle = () => {
+    const trimmed = title.trim();
+    if (!editable || !trimmed || trimmed === page.title) {
+      if (!trimmed) setTitle(page.title);
+      return;
+    }
+    update.mutate({ title: trimmed, revision: page.revision });
+  };
+
+  return (
+    <>
+      <PageBar
+        page={page}
+        treeButton={treeButton}
+        onHistory={() => setHistory(true)}
+        onPublish={
+          editable && page.state === "draft"
+            ? () => update.mutate({ state: "published" })
+            : undefined
+        }
+        publishing={update.isPending}
+      />
+      <SplitPage>
+        <div data-print-block="" className="min-w-0">
+          {trashed && (
+            <Notice icon={<Trash2 aria-hidden="true" />} text={t("wiki.page.inTrash")}>
+              {wiki.canManage && (
+                <Button variant="ghost" size="sm" onClick={() => setPurging(true)}>
+                  {t("planning.trash.purge")}
+                </Button>
+              )}
+              {wiki.canWrite && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  pending={restore.isPending}
+                  onClick={() => restore.mutate(undefined)}
+                >
+                  {t("wiki.page.restore")}
+                </Button>
+              )}
+            </Notice>
+          )}
+          {page.archived_at !== null && !trashed && (
+            <Notice icon={<Archive aria-hidden="true" />} text={t("wiki.page.isArchived")}>
+              {wiki.canWrite && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  pending={update.isPending}
+                  onClick={() => update.mutate({ archived: false })}
+                >
+                  {t("wiki.page.unarchive")}
+                </Button>
+              )}
+            </Notice>
+          )}
+          <ReplacedNotice page={page} />
+
+          <div className="flex items-start">
+            {editable ? (
+              <IconPicker
+                edge="start"
+                value={page.icon}
+                onChange={(icon) => update.mutate({ icon })}
+              />
+            ) : (
+              <PageIcon icon={page.icon} className="mt-2 mr-2" />
+            )}
+            <h1 className="min-w-0 flex-1 py-0.5 font-semibold text-lg">
+              {editable ? (
+                <textarea
+                  aria-label={t("wiki.page.title")}
+                  rows={1}
+                  maxLength={limits.title}
+                  value={title}
+                  onChange={(event) => setTitle(event.target.value.replace(/\n/g, " "))}
+                  onBlur={saveTitle}
+                  onKeyDown={(event) => {
+                    if (event.key !== "Enter") return;
+                    event.preventDefault();
+                    saveTitle();
+                  }}
+                  className="field-sizing-content block w-full resize-none rounded-sm bg-transparent outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                />
+              ) : (
+                <span className="break-words">{page.title}</span>
+              )}
+            </h1>
+          </div>
+
+          <div className={statusLineClass}>
+            <div className={cn(statusTextClass, statusWrapClass)}>
+              <PageByline page={page} />
+              {page.state === "draft" && (
+                <span
+                  data-slot="badge"
+                  className="flex h-5 shrink-0 items-center rounded-md border px-1.5 text-foreground"
+                >
+                  {t("wiki.state.draft")}
+                </span>
+              )}
+              <PageState page={page} />
+              <ReminderLine kind="page" id={page.id} />
+            </div>
+            <FormError error={update.error} />
+          </div>
+
+          <div className="mb-4 grid gap-2 empty:hidden">
+            <PageLabels page={page} />
+          </div>
+
+          <HtmlPageFrame page={page} onReplace={editable ? () => setReplacing(true) : undefined} />
+
+          <div className="mt-6 grid grid-cols-1 gap-8">
+            {editable && <AddLine page={page} />}
+            <LinkedIssues page={page} />
+            <LinkedFrom page={page} />
+            <PageFiles page={page} text="" />
+            <div data-print-comments="">
+              <Section title={t("wiki.comments.title")}>
+                <Comments
+                  owner={{ kind: "page", id: page.id }}
+                  workspaceId={wiki.workspaceId}
+                  editable={editable}
+                  canModerate={wiki.canManage}
+                />
+              </Section>
+            </div>
+          </div>
+        </div>
+      </SplitPage>
+      <ReplaceHtmlDialog page={page} open={replacing} onOpenChange={setReplacing} />
+      <HistoryDialog page={page} open={history} onOpenChange={setHistory} />
+      <ConfirmDialog
+        open={purging}
+        onOpenChange={setPurging}
+        title={t("planning.trash.purgeNamed", { name: page.title })}
+        description={t("planning.trash.purgeDescription")}
+        confirmLabel={t("planning.trash.purge")}
+        onConfirm={async () => {
+          await purge.mutateAsync({ kind: "page", id: page.id });
+          await navigate({ to: "/w/$slug/trash", params: { slug: wiki.slug } });
+        }}
+      />
+    </>
+  );
 }
 
 function LoadedPage({ page, treeButton }: { page: Page; treeButton: ReactNode }) {

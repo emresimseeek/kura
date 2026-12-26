@@ -142,6 +142,10 @@ export function fileUrl(id: string, options: { download?: boolean } = {}): strin
   return withQuery(`${base}/files/${id}`, { download: options.download ? 1 : undefined });
 }
 
+export function htmlPageUrl(id: string, revision?: number): string {
+  return withQuery(`${base}/html-pages/${id}`, { r: revision });
+}
+
 /** For links the browser opens itself, such as exports and provider sign-in. */
 export function apiUrl(path: string, query?: object): string {
   return base + withQuery(path, query);

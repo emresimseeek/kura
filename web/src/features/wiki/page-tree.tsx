@@ -13,7 +13,7 @@ import {
   useSensors,
 } from "@dnd-kit/core";
 import { Link } from "@tanstack/react-router";
-import { Archive, ChevronRight, ListX, PencilLine, Plus } from "lucide-react";
+import { Archive, ChevronRight, FileCode2, ListX, PencilLine, Plus } from "lucide-react";
 import { type ReactElement, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { PageNode } from "@/api/types";
@@ -250,7 +250,7 @@ export function PageTree({ currentId }: { currentId?: string }) {
                 {activePage && (
                   <LiftedOverlay motionRef={overlayMotion} className="rounded-md">
                     <div className="flex h-8 max-w-60 items-center gap-2 rounded-md border bg-popover px-2 text-popover-foreground text-sm">
-                      <PageIcon icon={activePage.icon} />
+                      <TreePageIcon page={activePage} />
                       <span className="truncate">{activePage.title}</span>
                     </div>
                   </LiftedOverlay>
@@ -384,7 +384,7 @@ function TreeItem({ node, afterId, currentId, openByDefault, target }: TreeItemP
               "outline-none lg:-my-1 lg:h-auto lg:items-start lg:py-1.5 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
             )}
           >
-            <PageIcon icon={page.icon} className="lg:mt-0.5" />
+            <TreePageIcon page={page} className="lg:mt-0.5" />
             {/* A second line beside a page, where names that begin alike could not be told apart. */}
             <span
               data-name=""
@@ -456,4 +456,16 @@ function FullName({ name, children }: { name: string; children: ReactElement }) 
 function IncompleteMark({ page }: { page: PageNode }) {
   const names = page.standard_missing.map((item) => missingName(item)).join(", ");
   return <IconMark icon={ListX} label={t("issues.mark.missing", { names })} />;
+}
+
+function TreePageIcon({ page, className }: { page: PageNode; className?: string }) {
+  if (page.kind === "html" && page.icon === "") {
+    return (
+      <FileCode2
+        aria-hidden="true"
+        className={cn("size-4 shrink-0 text-muted-foreground", className)}
+      />
+    );
+  }
+  return <PageIcon icon={page.icon} className={className} />;
 }

@@ -33,7 +33,7 @@ type inProject struct {
 }
 
 type sprintRef struct {
-	Sprint    string `json:"sprint" jsonschema:"ID, or name/active with project"`
+	Sprint    string `json:"sprint" jsonschema:"ID/name/active"`
 	Project   string `json:"project,omitempty" jsonschema:"for name"`
 	Workspace string `json:"workspace,omitempty"`
 }

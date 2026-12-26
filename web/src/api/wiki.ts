@@ -133,8 +133,9 @@ export function useDuplicatePage() {
       const copy = await api.post<Page>(`/spaces/${source.space_id}/pages`, {
         title: title(source.title),
         parent_id: source.parent_id ?? undefined,
+        kind: source.kind,
         body: source.body,
-        template_id: source.template_id ?? undefined,
+        template_id: source.kind === "html" ? undefined : (source.template_id ?? undefined),
         icon: source.icon,
         // A published page can be incomplete. Its copy then starts as a draft.
         state: source.state === "draft" ? "draft" : undefined,

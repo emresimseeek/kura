@@ -3,9 +3,42 @@ package mcp
 import (
 	"context"
 	"slices"
+	"unicode/utf8"
 
 	"github.com/emresimseeek/kura/internal/service"
 )
+
+const (
+	defaultHTMLSourceLimit = 20_000
+	maxHTMLSourceLimit     = 50_000
+)
+
+func sliceHTMLSource(s string, offset, limit int) (chunk string, start, next int, err error) {
+	if offset < 0 || offset > len(s) {
+		return "", 0, 0, refuse("source_offset must be between 0 and the source length")
+	}
+	if limit <= 0 {
+		limit = defaultHTMLSourceLimit
+	}
+	if limit > maxHTMLSourceLimit {
+		limit = maxHTMLSourceLimit
+	}
+	for offset < len(s) && !utf8.RuneStart(s[offset]) {
+		offset++
+	}
+	end := min(offset+limit, len(s))
+	for end > offset && end < len(s) && !utf8.RuneStart(s[end]) {
+		end--
+	}
+	if end == offset && offset < len(s) {
+		_, size := utf8.DecodeRuneInString(s[offset:])
+		end = offset + size
+	}
+	if end < len(s) {
+		next = end
+	}
+	return s[offset:end], offset, next, nil
+}
 
 type pageNode struct {
 	// Note is there when somebody reads a page that another one replaces, and comes first.
@@ -13,6 +46,7 @@ type pageNode struct {
 	ID         string        `json:"id"`
 	ParentID   string        `json:"parent_page_id,omitempty"`
 	Title      string        `json:"title"`
+	Kind       string        `json:"kind,omitempty"`
 	State      string        `json:"state"`
 	Confirmed  *confirmation `json:"confirmed,omitempty"`
 	ReplacedBy *replacement  `json:"replaced_by,omitempty"`
@@ -61,7 +95,11 @@ func readInstead(r *service.Replacement) string {
 }
 
 func nodeView(people map[string]string, p service.PageNode) pageNode {
-	return pageNode{"", p.ID, deref(p.ParentID), p.Title, p.State, confirmationView(people, p.Confirmed), replacementView(p.ReplacedBy),
+	kind := ""
+	if p.Kind == "html" {
+		kind = "html"
+	}
+	return pageNode{"", p.ID, deref(p.ParentID), p.Title, kind, p.State, confirmationView(people, p.Confirmed), replacementView(p.ReplacedBy),
 		at(p.UpdatedAt), atPtr(p.ArchivedAt), sectionGaps(p.StandardMissing)}
 }
 
@@ -84,6 +122,7 @@ type pageDetail struct {
 	pageNode
 	SpaceID       string    `json:"space_id"`
 	Body          string    `json:"body"`
+	SourceTotal   int       `json:"source_total,omitempty"`
 	Revision      int64     `json:"revision"`
 	CreatedAt     string    `json:"created_at"`
 	UpdatedBy     string    `json:"updated_by,omitempty"`
@@ -145,8 +184,8 @@ func (c *call) wiki(ctx context.Context, in inWiki) (service.Space, error) {
 
 type inWiki struct {
 	SpaceID   string `json:"space_id,omitempty"`
-	Project   string `json:"project,omitempty" jsonschema:"key, name or ID, for its wiki"`
-	Workspace string `json:"workspace,omitempty" jsonschema:"alone, for the wiki all projects share"`
+	Project   string `json:"project,omitempty" jsonschema:"key/name/ID"`
+	Workspace string `json:"workspace,omitempty" jsonschema:"shared wiki"`
 }
 
 func (c *call) page(ctx context.Context, p service.PageDetail) (any, error) {
@@ -166,7 +205,13 @@ func (c *call) page(ctx context.Context, p service.PageDetail) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	out := pageDetail{pageNode: nodeView(people, p.PageNode), SpaceID: p.SpaceID, Body: p.Body, Revision: p.Revision, CreatedAt: at(p.CreatedAt),
+	body := p.Body
+	sourceTotal := 0
+	if p.Kind == "html" {
+		body = service.HTMLText(p.Body)
+		sourceTotal = len(p.Body)
+	}
+	out := pageDetail{pageNode: nodeView(people, p.PageNode), SpaceID: p.SpaceID, Body: body, SourceTotal: sourceTotal, Revision: p.Revision, CreatedAt: at(p.CreatedAt),
 		UpdatedBy: credited(people, p.UpdatedBy, p.Imported), UpdatedByRole: authorRole(roles, p.UpdatedBy, p.Imported)}
 	out.Note = readInstead(p.ReplacedBy)
 	if len(p.LabelIDs) > 0 {
@@ -210,13 +255,13 @@ func (c *call) written(ctx context.Context, p service.PageDetail) (partOfPage, e
 // textParts change a part of a text. Tools that take the whole text embed them.
 type textParts struct {
 	Edits []struct {
-		Old string `json:"old" jsonschema:"exact unique match"`
+		Old string `json:"old" jsonschema:"unique match"`
 		New string `json:"new"`
-	} `json:"edits,omitempty" jsonschema:"replace passages, all/none"`
+	} `json:"edits,omitempty" jsonschema:"replace passages"`
 	Section *struct {
 		Heading string `json:"heading"`
 		Text    string `json:"text"`
-	} `json:"section,omitempty" jsonschema:"replace text under heading"`
+	} `json:"section,omitempty" jsonschema:"replace section"`
 }
 
 func (p textParts) change() (c service.TextChange) {
@@ -230,13 +275,15 @@ func (p textParts) change() (c service.TextChange) {
 }
 
 type version struct {
-	Revision   int64  `json:"revision"`
-	Title      string `json:"title"`
-	Author     string `json:"author,omitempty"`
-	AuthorRole string `json:"author_role,omitempty"`
-	Note       string `json:"note,omitempty"`
-	CreatedAt  string `json:"created_at"`
-	Body       string `json:"body,omitempty"`
+	Revision    int64  `json:"revision"`
+	Title       string `json:"title"`
+	Kind        string `json:"kind,omitempty"`
+	Author      string `json:"author,omitempty"`
+	AuthorRole  string `json:"author_role,omitempty"`
+	Note        string `json:"note,omitempty"`
+	CreatedAt   string `json:"created_at"`
+	Body        string `json:"body,omitempty"`
+	SourceTotal int    `json:"source_total,omitempty"`
 }
 
 type onePage struct {
@@ -248,7 +295,7 @@ func (t *toolset) pages() {
 		inWiki
 		Archived bool `json:"include_archived,omitempty"`
 	}
-	add(t, "list_pages", reads, "The tree of a wiki, to see what there is and where a new page belongs. Without space_id or project, every wiki of the workspace. By words use search.",
+	add(t, "list_pages", reads, "Wiki page tree; without space_id/project, all wikis. By words use search.",
 		func(ctx context.Context, c *call, in list) (any, error) {
 			var spaces []service.Space
 			if in.SpaceID != "" || in.Project != "" {
@@ -305,17 +352,46 @@ func (t *toolset) pages() {
 		})
 	type read struct {
 		onePage
-		Outline bool   `json:"outline,omitempty" jsonschema:"only the headings"`
-		Section string `json:"section,omitempty" jsonschema:"only what stands below this heading"`
+		Outline      bool   `json:"outline,omitempty" jsonschema:"headings only"`
+		Section      string `json:"section,omitempty" jsonschema:"section heading"`
+		SourceOffset *int   `json:"source_offset,omitempty" jsonschema:"HTML offset"`
+		SourceLimit  *int   `json:"source_limit,omitempty" jsonschema:"HTML bytes (<=50000)"`
 	}
-	add(t, "get_page", reads, "Read wiki page with links, files and revision; use outline then section for long pages.",
+	add(t, "get_page", reads, "Read page, links, files, revision; use outline/section or source_offset (HTML).",
 		func(ctx context.Context, c *call, in read) (any, error) {
 			p, err := c.s.Page(ctx, c.a, in.PageID)
 			if err != nil {
 				return nil, err
 			}
+			wantSource := in.SourceOffset != nil || in.SourceLimit != nil
+			if wantSource {
+				if p.Kind != "html" {
+					return nil, refuse("source_offset is only for HTML pages")
+				}
+				chunk, start, next, err := sliceHTMLSource(p.Body, deref(in.SourceOffset), deref(in.SourceLimit))
+				if err != nil {
+					return nil, err
+				}
+				node, err := c.nodeOf(ctx, p.PageNode)
+				if err != nil {
+					return nil, err
+				}
+				node.Note = readInstead(p.ReplacedBy)
+				return struct {
+					pageNode
+					SpaceID      string `json:"space_id"`
+					Revision     int64  `json:"revision"`
+					Source       string `json:"source"`
+					SourceOffset int    `json:"source_offset"`
+					SourceTotal  int    `json:"source_total"`
+					NextOffset   int    `json:"next_offset,omitempty"`
+				}{node, p.SpaceID, p.Revision, chunk, start, len(p.Body), next}, nil
+			}
 			if !in.Outline && in.Section == "" {
 				return c.page(ctx, p)
+			}
+			if p.Kind == "html" {
+				return nil, refuse("HTML pages have no Markdown sections; use source_offset to read the source")
 			}
 			part, err := c.written(ctx, p)
 			if err != nil {
@@ -338,10 +414,12 @@ func (t *toolset) pages() {
 	type create struct {
 		inWiki
 		Title    string  `json:"title"`
+		Kind     *string `json:"kind,omitempty" jsonschema:"markdown/html"`
 		Body     *string "json:\"body,omitempty\" jsonschema:\"Markdown: [@Name](/u/USER_ID) mention, [Title](/p/PAGE_ID) page, NOVA-12 issue, - [ ]/- [x] checklist, |a|b| table, top-level > [!NOTE|TIP|IMPORTANT|WARNING|CAUTION] callout, ```mermaid, ```issues (pages), ![alt](/api/v1/files/ID#width=320)\""
-		ParentID *string `json:"parent_page_id,omitempty" jsonschema:"parent page"`
+		FileID   *string `json:"file_id,omitempty" jsonschema:"HTML file ID"`
+		ParentID *string `json:"parent_page_id,omitempty" jsonschema:"parent"`
 		State    *string `json:"state,omitempty" jsonschema:"draft/published"`
-		Template *string `json:"template,omitempty" jsonschema:"template name/ID"`
+		Template *string `json:"template,omitempty" jsonschema:"name/ID"`
 	}
 	add(t, "create_page", adds, "Write lasting knowledge. Without state, pages lacking required template sections start as draft (missing lists them).",
 		func(ctx context.Context, c *call, in create) (any, error) {
@@ -356,7 +434,7 @@ func (t *toolset) pages() {
 			if err != nil {
 				return nil, err
 			}
-			input := service.NewPageInput{Title: in.Title, Body: in.Body, ParentID: in.ParentID, State: in.State}
+			input := service.NewPageInput{Title: in.Title, Kind: in.Kind, Body: in.Body, FileID: in.FileID, ParentID: in.ParentID, State: in.State}
 			if deref(in.Template) != "" {
 				t, err := c.template(ctx, sp, *in.Template)
 				if err != nil {
@@ -375,17 +453,18 @@ func (t *toolset) pages() {
 		PageID   string    `json:"page_id"`
 		Title    *string   `json:"title,omitempty"`
 		Body     *string   `json:"body,omitempty" jsonschema:"whole text; Markdown as in create_page"`
+		FileID   *string   `json:"file_id,omitempty" jsonschema:"HTML file ID"`
 		State    *string   `json:"state,omitempty" jsonschema:"draft/published"`
 		Archived *bool     `json:"archived,omitempty"`
 		Labels   *[]string `json:"labels,omitempty" jsonschema:"names/IDs; replaces all"`
-		Revision *int64    `json:"revision,omitempty" jsonschema:"read revision; guards title/body"`
+		Revision *int64    `json:"revision,omitempty" jsonschema:"guards title/body"`
 		Note     *string   `json:"note,omitempty" jsonschema:"version note"`
 		Replaced *string   `json:"replaced_by,omitempty" jsonschema:"replacement ID; empty clears"`
 		textParts
 	}
-	add(t, "update_page", changes, "Update a wiki page. Read first and send revision. Use edits/section for parts, body for all.",
+	add(t, "update_page", changes, "Update page; send revision. edits/section for parts.",
 		func(ctx context.Context, c *call, in update) (any, error) {
-			input := service.PageInput{Title: in.Title, Body: in.Body, State: in.State, Archived: in.Archived, Revision: in.Revision, Note: in.Note, Parts: in.change(), ReplacedBy: in.Replaced}
+			input := service.PageInput{Title: in.Title, Body: in.Body, FileID: in.FileID, State: in.State, Archived: in.Archived, Revision: in.Revision, Note: in.Note, Parts: in.change(), ReplacedBy: in.Replaced}
 			if in.Labels != nil {
 				p, err := c.s.Page(ctx, c.a, in.PageID)
 				if err != nil {
@@ -414,7 +493,7 @@ func (t *toolset) pages() {
 		AfterID  *string `json:"after_page_id,omitempty" jsonschema:"empty: first, absent: last"`
 		SpaceID  *string `json:"space_id,omitempty" jsonschema:"target wiki"`
 	}
-	add(t, "move_page", changes, "Move page and its children.",
+	add(t, "move_page", changes, "Move page and children.",
 		func(ctx context.Context, c *call, in move) (any, error) {
 			p, err := c.s.MovePage(ctx, c.a, in.PageID, service.MovePageInput{ParentID: in.ParentID, AfterID: in.AfterID, SpaceID: in.SpaceID})
 			if err != nil {
@@ -426,9 +505,9 @@ func (t *toolset) pages() {
 	type linkPage struct {
 		TaskRef
 		PageID string `json:"page_id"`
-		Unlink bool   `json:"unlink,omitempty" jsonschema:"take the link away"`
+		Unlink bool   `json:"unlink,omitempty" jsonschema:"remove"`
 	}
-	add(t, "link_page_to_task", changes, "Link or unlink a page and task (mentions link automatically).",
+	add(t, "link_page_to_task", changes, "Link/unlink page and task.",
 		func(ctx context.Context, c *call, in linkPage) (any, error) {
 			d, _, err := c.task(ctx, in.TaskRef)
 			if err != nil {
@@ -442,9 +521,9 @@ func (t *toolset) pages() {
 
 	type versions struct {
 		PageID   string `json:"page_id"`
-		Revision *int64 `json:"revision,omitempty" jsonschema:"read this version"`
+		Revision *int64 `json:"revision,omitempty" jsonschema:"version number"`
 	}
-	add(t, "list_page_versions", reads, "Page history; pass revision for its text. restore_item restores one.",
+	add(t, "list_page_versions", reads, "Page history; pass revision for text.",
 		func(ctx context.Context, c *call, in versions) (any, error) {
 			p, err := c.s.Page(ctx, c.a, in.PageID)
 			if err != nil {
@@ -455,7 +534,7 @@ func (t *toolset) pages() {
 				return nil, err
 			}
 			view := func(people, roles map[string]string, r service.Revision) version {
-				return version{r.Revision, r.Title, credited(people, r.AuthorID, r.Imported), authorRole(roles, r.AuthorID, r.Imported), r.Note, at(r.CreatedAt), deref(r.Body)}
+				return version{Revision: r.Revision, Title: r.Title, Author: credited(people, r.AuthorID, r.Imported), AuthorRole: authorRole(roles, r.AuthorID, r.Imported), Note: r.Note, CreatedAt: at(r.CreatedAt), Body: deref(r.Body)}
 			}
 			if in.Revision != nil {
 				r, err := c.s.PageRevision(ctx, c.a, p.ID, *in.Revision)
@@ -470,7 +549,12 @@ func (t *toolset) pages() {
 				if err != nil {
 					return nil, err
 				}
-				return view(people, roles, r), nil
+				out := view(people, roles, r)
+				if p.Kind == "html" {
+					raw := deref(r.Body)
+					out.Kind, out.SourceTotal, out.Body = "html", len(raw), service.HTMLText(raw)
+				}
+				return out, nil
 			}
 			all, err := c.s.PageRevisions(ctx, c.a, p.ID)
 			if err != nil {
@@ -500,7 +584,7 @@ func (t *toolset) pages() {
 		onePage
 		pageArgs
 	}
-	add(t, "list_page_comments", reads, "Page comments, oldest first.",
+	add(t, "list_page_comments", reads, "Comments, oldest first.",
 		func(ctx context.Context, c *call, in pageComments) (any, error) {
 			p, err := c.s.Page(ctx, c.a, in.PageID)
 			if err != nil {
@@ -514,10 +598,10 @@ func (t *toolset) pages() {
 		})
 	type pageComment struct {
 		PageID  string `json:"page_id"`
-		Body    string `json:"body" jsonschema:"Markdown as in create_page"`
-		ReplyTo string `json:"reply_to,omitempty" jsonschema:"comment to answer"`
+		Body    string `json:"body" jsonschema:"as in create_page"`
+		ReplyTo string `json:"reply_to,omitempty" jsonschema:"parent"`
 	}
-	add(t, "create_page_comment", adds, "Comment on a wiki page.",
+	add(t, "create_page_comment", adds, "Comment on page.",
 		func(ctx context.Context, c *call, in pageComment) (any, error) {
 			return c.addComment(ctx, "", in.PageID, in.Body, in.ReplyTo)
 		})

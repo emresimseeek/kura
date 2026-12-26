@@ -1504,8 +1504,9 @@ written back to GitHub.
 |---|---|---|
 | GET `/workspaces/{id}/spaces` | | Space[] |
 | GET `/spaces/{id}/pages` | `?archived=true` | PageNode[] flat, ordered by rank |
-| POST `/spaces/{id}/pages` | `{title, parent_id?, body?, template_id?, icon?, state?}` | Page |
-| GET, PATCH, DELETE `/pages/{id}` | `{title, icon, body, state, archived, revision, note, label_ids, replaced_by}` | Page |
+| POST `/spaces/{id}/pages` | `{title, parent_id?, kind?, body?, file_id?, template_id?, icon?, state?}` | Page |
+| GET, PATCH, DELETE `/pages/{id}` | `{title, icon, body, file_id, state, archived, revision, note, label_ids, replaced_by}` | Page |
+| GET `/html-pages/{id}` | | HTML document (`text/html`, sandboxed CSP) |
 | PUT, DELETE `/pages/{id}/confirmation` | `{revision}` | Page |
 | POST `/pages/{id}/move` | `{parent_id?, after_id?, space_id?}` | PageNode |
 | POST `/pages/{id}/restore` | `{revision?}` | Page |
@@ -1517,7 +1518,7 @@ written back to GitHub.
 
 ```ts
 Space = {id, workspace_id, project_id: string|null, name}
-PageNode = {id, space_id, parent_id, title, icon, state: "draft"|"published", rank, archived_at, deleted_at, updated_at, revision,
+PageNode = {id, space_id, parent_id, title, icon, kind: "markdown"|"html", state: "draft"|"published", rank, archived_at, deleted_at, updated_at, revision,
   standard_missing: StandardMissing[], confirmed: Confirmation|null, replaced_by: Replacement|null, skill_line?: string, skill_approved?: boolean}
 Confirmation = {by: id|null, at: time, revision, changed: boolean}
 Replacement = {id: string|null, title: string|null}
@@ -1560,6 +1561,8 @@ Template = {id, workspace_id, project_id, name, icon, body, sections: {heading, 
   person that follow each other within 10 minutes and only tick or clear checkboxes are one version with
   the last of their numbers, so numbers can be missing. In the history of an issue they are one entry,
   unless a webhook hears of its changes. There, changes with a key are kept apart from those of its person.
+- `GET /spaces/{id}/export` exports Markdown pages as `.md` files and HTML pages as standalone `.html` files (with optional `_meta.json` for HTML page metadata).
+- Standalone HTML pages are created with `kind: "html"` (chosen at creation and never changed) using `body` (up to 2 MB UTF-8) or `file_id` (an uploaded HTML file in the same workspace, consumed when saved). `POST /spaces/{id}/pages` and `PATCH /pages/{id}` allow JSON bodies up to 6 MB for escaped HTML. HTML pages cannot use templates, skills, or `edits`/`section` updates, never get `standard_missing` marks, do not parse Markdown mentions/links, and are served from `GET /html-pages/{id}` with the same read rights as `GET /pages/{id}`, `Content-Security-Policy: sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; form-action 'none'; base-uri 'none'; frame-ancestors 'self'`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: SAMEORIGIN`, `Referrer-Policy: no-referrer`, `Cache-Control: private, no-store`, and no cookies. A browser request with `Sec-Fetch-Dest: document` redirects (302) to `/p/{id}` so HTML pages open inside Kura rather than as a bare top-level tab; iframe and non-document requests receive the HTML document. Markdown pages answer 404 there. The app's CSP sets `frame-src` only to `<base_url>/api/v1/html-pages/`.
 - A page and an issue have at most one link, with one `origin`. Saving a text adds `mention`
   links and removes those it no longer needs; `manual` and `created_from` links stay. POST
   turns a mention into `manual`. DELETE removes the link, unless the text still mentions the

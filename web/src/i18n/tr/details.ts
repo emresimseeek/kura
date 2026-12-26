@@ -594,4 +594,13 @@ export const details: Record<string, string> = {
   "layout must be auto, blue-green or single": "layout, auto, blue-green ya da single olmalı",
   "state must be started, installed, rolled-back or failed":
     "state, started, installed, rolled-back ya da failed olmalı",
+  "The HTML file must be text in UTF-8": "HTML dosyası UTF-8 metin olmalı",
+  "The HTML page is too large (max 2 MB)": "HTML sayfası çok büyük (en fazla 2 MB)",
+  "Unknown kind of page": "Tanınmayan sayfa türü",
+  "file_id is only for HTML pages": "file_id yalnızca HTML sayfaları içindir",
+  "Give either body or file_id, not both": "body veya file_id verin, ikisini birden değil",
+  "HTML pages cannot use a template": "HTML sayfalarında şablon kullanılamaz",
+  "HTML pages cannot be marked as skills": "HTML sayfaları skill olarak işaretlenemez",
+  "Use body or file_id to replace an HTML page":
+    "Bir HTML sayfasını değiştirmek için body veya file_id kullanın",
 };

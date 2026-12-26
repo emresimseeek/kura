@@ -526,6 +526,8 @@ A section in a folded part ends with that part, and one that begins before a fol
 When nothing or more than one place fits, the call is refused, says how many there are and which
 headings are near, and changes nothing.
 
+For standalone HTML pages (`kind: "html"`), upload the HTML file with `prepare_upload` first and pass its ID as `file_id` to `create_page` (with `kind: "html"`) or `update_page`, so the HTML stays out of the conversation (limit 2 MB). `get_page` and `list_page_versions` return the extracted text (tags, scripts and styles removed) and `source_total`; pass `source_offset` (and optional `source_limit`, default 20,000, max 50,000) to read raw HTML source in parts.
+
 **Pages that hold, and pages that were replaced**
 
 Pages in `get_page`, `list_pages` and `search` say how far you can rely on them:

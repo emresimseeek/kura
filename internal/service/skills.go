@@ -57,6 +57,9 @@ func (s *Service) SetPageSkill(ctx context.Context, a Actor, pageID string, in S
 		if p.DeletedAt != nil {
 			return errPageDeleted
 		}
+		if p.Kind == pageKindHTML {
+			return invalid("HTML pages cannot be marked as skills")
+		}
 		if p.ArchivedAt != nil {
 			return fail(409, "archived", "Restore the page from the archive before marking it as a skill")
 		}
@@ -110,6 +113,9 @@ func (s *Service) ApprovePageSkill(ctx context.Context, a Actor, pageID string) 
 		if p.DeletedAt != nil {
 			return errPageDeleted
 		}
+		if p.Kind == pageKindHTML {
+			return invalid("HTML pages cannot be marked as skills")
+		}
 		if p.SkillLine == nil || *p.SkillLine == "" {
 			return fail(409, "wrong_state", "This page is not marked as a skill")
 		}
@@ -148,6 +154,7 @@ func (s *Service) ProjectSkills(ctx context.Context, a Actor, projectID string) 
 	f.add("pg.archived_at IS NULL")
 	f.add("pg.state = 'published'")
 	f.add("pg.skill_line IS NOT NULL AND pg.skill_line <> ''")
+	f.add("NOT EXISTS (SELECT 1 FROM html_pages hp WHERE hp.page_id = pg.id)")
 	if limited {
 		f.add("sp.project_id = ?", projectID)
 	} else {
@@ -185,6 +192,7 @@ func promptSkillsBlock(ctx context.Context, q *store.Q, p Project, limited bool)
 	f.add("pg.state = 'published'")
 	f.add("pg.skill_line IS NOT NULL AND pg.skill_line <> ''")
 	f.add("pg.skill_approved_revision IS NOT NULL AND pg.skill_approved_revision = pg.revision")
+	f.add("NOT EXISTS (SELECT 1 FROM html_pages hp WHERE hp.page_id = pg.id)")
 	if limited {
 		f.add("sp.project_id = ?", p.ID)
 	} else {

@@ -649,6 +649,9 @@ var cases = map[string]func(x *env) request{
 		return request{path: path, body: obj{"title": "New", "body": "Text", "icon": "book", "state": "draft"}, watch: path}
 	},
 	"GET /pages/{id}": func(x *env) request { return get(x.pagePath()) },
+	"GET /html-pages/{id}": func(x *env) request {
+		return get("/html-pages/" + str(x.by.page(x.t, x.proj, obj{"kind": "html", "body": "<p>Hi</p>"}), "id"))
+	},
 	"PATCH /pages/{id}": func(x *env) request {
 		path := x.pagePath()
 		return request{path: path, body: obj{"body": "Changed", "note": "Why"}, watch: path}

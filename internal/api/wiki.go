@@ -2,6 +2,10 @@ package api
 
 import (
 	"context"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
 
 	"github.com/emresimseeek/kura/internal/service"
 )
@@ -22,7 +26,7 @@ func registerWiki(r *router) {
 	}) ([]service.PageNode, error) {
 		return r.s.Pages(ctx, a, in.ID, in.Archived)
 	})
-	route(r, "POST", "/spaces/{id}/pages", "Create a page", func(ctx context.Context, a service.Actor, in *struct {
+	routeWithLimit(r, "POST", "/spaces/{id}/pages", "Create a page", maxPageJSON, func(ctx context.Context, a service.Actor, in *struct {
 		IDPath
 		Body service.NewPageInput
 	}) (service.PageDetail, error) {
@@ -31,7 +35,25 @@ func registerWiki(r *router) {
 	route(r, "GET", "/pages/{id}", "Get a page", func(ctx context.Context, a service.Actor, in *IDPath) (service.PageDetail, error) {
 		return r.s.Page(ctx, a, in.ID)
 	})
-	route(r, "PATCH", "/pages/{id}", "Update a page", func(ctx context.Context, a service.Actor, in *struct {
+	raw(r, "GET", "/html-pages/{id}", "Get an HTML page document", func(w http.ResponseWriter, req *http.Request, a service.Actor) error {
+		id := req.PathValue("id")
+		doc, err := r.s.HTMLPage(req.Context(), a, id)
+		if err != nil {
+			return err
+		}
+		if strings.EqualFold(req.Header.Get("Sec-Fetch-Dest"), "document") {
+			http.Redirect(w, req, "/p/"+url.PathEscape(id), http.StatusFound)
+			return nil
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		if req.Method == http.MethodHead {
+			w.WriteHeader(http.StatusOK)
+			return nil
+		}
+		_, err = io.WriteString(w, doc)
+		return err
+	})
+	routeWithLimit(r, "PATCH", "/pages/{id}", "Update a page", maxPageJSON, func(ctx context.Context, a service.Actor, in *struct {
 		IDPath
 		Body service.PageInput
 	}) (service.PageDetail, error) {

@@ -9,7 +9,7 @@ import (
 // brain registers the agent brain tools. Call only for an active job key.
 func (t *toolset) brain() {
 	type readIn struct {
-		NoteID string `json:"note_id" jsonschema:"ID of a note or core page in your brain"`
+		NoteID string `json:"note_id" jsonschema:"note/core ID"`
 	}
 	add(t, "brain_read", reads, "Read one note (or core page) from your brain (common part or current job project only).",
 		func(ctx context.Context, c *call, in readIn) (any, error) {
@@ -18,7 +18,7 @@ func (t *toolset) brain() {
 
 	type searchIn struct {
 		Query string `json:"query" jsonschema:"words to look for"`
-		Scope string `json:"scope,omitempty" jsonschema:"common, project, or empty for both"`
+		Scope string `json:"scope,omitempty" jsonschema:"common/project"`
 		Limit int    `json:"limit,omitempty" jsonschema:"default 10, max 30"`
 	}
 	add(t, "brain_search", reads, "Search notes in your brain (common part and current job project only).",
@@ -33,9 +33,9 @@ func (t *toolset) brain() {
 	type changeIn struct {
 		Action  string  `json:"action" jsonschema:"add, update, remove, or core"`
 		Scope   string  `json:"scope" jsonschema:"common or project"`
-		Issue   string  `json:"issue" jsonschema:"issue key or ID that taught this"`
-		Reason  string  `json:"reason" jsonschema:"short reason why this holds and would save time"`
-		NoteID  string  `json:"note_id,omitempty" jsonschema:"required for update and remove"`
+		Issue   string  `json:"issue" jsonschema:"issue key/ID"`
+		Reason  string  `json:"reason" jsonschema:"why this holds"`
+		NoteID  string  `json:"note_id,omitempty" jsonschema:"for update/remove"`
 		Title   *string `json:"title,omitempty" jsonschema:"required for add, optional for update"`
 		Body    *string `json:"body,omitempty" jsonschema:"note text (max 8 KB) or full core text"`
 		OldText string  `json:"old_text,omitempty" jsonschema:"exact text in the core to replace or remove"`

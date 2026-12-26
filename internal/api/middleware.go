@@ -20,6 +20,8 @@ const (
 	sessionCookie = "kura_session"
 	// maxJSON leaves room for the escaping of the longest allowed text.
 	maxJSON = 2 << 20
+	// maxPageJSON leaves room for JSON escaping of a 2 MB HTML page.
+	maxPageJSON = 6 << 20
 )
 
 // exchange is one request with what the middleware learned about it.
@@ -152,25 +154,67 @@ func (srv *Server) clientIP(r *http.Request) string {
 }
 
 // The editor and some components set inline styles; scripts come only from here. The
-// one form that goes elsewhere creates an app at GitHub.
-const contentPolicy = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; " +
+// one form that goes elsewhere creates an app at GitHub. frame-src allows only Kura's
+// dedicated sandboxed HTML page route.
+const baseContentPolicy = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; " +
 	"connect-src 'self'; media-src 'self'; manifest-src 'self'; form-action 'self' https://github.com; base-uri 'none'; frame-ancestors 'none'"
+
+const (
+	htmlPagePrefix = prefix + "/html-pages/"
+	// htmlPagePolicy sandboxes HTML wiki pages even when opened directly in a tab.
+	htmlPagePolicy = "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; " +
+		"img-src data: blob:; font-src data:; form-action 'none'; base-uri 'none'; frame-ancestors 'self'"
+)
+
+func (srv *Server) contentPolicy() string {
+	frameSrc := "'none'"
+	if base := strings.TrimSuffix(srv.s.Cfg.BaseURL, "/"); base != "" {
+		frameSrc = base + htmlPagePrefix
+	}
+	return baseContentPolicy + "; frame-src " + frameSrc
+}
+
+func isHTMLPage(path string) bool {
+	return strings.HasPrefix(path, htmlPagePrefix)
+}
+
+func isPageJSONWrite(r *http.Request) bool {
+	if r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, prefix+"/spaces/") && strings.HasSuffix(r.URL.Path, "/pages") {
+		return true
+	}
+	if r.Method == http.MethodPatch && strings.HasPrefix(r.URL.Path, prefix+"/pages/") {
+		rest := strings.TrimPrefix(r.URL.Path, prefix+"/pages/")
+		return rest != "" && !strings.Contains(rest, "/")
+	}
+	return false
+}
 
 func (srv *Server) secured(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
-		h.Set("Content-Security-Policy", contentPolicy)
-		h.Set("X-Content-Type-Options", "nosniff")
-		h.Set("X-Frame-Options", "DENY")
-		h.Set("Referrer-Policy", "same-origin")
-		h.Set("Cross-Origin-Opener-Policy", "same-origin")
-		h.Set("Cross-Origin-Resource-Policy", "same-origin")
-		h.Set("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+		if isHTMLPage(r.URL.Path) {
+			h.Set("Content-Security-Policy", htmlPagePolicy)
+			h.Set("X-Content-Type-Options", "nosniff")
+			h.Set("X-Frame-Options", "SAMEORIGIN")
+			h.Set("Referrer-Policy", "no-referrer")
+			h.Set("Cross-Origin-Opener-Policy", "same-origin")
+			h.Set("Cross-Origin-Resource-Policy", "same-origin")
+			h.Set("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+			h.Set("Cache-Control", "private, no-store")
+		} else {
+			h.Set("Content-Security-Policy", srv.contentPolicy())
+			h.Set("X-Content-Type-Options", "nosniff")
+			h.Set("X-Frame-Options", "DENY")
+			h.Set("Referrer-Policy", "same-origin")
+			h.Set("Cross-Origin-Opener-Policy", "same-origin")
+			h.Set("Cross-Origin-Resource-Policy", "same-origin")
+			h.Set("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+			if isAPI(r.URL.Path) {
+				h.Set("Cache-Control", "no-store")
+			}
+		}
 		if strings.HasPrefix(srv.s.Cfg.BaseURL, "https://") {
 			h.Set("Strict-Transport-Security", "max-age=31536000")
-		}
-		if isAPI(r.URL.Path) {
-			h.Set("Cache-Control", "no-store")
 		}
 		next.ServeHTTP(w, r)
 	})
@@ -331,6 +375,8 @@ func (srv *Server) authenticated(next http.Handler) http.Handler {
 			} else if strings.HasPrefix(r.URL.Path, prefix+"/spaces/") && strings.HasSuffix(r.URL.Path, "/import") {
 				limit = maxWikiZipRequest
 			}
+		} else if isPageJSONWrite(r) {
+			limit = maxPageJSON
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, limit)
 		// The MCP server records the tools that a request calls.

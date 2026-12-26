@@ -52,7 +52,7 @@ type UploadTicket struct {
 
 func uploadNext(url string) string {
 	return "Send the bytes with: curl -sS --fail-with-body --data-binary \"@FILE\" '" + url +
-		"' (curl.exe in PowerShell). Then put markdown from the answer where the picture or file should show: in a description, comment or page."
+		"' (curl.exe in PowerShell). Then put markdown from the answer in text, or pass its id as file_id for an HTML page."
 }
 
 const fileTicketColumns = `token_hash, kind, key_id, expires_at, actor_workspace_id, actor_program, signer_user_id, signer_name, file_id, workspace_id, project_id, issue_id, page_id, template_id, standard_id, file_name, file_size`

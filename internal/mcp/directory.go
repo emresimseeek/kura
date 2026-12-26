@@ -334,9 +334,9 @@ func (t *toolset) directory() {
 	type create struct {
 		inWorkspace
 		Name        string  `json:"name"`
-		Key         *string `json:"key,omitempty" jsonschema:"2-10 letters/digits; auto if absent"`
+		Key         *string `json:"key,omitempty" jsonschema:"2-10 alnum; auto"`
 		Description *string `json:"description,omitempty"`
-		Icon        *string `json:"icon,omitempty" jsonschema:"Lucide icon"`
+		Icon        *string `json:"icon,omitempty" jsonschema:"icon name"`
 	}
 	add(t, "create_project", adds, "Create a project (only when asked).",
 		func(ctx context.Context, c *call, in create) (any, error) {
@@ -383,7 +383,7 @@ func (t *toolset) directory() {
 	type label struct {
 		inWorkspace
 		Name  string  `json:"name"`
-		Color *string `json:"color,omitempty" jsonschema:"gray, red, orange, amber, green, teal, blue, indigo, purple, pink"`
+		Color *string `json:"color,omitempty" jsonschema:"color name"`
 	}
 	add(t, "create_label", adds, "Create workspace label.",
 		func(ctx context.Context, c *call, in label) (any, error) {

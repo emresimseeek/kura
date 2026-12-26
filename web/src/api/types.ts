@@ -1860,6 +1860,7 @@ export interface Space {
 }
 
 export type PageState = "draft" | "published";
+export type PageKind = "markdown" | "html";
 
 export interface PageNode {
   id: string;
@@ -1867,6 +1868,7 @@ export interface PageNode {
   parent_id: string | null;
   title: string;
   icon: string;
+  kind?: PageKind;
   state: PageState;
   rank: string;
   archived_at: number | null;
@@ -1921,7 +1923,9 @@ export interface Page extends PageNode {
 export interface PageCreate {
   title: string;
   parent_id?: string;
+  kind?: PageKind;
   body?: string;
+  file_id?: string;
   template_id?: string;
   icon?: string;
   state?: PageState;
@@ -1932,6 +1936,7 @@ export interface PageInput {
   title?: string;
   icon?: string;
   body?: string;
+  file_id?: string;
   state?: PageState;
   archived?: boolean;
   revision?: number;

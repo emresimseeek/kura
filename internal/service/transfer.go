@@ -219,6 +219,7 @@ type dumpPage struct {
 	ParentID   *string         `db:"parent_id" json:"parent_id"`
 	Title      string          `db:"title" json:"title"`
 	Icon       string          `db:"icon" json:"icon"`
+	Kind       string          `db:"kind" json:"kind,omitempty"`
 	Body       string          `db:"body" json:"body"`
 	State      string          `db:"state" json:"state"`
 	Rank       string          `db:"rank" json:"rank"`
@@ -1150,7 +1151,7 @@ func streamDumpPages(ctx context.Context, q *store.Q, js *jsonStream, projectID 
 	firstBatch, firstItem := true, true
 	for {
 		var batch []dumpPage
-		query := `SELECT pg.id, par.id AS parent_id, pg.title, pg.icon, pg.body, pg.state, pg.rank, pg.revision, pg.template_id, rep.id AS replaced_by, pg.created_by, pg.updated_by,
+		query := `SELECT pg.id, par.id AS parent_id, pg.title, pg.icon, ` + pageKindSQL + `, pg.body, pg.state, pg.rank, pg.revision, pg.template_id, rep.id AS replaced_by, pg.created_by, pg.updated_by,
 			pg.confirmed_at, pg.confirmed_by, pg.confirmed_revision,
 			pg.archived_at, pg.created_at, pg.updated_at FROM pages pg JOIN spaces sp ON sp.id = pg.space_id
 			LEFT JOIN pages par ON ` + parCond + `
@@ -2496,7 +2497,19 @@ func (m *importer) pages(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		content, err := m.text(p.Body)
+		kind := p.Kind
+		if kind == "" {
+			kind = pageKindMarkdown
+		}
+		if !oneOf(kind, pageKindMarkdown, pageKindHTML) {
+			return errBadExport
+		}
+		var content string
+		if kind == pageKindHTML {
+			content, err = htmlBody(p.Body)
+		} else {
+			content, err = m.text(p.Body)
+		}
 		if err != nil {
 			return err
 		}
@@ -2512,9 +2525,18 @@ func (m *importer) pages(ctx context.Context) error {
 			return err
 		}
 		revision := max(p.Revision, 1)
+		var tplID *string
+		if kind != pageKindHTML {
+			tplID = optional(m.templates[deref(p.TemplateID)])
+		}
 		if err := m.q.Insert(ctx, "pages", `id, space_id, title, icon, body, state, template_id, created_by, updated_by, rank, revision, archived_at, created_at, updated_at`,
-			id, spaceID, title, icon, content, p.State, optional(m.templates[deref(p.TemplateID)]), createdBy, updatedBy, p.Rank, revision, p.ArchivedAt, p.CreatedAt, p.UpdatedAt); err != nil {
+			id, spaceID, title, icon, content, p.State, tplID, createdBy, updatedBy, p.Rank, revision, p.ArchivedAt, p.CreatedAt, p.UpdatedAt); err != nil {
 			return err
+		}
+		if kind == pageKindHTML {
+			if err := m.q.Insert(ctx, "html_pages", "page_id", id); err != nil {
+				return err
+			}
 		}
 		if parent := m.ref(p.ParentID); parent != nil {
 			if !pageIDs[*parent] {
@@ -2528,13 +2550,20 @@ func (m *importer) pages(ctx context.Context) error {
 			}
 			replaced[id] = *by
 		}
-		bodies[id] = content
+		if kind != pageKindHTML {
+			bodies[id] = content
+		}
 		revisions := p.Revisions
 		if len(revisions) == 0 {
 			revisions = []dumpRevision{{Revision: revision, Title: p.Title, Body: p.Body, AuthorID: p.UpdatedBy, CreatedAt: p.UpdatedAt}}
 		}
 		for _, r := range revisions {
-			old, err := m.text(r.Body)
+			var old string
+			if kind == pageKindHTML {
+				old, err = htmlBody(r.Body)
+			} else {
+				old, err = m.text(r.Body)
+			}
 			if err != nil {
 				return err
 			}
@@ -2571,8 +2600,12 @@ func (m *importer) pages(ctx context.Context) error {
 				return err
 			}
 		}
+		searchBody := content
+		if kind == pageKindHTML {
+			searchBody = HTMLText(content)
+		}
 		if err := m.q.IndexDoc(ctx, store.SearchDoc{Kind: "page", ID: id, WorkspaceID: m.p.WorkspaceID, ProjectID: &m.p.ID, PageID: &id,
-			Title: title, Body: content}); err != nil {
+			Title: title, Body: searchBody}); err != nil {
 			return err
 		}
 		if _, err := insertEvent(ctx, m.q, m.a, Event{WorkspaceID: m.p.WorkspaceID, ProjectID: &m.p.ID, PageID: &id, Kind: "page.created"}); err != nil {

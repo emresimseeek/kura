@@ -38,7 +38,7 @@ func commentView(people, roles map[string]string, m service.Comment) comment {
 }
 
 type pageArgs struct {
-	Limit  int `json:"limit,omitempty" jsonschema:"default 50, max 200"`
+	Limit  int `json:"limit,omitempty" jsonschema:"1-200 (50)"`
 	Offset int `json:"offset,omitempty"`
 }
 
@@ -304,8 +304,8 @@ func (c *call) feed(ctx context.Context, workspace, project, pageID, before stri
 func (t *toolset) discussion() {
 	type add_ struct {
 		TaskRef
-		Body    string `json:"body" jsonschema:"Markdown as in create_page"`
-		ReplyTo string `json:"reply_to,omitempty" jsonschema:"comment to answer"`
+		Body    string `json:"body" jsonschema:"as in create_page"`
+		ReplyTo string `json:"reply_to,omitempty" jsonschema:"parent"`
 	}
 	add(t, "create_task_comment", adds, "Comment result, checks, or reason for stopping.",
 		func(ctx context.Context, c *call, in add_) (any, error) {
@@ -329,8 +329,8 @@ func (t *toolset) discussion() {
 		})
 	type edit struct {
 		CommentID string  `json:"comment_id"`
-		Body      *string `json:"body,omitempty" jsonschema:"Markdown as in create_page; own only"`
-		Resolved  *bool   `json:"resolved,omitempty" jsonschema:"resolve/reopen thread"`
+		Body      *string `json:"body,omitempty" jsonschema:"as in create_page; own"`
+		Resolved  *bool   `json:"resolved,omitempty" jsonschema:"resolve/reopen"`
 	}
 	add(t, "update_task_comment", changes, "Edit your comment or resolve/reopen a thread.",
 		func(ctx context.Context, c *call, in edit) (any, error) {
@@ -359,8 +359,8 @@ func (t *toolset) discussion() {
 
 	type history struct {
 		TaskRef
-		Before string `json:"before,omitempty" jsonschema:"last entry ID"`
-		Limit  int    `json:"limit,omitempty" jsonschema:"default 50, max 200"`
+		Before string `json:"before,omitempty" jsonschema:"cursor"`
+		Limit  int    `json:"limit,omitempty" jsonschema:"1-200 (50)"`
 	}
 	add(t, "list_task_activity", reads, "Task history, newest first.",
 		func(ctx context.Context, c *call, in history) (any, error) {
@@ -388,12 +388,12 @@ func (t *toolset) discussion() {
 		})
 
 	type feed struct {
-		Workspace string `json:"workspace,omitempty" jsonschema:"if multiple, no project/page"`
+		Workspace string `json:"workspace,omitempty" jsonschema:"if multiple"`
 		Project   string `json:"project,omitempty" jsonschema:"key/name/ID"`
-		PageID    string `json:"page_id,omitempty" jsonschema:"this page only"`
-		Since     string `json:"since,omitempty" jsonschema:"date/time; returns report"`
-		Before    string `json:"before,omitempty" jsonschema:"last entry ID"`
-		Limit     int    `json:"limit,omitempty" jsonschema:"default 50, max 200"`
+		PageID    string `json:"page_id,omitempty"`
+		Since     string `json:"since,omitempty" jsonschema:"report from date"`
+		Before    string `json:"before,omitempty" jsonschema:"cursor"`
+		Limit     int    `json:"limit,omitempty" jsonschema:"1-200 (50)"`
 	}
 	add(t, "list_activity", reads, "Project, workspace or page history (since for catch-up).",
 		func(ctx context.Context, c *call, in feed) (any, error) {
@@ -449,7 +449,7 @@ func (t *toolset) discussion() {
 			return timeView(map[string]string{c.a.UserID: c.a.Name}, e), nil
 		})
 	type respent struct {
-		EntryID   string   `json:"time_entry_id" jsonschema:"from list_task_time_entries"`
+		EntryID   string   `json:"time_entry_id" jsonschema:"entry ID"`
 		Minutes   *float64 `json:"minutes,omitempty"`
 		StartedAt *string  `json:"started_at,omitempty" jsonschema:"ISO 8601"`
 		Note      *string  `json:"note,omitempty"`
@@ -506,9 +506,9 @@ func (t *toolset) discussion() {
 	type inbox struct {
 		Workspace string `json:"workspace,omitempty"`
 		Unread    bool   `json:"unread,omitempty"`
-		Kind      string `json:"kind,omitempty" jsonschema:"assigned,mentioned,commented,status,due,question.answered,question.corrected,question.plan_decided,question.asked_back,question.noted,question.closed,agent.messaged"`
-		Before    string `json:"before,omitempty" jsonschema:"last item ID"`
-		Limit     int    `json:"limit,omitempty" jsonschema:"default 50, max 200"`
+		Kind      string `json:"kind,omitempty" jsonschema:"event kind filter"`
+		Before    string `json:"before,omitempty" jsonschema:"cursor"`
+		Limit     int    `json:"limit,omitempty" jsonschema:"1-200 (50)"`
 	}
 	add(t, "list_notifications", reads, "Inbox and owner's waiting questions.",
 		func(ctx context.Context, c *call, in inbox) (any, error) {
@@ -604,11 +604,11 @@ func (t *toolset) discussion() {
 
 	const defaultSearchLimit = 10
 	type search struct {
-		Query     string `json:"query" jsonschema:"words or task key"`
-		Workspace string `json:"workspace,omitempty" jsonschema:"if multiple, no project"`
-		Project   string `json:"project,omitempty" jsonschema:"project and its wiki"`
-		Kind      string `json:"kind,omitempty" jsonschema:"task, page, comment"`
-		Limit     int    `json:"limit,omitempty" jsonschema:"default 10, max 200"`
+		Query     string `json:"query" jsonschema:"words/key"`
+		Workspace string `json:"workspace,omitempty" jsonschema:"if multiple"`
+		Project   string `json:"project,omitempty" jsonschema:"with its wiki"`
+		Kind      string `json:"kind,omitempty" jsonschema:"task/page/comment"`
+		Limit     int    `json:"limit,omitempty" jsonschema:"1-200 (10)"`
 		Offset    int    `json:"offset,omitempty"`
 	}
 	add(t, "search", reads, "Search tasks, wiki pages and comments (matches in passage). Returns up to 10 results by default with total; pass limit (max 200) and offset to get more.",

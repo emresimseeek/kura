@@ -1559,21 +1559,26 @@ func showFound(ctx context.Context, q *store.Q, hits []SearchHit, words []string
 	}
 	var issues, pages, comments filter
 	issues.in("id", ids["issue"])
-	pages.in("id", ids["page"])
+	pages.in("pg.id", ids["page"])
 	comments.in("id", ids["comment"])
 	var rows []struct {
 		ID   string `db:"id"`
+		Kind string `db:"kind"`
 		Body string `db:"body"`
 	}
-	if err := q.Select(ctx, &rows, `SELECT id, description AS body FROM issues WHERE `+issues.String()+`
-		UNION ALL SELECT id, body FROM pages WHERE `+pages.String()+`
-		UNION ALL SELECT id, body FROM comments WHERE `+comments.String(),
+	if err := q.Select(ctx, &rows, `SELECT id, 'markdown' AS kind, description AS body FROM issues WHERE `+issues.String()+`
+		UNION ALL SELECT pg.id, `+pageKindSQL+`, pg.body FROM pages pg WHERE `+pages.String()+`
+		UNION ALL SELECT id, 'markdown' AS kind, body FROM comments WHERE `+comments.String(),
 		slices.Concat(issues.args, pages.args, comments.args)...); err != nil {
 		return err
 	}
 	texts := make(map[string]string, len(rows))
 	for _, r := range rows {
-		texts[r.ID] = r.Body
+		if r.Kind == pageKindHTML {
+			texts[r.ID] = HTMLText(r.Body)
+		} else {
+			texts[r.ID] = r.Body
+		}
 	}
 	defaultGroups := prefixGroups(words)
 	for i := range hits {

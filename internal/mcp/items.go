@@ -54,8 +54,8 @@ func (c *call) savedFilter(ctx context.Context, workspaceID, projectID, ref stri
 
 func (t *toolset) filters() {
 	type list struct {
-		Workspace string `json:"workspace,omitempty" jsonschema:"if there are several and no project"`
-		Project   string `json:"project,omitempty" jsonschema:"key, name or ID"`
+		Workspace string `json:"workspace,omitempty" jsonschema:"if multiple"`
+		Project   string `json:"project,omitempty" jsonschema:"key/name/ID"`
 	}
 	// place turns the inputs into IDs. The project can be empty.
 	place := func(ctx context.Context, c *call, in list) (workspaceID, projectID string, err error) {
@@ -86,10 +86,10 @@ func (t *toolset) filters() {
 		})
 	type save struct {
 		list
-		Filter *string            `json:"filter,omitempty" jsonschema:"name/ID to edit; absent creates"`
+		Filter *string            `json:"filter,omitempty" jsonschema:"name/ID; absent creates"`
 		Name   *string            `json:"name,omitempty"`
 		Shared *bool              `json:"shared,omitempty"`
-		Query  *map[string]string `json:"query,omitempty" jsonschema:"API issue-list keys, IDs, ! excludes, e.g. {\"category\":\"todo\",\"assignee_id\":\"me\"}"`
+		Query  *map[string]string `json:"query,omitempty" jsonschema:"issue-list keys, ! excludes"`
 	}
 	add(t, "save_filter", changes, "Create or edit a saved task filter.",
 		func(ctx context.Context, c *call, in save) (any, error) {
@@ -298,7 +298,7 @@ func (t *toolset) items() {
 		})
 
 	type remove struct {
-		Kind string `json:"kind" jsonschema:"page, sprint, release, filter, page_template, time_entry, file"`
+		Kind string `json:"kind" jsonschema:"page/sprint/release/filter/page_template/time_entry/file"`
 		ID   string `json:"id" jsonschema:"ID"`
 	}
 	add(t, "delete_item", deletes, "Delete item (only when asked). Pages go to trash with children; others delete permanently (sprint/release tasks stay).",

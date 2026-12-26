@@ -182,7 +182,13 @@ func operation(method, path, summary string) huma.Operation {
 // holds path, query and header fields and Body. The summary is also the
 // operation ID, so it must be unique.
 func route[In, Out any](r *router, method, path, summary string, fn func(ctx context.Context, a service.Actor, in *In) (Out, error)) {
-	huma.Register(r.API, operation(method, path, summary), func(ctx context.Context, in *In) (*reply[Out], error) {
+	routeWithLimit(r, method, path, summary, maxJSON, fn)
+}
+
+func routeWithLimit[In, Out any](r *router, method, path, summary string, limit int64, fn func(ctx context.Context, a service.Actor, in *In) (Out, error)) {
+	op := operation(method, path, summary)
+	op.MaxBodyBytes = limit
+	huma.Register(r.API, op, func(ctx context.Context, in *In) (*reply[Out], error) {
 		out, err := fn(ctx, ActorOf(ctx), in)
 		if err != nil {
 			return nil, r.failure(err)

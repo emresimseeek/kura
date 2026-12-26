@@ -134,6 +134,7 @@ came back in or from another workspace. With `dates` `on`, `dates_since` counts 
 |---|---|
 | `spaces` | id, workspace_id, project_id (nullable, unique), name, vouched (default false), created_at, updated_at |
 | `pages` | id, space_id, parent_id, title, icon, body, state (`draft`, `published`), template_id (null when it had none or the template was deleted), standard_missing (as in `issues`), created_by, updated_by, rank, revision, archived_at, deleted_at, confirmed_at, confirmed_by, confirmed_revision (null with confirmed_at; lower than revision once the title or text changed), replaced_by (a page, never itself), created_at, updated_at |
+| `html_pages` | page_id (PK, FK `pages.id` ON DELETE CASCADE). Marks standalone HTML pages without altering `pages`, so the previous release keeps running during changeover and reads HTML pages as text (`0054_html_pages.sql`) |
 | `page_revisions` | (page_id, revision) PK, title, body, author_id, imported_name, note, created_at. Holds every version, the current one included. Of ticked checkboxes that follow each other only the last one stays, so numbers can be missing |
 | `page_issues` | (page_id, issue_id) PK, origin (`mention`, `manual`, `created_from`), created_by (nullable user FK, ON DELETE SET NULL), created_at. `manual` and `created_from` go before `mention` |
 | `page_links` | (from_page_id, to_page_id) PK. Drives the "linked from" list |

@@ -66,8 +66,35 @@ func (s *Service) Around(ctx context.Context, a Actor, ref string, length int) (
 	if blockers, err = passages(ctx, q, "issues", "description", issueIDs, length); err != nil {
 		return nil, nil, err
 	}
-	pages, err = passages(ctx, q, "pages", "body", pageIDs, length)
+	pages, err = pagePassages(ctx, q, pageIDs, length)
 	return blockers, pages, err
+}
+
+func pagePassages(ctx context.Context, q *store.Q, ids []string, length int) (map[string]string, error) {
+	out := map[string]string{}
+	if len(ids) == 0 {
+		return out, nil
+	}
+	f := filter{args: []any{length}}
+	f.in("pg.id", ids)
+	var found []struct {
+		ID   string `db:"id"`
+		Kind string `db:"kind"`
+		Text string `db:"text"`
+	}
+	err := q.Select(ctx, &found, `SELECT pg.id, `+pageKindSQL+`, CASE WHEN EXISTS (SELECT 1 FROM html_pages hp WHERE hp.page_id = pg.id) THEN pg.body ELSE substr(pg.body, 1, CAST(? AS INTEGER)) END AS text FROM pages pg WHERE `+f.String(), f.args...)
+	for _, p := range found {
+		if p.Kind == pageKindHTML {
+			text := []rune(HTMLText(p.Text))
+			if length > 0 && len(text) > length {
+				text = text[:length]
+			}
+			out[p.ID] = string(text)
+		} else {
+			out[p.ID] = p.Text
+		}
+	}
+	return out, err
 }
 
 // Open reports whether the link is to an issue that blocks and is not done.

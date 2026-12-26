@@ -33,6 +33,7 @@ type PageNode struct {
 	ParentID   *string `db:"parent_id" json:"parent_id"`
 	Title      string  `db:"title" json:"title"`
 	Icon       string  `db:"icon" json:"icon"`
+	Kind       string  `db:"kind" json:"kind" enum:"markdown,html"`
 	State      string  `db:"state" json:"state" enum:"draft,published"`
 	Rank       string  `db:"rank" json:"rank"`
 	ArchivedAt *int64  `db:"archived_at" json:"archived_at"`
@@ -56,7 +57,9 @@ type PageNode struct {
 	SkillApprovedRevision *int64  `db:"skill_approved_revision" json:"-"`
 }
 
-const nodeColumns = `pg.id, pg.space_id, pg.parent_id, pg.title, pg.icon, pg.state, pg.rank, pg.archived_at, pg.deleted_at, pg.updated_at, pg.revision, pg.standard_missing,
+const pageKindSQL = `CASE WHEN EXISTS (SELECT 1 FROM html_pages hp WHERE hp.page_id = pg.id) THEN 'html' ELSE 'markdown' END AS kind`
+
+const nodeColumns = `pg.id, pg.space_id, pg.parent_id, pg.title, pg.icon, ` + pageKindSQL + `, pg.state, pg.rank, pg.archived_at, pg.deleted_at, pg.updated_at, pg.revision, pg.standard_missing,
 	pg.confirmed_at, pg.confirmed_by, pg.confirmed_revision, pg.replaced_by, pg.skill_line, pg.skill_approved_revision`
 
 // Page is a row of pages.
@@ -192,7 +195,7 @@ func (s *Service) anyPage(ctx context.Context, q *store.Q, a Actor, id string, n
 		}
 	}
 	var p Page
-	if err := q.Get(ctx, &p, `SELECT * FROM pages WHERE id = ?`, id); err != nil {
+	if err := q.Get(ctx, &p, `SELECT pg.*, `+pageKindSQL+` FROM pages pg WHERE pg.id = ?`, id); err != nil {
 		return Page{}, Space{}, orNotFound(err)
 	}
 	if p.State == "draft" && sp.access < canWrite {
@@ -459,6 +462,7 @@ type PageInput struct {
 	Title    *string   `json:"title,omitempty"`
 	Icon     *string   `json:"icon,omitempty"`
 	Body     *string   `json:"body,omitempty"`
+	FileID   *string   `json:"file_id,omitempty" doc:"Uploaded HTML file that replaces the page body (HTML pages only)"`
 	State    *string   `json:"state,omitempty" enum:"draft,published"`
 	Archived *bool     `json:"archived,omitempty" doc:"Applies to the pages below as well"`
 	Revision *int64    `json:"revision,omitempty" doc:"Rejects a change of title or body with 409 when it is not current"`
@@ -482,7 +486,12 @@ func (in PageInput) apply(p *Page) (err error) {
 		}
 	}
 	if in.Body != nil {
-		if p.Body, err = body(*in.Body); err != nil {
+		if p.Kind == pageKindHTML {
+			p.Body, err = htmlBody(*in.Body)
+		} else {
+			p.Body, err = body(*in.Body)
+		}
+		if err != nil {
 			return err
 		}
 	}
@@ -498,7 +507,9 @@ func (in PageInput) apply(p *Page) (err error) {
 type NewPageInput struct {
 	Title      string  `json:"title"`
 	ParentID   *string `json:"parent_id,omitempty"`
+	Kind       *string `json:"kind,omitempty" enum:"markdown,html" doc:"Defaults to markdown and cannot be changed later"`
 	Body       *string `json:"body,omitempty"`
+	FileID     *string `json:"file_id,omitempty" doc:"Uploaded HTML file to use as the page body (HTML pages only)"`
 	TemplateID *string `json:"template_id,omitempty" doc:"Fills in the body and icon that are not given"`
 	Icon       *string `json:"icon,omitempty"`
 	State      *string `json:"state,omitempty" enum:"draft,published"`
@@ -508,8 +519,39 @@ func (s *Service) CreatePage(ctx context.Context, a Actor, spaceID string, in Ne
 	if a.outsideConfined() {
 		return PageDetail{}, errOutsideScope
 	}
+	kind := pageKindMarkdown
+	if in.Kind != nil && *in.Kind != "" {
+		if !oneOf(*in.Kind, pageKindMarkdown, pageKindHTML) {
+			return PageDetail{}, invalid("Unknown kind of page")
+		}
+		kind = *in.Kind
+	}
+	if in.FileID != nil && *in.FileID != "" {
+		if kind != pageKindHTML {
+			return PageDetail{}, invalid("file_id is only for HTML pages")
+		}
+		if in.Body != nil {
+			return PageDetail{}, invalid("Give either body or file_id, not both")
+		}
+	}
+	if kind == pageKindHTML && deref(in.TemplateID) != "" {
+		return PageDetail{}, invalid("HTML pages cannot use a template")
+	}
+	var loaded *loadedHTML
+	if fileID := deref(in.FileID); fileID != "" {
+		sp, err := s.space(ctx, s.DB.Q(), a, spaceID, canWrite)
+		if err != nil {
+			return PageDetail{}, err
+		}
+		l, err := s.readHTMLFile(ctx, a, sp.WorkspaceID, "", fileID)
+		if err != nil {
+			return PageDetail{}, err
+		}
+		loaded = &l
+		in.Body = &loaded.body
+	}
 	now := s.clock().UnixMilli()
-	p := Page{PageNode: PageNode{ID: store.NewID(), SpaceID: spaceID, State: "published", UpdatedAt: now, Revision: 1},
+	p := Page{PageNode: PageNode{ID: store.NewID(), SpaceID: spaceID, Kind: kind, State: "published", UpdatedAt: now, Revision: 1},
 		CreatedBy: &a.UserID, UpdatedBy: &a.UserID, CreatedAt: now}
 	err := s.DB.Tx(ctx, func(q *store.Q) error {
 		if err := shareStandards(ctx, q, spaceID); err != nil {
@@ -535,14 +577,21 @@ func (s *Service) CreatePage(ctx context.Context, a Actor, spaceID string, in Ne
 		if err := (PageInput{Title: &in.Title, Icon: in.Icon, Body: in.Body, State: in.State}).apply(&p); err != nil {
 			return err
 		}
-		if p.Body, err = s.ownCopies(ctx, q, a, sp.WorkspaceID, "page_id", p.ID, p.Body); err != nil {
-			return err
-		}
-		if err := meetTemplate(ctx, q, nil, &p); err != nil {
-			if in.State != nil || len(p.StandardMissing) == 0 {
+		if loaded != nil {
+			if err := consumeHTMLFile(ctx, q, a, sp.WorkspaceID, "", *loaded); err != nil {
 				return err
 			}
-			p.State = "draft"
+		}
+		if p.Kind != pageKindHTML {
+			if p.Body, err = s.ownCopies(ctx, q, a, sp.WorkspaceID, "page_id", p.ID, p.Body); err != nil {
+				return err
+			}
+			if err := meetTemplate(ctx, q, nil, &p); err != nil {
+				if in.State != nil || len(p.StandardMissing) == 0 {
+					return err
+				}
+				p.State = "draft"
+			}
 		}
 		if p.ParentID = optional(deref(in.ParentID)); p.ParentID != nil {
 			if err := checkParentPage(ctx, q, spaceID, *p.ParentID); err != nil {
@@ -557,20 +606,27 @@ func (s *Service) CreatePage(ctx context.Context, a Actor, spaceID string, in Ne
 			p.ID, p.SpaceID, p.ParentID, p.Title, p.Icon, p.Body, p.State, p.TemplateID, p.StandardMissing, p.CreatedBy, p.UpdatedBy, p.Rank, p.Revision, now, now); err != nil {
 			return err
 		}
+		if p.Kind == pageKindHTML {
+			if err := q.Insert(ctx, "html_pages", "page_id", p.ID); err != nil {
+				return err
+			}
+		}
 		if err := insertRevision(ctx, q, a, p, "", now); err != nil {
 			return err
 		}
 		if err := indexPage(ctx, q, sp, p); err != nil {
 			return err
 		}
-		if err := s.linkMentions(ctx, q, a, sp, p.ID, "", p.Body); err != nil {
-			return err
+		created := pageEvent(sp, p.ID, "page.created")
+		if p.Kind != pageKindHTML {
+			if err := s.linkMentions(ctx, q, a, sp, p.ID, "", p.Body); err != nil {
+				return err
+			}
+			created.Mentions = newMentions("", p.Body)
 		}
 		if err := s.watch(ctx, q, a.UserID, nil, &p.ID); err != nil {
 			return err
 		}
-		created := pageEvent(sp, p.ID, "page.created")
-		created.Mentions = newMentions("", p.Body)
 		return s.record(ctx, q, a, created)
 	})
 	if err != nil {
@@ -599,7 +655,11 @@ func checkParentPage(ctx context.Context, q *store.Q, spaceID, id string) error 
 }
 
 func indexPage(ctx context.Context, q *store.Q, sp Space, p Page) error {
-	return q.IndexDoc(ctx, store.SearchDoc{Kind: "page", ID: p.ID, WorkspaceID: sp.WorkspaceID, ProjectID: sp.ProjectID, PageID: &p.ID, Title: p.Title, Body: p.Body})
+	text := p.Body
+	if p.Kind == pageKindHTML {
+		text = HTMLText(p.Body)
+	}
+	return q.IndexDoc(ctx, store.SearchDoc{Kind: "page", ID: p.ID, WorkspaceID: sp.WorkspaceID, ProjectID: sp.ProjectID, PageID: &p.ID, Title: p.Title, Body: text})
 }
 
 func insertRevision(ctx context.Context, q *store.Q, a Actor, p Page, note string, now int64) error {
@@ -663,24 +723,26 @@ func (s *Service) savePage(ctx context.Context, q *store.Q, a Actor, sp Space, b
 		}
 		return false, q.Exec(ctx, `UPDATE page_revisions SET note = ? WHERE page_id = ? AND revision = ?`, note, p.ID, p.Revision)
 	}
-	if at := p.ConfirmedRevision; at != nil && *at == before.Revision && p.Title == before.Title && refs.OnlyBoxesDiffer(before.Body, p.Body) {
-		// Whoever confirmed the words has nothing new to read.
-		moved := p.Revision
-		p.ConfirmedRevision = &moved
-		if err := q.Exec(ctx, `UPDATE pages SET confirmed_revision = ? WHERE id = ?`, p.Revision, p.ID); err != nil {
-			return false, err
-		}
-	}
-	if note == "" {
-		var n int
-		if err := q.Get(ctx, &n, `SELECT COUNT(*) FROM page_revisions
-			WHERE page_id = ? AND revision = ? AND author_id = ? AND note = '' AND created_at > ?`,
-			p.ID, before.Revision, a.UserID, now-quietWindow); err != nil {
-			return false, err
-		}
-		if follows = n > 0; follows {
-			if err := joinTicks(ctx, q, before, *p); err != nil {
+	if p.Kind != pageKindHTML {
+		if at := p.ConfirmedRevision; at != nil && *at == before.Revision && p.Title == before.Title && refs.OnlyBoxesDiffer(before.Body, p.Body) {
+			// Whoever confirmed the words has nothing new to read.
+			moved := p.Revision
+			p.ConfirmedRevision = &moved
+			if err := q.Exec(ctx, `UPDATE pages SET confirmed_revision = ? WHERE id = ?`, p.Revision, p.ID); err != nil {
 				return false, err
+			}
+		}
+		if note == "" {
+			var n int
+			if err := q.Get(ctx, &n, `SELECT COUNT(*) FROM page_revisions
+				WHERE page_id = ? AND revision = ? AND author_id = ? AND note = '' AND created_at > ?`,
+				p.ID, before.Revision, a.UserID, now-quietWindow); err != nil {
+				return false, err
+			}
+			if follows = n > 0; follows {
+				if err := joinTicks(ctx, q, before, *p); err != nil {
+					return false, err
+				}
 			}
 		}
 	}
@@ -690,10 +752,32 @@ func (s *Service) savePage(ctx context.Context, q *store.Q, a Actor, sp Space, b
 	if err := indexPage(ctx, q, sp, *p); err != nil {
 		return false, err
 	}
+	if p.Kind == pageKindHTML {
+		return false, nil
+	}
 	return follows, s.linkMentions(ctx, q, a, sp, p.ID, before.Body, p.Body)
 }
 
 func (s *Service) UpdatePage(ctx context.Context, a Actor, id string, in PageInput) (PageDetail, error) {
+	if in.FileID != nil && *in.FileID != "" && (in.Body != nil || len(in.Parts.Edits) > 0 || in.Parts.Section != nil) {
+		return PageDetail{}, invalid("Give either body or file_id, not both")
+	}
+	var loaded *loadedHTML
+	if fileID := deref(in.FileID); fileID != "" {
+		p, sp, err := s.page(ctx, s.DB.Q(), a, id, canWrite)
+		if err != nil {
+			return PageDetail{}, err
+		}
+		if p.Kind != pageKindHTML {
+			return PageDetail{}, invalid("file_id is only for HTML pages")
+		}
+		l, err := s.readHTMLFile(ctx, a, sp.WorkspaceID, id, fileID)
+		if err != nil {
+			return PageDetail{}, err
+		}
+		loaded = &l
+		in.Body = &loaded.body
+	}
 	err := s.DB.Tx(ctx, func(q *store.Q) error {
 		var others []string
 		if by := deref(in.ReplacedBy); by != "" {
@@ -709,14 +793,24 @@ func (s *Service) UpdatePage(ctx context.Context, a Actor, id string, in PageInp
 		if p.DeletedAt != nil {
 			return errPageDeleted
 		}
+		if p.Kind == pageKindHTML && (len(in.Parts.Edits) > 0 || in.Parts.Section != nil) {
+			return invalid("Use body or file_id to replace an HTML page")
+		}
 		before := p
-		if in.Body, err = in.Parts.change(p.Body, p.Title, "body", in.Body, in.Revision, p.Revision); err != nil {
-			return err
+		if p.Kind != pageKindHTML {
+			if in.Body, err = in.Parts.change(p.Body, p.Title, "body", in.Body, in.Revision, p.Revision); err != nil {
+				return err
+			}
 		}
 		if err := in.apply(&p); err != nil {
 			return err
 		}
-		if in.Body != nil {
+		if loaded != nil {
+			if err := consumeHTMLFile(ctx, q, a, sp.WorkspaceID, id, *loaded); err != nil {
+				return err
+			}
+		}
+		if in.Body != nil && p.Kind != pageKindHTML {
 			if p.Body, err = s.ownCopies(ctx, q, a, sp.WorkspaceID, "page_id", id, p.Body); err != nil {
 				return err
 			}
@@ -724,8 +818,10 @@ func (s *Service) UpdatePage(ctx context.Context, a Actor, id string, in PageInp
 		if in.Revision != nil && *in.Revision != p.Revision && (p.Title != before.Title || p.Body != before.Body) {
 			return errStale
 		}
-		if err := meetTemplate(ctx, q, &before, &p); err != nil {
-			return err
+		if p.Kind != pageKindHTML {
+			if err := meetTemplate(ctx, q, &before, &p); err != nil {
+				return err
+			}
 		}
 		note, err := text("Note", deref(in.Note), 0, 300)
 		if err != nil {
@@ -789,16 +885,19 @@ func (s *Service) UpdatePage(ctx context.Context, a Actor, id string, in PageInp
 				return err
 			}
 		}
-		mentions := newMentions(before.Body, p.Body)
-		if p.State != "draft" && before.State == "draft" {
-			// Those who could not read the draft hear of all their mentions now.
-			told, err := s.readers(ctx, q, pageEvent(sp, id, "page.updated"))
-			if err != nil {
-				return err
+		var mentions []string
+		if p.Kind != pageKindHTML {
+			mentions = newMentions(before.Body, p.Body)
+			if p.State != "draft" && before.State == "draft" {
+				// Those who could not read the draft hear of all their mentions now.
+				told, err := s.readers(ctx, q, pageEvent(sp, id, "page.updated"))
+				if err != nil {
+					return err
+				}
+				mentions = slices.DeleteFunc(mentions, func(user string) bool { return !told[user] })
+				i := slices.IndexFunc(events, func(e Event) bool { return e.Field == "state" })
+				events[i].Mentions = slices.DeleteFunc(newMentions("", p.Body), func(user string) bool { return told[user] })
 			}
-			mentions = slices.DeleteFunc(mentions, func(user string) bool { return !told[user] })
-			i := slices.IndexFunc(events, func(e Event) bool { return e.Field == "state" })
-			events[i].Mentions = slices.DeleteFunc(newMentions("", p.Body), func(user string) bool { return told[user] })
 		}
 		follows, err := s.savePage(ctx, q, a, sp, before, &p, note)
 		if err != nil {
@@ -1231,14 +1330,23 @@ func (s *Service) restoreRevision(ctx context.Context, q *store.Q, a Actor, sp S
 	}
 	before := p
 	p.Title = r.Title
-	if p.Body, err = s.ownCopies(ctx, q, a, sp.WorkspaceID, "page_id", p.ID, deref(r.Body)); err != nil {
-		return err
+	if p.Kind == pageKindHTML {
+		p.Body, err = htmlBody(deref(r.Body))
+		if err != nil {
+			return err
+		}
+	} else {
+		if p.Body, err = s.ownCopies(ctx, q, a, sp.WorkspaceID, "page_id", p.ID, deref(r.Body)); err != nil {
+			return err
+		}
 	}
 	if p.Title == before.Title && p.Body == before.Body {
 		return nil
 	}
-	if err := meetTemplate(ctx, q, &before, &p); err != nil {
-		return err
+	if p.Kind != pageKindHTML {
+		if err := meetTemplate(ctx, q, &before, &p); err != nil {
+			return err
+		}
 	}
 	if _, err := s.savePage(ctx, q, a, sp, before, &p, ""); err != nil {
 		return err

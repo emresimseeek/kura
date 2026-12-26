@@ -57,28 +57,31 @@ func linkPageIssue(ctx context.Context, q *store.Q, pageID, issueID, origin stri
 // issue still mentions the other one. Page saves use it as well.
 func unlinkMention(ctx context.Context, q *store.Q, pageID, issueID string) error {
 	var page struct {
+		Kind        string `db:"kind"`
 		Body        string `db:"body"`
 		WorkspaceID string `db:"workspace_id"`
 	}
-	if err := q.Get(ctx, &page, `SELECT pg.body, sp.workspace_id FROM pages pg JOIN spaces sp ON sp.id = pg.space_id WHERE pg.id = ?`, pageID); store.NotFound(err) {
+	if err := q.Get(ctx, &page, `SELECT `+pageKindSQL+`, pg.body, sp.workspace_id FROM pages pg JOIN spaces sp ON sp.id = pg.space_id WHERE pg.id = ?`, pageID); store.NotFound(err) {
 		return nil
 	} else if err != nil {
 		return err
 	}
-	// The page may still use a former key.
-	var keys []string
-	const numbers = ` JOIN (SELECT project_id, number FROM issues WHERE id = ? UNION SELECT project_id, number FROM issue_keys WHERE issue_id = ?) n`
-	if err := q.Select(ctx, &keys, `SELECT p.key || '-' || n.number FROM projects p`+numbers+` ON n.project_id = p.id WHERE p.workspace_id = ?
-		UNION SELECT k.key || '-' || n.number FROM project_keys k`+numbers+` ON n.project_id = k.project_id WHERE k.workspace_id = ?`,
-		issueID, issueID, page.WorkspaceID, issueID, issueID, page.WorkspaceID); err != nil {
-		return err
-	}
-	// Reading a long text takes a while, so first see whether it can match.
-	named := func(key string) bool { return strings.Contains(page.Body, key) }
-	if slices.ContainsFunc(keys, named) {
-		for _, key := range refs.Parse(page.Body).IssueKeys {
-			if slices.Contains(keys, key) {
-				return nil
+	if page.Kind != pageKindHTML {
+		// The page may still use a former key.
+		var keys []string
+		const numbers = ` JOIN (SELECT project_id, number FROM issues WHERE id = ? UNION SELECT project_id, number FROM issue_keys WHERE issue_id = ?) n`
+		if err := q.Select(ctx, &keys, `SELECT p.key || '-' || n.number FROM projects p`+numbers+` ON n.project_id = p.id WHERE p.workspace_id = ?
+			UNION SELECT k.key || '-' || n.number FROM project_keys k`+numbers+` ON n.project_id = k.project_id WHERE k.workspace_id = ?`,
+			issueID, issueID, page.WorkspaceID, issueID, issueID, page.WorkspaceID); err != nil {
+			return err
+		}
+		// Reading a long text takes a while, so first see whether it can match.
+		named := func(key string) bool { return strings.Contains(page.Body, key) }
+		if slices.ContainsFunc(keys, named) {
+			for _, key := range refs.Parse(page.Body).IssueKeys {
+				if slices.Contains(keys, key) {
+					return nil
+				}
 			}
 		}
 	}

@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { usePageHistory } from "@/api/activity";
+import { byteLength } from "@/api/limits";
 import { useFindUser } from "@/api/members";
 import type { Page, Revision } from "@/api/types";
 import { useRestorePage, useRevision, useRevisions } from "@/api/wiki";
@@ -21,7 +22,7 @@ import { UserAvatar } from "@/components/user-avatar";
 import { useActivityText } from "@/features/planning";
 import { t } from "@/i18n";
 import { creditName } from "@/lib/credit";
-import { formatDateTime } from "@/lib/format";
+import { formatBytes, formatDateTime } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { collapseDiff, diffLines } from "./diff";
 import { useCanEdit, useWiki } from "./space";
@@ -217,7 +218,7 @@ function Comparison({ page, revision, previous, against, onDone }: ComparisonPro
       ) : loading ? (
         <TextSkeleton lines={8} />
       ) : (
-        <Diff from={from} to={to} />
+        <Diff from={from} to={to} html={page.kind === "html"} />
       )}
       <ConfirmDialog
         open={confirming}
@@ -237,9 +238,34 @@ function Comparison({ page, revision, previous, against, onDone }: ComparisonPro
 
 type Text = { title: string; body: string };
 
-function Diff({ from, to }: { from: Text; to: Text }) {
-  const lines = diffLines(from.body, to.body);
+const maxHtmlDiffChars = 200_000;
+
+function Diff({ from, to, html }: { from: Text; to: Text; html?: boolean }) {
   const titleChanged = from.title !== to.title;
+  if (from.body === to.body && !titleChanged) {
+    return <p className="py-6 text-muted-foreground">{t("wiki.history.same")}</p>;
+  }
+  if (html && from.body.length + to.body.length > maxHtmlDiffChars) {
+    return (
+      <div className="min-h-0 flex-1 overflow-auto rounded-lg border py-2">
+        {titleChanged && (
+          <div className="mb-2 border-b pb-1 text-sm">
+            {from.title && <DiffRow kind="removed" text={from.title} />}
+            <DiffRow kind="added" text={to.title} />
+          </div>
+        )}
+        <p className="px-3 text-muted-foreground text-sm">
+          {from.body === to.body
+            ? t("wiki.history.same")
+            : t("wiki.html.diffTooLarge", {
+                from: formatBytes(byteLength(from.body)),
+                to: formatBytes(byteLength(to.body)),
+              })}
+        </p>
+      </div>
+    );
+  }
+  const lines = diffLines(from.body, to.body);
   if (!titleChanged && lines.every((line) => line.kind === "same")) {
     return <p className="py-6 text-muted-foreground">{t("wiki.history.same")}</p>;
   }
