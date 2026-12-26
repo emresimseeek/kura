@@ -58,6 +58,7 @@ const (
 var endpoints = []endpoint{
 	// Session and account
 	{method: "GET", path: "/instance", area: open, answer: instance},
+	{method: "GET", path: "/ready", area: open, answer: "{ready: boolean}"},
 	{method: "POST", path: "/setup", area: open, answer: "Account", flow: "TestSetup"},
 	{method: "POST", path: "/auth/login", area: open, answer: "Account", flow: "TestLoginAndLogout"},
 	{method: "POST", path: "/auth/register", area: open, answer: "Account", flow: "TestRegister"},

@@ -180,6 +180,7 @@ func serve(ctx context.Context) error {
 		return fmt.Errorf("the file storage does not work: %w", err)
 	}
 	s.Files.RemoveTemp()
+	s.SetReady()
 
 	handler := api.New(s, web.Files())
 	handler.Mux.Handle("/mcp", mcp.Handler(s, api.ActorOf))
