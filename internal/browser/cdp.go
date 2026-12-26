@@ -668,6 +668,7 @@ type Session struct {
 	proxyPass string
 	killProc  func(pgid int, hard bool)
 	waitLead  func(pid int)
+	ownGroup  bool
 	pgid      int
 
 	mu            sync.Mutex
@@ -748,8 +749,11 @@ func Launch(ctx context.Context, opts LaunchOptions) (*Session, error) {
 	}
 	cmd.Env = opts.Env
 	cmd.ExtraFiles = []*os.File{cmdR, resW}
+	ownGroup := opts.ConfigureProc == nil && opts.KillProc == nil
 	if opts.ConfigureProc != nil {
 		opts.ConfigureProc(cmd)
+	} else if ownGroup {
+		defaultConfigureProc(cmd)
 	}
 
 	if opts.LockStart != nil {
@@ -783,6 +787,7 @@ func Launch(ctx context.Context, opts LaunchOptions) (*Session, error) {
 		proxyPass: opts.ProxyPass,
 		killProc:  opts.KillProc,
 		waitLead:  opts.WaitLeader,
+		ownGroup:  ownGroup,
 		pgid:      cmd.Process.Pid,
 		waitDone:  make(chan struct{}),
 	}
@@ -790,11 +795,18 @@ func Launch(ctx context.Context, opts LaunchOptions) (*Session, error) {
 	go func() {
 		if s.waitLead != nil {
 			s.waitLead(s.pgid)
+		} else if s.ownGroup {
+			defaultWaitLeader(s.pgid)
 		}
 		if s.killProc != nil {
 			s.killProc(s.pgid, true)
+		} else if s.ownGroup {
+			defaultKillProc(s.pgid, true)
 		}
 		_ = cmd.Wait()
+		if s.ownGroup || s.killProc != nil {
+			waitProcGroup(s.pgid)
+		}
 		_ = resR.Close()
 		close(s.waitDone)
 	}()
@@ -802,7 +814,7 @@ func Launch(ctx context.Context, opts LaunchOptions) (*Session, error) {
 	initCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	if err := s.initTarget(initCtx); err != nil {
-		s.Close()
+		_ = s.Close()
 		return nil, err
 	}
 	return s, nil
@@ -1598,11 +1610,11 @@ func (s *Session) evalJSON(ctx context.Context, expr string) (json.RawMessage, e
 }
 
 // Close shuts down Chromium, kills any leftover processes in its group, and deletes its profile directory.
-func (s *Session) Close() {
+func (s *Session) Close() error {
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
-		return
+		return nil
 	}
 	s.closed = true
 	s.mu.Unlock()
@@ -1612,22 +1624,30 @@ func (s *Session) Close() {
 	cancel()
 	_ = s.cdp.Close()
 
-	if s.killProc != nil {
-		s.killProc(s.pgid, false)
-	} else if s.cmd.Process != nil {
-		_ = s.cmd.Process.Kill()
-	}
-	select {
-	case <-s.waitDone:
-	case <-time.After(3 * time.Second):
+	kill := func(hard bool) {
 		if s.killProc != nil {
-			s.killProc(s.pgid, true)
+			s.killProc(s.pgid, hard)
+		} else if s.ownGroup {
+			defaultKillProc(s.pgid, hard)
 		} else if s.cmd.Process != nil {
 			_ = s.cmd.Process.Kill()
 		}
-		<-s.waitDone
+	}
+	select {
+	case <-s.waitDone:
+	default:
+		kill(false)
+		select {
+		case <-s.waitDone:
+		case <-time.After(3 * time.Second):
+			kill(true)
+			<-s.waitDone
+		}
 	}
 	if s.profile != "" {
-		_ = os.RemoveAll(s.profile)
+		if err := os.RemoveAll(s.profile); err != nil {
+			return fmt.Errorf("remove browser profile: %w", err)
+		}
 	}
+	return nil
 }

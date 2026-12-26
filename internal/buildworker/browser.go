@@ -620,7 +620,9 @@ func (w *Worker) handleBrowserSession(parentCtx context.Context, conn net.Conn, 
 	}
 	ab.sess = sess
 	defer func() {
-		sess.Close()
+		if err := sess.Close(); err != nil && w.log != nil {
+			w.log.Warn("browser session close failed", "err", err)
+		}
 		ab.markReaped()
 	}()
 
