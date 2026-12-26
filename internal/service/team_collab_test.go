@@ -147,8 +147,6 @@ func TestDividesNodeIsReadOnlyAndProjectAtOnceLimit(t *testing.T) {
 		if queuedDetail != waitProjectLimit {
 			t.Fatalf("expected queued job detail %q, got %q", waitProjectLimit, queuedDetail)
 		}
-		_ = store.NewID()
-		_ = time.Second
 	})
 }
 

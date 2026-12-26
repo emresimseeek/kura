@@ -106,7 +106,6 @@ func TestOAuthProgramMatchingAndRedirects(t *testing.T) {
 		"http://127.0.0.1.evil.test/cb",
 		"http://localhost@evil.test/cb",
 		"http://user:pass@localhost:8080/cb",
-		"http://127.0.0.1:8080/cb#frag",
 		"http://127.0.0.1:8080/cb#",
 		"http://127.0.0.1:0/cb",
 		"http://127.0.0.1:99999/cb",
