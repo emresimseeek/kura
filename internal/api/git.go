@@ -224,18 +224,11 @@ func (r *router) receiveGit() {
 		if req.ContentLength > github.MaxMessage {
 			return errGitTooLarge
 		}
-		select {
-		case <-r.stopped.Done():
-			return errGitBusy
-		default:
-		}
 		wait := time.NewTimer(gitWait)
 		defer wait.Stop()
 		select {
 		case turns <- struct{}{}:
 			defer func() { <-turns }()
-		case <-r.stopped.Done():
-			return errGitBusy
 		case <-wait.C:
 			return errGitBusy
 		case <-req.Context().Done():

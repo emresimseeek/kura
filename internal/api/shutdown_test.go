@@ -181,50 +181,73 @@ func TestShutdownEndsWaitsWithoutWork(t *testing.T) {
 	})
 }
 
-func TestShutdownReleasesQueuedGitWebhook(t *testing.T) {
-	each(t, func(w *world) {
-		ctx := w.t.Context()
-		var pipes [gitMessages]*io.PipeWriter
-		done := make(chan struct{}, gitMessages)
-		for i := range gitMessages {
-			pr, pw := io.Pipe()
-			pipes[i] = pw
-			go func() {
-				defer func() { done <- struct{}{} }()
-				req := httptest.NewRequestWithContext(ctx, http.MethodPost, "http://kura.test"+prefix+"/git/github/missing/events", pr)
-				req.ContentLength = -1
-				req.RemoteAddr = "192.0.2.10:1234"
-				w.ServeHTTP(httptest.NewRecorder(), req)
-			}()
-			// Synchronous unbuffered pipe write unblocks only once the handler acquired a turn and called Read.
-			if _, err := pw.Write([]byte("{}")); err != nil {
-				w.t.Fatalf("pipe %d write failed: %v", i, err)
+func TestShutdownFinishesGitWebhooks(t *testing.T) {
+	t.Run("queued", func(t *testing.T) {
+		each(t, func(w *world) {
+			ctx := w.t.Context()
+			var pipes [gitMessages]*io.PipeWriter
+			done := make(chan struct{}, gitMessages)
+			for i := range gitMessages {
+				pr, pw := io.Pipe()
+				pipes[i] = pw
+				defer pw.Close()
+				go func() {
+					defer func() { done <- struct{}{} }()
+					req := httptest.NewRequestWithContext(ctx, http.MethodPost, "http://kura.test"+prefix+"/git/github/missing/events", pr)
+					req.ContentLength = -1
+					req.RemoteAddr = "192.0.2.10:1234"
+					w.ServeHTTP(httptest.NewRecorder(), req)
+				}()
+				// Synchronous unbuffered pipe write unblocks only once the handler acquired a turn and called Read.
+				if _, err := pw.Write([]byte("{}")); err != nil {
+					w.t.Fatalf("pipe %d write failed: %v", i, err)
+				}
 			}
-		}
 
-		// The 5th webhook blocks waiting for one of the 4 occupied turns.
-		fifth := make(chan *httptest.ResponseRecorder, 1)
-		go func() {
-			req := httptest.NewRequestWithContext(ctx, http.MethodPost, "http://kura.test"+prefix+"/git/github/missing/events", strings.NewReader("{}"))
-			req.RemoteAddr = "192.0.2.10:1234"
+			// The 5th webhook waits for one of the 4 occupied turns.
+			started := make(chan struct{})
+			fifth := make(chan *httptest.ResponseRecorder, 1)
+			go func() {
+				req := httptest.NewRequestWithContext(ctx, http.MethodPost, "http://kura.test"+prefix+"/git/github/missing/events", strings.NewReader("{}"))
+				req.RemoteAddr = "192.0.2.10:1234"
+				rec := httptest.NewRecorder()
+				close(started)
+				w.ServeHTTP(rec, req)
+				fifth <- rec
+			}()
+			<-started
+
+			w.Shutdown()
+			// Release one occupied turn so the queued webhook can finish.
+			_ = pipes[0].Close()
+
+			rec := <-fifth
+			// Unknown account with no signature reaches ReceiveGitMessage and returns 401 unauthenticated.
+			if rec.Code != http.StatusUnauthorized || !strings.Contains(rec.Body.String(), "unauthenticated") {
+				w.t.Errorf("queued webhook during shutdown returned %d (%s), want 401 unauthenticated", rec.Code, rec.Body.String())
+			}
+
+			for _, pw := range pipes[1:] {
+				_ = pw.Close()
+			}
+			for range gitMessages {
+				<-done
+			}
+		})
+	})
+
+	t.Run("free_turn", func(t *testing.T) {
+		each(t, func(w *world) {
+			w.Shutdown()
+			req := httptest.NewRequestWithContext(w.t.Context(), http.MethodPost, "http://kura.test"+prefix+"/git/github/missing/events", strings.NewReader("{}"))
+			req.RemoteAddr = "192.0.2.11:1234"
 			rec := httptest.NewRecorder()
 			w.ServeHTTP(rec, req)
-			fifth <- rec
-		}()
-
-		w.Shutdown()
-		rec := <-fifth
-		if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), "busy") {
-			w.t.Errorf("queued webhook during shutdown returned %d (%s), want 503 busy", rec.Code, rec.Body.String())
-		}
-
-		// Only release the 4 occupied turns after the 5th has already exited on shutdown.
-		for _, pw := range pipes {
-			_ = pw.Close()
-		}
-		for range gitMessages {
-			<-done
-		}
+			// Unknown account with no signature reaches ReceiveGitMessage and returns 401 unauthenticated.
+			if rec.Code != http.StatusUnauthorized || !strings.Contains(rec.Body.String(), "unauthenticated") {
+				w.t.Errorf("webhook after shutdown with free turn returned %d (%s), want 401 unauthenticated", rec.Code, rec.Body.String())
+			}
+		})
 	})
 }
 
