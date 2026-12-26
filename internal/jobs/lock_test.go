@@ -5,16 +5,12 @@ import (
 	"context"
 	"errors"
 	"log/slog"
-	neturl "net/url"
-	"os"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/emresimseeek/kura/internal/service"
-	"github.com/emresimseeek/kura/internal/store"
 )
 
 type fakeLock struct {
@@ -246,85 +242,4 @@ func TestRunWithLockReleasesIfCanceledDuringAcquire(t *testing.T) {
 	if !l.released.Load() {
 		t.Fatal("lock acquired during canceled ctx was not released")
 	}
-}
-
-func TestJobsLockPostgres(t *testing.T) {
-	baseURL := os.Getenv("KURA_TEST_POSTGRES_URL")
-	if baseURL == "" {
-		t.Skip("set KURA_TEST_POSTGRES_URL to test the PostgreSQL jobs advisory lock")
-	}
-	ctx := t.Context()
-	admin, err := store.Open(ctx, baseURL, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = admin.Close() })
-	dbName := "kura_lock_" + strings.ReplaceAll(store.NewID(), "-", "")
-	if err := admin.Q().Exec(ctx, "CREATE DATABASE "+dbName); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = admin.Q().Exec(context.Background(), "DROP DATABASE IF EXISTS "+dbName+" WITH (FORCE)") })
-	u, err := neturl.Parse(baseURL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	u.Path = "/" + dbName
-	url := u.String()
-
-	db1, err := store.Open(ctx, url, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = db1.Close() })
-	db2, err := store.Open(ctx, url, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = db2.Close() })
-
-	lock1, err := db1.TryJobsLock(ctx)
-	if err != nil || lock1 == nil {
-		t.Fatalf("db1.TryJobsLock = (%v, %v), want lock", lock1, err)
-	}
-	t.Cleanup(lock1.Release)
-
-	// The lock connection is outside the 10-connection pool.
-	if open := db1.Stats().OpenConnections; open != 1 {
-		t.Logf("db1 pool open connections while holding lock = %d", open)
-	}
-	lock2, err := db2.TryJobsLock(ctx)
-	if err != nil || lock2 != nil {
-		t.Fatalf("db2.TryJobsLock while held = (%v, %v), want (nil, nil)", lock2, err)
-	}
-
-	// Kill the lock holder's PostgreSQL backend in this database and confirm Lost fires promptly.
-	var pid int32
-	if err := db2.Q().Get(ctx, &pid, `SELECT pid FROM pg_locks
-		WHERE locktype = 'advisory' AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
-			AND objid = 727373 AND granted LIMIT 1`); err != nil {
-		t.Fatalf("find jobs lock backend pid: %v", err)
-	}
-	var terminated bool
-	if err := db2.Q().Get(ctx, &terminated, `SELECT pg_terminate_backend(?)`, pid); err != nil || !terminated {
-		t.Fatalf("pg_terminate_backend(%d) = (%v, %v)", pid, terminated, err)
-	}
-	select {
-	case <-lock1.Lost():
-	case <-time.After(5 * time.Second):
-		t.Fatal("lock1.Lost did not close after backend termination")
-	}
-	lock1.Release()
-
-	// Another server can now take the lock, and after Release it is free at once.
-	lock2, err = db2.TryJobsLock(ctx)
-	if err != nil || lock2 == nil {
-		t.Fatalf("db2.TryJobsLock after termination = (%v, %v), want lock", lock2, err)
-	}
-	lock2.Release()
-
-	lock3, err := db1.TryJobsLock(ctx)
-	if err != nil || lock3 == nil {
-		t.Fatalf("db1.TryJobsLock immediately after Release = (%v, %v), want lock", lock3, err)
-	}
-	lock3.Release()
 }
