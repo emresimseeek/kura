@@ -3,15 +3,26 @@ package api
 import (
 	"context"
 
+	"github.com/danielgtaylor/huma/v2"
+
 	"github.com/emresimseeek/kura/internal/service"
 )
 
 func registerFind(r *router) {
-	route(r, "GET", "/workspaces/{id}/search", "Search", func(ctx context.Context, a service.Actor, in *struct {
+	type searchReply struct {
+		Total string `header:"X-Total-Count" doc:"Number of matching results, or \"1000+\" when more than 1000 match"`
+		Body  []service.SearchHit
+	}
+	huma.Register(r.API, operation("GET", "/workspaces/{id}/search", "Search"), func(ctx context.Context, in *struct {
 		IDPath
 		service.SearchInput
-	}) ([]service.SearchHit, error) {
-		return r.s.Search(ctx, a, in.ID, in.SearchInput)
+	}) (*searchReply, error) {
+		list, err := r.s.SearchPage(ctx, ActorOf(ctx), in.ID, in.SearchInput, 0, 0)
+		if err != nil {
+			return nil, r.failure(err)
+		}
+		tellAction(ctx)
+		return &searchReply{Total: list.TotalText(), Body: list.Items}, nil
 	})
 	route(r, "GET", "/me/notifications", "List notifications", func(ctx context.Context, a service.Actor, in *struct {
 		service.NotificationQuery
