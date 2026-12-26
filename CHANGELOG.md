@@ -31,6 +31,7 @@ All notable changes are listed here. The format follows
 
 ### Changed
 
+- New runner branches in public repositories now use a neutral name (`kura/<12-char id tail>`, with `-2`, `-3`, ... on fresh retries) instead of the board key, and commit messages, merge messages, pull request titles, and bodies strip project keys and fall back to neutral text. Existing branches keep working across updates, visibility changes, project key renames, and moves between projects; runners before 2.3 wait for jobs needing a neutral branch until updated.
 - `get_task` with `include` (and `claim_task`) now shortens blockers, comments, pages and other supporting lists first so the whole description, newest handover, question and plan stay intact unless they exceed the 12 KB limit on their own.
 - `get_project` over MCP now includes `agents` with `merge`, `rights` (noting `full rights only` when not `full`), `reviewer` name (or `null`), `review_rounds`, and `ci_attempts`.
 - Lists of tasks over MCP now omit `id` (use `key`), replace `parent_id` with `parent` (the parent's key), and omit `assignee_id` when `assignee` uniquely identifies that member in the workspace. The REST API is unchanged.
