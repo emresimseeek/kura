@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/emresimseeek/kura/internal/runner/program"
+	"github.com/emresimseeek/kura/internal/runner/repo"
 )
 
 func newTestRunningJob(t *testing.T, secret string) (*runningJob, *fakeServer) {
@@ -424,4 +425,19 @@ type beforeSendSession struct {
 func (s *beforeSendSession) Send(ctx context.Context, text string) (bool, error) {
 	s.before()
 	return s.Session.Send(ctx, text)
+}
+
+func TestWorkflowPushMessage(t *testing.T) {
+	msg := workflowPushMessage(&repo.PushRejectedError{
+		Reason:        "remote: refused",
+		WorkflowFiles: []string{".github/workflows/ci.yml"},
+	})
+	for _, want := range []string{".github/workflows/ci.yml", `"Workflows"`, "person decides", "kept on the runner"} {
+		if !strings.Contains(msg, want) {
+			t.Fatalf("missing %q in %q", want, msg)
+		}
+	}
+	if len([]rune(msg)) > 300 {
+		t.Fatalf("message exceeded 300 runes: %d (%q)", len([]rune(msg)), msg)
+	}
 }

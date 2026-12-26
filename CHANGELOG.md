@@ -20,6 +20,9 @@ All notable changes are listed here. The format follows
 - A request that its sender gave up during a transaction no longer stands in the log as an error of the server.
 - The inbox shows the time of an entry once, also in a browser that reports neither mouse nor touch.
 - A link to the quiet hours of a runner leads to the quiet hours, not to the build places.
+- A rejected git push now includes the remote's rejection reason (shortened and without tokens or URL credentials). When rejected commits change
+  files under `.github/workflows`, the job names the files, notes that the GitHub App has no `Workflows` permission so a person decides, and keeps
+  the commit on the runner.
 
 ## [2.4.0] - 2026-12-26
 
