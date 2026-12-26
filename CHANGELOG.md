@@ -11,10 +11,20 @@ number rises with every release, also for new features, and after 9 the middle o
 
 - Admins of a workspace have a tab **All** in **Conversations**: the questions, plans and agent messages of everybody in the projects they can read.
   In every tab, **Asked by** and **Asked to** show who asked whom; a person stands for their agents too. Over the API: `tab=all`, `from` and `to`.
-- Servers running Kura with Compose can opt in to signed automatic updates with rollback (`deploy/autoupdate.sh`, systemd timer, or cron), controlled under Settings, Administration, System (off by default, `2.4.x only` or `all of 2.x`, configurable delay and quiet hours, pause, one-click approval, and install now). `deploy/changeover.sh` also accepts an image digest and options for Caddy running on the host. Releases now include `images.json` signed through `SHA256SUMS.sig`.
-- Team leads now look after waiting and stuck work before a person has to. When a team member has nothing left to do while issues wait behind another agent of the same lead or agent-found issues sit unplanned in the backlog, the agent directly above gets one message (at most once every 30 minutes, each waiting issue at most once per 24 hours, outside quiet hours, pauses, stops, and token limits). When review rounds, CI/conflict attempts, or a top-level issue's job get stuck, the agent above is woken first once per cause (at most 3 stuck events per issue per 24 hours); if it passes the issue on or it still stands still 2 hours after waking or creation, **Needs you** shows it to the person with the reason. Turn this off per project under **Settings → Agents** ("The lead looks after waiting and stuck work", on by default), the API, or `update_project`.
-- Wiki pages can now be standalone HTML files (up to 2 MB, uploaded or pasted in the web app, over the API, or via `prepare_upload` and `file_id` in MCP). They open inside a sandboxed frame with their own script, style and layout, never touch Kura's session, storage or network, show who uploaded them with an **Open full size** window inside Kura, redirect direct browser navigation back into Kura, keep versions and restore like Markdown pages, and expose extracted text to search, briefings, agents and printing.
-- **What's new** sits directly above **Trash** in the sidebar with a popover of the last three versions and a full page for every version up to the installed one (in English and Turkish), a quiet dot cleared across devices once opened, and a one-line release notice for connected agents and runner agents (`whoami` with `news: true`, or `GET /api/v1/news`). Releases fail if `internal/news/news.json` lacks an entry for the version.
+- The lead of a team looks after work that waits or is stuck before a person has to. It hears when an agent of its team is free while issues wait
+  behind another one, or when issues that agents found lie unplanned; each issue is named to it at most once in 24 hours. When the limit of review
+  rounds or of CI attempts is reached, or a job fails, the agent above is woken first. **Needs you** shows it to you when the lead passes it on, when it
+  still stands still after 2 hours, or when it happens a fourth time in a day. On by default; the switch is under **Project settings → Agents**, in the
+  API and in `update_project`.
+- A wiki page can be a finished HTML file of up to 2 MB, shown as it was made: uploaded or pasted, over the API, or by an agent with `prepare_upload`
+  and `file_id`. It runs closed off from Kura, your session and the network, says who put it there, and keeps its versions. Search and agents get its
+  text.
+- A server that runs Kura with Compose can install new versions by itself, after checking the signature and making a backup, and goes back when the new
+  version does not run well. Off by default. [docs/install.md](docs/install.md#updates-by-themselves) shows how to set it up; what may be installed and
+  when stands under **Administration → System**. Releases bring `images.json` with the digests of the images, covered by the present signature.
+- `deploy/changeover.sh` takes a digest and works with a Caddy that runs on the host. It takes over the lock of a run that was interrupted.
+- **What's new**, above **Trash**: what the last versions brought, with a page for all of them. A dot tells you after an update. Connected agents hear
+  of it once, and read all of it with `news` of `whoami`.
 
 ### Changed
 
