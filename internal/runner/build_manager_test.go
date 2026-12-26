@@ -446,7 +446,7 @@ func TestBuildManagerSyncConflictAndCopyState(t *testing.T) {
 func TestBuildManagerRegisterJobRequiresValidProjectID(t *testing.T) {
 	bm := newTestBuildManager(t, 1)
 	bm.ready = true
-	if _, err := bm.registerJob(Job{
+	if _, err := bm.registerJob(t.Context(), Job{
 		ID:      "j-bad",
 		Issue:   JobIssue{ID: "i-1", Key: "KUR-1"},
 		Project: JobProject{ID: "../x", Key: "KUR", Build: true},

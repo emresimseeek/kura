@@ -860,7 +860,7 @@ func (j *runningJob) execute(jobDir string) (EndRequest, bool) {
 	}
 
 	var buildMCP *program.LocalMCPServer
-	buildReg, regErr := j.runner.builds.registerJob(j.job, j.worktreeKey(), jobDir, j.extendBuildDeadline)
+	buildReg, regErr := j.runner.builds.registerJob(j.ctx, j.job, j.worktreeKey(), jobDir, j.extendBuildDeadline)
 	if regErr != nil {
 		j.recordStep(StepStatus, "Build tool unavailable", j.redactor.Scrub(regErr.Error()), j.runner.now(), 0)
 	} else if buildReg != nil {

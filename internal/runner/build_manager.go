@@ -138,7 +138,12 @@ type buildManager struct {
 	wg                sync.WaitGroup
 }
 
-const defaultSlotRetryInterval = 200 * time.Millisecond
+const (
+	defaultSlotRetryInterval = 200 * time.Millisecond
+	// The last build of a job can end a moment after the job itself. The next job
+	// of the same issue waits this long for its copy.
+	buildCopyWait = 30 * time.Second
+)
 
 func newBuildManager(r *Runner) *buildManager {
 	sock := strings.TrimSpace(r.cfg.BuildSocket)
@@ -477,6 +482,16 @@ func (m *buildManager) applyPollConfig(places int, order map[string][]string) {
 	m.mu.Unlock()
 }
 
+func (m *buildManager) lockCopy(ctx context.Context, projectID, workKey string) (*repo.FileLock, error) {
+	ctx, cancel := context.WithTimeout(ctx, buildCopyWait)
+	defer cancel()
+	fl, err := waitOwnerLock(ctx, ownerTableLockPath(m.r.stateDir), copyLockPath(m.r.stateDir, projectID, workKey), false)
+	if err != nil {
+		return nil, fmt.Errorf("the build copy is still in use: %w", err)
+	}
+	return fl, nil
+}
+
 func (m *buildManager) removeWorkCopy(ctx context.Context, workKey string) {
 	if m == nil {
 		return
@@ -501,17 +516,12 @@ func (m *buildManager) removeWorkCopy(ctx context.Context, workKey string) {
 		return
 	}
 	if m.r != nil && m.r.stateDir != "" {
-		busy, lockErr := repo.WithCleanOwnerLock(ownerTableLockPath(m.r.stateDir), copyLockPath(m.r.stateDir, projectID, workKey), func() error {
-			m.markCopiesRemoved([]buildproto.BuildCopyRef{{ProjectID: projectID, WorkKey: workKey}})
-			if err := m.client.Remove(ctx, projectID, workKey); err != nil {
-				m.log.Warn("could not remove build copy", "project_id", projectID, "work_key", workKey, "err", err)
-			}
-			return nil
-		})
-		if busy || lockErr != nil {
+		fl, err := m.lockCopy(ctx, projectID, workKey)
+		if err != nil {
+			m.log.Warn("could not remove build copy", "project_id", projectID, "work_key", workKey, "err", err)
 			return
 		}
-		return
+		defer repo.ReleaseOwnerLock(ownerTableLockPath(m.r.stateDir), fl)
 	}
 	m.markCopiesRemoved([]buildproto.BuildCopyRef{{ProjectID: projectID, WorkKey: workKey}})
 	if err := m.client.Remove(ctx, projectID, workKey); err != nil {
@@ -690,7 +700,7 @@ func (m *buildManager) cancelAll() {
 }
 
 // registerJob opens a private per-job unix socket carrying an unguessable token.
-func (m *buildManager) registerJob(job Job, workKey, jobDir string, pauseCB func(delta time.Duration)) (*buildJobReg, error) {
+func (m *buildManager) registerJob(ctx context.Context, job Job, workKey, jobDir string, pauseCB func(delta time.Duration)) (*buildJobReg, error) {
 	if m == nil || !m.isReady() || !job.Project.Build || job.Repo == nil || job.Reason == "review" {
 		return nil, nil
 	}
@@ -702,12 +712,9 @@ func (m *buildManager) registerJob(job Job, workKey, jobDir string, pauseCB func
 		copyOwnerFile string
 	)
 	if m.r != nil && m.r.stateDir != "" && buildproto.ValidateWorkKey(workKey) == nil {
-		fl, ok, err := repo.AcquireOwnerLock(ownerTableLockPath(m.r.stateDir), copyLockPath(m.r.stateDir, job.Project.ID, workKey), false)
+		fl, err := m.lockCopy(ctx, job.Project.ID, workKey)
 		if err != nil {
 			return nil, err
-		}
-		if !ok {
-			return nil, errors.New("build copy is in use by another runner process")
 		}
 		copyLock = fl
 		if p, err := writeCopyOwner(m.r.stateDir, job.Project.ID, workKey); err != nil {
@@ -746,14 +753,14 @@ func (m *buildManager) registerJob(job Job, workKey, jobDir string, pauseCB func
 		return nil, err
 	}
 	_ = os.Chmod(sockPath, 0o600)
-	ctx, cancel := context.WithCancel(context.Background())
+	regCtx, cancel := context.WithCancel(context.Background())
 	reg := &buildJobReg{
 		job:           job,
 		jobDir:        jobDir,
 		sockPath:      sockPath,
 		token:         token,
 		listener:      ln,
-		ctx:           ctx,
+		ctx:           regCtx,
 		cancel:        cancel,
 		pauseCB:       pauseCB,
 		outputDir:     outDir,

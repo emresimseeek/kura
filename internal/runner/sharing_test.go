@@ -14,6 +14,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/emresimseeek/kura/internal/buildproto"
@@ -132,7 +133,7 @@ func TestSecondRunnerLeavesLiveJobAlone(t *testing.T) {
 	rA.builds.ready = true
 	// Use a short directory for build.sock because Linux limits unix socket paths to 108 bytes.
 	shortJobDir := filepath.Dir(shortRunnerSock(t))
-	regA, err := rA.builds.registerJob(job, wtKey, shortJobDir, nil)
+	regA, err := rA.builds.registerJob(t.Context(), job, wtKey, shortJobDir, nil)
 	if err != nil {
 		t.Fatalf("registerJob on rA: %v", err)
 	}
@@ -1163,4 +1164,49 @@ func TestStartJobFailureKeepsOrphanFlushLock(t *testing.T) {
 	if bSteps != 0 || bEnds != 0 {
 		t.Fatalf("rB must not flush orphan owned by rA: steps=%d ends=%d", bSteps, bEnds)
 	}
+}
+
+// The build of a job ends a moment after the job. The next job of the issue must not lose its
+// build tool because of that.
+func TestNextJobWaitsForBuildCopy(t *testing.T) {
+	dirs := []string{filepath.Dir(shortRunnerSock(t)), filepath.Dir(shortRunnerSock(t))}
+	synctest.Test(t, func(t *testing.T) {
+		m := &buildManager{
+			r:       &Runner{log: slog.New(slog.DiscardHandler), stateDir: t.TempDir(), opts: Options{Now: time.Now}},
+			ready:   true,
+			running: map[string]*buildQueueItem{},
+			jobs:    map[string]*buildJobReg{},
+		}
+		register := func(id, dir string) (*buildJobReg, error) {
+			return m.registerJob(t.Context(), Job{ID: id, Project: JobProject{ID: "proj-1", Build: true}, Repo: &JobRepo{Name: "org/app"}}, "KUR-10", dir, nil)
+		}
+		first, err := register("first", dirs[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		m.retainJobReg(first) // as a running build does
+		m.unregisterJob(first)
+
+		type result struct {
+			reg *buildJobReg
+			err error
+		}
+		got := make(chan result, 1)
+		go func() {
+			reg, err := register("second", dirs[1])
+			got <- result{reg, err}
+		}()
+		time.Sleep(time.Second)
+		select {
+		case res := <-got:
+			t.Fatalf("the copy is in use, and the next job got (%v, %v)", res.reg, res.err)
+		default:
+		}
+		m.releaseJobReg(first)
+		res := <-got
+		if res.err != nil {
+			t.Fatal(res.err)
+		}
+		m.unregisterJob(res.reg)
+	})
 }
