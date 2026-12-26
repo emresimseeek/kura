@@ -445,7 +445,7 @@ function RunnerSection({
         </div>
 
         <div
-          id={`runner-${runner.id}-quiet-hours`}
+          id={`runner-${runner.id}-build-places`}
           className="flex scroll-mt-6 items-start gap-6 max-sm:flex-col max-sm:items-start max-sm:gap-2"
         >
           <span className="w-[168px] shrink-0 pt-1.5 text-muted-foreground text-sm max-sm:w-auto max-sm:pt-0">
