@@ -1581,8 +1581,13 @@ func TestPublicRepoNeutralBranchEndToEnd(t *testing.T) {
 		ctx := t.Context()
 		fake := githubtest.New()
 		e.HTTP = fake.Client()
-		e.clock = fake.Now
 		f := e.runnerSetup("Box", worksForOwner)
+		e.clock = fake.Now
+		must(e.SetAgentSetup(ctx, e.owner, f.bot.UserID, AgentSetupInput{
+			RunnerID: &f.runner.ID, Program: "codex", Model: "gpt-5", Effort: "high",
+			Instructions: "Follow repository rules.", WorksFor: worksForOwner, AtOnce: 2, MaxMinutes: 60,
+			GitName: "Runner Bot", GitEmail: "bot@example.com", Enabled: true,
+		}))(t)
 
 		repo := fake.NewRepo("nova-works/open-app", false)
 		app := fake.NewApp("nova-works")
@@ -1713,7 +1718,7 @@ func TestPublicRepoNeutralBranchEndToEnd(t *testing.T) {
 		}
 
 		// Fresh retries on public repo get -2, then -3.
-		e.ok(e.RunnerEnd(ctx, f.ra, rj2.ID, RunnerEndInput{Attempt: rj2.Attempt, Outcome: "done"}))
+		e.ok(e.RunnerEnd(ctx, f.ra, rj2.ID, RunnerEndInput{Attempt: rj2.Attempt, Outcome: "failed"}))
 		retry2 := must(e.RetryJobWith(ctx, e.owner, rj2.ID, RetryJobInput{Fresh: true}))(t)
 		if retry2.Branch != rj2.Repo.Branch+"-2" {
 			t.Fatalf("expected first fresh retry branch %q, got %q", rj2.Repo.Branch+"-2", retry2.Branch)
@@ -1722,7 +1727,7 @@ func TestPublicRepoNeutralBranchEndToEnd(t *testing.T) {
 		if len(pR2.Jobs) != 1 || pR2.Jobs[0].Repo.Branch != rj2.Repo.Branch+"-2" {
 			t.Fatalf("unexpected fresh retry handoff: %+v", pR2.Jobs)
 		}
-		e.ok(e.RunnerEnd(ctx, f.ra, pR2.Jobs[0].ID, RunnerEndInput{Attempt: pR2.Jobs[0].Attempt, Outcome: "done"}))
+		e.ok(e.RunnerEnd(ctx, f.ra, pR2.Jobs[0].ID, RunnerEndInput{Attempt: pR2.Jobs[0].Attempt, Outcome: "failed"}))
 		retry3 := must(e.RetryJobWith(ctx, e.owner, pR2.Jobs[0].ID, RetryJobInput{Fresh: true}))(t)
 		if retry3.Branch != rj2.Repo.Branch+"-3" {
 			t.Fatalf("expected second fresh retry branch %q, got %q", rj2.Repo.Branch+"-3", retry3.Branch)

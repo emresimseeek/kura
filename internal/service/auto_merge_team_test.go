@@ -16,6 +16,7 @@ func setupAutoMergeWorld(t *testing.T, e *env) (fake *githubtest.Fake, runner Ru
 	fake = githubtest.New()
 	e.HTTP = fake.Client()
 	e.clock = fake.Now
+	e.pollTimeout = time.Millisecond
 
 	code := must(e.CreateRunnerCode(ctx, e.owner))(t)
 	paired := must(e.PairRunner(ctx, PairRunnerInput{
@@ -26,7 +27,7 @@ func setupAutoMergeWorld(t *testing.T, e *env) (fake *githubtest.Fake, runner Ru
 	must(e.PollRunner(ctx, ra, RunnerPollInput{
 		Instance: "inst-1", Version: "2.2.0", Platform: "linux/amd64",
 		Programs: map[string]RunnerProgram{"codex": {Version: "1.0", SignedIn: true}},
-		Free:     2,
+		Free:     0,
 	}))(t)
 
 	repo = fake.NewRepo("nova-works/rocket", true)
@@ -146,21 +147,27 @@ func TestRepoPreviewAndConnectDefaultMergedStatus(t *testing.T) {
 		ctx := t.Context()
 		fake, _, _, _, _, accID, _, prLinkID, _, app := setupAutoMergeWorld(t, e)
 		doneStatus := e.p.status("Done")
-		inProgress := e.p.status("In Progress")
 
 		// Existing connection with an explicit merged status keeps its status when team defaults apply.
 		pKeep := must(e.CreateProject(ctx, e.owner, e.ws.ID, ProjectInput{Name: ptr("Keep")}))(t)
+		var keepInProgress string
+		for _, st := range pKeep.Statuses {
+			if st.Name == "In Progress" {
+				keepInProgress = st.ID
+				break
+			}
+		}
 		repoKeep := fake.NewRepo("nova-works/keep", true)
 		app.Install(repoKeep)
 		keepLink := must(e.ConnectProjectRepo(ctx, e.owner, pKeep.ID, ProjectRepoInput{
-			AccountID: accID, ExternalID: repoKeep.ID(), MergedStatusID: &inProgress,
+			AccountID: accID, ExternalID: repoKeep.ID(), MergedStatusID: &keepInProgress,
 		}))(t)
 		must(e.CreateQuickTeamAgent(ctx, e.owner, pKeep.ID, QuickTeamAgentInput{Program: "codex"}))(t)
 		must(e.CreateQuickTeamAgent(ctx, e.owner, pKeep.ID, QuickTeamAgentInput{Program: "codex"}))(t)
 		var gotKeep *string
 		e.ok(e.DB.Q().Get(ctx, &gotKeep, `SELECT merged_status_id FROM project_repos WHERE id = ?`, keepLink.ID))
-		if deref(gotKeep) != inProgress {
-			t.Fatalf("existing merged_status_id must stay %s, got %q", inProgress, deref(gotKeep))
+		if deref(gotKeep) != keepInProgress {
+			t.Fatalf("existing merged_status_id must stay %s, got %q", keepInProgress, deref(gotKeep))
 		}
 
 		// Later connection on a new project with automated team merging offers and defaults Done.
@@ -198,8 +205,8 @@ func TestLegacyDatabaseBeforeAutoMerge(t *testing.T) {
 		ctx := t.Context()
 		fake := githubtest.New()
 		e.HTTP = fake.Client()
-		e.clock = fake.Now
 		f := e.runnerSetup("Box", worksForOwner)
+		e.clock = fake.Now
 
 		// Legacy project with auto and no reviewer continues merging on green CI alone.
 		e.sql(`UPDATE projects SET agents_merge_reviewed = FALSE WHERE id = ?`, e.p.ID)
@@ -274,7 +281,9 @@ func TestAutoMergeBlockedConditions(t *testing.T) {
 		}
 
 		// No CI: stays unmerged even after grace period and reviewer ok.
+		inReview := e.p.status("In Review")
 		isNoCI, prNoCI, _, hNoCI := openPR("noci")
+		must(e.UpdateIssue(ctx, e.owner, isNoCI.ID, IssueInput{StatusID: &inReview}))(t)
 		must(e.ReviewIssue(ctx, e.owner, isNoCI.ID, ReviewInput{Verdict: "ok"}))(t)
 		fake.Pass(noChecksGrace + time.Second)
 		e.sql(`UPDATE git_repos SET next_read_at = 0`)
@@ -286,17 +295,22 @@ func TestAutoMergeBlockedConditions(t *testing.T) {
 
 		// Red CI: stays unmerged even after reviewer ok.
 		isRed, prRed, _, hRed := openPR("redci")
+		must(e.UpdateIssue(ctx, e.owner, isRed.ID, IssueInput{StatusID: &inReview}))(t)
 		must(e.ReviewIssue(ctx, e.owner, isRed.ID, ReviewInput{Verdict: "ok"}))(t)
 		failAutoMergeCI(t, e, repo, hRed)
 		if repo.MergedMethod(prRed) != "" {
 			t.Fatal("must not auto-merge with red CI")
 		}
+		// Drain the CI wake job so subsequent handoffOneJob calls pick up the next issue's job.
+		redJob := handoffOneJob(t, e, ra, "inst-1")
+		e.ok(e.RunnerEnd(ctx, ra, redJob.ID, RunnerEndInput{Attempt: redJob.Attempt, Outcome: "done"}))
 
 		// Open question: stays unmerged even with reviewer ok and green CI.
 		isQ, prQ, _, hQ := openPR("openq")
+		must(e.UpdateIssue(ctx, e.owner, isQ.ID, IssueInput{StatusID: &inReview}))(t)
 		must(e.ReviewIssue(ctx, e.owner, isQ.ID, ReviewInput{Verdict: "ok"}))(t)
 		workerActor := Actor{UserID: worker.AgentID, Kind: "agent", KeyID: "k-q", Via: "mcp", Scopes: []string{ScopeRead, ScopeWrite}}
-		must(e.AskQuestion(ctx, workerActor, isQ.ID, QuestionInput{Body: "Wait for answer?"}))(t)
+		must(e.AskQuestion(ctx, workerActor, isQ.ID, QuestionInput{Body: "Wait for answer?", Options: []string{"Yes", "No"}}))(t)
 		passAutoMergeCI(t, e, repo, hQ)
 		if repo.MergedMethod(prQ) != "" {
 			t.Fatal("must not auto-merge with open question")
@@ -386,6 +400,8 @@ func TestAutoMergeOKAfterBaseMerge(t *testing.T) {
 		if repo.MergedMethod(prRed) != "" {
 			t.Fatal("clean base merge with red CI must not auto-merge")
 		}
+		redCIJob := handoffOneJob(t, e, ra, "inst-1")
+		e.ok(e.RunnerEnd(ctx, ra, redCIJob.ID, RunnerEndInput{Attempt: redCIJob.Attempt, Outcome: "done"}))
 
 		// Conflict resolved to base version (same blob SHA) -> not merged, new review opened.
 		isConf, prConf, brConf := approvedPR("confmerge")
@@ -463,7 +479,7 @@ func TestMergedPullWaitsAndRefusalEvent(t *testing.T) {
 		// Open question keeps the issue open after merge; answering it lets the next read finish the issue.
 		isQ := e.issue("Question open", IssueInput{AssigneeID: &worker.AgentID})
 		workerActor := Actor{UserID: worker.AgentID, Kind: "agent", KeyID: "k-worker-q", Via: "mcp", Scopes: []string{ScopeRead, ScopeWrite}}
-		q := must(e.AskQuestion(ctx, workerActor, isQ.ID, QuestionInput{Body: "Finish after answer?"}))(t)
+		q := must(e.AskQuestion(ctx, workerActor, isQ.ID, QuestionInput{Body: "Finish after answer?", Options: []string{"Yes", "No"}}))(t)
 		prQ := repo.Open(githubtest.Pull{Title: isQ.Key + " Work", Branch: "with-q"})
 		e.sql(`UPDATE git_repos SET next_read_at = 0`)
 		e.ok(e.ReadGitRepos(ctx))

@@ -250,8 +250,9 @@ func TestQuickTeamAgentDefaultsAndSettings(t *testing.T) {
 			t.Fatalf("expected untouched agents_reviewer_id to be set, got %v", g2.ProjectChanged)
 		}
 
-		// No valid reviewer (cleared beforehand): neither agents_merge nor agents_rights is changed.
+		// No valid reviewer (explicitly set and cleared beforehand): neither agents_merge nor agents_rights is changed.
 		p4 := must(e.CreateProject(ctx, e.owner, e.ws.ID, ProjectInput{Name: ptr("Delta"), Visibility: ptr("workspace")}))(t)
+		must(e.UpdateProject(ctx, e.owner, p4.ID, ProjectInput{AgentsReviewerID: ptr(e.owner.UserID)}))(t)
 		must(e.UpdateProject(ctx, e.owner, p4.ID, ProjectInput{AgentsReviewerID: ptr("")}))(t)
 		must(e.CreateQuickTeamAgent(ctx, e.owner, p4.ID, QuickTeamAgentInput{Program: "antigravity"}))(t)
 		d2 := must(e.CreateQuickTeamAgent(ctx, e.owner, p4.ID, QuickTeamAgentInput{Program: "antigravity"}))(t)
