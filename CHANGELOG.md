@@ -6,6 +6,11 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+## [2.4.1] - 2026-12-26
+
+**When you update:** nothing to do. With `deploy/changeover.sh` the change over from 2.4.0 fails no request. A branch without a pull request is only deleted
+when its last job ran on a runner of 2.4.1.
+
 ### Added
 
 - Whoever asked a question can add to the same conversation later, also after the answer: "the release is out, go on". So can the other side.
@@ -921,6 +926,7 @@ To upgrade, make a backup and start the new version; there are no new settings o
   `kura files copy` to move them.
 - SQLite or PostgreSQL, one binary and a container image.
 
+[2.4.1]: https://github.com/emresimseeek/kura/releases/tag/v2.4.1
 [2.4.0]: https://github.com/emresimseeek/kura/releases/tag/v2.4.0
 [2.3.0]: https://github.com/emresimseeek/kura/releases/tag/v2.3.0
 [2.2.1]: https://github.com/emresimseeek/kura/releases/tag/v2.2.1
