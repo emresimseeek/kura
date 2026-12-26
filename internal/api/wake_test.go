@@ -998,7 +998,7 @@ func TestWakeHookOneShotAndOtherProject(t *testing.T) {
 	}
 	var mu sync.Mutex
 	var hits int
-	respBody := `{"items":[{"id":"q1","kind":"question","key":"NOVA-4","other_project":"NOVA"}],"count":1,"questions":1,"plans":0}`
+	respBody := `{"items":[{"id":"q1","kind":"question","key":"ORBIT-4","other_project":"ORBIT"}],"count":1,"questions":1,"plans":0}`
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		mu.Lock()
 		hits++
@@ -1064,8 +1064,8 @@ func TestWakeHookOneShotAndOtherProject(t *testing.T) {
 		entry string
 		args  []string
 	}{
-		{"-p with inherited entrypoint", "t3-code", []string{"-p", "hi"}},
-		{"--print with inherited entrypoint", "t3-code", []string{"--print", "hi"}},
+		{"-p with inherited entrypoint", "another-host", []string{"-p", "hi"}},
+		{"--print with inherited entrypoint", "another-host", []string{"--print", "hi"}},
 		{"missing pid with sdk-cli entrypoint", "sdk-cli", nil},
 	} {
 		mu.Lock()
@@ -1094,7 +1094,7 @@ func TestWakeHookOneShotAndOtherProject(t *testing.T) {
 	} {
 		env := append(append([]string(nil), baseEnv...), "CLAUDE_CODE_ENTRYPOINT=sdk-cli", "CLAUDE_PID="+spawnHolder(tc.args...))
 		code, _, errOut := runWait(env)
-		if code != 2 || !strings.Contains(errOut, " This is about project NOVA, not about this folder.") {
+		if code != 2 || !strings.Contains(errOut, " This is about project ORBIT, not about this folder.") {
 			t.Fatalf("%s: got code=%d err=%q", tc.name, code, errOut)
 		}
 	}
@@ -1102,11 +1102,11 @@ func TestWakeHookOneShotAndOtherProject(t *testing.T) {
 	// Verify Python fallback produces the same other_project suffix (including deduplicated multiple projects).
 	if _, err := exec.LookPath("python3"); err == nil {
 		mu.Lock()
-		respBody = `{"items":[{"id":"q1","kind":"question","key":"NOVA-4","other_project":"NOVA"},{"id":"q2","kind":"question","key":"NOVA-2","other_project":"NOVA"},{"id":"q3","kind":"question","key":"NOVA-5","other_project":"NOVA"}],"count":3,"questions":3,"plans":0}`
+		respBody = `{"items":[{"id":"q1","kind":"question","key":"ORBIT-4","other_project":"ORBIT"},{"id":"q2","kind":"question","key":"NOVA-2","other_project":"NOVA"},{"id":"q3","kind":"question","key":"ORBIT-5","other_project":"ORBIT"}],"count":3,"questions":3,"plans":0}`
 		mu.Unlock()
 		pyEnv := []string{"HOME=" + wakeDir, "KURA_WAKE_DIR=" + wakeDir, "PATH=" + makeNoJQBinDir(t)}
 		code, _, errOut := runWait(pyEnv)
-		if code != 2 || !strings.Contains(errOut, " This is about projects NOVA, NOVA, not about this folder.") {
+		if code != 2 || !strings.Contains(errOut, " This is about projects ORBIT, NOVA, not about this folder.") {
 			t.Fatalf("python other_project: got code=%d err=%q", code, errOut)
 		}
 		code, _, jqErr := runWait(baseEnv)
@@ -1141,7 +1141,7 @@ func TestWakePluginScript(t *testing.T) {
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"items":[{"id":"q1","kind":"question","key":"NOVA-4","other_project":"NOVA"}],"count":1,"questions":1,"plans":0}`))
+		_, _ = w.Write([]byte(`{"items":[{"id":"q1","kind":"question","key":"ORBIT-4","other_project":"ORBIT"}],"count":1,"questions":1,"plans":0}`))
 	}))
 	defer srv.Close()
 
@@ -1225,7 +1225,7 @@ stop();
 	if err := c.Wait(); err != nil {
 		t.Fatalf("node plugin driver failed: %v\nstdout=%s\nstderr=%s", err, out.String(), errBuf.String())
 	}
-	if !strings.Contains(out.String(), " This is about project NOVA, not about this folder.") {
+	if !strings.Contains(out.String(), " This is about project ORBIT, not about this folder.") {
 		t.Fatalf("plugin notice missing other_project suffix: %s", out.String())
 	}
 	mu.Lock()
