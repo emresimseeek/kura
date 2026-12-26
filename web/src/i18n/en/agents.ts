@@ -707,7 +707,7 @@ export const agents = {
   "project.sideHint": "Lets agents with the same parent message each other.",
   "project.leadWatch": "The lead looks after waiting and stuck work",
   "project.leadWatchHint":
-    "Wakes the agent above when a team member is free while work waits, and first when review rounds, CI attempts, or a top-level job gets stuck. Shows in Needs you after 2 hours if it still stands still.",
+    "When an agent is free while work waits, or when work gets stuck, the agent above hears of it first. After 2 hours without a change it comes to Needs you.",
   "message.to": "to {name}",
   "message.toWaits": "to {name}, waiting",
   "message.label": "agent message",

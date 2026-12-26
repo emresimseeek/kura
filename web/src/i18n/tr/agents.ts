@@ -717,7 +717,7 @@ export const agents: Translation<typeof english> = {
   "project.sideHint": "Aynı üst düğüme bağlı agent'ların birbirine mesaj atmasına izin verir.",
   "project.leadWatch": "Takım lideri bekleyen ve takılan işlere bakar",
   "project.leadWatchHint":
-    "İş beklerken bir takım üyesi boşta kalırsa ve review turu, CI denemesi veya üst seviye bir job takılırsa önce üstteki agent'ı uyandırır. 2 saat sonra hâlâ bekliyorsa Needs you listesinde kişiye gösterir.",
+    "Boşta bir agent varken iş beklerse ya da bir iş takılırsa önce üstteki agent haber alır. 2 saat içinde bir şey değişmezse Bekleyen işler'e düşer.",
   "message.to": "{name} için",
   "message.toWaits": "{name} için, bekliyor",
   "message.label": "agent mesajı",
