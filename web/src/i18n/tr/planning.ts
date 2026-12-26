@@ -282,6 +282,9 @@ export const planning: Translation<typeof english> = {
   "search.startTitle": "Bu workspace'te ara",
   "search.startDescription": "Bir kelime ya da issue key'i yaz.",
   "search.noneDescription": "Başka bir kelime dene ya da filtreleri genişlet.",
+  "search.count": "{total} sonuç",
+  "search.countShown":
+    "{total} sonuç. İlk {shown} tanesi gösteriliyor; daraltmak için başka bir kelime ekle.",
   "trash.issues": "Issue'lar",
   "trash.pages": "Sayfalar",
   "trash.restore": "Geri yükle",

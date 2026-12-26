@@ -310,6 +310,9 @@ export const planning = {
   "search.startTitle": "Search this workspace",
   "search.startDescription": "Type a word or an issue key.",
   "search.noneDescription": "Try another word, or widen the filters.",
+  "search.count": { one: "{total} result", other: "{total} results" },
+  "search.countShown":
+    "{total} results. Showing the first {shown}; add another word to narrow it down.",
   "trash.issues": "Issues",
   "trash.pages": "Pages",
   "trash.restore": "Restore",

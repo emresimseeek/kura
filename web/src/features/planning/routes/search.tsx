@@ -1,26 +1,41 @@
 import { useNavigate, useSearch } from "@tanstack/react-router";
 import { FileText, MessageSquare, Search, SquareCheck } from "lucide-react";
 import { useState } from "react";
-import { useSearchResults } from "@/api/planning";
+import { useSearchPage } from "@/api/planning";
 import { useProjects } from "@/api/projects";
 import type { SearchKind, SearchResult } from "@/api/types";
 import { Choice } from "@/components/choice";
 import { EmptyState } from "@/components/empty-state";
 import { ErrorState } from "@/components/error-state";
 import { StatusIcon } from "@/components/issue-icons";
-import { ScrollArea, Toolbar } from "@/components/layout";
+import { ScrollArea, Toolbar, ViewLine } from "@/components/layout";
 import { HitTitle, Marked } from "@/components/marked";
 import { SearchField } from "@/components/search-field";
+import { Line, Waiting } from "@/components/skeletons";
 import { Button } from "@/components/ui/button";
 import { openIssue } from "@/features/issues";
 import { TopBar, useWorkspace } from "@/features/shell";
 import { useDebounced } from "@/hooks/use-debounced";
 import { t } from "@/i18n";
+import { cn } from "@/lib/utils";
 import type { PlanningSearch } from "../search";
 import { ResultsSkeleton, resultClass, SearchStart, searchFieldClass } from "../skeletons";
 
 const kinds: SearchKind[] = ["issue", "page", "comment"];
 const icons = { issue: SquareCheck, page: FileText, comment: MessageSquare };
+
+function formatSearchCount(total: string | null, shown: number): string {
+  if (!total) return "";
+  const trimmed = total.trim();
+  const match = /^(\d+)(\+)?$/.exec(trimmed);
+  if (!match) return "";
+  const count = Number(match[1]);
+  const capped = match[2] === "+";
+  if ((capped || count > shown) && shown > 0) {
+    return t("planning.search.countShown", { total: trimmed, shown });
+  }
+  return t("planning.search.count", { count, total: trimmed });
+}
 
 export default function SearchRoute() {
   const workspace = useWorkspace();
@@ -37,7 +52,10 @@ export default function SearchRoute() {
   const q = useDebounced(text.trim());
   const project = projects.data?.find((item) => item.id === address.project);
   const kind = kinds.find((item) => item === address.kind);
-  const results = useSearchResults(workspace.id, { q, project_id: project?.id, kind });
+  const results = useSearchPage(workspace.id, { q, project_id: project?.id, kind });
+  const items = results.data?.items ?? [];
+  const summary = results.data ? formatSearchCount(results.data.total, items.length) : "";
+  const showStatus = Boolean(q && !results.isError && (results.isPending || summary));
 
   const change = (next: PlanningSearch) =>
     void navigate({
@@ -91,13 +109,33 @@ export default function SearchRoute() {
           />
         </Toolbar>
       </search>
+      {showStatus && (
+        <ViewLine>
+          {results.isPending && (
+            <Waiting>
+              <Line small width={88} />
+            </Waiting>
+          )}
+          <p
+            role="status"
+            aria-live="polite"
+            aria-atomic="true"
+            className={cn(
+              summary ? "min-w-0 py-1.5 text-muted-foreground text-xs tabular-nums" : "sr-only",
+              results.isPlaceholderData && "opacity-60",
+            )}
+          >
+            {summary}
+          </p>
+        </ViewLine>
+      )}
       <ScrollArea tabIndex={-1} className="pb-(--gutter)">
         {!q && <SearchStart />}
         {q && results.isPending && <ResultsSkeleton />}
         {q && results.isError && (
           <ErrorState error={results.error} onRetry={() => void results.refetch()} />
         )}
-        {q && results.data?.length === 0 && (
+        {q && results.data?.items.length === 0 && (
           <EmptyState
             icon={Search}
             title={t("common.noResults")}
@@ -116,7 +154,7 @@ export default function SearchRoute() {
         )}
         {q && (
           <ul className="divide-y not-empty:border-b">
-            {results.data?.map((hit) => {
+            {items.map((hit) => {
               const Icon = icons[hit.kind];
               const inProject = projects.data?.find((item) => item.id === hit.project_id);
               const place =
