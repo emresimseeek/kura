@@ -308,6 +308,8 @@ func TestReadOnlyCallsLeaveNoProgramName(t *testing.T) {
 			t.Error("read-only key deleted task")
 		}
 		checkCounts("after read-only writes", 0, 0)
+		// The calls are in the database when the first one that writes looks who did the most.
+		must(0, w.FlushCalls(ctx))(t)
 
 		// First write assigns the agent itself to codex; opencode still reads as ProbeBot until it writes.
 		codex := dial(fullTok, "codex-mcp-client")
@@ -315,6 +317,9 @@ func TestReadOnlyCallsLeaveNoProgramName(t *testing.T) {
 			t.Fatalf("codex claim_task failed: %s", out)
 		}
 		checkCounts("after first write", 0, 1)
+		if n := count(`SELECT COUNT(*) FROM agent_programs WHERE agent_id = ? AND program = 'codex' AND user_id = ?`, agent, agent); n != 1 {
+			t.Error("codex, the first that worked, is not the agent itself")
+		}
 		if got := opencode.whoami(); got != (me{"ProbeBot", "ProbeBot"}) {
 			t.Errorf("opencode whoami before its first write = %+v", got)
 		}

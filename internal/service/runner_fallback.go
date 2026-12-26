@@ -342,7 +342,7 @@ func (s *Service) handleLimitOrSignedOutEnd(ctx context.Context, q *store.Q, ra 
 				cause, waitText = waitCauseMonthLimit, waitMonthLimit
 			}
 			if err := q.Exec(ctx, `UPDATE agent_jobs SET state = 'queued', reason = `+limitReason+`, wait_cause = ?, detail = ?,
-				handed_at = NULL, handed_seq = 0, started_at = NULL, ended_at = NULL, not_before = ? WHERE id = ?`,
+				instance = '', handed_at = NULL, handed_seq = 0, started_at = NULL, ended_at = NULL, not_before = ? WHERE id = ?`,
 				cause, waitText, limitWake, j.ID); err != nil {
 				return err
 			}
@@ -392,7 +392,7 @@ func (s *Service) handleLimitOrSignedOutEnd(ctx context.Context, q *store.Q, ra 
 	}
 	if err := q.Exec(ctx, `UPDATE agent_jobs SET state = 'queued', reason = `+reason+`, wait_cause = ?, detail = ?,
 		fallback_reason = CASE WHEN ? <> '' THEN ? ELSE fallback_reason END, fallback_context = ?,
-		handed_at = NULL, handed_seq = 0, started_at = NULL, ended_at = NULL, not_before = ? WHERE id = ?`,
+		instance = '', handed_at = NULL, handed_seq = 0, started_at = NULL, ended_at = NULL, not_before = ? WHERE id = ?`,
 		res.WaitCause, res.WaitDetail, res.FallbackReason, res.FallbackReason, sanitizeFallbackContext(lastMessages), optionalTime(res.WakeAt), j.ID); err != nil {
 		return err
 	}

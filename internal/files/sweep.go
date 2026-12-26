@@ -54,16 +54,20 @@ func (s *Store) Sweep(ctx context.Context, before time.Time, used func(sha strin
 	return removed, err
 }
 
-// RemoveTemp removes leftover temporary files in the store directory. Call it
-// at startup before requests begin.
-func (s *Store) RemoveTemp() {
+// RemoveTemp removes temporary files that a crash left behind, and leaves those
+// that were written within keep. Call it at startup before requests begin.
+func (s *Store) RemoveTemp(keep time.Duration) {
 	entries, err := os.ReadDir(s.dir)
-	if errors.Is(err, fs.ErrNotExist) || err != nil {
+	if err != nil {
 		return
 	}
 	for _, e := range entries {
-		if e.Type().IsRegular() && strings.HasPrefix(e.Name(), tempPrefix) {
-			_ = os.Remove(filepath.Join(s.dir, e.Name()))
+		if !e.Type().IsRegular() || !strings.HasPrefix(e.Name(), tempPrefix) {
+			continue
 		}
+		if info, err := e.Info(); err != nil || (keep > 0 && time.Since(info.ModTime()) < keep) {
+			continue
+		}
+		_ = os.Remove(filepath.Join(s.dir, e.Name()))
 	}
 }

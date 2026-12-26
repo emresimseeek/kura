@@ -42,6 +42,7 @@ type jobBrowserState struct {
 	conn      *workerBrowserConn
 	proxyID   string
 	port      int
+	slotLock  *repo.FileLock
 	idleTimer *time.Timer
 	lastUsed  time.Time
 	done      chan struct{} // closed when the browser is given back
@@ -75,30 +76,64 @@ func (m *buildManager) isBrowserReady() bool {
 }
 
 func (m *buildManager) acquireBrowserSlot(ctx context.Context) error {
-	m.mu.Lock()
-	if m.maxBrowsers <= 0 {
-		m.mu.Unlock()
-		return errors.New("browser is disabled on this runner (KURA_BROWSERS=0)")
+	fl, err := m.acquireBrowserSlotLock(ctx)
+	if err != nil {
+		return err
 	}
-	if m.activeBrowsers < m.maxBrowsers {
-		m.activeBrowsers++
+	if fl != nil {
+		m.mu.Lock()
+		m.browserSlotLocks = append(m.browserSlotLocks, fl)
 		m.mu.Unlock()
-		return nil
 	}
-	w := &browserWaiter{ready: make(chan struct{})}
-	m.browserWait = append(m.browserWait, w)
-	m.mu.Unlock()
+	return nil
+}
 
+func (m *buildManager) acquireBrowserSlotLock(ctx context.Context) (*repo.FileLock, error) {
 	waitCtx, cancel := context.WithTimeout(ctx, browserWaitTimeout)
 	defer cancel()
-	select {
-	case <-w.ready:
-		return nil
-	case <-waitCtx.Done():
+	pool := m.getBrowserSlots()
+	for {
 		m.mu.Lock()
-		if w.done {
+		if m.maxBrowsers <= 0 {
 			m.mu.Unlock()
-			return nil
+			return nil, errors.New("browser is disabled on this runner (KURA_BROWSERS=0)")
+		}
+		if m.activeBrowsers < m.maxBrowsers {
+			var fl *repo.FileLock
+			if pool != nil {
+				var ok bool
+				fl, _, ok = pool.tryAcquire(m.maxBrowsers)
+				if !ok {
+					w := &browserWaiter{ready: make(chan struct{})}
+					m.browserWait = append(m.browserWait, w)
+					m.mu.Unlock()
+					if err := m.waitForBrowserSlot(waitCtx, w); err != nil {
+						return nil, err
+					}
+					continue
+				}
+			}
+			m.activeBrowsers++
+			m.mu.Unlock()
+			return fl, nil
+		}
+		w := &browserWaiter{ready: make(chan struct{})}
+		m.browserWait = append(m.browserWait, w)
+		m.mu.Unlock()
+		if err := m.waitForBrowserSlot(waitCtx, w); err != nil {
+			return nil, err
+		}
+	}
+}
+
+func (m *buildManager) waitForBrowserSlot(waitCtx context.Context, w *browserWaiter) error {
+	ticker := time.NewTicker(m.retryInterval())
+	defer ticker.Stop()
+	removeWaiter := func() bool {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		if w.done {
+			return true
 		}
 		for i, cur := range m.browserWait {
 			if cur == w {
@@ -106,7 +141,18 @@ func (m *buildManager) acquireBrowserSlot(ctx context.Context) error {
 				break
 			}
 		}
-		m.mu.Unlock()
+		return false
+	}
+	select {
+	case <-w.ready:
+		return nil
+	case <-ticker.C:
+		removeWaiter()
+		return nil
+	case <-waitCtx.Done():
+		if removeWaiter() {
+			return nil
+		}
 		if errors.Is(waitCtx.Err(), context.DeadlineExceeded) {
 			return errors.New("timed out waiting for a free browser slot")
 		}
@@ -116,16 +162,26 @@ func (m *buildManager) acquireBrowserSlot(ctx context.Context) error {
 
 func (m *buildManager) releaseBrowserSlot() {
 	m.mu.Lock()
-	for len(m.browserWait) > 0 {
+	var fl *repo.FileLock
+	if n := len(m.browserSlotLocks); n > 0 {
+		fl = m.browserSlotLocks[n-1]
+		m.browserSlotLocks = m.browserSlotLocks[:n-1]
+	}
+	m.mu.Unlock()
+	m.releaseBrowserSlotLock(fl)
+}
+
+func (m *buildManager) releaseBrowserSlotLock(fl *repo.FileLock) {
+	m.mu.Lock()
+	fl.Unlock()
+	if m.activeBrowsers > 0 {
+		m.activeBrowsers--
+	}
+	if len(m.browserWait) > 0 {
 		w := m.browserWait[0]
 		m.browserWait = m.browserWait[1:]
 		w.done = true
 		close(w.ready)
-		m.mu.Unlock()
-		return
-	}
-	if m.activeBrowsers > 0 {
-		m.activeBrowsers--
 	}
 	m.mu.Unlock()
 }
@@ -234,6 +290,8 @@ func (m *buildManager) startAppForJob(reg *buildJobReg, command string, port, ti
 	if timeoutSec > buildproto.MaxAppTimeoutSec {
 		timeoutSec = buildproto.MaxAppTimeoutSec
 	}
+	m.retainJobReg(reg)
+	defer m.releaseJobReg(reg)
 	if !reg.startMu.TryLock() {
 		return buildproto.JobRPCResponse{OK: false, Error: "an app of this job is starting already"}
 	}
@@ -340,9 +398,7 @@ func (m *buildManager) startAppForJob(reg *buildJobReg, command string, port, ti
 		_ = outFile.Close()
 		return buildproto.JobRPCResponse{OK: false, Error: "snapshot failed: " + err.Error()}
 	}
-	m.mu.Lock()
-	prev, hasPrev := m.copyState[workKey]
-	m.mu.Unlock()
+	prev, hasPrev := m.getCopyState(workKey)
 	if hasPrev && prev.ProjectID != projectID {
 		prev = buildCopyState{}
 		hasPrev = false
@@ -413,10 +469,7 @@ func (m *buildManager) startAppForJob(reg *buildJobReg, command string, port, ti
 		if (h.setupRan && h.setupOK) || setupCmd == "" {
 			savedHash = setupHash
 		}
-		m.mu.Lock()
-		m.copyState[workKey] = buildCopyState{ProjectID: projectID, Entries: nextEntries, SetupHash: savedHash, RepoName: repoName}
-		m.saveCopyStatesLocked()
-		m.mu.Unlock()
+		m.setCopyState(workKey, buildCopyState{ProjectID: projectID, Entries: nextEntries, SetupHash: savedHash, RepoName: repoName})
 	} else {
 		// Nobody knows how much has arrived.
 		m.dropCopyState(workKey)
@@ -551,6 +604,8 @@ func (m *buildManager) closeBrowserForJob(reg *buildJobReg) {
 	pid := br.proxyID
 	br.proxyID = ""
 	conn := br.conn
+	sl := br.slotLock
+	br.slotLock = nil
 	br.mu.Unlock()
 	close(br.done)
 	if conn != nil {
@@ -561,7 +616,7 @@ func (m *buildManager) closeBrowserForJob(reg *buildJobReg) {
 		_, _ = m.proxyClient.Unregister(uCtx, pid)
 		uCancel()
 	}
-	m.releaseBrowserSlot()
+	m.releaseBrowserSlotLock(sl)
 }
 
 // dropBroken gives the place of a browser back whose session has ended by itself.
@@ -619,7 +674,10 @@ func (m *buildManager) browserOpenForJob(reg *buildJobReg, rawURL string, width,
 		m.closeBrowserForJob(reg)
 	}
 
-	if err := m.acquireBrowserSlot(reg.ctx); err != nil {
+	m.retainJobReg(reg)
+	defer m.releaseJobReg(reg)
+	browserSlot, err := m.acquireBrowserSlotLock(reg.ctx)
+	if err != nil {
 		return buildproto.JobRPCResponse{OK: false, Error: err.Error()}
 	}
 
@@ -629,13 +687,13 @@ func (m *buildManager) browserOpenForJob(reg *buildJobReg, rawURL string, width,
 	)
 	proj := reg.job.Project
 	if proj.BuildNetList && (m.proxyClient == nil || m.proxyAddr == "") {
-		m.releaseBrowserSlot()
+		m.releaseBrowserSlotLock(browserSlot)
 		return buildproto.JobRPCResponse{OK: false, Error: "build proxy is not configured; cannot enforce project build address list"}
 	}
 	if m.proxyClient != nil && m.proxyAddr != "" {
 		user, pass, credErr := buildproxy.NewCredentials()
 		if credErr != nil {
-			m.releaseBrowserSlot()
+			m.releaseBrowserSlotLock(browserSlot)
 			return buildproto.JobRPCResponse{OK: false, Error: "build proxy credentials: " + credErr.Error()}
 		}
 		m.mu.Lock()
@@ -651,7 +709,7 @@ func (m *buildManager) browserOpenForJob(reg *buildJobReg, rawURL string, width,
 			TTLSec:   int((2 * proxyRenewEvery).Seconds()),
 		}
 		if regErr := m.proxyClient.Register(reg.ctx, proxyReq); regErr != nil {
-			m.releaseBrowserSlot()
+			m.releaseBrowserSlotLock(browserSlot)
 			return buildproto.JobRPCResponse{OK: false, Error: "build proxy unavailable: " + regErr.Error()}
 		}
 		proxyAddr = m.proxyAddr
@@ -687,7 +745,7 @@ func (m *buildManager) browserOpenForJob(reg *buildJobReg, rawURL string, width,
 			_, _ = m.proxyClient.Unregister(uCtx, proxyID)
 			uCancel()
 		}
-		m.releaseBrowserSlot()
+		m.releaseBrowserSlotLock(browserSlot)
 		return buildproto.JobRPCResponse{OK: false, Error: err.Error()}
 	}
 
@@ -695,6 +753,7 @@ func (m *buildManager) browserOpenForJob(reg *buildJobReg, rawURL string, width,
 		conn:     conn,
 		proxyID:  proxyID,
 		port:     app.port,
+		slotLock: browserSlot,
 		lastUsed: m.r.now(),
 		done:     make(chan struct{}),
 	}

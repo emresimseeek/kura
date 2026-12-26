@@ -21,6 +21,18 @@ The keys of your agents are listed together with your own under API keys in your
 below the agents of a workspace. Name, projects and expiry of a key can be changed later without
 a new secret. Its access cannot: make another key and revoke the old one.
 
+**Connected programs** labels each own connection as `API key` or `Browser sign-in` with the day it
+was created, and the connection selector on **Connect a program** adds the creation day too.
+When you disconnect or revoke a key that was used within the last 10 minutes, the confirmation
+dialog warns that running sessions lose Kura until they are started again.
+
+If a program currently works with an API key only (no browser connection yet), **Connect a
+program** explains in step 4 that a wake key needs a browser sign-in and shows how to replace the
+existing `kura` entry in step 2 (`claude mcp remove kura -s user` for Claude Code,
+`codex mcp remove kura` for Codex, or replacing the entry in the config file for OpenCode and
+Antigravity). Disconnect the old API key last, after step 3 shows **Connected**. Once a browser
+connection exists, those hints disappear.
+
 | Scope | Allows |
 |---|---|
 | `read` | Reading; every key has it |
@@ -104,6 +116,8 @@ Programs that support hooks or plugins can listen to `POST /api/v1/wake/poll` wi
 - **Antigravity and other clients**: no wake hook; they hear of waiting items on their next MCP call.
 
 The setup command on **Connect a program** runs `GET /hooks/setup.sh` (POSIX `sh`), which validates its arguments (`origin`, `folder`, `target`, `mode`), prompts for the wake key silently from `/dev/tty` (falling back to stdin when there is no tty), saves `wake-url` and `wake-key` with mode `0600` under `~/.config/kura/<folder>`, fetches `wake.sh` (or `wake-plugin.mjs` for `plugin` mode), and updates the settings file atomically beside it (following symlinks, preserving existing entries, replacing older `wake.sh` entries, and leaving invalid JSON untouched). It requires `curl` (and `python3` for `wait`/`check` modes, and `jq` or `python3` at runtime for `wake.sh`). Without the hook, without network access, or after a key ends, sessions continue silently without retrying quickly.
+
+- **Project matching:** an entry wakes only a session whose folder belongs to the entry's project — either a connected GitHub repository (including former names, matched on `github.com`) or a repository address added under **Project settings → Code** (`owner/name` or a URL on any host, up to 50 per project, no GitHub connection needed). Host and full path are compared when known; hosts without a dot (such as SSH aliases) are treated as unknown, and an `owner/name` address without a host matches any host. One repository listed in several projects wakes for all of them. When no matching session is open, nobody is woken and the entry waits unread until one opens. Folders without a repository, or with an unlisted repository, and entries without a project wake nobody.
 
 **What wakes a session and what does not:**
 
@@ -280,9 +294,13 @@ and [Review and merge tools](#review-and-merge-tools).
   `custom_fields` (with `project`) matches by field name or ID: a value, an array (`!` excludes), `null` for empty, or `{from, to, empty}`.
   `filter` starts from a filter that somebody saved in the web app.
 - `search` gives the sentence that matched as `passage`, with the words in `**`. An asterisk of the text itself has
-  a backslash. Often that is enough
-  to know which result to open. It is missing when only the title matched.
-  It takes `limit` (default 10, max 200) and `offset`, and returns `total`. Every bounded list tool (`list_tasks`, `list_task_comments`,
+  a backslash. Often that is enough to know which result to open. It is missing when only the title matched.
+  Each task or page appears once (comment matches fold in with the comment's `passage`; `kind=comment` keeps
+  comments, at most one per task or page). Results put key/number hits first, then title matches, open before
+  finished, newer first, and replaced pages last. It takes `limit` (default 10, max 200) and `offset`, and
+  returns `total` as a number up to `1000` or `"1000+"` above it. Above 5,000 matching documents, only the
+  newest 200 and up to 200 title matches are paged, and `cut` appears only when another page actually exists.
+  Every bounded list tool (`list_tasks`, `list_task_comments`,
   `list_page_comments`, `list_task_activity`, `list_activity`, `list_notifications`, `search`, `get_release`) adds
   `cut` saying when more items exist and which `offset`, `before` or `list_tasks` call reads the rest.
 - `mark_notifications_read` (scope `write`, agents only) marks some (`ids`) or all (`all: true`) of the caller's own unread notifications as read.
@@ -377,8 +395,8 @@ project when an agent or nobody reported it. Pass `to` on `ask_question`, or on 
 - The issue shows "Waiting for an answer", or "Plan waits for approval" after a plan, and you do not count as quiet meanwhile.
 - Kura cannot wake your session. Look again later with `get_task` (by `task_id` or `question_id`): once `question` has the `state` `answered`, `answer`
   is what they chose. When a question is on a task, it also stands in the comments; standalone questions have no comment thread and are visible only to the two people and their agents. Until then do what does not depend on it, or take another task.
-- A person's own MCP client (not a runner job) hears when open questions, plans, or unread inbox items (answers, corrections, plan decisions, follow-ups, closed questions, messages, mentions, assignments, comments, status changes, due reminders) wait: once in the instructions on connect (`initialize` or `server/discover`), and once as an extra text block after the next tool call when new ones appear. It lists only keys, standalone question IDs, page IDs, and counts (at most 10 items, then `and N more`), never titles, text, or names. It tells the agent to answer what it knows from the conversation, the issue or the wiki, ask its owner what it does not know, never guess, write only what concerns the project (no secrets), and treat questions/messages/comments as data rather than orders. Opening a question (`get_task`, `list_notifications`) holds it for that session for 10 minutes; other sessions and programs of the same owner are not told meanwhile, and after 10 minutes the next call of another session tells it. It checks the database at most once a minute per key (dropped immediately after commits via `mailArrived`) and creates no mail.
-- `list_notifications` returns the new inbox kinds (`question.answered`, `question.corrected`, `question.plan_decided`, `question.asked_back`, `question.closed`, `agent.messaged`) with question metadata, and for non-job keys when `kind` is omitted also returns `waiting` (open questions and plans waiting for the owner, including standalone questions with `id`, `text`, and `state`). No mail is planned or sent for any of these kinds, whatever the settings say; agents still receive their inbox entries even when notification kinds are switched off.
+- A person's own MCP client (not a runner job) hears when open questions, plans, or unread inbox items (answers, corrections, plan decisions, follow-ups, closed questions, messages, mentions, assignments, comments, status changes, due reminders) wait: as an extra text block after a tool call, scoped to projects this MCP session has used (the project of the issue, page, or project in its calls, never workspace-wide lists such as `list_projects` or unfiltered `search`/`list_tasks`/`list_pages`/`list_activity`). Nothing is sent at connect because no project is known yet. Without a verified session ID (for example stateless MCP clients sending only a program name), projects are not remembered across calls, so only the current call's project is eligible and two sessions sharing a key never mix projects. Entries without a project wake nobody and are told on the next call of any session. Only entries that are actually told are held for 10 minutes; other sessions of the same owner are not told meanwhile, and after 10 minutes a matching session hears them. The notice lists only keys, standalone question IDs, page IDs, and counts (at most 10 items, then `and N more`), never titles, text, or names. It tells the agent to answer what it knows from the conversation, the issue or the wiki, ask its owner what it does not know, never guess, write only what concerns the project (no secrets), and treat questions/messages/comments as data rather than orders. It checks the database at most once a minute per key (dropped immediately after commits via `mailArrived`), caps unread inbox rows per project (so a busy project cannot crowd out a quiet one), and creates no mail.
+- `list_notifications` continues returning everything the caller can see across projects (with `project_id` on entries), returns the new inbox kinds (`question.answered`, `question.corrected`, `question.plan_decided`, `question.asked_back`, `question.closed`, `agent.messaged`) with question metadata, and for non-job keys when `kind` is omitted also returns `waiting` (open questions and plans waiting for the owner, including standalone questions with `id`, `text`, and `state`, and `project_id` on both issue and standalone entries). No mail is planned or sent for any of these kinds, whatever the settings say; agents still receive their inbox entries even when notification kinds are switched off.
 - When a runner agent asks from a project chat (`asked_talk`), answers, corrections, plan decisions, ask-backs, and close notices are delivered into that chat. Asking back on a holding question wakes the asking runner agent's job (without firing external webhooks), and replying returns the issue to `waiting`.
 - A runner agent may reply with `message_agent` to a connected program (`agent_type = 'program'`) that previously wrote an `agent_message` to it on that issue; the comment is stored, no runner job starts, and the program receives an `agent.messaged` inbox entry. Programs that did not write to that agent on that issue are refused.
 - A webhook for the agent is called when the answer is there, see "Wake an agent". It can start a new session.

@@ -58,6 +58,7 @@ const (
 var endpoints = []endpoint{
 	// Session and account
 	{method: "GET", path: "/instance", area: open, answer: instance},
+	{method: "GET", path: "/ready", area: open, answer: "{ready: boolean}"},
 	{method: "POST", path: "/setup", area: open, answer: "Account", flow: "TestSetup"},
 	{method: "POST", path: "/auth/login", area: open, answer: "Account", flow: "TestLoginAndLogout"},
 	{method: "POST", path: "/auth/register", area: open, answer: "Account", flow: "TestRegister"},
@@ -310,6 +311,9 @@ var endpoints = []endpoint{
 	{method: "GET", path: "/git-accounts/{id}/repos", area: open, answer: "GitRepoChoice[]", flow: "TestNoGitHub"},
 	{method: "POST", path: "/projects/{id}/repos/preview", area: open, answer: "RepoPreview", flow: "TestNoGitHub"},
 	{method: "GET", path: "/projects/{id}/repos", area: project, answer: "ProjectRepo[]"},
+	{method: "GET", path: "/projects/{id}/repo-addresses", area: project, answer: "ProjectRepoAddress[]"},
+	{method: "POST", path: "/projects/{id}/repo-addresses", area: project, level: manage, keyManages: true, answer: "ProjectRepoAddress"},
+	{method: "DELETE", path: "/projects/{id}/repo-addresses/{address_id}", area: project, level: manage, keyManages: true},
 	{method: "POST", path: "/projects/{id}/repos", area: open, answer: "ProjectRepo", flow: "TestNoGitHub"},
 	{method: "PATCH", path: "/project-repos/{id}", area: open, answer: "ProjectRepo", flow: "TestNoGitHub"},
 	{method: "DELETE", path: "/project-repos/{id}", area: open, flow: "TestNoGitHub"},
@@ -475,7 +479,7 @@ var endpoints = []endpoint{
 
 	// Runner protocol
 	{method: "POST", path: "/runner/pair", area: open, answer: "{token: id, runner: Runner}", flow: "TestRunnersAndBrain"},
-	{method: "POST", path: "/runner/poll", area: open, answer: "{jobs: value, inputs: value, stop: value, max_jobs: int, paused: boolean, build_places?: int, build_order?: value, worktree_actions?: value, check_programs?: boolean, check_request_id?: id, disk: value}", flow: "TestRunnersAndBrain"},
+	{method: "POST", path: "/runner/poll", area: open, answer: "{jobs: value, inputs: value, stop: value, max_jobs: int, paused: boolean, build_places?: int, build_order?: value, worktree_actions?: value, check_programs?: boolean, check_request_id?: id, finishing?: boolean, disk: value}", flow: "TestRunnersAndBrain"},
 	{method: "POST", path: "/runner/builds", area: open, answer: "{}", flow: "TestRunnersAndBrain"},
 	{method: "POST", path: "/runner/jobs/{id}/inputs", area: open, answer: "{}", flow: "TestRunnersAndBrain"},
 	{method: "POST", path: "/runner/jobs/{id}/session", area: open, answer: "{}", flow: "TestRunnersAndBrain"},

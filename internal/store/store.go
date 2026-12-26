@@ -33,8 +33,9 @@ func init() { sqlx.BindDriver("sqlite", sqlx.QUESTION) }
 
 // DB is a connection pool. Queries use ? placeholders on both databases.
 type DB struct {
-	x       *sqlx.DB
-	Dialect Dialect
+	x        *sqlx.DB
+	pgConfig *pgx.ConnConfig
+	Dialect  Dialect
 	// Path is the database file, empty for PostgreSQL.
 	Path string
 }
@@ -81,7 +82,7 @@ func Open(ctx context.Context, databaseURL, dataDir string) (*DB, error) {
 		x.Close()
 		return nil, fmt.Errorf("connect to postgres: %w", err)
 	}
-	return &DB{x: x, Dialect: Postgres}, nil
+	return &DB{x: x, pgConfig: c, Dialect: Postgres}, nil
 }
 
 // maybeClosed reports whether a connection from the pool should be asked before
@@ -281,6 +282,25 @@ func (q *Q) SelectIn(ctx context.Context, dest any, query string, args ...any) e
 		return err
 	}
 	return q.Select(ctx, dest, query, args...)
+}
+
+// ScanRows streams rows from query until fn returns false or iteration ends.
+func (q *Q) ScanRows(ctx context.Context, query string, fn func(scan func(dest ...any) error) (bool, error), args ...any) error {
+	rows, err := q.x.QueryxContext(ctx, q.x.Rebind(query), clean(args)...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		more, err := fn(rows.Scan)
+		if err != nil {
+			return err
+		}
+		if !more {
+			break
+		}
+	}
+	return rows.Err()
 }
 
 func (q *Q) Exec(ctx context.Context, query string, args ...any) error {

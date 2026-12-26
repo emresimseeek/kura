@@ -83,16 +83,8 @@ func TestStandaloneAskBackSeenAndOpenQuestionsMCP(t *testing.T) {
 		if !ok || !strings.Contains(taskTxt, `"open_questions"`) || !strings.Contains(taskTxt, `"id":"`) {
 			t.Fatalf("get_task missing open_questions: ok=%v %s", ok, taskTxt)
 		}
-		if errTxt, ok := cBob.call("answer_question", map[string]any{"task_id": "NOVA-1", "answer": "X"}); ok || !strings.Contains(errTxt, "several open questions") {
+		if errTxt, ok := cBob.call("answer_question", map[string]any{"task_id": "NOVA-1", "answer": "X"}); ok || !strings.Contains(errTxt, "several_questions") {
 			t.Fatalf("expected ambiguous error, got ok=%v %s", ok, errTxt)
-		}
-
-		// Notice uses KUR-206 instructions instead of forbidding answers.
-		w.askForOwner(w.p.ID, "Notice check")
-		ownerBot, _ := w.newAgentKeyActor("OwnerNotice", []string{service.ScopeRead, service.ScopeWrite})
-		gotNotice := w.WaitingQuestionsNotice(ctx, ownerBot, "", "codex")
-		if !strings.Contains(gotNotice, "answer_question or decide_plan") || !strings.Contains(gotNotice, "Never guess") || strings.Contains(gotNotice, "Only your owner decides") {
-			t.Fatalf("unexpected waiting notice wording: %q", gotNotice)
 		}
 	})
 }
@@ -134,7 +126,7 @@ func TestListNotificationsNewKindsAndOwnerWaitingMCP(t *testing.T) {
 		}
 		aliceTxt, ok := cAlice.call("list_notifications", map[string]any{"kind": "question.answered"})
 		aliceTxt = unescape(aliceTxt)
-		if !ok || !strings.Contains(aliceTxt, `"kind":"question.answered"`) || !strings.Contains(aliceTxt, `"question_id":"`+qID) || !strings.Contains(aliceTxt, `"question_state":"answered"`) {
+		if !ok || !strings.Contains(aliceTxt, `"kind":"question.answered"`) || !strings.Contains(aliceTxt, `"question_id":"`+qID) || !strings.Contains(aliceTxt, `"question_state":"answered"`) || !strings.Contains(aliceTxt, `"project_id":"`+w.p.ID+`"`) {
 			t.Fatalf("alice list_notifications missing question.answered metadata: ok=%v %s", ok, aliceTxt)
 		}
 	})

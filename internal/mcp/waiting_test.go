@@ -55,7 +55,7 @@ func (w *world) askForOwner(projID, title string) service.IssueDetail {
 	return is
 }
 
-func TestWaitingQuestionsOnConnect(t *testing.T) {
+func TestWaitingQuestionsOnConnectAndProjectScope(t *testing.T) {
 	each(t, func(t *testing.T, w *world) {
 		ctx := t.Context()
 		bot, _ := w.newAgentKeyActor("Bot", []string{service.ScopeRead, service.ScopeWrite})
@@ -69,42 +69,69 @@ func TestWaitingQuestionsOnConnect(t *testing.T) {
 			}
 		}
 
-		// Ask a question in w.p and another in an unreachable project.
+		// Ask a question in w.p and another in another project.
 		other := must(w.CreateProject(ctx, w.owner, w.ws, service.ProjectInput{Name: ptr("Other"), Key: ptr("OTH")}))(t)
 		visible := w.askForOwner(w.p.ID, "SECRET_VISIBLE_TITLE")
 		hidden := w.askForOwner(other.ID, "SECRET_HIDDEN_TITLE")
 
-		// Full key on both legacy initialize and server/discover: first session is told once,
-		// second session of the same owner is suppressed during the 10-minute hold.
+		// Connect sends NO waiting list (no project is known yet), on both protocol versions.
 		for _, ver := range versions {
 			must(0, w.DB.Q().Exec(ctx, `DELETE FROM mailbox_items`))(t)
 			key, _ := w.newAgentKeyActor("Full-"+ver, []string{service.ScopeRead, service.ScopeWrite})
-			name1, name2 := "same-client", "same-client"
-			if ver == "2026-07-28" {
-				// Stateless 2026-07-28 sends no session ID; fallback separates clients by program name.
-				name1, name2 = "client-a", "client-b"
+			c1 := connectActor(t, w.Service, key, "client-a", ver)
+			c2 := connectActor(t, w.Service, key, "client-b", ver)
+			if got := c1.InitializeResult().Instructions; got != instructions {
+				t.Fatalf("%s connect unexpectedly sent notice: %q", ver, got)
 			}
-			c1 := connectActor(t, w.Service, key, name1, ver)
-			c2 := connectActor(t, w.Service, key, name2, ver)
-			got := c1.InitializeResult().Instructions
-			if !strings.HasPrefix(got, instructions+"\n\n") {
-				t.Fatalf("%s session 0 missing prefix instructions: %q", ver, got)
+			// Calls that do not name a project (and workspace-wide list/search/activity calls)
+			// must NOT reveal or hold project-scoped questions.
+			for _, tc := range []struct {
+				name string
+				args map[string]any
+			}{
+				{"whoami", nil},
+				{"list_projects", nil},
+				{"search", map[string]any{"query": "SECRET"}},
+				{"list_tasks", nil},
+				{"list_pages", nil},
+				{"list_activity", map[string]any{"since": "2026-12-25"}},
+				{"get_task", map[string]any{"task_id": "NOVA-999"}},
+			} {
+				res := must(c1.CallTool(ctx, &sdk.CallToolParams{Name: tc.name, Arguments: tc.args}))(t)
+				if len(res.Content) != 1 {
+					t.Errorf("%s %s without project leaked notice: %+v", ver, tc.name, res.Content)
+				}
 			}
-			tail := strings.TrimPrefix(got, instructions+"\n\n")
-			if !strings.Contains(tail, "2 questions wait for your owner:") ||
-				!strings.Contains(tail, visible.Key) || !strings.Contains(tail, hidden.Key) {
-				t.Errorf("%s session 0 unexpected notice: %q", ver, tail)
+			// Calling get_project in w.p tells ONLY w.p's question, and does NOT hold other's question.
+			res1 := must(c1.CallTool(ctx, &sdk.CallToolParams{Name: "get_project", Arguments: map[string]any{"project": w.p.Key}}))(t)
+			if len(res1.Content) != 2 {
+				t.Fatalf("%s first w.p call expected notice block, got %d: %+v", ver, len(res1.Content), res1.Content)
 			}
-			if strings.Contains(tail, "SECRET_") {
-				t.Errorf("%s session 0 leaked secret text: %q", ver, tail)
+			tail1 := res1.Content[1].(*sdk.TextContent).Text
+			if !strings.Contains(tail1, "1 question waits for your owner: "+visible.Key+".") ||
+				strings.Contains(tail1, hidden.Key) || strings.Contains(tail1, "SECRET_") {
+				t.Errorf("%s w.p notice unexpected: %q", ver, tail1)
 			}
-			// Next tool call must NOT repeat what connect already said.
-			res := must(c1.CallTool(ctx, &sdk.CallToolParams{Name: "whoami"}))(t)
-			if len(res.Content) != 1 {
-				t.Errorf("%s session 0 repeated notice on next tool call: %+v", ver, res.Content)
+			// Next call in the same session does not repeat visible.Key and still does not mention hidden.Key.
+			resRepeat := must(c1.CallTool(ctx, &sdk.CallToolParams{Name: "whoami"}))(t)
+			if len(resRepeat.Content) != 1 {
+				t.Errorf("%s session 1 repeated notice: %+v", ver, resRepeat.Content)
 			}
-			if got2 := c2.InitializeResult().Instructions; got2 != instructions {
-				t.Errorf("%s session 1 got notice inside 10-minute hold: %q", ver, got2)
+			// Second session calling get_project in other immediately hears hidden.Key (not held by c1).
+			res2 := must(c2.CallTool(ctx, &sdk.CallToolParams{Name: "get_project", Arguments: map[string]any{"project": other.Key}}))(t)
+			if len(res2.Content) != 2 {
+				t.Fatalf("%s other project session expected notice block, got %d: %+v", ver, len(res2.Content), res2.Content)
+			}
+			tail2 := res2.Content[1].(*sdk.TextContent).Text
+			if !strings.Contains(tail2, "1 question waits for your owner: "+hidden.Key+".") || strings.Contains(tail2, visible.Key) {
+				t.Errorf("%s other notice unexpected: %q", ver, tail2)
+			}
+			// list_notifications continues returning everything across projects with project_id.
+			notifRes := must(c1.CallTool(ctx, &sdk.CallToolParams{Name: "list_notifications"}))(t)
+			notifText := notifRes.Content[0].(*sdk.TextContent).Text
+			if !strings.Contains(notifText, visible.Key) || !strings.Contains(notifText, hidden.Key) ||
+				!strings.Contains(notifText, `"project_id":"`+w.p.ID+`"`) || !strings.Contains(notifText, `"project_id":"`+other.ID+`"`) {
+				t.Errorf("%s list_notifications missing waiting items or project_id: %s", ver, notifText)
 			}
 		}
 
@@ -113,7 +140,11 @@ func TestWaitingQuestionsOnConnect(t *testing.T) {
 		for _, ver := range versions {
 			must(0, w.DB.Q().Exec(ctx, `DELETE FROM mailbox_items`))(t)
 			cs := connectActor(t, w.Service, lim, "lim-"+ver, ver)
-			tail := strings.TrimPrefix(cs.InitializeResult().Instructions, instructions+"\n\n")
+			res := must(cs.CallTool(ctx, &sdk.CallToolParams{Name: "get_project", Arguments: map[string]any{"project": w.p.Key}}))(t)
+			if len(res.Content) != 2 {
+				t.Fatalf("%s limited key missing notice block: %+v", ver, res.Content)
+			}
+			tail := res.Content[1].(*sdk.TextContent).Text
 			if !strings.Contains(tail, "1 question waits for your owner: "+visible.Key+".") || strings.Contains(tail, hidden.Key) {
 				t.Errorf("%s limited key leaked or missed: %q", ver, tail)
 			}
@@ -127,7 +158,7 @@ func TestWaitingQuestionsOnConnect(t *testing.T) {
 			if got := cs.InitializeResult().Instructions; got != instructions {
 				t.Errorf("%s job key got extra instructions: %q", ver, got)
 			}
-			res := must(cs.CallTool(ctx, &sdk.CallToolParams{Name: "whoami"}))(t)
+			res := must(cs.CallTool(ctx, &sdk.CallToolParams{Name: "get_task", Arguments: map[string]any{"task_id": visible.Key}}))(t)
 			if len(res.Content) != 1 {
 				t.Errorf("%s job key got extra tool content: %+v", ver, res.Content)
 			}
@@ -183,12 +214,12 @@ func TestWaitingQuestionsToolCallBatchAndErrors(t *testing.T) {
 			return string(raw)
 		}
 
-		// Tool error (IsError: true) gets the extra block while staying IsError: true.
-		bot, tok := w.newAgentKeyActor("BatchBot", []string{service.ScopeRead, service.ScopeWrite})
+		// Tool error (IsError: true) on a readable project gets the extra block while staying IsError: true.
+		bot, tok := w.newAgentKeyActor("BatchBot", []string{service.ScopeRead})
 		srv := httptest.NewServer(Handler(w.Service, func(context.Context) service.Actor { return bot }))
 		t.Cleanup(srv.Close)
 
-		errRaw := postTo(srv.URL, tok, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_task","arguments":{"task_id":"NOVA-999"}}}`, "prog-err/1.0", "2025-11-25")
+		errRaw := postTo(srv.URL, tok, fmt.Sprintf(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"update_task","arguments":{"task_id":"%s","title":"Nope"}}}`, is.Key), "prog-err/1.0", "2025-11-25")
 		var errResp rpcResp
 		if err := json.Unmarshal([]byte(errRaw), &errResp); err != nil {
 			t.Fatalf("unmarshal errResp %s: %v", errRaw, err)
@@ -203,7 +234,7 @@ func TestWaitingQuestionsToolCallBatchAndErrors(t *testing.T) {
 			t.Errorf("unexpected extra block on tool error: %q", txt)
 		}
 		// Repeat call with same program has only 1 content block.
-		errRaw2 := postTo(srv.URL, tok, `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"get_task","arguments":{"task_id":"NOVA-999"}}}`, "prog-err/1.0", "2025-11-25")
+		errRaw2 := postTo(srv.URL, tok, fmt.Sprintf(`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"update_task","arguments":{"task_id":"%s","title":"Nope"}}}`, is.Key), "prog-err/1.0", "2025-11-25")
 		var errResp2 rpcResp
 		if err := json.Unmarshal([]byte(errRaw2), &errResp2); err != nil {
 			t.Fatalf("unmarshal errResp2 %s: %v", errRaw2, err)
@@ -212,12 +243,12 @@ func TestWaitingQuestionsToolCallBatchAndErrors(t *testing.T) {
 			t.Errorf("expected 1 error block on repeat, got %d isError=%v", len(errResp2.Result.Content), errResp2.Result.IsError)
 		}
 
-		// StructuredContent stays intact on a normal tool call.
+		// StructuredContent stays intact on a normal tool call that names the project.
 		must(0, w.DB.Q().Exec(ctx, `DELETE FROM mailbox_items`))(t)
 		structBot, tok2 := w.newAgentKeyActor("StructBot", []string{service.ScopeRead})
 		srv2 := httptest.NewServer(Handler(w.Service, func(context.Context) service.Actor { return structBot }))
 		t.Cleanup(srv2.Close)
-		whoRaw := postTo(srv2.URL, tok2, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"whoami","arguments":{}}}`, "struct-prog/1.0", "2025-11-25")
+		whoRaw := postTo(srv2.URL, tok2, fmt.Sprintf(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_project","arguments":{"project":"%s"}}}`, w.p.Key), "struct-prog/1.0", "2025-11-25")
 		var whoResp rpcResp
 		if err := json.Unmarshal([]byte(whoRaw), &whoResp); err != nil {
 			t.Fatalf("unmarshal whoResp %s: %v", whoRaw, err)
@@ -228,10 +259,18 @@ func TestWaitingQuestionsToolCallBatchAndErrors(t *testing.T) {
 		if txt := whoResp.Result.Content[1].Text; !strings.Contains(txt, is.Key) {
 			t.Errorf("missing key %s in extra block: %q", is.Key, txt)
 		}
-		// Ensure waitingQuestionsFor did not pollute the recorded call subject of whoami.
+		// Ensure waitingQuestionsFor did not pollute whoami.
+		whoOnlyRaw := postTo(srv2.URL, tok2, `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"whoami","arguments":{}}}`, "struct-prog/1.0", "2025-11-25")
+		var whoOnlyResp rpcResp
+		if err := json.Unmarshal([]byte(whoOnlyRaw), &whoOnlyResp); err != nil {
+			t.Fatalf("unmarshal whoOnlyResp %s: %v", whoOnlyRaw, err)
+		}
+		if len(whoOnlyResp.Result.Content) != 1 {
+			t.Errorf("whoami without session ID leaked project notice: %s", whoOnlyRaw)
+		}
 		must(0, w.FlushCalls(ctx))(t)
 		calls := must(w.APIKeyCalls(ctx, w.owner, structBot.KeyID, service.APIKeyCallQuery{}))(t)
-		if len(calls) != 1 || calls[0].Action != "whoami" || calls[0].IssueID != nil || calls[0].ProjectID != nil {
+		if len(calls) != 2 || calls[0].Action != "whoami" || calls[0].IssueID != nil || calls[0].ProjectID != nil {
 			t.Errorf("unexpected recorded call for whoami: %+v", calls)
 		}
 
@@ -242,7 +281,7 @@ func TestWaitingQuestionsToolCallBatchAndErrors(t *testing.T) {
 		t.Cleanup(srv3.Close)
 		callsJSON := make([]string, 8)
 		for i := range callsJSON {
-			callsJSON[i] = fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"method":"tools/call","params":{"name":"whoami","arguments":{}}}`, i+1)
+			callsJSON[i] = fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"method":"tools/call","params":{"name":"get_project","arguments":{"project":"%s"}}}`, i+1, w.p.Key)
 		}
 		batchRaw := postTo(srv3.URL, batchTok, "["+strings.Join(callsJSON, ",")+"]", "batch-prog/1.0", "")
 		var batchResp []rpcResp
@@ -259,27 +298,6 @@ func TestWaitingQuestionsToolCallBatchAndErrors(t *testing.T) {
 		}
 		if withNotice != 1 {
 			t.Errorf("expected exactly 1 call in batch with notice, got %d", withNotice)
-		}
-	})
-}
-
-func TestWaitingQuestionsFailingReadIsSilent(t *testing.T) {
-	each(t, func(t *testing.T, w *world) {
-		ctx := t.Context()
-		bot, _ := w.newAgentKeyActor("FailBot", []string{service.ScopeRead})
-		must(0, w.DB.Q().Exec(ctx, `ALTER TABLE questions RENAME TO questions_gone`))(t)
-		t.Cleanup(func() {
-			_ = w.DB.Q().Exec(context.Background(), `ALTER TABLE questions_gone RENAME TO questions`)
-		})
-		for _, ver := range []string{"2025-11-25", "2026-07-28"} {
-			cs := connectActor(t, w.Service, bot, "fail-"+ver, ver)
-			if got := cs.InitializeResult().Instructions; got != instructions {
-				t.Errorf("%s failing read changed instructions: %q", ver, got)
-			}
-			res := must(cs.CallTool(ctx, &sdk.CallToolParams{Name: "whoami"}))(t)
-			if res.IsError || len(res.Content) != 1 {
-				t.Errorf("%s failing read affected tool call: isError=%v blocks=%d", ver, res.IsError, len(res.Content))
-			}
 		}
 	})
 }

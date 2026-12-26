@@ -24,10 +24,14 @@ func (w *world) waker(t *testing.T, owner, program *client) *client {
 }
 
 // woken says what wakes the session now, without waiting for more.
-func (c *client) woken(t *testing.T, session string) []string {
+func (c *client) woken(t *testing.T, session, repo string) []string {
 	t.Helper()
 	const shape = "{items: {id, kind: string, key?: string, project_id?: id}[], count: int, questions: int, plans: int, news: int, replaced?: boolean}"
-	return pluck(objects(c.object(t, "POST", "/wake/poll", obj{"session_id": session, "wait_seconds": 0}, shape)["items"]), "id")
+	body := obj{"session_id": session, "wait_seconds": 0}
+	if repo != "" {
+		body["repo"] = repo
+	}
+	return pluck(objects(c.object(t, "POST", "/wake/poll", body, shape)["items"]), "id")
 }
 
 // TestQuestionBetweenTwoPrograms goes the whole way of a question that has no issue:
@@ -38,6 +42,8 @@ func TestQuestionBetweenTwoPrograms(t *testing.T) {
 	w := getWorld(t)
 	ada, ben, cleo := w.register(t, w.ws, "Ada "+letters(4), "member"), w.register(t, w.ws, "Ben "+letters(4), "member"), w.register(t, w.ws, "Cleo "+letters(4), "member")
 	p := w.newProject(t, nil)
+	repo := "example.test/harbour/" + strings.ToLower(letters(6))
+	w.admin.object(t, "POST", "/projects/"+str(p, "id")+"/repo-addresses", obj{"address": repo}, "ProjectRepoAddress")
 	asker, answerer, stranger := w.program(t, ada, "asks"), w.program(t, ben, "answers"), w.program(t, cleo, "strange")
 	a, b, c := asker.tools(t, "http"), answerer.tools(t, "http"), stranger.tools(t, "http")
 
@@ -53,9 +59,11 @@ func TestQuestionBetweenTwoPrograms(t *testing.T) {
 	same(t, "what waits for the named person", needs(ben), []string{id})
 	same(t, "what waits for the asker", needs(ada), []string{})
 	same(t, "what waits for a third member", needs(cleo), []string{})
-	same(t, "what wakes the other side", hookB.woken(t, "one"), []string{id})
-	same(t, "what wakes it again", append(hookB.woken(t, "one"), hookB.woken(t, "two")...), []string{})
-	same(t, "what wakes the asker and a third member", append(hookA.woken(t, "one"), hookC.woken(t, "one")...), []string{})
+	same(t, "what wakes without a repo", hookB.woken(t, "no-repo", ""), []string{})
+	same(t, "what wakes an unrelated repo", hookB.woken(t, "wrong", "example.test/other/repo"), []string{})
+	same(t, "what wakes the other side", hookB.woken(t, "one", repo), []string{id})
+	same(t, "what wakes it again", append(hookB.woken(t, "one", repo), hookB.woken(t, "two", repo)...), []string{})
+	same(t, "what wakes the asker and a third member", append(hookA.woken(t, "one", repo), hookC.woken(t, "one", repo)...), []string{})
 	c.refused(t, "not_found", "get_task", obj{"question_id": id})
 	c.refused(t, "not_found", "answer_question", obj{"question_id": id, "answer": "North"})
 	cleo.send(t, "GET", "/questions/"+id, nil).refused(t, 404, "not_found")
@@ -68,7 +76,7 @@ func TestQuestionBetweenTwoPrograms(t *testing.T) {
 	b.use(t, "answer_question", obj{"question_id": id, "answer": "In winter or in summer?", "ask_back": true})
 	same(t, "what waits for the asker after asking back", needs(ada), []string{id})
 	same(t, "what waits for the one who asked back", needs(ben), []string{})
-	if got := hookA.woken(t, "one"); !slices.Contains(got, id) {
+	if got := hookA.woken(t, "one", repo); !slices.Contains(got, id) {
 		t.Errorf("asking back woke the asker with %v, want the question %s", got, id)
 	}
 	b.refused(t, "forbidden", "answer_question", obj{"question_id": id, "answer": "North"})
@@ -77,11 +85,11 @@ func TestQuestionBetweenTwoPrograms(t *testing.T) {
 	reply := a.use(t, "answer_question", obj{"question_id": id, "answer": "In winter"})
 	same(t, "the state after the reply", str(reply, "question", "state"), "open")
 	same(t, "what waits after the reply", needs(ben), []string{id})
-	if got := hookB.woken(t, "one"); !slices.Contains(got, id) {
+	if got := hookB.woken(t, "one", repo); !slices.Contains(got, id) {
 		t.Errorf("the reply woke the other side with %v, want the question %s", got, id)
 	}
 	b.use(t, "answer_question", obj{"question_id": id, "answer": "South"})
-	if got := hookA.woken(t, "one"); len(got) == 0 {
+	if got := hookA.woken(t, "one", repo); len(got) == 0 {
 		t.Error("the answer did not wake the asker")
 	}
 	news := find(objects(a.use(t, "list_notifications", obj{"kind": "question.answered"})["notifications"]), "question_id", id)
@@ -95,7 +103,7 @@ func TestQuestionBetweenTwoPrograms(t *testing.T) {
 		t.Errorf("the answer is of %q, not of the program that wrote it", by)
 	}
 	same(t, "what waits at the end", append(needs(ada), needs(ben)...), []string{})
-	same(t, "what wakes a third member at the end", hookC.woken(t, "one"), []string{})
+	same(t, "what wakes a third member at the end", hookC.woken(t, "one", repo), []string{})
 
 	// The person corrects their program, and the asker reads the correction.
 	ben.must(t, "POST", "/questions/"+id+"/answer", obj{"answer": "North after all"})

@@ -409,14 +409,14 @@ func addProgram(ctx context.Context, q *store.Q, agentID, id, label, userID stri
 const callsOf = `c.via = 'mcp' AND c.api_key_id IN (SELECT id FROM api_keys WHERE user_id = ?)`
 
 // firstProgram writes down which program takes over the agent itself: the one that a person
-// named it after, or the one with the most calls lately, or else whoever comes first. This is
-// decided once.
+// named it after, or the one that did the most lately, or else whoever comes first. Reads and
+// refused calls do not count, because a test of the connection makes those too. This is decided once.
 func firstProgram(ctx context.Context, q *store.Q, a Actor, c Client) error {
 	var rows []struct {
 		Client string `db:"client"`
 		Calls  int    `db:"calls"`
 	}
-	if err := q.Select(ctx, &rows, `SELECT c.client, COUNT(*) AS calls FROM api_key_calls c WHERE `+callsOf+` AND c.id >= ? GROUP BY c.client ORDER BY c.client`,
+	if err := q.Select(ctx, &rows, `SELECT c.client, COUNT(*) AS calls FROM api_key_calls c WHERE `+callsOf+` AND c.id >= ? AND c.writes AND c.status = 'ok' GROUP BY c.client ORDER BY c.client`,
 		a.AgentID, store.IDAt(ago(keepCalls))); err != nil {
 		return err
 	}

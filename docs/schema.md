@@ -18,7 +18,7 @@ full-text search differs.
 | Rich text | Markdown is the stored form, for issues, comments and pages alike. |
 | Concurrent edits | `revision BIGINT`, raised only when the title or text changes; a text change with a stale revision is rejected. |
 | Deletion | Issues and pages get `deleted_at` and stay in the trash for 30 days. What goes together (a page and the pages below it, an issue and its subtasks) shares the same value. |
-| Secrets | Session tokens, API keys and invitation tokens are stored as hashes only. |
+| Secrets | Session tokens, API keys, invitation tokens and upload/download link tokens are stored as hashes only. |
 | Foreign keys | Enforced on both databases. The few IDs without one are named below. |
 
 Rows that can belong to an issue or a page have two nullable foreign keys,
@@ -160,6 +160,7 @@ required sections are always the current ones of `template_id`.
 |---|---|
 | `comments` | id, issue_id / page_id, parent_id, author_id, imported_name, body, resolved_at, edited_at, created_at |
 | `files` | id, workspace_id, issue_id / page_id / template_id / standard_id (at most one), uploaded_by, name, mime_type, size, sha256 (also its place in the data folder or bucket), created_at |
+| `file_tickets` | token_hash (PK), kind (`upload`, `download`), key_id (api_keys, cascade), expires_at, claimed_at, actor_workspace_id, actor_program, signer_user_id, signer_name, file_id, workspace_id, project_id, issue_id, page_id, template_id, standard_id, file_name, file_size. One-use links from `prepare_upload` and `get_file` (10 minutes, 20 open per key and kind); claimed with one conditional `UPDATE`, stripped on backup restore and deleted after expiry. |
 | `labels` | id, workspace_id, name, color; unique (workspace_id, name) |
 | `issue_labels` | (issue_id, label_id) PK |
 | `page_labels` | (page_id, label_id) PK |
@@ -191,6 +192,7 @@ thing is renamed.
 | `git_repos` | id, workspace_id, account_id (null once the account is disconnected), external_id, name, private, default_branch, branch (null follows the default one), head, build_state (`running`, `passed`, `failed`), build_url, state (`ok`, `no_access`), etags (JSON), pulls_until, read_at, listed_at, next_read_at, asked_at, locked_until, failures, failing_since, last_error, last_message_at, created_at; unique (workspace_id, external_id) |
 | `git_repo_names` | (workspace_id, name) PK, repo_id. Former names, in lower case, so that old addresses still find it |
 | `project_repos` | id, project_id, repo_id, enabled, known_until, enabled_at, follows_releases, release_source (`releases`, `tags`), opened_status_id, merged_status_id, past (`off`, `waiting`, `running`, `done`), past_done, past_total, follows_issues, issues_from, issues_choice (JSON), issues_past (as past), issues_done, issues_total, issues_until, comments_until, issues_listed_at, created_by, created_at; unique (project_id, repo_id) |
+| `project_repo_addresses` | id, project_id (FK `projects.id` ON DELETE CASCADE), address (normalized host/path or owner/name, no credentials), created_by (FK `users.id` ON DELETE SET NULL), created_at; unique (project_id, address). Matches folders for wake hooks without a GitHub connection |
 | `git_releases` | id, project_repo_id, release_id (null when it was deleted in Kura), external_id (null for a tag without a release), tag, sha, title, notes, url, draft, prerelease, published_at, published_day, changed_at, gone_at, build_state, build_url, since_tag, code (`waiting`, `listed`, `cut`, `unrelated`, `none`), created_at; unique (project_repo_id, external_id) |
 | `git_changes` | id, repo_id, number (of a pull request) or sha (of a commit that came without one), title, url, author, bot, outside, branch, base, head, state (`open`, `draft`, `merged`, `closed`), build_state, build_url, merged_at, changed_at, created_at; unique (repo_id, number) and (repo_id, sha) |
 | `git_change_issues` | (change_id, issue_id) PK, found_in (`title`, `branch`, `text`, `address`, `hand`), moves, moved (`opened`, `merged`), due (`opened`, `merged`: the movement that is still to come), refused, removed, created_by, by_key (only an API key brought the two together, which is no proof before done), created_at |
@@ -259,11 +261,28 @@ thing is renamed.
 ## Search
 
 One index covers issues, pages and comments. `search_documents` has one row per
-text: (kind, id) PK, workspace_id, project_id, issue_id, page_id, title, body.
+text: unique `(kind, id)`, `workspace_id`, `project_id`, `issue_id`, `page_id`,
+`title`, `body`, and `sort_at` (Unix ms of the last title or body change,
+added in migration `0045` with a backfill from issue/page `updated_at` and
+comment `edited_at`/`created_at`, and a live current-time default so older
+instances keep inserting rows during a rolling upgrade).
 
-- SQLite: an FTS5 table, `search_fts`, kept up to date by triggers.
+- SQLite: an explicit `seq INTEGER PRIMARY KEY` (so `VACUUM` cannot renumber
+  rowids), an FTS5 table `search_fts` (`content_rowid = 'seq'`), and triggers
+  with `search_documents_update` narrowed to `AFTER UPDATE OF title, body` so
+  metadata updates never rewrite FTS5. There is no date index on SQLite;
+  bounded newest-first walks order by `search_fts.rowid DESC`, and `IndexDoc`
+  deletes and re-inserts a row when its title or body changes so it receives
+  a new highest `seq`.
 - PostgreSQL: a generated `tsvector` column `tsv` (`simple` configuration) on
-  `search_documents`, with a GIN index.
+  `search_documents` with a GIN index (`search_documents_tsv`), plus
+  `search_documents_workspace_sort (workspace_id, sort_at DESC)` and
+  `search_documents_project_sort (project_id, sort_at DESC)` so bounded
+  newest-first walks stop early for both wide and single-project searches.
+
+Dumps exclude SQLite's `seq` and write `search_documents` ordered by
+`(sort_at, kind, id)` so both databases keep identical dump schemas and
+loading into SQLite assigns `seq` in last-text-change order.
 
 Text is normalized in Go before indexing and before querying, including the
 Turkish dotted and dotless i, so both databases return the same matches.
@@ -295,11 +314,13 @@ Added in `0018_runners.sql`:
 | `agent_setups.brain_after_web` | Boolean (default false). When true, brain changes from jobs with `agents_internet` set to `docs` or `read` wait for owner approval. |
 | `runner_worktree_actions` | `id`, `runner_id`, `issue_key`, `branch`, `commits`, `action` (`discard`, `push`), `state` (`queued`, `sent`, `done`, `failed`), `detail`, `requested_by`, `created_at`, `updated_at`. Fails after an hour without an answer of the runner. |
 | `runner_git_actions` | `id`, `runner_id`, `repo_id`, `project_id`, `issue_id`, `agent_id`, `pr_number`, `kind` (`follow`, `retarget`), `branch`, `target_branch`, `expected_head`, `target_sha`, `old_base_sha`, `reason`, `author_name`, `author_email`, `state` (`queued`, `sent`, `done`, `failed`, `canceled`), `detail`, `not_before`, `created_at`, `updated_at`. One queued row per `(repo_id, pr_number, kind)` so rapid moves coalesce. |
+| `runner_git_action_holds` | `action_id` PK (FK `runner_git_actions.id` ON DELETE CASCADE), `held_at`. When a git action was held by or released from a job of the finishing process; its hour begins anew then. A table of its own (`0044_runner_draining.sql`), because Kura 2.3.0 reads `runner_git_actions` with `SELECT *`. |
 | `work_paths` | `id`, `project_id`, `repo_id`, `source_kind` (`job`, `pull`), `source_id`, `path`, `updated_at`. Unique `(project_id, source_kind, source_id, path)`. Removed when a PR closes/merges or a job ends without an open PR. |
 | `work_path_notices` | `(later_job_id, other_job_id, paths_hash)` PK, `project_id`, `created_at`. Sends each overlapping job pair and path set once. |
 | `runners.disk_limit_gb`, `worktree_days`, `build_disk_limit_gb`, `build_copy_hours`, `min_free_gb` | Nullable per-runner disk overrides with range checks (`1..1000`, `1..365`, `1..1000`, `1..8760`, `1..500`); null uses the runner file or default. |
 | `runners.clean_request_id`, `clean_requested_at`, `clean_sent_seq` | Last manual disk cleanup request ID, request timestamp, and the poll sequence that received it. |
 | `runners.programs_checked_at`, `check_request_id`, `check_requested_at`, `check_sent_seq` | When the runner last ran a full program check (Unix ms, null when unreported by older runners), plus the last manual "Check again" request ID, request timestamp, and poll sequence that received it. |
+| `runners.instance_can_finish`, `drain_instance`, `drain_version`, `drain_poll_seq`, `drain_last_seen_at`, `agent_jobs.instance`, `runner_worktree_actions.drain_held_at` | Added in `0044_runner_draining.sql` (add-only for Kura 2.3.0 compatibility). Tracks whether the active runner process supports finishing on replacement, the single finishing process (its instance ID, version, independent poll sequence, and last heartbeat), which runner instance owns each job until that process polls without it (`agent_jobs_runner_instance`), and when an action was held by or released from a finishing job for its fresh 1-hour expiry window. |
 | `runners.disk_runner_bytes`, `disk_build_bytes`, `disk_free_bytes`, `disk_total_bytes` | Optional split disk usage and volume free/total bytes reported by newer runners (null when unreported). |
 | `team_nodes.purpose`, `team_nodes.duty`, `team_nodes.team_of` | One-line team purpose (up to 200 chars), work mode (`auto` default, `divides`, `works`), and `team_of` (owner user ID, NOT NULL, `ON DELETE CASCADE`). `team_nodes_one_root` is unique on `(project_id, team_of) WHERE parent_id IS NULL`. |
 | `projects.agents_at_once`, `agents_answer`, `agents_side`, `agents_plans` | Max concurrent issues per person's team (`1..50`, default `5`), question answer policy (`people` DB default for existing, `above` for new), sideways agent messages (default false), and plan approval policy (`people` default, `above`). |
@@ -325,5 +346,5 @@ Added in `0018_runners.sql`:
 | `question_texts` | `id`, `question_id` (FK `questions.id` ON DELETE CASCADE), `author_id` (FK `users.id` ON DELETE SET NULL), `imported_name`, `body`, `created_at`. Follow-up texts for asking back and replying on a question. |
 | `mailbox_items` | `(user_id, item)` PK, `session`, `held_until`, `woken_at`. Tracks per-owner wake claims (`item` includes follow-up text count so asking back is a new wake item). |
 | `wake_keys` | `id`, `connection_id` (unique FK `api_keys.id` ON DELETE CASCADE), `prefix`, `key_hash` (unique SHA-256 of `kura_wk_...`), `last_used_at`, `created_at`. Narrow hook key accepted only by `POST /api/v1/wake/poll`; ends when its parent connection ends. |
-| `wake_sessions` | `(connection_id, session_id)` PK (FK `api_keys.id` ON DELETE CASCADE), `repo` (credentials stripped), `last_active_at`, `last_woken_at` (set on wake, cleared when a later call arrives on the connection). Persists hook session state for picking one session to wake and pausing it until the connection reaches Kura again. |
+| `wake_sessions` | `(connection_id, session_id)` PK (FK `api_keys.id` ON DELETE CASCADE), `repo` (normalized host/path or hostless path, credentials stripped), `last_active_at`, `last_woken_at` (set on wake, cleared when a later call arrives on the connection). Persists hook session state for picking one matching session to wake and pausing it until the connection reaches Kura again. |
 | `agent_conversations` | `(issue_id, agent_a, agent_b)` PK (FK `issues.id` ON DELETE CASCADE), `project_id` (FK `projects.id` ON DELETE CASCADE), `last_comment_id`, `last_from_id`, `last_to_id`, `last_at`, `waits_since`. Summary row per issue and ordered agent pair for cursor-paginated Conversations queries (`0042_conversations.sql` also adds partial indexes on `questions` for open/closed paging, `issues.reporter_id`, `users.owner_id`, and `comments` agent messages). |

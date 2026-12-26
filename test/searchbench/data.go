@@ -92,6 +92,7 @@ type searchRow struct {
 	kind, id, workspaceID      string
 	projectID, issueID, pageID *string
 	title, body                string
+	sortAt                     int64
 }
 
 func detID(tag byte, n uint64) string {
@@ -415,7 +416,7 @@ func seedFixture(ctx context.Context, db *store.DB, o options, progress io.Write
 			})
 			searchDocs = append(searchDocs, searchRow{
 				kind: "issue", id: id, workspaceID: wsID, projectID: &projID, issueID: &id,
-				title: title, body: body,
+				title: title, body: body, sortAt: updatedAt,
 			})
 			p.issueIDs = append(p.issueIDs, id)
 			meta.issues++
@@ -431,7 +432,7 @@ func seedFixture(ctx context.Context, db *store.DB, o options, progress io.Write
 			})
 			searchDocs = append(searchDocs, searchRow{
 				kind: "page", id: id, workspaceID: wsID, projectID: &projID, pageID: &id,
-				title: title, body: body,
+				title: title, body: body, sortAt: updatedAt,
 			})
 			p.pageIDs = append(p.pageIDs, id)
 			meta.pages++
@@ -452,7 +453,7 @@ func seedFixture(ctx context.Context, db *store.DB, o options, progress io.Write
 			})
 			searchDocs = append(searchDocs, searchRow{
 				kind: "comment", id: id, workspaceID: wsID, projectID: &projID, issueID: issueID, pageID: pageID,
-				title: "", body: commentBody,
+				title: "", body: commentBody, sortAt: ts,
 			})
 			meta.comments++
 		}
@@ -581,16 +582,16 @@ func insertSearchDocs(ctx context.Context, q *store.Q, rows []searchRow) error {
 	if len(rows) == 0 {
 		return nil
 	}
-	const cols = 8
+	const cols = 9
 	var b strings.Builder
-	b.WriteString(`INSERT INTO search_documents (kind, id, workspace_id, project_id, issue_id, page_id, title, body) VALUES `)
+	b.WriteString(`INSERT INTO search_documents (kind, id, workspace_id, project_id, issue_id, page_id, title, body, sort_at) VALUES `)
 	args := make([]any, 0, len(rows)*cols)
 	for i, r := range rows {
 		if i > 0 {
 			b.WriteByte(',')
 		}
-		b.WriteString(`(?,?,?,?,?,?,?,?)`)
-		args = append(args, r.kind, r.id, r.workspaceID, r.projectID, r.issueID, r.pageID, r.title, r.body)
+		b.WriteString(`(?,?,?,?,?,?,?,?,?)`)
+		args = append(args, r.kind, r.id, r.workspaceID, r.projectID, r.issueID, r.pageID, r.title, r.body, r.sortAt)
 	}
 	return q.Exec(ctx, b.String(), args...)
 }

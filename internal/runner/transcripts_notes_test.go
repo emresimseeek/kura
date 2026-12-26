@@ -71,7 +71,7 @@ func TestRemoveTranscriptsCleansReviewWorktreeAndReplacedRecords(t *testing.T) {
 	}
 
 	// Replacing a review worktree removes prior session transcripts while preserving keepSession and sign-in files.
-	r.worktrees[wtKey] = rec
+	r.saveWorktreeRecord(rec)
 	r.dropWorktreeRecordExcept(wtKey, "sess-keep-2")
 	if _, err := os.Stat(oldFile); !os.IsNotExist(err) {
 		t.Fatalf("expected replaced review transcript %s removed, err=%v", oldFile, err)

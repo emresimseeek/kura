@@ -4,6 +4,7 @@ import { Check, Copy } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "@/api/client";
 import { keys } from "@/api/keys";
+import { projectsQuery } from "@/api/projects";
 import type { ApiKey, WakeKeyCreated, WakeKeyStatus } from "@/api/types";
 import { useWorkspaces } from "@/api/workspaces";
 import { ProgramLogo } from "@/components/agent-programs";
@@ -11,6 +12,7 @@ import { Button } from "@/components/ui/button";
 import { lastWorkspace } from "@/features/shell/scope";
 import { t } from "@/i18n";
 import { copyText } from "@/lib/clipboard";
+import { formatDay, toDay } from "@/lib/format";
 import { isWindows } from "@/lib/platform";
 import { cn } from "@/lib/utils";
 import { useKeyOwners } from "../components/key-parts";
@@ -21,7 +23,9 @@ import {
   findProgramConnections,
   getProgramHookInstructions,
   getProgramInstructions,
+  getProgramRemoveCommand,
   type HookInstructions,
+  hasApiKeyOnlyConnection,
   lastConnectProgram,
   type ProgramInstructions,
   parseConnectProgram,
@@ -93,6 +97,10 @@ export default function ConnectRoute() {
     () => findProgramConnections(pollQuery.data, selected, ownersById),
     [pollQuery.data, selected, ownersById],
   );
+  const apiKeyOnly = useMemo(
+    () => hasApiKeyOnlyConnection(pollQuery.data, selected, ownersById),
+    [pollQuery.data, selected, ownersById],
+  );
 
   // Re-fetch workspace members once when a brand-new connection points to an agent not cached yet.
   useEffect(() => {
@@ -146,6 +154,12 @@ export default function ConnectRoute() {
 
   const targetWorkspace =
     workspaces.find((workspace) => workspace.slug === lastWorkspace.get()) ?? workspaces[0];
+  const targetProjects = useQuery({
+    ...projectsQuery(targetWorkspace?.id ?? ""),
+    enabled: Boolean(targetWorkspace),
+  });
+  const singleProject =
+    targetProjects.data && targetProjects.data.length === 1 ? targetProjects.data[0] : undefined;
 
   const selectProgram = (next: ConnectProgramId) => {
     setSelected(next);
@@ -213,7 +227,12 @@ export default function ConnectRoute() {
         </Step>
 
         <Step number={2} title={stepTwoTitle}>
-          <InstructionsView instructions={instructions} programId={selected} />
+          <InstructionsView
+            instructions={instructions}
+            programId={selected}
+            apiKeyOnly={apiKeyOnly}
+            connectedProgramsSlug={targetWorkspace?.slug}
+          />
         </Step>
 
         <Step number={3} title={t("settings.connect.stepAllow")}>
@@ -237,6 +256,10 @@ export default function ConnectRoute() {
             key={selected}
             instructions={hookInstructions}
             connections={programConnections}
+            workspaceSlug={targetWorkspace?.slug}
+            projectKey={singleProject?.key}
+            apiKeyOnly={apiKeyOnly}
+            programName={programName}
           />
         </Step>
       </div>
@@ -269,19 +292,61 @@ function Step({
   );
 }
 
+function DisconnectOldKeyHint({ connectedProgramsSlug }: { connectedProgramsSlug?: string }) {
+  return (
+    <p className="text-muted-foreground">
+      {t("settings.connect.apiKeyDisconnectLast")}
+      {connectedProgramsSlug && (
+        <>
+          {" "}
+          <Link
+            to="/settings/w/$slug/connected-programs"
+            params={{ slug: connectedProgramsSlug }}
+            className="rounded-sm text-foreground underline underline-offset-4 outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            {t("settings.connect.connectedPrograms")}
+          </Link>
+        </>
+      )}
+    </p>
+  );
+}
+
 function InstructionsView({
   instructions,
   programId,
+  apiKeyOnly,
+  connectedProgramsSlug,
 }: {
   instructions: ProgramInstructions;
   programId: ConnectProgramId;
+  apiKeyOnly: boolean;
+  connectedProgramsSlug?: string;
 }) {
   switch (instructions.kind) {
-    case "command":
+    case "command": {
+      const removeCommand = apiKeyOnly ? getProgramRemoveCommand(programId) : null;
+      if (removeCommand) {
+        return (
+          <div className="grid gap-3">
+            <p className="text-muted-foreground">{t("settings.connect.apiKeyRemoveHint")}</p>
+            <CodeBox value={removeCommand} copyLabel={t("settings.connect.copyCommand")} />
+            <p className="text-muted-foreground">{t("settings.connect.apiKeyAddHint")}</p>
+            <CodeBox value={instructions.command} copyLabel={t("settings.connect.copyCommand")} />
+            <DisconnectOldKeyHint connectedProgramsSlug={connectedProgramsSlug} />
+          </div>
+        );
+      }
       return <CodeBox value={instructions.command} copyLabel={t("settings.connect.copyCommand")} />;
+    }
     case "config":
       return (
         <div className="grid gap-3">
+          {apiKeyOnly && programId === "antigravity" && (
+            <p className="text-muted-foreground">
+              {t("settings.connect.apiKeyReplaceAntigravity")}
+            </p>
+          )}
           <p className="text-muted-foreground">
             <code className="block font-mono text-[13px] text-foreground">
               {instructions.filePath}
@@ -289,11 +354,15 @@ function InstructionsView({
             {programId === "antigravity" && t("settings.connect.antigravityOpen")}
           </p>
           <CodeBox value={instructions.config} copyLabel={t("settings.connect.copyConfig")} />
+          {apiKeyOnly && <DisconnectOldKeyHint connectedProgramsSlug={connectedProgramsSlug} />}
         </div>
       );
     case "config_and_command":
       return (
         <div className="grid gap-3">
+          {apiKeyOnly && (
+            <p className="text-muted-foreground">{t("settings.connect.apiKeyReplaceOpencode")}</p>
+          )}
           <p className="text-muted-foreground">
             <code className="block font-mono text-[13px] text-foreground">
               {instructions.filePath}
@@ -303,6 +372,7 @@ function InstructionsView({
           <CodeBox value={instructions.config} copyLabel={t("settings.connect.copyConfig")} />
           <p className="text-muted-foreground">{t("settings.connect.opencodeAuthHint")}</p>
           <CodeBox value={instructions.command} copyLabel={t("settings.connect.copyCommand")} />
+          {apiKeyOnly && <DisconnectOldKeyHint connectedProgramsSlug={connectedProgramsSlug} />}
         </div>
       );
     case "url":
@@ -449,9 +519,17 @@ function StatusLine({
 function WakeSection({
   instructions,
   connections,
+  workspaceSlug,
+  projectKey,
+  apiKeyOnly,
+  programName,
 }: {
   instructions: HookInstructions;
   connections: ApiKey[];
+  workspaceSlug?: string;
+  projectKey?: string;
+  apiKeyOnly: boolean;
+  programName: string;
 }) {
   const queryClient = useQueryClient();
   const [selectedConnId, setSelectedConnId] = useState<string>("");
@@ -497,15 +575,43 @@ function WakeSection({
     activeConn !== null &&
     (hasKey || (createdToken !== null && createdToken.connection_id === connId));
 
+  const linkClass =
+    "rounded-sm text-foreground underline underline-offset-4 outline-none focus-visible:ring-2 focus-visible:ring-ring";
+  const codeLink =
+    workspaceSlug && projectKey ? (
+      <Link
+        to="/settings/w/$slug/p/$projectKey/code"
+        params={{ slug: workspaceSlug, projectKey }}
+        className={linkClass}
+      >
+        {t("settings.connect.wakeRepoHintLink")}
+      </Link>
+    ) : workspaceSlug ? (
+      <Link to="/w/$slug/projects" params={{ slug: workspaceSlug }} className={linkClass}>
+        {t("settings.connect.wakeRepoHintLink")}
+      </Link>
+    ) : null;
+
   return (
     <div className="grid gap-3">
       <p className="text-muted-foreground">{t(instructions.noteKey)}</p>
+      <p className="text-muted-foreground">
+        {t("settings.connect.wakeRepoHintBefore")}{" "}
+        {codeLink ?? (
+          <span className="text-foreground">{t("settings.connect.wakeRepoHintLink")}</span>
+        )}
+        {t("settings.connect.wakeRepoHintAfter")}
+      </p>
       {instructions.windowsNoteKey && (
         <p className="text-muted-foreground">{t(instructions.windowsNoteKey)}</p>
       )}
 
       {connections.length === 0 ? (
-        <p className="text-muted-foreground">{t("settings.connect.wakeConnectFirst")}</p>
+        <p className="text-muted-foreground">
+          {apiKeyOnly
+            ? t("settings.connect.wakeApiKeyOnly", { program: programName })
+            : t("settings.connect.wakeConnectFirst")}
+        </p>
       ) : (
         <div className="grid gap-3">
           <div className="flex flex-wrap items-center gap-2">
@@ -522,7 +628,10 @@ function WakeSection({
                 >
                   {connections.map((item) => (
                     <option key={item.id} value={item.id}>
-                      {item.name}
+                      {t("settings.connect.wakeConnectionOption", {
+                        name: item.name,
+                        date: formatDay(toDay(new Date(item.created_at))),
+                      })}
                     </option>
                   ))}
                 </select>

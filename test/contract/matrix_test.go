@@ -96,6 +96,7 @@ func get(path string) request { return request{path: path} }
 // each time where the request changes or removes it.
 var cases = map[string]func(x *env) request{
 	"GET /instance": func(x *env) request { return get("/instance") },
+	"GET /ready":    func(x *env) request { return get("/ready") },
 	"GET /invitations/{token}": func(x *env) request {
 		return get("/invitations/" + x.invite(x.t, x.ws, x.newEmail(), "member"))
 	},
@@ -566,7 +567,15 @@ var cases = map[string]func(x *env) request{
 	"POST /workspaces/{id}/git-accounts/token": func(x *env) request {
 		return request{path: x.wsPath() + "/git-accounts/token", body: obj{"token": "made-up"}, watch: x.wsPath() + "/git-accounts"}
 	},
-	"GET /projects/{id}/repos":         func(x *env) request { return get(x.projectPath() + "/repos") },
+	"GET /projects/{id}/repos":          func(x *env) request { return get(x.projectPath() + "/repos") },
+	"GET /projects/{id}/repo-addresses": func(x *env) request { return get(x.projectPath() + "/repo-addresses") },
+	"POST /projects/{id}/repo-addresses": func(x *env) request {
+		return request{path: x.projectPath() + "/repo-addresses", body: obj{"address": "acme/repo-" + strings.ToLower(letters(8))}, watch: x.projectPath() + "/repo-addresses"}
+	},
+	"DELETE /projects/{id}/repo-addresses/{address_id}": func(x *env) request {
+		id := x.make(x.projectPath()+"/repo-addresses", obj{"address": "acme/repo-" + strings.ToLower(letters(8))}, "ProjectRepoAddress")
+		return request{path: x.projectPath() + "/repo-addresses/" + id, watch: x.projectPath() + "/repo-addresses"}
+	},
 	"GET /projects/{id}/github-issues": func(x *env) request { return get(x.projectPath() + "/github-issues") },
 	"GET /projects/{id}/similar":       func(x *env) request { return get(x.projectPath() + "/similar?title=Rocket") },
 	"GET /projects/{id}/code":          func(x *env) request { return get(x.projectPath() + "/code") },
@@ -1116,7 +1125,9 @@ func TestUnknownIDs(t *testing.T) {
 		unknown := []string{unknownID}
 		switch names[len(names)-1] {
 		case "issue":
-			unknown = append(unknown, "ZZZZZ-999999")
+			if e.key() == "GET /issues/{issue}" {
+				unknown = append(unknown, "ZZZZZ-999999")
+			}
 		case "n":
 			unknown = []string{"999999"}
 		}

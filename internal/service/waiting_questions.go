@@ -12,21 +12,24 @@ import (
 )
 
 const (
-	waitCheckInterval  = time.Minute
-	waitSessionTTL     = 24 * time.Hour
-	waitMaxKeys        = 1024
-	waitMaxSessionsKey = 32
-	waitMaxSessions    = 4096
-	waitMaxTold        = 1024
-	waitMaxShownKeys   = 10
+	waitCheckInterval      = time.Minute
+	waitSessionTTL         = 24 * time.Hour
+	waitMaxKeys            = 1024
+	waitMaxSessionsKey     = 32
+	waitMaxSessions        = 4096
+	waitMaxTold            = 1024
+	waitMaxSessionProjects = 64
+	waitMaxShownKeys       = 10
+	waitInboxPerProject    = 200
 )
 
 type waitingQuestion struct {
-	ID       string `db:"id"`
-	Kind     string `db:"kind"`
-	Key      string `db:"issue_key"`
-	MailItem string `db:"-"`
-	Wake     bool   `db:"-"`
+	ID        string `db:"id"`
+	Kind      string `db:"kind"`
+	Key       string `db:"issue_key"`
+	ProjectID string `db:"project_id"`
+	MailItem  string `db:"-"`
+	Wake      bool   `db:"-"`
 }
 
 // OwnerWaitingQuestion is one open question or plan waiting for the key's owner,
@@ -44,19 +47,26 @@ type OwnerWaitingQuestion struct {
 }
 
 type waitingQuestions struct {
-	mu           sync.Mutex
-	keys         map[string]*waitingKeyEntry
-	sessionCount int
+	mu                  sync.Mutex
+	keys                map[string]*waitingKeyEntry
+	sessionCount        int
+	projectSessionCount int
 }
 
 type waitingKeyEntry struct {
-	ownerID    string
-	gen        uint64
-	checkedAt  time.Time
-	lastUsed   time.Time
-	refreshing bool
-	items      []waitingQuestion
-	sessions   map[[32]byte]*waitingSession
+	ownerID         string
+	gen             uint64
+	checkedAt       time.Time
+	lastUsed        time.Time
+	refreshing      bool
+	items           []waitingQuestion
+	sessions        map[[32]byte]*waitingSession
+	sessionProjects map[[32]byte]*waitingSessionProjects
+}
+
+type waitingSessionProjects struct {
+	lastUsed time.Time
+	projects map[string]struct{}
 }
 
 func (w *waitingQuestions) dropOwners(userIDs ...string) {
@@ -107,12 +117,20 @@ func (w *waitingQuestions) deleteSession(entry *waitingKeyEntry, h [32]byte) {
 	}
 }
 
+func (w *waitingQuestions) deleteSessionProjects(entry *waitingKeyEntry, h [32]byte) {
+	if _, ok := entry.sessionProjects[h]; ok {
+		delete(entry.sessionProjects, h)
+		w.projectSessionCount--
+	}
+}
+
 func (w *waitingQuestions) deleteKey(keyID string) {
 	entry := w.keys[keyID]
 	if entry == nil || entry.refreshing {
 		return
 	}
 	w.sessionCount -= len(entry.sessions)
+	w.projectSessionCount -= len(entry.sessionProjects)
 	delete(w.keys, keyID)
 }
 
@@ -121,6 +139,11 @@ func (w *waitingQuestions) sweep(now time.Time) {
 		for h, sess := range entry.sessions {
 			if now.Sub(sess.lastUsed) >= waitSessionTTL {
 				w.deleteSession(entry, h)
+			}
+		}
+		for h, sp := range entry.sessionProjects {
+			if now.Sub(sp.lastUsed) >= waitSessionTTL {
+				w.deleteSessionProjects(entry, h)
 			}
 		}
 		if !entry.refreshing && now.Sub(entry.lastUsed) >= waitSessionTTL {
@@ -194,6 +217,100 @@ func (w *waitingQuestions) evictSessions(entry *waitingKeyEntry, now time.Time) 
 	}
 }
 
+func (w *waitingQuestions) evictSessionProjects(entry *waitingKeyEntry, now time.Time) {
+	for h, sp := range entry.sessionProjects {
+		if now.Sub(sp.lastUsed) >= waitSessionTTL {
+			w.deleteSessionProjects(entry, h)
+		}
+	}
+	for len(entry.sessionProjects) >= waitMaxSessionsKey {
+		var oldestHash [32]byte
+		var oldest time.Time
+		found := false
+		for h, sp := range entry.sessionProjects {
+			if !found || sp.lastUsed.Before(oldest) {
+				oldestHash, oldest, found = h, sp.lastUsed, true
+			}
+		}
+		if !found {
+			break
+		}
+		w.deleteSessionProjects(entry, oldestHash)
+	}
+	if w.projectSessionCount < waitMaxSessions {
+		return
+	}
+	w.sweep(now)
+	for w.projectSessionCount >= waitMaxSessions {
+		var oldestEntry *waitingKeyEntry
+		var oldestHash [32]byte
+		var oldest time.Time
+		for _, e := range w.keys {
+			for h, sp := range e.sessionProjects {
+				if oldestEntry == nil || sp.lastUsed.Before(oldest) {
+					oldestEntry, oldestHash, oldest = e, h, sp.lastUsed
+				}
+			}
+		}
+		if oldestEntry == nil {
+			return
+		}
+		w.deleteSessionProjects(oldestEntry, oldestHash)
+	}
+}
+
+func (s *Service) recordSessionProject(a Actor, sessHash [32]byte, now time.Time, projectID string) map[string]bool {
+	w := &s.waiting
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.keys == nil {
+		w.keys = map[string]*waitingKeyEntry{}
+	}
+	entry := w.keys[a.KeyID]
+	if projectID != "" {
+		if entry == nil {
+			w.evictKeys(now)
+			entry = &waitingKeyEntry{
+				lastUsed:        now,
+				sessions:        map[[32]byte]*waitingSession{},
+				sessionProjects: map[[32]byte]*waitingSessionProjects{},
+			}
+			w.keys[a.KeyID] = entry
+		}
+		if entry.sessionProjects == nil {
+			entry.sessionProjects = map[[32]byte]*waitingSessionProjects{}
+		}
+		entry.lastUsed = now
+		sp := entry.sessionProjects[sessHash]
+		if sp == nil {
+			w.evictSessionProjects(entry, now)
+			sp = &waitingSessionProjects{lastUsed: now, projects: map[string]struct{}{}}
+			entry.sessionProjects[sessHash] = sp
+			w.projectSessionCount++
+		}
+		sp.lastUsed = now
+		if _, exists := sp.projects[projectID]; exists || len(sp.projects) < waitMaxSessionProjects {
+			sp.projects[projectID] = struct{}{}
+		}
+	}
+	if entry == nil {
+		return nil
+	}
+	sp := entry.sessionProjects[sessHash]
+	if sp == nil || len(sp.projects) == 0 {
+		return nil
+	}
+	sp.lastUsed = now
+	out := make(map[string]bool, len(sp.projects))
+	for pid := range sp.projects {
+		out[pid] = true
+	}
+	if projectID != "" {
+		out[projectID] = true
+	}
+	return out
+}
+
 func (s *Service) markSessionTold(a Actor, sessionID, program string, now time.Time, mailItems ...string) {
 	if a.KeyID == "" || a.JobID != "" || len(mailItems) == 0 {
 		return
@@ -234,21 +351,36 @@ func (s *Service) markSessionTold(a Actor, sessionID, program string, now time.T
 }
 
 // WaitingQuestionsNotice returns a short text naming waiting questions, plans, and
-// unread inbox items (keys, IDs, and counts only) that have not yet been told to
-// this session and are not held by another session in its 10-minute window. It
-// returns "" for job keys, when nothing new waits, or when the database read fails.
-func (s *Service) WaitingQuestionsNotice(ctx context.Context, a Actor, sessionID, program string) string {
+// unread inbox items (keys, IDs, and counts only) that belong to projects this MCP
+// session has used (or have no project), have not yet been told to this session, and
+// are not held by another session in its 10-minute window.
+//
+// When no verified session ID is present (for example stateless MCP clients that only
+// send a program name), projects are NOT remembered or shared under the program name:
+// only the current call's projectID and project-less items are eligible, so two
+// sessions sharing a key and program name can never leak each other's project news.
+//
+// It returns "" for job keys, when nothing new waits, or when the database read fails.
+func (s *Service) WaitingQuestionsNotice(ctx context.Context, a Actor, sessionID, program, projectID string) string {
 	if a.KeyID == "" || a.JobID != "" || a.UserID == "" || !a.allows(ScopeRead) {
 		return ""
 	}
+	hasSession := false
 	sessHash := sessionDigest("program", clientName(program))
 	if sessionID != "" {
 		if _, ok := s.OpenClient(a, sessionID); ok {
 			sessHash = sessionDigest("session", sessionID)
+			hasSession = true
 		}
 	}
 	mbSess := s.mailboxSessionID(a, sessionID, program)
 	now := s.clock()
+	var allowedProjects map[string]bool
+	if hasSession {
+		allowedProjects = s.recordSessionProject(a, sessHash, now, projectID)
+	} else if projectID != "" {
+		allowedProjects = map[string]bool{projectID: true}
+	}
 	items, ok := s.waitingItems(ctx, a, now)
 	if !ok {
 		return ""
@@ -288,6 +420,9 @@ func (s *Service) WaitingQuestionsNotice(ctx context.Context, a Actor, sessionID
 		mailKey := firstNonEmpty(item.MailItem, item.ID)
 		item.MailItem = mailKey
 		open[mailKey] = struct{}{}
+		if item.ProjectID != "" && !allowedProjects[item.ProjectID] {
+			continue
+		}
 		if _, seen := sess.told[mailKey]; seen {
 			continue
 		}
@@ -459,7 +594,7 @@ func (s *Service) waitingQuestionsFor(ctx context.Context, a Actor) ([]waitingQu
 		waitingQuestion
 		TextCount int `db:"text_count"`
 	}
-	if err := q.Select(ctx, &heldRows, `SELECT x.id, x.kind, p.key || '-' || i.number AS issue_key,
+	if err := q.Select(ctx, &heldRows, `SELECT x.id, x.kind, p.key || '-' || i.number AS issue_key, COALESCE(x.project_id, i.project_id) AS project_id,
 			(SELECT COUNT(*) FROM question_texts qt WHERE qt.question_id = x.id) AS text_count
 		FROM issues i `+needJoins+`
 		WHERE `+f.String()+`
@@ -491,10 +626,11 @@ func (s *Service) waitingQuestionsFor(ctx context.Context, a Actor) ([]waitingQu
 				key = *l.IssueKey
 			}
 			out = append(out, waitingQuestion{
-				ID:       l.ID,
-				Kind:     kindQuestion,
-				Key:      key,
-				MailItem: questionMailItem(l.ID, textCounts[l.ID]),
+				ID:        l.ID,
+				Kind:      kindQuestion,
+				Key:       key,
+				ProjectID: l.ProjectID,
+				MailItem:  questionMailItem(l.ID, textCounts[l.ID]),
 			})
 		}
 	}
@@ -552,11 +688,20 @@ func (s *Service) waitingInboxItems(ctx context.Context, q *store.Q, a Actor) ([
 		NewValue   *string `db:"new_value"`
 		IssueKey   string  `db:"issue_key"`
 		ProjectKey string  `db:"project_key"`
+		ProjectID  string  `db:"project_id"`
 	}
-	if err := q.Select(ctx, &rows, `SELECT n.id AS notification_id, e.kind, e.field, e.issue_id, e.page_id, e.new_value,
-			COALESCE(CASE WHEN i.id IS NOT NULL THEN p.key || '-' || i.number END, '') AS issue_key,
-			COALESCE(p.key, '') AS project_key `+notificationJoins+`
-		WHERE `+f.String()+` ORDER BY n.id DESC LIMIT 200`, f.args...); err != nil {
+	// Limit per project so a busy project cannot crowd out unread entries of a quiet one.
+	if err := q.Select(ctx, &rows, `SELECT notification_id, kind, field, issue_id, page_id, new_value, issue_key, project_key, project_id
+		FROM (
+			SELECT n.id AS notification_id, e.kind, e.field, e.issue_id, e.page_id, e.new_value,
+				COALESCE(CASE WHEN i.id IS NOT NULL THEN p.key || '-' || i.number END, '') AS issue_key,
+				COALESCE(p.key, '') AS project_key,
+				COALESCE(p.id, '') AS project_id,
+				ROW_NUMBER() OVER (PARTITION BY COALESCE(p.id, '') ORDER BY n.id DESC) AS rn `+notificationJoins+`
+			WHERE `+f.String()+`
+		) ranked
+		WHERE rn <= ?
+		ORDER BY notification_id DESC`, append(f.args, waitInboxPerProject)...); err != nil {
 		return nil, err
 	}
 	out := make([]waitingQuestion, 0, len(rows))
@@ -579,11 +724,12 @@ func (s *Service) waitingInboxItems(ctx context.Context, q *store.Q, a Actor) ([
 			ref = r.ID
 		}
 		out = append(out, waitingQuestion{
-			ID:       r.ID,
-			Kind:     kind,
-			Key:      ref,
-			MailItem: notificationMailItem(r.ID),
-			Wake:     isWakeInboxEvent(a.UserID, kind, r.EventKind, r.Field, r.NewValue),
+			ID:        r.ID,
+			Kind:      kind,
+			Key:       ref,
+			ProjectID: r.ProjectID,
+			MailItem:  notificationMailItem(r.ID),
+			Wake:      isWakeInboxEvent(a.UserID, kind, r.EventKind, r.Field, r.NewValue),
 		})
 	}
 	return out, nil
@@ -632,10 +778,11 @@ func (s *Service) OwnerWaitingQuestions(ctx context.Context, a Actor, workspaceI
 	f.add(needsToValid + " OR x.for_person OR x.waits_for_asker")
 	f.add(needsCaller, ownerID, ownerID, ownerID, ownerID, ownerID, ownerID)
 	var held []struct {
-		ID  string `db:"id"`
-		Key string `db:"issue_key"`
+		ID        string `db:"id"`
+		Key       string `db:"issue_key"`
+		ProjectID string `db:"project_id"`
 	}
-	if err := q.Select(ctx, &held, `SELECT x.id, p.key || '-' || i.number AS issue_key
+	if err := q.Select(ctx, &held, `SELECT x.id, p.key || '-' || i.number AS issue_key, COALESCE(x.project_id, i.project_id) AS project_id
 		FROM issues i `+needJoins+`
 		WHERE `+f.String()+`
 		ORDER BY CASE x.kind WHEN 'question' THEN 0 ELSE 1 END, x.created_at, i.rank, i.id, x.id`, f.args...); err != nil {
@@ -647,13 +794,16 @@ func (s *Service) OwnerWaitingQuestions(ctx context.Context, a Actor, workspaceI
 	}
 	ids := make([]string, 0, len(held)+len(loose))
 	keyOf := make(map[string]string, len(held)+len(loose))
+	projectOf := make(map[string]string, len(held)+len(loose))
 	for _, h := range held {
 		ids = append(ids, h.ID)
 		keyOf[h.ID] = h.Key
+		projectOf[h.ID] = h.ProjectID
 	}
 	for _, l := range loose {
 		ids = append(ids, l.ID)
 		keyOf[l.ID] = deref(l.IssueKey)
+		projectOf[l.ID] = l.ProjectID
 	}
 	if len(ids) == 0 {
 		return nil, nil, nil
@@ -673,7 +823,7 @@ func (s *Service) OwnerWaitingQuestions(ctx context.Context, a Actor, workspaceI
 			Text:          x.Body,
 			Key:           keyOf[x.ID],
 			TaskID:        deref(x.IssueID),
-			ProjectID:     deref(x.ProjectID),
+			ProjectID:     firstNonEmpty(projectOf[x.ID], deref(x.ProjectID)),
 			Holds:         x.Holds,
 			WaitsForAsker: x.WaitsForAsker,
 		})

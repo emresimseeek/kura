@@ -218,6 +218,7 @@ export const settings: Translation<typeof english> = {
   "keys.revokeItem": "İptal et: {name}",
   "keys.revokeTitle": "{name} iptal edilsin mi?",
   "keys.revokeHint": "Bu key'i kullanan programlar çalışmayı bırakır.",
+  "keys.revokeRecent": "Çalışan session'lar yeniden başlatılana kadar Kura erişimini kaybeder.",
   "calendar.hint":
     "Takvim uygulamanın bitiş tarihleri için abone olabileceği özel bir adres. Oluşturulduğunda yalnızca bir kez gösterilir.",
   "calendar.scope": "Neyi listeler",
@@ -296,8 +297,11 @@ export const settings: Translation<typeof english> = {
   "programs.renameComputer": "Bilgisayarı yeniden adlandır",
   "programs.computerName": "Bilgisayar adı",
   "programs.rightsAndProjects": "Yetki ve projeler",
+  "programs.kind.key": "API key",
+  "programs.kind.browser": "Tarayıcı girişi",
   "programs.disconnect": "Bağlantıyı kes",
   "programs.disconnectTitle": "{name} bağlantısı kesilsin mi?",
+  "programs.disconnectKeyTitle": "{name} ({kind}) bağlantısı kesilsin mi?",
   "programs.disconnectHint": "{name} üzerindeki programın Kura erişimi sona erer.",
   "programs.runnerKeys": "Runner agent key'leri",
   "programs.runnerKeysHint": "Runner agent'lar job başına key almadan önceden kalan eski key'ler.",
@@ -773,9 +777,21 @@ export const settings: Translation<typeof english> = {
   "connect.copyUrl": "Server adresini kopyala",
   "connect.stepWake": "Boştaki session'ı uyandır (opsiyonel)",
   "connect.wakeNone": "Bu program bekleyen soru ve cevapları bir sonraki çağrısında öğrenir.",
+  "connect.apiKeyRemoveHint":
+    "Bu program şu anda bir API key kullanıyor. Önce eski girdiyi kaldır:",
+  "connect.apiKeyAddHint": "Sonra yeniden ekleyip giriş yap:",
+  "connect.apiKeyReplaceAntigravity":
+    "Bu program şu anda bir API key kullanıyor. Aşağıdaki dosyadaki mevcut kura girdisini değiştir ve varsa Authorization başlığını kaldır.",
+  "connect.apiKeyReplaceOpencode":
+    "Bu program şu anda bir API key kullanıyor. Aşağıdaki dosyadaki mevcut kura girdisini değiştir; varsa Authorization başlığını ve oauth: false ayarını kaldır.",
+  "connect.apiKeyDisconnectLast":
+    "3. adım “Bağlandı” gösterdikten sonra en son eski API key'in bağlantısını kes.",
   "connect.wakeConnectFirst":
     "Önce yukarıdan programı bağla, sonra burada onun için bir wake key oluştur.",
+  "connect.wakeApiKeyOnly":
+    "{program} şu anda bir API key kullanıyor. Wake key için tarayıcıda giriş yapmak gerekir; önce yukarıdaki 2. adımı izle.",
   "connect.wakeConnection": "Bağlantı",
+  "connect.wakeConnectionOption": "{name} · {date}",
   "connect.wakeCreate": "Wake key oluştur",
   "connect.wakeReplace": "Wake key yenile",
   "connect.wakeRemove": "Kaldır",
@@ -791,4 +807,8 @@ export const settings: Translation<typeof english> = {
   "connect.hookOpencodeNote":
     "Seni bekleyen bir soru ya da cevap olduğunda boştaki session'a haber veren bir local plugin kurar (canlı henüz denenmedi).",
   "connect.hookWindowsBashNote": "Windows'ta bu komutu Git Bash içinde çalıştır.",
+  "connect.wakeRepoHintBefore":
+    "Repository'si olmayan ya da hiçbir projenin listelemediği bir repository'deki klasör uyandırılmaz; adresi",
+  "connect.wakeRepoHintLink": "Proje ayarları → Kod",
+  "connect.wakeRepoHintAfter": " bölümünden ekle.",
 };

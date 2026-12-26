@@ -81,7 +81,7 @@ func (e *env) fill() {
 
 	now := store.Now()
 	account, repo, link, gitIssue, change, run := store.NewID(), store.NewID(), store.NewID(), store.NewID(), store.NewID(), store.NewID()
-	runner, job := store.NewID(), store.NewID()
+	runner, job, gitAction := store.NewID(), store.NewID(), store.NewID()
 	oauthKey := store.NewID()
 	e.sql(`INSERT INTO api_keys (id, user_id, kind, name, prefix, key_hash, scopes, limited, own_names, created_at) VALUES (?, ?, 'browser', 'Mac', 'oauth', 'oauth-no-key-hash', 'read,write', FALSE, FALSE, ?)`, oauthKey, bot.UserID, now)
 	teamRoot, teamChild, talk, brainCore, brainNote := store.NewID(), store.NewID(), store.NewID(), store.NewID(), store.NewID()
@@ -115,6 +115,7 @@ func (e *env) fill() {
 		{"git_repos", "id, workspace_id, account_id, external_id, name, default_branch, next_read_at, created_at", []any{repo, e.ws.ID, account, 2, "nova-works/rocket", "main", now, now}},
 		{"git_repo_names", "workspace_id, name, repo_id", []any{e.ws.ID, "nova-works/old", repo}},
 		{"project_repos", "id, project_id, repo_id, enabled_at, merged_status_id, created_at", []any{link, e.p.ID, repo, now, "deleted", now}},
+		{"project_repo_addresses", "id, project_id, address, created_by, created_at", []any{store.NewID(), e.p.ID, "gitlab.example.com/nova-works/rocket", e.owner.UserID, now}},
 		{"git_people", "repo_id, external_id, login, writes, checked_at", []any{repo, 5, "ada", true, now}},
 		{"git_issues", "id, project_repo_id, external_id, number, url, place, issue_id, title, body, author, outside, state, changed_at, created_at", []any{gitIssue, link, 6, 7, "https://github.com/nova-works/rocket/issues/7", "taken", first.ID, odd, odd, "ada", false, "open", now, now}},
 		{"git_comments", "id, git_issue_id, external_id, url, place, waiting_body, author, outside, changed_at, created_at", []any{store.NewID(), gitIssue, 8, "https://github.com/nova-works/rocket/issues/7#issuecomment-8", "waiting", odd, "visitor", true, now, now}},
@@ -152,7 +153,8 @@ func (e *env) fill() {
 		{"project_env", "project_id, name, value, updated_by, updated_at", []any{e.p.ID, "APP_ENV", "test", e.owner.UserID, now}},
 		{"project_leak_allows", "id, project_id, pattern, created_by, created_at", []any{store.NewID(), e.p.ID, "testdata/fake_key.txt", e.owner.UserID, now}},
 		{"runner_worktree_actions", "id, runner_id, issue_key, branch, commits, action, state, detail, requested_by, created_at, updated_at", []any{store.NewID(), runner, first.Key, "kura/NOVA-1", 2, "push", "queued", "", e.owner.UserID, now, now}},
-		{"runner_git_actions", "id, runner_id, repo_id, project_id, issue_id, agent_id, pr_number, kind, branch, target_branch, expected_head, target_sha, state, not_before, created_at, updated_at", []any{store.NewID(), runner, repo, e.p.ID, first.ID, bot.UserID, 4, "follow", "kura/NOVA-1", "main", "abc1234", "def5678", "queued", now, now, now}},
+		{"runner_git_actions", "id, runner_id, repo_id, project_id, issue_id, agent_id, pr_number, kind, branch, target_branch, expected_head, target_sha, state, not_before, created_at, updated_at", []any{gitAction, runner, repo, e.p.ID, first.ID, bot.UserID, 4, "follow", "kura/NOVA-1", "main", "abc1234", "def5678", "queued", now, now, now}},
+		{"runner_git_action_holds", "action_id, held_at", []any{gitAction, now}},
 		{"work_paths", "id, project_id, repo_id, source_kind, source_id, path, updated_at", []any{store.NewID(), e.p.ID, repo, "job", job, "internal/service/backup.go", now}},
 		{"work_path_notices", "project_id, later_job_id, other_job_id, paths_hash, created_at", []any{e.p.ID, job, job, "hash-1", now}},
 		{"runner_model_limits", "runner_id, program, model, limit_until, limit_hits, limit_detail, updated_at", []any{runner, "codex", "gpt-5", now + 60_000, 1, "rate limit", now}},
@@ -164,6 +166,7 @@ func (e *env) fill() {
 		{"mailbox_items", "user_id, item, session, held_until, woken_at", []any{e.owner.UserID, questionRow + ":1", "sess-1", now + 60_000, now}},
 		{"wake_keys", "id, connection_id, prefix, key_hash, last_used_at, created_at", []any{store.NewID(), oauthKey, "kura_wk_ab", "wake-hash", now, now}},
 		{"wake_sessions", "connection_id, session_id, repo, last_active_at", []any{oauthKey, "sess-1", "nova-works/rocket", now}},
+		{"file_tickets", "token_hash, kind, key_id, expires_at, file_id, workspace_id, project_id", []any{"file-ticket-hash", ticketDownload, oauthKey, now + 60_000, "file-1", e.ws.ID, e.p.ID}},
 		{"agent_conversations", "issue_id, agent_a, agent_b, project_id, last_comment_id, last_from_id, last_to_id, last_at, waits_since", []any{first.ID, convA, convB, e.p.ID, question.ID, bot.UserID, "0tool", now, now}},
 	} {
 		if x.table == "team_nodes" || x.table == "brain_pages" || e.count(`SELECT COUNT(*) FROM `+x.table) == 0 {
@@ -311,7 +314,7 @@ func TestBackupAndRestore(t *testing.T) {
 						t.Fatal(err)
 					}
 					got := tables(t, db)
-					for _, name := range []string{"jobs", "sessions", "oauth_codes", "oauth_tokens", "password_resets", "email_verifications", "notification_mails", "runner_codes", "wake_sessions"} {
+					for _, name := range []string{"jobs", "sessions", "oauth_codes", "oauth_tokens", "password_resets", "email_verifications", "notification_mails", "runner_codes", "wake_sessions", "file_tickets"} {
 						if len(got[name]) != 1 {
 							t.Errorf("%d rows of %s came back", len(got[name])-1, name)
 						}

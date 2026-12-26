@@ -381,6 +381,10 @@ func TestFirstProgram(t *testing.T) {
 			for said, n := range test.calls {
 				e.worked(agent, said, "", n)
 			}
+			// Reads and refused calls do not count, however many there are.
+			e.sql(`INSERT INTO api_key_calls (id, api_key_id, via, action, writes, status, client, created_at) VALUES
+				(?, ?, 'mcp', 'whoami', FALSE, 'ok', 'opencode 1.0', ?), (?, ?, 'mcp', 'update_task', TRUE, 'forbidden', 'opencode 1.0', ?)`,
+				store.NewID(), agent.KeyID, store.Now(), store.NewID(), agent.KeyID, store.Now())
 			// Old ones do not count.
 			e.sql(`INSERT INTO api_key_calls (id, api_key_id, via, action, status, client, created_at) VALUES (?, ?, 'mcp', 'whoami', 'ok', 'ancient', 1)`, store.IDAt(1), agent.KeyID)
 			for range 2 {

@@ -532,6 +532,7 @@ func (t *toolset) discussion() {
 				Actor         string `json:"actor,omitempty"`
 				Title         string `json:"title"`
 				Key           string `json:"key,omitempty"`
+				ProjectID     string `json:"project_id,omitempty"`
 				TaskID        string `json:"task_id,omitempty"`
 				PageID        string `json:"page_id,omitempty"`
 				QuestionID    string `json:"question_id,omitempty"`
@@ -546,8 +547,12 @@ func (t *toolset) discussion() {
 			out := []item{}
 			var unreadIDs []string
 			for _, n := range list.Items {
+				projectID := n.CurrentProjectID
+				if projectID == "" {
+					projectID = deref(n.Event.ProjectID)
+				}
 				v := item{ID: n.ID, At: at(n.CreatedAt), Kind: n.Event.Kind, Field: n.Event.Field, Title: n.Title, Key: n.Key,
-					TaskID: deref(n.Event.IssueID), PageID: deref(n.Event.PageID),
+					ProjectID: projectID, TaskID: deref(n.Event.IssueID), PageID: deref(n.Event.PageID),
 					QuestionID: deref(n.QuestionID), QuestionState: deref(n.QuestionState), Text: deref(n.QuestionBody),
 					ClosedReason: deref(n.ClosedReason), Approved: n.Approved, ReadAt: atPtr(n.ReadAt)}
 				if n.Actor != nil {
@@ -674,8 +679,23 @@ func (t *toolset) discussion() {
 					confirmationView(people, h.Confirmed), replacementView(h.ReplacedBy), marked(h.Passage)})
 			}
 			res := map[string]any{"results": out, "total": list.Total}
-			if cut := offsetCut("results", offset, len(out), list.Total); cut != "" {
-				res["cut"] = cut + " (or pass a higher limit up to 200, or narrow query, project or kind)"
+			if list.TotalMore {
+				res["total"] = list.TotalText()
+			}
+			if list.HasMore {
+				var cut string
+				if list.TotalMore {
+					if offset == 0 {
+						cut = fmt.Sprintf("%d of %s results. Call again with offset %d for the rest", len(out), list.TotalText(), offset+len(out))
+					} else {
+						cut = fmt.Sprintf("%d of %s results (from %d). Call again with offset %d for the rest", len(out), list.TotalText(), offset, offset+len(out))
+					}
+				} else {
+					cut = offsetCut("results", offset, len(out), list.Total)
+				}
+				if cut != "" {
+					res["cut"] = cut + " (or pass a higher limit up to 200, or narrow query, project or kind)"
+				}
 			}
 			return res, nil
 		})
