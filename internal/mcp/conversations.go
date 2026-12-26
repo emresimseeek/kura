@@ -31,29 +31,35 @@ func (t *toolset) conversations() {
 	}
 	add(t, "list_conversations", reads, "List questions, plans and agent messages (you: waiting for your owner).",
 		func(ctx context.Context, c *call, in inArgs) (any, error) {
-			ws, err := c.workspace(ctx, in.Workspace)
-			if err != nil {
-				return nil, err
-			}
-			var q service.ConversationQuery
+			var (
+				wsID string
+				q    service.ConversationQuery
+			)
 			q.Tab = in.Tab
 			q.Before = in.Before
 			q.Limit = in.Limit
 			if in.Project != "" {
-				p, err := c.projectMeta(ctx, in.Project, ws.ID)
+				p, err := c.projectMeta(ctx, in.Project, in.Workspace)
 				if err != nil {
 					return nil, err
 				}
+				wsID = p.WorkspaceID
 				q.ProjectID = p.ID
+			} else {
+				ws, err := c.workspace(ctx, in.Workspace)
+				if err != nil {
+					return nil, err
+				}
+				wsID = ws.ID
 			}
 			if in.With != "" {
-				u, err := c.person(ctx, ws.ID, in.With)
+				u, err := c.person(ctx, wsID, in.With)
 				if err != nil {
 					return nil, err
 				}
 				q.With = u
 			}
-			res, err := c.s.Conversations(ctx, c.a, ws.ID, q)
+			res, err := c.s.Conversations(ctx, c.a, wsID, q)
 			if err != nil {
 				return nil, err
 			}
@@ -61,7 +67,7 @@ func (t *toolset) conversations() {
 			for _, it := range res.Items {
 				pids = append(pids, deref(it.FromID), deref(it.ToID))
 			}
-			people, err := c.peopleFor(ctx, ws.ID, pids...)
+			people, err := c.peopleFor(ctx, wsID, pids...)
 			if err != nil {
 				return nil, err
 			}

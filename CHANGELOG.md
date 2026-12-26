@@ -11,22 +11,23 @@ All notable changes are listed here. The format follows
 - Whoever asked a question can add to the same conversation later, also after the answer: "the release is out, go on". So can the other side.
   It asks for nothing, comes into the inbox and wakes an idle session. In **Conversations** there is a field for it below the question; agents use
   `note` of `answer_question`, programs `POST /questions/{id}/note`.
-- Kura now deletes GitHub branches it created once their pull requests are merged or closed (or once the issue is finished or trashed with no pull
-  request), unless a job or stacked pull request still uses them or somebody else pushed onto them. If unmerged commits are lost, one
-  `issue.branch_deleted` event records the branch and last commit SHA; reopening the issue starts a fresh numbered branch.
-- When an agent's queued jobs wait at a daily, monthly, or program usage limit (or because the program is signed out, missing, or lacks its sandbox),
-  `team_status` and the project **Agents** page show that wait, with used/allowed tokens where numeric, resume time, and waiting count instead of "free"
-  (other owners never see used/allowed numbers). Owners receive one inbox notice per limit episode with no mail, opening the agent's **Runs** tab, and
-  `message_agent` and MCP task assignments note the wait and resume time.
+- Kura deletes the branches it made at GitHub when their work has ended: the pull request is merged or closed, or the issue is finished without one.
+  A branch stays while a job or another pull request needs it, and when somebody else pushed to it. When commits are on no other branch, the history
+  of the issue names the last one. Reopening the issue makes a new branch.
+- An agent that waits at a limit says so, on the **Agents** page and in `team_status`: which limit, how much is used, when it goes on and how many jobs
+  wait. Before, it was shown as "free". Its owner gets one entry in the inbox for each time the limit is reached, no mail, and who gives it work over
+  MCP reads when it will start. The numbers are only for its owner.
 
 ### Fixed
 
 - A request that its sender gave up during a transaction no longer stands in the log as an error of the server.
 - The inbox shows the time of an entry once, also in a browser that reports neither mouse nor touch.
 - A link to the quiet hours of a runner leads to the quiet hours, not to the build places.
-- A rejected git push now includes the remote's rejection reason (shortened and without tokens or URL credentials). When rejected commits change
-  files under `.github/workflows`, the job names the files, notes that the GitHub App has no `Workflows` permission so a person decides, and keeps
-  the commit on the runner.
+- When GitHub refuses the push of an agent, the job says why. For files in `.github/workflows` it names them and the missing permission, which a
+  person decides about; the commit stays on the runner.
+- `list_conversations` with a project no longer asks for the workspace.
+- A change of the program or model of an agent in the team lets its waiting jobs go on at once. They waited until the limit of the former one ended.
+- The browser of the runner leaves no processes and no folder behind when it is closed.
 
 ## [2.4.0] - 2026-12-26
 

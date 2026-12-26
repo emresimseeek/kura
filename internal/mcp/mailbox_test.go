@@ -129,5 +129,15 @@ func TestListNotificationsNewKindsAndOwnerWaitingMCP(t *testing.T) {
 		if !ok || !strings.Contains(aliceTxt, `"kind":"question.answered"`) || !strings.Contains(aliceTxt, `"question_id":"`+qID) || !strings.Contains(aliceTxt, `"question_state":"answered"`) || !strings.Contains(aliceTxt, `"project_id":"`+w.p.ID+`"`) {
 			t.Fatalf("alice list_notifications missing question.answered metadata: ok=%v %s", ok, aliceTxt)
 		}
+
+		// With two workspaces, list_conversations resolves the workspace from project; without both it still asks.
+		must(w.CreateWorkspace(ctx, w.owner, service.WorkspaceInput{Name: ptr("Ops"), Slug: ptr("ops")}))(t)
+		cOwner := connect(t, w.Service, w.owner, service.APIKeyInput{Scopes: []string{"read", "write"}})
+		if txt, ok := cOwner.call("list_conversations", map[string]any{"project": "NOVA", "tab": "finished"}); !ok || !strings.Contains(unescape(txt), qID) {
+			t.Fatalf("list_conversations with project only failed: ok=%v %s", ok, txt)
+		}
+		if txt, ok := cOwner.call("list_conversations", map[string]any{}); ok || !strings.Contains(txt, "Say which workspace") {
+			t.Fatalf("list_conversations without workspace or project should refuse: ok=%v %s", ok, txt)
+		}
 	})
 }
