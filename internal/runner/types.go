@@ -131,6 +131,7 @@ type GitActionResult struct {
 // PollRequest is sent to POST /api/v1/runner/poll.
 type PollRequest struct {
 	Instance          string                    `json:"instance"`
+	Finishing         *bool                     `json:"finishing,omitempty"`
 	Version           string                    `json:"version"`
 	RestartDue        bool                      `json:"restart_due,omitempty"`
 	RestartVersion    string                    `json:"restart_version,omitempty"`
@@ -178,6 +179,7 @@ type PollResponse struct {
 	GitActions      []GitAction         `json:"git_actions,omitempty"`
 	CheckPrograms   bool                `json:"check_programs,omitempty"`
 	CheckRequestID  string              `json:"check_request_id,omitempty"`
+	Finishing       bool                `json:"finishing,omitempty"`
 	Disk            *DiskSettings       `json:"disk,omitempty"`
 }
 
