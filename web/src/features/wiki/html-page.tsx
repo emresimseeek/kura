@@ -24,6 +24,7 @@ import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { t } from "@/i18n";
 import { creditName } from "@/lib/credit";
 import { formatBytes } from "@/lib/format";
+import { useDark } from "@/lib/theme";
 import { htmlToText } from "./html-text";
 import { useWiki } from "./space";
 
@@ -159,12 +160,14 @@ interface HtmlPageFrameProps {
 }
 
 /**
- * Shows an uploaded HTML page inside a sandboxed iframe with a neutral light canvas and a quiet
- * header bar that identifies it as user-supplied content. Printing outputs extracted text only.
+ * Shows an uploaded HTML page inside a sandboxed iframe and a quiet header bar that identifies it
+ * as user-supplied content. The frame takes over whether Kura is light or dark, so a page that
+ * knows both follows; the browser puts one that knows only light on white. Printing outputs extracted text only.
  */
 export function HtmlPageFrame({ page, onReplace }: HtmlPageFrameProps) {
   const wiki = useWiki();
   const editor = useFindUser(wiki.workspaceId)(page.updated_by);
+  const dark = useDark();
   const [fullSize, setFullSize] = useState(false);
   const fullUrl = htmlPageUrl(page.id, page.revision);
   const plainText = useMemo(() => htmlToText(page.body), [page.body]);
@@ -179,7 +182,8 @@ export function HtmlPageFrame({ page, onReplace }: HtmlPageFrameProps) {
   );
   const iframe = (className: string) => (
     <iframe
-      key={`${page.id}:${page.revision}`}
+      // Safari tells a page only when it loads whether it stands on a dark ground.
+      key={`${page.id}:${page.revision}:${dark}`}
       src={fullUrl}
       title={page.title}
       sandbox="allow-scripts"
@@ -208,9 +212,7 @@ export function HtmlPageFrame({ page, onReplace }: HtmlPageFrameProps) {
           </div>
         </div>
         {page.body ? (
-          <div className="bg-white [color-scheme:light]">
-            {iframe("block h-[75vh] min-h-[360px] w-full border-0 bg-white [color-scheme:light]")}
-          </div>
+          iframe("block h-[75vh] min-h-[360px] w-full border-0")
         ) : (
           <div className="flex min-h-48 flex-col items-center justify-center gap-3 p-6 text-center text-muted-foreground text-sm">
             <p>{t("wiki.html.empty")}</p>
@@ -261,9 +263,7 @@ export function HtmlPageFrame({ page, onReplace }: HtmlPageFrameProps) {
               </Button>
             </div>
           </div>
-          <div className="min-h-0 flex-1 bg-white [color-scheme:light]">
-            {fullSize && iframe("block h-full w-full border-0 bg-white [color-scheme:light]")}
-          </div>
+          <div className="min-h-0 flex-1">{fullSize && iframe("block h-full w-full border-0")}</div>
         </DialogContent>
       </Dialog>
       <div className="hidden whitespace-pre-wrap break-words text-sm print:block">{plainText}</div>

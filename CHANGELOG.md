@@ -9,6 +9,7 @@ number rises with every release, also for new features, and after 9 the middle o
 
 ### Fixed
 
+- An HTML page in the wiki follows the light or dark look of Kura when it knows both. Until now it was always shown light.
 - `deploy/changeover.sh` and `deploy/autoupdate.sh` use your `compose.override.yaml`, work with a database that runs elsewhere, change only the address
   in the Caddy file instead of writing it anew, and keep `COMPOSE_PROFILES` in `.env` up to date.
 - A server that stops no longer waits 15 seconds for connected programs that listen for changes, and then ends with an error.
