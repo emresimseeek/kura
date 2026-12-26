@@ -28,6 +28,7 @@ import {
   ScrollArea,
   Section,
   Toolbar,
+  ViewLine,
 } from "@/components/layout";
 import { Logo } from "@/components/logo";
 import { SearchField } from "@/components/search-field";
@@ -384,6 +385,13 @@ export function SearchScreenSkeleton() {
         <ChoiceSkeleton>{kind ? undefined : t("planning.search.allKinds")}</ChoiceSkeleton>
         <ChoiceSkeleton>{project ? undefined : t("planning.search.allProjects")}</ChoiceSkeleton>
       </Toolbar>
+      {q && (
+        <ViewLine>
+          <Waiting>
+            <Line small width={88} />
+          </Waiting>
+        </ViewLine>
+      )}
       <ScrollArea tabIndex={-1} className="pb-(--gutter)">
         {q ? <ResultsSkeleton /> : <SearchStart />}
       </ScrollArea>

@@ -18,6 +18,7 @@ All notable changes are listed here. The format follows
 
 - Known MCP programs now receive their own agent name on their first call of a tool that writes or deletes (with a writable key) instead of on read-only calls such as `whoami`. Connection tests and read-only calls work as the agent itself until then, and programs that already have a name keep signing with it on reads too.
 - Search now returns each issue or page once (folding matching comments in with the winning comment's passage; `kind=comment` keeps at most one comment per issue or page), orders key/number hits first, then title matches (all words before some, then text-only), open before finished issues, newer first, and replaced pages last, bounds large queries (>5,000 matches) to the newest 200 readable matches plus up to 200 title matches so old titled items are not lost, and caps totals at `1000` / `1000+` (`X-Total-Count` header on REST, `total` on MCP, with `cut` shown only when another page exists).
+- The command palette now searches 80 ms after the last key instead of 200 ms and cancels superseded requests, and the search page displays the matching count (including `1000+`) above the list with a hint to add another word when fewer results are shown than matched.
 
 ### Fixed
 

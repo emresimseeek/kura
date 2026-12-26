@@ -53,12 +53,12 @@ export function setUnauthenticatedHandler(handler: () => void) {
   onUnauthenticated = handler;
 }
 
-async function request<T>(
+async function requestWithHeaders<T>(
   method: string,
   path: string,
   init: RequestInit = {},
   part?: Change,
-): Promise<T> {
+): Promise<{ data: T; headers: Headers }> {
   const change = method === "GET" ? null : trackChange(path, part);
   let response: Response;
   let text: string;
@@ -80,7 +80,7 @@ async function request<T>(
     const code = response.status === 413 ? "too_large" : "bad_response";
     throw new ApiError(response.status, code, response.statusText);
   }
-  if (response.ok) return body as T;
+  if (response.ok) return { data: body as T, headers: response.headers };
 
   const problem = (body ?? {}) as {
     code?: ErrorCode;
@@ -95,6 +95,15 @@ async function request<T>(
   );
   if (error.code === "unauthenticated") onUnauthenticated();
   throw error;
+}
+
+async function request<T>(
+  method: string,
+  path: string,
+  init: RequestInit = {},
+  part?: Change,
+): Promise<T> {
+  return (await requestWithHeaders<T>(method, path, init, part)).data;
 }
 
 function send<T>(method: string, path: string, body?: unknown, change?: Change): Promise<T> {
@@ -112,6 +121,8 @@ function send<T>(method: string, path: string, body?: unknown, change?: Change):
 export const api = {
   get: <T>(path: string, query?: object, signal?: AbortSignal) =>
     request<T>("GET", withQuery(path, query), { signal }),
+  getWithHeaders: <T>(path: string, query?: object, signal?: AbortSignal) =>
+    requestWithHeaders<T>("GET", withQuery(path, query), { signal }),
   post: <T = void>(path: string, body?: unknown, change?: Change) =>
     send<T>("POST", path, body, change),
   patch: <T = void>(path: string, body: unknown, change?: Change) =>
