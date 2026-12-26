@@ -164,8 +164,7 @@ func TestReplacedRunnerFinishesJobWithFollowUpBuildCommitPushPR(t *testing.T) {
 	t.Setenv("KURA_RUNNER_FINISH_MINUTES", "")
 	fs := newFakeServer(t, "kura_runner_fin")
 	cloneURL := startLocalGitRemote(t, fs.gitToken, "acme/fin")
-	dir := t.TempDir()
-	shortJobDir := filepath.Dir(shortRunnerSock(t))
+	dir := filepath.Join(filepath.Dir(shortRunnerSock(t)), "r")
 
 	var buildRan atomic.Bool
 	workerSock := startFakeBuildWorker(t, func(req buildproto.WorkerMsg) (int, string) {
@@ -178,7 +177,6 @@ func TestReplacedRunnerFinishesJobWithFollowUpBuildCommitPushPR(t *testing.T) {
 	proceedBuild := make(chan struct{})
 	workDone := make(chan struct{})
 	var workDir string
-	var rRef atomic.Pointer[Runner]
 	var progStarts atomic.Int32
 	var receivedInput atomic.Bool
 	sess := newFakeSession("sess-fin-1")
@@ -191,27 +189,35 @@ func TestReplacedRunnerFinishesJobWithFollowUpBuildCommitPushPR(t *testing.T) {
 			workDir = spec.Dir
 			close(started)
 			go func() {
+				defer close(workDone)
 				<-proceedBuild
-				r := rRef.Load()
-				wtKey := r.resolveWorktreeKey(Job{
-					Issue: JobIssue{ID: "iss-1", Key: "KUR-1"},
-					Repo:  &JobRepo{Name: "acme/fin", Branch: "kura/kur-1"},
-				}, false)
-				reg, err := r.builds.registerJob(ctx, Job{
-					ID:      "job-1",
-					Issue:   JobIssue{ID: "iss-1", Key: "KUR-1"},
-					Project: JobProject{ID: "proj-1", Key: "KUR", Build: true, BuildMinutes: 5},
-					Repo:    &JobRepo{Name: "acme/fin", Branch: "kura/kur-1"},
-				}, wtKey, shortJobDir, nil)
-				if err != nil {
-					t.Errorf("registerJob while finishing: %v", err)
+				// Use the real per-job build socket registered by job.go instead of
+				// calling registerJob a second time (which deadlocks on copyLock).
+				if spec.BuildMCP == nil {
+					t.Errorf("expected spec.BuildMCP configured for job")
 					close(sess.events)
 					return
 				}
-				res := r.builds.runBuildForJob(reg, "go test ./...", 5, 30)
-				r.builds.unregisterJob(reg)
-				if !res.OK || res.ExitCode == nil || *res.ExitCode != 0 {
-					t.Errorf("build while finishing failed: %+v", res)
+				conn, err := net.Dial("unix", spec.BuildMCP.Env["KURA_BUILD_JOB_SOCKET"])
+				if err != nil {
+					t.Errorf("dial job build socket: %v", err)
+					close(sess.events)
+					return
+				}
+				err = buildproto.WriteFrame(conn, buildproto.JobRPCRequest{
+					Token:          spec.BuildMCP.Env["KURA_BUILD_JOB_TOKEN"],
+					Method:         "run_build",
+					Command:        "go test ./...",
+					TimeoutMinutes: 5,
+					WaitSeconds:    30,
+				})
+				var res buildproto.JobRPCResponse
+				if err == nil {
+					err = buildproto.ReadFrame(conn, &res)
+				}
+				_ = conn.Close()
+				if err != nil || !res.OK || res.ExitCode == nil || *res.ExitCode != 0 {
+					t.Errorf("build while finishing failed: err=%v res=%+v", err, res)
 				}
 				if err := os.WriteFile(filepath.Join(workDir, "feature.txt"), []byte("done while finishing\n"), 0o600); err != nil {
 					t.Errorf("write file: %v", err)
@@ -220,22 +226,21 @@ func TestReplacedRunnerFinishesJobWithFollowUpBuildCommitPushPR(t *testing.T) {
 				sess.events <- program.Event{Kind: program.Text, Title: "Answer", Body: "Finished work.\n\nCommit: feat: finish job after replace\nPR-Title: feat: finish job after replace\nPR-Body:\nCompleted during finishing.\nEnd-PR\n"}
 				sess.events <- program.Event{Kind: program.Turn, Title: "turn done"}
 				close(sess.events)
-				close(workDone)
 			}()
 			return sess, nil
 		},
 	}
 
-	var polls atomic.Int32
+	var stage atomic.Int32 // 0=hand job-1, 1=enter finishing, 2=send follow-up, 3=hold until wakePoll/empty
 	var seenFinishingPoll atomic.Bool
 	var seenFinalEmpty atomic.Bool
 	fs.pollHook = func(w http.ResponseWriter, r *http.Request, req PollRequest) bool {
-		n := polls.Add(1)
-		switch n {
-		case 1:
+		switch stage.Load() {
+		case 0:
 			if req.Finishing == nil || *req.Finishing {
 				t.Errorf("poll 1: expected finishing=false, got %v", req.Finishing)
 			}
+			stage.Store(1)
 			_ = json.NewEncoder(w).Encode(PollResponse{
 				MaxJobs: 2,
 				Jobs: []Job{{
@@ -249,7 +254,7 @@ func TestReplacedRunnerFinishesJobWithFollowUpBuildCommitPushPR(t *testing.T) {
 				}},
 			})
 			return true
-		case 2:
+		case 1:
 			select {
 			case <-started:
 			case <-r.Context().Done():
@@ -257,6 +262,7 @@ func TestReplacedRunnerFinishesJobWithFollowUpBuildCommitPushPR(t *testing.T) {
 			}
 			// Simulate replacement by a new runner: server puts us into finishing mode
 			// and also attach bogus new work to verify the runner ignores it.
+			stage.Store(2)
 			_ = json.NewEncoder(w).Encode(PollResponse{
 				MaxJobs:   2,
 				Finishing: true,
@@ -272,17 +278,18 @@ func TestReplacedRunnerFinishesJobWithFollowUpBuildCommitPushPR(t *testing.T) {
 				Disk:            &DiskSettings{CleanNow: true, CleanRequestID: "cln-1"},
 			})
 			return true
-		case 3:
+		case 2:
 			seenFinishingPoll.Store(true)
 			if req.Finishing == nil || !*req.Finishing {
-				t.Errorf("poll 3: expected finishing=true, got %v", req.Finishing)
+				t.Errorf("follow-up poll: expected finishing=true, got %v", req.Finishing)
 			}
 			if req.Free != 0 {
-				t.Errorf("poll 3: expected free=0 while finishing, got %d", req.Free)
+				t.Errorf("follow-up poll: expected free=0 while finishing, got %d", req.Free)
 			}
 			if len(req.Running) != 1 || req.Running[0].Job != "job-1" {
-				t.Errorf("poll 3: expected running=[job-1], got %+v", req.Running)
+				t.Errorf("follow-up poll: expected running=[job-1], got %+v", req.Running)
 			}
+			stage.Store(3)
 			close(followUpSent)
 			_ = json.NewEncoder(w).Encode(PollResponse{
 				MaxJobs:   2,
@@ -295,21 +302,18 @@ func TestReplacedRunnerFinishesJobWithFollowUpBuildCommitPushPR(t *testing.T) {
 			return true
 		default:
 			if req.Finishing == nil || !*req.Finishing {
-				t.Errorf("poll %d: expected finishing=true, got %v", n, req.Finishing)
+				t.Errorf("finishing poll: expected finishing=true, got %v", req.Finishing)
 			}
 			if req.Free != 0 {
-				t.Errorf("poll %d: expected free=0, got %d", n, req.Free)
+				t.Errorf("finishing poll: expected free=0, got %d", req.Free)
 			}
 			if len(req.Running) == 0 {
 				seenFinalEmpty.Store(true)
 				_ = json.NewEncoder(w).Encode(PollResponse{MaxJobs: 2, Finishing: true})
 				return true
 			}
-			select {
-			case <-r.Context().Done():
-			case <-workDone:
-				_ = json.NewEncoder(w).Encode(PollResponse{MaxJobs: 2, Finishing: true})
-			}
+			// Hold the poll like the real server until wakePoll cancels it after /end.
+			<-r.Context().Done()
 			return true
 		}
 	}
@@ -319,35 +323,28 @@ func TestReplacedRunnerFinishesJobWithFollowUpBuildCommitPushPR(t *testing.T) {
 		Config:         Config{ServerURL: fs.srv.URL, Token: "kura_runner_fin", Name: "fin", BuildSocket: workerSock, FinishMinutes: intPtrVal(60)},
 		Programs:       map[string]program.Program{program.Codex: prog},
 		StepFlushDelay: time.Millisecond,
-		Sleep:          func(context.Context, time.Duration) error { return nil },
+		Sleep:          defaultSleep,
 		Jitter:         func(d time.Duration) time.Duration { return d },
 		Log:            slog.New(slog.DiscardHandler),
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	rRef.Store(r)
-	steadyPolls(r)
+	if !r.builds.checkHealth(t.Context()) {
+		t.Fatal("expected fake build worker healthy before starting runner")
+	}
 
 	done := make(chan error, 1)
 	go func() {
 		done <- r.Run(context.Background())
 	}()
 
-	select {
-	case <-followUpSent:
-	case <-time.After(10 * time.Second):
-		t.Fatal("timed out waiting for finishing poll with follow-up input")
-	}
+	<-followUpSent
 
 	// Wait until the follow-up message is delivered and acknowledged in the same running session.
-	select {
-	case ack := <-fs.ackCh:
-		if len(ack.Delivered) != 1 || ack.Delivered[0] != "in-1" {
-			t.Fatalf("unexpected ack: %+v", ack)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("timed out waiting for follow-up input ack")
+	ack := <-fs.ackCh
+	if len(ack.Delivered) != 1 || ack.Delivered[0] != "in-1" {
+		t.Fatalf("unexpected ack: %+v", ack)
 	}
 	sess.mu.Lock()
 	for _, m := range sess.sent {
@@ -361,14 +358,10 @@ func TestReplacedRunnerFinishesJobWithFollowUpBuildCommitPushPR(t *testing.T) {
 	}
 	close(proceedBuild)
 
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatalf("expected clean exit nil after finishing, got %v", err)
-		}
-	case <-time.After(15 * time.Second):
-		t.Fatal("timed out waiting for finishing runner to exit")
+	if err := <-done; err != nil {
+		t.Fatalf("expected clean exit nil after finishing, got %v", err)
 	}
+	<-workDone
 
 	if progStarts.Load() != 1 {
 		t.Fatalf("expected exactly 1 job started in same session, got %d", progStarts.Load())
@@ -422,17 +415,26 @@ func TestTwoRunnerProcessesReplacedFinishesWhileNewStartsNext(t *testing.T) {
 	releaseJob1 := make(chan struct{})
 	oldEndedCh := make(chan struct{})
 	newEndedCh := make(chan struct{})
+	oldReplacedCh := make(chan struct{})
+	var oldReplacedOnce sync.Once
+	var seenOldFinalEmpty atomic.Bool
 	var ends []string
 	var startCount sync.Map
+	jobRunner := make(map[string]string)
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/v1/runner/poll", func(w http.ResponseWriter, r *http.Request) {
 		var req PollRequest
 		_ = json.NewDecoder(r.Body).Decode(&req)
 		mu.Lock()
-		isDrain := false
 		if drainInst != "" && req.Instance == drainInst {
-			isDrain = true
+			// Tell the old runner immediately on its first poll after replacement,
+			// matching the real server.
+			if req.Finishing == nil || !*req.Finishing {
+				mu.Unlock()
+				_ = json.NewEncoder(w).Encode(PollResponse{MaxJobs: 2, Finishing: true})
+				return
+			}
 			if len(req.Running) == 0 {
 				hasMine := false
 				for _, j := range jobs {
@@ -442,13 +444,15 @@ func TestTwoRunnerProcessesReplacedFinishesWhileNewStartsNext(t *testing.T) {
 				}
 				if !hasMine {
 					drainInst = ""
+					seenOldFinalEmpty.Store(true)
 					mu.Unlock()
 					_ = json.NewEncoder(w).Encode(PollResponse{MaxJobs: 2, Finishing: true})
 					return
 				}
 			}
 			mu.Unlock()
-			_ = json.NewEncoder(w).Encode(PollResponse{MaxJobs: 2, Finishing: true})
+			// Hold the poll like the real server until wakePoll cancels it after /end.
+			<-r.Context().Done()
 			return
 		}
 		if activeInst != "" && activeInst != req.Instance {
@@ -460,27 +464,53 @@ func TestTwoRunnerProcessesReplacedFinishesWhileNewStartsNext(t *testing.T) {
 			}
 			if oldHasJob {
 				drainInst = activeInst
+				oldReplacedOnce.Do(func() { close(oldReplacedCh) })
 			}
 		}
 		activeInst = req.Instance
 		var hand []Job
 		if req.Free > 0 {
-			for _, id := range []string{"job-old", "job-new"} {
-				if j := jobs[id]; j.state == "queued" {
-					j.state = "running"
-					j.owner = req.Instance
-					hand = append(hand, Job{
-						ID: id, Attempt: 1, Key: "k-" + id, MCPURL: "http://" + r.Host + "/mcp",
-						Issue:   JobIssue{ID: "iss-" + id, Key: "KUR-" + id, Title: id},
-						Program: program.Codex,
-						Prompt:  "work " + id,
-					})
-					break
-				}
+			switch {
+			case drainInst == "" && jobs["job-old"].state == "queued":
+				j := jobs["job-old"]
+				j.state = "running"
+				j.owner = req.Instance
+				hand = append(hand, Job{
+					ID: "job-old", Attempt: 1, Key: "k-job-old", MCPURL: "http://" + r.Host + "/mcp",
+					Issue:   JobIssue{ID: "iss-job-old", Key: "KUR-job-old", Title: "job-old"},
+					Program: program.Codex,
+					Prompt:  "work job-old",
+				})
+			case drainInst != "" && req.Instance != drainInst && jobs["job-new"].state == "queued":
+				j := jobs["job-new"]
+				j.state = "running"
+				j.owner = req.Instance
+				hand = append(hand, Job{
+					ID: "job-new", Attempt: 1, Key: "k-job-new", MCPURL: "http://" + r.Host + "/mcp",
+					Issue:   JobIssue{ID: "iss-job-new", Key: "KUR-job-new", Title: "job-new"},
+					Program: program.Codex,
+					Prompt:  "work job-new",
+				})
 			}
 		}
 		mu.Unlock()
-		_ = json.NewEncoder(w).Encode(PollResponse{MaxJobs: 2, Jobs: hand, Finishing: isDrain})
+		if len(hand) > 0 {
+			_ = json.NewEncoder(w).Encode(PollResponse{MaxJobs: 2, Jobs: hand})
+			return
+		}
+		// Hold idle active polls until canceled or until replacement moves rOld to finishing.
+		select {
+		case <-r.Context().Done():
+		case <-oldReplacedCh:
+			mu.Lock()
+			isDrain := drainInst != "" && req.Instance == drainInst
+			mu.Unlock()
+			if isDrain {
+				_ = json.NewEncoder(w).Encode(PollResponse{MaxJobs: 2, Finishing: true})
+				return
+			}
+			<-r.Context().Done()
+		}
 	})
 	mux.HandleFunc("/api/v1/runner/jobs/", func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasSuffix(r.URL.Path, "/end") {
@@ -511,6 +541,9 @@ func TestTwoRunnerProcessesReplacedFinishesWhileNewStartsNext(t *testing.T) {
 			onStart: func(ctx context.Context, spec program.Spec) (*fakeSession, error) {
 				v, _ := startCount.LoadOrStore(spec.Prompt, new(atomic.Int32))
 				v.(*atomic.Int32).Add(1)
+				mu.Lock()
+				jobRunner[spec.Prompt] = label
+				mu.Unlock()
 				s := newFakeSession("sess-" + label)
 				go func() {
 					if spec.Prompt == "work job-old" {
@@ -544,11 +577,7 @@ func TestTwoRunnerProcessesReplacedFinishesWhileNewStartsNext(t *testing.T) {
 	oldDone := make(chan error, 1)
 	go func() { oldDone <- rOld.Run(context.Background()) }()
 
-	select {
-	case <-job1Started:
-	case <-time.After(10 * time.Second):
-		t.Fatal("timed out waiting for job-old to start on rOld")
-	}
+	<-job1Started
 
 	rNew, err := New(Options{
 		Dir:            dir,
@@ -568,38 +597,30 @@ func TestTwoRunnerProcessesReplacedFinishesWhileNewStartsNext(t *testing.T) {
 	go func() { newDone <- rNew.Run(newCtx) }()
 
 	// job-new must start and finish on rNew while job-old is still blocked on rOld.
-	select {
-	case <-job2Started:
-	case <-time.After(10 * time.Second):
-		t.Fatal("timed out waiting for job-new to start on rNew while rOld finishes job-old")
-	}
-	select {
-	case <-newEndedCh:
-	case <-time.After(10 * time.Second):
-		t.Fatal("timed out waiting for job-new to finish")
-	}
+	<-job2Started
+	<-newEndedCh
 
 	close(releaseJob1)
-	select {
-	case <-oldEndedCh:
-	case <-time.After(10 * time.Second):
-		t.Fatal("timed out waiting for job-old to finish")
-	}
-	select {
-	case err := <-oldDone:
-		if err != nil {
-			t.Fatalf("rOld exited with err: %v", err)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("timed out waiting for rOld to exit after finishing")
+	<-oldEndedCh
+	if err := <-oldDone; err != nil {
+		t.Fatalf("rOld exited with err: %v", err)
 	}
 	newCancel()
 	<-newDone
 
-	for _, prompt := range []string{"work job-old", "work job-new"} {
+	if !seenOldFinalEmpty.Load() {
+		t.Fatal("expected rOld to send final empty finishing poll")
+	}
+	for prompt, wantRunner := range map[string]string{"work job-old": "old", "work job-new": "new"} {
 		v, ok := startCount.Load(prompt)
 		if !ok || v.(*atomic.Int32).Load() != 1 {
 			t.Fatalf("expected %q started exactly once, got %v", prompt, v)
+		}
+		mu.Lock()
+		gotRunner := jobRunner[prompt]
+		mu.Unlock()
+		if gotRunner != wantRunner {
+			t.Fatalf("expected %q to run on %s, got %s", prompt, wantRunner, gotRunner)
 		}
 	}
 }
