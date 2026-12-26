@@ -63,12 +63,8 @@ func (s *Service) ListProjectRepoAddresses(ctx context.Context, a Actor, project
 // Credentials in URLs are stripped before storage or logging.
 func (s *Service) AddProjectRepoAddress(ctx context.Context, a Actor, projectID string, in ProjectRepoAddressInput) (ProjectRepoAddress, error) {
 	var out ProjectRepoAddress
-	addr, err := parseProjectRepoAddress(in.Address)
-	if err != nil {
-		return out, err
-	}
 	now := s.clock().UnixMilli()
-	err = s.DB.Tx(ctx, func(q *store.Q) error {
+	err := s.DB.Tx(ctx, func(q *store.Q) error {
 		if err := lockProject(ctx, q, projectID); err != nil {
 			return err
 		}
@@ -82,6 +78,10 @@ func (s *Service) AddProjectRepoAddress(ctx context.Context, a Actor, projectID 
 		}
 		if acc.Level < canManage {
 			return errForbidden
+		}
+		addr, err := parseProjectRepoAddress(in.Address)
+		if err != nil {
+			return err
 		}
 		var count int64
 		if err := q.Get(ctx, &count, `SELECT COUNT(*) FROM project_repo_addresses WHERE project_id = ?`, projectID); err != nil {
