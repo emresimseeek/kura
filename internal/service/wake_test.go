@@ -357,3 +357,150 @@ func statusOf(err error) int {
 	code, _, _ := StatusOf(err)
 	return code
 }
+
+func TestWakeInboxUsesMailItemAndMatchesRepo(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		alice := e.join("Alice", "member")
+		bob := e.join("Bob", "member")
+		nowMs := store.Now()
+
+		// Project repo for e.p.ID so inbox items resolve project_id from notifications JOIN events.
+		e.sql(`INSERT INTO git_accounts (id, workspace_id, kind, external_id, name, secret, state, state_at, created_at)
+			VALUES ('ga-in', ?, 'token', 101, 'acct', 'sec', 'ok', ?, ?)`, e.ws.ID, nowMs, nowMs)
+		e.sql(`INSERT INTO git_repos (id, workspace_id, account_id, external_id, name, default_branch, next_read_at, created_at)
+			VALUES ('gr-in', ?, 'ga-in', 102, 'nova-works/inbox-repo', 'main', ?, ?)`, e.ws.ID, nowMs, nowMs)
+		e.sql(`INSERT INTO project_repos (id, project_id, repo_id, enabled, enabled_at, created_at)
+			VALUES ('pr-in', ?, 'gr-in', TRUE, ?, ?)`, e.p.ID, nowMs, nowMs)
+
+		otherProj := e.project("Other", "OTH")
+		progRow, _, _, wa := newWakeConnection(t, e, alice, "InboxClient")
+		_, _, _, limWA := newWakeConnection(t, e, alice, "LimitedClient", otherProj.ID)
+
+		is := e.issue("Answered", IssueInput{AssigneeID: &progRow.UserID})
+		q := must(e.AskQuestion(ctx, Actor{UserID: progRow.UserID, Kind: "agent", AgentID: progRow.UserID, Via: "mcp", KeyID: progRow.ID, Scopes: []string{ScopeRead, ScopeWrite}}, is.ID, QuestionInput{Body: "Go?", Options: twoWays, ToUserID: bob.UserID}))(t)
+		must(e.AnswerQuestion(ctx, bob, q.ID, "Yes"))(t)
+
+		var notifID string
+		if err := e.DB.Q().Get(ctx, &notifID, `SELECT n.id FROM notifications n JOIN events e ON e.id = n.event_id WHERE n.user_id = ? AND e.kind = 'question.answered' ORDER BY n.id DESC LIMIT 1`, progRow.UserID); err != nil {
+			t.Fatal(err)
+		}
+
+		// Limited key that does not reach e.p.ID must not receive the inbox wake.
+		zero := int64(0)
+		limOut := must(e.PollWake(ctx, limWA, WakePollInput{SessionID: "s-lim", WaitSeconds: &zero}))(t)
+		if limOut.Count != 0 {
+			t.Fatalf("limited key woke for other project inbox item: %+v", limOut)
+		}
+
+		// Full key wakes once using notificationMailItem ("n:<id>"), matching repo preference.
+		synctest.Test(t, func(t *testing.T) {
+			now := time.Date(2026, 12, 26, 15, 0, 0, 0, time.UTC)
+			e.clock = func() time.Time { return now }
+			waitSec := int64(2)
+			type pollRes struct {
+				out WakePollOutput
+				err error
+			}
+			chMatch := make(chan pollRes, 1)
+			chOther := make(chan pollRes, 1)
+			go func() {
+				out, err := e.PollWake(ctx, wa, WakePollInput{SessionID: "s-match", Repo: "nova-works/inbox-repo", WaitSeconds: &waitSec})
+				chMatch <- pollRes{out, err}
+			}()
+			synctest.Wait()
+			now = now.Add(200 * time.Millisecond)
+			go func() {
+				out, err := e.PollWake(ctx, wa, WakePollInput{SessionID: "s-other", Repo: "nova-works/elsewhere", WaitSeconds: &waitSec})
+				chOther <- pollRes{out, err}
+			}()
+			synctest.Wait()
+
+			rMatch := <-chMatch
+			if rMatch.err != nil || rMatch.out.Count != 1 || rMatch.out.News != 1 || rMatch.out.Items[0].ID != notifID {
+				t.Fatalf("expected repo-matching session to wake with %s, got %+v err=%v", notifID, rMatch.out, rMatch.err)
+			}
+			rOther := <-chOther
+			if rOther.err != nil || rOther.out.Count != 0 {
+				t.Fatalf("expected other session to stay quiet, got %+v err=%v", rOther.out, rOther.err)
+			}
+			// Item key in mailbox_items must be n:<notifID>.
+			var stored int
+			if err := e.DB.Q().Get(ctx, &stored, `SELECT COUNT(*) FROM mailbox_items WHERE user_id = ? AND item = ? AND woken_at IS NOT NULL`, alice.UserID, notificationMailItem(notifID)); err != nil || stored != 1 {
+				t.Fatalf("expected mailbox_items row for %s, count=%d err=%v", notificationMailItem(notifID), stored, err)
+			}
+		})
+	})
+}
+
+func TestWakeInboxKindsFilter(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		alice := e.join("Alice", "member")
+		progRow, _, _, wa := newWakeConnection(t, e, alice, "FilterClient")
+		is := e.issue("KindCheck", IssueInput{AssigneeID: &progRow.UserID})
+
+		nowMs := store.Now()
+		insertNotif := func(id, kind, field string) {
+			evID := store.NewID()
+			e.sql(`INSERT INTO events (id, workspace_id, project_id, issue_id, kind, field, created_at)
+				VALUES (?, ?, ?, ?, ?, ?, ?)`, evID, e.ws.ID, e.p.ID, is.ID, kind, field, nowMs)
+			e.sql(`INSERT INTO notifications (id, user_id, event_id, created_at) VALUES (?, ?, ?, ?)`, id, progRow.UserID, evID, nowMs)
+		}
+		// status and due must never wake.
+		insertNotif("n-status", "issue.updated", "status_id")
+		insertNotif("n-due", "issue.due", "")
+		zero := int64(0)
+		out := must(e.PollWake(ctx, wa, WakePollInput{SessionID: "s-none", WaitSeconds: &zero}))(t)
+		if out.Count != 0 || out.News != 0 {
+			t.Fatalf("status/due woke hook: %+v", out)
+		}
+
+		// Allowed inbox kind wakes.
+		insertNotif("n-comment", "comment.created", "")
+		e.waiting.dropOwners(alice.UserID)
+		out = must(e.PollWake(ctx, wa, WakePollInput{SessionID: "s-wake", WaitSeconds: &zero}))(t)
+		if out.Count != 1 || out.News != 1 || out.Items[0].ID != "n-comment" {
+			t.Fatalf("expected allowed inbox kind to wake, got %+v", out)
+		}
+		for _, allowed := range []string{"question.answered", "question.corrected", "question.plan_decided", "question.asked_back", "question.closed", "agent.messaged", "mentioned", "assigned", "commented"} {
+			if !isWakeInboxKind(allowed) {
+				t.Errorf("expected %q to be wakeable", allowed)
+			}
+		}
+		for _, denied := range []string{"status", "due"} {
+			if isWakeInboxKind(denied) {
+				t.Errorf("expected %q not to be wakeable", denied)
+			}
+		}
+	})
+}
+
+func TestWakeOutputCountsQuestionsPlansAndNews(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		alice := e.join("Alice", "member")
+		asker := e.agent(alice, "Asker")
+		progRow, _, _, wa := newWakeConnection(t, e, alice, "CountClient")
+
+		isQ := e.issue("QTask", IssueInput{AssigneeID: &asker.UserID})
+		isP := e.issue("PTask", IssueInput{AssigneeID: &asker.UserID})
+		isN := e.issue("NTask", IssueInput{AssigneeID: &progRow.UserID})
+
+		must(e.AskQuestion(ctx, asker, isQ.ID, QuestionInput{Body: "Question?", Options: twoWays, ToUserID: alice.UserID}))(t)
+		must(e.AskQuestion(ctx, asker, isP.ID, QuestionInput{Plan: "Plan steps", ToUserID: alice.UserID}))(t)
+
+		evID := store.NewID()
+		nowMs := store.Now()
+		e.sql(`INSERT INTO events (id, workspace_id, project_id, issue_id, kind, field, created_at)
+			VALUES (?, ?, ?, ?, 'comment.created', '', ?)`, evID, e.ws.ID, e.p.ID, isN.ID, nowMs)
+		e.sql(`INSERT INTO notifications (id, user_id, event_id, created_at) VALUES ('n-count', ?, ?, ?)`, progRow.UserID, evID, nowMs)
+		e.waiting.dropOwners(alice.UserID)
+
+		zero := int64(0)
+		out := must(e.PollWake(ctx, wa, WakePollInput{SessionID: "s-count", WaitSeconds: &zero}))(t)
+		if out.Count != 3 || out.Questions != 1 || out.Plans != 1 || out.News != 1 {
+			t.Fatalf("unexpected counts: %+v", out)
+		}
+	})
+}

@@ -160,15 +160,30 @@ format_notice() {
   if [ "$PARSER" = "jq" ]; then
     jq -r '
       def plural($n; $s; $p): if $n == 1 then "\($n) \($s)" else "\($n) \($p)" end;
+      def item_key: if (.key // "") == "" then .id else .key end;
+      def is_waiting: (.kind == "question" or .kind == "plan");
+      def is_standalone: (is_waiting and ((.key // "") == "" or .key == .id));
       if (.count // 0) <= 0 then ""
       else
+        (.questions // 0) as $q |
+        (.plans // 0) as $p |
+        (.news // 0) as $n |
         ([
-          (if (.questions // 0) > 0 then plural(.questions; "question"; "questions") else empty end),
-          (if (.plans // 0) > 0 then plural(.plans; "plan"; "plans") else empty end)
-        ] | join(" and ")) as $what |
-        ([(.items // [])[] | (.key // "" | if . == "" then .id else . end)] | .[0:10] | join(", ")) as $keys |
-        if $keys == "" then "Kura: \($what) waiting for your owner. Call get_task to inspect."
-        else "Kura: \($what) waiting for your owner: \($keys). Call get_task to inspect."
+          (if $q > 0 then plural($q; "question"; "questions") else empty end),
+          (if $p > 0 then plural($p; "plan"; "plans") else empty end)
+        ] | join(" and ")) as $wWhat |
+        ([(.items // [])[] | select(is_waiting) | item_key] | .[0:10] | join(", ")) as $wKeys |
+        ([(.items // [])[] | select(is_waiting | not) | item_key] | .[0:10] | join(", ")) as $nKeys |
+        (any((.items // [])[]; is_standalone)) as $hasStandalone |
+        (if $n == 1 then "1 answer or message" else "\($n) answers or messages" end) as $nWhat |
+        if ($q + $p) > 0 and $n > 0 then
+          "Kura: \($wWhat) waiting for your owner\(if $wKeys != "" then ": " + $wKeys else "" end); \($nWhat) for you\(if $nKeys != "" then ": " + $nKeys else "" end). Call list_notifications and get_task to read them."
+        elif $n > 0 then
+          "Kura: \($nWhat) for you\(if $nKeys != "" then ": " + $nKeys else "" end). Call list_notifications to read \(if $n == 1 then "it" else "them" end)."
+        elif $hasStandalone then
+          "Kura: \($wWhat) waiting for your owner\(if $wKeys != "" then ": " + $wKeys else "" end). Call list_notifications or get_task with question_id to inspect."
+        else
+          "Kura: \($wWhat) waiting for your owner\(if $wKeys != "" then ": " + $wKeys else "" end). Call get_task to inspect."
         end
       end
     ' "$file" 2>/dev/null || true
@@ -181,20 +196,33 @@ except Exception:
     sys.exit(0)
 if (d.get("count") or 0) <= 0:
     sys.exit(0)
-parts = []
+items = d.get("items") or []
 qn = d.get("questions") or 0
 pn = d.get("plans") or 0
+nn = d.get("news") or 0
+w_parts = []
 if qn > 0:
-    parts.append(f"{qn} question" if qn == 1 else f"{qn} questions")
+    w_parts.append(f"{qn} question" if qn == 1 else f"{qn} questions")
 if pn > 0:
-    parts.append(f"{pn} plan" if pn == 1 else f"{pn} plans")
-what = " and ".join(parts) or f"{d.get(\"count\")} items"
-keys = [((it.get("key") or it.get("id") or "")) for it in (d.get("items") or [])[:10]]
-keys = [k for k in keys if k]
-if keys:
-    print(f"Kura: {what} waiting for your owner: " + ", ".join(keys) + ". Call get_task to inspect.")
+    w_parts.append(f"{pn} plan" if pn == 1 else f"{pn} plans")
+w_what = " and ".join(w_parts)
+w_items = [it for it in items if it.get("kind") in ("question", "plan")]
+n_items = [it for it in items if it.get("kind") not in ("question", "plan")]
+w_keys = ", ".join([(it.get("key") or it.get("id") or "") for it in w_items[:10] if (it.get("key") or it.get("id"))])
+n_keys = ", ".join([(it.get("key") or it.get("id") or "") for it in n_items[:10] if (it.get("key") or it.get("id"))])
+has_standalone = any(not it.get("key") or it.get("key") == it.get("id") for it in w_items)
+n_what = "1 answer or message" if nn == 1 else f"{nn} answers or messages"
+w_tail = f": {w_keys}" if w_keys else ""
+n_tail = f": {n_keys}" if n_keys else ""
+if (qn + pn) > 0 and nn > 0:
+    print(f"Kura: {w_what} waiting for your owner{w_tail}; {n_what} for you{n_tail}. Call list_notifications and get_task to read them.")
+elif nn > 0:
+    pron = "it" if nn == 1 else "them"
+    print(f"Kura: {n_what} for you{n_tail}. Call list_notifications to read {pron}.")
+elif has_standalone:
+    print(f"Kura: {w_what} waiting for your owner{w_tail}. Call list_notifications or get_task with question_id to inspect.")
 else:
-    print(f"Kura: {what} waiting for your owner. Call get_task to inspect.")
+    print(f"Kura: {w_what} waiting for your owner{w_tail}. Call get_task to inspect.")
 ' < "$file" 2>/dev/null || true
   fi
 }

@@ -784,7 +784,7 @@ export const settings: Translation<typeof english> = {
     "Bir kez gösterilir. Aşağıdaki komut sorduğunda yapıştır; yalnızca bu bağlantı için bekleyen işleri kontrol edebilir.",
   "connect.wakeCopyKey": "Wake key'i kopyala",
   "connect.wakeCommandHint":
-    "Key'i sadece senin okuyabileceğin ~/.config/kura/wake-key dosyasına kaydedip hook'u kurmak için bir kez çalıştır:",
+    "Key'i sadece senin okuyabileceğin ~/.config/kura/<program>/wake-key dosyasına kaydedip hook'u kurmak için bir kez çalıştır:",
   "connect.hookWaiterNote":
     "Her session için tek bir arka plan bekleyicisi başlatır (stream-json modunda denendi; terminal henüz denenmedi).",
   "connect.hookCodexNote":

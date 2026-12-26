@@ -33,7 +33,7 @@ function stripRepoUrl(raw) {
 }
 
 async function readWakeConfig() {
-  const dir = process.env.KURA_WAKE_DIR || join(homedir(), ".config", "kura");
+  const dir = process.env.KURA_WAKE_DIR || join(homedir(), ".config", "kura", "opencode");
   const urlPath = join(dir, "wake-url");
   const keyPath = join(dir, "wake-key");
   try {
@@ -66,22 +66,41 @@ async function readRepo(directory) {
 
 function formatNotice(data) {
   if (!data || (data.count ?? 0) <= 0) return "";
-  const parts = [];
-  if ((data.questions ?? 0) > 0) {
-    parts.push(data.questions === 1 ? "1 question" : `${data.questions} questions`);
-  }
-  if ((data.plans ?? 0) > 0) {
-    parts.push(data.plans === 1 ? "1 plan" : `${data.plans} plans`);
-  }
-  const what = parts.join(" and ") || `${data.count} items`;
-  const keys = (data.items ?? [])
+  const items = data.items ?? [];
+  const q = data.questions ?? 0;
+  const p = data.plans ?? 0;
+  const n = data.news ?? 0;
+  const wParts = [];
+  if (q > 0) wParts.push(q === 1 ? "1 question" : `${q} questions`);
+  if (p > 0) wParts.push(p === 1 ? "1 plan" : `${p} plans`);
+  const wWhat = wParts.join(" and ");
+  const nWhat = n === 1 ? "1 answer or message" : `${n} answers or messages`;
+  const wItems = items.filter((it) => it.kind === "question" || it.kind === "plan");
+  const nItems = items.filter((it) => it.kind !== "question" && it.kind !== "plan");
+  const wKeys = wItems
     .slice(0, 10)
     .map((it) => it.key || it.id || "")
-    .filter(Boolean);
-  if (keys.length > 0) {
-    return `Kura: ${what} waiting for your owner: ${keys.join(", ")}. Call get_task to inspect.`;
+    .filter(Boolean)
+    .join(", ");
+  const nKeys = nItems
+    .slice(0, 10)
+    .map((it) => it.key || it.id || "")
+    .filter(Boolean)
+    .join(", ");
+  const hasStandalone = wItems.some((it) => !it.key || it.key === it.id);
+  const wTail = wKeys ? `: ${wKeys}` : "";
+  const nTail = nKeys ? `: ${nKeys}` : "";
+  if (q + p > 0 && n > 0) {
+    return `Kura: ${wWhat} waiting for your owner${wTail}; ${nWhat} for you${nTail}. Call list_notifications and get_task to read them.`;
   }
-  return `Kura: ${what} waiting for your owner. Call get_task to inspect.`;
+  if (n > 0) {
+    const pron = n === 1 ? "it" : "them";
+    return `Kura: ${nWhat} for you${nTail}. Call list_notifications to read ${pron}.`;
+  }
+  if (hasStandalone) {
+    return `Kura: ${wWhat} waiting for your owner${wTail}. Call list_notifications or get_task with question_id to inspect.`;
+  }
+  return `Kura: ${wWhat} waiting for your owner${wTail}. Call get_task to inspect.`;
 }
 
 function sleep(ms, signal) {

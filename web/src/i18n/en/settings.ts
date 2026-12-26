@@ -790,7 +790,7 @@ export const settings = {
     "Shown once. Paste it when the command below asks for it; it can only check what waits for this connection.",
   "connect.wakeCopyKey": "Copy wake key",
   "connect.wakeCommandHint":
-    "Run this once to save the key in ~/.config/kura/wake-key (readable only by you) and set up the hook:",
+    "Run this once to save the key in ~/.config/kura/<program>/wake-key (readable only by you) and set up the hook:",
   "connect.hookWaiterNote":
     "Starts a single background waiter per session (tested in stream-json mode; terminal not yet tried).",
   "connect.hookCodexNote":

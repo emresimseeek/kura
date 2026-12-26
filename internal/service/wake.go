@@ -75,6 +75,7 @@ type WakePollOutput struct {
 	Count     int        `json:"count"`
 	Questions int        `json:"questions"`
 	Plans     int        `json:"plans"`
+	News      int        `json:"news"`
 	Replaced  bool       `json:"replaced,omitempty"`
 }
 
@@ -569,6 +570,21 @@ type wakeCandidate struct {
 	item      WakeItem
 	mailItem  string
 	projectID string
+	isNews    bool
+}
+
+func isWakeInboxKind(kind string) bool {
+	return oneOf(kind,
+		"question.answered",
+		"question.corrected",
+		"question.plan_decided",
+		"question.asked_back",
+		"question.closed",
+		"agent.messaged",
+		"mentioned",
+		"assigned",
+		"commented",
+	)
 }
 
 func (s *Service) wakeCandidates(ctx context.Context, items []waitingQuestion) ([]wakeCandidate, map[string]map[string]bool, error) {
@@ -576,9 +592,16 @@ func (s *Service) wakeCandidates(ctx context.Context, items []waitingQuestion) (
 		return nil, nil, nil
 	}
 	q := s.DB.Q()
-	ids := make([]string, len(items))
-	for i, it := range items {
-		ids[i] = it.ID
+	var questionIDs []string
+	var notifIDs []string
+	for _, it := range items {
+		if strings.HasPrefix(it.MailItem, "n:") {
+			if isWakeInboxKind(it.Kind) {
+				notifIDs = append(notifIDs, it.ID)
+			}
+		} else {
+			questionIDs = append(questionIDs, it.ID)
+		}
 	}
 	type qMeta struct {
 		ID        string `db:"id"`
@@ -586,25 +609,72 @@ func (s *Service) wakeCandidates(ctx context.Context, items []waitingQuestion) (
 		ProjectID string `db:"project_id"`
 		TextCount int    `db:"text_count"`
 	}
-	var metas []qMeta
-	if err := q.SelectIn(ctx, &metas, `SELECT x.id, x.kind, COALESCE(x.project_id, i.project_id) AS project_id,
-			(SELECT COUNT(*) FROM question_texts qt WHERE qt.question_id = x.id) AS text_count
-		FROM questions x
-		LEFT JOIN issues i ON i.id = x.issue_id
-		WHERE x.id IN (?)`, ids); err != nil {
-		return nil, nil, err
-	}
-	metaByID := make(map[string]qMeta, len(metas))
+	metaByID := make(map[string]qMeta, len(questionIDs))
 	projectSet := map[string]bool{}
-	for _, m := range metas {
-		metaByID[m.ID] = m
-		if m.ProjectID != "" {
-			projectSet[m.ProjectID] = true
+	if len(questionIDs) > 0 {
+		var metas []qMeta
+		if err := q.SelectIn(ctx, &metas, `SELECT x.id, x.kind, COALESCE(x.project_id, i.project_id) AS project_id,
+				(SELECT COUNT(*) FROM question_texts qt WHERE qt.question_id = x.id) AS text_count
+			FROM questions x
+			LEFT JOIN issues i ON i.id = x.issue_id
+			WHERE x.id IN (?)`, uniqueNonEmpty(questionIDs)); err != nil {
+			return nil, nil, err
+		}
+		for _, m := range metas {
+			metaByID[m.ID] = m
+			if m.ProjectID != "" {
+				projectSet[m.ProjectID] = true
+			}
+		}
+	}
+	notifProjectByID := make(map[string]string, len(notifIDs))
+	if len(notifIDs) > 0 {
+		var nRows []struct {
+			ID        string `db:"id"`
+			ProjectID string `db:"project_id"`
+		}
+		if err := q.SelectIn(ctx, &nRows, `SELECT n.id,
+				COALESCE(CASE WHEN e.kind IN ('repository.moved', 'agent.proposal_created') OR (e.issue_id IS NULL AND e.page_id IS NULL AND e.kind IN (`+standaloneQuestionEventKinds+`)) THEN e.project_id ELSE COALESCE(i.project_id, sp.project_id) END, e.project_id, '') AS project_id
+			FROM notifications n
+			JOIN events e ON e.id = n.event_id
+			LEFT JOIN issues i ON i.id = e.issue_id
+			LEFT JOIN pages pg ON pg.id = e.page_id
+			LEFT JOIN spaces sp ON sp.id = pg.space_id
+			WHERE n.id IN (?)`, uniqueNonEmpty(notifIDs)); err != nil {
+			return nil, nil, err
+		}
+		for _, nr := range nRows {
+			notifProjectByID[nr.ID] = nr.ProjectID
+			if nr.ProjectID != "" {
+				projectSet[nr.ProjectID] = true
+			}
 		}
 	}
 	candidates := make([]wakeCandidate, 0, len(items))
 	for _, it := range items {
+		if strings.HasPrefix(it.MailItem, "n:") {
+			if !isWakeInboxKind(it.Kind) {
+				continue
+			}
+			pid := notifProjectByID[it.ID]
+			candidates = append(candidates, wakeCandidate{
+				item: WakeItem{
+					ID:        it.ID,
+					Kind:      it.Kind,
+					Key:       it.Key,
+					ProjectID: pid,
+				},
+				mailItem:  it.MailItem,
+				projectID: pid,
+				isNews:    true,
+			})
+			continue
+		}
 		if m, ok := metaByID[it.ID]; ok {
+			mailItem := it.MailItem
+			if mailItem == "" {
+				mailItem = questionMailItem(m.ID, m.TextCount)
+			}
 			candidates = append(candidates, wakeCandidate{
 				item: WakeItem{
 					ID:        it.ID,
@@ -612,20 +682,10 @@ func (s *Service) wakeCandidates(ctx context.Context, items []waitingQuestion) (
 					Key:       it.Key,
 					ProjectID: m.ProjectID,
 				},
-				mailItem:  questionMailItem(m.ID, m.TextCount),
+				mailItem:  mailItem,
 				projectID: m.ProjectID,
 			})
-			continue
 		}
-		// Non-question items added to waitingItems use their kind and ID directly.
-		candidates = append(candidates, wakeCandidate{
-			item: WakeItem{
-				ID:   it.ID,
-				Kind: it.Kind,
-				Key:  it.Key,
-			},
-			mailItem: it.Kind + ":" + it.ID,
-		})
 	}
 	if len(projectSet) == 0 {
 		return candidates, nil, nil
@@ -814,6 +874,9 @@ func (s *Service) tryClaimWake(ctx context.Context, wa WakeActor, w *wakeWaiter,
 	var unwoken []wakeCandidate
 	q := s.DB.Q()
 	for _, c := range candidates {
+		if !w.reaches(c.projectID) {
+			continue
+		}
 		var woken *int64
 		err := q.Get(ctx, &woken, `SELECT woken_at FROM mailbox_items WHERE user_id = ? AND item = ?`, wa.OwnerID, c.mailItem)
 		if err == nil && woken != nil {
@@ -834,7 +897,7 @@ func (s *Service) tryClaimWake(ctx context.Context, wa WakeActor, w *wakeWaiter,
 	}
 
 	nowMs := now.UnixMilli()
-	var claimed []WakeItem
+	var claimed []wakeCandidate
 	err = s.DB.Tx(ctx, func(tx *store.Q) error {
 		// Serialize wake claims per owner so two sessions never wake for the same item,
 		// even if claimWake later allows expired holds to be reclaimed.
@@ -867,7 +930,7 @@ func (s *Service) tryClaimWake(ctx context.Context, wa WakeActor, w *wakeWaiter,
 				nowMs, wa.OwnerID, c.mailItem); err != nil {
 				return err
 			}
-			claimed = append(claimed, c.item)
+			claimed = append(claimed, c)
 		}
 		return nil
 	})
@@ -877,9 +940,12 @@ func (s *Service) tryClaimWake(ctx context.Context, wa WakeActor, w *wakeWaiter,
 	if len(claimed) == 0 {
 		return empty, nil
 	}
-	out := WakePollOutput{Items: claimed, Count: len(claimed)}
-	for _, it := range claimed {
-		if it.Kind == kindPlan {
+	out := WakePollOutput{Items: make([]WakeItem, 0, len(claimed)), Count: len(claimed)}
+	for _, c := range claimed {
+		out.Items = append(out.Items, c.item)
+		if c.isNews {
+			out.News++
+		} else if c.item.Kind == kindPlan {
 			out.Plans++
 		} else {
 			out.Questions++

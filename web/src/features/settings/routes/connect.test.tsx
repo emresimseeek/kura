@@ -166,6 +166,8 @@ describe("connect-programs helpers", () => {
     expect(claudeHook.kind).toBe("command");
     if (claudeHook.kind === "command") {
       expect(claudeHook.command).toContain("/hooks/wake.sh");
+      expect(claudeHook.command).toContain("~/.config/kura/claude-code");
+      expect(claudeHook.command).toContain("KURA_WAKE_DIR=");
       expect(claudeHook.command).toContain("asyncRewake");
       expect(claudeHook.command).not.toContain("kura_wk_");
       expect(claudeHook.windowsNoteKey).toBeUndefined();
@@ -174,14 +176,17 @@ describe("connect-programs helpers", () => {
     const codexHook = getProgramHookInstructions("codex", "https://kura.example.com", true);
     expect(codexHook.kind).toBe("command");
     if (codexHook.kind === "command") {
+      expect(codexHook.command).toContain("~/.config/kura/codex");
+      expect(codexHook.command).toContain("KURA_WAKE_DIR=");
       expect(codexHook.command).toContain("UserPromptSubmit");
-      expect(codexHook.command).toContain("wake.sh check");
+      expect(codexHook.command).toContain("check");
       expect(codexHook.windowsNoteKey).toBe("settings.connect.hookWindowsBashNote");
     }
 
     const ocHook = getProgramHookInstructions("opencode", "https://kura.example.com", false);
     expect(ocHook.kind).toBe("command");
     if (ocHook.kind === "command") {
+      expect(ocHook.command).toContain("~/.config/kura/opencode");
       expect(ocHook.command).toContain("/hooks/wake-plugin.mjs");
     }
 
