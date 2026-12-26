@@ -11,6 +11,10 @@ All notable changes are listed here. The format follows
 - A replaced or retiring runner process that opts in (`finishing`) can finish its running jobs alongside the new runner process while the new one picks up new work, git actions, and worktree actions; the Runners page shows the finishing process with its version and job count until it completes.
 - New **Conversations** page (`/w/$slug/conversations`) brings questions, plans, and agent-to-agent messages together in one split view with **Waiting for you**, **Waiting for an answer**, and **Finished** tabs, project/person filters, cursor pagination, keyboard shortcuts (`J`/`K` and `1`–`4`), draft preservation, and live updates. Adds `GET /workspaces/{id}/conversations`, `GET /conversations/{id}`, and MCP tool `list_conversations`.
 
+### Fixed
+
+- With little room, the owner of an agent is shortened before the name of the agent.
+
 ## [2.3.0] - 2026-12-26
 
 ### Added

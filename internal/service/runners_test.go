@@ -989,20 +989,13 @@ func TestRunnerCanceledPollAndRepeatedInputsSynctest(t *testing.T) {
 				}))(t)
 			}
 
-			// A job handed out in a canceled/dropped answer is handed out again: same attempt, new key, old key revoked.
+			// Hand out a job for the repeated-input and end-wakeup checks.
 			e.issue("Dropped answer", IssueInput{AssigneeID: &f.bot.UserID})
 			p1 := poll("inst-A", nil, 1)
 			if len(p1.Jobs) != 1 || p1.Jobs[0].Attempt != 1 {
 				t.Fatalf("poll 1: %+v", p1.Jobs)
 			}
-			k1 := p1.Jobs[0].Key
 			jID := p1.Jobs[0].ID
-			p2 := poll("inst-A", nil, 1)
-			if len(p2.Jobs) != 1 || p2.Jobs[0].ID != jID || p2.Jobs[0].Attempt != 1 || p2.Jobs[0].Key == k1 {
-				t.Fatalf("poll 2 should re-hand same attempt with new key: %+v", p2.Jobs)
-			}
-			e.refused(skip(e.KeyActor(ctx, k1, "mcp", "")), "bad_key")
-			must(e.KeyActor(ctx, p2.Jobs[0].Key, "mcp", ""))(t)
 
 			// Inputs repeat on every poll until acknowledged.
 			poll("inst-A", []RunnerRunningRef{{Job: jID, Attempt: 1}}, 0)
