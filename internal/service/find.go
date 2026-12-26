@@ -535,13 +535,15 @@ func NormalizePersonRef(ref string) string {
 }
 
 type Notification struct {
-	ID        string  `json:"id"`
-	Event     Event   `json:"event"`
-	Actor     *Person `json:"actor"`
-	Title     string  `json:"title"`
-	Key       string  `json:"key,omitempty"`
-	ReadAt    *int64  `json:"read_at"`
-	CreatedAt int64   `json:"created_at"`
+	ID    string  `json:"id"`
+	Event Event   `json:"event"`
+	Actor *Person `json:"actor"`
+	Title string  `json:"title"`
+	Key   string  `json:"key,omitempty"`
+	// CurrentProjectID is the project the notification currently belongs to ("" when none).
+	CurrentProjectID string `db:"current_project_id" json:"-"`
+	ReadAt           *int64 `json:"read_at"`
+	CreatedAt        int64  `json:"created_at"`
 	// Details belong to a notice about the installation. Its event has a kind
 	// and a time, but no workspace.
 	Details map[string]any `json:"details,omitempty"`
@@ -774,26 +776,27 @@ func (s *Service) Notifications(ctx context.Context, a Actor, in NotificationQue
 	look.Limit = in.Limit + 1
 	var rows []struct {
 		Event
-		NotificationID string  `db:"notification_id"`
-		ReadAt         *int64  `db:"read_at"`
-		NotifiedAt     int64   `db:"notified_at"`
-		Title          string  `db:"title"`
-		Key            string  `db:"subject_key"`
-		ActorKind      *string `db:"actor_kind"`
-		ActorName      *string `db:"actor_name"`
-		ActorOwnerName *string `db:"actor_owner_name"`
-		ActorAvatar    *string `db:"actor_avatar"`
-		ActorProgram   *string `db:"actor_program"`
+		NotificationID   string  `db:"notification_id"`
+		CurrentProjectID string  `db:"current_project_id"`
+		ReadAt           *int64  `db:"read_at"`
+		NotifiedAt       int64   `db:"notified_at"`
+		Title            string  `db:"title"`
+		Key              string  `db:"subject_key"`
+		ActorKind        *string `db:"actor_kind"`
+		ActorName        *string `db:"actor_name"`
+		ActorOwnerName   *string `db:"actor_owner_name"`
+		ActorAvatar      *string `db:"actor_avatar"`
+		ActorProgram     *string `db:"actor_program"`
 	}
 	if err := q.Select(ctx, &rows, `SELECT e.id, e.workspace_id, e.project_id, e.issue_id, e.page_id, e.actor_id, e.via, e.kind, e.field,
-		e.old_value, e.new_value, e.created_at, n.id AS notification_id, n.read_at, n.created_at AS notified_at,
+		e.old_value, e.new_value, e.created_at, n.id AS notification_id, COALESCE(p.id, '') AS current_project_id, n.read_at, n.created_at AS notified_at,
 		`+notificationSubject+`,
 		u.kind AS actor_kind, u.name AS actor_name, CASE WHEN u.kind = 'agent' THEN o.name END AS actor_owner_name, u.avatar_file_id AS actor_avatar, u.program AS actor_program `+notificationJoins+
 		` WHERE `+f.String()+` ORDER BY n.id DESC LIMIT ?`, append(f.args, look.Limit)...); err != nil {
 		return out, err
 	}
 	for _, r := range rows {
-		item := Notification{ID: r.NotificationID, Event: r.Event, Title: r.Title, Key: r.Key, ReadAt: r.ReadAt, CreatedAt: r.NotifiedAt}
+		item := Notification{ID: r.NotificationID, Event: r.Event, Title: r.Title, Key: r.Key, CurrentProjectID: r.CurrentProjectID, ReadAt: r.ReadAt, CreatedAt: r.NotifiedAt}
 		if r.ActorID != nil && r.ActorName != nil {
 			item.Actor = &Person{ID: *r.ActorID, Kind: deref(r.ActorKind), Name: *r.ActorName, OwnerName: r.ActorOwnerName, AvatarFileID: r.ActorAvatar, Program: r.ActorProgram}
 		}

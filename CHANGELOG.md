@@ -6,8 +6,14 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Projects can now list repository addresses (`owner/name` or a URL on any host, up to 50 per project) under **Project settings → Code** without connecting GitHub, so wake hooks match folders of non-GitHub projects as well. **Connect a program** explains that folders without a listed repository are not woken and links to the setting.
+
 ### Fixed
 
+- Wake hooks now wake only sessions whose folder belongs to the entry's project (matching known host and full path, never falling back to another project's session). Entries without a matching open session wait unread until one opens, entries without a project wake nobody, and the same repository name on two hosts or nested groups no longer collides.
+- MCP waiting notices are now sent only after tool calls (never at connect) and include only entries of projects the session has used (or entries without a project), without holding untold items; stateless clients without a session ID scope only to the current call's project. `list_notifications` keeps returning everything with `project_id` on entries, and a busy project can no longer crowd out unread entries of a quiet project.
 - The wake hook now wakes only for actionable items created since the wake key was created (for asked-back questions, the newest text counts), skips comments, assignments to others, and non-actionable inbox events while still waking for assignments to the agent itself and `issue.review_needed`, merges multiple entries for the same issue into one (preferring question over plan over news), and pauses a woken hook session (including across restarts) until a later call arrives on the same connection.
 
 ## [2.3.0] - 2026-12-26

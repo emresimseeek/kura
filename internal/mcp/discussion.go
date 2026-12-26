@@ -532,6 +532,7 @@ func (t *toolset) discussion() {
 				Actor         string `json:"actor,omitempty"`
 				Title         string `json:"title"`
 				Key           string `json:"key,omitempty"`
+				ProjectID     string `json:"project_id,omitempty"`
 				TaskID        string `json:"task_id,omitempty"`
 				PageID        string `json:"page_id,omitempty"`
 				QuestionID    string `json:"question_id,omitempty"`
@@ -546,8 +547,12 @@ func (t *toolset) discussion() {
 			out := []item{}
 			var unreadIDs []string
 			for _, n := range list.Items {
+				projectID := n.CurrentProjectID
+				if projectID == "" {
+					projectID = deref(n.Event.ProjectID)
+				}
 				v := item{ID: n.ID, At: at(n.CreatedAt), Kind: n.Event.Kind, Field: n.Event.Field, Title: n.Title, Key: n.Key,
-					TaskID: deref(n.Event.IssueID), PageID: deref(n.Event.PageID),
+					ProjectID: projectID, TaskID: deref(n.Event.IssueID), PageID: deref(n.Event.PageID),
 					QuestionID: deref(n.QuestionID), QuestionState: deref(n.QuestionState), Text: deref(n.QuestionBody),
 					ClosedReason: deref(n.ClosedReason), Approved: n.Approved, ReadAt: atPtr(n.ReadAt)}
 				if n.Actor != nil {

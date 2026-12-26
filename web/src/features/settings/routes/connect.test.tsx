@@ -425,6 +425,13 @@ describe("/settings/connect", () => {
     renderApp("/settings/connect?program=claude-code");
 
     const createBtn = await screen.findByRole("button", { name: "Create wake key" });
+    expect(
+      screen.getByText(/A folder without a repository, or with one that no project lists/),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Project settings → Code" })).toHaveAttribute(
+      "href",
+      "/w/acme/projects",
+    );
     expect(screen.queryByText(/\/hooks\/setup\.sh/)).not.toBeInTheDocument();
     expect(
       screen.queryByText("Run this once in the terminal. It asks for the key above."),

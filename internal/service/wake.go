@@ -24,6 +24,55 @@ const (
 	wakeMaxCallConns    = 4096
 )
 
+// wakeRepoSet holds normalized repository addresses of one project.
+// exact stores "host/path", anyHost stores hostless "path" (matches any host),
+// and allPaths stores "path" of every entry (matches when a session host is unknown).
+type wakeRepoSet struct {
+	exact    map[string]bool
+	anyHost  map[string]bool
+	allPaths map[string]bool
+}
+
+func (rs *wakeRepoSet) add(norm string) {
+	if norm == "" {
+		return
+	}
+	host, path := splitWakeRepo(norm)
+	if path == "" {
+		return
+	}
+	if rs.allPaths == nil {
+		rs.allPaths = map[string]bool{}
+	}
+	rs.allPaths[path] = true
+	if host == "" {
+		if rs.anyHost == nil {
+			rs.anyHost = map[string]bool{}
+		}
+		rs.anyHost[path] = true
+		return
+	}
+	if rs.exact == nil {
+		rs.exact = map[string]bool{}
+	}
+	rs.exact[host+"/"+path] = true
+}
+
+func (rs wakeRepoSet) empty() bool {
+	return len(rs.allPaths) == 0
+}
+
+func (rs wakeRepoSet) matches(sessionRepo string) bool {
+	sHost, sPath := splitWakeRepo(sessionRepo)
+	if sPath == "" {
+		return false
+	}
+	if sHost == "" {
+		return rs.allPaths[sPath]
+	}
+	return rs.exact[sHost+"/"+sPath] || rs.anyHost[sPath]
+}
+
 // WakeKeyStatus describes whether a connection has a wake key without exposing its secret.
 type WakeKeyStatus struct {
 	Exists       bool    `json:"exists"`
@@ -303,28 +352,37 @@ func (h *wakeHub) markWoken(w *wakeWaiter, wokenAt int64) {
 	}
 }
 
-// preferred returns the single waiter that should claim an item in projectID
-// with normalized repository names repos. Paused waiters are skipped. Waiters
-// whose repo matches beat non-matching ones; ties break by newest lastActiveAt,
-// then newest seq, then sessionID.
-func (h *wakeHub) preferred(ownerID, projectID string, repos map[string]bool) *wakeWaiter {
+func (h *wakeHub) signalAll() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for _, set := range h.byOwner {
+		for w := range set {
+			w.signal()
+		}
+	}
+}
+
+// preferred returns the single waiter whose folder matches one of repos for projectID.
+// Paused waiters, waiters that cannot reach projectID, and waiters in other repositories
+// are skipped; returns nil when no matching session is open (never falls back to another project).
+// Ties break by newest lastActiveAt, then newest seq, then sessionID.
+func (h *wakeHub) preferred(ownerID, projectID string, repos wakeRepoSet) *wakeWaiter {
+	if projectID == "" || repos.empty() {
+		return nil
+	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	set := h.byOwner[ownerID]
 	var best *wakeWaiter
-	bestMatches := false
 	for w := range set {
-		if w.paused || !w.reaches(projectID) {
+		if w.paused || !w.reaches(projectID) || !repos.matches(w.repo) {
 			continue
 		}
-		matches := len(repos) > 0 && w.repo != "" && repos[w.repo]
 		if best == nil ||
-			(matches && !bestMatches) ||
-			(matches == bestMatches && (w.lastActiveAt > best.lastActiveAt ||
-				(w.lastActiveAt == best.lastActiveAt && (w.seq > best.seq ||
-					(w.seq == best.seq && w.sessionID < best.sessionID))))) {
+			w.lastActiveAt > best.lastActiveAt ||
+			(w.lastActiveAt == best.lastActiveAt && (w.seq > best.seq ||
+				(w.seq == best.seq && w.sessionID < best.sessionID))) {
 			best = w
-			bestMatches = matches
 		}
 	}
 	return best
@@ -547,76 +605,148 @@ func (s *Service) wakeKeyActorQ(ctx context.Context, q *store.Q, where, lookup, 
 	}, nil
 }
 
-// normalizeWakeRepo strips any scheme, credentials, port, query, fragment, and
-// trailing .git suffix so credentials never enter storage or logs.
-func normalizeWakeRepo(raw string) string {
-	s := strings.TrimSpace(raw)
-	if s == "" {
-		return ""
+func isKnownRepoHost(host string) bool {
+	return strings.ContainsRune(host, '.') || (strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]"))
+}
+
+// splitWakeRepo separates a normalized address into (host, path).
+// When the host is unknown (owner/name or SSH alias without a dot), host is "".
+func splitWakeRepo(norm string) (host, path string) {
+	if norm == "" {
+		return "", ""
 	}
-	if len(s) > wakeMaxRepoLen {
-		s = s[:wakeMaxRepoLen]
+	first, rest, ok := strings.Cut(norm, "/")
+	if !ok {
+		return "", ""
 	}
-	if strings.Contains(s, "://") {
-		u, err := url.Parse(s)
-		if err != nil {
-			// Fall back to stripping anything before '@' in the authority segment.
-			if idx := strings.Index(s, "://"); idx >= 0 {
-				rest := s[idx+3:]
-				if at := strings.IndexByte(rest, '@'); at >= 0 {
-					rest = rest[at+1:]
-				}
-				if slash := strings.IndexByte(rest, '/'); slash >= 0 {
-					s = rest[slash+1:]
-				} else {
-					return ""
-				}
-			}
-		} else {
-			u.User = nil
-			u.RawQuery = ""
-			u.Fragment = ""
-			s = strings.TrimPrefix(u.Path, "/")
-		}
-	} else {
-		// SCP-like SSH syntax: git@host:owner/repo.git (or user:pass@host/owner/repo.git).
-		if qIdx := strings.IndexAny(s, "?#"); qIdx >= 0 {
-			s = s[:qIdx]
-		}
-		if at := strings.LastIndexByte(s, '@'); at >= 0 {
-			s = s[at+1:]
-		}
-		if colon := strings.IndexByte(s, ':'); colon >= 0 {
-			slash := strings.IndexByte(s, '/')
-			if slash < 0 || colon < slash {
-				s = s[colon+1:]
-			}
-		}
+	if isKnownRepoHost(first) && strings.ContainsRune(rest, '/') {
+		return first, rest
 	}
-	s = strings.Trim(s, "/")
+	return "", norm
+}
+
+func cleanWakeRepoPath(raw string) string {
+	s := strings.Trim(raw, "/")
 	s = strings.TrimSuffix(strings.ToLower(s), ".git")
 	s = strings.Trim(s, "/")
 	if !strings.Contains(s, "/") {
 		return ""
 	}
-	// Collapse any host prefix (for example github.com/owner/repo) to owner/repo.
 	parts := strings.Split(s, "/")
-	var clean []string
+	clean := make([]string, 0, len(parts))
 	for _, p := range parts {
-		if p != "" && p != "." && p != ".." {
-			clean = append(clean, p)
+		if p == "" {
+			continue
 		}
+		if p == "." || p == ".." {
+			return ""
+		}
+		clean = append(clean, p)
 	}
 	if len(clean) < 2 {
 		return ""
 	}
-	if len(clean) >= 3 && strings.ContainsRune(clean[0], '.') {
-		clean = clean[len(clean)-2:]
-	}
-	if len(clean) > 2 {
-		return strings.Join(clean[len(clean)-2:], "/")
-	}
 	return strings.Join(clean, "/")
+}
+
+// normalizeWakeRepo strips scheme, credentials, port, query, fragment, and trailing
+// .git while keeping a known host (one containing a dot, or a bracketed IPv6 host)
+// and the full path so credentials never enter storage or logs and different hosts
+// or nested groups do not collide.
+func normalizeWakeRepo(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" || len(s) > wakeMaxRepoLen {
+		return ""
+	}
+	var host, pathPart string
+	if strings.Contains(s, "://") {
+		u, err := url.Parse(s)
+		if err != nil {
+			// Fall back to stripping credentials before '@' in the authority segment.
+			scheme, rest, _ := strings.Cut(s, "://")
+			if strings.EqualFold(scheme, "file") {
+				return ""
+			}
+			if qIdx := strings.IndexAny(rest, "?#"); qIdx >= 0 {
+				rest = rest[:qIdx]
+			}
+			authority, p, hasSlash := strings.Cut(rest, "/")
+			if !hasSlash {
+				return ""
+			}
+			if at := strings.LastIndexByte(authority, '@'); at >= 0 {
+				authority = authority[at+1:]
+			}
+			if strings.HasPrefix(authority, "[") {
+				if end := strings.IndexByte(authority, ']'); end >= 0 {
+					host = authority[:end+1]
+				}
+			} else if h, _, ok := strings.Cut(authority, ":"); ok {
+				host = h
+			} else {
+				host = authority
+			}
+			pathPart = p
+		} else {
+			if strings.EqualFold(u.Scheme, "file") {
+				return ""
+			}
+			u.User = nil
+			u.RawQuery = ""
+			u.Fragment = ""
+			h := u.Hostname()
+			if h == "" {
+				return ""
+			}
+			if strings.ContainsRune(h, ':') {
+				host = "[" + h + "]"
+			} else {
+				host = h
+			}
+			pathPart = u.Path
+		}
+		host = strings.TrimSuffix(strings.ToLower(host), ".")
+		path := cleanWakeRepoPath(pathPart)
+		if path == "" {
+			return ""
+		}
+		if isKnownRepoHost(host) {
+			return host + "/" + path
+		}
+		return path
+	}
+
+	// SCP-like SSH syntax (git@host:owner/repo.git) or host/path or owner/repo.
+	if qIdx := strings.IndexAny(s, "?#"); qIdx >= 0 {
+		s = s[:qIdx]
+	}
+	if at := strings.LastIndexByte(s, '@'); at >= 0 {
+		s = s[at+1:]
+	}
+	if colon := strings.IndexByte(s, ':'); colon >= 0 {
+		slash := strings.IndexByte(s, '/')
+		if slash < 0 || colon < slash {
+			host = strings.TrimSuffix(strings.ToLower(s[:colon]), ".")
+			pathPart = s[colon+1:]
+			path := cleanWakeRepoPath(pathPart)
+			if path == "" {
+				return ""
+			}
+			if isKnownRepoHost(host) {
+				return host + "/" + path
+			}
+			return path
+		}
+	}
+	path := cleanWakeRepoPath(s)
+	if path == "" {
+		return ""
+	}
+	first, rest, _ := strings.Cut(path, "/")
+	if isKnownRepoHost(first) && strings.ContainsRune(rest, '/') {
+		return strings.TrimSuffix(first, ".") + "/" + rest
+	}
+	return path
 }
 
 func (s *Service) recordWakeSession(ctx context.Context, wa WakeActor, sessionID, repo string, active bool, nowMs int64) (lastActiveAt, lastWokenAt int64, err error) {
@@ -739,7 +869,7 @@ func mergeWakeCandidates(claimed []wakeCandidate) WakePollOutput {
 	return out
 }
 
-func (s *Service) wakeCandidates(ctx context.Context, items []waitingQuestion) ([]wakeCandidate, map[string]map[string]bool, error) {
+func (s *Service) wakeCandidates(ctx context.Context, items []waitingQuestion) ([]wakeCandidate, map[string]wakeRepoSet, error) {
 	if len(items) == 0 {
 		return nil, nil, nil
 	}
@@ -877,22 +1007,38 @@ func (s *Service) wakeCandidates(ctx context.Context, items []waitingQuestion) (
 		WHERE pr.enabled AND pr.project_id IN (?)`, projectIDs); err != nil {
 		return nil, nil, err
 	}
-	reposByProject := map[string]map[string]bool{}
-	addRepo := func(pid, name string) {
-		name = normalizeWakeRepo(name)
-		if name == "" {
+	var addrRows []struct {
+		ProjectID string `db:"project_id"`
+		Address   string `db:"address"`
+	}
+	if err := q.SelectIn(ctx, &addrRows, `SELECT project_id, address
+		FROM project_repo_addresses
+		WHERE project_id IN (?)`, projectIDs); err != nil {
+		return nil, nil, err
+	}
+	reposByProject := map[string]wakeRepoSet{}
+	addRepo := func(pid, raw string, isGitHub bool) {
+		norm := normalizeWakeRepo(raw)
+		if norm == "" {
 			return
 		}
-		if reposByProject[pid] == nil {
-			reposByProject[pid] = map[string]bool{}
+		if isGitHub {
+			if host, path := splitWakeRepo(norm); host == "" {
+				norm = "github.com/" + path
+			}
 		}
-		reposByProject[pid][name] = true
+		set := reposByProject[pid]
+		set.add(norm)
+		reposByProject[pid] = set
 	}
 	for _, r := range repoRows {
-		addRepo(r.ProjectID, r.Name)
+		addRepo(r.ProjectID, r.Name, true)
 	}
 	for _, r := range oldRows {
-		addRepo(r.ProjectID, r.Name)
+		addRepo(r.ProjectID, r.Name, true)
+	}
+	for _, r := range addrRows {
+		addRepo(r.ProjectID, r.Address, false)
 	}
 	return candidates, reposByProject, nil
 }
@@ -1048,7 +1194,7 @@ func (s *Service) tryClaimWake(ctx context.Context, wa WakeActor, w *wakeWaiter,
 		if c.createdAt < wa.CreatedAt {
 			continue
 		}
-		if !w.reaches(c.projectID) {
+		if c.projectID == "" || !w.reaches(c.projectID) {
 			continue
 		}
 		var woken *int64
@@ -1060,8 +1206,10 @@ func (s *Service) tryClaimWake(ctx context.Context, wa WakeActor, w *wakeWaiter,
 			return empty, err
 		}
 		winner := s.wake.preferred(wa.OwnerID, c.projectID, reposByProject[c.projectID])
-		if winner != nil && winner != w {
-			winner.signal()
+		if winner != w {
+			if winner != nil {
+				winner.signal()
+			}
 			continue
 		}
 		unwoken = append(unwoken, c)
@@ -1087,9 +1235,14 @@ func (s *Service) tryClaimWake(ctx context.Context, wa WakeActor, w *wakeWaiter,
 			return nil
 		}
 		for _, c := range unwoken {
+			if c.projectID == "" {
+				continue
+			}
 			winner := s.wake.preferred(wa.OwnerID, c.projectID, reposByProject[c.projectID])
-			if winner != nil && winner != w {
-				winner.signal()
+			if winner != w {
+				if winner != nil {
+					winner.signal()
+				}
 				continue
 			}
 			var woken *int64

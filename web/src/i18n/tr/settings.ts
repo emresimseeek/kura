@@ -791,4 +791,8 @@ export const settings: Translation<typeof english> = {
   "connect.hookOpencodeNote":
     "Seni bekleyen bir soru ya da cevap olduğunda boştaki session'a haber veren bir local plugin kurar (canlı henüz denenmedi).",
   "connect.hookWindowsBashNote": "Windows'ta bu komutu Git Bash içinde çalıştır.",
+  "connect.wakeRepoHintBefore":
+    "Repository'si olmayan ya da hiçbir projenin listelemediği bir repository'deki klasör uyandırılmaz; adresi",
+  "connect.wakeRepoHintLink": "Proje ayarları → Kod",
+  "connect.wakeRepoHintAfter": " bölümünden ekle.",
 };

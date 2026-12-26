@@ -143,6 +143,15 @@ export const git = {
   "repo.trouble.failing": "Kura cannot read it, the first error was {when}. It keeps trying.",
   "repo.again": "Connect again",
 
+  "addresses.title": "Repository addresses",
+  "addresses.hint":
+    "Match folders for wake notices without connecting GitHub. Enter owner/name or a repository URL on any host; one address can belong to several projects.",
+  "addresses.label": "Repository address",
+  "addresses.placeholder": "owner/name or https://host/group/repo",
+  "addresses.add": "Add",
+  "addresses.empty": "No repository addresses yet.",
+  "addresses.remove": "Remove {address}",
+
   "issues.follow": "Issues from GitHub",
   "issues.followHint": "They become issues of this project. Nothing is written back to GitHub.",
   "issues.starting": "Taking over starts in a moment.",

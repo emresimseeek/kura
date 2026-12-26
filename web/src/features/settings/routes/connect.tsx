@@ -4,6 +4,7 @@ import { Check, Copy } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "@/api/client";
 import { keys } from "@/api/keys";
+import { projectsQuery } from "@/api/projects";
 import type { ApiKey, WakeKeyCreated, WakeKeyStatus } from "@/api/types";
 import { useWorkspaces } from "@/api/workspaces";
 import { ProgramLogo } from "@/components/agent-programs";
@@ -146,6 +147,12 @@ export default function ConnectRoute() {
 
   const targetWorkspace =
     workspaces.find((workspace) => workspace.slug === lastWorkspace.get()) ?? workspaces[0];
+  const targetProjects = useQuery({
+    ...projectsQuery(targetWorkspace?.id ?? ""),
+    enabled: Boolean(targetWorkspace),
+  });
+  const singleProject =
+    targetProjects.data && targetProjects.data.length === 1 ? targetProjects.data[0] : undefined;
 
   const selectProgram = (next: ConnectProgramId) => {
     setSelected(next);
@@ -237,6 +244,8 @@ export default function ConnectRoute() {
             key={selected}
             instructions={hookInstructions}
             connections={programConnections}
+            workspaceSlug={targetWorkspace?.slug}
+            projectKey={singleProject?.key}
           />
         </Step>
       </div>
@@ -449,9 +458,13 @@ function StatusLine({
 function WakeSection({
   instructions,
   connections,
+  workspaceSlug,
+  projectKey,
 }: {
   instructions: HookInstructions;
   connections: ApiKey[];
+  workspaceSlug?: string;
+  projectKey?: string;
 }) {
   const queryClient = useQueryClient();
   const [selectedConnId, setSelectedConnId] = useState<string>("");
@@ -497,9 +510,33 @@ function WakeSection({
     activeConn !== null &&
     (hasKey || (createdToken !== null && createdToken.connection_id === connId));
 
+  const linkClass =
+    "rounded-sm text-foreground underline underline-offset-4 outline-none focus-visible:ring-2 focus-visible:ring-ring";
+  const codeLink =
+    workspaceSlug && projectKey ? (
+      <Link
+        to="/settings/w/$slug/p/$projectKey/code"
+        params={{ slug: workspaceSlug, projectKey }}
+        className={linkClass}
+      >
+        {t("settings.connect.wakeRepoHintLink")}
+      </Link>
+    ) : workspaceSlug ? (
+      <Link to="/w/$slug/projects" params={{ slug: workspaceSlug }} className={linkClass}>
+        {t("settings.connect.wakeRepoHintLink")}
+      </Link>
+    ) : null;
+
   return (
     <div className="grid gap-3">
       <p className="text-muted-foreground">{t(instructions.noteKey)}</p>
+      <p className="text-muted-foreground">
+        {t("settings.connect.wakeRepoHintBefore")}{" "}
+        {codeLink ?? (
+          <span className="text-foreground">{t("settings.connect.wakeRepoHintLink")}</span>
+        )}
+        {t("settings.connect.wakeRepoHintAfter")}
+      </p>
       {instructions.windowsNoteKey && (
         <p className="text-muted-foreground">{t(instructions.windowsNoteKey)}</p>
       )}

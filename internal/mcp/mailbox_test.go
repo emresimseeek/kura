@@ -90,7 +90,7 @@ func TestStandaloneAskBackSeenAndOpenQuestionsMCP(t *testing.T) {
 		// Notice uses KUR-206 instructions instead of forbidding answers.
 		w.askForOwner(w.p.ID, "Notice check")
 		ownerBot, _ := w.newAgentKeyActor("OwnerNotice", []string{service.ScopeRead, service.ScopeWrite})
-		gotNotice := w.WaitingQuestionsNotice(ctx, ownerBot, "", "codex")
+		gotNotice := w.WaitingQuestionsNotice(ctx, ownerBot, "", "codex", w.p.ID)
 		if !strings.Contains(gotNotice, "answer_question or decide_plan") || !strings.Contains(gotNotice, "Never guess") || strings.Contains(gotNotice, "Only your owner decides") {
 			t.Fatalf("unexpected waiting notice wording: %q", gotNotice)
 		}
@@ -134,7 +134,7 @@ func TestListNotificationsNewKindsAndOwnerWaitingMCP(t *testing.T) {
 		}
 		aliceTxt, ok := cAlice.call("list_notifications", map[string]any{"kind": "question.answered"})
 		aliceTxt = unescape(aliceTxt)
-		if !ok || !strings.Contains(aliceTxt, `"kind":"question.answered"`) || !strings.Contains(aliceTxt, `"question_id":"`+qID) || !strings.Contains(aliceTxt, `"question_state":"answered"`) {
+		if !ok || !strings.Contains(aliceTxt, `"kind":"question.answered"`) || !strings.Contains(aliceTxt, `"question_id":"`+qID) || !strings.Contains(aliceTxt, `"question_state":"answered"`) || !strings.Contains(aliceTxt, `"project_id":"`+w.p.ID+`"`) {
 			t.Fatalf("alice list_notifications missing question.answered metadata: ok=%v %s", ok, aliceTxt)
 		}
 	})

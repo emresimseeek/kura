@@ -119,6 +119,7 @@ export const keys = {
   sprints: (projectId: string) => ["project", projectId, "sprints"],
   releases: (projectId: string) => ["project", projectId, "releases"],
   projectRepos: (projectId: string) => ["project", projectId, "repos"],
+  projectRepoAddresses: (projectId: string) => ["project", projectId, "repo-addresses"],
   /** The code since the last release, or that of one release. */
   code: (projectId: string, releaseId?: string) => [
     "project",

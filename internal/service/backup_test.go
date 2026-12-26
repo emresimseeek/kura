@@ -114,6 +114,7 @@ func (e *env) fill() {
 		{"git_repos", "id, workspace_id, account_id, external_id, name, default_branch, next_read_at, created_at", []any{repo, e.ws.ID, account, 2, "nova-works/rocket", "main", now, now}},
 		{"git_repo_names", "workspace_id, name, repo_id", []any{e.ws.ID, "nova-works/old", repo}},
 		{"project_repos", "id, project_id, repo_id, enabled_at, merged_status_id, created_at", []any{link, e.p.ID, repo, now, "deleted", now}},
+		{"project_repo_addresses", "id, project_id, address, created_by, created_at", []any{store.NewID(), e.p.ID, "gitlab.example.com/nova-works/rocket", e.owner.UserID, now}},
 		{"git_people", "repo_id, external_id, login, writes, checked_at", []any{repo, 5, "ada", true, now}},
 		{"git_issues", "id, project_repo_id, external_id, number, url, place, issue_id, title, body, author, outside, state, changed_at, created_at", []any{gitIssue, link, 6, 7, "https://github.com/nova-works/rocket/issues/7", "taken", first.ID, odd, odd, "ada", false, "open", now, now}},
 		{"git_comments", "id, git_issue_id, external_id, url, place, waiting_body, author, outside, changed_at, created_at", []any{store.NewID(), gitIssue, 8, "https://github.com/nova-works/rocket/issues/7#issuecomment-8", "waiting", odd, "visitor", true, now, now}},

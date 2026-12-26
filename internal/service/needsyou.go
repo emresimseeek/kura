@@ -218,6 +218,7 @@ func (s *Service) NeedsYou(ctx context.Context, a Actor, workspaceID string) (Ne
 // looseQuestion is an open question that holds no issue, and the issue it was asked on.
 type looseQuestion struct {
 	ID         string  `db:"id"`
+	ProjectID  string  `db:"project_id"`
 	IssueKey   *string `db:"issue_key"`
 	IssueTitle *string `db:"issue_title"`
 }
@@ -235,7 +236,7 @@ func looseQuestions(ctx context.Context, q *store.Q, userID string, visible []st
 	f.add(levelSQL + " > 1")
 	f.add("CASE WHEN x.waits_for_asker THEN "+askerOwnerSQL+" ELSE x.to_user END = ?", userID)
 	var out []looseQuestion
-	return out, q.Select(ctx, &out, `SELECT x.id, p.key || '-' || i.number AS issue_key, i.title AS issue_title
+	return out, q.Select(ctx, &out, `SELECT x.id, p.id AS project_id, p.key || '-' || i.number AS issue_key, i.title AS issue_title
 		FROM questions x LEFT JOIN issues i ON i.id = x.issue_id
 		JOIN projects p ON p.id = COALESCE(x.project_id, i.project_id)
 		JOIN workspace_members wm ON wm.workspace_id = p.workspace_id AND wm.user_id = ?
