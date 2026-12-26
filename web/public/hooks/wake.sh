@@ -275,6 +275,8 @@ mkdir -p "$STATE_DIR" 2>/dev/null || exit 0
 chmod 700 "$STATE_DIR" 2>/dev/null || true
 
 RESP_FILE=$(mktemp "$STATE_DIR/.wake-resp.XXXXXX" 2>/dev/null) || exit 0
+AUTH_FILE=""
+CODE_FILE=""
 CURL_PID=""
 SLEEP_PID=""
 PID_FILE=""
@@ -290,12 +292,15 @@ cleanup() {
     wait "$SLEEP_PID" 2>/dev/null || true
     SLEEP_PID=""
   fi
-  rm -f "$RESP_FILE" 2>/dev/null || true
-  if [ -n "$PID_FILE" ] && [ -f "$PID_FILE" ]; then
-    cur_pid=""
-    IFS=' ' read -r cur_pid _ < "$PID_FILE" 2>/dev/null || true
-    if [ "$cur_pid" = "$$" ]; then
-      rm -f "$PID_FILE" 2>/dev/null || true
+  rm -f "$RESP_FILE" "$CODE_FILE" "$AUTH_FILE" 2>/dev/null || true
+  if [ -n "$PID_FILE" ]; then
+    rm -f "$PID_FILE.$$" 2>/dev/null || true
+    if [ -f "$PID_FILE" ]; then
+      cur_pid=""
+      IFS=' ' read -r cur_pid _ < "$PID_FILE" 2>/dev/null || true
+      if [ "$cur_pid" = "$$" ]; then
+        rm -f "$PID_FILE" 2>/dev/null || true
+      fi
     fi
   fi
 }
@@ -391,20 +396,25 @@ while [ "$POLL" -lt "$MAX_POLLS" ]; do
   CODE_FILE="$RESP_FILE.code"
   : > "$RESP_FILE"
   : > "$CODE_FILE"
-  (
-    printf 'header = "Authorization: Bearer %s"\n' "$KEY" | \
-      curl -sS --max-time 35 -o "$RESP_FILE" -w '%{http_code}' \
-        -X POST -H 'Content-Type: application/json' \
-        --data "$BODY" --config - "$URL" > "$CODE_FILE" 2>/dev/null
-  ) &
+  # Write the auth header to a 0600 file in $STATE_DIR so curl runs directly (not inside a pipe
+  # subshell), keeping CURL_PID equal to the curl process itself for clean termination.
+  AUTH_FILE=$(umask 077 && mktemp "$STATE_DIR/.wake-auth.XXXXXX" 2>/dev/null) || exit 0
+  chmod 600 "$AUTH_FILE" 2>/dev/null || true
+  printf 'header = "Authorization: Bearer %s"\n' "$KEY" > "$AUTH_FILE" 2>/dev/null || exit 0
+  curl -sS --max-time 35 -o "$RESP_FILE" -w '%{http_code}' \
+    -X POST -H 'Content-Type: application/json' \
+    --data "$BODY" --config "$AUTH_FILE" "$URL" > "$CODE_FILE" 2>/dev/null &
   CURL_PID=$!
   TMP_PID="$PID_FILE.$$"
   printf '%s %s\n' "$$" "$CURL_PID" > "$TMP_PID" 2>/dev/null && mv -f "$TMP_PID" "$PID_FILE" 2>/dev/null || true
   wait "$CURL_PID" 2>/dev/null || true
   CURL_PID=""
+  rm -f "$AUTH_FILE" 2>/dev/null || true
+  AUTH_FILE=""
   CODE=""
   IFS= read -r CODE < "$CODE_FILE" 2>/dev/null || true
   rm -f "$CODE_FILE" 2>/dev/null || true
+  CODE_FILE=""
 
   case "$CODE" in
     200)
