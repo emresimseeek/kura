@@ -161,6 +161,8 @@ func (e *env) fill() {
 		{"talk_questions", "question_id, talk_id, project_id, issue_id, created_at", []any{questionRow, talk, e.p.ID, first.ID, now}},
 		{"question_texts", "id, question_id, author_id, body, created_at", []any{store.NewID(), questionRow, e.owner.UserID, odd, now}},
 		{"mailbox_items", "user_id, item, session, held_until, woken_at", []any{e.owner.UserID, questionRow + ":1", "sess-1", now + 60_000, now}},
+		{"wake_keys", "id, connection_id, prefix, key_hash, last_used_at, created_at", []any{store.NewID(), oauthKey, "kura_wk_ab", "wake-hash", now, now}},
+		{"wake_sessions", "connection_id, session_id, repo, last_active_at", []any{oauthKey, "sess-1", "nova-works/rocket", now}},
 	} {
 		if x.table == "team_nodes" || x.table == "brain_pages" || e.count(`SELECT COUNT(*) FROM `+x.table) == 0 {
 			e.ok(e.DB.Q().Insert(ctx, x.table, x.columns, x.values...))
@@ -406,12 +408,19 @@ func TestRestore221WithRunUsage(t *testing.T) {
 	}
 	actor := must(oldSvc.SessionActor(ctx, token, ""))(t)
 	ws := must(oldSvc.Workspaces(ctx, actor))(t)[0]
-	proj := must(oldSvc.CreateProject(ctx, actor, ws.ID, ProjectInput{Key: ptr("NOVA"), Name: ptr("Nova")}))(t)
 	now := store.Now()
-	// The service of today reads columns that this old database does not have yet.
+	// The service of today writes columns that this old database does not have yet.
+	if err := oldDB.Q().Exec(ctx, `INSERT INTO projects (id, workspace_id, key, name, rank, created_at, updated_at) VALUES ('proj-1', ?, 'NOVA', 'Nova', 'a', ?, ?)`, ws.ID, now, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := oldDB.Q().Exec(ctx, `INSERT INTO statuses (id, project_id, name, slug, category, rank) VALUES ('st-1', 'proj-1', 'Todo', 'todo', 'todo', 'a')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := oldDB.Q().Exec(ctx, `INSERT INTO issue_types (id, project_id, name, level, rank) VALUES ('tp-1', 'proj-1', 'Task', 'standard', 'a')`); err != nil {
+		t.Fatal(err)
+	}
 	if err := oldDB.Q().Exec(ctx, `INSERT INTO issues (id, project_id, number, title, status_id, type_id, rank, created_at, updated_at)
-		SELECT 'issue-1', p.id, 1, 'Legacy run', (SELECT MIN(id) FROM statuses WHERE project_id = p.id), (SELECT MIN(id) FROM issue_types WHERE project_id = p.id), 'a', ?, ?
-		FROM projects p WHERE p.id = ?`, now, now, proj.ID); err != nil {
+		VALUES ('issue-1', 'proj-1', 1, 'Legacy run', 'st-1', 'tp-1', 'a', ?, ?)`, now, now); err != nil {
 		t.Fatal(err)
 	}
 	if err := oldDB.Q().Exec(ctx, `INSERT INTO agent_runs (id, issue_id, started_at) VALUES ('run-1', 'issue-1', ?)`, now); err != nil {
@@ -420,7 +429,7 @@ func TestRestore221WithRunUsage(t *testing.T) {
 	if err := oldDB.Q().Exec(ctx, `INSERT INTO run_usage (run_id, session, model, helper, input, output, updated_at) VALUES ('run-1', 'hash', 'm', FALSE, 12, 34, ?)`, now); err != nil {
 		t.Fatal(err)
 	}
-	if err := oldDB.Q().Exec(ctx, `INSERT INTO agent_jobs (id, issue_id, project_id, reason, state, created_at) VALUES ('job-1', 'issue-1', ?, 'assigned', 'done', ?)`, proj.ID, now); err != nil {
+	if err := oldDB.Q().Exec(ctx, `INSERT INTO agent_jobs (id, issue_id, project_id, reason, state, created_at) VALUES ('job-1', 'issue-1', 'proj-1', 'assigned', 'done', ?)`, now); err != nil {
 		t.Fatal(err)
 	}
 	if err := oldDB.Q().Exec(ctx, `INSERT INTO agent_job_usage (job_id, attempt, model, helper, input, output, updated_at) VALUES ('job-1', 1, 'm', FALSE, 56, 78, ?)`, now); err != nil {
