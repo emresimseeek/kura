@@ -275,7 +275,9 @@ instances keep inserting rows during a rolling upgrade).
   deletes and re-inserts a row when its title or body changes so it receives
   a new highest `seq`.
 - PostgreSQL: a generated `tsvector` column `tsv` (`simple` configuration) on
-  `search_documents` with a GIN index (`search_documents_tsv`), plus
+  `search_documents` with a GIN index (`search_documents_tsv`), a second one on
+  the titles alone without comments (`search_documents_title`, migration `0049`,
+  because the first cannot tell a title from a body), plus
   `search_documents_workspace_sort (workspace_id, sort_at DESC)` and
   `search_documents_project_sort (project_id, sort_at DESC)` so bounded
   newest-first walks stop early for both wide and single-project searches.

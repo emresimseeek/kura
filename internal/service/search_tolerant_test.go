@@ -266,7 +266,7 @@ func TestSearchWordsBackfillAndImport(t *testing.T) {
 	})
 }
 
-func TestSearchTwelveWordsManyNeighborsBoundedBatches(t *testing.T) {
+func TestSearchSixWordsManyNeighborsBoundedBatches(t *testing.T) {
 	each(t, func(t *testing.T, e *env) {
 		ctx := t.Context()
 		secret := e.project("Secret", "SEC")
@@ -291,7 +291,7 @@ func TestSearchTwelveWordsManyNeighborsBoundedBatches(t *testing.T) {
 			}
 			return out
 		}
-		// One readable document matches the last neighbor of each of the 12 words.
+		// One readable document matches the last neighbor of each word.
 		var targetWords []string
 		for _, base := range bases {
 			n := makeNeighbors(base, 5)
@@ -309,7 +309,7 @@ func TestSearchTwelveWordsManyNeighborsBoundedBatches(t *testing.T) {
 				Description: ptr(strings.Join(words, " ")),
 			}))(t)
 		}
-		query := strings.Join(bases, " ")
+		query := strings.Join(bases[:maxFuzzyWords], " ")
 		runCounted := func() (SearchList, int) {
 			batches := 0
 			c := context.WithValue(ctx, searchBatchCounterKey{}, &batches)
@@ -323,7 +323,7 @@ func TestSearchTwelveWordsManyNeighborsBoundedBatches(t *testing.T) {
 			t.Fatalf("small crowd: batches=%d items=%+v (want <=4 and only %s)", smallBatches, smallRes.Items, target.ID)
 		}
 
-		// Growing from 5 to 60 neighbors per word (720 terms across 12 groups) must
+		// Growing from 5 to 60 neighbors per word (360 terms across 6 groups) must
 		// not increase the number of query batches.
 		addCrowd(60)
 		bigRes, bigBatches := runCounted()
@@ -332,6 +332,13 @@ func TestSearchTwelveWordsManyNeighborsBoundedBatches(t *testing.T) {
 		}
 		if len(bigRes.Items) != 1 || bigRes.Items[0].ID != target.ID {
 			t.Fatalf("big crowd lost target %s: %+v", target.ID, bigRes.Items)
+		}
+
+		// A longer question has no variants of its words, but one wrong word in it
+		// still finds the text with all the others.
+		query = strings.Join(append(slices.Clone(targetWords[:11]), bases[11]), " ")
+		if longRes, _ := runCounted(); len(longRes.Items) != 1 || longRes.Items[0].ID != target.ID {
+			t.Fatalf("long question with one wrong word: %+v", longRes.Items)
 		}
 	})
 }

@@ -1606,7 +1606,7 @@ results follow strictly below them without repeating any exact result:
 1. Known words that are strict beginnings of a typed word (at least 4 letters), longest first (for example,
    `surumleri` finds `surum`).
 2. Words within edit distance 1 (for 4 to 7 letters) or 2 (from 8 letters), with distance 1 before distance 2.
-   Shorter words and words containing digits must match exactly.
+   Shorter words and words containing digits must match exactly. Queries of more than 6 words skip this step.
 3. For multi-word queries, OR instead of AND, with results matching more query words first.
 
 `title_parts` and `passage` mark the words that were actually found in the readable item. The vocabulary used
