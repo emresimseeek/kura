@@ -551,7 +551,9 @@ describe("/settings/connect", () => {
     );
     expect(screen.queryByText(/\/hooks\/setup\.sh/)).not.toBeInTheDocument();
     expect(
-      screen.queryByText("Run this once in the terminal. It asks for the key above."),
+      screen.queryByText(
+        "Run this once in the terminal. It asks for the key above. To update an existing setup, run it again and press Enter to keep your key.",
+      ),
     ).not.toBeInTheDocument();
 
     const user = userEvent.setup();
@@ -559,7 +561,9 @@ describe("/settings/connect", () => {
 
     expect(await screen.findByText("kura_wk_abcdef123456")).toBeInTheDocument();
     expect(
-      screen.getByText("Run this once in the terminal. It asks for the key above."),
+      screen.getByText(
+        "Run this once in the terminal. It asks for the key above. To update an existing setup, run it again and press Enter to keep your key.",
+      ),
     ).toBeInTheDocument();
     expect(screen.getByText(/\/hooks\/setup\.sh/)).toBeInTheDocument();
 

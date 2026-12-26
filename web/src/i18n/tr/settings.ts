@@ -797,13 +797,14 @@ export const settings: Translation<typeof english> = {
   "connect.wakeCreatedOnce":
     "Bir kez gösterilir. Aşağıdaki komut sorduğunda yapıştır; yalnızca bu bağlantı için bekleyen işleri kontrol edebilir.",
   "connect.wakeCopyKey": "Wake key'i kopyala",
-  "connect.wakeCommandHint": "Bunu terminalde bir kez çalıştır. Yukarıdaki key'i soracak.",
+  "connect.wakeCommandHint":
+    "Bunu terminalde bir kez çalıştır. Yukarıdaki key'i soracak. Mevcut kurulumu güncellemek için yeniden çalıştırıp key'ini korumak için Enter'a bas.",
   "connect.hookWaiterNote":
-    "Seni bekleyen bir soru ya da cevap olduğunda, bu programın boştaki session'ı kendiliğinden uyanıp ilgilenir.",
+    "Soru ya da cevap beklediğinde boştaki session'ı uyandırır ve yanıtları yazan session'a döndürür. Tek seferlik çalıştırmalar beklemez.",
   "connect.hookCodexNote":
-    "Bir tur bittiğinde ve sen yazdığında kontrol eder; boştaki session uyanmaz. Onaylamak için Codex içinde /hooks çalıştır.",
+    "Bir tur bittiğinde ve sen yazdığında kontrol eder, yazan session'ı Kura'ya bildirir; boştaki session uyanmaz. Onaylamak için Codex içinde /hooks çalıştır.",
   "connect.hookOpencodeNote":
-    "Seni bekleyen bir soru ya da cevap olduğunda boştaki session'a haber veren bir local plugin kurar (canlı henüz denenmedi).",
+    "Boştaki session'ı uyandıran ve yazan session'ı Kura'ya bildiren bir local plugin kurar.",
   "connect.hookWindowsBashNote": "Windows'ta bu komutu Git Bash içinde çalıştır.",
   "connect.wakeRepoHintBefore":
     "Repository'si olmayan ya da hiçbir projenin listelemediği bir repository'deki klasör uyandırılmaz; adresi",

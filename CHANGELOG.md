@@ -35,6 +35,8 @@ when its last job ran on a runner of 2.4.1.
 - `list_conversations` with a project no longer asks for the workspace.
 - A change of the program or model of an agent in the team lets its waiting jobs go on at once. They waited until the limit of the former one ended.
 - The browser of the runner leaves no processes and no folder behind when it is closed.
+- `claude -p` no longer stands still with the wake hook installed.
+- The OpenCode wake plugin is now loaded by OpenCode.
 
 ## [2.4.0] - 2026-12-26
 
