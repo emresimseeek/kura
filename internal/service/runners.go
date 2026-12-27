@@ -5036,9 +5036,8 @@ func (s *Service) notifyFailedJob(ctx context.Context, q *store.Q, j AgentJob, o
 	return s.notifyParentTeamAgent(ctx, q, p, is, "child_failed", detail)
 }
 
-// followUpJob turns undelivered inputs left on a completed job into the next queued job.
-// If no inputs wait but the issue still has an open blocker and remains assigned to this agent,
-// it queues a resume job waiting on the blocker so work resumes once the blocker is done.
+// followUpOrNoteWaiting hands the unread inputs of a job that ended because its pull request was merged
+// to a next job on the next branch. When no job can take them, the ended job says how many wait.
 func (s *Service) followUpOrNoteWaiting(ctx context.Context, q *store.Q, ra RunnerActor, ended AgentJob, detail string, now int64, keepReason string) error {
 	followed, err := s.followUpJobWith(ctx, q, ra, ended, now, true, keepReason)
 	if err != nil || followed {
@@ -5051,11 +5050,16 @@ func (s *Service) followUpOrNoteWaiting(ctx context.Context, q *store.Q, ra Runn
 	return q.Exec(ctx, `UPDATE agent_jobs SET detail = ? WHERE id = ?`, withNote, ended.ID)
 }
 
+// followUpJob turns undelivered inputs left on a completed job into the next queued job.
+// If no inputs wait but the issue still has an open blocker and remains assigned to this agent,
+// it queues a resume job waiting on the blocker so work resumes once the blocker is done.
 func (s *Service) followUpJob(ctx context.Context, q *store.Q, ra RunnerActor, ended AgentJob, now int64) error {
 	_, err := s.followUpJobWith(ctx, q, ra, ended, now, false, "")
 	return err
 }
 
+// followUpJobWith is followUpJob that says whether a job took the inputs over. With detachedFromMerged the
+// next job starts without the merged branch, and forcedReason is its reason.
 func (s *Service) followUpJobWith(ctx context.Context, q *store.Q, ra RunnerActor, ended AgentJob, now int64, detachedFromMerged bool, forcedReason string) (bool, error) {
 	var inputs []struct {
 		ID   string `db:"id"`
