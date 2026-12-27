@@ -7,6 +7,12 @@ number rises with every release, also for new features, and after 9 the middle o
 
 ## [Unreleased]
 
+## [2.5.2] - 2026-12-28
+
+**When you update:**
+
+- With `deploy/changeover.sh` the change over from 2.5.1 fails no request. One migration (`0061_runner_push_heads.sql`) adds two columns with defaults, so the schema only grows.
+
 ### Added
 
 - `GET /workspaces/{id}/members` and `list_workspace_members` now show each connected agent's programs, when each was last used, and how a message reaches it (`listening`, `asleep`, or `no_hook`), and each runner agent's program, model, and state (`free`, `working`, or `paused`, omitted when disabled or without an enabled runner setup) without naming the issue. The workspace Agents page shows connected agents with owner, program, last active time, and reach word on both wide and phone screens, refreshing every 30 seconds while visible.
@@ -1164,6 +1170,7 @@ To upgrade, make a backup and start the new version; there are no new settings o
   `kura files copy` to move them.
 - SQLite or PostgreSQL, one binary and a container image.
 
+[2.5.2]: https://github.com/emresimseeek/kura/releases/tag/v2.5.2
 [2.5.1]: https://github.com/emresimseeek/kura/releases/tag/v2.5.1
 [2.5.0]: https://github.com/emresimseeek/kura/releases/tag/v2.5.0
 [2.4.9]: https://github.com/emresimseeek/kura/releases/tag/v2.4.9
