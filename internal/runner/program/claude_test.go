@@ -469,26 +469,34 @@ func TestClaudeCompactBoundaryNotice(t *testing.T) {
 	}
 }
 
-func TestClaudeReplayEmitsInputReadAndSkipsFirstPrompt(t *testing.T) {
-	s := &claudeSession{
-		events:          newEventStream(4),
-		skipFirstReplay: true,
-	}
-	// First prompt replay must be skipped.
-	if err := s.handleLine([]byte(`{"type":"user","isReplay":true,"message":{"content":"initial prompt"}}`)); err != nil {
-		t.Fatalf("handleLine 1: %v", err)
-	}
-	// Subsequent replay emits InputRead, never ToolResult.
-	if err := s.handleLine([]byte(`{"type":"user","isReplay":true,"message":{"content":"mid-turn note"}}`)); err != nil {
-		t.Fatalf("handleLine 2: %v", err)
-	}
-	s.events.close()
-	var got []Event
-	for ev := range s.events.events() {
-		got = append(got, ev)
-	}
-	if len(got) != 1 || got[0].Kind != InputRead || got[0].Body != "mid-turn note" {
-		t.Fatalf("expected single InputRead(mid-turn note), got %+v", got)
+func TestClaudeReplayReportsEverythingButThePrompt(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		replays []string
+		want    []string
+	}{
+		{"prompt, then a message", []string{"the prompt", "mid-turn note"}, []string{"mid-turn note"}},
+		{"another notice before, the message joined to the prompt", []string{"command stopped", "the prompt\\nearly note"}, []string{"command stopped", "\nearly note"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := &claudeSession{events: newEventStream(4), prompt: "the prompt"}
+			for _, text := range tc.replays {
+				if err := s.handleLine([]byte(`{"type":"user","isReplay":true,"message":{"content":"` + text + `"}}`)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			s.events.close()
+			var got []string
+			for ev := range s.events.events() {
+				if ev.Kind != InputRead {
+					t.Fatalf("unexpected event %+v", ev)
+				}
+				got = append(got, ev.Body)
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Fatalf("got %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
 

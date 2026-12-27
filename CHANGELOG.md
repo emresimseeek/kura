@@ -7,6 +7,11 @@ number rises with every release, also for new features, and after 9 the middle o
 
 ## [Unreleased]
 
+### Fixed
+
+- A job of Claude Code ends when the program read several messages at once. It reports them as one text, and the runner went on waiting for them up to
+  the time limit of the job.
+
 ## [2.4.5] - 2026-12-27
 
 **When you update:**
