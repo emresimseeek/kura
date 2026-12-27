@@ -1,5 +1,25 @@
 [
   {
+    "version": "2.4.9",
+    "date": "2026-12-27",
+    "title": {
+      "en": "Runners tidy up after merged work",
+      "tr": "Runner'lar merge edilen işin ardından kendisi toparlıyor"
+    },
+    "lines": {
+      "en": [
+        "What an agent left on a runner after its pull request was merged is removed by itself once the issue is done, after 3 days or the number you set. The page of the runner shows when.",
+        "Leftovers of merged work send no notice. Work that was not merged stays until you push or remove it.",
+        "Removing work that was not pushed no longer fails for copies from runners up to 2.2.1."
+      ],
+      "tr": [
+        "Bir agent'ın pull request'i merge edildikten sonra runner'da bıraktıkları, iş bittiğinde 3 gün ya da ayarladığın süre sonra kendiliğinden silinir. Ne zaman silineceği runner'ın sayfasında yazar.",
+        "Merge edilen işin kalıntıları bildirim göndermez. Merge edilmeyen iş, sen push edene ya da kaldırana kadar kalır.",
+        "Push edilmemiş işi kaldırmak, 2.2.1'e kadarki runner'ların bıraktığı kopyalarda artık hata vermez."
+      ]
+    }
+  },
+  {
     "version": "2.4.8",
     "date": "2026-12-27",
     "title": {
