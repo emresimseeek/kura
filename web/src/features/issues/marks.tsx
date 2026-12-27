@@ -271,6 +271,32 @@ export function PanelLink({
   );
 }
 
+/**
+ * Names the owner beside an agent's avatar when another person has a lookalike agent sharing the
+ * same single-letter owner badge.
+ */
+export function OwnerName({
+  id,
+  lookup,
+  className,
+}: {
+  id: string | null;
+  lookup: Lookup;
+  className?: string;
+}) {
+  const owner = lookup.owner(id);
+  if (!owner?.sameBadge) return null;
+  // The picture beside it has the full name for screen readers.
+  return (
+    <span
+      aria-hidden="true"
+      className={cn("max-w-24 truncate text-muted-foreground text-xs", className)}
+    >
+      {owner.short}
+    </span>
+  );
+}
+
 /** Buttons on a card or row. Neither they nor their menus start a drag or open the issue. */
 export function Controls({ className, children }: { className?: string; children: ReactNode }) {
   return (

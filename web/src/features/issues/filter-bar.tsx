@@ -264,6 +264,8 @@ export function IssueToolbar({
     );
   }
 
+  const showFaces = assigneeItems !== undefined && !without?.includes("assignee_id");
+
   return (
     <Toolbar
       end={
@@ -276,15 +278,26 @@ export function IssueToolbar({
       <search aria-label={t("issues.filter.label")} className="contents">
         <SearchInput {...search} />
         <AddFilter {...add} />
-        {assigneeItems !== undefined && !without?.includes("assignee_id") && (
-          <AssigneeFaces
-            workspaceId={workspaceId}
-            items={assigneeItems}
-            filters={filters}
-            onChange={onChange}
-          />
+        {showFaces ? (
+          // Keep the wide toolbar on one line by letting the face row shrink before chips wrap.
+          <div className="contents @4xl:flex @4xl:min-w-0 @4xl:flex-1 @4xl:items-start @4xl:gap-2">
+            <AssigneeFaces
+              workspaceId={workspaceId}
+              items={assigneeItems}
+              filters={filters}
+              onChange={onChange}
+            />
+            {hasFilters(filters) && (
+              <div
+                className={`${chipLine} @4xl:order-none @4xl:w-auto @4xl:min-w-0 @4xl:max-w-[calc(100%-3rem)] @4xl:flex-auto @4xl:shrink-0`}
+              >
+                {chips}
+              </div>
+            )}
+          </div>
+        ) : (
+          hasFilters(filters) && <div className={toolbarChipsClass}>{chips}</div>
         )}
-        {hasFilters(filters) && <div className={toolbarChipsClass}>{chips}</div>}
       </search>
     </Toolbar>
   );

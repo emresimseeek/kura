@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Check, UserRound, Users } from "lucide-react";
 import { useMemo, useState } from "react";
 import { accountQuery } from "@/api/account";
-import { useFindUser } from "@/api/members";
+import { peopleQuery, useFindUser } from "@/api/members";
 import type { Issue, Person } from "@/api/types";
 import { PersonName } from "@/components/person-name";
 import { Button } from "@/components/ui/button";
@@ -17,9 +17,9 @@ import {
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { UserAvatar } from "@/components/user-avatar";
-import { t } from "@/i18n";
+import { getLocale, t } from "@/i18n";
 import { formatNumber } from "@/lib/format";
-import { personName } from "@/lib/person";
+import { ownerMarks, personName } from "@/lib/person";
 import { commandFilter } from "@/lib/text";
 import { cn } from "@/lib/utils";
 import { changeFilters, type IssueFilters, splitNegation, withNegation } from "./filters";
@@ -162,9 +162,12 @@ interface AssigneeFacesProps {
 /** Row of assignee avatar toggle buttons beside search and Filter. */
 export function AssigneeFaces({ workspaceId, items, filters, onChange }: AssigneeFacesProps) {
   const ownUserId = useQuery({ ...accountQuery, enabled: false }).data?.id;
+  const { data: people } = useQuery(peopleQuery(workspaceId));
   const findUser = useFindUser(workspaceId);
+  const locale = getLocale();
   const [open, setOpen] = useState(false);
 
+  const owners = useMemo(() => ownerMarks(people ?? [], locale), [people, locale]);
   const { all, visible, overflow } = useMemo(
     () =>
       countAssignees(items, filters.assignee_id, ownUserId, {
@@ -175,54 +178,71 @@ export function AssigneeFaces({ workspaceId, items, filters, onChange }: Assigne
 
   if (all.length === 0) return null;
   const hasSelected = all.some((entry) => entry.selected);
+  const hasOverflow = overflow.length > 0 || open;
   const toggle = (id: string) => onChange(toggleAssigneeFilter(filters, id, ownUserId));
 
   return (
     <fieldset
       aria-label={t("issues.filter.assignees")}
-      className="no-scrollbar m-0 -my-1 flex min-w-0 max-w-full items-center gap-1 overflow-x-auto border-0 p-0 py-1 @max-xl:flex-1 @xl:shrink-0"
+      className={cn(
+        "m-0 flex max-w-full items-center gap-1 border-0 p-0 @max-xl:flex-1 @xl:shrink",
+        hasOverflow ? "min-w-10" : "min-w-0",
+      )}
     >
-      {visible.map((entry) => {
-        const user = entry.id === "none" ? null : findUser(entry.id);
-        const label = labelOf(entry.id, user);
-        return (
-          <Tooltip key={entry.id}>
-            <TooltipTrigger asChild>
-              <button
-                type="button"
-                aria-pressed={entry.selected}
-                aria-label={t("issues.filter.assigneeLabel", { name: label, count: entry.count })}
-                onClick={() => toggle(entry.id)}
-                className={cn(
-                  "relative inline-flex size-8 shrink-0 items-center justify-center rounded-full outline-none transition-[background-color,box-shadow,opacity,scale] duration-(--motion-press) ease-(--motion-ease) motion-safe:active:scale-(--motion-press-scale)",
-                  entry.selected
-                    ? "bg-primary/10 ring-2 ring-primary ring-inset focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-1"
-                    : cn(
-                        "hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
-                        hasSelected && "opacity-60 hover:opacity-100",
-                      ),
-                )}
-              >
-                {faceOf(entry.id, user)}
-                {entry.selected && (
-                  <span
-                    aria-hidden="true"
-                    data-slot="selected-badge"
-                    className="absolute -top-0.5 right-0 flex size-3 items-center justify-center rounded-full bg-foreground text-background ring-1 ring-background"
-                  >
-                    <Check className="size-2" strokeWidth={3.25} />
-                  </span>
-                )}
-              </button>
-            </TooltipTrigger>
-            <TooltipContent>
-              <span>{label}</span>
-              <span className="text-background/70 tabular-nums">{formatNumber(entry.count)}</span>
-            </TooltipContent>
-          </Tooltip>
-        );
-      })}
-      {(overflow.length > 0 || open) && (
+      <div className="no-scrollbar -mx-1 -my-1 flex min-w-0 items-center gap-1 overflow-x-auto px-1 py-1">
+        {visible.map((entry) => {
+          const user = entry.id === "none" ? null : findUser(entry.id);
+          const label = labelOf(entry.id, user);
+          const owner = entry.id === "none" ? undefined : owners.get(entry.id);
+          const shortOwner = owner?.sameBadge ? owner.short : undefined;
+          return (
+            <Tooltip key={entry.id}>
+              <TooltipTrigger asChild>
+                <button
+                  type="button"
+                  aria-pressed={entry.selected}
+                  aria-label={t("issues.filter.assigneeLabel", {
+                    name: label,
+                    count: entry.count,
+                  })}
+                  onClick={() => toggle(entry.id)}
+                  className={cn(
+                    "relative inline-flex h-8 shrink-0 items-center justify-center rounded-full outline-none transition-[background-color,box-shadow,opacity,scale] duration-(--motion-press) ease-(--motion-ease) motion-safe:active:scale-(--motion-press-scale)",
+                    shortOwner ? "gap-1.5 px-2.5" : "w-8",
+                    entry.selected
+                      ? "bg-primary/10 ring-2 ring-primary ring-inset focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-1"
+                      : cn(
+                          "hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
+                          hasSelected && "opacity-60 hover:opacity-100",
+                        ),
+                  )}
+                >
+                  {faceOf(entry.id, user)}
+                  {shortOwner && (
+                    <span aria-hidden="true" className="max-w-24 truncate font-medium text-xs">
+                      {shortOwner}
+                    </span>
+                  )}
+                  {entry.selected && (
+                    <span
+                      aria-hidden="true"
+                      data-slot="selected-badge"
+                      className="absolute -top-0.5 right-0 flex size-3 items-center justify-center rounded-full bg-foreground text-background ring-1 ring-background"
+                    >
+                      <Check className="size-2" strokeWidth={3.25} />
+                    </span>
+                  )}
+                </button>
+              </TooltipTrigger>
+              <TooltipContent>
+                <span>{label}</span>
+                <span className="text-background/70 tabular-nums">{formatNumber(entry.count)}</span>
+              </TooltipContent>
+            </Tooltip>
+          );
+        })}
+      </div>
+      {hasOverflow && (
         <Popover open={open} onOpenChange={setOpen}>
           <PopoverTrigger asChild>
             <Button

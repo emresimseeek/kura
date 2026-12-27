@@ -1,3 +1,5 @@
+import { initials } from "./text";
+
 export interface NamedPerson {
   kind?: string | null;
   agent_type?: string | null;
@@ -64,32 +66,39 @@ export interface OwnerMark {
   short: string;
   /** Another person has an agent that looks the same where only its picture shows. */
   twin: boolean;
+  /** Another person has a lookalike agent whose single-letter avatar badge is the same. */
+  sameBadge: boolean;
 }
 
 /** The owners of agents for places with little room, by the ID of the agent. */
 export function ownerMarks(
   people: readonly (NamedPerson & { id: string; program?: string | null })[],
+  locale?: string,
 ): Map<string, OwnerMark> {
   const agents = people.flatMap((person) => {
     const owner = personOwner(person);
     if (!owner) return [];
     const look = person.program || person.name.toLowerCase();
-    return [{ id: person.id, look, owner, first: owner.trim().split(/\s+/)[0] ?? owner }];
+    const badge = [...initials(owner, locale)].slice(0, 1).join("");
+    return [{ id: person.id, look, badge, owner, first: owner.trim().split(/\s+/)[0] ?? owner }];
   });
   const alike = new Map<string, Set<string>>();
+  const collidingBadge = new Map<string, Set<string>>();
   const sameFirst = new Map<string, Set<string>>();
   const note = (into: Map<string, Set<string>>, key: string, owner: string) =>
     into.set(key, (into.get(key) ?? new Set()).add(owner));
-  for (const { look, owner, first } of agents) {
+  for (const { look, badge, owner, first } of agents) {
     note(alike, look, owner);
+    note(collidingBadge, `${look}\0${badge}`, owner);
     note(sameFirst, first, owner);
   }
   return new Map(
-    agents.map(({ id, look, owner, first }) => [
+    agents.map(({ id, look, badge, owner, first }) => [
       id,
       {
         short: (sameFirst.get(first)?.size ?? 0) > 1 ? owner : first,
         twin: (alike.get(look)?.size ?? 0) > 1,
+        sameBadge: (collidingBadge.get(`${look}\0${badge}`)?.size ?? 0) > 1,
       },
     ]),
   );
