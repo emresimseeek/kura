@@ -144,6 +144,13 @@ func leakRepairPrompt(summary string) string {
 	return fmt.Sprintf("%s\nNothing was committed or pushed. Remove the secret, sensitive file, or oversized file (for example, replace real credentials with placeholders in .env.example or delete stray files), then answer with a short summary and a Commit: line in the repository's style (at most %d characters). Do not commit.", summary, repo.MaxCommitSubjectRunes)
 }
 
+type pushPhaseError struct {
+	err error
+}
+
+func (e *pushPhaseError) Error() string { return e.err.Error() }
+func (e *pushPhaseError) Unwrap() error { return e.err }
+
 type longSubjectError struct {
 	commitLine string
 	prTitle    string
@@ -1281,6 +1288,11 @@ func (j *runningJob) runOneSession(specPtr *program.Spec, shellNotice string, pr
 	}
 
 	handleCommitErr := func(err error, isFinal, failed, more bool) bool {
+		var pushErr *pushPhaseError
+		isPushErr := errors.As(err, &pushErr)
+		if isPushErr {
+			err = pushErr.err
+		}
 		var longErr *longSubjectError
 		if errors.Is(err, repo.ErrTamperedWorktree) {
 			turnPushErr = err
@@ -1323,7 +1335,7 @@ func (j *runningJob) runOneSession(specPtr *program.Spec, shellNotice string, pr
 		if isFinal {
 			return handleLeakOrFail(err)
 		}
-		if !failed && !more && turnPushErr == nil {
+		if !failed && !more && turnPushErr == nil && !isPushErr {
 			deferredCommitErr = err
 		}
 		return false
@@ -2490,6 +2502,9 @@ func (j *runningJob) commitAndMaybePush(isFinal bool) error {
 	if errors.Is(err, repo.ErrRemoteMoved) && !isFinal {
 		j.recordStep(StepStatus, "Push deferred", "Remote branch moved; will integrate at job end", j.runner.now(), 0)
 		return nil
+	}
+	if err != nil && !isFinal {
+		return &pushPhaseError{err: err}
 	}
 	return err
 }

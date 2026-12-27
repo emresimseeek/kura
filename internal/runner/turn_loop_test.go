@@ -1,10 +1,12 @@
 package runner
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -2077,5 +2079,192 @@ func TestPendingTargetSyncDeferredCommitError(t *testing.T) {
 				t.Fatalf("unread comment and pending sync input must not be acknowledged: %+v", fs.acks)
 			}
 		}
+	})
+
+	runPushRetryCase := func(t *testing.T, name, token, repoName, issueKey, branch string, withQueued bool) {
+		t.Helper()
+		fs := newFakeServer(t, token)
+		var readTokens, pushTokens atomic.Int32
+		var failPushOnce atomic.Bool
+		proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			if req.Method == http.MethodPost && strings.HasSuffix(req.URL.Path, "/git") {
+				body, err := io.ReadAll(req.Body)
+				if err == nil {
+					var greq GitTokenRequest
+					if json.Unmarshal(body, &greq) == nil {
+						switch greq.For {
+						case "read":
+							readTokens.Add(1)
+						case "push":
+							pushTokens.Add(1)
+							if failPushOnce.CompareAndSwap(false, true) {
+								w.Header().Set("Content-Type", "application/json")
+								w.WriteHeader(http.StatusBadRequest)
+								_ = json.NewEncoder(w).Encode(map[string]string{"error": "temporary token failure"})
+								return
+							}
+						}
+					}
+					req.Body = io.NopCloser(bytes.NewReader(body))
+				}
+			}
+			fs.srv.Config.Handler.ServeHTTP(w, req)
+		}))
+		t.Cleanup(proxy.Close)
+
+		cloneURL, bare := startLocalGitRemoteBare(t, fs.gitToken, repoName)
+		pushRemoteFiles(t, bare, branch, "main", map[string]string{"seed.txt": "seed\n"}, "seed branch")
+		newerMainOID := commitOnMainBranch(t, bare, "refs/heads/next-main", "later-main.txt", "from newer main\n", "newer main commit")
+
+		readBeforeCh := make(chan int32, 1)
+		started := make(chan struct{})
+		var r *Runner
+
+		prog := &wrapSessionProgram{
+			name: program.Codex,
+			start: func(_ context.Context, spec program.Spec) (*captureSendSession, error) {
+				cs := &captureSendSession{fakeSession: newFakeSession("s-" + name), sentCh: make(chan string, 4)}
+				cs.sendNow = !withQueued
+				close(started)
+				go func() {
+					defer close(cs.events)
+					if withQueued {
+						waitStep(t, fs.stepCh, cs.finishCh, cs.stopCh, func(st Step) bool {
+							return st.Kind == StepMessage && st.Title == "comment"
+						})
+						<-cs.sentCh
+						if out, err := exec.Command("git", "-C", bare, "update-ref", "refs/heads/main", newerMainOID).CombinedOutput(); err != nil {
+							t.Errorf("update-ref: %v: %s", err, out)
+							return
+						}
+						rj := r.findActiveJobForIssue("i1", issueKey)
+						if rj == nil {
+							t.Error("active job not found")
+							return
+						}
+						rj.enqueueInputs([]InputItem{{ID: "in-def", Kind: "default_moved", Text: "default moved"}})
+					}
+					waitStep(t, fs.stepCh, cs.finishCh, cs.stopCh, func(st Step) bool {
+						return st.Kind == StepMessage && st.Title == "default_moved"
+					})
+					if err := os.WriteFile(filepath.Join(spec.Dir, "work.txt"), []byte("turn 1\n"), 0o600); err != nil {
+						t.Errorf("write work.txt: %v", err)
+						return
+					}
+					readBeforeCh <- readTokens.Load()
+					cs.events <- program.Event{Kind: program.Turn, At: time.UnixMilli(1)}
+					<-cs.finishCh
+					cs.res = program.Result{Outcome: program.Done}
+				}()
+				return cs, nil
+			},
+		}
+
+		var polls atomic.Int32
+		fs.pollHook = func(w http.ResponseWriter, req *http.Request, _ PollRequest) bool {
+			switch polls.Add(1) {
+			case 1:
+				_ = json.NewEncoder(w).Encode(PollResponse{
+					Jobs: []Job{{
+						ID: "job-" + name, Attempt: 1, Key: "k", MCPURL: proxy.URL + "/mcp",
+						Issue:   JobIssue{ID: "i1", Key: issueKey, Title: name},
+						Project: JobProject{Key: "KUR", Rights: RightsPullRequest},
+						Program: program.Codex, Prompt: "work", Minutes: 5,
+						Repo: &JobRepo{Name: repoName, CloneURL: cloneURL, DefaultBranch: "main", Branch: branch, MergeDefault: true},
+					}},
+				})
+				return true
+			case 2:
+				select {
+				case <-started:
+				case <-req.Context().Done():
+					return true
+				}
+				if withQueued {
+					_ = json.NewEncoder(w).Encode(PollResponse{
+						Inputs: []JobInputs{{
+							Job:   "job-" + name,
+							Items: []InputItem{{ID: "in-q", Kind: "comment", Text: "follow up"}},
+						}},
+					})
+					return true
+				}
+				if out, err := exec.Command("git", "-C", bare, "update-ref", "refs/heads/main", newerMainOID).CombinedOutput(); err != nil {
+					http.Error(w, fmt.Sprintf("update-ref: %v: %s", err, out), 500)
+					return true
+				}
+				_ = json.NewEncoder(w).Encode(PollResponse{
+					Inputs: []JobInputs{{
+						Job:   "job-" + name,
+						Items: []InputItem{{ID: "in-def", Kind: "default_moved", Text: "default moved"}},
+					}},
+				})
+				return true
+			default:
+				<-req.Context().Done()
+				return true
+			}
+		}
+
+		var err error
+		opts := Options{
+			Dir: t.TempDir(), Config: Config{ServerURL: proxy.URL, Token: token, Name: "r"},
+			Programs:       map[string]program.Program{program.Codex: prog},
+			StepFlushDelay: time.Millisecond,
+			IdlePollPause:  time.Millisecond,
+			Sleep:          func(context.Context, time.Duration) error { return nil },
+			Jitter:         func(d time.Duration) time.Duration { return d },
+		}
+		if withQueued {
+			opts.QueuedInputTimeout = 50 * time.Millisecond
+		}
+		r, err = New(opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		steadyPolls(r)
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel = fs.atEnd(cancel)
+		done := make(chan error, 1)
+		go func() { done <- r.Run(ctx) }()
+
+		end := <-fs.endCh
+		cancel()
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+
+		readBefore := <-readBeforeCh
+		if end.Outcome != OutcomeDone {
+			t.Fatalf("expected OutcomeDone after retried push, got %+v", end)
+		}
+		if got := pushTokens.Load(); got != 2 {
+			t.Fatalf("expected push token requested twice (fail once then succeed), got %d", got)
+		}
+		if got := readTokens.Load(); got != readBefore+1 {
+			t.Fatalf("expected one sync fetch after failed push, got %d (before=%d)", got, readBefore)
+		}
+		if out, mErr := exec.Command("git", "-C", bare, "merge-base", "--is-ancestor", newerMainOID, "refs/heads/"+branch).CombinedOutput(); mErr != nil {
+			t.Fatalf("expected final branch to contain newer main %s: %v: %s", newerMainOID, mErr, out)
+		}
+		assertRemoteFile(t, bare, branch, "work.txt", "turn 1\n")
+		assertRemoteFile(t, bare, branch, "later-main.txt", "from newer main\n")
+		if withQueued {
+			fs.mu.Lock()
+			defer fs.mu.Unlock()
+			for _, ack := range fs.acks {
+				if slices.Contains(ack.Delivered, "in-q") {
+					t.Fatalf("unread comment in-q must not be acknowledged: %+v", fs.acks)
+				}
+			}
+		}
+	}
+
+	t.Run("push token fails once with waiting sync and no open conflict", func(t *testing.T) {
+		runPushRetryCase(t, "sync-push-retry", "kura_runner_sync_push_retry", "acme/syncpushretry", "KUR-114", "kura/kur-114", false)
+	})
+
+	t.Run("push token fails once with unread queued input and waiting sync", func(t *testing.T) {
+		runPushRetryCase(t, "sync-push-retry-q", "kura_runner_sync_push_retry_q", "acme/syncpushretryq", "KUR-115", "kura/kur-115", true)
 	})
 }
