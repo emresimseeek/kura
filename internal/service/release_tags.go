@@ -820,6 +820,12 @@ func (s *Service) checkReleaseLocalReady(ctx context.Context, q *store.Q, releas
 	return true, "", "", nil
 }
 
+func projectRepoConnected(ctx context.Context, q *store.Q, projectID, repoID string) (bool, error) {
+	var connected bool
+	err := q.Get(ctx, &connected, `SELECT EXISTS (SELECT 1 FROM project_repos WHERE project_id = ? AND repo_id = ? AND enabled)`, projectID, repoID)
+	return connected, err
+}
+
 func (s *Service) selectReleaseRepo(ctx context.Context, q *store.Q, projectID, repoRef string) (gitRepo, error) {
 	links, err := selectProjectRepos(ctx, q, `WHERE pr.project_id = ? AND pr.enabled ORDER BY gr.name, gr.id`, projectID)
 	if err != nil {
@@ -1630,8 +1636,8 @@ func (s *Service) checkReleaseTagWait(ctx context.Context, rw releaseTagWaitRow,
 	if !ok {
 		return s.cancelReleaseTagWait(ctx, p, rw, reason, msg, nowMs)
 	}
-	var connected bool
-	if err := q.Get(ctx, &connected, `SELECT EXISTS (SELECT 1 FROM project_repos WHERE project_id = ? AND repo_id = ? AND enabled)`, p.ID, rw.RepoID); err != nil {
+	connected, err := projectRepoConnected(ctx, q, p.ID, rw.RepoID)
+	if err != nil {
 		return err
 	}
 	if !connected {
@@ -1766,8 +1772,8 @@ func (s *Service) announceReleaseTagWait(ctx context.Context, p Project, rw rele
 		if !ok {
 			return s.cancelReleaseTagWaitTx(ctx, q, liveP, rw, reason, msg, nowMs, true)
 		}
-		var connected bool
-		if err := q.Get(ctx, &connected, `SELECT EXISTS (SELECT 1 FROM project_repos WHERE project_id = ? AND repo_id = ? AND enabled)`, liveP.ID, rw.RepoID); err != nil {
+		connected, err := projectRepoConnected(ctx, q, liveP.ID, rw.RepoID)
+		if err != nil {
 			return err
 		}
 		if !connected {
@@ -1906,6 +1912,13 @@ func (s *Service) checkAnnouncedReleaseTag(ctx context.Context, rt releaseTagRow
 	}
 	if !ok {
 		return s.cancelReleaseTag(ctx, p, rt, reason, msg, nowMs)
+	}
+	connected, err := projectRepoConnected(ctx, q, p.ID, rt.RepoID)
+	if err != nil {
+		return err
+	}
+	if !connected {
+		return s.cancelReleaseTag(ctx, p, rt, "not_connected", "The repository is no longer connected", nowMs)
 	}
 	var repo gitRepo
 	if err := q.Get(ctx, &repo, `SELECT * FROM git_repos WHERE id = ?`, rt.RepoID); store.NotFound(err) {
@@ -2126,6 +2139,14 @@ func (s *Service) executeReleaseTag(ctx context.Context, releaseID string, nowMs
 	}
 	if !ok {
 		return s.cancelReleaseTag(ctx, p, rt, reason, msg, s.clock().UnixMilli())
+	}
+	connected, err := projectRepoConnected(ctx, q, p.ID, rt.RepoID)
+	if err != nil {
+		releaseClaim(refAttempted)
+		return err
+	}
+	if !connected {
+		return s.cancelReleaseTag(ctx, p, rt, "not_connected", "The repository is no longer connected", s.clock().UnixMilli())
 	}
 
 	if readClient == nil {

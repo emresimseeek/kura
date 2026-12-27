@@ -989,6 +989,70 @@ func TestReleaseTagWaitsForCI(t *testing.T) {
 	})
 }
 
+func TestReleaseAnnouncementCancelledWhenRepoDisconnected(t *testing.T) {
+	t.Run("check_announced", func(t *testing.T) {
+		each(t, func(t *testing.T, e *env) {
+			ctx := t.Context()
+			f := newReleaseTagFixture(t, e, 30)
+			f.markHeadGreen(f.repo.BranchHead("main"))
+
+			rel, _ := f.plannedDoneRelease(t, "v1.0.0")
+			must(e.RequestReleaseTag(ctx, f.leadKey, rel.ID, ReleaseTagInput{}))(t)
+
+			var projectRepoID string
+			e.ok(e.DB.Q().Get(ctx, &projectRepoID, `SELECT id FROM project_repos WHERE project_id = ?`, e.p.ID))
+			beforeInputs := e.count(`SELECT COUNT(*) FROM agent_job_inputs WHERE kind = ?`, jobReasonReleaseTag)
+
+			e.ok(e.DisconnectProjectRepo(ctx, e.owner, projectRepoID))
+			// Before tag_at, SweepReleases runs checkAnnouncedReleaseTag.
+			f.fake.Pass(time.Minute)
+			e.ok(e.SweepReleases(ctx, f.fake.Now()))
+
+			got := must(e.Release(ctx, e.owner, rel.ID))(t)
+			if got.Tag == nil || got.Tag.State != releaseTagCancelled || got.Tag.EndReason != "not_connected" {
+				t.Fatalf("expected cancelled(not_connected) from checkAnnouncedReleaseTag, got %+v", got.Tag)
+			}
+			if f.repo.TagCommit("v1.0.0") != "" || f.repo.TagCreateCount() != 0 || f.repo.RefCreateCount() != 0 {
+				t.Fatalf("expected no tag created after disconnect, commit=%q tags=%d refs=%d", f.repo.TagCommit("v1.0.0"), f.repo.TagCreateCount(), f.repo.RefCreateCount())
+			}
+			if afterInputs := e.count(`SELECT COUNT(*) FROM agent_job_inputs WHERE kind = ?`, jobReasonReleaseTag); afterInputs != beforeInputs+1 {
+				t.Fatalf("expected lead woken after disconnect, before=%d after=%d", beforeInputs, afterInputs)
+			}
+		})
+	})
+
+	t.Run("execute", func(t *testing.T) {
+		each(t, func(t *testing.T, e *env) {
+			ctx := t.Context()
+			f := newReleaseTagFixture(t, e, 30)
+			f.markHeadGreen(f.repo.BranchHead("main"))
+
+			rel, _ := f.plannedDoneRelease(t, "v1.0.0")
+			must(e.RequestReleaseTag(ctx, f.leadKey, rel.ID, ReleaseTagInput{}))(t)
+
+			var projectRepoID string
+			e.ok(e.DB.Q().Get(ctx, &projectRepoID, `SELECT id FROM project_repos WHERE project_id = ?`, e.p.ID))
+			beforeInputs := e.count(`SELECT COUNT(*) FROM agent_job_inputs WHERE kind = ?`, jobReasonReleaseTag)
+
+			e.ok(e.DisconnectProjectRepo(ctx, e.owner, projectRepoID))
+			// Past tag_at without an earlier sweep, SweepReleases runs executeReleaseTag directly.
+			f.fake.Pass(31 * time.Minute)
+			e.ok(e.SweepReleases(ctx, f.fake.Now()))
+
+			got := must(e.Release(ctx, e.owner, rel.ID))(t)
+			if got.Tag == nil || got.Tag.State != releaseTagCancelled || got.Tag.EndReason != "not_connected" {
+				t.Fatalf("expected cancelled(not_connected) from executeReleaseTag, got %+v", got.Tag)
+			}
+			if f.repo.TagCommit("v1.0.0") != "" || f.repo.TagCreateCount() != 0 || f.repo.RefCreateCount() != 0 {
+				t.Fatalf("expected no tag created after disconnect, commit=%q tags=%d refs=%d", f.repo.TagCommit("v1.0.0"), f.repo.TagCreateCount(), f.repo.RefCreateCount())
+			}
+			if afterInputs := e.count(`SELECT COUNT(*) FROM agent_job_inputs WHERE kind = ?`, jobReasonReleaseTag); afterInputs != beforeInputs+1 {
+				t.Fatalf("expected lead woken after disconnect, before=%d after=%d", beforeInputs, afterInputs)
+			}
+		})
+	})
+}
+
 type failGraphQLTransport struct {
 	base   http.RoundTripper
 	op     string

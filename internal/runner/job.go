@@ -682,10 +682,39 @@ func (j *runningJob) emitTextChunks(chunks []textChunk) {
 	}
 }
 
+func clonePtr[T any](p *T) *T {
+	if p == nil {
+		return nil
+	}
+	v := *p
+	return &v
+}
+
+func (s jobState) clone() jobState {
+	s.CreatedCommits = slices.Clone(s.CreatedCommits)
+	s.SentInputs = slices.Clone(s.SentInputs)
+	s.DeliveredInputs = slices.Clone(s.DeliveredInputs)
+	s.PendingInputsAck = slices.Clone(s.PendingInputsAck)
+	if s.PendingEnd != nil {
+		e := *s.PendingEnd
+		e.Until = clonePtr(e.Until)
+		e.Usage = slices.Clone(e.Usage)
+		e.BrainTurn = clonePtr(e.BrainTurn)
+		e.CommitsCount = clonePtr(e.CommitsCount)
+		e.FilesChanged = clonePtr(e.FilesChanged)
+		e.LinesAdded = clonePtr(e.LinesAdded)
+		e.LinesRemoved = clonePtr(e.LinesRemoved)
+		e.UnpushedCommits = clonePtr(e.UnpushedCommits)
+		e.UnpushedFiles = slices.Clone(e.UnpushedFiles)
+		s.PendingEnd = &e
+	}
+	return s
+}
+
 func (j *runningJob) saveState() error {
 	j.stateMu.Lock()
 	j.state.UpdatedAt = j.runner.now().UnixMilli()
-	cp := j.state
+	cp := j.state.clone()
 	j.stateMu.Unlock()
 	return saveJobState(j.runner.stateDir, cp)
 }
