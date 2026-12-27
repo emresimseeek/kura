@@ -1264,6 +1264,61 @@ func (j *runningJob) runOneSession(specPtr *program.Spec, shellNotice string, pr
 		closingTimerC = closingTimer.C
 	}
 
+	hasDeferredDefault := func() bool {
+		j.stateMu.Lock()
+		defer j.stateMu.Unlock()
+		return j.deferredDefaultOID != ""
+	}
+
+	handleCommitErr := func(err error, isFinal, failed, more bool) bool {
+		var longErr *longSubjectError
+		if errors.Is(err, repo.ErrTamperedWorktree) {
+			turnPushErr = err
+			j.requestStop(stopServer, err.Error())
+			return false
+		}
+		if errors.As(err, &longErr) && isFinal && j.commitSubjectRetries < 1 {
+			j.commitSubjectRetries++
+			if reason, _ := j.stopInfo(); reason == stopNone && j.currentDeadline().Sub(j.runner.now()) >= 30*time.Second {
+				sendCtx, sendCancel := context.WithTimeout(j.ctx, 15*time.Second)
+				_, sendErr := session.Send(sendCtx, shortSubjectPrompt(longErr))
+				sendCancel()
+				if sendErr == nil {
+					stopQueuedTimer()
+					betweenTurns = false
+					j.recordStep(StepStatus, "Requested shorter subject line", longErr.Error(), j.runner.now(), 0)
+					return true
+				}
+			}
+			if retryErr := j.commitAndMaybePush(isFinal); retryErr != nil {
+				turnPushErr = retryErr
+			} else {
+				turnCommitted = isFinal
+			}
+			return false
+		}
+		if isUnmarkedOnlyConflict(err) && !failed {
+			pendingUnmarkedErr = err
+			return false
+		}
+		if errors.Is(err, repo.ErrConflicts) {
+			if isFinal && j.conflictTurns < maxConflictTurns && j.sendConflictTurn(session, err) {
+				stopQueuedTimer()
+				betweenTurns = false
+				return true
+			}
+			turnPushErr = err
+			return false
+		}
+		if isFinal {
+			return handleLeakOrFail(err)
+		}
+		if !failed && !more && turnPushErr == nil {
+			deferredCommitErr = err
+		}
+		return false
+	}
+
 	// advanceSession is the single place that decides whether the session waits,
 	// runs a pending target sync, sends the next prompt, starts the closing turn, or ends.
 	//
@@ -1272,16 +1327,22 @@ func (j *runningJob) runOneSession(specPtr *program.Spec, shellNotice string, pr
 	//  2. Terminal failure (turnFailed or turnPushErr != nil): end immediately.
 	//  3. Working or next turn announced (!betweenTurns): wait (running a non-final
 	//     target sync only right after a non-failed Turn event with ev.More and no open conflict).
-	//  4. Unread inbox (hasInbox): deliverPendingInputs; wait if anything was sent, else re-check.
+	//  4. Unread inbox (hasInbox): deliverPendingInputs; if sentNow wait as working, if
+	//     only queued (now=false) stay between turns with the queued-input timer running
+	//     (keeping any already running timer), else re-check.
 	//  5. Queued input wait expired (queuedTimedOut): run the final commit and push (skipping
 	//     closing turn and leaving unread texts undelivered) and end.
 	//  6. Queued prompt awaiting InputRead (hasQueuedInputs): run any non-final target sync
-	//     when no conflict is open, else wait up to QueuedInputTimeout without any program event.
+	//     when no conflict is open (starting the queued-input timer if a conflict prompt was
+	//     sent with now=false), else wait up to QueuedInputTimeout without any program event.
 	//  7. Unmarked conflict awaiting its one question (pendingUnmarkedErr != nil): ask or end.
 	//  8. Deferred commit error with a waiting target sync and open conflict: repair secret or end.
 	//  9. Pending target sync (hasPendingTargetSync): sync with isFinal=true; end on error,
-	//     wait if a conflict prompt was sent, else re-check (catches a sync requested meanwhile).
-	// 10. Idle between turns with nothing sent and nothing left to wake the job: close or end now.
+	//     wait if a conflict prompt was sent (with queued-input timer if queued), mark
+	//     turnCommitted once finished with nothing deferred, else re-check (catches a sync
+	//     requested meanwhile).
+	// 10. Idle between turns with nothing sent and nothing left to wake the job: run final
+	//     commit and push if not yet committed as final (or synced as final), then close or end.
 	advanceSession := func(allowBusySync bool) {
 		for {
 			if j.isFinishing() || j.isClosingTurn() {
@@ -1297,7 +1358,7 @@ func (j *runningJob) runOneSession(specPtr *program.Spec, shellNotice string, pr
 				stopQueuedTimer()
 				if allowBusySync && j.job.Repo != nil && !j.isReadOnly() && j.hasPendingTargetSync() && pendingUnmarkedErr == nil {
 					if _, open := j.runner.worktreeConflicts(j.worktreeKey()); len(open) == 0 {
-						didContinue, syncErr := j.syncTargetBetweenTurns(session, false)
+						didContinue, _, syncErr := j.syncTargetBetweenTurns(session, false)
 						if syncErr != nil {
 							turnPushErr = syncErr
 							startFinish()
@@ -1311,13 +1372,24 @@ func (j *runningJob) runOneSession(specPtr *program.Spec, shellNotice string, pr
 				return
 			}
 			if j.hasInbox() {
-				if j.deliverPendingInputs(session) {
+				sentNow, sentQueued := j.deliverPendingInputs(session)
+				if sentNow {
 					stopQueuedTimer()
 					queuedTimedOut = false
 					betweenTurns = false
 					turnCommitted = false
 					pendingUnmarkedErr = nil
 					deferredCommitErr = nil
+					return
+				}
+				if sentQueued {
+					queuedTimedOut = false
+					turnCommitted = false
+					pendingUnmarkedErr = nil
+					deferredCommitErr = nil
+					if queuedTimer == nil {
+						resetQueuedTimer()
+					}
 					return
 				}
 				continue
@@ -1354,15 +1426,21 @@ func (j *runningJob) runOneSession(specPtr *program.Spec, shellNotice string, pr
 				if j.job.Repo != nil && !j.isReadOnly() && j.hasPendingTargetSync() && pendingUnmarkedErr == nil {
 					if _, open := j.runner.worktreeConflicts(j.worktreeKey()); len(open) == 0 {
 						stopQueuedTimer()
-						didContinue, syncErr := j.syncTargetBetweenTurns(session, false)
+						didContinue, sentNow, syncErr := j.syncTargetBetweenTurns(session, false)
 						if syncErr != nil {
 							turnPushErr = syncErr
 							startFinish()
 							return
 						}
 						if didContinue {
-							betweenTurns = false
 							turnCommitted = false
+							if !sentNow && j.hasQueuedInputs() {
+								if queuedTimer == nil {
+									resetQueuedTimer()
+								}
+								return
+							}
+							betweenTurns = false
 							return
 						}
 						continue
@@ -1400,18 +1478,36 @@ func (j *runningJob) runOneSession(specPtr *program.Spec, shellNotice string, pr
 					startFinish()
 					return
 				}
-				didContinue, syncErr := j.syncTargetBetweenTurns(session, true)
+				didContinue, sentNow, syncErr := j.syncTargetBetweenTurns(session, true)
 				if syncErr != nil {
 					turnPushErr = syncErr
 					startFinish()
 					return
 				}
 				if didContinue {
-					betweenTurns = false
 					turnCommitted = false
+					if !sentNow && j.hasQueuedInputs() {
+						if queuedTimer == nil {
+							resetQueuedTimer()
+						}
+						return
+					}
+					betweenTurns = false
 					return
 				}
+				if !j.hasPendingTargetSync() && deferredCommitErr == nil && !hasDeferredDefault() {
+					turnCommitted = true
+				}
 				continue
+			}
+			if j.job.Repo != nil && !j.isReadOnly() && !turnCommitted {
+				if err := j.commitAndMaybePush(true); err != nil {
+					if handleCommitErr(err, true, false, false) {
+						return
+					}
+					continue
+				}
+				turnCommitted = true
 			}
 			mainCommitted = turnCommitted
 			mainDone = true
@@ -1433,7 +1529,7 @@ func (j *runningJob) runOneSession(specPtr *program.Spec, shellNotice string, pr
 			}
 			j.setSession(session.ID())
 			j.handleEvent(ev)
-			if ev.Kind == program.InputRead {
+			if ev.Kind == program.InputRead || ((ev.Kind == program.Text || ev.Kind == program.Tool) && !j.isFinishing() && !j.isClosingTurn()) {
 				stopQueuedTimer()
 				queuedTimedOut = false
 				betweenTurns = false
@@ -1479,45 +1575,12 @@ func (j *runningJob) runOneSession(specPtr *program.Spec, shellNotice string, pr
 					}
 				}
 				if err := j.commitAndMaybePush(isFinalMain); err != nil {
-					var longErr *longSubjectError
-					if errors.Is(err, repo.ErrTamperedWorktree) {
-						turnPushErr = err
-						j.requestStop(stopServer, err.Error())
-					} else if errors.As(err, &longErr) && isFinalMain && j.commitSubjectRetries < 1 {
-						j.commitSubjectRetries++
-						if reason, _ := j.stopInfo(); reason == stopNone && j.currentDeadline().Sub(j.runner.now()) >= 30*time.Second {
-							sendCtx, sendCancel := context.WithTimeout(j.ctx, 15*time.Second)
-							_, sendErr := session.Send(sendCtx, shortSubjectPrompt(longErr))
-							sendCancel()
-							if sendErr == nil {
-								betweenTurns = false
-								j.recordStep(StepStatus, "Requested shorter subject line", longErr.Error(), j.runner.now(), 0)
-								continue
-							}
-						}
-						if retryErr := j.commitAndMaybePush(isFinalMain); retryErr != nil {
-							turnPushErr = retryErr
-						} else {
-							turnCommitted = true
-						}
-					} else if isUnmarkedOnlyConflict(err) && !ev.Failed {
-						pendingUnmarkedErr = err
-					} else if errors.Is(err, repo.ErrConflicts) {
-						if isFinalMain && j.conflictTurns < maxConflictTurns && j.sendConflictTurn(session, err) {
-							betweenTurns = false
-							continue
-						}
-						turnPushErr = err
-					} else if isFinalMain {
-						if handleLeakOrFail(err) {
-							continue
-						}
-					} else if !ev.Failed && !ev.More && turnPushErr == nil {
-						deferredCommitErr = err
+					if handleCommitErr(err, isFinalMain, ev.Failed, ev.More) {
+						continue
 					}
 					// ErrRemoteMoved and transient push failures during intermediate turns do not stop it.
 				} else {
-					turnCommitted = true
+					turnCommitted = isFinalMain
 				}
 				advanceSession(!ev.Failed)
 				continue
@@ -2020,14 +2083,15 @@ func (j *runningJob) handleEvent(ev program.Event) {
 }
 
 // deliverPendingInputs sends queued non-sync inputs to the session and moves
-// branch-sync notices to pendingSyncInputs. It reports whether any input was sent.
-func (j *runningJob) deliverPendingInputs(session program.Session) bool {
+// branch-sync notices to pendingSyncInputs. sentNow reports whether any input
+// was delivered immediately (now=true), and sentQueued whether any input was
+// queued for later reading (now=false).
+func (j *runningJob) deliverPendingInputs(session program.Session) (sentNow, sentQueued bool) {
 	items := j.drainInbox()
 	defer j.letGo(items)
-	sent := false
 	for _, item := range items {
 		if j.isFinishing() {
-			return sent
+			return sentNow, sentQueued
 		}
 		j.stateMu.Lock()
 		already := slices.Contains(j.state.DeliveredInputs, item.ID) || slices.Contains(j.state.SentInputs, item.ID)
@@ -2055,13 +2119,14 @@ func (j *runningJob) deliverPendingInputs(session program.Session) bool {
 		now, err := session.Send(j.ctx, item.Text)
 		if err != nil {
 			j.runner.log.Warn("failed to deliver input to program", "job", j.job.ID, "input", item.ID)
-			return sent
+			return sentNow, sentQueued
 		}
-		sent = true
 		j.markInputSent(item.ID)
 		if now {
+			sentNow = true
 			j.markInputDelivered(item.ID)
 		} else {
+			sentQueued = true
 			j.stateMu.Lock()
 			j.queuedInputs = append(j.queuedInputs, queuedInput{
 				ids:  []string{item.ID},
@@ -2071,7 +2136,7 @@ func (j *runningJob) deliverPendingInputs(session program.Session) bool {
 		}
 		j.recordStep(StepMessage, item.Kind, item.Text, j.runner.now(), 0)
 	}
-	return sent
+	return sentNow, sentQueued
 }
 
 func (j *runningJob) prepareRepo() (string, error) {

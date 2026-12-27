@@ -3,6 +3,7 @@ package runner
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -629,4 +630,733 @@ func TestTurnEndTargetSyncRaces(t *testing.T) {
 			}
 		}
 	})
+
+	// Case 3a: comment is in j.inbox as the turn ends and Send returns now=false; it is never read.
+	t.Run("unread comment sent between turns times out and pushes", func(t *testing.T) {
+		fs := newFakeServer(t, "kura_runner_race3a")
+		cloneURL, bare := startLocalGitRemoteBare(t, fs.gitToken, "acme/race3a")
+		const branch = "kura/kur-95"
+
+		var r *Runner
+		sentComment := make(chan string, 1)
+		prog := &wrapSessionProgram{
+			name: program.Codex,
+			start: func(_ context.Context, spec program.Spec) (*captureSendSession, error) {
+				cs := &captureSendSession{fakeSession: newFakeSession("s-race3a"), sentCh: make(chan string, 4)}
+				cs.sendNow = false
+				go func() {
+					defer close(cs.events)
+					pushRemoteFiles(t, bare, branch, "main", map[string]string{"remote-branch.txt": "remote update\n"}, "remote update")
+					if err := os.WriteFile(filepath.Join(spec.Dir, "work.txt"), []byte("turn 1\n"), 0o600); err != nil {
+						t.Errorf("write work.txt: %v", err)
+						return
+					}
+					rj := r.findActiveJobForIssue("i1", "KUR-95")
+					if rj == nil {
+						t.Error("active job not found")
+						return
+					}
+					// Place the comment in inbox without signaling inboxCh so Turn wins select.
+					rj.inboxMu.Lock()
+					rj.inbox = append(rj.inbox, InputItem{ID: "in-q2", Kind: "comment", Text: "follow up between turns"})
+					rj.inboxMu.Unlock()
+
+					cs.events <- program.Event{Kind: program.Turn, At: time.UnixMilli(1)}
+					select {
+					case msg := <-cs.sentCh:
+						sentComment <- msg
+					case <-cs.finishCh:
+					case <-cs.stopCh:
+					}
+					<-cs.finishCh
+					cs.res = program.Result{Outcome: program.Done}
+				}()
+				return cs, nil
+			},
+		}
+
+		var sent atomic.Bool
+		fs.pollHook = func(w http.ResponseWriter, req *http.Request, _ PollRequest) bool {
+			if sent.CompareAndSwap(false, true) {
+				_ = json.NewEncoder(w).Encode(PollResponse{
+					Jobs: []Job{{
+						ID: "job-race3a", Attempt: 1, Key: "k", MCPURL: fs.srv.URL + "/mcp",
+						Issue:   JobIssue{ID: "i1", Key: "KUR-95", Title: "Race 3a"},
+						Project: JobProject{Key: "KUR", Rights: RightsPullRequest},
+						Program: program.Codex, Prompt: "work", Minutes: 5,
+						Repo: &JobRepo{Name: "acme/race3a", CloneURL: cloneURL, DefaultBranch: "main", Branch: branch},
+					}},
+				})
+				return true
+			}
+			<-req.Context().Done()
+			return true
+		}
+
+		var err error
+		r, err = New(Options{
+			Dir: t.TempDir(), Config: Config{ServerURL: fs.srv.URL, Token: "kura_runner_race3a", Name: "r"},
+			Programs:           map[string]program.Program{program.Codex: prog},
+			QueuedInputTimeout: 20 * time.Millisecond,
+			StepFlushDelay:     time.Millisecond,
+			IdlePollPause:      time.Millisecond,
+			Sleep:              func(context.Context, time.Duration) error { return nil },
+			Jitter:             func(d time.Duration) time.Duration { return d },
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		steadyPolls(r)
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel = fs.atEnd(cancel)
+		done := make(chan error, 1)
+		go func() { done <- r.Run(ctx) }()
+
+		select {
+		case msg := <-sentComment:
+			if msg != "follow up between turns" {
+				t.Fatalf("unexpected sent comment: %q", msg)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatal("comment was not sent between turns")
+		}
+		end := <-fs.endCh
+		cancel()
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		if end.Outcome != OutcomeDone {
+			t.Fatalf("expected OutcomeDone, got %+v", end)
+		}
+		assertRemoteFile(t, bare, branch, "work.txt", "turn 1\n")
+		assertRemoteFile(t, bare, branch, "remote-branch.txt", "remote update\n")
+		fs.mu.Lock()
+		defer fs.mu.Unlock()
+		var sawPushDeferred, sawQueuedTimeout bool
+		for _, batch := range fs.steps {
+			for _, st := range batch.Steps {
+				if st.Title == "Push deferred" {
+					sawPushDeferred = true
+				}
+				if st.Title == "Queued input not read; finishing" {
+					sawQueuedTimeout = true
+				}
+			}
+		}
+		if !sawPushDeferred {
+			t.Fatal("expected intermediate turn push to be deferred before queued input timeout")
+		}
+		if !sawQueuedTimeout {
+			t.Fatal("expected queued input timeout step")
+		}
+		for _, ack := range fs.acks {
+			if slices.Contains(ack.Delivered, "in-q2") {
+				t.Fatalf("unread queued input in-q2 must not be acknowledged as delivered: %+v", fs.acks)
+			}
+		}
+	})
+
+	// Case 3b: a second comment arrives through inboxCh while the queued-input timer is running.
+	t.Run("second comment in inbox keeps queued input timer running", func(t *testing.T) {
+		fs := newFakeServer(t, "kura_runner_race3b")
+		cloneURL, bare := startLocalGitRemoteBare(t, fs.gitToken, "acme/race3b")
+		const branch = "kura/kur-96"
+
+		var r *Runner
+		started := make(chan struct{})
+		sentSecond := make(chan string, 1)
+		prog := &wrapSessionProgram{
+			name: program.Codex,
+			start: func(_ context.Context, spec program.Spec) (*captureSendSession, error) {
+				cs := &captureSendSession{fakeSession: newFakeSession("s-race3b"), sentCh: make(chan string, 4)}
+				cs.sendNow = false
+				close(started)
+				go func() {
+					defer close(cs.events)
+					waitStep(t, fs.stepCh, cs.finishCh, cs.stopCh, func(st Step) bool {
+						return st.Kind == StepMessage && st.Title == "comment"
+					})
+					<-cs.sentCh
+					pushRemoteFiles(t, bare, branch, "main", map[string]string{"remote-branch.txt": "remote update\n"}, "remote update")
+					if err := os.WriteFile(filepath.Join(spec.Dir, "work.txt"), []byte("turn 1\n"), 0o600); err != nil {
+						t.Errorf("write work.txt: %v", err)
+						return
+					}
+					cs.events <- program.Event{Kind: program.Turn, At: time.UnixMilli(1)}
+					waitStep(t, fs.stepCh, cs.finishCh, cs.stopCh, func(st Step) bool {
+						return st.Title == "Push deferred"
+					})
+					rj := r.findActiveJobForIssue("i1", "KUR-96")
+					if rj == nil {
+						t.Error("active job not found")
+						return
+					}
+					rj.enqueueInputs([]InputItem{{ID: "in-q2", Kind: "comment", Text: "second follow up"}})
+					select {
+					case msg := <-cs.sentCh:
+						sentSecond <- msg
+					case <-cs.finishCh:
+					case <-cs.stopCh:
+					}
+					<-cs.finishCh
+					cs.res = program.Result{Outcome: program.Done}
+				}()
+				return cs, nil
+			},
+		}
+
+		var polls atomic.Int32
+		fs.pollHook = func(w http.ResponseWriter, req *http.Request, _ PollRequest) bool {
+			switch polls.Add(1) {
+			case 1:
+				_ = json.NewEncoder(w).Encode(PollResponse{
+					Jobs: []Job{{
+						ID: "job-race3b", Attempt: 1, Key: "k", MCPURL: fs.srv.URL + "/mcp",
+						Issue:   JobIssue{ID: "i1", Key: "KUR-96", Title: "Race 3b"},
+						Project: JobProject{Key: "KUR", Rights: RightsPullRequest},
+						Program: program.Codex, Prompt: "work", Minutes: 5,
+						Repo: &JobRepo{Name: "acme/race3b", CloneURL: cloneURL, DefaultBranch: "main", Branch: branch},
+					}},
+				})
+				return true
+			case 2:
+				select {
+				case <-started:
+				case <-req.Context().Done():
+					return true
+				}
+				_ = json.NewEncoder(w).Encode(PollResponse{
+					Inputs: []JobInputs{{
+						Job:   "job-race3b",
+						Items: []InputItem{{ID: "in-q1", Kind: "comment", Text: "first follow up"}},
+					}},
+				})
+				return true
+			default:
+				<-req.Context().Done()
+				return true
+			}
+		}
+
+		var err error
+		r, err = New(Options{
+			Dir: t.TempDir(), Config: Config{ServerURL: fs.srv.URL, Token: "kura_runner_race3b", Name: "r"},
+			Programs:           map[string]program.Program{program.Codex: prog},
+			QueuedInputTimeout: 100 * time.Millisecond,
+			StepFlushDelay:     time.Millisecond,
+			IdlePollPause:      time.Millisecond,
+			Sleep:              func(context.Context, time.Duration) error { return nil },
+			Jitter:             func(d time.Duration) time.Duration { return d },
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		steadyPolls(r)
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel = fs.atEnd(cancel)
+		done := make(chan error, 1)
+		go func() { done <- r.Run(ctx) }()
+
+		select {
+		case msg := <-sentSecond:
+			if msg != "second follow up" {
+				t.Fatalf("unexpected second comment: %q", msg)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatal("second comment was not sent while queued timer ran")
+		}
+		end := <-fs.endCh
+		cancel()
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		if end.Outcome != OutcomeDone {
+			t.Fatalf("expected OutcomeDone, got %+v", end)
+		}
+		assertRemoteFile(t, bare, branch, "work.txt", "turn 1\n")
+		assertRemoteFile(t, bare, branch, "remote-branch.txt", "remote update\n")
+		fs.mu.Lock()
+		defer fs.mu.Unlock()
+		var sawQueuedTimeout bool
+		for _, batch := range fs.steps {
+			for _, st := range batch.Steps {
+				if st.Title == "Queued input not read; finishing" {
+					sawQueuedTimeout = true
+				}
+			}
+		}
+		if !sawQueuedTimeout {
+			t.Fatal("expected queued input timeout step")
+		}
+		for _, ack := range fs.acks {
+			if slices.Contains(ack.Delivered, "in-q1") || slices.Contains(ack.Delivered, "in-q2") {
+				t.Fatalf("unread queued inputs must not be acknowledged as delivered: %+v", fs.acks)
+			}
+		}
+	})
+
+	// Case 3c: a Tool event after Turn (without InputRead) ends between-turns so a long silent
+	// tool neither expires QueuedInputTimeout nor triggers a target sync mid-work.
+	t.Run("tool event after turn stops queued input timeout and target sync", func(t *testing.T) {
+		fs := newFakeServer(t, "kura_runner_race3c")
+		cloneURL, bare := startLocalGitRemoteBare(t, fs.gitToken, "acme/race3c")
+		const branch = "kura/kur-97"
+		newerMainOID := commitOnMainBranch(t, bare, "refs/heads/next-main", "later-main.txt", "from newer main\n", "newer main commit")
+
+		var r *Runner
+		started := make(chan struct{})
+		toolErr := make(chan error, 1)
+		const queuedTimeout = 100 * time.Millisecond
+		prog := &wrapSessionProgram{
+			name: program.Codex,
+			start: func(_ context.Context, spec program.Spec) (*captureSendSession, error) {
+				cs := &captureSendSession{fakeSession: newFakeSession("s-race3c"), sentCh: make(chan string, 4)}
+				cs.sendNow = false
+				close(started)
+				go func() {
+					defer close(cs.events)
+					waitStep(t, fs.stepCh, cs.finishCh, cs.stopCh, func(st Step) bool {
+						return st.Kind == StepMessage && st.Title == "comment"
+					})
+					if err := os.WriteFile(filepath.Join(spec.Dir, "work.txt"), []byte("turn 1\n"), 0o600); err != nil {
+						t.Errorf("write work.txt: %v", err)
+						return
+					}
+					cs.events <- program.Event{Kind: program.Turn, At: time.UnixMilli(1)}
+					waitStep(t, fs.stepCh, cs.finishCh, cs.stopCh, func(st Step) bool {
+						return st.Kind == StepStatus && strings.HasPrefix(st.Title, "Committed ")
+					})
+					cs.events <- program.Event{Kind: program.Tool, Ref: "t1", Title: "Run build", At: time.UnixMilli(2)}
+					waitStep(t, fs.stepCh, cs.finishCh, cs.stopCh, func(st Step) bool {
+						return st.Kind == StepTool && st.Title == "Run build"
+					})
+					if out, err := exec.Command("git", "-C", bare, "update-ref", "refs/heads/main", newerMainOID).CombinedOutput(); err != nil {
+						toolErr <- fmt.Errorf("update-ref: %v: %s", err, out)
+						return
+					}
+					rj := r.findActiveJobForIssue("i1", "KUR-97")
+					if rj == nil {
+						toolErr <- errors.New("active job not found")
+						return
+					}
+					rj.enqueueInputs([]InputItem{{ID: "in-def", Kind: "default_moved", Text: "default moved"}})
+					waitStep(t, fs.stepCh, cs.finishCh, cs.stopCh, func(st Step) bool {
+						return st.Kind == StepMessage && st.Title == "default_moved"
+					})
+
+					waitTimer := time.NewTimer(250 * time.Millisecond)
+					select {
+					case <-cs.finishCh:
+						waitTimer.Stop()
+						toolErr <- errors.New("session finished while tool was running")
+						<-cs.finishCh
+						cs.res = program.Result{Outcome: program.Done}
+						return
+					case <-waitTimer.C:
+					}
+					if _, err := os.Stat(filepath.Join(spec.Dir, "later-main.txt")); err == nil {
+						toolErr <- errors.New("target sync ran in worktree while tool was running")
+					} else {
+						toolErr <- nil
+					}
+					if err := os.WriteFile(filepath.Join(spec.Dir, "after-tool.txt"), []byte("turn 2\n"), 0o600); err != nil {
+						t.Errorf("write after-tool.txt: %v", err)
+						return
+					}
+					cs.events <- program.Event{Kind: program.ToolResult, Ref: "t1", Title: "Run build", At: time.UnixMilli(3)}
+					cs.events <- program.Event{Kind: program.InputRead, Body: "follow up", At: time.UnixMilli(4)}
+					cs.events <- program.Event{Kind: program.Turn, At: time.UnixMilli(5)}
+					<-cs.finishCh
+					cs.res = program.Result{Outcome: program.Done}
+				}()
+				return cs, nil
+			},
+		}
+
+		var polls atomic.Int32
+		fs.pollHook = func(w http.ResponseWriter, req *http.Request, _ PollRequest) bool {
+			switch polls.Add(1) {
+			case 1:
+				_ = json.NewEncoder(w).Encode(PollResponse{
+					Jobs: []Job{{
+						ID: "job-race3c", Attempt: 1, Key: "k", MCPURL: fs.srv.URL + "/mcp",
+						Issue:   JobIssue{ID: "i1", Key: "KUR-97", Title: "Race 3c"},
+						Project: JobProject{Key: "KUR", Rights: RightsPullRequest},
+						Program: program.Codex, Prompt: "work", Minutes: 5,
+						Repo: &JobRepo{Name: "acme/race3c", CloneURL: cloneURL, DefaultBranch: "main", Branch: branch, MergeDefault: true},
+					}},
+				})
+				return true
+			case 2:
+				select {
+				case <-started:
+				case <-req.Context().Done():
+					return true
+				}
+				_ = json.NewEncoder(w).Encode(PollResponse{
+					Inputs: []JobInputs{{
+						Job:   "job-race3c",
+						Items: []InputItem{{ID: "in-q", Kind: "comment", Text: "follow up"}},
+					}},
+				})
+				return true
+			default:
+				<-req.Context().Done()
+				return true
+			}
+		}
+
+		var err error
+		r, err = New(Options{
+			Dir: t.TempDir(), Config: Config{ServerURL: fs.srv.URL, Token: "kura_runner_race3c", Name: "r"},
+			Programs:           map[string]program.Program{program.Codex: prog},
+			QueuedInputTimeout: queuedTimeout,
+			StepFlushDelay:     time.Millisecond,
+			IdlePollPause:      time.Millisecond,
+			Sleep:              func(context.Context, time.Duration) error { return nil },
+			Jitter:             func(d time.Duration) time.Duration { return d },
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		steadyPolls(r)
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel = fs.atEnd(cancel)
+		done := make(chan error, 1)
+		go func() { done <- r.Run(ctx) }()
+
+		if err := <-toolErr; err != nil {
+			cancel()
+			<-done
+			t.Fatal(err)
+		}
+		end := <-fs.endCh
+		cancel()
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		if end.Outcome != OutcomeDone {
+			t.Fatalf("expected OutcomeDone, got %+v", end)
+		}
+		assertRemoteFile(t, bare, branch, "work.txt", "turn 1\n")
+		assertRemoteFile(t, bare, branch, "after-tool.txt", "turn 2\n")
+		assertRemoteFile(t, bare, branch, "later-main.txt", "from newer main\n")
+		fs.mu.Lock()
+		defer fs.mu.Unlock()
+		for _, batch := range fs.steps {
+			for _, st := range batch.Steps {
+				if st.Title == "Queued input not read; finishing" {
+					t.Fatal("queued input timeout must not fire while program is running a tool")
+				}
+			}
+		}
+		var acked bool
+		for _, ack := range fs.acks {
+			if slices.Contains(ack.Delivered, "in-q") {
+				acked = true
+			}
+		}
+		if !acked {
+			t.Fatalf("expected in-q acknowledged after Turn 2 InputRead, got %+v", fs.acks)
+		}
+	})
+
+	// Case 3d: a non-final turn commit defers push (remote moved), then Send fails for the inbox
+	// item; state 10 must still integrate and push before starting the closing turn.
+	t.Run("remote branch moved and send fails still integrates and pushes", func(t *testing.T) {
+		fs := newFakeServer(t, "kura_runner_race3d")
+		cloneURL, bare := startLocalGitRemoteBare(t, fs.gitToken, "acme/race3d")
+		const branch = "kura/kur-98"
+
+		var r *Runner
+		closingStarted := make(chan struct{}, 1)
+		closingProceed := make(chan struct{})
+		prog := &fnSendProgram{
+			name: program.Codex,
+			start: func(_ context.Context, spec program.Spec) (*fnSendSession, error) {
+				cs := &fnSendSession{
+					captureSendSession: &captureSendSession{fakeSession: newFakeSession("s-race3d"), sentCh: make(chan string, 4)},
+					sendFn: func(text string) (bool, error) {
+						if text == "too big" {
+							return false, errors.New("message exceeds stdin limit")
+						}
+						return true, nil
+					},
+				}
+				go func() {
+					defer close(cs.events)
+					pushRemoteFiles(t, bare, branch, "main", map[string]string{"remote-branch.txt": "remote update\n"}, "remote update")
+					if err := os.WriteFile(filepath.Join(spec.Dir, "work.txt"), []byte("turn 1\n"), 0o600); err != nil {
+						t.Errorf("write work.txt: %v", err)
+						return
+					}
+					rj := r.findActiveJobForIssue("i1", "KUR-98")
+					if rj == nil {
+						t.Error("active job not found")
+						return
+					}
+					rj.inboxMu.Lock()
+					rj.inbox = append(rj.inbox, InputItem{ID: "in-fail", Kind: "comment", Text: "too big"})
+					rj.inboxMu.Unlock()
+
+					cs.events <- program.Event{Kind: program.Turn, At: time.UnixMilli(1)}
+					select {
+					case <-cs.sentCh:
+						closingStarted <- struct{}{}
+						<-closingProceed
+						cs.events <- program.Event{Kind: program.Turn, At: time.UnixMilli(2)}
+					case <-cs.finishCh:
+					case <-cs.stopCh:
+					}
+					<-cs.finishCh
+					cs.res = program.Result{Outcome: program.Done}
+				}()
+				return cs, nil
+			},
+		}
+
+		var sent atomic.Bool
+		fs.pollHook = func(w http.ResponseWriter, req *http.Request, _ PollRequest) bool {
+			if sent.CompareAndSwap(false, true) {
+				_ = json.NewEncoder(w).Encode(PollResponse{
+					Jobs: []Job{{
+						ID: "job-race3d", Attempt: 1, Key: "k", MCPURL: fs.srv.URL + "/mcp",
+						Issue:   JobIssue{ID: "i1", Key: "KUR-98", Title: "Race 3d"},
+						Project: JobProject{Key: "KUR", Rights: RightsPullRequest},
+						Program: program.Codex, Prompt: "work", Minutes: 5,
+						Repo: &JobRepo{Name: "acme/race3d", CloneURL: cloneURL, DefaultBranch: "main", Branch: branch},
+					}},
+				})
+				return true
+			}
+			<-req.Context().Done()
+			return true
+		}
+
+		var err error
+		r, err = New(Options{
+			Dir: t.TempDir(), Config: Config{ServerURL: fs.srv.URL, Token: "kura_runner_race3d", Name: "r"},
+			Programs:             map[string]program.Program{program.Codex: prog},
+			BrainTurnMinDuration: time.Nanosecond,
+			BrainTurnTimeout:     5 * time.Second,
+			StepFlushDelay:       time.Millisecond,
+			IdlePollPause:        time.Millisecond,
+			Sleep:                func(context.Context, time.Duration) error { return nil },
+			Jitter:               func(d time.Duration) time.Duration { return d },
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		steadyPolls(r)
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel = fs.atEnd(cancel)
+		done := make(chan error, 1)
+		go func() { done <- r.Run(ctx) }()
+
+		select {
+		case <-closingStarted:
+			// Verify the branch is already integrated and pushed before the closing turn finishes.
+			assertRemoteFile(t, bare, branch, "work.txt", "turn 1\n")
+			assertRemoteFile(t, bare, branch, "remote-branch.txt", "remote update\n")
+			close(closingProceed)
+		case <-time.After(10 * time.Second):
+			t.Fatal("closing turn did not start")
+		}
+		end := <-fs.endCh
+		cancel()
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		if end.Outcome != OutcomeDone {
+			t.Fatalf("expected OutcomeDone, got %+v", end)
+		}
+		fs.mu.Lock()
+		defer fs.mu.Unlock()
+		var sawPushDeferred, sawClosingTurn bool
+		for _, batch := range fs.steps {
+			for _, st := range batch.Steps {
+				if st.Title == "Push deferred" {
+					sawPushDeferred = true
+				}
+				if st.Title == "Handover and brain turn" {
+					sawClosingTurn = true
+				}
+			}
+		}
+		if !sawPushDeferred {
+			t.Fatal("expected initial non-final turn push to be deferred")
+		}
+		if !sawClosingTurn {
+			t.Fatal("expected closing turn step")
+		}
+		for _, ack := range fs.acks {
+			if slices.Contains(ack.Delivered, "in-fail") {
+				t.Fatalf("failed input in-fail must not be acknowledged as delivered: %+v", fs.acks)
+			}
+		}
+	})
+
+	// Case 3e: target sync sends a conflict prompt with now=false and queues the sync input;
+	// if it is never read, the job ends with ErrConflicts after QueuedInputTimeout.
+	t.Run("unread conflict prompt from target sync times out and fails", func(t *testing.T) {
+		fs := newFakeServer(t, "kura_runner_race3e")
+		cloneURL, bare := startLocalGitRemoteBare(t, fs.gitToken, "acme/race3e")
+		const branch = "kura/kur-99"
+		newerMainOID := commitOnMainBranch(t, bare, "refs/heads/next-main", "README.md", "main conflict\n", "main conflict")
+
+		started := make(chan struct{})
+		conflictPrompt := make(chan string, 1)
+		prog := &wrapSessionProgram{
+			name: program.Codex,
+			start: func(_ context.Context, spec program.Spec) (*captureSendSession, error) {
+				cs := &captureSendSession{fakeSession: newFakeSession("s-race3e"), sentCh: make(chan string, 4)}
+				cs.sendNow = false
+				close(started)
+				go func() {
+					defer close(cs.events)
+					waitStep(t, fs.stepCh, cs.finishCh, cs.stopCh, func(st Step) bool {
+						return st.Kind == StepMessage && st.Title == "default_moved"
+					})
+					if err := os.WriteFile(filepath.Join(spec.Dir, "README.md"), []byte("branch conflict\n"), 0o600); err != nil {
+						t.Errorf("write README.md: %v", err)
+						return
+					}
+					cs.events <- program.Event{Kind: program.Turn, At: time.UnixMilli(1)}
+					select {
+					case msg := <-cs.sentCh:
+						conflictPrompt <- msg
+					case <-cs.finishCh:
+					case <-cs.stopCh:
+					}
+					<-cs.finishCh
+					cs.res = program.Result{Outcome: program.Done}
+				}()
+				return cs, nil
+			},
+		}
+
+		var polls atomic.Int32
+		fs.pollHook = func(w http.ResponseWriter, req *http.Request, _ PollRequest) bool {
+			switch polls.Add(1) {
+			case 1:
+				_ = json.NewEncoder(w).Encode(PollResponse{
+					Jobs: []Job{{
+						ID: "job-race3e", Attempt: 1, Key: "k", MCPURL: fs.srv.URL + "/mcp",
+						Issue:   JobIssue{ID: "i1", Key: "KUR-99", Title: "Race 3e"},
+						Project: JobProject{Key: "KUR", Rights: RightsPullRequest},
+						Program: program.Codex, Prompt: "work", Minutes: 5,
+						Repo: &JobRepo{Name: "acme/race3e", CloneURL: cloneURL, DefaultBranch: "main", Branch: branch, MergeDefault: true},
+					}},
+				})
+				return true
+			case 2:
+				select {
+				case <-started:
+				case <-req.Context().Done():
+					return true
+				}
+				if out, err := exec.Command("git", "-C", bare, "update-ref", "refs/heads/main", newerMainOID).CombinedOutput(); err != nil {
+					http.Error(w, fmt.Sprintf("update-ref: %v: %s", err, out), 500)
+					return true
+				}
+				_ = json.NewEncoder(w).Encode(PollResponse{
+					Inputs: []JobInputs{{
+						Job:   "job-race3e",
+						Items: []InputItem{{ID: "in-def-q", Kind: "default_moved", Text: "default moved"}},
+					}},
+				})
+				return true
+			default:
+				<-req.Context().Done()
+				return true
+			}
+		}
+
+		r, err := New(Options{
+			Dir: t.TempDir(), Config: Config{ServerURL: fs.srv.URL, Token: "kura_runner_race3e", Name: "r"},
+			Programs:           map[string]program.Program{program.Codex: prog},
+			QueuedInputTimeout: 20 * time.Millisecond,
+			StepFlushDelay:     time.Millisecond,
+			IdlePollPause:      time.Millisecond,
+			Sleep:              func(context.Context, time.Duration) error { return nil },
+			Jitter:             func(d time.Duration) time.Duration { return d },
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		steadyPolls(r)
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel = fs.atEnd(cancel)
+		done := make(chan error, 1)
+		go func() { done <- r.Run(ctx) }()
+
+		select {
+		case msg := <-conflictPrompt:
+			if !strings.Contains(msg, "README.md") {
+				t.Fatalf("expected conflict prompt naming README.md, got %q", msg)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatal("conflict prompt was not sent")
+		}
+		end := <-fs.endCh
+		cancel()
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		if end.Outcome != OutcomeFailed || !strings.Contains(end.Detail, "README.md") {
+			t.Fatalf("expected OutcomeFailed mentioning README.md, got %+v", end)
+		}
+		fs.mu.Lock()
+		defer fs.mu.Unlock()
+		var sawQueuedTimeout bool
+		for _, batch := range fs.steps {
+			for _, st := range batch.Steps {
+				if st.Title == "Queued input not read; finishing" {
+					sawQueuedTimeout = true
+				}
+			}
+		}
+		if !sawQueuedTimeout {
+			t.Fatal("expected queued input timeout step")
+		}
+		for _, ack := range fs.acks {
+			if slices.Contains(ack.Delivered, "in-def-q") {
+				t.Fatalf("unread conflict sync input in-def-q must not be acknowledged as delivered: %+v", fs.acks)
+			}
+		}
+	})
+}
+
+type fnSendProgram struct {
+	name  string
+	start func(context.Context, program.Spec) (*fnSendSession, error)
+}
+
+func (p *fnSendProgram) Name() string { return p.name }
+
+func (p *fnSendProgram) Check(context.Context) (program.Status, error) {
+	return program.Status{Version: "1.0", SignedIn: true}, nil
+}
+
+func (p *fnSendProgram) Start(ctx context.Context, spec program.Spec) (program.Session, error) {
+	return p.start(ctx, spec)
+}
+
+type fnSendSession struct {
+	*captureSendSession
+	sendFn func(text string) (bool, error)
+}
+
+func (s *fnSendSession) Send(_ context.Context, text string) (bool, error) {
+	now, err := s.sendFn(text)
+	if err == nil {
+		s.mu.Lock()
+		s.sent = append(s.sent, text)
+		s.mu.Unlock()
+		select {
+		case s.sentCh <- text:
+		default:
+		}
+	}
+	return now, err
 }
