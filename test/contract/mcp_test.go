@@ -251,7 +251,7 @@ func (w *world) everyTool(t *testing.T, way string) {
 	m.refused(t, "invalid", "list_task_comments", obj{"task_id": ref, "order": "sideways"})
 	m.refused(t, "invalid", "list_task_comments", obj{"task_id": ref, "since": "nope"})
 	outlined := objects(m.use(t, "list_tasks", obj{"project": key, "outline": true})["tasks"])
-	same(t, "outline unassigned", len(find(outlined, "title", "Copy")), 3)
+	same(t, "outline unassigned", len(find(outlined, "title", "Second")), 3)
 	same(t, "outline assigned", len(find(outlined, "title", "First again")), 4)
 	m.use(t, "delete_task_comment", obj{"comment_id": comment})
 	m.use(t, "create_time_entry", obj{"task_id": ref, "minutes": 30})
