@@ -587,6 +587,8 @@ func (s *Service) recordMergeRefusalOnce(ctx context.Context, p Project, issueID
 	})
 }
 
+const mergeRefusedOutsideCommit = "A commit on this pull request was not pushed by the runner for this issue; a person must merge it"
+
 func (s *Service) checkPullCommitsFromRunner(ctx context.Context, client *github.Client, repoName, repoID string, prNumber int64, issueID string) (bool, string, error) {
 	commits, truncated, err := client.PullCommits(ctx, repoName, prNumber, maxPullCommitsCheck)
 	if err != nil {
@@ -608,7 +610,7 @@ func (s *Service) checkPullCommitsFromRunner(ctx context.Context, client *github
 	}
 	for _, cm := range commits {
 		if !allowed[cm.SHA] {
-			return false, "A commit on this pull request was not pushed by the runner for this issue; a person must merge it", nil
+			return false, mergeRefusedOutsideCommit, nil
 		}
 	}
 	return true, "", nil
@@ -807,6 +809,7 @@ func (s *Service) tryAutoMergePull(ctx context.Context, v *gitVisit, p Project, 
 	}
 	if p.AgentsFollow != followNever && defaultHead != "" && pr.Base == v.repo.branch() {
 		if behind, bOK, bErr := s.checkPullBehind(ctx, v.client, v.repo.Name, defaultHead, pr.Head); bErr == nil && bOK && behind {
+			var refuseOutside bool
 			_ = s.DB.Tx(ctx, func(q *store.Q) error {
 				if err := q.Share(ctx, "workspaces", p.WorkspaceID); err != nil {
 					return err
@@ -814,9 +817,27 @@ func (s *Service) tryAutoMergePull(ctx context.Context, v *gitVisit, p Project, 
 				if err := q.Lock(ctx, "issues", is.ID); err != nil {
 					return err
 				}
-				_, qErr := s.queueFollowAction(ctx, q, p, is, v.repo, pr.Number, pr.Branch, v.repo.branch(), pr.Head, defaultHead, agentID, "before_merge", true)
-				return qErr
+				queued, qErr := s.queueFollowAction(ctx, q, p, is, v.repo, pr.Number, pr.Branch, v.repo.branch(), pr.Head, defaultHead, agentID, "before_merge", true)
+				if qErr != nil || queued {
+					return qErr
+				}
+				var pushed bool
+				if err := q.Get(ctx, &pushed, `SELECT EXISTS (SELECT 1 FROM agent_job_pushes
+					WHERE repo_id = ? AND pr_number = ? AND head_sha = ? AND issue_id = ? AND agent_id = ?)`,
+					v.repo.ID, pr.Number, pr.Head, is.ID, agentID); err != nil {
+					return err
+				}
+				if !pushed && pr.Head != "" && agentID != "" &&
+					p.AgentsRun && p.ArchivedAt == nil && p.AgentsRights == rightsFull &&
+					is.ResolvedAt == nil && is.ArchivedAt == nil && is.DeletedAt == nil &&
+					!oneOf(deref(is.AgentState), agentStopped, agentNeedsApproval) {
+					refuseOutside = true
+				}
+				return nil
 			})
+			if refuseOutside {
+				return s.recordMergeRefusalOnce(ctx, p, is.ID, v.repo.ID, pr.Number, pr.Head, mergeRefusedOutsideCommit)
+			}
 			return nil
 		}
 	}
@@ -1169,12 +1190,12 @@ func (s *Service) detachJobFromMergedPull(ctx context.Context, q *store.Q, j *Ag
 		nextReason = keepReason
 	}
 	if j.Reason != jobReasonReview {
-		if err := q.Exec(ctx, `UPDATE agent_jobs SET reason = ?, pr_number = NULL, branch = '', head_sha = '', merge_default = FALSE, not_before = NULL WHERE id = ?`,
+		if err := q.Exec(ctx, `UPDATE agent_jobs SET reason = ?, pr_number = NULL, branch = '', head_sha = '', pushed_head_sha = '', merge_default = FALSE, not_before = NULL WHERE id = ?`,
 			nextReason, j.ID); err != nil {
 			return err
 		}
 	} else {
-		if err := q.Exec(ctx, `UPDATE agent_jobs SET pr_number = NULL, branch = '', head_sha = '', merge_default = FALSE WHERE id = ?`,
+		if err := q.Exec(ctx, `UPDATE agent_jobs SET pr_number = NULL, branch = '', head_sha = '', pushed_head_sha = '', merge_default = FALSE WHERE id = ?`,
 			j.ID); err != nil {
 			return err
 		}

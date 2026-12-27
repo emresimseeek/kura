@@ -9,6 +9,7 @@ number rises with every release, also for new features, and after 9 the middle o
 
 ### Fixed
 
+- An agent's pull request whose branch was cleanly updated from the base branch outside Kura (for example with GitHub's "Update branch" button) now continues CI checks and review while keeping existing approval rules and without allowing automatic merge of unpushed commits. Other outside commits are recorded once on the issue history with the short commit SHA and next step instead of leaving the issue silent.
 - An agent that stays active elsewhere in the same workspace (any non-usage call through one of its keys) is no longer reported as quiet on its other issues after the project's quiet minutes. Untouched issues still turn quiet after four times that period without a notice (and are taken back after eight times when automatic take-back is enabled), and are included if the agent later falls silent everywhere.
 - When an agent falls silent everywhere in a workspace, each responsible person gets one inbox entry per agent and project with the number of quiet issues instead of one notification per issue. Additional issues in the same silence update that entry even if it was already read; existing unread entries stay as they are.
 

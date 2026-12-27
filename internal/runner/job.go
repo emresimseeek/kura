@@ -319,6 +319,9 @@ func newRunningJob(r *Runner, job Job, prog program.Program) (*runningJob, error
 		st.FinishedAt = 0
 	}
 	if job.Repo != nil {
+		if st.Branch != "" && st.Branch != job.Repo.Branch {
+			st.PushedHeadSHA = ""
+		}
 		st.RepoID = repo.RepoIdentity(job.Repo.GitHubID, job.Repo.Name)
 		st.RepoName = job.Repo.Name
 		st.CloneURL = job.Repo.CloneURL
@@ -1761,7 +1764,13 @@ func (j *runningJob) runOneSession(specPtr *program.Spec, shellNotice string, pr
 				j.recordStep(StepError, "Push before move failed", j.redactor.Scrub(err.Error()), j.runner.now(), 0)
 			}
 		}
-		return EndRequest{Attempt: j.job.Attempt, Outcome: OutcomeStopped, Detail: "Moved to another runner", Usage: mergeUsage(*prevUsage, res.Usage), BrainTurn: brainTurn}, false, false
+		req := EndRequest{Attempt: j.job.Attempt, Outcome: OutcomeStopped, Detail: "Moved to another runner", Usage: mergeUsage(*prevUsage, res.Usage), BrainTurn: brainTurn}
+		if j.job.Repo != nil && !j.isReadOnly() {
+			j.stateMu.Lock()
+			req.PushedHeadSHA = j.state.PushedHeadSHA
+			j.stateMu.Unlock()
+		}
+		return req, false, false
 	}
 	if reason == stopServer {
 		if turnPushErr != nil && errors.Is(turnPushErr, repo.ErrTamperedWorktree) {
@@ -1899,12 +1908,16 @@ func (j *runningJob) fillEndCodeStats(req *EndRequest, refreshDefault bool) {
 	commits := int64(len(j.state.CreatedCommits))
 	baseOID := j.state.BaseOID
 	remoteOID := j.state.LastPushedOID
+	pushedOID := j.state.PushedHeadSHA
 	j.stateMu.Unlock()
 	if commits > 0 {
 		req.CommitsCount = &commits
 	}
 	if remoteOID != "" {
 		req.HeadSHA = remoteOID
+	}
+	if pushedOID != "" {
+		req.PushedHeadSHA = pushedOID
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	if stats, err := j.runner.repo.DiffStatsFor(ctx, j.job.Repo.Name, j.job.Issue.ID, j.job.Issue.Key, j.job.Repo.Branch, j.job.Repo.DefaultBranch, baseOID, j.job.Issue.FormerKeys); err == nil {
@@ -2091,7 +2104,13 @@ func (j *runningJob) stoppedEndWithUsage(reason stopReason, detail string, usage
 	} else if detail == "" {
 		detail = "stopped"
 	}
-	return EndRequest{Attempt: j.job.Attempt, Outcome: outcome, Detail: detail, Usage: usage}
+	req := EndRequest{Attempt: j.job.Attempt, Outcome: outcome, Detail: detail, Usage: usage}
+	if j.job.Repo != nil && !j.isReadOnly() {
+		j.stateMu.Lock()
+		req.PushedHeadSHA = j.state.PushedHeadSHA
+		j.stateMu.Unlock()
+	}
+	return req
 }
 
 func (j *runningJob) handleEvent(ev program.Event) {
@@ -2690,6 +2709,11 @@ func (j *runningJob) pushAndPR(isFinal bool) error {
 	j.stateMu.Lock()
 	j.state.RemoteOID = res.HeadOID
 	j.state.LastPushedOID = res.HeadOID
+	// Only count AlreadyOnRemote as a push of this job when this job created
+	// the commit, so a stale state after fast-forwarding a foreign head cannot qualify.
+	if res.Pushed || (res.AlreadyOnRemote && slices.Contains(j.state.CreatedCommits, res.HeadOID)) {
+		j.state.PushedHeadSHA = res.HeadOID
+	}
 	j.stateMu.Unlock()
 	_ = j.saveState()
 	j.updateWorktreeRecord(false)

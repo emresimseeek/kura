@@ -219,6 +219,11 @@ export function useActivityText(workspaceId: string): (entry: Happened) => strin
             : "planning.activity.mergeRefused",
           { actor },
         );
+      case "issue.pull_outside_commit":
+        return t("planning.activity.pullOutsideCommit", {
+          actor,
+          commit: (event.old_value ?? "").slice(0, 7),
+        });
       case "release.tag_announced":
         return t("planning.activity.releaseTagAnnounced", {
           actor,

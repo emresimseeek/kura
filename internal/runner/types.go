@@ -339,6 +339,7 @@ type EndRequest struct {
 	UnpushedFiles      []string        `json:"unpushed_files,omitempty"`
 	UnpushedFilesMore  int             `json:"unpushed_files_more,omitempty"`
 	HeadSHA            string          `json:"head_sha,omitempty"`
+	PushedHeadSHA      string          `json:"pushed_head_sha,omitempty"`
 }
 
 // GitTokenRequest is sent to POST /api/v1/runner/jobs/{id}/git.

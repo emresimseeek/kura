@@ -259,9 +259,9 @@ func TestSilentHasAnIndex(t *testing.T) {
 			e.sql(`INSERT INTO events (id, workspace_id, project_id, via, kind, created_at)
 				SELECT 'e' || n, ?, ?, 'web', 'page.updated', n FROM generate_series(1, 5000) n`, e.ws.ID, e.p.ID)
 			keyID := store.NewID()
-			e.sql(`INSERT INTO api_keys (id, user_id, name, prefix, hash, scopes, created_at) VALUES (?, ?, 'Other', 'kura_other', 'h', '["read"]', 1)`, keyID, e.owner.UserID)
+			e.sql(`INSERT INTO api_keys (id, user_id, name, prefix, key_hash, scopes, created_at) VALUES (?, ?, 'Other', 'kura_other', ?, 'read', 1)`, keyID, e.owner.UserID, keyID)
 			e.sql(`INSERT INTO api_key_calls (id, api_key_id, workspace_id, via, action, writes, status, created_at)
-				SELECT 'c' || lpad(n::text, 8, '0'), ?, ?, 'mcp', 'list_tasks', FALSE, 'ok', n FROM generate_series(1, 5000) n`, keyID, e.ws.ID)
+				SELECT '00000000-0000-' || lpad(n::text, 12, '0'), ?, ?, 'mcp', 'list_tasks', FALSE, 'ok', n FROM generate_series(1, 5000) n`, keyID, e.ws.ID)
 			e.sql(`ANALYZE events`)
 			e.sql(`ANALYZE api_key_calls`)
 		}

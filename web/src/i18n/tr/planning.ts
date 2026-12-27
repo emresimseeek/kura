@@ -475,6 +475,8 @@ export const planning: Translation<typeof english> = {
   "activity.pullMerged": "{actor} merge edilen pull request için işlem yaptı",
   "activity.mergeRefused": "{actor} otomatik merge etmedi",
   "activity.pullMoveRefused": "{actor} merge sonrasında issue'yu taşıyamadı",
+  "activity.pullOutsideCommit":
+    "{actor}, pull request'te Kura dışından gelen {commit} commit'ini gördü; incele, geri al ya da issue'yu kendin taşı",
   "activity.releaseTagAnnounced": "{actor} {tag} release tag'ini duyurdu",
   "activity.releaseTagStopped": "{actor} {tag} release tag'ini durdurdu",
   "activity.releaseTagNow": "{actor} {tag} release tag'ini şimdi gönderdi",
