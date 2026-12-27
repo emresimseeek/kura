@@ -1996,7 +1996,7 @@ func (s *Service) RetryJobWith(ctx context.Context, a Actor, id string, in Retry
 			}
 			if in.Fresh && talkID == "" {
 				if err := q.Exec(ctx, `UPDATE agent_jobs SET state = 'queued', wait_cause = '', reason = ?, runner_id = ?, program = ?, detail = ?,
-					branch = ?, head_sha = '', pr_number = NULL, merge_default = FALSE,
+					branch = ?, head_sha = '', pushed_head_sha = '', pr_number = NULL, merge_default = FALSE,
 					instance = ?, handed_at = NULL, handed_seq = 0, not_before = NULL, started_at = NULL, ended_at = NULL, interrupts = 0, restarted_at = ? WHERE id = ?`,
 					nextReason, setup.RunnerID, setup.Program, waitDetail, nextBranch, keepInst, now, j.ID); err != nil {
 					return err
@@ -4767,6 +4767,11 @@ func (s *Service) RunnerEnd(ctx context.Context, ra RunnerActor, jobID string, i
 				jCopy := j
 				postMergeJob = &jCopy
 			}
+			if headSHA != "" && j.Branch != "" && j.TalkID == nil && j.Reason != jobReasonReview {
+				if err := q.Exec(ctx, `UPDATE agent_jobs SET pushed_head_sha = ? WHERE id = ?`, headSHA, j.ID); err != nil {
+					return err
+				}
+			}
 			stopped = true
 			return nil
 		}
@@ -4819,7 +4824,11 @@ func (s *Service) RunnerEnd(ctx context.Context, ra RunnerActor, jobID string, i
 			postMergeJob = &jCopy
 		}
 		if headSHA != "" && j.Branch != "" {
-			if err := q.Exec(ctx, `UPDATE agent_jobs SET head_sha = ? WHERE id = ?`, headSHA, j.ID); err != nil {
+			if j.TalkID == nil && j.Reason != jobReasonReview {
+				if err := q.Exec(ctx, `UPDATE agent_jobs SET head_sha = ?, pushed_head_sha = ? WHERE id = ?`, headSHA, headSHA, j.ID); err != nil {
+					return err
+				}
+			} else if err := q.Exec(ctx, `UPDATE agent_jobs SET head_sha = ? WHERE id = ?`, headSHA, j.ID); err != nil {
 				return err
 			}
 		}

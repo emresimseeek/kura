@@ -1190,12 +1190,12 @@ func (s *Service) detachJobFromMergedPull(ctx context.Context, q *store.Q, j *Ag
 		nextReason = keepReason
 	}
 	if j.Reason != jobReasonReview {
-		if err := q.Exec(ctx, `UPDATE agent_jobs SET reason = ?, pr_number = NULL, branch = '', head_sha = '', merge_default = FALSE, not_before = NULL WHERE id = ?`,
+		if err := q.Exec(ctx, `UPDATE agent_jobs SET reason = ?, pr_number = NULL, branch = '', head_sha = '', pushed_head_sha = '', merge_default = FALSE, not_before = NULL WHERE id = ?`,
 			nextReason, j.ID); err != nil {
 			return err
 		}
 	} else {
-		if err := q.Exec(ctx, `UPDATE agent_jobs SET pr_number = NULL, branch = '', head_sha = '', merge_default = FALSE WHERE id = ?`,
+		if err := q.Exec(ctx, `UPDATE agent_jobs SET pr_number = NULL, branch = '', head_sha = '', pushed_head_sha = '', merge_default = FALSE WHERE id = ?`,
 			j.ID); err != nil {
 			return err
 		}

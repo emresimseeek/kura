@@ -1651,19 +1651,65 @@ func isWorktreePushedHead(ctx context.Context, q *store.Q, repoID, issueID, bran
 	}
 	var ok bool
 	err := q.Get(ctx, &ok, `SELECT EXISTS (
-		SELECT 1 FROM agent_jobs j
-		JOIN issues i ON i.id = j.issue_id
+		SELECT 1 FROM runner_worktree_actions wa
+		JOIN issues i ON i.id = ?
 		JOIN projects p ON p.id = i.project_id
-		JOIN runner_worktree_actions wa
-			ON wa.runner_id = j.runner_id AND wa.branch = j.branch
-			AND wa.action = 'push' AND wa.state = 'done'
-		WHERE j.issue_id = ? AND (j.repo_id IS NULL OR j.repo_id = ?)
-			AND j.branch = ? AND j.head_sha = ?
+		WHERE wa.action = 'push' AND wa.state = 'done'
+			AND wa.branch <> '' AND wa.branch = ?
+			AND wa.head_sha <> '' AND wa.head_sha = ?
 			AND (
 				LOWER(p.key || '-' || i.number) = LOWER(wa.issue_key)
 				OR EXISTS (SELECT 1 FROM project_keys pk WHERE pk.project_id = p.id AND LOWER(pk.key || '-' || i.number) = LOWER(wa.issue_key))
 			)
-	)`, issueID, repoID, branch, headSHA)
+			AND EXISTS (
+				SELECT 1 FROM agent_jobs j
+				WHERE j.issue_id = i.id AND j.runner_id = wa.runner_id
+					AND (j.repo_id IS NULL OR j.repo_id = ?)
+					AND j.branch = wa.branch
+			)
+	)`, issueID, branch, headSHA, repoID)
+	return ok, err
+}
+
+func worktreePushHeads(ctx context.Context, q *store.Q, repoID, issueID, branch string) ([]string, error) {
+	if branch == "" {
+		return nil, nil
+	}
+	var heads []string
+	err := q.Select(ctx, &heads, `SELECT wa.head_sha
+		FROM runner_worktree_actions wa
+		JOIN issues i ON i.id = ?
+		JOIN projects p ON p.id = i.project_id
+		WHERE wa.action = 'push' AND wa.state = 'done'
+			AND wa.branch <> '' AND wa.branch = ?
+			AND wa.head_sha <> ''
+			AND (
+				LOWER(p.key || '-' || i.number) = LOWER(wa.issue_key)
+				OR EXISTS (SELECT 1 FROM project_keys pk WHERE pk.project_id = p.id AND LOWER(pk.key || '-' || i.number) = LOWER(wa.issue_key))
+			)
+			AND EXISTS (
+				SELECT 1 FROM agent_jobs j
+				WHERE j.issue_id = i.id AND j.runner_id = wa.runner_id
+					AND (j.repo_id IS NULL OR j.repo_id = ?)
+					AND j.branch = wa.branch
+			)
+		GROUP BY wa.head_sha
+		ORDER BY MAX(wa.updated_at) DESC, MAX(wa.id) DESC
+		LIMIT 5`, issueID, branch, repoID)
+	return heads, err
+}
+
+func isAuthorJobEndHead(ctx context.Context, q *store.Q, repoID, issueID, branch, headSHA string) (bool, error) {
+	if branch == "" || headSHA == "" {
+		return false, nil
+	}
+	var ok bool
+	err := q.Get(ctx, &ok, `SELECT EXISTS (
+		SELECT 1 FROM agent_jobs j
+		WHERE j.issue_id = ? AND j.talk_id IS NULL AND j.reason <> ?
+			AND (j.repo_id IS NULL OR j.repo_id = ?)
+			AND j.branch = ? AND j.pushed_head_sha = ?
+	)`, issueID, jobReasonReview, repoID, branch, headSHA)
 	return ok, err
 }
 
@@ -1695,6 +1741,9 @@ func (s *Service) recordOutsidePullCommitOnce(ctx context.Context, v *gitVisit, 
 			return err
 		}
 		if wtPushed, err := isWorktreePushedHead(ctx, q, v.repo.ID, c.IssueID, prBranch, pr.Head); err != nil || wtPushed {
+			return err
+		}
+		if endPushed, err := isAuthorJobEndHead(ctx, q, v.repo.ID, c.IssueID, prBranch, pr.Head); err != nil || endPushed {
 			return err
 		}
 		is, err := loadIssue(ctx, q, c.IssueID)
@@ -1818,11 +1867,25 @@ func (s *Service) checkAgentPulls(ctx context.Context, v *gitVisit) error {
 					worktreePushed = true
 				} else {
 					lastHead, err := lastAgentPushHead(ctx, s.DB.Q(), v.repo.ID, c.Number, c.IssueID, c.AgentID)
-					if store.NotFound(err) {
+					if err != nil && !store.NotFound(err) {
+						s.Log.Warn("reading last agent push head failed", "repo", v.repo.Name, "pr", c.Number, "err", err)
 						continue
 					}
+					wtHeads, err := worktreePushHeads(ctx, s.DB.Q(), v.repo.ID, c.IssueID, prBranch)
 					if err != nil {
-						s.Log.Warn("reading last agent push head failed", "repo", v.repo.Name, "pr", c.Number, "err", err)
+						s.Log.Warn("reading worktree push heads failed", "repo", v.repo.Name, "pr", c.Number, "err", err)
+						continue
+					}
+					bases := make([]string, 0, 1+len(wtHeads))
+					if lastHead != "" {
+						bases = append(bases, lastHead)
+					}
+					for _, wh := range wtHeads {
+						if wh != "" && !slices.Contains(bases, wh) {
+							bases = append(bases, wh)
+						}
+					}
+					if len(bases) == 0 {
 						continue
 					}
 					followedFrom, err := loadFollowedMerges(ctx, s.DB.Q(), c.IssueID, v.repo.ID, c.Number)
@@ -1830,18 +1893,31 @@ func (s *Service) checkAgentPulls(ctx context.Context, v *gitVisit) error {
 						s.Log.Warn("loading followed merges failed", "repo", v.repo.Name, "pr", c.Number, "err", err)
 						continue
 					}
-					hasNew, nErr := s.hasNewWorkSinceChanges(ctx, v, pr, defaultHead, lastHead, followedFrom)
-					if nErr != nil {
-						return nErr
+					for _, base := range bases {
+						hasNew, nErr := s.hasNewWorkSinceChanges(ctx, v, pr, defaultHead, base, followedFrom)
+						if nErr != nil {
+							return nErr
+						}
+						if !hasNew {
+							outsideCleanMerge = true
+							outsideCleanBase = base
+							break
+						}
 					}
-					if hasNew {
+					if !outsideCleanMerge {
+						endPushed, err := isAuthorJobEndHead(ctx, s.DB.Q(), v.repo.ID, c.IssueID, prBranch, pr.Head)
+						if err != nil {
+							s.Log.Warn("checking author job end head failed", "repo", v.repo.Name, "pr", c.Number, "err", err)
+							continue
+						}
+						if endPushed {
+							continue
+						}
 						if err := s.recordOutsidePullCommitOnce(ctx, v, c, pr); err != nil {
 							s.Log.Warn("recording outside pull request commit failed", "repo", v.repo.Name, "pr", c.Number, "err", err)
 						}
 						continue
 					}
-					outsideCleanMerge = true
-					outsideCleanBase = lastHead
 				}
 			}
 		}
