@@ -278,7 +278,7 @@ func (t *toolset) directory() {
 			spaces, err := c.workspaceViews(ctx)
 			return map[string]any{"workspaces": spaces}, err
 		})
-	add(t, "list_workspace_members", reads, "Workspace people and agents with owner (for assignees or mentions).",
+	add(t, "list_workspace_members", reads, "People and agents with owner, programs, last use, reach.",
 		func(ctx context.Context, c *call, in inWorkspace) (any, error) {
 			w, err := c.workspace(ctx, in.Workspace)
 			if err != nil {
@@ -288,13 +288,21 @@ func (t *toolset) directory() {
 			if err != nil {
 				return nil, err
 			}
+			type conn struct {
+				Program    string `json:"program,omitempty"`
+				Name       string `json:"name,omitempty"`
+				LastUsedAt string `json:"last_used_at,omitempty"`
+				Reach      string `json:"reach"`
+			}
 			type member struct {
-				UserID string `json:"user_id"`
-				Name   string `json:"name"`
-				Kind   string `json:"kind"`
-				Owner  string `json:"owner,omitempty"`
-				Email  string `json:"email,omitempty"`
-				Role   string `json:"role"`
+				UserID      string                `json:"user_id"`
+				Name        string                `json:"name"`
+				Kind        string                `json:"kind"`
+				Owner       string                `json:"owner,omitempty"`
+				Email       string                `json:"email,omitempty"`
+				Role        string                `json:"role"`
+				Connections []conn                `json:"connections,omitempty"`
+				Runner      *service.MemberRunner `json:"runner,omitempty"`
 			}
 			out := []member{}
 			for _, m := range members {
@@ -302,7 +310,11 @@ func (t *toolset) directory() {
 				if m.User.Kind == "agent" {
 					owner = deref(m.User.OwnerName)
 				}
-				out = append(out, member{m.User.ID, m.User.Name, m.User.Kind, owner, deref(m.User.Email), m.Role})
+				var conns []conn
+				for _, r := range m.Connections {
+					conns = append(conns, conn{r.Program, r.Name, atPtr(r.LastUsedAt), r.Reach})
+				}
+				out = append(out, member{m.User.ID, m.User.Name, m.User.Kind, owner, deref(m.User.Email), m.Role, conns, m.Runner})
 			}
 			return map[string]any{"members": out}, nil
 		})
