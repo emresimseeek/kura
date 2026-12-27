@@ -7,6 +7,12 @@ number rises with every release, also for new features, and after 9 the middle o
 
 ## [Unreleased]
 
+## [2.5.1] - 2026-12-27
+
+**When you update:**
+
+- With `deploy/changeover.sh` the change over from 2.5.0 fails no request. There is no migration.
+
 ### Changed
 
 - The inbox marks all as read, deletes the read ones and deletes all with a button each in the header instead of a menu. On a phone the two that delete stay in the menu.
@@ -1148,6 +1154,7 @@ To upgrade, make a backup and start the new version; there are no new settings o
   `kura files copy` to move them.
 - SQLite or PostgreSQL, one binary and a container image.
 
+[2.5.1]: https://github.com/emresimseeek/kura/releases/tag/v2.5.1
 [2.5.0]: https://github.com/emresimseeek/kura/releases/tag/v2.5.0
 [2.4.9]: https://github.com/emresimseeek/kura/releases/tag/v2.4.9
 [2.4.8]: https://github.com/emresimseeek/kura/releases/tag/v2.4.8
