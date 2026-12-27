@@ -246,6 +246,13 @@ func (w *world) everyTool(t *testing.T, way string) {
 	comment := id(objects(m.use(t, "list_task_comments", obj{"task_id": ref})["comments"])[0])
 	m.use(t, "update_task_comment", obj{"comment_id": comment, "body": "Finished"})
 	same(t, "comment", boss.list(t, issuePath(one)+"/comments", "Comment[]")[0]["body"], "Finished")
+	m.use(t, "create_task_comment", obj{"task_id": ref, "body": "Later"})
+	same(t, "comments desc", objects(m.use(t, "list_task_comments", obj{"task_id": ref, "order": "desc"})["comments"])[0]["body"], "Later")
+	m.refused(t, "invalid", "list_task_comments", obj{"task_id": ref, "order": "sideways"})
+	m.refused(t, "invalid", "list_task_comments", obj{"task_id": ref, "since": "nope"})
+	outlined := objects(m.use(t, "list_tasks", obj{"project": key, "outline": true})["tasks"])
+	same(t, "outline unassigned", len(find(outlined, "title", "Copy")), 3)
+	same(t, "outline assigned", len(find(outlined, "title", "First again")), 4)
 	m.use(t, "delete_task_comment", obj{"comment_id": comment})
 	m.use(t, "create_time_entry", obj{"task_id": ref, "minutes": 30})
 	entry := id(objects(m.use(t, "list_task_time_entries", obj{"task_id": ref})["time_entries"])[0])
@@ -285,6 +292,7 @@ func (w *world) everyTool(t *testing.T, way string) {
 	}
 	m.use(t, "create_page_comment", obj{"page_id": page["id"], "body": "Good"})
 	same(t, "comments of a page", len(objects(m.use(t, "list_page_comments", obj{"page_id": page["id"]})["comments"])), 1)
+	m.refused(t, "invalid", "list_page_comments", obj{"page_id": page["id"], "order": "sideways"})
 
 	versions := objects(m.use(t, "list_page_versions", obj{"page_id": page["id"]})["versions"])
 	same(t, "the first version", m.use(t, "list_page_versions", obj{"page_id": page["id"], "revision": versions[len(versions)-1]["revision"]})["body"], "About zebras")

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -42,6 +43,12 @@ type pageArgs struct {
 	Offset int `json:"offset,omitempty"`
 }
 
+type commentArgs struct {
+	pageArgs
+	Order string `json:"order,omitempty" jsonschema:"asc/desc"`
+	Since string `json:"since,omitempty" jsonschema:"ISO 8601"`
+}
+
 func offsetCut(noun string, offset, shown, total int) string {
 	if offset+shown >= total {
 		return ""
@@ -52,13 +59,39 @@ func offsetCut(noun string, offset, shown, total int) string {
 	return fmt.Sprintf("%d of %d %s (from %d). Call again with offset %d for the rest", shown, total, noun, offset, offset+shown)
 }
 
+func commentsCut(offset, shown, total int, order, since string) string {
+	cut := offsetCut("comments", offset, shown, total)
+	if cut == "" {
+		return ""
+	}
+	if order == "desc" || since != "" {
+		var keep []string
+		if order == "desc" {
+			keep = append(keep, fmt.Sprintf("order %q", order))
+		}
+		if since != "" {
+			keep = append(keep, fmt.Sprintf("since %q", since))
+		}
+		cut += " (keep " + strings.Join(keep, " and ") + ")"
+	}
+	return cut
+}
+
 func beforeCut(noun, lastID string) string {
 	return fmt.Sprintf("More %s exist. Call again with before %q for older ones", noun, lastID)
 }
 
 // comments lists the comments of a task or page in one workspace.
-func (c *call) comments(ctx context.Context, workspaceID, projectID, issueID, pageID string, p pageArgs) (any, error) {
-	list, err := c.s.CommentsPage(ctx, c.a, issueID, pageID, p.Limit, p.Offset)
+func (c *call) comments(ctx context.Context, workspaceID, projectID, issueID, pageID string, p commentArgs) (any, error) {
+	filter := service.CommentFilter{Order: p.Order}
+	if p.Since != "" {
+		ms, err := when("since", p.Since)
+		if err != nil {
+			return nil, err
+		}
+		filter.Since = ms
+	}
+	list, err := c.s.CommentsPage(ctx, c.a, issueID, pageID, p.Limit, p.Offset, filter)
 	if err != nil {
 		return nil, err
 	}
@@ -83,8 +116,41 @@ func (c *call) comments(ctx context.Context, workspaceID, projectID, issueID, pa
 	if p.Limit > 0 || p.Offset > 0 || offset+len(out) < list.Total {
 		res["total"] = list.Total
 	}
-	if cut := offsetCut("comments", offset, len(out), list.Total); cut != "" {
+	if cut := commentsCut(offset, len(out), list.Total, p.Order, p.Since); cut != "" {
 		res["cut"] = cut
+	}
+	// Keep whole comments starting from the first, within maxBrief bytes (the first always comes whole).
+	if len(out) > 1 && jsonSize(res) > maxBrief {
+		kept := 1
+		used := jsonSize(out[0])
+		base := jsonSize(map[string]any{
+			"comments": []comment{},
+			"total":    list.Total,
+			"cut":      commentsCut(offset, len(out), list.Total, p.Order, p.Since),
+		})
+		for i := 1; i < len(out); i++ {
+			next := used + 1 + jsonSize(out[i])
+			if base+next > maxBrief {
+				break
+			}
+			used = next
+			kept = i + 1
+		}
+		for kept > 1 {
+			cand := map[string]any{
+				"comments": out[:kept],
+				"total":    list.Total,
+				"cut":      commentsCut(offset, kept, list.Total, p.Order, p.Since),
+			}
+			if jsonSize(cand) <= maxBrief {
+				break
+			}
+			kept--
+		}
+		out = out[:kept]
+		res["comments"] = out
+		res["total"] = list.Total
+		res["cut"] = commentsCut(offset, len(out), list.Total, p.Order, p.Since)
 	}
 	return res, nil
 }
@@ -317,15 +383,15 @@ func (t *toolset) discussion() {
 		})
 	type taskComments struct {
 		TaskRef
-		pageArgs
+		commentArgs
 	}
-	add(t, "list_task_comments", reads, "Task comments, oldest first.",
+	add(t, "list_task_comments", reads, "Task comments, newest with order desc.",
 		func(ctx context.Context, c *call, in taskComments) (any, error) {
 			d, p, err := c.task(ctx, in.TaskRef)
 			if err != nil {
 				return nil, err
 			}
-			return c.comments(ctx, p.WorkspaceID, p.ID, d.ID, "", in.pageArgs)
+			return c.comments(ctx, p.WorkspaceID, p.ID, d.ID, "", in.commentArgs)
 		})
 	type edit struct {
 		CommentID string  `json:"comment_id"`
@@ -503,16 +569,22 @@ func (t *toolset) discussion() {
 			return map[string]any{"time_entries": out, "seconds_spent": d.SecondsSpent}, nil
 		})
 
+	const defaultNotificationsLimit = 20
 	type inbox struct {
 		Workspace string `json:"workspace,omitempty"`
 		Unread    bool   `json:"unread,omitempty"`
 		Kind      string `json:"kind,omitempty" jsonschema:"event kind filter"`
 		Before    string `json:"before,omitempty" jsonschema:"cursor"`
-		Limit     int    `json:"limit,omitempty" jsonschema:"1-200 (50)"`
+		Limit     int    `json:"limit,omitempty" jsonschema:"1-200 (20)"`
 	}
-	add(t, "list_notifications", reads, "Inbox and owner's waiting questions.",
+	add(t, "list_notifications", reads, "Inbox (unread first) and waiting questions.",
 		func(ctx context.Context, c *call, in inbox) (any, error) {
-			query := service.NotificationQuery{Unread: in.Unread, Kind: one(in.Kind), Before: in.Before, Limit: max(min(in.Limit, 200), 0)}
+			limit := in.Limit
+			if limit <= 0 {
+				limit = defaultNotificationsLimit
+			}
+			limit = min(limit, 200)
+			query := service.NotificationQuery{Unread: in.Unread, Kind: one(in.Kind), Before: in.Before, Limit: limit}
 			if in.Workspace != "" {
 				w, err := c.workspace(ctx, in.Workspace)
 				if err != nil {
@@ -524,47 +596,186 @@ func (t *toolset) discussion() {
 			if err != nil {
 				return nil, err
 			}
+			items := list.Items
+			var cut string
+			if !in.Unread && in.Before == "" && list.Unread > 0 {
+				unreadInAll := 0
+				for _, n := range list.Items {
+					if n.ReadAt == nil {
+						unreadInAll++
+					}
+				}
+				if unreadInAll == list.Unread {
+					if list.More && len(items) > 0 {
+						cut = beforeCut("notifications", items[len(items)-1].ID)
+					}
+					items = slices.Clone(items)
+					slices.SortStableFunc(items, func(x, y service.Notification) int {
+						xu, yu := x.ReadAt == nil, y.ReadAt == nil
+						if xu == yu {
+							return 0
+						}
+						if xu {
+							return -1
+						}
+						return 1
+					})
+				} else {
+					uq := query
+					uq.Unread = true
+					unreadList, err := c.s.Notifications(ctx, c.a, uq)
+					if err != nil {
+						return nil, err
+					}
+					seen := make(map[string]bool, len(unreadList.Items))
+					combined := make([]service.Notification, 0, min(len(unreadList.Items)+len(list.Items), limit))
+					for _, n := range unreadList.Items {
+						seen[n.ID] = true
+						combined = append(combined, n)
+					}
+					skippedRead := false
+					lastReadID := ""
+					for _, n := range list.Items {
+						if seen[n.ID] {
+							continue
+						}
+						if len(combined) >= limit {
+							skippedRead = true
+							break
+						}
+						combined = append(combined, n)
+						if n.ReadAt != nil {
+							lastReadID = n.ID
+						}
+					}
+					items = combined
+					switch {
+					case unreadList.More && len(unreadList.Items) > 0:
+						cut = fmt.Sprintf("More unread notifications exist. Call again with unread: true and before %q for older ones", unreadList.Items[len(unreadList.Items)-1].ID)
+					case (skippedRead || list.More) && lastReadID != "":
+						cut = beforeCut("notifications", lastReadID)
+					case skippedRead || list.More:
+						cut = "More read notifications exist. Call again with a higher limit (up to 200) for older ones"
+					}
+				}
+			} else if list.More && len(items) > 0 {
+				cut = beforeCut("notifications", items[len(items)-1].ID)
+			}
 			type item struct {
-				ID            string `json:"id"`
-				At            string `json:"at"`
-				Kind          string `json:"kind"`
-				Field         string `json:"field,omitempty"`
-				Actor         string `json:"actor,omitempty"`
-				Title         string `json:"title"`
-				Key           string `json:"key,omitempty"`
-				ProjectID     string `json:"project_id,omitempty"`
-				TaskID        string `json:"task_id,omitempty"`
-				PageID        string `json:"page_id,omitempty"`
-				QuestionID    string `json:"question_id,omitempty"`
-				QuestionState string `json:"question_state,omitempty"`
-				Text          string `json:"text,omitempty"`
-				ClosedReason  string `json:"closed_reason,omitempty"`
-				Approved      *bool  `json:"approved,omitempty"`
+				ID            string   `json:"id"`
+				IDs           []string `json:"ids,omitempty"`
+				At            string   `json:"at"`
+				Kind          string   `json:"kind"`
+				Kinds         []string `json:"kinds,omitempty"`
+				Field         string   `json:"field,omitempty"`
+				Count         int      `json:"count,omitempty"`
+				Actor         string   `json:"actor,omitempty"`
+				Actors        []string `json:"actors,omitempty"`
+				Title         string   `json:"title,omitempty"`
+				Key           string   `json:"key,omitempty"`
+				ProjectID     string   `json:"project_id,omitempty"`
+				TaskID        string   `json:"task_id,omitempty"`
+				PageID        string   `json:"page_id,omitempty"`
+				QuestionID    string   `json:"question_id,omitempty"`
+				QuestionState string   `json:"question_state,omitempty"`
+				Text          string   `json:"text,omitempty"`
+				ClosedReason  string   `json:"closed_reason,omitempty"`
+				Approved      *bool    `json:"approved,omitempty"`
 				// Tasks is how many pull requests moved at once. Then title and key are those of the project.
 				Tasks  int    `json:"tasks,omitempty"`
 				ReadAt string `json:"read_at,omitempty"`
 			}
+			type groupKey struct {
+				taskID string
+				unread bool
+			}
+			type groupState struct {
+				idx    int
+				actors []string
+				kinds  []string
+				ids    []string
+				count  int
+			}
+			eventLabel := func(kind, field string) string {
+				if kind == "issue.updated" && field != "" {
+					return field
+				}
+				return kind
+			}
 			out := []item{}
+			groups := map[groupKey]*groupState{}
 			var unreadIDs []string
-			for _, n := range list.Items {
+			for _, n := range items {
 				projectID := n.CurrentProjectID
 				if projectID == "" {
 					projectID = deref(n.Event.ProjectID)
 				}
-				v := item{ID: n.ID, At: at(n.CreatedAt), Kind: n.Event.Kind, Field: n.Event.Field, Title: n.Title, Key: n.Key,
-					ProjectID: projectID, TaskID: deref(n.Event.IssueID), PageID: deref(n.Event.PageID),
+				taskID := deref(n.Event.IssueID)
+				if n.ReadAt == nil && n.Event.WorkspaceID != "" && n.Event.Kind != "reminder" {
+					unreadIDs = append(unreadIDs, n.ID)
+				}
+				actor := ""
+				if n.Actor != nil {
+					actor = n.Actor.Name
+				}
+				canGroup := taskID != "" && n.Key != "" && n.QuestionID == nil && n.Event.Kind != "repository.moved" && n.Event.Kind != "reminder"
+				if canGroup {
+					gk := groupKey{taskID: taskID, unread: n.ReadAt == nil}
+					if g, ok := groups[gk]; ok {
+						g.count++
+						if gk.unread {
+							g.ids = append(g.ids, n.ID)
+						}
+						if lbl := eventLabel(n.Event.Kind, n.Event.Field); !slices.Contains(g.kinds, lbl) {
+							g.kinds = append(g.kinds, lbl)
+						}
+						if actor != "" && !slices.Contains(g.actors, actor) {
+							g.actors = append(g.actors, actor)
+						}
+						continue
+					}
+				}
+				v := item{ID: n.ID, At: at(n.CreatedAt), Kind: n.Event.Kind, Field: n.Event.Field, Actor: actor, Title: n.Title, Key: n.Key,
+					ProjectID: projectID, PageID: deref(n.Event.PageID),
 					QuestionID: deref(n.QuestionID), QuestionState: deref(n.QuestionState), Text: deref(n.QuestionBody),
 					ClosedReason: deref(n.ClosedReason), Approved: n.Approved, ReadAt: atPtr(n.ReadAt)}
-				if n.Actor != nil {
-					v.Actor = n.Actor.Name
+				if n.Key == "" {
+					v.TaskID = taskID
 				}
 				if n.Event.Kind == "repository.moved" {
 					v.Tasks, _ = strconv.Atoi(deref(n.Event.NewValue))
 				}
-				if n.ReadAt == nil && n.Event.WorkspaceID != "" && n.Event.Kind != "reminder" {
-					unreadIDs = append(unreadIDs, n.ID)
+				if canGroup {
+					g := &groupState{idx: len(out), kinds: []string{eventLabel(n.Event.Kind, n.Event.Field)}, count: 1}
+					if n.ReadAt == nil {
+						g.ids = []string{n.ID}
+					}
+					if actor != "" {
+						g.actors = []string{actor}
+					}
+					groups[groupKey{taskID: taskID, unread: n.ReadAt == nil}] = g
 				}
 				out = append(out, v)
+			}
+			for _, g := range groups {
+				if g.count <= 1 {
+					continue
+				}
+				v := &out[g.idx]
+				v.Count = g.count
+				if len(g.ids) > 1 {
+					v.IDs = g.ids
+				}
+				if len(g.kinds) > 1 {
+					v.Kinds = g.kinds
+					v.Field = ""
+				}
+				if len(g.actors) > 1 {
+					v.Actors = g.actors
+					v.Actor = ""
+				} else if len(g.actors) == 1 {
+					v.Actor = g.actors[0]
+				}
 			}
 			ri := requestOf(ctx)
 			prog := programOf(ctx)
@@ -584,8 +795,8 @@ func (t *toolset) discussion() {
 					}
 				}
 			}
-			if list.More && len(out) > 0 {
-				res["cut"] = beforeCut("notifications", out[len(out)-1].ID)
+			if cut != "" {
+				res["cut"] = cut
 			}
 			return res, nil
 		})

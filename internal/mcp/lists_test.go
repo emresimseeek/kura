@@ -1,11 +1,15 @@
 package mcp
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -393,4 +397,284 @@ func (b bearerToken) RoundTrip(r *http.Request) (*http.Response, error) {
 	r = r.Clone(r.Context())
 	r.Header.Set("Authorization", "Bearer "+string(b))
 	return http.DefaultTransport.RoundTrip(r)
+}
+
+func callJSON(t *testing.T, c client, tool string, args map[string]any) (map[string]any, int) {
+	t.Helper()
+	res := must(c.CallTool(t.Context(), &sdk.CallToolParams{Name: tool, Arguments: args}))(t)
+	if res.IsError {
+		t.Fatalf("%s(%v) failed: %+v", tool, args, res.Content)
+	}
+	raw := res.Content[0].(*sdk.TextContent).Text
+	var out map[string]any
+	must(0, json.Unmarshal([]byte(raw), &out))(t)
+	return out, len(raw)
+}
+
+func TestCommentsOrderSinceAndByteLimit(t *testing.T) {
+	each(t, func(t *testing.T, w *world) {
+		ctx := t.Context()
+		c := connect(t, w.Service, w.owner, service.APIKeyInput{Scopes: []string{"read", "write"}})
+		use := uses(t, c)
+		var spaceID string
+		for _, sp := range must(w.Spaces(ctx, w.owner, w.ws))(t) {
+			if sp.ProjectID != nil {
+				spaceID = sp.ID
+			}
+		}
+		page := must(w.CreatePage(ctx, w.owner, spaceID, service.NewPageInput{Title: "Long"}))(t)
+		longIssue := must(w.CreateIssue(ctx, w.owner, w.p.ID, service.IssueInput{Title: ptr("Long discussion")}))(t)
+
+		// Wrong order and wrong since are refused with clear guidance.
+		use("list_task_comments", map[string]any{"task_id": longIssue.Key, "order": "bad"}, false, "asc", "desc")
+		use("list_task_comments", map[string]any{"task_id": longIssue.Key, "since": "yesterday"}, false, "2026-01-31T14:00:00Z")
+		use("list_page_comments", map[string]any{"page_id": page.ID, "order": "bad"}, false, "asc", "desc")
+		use("list_page_comments", map[string]any{"page_id": page.ID, "since": "yesterday"}, false, "2026-01-31T14:00:00Z")
+
+		// Build 30 comments (~1,400 bytes each -> > 40 KB total) plus one giant comment over maxBrief.
+		base := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC).UnixMilli()
+		var allIDs []string
+		for i := range 30 {
+			body := fmt.Sprintf("Comment %02d ", i) + strings.Repeat("details about the change ", 52)
+			if i == 10 {
+				body = "GIANT " + strings.Repeat("x", maxBrief+2000)
+			}
+			cm := must(w.AddComment(ctx, w.owner, longIssue.ID, "", body, ""))(t)
+			allIDs = append(allIDs, cm.ID)
+			ts := base + int64(i/2)*60_000 // pairs share the same timestamp
+			if err := w.DB.Q().Exec(ctx, `UPDATE comments SET created_at = ? WHERE id = ?`, ts, cm.ID); err != nil {
+				t.Fatal(err)
+			}
+		}
+		// Walk both asc and desc following cut; verify each comment arrives whole exactly once.
+		offsetRe := regexp.MustCompile(`offset (\d+)`)
+		for _, order := range []string{"asc", "desc"} {
+			var gotIDs []string
+			var firstSize int
+			offset := 0
+			for {
+				args := map[string]any{"task_id": longIssue.Key, "order": order, "offset": offset}
+				res, size := callJSON(t, c, "list_task_comments", args)
+				if offset == 0 {
+					firstSize = size
+				}
+				items := res["comments"].([]any)
+				if len(items) == 0 {
+					t.Fatalf("%s offset=%d returned empty comments", order, offset)
+				}
+				if len(items) > 1 && size > maxBrief {
+					t.Fatalf("%s offset=%d returned %d items at %d bytes > %d", order, offset, len(items), size, maxBrief)
+				}
+				for _, raw := range items {
+					m := raw.(map[string]any)
+					id := m["id"].(string)
+					gotIDs = append(gotIDs, id)
+					if id == allIDs[10] && len(m["body"].(string)) < maxBrief+2000 {
+						t.Fatalf("%s giant comment was truncated: %d bytes", order, len(m["body"].(string)))
+					}
+				}
+				cut, hasCut := res["cut"].(string)
+				if !hasCut {
+					break
+				}
+				if int(res["total"].(float64)) != 30 {
+					t.Fatalf("%s cut without matching total: %v", order, res["total"])
+				}
+				if order == "desc" && !strings.Contains(cut, `order "desc"`) {
+					t.Fatalf("desc cut forgot to mention keeping order: %s", cut)
+				}
+				match := offsetRe.FindStringSubmatch(cut)
+				if match == nil {
+					t.Fatalf("%s cut missing next offset: %s", order, cut)
+				}
+				next, _ := strconv.Atoi(match[1])
+				if next <= offset {
+					t.Fatalf("%s offset did not advance: %d -> %d", order, offset, next)
+				}
+				offset = next
+			}
+			if len(gotIDs) != 30 {
+				t.Fatalf("%s saw %d comments, want 30", order, len(gotIDs))
+			}
+			for i, id := range gotIDs {
+				if slices.Index(gotIDs, id) != i {
+					t.Fatalf("%s duplicate comment %s", order, id)
+				}
+			}
+			if order == "asc" && gotIDs[0] != allIDs[0] && gotIDs[0] != allIDs[1] {
+				t.Fatalf("asc did not start with oldest pair: %s", gotIDs[0])
+			}
+			if order == "desc" && gotIDs[0] != allIDs[28] && gotIDs[0] != allIDs[29] {
+				t.Fatalf("desc did not start with newest pair: %s", gotIDs[0])
+			}
+			t.Logf("long discussion (%s): first page %d bytes", order, firstSize)
+		}
+
+		// since filters inclusively; when the matching page fits under maxBrief without paging, total and cut are omitted.
+		sinceShort := time.UnixMilli(base + 12*60_000).UTC().Format(time.RFC3339)
+		shortSinceRes, shortSinceSize := callJSON(t, c, "list_task_comments", map[string]any{"task_id": longIssue.Key, "order": "desc", "since": sinceShort})
+		if shortSinceSize > maxBrief || len(shortSinceRes["comments"].([]any)) != 6 || shortSinceRes["total"] != nil || shortSinceRes["cut"] != nil {
+			t.Fatalf("short since page: size=%d len=%d total=%v cut=%v", shortSinceSize, len(shortSinceRes["comments"].([]any)), shortSinceRes["total"], shortSinceRes["cut"])
+		}
+		// When the matching set exceeds maxBrief, total is present and cut reminds to keep since (and order).
+		sinceTime := time.UnixMilli(base + 9*60_000).UTC().Format(time.RFC3339)
+		res, size := callJSON(t, c, "list_task_comments", map[string]any{"task_id": longIssue.Key, "order": "desc", "since": sinceTime})
+		if size > maxBrief || int(res["total"].(float64)) != 12 {
+			t.Fatalf("since filtered page: size=%d total=%v", size, res["total"])
+		}
+		if cut, ok := res["cut"].(string); !ok || !strings.Contains(cut, `order "desc"`) || !strings.Contains(cut, `since "`+sinceTime+`"`) {
+			t.Fatalf("since+desc cut = %q", cut)
+		}
+		// Log total raw size of all 30 comments (unbounded) vs first bounded page.
+		rawAll := must(w.Comments(ctx, w.owner, longIssue.ID, ""))(t)
+		rawBytes := 0
+		for _, cm := range rawAll {
+			rawBytes += jsonSize(commentView(map[string]string{w.owner.UserID: w.owner.Name}, map[string]string{}, cm))
+		}
+		t.Logf("long discussion (30 comments): unbounded~%d bytes", rawBytes)
+
+		// Giant comment at offset 0 comes whole and cut advances to offset 1.
+		singleRes, singleSize := callJSON(t, c, "list_task_comments", map[string]any{"task_id": longIssue.Key, "offset": 10})
+		_ = singleSize
+		items := singleRes["comments"].([]any)
+		if len(items) != 1 || !strings.HasPrefix(items[0].(map[string]any)["body"].(string), "GIANT ") {
+			t.Fatalf("giant comment at offset 10: len=%d", len(items))
+		}
+		if !strings.Contains(singleRes["cut"].(string), "offset 11") {
+			t.Fatalf("giant comment cut = %q", singleRes["cut"])
+		}
+
+		// list_page_comments shares order, since, and byte limit.
+		for i := range 12 {
+			body := fmt.Sprintf("Page comment %02d ", i) + strings.Repeat("word ", 250)
+			cm := must(w.AddComment(ctx, w.owner, "", page.ID, body, ""))(t)
+			if err := w.DB.Q().Exec(ctx, `UPDATE comments SET created_at = ? WHERE id = ?`, base+int64(i)*60_000, cm.ID); err != nil {
+				t.Fatal(err)
+			}
+		}
+		pRes, pSize := callJSON(t, c, "list_page_comments", map[string]any{"page_id": page.ID, "order": "desc"})
+		if pSize > maxBrief || !strings.Contains(pRes["cut"].(string), `order "desc"`) {
+			t.Fatalf("page comments desc: size=%d cut=%v", pSize, pRes["cut"])
+		}
+		firstPageComment := pRes["comments"].([]any)[0].(map[string]any)["body"].(string)
+		if !strings.HasPrefix(firstPageComment, "Page comment 11 ") {
+			t.Fatalf("page comments desc first = %.30s", firstPageComment)
+		}
+	})
+}
+
+func TestListTasksOutline(t *testing.T) {
+	each(t, func(t *testing.T, w *world) {
+		ctx := t.Context()
+		// Create two members with identical names to verify assignee_id stays only on collision.
+		sam1 := must(w.AddUser(ctx, "Sam", "sam1@example.com", "correct horse battery", false))(t)
+		sam2 := must(w.AddUser(ctx, "Sam", "sam2@example.com", "correct horse battery", false))(t)
+		must(0, w.DB.Q().Exec(ctx, `INSERT INTO workspace_members (workspace_id, user_id, role, joined_at) VALUES (?, ?, 'member', 1), (?, ?, 'member', 1)`, w.ws, sam1.ID, w.ws, sam2.ID))(t)
+
+		label := must(w.CreateLabel(ctx, w.owner, w.ws, service.LabelInput{Name: ptr("Batch")}))(t)
+		must(w.UpdateIssue(ctx, w.owner, "NOVA-1", service.IssueInput{AssigneeID: &w.owner.UserID, LabelIDs: &[]string{label.ID}}))(t)
+		must(w.UpdateIssue(ctx, w.owner, "NOVA-2", service.IssueInput{AssigneeID: &sam1.ID, LabelIDs: &[]string{label.ID}}))(t)
+		for i := range 85 {
+			must(w.CreateIssue(ctx, w.owner, w.p.ID, service.IssueInput{
+				Title:      ptr(fmt.Sprintf("Task item %02d with descriptive title", i)),
+				Priority:   ptr("medium"),
+				AssigneeID: &w.owner.UserID,
+				LabelIDs:   &[]string{label.ID},
+			}))(t)
+		}
+
+		c := connect(t, w.Service, w.owner, service.APIKeyInput{Scopes: []string{"read"}})
+		fullRes, fullSize := callJSON(t, c, "list_tasks", map[string]any{"project": "NOVA", "label": "Batch", "limit": 100, "sort": "number", "order": "asc"})
+		shortRes, shortSize := callJSON(t, c, "list_tasks", map[string]any{"project": "NOVA", "label": "Batch", "limit": 100, "sort": "number", "order": "asc", "outline": true})
+		t.Logf("87 tasks: full=%d bytes, outline=%d bytes", fullSize, shortSize)
+
+		if int(fullRes["total"].(float64)) != 87 || int(shortRes["total"].(float64)) != 87 {
+			t.Fatalf("totals: full=%v short=%v", fullRes["total"], shortRes["total"])
+		}
+		if shortSize >= fullSize/2 {
+			t.Fatalf("outline not much smaller: full=%d short=%d", fullSize, shortSize)
+		}
+		tasks := shortRes["tasks"].([]any)
+		first := tasks[0].(map[string]any)
+		for _, k := range []string{"key", "title", "status", "assignee"} {
+			if first[k] == nil {
+				t.Fatalf("outline task missing %s: %v", k, first)
+			}
+		}
+		if len(first) != 4 {
+			t.Fatalf("unique assignee outline task should have only 4 keys, got %v", first)
+		}
+		second := tasks[1].(map[string]any)
+		if second["assignee_id"] != sam1.ID {
+			t.Fatalf("colliding assignee outline task missing assignee_id: %v", second)
+		}
+
+		// note (missing dates) and cut stay with outline: true.
+		on := true
+		must(w.UpdateWorkspace(ctx, w.owner, w.ws, service.WorkspaceInput{DatesRequired: &on}))(t)
+		must(w.CreateIssue(ctx, w.owner, w.p.ID, service.IssueInput{Title: ptr("Undated"), AssigneeID: &w.owner.UserID, LabelIDs: &[]string{label.ID}}))(t)
+		cutRes, _ := callJSON(t, c, "list_tasks", map[string]any{"project": "NOVA", "assignee": "me", "label": "Batch", "limit": 5, "outline": true})
+		if cutRes["cut"] == nil || cutRes["note"] == nil {
+			t.Fatalf("outline lost cut or note: cut=%v note=%v", cutRes["cut"], cutRes["note"])
+		}
+	})
+}
+
+func TestListNotificationsCompactAndUnreadFirst(t *testing.T) {
+	each(t, func(t *testing.T, w *world) {
+		ctx := t.Context()
+		bot := must(w.CreateAgent(ctx, w.owner, w.ws, "Watcher"))(t).User
+		c := connect(t, w.Service, w.owner, service.APIKeyInput{UserID: bot.ID, Scopes: []string{"read", "write"}})
+
+		// 1 old unread notification on NOVA-1, then 25 newer read notifications (several on the same issue).
+		oldIssue := must(w.CreateIssue(ctx, w.owner, w.p.ID, service.IssueInput{Title: ptr("Old unread issue"), AssigneeID: &bot.ID}))(t)
+		for i := range 5 {
+			is := must(w.CreateIssue(ctx, w.owner, w.p.ID, service.IssueInput{Title: ptr(fmt.Sprintf("Busy issue %d", i)), AssigneeID: &bot.ID}))(t)
+			for j := range 4 {
+				must(w.AddComment(ctx, w.owner, is.ID, "", fmt.Sprintf("note %d-%d", i, j), ""))(t)
+			}
+		}
+		// Add a second unread notification on oldIssue so unread grouping is exercised too.
+		must(w.AddComment(ctx, w.owner, oldIssue.ID, "", "unread comment", ""))(t)
+		// Mark all notifications for the 5 busy issues as read, leaving oldIssue's 2 notifications unread.
+		all := must(w.Notifications(ctx, service.Actor{UserID: bot.ID, Kind: "agent", Via: "web"}, service.NotificationQuery{Limit: 100}))(t)
+		var readIDs []string
+		for _, n := range all.Items {
+			if n.Key != oldIssue.Key {
+				readIDs = append(readIDs, n.ID)
+			}
+		}
+		must(0, w.MarkNotifications(ctx, service.Actor{UserID: bot.ID, Kind: "agent", Via: "web"}, readIDs, false, true))(t)
+
+		res, size := callJSON(t, c, "list_notifications", map[string]any{})
+		t.Logf("list_notifications default (2 unread + 25 read): %d bytes, %d rows", size, len(res["notifications"].([]any)))
+		if int(res["unread"].(float64)) != 2 {
+			t.Fatalf("unread = %v, want 2", res["unread"])
+		}
+		rows := res["notifications"].([]any)
+		// First row is the grouped unread item for oldIssue with both IDs.
+		first := rows[0].(map[string]any)
+		if first["key"] != oldIssue.Key || int(first["count"].(float64)) != 2 || len(first["ids"].([]any)) != 2 {
+			t.Fatalf("expected grouped unread first row for %s, got %v", oldIssue.Key, first)
+		}
+		if first["task_id"] != nil {
+			t.Fatalf("expected task_id omitted when key is set: %v", first)
+		}
+		if first["project_id"] != w.p.ID {
+			t.Fatalf("expected project_id kept: %v", first)
+		}
+		// Remaining rows are read and folded per issue, with cut pointing to older read entries.
+		if len(rows) >= 20 {
+			t.Fatalf("expected grouping to shrink rows below 20, got %d", len(rows))
+		}
+		if res["cut"] == nil || !strings.Contains(res["cut"].(string), "before ") {
+			t.Fatalf("expected cut cursor, got %v", res["cut"])
+		}
+		// Marking the grouped unread IDs marks both notifications read.
+		uses(t, c)("mark_notifications_read", map[string]any{"ids": first["ids"]}, true)
+		after := must(w.Notifications(ctx, service.Actor{UserID: bot.ID, Kind: "agent", Via: "web"}, service.NotificationQuery{Unread: true}))(t)
+		if after.Unread != 0 {
+			t.Fatalf("after marking grouped ids, unread=%d", after.Unread)
+		}
+	})
 }

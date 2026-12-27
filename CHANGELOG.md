@@ -7,6 +7,16 @@ number rises with every release, also for new features, and after 9 the middle o
 
 ## [Unreleased]
 
+### Added
+
+- `list_task_comments` and `list_page_comments` (and REST `GET /issues/{issue}/comments` and `GET /pages/{id}/comments`) accept `order` (`asc` default, `desc`) and `since` (ISO 8601 time on MCP, Unix ms timestamp on REST) to read newest comments first or only those created at or after a time.
+- `list_tasks` accepts `outline: true` to return a short form with only `key`, `title`, `status`, and `assignee` (keeping `assignee_id` only where names collide).
+
+### Changed
+
+- `list_task_comments` and `list_page_comments` over MCP now stay within about 12 KB by leaving out whole comments (the first comment in an answer always comes whole) and reporting `total` and `cut` with the next `offset` (and reminding to keep `order` and `since`). This also applies to calls without the new fields.
+- `list_notifications` over MCP now defaults to 20 entries (down from 50), lists unread notifications first when called without `unread` or `before`, omits `task_id` when `key` is present, and folds multiple non-question changes of the same issue (within unread or read) into one entry with `count` (plus `ids` on unread groups, `kinds`, and `actors`).
+
 ## [2.5.0] - 2026-12-27
 
 **When you update:**

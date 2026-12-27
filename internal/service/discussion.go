@@ -102,24 +102,63 @@ type CommentList struct {
 	Total int       `json:"total"`
 }
 
+type CommentFilter struct {
+	Order string `query:"order" enum:"asc,desc"`
+	Since int64  `query:"since" doc:"Only comments created at or after this Unix ms time"`
+}
+
+func commentOrder(order string) (string, error) {
+	switch order {
+	case "", "asc":
+		return "created_at, id", nil
+	case "desc":
+		return "created_at DESC, id DESC", nil
+	default:
+		return "", invalid("order must be asc or desc")
+	}
+}
+
+func commentWhere(column, id string, in CommentFilter) filter {
+	var f filter
+	f.add(column+" = ?", id)
+	if in.Since > 0 {
+		f.add("created_at >= ?", in.Since)
+	}
+	return f
+}
+
 // Comments lists the comments of an issue or a page, whichever ID is given.
 func (s *Service) Comments(ctx context.Context, a Actor, issueID, pageID string) ([]Comment, error) {
+	return s.CommentsFiltered(ctx, a, issueID, pageID, CommentFilter{})
+}
+
+// CommentsFiltered lists comments of an issue or a page ordered and filtered by in.
+func (s *Service) CommentsFiltered(ctx context.Context, a Actor, issueID, pageID string, in CommentFilter) ([]Comment, error) {
 	q := s.DB.Q()
 	c, err := s.target(ctx, q, a, issueID, pageID, canRead)
 	if err != nil {
 		return nil, err
 	}
-	var out []Comment
+	orderBy, err := commentOrder(in.Order)
+	if err != nil {
+		return nil, err
+	}
 	column, id := c.column()
-	err = q.Select(ctx, &out, "SELECT * FROM comments WHERE "+column+" = ? ORDER BY created_at, id", id)
+	f := commentWhere(column, id, in)
+	var out []Comment
+	err = q.Select(ctx, &out, "SELECT * FROM comments WHERE "+f.String()+" ORDER BY "+orderBy, f.args...)
 	return orEmpty(out), err
 }
 
-// CommentsPage lists one page of comments of an issue or a page, oldest first.
-func (s *Service) CommentsPage(ctx context.Context, a Actor, issueID, pageID string, limit, offset int) (CommentList, error) {
+// CommentsPage lists one page of comments of an issue or a page, oldest first by default.
+func (s *Service) CommentsPage(ctx context.Context, a Actor, issueID, pageID string, limit, offset int, in CommentFilter) (CommentList, error) {
 	out := CommentList{Items: []Comment{}}
 	q := s.DB.Q()
 	c, err := s.target(ctx, q, a, issueID, pageID, canRead)
+	if err != nil {
+		return out, err
+	}
+	orderBy, err := commentOrder(in.Order)
 	if err != nil {
 		return out, err
 	}
@@ -128,13 +167,14 @@ func (s *Service) CommentsPage(ctx context.Context, a Actor, issueID, pageID str
 	}
 	limit, offset = min(limit, 200), max(offset, 0)
 	column, id := c.column()
-	if err := q.Select(ctx, &out.Items, "SELECT * FROM comments WHERE "+column+" = ? ORDER BY created_at, id LIMIT ? OFFSET ?", id, limit, offset); err != nil {
+	f := commentWhere(column, id, in)
+	if err := q.Select(ctx, &out.Items, "SELECT * FROM comments WHERE "+f.String()+" ORDER BY "+orderBy+" LIMIT ? OFFSET ?", append(f.args, limit, offset)...); err != nil {
 		return out, err
 	}
 	out.Items = orEmpty(out.Items)
 	out.Total = offset + len(out.Items)
 	if len(out.Items) == limit || (len(out.Items) == 0 && offset > 0) {
-		err = q.Get(ctx, &out.Total, "SELECT COUNT(*) FROM comments WHERE "+column+" = ?", id)
+		err = q.Get(ctx, &out.Total, "SELECT COUNT(*) FROM comments WHERE "+f.String(), f.args...)
 	}
 	return out, err
 }
