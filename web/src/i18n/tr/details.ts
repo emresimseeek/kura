@@ -571,6 +571,17 @@ export const details: Record<string, string> = {
   "The named person is disabled": "Belirtilen kişi devre dışı",
   "The named person can only read this project":
     "Belirtilen kişi bu projede yalnızca okuma yetkisine sahip",
+  "The named agent is disabled": "Belirtilen agent devre dışı",
+  "A runner agent cannot be named in ask_question. Use message_agent on the issue instead":
+    "ask_question içinde bir runner agent belirtilemez. Bunun yerine issue üzerinde message_agent kullanın",
+  "The named agent has no owner to answer": "Belirtilen agent'ın yanıt verecek bir sahibi yok",
+  "The owner of the named agent cannot answer in this project":
+    "Belirtilen agent'ın sahibi bu projede yanıt veremez",
+  "The owner of the named agent is disabled": "Belirtilen agent'ın sahibi devre dışı",
+  "The owner of the named agent can only read this project":
+    "Belirtilen agent'ın sahibi bu projede yalnızca okuma yetkisine sahip",
+  "Cannot send a message to a connected agent on an outside issue":
+    "Dış kaynaklı bir issue'da bağlı bir agent'a mesaj gönderilemez",
   "Enter a repository address such as owner/name or a URL":
     "owner/name veya bir URL gibi geçerli bir repository adresi gir",
   "The repository address is too long": "Repository adresi çok uzun",

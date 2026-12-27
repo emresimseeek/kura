@@ -654,12 +654,14 @@ type MessageAgentInput struct {
 	Waits bool   `json:"waits,omitempty"`
 }
 
-// MessageAgentResult reports the stored comment and whether a receiver job was queued or updated.
+// MessageAgentResult reports the stored comment, whether a receiver job was queued or updated,
+// and for a connected program receiver, session reach when no open session is listening.
 type MessageAgentResult struct {
-	Comment Comment `json:"comment"`
-	JobID   string  `json:"job_id,omitempty"`
-	Queued  bool    `json:"queued"`
-	Note    string  `json:"note,omitempty"`
+	Comment  Comment           `json:"comment"`
+	JobID    string            `json:"job_id,omitempty"`
+	Queued   bool              `json:"queued"`
+	Note     string            `json:"note,omitempty"`
+	Delivery *QuestionDelivery `json:"delivery,omitempty"`
 }
 
 func resolveProjectAgentByRef(ctx context.Context, q *store.Q, workspaceID, ref string) (string, error) {
@@ -710,12 +712,23 @@ func resolveProjectAgentByRef(ctx context.Context, q *store.Q, workspaceID, ref 
 	return mainAgent(ctx, q, matches[0].ID)
 }
 
-// resolveMessageReceiverByRef resolves a runner agent, or a connected program that
-// previously sent an agent_message to senderMain on issueID.
-func resolveMessageReceiverByRef(ctx context.Context, q *store.Q, workspaceID, issueID, senderMain, ref string) (id, agentType string, err error) {
+// resolveMessageReceiverByRef resolves a runner agent, or a connected program that can read
+// projectID (any active one when allowAnyProgram is true, otherwise only one that previously
+// sent an agent_message to senderMain on issueID).
+func resolveMessageReceiverByRef(ctx context.Context, q *store.Q, workspaceID, projectID, issueID, senderMain string, allowAnyProgram bool, ref string) (id, agentType string, err error) {
 	ref = strings.TrimSpace(ref)
 	if ref == "" {
 		return "", "", invalid("Receiver agent is required")
+	}
+	progRule := `EXISTS (
+				SELECT 1 FROM comments c
+				WHERE c.issue_id = ? AND c.agent_message = TRUE AND c.author_id = u.id AND c.to_agent_id = ?
+			)`
+	args := []any{workspaceID, projectID}
+	if allowAnyProgram {
+		progRule = `TRUE`
+	} else {
+		args = append(args, issueID, senderMain)
 	}
 	var rows []struct {
 		ID        string  `db:"id"`
@@ -724,14 +737,18 @@ func resolveMessageReceiverByRef(ctx context.Context, q *store.Q, workspaceID, i
 		AgentType string  `db:"agent_type"`
 	}
 	err = q.Select(ctx, &rows, `SELECT u.id, u.name, ow.name AS owner_name, u.agent_type
-		FROM users u JOIN workspace_members wm ON wm.user_id = u.id
+		FROM users u
+		JOIN workspace_members wm ON wm.workspace_id = ? AND wm.user_id = u.id
+		JOIN projects p ON p.id = ?
 		LEFT JOIN users ow ON ow.id = u.owner_id
-		WHERE wm.workspace_id = ? AND u.kind = 'agent' AND u.program_of IS NULL
-			AND (u.agent_type = 'runner' OR (u.agent_type = 'program' AND u.disabled_at IS NULL AND EXISTS (
-				SELECT 1 FROM comments c
-				WHERE c.issue_id = ? AND c.agent_message = TRUE AND c.author_id = u.id AND c.to_agent_id = ?
-			)))
-		ORDER BY u.id`, workspaceID, issueID, senderMain)
+		WHERE u.kind = 'agent' AND u.program_of IS NULL
+			AND (u.agent_type = 'runner' OR (
+				u.agent_type = 'program' AND u.disabled_at IS NULL
+				AND (u.owner_id IS NULL OR ow.disabled_at IS NULL)
+				AND `+levelSQL+` > 0
+				AND `+progRule+`
+			))
+		ORDER BY u.id`, args...)
 	if err != nil {
 		return "", "", err
 	}
@@ -852,7 +869,8 @@ func (s *Service) MessageAgent(ctx context.Context, a Actor, in MessageAgentInpu
 		if err != nil {
 			return err
 		}
-		recvMain, recvType, err := resolveMessageReceiverByRef(ctx, q, acc.Project.WorkspaceID, is.ID, callerMain, in.To)
+		callerConnected := a.agentType == agentProgram && a.JobID == "" && !a.outsideConfined()
+		recvMain, recvType, err := resolveMessageReceiverByRef(ctx, q, acc.Project.WorkspaceID, acc.Project.ID, is.ID, callerMain, callerConnected, in.To)
 		if err != nil {
 			return err
 		}
@@ -865,11 +883,14 @@ func (s *Service) MessageAgent(ctx context.Context, a Actor, in MessageAgentInpu
 			if oErr != nil {
 				return oErr
 			}
+			if outside {
+				return fail(http.StatusForbidden, "forbidden", "Cannot send a message to a connected agent on an outside issue")
+			}
 			lvl, lErr := agentProjectLevel(ctx, q, recvMain, acc.Project.ID)
 			if lErr != nil {
 				return lErr
 			}
-			ok = a.allows(ScopeWrite) && !outside && lvl >= canRead
+			ok = a.allows(ScopeWrite) && lvl >= canRead
 		} else {
 			ok, err = mayMessageAgent(ctx, q, a, acc.Project, is, recvMain)
 			if err != nil {
@@ -965,7 +986,32 @@ func (s *Service) MessageAgent(ctx context.Context, a Actor, in MessageAgentInpu
 		out.Comment = cm
 		if recvType == agentProgram {
 			out.Queued = false
-			out.Note = "Comment saved; delivered to the connected program's inbox"
+			reachByUser, err := s.connectionReach(ctx, q, []string{recvMain}, "", acc.Project.ID, now)
+			if err != nil {
+				return err
+			}
+			reaches := reachByUser[recvMain]
+			hasOpen, hasAsleep := false, false
+			for _, pr := range reaches {
+				if pr.Reach == ReachListening {
+					hasOpen = true
+					break
+				}
+				if pr.Reach == ReachAsleep {
+					hasAsleep = true
+				}
+			}
+			if hasOpen {
+				out.Note = "Comment saved; delivered to the connected program's inbox; a session is listening"
+			} else {
+				d := buildNoSessionDelivery(reaches, len(reaches) > 0, hasAsleep)
+				out.Delivery = d
+				label := d.Reason
+				if d.Program != "" {
+					label += ", " + d.Program
+				}
+				out.Note = "Comment saved; delivered to the connected program's inbox. No open session (" + label + "). " + d.Next
+			}
 			return nil
 		}
 
