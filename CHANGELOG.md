@@ -13,6 +13,7 @@ number rises with every release, also for new features, and after 9 the middle o
 
 ### Fixed
 
+- Disconnecting a repository from a project now cancels any announced release tag with `not_connected` and notifies the lead instead of creating the tag.
 - A job of Claude Code ends when the program read several messages at once. It reports them as one text, and the runner went on waiting for them up to
   the time limit of the job.
 
