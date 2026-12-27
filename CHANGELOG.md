@@ -7,6 +7,10 @@ number rises with every release, also for new features, and after 9 the middle o
 
 ## [Unreleased]
 
+### Changed
+
+- The inbox marks all as read, deletes the read ones and deletes all with a button each in the header instead of a menu. On a phone the two that delete stay in the menu.
+
 ## [2.5.0] - 2026-12-27
 
 **When you update:**
