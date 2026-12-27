@@ -2481,6 +2481,9 @@ func (m *Manager) fetchLocalBranch(ctx context.Context, destBareDir, srcBareDir,
 	return oid, nil
 }
 
+// InvalidBranchReason says that a working copy has a branch that cannot belong to its issue.
+const InvalidBranchReason = "invalid branch metadata"
+
 // CheckUnpushed reports whether work/<issueKey> has uncommitted files against
 // refs/heads/<branch>, tampered metadata, or commits not known to be pushed.
 func (m *Manager) CheckUnpushed(ctx context.Context, repoName, issueKey, branch, defaultBranch, baseOID, remoteOID string) (bool, string, error) {
@@ -2495,7 +2498,7 @@ func (m *Manager) CheckUnpushedAt(ctx context.Context, repoName, issueKey, workt
 // CheckUnpushedFor inspects work/<worktreeKey> accepting neutral or key-based issue branches.
 func (m *Manager) CheckUnpushedFor(ctx context.Context, repoName, issueID, issueKey, worktreeKey, branch, defaultBranch, baseOID, remoteOID string, formerKeys []string) (bool, string, error) {
 	if err := ValidateJobBranchFor(branch, issueID, issueKey, defaultBranch, formerKeys); err != nil {
-		return true, "invalid branch metadata", err
+		return true, InvalidBranchReason, err
 	}
 	repoPath, err := m.repoPath(repoName)
 	if err != nil {

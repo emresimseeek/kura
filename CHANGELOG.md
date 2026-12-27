@@ -16,6 +16,11 @@ number rises with every release, also for new features, and after 9 the middle o
 - `run_build` and `start_app` put installed `mise` tools pinned unambiguously by the project (`mise.toml`, `.tool-versions`, `go.mod`, `package.json` fields that `mise` reads, and subdirectories within bounded walk limits, skipping unpinned `package.json`, `go.mod`/`go.work`, and `Gemfile` files when counting the 32-folder bound) directly on `PATH` using `mise ls --current --json` and `mise bin-paths` in safe mode (`MISE_SAFE=1`), so tools work by plain name without `mise x` and without running repository hooks, tasks, env templates, scripts, or plugins before the build. Trusted global or project configs that define `[env]`, `[[env]]`, or `env_file` stay on shims (preserving their environment variables, `_.file`, `_.path`, and `_.source` while keeping untrusted configs inert), conflicting pins across root, global config, and subdirectories (or trees exceeding the walk/probe bounds) stay off direct `PATH` (`mise.toml`/`.tool-versions` resolve per directory via shims; conflicting idiomatic files still need `mise x` or a `mise.toml`/`.tool-versions`), and resolved tools are marked as used.
 - When `/tmp` is mounted `noexec` and a build or app command fails executing a file from `/tmp`, the output names the executable `$TMPDIR` folder (and the build copy).
 
+### Fixed
+
+- **Work not pushed** on the page of a runner no longer lists finished work with "invalid branch metadata". Everything there was pushed; the runner
+  checked the name of the branch without the ID of its issue. Entries from before go away by themselves.
+
 ## [2.4.4] - 2026-12-27
 
 **When you update:**
