@@ -118,6 +118,9 @@ case "$cmd" in
 		fi
 		;;
 	pull)
+		if [ "${FAKE_PULL_EXIT:-0}" -ne 0 ]; then
+			printf 'simulated pull error\n' >&2
+		fi
 		exit "${FAKE_PULL_EXIT:-0}"
 		;;
 	up)
@@ -308,10 +311,12 @@ exec /bin/df "$@"
 		if got := mustRead(t, reportsFile); !strings.Contains(got, "--state started --version 2.4.2") || !strings.Contains(got, "--state installed --version 2.4.2") {
 			t.Fatalf("unexpected reports:\n%s", got)
 		}
-		if got := mustRead(t, logFile); !strings.Contains(got, "update --restart=no old-runner-cid") ||
+		if got := mustRead(t, logFile); !strings.Contains(got, "pull --quiet kura-green") ||
+			!strings.Contains(got, "pull --quiet runner-alice builder-alice proxy-alice") ||
+			!strings.Contains(got, "update --restart=no old-runner-cid") ||
 			!strings.Contains(got, "--scale runner-alice=2 runner-alice") ||
 			!strings.Contains(got, "up -d --no-deps builder-alice proxy-alice") {
-			t.Fatalf("runner update sequence missing in log:\n%s", got)
+			t.Fatalf("expected quiet pulls and runner update sequence missing in log:\n%s", got)
 		}
 		if _, err := os.Stat(filepath.Join(bdir, "manual.tar.gz")); err != nil {
 			t.Fatalf("unrelated backup was deleted: %v", err)
@@ -401,7 +406,7 @@ exec /bin/df "$@"
 				if _, err := runScript(t, dir, bin, state, tc.env, "--dir", dir, "--watch-bg", "0", "--poll-interval", "1"); err == nil {
 					t.Fatal("expected update refusal")
 				}
-				if got := mustRead(t, logFile); strings.Contains(got, "pull kura-green") {
+				if got := mustRead(t, logFile); strings.Contains(got, "pull --quiet kura-green") || strings.Contains(got, "pull kura-green") {
 					t.Fatalf("must not pull image after backup failure:\n%s", got)
 				}
 				if got := mustRead(t, reportsFile); !strings.Contains(got, "--state failed --version 2.4.2") {
@@ -443,7 +448,7 @@ exec /bin/df "$@"
 	t.Run("single container does not downgrade on breaking release", func(t *testing.T) {
 		dir := copyDeploy(t, true)
 		state := t.TempDir()
-		bin, _, reportsFile := makeFakes(t, state)
+		bin, logFile, reportsFile := makeFakes(t, state)
 		breakingJSON := fmt.Sprintf(
 			`{"action":"install","version":"2.4.2","running_version":"2.4.1","images":{"kura":"%s","kura-runner":"%s","kura-builder":"%s"},"needs_approval":true,"min_changeover_version":"2.4.2","changeover_allowed":false}`,
 			kuraDig, runnerDig, builderDig,
@@ -454,6 +459,9 @@ exec /bin/df "$@"
 
 		if _, err := runScript(t, dir, bin, state, nil, "--dir", dir, "--watch-single", "10", "--poll-interval", "1"); err == nil {
 			t.Fatal("expected failure on unhealthy breaking single-container release")
+		}
+		if got := mustRead(t, logFile); !strings.Contains(got, "pull --quiet kura") {
+			t.Fatalf("expected quiet pull for single container in log:\n%s", got)
 		}
 		if got := mustRead(t, filepath.Join(dir, ".env")); !strings.Contains(got, "KURA_VERSION=2.4.2") {
 			t.Fatalf("breaking single container must not revert .env to old version:\n%s", got)
@@ -556,7 +564,7 @@ exec /bin/df "$@"
 		if err != nil {
 			t.Fatalf("follow-up run failed: %v\n%s", err, out)
 		}
-		if got := mustRead(t, logFile); strings.Contains(got, "pull kura-green") {
+		if got := mustRead(t, logFile); strings.Contains(got, "pull --quiet kura-green") || strings.Contains(got, "pull kura-green") {
 			t.Fatalf("rejected version must not be pulled again:\n%s", got)
 		}
 		if got := mustRead(t, reportsFile); !strings.Contains(got, "--state rolled-back --version 2.4.2") {
