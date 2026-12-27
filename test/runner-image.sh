@@ -229,8 +229,9 @@ EOF
 pass "disk limit removed clean worktree LIM-1 and kept dirty worktree KEEP-1"
 
 # 8. Outer bubblewrap wall (with runner/compose.yaml seccomp + systempaths flags):
-# nested bwrap, hidden runner.json / sibling worktree / other program auth / other project session,
-# writable own copy, SIGTERM grace via --info-fd child pid, and setsid child cleanup on stop.
+# nested bwrap (including --hostname while container hostname stays locked), hidden runner.json /
+# sibling worktree / other program auth / other project session, writable own copy, SIGTERM grace
+# via --info-fd child pid, and setsid child cleanup on stop.
 docker run -d --name "$CONT_W" "${COMMON_FLAGS[@]}" \
   --security-opt "seccomp=$REPO_ROOT/runner/seccomp-bwrap.json" \
   --security-opt systempaths=unconfined \
@@ -251,6 +252,14 @@ echo "{}" > /data/.claude/settings.json
 echo orig-cred > /data/.claude/.credentials.json
 echo bin-orig > /data/.local/bin/tool
 chmod 1777 /data/runner/jobs/j1/tmp
+
+orig_host="$(hostname)"
+test -n "$orig_host"
+if hostname kura-other >/dev/null 2>&1; then
+  echo "expected hostname change in container to fail under cap-drop ALL" >&2
+  exit 1
+fi
+test "$(hostname)" = "$orig_host"
 
 bwrap --unshare-user --unshare-pid --unshare-ipc --ro-bind / / \
   --bind /data/runner/jobs/j1/tmp /tmp \
@@ -280,7 +289,12 @@ bwrap --unshare-user --unshare-pid --unshare-ipc --ro-bind / / \
     echo wrote-ok > /data/runner/work/APP-1/out.txt
     bwrap --unshare-user --unshare-pid --unshare-net --unshare-ipc --unshare-uts \
       --ro-bind / / --dev /dev --proc /proc --tmpfs /tmp --die-with-parent --new-session -- /bin/true
+    nested_host="$(bwrap --unshare-user --unshare-pid --unshare-net --unshare-ipc --unshare-uts \
+      --hostname kura-probe \
+      --ro-bind / / --dev /dev --proc /proc --tmpfs /tmp --die-with-parent --new-session -- hostname)"
+    test "$nested_host" = "kura-probe"
   '
+test "$(hostname)" = "$orig_host"
 test "$(cat /data/runner/work/APP-1/out.txt)" = "wrote-ok"
 test "$(cat /data/.local/bin/tool)" = "bin-orig"
 test "$(cat /data/.claude/settings.json)" = "{}"
@@ -326,5 +340,5 @@ test -f /data/runner/work/APP-1/term.mark
 # Inner PID namespace is torn down when bwrap exits; no sleep 120 process remains.
 ! grep -qa "sleep 120" /proc/[0-9]*/cmdline 2>/dev/null
 EOF
-pass "outer bwrap wall isolates files, runs nested bwrap, delivers SIGTERM grace, and kills setsid child"
+pass "outer bwrap wall isolates files, runs nested bwrap with --hostname without changing container hostname, delivers SIGTERM grace, and kills setsid child"
 echo "All runner image checks passed."

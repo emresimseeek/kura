@@ -7,11 +7,16 @@ number rises with every release, also for new features, and after 9 the middle o
 
 ## [Unreleased]
 
+**When you update:**
+
+- Take the new `runner/seccomp-bwrap.json` (beside `compose.yaml` on the host; it does not come with the image) and recreate the runner container so Antigravity's shell commands work. Until then, the runner keeps going and warns in the log, in `kura runner status`, and at the start of Antigravity jobs.
+
 ### Fixed
 
 - `open_paths` now finds open jobs and pull requests below a folder (with or without a trailing slash, ignoring leading `./` or `/`), matches `%`, `_`, `\`, and ASCII case literally on both databases, and reports paths that cannot match in `unmatched` instead of returning everything or looking empty.
 - **Work not pushed** on the page of a runner no longer lists every finished issue with "invalid branch metadata": the runner checked the name of the
   branch without the ID of its issue. Entries from before are checked again, and only what was really not pushed stays.
+- Antigravity's shell commands work in the runner container with `runner/seccomp-bwrap.json`: `sethostname` is allowed without `CAP_SYS_ADMIN` (the kernel still restricts it to a sandbox's own UTS namespace under `cap_drop: [ALL]`, and `setdomainname` stays restricted). Runners still using an older profile warn in the log and `kura runner status` to take the new file, and tell the job in its first lines what works instead.
 
 ## [2.4.4] - 2026-12-27
 
