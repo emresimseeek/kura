@@ -1782,27 +1782,9 @@ func (s *Service) StopJob(ctx context.Context, a Actor, id string) (AgentJob, er
 				return err
 			}
 		}
-		if !oneOf(j.State, jobQueued, jobRunning, jobWaiting) {
-			return fail(http.StatusConflict, "wrong_state", "The job is not open")
-		}
-		if talkID == "" && j.AgentID != nil && is.ResolvedAt == nil && deref(is.AssigneeID) != "" {
-			if same, err := sameAgent(ctx, q, deref(is.AssigneeID), *j.AgentID); err != nil {
-				return err
-			} else if same && !oneOf(deref(is.AgentState), agentNeedsApproval, agentStopped) {
-				if err := s.stopWork(ctx, q, a, acc.Project, &is, false); err != nil {
-					return err
-				}
-			}
-		}
-		if talkID != "" {
-			if err := s.saveTalkJobAnswer(ctx, q, j, j.Attempt, jobStopped, "Stopped", s.clock().UnixMilli()); err != nil {
-				return err
-			}
-		}
-		if err := s.endJobRow(ctx, q, a, j, jobStopped, "Stopped", true); err != nil {
+		if err := s.stopLockedJob(ctx, q, a, acc.Project, &is, talkID, j); err != nil {
 			return err
 		}
-		s.wakeRunners(q, deref(j.RunnerID))
 		out, err = loadJob(ctx, q, j.ID)
 		if err == nil {
 			single := []AgentJob{out}
@@ -2182,6 +2164,64 @@ func (s *Service) lockJobTarget(ctx context.Context, q *store.Q, a Actor, jobID 
 		return AgentJob{}, Issue{}, "", projectAccess{}, errStale
 	}
 	return j, is, talkID, acc, nil
+}
+
+// stopLockedJob stops an already-locked job, leaving a finished or differently assigned issue alone.
+func (s *Service) stopLockedJob(ctx context.Context, q *store.Q, a Actor, p Project, is *Issue, talkID string, j AgentJob) error {
+	if !oneOf(j.State, jobQueued, jobRunning, jobWaiting) {
+		return fail(http.StatusConflict, "wrong_state", "The job is not open")
+	}
+	if talkID == "" && j.AgentID != nil && is.ResolvedAt == nil && deref(is.AssigneeID) != "" {
+		if same, err := sameAgent(ctx, q, deref(is.AssigneeID), *j.AgentID); err != nil {
+			return err
+		} else if same && !oneOf(deref(is.AgentState), agentNeedsApproval, agentStopped) {
+			if err := s.stopWork(ctx, q, a, p, is, false); err != nil {
+				return err
+			}
+		}
+	}
+	if talkID != "" {
+		if err := s.saveTalkJobAnswer(ctx, q, j, j.Attempt, jobStopped, "Stopped", s.clock().UnixMilli()); err != nil {
+			return err
+		}
+	}
+	if err := s.endJobRow(ctx, q, a, j, jobStopped, "Stopped", true); err != nil {
+		return err
+	}
+	s.wakeRunners(q, deref(j.RunnerID))
+	return nil
+}
+
+// lockIssueJob locks runners -> agent_jobs (the caller already holds workspaces -> issues)
+// for a job belonging to issueID (not a talk).
+func (s *Service) lockIssueJob(ctx context.Context, q *store.Q, issueID, jobID string) (AgentJob, error) {
+	var runnerID *string
+	err := q.Get(ctx, &runnerID, `SELECT runner_id FROM agent_jobs WHERE id = ? AND issue_id = ? AND talk_id IS NULL`, jobID, issueID)
+	if store.NotFound(err) {
+		return AgentJob{}, fail(http.StatusNotFound, "not_found", "No job with that ID belongs to this issue")
+	}
+	if err != nil {
+		return AgentJob{}, err
+	}
+	if runnerID != nil {
+		if err := q.Share(ctx, "runners", *runnerID); err != nil {
+			return AgentJob{}, err
+		}
+	}
+	if err := q.Lock(ctx, "agent_jobs", jobID); err != nil {
+		return AgentJob{}, err
+	}
+	j, err := loadJob(ctx, q, jobID)
+	if store.NotFound(err) {
+		return AgentJob{}, fail(http.StatusNotFound, "not_found", "No job with that ID belongs to this issue")
+	}
+	if err != nil {
+		return AgentJob{}, err
+	}
+	if deref(j.IssueID) != issueID || j.TalkID != nil {
+		return AgentJob{}, errStale
+	}
+	return j, nil
 }
 
 func loadJob(ctx context.Context, q *store.Q, id string) (AgentJob, error) {

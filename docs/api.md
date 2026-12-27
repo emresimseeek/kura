@@ -782,7 +782,7 @@ in progress, counts as having worked on it. An agent cannot finish an issue that
 | PATCH, DELETE `/issue-urls/{id}` | `{title, state}` | IssueUrl |
 | POST `/issues/{issue}/claim`, `/projects/{id}/claim` | `{due_date?}` or none | Claim |
 | POST `/issues/{issue}/agent/approve`, `/issues/{issue}/agent/resend`, `/issues/{issue}/agent/take-back` | | Issue |
-| POST `/issues/{issue}/agent/stop` | | Issue (since 2.2, an agent not named in `works_for_agents` or above in the team receives 403 `forbidden`) |
+| POST `/issues/{issue}/agent/stop` | | Issue (also stops a single open job on a finished or differently assigned issue, refusing with 409 `ambiguous` naming stoppable jobs when several are open; since 2.2, an agent not named in `works_for_agents` or above in the team receives 403 `forbidden`) |
 | GET `/issues/{issue}/runs` | | AgentRun[] (`from_job: true` when started by a runner job key), newest first |
 | PATCH `/issues/{issue}/run` | `{line?, url?}` | AgentRun |
 | POST `/issues/{issue}/questions` | `{body, explanation?, options: string[]}` or `{plan}` | Question |
@@ -2250,7 +2250,7 @@ follow the rules of this document and call the same services. `task_id` takes an
 | `mark_notifications_read` | `ids?` or `all?` (agents only; own visible notifications) | write |
 | `watch` | `task_id?` or `page_id?`, `workspace?, stop?` | write |
 | `team_status` | `project, workspace?, since?` (fresh team states including active limit waits with `limit` — numbers hidden from other owners — waiting counts, finished work since ISO timestamp, waiting items with optional `for`, ready PRs) | read |
-| `stop_agent_job` | `task_id, workspace?` (external agent in `works_for_agents` or team ancestor) | write |
+| `stop_agent_job` | `task_id, job_id?, workspace?` (stops an open job even on a finished or differently assigned issue; `job_id` picks one when several are open; external agent in `works_for_agents` or team ancestor) | write |
 | `answer_question` | `task_id?` or `question_id?`, `workspace?, answer, ask_back?, to_person?, to?` (owner's connected program or non-confined chat job, agent above on active job when `agents_answer=above`, or asker replying when `waits_for_asker`; 10 agent follow-ups max) | write |
 | `decide_plan` | `task_id?` or `question_id?`, `workspace?, decision: approve\|send_back\|pass_on, note?, to?` (owner's connected program or non-confined chat job even when `plan_person`; agent above on active job when `agents_plans=above` unless `plan_person`; `to` only with `pass_on`) | write |
 | `message_agent` | `to, task, text (<=4000), waits?` (marked comment + fenced input; above/below, or siblings when `agents_side=true`; runner agents can also reply to a connected program that wrote to them on that issue; replies to messages from a talk return to that talk; `note` warns when the receiver waits at a limit; 20/h, 60/d per issue) | write |

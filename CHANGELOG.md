@@ -9,6 +9,7 @@ number rises with every release, also for new features, and after 9 the middle o
 
 ### Fixed
 
+- `stop_agent_job` (and `POST /issues/{issue}/agent/stop`) now stops an open job on an issue even when the issue is finished or assigned to someone else, keeping a finished issue finished and its assignee unchanged. When several open jobs may be stopped by the caller, it refuses with `ambiguous` naming only those jobs, and `stop_agent_job` accepts an optional `job_id` to pick one.
 - A job whose branch is deleted by a merge between listing and fetching no longer fails as `remote unreachable`: the runner lists the remote once more and fetches only the default branch. Read-only jobs whose branch disappeared before fetch end as `stopped` without starting the program; write jobs probe once and skip starting when the pull request is already merged. `failed`/`time` ends on an already-merged branch are recorded as `stopped` without waking the agent above. Unstarted queued or waiting pull-request jobs (`ci`, `conflict`, `pr_comment`, `review`, `review_changes`) tied to a merged pull request are canceled with `"The pull request was merged"` (clearing an idle `queued`/`waiting` issue state), while jobs carrying unread messages, comments, mentions, answers, or assignments stay open detached from the merged pull request and retried or interrupted author jobs stay open.
 - A job of Claude Code ends when the program read several messages at once. It reports them as one text, and the runner went on waiting for them up to
   the time limit of the job.
