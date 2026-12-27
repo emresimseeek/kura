@@ -2959,11 +2959,12 @@ func (r *Runner) cleanupWorktreesTo(ctx context.Context, forceLimit bool, limitB
 		switch {
 		case !unpushed:
 			updateUnpushed(rec.storageKey(), "", 0, 0)
-		case reason != rec.UnpushedReason:
+		case err != nil && reason == rec.UnpushedReason:
+			r.log.Warn("could not check worktree for unsaved work", "issue", rec.storageKey(), "err", err)
+		default:
+			// Runners up to 2.2.1 wrote no number, and a removal is refused when more commits are found than shown.
 			commits := r.repo.CountUnpushedCommitsFor(ctx, rec.RepoName, rec.IssueID, rec.IssueKey, rec.Branch, rec.DefaultBranch, rec.BaseOID, rec.RemoteOID, rec.FormerKeys)
 			updateUnpushed(rec.storageKey(), reason, rec.UnpushedBytes, commits)
-		case err != nil:
-			r.log.Warn("could not check worktree for unsaved work", "issue", rec.storageKey(), "err", err)
 		}
 	}
 
