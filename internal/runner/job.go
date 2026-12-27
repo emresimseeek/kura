@@ -2656,11 +2656,11 @@ func (j *runningJob) updateWorktreeRecord(finished bool) {
 		rec.FinishedAt = j.runner.now().UnixMilli()
 		if !j.isReadOnly() {
 			checkCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-			unpushed, reason, _ := j.runner.repo.CheckUnpushedAt(checkCtx, rec.RepoName, rec.IssueKey, rec.storageKey(), rec.Branch, rec.DefaultBranch, rec.BaseOID, rec.RemoteOID, rec.FormerKeys)
-			cancel()
+			defer cancel()
+			unpushed, reason, _ := j.runner.repo.CheckUnpushedFor(checkCtx, rec.RepoName, rec.IssueID, rec.IssueKey, rec.storageKey(), rec.Branch, rec.DefaultBranch, rec.BaseOID, rec.RemoteOID, rec.FormerKeys)
 			if unpushed {
 				rec.UnpushedReason = reason
-				rec.UnpushedCommits = j.runner.repo.CountUnpushedCommits(checkCtx, rec.RepoName, rec.IssueKey, rec.Branch, rec.DefaultBranch, rec.BaseOID, rec.RemoteOID, rec.FormerKeys)
+				rec.UnpushedCommits = j.runner.repo.CountUnpushedCommitsFor(checkCtx, rec.RepoName, rec.IssueID, rec.IssueKey, rec.Branch, rec.DefaultBranch, rec.BaseOID, rec.RemoteOID, rec.FormerKeys)
 				if wtPath, pathErr := j.runner.repo.WorktreePath(rec.storageKey()); pathErr == nil {
 					if sz, szErr := repo.DirSize(wtPath); szErr == nil && sz >= 0 {
 						rec.UnpushedBytes = sz
