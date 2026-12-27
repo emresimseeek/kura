@@ -409,7 +409,12 @@ else
 		printf 'Pulling %s (%s)...\n' "$new_service" "$version"
 		(
 			export "$new_var=$version" "$new_digest_var=$digest_ref"
-			compose --profile "$new_slot" pull "$new_service"
+			# Without a terminal (journal, cron), keep pull progress quiet; errors still go to stderr.
+			if [ -t 2 ]; then
+				compose --profile "$new_slot" pull "$new_service"
+			else
+				compose --profile "$new_slot" pull --quiet "$new_service"
+			fi
 		)
 	fi
 	printf 'Starting %s (%s) beside %s...\n' "$new_service" "$version" "$old_service"

@@ -66,6 +66,9 @@ case "$cmd" in
 		cat "$state_dir/running"
 		;;
 	pull)
+		if [ "${FAKE_PULL_EXIT:-0}" -ne 0 ]; then
+			printf 'simulated pull error\n' >&2
+		fi
 		exit "${FAKE_PULL_EXIT:-0}"
 		;;
 	up)
@@ -181,7 +184,7 @@ esac
 		}
 		log := readFile(t, logFile)
 		for _, want := range []string{
-			"--profile green pull kura-green | env_blue= env_green=2.4.1",
+			"--profile green pull --quiet kura-green | env_blue= env_green=2.4.1",
 			"--profile green up -d --no-deps --force-recreate kura-green | env_blue= env_green=2.4.1",
 			"wget -q -T 2 -O - http://kura-green:8080/api/v1/ready",
 			"caddy reload --config /etc/caddy/Caddyfile",
@@ -193,7 +196,7 @@ esac
 		}
 		// Ensure ordering: pull -> up -> ready -> reload -> stop.
 		idx := func(sub string) int { return strings.Index(log, sub) }
-		if !(idx("pull kura-green") < idx("up -d --no-deps --force-recreate kura-green") &&
+		if !(idx("pull --quiet kura-green") < idx("up -d --no-deps --force-recreate kura-green") &&
 			idx("up -d --no-deps --force-recreate kura-green") < idx("http://kura-green:8080/api/v1/ready") &&
 			idx("http://kura-green:8080/api/v1/ready") < idx("caddy reload") &&
 			idx("caddy reload") < idx("stop kura-blue")) {
@@ -501,8 +504,28 @@ esac
 		if !strings.Contains(gotEnv, "KURA_GREEN_VERSION=2.4.2\n") || !strings.Contains(gotEnv, "KURA_GREEN_DIGEST=@"+digest+"\n") {
 			t.Fatalf("unexpected .env after digest switch:\n%s", gotEnv)
 		}
-		if !strings.Contains(readFile(t, logFile), "pull kura-green") {
-			t.Fatalf("expected pull in log")
+		if !strings.Contains(readFile(t, logFile), "pull --quiet kura-green") {
+			t.Fatalf("expected quiet pull in log")
+		}
+	})
+
+	t.Run("shows pull error when pull fails without a terminal", func(t *testing.T) {
+		dir := copyDeploy(t)
+		state := t.TempDir()
+		bin, logFile := makeFakeDocker(t, state)
+		if err := os.WriteFile(filepath.Join(state, "running"), []byte("proxy\ndb\nkura-blue\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		out, err := run(t, dir, bin, state, []string{"FAKE_PULL_EXIT=1"}, "2.4.2")
+		if err == nil {
+			t.Fatalf("expected failure when pull fails:\n%s", out)
+		}
+		if !strings.Contains(out, "simulated pull error") {
+			t.Fatalf("expected pull error in output, got:\n%s", out)
+		}
+		if got := readFile(t, logFile); !strings.Contains(got, "pull --quiet kura-green") {
+			t.Fatalf("expected quiet pull in log:\n%s", got)
 		}
 	})
 
