@@ -18,6 +18,7 @@ number rises with every release, also for new features, and after 9 the middle o
 - The secret guard no longer fails with a diff file-count mismatch when a commit replaces a directory with a regular file alongside other added or modified files; it still scans the new and changed files and refuses unexpected diff counts.
 - The build worker now reaps exited child processes reparented to it while builds are still running, instead of waiting until a build ends and risking hitting the container PID limit during long test runs.
 - Merge conflicts without markers (such as modify/delete, binary, mode, file/directory, or rename conflicts) are no longer committed as resolved immediately when left unchanged: the runner asks once more by name, then accepts the answer and lists any files kept as they were.
+- Saving a running job's state no longer races with acknowledging delivered inputs while the state file is being written.
 
 ## [2.4.5] - 2026-12-27
 
