@@ -7,6 +7,10 @@ number rises with every release, also for new features, and after 9 the middle o
 
 ## [Unreleased]
 
+### Added
+
+- `GET /workspaces/{id}/members` and `list_workspace_members` now show each connected agent's programs, when each was last used, and how a message reaches it (`listening`, `asleep`, or `no_hook`), and each runner agent's program, model, and state (`free`, `working`, or `paused`, omitted when disabled or without an enabled runner setup) without naming the issue. The workspace Agents page shows connected agents with owner, program, last active time, and reach word on both wide and phone screens, refreshing every 30 seconds while visible.
+
 ### Changed
 
 - Buttons keep their size when waiting, replace their icon (or center over hidden text) with a spinner after about 150 ms, and block double clicks at once. A thin bar at the top edge of the content runs during foreground writes and slow screen changes until the updated result is visible, excluding background marks such as seen or read. With reduced motion, spinners and the bar use calm still forms and announce busy state to screen readers.

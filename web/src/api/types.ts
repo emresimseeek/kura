@@ -411,6 +411,23 @@ export interface Workspace {
   updated_at: number;
 }
 
+export type ReachState = "listening" | "asleep" | "no_hook";
+
+export interface ProgramReach {
+  program?: string;
+  name?: string;
+  last_used_at?: number;
+  reach: ReachState;
+}
+
+export type MemberRunnerState = "free" | "working" | "paused";
+
+export interface MemberRunner {
+  program?: string;
+  model?: string;
+  state?: MemberRunnerState;
+}
+
 export interface Member {
   user: MemberUser;
   role: WorkspaceRole;
@@ -418,6 +435,8 @@ export interface Member {
   limited: boolean;
   project_ids: string[];
   joined_at: number;
+  connections?: ProgramReach[];
+  runner?: MemberRunner;
 }
 
 export type InvitationRole = Exclude<WorkspaceRole, "owner">;

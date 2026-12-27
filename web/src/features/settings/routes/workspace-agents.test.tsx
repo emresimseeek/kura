@@ -1,13 +1,18 @@
-import { screen, within } from "@testing-library/react";
+import { QueryClientProvider } from "@tanstack/react-query";
+import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { setLive, staleTime } from "@/api/freshness";
+import { keys } from "@/api/keys";
+import { createQueryClient } from "@/api/query-client";
 import type { ApiKey, Connection, Member, WorkspaceAgent } from "@/api/types";
+import { TooltipProvider } from "@/components/ui/tooltip";
 import { setLocale } from "@/i18n";
 import { makeUser } from "@/test/fixtures";
 import { renderWithClient } from "@/test/render";
 import { RevokeDialog } from "../components/api-keys";
 import { recentlyUsedMs, revokeHintText, wasRecentlyUsed } from "../components/key-parts";
-import WorkspaceAgentsRoute from "./workspace-agents";
+import WorkspaceAgentsRoute, { membersRefreshMs } from "./workspace-agents";
 import WorkspaceConnectedProgramsRoute from "./workspace-connected-programs";
 
 let mockAgents: WorkspaceAgent[] = [];
@@ -57,34 +62,64 @@ vi.mock("@/api/account", () => ({
   useRevokeApiKey: () => ({ mutateAsync: vi.fn(), isPending: false, error: null }),
 }));
 
-vi.mock("@/api/members", () => ({
-  useWorkspaceAccess: () => ({ writeShared: true, manage: true }),
-  useWorkspaceAgents: () => ({
-    isPending: false,
-    isError: false,
-    data: mockAgents,
-    refetch: vi.fn(),
-  }),
-  useWorkspaceConnections: () => ({
-    isPending: false,
-    isError: false,
-    data: mockConnections,
-    refetch: vi.fn(),
-  }),
-  useMembers: () => ({ isPending: false, data: mockMembers }),
-  useRenameAgent: () => ({ mutateAsync: vi.fn(), isPending: false, error: null }),
-  useRemoveMember: () => ({ mutateAsync: vi.fn(), isPending: false, error: null }),
-  namesOf: () => [],
-}));
+vi.mock(import("@/api/members"), async (importOriginal) => {
+  const actual = await importOriginal();
+  return {
+    ...actual,
+    useWorkspaceAccess: () => ({
+      write: true,
+      writeShared: true,
+      manage: true,
+      limited: false,
+    }),
+    useWorkspaceAgents: (() => ({
+      isPending: false,
+      isError: false,
+      data: mockAgents,
+      refetch: vi.fn(),
+    })) as unknown as typeof actual.useWorkspaceAgents,
+    useWorkspaceConnections: (() => ({
+      isPending: false,
+      isError: false,
+      data: mockConnections,
+      refetch: vi.fn(),
+    })) as unknown as typeof actual.useWorkspaceConnections,
+    useMembers: (() => ({
+      isPending: false,
+      data: mockMembers,
+    })) as unknown as typeof actual.useMembers,
+    useRenameAgent: (() => ({
+      mutateAsync: vi.fn(),
+      isPending: false,
+      error: null,
+    })) as unknown as typeof actual.useRenameAgent,
+    useRemoveMember: (() => ({
+      mutateAsync: vi.fn(),
+      isPending: false,
+      error: null,
+    })) as unknown as typeof actual.useRemoveMember,
+    namesOf: () => [],
+  };
+});
 
 describe("Workspace Agents and Connected programs", () => {
   afterEach(() => {
+    setLive(false);
+    vi.unstubAllGlobals();
     vi.useRealTimers();
   });
 
   beforeEach(() => {
     setLocale("en");
     mockMembers = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        const body = url.endsWith("/workspaces/ws/members") ? mockMembers : [];
+        return new Response(JSON.stringify(body), { status: 200 });
+      }),
+    );
     mockAgents = [
       {
         id: "ag-1",
@@ -233,6 +268,228 @@ describe("Workspace Agents and Connected programs", () => {
     expect(screen.getAllByText("Ada Agent").length).toBeGreaterThan(0);
     expect(screen.getAllByText("Codex, default model").length).toBeGreaterThan(0);
     expect(screen.queryByText(/Ada Box/)).toBeNull();
+  });
+
+  it("renders connected agents with owner, program, last active, and reach words", async () => {
+    const now = Date.UTC(2026, 11, 27, 12, 0, 0);
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.setSystemTime(now);
+    mockAgents = [];
+    mockMembers = [
+      {
+        user: {
+          ...makeUser({
+            id: "cp-1",
+            name: "NoraBot",
+            kind: "agent",
+            owner_id: "u-nora",
+            owner_name: "Nora",
+            program_of: null,
+            program: "claude code",
+            agent_type: "program",
+          }),
+          paused_at: null,
+          programs: ["Claude Code"],
+          suggested_name: null,
+        },
+        role: "member",
+        limited: false,
+        project_ids: [],
+        joined_at: now,
+        connections: [
+          {
+            program: "claude code",
+            name: "Claude Code 2.1.5",
+            last_used_at: now - 3 * 60_000,
+            reach: "no_hook",
+          },
+          {
+            program: "codex",
+            name: "Codex 1.0",
+            last_used_at: now - 10 * 60_000,
+            reach: "listening",
+          },
+        ],
+      },
+      {
+        user: {
+          ...makeUser({
+            id: "cp-2",
+            name: "Sleepy",
+            kind: "agent",
+            owner_id: "u-ada",
+            owner_name: "Ada",
+            program_of: null,
+            program: "opencode",
+            agent_type: "program",
+          }),
+          paused_at: null,
+          programs: ["OpenCode"],
+          suggested_name: null,
+        },
+        role: "member",
+        limited: false,
+        project_ids: [],
+        joined_at: now,
+        connections: [
+          {
+            program: "opencode",
+            name: "OpenCode 2.6",
+            last_used_at: now - 2 * 3_600_000,
+            reach: "asleep",
+          },
+        ],
+      },
+      {
+        user: {
+          ...makeUser({
+            id: "cp-3",
+            name: "IdleBot",
+            kind: "agent",
+            owner_id: "u-ada",
+            owner_name: "Ada",
+            program_of: null,
+            program: null,
+            agent_type: "program",
+          }),
+          paused_at: null,
+          programs: [],
+          suggested_name: null,
+        },
+        role: "member",
+        limited: false,
+        project_ids: [],
+        joined_at: now,
+      },
+    ];
+
+    renderWithClient(<WorkspaceAgentsRoute />);
+    expect(await screen.findByText("Connected agents")).toBeInTheDocument();
+    expect(screen.queryByText("No agents")).not.toBeInTheDocument();
+    expect(screen.getAllByText("NoraBot").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("Nora").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("Claude Code 2.1.5").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("Codex 1.0").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("No hook").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("Listening").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("Asleep").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("Not connected").length).toBeGreaterThan(0);
+  });
+
+  it("refreshes members on mount and while visible even when the live cache is fresh", async () => {
+    const now = Date.UTC(2026, 11, 27, 12, 0, 0);
+    vi.useFakeTimers();
+    vi.setSystemTime(now);
+    mockAgents = [];
+    const makeMember = (reach: "listening" | "asleep"): Member => ({
+      user: {
+        ...makeUser({
+          id: "cp-live",
+          name: "LiveBot",
+          kind: "agent",
+          owner_id: "u-nora",
+          owner_name: "Nora",
+          program_of: null,
+          program: "claude code",
+          agent_type: "program",
+        }),
+        paused_at: null,
+        programs: ["Claude Code"],
+        suggested_name: null,
+      },
+      role: "member",
+      limited: false,
+      project_ids: [],
+      joined_at: now,
+      connections: [
+        {
+          program: "claude code",
+          name: "Claude Code 2.1",
+          last_used_at: now,
+          reach,
+        },
+      ],
+    });
+    let memberFetches = 0;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith("/workspaces/ws/members")) {
+        memberFetches++;
+        return new Response(JSON.stringify([makeMember("asleep")]), { status: 200 });
+      }
+      return new Response(JSON.stringify([]), { status: 200 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const visibilityDesc = Object.getOwnPropertyDescriptor(document, "visibilityState");
+    const setVisibility = (value: DocumentVisibilityState) => {
+      Object.defineProperty(document, "visibilityState", {
+        configurable: true,
+        get: () => value,
+      });
+      document.dispatchEvent(new Event("visibilitychange"));
+      window.dispatchEvent(new Event("visibilitychange"));
+    };
+
+    try {
+      setVisibility("visible");
+      setLive(true);
+      await vi.advanceTimersByTimeAsync(2_000);
+
+      const queryClient = createQueryClient();
+      queryClient.setDefaultOptions({ queries: { staleTime, retry: false } });
+      queryClient.setQueryData(keys.members("ws"), [makeMember("listening")]);
+      const cached = queryClient.getQueryCache().find({ queryKey: keys.members("ws") });
+      if (!cached) throw new Error("expected cached members query");
+      expect(staleTime(cached)).toBe(5 * 60_000);
+
+      const view = render(
+        <QueryClientProvider client={queryClient}>
+          <TooltipProvider>
+            <WorkspaceAgentsRoute />
+          </TooltipProvider>
+        </QueryClientProvider>,
+      );
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(memberFetches).toBe(1);
+      expect(screen.getAllByText("Asleep").length).toBeGreaterThan(0);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(membersRefreshMs);
+      });
+      expect(memberFetches).toBe(2);
+
+      act(() => {
+        setVisibility("hidden");
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(membersRefreshMs * 2);
+      });
+      expect(memberFetches).toBe(2);
+
+      act(() => {
+        setVisibility("visible");
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(memberFetches).toBe(3);
+
+      view.unmount();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(membersRefreshMs * 2);
+      });
+      expect(memberFetches).toBe(3);
+    } finally {
+      if (visibilityDesc) {
+        Object.defineProperty(document, "visibilityState", visibilityDesc);
+      } else {
+        Reflect.deleteProperty(document, "visibilityState");
+      }
+    }
   });
 
   it("renders table A2 grouped by program, with legacy runner keys and others without keys", () => {
