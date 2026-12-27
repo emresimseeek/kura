@@ -188,14 +188,22 @@ func filterPersonMatches(m Member, trimmed, normRef string) bool {
 		(m.User.Kind == "agent" && deref(m.User.OwnerName) != "" && NormalizePersonRef(display) == normRef)
 }
 
-func resolveFilterPerson(ref string, members []Member) (string, error) {
+func scopeProjectIDs(projects []Project) []string {
+	ids := make([]string, len(projects))
+	for i, p := range projects {
+		ids[i] = p.ID
+	}
+	return ids
+}
+
+func resolveFilterPerson(ref string, members []Member) (id, available string, err error) {
 	trimmed := strings.TrimSpace(ref)
 	normRef := NormalizePersonRef(trimmed)
 	var found []Member
 	var known []string
 	for _, m := range members {
 		if m.User.ID == trimmed {
-			return m.User.ID, nil
+			return m.User.ID, "", nil
 		}
 		display := PersonName(m.User.Kind, m.User.Name, m.User.OwnerName)
 		if filterPersonMatches(m, trimmed, normRef) {
@@ -207,10 +215,9 @@ func resolveFilterPerson(ref string, members []Member) (string, error) {
 	}
 	switch len(found) {
 	case 1:
-		return found[0].User.ID, nil
+		return found[0].User.ID, "", nil
 	case 0:
-		available := formatFilterChoices(known)
-		return "", invalid("There is no person " + QuoteName(trimmed) + ". Available: " + available)
+		return "", formatFilterChoices(known), nil
 	default:
 		items := make([]string, len(found))
 		for i, m := range found {
@@ -218,7 +225,7 @@ func resolveFilterPerson(ref string, members []Member) (string, error) {
 			items[i] = QuoteName(display) + " (" + m.User.ID + ")"
 		}
 		choices := strings.Join(items, ", ")
-		return "", invalid("Several match the person " + QuoteName(trimmed) + ": " + choices)
+		return "", "", invalid("Several match the person " + QuoteName(trimmed) + ": " + choices)
 	}
 }
 
@@ -381,9 +388,20 @@ func (s *Service) normalizeFilterQuery(ctx context.Context, q *store.Q, a Actor,
 				members = loaded
 				membersLoaded = true
 			}
-			id, err := resolveFilterPerson(ref, members)
+			id, available, err := resolveFilterPerson(ref, members)
 			if err != nil {
 				return nil, err
+			}
+			if id == "" {
+				trimmed := strings.TrimSpace(ref)
+				names, err := s.peopleNames(ctx, q, a, workspaceID, []string{trimmed})
+				if err != nil {
+					return nil, err
+				}
+				if _, ok := names[trimmed]; !ok {
+					return nil, invalid("There is no person " + QuoteName(trimmed) + ". Available: " + available)
+				}
+				id = trimmed
 			}
 			ids[i] = id
 		}
@@ -427,6 +445,7 @@ func (s *Service) normalizeFilterQuery(ctx context.Context, q *store.Q, a Actor,
 			ID   string `db:"id"`
 			Name string `db:"name"`
 		}
+		var scopeSprintIDs map[string]bool
 		sprintsLoaded := false
 		ids := make([]string, len(refs))
 		for i, ref := range refs {
@@ -435,6 +454,23 @@ func (s *Service) normalizeFilterQuery(ctx context.Context, q *store.Q, a Actor,
 				continue
 			}
 			if singleProject == "" {
+				if !sprintsLoaded {
+					var pf filter
+					pf.in("project_id", scopeProjectIDs(scopeProjects))
+					var found []string
+					if err := q.Select(ctx, &found, `SELECT id FROM sprints WHERE `+pf.String(), pf.args...); err != nil {
+						return nil, err
+					}
+					scopeSprintIDs = make(map[string]bool, len(found))
+					for _, id := range found {
+						scopeSprintIDs[id] = true
+					}
+					sprintsLoaded = true
+				}
+				if trimmed := strings.TrimSpace(ref); scopeSprintIDs[trimmed] {
+					ids[i] = trimmed
+					continue
+				}
 				return nil, invalid("Say which project the sprint is in")
 			}
 			if !sprintsLoaded {
@@ -466,6 +502,7 @@ func (s *Service) normalizeFilterQuery(ctx context.Context, q *store.Q, a Actor,
 			ID   string `db:"id"`
 			Name string `db:"name"`
 		}
+		var scopeReleaseIDs map[string]bool
 		releasesLoaded := false
 		ids := make([]string, len(refs))
 		for i, ref := range refs {
@@ -474,6 +511,23 @@ func (s *Service) normalizeFilterQuery(ctx context.Context, q *store.Q, a Actor,
 				continue
 			}
 			if singleProject == "" {
+				if !releasesLoaded {
+					var pf filter
+					pf.in("project_id", scopeProjectIDs(scopeProjects))
+					var found []string
+					if err := q.Select(ctx, &found, `SELECT id FROM releases WHERE `+pf.String(), pf.args...); err != nil {
+						return nil, err
+					}
+					scopeReleaseIDs = make(map[string]bool, len(found))
+					for _, id := range found {
+						scopeReleaseIDs[id] = true
+					}
+					releasesLoaded = true
+				}
+				if trimmed := strings.TrimSpace(ref); scopeReleaseIDs[trimmed] {
+					ids[i] = trimmed
+					continue
+				}
 				return nil, invalid("Say which project the release is in")
 			}
 			if !releasesLoaded {

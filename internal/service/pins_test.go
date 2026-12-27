@@ -101,6 +101,10 @@ func TestSavedFilterValidationAndRefusals(t *testing.T) {
 		bug := must(e.CreateLabel(ctx, e.owner, e.ws.ID, LabelInput{Name: ptr("Bug")}))(t)
 		sp := must(e.CreateSprint(ctx, e.owner, e.p.ID, SprintInput{Name: ptr("Alpha"), StartDate: ptr("2026-02-01"), EndDate: ptr("2026-02-14")}))(t)
 		rel := must(e.CreateRelease(ctx, e.owner, e.p.ID, ReleaseInput{Name: ptr("v1.0")}))(t)
+		atlasSp := must(e.CreateSprint(ctx, e.owner, atlas.ID, SprintInput{Name: ptr("Beta"), StartDate: ptr("2026-02-01"), EndDate: ptr("2026-02-14")}))(t)
+		atlasRel := must(e.CreateRelease(ctx, e.owner, atlas.ID, ReleaseInput{Name: ptr("v2.0")}))(t)
+		secretSp := must(e.CreateSprint(ctx, e.owner, secret.ID, SprintInput{Name: ptr("HiddenSprint"), StartDate: ptr("2026-02-01"), EndDate: ptr("2026-02-14")}))(t)
+		secretRel := must(e.CreateRelease(ctx, e.owner, secret.ID, ReleaseInput{Name: ptr("v9.0")}))(t)
 		parent := e.issue("Epic", IssueInput{})
 		secretIssue := must(e.CreateIssue(ctx, e.owner, secret.ID, IssueInput{Title: ptr("TopSecret")}))(t)
 
@@ -124,6 +128,40 @@ func TestSavedFilterValidationAndRefusals(t *testing.T) {
 		e.refused(err, "invalid")
 		_, err = e.CreateFilter(ctx, e.owner, e.ws.ID, FilterInput{Name: ptr("NoProjRelease"), Query: &map[string]string{"release": "1.0"}})
 		e.refused(err, "invalid")
+
+		// Sprint and release IDs work without a project, across two projects, or with an excluded project;
+		// IDs of a hidden project are refused with the same message as a missing project.
+		byID := e.filter("SprintReleaseID", map[string]string{"sprint_id": sp.ID, "release_id": rel.ID}, FilterInput{})
+		if byID.Query["sprint_id"] != sp.ID || byID.Query["release_id"] != rel.ID {
+			t.Errorf("single sprint/release ID without project = %v", byID.Query)
+		}
+		twoProj := e.filter("TwoProjects", map[string]string{
+			"project_id": e.p.ID + "," + atlas.ID,
+			"sprint_id":  sp.ID + "," + atlasSp.ID,
+			"release_id": rel.ID + "," + atlasRel.ID,
+		}, FilterInput{})
+		if twoProj.Query["sprint_id"] != sp.ID+","+atlasSp.ID || twoProj.Query["release_id"] != rel.ID+","+atlasRel.ID {
+			t.Errorf("two-project sprint/release IDs = %v", twoProj.Query)
+		}
+		excluded := e.filter("ExcludedProject", map[string]string{
+			"project_id": "!" + e.p.ID,
+			"sprint_id":  atlasSp.ID,
+			"release_id": atlasRel.ID,
+		}, FilterInput{})
+		if excluded.Query["sprint_id"] != atlasSp.ID || excluded.Query["release_id"] != atlasRel.ID {
+			t.Errorf("excluded-project sprint/release IDs = %v", excluded.Query)
+		}
+		_, err = e.CreateFilter(ctx, mia, e.ws.ID, FilterInput{Name: ptr("HiddenSpID"), Query: &map[string]string{"sprint_id": secretSp.ID}})
+		e.refused(err, "invalid")
+		if !strings.Contains(err.Error(), "Say which project the sprint is in") {
+			t.Errorf("hidden sprint ID error = %q, want ask-for-project refusal", err.Error())
+		}
+		_, err = e.CreateFilter(ctx, mia, e.ws.ID, FilterInput{Name: ptr("HiddenRelID"), Query: &map[string]string{"release_id": secretRel.ID}})
+		e.refused(err, "invalid")
+		if !strings.Contains(err.Error(), "Say which project the release is in") {
+			t.Errorf("hidden release ID error = %q, want ask-for-project refusal", err.Error())
+		}
+
 		wsSpecial := e.filter("Special", map[string]string{
 			"sprint":   "active",
 			"release":  "none",
@@ -212,6 +250,30 @@ func TestSavedFilterValidationAndRefusals(t *testing.T) {
 			if strings.Contains(msg, tc.leak) {
 				t.Errorf("%s leaked %q in %q", tc.name, tc.leak, err.Error())
 			}
+		}
+
+		// A former member who appears in visible issues can still be filtered by ID (not by name or in Available).
+		former := e.join("Faye Former", "member")
+		must(e.CreateIssue(ctx, former, e.p.ID, IssueInput{Title: ptr("ByFormer"), AssigneeID: ptr(former.UserID)}))(t)
+		e.ok(e.RemoveMember(ctx, e.owner, e.ws.ID, former.UserID))
+		hiddenProject := e.project("HiddenOnly", "HID")
+		hiddenFormer := e.join("Hugo Hidden", "member")
+		must(e.CreateIssue(ctx, hiddenFormer, hiddenProject.ID, IssueInput{Title: ptr("ByHiddenFormer")}))(t)
+		must(e.UpdateProject(ctx, e.owner, hiddenProject.ID, ProjectInput{Visibility: ptr("private")}))(t)
+		e.ok(e.RemoveMember(ctx, e.owner, e.ws.ID, hiddenFormer.UserID))
+		byFormer := e.filter("FormerMemberID", map[string]string{"reporter_id": former.UserID, "assignee_id": former.UserID}, FilterInput{})
+		if byFormer.Query["reporter_id"] != former.UserID || byFormer.Query["assignee_id"] != former.UserID {
+			t.Errorf("former member ID filter = %v", byFormer.Query)
+		}
+		_, err = e.CreateFilter(ctx, mia, e.ws.ID, FilterInput{Name: ptr("FormerByName"), Query: &map[string]string{"reporter": "Faye Former"}})
+		e.refused(err, "invalid")
+		if _, after, _ := strings.Cut(err.Error(), "Available:"); strings.Contains(after, "Faye Former") {
+			t.Errorf("former member name appeared in Available: %q", err.Error())
+		}
+		_, err = e.CreateFilter(ctx, mia, e.ws.ID, FilterInput{Name: ptr("HiddenFormerID"), Query: &map[string]string{"reporter_id": hiddenFormer.UserID}})
+		e.refused(err, "invalid")
+		if strings.Contains(err.Error(), "Hugo Hidden") {
+			t.Errorf("hidden former member leaked in %q", err.Error())
 		}
 
 		// A filter stored earlier with a wrong key still lists, counts, and accepts a rename.

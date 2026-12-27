@@ -69,6 +69,13 @@ describe("details of the server", () => {
     ).toBe(
       "Author job (queued), KUR-12 üzerinde bu pull request için hâlâ açık; bekle ya da stop_agent_job ile durdur",
     );
+    expect(
+      translateDetail(
+        "PR #78 has commit abc1234 that was not pushed by Kura; review or revert it, or move the issue yourself to continue",
+      ),
+    ).toBe(
+      "PR #78, Kura tarafından push edilmemiş abc1234 commit'ini içeriyor; devam etmek için incele, geri al ya da issue'yu kendin taşı",
+    );
   });
 
   it("are translated when they give several reasons", () => {

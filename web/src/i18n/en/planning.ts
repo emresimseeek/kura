@@ -511,6 +511,8 @@ export const planning = {
   "activity.pullMerged": "{actor} acted on a merged pull request",
   "activity.mergeRefused": "{actor} did not merge automatically",
   "activity.pullMoveRefused": "{actor} could not move the issue after merging",
+  "activity.pullOutsideCommit":
+    "{actor} saw commit {commit} from outside Kura on the pull request; review or revert it, or move the issue yourself",
   "activity.releaseTagAnnounced": "{actor} announced release tag {tag}",
   "activity.releaseTagStopped": "{actor} stopped release tag {tag}",
   "activity.releaseTagNow": "{actor} sent out release tag {tag} now",
