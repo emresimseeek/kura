@@ -163,6 +163,12 @@
   animation: kura-panel-in var(--motion-panel-in) var(--motion-ease);
 }
 
+@keyframes kura-start-logo {
+  to {
+    opacity: 1;
+  }
+}
+
 @keyframes kura-panel-in {
   from {
     transform: translateX(calc(100% + var(--frame)));
@@ -264,6 +270,14 @@
     display: flex;
     flex-direction: column;
     overflow: clip;
+  }
+
+  /* Stands in index.html. A start that is fast enough ends before it can be seen. */
+  .start-logo {
+    height: 3.5rem;
+    margin: auto;
+    opacity: 0;
+    animation: kura-start-logo 200ms 400ms forwards;
   }
 
   body {

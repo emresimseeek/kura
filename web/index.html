@@ -11,7 +11,12 @@
     <script src="/theme.js"></script>
   </head>
   <body>
-    <div id="root"></div>
+    <div id="root">
+      <!-- For a slow start. The app replaces it with its first screen. -->
+      <svg class="start-logo" aria-hidden="true" viewBox="0 0 36 50" fill="currentColor">
+        <path d="M0 1v20h16L32 13 29.5 8 36 4.75 34.12 1 16 10.06V1zM0 49V29h16L32 37 29.5 42 36 45.25 34.12 49 16 39.94V49z" />
+      </svg>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

@@ -7,6 +7,10 @@ number rises with every release, also for new features, and after 9 the middle o
 
 ## [Unreleased]
 
+### Added
+
+- A start that takes longer than 0.4 seconds shows the logo instead of an empty window.
+
 ### Fixed
 
 - The links to a wiki in the sidebar, the command palette and `G` `W` open that wiki while a page of another wiki is open. Until now Kura stayed on
