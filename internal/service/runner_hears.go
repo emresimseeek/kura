@@ -45,6 +45,8 @@ type UnpushedWorktree struct {
 	Reason   string `json:"reason"`
 	Bytes    int64  `json:"bytes"`
 	Commits  int    `json:"commits,omitempty"`
+	// RemovesAt is set by the server and ignored from runners.
+	RemovesAt *int64 `json:"removes_at,omitempty" doc:"When Kura removes the copy by itself. Set for work whose issue is done and whose pull request is merged"`
 }
 
 // AgentNeed is an actionable runner, program, proposal, or brain item waiting on the caller.
@@ -500,8 +502,18 @@ func (s *Service) syncRunnerPollHealth(ctx context.Context, q *store.Q, prev Run
 		for _, u := range prev.UnpushedWorktrees {
 			prevKeys[u.IssueKey+" "+u.Branch] = true
 		}
+		var fresh []UnpushedWorktree
 		for _, u := range in.UnpushedWorktrees {
-			if prevKeys[u.IssueKey+" "+u.Branch] {
+			if !prevKeys[u.IssueKey+" "+u.Branch] {
+				fresh = append(fresh, u)
+			}
+		}
+		leftover, err := leftoverSince(ctx, q, prev.ID, fresh)
+		if err != nil {
+			return err
+		}
+		for _, u := range fresh {
+			if _, ok := leftover[u.Branch]; ok {
 				continue
 			}
 			if err := s.addNotice(ctx, q, prev.UserID, noticeRunnerUnpushed, map[string]any{
@@ -848,7 +860,15 @@ func agentNeeds(ctx context.Context, q *store.Q, a Actor, visible []string, only
 					Since:      seen,
 				})
 			}
-			for _, u := range fromJSON[[]UnpushedWorktree](r.UnpushedRaw) {
+			unpushed := fromJSON[[]UnpushedWorktree](r.UnpushedRaw)
+			leftover, err := leftoverSince(ctx, q, r.ID, unpushed)
+			if err != nil {
+				return nil, err
+			}
+			for _, u := range unpushed {
+				if _, ok := leftover[u.Branch]; ok {
+					continue
+				}
 				reason := fmt.Sprintf("Unpushed work for %s on runner %s", u.IssueKey, r.Name)
 				if u.Reason != "" {
 					reason += ": " + u.Reason

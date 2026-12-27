@@ -992,6 +992,9 @@ func (s *Service) Runners(ctx context.Context, a Actor) ([]Runner, error) {
 	}
 	for i := range out {
 		out[i].fill(now)
+		if err := out[i].fillRemovesAt(ctx, q); err != nil {
+			return nil, err
+		}
 	}
 	if err := fillRunnerProgramStates(ctx, q, out, now); err != nil {
 		return nil, err
@@ -3234,6 +3237,9 @@ func (s *Service) pollStepWith(ctx context.Context, ra RunnerActor, seq int64, r
 			}
 		}
 		slices.Sort(checkIDs)
+		if err := orderLeftoverRemovals(ctx, q, runner, now); err != nil {
+			return err
+		}
 		out.WorktreeActions, err = claimWorktreeActions(ctx, q, ra.RunnerID, drainInstance, now)
 		if err != nil {
 			return err
