@@ -198,6 +198,7 @@ function useIssueWrite<Input extends object, Answer>(options: {
   /** Runs right before a failed optimistic write is rolled back in the cache. */
   onBeforeRollback?: (id: string) => void;
   silent?: boolean;
+  background?: boolean;
 }) {
   const queryClient = useQueryClient();
   const settle = ({ patches }: Written, results: Patch[]) => {
@@ -210,7 +211,7 @@ function useIssueWrite<Input extends object, Answer>(options: {
   return useMutation<Answer, Error, Input, Written>({
     mutationFn: (input) => options.mutationFn(input, changes.get(input) ?? newChange()),
     scope: { id: "issues" },
-    meta: { silent: options.silent },
+    meta: { silent: options.silent, background: options.background },
     onMutate: (input) => {
       changes.set(input, thisChange());
       const patches = options.patches(input, queryClient);
@@ -488,7 +489,7 @@ export function useUpdateIssue(options?: { onBeforeRollback?: (id: string) => vo
  * Title and description, where two people could overwrite each other. They change on screen only
  * with the answer, because until then the editor holds the text.
  */
-export function useSaveIssueTexts() {
+export function useSaveIssueTexts(options: { background?: boolean } = {}) {
   return useIssueWrite({
     mutationFn: ({
       id,
@@ -500,6 +501,7 @@ export function useSaveIssueTexts() {
     patches: () => [],
     answer: (issue) => [patchFromAnswer(issue)],
     silent: true,
+    background: options.background,
   });
 }
 

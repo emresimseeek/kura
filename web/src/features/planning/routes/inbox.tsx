@@ -180,7 +180,9 @@ export default function InboxRoute() {
               shortcut="readAll"
               pending={
                 mark.isPending &&
-                (narrowed ? Boolean(mark.variables.ids) : Boolean(mark.variables.all))
+                (narrowed
+                  ? Boolean(mark.variables.ids) && mark.variables.read === undefined
+                  : Boolean(mark.variables.all))
               }
               disabled={!canMarkAll}
               onClick={markAll}
@@ -359,7 +361,7 @@ export default function InboxRoute() {
                 {/* Takes the place of the time. */}
                 <Actions
                   className={cn(
-                    "absolute inset-y-0 right-(--gutter) text-muted-foreground opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 has-aria-expanded:opacity-100",
+                    "absolute inset-y-0 right-(--gutter) text-muted-foreground opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 has-aria-expanded:opacity-100 has-data-pending:opacity-100",
                     wideOnly,
                   )}
                 >
@@ -378,6 +380,11 @@ export default function InboxRoute() {
                   <IconButton
                     label={t(isUnread ? "planning.inbox.markRead" : "planning.inbox.markUnread")}
                     shortcut="toggleRead"
+                    pending={
+                      mark.isPending &&
+                      mark.variables.read !== undefined &&
+                      Boolean(mark.variables.ids?.includes(item.id))
+                    }
                     onClick={() => toggleRead(item)}
                   >
                     {isUnread ? <MailOpen aria-hidden="true" /> : <Mail aria-hidden="true" />}
@@ -385,6 +392,7 @@ export default function InboxRoute() {
                   <IconButton
                     label={t("planning.inbox.delete")}
                     shortcut="deleteNotification"
+                    pending={remove.isPending && Boolean(remove.variables.ids?.includes(item.id))}
                     onClick={() => discard(item.id)}
                   >
                     <Trash2 aria-hidden="true" />

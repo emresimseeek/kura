@@ -100,14 +100,17 @@ export function useImportPages(spaceId: string, { preview }: { preview: boolean 
   });
 }
 
-export function useUpdatePage(id: string, options: { silent?: boolean } = {}) {
+export function useUpdatePage(
+  id: string,
+  options: { silent?: boolean; background?: boolean } = {},
+) {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: (input: PageInput) =>
       completed<PageInput, Page>({ kind: "page", id, change: input }, (filled) =>
         api.patch<Page>(`/pages/${id}`, { ...input, ...filled }),
       ),
-    meta: { silent: options.silent },
+    meta: { silent: options.silent, background: options.background },
     onSuccess: (page) => {
       queryClient.setQueryData(keys.page(id), page);
       return refreshPages(queryClient);

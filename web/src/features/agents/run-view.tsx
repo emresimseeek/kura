@@ -342,7 +342,8 @@ export function RunView({
     .join(" · ");
 
   const handleSend = async () => {
-    const body = draft.trim();
+    const sent = draft;
+    const body = sent.trim();
     if (!body) return;
     if (isJobOpen) {
       await sendMsg.mutateAsync({ id: activeJob.id, body });
@@ -352,7 +353,7 @@ export function RunView({
     } else {
       return;
     }
-    setDraft("");
+    setDraft((current) => (current === sent ? "" : current));
   };
 
   return (

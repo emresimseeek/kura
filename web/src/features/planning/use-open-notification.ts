@@ -30,7 +30,7 @@ export function useOpenNotification(): (item: Notification) => void {
   const { data: workspaces = [] } = useWorkspaces();
   const { data: projects = [] } = useProjects(here.id, { archived: true });
   const queryClient = useQueryClient();
-  const mark = useMarkRead();
+  const mark = useMarkRead({ background: true });
   const navigate = useNavigate();
   return (item) => {
     if (item.read_at === null) mark.mutate({ ids: [item.id] });
