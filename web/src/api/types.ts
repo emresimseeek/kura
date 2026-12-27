@@ -2956,6 +2956,8 @@ export interface UnpushedWorktree {
   reason: string;
   bytes: number;
   commits?: number;
+  /** When Kura removes the copy by itself, for work that is done and merged. */
+  removes_at?: number;
 }
 
 export interface RunnerWorktreeAction {

@@ -568,7 +568,8 @@ export const agents = {
   "runners.diskLimit": "Agent disk limit",
   "runners.diskLimitHint": "Old work of finished issues is cleared when this folder grows past it.",
   "runners.worktreeDays": "Keep finished work",
-  "runners.worktreeDaysHint": "Clean work of finished issues is removed after this many days.",
+  "runners.worktreeDaysHint":
+    "Work of finished issues is removed after this many days when it was merged or nothing is left to push.",
   "runners.buildDiskLimit": "Build disk limit",
   "runners.buildDiskLimitHint": "Old build copies and caches are cleared when builds grow past it.",
   "runners.buildCopyHours": "Keep build copies",
@@ -584,6 +585,7 @@ export const agents = {
   "runners.unpushed": "Work not pushed",
   "runners.unpushedCommits": { one: "{count} unpushed commit", other: "{count} unpushed commits" },
   "runners.unpushedLocal": "Local changes",
+  "runners.unpushedRemovesItself": "Merged, removed automatically {when}",
   "runners.unpushedPush": "Push",
   "runners.unpushedRemove": "Remove",
   "runners.unpushedPushTitle": "Push {key} ({branch})?",

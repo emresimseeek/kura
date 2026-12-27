@@ -573,7 +573,7 @@ export const agents: Translation<typeof english> = {
   "runners.diskLimitHint": "Bu klasör sınırı aşınca biten issue'ların eski işleri temizlenir.",
   "runners.worktreeDays": "Biten işleri tut",
   "runners.worktreeDaysHint":
-    "Biten issue'ların temiz worktree'leri bu kadar gün sonra kaldırılır.",
+    "Biten issue'ların merge edilmiş ya da push edilecek bir şeyi kalmamış worktree'leri bu kadar gün sonra kaldırılır.",
   "runners.buildDiskLimit": "Build disk limiti",
   "runners.buildDiskLimitHint":
     "Build klasörü sınırı aşınca eski build kopyaları ve cache'ler temizlenir.",
@@ -593,6 +593,7 @@ export const agents: Translation<typeof english> = {
     other: "{count} push edilmemiş commit",
   },
   "runners.unpushedLocal": "Local değişiklikler",
+  "runners.unpushedRemovesItself": "Merge edildi, {when} kendiliğinden silinir",
   "runners.unpushedPush": "Push et",
   "runners.unpushedRemove": "Kaldır",
   "runners.unpushedPushTitle": "{key} ({branch}) push edilsin mi?",

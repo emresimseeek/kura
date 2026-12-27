@@ -557,6 +557,16 @@ function RunnerSection({
                         ? t("agents.runners.unpushedLocal")
                         : wt.reason}
                   </span>
+                  {wt.removes_at !== undefined && (
+                    <span
+                      title={formatDateTime(wt.removes_at)}
+                      className="text-muted-foreground text-xs"
+                    >
+                      {t("agents.runners.unpushedRemovesItself", {
+                        when: formatRelative(Math.max(wt.removes_at, Date.now())),
+                      })}
+                    </span>
+                  )}
                   {action && (
                     <span
                       title={action.detail || undefined}

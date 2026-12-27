@@ -7,8 +7,15 @@ number rises with every release, also for new features, and after 9 the middle o
 
 ## [Unreleased]
 
+### Changed
+
+- What an agent left on a runner after its pull request was merged no longer waits for you. When the issue is done, Kura removes the copy by itself
+  after the days that the runner keeps finished work (3 when nothing is set). The page of the runner shows when, and you can still push or remove it
+  before. Leftovers of merged work send no notice.
+
 ### Fixed
 
+- The preview of a link in chats names its address (`og:url`), which some programs ask for before they draw the card.
 - Work that was not pushed can be removed from the page of a runner also when a runner up to 2.2.1 left it. Its number of commits was missing,
   so every removal failed. The runner counts again when it starts and when it cleans up.
 
