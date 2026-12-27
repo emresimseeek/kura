@@ -416,9 +416,17 @@ func (s *Service) resolveJobRepo(ctx context.Context, q *store.Q, projectID, iss
 		}
 	}
 	if branch != "" {
-		if deleted, err := branchWasDeleted(ctx, q, issueID, rr.ID, branch); err != nil {
+		deleted, err := branchWasDeleted(ctx, q, issueID, rr.ID, branch)
+		if err != nil {
 			return nil, "", "", err
-		} else if deleted {
+		}
+		merged := false
+		if !deleted {
+			if merged, err = isBranchMerged(ctx, q, rr.ID, issueID, branch); err != nil {
+				return nil, "", "", err
+			}
+		}
+		if deleted || merged {
 			if branch, err = nextIssueBranchFor(ctx, q, issueID, issueK, rr.ID, rr.Private); err != nil {
 				return nil, "", "", err
 			}
@@ -749,9 +757,36 @@ func (s *Service) RunnerGitToken(ctx context.Context, ra RunnerActor, jobID stri
 		stopped bool
 	)
 	err := s.DB.Tx(ctx, func(q *store.Q) error {
-		j, err := s.lockRunnerJob(ctx, q, ra, jobID, &in.Attempt, false)
+		j, err := s.lockRunnerJob(ctx, q, ra, jobID, &in.Attempt, in.For == "read")
 		if err != nil {
 			return err
+		}
+		if j.State != jobRunning && !(j.State == jobQueued && j.HandedAt != nil) {
+			if in.For != "read" || j.State != jobCanceled || j.TalkID != nil || j.IssueID == nil || deref(j.RepoID) == "" || j.Branch == "" {
+				return errRunnerStopped
+			}
+			ok, is, p, aErr := s.canceledJobReadAccessOK(ctx, q, ra.RunnerID, ra.UserID, j)
+			if aErr != nil {
+				return aErr
+			}
+			if !ok {
+				return errRunnerStopped
+			}
+			var expectedBranch string
+			target, expectedBranch, err = s.loadJobGitTarget(ctx, q, p, j, is)
+			if err != nil {
+				return err
+			}
+			if j.Detail != "The issue was resolved" {
+				merged, mErr := isBranchMerged(ctx, q, target.RepoID, is.ID, expectedBranch)
+				if mErr != nil {
+					return mErr
+				}
+				if !merged {
+					return errRunnerStopped
+				}
+			}
+			return nil
 		}
 		allowed, _, is, p, _, err := s.jobAccessOK(ctx, q, ra.RunnerID, ra.UserID, j)
 		if err != nil {
@@ -808,6 +843,62 @@ func (s *Service) RunnerGitToken(ctx context.Context, ra RunnerActor, jobID stri
 		return RunnerGitTokenOutput{}, err
 	}
 	return RunnerGitTokenOutput{Token: tok.Token, ExpiresAt: tok.ExpiresAt.UnixMilli()}, nil
+}
+
+// canceledJobReadAccessOK checks that a runner, its agent, and the project still allow
+// reading the repository for a job canceled after its issue was resolved or PR merged.
+func (s *Service) canceledJobReadAccessOK(ctx context.Context, q *store.Q, runnerID, runnerOwner string, j AgentJob) (bool, Issue, Project, error) {
+	if j.AgentID == nil || j.IssueID == nil {
+		return false, Issue{}, Project{}, nil
+	}
+	setup, err := loadSetup(ctx, q, *j.AgentID)
+	if store.NotFound(err) || (err == nil && (!setup.Enabled || deref(setup.RunnerID) != runnerID)) {
+		return false, Issue{}, Project{}, nil
+	}
+	if err != nil {
+		return false, Issue{}, Project{}, err
+	}
+	var ag struct {
+		OwnerID     string `db:"owner_id"`
+		PausedAt    *int64 `db:"agent_paused_at"`
+		DisabledAt  *int64 `db:"disabled_at"`
+		OwnerDisAt  *int64 `db:"owner_disabled_at"`
+		RunnerOwner string `db:"runner_owner"`
+	}
+	err = q.Get(ctx, &ag, `SELECT COALESCE(u.owner_id, '') AS owner_id, u.agent_paused_at, u.disabled_at,
+		o.disabled_at AS owner_disabled_at, r.user_id AS runner_owner
+		FROM users u JOIN users o ON o.id = u.owner_id JOIN runners r ON r.id = ?
+		WHERE u.id = ? AND u.kind = 'agent'`, runnerID, *j.AgentID)
+	if store.NotFound(err) {
+		return false, Issue{}, Project{}, nil
+	}
+	if err != nil {
+		return false, Issue{}, Project{}, err
+	}
+	if ag.DisabledAt != nil || ag.OwnerDisAt != nil || ag.PausedAt != nil || ag.OwnerID != runnerOwner || ag.RunnerOwner != runnerOwner {
+		return false, Issue{}, Project{}, nil
+	}
+	is, err := loadIssue(ctx, q, *j.IssueID)
+	if store.NotFound(err) || (err == nil && (is.DeletedAt != nil || is.ArchivedAt != nil)) {
+		return false, Issue{}, Project{}, nil
+	}
+	if err != nil {
+		return false, Issue{}, Project{}, err
+	}
+	if isErr, err := unacceptedErrorIssue(ctx, q, is.ID); err != nil || isErr {
+		return false, Issue{}, Project{}, err
+	}
+	var p Project
+	if err := q.Get(ctx, &p, `SELECT * FROM projects WHERE id = ?`, j.ProjectID); store.NotFound(err) || (err == nil && (p.ArchivedAt != nil || !p.AgentsRun)) {
+		return false, Issue{}, Project{}, nil
+	} else if err != nil {
+		return false, Issue{}, Project{}, err
+	}
+	lvl, err := agentProjectLevel(ctx, q, *j.AgentID, p.ID)
+	if err != nil || lvl < canRead {
+		return false, Issue{}, Project{}, err
+	}
+	return true, is, p, nil
 }
 
 func isBranchMerged(ctx context.Context, q *store.Q, repoID, issueID, branch string) (bool, error) {
@@ -902,109 +993,125 @@ func formatUnpushedAfterMergeMessage(issueKey string, commits int64, files []str
 
 // notifyUnpushedAfterMerge tells the agent directly above (or responsibleFor when
 // no eligible parent agent exists) once per job when commits finished after a merge
-// still change content against the default branch.
+// still change content against the default branch. Event recording and delivery run
+// in one transaction so a failed delivery never leaves a deduplicating event behind.
 func (s *Service) notifyUnpushedAfterMerge(ctx context.Context, j AgentJob, commits int64, files []string, more int, afterMerge bool) error {
+	return s.notifyUnpushedAfterMergeWith(ctx, j, commits, files, more, afterMerge, nil)
+}
+
+func (s *Service) notifyUnpushedAfterMergeWith(ctx context.Context, j AgentJob, commits int64, files []string, more int, afterMerge bool, beforeDeliver func(q *store.Q) error) error {
 	if j.IssueID == nil || j.TalkID != nil || j.Reason == jobReasonReview || j.Branch == "" || commits <= 0 || len(files) == 0 {
 		return nil
 	}
-	var (
-		claimed bool
-		ev      Event
-		proj    Project
-		is      Issue
-		isKey   string
-	)
-	if err := s.DB.Tx(ctx, func(q *store.Q) error {
-		var wsID string
-		if err := q.Get(ctx, &wsID, `SELECT workspace_id FROM projects WHERE id = ?`, j.ProjectID); store.NotFound(err) {
-			return nil
-		} else if err != nil {
-			return err
-		}
-		if err := q.Share(ctx, "workspaces", wsID); err != nil {
-			return err
-		}
-		if err := q.Lock(ctx, "issues", *j.IssueID); err != nil {
-			return err
-		}
-		var already bool
-		if err := q.Get(ctx, &already, `SELECT EXISTS (SELECT 1 FROM events WHERE issue_id = ? AND kind = 'agent.unpushed_after_merge' AND new_value = ?)`,
-			*j.IssueID, j.ID); err != nil || already {
-			return err
-		}
-		merged, closed, err := branchPRState(ctx, q, deref(j.RepoID), *j.IssueID, j.Branch)
-		if err != nil {
-			return err
-		}
-		if !merged && !(afterMerge && !closed) {
-			return nil
-		}
-		is, err = loadIssue(ctx, q, *j.IssueID)
-		if store.NotFound(err) || (err == nil && is.DeletedAt != nil) {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		if err := q.Get(ctx, &proj, `SELECT * FROM projects WHERE id = ?`, is.ProjectID); store.NotFound(err) || (err == nil && proj.ArchivedAt != nil) {
-			return nil
-		} else if err != nil {
-			return err
-		}
-		isKey = issueKey(proj.Key, is.Number)
-		word := "commit"
-		if commits != 1 {
-			word = "commits"
-		}
-		summary := fmt.Sprintf("%d %s: %s", commits, word, strings.Join(files, ", "))
-		if more > 0 {
-			summary += fmt.Sprintf(" (+%d more)", more)
-		}
-		summary = cutRunes(summary, 300)
-		ev, err = insertEvent(ctx, q, systemActor, issueEvent(proj, is.ID, "agent.unpushed_after_merge").changed("", &summary, &j.ID))
-		if err != nil {
-			return err
-		}
-		if err := s.collect(ctx, q, systemActor, ev); err != nil {
-			return err
-		}
-		audience, err := s.readers(ctx, q, ev)
-		if err != nil {
-			return err
-		}
-		s.publish(q, ev.message(), audience)
-		claimed = true
-		return nil
-	}); err != nil || !claimed {
-		return err
-	}
-
-	return s.DB.Tx(ctx, func(q *store.Q) error {
-		if err := q.Share(ctx, "workspaces", proj.WorkspaceID); err != nil {
-			return err
-		}
-		if err := q.Share(ctx, "projects", proj.ID); err != nil {
-			return err
-		}
-		if leader, lErr := directParentTeamAgent(ctx, q, proj.ID, deref(j.AgentID)); lErr == nil && leader != "" {
-			if setup, _, ok, eErr := leaderEligibleForSetup(ctx, q, proj, leader); eErr == nil && ok {
-				body := formatUnpushedAfterMergeMessage(isKey, commits, files, more)
-				meta := talkInputMeta{IssueID: is.ID, IssueKey: isKey, Reason: "unpushed_after_merge"}
-				if _, woken, wErr := s.wakeTeamLeader(ctx, q, proj, leader, setup, jobReasonLeadStuck, body, meta, s.clock().UnixMilli()); wErr == nil && woken {
-					return nil
+	errProjectMoved := errors.New("issue project changed")
+	for range 2 {
+		err := s.DB.Tx(ctx, func(q *store.Q) error {
+			var ref struct {
+				WorkspaceID string `db:"workspace_id"`
+				ProjectID   string `db:"project_id"`
+			}
+			if err := q.Get(ctx, &ref, `SELECT p.workspace_id, i.project_id FROM issues i JOIN projects p ON p.id = i.project_id WHERE i.id = ?`, *j.IssueID); store.NotFound(err) {
+				return nil
+			} else if err != nil {
+				return err
+			}
+			// Lock workspaces -> projects (never issues ahead of wakeTeamLeader) to keep global lock order.
+			if err := q.Share(ctx, "workspaces", ref.WorkspaceID); err != nil {
+				return err
+			}
+			if err := q.Lock(ctx, "projects", ref.ProjectID); err != nil {
+				return err
+			}
+			is, err := loadIssue(ctx, q, *j.IssueID)
+			if store.NotFound(err) || (err == nil && is.DeletedAt != nil) {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			if is.ProjectID != ref.ProjectID {
+				return errProjectMoved
+			}
+			var proj Project
+			if err := q.Get(ctx, &proj, `SELECT * FROM projects WHERE id = ?`, is.ProjectID); store.NotFound(err) || (err == nil && proj.ArchivedAt != nil) {
+				return nil
+			} else if err != nil {
+				return err
+			}
+			var already bool
+			if err := q.Get(ctx, &already, `SELECT EXISTS (SELECT 1 FROM events WHERE issue_id = ? AND kind = 'agent.unpushed_after_merge' AND new_value = ?)`,
+				*j.IssueID, j.ID); err != nil || already {
+				return err
+			}
+			merged, closed, err := branchPRState(ctx, q, deref(j.RepoID), *j.IssueID, j.Branch)
+			if err != nil {
+				return err
+			}
+			if !merged && !(afterMerge && !closed) {
+				return nil
+			}
+			isKey := issueKey(proj.Key, is.Number)
+			word := "commit"
+			if commits != 1 {
+				word = "commits"
+			}
+			summary := fmt.Sprintf("%d %s: %s", commits, word, strings.Join(files, ", "))
+			if more > 0 {
+				summary += fmt.Sprintf(" (+%d more)", more)
+			}
+			summary = cutRunes(summary, 300)
+			ev, err := insertEvent(ctx, q, systemActor, issueEvent(proj, is.ID, "agent.unpushed_after_merge").changed("", &summary, &j.ID))
+			if err != nil {
+				return err
+			}
+			if err := s.collect(ctx, q, systemActor, ev); err != nil {
+				return err
+			}
+			audience, err := s.readers(ctx, q, ev)
+			if err != nil {
+				return err
+			}
+			s.publish(q, ev.message(), audience)
+			if beforeDeliver != nil {
+				if err := beforeDeliver(q); err != nil {
+					return err
 				}
 			}
+			if agentID := deref(j.AgentID); agentID != "" {
+				leader, err := directParentTeamAgent(ctx, q, proj.ID, agentID)
+				if err != nil {
+					return err
+				}
+				if leader != "" {
+					setup, _, ok, err := leaderEligibleForSetup(ctx, q, proj, leader)
+					if err != nil {
+						return err
+					}
+					if ok {
+						body := formatUnpushedAfterMergeMessage(isKey, commits, files, more)
+						meta := talkInputMeta{IssueID: is.ID, IssueKey: isKey, Reason: "unpushed_after_merge"}
+						_, woken, err := s.wakeTeamLeader(ctx, q, proj, leader, setup, jobReasonLeadStuck, body, meta, s.clock().UnixMilli())
+						if err != nil {
+							return err
+						}
+						if woken {
+							return nil
+						}
+					}
+				}
+			}
+			users, err := responsibleFor(ctx, q, is.ID, audience)
+			if err != nil {
+				return err
+			}
+			return s.addNotifications(ctx, q, ev, "assigned", users)
+		})
+		if errors.Is(err, errProjectMoved) {
+			continue
 		}
-		audience, err := s.readers(ctx, q, ev)
-		if err != nil {
-			return err
-		}
-		users, err := responsibleFor(ctx, q, is.ID, audience)
-		if err != nil {
-			return err
-		}
-		return s.addNotifications(ctx, q, ev, "assigned", users)
-	})
+		return err
+	}
+	return errProjectMoved
 }
 
 // RunnerPullRequest opens or finds the open pull request for a job's branch and

@@ -215,10 +215,11 @@ func TestDiffAgainstDefaultFor(t *testing.T) {
 	runPlainGit(t, seed, "push", bare, "HEAD:refs/heads/main")
 	mainBase := strings.TrimSpace(runPlainGit(t, seed, "rev-parse", "HEAD"))
 
-	// Create branch commit C1 and push it.
+	// Create branch commit C1 adding secret.go and a line in first.go, then push it.
 	runPlainGit(t, seed, "checkout", "-b", branch)
-	writeFile("first.go", "package p\nvar first = 1\n")
-	runPlainGit(t, seed, "add", "first.go")
+	writeFile("first.go", "package p\nvar first = 1\nvar addedByPR = 1\n")
+	writeFile("secret.go", "package p\nvar secret = true\n")
+	runPlainGit(t, seed, "add", "first.go", "secret.go")
 	runPlainGit(t, seed, "commit", "-m", "first change")
 	runPlainGit(t, seed, "push", bare, "HEAD:refs/heads/"+branch)
 	c1 := strings.TrimSpace(runPlainGit(t, seed, "rev-parse", "HEAD"))
@@ -232,10 +233,11 @@ func TestDiffAgainstDefaultFor(t *testing.T) {
 		t.Fatalf("Prepare failed: %v", err)
 	}
 
-	// Squash-merge C1 into main as a new commit ID, then advance main on other.go and first.go.
+	// Squash-merge C1 into main as a new commit ID, then advance main on other.go.
 	runPlainGit(t, seed, "checkout", "main")
-	writeFile("first.go", "package p\nvar first = 1\n")
-	runPlainGit(t, seed, "add", "first.go")
+	writeFile("first.go", "package p\nvar first = 1\nvar addedByPR = 1\n")
+	writeFile("secret.go", "package p\nvar secret = true\n")
+	runPlainGit(t, seed, "add", "first.go", "secret.go")
 	runPlainGit(t, seed, "commit", "-m", "squash first change")
 	writeFile("other.go", "package p\nvar other = 9\n")
 	runPlainGit(t, seed, "add", "other.go")
@@ -323,5 +325,25 @@ func TestDiffAgainstDefaultFor(t *testing.T) {
 	files, more, err = m.DiffAgainstDefaultFor(ctx, "acme/postmerge", issueID, "KUR-291", branch, "main", mainBase, c1, nil)
 	if err != nil || len(files) != MaxUnpushedFiles || more != 2 {
 		t.Fatalf("expected 10 files and more=2, got len=%d more=%d files=%v err=%v", len(files), more, files, err)
+	}
+
+	// 6. After a squash merge, deleting a file or removing a line that C1 added must be reported.
+	// Reset local worktree back to C1 first (commit a clean undo of extra.go + f01..f11).
+	for i := 1; i <= 11; i++ {
+		if err := os.Remove(filepath.Join(prep.WorktreeDir, fmt.Sprintf("f%02d.go", i))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Remove(filepath.Join(prep.WorktreeDir, "extra.go")); err != nil {
+		t.Fatal(err)
+	}
+	// Delete secret.go (added by C1 and squash-merged into main) and remove addedByPR line from first.go.
+	if err := os.Remove(filepath.Join(prep.WorktreeDir, "secret.go")); err != nil {
+		t.Fatal(err)
+	}
+	commitLocal("first.go", "package p\nvar first = 1\n", "remove secret.go and line added in C1")
+	files, more, err = m.DiffAgainstDefaultFor(ctx, "acme/postmerge", issueID, "KUR-291", branch, "main", mainBase, c1, nil)
+	if err != nil || more != 0 || !slices.Equal(files, []string{"first.go", "secret.go"}) {
+		t.Fatalf("expected [first.go secret.go] after squash-merge removals, got files=%v more=%d err=%v", files, more, err)
 	}
 }

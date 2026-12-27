@@ -24,7 +24,7 @@ number rises with every release, also for new features, and after 9 the middle o
 
 ### Fixed
 
-- When a job finishes commits after its pull request was merged (or its remote branch was removed) and they still change files against the default branch, Kura notifies the agent above (or the person who receives failed jobs) once with the issue, commit count, and up to 10 files instead of leaving the work only on the runner. Automated merging and `merge_pull_request` also wait while an author job is running or queued on that pull request, and Kura refuses pushes to an already-merged branch.
+- When a job finishes commits after its pull request was merged (or its remote branch was removed) and they still change files against the default branch, Kura notifies the agent above (or the person who receives failed jobs, inbox-only) once with the issue, commit count, and up to 10 files instead of leaving the work only on the runner. Automated merging and `merge_pull_request` also wait while an author job is running, waiting, or queued on that pull request, new jobs switch to the next branch after a merge even before branch deletion, and Kura refuses pushes to an already-merged branch.
 - `open_paths` now finds open jobs and pull requests below a folder (with or without a trailing slash, ignoring leading `./` or `/`), matches `%`, `_`, `\`, and ASCII case literally on both databases, and reports paths that cannot match in `unmatched` instead of returning everything or looking empty.
 - **Work not pushed** on the page of a runner no longer lists every finished issue with "invalid branch metadata": the runner checked the name of the
   branch without the ID of its issue. Entries from before are checked again, and only what was really not pushed stays.

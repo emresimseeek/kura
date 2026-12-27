@@ -1344,7 +1344,7 @@ func (j *runningJob) runOneSession(specPtr *program.Spec, shellNotice string, pr
 			}
 		}
 		req := EndRequest{Attempt: j.job.Attempt, Outcome: OutcomeStopped, Detail: detail, Usage: mergeUsage(*prevUsage, res.Usage), BrainTurn: brainTurn}
-		j.fillEndCodeStats(&req)
+		j.fillEndCodeStats(&req, false)
 		return req, true, false
 	}
 	if reason == stopOldAttempt {
@@ -1362,7 +1362,7 @@ func (j *runningJob) runOneSession(specPtr *program.Spec, shellNotice string, pr
 			}
 		}
 		req := EndRequest{Attempt: j.job.Attempt, Outcome: OutcomeTime, Detail: "time limit reached", Usage: mergeUsage(*prevUsage, res.Usage), BrainTurn: brainTurn}
-		j.fillEndCodeStats(&req)
+		j.fillEndCodeStats(&req, true)
 		return req, false, false
 	}
 	if reason == stopMove {
@@ -1390,7 +1390,7 @@ func (j *runningJob) runOneSession(specPtr *program.Spec, shellNotice string, pr
 			detail = "stopped"
 		}
 		req := EndRequest{Attempt: j.job.Attempt, Outcome: OutcomeStopped, Detail: detail, Usage: mergeUsage(*prevUsage, res.Usage), BrainTurn: brainTurn}
-		j.fillEndCodeStats(&req)
+		j.fillEndCodeStats(&req, true)
 		return req, false, false
 	}
 
@@ -1496,11 +1496,11 @@ func (j *runningJob) runOneSession(specPtr *program.Spec, shellNotice string, pr
 		SessionFull:  res.SessionFull,
 		BrainTurn:    brainTurn,
 	}
-	j.fillEndCodeStats(&req)
+	j.fillEndCodeStats(&req, false)
 	return req, false, false
 }
 
-func (j *runningJob) fillEndCodeStats(req *EndRequest) {
+func (j *runningJob) fillEndCodeStats(req *EndRequest, refreshDefault bool) {
 	if j.job.Repo == nil || j.isReadOnly() {
 		return
 	}
@@ -1532,6 +1532,9 @@ func (j *runningJob) fillEndCodeStats(req *EndRequest) {
 			branchGone := j.branchGone
 			mergedBranch := j.mergedBranch
 			j.stateMu.Unlock()
+			if !branchGone && !mergedBranch && refreshDefault {
+				j.fetchDefaultAfterMerge()
+			}
 			if files, more, diffErr := j.runner.repo.DiffAgainstDefaultFor(ctx, j.job.Repo.Name, j.job.Issue.ID, j.job.Issue.Key, j.job.Repo.Branch, j.job.Repo.DefaultBranch, baseOID, remoteOID, j.job.Issue.FormerKeys); diffErr == nil && len(files) > 0 {
 				req.UnpushedFiles = files
 				req.UnpushedFilesMore = more

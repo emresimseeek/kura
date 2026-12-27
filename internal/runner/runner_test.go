@@ -120,16 +120,16 @@ func (s *fakeSession) Wait() program.Result {
 }
 
 type fakeServer struct {
-	srv         *httptest.Server
-	token       string
-	mu          sync.Mutex
-	polls       []PollRequest
-	ending      atomic.Bool
-	pollHook    func(w http.ResponseWriter, r *http.Request, req PollRequest) bool
-	steps       []StepsRequest
-	sessions    []SessionRequest
-	acks        []InputsAckRequest
-	ends        []EndRequest
+	srv           *httptest.Server
+	token         string
+	mu            sync.Mutex
+	polls         []PollRequest
+	ending        atomic.Bool
+	pollHook      func(w http.ResponseWriter, r *http.Request, req PollRequest) bool
+	steps         []StepsRequest
+	sessions      []SessionRequest
+	acks          []InputsAckRequest
+	ends          []EndRequest
 	gitReqs       []GitTokenRequest
 	prs           []PullRequestRequest
 	stepsStatus   int

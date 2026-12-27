@@ -544,8 +544,8 @@ export const details: Record<string, string> = {
   "At most 10 unpushed files may be listed": "Push edilmemiş en fazla 10 dosya listelenebilir",
   "unpushed_files_more must be between 0 and 10,000":
     "unpushed_files_more değeri 0 ile 10.000 arasında olmalı",
-  "Author job {x} ({y}) is still open for this pull request; stop it to merge":
-    "Author job {x} ({y}) bu pull request için hâlâ açık; merge etmek için durdur",
+  "Author job ({x}) is still open on {y} for this pull request; wait for it, or stop it with stop_agent_job":
+    "Author job ({x}), {y} üzerinde bu pull request için hâlâ açık; bekle ya da stop_agent_job ile durdur",
   "Waiting: the runner needs Kura 2.2 or newer for this job, update it":
     "Bekliyor: runner bu job için Kura 2.2 veya üzeri gerektiriyor, güncelleyin",
   "The agent may not change this pull request now": "Agent şu anda bu pull request'i değiştiremez",

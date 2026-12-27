@@ -221,9 +221,10 @@ func (m *Manager) ChangedPathsFor(ctx context.Context, repoName, issueID, issueK
 
 // DiffAgainstDefaultFor returns up to MaxUnpushedFiles sorted paths (plus the count
 // omitted) where unpushed work on refs/heads/<branch> changes file content compared to
-// refs/remotes/origin/<defaultBranch>. It uses git merge-tree --write-tree (Git 2.38+)
-// so squash or rebase merges and unrelated commits on the default branch do not report
-// false differences.
+// refs/remotes/origin/<defaultBranch>. It uses git merge-tree --write-tree (Git 2.40+
+// with --merge-base when unpushedBase is known) so squash or rebase merges, removals
+// of PR-added files or lines, and unrelated commits on the default branch are reported
+// accurately.
 func (m *Manager) DiffAgainstDefaultFor(ctx context.Context, repoName, issueID, issueKey, branch, defaultBranch, baseOID, remoteOID string, formerKeys []string) ([]string, int, error) {
 	if err := ValidateJobBranchFor(branch, issueID, issueKey, defaultBranch, formerKeys); err != nil {
 		return nil, 0, err
@@ -284,8 +285,12 @@ func (m *Manager) DiffAgainstDefaultFor(ctx context.Context, repoName, issueID, 
 		return nil, 0, nil
 	}
 
-	raw, errStr, code, err := m.gitRunBytes(ctx, gitOpts{gitDir: repoPath, emptyHome: m.emptyHome},
-		"merge-tree", "--write-tree", "--name-only", "-z", "--", defOID, headOID)
+	mergeArgs := []string{"merge-tree", "--write-tree", "--name-only", "-z"}
+	if unpushedBase != "" {
+		mergeArgs = append(mergeArgs, "--merge-base="+unpushedBase)
+	}
+	mergeArgs = append(mergeArgs, "--", defOID, headOID)
+	raw, errStr, code, err := m.gitRunBytes(ctx, gitOpts{gitDir: repoPath, emptyHome: m.emptyHome}, mergeArgs...)
 	if code != 0 && code != 1 {
 		return nil, 0, fmt.Errorf("git merge-tree: %w: %s", err, strings.TrimSpace(errStr))
 	}

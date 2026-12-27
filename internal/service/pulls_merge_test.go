@@ -1,6 +1,7 @@
 package service
 
 import (
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -375,21 +376,38 @@ func TestPostMergeUnpushedNotificationAndMergeHold(t *testing.T) {
 		leadActor := actorForJob(t, e, lead.AgentID, leadTalk.ID)
 		_, runMergeErr := e.MergeIssuePullRequest(ctx, leadActor, isHold.ID)
 		e.refused(runMergeErr, "wrong_state")
-		for _, want := range []string{wJob.ID, jobRunning, "stop it to merge"} {
+		for _, want := range []string{jobRunning, isHold.Key, "stop_agent_job"} {
 			if !strings.Contains(runMergeErr.Error(), want) {
 				t.Fatalf("expected running-job refusal to contain %q, got %q", want, runMergeErr.Error())
 			}
 		}
 
-		// Queued author job without handed_at (e.g. waiting on a blocker, limit, or quiet hours) also holds back both merge paths.
+		// Waiting author job (e.g. secret guard wait_cause leak) also holds back both merge paths.
 		e.ok(e.RunnerEnd(ctx, ra, wJob.ID, RunnerEndInput{Attempt: wJob.Attempt, Outcome: "done"}))
-		queuedJobID := storeID()
-		e.sql(`INSERT INTO agent_jobs (id, agent_id, issue_id, project_id, runner_id, program, reason, state, attempt, detail, repo_id, branch, pr_number, head_sha, handed_at, created_at)
-			SELECT ?, agent_id, issue_id, project_id, runner_id, program, 'ci', 'queued', 0, 'Waiting for a blocker', repo_id, branch, pr_number, head_sha, NULL, ? FROM agent_jobs WHERE id = ?`,
-			queuedJobID, fake.Now().UnixMilli(), wJob.ID)
+		waitingJobID := storeID()
+		e.sql(`INSERT INTO agent_jobs (id, agent_id, issue_id, project_id, runner_id, program, reason, state, wait_cause, attempt, detail, repo_id, branch, pr_number, head_sha, handed_at, created_at)
+			SELECT ?, agent_id, issue_id, project_id, runner_id, program, 'ci', 'waiting', 'leak', 1, 'Secret guard blocked commit', repo_id, branch, pr_number, head_sha, NULL, ? FROM agent_jobs WHERE id = ?`,
+			waitingJobID, fake.Now().UnixMilli(), wJob.ID)
+		_, waitMergeErr := e.MergeIssuePullRequest(ctx, leadActor, isHold.ID)
+		e.refused(waitMergeErr, "wrong_state")
+		for _, want := range []string{jobWaiting, isHold.Key, "stop_agent_job"} {
+			if !strings.Contains(waitMergeErr.Error(), want) {
+				t.Fatalf("expected waiting-job refusal to contain %q, got %q", want, waitMergeErr.Error())
+			}
+		}
+		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{AgentsMerge: ptr(mergeAuto)}))(t)
+		e.sql(`UPDATE git_repos SET next_read_at = 0`)
+		e.ok(e.ReadGitRepos(ctx))
+		if repo.MergedMethod(pr.Number) != "" {
+			t.Fatal("auto-merge must wait while author job is waiting")
+		}
+		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{AgentsMerge: ptr(mergeTopAgent)}))(t)
+
+		// Queued author job without handed_at (e.g. waiting on a blocker, limit, or quiet hours) also holds back both merge paths.
+		e.sql(`UPDATE agent_jobs SET state = 'queued', wait_cause = '', attempt = 0, detail = 'Waiting for a blocker' WHERE id = ?`, waitingJobID)
 		_, queuedMergeErr := e.MergeIssuePullRequest(ctx, leadActor, isHold.ID)
 		e.refused(queuedMergeErr, "wrong_state")
-		for _, want := range []string{queuedJobID, jobQueued, "stop it to merge"} {
+		for _, want := range []string{jobQueued, isHold.Key, "stop_agent_job"} {
 			if !strings.Contains(queuedMergeErr.Error(), want) {
 				t.Fatalf("expected queued-job refusal to contain %q, got %q", want, queuedMergeErr.Error())
 			}
@@ -400,20 +418,60 @@ func TestPostMergeUnpushedNotificationAndMergeHold(t *testing.T) {
 		if repo.MergedMethod(pr.Number) != "" {
 			t.Fatal("auto-merge must wait while author job is queued without handed_at")
 		}
-		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{AgentsMerge: ptr(mergeTopAgent)}))(t)
 
-		// Stopping the queued author job frees the merge even while another agent has a review job open.
-		e.sql(`UPDATE agent_jobs SET state = 'stopped' WHERE id = ?`, queuedJobID)
+		// Calling StopAgent (stop_agent_job) as the lead stops the queued author job and sets agent_state='stopped'.
+		// Auto-merge must stay blocked while stopped, while the lead's merge_pull_request succeeds (even with a review job open).
+		must(e.StopAgent(ctx, leadActor, isHold.Key))(t)
+		e.sql(`UPDATE git_repos SET next_read_at = 0`)
+		e.ok(e.ReadGitRepos(ctx))
+		if repo.MergedMethod(pr.Number) != "" {
+			t.Fatal("auto-merge must remain blocked when issue is stopped")
+		}
+		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{AgentsMerge: ptr(mergeTopAgent)}))(t)
 		revJobID := storeID()
 		e.sql(`INSERT INTO agent_jobs (id, agent_id, issue_id, project_id, runner_id, program, reason, state, attempt, detail, repo_id, branch, pr_number, head_sha, handed_at, created_at)
 			SELECT ?, ?, issue_id, project_id, runner_id, program, 'review', 'running', 1, '', repo_id, branch, pr_number, head_sha, ?, ? FROM agent_jobs WHERE id = ?`,
 			revJobID, lead.AgentID, fake.Now().UnixMilli(), fake.Now().UnixMilli(), wJob.ID)
 		must(e.MergeIssuePullRequest(ctx, leadActor, isHold.ID))(t)
 		e.sql(`UPDATE agent_jobs SET state = 'done' WHERE id = ?`, revJobID)
-		e.ok(e.RunnerEnd(ctx, ra, leadTalk.ID, RunnerEndInput{Attempt: leadTalk.Attempt, Outcome: "done"}))
 		if repo.MergedMethod(pr.Number) == "" {
-			t.Fatal("expected merge_pull_request to succeed once author job stopped (even with review job open)")
+			t.Fatal("expected merge_pull_request to succeed once lead stopped author job (even with review job open)")
 		}
+
+		// A stop by a person still blocks merge_pull_request.
+		isPersonStop := e.issue("Person stopped PR", IssueInput{AssigneeID: &worker.AgentID, StatusID: &reviewStatus})
+		psPoll := must(e.PollRunner(ctx, ra, RunnerPollInput{
+			Instance: "inst-1", Version: "2.2.0", Platform: "linux/amd64",
+			Programs: map[string]RunnerProgram{"codex": {Version: "1.0", SignedIn: true}},
+			Free:     1,
+			Running:  []RunnerRunningRef{{Job: leadTalk.ID, Attempt: leadTalk.Attempt}},
+		}))(t)
+		if len(psPoll.Jobs) != 1 || psPoll.Jobs[0].Repo == nil {
+			t.Fatalf("expected 1 worker job with repo for isPersonStop, got %+v", psPoll.Jobs)
+		}
+		psJob := psPoll.Jobs[0]
+		must(e.PollRunner(ctx, ra, RunnerPollInput{
+			Instance: "inst-1", Version: "2.2.0", Platform: "linux/amd64", Free: 0,
+			Running: []RunnerRunningRef{{Job: leadTalk.ID, Attempt: leadTalk.Attempt}, {Job: psJob.ID, Attempt: psJob.Attempt}},
+		}))(t)
+		repo.Branch(psJob.Repo.Branch, "main")
+		hPS := repo.CommitWithFiles(psJob.Repo.Branch, "worker", "PS", github.CommitFile{
+			SHA: "hps", Filename: "ps.go", Status: "added", Additions: 1, Changes: 1, Patch: "@@ -0,0 +1 @@\n+package p",
+		})
+		psPR := must(e.RunnerPullRequest(ctx, ra, psJob.ID, RunnerPullRequestInput{
+			Attempt: psJob.Attempt, Branch: psJob.Repo.Branch, Head: hPS, Title: "Person stopped", Body: "Done",
+		}))(t)
+		repo.EditPull(psPR.Number, "Person stopped", "Done", false)
+		e.ok(e.RunnerEnd(ctx, ra, psJob.ID, RunnerEndInput{Attempt: psJob.Attempt, Outcome: "done"}))
+		must(e.ReviewIssue(ctx, e.owner, isPersonStop.ID, ReviewInput{Verdict: "ok"}))(t)
+		passAutoMergeCI(t, e, repo, hPS)
+		must(e.StopAgent(ctx, e.owner, isPersonStop.Key))(t)
+		_, psMergeErr := e.MergeIssuePullRequest(ctx, leadActor, isPersonStop.ID)
+		e.refused(psMergeErr, "wrong_state")
+		if !strings.Contains(psMergeErr.Error(), "stopped or waiting for approval") {
+			t.Fatalf("expected person-stop refusal, got %q", psMergeErr.Error())
+		}
+		e.ok(e.RunnerEnd(ctx, ra, leadTalk.ID, RunnerEndInput{Attempt: leadTalk.Attempt, Outcome: "done"}))
 
 		// Move issue to Done via git read, then verify push/PR calls for the merged branch are refused.
 		e.sql(`UPDATE git_repos SET next_read_at = 0`)
@@ -424,17 +482,29 @@ func TestPostMergeUnpushedNotificationAndMergeHold(t *testing.T) {
 		e.sql(`INSERT INTO agent_jobs (id, agent_id, issue_id, project_id, runner_id, program, reason, state, attempt, detail, repo_id, branch, pr_number, head_sha, handed_at, created_at)
 			SELECT ?, agent_id, issue_id, project_id, runner_id, program, 'ci', 'running', 1, '', repo_id, branch, pr_number, head_sha, ?, ? FROM agent_jobs WHERE id = ?`,
 			corrJobID, fake.Now().UnixMilli(), fake.Now().UnixMilli(), wJob.ID)
-		var corrRunnerID string
-		e.ok(e.DB.Q().Get(ctx, &corrRunnerID, `SELECT runner_id FROM agent_jobs WHERE id = ?`, corrJobID))
-		_ = corrRunnerID
 		e.refused(skip(e.RunnerGitToken(ctx, ra, corrJobID, RunnerGitTokenInput{Attempt: 1, For: "push"})), codeBranchMerged)
 		e.refused(skip(e.RunnerPullRequest(ctx, ra, corrJobID, RunnerPullRequestInput{
 			Attempt: 1, Branch: wJob.Repo.Branch, Head: h1, Title: "Retry", Body: "Body",
 		})), codeBranchMerged)
 
-		// 2. Issue resolved (Done) and job canceled: late RunnerEnd with unpushed diff wakes parent agent ONCE.
+		// 2. Issue resolved (Done) and job canceled: read token stays allowed to refresh origin/<default>,
+		// push token is refused, failed first delivery rolls back the event, and retry wakes parent agent ONCE.
 		e.sql(`UPDATE issues SET status_id = ?, resolved_at = ? WHERE id = ?`, doneStatus, fake.Now().UnixMilli(), isHold.ID)
-		e.sql(`UPDATE agent_jobs SET state = 'canceled' WHERE id = ?`, corrJobID)
+		e.sql(`UPDATE agent_jobs SET state = 'canceled', detail = 'The issue was resolved' WHERE id = ?`, corrJobID)
+		if tok := must(e.RunnerGitToken(ctx, ra, corrJobID, RunnerGitTokenInput{Attempt: 1, For: "read"}))(t); tok.Token == "" {
+			t.Fatal("expected read token for job canceled after issue resolved")
+		}
+		e.refused(skip(e.RunnerGitToken(ctx, ra, corrJobID, RunnerGitTokenInput{Attempt: 1, For: "push"})), codeStopped)
+		var corrJob AgentJob
+		e.ok(e.DB.Q().Get(ctx, &corrJob, jobSelect+`WHERE j.id = ?`, corrJobID))
+		if err := e.notifyUnpushedAfterMergeWith(ctx, corrJob, 2, []string{"a.go", "b.go"}, 3, true, func(*store.Q) error {
+			return errors.New("delivery boom")
+		}); err == nil {
+			t.Fatal("expected injected delivery error")
+		}
+		if n := e.count(`SELECT COUNT(*) FROM events WHERE issue_id = ? AND kind = 'agent.unpushed_after_merge'`, isHold.ID); n != 0 {
+			t.Fatalf("expected failed delivery to roll back event, got %d", n)
+		}
 		var unpushed int64 = 2
 		endReq := RunnerEndInput{
 			Attempt: 1, Outcome: "failed", Detail: "pull request for this branch was already merged",
@@ -482,8 +552,31 @@ func TestPostMergeUnpushedNotificationAndMergeHold(t *testing.T) {
 		}
 		e.ok(e.RunnerEnd(ctx, ra, leadWake.ID, RunnerEndInput{Attempt: leadWake.Attempt, Outcome: "done"}))
 
-		// 3. No parent agent above (solo agent): notifies responsibleFor person ONCE,
+		// Reopened issue whose merged branch was not deleted gets -2 and can push + open a PR.
+		e.sql(`UPDATE issues SET status_id = ?, resolved_at = NULL, agent_state = NULL WHERE id = ?`, reviewStatus, isHold.ID)
+		reopenJobID := storeID()
+		e.sql(`INSERT INTO agent_jobs (id, agent_id, issue_id, project_id, runner_id, program, reason, state, attempt, detail, created_at)
+			SELECT ?, agent_id, issue_id, project_id, runner_id, program, 'assigned', 'queued', 0, '', ? FROM agent_jobs WHERE id = ?`,
+			reopenJobID, fake.Now().UnixMilli(), wJob.ID)
+		reopenJob := handoffOneJob(t, e, ra, "inst-1")
+		if reopenJob.Repo == nil || reopenJob.Repo.Branch != wJob.Repo.Branch+"-2" || !reopenJob.Repo.ExpectNewBranch {
+			t.Fatalf("expected merged non-deleted branch to switch to %s-2 (ExpectNewBranch=true), got %+v", wJob.Repo.Branch, reopenJob.Repo)
+		}
+		repo.Branch(reopenJob.Repo.Branch, "main")
+		hReopen := repo.Commit(reopenJob.Repo.Branch, "worker", "Follow-up after merge")
+		if tok := must(e.RunnerGitToken(ctx, ra, reopenJob.ID, RunnerGitTokenInput{Attempt: reopenJob.Attempt, For: "push"}))(t); tok.Token == "" {
+			t.Fatal("expected push token to succeed on -2 branch")
+		}
+		must(e.RunnerPullRequest(ctx, ra, reopenJob.ID, RunnerPullRequestInput{
+			Attempt: reopenJob.Attempt, Branch: reopenJob.Repo.Branch, Head: hReopen, Title: "Follow-up", Body: "Body",
+		}))(t)
+		e.ok(e.RunnerEnd(ctx, ra, reopenJob.ID, RunnerEndInput{Attempt: reopenJob.Attempt, Outcome: "done"}))
+
+		// 3. No parent agent above (solo agent): notifies responsibleFor person ONCE with NO email,
 		// and does not emit agent.job_failed when branchGone happened before ReadGitRepos.
+		e.Cfg.SMTPURL = "smtp://127.0.0.1:1"
+		e.sql(`UPDATE users SET email_verified_at = 1 WHERE id = ?`, e.owner.UserID)
+		must(e.SetNotificationSettings(ctx, e.owner, NotificationSettingsInput{Email: ptr(true)}))(t)
 		var runnerID string
 		e.ok(e.DB.Q().Get(ctx, &runnerID, `SELECT runner_id FROM agent_jobs WHERE id = ?`, wJob.ID))
 		solo := e.runnerAgent(e.owner, "Solo")
@@ -507,6 +600,12 @@ func TestPostMergeUnpushedNotificationAndMergeHold(t *testing.T) {
 			isSolo.ID, e.owner.UserID); n != 1 {
 			t.Fatalf("expected 1 inbox notification for owner, got %d", n)
 		}
+		if n := e.count(`SELECT COUNT(*) FROM notifications n JOIN events ev ON ev.id = n.event_id WHERE ev.issue_id = ? AND ev.kind = 'agent.unpushed_after_merge' AND n.mail_waits = TRUE`, isSolo.ID); n != 0 {
+			t.Fatalf("expected agent.unpushed_after_merge to send no mail, got mail_waits=true count=%d", n)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM notification_mails WHERE user_id = ? AND subject_id = ?`, e.owner.UserID, isSolo.ID); n != 0 {
+			t.Fatalf("expected no notification_mails entry for agent.unpushed_after_merge, got %d", n)
+		}
 		if n := e.count(`SELECT COUNT(*) FROM events WHERE issue_id = ? AND kind = 'agent.job_failed'`, isSolo.ID); n != 0 {
 			t.Fatalf("expected no duplicate agent.job_failed on unpushed_after_merge, got %d", n)
 		}
@@ -520,7 +619,7 @@ func TestPostMergeUnpushedNotificationAndMergeHold(t *testing.T) {
 			Attempt: soloJob.Attempt, Outcome: "failed", UnpushedCommits: &one, UnpushedFiles: tooMany,
 		}), "invalid")
 
-		// 5. Closed-without-merge PR does not send agent.unpushed_after_merge.
+		// 5. Closed-without-merge PR does not send agent.unpushed_after_merge, and unrelated canceled jobs get no read token.
 		isClosed := e.issue("Closed PR", IssueInput{AssigneeID: &worker.AgentID})
 		cJob := handoffOneJob(t, e, ra, "inst-1")
 		repo.Branch(cJob.Repo.Branch, "main")
@@ -535,6 +634,8 @@ func TestPostMergeUnpushedNotificationAndMergeHold(t *testing.T) {
 		if n := e.count(`SELECT COUNT(*) FROM events WHERE issue_id = ? AND kind = 'agent.unpushed_after_merge'`, isClosed.ID); n != 0 {
 			t.Fatalf("expected no unpushed_after_merge event for closed-without-merge PR, got %d", n)
 		}
+		e.sql(`UPDATE agent_jobs SET state = 'canceled', detail = 'Access or setup changed' WHERE id = ?`, cJob.ID)
+		e.refused(skip(e.RunnerGitToken(ctx, ra, cJob.ID, RunnerGitTokenInput{Attempt: cJob.Attempt, For: "read"})), codeStopped)
 	})
 }
 

@@ -1685,17 +1685,19 @@ func TestPublicRepoNeutralBranchEndToEnd(t *testing.T) {
 				Mergeable:      &mergeable,
 				MergeableState: "clean",
 			}
-			ok, _, _, err := e.checkPullMergeConditions(ctx, e.DB.Q(), pRow, is1Row, repoID, "main", badPR, true, true, true, "")
+			ok, _, _, err := e.checkPullMergeConditions(ctx, e.DB.Q(), nil, pRow, is1Row, repoID, "main", badPR, true, true, true, "")
 			if err != nil || ok {
 				t.Fatalf("expected merge check to refuse branch %q (ok=%v err=%v)", badBranch, ok, err)
 			}
 		}
+		// End the author job before checking that an open PR on the neutral branch is mergeable.
+		e.ok(e.RunnerEnd(ctx, f.ra, rj1.ID, RunnerEndInput{Attempt: rj1.Attempt, Outcome: "done"}))
 		goodPR := github.PullDetail{
 			Pull:           github.Pull{Number: pr1.Number, State: github.Open, Branch: rj1.Repo.Branch, Base: "main", Head: head1},
 			Mergeable:      &mergeable,
 			MergeableState: "clean",
 		}
-		if ok, reason, _, err := e.checkPullMergeConditions(ctx, e.DB.Q(), pRow, is1Row, repoID, "main", goodPR, true, true, true, ""); err != nil || !ok {
+		if ok, reason, _, err := e.checkPullMergeConditions(ctx, e.DB.Q(), nil, pRow, is1Row, repoID, "main", goodPR, true, true, true, ""); err != nil || !ok {
 			t.Fatalf("expected merge check to accept neutral branch %q: ok=%v reason=%q err=%v", rj1.Repo.Branch, ok, reason, err)
 		}
 

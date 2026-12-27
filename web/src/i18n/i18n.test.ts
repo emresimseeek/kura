@@ -64,9 +64,11 @@ describe("details of the server", () => {
     );
     expect(
       translateDetail(
-        "Author job j-123 (queued) is still open for this pull request; stop it to merge",
+        "Author job (queued) is still open on KUR-12 for this pull request; wait for it, or stop it with stop_agent_job",
       ),
-    ).toBe("Author job j-123 (queued) bu pull request için hâlâ açık; merge etmek için durdur");
+    ).toBe(
+      "Author job (queued), KUR-12 üzerinde bu pull request için hâlâ açık; bekle ya da stop_agent_job ile durdur",
+    );
   });
 
   it("are translated when they give several reasons", () => {
