@@ -4838,18 +4838,27 @@ func (s *Service) RunnerEnd(ctx context.Context, ra RunnerActor, jobID string, i
 				detail = "Time limit reached"
 			}
 			branchMerged := false
+			keepReason := ""
 			if j.IssueID != nil && j.TalkID == nil && deref(j.RepoID) != "" && j.Branch != "" {
 				branchMerged, err = isBranchMerged(ctx, q, deref(j.RepoID), *j.IssueID, j.Branch)
 				if err != nil {
 					return err
 				}
+				if branchMerged {
+					keepReason, err = unreadNonPullInputReason(ctx, q, j.ID)
+					if err != nil {
+						return err
+					}
+				}
 			}
 			if branchMerged {
 				detail = firstNonEmpty(detail, pullMergedDetail)
 			}
-			detail, err = withWaitingInputsDetail(ctx, q, j.ID, detail)
-			if err != nil {
-				return err
+			if keepReason == "" {
+				detail, err = withWaitingInputsDetail(ctx, q, j.ID, detail)
+				if err != nil {
+					return err
+				}
 			}
 			nextState := jobFailed
 			if branchMerged {
@@ -4858,6 +4867,11 @@ func (s *Service) RunnerEnd(ctx context.Context, ra RunnerActor, jobID string, i
 			if err := q.Exec(ctx, `UPDATE agent_jobs SET state = ?, wait_cause = '', detail = ?, instance = '', handed_at = NULL, handed_seq = 0, ended_at = ? WHERE id = ?`,
 				nextState, detail, now, j.ID); err != nil {
 				return err
+			}
+			if branchMerged && keepReason != "" {
+				if err := s.followUpOrNoteWaiting(ctx, q, ra, j, detail, now, keepReason); err != nil {
+					return err
+				}
 			}
 			if closed, err := s.closeTalkWaitersForEndedJob(ctx, q, j.ID, now); err != nil {
 				return err
@@ -4883,13 +4897,35 @@ func (s *Service) RunnerEnd(ctx context.Context, ra RunnerActor, jobID string, i
 				}
 			}
 		case "stopped":
-			detail, err = withWaitingInputsDetail(ctx, q, j.ID, firstNonEmpty(detail, "Stopped"))
-			if err != nil {
-				return err
+			detail = firstNonEmpty(detail, "Stopped")
+			branchMerged := false
+			keepReason := ""
+			if j.IssueID != nil && j.TalkID == nil && deref(j.RepoID) != "" && j.Branch != "" {
+				branchMerged, err = isBranchMerged(ctx, q, deref(j.RepoID), *j.IssueID, j.Branch)
+				if err != nil {
+					return err
+				}
+				if branchMerged {
+					keepReason, err = unreadNonPullInputReason(ctx, q, j.ID)
+					if err != nil {
+						return err
+					}
+				}
+			}
+			if keepReason == "" {
+				detail, err = withWaitingInputsDetail(ctx, q, j.ID, detail)
+				if err != nil {
+					return err
+				}
 			}
 			if err := q.Exec(ctx, `UPDATE agent_jobs SET state = 'stopped', wait_cause = '', detail = ?, instance = '', handed_at = NULL, handed_seq = 0, ended_at = ? WHERE id = ?`,
 				detail, now, j.ID); err != nil {
 				return err
+			}
+			if branchMerged && keepReason != "" {
+				if err := s.followUpOrNoteWaiting(ctx, q, ra, j, detail, now, keepReason); err != nil {
+					return err
+				}
 			}
 			if closed, err := s.closeTalkWaitersForEndedJob(ctx, q, j.ID, now); err != nil {
 				return err
@@ -5003,65 +5039,82 @@ func (s *Service) notifyFailedJob(ctx context.Context, q *store.Q, j AgentJob, o
 // followUpJob turns undelivered inputs left on a completed job into the next queued job.
 // If no inputs wait but the issue still has an open blocker and remains assigned to this agent,
 // it queues a resume job waiting on the blocker so work resumes once the blocker is done.
+func (s *Service) followUpOrNoteWaiting(ctx context.Context, q *store.Q, ra RunnerActor, ended AgentJob, detail string, now int64, keepReason string) error {
+	followed, err := s.followUpJobWith(ctx, q, ra, ended, now, true, keepReason)
+	if err != nil || followed {
+		return err
+	}
+	withNote, err := withWaitingInputsDetail(ctx, q, ended.ID, detail)
+	if err != nil || withNote == detail {
+		return err
+	}
+	return q.Exec(ctx, `UPDATE agent_jobs SET detail = ? WHERE id = ?`, withNote, ended.ID)
+}
+
 func (s *Service) followUpJob(ctx context.Context, q *store.Q, ra RunnerActor, ended AgentJob, now int64) error {
+	_, err := s.followUpJobWith(ctx, q, ra, ended, now, false, "")
+	return err
+}
+
+func (s *Service) followUpJobWith(ctx context.Context, q *store.Q, ra RunnerActor, ended AgentJob, now int64, detachedFromMerged bool, forcedReason string) (bool, error) {
 	var inputs []struct {
 		ID   string `db:"id"`
 		Kind string `db:"kind"`
 	}
 	if err := q.Select(ctx, &inputs, `SELECT id, kind FROM agent_job_inputs WHERE job_id = ? AND delivered_at IS NULL ORDER BY id`, ended.ID); err != nil {
-		return err
+		return false, err
 	}
 	if ended.AgentID == nil {
-		return nil
+		return false, nil
 	}
 	// The job has ended; check access as non-active so resolved issues do not spawn follow-up jobs.
 	ended.State, ended.HandedAt = jobDone, nil
 	allowed, setup, is, p, _, err := s.jobAccessOK(ctx, q, ra.RunnerID, ra.UserID, ended)
 	if err != nil || !allowed {
-		return err
+		return false, err
 	}
 	if ended.IssueID != nil && ended.TalkID == nil && ended.Reason != jobReasonReview {
 		isCurrentAssignee := false
 		if is.AssigneeID != nil {
 			var err error
 			if isCurrentAssignee, err = sameAgent(ctx, q, *is.AssigneeID, *ended.AgentID); err != nil {
-				return err
+				return false, err
 			}
 		}
 		if !isCurrentAssignee {
 			lost, err := lostIssueByHandover(ctx, q, *ended.IssueID, *ended.AgentID, ended.ID)
 			if err != nil {
-				return err
+				return false, err
 			}
 			if lost {
-				return s.deliverUnreceivedInputsAfterHandover(ctx, q, p, is, []string{ended.ID})
+				return true, s.deliverUnreceivedInputsAfterHandover(ctx, q, p, is, []string{ended.ID})
 			}
 		}
 	}
 	if len(inputs) == 0 {
-		if ended.IssueID == nil || ended.TalkID != nil || is.AssigneeID == nil {
-			return nil
+		if detachedFromMerged || ended.IssueID == nil || ended.TalkID != nil || is.AssigneeID == nil {
+			return false, nil
 		}
 		same, err := sameAgent(ctx, q, *is.AssigneeID, *ended.AgentID)
 		if err != nil || !same {
-			return err
+			return false, err
 		}
 		nextID := store.NewID()
 		waitDetail, err := jobWaitReasonFor(ctx, q, nextID, *ended.IssueID, "", *ended.AgentID)
 		if err != nil || waitDetail != waitBlocker {
-			return err
+			return false, err
 		}
 		if err := q.Insert(ctx, "agent_jobs", "id, agent_id, issue_id, talk_id, project_id, runner_id, program, reason, state, attempt, detail, repo_id, branch, merge_default, created_at",
 			nextID, *ended.AgentID, ended.IssueID, nil, ended.ProjectID, setup.RunnerID, setup.Program, "resume", jobQueued, 0, waitDetail, ended.RepoID, ended.Branch, false, now); err != nil {
 			if store.Conflict(err) {
-				return nil
+				return false, nil
 			}
-			return err
+			return false, err
 		}
 		if err := s.setIssueJobState(ctx, q, *ended.IssueID, agentQueued, agentWorking); err != nil {
-			return err
+			return false, err
 		}
-		return s.publishJobTarget(ctx, q, nextID, ended.IssueID, nil, ended.ProjectID, "job.changed", nil)
+		return true, s.publishJobTarget(ctx, q, nextID, ended.IssueID, nil, ended.ProjectID, "job.changed", nil)
 	}
 	reason := inputs[0].Kind
 	mergeDefault := false
@@ -5081,12 +5134,22 @@ func (s *Service) followUpJob(ctx context.Context, q *store.Q, ra RunnerActor, e
 			break
 		}
 	}
+	nextBranch := ended.Branch
+	if detachedFromMerged {
+		nextBranch = ""
+		mergeDefault = false
+		if ended.Reason == jobReasonReview {
+			reason = jobReasonReview
+		} else if forcedReason != "" {
+			reason = forcedReason
+		}
+	}
 	nextID := store.NewID()
 	var waitDetail string
 	if ended.IssueID != nil {
 		waitDetail, err = jobWaitReasonFor(ctx, q, nextID, *ended.IssueID, "", *ended.AgentID)
 		if err != nil {
-			return err
+			return false, err
 		}
 	}
 	var restartedAt *int64
@@ -5096,18 +5159,18 @@ func (s *Service) followUpJob(ctx context.Context, q *store.Q, ra RunnerActor, e
 	var notBefore *int64
 	var readyNow bool
 	if err := q.Get(ctx, &readyNow, `SELECT EXISTS (SELECT 1 FROM agent_job_inputs WHERE job_id = ? AND delivered_at IS NULL AND (available_at IS NULL OR available_at <= ?))`, ended.ID, now); err != nil {
-		return err
+		return false, err
 	}
 	flushTalkAnswers := false
 	if !readyNow && ended.TalkID != nil {
 		pending, pErr := talkHasPendingWaitersOrNotices(ctx, q, *ended.TalkID)
 		if pErr != nil {
-			return pErr
+			return false, pErr
 		}
 		if !pending {
 			var hasOtherDelayed bool
 			if err := q.Get(ctx, &hasOtherDelayed, `SELECT EXISTS (SELECT 1 FROM agent_job_inputs WHERE job_id = ? AND delivered_at IS NULL AND available_at > ? AND COALESCE(group_key, '') <> ?)`, ended.ID, now, talkAnswerGroupKey); err != nil {
-				return err
+				return false, err
 			}
 			if !hasOtherDelayed {
 				flushTalkAnswers = true
@@ -5117,33 +5180,36 @@ func (s *Service) followUpJob(ctx context.Context, q *store.Q, ra RunnerActor, e
 	if !readyNow && !flushTalkAnswers {
 		_ = q.Get(ctx, &notBefore, `SELECT MIN(available_at) FROM agent_job_inputs WHERE job_id = ? AND delivered_at IS NULL AND available_at > ?`, ended.ID, now)
 	}
+	if detachedFromMerged && ended.Reason != jobReasonReview {
+		notBefore = nil
+	}
 	if err := q.Insert(ctx, "agent_jobs", "id, agent_id, issue_id, talk_id, project_id, runner_id, program, reason, state, attempt, detail, repo_id, branch, merge_default, not_before, created_at, restarted_at",
-		nextID, *ended.AgentID, ended.IssueID, ended.TalkID, ended.ProjectID, setup.RunnerID, setup.Program, reason, jobQueued, 0, waitDetail, ended.RepoID, ended.Branch, mergeDefault, notBefore, now, restartedAt); err != nil {
+		nextID, *ended.AgentID, ended.IssueID, ended.TalkID, ended.ProjectID, setup.RunnerID, setup.Program, reason, jobQueued, 0, waitDetail, ended.RepoID, nextBranch, mergeDefault, notBefore, now, restartedAt); err != nil {
 		if store.Conflict(err) {
-			return nil
+			return false, nil
 		}
-		return err
+		return false, err
 	}
 	if err := q.Exec(ctx, `UPDATE agent_job_inputs SET job_id = ? WHERE job_id = ? AND delivered_at IS NULL`, nextID, ended.ID); err != nil {
-		return err
+		return false, err
 	}
 	if flushTalkAnswers {
 		if err := q.Exec(ctx, `UPDATE agent_job_inputs SET available_at = NULL WHERE job_id = ? AND delivered_at IS NULL AND group_key = ?`, nextID, talkAnswerGroupKey); err != nil {
-			return err
+			return false, err
 		}
 	}
 	if ended.IssueID != nil {
 		if err := moveTalkWaiters(ctx, q, ended.ID, nextID); err != nil {
-			return err
+			return false, err
 		}
 		if err := s.setIssueJobState(ctx, q, *ended.IssueID, agentQueued, agentWorking); err != nil {
-			return err
+			return false, err
 		}
 	}
 	if waitDetail == "" {
 		s.wakeRunners(q, deref(setup.RunnerID))
 	}
-	return s.publishJobTarget(ctx, q, nextID, ended.IssueID, ended.TalkID, ended.ProjectID, "job.changed", nil)
+	return true, s.publishJobTarget(ctx, q, nextID, ended.IssueID, ended.TalkID, ended.ProjectID, "job.changed", nil)
 }
 
 func (s *Service) lockRunnerJob(ctx context.Context, q *store.Q, ra RunnerActor, jobID string, attempt *int64, allowEnded bool) (AgentJob, error) {
