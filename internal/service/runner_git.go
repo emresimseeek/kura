@@ -1571,15 +1571,16 @@ func (s *Service) RunnerPullRequest(ctx context.Context, ra RunnerActor, jobID s
 // CI and conflict evaluation
 
 type agentPullCandidate struct {
-	ChangeID     string `db:"change_id"`
-	Number       int64  `db:"number"`
-	Head         string `db:"head"`
-	Branch       string `db:"branch"`
-	Base         string `db:"base"`
-	IssueID      string `db:"issue_id"`
-	ProjectID    string `db:"project_id"`
-	AgentID      string `db:"agent_id"`
-	AgentsFollow string `db:"agents_follow"`
+	ChangeID      string `db:"change_id"`
+	Number        int64  `db:"number"`
+	Head          string `db:"head"`
+	Branch        string `db:"branch"`
+	Base          string `db:"base"`
+	IssueID       string `db:"issue_id"`
+	ProjectID     string `db:"project_id"`
+	AgentID       string `db:"agent_id"`
+	AgentsFollow  string `db:"agents_follow"`
+	LastAgentHead string `db:"last_agent_head"`
 }
 
 func isFailureConclusion(conclusion string) bool {
@@ -1590,24 +1591,136 @@ func isGreenConclusion(conclusion string) bool {
 	return oneOf(strings.ToLower(conclusion), "success", "neutral", "skipped")
 }
 
-// checkAgentPulls inspects open non-fork pull requests whose current head commit
-// was pushed by a runner job, waking the same agent in the same session on failed
-// CI or merge conflicts (within projects.agents_ci_attempts), and moving the issue
-// to review once when the stored rollup passes with no failing, pending, or
-// inconclusive check suites and no conflict.
+func lastAgentPushHead(ctx context.Context, q *store.Q, repoID string, prNumber int64, issueID, agentID string) (string, error) {
+	var head string
+	err := q.Get(ctx, &head, `SELECT ajp.head_sha FROM agent_job_pushes ajp
+		LEFT JOIN agent_jobs aj ON aj.id = ajp.job_id
+		LEFT JOIN agent_pulls ap ON ap.repo_id = ajp.repo_id AND ap.pr_number = ajp.pr_number
+		WHERE ajp.repo_id = ? AND ajp.pr_number = ? AND ajp.issue_id = ? AND ajp.agent_id = ?
+		ORDER BY ajp.created_at DESC,
+			CASE WHEN ajp.head_sha = COALESCE(ap.head_sha, '') THEN 0
+				WHEN ajp.job_id IS NOT NULL AND ajp.head_sha = COALESCE(aj.head_sha, '') THEN 1
+				WHEN ajp.job_id IS NULL THEN 2
+				ELSE 3 END,
+			ajp.head_sha DESC LIMIT 1`, repoID, prNumber, issueID, agentID)
+	return head, err
+}
+
+func hasOpenPullPush(ctx context.Context, q *store.Q, repoID string, prNumber int64, issueID, branch string) (bool, error) {
+	var openJob bool
+	if err := q.Get(ctx, &openJob, `SELECT EXISTS (
+		SELECT 1 FROM agent_jobs j
+		WHERE j.issue_id = ? AND j.talk_id IS NULL AND j.reason <> ?
+			AND (j.state = 'running' OR (j.state = 'queued' AND j.handed_at IS NOT NULL))
+			AND (
+				j.pr_number = ?
+				OR (j.branch <> '' AND j.branch = ?)
+				OR EXISTS (
+					SELECT 1 FROM agent_job_pushes ajp
+					WHERE ajp.issue_id = j.issue_id AND ajp.repo_id = ? AND ajp.pr_number = ? AND ajp.agent_id = j.agent_id
+				)
+			)
+	)`, issueID, jobReasonReview, prNumber, branch, repoID, prNumber); err != nil || openJob {
+		return openJob, err
+	}
+	var sentAction bool
+	err := q.Get(ctx, &sentAction, `SELECT EXISTS (
+		SELECT 1 FROM runner_git_actions
+		WHERE repo_id = ? AND pr_number = ? AND state = 'sent'
+	)`, repoID, prNumber)
+	return sentAction, err
+}
+
+func (s *Service) recordOutsidePullCommitOnce(ctx context.Context, v *gitVisit, c agentPullCandidate, pr github.PullDetail) error {
+	return s.DB.Tx(ctx, func(q *store.Q) error {
+		if err := q.Share(ctx, "workspaces", v.repo.WorkspaceID); err != nil {
+			return err
+		}
+		if err := q.Lock(ctx, "issues", c.IssueID); err != nil {
+			return err
+		}
+		var liveChange Change
+		if err := q.Get(ctx, &liveChange, `SELECT * FROM git_changes WHERE id = ?`, c.ChangeID); store.NotFound(err) {
+			return nil
+		} else if err != nil {
+			return err
+		}
+		if !oneOf(liveChange.State, github.Open, github.Draft) || liveChange.Fork || deref(liveChange.Head) != pr.Head {
+			return nil
+		}
+		var pushed bool
+		if err := q.Get(ctx, &pushed, `SELECT EXISTS (SELECT 1 FROM agent_job_pushes
+			WHERE repo_id = ? AND pr_number = ? AND head_sha = ?)`,
+			v.repo.ID, c.Number, pr.Head); err != nil || pushed {
+			return err
+		}
+		if openPush, err := hasOpenPullPush(ctx, q, v.repo.ID, c.Number, c.IssueID, firstNonEmpty(pr.Branch, c.Branch)); err != nil || openPush {
+			return err
+		}
+		is, err := loadIssue(ctx, q, c.IssueID)
+		if store.NotFound(err) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		var p Project
+		if err := q.Get(ctx, &p, `SELECT * FROM projects WHERE id = ?`, is.ProjectID); store.NotFound(err) {
+			return nil
+		} else if err != nil {
+			return err
+		}
+		if is.ResolvedAt != nil || is.ArchivedAt != nil || is.DeletedAt != nil || p.ArchivedAt != nil || !p.AgentsRun || p.AgentsRights == rightsLocal {
+			return nil
+		}
+		var already bool
+		if err := q.Get(ctx, &already, `SELECT EXISTS (SELECT 1 FROM events
+			WHERE issue_id = ? AND kind = 'issue.pull_outside_commit' AND field = 'head' AND old_value = ?)`,
+			is.ID, pr.Head); err != nil || already {
+			return err
+		}
+		msg := cutRunes(fmt.Sprintf("PR #%d has commit %s that was not pushed by Kura; review or revert it, or move the issue yourself to continue", c.Number, shortSHA(pr.Head)), 300)
+		return s.record(ctx, q, systemActor, issueEvent(p, is.ID, "issue.pull_outside_commit").changed("head", optional(pr.Head), optional(msg)))
+	})
+}
+
+// checkAgentPulls inspects open non-fork pull requests that have at least one
+// runner-pushed commit, treating outside clean merges of the base branch like
+// the agent's head for checks and review (without adding them to agent_job_pushes),
+// recording other outside heads once on the issue, waking the same agent in the
+// same session on failed CI or merge conflicts (within projects.agents_ci_attempts),
+// and moving the issue to review once when the stored rollup passes with no failing,
+// pending, or inconclusive check suites and no conflict.
 func (s *Service) checkAgentPulls(ctx context.Context, v *gitVisit) error {
 	if !v.client.HasBuilds() || v.repo.AccountID == nil {
 		return nil
 	}
 	var candidates []agentPullCandidate
 	if err := s.DB.Q().Select(ctx, &candidates, `SELECT gc.id AS change_id, gc.number, gc.head, gc.branch, gc.base,
-		ajp.issue_id, i.project_id, ajp.agent_id, p.agents_follow
+		last_push.issue_id, i.project_id, last_push.agent_id, p.agents_follow,
+		last_push.head_sha AS last_agent_head
 		FROM git_changes gc
-		JOIN agent_job_pushes ajp ON ajp.repo_id = gc.repo_id AND ajp.pr_number = gc.number AND ajp.head_sha = gc.head
-		JOIN issues i ON i.id = ajp.issue_id
+		LEFT JOIN agent_pulls ap ON ap.repo_id = gc.repo_id AND ap.pr_number = gc.number
+		JOIN agent_job_pushes last_push ON last_push.repo_id = gc.repo_id AND last_push.pr_number = gc.number
+			AND last_push.head_sha = COALESCE(
+				(SELECT ajp.head_sha FROM agent_job_pushes ajp
+					WHERE ajp.repo_id = gc.repo_id AND ajp.pr_number = gc.number AND ajp.head_sha = gc.head
+					LIMIT 1),
+				(SELECT ajp.head_sha FROM agent_job_pushes ajp
+					LEFT JOIN agent_jobs aj ON aj.id = ajp.job_id
+					WHERE ajp.repo_id = gc.repo_id AND ajp.pr_number = gc.number AND ajp.agent_id IS NOT NULL
+					ORDER BY ajp.created_at DESC,
+						CASE WHEN ajp.head_sha = COALESCE(ap.head_sha, '') THEN 0
+							WHEN ajp.job_id IS NOT NULL AND ajp.head_sha = COALESCE(aj.head_sha, '') THEN 1
+							WHEN ajp.job_id IS NULL THEN 2
+							ELSE 3 END,
+						ajp.head_sha DESC
+					LIMIT 1)
+			)
+		JOIN issues i ON i.id = last_push.issue_id
 		JOIN projects p ON p.id = i.project_id
 		WHERE gc.repo_id = ? AND gc.state IN ('open', 'draft') AND NOT gc.fork AND gc.head IS NOT NULL
-			AND ajp.agent_id IS NOT NULL
+			AND last_push.agent_id IS NOT NULL
 			AND p.agents_run AND p.agents_rights <> 'local' AND p.archived_at IS NULL
 			AND i.resolved_at IS NULL AND i.archived_at IS NULL AND i.deleted_at IS NULL
 		ORDER BY gc.changed_at DESC, gc.id`, v.repo.ID); err != nil || len(candidates) == 0 {
@@ -1634,6 +1747,52 @@ func (s *Service) checkAgentPulls(ctx context.Context, v *gitVisit) error {
 		}
 		if pr.Fork || !oneOf(pr.State, github.Open, github.Draft) || pr.Head != c.Head {
 			continue
+		}
+		outsideCleanMerge := false
+		outsideCleanBase := ""
+		if c.LastAgentHead != pr.Head {
+			var pushed bool
+			if err := s.DB.Q().Get(ctx, &pushed, `SELECT EXISTS (SELECT 1 FROM agent_job_pushes
+				WHERE repo_id = ? AND pr_number = ? AND head_sha = ? AND issue_id = ? AND agent_id = ?)`,
+				v.repo.ID, c.Number, pr.Head, c.IssueID, c.AgentID); err != nil {
+				s.Log.Warn("checking pushed head failed", "repo", v.repo.Name, "pr", c.Number, "err", err)
+				continue
+			}
+			if !pushed {
+				openPush, err := hasOpenPullPush(ctx, s.DB.Q(), v.repo.ID, c.Number, c.IssueID, firstNonEmpty(pr.Branch, c.Branch))
+				if err != nil {
+					s.Log.Warn("checking open pull request push failed", "repo", v.repo.Name, "pr", c.Number, "err", err)
+					continue
+				}
+				if openPush {
+					continue
+				}
+				lastHead, err := lastAgentPushHead(ctx, s.DB.Q(), v.repo.ID, c.Number, c.IssueID, c.AgentID)
+				if store.NotFound(err) {
+					continue
+				}
+				if err != nil {
+					s.Log.Warn("reading last agent push head failed", "repo", v.repo.Name, "pr", c.Number, "err", err)
+					continue
+				}
+				followedFrom, err := loadFollowedMerges(ctx, s.DB.Q(), c.IssueID, v.repo.ID, c.Number)
+				if err != nil {
+					s.Log.Warn("loading followed merges failed", "repo", v.repo.Name, "pr", c.Number, "err", err)
+					continue
+				}
+				hasNew, nErr := s.hasNewWorkSinceChanges(ctx, v, pr, defaultHead, lastHead, followedFrom)
+				if nErr != nil {
+					return nErr
+				}
+				if hasNew {
+					if err := s.recordOutsidePullCommitOnce(ctx, v, c, pr); err != nil {
+						s.Log.Warn("recording outside pull request commit failed", "repo", v.repo.Name, "pr", c.Number, "err", err)
+					}
+					continue
+				}
+				outsideCleanMerge = true
+				outsideCleanBase = lastHead
+			}
 		}
 		hasConflict := pr.Base == v.repo.branch() && ((pr.Mergeable != nil && !*pr.Mergeable) || strings.EqualFold(pr.MergeableState, "dirty"))
 
@@ -1762,8 +1921,11 @@ func (s *Service) checkAgentPulls(ctx context.Context, v *gitVisit) error {
 			var pushed bool
 			if err := q.Get(ctx, &pushed, `SELECT EXISTS (SELECT 1 FROM agent_job_pushes
 				WHERE repo_id = ? AND pr_number = ? AND head_sha = ? AND issue_id = ? AND agent_id = ?)`,
-				v.repo.ID, c.Number, pr.Head, c.IssueID, c.AgentID); err != nil || !pushed {
+				v.repo.ID, c.Number, pr.Head, c.IssueID, c.AgentID); err != nil {
 				return err
+			}
+			if !pushed && !outsideCleanMerge {
+				return nil
 			}
 			isGreen := suitesOK && hasAnyChecks && deref(liveChange.BuildState) == "passed" && !anyFailed && !anyPending && !anyInconclusive && !hasConflict
 
@@ -1909,7 +2071,7 @@ func (s *Service) checkAgentPulls(ctx context.Context, v *gitVisit) error {
 		if mergeGreen {
 			skipChangesReviewID := ""
 			if changesReviewID != "" && changesHead != "" {
-				if changesHead == pr.Head {
+				if changesHead == pr.Head || (outsideCleanMerge && changesHead == outsideCleanBase) {
 					skipChangesReviewID = changesReviewID
 				} else {
 					hasNew, nErr := s.hasNewWorkSinceChanges(ctx, v, pr, defaultHead, changesHead, followedFrom)
@@ -1922,12 +2084,16 @@ func (s *Service) checkAgentPulls(ctx context.Context, v *gitVisit) error {
 				}
 			}
 			if okReviewHead != "" {
-				hasNew, nErr := s.hasNewWorkSinceChanges(ctx, v, pr, defaultHead, okReviewHead, followedFrom)
-				if nErr != nil {
-					s.Log.Warn("checking approved merge history failed", "repo", v.repo.Name, "pr", c.Number, "err", nErr)
-					okCheckBlocked = true
-				} else if !hasNew {
+				if outsideCleanMerge && okReviewHead == outsideCleanBase {
 					okValidForHead = okReviewHead
+				} else {
+					hasNew, nErr := s.hasNewWorkSinceChanges(ctx, v, pr, defaultHead, okReviewHead, followedFrom)
+					if nErr != nil {
+						s.Log.Warn("checking approved merge history failed", "repo", v.repo.Name, "pr", c.Number, "err", nErr)
+						okCheckBlocked = true
+					} else if !hasNew {
+						okValidForHead = okReviewHead
+					}
 				}
 			}
 			if err := s.DB.Tx(ctx, func(q *store.Q) error {
