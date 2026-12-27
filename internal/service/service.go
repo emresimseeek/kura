@@ -68,6 +68,7 @@ type Service struct {
 	waiting         waitingQuestions
 	mailbox         mailboxHub
 	wake            wakeHub
+	wakeLost        wakeLostState
 	git             gitClients
 	oidc            oidcState
 	runners         runnerHub

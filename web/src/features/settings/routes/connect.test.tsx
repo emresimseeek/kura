@@ -6,6 +6,11 @@ import { instance, makeAccount, makeUser, makeWorkspace } from "@/test/fixtures"
 import { mockApi } from "@/test/mock-api";
 import { renderApp } from "@/test/render";
 import {
+  findLostWakeConnections,
+  findNewerMissingWakeConnection,
+  findOlderWakeConnection,
+  findReplacedBrowserConnections,
+  findWakeConnections,
   getProgramHookInstructions,
   getProgramInstructions,
   getProgramRemoveCommand,
@@ -360,6 +365,243 @@ describe("connect-programs helpers", () => {
       ),
     ).toBe(false);
   });
+
+  it("finds older connections with a wake key and newer connections without one for the same agent and program", () => {
+    const now = Date.UTC(2026, 11, 27, 12, 0, 0);
+    const owners = new Map([
+      ["agent-claude", { name: "Claude Code", program: "claude code" }],
+      ["agent-other", { name: "Claude Code", program: "claude code" }],
+    ]);
+    const oldConn = makeKey({
+      id: "k-1",
+      created_at: now - 3_000,
+      last_used_client: "Claude Code 2.1.0",
+    });
+    const midConn = makeKey({
+      id: "k-2",
+      created_at: now - 2_000,
+      last_used_client: "Claude Code 2.1.2",
+    });
+    const newConn = makeKey({
+      id: "k-3",
+      created_at: now - 1_000,
+      last_used_client: "Claude Code 2.1.5",
+    });
+    const otherAgent = makeKey({
+      id: "k-0",
+      user_id: "agent-other",
+      created_at: now - 4_000,
+      last_used_client: "Claude Code 2.1.0",
+    });
+    const expired = makeKey({
+      id: "k-exp",
+      created_at: now - 5_000,
+      expires_at: now,
+      last_used_client: "Claude Code 2.1.0",
+    });
+    const list = [newConn, midConn, oldConn, otherAgent, expired];
+    const wakeMap = new Map<string, boolean>([
+      ["k-1", true],
+      ["k-2", true],
+      ["k-3", false],
+      ["k-0", true],
+      ["k-exp", true],
+    ]);
+
+    // Returns the newest older active connection of the same agent and program that has a wake key.
+    expect(findOlderWakeConnection(newConn, list, wakeMap, owners, now)).toBe(midConn);
+    // Silent while loading (status undefined).
+    expect(
+      findOlderWakeConnection(newConn, list, new Map([["k-1", true]]), owners, now),
+    ).toBeNull();
+    // Silent when active has a wake key.
+    expect(findOlderWakeConnection(midConn, list, wakeMap, owners, now)).toBeNull();
+    // Silent when only another agent or an expired connection has a wake key.
+    expect(
+      findOlderWakeConnection(
+        newConn,
+        [newConn, otherAgent, expired],
+        new Map([
+          ["k-3", false],
+          ["k-0", true],
+          ["k-exp", true],
+        ]),
+        owners,
+        now,
+      ),
+    ).toBeNull();
+    // When active has a wake key, finds the newest newer connection of the same agent without one.
+    expect(findNewerMissingWakeConnection(midConn, list, wakeMap, owners, now)).toBe(newConn);
+    expect(findNewerMissingWakeConnection(newConn, list, wakeMap, owners, now)).toBeNull();
+
+    // Replaced browser connections (same agent, kind browser, same computer name, revoked when
+    // the successor was created) count, including chains, while purposeful disconnects do not.
+    const r1 = makeKey({
+      id: "r-1",
+      name: "Mac",
+      created_at: now - 6_000,
+      revoked_at: now - 4_000,
+      last_used_client: "Claude Code 2.1.0",
+    });
+    const r2 = makeKey({
+      id: "r-2",
+      name: "Mac",
+      created_at: now - 4_000,
+      revoked_at: now - 2_000,
+      last_used_client: "Claude Code 2.1.2",
+    });
+    const r3 = makeKey({
+      id: "r-3",
+      name: "Mac",
+      created_at: now - 2_000,
+      last_used_client: "Claude Code 2.1.5",
+    });
+    const rKeys = [r3, r2, r1];
+    const rWake = new Map<string, boolean>([
+      ["r-1", true],
+      ["r-2", false],
+      ["r-3", false],
+    ]);
+    expect(findReplacedBrowserConnections([r3], rKeys, owners, now).map((k) => k.id)).toEqual([
+      "r-2",
+      "r-1",
+    ]);
+    expect(findOlderWakeConnection(r3, rKeys, rWake, owners, now)).toBe(r1);
+    expect(findLostWakeConnections([r3], rKeys, rWake, owners, now)).toEqual([
+      { connection: r3, older: r1 },
+    ]);
+
+    const manualRev = makeKey({
+      id: "m-1",
+      name: "Mac",
+      created_at: now - 6_000,
+      revoked_at: now - 5_000,
+      last_used_client: "Claude Code 2.1.0",
+    });
+    const afterRev = makeKey({
+      id: "m-2",
+      name: "Mac",
+      created_at: now - 2_000,
+      last_used_client: "Claude Code 2.1.5",
+    });
+    expect(findReplacedBrowserConnections([afterRev], [afterRev, manualRev], owners, now)).toEqual(
+      [],
+    );
+    expect(
+      findOlderWakeConnection(
+        afterRev,
+        [afterRev, manualRev],
+        new Map([
+          ["m-1", true],
+          ["m-2", false],
+        ]),
+        owners,
+        now,
+      ),
+    ).toBeNull();
+
+    // A known program in last_used_client overrides the agent's own program, and HTTP libraries
+    // never fall back to the agent's program.
+    const codexOld = makeKey({
+      id: "cx-old",
+      kind: "key",
+      last_used_via: "mcp",
+      last_used_client: "Codex 1.0",
+      created_at: now - 3_000,
+    });
+    const codexNew = makeKey({
+      id: "cx-new",
+      kind: "key",
+      last_used_via: "mcp",
+      last_used_client: "Codex 2.0",
+      created_at: now - 1_000,
+    });
+    const claudeKey = makeKey({
+      id: "cc-new",
+      kind: "key",
+      last_used_via: "mcp",
+      last_used_client: "Claude Code 2.1.5",
+      created_at: now - 500,
+    });
+    const curlKey = makeKey({
+      id: "curl-k",
+      kind: "key",
+      last_used_via: "mcp",
+      last_used_client: "curl 8.7.1",
+      created_at: now - 200,
+    });
+    const mixed = [curlKey, claudeKey, codexNew, codexOld];
+    const mixedWake = new Map<string, boolean>([
+      ["cx-old", true],
+      ["cx-new", false],
+      ["cc-new", false],
+      ["curl-k", false],
+    ]);
+    expect(findWakeConnections(mixed, "claude code", owners, now).map((k) => k.id)).toEqual([
+      "cc-new",
+    ]);
+    expect(findOlderWakeConnection(claudeKey, mixed, mixedWake, owners, now)).toBeNull();
+    expect(findWakeConnections(mixed, "codex", owners, now).map((k) => k.id)).toEqual([
+      "cx-new",
+      "cx-old",
+    ]);
+    expect(findOlderWakeConnection(codexNew, mixed, mixedWake, owners, now)).toBe(codexOld);
+    expect(findOlderWakeConnection(curlKey, mixed, mixedWake, owners, now)).toBeNull();
+
+    // Browser sign-ins whose last call was an HTTP library (e.g. curl after a file transfer)
+    // still fall back to the agent's program, while a different known program still wins and
+    // an unknown non-HTTP client still returns null.
+    const browserCurlOld = makeKey({
+      id: "bc-old",
+      name: "Mac",
+      kind: "browser",
+      created_at: now - 4_000,
+      revoked_at: now - 1_000,
+      last_used_client: "curl 8.7.1",
+    });
+    const browserCurlNew = makeKey({
+      id: "bc-new",
+      name: "Mac",
+      kind: "browser",
+      created_at: now - 1_000,
+      last_used_client: "curl 8.7.1",
+    });
+    const browserCodex = makeKey({
+      id: "bc-codex",
+      name: "Desk",
+      kind: "browser",
+      created_at: now - 2_000,
+      last_used_client: "Codex 1.0",
+    });
+    const browserUnknown = makeKey({
+      id: "bc-unknown",
+      name: "Box",
+      kind: "browser",
+      created_at: now - 500,
+      last_used_client: "custom-client 1.0",
+    });
+    const browserSet = [browserCurlNew, browserCurlOld, browserCodex, browserUnknown, curlKey];
+    const browserWake = new Map<string, boolean>([
+      ["bc-old", true],
+      ["bc-new", false],
+      ["bc-codex", true],
+      ["bc-unknown", false],
+      ["curl-k", true],
+    ]);
+    expect(findWakeConnections(browserSet, "claude code", owners, now).map((k) => k.id)).toEqual([
+      "bc-new",
+    ]);
+    expect(findWakeConnections(browserSet, "codex", owners, now).map((k) => k.id)).toEqual([
+      "bc-codex",
+    ]);
+    expect(
+      findReplacedBrowserConnections([browserCurlNew], browserSet, owners, now).map((k) => k.id),
+    ).toEqual(["bc-old"]);
+    expect(findOlderWakeConnection(browserCurlNew, browserSet, browserWake, owners, now)).toBe(
+      browserCurlOld,
+    );
+    expect(findOlderWakeConnection(curlKey, browserSet, browserWake, owners, now)).toBeNull();
+  });
 });
 
 describe("/settings/connect", () => {
@@ -661,6 +903,7 @@ describe("/settings/connect", () => {
         makeKey({ id: "conn-2", name: "Mac", kind: "browser", created_at: secondDate }),
       ],
       "GET /me/api-keys/conn-1/wake-key": { exists: false, connection_id: "conn-1" },
+      "GET /me/api-keys/conn-2/wake-key": { exists: false, connection_id: "conn-2" },
     });
 
     renderApp("/settings/connect?program=claude-code");
@@ -669,6 +912,380 @@ describe("/settings/connect", () => {
     expect(options).toHaveLength(2);
     expect(options[0]).toHaveTextContent(/Mac · .*18/);
     expect(options[1]).toHaveTextContent(/Mac · .*26/);
+    expect(screen.queryByText(/while an older one/)).not.toBeInTheDocument();
+  });
+
+  it("warns when a newer connection lacks a wake key while an older one has one", async () => {
+    const oldDate = new Date(2026, 11, 18, 10, 0, 0).getTime();
+    const newDate = new Date(2026, 11, 26, 10, 0, 0).getTime();
+    let newExists = false;
+    mockApi({
+      ...baseRoutes,
+      "GET /me/api-keys": [
+        makeKey({ id: "conn-new", name: "Laptop", kind: "browser", created_at: newDate }),
+        makeKey({ id: "conn-old", name: "Desk", kind: "browser", created_at: oldDate }),
+      ],
+      "GET /me/api-keys/conn-old/wake-key": {
+        exists: true,
+        connection_id: "conn-old",
+        id: "wk-old",
+        prefix: "kura_wk_old",
+        last_used_at: null,
+        created_at: oldDate,
+      },
+      "GET /me/api-keys/conn-new/wake-key": () =>
+        newExists
+          ? {
+              exists: true,
+              connection_id: "conn-new",
+              id: "wk-new",
+              prefix: "kura_wk_new",
+              last_used_at: null,
+              created_at: newDate,
+            }
+          : { exists: false, connection_id: "conn-new" },
+      "POST /me/api-keys/conn-new/wake-key": () => {
+        newExists = true;
+        return {
+          exists: true,
+          connection_id: "conn-new",
+          id: "wk-new",
+          prefix: "kura_wk_new",
+          token: "kura_wk_newtoken123456",
+          last_used_at: null,
+          created_at: newDate,
+        };
+      },
+    });
+
+    renderApp("/settings/connect?program=claude-code");
+    expect(
+      await screen.findByText(
+        /This connection has no wake key, while an older one \(Desk · .*18\) has one\./,
+      ),
+    ).toBeInTheDocument();
+
+    // Switching to the older connection hides the warning and offers a link back to the newer one.
+    const user = userEvent.setup();
+    await user.selectOptions(screen.getByLabelText("Connection"), "conn-old");
+    expect(screen.queryByText(/while an older one/)).not.toBeInTheDocument();
+    expect(
+      await screen.findByText(/A newer connection \(Laptop · .*26\) has no wake key\./),
+    ).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Select it" }));
+    expect(
+      await screen.findByText(
+        /This connection has no wake key, while an older one \(Desk · .*18\) has one\./,
+      ),
+    ).toBeInTheDocument();
+
+    // Creating a wake key for the newer connection clears the warning and shows the setup command.
+    await user.click(screen.getByRole("button", { name: "Create wake key" }));
+    expect(await screen.findByText("kura_wk_newtoken123456")).toBeInTheDocument();
+    expect(screen.getByText(/\/hooks\/setup\.sh/)).toBeInTheDocument();
+    expect(screen.queryByText(/while an older one/)).not.toBeInTheDocument();
+  });
+
+  it("warns when a browser sign-in replaced an older connection with a wake key", async () => {
+    const oldDate = new Date(2026, 11, 18, 10, 0, 0).getTime();
+    const newDate = new Date(2026, 11, 26, 10, 0, 0).getTime();
+    const calls = mockApi({
+      ...baseRoutes,
+      "GET /me/api-keys": [
+        makeKey({
+          id: "conn-new",
+          name: "Mac",
+          kind: "browser",
+          created_at: newDate,
+          last_used_client: "Claude Code 2.1.5",
+        }),
+        makeKey({
+          id: "conn-old",
+          name: "Mac",
+          kind: "browser",
+          created_at: oldDate,
+          revoked_at: newDate,
+          last_used_client: "Claude Code 2.1.0",
+        }),
+      ],
+      "GET /me/api-keys/conn-old/wake-key": {
+        exists: true,
+        connection_id: "conn-old",
+        id: "wk-old",
+        prefix: "kura_wk_old",
+        last_used_at: null,
+        created_at: oldDate,
+      },
+      "GET /me/api-keys/conn-new/wake-key": { exists: false, connection_id: "conn-new" },
+    });
+
+    renderApp("/settings/connect?program=claude-code");
+    expect(
+      await screen.findByText(
+        /This connection has no wake key, while an older one \(Mac · .*18\) has one\./,
+      ),
+    ).toBeInTheDocument();
+    expect(
+      calls.some((call) => call.path === "/me/api-keys" && call.query.revoked === "true"),
+    ).toBe(true);
+  });
+
+  it("keeps a browser connection whose last call was curl in step 4 and still warns about its lost hook", async () => {
+    const oldDate = new Date(2026, 11, 18, 10, 0, 0).getTime();
+    const newDate = new Date(2026, 11, 26, 10, 0, 0).getTime();
+    mockApi({
+      ...baseRoutes,
+      "GET /me/api-keys": [
+        makeKey({
+          id: "conn-new",
+          name: "Mac",
+          kind: "browser",
+          created_at: newDate,
+          last_used_via: "mcp",
+          last_used_client: "curl 8.7.1",
+        }),
+        makeKey({
+          id: "conn-old",
+          name: "Mac",
+          kind: "browser",
+          created_at: oldDate,
+          revoked_at: newDate,
+          last_used_via: "mcp",
+          last_used_client: "curl 8.7.1",
+        }),
+        makeKey({
+          id: "curl-script",
+          name: "Script",
+          kind: "key",
+          created_at: oldDate - 1_000,
+          last_used_via: "mcp",
+          last_used_client: "curl 8.7.1",
+        }),
+      ],
+      "GET /me/api-keys/conn-old/wake-key": {
+        exists: true,
+        connection_id: "conn-old",
+        id: "wk-old",
+        prefix: "kura_wk_old",
+        last_used_at: null,
+        created_at: oldDate,
+      },
+      "GET /me/api-keys/conn-new/wake-key": { exists: false, connection_id: "conn-new" },
+      "GET /me/api-keys/curl-script/wake-key": { exists: true, connection_id: "curl-script" },
+    });
+
+    renderApp("/settings/connect?program=claude-code");
+    expect(await screen.findByRole("button", { name: "Create wake key" })).toBeInTheDocument();
+    expect(
+      await screen.findByText(
+        /This connection has no wake key, while an older one \(Mac · .*18\) has one\./,
+      ),
+    ).toBeInTheDocument();
+    expect(screen.queryByLabelText("Connection")).not.toBeInTheDocument();
+  });
+
+  it("matches keys by last_used_client so Codex keys on a Claude Code agent show on Codex", async () => {
+    const oldDate = new Date(2026, 11, 18, 10, 0, 0).getTime();
+    const newDate = new Date(2026, 11, 26, 10, 0, 0).getTime();
+    const sharedRoutes = {
+      ...baseRoutes,
+      "GET /me/api-keys": [
+        makeKey({
+          id: "claude-new",
+          name: "Claude Key",
+          kind: "key",
+          last_used_via: "mcp",
+          last_used_client: "Claude Code 2.1.5",
+          created_at: newDate,
+        }),
+        makeKey({
+          id: "codex-new",
+          name: "Codex New",
+          kind: "key",
+          last_used_via: "mcp",
+          last_used_client: "Codex 2.0",
+          created_at: newDate - 1_000,
+        }),
+        makeKey({
+          id: "codex-old",
+          name: "Codex Old",
+          kind: "key",
+          last_used_via: "mcp",
+          last_used_client: "Codex 1.0",
+          created_at: oldDate,
+        }),
+      ],
+      "GET /me/api-keys/claude-new/wake-key": { exists: false, connection_id: "claude-new" },
+      "GET /me/api-keys/codex-new/wake-key": { exists: false, connection_id: "codex-new" },
+      "GET /me/api-keys/codex-old/wake-key": {
+        exists: true,
+        connection_id: "codex-old",
+        id: "wk-codex-old",
+        prefix: "kura_wk_old",
+        last_used_at: null,
+        created_at: oldDate,
+      },
+    };
+
+    // Case 1: no false warning on Claude Code tab.
+    mockApi(sharedRoutes);
+    const { unmount } = renderApp("/settings/connect?program=claude-code");
+    expect(await screen.findByRole("button", { name: "Create wake key" })).toBeInTheDocument();
+    expect(screen.queryByLabelText("Connection")).not.toBeInTheDocument();
+    expect(screen.queryByText(/while an older one/)).not.toBeInTheDocument();
+    unmount();
+
+    // Case 2: Codex tab shows both Codex keys and warns about the lost hook (no dead end).
+    mockApi(sharedRoutes);
+    renderApp("/settings/connect?program=codex");
+    expect(
+      await screen.findByText(
+        /This connection has no wake key, while an older one \(Codex Old · .*18\) has one\./,
+      ),
+    ).toBeInTheDocument();
+    const select = screen.getByLabelText("Connection");
+    const options = within(select).getAllByRole("option");
+    expect(options).toHaveLength(2);
+    expect(options[0]).toHaveTextContent(/Codex New/);
+    expect(options[1]).toHaveTextContent(/Codex Old/);
+  });
+
+  it("finds a lost hook on another agent and distinguishes equal names by workspace", async () => {
+    const oldDate = new Date(2026, 11, 18, 10, 0, 0).getTime();
+    const betaNewDate = new Date(2026, 11, 25, 10, 0, 0).getTime();
+    const acmeDate = new Date(2026, 11, 26, 10, 0, 0).getTime();
+    let betaNewExists = false;
+
+    mockApi({
+      ...baseRoutes,
+      "GET /workspaces": [
+        makeWorkspace({ id: "w1", slug: "acme", name: "Acme" }),
+        makeWorkspace({ id: "w2", slug: "beta", name: "Beta" }),
+      ],
+      "GET /workspaces/w2/projects": [],
+      "GET /workspaces/w2/members": [
+        {
+          user: makeUser({ id: "user-1", name: "Nora" }),
+          role: "owner",
+          limited: false,
+          project_ids: [],
+          joined_at: 1,
+        },
+        {
+          user: makeUser({
+            id: "agent-claude-beta",
+            kind: "agent",
+            agent_type: "program",
+            owner_id: "user-1",
+            owner_name: "Nora",
+            program: "claude code",
+            name: "Claude Code",
+          }),
+          role: "member",
+          limited: false,
+          project_ids: [],
+          joined_at: 1,
+        },
+      ],
+      "GET /me/api-keys": [
+        makeKey({
+          id: "acme-conn",
+          user_id: "agent-claude",
+          name: "Mac",
+          kind: "browser",
+          created_at: acmeDate,
+          last_used_client: "Claude Code 2.1.5",
+        }),
+        makeKey({
+          id: "beta-new",
+          user_id: "agent-claude-beta",
+          name: "Mac",
+          kind: "browser",
+          created_at: betaNewDate,
+          last_used_client: "Claude Code 2.1.5",
+        }),
+        makeKey({
+          id: "beta-old",
+          user_id: "agent-claude-beta",
+          name: "Mac",
+          kind: "browser",
+          created_at: oldDate,
+          revoked_at: betaNewDate,
+          last_used_client: "Claude Code 2.1.0",
+        }),
+      ],
+      "GET /me/api-keys/acme-conn/wake-key": {
+        exists: true,
+        connection_id: "acme-conn",
+        id: "wk-acme",
+        prefix: "kura_wk_acme",
+        last_used_at: null,
+        created_at: acmeDate,
+      },
+      "GET /me/api-keys/beta-old/wake-key": {
+        exists: true,
+        connection_id: "beta-old",
+        id: "wk-beta-old",
+        prefix: "kura_wk_old",
+        last_used_at: null,
+        created_at: oldDate,
+      },
+      "GET /me/api-keys/beta-new/wake-key": () =>
+        betaNewExists
+          ? {
+              exists: true,
+              connection_id: "beta-new",
+              id: "wk-beta-new",
+              prefix: "kura_wk_new",
+              last_used_at: null,
+              created_at: betaNewDate,
+            }
+          : { exists: false, connection_id: "beta-new" },
+      "POST /me/api-keys/beta-new/wake-key": () => {
+        betaNewExists = true;
+        return {
+          exists: true,
+          connection_id: "beta-new",
+          id: "wk-beta-new",
+          prefix: "kura_wk_new",
+          token: "kura_wk_betatoken123456",
+          last_used_at: null,
+          created_at: betaNewDate,
+        };
+      },
+    });
+
+    renderApp("/settings/connect?program=claude-code");
+    // Auto-selects Beta's affected connection instead of Acme's newer connection.
+    expect(
+      await screen.findByText(
+        /This connection has no wake key, while an older one \(Mac · Beta · .*18\) has one\./,
+      ),
+    ).toBeInTheDocument();
+    const select = screen.getByLabelText("Connection");
+    expect(select).toHaveValue("beta-new");
+    const options = within(select).getAllByRole("option");
+    expect(options).toHaveLength(2);
+    expect(options[0]).toHaveTextContent(/Mac · Acme · .*26/);
+    expect(options[1]).toHaveTextContent(/Mac · Beta · .*25/);
+
+    // Switching to Acme still surfaces Beta's lost hook with "Select it".
+    const user = userEvent.setup();
+    await user.selectOptions(select, "acme-conn");
+    expect(
+      await screen.findByText(
+        /Another connection \(Mac · Beta · .*25\) has no wake key, while an older one \(Mac · Beta · .*18\) has one\./,
+      ),
+    ).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Select it" }));
+    expect(select).toHaveValue("beta-new");
+
+    // Creating a wake key keeps Beta selected so the one-time token and setup command stay visible.
+    await user.click(screen.getByRole("button", { name: "Create wake key" }));
+    expect(await screen.findByText("kura_wk_betatoken123456")).toBeInTheDocument();
+    expect(select).toHaveValue("beta-new");
+    expect(screen.queryByText(/while an older one/)).not.toBeInTheDocument();
   });
 });
 
