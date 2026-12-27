@@ -864,6 +864,12 @@ func (j *runningJob) execute(jobDir string) (EndRequest, bool) {
 		}
 		wtPath, err := j.prepareRepo()
 		if err != nil {
+			if errors.Is(err, ErrBranchMerged) {
+				endReq.Outcome = OutcomeStopped
+				endReq.Detail = err.Error()
+				j.fillEndCodeStats(&endReq, false)
+				return endReq, false
+			}
 			if reason, detail := j.stopInfo(); reason != stopNone {
 				return j.stoppedEnd(reason, detail), reason == stopShutdown || reason == stopReplaced
 			}
@@ -1852,6 +1858,25 @@ func (j *runningJob) prepareRepo() (string, error) {
 		j.state.LastPushedOID = res.RemoteOID
 	}
 	j.stateMu.Unlock()
+
+	// When the job branch disappeared between ls-remote and fetch, check once
+	// whether its pull request was already merged before starting the program.
+	if res.RemoteBranchDisappeared && !j.isReadOnly() && j.job.Project.Rights != RightsLocal {
+		tok, tokErr := j.getGitTokenWithRetry("push")
+		if errors.Is(tokErr, ErrBranchMerged) {
+			j.stateMu.Lock()
+			j.mergedBranch = true
+			j.stateMu.Unlock()
+			j.recordStep(StepStatus, "Pull request already merged", "The pull request for "+j.job.Repo.Branch+" was already merged; skipping job start.", j.runner.now(), 0)
+			return "", ErrBranchMerged
+		}
+		if j.ctx.Err() != nil || errors.Is(tokErr, ErrReplaced) || errors.Is(tokErr, ErrStopped) {
+			return "", tokErr
+		}
+		if tokErr == nil {
+			j.redactor.Add(tok)
+		}
+	}
 
 	if j.isReadOnly() {
 		_ = j.saveState()

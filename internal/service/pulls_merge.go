@@ -20,6 +20,7 @@ const (
 	mergeClaimLease       = 2 * time.Minute
 	maxPullCommitsCheck   = 250
 	pullClosedDetail      = "The pull request was closed without merging"
+	pullMergedDetail      = "The pull request was merged"
 	emptyDoneDetailText   = "Done without changes to code"
 	agentsMergeRightsNote = "agents_merge only works when agents_rights is full; with other rights only a person merges pull requests"
 )
@@ -741,6 +742,9 @@ func (s *Service) claimAndMergePull(ctx context.Context, actor Actor, rule strin
 			if err := clearPullWorkPaths(ctx, q, repo.ID, change.ID, &pr.Number); err != nil {
 				return err
 			}
+			if err := s.cancelQueuedJobsForMergedPull(ctx, q, repo.ID, is.ID, pr.Number, pr.Branch); err != nil {
+				return err
+			}
 		} else if !store.NotFound(err) {
 			return err
 		}
@@ -1100,6 +1104,98 @@ func (s *Service) handleAgentPullTransitions(ctx context.Context, v *gitVisit) e
 			}
 		}); err != nil {
 			s.Log.Warn("handling agent pull transition failed", "repo", v.repo.Name, "pr", r.PRNumber, "err", err)
+		}
+	}
+	return nil
+}
+
+func isJobForMergedPull(ctx context.Context, q *store.Q, j AgentJob, repoID, issueID string) (bool, error) {
+	if j.TalkID != nil || repoID == "" || issueID == "" {
+		return false, nil
+	}
+	if j.PRNumber != nil {
+		var merged bool
+		if err := q.Get(ctx, &merged, `SELECT EXISTS (
+			SELECT 1 FROM git_changes WHERE repo_id = ? AND number = ? AND state = 'merged'
+		)`, repoID, *j.PRNumber); err != nil {
+			return false, err
+		}
+		if merged {
+			return true, nil
+		}
+	}
+	if oneOf(j.Reason, jobReasonReview, jobReasonReviewChanges) && j.Branch != "" {
+		return isBranchMerged(ctx, q, repoID, issueID, j.Branch)
+	}
+	return false, nil
+}
+
+// cancelQueuedJobsForMergedPull cancels waiting and unhanded queued jobs that
+// belong to a merged pull request while leaving running author jobs alone so
+// post-merge unpushed-commit reporting still completes.
+func (s *Service) cancelQueuedJobsForMergedPull(ctx context.Context, q *store.Q, repoID, issueID string, prNumber int64, branch string) error {
+	var jobs []AgentJob
+	if err := q.Select(ctx, &jobs, jobSelect+`WHERE j.issue_id = ? AND j.talk_id IS NULL
+		AND (j.state = 'waiting' OR (j.state = 'queued' AND j.handed_at IS NULL))
+		AND (j.repo_id IS NULL OR j.repo_id = ?)
+		AND (
+			j.pr_number = ?
+			OR (j.reason IN (?, ?) AND j.branch <> '' AND j.branch = ?)
+		)
+		ORDER BY j.id`, issueID, repoID, prNumber, jobReasonReview, jobReasonReviewChanges, branch); err != nil || len(jobs) == 0 {
+		return err
+	}
+	branchOnlyMerged := false
+	if branch != "" {
+		var err error
+		if branchOnlyMerged, err = isBranchMerged(ctx, q, repoID, issueID, branch); err != nil {
+			return err
+		}
+	}
+	for _, j := range jobs {
+		byPR := j.PRNumber != nil && *j.PRNumber == prNumber
+		if !byPR && !branchOnlyMerged {
+			continue
+		}
+		if err := s.endJobRow(ctx, q, systemActor, j, jobCanceled, pullMergedDetail, true); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *Service) cancelQueuedJobsForMergedPulls(ctx context.Context, v *gitVisit) error {
+	type row struct {
+		IssueID  string `db:"issue_id"`
+		PRNumber int64  `db:"pr_number"`
+		Branch   string `db:"branch"`
+	}
+	var rows []row
+	if err := s.DB.Q().Select(ctx, &rows, `SELECT DISTINCT ap.issue_id, ap.pr_number, ap.branch
+		FROM agent_pulls ap
+		JOIN git_changes gc ON gc.repo_id = ap.repo_id AND gc.number = ap.pr_number
+		JOIN agent_jobs j ON j.issue_id = ap.issue_id AND j.talk_id IS NULL
+			AND (j.state = 'waiting' OR (j.state = 'queued' AND j.handed_at IS NULL))
+			AND (j.repo_id IS NULL OR j.repo_id = ap.repo_id)
+			AND (
+				j.pr_number = ap.pr_number
+				OR (j.reason IN (?, ?) AND j.branch <> '' AND j.branch = ap.branch)
+			)
+		WHERE ap.repo_id = ? AND gc.state = 'merged'
+		ORDER BY ap.issue_id, ap.pr_number`, jobReasonReview, jobReasonReviewChanges, v.repo.ID); err != nil || len(rows) == 0 {
+		return err
+	}
+	for _, r := range rows {
+		if err := s.DB.Tx(ctx, func(q *store.Q) error {
+			if err := q.Share(ctx, "workspaces", v.repo.WorkspaceID); err != nil {
+				return err
+			}
+			if err := q.Lock(ctx, "issues", r.IssueID); err != nil {
+				return err
+			}
+			return s.cancelQueuedJobsForMergedPull(ctx, q, v.repo.ID, r.IssueID, r.PRNumber, r.Branch)
+		}); err != nil {
+			s.Log.Warn("canceling queued jobs for merged pull request failed", "repo", v.repo.Name, "pr", r.PRNumber, "err", err)
 		}
 	}
 	return nil

@@ -3952,6 +3952,11 @@ func (s *Service) handoffJobWith(ctx context.Context, ra RunnerActor, seq, now i
 			if err != nil {
 				return err
 			}
+			if mergedJob, mErr := isJobForMergedPull(ctx, q, j, firstNonEmpty(deref(j.RepoID), chosenRepoID), is.ID); mErr != nil {
+				return mErr
+			} else if mergedJob {
+				return s.endJobRow(ctx, q, systemActor, j, jobCanceled, pullMergedDetail, true)
+			}
 			if repo != nil && lacksNeutralBranch(runnerObj.Version) && matchesNeutralBranch(chosenBranch, is.ID) {
 				if j.HandedAt != nil {
 					if err := s.revokeJobKey(ctx, q, systemActor, deref(j.KeyID)); err != nil {
@@ -4813,48 +4818,30 @@ func (s *Service) RunnerEnd(ctx context.Context, ra RunnerActor, jobID string, i
 			}
 			closedWaiterIDs = append(closedWaiterIDs, closed...)
 			return nil
-		case "failed":
-			detail, err = withWaitingInputsDetail(ctx, q, j.ID, detail)
-			if err != nil {
-				return err
-			}
-			if err := q.Exec(ctx, `UPDATE agent_jobs SET state = 'failed', wait_cause = '', detail = ?, instance = '', handed_at = NULL, handed_seq = 0, ended_at = ? WHERE id = ?`,
-				detail, now, j.ID); err != nil {
-				return err
-			}
-			if closed, err := s.closeTalkWaitersForEndedJob(ctx, q, j.ID, now); err != nil {
-				return err
-			} else {
-				closedWaiterIDs = append(closedWaiterIDs, closed...)
-			}
-			if j.TalkID != nil {
-				if err := s.saveTalkJobAnswer(ctx, q, j, in.Attempt, jobFailed, detail, now); err != nil {
-					return err
-				}
-			}
-			if j.IssueID != nil {
-				skipFailedNotify := false
-				if hasPostMergeReport && in.UnpushedAfterMerge {
-					if _, closed, bErr := branchPRState(ctx, q, deref(j.RepoID), *j.IssueID, j.Branch); bErr == nil && !closed {
-						skipFailedNotify = true
-					}
-				}
-				if !skipFailedNotify {
-					if err := s.notifyFailedJob(ctx, q, j, in.Outcome, detail); err != nil {
-						return err
-					}
-				}
-			}
-		case "time":
-			if detail == "" {
+		case "failed", "time":
+			if in.Outcome == "time" && detail == "" {
 				detail = "Time limit reached"
 			}
+			branchMerged := false
+			if j.IssueID != nil && j.TalkID == nil && deref(j.RepoID) != "" && j.Branch != "" {
+				branchMerged, err = isBranchMerged(ctx, q, deref(j.RepoID), *j.IssueID, j.Branch)
+				if err != nil {
+					return err
+				}
+			}
+			if branchMerged {
+				detail = firstNonEmpty(detail, pullMergedDetail)
+			}
 			detail, err = withWaitingInputsDetail(ctx, q, j.ID, detail)
 			if err != nil {
 				return err
 			}
-			if err := q.Exec(ctx, `UPDATE agent_jobs SET state = 'failed', wait_cause = '', detail = ?, instance = '', handed_at = NULL, handed_seq = 0, ended_at = ? WHERE id = ?`,
-				detail, now, j.ID); err != nil {
+			nextState := jobFailed
+			if branchMerged {
+				nextState = jobStopped
+			}
+			if err := q.Exec(ctx, `UPDATE agent_jobs SET state = ?, wait_cause = '', detail = ?, instance = '', handed_at = NULL, handed_seq = 0, ended_at = ? WHERE id = ?`,
+				nextState, detail, now, j.ID); err != nil {
 				return err
 			}
 			if closed, err := s.closeTalkWaitersForEndedJob(ctx, q, j.ID, now); err != nil {
@@ -4863,11 +4850,11 @@ func (s *Service) RunnerEnd(ctx context.Context, ra RunnerActor, jobID string, i
 				closedWaiterIDs = append(closedWaiterIDs, closed...)
 			}
 			if j.TalkID != nil {
-				if err := s.saveTalkJobAnswer(ctx, q, j, in.Attempt, "time", detail, now); err != nil {
+				if err := s.saveTalkJobAnswer(ctx, q, j, in.Attempt, in.Outcome, detail, now); err != nil {
 					return err
 				}
 			}
-			if j.IssueID != nil {
+			if j.IssueID != nil && !branchMerged {
 				skipFailedNotify := false
 				if hasPostMergeReport && in.UnpushedAfterMerge {
 					if _, closed, bErr := branchPRState(ctx, q, deref(j.RepoID), *j.IssueID, j.Branch); bErr == nil && !closed {

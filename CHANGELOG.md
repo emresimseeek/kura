@@ -7,6 +7,10 @@ number rises with every release, also for new features, and after 9 the middle o
 
 ## [Unreleased]
 
+### Fixed
+
+- A job whose branch is deleted by a merge between listing and fetching no longer fails as `remote unreachable`: the runner lists the remote once more and fetches only the default branch. When the pull request is already merged, the runner skips starting the program, `failed`/`time` ends on that branch are recorded as `stopped` without waking the agent above, and waiting or unhanded queued jobs tied to that pull request are canceled with `"The pull request was merged"`.
+
 ## [2.4.5] - 2026-12-27
 
 **When you update:**
