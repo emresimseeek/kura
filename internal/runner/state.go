@@ -29,6 +29,7 @@ type jobState struct {
 	BaseOID          string      `json:"base_oid,omitempty"`
 	RemoteOID        string      `json:"remote_oid,omitempty"`
 	LastPushedOID    string      `json:"last_pushed_oid,omitempty"`
+	PushedHeadSHA    string      `json:"pushed_head_sha,omitempty"`
 	CreatedCommits   []string    `json:"created_commits,omitempty"`
 	PRNumber         int         `json:"pr_number,omitempty"`
 	PRURL            string      `json:"pr_url,omitempty"`
