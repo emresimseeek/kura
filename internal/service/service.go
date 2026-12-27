@@ -57,8 +57,8 @@ type Service struct {
 	beforeUnpushedDeliver func(q *store.Q) error
 	aead                  cipher.AEAD
 	hooks                 *http.Client
-	// limits counts for 15 minutes, daily for a day, errorLimits for a minute.
-	limits, daily, errorLimits *limiter
+	// limits counts for 15 minutes, shortLinks for an hour, daily for a day, errorLimits for a minute.
+	limits, shortLinks, daily, errorLimits *limiter
 	// hashing and importing hold one value for each that runs.
 	hashing, importing chan struct{}
 	// hashMemory is what a new password hash needs, in KiB.
@@ -104,7 +104,7 @@ func New(db *store.DB, cfg config.Config, log *slog.Logger, version string) (*Se
 		DB: db, Cfg: cfg, Live: live.NewHub(), Files: blobs, Archives: archives, Log: log, Started: time.Now(), Version: version,
 		HTTP: &http.Client{Timeout: 15 * time.Second},
 		Wake: make(chan struct{}, 1), WakeCalls: make(chan struct{}, 1), WakeGit: make(chan struct{}, 1),
-		clock: time.Now, diskSpace: blobs.Space, aead: aead, hooks: webhook.NewClient(cfg.AllowPrivateWebhooks), limits: newLimiter(15 * time.Minute), daily: newLimiter(24 * time.Hour), errorLimits: newLimiter(time.Minute), hashing: make(chan struct{}, 2),
+		clock: time.Now, diskSpace: blobs.Space, aead: aead, hooks: webhook.NewClient(cfg.AllowPrivateWebhooks), limits: newLimiter(15 * time.Minute), shortLinks: newLimiter(time.Hour), daily: newLimiter(24 * time.Hour), errorLimits: newLimiter(time.Minute), hashing: make(chan struct{}, 2),
 		importing: make(chan struct{}, 1), hashMemory: argonMemory, pollTimeout: runnerPollTimeout,
 		stop: stop, stopped: stopped,
 	}, nil
