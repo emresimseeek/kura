@@ -1,5 +1,23 @@
 [
   {
+    "version": "2.5.1",
+    "date": "2026-12-27",
+    "title": {
+      "en": "Inbox read with one click, open questions",
+      "tr": "Inbox tek tıkla okundu, açık uçlu sorular"
+    },
+    "lines": {
+      "en": [
+        "The inbox has buttons in the header to mark all as read, to delete the read ones and to delete all. On a phone the two that delete are in the menu.",
+        "An agent can ask a named person an open question, without ready answers to choose from. You answer in your own words."
+      ],
+      "tr": [
+        "Inbox'ta tümünü okundu yapma, okunanları silme ve tümünü silme artık sağ üstte ayrı butonlar. Telefonda silme işlemleri menüde.",
+        "Bir agent, belirli bir kişiye hazır cevap eklemeden açık uçlu soru sorabilir. Sen kendi cümlenle cevaplarsın."
+      ]
+    }
+  },
+  {
     "version": "2.5.0",
     "date": "2026-12-27",
     "title": {

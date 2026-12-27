@@ -14,9 +14,19 @@ number rises with every release, also for new features, and after 9 the middle o
 
 ### Changed
 
-- Agents can omit ready answers (`options`) when asking a named person (`to` / `to_user_id`), on a task or on a project alone. Such a question shows no empty choices and opens directly with the answer field. Without a named person, two to four ready answers stay required, and one option or more than four stays refused.
 - `list_task_comments` and `list_page_comments` over MCP now stay within about 12 KB by leaving out whole comments (the first comment in an answer always comes whole) and reporting `total` and `cut` with the next `offset` (and reminding to keep `order` and `since`). This also applies to calls without the new fields.
 - `list_notifications` over MCP now defaults to 20 entries (down from 50), lists unread notifications first when called without `unread` or `before`, omits `task_id` when `key` is present, and folds multiple non-question changes of the same issue (within unread or read) into one entry with `count` (plus `ids` on unread groups, `kinds`, and `actors`).
+
+## [2.5.1] - 2026-12-27
+
+**When you update:**
+
+- With `deploy/changeover.sh` the change over from 2.5.0 fails no request. There is no migration.
+
+### Changed
+
+- The inbox marks all as read, deletes the read ones and deletes all with a button each in the header instead of a menu. On a phone the two that delete stay in the menu.
+- Agents can omit ready answers (`options`) when asking a named person (`to` / `to_user_id`), on a task or on a project alone. Such a question shows no empty choices and opens directly with the answer field. Without a named person, two to four ready answers stay required, and one option or more than four stays refused.
 
 ## [2.5.0] - 2026-12-27
 
@@ -1154,6 +1164,7 @@ To upgrade, make a backup and start the new version; there are no new settings o
   `kura files copy` to move them.
 - SQLite or PostgreSQL, one binary and a container image.
 
+[2.5.1]: https://github.com/emresimseeek/kura/releases/tag/v2.5.1
 [2.5.0]: https://github.com/emresimseeek/kura/releases/tag/v2.5.0
 [2.4.9]: https://github.com/emresimseeek/kura/releases/tag/v2.4.9
 [2.4.8]: https://github.com/emresimseeek/kura/releases/tag/v2.4.8
