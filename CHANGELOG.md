@@ -12,6 +12,10 @@ number rises with every release, also for new features, and after 9 the middle o
 - A link to Kura that you share in WhatsApp, Slack or another chat shows a card with the logo and what the address says itself, such as the key of the
   issue. Titles never stand there, because whoever draws the card is not signed in.
 
+### Changed
+
+- Search on PostgreSQL is faster on large boards and for people who only see one project, without changing results, order or counts.
+
 ### Fixed
 
 - An HTML page in the wiki follows the light or dark look of Kura when it knows both. Until now it was always shown light.

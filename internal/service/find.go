@@ -286,13 +286,15 @@ func (l SearchList) TotalText() string {
 }
 
 const (
-	maxHits           = 50
-	maxPrefixHits     = 10
-	searchFastLimit   = 5000
-	searchWalkLimit   = 200
-	searchTotalLimit  = 1000
-	searchCountScan   = 5000
-	tolerantThreshold = 10
+	maxHits              = 50
+	maxPrefixHits        = 10
+	searchFastLimit      = 5000
+	titleFastLimit       = 6000
+	smallProjectDocLimit = 15_000
+	searchWalkLimit      = 200
+	searchTotalLimit     = 1000
+	searchCountScan      = 5000
+	tolerantThreshold    = 10
 	// In a longer question every word would need a similar one in the same text.
 	// That finds next to nothing and is by far the most expensive query. The
 	// texts with most of the words follow anyway.
@@ -434,6 +436,13 @@ func countDistinctTargetsInto(ctx context.Context, q *store.Q, rightJoins, join,
 	}
 	baseArgs := slices.Concat([]any{userID, matchArg}, scope.args)
 	if streamFirst {
+		// On PostgreSQL, asking for 5000 rows pushes the planner toward bitmap
+		// intersections on dense single-project queries; a small buffer above
+		// limit usually reaches enough distinct targets on the first pass.
+		streamLimit := searchCountScan
+		if q.Dialect == store.Postgres {
+			streamLimit = min(max(limit+limit/10+50, 200), searchCountScan)
+		}
 		rowsRead := 0
 		query := `SELECT d.issue_id, d.page_id FROM search_documents d ` + rightJoins + ` ` + join + `
 			WHERE ` + match + ` AND (` + scope.String() + `) LIMIT ?`
@@ -449,11 +458,11 @@ func countDistinctTargetsInto(ctx context.Context, q *store.Q, rightJoins, join,
 				seen["p:"+*pageID] = struct{}{}
 			}
 			return len(seen) < limit, nil
-		}, append(slices.Clone(baseArgs), searchCountScan)...)
+		}, append(slices.Clone(baseArgs), streamLimit)...)
 		if err != nil {
 			return 0, err
 		}
-		if len(seen) >= limit || rowsRead < searchCountScan {
+		if len(seen) >= limit || rowsRead < streamLimit {
 			return len(seen), nil
 		}
 	}
@@ -610,29 +619,42 @@ func (s *Service) searchPage(ctx context.Context, a Actor, workspaceID string, i
 	}
 	limit, offset = min(limit, 200), max(offset, 0)
 	res := SearchList{Items: []SearchHit{}}
-	q := s.DB.Q()
+	err := s.DB.ReadTx(ctx, func(q *store.Q) error {
+		if err := q.ForceCustomPlan(ctx); err != nil {
+			return err
+		}
+		return s.searchPageInTx(ctx, q, a, workspaceID, in, limit, offset, wantTotal, &res)
+	})
+	return res, err
+}
+
+func (s *Service) searchPageInTx(ctx context.Context, q *store.Q, a Actor, workspaceID string, in SearchInput, limit, offset int, wantTotal bool, res *SearchList) error {
 	if _, err := s.workspaceRole(ctx, q, a, workspaceID, canRead); err != nil {
-		return res, err
+		return err
+	}
+	isLimited, err := s.limitedIn(ctx, q, a, workspaceID)
+	if err != nil {
+		return err
 	}
 	visible, err := s.visibleProjects(ctx, q, a, workspaceID)
 	if err != nil {
-		return res, err
+		return err
 	}
 	if in.ProjectID != "" && !slices.Contains(visible, in.ProjectID) {
-		return res, errNotFound
+		return errNotFound
 	}
 	if in.PreferProjectID != "" && !slices.Contains(visible, in.PreferProjectID) {
-		return res, errNotFound
+		return errNotFound
 	}
 	var archived []string
 	if in.ProjectID == "" || in.PreferProjectID != "" {
 		if err := q.Select(ctx, &archived, `SELECT id FROM projects WHERE workspace_id = ? AND archived_at IS NOT NULL`, workspaceID); err != nil {
-			return res, err
+			return err
 		}
 	}
 	var projects int
 	if err := q.Get(ctx, &projects, `SELECT COUNT(*) FROM projects WHERE workspace_id = ?`, workspaceID); err != nil {
-		return res, err
+		return err
 	}
 	nonArchived := slices.DeleteFunc(slices.Clone(visible), func(id string) bool { return slices.Contains(archived, id) })
 	textVisible := nonArchived
@@ -653,7 +675,7 @@ func (s *Service) searchPage(ctx context.Context, a Actor, workspaceID string, i
 	if in.Kind == "" || in.Kind == "issue" {
 		keyHits, err = s.searchByNumber(ctx, q, a, workspaceID, keyVisible, visible, in.PreferProjectID, in.Q)
 		if err != nil {
-			return res, err
+			return err
 		}
 		if len(keyHits) > 0 {
 			keyIDs = make([]string, len(keyHits))
@@ -673,19 +695,31 @@ func (s *Service) searchPage(ctx context.Context, a Actor, workspaceID string, i
 	words := store.SearchWords(in.Q)
 	if len(words) == 0 {
 		res.Items = out
-		setSearchTotal(&res, len(keyHits))
+		setSearchTotal(res, len(keyHits))
 		res.HasMore = keyMore
-		return res, nil
+		return nil
 	}
 
 	// Placing rightJoins before join keeps the placeholder order identical on
 	// SQLite (match in WHERE) and PostgreSQL (tsquery in CROSS JOIN).
-	const rightJoins = `LEFT JOIN issues i ON i.id = d.issue_id
+	// On PostgreSQL, LATERAL (... OFFSET 0) keeps the planner from building a
+	// hash join over all pages or collapsing the OR rights filter estimate by
+	// ~36x and abandoning the (project_id, sort_at DESC) index scan.
+	rightJoins := `LEFT JOIN issues i ON i.id = d.issue_id
 		LEFT JOIN pages pg ON pg.id = d.page_id
 		LEFT JOIN spaces sp ON sp.id = pg.space_id
 		LEFT JOIN projects p ON p.id = sp.project_id
 		LEFT JOIN workspace_members wm ON wm.workspace_id = sp.workspace_id AND wm.user_id = ?`
-	const candidateJoins = rightJoins + `
+	pageProjCol := "sp.project_id"
+	if q.Dialect == store.Postgres {
+		rightJoins = `LEFT JOIN LATERAL (SELECT i.id, i.title, i.number, i.project_id, i.status_id, i.deleted_at FROM issues i WHERE i.id = d.issue_id OFFSET 0) i ON true
+		LEFT JOIN LATERAL (SELECT pg.id, pg.title, pg.state, pg.replaced_by, pg.deleted_at, sp.project_id, sp.workspace_id
+			FROM pages pg LEFT JOIN spaces sp ON sp.id = pg.space_id WHERE pg.id = d.page_id OFFSET 0) pg ON true
+		LEFT JOIN LATERAL (SELECT p.id, p.visibility FROM projects p WHERE p.id = pg.project_id OFFSET 0) p ON true
+		LEFT JOIN LATERAL (SELECT wm.workspace_id, wm.user_id, wm.role, wm.limited FROM workspace_members wm WHERE wm.workspace_id = pg.workspace_id AND wm.user_id = ? OFFSET 0) wm ON true`
+		pageProjCol = "pg.project_id"
+	}
+	candidateJoins := rightJoins + `
 		LEFT JOIN statuses st ON st.id = i.status_id
 		LEFT JOIN projects ip ON ip.id = i.project_id`
 
@@ -715,6 +749,21 @@ func (s *Service) searchPage(ctx context.Context, a Actor, workspaceID string, i
 		kindExpr:     kindExpr,
 		rightJoins:   rightJoins,
 		candJoins:    candidateJoins,
+		pageProjCol:  pageProjCol,
+		isLimited:    isLimited,
+	}
+	if q.Dialect == store.Postgres {
+		singleProject := in.ProjectID
+		if singleProject == "" && isLimited && len(textVisible) == 1 {
+			singleProject = textVisible[0]
+		}
+		if singleProject != "" {
+			var n int
+			if err := q.Get(ctx, &n, `SELECT COUNT(*) FROM (SELECT 1 FROM search_documents WHERE project_id = ? LIMIT ?) p`, singleProject, smallProjectDocLimit+1); err != nil {
+				return err
+			}
+			exec.smallProject = n <= smallProjectDocLimit
+		}
 	}
 
 	excluded := newTargetSet()
@@ -735,7 +784,7 @@ func (s *Service) searchPage(ctx context.Context, a Actor, workspaceID string, i
 
 	exactBatch, err := exec.runBatch(ctx, q, exactTerms, exactTerms, nil, excluded, sqlOffset, want, false, exactCountNeed, wantTotal || (!isKeyQuery && len(keyHits) < tolerantThreshold))
 	if err != nil {
-		return res, err
+		return err
 	}
 
 	// Determine whether exact results already reach the tolerant threshold.
@@ -757,23 +806,23 @@ func (s *Service) searchPage(ctx context.Context, a Actor, workspaceID string, i
 		}
 		if wantTotal {
 			if exactBatch.counted {
-				setSearchTotal(&res, len(keyHits)+exactBatch.total)
+				setSearchTotal(res, len(keyHits)+exactBatch.total)
 			} else {
 				n, err := exec.countBatch(ctx, q, exactTerms, excluded, exactNeed, !exactBatch.fastPath, nil)
 				if err != nil {
-					return res, err
+					return err
 				}
-				setSearchTotal(&res, len(keyHits)+n)
+				setSearchTotal(res, len(keyHits)+n)
 			}
 		}
 		if err := s.showStates(ctx, q, a, out[byKey:]); err != nil {
-			return res, err
+			return err
 		}
 		if err := showFound(ctx, q, out[byKey:], words); err != nil {
-			return res, err
+			return err
 		}
 		res.Items = out
-		return res, nil
+		return nil
 	}
 
 	// Fewer than 10 exact results exist: collect all exact targets so tolerant
@@ -781,7 +830,7 @@ func (s *Service) searchPage(ctx context.Context, a Actor, workspaceID string, i
 	if !exactBatch.counted {
 		n, err := exec.countBatch(ctx, q, exactTerms, excluded, max(exactNeed, tolerantThreshold-len(keyHits)), !exactBatch.fastPath, nil)
 		if err != nil {
-			return res, err
+			return err
 		}
 		exactBatch.total, exactBatch.counted = n, true
 	}
@@ -794,7 +843,7 @@ func (s *Service) searchPage(ctx context.Context, a Actor, workspaceID string, i
 		} else {
 			targets, err := exec.fetchTargets(ctx, q, exactTerms, excluded, tolerantThreshold)
 			if err != nil {
-				return res, err
+				return err
 			}
 			for _, t := range targets {
 				excluded.add(t.IssueID, t.PageID)
@@ -816,14 +865,14 @@ func (s *Service) searchPage(ctx context.Context, a Actor, workspaceID string, i
 	totalSoFar := exactCount
 	candidatesSoFar := exactCount
 
-	snap, err := s.DB.SyncSearchWords(ctx)
+	snap, err := q.SyncSearchWords(ctx)
 	if err != nil {
-		return res, err
+		return err
 	}
 	tiers := buildTolerantTiers(words, snap)
 	for _, tier := range tiers {
 		if err := ctx.Err(); err != nil {
-			return res, err
+			return err
 		}
 		if !wantTotal && tolWant == 0 && pageHasMore {
 			break
@@ -834,7 +883,7 @@ func (s *Service) searchPage(ctx context.Context, a Actor, workspaceID string, i
 		need := searchTotalLimit + 1 - totalSoFar
 		tr, err := exec.runTolerantTier(ctx, q, tier, words, excluded, tolOffset, tolWant, need, wantTotal || totalSoFar <= searchTotalLimit)
 		if err != nil {
-			return res, err
+			return err
 		}
 		if len(tr.pageHits) > 0 {
 			out = append(out, tr.pageHits...)
@@ -858,16 +907,16 @@ func (s *Service) searchPage(ctx context.Context, a Actor, workspaceID string, i
 
 	res.HasMore = pageHasMore
 	if wantTotal {
-		setSearchTotal(&res, totalSoFar)
+		setSearchTotal(res, totalSoFar)
 	}
 	if err := s.showStates(ctx, q, a, out[byKey:]); err != nil {
-		return res, err
+		return err
 	}
 	if err := showFound(ctx, q, out[byKey:], words); err != nil {
-		return res, err
+		return err
 	}
 	res.Items = out
-	return res, nil
+	return nil
 }
 
 type targetPair struct {
@@ -887,6 +936,124 @@ type searchExec struct {
 	kindExpr     string
 	rightJoins   string
 	candJoins    string
+	pageProjCol  string
+	isLimited    bool
+	smallProject bool
+}
+
+type probeDoc struct {
+	Kind    string  `db:"kind"`
+	ID      string  `db:"id"`
+	IssueID *string `db:"issue_id"`
+	PageID  *string `db:"page_id"`
+	SortAt  int64   `db:"sort_at"`
+}
+
+func docKeysFilter(docs []probeDoc) filter {
+	var issues, pages, comments []string
+	for _, d := range docs {
+		switch d.Kind {
+		case "issue":
+			issues = append(issues, d.ID)
+		case "page":
+			pages = append(pages, d.ID)
+		case "comment":
+			comments = append(comments, d.ID)
+		}
+	}
+	// Always emit all three kinds with array parameters so the SQL text stays
+	// constant and does not churn pg_prepared_statements / the statement cache.
+	return filter{
+		parts: []string{`((d.kind = 'issue' AND d.id = ANY(?::text[])) OR (d.kind = 'page' AND d.id = ANY(?::text[])) OR (d.kind = 'comment' AND d.id = ANY(?::text[])))`},
+		args:  []any{pgTextArray(issues), pgTextArray(pages), pgTextArray(comments)},
+	}
+}
+
+func pgTextArray(values []string) string {
+	var b strings.Builder
+	b.WriteByte('{')
+	for i, v := range values {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		b.WriteByte('"')
+		for j := range len(v) {
+			c := v[j]
+			if c == '\\' || c == '"' {
+				b.WriteByte('\\')
+			}
+			b.WriteByte(c)
+		}
+		b.WriteByte('"')
+	}
+	b.WriteByte('}')
+	return b.String()
+}
+
+func (e searchExec) countProbeTargets(ctx context.Context, q *store.Q, docs []probeDoc, scope filter, limit int) (int, error) {
+	if limit <= 0 || len(docs) == 0 {
+		return 0, nil
+	}
+	unique := make([]probeDoc, 0, min(len(docs), limit+150))
+	seen := make(map[string]struct{}, min(len(docs), limit+150))
+	for _, d := range docs {
+		var key string
+		if d.IssueID != nil {
+			key = "i:" + *d.IssueID
+		} else if d.PageID != nil {
+			key = "p:" + *d.PageID
+		} else {
+			continue
+		}
+		if _, dup := seen[key]; dup {
+			continue
+		}
+		seen[key] = struct{}{}
+		unique = append(unique, d)
+	}
+	readable := 0
+	for off := 0; off < len(unique) && readable < limit; {
+		batch := min(max(limit-readable+150, 200), len(unique)-off)
+		pk := docKeysFilter(unique[off : off+batch])
+		off += batch
+		var pairs []targetPair
+		args := slices.Concat([]any{e.a.UserID}, pk.args, scope.args)
+		if err := q.Select(ctx, &pairs, `SELECT d.issue_id, d.page_id
+			FROM search_documents d `+e.rightJoins+`
+			WHERE `+pk.String()+` AND (`+scope.String()+`)`, args...); err != nil {
+			return 0, err
+		}
+		readable += len(pairs)
+	}
+	return min(readable, limit), nil
+}
+
+func (e searchExec) pickTopCandidates(ctx context.Context, q *store.Q, docs []probeDoc, selectCols string, selectArgs []any, scope filter, want int) ([]searchCandidate, bool, error) {
+	if want <= 0 || len(docs) == 0 {
+		return nil, true, nil
+	}
+	out := make([]searchCandidate, 0, min(want, len(docs)))
+	chunk := max(want+50, 250)
+	for off := 0; off < len(docs) && len(out) < want; {
+		end := min(off+chunk, len(docs))
+		pk := docKeysFilter(docs[off:end])
+		off = end
+		chunk = min(chunk*2, 2000)
+		var rows []searchCandidate
+		args := slices.Concat(selectArgs, []any{e.a.UserID}, pk.args, scope.args)
+		if err := q.Select(ctx, &rows, `SELECT `+selectCols+`
+			FROM search_documents d `+e.candJoins+`
+			WHERE `+pk.String()+` AND (`+scope.String()+`)
+			ORDER BY d.sort_at DESC, d.id DESC`, args...); err != nil {
+			return nil, false, err
+		}
+		need := want - len(out)
+		if len(rows) > need {
+			rows = rows[:need]
+		}
+		out = append(out, rows...)
+	}
+	return out, len(out) == want, nil
 }
 
 func (e searchExec) buildScope(ctx context.Context, q *store.Q, excluded *targetSet, includeRights bool) (filter, error) {
@@ -901,10 +1068,7 @@ func (e searchExec) buildScope(ctx context.Context, q *store.Q, excluded *target
 		f.add(e.kindCond)
 	}
 	excluded.apply(&f)
-	if !includeRights {
-		return f, nil
-	}
-	if e.in.ProjectID == "" && e.a.limited() {
+	if e.in.ProjectID == "" && e.isLimited {
 		f.in("d.project_id", e.textVisible)
 	} else if e.in.ProjectID == "" && e.visibleCount < e.projects {
 		// Without this the walk reads the documents of all projects to find
@@ -913,6 +1077,9 @@ func (e searchExec) buildScope(ctx context.Context, q *store.Q, excluded *target
 		var few filter
 		few.in("d.project_id", e.textVisible)
 		f.add("d.project_id IS NULL OR "+few.String(), few.args...)
+	}
+	if !includeRights {
+		return f, nil
 	}
 	// The project is read from the issue or page itself, which may have moved
 	// since it was indexed.
@@ -924,12 +1091,12 @@ func (e searchExec) buildScope(ctx context.Context, q *store.Q, excluded *target
 	var pages filter
 	pages.add("pg.deleted_at IS NULL")
 	pages.add(pageVisible)
-	if e.in.ProjectID != "" || e.a.limited() {
-		pages.in("sp.project_id", e.textVisible)
+	if e.in.ProjectID != "" || e.isLimited {
+		pages.in(e.pageProjCol, e.textVisible)
 	} else {
 		var shared filter
-		shared.in("sp.project_id", e.textVisible)
-		pages.add("sp.project_id IS NULL OR "+shared.String(), shared.args...)
+		shared.in(e.pageProjCol, e.textVisible)
+		pages.add(e.pageProjCol+" IS NULL OR "+shared.String(), shared.args...)
 	}
 	if err := e.s.outsidePageFilter(ctx, q, e.a, &pages, "pg.id"); err != nil {
 		return filter{}, err
@@ -961,15 +1128,51 @@ func (e searchExec) runBatch(ctx context.Context, q *store.Q, matchGroups [][]st
 	if err != nil {
 		return out, err
 	}
+	titleExpr, titleArgs := q.TitleRankExpr(rankGroups)
+	matchCountExpr, matchCountArgs := wordHitsSQL(orWords)
+	selectCols := e.kindExpr + `,
+		COALESCE(i.title, pg.title) AS title,
+		COALESCE(ip.key || '-' || i.number, '') AS key,
+		d.issue_id, d.page_id,
+		COALESCE(i.project_id, ` + e.pageProjCol + `) AS project_id,
+		i.status_id,
+		d.kind AS match_kind, d.id AS match_id,
+		CASE WHEN pg.replaced_by IS NOT NULL AND ` + replacedSQL + ` THEN 1 ELSE 0 END AS is_replaced,
+		` + matchCountExpr + ` AS match_count,
+		` + titleExpr + ` AS title_rank,
+		CASE WHEN i.id IS NOT NULL AND st.category = 'done' THEN 1 ELSE 0 END AS is_done,
+		d.sort_at AS sort_at`
+	selectArgs := slices.Concat(matchCountArgs, titleArgs)
+
 	// Decide between ranking all matches and walking newest+titles without
 	// evaluating caller rights, since nobody sees this probe count.
-	var probeCount int
-	if err := q.Get(ctx, &probeCount, `SELECT COUNT(*) FROM (
-		SELECT 1 FROM search_documents d `+join+`
-		WHERE `+match+` AND (`+probeScope.String()+`)
-		LIMIT ?
-	) probe`, slices.Concat([]any{arg}, probeScope.args, []any{searchFastLimit + 1})...); err != nil {
-		return out, err
+	// On PostgreSQL, return the probed keys so fast-path ranking and counting
+	// reuse them without scanning the GIN index again.
+	var probeRows []probeDoc
+	probeCount := 0
+	if q.Dialect == store.Postgres {
+		probeMatch, probeOrder := match, ""
+		if e.smallProject {
+			// Scanning a small project's date index avoids building a workspace-wide
+			// GIN bitmap just to intersect it with a few thousand rows.
+			probeMatch = "COALESCE(" + match + ", false)"
+			probeOrder = " ORDER BY d.sort_at DESC"
+		}
+		if err := q.Select(ctx, &probeRows, `SELECT d.kind, d.id, d.issue_id, d.page_id, d.sort_at
+			FROM search_documents d `+join+`
+			WHERE `+probeMatch+` AND (`+probeScope.String()+`)`+probeOrder+`
+			LIMIT ?`, slices.Concat([]any{arg}, probeScope.args, []any{searchFastLimit + 1})...); err != nil {
+			return out, err
+		}
+		probeCount = len(probeRows)
+	} else {
+		if err := q.Get(ctx, &probeCount, `SELECT COUNT(*) FROM (
+			SELECT 1 FROM search_documents d `+join+`
+			WHERE `+match+` AND (`+probeScope.String()+`)
+			LIMIT ?
+		) probe`, slices.Concat([]any{arg}, probeScope.args, []any{searchFastLimit + 1})...); err != nil {
+			return out, err
+		}
 	}
 	out.fastPath = probeCount <= searchFastLimit
 	if probeCount == 0 {
@@ -981,23 +1184,13 @@ func (e searchExec) runBatch(ctx context.Context, q *store.Q, matchGroups [][]st
 	if err != nil {
 		return out, err
 	}
-	titleExpr, titleArgs := q.TitleRankExpr(rankGroups)
-	matchCountExpr, matchCountArgs := wordHitsSQL(orWords)
-	selectCols := e.kindExpr + `,
-		COALESCE(i.title, pg.title) AS title,
-		COALESCE(ip.key || '-' || i.number, '') AS key,
-		d.issue_id, d.page_id,
-		COALESCE(i.project_id, sp.project_id) AS project_id,
-		i.status_id,
-		d.kind AS match_kind, d.id AS match_id,
-		CASE WHEN pg.replaced_by IS NOT NULL AND ` + replacedSQL + ` THEN 1 ELSE 0 END AS is_replaced,
-		` + matchCountExpr + ` AS match_count,
-		` + titleExpr + ` AS title_rank,
-		CASE WHEN i.id IS NOT NULL AND st.category = 'done' THEN 1 ELSE 0 END AS is_done,
-		d.sort_at AS sort_at`
-	selectArgs := slices.Concat(matchCountArgs, titleArgs)
 
 	if out.fastPath {
+		matchJoin, matchWhere, matchWhereArgs := join, match, []any{arg}
+		if q.Dialect == store.Postgres {
+			pk := docKeysFilter(probeRows)
+			matchJoin, matchWhere, matchWhereArgs = "", pk.String(), pk.args
+		}
 		if collectAll {
 			fetchLimit := max(countNeed, searchWalkLimit)
 			var rows []searchCandidate
@@ -1007,15 +1200,15 @@ func (e searchExec) runBatch(ctx context.Context, q *store.Q, matchGroups [][]st
 						PARTITION BY d.issue_id, d.page_id
 						ORDER BY ` + matchCountExpr + ` DESC, ` + titleExpr + `, CASE WHEN i.id IS NOT NULL AND st.category = 'done' THEN 1 ELSE 0 END, d.sort_at DESC, d.id DESC
 					) AS rn
-				FROM search_documents d ` + e.candJoins + ` ` + join + `
-				WHERE ` + match + ` AND (` + scope.String() + `)
+				FROM search_documents d ` + e.candJoins + ` ` + matchJoin + `
+				WHERE ` + matchWhere + ` AND (` + scope.String() + `)
 			)
 			SELECT kind, id, title, key, issue_id, page_id, project_id, status_id, match_kind, match_id, is_replaced, match_count, title_rank, is_done, sort_at
 			FROM matched
 			WHERE rn = 1
 			ORDER BY is_replaced, match_count DESC, title_rank, is_done, sort_at DESC, id DESC
 			LIMIT ?`
-			args := slices.Concat(selectArgs, selectArgs, []any{e.a.UserID, arg}, scope.args, []any{fetchLimit + 1})
+			args := slices.Concat(selectArgs, selectArgs, []any{e.a.UserID}, matchWhereArgs, scope.args, []any{fetchLimit + 1})
 			if err := q.Select(ctx, &rows, query, args...); err != nil {
 				return out, err
 			}
@@ -1037,15 +1230,15 @@ func (e searchExec) runBatch(ctx context.Context, q *store.Q, matchGroups [][]st
 						PARTITION BY d.issue_id, d.page_id
 						ORDER BY ` + matchCountExpr + ` DESC, ` + titleExpr + `, CASE WHEN i.id IS NOT NULL AND st.category = 'done' THEN 1 ELSE 0 END, d.sort_at DESC, d.id DESC
 					) AS rn
-				FROM search_documents d ` + e.candJoins + ` ` + join + `
-				WHERE ` + match + ` AND (` + scope.String() + `)
+				FROM search_documents d ` + e.candJoins + ` ` + matchJoin + `
+				WHERE ` + matchWhere + ` AND (` + scope.String() + `)
 			)
 			SELECT kind, id, title, key, issue_id, page_id, project_id, status_id, match_kind, match_id, is_replaced, match_count, title_rank, is_done, sort_at
 			FROM matched
 			WHERE rn = 1
 			ORDER BY is_replaced, match_count DESC, title_rank, is_done, sort_at DESC, id DESC
 			LIMIT ? OFFSET ?`
-			args := slices.Concat(selectArgs, selectArgs, []any{e.a.UserID, arg}, scope.args, []any{want + 1, sqlOffset})
+			args := slices.Concat(selectArgs, selectArgs, []any{e.a.UserID}, matchWhereArgs, scope.args, []any{want + 1, sqlOffset})
 			if err := q.Select(ctx, &rows, query, args...); err != nil {
 				return out, err
 			}
@@ -1058,7 +1251,12 @@ func (e searchExec) runBatch(ctx context.Context, q *store.Q, matchGroups [][]st
 			}
 		}
 		if !out.counted && wantCount && countNeed > 0 {
-			n, err := countDistinctTargetsInto(ctx, q, e.rightJoins, join, match, arg, e.a.UserID, scope, countNeed, false, nil)
+			var n int
+			if q.Dialect == store.Postgres {
+				n, err = e.countProbeTargets(ctx, q, probeRows, scope, countNeed)
+			} else {
+				n, err = countDistinctTargetsInto(ctx, q, e.rightJoins, join, match, arg, e.a.UserID, scope, countNeed, false, nil)
+			}
 			if err != nil {
 				return out, err
 			}
@@ -1078,46 +1276,75 @@ func (e searchExec) runBatch(ctx context.Context, q *store.Q, matchGroups [][]st
 		walkOrder = `search_fts.rowid DESC`
 	}
 	var newest []searchCandidate
-	newestQuery := `SELECT ` + selectCols + `
-		FROM search_documents d ` + e.candJoins + ` ` + join + `
-		WHERE ` + match + ` AND (` + scope.String() + `)
-		ORDER BY ` + walkOrder + `
-		LIMIT ?`
-	newestArgs := slices.Concat(selectArgs, []any{e.a.UserID, arg}, scope.args, []any{searchWalkLimit})
-	if err := q.Select(ctx, &newest, newestQuery, newestArgs...); err != nil {
-		return out, err
+	haveNewest := false
+	if q.Dialect == store.Postgres && e.smallProject {
+		var full bool
+		newest, full, err = e.pickTopCandidates(ctx, q, probeRows, selectCols, selectArgs, scope, searchWalkLimit)
+		if err != nil {
+			return out, err
+		}
+		if full {
+			out.walkFull, haveNewest = true, true
+		}
 	}
-	out.walkFull = len(newest) == searchWalkLimit
+	if !haveNewest {
+		newestQuery := `SELECT ` + selectCols + `
+			FROM search_documents d ` + e.candJoins + ` ` + join + `
+			WHERE ` + match + ` AND (` + scope.String() + `)
+			ORDER BY ` + walkOrder + `
+			LIMIT ?`
+		newestArgs := slices.Concat(selectArgs, []any{e.a.UserID, arg}, scope.args, []any{searchWalkLimit})
+		if err := q.Select(ctx, &newest, newestQuery, newestArgs...); err != nil {
+			return out, err
+		}
+		out.walkFull = len(newest) == searchWalkLimit
+	}
 
 	var titled []searchCandidate
 	if e.in.Kind != "comment" {
 		if tJoin, tMatch, tArgs, tOK := q.TitleTermsClause(matchGroups); tOK {
 			titleOrder := walkOrder
+			haveTitled := false
 			if q.Dialect == store.Postgres {
 				// PostgreSQL guesses that every beginning of a word stands in 2 of
 				// 100 titles and walks along the date. For a rare word that reads
-				// hundreds of thousands of documents. With few titles it has to take
-				// the index on titles, which it does when no index has the order.
-				var titles int
-				if err := q.Get(ctx, &titles, `SELECT COUNT(*) FROM (
-					SELECT 1 FROM search_documents d `+tJoin+`
-					WHERE `+tMatch+` AND d.kind <> 'comment' AND (`+probeScope.String()+`)
-					LIMIT ?
-				) probe`, slices.Concat(tArgs, probeScope.args, []any{searchFastLimit + 1})...); err != nil {
+				// hundreds of thousands of documents. Returning the probed keys up to
+				// titleFastLimit avoids re-scanning the title index when few match.
+				tProbeMatch, tProbeOrder := tMatch, ""
+				if e.smallProject {
+					tProbeMatch = "COALESCE((" + tMatch + "), false)"
+					tProbeOrder = " ORDER BY d.sort_at DESC"
+				}
+				var titleRows []probeDoc
+				if err := q.Select(ctx, &titleRows, `SELECT d.kind, d.id, d.issue_id, d.page_id, d.sort_at
+					FROM search_documents d `+tJoin+`
+					WHERE `+tProbeMatch+` AND d.kind <> 'comment' AND (`+probeScope.String()+`)`+tProbeOrder+`
+					LIMIT ?`, slices.Concat(tArgs, probeScope.args, []any{titleFastLimit + 1})...); err != nil {
 					return out, err
 				}
-				if titles <= searchFastLimit {
-					titleOrder = `d.sort_at + 0 DESC`
+				if len(titleRows) <= titleFastLimit {
+					if !e.smallProject {
+						slices.SortFunc(titleRows, func(a, b probeDoc) int {
+							return cmp.Or(cmp.Compare(b.SortAt, a.SortAt), cmp.Compare(b.ID, a.ID))
+						})
+					}
+					titled, _, err = e.pickTopCandidates(ctx, q, titleRows, selectCols, selectArgs, scope, searchWalkLimit)
+					if err != nil {
+						return out, err
+					}
+					haveTitled = true
 				}
 			}
-			titleQuery := `SELECT ` + selectCols + `
-				FROM search_documents d ` + e.candJoins + ` ` + tJoin + `
-				WHERE ` + tMatch + ` AND d.kind <> 'comment' AND (` + scope.String() + `)
-				ORDER BY ` + titleOrder + `
-				LIMIT ?`
-			titledArgs := slices.Concat(selectArgs, []any{e.a.UserID}, tArgs, scope.args, []any{searchWalkLimit})
-			if err := q.Select(ctx, &titled, titleQuery, titledArgs...); err != nil {
-				return out, err
+			if !haveTitled {
+				titleQuery := `SELECT ` + selectCols + `
+					FROM search_documents d ` + e.candJoins + ` ` + tJoin + `
+					WHERE ` + tMatch + ` AND d.kind <> 'comment' AND (` + scope.String() + `)
+					ORDER BY ` + titleOrder + `
+					LIMIT ?`
+				titledArgs := slices.Concat(selectArgs, []any{e.a.UserID}, tArgs, scope.args, []any{searchWalkLimit})
+				if err := q.Select(ctx, &titled, titleQuery, titledArgs...); err != nil {
+					return out, err
+				}
 			}
 		}
 	}
@@ -1133,9 +1360,17 @@ func (e searchExec) runBatch(ctx context.Context, q *store.Q, matchGroups [][]st
 		if len(out.all) >= countNeed {
 			out.total, out.counted = countNeed, true
 		} else {
-			n, err := countDistinctTargetsInto(ctx, q, e.rightJoins, join, match, arg, e.a.UserID, scope, countNeed, true, nil)
-			if err != nil {
-				return out, err
+			n := 0
+			if q.Dialect == store.Postgres {
+				if n, err = e.countProbeTargets(ctx, q, probeRows, scope, countNeed); err != nil {
+					return out, err
+				}
+			}
+			if n < countNeed {
+				n, err = countDistinctTargetsInto(ctx, q, e.rightJoins, join, match, arg, e.a.UserID, scope, countNeed, true, nil)
+				if err != nil {
+					return out, err
+				}
 			}
 			out.total, out.counted = n, true
 		}

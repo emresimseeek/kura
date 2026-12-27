@@ -342,6 +342,18 @@ func (q *Q) Insert(ctx context.Context, table, columns string, args ...any) erro
 	return q.Exec(ctx, "INSERT INTO "+table+" ("+columns+") VALUES ("+marks+")", args...)
 }
 
+// ForceCustomPlan asks PostgreSQL to plan statements in the current transaction
+// with the given parameter values. Full-text search needs this because
+// selectivity depends on the term frequency; generic plans assume a fixed
+// fraction and scan hundreds of thousands of GIN entries on common words.
+// No-op on SQLite.
+func (q *Q) ForceCustomPlan(ctx context.Context) error {
+	if q.Dialect == SQLite {
+		return nil
+	}
+	return q.Exec(ctx, `SET LOCAL plan_cache_mode = force_custom_plan`)
+}
+
 // Lock makes other transactions that lock the same row wait until this one
 // ends. SQLite already runs one writing transaction at a time. Rows that refer
 // to the locked one can still be added, or two transactions that do both would

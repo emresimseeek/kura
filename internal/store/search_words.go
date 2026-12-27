@@ -345,9 +345,22 @@ func (db *DB) ResetSearchWords() {
 // SyncSearchWords loads any rows added to search_words since the last sync and
 // returns the resulting immutable snapshot.
 func (db *DB) SyncSearchWords(ctx context.Context) (*WordSnapshot, error) {
-	if db.words == nil {
+	if db == nil || db.words == nil {
 		return &WordSnapshot{}, nil
 	}
+	return db.syncSearchWords(ctx, db.Q())
+}
+
+// SyncSearchWords loads new search_words rows using q so callers inside a
+// transaction never borrow a second connection from the pool.
+func (q *Q) SyncSearchWords(ctx context.Context) (*WordSnapshot, error) {
+	if q.db == nil || q.db.words == nil {
+		return &WordSnapshot{}, nil
+	}
+	return q.db.syncSearchWords(ctx, q)
+}
+
+func (db *DB) syncSearchWords(ctx context.Context, q *Q) (*WordSnapshot, error) {
 	idx := db.words
 	idx.syncMu.Lock()
 	defer idx.syncMu.Unlock()
@@ -357,7 +370,7 @@ func (db *DB) SyncSearchWords(ctx context.Context) (*WordSnapshot, error) {
 		Seq  int64  `db:"seq"`
 		Word string `db:"word"`
 	}
-	if err := db.Q().Select(ctx, &rows, `SELECT seq, word FROM search_words WHERE seq > ? ORDER BY seq`, cur.seq); err != nil {
+	if err := q.Select(ctx, &rows, `SELECT seq, word FROM search_words WHERE seq > ? ORDER BY seq`, cur.seq); err != nil {
 		return nil, err
 	}
 	if len(rows) == 0 {
