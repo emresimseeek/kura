@@ -165,24 +165,46 @@ func (s *Service) syncAgentPullHead(ctx context.Context, repoID string, prNumber
 	return row, true, nil
 }
 
-func (s *Service) checkCommitCIGreen(ctx context.Context, client *github.Client, repoName, headSHA string) (hasAnyChecks, anyPending, anyFailed, anyInconclusive, isGreen, suitesOK bool) {
-	suitesOK = true
-	suites, err := client.CheckSuites(ctx, repoName, headSHA)
-	if err != nil {
-		suitesOK = false
-	}
-	hasAnyChecks, anyPending, anyFailed, anyInconclusive = s.inspectPullChecks(ctx, client, repoName, headSHA, suites, suitesOK)
-	buildPassed := false
-	if client.HasBuilds() {
-		if builds, bErr := client.Builds(ctx, repoName, []string{headSHA}); bErr == nil {
-			buildPassed = builds[headSHA].State == "passed"
-		}
-	}
-	isGreen = suitesOK && buildPassed && hasAnyChecks && !anyFailed && !anyPending && !anyInconclusive
-	return hasAnyChecks, anyPending, anyFailed, anyInconclusive, isGreen, suitesOK
+type commitCI struct {
+	hasAny          bool
+	anyPending      bool
+	anyFailed       bool
+	anyInconclusive bool
+	isGreen         bool
+	suitesOK        bool
+	statusOK        bool
+	buildOK         bool
+	buildState      string
 }
 
-func (s *Service) inspectPullChecks(ctx context.Context, client *github.Client, repoName, headSHA string, suites []github.CheckSuite, suitesOK bool) (hasAnyChecks, anyPending, anyFailed, anyInconclusive bool) {
+func (s *Service) inspectCommitCI(ctx context.Context, client *github.Client, repoName, headSHA string) commitCI {
+	ci := commitCI{suitesOK: true, statusOK: true, buildOK: true}
+	suites, err := client.CheckSuites(ctx, repoName, headSHA)
+	if err != nil {
+		ci.suitesOK = false
+	}
+	ci.hasAny, ci.anyPending, ci.anyFailed, ci.anyInconclusive, ci.statusOK = s.inspectPullChecksWithOK(ctx, client, repoName, headSHA, suites, ci.suitesOK)
+	buildPassed := false
+	if client.HasBuilds() {
+		builds, bErr := client.Builds(ctx, repoName, []string{headSHA})
+		if bErr != nil {
+			ci.buildOK = false
+		} else {
+			ci.buildState = builds[headSHA].State
+			buildPassed = ci.buildState == "passed"
+		}
+	}
+	ci.isGreen = ci.suitesOK && buildPassed && ci.hasAny && !ci.anyFailed && !ci.anyPending && !ci.anyInconclusive
+	return ci
+}
+
+func (s *Service) checkCommitCIGreen(ctx context.Context, client *github.Client, repoName, headSHA string) (hasAnyChecks, anyPending, anyFailed, anyInconclusive, isGreen, suitesOK bool) {
+	ci := s.inspectCommitCI(ctx, client, repoName, headSHA)
+	return ci.hasAny, ci.anyPending, ci.anyFailed, ci.anyInconclusive, ci.isGreen, ci.suitesOK
+}
+
+func (s *Service) inspectPullChecksWithOK(ctx context.Context, client *github.Client, repoName, headSHA string, suites []github.CheckSuite, suitesOK bool) (hasAnyChecks, anyPending, anyFailed, anyInconclusive, statusOK bool) {
+	statusOK = true
 	nonEmptySuites := 0
 	for _, suite := range suites {
 		if suite.HeadSHA != "" && suite.HeadSHA != headSHA {
@@ -203,26 +225,31 @@ func (s *Service) inspectPullChecks(ctx context.Context, client *github.Client, 
 		}
 	}
 	if nonEmptySuites > 0 {
-		return true, anyPending, anyFailed, anyInconclusive
+		return true, anyPending, anyFailed, anyInconclusive, true
 	}
 	if !suitesOK {
-		return false, false, false, false
+		return false, false, false, false, true
 	}
 	cs, err := client.CommitStatus(ctx, repoName, headSHA)
 	if err != nil {
-		return false, false, false, true
+		return false, false, false, true, false
 	}
 	if cs.TotalCount > 0 {
 		switch strings.ToLower(cs.State) {
 		case "success":
-			return true, false, false, false
+			return true, false, false, false, true
 		case "failure", "error":
-			return true, false, true, false
+			return true, false, true, false, true
 		default:
-			return true, true, false, false
+			return true, true, false, false, true
 		}
 	}
-	return false, false, false, false
+	return false, false, false, false, true
+}
+
+func (s *Service) inspectPullChecks(ctx context.Context, client *github.Client, repoName, headSHA string, suites []github.CheckSuite, suitesOK bool) (hasAnyChecks, anyPending, anyFailed, anyInconclusive bool) {
+	hasAnyChecks, anyPending, anyFailed, anyInconclusive, _ = s.inspectPullChecksWithOK(ctx, client, repoName, headSHA, suites, suitesOK)
+	return hasAnyChecks, anyPending, anyFailed, anyInconclusive
 }
 
 func (s *Service) promoteDraftIfReady(ctx context.Context, v *gitVisit, ap agentPullRow, pr *github.PullDetail, hasAnyChecks, isGreen, checksKnown, hasOpenQuestion bool, now int64) (noChecksExpired bool, err error) {

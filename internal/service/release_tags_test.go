@@ -1,6 +1,8 @@
 package service
 
 import (
+	"bytes"
+	"io"
 	"net/http"
 	"strings"
 	"sync"
@@ -787,5 +789,166 @@ func TestReleaseTagWaitsForCI(t *testing.T) {
 		if afterInputs := e.count(`SELECT COUNT(*) FROM agent_job_inputs WHERE kind = ?`, jobReasonReleaseTag); afterInputs != beforeInputs+1 {
 			t.Fatalf("expected lead woken on 24h timeout, before=%d after=%d", beforeInputs, afterInputs)
 		}
+
+		// 10. Suites completed/success while the build rollup is still PENDING keeps waiting,
+		// and announces once the rollup turns SUCCESS.
+		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{AgentsReleaseMinutes: ptr(int64(30))}))(t)
+		baseClient := f.fake.Client()
+		h10 := f.repo.Commit("main", "ada", "Lagging rollup")
+		s10 := f.repo.AddCheckSuite(h10, "in_progress", "")
+		f.repo.AddCheckRun(s10, "ci", "in_progress", "", "")
+		rel10, _ := f.plannedDoneRelease(t, "v1.9.0")
+		must(e.RequestReleaseTag(ctx, f.leadKey, rel10.ID, ReleaseTagInput{}))(t)
+		f.repo.SetCheckSuite(s10, "completed", "success")
+		f.repo.Build(h10, "PENDING")
+		f.fake.Pass(time.Minute)
+		e.ok(e.SweepReleases(ctx, f.fake.Now()))
+		still10 := must(e.Release(ctx, e.owner, rel10.ID))(t)
+		if still10.Tag == nil || still10.Tag.State != releaseTagWaitingCI {
+			t.Fatalf("expected waiting_ci while rollup is PENDING, got %+v", still10.Tag)
+		}
+		// Failed Builds request also keeps waiting instead of cancelling.
+		e.HTTP = &http.Client{Transport: failGraphQLTransport{base: baseClient.Transport, op: "query Builds(", status: http.StatusInternalServerError}}
+		e.dropGitClient(f.accountID)
+		f.repo.Build(h10, "SUCCESS")
+		f.fake.Pass(time.Minute)
+		e.ok(e.SweepReleases(ctx, f.fake.Now()))
+		still10b := must(e.Release(ctx, e.owner, rel10.ID))(t)
+		if still10b.Tag == nil || still10b.Tag.State != releaseTagWaitingCI {
+			t.Fatalf("expected waiting_ci when Builds fails, got %+v", still10b.Tag)
+		}
+		e.HTTP = baseClient
+		e.dropGitClient(f.accountID)
+		f.fake.Pass(time.Minute)
+		e.ok(e.SweepReleases(ctx, f.fake.Now()))
+		announced10 := must(e.Release(ctx, e.owner, rel10.ID))(t)
+		if announced10.Tag == nil || announced10.Tag.State != releaseTagAnnounced {
+			t.Fatalf("expected announced once Builds succeeds, got %+v", announced10.Tag)
+		}
+		must(e.StopReleaseTag(ctx, e.owner, rel10.ID, StopReleaseTagInput{}))(t)
+
+		// 11. Commit-status-only commit: a failed CommitStatus request does not cancel as missing CI.
+		h11 := f.repo.Commit("main", "ada", "Commit status only")
+		f.repo.SetCommitStatus(h11, "pending")
+		rel11, _ := f.plannedDoneRelease(t, "v1.10.0")
+		got11 := must(e.RequestReleaseTag(ctx, f.leadKey, rel11.ID, ReleaseTagInput{}))(t)
+		if got11.State != releaseTagWaitingCI {
+			t.Fatalf("expected waiting_ci for pending commit status, got %+v", got11)
+		}
+		e.HTTP = &http.Client{Transport: failPathTransport{base: baseClient.Transport, sub: "/status", suffix: true, status: http.StatusInternalServerError}}
+		e.dropGitClient(f.accountID)
+		f.fake.Pass(time.Minute)
+		e.ok(e.SweepReleases(ctx, f.fake.Now()))
+		still11 := must(e.Release(ctx, e.owner, rel11.ID))(t)
+		if still11.Tag == nil || still11.Tag.State != releaseTagWaitingCI {
+			t.Fatalf("expected waiting_ci when CommitStatus fails, got %+v", still11.Tag)
+		}
+		e.HTTP = baseClient
+		e.dropGitClient(f.accountID)
+		f.repo.SetCommitStatus(h11, "success")
+		f.repo.Build(h11, "SUCCESS")
+		f.fake.Pass(time.Minute)
+		e.ok(e.SweepReleases(ctx, f.fake.Now()))
+		announced11 := must(e.Release(ctx, e.owner, rel11.ID))(t)
+		if announced11.Tag == nil || announced11.Tag.State != releaseTagAnnounced {
+			t.Fatalf("expected announced once CommitStatus succeeds, got %+v", announced11.Tag)
+		}
+		must(e.StopReleaseTag(ctx, e.owner, rel11.ID, StopReleaseTagInput{}))(t)
+
+		// 12. Repeated GitHub read errors (Tags) time out after 24 hours and notify the lead.
+		h12 := f.repo.Commit("main", "ada", "Unreadable GitHub")
+		s12 := f.repo.AddCheckSuite(h12, "in_progress", "")
+		f.repo.AddCheckRun(s12, "ci", "in_progress", "", "")
+		rel12, _ := f.plannedDoneRelease(t, "v1.11.0")
+		must(e.RequestReleaseTag(ctx, f.leadKey, rel12.ID, ReleaseTagInput{}))(t)
+		e.HTTP = &http.Client{Transport: failPathTransport{base: baseClient.Transport, sub: "/tags", suffix: true, status: http.StatusInternalServerError}}
+		e.dropGitClient(f.accountID)
+		f.fake.Pass(time.Hour)
+		e.ok(e.SweepReleases(ctx, f.fake.Now()))
+		still12 := must(e.Release(ctx, e.owner, rel12.ID))(t)
+		if still12.Tag == nil || still12.Tag.State != releaseTagWaitingCI {
+			t.Fatalf("expected waiting_ci before 24h on Tags error, got %+v", still12.Tag)
+		}
+		beforeInputs = e.count(`SELECT COUNT(*) FROM agent_job_inputs WHERE kind = ?`, jobReasonReleaseTag)
+		f.fake.Pass(23*time.Hour + time.Minute)
+		e.ok(e.SweepReleases(ctx, f.fake.Now()))
+		cancelled12 := must(e.Release(ctx, e.owner, rel12.ID))(t)
+		if cancelled12.Tag == nil || cancelled12.Tag.State != releaseTagCancelled || cancelled12.Tag.EndReason != "github_unreachable" || !strings.Contains(cancelled12.Tag.EndNote, "24 hours") {
+			t.Fatalf("expected cancelled(github_unreachable, 24h), got %+v", cancelled12.Tag)
+		}
+		if afterInputs := e.count(`SELECT COUNT(*) FROM agent_job_inputs WHERE kind = ?`, jobReasonReleaseTag); afterInputs != beforeInputs+1 {
+			t.Fatalf("expected lead woken on 24h unreachable timeout, before=%d after=%d", beforeInputs, afterInputs)
+		}
+		e.HTTP = baseClient
+		e.dropGitClient(f.accountID)
+
+		// 13. Removed GitHub account (account_id = NULL) cancels immediately with not_connected and notifies lead.
+		h13 := f.repo.Commit("main", "ada", "Account removed")
+		s13 := f.repo.AddCheckSuite(h13, "in_progress", "")
+		f.repo.AddCheckRun(s13, "ci", "in_progress", "", "")
+		rel13, _ := f.plannedDoneRelease(t, "v1.12.0")
+		must(e.RequestReleaseTag(ctx, f.leadKey, rel13.ID, ReleaseTagInput{}))(t)
+		var repoID, projectRepoID string
+		e.ok(e.DB.Q().Get(ctx, &repoID, `SELECT id FROM git_repos LIMIT 1`))
+		e.ok(e.DB.Q().Get(ctx, &projectRepoID, `SELECT id FROM project_repos WHERE project_id = ? AND repo_id = ?`, e.p.ID, repoID))
+		beforeInputs = e.count(`SELECT COUNT(*) FROM agent_job_inputs WHERE kind = ?`, jobReasonReleaseTag)
+		e.sql(`UPDATE git_repos SET account_id = NULL WHERE id = ?`, repoID)
+		f.fake.Pass(time.Minute)
+		e.ok(e.SweepReleases(ctx, f.fake.Now()))
+		cancelled13 := must(e.Release(ctx, e.owner, rel13.ID))(t)
+		if cancelled13.Tag == nil || cancelled13.Tag.State != releaseTagCancelled || cancelled13.Tag.EndReason != "not_connected" {
+			t.Fatalf("expected cancelled(not_connected) when account_id is NULL, got %+v", cancelled13.Tag)
+		}
+		if afterInputs := e.count(`SELECT COUNT(*) FROM agent_job_inputs WHERE kind = ?`, jobReasonReleaseTag); afterInputs != beforeInputs+1 {
+			t.Fatalf("expected lead woken when account_id is NULL, before=%d after=%d", beforeInputs, afterInputs)
+		}
+		e.sql(`UPDATE git_repos SET account_id = ? WHERE id = ?`, f.accountID, repoID)
+
+		// 14. Disconnecting the repository from the project cancels with not_connected even when CI turns green.
+		h14 := f.repo.Commit("main", "ada", "Repo disconnected")
+		s14 := f.repo.AddCheckSuite(h14, "in_progress", "")
+		f.repo.AddCheckRun(s14, "ci", "in_progress", "", "")
+		rel14, _ := f.plannedDoneRelease(t, "v1.13.0")
+		must(e.RequestReleaseTag(ctx, f.leadKey, rel14.ID, ReleaseTagInput{}))(t)
+		beforeInputs = e.count(`SELECT COUNT(*) FROM agent_job_inputs WHERE kind = ?`, jobReasonReleaseTag)
+		e.ok(e.DisconnectProjectRepo(ctx, e.owner, projectRepoID))
+		f.repo.SetCheckSuite(s14, "completed", "success")
+		f.repo.Build(h14, "SUCCESS")
+		f.fake.Pass(time.Minute)
+		e.ok(e.SweepReleases(ctx, f.fake.Now()))
+		cancelled14 := must(e.Release(ctx, e.owner, rel14.ID))(t)
+		if cancelled14.Tag == nil || cancelled14.Tag.State != releaseTagCancelled || cancelled14.Tag.EndReason != "not_connected" {
+			t.Fatalf("expected cancelled(not_connected) after DisconnectProjectRepo, got %+v", cancelled14.Tag)
+		}
+		if f.repo.TagCommit("v1.13.0") != "" {
+			t.Fatalf("did not expect tag v1.13.0 created after DisconnectProjectRepo")
+		}
+		if afterInputs := e.count(`SELECT COUNT(*) FROM agent_job_inputs WHERE kind = ?`, jobReasonReleaseTag); afterInputs != beforeInputs+1 {
+			t.Fatalf("expected lead woken after DisconnectProjectRepo, before=%d after=%d", beforeInputs, afterInputs)
+		}
 	})
+}
+
+type failGraphQLTransport struct {
+	base   http.RoundTripper
+	op     string
+	status int
+}
+
+func (rt failGraphQLTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.Method == http.MethodPost && strings.HasSuffix(req.URL.Path, "/graphql") && req.Body != nil {
+		body, err := io.ReadAll(req.Body)
+		_ = req.Body.Close()
+		req.Body = io.NopCloser(bytes.NewReader(body))
+		if err == nil && strings.Contains(string(body), rt.op) {
+			return &http.Response{
+				StatusCode: rt.status,
+				Status:     http.StatusText(rt.status),
+				Header:     http.Header{"Content-Type": {"application/json"}},
+				Body:       http.NoBody,
+				Request:    req,
+			}, nil
+		}
+	}
+	return rt.base.RoundTrip(req)
 }

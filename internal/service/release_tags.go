@@ -1629,6 +1629,13 @@ func (s *Service) checkReleaseTagWait(ctx context.Context, rw releaseTagWaitRow,
 	if !ok {
 		return s.cancelReleaseTagWait(ctx, p, rw, reason, msg, nowMs)
 	}
+	var connected bool
+	if err := q.Get(ctx, &connected, `SELECT EXISTS (SELECT 1 FROM project_repos WHERE project_id = ? AND repo_id = ? AND enabled)`, p.ID, rw.RepoID); err != nil {
+		return err
+	}
+	if !connected {
+		return s.cancelReleaseTagWait(ctx, p, rw, "not_connected", "The repository is no longer connected", nowMs)
+	}
 	var repo gitRepo
 	if err := q.Get(ctx, &repo, `SELECT * FROM git_repos WHERE id = ?`, rw.RepoID); store.NotFound(err) {
 		return s.cancelReleaseTagWait(ctx, p, rw, "not_connected", "The repository is no longer connected", nowMs)
@@ -1636,15 +1643,24 @@ func (s *Service) checkReleaseTagWait(ctx context.Context, rw releaseTagWaitRow,
 		return err
 	}
 	if repo.AccountID == nil {
-		return errGitAccount
+		return s.cancelReleaseTagWait(ctx, p, rw, "not_connected", "The repository has no connected GitHub App", nowMs)
+	}
+	expired := nowMs-rw.RequestedAt >= releaseTagNoRunTTL.Milliseconds()
+	handleUnchecked := func(err error, reason, detail string) error {
+		if expired {
+			return s.cancelReleaseTagWait(ctx, p, rw, reason, detail, nowMs)
+		}
+		return err
 	}
 	readClient, err := s.gitClient(ctx, *repo.AccountID)
 	if err != nil {
-		return gitProblem(err)
+		return handleUnchecked(gitProblem(err), "github_unreachable",
+			fmt.Sprintf("GitHub could not be checked for %s within 24 hours", shortSHA(rw.CommitSHA)))
 	}
 	tags, _, _, err := readClient.Tags(ctx, repo.Name, "")
 	if err != nil {
-		return s.asked(ctx, *repo.AccountID, err)
+		return handleUnchecked(s.asked(ctx, *repo.AccountID, err), "github_unreachable",
+			fmt.Sprintf("GitHub could not be checked for %s within 24 hours", shortSHA(rw.CommitSHA)))
 	}
 	if resolved, err := resolveTagVersion(r.Name, tags); err != nil {
 		reason := "renamed"
@@ -1658,33 +1674,52 @@ func (s *Service) checkReleaseTagWait(ctx context.Context, rw releaseTagWaitRow,
 	}
 	headSHA, _, err := readClient.Head(ctx, repo.Name, rw.DefaultBranch, "")
 	if err != nil {
-		return s.asked(ctx, *repo.AccountID, err)
+		return handleUnchecked(s.asked(ctx, *repo.AccountID, err), "github_unreachable",
+			fmt.Sprintf("GitHub could not be checked for %s within 24 hours", shortSHA(rw.CommitSHA)))
 	}
 	if headSHA != rw.CommitSHA {
 		return s.cancelReleaseTagWait(ctx, p, rw, "new_commit",
 			fmt.Sprintf("Default branch %s moved from %s to %s", rw.DefaultBranch, shortSHA(rw.CommitSHA), shortSHA(headSHA)), nowMs)
 	}
-	hasAny, anyPending, anyFailed, anyInconclusive, isGreen, suitesOK := s.checkCommitCIGreen(ctx, readClient, repo.Name, rw.CommitSHA)
-	if !suitesOK {
-		return fail(http.StatusConflict, "ci_unknown", "CI status could not be verified on GitHub")
+	ci := s.inspectCommitCI(ctx, readClient, repo.Name, rw.CommitSHA)
+	if !ci.suitesOK || !ci.statusOK {
+		return handleUnchecked(fail(http.StatusConflict, "ci_unknown", "CI status could not be verified on GitHub"),
+			"github_unreachable", fmt.Sprintf("CI status on %s could not be verified within 24 hours", shortSHA(rw.CommitSHA)))
 	}
-	if anyPending && !anyFailed && !anyInconclusive {
-		if nowMs-rw.RequestedAt >= releaseTagNoRunTTL.Milliseconds() {
+	if ci.anyFailed || ci.anyInconclusive {
+		return s.cancelReleaseTagWait(ctx, p, rw, "ci_not_green",
+			fmt.Sprintf("CI checks on %s did not pass", shortSHA(rw.CommitSHA)), nowMs)
+	}
+	if ci.anyPending {
+		if expired {
 			return s.cancelReleaseTagWait(ctx, p, rw, "ci_not_green",
 				fmt.Sprintf("CI checks on %s did not finish within 24 hours", shortSHA(rw.CommitSHA)), nowMs)
 		}
 		return nil
 	}
-	if !hasAny {
+	if !ci.hasAny {
 		return s.cancelReleaseTagWait(ctx, p, rw, "ci_not_green",
 			fmt.Sprintf("No CI checks found on %s", shortSHA(rw.CommitSHA)), nowMs)
 	}
-	if !isGreen {
+	if !ci.buildOK {
+		return handleUnchecked(fail(http.StatusConflict, "ci_unknown", "CI status could not be verified on GitHub"),
+			"github_unreachable", fmt.Sprintf("CI status on %s could not be verified within 24 hours", shortSHA(rw.CommitSHA)))
+	}
+	if ci.buildState == "failed" {
 		return s.cancelReleaseTagWait(ctx, p, rw, "ci_not_green",
 			fmt.Sprintf("CI checks on %s did not pass", shortSHA(rw.CommitSHA)), nowMs)
 	}
+	if !ci.isGreen {
+		// Rollup is still running/missing (or unavailable) after suites finished; keep checking up to 24 hours.
+		if expired {
+			return s.cancelReleaseTagWait(ctx, p, rw, "ci_not_green",
+				fmt.Sprintf("CI checks on %s did not finish within 24 hours", shortSHA(rw.CommitSHA)), nowMs)
+		}
+		return nil
+	}
 	if existingRef, err := readClient.TagRef(ctx, repo.Name, rw.TagName); err != nil {
-		return s.asked(ctx, *repo.AccountID, err)
+		return handleUnchecked(s.asked(ctx, *repo.AccountID, err), "github_unreachable",
+			fmt.Sprintf("GitHub could not be checked for %s within 24 hours", shortSHA(rw.CommitSHA)))
 	} else if existingRef != nil {
 		return s.cancelReleaseTagWait(ctx, p, rw, "tag_exists_other",
 			fmt.Sprintf("Tag %s already exists at commit %s", rw.TagName, shortSHA(existingRef.CommitSHA)), nowMs)
@@ -1729,6 +1764,13 @@ func (s *Service) announceReleaseTagWait(ctx context.Context, p Project, rw rele
 		}
 		if !ok {
 			return s.cancelReleaseTagWaitTx(ctx, q, liveP, rw, reason, msg, nowMs, true)
+		}
+		var connected bool
+		if err := q.Get(ctx, &connected, `SELECT EXISTS (SELECT 1 FROM project_repos WHERE project_id = ? AND repo_id = ? AND enabled)`, liveP.ID, rw.RepoID); err != nil {
+			return err
+		}
+		if !connected {
+			return s.cancelReleaseTagWaitTx(ctx, q, liveP, rw, "not_connected", "The repository is no longer connected", nowMs, true)
 		}
 		n, err := q.ExecN(ctx, `DELETE FROM release_tag_waits WHERE release_id = ? AND repo_id = ? AND tag_name = ? AND commit_sha = ? AND default_branch = ? AND requested_at = ?`,
 			rw.ReleaseID, rw.RepoID, rw.TagName, rw.CommitSHA, rw.DefaultBranch, rw.RequestedAt)
