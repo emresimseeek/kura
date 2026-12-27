@@ -262,6 +262,69 @@ func TestStackRetargetAcceptedRefusedAndConflictOnce(t *testing.T) {
 	})
 }
 
+func TestPullRequestWhenTheBaseWasMergedAndDeleted(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		fake := githubtest.New()
+		refuseAll := false
+		wire := fake.Client().Transport
+		e.HTTP = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			if refuseAll && r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/pulls") {
+				return &http.Response{StatusCode: http.StatusUnprocessableEntity, Header: http.Header{"Content-Type": {"application/json"}},
+					Body: io.NopCloser(strings.NewReader(`{"message":"Validation Failed"}`))}, nil
+			}
+			return wire.RoundTrip(r)
+		})}
+		f := e.runnerSetup("Box", worksForOwner)
+		e.clock = fake.Now
+		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{AgentsStack: ptr(true), AgentsRights: ptr(rightsPullRequest)}))(t)
+		repo := fake.NewRepo("nova-works/rocket", true)
+		app := fake.NewApp("nova-works")
+		_, repoID, _ := e.connected(app, app.Install(repo), repo)
+
+		is1 := e.issue("Lower", IssueInput{AssigneeID: &f.bot.UserID})
+		rj1 := f.handoffOne("inst-1")
+		repo.Branch(rj1.Repo.Branch, "main")
+		h1 := repo.Commit(rj1.Repo.Branch, "bot", "Lower")
+		pr1 := must(e.RunnerPullRequest(ctx, f.ra, rj1.ID, RunnerPullRequestInput{
+			Attempt: rj1.Attempt, Branch: rj1.Repo.Branch, Head: h1, Title: "Lower", Body: "Done",
+		}))(t)
+		e.ok(e.RunnerEnd(ctx, f.ra, rj1.ID, RunnerEndInput{Attempt: rj1.Attempt, Outcome: "done"}))
+		suite := repo.AddCheckSuite(h1, "completed", "success")
+		repo.AddCheckRun(suite, "ci", "completed", "success", "")
+		repo.Build(h1, "SUCCESS")
+		e.sql(`UPDATE git_repos SET next_read_at = 0`)
+		e.ok(e.ReadGitRepos(ctx))
+
+		is2 := e.issue("Upper", IssueInput{AssigneeID: &f.bot.UserID})
+		e.sql(`INSERT INTO issue_links (id, kind, source_id, target_id, created_at) VALUES ('lnk-gone', 'blocks', ?, ?, ?)`, is1.ID, is2.ID, fake.Now().UnixMilli())
+		e.ok(e.refreshIssueWaitTx(ctx, is2.ID))
+		rj2 := f.handoffOne("inst-1")
+		if rj2.Repo.BaseBranch != rj1.Repo.Branch {
+			t.Fatalf("expected the second job on top of the first, got base %q", rj2.Repo.BaseBranch)
+		}
+		repo.Branch(rj2.Repo.Branch, rj1.Repo.Branch)
+		h2 := repo.Commit(rj2.Repo.Branch, "bot", "Upper")
+		in := RunnerPullRequestInput{Attempt: rj2.Attempt, Branch: rj2.Repo.Branch, Head: h2, Title: "Upper", Body: "Done"}
+
+		// The lower one is merged while the second agent works.
+		repo.Merge(pr1.Number, "squash")
+		repo.DeleteBranch(rj1.Repo.Branch)
+
+		refuseAll = true
+		e.refused(skip(e.RunnerPullRequest(ctx, f.ra, rj2.ID, in)), "git_refused")
+		refuseAll = false
+
+		pr2 := must(e.RunnerPullRequest(ctx, f.ra, rj2.ID, in))(t)
+		if n := e.count(`SELECT COUNT(*) FROM git_changes WHERE repo_id = ? AND number = ? AND base = 'main'`, repoID, pr2.Number); n != 1 {
+			t.Fatal("expected the pull request on main")
+		}
+		if n := e.count(`SELECT COUNT(*) FROM agent_pulls WHERE repo_id = ? AND pr_number = ? AND base_pr_number IS NULL`, repoID, pr2.Number); n != 1 {
+			t.Fatal("expected no pull request below it any more")
+		}
+	})
+}
+
 func TestRunnerPullRequestKeepsRecordedBaseAndCrossRepoWait(t *testing.T) {
 	each(t, func(t *testing.T, e *env) {
 		ctx := t.Context()

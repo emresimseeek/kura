@@ -914,6 +914,7 @@ func (s *Service) RunnerPullRequest(ctx context.Context, ra RunnerActor, jobID s
 	}
 	client := s.github().Token(tok.Token)
 	createBase := firstNonEmpty(prBaseBranch, target.DefaultBranch)
+	ownBody := prBody
 	if prBaseNumber != nil && !strings.Contains(prBody, fmt.Sprintf("#%d", *prBaseNumber)) {
 		prefix := fmt.Sprintf("Stacked on #%d.", *prBaseNumber)
 		if prBody == "" {
@@ -931,7 +932,8 @@ func (s *Service) RunnerPullRequest(ctx context.Context, ra RunnerActor, jobID s
 		return RunnerPullRequestOutput{}, s.asked(ctx, target.AccountID, err)
 	}
 	openedByKura := false
-	waitingBody := "Waiting for an answer before this pull request is finished."
+	const waitingText = "Waiting for an answer before this pull request is finished."
+	waitingBody := waitingText
 	if prBaseNumber != nil {
 		waitingBody = fmt.Sprintf("Stacked on #%d.\n\n%s", *prBaseNumber, waitingBody)
 	}
@@ -949,6 +951,19 @@ func (s *Service) RunnerPullRequest(ctx context.Context, ra RunnerActor, jobID s
 			Base:  createBase,
 			Draft: true,
 		})
+		if createErr != nil && createBase != target.DefaultBranch && !isDraftUnsupportedError(createErr) && github.KindOf(createErr) == github.Refused {
+			// The pull request below may be merged and its branch deleted since the job began.
+			if found, findErr := client.FindOpenPull(ctx, target.RepoName, expectedBranch, createBase); findErr != nil || found == nil {
+				createBase, prBaseBranch, prBaseNumber, prBaseHead = target.DefaultBranch, "", nil, ""
+				prBody, waitingBody, createBody = ownBody, waitingText, ownBody
+				if hasOpenQ {
+					createBody = waitingBody
+				}
+				created, createErr = client.CreatePull(ctx, target.RepoName, github.CreatePullInput{
+					Title: title, Body: createBody, Head: expectedBranch, Base: createBase, Draft: true,
+				})
+			}
+		}
 		if createErr != nil && isDraftUnsupportedError(createErr) {
 			if hasOpenQ {
 				return RunnerPullRequestOutput{}, fail(http.StatusConflict, "wrong_state", "Waiting for an answer; pull request stays deferred until it is answered")
@@ -969,6 +984,10 @@ func (s *Service) RunnerPullRequest(ctx context.Context, ra RunnerActor, jobID s
 				}
 			}
 			if pr == nil {
+				if ge, ok := errors.AsType[*github.Error](createErr); ok && ge.Kind == github.Refused {
+					// Not a 5xx: the runner would repeat the same call until its time is over.
+					return RunnerPullRequestOutput{}, fail(http.StatusUnprocessableEntity, "git_refused", "GitHub refused the pull request: "+firstNonEmpty(ge.Message, "no reason given"))
+				}
 				return RunnerPullRequestOutput{}, s.asked(ctx, target.AccountID, createErr)
 			}
 		} else {
