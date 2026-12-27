@@ -2865,6 +2865,10 @@ func (m *Manager) fetchLocalBranch(ctx context.Context, destBareDir, srcBareDir,
 	return oid, nil
 }
 
+// UnpushedCommitsReason says that a working copy has commits that reached neither its own branch at
+// GitHub nor, by content, the default branch.
+const UnpushedCommitsReason = "unpushed commits"
+
 // InvalidBranchReason says that a working copy has a branch that cannot belong to its issue.
 const InvalidBranchReason = "invalid branch metadata"
 
@@ -2969,18 +2973,48 @@ func (m *Manager) checkUnpushedLocked(ctx context.Context, repoPath, repoName, i
 			return false, "", nil
 		}
 		anc, err := m.isAncestor(ctx, repoPath, headOID, remoteOID)
-		if err != nil || !anc {
-			return true, "unpushed commits", nil
+		if err == nil && anc || m.workIsOnDefault(ctx, repoPath, headOID, defaultBranch, remoteOID, baseOID) {
+			return false, "", nil
 		}
-		return false, "", nil
+		return true, UnpushedCommitsReason, nil
 	}
 	if baseOID == "" {
 		return true, "unknown remote and base commit", nil
 	}
-	if headOID != baseOID {
-		return true, "unpushed commits", nil
+	if headOID != baseOID && !m.workIsOnDefault(ctx, repoPath, headOID, defaultBranch, baseOID) {
+		return true, UnpushedCommitsReason, nil
 	}
 	return false, "", nil
+}
+
+// workIsOnDefault reports whether the default branch, as last fetched, already holds everything that
+// headOID has on top of the first of known that it descends from: merging it would change no file.
+// Someone else may have finished the work under other commits, for example with a squash merge. A
+// conflict or any doubt counts as no, because the caller may delete the work on a yes.
+func (m *Manager) workIsOnDefault(ctx context.Context, repoPath, headOID, defaultBranch string, known ...string) bool {
+	defOID, ok, err := m.revParseCommit(ctx, repoPath, "refs/remotes/origin/"+defaultBranch)
+	if err != nil || !ok {
+		return false
+	}
+	if anc, err := m.isAncestor(ctx, repoPath, headOID, defOID); err == nil && anc {
+		return true
+	}
+	args := []string{"merge-tree", "--write-tree"}
+	for _, oid := range known {
+		if !isHexOID(oid) {
+			continue
+		}
+		if anc, err := m.isAncestor(ctx, repoPath, oid, headOID); err == nil && anc {
+			args = append(args, "--merge-base="+oid)
+			break
+		}
+	}
+	defTree, err := m.revParseTree(ctx, repoPath, defOID)
+	if err != nil {
+		return false
+	}
+	out, _, err := m.gitRun(ctx, gitOpts{gitDir: repoPath, emptyHome: m.emptyHome}, append(args, "--", defOID, headOID)...)
+	return err == nil && strings.TrimSpace(out) == defTree
 }
 
 // RemoveReadOnlyWorktree removes a disposable review working copy without

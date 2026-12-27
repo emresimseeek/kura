@@ -282,6 +282,17 @@ func TestDiffAgainstDefaultFor(t *testing.T) {
 		t.Fatalf("FetchRemoteBranchFor failed: %v", err)
 	}
 	commitLocal("same.go", "package p\nvar same = 1\n", "same fix locally")
+	unpushed := func() (bool, string) {
+		t.Helper()
+		yes, reason, err := m.CheckUnpushedFor(ctx, "acme/postmerge", issueID, "KUR-291", prep.WorktreeKey, branch, "main", mainBase, c1, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return yes, reason
+	}
+	if yes, reason := unpushed(); yes {
+		t.Fatalf("the work is on main under another commit, but counts as unpushed: %s", reason)
+	}
 	if files, more, err := m.DiffAgainstDefaultFor(ctx, "acme/postmerge", issueID, "KUR-291", branch, "main", mainBase, c1, nil); err != nil || len(files) != 0 || more != 0 {
 		t.Fatalf("expected no diff when identical fix is on main, got files=%v more=%d err=%v", files, more, err)
 	}
@@ -306,6 +317,9 @@ func TestDiffAgainstDefaultFor(t *testing.T) {
 	files, more, err := m.DiffAgainstDefaultFor(ctx, "acme/postmerge", issueID, "KUR-291", branch, "main", mainBase, c1, nil)
 	if err != nil || more != 0 || !slices.Equal(files, []string{"extra.go"}) {
 		t.Fatalf("expected [extra.go] more=0, got files=%v more=%d err=%v", files, more, err)
+	}
+	if yes, reason := unpushed(); !yes || reason != UnpushedCommitsReason {
+		t.Fatalf("a commit of its own on top must stay, got unpushed=%v reason=%q", yes, reason)
 	}
 
 	// 5. More than 10 changed files -> capped at 10 with omitted count.
@@ -345,6 +359,9 @@ func TestDiffAgainstDefaultFor(t *testing.T) {
 	files, more, err = m.DiffAgainstDefaultFor(ctx, "acme/postmerge", issueID, "KUR-291", branch, "main", mainBase, c1, nil)
 	if err != nil || more != 0 || !slices.Equal(files, []string{"first.go", "secret.go"}) {
 		t.Fatalf("expected [first.go secret.go] after squash-merge removals, got files=%v more=%d err=%v", files, more, err)
+	}
+	if yes, _ := unpushed(); !yes {
+		t.Fatal("removals that are not on main must stay")
 	}
 
 	// 7. Git 2.38/2.39 fallback (without merge-tree --merge-base) detects the same removals and excludes untouched main changes.

@@ -2949,9 +2949,10 @@ func (r *Runner) cleanupWorktreesTo(ctx context.Context, forceLimit bool, limitB
 	}
 
 	// Runners up to 2.4.4 wrote this reason for every branch named after the ID of its issue.
+	// Commits that were not pushed may have reached the default branch in another way since then.
 	// Look again, so that the list of unsaved work holds only what is unsaved.
 	for _, rec := range snapshot {
-		if rec.UnpushedReason != repo.InvalidBranchReason || rec.isReview() {
+		if rec.UnpushedReason != repo.InvalidBranchReason && rec.UnpushedReason != repo.UnpushedCommitsReason || rec.isReview() {
 			continue
 		}
 		unpushed, reason, err := r.repo.CheckUnpushedFor(ctx, rec.RepoName, rec.IssueID, rec.IssueKey, rec.storageKey(), rec.Branch, rec.DefaultBranch, rec.BaseOID, rec.RemoteOID, rec.FormerKeys)
