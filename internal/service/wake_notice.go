@@ -38,19 +38,13 @@ func wakeLostMailItem(keyID string) string {
 	return wakeLostItemPrefix + keyID
 }
 
-// wakeHookProgram maps canonical program IDs that support a wake hook (see docs/agents.md)
-// to their Connect a program ?program= query value and display label.
+// wakeHookProgram checks programSupportsWake and returns the Connect a program
+// ?program= query value and display label for a supported canonical program ID.
 func wakeHookProgram(programID string) (queryValue, label string, ok bool) {
-	switch programID {
-	case "claude code":
-		return "claude-code", "Claude Code", true
-	case "codex":
-		return "codex", "Codex", true
-	case "opencode":
-		return "opencode", "OpenCode", true
-	default:
+	if !programSupportsWake(programID) {
 		return "", "", false
 	}
+	return strings.ReplaceAll(programID, " ", "-"), knownProgramLabel(programID), true
 }
 
 // callingProgramID resolves the canonical program ID (without version) from the program
