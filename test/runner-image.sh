@@ -280,6 +280,19 @@ bwrap --unshare-user --unshare-pid --unshare-ipc --ro-bind / / \
     echo wrote-ok > /data/runner/work/APP-1/out.txt
     bwrap --unshare-user --unshare-pid --unshare-net --unshare-ipc --unshare-uts \
       --ro-bind / / --dev /dev --proc /proc --tmpfs /tmp --die-with-parent --new-session -- /bin/true
+    if host_err="$(bwrap --unshare-user --unshare-pid --unshare-net --unshare-ipc --unshare-uts \
+      --hostname kura-probe \
+      --ro-bind / / --dev /dev --proc /proc --tmpfs /tmp --die-with-parent --new-session -- /bin/true 2>&1)"; then
+      echo "expected nested bwrap with --hostname kura-probe to fail under seccomp-bwrap.json" >&2
+      exit 1
+    fi
+    case "$host_err" in
+      *"Can'\''t set hostname"*) ;;
+      *)
+        echo "unexpected error from nested bwrap --hostname kura-probe: $host_err" >&2
+        exit 1
+        ;;
+    esac
   '
 test "$(cat /data/runner/work/APP-1/out.txt)" = "wrote-ok"
 test "$(cat /data/.local/bin/tool)" = "bin-orig"
@@ -326,5 +339,5 @@ test -f /data/runner/work/APP-1/term.mark
 # Inner PID namespace is torn down when bwrap exits; no sleep 120 process remains.
 ! grep -qa "sleep 120" /proc/[0-9]*/cmdline 2>/dev/null
 EOF
-pass "outer bwrap wall isolates files, runs nested bwrap, delivers SIGTERM grace, and kills setsid child"
+pass "outer bwrap wall isolates files, runs nested bwrap (with --hostname blocked by seccomp), delivers SIGTERM grace, and kills setsid child"
 echo "All runner image checks passed."
