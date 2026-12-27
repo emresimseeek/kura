@@ -2736,7 +2736,8 @@ func (m *importer) agentWork(ctx context.Context) error {
 		if x.ClosedReason != nil && !oneOf(*x.ClosedReason, closedIssueFinished, closedIssueTaken, closedAgentStopped, closedAgentRemoved, closedImported) {
 			return errBadExport
 		}
-		err := x.check()
+		// Allow empty options even when a receiver user was deleted before export (to_user_id is null).
+		err := x.checkWith(true)
 		if err != nil {
 			return err
 		}

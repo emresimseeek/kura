@@ -1093,7 +1093,7 @@ export interface Question {
   imported_name: string | null;
   body: string;
   explanation: string;
-  /** Two to four ready answers. */
+  /** Two to four ready answers, or empty when a receiver is named. */
   options: string[];
   /** Closed ones had no answer when the issue was finished or taken back. */
   state: "open" | "answered" | "withdrawn" | "closed";

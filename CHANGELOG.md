@@ -14,6 +14,7 @@ number rises with every release, also for new features, and after 9 the middle o
 
 ### Changed
 
+- Agents can omit ready answers (`options`) when asking a named person (`to` / `to_user_id`), on a task or on a project alone. Such a question shows no empty choices and opens directly with the answer field. Without a named person, two to four ready answers stay required, and one option or more than four stays refused.
 - `list_task_comments` and `list_page_comments` over MCP now stay within about 12 KB by leaving out whole comments (the first comment in an answer always comes whole) and reporting `total` and `cut` with the next `offset` (and reminding to keep `order` and `since`). This also applies to calls without the new fields.
 - `list_notifications` over MCP now defaults to 20 entries (down from 50), lists unread notifications first when called without `unread` or `before`, omits `task_id` when `key` is present, and folds multiple non-question changes of the same issue (within unread or read) into one entry with `count` (plus `ids` on unread groups, `kinds`, and `actors`).
 

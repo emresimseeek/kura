@@ -408,7 +408,8 @@ instruction.
 **Questions**
 
 When you cannot go on without a decision, call `ask_question` on the task you have: the question, what one has to
-know to answer it, and two to four ready answers. With `to` (name, email, or ID of an active human member who can write in the project; `"me"` is refused for agents), any agent that may write in the project can ask on any writable task or without a task (`project` instead of `task_id`); such questions do not hold the issue and several can be open at once. The person who reported the issue is told, or those who manage the
+know to answer it, and two to four ready answers (or leave `options` out when you name a receiver with `to`, to ask an
+open question answered with text; one option or more than four stays refused). With `to` (name, email, or ID of an active human member who can write in the project; `"me"` is refused for agents), any agent that may write in the project can ask on any writable task or without a task (`project` instead of `task_id`); such questions do not hold the issue and several can be open at once. The person who reported the issue is told, or those who manage the
 project when an agent or nobody reported it. Pass `to` on `ask_question`, or on `answer_question` / `decide_plan` when passing on, to direct it to that person (`get_task` and `team_status` show `for`). To reach somebody else too, name them in the question: `[@Name](/u/USER_ID)`.
 
 - The issue shows "Waiting for an answer", or "Plan waits for approval" after a plan, and you do not count as quiet meanwhile.
