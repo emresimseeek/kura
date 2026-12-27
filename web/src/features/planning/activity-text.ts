@@ -214,6 +214,41 @@ export function useActivityText(workspaceId: string): (entry: Happened) => strin
             : "planning.activity.mergeRefused",
           { actor },
         );
+      case "release.tag_announced":
+        return t("planning.activity.releaseTagAnnounced", {
+          actor,
+          tag: event.new_value ?? "",
+        });
+      case "release.tag_stopped":
+        return t("planning.activity.releaseTagStopped", {
+          actor,
+          tag: event.old_value ?? "",
+        });
+      case "release.tag_now":
+        return t("planning.activity.releaseTagNow", {
+          actor,
+          tag: event.new_value ?? "",
+        });
+      case "release.tag_cancelled":
+        return t("planning.activity.releaseTagCancelled", {
+          tag: event.old_value ?? "",
+        });
+      case "release.tagged":
+        return t("planning.activity.releaseTagged", {
+          tag: event.new_value ?? "",
+        });
+      case "release.tag_workflow_blocked":
+        return t("planning.activity.releaseTagWorkflowBlocked", {
+          tag: event.old_value ?? "",
+        });
+      case "release.tag_refused":
+        return t("planning.activity.releaseTagRefused", {
+          tag: event.old_value ?? "",
+        });
+      case "release.tag_run_failed":
+        return t("planning.activity.releaseTagRunFailed", {
+          tag: event.old_value ?? "",
+        });
       case "agent.removed":
         return t("planning.activity.agentRemoved", { name: person(event.old_value) });
       default:

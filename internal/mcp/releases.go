@@ -267,8 +267,10 @@ func (t *toolset) releases() {
 		Date    *string `json:"release_date,omitempty" jsonschema:"YYYY-MM-DD"`
 		releaseTasks
 		MoveOpenTo string `json:"move_open_to,omitempty" jsonschema:"planned release or none; absent keeps"`
+		Tag        bool   `json:"tag,omitempty" jsonschema:"tag via GitHub App"`
+		Repo       string `json:"repo,omitempty" jsonschema:"repo if multiple"`
 	}
-	add(t, "publish_release", changes, "Publish a shipped release (creates if missing, notifies webhooks; repeatable).",
+	add(t, "publish_release", changes, "Publish a shipped release, or tag a planned one with tag: true.",
 		func(ctx context.Context, c *call, in publish) (any, error) {
 			p, err := c.project(ctx, in.Project, in.Workspace)
 			if err != nil {
@@ -287,6 +289,15 @@ func (t *toolset) releases() {
 				if exact {
 					break
 				}
+			}
+			if in.Tag {
+				if in.Notes != nil || in.Date != nil || len(in.Add) > 0 || in.AddDone || in.MoveOpenTo != "" {
+					return nil, refuse("Do not combine tag: true with notes, date, add_tasks, add_done or move_open_to; save the release first")
+				}
+				if known == nil {
+					return nil, refuse("Release not found. Create and fill it with save_release before requesting the tag")
+				}
+				return c.s.RequestReleaseTag(ctx, c.a, known.ID, service.ReleaseTagInput{Repo: in.Repo})
 			}
 			if known != nil {
 				in.Release = known.Name

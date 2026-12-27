@@ -156,6 +156,9 @@ func (s *Service) record(ctx context.Context, q *store.Q, a Actor, events ...Eve
 		if err := s.notify(ctx, q, a, e, audience); err != nil {
 			return err
 		}
+		if err := s.onIssueReleaseEvent(ctx, q, e); err != nil {
+			return err
+		}
 		m := e.message()
 		// The browser of whoever caused it knows already.
 		if m.ActorID = a.UserID; !sent[m] {
@@ -281,7 +284,7 @@ func (s *Service) notify(ctx context.Context, q *store.Q, a Actor, e Event, audi
 		}
 	case e.Kind == "agent.quiet", e.Kind == "agent.job_failed", e.Kind == "agent.ci_exhausted":
 		users, err = responsibleFor(ctx, q, *e.IssueID, audience)
-	case oneOf(e.Kind, "issue.children_done", "issue.planned", "issue.review_needed"):
+	case oneOf(e.Kind, "issue.children_done", "issue.planned", "issue.review_needed", "release.tag_announced", "release.tag_stopped", "release.tag_cancelled", "release.tag_workflow_blocked", "release.tag_run_failed", "release.tag_refused"):
 		users = e.Tell
 	case kind == "assigned":
 		users = []string{*e.NewValue}
@@ -307,7 +310,7 @@ func (e Event) notificationKind() string {
 		return e.Kind
 	case e.Kind == "mentioned":
 		return "mentioned"
-	case e.Field == "assignee_id" && e.NewValue != nil, oneOf(e.Kind, "agent.approval_needed", "agent.quiet", "agent.asked", "agent.passed_question", "agent.passed_plan", "agent.job_failed", "agent.ci_exhausted", "agent.proposal_created", "agent.brain_pending", "issue.planned", "issue.review_needed"):
+	case e.Field == "assignee_id" && e.NewValue != nil, oneOf(e.Kind, "agent.approval_needed", "agent.quiet", "agent.asked", "agent.passed_question", "agent.passed_plan", "agent.job_failed", "agent.ci_exhausted", "agent.proposal_created", "agent.brain_pending", "issue.planned", "issue.review_needed", "release.tag_announced", "release.tag_stopped", "release.tag_cancelled", "release.tag_workflow_blocked", "release.tag_run_failed", "release.tag_refused"):
 		return "assigned"
 	case e.Kind == "comment.created":
 		return "commented"
@@ -772,7 +775,12 @@ func (s *Service) ActivityPage(ctx context.Context, a Actor, workspaceID string,
 	if in.ProjectID == "" && !a.limited() {
 		where += " OR sp.project_id IS NULL"
 	}
-	f.add("(i.id IS NOT NULL AND "+issues.String()+") OR (pg.id IS NOT NULL AND ("+where+") AND "+pageVisible+")", append(issues.args, pages.args...)...)
+	var rels filter
+	rels.in("e.project_id", visible)
+	if a.outsideConfined() {
+		rels.add("FALSE")
+	}
+	f.add("(i.id IS NOT NULL AND "+issues.String()+") OR (pg.id IS NOT NULL AND ("+where+") AND "+pageVisible+") OR (e.issue_id IS NULL AND e.page_id IS NULL AND (e.kind = 'release.tagged' OR e.kind LIKE 'release.tag_%') AND "+rels.String()+")", slices.Concat(issues.args, pages.args, rels.args)...)
 	if in.PersonID != "" {
 		f.add("e.actor_id = ?", in.PersonID)
 	}
@@ -791,7 +799,7 @@ func (s *Service) ActivityPage(ctx context.Context, a Actor, workspaceID string,
 		Title string `db:"title"`
 		Key   string `db:"issue_key"`
 	}
-	if err := q.Select(ctx, &rows, `SELECT e.*, COALESCE(i.title, pg.title) AS title, COALESCE(ip.key || '-' || i.number, '') AS issue_key
+	if err := q.Select(ctx, &rows, `SELECT e.*, COALESCE(i.title, pg.title, rp.name) AS title, COALESCE(ip.key || '-' || i.number, rp.key, '') AS issue_key
 		FROM events e
 		JOIN workspace_members wm ON wm.workspace_id = e.workspace_id AND wm.user_id = ?
 		LEFT JOIN issues i ON i.id = e.issue_id
@@ -799,6 +807,7 @@ func (s *Service) ActivityPage(ctx context.Context, a Actor, workspaceID string,
 		LEFT JOIN pages pg ON pg.id = e.page_id
 		LEFT JOIN spaces sp ON sp.id = pg.space_id
 		LEFT JOIN projects p ON p.id = sp.project_id
+		LEFT JOIN projects rp ON rp.id = e.project_id
 		WHERE `+f.String()+` ORDER BY e.id DESC LIMIT ?`, append(f.args, limit+1)...); err != nil {
 		return nil, false, err
 	}

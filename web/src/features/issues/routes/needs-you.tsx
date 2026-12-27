@@ -1,16 +1,25 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link, useSearch } from "@tanstack/react-router";
-import { Bot, Hand, Server } from "lucide-react";
+import { Bot, ExternalLink, Hand, Server, Tag } from "lucide-react";
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { useAccount } from "@/api/account";
 import { api } from "@/api/client";
 import { useFindUser } from "@/api/members";
 import { useNeedsYou } from "@/api/needs-you";
+import { useTagReleaseNow } from "@/api/planning";
 import { useProjects } from "@/api/projects";
-import type { AgentNeed, GitNeed, Need, NeedQuestion, NeedReason, Question } from "@/api/types";
+import type {
+  AgentNeed,
+  GitNeed,
+  Need,
+  NeedQuestion,
+  NeedReason,
+  Question,
+  ReleaseNeed,
+} from "@/api/types";
 import { Markdown } from "@/components/editor";
 import { EmptyState } from "@/components/empty-state";
-import { ErrorState } from "@/components/error-state";
+import { ErrorState, FormError } from "@/components/error-state";
 import { PriorityIcon } from "@/components/issue-icons";
 import { GroupHeader, ScrollArea } from "@/components/layout";
 import { ProjectIcon } from "@/components/project-icon";
@@ -18,11 +27,12 @@ import { RelativeTime } from "@/components/relative-time";
 import { Button } from "@/components/ui/button";
 import { jobWaitText, programDisplayName } from "@/features/agents/status";
 import { waitingText } from "@/features/github-issues/box-line";
+import { StopReleaseTagDialog } from "@/features/planning/release-tag-notice";
 import { TopBar, useWorkspace } from "@/features/shell";
 import { t } from "@/i18n";
 import { creditName } from "@/lib/credit";
 import { readDraft } from "@/lib/drafts";
-import { formatNumber, formatRelative } from "@/lib/format";
+import { formatDateTime, formatNumber, formatRelative } from "@/lib/format";
 import { personName } from "@/lib/person";
 import { cn } from "@/lib/utils";
 import { AgentActions } from "../detail/agent-actions";
@@ -77,6 +87,7 @@ export default function NeedsYouRoute() {
   const loose = data?.questions ?? noQuestions;
   const boxes = data?.github ?? [];
   const agents = data?.agents ?? [];
+  const releases = data?.releases ?? [];
   const follow = useIssueKeys(useMemo(() => items.map(({ issue }) => issue), [items]));
   const [keptIds, setKeptIds] = useState<NeedQuestion[]>([]);
   const seenQuestionsRef = useRef<Map<string, NeedQuestion>>(new Map());
@@ -120,7 +131,7 @@ export default function NeedsYouRoute() {
     (q) =>
       !loose.some((cur) => cur.id === q.id) && !items.some((item) => item.question?.id === q.id),
   );
-  const shownCount = items.length + loose.length + agents.length;
+  const shownCount = items.length + loose.length + agents.length + releases.length;
   const totalCount = data?.total ?? 0;
 
   return (
@@ -132,7 +143,13 @@ export default function NeedsYouRoute() {
           <ErrorState error={needs.error} onRetry={() => void needs.refetch()} />
         )}
         {data &&
-          items.length + loose.length + keptActive.length + boxes.length + agents.length === 0 && (
+          items.length +
+            loose.length +
+            keptActive.length +
+            boxes.length +
+            agents.length +
+            releases.length ===
+            0 && (
             <EmptyState
               icon={Hand}
               title={t("issues.needs.empty")}
@@ -189,6 +206,19 @@ export default function NeedsYouRoute() {
           <p className="px-(--gutter) py-2 text-muted-foreground text-xs">
             {t("issues.needs.cutOff", { shown: items.length + loose.length, total: totalCount })}
           </p>
+        )}
+        {releases.length > 0 && (
+          <section>
+            <GroupHeader
+              title={t("issues.needs.group.releases")}
+              facts={<span>{formatNumber(releases.length)}</span>}
+            />
+            <ul className="divide-y border-b">
+              {releases.map((item) => (
+                <ReleaseNeedRow key={`${item.kind}:${item.release_id}`} item={item} />
+              ))}
+            </ul>
+          </section>
         )}
         {agents.length > 0 && (
           <section>
@@ -583,6 +613,122 @@ function agentNeedText(item: AgentNeed): { title: string; subtitle: string } {
         subtitle: item.title || t("issues.needs.agent.brain_change_sub"),
       };
   }
+}
+
+/** Release tag announcements, workflow blocks, and repeated tag-run failures. */
+function ReleaseNeedRow({ item }: { item: ReleaseNeed }) {
+  const workspace = useWorkspace();
+  const project = useProjects(workspace.id).data?.find(({ id }) => id === item.project_id);
+  const [stopping, setStopping] = useState(false);
+  const tagNow = useTagReleaseNow(workspace.id, item.project_id);
+  const sha = item.commit_sha.length > 7 ? item.commit_sha.slice(0, 7) : item.commit_sha;
+
+  const title =
+    item.kind === "announced"
+      ? t("issues.needs.release.announced", { tag: item.tag_name })
+      : item.kind === "workflow_blocked"
+        ? t("issues.needs.release.workflow_blocked", { tag: item.tag_name })
+        : t("issues.needs.release.tag_failed", { tag: item.tag_name });
+  const parts = [project?.name, item.repo_name, sha];
+  if (item.kind === "announced" && item.tag_at) {
+    parts.push(formatDateTime(item.tag_at));
+  } else if (item.kind === "workflow_blocked") {
+    parts.push(t("issues.needs.release.workflow_blocked_sub"));
+  } else if (item.kind === "tag_failed" && item.failed_jobs?.length) {
+    parts.push(item.failed_jobs.join(", "));
+  }
+  const subtitle = parts.filter(Boolean).join(" · ");
+
+  const releaseLink = project
+    ? {
+        to: "/w/$slug/p/$projectKey/releases/$releaseId" as const,
+        params: {
+          slug: workspace.slug,
+          projectKey: project.key,
+          releaseId: item.release_id,
+        },
+      }
+    : null;
+
+  return (
+    <li className="relative hover:bg-muted/60 keyboard:has-[a[data-row-link]:focus-visible]:ring-2 keyboard:has-[a[data-row-link]:focus-visible]:ring-ring keyboard:has-[a[data-row-link]:focus-visible]:ring-inset">
+      <div className={needRowClass}>
+        <Tag aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
+        <div className="min-w-0 flex-1">
+          {releaseLink ? (
+            <Link
+              {...releaseLink}
+              data-row-link=""
+              className="block truncate outline-none after:absolute after:inset-0 focus-visible:ring-0"
+            >
+              {title}
+            </Link>
+          ) : (
+            <span className="block truncate">{title}</span>
+          )}
+          <p className="flex min-w-0 text-muted-foreground text-xs tabular-nums">
+            <span className="truncate">{subtitle}</span>
+            <span className="shrink-0 whitespace-pre">
+              {" · "}
+              <RelativeTime short value={item.tag_at || item.since} />
+            </span>
+          </p>
+          {tagNow.error && <FormError error={tagNow.error} />}
+        </div>
+        <Controls
+          className={cn(
+            "gap-2",
+            item.kind === "announced" && "@max-xl:basis-full @max-xl:pl-6",
+            touchRowClass,
+          )}
+        >
+          {item.kind === "announced" ? (
+            <>
+              <Button variant="outline" size="sm" onClick={() => setStopping(true)}>
+                {t("planning.release.tag.stop")}
+              </Button>
+              {item.can_tag_now && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  pending={tagNow.isPending}
+                  onClick={() => tagNow.mutate(item.release_id)}
+                >
+                  {t("planning.release.tag.now")}
+                </Button>
+              )}
+            </>
+          ) : (
+            <>
+              {item.run_url && (
+                <Button asChild variant="outline" size="sm">
+                  <a href={item.run_url} target="_blank" rel="noreferrer">
+                    <ExternalLink aria-hidden="true" className="size-3.5" />
+                    {t("issues.needs.release.openRun")}
+                  </a>
+                </Button>
+              )}
+              {releaseLink && (
+                <Button asChild variant="outline" size="sm">
+                  <Link {...releaseLink}>{t("issues.needs.open")}</Link>
+                </Button>
+              )}
+            </>
+          )}
+        </Controls>
+      </div>
+      {stopping && (
+        <StopReleaseTagDialog
+          workspaceId={workspace.id}
+          projectId={item.project_id}
+          releaseId={item.release_id}
+          tagName={item.tag_name}
+          commitSHA={item.commit_sha}
+          onClose={() => setStopping(false)}
+        />
+      )}
+    </li>
+  );
 }
 
 /** Runner, program, proposal, and brain items that cannot proceed without a person. */

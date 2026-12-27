@@ -668,6 +668,15 @@ export const agents: Translation<typeof english> = {
     "Üst agent aynı check'lerden sonra merge_pull_request ile merge edebilir.",
   "project.merge.note":
     "Yalnızca Git yetkisi Tam yetki olduğunda çalışır. O zamana kadar pull request'leri sadece bir kişi merge eder.",
+  "project.release": "Release'leri kim çıkarır",
+  "project.release.person": "Bir kişi",
+  "project.release.top_agent": "Üst agent",
+  "project.release.personHint": "Release tag'lerini yalnızca bir kişi GitHub'da oluşturur.",
+  "project.release.topAgentHint":
+    "Planlı bir release hazır olunca üst agent haber alır ve tüm check'ler geçince tag isteyebilir.",
+  "project.releaseMinutes": "Tag öncesi bekleme (dk)",
+  "project.releaseMinutesHint":
+    "Duyurulan tag'in GitHub'da oluşturulmasından önce durdurma süresi (0 ile 1440 arası).",
   "project.follow": "Pull request'leri güncel tut",
   "project.follow.never": "Asla",
   "project.follow.needed": "Gerektiğinde",

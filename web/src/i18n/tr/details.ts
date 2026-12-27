@@ -603,4 +603,38 @@ export const details: Record<string, string> = {
   "HTML pages cannot be marked as skills": "HTML sayfaları skill olarak işaretlenemez",
   "Use body or file_id to replace an HTML page":
     "Bir HTML sayfasını değiştirmek için body veya file_id kullanın",
+  "Unknown release setting": "Tanınmayan release ayarı",
+  "Release wait time must be between 0 and 1440 minutes":
+    "Tag bekleme süresi 0 ile 1440 dakika arasında olmalı",
+  "This project lets only a person bring out releases. A manager can change the setting under Project settings or tag it on GitHub":
+    "Bu projede release'leri yalnızca bir kişi çıkarır. Proje yöneticisi ayarı değiştirebilir veya tag'i GitHub'da koyabilir",
+  "Only the top agent of the project team in a running job or a project manager may request a release tag":
+    "Yalnızca çalışan bir job'daki proje ekibinin üst agent'ı veya bir proje yöneticisi release tag'i isteyebilir",
+  "Only the top agent of the project team may request a release tag":
+    "Yalnızca proje ekibinin üst agent'ı release tag'i isteyebilir",
+  "The owner of the top agent must manage this project to bring out releases":
+    "Release çıkarmak için üst agent'ın sahibinin bu projeyi yönetme yetkisi olmalı",
+  "There is no announced release tag to stop": "Durdurulacak duyurulmuş bir release tag'i yok",
+  "There is no announced release tag to send out now":
+    "Şimdi gönderilecek duyurulmuş bir release tag'i yok",
+  "A release tag is already announced or in progress. Stop it first or wait for it to finish":
+    "Bir release tag'i zaten duyurulmuş veya oluşturuluyor. Önce durdur ya da bitmesini bekle",
+  "Only a planned release can be tagged": "Yalnızca planlı bir release tag'lenebilir",
+  "The release has no issues. Add at least one finished issue with save_release":
+    "Release'te issue yok. save_release ile en az bir bitmiş issue ekle",
+  "Pre-releases and build metadata are not supported. Use a plain version such as v1.4.0 or 1.4.0":
+    "Pre-release ve build metadata desteklenmiyor. v1.4.0 veya 1.4.0 gibi sade bir sürüm kullan",
+  "Release name must be a version such as v1.4.0 or 1.4.0. Rename it with save_release":
+    "Release adı v1.4.0 veya 1.4.0 gibi bir sürüm olmalı. save_release ile yeniden adlandır",
+  "Release name must be a plain version such as v1.4.0 or 1.4.0. Rename it with save_release":
+    "Release adı v1.4.0 veya 1.4.0 gibi sade bir sürüm olmalı. save_release ile yeniden adlandır",
+  "No GitHub repository is connected to this project. Connect one in project settings first":
+    "Bu projeye bağlı bir GitHub repository'si yok. Önce proje ayarlarından bağla",
+  "Repository {x} is not connected to this project. Connected: {y}":
+    "{x} repository'si bu projeye bağlı değil. Bağlı olanlar: {y}",
+  "A connected GitHub App is required to create release tags":
+    "Release tag'i oluşturmak için bağlı bir GitHub App gerekli",
+  "The GitHub App installation is suspended": "GitHub App kurulumu askıya alınmış",
+  "CI status could not be verified on GitHub": "CI durumu GitHub'da doğrulanamadı",
+  "The release no longer exists": "Release artık yok",
 };

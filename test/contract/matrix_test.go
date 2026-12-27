@@ -611,6 +611,15 @@ var cases = map[string]func(x *env) request{
 	"POST /releases/{id}/release": func(x *env) request {
 		return request{path: "/releases/" + x.release() + "/release", body: obj{}, watch: x.projectPath() + "/releases"}
 	},
+	"POST /releases/{id}/tag": func(x *env) request {
+		return request{path: "/releases/" + x.release() + "/tag", body: obj{}}
+	},
+	"POST /releases/{id}/tag/stop": func(x *env) request {
+		return request{path: "/releases/" + x.release() + "/tag/stop", body: obj{}}
+	},
+	"POST /releases/{id}/tag/now": func(x *env) request {
+		return request{path: "/releases/" + x.release() + "/tag/now", body: obj{}}
+	},
 	"POST /projects/{id}/releases/publish": func(x *env) request {
 		return request{path: x.projectPath() + "/releases/publish", body: obj{"name": "v " + letters(6)}, watch: x.projectPath() + "/releases"}
 	},

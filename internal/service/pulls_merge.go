@@ -165,6 +165,23 @@ func (s *Service) syncAgentPullHead(ctx context.Context, repoID string, prNumber
 	return row, true, nil
 }
 
+func (s *Service) checkCommitCIGreen(ctx context.Context, client *github.Client, repoName, headSHA string) (hasAnyChecks, anyPending, anyFailed, anyInconclusive, isGreen, suitesOK bool) {
+	suitesOK = true
+	suites, err := client.CheckSuites(ctx, repoName, headSHA)
+	if err != nil {
+		suitesOK = false
+	}
+	hasAnyChecks, anyPending, anyFailed, anyInconclusive = s.inspectPullChecks(ctx, client, repoName, headSHA, suites, suitesOK)
+	buildPassed := false
+	if client.HasBuilds() {
+		if builds, bErr := client.Builds(ctx, repoName, []string{headSHA}); bErr == nil {
+			buildPassed = builds[headSHA].State == "passed"
+		}
+	}
+	isGreen = suitesOK && buildPassed && hasAnyChecks && !anyFailed && !anyPending && !anyInconclusive
+	return hasAnyChecks, anyPending, anyFailed, anyInconclusive, isGreen, suitesOK
+}
+
 func (s *Service) inspectPullChecks(ctx context.Context, client *github.Client, repoName, headSHA string, suites []github.CheckSuite, suitesOK bool) (hasAnyChecks, anyPending, anyFailed, anyInconclusive bool) {
 	nonEmptySuites := 0
 	for _, suite := range suites {
@@ -840,19 +857,7 @@ func (s *Service) MergeIssuePullRequest(ctx context.Context, a Actor, ref string
 		}
 	}
 
-	suitesOK := true
-	suites, err := readClient.CheckSuites(ctx, repo.Name, pr.Head)
-	if err != nil {
-		suitesOK = false
-	}
-	hasAnyChecks, anyPending, anyFailed, anyInconclusive := s.inspectPullChecks(ctx, readClient, repo.Name, pr.Head, suites, suitesOK)
-	buildPassed := false
-	if readClient.HasBuilds() {
-		if builds, bErr := readClient.Builds(ctx, repo.Name, []string{pr.Head}); bErr == nil {
-			buildPassed = builds[pr.Head].State == "passed"
-		}
-	}
-	isGreen := suitesOK && buildPassed && hasAnyChecks && !anyFailed && !anyPending && !anyInconclusive
+	hasAnyChecks, _, _, _, isGreen, suitesOK := s.checkCommitCIGreen(ctx, readClient, repo.Name, pr.Head)
 	okValidForHead := ""
 	if isGreen && p.AgentsReviewerID != nil && *p.AgentsReviewerID != "" {
 		var latestRev struct {

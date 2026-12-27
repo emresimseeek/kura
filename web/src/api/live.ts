@@ -125,6 +125,19 @@ export function staleKeys(message: LiveMessage): QueryKey[] {
             ["issue"],
           ]
         : [keys.gitAccounts(workspace), ["project"]];
+    case "release.tagged":
+    case "release.tag_announced":
+    case "release.tag_stopped":
+    case "release.tag_now":
+    case "release.tag_cancelled":
+    case "release.tag_workflow_blocked":
+    case "release.tag_refused":
+    case "release.tag_run_failed":
+      return [
+        ...(project ? [keys.releases(project), keys.project(project)] : []),
+        keys.needsYou(workspace),
+        [...keys.workspace(workspace), "activity"],
+      ];
     case "label.updated":
       // A deleted label also disappears from issues and pages.
       return [

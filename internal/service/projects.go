@@ -31,33 +31,35 @@ type Project struct {
 	// AgentTakeBack frees an issue after twice that time.
 	AgentTakeBack bool `db:"agent_take_back" json:"agent_take_back"`
 	// AgentsRun lets paired runners take jobs for issues in this project.
-	AgentsRun           bool    `db:"agents_run" json:"agents_run"`
-	AgentsRights        string  `db:"agents_rights" json:"agents_rights" enum:"local,pull_request,full"`
-	AgentsBuild         bool    `db:"agents_build" json:"agents_build"`
-	AgentsBrowser       bool    `db:"agents_browser" json:"agents_browser"`
-	AgentsCoauthor      bool    `db:"agents_coauthor" json:"agents_coauthor"`
-	BuildMinutes        int64   `db:"build_minutes" json:"build_minutes"`
-	BuildSetup          string  `db:"build_setup" json:"build_setup"`
-	BuildOrderRaw       string  `db:"build_order" json:"-"`
-	BuildNetList        bool    `db:"build_net_list" json:"build_net_list"`
-	BuildNetHostsRaw    string  `db:"build_net_hosts" json:"-"`
-	AgentsInternet      string  `db:"agents_internet" json:"agents_internet" enum:"off,docs,read,open"`
-	AgentsFound         string  `db:"agents_found" json:"agents_found" enum:"backlog,todo"`
-	AgentsNewIssues     int64   `db:"agents_new_issues" json:"agents_new_issues"`
-	AgentsMerge         string  `db:"agents_merge" json:"agents_merge" enum:"person,auto,top_agent"`
-	AgentsMergeReviewed bool    `db:"agents_merge_reviewed" json:"-"`
-	AgentsFollow        string  `db:"agents_follow" json:"agents_follow" enum:"never,needed,always"`
-	AgentsStack         bool    `db:"agents_stack" json:"agents_stack"`
-	AgentsCIAttempts    int64   `db:"agents_ci_attempts" json:"agents_ci_attempts"`
-	AgentsAtOnce        int64   `db:"agents_at_once" json:"agents_at_once" doc:"Max issues running concurrently per person's team in this project (1 to 50, default 5)"`
-	AgentsAnswer        string  `db:"agents_answer" json:"agents_answer" enum:"people,above" doc:"Who may answer questions: people or above"`
-	AgentsSide          bool    `db:"agents_side" json:"agents_side" doc:"Whether sibling agents with the same parent may message each other"`
-	AgentsPlans         string  `db:"agents_plans" json:"agents_plans" enum:"people,above" doc:"Who may approve plans: people or above"`
-	AgentsLeadWatch     bool    `db:"-" json:"agents_lead_watch" doc:"Whether the team agent above looks after waiting and stuck work before a person"`
-	AgentsMonthTokens   int64   `db:"agents_month_tokens" json:"agents_month_tokens" doc:"Monthly token budget across all agents in the project (fresh input, cache writes, output). 0 is unlimited"`
-	AgentsReviewerID    *string `db:"agents_reviewer_id" json:"agents_reviewer_id" doc:"User or agent that reviews work moved to review by an agent"`
-	AgentsReviewerSetBy *string `db:"agents_reviewer_set_by" json:"-"`
-	AgentsReviewRounds  int64   `db:"agents_review_rounds" json:"agents_review_rounds" doc:"Max automated review rounds before waiting for a person (1 to 10, default 3)"`
+	AgentsRun            bool    `db:"agents_run" json:"agents_run"`
+	AgentsRights         string  `db:"agents_rights" json:"agents_rights" enum:"local,pull_request,full"`
+	AgentsBuild          bool    `db:"agents_build" json:"agents_build"`
+	AgentsBrowser        bool    `db:"agents_browser" json:"agents_browser"`
+	AgentsCoauthor       bool    `db:"agents_coauthor" json:"agents_coauthor"`
+	BuildMinutes         int64   `db:"build_minutes" json:"build_minutes"`
+	BuildSetup           string  `db:"build_setup" json:"build_setup"`
+	BuildOrderRaw        string  `db:"build_order" json:"-"`
+	BuildNetList         bool    `db:"build_net_list" json:"build_net_list"`
+	BuildNetHostsRaw     string  `db:"build_net_hosts" json:"-"`
+	AgentsInternet       string  `db:"agents_internet" json:"agents_internet" enum:"off,docs,read,open"`
+	AgentsFound          string  `db:"agents_found" json:"agents_found" enum:"backlog,todo"`
+	AgentsNewIssues      int64   `db:"agents_new_issues" json:"agents_new_issues"`
+	AgentsMerge          string  `db:"agents_merge" json:"agents_merge" enum:"person,auto,top_agent"`
+	AgentsMergeReviewed  bool    `db:"agents_merge_reviewed" json:"-"`
+	AgentsFollow         string  `db:"agents_follow" json:"agents_follow" enum:"never,needed,always"`
+	AgentsStack          bool    `db:"agents_stack" json:"agents_stack"`
+	AgentsCIAttempts     int64   `db:"agents_ci_attempts" json:"agents_ci_attempts"`
+	AgentsAtOnce         int64   `db:"agents_at_once" json:"agents_at_once" doc:"Max issues running concurrently per person's team in this project (1 to 50, default 5)"`
+	AgentsAnswer         string  `db:"agents_answer" json:"agents_answer" enum:"people,above" doc:"Who may answer questions: people or above"`
+	AgentsSide           bool    `db:"agents_side" json:"agents_side" doc:"Whether sibling agents with the same parent may message each other"`
+	AgentsPlans          string  `db:"agents_plans" json:"agents_plans" enum:"people,above" doc:"Who may approve plans: people or above"`
+	AgentsLeadWatch      bool    `db:"-" json:"agents_lead_watch" doc:"Whether the team agent above looks after waiting and stuck work before a person"`
+	AgentsRelease        string  `db:"-" json:"agents_release" enum:"person,top_agent" doc:"Who brings out releases: person (default) or top_agent"`
+	AgentsReleaseMinutes int64   `db:"-" json:"agents_release_minutes" doc:"Minutes to wait after announcing a release tag before creating it (0 to 1440, default 30)"`
+	AgentsMonthTokens    int64   `db:"agents_month_tokens" json:"agents_month_tokens" doc:"Monthly token budget across all agents in the project (fresh input, cache writes, output). 0 is unlimited"`
+	AgentsReviewerID     *string `db:"agents_reviewer_id" json:"agents_reviewer_id" doc:"User or agent that reviews work moved to review by an agent"`
+	AgentsReviewerSetBy  *string `db:"agents_reviewer_set_by" json:"-"`
+	AgentsReviewRounds   int64   `db:"agents_review_rounds" json:"agents_review_rounds" doc:"Max automated review rounds before waiting for a person (1 to 10, default 3)"`
 	// ParentDone is what Kura does when the last open child of an issue is finished.
 	ParentDone string `db:"parent_done" json:"parent_done" enum:"off,tell,finish" doc:"When the last open child of an issue is finished: tell somebody, or finish the parent too"`
 	// ArchiveAfterDays is how long finished issues stay before Kura archives them, 0 for ever.
@@ -212,11 +214,16 @@ func (s *Service) loadProjects(ctx context.Context, q *store.Q, a Actor, f filte
 	for i, r := range rows {
 		r.Access = a.usable(level(r.AccessLevel)).String()
 		r.AgentsLeadWatch = true
+		r.AgentsRelease = releaseWhoPerson
+		r.AgentsReleaseMinutes = defaultReleaseWaitMinutes
 		r.Statuses, r.Types = []Status{}, []IssueType{}
 		out[i], ids[i] = r.Project, r.ID
 		at[r.ID] = &out[i]
 	}
 	if err := fillProjectLeadWatch(ctx, q, at, ids); err != nil {
+		return nil, err
+	}
+	if err := fillProjectReleaseSettings(ctx, q, at, ids); err != nil {
 		return nil, err
 	}
 	if withCounts {
@@ -462,47 +469,49 @@ func (s *Service) Project(ctx context.Context, a Actor, id string) (ProjectDetai
 
 // ProjectInput creates or changes a project.
 type ProjectInput struct {
-	Name               *string   `json:"name,omitempty"`
-	Key                *string   `json:"key,omitempty"`
-	Description        *string   `json:"description,omitempty"`
-	Icon               *string   `json:"icon,omitempty"`
-	Visibility         *string   `json:"visibility,omitempty" enum:"workspace,private,public"`
-	SprintsEnabled     *bool     `json:"sprints_enabled,omitempty"`
-	AgentApproval      *bool     `json:"agent_approval,omitempty"`
-	ReleaseAuto        *bool     `json:"release_auto,omitempty" doc:"Finished issues that are in no release join the next planned one"`
-	QuietMinutes       *int64    `json:"agent_quiet_minutes,omitempty" enum:"0,30,60,120,240" doc:"How long an agent may work without a sign of life. 0 is off"`
-	TakeBack           *bool     `json:"agent_take_back,omitempty" doc:"Takes an issue back from its agent after twice that time"`
-	AgentsRun          *bool     `json:"agents_run,omitempty" doc:"Lets paired runners execute jobs for this project"`
-	AgentsRights       *string   `json:"agents_rights,omitempty" enum:"local,pull_request,full" doc:"What a runner may do with git for this project"`
-	AgentsBuild        *bool     `json:"agents_build,omitempty" doc:"Allows runners to build and test in this project"`
-	AgentsBrowser      *bool     `json:"agents_browser,omitempty" doc:"Allows agents to inspect rendered screens in the builder headless browser"`
-	AgentsCoauthor     *bool     `json:"agents_coauthor,omitempty" doc:"Adds a Co-authored-by trailer with the job program to agent commits"`
-	BuildMinutes       *int64    `json:"build_minutes,omitempty" doc:"Time limit per build run in minutes (1 to 60, default 10)"`
-	BuildSetup         *string   `json:"build_setup,omitempty" doc:"Setup command run before the first build and when lock files change (up to 16 KB)"`
-	BuildNetList       *bool     `json:"build_net_list,omitempty" doc:"Restrict builds to the built-in package server list plus build_net_hosts"`
-	BuildNetHosts      *[]string `json:"build_net_hosts,omitempty" doc:"Custom host names added to the build network allowlist (at most 100, no scheme, optional :443 or :80)"`
-	AgentsInternet     *string   `json:"agents_internet,omitempty" enum:"off,docs,read,open" doc:"How far agents may reach the internet: off, docs (search and MCP docs, no page fetch), read (also page fetch), or open (also shell)"`
-	AgentsFound        *string   `json:"agents_found,omitempty" enum:"backlog,todo" doc:"Where bugs and unrelated issues created by an agent job land: backlog or todo"`
-	AgentsNewIssues    *int64    `json:"agents_new_issues,omitempty" doc:"Max new issues an agent job may create (0 to 50, default 10; 0 disables creating issues)"`
-	AgentsMerge        *string   `json:"agents_merge,omitempty" enum:"person,auto,top_agent" doc:"Who merges agent pull requests: person (default), auto, or top_agent. Only works when agents_rights is full"`
-	AgentsFollow       *string   `json:"agents_follow,omitempty" enum:"never,needed,always" doc:"When open agent pull requests follow the default branch: never, needed (red checks or before merge), or always"`
-	AgentsStack        *bool     `json:"agents_stack,omitempty" doc:"Allows blocked issues to start on top of a green open blocker pull request (up to 3 steps)"`
-	AgentsCIAttempts   *int64    `json:"agents_ci_attempts,omitempty" doc:"Max automatic CI and conflict wake attempts per issue (0 to 20, default 3)"`
-	AgentsAtOnce       *int64    `json:"agents_at_once,omitempty" doc:"Max issues running concurrently per person's team in this project (1 to 50, default 5)"`
-	AgentsAnswer       *string   `json:"agents_answer,omitempty" enum:"people,above" doc:"Who may answer questions: people or above"`
-	AgentsSide         *bool     `json:"agents_side,omitempty" doc:"Whether sibling agents with the same parent may message each other"`
-	AgentsPlans        *string   `json:"agents_plans,omitempty" enum:"people,above" doc:"Who may approve plans: people or above"`
-	AgentsLeadWatch    *bool     `json:"agents_lead_watch,omitempty" doc:"Whether the team agent above looks after waiting and stuck work before a person"`
-	AgentsMonthTokens  *int64    `json:"agents_month_tokens,omitempty" doc:"Monthly token budget across all agents in the project (0 is unlimited, default 100,000,000)"`
-	AgentsReviewerID   *string   `json:"agents_reviewer_id,omitempty" doc:"User or agent that reviews finished agent work (empty clears it)"`
-	AgentsReviewRounds *int64    `json:"agents_review_rounds,omitempty" doc:"Max automated review rounds before waiting for a person (1 to 10, default 3)"`
-	ParentDone         *string   `json:"parent_done,omitempty" enum:"off,tell,finish" doc:"What happens when the last open child of an issue is finished"`
-	ArchiveAfter       *int64    `json:"archive_after_days,omitempty" enum:"0,7,14,30,90" doc:"Archives issues this long after they were finished. 0 is off"`
-	SprintsAuto        *bool     `json:"sprints_auto,omitempty" doc:"The next sprint begins by itself on its first day, and the one before it is closed"`
-	Standards          *string   `json:"standards,omitempty" enum:"inherit,on,off"`
-	Archived           *bool     `json:"archived,omitempty"`
-	AgentText          *string   `json:"agent_text,omitempty" doc:"What agents have to know about the project. Never with an API key"`
-	AfterID            *string   `json:"after_id,omitempty"`
+	Name                 *string   `json:"name,omitempty"`
+	Key                  *string   `json:"key,omitempty"`
+	Description          *string   `json:"description,omitempty"`
+	Icon                 *string   `json:"icon,omitempty"`
+	Visibility           *string   `json:"visibility,omitempty" enum:"workspace,private,public"`
+	SprintsEnabled       *bool     `json:"sprints_enabled,omitempty"`
+	AgentApproval        *bool     `json:"agent_approval,omitempty"`
+	ReleaseAuto          *bool     `json:"release_auto,omitempty" doc:"Finished issues that are in no release join the next planned one"`
+	QuietMinutes         *int64    `json:"agent_quiet_minutes,omitempty" enum:"0,30,60,120,240" doc:"How long an agent may work without a sign of life. 0 is off"`
+	TakeBack             *bool     `json:"agent_take_back,omitempty" doc:"Takes an issue back from its agent after twice that time"`
+	AgentsRun            *bool     `json:"agents_run,omitempty" doc:"Lets paired runners execute jobs for this project"`
+	AgentsRights         *string   `json:"agents_rights,omitempty" enum:"local,pull_request,full" doc:"What a runner may do with git for this project"`
+	AgentsBuild          *bool     `json:"agents_build,omitempty" doc:"Allows runners to build and test in this project"`
+	AgentsBrowser        *bool     `json:"agents_browser,omitempty" doc:"Allows agents to inspect rendered screens in the builder headless browser"`
+	AgentsCoauthor       *bool     `json:"agents_coauthor,omitempty" doc:"Adds a Co-authored-by trailer with the job program to agent commits"`
+	BuildMinutes         *int64    `json:"build_minutes,omitempty" doc:"Time limit per build run in minutes (1 to 60, default 10)"`
+	BuildSetup           *string   `json:"build_setup,omitempty" doc:"Setup command run before the first build and when lock files change (up to 16 KB)"`
+	BuildNetList         *bool     `json:"build_net_list,omitempty" doc:"Restrict builds to the built-in package server list plus build_net_hosts"`
+	BuildNetHosts        *[]string `json:"build_net_hosts,omitempty" doc:"Custom host names added to the build network allowlist (at most 100, no scheme, optional :443 or :80)"`
+	AgentsInternet       *string   `json:"agents_internet,omitempty" enum:"off,docs,read,open" doc:"How far agents may reach the internet: off, docs (search and MCP docs, no page fetch), read (also page fetch), or open (also shell)"`
+	AgentsFound          *string   `json:"agents_found,omitempty" enum:"backlog,todo" doc:"Where bugs and unrelated issues created by an agent job land: backlog or todo"`
+	AgentsNewIssues      *int64    `json:"agents_new_issues,omitempty" doc:"Max new issues an agent job may create (0 to 50, default 10; 0 disables creating issues)"`
+	AgentsMerge          *string   `json:"agents_merge,omitempty" enum:"person,auto,top_agent" doc:"Who merges agent pull requests: person (default), auto, or top_agent. Only works when agents_rights is full"`
+	AgentsFollow         *string   `json:"agents_follow,omitempty" enum:"never,needed,always" doc:"When open agent pull requests follow the default branch: never, needed (red checks or before merge), or always"`
+	AgentsStack          *bool     `json:"agents_stack,omitempty" doc:"Allows blocked issues to start on top of a green open blocker pull request (up to 3 steps)"`
+	AgentsCIAttempts     *int64    `json:"agents_ci_attempts,omitempty" doc:"Max automatic CI and conflict wake attempts per issue (0 to 20, default 3)"`
+	AgentsAtOnce         *int64    `json:"agents_at_once,omitempty" doc:"Max issues running concurrently per person's team in this project (1 to 50, default 5)"`
+	AgentsAnswer         *string   `json:"agents_answer,omitempty" enum:"people,above" doc:"Who may answer questions: people or above"`
+	AgentsSide           *bool     `json:"agents_side,omitempty" doc:"Whether sibling agents with the same parent may message each other"`
+	AgentsPlans          *string   `json:"agents_plans,omitempty" enum:"people,above" doc:"Who may approve plans: people or above"`
+	AgentsLeadWatch      *bool     `json:"agents_lead_watch,omitempty" doc:"Whether the team agent above looks after waiting and stuck work before a person"`
+	AgentsRelease        *string   `json:"agents_release,omitempty" enum:"person,top_agent" doc:"Who brings out releases: person (default) or top_agent. Never with an API key"`
+	AgentsReleaseMinutes *int64    `json:"agents_release_minutes,omitempty" doc:"Minutes before creating an announced release tag (0 to 1440, default 30). Never with an API key"`
+	AgentsMonthTokens    *int64    `json:"agents_month_tokens,omitempty" doc:"Monthly token budget across all agents in the project (0 is unlimited, default 100,000,000)"`
+	AgentsReviewerID     *string   `json:"agents_reviewer_id,omitempty" doc:"User or agent that reviews finished agent work (empty clears it)"`
+	AgentsReviewRounds   *int64    `json:"agents_review_rounds,omitempty" doc:"Max automated review rounds before waiting for a person (1 to 10, default 3)"`
+	ParentDone           *string   `json:"parent_done,omitempty" enum:"off,tell,finish" doc:"What happens when the last open child of an issue is finished"`
+	ArchiveAfter         *int64    `json:"archive_after_days,omitempty" enum:"0,7,14,30,90" doc:"Archives issues this long after they were finished. 0 is off"`
+	SprintsAuto          *bool     `json:"sprints_auto,omitempty" doc:"The next sprint begins by itself on its first day, and the one before it is closed"`
+	Standards            *string   `json:"standards,omitempty" enum:"inherit,on,off"`
+	Archived             *bool     `json:"archived,omitempty"`
+	AgentText            *string   `json:"agent_text,omitempty" doc:"What agents have to know about the project. Never with an API key"`
+	AfterID              *string   `json:"after_id,omitempty"`
 }
 
 // onlyDetails reports whether in changes nothing but what describes a project
@@ -671,6 +680,18 @@ func (in ProjectInput) apply(p *Project) (err error) {
 	if in.AgentsLeadWatch != nil {
 		p.AgentsLeadWatch = *in.AgentsLeadWatch
 	}
+	if in.AgentsRelease != nil {
+		if !oneOf(*in.AgentsRelease, releaseWhoPerson, releaseWhoTopAgent) {
+			return invalid("Unknown release setting")
+		}
+		p.AgentsRelease = *in.AgentsRelease
+	}
+	if in.AgentsReleaseMinutes != nil {
+		if *in.AgentsReleaseMinutes < 0 || *in.AgentsReleaseMinutes > maxReleaseWaitMinutes {
+			return invalid("Release wait time must be between 0 and 1440 minutes")
+		}
+		p.AgentsReleaseMinutes = *in.AgentsReleaseMinutes
+	}
 	if in.AgentsMonthTokens != nil {
 		if *in.AgentsMonthTokens < 0 || *in.AgentsMonthTokens > maxProjectTokenLimit {
 			return invalid("Monthly token limit must be between 0 and 10,000,000,000")
@@ -785,7 +806,7 @@ func (s *Service) createProject(ctx context.Context, a Actor, workspaceID string
 		return ProjectDetail{}, errOutsideScope
 	}
 	now := store.Now()
-	p := Project{ID: store.NewID(), WorkspaceID: workspaceID, Visibility: "workspace", Standards: "inherit", Dates: "inherit", ParentDone: parentOff, AgentQuietMinutes: defaultQuietMinutes, AgentsRights: rightsPullRequest, BuildMinutes: defaultBuildMinutes, BuildNetList: true, BuildNetHostsRaw: "[]", AgentsInternet: internetDocs, AgentsFound: foundBacklog, AgentsNewIssues: defaultAgentsNewIssues, AgentsMerge: mergePerson, AgentsMergeReviewed: true, AgentsFollow: followNeeded, AgentsCIAttempts: defaultCIAttempts, AgentsAtOnce: defaultProjectAgentsAtOnce, AgentsAnswer: answerAbove, AgentsPlans: answerPeople, AgentsLeadWatch: true, AgentsMonthTokens: defaultProjectMonthTokens, AgentsReviewRounds: defaultReviewRounds, CreatedAt: now, UpdatedAt: now}
+	p := Project{ID: store.NewID(), WorkspaceID: workspaceID, Visibility: "workspace", Standards: "inherit", Dates: "inherit", ParentDone: parentOff, AgentQuietMinutes: defaultQuietMinutes, AgentsRights: rightsPullRequest, BuildMinutes: defaultBuildMinutes, BuildNetList: true, BuildNetHostsRaw: "[]", AgentsInternet: internetDocs, AgentsFound: foundBacklog, AgentsNewIssues: defaultAgentsNewIssues, AgentsMerge: mergePerson, AgentsMergeReviewed: true, AgentsFollow: followNeeded, AgentsCIAttempts: defaultCIAttempts, AgentsAtOnce: defaultProjectAgentsAtOnce, AgentsAnswer: answerAbove, AgentsPlans: answerPeople, AgentsLeadWatch: true, AgentsRelease: releaseWhoPerson, AgentsReleaseMinutes: defaultReleaseWaitMinutes, AgentsMonthTokens: defaultProjectMonthTokens, AgentsReviewRounds: defaultReviewRounds, CreatedAt: now, UpdatedAt: now}
 	err := s.DB.Tx(ctx, func(q *store.Q) error {
 		if _, err := s.workspaceRole(ctx, q, a, workspaceID, canWrite); err != nil {
 			return err
@@ -825,7 +846,7 @@ func (s *Service) createProject(ctx context.Context, a Actor, workspaceID string
 				return err
 			}
 		}
-		if in.AgentsReviewerID != nil || in.AgentsReviewRounds != nil || in.AgentsInternet != nil || in.AgentsFound != nil || in.AgentsNewIssues != nil || in.AgentsMerge != nil || in.AgentsFollow != nil || in.AgentsStack != nil || in.AgentsCoauthor != nil || in.AgentsAnswer != nil || in.AgentsSide != nil || in.AgentsPlans != nil || in.AgentsBrowser != nil || in.BuildMinutes != nil || in.BuildSetup != nil || in.BuildNetList != nil || in.BuildNetHosts != nil {
+		if in.AgentsReviewerID != nil || in.AgentsReviewRounds != nil || in.AgentsInternet != nil || in.AgentsFound != nil || in.AgentsNewIssues != nil || in.AgentsMerge != nil || in.AgentsFollow != nil || in.AgentsStack != nil || in.AgentsCoauthor != nil || in.AgentsAnswer != nil || in.AgentsSide != nil || in.AgentsPlans != nil || in.AgentsRelease != nil || in.AgentsReleaseMinutes != nil || in.AgentsBrowser != nil || in.BuildMinutes != nil || in.BuildSetup != nil || in.BuildNetList != nil || in.BuildNetHosts != nil {
 			if err := a.Person(); err != nil {
 				return err
 			}
@@ -851,6 +872,11 @@ func (s *Service) createProject(ctx context.Context, a Actor, workspaceID string
 		}
 		if !p.AgentsLeadWatch {
 			if err := setProjectLeadWatch(ctx, q, p.ID, false, now); err != nil {
+				return err
+			}
+		}
+		if p.AgentsRelease != releaseWhoPerson || p.AgentsReleaseMinutes != defaultReleaseWaitMinutes {
+			if err := setProjectReleaseSettings(ctx, q, p.ID, p.AgentsRelease, p.AgentsReleaseMinutes, now); err != nil {
 				return err
 			}
 		}
@@ -986,7 +1012,7 @@ func (s *Service) UpdateProject(ctx context.Context, a Actor, id string, in Proj
 		if err := in.apply(&p); err != nil {
 			return err
 		}
-		if in.AgentsReviewerID != nil || in.AgentsReviewRounds != nil || in.AgentsInternet != nil || in.AgentsNewIssues != nil || in.AgentsMerge != nil || in.AgentsCoauthor != nil || in.AgentsAnswer != nil || in.AgentsSide != nil || in.AgentsPlans != nil || in.AgentsBrowser != nil || in.BuildMinutes != nil || in.BuildSetup != nil || in.BuildNetList != nil || in.BuildNetHosts != nil {
+		if in.AgentsReviewerID != nil || in.AgentsReviewRounds != nil || in.AgentsInternet != nil || in.AgentsNewIssues != nil || in.AgentsMerge != nil || in.AgentsCoauthor != nil || in.AgentsAnswer != nil || in.AgentsSide != nil || in.AgentsPlans != nil || in.AgentsRelease != nil || in.AgentsReleaseMinutes != nil || in.AgentsBrowser != nil || in.BuildMinutes != nil || in.BuildSetup != nil || in.BuildNetList != nil || in.BuildNetHosts != nil {
 			if err := a.Person(); err != nil {
 				return err
 			}
@@ -1046,6 +1072,8 @@ func (s *Service) UpdateProject(ctx context.Context, a Actor, id string, in Proj
 		events.add(e, "agents_side", strconv.FormatBool(before.AgentsSide), strconv.FormatBool(p.AgentsSide))
 		events.add(e, "agents_plans", before.AgentsPlans, p.AgentsPlans)
 		events.add(e, "agents_lead_watch", strconv.FormatBool(before.AgentsLeadWatch), strconv.FormatBool(p.AgentsLeadWatch))
+		events.add(e, "agents_release", before.AgentsRelease, p.AgentsRelease)
+		events.add(e, "agents_release_minutes", strconv.FormatInt(before.AgentsReleaseMinutes, 10), strconv.FormatInt(p.AgentsReleaseMinutes, 10))
 		events.add(e, "agents_month_tokens", strconv.FormatInt(before.AgentsMonthTokens, 10), strconv.FormatInt(p.AgentsMonthTokens, 10))
 		events.add(e, "agents_reviewer_id", deref(before.AgentsReviewerID), deref(p.AgentsReviewerID))
 		events.add(e, "agents_review_rounds", strconv.FormatInt(before.AgentsReviewRounds, 10), strconv.FormatInt(p.AgentsReviewRounds, 10))
@@ -1086,6 +1114,16 @@ func (s *Service) UpdateProject(ctx context.Context, a Actor, id string, in Proj
 		if p.AgentsLeadWatch != before.AgentsLeadWatch {
 			if err := setProjectLeadWatch(ctx, q, id, p.AgentsLeadWatch, now); err != nil {
 				return err
+			}
+		}
+		if p.AgentsRelease != before.AgentsRelease || p.AgentsReleaseMinutes != before.AgentsReleaseMinutes {
+			if err := setProjectReleaseSettings(ctx, q, id, p.AgentsRelease, p.AgentsReleaseMinutes, now); err != nil {
+				return err
+			}
+			if before.AgentsRelease == releaseWhoTopAgent && p.AgentsRelease != releaseWhoTopAgent {
+				if err := s.cancelProjectReleaseTags(ctx, q, p, "setting_off", "Release tagging by the top agent was switched off", s.clock().UnixMilli()); err != nil {
+					return err
+				}
 			}
 		}
 		if p.AgentsMonthTokens != before.AgentsMonthTokens && (p.AgentsMonthTokens == 0 || (before.AgentsMonthTokens > 0 && p.AgentsMonthTokens > before.AgentsMonthTokens)) {

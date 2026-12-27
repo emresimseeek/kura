@@ -113,6 +113,10 @@ func (f *Fake) serve(w http.ResponseWriter, r *http.Request) bool {
 		return true
 	}
 	out := f.rest(r)
+	if out.status == -1 {
+		f.calls = append(f.calls, call+" drop")
+		return false
+	}
 	if r.Method == http.MethodGet && out.status == http.StatusOK {
 		if _, isRaw := out.value.(rawPayload); !isRaw {
 			raw, err := json.Marshal(out.value)
@@ -274,7 +278,9 @@ func (f *Fake) rest(r *http.Request) answer {
 	isPatchPull := r.Method == http.MethodPatch && len(parts) == 5 && parts[0] == "repos" && parts[3] == "pulls"
 	isMergePull := r.Method == http.MethodPut && len(parts) == 6 && parts[0] == "repos" && parts[3] == "pulls" && parts[5] == "merge"
 	isDeleteRef := r.Method == http.MethodDelete && len(parts) >= 7 && parts[0] == "repos" && parts[3] == "git" && parts[4] == "refs" && parts[5] == "heads"
-	if r.Method != http.MethodGet && !isCreatePull && !isPatchPull && !isMergePull && !isDeleteRef {
+	isCreateTag := r.Method == http.MethodPost && len(parts) == 5 && parts[0] == "repos" && parts[3] == "git" && parts[4] == "tags"
+	isCreateRef := r.Method == http.MethodPost && len(parts) == 5 && parts[0] == "repos" && parts[3] == "git" && parts[4] == "refs"
+	if r.Method != http.MethodGet && !isCreatePull && !isPatchPull && !isMergePull && !isDeleteRef && !isCreateTag && !isCreateRef {
 		return refuse(http.StatusForbidden, "Resource not accessible by integration")
 	}
 	switch strings.Join(parts, "/") {
@@ -480,6 +486,123 @@ func (f *Fake) asReader(r *http.Request, g *grant, repo *Repo, rest []string) an
 			return refuse(http.StatusNotFound, "Branch not found")
 		}
 		return ok(map[string]any{"name": rest[1], "commit": map[string]any{"sha": sha}, "protected": false})
+	case len(rest) >= 4 && rest[0] == "git" && rest[1] == "ref" && rest[2] == "tags" && r.Method == http.MethodGet:
+		if !g.allows("contents", "read") {
+			return refuse(http.StatusForbidden, "Resource not accessible by integration")
+		}
+		tagName := strings.Join(rest[3:], "/")
+		sha := repo.tags[tagName]
+		if sha == "" {
+			return notFound
+		}
+		objType, objSHA := "commit", sha
+		for _, obj := range repo.tagObjects {
+			if obj.tag == tagName && obj.object == sha {
+				objType, objSHA = "tag", obj.sha
+				break
+			}
+		}
+		return ok(map[string]any{
+			"ref":    "refs/tags/" + tagName,
+			"object": map[string]any{"type": objType, "sha": objSHA},
+		})
+	case len(rest) == 3 && rest[0] == "git" && rest[1] == "tags" && r.Method == http.MethodGet:
+		if !g.allows("contents", "read") {
+			return refuse(http.StatusForbidden, "Resource not accessible by integration")
+		}
+		obj, exists := repo.tagObjects[rest[2]]
+		if !exists {
+			return notFound
+		}
+		return ok(map[string]any{
+			"sha":     obj.sha,
+			"tag":     obj.tag,
+			"message": obj.message,
+			"object":  map[string]any{"type": obj.typ, "sha": obj.object},
+		})
+	case len(rest) == 2 && rest[0] == "git" && rest[1] == "tags" && r.Method == http.MethodPost:
+		if !g.allows("contents", "write") {
+			return refuse(http.StatusForbidden, "Resource not accessible by integration")
+		}
+		if repo.createTagStatus != 0 {
+			msg := repo.createTagMsg
+			if msg == "" {
+				msg = "Tag creation refused"
+			}
+			return refuse(repo.createTagStatus, msg)
+		}
+		var in struct {
+			Tag     string `json:"tag"`
+			Message string `json:"message"`
+			Object  string `json:"object"`
+			Type    string `json:"type"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+			return refuse(http.StatusBadRequest, "Problems parsing JSON")
+		}
+		if in.Tag == "" || in.Object == "" || repo.commits[in.Object] == nil {
+			return refuse(http.StatusUnprocessableEntity, "Invalid tag object")
+		}
+		typ := in.Type
+		if typ == "" {
+			typ = "commit"
+		}
+		sum := sha256.Sum256([]byte(fmt.Sprintf("tag:%s:%s:%s:%d", in.Tag, in.Message, in.Object, f.id())))
+		objSHA := hex.EncodeToString(sum[:20])
+		if repo.tagObjects == nil {
+			repo.tagObjects = map[string]tagObject{}
+		}
+		repo.tagObjects[objSHA] = tagObject{sha: objSHA, tag: in.Tag, message: in.Message, object: in.Object, typ: typ}
+		repo.tagCreateCount++
+		return answer{status: http.StatusCreated, value: map[string]any{
+			"sha": objSHA, "tag": in.Tag, "message": in.Message,
+			"object": map[string]any{"type": typ, "sha": in.Object},
+		}}
+	case len(rest) == 2 && rest[0] == "git" && rest[1] == "refs" && r.Method == http.MethodPost:
+		if !g.allows("contents", "write") {
+			return refuse(http.StatusForbidden, "Resource not accessible by integration")
+		}
+		if repo.createRefStatus != 0 {
+			msg := repo.createRefMsg
+			if msg == "" {
+				msg = "Reference creation refused"
+			}
+			return refuse(repo.createRefStatus, msg)
+		}
+		var in struct {
+			Ref string `json:"ref"`
+			SHA string `json:"sha"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+			return refuse(http.StatusBadRequest, "Problems parsing JSON")
+		}
+		tagName, okTag := strings.CutPrefix(in.Ref, "refs/tags/")
+		if !okTag || tagName == "" {
+			return refuse(http.StatusUnprocessableEntity, "Only tag refs supported")
+		}
+		if repo.tags[tagName] != "" {
+			return refuse(http.StatusUnprocessableEntity, "Reference already exists")
+		}
+		commitSHA := in.SHA
+		objType := "commit"
+		if obj, exists := repo.tagObjects[in.SHA]; exists {
+			commitSHA = obj.object
+			objType = "tag"
+		}
+		if repo.commits[commitSHA] == nil {
+			return refuse(http.StatusUnprocessableEntity, "Target commit not found")
+		}
+		repo.tag(tagName, commitSHA)
+		repo.refCreateCount++
+		if repo.loseNextRefAnswer {
+			repo.loseNextRefAnswer = false
+			// Return sentinel status -1 so serve drops the connection after persisting.
+			return answer{status: -1}
+		}
+		return answer{status: http.StatusCreated, value: map[string]any{
+			"ref":    in.Ref,
+			"object": map[string]any{"type": objType, "sha": in.SHA},
+		}}
 	case len(rest) >= 4 && rest[0] == "git" && rest[1] == "refs" && rest[2] == "heads" && r.Method == http.MethodDelete:
 		if !g.allows("contents", "write") {
 			return refuse(http.StatusForbidden, "Resource not accessible by integration")
@@ -735,13 +858,18 @@ func (f *Fake) asReader(r *http.Request, g *grant, repo *Repo, rest []string) an
 			return refuse(http.StatusForbidden, "Resource not accessible by integration")
 		}
 		suiteFilter, _ := strconv.ParseInt(r.URL.Query().Get("check_suite_id"), 10, 64)
+		shaFilter := r.URL.Query().Get("head_sha")
 		list := []map[string]any{}
 		for _, wr := range repo.workflowRuns {
 			if suiteFilter != 0 && wr.suiteID != suiteFilter {
 				continue
 			}
+			if shaFilter != "" && wr.headSHA != shaFilter {
+				continue
+			}
 			list = append(list, map[string]any{
-				"id": wr.id, "name": wr.name, "check_suite_id": wr.suiteID, "head_sha": wr.headSHA,
+				"id": wr.id, "workflow_id": wr.workflowID, "name": wr.name, "event": wr.event, "head_branch": wr.headBranch,
+				"check_suite_id": wr.suiteID, "head_sha": wr.headSHA,
 				"status": wr.status, "conclusion": wr.conclusion, "html_url": wr.url,
 			})
 		}

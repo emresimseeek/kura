@@ -19,6 +19,7 @@ import type {
   NotificationList,
   Release,
   ReleaseState,
+  ReleaseTag,
   SearchKind,
   SearchResult,
   Sprint,
@@ -215,6 +216,33 @@ export function useReorder(workspaceId: string, projectId: string, kind: "sprint
 
 export function useDeleteRelease(workspaceId: string, projectId: string) {
   return usePlanningChange(workspaceId, projectId, (id: string) => api.delete(`/releases/${id}`));
+}
+
+export function useStopReleaseTag(workspaceId: string, projectId: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, note }: { id: string; note?: string }) =>
+      api.post<ReleaseTag>(`/releases/${id}/tag/stop`, { note: note?.trim() || undefined }),
+    onSuccess: () =>
+      Promise.all([
+        queryClient.invalidateQueries({ queryKey: keys.releases(projectId) }),
+        queryClient.invalidateQueries({ queryKey: keys.needsYou(workspaceId) }),
+        queryClient.invalidateQueries({ queryKey: [...keys.workspace(workspaceId), "activity"] }),
+      ]),
+  });
+}
+
+export function useTagReleaseNow(workspaceId: string, projectId: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) => api.post<ReleaseTag>(`/releases/${id}/tag/now`),
+    onSuccess: () =>
+      Promise.all([
+        queryClient.invalidateQueries({ queryKey: keys.releases(projectId) }),
+        queryClient.invalidateQueries({ queryKey: keys.needsYou(workspaceId) }),
+        queryClient.invalidateQueries({ queryKey: [...keys.workspace(workspaceId), "activity"] }),
+      ]),
+  });
 }
 
 // Reports

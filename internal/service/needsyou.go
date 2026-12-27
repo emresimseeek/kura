@@ -19,6 +19,8 @@ type NeedsYou struct {
 	GitHub []GitNeed `json:"github" doc:"Projects in which something that strangers wrote at GitHub waits for a look. Empty for API keys"`
 	// Agents counts runners, programs, proposals, and brain changes waiting on the caller.
 	Agents []AgentNeed `json:"agents" doc:"Runner, program, proposal, and brain items waiting for the caller. Empty for API keys"`
+	// Releases lists release tag announcements, workflow blocks, and repeated tag-run failures.
+	Releases []ReleaseNeed `json:"releases" doc:"Release tag announcements and tag failures waiting for attention. Empty for API keys"`
 }
 
 // NeedQuestion is an open question that holds no issue. One that was asked on an
@@ -108,7 +110,7 @@ const needJoins = `JOIN projects p ON p.id = i.project_id JOIN statuses st ON st
 // the caller, in the order of the reasons, the most urgent and the longest waiting first.
 // docs/api.md, "Workspaces", says which ones these are.
 func (s *Service) NeedsYou(ctx context.Context, a Actor, workspaceID string) (NeedsYou, error) {
-	out := NeedsYou{Items: []Need{}, Questions: []NeedQuestion{}, GitHub: []GitNeed{}, Agents: []AgentNeed{}}
+	out := NeedsYou{Items: []Need{}, Questions: []NeedQuestion{}, GitHub: []GitNeed{}, Agents: []AgentNeed{}, Releases: []ReleaseNeed{}}
 	q := s.DB.Q()
 	if _, err := s.workspaceRole(ctx, q, a, workspaceID, canRead); err != nil {
 		return out, err
@@ -124,6 +126,9 @@ func (s *Service) NeedsYou(ctx context.Context, a Actor, workspaceID string) (Ne
 		if out.Agents, err = agentNeeds(ctx, q, a, visible, "", s.clock().UnixMilli()); err != nil {
 			return out, err
 		}
+		if out.Releases, err = releaseNeeds(ctx, q, a, visible, s.clock().UnixMilli()); err != nil {
+			return out, err
+		}
 	}
 	questionTotal := 0
 	if out.Questions, questionTotal, err = questionNeeds(ctx, q, a.UserID, visible); err != nil {
@@ -134,7 +139,7 @@ func (s *Service) NeedsYou(ctx context.Context, a Actor, workspaceID string) (Ne
 		return out, err
 	}
 	if len(cand) == 0 {
-		out.Total = questionTotal + len(out.Agents)
+		out.Total = questionTotal + len(out.Agents) + len(out.Releases)
 		return out, nil
 	}
 	f := filter{args: []any{a.UserID, a.UserID}}
@@ -154,7 +159,7 @@ func (s *Service) NeedsYou(ctx context.Context, a Actor, workspaceID string) (Ne
 		f.args...); err != nil {
 		return out, err
 	}
-	out.Total = len(all) + questionTotal + len(out.Agents)
+	out.Total = len(all) + questionTotal + len(out.Agents) + len(out.Releases)
 	all = all[:min(len(all), maxNeeds)]
 	if len(all) == 0 {
 		return out, nil

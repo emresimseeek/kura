@@ -29,6 +29,7 @@ type Release struct {
 	ChangeCount int     `db:"change_count" json:"change_count" doc:"Merged pull requests and commits in it, once it came out"`
 	// Git is what GitHub says, and link the row behind it.
 	Git  *ReleaseGit `db:"-" json:"git" doc:"What GitHub says about it. null when it is not there"`
+	Tag  *ReleaseTag `db:"-" json:"tag,omitempty" doc:"Tag announcement or result when brought out through Kura"`
 	link *linkedRelease
 }
 
@@ -103,7 +104,10 @@ func (s *Service) Releases(ctx context.Context, a Actor, projectID string) ([]Re
 	if err := q.Select(ctx, &out, releaseSelect+`WHERE r.project_id = ? ORDER BY r.rank, r.id`, projectID); err != nil {
 		return nil, err
 	}
-	return out, attachGit(ctx, q, out, `JOIN releases r ON r.id = g.release_id WHERE r.project_id = ?`, projectID)
+	if err := attachGit(ctx, q, out, `JOIN releases r ON r.id = g.release_id WHERE r.project_id = ?`, projectID); err != nil {
+		return nil, err
+	}
+	return out, attachReleaseTags(ctx, q, out, `WHERE rt.project_id = ?`, projectID)
 }
 
 func (s *Service) Release(ctx context.Context, a Actor, id string) (Release, error) {
@@ -116,7 +120,10 @@ func loadRelease(ctx context.Context, q *store.Q, id string) (Release, error) {
 	if err := q.Get(ctx, &out[0], releaseSelect+`WHERE r.id = ?`, id); err != nil {
 		return Release{}, orNotFound(err)
 	}
-	return out[0], attachGit(ctx, q, out, `WHERE g.release_id = ?`, id)
+	if err := attachGit(ctx, q, out, `WHERE g.release_id = ?`, id); err != nil {
+		return Release{}, err
+	}
+	return out[0], attachReleaseTags(ctx, q, out, `WHERE rt.release_id = ?`, id)
 }
 
 // release loads a release and checks access to its project. For writing, the
@@ -691,6 +698,9 @@ func (s *Service) changeReleaseIssues(ctx context.Context, q *store.Q, a Actor, 
 			return q.Exec(ctx, `DELETE FROM issue_releases WHERE `+f.String(), f.args...)
 		})
 	})
+	if err == nil && r.State == "planned" && (len(join) > 0 || len(leave) > 0) {
+		err = markReleaseReadyDirty(ctx, q, p.ID, r.ID, len(join) > 0, s.clock().UnixMilli())
+	}
 	return events, skipped, err
 }
 
@@ -864,6 +874,9 @@ func followReleases(ctx context.Context, q *store.Q, a Actor, events []Event) ([
 	out, err := changeReleases(ctx, q, p, slices.Concat(done, open, slices.Collect(maps.Keys(again))), func() error {
 		if next != "" {
 			if err := join(next, done); err != nil {
+				return err
+			}
+			if err := markReleaseReadyDirty(ctx, q, p.ID, next, true, store.Now()); err != nil {
 				return err
 			}
 		}

@@ -1,5 +1,5 @@
 import { Link } from "@tanstack/react-router";
-import { FileText, SquareCheck } from "lucide-react";
+import { FileText, SquareCheck, Tag } from "lucide-react";
 import type { ActivityEntry, Person } from "@/api/types";
 import { innerRowClass, rowClass } from "@/components/layout";
 import { RelativeTime } from "@/components/relative-time";
@@ -22,7 +22,11 @@ export function EntryRow({
 }) {
   const { event } = entry;
   const className = cn(inner ? innerRowClass : rowClass, "py-2");
-  const Icon = event.page_id ? FileText : SquareCheck;
+  const isReleaseTag =
+    !event.page_id &&
+    !event.issue_id &&
+    (event.kind === "release.tagged" || event.kind.startsWith("release.tag_"));
+  const Icon = event.page_id ? FileText : isReleaseTag ? Tag : SquareCheck;
   const content = (
     <>
       <UserAvatar user={actor} size="sm" decorative />
@@ -47,6 +51,9 @@ export function EntryRow({
         {content}
       </Link>
     );
+  }
+  if (!event.issue_id) {
+    return <div className={className}>{content}</div>;
   }
   return (
     <button

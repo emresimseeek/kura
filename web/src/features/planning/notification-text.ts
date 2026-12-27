@@ -35,6 +35,12 @@ const byKind: Record<string, MessageKey> = {
   "question.closed": "planning.inbox.questionClosed",
   "issue.children_done": "planning.inbox.childrenDone",
   "issue.planned": "planning.inbox.createdMany",
+  "release.tag_announced": "planning.inbox.releaseTagAnnounced",
+  "release.tag_stopped": "planning.inbox.releaseTagStopped",
+  "release.tag_cancelled": "planning.inbox.releaseTagCancelled",
+  "release.tag_workflow_blocked": "planning.inbox.releaseTagWorkflowBlocked",
+  "release.tag_run_failed": "planning.inbox.releaseTagRunFailed",
+  "release.tag_refused": "planning.inbox.releaseTagRefused",
 };
 
 const gitTitles: Record<string, MessageKey> = {

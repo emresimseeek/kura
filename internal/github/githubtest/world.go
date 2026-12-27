@@ -406,12 +406,23 @@ type checkRun struct {
 
 type workflowRun struct {
 	id         int64
+	workflowID int64
 	suiteID    int64
 	name       string
+	event      string
+	headBranch string
 	headSHA    string
 	status     string
 	conclusion string
 	url        string
+}
+
+type tagObject struct {
+	sha     string
+	tag     string
+	message string
+	object  string
+	typ     string
 }
 
 type workflowJob struct {
@@ -457,22 +468,102 @@ type Repo struct {
 	rights   map[string]string
 	noIssues bool
 
-	checkSuites     []*checkSuite
-	checkRuns       []*checkRun
-	workflowRuns    []*workflowRun
-	workflowJobs    []*workflowJob
-	logRedirect     bool
-	noSquash        bool
-	noMergeCommit   bool
-	noRebase        bool
-	noDrafts        bool
-	mergeStatus     int
-	mergeMsg        string
-	deleteRefStatus int
-	deleteRefMsg    string
-	mergedMethod    map[int64]string
-	commitStatuses  map[string]string
-	pullFiles       map[int64][]github.PullFile
+	checkSuites       []*checkSuite
+	checkRuns         []*checkRun
+	workflowRuns      []*workflowRun
+	workflowJobs      []*workflowJob
+	logRedirect       bool
+	noSquash          bool
+	noMergeCommit     bool
+	noRebase          bool
+	noDrafts          bool
+	mergeStatus       int
+	mergeMsg          string
+	deleteRefStatus   int
+	deleteRefMsg      string
+	createTagStatus   int
+	createTagMsg      string
+	createRefStatus   int
+	createRefMsg      string
+	loseNextRefAnswer bool
+	tagCreateCount    int
+	refCreateCount    int
+	tagObjects        map[string]tagObject
+	mergedMethod      map[int64]string
+	commitStatuses    map[string]string
+	pullFiles         map[int64][]github.PullFile
+}
+
+// SetCreateTagFailure makes POST /git/tags return status and message (0 clears it).
+func (r *Repo) SetCreateTagFailure(status int, msg string) {
+	r.f.mu.Lock()
+	defer r.f.mu.Unlock()
+	r.createTagStatus = status
+	r.createTagMsg = msg
+}
+
+// SetCreateRefFailure makes POST /git/refs return status and message (0 clears it).
+func (r *Repo) SetCreateRefFailure(status int, msg string) {
+	r.f.mu.Lock()
+	defer r.f.mu.Unlock()
+	r.createRefStatus = status
+	r.createRefMsg = msg
+}
+
+// SetLoseNextRefAnswer makes the next POST /git/refs persist the ref and then drop the connection.
+func (r *Repo) SetLoseNextRefAnswer(on bool) {
+	r.f.mu.Lock()
+	defer r.f.mu.Unlock()
+	r.loseNextRefAnswer = on
+}
+
+// TagCreateCount returns how many tag objects were created via POST /git/tags.
+func (r *Repo) TagCreateCount() int {
+	r.f.mu.Lock()
+	defer r.f.mu.Unlock()
+	return r.tagCreateCount
+}
+
+// RefCreateCount returns how many refs were created via POST /git/refs.
+func (r *Repo) RefCreateCount() int {
+	r.f.mu.Lock()
+	defer r.f.mu.Unlock()
+	return r.refCreateCount
+}
+
+// TagObjectMessage returns the stored annotated tag message for name, if any.
+func (r *Repo) TagObjectMessage(name string) (string, bool) {
+	r.f.mu.Lock()
+	defer r.f.mu.Unlock()
+	for _, obj := range r.tagObjects {
+		if obj.tag == name {
+			return obj.message, true
+		}
+	}
+	return "", false
+}
+
+// AddTagWorkflowRun adds a workflow run triggered by tagName on headSHA.
+func (r *Repo) AddTagWorkflowRun(suiteID int64, tagName, headSHA, event, status, conclusion string) int64 {
+	r.f.mu.Lock()
+	defer r.f.mu.Unlock()
+	id := r.f.id()
+	if event == "" {
+		event = "push"
+	}
+	r.workflowRuns = append(r.workflowRuns, &workflowRun{
+		id: id, workflowID: 1, suiteID: suiteID, name: "Release", event: event, headBranch: tagName,
+		headSHA: headSHA, status: status, conclusion: conclusion,
+		url: fmt.Sprintf("%s/actions/runs/%d", github.RepoURL(r.name), id),
+	})
+	return id
+}
+
+// TagCommit returns the commit SHA that tag name currently resolves to.
+func (r *Repo) TagCommit(name string) string {
+	r.f.mu.Lock()
+	defer r.f.mu.Unlock()
+	return r.tags[name]
 }
 
 // SetPullFiles configures the files returned by GET /pulls/{number}/files.

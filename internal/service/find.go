@@ -1923,7 +1923,7 @@ type NotificationQuery struct {
 // notificationEvents tells the events behind each kind of notification, as
 // notify sorts them.
 var notificationEvents = map[string]string{
-	"assigned":              "e.field = 'assignee_id' OR e.kind IN ('agent.approval_needed', 'agent.quiet', 'agent.asked', 'agent.passed_question', 'agent.passed_plan', 'agent.job_failed', 'agent.ci_exhausted', 'agent.proposal_created', 'agent.brain_pending', 'issue.planned', 'issue.review_needed')",
+	"assigned":              "e.field = 'assignee_id' OR e.kind IN ('agent.approval_needed', 'agent.quiet', 'agent.asked', 'agent.passed_question', 'agent.passed_plan', 'agent.job_failed', 'agent.ci_exhausted', 'agent.proposal_created', 'agent.brain_pending', 'issue.planned', 'issue.review_needed', 'release.tag_announced', 'release.tag_stopped', 'release.tag_cancelled', 'release.tag_workflow_blocked', 'release.tag_run_failed', 'release.tag_refused')",
 	"mentioned":             "e.kind = 'mentioned'",
 	"commented":             "e.kind = 'comment.created'",
 	"status":                "e.field = 'status_id' OR e.kind IN ('issue.children_done', 'repository.moved')",
@@ -1939,6 +1939,7 @@ var notificationEvents = map[string]string{
 
 const (
 	standaloneQuestionEventKinds = `'agent.asked', 'agent.answered', 'agent.passed_question', 'agent.withdrew', 'question.answered', 'question.corrected', 'question.asked_back', 'question.noted', 'question.closed'`
+	releaseTagEventKinds         = `'release.tag_announced', 'release.tag_stopped', 'release.tag_cancelled', 'release.tag_workflow_blocked', 'release.tag_run_failed', 'release.tag_refused'`
 
 	notificationJoins = `FROM notifications n
 		JOIN events e ON e.id = n.event_id
@@ -1946,14 +1947,14 @@ const (
 		LEFT JOIN issues i ON i.id = e.issue_id
 		LEFT JOIN pages pg ON pg.id = e.page_id
 		LEFT JOIN spaces sp ON sp.id = pg.space_id
-		LEFT JOIN projects p ON p.id = CASE WHEN e.kind IN ('repository.moved', 'agent.proposal_created') OR (e.issue_id IS NULL AND e.page_id IS NULL AND e.kind IN (` + standaloneQuestionEventKinds + `)) THEN e.project_id ELSE COALESCE(i.project_id, sp.project_id) END
+		LEFT JOIN projects p ON p.id = CASE WHEN e.kind IN ('repository.moved', 'agent.proposal_created', ` + releaseTagEventKinds + `) OR (e.issue_id IS NULL AND e.page_id IS NULL AND e.kind IN (` + standaloneQuestionEventKinds + `)) THEN e.project_id ELSE COALESCE(i.project_id, sp.project_id) END
 		LEFT JOIN project_members pm ON pm.project_id = p.id AND pm.user_id = wm.user_id
 		LEFT JOIN users u ON u.id = e.actor_id
 		LEFT JOIN users o ON u.kind = 'agent' AND o.id = u.owner_id`
 
 	// notificationSubject names the issue or page, or the project when it is about that.
 	notificationSubject = `COALESCE(i.title, pg.title, p.name) AS title,
-		COALESCE(p.key || '-' || i.number, CASE WHEN e.kind IN ('repository.moved', 'agent.proposal_created') THEN p.key END, '') AS subject_key`
+		COALESCE(p.key || '-' || i.number, CASE WHEN e.kind IN ('repository.moved', 'agent.proposal_created', ` + releaseTagEventKinds + `) THEN p.key END, '') AS subject_key`
 
 	// subjectVisible is true for an issue or page that the receiver can read.
 	subjectVisible = "(i.id IS NOT NULL AND " + levelSQL + " > 0) OR (pg.id IS NOT NULL AND (" + pageVisible + ") AND (" + draftVisible + "))"
@@ -1969,7 +1970,7 @@ const (
 	)`
 
 	// notificationVisible is true for what the receiver can read.
-	notificationVisible = subjectVisible + " OR (e.kind IN ('repository.moved', 'agent.proposal_created') AND " + levelSQL + " > 0) OR (" + levelSQL + " > 0 AND " + standaloneQuestionMatch + ")"
+	notificationVisible = subjectVisible + " OR (e.kind IN ('repository.moved', 'agent.proposal_created', " + releaseTagEventKinds + ") AND " + levelSQL + " > 0) OR (" + levelSQL + " > 0 AND " + standaloneQuestionMatch + ")"
 )
 
 // sharedLevelSQL matches levelSQL when there is no project (such as a shared wiki page).

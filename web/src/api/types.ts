@@ -614,6 +614,10 @@ export interface Project {
   agents_plans: "people" | "above";
   /** Whether the team agent above looks after waiting and stuck work before a person. */
   agents_lead_watch: boolean;
+  /** Who brings out releases: person (default) or top_agent. */
+  agents_release: "person" | "top_agent";
+  /** Minutes to wait after announcing a release tag before creating it (0 to 1440, default 30). */
+  agents_release_minutes: number;
   /** User or agent that reviews work moved to review by an agent. */
   agents_reviewer_id: string | null;
   /** Max automated review rounds before waiting for a person (1 to 10). */
@@ -1706,6 +1710,50 @@ export interface Release {
   change_count: number;
   /** null when it is not at GitHub. */
   git: ReleaseGit | null;
+  /** Tag announcement or outcome when brought out through Kura. */
+  tag?: ReleaseTag;
+}
+
+export type ReleaseTagState =
+  | "announced"
+  | "tagging"
+  | "done"
+  | "stopped"
+  | "cancelled"
+  | "workflow_blocked"
+  | "refused";
+
+export interface ReleaseTag {
+  repo_id: string;
+  repo_name: string;
+  tag_name: string;
+  commit_sha: string;
+  default_branch: string;
+  state: ReleaseTagState;
+  requested_by: string | null;
+  requested_at: number;
+  tag_at: number;
+  ended_by: string | null;
+  ended_at: number | null;
+  end_reason?: string;
+  end_note?: string;
+  tagged_at: number | null;
+}
+
+export interface ReleaseNeed {
+  kind: "announced" | "workflow_blocked" | "tag_failed";
+  release_id: string;
+  release_name: string;
+  project_id: string;
+  repo_name?: string;
+  tag_name: string;
+  commit_sha: string;
+  tag_at?: number;
+  can_tag_now?: boolean;
+  run_url?: string;
+  failed_jobs?: string[];
+  detail?: string;
+  since: number;
 }
 
 /** What GitHub says about a release. */
@@ -2492,8 +2540,10 @@ export interface NeedsYou {
   questions?: NeedQuestion[];
   /** Projects with a box in which something waits. Not in the total. A stored answer may lack it. */
   github?: GitNeed[];
-  /** Runner, program, proposal, and brain items waiting for the caller. Not in the total. */
+  /** Runner, program, proposal, and brain items waiting for the caller. */
   agents?: AgentNeed[];
+  /** Release tag announcements, workflow blocks, and repeated tag-run failures. */
+  releases?: ReleaseNeed[];
 }
 
 export interface GitNeed {

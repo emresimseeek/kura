@@ -78,6 +78,21 @@ func registerPlanning(r *router) {
 	}) (service.Release, error) {
 		return r.s.ShipRelease(ctx, a, in.ID, in.Body.MoveOpenTo)
 	})
+	route(r, "POST", "/releases/{id}/tag", "Request a release tag through the GitHub App", func(ctx context.Context, a service.Actor, in *struct {
+		IDPath
+		Body service.ReleaseTagInput
+	}) (service.ReleaseTag, error) {
+		return r.s.RequestReleaseTag(ctx, a, in.ID, in.Body)
+	})
+	route(r, "POST", "/releases/{id}/tag/stop", "Stop an announced release tag", func(ctx context.Context, a service.Actor, in *struct {
+		IDPath
+		Body service.StopReleaseTagInput
+	}) (service.ReleaseTag, error) {
+		return r.s.StopReleaseTag(ctx, a, in.ID, in.Body)
+	})
+	route(r, "POST", "/releases/{id}/tag/now", "Create an announced release tag immediately", func(ctx context.Context, a service.Actor, in *IDPath) (service.ReleaseTag, error) {
+		return r.s.TagReleaseNow(ctx, a, in.ID)
+	})
 	route(r, "POST", "/releases/{id}/issues", "Change the issues of a release", func(ctx context.Context, a service.Actor, in *struct {
 		IDPath
 		Body service.ReleaseIssuesInput

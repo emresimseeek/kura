@@ -55,13 +55,15 @@ type transition struct {
 }
 
 type agentRules struct {
-	Merge        string  `json:"merge"`
-	Rights       string  `json:"rights"`
-	MergeNote    string  `json:"merge_note,omitempty"`
-	Reviewer     *string `json:"reviewer"`
-	ReviewRounds int64   `json:"review_rounds"`
-	CIAttempts   int64   `json:"ci_attempts"`
-	LeadWatch    bool    `json:"lead_watch"`
+	Merge          string  `json:"merge"`
+	Rights         string  `json:"rights"`
+	MergeNote      string  `json:"merge_note,omitempty"`
+	Reviewer       *string `json:"reviewer"`
+	ReviewRounds   int64   `json:"review_rounds"`
+	CIAttempts     int64   `json:"ci_attempts"`
+	LeadWatch      bool    `json:"lead_watch"`
+	Release        string  `json:"release"`
+	ReleaseMinutes int64   `json:"release_minutes"`
 }
 
 type projectDetail struct {
@@ -106,11 +108,13 @@ func rulesOf(text string) *rules {
 
 func (c *call) projectDetail(ctx context.Context, d service.ProjectDetail) (any, error) {
 	ar := &agentRules{
-		Merge:        d.AgentsMerge,
-		Rights:       d.AgentsRights,
-		ReviewRounds: d.AgentsReviewRounds,
-		CIAttempts:   d.AgentsCIAttempts,
-		LeadWatch:    d.AgentsLeadWatch,
+		Merge:          d.AgentsMerge,
+		Rights:         d.AgentsRights,
+		ReviewRounds:   d.AgentsReviewRounds,
+		CIAttempts:     d.AgentsCIAttempts,
+		LeadWatch:      d.AgentsLeadWatch,
+		Release:        d.AgentsRelease,
+		ReleaseMinutes: d.AgentsReleaseMinutes,
 	}
 	if d.AgentsMerge != "person" && d.AgentsRights != "full" {
 		ar.MergeNote = "full rights only"

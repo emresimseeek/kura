@@ -268,7 +268,10 @@ type CheckRun struct {
 // WorkflowRun is a GitHub Actions workflow run linked to a check suite.
 type WorkflowRun struct {
 	ID           int64  `json:"id"`
+	WorkflowID   int64  `json:"workflow_id"`
 	Name         string `json:"name"`
+	Event        string `json:"event"`
+	HeadBranch   string `json:"head_branch"`
 	CheckSuiteID int64  `json:"check_suite_id"`
 	HeadSHA      string `json:"head_sha"`
 	Status       string `json:"status"`

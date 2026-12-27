@@ -154,6 +154,26 @@ function RunnerProjectSettings({ project, locked }: { project: ProjectDetail; lo
                   )}
                 </div>
               )}
+              <div className="grid gap-3">
+                <ChoiceRow
+                  label={t("agents.project.release")}
+                  description={
+                    project.agents_release === "top_agent"
+                      ? t("agents.project.release.topAgentHint")
+                      : t("agents.project.release.personHint")
+                  }
+                  value={project.agents_release}
+                  disabled={locked || update.isPending}
+                  options={[
+                    { value: "person", label: t("agents.project.release.person") },
+                    { value: "top_agent", label: t("agents.project.release.top_agent") },
+                  ]}
+                  onChange={(agents_release) => update.mutate({ agents_release })}
+                />
+                {project.agents_release === "top_agent" && (
+                  <ReleaseMinutesForm project={project} locked={locked} />
+                )}
+              </div>
               {project.agents_rights !== "local" && (
                 <ChoiceRow
                   label={t("agents.project.follow")}
@@ -399,6 +419,51 @@ function BuildNetworkForm({ project, locked }: { project: ProjectDetail; locked:
         </Form>
       )}
     </div>
+  );
+}
+
+function ReleaseMinutesForm({ project, locked }: { project: ProjectDetail; locked: boolean }) {
+  const update = useUpdateProject(project.id);
+  const [typed, setTyped] = useState<string | null>(null);
+  const saved = project.agents_release_minutes ?? 30;
+  const value = typed ?? String(saved);
+  const dirty = typed !== null && Number(value) !== saved;
+  const save = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (locked || !dirty) return;
+    const next = Math.max(0, Math.min(1440, Math.round(Number(value) || 0)));
+    await update.mutateAsync({ agents_release_minutes: next });
+    setTyped((curr) => (curr === typed ? null : curr));
+  };
+  return (
+    <form onSubmit={(e) => void save(e)} className="grid gap-1">
+      <div className="flex flex-wrap items-start justify-between gap-4">
+        <div className="min-w-0">
+          <label htmlFor="project-agents-release-minutes" className="font-medium">
+            {t("agents.project.releaseMinutes")}
+          </label>
+          <p className="text-muted-foreground">{t("agents.project.releaseMinutesHint")}</p>
+        </div>
+        <div className="flex shrink-0 items-center gap-2">
+          {dirty && !locked && (
+            <Button type="submit" size="sm" pending={update.isPending}>
+              {t("settings.save")}
+            </Button>
+          )}
+          <Input
+            id="project-agents-release-minutes"
+            type="number"
+            min={0}
+            max={1440}
+            disabled={locked}
+            value={value}
+            onChange={(event) => setTyped(event.target.value)}
+            className="w-40 shrink-0 tabular-nums"
+          />
+        </div>
+      </div>
+      {update.error && <FormError error={update.error} />}
+    </form>
   );
 }
 

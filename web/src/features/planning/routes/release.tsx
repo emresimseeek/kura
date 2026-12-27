@@ -15,6 +15,7 @@ import { ReleaseHead } from "../release-head";
 import { ReleaseIssues } from "../release-issues";
 import { ReleaseNotes } from "../release-notes";
 import { releaseBody } from "../release-parts";
+import { ReleaseTagNotice } from "../release-tag-notice";
 import { ReleasePageSkeleton } from "../skeletons";
 
 export default function ReleaseRoute() {
@@ -98,6 +99,7 @@ function ReleasePage({ release, releases }: { release: Release; releases: Releas
               onShipped={() => focusNext(releaseHead)}
               onDeleted={leave}
             />
+            <ReleaseTagNotice release={release} />
             {/* Before it is out the issues are the question, afterwards what it brought. */}
             {!planned && notes}
             {planned && <ReleaseIssues release={release} releases={releases} writable={writable} />}

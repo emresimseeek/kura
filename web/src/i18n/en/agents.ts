@@ -658,6 +658,15 @@ export const agents = {
   "project.merge.topAgentHint": "Top agent may merge via merge_pull_request after the same checks.",
   "project.merge.note":
     "Only takes effect when Git rights is Full. Until then only a person merges pull requests.",
+  "project.release": "Who brings out releases",
+  "project.release.person": "A person",
+  "project.release.top_agent": "Top agent",
+  "project.release.personHint": "Only a person tags releases on GitHub.",
+  "project.release.topAgentHint":
+    "The top agent hears when a planned release is ready and may request a tag after all checks pass.",
+  "project.releaseMinutes": "Minutes before the tag",
+  "project.releaseMinutesHint":
+    "Time to stop an announced tag before Kura creates it on GitHub (0 to 1440).",
   "project.follow": "Keep pull requests up to date",
   "project.follow.never": "Never",
   "project.follow.needed": "When needed",

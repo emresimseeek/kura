@@ -321,8 +321,18 @@ func (s *Service) anyProject(ctx context.Context, q *store.Q, a Actor, projectID
 		Project
 		AccessLevel int    `db:"access_level"`
 		WsRole      string `db:"ws_role"`
+		LeadWatch   bool   `db:"agents_lead_watch"`
+		RelWho      string `db:"agents_release"`
+		RelMin      int64  `db:"agents_release_minutes"`
 	}
-	err := q.Get(ctx, &row, `SELECT p.*, `+levelSQL+` AS access_level, wm.role AS ws_role FROM projects p `+projectJoins+` WHERE p.id = ?`, a.UserID, projectID)
+	err := q.Get(ctx, &row, `SELECT p.*, `+levelSQL+` AS access_level, wm.role AS ws_role,
+			COALESCE(plw.enabled, TRUE) AS agents_lead_watch,
+			COALESCE(prs.who, 'person') AS agents_release,
+			COALESCE(prs.wait_minutes, 30) AS agents_release_minutes
+		FROM projects p `+projectJoins+`
+		LEFT JOIN project_lead_watch plw ON plw.project_id = p.id
+		LEFT JOIN project_release_settings prs ON prs.project_id = p.id
+		WHERE p.id = ?`, a.UserID, projectID)
 	if err != nil {
 		return projectAccess{}, orNotFound(err)
 	}
@@ -334,11 +344,8 @@ func (s *Service) anyProject(ctx context.Context, q *store.Q, a Actor, projectID
 	if err := a.permits(got, need); err != nil {
 		return projectAccess{}, err
 	}
-	leadWatch, err := projectLeadWatchEnabled(ctx, q, projectID)
-	if err != nil {
-		return projectAccess{}, err
-	}
-	row.AgentsLeadWatch = leadWatch
+	row.AgentsLeadWatch = row.LeadWatch
+	row.AgentsRelease, row.AgentsReleaseMinutes = row.RelWho, row.RelMin
 	return projectAccess{Project: row.Project, Level: got, WorkspaceRole: row.WsRole}, nil
 }
 

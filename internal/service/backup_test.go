@@ -177,6 +177,11 @@ func (e *env) fill() {
 		{"lead_waiting_wakes", "project_id, leader_agent_id, last_woken_at, job_id", []any{e.p.ID, bot.UserID, now, job}},
 		{"lead_waiting_named", "project_id, leader_agent_id, issue_id, named_at", []any{e.p.ID, bot.UserID, first.ID, now}},
 		{"lead_stuck_events", "id, project_id, issue_id, leader_agent_id, stuck_agent_id, cause, cause_key, cause_job_id, cause_kind, detail, woken_at, job_id, passed_on_at, escalated_at, resolved_at, created_at", []any{store.NewID(), e.p.ID, first.ID, bot.UserID, bot.UserID, "job_failed", "job:" + job, job, "failed", odd, now, job, nil, nil, nil, now}},
+		{"project_release_settings", "project_id, who, wait_minutes, updated_at", []any{e.p.ID, "top_agent", 15, now}},
+		{"release_ready_state", "release_id, project_id, dirty, is_ready, ready_seq, woken_seq, updated_at", []any{release.ID, e.p.ID, false, true, 1, 1, now}},
+		{"release_ready_wakes", "id, release_id, project_id, job_id, woken_at", []any{store.NewID(), release.ID, e.p.ID, job, now}},
+		{"release_tags", "release_id, project_id, repo_id, tag_name, commit_sha, default_branch, state, requested_by, requested_at, tag_at, claim_id, claimed_at, ended_by, ended_at, end_reason, end_note, tag_object_sha, tagged_at, lead_notice, lead_notice_at, ref_attempted, runs_checked_at, runs_settled, updated_at", []any{release.ID, e.p.ID, repo, "v1.0.0", "abc1234", "main", "announced", bot.UserID, now, now + 900_000, nil, nil, nil, nil, "", "", "", nil, "", nil, false, nil, false, now}},
+		{"release_tag_failures", "release_id, run_id, workflow_id, project_id, repo_id, tag_name, commit_sha, run_url, failed_jobs, woken_at, job_id, needs_you, created_at", []any{release.ID, 42, 1, e.p.ID, repo, "v1.0.0", "abc1234", "https://github.com/nova-works/rocket/actions/runs/42", `["publish"]`, now, job, false, now}},
 	} {
 		if x.table == "team_nodes" || x.table == "brain_pages" || e.count(`SELECT COUNT(*) FROM `+x.table) == 0 {
 			e.ok(e.DB.Q().Insert(ctx, x.table, x.columns, x.values...))

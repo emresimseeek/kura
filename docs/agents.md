@@ -276,7 +276,7 @@ and [Review and merge tools](#review-and-merge-tools).
   templates, time entries and files.
 - `update_project` changes the name, description, icon and `agents_lead_watch`, and `delete_label`
   removes a label from the whole workspace. Both need a key whose user manages the
-  project or workspace.
+  project or workspace. (`agents_release` and `agents_release_minutes` require a signed-in manager's browser session.)
 - `add_task_link` with `kind` `pull_request` shows the pull request on the issue
   and its card. Set its `state` with `update_task_link` when it is merged. In a project with a connected
   GitHub repository Kura follows the state by itself, see "Code from GitHub".
@@ -317,7 +317,7 @@ and [Review and merge tools](#review-and-merge-tools).
 - `get_task` always reports `handover_count` when there are handover notes. With `include` it adds the newest handover note (`handover`) or all of them newest first (`handovers`), the comments, the open tasks that
   block it, the start of the linked pages, and its pull requests and commits with their build results. The whole answer then stays within about 12
   KB, and `cut` says what was shortened and which tool reads the rest. Blockers, comments, pages, code, children, relations, links, files, custom fields and older handovers are shortened first; `description`, the newest `handover`, `question` and `plan` are shortened only if they do not fit even after everything else has been shortened. `claim_task` answers the same way.
-- `get_project` includes `agents`: `merge` (`person`, `auto`, `top_agent`), `rights` (`local`, `pull_request`, `full`), `merge_note` (`full rights only` when `merge` is not `person` and `rights` is not `full`), `reviewer` (name, or `null` when unset), `review_rounds`, `ci_attempts`, and `lead_watch`.
+- `get_project` includes `agents`: `merge` (`person`, `auto`, `top_agent`), `rights` (`local`, `pull_request`, `full`), `merge_note` (`full rights only` when `merge` is not `person` and `rights` is not `full`), `reviewer` (name, or `null` when unset), `review_rounds`, `ci_attempts`, `lead_watch`, `release` (`person` or `top_agent`), and `release_minutes` (`0..1440`, default `30`).
 - Lists of tasks over MCP (`list_tasks`, `children`, `relations`, `blockers`, `subtasks`) leave out `id` (use `key`), replace `parent_id` with `parent` (the parent's key), and leave out `assignee_id` when `assignee` uniquely matches that member in the workspace (when names collide or the member is missing, `assignee_id` stays; otherwise pass `assignee`, using `Name · Owner` for agents). Single-task responses (`get_task`, `claim_task`, `create_task`, `update_task`, etc.) still include `id` and `assignee_id` (and `get_task` keeps `parent: {id, key, title}`). `project_id`, `status`, and relation `id` stay. The REST API is unchanged.
 - `recurrence` of `create_task` and `update_task` repeats a task after it is
   done: `1d`, `2w`, `1m`, `1y`, or `1w:mon,thu` for days of the week.
@@ -565,6 +565,20 @@ about a line that cannot be read: people see an error in place of the list.
    task that is in no release. `move_open_to` moves what is not finished to
    another planned release. Without `notes` they are made from the finished tasks.
    Calling it again does no harm: a version that was released here stays as it is.
+4. When `agents.release` is `top_agent` (set by a signed-in manager in project settings), the top team agent brings out releases:
+   - **Ready message**: When a planned release has at least one task and all are done, the first eligible and ready top team agent gets a message pointing to `for_agents` of the project: prepare it like any other work (an issue and pull request for changelog and version numbers, reviewed and merged as the project sets them), then call `publish_release` with `tag: true`. It comes once per release and state, again only after an issue is added or reopened and finished anew, at most 3 times per 24 hours per release (when capped, it stays pending until the 24-hour window frees a slot).
+   - **Requesting the tag**: Call `publish_release` with `tag: true` (and `repo` when more than one repository is connected). Do not combine `tag: true` with `notes`, `release_date`, `add_tasks`, `add_done` or `move_open_to`; save the release with `save_release` first. Kura checks live against GitHub and refuses with the reason and next step when:
+     - `agents.release` is not `top_agent` (`forbidden`: a manager switches the setting or tags on GitHub);
+     - caller is not a project manager or the top team agent in an active running job whose owner manages the project (`forbidden`);
+     - the release is not planned, already announced/tagged, has no issues, has open issues, has open questions/plans on its issues, or has open Kura pull requests (`wrong_state` / `already_tagged`: finish, answer, merge, or move them first);
+     - the release name is not a plain version (`v1.4.0` or `1.4.0`, no pre-release/build metadata; `invalid`: rename with `save_release`);
+     - the version is not strictly higher than the highest version tag (`version_not_higher`: pick a higher version with `save_release`); leading `v` follows the highest existing version tag;
+     - the tag already exists (`tag_exists`: rename with `save_release`);
+     - no repository is connected (`not_connected`), multiple repositories are connected without `repo` (`ambiguous_repo`: pass `repo`), or `repo` is not connected (`invalid`);
+     - no GitHub App is connected or the installation is suspended (`git_no_access`);
+     - CI on the default branch head cannot be verified (`ci_unknown`: retry), has no checks (`ci_missing`), is still running (`ci_pending`: wait and call again), or is not green (`ci_not_green`: fix it first).
+   - **Announcement window**: Kura waits `agents.release_minutes` (default `30`, `0..1440`; `0` tags immediately). People with write access see it on the release page and in **Needs you** and can **Stop** (with an optional note sent to the lead). Project managers can press **Tag now**. A check that runs again on the commit, such as a scheduled workflow, only makes the tag wait, for up to 2 hours past its time. Stop, a new commit, red CI, a reopened issue, a renamed release, or turning the setting off ends the announcement and notifies the lead (or the requesting person in their inbox); lead notices retry for up to 24 hours while paused/in quiet hours, after which managers are notified.
+   - **Tagging and post-tag watch**: All checks re-run right before creating an annotated tag via the GitHub App (message = release name, no custom `tagger`). When an earlier attempt may already have created the tag, Kura looks for the tag first. If GitHub is unreachable before any ref attempt, the row returns to `announced` so **Stop** works; after 2 hours past the scheduled time it stops with `github_unreachable` and notifies lead and managers. If GitHub refuses because the commit changes workflow files, the tag becomes `workflow_blocked` (a person must tag it). Afterwards Kura watches tag-started `push`/`release` workflow runs (every 2 minutes in the first hour, then every 30 minutes; settled once all runs complete and each workflow's newest run is green, after 24 hours without any run, or after 14 days). Failures are compared within the same `workflow_id`; the lead hears once per failed run up to 3 times per release before failures show in **Needs you** (cleared when that workflow goes green, a newer version tag is created, the release is archived, or after 14 days).
 
 **Code from GitHub**
 

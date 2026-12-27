@@ -48,6 +48,7 @@ func (s *Service) settingsOf(ctx context.Context, q *store.Q, a Actor, from stri
 	p.BuildMinutes, p.BuildSetup = src.BuildMinutes, src.BuildSetup
 	p.BuildNetList, p.BuildNetHostsRaw = src.BuildNetList, src.BuildNetHostsRaw
 	p.AgentsMonthTokens, p.AgentsReviewRounds, p.AgentsLeadWatch = src.AgentsMonthTokens, src.AgentsReviewRounds, src.AgentsLeadWatch
+	p.AgentsRelease, p.AgentsReleaseMinutes = src.AgentsRelease, src.AgentsReleaseMinutes
 	p.ParentDone, p.ArchiveAfterDays, p.SprintsAuto = src.ParentDone, src.ArchiveAfterDays, src.SprintsAuto
 	p.Standards, p.Dates = src.Standards, src.Dates
 	if p.Dates == "on" {

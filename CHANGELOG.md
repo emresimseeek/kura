@@ -11,6 +11,11 @@ number rises with every release, also for new features, and after 9 the middle o
 
 - A link to Kura that you share in WhatsApp, Slack or another chat shows a card with the logo and what the address says itself, such as the key of the
   issue. Titles never stand there, because whoever draws the card is not signed in.
+- The lead of a team can bring out a planned release when a manager turns **Who brings out releases** on under **Project settings → For agents** (off by
+  default, with a waiting window of 30 minutes). Once all issues of the release are done, one top agent hears of it, prepares the release like any other
+  work, and requests the tag with `publish_release` (`tag: true`). During the waiting window, the release page and **Needs you** show the tag and
+  commit with **Stop** (with write access, with an optional note to the lead) and **Tag now** (managers only). Kura re-checks everything before creating
+  the annotated tag through the GitHub App and watches the tag's workflow runs afterwards.
 
 ### Changed
 
