@@ -168,6 +168,8 @@ type runningJob struct {
 	commitSubjectRetries int
 	lastCommitSubject    string
 	waitForLeak          bool
+	branchGone           bool
+	mergedBranch         bool
 	deferredDefaultOID   string
 	deferredBranch       string
 	pendingSyncNeeded    bool
@@ -1526,6 +1528,17 @@ func (j *runningJob) fillEndCodeStats(req *EndRequest) {
 		n := int64(max(0, j.runner.repo.CountUnpushedCommitsFor(ctx, j.job.Repo.Name, j.job.Issue.ID, j.job.Issue.Key, j.job.Repo.Branch, j.job.Repo.DefaultBranch, baseOID, remoteOID, j.job.Issue.FormerKeys)))
 		if n > 0 {
 			req.UnpushedCommits = &n
+			j.stateMu.Lock()
+			branchGone := j.branchGone
+			mergedBranch := j.mergedBranch
+			j.stateMu.Unlock()
+			if files, more, diffErr := j.runner.repo.DiffAgainstDefaultFor(ctx, j.job.Repo.Name, j.job.Issue.ID, j.job.Issue.Key, j.job.Repo.Branch, j.job.Repo.DefaultBranch, baseOID, remoteOID, j.job.Issue.FormerKeys); diffErr == nil && len(files) > 0 {
+				req.UnpushedFiles = files
+				req.UnpushedFilesMore = more
+				if branchGone || mergedBranch {
+					req.UnpushedAfterMerge = true
+				}
+			}
 		}
 	}
 }
@@ -2096,6 +2109,9 @@ func (j *runningJob) integrateAndRetryPush() error {
 		return err
 	}
 	if !exists {
+		j.stateMu.Lock()
+		j.branchGone = true
+		j.stateMu.Unlock()
 		return fmt.Errorf("%w: remote branch was removed", repo.ErrRemoteMoved)
 	}
 	if err := j.integrateTarget(remoteOID, j.job.Repo.Branch, true); err != nil {
@@ -2107,9 +2123,42 @@ func (j *runningJob) integrateAndRetryPush() error {
 	return j.pushAndPR(true)
 }
 
+func (j *runningJob) fetchDefaultAfterMerge() {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	resp, err := j.runner.client.GitToken(ctx, j.job.ID, GitTokenRequest{
+		Attempt: j.job.Attempt,
+		For:     "read",
+	})
+	if err != nil {
+		return
+	}
+	if err := repo.ValidateToken(resp.Token); err != nil {
+		return
+	}
+	j.redactor.Add(resp.Token)
+	_, _, _ = j.runner.repo.FetchRemoteBranchFor(
+		ctx,
+		j.job.Repo.Name,
+		j.job.Repo.CloneURL,
+		j.job.Repo.DefaultBranch,
+		j.job.Repo.Branch,
+		j.job.Issue.ID,
+		j.job.Issue.Key,
+		j.job.Issue.FormerKeys,
+		resp.Token,
+	)
+}
+
 func (j *runningJob) pushAndPR(isFinal bool) error {
 	if j.job.Repo == nil || j.job.Project.Rights == RightsLocal || j.isReadOnly() {
 		return nil
+	}
+	j.stateMu.Lock()
+	alreadyMerged := j.mergedBranch
+	j.stateMu.Unlock()
+	if alreadyMerged {
+		return ErrBranchMerged
 	}
 	headOID, err := j.runner.repo.BranchHeadFor(j.ctx, j.job.Repo.Name, j.job.Issue.ID, j.job.Issue.Key, j.job.Repo.Branch, j.job.Repo.DefaultBranch, j.job.Issue.FormerKeys)
 	if err != nil {
@@ -2142,6 +2191,13 @@ func (j *runningJob) pushAndPR(isFinal bool) error {
 
 	pushTok, err := j.getGitTokenWithRetry("push")
 	if err != nil {
+		if errors.Is(err, ErrBranchMerged) {
+			j.stateMu.Lock()
+			j.mergedBranch = true
+			j.stateMu.Unlock()
+			j.fetchDefaultAfterMerge()
+			j.recordStep(StepStatus, "Push skipped (pull request merged)", "The pull request for "+j.job.Repo.Branch+" was already merged; local commits were kept.", j.runner.now(), 0)
+		}
 		return err
 	}
 	j.redactor.Add(pushTok)

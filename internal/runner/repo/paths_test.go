@@ -2,6 +2,7 @@ package repo
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -180,5 +181,147 @@ func TestDiffStatsCases(t *testing.T) {
 	}
 	if whole.FilesChanged != 2 || whole.LinesAdded != 4 || whole.LinesRemoved != 0 {
 		t.Fatalf("expected whole branch (2 files, +4, -0), got %+v", whole)
+	}
+}
+
+func TestDiffAgainstDefaultFor(t *testing.T) {
+	t.Parallel()
+	const tok = "ghs_postmerge_tok"
+	const issueID = "01a2b006-36ac-711d-8c5b-5f2babf1f253"
+	const branch = "kura/5f2babf1f253"
+	ctx := context.Background()
+	srv := newGitHTTPServer(t, tok)
+	bare, _ := srv.createRepo(t, "acme/postmerge", "main")
+	m := newTestManager(t)
+
+	seed := t.TempDir()
+	runPlainGit(t, "", "clone", "--branch", "main", bare, seed)
+	runPlainGit(t, seed, "config", "user.name", "Author")
+	runPlainGit(t, seed, "config", "user.email", "author@example.test")
+	writeFile := func(name, content string) {
+		t.Helper()
+		full := filepath.Join(seed, name)
+		if err := os.MkdirAll(filepath.Dir(full), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeFile("first.go", "package p\nvar first = 0\n")
+	writeFile("other.go", "package p\nvar other = 0\n")
+	runPlainGit(t, seed, "add", "-A")
+	runPlainGit(t, seed, "commit", "-m", "seed")
+	runPlainGit(t, seed, "push", bare, "HEAD:refs/heads/main")
+	mainBase := strings.TrimSpace(runPlainGit(t, seed, "rev-parse", "HEAD"))
+
+	// Create branch commit C1 and push it.
+	runPlainGit(t, seed, "checkout", "-b", branch)
+	writeFile("first.go", "package p\nvar first = 1\n")
+	runPlainGit(t, seed, "add", "first.go")
+	runPlainGit(t, seed, "commit", "-m", "first change")
+	runPlainGit(t, seed, "push", bare, "HEAD:refs/heads/"+branch)
+	c1 := strings.TrimSpace(runPlainGit(t, seed, "rev-parse", "HEAD"))
+
+	// Prepare runner worktree on C1.
+	prep, err := m.Prepare(ctx, PrepareRequest{
+		RepoName: "acme/postmerge", CloneURL: srv.url("acme/postmerge"), DefaultBranch: "main",
+		Branch: branch, IssueID: issueID, IssueKey: "KUR-291", ReadToken: tok,
+	})
+	if err != nil {
+		t.Fatalf("Prepare failed: %v", err)
+	}
+
+	// Squash-merge C1 into main as a new commit ID, then advance main on other.go and first.go.
+	runPlainGit(t, seed, "checkout", "main")
+	writeFile("first.go", "package p\nvar first = 1\n")
+	runPlainGit(t, seed, "add", "first.go")
+	runPlainGit(t, seed, "commit", "-m", "squash first change")
+	writeFile("other.go", "package p\nvar other = 9\n")
+	runPlainGit(t, seed, "add", "other.go")
+	runPlainGit(t, seed, "commit", "-m", "unrelated main move")
+	runPlainGit(t, seed, "push", bare, "HEAD:refs/heads/main")
+	if _, _, err := m.FetchRemoteBranchFor(ctx, "acme/postmerge", srv.url("acme/postmerge"), "main", branch, issueID, "KUR-291", nil, tok); err != nil {
+		t.Fatalf("FetchRemoteBranchFor failed: %v", err)
+	}
+
+	// 1. C1 squash-merged with unrelated main move -> no diff.
+	if files, more, err := m.DiffAgainstDefaultFor(ctx, "acme/postmerge", issueID, "KUR-291", branch, "main", prep.BaseOID, c1, nil); err != nil || len(files) != 0 || more != 0 {
+		t.Fatalf("expected no diff after squash merge, got files=%v more=%d err=%v", files, more, err)
+	}
+
+	// Commit helper inside the runner worktree.
+	commitLocal := func(rel, content, msg string) {
+		t.Helper()
+		full := filepath.Join(prep.WorktreeDir, rel)
+		if err := os.WriteFile(full, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := m.CommitTurn(ctx, CommitRequest{
+			RepoName: "acme/postmerge", DefaultBranch: "main", Branch: branch,
+			IssueID: issueID, IssueKey: "KUR-291", WorktreeKey: prep.WorktreeKey,
+			Message: msg, AuthorName: "Bot", AuthorEmail: "bot@example.test",
+		}); err != nil {
+			t.Fatalf("CommitTurn failed: %v", err)
+		}
+	}
+
+	// 2. Local commit C2 makes the exact same fix that already landed on main -> no diff.
+	writeFile("same.go", "package p\nvar same = 1\n")
+	runPlainGit(t, seed, "add", "same.go")
+	runPlainGit(t, seed, "commit", "-m", "land same fix")
+	runPlainGit(t, seed, "push", bare, "HEAD:refs/heads/main")
+	// Also advance first.go on main differently from C1 to verify unpushedSet excludes C1's file.
+	writeFile("first.go", "package p\nvar first = 2\n")
+	runPlainGit(t, seed, "add", "first.go")
+	runPlainGit(t, seed, "commit", "-m", "follow-up on first.go")
+	runPlainGit(t, seed, "push", bare, "HEAD:refs/heads/main")
+	if _, _, err := m.FetchRemoteBranchFor(ctx, "acme/postmerge", srv.url("acme/postmerge"), "main", branch, issueID, "KUR-291", nil, tok); err != nil {
+		t.Fatalf("FetchRemoteBranchFor failed: %v", err)
+	}
+	commitLocal("same.go", "package p\nvar same = 1\n", "same fix locally")
+	if files, more, err := m.DiffAgainstDefaultFor(ctx, "acme/postmerge", issueID, "KUR-291", branch, "main", mainBase, c1, nil); err != nil || len(files) != 0 || more != 0 {
+		t.Fatalf("expected no diff when identical fix is on main, got files=%v more=%d err=%v", files, more, err)
+	}
+
+	// 3. Reverted back to remoteOID -> no diff.
+	if err := os.Remove(filepath.Join(prep.WorktreeDir, "same.go")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.CommitTurn(ctx, CommitRequest{
+		RepoName: "acme/postmerge", DefaultBranch: "main", Branch: branch,
+		IssueID: issueID, IssueKey: "KUR-291", WorktreeKey: prep.WorktreeKey,
+		Message: "revert local same.go", AuthorName: "Bot", AuthorEmail: "bot@example.test",
+	}); err != nil {
+		t.Fatalf("CommitTurn revert failed: %v", err)
+	}
+	if files, more, err := m.DiffAgainstDefaultFor(ctx, "acme/postmerge", issueID, "KUR-291", branch, "main", mainBase, c1, nil); err != nil || len(files) != 0 || more != 0 {
+		t.Fatalf("expected no diff when reverted to remoteOID, got files=%v more=%d err=%v", files, more, err)
+	}
+
+	// 4. Local commit changes extra.go while main diverged on first.go and other.go -> only extra.go.
+	commitLocal("extra.go", "package p\nvar extra = 1\n", "add extra")
+	files, more, err := m.DiffAgainstDefaultFor(ctx, "acme/postmerge", issueID, "KUR-291", branch, "main", mainBase, c1, nil)
+	if err != nil || more != 0 || !slices.Equal(files, []string{"extra.go"}) {
+		t.Fatalf("expected [extra.go] more=0, got files=%v more=%d err=%v", files, more, err)
+	}
+
+	// 5. More than 10 changed files -> capped at 10 with omitted count.
+	for i := 1; i <= 11; i++ {
+		name := filepath.Join(prep.WorktreeDir, fmt.Sprintf("f%02d.go", i))
+		if err := os.WriteFile(name, []byte("package p\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := m.CommitTurn(ctx, CommitRequest{
+		RepoName: "acme/postmerge", DefaultBranch: "main", Branch: branch,
+		IssueID: issueID, IssueKey: "KUR-291", WorktreeKey: prep.WorktreeKey,
+		Message: "many files", AuthorName: "Bot", AuthorEmail: "bot@example.test",
+	}); err != nil {
+		t.Fatalf("CommitTurn many files failed: %v", err)
+	}
+	files, more, err = m.DiffAgainstDefaultFor(ctx, "acme/postmerge", issueID, "KUR-291", branch, "main", mainBase, c1, nil)
+	if err != nil || len(files) != MaxUnpushedFiles || more != 2 {
+		t.Fatalf("expected 10 files and more=2, got len=%d more=%d files=%v err=%v", len(files), more, files, err)
 	}
 }

@@ -902,21 +902,24 @@ type RunnerStepsInput struct {
 }
 
 type RunnerEndInput struct {
-	Attempt         int64           `json:"attempt"`
-	Outcome         string          `json:"outcome" enum:"done,failed,signed_out,limit,time,stopped,waiting"`
-	Detail          string          `json:"detail,omitempty"`
-	WaitCause       string          `json:"wait_cause,omitempty"`
-	Until           *int64          `json:"until,omitempty"`
-	LastMessages    string          `json:"last_messages,omitempty"`
-	Usage           []UsageLine     `json:"usage,omitempty"`
-	SessionFull     bool            `json:"session_full,omitempty"`
-	BrainTurn       *BrainTurnUsage `json:"brain_turn,omitempty"`
-	CommitsCount    *int64          `json:"commits_count,omitempty"`
-	FilesChanged    *int64          `json:"files_changed,omitempty"`
-	LinesAdded      *int64          `json:"lines_added,omitempty"`
-	LinesRemoved    *int64          `json:"lines_removed,omitempty"`
-	UnpushedCommits *int64          `json:"unpushed_commits,omitempty"`
-	HeadSHA         string          `json:"head_sha,omitempty"`
+	Attempt            int64           `json:"attempt"`
+	Outcome            string          `json:"outcome" enum:"done,failed,signed_out,limit,time,stopped,waiting"`
+	Detail             string          `json:"detail,omitempty"`
+	WaitCause          string          `json:"wait_cause,omitempty"`
+	Until              *int64          `json:"until,omitempty"`
+	LastMessages       string          `json:"last_messages,omitempty"`
+	Usage              []UsageLine     `json:"usage,omitempty"`
+	SessionFull        bool            `json:"session_full,omitempty"`
+	BrainTurn          *BrainTurnUsage `json:"brain_turn,omitempty"`
+	CommitsCount       *int64          `json:"commits_count,omitempty"`
+	FilesChanged       *int64          `json:"files_changed,omitempty"`
+	LinesAdded         *int64          `json:"lines_added,omitempty"`
+	LinesRemoved       *int64          `json:"lines_removed,omitempty"`
+	UnpushedCommits    *int64          `json:"unpushed_commits,omitempty"`
+	UnpushedAfterMerge bool            `json:"unpushed_after_merge,omitempty"`
+	UnpushedFiles      []string        `json:"unpushed_files,omitempty"`
+	UnpushedFilesMore  int             `json:"unpushed_files_more,omitempty"`
+	HeadSHA            string          `json:"head_sha,omitempty"`
 }
 
 // Errors
@@ -4602,6 +4605,10 @@ func (s *Service) RunnerEnd(ctx context.Context, ra RunnerActor, jobID string, i
 	if err := validateJobCodeStats(in.CommitsCount, in.FilesChanged, in.LinesAdded, in.LinesRemoved, in.UnpushedCommits); err != nil {
 		return err
 	}
+	unpushedFiles, unpushedMore, err := cleanUnpushedFiles(in.UnpushedFiles, in.UnpushedFilesMore)
+	if err != nil {
+		return err
+	}
 	headSHA := strings.ToLower(strings.TrimSpace(in.HeadSHA))
 	if headSHA != "" && !github.CommitID.MatchString(headSHA) {
 		return invalid("head_sha must be a commit SHA")
@@ -4624,7 +4631,9 @@ func (s *Service) RunnerEnd(ctx context.Context, ra RunnerActor, jobID string, i
 		stopped         bool
 		closedWaiterIDs []string
 		endedAt         int64
+		postMergeJob    *AgentJob
 	)
+	hasPostMergeReport := in.UnpushedCommits != nil && *in.UnpushedCommits > 0 && len(unpushedFiles) > 0
 	err = s.DB.Tx(ctx, func(q *store.Q) error {
 		j, err := s.lockRunnerJob(ctx, q, ra, jobID, &in.Attempt, true)
 		if err != nil {
@@ -4672,6 +4681,10 @@ func (s *Service) RunnerEnd(ctx context.Context, ra RunnerActor, jobID string, i
 			if err := releaseOnEnd(); err != nil {
 				return err
 			}
+			if hasPostMergeReport {
+				jCopy := j
+				postMergeJob = &jCopy
+			}
 			stopped = true
 			return nil
 		}
@@ -4680,6 +4693,10 @@ func (s *Service) RunnerEnd(ctx context.Context, ra RunnerActor, jobID string, i
 			(j.State == jobWaiting && in.Outcome == "waiting") ||
 			(j.State == jobQueued && j.HandedAt == nil && in.Outcome == "signed_out" && (j.WaitCause == waitCauseSignedOut || j.FallbackReason == "signed_out")) ||
 			(j.State == jobQueued && j.HandedAt == nil && in.Outcome == "limit" && (j.WaitCause == waitCauseLimit || j.FallbackReason == "limit")) {
+			if hasPostMergeReport {
+				jCopy := j
+				postMergeJob = &jCopy
+			}
 			if err := releaseOnEnd(); err != nil {
 				return err
 			}
@@ -4742,6 +4759,10 @@ func (s *Service) RunnerEnd(ctx context.Context, ra RunnerActor, jobID string, i
 				return err
 			}
 		}
+		if hasPostMergeReport {
+			jCopy := j
+			postMergeJob = &jCopy
+		}
 		switch in.Outcome {
 		case "done":
 			if detail == "" {
@@ -4802,8 +4823,16 @@ func (s *Service) RunnerEnd(ctx context.Context, ra RunnerActor, jobID string, i
 				}
 			}
 			if j.IssueID != nil {
-				if err := s.notifyFailedJob(ctx, q, j, in.Outcome, detail); err != nil {
-					return err
+				skipFailedNotify := false
+				if hasPostMergeReport && in.UnpushedAfterMerge {
+					if _, closed, bErr := branchPRState(ctx, q, deref(j.RepoID), *j.IssueID, j.Branch); bErr == nil && !closed {
+						skipFailedNotify = true
+					}
+				}
+				if !skipFailedNotify {
+					if err := s.notifyFailedJob(ctx, q, j, in.Outcome, detail); err != nil {
+						return err
+					}
 				}
 			}
 		case "time":
@@ -4829,8 +4858,16 @@ func (s *Service) RunnerEnd(ctx context.Context, ra RunnerActor, jobID string, i
 				}
 			}
 			if j.IssueID != nil {
-				if err := s.notifyFailedJob(ctx, q, j, in.Outcome, detail); err != nil {
-					return err
+				skipFailedNotify := false
+				if hasPostMergeReport && in.UnpushedAfterMerge {
+					if _, closed, bErr := branchPRState(ctx, q, deref(j.RepoID), *j.IssueID, j.Branch); bErr == nil && !closed {
+						skipFailedNotify = true
+					}
+				}
+				if !skipFailedNotify {
+					if err := s.notifyFailedJob(ctx, q, j, in.Outcome, detail); err != nil {
+						return err
+					}
 				}
 			}
 		case "stopped":
@@ -4895,6 +4932,11 @@ func (s *Service) RunnerEnd(ctx context.Context, ra RunnerActor, jobID string, i
 	})
 	if err != nil {
 		return err
+	}
+	if postMergeJob != nil {
+		if pmErr := s.notifyUnpushedAfterMerge(ctx, *postMergeJob, *in.UnpushedCommits, unpushedFiles, unpushedMore, in.UnpushedAfterMerge); pmErr != nil {
+			s.Log.Warn("failed to notify unpushed commits after merge", "job", jobID, "err", pmErr)
+		}
 	}
 	if len(closedWaiterIDs) > 0 {
 		if dErr := s.deliverTalkNoAnswers(ctx, closedWaiterIDs, endedAt); dErr != nil {

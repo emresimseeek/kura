@@ -130,19 +130,20 @@ type fakeServer struct {
 	sessions    []SessionRequest
 	acks        []InputsAckRequest
 	ends        []EndRequest
-	gitReqs     []GitTokenRequest
-	prs         []PullRequestRequest
-	stepsStatus int
-	stepsCode   string
-	endStatus   int
-	failOutage  atomic.Bool
-	gitToken    string
-	endCh       chan EndRequest
-	stepCh      chan StepsRequest
-	step409Ch   chan struct{}
-	prCh        chan PullRequestRequest
-	ackCh       chan InputsAckRequest
-	pollCh      chan PollRequest
+	gitReqs       []GitTokenRequest
+	prs           []PullRequestRequest
+	stepsStatus   int
+	stepsCode     string
+	endStatus     int
+	gitPushMerged bool
+	failOutage    atomic.Bool
+	gitToken      string
+	endCh         chan EndRequest
+	stepCh        chan StepsRequest
+	step409Ch     chan struct{}
+	prCh          chan PullRequestRequest
+	ackCh         chan InputsAckRequest
+	pollCh        chan PollRequest
 }
 
 // atEnd answers the last poll of a runner at once, for which it waits up to three seconds.
@@ -295,7 +296,12 @@ func (fs *fakeServer) serve(w http.ResponseWriter, r *http.Request) {
 		fs.mu.Lock()
 		fs.gitReqs = append(fs.gitReqs, req)
 		tok := fs.gitToken
+		merged := fs.gitPushMerged
 		fs.mu.Unlock()
+		if merged && req.For == "push" {
+			fs.writeProblem(w, http.StatusConflict, "branch_merged", "The pull request for this branch was already merged; nothing was pushed")
+			return
+		}
 		_ = json.NewEncoder(w).Encode(GitTokenResponse{Token: tok, ExpiresAt: time.Now().Add(time.Hour).UnixMilli()})
 	case strings.HasSuffix(r.URL.Path, "/pull-request"):
 		var req PullRequestRequest

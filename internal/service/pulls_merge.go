@@ -465,6 +465,25 @@ func (s *Service) checkPullMergeConditions(ctx context.Context, q *store.Q, p Pr
 	if openQ {
 		return false, "The issue has an open question or plan", false, nil
 	}
+	var authorBusy bool
+	if err := q.Get(ctx, &authorBusy, `SELECT EXISTS (
+		SELECT 1 FROM agent_jobs j
+		WHERE j.issue_id = ? AND j.talk_id IS NULL AND j.reason <> ?
+			AND (j.state = 'running' OR (j.state = 'queued' AND j.handed_at IS NOT NULL))
+			AND (
+				j.pr_number = ?
+				OR (j.branch <> '' AND j.branch = ?)
+				OR EXISTS (
+					SELECT 1 FROM agent_job_pushes ajp
+					WHERE ajp.issue_id = j.issue_id AND ajp.repo_id = ? AND ajp.pr_number = ? AND ajp.agent_id = j.agent_id
+				)
+			)
+	)`, is.ID, jobReasonReview, pr.Number, pr.Branch, repoID, pr.Number); err != nil {
+		return false, "", false, err
+	}
+	if authorBusy {
+		return false, "An author job is currently working on this pull request", false, nil
+	}
 	var latestRev struct {
 		Verdict string `db:"verdict"`
 		HeadSHA string `db:"head_sha"`

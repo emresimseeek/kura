@@ -3,6 +3,7 @@ package repo
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"path"
 	"slices"
 	"sort"
@@ -18,7 +19,10 @@ type DiffStats struct {
 	LinesRemoved int64
 }
 
-const MaxReportedPaths = 500
+const (
+	MaxReportedPaths = 500
+	MaxUnpushedFiles = 10
+)
 
 var ignoredLockFiles = map[string]bool{
 	"go.sum":            true,
@@ -213,6 +217,125 @@ func (m *Manager) ChangedPathsFor(ctx context.Context, repoName, issueID, issueK
 		out = out[:MaxReportedPaths]
 	}
 	return out, nil
+}
+
+// DiffAgainstDefaultFor returns up to MaxUnpushedFiles sorted paths (plus the count
+// omitted) where unpushed work on refs/heads/<branch> changes file content compared to
+// refs/remotes/origin/<defaultBranch>. It uses git merge-tree --write-tree (Git 2.38+)
+// so squash or rebase merges and unrelated commits on the default branch do not report
+// false differences.
+func (m *Manager) DiffAgainstDefaultFor(ctx context.Context, repoName, issueID, issueKey, branch, defaultBranch, baseOID, remoteOID string, formerKeys []string) ([]string, int, error) {
+	if err := ValidateJobBranchFor(branch, issueID, issueKey, defaultBranch, formerKeys); err != nil {
+		return nil, 0, err
+	}
+	repoPath, err := m.repoPath(repoName)
+	if err != nil {
+		return nil, 0, err
+	}
+	unlock := m.lockRepo(repoName)
+	defer unlock()
+	if err := m.checkNoSymlinkChain(m.ReposDir, repoPath); err != nil {
+		return nil, 0, err
+	}
+	if err := m.sanitizeBareRepo(repoPath); err != nil {
+		return nil, 0, err
+	}
+	headOID, headOK, err := m.revParseCommit(ctx, repoPath, "refs/heads/"+branch)
+	if err != nil || !headOK {
+		return nil, 0, err
+	}
+	defOID, defOK, err := m.revParseCommit(ctx, repoPath, "refs/remotes/origin/"+defaultBranch)
+	if err != nil || !defOK {
+		return nil, 0, err
+	}
+
+	var unpushedBase string
+	for _, cand := range []string{remoteOID, baseOID} {
+		if !isHexOID(cand) {
+			continue
+		}
+		if cand == headOID {
+			return nil, 0, nil
+		}
+		if anc, aErr := m.isAncestor(ctx, repoPath, cand, headOID); aErr == nil && anc {
+			unpushedBase = cand
+			break
+		}
+	}
+	var unpushedSet map[string]bool
+	if unpushedBase != "" {
+		raw, _, _, dErr := m.gitRunBytes(ctx, gitOpts{gitDir: repoPath, emptyHome: m.emptyHome},
+			"diff", "--name-only", "--no-renames", "-z", unpushedBase, headOID)
+		if dErr != nil {
+			return nil, 0, dErr
+		}
+		unpushedSet = map[string]bool{}
+		for _, tok := range bytes.Split(raw, []byte{0}) {
+			if len(tok) > 0 {
+				unpushedSet[string(tok)] = true
+			}
+		}
+		if len(unpushedSet) == 0 {
+			return nil, 0, nil
+		}
+	}
+
+	if anc, aErr := m.isAncestor(ctx, repoPath, headOID, defOID); aErr == nil && anc {
+		return nil, 0, nil
+	}
+
+	raw, errStr, code, err := m.gitRunBytes(ctx, gitOpts{gitDir: repoPath, emptyHome: m.emptyHome},
+		"merge-tree", "--write-tree", "--name-only", "-z", "--", defOID, headOID)
+	if code != 0 && code != 1 {
+		return nil, 0, fmt.Errorf("git merge-tree: %w: %s", err, strings.TrimSpace(errStr))
+	}
+	mergedTreeOID, conflictFiles, _ := parseMergeTreeOutput(raw)
+	if !isHexOID(mergedTreeOID) {
+		return nil, 0, fmt.Errorf("unexpected merge-tree result")
+	}
+	defTreeOID, err := m.revParseTree(ctx, repoPath, defOID)
+	if err != nil {
+		return nil, 0, err
+	}
+
+	changed := map[string]bool{}
+	for _, f := range conflictFiles {
+		changed[f] = true
+	}
+	if mergedTreeOID != defTreeOID {
+		diffRaw, _, _, dErr := m.gitRunBytes(ctx, gitOpts{gitDir: repoPath, emptyHome: m.emptyHome},
+			"diff-tree", "-r", "--name-only", "--no-renames", "-z", defTreeOID, mergedTreeOID)
+		if dErr != nil {
+			return nil, 0, dErr
+		}
+		for _, tok := range bytes.Split(diffRaw, []byte{0}) {
+			if len(tok) > 0 {
+				changed[string(tok)] = true
+			}
+		}
+	}
+
+	seen := map[string]bool{}
+	var out []string
+	for f := range changed {
+		if unpushedSet != nil && !unpushedSet[f] {
+			continue
+		}
+		clean := cleanChangedPath(f)
+		if clean == "" || seen[clean] {
+			continue
+		}
+		seen[clean] = true
+		out = append(out, clean)
+	}
+	if len(out) == 0 {
+		return nil, 0, nil
+	}
+	sort.Strings(out)
+	if len(out) > MaxUnpushedFiles {
+		return out[:MaxUnpushedFiles], len(out) - MaxUnpushedFiles, nil
+	}
+	return out, 0, nil
 }
 
 type attrRule struct {
