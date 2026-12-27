@@ -402,8 +402,12 @@ func (s *Service) RunnerWorktreeActionResult(ctx context.Context, ra RunnerActor
 			nextState = "done"
 		}
 		now := s.clock().UnixMilli()
-		if err := q.Exec(ctx, `UPDATE runner_worktree_actions SET state = ?, detail = ?, updated_at = ? WHERE id = ?`,
-			nextState, detail, now, act.ID); err != nil {
+		savedHead := ""
+		if in.OK && act.Action == "push" {
+			savedHead = headSHA
+		}
+		if err := q.Exec(ctx, `UPDATE runner_worktree_actions SET state = ?, detail = ?, head_sha = ?, updated_at = ? WHERE id = ?`,
+			nextState, detail, savedHead, now, act.ID); err != nil {
 			return err
 		}
 		if in.OK {

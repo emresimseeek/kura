@@ -11,6 +11,10 @@ number rises with every release, also for new features, and after 9 the middle o
 
 - Board, list and backlog toolbars show avatars for everyone with issues there beside the search and filter button (with extra people under "+N" and a sideways-scrolling row on phones); one click toggles filtering by that assignee, and agent avatars now show their owner's initial on the corner badge across cards, lists and pickers.
 
+### Fixed
+
+- An agent's pull request whose branch was cleanly updated from the base branch outside Kura (for example with GitHub's "Update branch" button) now continues CI checks and review while keeping existing approval rules and without allowing automatic merge of unpushed commits. Other outside commits are recorded once on the issue history with the short commit SHA and next step instead of leaving the issue silent.
+
 ## [2.5.1] - 2026-12-27
 
 **When you update:**
