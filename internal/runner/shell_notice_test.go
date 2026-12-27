@@ -1,8 +1,10 @@
 package runner
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"strings"
 	"sync"
@@ -116,11 +118,13 @@ func TestRunnerPrependsShellNoticeForAntigravityWhenHostnameBlocked(t *testing.T
 			}
 			fs.mu.Unlock()
 
+			var logBuf bytes.Buffer
 			prog := &capturePromptProgram{name: tc.prog, rotate: tc.rotate}
 			r, err := New(Options{
 				Config:         Config{ServerURL: fs.srv.URL, Token: "kura_runner_tok"},
 				Dir:            t.TempDir(),
 				Programs:       map[string]program.Program{tc.prog: prog},
+				Log:            slog.New(slog.NewTextHandler(&logBuf, nil)),
 				InitialBackoff: 5 * time.Millisecond,
 				MaxBackoff:     10 * time.Millisecond,
 				CheckSandbox: func(context.Context) program.SandboxProbe {
@@ -168,6 +172,10 @@ func TestRunnerPrependsShellNoticeForAntigravityWhenHostnameBlocked(t *testing.T
 				if !strings.Contains(gotPrompt, "task prompt") {
 					t.Fatalf("call %d original prompt missing: %q", i+1, gotPrompt)
 				}
+			}
+			hasLog := strings.Contains(logBuf.String(), "take the new runner/seccomp-bwrap.json")
+			if hasLog != tc.wantNotice {
+				t.Fatalf("log notice mismatch: got=%v want=%v log=%q", hasLog, tc.wantNotice, logBuf.String())
 			}
 		})
 	}

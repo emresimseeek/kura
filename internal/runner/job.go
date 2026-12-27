@@ -58,7 +58,7 @@ func formatConflictFiles(files []string) string {
 	}
 	list := strings.Join(shown, ", ")
 	if extra := len(files) - limit; extra > 0 {
-		return fmt.Sprintf("%s, and %d more (search for conflict markers to see the rest)", list, extra)
+		return fmt.Sprintf("%s, and %d more (search for conflict markers; the rest can include conflicts without markers)", list, extra)
 	}
 	return list
 }
@@ -82,9 +82,9 @@ func conflictTurnPrompt(issueKey, branch, defaultBranch string, files []string) 
 	source := conflictSourceLabel(branch, defaultBranch)
 	return fmt.Sprintf(
 		"The runner prepared the merge of %s for %s in the working tree and left HEAD where it was (no MERGE_HEAD; do not run git merge).\n"+
-			"Files with conflict markers: %s.\n"+
+			"Files with conflicts: %s.\n"+
 			"Other changed, new, or deleted files in the working tree come from %s and must stay; do not undo them.\n"+
-			"Resolve the conflict markers carefully, then answer with a short summary and a Commit: line in the repository's style (at most %d characters); the runner makes the commit.",
+			"Resolve every conflict (a file without markers, such as deleted on one side, binary, mode, file/directory, or rename, still needs a decision), then answer with a short summary and a Commit: line in the repository's style (at most %d characters); the runner makes the commit.",
 		source,
 		singleLine(issueKey, 80),
 		formatConflictFiles(files),
@@ -2711,11 +2711,11 @@ func (j *runningJob) updateWorktreeRecord(finished bool) {
 		rec.FinishedAt = j.runner.now().UnixMilli()
 		if !j.isReadOnly() {
 			checkCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-			unpushed, reason, _ := j.runner.repo.CheckUnpushedAt(checkCtx, rec.RepoName, rec.IssueKey, rec.storageKey(), rec.Branch, rec.DefaultBranch, rec.BaseOID, rec.RemoteOID, rec.FormerKeys)
-			cancel()
+			defer cancel()
+			unpushed, reason, _ := j.runner.repo.CheckUnpushedFor(checkCtx, rec.RepoName, rec.IssueID, rec.IssueKey, rec.storageKey(), rec.Branch, rec.DefaultBranch, rec.BaseOID, rec.RemoteOID, rec.FormerKeys)
 			if unpushed {
 				rec.UnpushedReason = reason
-				rec.UnpushedCommits = j.runner.repo.CountUnpushedCommits(checkCtx, rec.RepoName, rec.IssueKey, rec.Branch, rec.DefaultBranch, rec.BaseOID, rec.RemoteOID, rec.FormerKeys)
+				rec.UnpushedCommits = j.runner.repo.CountUnpushedCommitsFor(checkCtx, rec.RepoName, rec.IssueID, rec.IssueKey, rec.Branch, rec.DefaultBranch, rec.BaseOID, rec.RemoteOID, rec.FormerKeys)
 				if wtPath, pathErr := j.runner.repo.WorktreePath(rec.storageKey()); pathErr == nil {
 					if sz, szErr := repo.DirSize(wtPath); szErr == nil && sz >= 0 {
 						rec.UnpushedBytes = sz
@@ -2766,9 +2766,9 @@ func conflictPromptPrefix(files []string, branch, defaultBranch string) string {
 	source := conflictSourceLabel(branch, defaultBranch)
 	return fmt.Sprintf(
 		"The runner prepared the merge of %s in the working tree and left HEAD where it was (no MERGE_HEAD; do not run git merge).\n"+
-			"Files with conflict markers: %s.\n"+
+			"Files with conflicts: %s.\n"+
 			"Other changed, new, or deleted files in the working tree come from %s and must stay; do not undo them.\n"+
-			"Resolve the conflict markers and keep the intended changes; the runner makes the commit.\n\n",
+			"Resolve every conflict (a file without markers, such as deleted on one side, binary, mode, file/directory, or rename, still needs a decision) and keep the intended changes; the runner makes the commit.\n\n",
 		source,
 		formatConflictFiles(files),
 		source,

@@ -2158,7 +2158,10 @@ func (r *Runner) runProgramCheckOnce(ctx context.Context) {
 	}
 
 	checkedAt := r.now().UnixMilli()
-	r.hostnameBlocked.Store(sandbox.HostnameBlocked)
+	prevHostnameBlocked := r.hostnameBlocked.Swap(sandbox.HostnameBlocked)
+	if _, hasAntigravity := next[program.Antigravity]; hasAntigravity && sandbox.HostnameBlocked && !prevHostnameBlocked {
+		r.log.Warn("sethostname is blocked inside nested sandbox namespaces; Antigravity shell commands cannot start until you take the new runner/seccomp-bwrap.json")
+	}
 	r.progMu.Lock()
 	r.programStatuses = next
 	r.authStamps = stamps
@@ -2901,6 +2904,24 @@ func (r *Runner) cleanupWorktreesTo(ctx context.Context, forceLimit bool, limitB
 			return true
 		}); err != nil {
 			r.log.Warn("could not save worktree index", "err", err)
+		}
+	}
+
+	// Runners up to 2.4.4 wrote this reason for every branch named after the ID of its issue.
+	// Look again, so that the list of unsaved work holds only what is unsaved.
+	for _, rec := range snapshot {
+		if rec.UnpushedReason != repo.InvalidBranchReason || rec.isReview() {
+			continue
+		}
+		unpushed, reason, err := r.repo.CheckUnpushedFor(ctx, rec.RepoName, rec.IssueID, rec.IssueKey, rec.storageKey(), rec.Branch, rec.DefaultBranch, rec.BaseOID, rec.RemoteOID, rec.FormerKeys)
+		switch {
+		case !unpushed:
+			updateUnpushed(rec.storageKey(), "", 0, 0)
+		case reason != rec.UnpushedReason:
+			commits := r.repo.CountUnpushedCommitsFor(ctx, rec.RepoName, rec.IssueID, rec.IssueKey, rec.Branch, rec.DefaultBranch, rec.BaseOID, rec.RemoteOID, rec.FormerKeys)
+			updateUnpushed(rec.storageKey(), reason, rec.UnpushedBytes, commits)
+		case err != nil:
+			r.log.Warn("could not check worktree for unsaved work", "issue", rec.storageKey(), "err", err)
 		}
 	}
 
