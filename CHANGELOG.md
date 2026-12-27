@@ -9,8 +9,8 @@ number rises with every release, also for new features, and after 9 the middle o
 
 ### Fixed
 
-- **Work not pushed** on the page of a runner no longer lists finished work with "invalid branch metadata". Everything there was pushed; the runner
-  checked the name of the branch without the ID of its issue. Entries from before go away by themselves.
+- **Work not pushed** on the page of a runner no longer lists every finished issue with "invalid branch metadata": the runner checked the name of the
+  branch without the ID of its issue. Entries from before are checked again, and only what was really not pushed stays.
 
 ## [2.4.4] - 2026-12-27
 
