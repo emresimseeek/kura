@@ -11,6 +11,7 @@ import { renderWithClient } from "@/test/render";
 import {
   Answers,
   ForPersonLine,
+  OpenQuestion,
   QuestionStateLine,
   QuestionTexts,
   useQuestionSeen,
@@ -223,4 +224,43 @@ it("calls POST /questions/{id}/seen only when visible and intersecting", async (
       calls.some((call) => call.method === "POST" && call.path === "/questions/q-1/seen"),
     ).toBe(true);
   });
+});
+
+it("renders an open question without options directly with the answer field and hides empty lists", async () => {
+  setLocale("en");
+  const q = makeQuestion({ id: "q-open", options: [] });
+  const calls = mockApi({
+    "GET /me": makeAccount({ id: nora.id }),
+    "POST /questions/q-open/answer": makeQuestion({
+      ...q,
+      state: "answered",
+      answer: "All good",
+      answered_by: nora.id,
+    }),
+  });
+  renderWithClient(
+    <Suspense>
+      <OpenQuestion question={q} lookup={lookup} writable />
+    </Suspense>,
+  );
+
+  const input = await screen.findByLabelText("Your answer");
+  expect(screen.queryByRole("list")).not.toBeInTheDocument();
+  const user = userEvent.setup();
+  await user.type(input, "All good");
+  await user.click(screen.getByRole("button", { name: "Answer" }));
+
+  await waitFor(() => {
+    expect(calls.some((call) => call.path === "/questions/q-open/answer")).toBe(true);
+  });
+
+  cleanup();
+  mockApi({ "GET /me": makeAccount({ id: mia.id }) });
+  renderWithClient(
+    <Suspense>
+      <OpenQuestion question={q} lookup={lookup} writable={false} />
+    </Suspense>,
+  );
+  await screen.findByText("Which region?");
+  expect(screen.queryByRole("list")).not.toBeInTheDocument();
 });

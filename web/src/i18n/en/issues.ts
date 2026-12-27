@@ -249,6 +249,7 @@ export const issues = {
   "needs.questionDismiss": "Dismiss",
   "question.asks": "{name} asks and waits for an answer",
   "question.own": "Or in your own words",
+  "question.answerLabel": "Your answer",
   "question.send": "Answer",
   "question.askBack": "Ask back",
   "question.noteLabel": "Add a message",

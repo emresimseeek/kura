@@ -464,7 +464,7 @@ const withButton = {
     [`/settings/w/${slug}/p/KEY/fields`, "Add field", "Alan ekle"],
     [`/settings/w/${slug}/p/KEY/releases`, "Open releases", "Release'leri aç"],
     [`/settings/w/${slug}/p/KEY/code`, "Connect repository", "Repository bağla"],
-    [`/w/${slug}/inbox`, "Actions for the inbox", "Gelen kutusu işlemleri"],
+    [`/w/${slug}/inbox`, "Mark all as read", "Tümünü okundu işaretle"],
     [`/w/${slug}/projects`, "New project", "Yeni proje"],
     [`/w/${slug}/p/KEY/sprints`, "Create sprint", "Sprint oluştur"],
     [`/w/${slug}/p/KEY/releases`, "New release", "Yeni release"],

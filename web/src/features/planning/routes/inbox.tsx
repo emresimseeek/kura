@@ -24,7 +24,6 @@ import { StatusIcon } from "@/components/issue-icons";
 import { Actions, ScrollArea, Toolbar } from "@/components/layout";
 import { RelativeTime } from "@/components/relative-time";
 import { RowMenu } from "@/components/row-menu";
-import { ShortcutKeys } from "@/components/shortcut-keys";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -40,7 +39,6 @@ import { useShortcut } from "@/hooks/use-shortcut";
 import { t } from "@/i18n";
 import { showFocusRing } from "@/lib/focus-ring";
 import { personName } from "@/lib/person";
-import { ariaKeys } from "@/lib/shortcuts";
 import { cn } from "@/lib/utils";
 import { DayGroups } from "../day-groups";
 import {
@@ -148,6 +146,7 @@ export default function InboxRoute() {
   };
 
   const remindingAbout = reminding ? subjectOf(reminding) : undefined;
+  const noneRead = unreadItems.length === items.length;
   const canMarkAll = narrowed ? unreadItems.length > 0 : unread > 0;
   const onFocused = { when: () => focusedNotification() !== undefined };
   useShortcut("nextNotification", () => step(1));
@@ -175,33 +174,47 @@ export default function InboxRoute() {
       <TopBar
         title={t("common.nav.inbox")}
         actions={
-          <RowMenu label={t("planning.inbox.actions")}>
-            <DropdownMenuItem
+          <>
+            <IconButton
+              label={t(narrowed ? "planning.inbox.markShown" : "planning.inbox.markAll")}
+              shortcut="readAll"
               disabled={!canMarkAll}
-              aria-keyshortcuts={ariaKeys("readAll")}
-              onSelect={markAll}
+              onClick={markAll}
             >
               <CheckCheck aria-hidden="true" />
-              {t(narrowed ? "planning.inbox.markShown" : "planning.inbox.markAll")}
-              <ShortcutKeys id="readAll" decorative className="ml-auto" />
-            </DropdownMenuItem>
-            <DropdownMenuSeparator />
-            <DropdownMenuItem
-              disabled={unreadItems.length === items.length}
-              onSelect={() => setClearing("read")}
+            </IconButton>
+            <IconButton
+              className="@max-xl:hidden"
+              label={t("planning.inbox.deleteRead")}
+              disabled={noneRead}
+              onClick={() => setClearing("read")}
             >
               <MailX aria-hidden="true" />
-              {t("planning.inbox.deleteRead")}
-            </DropdownMenuItem>
-            <DropdownMenuItem
-              variant="destructive"
+            </IconButton>
+            <IconButton
+              className="pull-end @max-xl:hidden"
+              label={t("planning.inbox.deleteAll")}
               disabled={items.length === 0}
-              onSelect={() => setClearing("all")}
+              onClick={() => setClearing("all")}
             >
               <Trash2 aria-hidden="true" />
-              {t("planning.inbox.deleteAll")}
-            </DropdownMenuItem>
-          </RowMenu>
+            </IconButton>
+            {/* A narrow bar has no room for both beside a running timer. */}
+            <RowMenu className="@xl:hidden" label={t("planning.inbox.actions")}>
+              <DropdownMenuItem disabled={noneRead} onSelect={() => setClearing("read")}>
+                <MailX aria-hidden="true" />
+                {t("planning.inbox.deleteRead")}
+              </DropdownMenuItem>
+              <DropdownMenuItem
+                variant="destructive"
+                disabled={items.length === 0}
+                onSelect={() => setClearing("all")}
+              >
+                <Trash2 aria-hidden="true" />
+                {t("planning.inbox.deleteAll")}
+              </DropdownMenuItem>
+            </RowMenu>
+          </>
         }
       />
       <Toolbar>
