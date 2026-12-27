@@ -1163,9 +1163,11 @@ func (j *runningJob) runOneSession(specPtr *program.Spec, shellNotice string, pr
 					}
 					continue
 				}
+				var unmarkedConflictErr error
 				if err := j.commitAndMaybePush(isFinalMain); err != nil {
 					var leakErr *repo.LeakError
 					var longErr *longSubjectError
+					unmarkedOnly := isUnmarkedOnlyConflict(err)
 					if errors.Is(err, repo.ErrTamperedWorktree) {
 						turnPushErr = err
 						j.requestStop(stopServer, err.Error())
@@ -1202,36 +1204,16 @@ func (j *runningJob) runOneSession(specPtr *program.Spec, shellNotice string, pr
 						j.waitForLeak = true
 						turnPushErr = err
 						startFinish()
-					} else if isFinalMain && errors.Is(err, repo.ErrConflicts) && j.conflictTurns < maxConflictTurns {
-						if reason, _ := j.stopInfo(); reason == stopNone && j.currentDeadline().Sub(j.runner.now()) >= 30*time.Second {
-							wtKey := j.worktreeKey()
-							secondParent, files := j.runner.worktreeConflicts(wtKey)
-							branch, defaultBranch := j.conflictBranchFallback(wtKey)
-							var confErr *repo.ConflictError
-							var unmarked []string
-							prompt := conflictTurnPrompt(j.job.Issue.Key, branch, defaultBranch, files)
-							stepTitle := "Conflict turn started"
-							stepBody := strings.Join(files, ", ")
-							if errors.As(err, &confErr) && len(confErr.UnmarkedFiles) > 0 {
-								unmarked = confErr.UnmarkedFiles
-								prompt = conflictTurnPromptFor(j.job.Issue.Key, branch, defaultBranch, files, confErr.MarkerFiles, unmarked)
-								stepTitle = "Conflict decision requested"
-								stepBody = strings.Join(confErr.Files, ", ")
-							}
-							sendCtx, sendCancel := context.WithTimeout(j.ctx, 15*time.Second)
-							_, sendErr := session.Send(sendCtx, prompt)
-							sendCancel()
-							if sendErr == nil {
-								j.conflictTurns++
-								if len(unmarked) > 0 {
-									j.markConflictAsked(secondParent, unmarked)
-								}
-								j.recordStep(StepStatus, stepTitle, stepBody, j.runner.now(), 0)
-								continue
-							}
+					} else if isFinalMain && errors.Is(err, repo.ErrConflicts) && (unmarkedOnly || j.conflictTurns < maxConflictTurns) {
+						if j.sendConflictTurn(session, err) {
+							continue
 						}
 						turnPushErr = err
 						startFinish()
+					} else if !isFinalMain && !ev.Failed && unmarkedOnly {
+						// Leave an unmarked-only conflict open until the final turn so an
+						// intermediate turn (ev.More, waiting input, or pending sync) does not fail.
+						unmarkedConflictErr = err
 					} else if errors.Is(err, repo.ErrConflicts) || isFinalMain {
 						turnPushErr = err
 						startFinish()
@@ -1250,10 +1232,20 @@ func (j *runningJob) runOneSession(specPtr *program.Spec, shellNotice string, pr
 					if didContinue {
 						continue
 					}
-					if !ev.More && !j.hasInbox() && !j.hasQueuedInputs() && !j.hasPendingTargetSync() {
+					if unmarkedConflictErr == nil && !ev.More && !j.hasInbox() && !j.hasQueuedInputs() && !j.hasPendingTargetSync() {
 						shouldFinish = true
 						mainCommitted = true
 					}
+				}
+				if unmarkedConflictErr != nil {
+					if !ev.Failed && turnPushErr == nil && !ev.More && !j.hasInbox() && !j.hasQueuedInputs() && !j.hasPendingTargetSync() {
+						if j.sendConflictTurn(session, unmarkedConflictErr) {
+							continue
+						}
+						turnPushErr = unmarkedConflictErr
+						startFinish()
+					}
+					continue
 				}
 				if !shouldFinish {
 					continue
@@ -1626,6 +1618,7 @@ func (j *runningJob) commitLocalOnStop() {
 		MergeSecondParent: secondParent,
 		ConflictFiles:     conflicts,
 		ConflictState:     j.runner.worktreeConflictState(j.worktreeKey()),
+		ConflictRenames:   j.runner.worktreeConflictRenames(j.worktreeKey()),
 		LeakAllow:         j.job.Project.LeakAllow,
 		Public:            public,
 	})
@@ -1968,16 +1961,18 @@ func (j *runningJob) integrateTarget(targetOID, label string, isRemoteJobBranch 
 		MergeSecondParent: secondParent,
 		ConflictFiles:     conflicts,
 		ConflictState:     j.runner.worktreeConflictState(wtKey),
+		ConflictRenames:   j.runner.worktreeConflictRenames(wtKey),
 		LeakAllow:         j.job.Project.LeakAllow,
 		Public:            public,
 	})
+	if intRes.Conflicts {
+		j.runner.setWorktreeConflicts(wtKey, j.job, intRes.SecondParent, label, intRes.ConflictFiles, intRes.ConflictState, intRes.ConflictRenames)
+		j.clearConflictAsked("")
+	}
 	if err != nil {
 		return err
 	}
-	if intRes.Conflicts {
-		j.runner.setWorktreeConflicts(wtKey, j.job, intRes.SecondParent, label, intRes.ConflictFiles, intRes.ConflictState)
-		j.clearConflictAsked("")
-	} else {
+	if !intRes.Conflicts {
 		if intRes.ResolvedConflicts {
 			j.runner.clearWorktreeConflicts(wtKey)
 			j.clearConflictAsked(secondParent)
@@ -2051,6 +2046,7 @@ func (j *runningJob) commitAndMaybePush(isFinal bool) error {
 		MergeSecondParent: secondParent,
 		ConflictFiles:     conflicts,
 		ConflictState:     j.runner.worktreeConflictState(wtKey),
+		ConflictRenames:   j.runner.worktreeConflictRenames(wtKey),
 		ConflictAsked:     j.conflictAskedFor(secondParent),
 		LeakAllow:         j.job.Project.LeakAllow,
 		Public:            public,
@@ -3044,6 +3040,49 @@ func (j *runningJob) commitCoauthor() string {
 		return ""
 	}
 	return repo.ProgramCoauthor(j.job.Program)
+}
+
+func isUnmarkedOnlyConflict(err error) bool {
+	var confErr *repo.ConflictError
+	return errors.As(err, &confErr) && len(confErr.MarkerFiles) == 0 && len(confErr.UnmarkedFiles) > 0
+}
+
+func (j *runningJob) sendConflictTurn(session program.Session, err error) bool {
+	if reason, _ := j.stopInfo(); reason != stopNone || j.currentDeadline().Sub(j.runner.now()) < 30*time.Second {
+		return false
+	}
+	wtKey := j.worktreeKey()
+	secondParent, files := j.runner.worktreeConflicts(wtKey)
+	branch, defaultBranch := j.conflictBranchFallback(wtKey)
+	var confErr *repo.ConflictError
+	var unmarked []string
+	unmarkedOnly := false
+	prompt := conflictTurnPrompt(j.job.Issue.Key, branch, defaultBranch, files)
+	stepTitle := "Conflict turn started"
+	stepBody := strings.Join(files, ", ")
+	if errors.As(err, &confErr) && len(confErr.UnmarkedFiles) > 0 {
+		unmarked = confErr.UnmarkedFiles
+		unmarkedOnly = len(confErr.MarkerFiles) == 0
+		prompt = conflictTurnPromptFor(j.job.Issue.Key, branch, defaultBranch, files, confErr.MarkerFiles, unmarked)
+		stepTitle = "Conflict decision requested"
+		stepBody = strings.Join(confErr.Files, ", ")
+	}
+	sendCtx, sendCancel := context.WithTimeout(j.ctx, 15*time.Second)
+	_, sendErr := session.Send(sendCtx, prompt)
+	sendCancel()
+	if sendErr != nil {
+		return false
+	}
+	// Unmarked-only questions are already bounded per second parent by conflictAsked,
+	// so they do not consume the marker-repair turn counter.
+	if !unmarkedOnly {
+		j.conflictTurns++
+	}
+	if len(unmarked) > 0 {
+		j.markConflictAsked(secondParent, unmarked)
+	}
+	j.recordStep(StepStatus, stepTitle, stepBody, j.runner.now(), 0)
+	return true
 }
 
 func (j *runningJob) conflictAskedFor(secondParent string) []string {

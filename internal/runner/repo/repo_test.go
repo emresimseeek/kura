@@ -1632,3 +1632,367 @@ func TestIntegrateUnmarkedConflicts(t *testing.T) {
 		t.Fatalf("expected dir entry change to change fingerprint: %q vs %q err=%v", dirFP1, dirFP2, err)
 	}
 }
+
+func TestIntegrateRenameRenameConflicts(t *testing.T) {
+	t.Parallel()
+	const tok = "secret_git_token_rename_1"
+	const baseText = "line 1\nline 2\nline 3\nline 4\n"
+
+	setupRename := func(t *testing.T, repoName, branch, issueKey string, setupBase func(seed string), setupBranch func(wt string), setupMain func(seed string)) (*Manager, string, string, PrepareResult, IntegrateResult) {
+		t.Helper()
+		srv := newGitHTTPServer(t, tok)
+		bare, _ := srv.createRepo(t, repoName, "main")
+		m := newTestManager(t)
+		ctx := context.Background()
+
+		seed := t.TempDir()
+		runPlainGit(t, "", "clone", bare, seed)
+		runPlainGit(t, seed, "config", "user.name", "Seed")
+		runPlainGit(t, seed, "config", "user.email", "seed@example.test")
+		setupBase(seed)
+		runPlainGit(t, seed, "add", "-A")
+		runPlainGit(t, seed, "commit", "-m", "base")
+		runPlainGit(t, seed, "push", "origin", "main")
+
+		prep, err := m.Prepare(ctx, PrepareRequest{
+			RepoName: repoName, CloneURL: srv.url(repoName),
+			DefaultBranch: "main", Branch: branch, IssueKey: issueKey, ReadToken: tok,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		setupBranch(prep.WorktreeDir)
+		com, err := m.CommitTurn(ctx, CommitRequest{
+			RepoName: repoName, DefaultBranch: "main", Branch: branch, IssueKey: issueKey,
+			Message: "branch change", AuthorName: "Bot", AuthorEmail: "bot@example.test",
+		})
+		if err != nil || !com.Committed {
+			t.Fatalf("CommitTurn branch: %+v err=%v", com, err)
+		}
+
+		setupMain(seed)
+		runPlainGit(t, seed, "add", "-A")
+		runPlainGit(t, seed, "commit", "-m", "main change")
+		runPlainGit(t, seed, "push", "origin", "main")
+		mainOID := strings.TrimSpace(runPlainGit(t, bare, "rev-parse", "refs/heads/main"))
+
+		if _, _, err := m.FetchRemoteBranch(ctx, repoName, srv.url(repoName), "main", branch, issueKey, tok); err != nil {
+			t.Fatal(err)
+		}
+		cRes, err := m.Integrate(ctx, IntegrateRequest{
+			RepoName: repoName, DefaultBranch: "main", Branch: branch, IssueKey: issueKey,
+			TargetOID: mainOID, CommitMessage: "wip", MergeMessage: "merge main",
+			AuthorName: "Bot", AuthorEmail: "bot@example.test",
+		})
+		if err != nil || !cRes.Conflicts {
+			t.Fatalf("expected conflicts, got %+v err=%v", cRes, err)
+		}
+		return m, mainOID, filepath.Join(m.ReposDir, filepath.FromSlash(repoName)+".git"), prep, cRes
+	}
+
+	t.Run("keeps absent old path out of questions and kept list", func(t *testing.T) {
+		m, _, repoPath, _, cRes := setupRename(t, "acme/renkeep", "kura/kur-91", "KUR-91",
+			func(seed string) {
+				if err := os.WriteFile(filepath.Join(seed, "ren.txt"), []byte(baseText), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			},
+			func(wt string) {
+				if err := os.Rename(filepath.Join(wt, "ren.txt"), filepath.Join(wt, "branch-name.txt")); err != nil {
+					t.Fatal(err)
+				}
+			},
+			func(seed string) {
+				runPlainGit(t, seed, "mv", "ren.txt", "main-name.txt")
+			},
+		)
+		if got := cRes.ConflictState["ren.txt"]; got != conflictStateMissing {
+			t.Fatalf("ConflictState[ren.txt] = %q, want %q", got, conflictStateMissing)
+		}
+		if want := []string{"branch-name.txt", "main-name.txt"}; !slices.Equal(cRes.ConflictRenames["ren.txt"], want) {
+			t.Fatalf("ConflictRenames[ren.txt] = %v, want %v", cRes.ConflictRenames["ren.txt"], want)
+		}
+
+		// Untouched commit asks only about the two renamed paths, never the absent old path.
+		_, err := m.CommitTurn(context.Background(), CommitRequest{
+			RepoName: "acme/renkeep", DefaultBranch: "main", Branch: "kura/kur-91", IssueKey: "KUR-91",
+			Message: "untouched", AuthorName: "Bot", AuthorEmail: "bot@example.test",
+			MergeSecondParent: cRes.SecondParent, ConflictFiles: cRes.ConflictFiles,
+			ConflictState: cRes.ConflictState, ConflictRenames: cRes.ConflictRenames,
+		})
+		var confErr *ConflictError
+		if !errors.As(err, &confErr) || !slices.Equal(confErr.UnmarkedFiles, []string{"branch-name.txt", "main-name.txt"}) {
+			t.Fatalf("expected only renamed targets in UnmarkedFiles, got %+v err=%v", confErr, err)
+		}
+
+		// Accepting both renamed targets unchanged does not report ren.txt as kept.
+		res, err := m.CommitTurn(context.Background(), CommitRequest{
+			RepoName: "acme/renkeep", DefaultBranch: "main", Branch: "kura/kur-91", IssueKey: "KUR-91",
+			Message: "keep both", AuthorName: "Bot", AuthorEmail: "bot@example.test",
+			MergeSecondParent: cRes.SecondParent, ConflictFiles: cRes.ConflictFiles,
+			ConflictState: cRes.ConflictState, ConflictRenames: cRes.ConflictRenames,
+			ConflictAsked: []string{"branch-name.txt", "main-name.txt"},
+		})
+		if err != nil || !res.Committed {
+			t.Fatalf("CommitTurn keep both: %+v err=%v", res, err)
+		}
+		if want := []string{"branch-name.txt", "main-name.txt"}; !slices.Equal(res.KeptConflictFiles, want) {
+			t.Fatalf("KeptConflictFiles = %v, want %v", res.KeptConflictFiles, want)
+		}
+		body := strings.TrimSpace(runPlainGit(t, repoPath, "show", "-s", "--format=%B", res.HeadOID))
+		if !strings.Contains(body, "Kept unchanged conflict files: branch-name.txt, main-name.txt") || strings.Contains(body, "ren.txt") {
+			t.Fatalf("unexpected commit body: %q", body)
+		}
+	})
+
+	t.Run("skips absent old path when a renamed target changes", func(t *testing.T) {
+		m, _, _, prep, cRes := setupRename(t, "acme/renedit", "kura/kur-92", "KUR-92",
+			func(seed string) {
+				if err := os.WriteFile(filepath.Join(seed, "ren.txt"), []byte(baseText), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			},
+			func(wt string) {
+				if err := os.Rename(filepath.Join(wt, "ren.txt"), filepath.Join(wt, "branch-name.txt")); err != nil {
+					t.Fatal(err)
+				}
+			},
+			func(seed string) {
+				runPlainGit(t, seed, "mv", "ren.txt", "main-name.txt")
+			},
+		)
+		if err := os.WriteFile(filepath.Join(prep.WorktreeDir, "branch-name.txt"), []byte("resolved\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		_, err := m.CommitTurn(context.Background(), CommitRequest{
+			RepoName: "acme/renedit", DefaultBranch: "main", Branch: "kura/kur-92", IssueKey: "KUR-92",
+			Message: "edited one", AuthorName: "Bot", AuthorEmail: "bot@example.test",
+			MergeSecondParent: cRes.SecondParent, ConflictFiles: cRes.ConflictFiles,
+			ConflictState: cRes.ConflictState, ConflictRenames: cRes.ConflictRenames,
+		})
+		var confErr *ConflictError
+		if !errors.As(err, &confErr) || !slices.Equal(confErr.UnmarkedFiles, []string{"main-name.txt"}) {
+			t.Fatalf("expected only untouched main-name.txt, got %+v err=%v", confErr, err)
+		}
+		res, err := m.CommitTurn(context.Background(), CommitRequest{
+			RepoName: "acme/renedit", DefaultBranch: "main", Branch: "kura/kur-92", IssueKey: "KUR-92",
+			Message: "accept main-name", AuthorName: "Bot", AuthorEmail: "bot@example.test",
+			MergeSecondParent: cRes.SecondParent, ConflictFiles: cRes.ConflictFiles,
+			ConflictState: cRes.ConflictState, ConflictRenames: cRes.ConflictRenames,
+			ConflictAsked: []string{"main-name.txt"},
+		})
+		if err != nil || !res.Committed {
+			t.Fatalf("CommitTurn: %+v err=%v", res, err)
+		}
+		if !slices.Equal(res.KeptConflictFiles, []string{"main-name.txt"}) {
+			t.Fatalf("KeptConflictFiles = %v, want [main-name.txt]", res.KeptConflictFiles)
+		}
+	})
+
+	t.Run("old parent folder replaced by file", func(t *testing.T) {
+		m, _, _, prep, cRes := setupRename(t, "acme/renparent", "kura/kur-93", "KUR-93",
+			func(seed string) {
+				if err := os.MkdirAll(filepath.Join(seed, "d", "sub"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(seed, "d", "sub", "f.txt"), []byte(baseText), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			},
+			func(wt string) {
+				if err := os.Rename(filepath.Join(wt, "d", "sub", "f.txt"), filepath.Join(wt, "branch-f.txt")); err != nil {
+					t.Fatal(err)
+				}
+			},
+			func(seed string) {
+				runPlainGit(t, seed, "mv", "d/sub/f.txt", "main-f.txt")
+				if err := os.RemoveAll(filepath.Join(seed, "d")); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(seed, "d"), []byte("now a file\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			},
+		)
+		if got := cRes.ConflictState["d/sub/f.txt"]; got != conflictStateMissing {
+			t.Fatalf("ConflictState[d/sub/f.txt] = %q, want %q", got, conflictStateMissing)
+		}
+		if want := []string{"branch-f.txt", "main-f.txt"}; !slices.Equal(cRes.ConflictRenames["d/sub/f.txt"], want) {
+			t.Fatalf("ConflictRenames[d/sub/f.txt] = %v, want %v", cRes.ConflictRenames["d/sub/f.txt"], want)
+		}
+		if err := os.Remove(filepath.Join(prep.WorktreeDir, "branch-f.txt")); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(prep.WorktreeDir, "main-f.txt"), []byte("kept main\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		res, err := m.CommitTurn(context.Background(), CommitRequest{
+			RepoName: "acme/renparent", DefaultBranch: "main", Branch: "kura/kur-93", IssueKey: "KUR-93",
+			Message: "resolve rename", AuthorName: "Bot", AuthorEmail: "bot@example.test",
+			MergeSecondParent: cRes.SecondParent, ConflictFiles: cRes.ConflictFiles,
+			ConflictState: cRes.ConflictState, ConflictRenames: cRes.ConflictRenames,
+		})
+		if err != nil || !res.Committed || len(res.KeptConflictFiles) != 0 {
+			t.Fatalf("expected clean commit without kept files, got %+v err=%v", res, err)
+		}
+	})
+
+	t.Run("rename/rename with file/directory collision", func(t *testing.T) {
+		_, _, _, _, cRes := setupRename(t, "acme/renfd", "kura/kur-94", "KUR-94",
+			func(seed string) {
+				if err := os.WriteFile(filepath.Join(seed, "ren.txt"), []byte(baseText), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			},
+			func(wt string) {
+				if err := os.Rename(filepath.Join(wt, "ren.txt"), filepath.Join(wt, "target")); err != nil {
+					t.Fatal(err)
+				}
+			},
+			func(seed string) {
+				runPlainGit(t, seed, "mv", "ren.txt", "main-ren")
+				if err := os.MkdirAll(filepath.Join(seed, "target"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(seed, "target", "child.txt"), []byte("dir\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			},
+		)
+		var wantTargets []string
+		for _, f := range cRes.ConflictFiles {
+			if f != "ren.txt" {
+				wantTargets = append(wantTargets, f)
+			}
+		}
+		if len(wantTargets) != 2 || !slices.Equal(cRes.ConflictRenames["ren.txt"], wantTargets) {
+			t.Fatalf("ConflictRenames[ren.txt] = %v, want %v (files=%v)", cRes.ConflictRenames["ren.txt"], wantTargets, cRes.ConflictFiles)
+		}
+	})
+
+	t.Run("absent path without rename metadata is never reported kept", func(t *testing.T) {
+		m, _, _, _, cRes := setupRename(t, "acme/rennometa", "kura/kur-95", "KUR-95",
+			func(seed string) {
+				if err := os.WriteFile(filepath.Join(seed, "ren.txt"), []byte(baseText), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			},
+			func(wt string) {
+				if err := os.Rename(filepath.Join(wt, "ren.txt"), filepath.Join(wt, "branch-name.txt")); err != nil {
+					t.Fatal(err)
+				}
+			},
+			func(seed string) {
+				runPlainGit(t, seed, "mv", "ren.txt", "main-name.txt")
+			},
+		)
+		res, err := m.CommitTurn(context.Background(), CommitRequest{
+			RepoName: "acme/rennometa", DefaultBranch: "main", Branch: "kura/kur-95", IssueKey: "KUR-95",
+			Message: "legacy record", AuthorName: "Bot", AuthorEmail: "bot@example.test",
+			MergeSecondParent: cRes.SecondParent, ConflictFiles: cRes.ConflictFiles,
+			ConflictState: cRes.ConflictState,
+			ConflictAsked: []string{"branch-name.txt", "main-name.txt", "ren.txt"},
+		})
+		if err != nil || !res.Committed {
+			t.Fatalf("CommitTurn: %+v err=%v", res, err)
+		}
+		if want := []string{"branch-name.txt", "main-name.txt"}; !slices.Equal(res.KeptConflictFiles, want) {
+			t.Fatalf("KeptConflictFiles = %v, want %v", res.KeptConflictFiles, want)
+		}
+	})
+}
+
+func TestIntegrateSnapshotFailurePreservesConflicts(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlinks require privileges on Windows")
+	}
+	const tok = "secret_git_token_snapfail_1"
+	srv := newGitHTTPServer(t, tok)
+	bare, _ := srv.createRepo(t, "acme/snapfail", "main")
+	m := newTestManager(t)
+	ctx := context.Background()
+
+	seed := t.TempDir()
+	runPlainGit(t, "", "clone", bare, seed)
+	runPlainGit(t, seed, "config", "user.name", "Seed")
+	runPlainGit(t, seed, "config", "user.email", "seed@example.test")
+	if err := os.MkdirAll(filepath.Join(seed, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(seed, "sub", "keep.txt"), []byte("base\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(seed, "other.txt"), []byte("base other\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runPlainGit(t, seed, "add", "-A")
+	runPlainGit(t, seed, "commit", "-m", "base")
+	runPlainGit(t, seed, "push", "origin", "main")
+
+	prep, err := m.Prepare(ctx, PrepareRequest{
+		RepoName: "acme/snapfail", CloneURL: srv.url("acme/snapfail"),
+		DefaultBranch: "main", Branch: "kura/kur-96", IssueKey: "KUR-96", ReadToken: tok,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(prep.WorktreeDir, "sub", "keep.txt"), []byte("branch edit\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(prep.WorktreeDir, "other.txt"), []byte("branch other\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.CommitTurn(ctx, CommitRequest{
+		RepoName: "acme/snapfail", DefaultBranch: "main", Branch: "kura/kur-96", IssueKey: "KUR-96",
+		Message: "branch edit", AuthorName: "Bot", AuthorEmail: "bot@example.test",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	runPlainGit(t, seed, "rm", "sub/keep.txt")
+	if err := os.WriteFile(filepath.Join(seed, "other.txt"), []byte("main other\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runPlainGit(t, seed, "add", "-A")
+	runPlainGit(t, seed, "commit", "-m", "main del and edit")
+	runPlainGit(t, seed, "push", "origin", "main")
+	mainOID := strings.TrimSpace(runPlainGit(t, bare, "rev-parse", "refs/heads/main"))
+
+	if _, _, err := m.FetchRemoteBranch(ctx, "acme/snapfail", srv.url("acme/snapfail"), "main", "kura/kur-96", "KUR-96", tok); err != nil {
+		t.Fatal(err)
+	}
+
+	// Swap sub/ to a symlink right after materializeTreeDiff writes other.txt (after
+	// commitTurnLocked has already finished) so snapshotUnmarkedConflicts fails on sub/keep.txt.
+	targetDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(targetDir, "keep.txt"), []byte("branch edit\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	swapped := false
+	testBeforeRootWrite = func(rel string) {
+		if rel == "other.txt" && !swapped {
+			swapped = true
+			_ = os.RemoveAll(filepath.Join(prep.WorktreeDir, "sub"))
+			_ = os.Symlink(targetDir, filepath.Join(prep.WorktreeDir, "sub"))
+		}
+	}
+	t.Cleanup(func() { testBeforeRootWrite = nil })
+
+	cRes, err := m.Integrate(ctx, IntegrateRequest{
+		RepoName: "acme/snapfail", DefaultBranch: "main", Branch: "kura/kur-96", IssueKey: "KUR-96",
+		TargetOID: mainOID, CommitMessage: "wip", MergeMessage: "merge main",
+		AuthorName: "Bot", AuthorEmail: "bot@example.test",
+	})
+	if !swapped {
+		t.Fatal("expected testBeforeRootWrite hook to run on other.txt")
+	}
+	if !errors.Is(err, ErrTamperedWorktree) {
+		t.Fatalf("expected ErrTamperedWorktree from snapshot failure, got %v", err)
+	}
+	if !cRes.Conflicts || cRes.SecondParent != mainOID {
+		t.Fatalf("expected conflict record preserved on snapshot failure, got %+v", cRes)
+	}
+	if !slices.Equal(cRes.ConflictFiles, []string{"other.txt", "sub/keep.txt"}) {
+		t.Fatalf("ConflictFiles = %v, want [other.txt sub/keep.txt]", cRes.ConflictFiles)
+	}
+}

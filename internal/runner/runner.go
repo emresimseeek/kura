@@ -2495,6 +2495,7 @@ func (r *Runner) saveWorktreeRecord(rec worktreeRecord) {
 					rec.ConflictBranch = prev.ConflictBranch
 					rec.ConflictFiles = slices.Clone(prev.ConflictFiles)
 					rec.ConflictState = maps.Clone(prev.ConflictState)
+					rec.ConflictRenames = cloneConflictRenames(prev.ConflictRenames)
 				}
 			}
 		}
@@ -2564,7 +2565,28 @@ func (r *Runner) worktreeConflictState(wtKey string) map[string]string {
 	return maps.Clone(wtMap[wtKey].ConflictState)
 }
 
-func (r *Runner) setWorktreeConflicts(wtKey string, job Job, secondParent, conflictBranch string, files []string, state map[string]string) {
+func cloneConflictRenames(src map[string][]string) map[string][]string {
+	if len(src) == 0 {
+		return nil
+	}
+	out := make(map[string][]string, len(src))
+	for k, v := range src {
+		out[k] = slices.Clone(v)
+	}
+	return out
+}
+
+func (r *Runner) worktreeConflictRenames(wtKey string) map[string][]string {
+	wtMap, err := r.readWorktrees()
+	if err != nil {
+		r.wtMu.Lock()
+		wtMap = maps.Clone(r.worktrees)
+		r.wtMu.Unlock()
+	}
+	return cloneConflictRenames(wtMap[wtKey].ConflictRenames)
+}
+
+func (r *Runner) setWorktreeConflicts(wtKey string, job Job, secondParent, conflictBranch string, files []string, state map[string]string, renames map[string][]string) {
 	err := r.updateWorktrees(func(list map[string]worktreeRecord) bool {
 		rec := list[wtKey]
 		rec.IssueID = job.Issue.ID
@@ -2582,6 +2604,7 @@ func (r *Runner) setWorktreeConflicts(wtKey string, job Job, secondParent, confl
 		rec.ConflictBranch = conflictBranch
 		rec.ConflictFiles = slices.Clone(files)
 		rec.ConflictState = maps.Clone(state)
+		rec.ConflictRenames = cloneConflictRenames(renames)
 		list[wtKey] = rec
 		return true
 	})
@@ -2593,13 +2616,14 @@ func (r *Runner) setWorktreeConflicts(wtKey string, job Job, secondParent, confl
 func (r *Runner) clearWorktreeConflicts(issueKey string) {
 	err := r.updateWorktrees(func(list map[string]worktreeRecord) bool {
 		rec, ok := list[issueKey]
-		if !ok || (rec.MergeSecondParent == "" && rec.ConflictBranch == "" && len(rec.ConflictFiles) == 0 && len(rec.ConflictState) == 0) {
+		if !ok || (rec.MergeSecondParent == "" && rec.ConflictBranch == "" && len(rec.ConflictFiles) == 0 && len(rec.ConflictState) == 0 && len(rec.ConflictRenames) == 0) {
 			return false
 		}
 		rec.MergeSecondParent = ""
 		rec.ConflictBranch = ""
 		rec.ConflictFiles = nil
 		rec.ConflictState = nil
+		rec.ConflictRenames = nil
 		list[issueKey] = rec
 		return true
 	})
