@@ -1,5 +1,33 @@
 [
   {
+    "version": "2.4.3",
+    "date": "2026-12-27",
+    "title": {
+      "en": "The lead of a team can bring out a release",
+      "tr": "Ekibin lideri release çıkarabilir"
+    },
+    "lines": {
+      "en": [
+        "When all issues of a planned release are done, the lead of the team hears of it, prepares the version and asks for the tag. Kura checks everything at GitHub first and announces the tag, so you have time to stop it. It is off until you switch it on in the settings of the project, under For agents.",
+        "Search is faster on large boards, most of all for common words within one project.",
+        "HTML pages in the wiki follow the light or dark look of Kura when they know both.",
+        "A link to Kura that you share in a chat shows a card with the logo and the key of the issue.",
+        "The update script of your own server keeps your compose.override.yaml, your Caddy settings and a database that runs elsewhere."
+      ],
+      "tr": [
+        "Planlanan bir release'in bütün kartları bitince ekibin lideri haber alır, sürümü hazırlar ve tag ister. Kura önce GitHub'da her şeyi kontrol eder, sonra tag'i duyurur; durdurmak için zamanın olur. Kapalı gelir, proje ayarlarındaki Agent'lar için bölümünden açarsın.",
+        "Arama büyük panolarda daha hızlı, en çok da tek proje içinde sık geçen kelimelerde.",
+        "Wiki'deki HTML sayfaları, ikisini de destekliyorsa Kura'nın açık ya da koyu görünümüne uyar.",
+        "Sohbette paylaştığın Kura linki, logolu ve kartın kodunu gösteren bir önizlemeyle görünür.",
+        "Kendi sunucundaki güncelleme script'i compose.override.yaml dosyanı, Caddy ayarlarını ve başka yerde çalışan veritabanını korur."
+      ]
+    },
+    "agents": [
+      "publish_release with tag: true asks Kura to tag a planned release at GitHub, when get_project says agents.release is top_agent",
+      "the lead hears when a planned release is ready"
+    ]
+  },
+  {
     "version": "2.4.2",
     "date": "2026-12-27",
     "title": {
