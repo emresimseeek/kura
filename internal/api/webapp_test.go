@@ -165,6 +165,7 @@ func TestWebAppPrecompressed(t *testing.T) {
 		for _, want := range []string{
 			`<meta name="app-build" content="deadbeef01234567">`,
 			`<meta property="og:title" content="OPS-12 · Kura" />`,
+			`<meta property="og:url" content="https://kura.example.com/w/ops/issue/OPS-12" />`,
 			`<meta property="og:image" content="https://kura.example.com/social.png" />`,
 		} {
 			if !strings.Contains(string(page), want) {
