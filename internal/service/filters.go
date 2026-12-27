@@ -29,7 +29,7 @@ func init() {
 	rt := reflect.TypeFor[IssueFilter]()
 	for i := range rt.NumField() {
 		tag := rt.Field(i).Tag.Get("query")
-		if tag == "" {
+		if tag == "" || tag == "limit" || tag == "offset" {
 			continue
 		}
 		filterQueryKeys[tag] = true
@@ -301,6 +301,42 @@ func (s *Service) normalizeFilterQuery(ctx context.Context, q *store.Q, a Actor,
 			return nil, invalid("ready is true or false")
 		}
 		out["ready"] = v
+	}
+
+	for _, single := range []struct {
+		field   string
+		allowed []string
+	}{
+		{"archived", []string{"true", "false"}},
+		{"deleted", []string{"true", "false"}},
+		{"blocked", []string{"true", "false"}},
+		{"due_date", []string{"none", "any"}},
+		{"start_date", []string{"none", "any"}},
+		{"standard", []string{"incomplete", "complete"}},
+		{"sort", []string{"rank", "created", "updated", "due", "priority", "title", "number"}},
+		{"order", []string{"asc", "desc"}},
+	} {
+		if out[single.field] == "" {
+			continue
+		}
+		trimmed := strings.TrimSpace(out[single.field])
+		v := strings.ToLower(trimmed)
+		if !slices.Contains(single.allowed, v) {
+			valid := strings.Join(single.allowed, ", ")
+			return nil, invalid("Unknown " + single.field + " " + QuoteName(trimmed) + ". Valid: " + valid)
+		}
+		out[single.field] = v
+	}
+
+	for _, field := range []string{"due_from", "due_to", "start_from", "start_to", "created_from", "created_to", "finished_from", "finished_to"} {
+		if out[field] == "" {
+			continue
+		}
+		trimmed := strings.TrimSpace(out[field])
+		if err := date(field, trimmed); err != nil {
+			return nil, err
+		}
+		out[field] = trimmed
 	}
 
 	needProjects := out["project_id"] != "" || out["status_id"] != "" || out["type_id"] != "" || out["sprint_id"] != "" || out["release_id"] != ""

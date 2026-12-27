@@ -38,7 +38,6 @@ func TestPinnedFilters(t *testing.T) {
 			{map[string]string{"priority": "high", "project_id": atlas.ID, "view": "list"}, shared, 1},
 			{map[string]string{"category": "done"}, shared, 1},
 			{map[string]string{"status_id": e.p.status("Done")}, FilterInput{ProjectID: &e.p.ID}, 1},
-			{map[string]string{"due_from": "no day"}, shared, -1},
 		} {
 			f := e.filter("Counted", x.query, x.in)
 			e.ok(e.PinFilter(ctx, e.owner, f.ID, PinInput{}))
@@ -48,6 +47,14 @@ func TestPinnedFilters(t *testing.T) {
 			}
 			e.ok(e.UnpinFilter(ctx, e.owner, f.ID))
 		}
+		badDueID := "pinned-filter-bad-due"
+		must(0, e.DB.Q().Exec(ctx, `INSERT INTO saved_filters (id, workspace_id, project_id, owner_id, name, query, is_shared, created_at, updated_at)
+			VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?)`, badDueID, e.ws.ID, e.owner.UserID, "BadDue", `{"due_from":"no day"}`, true, 1, 1))(t)
+		e.ok(e.PinFilter(ctx, e.owner, badDueID, PinInput{}))
+		if got := must(e.PinnedFilters(ctx, e.owner, e.ws.ID))(t); len(got) != 1 || got[0].ID != badDueID || got[0].Count != nil {
+			t.Errorf("bad due_from filter finds %+v, want null count", got)
+		}
+		e.ok(e.UnpinFilter(ctx, e.owner, badDueID))
 
 		// The order is that of the person, and a pin concerns nobody else.
 		a, b, c := e.filter("a", nil, shared), e.filter("b", nil, shared), e.filter("c", nil, FilterInput{ProjectID: &atlas.ID, IsShared: ptr(true)})
@@ -114,6 +121,14 @@ func TestSavedFilterValidationAndRefusals(t *testing.T) {
 		for _, want := range []string{"label_id", "field.<id>", "view", "group_by", "aliases:", "label"} {
 			if !strings.Contains(err.Error(), want) {
 				t.Errorf("unknown key error %q missing %q", err.Error(), want)
+			}
+		}
+		for _, omitted := range []string{"limit", "offset"} {
+			if filterQueryKeys[omitted] {
+				t.Errorf("%q is still in filterQueryKeys", omitted)
+			}
+			if strings.Contains(err.Error(), omitted) {
+				t.Errorf("unknown key error %q still offers %q", err.Error(), omitted)
 			}
 		}
 		_, err = e.CreateFilter(ctx, e.owner, e.ws.ID, FilterInput{Name: ptr("EmptyField"), Query: &map[string]string{"field.": "x"}})
@@ -276,18 +291,49 @@ func TestSavedFilterValidationAndRefusals(t *testing.T) {
 			t.Errorf("hidden former member leaked in %q", err.Error())
 		}
 
-		// Non-ID values: category, priority, agent_state, updated_since, ready.
+		// Non-ID values: category, priority, agent_state, updated_since, ready,
+		// archived, deleted, blocked, due_date, start_date, standard, sort, order, and dates.
 		cased := e.filter("Cased", map[string]string{
-			"priority":    "High",
-			"category":    "!In_Progress, Todo",
-			"agent_state": "Working, NONE",
-			"ready":       " True ",
+			"priority":      "High",
+			"category":      "!In_Progress, Todo",
+			"agent_state":   "Working, NONE",
+			"ready":         " True ",
+			"deleted":       " False ",
+			"blocked":       " True ",
+			"due_date":      " NONE ",
+			"start_date":    " Any ",
+			"standard":      " Incomplete ",
+			"sort":          " Priority ",
+			"order":         " DESC ",
+			"due_from":      " 2026-01-31 ",
+			"due_to":        " 2026-02-28 ",
+			"start_from":    " 2026-01-01 ",
+			"start_to":      " 2026-01-15 ",
+			"created_from":  " 2026-01-02 ",
+			"created_to":    " 2026-01-20 ",
+			"finished_from": " 2026-01-03 ",
+			"finished_to":   " 2026-01-25 ",
 		}, FilterInput{})
 		for k, want := range map[string]string{
-			"priority":    "high",
-			"category":    "!in_progress,todo",
-			"agent_state": "working,none",
-			"ready":       "true",
+			"priority":      "high",
+			"category":      "!in_progress,todo",
+			"agent_state":   "working,none",
+			"ready":         "true",
+			"deleted":       "false",
+			"blocked":       "true",
+			"due_date":      "none",
+			"start_date":    "any",
+			"standard":      "incomplete",
+			"sort":          "priority",
+			"order":         "desc",
+			"due_from":      "2026-01-31",
+			"due_to":        "2026-02-28",
+			"start_from":    "2026-01-01",
+			"start_to":      "2026-01-15",
+			"created_from":  "2026-01-02",
+			"created_to":    "2026-01-20",
+			"finished_from": "2026-01-03",
+			"finished_to":   "2026-01-25",
 		} {
 			if cased.Query[k] != want {
 				t.Errorf("cased.Query[%q] = %q, want %q (all: %v)", k, cased.Query[k], want, cased.Query)
@@ -297,27 +343,90 @@ func TestSavedFilterValidationAndRefusals(t *testing.T) {
 		if spaced.Query["priority"] != "urgent,high" {
 			t.Errorf("spaced priority = %q, want %q", spaced.Query["priority"], "urgent,high")
 		}
-		for _, tc := range []struct {
+		refusals := []struct {
 			name  string
-			query map[string]string
+			key   string
+			value string
 			want  string
 		}{
-			{"unknown priority", map[string]string{"priority": "critical"}, "none, low, medium, high, urgent"},
-			{"unknown category", map[string]string{"category": "open"}, "backlog, todo, in_progress, done"},
-			{"unknown agent_state", map[string]string{"agent_state": "idle"}, "needs_approval, queued, working, not_started, quiet, waiting, stopped, none"},
-			{"bad updated_since text", map[string]string{"updated_since": "not-a-time"}, "2026-01-31T14:00:00Z"},
-			{"bad updated_since date", map[string]string{"updated_since": "2026-01-31"}, "2026-01-31T14:00:00Z"},
-			{"bad updated_since zero", map[string]string{"updated_since": "0"}, "positive Unix milliseconds"},
-			{"bad updated_since negative", map[string]string{"updated_since": "-5"}, "positive Unix milliseconds"},
-			{"bad updated_since pre-epoch", map[string]string{"updated_since": "1960-01-01T00:00:00Z"}, "positive Unix milliseconds"},
-			{"bad ready", map[string]string{"ready": "yes"}, "ready is true or false"},
-		} {
-			_, err := e.CreateFilter(ctx, e.owner, e.ws.ID, FilterInput{Name: ptr(tc.name), Query: &tc.query})
+			{"missing project", "project_id", "no-such-project", "There is no project"},
+			{"missing status", "status_id", "no-such-status", "There is no status"},
+			{"missing type", "type_id", "no-such-type", "There is no type"},
+			{"missing assignee", "assignee_id", "no-such-person", "There is no person"},
+			{"missing reporter", "reporter_id", "no-such-person", "There is no person"},
+			{"missing label", "label_id", "no-such-label", "There is no label"},
+			{"sprint without project", "sprint_id", "no-such-sprint", "Say which project the sprint is in"},
+			{"release without project", "release_id", "no-such-release", "Say which project the release is in"},
+			{"missing parent", "parent_id", "no-such-parent", "There is no parent task"},
+			{"unknown priority", "priority", "critical", "none, low, medium, high, urgent"},
+			{"unknown category", "category", "open", "backlog, todo, in_progress, done"},
+			{"unknown agent_state", "agent_state", "idle", "needs_approval, queued, working, not_started, quiet, waiting, stopped, none"},
+			{"bad updated_since text", "updated_since", "not-a-time", "2026-01-31T14:00:00Z"},
+			{"bad updated_since date", "updated_since", "2026-01-31", "2026-01-31T14:00:00Z"},
+			{"bad updated_since zero", "updated_since", "0", "positive Unix milliseconds"},
+			{"bad updated_since negative", "updated_since", "-5", "positive Unix milliseconds"},
+			{"bad updated_since pre-epoch", "updated_since", "1960-01-01T00:00:00Z", "positive Unix milliseconds"},
+			{"bad ready", "ready", "yes", "ready is true or false"},
+			{"bad archived", "archived", "yes", "true, false"},
+			{"bad deleted", "deleted", "yes", "true, false"},
+			{"bad blocked", "blocked", "yes", "true, false"},
+			{"bad due_date", "due_date", "2026-01-31", "none, any"},
+			{"bad start_date", "start_date", "2026-01-31", "none, any"},
+			{"bad standard", "standard", "open", "incomplete, complete"},
+			{"bad sort", "sort", "bogus", "rank, created, updated, due, priority, title, number"},
+			{"bad order", "order", "up", "asc, desc"},
+			{"bad due_from", "due_from", "no day", "due_from must be a date like 2026-01-31"},
+			{"bad due_to", "due_to", "2026-02-30", "due_to must be a date like 2026-01-31"},
+			{"bad start_from", "start_from", "2026/01/31", "start_from must be a date like 2026-01-31"},
+			{"bad start_to", "start_to", "no day", "start_to must be a date like 2026-01-31"},
+			{"bad created_from", "created_from", "no day", "created_from must be a date like 2026-01-31"},
+			{"bad created_to", "created_to", "no day", "created_to must be a date like 2026-01-31"},
+			{"bad finished_from", "finished_from", "no day", "finished_from must be a date like 2026-01-31"},
+			{"bad finished_to", "finished_to", "no day", "finished_to must be a date like 2026-01-31"},
+			{"limit refused", "limit", "10", "Unknown filter key"},
+			{"offset refused", "offset", "5", "Unknown filter key"},
+		}
+		testedRefusalKeys := map[string]bool{}
+		for _, tc := range refusals {
+			testedRefusalKeys[tc.key] = true
+			q := map[string]string{tc.key: tc.value}
+			_, err := e.CreateFilter(ctx, e.owner, e.ws.ID, FilterInput{Name: ptr(tc.name), Query: &q})
 			e.refused(err, "invalid")
 			if !strings.Contains(err.Error(), tc.want) {
 				t.Errorf("%s error = %q, want %q", tc.name, err.Error(), tc.want)
 			}
 		}
+		freeTextKeys := map[string]bool{
+			"q":        true,
+			"key":      true,
+			"view":     true,
+			"group_by": true,
+		}
+		for k := range filterQueryKeys {
+			if !testedRefusalKeys[k] && !freeTextKeys[k] {
+				t.Errorf("filterQueryKeys key %q is neither in the refusal table nor in freeTextKeys", k)
+			}
+		}
+
+		// archived " True " is stored as "true" and finds only archived issues.
+		archivedIssue := e.issue("ArchivedOnly", IssueInput{})
+		must(e.UpdateIssue(ctx, e.owner, archivedIssue.ID, IssueInput{Archived: ptr(true)}))(t)
+		archivedFilter := e.filter("ArchivedFilter", map[string]string{"archived": " True "}, FilterInput{ProjectID: &e.p.ID})
+		if archivedFilter.Query["archived"] != "true" {
+			t.Errorf("archived = %q, want %q", archivedFilter.Query["archived"], "true")
+		}
+		parsedArchived := ParseIssueFilter(archivedFilter.Query)
+		parsedArchived.ProjectID = []string{e.p.ID}
+		archivedList := must(e.Issues(ctx, e.owner, e.ws.ID, parsedArchived))(t)
+		if archivedList.Total != 1 || len(archivedList.Items) != 1 || archivedList.Items[0].ID != archivedIssue.ID {
+			t.Errorf("archived issue list = %+v, want only %s", archivedList.Items, archivedIssue.ID)
+		}
+		e.ok(e.PinFilter(ctx, e.owner, archivedFilter.ID, PinInput{}))
+		archivedPins := must(e.PinnedFilters(ctx, e.owner, e.ws.ID))(t)
+		if len(archivedPins) != 1 || archivedPins[0].Count == nil || *archivedPins[0].Count != 1 {
+			t.Errorf("archived pinned filter count = %+v, want 1", archivedPins)
+		}
+		e.ok(e.UnpinFilter(ctx, e.owner, archivedFilter.ID))
 
 		// updated_since accepts RFC3339 or positive milliseconds, stores milliseconds, and filters issues.
 		const cutoffTime = "2026-01-31T14:00:00Z"
@@ -347,7 +456,7 @@ func TestSavedFilterValidationAndRefusals(t *testing.T) {
 		}
 		e.ok(e.UnpinFilter(ctx, e.owner, sinceTime.ID))
 
-		// A filter stored earlier with a wrong key still lists, counts, and accepts a rename.
+		// A filter stored earlier with a wrong key, bad value, or limit/offset still lists, counts, and accepts a rename.
 		e.issue("High", IssueInput{Priority: ptr("high")})
 		legacyID := "legacy-filter-1"
 		const legacyQuery = `{"label":"architecture","unknown":"1","priority":"high"}`
@@ -357,14 +466,21 @@ func TestSavedFilterValidationAndRefusals(t *testing.T) {
 		const legacyBadPriorityQuery = `{"priority":"Bogus"}`
 		must(0, e.DB.Q().Exec(ctx, `INSERT INTO saved_filters (id, workspace_id, project_id, owner_id, name, query, is_shared, created_at, updated_at)
 			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, legacyBadPriorityID, e.ws.ID, e.p.ID, e.owner.UserID, "LegacyBadPriority", legacyBadPriorityQuery, true, 1, 1))(t)
+		legacyLimitID := "legacy-filter-limit-offset"
+		const legacyLimitQuery = `{"limit":"10","offset":"5","priority":"high"}`
+		must(0, e.DB.Q().Exec(ctx, `INSERT INTO saved_filters (id, workspace_id, project_id, owner_id, name, query, is_shared, created_at, updated_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, legacyLimitID, e.ws.ID, e.p.ID, e.owner.UserID, "LegacyLimit", legacyLimitQuery, true, 1, 1))(t)
 		listed := must(e.Filters(ctx, e.owner, e.ws.ID))(t)
-		idx, badIdx := -1, -1
+		idx, badIdx, limitIdx := -1, -1, -1
 		for i, f := range listed {
 			if f.ID == legacyID {
 				idx = i
 			}
 			if f.ID == legacyBadPriorityID {
 				badIdx = i
+			}
+			if f.ID == legacyLimitID {
+				limitIdx = i
 			}
 		}
 		if idx < 0 || listed[idx].Query["unknown"] != "1" || listed[idx].Query["label"] != "architecture" {
@@ -373,10 +489,19 @@ func TestSavedFilterValidationAndRefusals(t *testing.T) {
 		if badIdx < 0 || listed[badIdx].Query["priority"] != "Bogus" {
 			t.Fatalf("legacy bad-priority filter not listed intact: %+v", listed)
 		}
+		if limitIdx < 0 || listed[limitIdx].Query["limit"] != "10" || listed[limitIdx].Query["offset"] != "5" {
+			t.Fatalf("legacy limit/offset filter not listed intact: %+v", listed)
+		}
 		e.ok(e.PinFilter(ctx, e.owner, legacyID, PinInput{}))
 		pins := must(e.PinnedFilters(ctx, e.owner, e.ws.ID))(t)
 		if len(pins) != 1 || pins[0].Count == nil || *pins[0].Count != 1 {
 			t.Errorf("legacy pinned filter count = %+v, want 1", pins)
+		}
+		e.ok(e.UnpinFilter(ctx, e.owner, legacyID))
+		e.ok(e.PinFilter(ctx, e.owner, legacyLimitID, PinInput{}))
+		limitPins := must(e.PinnedFilters(ctx, e.owner, e.ws.ID))(t)
+		if len(limitPins) != 1 || limitPins[0].Count == nil || *limitPins[0].Count != 1 {
+			t.Errorf("legacy limit/offset pinned filter count = %+v, want 1", limitPins)
 		}
 		renamed := must(e.UpdateFilter(ctx, e.owner, legacyID, FilterInput{Name: ptr("Legacy Renamed")}))(t)
 		if renamed.Name != "Legacy Renamed" || renamed.Query["unknown"] != "1" {
@@ -385,6 +510,10 @@ func TestSavedFilterValidationAndRefusals(t *testing.T) {
 		renamedBad := must(e.UpdateFilter(ctx, e.owner, legacyBadPriorityID, FilterInput{Name: ptr("Legacy Bad Priority Renamed")}))(t)
 		if renamedBad.Name != "Legacy Bad Priority Renamed" || renamedBad.Query["priority"] != "Bogus" {
 			t.Errorf("renamed legacy bad-priority filter = %+v", renamedBad)
+		}
+		renamedLimit := must(e.UpdateFilter(ctx, e.owner, legacyLimitID, FilterInput{Name: ptr("Legacy Limit Renamed")}))(t)
+		if renamedLimit.Name != "Legacy Limit Renamed" || renamedLimit.Query["limit"] != "10" || renamedLimit.Query["offset"] != "5" {
+			t.Errorf("renamed legacy limit/offset filter = %+v", renamedLimit)
 		}
 
 		// Notification unknown kind refusal lists all sorted notificationEvents keys.
