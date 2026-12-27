@@ -1739,7 +1739,7 @@ func (s *Service) wakeAgentForPRIssue(ctx context.Context, q *store.Q, p Project
 		}
 		body := promptExtra
 		if kind == "conflict" && body == "" {
-			body = "The pull request has a merge conflict with the default branch. Merge the default branch carefully without overwriting others' work."
+			body = "The pull request has a merge conflict with the default branch. If the runner prepares the merge in the working tree (no MERGE_HEAD), resolve the conflict markers, keep the other changed files from the default branch, and let the runner commit; otherwise check the branch state first."
 		}
 		if err := q.Insert(ctx, "agent_job_inputs", "id, job_id, kind, event_id, body, created_at",
 			store.NewID(), jobID, kind, eventKey, body, now); err != nil {

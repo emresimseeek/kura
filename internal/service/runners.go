@@ -6682,7 +6682,7 @@ func inputText(kind, issueKey, body, authorName string) string {
 	case "ci":
 		return fmt.Sprintf("CI failed on the pull request for %s. Check the failure details and fix it.", issueKey)
 	case "conflict":
-		return fmt.Sprintf("The pull request for %s conflicts with the default branch. Merge the default branch carefully without overwriting others' work.", issueKey)
+		return fmt.Sprintf("The pull request for %s conflicts with the default branch. If the runner prepares the merge in the working tree (no MERGE_HEAD), resolve the conflict markers, keep the other changed files from the default branch, and let the runner commit; otherwise check the branch state first.", issueKey)
 	}
 	return fmt.Sprintf("Update on %s. Read it with your Kura tools.", issueKey)
 }

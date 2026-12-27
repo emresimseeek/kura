@@ -359,6 +359,12 @@ func TestRunnerCIWakeLimitAndGreenReview(t *testing.T) {
 		if conf.Reason != "conflict" || conf.Session != "sess-1" || conf.Repo == nil || !conf.Repo.MergeDefault {
 			t.Fatalf("expected conflict wake with merge_default=true, got %+v", conf)
 		}
+		if strings.Contains(conf.Prompt, "The runner merges the default branch") || !strings.Contains(conf.Prompt, "no MERGE_HEAD") || !strings.Contains(conf.Prompt, "let the runner commit") {
+			t.Fatalf("unexpected conflict job prompt: %q", conf.Prompt)
+		}
+		if got := inputText("conflict", is.Key, "", ""); strings.Contains(got, "Merge the default branch") || !strings.Contains(got, "no MERGE_HEAD") {
+			t.Fatalf("unexpected conflict input text: %q", got)
+		}
 		e.ok(e.RunnerEnd(ctx, f.ra, conf.ID, RunnerEndInput{Attempt: conf.Attempt, Outcome: "done"}))
 
 		// Attempt 2: failure on head2 is still within limit (2 distinct heads: head1, head2).
