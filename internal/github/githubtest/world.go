@@ -789,6 +789,13 @@ func (r *Repo) MultiParentCommit(branch, author, message string, parents ...stri
 	return c.sha
 }
 
+// DeleteBranch removes a branch, as GitHub does after a merge when the repository is set so.
+func (r *Repo) DeleteBranch(name string) {
+	r.f.mu.Lock()
+	defer r.f.mu.Unlock()
+	delete(r.branches, name)
+}
+
 // Branch starts a branch at a branch, tag or commit. For one that is there already
 // it plays a force push.
 func (r *Repo) Branch(name, at string) {

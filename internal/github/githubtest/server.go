@@ -943,6 +943,9 @@ func (f *Fake) createPull(r *http.Request, g *grant, repo *Repo) answer {
 	if in.Head == "" || in.Title == "" {
 		return refuse(http.StatusUnprocessableEntity, "Validation Failed")
 	}
+	if repo.branches[in.Base] == "" {
+		return refuse(http.StatusUnprocessableEntity, "Validation Failed")
+	}
 	for _, p := range repo.pulls {
 		if p.state == github.Open && !p.fork && p.branch == in.Head && p.base == in.Base {
 			return refuse(http.StatusUnprocessableEntity, "A pull request already exists for "+repo.owner()+":"+in.Head)
