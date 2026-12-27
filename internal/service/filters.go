@@ -5,7 +5,9 @@ import (
 	"maps"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/emresimseeek/kura/internal/store"
 )
@@ -256,6 +258,49 @@ func (s *Service) normalizeFilterQuery(ctx context.Context, q *store.Q, a Actor,
 		}
 		seenFrom[canonical] = k
 		out[canonical] = v
+	}
+
+	for _, choice := range []struct {
+		field   string
+		allowed []string
+	}{
+		{"category", []string{"backlog", "todo", "in_progress", "done"}},
+		{"priority", []string{"none", "low", "medium", "high", "urgent"}},
+		{"agent_state", slices.Concat(agentStates, []string{"none"})},
+	} {
+		if out[choice.field] == "" {
+			continue
+		}
+		not, refs, err := splitFilterTerms(choice.field, out[choice.field])
+		if err != nil {
+			return nil, err
+		}
+		valid := strings.Join(choice.allowed, ", ")
+		vals := make([]string, len(refs))
+		for i, ref := range refs {
+			v := strings.ToLower(ref)
+			if !slices.Contains(choice.allowed, v) {
+				return nil, invalid("Unknown " + choice.field + " " + QuoteName(ref) + ". Valid: " + valid)
+			}
+			vals[i] = v
+		}
+		out[choice.field] = joinFilterTerms(not, vals)
+	}
+
+	if out["updated_since"] != "" {
+		ms, err := parseFilterUpdatedSince(out["updated_since"])
+		if err != nil {
+			return nil, err
+		}
+		out["updated_since"] = ms
+	}
+
+	if out["ready"] != "" {
+		v := strings.ToLower(strings.TrimSpace(out["ready"]))
+		if v != "true" && v != "false" {
+			return nil, invalid("ready is true or false")
+		}
+		out["ready"] = v
 	}
 
 	needProjects := out["project_id"] != "" || out["status_id"] != "" || out["type_id"] != "" || out["sprint_id"] != "" || out["release_id"] != ""
@@ -580,6 +625,20 @@ func (s *Service) normalizeFilterQuery(ctx context.Context, q *store.Q, a Actor,
 	}
 
 	return out, nil
+}
+
+func parseFilterUpdatedSince(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if ms, err := strconv.ParseInt(trimmed, 10, 64); err == nil {
+		if ms > 0 {
+			return strconv.FormatInt(ms, 10), nil
+		}
+	} else if t, err := time.Parse(time.RFC3339, trimmed); err == nil {
+		if ms := t.UnixMilli(); ms > 0 {
+			return strconv.FormatInt(ms, 10), nil
+		}
+	}
+	return "", invalid("updated_since must be a time like 2026-01-31T14:00:00Z or positive Unix milliseconds")
 }
 
 func (s *Service) resolveFilterParent(ctx context.Context, q *store.Q, a Actor, visible []string, ref string) (string, error) {

@@ -276,21 +276,102 @@ func TestSavedFilterValidationAndRefusals(t *testing.T) {
 			t.Errorf("hidden former member leaked in %q", err.Error())
 		}
 
+		// Non-ID values: category, priority, agent_state, updated_since, ready.
+		cased := e.filter("Cased", map[string]string{
+			"priority":    "High",
+			"category":    "!In_Progress, Todo",
+			"agent_state": "Working, NONE",
+			"ready":       " True ",
+		}, FilterInput{})
+		for k, want := range map[string]string{
+			"priority":    "high",
+			"category":    "!in_progress,todo",
+			"agent_state": "working,none",
+			"ready":       "true",
+		} {
+			if cased.Query[k] != want {
+				t.Errorf("cased.Query[%q] = %q, want %q (all: %v)", k, cased.Query[k], want, cased.Query)
+			}
+		}
+		spaced := e.filter("SpacedPriority", map[string]string{"priority": "urgent, High"}, FilterInput{})
+		if spaced.Query["priority"] != "urgent,high" {
+			t.Errorf("spaced priority = %q, want %q", spaced.Query["priority"], "urgent,high")
+		}
+		for _, tc := range []struct {
+			name  string
+			query map[string]string
+			want  string
+		}{
+			{"unknown priority", map[string]string{"priority": "critical"}, "none, low, medium, high, urgent"},
+			{"unknown category", map[string]string{"category": "open"}, "backlog, todo, in_progress, done"},
+			{"unknown agent_state", map[string]string{"agent_state": "idle"}, "needs_approval, queued, working, not_started, quiet, waiting, stopped, none"},
+			{"bad updated_since text", map[string]string{"updated_since": "not-a-time"}, "2026-01-31T14:00:00Z"},
+			{"bad updated_since date", map[string]string{"updated_since": "2026-01-31"}, "2026-01-31T14:00:00Z"},
+			{"bad updated_since zero", map[string]string{"updated_since": "0"}, "positive Unix milliseconds"},
+			{"bad updated_since negative", map[string]string{"updated_since": "-5"}, "positive Unix milliseconds"},
+			{"bad updated_since pre-epoch", map[string]string{"updated_since": "1960-01-01T00:00:00Z"}, "positive Unix milliseconds"},
+			{"bad ready", map[string]string{"ready": "yes"}, "ready is true or false"},
+		} {
+			_, err := e.CreateFilter(ctx, e.owner, e.ws.ID, FilterInput{Name: ptr(tc.name), Query: &tc.query})
+			e.refused(err, "invalid")
+			if !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("%s error = %q, want %q", tc.name, err.Error(), tc.want)
+			}
+		}
+
+		// updated_since accepts RFC3339 or positive milliseconds, stores milliseconds, and filters issues.
+		const cutoffTime = "2026-01-31T14:00:00Z"
+		const cutoffMS = "1769868000000"
+		e.issue("BeforeCutoff", IssueInput{})
+		afterCutoff := e.issue("AfterCutoff", IssueInput{})
+		must(0, e.DB.Q().Exec(ctx, `UPDATE issues SET updated_at = ? WHERE project_id = ?`, 1769867999999, e.p.ID))(t)
+		must(0, e.DB.Q().Exec(ctx, `UPDATE issues SET updated_at = ? WHERE id = ?`, 1769868000000, afterCutoff.ID))(t)
+		sinceTime := e.filter("SinceTime", map[string]string{"updated_since": cutoffTime}, FilterInput{ProjectID: &e.p.ID})
+		if sinceTime.Query["updated_since"] != cutoffMS {
+			t.Errorf("updated_since from RFC3339 = %q, want %q", sinceTime.Query["updated_since"], cutoffMS)
+		}
+		sinceMS := e.filter("SinceMS", map[string]string{"updated_since": cutoffMS}, FilterInput{ProjectID: &e.p.ID})
+		if sinceMS.Query["updated_since"] != cutoffMS {
+			t.Errorf("updated_since from ms = %q, want %q", sinceMS.Query["updated_since"], cutoffMS)
+		}
+		e.ok(e.PinFilter(ctx, e.owner, sinceTime.ID, PinInput{}))
+		sincePins := must(e.PinnedFilters(ctx, e.owner, e.ws.ID))(t)
+		if len(sincePins) != 1 || sincePins[0].Count == nil || *sincePins[0].Count != 1 {
+			t.Errorf("updated_since pinned filter count = %+v, want 1", sincePins)
+		}
+		parsedSince := ParseIssueFilter(sinceTime.Query)
+		parsedSince.ProjectID = []string{e.p.ID}
+		sinceList := must(e.Issues(ctx, e.owner, e.ws.ID, parsedSince))(t)
+		if sinceList.Total != 1 || len(sinceList.Items) != 1 || sinceList.Items[0].ID != afterCutoff.ID {
+			t.Errorf("updated_since issue list = %+v, want only %s", sinceList.Items, afterCutoff.ID)
+		}
+		e.ok(e.UnpinFilter(ctx, e.owner, sinceTime.ID))
+
 		// A filter stored earlier with a wrong key still lists, counts, and accepts a rename.
 		e.issue("High", IssueInput{Priority: ptr("high")})
 		legacyID := "legacy-filter-1"
 		const legacyQuery = `{"label":"architecture","unknown":"1","priority":"high"}`
 		must(0, e.DB.Q().Exec(ctx, `INSERT INTO saved_filters (id, workspace_id, project_id, owner_id, name, query, is_shared, created_at, updated_at)
 			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, legacyID, e.ws.ID, e.p.ID, e.owner.UserID, "Legacy", legacyQuery, true, 1, 1))(t)
+		legacyBadPriorityID := "legacy-filter-bad-priority"
+		const legacyBadPriorityQuery = `{"priority":"Bogus"}`
+		must(0, e.DB.Q().Exec(ctx, `INSERT INTO saved_filters (id, workspace_id, project_id, owner_id, name, query, is_shared, created_at, updated_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, legacyBadPriorityID, e.ws.ID, e.p.ID, e.owner.UserID, "LegacyBadPriority", legacyBadPriorityQuery, true, 1, 1))(t)
 		listed := must(e.Filters(ctx, e.owner, e.ws.ID))(t)
-		idx := -1
+		idx, badIdx := -1, -1
 		for i, f := range listed {
 			if f.ID == legacyID {
 				idx = i
 			}
+			if f.ID == legacyBadPriorityID {
+				badIdx = i
+			}
 		}
 		if idx < 0 || listed[idx].Query["unknown"] != "1" || listed[idx].Query["label"] != "architecture" {
 			t.Fatalf("legacy filter not listed intact: %+v", listed)
+		}
+		if badIdx < 0 || listed[badIdx].Query["priority"] != "Bogus" {
+			t.Fatalf("legacy bad-priority filter not listed intact: %+v", listed)
 		}
 		e.ok(e.PinFilter(ctx, e.owner, legacyID, PinInput{}))
 		pins := must(e.PinnedFilters(ctx, e.owner, e.ws.ID))(t)
@@ -300,6 +381,10 @@ func TestSavedFilterValidationAndRefusals(t *testing.T) {
 		renamed := must(e.UpdateFilter(ctx, e.owner, legacyID, FilterInput{Name: ptr("Legacy Renamed")}))(t)
 		if renamed.Name != "Legacy Renamed" || renamed.Query["unknown"] != "1" {
 			t.Errorf("renamed legacy filter = %+v", renamed)
+		}
+		renamedBad := must(e.UpdateFilter(ctx, e.owner, legacyBadPriorityID, FilterInput{Name: ptr("Legacy Bad Priority Renamed")}))(t)
+		if renamedBad.Name != "Legacy Bad Priority Renamed" || renamedBad.Query["priority"] != "Bogus" {
+			t.Errorf("renamed legacy bad-priority filter = %+v", renamedBad)
 		}
 
 		// Notification unknown kind refusal lists all sorted notificationEvents keys.

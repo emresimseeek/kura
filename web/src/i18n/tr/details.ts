@@ -238,6 +238,10 @@ export const details: Record<string, string> = {
   "There is no {a} {b}. Available: {c}": "{a}: {b} yok. Mevcut: {c}",
   "Several match the {a} {b}. Use an ID: {c}":
     "{a}: {b} için birden fazla eşleşme var. Bir ID kullan: {c}",
+  "Unknown {a} {b}. Valid: {c}": "Tanınmayan {a}: {b}. Geçerli değerler: {c}",
+  "updated_since must be a time like 2026-01-31T14:00:00Z or positive Unix milliseconds":
+    "updated_since, 2026-01-31T14:00:00Z gibi bir zaman ya da pozitif Unix milisaniyesi olmalı",
+  "ready is true or false": "ready, true ya da false olabilir",
   "Unknown kind {x}": "Tanınmayan tür: {x}",
   "Unknown kind {a}. Valid: {b}": "Tanınmayan tür: {a}. Geçerli değerler: {b}",
   "Too many notifications at once": "Bir seferde çok fazla bildirim",

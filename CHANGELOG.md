@@ -10,7 +10,7 @@ number rises with every release, also for new features, and after 9 the middle o
 ### Fixed
 
 - An agent's pull request whose branch was cleanly updated from the base branch outside Kura (for example with GitHub's "Update branch" button) now continues CI checks and review while keeping existing approval rules and without allowing automatic merge of unpushed commits. Other outside commits are recorded once on the issue history with the short commit SHA and next step instead of leaving the issue silent.
-- Saved filters now accept the `list_tasks` name keys (`project`, `status`, `type`, `assignee`, `reporter`, `label`, `sprint`, `release`, `parent`) and resolve names to IDs on write (keeping `me`, `none`, `active`, leading `!` and comma lists), refuse unknown keys with the list of valid keys and aliases, and still open and rename filters saved earlier with old keys.
+- Saved filters now accept the `list_tasks` name keys (`project`, `status`, `type`, `assignee`, `reporter`, `label`, `sprint`, `release`, `parent`) and resolve names to IDs on write (keeping `me`, `none`, `active`, leading `!` and comma lists), normalize and validate `category`, `priority`, `agent_state`, `updated_since` (stored as milliseconds) and `ready`, refuse unknown keys and invalid values with the valid ones, and still open and rename filters saved earlier with old or wrong values.
 - Notification queries refuse an unknown `kind` with the sorted list of valid kinds, and conversation queries refuse an unknown `tab` saying that `all` is only for admins of the workspace.
 
 ## [2.5.1] - 2026-12-27
