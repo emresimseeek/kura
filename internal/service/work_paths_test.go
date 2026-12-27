@@ -284,3 +284,117 @@ func TestWorkPathsRandomOuterFenceAndTruncation(t *testing.T) {
 		}
 	})
 }
+
+func TestOpenPathsFoldersEscapingAndUnmatched(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		f := e.runnerSetup("Box", worksForOwner)
+		e.issue("Folder task", IssueInput{AssigneeID: &f.bot.UserID})
+		poll := f.poll("inst-1", nil, 1)
+		j := poll.Jobs[0]
+		f.poll("inst-1", []RunnerRunningRef{{Job: j.ID, Attempt: j.Attempt}}, 0)
+		e.ok(e.RunnerPaths(ctx, f.ra, j.ID, RunnerPathsInput{
+			Attempt: j.Attempt,
+			Paths: []string{
+				"internal/mcp/x.go",
+				"internal/service/work_paths.go",
+				"internal/service/sub/y.go",
+				"internal/workXpaths/a.go",
+				"internal/work_paths/a.go",
+				"internal/1000/a.go",
+				"internal/100%/a.go",
+				"Internal/mcp/upper.go",
+				".github/workflows/ci.yml",
+				"café/file.go",
+			},
+		}))
+
+		gotPaths := func(filters ...string) OpenPathsOutput {
+			t.Helper()
+			return must(e.OpenPaths(ctx, e.owner, OpenPathsInput{Project: e.p.Key, Paths: filters}))(t)
+		}
+		flatPaths := func(out OpenPathsOutput) []string {
+			var all []string
+			for _, ent := range out.Entries {
+				all = append(all, ent.Paths...)
+			}
+			return all
+		}
+		equalPaths := func(label string, got, want []string) {
+			t.Helper()
+			if len(got) != len(want) {
+				t.Fatalf("%s: got %v, want %v", label, got, want)
+			}
+			for i := range want {
+				if got[i] != want[i] {
+					t.Fatalf("%s: got %v, want %v", label, got, want)
+				}
+			}
+		}
+
+		// Folder matches below with or without trailing slash, leading "./", or leading "/".
+		for _, q := range []string{"internal/service/", "internal/service", "./internal/service/", "/internal/service", "///./internal/./service//"} {
+			out := gotPaths(q)
+			equalPaths(q, flatPaths(out), []string{"internal/service/sub/y.go", "internal/service/work_paths.go"})
+			if len(out.Unmatched) != 0 {
+				t.Fatalf("%q: unexpected unmatched %+v", q, out.Unmatched)
+			}
+		}
+		// Exact segment boundary and case sensitivity (including SQLite vs PostgreSQL parity).
+		equalPaths("internal/mcp", flatPaths(gotPaths("internal/mcp")), []string{"internal/mcp/x.go"})
+		if out := gotPaths("internal/mc"); out.TotalFile != 0 || len(out.Entries) != 0 || len(out.Unmatched) != 0 {
+			t.Fatalf("internal/mc must not match internal/mcp/x.go, got %+v", out)
+		}
+		// "_", "%", leading dot, and Unicode match literally.
+		equalPaths("work_paths", flatPaths(gotPaths("internal/work_paths")), []string{"internal/work_paths/a.go"})
+		equalPaths("100%", flatPaths(gotPaths("internal/100%")), []string{"internal/100%/a.go"})
+		equalPaths(".github", flatPaths(gotPaths("./.github/")), []string{".github/workflows/ci.yml"})
+		equalPaths("café", flatPaths(gotPaths("café")), []string{"café/file.go"})
+		// Repo root folder matches all open files.
+		for _, root := range []string{".", "./", "/"} {
+			if out := gotPaths(root); out.TotalFile != 10 {
+				t.Fatalf("%q: expected 10 open files, got %+v", root, out)
+			}
+		}
+
+		// Paths that cannot match never fall back to returning all open work and report why.
+		for _, tc := range []struct {
+			name string
+			in   string
+		}{
+			{"empty", "   "},
+			{"ignored_lock", "go.sum"},
+			{"ignored_gen", "./api/foo.pb.go"},
+			{"parent_traversal", "../other/x.go"},
+			{"leading_slash_traversal", "/../internal/mcp"},
+			{"url", "file:///repo/internal/mcp"},
+			{"windows_drive", `C:\repo\internal\mcp`},
+			{"home", "~/repo/internal/mcp"},
+			{"glob", "internal/service/*.go"},
+			{"backslash", `internal\mcp`},
+			{"too_long", strings.Repeat("a/", 155) + "x.go"},
+		} {
+			out := gotPaths(tc.in)
+			if out.TotalFile != 0 || len(out.Entries) != 0 || out.Entries == nil {
+				t.Fatalf("%s (%q): expected empty non-nil entries, got %+v", tc.name, tc.in, out)
+			}
+			if len(out.Unmatched) != 1 || out.Unmatched[0].Reason == "" {
+				t.Fatalf("%s (%q): expected 1 unmatched reason, got %+v", tc.name, tc.in, out.Unmatched)
+			}
+		}
+
+		// Mixed valid and unmatchable filters return matches and report the bad paths.
+		mixed := gotPaths("internal/mcp", "go.sum", "internal/service/*.go")
+		equalPaths("mixed", flatPaths(mixed), []string{"internal/mcp/x.go"})
+		if len(mixed.Unmatched) != 2 {
+			t.Fatalf("mixed: expected 2 unmatched entries, got %+v", mixed.Unmatched)
+		}
+
+		// More than 500 filters is refused with guidance.
+		tooMany := make([]string, maxWorkPaths+1)
+		for i := range tooMany {
+			tooMany[i] = "internal/mcp"
+		}
+		e.refused(skip(e.OpenPaths(ctx, e.owner, OpenPathsInput{Project: e.p.Key, Paths: tooMany})), "invalid")
+	})
+}
