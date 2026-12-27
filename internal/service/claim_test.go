@@ -281,13 +281,19 @@ func TestSilentHasAnIndex(t *testing.T) {
 			e.ok(e.DB.Q().Select(t.Context(), &steps, query, f.args...))
 			return fmt.Sprint(steps)
 		}
-		f := silent(agentWorking, 1, store.Now(), false)
+		f := silent(agentWorking, 1, 1, store.Now(), false)
 		f.add("i.id = ?", "x")
 		if plan := planOf(f); !strings.Contains(plan, "events_waiting") || strings.Contains(plan, "events_workspace") ||
 			!strings.Contains(plan, "api_key_calls_key") || strings.Contains(plan, "Seq Scan on api_key_calls") || strings.Contains(plan, "SCAN c") {
 			t.Errorf("the plan: %s", plan)
 		}
-		left := silent(agentQuiet, 1, store.Now(), false)
+		tb := silent(agentQuiet, 2, 2, store.Now(), false)
+		tb.add("i.id = ?", "x")
+		if plan := planOf(tb); !strings.Contains(plan, "events_waiting") || strings.Contains(plan, "events_workspace") ||
+			!strings.Contains(plan, "api_key_calls_key") || strings.Contains(plan, "Seq Scan on api_key_calls") || strings.Contains(plan, "SCAN c") {
+			t.Errorf("the take-back plan: %s", plan)
+		}
+		left := silent(agentQuiet, 1, 1, store.Now(), false)
 		left.add(`(SELECT ev.field FROM events ev WHERE ev.issue_id = i.id AND ev.kind = 'agent.quiet' ORDER BY ev.id DESC LIMIT 1) = 'left_behind'`)
 		left.add("i.id = ?", "x")
 		if plan := planOf(left); !strings.Contains(plan, "events_issue") || strings.Contains(plan, "events_workspace") {
@@ -583,6 +589,109 @@ func TestQuietAgentAcrossWorkspace(t *testing.T) {
 				}
 			}
 			assertOne(e, rep, bot.UserID, "3")
+		})
+	})
+
+	t.Run("left-behind quiet issue waits for 2x silence before take-back", func(t *testing.T) {
+		each(t, func(t *testing.T, e *env) {
+			ctx := t.Context()
+			must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{TakeBack: ptr(true)}))(t)
+			bot, rep := e.agent(e.owner, "Bot"), e.join("Rob Reporter", "member")
+			active := must(e.CreateIssue(ctx, rep, e.p.ID, IssueInput{Title: ptr("Active")}))(t)
+			stale := must(e.CreateIssue(ctx, rep, e.p.ID, IssueInput{Title: ptr("Stale")}))(t)
+			must(e.ClaimIssue(ctx, bot, active.ID, ClaimInput{}))(t)
+			must(e.ClaimIssue(ctx, bot, stale.ID, ClaimInput{}))(t)
+			base := store.Now()
+			e.sql(`UPDATE issues SET agent_seen_at = ? WHERE id IN (?, ?)`, base, active.ID, stale.ID)
+			var now int64
+			e.clock = func() time.Time { return time.UnixMilli(now) }
+			callActive := func(at time.Duration) {
+				now = base + at.Milliseconds()
+				e.call(bot, "get_task", false, func(ctx context.Context) error { return skip(e.Issue(ctx, bot, active.ID)) })
+				e.ok(e.FlushCalls(ctx))
+			}
+
+			// Mark stale quiet at 4x while active is still being worked on.
+			callActive(3*time.Hour + 50*time.Minute)
+			e.ok(e.MarkQuietAgents(ctx, time.UnixMilli(base).Add(4*time.Hour)))
+			if got := e.state(stale.ID); got != agentQuiet {
+				t.Fatalf("at 4x stale is %s, want quiet", got)
+			}
+			// Make the last call shortly after 4x so stale's agent_state_at is 1x old at last call + 1x.
+			callActive(4*time.Hour + 10*time.Minute)
+			lastCall := time.UnixMilli(now)
+
+			// At last call + 1x: one notice counting both issues, stale still assigned and quiet.
+			e.ok(e.MarkQuietAgents(ctx, lastCall.Add(time.Hour)))
+			assertOne(e, rep, bot.UserID, "2")
+			if d := e.load(stale.ID); d.AssigneeID == nil || deref(d.AgentState) != agentQuiet {
+				t.Fatalf("at last call + 1x stale changed: %+v", d.Issue)
+			}
+			if d := e.load(active.ID); d.AssigneeID == nil || deref(d.AgentState) != agentQuiet {
+				t.Fatalf("at last call + 1x active changed: %+v", d.Issue)
+			}
+
+			// Still assigned just before last call + 2x, then taken back at 2x with still one notice.
+			e.ok(e.MarkQuietAgents(ctx, lastCall.Add(2*time.Hour-time.Second)))
+			if e.load(stale.ID).AssigneeID == nil {
+				t.Fatalf("stale taken back before last call + 2x")
+			}
+			e.ok(e.MarkQuietAgents(ctx, lastCall.Add(2*time.Hour)))
+			for _, id := range []string{stale.ID, active.ID} {
+				if d := e.load(id); d.AssigneeID != nil || d.AgentState != nil || d.StatusID != e.p.status("Todo") {
+					t.Fatalf("issue %s not taken back at last call + 2x: %+v", id, d.Issue)
+				}
+			}
+			assertOne(e, rep, bot.UserID, "2")
+		})
+	})
+
+	t.Run("program actor sees parent key calls and gives one notice on silence", func(t *testing.T) {
+		each(t, func(t *testing.T, e *env) {
+			ctx := t.Context()
+			parent := e.agent(e.owner, "Bot")
+			token, _ := e.newKey(parent.UserID)
+			_ = e.as(token, "codex-mcp-client")
+			prog := e.as(token, "opencode")
+			if prog.UserID == parent.UserID {
+				t.Fatal("program actor did not get its own account")
+			}
+			var programOf string
+			e.ok(e.DB.Q().Get(ctx, &programOf, `SELECT COALESCE(program_of, '') FROM users WHERE id = ?`, prog.UserID))
+			if programOf != parent.UserID {
+				t.Fatalf("program_of = %q, want %q", programOf, parent.UserID)
+			}
+			secondKey := e.key(e.owner, parent.UserID, nil)
+			rep := e.join("Rob Reporter", "member")
+			var ids []string
+			for _, title := range []string{"One", "Two", "Three"} {
+				is := must(e.CreateIssue(ctx, rep, e.p.ID, IssueInput{Title: &title}))(t)
+				must(e.ClaimIssue(ctx, prog, is.ID, ClaimInput{}))(t)
+				ids = append(ids, is.ID)
+			}
+			base := store.Now()
+			e.sql(`UPDATE issues SET agent_seen_at = ? WHERE project_id = ?`, base, e.p.ID)
+			// Call on one issue through the parent's key (different key from the claim).
+			now := base + 50*time.Minute.Milliseconds()
+			e.clock = func() time.Time { return time.UnixMilli(now) }
+			e.call(secondKey, "get_task", false, func(ctx context.Context) error { return skip(e.Issue(ctx, secondKey, ids[0])) })
+			e.ok(e.MarkQuietAgents(ctx, time.UnixMilli(base).Add(time.Hour)))
+			for _, id := range ids {
+				if got := e.state(id); got != agentWorking {
+					t.Errorf("issue %s is %s while parent key calls elsewhere", id, got)
+				}
+			}
+			if got := quietNotices(e, rep); len(got) != 0 {
+				t.Errorf("expected no quiet notice, got %+v", got)
+			}
+			// Silence across the parent's keys produces one notice whose topic carries the parent key call time.
+			e.ok(e.MarkQuietAgents(ctx, time.UnixMilli(now).Add(time.Hour)))
+			n := assertOne(e, rep, prog.UserID, "3")
+			var gotTopic string
+			e.ok(e.DB.Q().Get(ctx, &gotTopic, `SELECT topic FROM notifications WHERE id = ?`, n.ID))
+			if wantTopic := fmt.Sprintf("agent.quiet:%s:%s:%d", e.p.ID, prog.UserID, now); gotTopic != wantTopic {
+				t.Errorf("topic = %q, want %q", gotTopic, wantTopic)
+			}
 		})
 	})
 }

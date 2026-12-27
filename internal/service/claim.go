@@ -521,29 +521,30 @@ func projectWith(ctx context.Context, q *store.Q, issueID string) (p Project, er
 // Quiet agents
 
 // activeElsewhere reports whether the issue's agent made a non-usage call
-// through any of its keys in the same workspace within the project's quiet minutes.
-func activeElsewhere(now int64) (string, []any) {
-	// api_key_calls is indexed on (api_key_id, id). Bound id by the largest quiet
-	// window, using min with store.Now() so tests that move s.clock forward still
-	// see recent calls.
-	minID := store.IDAt(min(now, store.Now()) - slices.Max(agentQuietTimes)*time.Minute.Milliseconds())
+// through any of its keys in the same workspace within times times the project's
+// quiet minutes.
+func activeElsewhere(times, now int64) (string, []any) {
+	// api_key_calls is indexed on (api_key_id, id). Bound id by times the largest
+	// quiet window, using min with store.Now() so tests that move s.clock forward
+	// still see recent calls.
+	minID := store.IDAt(min(now, store.Now()) - times*slices.Max(agentQuietTimes)*time.Minute.Milliseconds())
 	return `EXISTS (SELECT 1 FROM users u
 		JOIN api_keys k ON k.user_id = COALESCE(u.program_of, u.id)
 		JOIN api_key_calls c ON c.api_key_id = k.id
 		WHERE u.id = i.assignee_id AND c.id >= ? AND c.workspace_id = p.workspace_id
 		AND c.action <> '` + reportsUsage + `' AND c.created_at + p.agent_quiet_minutes * ? > ?)`,
-		[]any{minID, time.Minute.Milliseconds(), now}
+		[]any{minID, times * time.Minute.Milliseconds(), now}
 }
 
 // silent finds issues whose agent is in state and gave no sign of life for times
 // the minutes that its project allows. An unknown one is not counted. When
-// elsewhere is false, the agent must be silent across the whole workspace; when
-// true, it must have been active elsewhere in the workspace within the project's
-// quiet minutes. While it waited for an answer, or the issue for a person, it had
+// elsewhere is false, the agent must have made no workspace call within
+// callTimes the project's minutes; when true, it must have made one within that
+// window. While it waited for an answer, or the issue for a person, it had
 // nothing to say, so the time starts again after that: also when the status is
 // gone or belongs to the project that the issue came from, or when somebody took
 // its mark away.
-func silent(state string, times int64, now int64, elsewhere bool) filter {
+func silent(state string, times, callTimes, now int64, elsewhere bool) filter {
 	var f filter
 	f.add("i.agent_state = ? AND i.resolved_at IS NULL AND i.archived_at IS NULL AND i.deleted_at IS NULL AND p.archived_at IS NULL", state)
 	f.add("p.agent_quiet_minutes > 0 AND i.agent_seen_at IS NOT NULL AND i.agent_seen_at + p.agent_quiet_minutes * ? <= ?", times*time.Minute.Milliseconds(), now)
@@ -560,7 +561,7 @@ func silent(state string, times int64, now int64, elsewhere bool) filter {
 	} else {
 		f.add(`NOT EXISTS (SELECT 1 FROM agent_jobs j WHERE j.issue_id = i.id AND j.state IN ('queued', 'running', 'waiting'))`)
 	}
-	cond, args := activeElsewhere(now)
+	cond, args := activeElsewhere(callTimes, now)
 	if elsewhere {
 		f.add(cond, args...)
 	} else {
@@ -603,7 +604,7 @@ func (s *Service) MarkQuietAgents(ctx context.Context, now time.Time) error {
 		}
 		return s.notifyQuietAgent(ctx, q, p, is, nowMs)
 	}
-	if err := s.eachSilent(ctx, silent(agentWorking, 1, nowMs, false), func(q *store.Q, p Project, is *Issue) error {
+	if err := s.eachSilent(ctx, silent(agentWorking, 1, 1, nowMs, false), func(q *store.Q, p Project, is *Issue) error {
 		return mark(q, p, is, true)
 	}); err != nil {
 		return err
@@ -611,7 +612,7 @@ func (s *Service) MarkQuietAgents(ctx context.Context, now time.Time) error {
 	// Issues that turned quiet while the agent worked elsewhere were not notified
 	// yet. Once the agent falls silent everywhere, tell them (once) and clear the
 	// marker so a deleted notice does not reappear.
-	leftBehindQuiet := silent(agentQuiet, 1, nowMs, false)
+	leftBehindQuiet := silent(agentQuiet, 1, 1, nowMs, false)
 	leftBehindQuiet.add(`(SELECT ev.field FROM events ev WHERE ev.issue_id = i.id AND ev.kind = 'agent.quiet' ORDER BY ev.id DESC LIMIT 1) = 'left_behind'`)
 	if err := s.eachSilent(ctx, leftBehindQuiet, func(q *store.Q, p Project, is *Issue) error {
 		if is.AssigneeID == nil {
@@ -624,13 +625,13 @@ func (s *Service) MarkQuietAgents(ctx context.Context, now time.Time) error {
 	}); err != nil {
 		return err
 	}
-	if err := s.eachSilent(ctx, silent(agentWorking, quietLeftBehindMultiplier, nowMs, true), func(q *store.Q, p Project, is *Issue) error {
+	if err := s.eachSilent(ctx, silent(agentWorking, quietLeftBehindMultiplier, 1, nowMs, true), func(q *store.Q, p Project, is *Issue) error {
 		return mark(q, p, is, false)
 	}); err != nil {
 		return err
 	}
 	takeBack := func(times int64, elsewhere bool) error {
-		gone := silent(agentQuiet, times, nowMs, elsewhere)
+		gone := silent(agentQuiet, times, 2, nowMs, elsewhere)
 		gone.add("p.agent_take_back")
 		// After a time in which the server was off the agent first gets a chance to call.
 		gone.add("i.agent_state_at + p.agent_quiet_minutes * ? <= ?", time.Minute.Milliseconds(), nowMs)
