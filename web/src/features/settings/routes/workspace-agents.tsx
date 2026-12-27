@@ -1,12 +1,13 @@
 import { Link, useNavigate } from "@tanstack/react-router";
-import { Bot, CircleStop, FolderOpen, Pencil, Play, Plus, Trash2 } from "lucide-react";
+import { Bot, CircleStop, FolderOpen, Pencil, Play, Plug, Plus, Trash2 } from "lucide-react";
 import { useState } from "react";
 import { useMembers, useWorkspaceAccess, useWorkspaceAgents } from "@/api/members";
 import { useProjects } from "@/api/projects";
 import { useRunners } from "@/api/runners";
-import type { MemberUser, WorkspaceAgent } from "@/api/types";
-import { ProgramLogo } from "@/components/agent-programs";
+import type { Member, MemberUser, ProgramReach, WorkspaceAgent } from "@/api/types";
+import { findAgentProgram, ProgramLogo } from "@/components/agent-programs";
 import { EmptyState } from "@/components/empty-state";
+import { Section } from "@/components/layout";
 import { RowMenu } from "@/components/row-menu";
 import { Button } from "@/components/ui/button";
 import {
@@ -23,6 +24,7 @@ import { programDisplayName } from "@/features/agents/status";
 import { WorkspaceUsage } from "@/features/planning/usage-report";
 import { useWorkspace } from "@/features/shell";
 import { t } from "@/i18n";
+import { formatDateTime, formatRelative } from "@/lib/format";
 import { personName } from "@/lib/person";
 import { cn } from "@/lib/utils";
 import { EditAgentForm } from "../components/agent-form";
@@ -35,6 +37,194 @@ import { AgentsSkeleton } from "../skeletons";
 
 const gridCols =
   "grid-cols-[minmax(0,1.1fr)_minmax(0,1.5fr)_minmax(0,0.8fr)_minmax(0,1fr)_minmax(0,1.3fr)_2rem]";
+const connectedGridCols =
+  "grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)_minmax(0,1.2fr)_minmax(0,1fr)_minmax(0,0.9fr)]";
+
+function reachInfo(conn: ProgramReach | null): { dot: string; label: string } {
+  if (!conn) return { dot: "bg-muted-foreground/60", label: t("settings.agents.reach.none") };
+  switch (conn.reach) {
+    case "listening":
+      return { dot: "bg-[var(--tag-green)]", label: t("settings.agents.reach.listening") };
+    case "asleep":
+      return { dot: "bg-[var(--tag-amber)]", label: t("settings.agents.reach.asleep") };
+    case "no_hook":
+      return { dot: "bg-muted-foreground/60", label: t("settings.agents.reach.noHook") };
+  }
+}
+
+function lastActiveText(timestamp: number | undefined): string {
+  if (timestamp === undefined) return t("settings.programs.never");
+  if (Math.abs(Date.now() - timestamp) < 60_000) return t("settings.programs.now");
+  return formatRelative(timestamp);
+}
+
+function connProgramLabel(conn: ProgramReach | null): string {
+  if (!conn) return "—";
+  if (conn.name) return conn.name;
+  if (conn.program) return programDisplayName(conn.program);
+  return "—";
+}
+
+function ConnectedProgramIcon({ program }: { program?: string }) {
+  return findAgentProgram(program) ? (
+    <ProgramLogo program={program ?? ""} className="size-[18px]" />
+  ) : (
+    <Plug aria-hidden="true" className="size-[18px] shrink-0 text-muted-foreground" />
+  );
+}
+
+function ConnectedAgentsTable({ members }: { members: Member[] }) {
+  return (
+    <div className="@container min-w-0">
+      <table aria-label={t("settings.agents.connected")} className="block w-full min-w-0 text-sm">
+        <thead className="block @max-xl:hidden">
+          <tr
+            className={cn(
+              "grid h-9 items-center gap-x-4 border-b text-left text-[13px] text-muted-foreground",
+              connectedGridCols,
+            )}
+          >
+            <th scope="col" className="font-normal">
+              {t("settings.agents.col.agent")}
+            </th>
+            <th scope="col" className="font-normal">
+              {t("settings.programs.col.owner")}
+            </th>
+            <th scope="col" className="font-normal">
+              {t("settings.programs.col.program")}
+            </th>
+            <th scope="col" className="font-normal">
+              {t("settings.agents.col.lastActive")}
+            </th>
+            <th scope="col" className="font-normal">
+              {t("settings.agents.col.reach")}
+            </th>
+          </tr>
+        </thead>
+        <tbody className="block">
+          {members.map((member) => {
+            const rows: (ProgramReach | null)[] =
+              member.connections && member.connections.length > 0 ? member.connections : [null];
+            const stateNote =
+              member.user.disabled_at !== null
+                ? t("settings.agents.now.disabled")
+                : member.user.paused_at !== null
+                  ? t("settings.agents.now.paused")
+                  : "";
+            return rows.map((conn, index) => {
+              const isFirst = index === 0;
+              const isLast = index === rows.length - 1;
+              const reach = reachInfo(conn);
+              const program = connProgramLabel(conn);
+              const lastActive = lastActiveText(conn?.last_used_at);
+              const owner = member.user.owner_name || "—";
+              const iconProgram = conn?.program ?? member.user.program ?? undefined;
+              const secondaryLine = (
+                isFirst
+                  ? [program !== "—" ? program : "", conn ? lastActive : "", stateNote]
+                  : [conn ? lastActive : ""]
+              )
+                .filter(Boolean)
+                .join(" · ");
+              const rowKey = conn
+                ? `${member.user.id}:${conn.program ?? ""}:${conn.name ?? ""}:${index}`
+                : member.user.id;
+              return (
+                <tr
+                  key={rowKey}
+                  className={cn(
+                    "min-h-12 items-center @xl:grid @xl:gap-x-4 @xl:py-2 @max-xl:flex @max-xl:flex-col @max-xl:items-stretch @max-xl:justify-center @max-xl:gap-0.5",
+                    isFirst ? "@max-xl:pt-3" : "@max-xl:pt-1",
+                    isLast ? "border-b @max-xl:pb-3" : "@max-xl:pb-1",
+                    connectedGridCols,
+                  )}
+                >
+                  {/* Wide desktop cells */}
+                  <td className="flex min-w-0 items-center gap-3 @max-xl:hidden">
+                    {isFirst && (
+                      <>
+                        <ConnectedProgramIcon program={iconProgram} />
+                        <span className="truncate font-medium text-foreground">
+                          {member.user.name}
+                        </span>
+                        {stateNote && (
+                          <span className="shrink-0 text-muted-foreground text-xs">
+                            {stateNote}
+                          </span>
+                        )}
+                      </>
+                    )}
+                  </td>
+                  <td className="truncate text-muted-foreground @max-xl:hidden">
+                    {isFirst ? owner : ""}
+                  </td>
+                  <td className="flex min-w-0 items-center gap-2 text-muted-foreground @max-xl:hidden">
+                    {conn && <ConnectedProgramIcon program={conn.program} />}
+                    <span className="truncate">{program}</span>
+                  </td>
+                  <td
+                    className="truncate text-muted-foreground tabular-nums @max-xl:hidden"
+                    title={
+                      conn?.last_used_at !== undefined
+                        ? formatDateTime(conn.last_used_at)
+                        : undefined
+                    }
+                  >
+                    {conn ? lastActive : "—"}
+                  </td>
+                  <td className="flex min-w-0 items-center gap-2 text-foreground @max-xl:hidden">
+                    <span
+                      aria-hidden="true"
+                      className={cn("size-[7px] shrink-0 rounded-full", reach.dot)}
+                    />
+                    <span className="truncate">{reach.label}</span>
+                  </td>
+
+                  {/* Phone two-line layout */}
+                  <td className="hidden min-w-0 flex-col gap-0.5 @max-xl:flex">
+                    <div className="flex min-w-0 items-center gap-2.5">
+                      {isFirst ? (
+                        <ConnectedProgramIcon program={iconProgram} />
+                      ) : (
+                        <span aria-hidden="true" className="size-[18px] shrink-0" />
+                      )}
+                      <span className="min-w-0 flex-1 truncate">
+                        {isFirst ? (
+                          <>
+                            <span className="font-medium text-foreground">{member.user.name}</span>
+                            {member.user.owner_name && (
+                              <span className="ml-1.5 font-normal text-muted-foreground text-xs">
+                                {member.user.owner_name}
+                              </span>
+                            )}
+                          </>
+                        ) : (
+                          <span className="text-foreground">{program}</span>
+                        )}
+                      </span>
+                      <span className="flex shrink-0 items-center gap-1.5 whitespace-nowrap text-foreground text-xs">
+                        <span
+                          aria-hidden="true"
+                          className={cn("size-[7px] shrink-0 rounded-full", reach.dot)}
+                        />
+                        <span>{reach.label}</span>
+                      </span>
+                    </div>
+                    {secondaryLine && (
+                      <div className="truncate pl-[28px] text-muted-foreground text-xs tabular-nums">
+                        {secondaryLine}
+                      </div>
+                    )}
+                  </td>
+                </tr>
+              );
+            });
+          })}
+        </tbody>
+      </table>
+    </div>
+  );
+}
 
 function nowInfo(agent: WorkspaceAgent): { dot: string; label: string } {
   switch (agent.now.kind) {
@@ -87,6 +277,12 @@ export default function WorkspaceAgentsRoute() {
   const [resuming, setResuming] = useState<MemberUser | null>(null);
 
   const members = membersQuery.data ?? [];
+  const programAgents = members.filter(
+    (member) =>
+      member.user.kind === "agent" &&
+      member.user.program_of === null &&
+      member.user.agent_type !== "runner",
+  );
   const runners = runnersQuery.data ?? [];
   const projects = projectsQuery.data ?? [];
   const hasRunner = runners.length > 0;
@@ -154,7 +350,10 @@ export default function WorkspaceAgentsRoute() {
     <SettingsPage title={t("settings.page.agents")} actions={newAgentButton}>
       <Loaded query={agentsQuery} skeleton={<AgentsSkeleton />}>
         {(agents) => {
-          if (agents.length === 0) {
+          if (agents.length === 0 && membersQuery.isPending) {
+            return <AgentsSkeleton />;
+          }
+          if (agents.length === 0 && programAgents.length === 0) {
             return (
               <EmptyState
                 icon={Bot}
@@ -180,7 +379,7 @@ export default function WorkspaceAgentsRoute() {
               />
             );
           }
-          return (
+          const runnerTable = agents.length > 0 && (
             <div className="@container min-w-0">
               <table
                 aria-label={t("settings.page.agents")}
@@ -462,6 +661,24 @@ export default function WorkspaceAgentsRoute() {
                   })}
                 </tbody>
               </table>
+            </div>
+          );
+          if (agents.length === 0) {
+            return (
+              <Section title={t("settings.agents.connected")}>
+                <ConnectedAgentsTable members={programAgents} />
+              </Section>
+            );
+          }
+          if (programAgents.length === 0) {
+            return runnerTable;
+          }
+          return (
+            <div className="grid min-w-0 grid-cols-1 gap-8">
+              <Section title={t("settings.agents.runner")}>{runnerTable}</Section>
+              <Section title={t("settings.agents.connected")}>
+                <ConnectedAgentsTable members={programAgents} />
+              </Section>
             </div>
           );
         }}

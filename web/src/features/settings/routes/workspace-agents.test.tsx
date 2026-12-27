@@ -235,6 +235,112 @@ describe("Workspace Agents and Connected programs", () => {
     expect(screen.queryByText(/Ada Box/)).toBeNull();
   });
 
+  it("renders connected agents with owner, program, last active, and reach words", () => {
+    const now = Date.UTC(2026, 11, 27, 12, 0, 0);
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.setSystemTime(now);
+    mockAgents = [];
+    mockMembers = [
+      {
+        user: {
+          ...makeUser({
+            id: "cp-1",
+            name: "NoraBot",
+            kind: "agent",
+            owner_id: "u-nora",
+            owner_name: "Nora",
+            program_of: null,
+            program: "claude code",
+            agent_type: "program",
+          }),
+          paused_at: null,
+          programs: ["Claude Code"],
+          suggested_name: null,
+        },
+        role: "member",
+        limited: false,
+        project_ids: [],
+        joined_at: now,
+        connections: [
+          {
+            program: "claude code",
+            name: "Claude Code 2.1.5",
+            last_used_at: now - 3 * 60_000,
+            reach: "no_hook",
+          },
+          {
+            program: "codex",
+            name: "Codex 1.0",
+            last_used_at: now - 10 * 60_000,
+            reach: "listening",
+          },
+        ],
+      },
+      {
+        user: {
+          ...makeUser({
+            id: "cp-2",
+            name: "Sleepy",
+            kind: "agent",
+            owner_id: "u-ada",
+            owner_name: "Ada",
+            program_of: null,
+            program: "opencode",
+            agent_type: "program",
+          }),
+          paused_at: null,
+          programs: ["OpenCode"],
+          suggested_name: null,
+        },
+        role: "member",
+        limited: false,
+        project_ids: [],
+        joined_at: now,
+        connections: [
+          {
+            program: "opencode",
+            name: "OpenCode 2.6",
+            last_used_at: now - 2 * 3_600_000,
+            reach: "asleep",
+          },
+        ],
+      },
+      {
+        user: {
+          ...makeUser({
+            id: "cp-3",
+            name: "IdleBot",
+            kind: "agent",
+            owner_id: "u-ada",
+            owner_name: "Ada",
+            program_of: null,
+            program: null,
+            agent_type: "program",
+          }),
+          paused_at: null,
+          programs: [],
+          suggested_name: null,
+        },
+        role: "member",
+        limited: false,
+        project_ids: [],
+        joined_at: now,
+      },
+    ];
+
+    renderWithClient(<WorkspaceAgentsRoute />);
+    expect(screen.queryByText("No agents")).not.toBeInTheDocument();
+    expect(screen.getByText("Connected agents")).toBeInTheDocument();
+    expect(screen.getAllByText("NoraBot").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("Nora").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("Claude Code 2.1.5").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("Codex 1.0").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("No hook").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("Listening").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("Asleep").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("Not connected").length).toBeGreaterThan(0);
+  });
+
   it("renders table A2 grouped by program, with legacy runner keys and others without keys", () => {
     renderWithClient(<WorkspaceConnectedProgramsRoute />);
     expect(screen.getAllByText("Claude Code").length).toBeGreaterThan(0);
