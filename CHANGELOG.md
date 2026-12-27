@@ -7,6 +7,11 @@ number rises with every release, also for new features, and after 9 the middle o
 
 ## [Unreleased]
 
+### Fixed
+
+- Work that was not pushed can be removed from the page of a runner also when a runner up to 2.2.1 left it. Its number of commits was missing,
+  so every removal failed. The runner counts again when it starts and when it cleans up.
+
 ## [2.4.8] - 2026-12-27
 
 **When you update:**

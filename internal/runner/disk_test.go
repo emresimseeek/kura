@@ -329,6 +329,21 @@ func TestFinishedWorkOnABranchNamedAfterTheIDIsNotShownAsUnsaved(t *testing.T) {
 	if got := r.unpushedWorktreesSnapshot(); len(got) != 1 || got[0].Reason != "uncommitted changes" {
 		t.Fatalf("real unsaved work has to be shown: %+v", got)
 	}
+
+	// A record without the number of its commits gets it, or nobody can confirm the removal.
+	if _, err := r.repo.CommitTurn(context.Background(), repo.CommitRequest{
+		RepoName: "acme/fresh", DefaultBranch: "main", Branch: branch, IssueID: id, IssueKey: "KUR-1",
+		WorktreeKey: key, Message: "feat: keep", AuthorName: "Agent", AuthorEmail: "agent@example.com",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rec = r.worktrees[key]
+	rec.UnpushedReason, rec.UnpushedCommits = repo.UnpushedCommitsReason, 0
+	r.saveWorktreeRecord(rec)
+	r.cleanupWorktrees(context.Background(), false)
+	if got := r.unpushedWorktreesSnapshot(); len(got) != 1 || got[0].Commits != 1 {
+		t.Fatalf("the number of commits is missing: %+v", got)
+	}
 }
 
 func TestNeedFullTriggersExactlyOneFullSyncAndDoubleNeedFullFails(t *testing.T) {
