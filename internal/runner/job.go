@@ -36,8 +36,9 @@ const (
 	moveHandoverTimeout       = time.Minute
 )
 
+// queuedInput is one text that the program has not read yet. One text can answer several inputs.
 type queuedInput struct {
-	id   string
+	ids  []string
 	text string
 }
 
@@ -45,12 +46,52 @@ const maxConflictTurns = 2
 
 const emptyDoneDetail = "Done without changes to code"
 
-func conflictTurnPrompt(issueKey, branch string, files []string) string {
-	list := strings.Join(files, ", ")
-	if list == "" {
-		list = "one or more files"
+const maxConflictPromptFiles = 20
+
+func formatConflictFiles(files []string) string {
+	if len(files) == 0 {
+		return "one or more files"
 	}
-	return fmt.Sprintf("Another commit was pushed to %s for %s while you worked, and merging it produced conflicts in: %s.\nResolve the conflict markers in the working tree carefully without losing the other changes, then answer with a short summary and a Commit: line in the repository's style (at most %d characters).", branch, issueKey, list, repo.MaxCommitSubjectRunes)
+	limit := min(len(files), maxConflictPromptFiles)
+	shown := make([]string, 0, limit)
+	for _, f := range files[:limit] {
+		shown = append(shown, singleLine(f, 200))
+	}
+	list := strings.Join(shown, ", ")
+	if extra := len(files) - limit; extra > 0 {
+		return fmt.Sprintf("%s, and %d more (search for conflict markers; the rest can include conflicts without markers)", list, extra)
+	}
+	return list
+}
+
+func conflictSourceLabel(branch, defaultBranch string) string {
+	branch = singleLine(branch, 120)
+	defaultBranch = singleLine(defaultBranch, 120)
+	switch {
+	case branch != "" && defaultBranch != "" && branch == defaultBranch:
+		return "the default branch (" + branch + ")"
+	case branch != "":
+		return branch
+	case defaultBranch != "":
+		return "the default branch (" + defaultBranch + ")"
+	default:
+		return "the default branch"
+	}
+}
+
+func conflictTurnPrompt(issueKey, branch, defaultBranch string, files []string) string {
+	source := conflictSourceLabel(branch, defaultBranch)
+	return fmt.Sprintf(
+		"The runner prepared the merge of %s for %s in the working tree and left HEAD where it was (no MERGE_HEAD; do not run git merge).\n"+
+			"Files with conflicts: %s.\n"+
+			"Other changed, new, or deleted files in the working tree come from %s and must stay; do not undo them.\n"+
+			"Resolve every conflict (a file without markers, such as deleted on one side, binary, mode, file/directory, or rename, still needs a decision), then answer with a short summary and a Commit: line in the repository's style (at most %d characters); the runner makes the commit.",
+		source,
+		singleLine(issueKey, 80),
+		formatConflictFiles(files),
+		source,
+		repo.MaxCommitSubjectRunes,
+	)
 }
 
 func leakRepairPrompt(summary string) string {
@@ -457,7 +498,7 @@ func (j *runningJob) knowsInputLocked(id string) bool {
 		return true
 	}
 	for _, qi := range j.queuedInputs {
-		if qi.id == id {
+		if slices.Contains(qi.ids, id) {
 			return true
 		}
 	}
@@ -511,7 +552,9 @@ func (j *runningJob) heldInputs() []string {
 
 	j.stateMu.Lock()
 	for _, qi := range j.queuedInputs {
-		add(qi.id)
+		for _, id := range qi.ids {
+			add(id)
+		}
 	}
 	for _, it := range j.pendingSyncInputs {
 		add(it.ID)
@@ -631,18 +674,18 @@ func (j *runningJob) markInputSent(id string) {
 }
 
 func (j *runningJob) handleInputRead(body string) {
-	var ackID string
+	var ackIDs []string
 	j.stateMu.Lock()
 	for i, qi := range j.queuedInputs {
 		if qi.text == body || j.redactor.Scrub(qi.text) == body {
-			ackID = qi.id
+			ackIDs = qi.ids
 			j.queuedInputs = append(j.queuedInputs[:i], j.queuedInputs[i+1:]...)
 			break
 		}
 	}
 	j.stateMu.Unlock()
-	if ackID != "" {
-		j.markInputDelivered(ackID)
+	for _, id := range ackIDs {
+		j.markInputDelivered(id)
 	}
 }
 
@@ -848,7 +891,8 @@ func (j *runningJob) execute(jobDir string) (EndRequest, bool) {
 
 	prompt := j.job.Prompt
 	if len(conflicts) > 0 {
-		prompt = conflictPromptPrefix(conflicts) + prompt
+		branch, defaultBranch := j.conflictBranchFallback(j.worktreeKey())
+		prompt = conflictPromptPrefix(conflicts, branch, defaultBranch) + prompt
 	}
 
 	internet := normalizeJobInternet(j.job.Project.Internet)
@@ -1115,9 +1159,11 @@ func (j *runningJob) runOneSession(specPtr *program.Spec, shellNotice string, pr
 						startFinish()
 					} else if isFinalMain && errors.Is(err, repo.ErrConflicts) && j.conflictTurns < maxConflictTurns {
 						if reason, _ := j.stopInfo(); reason == stopNone && j.currentDeadline().Sub(j.runner.now()) >= 30*time.Second {
-							_, files := j.runner.worktreeConflicts(j.worktreeKey())
+							wtKey := j.worktreeKey()
+							_, files := j.runner.worktreeConflicts(wtKey)
+							branch, defaultBranch := j.conflictBranchFallback(wtKey)
 							sendCtx, sendCancel := context.WithTimeout(j.ctx, 15*time.Second)
-							_, sendErr := session.Send(sendCtx, conflictTurnPrompt(j.job.Issue.Key, j.job.Repo.Branch, files))
+							_, sendErr := session.Send(sendCtx, conflictTurnPrompt(j.job.Issue.Key, branch, defaultBranch, files))
 							sendCancel()
 							if sendErr == nil {
 								j.conflictTurns++
@@ -1366,6 +1412,10 @@ func (j *runningJob) runOneSession(specPtr *program.Spec, shellNotice string, pr
 			nextPrompt += "\n\nLast message before rotation (summary):\n" + lastNote
 		}
 		nextPrompt += "\n\n" + j.job.Prompt
+		if _, conflicts := j.runner.worktreeConflicts(j.worktreeKey()); len(conflicts) > 0 {
+			branch, defaultBranch := j.conflictBranchFallback(j.worktreeKey())
+			nextPrompt = conflictPromptPrefix(conflicts, branch, defaultBranch) + nextPrompt
+		}
 		if shellNotice != "" {
 			nextPrompt = shellNotice + nextPrompt
 		}
@@ -1708,7 +1758,7 @@ func (j *runningJob) deliverPendingInputs(session program.Session) {
 		} else {
 			j.stateMu.Lock()
 			j.queuedInputs = append(j.queuedInputs, queuedInput{
-				id:   item.ID,
+				ids:  []string{item.ID},
 				text: item.Text,
 			})
 			j.stateMu.Unlock()
@@ -1861,7 +1911,7 @@ func (j *runningJob) integrateTarget(targetOID, label string, isRemoteJobBranch 
 		return err
 	}
 	if intRes.Conflicts {
-		j.runner.setWorktreeConflicts(wtKey, j.job, intRes.SecondParent, intRes.ConflictFiles)
+		j.runner.setWorktreeConflicts(wtKey, j.job, intRes.SecondParent, label, intRes.ConflictFiles)
 	} else {
 		if intRes.ResolvedConflicts {
 			j.runner.clearWorktreeConflicts(wtKey)
@@ -2704,8 +2754,28 @@ func shellUnavailableNotice(progName string, hostnameBlocked, hasRepo, hasBuild,
 	return line1 + "\n" + line2 + "\n\n"
 }
 
-func conflictPromptPrefix(files []string) string {
-	return fmt.Sprintf("Merge conflicts remain in these files: %s. Resolve every conflict, remove all conflict markers, and keep only the intended changes.\n\n", strings.Join(files, ", "))
+func (j *runningJob) conflictBranchFallback(wtKey string) (branch, defaultBranch string) {
+	if j.job.Repo != nil {
+		defaultBranch = j.job.Repo.DefaultBranch
+	}
+	branch = j.runner.worktreeConflictBranch(wtKey)
+	if branch == "" && j.job.Repo != nil {
+		branch = cmp.Or(j.job.Repo.BaseBranch, j.job.Repo.DefaultBranch)
+	}
+	return branch, defaultBranch
+}
+
+func conflictPromptPrefix(files []string, branch, defaultBranch string) string {
+	source := conflictSourceLabel(branch, defaultBranch)
+	return fmt.Sprintf(
+		"The runner prepared the merge of %s in the working tree and left HEAD where it was (no MERGE_HEAD; do not run git merge).\n"+
+			"Files with conflicts: %s.\n"+
+			"Other changed, new, or deleted files in the working tree come from %s and must stay; do not undo them.\n"+
+			"Resolve every conflict (a file without markers, such as deleted on one side, binary, mode, file/directory, or rename, still needs a decision) and keep the intended changes; the runner makes the commit.\n\n",
+		source,
+		formatConflictFiles(files),
+		source,
+	)
 }
 
 const (

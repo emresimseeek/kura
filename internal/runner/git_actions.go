@@ -269,21 +269,26 @@ func (j *runningJob) syncTargetBetweenTurns(session program.Session, isFinal boo
 	if len(conflicts) > 0 {
 		if j.conflictTurns < maxConflictTurns {
 			if reason, _ := j.stopInfo(); reason == stopNone && j.currentDeadline().Sub(j.runner.now()) >= 30*time.Second {
-				prompt := conflictTurnPrompt(j.job.Issue.Key, targetBranch, conflicts)
+				branch, defaultBranch := j.conflictBranchFallback(wtKey)
+				prompt := conflictTurnPrompt(j.job.Issue.Key, branch, defaultBranch, conflicts)
 				sendCtx, sendCancel := context.WithTimeout(j.ctx, 15*time.Second)
 				now, sendErr := session.Send(sendCtx, prompt)
 				sendCancel()
 				if sendErr == nil {
 					j.conflictTurns++
+					ids := make([]string, 0, len(items))
 					for _, it := range items {
+						ids = append(ids, it.ID)
 						j.markInputSent(it.ID)
 						if now {
 							j.markInputDelivered(it.ID)
-						} else {
-							j.stateMu.Lock()
-							j.queuedInputs = append(j.queuedInputs, queuedInput{id: it.ID, text: prompt})
-							j.stateMu.Unlock()
 						}
+					}
+					if !now && len(ids) > 0 {
+						// The program reads the text once, for all of them together.
+						j.stateMu.Lock()
+						j.queuedInputs = append(j.queuedInputs, queuedInput{ids: ids, text: prompt})
+						j.stateMu.Unlock()
 					}
 					j.recordStep(StepStatus, "Conflict turn started", strings.Join(conflicts, ", "), j.runner.now(), 0)
 					return true, nil
