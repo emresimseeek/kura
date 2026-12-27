@@ -217,11 +217,10 @@ func (s *Service) LostWakeHookNotice(ctx context.Context, a Actor, program strin
 		if old.RevokedAt != nil && !replaced[old.ID] {
 			continue
 		}
-		// Only fall back to u.program for an unused browser connection (where OAuth sets
-		// u.program on creation and last_used_client is still empty). Any non-empty
-		// last_used_client (including HTTP libraries such as curl) never falls back, so
-		// connectionReach's fallback rule stays false here.
-		allowFallback := old.Kind == apiKeyKindBrowser && strings.TrimSpace(old.LastUsedClient) == ""
+		// Fall back to u.program for browser connections (whose OAuth sign-in sets u.program
+		// on creation). clientProgram only uses the fallback when last_used_client is empty or
+		// an HTTP library (such as curl after a file transfer), so a known other program still wins.
+		allowFallback := old.Kind == apiKeyKindBrowser
 		oldProg, _ := clientProgram(old.LastUsedClient, old.UserProgram, allowFallback)
 		if oldProg == progID {
 			hasOlder = true

@@ -175,17 +175,53 @@ function clientKnownProgram(lastUsedClient: string): string | null {
   return knownClientPrograms[text] ?? null;
 }
 
+// Mirrors httpLibraries in internal/service/programs.go.
+const httpLibraryClients = new Set([
+  "aiohttp",
+  "apache-httpclient",
+  "axios",
+  "bun",
+  "curl",
+  "deno",
+  "go-http-client",
+  "got",
+  "java-http-client",
+  "mozilla",
+  "node",
+  "node-fetch",
+  "okhttp",
+  "python",
+  "python-httpx",
+  "python-requests",
+  "reqwest",
+  "ruby",
+  "undici",
+]);
+
+function isHttpLibraryClient(lastUsedClient: string): boolean {
+  const lower = lastUsedClient.trim().toLowerCase().replaceAll("/", " ");
+  const space = lower.indexOf(" ");
+  const library = space >= 0 ? lower.slice(0, space) : lower;
+  return httpLibraryClients.has(library);
+}
+
 /**
  * Resolves the canonical program ID of a connection, preferring a known program in
- * last_used_client and falling back to the agent's program only when last_used_client is empty.
- * Non-empty unknown clients and HTTP libraries return null so they match no hooked program.
+ * last_used_client and falling back to the agent's program when last_used_client is empty,
+ * or when a browser sign-in last recorded an HTTP library (such as curl after a file transfer).
+ * Other non-empty unknown clients and HTTP-library API keys return null.
  */
 export function resolveConnectionProgram(
   key: ApiKey,
   ownersById: ReadonlyMap<string, Pick<KeyOwner, "name" | "program">>,
 ): string | null {
-  if (key.last_used_client.trim() !== "") {
-    return clientKnownProgram(key.last_used_client);
+  const client = key.last_used_client.trim();
+  if (client !== "") {
+    const known = clientKnownProgram(client);
+    if (known) return known;
+    if (key.kind !== "browser" || !isHttpLibraryClient(client)) {
+      return null;
+    }
   }
   const owner = ownersById.get(key.user_id);
   const ownerProgram = owner?.program?.trim().toLowerCase() ?? "";

@@ -310,7 +310,33 @@ func TestLostWakeHookNoticeOAuthReconnect(t *testing.T) {
 			t.Fatalf("expected silence after purposeful disconnect before reconnect, got %q", got)
 		}
 
-		// 5. No mail was queued.
+		// 5. Replaced browser sign-in whose last call was an HTTP library (for example curl after
+		// an upload or download) still notifies the new connection once.
+		now = now.Add(time.Hour)
+		_, c1 := signIn("Pro")
+		e.sql(`UPDATE api_keys SET last_used_client = 'curl 8.7.1' WHERE id = ?`, c1.KeyID)
+		must(e.CreateWakeKey(ctx, e.owner, c1.KeyID))(t)
+		now = now.Add(time.Hour)
+		_, c2 := signIn("Pro")
+		if got := e.LostWakeHookNotice(ctx, c2, "claude-code 2.1.5"); !strings.Contains(got, "Claude Code") || !strings.Contains(got, "program=claude-code") {
+			t.Fatalf("expected notice when replaced browser sign-in last used curl, got %q", got)
+		}
+		if again := e.LostWakeHookNotice(ctx, c2, "claude-code 2.1.5"); again != "" {
+			t.Fatalf("expected no repeat notice for curl-used browser reconnect, got %q", again)
+		}
+
+		// 6. Replaced browser sign-in whose last_used_client named a different known program stays silent.
+		now = now.Add(time.Hour)
+		_, x1 := signIn("Air")
+		e.sql(`UPDATE api_keys SET last_used_client = 'codex-mcp-client 1.0' WHERE id = ?`, x1.KeyID)
+		must(e.CreateWakeKey(ctx, e.owner, x1.KeyID))(t)
+		now = now.Add(time.Hour)
+		_, x2 := signIn("Air")
+		if got := e.LostWakeHookNotice(ctx, x2, "claude-code 2.1.5"); got != "" {
+			t.Fatalf("expected silence when replaced browser sign-in named codex, got %q", got)
+		}
+
+		// 7. No mail was queued.
 		if mails := e.count(`SELECT COUNT(*) FROM notification_mails`); mails != 0 {
 			t.Fatalf("expected no mail, got %d rows", mails)
 		}

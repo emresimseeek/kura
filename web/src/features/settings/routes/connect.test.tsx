@@ -546,6 +546,61 @@ describe("connect-programs helpers", () => {
       "cx-old",
     ]);
     expect(findOlderWakeConnection(codexNew, mixed, mixedWake, owners, now)).toBe(codexOld);
+    expect(findOlderWakeConnection(curlKey, mixed, mixedWake, owners, now)).toBeNull();
+
+    // Browser sign-ins whose last call was an HTTP library (e.g. curl after a file transfer)
+    // still fall back to the agent's program, while a different known program still wins and
+    // an unknown non-HTTP client still returns null.
+    const browserCurlOld = makeKey({
+      id: "bc-old",
+      name: "Mac",
+      kind: "browser",
+      created_at: now - 4_000,
+      revoked_at: now - 1_000,
+      last_used_client: "curl 8.7.1",
+    });
+    const browserCurlNew = makeKey({
+      id: "bc-new",
+      name: "Mac",
+      kind: "browser",
+      created_at: now - 1_000,
+      last_used_client: "curl 8.7.1",
+    });
+    const browserCodex = makeKey({
+      id: "bc-codex",
+      name: "Desk",
+      kind: "browser",
+      created_at: now - 2_000,
+      last_used_client: "Codex 1.0",
+    });
+    const browserUnknown = makeKey({
+      id: "bc-unknown",
+      name: "Box",
+      kind: "browser",
+      created_at: now - 500,
+      last_used_client: "custom-client 1.0",
+    });
+    const browserSet = [browserCurlNew, browserCurlOld, browserCodex, browserUnknown, curlKey];
+    const browserWake = new Map<string, boolean>([
+      ["bc-old", true],
+      ["bc-new", false],
+      ["bc-codex", true],
+      ["bc-unknown", false],
+      ["curl-k", true],
+    ]);
+    expect(findWakeConnections(browserSet, "claude code", owners, now).map((k) => k.id)).toEqual([
+      "bc-new",
+    ]);
+    expect(findWakeConnections(browserSet, "codex", owners, now).map((k) => k.id)).toEqual([
+      "bc-codex",
+    ]);
+    expect(
+      findReplacedBrowserConnections([browserCurlNew], browserSet, owners, now).map((k) => k.id),
+    ).toEqual(["bc-old"]);
+    expect(findOlderWakeConnection(browserCurlNew, browserSet, browserWake, owners, now)).toBe(
+      browserCurlOld,
+    );
+    expect(findOlderWakeConnection(curlKey, browserSet, browserWake, owners, now)).toBeNull();
   });
 });
 
@@ -974,6 +1029,60 @@ describe("/settings/connect", () => {
     expect(
       calls.some((call) => call.path === "/me/api-keys" && call.query.revoked === "true"),
     ).toBe(true);
+  });
+
+  it("keeps a browser connection whose last call was curl in step 4 and still warns about its lost hook", async () => {
+    const oldDate = new Date(2026, 11, 18, 10, 0, 0).getTime();
+    const newDate = new Date(2026, 11, 26, 10, 0, 0).getTime();
+    mockApi({
+      ...baseRoutes,
+      "GET /me/api-keys": [
+        makeKey({
+          id: "conn-new",
+          name: "Mac",
+          kind: "browser",
+          created_at: newDate,
+          last_used_via: "mcp",
+          last_used_client: "curl 8.7.1",
+        }),
+        makeKey({
+          id: "conn-old",
+          name: "Mac",
+          kind: "browser",
+          created_at: oldDate,
+          revoked_at: newDate,
+          last_used_via: "mcp",
+          last_used_client: "curl 8.7.1",
+        }),
+        makeKey({
+          id: "curl-script",
+          name: "Script",
+          kind: "key",
+          created_at: oldDate - 1_000,
+          last_used_via: "mcp",
+          last_used_client: "curl 8.7.1",
+        }),
+      ],
+      "GET /me/api-keys/conn-old/wake-key": {
+        exists: true,
+        connection_id: "conn-old",
+        id: "wk-old",
+        prefix: "kura_wk_old",
+        last_used_at: null,
+        created_at: oldDate,
+      },
+      "GET /me/api-keys/conn-new/wake-key": { exists: false, connection_id: "conn-new" },
+      "GET /me/api-keys/curl-script/wake-key": { exists: true, connection_id: "curl-script" },
+    });
+
+    renderApp("/settings/connect?program=claude-code");
+    expect(await screen.findByRole("button", { name: "Create wake key" })).toBeInTheDocument();
+    expect(
+      await screen.findByText(
+        /This connection has no wake key, while an older one \(Mac · .*18\) has one\./,
+      ),
+    ).toBeInTheDocument();
+    expect(screen.queryByLabelText("Connection")).not.toBeInTheDocument();
   });
 
   it("matches keys by last_used_client so Codex keys on a Claude Code agent show on Codex", async () => {
