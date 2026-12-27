@@ -3,6 +3,7 @@ package service
 import (
 	"io"
 	"log/slog"
+	"net/url"
 	"strings"
 	"sync"
 	"testing"
@@ -220,6 +221,98 @@ func TestLostWakeHookNoticeHTTPLibraries(t *testing.T) {
 		claudeKey := makeKey(botB.User.ID, "Claude", nowMs-time.Hour.Milliseconds(), "claude-code 2.1.5", false)
 		if got := e.LostWakeHookNotice(ctx, claudeKey, "claude-code 2.1.5"); got != "" {
 			t.Fatalf("case (b): expected no notice for Claude Code when older Codex key was last used by curl, got %q", got)
+		}
+	})
+}
+
+func TestLostWakeHookNoticeOAuthReconnect(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		e.owner = addTestSession(e, e.owner)
+		now := time.Date(2026, 12, 27, 10, 0, 0, 0, time.UTC)
+		e.clock = func() time.Time { return now }
+
+		reg := must(e.RegisterOAuthClient(OAuthRegisterInput{
+			ClientName:   "Claude Code",
+			RedirectURIs: []string{"http://127.0.0.1:4300/cb"},
+		}, "192.0.2.1"))(t)
+		verifier, challenge := pkcePair("c-valid-pkce-verifier-string-with-43-plus-chars-3")
+		rawReq := oauthQuery(map[string]string{
+			"client_id":             reg.ClientID,
+			"redirect_uri":          "http://127.0.0.1:4300/cb",
+			"response_type":         "code",
+			"code_challenge":        challenge,
+			"code_challenge_method": "S256",
+			"scope":                 "read write",
+			"state":                 "reconnect",
+		})
+		signIn := func(computer string) (OAuthTokenOutput, Actor) {
+			t.Helper()
+			_ = must(e.OAuthRequest(ctx, e.owner, rawReq, "Macintosh"))(t)
+			dec := must(e.DecideOAuth(ctx, e.owner, OAuthDecisionInput{
+				Request: rawReq, Allow: true, WorkspaceID: &e.ws.ID, Scopes: []string{"read", "write"}, Computer: computer,
+			}))(t)
+			code := must(url.Parse(dec.RedirectTo))(t).Query().Get("code")
+			tok := must(e.ExchangeOAuthToken(ctx, OAuthTokenInput{
+				GrantType: "authorization_code", Code: code, RedirectURI: "http://127.0.0.1:4300/cb",
+				ClientID: reg.ClientID, CodeVerifier: verifier,
+			}, "192.0.2.1"))(t)
+			a := must(e.OAuthAccessActor(ctx, tok.AccessToken, "192.0.2.1"))(t)
+			return tok, a
+		}
+
+		// 1. First sign-in on "Mac" with a wake key and recorded client, replaced by a second sign-in
+		// on the same computer name: the new connection hears the notice once.
+		_, a1 := signIn("Mac")
+		e.sql(`UPDATE api_keys SET last_used_client = 'claude-code 2.1.0' WHERE id = ?`, a1.KeyID)
+		must(e.CreateWakeKey(ctx, e.owner, a1.KeyID))(t)
+
+		now = now.Add(time.Hour)
+		_, a2 := signIn("Mac")
+		if got := e.LostWakeHookNotice(ctx, a2, "claude-code 2.1.5"); !strings.Contains(got, "Claude Code") || !strings.Contains(got, "program=claude-code") {
+			t.Fatalf("expected notice after OAuth reconnect replaced wake-key connection, got %q", got)
+		}
+		if again := e.LostWakeHookNotice(ctx, a2, "claude-code 2.1.5"); again != "" {
+			t.Fatalf("expected no repeat notice for replaced reconnect, got %q", again)
+		}
+
+		// 2. Chained replacement (a1 -> a2 -> a3) still finds a1's wake key on a3.
+		now = now.Add(time.Hour)
+		_, a3 := signIn("Mac")
+		if got := e.LostWakeHookNotice(ctx, a3, "claude-code 2.1.5"); got == "" {
+			t.Fatal("expected notice on third OAuth reconnect when first replaced connection had wake key")
+		}
+
+		// 3. Unused replaced browser connection (empty last_used_client) still notifies,
+		// including when both sign-ins occur at the exact same timestamp.
+		now = now.Add(time.Hour)
+		_, u1 := signIn("Studio")
+		must(e.CreateWakeKey(ctx, e.owner, u1.KeyID))(t)
+		_, u2 := signIn("Studio")
+		if got := e.LostWakeHookNotice(ctx, u2, "claude-code 2.1.5"); got == "" {
+			t.Fatal("expected notice when unused browser sign-in was replaced at the same timestamp")
+		}
+
+		// 4. Purposeful disconnect before signing in again stays silent (even if an earlier link
+		// in the chain had been replaced before the owner disconnected).
+		now = now.Add(time.Hour)
+		_, d1 := signIn("Mini")
+		e.sql(`UPDATE api_keys SET last_used_client = 'claude-code 2.1.0' WHERE id = ?`, d1.KeyID)
+		must(e.CreateWakeKey(ctx, e.owner, d1.KeyID))(t)
+		now = now.Add(15 * time.Minute)
+		dTok2, d2 := signIn("Mini")
+		must(e.CreateWakeKey(ctx, e.owner, d2.KeyID))(t)
+		now = now.Add(15 * time.Minute)
+		e.ok(e.RevokeOAuthToken(ctx, dTok2.RefreshToken, "192.0.2.1"))
+		now = now.Add(30 * time.Minute)
+		_, d3 := signIn("Mini")
+		if got := e.LostWakeHookNotice(ctx, d3, "claude-code 2.1.5"); got != "" {
+			t.Fatalf("expected silence after purposeful disconnect before reconnect, got %q", got)
+		}
+
+		// 5. No mail was queued.
+		if mails := e.count(`SELECT COUNT(*) FROM notification_mails`); mails != 0 {
+			t.Fatalf("expected no mail, got %d rows", mails)
 		}
 	})
 }

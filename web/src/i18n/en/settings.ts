@@ -844,6 +844,8 @@ export const settings = {
   "connect.wakeConnectionOption": "{name} · {date}",
   "connect.wakeLost":
     "This connection has no wake key, while an older one ({name} · {date}) has one. Create a wake key below and run the setup command that appears to move the hook here.",
+  "connect.wakeOtherLost":
+    "Another connection ({name}) has no wake key, while an older one ({older}) has one.",
   "connect.wakeNewerMissing": "A newer connection ({name} · {date}) has no wake key.",
   "connect.wakeSwitch": "Select it",
   "connect.wakeCreate": "Create wake key",

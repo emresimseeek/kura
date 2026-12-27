@@ -76,8 +76,44 @@ func formatLostWakeHookNotice(label, queryValue, baseURL string) string {
 	return "This " + label + " connection has no wake hook, while an older connection of the same agent and program has one. Tell your owner to open " + place + " to create a wake key and run the setup command for this connection."
 }
 
+type wakeConnRow struct {
+	ID             string  `db:"id"`
+	Kind           string  `db:"kind"`
+	Name           string  `db:"name"`
+	CreatedAt      int64   `db:"created_at"`
+	RevokedAt      *int64  `db:"revoked_at"`
+	LastUsedClient string  `db:"last_used_client"`
+	UserProgram    *string `db:"user_program"`
+	HasWakeKey     bool    `db:"has_wake_key"`
+}
+
+// replacedBrowserIDs returns the IDs of revoked browser connections replaced by
+// cur (same user, kind browser, same computer name, revoked when its successor
+// was created), following replacement chains without crossing purposeful disconnects.
+func replacedBrowserIDs(curID, curName string, curCreatedAt int64, rows []wakeConnRow) map[string]bool {
+	replaced := map[string]bool{}
+	visited := map[string]bool{curID: true}
+	queue := []int64{curCreatedAt}
+	for len(queue) > 0 {
+		stepAt := queue[0]
+		queue = queue[1:]
+		for _, r := range rows {
+			if visited[r.ID] || r.Kind != apiKeyKindBrowser || r.Name != curName || r.RevokedAt == nil {
+				continue
+			}
+			if *r.RevokedAt == stepAt && r.CreatedAt <= stepAt {
+				visited[r.ID] = true
+				replaced[r.ID] = true
+				queue = append(queue, r.CreatedAt)
+			}
+		}
+	}
+	return replaced
+}
+
 // LostWakeHookNotice returns a one-time notice for a connection that has no wake key
-// while an older valid connection of the same agent and program (ignoring version) has one.
+// while an older valid connection (or a browser sign-in replaced by this one) of the
+// same agent and program (ignoring version) has one.
 // Silent for runner jobs/agents, programs without a wake hook, unknown/HTTP-library clients,
 // connections that already have a wake key, and connections already told. Records delivery
 // atomically in mailbox_items so concurrent sessions and side-by-side servers tell each
@@ -101,13 +137,15 @@ func (s *Service) LostWakeHookNotice(ctx context.Context, a Actor, program strin
 	var cur struct {
 		ID          string  `db:"id"`
 		UserID      string  `db:"user_id"`
+		Kind        string  `db:"kind"`
+		Name        string  `db:"name"`
 		CreatedAt   int64   `db:"created_at"`
 		UserProgram *string `db:"user_program"`
 		HasWakeKey  bool    `db:"has_wake_key"`
 		AlreadyTold bool    `db:"already_told"`
 	}
 	item := wakeLostMailItem(a.KeyID)
-	err := q.Get(readCtx, &cur, `SELECT k.id, k.user_id, k.created_at, u.program AS user_program,
+	err := q.Get(readCtx, &cur, `SELECT k.id, k.user_id, k.kind, k.name, k.created_at, u.program AS user_program,
 			CASE WHEN wk.connection_id IS NOT NULL THEN TRUE ELSE FALSE END AS has_wake_key,
 			CASE WHEN mi.item IS NOT NULL THEN TRUE ELSE FALSE END AS already_told
 		FROM api_keys k
@@ -136,28 +174,55 @@ func (s *Service) LostWakeHookNotice(ctx context.Context, a Actor, program strin
 		return ""
 	}
 
-	var older []struct {
-		LastUsedClient string  `db:"last_used_client"`
-		UserProgram    *string `db:"user_program"`
+	var rows []wakeConnRow
+	if cur.Kind == apiKeyKindBrowser {
+		err = q.Select(readCtx, &rows, `SELECT k.id, k.kind, k.name, k.created_at, k.revoked_at, k.last_used_client, u.program AS user_program,
+				CASE WHEN wk.connection_id IS NOT NULL THEN TRUE ELSE FALSE END AS has_wake_key
+			FROM api_keys k
+			JOIN users u ON u.id = k.user_id
+			LEFT JOIN wake_keys wk ON wk.connection_id = k.id
+			WHERE k.user_id = ? AND k.id <> ?
+				AND NOT k.hidden
+				AND (k.expires_at IS NULL OR k.expires_at > ?)
+				AND (
+					(k.revoked_at IS NULL AND wk.connection_id IS NOT NULL AND (k.created_at < ? OR (k.created_at = ? AND k.id < ?)))
+					OR (k.kind = ? AND k.name = ? AND k.revoked_at IS NOT NULL AND k.created_at <= ?)
+				)`,
+			cur.UserID, cur.ID, nowMs, cur.CreatedAt, cur.CreatedAt, cur.ID, apiKeyKindBrowser, cur.Name, cur.CreatedAt)
+	} else {
+		err = q.Select(readCtx, &rows, `SELECT k.id, k.kind, k.name, k.created_at, k.revoked_at, k.last_used_client, u.program AS user_program,
+				CASE WHEN wk.connection_id IS NOT NULL THEN TRUE ELSE FALSE END AS has_wake_key
+			FROM api_keys k
+			JOIN users u ON u.id = k.user_id
+			JOIN wake_keys wk ON wk.connection_id = k.id
+			WHERE k.user_id = ? AND k.id <> ?
+				AND (k.created_at < ? OR (k.created_at = ? AND k.id < ?))
+				AND k.revoked_at IS NULL AND NOT k.hidden
+				AND (k.expires_at IS NULL OR k.expires_at > ?)`,
+			cur.UserID, cur.ID, cur.CreatedAt, cur.CreatedAt, cur.ID, nowMs)
 	}
-	if err := q.Select(readCtx, &older, `SELECT k.last_used_client, u.program AS user_program
-		FROM api_keys k
-		JOIN wake_keys wk ON wk.connection_id = k.id
-		JOIN users u ON u.id = k.user_id
-		WHERE k.user_id = ? AND k.id <> ?
-			AND (k.created_at < ? OR (k.created_at = ? AND k.id < ?))
-			AND k.revoked_at IS NULL AND NOT k.hidden
-			AND (k.expires_at IS NULL OR k.expires_at > ?)`,
-		cur.UserID, cur.ID, cur.CreatedAt, cur.CreatedAt, cur.ID, nowMs); err != nil {
+	if err != nil {
 		s.Log.WarnContext(ctx, "older wake connections could not be read", "err", err)
 		return ""
 	}
+	var replaced map[string]bool
+	if cur.Kind == apiKeyKindBrowser {
+		replaced = replacedBrowserIDs(cur.ID, cur.Name, cur.CreatedAt, rows)
+	}
 	hasOlder := false
-	for _, old := range older {
-		// The calling connection names a hooked program (progID), so connectionReach's fallback
-		// rule is always false here: either userProgram equals progID (already named) or the
-		// account has more than one program.
-		oldProg, _ := clientProgram(old.LastUsedClient, old.UserProgram, false)
+	for _, old := range rows {
+		if !old.HasWakeKey {
+			continue
+		}
+		if old.RevokedAt != nil && !replaced[old.ID] {
+			continue
+		}
+		// Only fall back to u.program for an unused browser connection (where OAuth sets
+		// u.program on creation and last_used_client is still empty). Any non-empty
+		// last_used_client (including HTTP libraries such as curl) never falls back, so
+		// connectionReach's fallback rule stays false here.
+		allowFallback := old.Kind == apiKeyKindBrowser && strings.TrimSpace(old.LastUsedClient) == ""
+		oldProg, _ := clientProgram(old.LastUsedClient, old.UserProgram, allowFallback)
 		if oldProg == progID {
 			hasOlder = true
 			break

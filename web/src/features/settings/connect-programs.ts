@@ -139,27 +139,67 @@ export function getProgramRemoveCommand(program: ConnectProgramId): string | nul
 
 export type ConnectState = "waiting" | "allowed" | "connected";
 
+const knownClientPrograms: Readonly<Record<string, string>> = {
+  antigravity: "antigravity",
+  "antigravity-client": "antigravity",
+  "claude code": "claude code",
+  "claude-code": "claude code",
+  cline: "cline",
+  "code - oss": "vs code",
+  codex: "codex",
+  "codex-mcp-client": "codex",
+  cursor: "cursor",
+  "cursor-vscode": "cursor",
+  "gemini cli": "gemini cli",
+  "gemini-cli-mcp-client": "gemini cli",
+  opencode: "opencode",
+  "roo code": "roo code",
+  "visual studio code": "vs code",
+  "vs code": "vs code",
+  zed: "zed",
+};
+
+function isClientVersion(word: string): boolean {
+  return !word.includes(" ") && /\d/.test(word);
+}
+
+function clientKnownProgram(lastUsedClient: string): string | null {
+  let text = lastUsedClient.trim().toLowerCase();
+  if (!text) return null;
+  const direct = knownClientPrograms[text];
+  if (direct) return direct;
+  const space = text.lastIndexOf(" ");
+  if (space > 0 && isClientVersion(text.slice(space + 1))) {
+    text = text.slice(0, space).trim();
+  }
+  return knownClientPrograms[text] ?? null;
+}
+
+/**
+ * Resolves the canonical program ID of a connection, preferring a known program in
+ * last_used_client and falling back to the agent's program only when last_used_client is empty.
+ * Non-empty unknown clients and HTTP libraries return null so they match no hooked program.
+ */
+export function resolveConnectionProgram(
+  key: ApiKey,
+  ownersById: ReadonlyMap<string, Pick<KeyOwner, "name" | "program">>,
+): string | null {
+  if (key.last_used_client.trim() !== "") {
+    return clientKnownProgram(key.last_used_client);
+  }
+  const owner = ownersById.get(key.user_id);
+  const ownerProgram = owner?.program?.trim().toLowerCase() ?? "";
+  if (ownerProgram) return ownerProgram;
+  const ownerName = owner?.name.trim().toLowerCase() ?? "";
+  return ownerName || null;
+}
+
 function matchesProgramOwner(
   key: ApiKey,
   program: ConnectProgramId,
   ownersById: ReadonlyMap<string, Pick<KeyOwner, "name" | "program">>,
 ): boolean {
-  const owner = ownersById.get(key.user_id);
-  const ownerProgram = owner?.program?.trim().toLowerCase() ?? "";
-  if (ownerProgram) return ownerProgram === program;
-
-  const client = key.last_used_client.toLowerCase();
-  const normalizedClient = client.replaceAll(/[-_]+/g, " ");
-  const compactProgram = program.replaceAll(" ", "");
-  if (
-    normalizedClient.includes(program) ||
-    normalizedClient.replaceAll(" ", "").includes(compactProgram)
-  ) {
-    return true;
-  }
-
-  const ownerName = owner?.name.trim().toLowerCase() ?? "";
-  return ownerName === program;
+  return resolveConnectionProgram(key, ownersById) === program;
 }
 
 /** True when a non-revoked connection belongs to the selected program tab. */
@@ -262,23 +302,79 @@ function isOlderConnection(candidate: ApiKey, target: ApiKey): boolean {
   return candidate.id < target.id;
 }
 
+function replacedPredecessors(target: ApiKey, allKeys: readonly ApiKey[], now: number): ApiKey[] {
+  if (target.kind !== "browser" || !isConnectionActive(target, now)) return [];
+  const found: ApiKey[] = [];
+  const visited = new Set<string>([target.id]);
+  const queue: number[] = [target.created_at];
+  while (queue.length > 0) {
+    const stepAt = queue.shift() as number;
+    for (const candidate of allKeys) {
+      if (visited.has(candidate.id)) continue;
+      if (candidate.user_id !== target.user_id) continue;
+      if (candidate.kind !== "browser" || candidate.name !== target.name) continue;
+      if (candidate.revoked_at === null) continue;
+      if (candidate.expires_at !== null && candidate.expires_at <= now) continue;
+      if (candidate.revoked_at !== stepAt || candidate.created_at > stepAt) continue;
+      visited.add(candidate.id);
+      queue.push(candidate.created_at);
+      found.push(candidate);
+    }
+  }
+  return found;
+}
+
 /**
- * Returns the newest older active connection of the same agent that has a wake key when
- * active is confirmed to have none, or null otherwise.
+ * Returns revoked browser connections replaced by active sign-ins of the same agent, computer
+ * name, and program (following replacement chains, never crossing purposeful disconnects).
+ */
+export function findReplacedBrowserConnections(
+  activeConnections: readonly ApiKey[],
+  allKeys: readonly ApiKey[] | undefined,
+  ownersById: ReadonlyMap<string, Pick<KeyOwner, "name" | "program">>,
+  now = Date.now(),
+): ApiKey[] {
+  if (!allKeys || activeConnections.length === 0) return [];
+  const found = new Map<string, ApiKey>();
+  for (const target of activeConnections) {
+    const targetProg = resolveConnectionProgram(target, ownersById);
+    if (!targetProg) continue;
+    for (const candidate of replacedPredecessors(target, allKeys, now)) {
+      if (resolveConnectionProgram(candidate, ownersById) === targetProg) {
+        found.set(candidate.id, candidate);
+      }
+    }
+  }
+  return [...found.values()];
+}
+
+/**
+ * Returns the newest older active connection (or revoked browser sign-in replaced by active)
+ * of the same agent and program that has a wake key when active is confirmed to have none,
+ * or null otherwise.
  */
 export function findOlderWakeConnection(
   active: ApiKey | null,
   connections: readonly ApiKey[],
   hasWakeKeyById: ReadonlyMap<string, boolean>,
+  ownersById: ReadonlyMap<string, Pick<KeyOwner, "name" | "program">>,
   now = Date.now(),
 ): ApiKey | null {
   if (!active || !isConnectionActive(active, now)) return null;
   if (hasWakeKeyById.get(active.id) !== false) return null;
+  const activeProg = resolveConnectionProgram(active, ownersById);
+  if (!activeProg) return null;
+  const replacedIds = new Set(
+    replacedPredecessors(active, connections, now).map((item) => item.id),
+  );
   let best: ApiKey | null = null;
   for (const item of connections) {
     if (item.id === active.id || item.user_id !== active.user_id) continue;
-    if (!isConnectionActive(item, now)) continue;
-    if (!isOlderConnection(item, active)) continue;
+    const isReplaced = item.revoked_at !== null && replacedIds.has(item.id);
+    if (!isReplaced && (!isConnectionActive(item, now) || !isOlderConnection(item, active))) {
+      continue;
+    }
+    if (resolveConnectionProgram(item, ownersById) !== activeProg) continue;
     if (hasWakeKeyById.get(item.id) !== true) continue;
     if (!best || isOlderConnection(best, item)) best = item;
   }
@@ -286,26 +382,55 @@ export function findOlderWakeConnection(
 }
 
 /**
- * Returns the newest active connection of the same agent that is newer than active and
- * confirmed to have no wake key when active already has one, or null otherwise.
+ * Returns the newest active connection of the same agent and program that is newer than active
+ * and confirmed to have no wake key when active already has one, or null otherwise.
  */
 export function findNewerMissingWakeConnection(
   active: ApiKey | null,
   connections: readonly ApiKey[],
   hasWakeKeyById: ReadonlyMap<string, boolean>,
+  ownersById: ReadonlyMap<string, Pick<KeyOwner, "name" | "program">>,
   now = Date.now(),
 ): ApiKey | null {
   if (!active || !isConnectionActive(active, now)) return null;
   if (hasWakeKeyById.get(active.id) !== true) return null;
+  const activeProg = resolveConnectionProgram(active, ownersById);
+  if (!activeProg) return null;
   let best: ApiKey | null = null;
   for (const item of connections) {
     if (item.id === active.id || item.user_id !== active.user_id) continue;
     if (!isConnectionActive(item, now)) continue;
     if (!isOlderConnection(active, item)) continue;
+    if (resolveConnectionProgram(item, ownersById) !== activeProg) continue;
     if (hasWakeKeyById.get(item.id) !== false) continue;
     if (!best || isOlderConnection(best, item)) best = item;
   }
   return best;
+}
+
+export interface LostWakeMatch {
+  connection: ApiKey;
+  older: ApiKey;
+}
+
+/**
+ * Returns every listed active connection without a wake key that has an older (or replaced)
+ * connection of the same agent and program with one, newest connection first.
+ */
+export function findLostWakeConnections(
+  activeConnections: readonly ApiKey[],
+  allKeys: readonly ApiKey[],
+  hasWakeKeyById: ReadonlyMap<string, boolean>,
+  ownersById: ReadonlyMap<string, Pick<KeyOwner, "name" | "program">>,
+  now = Date.now(),
+): LostWakeMatch[] {
+  const matches: LostWakeMatch[] = [];
+  for (const connection of activeConnections) {
+    const older = findOlderWakeConnection(connection, allKeys, hasWakeKeyById, ownersById, now);
+    if (older) matches.push({ connection, older });
+  }
+  matches.sort((a, b) => (isOlderConnection(a.connection, b.connection) ? 1 : -1));
+  return matches;
 }
 
 function shellQuote(value: string): string {
