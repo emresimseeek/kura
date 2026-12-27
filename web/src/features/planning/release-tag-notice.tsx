@@ -35,9 +35,55 @@ export function ReleaseTagNotice({ release }: { release: Release }) {
 
   if (!tag || tag.state === "done") return null;
 
-  const canStop = canWriteProject(project) && tag.state === "announced";
+  const canStop =
+    canWriteProject(project) && (tag.state === "announced" || tag.state === "waiting_ci");
   const canNow = canManageProject(project) && tag.state === "announced";
   const sha = shortSha(tag.commit_sha);
+
+  if (tag.state === "waiting_ci") {
+    return (
+      <>
+        <section
+          aria-label={t("planning.release.tag.waitingCITitle", { tag: tag.tag_name })}
+          className="flex flex-wrap items-center justify-between gap-4 rounded-lg border border-border bg-muted/40 p-4"
+        >
+          <div className="flex min-w-0 flex-1 items-start gap-3">
+            <Clock aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
+            <div className="min-w-0 flex-1 grid gap-1">
+              <p className="font-medium break-words">
+                {t("planning.release.tag.waitingCITitle", { tag: tag.tag_name })}
+              </p>
+              <p className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-muted-foreground text-xs tabular-nums">
+                <span className="truncate">{tag.repo_name}</span>
+                <span aria-hidden="true">·</span>
+                <code className="font-mono text-xs">{sha}</code>
+              </p>
+              <p className="text-muted-foreground text-sm break-words">
+                {t("planning.release.tag.waitingCIHint", { branch: tag.default_branch })}
+              </p>
+            </div>
+          </div>
+          {canStop && (
+            <div className="flex shrink-0 flex-wrap items-center gap-2">
+              <Button variant="outline" size="sm" onClick={() => setStopping(true)}>
+                {t("planning.release.tag.stop")}
+              </Button>
+            </div>
+          )}
+        </section>
+        {stopping && (
+          <StopReleaseTagDialog
+            workspaceId={workspace.id}
+            projectId={project.id}
+            releaseId={release.id}
+            tagName={tag.tag_name}
+            commitSHA={tag.commit_sha}
+            onClose={() => setStopping(false)}
+          />
+        )}
+      </>
+    );
+  }
 
   if (tag.state === "announced") {
     return (

@@ -258,7 +258,20 @@ func TestRequestReleaseTagRefusalsTable(t *testing.T) {
 			sID := f.repo.AddCheckSuite(h, "in_progress", "")
 			f.repo.AddCheckRun(sID, "build", "in_progress", "", "")
 			rel, _ := f.plannedDoneRelease(t, "2.2.0")
-			e.refused(skip(e.RequestReleaseTag(ctx, f.leadKey, rel.ID, ReleaseTagInput{})), "ci_pending")
+			got := must(e.RequestReleaseTag(ctx, f.leadKey, rel.ID, ReleaseTagInput{}))(t)
+			if got.State != releaseTagWaitingCI || got.TagAt != 0 || got.Note == "" {
+				t.Fatalf("expected waiting_ci with note and zero tag_at, got %+v", got)
+			}
+		})
+		t.Run("ci_failed_while_pending", func(t *testing.T) {
+			h := f.repo.Commit("main", "ada", "Partial failure commit")
+			s1 := f.repo.AddCheckSuite(h, "in_progress", "")
+			f.repo.AddCheckRun(s1, "build", "in_progress", "", "")
+			s2 := f.repo.AddCheckSuite(h, "completed", "failure")
+			f.repo.AddCheckRun(s2, "test", "completed", "failure", "")
+			f.repo.Build(h, "FAILURE")
+			rel, _ := f.plannedDoneRelease(t, "2.2.1")
+			e.refused(skip(e.RequestReleaseTag(ctx, f.leadKey, rel.ID, ReleaseTagInput{})), "ci_not_green")
 		})
 		t.Run("ci_red", func(t *testing.T) {
 			h := f.repo.Commit("main", "ada", "Red commit")
@@ -560,6 +573,219 @@ func TestReleaseAnnouncementCancellationAndFailures(t *testing.T) {
 		}
 		if n := e.count(`SELECT COUNT(*) FROM notifications n JOIN events ev ON ev.id = n.event_id WHERE n.user_id = ? AND ev.kind = 'release.tag_refused' AND ev.field = 'lead_notice' AND ev.old_value = 'v1.8.0'`, e.owner.UserID); n != 1 {
 			t.Fatalf("expected manager inbox notification for expired lead notice, got %d", n)
+		}
+	})
+}
+
+func TestReleaseTagWaitsForCI(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		f := newReleaseTagFixture(t, e, 30)
+
+		// 1. Called while CI runs -> waits, repeats return the same wait, then green announces
+		// with the full 30-minute wait starting at announcement time (not request time).
+		h1 := f.repo.BranchHead("main")
+		s1 := f.repo.AddCheckSuite(h1, "in_progress", "")
+		f.repo.AddCheckRun(s1, "ci", "in_progress", "", "")
+		rel1, _ := f.plannedDoneRelease(t, "v1.0.0")
+		reqAt := f.fake.Now()
+		got1 := must(e.RequestReleaseTag(ctx, f.leadKey, rel1.ID, ReleaseTagInput{}))(t)
+		if got1.State != releaseTagWaitingCI || got1.TagAt != 0 || !strings.Contains(got1.Note, "30-minute") {
+			t.Fatalf("expected waiting_ci with 30-minute note, got %+v", got1)
+		}
+		// Visible on Release(), absent from NeedsYou until announced.
+		view1 := must(e.Release(ctx, e.owner, rel1.ID))(t)
+		if view1.Tag == nil || view1.Tag.State != releaseTagWaitingCI {
+			t.Fatalf("expected release view tag waiting_ci, got %+v", view1.Tag)
+		}
+		needs := must(e.NeedsYou(ctx, e.owner, e.ws.ID))(t)
+		for _, rn := range needs.Releases {
+			if rn.ReleaseID == rel1.ID {
+				t.Fatalf("did not expect waiting_ci release in NeedsYou, got %+v", rn)
+			}
+		}
+		// Calling twice on the same commit keeps requested_at and stays one row.
+		f.fake.Pass(5 * time.Minute)
+		got1Again := must(e.RequestReleaseTag(ctx, f.leadKey, rel1.ID, ReleaseTagInput{}))(t)
+		if got1Again.State != releaseTagWaitingCI || got1Again.RequestedAt != got1.RequestedAt || !strings.Contains(got1Again.Note, "Already waiting") {
+			t.Fatalf("expected idempotent waiting_ci keeping requested_at, first=%+v second=%+v", got1, got1Again)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM release_tag_waits WHERE release_id = ?`, rel1.ID); n != 1 {
+			t.Fatalf("expected 1 wait row, got %d", n)
+		}
+		// Sweep while still pending leaves it waiting (and survives restart with state only in DB).
+		e.ok(e.SweepReleases(ctx, f.fake.Now().Add(time.Minute)))
+		if n := e.count(`SELECT COUNT(*) FROM release_tag_waits WHERE release_id = ?`, rel1.ID); n != 1 {
+			t.Fatalf("expected wait row to remain while pending, got %d", n)
+		}
+		// CI turns green 10 minutes later; two concurrent sweeps announce exactly once with full 30m wait.
+		f.fake.Pass(5 * time.Minute)
+		f.repo.SetCheckSuite(s1, "completed", "success")
+		f.repo.Build(h1, "SUCCESS")
+		announceAt := f.fake.Now()
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			_ = e.SweepReleases(ctx, announceAt)
+		}()
+		go func() {
+			defer wg.Done()
+			_ = e.SweepReleases(ctx, announceAt)
+		}()
+		wg.Wait()
+		if n := e.count(`SELECT COUNT(*) FROM release_tag_waits WHERE release_id = ?`, rel1.ID); n != 0 {
+			t.Fatalf("expected wait row deleted on green CI, got %d", n)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM events WHERE kind = 'release.tag_announced' AND old_value IS NULL AND new_value LIKE 'v1.0.0@%'`); n != 1 {
+			t.Fatalf("expected exactly 1 release.tag_announced event, got %d", n)
+		}
+		announced1 := must(e.Release(ctx, e.owner, rel1.ID))(t)
+		wantTagAt := announceAt.Add(30 * time.Minute).UnixMilli()
+		if announced1.Tag == nil || announced1.Tag.State != releaseTagAnnounced || announced1.Tag.TagAt != wantTagAt {
+			t.Fatalf("expected announced with full 30m wait from announceAt=%d (reqAt=%d), got %+v", wantTagAt, reqAt.UnixMilli(), announced1.Tag)
+		}
+		needs = must(e.NeedsYou(ctx, e.owner, e.ws.ID))(t)
+		foundAnn := false
+		for _, rn := range needs.Releases {
+			if rn.ReleaseID == rel1.ID && rn.Kind == releaseTagAnnounced {
+				foundAnn = true
+			}
+		}
+		if !foundAnn {
+			t.Fatalf("expected announced tag in NeedsYou, got %+v", needs.Releases)
+		}
+		// Full wait passes -> tag is created on GitHub.
+		f.fake.Pass(30 * time.Minute)
+		e.ok(e.SweepReleases(ctx, f.fake.Now()))
+		if f.repo.TagCommit("v1.0.0") != h1 {
+			t.Fatalf("expected v1.0.0 tagged at %s, got %s", h1, f.repo.TagCommit("v1.0.0"))
+		}
+
+		// 2. Called while CI runs -> CI turns red -> cancelled and lead receives message.
+		h2 := f.repo.Commit("main", "ada", "Will fail CI")
+		s2 := f.repo.AddCheckSuite(h2, "in_progress", "")
+		f.repo.AddCheckRun(s2, "ci", "in_progress", "", "")
+		rel2, _ := f.plannedDoneRelease(t, "v1.1.0")
+		got2 := must(e.RequestReleaseTag(ctx, f.leadKey, rel2.ID, ReleaseTagInput{}))(t)
+		if got2.State != releaseTagWaitingCI {
+			t.Fatalf("expected waiting_ci for rel2, got %+v", got2)
+		}
+		beforeInputs := e.count(`SELECT COUNT(*) FROM agent_job_inputs WHERE kind = ?`, jobReasonReleaseTag)
+		f.fake.Pass(2 * time.Minute)
+		f.repo.SetCheckSuite(s2, "completed", "failure")
+		f.repo.Build(h2, "FAILURE")
+		e.ok(e.SweepReleases(ctx, f.fake.Now()))
+		cancelled2 := must(e.Release(ctx, e.owner, rel2.ID))(t)
+		if cancelled2.Tag == nil || cancelled2.Tag.State != releaseTagCancelled || cancelled2.Tag.EndReason != "ci_not_green" {
+			t.Fatalf("expected cancelled(ci_not_green), got %+v", cancelled2.Tag)
+		}
+		if afterInputs := e.count(`SELECT COUNT(*) FROM agent_job_inputs WHERE kind = ?`, jobReasonReleaseTag); afterInputs != beforeInputs+1 {
+			t.Fatalf("expected lead woken on red CI, before=%d after=%d", beforeInputs, afterInputs)
+		}
+
+		// 3. New commit arrives on main while waiting -> cancelled(new_commit) and lead notified.
+		h3 := f.repo.Commit("main", "ada", "Wait then move")
+		s3 := f.repo.AddCheckSuite(h3, "in_progress", "")
+		f.repo.AddCheckRun(s3, "ci", "in_progress", "", "")
+		rel3, _ := f.plannedDoneRelease(t, "v1.2.0")
+		must(e.RequestReleaseTag(ctx, f.leadKey, rel3.ID, ReleaseTagInput{}))(t)
+		beforeInputs = e.count(`SELECT COUNT(*) FROM agent_job_inputs WHERE kind = ?`, jobReasonReleaseTag)
+		f.repo.Commit("main", "ada", "Moved main")
+		f.fake.Pass(time.Minute)
+		e.ok(e.SweepReleases(ctx, f.fake.Now()))
+		cancelled3 := must(e.Release(ctx, e.owner, rel3.ID))(t)
+		if cancelled3.Tag == nil || cancelled3.Tag.State != releaseTagCancelled || cancelled3.Tag.EndReason != "new_commit" {
+			t.Fatalf("expected cancelled(new_commit), got %+v", cancelled3.Tag)
+		}
+		if afterInputs := e.count(`SELECT COUNT(*) FROM agent_job_inputs WHERE kind = ?`, jobReasonReleaseTag); afterInputs != beforeInputs+1 {
+			t.Fatalf("expected lead woken on new_commit, before=%d after=%d", beforeInputs, afterInputs)
+		}
+
+		// 4. Issue reopened while waiting cancels immediately and notifies lead.
+		h4 := f.repo.BranchHead("main")
+		s4 := f.repo.AddCheckSuite(h4, "in_progress", "")
+		f.repo.AddCheckRun(s4, "ci", "in_progress", "", "")
+		rel4, is4 := f.plannedDoneRelease(t, "v1.3.0")
+		must(e.RequestReleaseTag(ctx, f.leadKey, rel4.ID, ReleaseTagInput{}))(t)
+		beforeInputs = e.count(`SELECT COUNT(*) FROM agent_job_inputs WHERE kind = ?`, jobReasonReleaseTag)
+		must(e.UpdateIssue(ctx, e.owner, is4.ID, IssueInput{StatusID: ptr(e.p.status("Todo"))}))(t)
+		cancelled4 := must(e.Release(ctx, e.owner, rel4.ID))(t)
+		if cancelled4.Tag == nil || cancelled4.Tag.State != releaseTagCancelled || cancelled4.Tag.EndReason != "issue_reopened" {
+			t.Fatalf("expected cancelled(issue_reopened), got %+v", cancelled4.Tag)
+		}
+		if afterInputs := e.count(`SELECT COUNT(*) FROM agent_job_inputs WHERE kind = ?`, jobReasonReleaseTag); afterInputs != beforeInputs+1 {
+			t.Fatalf("expected lead woken on issue_reopened, before=%d after=%d", beforeInputs, afterInputs)
+		}
+
+		// 5. Person can stop a waiting request with a note to the lead.
+		rel5, _ := f.plannedDoneRelease(t, "v1.4.0")
+		must(e.RequestReleaseTag(ctx, f.leadKey, rel5.ID, ReleaseTagInput{}))(t)
+		beforeInputs = e.count(`SELECT COUNT(*) FROM agent_job_inputs WHERE kind = ?`, jobReasonReleaseTag)
+		stopped5 := must(e.StopReleaseTag(ctx, e.owner, rel5.ID, StopReleaseTagInput{Note: "Wait for docs"}))(t)
+		if stopped5.State != releaseTagStopped || stopped5.EndNote != "Wait for docs" {
+			t.Fatalf("expected stopped waiting_ci with note, got %+v", stopped5)
+		}
+		if afterInputs := e.count(`SELECT COUNT(*) FROM agent_job_inputs WHERE kind = ?`, jobReasonReleaseTag); afterInputs != beforeInputs+1 {
+			t.Fatalf("expected lead woken on stop, before=%d after=%d", beforeInputs, afterInputs)
+		}
+
+		// 6. Calling again once CI turns red clears the wait row and returns ci_not_green.
+		rel6, _ := f.plannedDoneRelease(t, "v1.5.0")
+		must(e.RequestReleaseTag(ctx, f.leadKey, rel6.ID, ReleaseTagInput{}))(t)
+		f.repo.SetCheckSuite(s4, "completed", "failure")
+		f.repo.Build(h4, "FAILURE")
+		e.refused(skip(e.RequestReleaseTag(ctx, f.leadKey, rel6.ID, ReleaseTagInput{})), "ci_not_green")
+		if n := e.count(`SELECT COUNT(*) FROM release_tag_waits WHERE release_id = ?`, rel6.ID); n != 0 {
+			t.Fatalf("expected wait row cleared after ci_not_green retry, got %d", n)
+		}
+
+		// 7. Turning agents.release off cancels the wait without waking the lead.
+		h7 := f.repo.Commit("main", "ada", "Setting off")
+		s7 := f.repo.AddCheckSuite(h7, "in_progress", "")
+		f.repo.AddCheckRun(s7, "ci", "in_progress", "", "")
+		rel7, _ := f.plannedDoneRelease(t, "v1.6.0")
+		must(e.RequestReleaseTag(ctx, f.leadKey, rel7.ID, ReleaseTagInput{}))(t)
+		beforeInputs = e.count(`SELECT COUNT(*) FROM agent_job_inputs WHERE kind = ?`, jobReasonReleaseTag)
+		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{AgentsRelease: ptr(releaseWhoPerson)}))(t)
+		cancelled7 := must(e.Release(ctx, e.owner, rel7.ID))(t)
+		if cancelled7.Tag == nil || cancelled7.Tag.State != releaseTagCancelled || cancelled7.Tag.EndReason != "setting_off" {
+			t.Fatalf("expected cancelled(setting_off), got %+v", cancelled7.Tag)
+		}
+		if afterInputs := e.count(`SELECT COUNT(*) FROM agent_job_inputs WHERE kind = ?`, jobReasonReleaseTag); afterInputs != beforeInputs {
+			t.Fatalf("did not expect lead woken on setting_off, before=%d after=%d", beforeInputs, afterInputs)
+		}
+		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{AgentsRelease: ptr(releaseWhoTopAgent), AgentsReleaseMinutes: ptr(int64(0))}))(t)
+
+		// 8. With wait_minutes == 0, green CI announces and tags immediately.
+		rel8, _ := f.plannedDoneRelease(t, "v1.7.0")
+		got8 := must(e.RequestReleaseTag(ctx, f.leadKey, rel8.ID, ReleaseTagInput{}))(t)
+		if got8.State != releaseTagWaitingCI || !strings.Contains(got8.Note, "create the tag automatically") {
+			t.Fatalf("expected waiting_ci note for 0m wait, got %+v", got8)
+		}
+		f.repo.SetCheckSuite(s7, "completed", "success")
+		f.repo.Build(h7, "SUCCESS")
+		f.fake.Pass(time.Minute)
+		e.ok(e.SweepReleases(ctx, f.fake.Now()))
+		if f.repo.TagCommit("v1.7.0") != h7 {
+			t.Fatalf("expected v1.7.0 tagged immediately with 0m wait, got %s", f.repo.TagCommit("v1.7.0"))
+		}
+
+		// 9. Stuck pending CI times out after 24 hours and notifies the lead.
+		h9 := f.repo.Commit("main", "ada", "Stuck CI")
+		s9 := f.repo.AddCheckSuite(h9, "in_progress", "")
+		f.repo.AddCheckRun(s9, "ci", "in_progress", "", "")
+		rel9, _ := f.plannedDoneRelease(t, "v1.8.0")
+		must(e.RequestReleaseTag(ctx, f.leadKey, rel9.ID, ReleaseTagInput{}))(t)
+		beforeInputs = e.count(`SELECT COUNT(*) FROM agent_job_inputs WHERE kind = ?`, jobReasonReleaseTag)
+		f.fake.Pass(24*time.Hour + time.Minute)
+		e.ok(e.SweepReleases(ctx, f.fake.Now()))
+		cancelled9 := must(e.Release(ctx, e.owner, rel9.ID))(t)
+		if cancelled9.Tag == nil || cancelled9.Tag.State != releaseTagCancelled || cancelled9.Tag.EndReason != "ci_not_green" || !strings.Contains(cancelled9.Tag.EndNote, "24 hours") {
+			t.Fatalf("expected cancelled(ci_not_green, 24h), got %+v", cancelled9.Tag)
+		}
+		if afterInputs := e.count(`SELECT COUNT(*) FROM agent_job_inputs WHERE kind = ?`, jobReasonReleaseTag); afterInputs != beforeInputs+1 {
+			t.Fatalf("expected lead woken on 24h timeout, before=%d after=%d", beforeInputs, afterInputs)
 		}
 	})
 }
