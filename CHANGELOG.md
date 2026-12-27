@@ -39,6 +39,7 @@ number rises with every release, also for new features, and after 9 the middle o
   branch without the ID of its issue. Entries from before are checked again, and only what was really not pushed stays.
 - Antigravity's shell commands work in the runner container with `runner/seccomp-bwrap.json`: `sethostname` is allowed without `CAP_SYS_ADMIN` (the kernel still restricts it to a sandbox's own UTS namespace under `cap_drop: [ALL]`, and `setdomainname` stays restricted). Runners still using an older profile warn in the log and `kura runner status` to take the new file, and tell the job in its first lines what works instead.
 - When a job starts with a merge conflict, its first lines explain that the runner prepared the merge without `MERGE_HEAD`, list the conflicting files with a limit (including conflicts without markers), say that other changed files stay, and note that the runner commits.
+- The secret guard no longer fails with a diff file-count mismatch when a commit replaces a directory with a regular file alongside other added or modified files; it still scans the new and changed files and refuses unexpected diff counts.
 
 ## [2.4.4] - 2026-12-27
 
