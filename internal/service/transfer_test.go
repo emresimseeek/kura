@@ -579,3 +579,50 @@ func TestImportQuestionPassedOnByAgent(t *testing.T) {
 		}
 	})
 }
+
+func TestImportOpenQuestionWithoutOptions(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		nora := e.join("Nora", "member")
+		is := e.issue("Open question", IssueInput{})
+		// Named receiver missing in target workspace.
+		e.ok(insertQuestion(ctx, e.DB.Q(), Question{
+			ID: "q-open-to", IssueID: &is.ID, Kind: kindQuestion, AskedBy: &e.owner.UserID,
+			Body: "Anything missing?", OptionsRaw: "[]", State: "open",
+			ForPerson: true, ToUserID: &nora.UserID, Holds: true, CreatedAt: 10,
+		}))
+		// Receiver deleted before export (to_user_id is null).
+		e.ok(insertQuestion(ctx, e.DB.Q(), Question{
+			ID: "q-open-deleted", IssueID: &is.ID, Kind: kindQuestion, AskedBy: &e.owner.UserID,
+			Body: "Anything else?", OptionsRaw: "[]", State: "answered",
+			Answer: ptr("Nothing"), AnsweredName: ptr("Gone"), ForPerson: true, Holds: false, CreatedAt: 11, ClosedAt: ptr(int64(12)),
+		}))
+		file := []byte(e.export(e.p.ID))
+
+		db2 := storetest.Empty(t, e.DB.Dialect)
+		e.ok(db2.Migrate(ctx))
+		s2 := newService(t, db2)
+		e2 := &env{Service: s2, t: t}
+		e2.owner = e2.person("Other Owner")
+		e2.ws = must(s2.CreateWorkspace(ctx, e2.owner, WorkspaceInput{Name: ptr("Other WS")}))(t)
+		res := must(s2.Import(ctx, e2.owner, e2.ws.ID, ImportInput{Data: file, Key: "IMP"}))(t)
+		for _, fl := range res.Failed {
+			if !strings.Contains(fl.Detail, "was not found among the people with access, so only the name was kept") {
+				t.Fatalf("unexpected import failure: %+v", res.Failed)
+			}
+		}
+		copied := must(s2.Issue(ctx, e2.owner, "IMP-1"))(t)
+		asked := must(selectQuestions(ctx, db2.Q(), `WHERE issue_id = ? ORDER BY created_at`, copied.ID))(t)
+		if len(asked) != 2 {
+			t.Fatalf("expected 2 questions, got %+v", asked)
+		}
+		for _, q := range asked {
+			if q.Options == nil || len(q.Options) != 0 || q.OptionsRaw != "[]" {
+				t.Errorf("question %q options = %#v raw=%q, want []", q.Body, q.Options, q.OptionsRaw)
+			}
+		}
+		if asked[0].ToUserID != nil || !asked[0].ForPerson {
+			t.Errorf("expected to_user_id=nil and for_person=true, got %+v", asked[0])
+		}
+	})
+}

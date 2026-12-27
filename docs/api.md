@@ -787,8 +787,8 @@ in progress, counts as having worked on it. An agent cannot finish an issue that
 | POST `/issues/{issue}/agent/stop` | | Issue (also stops a single open job on a finished or differently assigned issue, refusing with 409 `ambiguous` naming stoppable jobs when several are open; since 2.2, an agent not named in `works_for_agents` or above in the team receives 403 `forbidden`) |
 | GET `/issues/{issue}/runs` | | AgentRun[] (`from_job: true` when started by a runner job key), newest first |
 | PATCH `/issues/{issue}/run` | `{line?, url?}` | AgentRun |
-| POST `/issues/{issue}/questions` | `{body, explanation?, options: string[]}` or `{plan}` | Question |
-| POST `/projects/{id}/questions` | `{body, explanation?, options: string[], to_user_id}` | Question (401 without sign-in; standalone, visible only to the two people and their agents, and for reading to admins of the workspace) |
+| POST `/issues/{issue}/questions` | `{body, explanation?, options?: string[], to_user_id?}` or `{plan}` | Question |
+| POST `/projects/{id}/questions` | `{body, explanation?, options?: string[], to_user_id}` | Question (401 without sign-in; standalone, visible only to the two people and their agents, and for reading to admins of the workspace) |
 | GET `/questions/{id}` | | Question (404 for standalone questions if caller is not one of the two people, their agents or an admin of the workspace) |
 | POST `/questions/{id}/seen` | | Question (marks `seen_at`/`seen_by` once when a caller who may answer opens it; asker ignored) |
 | POST `/questions/{id}/answer` | `{answer, ask_back?}` | Question |
@@ -998,6 +998,7 @@ TimeEntry = {id, issue_id, user_id, imported_name: string|null, note, started_at
 - `epic_id` is the nearest epic above an issue, however many others are between, also when a filter leaves those out. It is null for an epic.
 - An agent that needs a decision asks one question on the issue it has, with two to four ready answers
   (`options`, 200 characters each), up to 1,000 characters for the question and 4,000 for the `explanation`, both in Markdown.
+  When `to_user_id` is set, `options` may be omitted or empty (stored as `[]`) to ask an open question answered with text; without `to_user_id`, two to four ready answers stay required, and one option or more than four is always refused.
   Its state becomes `waiting`, `agent.asked` is written, and those hear of it who are told about a quiet
   agent, and whoever the question mentions. An optional `to_user_id` names an active human member who can write in the project; it sets `for_person`, sends `agent.asked` only to that person (without a duplicate notification if mentioned), and restricts `needs-you` to them while they can still write in the project (falling back to the usual rule if disabled, deleted, or downgraded). Passing on a question (`agent-answer` with `to_person: true`) or plan (`agent-plan` with `decision: "pass_on"`) accepts `to_user_id` too, recording `agent.passed_question` or `agent.passed_plan` and notifying only the named person. Anyone who may answer a question for a person can still answer so absences do not block work.
   - Only agents ask, and only the assignee; else 403 `forbidden`, 409 `held` or `wrong_state`. While a question is open

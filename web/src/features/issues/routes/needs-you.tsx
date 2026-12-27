@@ -332,7 +332,7 @@ function NeedQuestionRow({
             canAskBack={perspective.canAskBack}
             onSuccess={onAnswered}
           />
-        ) : !perspective.waitsForAsker ? (
+        ) : !perspective.waitsForAsker && question.options.length > 0 ? (
           <ul className="grid list-disc gap-1 pl-5">
             {question.options.map((option) => (
               <li key={option} className="wrap-anywhere">
@@ -554,7 +554,7 @@ function NeedIssueQuestion({
           onSend={onSend}
           onSuccess={onAnswered}
         />
-      ) : !perspective.waitsForAsker ? (
+      ) : !perspective.waitsForAsker && question.options.length > 0 ? (
         <ul className="grid list-disc gap-1 pl-5">
           {question.options.map((option) => (
             <li key={option} className="wrap-anywhere">

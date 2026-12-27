@@ -158,7 +158,11 @@ const questionColumns = "id, issue_id, project_id, kind, asked_by, imported_name
 var lineBreaks = strings.NewReplacer("\r\n", "\n", "\r", "\n")
 
 // check trims the texts of the question and its ready answers.
-func (x *Question) check() (err error) {
+func (x *Question) check() error {
+	return x.checkWith(deref(x.ToUserID) != "")
+}
+
+func (x *Question) checkWith(allowEmptyOptions bool) (err error) {
 	// The answer quotes the question line by line, in the name of who answers. A
 	// line break of another kind would end the quotation.
 	x.Body, x.Explanation = lineBreaks.Replace(x.Body), lineBreaks.Replace(x.Explanation)
@@ -175,6 +179,13 @@ func (x *Question) check() (err error) {
 	}
 	if x.Explanation, err = text("Explanation", x.Explanation, 0, maxExplanation); err != nil {
 		return err
+	}
+	if len(x.Options) == 0 {
+		if !allowEmptyOptions {
+			return invalid("A question needs two to four ready answers, or a named person")
+		}
+		x.Options, x.OptionsRaw = []string{}, "[]"
+		return nil
 	}
 	if len(x.Options) < minQuestionAnswer || len(x.Options) > maxQuestionAnswer {
 		return invalid("A question needs two to four ready answers")
