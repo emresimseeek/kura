@@ -60,7 +60,7 @@ export function thisChange(): Change {
 }
 
 /** Requests that change nothing of the work: the account and inbox, a sign of life, a preview. */
-const aside = /^\/(me|auth|undo)(\/|$)|\/(visit|preview)$/;
+const aside = /^\/(me|auth|undo|short-links)(\/|$)|\/(visit|preview)$/;
 
 /** The client calls this with every request that writes, and then with what became of it. */
 export function trackChange(path: string, change = newChange()) {

@@ -38,11 +38,13 @@ it("keeps it when nothing was changed since", async () => {
     "PATCH /issues/1": undoable("a", {}),
     "PATCH /issues/2": problem(422, "invalid"),
     "PATCH /me/notifications": undefined,
+    "POST /short-links": { code: "Abc1234", url: "http://kura.test/s/Abc1234" },
     "GET /issues/1": {},
   });
   await api.patch("/issues/1", {});
   await api.patch("/issues/2", {}).catch(() => {});
   await api.patch("/me/notifications", {});
+  await api.post("/short-links", { path: "/w/acme/issue/WEB-1" });
   await api.get("/issues/1");
   expect(await last()).toEqual(["a"]);
 });

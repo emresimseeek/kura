@@ -3,7 +3,7 @@ import { type RefObject, useEffect, useRef } from "react";
 import { toast } from "sonner";
 import { showHeading } from "@/components/editor/headings";
 import { t } from "@/i18n";
-import { copyText } from "@/lib/clipboard";
+import { copyShortLink } from "@/lib/short-link";
 import { type Heading, headingsOf } from "./outline";
 
 interface HeadingLinks {
@@ -49,7 +49,7 @@ export function useHeadingLinks(
     copyLink: (index) => {
       const heading = headings[index];
       if (!heading) return;
-      void copyText(`${window.location.origin}/p/${pageId}#${heading.address}`).then((copied) => {
+      void copyShortLink(`/p/${pageId}`, { hash: heading.address }).then((copied) => {
         if (copied) toast.success(t("issues.action.linkCopied"));
         else toast.error(t("common.copyFailed"));
       });

@@ -1,5 +1,5 @@
 import { useParams } from "@tanstack/react-router";
-import { Bell, Ellipsis, History, ListTree, Plus } from "lucide-react";
+import { Bell, Ellipsis, History, Link2, ListTree, Plus } from "lucide-react";
 import { canWriteProject } from "@/api/projects";
 import { canWriteWorkspace } from "@/api/workspaces";
 import { ScrollArea, Section, SplitPage } from "@/components/layout";
@@ -82,7 +82,7 @@ function TreeSkeleton() {
 export function PageActionsSkeleton() {
   return (
     <>
-      {[Bell, History, Ellipsis].map((Icon) => (
+      {[Bell, History, Link2, Ellipsis].map((Icon) => (
         <Button key={Icon.displayName} variant="ghost" size="icon-sm" inert>
           <Icon aria-hidden="true" />
         </Button>

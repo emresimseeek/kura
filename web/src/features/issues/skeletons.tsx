@@ -99,19 +99,29 @@ const nothing = () => {};
 /** The screen of a view of issues: its bar, its tools and what it shows. Compare IssueScreen. */
 export function IssueScreenSkeleton({
   title,
+  actions,
   tools,
   children,
 }: {
   title: string;
+  actions?: ReactNode;
   tools: ReactNode;
   children: ReactNode;
 }) {
   return (
     <>
-      <TopBar title={title} />
+      <TopBar title={title} actions={actions} />
       {tools}
       {children}
     </>
+  );
+}
+
+function ShareActionSkeleton() {
+  return (
+    <Button variant="ghost" size="icon-sm" inert>
+      <Link2 aria-hidden="true" />
+    </Button>
   );
 }
 
@@ -308,6 +318,7 @@ export function ListScreenSkeleton() {
   return (
     <IssueScreenSkeleton
       title={t("common.nav.list")}
+      actions={<ShareActionSkeleton />}
       tools={<IssueToolbarSkeleton project={project} />}
     >
       <ListRowsSkeleton project={project} />
@@ -519,6 +530,7 @@ export function BoardScreenSkeleton() {
   return (
     <IssueScreenSkeleton
       title={t("common.nav.board")}
+      actions={<ShareActionSkeleton />}
       tools={
         <IssueToolbarSkeleton project={project} without={project ? boardWithout(project) : []} />
       }

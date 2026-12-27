@@ -101,6 +101,7 @@ export default defineConfig({
     proxy: {
       // The server checks Origin, so requests must look like they come from its own address.
       "/api": { target: server, ws: true, changeOrigin: true, headers: { origin: server } },
+      "/s/": { target: server, changeOrigin: true },
     },
   },
   test: {

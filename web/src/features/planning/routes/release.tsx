@@ -7,6 +7,7 @@ import type { Release } from "@/api/types";
 import { EmptyState } from "@/components/empty-state";
 import { ErrorState } from "@/components/error-state";
 import { Column, ScrollArea } from "@/components/layout";
+import { ShareButton } from "@/components/share-button";
 import { Button } from "@/components/ui/button";
 import { TopBar, useProject, useWorkspace } from "@/features/shell";
 import { releaseHead, useFocusNext } from "@/hooks/use-focus-next";
@@ -88,6 +89,9 @@ function ReleasePage({ release, releases }: { release: Release; releases: Releas
         crumbs={[
           { id: "releases", node: <AllReleases>{t("planning.release.title")}</AllReleases> },
         ]}
+        actions={
+          <ShareButton path={`/w/${workspace.slug}/p/${project.key}/releases/${release.id}`} />
+        }
       />
       <ScrollArea>
         <Column>

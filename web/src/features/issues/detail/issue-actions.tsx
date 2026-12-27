@@ -1,12 +1,14 @@
-import { Bell, BellOff, Ellipsis, Link2 } from "lucide-react";
+import { Bell, BellOff, Ellipsis } from "lucide-react";
 import { useWatch } from "@/api/issues";
 import type { IssueDetail } from "@/api/types";
 import { IconButton } from "@/components/icon-button";
+import { ShareButton } from "@/components/share-button";
+import { useWorkspace } from "@/features/shell";
 import { t } from "@/i18n";
 import { useCurrentIssue } from "../actions/current";
-import { openIssueMenu, placeOf, runIssueAction } from "../actions/request";
+import { openIssueMenu, placeOf } from "../actions/request";
 
-/** Watch, copy link and the menu with everything else that can be done with the open issue. */
+/** Watch, share and the menu with everything else that can be done with the open issue. */
 export function IssueActions({
   issue,
   disabled,
@@ -15,6 +17,7 @@ export function IssueActions({
   /** While only what a list holds is known. */
   disabled: boolean;
 }) {
+  const workspace = useWorkspace();
   const watch = useWatch(issue.id);
   useCurrentIssue(issue);
 
@@ -29,12 +32,7 @@ export function IssueActions({
       >
         {issue.watching ? <Bell aria-hidden="true" /> : <BellOff aria-hidden="true" />}
       </IconButton>
-      <IconButton
-        label={t("issues.action.copyLink")}
-        onClick={() => runIssueAction({ action: "copyLink", issues: [issue] })}
-      >
-        <Link2 aria-hidden="true" />
-      </IconButton>
+      <ShareButton path={`/w/${workspace.slug}/issue/${issue.key}`} />
       <IconButton
         label={t("common.actions")}
         shortcut="issueMenu"

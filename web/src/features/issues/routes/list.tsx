@@ -1,11 +1,14 @@
+import { useLocation } from "@tanstack/react-router";
 import { useCallback, useMemo, useState } from "react";
 import { useIssues } from "@/api/issues";
 import { useSprints } from "@/api/planning";
 import { canWriteProject } from "@/api/projects";
 import type { Issue, ProjectDetail } from "@/api/types";
+import { ShareButton } from "@/components/share-button";
 import { GitHubWaiting } from "@/features/github-issues/box-line";
 import { useProject, useWorkspace } from "@/features/shell";
 import { t } from "@/i18n";
+import { currentSharePath } from "@/lib/short-link";
 import { DisplayMenu, DisplaySwitch } from "../display-menu";
 import { IssueToolbar, useEpics } from "../filter-bar";
 import { hasFilters, useIssueFilters } from "../filters";
@@ -31,6 +34,9 @@ export default function ListRoute() {
   const workspace = useWorkspace();
   const project = useProject();
   const { filters, setFilters } = useIssueFilters();
+  const sharePath = useLocation({
+    select: (location) => currentSharePath(location.pathname, location.searchStr, ["issue"]),
+  });
   const groupBy = known(listGroup.use(), listGroupings);
   const sort = known(listSort.use(), projectSorts);
   const done = listDone.use();
@@ -57,6 +63,7 @@ export default function ListRoute() {
   return (
     <IssueScreen
       title={t("common.nav.list")}
+      actions={<ShareButton path={sharePath} />}
       create={create}
       tools={
         <IssueToolbar
