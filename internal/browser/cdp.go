@@ -483,7 +483,10 @@ func ValidateSteps(steps []Step) error {
 			}
 		case "wait":
 			if strings.TrimSpace(st.Selector) == "" && strings.TrimSpace(st.Text) == "" {
-				return fmt.Errorf("step %d: wait requires selector or text", i+1)
+				if st.TimeoutMS > 0 {
+					return fmt.Errorf("step %d: wait with only timeout_ms is not supported; pass selector (CSS) or text (visible page text) to wait for", i+1)
+				}
+				return fmt.Errorf("step %d: wait requires selector (CSS) or text (visible page text)", i+1)
 			}
 		default:
 			return fmt.Errorf("step %d: unknown action %q", i+1, st.Action)

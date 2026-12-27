@@ -1168,7 +1168,8 @@ func (m *buildManager) waitForBuild(reg *buildJobReg, buildID string, waitSecond
 }
 
 func (m *buildManager) waitForResult(reg *buildJobReg, it *buildQueueItem, waitSeconds int) buildproto.JobRPCResponse {
-	timer := time.NewTimer(time.Duration(clampWaitSec(waitSeconds)) * time.Second)
+	waitSec := clampWaitSec(waitSeconds)
+	timer := time.NewTimer(time.Duration(waitSec) * time.Second)
 	defer timer.Stop()
 	select {
 	case <-it.done:
@@ -1196,7 +1197,7 @@ func (m *buildManager) waitForResult(reg *buildJobReg, it *buildQueueItem, waitS
 			State:        state,
 			Position:     pos,
 			StillRunning: true,
-			Message:      fmt.Sprintf("build is still %s; do NOT call run_build again for this command—call build_wait with id=%s or build_output to inspect progress", state, it.id),
+			Message:      fmt.Sprintf("build is still %s after %ds; do NOT call run_build again for this command—call build_wait with id=%s or build_output to inspect progress", state, waitSec, it.id),
 		}
 	}
 }
