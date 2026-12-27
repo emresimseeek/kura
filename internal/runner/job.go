@@ -33,6 +33,7 @@ const (
 const (
 	defaultSleepCheckInterval = 5 * time.Second
 	defaultSleepGapThreshold  = 30 * time.Second
+	defaultQueuedInputTimeout = 30 * time.Second
 	moveHandoverTimeout       = time.Minute
 )
 
@@ -674,10 +675,39 @@ func (j *runningJob) emitTextChunks(chunks []textChunk) {
 	}
 }
 
+func clonePtr[T any](p *T) *T {
+	if p == nil {
+		return nil
+	}
+	v := *p
+	return &v
+}
+
+func (s jobState) clone() jobState {
+	s.CreatedCommits = slices.Clone(s.CreatedCommits)
+	s.SentInputs = slices.Clone(s.SentInputs)
+	s.DeliveredInputs = slices.Clone(s.DeliveredInputs)
+	s.PendingInputsAck = slices.Clone(s.PendingInputsAck)
+	if s.PendingEnd != nil {
+		e := *s.PendingEnd
+		e.Until = clonePtr(e.Until)
+		e.Usage = slices.Clone(e.Usage)
+		e.BrainTurn = clonePtr(e.BrainTurn)
+		e.CommitsCount = clonePtr(e.CommitsCount)
+		e.FilesChanged = clonePtr(e.FilesChanged)
+		e.LinesAdded = clonePtr(e.LinesAdded)
+		e.LinesRemoved = clonePtr(e.LinesRemoved)
+		e.UnpushedCommits = clonePtr(e.UnpushedCommits)
+		e.UnpushedFiles = slices.Clone(e.UnpushedFiles)
+		s.PendingEnd = &e
+	}
+	return s
+}
+
 func (j *runningJob) saveState() error {
 	j.stateMu.Lock()
 	j.state.UpdatedAt = j.runner.now().UnixMilli()
-	cp := j.state
+	cp := j.state.clone()
 	j.stateMu.Unlock()
 	return saveJobState(j.runner.stateDir, cp)
 }
@@ -1136,6 +1166,12 @@ func (j *runningJob) runOneSession(specPtr *program.Spec, shellNotice string, pr
 
 	var (
 		turnPushErr         error
+		betweenTurns        bool
+		turnFailed          bool
+		turnCommitted       bool
+		queuedTimedOut      bool
+		pendingUnmarkedErr  error
+		deferredCommitErr   error
 		mainDone            bool
 		mainCommitted       bool
 		closingTurnRan      bool
@@ -1144,6 +1180,8 @@ func (j *runningJob) runOneSession(specPtr *program.Spec, shellNotice string, pr
 		beforeUsage         []program.Usage
 		closingTimer        *time.Timer
 		closingTimerC       <-chan time.Time
+		queuedTimer         *time.Timer
+		queuedTimerC        <-chan time.Time
 	)
 	stopClosingTimer := func() {
 		if closingTimer != nil {
@@ -1153,23 +1191,394 @@ func (j *runningJob) runOneSession(specPtr *program.Spec, shellNotice string, pr
 		}
 	}
 	defer stopClosingTimer()
+	stopQueuedTimer := func() {
+		if queuedTimer != nil {
+			queuedTimer.Stop()
+			queuedTimer = nil
+			queuedTimerC = nil
+		}
+	}
+	defer stopQueuedTimer()
+	resetQueuedTimer := func() {
+		stopQueuedTimer()
+		queuedTimer = time.NewTimer(j.runner.opts.QueuedInputTimeout)
+		queuedTimerC = queuedTimer.C
+	}
+
+	handleLeakOrFail := func(err error) bool {
+		var leakErr *repo.LeakError
+		if errors.As(err, &leakErr) {
+			if j.leakRepairTurns < 1 {
+				if reason, _ := j.stopInfo(); reason == stopNone && j.currentDeadline().Sub(j.runner.now()) >= 30*time.Second {
+					sendCtx, sendCancel := context.WithTimeout(j.ctx, 15*time.Second)
+					_, sendErr := session.Send(sendCtx, leakRepairPrompt(leakErr.Error()))
+					sendCancel()
+					if sendErr == nil {
+						j.leakRepairTurns++
+						betweenTurns = false
+						turnCommitted = false
+						j.recordStep(StepStatus, "Secret guard repair turn started", leakErr.Error(), j.runner.now(), 0)
+						return true
+					}
+				}
+			}
+			j.waitForLeak = true
+		}
+		turnPushErr = err
+		startFinish()
+		return false
+	}
+
+	startClosingOrFinish := func() {
+		if j.isReadOnly() {
+			startFinish()
+			return
+		}
+		now := j.runner.now()
+		elapsed := max(0, now.Sub(startedAt)-j.sleptDuration())
+		remaining := j.currentDeadline().Sub(now)
+		openQuestion := false
+		if j.job.Issue.Key != "" && !j.isReview() {
+			qCtx, qCancel := context.WithTimeout(j.ctx, min(5*time.Second, remaining))
+			if ok, qErr := j.runner.client.HasOpenQuestion(qCtx, j.job.ID, j.job.Attempt); qErr == nil && ok {
+				openQuestion = true
+			}
+			qCancel()
+		}
+		if reason, _ := j.stopInfo(); reason != stopNone || closingTurnRan || (!openQuestion && elapsed < j.runner.opts.BrainTurnMinDuration) || remaining < j.runner.opts.BrainTurnMinRemaining {
+			startFinish()
+			return
+		}
+		// Report latest token usage before starting the closing turn so job, day, or month limits stop it first.
+		flushCtx, flushCancel := context.WithTimeout(j.ctx, min(15*time.Second, remaining))
+		flushErr := j.flushOnce(flushCtx)
+		flushCancel()
+		if flushErr != nil && j.handleAPIError(flushErr) {
+			startFinish()
+			return
+		}
+		if reason, _ := j.stopInfo(); reason != stopNone {
+			startFinish()
+			return
+		}
+		now = j.runner.now()
+		remaining = j.currentDeadline().Sub(now)
+		if remaining < j.runner.opts.BrainTurnMinRemaining {
+			startFinish()
+			return
+		}
+		beforeUsage = usageSnapshot(session)
+		turnTimeout := min(j.runner.opts.BrainTurnTimeout, remaining-30*time.Second)
+		sendCtx, sendCancel := context.WithTimeout(j.ctx, min(15*time.Second, turnTimeout))
+		closingPrompt := closingTurnPrompt(j.job.Issue.Key)
+		closingLabel := "Handover and brain turn"
+		if openQuestion {
+			closingPrompt = handoverOnlyPrompt(j.job.Issue.Key)
+			closingLabel = "Handover turn"
+		}
+		_, sendErr := session.Send(sendCtx, closingPrompt)
+		sendCancel()
+		if sendErr != nil {
+			closingTurnFailed = true
+			j.recordStep(StepStatus, "Closing turn skipped", j.redactor.Scrub(sendErr.Error()), j.runner.now(), 0)
+			startFinish()
+			return
+		}
+		j.setClosingTurn(true)
+		betweenTurns = false
+		closingTurnRan = true
+		closingHandoverOnly = openQuestion
+		label := j.job.Issue.Key
+		if label == "" {
+			label = "talk"
+		}
+		j.recordStep(StepStatus, closingLabel, label, j.runner.now(), 0)
+		closingTimer = time.NewTimer(turnTimeout)
+		closingTimerC = closingTimer.C
+	}
+
+	hasDeferredDefault := func() bool {
+		j.stateMu.Lock()
+		defer j.stateMu.Unlock()
+		return j.deferredDefaultOID != ""
+	}
+
+	handleCommitErr := func(err error, isFinal, failed, more bool) bool {
+		var longErr *longSubjectError
+		if errors.Is(err, repo.ErrTamperedWorktree) {
+			turnPushErr = err
+			j.requestStop(stopServer, err.Error())
+			return false
+		}
+		if errors.As(err, &longErr) && isFinal && j.commitSubjectRetries < 1 {
+			j.commitSubjectRetries++
+			if reason, _ := j.stopInfo(); reason == stopNone && j.currentDeadline().Sub(j.runner.now()) >= 30*time.Second {
+				sendCtx, sendCancel := context.WithTimeout(j.ctx, 15*time.Second)
+				_, sendErr := session.Send(sendCtx, shortSubjectPrompt(longErr))
+				sendCancel()
+				if sendErr == nil {
+					stopQueuedTimer()
+					betweenTurns = false
+					j.recordStep(StepStatus, "Requested shorter subject line", longErr.Error(), j.runner.now(), 0)
+					return true
+				}
+			}
+			if retryErr := j.commitAndMaybePush(isFinal); retryErr != nil {
+				turnPushErr = retryErr
+			} else {
+				turnCommitted = isFinal
+			}
+			return false
+		}
+		if isUnmarkedOnlyConflict(err) && !failed {
+			pendingUnmarkedErr = err
+			return false
+		}
+		if errors.Is(err, repo.ErrConflicts) {
+			if isFinal && j.conflictTurns < maxConflictTurns && j.sendConflictTurn(session, err) {
+				stopQueuedTimer()
+				betweenTurns = false
+				return true
+			}
+			turnPushErr = err
+			return false
+		}
+		if isFinal {
+			return handleLeakOrFail(err)
+		}
+		if !failed && !more && turnPushErr == nil {
+			deferredCommitErr = err
+		}
+		return false
+	}
+
+	// advanceSession is the single place that decides whether the session waits,
+	// runs a pending target sync, sends the next prompt, starts the closing turn, or ends.
+	//
+	// States checked in order:
+	//  1. Finishing or closing turn: wait (closing turn ends on !ev.More).
+	//  2. Terminal failure (turnFailed or turnPushErr != nil): end immediately.
+	//  3. Working or next turn announced (!betweenTurns): wait (running a non-final
+	//     target sync only right after a non-failed Turn event with ev.More and no open conflict).
+	//  4. Unread inbox (hasInbox): deliverPendingInputs; if sentNow wait as working, if
+	//     only queued (now=false) stay between turns with the queued-input timer running
+	//     (keeping any already running timer), else re-check.
+	//  5. Queued input wait expired (queuedTimedOut): run the final commit and push (skipping
+	//     closing turn and leaving unread texts undelivered) and end.
+	//  6. Queued prompt awaiting InputRead (hasQueuedInputs): run any non-final target sync
+	//     when no conflict is open (starting the queued-input timer if a conflict prompt was
+	//     sent with now=false), else wait up to QueuedInputTimeout without any program event.
+	//  7. Unmarked conflict awaiting its one question (pendingUnmarkedErr != nil): ask or end.
+	//  8. Deferred commit error with a waiting target sync and open conflict: repair secret or end.
+	//  9. Pending target sync (hasPendingTargetSync): sync with isFinal=true; end on error,
+	//     wait if a conflict prompt was sent (with queued-input timer if queued), mark
+	//     turnCommitted once finished with nothing deferred, else re-check (catches a sync
+	//     requested meanwhile).
+	// 10. Idle between turns with nothing sent and nothing left to wake the job: run final
+	//     commit and push if not yet committed as final (or synced as final), then close or end.
+	advanceSession := func(allowBusySync bool) {
+		for {
+			if j.isFinishing() || j.isClosingTurn() {
+				stopQueuedTimer()
+				return
+			}
+			if turnFailed || turnPushErr != nil {
+				stopQueuedTimer()
+				startFinish()
+				return
+			}
+			if !betweenTurns {
+				stopQueuedTimer()
+				if allowBusySync && j.job.Repo != nil && !j.isReadOnly() && j.hasPendingTargetSync() && pendingUnmarkedErr == nil {
+					if _, open := j.runner.worktreeConflicts(j.worktreeKey()); len(open) == 0 {
+						didContinue, _, syncErr := j.syncTargetBetweenTurns(session, false)
+						if syncErr != nil {
+							turnPushErr = syncErr
+							startFinish()
+							return
+						}
+						if didContinue {
+							turnCommitted = false
+						}
+					}
+				}
+				return
+			}
+			if j.hasInbox() {
+				sentNow, sentQueued := j.deliverPendingInputs(session)
+				if sentNow {
+					stopQueuedTimer()
+					queuedTimedOut = false
+					betweenTurns = false
+					turnCommitted = false
+					pendingUnmarkedErr = nil
+					deferredCommitErr = nil
+					return
+				}
+				if sentQueued {
+					queuedTimedOut = false
+					turnCommitted = false
+					pendingUnmarkedErr = nil
+					deferredCommitErr = nil
+					if queuedTimer == nil {
+						resetQueuedTimer()
+					}
+					return
+				}
+				continue
+			}
+			if queuedTimedOut {
+				stopQueuedTimer()
+				queuedTimedOut = false
+				j.recordStep(StepStatus, "Queued input not read; finishing", "", j.runner.now(), 0)
+				if j.isReadOnly() {
+					j.resetReviewWorktree()
+					mainCommitted = true
+				} else {
+					j.commitSubjectRetries = 1
+					if err := j.commitAndMaybePush(true); err != nil {
+						if errors.Is(err, repo.ErrTamperedWorktree) {
+							j.requestStop(stopServer, err.Error())
+						}
+						var leakErr *repo.LeakError
+						if errors.As(err, &leakErr) {
+							j.waitForLeak = true
+						}
+						turnPushErr = err
+						startFinish()
+						return
+					}
+					mainCommitted = true
+				}
+				mainDone = true
+				betweenTurns = false
+				startFinish()
+				return
+			}
+			if j.hasQueuedInputs() {
+				if j.job.Repo != nil && !j.isReadOnly() && j.hasPendingTargetSync() && pendingUnmarkedErr == nil {
+					if _, open := j.runner.worktreeConflicts(j.worktreeKey()); len(open) == 0 {
+						stopQueuedTimer()
+						didContinue, sentNow, syncErr := j.syncTargetBetweenTurns(session, false)
+						if syncErr != nil {
+							turnPushErr = syncErr
+							startFinish()
+							return
+						}
+						if didContinue {
+							turnCommitted = false
+							if !sentNow && j.hasQueuedInputs() {
+								if queuedTimer == nil {
+									resetQueuedTimer()
+								}
+								return
+							}
+							betweenTurns = false
+							return
+						}
+						continue
+					}
+				}
+				if queuedTimer == nil {
+					resetQueuedTimer()
+				}
+				return
+			}
+			stopQueuedTimer()
+			if pendingUnmarkedErr != nil {
+				err := pendingUnmarkedErr
+				pendingUnmarkedErr = nil
+				if j.sendConflictTurn(session, err) {
+					betweenTurns = false
+					turnCommitted = false
+					return
+				}
+				turnPushErr = err
+				startFinish()
+				return
+			}
+			if deferredCommitErr != nil && j.job.Repo != nil && !j.isReadOnly() && j.hasPendingTargetSync() {
+				if _, open := j.runner.worktreeConflicts(j.worktreeKey()); len(open) > 0 {
+					err := deferredCommitErr
+					deferredCommitErr = nil
+					handleLeakOrFail(err)
+					return
+				}
+			}
+			if j.job.Repo != nil && !j.isReadOnly() && j.hasPendingTargetSync() {
+				if _, open := j.runner.worktreeConflicts(j.worktreeKey()); len(open) > 0 {
+					turnPushErr = fmt.Errorf("%w: %s", repo.ErrConflicts, strings.Join(open, ", "))
+					startFinish()
+					return
+				}
+				didContinue, sentNow, syncErr := j.syncTargetBetweenTurns(session, true)
+				if syncErr != nil {
+					turnPushErr = syncErr
+					startFinish()
+					return
+				}
+				if didContinue {
+					turnCommitted = false
+					if !sentNow && j.hasQueuedInputs() {
+						if queuedTimer == nil {
+							resetQueuedTimer()
+						}
+						return
+					}
+					betweenTurns = false
+					return
+				}
+				if !j.hasPendingTargetSync() && deferredCommitErr == nil && !hasDeferredDefault() {
+					turnCommitted = true
+				}
+				continue
+			}
+			if j.job.Repo != nil && !j.isReadOnly() && !turnCommitted {
+				if err := j.commitAndMaybePush(true); err != nil {
+					if handleCommitErr(err, true, false, false) {
+						return
+					}
+					continue
+				}
+				turnCommitted = true
+			}
+			mainCommitted = turnCommitted
+			mainDone = true
+			betweenTurns = false
+			startClosingOrFinish()
+			return
+		}
+	}
 
 	events := session.Events()
 	for events != nil {
 		select {
 		case ev, ok := <-events:
 			if !ok {
+				stopQueuedTimer()
 				j.emitTextChunks(j.textBuf.FlushAll())
 				events = nil
 				continue
 			}
 			j.setSession(session.ID())
 			j.handleEvent(ev)
+			if ev.Kind == program.InputRead || ((ev.Kind == program.Text || ev.Kind == program.Tool) && !j.isFinishing() && !j.isClosingTurn()) {
+				stopQueuedTimer()
+				queuedTimedOut = false
+				betweenTurns = false
+				turnCommitted = false
+				pendingUnmarkedErr = nil
+				deferredCommitErr = nil
+				continue
+			}
 			if ev.Kind == program.Notice && ev.Failed && ev.Title == "MCP server kura failed to connect" {
+				stopQueuedTimer()
 				j.requestStop(stopKuraMCP, program.KuraMCPUnreachableDetail)
 				continue
 			}
 			if ev.Kind == program.Turn {
+				stopQueuedTimer()
+				queuedTimedOut = false
 				if j.isClosingTurn() {
 					stopClosingTimer()
 					if ev.Failed {
@@ -1181,184 +1590,46 @@ func (j *runningJob) runOneSession(specPtr *program.Spec, shellNotice string, pr
 					}
 					continue
 				}
-				shouldFinish := !ev.More && (ev.Failed || (!j.hasInbox() && !j.hasQueuedInputs() && !j.hasPendingTargetSync()))
-				isFinalMain := shouldFinish && !ev.Failed && turnPushErr == nil
+				pendingUnmarkedErr = nil
+				deferredCommitErr = nil
+				turnCommitted = false
+				betweenTurns = !ev.More
+				turnFailed = !ev.More && ev.Failed
+				isFinalMain := !ev.More && !ev.Failed && turnPushErr == nil && !j.hasInbox() && !j.hasQueuedInputs() && !j.hasPendingTargetSync()
 				if j.isReadOnly() {
 					j.resetReviewWorktree()
-					if isFinalMain {
-						mainCommitted = true
-					}
-					if shouldFinish {
-						mainDone = !ev.Failed
-						startFinish()
-					}
+					turnCommitted = true
+					advanceSession(false)
 					continue
 				}
-				if !ev.Failed && !ev.More && turnPushErr == nil && !j.isReadOnly() {
+				if !ev.Failed && !ev.More && turnPushErr == nil {
 					if secondParent, _ := j.runner.worktreeConflicts(j.worktreeKey()); secondParent != "" {
 						j.promoteConflictAsked(secondParent)
 					}
 				}
-				var unmarkedConflictErr error
 				if err := j.commitAndMaybePush(isFinalMain); err != nil {
-					var leakErr *repo.LeakError
-					var longErr *longSubjectError
-					unmarkedOnly := isUnmarkedOnlyConflict(err)
-					syncBlockedByConflict := false
-					if !isFinalMain && !ev.Failed && !ev.More && turnPushErr == nil && !j.hasInbox() && !j.hasQueuedInputs() && j.hasPendingTargetSync() && !errors.Is(err, repo.ErrConflicts) {
-						_, open := j.runner.worktreeConflicts(j.worktreeKey())
-						syncBlockedByConflict = len(open) > 0
-					}
-					treatFinal := isFinalMain || syncBlockedByConflict
-					if errors.Is(err, repo.ErrTamperedWorktree) {
-						turnPushErr = err
-						j.requestStop(stopServer, err.Error())
-					} else if errors.As(err, &longErr) && isFinalMain && j.commitSubjectRetries < 1 {
-						j.commitSubjectRetries++
-						if reason, _ := j.stopInfo(); reason == stopNone && j.currentDeadline().Sub(j.runner.now()) >= 30*time.Second {
-							sendCtx, sendCancel := context.WithTimeout(j.ctx, 15*time.Second)
-							_, sendErr := session.Send(sendCtx, shortSubjectPrompt(longErr))
-							sendCancel()
-							if sendErr == nil {
-								j.recordStep(StepStatus, "Requested shorter subject line", longErr.Error(), j.runner.now(), 0)
-								continue
-							}
-						}
-						if retryErr := j.commitAndMaybePush(isFinalMain); retryErr != nil {
-							turnPushErr = retryErr
-							startFinish()
-						} else if isFinalMain {
-							mainCommitted = true
-						}
-					} else if errors.As(err, &leakErr) && treatFinal {
-						if j.leakRepairTurns < 1 {
-							if reason, _ := j.stopInfo(); reason == stopNone && j.currentDeadline().Sub(j.runner.now()) >= 30*time.Second {
-								sendCtx, sendCancel := context.WithTimeout(j.ctx, 15*time.Second)
-								_, sendErr := session.Send(sendCtx, leakRepairPrompt(leakErr.Error()))
-								sendCancel()
-								if sendErr == nil {
-									j.leakRepairTurns++
-									j.recordStep(StepStatus, "Secret guard repair turn started", leakErr.Error(), j.runner.now(), 0)
-									continue
-								}
-							}
-						}
-						j.waitForLeak = true
-						turnPushErr = err
-						startFinish()
-					} else if isFinalMain && errors.Is(err, repo.ErrConflicts) && (unmarkedOnly || j.conflictTurns < maxConflictTurns) {
-						if j.sendConflictTurn(session, err) {
-							continue
-						}
-						turnPushErr = err
-						startFinish()
-					} else if !isFinalMain && !ev.Failed && unmarkedOnly {
-						// Leave an unmarked-only conflict open until the final turn so an
-						// intermediate turn (ev.More, waiting input, or pending sync) does not fail.
-						unmarkedConflictErr = err
-					} else if errors.Is(err, repo.ErrConflicts) || treatFinal {
-						turnPushErr = err
-						startFinish()
+					if handleCommitErr(err, isFinalMain, ev.Failed, ev.More) {
+						continue
 					}
 					// ErrRemoteMoved and transient push failures during intermediate turns do not stop it.
-				} else if isFinalMain {
-					mainCommitted = true
+				} else {
+					turnCommitted = isFinalMain
 				}
-				if !ev.Failed && turnPushErr == nil && j.job.Repo != nil && j.hasPendingTargetSync() && unmarkedConflictErr == nil {
-					didContinue, syncErr := j.syncTargetBetweenTurns(session, !ev.More && !j.hasInbox() && !j.hasQueuedInputs())
-					if syncErr != nil {
-						turnPushErr = syncErr
-						startFinish()
-						continue
-					}
-					if didContinue {
-						continue
-					}
-					if !ev.More && !j.hasInbox() && !j.hasQueuedInputs() && !j.hasPendingTargetSync() {
-						shouldFinish = true
-						mainCommitted = true
-					}
-				}
-				if unmarkedConflictErr != nil {
-					if !ev.Failed && turnPushErr == nil && !ev.More && !j.hasInbox() && !j.hasQueuedInputs() {
-						if j.sendConflictTurn(session, unmarkedConflictErr) {
-							continue
-						}
-						turnPushErr = unmarkedConflictErr
-						startFinish()
-					}
-					continue
-				}
-				if !shouldFinish {
-					continue
-				}
-				if ev.Failed || turnPushErr != nil {
-					startFinish()
-					continue
-				}
-				mainDone = true
-				now := j.runner.now()
-				elapsed := max(0, now.Sub(startedAt)-j.sleptDuration())
-				remaining := j.currentDeadline().Sub(now)
-				openQuestion := false
-				if j.job.Issue.Key != "" && !j.isReview() {
-					qCtx, qCancel := context.WithTimeout(j.ctx, min(5*time.Second, remaining))
-					if ok, qErr := j.runner.client.HasOpenQuestion(qCtx, j.job.ID, j.job.Attempt); qErr == nil && ok {
-						openQuestion = true
-					}
-					qCancel()
-				}
-				if reason, _ := j.stopInfo(); reason != stopNone || closingTurnRan || (!openQuestion && elapsed < j.runner.opts.BrainTurnMinDuration) || remaining < j.runner.opts.BrainTurnMinRemaining {
-					startFinish()
-					continue
-				}
-				// Report latest token usage before starting the closing turn so job, day, or month limits stop it first.
-				flushCtx, flushCancel := context.WithTimeout(j.ctx, min(15*time.Second, remaining))
-				flushErr := j.flushOnce(flushCtx)
-				flushCancel()
-				if flushErr != nil && j.handleAPIError(flushErr) {
-					startFinish()
-					continue
-				}
-				if reason, _ := j.stopInfo(); reason != stopNone {
-					startFinish()
-					continue
-				}
-				now = j.runner.now()
-				remaining = j.currentDeadline().Sub(now)
-				if remaining < j.runner.opts.BrainTurnMinRemaining {
-					startFinish()
-					continue
-				}
-				beforeUsage = usageSnapshot(session)
-				turnTimeout := min(j.runner.opts.BrainTurnTimeout, remaining-30*time.Second)
-				sendCtx, sendCancel := context.WithTimeout(j.ctx, min(15*time.Second, turnTimeout))
-				closingPrompt := closingTurnPrompt(j.job.Issue.Key)
-				closingLabel := "Handover and brain turn"
-				if openQuestion {
-					closingPrompt = handoverOnlyPrompt(j.job.Issue.Key)
-					closingLabel = "Handover turn"
-				}
-				_, sendErr := session.Send(sendCtx, closingPrompt)
-				sendCancel()
-				if sendErr != nil {
-					closingTurnFailed = true
-					j.recordStep(StepStatus, "Closing turn skipped", j.redactor.Scrub(sendErr.Error()), j.runner.now(), 0)
-					startFinish()
-					continue
-				}
-				j.setClosingTurn(true)
-				closingTurnRan = true
-				closingHandoverOnly = openQuestion
-				label := j.job.Issue.Key
-				if label == "" {
-					label = "talk"
-				}
-				j.recordStep(StepStatus, closingLabel, label, j.runner.now(), 0)
-				closingTimer = time.NewTimer(turnTimeout)
-				closingTimerC = closingTimer.C
+				advanceSession(!ev.Failed)
+				continue
+			}
+			if queuedTimer != nil {
+				resetQueuedTimer()
+			}
+		case <-queuedTimerC:
+			queuedTimer = nil
+			queuedTimerC = nil
+			if !j.isFinishing() && !j.isClosingTurn() && betweenTurns && j.hasQueuedInputs() {
+				queuedTimedOut = true
+				advanceSession(false)
 			}
 		case <-j.moveCh:
+			stopQueuedTimer()
 			if !j.isFinishing() && !j.isClosingTurn() && !j.isReview() && j.job.Issue.Key != "" {
 				moveTimeout := min(moveHandoverTimeout, j.runner.opts.BrainTurnTimeout)
 				sendCtx, sendCancel := context.WithTimeout(j.ctx, min(15*time.Second, moveTimeout))
@@ -1366,6 +1637,7 @@ func (j *runningJob) runOneSession(specPtr *program.Spec, shellNotice string, pr
 				sendCancel()
 				if sendErr == nil {
 					j.setClosingTurn(true)
+					betweenTurns = false
 					closingTurnRan = true
 					closingHandoverOnly = true
 					j.recordStep(StepStatus, "Handover turn before move", j.job.Issue.Key, j.runner.now(), 0)
@@ -1377,6 +1649,7 @@ func (j *runningJob) runOneSession(specPtr *program.Spec, shellNotice string, pr
 			session.Stop(j.runner.opts.StopGrace)
 			startFinish()
 		case <-closingTimerC:
+			stopQueuedTimer()
 			closingTimerC = nil
 			closingTurnFailed = true
 			j.recordStep(StepStatus, "Closing turn timed out; continuing", "", j.runner.now(), 0)
@@ -1386,9 +1659,14 @@ func (j *runningJob) runOneSession(specPtr *program.Spec, shellNotice string, pr
 			j.emitTextChunks(j.textBuf.FlushTimer())
 		case <-j.inboxCh:
 			if !j.isFinishing() && !j.isClosingTurn() {
-				j.deliverPendingInputs(session)
+				if betweenTurns {
+					advanceSession(false)
+				} else {
+					j.deliverPendingInputs(session)
+				}
 			}
 		case <-j.ctx.Done():
+			stopQueuedTimer()
 			for ev := range events {
 				j.setSession(session.ID())
 				j.handleEvent(ev)
@@ -1837,12 +2115,16 @@ func (j *runningJob) handleEvent(ev program.Event) {
 	}
 }
 
-func (j *runningJob) deliverPendingInputs(session program.Session) {
+// deliverPendingInputs sends queued non-sync inputs to the session and moves
+// branch-sync notices to pendingSyncInputs. sentNow reports whether any input
+// was delivered immediately (now=true), and sentQueued whether any input was
+// queued for later reading (now=false).
+func (j *runningJob) deliverPendingInputs(session program.Session) (sentNow, sentQueued bool) {
 	items := j.drainInbox()
 	defer j.letGo(items)
 	for _, item := range items {
 		if j.isFinishing() {
-			return
+			return sentNow, sentQueued
 		}
 		j.stateMu.Lock()
 		already := slices.Contains(j.state.DeliveredInputs, item.ID) || slices.Contains(j.state.SentInputs, item.ID)
@@ -1870,12 +2152,14 @@ func (j *runningJob) deliverPendingInputs(session program.Session) {
 		now, err := session.Send(j.ctx, item.Text)
 		if err != nil {
 			j.runner.log.Warn("failed to deliver input to program", "job", j.job.ID, "input", item.ID)
-			return
+			return sentNow, sentQueued
 		}
 		j.markInputSent(item.ID)
 		if now {
+			sentNow = true
 			j.markInputDelivered(item.ID)
 		} else {
+			sentQueued = true
 			j.stateMu.Lock()
 			j.queuedInputs = append(j.queuedInputs, queuedInput{
 				ids:  []string{item.ID},
@@ -1885,6 +2169,7 @@ func (j *runningJob) deliverPendingInputs(session program.Session) {
 		}
 		j.recordStep(StepMessage, item.Kind, item.Text, j.runner.now(), 0)
 	}
+	return sentNow, sentQueued
 }
 
 func (j *runningJob) prepareRepo() (string, error) {
