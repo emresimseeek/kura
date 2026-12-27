@@ -203,27 +203,29 @@ type runningJob struct {
 	buildExtCap   time.Duration
 	moveCh        chan struct{}
 
-	stateMu              sync.Mutex
-	queuedInputs         []queuedInput
-	finishing            bool
-	closingTurn          bool
-	madeCommit           bool
-	conflictTurns        int
-	conflictAskedParent  string
-	conflictAsked        map[string]bool
-	keptConflictFiles    []string
-	leakRepairTurns      int
-	commitSubjectRetries int
-	lastCommitSubject    string
-	waitForLeak          bool
-	deferredDefaultOID   string
-	deferredBranch       string
-	pendingSyncNeeded    bool
-	pendingSyncBranch    string
-	pendingSyncSHA       string
-	pendingSyncInputs    []InputItem
-	sentUsage            []program.Usage
-	codexDir             string
+	stateMu               sync.Mutex
+	queuedInputs          []queuedInput
+	finishing             bool
+	closingTurn           bool
+	madeCommit            bool
+	conflictTurns         int
+	conflictAskedParent   string
+	conflictAsked         map[string]bool
+	conflictPendingParent string
+	conflictPending       map[string]bool
+	keptConflictFiles     []string
+	leakRepairTurns       int
+	commitSubjectRetries  int
+	lastCommitSubject     string
+	waitForLeak           bool
+	deferredDefaultOID    string
+	deferredBranch        string
+	pendingSyncNeeded     bool
+	pendingSyncBranch     string
+	pendingSyncSHA        string
+	pendingSyncInputs     []InputItem
+	sentUsage             []program.Usage
+	codexDir              string
 
 	ownerMu          sync.Mutex
 	repoUseLock      *repo.FileLock
@@ -1163,6 +1165,11 @@ func (j *runningJob) runOneSession(specPtr *program.Spec, shellNotice string, pr
 					}
 					continue
 				}
+				if !ev.Failed && !ev.More && turnPushErr == nil && !j.isReadOnly() {
+					if secondParent, _ := j.runner.worktreeConflicts(j.worktreeKey()); secondParent != "" {
+						j.promoteConflictAsked(secondParent)
+					}
+				}
 				var unmarkedConflictErr error
 				if err := j.commitAndMaybePush(isFinalMain); err != nil {
 					var leakErr *repo.LeakError
@@ -1222,7 +1229,7 @@ func (j *runningJob) runOneSession(specPtr *program.Spec, shellNotice string, pr
 				} else if isFinalMain {
 					mainCommitted = true
 				}
-				if !ev.Failed && turnPushErr == nil && j.job.Repo != nil && j.hasPendingTargetSync() {
+				if !ev.Failed && turnPushErr == nil && j.job.Repo != nil && j.hasPendingTargetSync() && unmarkedConflictErr == nil {
 					didContinue, syncErr := j.syncTargetBetweenTurns(session, !ev.More && !j.hasInbox() && !j.hasQueuedInputs())
 					if syncErr != nil {
 						turnPushErr = syncErr
@@ -1232,13 +1239,13 @@ func (j *runningJob) runOneSession(specPtr *program.Spec, shellNotice string, pr
 					if didContinue {
 						continue
 					}
-					if unmarkedConflictErr == nil && !ev.More && !j.hasInbox() && !j.hasQueuedInputs() && !j.hasPendingTargetSync() {
+					if !ev.More && !j.hasInbox() && !j.hasQueuedInputs() && !j.hasPendingTargetSync() {
 						shouldFinish = true
 						mainCommitted = true
 					}
 				}
 				if unmarkedConflictErr != nil {
-					if !ev.Failed && turnPushErr == nil && !ev.More && !j.hasInbox() && !j.hasQueuedInputs() && !j.hasPendingTargetSync() {
+					if !ev.Failed && turnPushErr == nil && !ev.More && !j.hasInbox() && !j.hasQueuedInputs() {
 						if j.sendConflictTurn(session, unmarkedConflictErr) {
 							continue
 						}
@@ -1448,6 +1455,7 @@ func (j *runningJob) runOneSession(specPtr *program.Spec, shellNotice string, pr
 
 	if res.SessionFull && !*sessionFullRetried && j.currentDeadline().Sub(j.runner.now()) >= time.Minute {
 		*sessionFullRetried = true
+		j.clearConflictPending("")
 		*prevUsage = mergeUsage(*prevUsage, res.Usage)
 		lastNote := truncateUTF8(j.redactor.Scrub(j.textBuf.LastAnswer()), 2000)
 		j.stateMu.Lock()
@@ -3079,7 +3087,7 @@ func (j *runningJob) sendConflictTurn(session program.Session, err error) bool {
 		j.conflictTurns++
 	}
 	if len(unmarked) > 0 {
-		j.markConflictAsked(secondParent, unmarked)
+		j.markConflictPending(secondParent, unmarked)
 	}
 	j.recordStep(StepStatus, stepTitle, stepBody, j.runner.now(), 0)
 	return true
@@ -3098,15 +3106,41 @@ func (j *runningJob) conflictAskedFor(secondParent string) []string {
 	return out
 }
 
-func (j *runningJob) markConflictAsked(secondParent string, files []string) {
+func (j *runningJob) markConflictPending(secondParent string, files []string) {
 	j.stateMu.Lock()
 	defer j.stateMu.Unlock()
-	if j.conflictAsked == nil || j.conflictAskedParent != secondParent {
-		j.conflictAskedParent = secondParent
-		j.conflictAsked = make(map[string]bool, len(files))
+	if j.conflictPending == nil || j.conflictPendingParent != secondParent {
+		j.conflictPendingParent = secondParent
+		j.conflictPending = make(map[string]bool, len(files))
 	}
 	for _, f := range files {
+		j.conflictPending[f] = true
+	}
+}
+
+func (j *runningJob) promoteConflictAsked(secondParent string) {
+	j.stateMu.Lock()
+	defer j.stateMu.Unlock()
+	if secondParent == "" || len(j.conflictPending) == 0 || j.conflictPendingParent != secondParent {
+		return
+	}
+	if j.conflictAsked == nil || j.conflictAskedParent != secondParent {
+		j.conflictAskedParent = secondParent
+		j.conflictAsked = make(map[string]bool, len(j.conflictPending))
+	}
+	for f := range j.conflictPending {
 		j.conflictAsked[f] = true
+	}
+	j.conflictPendingParent = ""
+	j.conflictPending = nil
+}
+
+func (j *runningJob) clearConflictPending(secondParent string) {
+	j.stateMu.Lock()
+	defer j.stateMu.Unlock()
+	if secondParent == "" || j.conflictPendingParent == secondParent {
+		j.conflictPendingParent = ""
+		j.conflictPending = nil
 	}
 }
 
@@ -3116,6 +3150,10 @@ func (j *runningJob) clearConflictAsked(secondParent string) {
 	if secondParent == "" || j.conflictAskedParent == secondParent {
 		j.conflictAskedParent = ""
 		j.conflictAsked = nil
+	}
+	if secondParent == "" || j.conflictPendingParent == secondParent {
+		j.conflictPendingParent = ""
+		j.conflictPending = nil
 	}
 }
 
