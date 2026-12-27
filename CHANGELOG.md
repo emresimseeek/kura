@@ -7,6 +7,15 @@ number rises with every release, also for new features, and after 9 the middle o
 
 ## [Unreleased]
 
+### Added
+
+- `kura-builder` adds pinned `file` (`1:5.46-5`) and `ripgrep` (`14.1.1-1+b4`).
+
+### Changed
+
+- `run_build` and `start_app` put installed `mise` tools pinned by the project (`mise.toml`, `.tool-versions`, `go.mod`, `package.json` fields that `mise` reads, and unambiguous direct subdirectories) directly on `PATH` using `mise bin-paths` in safe mode (`MISE_SAFE=1`), so tools work by plain name without `mise x` and without running repository hooks, tasks, env templates, scripts, or plugins before the build.
+- When `/tmp` is mounted `noexec` and a build or app command fails executing a file from `/tmp`, the output names the executable `$TMPDIR` folder (and the build copy).
+
 ## [2.4.4] - 2026-12-27
 
 **When you update:**

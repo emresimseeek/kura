@@ -103,6 +103,8 @@ type Worker struct {
 	waitDelay         time.Duration
 	sizeFn            func(context.Context, string) int64
 	statfsFn          func(path string) (freeBytes, totalBytes uint64, err error)
+	miseBin           string
+	tmpNoexecFn       func() bool
 	afterRegisterTmp  func(key string)
 }
 
@@ -880,8 +882,11 @@ func (w *Worker) handleRun(parentCtx context.Context, conn net.Conn, req buildpr
 	}()
 
 	start := w.now()
-	env := w.buildEnv(projDir, req.Env, runTmpDir, runToken, req.ProxyURL)
+	misePaths := w.resolveMiseBinPaths(runCtx, projDir, buildDir, runTmpDir)
+	env := w.buildEnv(projDir, req.Env, runTmpDir, runToken, req.ProxyURL, misePaths...)
 	streamWriter := &frameLogWriter{send: send, id: req.ID}
+	var cmdTail noexecTail
+	outWriter := io.MultiWriter(streamWriter, &cmdTail)
 
 	setupRan := false
 	setupOK := true
@@ -892,22 +897,37 @@ func (w *Worker) handleRun(parentCtx context.Context, conn net.Conn, req buildpr
 	if req.SetupCmd != "" && (req.RunSetup || isFresh) {
 		setupRan = true
 		_, _ = fmt.Fprintf(streamWriter, "==> build_setup\n")
-		code, to, ccl, runErr := w.execShell(runCtx, ar, projDir, buildDir, runTmpDir, env, req.SetupCmd, streamWriter)
+		code, to, ccl, runErr := w.execShell(runCtx, ar, projDir, buildDir, runTmpDir, env, req.SetupCmd, outWriter)
 		if runErr != nil && code == 0 {
 			code = 1
 		}
 		if code != 0 || to || ccl {
+			if !to && !ccl {
+				if hint := tmpNoexecHint(w.isTmpNoexec(), code, cmdTail.String(), runTmpDir); hint != "" {
+					_, _ = io.WriteString(streamWriter, hint)
+				}
+			}
 			setupOK = false
 			exitCode = code
 			timedOut = to
 			canceled = ccl
+		} else {
+			// Pick up tools installed or pinned by build_setup before running the command.
+			misePaths = w.resolveMiseBinPaths(runCtx, projDir, buildDir, runTmpDir)
+			env = w.buildEnv(projDir, req.Env, runTmpDir, runToken, req.ProxyURL, misePaths...)
 		}
 	}
 
 	if setupOK {
-		code, to, ccl, runErr := w.execShell(runCtx, ar, projDir, buildDir, runTmpDir, env, req.Command, streamWriter)
+		cmdTail.Reset()
+		code, to, ccl, runErr := w.execShell(runCtx, ar, projDir, buildDir, runTmpDir, env, req.Command, outWriter)
 		if runErr != nil && code == 0 {
 			code = 1
+		}
+		if !to && !ccl {
+			if hint := tmpNoexecHint(w.isTmpNoexec(), code, cmdTail.String(), runTmpDir); hint != "" {
+				_, _ = io.WriteString(streamWriter, hint)
+			}
 		}
 		exitCode = code
 		timedOut = to
@@ -1103,7 +1123,7 @@ func (w *Worker) receiveSync(conn net.Conn, copyRoot *os.Root) (map[string]bool,
 	}
 }
 
-func (w *Worker) buildEnv(projDir string, extra map[string]string, tmpDir, runToken, proxyURL string) []string {
+func (w *Worker) buildEnv(projDir string, extra map[string]string, tmpDir, runToken, proxyURL string, misePaths ...string) []string {
 	if tmpDir == "" {
 		tmpDir = w.tmpDir
 	}
@@ -1149,7 +1169,7 @@ func (w *Worker) buildEnv(projDir string, extra map[string]string, tmpDir, runTo
 		"GRADLE_USER_HOME="+filepath.Join(projDir, ".gradle"),
 		"PIP_CACHE_DIR="+filepath.Join(cacheDir, "pip"),
 		"UV_CACHE_DIR="+filepath.Join(cacheDir, "uv"),
-		"PATH="+filepath.Join(miseData, "shims")+":/usr/local/bin:/usr/bin:/bin",
+		"PATH="+buildPath(misePaths, filepath.Join(miseData, "shims")),
 		runIDEnvKey+"="+runToken,
 	)
 	if proxyURL != "" {

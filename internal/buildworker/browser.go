@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"os/exec"
@@ -337,8 +338,11 @@ func (w *Worker) handleAppStart(parentCtx context.Context, conn net.Conn, req bu
 		<-watchDone
 	}()
 
-	env := w.buildEnv(projDir, req.Env, appTmpDir, runToken, req.ProxyURL)
+	misePaths := w.resolveMiseBinPaths(appCtx, projDir, buildDir, appTmpDir)
+	env := w.buildEnv(projDir, req.Env, appTmpDir, runToken, req.ProxyURL, misePaths...)
 	streamWriter := &frameLogWriter{send: send, id: req.ID}
+	var cmdTail noexecTail
+	outWriter := io.MultiWriter(streamWriter, &cmdTail)
 
 	setupRan := false
 	setupOK := true
@@ -346,12 +350,17 @@ func (w *Worker) handleAppStart(parentCtx context.Context, conn net.Conn, req bu
 		setupRan = true
 		_, _ = fmt.Fprintf(streamWriter, "==> build_setup\n")
 		setupCtx, setupCancel := context.WithTimeout(appCtx, time.Duration(buildproto.MaxAppTimeoutSec)*time.Second)
-		code, to, ccl, runErr := w.execShell(setupCtx, ar, projDir, buildDir, appTmpDir, env, req.SetupCmd, streamWriter)
+		code, to, ccl, runErr := w.execShell(setupCtx, ar, projDir, buildDir, appTmpDir, env, req.SetupCmd, outWriter)
 		setupCancel()
 		if runErr != nil && code == 0 {
 			code = 1
 		}
 		if code != 0 || to || ccl {
+			if !to && !ccl {
+				if hint := tmpNoexecHint(w.isTmpNoexec(), code, cmdTail.String(), appTmpDir); hint != "" {
+					_, _ = io.WriteString(streamWriter, hint)
+				}
+			}
 			setupOK = false
 			streamWriter.Flush()
 			_ = send(buildproto.WorkerMsg{
@@ -366,6 +375,8 @@ func (w *Worker) handleAppStart(parentCtx context.Context, conn net.Conn, req bu
 			})
 			return
 		}
+		misePaths = w.resolveMiseBinPaths(appCtx, projDir, buildDir, appTmpDir)
+		env = w.buildEnv(projDir, req.Env, appTmpDir, runToken, req.ProxyURL, misePaths...)
 	}
 
 	// The builder has one loopback for all jobs. An app that already listens there belongs
@@ -378,12 +389,18 @@ func (w *Worker) handleAppStart(parentCtx context.Context, conn net.Conn, req bu
 	}
 
 	// Start the app process group and wait until the port accepts TCP connections.
+	cmdTail.Reset()
 	exitCh := make(chan struct {
 		code int
 		err  error
 	}, 1)
 	go func() {
-		code, _, _, err := w.execShell(appCtx, ar, projDir, buildDir, appTmpDir, env, req.Command, streamWriter)
+		code, to, ccl, err := w.execShell(appCtx, ar, projDir, buildDir, appTmpDir, env, req.Command, outWriter)
+		if !to && !ccl {
+			if hint := tmpNoexecHint(w.isTmpNoexec(), code, cmdTail.String(), appTmpDir); hint != "" {
+				_, _ = io.WriteString(streamWriter, hint)
+			}
+		}
 		exitCh <- struct {
 			code int
 			err  error
