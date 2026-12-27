@@ -36,8 +36,9 @@ const (
 	moveHandoverTimeout       = time.Minute
 )
 
+// queuedInput is one text that the program has not read yet. One text can answer several inputs.
 type queuedInput struct {
-	id   string
+	ids  []string
 	text string
 }
 
@@ -497,7 +498,7 @@ func (j *runningJob) knowsInputLocked(id string) bool {
 		return true
 	}
 	for _, qi := range j.queuedInputs {
-		if qi.id == id {
+		if slices.Contains(qi.ids, id) {
 			return true
 		}
 	}
@@ -551,7 +552,9 @@ func (j *runningJob) heldInputs() []string {
 
 	j.stateMu.Lock()
 	for _, qi := range j.queuedInputs {
-		add(qi.id)
+		for _, id := range qi.ids {
+			add(id)
+		}
 	}
 	for _, it := range j.pendingSyncInputs {
 		add(it.ID)
@@ -671,18 +674,18 @@ func (j *runningJob) markInputSent(id string) {
 }
 
 func (j *runningJob) handleInputRead(body string) {
-	var ackID string
+	var ackIDs []string
 	j.stateMu.Lock()
 	for i, qi := range j.queuedInputs {
 		if qi.text == body || j.redactor.Scrub(qi.text) == body {
-			ackID = qi.id
+			ackIDs = qi.ids
 			j.queuedInputs = append(j.queuedInputs[:i], j.queuedInputs[i+1:]...)
 			break
 		}
 	}
 	j.stateMu.Unlock()
-	if ackID != "" {
-		j.markInputDelivered(ackID)
+	for _, id := range ackIDs {
+		j.markInputDelivered(id)
 	}
 }
 
@@ -1755,7 +1758,7 @@ func (j *runningJob) deliverPendingInputs(session program.Session) {
 		} else {
 			j.stateMu.Lock()
 			j.queuedInputs = append(j.queuedInputs, queuedInput{
-				id:   item.ID,
+				ids:  []string{item.ID},
 				text: item.Text,
 			})
 			j.stateMu.Unlock()
