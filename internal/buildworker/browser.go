@@ -338,7 +338,10 @@ func (w *Worker) handleAppStart(parentCtx context.Context, conn net.Conn, req bu
 		<-watchDone
 	}()
 
-	misePaths := w.resolveMiseBinPaths(appCtx, projDir, buildDir, appTmpDir)
+	misePaths, miseTools := w.resolveMiseBinPaths(appCtx, projDir, buildDir, appTmpDir)
+	defer func() {
+		w.touchMiseTools(req.ProjectID, req.SetupCmd, req.Command, miseTools...)
+	}()
 	env := w.buildEnv(projDir, req.Env, appTmpDir, runToken, req.ProxyURL, misePaths...)
 	streamWriter := &frameLogWriter{send: send, id: req.ID}
 	var cmdTail noexecTail
@@ -375,7 +378,9 @@ func (w *Worker) handleAppStart(parentCtx context.Context, conn net.Conn, req bu
 			})
 			return
 		}
-		misePaths = w.resolveMiseBinPaths(appCtx, projDir, buildDir, appTmpDir)
+		var newTools []string
+		misePaths, newTools = w.resolveMiseBinPaths(appCtx, projDir, buildDir, appTmpDir)
+		miseTools = mergeUniqueStrings(miseTools, newTools)
 		env = w.buildEnv(projDir, req.Env, appTmpDir, runToken, req.ProxyURL, misePaths...)
 	}
 

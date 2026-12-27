@@ -3,6 +3,7 @@ package buildworker
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"io"
 	"os"
 	"os/exec"
@@ -21,7 +22,7 @@ const (
 	miseIdiomaticTools = "bun,deno,dotnet,elixir,erlang,go,java,node,npm,pnpm,python,ruby,rust,swift,yarn,zig"
 	miseProbeTimeout   = 10 * time.Second
 	maxMiseSubdirs     = 32
-	maxMiseOutputBytes = 64 << 10
+	maxMiseOutputBytes = 256 << 10
 )
 
 var miseConfigFiles = []string{
@@ -61,36 +62,54 @@ var miseSkipDirs = map[string]bool{
 	"build":        true,
 }
 
+type miseLsEntry struct {
+	Version          string `json:"version"`
+	RequestedVersion string `json:"requested_version"`
+	InstallPath      string `json:"install_path"`
+	Installed        bool   `json:"installed"`
+}
+
 type miseBinEntry struct {
 	tool    string
-	version string
+	toolRef string // "<installDir>/<version>" relative to realInstalls
 	path    string
 }
 
-type miseSubChoice struct {
-	version  string
+type miseToolChoice struct {
+	sig      string
 	paths    []string
+	toolRefs []string
 	conflict bool
 }
 
 // resolveMiseBinPaths resolves installed mise tool bin directories for buildDir
-// (and unambiguous direct subdirectories) without running any hooks, tasks,
-// env templates, source scripts, plugins, or auto-installs from the repository.
-func (w *Worker) resolveMiseBinPaths(ctx context.Context, projDir, buildDir, tmpDir string) []string {
+// (and direct subdirectories) without running any hooks, tasks, env templates,
+// source scripts, plugins, or auto-installs from the repository.
+//
+// It compares pinned versions (including missing and global pins) across the
+// root and direct subdirectories using `mise ls --current --json`, and only
+// returns `mise bin-paths` entries for tools whose pin is identical everywhere
+// they are configured and installed. Conflicting tools stay off the direct PATH
+// so shims resolve each directory's own version (and missing pins are never
+// shadowed by another directory's installed version).
+//
+// The second return value lists "<installDir>/<version>" identifiers for the
+// tools returned on PATH so callers can record them as used in disk state.
+func (w *Worker) resolveMiseBinPaths(ctx context.Context, projDir, buildDir, tmpDir string) ([]string, []string) {
 	miseData := filepath.Join(projDir, ".local", "share", "mise")
 	installsDir := filepath.Join(miseData, "installs")
 	realInstalls, err := filepath.EvalSymlinks(installsDir)
 	if err != nil {
-		return nil
+		return nil, nil
 	}
 	if st, err := os.Stat(realInstalls); err != nil || !st.IsDir() {
-		return nil
+		return nil, nil
 	}
 	miseBin := w.miseBin
 	if miseBin == "" {
 		miseBin, err = exec.LookPath("mise")
 		if err != nil {
-			return nil
+			return nil, nil
 		}
 	}
 
@@ -138,75 +157,184 @@ func (w *Worker) resolveMiseBinPaths(ctx context.Context, projDir, buildDir, tmp
 		"PATH=/usr/local/bin:/usr/bin:/bin",
 	}
 
-	rootEntries := w.probeMiseDir(probeCtx, miseBin, projDir, buildDir, tmpDir, realInstalls, env)
-	rootTools := make(map[string]bool, len(rootEntries))
-	var out []string
-	seen := make(map[string]bool, len(rootEntries))
-	addPath := func(p string) {
-		if p != "" && !seen[p] {
-			seen[p] = true
-			out = append(out, p)
-		}
-	}
-	for _, e := range rootEntries {
-		rootTools[e.tool] = true
-		addPath(e.path)
+	rootLS, ok := w.probeMiseLs(probeCtx, miseBin, projDir, buildDir, tmpDir, env)
+	if !ok {
+		return nil, nil
 	}
 
-	// Probe direct subdirectories that carry a mise or idiomatic version file
-	// (for layouts like web/package.json next to a root go.mod). Tools already
-	// selected at root win; tools with differing versions across subdirectories
-	// are left off root PATH so neither shadows the other.
-	subdirs := listMiseSubdirs(buildDir, maxMiseSubdirs)
-	subOrder := make([]string, 0)
-	subChoices := make(map[string]*miseSubChoice)
-	for _, sub := range subdirs {
-		if probeCtx.Err() != nil {
-			break
+	toolOrder := make([]string, 0, len(rootLS))
+	choices := make(map[string]*miseToolChoice, len(rootLS))
+	resolvedInstalls := make(map[string]bool)
+
+	recordDir := func(dir string, ls map[string][]miseLsEntry) {
+		if len(ls) == 0 {
+			return
 		}
-		entries := w.probeMiseDir(probeCtx, miseBin, projDir, sub, tmpDir, realInstalls, env)
-		for _, e := range entries {
-			if rootTools[e.tool] {
-				continue
+		tools := make([]string, 0, len(ls))
+		for tool := range ls {
+			tools = append(tools, tool)
+		}
+		sort.Strings(tools)
+
+		sigs := make(map[string]string, len(tools))
+		installTool := make(map[string]string)
+		needBinPaths := false
+		for _, tool := range tools {
+			entries := ls[tool]
+			sigs[tool] = miseToolSig(entries, realInstalls)
+			for _, e := range entries {
+				if !e.Installed {
+					continue
+				}
+				if real := resolveInInstalls(e.InstallPath, realInstalls); real != "" {
+					installTool[real] = tool
+					if !resolvedInstalls[real] {
+						needBinPaths = true
+					}
+				} else {
+					needBinPaths = true
+				}
 			}
-			ch, ok := subChoices[e.tool]
-			if !ok {
-				subOrder = append(subOrder, e.tool)
-				subChoices[e.tool] = &miseSubChoice{version: e.version, paths: []string{e.path}}
+		}
+
+		// Record every pinned tool (installed or missing) before attaching bin paths.
+		for _, tool := range tools {
+			sig := sigs[tool]
+			ch, exists := choices[tool]
+			if !exists {
+				toolOrder = append(toolOrder, tool)
+				choices[tool] = &miseToolChoice{sig: sig}
 				continue
 			}
 			if ch.conflict {
 				continue
 			}
-			if ch.version != e.version {
+			if ch.sig != sig {
 				ch.conflict = true
 				ch.paths = nil
+				ch.toolRefs = nil
+			}
+		}
+
+		if !needBinPaths {
+			return
+		}
+		binEntries, binOK := w.probeMiseBinPaths(probeCtx, miseBin, projDir, dir, tmpDir, realInstalls, installTool, env)
+		if !binOK {
+			return
+		}
+		for _, be := range binEntries {
+			ch, exists := choices[be.tool]
+			if !exists || ch.conflict {
 				continue
 			}
-			ch.paths = append(ch.paths, e.path)
+			ch.paths = appendUniqueString(ch.paths, be.path)
+			ch.toolRefs = appendUniqueString(ch.toolRefs, be.toolRef)
+		}
+		for real := range installTool {
+			resolvedInstalls[real] = true
 		}
 	}
-	for _, tool := range subOrder {
-		ch := subChoices[tool]
+
+	recordDir(buildDir, rootLS)
+
+	for _, sub := range listMiseSubdirs(buildDir, maxMiseSubdirs) {
+		if probeCtx.Err() != nil {
+			// Fall back to shims rather than shadowing an unprobed subdirectory's pin.
+			return nil, nil
+		}
+		subLS, ok := w.probeMiseLs(probeCtx, miseBin, projDir, sub, tmpDir, env)
+		if !ok {
+			continue
+		}
+		recordDir(sub, subLS)
+	}
+
+	var paths []string
+	var toolRefs []string
+	seenPath := make(map[string]bool)
+	seenRef := make(map[string]bool)
+	for _, tool := range toolOrder {
+		ch := choices[tool]
 		if ch.conflict {
 			continue
 		}
 		for _, p := range ch.paths {
-			addPath(p)
+			if p != "" && !seenPath[p] {
+				seenPath[p] = true
+				paths = append(paths, p)
+			}
+		}
+		for _, ref := range ch.toolRefs {
+			if ref != "" && !seenRef[ref] {
+				seenRef[ref] = true
+				toolRefs = append(toolRefs, ref)
+			}
 		}
 	}
-	return out
+	return paths, toolRefs
 }
 
-func (w *Worker) probeMiseDir(ctx context.Context, miseBin, projDir, targetDir, tmpDir, realInstalls string, env []string) []miseBinEntry {
+func miseToolSig(entries []miseLsEntry, realInstalls string) string {
+	parts := make([]string, 0, len(entries))
+	for _, e := range entries {
+		var part string
+		if e.Installed {
+			if real := resolveInInstalls(e.InstallPath, realInstalls); real != "" {
+				if rel, err := filepath.Rel(realInstalls, real); err == nil {
+					segs := strings.SplitN(rel, string(filepath.Separator), 3)
+					if len(segs) >= 2 && segs[0] != "" && segs[1] != "" {
+						part = "installed:" + segs[0] + "/" + segs[1]
+					}
+				}
+			}
+			if part == "" {
+				part = "installed:" + e.Version
+			}
+		} else {
+			part = "missing:" + e.RequestedVersion + ":" + e.Version
+		}
+		parts = append(parts, part)
+	}
+	sort.Strings(parts)
+	out := parts[:0]
+	for _, p := range parts {
+		if len(out) == 0 || out[len(out)-1] != p {
+			out = append(out, p)
+		}
+	}
+	return strings.Join(out, "\x00")
+}
+
+func resolveInInstalls(p, realInstalls string) string {
+	if p == "" || !filepath.IsAbs(p) || filepath.Clean(p) != p {
+		return ""
+	}
+	real, err := filepath.EvalSymlinks(p)
+	if err != nil {
+		return ""
+	}
+	st, err := os.Stat(real)
+	if err != nil || !st.IsDir() {
+		return ""
+	}
+	rel, err := filepath.Rel(realInstalls, real)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return ""
+	}
+	return real
+}
+
+func (w *Worker) runMise(ctx context.Context, miseBin, projDir, targetDir, tmpDir string, env []string, args ...string) (string, bool) {
 	var cmd *exec.Cmd
 	if w.unconfined {
-		cmd = exec.Command(miseBin, "bin-paths")
+		cmd = exec.Command(miseBin, args...)
 	} else {
 		if w.execHelper == "" {
-			return nil
+			return "", false
 		}
-		cmd = exec.Command(w.execHelper, "build-exec", "--project-dir", projDir, "--tmp-dir", tmpDir, "--", miseBin, "bin-paths")
+		helperArgs := append([]string{"build-exec", "--project-dir", projDir, "--tmp-dir", tmpDir, "--", miseBin}, args...)
+		cmd = exec.Command(w.execHelper, helperArgs...)
 	}
 	cmd.Dir = targetDir
 	cmd.Env = env
@@ -222,7 +350,7 @@ func (w *Worker) probeMiseDir(ctx context.Context, miseBin, projDir, targetDir, 
 	err := cmd.Start()
 	if err != nil {
 		w.execMu.RUnlock()
-		return nil
+		return "", false
 	}
 	pid := cmd.Process.Pid
 	w.mu.Lock()
@@ -248,12 +376,33 @@ func (w *Worker) probeMiseDir(ctx context.Context, miseBin, projDir, targetDir, 
 		err = <-done
 	}
 	if err != nil {
-		return nil
+		return "", false
 	}
-	return parseMiseBinPaths(stdout.String(), realInstalls)
+	return stdout.String(), true
 }
 
-func parseMiseBinPaths(raw, realInstalls string) []miseBinEntry {
+func (w *Worker) probeMiseLs(ctx context.Context, miseBin, projDir, targetDir, tmpDir string, env []string) (map[string][]miseLsEntry, bool) {
+	raw, ok := w.runMise(ctx, miseBin, projDir, targetDir, tmpDir, env, "ls", "--current", "--json")
+	if !ok {
+		return nil, false
+	}
+	var parsed map[string][]miseLsEntry
+	if err := json.Unmarshal([]byte(raw), &parsed); err != nil {
+		return nil, false
+	}
+	return parsed, true
+}
+
+func (w *Worker) probeMiseBinPaths(ctx context.Context, miseBin, projDir, targetDir, tmpDir, realInstalls string, installTool map[string]string, env []string) ([]miseBinEntry, bool) {
+	raw, ok := w.runMise(ctx, miseBin, projDir, targetDir, tmpDir, env, "bin-paths")
+	if !ok {
+		return nil, false
+	}
+	return parseMiseBinPaths(raw, realInstalls, installTool), true
+}
+
+func parseMiseBinPaths(raw, realInstalls string, installTool map[string]string) []miseBinEntry {
+	sep := string(filepath.Separator)
 	var out []miseBinEntry
 	for _, line := range strings.Split(raw, "\n") {
 		p := strings.TrimSuffix(line, "\r")
@@ -263,25 +412,43 @@ func parseMiseBinPaths(raw, realInstalls string) []miseBinEntry {
 		if strings.ContainsAny(p, ":\x00") {
 			continue
 		}
-		real, err := filepath.EvalSymlinks(p)
-		if err != nil {
-			continue
-		}
-		st, err := os.Stat(real)
-		if err != nil || !st.IsDir() {
+		real := resolveInInstalls(p, realInstalls)
+		if real == "" {
 			continue
 		}
 		rel, err := filepath.Rel(realInstalls, real)
-		if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+sep) {
 			continue
 		}
-		parts := strings.SplitN(rel, string(filepath.Separator), 3)
+		parts := strings.SplitN(rel, sep, 3)
 		if len(parts) < 2 || parts[0] == "" || parts[1] == "" {
 			continue
 		}
-		out = append(out, miseBinEntry{tool: parts[0], version: parts[1], path: p})
+		tool := matchInstallTool(real, installTool, sep)
+		if tool == "" {
+			tool = parts[0]
+		}
+		out = append(out, miseBinEntry{
+			tool:    tool,
+			toolRef: parts[0] + "/" + parts[1],
+			path:    p,
+		})
 	}
 	return out
+}
+
+func matchInstallTool(realBin string, installTool map[string]string, sep string) string {
+	bestLen := -1
+	bestTool := ""
+	for inst, tool := range installTool {
+		if realBin == inst || strings.HasPrefix(realBin, inst+sep) {
+			if len(inst) > bestLen {
+				bestLen = len(inst)
+				bestTool = tool
+			}
+		}
+	}
+	return bestTool
 }
 
 func listMiseSubdirs(buildDir string, maxDirs int) []string {
@@ -322,6 +489,26 @@ func hasMiseConfigFile(dir string) bool {
 		}
 	}
 	return false
+}
+
+func appendUniqueString(dst []string, v string) []string {
+	if v == "" {
+		return dst
+	}
+	for _, existing := range dst {
+		if existing == v {
+			return dst
+		}
+	}
+	return append(dst, v)
+}
+
+func mergeUniqueStrings(a, b []string) []string {
+	out := append([]string(nil), a...)
+	for _, v := range b {
+		out = appendUniqueString(out, v)
+	}
+	return out
 }
 
 type cappedBuffer struct {

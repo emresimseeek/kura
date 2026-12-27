@@ -882,7 +882,7 @@ func (w *Worker) handleRun(parentCtx context.Context, conn net.Conn, req buildpr
 	}()
 
 	start := w.now()
-	misePaths := w.resolveMiseBinPaths(runCtx, projDir, buildDir, runTmpDir)
+	misePaths, miseTools := w.resolveMiseBinPaths(runCtx, projDir, buildDir, runTmpDir)
 	env := w.buildEnv(projDir, req.Env, runTmpDir, runToken, req.ProxyURL, misePaths...)
 	streamWriter := &frameLogWriter{send: send, id: req.ID}
 	var cmdTail noexecTail
@@ -913,7 +913,9 @@ func (w *Worker) handleRun(parentCtx context.Context, conn net.Conn, req buildpr
 			canceled = ccl
 		} else {
 			// Pick up tools installed or pinned by build_setup before running the command.
-			misePaths = w.resolveMiseBinPaths(runCtx, projDir, buildDir, runTmpDir)
+			var newTools []string
+			misePaths, newTools = w.resolveMiseBinPaths(runCtx, projDir, buildDir, runTmpDir)
+			miseTools = mergeUniqueStrings(miseTools, newTools)
 			env = w.buildEnv(projDir, req.Env, runTmpDir, runToken, req.ProxyURL, misePaths...)
 		}
 	}
@@ -951,7 +953,7 @@ func (w *Worker) handleRun(parentCtx context.Context, conn net.Conn, req buildpr
 	}
 
 	w.touchCopy(req.ProjectID, req.WorkKey)
-	w.touchMiseTools(req.ProjectID, req.SetupCmd, req.Command)
+	w.touchMiseTools(req.ProjectID, req.SetupCmd, req.Command, miseTools...)
 
 	if !canceled {
 		postSnap, snapErr := w.snapshotNonIgnored(context.Background(), copyRoot, buildDir)

@@ -19,23 +19,44 @@ func tmpNoexecHint(tmpNoexec bool, exitCode int, output, runTmpDir string) strin
 	if !tmpNoexec || exitCode == 0 || runTmpDir == "" {
 		return ""
 	}
-	low := strings.ToLower(output)
-	if !strings.Contains(low, "/tmp/") && !strings.Contains(low, `"/tmp"`) {
-		return ""
+	for _, line := range strings.Split(output, "\n") {
+		low := strings.ToLower(line)
+		if !strings.Contains(low, "permission denied") || !hasRootTmpPath(low) {
+			continue
+		}
+		isExec := exitCode == 126 ||
+			strings.Contains(low, "fork/exec") ||
+			strings.Contains(low, "execve") ||
+			strings.Contains(low, "cannot execute") ||
+			strings.Contains(low, "bad interpreter") ||
+			strings.Contains(low, "spawn")
+		if isExec {
+			return fmt.Sprintf("\nhint: /tmp cannot run programs (noexec) in this build; put executables in %s ($TMPDIR) or the build copy instead\n", runTmpDir)
+		}
 	}
-	if !strings.Contains(low, "permission denied") {
-		return ""
+	return ""
+}
+
+func hasRootTmpPath(s string) bool {
+	idx := 0
+	for {
+		pos := strings.Index(s[idx:], "/tmp/")
+		if pos < 0 {
+			return false
+		}
+		abs := idx + pos
+		if abs == 0 || !isPathPrefixChar(s[abs-1]) {
+			return true
+		}
+		idx = abs + 1
 	}
-	isExec := exitCode == 126 ||
-		strings.Contains(low, "fork/exec") ||
-		strings.Contains(low, "execve") ||
-		strings.Contains(low, "cannot execute") ||
-		strings.Contains(low, "bad interpreter") ||
-		strings.Contains(low, "spawn")
-	if !isExec {
-		return ""
-	}
-	return fmt.Sprintf("\nhint: /tmp cannot run programs (noexec) in this build; put executables in %s ($TMPDIR) or the build copy instead\n", runTmpDir)
+}
+
+func isPathPrefixChar(b byte) bool {
+	return (b >= 'a' && b <= 'z') ||
+		(b >= 'A' && b <= 'Z') ||
+		(b >= '0' && b <= '9') ||
+		b == '/' || b == '.' || b == '_' || b == '-' || b == '+' || b == '~' || b == '@'
 }
 
 type noexecTail struct {

@@ -910,7 +910,7 @@ func (w *Worker) listUnusedMiseTools(root *os.Root, projectID string, cutoff int
 	return out
 }
 
-func (w *Worker) touchMiseTools(projectID, setupCmd, command string) {
+func (w *Worker) touchMiseTools(projectID, setupCmd, command string, usedToolRefs ...string) {
 	if buildproto.ValidateProjectID(projectID) != nil {
 		return
 	}
@@ -923,12 +923,23 @@ func (w *Worker) touchMiseTools(projectID, setupCmd, command string) {
 	if len(ids) == 0 {
 		return
 	}
+	usedSet := make(map[string]bool, len(usedToolRefs))
+	for _, ref := range usedToolRefs {
+		if ref != "" {
+			usedSet[projectID+"/"+ref] = true
+		}
+	}
 	lowerText := strings.ToLower(setupCmd + " " + command)
 	nowMS := w.now().UnixMilli()
 	changed := false
 	w.mu.Lock()
 	for _, id := range ids {
 		if _, ok := w.diskMeta.MiseUsed[id]; !ok {
+			w.diskMeta.MiseUsed[id] = nowMS
+			changed = true
+			continue
+		}
+		if usedSet[id] {
 			w.diskMeta.MiseUsed[id] = nowMS
 			changed = true
 			continue
