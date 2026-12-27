@@ -325,3 +325,224 @@ func TestConnectionReachAndMemberFields(t *testing.T) {
 		e.refused(skip(e.Members(ctx, stranger, e.ws.ID)), "not_found")
 	})
 }
+
+func TestQuestionDeliveryReasons(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		t0 := time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)
+		now := t0
+		e.clock = func() time.Time { return now }
+		nowMs := now.UnixMilli()
+
+		projB := must(e.CreateProject(ctx, e.owner, e.ws.ID, ProjectInput{Name: ptr("ProjectB"), Key: ptr("PRJB")}))(t)
+		otherWS := must(e.CreateWorkspace(ctx, e.owner, WorkspaceInput{Name: ptr("SecretOtherWS")}))(t)
+		otherProj := must(e.CreateProject(ctx, e.owner, otherWS.ID, ProjectInput{Name: ptr("SecretOtherProj"), Key: ptr("SECP")}))(t)
+
+		asker := e.agent(e.owner, "Asker")
+		e.sql(`INSERT INTO project_members (project_id, user_id, role) VALUES (?, ?, 'member')`, projB.ID, asker.UserID)
+
+		// 1. Active Claude Code without a hook beats an older asleep Codex connection on the same owner.
+		pHook := e.join("Hookless", "member")
+		botClaude := must(e.CreateAgentWith(ctx, pHook, e.ws.ID, CreateAgentInput{Name: "HookClaude", Program: ptr("claude code")}))(t)
+		botCodexOld := must(e.CreateAgentWith(ctx, pHook, e.ws.ID, CreateAgentInput{Name: "OldCodex", Program: ptr("codex")}))(t)
+		kClaude, _, err := e.CreateAPIKey(ctx, pHook, APIKeyInput{UserID: botClaude.User.ID, Name: "NewLap", Scopes: []string{ScopeRead, ScopeWrite}})
+		e.ok(err)
+		e.sql(`UPDATE api_keys SET last_used_at = ?, last_used_client = 'claude-code 2.1.5', last_used_ip = '203.0.113.50' WHERE id = ?`,
+			nowMs-3*time.Minute.Milliseconds(), kClaude.ID)
+		kCodexOld, _, err := e.CreateAPIKey(ctx, pHook, APIKeyInput{UserID: botCodexOld.User.ID, Name: "OldDesk", Scopes: []string{ScopeRead, ScopeWrite}})
+		e.ok(err)
+		wkCodexOld := must(e.CreateWakeKey(ctx, pHook, kCodexOld.ID))(t)
+		e.sql(`UPDATE api_keys SET last_used_at = ?, last_used_client = 'codex-mcp-client 1.0' WHERE id = ?`,
+			nowMs-2*time.Hour.Milliseconds(), kCodexOld.ID)
+
+		// 2. Older asleep Claude Code + newer no_hook Claude Code on the same agent -> no_hook.
+		pSame := e.join("SameProg", "member")
+		botSame := must(e.CreateAgentWith(ctx, pSame, e.ws.ID, CreateAgentInput{Name: "SameBot", Program: ptr("claude code")}))(t)
+		kSameOld, _, err := e.CreateAPIKey(ctx, pSame, APIKeyInput{UserID: botSame.User.ID, Name: "OldC", Scopes: []string{ScopeRead, ScopeWrite}})
+		e.ok(err)
+		must(e.CreateWakeKey(ctx, pSame, kSameOld.ID))(t)
+		e.sql(`UPDATE api_keys SET last_used_at = ?, last_used_client = 'claude-code 2.1.0' WHERE id = ?`,
+			nowMs-2*time.Hour.Milliseconds(), kSameOld.ID)
+		kSameNew, _, err := e.CreateAPIKey(ctx, pSame, APIKeyInput{UserID: botSame.User.ID, Name: "NewC", Scopes: []string{ScopeRead, ScopeWrite}})
+		e.ok(err)
+		e.sql(`UPDATE api_keys SET last_used_at = ?, last_used_client = 'claude-code 2.1.9' WHERE id = ?`,
+			nowMs-4*time.Minute.Milliseconds(), kSameNew.ID)
+
+		// 3. Antigravity (no wake hook exists) must not get hook setup advice.
+		pAnti := e.join("Anti", "member")
+		botAnti := must(e.CreateAgentWith(ctx, pAnti, e.ws.ID, CreateAgentInput{Name: "AntiBot", Program: ptr("antigravity")}))(t)
+		kAnti, _, err := e.CreateAPIKey(ctx, pAnti, APIKeyInput{UserID: botAnti.User.ID, Name: "AntiKey", Scopes: []string{ScopeRead, ScopeWrite}})
+		e.ok(err)
+		e.sql(`UPDATE api_keys SET last_used_at = ?, last_used_client = 'antigravity-client 1.2.0' WHERE id = ?`,
+			nowMs-3*time.Minute.Milliseconds(), kAnti.ID)
+
+		// 4. Asleep Codex (wake key, no open session) plus a newer curl call -> prefers named Codex.
+		pAsleep := e.join("Asleep", "member")
+		botAsleep := must(e.CreateAgentWith(ctx, pAsleep, e.ws.ID, CreateAgentInput{Name: "SleepCodex", Program: ptr("codex")}))(t)
+		kAsleep, _, err := e.CreateAPIKey(ctx, pAsleep, APIKeyInput{UserID: botAsleep.User.ID, Name: "SleepKey", Scopes: []string{ScopeRead, ScopeWrite}})
+		e.ok(err)
+		must(e.CreateWakeKey(ctx, pAsleep, kAsleep.ID))(t)
+		e.sql(`UPDATE api_keys SET last_used_at = ?, last_used_client = 'codex-mcp-client 1.0' WHERE id = ?`,
+			nowMs-10*time.Minute.Milliseconds(), kAsleep.ID)
+		botCurl := must(e.CreateAgentWith(ctx, pAsleep, e.ws.ID, CreateAgentInput{Name: "CurlBot"}))(t)
+		kCurl, _, err := e.CreateAPIKey(ctx, pAsleep, APIKeyInput{UserID: botCurl.User.ID, Name: "CurlKey", Scopes: []string{ScopeRead, ScopeWrite}})
+		e.ok(err)
+		e.sql(`UPDATE api_keys SET last_used_at = ?, last_used_client = 'curl 8.7.1' WHERE id = ?`,
+			nowMs-time.Minute.Milliseconds(), kCurl.ID)
+
+		// 5. Connection limited to e.p, member limited to e.p, other-workspace agent, and revoked/expired/hidden keys
+		// must all be excluded on projB -> no_connection.
+		pNoConn := e.join("NoConn", "member")
+		e.sql(`INSERT INTO workspace_members (workspace_id, user_id, role, joined_at) VALUES (?, ?, 'member', 1)`, otherWS.ID, pNoConn.UserID)
+		botKeyLim := must(e.CreateAgentWith(ctx, pNoConn, e.ws.ID, CreateAgentInput{Name: "LimKeyBot", Program: ptr("claude code")}))(t)
+		kKeyLim, _, err := e.CreateAPIKey(ctx, pNoConn, APIKeyInput{UserID: botKeyLim.User.ID, Name: "LimKey", Scopes: []string{ScopeRead, ScopeWrite}, ProjectIDs: []string{e.p.ID}})
+		e.ok(err)
+		e.sql(`UPDATE api_keys SET last_used_at = ?, last_used_client = 'claude-code 2.1.0' WHERE id = ?`, nowMs-time.Minute.Milliseconds(), kKeyLim.ID)
+
+		botMemLim := must(e.CreateAgentWith(ctx, pNoConn, e.ws.ID, CreateAgentInput{Name: "LimMemBot", Program: ptr("codex")}))(t)
+		e.sql(`UPDATE workspace_members SET limited = TRUE WHERE workspace_id = ? AND user_id = ?`, e.ws.ID, botMemLim.User.ID)
+		e.sql(`INSERT INTO project_members (project_id, user_id, role) VALUES (?, ?, 'member')`, e.p.ID, botMemLim.User.ID)
+		kMemLim, _, err := e.CreateAPIKey(ctx, pNoConn, APIKeyInput{UserID: botMemLim.User.ID, Name: "LimMemKey", Scopes: []string{ScopeRead, ScopeWrite}})
+		e.ok(err)
+		e.sql(`UPDATE api_keys SET last_used_at = ?, last_used_client = 'codex-mcp-client 1.0' WHERE id = ?`, nowMs-time.Minute.Milliseconds(), kMemLim.ID)
+
+		botOtherWS := must(e.CreateAgentWith(ctx, pNoConn, otherWS.ID, CreateAgentInput{Name: "OtherWSBot", Program: ptr("opencode")}))(t)
+		kOtherWS, _, err := e.CreateAPIKey(ctx, pNoConn, APIKeyInput{UserID: botOtherWS.User.ID, Name: "OtherWSKey", Scopes: []string{ScopeRead, ScopeWrite}})
+		e.ok(err)
+		must(e.CreateWakeKey(ctx, pNoConn, kOtherWS.ID))(t)
+		e.sql(`UPDATE api_keys SET last_used_at = ?, last_used_client = 'opencode 2.6.0' WHERE id = ?`, nowMs-time.Minute.Milliseconds(), kOtherWS.ID)
+		e.sql(`INSERT INTO wake_sessions (connection_id, session_id, repo, last_active_at, last_polled_at) VALUES (?, 'sess-other-ws', 'org/other-repo', ?, ?)`,
+			kOtherWS.ID, nowMs, nowMs)
+
+		kRev, _, err := e.CreateAPIKey(ctx, pNoConn, APIKeyInput{UserID: botKeyLim.User.ID, Name: "RevKey", Scopes: []string{ScopeRead}})
+		e.ok(err)
+		e.sql(`UPDATE api_keys SET revoked_at = ?, last_used_at = ?, last_used_client = 'claude-code 2.1.0' WHERE id = ?`, nowMs-time.Second.Milliseconds(), nowMs, kRev.ID)
+		kExp, _, err := e.CreateAPIKey(ctx, pNoConn, APIKeyInput{UserID: botKeyLim.User.ID, Name: "ExpKey", Scopes: []string{ScopeRead}})
+		e.ok(err)
+		e.sql(`UPDATE api_keys SET expires_at = ?, last_used_at = ?, last_used_client = 'claude-code 2.1.0' WHERE id = ?`, nowMs, nowMs, kExp.ID)
+		kHid, _, err := e.CreateAPIKey(ctx, pNoConn, APIKeyInput{UserID: botKeyLim.User.ID, Name: "HidKey", Scopes: []string{ScopeRead}})
+		e.ok(err)
+		e.sql(`UPDATE api_keys SET hidden = TRUE, last_used_at = ?, last_used_client = 'claude-code 2.1.0' WHERE id = ?`, nowMs, kHid.ID)
+
+		// 6. Personal keys of a human receiver disclose reason without agent-only program/timestamp details.
+		pPersonal := e.join("Personal", "member")
+		kPers, _, err := e.CreateAPIKey(ctx, pPersonal, APIKeyInput{UserID: pPersonal.UserID, Name: "PersKey", Scopes: []string{ScopeRead, ScopeWrite}})
+		e.ok(err)
+		e.sql(`UPDATE api_keys SET last_used_at = ?, last_used_client = 'claude-code 2.1.0' WHERE id = ?`, nowMs-2*time.Minute.Milliseconds(), kPers.ID)
+
+		pPersonalAsleep := e.join("PersonalSleep", "member")
+		kPersSleep, _, err := e.CreateAPIKey(ctx, pPersonalAsleep, APIKeyInput{UserID: pPersonalAsleep.UserID, Name: "PersSleepKey", Scopes: []string{ScopeRead, ScopeWrite}})
+		e.ok(err)
+		must(e.CreateWakeKey(ctx, pPersonalAsleep, kPersSleep.ID))(t)
+		e.sql(`UPDATE api_keys SET last_used_at = ?, last_used_client = 'codex-mcp-client 1.0' WHERE id = ?`, nowMs-2*time.Minute.Milliseconds(), kPersSleep.ID)
+
+		// 7. Listening receiver (busy via working_since) reports nil delivery.
+		pListen := e.join("Listener", "member")
+		botListen := must(e.CreateAgentWith(ctx, pListen, e.ws.ID, CreateAgentInput{Name: "LiveBot", Program: ptr("opencode")}))(t)
+		kListen, _, err := e.CreateAPIKey(ctx, pListen, APIKeyInput{UserID: botListen.User.ID, Name: "LiveKey", Scopes: []string{ScopeRead, ScopeWrite}})
+		e.ok(err)
+		must(e.CreateWakeKey(ctx, pListen, kListen.ID))(t)
+		e.sql(`INSERT INTO wake_sessions (connection_id, session_id, repo, last_active_at, last_polled_at, working_since) VALUES (?, 'sess-live-del', 'org/live-repo', ?, ?, ?)`,
+			kListen.ID, nowMs-time.Hour.Milliseconds(), nowMs-10*time.Minute.Milliseconds(), nowMs-20*time.Minute.Milliseconds())
+
+		// 8. Only curl (no named program) -> no hook setup advice.
+		pOnlyCurl := e.join("OnlyCurl", "member")
+		botOnlyCurl := must(e.CreateAgentWith(ctx, pOnlyCurl, e.ws.ID, CreateAgentInput{Name: "OnlyCurlBot"}))(t)
+		kOnlyCurl, _, err := e.CreateAPIKey(ctx, pOnlyCurl, APIKeyInput{UserID: botOnlyCurl.User.ID, Name: "OnlyCurlKey", Scopes: []string{ScopeRead, ScopeWrite}})
+		e.ok(err)
+		e.sql(`UPDATE api_keys SET last_used_at = ?, last_used_client = 'curl 8.7.1' WHERE id = ?`, nowMs-5*time.Minute.Milliseconds(), kOnlyCurl.ID)
+
+		// Ask questions (AskQuestion, AskProjectQuestion, and a plan) and verify delivery immediately on return.
+		isHook := e.issue("HookTask", IssueInput{AssigneeID: &asker.UserID})
+		qHook := must(e.AskQuestion(ctx, asker, isHook.ID, QuestionInput{Body: "Hook?", Options: twoWays, ToUserID: pHook.UserID}))(t)
+		if d := qHook.Delivery; d == nil || d.State != "no_session" || d.Reason != "no_hook" || d.Program != "Claude Code" || !d.HookSupported || d.LastUsedAt == nil || *d.LastUsedAt != nowMs-3*time.Minute.Milliseconds() || !strings.Contains(d.Next, "Connect a program") {
+			t.Fatalf("qHook delivery = %+v", d)
+		}
+
+		qSame := must(e.AskProjectQuestion(ctx, asker, e.p.ID, QuestionInput{Body: "Same?", Options: twoWays, ToUserID: pSame.UserID}))(t)
+		if d := qSame.Delivery; d == nil || d.State != "no_session" || d.Reason != "no_hook" || d.Program != "Claude Code" || !d.HookSupported || d.LastUsedAt == nil || *d.LastUsedAt != nowMs-4*time.Minute.Milliseconds() {
+			t.Fatalf("qSame delivery = %+v", d)
+		}
+
+		isPlan := e.issue("PlanTask", IssueInput{AssigneeID: &asker.UserID})
+		qAnti := must(e.AskQuestion(ctx, asker, isPlan.ID, QuestionInput{Plan: "Ship step 1", ToUserID: pAnti.UserID}))(t)
+		if d := qAnti.Delivery; d == nil || d.State != "no_session" || d.Reason != "no_hook" || d.Program != "Antigravity" || d.HookSupported || strings.Contains(d.Next, "Connect a program") || strings.Contains(d.Next, "hook") {
+			t.Fatalf("qAnti plan delivery = %+v", d)
+		}
+
+		qAsleep := must(e.AskProjectQuestion(ctx, asker, e.p.ID, QuestionInput{Body: "Asleep?", Options: twoWays, ToUserID: pAsleep.UserID}))(t)
+		if d := qAsleep.Delivery; d == nil || d.State != "no_session" || d.Reason != "asleep" || d.Program != "Codex" || d.HookSupported || d.LastUsedAt == nil || *d.LastUsedAt != nowMs-10*time.Minute.Milliseconds() || !strings.Contains(d.Next, "opens") {
+			t.Fatalf("qAsleep delivery = %+v", d)
+		}
+
+		// Same receiver pNoConn: reachable on e.p (Claude Code, no_hook), unreachable on projB (no_connection).
+		qReachA := must(e.AskProjectQuestion(ctx, asker, e.p.ID, QuestionInput{Body: "In A?", Options: twoWays, ToUserID: pNoConn.UserID}))(t)
+		if d := qReachA.Delivery; d == nil || d.Reason != "no_hook" || d.Program != "Claude Code" || !d.HookSupported {
+			t.Fatalf("qReachA delivery = %+v", d)
+		}
+		qReachB := must(e.AskProjectQuestion(ctx, asker, projB.ID, QuestionInput{Body: "In B?", Options: twoWays, ToUserID: pNoConn.UserID}))(t)
+		if d := qReachB.Delivery; d == nil || d.State != "no_session" || d.Reason != "no_connection" || d.Program != "" || d.LastUsedAt != nil || d.HookSupported {
+			t.Fatalf("qReachB delivery = %+v, want no_connection without program details", d)
+		}
+
+		qPersonal := must(e.AskProjectQuestion(ctx, asker, e.p.ID, QuestionInput{Body: "Pers?", Options: twoWays, ToUserID: pPersonal.UserID}))(t)
+		if d := qPersonal.Delivery; d == nil || d.State != "no_session" || d.Reason != "no_hook" || d.Program != "" || d.LastUsedAt != nil || d.HookSupported {
+			t.Fatalf("qPersonal delivery = %+v", d)
+		}
+
+		qPersonalSleep := must(e.AskProjectQuestion(ctx, asker, e.p.ID, QuestionInput{Body: "PersSleep?", Options: twoWays, ToUserID: pPersonalAsleep.UserID}))(t)
+		if d := qPersonalSleep.Delivery; d == nil || d.State != "no_session" || d.Reason != "asleep" || d.Program != "" || d.LastUsedAt != nil || d.HookSupported {
+			t.Fatalf("qPersonalSleep delivery = %+v", d)
+		}
+
+		qListen := must(e.AskProjectQuestion(ctx, asker, e.p.ID, QuestionInput{Body: "Live?", Options: twoWays, ToUserID: pListen.UserID}))(t)
+		if qListen.Delivery != nil {
+			t.Fatalf("qListen expected nil delivery, got %+v", qListen.Delivery)
+		}
+
+		qCurl := must(e.AskProjectQuestion(ctx, asker, e.p.ID, QuestionInput{Body: "Curl?", Options: twoWays, ToUserID: pOnlyCurl.UserID}))(t)
+		if d := qCurl.Delivery; d == nil || d.Reason != "no_hook" || d.Program != "curl 8.7.1" || d.HookSupported || strings.Contains(d.Next, "Connect a program") {
+			t.Fatalf("qCurl delivery = %+v", d)
+		}
+
+		// Conversations loads all receivers across both projects at once and preserves per-project reach.
+		convs := must(e.Conversations(ctx, e.owner, e.ws.ID, ConversationQuery{Tab: ConversationTabOthers}))(t)
+		byQ := map[string]*QuestionDelivery{}
+		for _, it := range convs.Items {
+			if it.Question != nil {
+				byQ[it.ID] = it.Question.Delivery
+			}
+		}
+		if d := byQ[qHook.ID]; d == nil || d.Reason != "no_hook" || d.Program != "Claude Code" {
+			t.Fatalf("conversations qHook = %+v", d)
+		}
+		if d := byQ[qReachA.ID]; d == nil || d.Reason != "no_hook" || d.Program != "Claude Code" {
+			t.Fatalf("conversations qReachA = %+v", d)
+		}
+		if d := byQ[qReachB.ID]; d == nil || d.Reason != "no_connection" || d.Program != "" {
+			t.Fatalf("conversations qReachB = %+v", d)
+		}
+
+		// Unopened keeps state/tries/next with no reason or program.
+		e.sql(`INSERT INTO mailbox_items (user_id, item, session, woken_at, tries, last_tried_at, tried_sessions) VALUES (?, ?, 's1', ?, 2, ?, '["c1\ns1","c2\ns2"]')`,
+			pAsleep.UserID, questionMailItem(qAsleep.ID, 0), nowMs-30*time.Minute.Milliseconds(), nowMs-15*time.Minute.Milliseconds())
+		qUnopened := must(e.Question(ctx, asker, qAsleep.ID))(t)
+		if d := qUnopened.Delivery; d == nil || d.State != "unopened" || d.Tries != 2 || d.Reason != "" || d.Program != "" || d.LastUsedAt != nil || d.HookSupported || d.Next == "" {
+			t.Fatalf("qUnopened delivery = %+v", d)
+		}
+
+		// Privacy: serialized delivery objects never expose IPs, session IDs, repos, key prefixes, or other workspace/project names.
+		raw := string(must(json.Marshal([]*QuestionDelivery{
+			qHook.Delivery, qSame.Delivery, qAnti.Delivery, qAsleep.Delivery,
+			qReachA.Delivery, qReachB.Delivery, qPersonal.Delivery, qPersonalSleep.Delivery, qCurl.Delivery, qUnopened.Delivery,
+		}))(t))
+		for _, forbidden := range []string{
+			"203.0.113.50", "sess-other-ws", "sess-live-del", "org/other-repo", "org/live-repo",
+			wkCodexOld.Prefix, "SecretOtherWS", "SecretOtherProj", otherWS.ID, otherProj.ID,
+		} {
+			if strings.Contains(raw, forbidden) {
+				t.Errorf("QuestionDelivery leaked %q: %s", forbidden, raw)
+			}
+		}
+	})
+}
