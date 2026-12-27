@@ -103,7 +103,6 @@ type Worker struct {
 	waitDelay         time.Duration
 	sizeFn            func(context.Context, string) int64
 	statfsFn          func(path string) (freeBytes, totalBytes uint64, err error)
-	miseBin           string
 	tmpNoexecFn       func() bool
 	afterRegisterTmp  func(key string)
 }
@@ -882,8 +881,7 @@ func (w *Worker) handleRun(parentCtx context.Context, conn net.Conn, req buildpr
 	}()
 
 	start := w.now()
-	misePaths, miseTools := w.resolveMiseBinPaths(runCtx, projDir, buildDir, runTmpDir)
-	env := w.buildEnv(projDir, req.Env, runTmpDir, runToken, req.ProxyURL, misePaths...)
+	env := w.buildEnv(projDir, req.Env, runTmpDir, runToken, req.ProxyURL)
 	streamWriter := &frameLogWriter{send: send, id: req.ID}
 	var cmdTail noexecTail
 	outWriter := io.MultiWriter(streamWriter, &cmdTail)
@@ -911,12 +909,6 @@ func (w *Worker) handleRun(parentCtx context.Context, conn net.Conn, req buildpr
 			exitCode = code
 			timedOut = to
 			canceled = ccl
-		} else {
-			// Pick up tools installed or pinned by build_setup before running the command.
-			var newTools []string
-			misePaths, newTools = w.resolveMiseBinPaths(runCtx, projDir, buildDir, runTmpDir)
-			miseTools = mergeUniqueStrings(miseTools, newTools)
-			env = w.buildEnv(projDir, req.Env, runTmpDir, runToken, req.ProxyURL, misePaths...)
 		}
 	}
 
@@ -953,7 +945,7 @@ func (w *Worker) handleRun(parentCtx context.Context, conn net.Conn, req buildpr
 	}
 
 	w.touchCopy(req.ProjectID, req.WorkKey)
-	w.touchMiseTools(req.ProjectID, req.SetupCmd, req.Command, miseTools...)
+	w.touchMiseTools(req.ProjectID, req.SetupCmd, req.Command)
 
 	if !canceled {
 		postSnap, snapErr := w.snapshotNonIgnored(context.Background(), copyRoot, buildDir)
@@ -1125,7 +1117,14 @@ func (w *Worker) receiveSync(conn net.Conn, copyRoot *os.Root) (map[string]bool,
 	}
 }
 
-func (w *Worker) buildEnv(projDir string, extra map[string]string, tmpDir, runToken, proxyURL string, misePaths ...string) []string {
+// miseIdiomaticTools enables mise's idiomatic version files (such as go.mod,
+// go.work, .go-version, package.json devEngines/packageManager, .nvmrc,
+// .node-version, .python-version, rust-toolchain.toml, etc.). mise reads
+// .tool-versions and mise.toml without this setting, and intentionally ignores
+// compatibility ranges like package.json engines.node.
+const miseIdiomaticTools = "bun,deno,dotnet,elixir,erlang,go,java,node,npm,pnpm,python,ruby,rust,swift,yarn,zig"
+
+func (w *Worker) buildEnv(projDir string, extra map[string]string, tmpDir, runToken, proxyURL string) []string {
 	if tmpDir == "" {
 		tmpDir = w.tmpDir
 	}
@@ -1139,7 +1138,7 @@ func (w *Worker) buildEnv(projDir string, extra map[string]string, tmpDir, runTo
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)
-	env := make([]string, 0, len(keys)+24)
+	env := make([]string, 0, len(keys)+26)
 	for _, k := range keys {
 		env = append(env, k+"="+extra[k])
 	}
@@ -1161,6 +1160,8 @@ func (w *Worker) buildEnv(projDir string, extra map[string]string, tmpDir, runTo
 		"MISE_CONFIG_DIR="+miseCfg,
 		"MISE_STATE_DIR="+miseState,
 		"MISE_DISABLE_UPDATE_WARNING=1",
+		"MISE_IDIOMATIC_VERSION_FILE_ENABLE_TOOLS="+miseIdiomaticTools,
+		"MISE_NOT_FOUND_AUTO_INSTALL=0",
 		"GOCACHE="+filepath.Join(cacheDir, "go-build"),
 		"GOPATH="+filepath.Join(cacheDir, "go"),
 		"GOMODCACHE="+filepath.Join(cacheDir, "go", "pkg", "mod"),
@@ -1171,7 +1172,7 @@ func (w *Worker) buildEnv(projDir string, extra map[string]string, tmpDir, runTo
 		"GRADLE_USER_HOME="+filepath.Join(projDir, ".gradle"),
 		"PIP_CACHE_DIR="+filepath.Join(cacheDir, "pip"),
 		"UV_CACHE_DIR="+filepath.Join(cacheDir, "uv"),
-		"PATH="+buildPath(misePaths, filepath.Join(miseData, "shims")),
+		"PATH="+filepath.Join(miseData, "shims")+":/usr/local/bin:/usr/bin:/bin",
 		runIDEnvKey+"="+runToken,
 	)
 	if proxyURL != "" {

@@ -338,11 +338,8 @@ func (w *Worker) handleAppStart(parentCtx context.Context, conn net.Conn, req bu
 		<-watchDone
 	}()
 
-	misePaths, miseTools := w.resolveMiseBinPaths(appCtx, projDir, buildDir, appTmpDir)
-	defer func() {
-		w.touchMiseTools(req.ProjectID, req.SetupCmd, req.Command, miseTools...)
-	}()
-	env := w.buildEnv(projDir, req.Env, appTmpDir, runToken, req.ProxyURL, misePaths...)
+	defer w.touchMiseTools(req.ProjectID, req.SetupCmd, req.Command)
+	env := w.buildEnv(projDir, req.Env, appTmpDir, runToken, req.ProxyURL)
 	streamWriter := &frameLogWriter{send: send, id: req.ID}
 	var cmdTail noexecTail
 	outWriter := io.MultiWriter(streamWriter, &cmdTail)
@@ -378,10 +375,6 @@ func (w *Worker) handleAppStart(parentCtx context.Context, conn net.Conn, req bu
 			})
 			return
 		}
-		var newTools []string
-		misePaths, newTools = w.resolveMiseBinPaths(appCtx, projDir, buildDir, appTmpDir)
-		miseTools = mergeUniqueStrings(miseTools, newTools)
-		env = w.buildEnv(projDir, req.Env, appTmpDir, runToken, req.ProxyURL, misePaths...)
 	}
 
 	// The builder has one loopback for all jobs. An app that already listens there belongs
