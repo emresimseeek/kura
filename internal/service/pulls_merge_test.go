@@ -1166,6 +1166,85 @@ func TestMergedPullEndsJobsWithoutFailureAndCancelsQueued(t *testing.T) {
 				resumed.ID, resumed.Attempt, resJob.ID, resJob.Attempt+1)
 		}
 		e.ok(e.RunnerEnd(ctx, ra, resumed.ID, RunnerEndInput{Attempt: resumed.Attempt, Outcome: "stopped"}))
+
+		// 8. When a job ends stopped or failed on an already-merged branch after hand-out, unread
+		// non-pull-request inputs spawn a follow-up job on the next branch (without old PR/branch/head),
+		// while no unread input creates no follow-up job.
+		for _, tc := range []struct {
+			name    string
+			outcome string
+			comment string
+		}{
+			{"stopped_with_comment", "stopped", "Comment after hand-out on stopped"},
+			{"failed_with_comment", "failed", "Comment after hand-out on failed"},
+			{"stopped_without_input", "stopped", ""},
+		} {
+			isEnd := e.issue("Merged end "+tc.name, IssueInput{AssigneeID: &worker.AgentID, StatusID: &reviewStatus})
+			endJob := handoffOneJob(t, e, ra, "inst-1")
+			must(e.PollRunner(ctx, ra, RunnerPollInput{
+				Instance: "inst-1", Version: "2.2.0", Platform: "linux/amd64", Free: 0,
+				Running: []RunnerRunningRef{{Job: endJob.ID, Attempt: endJob.Attempt}},
+			}))(t)
+			repo.Branch(endJob.Repo.Branch, "main")
+			hEnd := repo.Commit(endJob.Repo.Branch, "worker", tc.name)
+			prEnd := must(e.RunnerPullRequest(ctx, ra, endJob.ID, RunnerPullRequestInput{
+				Attempt: endJob.Attempt, Branch: endJob.Repo.Branch, Head: hEnd, Title: tc.name, Body: "Done",
+			}))(t)
+			repo.Merge(prEnd.Number, "squash")
+			e.sql(`UPDATE git_repos SET next_read_at = 0`)
+			e.ok(e.ReadGitRepos(ctx))
+			if tc.comment != "" {
+				e.sql(`INSERT INTO agent_job_inputs (id, job_id, kind, body, author_id, created_at) VALUES (?, ?, 'comment', ?, ?, ?)`,
+					storeID(), endJob.ID, tc.comment, e.owner.UserID, now)
+			}
+			e.ok(e.RunnerEnd(ctx, ra, endJob.ID, RunnerEndInput{
+				Attempt: endJob.Attempt, Outcome: tc.outcome, Detail: "pull request for this branch was already merged",
+			}))
+			e.ok(e.DB.Q().Get(ctx, &jState, `SELECT state FROM agent_jobs WHERE id = ?`, endJob.ID))
+			e.ok(e.DB.Q().Get(ctx, &jDetail, `SELECT detail FROM agent_jobs WHERE id = ?`, endJob.ID))
+			if jState != jobStopped {
+				t.Fatalf("%s: expected ended job state stopped, got %q", tc.name, jState)
+			}
+			if n := e.count(`SELECT COUNT(*) FROM events WHERE issue_id = ? AND kind = 'agent.job_failed'`, isEnd.ID); n != 0 {
+				t.Fatalf("%s: expected no agent.job_failed event, got %d", tc.name, n)
+			}
+			var follow []struct {
+				ID           string `db:"id"`
+				State        string `db:"state"`
+				Reason       string `db:"reason"`
+				Branch       string `db:"branch"`
+				HeadSHA      string `db:"head_sha"`
+				PRNumber     *int64 `db:"pr_number"`
+				MergeDefault bool   `db:"merge_default"`
+			}
+			e.ok(e.DB.Q().Select(ctx, &follow, `SELECT id, state, reason, branch, head_sha, pr_number, merge_default FROM agent_jobs WHERE issue_id = ? AND id <> ? ORDER BY id`, isEnd.ID, endJob.ID))
+			if tc.comment == "" {
+				if len(follow) != 0 {
+					t.Fatalf("%s: expected no follow-up job without unread inputs, got %+v", tc.name, follow)
+				}
+				continue
+			}
+			if strings.Contains(jDetail, "waiting") {
+				t.Fatalf("%s: expected ended job detail without waiting-inputs note when follow-up moved them, got %q", tc.name, jDetail)
+			}
+			if len(follow) != 1 {
+				t.Fatalf("%s: expected 1 follow-up job, got %+v", tc.name, follow)
+			}
+			f := follow[0]
+			if f.State != jobQueued || f.Reason != "comment" || f.Branch != "" || f.HeadSHA != "" || f.PRNumber != nil || f.MergeDefault {
+				t.Fatalf("%s: expected detached queued comment follow-up job, got %+v", tc.name, f)
+			}
+			if n := e.count(`SELECT COUNT(*) FROM agent_job_inputs WHERE job_id = ? AND kind = 'comment' AND body = ? AND delivered_at IS NULL`, f.ID, tc.comment); n != 1 {
+				t.Fatalf("%s: expected comment input moved to follow-up job, got %d", tc.name, n)
+			}
+			nextEnd := handoffOneJob(t, e, ra, "inst-1")
+			if nextEnd.ID != f.ID || nextEnd.Reason != "comment" || nextEnd.Repo == nil || nextEnd.Repo.Branch == endJob.Repo.Branch {
+				t.Fatalf("%s: expected follow-up handed out on next branch, got id=%q reason=%q repo=%+v (old=%q)",
+					tc.name, nextEnd.ID, nextEnd.Reason, nextEnd.Repo, endJob.Repo.Branch)
+			}
+			e.sql(`UPDATE agent_job_inputs SET delivered_at = ? WHERE job_id = ?`, now, nextEnd.ID)
+			e.ok(e.RunnerEnd(ctx, ra, nextEnd.ID, RunnerEndInput{Attempt: nextEnd.Attempt, Outcome: "done"}))
+		}
 		_ = isRetry
 		_ = isResume
 	})

@@ -167,7 +167,10 @@ the middle one: `2.4.9`, then `2.5.0`. Pre-releases contain `-` (for example
    `docs/agents.md` skips `.github/workflows/ci.yml` and is refused with
    `ci_missing`). The call takes that head commit, only announces the tag, and
    creates it after `agents.release_minutes` (default `30`; `0` tags
-   immediately). A new commit on `main` during the waiting time cancels it
+   immediately). Calling `publish_release` with `tag: true` while CI of the
+   head commit still runs keeps the request (`waiting_ci`), announces the tag
+   with the full `agents.release_minutes` wait once CI is green, or cancels it
+   and notifies the caller if CI fails or the branch moves. A new commit on `main` during the waiting time cancels it
    (`new_commit`), as do stopping it, red CI, a reopened issue, renaming the
    release, or turning `agents.release` off. If the commit changes files under
    `.github/workflows`, GitHub refuses tagging through the App and a person

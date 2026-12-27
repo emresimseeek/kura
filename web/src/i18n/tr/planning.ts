@@ -136,6 +136,9 @@ export const planning: Translation<typeof english> = {
   "release.gitHubGone": "Artık GitHub'da değil",
   "release.gitHubDate": "Tarih GitHub'dan geliyor.",
   "release.gitHubForm": "GitHub'daki release formunu aç",
+  "release.tag.waitingCITitle": "{tag} planlanmadan önce CI bekleniyor",
+  "release.tag.waitingCIHint":
+    "{branch} üzerinde CI yeşil olduğunda Kura tam bekleme süresiyle tag'i planlar; başarısız olursa veya branch ilerlerse üst agent'a haber verir.",
   "release.tag.announcedTitle": "{tag} tag'i planlandı",
   "release.tag.taggingTitle": "{tag} tag'i oluşturuluyor",
   "release.tag.workflowBlockedTitle": "{tag} tag'ini bir kişi koymalı",
