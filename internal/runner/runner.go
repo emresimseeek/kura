@@ -107,6 +107,7 @@ type Runner struct {
 	programsCheckedAt atomic.Int64
 	progChecking      atomic.Bool
 	progCheckPending  atomic.Bool
+	hostnameBlocked   atomic.Bool
 	progWake          chan struct{}
 	diskUsedBytes     atomic.Int64
 	diskCheckedAt     atomic.Int64
@@ -2157,6 +2158,7 @@ func (r *Runner) runProgramCheckOnce(ctx context.Context) {
 	}
 
 	checkedAt := r.now().UnixMilli()
+	r.hostnameBlocked.Store(sandbox.HostnameBlocked)
 	r.progMu.Lock()
 	r.programStatuses = next
 	r.authStamps = stamps

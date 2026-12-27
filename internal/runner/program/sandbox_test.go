@@ -91,3 +91,37 @@ func TestStartProcessWithWallRefusesWithoutBwrap(t *testing.T) {
 		t.Fatalf("expected bwrap refusal error, got %v", err)
 	}
 }
+
+func TestSetHostnameDetectionAndApply(t *testing.T) {
+	cases := []struct {
+		stderr string
+		want   bool
+	}{
+		{"bwrap: Can't set hostname to kura-probe: Operation not permitted\n", true},
+		{"sandbox setup: sethostname: operation not permitted", true},
+		{"bwrap: Can't mount proc on /proc: Operation not permitted", false},
+		{"bwrap: Unknown option --hostname", false},
+		{"", false},
+	}
+	for _, tc := range cases {
+		if got := isSetHostnameError(tc.stderr); got != tc.want {
+			t.Fatalf("isSetHostnameError(%q) = %v, want %v", tc.stderr, got, tc.want)
+		}
+	}
+
+	probe := SandboxProbe{OK: true, HasSocat: true, Checked: true, HostnameBlocked: true}
+	stAgy := Status{Version: "1.6.4", SignedIn: true}
+	ApplySandbox(Antigravity, &stAgy, probe)
+	if stAgy.SandboxOK == nil || !*stAgy.SandboxOK {
+		t.Fatalf("expected antigravity sandbox_ok to stay true when only sethostname is blocked, got %+v", stAgy)
+	}
+	if runtime.GOOS == "linux" && !strings.Contains(stAgy.SandboxDetail, "sethostname") {
+		t.Fatalf("expected antigravity linux detail mentioning sethostname, got %q", stAgy.SandboxDetail)
+	}
+
+	stCodex := Status{Version: "0.180.0", SignedIn: true}
+	ApplySandbox(Codex, &stCodex, probe)
+	if stCodex.SandboxOK == nil || !*stCodex.SandboxOK || stCodex.SandboxDetail != "" {
+		t.Fatalf("expected codex unchanged when only sethostname is blocked, got %+v", stCodex)
+	}
+}

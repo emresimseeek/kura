@@ -7,6 +7,10 @@ number rises with every release, also for new features, and after 9 the middle o
 
 ## [Unreleased]
 
+### Fixed
+
+- When Antigravity's shell cannot start in the runner container because `sethostname` is blocked, the job says so in its first lines and names what works instead.
+
 ## [2.4.4] - 2026-12-27
 
 **When you update:**

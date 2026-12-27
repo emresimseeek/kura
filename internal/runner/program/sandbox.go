@@ -21,6 +21,10 @@ type SandboxProbe struct {
 	HasSocat   bool
 	Checked    bool
 	NotRequire bool
+	// HostnameBlocked is true when the outer bubblewrap wall works but calling
+	// sethostname inside a nested unprivileged user+UTS namespace is denied
+	// (which prevents Antigravity's run_command sandbox from starting).
+	HostnameBlocked bool
 }
 
 // CheckSandbox tests once on Linux whether the outer bubblewrap wall we actually use
@@ -107,7 +111,12 @@ func CheckSandbox(ctx context.Context) SandboxProbe {
 	infoPID := readBwrapChildPID(infoR)
 	waitErr := cmd.Wait()
 	if waitErr == nil && infoPID > 0 {
-		return SandboxProbe{OK: true, HasSocat: hasSocat, Checked: true}
+		return SandboxProbe{
+			OK:              true,
+			HasSocat:        hasSocat,
+			Checked:         true,
+			HostnameBlocked: probeUTSHostnameBlocked(ctx, bwrapPath, realProbe),
+		}
 	}
 	msg := stderr.String()
 	if strings.TrimSpace(msg) == "" && waitErr == nil && infoPID <= 0 {
@@ -119,6 +128,49 @@ func CheckSandbox(ctx context.Context) SandboxProbe {
 		HasSocat: hasSocat,
 		Checked:  true,
 	}
+}
+
+// probeUTSHostnameBlocked checks whether sethostname works inside a nested
+// unprivileged user+UTS namespace. It returns true only on a hostname/sethostname
+// failure (never on timeouts or unrelated errors) so callers do not falsely warn.
+func probeUTSHostnameBlocked(ctx context.Context, bwrapPath, realProbe string) bool {
+	probeCtx, cancel := context.WithTimeout(ctx, sandboxCheckTimeout)
+	defer cancel()
+	args := BuildWallArgs(WallConfig{
+		RunnerDirs: []string{realProbe},
+		Command:    bwrapPath,
+		Args: []string{
+			"--unshare-user",
+			"--unshare-pid",
+			"--unshare-net",
+			"--unshare-ipc",
+			"--unshare-uts",
+			"--hostname", "kura-probe",
+			"--ro-bind", "/", "/",
+			"--dev", "/dev",
+			"--proc", "/proc",
+			"--tmpfs", "/tmp",
+			"--die-with-parent",
+			"--new-session",
+			"--", "/bin/true",
+		},
+	})
+	cmd := exec.CommandContext(probeCtx, bwrapPath, args...)
+	cmd.Env = baseEnv(nil)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	err := cmd.Run()
+	if err == nil || probeCtx.Err() != nil {
+		return false
+	}
+	return isSetHostnameError(stderr.String())
+}
+
+// isSetHostnameError matches bubblewrap's "Can't set hostname to ..." error
+// (from SETUP_SET_HOSTNAME in bubblewrap.c) and direct sethostname failures.
+func isSetHostnameError(stderr string) bool {
+	low := strings.ToLower(stderr)
+	return strings.Contains(low, "can't set hostname") || strings.Contains(low, "sethostname")
 }
 
 func readBwrapChildPID(r *os.File) int {
@@ -189,6 +241,10 @@ func ApplySandbox(name string, st *Status, probe SandboxProbe) {
 	st.SandboxOK = &ok
 	if runtime.GOOS == "linux" && name == OpenCode {
 		st.SandboxDetail = "No inner shell sandbox; bubblewrap hides runner and other programs' files, and the container isolates commands."
+		return
+	}
+	if runtime.GOOS == "linux" && name == Antigravity && probe.HostnameBlocked {
+		st.SandboxDetail = "Shell command sandbox unavailable (sethostname is blocked in this environment); jobs note this at the start."
 		return
 	}
 	st.SandboxDetail = ""

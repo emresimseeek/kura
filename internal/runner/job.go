@@ -895,6 +895,11 @@ func (j *runningJob) execute(jobDir string) (EndRequest, bool) {
 		buildReadOnly = append(buildReadOnly, buildMCP.Command)
 	}
 
+	shellNotice := shellUnavailableNotice(j.job.Program, j.runner.hostnameBlocked.Load(), j.job.Repo != nil, buildMCP != nil, j.isReadOnly())
+	if shellNotice != "" {
+		prompt = shellNotice + prompt
+	}
+
 	spec := program.Spec{
 		Dir:            workDir,
 		JobDir:         jobDir,
@@ -918,14 +923,14 @@ func (j *runningJob) execute(jobDir string) (EndRequest, bool) {
 	var sessionFullRetried bool
 	var prevUsage []program.Usage
 	for {
-		endRes, retryLater, rotate := j.runOneSession(&spec, &prevUsage, &sessionFullRetried)
+		endRes, retryLater, rotate := j.runOneSession(&spec, shellNotice, &prevUsage, &sessionFullRetried)
 		if !rotate {
 			return endRes, retryLater
 		}
 	}
 }
 
-func (j *runningJob) runOneSession(specPtr *program.Spec, prevUsage *[]program.Usage, sessionFullRetried *bool) (EndRequest, bool, bool) {
+func (j *runningJob) runOneSession(specPtr *program.Spec, shellNotice string, prevUsage *[]program.Usage, sessionFullRetried *bool) (EndRequest, bool, bool) {
 	spec := *specPtr
 	var endReq EndRequest
 	endReq.Attempt = j.job.Attempt
@@ -1361,6 +1366,9 @@ func (j *runningJob) runOneSession(specPtr *program.Spec, prevUsage *[]program.U
 			nextPrompt += "\n\nLast message before rotation (summary):\n" + lastNote
 		}
 		nextPrompt += "\n\n" + j.job.Prompt
+		if shellNotice != "" {
+			nextPrompt = shellNotice + nextPrompt
+		}
 		specPtr.Resume = ""
 		specPtr.Prompt = nextPrompt
 		j.recordStep(StepStatus, "Session full; starting fresh session", j.redactor.Scrub(res.Detail), j.runner.now(), 0)
@@ -2671,6 +2679,29 @@ func (j *runningJob) updateWorktreeRecord(finished bool) {
 	}
 	j.stateMu.Unlock()
 	j.runner.saveWorktreeRecord(rec)
+}
+
+func shellUnavailableNotice(progName string, hostnameBlocked, hasRepo, hasBuild, readOnly bool) string {
+	if progName != program.Antigravity || !hostnameBlocked {
+		return ""
+	}
+	line1 := "Note: run_command cannot start in this environment (sethostname is not permitted inside a sandbox namespace). Do not call run_command or bypass its sandbox"
+	if hasRepo {
+		line1 += "; git log, git status, and git grep are unavailable"
+		if hasBuild {
+			line1 += " (run_build has no .git)"
+		}
+	}
+	line1 += "."
+	line2 := "Use read_file, edit_file, and write_file for files"
+	if readOnly {
+		line2 = "Use read_file for files"
+	}
+	if hasBuild {
+		line2 += ", and run_build for builds, tests, and non-git searches (such as grep or ls)"
+	}
+	line2 += "."
+	return line1 + "\n" + line2 + "\n\n"
 }
 
 func conflictPromptPrefix(files []string) string {
