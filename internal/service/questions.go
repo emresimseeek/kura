@@ -183,9 +183,11 @@ func (s *Service) AskQuestion(ctx context.Context, a Actor, ref string, in Quest
 			if x.Kind == kindQuestion && x.ForPerson {
 				detail = "for person"
 			}
-			return s.notifyParentTeamAgent(ctx, q, acc.Project, is, "child_question", detail)
+			if err := s.notifyParentTeamAgent(ctx, q, acc.Project, is, "child_question", detail); err != nil {
+				return err
+			}
 		}
-		return nil
+		return s.attachQuestionDelivery(ctx, q, []*Question{&x})
 	})
 	return x, err
 }
@@ -246,7 +248,10 @@ func (s *Service) AskProjectQuestion(ctx context.Context, a Actor, projectID str
 		}); err != nil {
 			return err
 		}
-		return s.syncQuestionTalkEntry(ctx, q, acc.Project, nil, x)
+		if err := s.syncQuestionTalkEntry(ctx, q, acc.Project, nil, x); err != nil {
+			return err
+		}
+		return s.attachQuestionDelivery(ctx, q, []*Question{&x})
 	})
 	return x, err
 }
