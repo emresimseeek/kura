@@ -2475,77 +2475,37 @@ func (s *Service) attachQuestionDelivery(ctx context.Context, q *store.Q, qs []*
 		return nil
 	}
 	uniqProjects := uniqueNonEmpty(pendingProjects)
-	workspaceByProject := make(map[string]string, len(uniqProjects))
-	var workspaceIDs []string
-	for chunk := range slices.Chunk(uniqProjects, 500) {
-		var rows []struct {
-			ID          string `db:"id"`
-			WorkspaceID string `db:"workspace_id"`
-		}
-		if err := q.SelectIn(ctx, &rows, `SELECT id, workspace_id FROM projects WHERE id IN (?)`, chunk); err != nil {
-			return err
-		}
-		for _, r := range rows {
-			workspaceByProject[r.ID] = r.WorkspaceID
-			workspaceIDs = append(workspaceIDs, r.WorkspaceID)
-		}
-	}
-	uniqWorkspaces := uniqueNonEmpty(workspaceIDs)
 	uniqPendingOwners := uniqueNonEmpty(pendingOwners)
 	type receiverAccount struct {
-		ID          string  `db:"id"`
-		OwnerID     string  `db:"owner_id"`
-		Kind        string  `db:"kind"`
-		ProgramOf   *string `db:"program_of"`
-		WorkspaceID string  `db:"workspace_id"`
-		Limited     bool    `db:"wm_limited"`
+		ProjectID string  `db:"project_id"`
+		ID        string  `db:"id"`
+		OwnerID   string  `db:"owner_id"`
+		Kind      string  `db:"kind"`
+		ProgramOf *string `db:"program_of"`
 	}
-	type ownerWSKey struct{ ownerID, workspaceID string }
-	accountsByOwnerWS := map[ownerWSKey][]receiverAccount{}
-	var limitedMemberIDs []string
+	type ownerProjKey struct{ ownerID, projectID string }
+	accountsByOwnerProj := map[ownerProjKey][]receiverAccount{}
 	for ownerChunk := range slices.Chunk(uniqPendingOwners, 250) {
-		for wsChunk := range slices.Chunk(uniqWorkspaces, 250) {
+		for projChunk := range slices.Chunk(uniqProjects, 250) {
 			var f filter
+			f.in("p.id", projChunk)
 			f.in("COALESCE(u.owner_id, m.owner_id, u.id)", ownerChunk)
-			f.in("wm.workspace_id", wsChunk)
+			f.add(levelSQL + " > 0")
+			f.add("u.disabled_at IS NULL")
+			f.add("m.disabled_at IS NULL")
 			var rows []receiverAccount
-			if err := q.Select(ctx, &rows, `SELECT u.id, COALESCE(u.owner_id, m.owner_id, u.id) AS owner_id,
-					u.kind, u.program_of,
-					wm.workspace_id, wm.limited AS wm_limited
-				FROM users u
+			if err := q.Select(ctx, &rows, `SELECT p.id AS project_id, u.id, COALESCE(u.owner_id, m.owner_id, u.id) AS owner_id,
+					u.kind, u.program_of
+				FROM projects p
+				JOIN workspace_members wm ON wm.workspace_id = p.workspace_id
+				JOIN users u ON COALESCE(u.program_of, u.id) = wm.user_id
 				LEFT JOIN users m ON m.id = u.program_of
-				JOIN workspace_members wm ON wm.user_id = COALESCE(u.program_of, u.id)
-				WHERE `+f.String()+`
-					AND u.disabled_at IS NULL AND m.disabled_at IS NULL`, f.args...); err != nil {
+				WHERE `+f.String(), f.args...); err != nil {
 				return err
 			}
 			for _, r := range rows {
-				k := ownerWSKey{r.OwnerID, r.WorkspaceID}
-				accountsByOwnerWS[k] = append(accountsByOwnerWS[k], r)
-				if r.Limited {
-					limitedMemberIDs = append(limitedMemberIDs, firstNonEmpty(deref(r.ProgramOf), r.ID))
-				}
-			}
-		}
-	}
-	type projUserKey struct{ projectID, userID string }
-	memberProjects := map[projUserKey]bool{}
-	if len(limitedMemberIDs) > 0 {
-		for userChunk := range slices.Chunk(uniqueNonEmpty(limitedMemberIDs), 250) {
-			for projChunk := range slices.Chunk(uniqProjects, 250) {
-				var f filter
-				f.in("pm.user_id", userChunk)
-				f.in("pm.project_id", projChunk)
-				var rows []struct {
-					UserID    string `db:"user_id"`
-					ProjectID string `db:"project_id"`
-				}
-				if err := q.Select(ctx, &rows, `SELECT pm.user_id, pm.project_id FROM project_members pm WHERE `+f.String(), f.args...); err != nil {
-					return err
-				}
-				for _, r := range rows {
-					memberProjects[projUserKey{r.ProjectID, r.UserID}] = true
-				}
+				k := ownerProjKey{r.OwnerID, r.ProjectID}
+				accountsByOwnerProj[k] = append(accountsByOwnerProj[k], r)
 			}
 		}
 	}
@@ -2554,10 +2514,6 @@ func (s *Service) attachQuestionDelivery(ctx context.Context, q *store.Q, qs []*
 		targetsByProject[t.projectID] = append(targetsByProject[t.projectID], t)
 	}
 	for _, projectID := range uniqProjects {
-		workspaceID := workspaceByProject[projectID]
-		if workspaceID == "" {
-			continue
-		}
 		projTargets := targetsByProject[projectID]
 		var projUserIDs []string
 		seenOwner := map[string]bool{}
@@ -2566,11 +2522,7 @@ func (s *Service) attachQuestionDelivery(ctx context.Context, q *store.Q, qs []*
 				continue
 			}
 			seenOwner[t.receiverID] = true
-			for _, acc := range accountsByOwnerWS[ownerWSKey{t.receiverID, workspaceID}] {
-				memberKey := firstNonEmpty(deref(acc.ProgramOf), acc.ID)
-				if acc.Limited && !memberProjects[projUserKey{projectID, memberKey}] {
-					continue
-				}
+			for _, acc := range accountsByOwnerProj[ownerProjKey{t.receiverID, projectID}] {
 				projUserIDs = append(projUserIDs, acc.ID)
 			}
 		}
@@ -2583,11 +2535,7 @@ func (s *Service) attachQuestionDelivery(ctx context.Context, q *store.Q, qs []*
 			hasAny := false
 			hasAnyAsleep := false
 			var shown []ProgramReach
-			for _, acc := range accountsByOwnerWS[ownerWSKey{t.receiverID, workspaceID}] {
-				memberKey := firstNonEmpty(deref(acc.ProgramOf), acc.ID)
-				if acc.Limited && !memberProjects[projUserKey{projectID, memberKey}] {
-					continue
-				}
+			for _, acc := range accountsByOwnerProj[ownerProjKey{t.receiverID, projectID}] {
 				reaches := reachByUser[acc.ID]
 				if len(reaches) == 0 {
 					continue

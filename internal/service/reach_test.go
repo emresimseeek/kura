@@ -335,11 +335,13 @@ func TestQuestionDeliveryReasons(t *testing.T) {
 		nowMs := now.UnixMilli()
 
 		projB := must(e.CreateProject(ctx, e.owner, e.ws.ID, ProjectInput{Name: ptr("ProjectB"), Key: ptr("PRJB")}))(t)
+		projPriv := must(e.CreateProject(ctx, e.owner, e.ws.ID, ProjectInput{Name: ptr("PrivateProj"), Key: ptr("PRIV"), Visibility: ptr("private")}))(t)
 		otherWS := must(e.CreateWorkspace(ctx, e.owner, WorkspaceInput{Name: ptr("SecretOtherWS")}))(t)
 		otherProj := must(e.CreateProject(ctx, e.owner, otherWS.ID, ProjectInput{Name: ptr("SecretOtherProj"), Key: ptr("SECP")}))(t)
 
 		asker := e.agent(e.owner, "Asker")
 		e.sql(`INSERT INTO project_members (project_id, user_id, role) VALUES (?, ?, 'member')`, projB.ID, asker.UserID)
+		e.sql(`INSERT INTO project_members (project_id, user_id, role) VALUES (?, ?, 'member')`, projPriv.ID, asker.UserID)
 
 		// 1. Active Claude Code without a hook beats an older asleep Codex connection on the same owner.
 		pHook := e.join("Hookless", "member")
@@ -424,6 +426,15 @@ func TestQuestionDeliveryReasons(t *testing.T) {
 		e.ok(err)
 		e.sql(`UPDATE api_keys SET hidden = TRUE, last_used_at = ?, last_used_client = 'claude-code 2.1.0' WHERE id = ?`, nowMs, kHid.ID)
 
+		// 5b. Private project: receiver is a project member while receiver's agent is not.
+		// Even with a no_hook key or an open wake session, the agent cannot see projPriv.
+		pPriv := e.join("PrivUser", "member")
+		e.sql(`INSERT INTO project_members (project_id, user_id, role) VALUES (?, ?, 'member')`, projPriv.ID, pPriv.UserID)
+		botPriv := must(e.CreateAgentWith(ctx, pPriv, e.ws.ID, CreateAgentInput{Name: "PrivBot", Program: ptr("claude code")}))(t)
+		kPriv, _, err := e.CreateAPIKey(ctx, pPriv, APIKeyInput{UserID: botPriv.User.ID, Name: "PrivKey", Scopes: []string{ScopeRead, ScopeWrite}})
+		e.ok(err)
+		e.sql(`UPDATE api_keys SET last_used_at = ?, last_used_client = 'claude-code 2.1.5' WHERE id = ?`, nowMs-5*time.Minute.Milliseconds(), kPriv.ID)
+
 		// 6. Personal keys of a human receiver disclose reason without agent-only program/timestamp details.
 		pPersonal := e.join("Personal", "member")
 		kPers, _, err := e.CreateAPIKey(ctx, pPersonal, APIKeyInput{UserID: pPersonal.UserID, Name: "PersKey", Scopes: []string{ScopeRead, ScopeWrite}})
@@ -485,6 +496,36 @@ func TestQuestionDeliveryReasons(t *testing.T) {
 			t.Fatalf("qReachB delivery = %+v, want no_connection without program details", d)
 		}
 
+		// Private project: agent not in project_members is excluded (no_hook and open wake session).
+		qPrivNoHook := must(e.AskProjectQuestion(ctx, asker, projPriv.ID, QuestionInput{Body: "In Priv?", Options: twoWays, ToUserID: pPriv.UserID}))(t)
+		if d := qPrivNoHook.Delivery; d == nil || d.State != "no_session" || d.Reason != "no_connection" || d.Program != "" || d.LastUsedAt != nil || d.HookSupported {
+			t.Fatalf("qPrivNoHook delivery = %+v, want no_connection without program details", d)
+		}
+		must(e.CreateWakeKey(ctx, pPriv, kPriv.ID))(t)
+		e.sql(`INSERT INTO wake_sessions (connection_id, session_id, repo, last_active_at, last_polled_at) VALUES (?, 'sess-priv-secret', 'org/priv-repo', ?, ?)`,
+			kPriv.ID, nowMs, nowMs)
+		qPrivOpen := must(e.Question(ctx, asker, qPrivNoHook.ID))(t)
+		if d := qPrivOpen.Delivery; d == nil || d.State != "no_session" || d.Reason != "no_connection" || d.Program != "" || d.LastUsedAt != nil || d.HookSupported {
+			t.Fatalf("qPrivOpen delivery = %+v, want no_connection even with open wake session", d)
+		}
+		// Once the agent joins project_members of projPriv, its open session and reach are visible.
+		e.sql(`INSERT INTO project_members (project_id, user_id, role) VALUES (?, ?, 'member')`, projPriv.ID, botPriv.User.ID)
+		qPrivJoinedOpen := must(e.Question(ctx, asker, qPrivNoHook.ID))(t)
+		if qPrivJoinedOpen.Delivery != nil {
+			t.Fatalf("qPrivJoinedOpen expected nil delivery after joining private project, got %+v", qPrivJoinedOpen.Delivery)
+		}
+		e.sql(`DELETE FROM wake_sessions WHERE connection_id = ?`, kPriv.ID)
+		qPrivJoinedAsleep := must(e.Question(ctx, asker, qPrivNoHook.ID))(t)
+		if d := qPrivJoinedAsleep.Delivery; d == nil || d.State != "no_session" || d.Reason != "asleep" || d.Program != "Claude Code" || d.LastUsedAt == nil || *d.LastUsedAt != nowMs-5*time.Minute.Milliseconds() || d.HookSupported {
+			t.Fatalf("qPrivJoinedAsleep delivery = %+v, want asleep Claude Code after joining private project", d)
+		}
+		// Restore no_hook key (delete wake key) so Conversations also checks no_hook in projPriv.
+		e.sql(`DELETE FROM wake_keys WHERE connection_id = ?`, kPriv.ID)
+		qPrivJoinedNoHook := must(e.Question(ctx, asker, qPrivNoHook.ID))(t)
+		if d := qPrivJoinedNoHook.Delivery; d == nil || d.State != "no_session" || d.Reason != "no_hook" || d.Program != "Claude Code" || d.LastUsedAt == nil || *d.LastUsedAt != nowMs-5*time.Minute.Milliseconds() || !d.HookSupported {
+			t.Fatalf("qPrivJoinedNoHook delivery = %+v, want no_hook Claude Code after joining private project", d)
+		}
+
 		qPersonal := must(e.AskProjectQuestion(ctx, asker, e.p.ID, QuestionInput{Body: "Pers?", Options: twoWays, ToUserID: pPersonal.UserID}))(t)
 		if d := qPersonal.Delivery; d == nil || d.State != "no_session" || d.Reason != "no_hook" || d.Program != "" || d.LastUsedAt != nil || d.HookSupported {
 			t.Fatalf("qPersonal delivery = %+v", d)
@@ -522,6 +563,9 @@ func TestQuestionDeliveryReasons(t *testing.T) {
 		if d := byQ[qReachB.ID]; d == nil || d.Reason != "no_connection" || d.Program != "" {
 			t.Fatalf("conversations qReachB = %+v", d)
 		}
+		if d := byQ[qPrivNoHook.ID]; d == nil || d.Reason != "no_hook" || d.Program != "Claude Code" || !d.HookSupported {
+			t.Fatalf("conversations qPrivNoHook = %+v", d)
+		}
 
 		// Unopened keeps state/tries/next with no reason or program.
 		e.sql(`INSERT INTO mailbox_items (user_id, item, session, woken_at, tries, last_tried_at, tried_sessions) VALUES (?, ?, 's1', ?, 2, ?, '["c1\ns1","c2\ns2"]')`,
@@ -534,10 +578,11 @@ func TestQuestionDeliveryReasons(t *testing.T) {
 		// Privacy: serialized delivery objects never expose IPs, session IDs, repos, key prefixes, or other workspace/project names.
 		raw := string(must(json.Marshal([]*QuestionDelivery{
 			qHook.Delivery, qSame.Delivery, qAnti.Delivery, qAsleep.Delivery,
-			qReachA.Delivery, qReachB.Delivery, qPersonal.Delivery, qPersonalSleep.Delivery, qCurl.Delivery, qUnopened.Delivery,
+			qReachA.Delivery, qReachB.Delivery, qPrivNoHook.Delivery, qPrivOpen.Delivery, qPrivJoinedAsleep.Delivery, qPrivJoinedNoHook.Delivery,
+			qPersonal.Delivery, qPersonalSleep.Delivery, qCurl.Delivery, qUnopened.Delivery,
 		}))(t))
 		for _, forbidden := range []string{
-			"203.0.113.50", "sess-other-ws", "sess-live-del", "org/other-repo", "org/live-repo",
+			"203.0.113.50", "sess-other-ws", "sess-live-del", "sess-priv-secret", "org/other-repo", "org/live-repo", "org/priv-repo",
 			wkCodexOld.Prefix, "SecretOtherWS", "SecretOtherProj", otherWS.ID, otherProj.ID,
 		} {
 			if strings.Contains(raw, forbidden) {
