@@ -409,7 +409,7 @@ func (c *ClaudeCLI) Start(ctx context.Context, spec Spec) (Session, error) {
 		toolStarts:       make(map[string]time.Time),
 		lastModelUsage:   make(map[usageKey]Usage),
 		pendingAssistant: make(map[string]Usage),
-		skipFirstReplay:  spec.Prompt != "",
+		prompt:           spec.Prompt,
 	}
 
 	go s.readLoop()
@@ -599,7 +599,7 @@ type claudeSession struct {
 	toolStarts         map[string]time.Time
 	lastModelUsage     map[usageKey]Usage
 	pendingAssistant   map[string]Usage
-	skipFirstReplay    bool
+	prompt             string
 
 	waitOnce sync.Once
 	result   Result
@@ -937,17 +937,10 @@ func (s *claudeSession) handleAssistant(ev claudeStreamLine, now time.Time) {
 }
 
 func (s *claudeSession) handleReplay(raw json.RawMessage, now time.Time) {
-	s.mu.Lock()
-	skip := s.skipFirstReplay
-	if skip {
-		s.skipFirstReplay = false
-	}
-	s.mu.Unlock()
-	if skip {
-		return
-	}
-	text := claudeReplayText(raw)
-	if text == "" {
+	// A session that goes on can begin with something else, such as a command that ended meanwhile,
+	// and then reads the prompt together with the messages that came right after it.
+	text := strings.TrimPrefix(claudeReplayText(raw), s.prompt)
+	if strings.TrimSpace(text) == "" {
 		return
 	}
 	s.events.emit(Event{

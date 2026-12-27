@@ -9,6 +9,8 @@ number rises with every release, also for new features, and after 9 the middle o
 
 ### Fixed
 
+- A job of Claude Code ends when the program read several messages at once. It reports them as one text, and the runner went on waiting for them up to
+  the time limit of the job.
 - The secret guard no longer fails with a diff file-count mismatch when a commit replaces a directory with a regular file alongside other added or modified files; it still scans the new and changed files and refuses unexpected diff counts.
 
 ## [2.4.5] - 2026-12-27
