@@ -22,8 +22,10 @@ func programOf(ctx context.Context) string {
 // call when open questions, plans, or unread inbox items of projects used by this
 // session (or without a project) wait and have not yet been told or held. Nothing
 // is appended at connect because no project is known yet. When no waiting notice
-// is appended, it appends a one-time release news line for the connection (or
-// for the runner agent, once across its jobs) if a newer version has agent notes.
+// is appended, it checks for a lost wake hook (a connection without a wake key
+// while an older connection of the same agent and program has one), and else
+// appends a one-time release news line for the connection (or for the runner
+// agent, once across its jobs) if a newer version has agent notes.
 func (t *toolset) waitingQuestions(next sdk.MethodHandler) sdk.MethodHandler {
 	return func(ctx context.Context, method string, req sdk.Request) (sdk.Result, error) {
 		ri := requestOf(ctx)
@@ -48,6 +50,9 @@ func (t *toolset) waitingQuestions(next sdk.MethodHandler) sdk.MethodHandler {
 		var notice string
 		if ri.actor.JobID == "" {
 			notice = t.s.WaitingQuestionsNotice(ctx, ri.actor, ri.session, program, service.CallProject(ctx))
+		}
+		if notice == "" && ri.actor.JobID == "" {
+			notice = t.s.LostWakeHookNotice(ctx, ri.actor, program)
 		}
 		if notice == "" {
 			notice = t.s.ReleaseNewsNotice(ctx, ri.actor)
