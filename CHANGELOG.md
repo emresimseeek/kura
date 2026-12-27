@@ -7,6 +7,12 @@ number rises with every release, also for new features, and after 9 the middle o
 
 ## [Unreleased]
 
+## [2.4.8] - 2026-12-27
+
+**When you update:**
+
+- With `deploy/changeover.sh` the change over from 2.4.7 fails no request. There is no migration.
+
 ### Fixed
 
 - A question, answer or mention waits for the session of its project while that one works. Until now Kura took a woken session for closed after
@@ -1101,6 +1107,7 @@ To upgrade, make a backup and start the new version; there are no new settings o
   `kura files copy` to move them.
 - SQLite or PostgreSQL, one binary and a container image.
 
+[2.4.8]: https://github.com/emresimseeek/kura/releases/tag/v2.4.8
 [2.4.7]: https://github.com/emresimseeek/kura/releases/tag/v2.4.7
 [2.4.6]: https://github.com/emresimseeek/kura/releases/tag/v2.4.6
 [2.4.5]: https://github.com/emresimseeek/kura/releases/tag/v2.4.5
