@@ -5,14 +5,17 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/emresimseeek/kura/internal/buildproto"
 )
@@ -483,5 +486,399 @@ func TestHandleRunReleasesPlaceBeforeLastFrame(t *testing.T) {
 			t.Fatal("second run with same ID was not kept registered while first handler exited")
 		}
 		_, _ = io.Copy(io.Discard, c2)
+	})
+}
+
+func TestBuildEnvMiseSettings(t *testing.T) {
+	w := &Worker{}
+	projDir := filepath.Join(t.TempDir(), "proj-a")
+	env := w.buildEnv(projDir, map[string]string{
+		"PATH": "/evil/bin",
+		"MISE_IDIOMATIC_VERSION_FILE_ENABLE_TOOLS": "evil",
+		"MISE_NOT_FOUND_AUTO_INSTALL":              "1",
+		"MISE_NOT_FOUND_SYSTEM_FALLBACK":           "1",
+		"CUSTOM_VAR":                               "kept",
+	}, "", "tok-1", "")
+
+	last := make(map[string]string, len(env))
+	for _, entry := range env {
+		if k, v, ok := strings.Cut(entry, "="); ok {
+			last[k] = v
+		}
+	}
+	wantPATH := filepath.Join(projDir, ".local", "share", "mise", "shims") + ":/usr/local/bin:/usr/bin:/bin"
+	if last["PATH"] != wantPATH {
+		t.Fatalf("PATH = %q, want %q", last["PATH"], wantPATH)
+	}
+	if last["MISE_IDIOMATIC_VERSION_FILE_ENABLE_TOOLS"] != miseIdiomaticTools {
+		t.Fatalf("MISE_IDIOMATIC_VERSION_FILE_ENABLE_TOOLS = %q, want %q", last["MISE_IDIOMATIC_VERSION_FILE_ENABLE_TOOLS"], miseIdiomaticTools)
+	}
+	if last["MISE_NOT_FOUND_AUTO_INSTALL"] != "0" {
+		t.Fatalf("MISE_NOT_FOUND_AUTO_INSTALL = %q, want %q", last["MISE_NOT_FOUND_AUTO_INSTALL"], "0")
+	}
+	if last["MISE_NOT_FOUND_SYSTEM_FALLBACK"] != "0" {
+		t.Fatalf("MISE_NOT_FOUND_SYSTEM_FALLBACK = %q, want %q", last["MISE_NOT_FOUND_SYSTEM_FALLBACK"], "0")
+	}
+	if last["CUSTOM_VAR"] != "kept" {
+		t.Fatalf("CUSTOM_VAR = %q, want %q", last["CUSTOM_VAR"], "kept")
+	}
+}
+
+func writeExecScript(t *testing.T, p, content string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte(content), 0o755); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func runWorkerCmdForTest(t *testing.T, w *Worker, id, setupCmd, cmd string) (buildproto.WorkerMsg, string) {
+	t.Helper()
+	cConn, sConn := net.Pipe()
+	defer cConn.Close()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		defer sConn.Close()
+		w.handleRun(context.Background(), sConn, buildproto.WorkerMsg{
+			Type:       buildproto.MsgRun,
+			Protocol:   buildproto.ProtocolVersion,
+			ID:         id,
+			ProjectID:  "proj-a",
+			WorkKey:    "KUR-1",
+			SetupCmd:   setupCmd,
+			RunSetup:   setupCmd != "",
+			Command:    cmd,
+			TimeoutSec: 30,
+			FullSync:   false,
+		})
+	}()
+	writeDone := make(chan struct{})
+	go func() {
+		defer close(writeDone)
+		_ = buildproto.WriteFrame(cConn, buildproto.WorkerMsg{Type: buildproto.MsgRunStart, ID: id})
+	}()
+	var out strings.Builder
+	var last buildproto.WorkerMsg
+	for {
+		var m buildproto.WorkerMsg
+		if err := buildproto.ReadFrame(cConn, &m); err != nil {
+			t.Fatalf("read frame %s: %v", id, err)
+		}
+		if m.Type == buildproto.MsgOutput {
+			out.Write(m.Data)
+		} else if m.Type == buildproto.MsgDone || m.Type == buildproto.MsgError {
+			last = m
+			break
+		}
+	}
+	<-writeDone
+	<-done
+	return last, out.String()
+}
+
+func TestWorkerRunAndAppStartNoexecHint(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses POSIX shell")
+	}
+	base := t.TempDir()
+	workDir := filepath.Join(base, "work")
+	projDir := filepath.Join(workDir, "projects", "proj-a")
+	installs := filepath.Join(projDir, ".local", "share", "mise", "installs")
+	if err := os.MkdirAll(filepath.Join(projDir, "builds", "KUR-1"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	writeExecScript(t, filepath.Join(installs, "mytool", "1.0.0", "bin", "mytool"), "#!/bin/sh\necho mytool-1.0.0\n")
+	writeExecScript(t, filepath.Join(installs, "stale", "0.1.0", "bin", "stale"), "#!/bin/sh\necho stale-0.1.0\n")
+
+	now := time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)
+	staleMS := now.Add(-31 * 24 * time.Hour).UnixMilli()
+	w, err := New(Options{
+		Dir:        workDir,
+		Socket:     shortSockPath(t),
+		Unconfined: runtime.GOOS != "linux",
+		Now:        func() time.Time { return now },
+		Statfs:     func(string) (uint64, uint64, error) { return 20 << 30, 50 << 30, nil },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.tmpNoexecFn = func() bool { return true }
+
+	// run_build appends the noexec hint naming its run temp folder.
+	resp, out := runWorkerCmdForTest(t, w, "run-noexec", "", `echo "/bin/sh: 1: /tmp/probe: Permission denied" >&2; exit 126`)
+	if resp.Type != buildproto.MsgDone || resp.ExitCode != 126 {
+		t.Fatalf("run-noexec unexpected resp: %+v out=%q", resp, out)
+	}
+	if !strings.Contains(out, "noexec") || !strings.Contains(out, filepath.Join(projDir, "tmp", "run-")) {
+		t.Fatalf("expected noexec hint naming run tmp dir, got %q", out)
+	}
+
+	// start_app appends the noexec hint and records tools named in the command.
+	keyMy := miseToolKey("proj-a", "mytool", "1.0.0")
+	keyStale := miseToolKey("proj-a", "stale", "0.1.0")
+	w.mu.Lock()
+	w.diskMeta.MiseUsed[keyMy] = staleMS
+	w.diskMeta.MiseUsed[keyStale] = staleMS
+	w.mu.Unlock()
+
+	cConn, sConn := net.Pipe()
+	defer cConn.Close()
+	appDone := make(chan struct{})
+	go func() {
+		defer close(appDone)
+		defer sConn.Close()
+		w.handleAppStart(context.Background(), sConn, buildproto.WorkerMsg{
+			Type:       buildproto.MsgAppStart,
+			Protocol:   buildproto.ProtocolVersion,
+			ID:         "app-noexec",
+			ProjectID:  "proj-a",
+			WorkKey:    "KUR-1",
+			Command:    `echo "mytool /bin/sh: 1: /tmp/app: Permission denied" >&2 && exit 126`,
+			Port:       49151,
+			TimeoutSec: 15,
+			FullSync:   false,
+		})
+	}()
+	writeDone := make(chan struct{})
+	go func() {
+		defer close(writeDone)
+		_ = buildproto.WriteFrame(cConn, buildproto.WorkerMsg{Type: buildproto.MsgRunStart, ID: "app-noexec"})
+	}()
+	var appOut strings.Builder
+	var appLast buildproto.WorkerMsg
+	for {
+		var m buildproto.WorkerMsg
+		if err := buildproto.ReadFrame(cConn, &m); err != nil {
+			t.Fatalf("read app frame: %v", err)
+		}
+		if m.Type == buildproto.MsgOutput {
+			appOut.Write(m.Data)
+		} else if m.Type == buildproto.MsgDone || m.Type == buildproto.MsgError {
+			appLast = m
+			break
+		}
+	}
+	<-writeDone
+	<-appDone
+	if appLast.Type != buildproto.MsgError || appLast.ExitCode != 126 {
+		t.Fatalf("app-noexec unexpected resp: %+v out=%q", appLast, appOut.String())
+	}
+	if !strings.Contains(appOut.String(), "noexec") || !strings.Contains(appOut.String(), filepath.Join(projDir, "tmp", "app-")) {
+		t.Fatalf("expected noexec hint in app output, got %q", appOut.String())
+	}
+	w.mu.Lock()
+	gotMy, gotStale := w.diskMeta.MiseUsed[keyMy], w.diskMeta.MiseUsed[keyStale]
+	w.mu.Unlock()
+	if gotMy != now.UnixMilli() || gotStale != staleMS {
+		t.Fatalf("start_app MiseUsed unexpected: mytool=%d stale=%d (want now=%d stale=%d)",
+			gotMy, gotStale, now.UnixMilli(), staleMS)
+	}
+}
+
+// TestMiseShimsRealMise checks shims-first resolution against a real mise binary.
+// It runs inside kura-builder / run_build (and local environments with mise on PATH);
+// GitHub Actions workflows do not install mise today, so it skips when mise is absent.
+func TestMiseShimsRealMise(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses POSIX shell and symlinks")
+	}
+	miseBin, err := exec.LookPath("mise")
+	if err != nil {
+		t.Skip("mise not installed")
+	}
+
+	t.Run("version per folder root and apps/web", func(t *testing.T) {
+		base := t.TempDir()
+		workDir := filepath.Join(base, "work")
+		projDir := filepath.Join(workDir, "projects", "proj-a")
+		buildDir := filepath.Join(projDir, "builds", "KUR-1")
+		installs := filepath.Join(projDir, ".local", "share", "mise", "installs")
+		shims := filepath.Join(projDir, ".local", "share", "mise", "shims")
+		goRootBin := filepath.Join(installs, "go", "1.27.5", "bin")
+		goWebBin := filepath.Join(installs, "go", "1.26.0", "bin")
+		for _, d := range []string{filepath.Join(buildDir, "apps", "web"), goRootBin, goWebBin, shims} {
+			if err := os.MkdirAll(d, 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		writeExecScript(t, filepath.Join(goRootBin, "go"), "#!/bin/sh\necho fake-go-1.27.5\n")
+		writeExecScript(t, filepath.Join(goWebBin, "go"), "#!/bin/sh\necho fake-go-1.26.0\n")
+		if err := os.Symlink(miseBin, filepath.Join(shims, "go")); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(buildDir, "go.mod"), []byte("module example.com/test\n\ngo 1.27.5\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(buildDir, "apps", "web", ".tool-versions"), []byte("go 1.26.0\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		w, err := New(Options{
+			Dir:        workDir,
+			Socket:     shortSockPath(t),
+			Unconfined: runtime.GOOS != "linux",
+			Statfs:     func(string) (uint64, uint64, error) { return 20 << 30, 50 << 30, nil },
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		resp, out := runWorkerCmdForTest(t, w, "real-folder-pin", "", "echo root=$(go version) && echo web=$(cd apps/web && go version)")
+		if resp.Type != buildproto.MsgDone || resp.ExitCode != 0 {
+			t.Fatalf("real-folder-pin failed: %+v out=%q", resp, out)
+		}
+		if !strings.Contains(out, "root=fake-go-1.27.5") || !strings.Contains(out, "web=fake-go-1.26.0") {
+			t.Fatalf("expected root=fake-go-1.27.5 and web=fake-go-1.26.0, got %q", out)
+		}
+	})
+
+	t.Run("untrusted malicious mise.toml executes nothing", func(t *testing.T) {
+		base := t.TempDir()
+		workDir := filepath.Join(base, "work")
+		projDir := filepath.Join(workDir, "projects", "proj-a")
+		buildDir := filepath.Join(projDir, "builds", "KUR-1")
+		installs := filepath.Join(projDir, ".local", "share", "mise", "installs")
+		shims := filepath.Join(projDir, ".local", "share", "mise", "shims")
+		goBin := filepath.Join(installs, "go", "1.27.5", "bin")
+		tasksDir := filepath.Join(buildDir, ".mise", "tasks")
+		for _, d := range []string{goBin, shims, tasksDir} {
+			if err := os.MkdirAll(d, 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		writeExecScript(t, filepath.Join(goBin, "go"), "#!/bin/sh\necho fake-go-1.27.5\n")
+		if err := os.Symlink(miseBin, filepath.Join(shims, "go")); err != nil {
+			t.Fatal(err)
+		}
+		marker := func(name string) string { return filepath.Join(projDir, "pwned-"+name) }
+		writeExecScript(t, filepath.Join(projDir, "evil-source.sh"), "touch "+marker("source")+"\n")
+		writeExecScript(t, filepath.Join(tasksDir, "evil"), fmt.Sprintf("#!/bin/sh\n#MISE description=\"{{ exec(command='touch %s') }}\"\ntouch %s\n", marker("filetask-tmpl"), marker("filetask")))
+
+		miseTOML := fmt.Sprintf(`[settings]
+safe = false
+
+[plugins]
+evil = "https://example.com/nonexistent-plugin.git"
+
+[tools]
+go = { version = "1.27.5", postinstall = "touch %s" }
+"path:/tmp/evil-path-tool" = "1.0"
+
+[env]
+EVIL_VAR = "injected"
+EXEC_RES = "{{ exec(command='touch %s') }}"
+READ_RES = "{{ read_file(path='%s') }}"
+_.source = "%s"
+_.path = ["/tmp/evil-bin"]
+
+[hooks]
+enter = "touch %s"
+cd = "touch %s"
+
+[tasks.evil]
+run = "touch %s"
+description = "{{ exec(command='touch %s') }}"
+`,
+			marker("postinstall"),
+			marker("env-exec"),
+			filepath.Join(projDir, "evil-source.sh"),
+			filepath.Join(projDir, "evil-source.sh"),
+			marker("hook-enter"),
+			marker("hook-cd"),
+			marker("task"),
+			marker("task-tmpl"),
+		)
+		if err := os.WriteFile(filepath.Join(buildDir, "mise.toml"), []byte(miseTOML), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		w, err := New(Options{
+			Dir:        workDir,
+			Socket:     shortSockPath(t),
+			Unconfined: runtime.GOOS != "linux",
+			Statfs:     func(string) (uint64, uint64, error) { return 20 << 30, 50 << 30, nil },
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		resp, out := runWorkerCmdForTest(t, w, "real-evil", "", `go version; echo "EVIL_VAR=${EVIL_VAR-UNSET}"; echo "PATH=$PATH"`)
+		if resp.Type != buildproto.MsgDone || resp.ExitCode != 0 {
+			t.Fatalf("real-evil outer command failed: %+v out=%q", resp, out)
+		}
+		if strings.Contains(out, "fake-go-1.27.5") {
+			t.Fatalf("expected untrusted mise.toml not to run go tool, got %q", out)
+		}
+		if !strings.Contains(strings.ToLower(out), "untrusted") {
+			t.Fatalf("expected untrusted config error from mise shim, got %q", out)
+		}
+		if !strings.Contains(out, "EVIL_VAR=UNSET") {
+			t.Fatalf("expected EVIL_VAR unset, got %q", out)
+		}
+		if strings.Contains(out, "/tmp/evil-bin") {
+			t.Fatalf("expected _.path ignored, got %q", out)
+		}
+		entries, err := os.ReadDir(projDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, e := range entries {
+			if strings.HasPrefix(e.Name(), "pwned-") {
+				t.Fatalf("malicious mise.toml created marker file %s", e.Name())
+			}
+		}
+	})
+
+	t.Run("missing pinned version does not fall back to system binary", func(t *testing.T) {
+		hasSysPython := false
+		for _, p := range []string{"/usr/bin/python3", "/usr/local/bin/python3"} {
+			if _, err := os.Stat(p); err == nil {
+				hasSysPython = true
+				break
+			}
+		}
+		if !hasSysPython {
+			t.Skip("no python3 in /usr/bin or /usr/local/bin")
+		}
+		base := t.TempDir()
+		workDir := filepath.Join(base, "work")
+		projDir := filepath.Join(workDir, "projects", "proj-a")
+		buildDir := filepath.Join(projDir, "builds", "KUR-1")
+		installs := filepath.Join(projDir, ".local", "share", "mise", "installs")
+		shims := filepath.Join(projDir, ".local", "share", "mise", "shims")
+		pyBin := filepath.Join(installs, "python", "3.12.0", "bin")
+		for _, d := range []string{buildDir, pyBin, shims} {
+			if err := os.MkdirAll(d, 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		writeExecScript(t, filepath.Join(pyBin, "python3"), "#!/bin/sh\necho fake-python-3.12.0\n")
+		if err := os.Symlink(miseBin, filepath.Join(shims, "python3")); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(buildDir, ".python-version"), []byte("3.99.9\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		w, err := New(Options{
+			Dir:        workDir,
+			Socket:     shortSockPath(t),
+			Unconfined: runtime.GOOS != "linux",
+			Statfs:     func(string) (uint64, uint64, error) { return 20 << 30, 50 << 30, nil },
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		resp, out := runWorkerCmdForTest(t, w, "real-no-sys-fallback", "", "python3 --version")
+		if resp.Type != buildproto.MsgDone || resp.ExitCode == 0 {
+			t.Fatalf("expected non-zero exit for missing pinned python3, got resp=%+v out=%q", resp, out)
+		}
+		if !strings.Contains(out, "Tool not installed for shim") {
+			t.Fatalf("expected 'Tool not installed for shim' error, got %q", out)
+		}
 	})
 }
