@@ -1519,7 +1519,6 @@ func (j *runningJob) fillEndCodeStats(req *EndRequest, refreshDefault bool) {
 		req.HeadSHA = remoteOID
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
 	if stats, err := j.runner.repo.DiffStatsFor(ctx, j.job.Repo.Name, j.job.Issue.ID, j.job.Issue.Key, j.job.Repo.Branch, j.job.Repo.DefaultBranch, baseOID, j.job.Issue.FormerKeys); err == nil {
 		if stats.FilesChanged > 0 || commits > 0 {
 			req.FilesChanged = &stats.FilesChanged
@@ -1527,23 +1526,31 @@ func (j *runningJob) fillEndCodeStats(req *EndRequest, refreshDefault bool) {
 			req.LinesRemoved = &stats.LinesRemoved
 		}
 	}
-	if unpushed, _, err := j.runner.repo.CheckUnpushedFor(ctx, j.job.Repo.Name, j.job.Issue.ID, j.job.Issue.Key, j.worktreeKey(), j.job.Repo.Branch, j.job.Repo.DefaultBranch, baseOID, remoteOID, j.job.Issue.FormerKeys); err == nil && unpushed {
-		n := int64(max(0, j.runner.repo.CountUnpushedCommitsFor(ctx, j.job.Repo.Name, j.job.Issue.ID, j.job.Issue.Key, j.job.Repo.Branch, j.job.Repo.DefaultBranch, baseOID, remoteOID, j.job.Issue.FormerKeys)))
-		if n > 0 {
-			req.UnpushedCommits = &n
-			j.stateMu.Lock()
-			branchGone := j.branchGone
-			mergedBranch := j.mergedBranch
-			j.stateMu.Unlock()
-			if !branchGone && !mergedBranch && refreshDefault {
-				j.fetchDefaultAfterMerge()
-			}
-			if files, more, diffErr := j.runner.repo.DiffAgainstDefaultFor(ctx, j.job.Repo.Name, j.job.Issue.ID, j.job.Issue.Key, j.job.Repo.Branch, j.job.Repo.DefaultBranch, baseOID, remoteOID, j.job.Issue.FormerKeys); diffErr == nil && len(files) > 0 {
-				req.UnpushedFiles = files
-				req.UnpushedFilesMore = more
-				if branchGone || mergedBranch {
-					req.UnpushedAfterMerge = true
-				}
+	unpushed, _, uErr := j.runner.repo.CheckUnpushedFor(ctx, j.job.Repo.Name, j.job.Issue.ID, j.job.Issue.Key, j.worktreeKey(), j.job.Repo.Branch, j.job.Repo.DefaultBranch, baseOID, remoteOID, j.job.Issue.FormerKeys)
+	var unpushedCount int64
+	if uErr == nil && unpushed {
+		unpushedCount = int64(max(0, j.runner.repo.CountUnpushedCommitsFor(ctx, j.job.Repo.Name, j.job.Issue.ID, j.job.Issue.Key, j.job.Repo.Branch, j.job.Repo.DefaultBranch, baseOID, remoteOID, j.job.Issue.FormerKeys)))
+	}
+	cancel()
+	if unpushedCount > 0 {
+		req.UnpushedCommits = &unpushedCount
+		j.stateMu.Lock()
+		branchGone := j.branchGone
+		mergedBranch := j.mergedBranch
+		j.stateMu.Unlock()
+		if !branchGone && !mergedBranch && refreshDefault {
+			j.fetchDefaultAfterMerge()
+		}
+		diffCtx, diffCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer diffCancel()
+		files, more, diffErr := j.runner.repo.DiffAgainstDefaultFor(diffCtx, j.job.Repo.Name, j.job.Issue.ID, j.job.Issue.Key, j.job.Repo.Branch, j.job.Repo.DefaultBranch, baseOID, remoteOID, j.job.Issue.FormerKeys)
+		if diffErr != nil {
+			j.runner.log.Warn("comparing unpushed commits against default branch failed", "job", j.job.ID, "err", j.redactor.Scrub(diffErr.Error()))
+		} else if len(files) > 0 {
+			req.UnpushedFiles = files
+			req.UnpushedFilesMore = more
+			if branchGone || mergedBranch {
+				req.UnpushedAfterMerge = true
 			}
 		}
 	}

@@ -4667,6 +4667,7 @@ func (s *Service) RunnerEnd(ctx context.Context, ra RunnerActor, jobID string, i
 			}
 			return nil
 		}
+		eligibleUnpushedJob := hasPostMergeReport && j.IssueID != nil && j.TalkID == nil && j.Reason != jobReasonReview && j.Branch != ""
 		if j.State == jobStopped || j.State == jobCanceled {
 			if changed, err := saveAgentJobUsage(ctx, q, j.ID, in.Attempt, usageLines, now); err != nil {
 				return err
@@ -4681,7 +4682,10 @@ func (s *Service) RunnerEnd(ctx context.Context, ra RunnerActor, jobID string, i
 			if err := releaseOnEnd(); err != nil {
 				return err
 			}
-			if hasPostMergeReport {
+			if eligibleUnpushedJob {
+				if err := saveJobUnpushedReport(ctx, q, j.ID, *in.UnpushedCommits, unpushedFiles, unpushedMore); err != nil {
+					return err
+				}
 				jCopy := j
 				postMergeJob = &jCopy
 			}
@@ -4693,7 +4697,10 @@ func (s *Service) RunnerEnd(ctx context.Context, ra RunnerActor, jobID string, i
 			(j.State == jobWaiting && in.Outcome == "waiting") ||
 			(j.State == jobQueued && j.HandedAt == nil && in.Outcome == "signed_out" && (j.WaitCause == waitCauseSignedOut || j.FallbackReason == "signed_out")) ||
 			(j.State == jobQueued && j.HandedAt == nil && in.Outcome == "limit" && (j.WaitCause == waitCauseLimit || j.FallbackReason == "limit")) {
-			if hasPostMergeReport {
+			if eligibleUnpushedJob && oneOf(j.State, jobDone, jobFailed) {
+				if err := saveJobUnpushedReport(ctx, q, j.ID, *in.UnpushedCommits, unpushedFiles, unpushedMore); err != nil {
+					return err
+				}
 				jCopy := j
 				postMergeJob = &jCopy
 			}
@@ -4720,11 +4727,18 @@ func (s *Service) RunnerEnd(ctx context.Context, ra RunnerActor, jobID string, i
 		if err := saveBrainTurn(ctx, q, j); err != nil {
 			return err
 		}
-		if err := q.Exec(ctx, `UPDATE agent_jobs SET unpushed_commits = NULL, work_ms = work_ms + ? WHERE id = ?`, runMS(j, now), j.ID); err != nil {
+		if err := q.Exec(ctx, `UPDATE agent_jobs SET unpushed_commits = NULL, unpushed_files = '[]', unpushed_files_more = 0, work_ms = work_ms + ? WHERE id = ?`, runMS(j, now), j.ID); err != nil {
 			return err
 		}
 		if err := saveJobCodeStats(ctx, q, j.ID, in.CommitsCount, in.FilesChanged, in.LinesAdded, in.LinesRemoved, in.UnpushedCommits); err != nil {
 			return err
+		}
+		if eligibleUnpushedJob {
+			if err := saveJobUnpushedReport(ctx, q, j.ID, *in.UnpushedCommits, unpushedFiles, unpushedMore); err != nil {
+				return err
+			}
+			jCopy := j
+			postMergeJob = &jCopy
 		}
 		if headSHA != "" && j.Branch != "" {
 			if err := q.Exec(ctx, `UPDATE agent_jobs SET head_sha = ? WHERE id = ?`, headSHA, j.ID); err != nil {
@@ -4758,10 +4772,6 @@ func (s *Service) RunnerEnd(ctx context.Context, ra RunnerActor, jobID string, i
 			if err := releaseHeldActionsForJob(ctx, q, ra.RunnerID, j, now); err != nil {
 				return err
 			}
-		}
-		if hasPostMergeReport {
-			jCopy := j
-			postMergeJob = &jCopy
 		}
 		switch in.Outcome {
 		case "done":
@@ -4933,14 +4943,15 @@ func (s *Service) RunnerEnd(ctx context.Context, ra RunnerActor, jobID string, i
 	if err != nil {
 		return err
 	}
-	if postMergeJob != nil {
-		if pmErr := s.notifyUnpushedAfterMerge(ctx, *postMergeJob, *in.UnpushedCommits, unpushedFiles, unpushedMore, in.UnpushedAfterMerge); pmErr != nil {
-			s.Log.Warn("failed to notify unpushed commits after merge", "job", jobID, "err", pmErr)
-		}
-	}
 	if len(closedWaiterIDs) > 0 {
 		if dErr := s.deliverTalkNoAnswers(ctx, closedWaiterIDs, endedAt); dErr != nil {
 			s.Log.Warn("failed to deliver talk no-answer notice", "err", dErr)
+		}
+	}
+	if postMergeJob != nil {
+		if pmErr := s.notifyUnpushedAfterMerge(ctx, *postMergeJob, *in.UnpushedCommits, unpushedFiles, unpushedMore, in.UnpushedAfterMerge); pmErr != nil {
+			s.Log.Warn("failed to notify unpushed commits after merge", "job", jobID, "err", pmErr)
+			return pmErr
 		}
 	}
 	if stopped {

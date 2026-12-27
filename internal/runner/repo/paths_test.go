@@ -346,4 +346,48 @@ func TestDiffAgainstDefaultFor(t *testing.T) {
 	if err != nil || more != 0 || !slices.Equal(files, []string{"first.go", "secret.go"}) {
 		t.Fatalf("expected [first.go secret.go] after squash-merge removals, got files=%v more=%d err=%v", files, more, err)
 	}
+
+	// 7. Git 2.38/2.39 fallback (without merge-tree --merge-base) detects the same removals and excludes untouched main changes.
+	if !isUnknownMergeBaseErr("error: unknown option `merge-base=" + c1 + "'") {
+		t.Fatal("expected unknown --merge-base error to be recognized")
+	}
+	if isUnknownMergeBaseErr("fatal: not a valid object name") {
+		t.Fatal("unexpected fallback match for unrelated git error")
+	}
+	repoPath, err := m.repoPath("acme/postmerge")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defOID, _, err := m.revParseCommit(ctx, repoPath, "refs/remotes/origin/main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	headOID, _, err := m.revParseCommit(ctx, repoPath, "refs/heads/"+branch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unpushedRemovals := map[string]bool{"first.go": true, "secret.go": true}
+	files, more, err = m.diffUnpushedAgainstDefaultFallback(ctx, repoPath, defOID, headOID, unpushedRemovals)
+	if err != nil || more != 0 || !slices.Equal(files, []string{"first.go", "secret.go"}) {
+		t.Fatalf("expected fallback [first.go secret.go], got files=%v more=%d err=%v", files, more, err)
+	}
+	// Identical file content on main is excluded by the fallback.
+	if err := os.WriteFile(filepath.Join(prep.WorktreeDir, "same.go"), []byte("package p\nvar same = 1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.CommitTurn(ctx, CommitRequest{
+		RepoName: "acme/postmerge", DefaultBranch: "main", Branch: branch,
+		IssueID: issueID, IssueKey: "KUR-291", WorktreeKey: prep.WorktreeKey,
+		Message: "re-add same.go matching main", AuthorName: "Bot", AuthorEmail: "bot@example.test",
+	}); err != nil {
+		t.Fatalf("CommitTurn same.go failed: %v", err)
+	}
+	headSame, _, err := m.revParseCommit(ctx, repoPath, "refs/heads/"+branch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	files, more, err = m.diffUnpushedAgainstDefaultFallback(ctx, repoPath, defOID, headSame, map[string]bool{"same.go": true})
+	if err != nil || len(files) != 0 || more != 0 {
+		t.Fatalf("expected fallback empty diff for same.go matching main, got files=%v more=%d err=%v", files, more, err)
+	}
 }

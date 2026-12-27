@@ -754,6 +754,9 @@ func (s *Service) claimAndMergePull(ctx context.Context, actor Actor, rule strin
 	if len(visit.projects) > 0 {
 		_ = s.moveIssues(ctx, &visit)
 	}
+	if err := s.notifyDeferredUnpushedAfterMerge(ctx, repo.ID, is.ID, pr.Branch); err != nil {
+		s.Log.Warn("failed to notify deferred unpushed commits after merge", "repo", repo.Name, "pr", pr.Number, "err", err)
+	}
 	return MergePullResult{Number: pr.Number, SHA: pr.Head, Method: method, Rule: rule}, true, nil
 }
 

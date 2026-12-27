@@ -488,32 +488,43 @@ func TestPostMergeUnpushedNotificationAndMergeHold(t *testing.T) {
 		})), codeBranchMerged)
 
 		// 2. Issue resolved (Done) and job canceled: read token stays allowed to refresh origin/<default>,
-		// push token is refused, failed first delivery rolls back the event, and retry wakes parent agent ONCE.
+		// push token is refused, failed first delivery inside RunnerEnd returns a server error and rolls back
+		// the event, and retry delivers once.
 		e.sql(`UPDATE issues SET status_id = ?, resolved_at = ? WHERE id = ?`, doneStatus, fake.Now().UnixMilli(), isHold.ID)
 		e.sql(`UPDATE agent_jobs SET state = 'canceled', detail = 'The issue was resolved' WHERE id = ?`, corrJobID)
 		if tok := must(e.RunnerGitToken(ctx, ra, corrJobID, RunnerGitTokenInput{Attempt: 1, For: "read"}))(t); tok.Token == "" {
 			t.Fatal("expected read token for job canceled after issue resolved")
 		}
 		e.refused(skip(e.RunnerGitToken(ctx, ra, corrJobID, RunnerGitTokenInput{Attempt: 1, For: "push"})), codeStopped)
-		var corrJob AgentJob
-		e.ok(e.DB.Q().Get(ctx, &corrJob, jobSelect+`WHERE j.id = ?`, corrJobID))
-		if err := e.notifyUnpushedAfterMergeWith(ctx, corrJob, 2, []string{"a.go", "b.go"}, 3, true, func(*store.Q) error {
-			return errors.New("delivery boom")
-		}); err == nil {
-			t.Fatal("expected injected delivery error")
-		}
-		if n := e.count(`SELECT COUNT(*) FROM events WHERE issue_id = ? AND kind = 'agent.unpushed_after_merge'`, isHold.ID); n != 0 {
-			t.Fatalf("expected failed delivery to roll back event, got %d", n)
-		}
 		var unpushed int64 = 2
 		endReq := RunnerEndInput{
 			Attempt: 1, Outcome: "failed", Detail: "pull request for this branch was already merged",
 			UnpushedCommits: &unpushed, UnpushedAfterMerge: true,
 			UnpushedFiles: []string{"a.go", "b.go"}, UnpushedFilesMore: 3,
 		}
+		e.beforeUnpushedDeliver = func(*store.Q) error { return errors.New("delivery boom") }
+		firstEndErr := e.RunnerEnd(ctx, ra, corrJobID, endReq)
+		e.beforeUnpushedDeliver = nil
+		var appErr *Error
+		if firstEndErr == nil || errors.As(firstEndErr, &appErr) {
+			t.Fatalf("expected non-client server error when delivery fails in RunnerEnd, got %v", firstEndErr)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM events WHERE issue_id = ? AND kind = 'agent.unpushed_after_merge'`, isHold.ID); n != 0 {
+			t.Fatalf("expected failed delivery to roll back event, got %d", n)
+		}
+		var savedFiles string
+		e.ok(e.DB.Q().Get(ctx, &savedFiles, `SELECT unpushed_files FROM agent_jobs WHERE id = ?`, corrJobID))
+		if savedFiles != `["a.go","b.go"]` {
+			t.Fatalf("expected unpushed_files preserved across failed delivery, got %q", savedFiles)
+		}
+		// Repeat call succeeds in delivering once (and still returns stopped for the canceled job).
 		e.refused(e.RunnerEnd(ctx, ra, corrJobID, endReq), codeStopped)
 		// Duplicate report after restart sends nothing more.
 		e.refused(e.RunnerEnd(ctx, ra, corrJobID, endReq), codeStopped)
+		e.ok(e.DB.Q().Get(ctx, &savedFiles, `SELECT unpushed_files FROM agent_jobs WHERE id = ?`, corrJobID))
+		if savedFiles != `[]` {
+			t.Fatalf("expected unpushed_files cleared after delivery, got %q", savedFiles)
+		}
 		if n := e.count(`SELECT COUNT(*) FROM events WHERE issue_id = ? AND kind = 'agent.unpushed_after_merge'`, isHold.ID); n != 1 {
 			t.Fatalf("expected 1 agent.unpushed_after_merge event, got %d", n)
 		}
@@ -636,6 +647,186 @@ func TestPostMergeUnpushedNotificationAndMergeHold(t *testing.T) {
 		}
 		e.sql(`UPDATE agent_jobs SET state = 'canceled', detail = 'Access or setup changed' WHERE id = ?`, cJob.ID)
 		e.refused(skip(e.RunnerGitToken(ctx, ra, cJob.ID, RunnerGitTokenInput{Attempt: cJob.Attempt, For: "read"})), codeStopped)
+
+		// 6. Running author job stopped via stop_agent_job reports unpushed files before merge:
+		// report is stored, delivered when merge_pull_request (or external GitHub merge) happens,
+		// cleared when a follow-up push occurs, and read token is allowed only once merged.
+		running := []RunnerRunningRef{}
+		ackAll := func(in RunnerPollOutput) {
+			for _, g := range in.Inputs {
+				var ids []string
+				for _, it := range g.Items {
+					ids = append(ids, it.ID)
+				}
+				e.ok(e.RunnerInputs(ctx, ra, g.Job, RunnerInputsAck{Delivered: ids}))
+			}
+		}
+		pollJob := func() RunnerJob {
+			p := must(e.PollRunner(ctx, ra, RunnerPollInput{
+				Instance: "inst-1", Version: "2.2.0", Platform: "linux/amd64",
+				Programs: map[string]RunnerProgram{"codex": {Version: "1.0", SignedIn: true}},
+				Free:     1, Running: running,
+			}))(t)
+			ackAll(p)
+			if len(p.Jobs) != 1 {
+				t.Fatalf("expected 1 polled job, got %d", len(p.Jobs))
+			}
+			j := p.Jobs[0]
+			running = append(running, RunnerRunningRef{Job: j.ID, Attempt: j.Attempt})
+			confirm := must(e.PollRunner(ctx, ra, RunnerPollInput{
+				Instance: "inst-1", Version: "2.2.0", Platform: "linux/amd64",
+				Free: 0, Running: running,
+			}))(t)
+			ackAll(confirm)
+			return j
+		}
+		dropRunning := func(jobID string) {
+			kept := running[:0]
+			for _, r := range running {
+				if r.Job != jobID {
+					kept = append(kept, r)
+				}
+			}
+			running = kept
+		}
+
+		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{AgentsMerge: ptr(mergeTopAgent)}))(t)
+		isStopRun := e.issue("Running job stopped before merge", IssueInput{AssigneeID: &worker.AgentID, StatusID: &reviewStatus})
+		srJob := pollJob()
+		repo.Branch(srJob.Repo.Branch, "main")
+		hSR := repo.CommitWithFiles(srJob.Repo.Branch, "worker", "SR", github.CommitFile{
+			SHA: "hsr", Filename: "sr.go", Status: "added", Additions: 1, Changes: 1, Patch: "@@ -0,0 +1 @@\n+package p",
+		})
+		srPR := must(e.RunnerPullRequest(ctx, ra, srJob.ID, RunnerPullRequestInput{
+			Attempt: srJob.Attempt, Branch: srJob.Repo.Branch, Head: hSR, Title: "Stop running", Body: "Done",
+		}))(t)
+		repo.EditPull(srPR.Number, "Stop running", "Done", false)
+		must(e.ReviewIssue(ctx, e.owner, isStopRun.ID, ReviewInput{Verdict: "ok"}))(t)
+		passAutoMergeCI(t, e, repo, hSR)
+
+		must(e.PostTalkMessage(ctx, e.owner, e.p.ID, lead.AgentID, "Merge after stop"))(t)
+		leadTalk2 := pollJob()
+		leadActor2 := actorForJob(t, e, lead.AgentID, leadTalk2.ID)
+		_, srRefused := e.MergeIssuePullRequest(ctx, leadActor2, isStopRun.ID)
+		e.refused(srRefused, "wrong_state")
+		for _, want := range []string{jobRunning, isStopRun.Key, "stop_agent_job"} {
+			if !strings.Contains(srRefused.Error(), want) {
+				t.Fatalf("expected running refusal to contain %q, got %q", want, srRefused.Error())
+			}
+		}
+		must(e.StopAgent(ctx, leadActor2, isStopRun.Key))(t)
+		dropRunning(srJob.ID)
+		// Open PR: read token is still refused for the stopped job.
+		e.refused(skip(e.RunnerGitToken(ctx, ra, srJob.ID, RunnerGitTokenInput{Attempt: srJob.Attempt, For: "read"})), codeStopped)
+		// Runner reports stopped with unpushed files before merge_pull_request runs.
+		e.refused(e.RunnerEnd(ctx, ra, srJob.ID, RunnerEndInput{
+			Attempt: srJob.Attempt, Outcome: "stopped", Detail: "Stopped",
+			UnpushedCommits: &one, UnpushedFiles: []string{"after_stop.go"}, UnpushedFilesMore: 1,
+		}), codeStopped)
+		if n := e.count(`SELECT COUNT(*) FROM events WHERE issue_id = ? AND kind = 'agent.unpushed_after_merge'`, isStopRun.ID); n != 0 {
+			t.Fatalf("expected no event before merge, got %d", n)
+		}
+		var srFiles string
+		e.ok(e.DB.Q().Get(ctx, &srFiles, `SELECT unpushed_files FROM agent_jobs WHERE id = ?`, srJob.ID))
+		if srFiles != `["after_stop.go"]` {
+			t.Fatalf("expected saved unpushed_files on stopped job, got %q", srFiles)
+		}
+		must(e.MergeIssuePullRequest(ctx, leadActor2, isStopRun.ID))(t)
+		if n := e.count(`SELECT COUNT(*) FROM events WHERE issue_id = ? AND kind = 'agent.unpushed_after_merge'`, isStopRun.ID); n != 1 {
+			t.Fatalf("expected 1 event after merge_pull_request, got %d", n)
+		}
+		e.ok(e.DB.Q().Get(ctx, &srFiles, `SELECT unpushed_files FROM agent_jobs WHERE id = ?`, srJob.ID))
+		if srFiles != `[]` {
+			t.Fatalf("expected unpushed_files cleared after merge delivery, got %q", srFiles)
+		}
+		var srBody string
+		e.ok(e.DB.Q().Get(ctx, &srBody, `SELECT inp.body FROM agent_job_inputs inp
+			JOIN agent_jobs j ON j.id = inp.job_id
+			WHERE j.agent_id = ? AND inp.kind = ? AND inp.body LIKE ? ORDER BY inp.created_at DESC LIMIT 1`,
+			lead.AgentID, jobReasonLeadStuck, "%"+isStopRun.Key+"%"))
+		for _, want := range []string{isStopRun.Key, "1 unpushed commit", "after_stop.go", "and 1 more"} {
+			if !strings.Contains(srBody, want) {
+				t.Fatalf("deferred lead message missing %q: %s", want, srBody)
+			}
+		}
+		// Once merged, read token is allowed for the stopped job while push remains refused.
+		if tok := must(e.RunnerGitToken(ctx, ra, srJob.ID, RunnerGitTokenInput{Attempt: srJob.Attempt, For: "read"}))(t); tok.Token == "" {
+			t.Fatal("expected read token for stopped job after its PR merged")
+		}
+		e.refused(skip(e.RunnerGitToken(ctx, ra, srJob.ID, RunnerGitTokenInput{Attempt: srJob.Attempt, For: "push"})), codeStopped)
+
+		// 6b. External merge on GitHub picked up by ReadGitRepos also delivers a stopped job's saved report.
+		isExtMerge := e.issue("Stopped before external merge", IssueInput{AssigneeID: &worker.AgentID, StatusID: &reviewStatus})
+		emJob := pollJob()
+		repo.Branch(emJob.Repo.Branch, "main")
+		hEM := repo.Commit(emJob.Repo.Branch, "worker", "External merge")
+		emPR := must(e.RunnerPullRequest(ctx, ra, emJob.ID, RunnerPullRequestInput{
+			Attempt: emJob.Attempt, Branch: emJob.Repo.Branch, Head: hEM, Title: "External", Body: "Done",
+		}))(t)
+		repo.EditPull(emPR.Number, "External", "Done", false)
+		must(e.StopAgent(ctx, leadActor2, isExtMerge.Key))(t)
+		dropRunning(emJob.ID)
+		e.refused(e.RunnerEnd(ctx, ra, emJob.ID, RunnerEndInput{
+			Attempt: emJob.Attempt, Outcome: "stopped", Detail: "Stopped",
+			UnpushedCommits: &one, UnpushedFiles: []string{"ext_stop.go"},
+		}), codeStopped)
+		if n := e.count(`SELECT COUNT(*) FROM events WHERE issue_id = ? AND kind = 'agent.unpushed_after_merge'`, isExtMerge.ID); n != 0 {
+			t.Fatalf("expected no event before external merge, got %d", n)
+		}
+		repo.Merge(emPR.Number, "squash")
+		e.sql(`UPDATE git_repos SET next_read_at = 0`)
+		e.ok(e.ReadGitRepos(ctx))
+		if n := e.count(`SELECT COUNT(*) FROM events WHERE issue_id = ? AND kind = 'agent.unpushed_after_merge'`, isExtMerge.ID); n != 1 {
+			t.Fatalf("expected 1 event after ReadGitRepos saw external merge, got %d", n)
+		}
+		e.ok(e.DB.Q().Get(ctx, &srFiles, `SELECT unpushed_files FROM agent_jobs WHERE id = ?`, emJob.ID))
+		if srFiles != `[]` {
+			t.Fatalf("expected unpushed_files cleared after external merge delivery, got %q", srFiles)
+		}
+
+		// 6c. Follow-up push via RunnerPullRequest clears an earlier stopped job's saved report.
+		isPushedLater := e.issue("Stopped then pushed later", IssueInput{AssigneeID: &worker.AgentID, StatusID: &reviewStatus})
+		plJob1 := pollJob()
+		repo.Branch(plJob1.Repo.Branch, "main")
+		hPL1 := repo.Commit(plJob1.Repo.Branch, "worker", "PL1")
+		plPR := must(e.RunnerPullRequest(ctx, ra, plJob1.ID, RunnerPullRequestInput{
+			Attempt: plJob1.Attempt, Branch: plJob1.Repo.Branch, Head: hPL1, Title: "PL", Body: "Done",
+		}))(t)
+		repo.EditPull(plPR.Number, "PL", "Done", false)
+		must(e.StopAgent(ctx, leadActor2, isPushedLater.Key))(t)
+		dropRunning(plJob1.ID)
+		e.refused(e.RunnerEnd(ctx, ra, plJob1.ID, RunnerEndInput{
+			Attempt: plJob1.Attempt, Outcome: "stopped", Detail: "Stopped",
+			UnpushedCommits: &one, UnpushedFiles: []string{"stale.go"},
+		}), codeStopped)
+		e.sql(`UPDATE issues SET agent_state = NULL WHERE id = ?`, isPushedLater.ID)
+		plJob2ID := storeID()
+		e.sql(`INSERT INTO agent_jobs (id, agent_id, issue_id, project_id, runner_id, program, reason, state, attempt, detail, repo_id, branch, pr_number, head_sha, created_at)
+			SELECT ?, agent_id, issue_id, project_id, runner_id, program, 'assigned', 'queued', 0, '', repo_id, branch, pr_number, head_sha, ? FROM agent_jobs WHERE id = ?`,
+			plJob2ID, fake.Now().UnixMilli(), plJob1.ID)
+		plJob2 := pollJob()
+		hPL2 := repo.Commit(plJob2.Repo.Branch, "worker", "PL2")
+		must(e.RunnerPullRequest(ctx, ra, plJob2.ID, RunnerPullRequestInput{
+			Attempt: plJob2.Attempt, Branch: plJob2.Repo.Branch, Head: hPL2, Title: "PL", Body: "Done",
+		}))(t)
+		e.ok(e.DB.Q().Get(ctx, &srFiles, `SELECT unpushed_files FROM agent_jobs WHERE id = ?`, plJob1.ID))
+		if srFiles != `[]` {
+			t.Fatalf("expected follow-up RunnerPullRequest to clear plJob1 unpushed_files, got %q", srFiles)
+		}
+		e.ok(e.RunnerEnd(ctx, ra, plJob2.ID, RunnerEndInput{Attempt: plJob2.Attempt, Outcome: "done"}))
+		dropRunning(plJob2.ID)
+		repo.Merge(plPR.Number, "squash")
+		e.sql(`UPDATE git_repos SET next_read_at = 0`)
+		e.ok(e.ReadGitRepos(ctx))
+		if n := e.count(`SELECT COUNT(*) FROM events WHERE issue_id = ? AND kind = 'agent.unpushed_after_merge'`, isPushedLater.ID); n != 0 {
+			t.Fatalf("expected 0 events after follow-up push cleared saved report, got %d", n)
+		}
+		// Ack any queued lead_stuck inputs on leadTalk2 before ending it.
+		ackPoll := must(e.PollRunner(ctx, ra, RunnerPollInput{
+			Instance: "inst-1", Version: "2.2.0", Platform: "linux/amd64", Free: 0, Running: running,
+		}))(t)
+		ackAll(ackPoll)
+		e.ok(e.RunnerEnd(ctx, ra, leadTalk2.ID, RunnerEndInput{Attempt: leadTalk2.Attempt, Outcome: "done"}))
 	})
 }
 

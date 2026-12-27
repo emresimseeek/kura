@@ -221,10 +221,11 @@ func (m *Manager) ChangedPathsFor(ctx context.Context, repoName, issueID, issueK
 
 // DiffAgainstDefaultFor returns up to MaxUnpushedFiles sorted paths (plus the count
 // omitted) where unpushed work on refs/heads/<branch> changes file content compared to
-// refs/remotes/origin/<defaultBranch>. It uses git merge-tree --write-tree (Git 2.40+
-// with --merge-base when unpushedBase is known) so squash or rebase merges, removals
-// of PR-added files or lines, and unrelated commits on the default branch are reported
-// accurately.
+// refs/remotes/origin/<defaultBranch>. It uses git merge-tree --write-tree (with
+// --merge-base on Git 2.40+) so squash or rebase merges, removals of PR-added files or
+// lines, and unrelated commits on the default branch are reported accurately. On Git
+// 2.38/2.39, where --merge-base is unavailable, it falls back to diffing defaultBranch
+// against head and keeping paths modified in unpushedBase..head.
 func (m *Manager) DiffAgainstDefaultFor(ctx context.Context, repoName, issueID, issueKey, branch, defaultBranch, baseOID, remoteOID string, formerKeys []string) ([]string, int, error) {
 	if err := ValidateJobBranchFor(branch, issueID, issueKey, defaultBranch, formerKeys); err != nil {
 		return nil, 0, err
@@ -292,6 +293,9 @@ func (m *Manager) DiffAgainstDefaultFor(ctx context.Context, repoName, issueID, 
 	mergeArgs = append(mergeArgs, "--", defOID, headOID)
 	raw, errStr, code, err := m.gitRunBytes(ctx, gitOpts{gitDir: repoPath, emptyHome: m.emptyHome}, mergeArgs...)
 	if code != 0 && code != 1 {
+		if unpushedBase != "" && isUnknownMergeBaseErr(errStr) {
+			return m.diffUnpushedAgainstDefaultFallback(ctx, repoPath, defOID, headOID, unpushedSet)
+		}
 		return nil, 0, fmt.Errorf("git merge-tree: %w: %s", err, strings.TrimSpace(errStr))
 	}
 	mergedTreeOID, conflictFiles, _ := parseMergeTreeOutput(raw)
@@ -320,6 +324,32 @@ func (m *Manager) DiffAgainstDefaultFor(ctx context.Context, repoName, issueID, 
 		}
 	}
 
+	files, more := filterAndCapUnpushedFiles(changed, unpushedSet)
+	return files, more, nil
+}
+
+func isUnknownMergeBaseErr(errStr string) bool {
+	low := strings.ToLower(errStr)
+	return strings.Contains(low, "merge-base") && (strings.Contains(low, "unknown option") || strings.Contains(low, "unrecognized"))
+}
+
+func (m *Manager) diffUnpushedAgainstDefaultFallback(ctx context.Context, repoPath, defOID, headOID string, unpushedSet map[string]bool) ([]string, int, error) {
+	diffRaw, _, _, err := m.gitRunBytes(ctx, gitOpts{gitDir: repoPath, emptyHome: m.emptyHome},
+		"diff-tree", "-r", "--no-commit-id", "--name-only", "--no-renames", "-z", defOID, headOID)
+	if err != nil {
+		return nil, 0, err
+	}
+	changed := map[string]bool{}
+	for _, tok := range bytes.Split(diffRaw, []byte{0}) {
+		if len(tok) > 0 {
+			changed[string(tok)] = true
+		}
+	}
+	files, more := filterAndCapUnpushedFiles(changed, unpushedSet)
+	return files, more, nil
+}
+
+func filterAndCapUnpushedFiles(changed, unpushedSet map[string]bool) ([]string, int) {
 	seen := map[string]bool{}
 	var out []string
 	for f := range changed {
@@ -334,13 +364,13 @@ func (m *Manager) DiffAgainstDefaultFor(ctx context.Context, repoName, issueID, 
 		out = append(out, clean)
 	}
 	if len(out) == 0 {
-		return nil, 0, nil
+		return nil, 0
 	}
 	sort.Strings(out)
 	if len(out) > MaxUnpushedFiles {
-		return out[:MaxUnpushedFiles], len(out) - MaxUnpushedFiles, nil
+		return out[:MaxUnpushedFiles], len(out) - MaxUnpushedFiles
 	}
-	return out, 0, nil
+	return out, 0
 }
 
 type attrRule struct {

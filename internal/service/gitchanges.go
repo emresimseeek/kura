@@ -69,6 +69,9 @@ func (s *Service) readChanges(ctx context.Context, v *gitVisit) (err error) {
 	if err := s.handleAgentPullTransitions(ctx, v); err != nil {
 		return err
 	}
+	if err := s.notifyDeferredUnpushedAfterMerge(ctx, v.repo.ID, "", ""); err != nil {
+		s.Log.Warn("failed to notify deferred unpushed commits after merge", "repo", v.repo.Name, "err", err)
+	}
 	if err := s.handleStackTransitions(ctx, v); err != nil {
 		return err
 	}

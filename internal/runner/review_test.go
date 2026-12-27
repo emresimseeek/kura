@@ -1882,3 +1882,105 @@ func TestCanceledJobRefreshesDefaultBeforeReportingUnpushed(t *testing.T) {
 		})
 	}
 }
+
+func TestCanceledJobSlowRefreshStillReportsUnpushed(t *testing.T) {
+	fs := newFakeServer(t, "kura_runner_cancel_slow")
+	cloneURL, bare := startLocalGitRemoteBare(t, fs.gitToken, "acme/canceled-slow")
+	const issueID, branch, jobID = "01a2b006-36ac-711d-8c5b-5f2babf1f270", "kura/5f2babf1f270", "job-cancel-slow"
+
+	var canceled atomic.Bool
+	fs.gitTokenHook = func(_ http.ResponseWriter, r *http.Request, req GitTokenRequest) bool {
+		if canceled.Load() && req.For == "read" {
+			timer := time.NewTimer(5100 * time.Millisecond)
+			defer timer.Stop()
+			select {
+			case <-timer.C:
+			case <-r.Context().Done():
+				return true
+			}
+		}
+		return false
+	}
+
+	sess := newFakeSession("s-cancel-slow")
+	wrote := make(chan struct{})
+	prog := &fakeProgram{
+		name: program.Codex,
+		onStart: func(_ context.Context, spec program.Spec) (*fakeSession, error) {
+			go func() {
+				pushRemoteFiles(t, bare, "main", "main", map[string]string{"other.go": "package p\nvar other = 1\n"}, "merge commit on main")
+				if err := os.WriteFile(filepath.Join(spec.Dir, "slow.go"), []byte("package p\nvar slow = 1\n"), 0o600); err != nil {
+					t.Errorf("write slow.go: %v", err)
+				}
+				close(wrote)
+				<-sess.stopCh
+				close(sess.events)
+			}()
+			return sess, nil
+		},
+	}
+
+	var polls atomic.Int32
+	fs.pollHook = func(w http.ResponseWriter, r *http.Request, _ PollRequest) bool {
+		switch polls.Add(1) {
+		case 1:
+			_ = json.NewEncoder(w).Encode(PollResponse{
+				Jobs: []Job{{
+					ID: jobID, Attempt: 1, Key: "k", MCPURL: fs.srv.URL + "/mcp",
+					Issue:   JobIssue{ID: issueID, Key: "KUR-291", Title: "Slow refresh"},
+					Project: JobProject{ID: "p1", Key: "KUR", Rights: RightsPullRequest},
+					Program: program.Codex,
+					Repo: &JobRepo{
+						Name: "acme/canceled-slow", CloneURL: cloneURL, DefaultBranch: "main", Branch: branch,
+					},
+				}},
+			})
+			return true
+		case 2:
+			select {
+			case <-wrote:
+			case <-r.Context().Done():
+				return true
+			}
+			canceled.Store(true)
+			_ = json.NewEncoder(w).Encode(PollResponse{
+				Stop: []StopItem{{Job: jobID, Reason: "The issue was resolved"}},
+			})
+			return true
+		default:
+			<-r.Context().Done()
+			return true
+		}
+	}
+
+	r, err := New(Options{
+		Dir: t.TempDir(), Config: Config{ServerURL: fs.srv.URL, Token: fs.token, Name: "r"},
+		Programs:       map[string]program.Program{program.Codex: prog},
+		StepFlushDelay: time.Millisecond,
+		IdlePollPause:  time.Millisecond,
+		Sleep:          func(context.Context, time.Duration) error { return nil },
+		Jitter:         func(d time.Duration) time.Duration { return d },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	steadyPolls(r)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- r.Run(ctx) }()
+
+	end := <-fs.endCh
+	fs.atEnd(cancel)()
+	<-done
+
+	if end.Outcome != OutcomeStopped {
+		t.Fatalf("expected OutcomeStopped, got %+v", end)
+	}
+	if end.UnpushedCommits == nil || *end.UnpushedCommits != 1 {
+		t.Fatalf("expected unpushed_commits=1, got %+v", end)
+	}
+	if !slices.Equal(end.UnpushedFiles, []string{"slow.go"}) || end.UnpushedFilesMore != 0 {
+		t.Fatalf("expected unpushed_files=[slow.go] more=0 after slow refresh, got %v more=%d", end.UnpushedFiles, end.UnpushedFilesMore)
+	}
+}

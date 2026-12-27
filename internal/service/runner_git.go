@@ -762,7 +762,7 @@ func (s *Service) RunnerGitToken(ctx context.Context, ra RunnerActor, jobID stri
 			return err
 		}
 		if j.State != jobRunning && !(j.State == jobQueued && j.HandedAt != nil) {
-			if in.For != "read" || j.State != jobCanceled || j.TalkID != nil || j.IssueID == nil || deref(j.RepoID) == "" || j.Branch == "" {
+			if in.For != "read" || !oneOf(j.State, jobCanceled, jobStopped) || j.TalkID != nil || j.IssueID == nil || deref(j.RepoID) == "" || j.Branch == "" {
 				return errRunnerStopped
 			}
 			ok, is, p, aErr := s.canceledJobReadAccessOK(ctx, q, ra.RunnerID, ra.UserID, j)
@@ -991,12 +991,77 @@ func formatUnpushedAfterMergeMessage(issueKey string, commits int64, files []str
 	)
 }
 
+func saveJobUnpushedReport(ctx context.Context, q *store.Q, jobID string, commits int64, files []string, more int) error {
+	return q.Exec(ctx, `UPDATE agent_jobs SET unpushed_commits = ?, unpushed_files = ?, unpushed_files_more = ? WHERE id = ?`,
+		commits, toJSON(files), more, jobID)
+}
+
+// notifyDeferredUnpushedAfterMerge delivers saved unpushed-file reports from ended
+// jobs (for example a running job stopped before merge_pull_request or an external
+// GitHub merge) once their pull request is merged.
+func (s *Service) notifyDeferredUnpushedAfterMerge(ctx context.Context, repoID, issueID, branch string) error {
+	if repoID == "" {
+		return nil
+	}
+	type deferredRow struct {
+		ID                string  `db:"id"`
+		AgentID           *string `db:"agent_id"`
+		IssueID           *string `db:"issue_id"`
+		TalkID            *string `db:"talk_id"`
+		ProjectID         string  `db:"project_id"`
+		Reason            string  `db:"reason"`
+		RepoID            *string `db:"repo_id"`
+		Branch            string  `db:"branch"`
+		UnpushedCommits   int64   `db:"unpushed_commits"`
+		UnpushedFiles     string  `db:"unpushed_files"`
+		UnpushedFilesMore int     `db:"unpushed_files_more"`
+	}
+	var rows []deferredRow
+	if err := s.DB.Q().Select(ctx, &rows, `SELECT j.id, j.agent_id, j.issue_id, j.talk_id, j.project_id, j.reason, j.repo_id, j.branch,
+		j.unpushed_commits, j.unpushed_files, j.unpushed_files_more
+		FROM agent_jobs j
+		WHERE j.repo_id = ? AND j.talk_id IS NULL AND j.issue_id IS NOT NULL AND j.reason <> ?
+			AND j.branch <> '' AND j.state IN ('stopped', 'canceled', 'failed', 'done')
+			AND j.unpushed_commits > 0 AND j.unpushed_files <> '[]'
+			AND (? = '' OR j.issue_id = ?) AND (? = '' OR j.branch = ?)
+			AND EXISTS (
+				SELECT 1 FROM agent_pulls ap
+				JOIN git_changes gc ON gc.repo_id = ap.repo_id AND gc.number = ap.pr_number
+				WHERE ap.repo_id = j.repo_id AND ap.issue_id = j.issue_id AND ap.branch = j.branch AND gc.state = 'merged'
+			)
+		ORDER BY j.id`,
+		repoID, jobReasonReview, issueID, issueID, branch, branch); err != nil {
+		return err
+	}
+	var firstErr error
+	for _, r := range rows {
+		files := fromJSON[[]string](r.UnpushedFiles)
+		if len(files) == 0 {
+			continue
+		}
+		j := AgentJob{
+			ID:        r.ID,
+			AgentID:   r.AgentID,
+			IssueID:   r.IssueID,
+			TalkID:    r.TalkID,
+			ProjectID: r.ProjectID,
+			Reason:    r.Reason,
+			RepoID:    r.RepoID,
+			Branch:    r.Branch,
+		}
+		if err := s.notifyUnpushedAfterMerge(ctx, j, r.UnpushedCommits, files, r.UnpushedFilesMore, false); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	return firstErr
+}
+
 // notifyUnpushedAfterMerge tells the agent directly above (or responsibleFor when
 // no eligible parent agent exists) once per job when commits finished after a merge
 // still change content against the default branch. Event recording and delivery run
 // in one transaction so a failed delivery never leaves a deduplicating event behind.
 func (s *Service) notifyUnpushedAfterMerge(ctx context.Context, j AgentJob, commits int64, files []string, more int, afterMerge bool) error {
-	return s.notifyUnpushedAfterMergeWith(ctx, j, commits, files, more, afterMerge, nil)
+	return s.notifyUnpushedAfterMergeWith(ctx, j, commits, files, more, afterMerge, s.beforeUnpushedDeliver)
 }
 
 func (s *Service) notifyUnpushedAfterMergeWith(ctx context.Context, j AgentJob, commits int64, files []string, more int, afterMerge bool, beforeDeliver func(q *store.Q) error) error {
@@ -1040,8 +1105,11 @@ func (s *Service) notifyUnpushedAfterMergeWith(ctx context.Context, j AgentJob, 
 			}
 			var already bool
 			if err := q.Get(ctx, &already, `SELECT EXISTS (SELECT 1 FROM events WHERE issue_id = ? AND kind = 'agent.unpushed_after_merge' AND new_value = ?)`,
-				*j.IssueID, j.ID); err != nil || already {
+				*j.IssueID, j.ID); err != nil {
 				return err
+			}
+			if already {
+				return q.Exec(ctx, `UPDATE agent_jobs SET unpushed_files = '[]', unpushed_files_more = 0 WHERE id = ? AND (unpushed_files <> '[]' OR unpushed_files_more <> 0)`, j.ID)
 			}
 			merged, closed, err := branchPRState(ctx, q, deref(j.RepoID), *j.IssueID, j.Branch)
 			if err != nil {
@@ -1062,6 +1130,9 @@ func (s *Service) notifyUnpushedAfterMergeWith(ctx context.Context, j AgentJob, 
 			summary = cutRunes(summary, 300)
 			ev, err := insertEvent(ctx, q, systemActor, issueEvent(proj, is.ID, "agent.unpushed_after_merge").changed("", &summary, &j.ID))
 			if err != nil {
+				return err
+			}
+			if err := q.Exec(ctx, `UPDATE agent_jobs SET unpushed_files = '[]', unpushed_files_more = 0 WHERE id = ? AND (unpushed_files <> '[]' OR unpushed_files_more <> 0)`, j.ID); err != nil {
 				return err
 			}
 			if err := s.collect(ctx, q, systemActor, ev); err != nil {
@@ -1486,8 +1557,15 @@ func (s *Service) RunnerPullRequest(ctx context.Context, ra RunnerActor, jobID s
 		if err := q.Lock(ctx, "agent_jobs", jobID); err != nil {
 			return err
 		}
-		if err := q.Exec(ctx, `UPDATE agent_jobs SET repo_id = ?, branch = ?, pr_number = ?, head_sha = ?, unpushed_commits = NULL WHERE id = ?`,
+		if err := q.Exec(ctx, `UPDATE agent_jobs SET repo_id = ?, branch = ?, pr_number = ?, head_sha = ?, unpushed_commits = NULL, unpushed_files = '[]', unpushed_files_more = 0 WHERE id = ?`,
 			target.RepoID, expectedBranch, pr.Number, pushedHead, jobID); err != nil {
+			return err
+		}
+		if err := q.Exec(ctx, `UPDATE agent_jobs SET unpushed_files = '[]', unpushed_files_more = 0
+			WHERE issue_id = ? AND repo_id = ? AND branch = ? AND id <> ?
+				AND state IN ('stopped', 'canceled', 'failed', 'done')
+				AND (unpushed_files <> '[]' OR unpushed_files_more <> 0)`,
+			issueID, target.RepoID, expectedBranch, jobID); err != nil {
 			return err
 		}
 		return s.askGitRepo(ctx, q, target.RepoID, false)
