@@ -304,8 +304,6 @@ func advise(a service.Actor, code, message string, k kind) string {
 		}
 	case "stale":
 		next = "Read it again, put your change into the new text and send its revision"
-	case "ambiguous":
-		return "Several workspaces have a task with this key. Give workspace too, or the ID of the task"
 	case "held":
 		next = "Leave it to them and take another one: claim_task with project"
 	case "stopped":

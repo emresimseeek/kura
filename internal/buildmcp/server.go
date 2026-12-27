@@ -37,7 +37,7 @@ type Client struct {
 	Browser     bool
 }
 
-func (c Client) waitSec(requested int) int {
+func (c Client) maxWaitSec() int {
 	limit := c.WaitSeconds
 	if limit <= 0 {
 		limit = defaultWaitSeconds
@@ -45,6 +45,11 @@ func (c Client) waitSec(requested int) int {
 	if limit > maxWaitSeconds {
 		limit = maxWaitSeconds
 	}
+	return limit
+}
+
+func (c Client) waitSec(requested int) int {
+	limit := c.maxWaitSec()
 	if requested > 0 && requested < limit {
 		return requested
 	}
@@ -88,7 +93,7 @@ func Serve(ctx context.Context, version string, sock, token string, waitSec int,
 	return srv.Run(ctx, &sdk.StdioTransport{})
 }
 
-func runResultMap(resp buildproto.JobRPCResponse) map[string]any {
+func runResultMap(resp buildproto.JobRPCResponse, requested, maxWait int) map[string]any {
 	out := map[string]any{
 		"id":            resp.BuildID,
 		"state":         resp.State,
@@ -103,8 +108,21 @@ func runResultMap(resp buildproto.JobRPCResponse) map[string]any {
 	if resp.Position > 0 {
 		out["position"] = resp.Position
 	}
-	if resp.Message != "" {
-		out["message"] = resp.Message
+	msg := resp.Message
+	if resp.StillRunning {
+		out["max_wait_seconds"] = maxWait
+		note := fmt.Sprintf("max %d s per call for this program", maxWait)
+		if requested > maxWait {
+			note = fmt.Sprintf("wait_seconds %d capped to %d s for this program", requested, maxWait)
+		}
+		if msg != "" {
+			msg += " (" + note + ")"
+		} else {
+			msg = note
+		}
+	}
+	if msg != "" {
+		out["message"] = msg
 	}
 	if len(resp.KeptFiles) > 0 {
 		out["kept_files"] = resp.KeptFiles
@@ -114,6 +132,7 @@ func runResultMap(resp buildproto.JobRPCResponse) map[string]any {
 
 // NewServer constructs the MCP server wired to c.
 func NewServer(version string, c Client) *sdk.Server {
+	maxWait := c.maxWaitSec()
 	instr := instructionsBase
 	if c.Browser {
 		instr += instructionsBrowser
@@ -123,7 +142,7 @@ func NewServer(version string, c Client) *sdk.Server {
 	})
 	sdk.AddTool(srv, &sdk.Tool{
 		Name:        "run_build",
-		Description: "Run a build or test command in the project's isolated build copy on the runner. Returns exit code, duration, and the last lines of output; if still_running=true, do NOT start the build again—call build_wait with the returned id or build_output.",
+		Description: fmt.Sprintf("Run a build or test command in the project's isolated build copy on the runner. Waits up to %d s for it to finish (max for this program), then returns exit code, duration, and the last lines of output; if still_running=true, do NOT start the build again—call build_wait with the returned id or build_output.", maxWait),
 		Annotations: &sdk.ToolAnnotations{ReadOnlyHint: false, OpenWorldHint: new(false)},
 	}, func(ctx context.Context, _ *sdk.CallToolRequest, in struct {
 		Command        string `json:"command" jsonschema:"Shell command to run in the build copy"`
@@ -141,16 +160,31 @@ func NewServer(version string, c Client) *sdk.Server {
 		if err != nil {
 			return nil, nil, err
 		}
-		return nil, runResultMap(resp), nil
+		return nil, runResultMap(resp, 0, maxWait), nil
 	})
 
 	sdk.AddTool(srv, &sdk.Tool{
 		Name:        "build_wait",
-		Description: "Wait for a build already started by run_build in this job to finish, or read its current state if it is still running.",
+		Description: fmt.Sprintf("Wait for a build already started by run_build in this job to finish, or read its current state if it is still running (waits up to %d s per call for this program).", maxWait),
 		Annotations: &sdk.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: new(false)},
+		InputSchema: map[string]any{
+			"type":                 "object",
+			"additionalProperties": false,
+			"required":             []string{"id"},
+			"properties": map[string]any{
+				"id": map[string]any{
+					"type":        "string",
+					"description": "Build ID returned by run_build",
+				},
+				"wait_seconds": map[string]any{
+					"type":        "integer",
+					"description": fmt.Sprintf("Optional wait window in seconds (default and max %d for this program)", maxWait),
+				},
+			},
+		},
 	}, func(ctx context.Context, _ *sdk.CallToolRequest, in struct {
-		ID          string `json:"id" jsonschema:"Build ID returned by run_build"`
-		WaitSeconds int    `json:"wait_seconds,omitempty" jsonschema:"Optional wait window in seconds (capped by this program's tool timeout)"`
+		ID          string `json:"id"`
+		WaitSeconds int    `json:"wait_seconds,omitempty"`
 	}) (*sdk.CallToolResult, any, error) {
 		waitSec := c.waitSec(in.WaitSeconds)
 		callCtx, cancel := context.WithTimeout(ctx, time.Duration(waitSec+30)*time.Second)
@@ -163,7 +197,7 @@ func NewServer(version string, c Client) *sdk.Server {
 		if err != nil {
 			return nil, nil, err
 		}
-		return nil, runResultMap(resp), nil
+		return nil, runResultMap(resp, in.WaitSeconds, maxWait), nil
 	})
 
 	sdk.AddTool(srv, &sdk.Tool{
@@ -174,12 +208,19 @@ func NewServer(version string, c Client) *sdk.Server {
 		ID    string `json:"id" jsonschema:"Build or app ID returned by run_build or start_app"`
 		From  int    `json:"from,omitempty" jsonschema:"First line to return (1-indexed, default 1)"`
 		Lines int    `json:"lines,omitempty" jsonschema:"Number of lines to return (default 200, max 500)"`
+		Limit int    `json:"limit,omitempty" jsonschema:"Alias for lines"`
 	}) (*sdk.CallToolResult, any, error) {
+		lines := in.Lines
+		if lines == 0 {
+			lines = in.Limit
+		} else if in.Limit != 0 {
+			return nil, nil, errors.New("give lines or limit, not both")
+		}
 		resp, err := c.call(ctx, buildproto.JobRPCRequest{
 			Method:  "build_output",
 			BuildID: in.ID,
 			From:    in.From,
-			Lines:   in.Lines,
+			Lines:   lines,
 		})
 		if err != nil {
 			return nil, nil, err
@@ -321,7 +362,7 @@ func registerBrowserTools(srv *sdk.Server, c Client) {
 		Description: "Run one or more interaction steps (click, type, key, scroll, select, wait) on the open page.",
 		Annotations: &sdk.ToolAnnotations{ReadOnlyHint: false, OpenWorldHint: new(false)},
 	}, func(ctx context.Context, _ *sdk.CallToolRequest, in struct {
-		Steps []buildproto.BrowserStep `json:"steps" jsonschema:"Ordered interaction steps (max 20); action is click, type, key, scroll, select, or wait"`
+		Steps []buildproto.BrowserStep `json:"steps" jsonschema:"Ordered interaction steps (max 20); action is click, type, key, scroll, select, or wait (wait needs selector or text)"`
 	}) (*sdk.CallToolResult, any, error) {
 		callCtx, cancel := context.WithTimeout(ctx, 90*time.Second)
 		defer cancel()
