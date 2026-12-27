@@ -15,6 +15,7 @@ number rises with every release, also for new features, and after 9 the middle o
 
 ### Fixed
 
+- File uploads and downloads over one-use links (`POST /uploads/{token}` and `GET /downloads/{token}`, usually run with `curl`) no longer overwrite a connection's `last_used_client` (or set it on an unused connection), while still updating `last_used_at` and appearing with `curl` in the key's call list. Connections without a wake hook keep showing their real program as `no_hook` in the members list and in question delivery notices right after a transfer; scripts calling the REST API directly with `curl` keep `curl`.
 - An agent's pull request whose branch was cleanly updated from the base branch outside Kura (for example with GitHub's "Update branch" button) now continues CI checks and review while keeping existing approval rules and without allowing automatic merge of unpushed commits. Other outside commits are recorded once on the issue history with the short commit SHA and next step instead of leaving the issue silent.
 
 ## [2.5.1] - 2026-12-27

@@ -50,6 +50,7 @@ func TestUploadEndpoint(t *testing.T) {
 		// Cookies and origins of browsers mean nothing here.
 		out := postUpload(w, token, content, map[string]string{
 			"Cookie": sessionCookie + "=" + w.tokens["Vera"], "Origin": "http://evil.test", "Sec-Fetch-Site": "cross-site",
+			"User-Agent": "curl/8.7.1",
 		})
 		if out.Code != 200 || out.Header().Get("Content-Type") != "application/json" {
 			t.Fatalf("an upload answers %d %s, content type %q", out.Code, out.Body, out.Header().Get("Content-Type"))
@@ -80,8 +81,13 @@ func TestUploadEndpoint(t *testing.T) {
 		must(0, w.s.FlushCalls(w.t.Context()))(w.t)
 		calls := must(w.s.APIKeyCalls(w.t.Context(), w.owner, key.KeyID, service.APIKeyCallQuery{}))(w.t)
 		if len(calls) != 1 || calls[0].Action != "POST /uploads/{token}" || !calls[0].Writes || calls[0].Status != "ok" ||
-			calls[0].IssueID == nil || *calls[0].IssueID != w.ids["issues"] || strings.Contains(calls[0].Action, token) {
+			calls[0].Client != "curl 8.7.1" || calls[0].IssueID == nil || *calls[0].IssueID != w.ids["issues"] || strings.Contains(calls[0].Action, token) {
 			t.Errorf("recorded calls = %+v", calls)
+		}
+		var storedClient string
+		must(0, w.s.DB.Q().Get(w.t.Context(), &storedClient, `SELECT last_used_client FROM api_keys WHERE id = ?`, key.KeyID))(w.t)
+		if storedClient != "" {
+			t.Errorf("upload set last_used_client = %q, want empty", storedClient)
 		}
 	})
 }
