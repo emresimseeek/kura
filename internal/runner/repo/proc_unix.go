@@ -3,6 +3,8 @@
 package repo
 
 import (
+	"errors"
+	"os"
 	"os/exec"
 	"syscall"
 	"time"
@@ -34,3 +36,7 @@ func configureProc(cmd *exec.Cmd) {
 }
 
 func isSharingError(_ error) bool { return false }
+
+func isMissingPathError(err error) bool {
+	return errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOTDIR)
+}

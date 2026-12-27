@@ -203,8 +203,17 @@ func (j *runningJob) takePendingSync() (targetBranch string, items []InputItem, 
 // offers the merge inside the worktree at a safe point between two turns.
 // Returns didContinue=true when a conflict turn was sent to the active session.
 func (j *runningJob) syncTargetBetweenTurns(session program.Session, isFinal bool) (bool, error) {
+	if j.job.Repo == nil {
+		return false, nil
+	}
+	wtKey := j.worktreeKey()
+	if _, open := j.runner.worktreeConflicts(wtKey); len(open) > 0 {
+		// Existing unresolved conflicts wait for the agent to finish them first;
+		// keep the pending sync so it runs once the conflict is committed.
+		return false, nil
+	}
 	targetBranch, items, needed := j.takePendingSync()
-	if !needed || j.job.Repo == nil {
+	if !needed {
 		return false, nil
 	}
 	ackAll := func() {
@@ -212,12 +221,6 @@ func (j *runningJob) syncTargetBetweenTurns(session program.Session, isFinal boo
 			j.markInputSent(it.ID)
 			j.markInputDelivered(it.ID)
 		}
-	}
-	wtKey := j.worktreeKey()
-	if _, open := j.runner.worktreeConflicts(wtKey); len(open) > 0 {
-		// Existing unresolved conflicts already wait for the agent to finish them first.
-		ackAll()
-		return false, nil
 	}
 
 	readTok, err := j.getGitTokenWithRetry("read")

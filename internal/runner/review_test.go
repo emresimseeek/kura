@@ -992,7 +992,7 @@ func TestConflictPromptFormat(t *testing.T) {
 		Issue: JobIssue{ID: "i1", Key: "KUR-1"},
 		Repo:  &JobRepo{Name: "acme/r", Branch: "kura/kur-1", DefaultBranch: "main"},
 	}
-	r.setWorktreeConflicts("KUR-1-i1", job, strings.Repeat("b", 40), "kura/kur-1", []string{"a.go"})
+	r.setWorktreeConflicts("KUR-1-i1", job, strings.Repeat("b", 40), "kura/kur-1", []string{"a.go"}, nil, nil)
 	if got := r.worktreeConflictBranch("KUR-1-i1"); got != "kura/kur-1" {
 		t.Fatalf("expected stored conflict branch kura/kur-1, got %q", got)
 	}
@@ -1674,6 +1674,1511 @@ func TestSyncLoopDoesNotResetFlushDelay(t *testing.T) {
 	if len(batch.Steps) == 0 || len(batch.Steps) >= maxBatchSteps {
 		t.Fatalf("expected partial batch flushed on first-step delay, got %d steps", len(batch.Steps))
 	}
+}
+
+func TestUnmarkedConflictAsksOnceAndReportsKeptFiles(t *testing.T) {
+	// Verify mixed prompt wording directly as well.
+	mixed := conflictTurnPromptFor("KUR-35", "main", "main", []string{"a.txt", "bin.dat"}, []string{"a.txt"}, []string{"bin.dat"})
+	for _, want := range []string{"the default branch (main)", "Files with conflict markers to resolve: a.txt", "Conflict files without markers that are unchanged since preparation: bin.dat", "keep it as it is, change it, or delete it"} {
+		if !strings.Contains(mixed, want) {
+			t.Fatalf("expected %q in mixed conflict prompt, got %q", want, mixed)
+		}
+	}
+
+	fs := newFakeServer(t, "kura_runner_unmarked")
+	cloneURL, bare := startLocalGitRemoteBare(t, fs.gitToken, "acme/unmarked")
+
+	// Seed delmod.txt and binary bin.dat on main.
+	seed := t.TempDir()
+	mustGit(t, "", "clone", bare, seed)
+	mustGit(t, seed, "config", "user.name", "Seed")
+	mustGit(t, seed, "config", "user.email", "seed@example.test")
+	if err := os.WriteFile(filepath.Join(seed, "delmod.txt"), []byte("base\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(seed, "bin.dat"), []byte{0x00, 0x01, 0x02, 'b'}, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mustGit(t, seed, "add", "delmod.txt", "bin.dat")
+	mustGit(t, seed, "commit", "-m", "seed unmarked")
+	mustGit(t, seed, "push", bare, "HEAD:refs/heads/main")
+
+	// Create job branch kura/kur-35 modifying both files.
+	branchWT := t.TempDir()
+	mustGit(t, "", "clone", "--branch", "main", bare, branchWT)
+	mustGit(t, branchWT, "config", "user.name", "Branch")
+	mustGit(t, branchWT, "config", "user.email", "branch@example.test")
+	mustGit(t, branchWT, "checkout", "-b", "kura/kur-35")
+	if err := os.WriteFile(filepath.Join(branchWT, "delmod.txt"), []byte("branch edit\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(branchWT, "bin.dat"), []byte{0x00, 0x01, 0x02, 'o'}, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mustGit(t, branchWT, "add", "delmod.txt", "bin.dat")
+	mustGit(t, branchWT, "commit", "-m", "branch edits")
+	mustGit(t, branchWT, "push", bare, "HEAD:refs/heads/kura/kur-35")
+
+	// Advance main: delete delmod.txt and modify bin.dat.
+	mustGit(t, seed, "rm", "delmod.txt")
+	if err := os.WriteFile(filepath.Join(seed, "bin.dat"), []byte{0x00, 0x01, 0x02, 't'}, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mustGit(t, seed, "add", "-A")
+	mustGit(t, seed, "commit", "-m", "main delete and binary")
+	mustGit(t, seed, "push", bare, "HEAD:refs/heads/main")
+
+	gotPrompt := make(chan string, 1)
+	gotFollowUp := make(chan string, 1)
+	extraPrompt := make(chan string, 1)
+	prog := &wrapSessionProgram{
+		name: program.Codex,
+		start: func(_ context.Context, spec program.Spec) (*captureSendSession, error) {
+			gotPrompt <- spec.Prompt
+			cs := &captureSendSession{
+				fakeSession: newFakeSession("s-unm"),
+				sentCh:      make(chan string, 4),
+			}
+			go func() {
+				// Turn 1 leaves both unmarked conflict files untouched.
+				cs.events <- program.Event{Kind: program.Turn, At: time.UnixMilli(1)}
+				select {
+				case msg := <-cs.sentCh:
+					gotFollowUp <- msg
+					// Turn 2 deletes delmod.txt and deliberately keeps bin.dat as prepared.
+					_ = os.Remove(filepath.Join(spec.Dir, "delmod.txt"))
+					cs.events <- program.Event{Kind: program.Turn, At: time.UnixMilli(2)}
+				case <-cs.finishCh:
+				case <-cs.stopCh:
+				}
+				select {
+				case msg := <-cs.sentCh:
+					extraPrompt <- msg
+				case <-cs.finishCh:
+				case <-cs.stopCh:
+				}
+				cs.res = program.Result{Outcome: program.Done}
+				close(cs.events)
+			}()
+			return cs, nil
+		},
+	}
+
+	var polls atomic.Int32
+	fs.pollHook = func(w http.ResponseWriter, r *http.Request, _ PollRequest) bool {
+		if polls.Add(1) == 1 {
+			_ = json.NewEncoder(w).Encode(PollResponse{
+				Jobs: []Job{{
+					ID: "job-unm", Attempt: 1, Key: "k", MCPURL: fs.srv.URL + "/mcp",
+					Issue:   JobIssue{ID: "i1", Key: "KUR-35", Title: "Unmarked conflict"},
+					Project: JobProject{Key: "KUR", Rights: RightsPullRequest},
+					Program: program.Codex,
+					Prompt:  "original prompt",
+					Minutes: 5,
+					Repo: &JobRepo{
+						Name: "acme/unmarked", CloneURL: cloneURL, DefaultBranch: "main", Branch: "kura/kur-35", MergeDefault: true,
+					},
+				}},
+			})
+			return true
+		}
+		<-r.Context().Done()
+		return true
+	}
+
+	r, err := New(Options{
+		Dir: t.TempDir(), Config: Config{ServerURL: fs.srv.URL, Token: "kura_runner_unmarked", Name: "r"},
+		Programs:       map[string]program.Program{program.Codex: prog},
+		StepFlushDelay: time.Millisecond,
+		IdlePollPause:  time.Millisecond,
+		Sleep:          func(context.Context, time.Duration) error { return nil },
+		Jitter:         func(d time.Duration) time.Duration { return d },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	steadyPolls(r)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel = fs.atEnd(cancel)
+	done := make(chan error, 1)
+	go func() { done <- r.Run(ctx) }()
+
+	initial := <-gotPrompt
+	for _, want := range []string{"bin.dat", "delmod.txt", "without markers"} {
+		if !strings.Contains(initial, want) {
+			t.Fatalf("expected %q in initial conflict prompt, got %q", want, initial)
+		}
+	}
+	followUp := <-gotFollowUp
+	for _, want := range []string{"bin.dat", "delmod.txt", "no conflict markers", "unchanged since preparation", "keep it as it is, change it, or delete it"} {
+		if !strings.Contains(followUp, want) {
+			t.Fatalf("expected %q in follow-up prompt, got %q", want, followUp)
+		}
+	}
+	end := <-fs.endCh
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case msg := <-extraPrompt:
+		t.Fatalf("expected only one follow-up question, got extra prompt: %q", msg)
+	default:
+	}
+	if end.Outcome != OutcomeDone {
+		t.Fatalf("expected job done after keeping bin.dat and deleting delmod.txt, got %+v", end)
+	}
+	if end.Detail != "Kept unchanged conflict files: bin.dat" {
+		t.Fatalf("end.Detail = %q, want %q", end.Detail, "Kept unchanged conflict files: bin.dat")
+	}
+
+	var sawAsked, sawKept bool
+	fs.mu.Lock()
+	for _, batch := range fs.steps {
+		for _, st := range batch.Steps {
+			if st.Title == "Conflict decision requested" && strings.Contains(st.Body, "bin.dat") && strings.Contains(st.Body, "delmod.txt") {
+				sawAsked = true
+			}
+			if st.Title == "Kept unchanged conflict files" && st.Body == "bin.dat" {
+				sawKept = true
+			}
+		}
+	}
+	fs.mu.Unlock()
+	if !sawAsked || !sawKept {
+		t.Fatalf("expected decision and kept steps, sawAsked=%v sawKept=%v", sawAsked, sawKept)
+	}
+
+	parentsOut, err := exec.Command("git", "-C", bare, "show", "-s", "--format=%P", "refs/heads/kura/kur-35").Output()
+	if err != nil {
+		t.Fatalf("git show parents: %v", err)
+	}
+	parents := strings.Fields(strings.TrimSpace(string(parentsOut)))
+	if len(parents) != 2 {
+		t.Fatalf("expected 2-parent merge commit pushed, got %v", parents)
+	}
+	bodyOut, err := exec.Command("git", "-C", bare, "show", "-s", "--format=%B", "refs/heads/kura/kur-35").Output()
+	if err != nil {
+		t.Fatalf("git show body: %v", err)
+	}
+	body := strings.TrimSpace(string(bodyOut))
+	if !strings.Contains(body, "Kept unchanged conflict files: bin.dat") || strings.Contains(body, "delmod.txt") {
+		t.Fatalf("unexpected pushed merge commit body: %q", body)
+	}
+}
+
+func seedBinaryConflictRepo(t *testing.T, bare, branch string, files map[string]byte) (branchOID, mainOID string) {
+	t.Helper()
+	seed := t.TempDir()
+	mustGit(t, "", "clone", bare, seed)
+	mustGit(t, seed, "config", "user.name", "Seed")
+	mustGit(t, seed, "config", "user.email", "seed@example.test")
+	for rel, b := range files {
+		if err := os.WriteFile(filepath.Join(seed, rel), []byte{0x00, 0x01, b}, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mustGit(t, seed, "add", "-A")
+	mustGit(t, seed, "commit", "-m", "seed binary")
+	mustGit(t, seed, "push", bare, "HEAD:refs/heads/main")
+
+	wt := t.TempDir()
+	mustGit(t, "", "clone", "--branch", "main", bare, wt)
+	mustGit(t, wt, "config", "user.name", "Branch")
+	mustGit(t, wt, "config", "user.email", "branch@example.test")
+	mustGit(t, wt, "checkout", "-b", branch)
+	for rel := range files {
+		if err := os.WriteFile(filepath.Join(wt, rel), []byte{0x00, 0x02, 'o'}, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mustGit(t, wt, "add", "-A")
+	mustGit(t, wt, "commit", "-m", "branch binary")
+	mustGit(t, wt, "push", bare, "HEAD:refs/heads/"+branch)
+	out, err := exec.Command("git", "-C", bare, "rev-parse", "refs/heads/"+branch).Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	branchOID = strings.TrimSpace(string(out))
+
+	for rel := range files {
+		if err := os.WriteFile(filepath.Join(seed, rel), []byte{0x00, 0x03, 't'}, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mustGit(t, seed, "add", "-A")
+	mustGit(t, seed, "commit", "-m", "main binary")
+	mustGit(t, seed, "push", bare, "HEAD:refs/heads/main")
+	out, err = exec.Command("git", "-C", bare, "rev-parse", "refs/heads/main").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	mainOID = strings.TrimSpace(string(out))
+	return branchOID, mainOID
+}
+
+type queueFirstSession struct {
+	*fakeSession
+	sentCh     chan string
+	queueFirst atomic.Bool
+}
+
+func (s *queueFirstSession) Send(ctx context.Context, text string) (bool, error) {
+	if s.queueFirst.CompareAndSwap(true, false) {
+		return false, nil
+	}
+	now, err := s.fakeSession.Send(ctx, text)
+	if err == nil {
+		select {
+		case s.sentCh <- text:
+		default:
+		}
+	}
+	return now, err
+}
+
+type queueFirstProgram struct {
+	name  string
+	start func(context.Context, program.Spec) (*queueFirstSession, error)
+}
+
+func (p *queueFirstProgram) Name() string { return p.name }
+func (p *queueFirstProgram) Check(context.Context) (program.Status, error) {
+	return program.Status{}, nil
+}
+func (p *queueFirstProgram) Start(ctx context.Context, spec program.Spec) (program.Session, error) {
+	return p.start(ctx, spec)
+}
+
+func TestUnmarkedConflictNonFinalTurn(t *testing.T) {
+	waitStep := func(t *testing.T, stepCh <-chan StepsRequest, doneCh <-chan struct{}, match func(Step) bool) {
+		t.Helper()
+		for {
+			select {
+			case batch := <-stepCh:
+				for _, st := range batch.Steps {
+					if match(st) {
+						return
+					}
+				}
+			case <-doneCh:
+				t.Fatal("session finished before expected step")
+			}
+		}
+	}
+
+	t.Run("ev.More", func(t *testing.T) {
+		fs := newFakeServer(t, "kura_runner_unm_more")
+		cloneURL, bare := startLocalGitRemoteBare(t, fs.gitToken, "acme/unmmore")
+		seedBinaryConflictRepo(t, bare, "kura/kur-36", map[string]byte{"bin.dat": 'b'})
+
+		gotFollowUp := make(chan string, 1)
+		askedEarly := make(chan string, 1)
+		prog := &wrapSessionProgram{
+			name: program.Codex,
+			start: func(_ context.Context, _ program.Spec) (*captureSendSession, error) {
+				cs := &captureSendSession{fakeSession: newFakeSession("s-more"), sentCh: make(chan string, 4)}
+				go func() {
+					cs.events <- program.Event{Kind: program.Turn, More: true, At: time.UnixMilli(1)}
+					cs.events <- program.Event{Kind: program.Notice, Title: "turn1-done", At: time.UnixMilli(2)}
+					waitStep(t, fs.stepCh, cs.finishCh, func(st Step) bool { return st.Title == "turn1-done" })
+					select {
+					case msg := <-cs.sentCh:
+						askedEarly <- msg
+					default:
+					}
+					cs.events <- program.Event{Kind: program.Turn, More: false, At: time.UnixMilli(3)}
+					select {
+					case msg := <-cs.sentCh:
+						gotFollowUp <- msg
+						cs.events <- program.Event{Kind: program.Turn, At: time.UnixMilli(4)}
+					case <-cs.finishCh:
+					case <-cs.stopCh:
+					}
+					<-cs.finishCh
+					cs.res = program.Result{Outcome: program.Done}
+					close(cs.events)
+				}()
+				return cs, nil
+			},
+		}
+
+		var sent atomic.Bool
+		fs.pollHook = func(w http.ResponseWriter, r *http.Request, _ PollRequest) bool {
+			if sent.CompareAndSwap(false, true) {
+				_ = json.NewEncoder(w).Encode(PollResponse{
+					Jobs: []Job{{
+						ID: "job-unm-more", Attempt: 1, Key: "k", MCPURL: fs.srv.URL + "/mcp",
+						Issue:   JobIssue{ID: "i1", Key: "KUR-36", Title: "Unmarked more"},
+						Project: JobProject{Key: "KUR", Rights: RightsPullRequest},
+						Program: program.Codex, Prompt: "work", Minutes: 5,
+						Repo: &JobRepo{Name: "acme/unmmore", CloneURL: cloneURL, DefaultBranch: "main", Branch: "kura/kur-36", MergeDefault: true},
+					}},
+				})
+				return true
+			}
+			<-r.Context().Done()
+			return true
+		}
+
+		r, err := New(Options{
+			Dir: t.TempDir(), Config: Config{ServerURL: fs.srv.URL, Token: "kura_runner_unm_more", Name: "r"},
+			Programs:       map[string]program.Program{program.Codex: prog},
+			StepFlushDelay: time.Millisecond,
+			IdlePollPause:  time.Millisecond,
+			Sleep:          func(context.Context, time.Duration) error { return nil },
+			Jitter:         func(d time.Duration) time.Duration { return d },
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		steadyPolls(r)
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel = fs.atEnd(cancel)
+		done := make(chan error, 1)
+		go func() { done <- r.Run(ctx) }()
+
+		followUp := <-gotFollowUp
+		end := <-fs.endCh
+		cancel()
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case msg := <-askedEarly:
+			t.Fatalf("must not ask during ev.More turn, got %q", msg)
+		default:
+		}
+		if !strings.Contains(followUp, "bin.dat") {
+			t.Fatalf("expected follow-up naming bin.dat, got %q", followUp)
+		}
+		if end.Outcome != OutcomeDone || end.Detail != "Kept unchanged conflict files: bin.dat" {
+			t.Fatalf("unexpected end: %+v", end)
+		}
+	})
+
+	t.Run("waiting inbox message", func(t *testing.T) {
+		fs := newFakeServer(t, "kura_runner_unm_inbox")
+		cloneURL, bare := startLocalGitRemoteBare(t, fs.gitToken, "acme/unminbox")
+		seedBinaryConflictRepo(t, bare, "kura/kur-36", map[string]byte{"bin.dat": 'b'})
+
+		started := make(chan struct{})
+		gotFollowUp := make(chan string, 1)
+		askedEarly := make(chan string, 1)
+		prog := &queueFirstProgram{
+			name: program.Codex,
+			start: func(_ context.Context, _ program.Spec) (*queueFirstSession, error) {
+				qs := &queueFirstSession{fakeSession: newFakeSession("s-inbox"), sentCh: make(chan string, 4)}
+				qs.queueFirst.Store(true)
+				close(started)
+				go func() {
+					waitStep(t, fs.stepCh, qs.finishCh, func(st Step) bool { return st.Kind == StepMessage && st.Title == "comment" })
+					qs.events <- program.Event{Kind: program.Turn, At: time.UnixMilli(1)}
+					qs.events <- program.Event{Kind: program.Notice, Title: "turn1-done", At: time.UnixMilli(2)}
+					waitStep(t, fs.stepCh, qs.finishCh, func(st Step) bool { return st.Title == "turn1-done" })
+					select {
+					case msg := <-qs.sentCh:
+						askedEarly <- msg
+					default:
+					}
+					qs.events <- program.Event{Kind: program.InputRead, Body: "please also check", At: time.UnixMilli(3)}
+					qs.events <- program.Event{Kind: program.Turn, At: time.UnixMilli(4)}
+					select {
+					case msg := <-qs.sentCh:
+						gotFollowUp <- msg
+						qs.events <- program.Event{Kind: program.Turn, At: time.UnixMilli(5)}
+					case <-qs.finishCh:
+					case <-qs.stopCh:
+					}
+					<-qs.finishCh
+					qs.res = program.Result{Outcome: program.Done}
+					close(qs.events)
+				}()
+				return qs, nil
+			},
+		}
+
+		var polls atomic.Int32
+		fs.pollHook = func(w http.ResponseWriter, r *http.Request, _ PollRequest) bool {
+			switch polls.Add(1) {
+			case 1:
+				_ = json.NewEncoder(w).Encode(PollResponse{
+					Jobs: []Job{{
+						ID: "job-unm-inbox", Attempt: 1, Key: "k", MCPURL: fs.srv.URL + "/mcp",
+						Issue:   JobIssue{ID: "i1", Key: "KUR-36", Title: "Unmarked inbox"},
+						Project: JobProject{Key: "KUR", Rights: RightsPullRequest},
+						Program: program.Codex, Prompt: "work", Minutes: 5,
+						Repo: &JobRepo{Name: "acme/unminbox", CloneURL: cloneURL, DefaultBranch: "main", Branch: "kura/kur-36", MergeDefault: true},
+					}},
+				})
+				return true
+			case 2:
+				select {
+				case <-started:
+				case <-r.Context().Done():
+					return true
+				}
+				_ = json.NewEncoder(w).Encode(PollResponse{
+					Inputs: []JobInputs{{
+						Job:   "job-unm-inbox",
+						Items: []InputItem{{ID: "in-1", Kind: "comment", Text: "please also check"}},
+					}},
+				})
+				return true
+			default:
+				<-r.Context().Done()
+				return true
+			}
+		}
+
+		r, err := New(Options{
+			Dir: t.TempDir(), Config: Config{ServerURL: fs.srv.URL, Token: "kura_runner_unm_inbox", Name: "r"},
+			Programs:       map[string]program.Program{program.Codex: prog},
+			StepFlushDelay: time.Millisecond,
+			IdlePollPause:  time.Millisecond,
+			Sleep:          func(context.Context, time.Duration) error { return nil },
+			Jitter:         func(d time.Duration) time.Duration { return d },
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		steadyPolls(r)
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel = fs.atEnd(cancel)
+		done := make(chan error, 1)
+		go func() { done <- r.Run(ctx) }()
+
+		followUp := <-gotFollowUp
+		end := <-fs.endCh
+		cancel()
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case msg := <-askedEarly:
+			t.Fatalf("must not ask while comment input is waiting, got %q", msg)
+		default:
+		}
+		if !strings.Contains(followUp, "bin.dat") {
+			t.Fatalf("expected follow-up naming bin.dat, got %q", followUp)
+		}
+		if end.Outcome != OutcomeDone || end.Detail != "Kept unchanged conflict files: bin.dat" {
+			t.Fatalf("unexpected end: %+v", end)
+		}
+	})
+
+	t.Run("pending target sync", func(t *testing.T) {
+		fs := newFakeServer(t, "kura_runner_unm_sync")
+		cloneURL, bare := startLocalGitRemoteBare(t, fs.gitToken, "acme/unmsync")
+		_, mainOID := seedBinaryConflictRepo(t, bare, "kura/kur-36", map[string]byte{"bin.dat": 'b'})
+
+		// Prepare a newer commit on main before the runner starts; poll 2 advances
+		// refs/heads/main to newerMainOID right before delivering default_moved.
+		nextWT := t.TempDir()
+		mustGit(t, "", "clone", "--branch", "main", bare, nextWT)
+		mustGit(t, nextWT, "config", "user.name", "Seed")
+		mustGit(t, nextWT, "config", "user.email", "seed@example.test")
+		if err := os.WriteFile(filepath.Join(nextWT, "later-main.txt"), []byte("from newer main\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		mustGit(t, nextWT, "add", "later-main.txt")
+		mustGit(t, nextWT, "commit", "-m", "newer main commit")
+		mustGit(t, nextWT, "push", bare, "HEAD:refs/heads/next-main")
+		newerOut, err := exec.Command("git", "-C", bare, "rev-parse", "refs/heads/next-main").Output()
+		if err != nil {
+			t.Fatal(err)
+		}
+		newerMainOID := strings.TrimSpace(string(newerOut))
+		if newerMainOID == mainOID {
+			t.Fatal("expected newerMainOID to differ from mainOID")
+		}
+
+		started := make(chan struct{})
+		gotFollowUp := make(chan string, 1)
+		prog := &wrapSessionProgram{
+			name: program.Codex,
+			start: func(_ context.Context, _ program.Spec) (*captureSendSession, error) {
+				cs := &captureSendSession{fakeSession: newFakeSession("s-sync"), sentCh: make(chan string, 4)}
+				close(started)
+				go func() {
+					waitStep(t, fs.stepCh, cs.finishCh, func(st Step) bool { return st.Kind == StepMessage && st.Title == "default_moved" })
+					cs.events <- program.Event{Kind: program.Turn, At: time.UnixMilli(1)}
+					select {
+					case msg := <-cs.sentCh:
+						gotFollowUp <- msg
+						cs.events <- program.Event{Kind: program.Turn, At: time.UnixMilli(2)}
+					case <-cs.finishCh:
+					case <-cs.stopCh:
+					}
+					<-cs.finishCh
+					cs.res = program.Result{Outcome: program.Done}
+					close(cs.events)
+				}()
+				return cs, nil
+			},
+		}
+
+		var polls atomic.Int32
+		fs.pollHook = func(w http.ResponseWriter, r *http.Request, _ PollRequest) bool {
+			switch polls.Add(1) {
+			case 1:
+				_ = json.NewEncoder(w).Encode(PollResponse{
+					Jobs: []Job{{
+						ID: "job-unm-sync", Attempt: 1, Key: "k", MCPURL: fs.srv.URL + "/mcp",
+						Issue:   JobIssue{ID: "i1", Key: "KUR-36", Title: "Unmarked sync"},
+						Project: JobProject{Key: "KUR", Rights: RightsPullRequest},
+						Program: program.Codex, Prompt: "work", Minutes: 5,
+						Repo: &JobRepo{Name: "acme/unmsync", CloneURL: cloneURL, DefaultBranch: "main", Branch: "kura/kur-36", MergeDefault: true},
+					}},
+				})
+				return true
+			case 2:
+				select {
+				case <-started:
+				case <-r.Context().Done():
+					return true
+				}
+				if out, uErr := exec.Command("git", "-C", bare, "update-ref", "refs/heads/main", newerMainOID).CombinedOutput(); uErr != nil {
+					http.Error(w, fmt.Sprintf("update-ref: %v: %s", uErr, out), 500)
+					return true
+				}
+				_ = json.NewEncoder(w).Encode(PollResponse{
+					Inputs: []JobInputs{{
+						Job:   "job-unm-sync",
+						Items: []InputItem{{ID: "in-def", Kind: "default_moved", Text: "default moved"}},
+					}},
+				})
+				return true
+			default:
+				<-r.Context().Done()
+				return true
+			}
+		}
+
+		r, err := New(Options{
+			Dir: t.TempDir(), Config: Config{ServerURL: fs.srv.URL, Token: "kura_runner_unm_sync", Name: "r"},
+			Programs:       map[string]program.Program{program.Codex: prog},
+			StepFlushDelay: time.Millisecond,
+			IdlePollPause:  time.Millisecond,
+			Sleep:          func(context.Context, time.Duration) error { return nil },
+			Jitter:         func(d time.Duration) time.Duration { return d },
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		steadyPolls(r)
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel = fs.atEnd(cancel)
+		done := make(chan error, 1)
+		go func() { done <- r.Run(ctx) }()
+
+		followUp := <-gotFollowUp
+		end := <-fs.endCh
+		cancel()
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(followUp, "bin.dat") {
+			t.Fatalf("expected follow-up naming bin.dat after pending sync, got %q", followUp)
+		}
+		if end.Outcome != OutcomeDone || end.Detail != "Kept unchanged conflict files: bin.dat" {
+			t.Fatalf("unexpected end: %+v", end)
+		}
+		if out, mErr := exec.Command("git", "-C", bare, "merge-base", "--is-ancestor", newerMainOID, "refs/heads/kura/kur-36").CombinedOutput(); mErr != nil {
+			t.Fatalf("expected final branch to contain newer main %s: %v: %s", newerMainOID, mErr, out)
+		}
+		laterOut, err := exec.Command("git", "-C", bare, "show", "refs/heads/kura/kur-36:later-main.txt").Output()
+		if err != nil {
+			t.Fatalf("expected later-main.txt on final branch: %v", err)
+		}
+		if string(laterOut) != "from newer main\n" {
+			t.Fatalf("later-main.txt = %q, want %q", string(laterOut), "from newer main\n")
+		}
+	})
+
+	runSyncLeakCase := func(t *testing.T, name, token, repoName, issueKey, branch string, repair bool) {
+		t.Helper()
+		fs := newFakeServer(t, token)
+		cloneURL, bare := startLocalGitRemoteBare(t, fs.gitToken, repoName)
+		branchOID, mainOID := seedBinaryConflictRepo(t, bare, branch, map[string]byte{"bin.dat": 'b'})
+
+		// Prepare a newer commit on main before the runner starts; poll 2 advances
+		// refs/heads/main to newerMainOID right before delivering default_moved.
+		nextWT := t.TempDir()
+		mustGit(t, "", "clone", "--branch", "main", bare, nextWT)
+		mustGit(t, nextWT, "config", "user.name", "Seed")
+		mustGit(t, nextWT, "config", "user.email", "seed@example.test")
+		if err := os.WriteFile(filepath.Join(nextWT, "later-main.txt"), []byte("from newer main\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		mustGit(t, nextWT, "add", "later-main.txt")
+		mustGit(t, nextWT, "commit", "-m", "newer main commit")
+		mustGit(t, nextWT, "push", bare, "HEAD:refs/heads/next-main")
+		newerOut, err := exec.Command("git", "-C", bare, "rev-parse", "refs/heads/next-main").Output()
+		if err != nil {
+			t.Fatal(err)
+		}
+		newerMainOID := strings.TrimSpace(string(newerOut))
+		if newerMainOID == mainOID {
+			t.Fatal("expected newerMainOID to differ from mainOID")
+		}
+
+		type snapshot struct {
+			msg    string
+			local  string
+			remote string
+			parent string
+			files  []string
+			state  map[string]string
+		}
+		started := make(chan struct{})
+		snapCh := make(chan snapshot, 1)
+		wtKey := issueKey + "-i1"
+		var r *Runner
+		prog := &wrapSessionProgram{
+			name: program.Codex,
+			start: func(_ context.Context, spec program.Spec) (*captureSendSession, error) {
+				cs := &captureSendSession{fakeSession: newFakeSession("s-sync-leak"), sentCh: make(chan string, 4)}
+				close(started)
+				go func() {
+					defer close(cs.events)
+					waitStep(t, fs.stepCh, cs.finishCh, func(st Step) bool { return st.Kind == StepMessage && st.Title == "default_moved" })
+					// Resolve the conflict, but leave a sensitive file (.env) in the tree.
+					_ = os.WriteFile(filepath.Join(spec.Dir, "bin.dat"), []byte{0x00, 0x09, 'r'}, 0o600)
+					_ = os.WriteFile(filepath.Join(spec.Dir, ".env"), []byte("APP_MODE=test\n"), 0o600)
+					cs.events <- program.Event{Kind: program.Turn, At: time.UnixMilli(1)}
+					select {
+					case msg := <-cs.sentCh:
+						localOID, _ := r.repo.BranchHeadFor(context.Background(), repoName, "i1", issueKey, branch, "main", nil)
+						remoteOut, _ := exec.Command("git", "-C", bare, "rev-parse", "refs/heads/"+branch).Output()
+						parent, files := r.worktreeConflicts(wtKey)
+						snapCh <- snapshot{
+							msg:    msg,
+							local:  localOID,
+							remote: strings.TrimSpace(string(remoteOut)),
+							parent: parent,
+							files:  files,
+							state:  r.worktreeConflictState(wtKey),
+						}
+						if repair {
+							_ = os.Remove(filepath.Join(spec.Dir, ".env"))
+						}
+						cs.events <- program.Event{Kind: program.Turn, At: time.UnixMilli(2)}
+					case <-cs.finishCh:
+					case <-cs.stopCh:
+					}
+					<-cs.finishCh
+					cs.res = program.Result{Outcome: program.Done}
+				}()
+				return cs, nil
+			},
+		}
+
+		var polls atomic.Int32
+		fs.pollHook = func(w http.ResponseWriter, req *http.Request, _ PollRequest) bool {
+			switch polls.Add(1) {
+			case 1:
+				_ = json.NewEncoder(w).Encode(PollResponse{
+					Jobs: []Job{{
+						ID: "job-" + name, Attempt: 1, Key: "k", MCPURL: fs.srv.URL + "/mcp",
+						Issue:   JobIssue{ID: "i1", Key: issueKey, Title: "Sync with secret"},
+						Project: JobProject{Key: "KUR", Rights: RightsPullRequest},
+						Program: program.Codex, Prompt: "work", Minutes: 5,
+						Repo: &JobRepo{Name: repoName, CloneURL: cloneURL, DefaultBranch: "main", Branch: branch, MergeDefault: true},
+					}},
+				})
+				return true
+			case 2:
+				select {
+				case <-started:
+				case <-req.Context().Done():
+					return true
+				}
+				if out, uErr := exec.Command("git", "-C", bare, "update-ref", "refs/heads/main", newerMainOID).CombinedOutput(); uErr != nil {
+					http.Error(w, fmt.Sprintf("update-ref: %v: %s", uErr, out), 500)
+					return true
+				}
+				_ = json.NewEncoder(w).Encode(PollResponse{
+					Inputs: []JobInputs{{
+						Job:   "job-" + name,
+						Items: []InputItem{{ID: "in-def", Kind: "default_moved", Text: "default moved"}},
+					}},
+				})
+				return true
+			default:
+				<-req.Context().Done()
+				return true
+			}
+		}
+
+		r, err = New(Options{
+			Dir: t.TempDir(), Config: Config{ServerURL: fs.srv.URL, Token: token, Name: "r"},
+			Programs:       map[string]program.Program{program.Codex: prog},
+			StepFlushDelay: time.Millisecond,
+			IdlePollPause:  time.Millisecond,
+			Sleep:          func(context.Context, time.Duration) error { return nil },
+			Jitter:         func(d time.Duration) time.Duration { return d },
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		steadyPolls(r)
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel = fs.atEnd(cancel)
+		done := make(chan error, 1)
+		go func() { done <- r.Run(ctx) }()
+
+		end := <-fs.endCh
+		cancel()
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+
+		var snap snapshot
+		select {
+		case snap = <-snapCh:
+		default:
+			t.Fatal("expected secret repair turn to be sent while conflict is open and target sync waits")
+		}
+		for _, want := range []string{".env", "Nothing was committed or pushed"} {
+			if !strings.Contains(snap.msg, want) {
+				t.Fatalf("expected %q in repair prompt, got %q", want, snap.msg)
+			}
+		}
+		if snap.local != branchOID || snap.remote != branchOID {
+			t.Fatalf("expected nothing committed or pushed before repair: local=%s remote=%s want=%s", snap.local, snap.remote, branchOID)
+		}
+		if snap.parent != mainOID || !slices.Equal(snap.files, []string{"bin.dat"}) {
+			t.Fatalf("expected conflict record preserved before repair, got parent=%s files=%v (want %s [bin.dat])", snap.parent, snap.files, mainOID)
+		}
+		if !strings.HasPrefix(snap.state["bin.dat"], "file:0:") {
+			t.Fatalf("expected ConflictState preserved before repair, got %v", snap.state)
+		}
+
+		if repair {
+			if end.Outcome != OutcomeDone {
+				t.Fatalf("expected done after secret repair, got %+v", end)
+			}
+			if out, mErr := exec.Command("git", "-C", bare, "merge-base", "--is-ancestor", newerMainOID, "refs/heads/"+branch).CombinedOutput(); mErr != nil {
+				t.Fatalf("expected final branch to contain newer main %s: %v: %s", newerMainOID, mErr, out)
+			}
+			laterOut, err := exec.Command("git", "-C", bare, "show", "refs/heads/"+branch+":later-main.txt").Output()
+			if err != nil {
+				t.Fatalf("expected later-main.txt on final branch: %v", err)
+			}
+			if string(laterOut) != "from newer main\n" {
+				t.Fatalf("later-main.txt = %q, want %q", string(laterOut), "from newer main\n")
+			}
+			if err := exec.Command("git", "-C", bare, "cat-file", "-e", "refs/heads/"+branch+":.env").Run(); err == nil {
+				t.Fatal("expected .env absent from final branch")
+			}
+			if parent, files := r.worktreeConflicts(wtKey); parent != "" || len(files) != 0 {
+				t.Fatalf("expected conflict record cleared after commit, got parent=%s files=%v", parent, files)
+			}
+			return
+		}
+
+		if end.Outcome != OutcomeWaiting || end.WaitCause != "leak" || !strings.Contains(end.Detail, ".env") {
+			t.Fatalf("expected waiting (leak) after unrepaired secret, got %+v", end)
+		}
+		localOID, err := r.repo.BranchHeadFor(context.Background(), repoName, "i1", issueKey, branch, "main", nil)
+		if err != nil {
+			t.Fatalf("BranchHeadFor: %v", err)
+		}
+		remoteOut, err := exec.Command("git", "-C", bare, "rev-parse", "refs/heads/"+branch).Output()
+		if err != nil {
+			t.Fatalf("rev-parse remote branch: %v", err)
+		}
+		if localOID != branchOID || strings.TrimSpace(string(remoteOut)) != branchOID {
+			t.Fatalf("expected nothing committed or pushed with unrepaired secret: local=%s remote=%s want=%s", localOID, strings.TrimSpace(string(remoteOut)), branchOID)
+		}
+		if parent, files := r.worktreeConflicts(wtKey); parent != mainOID || !slices.Equal(files, []string{"bin.dat"}) {
+			t.Fatalf("expected conflict record preserved with unrepaired secret, got parent=%s files=%v (want %s [bin.dat])", parent, files, mainOID)
+		}
+		if st := r.worktreeConflictState(wtKey); !strings.HasPrefix(st["bin.dat"], "file:0:") {
+			t.Fatalf("expected ConflictState preserved with unrepaired secret, got %v", st)
+		}
+	}
+
+	t.Run("pending target sync with secret repaired", func(t *testing.T) {
+		runSyncLeakCase(t, "unm-sync-leak", "kura_runner_unm_sync_leak", "acme/unmsyncleak", "KUR-43", "kura/kur-43", true)
+	})
+
+	t.Run("pending target sync with unrepaired secret", func(t *testing.T) {
+		runSyncLeakCase(t, "unm-sync-leak-wait", "kura_runner_unm_sync_leak_wait", "acme/unmsyncleakwait", "KUR-44", "kura/kur-44", false)
+	})
+
+	t.Run("pending target sync with commit error", func(t *testing.T) {
+		fs := newFakeServer(t, "kura_runner_unm_sync_err")
+		cloneURL, bare := startLocalGitRemoteBare(t, fs.gitToken, "acme/unmsyncerr")
+		branchOID, mainOID := seedBinaryConflictRepo(t, bare, "kura/kur-45", map[string]byte{"bin.dat": 'b'})
+
+		started := make(chan struct{})
+		wtKey := "KUR-45-i1"
+		var r *Runner
+		prog := &wrapSessionProgram{
+			name: program.Codex,
+			start: func(_ context.Context, spec program.Spec) (*captureSendSession, error) {
+				cs := &captureSendSession{fakeSession: newFakeSession("s-sync-err"), sentCh: make(chan string, 4)}
+				close(started)
+				go func() {
+					defer close(cs.events)
+					waitStep(t, fs.stepCh, cs.finishCh, func(st Step) bool { return st.Kind == StepMessage && st.Title == "default_moved" })
+					// Resolve the conflict, then remove the runner's bare branch ref so CommitTurn
+					// fails with a non-ErrConflicts, non-LeakError error while the conflict record stays open.
+					_ = os.WriteFile(filepath.Join(spec.Dir, "bin.dat"), []byte{0x00, 0x09, 'r'}, 0o600)
+					bareRepo := filepath.Join(r.repo.ReposDir, "acme", "unmsyncerr.git")
+					_ = exec.Command("git", "-C", bareRepo, "update-ref", "-d", "refs/heads/kura/kur-45").Run()
+					cs.events <- program.Event{Kind: program.Turn, At: time.UnixMilli(1)}
+					<-cs.finishCh
+					cs.res = program.Result{Outcome: program.Done}
+				}()
+				return cs, nil
+			},
+		}
+
+		var polls atomic.Int32
+		fs.pollHook = func(w http.ResponseWriter, req *http.Request, _ PollRequest) bool {
+			switch polls.Add(1) {
+			case 1:
+				_ = json.NewEncoder(w).Encode(PollResponse{
+					Jobs: []Job{{
+						ID: "job-unm-sync-err", Attempt: 1, Key: "k", MCPURL: fs.srv.URL + "/mcp",
+						Issue:   JobIssue{ID: "i1", Key: "KUR-45", Title: "Sync with commit error"},
+						Project: JobProject{Key: "KUR", Rights: RightsPullRequest},
+						Program: program.Codex, Prompt: "work", Minutes: 5,
+						Repo: &JobRepo{Name: "acme/unmsyncerr", CloneURL: cloneURL, DefaultBranch: "main", Branch: "kura/kur-45", MergeDefault: true},
+					}},
+				})
+				return true
+			case 2:
+				select {
+				case <-started:
+				case <-req.Context().Done():
+					return true
+				}
+				_ = json.NewEncoder(w).Encode(PollResponse{
+					Inputs: []JobInputs{{
+						Job:   "job-unm-sync-err",
+						Items: []InputItem{{ID: "in-def", Kind: "default_moved", Text: "default moved"}},
+					}},
+				})
+				return true
+			default:
+				<-req.Context().Done()
+				return true
+			}
+		}
+
+		var err error
+		r, err = New(Options{
+			Dir: t.TempDir(), Config: Config{ServerURL: fs.srv.URL, Token: "kura_runner_unm_sync_err", Name: "r"},
+			Programs:       map[string]program.Program{program.Codex: prog},
+			StepFlushDelay: time.Millisecond,
+			IdlePollPause:  time.Millisecond,
+			Sleep:          func(context.Context, time.Duration) error { return nil },
+			Jitter:         func(d time.Duration) time.Duration { return d },
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		steadyPolls(r)
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel = fs.atEnd(cancel)
+		done := make(chan error, 1)
+		go func() { done <- r.Run(ctx) }()
+
+		end := <-fs.endCh
+		cancel()
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		if end.Outcome != OutcomeFailed || !strings.Contains(end.Detail, "has no commit") {
+			t.Fatalf("expected failed outcome from commit error while sync waited, got %+v", end)
+		}
+		remoteOut, err := exec.Command("git", "-C", bare, "rev-parse", "refs/heads/kura/kur-45").Output()
+		if err != nil {
+			t.Fatalf("rev-parse remote branch: %v", err)
+		}
+		if got := strings.TrimSpace(string(remoteOut)); got != branchOID {
+			t.Fatalf("expected nothing pushed on commit error: remote=%s want=%s", got, branchOID)
+		}
+		if parent, files := r.worktreeConflicts(wtKey); parent != mainOID || !slices.Equal(files, []string{"bin.dat"}) {
+			t.Fatalf("expected conflict record preserved on commit error, got parent=%s files=%v (want %s [bin.dat])", parent, files, mainOID)
+		}
+		if st := r.worktreeConflictState(wtKey); !strings.HasPrefix(st["bin.dat"], "file:0:") {
+			t.Fatalf("expected ConflictState preserved on commit error, got %v", st)
+		}
+	})
+}
+
+func TestSecondUnmarkedConflictInSameJob(t *testing.T) {
+	fs := newFakeServer(t, "kura_runner_unm2")
+	cloneURL, bare := startLocalGitRemoteBare(t, fs.gitToken, "acme/unm2")
+
+	// Seed m1.md, bin1.dat, and bin2.dat on main.
+	seed := t.TempDir()
+	mustGit(t, "", "clone", bare, seed)
+	mustGit(t, seed, "config", "user.name", "Seed")
+	mustGit(t, seed, "config", "user.email", "seed@example.test")
+	if err := os.WriteFile(filepath.Join(seed, "m1.md"), []byte("base\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(seed, "bin1.dat"), []byte{0x00, 0x01, 'b'}, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(seed, "bin2.dat"), []byte{0x00, 0x01, 'b'}, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mustGit(t, seed, "add", "-A")
+	mustGit(t, seed, "commit", "-m", "seed")
+	mustGit(t, seed, "push", bare, "HEAD:refs/heads/main")
+
+	wt := t.TempDir()
+	mustGit(t, "", "clone", "--branch", "main", bare, wt)
+	mustGit(t, wt, "config", "user.name", "Branch")
+	mustGit(t, wt, "config", "user.email", "branch@example.test")
+	mustGit(t, wt, "checkout", "-b", "kura/kur-37")
+	if err := os.WriteFile(filepath.Join(wt, "m1.md"), []byte("branch\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wt, "bin1.dat"), []byte{0x00, 0x02, 'o'}, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wt, "bin2.dat"), []byte{0x00, 0x02, 'o'}, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mustGit(t, wt, "add", "-A")
+	mustGit(t, wt, "commit", "-m", "branch edits")
+	mustGit(t, wt, "push", bare, "HEAD:refs/heads/kura/kur-37")
+
+	// Conflict 1 on main: marker conflict m1.md + unmarked bin1.dat.
+	// Resolving m1.md + asking bin1.dat uses conflictTurns=1, then syncTargetBetweenTurns
+	// starting Conflict 2 uses conflictTurns=2 (maxConflictTurns), so Conflict 2's
+	// unmarked follow-up must still fire without depending on conflictTurns.
+	if err := os.WriteFile(filepath.Join(seed, "m1.md"), []byte("main\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(seed, "bin1.dat"), []byte{0x00, 0x03, 't'}, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mustGit(t, seed, "add", "-A")
+	mustGit(t, seed, "commit", "-m", "main conflict 1")
+	mustGit(t, seed, "push", bare, "HEAD:refs/heads/main")
+
+	firstPrompt := make(chan struct{})
+	var firstPromptOnce sync.Once
+	prompts := make(chan string, 4)
+
+	prog := &wrapSessionProgram{
+		name: program.Codex,
+		start: func(_ context.Context, spec program.Spec) (*captureSendSession, error) {
+			cs := &captureSendSession{fakeSession: newFakeSession("s-unm2"), sentCh: make(chan string, 4)}
+			go func() {
+				defer close(cs.events)
+				// Turn 1: leave m1.md and bin1.dat untouched -> mixed prompt (conflictTurns=1).
+				cs.events <- program.Event{Kind: program.Turn, At: time.UnixMilli(1)}
+				msg1 := <-cs.sentCh
+				prompts <- msg1
+				firstPromptOnce.Do(func() { close(firstPrompt) })
+
+				// Queue default_moved before Turn 2 ends so Turn 2 commits and pushes merge 1
+				// and immediately runs syncTargetBetweenTurns for Conflict 2 (conflictTurns=2).
+			waitMoved:
+				for {
+					select {
+					case batch := <-fs.stepCh:
+						for _, st := range batch.Steps {
+							if st.Kind == StepMessage && st.Title == "default_moved" {
+								break waitMoved
+							}
+						}
+					case <-cs.finishCh:
+						return
+					case <-cs.stopCh:
+						return
+					}
+				}
+				// Turn 2: resolve m1.md, keep bin1.dat -> merge 1 commits, then sync prepares Conflict 2.
+				_ = os.WriteFile(filepath.Join(spec.Dir, "m1.md"), []byte("merged\n"), 0o600)
+				cs.events <- program.Event{Kind: program.Turn, At: time.UnixMilli(2)}
+				select {
+				case msg2 := <-cs.sentCh:
+					prompts <- msg2
+				case <-cs.finishCh:
+					return
+				case <-cs.stopCh:
+					return
+				}
+
+				// Turn 3: leave bin2.dat untouched -> must still ask about bin2.dat even at conflictTurns=2.
+				cs.events <- program.Event{Kind: program.Turn, At: time.UnixMilli(3)}
+				select {
+				case msg3 := <-cs.sentCh:
+					prompts <- msg3
+					// Turn 4: keep bin2.dat -> commits and pushes merge 2.
+					cs.events <- program.Event{Kind: program.Turn, At: time.UnixMilli(4)}
+				case <-cs.finishCh:
+				case <-cs.stopCh:
+				}
+				<-cs.finishCh
+				cs.res = program.Result{Outcome: program.Done}
+			}()
+			return cs, nil
+		},
+	}
+
+	var polls atomic.Int32
+	fs.pollHook = func(w http.ResponseWriter, r *http.Request, _ PollRequest) bool {
+		switch polls.Add(1) {
+		case 1:
+			_ = json.NewEncoder(w).Encode(PollResponse{
+				Jobs: []Job{{
+					ID: "job-unm2", Attempt: 1, Key: "k", MCPURL: fs.srv.URL + "/mcp",
+					Issue:   JobIssue{ID: "i1", Key: "KUR-37", Title: "Two unmarked conflicts"},
+					Project: JobProject{Key: "KUR", Rights: RightsPullRequest},
+					Program: program.Codex, Prompt: "work", Minutes: 5,
+					Repo: &JobRepo{Name: "acme/unm2", CloneURL: cloneURL, DefaultBranch: "main", Branch: "kura/kur-37", MergeDefault: true},
+				}},
+			})
+			return true
+		case 2:
+			select {
+			case <-firstPrompt:
+			case <-r.Context().Done():
+				return true
+			}
+			// Advance main with Conflict 2 on bin2.dat.
+			if err := os.WriteFile(filepath.Join(seed, "bin2.dat"), []byte{0x00, 0x04, 'z'}, 0o600); err != nil {
+				http.Error(w, err.Error(), 500)
+				return true
+			}
+			mustGit(t, seed, "add", "bin2.dat")
+			mustGit(t, seed, "commit", "-m", "main conflict 2")
+			mustGit(t, seed, "push", bare, "HEAD:refs/heads/main")
+			_ = json.NewEncoder(w).Encode(PollResponse{
+				Inputs: []JobInputs{{
+					Job:   "job-unm2",
+					Items: []InputItem{{ID: "in-def2", Kind: "default_moved", Text: "default moved"}},
+				}},
+			})
+			return true
+		default:
+			<-r.Context().Done()
+			return true
+		}
+	}
+
+	r, err := New(Options{
+		Dir: t.TempDir(), Config: Config{ServerURL: fs.srv.URL, Token: "kura_runner_unm2", Name: "r"},
+		Programs:       map[string]program.Program{program.Codex: prog},
+		StepFlushDelay: time.Millisecond,
+		IdlePollPause:  time.Millisecond,
+		Sleep:          func(context.Context, time.Duration) error { return nil },
+		Jitter:         func(d time.Duration) time.Duration { return d },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	steadyPolls(r)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel = fs.atEnd(cancel)
+	done := make(chan error, 1)
+	go func() { done <- r.Run(ctx) }()
+
+	end := <-fs.endCh
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	close(prompts)
+	var got []string
+	for p := range prompts {
+		got = append(got, p)
+	}
+	if len(got) != 3 {
+		t.Fatalf("expected 3 conflict prompts (mixed #1, initial #2, follow-up #2), got %d: %q", len(got), got)
+	}
+	if !strings.Contains(got[0], "m1.md") || !strings.Contains(got[0], "bin1.dat") {
+		t.Fatalf("unexpected prompt 1: %q", got[0])
+	}
+	if !strings.Contains(got[1], "bin2.dat") {
+		t.Fatalf("unexpected prompt 2: %q", got[1])
+	}
+	if !strings.Contains(got[2], "bin2.dat") || !strings.Contains(got[2], "unchanged since preparation") {
+		t.Fatalf("expected follow-up prompt for bin2.dat, got %q", got[2])
+	}
+	if end.Outcome != OutcomeDone {
+		t.Fatalf("expected job done after second unmarked conflict, got %+v", end)
+	}
+	if end.Detail != "Kept unchanged conflict files: bin1.dat, bin2.dat" {
+		t.Fatalf("end.Detail = %q, want %q", end.Detail, "Kept unchanged conflict files: bin1.dat, bin2.dat")
+	}
+}
+
+func TestCommitLocalOnStopKeepsUnansweredUnmarkedConflict(t *testing.T) {
+	fs := newFakeServer(t, "kura_runner_unmstop")
+	cloneURL, bare := startLocalGitRemoteBare(t, fs.gitToken, "acme/unmstop")
+	branchOID, mainOID := seedBinaryConflictRepo(t, bare, "kura/kur-38", map[string]byte{"bin.dat": 'b'})
+
+	wrote := make(chan struct{})
+	prog := &fakeProgram{
+		name: program.Codex,
+		onStart: func(_ context.Context, spec program.Spec) (*fakeSession, error) {
+			s := newFakeSession("s-unmstop")
+			_ = os.WriteFile(filepath.Join(spec.Dir, "note.txt"), []byte("unfinished\n"), 0o600)
+			close(wrote)
+			go func() {
+				<-s.stopCh
+				s.res = program.Result{Outcome: program.Stopped}
+				close(s.events)
+			}()
+			return s, nil
+		},
+	}
+
+	var polls atomic.Int32
+	fs.pollHook = func(w http.ResponseWriter, r *http.Request, _ PollRequest) bool {
+		switch polls.Add(1) {
+		case 1:
+			_ = json.NewEncoder(w).Encode(PollResponse{
+				Jobs: []Job{{
+					ID: "job-unm-stop", Attempt: 1, Key: "k", MCPURL: fs.srv.URL + "/mcp",
+					Issue:   JobIssue{ID: "i1", Key: "KUR-38", Title: "Unmarked stop"},
+					Project: JobProject{Key: "KUR", Rights: RightsPullRequest},
+					Program: program.Codex, Prompt: "work", Minutes: 5,
+					Repo: &JobRepo{Name: "acme/unmstop", CloneURL: cloneURL, DefaultBranch: "main", Branch: "kura/kur-38", MergeDefault: true},
+				}},
+			})
+			return true
+		case 2:
+			<-wrote
+			_ = json.NewEncoder(w).Encode(PollResponse{Stop: []StopItem{{Job: "job-unm-stop", Reason: "stop"}}})
+			return true
+		default:
+			<-r.Context().Done()
+			return true
+		}
+	}
+
+	r, err := New(Options{
+		Dir: t.TempDir(), Config: Config{ServerURL: fs.srv.URL, Token: "kura_runner_unmstop", Name: "r"},
+		Programs:       map[string]program.Program{program.Codex: prog},
+		StepFlushDelay: time.Millisecond,
+		IdlePollPause:  time.Millisecond,
+		Sleep:          func(context.Context, time.Duration) error { return nil },
+		Jitter:         func(d time.Duration) time.Duration { return d },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	steadyPolls(r)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel = fs.atEnd(cancel)
+	done := make(chan error, 1)
+	go func() { done <- r.Run(ctx) }()
+
+	end := <-fs.endCh
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if end.Outcome != OutcomeStopped {
+		t.Fatalf("expected stopped, got %+v", end)
+	}
+	headOID, err := r.repo.BranchHeadFor(context.Background(), "acme/unmstop", "i1", "KUR-38", "kura/kur-38", "main", nil)
+	if err != nil {
+		t.Fatalf("BranchHeadFor: %v", err)
+	}
+	if headOID != branchOID {
+		t.Fatalf("unanswered unmarked conflict must stay uncommitted on stop: head=%s want=%s", headOID, branchOID)
+	}
+	gotParent, gotFiles := r.worktreeConflicts("KUR-38-i1")
+	if gotParent != mainOID || !slices.Equal(gotFiles, []string{"bin.dat"}) {
+		t.Fatalf("expected conflict record preserved, got parent=%s files=%v (want %s [bin.dat])", gotParent, gotFiles, mainOID)
+	}
+	gotState := r.worktreeConflictState("KUR-38-i1")
+	if !strings.HasPrefix(gotState["bin.dat"], "file:0:") {
+		t.Fatalf("expected ConflictState preserved for bin.dat, got %v", gotState)
+	}
+}
+
+func TestUnmarkedConflictUnansweredQuestionStaysOpen(t *testing.T) {
+	assertUnresolved := func(t *testing.T, r *Runner, bare, repoName, issueKey, branch, branchOID, mainOID string) {
+		t.Helper()
+		headOID, err := r.repo.BranchHeadFor(context.Background(), repoName, "i1", issueKey, branch, "main", nil)
+		if err != nil {
+			t.Fatalf("BranchHeadFor: %v", err)
+		}
+		if headOID != branchOID {
+			t.Fatalf("unanswered unmarked conflict must stay uncommitted: head=%s want=%s", headOID, branchOID)
+		}
+		remoteOut, err := exec.Command("git", "-C", bare, "rev-parse", "refs/heads/"+branch).Output()
+		if err != nil {
+			t.Fatalf("rev-parse remote branch: %v", err)
+		}
+		if got := strings.TrimSpace(string(remoteOut)); got != branchOID {
+			t.Fatalf("unanswered unmarked conflict must not push: remote=%s want=%s", got, branchOID)
+		}
+		wtKey := issueKey + "-i1"
+		gotParent, gotFiles := r.worktreeConflicts(wtKey)
+		if gotParent != mainOID || !slices.Equal(gotFiles, []string{"bin.dat"}) {
+			t.Fatalf("expected conflict record preserved, got parent=%s files=%v (want %s [bin.dat])", gotParent, gotFiles, mainOID)
+		}
+		gotState := r.worktreeConflictState(wtKey)
+		if !strings.HasPrefix(gotState["bin.dat"], "file:0:") {
+			t.Fatalf("expected ConflictState preserved for bin.dat, got %v", gotState)
+		}
+	}
+
+	t.Run("failed question turn", func(t *testing.T) {
+		fs := newFakeServer(t, "kura_runner_unmfail")
+		cloneURL, bare := startLocalGitRemoteBare(t, fs.gitToken, "acme/unmfail")
+		branchOID, mainOID := seedBinaryConflictRepo(t, bare, "kura/kur-39", map[string]byte{"bin.dat": 'b'})
+
+		gotFollowUp := make(chan string, 1)
+		prog := &wrapSessionProgram{
+			name: program.Codex,
+			start: func(_ context.Context, _ program.Spec) (*captureSendSession, error) {
+				cs := &captureSendSession{fakeSession: newFakeSession("s-unmfail"), sentCh: make(chan string, 4)}
+				go func() {
+					cs.events <- program.Event{Kind: program.Turn, At: time.UnixMilli(1)}
+					select {
+					case msg := <-cs.sentCh:
+						gotFollowUp <- msg
+						cs.events <- program.Event{Kind: program.Turn, Failed: true, At: time.UnixMilli(2)}
+					case <-cs.finishCh:
+					case <-cs.stopCh:
+					}
+					<-cs.finishCh
+					cs.res = program.Result{Outcome: program.Limit, Detail: "usage limit reached"}
+					close(cs.events)
+				}()
+				return cs, nil
+			},
+		}
+
+		var sent atomic.Bool
+		fs.pollHook = func(w http.ResponseWriter, r *http.Request, _ PollRequest) bool {
+			if sent.CompareAndSwap(false, true) {
+				_ = json.NewEncoder(w).Encode(PollResponse{
+					Jobs: []Job{{
+						ID: "job-unm-fail", Attempt: 1, Key: "k", MCPURL: fs.srv.URL + "/mcp",
+						Issue:   JobIssue{ID: "i1", Key: "KUR-39", Title: "Unmarked fail"},
+						Project: JobProject{Key: "KUR", Rights: RightsPullRequest},
+						Program: program.Codex, Prompt: "work", Minutes: 5,
+						Repo: &JobRepo{Name: "acme/unmfail", CloneURL: cloneURL, DefaultBranch: "main", Branch: "kura/kur-39", MergeDefault: true},
+					}},
+				})
+				return true
+			}
+			<-r.Context().Done()
+			return true
+		}
+
+		r, err := New(Options{
+			Dir: t.TempDir(), Config: Config{ServerURL: fs.srv.URL, Token: "kura_runner_unmfail", Name: "r"},
+			Programs:       map[string]program.Program{program.Codex: prog},
+			StepFlushDelay: time.Millisecond,
+			IdlePollPause:  time.Millisecond,
+			Sleep:          func(context.Context, time.Duration) error { return nil },
+			Jitter:         func(d time.Duration) time.Duration { return d },
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		steadyPolls(r)
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel = fs.atEnd(cancel)
+		done := make(chan error, 1)
+		go func() { done <- r.Run(ctx) }()
+
+		followUp := <-gotFollowUp
+		end := <-fs.endCh
+		cancel()
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(followUp, "bin.dat") {
+			t.Fatalf("expected follow-up naming bin.dat, got %q", followUp)
+		}
+		if end.Outcome != OutcomeLimit {
+			t.Fatalf("expected limit outcome, got %+v", end)
+		}
+		assertUnresolved(t, r, bare, "acme/unmfail", "KUR-39", "kura/kur-39", branchOID, mainOID)
+	})
+
+	t.Run("session ends without turn", func(t *testing.T) {
+		fs := newFakeServer(t, "kura_runner_unmeof")
+		cloneURL, bare := startLocalGitRemoteBare(t, fs.gitToken, "acme/unmeof")
+		branchOID, mainOID := seedBinaryConflictRepo(t, bare, "kura/kur-40", map[string]byte{"bin.dat": 'b'})
+
+		gotFollowUp := make(chan string, 1)
+		prog := &wrapSessionProgram{
+			name: program.Codex,
+			start: func(_ context.Context, _ program.Spec) (*captureSendSession, error) {
+				cs := &captureSendSession{fakeSession: newFakeSession("s-unmeof"), sentCh: make(chan string, 4)}
+				go func() {
+					cs.events <- program.Event{Kind: program.Turn, At: time.UnixMilli(1)}
+					select {
+					case msg := <-cs.sentCh:
+						gotFollowUp <- msg
+					case <-cs.finishCh:
+					case <-cs.stopCh:
+					}
+					cs.res = program.Result{Outcome: program.Done}
+					close(cs.events)
+				}()
+				return cs, nil
+			},
+		}
+
+		var sent atomic.Bool
+		fs.pollHook = func(w http.ResponseWriter, r *http.Request, _ PollRequest) bool {
+			if sent.CompareAndSwap(false, true) {
+				_ = json.NewEncoder(w).Encode(PollResponse{
+					Jobs: []Job{{
+						ID: "job-unm-eof", Attempt: 1, Key: "k", MCPURL: fs.srv.URL + "/mcp",
+						Issue:   JobIssue{ID: "i1", Key: "KUR-40", Title: "Unmarked eof"},
+						Project: JobProject{Key: "KUR", Rights: RightsPullRequest},
+						Program: program.Codex, Prompt: "work", Minutes: 5,
+						Repo: &JobRepo{Name: "acme/unmeof", CloneURL: cloneURL, DefaultBranch: "main", Branch: "kura/kur-40", MergeDefault: true},
+					}},
+				})
+				return true
+			}
+			<-r.Context().Done()
+			return true
+		}
+
+		r, err := New(Options{
+			Dir: t.TempDir(), Config: Config{ServerURL: fs.srv.URL, Token: "kura_runner_unmeof", Name: "r"},
+			Programs:       map[string]program.Program{program.Codex: prog},
+			StepFlushDelay: time.Millisecond,
+			IdlePollPause:  time.Millisecond,
+			Sleep:          func(context.Context, time.Duration) error { return nil },
+			Jitter:         func(d time.Duration) time.Duration { return d },
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		steadyPolls(r)
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel = fs.atEnd(cancel)
+		done := make(chan error, 1)
+		go func() { done <- r.Run(ctx) }()
+
+		followUp := <-gotFollowUp
+		end := <-fs.endCh
+		cancel()
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(followUp, "bin.dat") {
+			t.Fatalf("expected follow-up naming bin.dat, got %q", followUp)
+		}
+		if end.Outcome != OutcomeFailed {
+			t.Fatalf("expected failed outcome when session ends without answering conflict question, got %+v", end)
+		}
+		assertUnresolved(t, r, bare, "acme/unmeof", "KUR-40", "kura/kur-40", branchOID, mainOID)
+	})
+
+	t.Run("move before answer", func(t *testing.T) {
+		fs := newFakeServer(t, "kura_runner_unmmove")
+		cloneURL, bare := startLocalGitRemoteBare(t, fs.gitToken, "acme/unmmove")
+		branchOID, mainOID := seedBinaryConflictRepo(t, bare, "kura/kur-41", map[string]byte{"bin.dat": 'b'})
+
+		gotFollowUp := make(chan string, 1)
+		asked := make(chan struct{})
+		prog := &wrapSessionProgram{
+			name: program.Codex,
+			start: func(_ context.Context, _ program.Spec) (*captureSendSession, error) {
+				cs := &captureSendSession{fakeSession: newFakeSession("s-unmmove"), sentCh: make(chan string, 4)}
+				go func() {
+					cs.events <- program.Event{Kind: program.Turn, At: time.UnixMilli(1)}
+					select {
+					case msg := <-cs.sentCh:
+						gotFollowUp <- msg
+						close(asked)
+					case <-cs.finishCh:
+						return
+					case <-cs.stopCh:
+						return
+					}
+					// Wait for either the handover-move prompt or direct stop.
+					select {
+					case <-cs.sentCh:
+						cs.events <- program.Event{Kind: program.Turn, At: time.UnixMilli(2)}
+					case <-cs.stopCh:
+					case <-cs.finishCh:
+					}
+					<-cs.finishCh
+					cs.res = program.Result{Outcome: program.Stopped}
+					close(cs.events)
+				}()
+				return cs, nil
+			},
+		}
+
+		var polls atomic.Int32
+		fs.pollHook = func(w http.ResponseWriter, r *http.Request, _ PollRequest) bool {
+			switch polls.Add(1) {
+			case 1:
+				_ = json.NewEncoder(w).Encode(PollResponse{
+					Jobs: []Job{{
+						ID: "job-unm-move", Attempt: 1, Key: "k", MCPURL: fs.srv.URL + "/mcp",
+						Issue:   JobIssue{ID: "i1", Key: "KUR-41", Title: "Unmarked move"},
+						Project: JobProject{Key: "KUR", Rights: RightsPullRequest},
+						Program: program.Codex, Prompt: "work", Minutes: 5,
+						Repo: &JobRepo{Name: "acme/unmmove", CloneURL: cloneURL, DefaultBranch: "main", Branch: "kura/kur-41", MergeDefault: true},
+					}},
+				})
+				return true
+			case 2:
+				select {
+				case <-asked:
+				case <-r.Context().Done():
+					return true
+				}
+				_ = json.NewEncoder(w).Encode(PollResponse{Stop: []StopItem{{Job: "job-unm-move", Reason: "move"}}})
+				return true
+			default:
+				<-r.Context().Done()
+				return true
+			}
+		}
+
+		r, err := New(Options{
+			Dir: t.TempDir(), Config: Config{ServerURL: fs.srv.URL, Token: "kura_runner_unmmove", Name: "r"},
+			Programs:       map[string]program.Program{program.Codex: prog},
+			StepFlushDelay: time.Millisecond,
+			IdlePollPause:  time.Millisecond,
+			Sleep:          func(context.Context, time.Duration) error { return nil },
+			Jitter:         func(d time.Duration) time.Duration { return d },
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		steadyPolls(r)
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel = fs.atEnd(cancel)
+		done := make(chan error, 1)
+		go func() { done <- r.Run(ctx) }()
+
+		followUp := <-gotFollowUp
+		end := <-fs.endCh
+		cancel()
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(followUp, "bin.dat") {
+			t.Fatalf("expected follow-up naming bin.dat, got %q", followUp)
+		}
+		if end.Outcome != OutcomeStopped || end.Detail != "Moved to another runner" {
+			t.Fatalf("expected moved outcome, got %+v", end)
+		}
+		assertUnresolved(t, r, bare, "acme/unmmove", "KUR-41", "kura/kur-41", branchOID, mainOID)
+	})
 }
 
 func TestBranchMergedSkipsPushAndReportsUnpushedDiff(t *testing.T) {
