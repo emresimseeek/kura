@@ -9,6 +9,10 @@ number rises with every release, also for new features, and after 9 the middle o
 
 ### Fixed
 
+- A job of Claude Code ends when the program read several messages at once. It reports them as one text, and the runner went on waiting for them up to
+  the time limit of the job.
+- The secret guard no longer fails with a diff file-count mismatch when a commit replaces a directory with a regular file alongside other added or modified files; it still scans the new and changed files and refuses unexpected diff counts.
+- The build worker now reaps exited child processes reparented to it while builds are still running, instead of waiting until a build ends and risking hitting the container PID limit during long test runs.
 - Merge conflicts without markers (such as modify/delete, binary, mode, file/directory, or rename conflicts) are no longer committed as resolved immediately when left unchanged: the runner asks once more by name, then accepts the answer and lists any files kept as they were.
 - A job no longer sits idle until its time limit when a branch-moved or conflict notice arrives as a turn ends or during a sync, when nothing is left to wake it between turns, or when a sent message is never reported as read: the runner runs the pending sync, asks about an open conflict without markers, or ends the job with its final commit and push (leaving unread messages for the next job).
 
@@ -47,6 +51,8 @@ number rises with every release, also for new features, and after 9 the middle o
   branch without the ID of its issue. Entries from before are checked again, and only what was really not pushed stays.
 - Antigravity's shell commands work in the runner container with `runner/seccomp-bwrap.json`: `sethostname` is allowed without `CAP_SYS_ADMIN` (the kernel still restricts it to a sandbox's own UTS namespace under `cap_drop: [ALL]`, and `setdomainname` stays restricted). Runners still using an older profile warn in the log and `kura runner status` to take the new file, and tell the job in its first lines what works instead.
 - When a job starts with a merge conflict, its first lines explain that the runner prepared the merge without `MERGE_HEAD`, list the conflicting files with a limit (including conflicts without markers), say that other changed files stay, and note that the runner commits.
+- An API key is never refused for how it begins. About one of 87,000 new keys, also those of single jobs, began by chance like a token of another
+  kind and was not valid from the start.
 - `deploy/changeover.sh` and `deploy/autoupdate.sh` pass `--quiet` to `docker compose pull` without a terminal, so image pull progress no longer fills the journal of a server that updates itself. Errors still show, and a terminal still sees the progress.
 
 ## [2.4.4] - 2026-12-27

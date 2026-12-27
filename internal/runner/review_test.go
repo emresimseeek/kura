@@ -351,8 +351,8 @@ func TestSameTurnInputReadFinishesAndAcks(t *testing.T) {
 				sess.events <- program.Event{Kind: program.Text, Body: "working", At: time.UnixMilli(5)}
 				close(turn1Ready)
 				<-in1Ready
-				// Message read during the same turn before the single Turn event.
-				sess.events <- program.Event{Kind: program.InputRead, Body: "read-me", At: time.UnixMilli(10)}
+				// Both messages are read during the same turn, as Claude Code reports them: in one text.
+				sess.events <- program.Event{Kind: program.InputRead, Body: "read-me\nme-too", At: time.UnixMilli(10)}
 				sess.events <- program.Event{Kind: program.Turn, At: time.UnixMilli(20)}
 				<-sess.finishCh
 				sess.res = program.Result{Outcome: program.Done}
@@ -378,6 +378,7 @@ func TestSameTurnInputReadFinishesAndAcks(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(PollResponse{
 				Inputs: []JobInputs{{Job: "job-in1", Items: []InputItem{
 					{ID: "in-1", Kind: "message", Text: "read-me"},
+					{ID: "in-2", Kind: "message", Text: "me-too"},
 				}}},
 			})
 			return true
@@ -387,9 +388,14 @@ func TestSameTurnInputReadFinishesAndAcks(t *testing.T) {
 		}
 	}
 
+	var sends atomic.Int32
 	wrapProg := &sendHookProgram{
-		inner:  prog,
-		onSend: func() { close(in1SentCh) },
+		inner: prog,
+		onSend: func() {
+			if sends.Add(1) == 2 {
+				close(in1SentCh)
+			}
+		},
 	}
 	r, err := New(Options{
 		Dir: t.TempDir(), Config: Config{ServerURL: fs.srv.URL, Token: "kura_runner_inread", Name: "r"},
@@ -413,7 +419,7 @@ func TestSameTurnInputReadFinishesAndAcks(t *testing.T) {
 		batch := <-fs.stepCh
 		found := false
 		for _, s := range batch.Steps {
-			if s.Kind == StepMessage && s.Body == "read-me" {
+			if s.Kind == StepMessage && s.Body == "me-too" {
 				found = true
 				break
 			}
@@ -423,9 +429,11 @@ func TestSameTurnInputReadFinishesAndAcks(t *testing.T) {
 		}
 	}
 	close(in1Ready)
-	ack := <-fs.ackCh
-	if !slices.Contains(ack.Delivered, "in-1") {
-		t.Fatalf("expected in-1 acknowledged after InputRead, got %+v", ack)
+	for acked := map[string]bool{}; !acked["in-1"] || !acked["in-2"]; {
+		ack := <-fs.ackCh
+		for _, id := range ack.Delivered {
+			acked[id] = true
+		}
 	}
 	end := <-fs.endCh
 	cancel()

@@ -726,19 +726,43 @@ func (j *runningJob) markInputSent(id string) {
 	_ = j.saveState()
 }
 
+// handleInputRead takes every queued text off the list that the program has read. It can read
+// several at once, one after the other in one text.
 func (j *runningJob) handleInputRead(body string) {
 	var ackIDs []string
 	j.stateMu.Lock()
-	for i, qi := range j.queuedInputs {
-		if qi.text == body || j.redactor.Scrub(qi.text) == body {
-			ackIDs = qi.ids
-			j.queuedInputs = append(j.queuedInputs[:i], j.queuedInputs[i+1:]...)
-			break
+	j.queuedInputs = slices.DeleteFunc(j.queuedInputs, func(qi queuedInput) bool {
+		rest, ok := cutLines(body, qi.text)
+		if !ok {
+			rest, ok = cutLines(body, j.redactor.Scrub(qi.text))
 		}
-	}
+		if ok {
+			body = rest
+			ackIDs = append(ackIDs, qi.ids...)
+		}
+		return ok
+	})
 	j.stateMu.Unlock()
 	for _, id := range ackIDs {
 		j.markInputDelivered(id)
+	}
+}
+
+// cutLines takes text out of body where it stands on lines of its own.
+func cutLines(body, text string) (string, bool) {
+	if text == "" {
+		return body, false
+	}
+	for from := 0; ; {
+		i := strings.Index(body[from:], text)
+		if i < 0 {
+			return body, false
+		}
+		start, end := from+i, from+i+len(text)
+		if (start == 0 || body[start-1] == '\n') && (end == len(body) || body[end] == '\n') {
+			return body[:start] + body[end:], true
+		}
+		from = start + 1
 	}
 }
 

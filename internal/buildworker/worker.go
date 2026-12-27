@@ -105,6 +105,7 @@ type Worker struct {
 	statfsFn          func(path string) (freeBytes, totalBytes uint64, err error)
 	tmpNoexecFn       func() bool
 	afterRegisterTmp  func(key string)
+	onZombieReaped    func(pid int)
 }
 
 type activeRun struct {
@@ -306,6 +307,7 @@ func (w *Worker) Run(ctx context.Context) error {
 		os.Remove(w.sock)
 		return err
 	}
+	w.startZombieReaper(ctx)
 	if w.ready != nil {
 		close(w.ready)
 	}
