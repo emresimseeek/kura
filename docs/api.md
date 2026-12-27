@@ -861,7 +861,8 @@ Handover = {id, issue_id, author_id, imported_name: string|null, done: string, n
 Question = {id, issue_id: id|null, project_id: id|null, kind: "question"|"plan", asked_by, imported_name: string|null, body: string, explanation: string, options: string[],
   state: "open"|"answered"|"withdrawn"|"closed", answer: string|null, approved: boolean|null, answered_by, answered_name: string|null, for_person: boolean, passed_on_by: id|null, to_user_id: id|null,
   holds: boolean, waits_for_asker: boolean, seen_at: time|null, seen_by: id|null, closed_reason: null|"issue_finished"|"issue_taken"|"agent_stopped"|"agent_removed"|"imported", texts: QuestionText[], comment_id, created_at, closed_at,
-  delivery?: {state: "no_session"|"unopened", tries?: number, reason?: "no_hook"|"asleep"|"no_connection", program?: string, last_used_at?: time, hook_supported?: boolean, next?: string}}
+  delivery?: QuestionDelivery}
+QuestionDelivery = {state: "no_session"|"unopened", tries?: number, reason?: "no_hook"|"asleep"|"no_connection", program?: string, last_used_at?: time, hook_supported?: boolean, next?: string}
 QuestionText = {id, question_id: id, author_id: id|null, imported_name: string|null, body: string, created_at}
 AgentRun = {id, issue_id, agent_id, program: string, started_at, last_seen_at: time|null, ended_at,
   result: null|"done"|"review"|"given_back"|"taken_back"|"stopped"|"replaced", line: string, line_at: time|null, url: string, usage: RunUsage|null, from_job: boolean}
