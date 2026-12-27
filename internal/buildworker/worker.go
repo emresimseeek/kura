@@ -1138,7 +1138,7 @@ func (w *Worker) buildEnv(projDir string, extra map[string]string, tmpDir, runTo
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)
-	env := make([]string, 0, len(keys)+26)
+	env := make([]string, 0, len(keys)+27)
 	for _, k := range keys {
 		env = append(env, k+"="+extra[k])
 	}
@@ -1162,6 +1162,7 @@ func (w *Worker) buildEnv(projDir string, extra map[string]string, tmpDir, runTo
 		"MISE_DISABLE_UPDATE_WARNING=1",
 		"MISE_IDIOMATIC_VERSION_FILE_ENABLE_TOOLS="+miseIdiomaticTools,
 		"MISE_NOT_FOUND_AUTO_INSTALL=0",
+		"MISE_NOT_FOUND_SYSTEM_FALLBACK=0",
 		"GOCACHE="+filepath.Join(cacheDir, "go-build"),
 		"GOPATH="+filepath.Join(cacheDir, "go"),
 		"GOMODCACHE="+filepath.Join(cacheDir, "go", "pkg", "mod"),

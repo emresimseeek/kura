@@ -496,6 +496,7 @@ func TestBuildEnvMiseSettings(t *testing.T) {
 		"PATH": "/evil/bin",
 		"MISE_IDIOMATIC_VERSION_FILE_ENABLE_TOOLS": "evil",
 		"MISE_NOT_FOUND_AUTO_INSTALL":              "1",
+		"MISE_NOT_FOUND_SYSTEM_FALLBACK":           "1",
 		"CUSTOM_VAR":                               "kept",
 	}, "", "tok-1", "")
 
@@ -514,6 +515,9 @@ func TestBuildEnvMiseSettings(t *testing.T) {
 	}
 	if last["MISE_NOT_FOUND_AUTO_INSTALL"] != "0" {
 		t.Fatalf("MISE_NOT_FOUND_AUTO_INSTALL = %q, want %q", last["MISE_NOT_FOUND_AUTO_INSTALL"], "0")
+	}
+	if last["MISE_NOT_FOUND_SYSTEM_FALLBACK"] != "0" {
+		t.Fatalf("MISE_NOT_FOUND_SYSTEM_FALLBACK = %q, want %q", last["MISE_NOT_FOUND_SYSTEM_FALLBACK"], "0")
 	}
 	if last["CUSTOM_VAR"] != "kept" {
 		t.Fatalf("CUSTOM_VAR = %q, want %q", last["CUSTOM_VAR"], "kept")
@@ -825,6 +829,56 @@ description = "{{ exec(command='touch %s') }}"
 			if strings.HasPrefix(e.Name(), "pwned-") {
 				t.Fatalf("malicious mise.toml created marker file %s", e.Name())
 			}
+		}
+	})
+
+	t.Run("missing pinned version does not fall back to system binary", func(t *testing.T) {
+		hasSysPython := false
+		for _, p := range []string{"/usr/bin/python3", "/usr/local/bin/python3"} {
+			if _, err := os.Stat(p); err == nil {
+				hasSysPython = true
+				break
+			}
+		}
+		if !hasSysPython {
+			t.Skip("no python3 in /usr/bin or /usr/local/bin")
+		}
+		base := t.TempDir()
+		workDir := filepath.Join(base, "work")
+		projDir := filepath.Join(workDir, "projects", "proj-a")
+		buildDir := filepath.Join(projDir, "builds", "KUR-1")
+		installs := filepath.Join(projDir, ".local", "share", "mise", "installs")
+		shims := filepath.Join(projDir, ".local", "share", "mise", "shims")
+		pyBin := filepath.Join(installs, "python", "3.12.0", "bin")
+		for _, d := range []string{buildDir, pyBin, shims} {
+			if err := os.MkdirAll(d, 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		writeExecScript(t, filepath.Join(pyBin, "python3"), "#!/bin/sh\necho fake-python-3.12.0\n")
+		if err := os.Symlink(miseBin, filepath.Join(shims, "python3")); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(buildDir, ".python-version"), []byte("3.99.9\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		w, err := New(Options{
+			Dir:        workDir,
+			Socket:     shortSockPath(t),
+			Unconfined: runtime.GOOS != "linux",
+			Statfs:     func(string) (uint64, uint64, error) { return 20 << 30, 50 << 30, nil },
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		resp, out := runWorkerCmdForTest(t, w, "real-no-sys-fallback", "", "python3 --version")
+		if resp.Type != buildproto.MsgDone || resp.ExitCode == 0 {
+			t.Fatalf("expected non-zero exit for missing pinned python3, got resp=%+v out=%q", resp, out)
+		}
+		if !strings.Contains(out, "Tool not installed for shim") {
+			t.Fatalf("expected 'Tool not installed for shim' error, got %q", out)
 		}
 	})
 }
