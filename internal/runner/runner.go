@@ -2489,6 +2489,7 @@ func (r *Runner) saveWorktreeRecord(rec worktreeRecord) {
 				}
 				if rec.MergeSecondParent == "" && len(rec.ConflictFiles) == 0 {
 					rec.MergeSecondParent = prev.MergeSecondParent
+					rec.ConflictBranch = prev.ConflictBranch
 					rec.ConflictFiles = slices.Clone(prev.ConflictFiles)
 				}
 			}
@@ -2539,7 +2540,17 @@ func (r *Runner) worktreeConflicts(wtKey string) (string, []string) {
 	return rec.MergeSecondParent, slices.Clone(rec.ConflictFiles)
 }
 
-func (r *Runner) setWorktreeConflicts(wtKey string, job Job, secondParent string, files []string) {
+func (r *Runner) worktreeConflictBranch(wtKey string) string {
+	wtMap, err := r.readWorktrees()
+	if err != nil {
+		r.wtMu.Lock()
+		wtMap = maps.Clone(r.worktrees)
+		r.wtMu.Unlock()
+	}
+	return wtMap[wtKey].ConflictBranch
+}
+
+func (r *Runner) setWorktreeConflicts(wtKey string, job Job, secondParent, conflictBranch string, files []string) {
 	err := r.updateWorktrees(func(list map[string]worktreeRecord) bool {
 		rec := list[wtKey]
 		rec.IssueID = job.Issue.ID
@@ -2554,6 +2565,7 @@ func (r *Runner) setWorktreeConflicts(wtKey string, job Job, secondParent string
 		}
 		rec.LastJobID = job.ID
 		rec.MergeSecondParent = secondParent
+		rec.ConflictBranch = conflictBranch
 		rec.ConflictFiles = slices.Clone(files)
 		list[wtKey] = rec
 		return true
@@ -2566,10 +2578,11 @@ func (r *Runner) setWorktreeConflicts(wtKey string, job Job, secondParent string
 func (r *Runner) clearWorktreeConflicts(issueKey string) {
 	err := r.updateWorktrees(func(list map[string]worktreeRecord) bool {
 		rec, ok := list[issueKey]
-		if !ok || (rec.MergeSecondParent == "" && len(rec.ConflictFiles) == 0) {
+		if !ok || (rec.MergeSecondParent == "" && rec.ConflictBranch == "" && len(rec.ConflictFiles) == 0) {
 			return false
 		}
 		rec.MergeSecondParent = ""
+		rec.ConflictBranch = ""
 		rec.ConflictFiles = nil
 		list[issueKey] = rec
 		return true

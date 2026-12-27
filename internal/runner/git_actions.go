@@ -269,7 +269,8 @@ func (j *runningJob) syncTargetBetweenTurns(session program.Session, isFinal boo
 	if len(conflicts) > 0 {
 		if j.conflictTurns < maxConflictTurns {
 			if reason, _ := j.stopInfo(); reason == stopNone && j.currentDeadline().Sub(j.runner.now()) >= 30*time.Second {
-				prompt := conflictTurnPrompt(j.job.Issue.Key, targetBranch, conflicts)
+				branch, defaultBranch := j.conflictBranchFallback(wtKey)
+				prompt := conflictTurnPrompt(j.job.Issue.Key, branch, defaultBranch, conflicts)
 				sendCtx, sendCancel := context.WithTimeout(j.ctx, 15*time.Second)
 				now, sendErr := session.Send(sendCtx, prompt)
 				sendCancel()

@@ -3,6 +3,7 @@ package runner
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -889,8 +890,18 @@ func TestConflictPromptPersistsAcrossJobsAndSkipsIntegration(t *testing.T) {
 	go func() { done <- r.Run(ctx) }()
 
 	prompt := <-gotPrompt
-	if !strings.Contains(prompt, "README.md") || !strings.Contains(prompt, "original prompt") {
-		t.Fatalf("expected conflict prefix prepended to prompt, got %q", prompt)
+	prefix, rest, ok := strings.Cut(prompt, "\n\n")
+	if !ok || rest != "original prompt" {
+		t.Fatalf("expected conflict prefix separated by blank line before prompt, got %q", prompt)
+	}
+	lines := strings.Split(prefix, "\n")
+	if len(lines) != 4 {
+		t.Fatalf("expected 4-line conflict prefix, got %d lines: %q", len(lines), prefix)
+	}
+	for _, want := range []string{"left HEAD where it was", "no MERGE_HEAD", "do not run git merge", "the default branch (main)", "README.md", "must stay", "the runner makes the commit"} {
+		if !strings.Contains(prefix, want) {
+			t.Fatalf("expected %q in conflict prefix, got %q", want, prefix)
+		}
 	}
 	end := <-fs.endCh
 	cancel()
@@ -905,6 +916,78 @@ func TestConflictPromptPersistsAcrossJobsAndSkipsIntegration(t *testing.T) {
 		}
 	}
 	fs.mu.Unlock()
+}
+
+func TestConflictPromptFormat(t *testing.T) {
+	many := make([]string, maxConflictPromptFiles+5)
+	for i := range many {
+		many[i] = fmt.Sprintf("f%02d.go", i+1)
+	}
+	many[0] = "dir/bad\nname.go"
+
+	prefix := conflictPromptPrefix(many, "main\nextra", "main")
+	body, ok := strings.CutSuffix(prefix, "\n\n")
+	if !ok {
+		t.Fatalf("expected trailing blank line separator, got %q", prefix)
+	}
+	lines := strings.Split(body, "\n")
+	if len(lines) != 4 {
+		t.Fatalf("expected 4 lines in conflictPromptPrefix, got %d: %q", len(lines), body)
+	}
+	for _, want := range []string{"no MERGE_HEAD", "do not run git merge", "dir/bad name.go", "f20.go", "and 5 more", "must stay", "the runner makes the commit"} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("expected %q in prefix, got %q", want, body)
+		}
+	}
+	if strings.Contains(body, "f21.go") {
+		t.Fatalf("expected files past limit to be omitted, got %q", body)
+	}
+
+	turn := conflictTurnPrompt("KUR-9", "kura/kur-9", "main", many)
+	turnLines := strings.Split(turn, "\n")
+	if len(turnLines) != 4 {
+		t.Fatalf("expected 4 lines in conflictTurnPrompt, got %d: %q", len(turnLines), turn)
+	}
+	for _, want := range []string{"kura/kur-9", "KUR-9", "no MERGE_HEAD", "and 5 more", "must stay", "Commit:", "the runner makes the commit"} {
+		if !strings.Contains(turn, want) {
+			t.Fatalf("expected %q in turn prompt, got %q", want, turn)
+		}
+	}
+	if strings.Contains(turn, "f21.go") || strings.Contains(turn, "the default branch") {
+		t.Fatalf("unexpected text in non-default turn prompt: %q", turn)
+	}
+
+	empty := conflictPromptPrefix(nil, "", "")
+	for _, want := range []string{"the default branch", "one or more files"} {
+		if !strings.Contains(empty, want) {
+			t.Fatalf("expected %q in empty fallback prefix, got %q", want, empty)
+		}
+	}
+
+	r, err := New(Options{Dir: t.TempDir(), Config: Config{ServerURL: "http://127.0.0.1:1", Token: "kura_runner_x"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	job := Job{
+		ID:    "j1",
+		Issue: JobIssue{ID: "i1", Key: "KUR-1"},
+		Repo:  &JobRepo{Name: "acme/r", Branch: "kura/kur-1", DefaultBranch: "main"},
+	}
+	r.setWorktreeConflicts("KUR-1-i1", job, strings.Repeat("b", 40), "kura/kur-1", []string{"a.go"})
+	if got := r.worktreeConflictBranch("KUR-1-i1"); got != "kura/kur-1" {
+		t.Fatalf("expected stored conflict branch kura/kur-1, got %q", got)
+	}
+	r.saveWorktreeRecord(worktreeRecord{
+		IssueID: "i1", IssueKey: "KUR-1", WorktreeKey: "KUR-1-i1",
+		RepoName: "acme/r", Branch: "kura/kur-1", DefaultBranch: "main", LastJobID: "j2",
+	})
+	if got := r.worktreeConflictBranch("KUR-1-i1"); got != "kura/kur-1" {
+		t.Fatalf("expected conflict branch preserved across saveWorktreeRecord, got %q", got)
+	}
+	r.clearWorktreeConflicts("KUR-1-i1")
+	if got := r.worktreeConflictBranch("KUR-1-i1"); got != "" {
+		t.Fatalf("expected conflict branch cleared, got %q", got)
+	}
 }
 
 func TestSyncLoopDoesNotResetFlushDelay(t *testing.T) {

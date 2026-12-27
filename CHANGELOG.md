@@ -9,6 +9,7 @@ number rises with every release, also for new features, and after 9 the middle o
 
 ### Fixed
 
+- When a job starts with a merge conflict, its first lines explain that the runner prepared the merge without `MERGE_HEAD`, list the conflicting files with a limit, say that other changed files stay, and note that the runner commits.
 - When Antigravity's shell cannot start in the runner container because `sethostname` is blocked, the job says so in its first lines and names what works instead.
 
 ## [2.4.4] - 2026-12-27
