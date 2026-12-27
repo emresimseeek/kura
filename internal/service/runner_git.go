@@ -1274,18 +1274,10 @@ func (s *Service) RunnerPullRequest(ctx context.Context, ra RunnerActor, jobID s
 		prBaseNumber = j.BasePRNumber
 		prBaseHead = j.BaseHeadSHA
 		// An open pull request of the branch keeps its base, whatever blocks the issue by now.
-		var open struct {
-			Branch string `db:"base_branch"`
-			Number *int64 `db:"base_pr_number"`
-			Head   string `db:"base_head_sha"`
-		}
-		if err := q.Get(ctx, &open, `SELECT ap.base_branch, ap.base_pr_number, ap.base_head_sha FROM agent_pulls ap
-			JOIN git_changes gc ON gc.repo_id = ap.repo_id AND gc.number = ap.pr_number
-			WHERE ap.repo_id = ? AND ap.issue_id = ? AND ap.branch = ? AND gc.state IN ('open', 'draft')
-			ORDER BY ap.pr_number DESC LIMIT 1`, target.RepoID, is.ID, expectedBranch); err == nil {
-			prBaseBranch, prBaseNumber, prBaseHead = open.Branch, open.Number, open.Head
-		} else if !store.NotFound(err) {
+		if open, isOpen, err := openPullBase(ctx, q, target.RepoID, is.ID, expectedBranch); err != nil {
 			return err
+		} else if isOpen {
+			prBaseBranch, prBaseNumber, prBaseHead = open.Branch, open.Number, open.Head
 		}
 		issueID, projectID, workspaceID, agentID = is.ID, p.ID, p.WorkspaceID, j.AgentID
 		if err := q.Get(ctx, &hasOpenQ, `SELECT EXISTS (SELECT 1 FROM questions WHERE issue_id = ? AND state = 'open' AND holds)`, is.ID); err != nil {

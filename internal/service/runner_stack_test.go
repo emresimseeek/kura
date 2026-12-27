@@ -262,6 +262,45 @@ func TestStackRetargetAcceptedRefusedAndConflictOnce(t *testing.T) {
 	})
 }
 
+func TestLaterBlockerDoesNotBecomeTheBaseOfAnOpenPullRequest(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		fake := githubtest.New()
+		e.HTTP = fake.Client()
+		f := e.runnerSetup("Box", worksForOwner)
+		e.clock = fake.Now
+		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{AgentsStack: ptr(true), AgentsRights: ptr(rightsPullRequest)}))(t)
+		repo := fake.NewRepo("nova-works/rocket", true)
+		app := fake.NewApp("nova-works")
+		e.connected(app, app.Install(repo), repo)
+
+		open := func(title string) (IssueDetail, RunnerJob) {
+			is := e.issue(title, IssueInput{AssigneeID: &f.bot.UserID})
+			rj := f.handoffOne("inst-1")
+			repo.Branch(rj.Repo.Branch, "main")
+			head := repo.Commit(rj.Repo.Branch, "bot", title)
+			must(e.RunnerPullRequest(ctx, f.ra, rj.ID, RunnerPullRequestInput{
+				Attempt: rj.Attempt, Branch: rj.Repo.Branch, Head: head, Title: title, Body: "Done",
+			}))(t)
+			e.ok(e.RunnerEnd(ctx, f.ra, rj.ID, RunnerEndInput{Attempt: rj.Attempt, Outcome: "done"}))
+			repo.AddCheckRun(repo.AddCheckSuite(head, "completed", "success"), "ci", "completed", "success", "")
+			repo.Build(head, "SUCCESS")
+			return is, rj
+		}
+		blocker, _ := open("Repairs the build")
+		is, first := open("Has a pull request")
+		e.sql(`UPDATE git_repos SET next_read_at = 0`)
+		e.ok(e.ReadGitRepos(ctx))
+		must(e.LinkIssue(ctx, e.owner, blocker.ID, "blocks", is.ID))(t)
+
+		must(e.AddComment(ctx, e.owner, is.ID, "", "Please take the main branch in", ""))(t)
+		next := f.handoffOne("inst-1")
+		if next.Issue.ID != is.ID || next.Repo.Branch != first.Repo.Branch || next.Repo.BaseBranch != "" {
+			t.Fatalf("expected the branch %q to stay on main, got issue=%s branch=%q base=%q", first.Repo.Branch, next.Issue.Key, next.Repo.Branch, next.Repo.BaseBranch)
+		}
+	})
+}
+
 func TestPullRequestWhenTheBaseWasMergedAndDeleted(t *testing.T) {
 	each(t, func(t *testing.T, e *env) {
 		ctx := t.Context()

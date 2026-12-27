@@ -7,6 +7,11 @@ number rises with every release, also for new features, and after 9 the middle o
 
 ## [Unreleased]
 
+### Fixed
+
+- A branch with an open pull request stays on its base when another issue blocks it later. Until now the runner could merge the unmerged branch of
+  that issue into it instead of the main branch, and the conflict stayed.
+
 ## [2.4.6] - 2026-12-27
 
 **When you update:**
