@@ -273,6 +273,11 @@ function useDescribe({ issue, project, lookup }: HistoryProps) {
           { actor, reason },
         );
       }
+      case "issue.pull_outside_commit": {
+        const raw = event.new_value ?? "";
+        const reason = translateDetail(raw) ?? raw;
+        return t("issues.history.pullOutsideCommit", { actor, reason });
+      }
       case "agent.removed":
         return t("issues.history.agentRemoved", { name: person(event.old_value ?? "") });
       default:

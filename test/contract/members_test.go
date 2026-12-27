@@ -44,14 +44,39 @@ func TestWorkspaceMemberReach(t *testing.T) {
 		t.Fatalf("no_hook member connections = %+v", conns)
 	}
 
-	// Verify runner agent has runner object with empty model omitted.
+	// Verify runner agent without setup omits empty model and state.
 	runnerMember := findMember(restMembers, runnerID)
 	if runnerMember == nil {
 		t.Fatalf("missing runner agent %s in members", runnerID)
 	}
 	runnerObj, ok := runnerMember["runner"].(obj)
-	if !ok || str(runnerObj, "program") != "codex" || str(runnerObj, "state") != "free" {
+	if !ok || str(runnerObj, "program") != "codex" {
 		t.Fatalf("runner member = %+v", runnerMember)
+	}
+	if _, hasModel := runnerObj["model"]; hasModel {
+		t.Fatalf("empty runner.model should be omitted: %+v", runnerObj)
+	}
+	if _, hasState := runnerObj["state"]; hasState {
+		t.Fatalf("runner agent without setup should omit runner.state: %+v", runnerObj)
+	}
+
+	// Pair a runner and enable setup -> runner.state becomes "free".
+	code := w.admin.object(t, "POST", "/runners/code", nil, answerOf("POST /runners/code"))
+	paired := w.callers[signedOut].object(t, "POST", "/runner/pair", obj{
+		"code":     str(code, "code"),
+		"name":     "ReachBox-" + letters(4),
+		"platform": "linux/amd64",
+		"version":  "2.5.0",
+	}, answerOf("POST /runner/pair"))
+	pairedRunnerID := str(paired, "runner", "id")
+	t.Cleanup(func() {
+		w.admin.must(t, "DELETE", "/runners/"+pairedRunnerID, nil)
+	})
+	w.admin.object(t, "PUT", "/agents/"+runnerID+"/setup", obj{"runner_id": pairedRunnerID, "program": "codex", "enabled": true}, "AgentSetup")
+	restMembers = w.admin.list(t, wsPath+"/members", "Member[]")
+	runnerObj, ok = findMember(restMembers, runnerID)["runner"].(obj)
+	if !ok || str(runnerObj, "program") != "codex" || str(runnerObj, "state") != "free" {
+		t.Fatalf("configured runner member = %+v", runnerObj)
 	}
 	if _, hasModel := runnerObj["model"]; hasModel {
 		t.Fatalf("empty runner.model should be omitted: %+v", runnerObj)

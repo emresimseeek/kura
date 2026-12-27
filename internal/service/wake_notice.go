@@ -154,7 +154,10 @@ func (s *Service) LostWakeHookNotice(ctx context.Context, a Actor, program strin
 	}
 	hasOlder := false
 	for _, old := range older {
-		oldProg, _ := clientProgram(old.LastUsedClient, old.UserProgram)
+		// The calling connection names a hooked program (progID), so connectionReach's fallback
+		// rule is always false here: either userProgram equals progID (already named) or the
+		// account has more than one program.
+		oldProg, _ := clientProgram(old.LastUsedClient, old.UserProgram, false)
 		if oldProg == progID {
 			hasOlder = true
 			break

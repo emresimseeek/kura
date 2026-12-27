@@ -57,7 +57,7 @@ type MemberUser struct {
 type MemberRunner struct {
 	Program string `json:"program,omitempty"`
 	Model   string `json:"model,omitempty"`
-	State   string `json:"state" enum:"free,working,paused"`
+	State   string `json:"state,omitempty" enum:"free,working,paused"`
 }
 
 type Member struct {
@@ -454,9 +454,11 @@ func (s *Service) attachMemberReach(ctx context.Context, q *store.Q, workspaceID
 		return err
 	}
 	type setupRow struct {
-		AgentID string `db:"agent_id"`
-		Program string `db:"program"`
-		Model   string `db:"model"`
+		AgentID  string  `db:"agent_id"`
+		Program  string  `db:"program"`
+		Model    string  `db:"model"`
+		RunnerID *string `db:"runner_id"`
+		Enabled  bool    `db:"enabled"`
 	}
 	setups := map[string]setupRow{}
 	working := map[string]bool{}
@@ -464,7 +466,7 @@ func (s *Service) attachMemberReach(ctx context.Context, q *store.Q, workspaceID
 		uniqRunners := uniqueNonEmpty(runnerIDs)
 		for chunk := range slices.Chunk(uniqRunners, 500) {
 			var rows []setupRow
-			if err := q.SelectIn(ctx, &rows, `SELECT agent_id, program, model FROM agent_setups WHERE agent_id IN (?)`, chunk); err != nil {
+			if err := q.SelectIn(ctx, &rows, `SELECT agent_id, program, model, runner_id, enabled FROM agent_setups WHERE agent_id IN (?)`, chunk); err != nil {
 				return err
 			}
 			for _, r := range rows {
@@ -492,17 +494,25 @@ func (s *Service) attachMemberReach(ctx context.Context, q *store.Q, workspaceID
 			members[i].Connections = conns
 		}
 		if deref(u.AgentType) == agentRunner {
-			st := setups[u.ID]
-			state := "free"
-			if u.PausedAt != nil {
+			st, hasSetup := setups[u.ID]
+			state := ""
+			switch {
+			case u.DisabledAt != nil:
+			case u.PausedAt != nil:
 				state = "paused"
-			} else if working[u.ID] {
+			case working[u.ID]:
 				state = "working"
+			case !hasSetup || st.RunnerID == nil || !st.Enabled:
+			default:
+				state = "free"
 			}
-			members[i].Runner = &MemberRunner{
-				Program: cmp.Or(st.Program, deref(u.Program)),
-				Model:   st.Model,
-				State:   state,
+			prog := cmp.Or(st.Program, deref(u.Program))
+			if prog != "" || st.Model != "" || state != "" {
+				members[i].Runner = &MemberRunner{
+					Program: prog,
+					Model:   st.Model,
+					State:   state,
+				}
 			}
 		}
 	}

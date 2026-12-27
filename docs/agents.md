@@ -252,7 +252,8 @@ names, while `list_workspace_members` keeps `name` bare and adds `owner`. For ag
 (each valid connection that can reach this workspace, grouped per program: `program`,
 `name`, `last_used_at`, and `reach` as `listening`, `asleep`, or `no_hook`) and for
 runner agents `runner` (`program`, `model`, and `state` as `free`, `working`, or
-`paused`, without naming the issue). Empty fields are left out. `me`
+`paused`, left out when disabled or without an enabled runner setup, and never naming
+the issue). Empty fields are left out (and `runner` is left out when all three are empty). `me`
 is the agent itself, under the name that its program has. Times are ISO 8601 in UTC.
 
 When nothing has the exact name, a near spelling counts as long as only one thing can be meant: `1.4.0` for the
