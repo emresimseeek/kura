@@ -15,6 +15,7 @@ const (
 var (
 	issueLink   = regexp.MustCompile(`^/(?:w/[^/]+/issue|i)/([A-Z][A-Z0-9]{1,9}-[1-9][0-9]{0,8})/?$`)
 	projectLink = regexp.MustCompile(`^/w/[^/]+/p/([A-Z][A-Z0-9]{1,9})(/wiki/[^/]+)?(?:/.*)?$`)
+	plainPath   = regexp.MustCompile(`^[A-Za-z0-9/_-]{1,300}$`)
 	pageLink    = regexp.MustCompile(`^/(?:w/[^/]+/wiki|p)/[^/]+/?$`)
 )
 
@@ -34,13 +35,19 @@ func linkCard(baseURL, path string) string {
 	} else if pageLink.MatchString(path) {
 		title, about = "Wiki page · Kura", signIn
 	}
+	base := strings.TrimSuffix(baseURL, "/")
+	address := ""
+	if title != "Kura" && plainPath.MatchString(path) {
+		address = `
+    <meta property="og:url" content="` + html.EscapeString(base+path) + `" />`
+	}
 	// Only letters, digits and a hyphen of the path get here, so title and about need no escaping.
 	return `<meta name="description" content="` + about + `" />
     <meta property="og:type" content="website" />
-    <meta property="og:site_name" content="Kura" />
+    <meta property="og:site_name" content="Kura" />` + address + `
     <meta property="og:title" content="` + title + `" />
     <meta property="og:description" content="` + about + `" />
-    <meta property="og:image" content="` + html.EscapeString(strings.TrimSuffix(baseURL, "/")+linkCardImage) + `" />
+    <meta property="og:image" content="` + html.EscapeString(base+linkCardImage) + `" />
     <meta property="og:image:type" content="image/png" />
     <meta property="og:image:width" content="1280" />
     <meta property="og:image:height" content="640" />
