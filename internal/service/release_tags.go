@@ -24,6 +24,7 @@ const (
 	jobReasonReleaseReady = "release_ready"
 	jobReasonReleaseTag   = "release_tag"
 
+	releaseTagWaitingCI       = "waiting_ci"
 	releaseTagAnnounced       = "announced"
 	releaseTagTagging         = "tagging"
 	releaseTagDone            = "done"
@@ -51,6 +52,8 @@ const releaseTagRowColumns = `release_id, project_id, repo_id, tag_name, commit_
 
 const releaseTagRowColumnsRT = `rt.release_id, rt.project_id, rt.repo_id, rt.tag_name, rt.commit_sha, rt.default_branch, rt.state, rt.requested_by, rt.requested_at, rt.tag_at, rt.claim_id, rt.claimed_at, rt.ended_by, rt.ended_at, rt.end_reason, rt.end_note, rt.tag_object_sha, rt.tagged_at, rt.lead_notice, rt.lead_notice_at, rt.ref_attempted, rt.runs_checked_at, rt.runs_settled, rt.updated_at`
 
+const releaseTagWaitColumns = `release_id, project_id, repo_id, tag_name, commit_sha, default_branch, requested_by, requested_at, updated_at`
+
 var releaseTagVersionRe = regexp.MustCompile(`^(v?)([0-9]{1,15}(?:\.[0-9]{1,15})+)$`)
 
 // ReleaseTag is the announcement or outcome of tagging a release through Kura.
@@ -62,7 +65,7 @@ type ReleaseTag struct {
 	TagName       string  `db:"tag_name" json:"tag_name"`
 	CommitSHA     string  `db:"commit_sha" json:"commit_sha"`
 	DefaultBranch string  `db:"default_branch" json:"default_branch"`
-	State         string  `db:"state" json:"state" enum:"announced,tagging,done,stopped,cancelled,workflow_blocked,refused"`
+	State         string  `db:"state" json:"state" enum:"waiting_ci,announced,tagging,done,stopped,cancelled,workflow_blocked,refused"`
 	RequestedBy   *string `db:"requested_by" json:"requested_by"`
 	RequestedAt   int64   `db:"requested_at" json:"requested_at"`
 	TagAt         int64   `db:"tag_at" json:"tag_at"`
@@ -71,6 +74,19 @@ type ReleaseTag struct {
 	EndReason     string  `db:"end_reason" json:"end_reason,omitempty"`
 	EndNote       string  `db:"end_note" json:"end_note,omitempty"`
 	TaggedAt      *int64  `db:"tagged_at" json:"tagged_at"`
+	Note          string  `db:"-" json:"note,omitempty"`
+}
+
+type releaseTagWaitRow struct {
+	ReleaseID     string  `db:"release_id"`
+	ProjectID     string  `db:"project_id"`
+	RepoID        string  `db:"repo_id"`
+	TagName       string  `db:"tag_name"`
+	CommitSHA     string  `db:"commit_sha"`
+	DefaultBranch string  `db:"default_branch"`
+	RequestedBy   *string `db:"requested_by"`
+	RequestedAt   int64   `db:"requested_at"`
+	UpdatedAt     int64   `db:"updated_at"`
 }
 
 type releaseTagRow struct {
@@ -166,6 +182,18 @@ func setProjectReleaseSettings(ctx context.Context, q *store.Q, projectID, who s
 		projectID, who, waitMinutes, nowMs)
 }
 
+func releaseTagWaitNote(defaultBranch, commitSHA string, waitMinutes int64, alreadyWaiting bool) string {
+	prefix := "Waiting"
+	if alreadyWaiting {
+		prefix = "Already waiting"
+	}
+	where := fmt.Sprintf("%s (%s)", defaultBranch, shortSHA(commitSHA))
+	if waitMinutes == 0 {
+		return fmt.Sprintf("%s for CI on %s. Kura will create the tag automatically when CI is green, or notify you if CI fails or the branch moves.", prefix, where)
+	}
+	return fmt.Sprintf("%s for CI on %s. Kura will announce the tag automatically when CI is green (full %d-minute wait before tagging), or notify you if CI fails or the branch moves.", prefix, where, waitMinutes)
+}
+
 func attachReleaseTags(ctx context.Context, q *store.Q, releases []Release, where string, args ...any) error {
 	if len(releases) == 0 {
 		return nil
@@ -173,12 +201,50 @@ func attachReleaseTags(ctx context.Context, q *store.Q, releases []Release, wher
 	var rows []ReleaseTag
 	if err := q.Select(ctx, &rows, `SELECT rt.release_id, rt.project_id, rt.repo_id, gr.name AS repo_name, rt.tag_name, rt.commit_sha,
 			rt.default_branch, rt.state, rt.requested_by, rt.requested_at, rt.tag_at, rt.ended_by, rt.ended_at, rt.end_reason, rt.end_note, rt.tagged_at
-		FROM release_tags rt JOIN git_repos gr ON gr.id = rt.repo_id `+where, args...); err != nil || len(rows) == 0 {
+		FROM release_tags rt JOIN git_repos gr ON gr.id = rt.repo_id `+where, args...); err != nil {
 		return err
 	}
 	byRelease := make(map[string]*ReleaseTag, len(rows))
 	for i := range rows {
 		byRelease[rows[i].ReleaseID] = &rows[i]
+	}
+	var waits []struct {
+		ReleaseID     string  `db:"release_id"`
+		ProjectID     string  `db:"project_id"`
+		RepoID        string  `db:"repo_id"`
+		RepoName      string  `db:"repo_name"`
+		TagName       string  `db:"tag_name"`
+		CommitSHA     string  `db:"commit_sha"`
+		DefaultBranch string  `db:"default_branch"`
+		RequestedBy   *string `db:"requested_by"`
+		RequestedAt   int64   `db:"requested_at"`
+		WaitMinutes   int64   `db:"wait_minutes"`
+	}
+	waitArgs := append([]any{defaultReleaseWaitMinutes}, args...)
+	if err := q.Select(ctx, &waits, `SELECT rt.release_id, rt.project_id, rt.repo_id, gr.name AS repo_name, rt.tag_name, rt.commit_sha,
+			rt.default_branch, rt.requested_by, rt.requested_at, COALESCE(prs.wait_minutes, ?) AS wait_minutes
+		FROM release_tag_waits rt
+		JOIN git_repos gr ON gr.id = rt.repo_id
+		LEFT JOIN project_release_settings prs ON prs.project_id = rt.project_id `+where, waitArgs...); err != nil {
+		return err
+	}
+	for _, w := range waits {
+		byRelease[w.ReleaseID] = &ReleaseTag{
+			ReleaseID:     w.ReleaseID,
+			ProjectID:     w.ProjectID,
+			RepoID:        w.RepoID,
+			RepoName:      w.RepoName,
+			TagName:       w.TagName,
+			CommitSHA:     w.CommitSHA,
+			DefaultBranch: w.DefaultBranch,
+			State:         releaseTagWaitingCI,
+			RequestedBy:   w.RequestedBy,
+			RequestedAt:   w.RequestedAt,
+			Note:          releaseTagWaitNote(w.DefaultBranch, w.CommitSHA, w.WaitMinutes, false),
+		}
+	}
+	if len(byRelease) == 0 {
+		return nil
 	}
 	for i := range releases {
 		if rt := byRelease[releases[i].ID]; rt != nil {
@@ -194,7 +260,55 @@ func loadReleaseTagRow(ctx context.Context, q *store.Q, releaseID string) (relea
 	return rt, err
 }
 
+func loadReleaseTagWaitRow(ctx context.Context, q *store.Q, releaseID string) (releaseTagWaitRow, error) {
+	var rw releaseTagWaitRow
+	err := q.Get(ctx, &rw, `SELECT `+releaseTagWaitColumns+` FROM release_tag_waits WHERE release_id = ?`, releaseID)
+	return rw, err
+}
+
+func loadReleaseTagWaitView(ctx context.Context, q *store.Q, releaseID string) (ReleaseTag, error) {
+	var w struct {
+		ReleaseID     string  `db:"release_id"`
+		ProjectID     string  `db:"project_id"`
+		RepoID        string  `db:"repo_id"`
+		RepoName      string  `db:"repo_name"`
+		TagName       string  `db:"tag_name"`
+		CommitSHA     string  `db:"commit_sha"`
+		DefaultBranch string  `db:"default_branch"`
+		RequestedBy   *string `db:"requested_by"`
+		RequestedAt   int64   `db:"requested_at"`
+		WaitMinutes   int64   `db:"wait_minutes"`
+	}
+	err := q.Get(ctx, &w, `SELECT rt.release_id, rt.project_id, rt.repo_id, gr.name AS repo_name, rt.tag_name, rt.commit_sha,
+			rt.default_branch, rt.requested_by, rt.requested_at, COALESCE(prs.wait_minutes, ?) AS wait_minutes
+		FROM release_tag_waits rt
+		JOIN git_repos gr ON gr.id = rt.repo_id
+		LEFT JOIN project_release_settings prs ON prs.project_id = rt.project_id
+		WHERE rt.release_id = ?`, defaultReleaseWaitMinutes, releaseID)
+	if err != nil {
+		return ReleaseTag{}, err
+	}
+	return ReleaseTag{
+		ReleaseID:     w.ReleaseID,
+		ProjectID:     w.ProjectID,
+		RepoID:        w.RepoID,
+		RepoName:      w.RepoName,
+		TagName:       w.TagName,
+		CommitSHA:     w.CommitSHA,
+		DefaultBranch: w.DefaultBranch,
+		State:         releaseTagWaitingCI,
+		RequestedBy:   w.RequestedBy,
+		RequestedAt:   w.RequestedAt,
+		Note:          releaseTagWaitNote(w.DefaultBranch, w.CommitSHA, w.WaitMinutes, false),
+	}, nil
+}
+
 func loadReleaseTagView(ctx context.Context, q *store.Q, releaseID string) (ReleaseTag, error) {
+	if wait, err := loadReleaseTagWaitView(ctx, q, releaseID); err == nil {
+		return wait, nil
+	} else if !store.NotFound(err) {
+		return ReleaseTag{}, err
+	}
 	var out ReleaseTag
 	err := q.Get(ctx, &out, `SELECT rt.release_id, rt.project_id, rt.repo_id, gr.name AS repo_name, rt.tag_name, rt.commit_sha,
 			rt.default_branch, rt.state, rt.requested_by, rt.requested_at, rt.tag_at, rt.ended_by, rt.ended_at, rt.end_reason, rt.end_note, rt.tagged_at
@@ -331,15 +445,33 @@ func (s *Service) onIssueReleaseEvent(ctx context.Context, q *store.Q, e Event) 
 			} else if !store.NotFound(err) {
 				return err
 			}
+			var rw releaseTagWaitRow
+			if err := q.Get(ctx, &rw, `SELECT `+releaseTagWaitColumns+` FROM release_tag_waits WHERE release_id = ?`, rid); err == nil {
+				var p Project
+				if pErr := q.Get(ctx, &p, `SELECT * FROM projects WHERE id = ?`, *e.ProjectID); pErr != nil {
+					if store.NotFound(pErr) {
+						continue
+					}
+					return pErr
+				}
+				if err := s.cancelReleaseTagWaitTx(ctx, q, p, rw, "issue_reopened", "An issue in this release was reopened", nowMs, false); err != nil {
+					return err
+				}
+			} else if !store.NotFound(err) {
+				return err
+			}
 		}
 	}
 	return nil
 }
 
-// SweepReleases checks ready planned releases, processes announced/due release tags,
+// SweepReleases checks ready planned releases, pending CI waits, announced/due release tags,
 // retries queued lead notices, and watches tag-started GitHub Actions workflow runs for failures.
 func (s *Service) SweepReleases(ctx context.Context, now time.Time) error {
 	if err := s.sweepReleaseReady(ctx, now); err != nil {
+		return err
+	}
+	if err := s.sweepReleaseWaits(ctx, now); err != nil {
 		return err
 	}
 	if err := s.sweepReleaseAnnouncements(ctx, now); err != nil {
@@ -386,6 +518,7 @@ func (s *Service) sweepReleaseReady(ctx context.Context, now time.Time) error {
 		LEFT JOIN release_ready_state rs ON rs.release_id = r.id
 		WHERE r.state = 'planned' AND prs.who = ? AND p.agents_run = TRUE AND p.archived_at IS NULL
 			AND NOT EXISTS (SELECT 1 FROM release_tags rt WHERE rt.release_id = r.id AND rt.state IN (?, ?, ?, ?))
+			AND NOT EXISTS (SELECT 1 FROM release_tag_waits rw WHERE rw.release_id = r.id)
 			AND (rs.release_id IS NULL OR rs.dirty = TRUE OR (rs.is_ready = TRUE AND rs.woken_seq < rs.ready_seq))
 		ORDER BY r.project_id, r.id LIMIT ?`,
 		releaseWhoTopAgent, releaseTagAnnounced, releaseTagTagging, releaseTagDone, releaseTagWorkflowBlocked, maxReleaseSweepBatch); err != nil || len(cands) == 0 {
@@ -425,8 +558,9 @@ func (s *Service) checkReleaseReady(ctx context.Context, projectID, releaseID, r
 			return err
 		}
 		var blocked bool
-		if err := q.Get(ctx, &blocked, `SELECT EXISTS (SELECT 1 FROM release_tags WHERE release_id = ? AND state IN (?, ?, ?, ?))`,
-			releaseID, releaseTagAnnounced, releaseTagTagging, releaseTagDone, releaseTagWorkflowBlocked); err != nil || blocked {
+		if err := q.Get(ctx, &blocked, `SELECT EXISTS (SELECT 1 FROM release_tags WHERE release_id = ? AND state IN (?, ?, ?, ?))
+			OR EXISTS (SELECT 1 FROM release_tag_waits WHERE release_id = ?)`,
+			releaseID, releaseTagAnnounced, releaseTagTagging, releaseTagDone, releaseTagWorkflowBlocked, releaseID); err != nil || blocked {
 			return err
 		}
 		total, done, err = releaseIssueCounts(ctx, q, releaseID)
@@ -798,15 +932,17 @@ func (s *Service) authorizeReleaseTagCaller(ctx context.Context, q *store.Q, a A
 }
 
 // RequestReleaseTag verifies every requirement against GitHub and announces the tag
-// (or creates it immediately when agents_release_minutes is 0).
+// (or waits for pending CI and announces once green, or tags immediately when wait is 0).
 func (s *Service) RequestReleaseTag(ctx context.Context, a Actor, releaseID string, in ReleaseTagInput) (ReleaseTag, error) {
 	if a.outsideConfined() {
 		return ReleaseTag{}, errOutsideScope
 	}
 	var (
-		p    Project
-		r    Release
-		repo gitRepo
+		p             Project
+		r             Release
+		repo          gitRepo
+		waitCommitSHA string
+		hadWait       bool
 	)
 	if err := s.DB.Tx(ctx, func(q *store.Q) error {
 		projectID, err := projectOf(ctx, q, "releases", releaseID)
@@ -831,6 +967,12 @@ func (s *Service) RequestReleaseTag(ctx context.Context, a Actor, releaseID stri
 			case releaseTagAnnounced, releaseTagTagging:
 				return fail(http.StatusConflict, "wrong_state", "A release tag is already announced or in progress. Stop it first or wait for it to finish")
 			}
+		} else if !store.NotFound(err) {
+			return err
+		}
+		if w, err := loadReleaseTagWaitRow(ctx, q, releaseID); err == nil {
+			hadWait = true
+			waitCommitSHA = w.CommitSHA
 		} else if !store.NotFound(err) {
 			return err
 		}
@@ -882,16 +1024,98 @@ func (s *Service) RequestReleaseTag(ctx context.Context, a Actor, releaseID stri
 		return ReleaseTag{}, s.asked(ctx, *repo.AccountID, err)
 	}
 
-	hasAny, anyPending, anyFailed, anyInconclusive, isGreen, suitesOK := s.checkCommitCIGreen(ctx, readClient, repo.Name, headSHA)
+	ci := s.inspectCommitCI(ctx, readClient, repo.Name, headSHA)
 	switch {
-	case !suitesOK:
+	case !ci.suitesOK || !ci.statusOK:
 		return ReleaseTag{}, fail(http.StatusConflict, "ci_unknown", fmt.Sprintf("CI status for %s (%s) could not be verified on GitHub. Retry shortly", defaultBranch, shortSHA(headSHA)))
-	case !hasAny:
-		return ReleaseTag{}, fail(http.StatusConflict, "ci_missing", fmt.Sprintf("No CI checks ran on %s (%s). Wait for CI checks or tag manually on GitHub", defaultBranch, shortSHA(headSHA)))
-	case anyPending:
-		return ReleaseTag{}, fail(http.StatusConflict, "ci_pending", fmt.Sprintf("CI checks on %s (%s) are still running. Wait until they finish green and call publish_release with tag: true again", defaultBranch, shortSHA(headSHA)))
-	case anyFailed || anyInconclusive || !isGreen:
+	case ci.anyFailed || ci.anyInconclusive || (!ci.anyPending && ci.buildState == "failed"):
+		if hadWait {
+			if err := s.DB.Tx(ctx, func(q *store.Q) error {
+				if err := lockWork(ctx, q, p.WorkspaceID, p.ID); err != nil {
+					return err
+				}
+				if err := q.Lock(ctx, "releases", releaseID); err != nil {
+					return err
+				}
+				acc, err := s.project(ctx, q, a, p.ID, canWrite)
+				if err != nil {
+					return err
+				}
+				if err := s.authorizeReleaseTagCaller(ctx, q, a, acc.Project, acc); err != nil {
+					return err
+				}
+				return q.Exec(ctx, `DELETE FROM release_tag_waits WHERE release_id = ? AND (commit_sha = ? OR commit_sha = ?)`, releaseID, waitCommitSHA, headSHA)
+			}); err != nil {
+				s.Log.Warn("clearing failed release tag wait failed", "release", releaseID, "err", err)
+			}
+		}
 		return ReleaseTag{}, fail(http.StatusConflict, "ci_not_green", fmt.Sprintf("CI is not green on %s (%s). Fix the failing check before requesting the tag", defaultBranch, shortSHA(headSHA)))
+	case !ci.hasAny:
+		return ReleaseTag{}, fail(http.StatusConflict, "ci_missing", fmt.Sprintf("No CI checks ran on %s (%s). Wait for CI checks or tag manually on GitHub", defaultBranch, shortSHA(headSHA)))
+	case ci.anyPending || !ci.isGreen:
+		// Checks are pending, or suites passed while the build rollup is running, missing, or unreadable.
+		nowMs := s.clock().UnixMilli()
+		var out ReleaseTag
+		if err := s.DB.Tx(ctx, func(q *store.Q) error {
+			if err := lockWork(ctx, q, p.WorkspaceID, p.ID); err != nil {
+				return err
+			}
+			if err := q.Lock(ctx, "releases", releaseID); err != nil {
+				return err
+			}
+			acc, err := s.project(ctx, q, a, p.ID, canWrite)
+			if err != nil {
+				return err
+			}
+			p = acc.Project
+			if err := s.authorizeReleaseTagCaller(ctx, q, a, p, acc); err != nil {
+				return err
+			}
+			if existing, err := loadReleaseTagRow(ctx, q, releaseID); err == nil {
+				switch existing.State {
+				case releaseTagDone:
+					return fail(http.StatusConflict, "already_tagged", fmt.Sprintf("This release is already tagged as %s (%s)", existing.TagName, shortSHA(existing.CommitSHA)))
+				case releaseTagAnnounced, releaseTagTagging:
+					return fail(http.StatusConflict, "wrong_state", "A release tag is already announced or in progress. Stop it first or wait for it to finish")
+				}
+			} else if !store.NotFound(err) {
+				return err
+			}
+			ok, _, msg, err := s.checkReleaseLocalReady(ctx, q, releaseID)
+			if err != nil {
+				return err
+			}
+			if !ok {
+				return fail(http.StatusConflict, "wrong_state", msg)
+			}
+			alreadyWaiting := false
+			if existingWait, err := loadReleaseTagWaitRow(ctx, q, releaseID); err == nil &&
+				existingWait.RepoID == repo.ID && existingWait.TagName == tagName &&
+				existingWait.CommitSHA == headSHA && existingWait.DefaultBranch == defaultBranch {
+				alreadyWaiting = true
+			} else if err != nil && !store.NotFound(err) {
+				return err
+			} else {
+				if err := q.Exec(ctx, `INSERT INTO release_tag_waits (release_id, project_id, repo_id, tag_name, commit_sha, default_branch, requested_by, requested_at, updated_at)
+					VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+					ON CONFLICT (release_id) DO UPDATE SET repo_id = excluded.repo_id, tag_name = excluded.tag_name, commit_sha = excluded.commit_sha,
+						default_branch = excluded.default_branch, requested_by = excluded.requested_by, requested_at = excluded.requested_at, updated_at = excluded.updated_at`,
+					releaseID, p.ID, repo.ID, tagName, headSHA, defaultBranch, optional(a.UserID), nowMs, nowMs); err != nil {
+					return err
+				}
+			}
+			out, err = loadReleaseTagWaitView(ctx, q, releaseID)
+			if err != nil {
+				return err
+			}
+			if alreadyWaiting {
+				out.Note = releaseTagWaitNote(out.DefaultBranch, out.CommitSHA, p.AgentsReleaseMinutes, true)
+			}
+			return nil
+		}); err != nil {
+			return ReleaseTag{}, err
+		}
+		return out, nil
 	}
 
 	nowMs := s.clock().UnixMilli()
@@ -927,6 +1151,9 @@ func (s *Service) RequestReleaseTag(ctx context.Context, a Actor, releaseID stri
 		}
 		if !ok {
 			return fail(http.StatusConflict, "wrong_state", msg)
+		}
+		if err := q.Exec(ctx, `DELETE FROM release_tag_waits WHERE release_id = ?`, releaseID); err != nil {
+			return err
 		}
 		tagAt = nowMs + p.AgentsReleaseMinutes*60_000
 		if err := q.Exec(ctx, `INSERT INTO release_tags (release_id, project_id, repo_id, tag_name, commit_sha, default_branch, state, requested_by, requested_at, tag_at, claim_id, claimed_at, ended_by, ended_at, end_reason, end_note, tag_object_sha, tagged_at, lead_notice, lead_notice_at, ref_attempted, runs_checked_at, runs_settled, updated_at)
@@ -971,7 +1198,6 @@ func (s *Service) StopReleaseTag(ctx context.Context, a Actor, releaseID string,
 	nowMs := s.clock().UnixMilli()
 	var (
 		p       Project
-		rt      releaseTagRow
 		reqKind string
 	)
 	if err := s.DB.Tx(ctx, func(q *store.Q) error {
@@ -990,14 +1216,53 @@ func (s *Service) StopReleaseTag(ctx context.Context, a Actor, releaseID string,
 		if err := q.Lock(ctx, "releases", releaseID); err != nil {
 			return err
 		}
-		rt, err = loadReleaseTagRow(ctx, q, releaseID)
-		if store.NotFound(err) || (err == nil && rt.State != releaseTagAnnounced) {
-			return fail(http.StatusConflict, "wrong_state", "There is no announced release tag to stop")
+		rt, rtErr := loadReleaseTagRow(ctx, q, releaseID)
+		if rtErr != nil && !store.NotFound(rtErr) {
+			return rtErr
 		}
+		if rtErr == nil && rt.State == releaseTagAnnounced {
+			reqKind, err = releaseRequesterKind(ctx, q, rt.RequestedBy)
+			if err != nil {
+				return err
+			}
+			var (
+				notice   string
+				noticeAt *int64
+			)
+			if reqKind == "agent" {
+				notice = formatReleaseTagStoppedMessage(rt.TagName, a.Name, note)
+				noticeAt = &nowMs
+			}
+			if err := q.Exec(ctx, `UPDATE release_tags SET state = ?, ended_by = ?, ended_at = ?, end_reason = 'stopped', end_note = ?, lead_notice = ?, lead_notice_at = ?, updated_at = ?
+				WHERE release_id = ? AND state = ?`,
+				releaseTagStopped, a.UserID, nowMs, note, notice, noticeAt, nowMs, releaseID, releaseTagAnnounced); err != nil {
+				return err
+			}
+			val := rt.TagName
+			ev := releaseTagEvent(p, releaseID, "release.tag_stopped").changed("tag", &val, optional(note))
+			if reqKind == "human" && deref(rt.RequestedBy) != a.UserID {
+				ev.Tell = []string{deref(rt.RequestedBy)}
+			}
+			return s.record(ctx, q, a, ev)
+		}
+		if rtErr == nil && oneOf(rt.State, releaseTagTagging, releaseTagDone) {
+			return fail(http.StatusConflict, "wrong_state", "There is no announced or waiting release tag to stop")
+		}
+		rw, rwErr := loadReleaseTagWaitRow(ctx, q, releaseID)
+		if store.NotFound(rwErr) {
+			return fail(http.StatusConflict, "wrong_state", "There is no announced or waiting release tag to stop")
+		}
+		if rwErr != nil {
+			return rwErr
+		}
+		n, err := q.ExecN(ctx, `DELETE FROM release_tag_waits WHERE release_id = ?`, releaseID)
 		if err != nil {
 			return err
 		}
-		reqKind, err = releaseRequesterKind(ctx, q, rt.RequestedBy)
+		if n == 0 {
+			return fail(http.StatusConflict, "wrong_state", "There is no announced or waiting release tag to stop")
+		}
+		reqKind, err = releaseRequesterKind(ctx, q, rw.RequestedBy)
 		if err != nil {
 			return err
 		}
@@ -1006,18 +1271,25 @@ func (s *Service) StopReleaseTag(ctx context.Context, a Actor, releaseID string,
 			noticeAt *int64
 		)
 		if reqKind == "agent" {
-			notice = formatReleaseTagStoppedMessage(rt.TagName, a.Name, note)
+			notice = formatReleaseTagStoppedMessage(rw.TagName, a.Name, note)
 			noticeAt = &nowMs
 		}
-		if err := q.Exec(ctx, `UPDATE release_tags SET state = ?, ended_by = ?, ended_at = ?, end_reason = 'stopped', end_note = ?, lead_notice = ?, lead_notice_at = ?, updated_at = ?
-			WHERE release_id = ? AND state = ?`,
-			releaseTagStopped, a.UserID, nowMs, note, notice, noticeAt, nowMs, releaseID, releaseTagAnnounced); err != nil {
+		if err := q.Exec(ctx, `INSERT INTO release_tags (release_id, project_id, repo_id, tag_name, commit_sha, default_branch, state, requested_by, requested_at, tag_at, claim_id, claimed_at, ended_by, ended_at, end_reason, end_note, tag_object_sha, tagged_at, lead_notice, lead_notice_at, ref_attempted, runs_checked_at, runs_settled, updated_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, NULL, ?, ?, 'stopped', ?, '', NULL, ?, ?, FALSE, NULL, FALSE, ?)
+			ON CONFLICT (release_id) DO UPDATE SET repo_id = excluded.repo_id, tag_name = excluded.tag_name, commit_sha = excluded.commit_sha,
+				default_branch = excluded.default_branch, state = excluded.state, requested_by = excluded.requested_by, requested_at = excluded.requested_at,
+				tag_at = 0, claim_id = NULL, claimed_at = NULL, ended_by = excluded.ended_by, ended_at = excluded.ended_at,
+				end_reason = excluded.end_reason, end_note = excluded.end_note, tag_object_sha = '', tagged_at = NULL,
+				lead_notice = excluded.lead_notice, lead_notice_at = excluded.lead_notice_at, ref_attempted = FALSE, runs_checked_at = NULL, runs_settled = FALSE, updated_at = excluded.updated_at
+			WHERE release_tags.state NOT IN (?, ?, ?)`,
+			releaseID, p.ID, rw.RepoID, rw.TagName, rw.CommitSHA, rw.DefaultBranch, releaseTagStopped, rw.RequestedBy, rw.RequestedAt, a.UserID, nowMs, note, notice, noticeAt, nowMs,
+			releaseTagAnnounced, releaseTagTagging, releaseTagDone); err != nil {
 			return err
 		}
-		val := rt.TagName
+		val := rw.TagName
 		ev := releaseTagEvent(p, releaseID, "release.tag_stopped").changed("tag", &val, optional(note))
-		if reqKind == "human" && deref(rt.RequestedBy) != a.UserID {
-			ev.Tell = []string{deref(rt.RequestedBy)}
+		if reqKind == "human" && deref(rw.RequestedBy) != a.UserID {
+			ev.Tell = []string{deref(rw.RequestedBy)}
 		}
 		return s.record(ctx, q, a, ev)
 	}); err != nil {
@@ -1091,6 +1363,17 @@ func formatReleaseTagStoppedMessage(tagName, who, note string) string {
 func formatReleaseTagCancelledMessage(tagName, reason, detail string) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "Release tag %s announcement was cancelled (%s).\n", singleLineFold(tagName, 80), singleLineFold(reason, 40))
+	if detail != "" {
+		b.WriteString(detail)
+		b.WriteByte('\n')
+	}
+	b.WriteString("Resolve this before calling publish_release with tag: true again.")
+	return b.String()
+}
+
+func formatReleaseTagWaitCancelledMessage(tagName, reason, detail string) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "Release tag %s waiting for CI was cancelled (%s).\n", singleLineFold(tagName, 80), singleLineFold(reason, 40))
 	if detail != "" {
 		b.WriteString(detail)
 		b.WriteByte('\n')
@@ -1206,13 +1489,320 @@ func (s *Service) deliverReleaseLeadNotice(ctx context.Context, releaseID string
 
 func (s *Service) cancelProjectReleaseTags(ctx context.Context, q *store.Q, p Project, reason, detail string, nowMs int64) error {
 	var rows []releaseTagRow
-	if err := q.Select(ctx, &rows, `SELECT `+releaseTagRowColumns+` FROM release_tags WHERE project_id = ? AND state = ? ORDER BY release_id`, p.ID, releaseTagAnnounced); err != nil || len(rows) == 0 {
+	if err := q.Select(ctx, &rows, `SELECT `+releaseTagRowColumns+` FROM release_tags WHERE project_id = ? AND state = ? ORDER BY release_id`, p.ID, releaseTagAnnounced); err != nil {
 		return err
 	}
 	for _, rt := range rows {
 		if err := s.cancelReleaseTagTx(ctx, q, p, rt, reason, detail, nowMs); err != nil {
 			return err
 		}
+	}
+	var waits []releaseTagWaitRow
+	if err := q.Select(ctx, &waits, `SELECT `+releaseTagWaitColumns+` FROM release_tag_waits WHERE project_id = ? ORDER BY release_id`, p.ID); err != nil {
+		return err
+	}
+	for _, rw := range waits {
+		if err := s.cancelReleaseTagWaitTx(ctx, q, p, rw, reason, detail, nowMs, false); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *Service) cancelReleaseTagWaitTx(ctx context.Context, q *store.Q, p Project, rw releaseTagWaitRow, reason, detail string, nowMs int64, strictMatch bool) error {
+	if existing, err := loadReleaseTagRow(ctx, q, rw.ReleaseID); err == nil && oneOf(existing.State, releaseTagAnnounced, releaseTagTagging, releaseTagDone) {
+		return nil
+	} else if err != nil && !store.NotFound(err) {
+		return err
+	}
+	var (
+		n   int64
+		err error
+	)
+	if strictMatch {
+		n, err = q.ExecN(ctx, `DELETE FROM release_tag_waits WHERE release_id = ? AND repo_id = ? AND tag_name = ? AND commit_sha = ? AND default_branch = ? AND requested_at = ?`,
+			rw.ReleaseID, rw.RepoID, rw.TagName, rw.CommitSHA, rw.DefaultBranch, rw.RequestedAt)
+	} else {
+		n, err = q.ExecN(ctx, `DELETE FROM release_tag_waits WHERE release_id = ?`, rw.ReleaseID)
+	}
+	if err != nil || n == 0 {
+		return err
+	}
+	reqKind, err := releaseRequesterKind(ctx, q, rw.RequestedBy)
+	if err != nil {
+		return err
+	}
+	var (
+		notice   string
+		noticeAt *int64
+	)
+	if reason == "setting_off" && reqKind == "agent" {
+		// The lead no longer brings out releases, and whoever switched it off knows.
+		reqKind = ""
+	}
+	if reqKind == "agent" {
+		notice = formatReleaseTagWaitCancelledMessage(rw.TagName, reason, detail)
+		noticeAt = &nowMs
+	}
+	if err := q.Exec(ctx, `INSERT INTO release_tags (release_id, project_id, repo_id, tag_name, commit_sha, default_branch, state, requested_by, requested_at, tag_at, claim_id, claimed_at, ended_by, ended_at, end_reason, end_note, tag_object_sha, tagged_at, lead_notice, lead_notice_at, ref_attempted, runs_checked_at, runs_settled, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, NULL, NULL, ?, ?, ?, '', NULL, ?, ?, FALSE, NULL, FALSE, ?)
+		ON CONFLICT (release_id) DO UPDATE SET repo_id = excluded.repo_id, tag_name = excluded.tag_name, commit_sha = excluded.commit_sha,
+			default_branch = excluded.default_branch, state = excluded.state, requested_by = excluded.requested_by, requested_at = excluded.requested_at,
+			tag_at = 0, claim_id = NULL, claimed_at = NULL, ended_by = NULL, ended_at = excluded.ended_at,
+			end_reason = excluded.end_reason, end_note = excluded.end_note, tag_object_sha = '', tagged_at = NULL,
+			lead_notice = excluded.lead_notice, lead_notice_at = excluded.lead_notice_at, ref_attempted = FALSE, runs_checked_at = NULL, runs_settled = FALSE, updated_at = excluded.updated_at
+		WHERE release_tags.state NOT IN (?, ?, ?)`,
+		rw.ReleaseID, p.ID, rw.RepoID, rw.TagName, rw.CommitSHA, rw.DefaultBranch, releaseTagCancelled, rw.RequestedBy, rw.RequestedAt, nowMs, reason, cutRunes(detail, maxReleaseStopNote), notice, noticeAt, nowMs,
+		releaseTagAnnounced, releaseTagTagging, releaseTagDone); err != nil {
+		return err
+	}
+	val := rw.TagName
+	ev := releaseTagEvent(p, rw.ReleaseID, "release.tag_cancelled").changed("tag", &val, &reason)
+	if reqKind == "human" {
+		ev.Tell = []string{deref(rw.RequestedBy)}
+	}
+	if err := s.record(ctx, q, systemActor, ev); err != nil {
+		return err
+	}
+	if reqKind == "agent" {
+		rid := rw.ReleaseID
+		q.AfterCommit(func() {
+			if err := s.deliverReleaseLeadNotice(context.Background(), rid, nowMs); err != nil {
+				s.Log.Warn("delivering release cancel notice failed", "release", rid, "err", err)
+			}
+		})
+	}
+	return nil
+}
+
+func (s *Service) cancelReleaseTagWait(ctx context.Context, p Project, rw releaseTagWaitRow, reason, detail string, nowMs int64) error {
+	return s.DB.Tx(ctx, func(q *store.Q) error {
+		if err := lockWork(ctx, q, p.WorkspaceID, p.ID); err != nil {
+			return err
+		}
+		if err := q.Lock(ctx, "releases", rw.ReleaseID); err != nil {
+			return err
+		}
+		return s.cancelReleaseTagWaitTx(ctx, q, p, rw, reason, detail, nowMs, true)
+	})
+}
+
+func (s *Service) sweepReleaseWaits(ctx context.Context, now time.Time) error {
+	nowMs := now.UnixMilli()
+	var rows []releaseTagWaitRow
+	if err := s.DB.Q().Select(ctx, &rows, `SELECT `+releaseTagWaitColumns+` FROM release_tag_waits
+		ORDER BY requested_at, release_id LIMIT ?`, maxReleaseSweepBatch); err != nil || len(rows) == 0 {
+		return err
+	}
+	for _, rw := range rows {
+		if err := s.checkReleaseTagWait(ctx, rw, nowMs); err != nil {
+			s.Log.Warn("release CI wait check failed", "release", rw.ReleaseID, "err", err)
+		}
+	}
+	return nil
+}
+
+func (s *Service) checkReleaseTagWait(ctx context.Context, rw releaseTagWaitRow, nowMs int64) error {
+	q := s.DB.Q()
+	var p Project
+	if err := q.Get(ctx, &p, `SELECT * FROM projects WHERE id = ?`, rw.ProjectID); store.NotFound(err) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	who, _, err := projectReleaseSettings(ctx, q, p.ID)
+	if err != nil {
+		return err
+	}
+	if who != releaseWhoTopAgent || p.ArchivedAt != nil {
+		return s.cancelReleaseTagWait(ctx, p, rw, "setting_off", "Release tagging by the top agent was switched off", nowMs)
+	}
+	r, err := loadRelease(ctx, q, rw.ReleaseID)
+	if store.NotFound(err) {
+		return s.cancelReleaseTagWait(ctx, p, rw, "not_planned", "The release no longer exists", nowMs)
+	} else if err != nil {
+		return err
+	}
+	ok, reason, msg, err := s.checkReleaseLocalReady(ctx, q, rw.ReleaseID)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return s.cancelReleaseTagWait(ctx, p, rw, reason, msg, nowMs)
+	}
+	var connected bool
+	if err := q.Get(ctx, &connected, `SELECT EXISTS (SELECT 1 FROM project_repos WHERE project_id = ? AND repo_id = ? AND enabled)`, p.ID, rw.RepoID); err != nil {
+		return err
+	}
+	if !connected {
+		return s.cancelReleaseTagWait(ctx, p, rw, "not_connected", "The repository is no longer connected", nowMs)
+	}
+	var repo gitRepo
+	if err := q.Get(ctx, &repo, `SELECT * FROM git_repos WHERE id = ?`, rw.RepoID); store.NotFound(err) {
+		return s.cancelReleaseTagWait(ctx, p, rw, "not_connected", "The repository is no longer connected", nowMs)
+	} else if err != nil {
+		return err
+	}
+	if repo.AccountID == nil {
+		return s.cancelReleaseTagWait(ctx, p, rw, "not_connected", "The repository has no connected GitHub App", nowMs)
+	}
+	expired := nowMs-rw.RequestedAt >= releaseTagNoRunTTL.Milliseconds()
+	handleUnchecked := func(err error, reason, detail string) error {
+		if expired {
+			return s.cancelReleaseTagWait(ctx, p, rw, reason, detail, nowMs)
+		}
+		return err
+	}
+	readClient, err := s.gitClient(ctx, *repo.AccountID)
+	if err != nil {
+		return handleUnchecked(gitProblem(err), "github_unreachable",
+			fmt.Sprintf("GitHub could not be checked for %s within 24 hours", shortSHA(rw.CommitSHA)))
+	}
+	tags, _, _, err := readClient.Tags(ctx, repo.Name, "")
+	if err != nil {
+		return handleUnchecked(s.asked(ctx, *repo.AccountID, err), "github_unreachable",
+			fmt.Sprintf("GitHub could not be checked for %s within 24 hours", shortSHA(rw.CommitSHA)))
+	}
+	if resolved, err := resolveTagVersion(r.Name, tags); err != nil {
+		reason := "renamed"
+		if appErr, ok := err.(*Error); ok && appErr.Code == "version_not_higher" {
+			reason = "version_not_higher"
+		}
+		return s.cancelReleaseTagWait(ctx, p, rw, reason, err.Error(), nowMs)
+	} else if resolved != rw.TagName {
+		return s.cancelReleaseTagWait(ctx, p, rw, "renamed",
+			fmt.Sprintf("Release was renamed from %s to %s while waiting for CI", rw.TagName, r.Name), nowMs)
+	}
+	headSHA, _, err := readClient.Head(ctx, repo.Name, rw.DefaultBranch, "")
+	if err != nil {
+		return handleUnchecked(s.asked(ctx, *repo.AccountID, err), "github_unreachable",
+			fmt.Sprintf("GitHub could not be checked for %s within 24 hours", shortSHA(rw.CommitSHA)))
+	}
+	if headSHA != rw.CommitSHA {
+		return s.cancelReleaseTagWait(ctx, p, rw, "new_commit",
+			fmt.Sprintf("Default branch %s moved from %s to %s", rw.DefaultBranch, shortSHA(rw.CommitSHA), shortSHA(headSHA)), nowMs)
+	}
+	ci := s.inspectCommitCI(ctx, readClient, repo.Name, rw.CommitSHA)
+	if !ci.suitesOK || !ci.statusOK {
+		return handleUnchecked(fail(http.StatusConflict, "ci_unknown", "CI status could not be verified on GitHub"),
+			"github_unreachable", fmt.Sprintf("CI status on %s could not be verified within 24 hours", shortSHA(rw.CommitSHA)))
+	}
+	if ci.anyFailed || ci.anyInconclusive {
+		return s.cancelReleaseTagWait(ctx, p, rw, "ci_not_green",
+			fmt.Sprintf("CI checks on %s did not pass", shortSHA(rw.CommitSHA)), nowMs)
+	}
+	if ci.anyPending {
+		if expired {
+			return s.cancelReleaseTagWait(ctx, p, rw, "ci_not_green",
+				fmt.Sprintf("CI checks on %s did not finish within 24 hours", shortSHA(rw.CommitSHA)), nowMs)
+		}
+		return nil
+	}
+	if !ci.hasAny {
+		return s.cancelReleaseTagWait(ctx, p, rw, "ci_not_green",
+			fmt.Sprintf("No CI checks found on %s", shortSHA(rw.CommitSHA)), nowMs)
+	}
+	if !ci.buildOK {
+		return handleUnchecked(fail(http.StatusConflict, "ci_unknown", "CI status could not be verified on GitHub"),
+			"github_unreachable", fmt.Sprintf("CI status on %s could not be verified within 24 hours", shortSHA(rw.CommitSHA)))
+	}
+	if ci.buildState == "failed" {
+		return s.cancelReleaseTagWait(ctx, p, rw, "ci_not_green",
+			fmt.Sprintf("CI checks on %s did not pass", shortSHA(rw.CommitSHA)), nowMs)
+	}
+	if !ci.isGreen {
+		// Rollup is still running/missing (or unavailable) after suites finished; keep checking up to 24 hours.
+		if expired {
+			return s.cancelReleaseTagWait(ctx, p, rw, "ci_not_green",
+				fmt.Sprintf("CI checks on %s did not finish within 24 hours", shortSHA(rw.CommitSHA)), nowMs)
+		}
+		return nil
+	}
+	if existingRef, err := readClient.TagRef(ctx, repo.Name, rw.TagName); err != nil {
+		return handleUnchecked(s.asked(ctx, *repo.AccountID, err), "github_unreachable",
+			fmt.Sprintf("GitHub could not be checked for %s within 24 hours", shortSHA(rw.CommitSHA)))
+	} else if existingRef != nil {
+		return s.cancelReleaseTagWait(ctx, p, rw, "tag_exists_other",
+			fmt.Sprintf("Tag %s already exists at commit %s", rw.TagName, shortSHA(existingRef.CommitSHA)), nowMs)
+	}
+	return s.announceReleaseTagWait(ctx, p, rw, nowMs)
+}
+
+func (s *Service) announceReleaseTagWait(ctx context.Context, p Project, rw releaseTagWaitRow, nowMs int64) error {
+	var (
+		tagAt     int64
+		announced bool
+	)
+	if err := s.DB.Tx(ctx, func(q *store.Q) error {
+		if err := lockWork(ctx, q, p.WorkspaceID, p.ID); err != nil {
+			return err
+		}
+		if err := q.Lock(ctx, "releases", rw.ReleaseID); err != nil {
+			return err
+		}
+		var liveP Project
+		if err := q.Get(ctx, &liveP, `SELECT * FROM projects WHERE id = ?`, p.ID); store.NotFound(err) {
+			return nil
+		} else if err != nil {
+			return err
+		}
+		who, waitMinutes, err := projectReleaseSettings(ctx, q, liveP.ID)
+		if err != nil {
+			return err
+		}
+		if who != releaseWhoTopAgent || liveP.ArchivedAt != nil {
+			return s.cancelReleaseTagWaitTx(ctx, q, liveP, rw, "setting_off", "Release tagging by the top agent was switched off", nowMs, true)
+		}
+		if existing, err := loadReleaseTagRow(ctx, q, rw.ReleaseID); err == nil && oneOf(existing.State, releaseTagAnnounced, releaseTagTagging, releaseTagDone) {
+			return q.Exec(ctx, `DELETE FROM release_tag_waits WHERE release_id = ? AND repo_id = ? AND tag_name = ? AND commit_sha = ? AND default_branch = ? AND requested_at = ?`,
+				rw.ReleaseID, rw.RepoID, rw.TagName, rw.CommitSHA, rw.DefaultBranch, rw.RequestedAt)
+		} else if err != nil && !store.NotFound(err) {
+			return err
+		}
+		ok, reason, msg, err := s.checkReleaseLocalReady(ctx, q, rw.ReleaseID)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return s.cancelReleaseTagWaitTx(ctx, q, liveP, rw, reason, msg, nowMs, true)
+		}
+		var connected bool
+		if err := q.Get(ctx, &connected, `SELECT EXISTS (SELECT 1 FROM project_repos WHERE project_id = ? AND repo_id = ? AND enabled)`, liveP.ID, rw.RepoID); err != nil {
+			return err
+		}
+		if !connected {
+			return s.cancelReleaseTagWaitTx(ctx, q, liveP, rw, "not_connected", "The repository is no longer connected", nowMs, true)
+		}
+		n, err := q.ExecN(ctx, `DELETE FROM release_tag_waits WHERE release_id = ? AND repo_id = ? AND tag_name = ? AND commit_sha = ? AND default_branch = ? AND requested_at = ?`,
+			rw.ReleaseID, rw.RepoID, rw.TagName, rw.CommitSHA, rw.DefaultBranch, rw.RequestedAt)
+		if err != nil || n == 0 {
+			return err
+		}
+		tagAt = nowMs + waitMinutes*60_000
+		if err := q.Exec(ctx, `INSERT INTO release_tags (release_id, project_id, repo_id, tag_name, commit_sha, default_branch, state, requested_by, requested_at, tag_at, claim_id, claimed_at, ended_by, ended_at, end_reason, end_note, tag_object_sha, tagged_at, lead_notice, lead_notice_at, ref_attempted, runs_checked_at, runs_settled, updated_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, NULL, '', '', '', NULL, '', NULL, FALSE, NULL, FALSE, ?)
+			ON CONFLICT (release_id) DO UPDATE SET repo_id = excluded.repo_id, tag_name = excluded.tag_name, commit_sha = excluded.commit_sha,
+				default_branch = excluded.default_branch, state = excluded.state, requested_by = excluded.requested_by, requested_at = excluded.requested_at,
+				tag_at = excluded.tag_at, claim_id = NULL, claimed_at = NULL, ended_by = NULL, ended_at = NULL,
+				end_reason = '', end_note = '', tag_object_sha = '', tagged_at = NULL,
+				lead_notice = '', lead_notice_at = NULL, ref_attempted = FALSE, runs_checked_at = NULL, runs_settled = FALSE, updated_at = excluded.updated_at`,
+			rw.ReleaseID, liveP.ID, rw.RepoID, rw.TagName, rw.CommitSHA, rw.DefaultBranch, releaseTagAnnounced, rw.RequestedBy, nowMs, tagAt, nowMs); err != nil {
+			return err
+		}
+		managers, err := projectManagers(ctx, q, liveP.WorkspaceID, liveP.ID)
+		if err != nil {
+			return err
+		}
+		val := rw.TagName + "@" + shortSHA(rw.CommitSHA)
+		ev := releaseTagEvent(liveP, rw.ReleaseID, "release.tag_announced").changed("tag", nil, &val)
+		ev.Tell = managers
+		announced = true
+		return s.record(ctx, q, systemActor, ev)
+	}); err != nil || !announced {
+		return err
+	}
+	if tagAt <= nowMs {
+		return s.executeReleaseTag(ctx, rw.ReleaseID, s.clock().UnixMilli())
 	}
 	return nil
 }

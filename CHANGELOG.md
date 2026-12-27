@@ -7,6 +7,10 @@ number rises with every release, also for new features, and after 9 the middle o
 
 ## [Unreleased]
 
+### Changed
+
+- Calling `publish_release` with `tag: true` while CI still runs on the head commit now keeps the request (`waiting_ci`) instead of refusing with `ci_pending`. Once CI turns green, Kura announces the tag automatically with the full waiting time; if CI fails, times out after 24 hours, the branch moves, or an issue reopens, Kura cancels the request and notifies the lead. People see the waiting state on the release page and can stop it.
+
 ### Fixed
 
 - A job of Claude Code ends when the program read several messages at once. It reports them as one text, and the runner went on waiting for them up to
