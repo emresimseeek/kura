@@ -984,7 +984,7 @@ func TestConflictPromptFormat(t *testing.T) {
 		Issue: JobIssue{ID: "i1", Key: "KUR-1"},
 		Repo:  &JobRepo{Name: "acme/r", Branch: "kura/kur-1", DefaultBranch: "main"},
 	}
-	r.setWorktreeConflicts("KUR-1-i1", job, strings.Repeat("b", 40), "kura/kur-1", []string{"a.go"})
+	r.setWorktreeConflicts("KUR-1-i1", job, strings.Repeat("b", 40), "kura/kur-1", []string{"a.go"}, nil)
 	if got := r.worktreeConflictBranch("KUR-1-i1"); got != "kura/kur-1" {
 		t.Fatalf("expected stored conflict branch kura/kur-1, got %q", got)
 	}
@@ -1659,5 +1659,196 @@ func TestSyncLoopDoesNotResetFlushDelay(t *testing.T) {
 	rj.cancel()
 	if len(batch.Steps) == 0 || len(batch.Steps) >= maxBatchSteps {
 		t.Fatalf("expected partial batch flushed on first-step delay, got %d steps", len(batch.Steps))
+	}
+}
+
+func TestUnmarkedConflictAsksOnceAndReportsKeptFiles(t *testing.T) {
+	// Verify mixed prompt wording directly as well.
+	mixed := conflictTurnPromptFor("KUR-35", "main", "main", []string{"a.txt", "bin.dat"}, []string{"a.txt"}, []string{"bin.dat"})
+	for _, want := range []string{"the default branch (main)", "Files with conflict markers to resolve: a.txt", "Conflict files without markers that are unchanged since preparation: bin.dat", "keep it as it is, change it, or delete it"} {
+		if !strings.Contains(mixed, want) {
+			t.Fatalf("expected %q in mixed conflict prompt, got %q", want, mixed)
+		}
+	}
+
+	fs := newFakeServer(t, "kura_runner_unmarked")
+	cloneURL, bare := startLocalGitRemoteBare(t, fs.gitToken, "acme/unmarked")
+
+	// Seed delmod.txt and binary bin.dat on main.
+	seed := t.TempDir()
+	mustGit(t, "", "clone", bare, seed)
+	mustGit(t, seed, "config", "user.name", "Seed")
+	mustGit(t, seed, "config", "user.email", "seed@example.test")
+	if err := os.WriteFile(filepath.Join(seed, "delmod.txt"), []byte("base\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(seed, "bin.dat"), []byte{0x00, 0x01, 0x02, 'b'}, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mustGit(t, seed, "add", "delmod.txt", "bin.dat")
+	mustGit(t, seed, "commit", "-m", "seed unmarked")
+	mustGit(t, seed, "push", bare, "HEAD:refs/heads/main")
+
+	// Create job branch kura/kur-35 modifying both files.
+	branchWT := t.TempDir()
+	mustGit(t, "", "clone", "--branch", "main", bare, branchWT)
+	mustGit(t, branchWT, "config", "user.name", "Branch")
+	mustGit(t, branchWT, "config", "user.email", "branch@example.test")
+	mustGit(t, branchWT, "checkout", "-b", "kura/kur-35")
+	if err := os.WriteFile(filepath.Join(branchWT, "delmod.txt"), []byte("branch edit\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(branchWT, "bin.dat"), []byte{0x00, 0x01, 0x02, 'o'}, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mustGit(t, branchWT, "add", "delmod.txt", "bin.dat")
+	mustGit(t, branchWT, "commit", "-m", "branch edits")
+	mustGit(t, branchWT, "push", bare, "HEAD:refs/heads/kura/kur-35")
+
+	// Advance main: delete delmod.txt and modify bin.dat.
+	mustGit(t, seed, "rm", "delmod.txt")
+	if err := os.WriteFile(filepath.Join(seed, "bin.dat"), []byte{0x00, 0x01, 0x02, 't'}, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mustGit(t, seed, "add", "-A")
+	mustGit(t, seed, "commit", "-m", "main delete and binary")
+	mustGit(t, seed, "push", bare, "HEAD:refs/heads/main")
+
+	gotPrompt := make(chan string, 1)
+	gotFollowUp := make(chan string, 1)
+	extraPrompt := make(chan string, 1)
+	prog := &wrapSessionProgram{
+		name: program.Codex,
+		start: func(_ context.Context, spec program.Spec) (*captureSendSession, error) {
+			gotPrompt <- spec.Prompt
+			cs := &captureSendSession{
+				fakeSession: newFakeSession("s-unm"),
+				sentCh:      make(chan string, 4),
+			}
+			go func() {
+				// Turn 1 leaves both unmarked conflict files untouched.
+				cs.events <- program.Event{Kind: program.Turn, At: time.UnixMilli(1)}
+				select {
+				case msg := <-cs.sentCh:
+					gotFollowUp <- msg
+					// Turn 2 deletes delmod.txt and deliberately keeps bin.dat as prepared.
+					_ = os.Remove(filepath.Join(spec.Dir, "delmod.txt"))
+					cs.events <- program.Event{Kind: program.Turn, At: time.UnixMilli(2)}
+				case <-cs.finishCh:
+				case <-cs.stopCh:
+				}
+				select {
+				case msg := <-cs.sentCh:
+					extraPrompt <- msg
+				case <-cs.finishCh:
+				case <-cs.stopCh:
+				}
+				cs.res = program.Result{Outcome: program.Done}
+				close(cs.events)
+			}()
+			return cs, nil
+		},
+	}
+
+	var polls atomic.Int32
+	fs.pollHook = func(w http.ResponseWriter, r *http.Request, _ PollRequest) bool {
+		if polls.Add(1) == 1 {
+			_ = json.NewEncoder(w).Encode(PollResponse{
+				Jobs: []Job{{
+					ID: "job-unm", Attempt: 1, Key: "k", MCPURL: fs.srv.URL + "/mcp",
+					Issue:   JobIssue{ID: "i1", Key: "KUR-35", Title: "Unmarked conflict"},
+					Project: JobProject{Key: "KUR", Rights: RightsPullRequest},
+					Program: program.Codex,
+					Prompt:  "original prompt",
+					Minutes: 5,
+					Repo: &JobRepo{
+						Name: "acme/unmarked", CloneURL: cloneURL, DefaultBranch: "main", Branch: "kura/kur-35", MergeDefault: true,
+					},
+				}},
+			})
+			return true
+		}
+		<-r.Context().Done()
+		return true
+	}
+
+	r, err := New(Options{
+		Dir: t.TempDir(), Config: Config{ServerURL: fs.srv.URL, Token: "kura_runner_unmarked", Name: "r"},
+		Programs:       map[string]program.Program{program.Codex: prog},
+		StepFlushDelay: time.Millisecond,
+		IdlePollPause:  time.Millisecond,
+		Sleep:          func(context.Context, time.Duration) error { return nil },
+		Jitter:         func(d time.Duration) time.Duration { return d },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	steadyPolls(r)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel = fs.atEnd(cancel)
+	done := make(chan error, 1)
+	go func() { done <- r.Run(ctx) }()
+
+	initial := <-gotPrompt
+	for _, want := range []string{"bin.dat", "delmod.txt", "without markers"} {
+		if !strings.Contains(initial, want) {
+			t.Fatalf("expected %q in initial conflict prompt, got %q", want, initial)
+		}
+	}
+	followUp := <-gotFollowUp
+	for _, want := range []string{"bin.dat", "delmod.txt", "no conflict markers", "unchanged since preparation", "keep it as it is, change it, or delete it"} {
+		if !strings.Contains(followUp, want) {
+			t.Fatalf("expected %q in follow-up prompt, got %q", want, followUp)
+		}
+	}
+	end := <-fs.endCh
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case msg := <-extraPrompt:
+		t.Fatalf("expected only one follow-up question, got extra prompt: %q", msg)
+	default:
+	}
+	if end.Outcome != OutcomeDone {
+		t.Fatalf("expected job done after keeping bin.dat and deleting delmod.txt, got %+v", end)
+	}
+	if end.Detail != "Kept unchanged conflict files: bin.dat" {
+		t.Fatalf("end.Detail = %q, want %q", end.Detail, "Kept unchanged conflict files: bin.dat")
+	}
+
+	var sawAsked, sawKept bool
+	fs.mu.Lock()
+	for _, batch := range fs.steps {
+		for _, st := range batch.Steps {
+			if st.Title == "Conflict decision requested" && strings.Contains(st.Body, "bin.dat") && strings.Contains(st.Body, "delmod.txt") {
+				sawAsked = true
+			}
+			if st.Title == "Kept unchanged conflict files" && st.Body == "bin.dat" {
+				sawKept = true
+			}
+		}
+	}
+	fs.mu.Unlock()
+	if !sawAsked || !sawKept {
+		t.Fatalf("expected decision and kept steps, sawAsked=%v sawKept=%v", sawAsked, sawKept)
+	}
+
+	parentsOut, err := exec.Command("git", "-C", bare, "show", "-s", "--format=%P", "refs/heads/kura/kur-35").Output()
+	if err != nil {
+		t.Fatalf("git show parents: %v", err)
+	}
+	parents := strings.Fields(strings.TrimSpace(string(parentsOut)))
+	if len(parents) != 2 {
+		t.Fatalf("expected 2-parent merge commit pushed, got %v", parents)
+	}
+	bodyOut, err := exec.Command("git", "-C", bare, "show", "-s", "--format=%B", "refs/heads/kura/kur-35").Output()
+	if err != nil {
+		t.Fatalf("git show body: %v", err)
+	}
+	body := strings.TrimSpace(string(bodyOut))
+	if !strings.Contains(body, "Kept unchanged conflict files: bin.dat") || strings.Contains(body, "delmod.txt") {
+		t.Fatalf("unexpected pushed merge commit body: %q", body)
 	}
 }

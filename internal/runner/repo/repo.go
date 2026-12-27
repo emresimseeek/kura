@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -992,15 +993,33 @@ type CommitRequest struct {
 	AuthorEmail       string
 	MergeSecondParent string
 	ConflictFiles     []string
+	ConflictState     map[string]string
+	ConflictAsked     []string
 	LeakAllow         []string
 	Public            bool
 }
 
+// ConflictError reports unresolved merge conflicts, separating files with
+// conflict markers from unchanged conflict files without markers.
+type ConflictError struct {
+	Files         []string
+	MarkerFiles   []string
+	UnmarkedFiles []string
+}
+
+func (e *ConflictError) Error() string {
+	return ErrConflicts.Error() + ": " + strings.Join(e.Files, ", ")
+}
+
+func (e *ConflictError) Unwrap() error { return ErrConflicts }
+
 // CommitResult reports whether a new commit was created.
 type CommitResult struct {
-	Committed       bool
-	HeadOID         string
-	UnresolvedFiles []string
+	Committed         bool
+	HeadOID           string
+	UnresolvedFiles   []string
+	UnmarkedFiles     []string
+	KeptConflictFiles []string
 }
 
 // ResetRequest describes restoring work/<wtKey> to refs/heads/<branch>.
@@ -1040,6 +1059,8 @@ type IntegrateRequest struct {
 	AuthorEmail       string
 	MergeSecondParent string
 	ConflictFiles     []string
+	ConflictState     map[string]string
+	ConflictAsked     []string
 	LeakAllow         []string
 	Public            bool
 }
@@ -1053,6 +1074,8 @@ type IntegrateResult struct {
 	Conflicts         bool
 	SecondParent      string
 	ConflictFiles     []string
+	ConflictState     map[string]string
+	KeptConflictFiles []string
 }
 
 // FetchRemoteBranch fetches refs/heads/<branch> (if present) into repos/<name>.git
@@ -1138,20 +1161,38 @@ func (m *Manager) CommitTurn(ctx context.Context, req CommitRequest) (CommitResu
 
 func (m *Manager) commitTurnLocked(ctx context.Context, repoPath, wtPath string, wtRoot *os.Root, req CommitRequest) (CommitResult, error) {
 	var res CommitResult
+	var kept []string
 	if len(req.ConflictFiles) > 0 {
-		var remaining []string
+		var remaining, remainingMarkers, remainingUnmarked []string
 		for _, rel := range req.ConflictFiles {
-			has, err := hasConflictMarkers(wtRoot, rel)
+			has, fp, err := inspectConflictFile(wtRoot, rel)
 			if err != nil {
 				return res, err
 			}
 			if has {
 				remaining = append(remaining, rel)
+				remainingMarkers = append(remainingMarkers, rel)
+				continue
+			}
+			if want, ok := req.ConflictState[rel]; ok && want != "" && fp == want {
+				if slices.Contains(req.ConflictAsked, rel) {
+					if !slices.Contains(kept, rel) {
+						kept = append(kept, rel)
+					}
+				} else {
+					remaining = append(remaining, rel)
+					remainingUnmarked = append(remainingUnmarked, rel)
+				}
 			}
 		}
 		if len(remaining) > 0 {
 			res.UnresolvedFiles = remaining
-			return res, fmt.Errorf("%w: %s", ErrConflicts, strings.Join(remaining, ", "))
+			res.UnmarkedFiles = remainingUnmarked
+			return res, &ConflictError{
+				Files:         remaining,
+				MarkerFiles:   remainingMarkers,
+				UnmarkedFiles: remainingUnmarked,
+			}
 		}
 	}
 
@@ -1214,6 +1255,9 @@ func (m *Manager) commitTurnLocked(ctx context.Context, repoPath, wtPath string,
 			msg = req.IssueKey
 		}
 	}
+	if len(kept) > 0 {
+		msg += "\n\nKept unchanged conflict files: " + formatConflictPathList(kept)
+	}
 	if coauthor := cleanCoauthorLine(req.Coauthor); coauthor != "" && req.MergeSecondParent == "" {
 		msg += "\n\n" + coauthor
 	}
@@ -1259,6 +1303,7 @@ func (m *Manager) commitTurnLocked(ctx context.Context, repoPath, wtPath string,
 	}
 	res.Committed = true
 	res.HeadOID = commitOID
+	res.KeptConflictFiles = kept
 	return res, nil
 }
 
@@ -1481,6 +1526,8 @@ func (m *Manager) Integrate(ctx context.Context, req IntegrateRequest) (Integrat
 		AuthorEmail:       req.AuthorEmail,
 		MergeSecondParent: req.MergeSecondParent,
 		ConflictFiles:     req.ConflictFiles,
+		ConflictState:     req.ConflictState,
+		ConflictAsked:     req.ConflictAsked,
 		LeakAllow:         req.LeakAllow,
 		Public:            req.Public,
 	})
@@ -1492,6 +1539,9 @@ func (m *Manager) Integrate(ctx context.Context, req IntegrateRequest) (Integrat
 	localOID := comRes.HeadOID
 	res.HeadOID = localOID
 	res.ResolvedConflicts = comRes.Committed && len(req.ConflictFiles) > 0
+	if comRes.Committed && len(comRes.KeptConflictFiles) > 0 {
+		res.KeptConflictFiles = comRes.KeptConflictFiles
+	}
 	if localOID == req.TargetOID {
 		return res, nil
 	}
@@ -1584,11 +1634,16 @@ func (m *Manager) Integrate(ctx context.Context, req IntegrateRequest) (Integrat
 		if err := m.materializeTreeDiff(ctx, repoPath, wtRoot, localOID, treeOID); err != nil {
 			return res, err
 		}
+		conflictState, err := snapshotUnmarkedConflicts(wtRoot, files)
+		if err != nil {
+			return res, err
+		}
 		res.HeadOID = localOID
 		res.Changed = true
 		res.Conflicts = true
 		res.SecondParent = req.TargetOID
 		res.ConflictFiles = files
+		res.ConflictState = conflictState
 		return res, nil
 	}
 	return res, fmt.Errorf("git merge-tree: %w: %s", err, strings.TrimSpace(errStr))
@@ -1808,45 +1863,144 @@ func isNTFSDotGit(seg string) bool {
 	return false
 }
 
+const (
+	conflictStateMissing        = "missing"
+	maxKeptConflictMessageFiles = 20
+)
+
+func formatConflictPathList(files []string) string {
+	limit := min(len(files), maxKeptConflictMessageFiles)
+	shown := make([]string, 0, limit)
+	for _, f := range files[:limit] {
+		clean := strings.Map(func(r rune) rune {
+			if r == '\r' || r == '\n' || r == '\t' {
+				return ' '
+			}
+			if r < 0x20 || r == 0x7f {
+				return -1
+			}
+			return r
+		}, f)
+		shown = append(shown, clean)
+	}
+	list := strings.Join(shown, ", ")
+	if extra := len(files) - limit; extra > 0 {
+		return fmt.Sprintf("%s, and %d more", list, extra)
+	}
+	return list
+}
+
+func snapshotUnmarkedConflicts(wtRoot *os.Root, files []string) (map[string]string, error) {
+	var state map[string]string
+	for _, rel := range files {
+		has, fp, err := inspectConflictFile(wtRoot, rel)
+		if err != nil {
+			return nil, err
+		}
+		if has {
+			continue
+		}
+		if state == nil {
+			state = make(map[string]string)
+		}
+		state[rel] = fp
+	}
+	return state, nil
+}
+
+func dirConflictFingerprint(wtRoot *os.Root, rel string) (bool, string, error) {
+	f, err := wtRoot.OpenFile(rel, os.O_RDONLY|openNoFollow, 0)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return false, conflictStateMissing, nil
+		}
+		return false, "", err
+	}
+	defer f.Close()
+	fst, err := f.Stat()
+	if err != nil {
+		return false, "", err
+	}
+	if !fst.IsDir() {
+		return false, fmt.Sprintf("other:%d", fst.Mode().Type()), nil
+	}
+	entries, err := f.ReadDir(-1)
+	if err != nil {
+		return false, "", err
+	}
+	sort.Slice(entries, func(i, j int) bool {
+		return entries[i].Name() < entries[j].Name()
+	})
+	h := sha256.New()
+	for _, e := range entries {
+		_, _ = fmt.Fprintf(h, "%s:%x\n", e.Name(), uint32(e.Type()))
+	}
+	return false, fmt.Sprintf("dir:%x", h.Sum(nil)), nil
+}
+
 func hasConflictMarkers(wtRoot *os.Root, rel string) (bool, error) {
+	has, _, err := inspectConflictFile(wtRoot, rel)
+	return has, err
+}
+
+func inspectConflictFile(wtRoot *os.Root, rel string) (bool, string, error) {
 	if !isSafeRelTreePath(rel) {
-		return false, fmt.Errorf("%w: unsafe conflict path %q", ErrTamperedWorktree, rel)
+		return false, "", fmt.Errorf("%w: unsafe conflict path %q", ErrTamperedWorktree, rel)
 	}
 	if err := ensureNoSymlinkParentsRoot(wtRoot, rel); err != nil {
-		return false, err
+		return false, "", err
 	}
 	st, err := wtRoot.Lstat(rel)
 	if errors.Is(err, os.ErrNotExist) {
-		// Deleted during conflict resolution.
-		return false, nil
+		return false, conflictStateMissing, nil
 	}
 	if err != nil {
-		return false, err
+		return false, "", err
 	}
-	if st.Mode()&os.ModeSymlink != 0 || !st.Mode().IsRegular() {
-		return false, nil
+	if st.Mode()&os.ModeSymlink != 0 {
+		target, err := wtRoot.Readlink(rel)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				return false, conflictStateMissing, nil
+			}
+			return false, "", err
+		}
+		sum := sha256.Sum256([]byte(target))
+		return false, fmt.Sprintf("symlink:%x", sum), nil
+	}
+	if st.IsDir() {
+		return dirConflictFingerprint(wtRoot, rel)
+	}
+	if !st.Mode().IsRegular() {
+		return false, fmt.Sprintf("other:%d", st.Mode().Type()), nil
 	}
 	f, err := wtRoot.OpenFile(rel, os.O_RDONLY|openNoFollow, 0)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return false, nil
+			return false, conflictStateMissing, nil
 		}
-		return false, err
+		return false, "", err
 	}
 	defer f.Close()
 	fst, err := f.Stat()
-	if err != nil || !fst.Mode().IsRegular() {
-		return false, err
+	if err != nil {
+		return false, "", err
 	}
-	// Use ReadSlice with a fixed buffer so lines longer than 1 MiB never fail.
+	if !fst.Mode().IsRegular() {
+		return false, fmt.Sprintf("other:%d", fst.Mode().Type()), nil
+	}
+	// Use ReadSlice with a fixed buffer so lines longer than 1 MiB never fail,
+	// and hash every byte in the same pass to fingerprint unmarked conflicts.
+	h := sha256.New()
 	r := bufio.NewReaderSize(f, 16<<10)
 	startOfLine := true
 	for {
 		chunk, err := r.ReadSlice('\n')
-		if startOfLine && len(chunk) > 0 {
-			if bytes.HasPrefix(chunk, []byte("<<<<<<< ")) || bytes.HasPrefix(chunk, []byte(">>>>>>> ")) {
-				return true, nil
+		if len(chunk) > 0 {
+			if startOfLine && (bytes.HasPrefix(chunk, []byte("<<<<<<< ")) || bytes.HasPrefix(chunk, []byte(">>>>>>> "))) {
+				return true, "", nil
 			}
+			_, _ = h.Write(chunk)
 		}
 		switch {
 		case errors.Is(err, bufio.ErrBufferFull):
@@ -1854,9 +2008,13 @@ func hasConflictMarkers(wtRoot *os.Root, rel string) (bool, error) {
 		case err == nil:
 			startOfLine = true
 		case errors.Is(err, io.EOF):
-			return false, nil
+			execBit := 0
+			if fst.Mode().Perm()&0o100 != 0 {
+				execBit = 1
+			}
+			return false, fmt.Sprintf("file:%d:%x", execBit, h.Sum(nil)), nil
 		default:
-			return false, err
+			return false, "", err
 		}
 	}
 }

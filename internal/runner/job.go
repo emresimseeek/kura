@@ -78,6 +78,51 @@ func conflictSourceLabel(branch, defaultBranch string) string {
 	}
 }
 
+func formatKeptConflictFiles(files []string) string {
+	limit := min(len(files), maxConflictPromptFiles)
+	shown := make([]string, 0, limit)
+	for _, f := range files[:limit] {
+		shown = append(shown, singleLine(f, 200))
+	}
+	list := strings.Join(shown, ", ")
+	if extra := len(files) - limit; extra > 0 {
+		return fmt.Sprintf("%s, and %d more", list, extra)
+	}
+	return list
+}
+
+func conflictTurnPromptFor(issueKey, branch, defaultBranch string, files, markerFiles, unmarkedFiles []string) string {
+	if len(unmarkedFiles) == 0 {
+		return conflictTurnPrompt(issueKey, branch, defaultBranch, files)
+	}
+	source := conflictSourceLabel(branch, defaultBranch)
+	if len(markerFiles) == 0 {
+		return fmt.Sprintf(
+			"These conflict files from the merge of %s for %s have no conflict markers and are unchanged since preparation: %s.\n"+
+				"Decide for each whether to keep it as it is, change it, or delete it (a file left unchanged on this turn will be accepted as kept and named in the summary).\n"+
+				"Do not undo other changes from %s and do not run git merge.\n"+
+				"Answer with a short summary of your decision and a Commit: line in the repository's style (at most %d characters); the runner makes the commit.",
+			source,
+			singleLine(issueKey, 80),
+			formatKeptConflictFiles(unmarkedFiles),
+			source,
+			repo.MaxCommitSubjectRunes,
+		)
+	}
+	return fmt.Sprintf(
+		"The merge of %s for %s still has unresolved conflicts (no MERGE_HEAD; do not run git merge).\n"+
+			"Files with conflict markers to resolve: %s.\n"+
+			"Conflict files without markers that are unchanged since preparation: %s (decide for each whether to keep it as it is, change it, or delete it; one left unchanged on this turn will be accepted as kept and named in the summary).\n"+
+			"Do not undo other changes from %s. Resolve the markers and decide on the unchanged files, then answer with a short summary and a Commit: line in the repository's style (at most %d characters); the runner makes the commit.",
+		source,
+		singleLine(issueKey, 80),
+		formatConflictFiles(markerFiles),
+		formatKeptConflictFiles(unmarkedFiles),
+		source,
+		repo.MaxCommitSubjectRunes,
+	)
+}
+
 func conflictTurnPrompt(issueKey, branch, defaultBranch string, files []string) string {
 	source := conflictSourceLabel(branch, defaultBranch)
 	return fmt.Sprintf(
@@ -164,6 +209,9 @@ type runningJob struct {
 	closingTurn          bool
 	madeCommit           bool
 	conflictTurns        int
+	conflictAskedParent  string
+	conflictAsked        map[string]bool
+	keptConflictFiles    []string
 	leakRepairTurns      int
 	commitSubjectRetries int
 	lastCommitSubject    string
@@ -1157,14 +1205,28 @@ func (j *runningJob) runOneSession(specPtr *program.Spec, shellNotice string, pr
 					} else if isFinalMain && errors.Is(err, repo.ErrConflicts) && j.conflictTurns < maxConflictTurns {
 						if reason, _ := j.stopInfo(); reason == stopNone && j.currentDeadline().Sub(j.runner.now()) >= 30*time.Second {
 							wtKey := j.worktreeKey()
-							_, files := j.runner.worktreeConflicts(wtKey)
+							secondParent, files := j.runner.worktreeConflicts(wtKey)
 							branch, defaultBranch := j.conflictBranchFallback(wtKey)
+							var confErr *repo.ConflictError
+							var unmarked []string
+							prompt := conflictTurnPrompt(j.job.Issue.Key, branch, defaultBranch, files)
+							stepTitle := "Conflict turn started"
+							stepBody := strings.Join(files, ", ")
+							if errors.As(err, &confErr) && len(confErr.UnmarkedFiles) > 0 {
+								unmarked = confErr.UnmarkedFiles
+								prompt = conflictTurnPromptFor(j.job.Issue.Key, branch, defaultBranch, files, confErr.MarkerFiles, unmarked)
+								stepTitle = "Conflict decision requested"
+								stepBody = strings.Join(confErr.Files, ", ")
+							}
 							sendCtx, sendCancel := context.WithTimeout(j.ctx, 15*time.Second)
-							_, sendErr := session.Send(sendCtx, conflictTurnPrompt(j.job.Issue.Key, branch, defaultBranch, files))
+							_, sendErr := session.Send(sendCtx, prompt)
 							sendCancel()
 							if sendErr == nil {
 								j.conflictTurns++
-								j.recordStep(StepStatus, "Conflict turn started", strings.Join(files, ", "), j.runner.now(), 0)
+								if len(unmarked) > 0 {
+									j.markConflictAsked(secondParent, unmarked)
+								}
+								j.recordStep(StepStatus, stepTitle, stepBody, j.runner.now(), 0)
 								continue
 							}
 						}
@@ -1469,7 +1531,9 @@ func (j *runningJob) runOneSession(specPtr *program.Spec, shellNotice string, pr
 		}
 	}
 	if outcome == OutcomeDone && j.job.Repo != nil && !j.isReadOnly() && endDetail == "" {
-		if j.doneWithoutCodeChanges() {
+		if kept := j.keptConflictDetail(); kept != "" {
+			endDetail = kept
+		} else if j.doneWithoutCodeChanges() {
 			endDetail = emptyDoneDetail
 		}
 	}
@@ -1561,6 +1625,7 @@ func (j *runningJob) commitLocalOnStop() {
 		AuthorEmail:       j.job.Agent.GitEmail,
 		MergeSecondParent: secondParent,
 		ConflictFiles:     conflicts,
+		ConflictState:     j.runner.worktreeConflictState(j.worktreeKey()),
 		LeakAllow:         j.job.Project.LeakAllow,
 		Public:            public,
 	})
@@ -1579,6 +1644,7 @@ func (j *runningJob) commitLocalOnStop() {
 		j.recordCreatedCommitLocked(com.HeadOID)
 		j.stateMu.Unlock()
 		j.runner.clearWorktreeConflicts(j.worktreeKey())
+		j.clearConflictAsked(secondParent)
 		j.recordStep(StepStatus, "Committed "+shortOID(com.HeadOID), msg, j.runner.now(), 0)
 	}
 }
@@ -1901,6 +1967,7 @@ func (j *runningJob) integrateTarget(targetOID, label string, isRemoteJobBranch 
 		AuthorEmail:       j.job.Agent.GitEmail,
 		MergeSecondParent: secondParent,
 		ConflictFiles:     conflicts,
+		ConflictState:     j.runner.worktreeConflictState(wtKey),
 		LeakAllow:         j.job.Project.LeakAllow,
 		Public:            public,
 	})
@@ -1908,10 +1975,12 @@ func (j *runningJob) integrateTarget(targetOID, label string, isRemoteJobBranch 
 		return err
 	}
 	if intRes.Conflicts {
-		j.runner.setWorktreeConflicts(wtKey, j.job, intRes.SecondParent, label, intRes.ConflictFiles)
+		j.runner.setWorktreeConflicts(wtKey, j.job, intRes.SecondParent, label, intRes.ConflictFiles, intRes.ConflictState)
+		j.clearConflictAsked("")
 	} else {
 		if intRes.ResolvedConflicts {
 			j.runner.clearWorktreeConflicts(wtKey)
+			j.clearConflictAsked(secondParent)
 		}
 		if intRes.Merged && !isRemoteJobBranch {
 			j.stateMu.Lock()
@@ -1981,6 +2050,8 @@ func (j *runningJob) commitAndMaybePush(isFinal bool) error {
 		AuthorEmail:       j.job.Agent.GitEmail,
 		MergeSecondParent: secondParent,
 		ConflictFiles:     conflicts,
+		ConflictState:     j.runner.worktreeConflictState(wtKey),
+		ConflictAsked:     j.conflictAskedFor(secondParent),
 		LeakAllow:         j.job.Project.LeakAllow,
 		Public:            public,
 	}
@@ -2041,7 +2112,12 @@ func (j *runningJob) commitAndMaybePush(isFinal bool) error {
 		j.recordCreatedCommitLocked(committed.HeadOID)
 		j.stateMu.Unlock()
 		j.runner.clearWorktreeConflicts(wtKey)
+		j.clearConflictAsked(secondParent)
 		j.recordStep(StepStatus, "Committed "+shortOID(committed.HeadOID), msg, j.runner.now(), 0)
+		if len(committed.KeptConflictFiles) > 0 {
+			j.recordKeptConflictFiles(committed.KeptConflictFiles)
+			j.recordStep(StepStatus, "Kept unchanged conflict files", formatKeptConflictFiles(committed.KeptConflictFiles), j.runner.now(), 0)
+		}
 		j.reportChangedPaths()
 	}
 	// If merge_default was deferred while conflicts were open, merge it now that they are resolved.
@@ -2968,6 +3044,60 @@ func (j *runningJob) commitCoauthor() string {
 		return ""
 	}
 	return repo.ProgramCoauthor(j.job.Program)
+}
+
+func (j *runningJob) conflictAskedFor(secondParent string) []string {
+	j.stateMu.Lock()
+	defer j.stateMu.Unlock()
+	if len(j.conflictAsked) == 0 || j.conflictAskedParent != secondParent {
+		return nil
+	}
+	out := make([]string, 0, len(j.conflictAsked))
+	for f := range j.conflictAsked {
+		out = append(out, f)
+	}
+	return out
+}
+
+func (j *runningJob) markConflictAsked(secondParent string, files []string) {
+	j.stateMu.Lock()
+	defer j.stateMu.Unlock()
+	if j.conflictAsked == nil || j.conflictAskedParent != secondParent {
+		j.conflictAskedParent = secondParent
+		j.conflictAsked = make(map[string]bool, len(files))
+	}
+	for _, f := range files {
+		j.conflictAsked[f] = true
+	}
+}
+
+func (j *runningJob) clearConflictAsked(secondParent string) {
+	j.stateMu.Lock()
+	defer j.stateMu.Unlock()
+	if secondParent == "" || j.conflictAskedParent == secondParent {
+		j.conflictAskedParent = ""
+		j.conflictAsked = nil
+	}
+}
+
+func (j *runningJob) recordKeptConflictFiles(files []string) {
+	j.stateMu.Lock()
+	defer j.stateMu.Unlock()
+	for _, f := range files {
+		if !slices.Contains(j.keptConflictFiles, f) {
+			j.keptConflictFiles = append(j.keptConflictFiles, f)
+		}
+	}
+}
+
+func (j *runningJob) keptConflictDetail() string {
+	j.stateMu.Lock()
+	files := slices.Clone(j.keptConflictFiles)
+	j.stateMu.Unlock()
+	if len(files) == 0 {
+		return ""
+	}
+	return "Kept unchanged conflict files: " + formatKeptConflictFiles(files)
 }
 
 func gitIdentityEnv(agent JobAgent) []string {

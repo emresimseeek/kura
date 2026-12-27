@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1414,5 +1415,220 @@ func TestProgramCoauthorAndCommitTrailers(t *testing.T) {
 	}
 	if got := commitBody("refs/heads/kura/kur-10"); strings.Contains(strings.ToLower(got), "co-authored-by:") {
 		t.Fatalf("expected two-parent commit without co-author line, got %q", got)
+	}
+}
+
+func TestIntegrateUnmarkedConflicts(t *testing.T) {
+	t.Parallel()
+	const tok = "secret_git_token_unmarked_1"
+	srv := newGitHTTPServer(t, tok)
+	bare, _ := srv.createRepo(t, "acme/unmarked", "main")
+	m := newTestManager(t)
+	ctx := context.Background()
+
+	// Seed files on main before preparing the job branch.
+	seed := t.TempDir()
+	runPlainGit(t, "", "clone", bare, seed)
+	runPlainGit(t, seed, "config", "user.name", "Seed")
+	runPlainGit(t, seed, "config", "user.email", "seed@example.test")
+	if err := os.WriteFile(filepath.Join(seed, "delmod.txt"), []byte("base delmod\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(seed, "bin.dat"), []byte{0x00, 0x01, 0x02, 'b'}, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(seed, "text.md"), []byte("base line\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runPlainGit(t, seed, "add", "delmod.txt", "bin.dat", "text.md")
+	runPlainGit(t, seed, "commit", "-m", "seed files")
+	runPlainGit(t, seed, "push", "origin", "main")
+
+	prep, err := m.Prepare(ctx, PrepareRequest{
+		RepoName: "acme/unmarked", CloneURL: srv.url("acme/unmarked"),
+		DefaultBranch: "main", Branch: "kura/kur-90", IssueKey: "KUR-90", ReadToken: tok,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Job branch modifies all three files.
+	if err := os.WriteFile(filepath.Join(prep.WorktreeDir, "delmod.txt"), []byte("branch edit\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(prep.WorktreeDir, "bin.dat"), []byte{0x00, 0x01, 0x02, 'o'}, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(prep.WorktreeDir, "text.md"), []byte("ours line\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	firstCommit, err := m.CommitTurn(ctx, CommitRequest{
+		RepoName: "acme/unmarked", DefaultBranch: "main", Branch: "kura/kur-90", IssueKey: "KUR-90",
+		Message: "edit files", AuthorName: "Bot", AuthorEmail: "bot@example.test",
+	})
+	if err != nil || !firstCommit.Committed {
+		t.Fatalf("CommitTurn branch edits: %+v err=%v", firstCommit, err)
+	}
+
+	// main deletes delmod.txt and modifies bin.dat and text.md.
+	runPlainGit(t, seed, "rm", "delmod.txt")
+	if err := os.WriteFile(filepath.Join(seed, "bin.dat"), []byte{0x00, 0x01, 0x02, 't'}, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(seed, "text.md"), []byte("theirs line\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runPlainGit(t, seed, "add", "-A")
+	runPlainGit(t, seed, "commit", "-m", "main conflicts")
+	runPlainGit(t, seed, "push", "origin", "main")
+	mainOID := strings.TrimSpace(runPlainGit(t, bare, "rev-parse", "refs/heads/main"))
+
+	if _, _, err := m.FetchRemoteBranch(ctx, "acme/unmarked", srv.url("acme/unmarked"), "main", "kura/kur-90", "KUR-90", tok); err != nil {
+		t.Fatal(err)
+	}
+	cRes, err := m.Integrate(ctx, IntegrateRequest{
+		RepoName: "acme/unmarked", DefaultBranch: "main", Branch: "kura/kur-90", IssueKey: "KUR-90",
+		TargetOID: mainOID, CommitMessage: "wip", MergeMessage: "merge main",
+		AuthorName: "Bot", AuthorEmail: "bot@example.test",
+	})
+	if err != nil || !cRes.Conflicts {
+		t.Fatalf("expected conflicts, got %+v err=%v", cRes, err)
+	}
+	wantFiles := []string{"bin.dat", "delmod.txt", "text.md"}
+	if !slices.Equal(cRes.ConflictFiles, wantFiles) {
+		t.Fatalf("ConflictFiles = %v, want %v", cRes.ConflictFiles, wantFiles)
+	}
+	if _, ok := cRes.ConflictState["text.md"]; ok {
+		t.Fatalf("marker conflict text.md must not appear in ConflictState: %v", cRes.ConflictState)
+	}
+	for _, f := range []string{"bin.dat", "delmod.txt"} {
+		if fp := cRes.ConflictState[f]; !strings.HasPrefix(fp, "file:0:") {
+			t.Fatalf("ConflictState[%q] = %q, want file:0:<sha256>", f, fp)
+		}
+	}
+
+	// Untouched commit is blocked for both marker and unmarked conflicts.
+	_, err = m.CommitTurn(ctx, CommitRequest{
+		RepoName: "acme/unmarked", DefaultBranch: "main", Branch: "kura/kur-90", IssueKey: "KUR-90",
+		Message: "bad", AuthorName: "Bot", AuthorEmail: "bot@example.test",
+		MergeSecondParent: cRes.SecondParent, ConflictFiles: cRes.ConflictFiles, ConflictState: cRes.ConflictState,
+	})
+	var confErr *ConflictError
+	if !errors.Is(err, ErrConflicts) || !errors.As(err, &confErr) {
+		t.Fatalf("expected *ConflictError wrapping ErrConflicts, got %v", err)
+	}
+	if !slices.Equal(confErr.MarkerFiles, []string{"text.md"}) || !slices.Equal(confErr.UnmarkedFiles, []string{"bin.dat", "delmod.txt"}) {
+		t.Fatalf("unexpected ConflictError split: %+v", confErr)
+	}
+
+	// ConflictAsked never bypasses a file with conflict markers.
+	_, err = m.CommitTurn(ctx, CommitRequest{
+		RepoName: "acme/unmarked", DefaultBranch: "main", Branch: "kura/kur-90", IssueKey: "KUR-90",
+		Message: "still bad", AuthorName: "Bot", AuthorEmail: "bot@example.test",
+		MergeSecondParent: cRes.SecondParent, ConflictFiles: cRes.ConflictFiles, ConflictState: cRes.ConflictState,
+		ConflictAsked: []string{"text.md", "bin.dat", "delmod.txt"},
+	})
+	if !errors.As(err, &confErr) || !slices.Equal(confErr.MarkerFiles, []string{"text.md"}) || len(confErr.UnmarkedFiles) != 0 {
+		t.Fatalf("expected marker file still blocked even when asked, got %+v err=%v", confErr, err)
+	}
+
+	// Resolving text.md and deleting delmod.txt leaves only bin.dat as unchanged unmarked.
+	if err := os.WriteFile(filepath.Join(prep.WorktreeDir, "text.md"), []byte("merged line\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(prep.WorktreeDir, "delmod.txt")); err != nil {
+		t.Fatal(err)
+	}
+	_, err = m.CommitTurn(ctx, CommitRequest{
+		RepoName: "acme/unmarked", DefaultBranch: "main", Branch: "kura/kur-90", IssueKey: "KUR-90",
+		Message: "forgot bin", AuthorName: "Bot", AuthorEmail: "bot@example.test",
+		MergeSecondParent: cRes.SecondParent, ConflictFiles: cRes.ConflictFiles, ConflictState: cRes.ConflictState,
+	})
+	if !errors.As(err, &confErr) || len(confErr.MarkerFiles) != 0 || !slices.Equal(confErr.UnmarkedFiles, []string{"bin.dat"}) {
+		t.Fatalf("expected only bin.dat unmarked remaining, got %+v err=%v", confErr, err)
+	}
+
+	// Once bin.dat is marked asked, committing accepts it and records it in the result and body.
+	resolved, err := m.CommitTurn(ctx, CommitRequest{
+		RepoName: "acme/unmarked", DefaultBranch: "main", Branch: "kura/kur-90", IssueKey: "KUR-90",
+		Message: "resolve conflicts", AuthorName: "Bot", AuthorEmail: "bot@example.test",
+		MergeSecondParent: cRes.SecondParent, ConflictFiles: cRes.ConflictFiles, ConflictState: cRes.ConflictState,
+		ConflictAsked: []string{"bin.dat"},
+	})
+	if err != nil || !resolved.Committed {
+		t.Fatalf("expected resolved commit, got %+v err=%v", resolved, err)
+	}
+	if !slices.Equal(resolved.KeptConflictFiles, []string{"bin.dat"}) {
+		t.Fatalf("KeptConflictFiles = %v, want [bin.dat]", resolved.KeptConflictFiles)
+	}
+	repoPath := filepath.Join(m.ReposDir, "acme", "unmarked.git")
+	parents := strings.Fields(strings.TrimSpace(runPlainGit(t, repoPath, "show", "-s", "--format=%P", resolved.HeadOID)))
+	if len(parents) != 2 || parents[1] != mainOID {
+		t.Fatalf("expected 2-parent merge ending with %s, got %v", mainOID, parents)
+	}
+	body := strings.TrimSpace(runPlainGit(t, repoPath, "show", "-s", "--format=%B", resolved.HeadOID))
+	wantBody := "resolve conflicts\n\nKept unchanged conflict files: bin.dat"
+	if body != wantBody {
+		t.Fatalf("commit body = %q, want %q", body, wantBody)
+	}
+
+	// Fingerprint covers missing, mode bits, symlinks (without following), and directories.
+	fpDir := t.TempDir()
+	fpRoot, err := os.OpenRoot(fpDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer fpRoot.Close()
+	if has, fp, err := inspectConflictFile(fpRoot, "absent.txt"); err != nil || has || fp != conflictStateMissing {
+		t.Fatalf("absent inspect: has=%v fp=%q err=%v", has, fp, err)
+	}
+	if err := os.WriteFile(filepath.Join(fpDir, "exec.sh"), []byte("echo hi\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, fp644, err := inspectConflictFile(fpRoot, "exec.sh")
+	if err != nil || !strings.HasPrefix(fp644, "file:0:") {
+		t.Fatalf("644 inspect: fp=%q err=%v", fp644, err)
+	}
+	if runtime.GOOS != "windows" {
+		if err := os.Chmod(filepath.Join(fpDir, "exec.sh"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		_, fp755, err := inspectConflictFile(fpRoot, "exec.sh")
+		if err != nil || !strings.HasPrefix(fp755, "file:1:") || fp755 == fp644 {
+			t.Fatalf("755 inspect: fp=%q (644=%q) err=%v", fp755, fp644, err)
+		}
+		outside := filepath.Join(t.TempDir(), "secret")
+		if err := os.WriteFile(outside, []byte("<<<<<<< ours\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(outside, filepath.Join(fpDir, "link")); err != nil {
+			t.Fatal(err)
+		}
+		has, symFP1, err := inspectConflictFile(fpRoot, "link")
+		if err != nil || has || !strings.HasPrefix(symFP1, "symlink:") {
+			t.Fatalf("symlink inspect: has=%v fp=%q err=%v", has, symFP1, err)
+		}
+		_ = os.Remove(filepath.Join(fpDir, "link"))
+		if err := os.Symlink("other-target", filepath.Join(fpDir, "link")); err != nil {
+			t.Fatal(err)
+		}
+		_, symFP2, err := inspectConflictFile(fpRoot, "link")
+		if err != nil || symFP2 == symFP1 {
+			t.Fatalf("expected changed symlink target to change fingerprint: %q vs %q err=%v", symFP1, symFP2, err)
+		}
+	}
+	if err := os.MkdirAll(filepath.Join(fpDir, "d"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_, dirFP1, err := inspectConflictFile(fpRoot, "d")
+	if err != nil || !strings.HasPrefix(dirFP1, "dir:") {
+		t.Fatalf("dir inspect: fp=%q err=%v", dirFP1, err)
+	}
+	if err := os.WriteFile(filepath.Join(fpDir, "d", "a.txt"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, dirFP2, err := inspectConflictFile(fpRoot, "d")
+	if err != nil || dirFP2 == dirFP1 {
+		t.Fatalf("expected dir entry change to change fingerprint: %q vs %q err=%v", dirFP1, dirFP2, err)
 	}
 }

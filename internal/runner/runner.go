@@ -2494,6 +2494,7 @@ func (r *Runner) saveWorktreeRecord(rec worktreeRecord) {
 					rec.MergeSecondParent = prev.MergeSecondParent
 					rec.ConflictBranch = prev.ConflictBranch
 					rec.ConflictFiles = slices.Clone(prev.ConflictFiles)
+					rec.ConflictState = maps.Clone(prev.ConflictState)
 				}
 			}
 		}
@@ -2553,7 +2554,17 @@ func (r *Runner) worktreeConflictBranch(wtKey string) string {
 	return wtMap[wtKey].ConflictBranch
 }
 
-func (r *Runner) setWorktreeConflicts(wtKey string, job Job, secondParent, conflictBranch string, files []string) {
+func (r *Runner) worktreeConflictState(wtKey string) map[string]string {
+	wtMap, err := r.readWorktrees()
+	if err != nil {
+		r.wtMu.Lock()
+		wtMap = maps.Clone(r.worktrees)
+		r.wtMu.Unlock()
+	}
+	return maps.Clone(wtMap[wtKey].ConflictState)
+}
+
+func (r *Runner) setWorktreeConflicts(wtKey string, job Job, secondParent, conflictBranch string, files []string, state map[string]string) {
 	err := r.updateWorktrees(func(list map[string]worktreeRecord) bool {
 		rec := list[wtKey]
 		rec.IssueID = job.Issue.ID
@@ -2570,6 +2581,7 @@ func (r *Runner) setWorktreeConflicts(wtKey string, job Job, secondParent, confl
 		rec.MergeSecondParent = secondParent
 		rec.ConflictBranch = conflictBranch
 		rec.ConflictFiles = slices.Clone(files)
+		rec.ConflictState = maps.Clone(state)
 		list[wtKey] = rec
 		return true
 	})
@@ -2581,12 +2593,13 @@ func (r *Runner) setWorktreeConflicts(wtKey string, job Job, secondParent, confl
 func (r *Runner) clearWorktreeConflicts(issueKey string) {
 	err := r.updateWorktrees(func(list map[string]worktreeRecord) bool {
 		rec, ok := list[issueKey]
-		if !ok || (rec.MergeSecondParent == "" && rec.ConflictBranch == "" && len(rec.ConflictFiles) == 0) {
+		if !ok || (rec.MergeSecondParent == "" && rec.ConflictBranch == "" && len(rec.ConflictFiles) == 0 && len(rec.ConflictState) == 0) {
 			return false
 		}
 		rec.MergeSecondParent = ""
 		rec.ConflictBranch = ""
 		rec.ConflictFiles = nil
+		rec.ConflictState = nil
 		list[issueKey] = rec
 		return true
 	})
