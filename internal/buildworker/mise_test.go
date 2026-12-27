@@ -222,22 +222,25 @@ func TestResolveMiseBinPathsSubdirsAndConflicts(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		for _, f := range []string{
-			filepath.Join(buildDir, "web", ".tool-versions"),
-			filepath.Join(buildDir, "app1", "package.json"),
-			filepath.Join(buildDir, "app2", "package.json"),
-			filepath.Join(buildDir, "app3", "package.json"),
-			filepath.Join(buildDir, "app4", ".tool-versions"),
-			filepath.Join(buildDir, ".hidden", "mise.toml"),
-			filepath.Join(buildDir, "vendor", "sub", ".tool-versions"),
-			filepath.Join(buildDir, "build", "sub", ".tool-versions"),
-			filepath.Join(buildDir, "dist", "sub", ".tool-versions"),
-			filepath.Join(buildDir, "target", "sub", ".tool-versions"),
-			filepath.Join(buildDir, "confd", ".mise", "conf.d", "tools.toml"),
-			filepath.Join(buildDir, "node_modules", "package.json"),
-			filepath.Join(base, "real-linked", "mise.toml"),
+		for _, f := range []struct {
+			path string
+			body string
+		}{
+			{filepath.Join(buildDir, "web", ".tool-versions"), "go 1.26.0\n"},
+			{filepath.Join(buildDir, "app1", "package.json"), `{"devEngines":{"runtime":{"name":"node","version":"24"}}}`},
+			{filepath.Join(buildDir, "app2", "package.json"), `{"devEngines":{"runtime":{"name":"node","version":"26"}}}`},
+			{filepath.Join(buildDir, "app3", "package.json"), `{"devEngines":{"runtime":{"name":"ruby","version":"3.4.0"}}}`},
+			{filepath.Join(buildDir, "app4", ".tool-versions"), "ruby 3.4.0\n"},
+			{filepath.Join(buildDir, ".hidden", "mise.toml"), "[tools]\ngo = \"1.27.5\"\n"},
+			{filepath.Join(buildDir, "vendor", "sub", ".tool-versions"), "go 1.27.5\n"},
+			{filepath.Join(buildDir, "build", "sub", ".tool-versions"), "go 1.27.5\n"},
+			{filepath.Join(buildDir, "dist", "sub", ".tool-versions"), "go 1.27.5\n"},
+			{filepath.Join(buildDir, "target", "sub", ".tool-versions"), "go 1.27.5\n"},
+			{filepath.Join(buildDir, "confd", ".mise", "conf.d", "tools.toml"), "[tools]\ngo = \"1.27.5\"\n"},
+			{filepath.Join(buildDir, "node_modules", "package.json"), `{"packageManager":"pnpm@12.28.0"}`},
+			{filepath.Join(base, "real-linked", "mise.toml"), "[tools]\nzig = \"0.14.0\"\n"},
 		} {
-			if err := os.WriteFile(f, []byte("{}"), 0o600); err != nil {
+			if err := os.WriteFile(f.path, []byte(f.body), 0o600); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -247,6 +250,10 @@ func TestResolveMiseBinPathsSubdirsAndConflicts(t *testing.T) {
 
 		fakeMise := filepath.Join(base, "fake-mise")
 		writeExec(t, fakeMise, fmt.Sprintf(`#!/bin/sh
+if [ "$1" = "trust" ]; then
+  printf '%%s: untrusted\n' "$(pwd)"
+  exit 0
+fi
 if [ "$1" = "ls" ]; then
   case "$(pwd)" in
     %q) printf '%%s\n' %q ;;
@@ -362,6 +369,10 @@ esac
 
 		fakeMise := filepath.Join(base, "fake-mise")
 		writeExec(t, fakeMise, fmt.Sprintf(`#!/bin/sh
+if [ "$1" = "trust" ]; then
+  printf '%%s: untrusted\n' "$(pwd)"
+  exit 0
+fi
 if [ "$1" = "ls" ]; then
   if [ "$(pwd)" = %q ]; then
     printf '%%s\n' %q
@@ -687,6 +698,143 @@ fi
 		}
 	})
 
+	t.Run("more than 32 unpinned package.json files still resolve root pin", func(t *testing.T) {
+		base := t.TempDir()
+		workDir := filepath.Join(base, "work")
+		projDir := filepath.Join(workDir, "projects", "proj-a")
+		buildDir := filepath.Join(projDir, "builds", "KUR-1")
+		tmpDir := filepath.Join(projDir, "tmp", "run-1")
+		installs := filepath.Join(projDir, ".local", "share", "mise", "installs")
+		pnpmDir := filepath.Join(installs, "pnpm", "12.28.0")
+		for _, d := range []string{buildDir, tmpDir, pnpmDir} {
+			if err := os.MkdirAll(d, 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.WriteFile(filepath.Join(buildDir, "package.json"), []byte(`{"packageManager":"pnpm@12.28.0"}`+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		for i := 1; i <= maxMiseSubdirs+4; i++ {
+			sub := filepath.Join(buildDir, "packages", fmt.Sprintf("pkg%02d", i))
+			if err := os.MkdirAll(sub, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			// Include engines.node (ignored by mise), empty go.mod, and empty Gemfile.
+			if err := os.WriteFile(filepath.Join(sub, "package.json"), []byte(fmt.Sprintf(`{"name":"pkg-%d","engines":{"node":">=20"}}`, i)+"\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if i == 1 {
+				if err := os.WriteFile(filepath.Join(sub, "go.mod"), []byte("module example.com/nopin\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if i == 2 {
+				if err := os.WriteFile(filepath.Join(sub, "Gemfile"), []byte("source \"https://rubygems.org\"\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+
+		fakeMise := filepath.Join(projDir, "fake-mise")
+		writeExec(t, fakeMise, fmt.Sprintf(`#!/bin/sh
+if [ "$1" = "ls" ]; then
+  printf '%%s\n' %q
+  exit 0
+fi
+printf '%%s\n' %q
+`, lsJSON(t, map[string][]miseLsEntry{
+			"pnpm": {{Version: "12.28.0", RequestedVersion: "12.28.0", InstallPath: pnpmDir, Installed: true}},
+		}), pnpmDir))
+
+		w, err := New(Options{Dir: workDir, Socket: shortSockPath(t), Unconfined: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		w.miseBin = fakeMise
+
+		got, refs := w.resolveMiseBinPaths(context.Background(), projDir, buildDir, tmpDir)
+		if len(got) != 1 || got[0] != pnpmDir {
+			t.Fatalf("expected root pnpm pin [%s] despite >%d unpinned package.json files, got %v", pnpmDir, maxMiseSubdirs, got)
+		}
+		if len(refs) != 1 || refs[0] != "pnpm/12.28.0" {
+			t.Fatalf("expected refs [pnpm/12.28.0], got %v", refs)
+		}
+
+		// Adding one conflicting pinned package.json must still be discovered and probed.
+		conflictSub := filepath.Join(buildDir, "packages", "pkg05")
+		if err := os.WriteFile(filepath.Join(conflictSub, "package.json"), []byte(`{"packageManager":"pnpm@11.0.0"}`+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		pnpmOldDir := filepath.Join(installs, "pnpm", "11.0.0")
+		if err := os.MkdirAll(pnpmOldDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		writeExec(t, fakeMise, fmt.Sprintf(`#!/bin/sh
+if [ "$1" = "ls" ]; then
+  if [ "$(pwd)" = %q ]; then
+    printf '%%s\n' %q
+  else
+    printf '%%s\n' %q
+  fi
+  exit 0
+fi
+if [ "$(pwd)" = %q ]; then
+  printf '%%s\n' %q
+else
+  printf '%%s\n' %q
+fi
+`, conflictSub, lsJSON(t, map[string][]miseLsEntry{
+			"pnpm": {{Version: "11.0.0", RequestedVersion: "11.0.0", InstallPath: pnpmOldDir, Installed: true}},
+		}), lsJSON(t, map[string][]miseLsEntry{
+			"pnpm": {{Version: "12.28.0", RequestedVersion: "12.28.0", InstallPath: pnpmDir, Installed: true}},
+		}), conflictSub, pnpmOldDir, pnpmDir))
+		if got, refs := w.resolveMiseBinPaths(context.Background(), projDir, buildDir, tmpDir); len(got) != 0 || len(refs) != 0 {
+			t.Fatalf("expected conflicting pinned package.json to stay off direct PATH, got paths=%v refs=%v", got, refs)
+		}
+	})
+
+	t.Run("global config with env keeps tools on shims and preserves tool refs", func(t *testing.T) {
+		base := t.TempDir()
+		workDir := filepath.Join(base, "work")
+		projDir := filepath.Join(workDir, "projects", "proj-a")
+		buildDir := filepath.Join(projDir, "builds", "KUR-1")
+		tmpDir := filepath.Join(projDir, "tmp", "run-1")
+		miseCfg := filepath.Join(projDir, ".config", "mise")
+		goInst := filepath.Join(projDir, ".local", "share", "mise", "installs", "go", "1.27.5")
+		for _, d := range []string{buildDir, tmpDir, miseCfg, filepath.Join(goInst, "bin")} {
+			if err := os.MkdirAll(d, 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.WriteFile(filepath.Join(miseCfg, "config.toml"), []byte("[env]\nGLOBAL_VAR = \"1\"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		fakeMise := filepath.Join(projDir, "fake-mise")
+		writeExec(t, fakeMise, fmt.Sprintf(`#!/bin/sh
+if [ "$1" = "ls" ]; then
+  printf '%%s\n' %q
+  exit 0
+fi
+printf '%%s\n' %q
+`, lsJSON(t, map[string][]miseLsEntry{
+			"go": {{Version: "1.27.5", RequestedVersion: "1.27.5", InstallPath: goInst, Installed: true}},
+		}), filepath.Join(goInst, "bin")))
+
+		w, err := New(Options{Dir: workDir, Socket: shortSockPath(t), Unconfined: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		w.miseBin = fakeMise
+
+		got, refs := w.resolveMiseBinPaths(context.Background(), projDir, buildDir, tmpDir)
+		if len(got) != 0 {
+			t.Fatalf("expected global [env] to keep tools on shims, got paths=%v", got)
+		}
+		if len(refs) != 1 || refs[0] != "go/1.27.5" {
+			t.Fatalf("expected resolved tool ref [go/1.27.5] kept for last-use tracking, got %v", refs)
+		}
+	})
+
 	t.Run("subdir ls failure, truncated output, and deadline fall back to shims", func(t *testing.T) {
 		setupCase := func(t *testing.T) (projDir, buildDir, tmpDir, subDir, goRootInst, goRoot string, w *Worker) {
 			t.Helper()
@@ -717,6 +865,10 @@ fi
 			projDir, buildDir, tmpDir, subDir, goRootInst, goRoot, w := setupCase(t)
 			fakeMise := filepath.Join(projDir, "fake-mise")
 			writeExec(t, fakeMise, fmt.Sprintf(`#!/bin/sh
+if [ "$1" = "trust" ]; then
+  printf '%%s: untrusted\n' "$(pwd)"
+  exit 0
+fi
 if [ "$1" = "ls" ]; then
   if [ "$(pwd)" = %q ]; then
     exit 1
@@ -746,6 +898,10 @@ printf '%%s\n' %q
 				t.Fatal(err)
 			}
 			writeExec(t, fakeMise, fmt.Sprintf(`#!/bin/sh
+if [ "$1" = "trust" ]; then
+  printf '%%s: untrusted\n' "$(pwd)"
+  exit 0
+fi
 if [ "$1" = "ls" ]; then
   if [ "$(pwd)" = %q ]; then
     cat %q
@@ -774,6 +930,10 @@ printf '%%s\n' %q
 			}
 			fakeMise := filepath.Join(projDir, "fake-mise")
 			writeExec(t, fakeMise, fmt.Sprintf(`#!/bin/sh
+if [ "$1" = "trust" ]; then
+  printf '%%s: untrusted\n' "$(pwd)"
+  exit 0
+fi
 if [ "$1" = "ls" ]; then
   if [ "$(pwd)" = %q ]; then
     echo x > %q
@@ -1212,6 +1372,132 @@ description = "{{ exec(command='touch %s') }}"
 			t.Fatalf("expected nested root=fake-go-1.27.5 and nested=fake-go-1.26.0, got %q", out)
 		}
 	})
+
+	t.Run("trusted mise.toml with env stays on shims", func(t *testing.T) {
+		base := t.TempDir()
+		workDir := filepath.Join(base, "work")
+		projDir := filepath.Join(workDir, "projects", "proj-a")
+		buildDir := filepath.Join(projDir, "builds", "KUR-1")
+		installs := filepath.Join(projDir, ".local", "share", "mise", "installs")
+		shims := filepath.Join(projDir, ".local", "share", "mise", "shims")
+		miseCfg := filepath.Join(projDir, ".config", "mise")
+		goBin := filepath.Join(installs, "go", "1.27.5", "bin")
+		extraBin := filepath.Join(buildDir, "extra-bin")
+		for _, d := range []string{buildDir, goBin, extraBin, shims, miseCfg} {
+			if err := os.MkdirAll(d, 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		writeExec(t, filepath.Join(goBin, "go"), "#!/bin/sh\necho \"GO=fake-go-1.27.5 DB=${DATABASE_URL-UNSET} DOTENV=${DOTENV_VAR-UNSET} PATH=$PATH\"\n")
+		if err := os.Symlink(miseBin, filepath.Join(shims, "go")); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(buildDir, ".env"), []byte("DOTENV_VAR=loaded\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(miseCfg, "config.toml"), []byte("[settings]\nauto_install = false\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		miseTOML := "[tools]\ngo = \"1.27.5\"\n\n[env]\nDATABASE_URL = \"postgres://localhost/testdb\"\n_.file = \".env\"\n_.path = [\"./extra-bin\"]\n"
+		if err := os.WriteFile(filepath.Join(buildDir, "mise.toml"), []byte(miseTOML), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		now := time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)
+		staleMS := now.Add(-31 * 24 * time.Hour).UnixMilli()
+		w, err := New(Options{
+			Dir:        workDir,
+			Socket:     shortSockPath(t),
+			Unconfined: runtime.GOOS != "linux",
+			Now:        func() time.Time { return now },
+			Statfs:     func(string) (uint64, uint64, error) { return 20 << 30, 50 << 30, nil },
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		w.miseBin = miseBin
+
+		writeExec(t, filepath.Join(buildDir, "run-check"), "#!/bin/sh\nexec go version\n")
+
+		// build_setup trusts mise.toml; post-setup resolveMiseBinPaths must detect trust + [env]
+		// and leave tools on shims while still recording go/1.27.5 as used (command does not name "go").
+		keyGo := miseToolKey("proj-a", "go", "1.27.5")
+		w.mu.Lock()
+		w.diskMeta.MiseUsed[keyGo] = staleMS
+		w.mu.Unlock()
+		resp, out := runMiseWorkerBuild(t, w, "real-trusted-env", "mise trust", "./run-check", nil)
+		if resp.Type != buildproto.MsgDone || resp.ExitCode != 0 {
+			t.Fatalf("real-trusted-env failed: %+v out=%q", resp, out)
+		}
+		if !strings.Contains(out, "GO=fake-go-1.27.5") ||
+			!strings.Contains(out, "DB=postgres://localhost/testdb") ||
+			!strings.Contains(out, "DOTENV=loaded") ||
+			!strings.Contains(out, extraBin) {
+			t.Fatalf("expected trusted [env], _.file, and _.path through shim, got %q", out)
+		}
+		w.mu.Lock()
+		gotUsed := w.diskMeta.MiseUsed[keyGo]
+		w.mu.Unlock()
+		if gotUsed != now.UnixMilli() {
+			t.Fatalf("expected go/1.27.5 marked used even on shims without naming go, got %d want %d", gotUsed, now.UnixMilli())
+		}
+
+		// Paranoid mode stores content-bound hashes next to symlinks in trusted-configs.
+		if err := os.WriteFile(filepath.Join(miseCfg, "config.toml"), []byte("[settings]\nauto_install = false\nparanoid = true\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		resp, out = runMiseWorkerBuild(t, w, "real-paranoid-env", "mise trust", "./run-check", nil)
+		if resp.Type != buildproto.MsgDone || resp.ExitCode != 0 {
+			t.Fatalf("real-paranoid-env failed: %+v out=%q", resp, out)
+		}
+		if !strings.Contains(out, "DB=postgres://localhost/testdb") || !strings.Contains(out, "DOTENV=loaded") {
+			t.Fatalf("expected paranoid trusted [env] and _.file through shim, got %q", out)
+		}
+		// Editing mise.toml under paranoid mode invalidates trust, so [env] is no longer exposed.
+		edited := miseTOML + "# edited\n"
+		if err := os.WriteFile(filepath.Join(buildDir, "mise.toml"), []byte(edited), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		resp, out = runMiseWorkerBuild(t, w, "real-paranoid-untrusted", "", "./run-check", nil)
+		if resp.Type != buildproto.MsgDone || resp.ExitCode != 0 {
+			t.Fatalf("real-paranoid-untrusted failed: %+v out=%q", resp, out)
+		}
+		if !strings.Contains(out, "DB=UNSET") || !strings.Contains(out, "DOTENV=UNSET") {
+			t.Fatalf("expected untrusted edited paranoid mise.toml not to expose [env], got %q", out)
+		}
+	})
+}
+
+func TestMiseTOMLBytesHaveEnv(t *testing.T) {
+	cases := []struct {
+		name string
+		toml string
+		want bool
+	}{
+		{"tools only", "[tools]\ngo = \"1.27.5\"\n", false},
+		{"comment mentioning env", "# [env]\n[tools]\ngo = \"1.27.5\"\n", false},
+		{"tool named env", "[tools]\nenv = \"1.0.0\"\n", false},
+		{"multiline task string mentioning env", "[tasks.build]\nrun = \"\"\"\necho \"[env]\"\n\"\"\"\n", false},
+		{"literal multiline task string", "[tasks.build]\nrun = '''\n[env]\n'''\n", false},
+		{"settings without env_file", "[settings]\nauto_install = false\n", false},
+		{"env table", "[env]\nDATABASE_URL = \"postgres://localhost/db\"\n", true},
+		{"env array table", "[[env]]\n_.file = \".env\"\n", true},
+		{"env subtable", "[env._]\nfile = \".env\"\n", true},
+		{"quoted env table", "[\"env\"]\nFOO = \"bar\"\n", true},
+		{"root env inline", "env = { FOO = \"bar\" }\n", true},
+		{"root env dotted", "env.FOO = \"bar\"\n", true},
+		{"root env_file", "env_file = \".env\"\n", true},
+		{"settings env_file", "[settings]\nenv_file = \".env\"\n", true},
+		{"root settings.env_file", "settings.env_file = \".env\"\n", true},
+		{"root settings inline env_file", "settings = { env_file = \".env\" }\n", true},
+		{"unclosed multiline fails safe", "[tasks.build]\nrun = \"\"\"\nunclosed\n", true},
+		{"malformed header fails safe", "[broken\n", true},
+	}
+	for _, tc := range cases {
+		if got := miseTOMLBytesHaveEnv([]byte(tc.toml)); got != tc.want {
+			t.Errorf("%s: got %v, want %v", tc.name, got, tc.want)
+		}
+	}
 }
 
 func TestTmpNoexecHint(t *testing.T) {

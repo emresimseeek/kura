@@ -19,13 +19,24 @@ const (
 	// .nvmrc, .node-version, .python-version, rust-toolchain.toml, etc.).
 	// mise reads .tool-versions and mise.toml without this setting, and intentionally
 	// ignores compatibility ranges like package.json engines.node.
-	miseIdiomaticTools = "bun,deno,dotnet,elixir,erlang,go,java,node,npm,pnpm,python,ruby,rust,swift,yarn,zig"
-	miseProbeTimeout   = 10 * time.Second
-	maxMiseSubdirs     = 32
-	maxMiseWalkDepth   = 16
-	maxMiseWalkDirs    = 4096
-	maxMiseOutputBytes = 256 << 10
+	miseIdiomaticTools        = "bun,deno,dotnet,elixir,erlang,go,java,node,npm,pnpm,python,ruby,rust,swift,yarn,zig"
+	miseProbeTimeout          = 10 * time.Second
+	maxMiseSubdirs            = 32
+	maxMiseWalkDepth          = 16
+	maxMiseWalkDirs           = 4096
+	maxMiseOutputBytes        = 256 << 10
+	maxMiseScanFileBytes      = 256 << 10
+	maxMiseTOMLScanBytes      = 1 << 20
+	maxTrustedConfigEntries   = 1024
+	maxTrustedConfigFileBytes = 4 << 10
 )
+
+var miseRootTOMLFiles = []string{
+	"mise.toml",
+	".mise.toml",
+	"mise.local.toml",
+	".mise.local.toml",
+}
 
 var miseConfigFiles = []string{
 	"mise.toml",
@@ -99,8 +110,8 @@ type miseToolChoice struct {
 }
 
 // resolveMiseBinPaths resolves installed mise tool bin directories for buildDir
-// (and subdirectories carrying a mise config or idiomatic version file) without
-// running any hooks, tasks, env templates, source scripts, plugins, or
+// (and subdirectories carrying a mise config or pinning idiomatic version file)
+// without running any hooks, tasks, env templates, source scripts, plugins, or
 // auto-installs from the repository.
 //
 // It walks the build tree (skipping only .git, node_modules, and symlinks) up
@@ -108,6 +119,14 @@ type miseToolChoice struct {
 // missing and global pins) across root and discovered subdirectories using
 // `mise ls --current --json`, and only returns `mise bin-paths` entries for
 // tools whose pin is identical everywhere they are configured and installed.
+// If any trusted config (global or in buildDir/discovered subdirectories) sets
+// `[env]`, `[[env]]`, or `env_file`, it returns nil paths so shims load those
+// variables while still returning toolRefs for last-use tracking. Trust is read
+// from a non-symlink-following copy of the project's `trusted-configs` inside
+// the ephemeral probe state dir (and `trusted_config_paths` via `mise trust
+// --show`) while keeping `MISE_SAFE=1` enabled, so untrusted configs execute
+// nothing.
+//
 // If the walk hits a bound, a subdirectory cannot be read, or the probe times
 // out, it returns nil so nothing is shadowed. Conflicting tools stay off the
 // direct PATH so shims handle mise.toml/.tool-versions per directory (conflicting
@@ -116,7 +135,8 @@ type miseToolChoice struct {
 // pins are never shadowed by another directory's installed version.
 //
 // The second return value lists "<installDir>/<version>" identifiers for the
-// tools returned on PATH so callers can record them as used in disk state.
+// tools returned on PATH (or kept on shims for trusted `[env]`) so callers can
+// record them as used in disk state.
 func (w *Worker) resolveMiseBinPaths(ctx context.Context, projDir, buildDir, tmpDir string) ([]string, []string) {
 	miseData := filepath.Join(projDir, ".local", "share", "mise")
 	installsDir := filepath.Join(miseData, "installs")
@@ -148,6 +168,10 @@ func (w *Worker) resolveMiseBinPaths(ctx context.Context, projDir, buildDir, tmp
 		_ = os.RemoveAll(probeCache)
 		_ = os.RemoveAll(probeState)
 	}()
+
+	if !copyMiseTrustedConfigs(projDir, probeState) {
+		return nil, nil
+	}
 
 	env := []string{
 		"HOME=" + projDir,
@@ -309,6 +333,15 @@ func (w *Worker) resolveMiseBinPaths(ctx context.Context, projDir, buildDir, tmp
 				toolRefs = append(toolRefs, ref)
 			}
 		}
+	}
+	hasTrustedEnv, envOK := w.hasTrustedMiseEnv(probeCtx, miseBin, projDir, buildDir, tmpDir, subdirs, env)
+	if !envOK {
+		return nil, nil
+	}
+	if hasTrustedEnv {
+		// Keep tools on shims so trusted [env] / env_file values load while still
+		// recording the resolved tools as used.
+		return nil, toolRefs
 	}
 	return paths, toolRefs
 }
@@ -548,7 +581,11 @@ func findMiseSubdirs(ctx context.Context, buildDir string, maxDirs, maxDepth, ma
 
 func hasMiseConfigFile(dir string, checkNested bool) (bool, bool) {
 	for _, name := range miseConfigFiles {
-		if hasConfigEntry(filepath.Join(dir, name)) {
+		p := filepath.Join(dir, name)
+		if !hasConfigEntry(p) {
+			continue
+		}
+		if idiomaticFileMayPin(name, p) {
 			return true, true
 		}
 	}
@@ -561,6 +598,655 @@ func hasMiseConfigFile(dir string, checkNested bool) (bool, bool) {
 		}
 	}
 	return hasMiseConfD(dir)
+}
+
+func idiomaticFileMayPin(name, p string) bool {
+	switch name {
+	case "package.json":
+		return packageJSONMayPin(p)
+	case "go.mod", "go.work":
+		return goFileMayPin(p)
+	case "Gemfile":
+		return gemfileMayPin(p)
+	default:
+		return true
+	}
+}
+
+func readBoundedRegularFile(p string, maxBytes int) (data []byte, oversized, ok bool) {
+	st, err := os.Lstat(p)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, false, false
+		}
+		return nil, true, false
+	}
+	if !st.Mode().IsRegular() {
+		return nil, true, false
+	}
+	f, err := os.Open(p)
+	if err != nil {
+		return nil, true, false
+	}
+	defer f.Close()
+	buf, err := io.ReadAll(io.LimitReader(f, int64(maxBytes)+1))
+	if err != nil {
+		return nil, true, false
+	}
+	if len(buf) > maxBytes {
+		return nil, true, false
+	}
+	return buf, false, true
+}
+
+func packageJSONMayPin(p string) bool {
+	data, oversized, ok := readBoundedRegularFile(p, maxMiseScanFileBytes)
+	if !ok {
+		return oversized
+	}
+	var pkg struct {
+		PackageManager json.RawMessage `json:"packageManager"`
+		DevEngines     json.RawMessage `json:"devEngines"`
+	}
+	if err := json.Unmarshal(data, &pkg); err != nil {
+		return bytes.Contains(data, []byte("packageManager")) || bytes.Contains(data, []byte("devEngines"))
+	}
+	return isNonEmptyJSONValue(pkg.PackageManager) || isNonEmptyJSONValue(pkg.DevEngines)
+}
+
+func isNonEmptyJSONValue(raw json.RawMessage) bool {
+	s := bytes.TrimSpace(raw)
+	return len(s) > 0 && !bytes.Equal(s, []byte("null")) && !bytes.Equal(s, []byte(`""`)) && !bytes.Equal(s, []byte("{}"))
+}
+
+func goFileMayPin(p string) bool {
+	data, oversized, ok := readBoundedRegularFile(p, maxMiseScanFileBytes)
+	if !ok {
+		return oversized
+	}
+	for _, rawLine := range strings.Split(string(data), "\n") {
+		line := strings.TrimLeft(rawLine, " \t\r")
+		if strings.HasPrefix(line, "go ") || strings.HasPrefix(line, "go\t") ||
+			strings.HasPrefix(line, "toolchain ") || strings.HasPrefix(line, "toolchain\t") {
+			return true
+		}
+	}
+	return false
+}
+
+func gemfileMayPin(p string) bool {
+	data, oversized, ok := readBoundedRegularFile(p, maxMiseScanFileBytes)
+	if !ok {
+		return oversized
+	}
+	for _, rawLine := range strings.Split(string(data), "\n") {
+		line := strings.TrimLeft(rawLine, " \t\r")
+		if strings.HasPrefix(line, "ruby ") || strings.HasPrefix(line, "ruby\t") || strings.HasPrefix(line, "ruby(") {
+			return true
+		}
+	}
+	return false
+}
+
+func copyMiseTrustedConfigs(projDir, probeState string) bool {
+	stateBase := filepath.Join(projDir, ".local", "state", "mise")
+	st, err := os.Lstat(stateBase)
+	if err != nil {
+		return os.IsNotExist(err)
+	}
+	if st.Mode()&os.ModeSymlink != 0 || !st.IsDir() {
+		return false
+	}
+	srcDir := filepath.Join(stateBase, "trusted-configs")
+	st, err = os.Lstat(srcDir)
+	if err != nil {
+		return os.IsNotExist(err)
+	}
+	if st.Mode()&os.ModeSymlink != 0 || !st.IsDir() {
+		return false
+	}
+	entries, err := os.ReadDir(srcDir)
+	if err != nil {
+		return false
+	}
+	if len(entries) > maxTrustedConfigEntries {
+		return false
+	}
+	if len(entries) == 0 {
+		return true
+	}
+	dstDir := filepath.Join(probeState, "trusted-configs")
+	if err := os.MkdirAll(dstDir, 0o700); err != nil {
+		return false
+	}
+	for _, e := range entries {
+		name := e.Name()
+		if name == "" || name == "." || name == ".." {
+			continue
+		}
+		srcPath := filepath.Join(srcDir, name)
+		dstPath := filepath.Join(dstDir, name)
+		mode := e.Type()
+		if mode&os.ModeSymlink != 0 {
+			target, err := os.Readlink(srcPath)
+			if err != nil {
+				if os.IsNotExist(err) {
+					continue
+				}
+				return false
+			}
+			if err := os.Symlink(target, dstPath); err != nil {
+				return false
+			}
+			continue
+		}
+		if mode.IsRegular() {
+			data, oversized, ok := readBoundedRegularFile(srcPath, maxTrustedConfigFileBytes)
+			if !ok {
+				if oversized {
+					return false
+				}
+				continue
+			}
+			if err := os.WriteFile(dstPath, data, 0o600); err != nil {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func (w *Worker) hasTrustedMiseEnv(ctx context.Context, miseBin, projDir, buildDir, tmpDir string, subdirs, env []string) (bool, bool) {
+	hasGlobal, ok := hasGlobalMiseEnv(projDir)
+	if !ok {
+		return false, false
+	}
+	if hasGlobal {
+		return true, true
+	}
+	rootDotConfig := filepath.Join(buildDir, ".config")
+	dirs := make([]string, 0, len(subdirs)+1)
+	dirs = append(dirs, buildDir)
+	dirs = append(dirs, subdirs...)
+	for _, dir := range dirs {
+		if ctx.Err() != nil {
+			return false, false
+		}
+		checkNested := dir == buildDir || dir != rootDotConfig
+		cfgFiles, filesOK := miseTOMLFiles(dir, checkNested)
+		if !filesOK {
+			return false, false
+		}
+		if len(cfgFiles) == 0 {
+			continue
+		}
+		trustMap, trustOK := w.probeMiseTrust(ctx, miseBin, projDir, dir, tmpDir, env)
+		if !trustOK {
+			return false, false
+		}
+		for _, cfg := range cfgFiles {
+			if isMiseConfigTrusted(cfg, dir, trustMap) && miseTOMLHasEnv(cfg) {
+				return true, true
+			}
+		}
+	}
+	return false, true
+}
+
+func hasGlobalMiseEnv(projDir string) (bool, bool) {
+	cfgDir := filepath.Join(projDir, ".config", "mise")
+	st, err := os.Lstat(cfgDir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return false, true
+		}
+		return false, false
+	}
+	if st.Mode()&os.ModeSymlink != 0 || !st.IsDir() {
+		return false, false
+	}
+	for _, name := range []string{"config.toml", "mise.toml", "config.local.toml", "mise.local.toml"} {
+		p := filepath.Join(cfgDir, name)
+		if hasConfigEntry(p) && miseTOMLHasEnv(p) {
+			return true, true
+		}
+	}
+	confFiles, ok := listMiseConfDTOMLFiles(filepath.Join(cfgDir, "conf.d"))
+	if !ok {
+		return false, false
+	}
+	for _, p := range confFiles {
+		if miseTOMLHasEnv(p) {
+			return true, true
+		}
+	}
+	return false, true
+}
+
+func miseTOMLFiles(dir string, checkNested bool) ([]string, bool) {
+	var out []string
+	for _, name := range miseRootTOMLFiles {
+		p := filepath.Join(dir, name)
+		if hasConfigEntry(p) {
+			out = append(out, p)
+		}
+	}
+	if !checkNested {
+		return out, true
+	}
+	for _, rel := range miseNestedConfigFiles {
+		p := filepath.Join(dir, filepath.FromSlash(rel))
+		if hasConfigEntry(p) {
+			out = append(out, p)
+		}
+	}
+	for _, rel := range miseConfDDirs {
+		files, ok := listMiseConfDTOMLFiles(filepath.Join(dir, filepath.FromSlash(rel)))
+		if !ok {
+			return nil, false
+		}
+		out = append(out, files...)
+	}
+	return out, true
+}
+
+func listMiseConfDTOMLFiles(confDir string) ([]string, bool) {
+	st, err := os.Lstat(confDir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, true
+		}
+		return nil, false
+	}
+	if st.Mode()&os.ModeSymlink != 0 {
+		return nil, false
+	}
+	if !st.IsDir() {
+		return nil, true
+	}
+	entries, err := os.ReadDir(confDir)
+	if err != nil {
+		return nil, false
+	}
+	var out []string
+	for _, e := range entries {
+		name := e.Name()
+		if strings.HasPrefix(name, ".") {
+			continue
+		}
+		if strings.HasSuffix(name, ".toml") && !e.IsDir() {
+			out = append(out, filepath.Join(confDir, name))
+			continue
+		}
+		if e.IsDir() {
+			p := filepath.Join(confDir, name, "mise.toml")
+			if hasConfigEntry(p) {
+				out = append(out, p)
+			}
+		}
+	}
+	return out, true
+}
+
+func (w *Worker) probeMiseTrust(ctx context.Context, miseBin, projDir, targetDir, tmpDir string, env []string) (map[string]bool, bool) {
+	raw, ok := w.runMise(ctx, miseBin, projDir, targetDir, tmpDir, env, "trust", "--show")
+	if !ok {
+		return nil, false
+	}
+	out := make(map[string]bool)
+	for _, line := range strings.Split(raw, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		idx := strings.LastIndex(line, ": ")
+		if idx <= 0 {
+			continue
+		}
+		rawPath := line[:idx]
+		if rawPath == "~" {
+			rawPath = projDir
+		} else if strings.HasPrefix(rawPath, "~/") || strings.HasPrefix(rawPath, "~"+string(filepath.Separator)) {
+			rawPath = filepath.Join(projDir, rawPath[2:])
+		}
+		p := filepath.Clean(rawPath)
+		status := strings.TrimSpace(line[idx+2:])
+		var trusted bool
+		switch status {
+		case "trusted":
+			trusted = true
+		case "untrusted", "ignored":
+			trusted = false
+		default:
+			continue
+		}
+		out[p] = trusted
+		if real, err := filepath.EvalSymlinks(p); err == nil {
+			out[filepath.Clean(real)] = trusted
+		}
+	}
+	return out, true
+}
+
+func isMiseConfigTrusted(cfgPath, stopDir string, trustMap map[string]bool) bool {
+	if len(trustMap) == 0 {
+		return false
+	}
+	stopClean := filepath.Clean(stopDir)
+	stopReal := stopClean
+	if r, err := filepath.EvalSymlinks(stopClean); err == nil {
+		stopReal = filepath.Clean(r)
+	}
+	cur := filepath.Clean(cfgPath)
+	for {
+		if trusted, ok := trustMap[cur]; ok {
+			return trusted
+		}
+		if real, err := filepath.EvalSymlinks(cur); err == nil {
+			if trusted, ok := trustMap[filepath.Clean(real)]; ok {
+				return trusted
+			}
+		}
+		if cur == stopClean || cur == stopReal {
+			break
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			break
+		}
+		cur = parent
+	}
+	return false
+}
+
+// miseTOMLHasEnv conservatively checks whether a mise TOML config defines
+// `[env]`, `[[env]]`, `[env.*]`, root `env`/`env.*`, or `env_file` (at root or
+// under `[settings]`). Unreadable, symlinked, oversized, or ambiguous files
+// return true so trusted configs stay on shims.
+func miseTOMLHasEnv(p string) bool {
+	data, oversized, ok := readBoundedRegularFile(p, maxMiseTOMLScanBytes)
+	if !ok {
+		return oversized
+	}
+	return miseTOMLBytesHaveEnv(data)
+}
+
+func miseTOMLBytesHaveEnv(data []byte) bool {
+	inRoot := true
+	inSettings := false
+	mlDelim := "" // `"""` or `'''` while inside a multiline string
+
+	for _, rawLine := range strings.Split(string(data), "\n") {
+		line := strings.TrimSuffix(rawLine, "\r")
+		if mlDelim != "" {
+			endIdx, restOK := consumeMultilineEnd(line, mlDelim)
+			if !restOK {
+				return true
+			}
+			if endIdx < 0 {
+				continue
+			}
+			mlDelim = ""
+			line = strings.TrimSpace(line[endIdx:])
+			if line == "" || strings.HasPrefix(line, "#") {
+				continue
+			}
+			// Unexpected trailing tokens after closing multiline quote.
+			return true
+		}
+
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+
+		if strings.HasPrefix(trimmed, "[") {
+			segs, ok := parseTOMLTableHeader(trimmed)
+			if !ok {
+				return true
+			}
+			inRoot = false
+			inSettings = len(segs) == 1 && segs[0] == "settings"
+			if len(segs) >= 1 && segs[0] == "env" {
+				return true
+			}
+			continue
+		}
+
+		segs, val, ok := parseTOMLKeyValue(trimmed)
+		if !ok {
+			return true
+		}
+		if inRoot && (segs[0] == "env" || segs[0] == "env_file") {
+			return true
+		}
+		if inRoot && segs[0] == "settings" && (len(segs) >= 2 && segs[1] == "env_file" || len(segs) == 1 && strings.Contains(val, "env_file")) {
+			return true
+		}
+		if inSettings && segs[0] == "env_file" {
+			return true
+		}
+
+		if nextML, mlOK := detectOpenMultiline(val); !mlOK {
+			return true
+		} else if nextML != "" {
+			mlDelim = nextML
+		}
+	}
+	return mlDelim != ""
+}
+
+func parseTOMLTableHeader(line string) ([]string, bool) {
+	isArray := strings.HasPrefix(line, "[[")
+	closeTok := "]"
+	body := line[1:]
+	if isArray {
+		closeTok = "]]"
+		body = line[2:]
+	}
+	inQuote := byte(0)
+	escaped := false
+	end := -1
+	for i := 0; i < len(body); i++ {
+		c := body[i]
+		if inQuote != 0 {
+			if inQuote == '"' && !escaped && c == '\\' {
+				escaped = true
+				continue
+			}
+			if !escaped && c == inQuote {
+				inQuote = 0
+			}
+			escaped = false
+			continue
+		}
+		if c == '"' || c == '\'' {
+			inQuote = c
+			continue
+		}
+		if c == ']' {
+			if isArray {
+				if i+1 >= len(body) || body[i+1] != ']' {
+					return nil, false
+				}
+			}
+			end = i
+			break
+		}
+	}
+	if end < 0 {
+		return nil, false
+	}
+	after := strings.TrimSpace(body[end+len(closeTok):])
+	if after != "" && !strings.HasPrefix(after, "#") {
+		return nil, false
+	}
+	return parseTOMLDottedKey(strings.TrimSpace(body[:end]))
+}
+
+func parseTOMLKeyValue(line string) ([]string, string, bool) {
+	inQuote := byte(0)
+	escaped := false
+	eq := -1
+	for i := 0; i < len(line); i++ {
+		c := line[i]
+		if inQuote != 0 {
+			if inQuote == '"' && !escaped && c == '\\' {
+				escaped = true
+				continue
+			}
+			if !escaped && c == inQuote {
+				inQuote = 0
+			}
+			escaped = false
+			continue
+		}
+		if c == '"' || c == '\'' {
+			inQuote = c
+			continue
+		}
+		if c == '=' {
+			eq = i
+			break
+		}
+		if c == '#' {
+			return nil, "", false
+		}
+	}
+	if eq <= 0 {
+		return nil, "", false
+	}
+	segs, ok := parseTOMLDottedKey(strings.TrimSpace(line[:eq]))
+	if !ok {
+		return nil, "", false
+	}
+	return segs, strings.TrimSpace(line[eq+1:]), true
+}
+
+func parseTOMLDottedKey(s string) ([]string, bool) {
+	if s == "" {
+		return nil, false
+	}
+	var segs []string
+	i := 0
+	for i < len(s) {
+		for i < len(s) && (s[i] == ' ' || s[i] == '\t') {
+			i++
+		}
+		if i >= len(s) {
+			return nil, false
+		}
+		var seg string
+		if s[i] == '"' || s[i] == '\'' {
+			q := s[i]
+			i++
+			var b strings.Builder
+			closed := false
+			for i < len(s) {
+				c := s[i]
+				if q == '"' && c == '\\' && i+1 < len(s) {
+					i++
+					b.WriteByte(s[i])
+					i++
+					continue
+				}
+				if c == q {
+					i++
+					closed = true
+					break
+				}
+				b.WriteByte(c)
+				i++
+			}
+			if !closed {
+				return nil, false
+			}
+			seg = b.String()
+		} else {
+			start := i
+			for i < len(s) && s[i] != '.' && s[i] != ' ' && s[i] != '\t' {
+				i++
+			}
+			seg = s[start:i]
+		}
+		if seg == "" {
+			return nil, false
+		}
+		segs = append(segs, seg)
+		for i < len(s) && (s[i] == ' ' || s[i] == '\t') {
+			i++
+		}
+		if i == len(s) {
+			break
+		}
+		if s[i] != '.' {
+			return nil, false
+		}
+		i++
+		if i == len(s) {
+			return nil, false
+		}
+	}
+	return segs, len(segs) > 0
+}
+
+func detectOpenMultiline(val string) (string, bool) {
+	if strings.HasPrefix(val, `"""`) {
+		endIdx, ok := consumeMultilineEnd(val[3:], `"""`)
+		if !ok {
+			return "", false
+		}
+		if endIdx < 0 {
+			return `"""`, true
+		}
+		rest := strings.TrimSpace(val[3+endIdx:])
+		if rest != "" && !strings.HasPrefix(rest, "#") {
+			return "", false
+		}
+		return "", true
+	}
+	if strings.HasPrefix(val, `'''`) {
+		endIdx, ok := consumeMultilineEnd(val[3:], `'''`)
+		if !ok {
+			return "", false
+		}
+		if endIdx < 0 {
+			return `'''`, true
+		}
+		rest := strings.TrimSpace(val[3+endIdx:])
+		if rest != "" && !strings.HasPrefix(rest, "#") {
+			return "", false
+		}
+		return "", true
+	}
+	return "", true
+}
+
+func consumeMultilineEnd(s, delim string) (int, bool) {
+	basic := delim == `"""`
+	escaped := false
+	for i := 0; i < len(s); i++ {
+		if basic && escaped {
+			escaped = false
+			continue
+		}
+		if basic && s[i] == '\\' {
+			escaped = true
+			continue
+		}
+		if strings.HasPrefix(s[i:], delim) {
+			// TOML allows up to 2 extra quotes inside the end of a multiline string.
+			q := delim[0]
+			j := i + 3
+			extra := 0
+			for j < len(s) && s[j] == q && extra < 2 {
+				j++
+				extra++
+			}
+			return j, true
+		}
+	}
+	return -1, true
 }
 
 func hasMiseConfD(dir string) (bool, bool) {
