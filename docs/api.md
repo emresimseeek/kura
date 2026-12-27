@@ -1219,7 +1219,7 @@ Text is Markdown. People are mentioned as `[@Name](/u/USER_ID)`, pages as
 Sprint = {id, project_id, name, goal, state: "planned"|"active"|"closed", start_date, end_date, started_at, closed_at, rank, issue_count, done_count, points, done_points}
 Release = {id, project_id, name, notes, state: "planned"|"released"|"archived", release_date, released_at, issue_count, done_count,
   notes_from: "own"|"draft"|"github", change_count, git: ReleaseGit|null, tag?: ReleaseTag}
-ReleaseTag = {repo_id: id, repo_name: string, tag_name: string, commit_sha: string, default_branch: string, state: "announced"|"tagging"|"done"|"stopped"|"cancelled"|"workflow_blocked"|"refused", requested_by: id|null, requested_at: time, tag_at: time, ended_by: id|null, ended_at, end_reason?: string, end_note?: string, tagged_at: time|null}
+ReleaseTag = {repo_id: id, repo_name: string, tag_name: string, commit_sha: string, default_branch: string, state: "waiting_ci"|"announced"|"tagging"|"done"|"stopped"|"cancelled"|"workflow_blocked"|"refused", requested_by: id|null, requested_at: time, tag_at: time, ended_by: id|null, ended_at, end_reason?: string, end_note?: string, tagged_at: time|null, note?: string}
 ReleaseGit = {tag, title, url, draft: boolean, prerelease: boolean, published_at, gone: boolean, other_notes, build_state: "running"|"passed"|"failed"|null, build_url, compare_url}
 SavedFilter = {id, workspace_id, project_id, owner_id, name, query, is_shared}
 PinnedFilter = SavedFilter & {count: number|null}

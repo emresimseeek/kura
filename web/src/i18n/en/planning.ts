@@ -152,6 +152,9 @@ export const planning = {
   "release.gitHubGone": "No longer on GitHub",
   "release.gitHubDate": "The date comes from GitHub.",
   "release.gitHubForm": "Open the release form on GitHub",
+  "release.tag.waitingCITitle": "Waiting for CI before scheduling {tag}",
+  "release.tag.waitingCIHint":
+    "Kura will schedule the tag with the full waiting time once CI is green on {branch}, or tell the lead if it fails or the branch moves.",
   "release.tag.announcedTitle": "Tag {tag} scheduled",
   "release.tag.taggingTitle": "Creating tag {tag}",
   "release.tag.workflowBlockedTitle": "Tag {tag} needs a person",

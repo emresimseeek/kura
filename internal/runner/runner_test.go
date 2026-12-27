@@ -126,6 +126,7 @@ type fakeServer struct {
 	polls         []PollRequest
 	ending        atomic.Bool
 	pollHook      func(w http.ResponseWriter, r *http.Request, req PollRequest) bool
+	gitHook       func(req GitTokenRequest)
 	steps         []StepsRequest
 	sessions      []SessionRequest
 	acks          []InputsAckRequest
@@ -295,9 +296,13 @@ func (fs *fakeServer) serve(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewDecoder(r.Body).Decode(&req)
 		fs.mu.Lock()
 		fs.gitReqs = append(fs.gitReqs, req)
+		gitHook := fs.gitHook
 		tok := fs.gitToken
 		merged := fs.gitPushMerged
 		fs.mu.Unlock()
+		if gitHook != nil {
+			gitHook(req)
+		}
 		if merged && req.For == "push" {
 			fs.writeProblem(w, http.StatusConflict, "branch_merged", "The pull request for this branch was already merged; nothing was pushed")
 			return

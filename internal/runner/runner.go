@@ -54,6 +54,7 @@ type Options struct {
 	BrainTurnMinDuration    time.Duration
 	BrainTurnTimeout        time.Duration
 	BrainTurnMinRemaining   time.Duration
+	QueuedInputTimeout      time.Duration
 	CheckUpdate             func(serverURL, version string)
 	CheckRestart            func(version string) (string, bool)
 	VerifyBinary            func(ctx context.Context, wantVersion string) bool
@@ -244,6 +245,9 @@ func New(opts Options) (*Runner, error) {
 	}
 	if opts.BrainTurnMinRemaining <= 0 {
 		opts.BrainTurnMinRemaining = defaultBrainTurnMinRemaining
+	}
+	if opts.QueuedInputTimeout <= 0 {
+		opts.QueuedInputTimeout = defaultQueuedInputTimeout
 	}
 	if opts.UpdateCheckInterval <= 0 {
 		opts.UpdateCheckInterval = time.Hour

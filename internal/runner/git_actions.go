@@ -201,20 +201,21 @@ func (j *runningJob) takePendingSync() (targetBranch string, items []InputItem, 
 
 // syncTargetBetweenTurns fetches the updated target branch (and job branch) and
 // offers the merge inside the worktree at a safe point between two turns.
-// Returns didContinue=true when a conflict turn was sent to the active session.
-func (j *runningJob) syncTargetBetweenTurns(session program.Session, isFinal bool) (bool, error) {
+// Returns didContinue=true when a conflict turn was sent to the active session,
+// and sentNow reports whether Session.Send delivered it immediately.
+func (j *runningJob) syncTargetBetweenTurns(session program.Session, isFinal bool) (bool, bool, error) {
 	if j.job.Repo == nil {
-		return false, nil
+		return false, false, nil
 	}
 	wtKey := j.worktreeKey()
 	if _, open := j.runner.worktreeConflicts(wtKey); len(open) > 0 {
 		// Existing unresolved conflicts wait for the agent to finish them first;
 		// keep the pending sync so it runs once the conflict is committed.
-		return false, nil
+		return false, false, nil
 	}
 	targetBranch, items, needed := j.takePendingSync()
 	if !needed {
-		return false, nil
+		return false, false, nil
 	}
 	ackAll := func() {
 		for _, it := range items {
@@ -228,9 +229,9 @@ func (j *runningJob) syncTargetBetweenTurns(session program.Session, isFinal boo
 		j.recordStep(StepStatus, "Sync skipped", j.redactor.Scrub(err.Error()), j.runner.now(), 0)
 		ackAll()
 		if isFinal && j.job.Project.Rights != RightsLocal {
-			return false, j.pushAndPR(true)
+			return false, false, j.pushAndPR(true)
 		}
-		return false, nil
+		return false, false, nil
 	}
 	j.redactor.Add(readTok)
 
@@ -250,21 +251,21 @@ func (j *runningJob) syncTargetBetweenTurns(session program.Session, isFinal boo
 		j.recordStep(StepStatus, "Sync skipped", j.redactor.Scrub(err.Error()), j.runner.now(), 0)
 		ackAll()
 		if isFinal && j.job.Project.Rights != RightsLocal {
-			return false, j.pushAndPR(true)
+			return false, false, j.pushAndPR(true)
 		}
-		return false, nil
+		return false, false, nil
 	}
 
 	if remoteBranchOID != "" {
 		if err := j.integrateTarget(remoteBranchOID, j.job.Repo.Branch, true); err != nil {
 			ackAll()
-			return false, err
+			return false, false, err
 		}
 	}
 	if _, open := j.runner.worktreeConflicts(wtKey); len(open) == 0 && targetOID != "" {
 		if err := j.integrateTarget(targetOID, targetBranch, false); err != nil {
 			ackAll()
-			return false, err
+			return false, false, err
 		}
 	}
 
@@ -294,23 +295,23 @@ func (j *runningJob) syncTargetBetweenTurns(session program.Session, isFinal boo
 						j.stateMu.Unlock()
 					}
 					j.recordStep(StepStatus, "Conflict turn started", strings.Join(conflicts, ", "), j.runner.now(), 0)
-					return true, nil
+					return true, now, nil
 				}
 			}
 		}
 		ackAll()
-		return false, fmt.Errorf("%w: %s", repo.ErrConflicts, strings.Join(conflicts, ", "))
+		return false, false, fmt.Errorf("%w: %s", repo.ErrConflicts, strings.Join(conflicts, ", "))
 	}
 
 	ackAll()
 	if j.job.Project.Rights != RightsLocal {
 		err := j.pushAndPR(isFinal)
 		if errors.Is(err, repo.ErrRemoteMoved) && isFinal {
-			return false, j.integrateAndRetryPush()
+			return false, false, j.integrateAndRetryPush()
 		}
-		return false, err
+		return false, false, err
 	}
-	return false, nil
+	return false, false, nil
 }
 
 func (j *runningJob) reportChangedPaths() {

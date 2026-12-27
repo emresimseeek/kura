@@ -7,6 +7,10 @@ number rises with every release, also for new features, and after 9 the middle o
 
 ## [Unreleased]
 
+### Changed
+
+- Calling `publish_release` with `tag: true` while CI still runs on the head commit now keeps the request (`waiting_ci`) instead of refusing with `ci_pending`. Once CI turns green, Kura announces the tag automatically with the full waiting time; if CI fails, times out after 24 hours, the branch moves, or an issue reopens, Kura cancels the request and notifies the lead. People see the waiting state on the release page and can stop it.
+
 ### Fixed
 
 - A job whose branch is deleted by a merge between listing and fetching no longer fails as `remote unreachable`: the runner lists the remote once more and fetches only the default branch. Read-only jobs whose branch disappeared before fetch end as `stopped` without starting the program; write jobs probe once and skip starting when the pull request is already merged. `failed`/`time` ends on an already-merged branch are recorded as `stopped` without waking the agent above, and unread messages, comments, mentions, answers, or assignments left on a `stopped`, `failed`, or `time` job for an already-merged branch continue in a follow-up job on the next branch (unless a person stopped the job). Unstarted queued or waiting pull-request jobs (`ci`, `conflict`, `pr_comment`, `review`, `review_changes`) tied to a merged pull request are canceled with `"The pull request was merged"` (clearing an idle `queued`/`waiting` issue state), while jobs carrying unread messages, comments, mentions, answers, or assignments stay open detached from the merged pull request and retried or interrupted author jobs stay open.
@@ -15,6 +19,7 @@ number rises with every release, also for new features, and after 9 the middle o
 - The secret guard no longer fails with a diff file-count mismatch when a commit replaces a directory with a regular file alongside other added or modified files; it still scans the new and changed files and refuses unexpected diff counts.
 - The build worker now reaps exited child processes reparented to it while builds are still running, instead of waiting until a build ends and risking hitting the container PID limit during long test runs.
 - Merge conflicts without markers (such as modify/delete, binary, mode, file/directory, or rename conflicts) are no longer committed as resolved immediately when left unchanged: the runner asks once more by name, then accepts the answer and lists any files kept as they were.
+- A job no longer sits idle until its time limit when a branch-moved or conflict notice arrives as a turn ends or during a sync, when nothing is left to wake it between turns, or when a sent message is never reported as read: the runner runs the pending sync, asks about an open conflict without markers, or ends the job with its final commit and push (leaving unread messages for the next job).
 
 ## [2.4.5] - 2026-12-27
 
