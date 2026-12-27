@@ -1095,8 +1095,9 @@ func TestPermissions(t *testing.T) {
 }
 
 // lastUse is noted in the background some time after a call, also after a
-// refused one. So is the sign of life of an agent on its issue.
-var lastUse = regexp.MustCompile(`"(last_(seen_at|used_at|used_ip|used_via|used_client|action|call)|agent_seen_at)":(\{("(\\.|[^"\\])*"|[^"}])*\}|"[^"]*"|\d+|null)`)
+// refused one. So is the sign of life of an agent on its issue. The programs
+// of a member take their name, time and order from the last use too.
+var lastUse = regexp.MustCompile(`"(last_(seen_at|used_at|used_ip|used_via|used_client|action|call)|agent_seen_at|connections)":(\{("(\\.|[^"\\])*"|[^"}])*\}|\[[^\]]*\]|"[^"]*"|\d+|null)`)
 
 func (w *world) try(t *testing.T, e endpoint, p persona, want outcome) {
 	x := w.env(t, p)
