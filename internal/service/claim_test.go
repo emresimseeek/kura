@@ -218,10 +218,15 @@ func TestQuietAgent(t *testing.T) {
 		if got := e.state(own.ID); got != agentWorking {
 			t.Errorf("a sign that waits to be written is lost: %s", got)
 		}
-		// Others who read the issue do not keep it alive.
-		e.sql(`UPDATE issues SET agent_seen_at = 1 WHERE id = ?`, is.ID)
+		// An agent calling on another issue keeps its sibling issue working between 1x and 4x;
+		// after that call ages out, a look by somebody else still does not keep it alive.
+		e.sql(`UPDATE issues SET agent_seen_at = ? WHERE id = ?`, time.Now().Add(-2*time.Hour).UnixMilli(), is.ID)
 		e.call(e.agent(e.owner, "Other"), "get_task", false, func(ctx context.Context) error { return skip(e.Issue(ctx, e.owner, is.ID)) })
 		e.ok(e.MarkQuietAgents(ctx, time.Now()))
+		if got := e.state(is.ID); got != agentWorking {
+			t.Errorf("while the agent is active on another issue, this one is %s", got)
+		}
+		e.ok(e.MarkQuietAgents(ctx, time.Now().Add(time.Hour)))
 		if got := e.state(is.ID); got != agentQuiet {
 			t.Errorf("after a look of somebody else the agent is %s", got)
 		}
@@ -253,17 +258,20 @@ func TestSilentHasAnIndex(t *testing.T) {
 			// It chooses by what is in the table: here much that belongs to no issue.
 			e.sql(`INSERT INTO events (id, workspace_id, project_id, via, kind, created_at)
 				SELECT 'e' || n, ?, ?, 'web', 'page.updated', n FROM generate_series(1, 5000) n`, e.ws.ID, e.p.ID)
+			keyID := store.NewID()
+			e.sql(`INSERT INTO api_keys (id, user_id, name, prefix, hash, scopes, created_at) VALUES (?, ?, 'Other', 'kura_other', 'h', '["read"]', 1)`, keyID, e.owner.UserID)
+			e.sql(`INSERT INTO api_key_calls (id, api_key_id, workspace_id, via, action, writes, status, created_at)
+				SELECT 'c' || lpad(n::text, 8, '0'), ?, ?, 'mcp', 'list_tasks', FALSE, 'ok', n FROM generate_series(1, 5000) n`, keyID, e.ws.ID)
 			e.sql(`ANALYZE events`)
+			e.sql(`ANALYZE api_key_calls`)
 		}
-		f := silent(agentWorking, 1, store.Now())
-		f.add("i.id = ?", "x")
-		query := explain + `SELECT 1 FROM issues i JOIN projects p ON p.id = i.project_id WHERE ` + f.String()
-		var plan string
-		if e.DB.Dialect == store.Postgres {
-			var lines []string
-			e.ok(e.DB.Q().Select(t.Context(), &lines, query, f.args...))
-			plan = strings.Join(lines, "\n")
-		} else {
+		planOf := func(f filter) string {
+			query := explain + `SELECT 1 FROM issues i JOIN projects p ON p.id = i.project_id WHERE ` + f.String()
+			if e.DB.Dialect == store.Postgres {
+				var lines []string
+				e.ok(e.DB.Q().Select(t.Context(), &lines, query, f.args...))
+				return strings.Join(lines, "\n")
+			}
 			var steps []struct {
 				ID      int    `db:"id"`
 				Parent  int    `db:"parent"`
@@ -271,11 +279,311 @@ func TestSilentHasAnIndex(t *testing.T) {
 				Detail  string `db:"detail"`
 			}
 			e.ok(e.DB.Q().Select(t.Context(), &steps, query, f.args...))
-			plan = fmt.Sprint(steps)
+			return fmt.Sprint(steps)
 		}
-		if !strings.Contains(plan, "events_waiting") || strings.Contains(plan, "events_workspace") {
+		f := silent(agentWorking, 1, store.Now(), false)
+		f.add("i.id = ?", "x")
+		if plan := planOf(f); !strings.Contains(plan, "events_waiting") || strings.Contains(plan, "events_workspace") ||
+			!strings.Contains(plan, "api_key_calls_key") || strings.Contains(plan, "Seq Scan on api_key_calls") || strings.Contains(plan, "SCAN c") {
 			t.Errorf("the plan: %s", plan)
 		}
+		left := silent(agentQuiet, 1, store.Now(), false)
+		left.add(`(SELECT ev.field FROM events ev WHERE ev.issue_id = i.id AND ev.kind = 'agent.quiet' ORDER BY ev.id DESC LIMIT 1) = 'left_behind'`)
+		left.add("i.id = ?", "x")
+		if plan := planOf(left); !strings.Contains(plan, "events_issue") || strings.Contains(plan, "events_workspace") {
+			t.Errorf("the left-behind plan: %s", plan)
+		}
+	})
+}
+
+func TestQuietAgentAcrossWorkspace(t *testing.T) {
+	quietNotices := func(e *env, a Actor) []Notification {
+		e.t.Helper()
+		list := must(e.Notifications(e.t.Context(), a, NotificationQuery{Kind: []string{"assigned"}}))(e.t)
+		var out []Notification
+		for _, n := range list.Items {
+			if n.Event.Kind == "agent.quiet" {
+				out = append(out, n)
+			}
+		}
+		return out
+	}
+	assertOne := func(e *env, a Actor, botID string, wantCount string) Notification {
+		e.t.Helper()
+		got := quietNotices(e, a)
+		if len(got) != 1 {
+			e.t.Fatalf("for %s got %d agent.quiet notices, want 1: %+v", a.Name, len(got), got)
+		}
+		n := got[0]
+		if n.Event.IssueID != nil || deref(n.Event.ProjectID) != e.p.ID || deref(n.Event.NewValue) != botID ||
+			deref(n.Event.OldValue) != wantCount || n.Title != e.p.Name || n.Key != e.p.Key || n.Actor == nil || n.Actor.ID != botID {
+			e.t.Fatalf("unexpected notice for %s: %+v (actor=%+v)", a.Name, n, n.Actor)
+		}
+		return n
+	}
+
+	t.Run("three issues with work on one give no notice", func(t *testing.T) {
+		each(t, func(t *testing.T, e *env) {
+			ctx := t.Context()
+			bot, rep := e.agent(e.owner, "Bot"), e.join("Rob Reporter", "member")
+			secondKey := e.key(e.owner, bot.UserID, nil)
+			var ids []string
+			for _, title := range []string{"One", "Two", "Three"} {
+				is := must(e.CreateIssue(ctx, rep, e.p.ID, IssueInput{Title: &title}))(t)
+				must(e.ClaimIssue(ctx, bot, is.ID, ClaimInput{}))(t)
+				ids = append(ids, is.ID)
+			}
+			base := store.Now()
+			e.sql(`UPDATE issues SET agent_seen_at = ? WHERE project_id = ?`, base, e.p.ID)
+			// Work on issue 1 through a second key, left waiting in memory until MarkQuietAgents runs.
+			now := base
+			e.clock = func() time.Time { return time.UnixMilli(now) }
+			now = base + 50*time.Minute.Milliseconds()
+			e.call(secondKey, "get_task", false, func(ctx context.Context) error { return skip(e.Issue(ctx, secondKey, ids[0])) })
+			e.ok(e.MarkQuietAgents(ctx, time.UnixMilli(base).Add(time.Hour)))
+			for _, id := range ids {
+				if got := e.state(id); got != agentWorking {
+					t.Errorf("issue %s is %s while agent calls elsewhere", id, got)
+				}
+			}
+			if got := quietNotices(e, rep); len(got) != 0 {
+				t.Errorf("expected no quiet notice, got %+v", got)
+			}
+		})
+	})
+
+	t.Run("silent on all three gives one notice and repeat adds none", func(t *testing.T) {
+		each(t, func(t *testing.T, e *env) {
+			ctx := t.Context()
+			bot, rep := e.agent(e.owner, "Bot"), e.join("Rob Reporter", "member")
+			var ids []string
+			for _, title := range []string{"One", "Two", "Three"} {
+				is := must(e.CreateIssue(ctx, rep, e.p.ID, IssueInput{Title: &title}))(t)
+				must(e.ClaimIssue(ctx, bot, is.ID, ClaimInput{}))(t)
+				ids = append(ids, is.ID)
+			}
+			base := store.Now()
+			e.sql(`UPDATE issues SET agent_seen_at = ? WHERE project_id = ?`, base, e.p.ID)
+			e.ok(e.MarkQuietAgents(ctx, time.UnixMilli(base).Add(time.Hour)))
+			e.ok(e.MarkQuietAgents(ctx, time.UnixMilli(base).Add(2*time.Hour)))
+			for _, id := range ids {
+				if got := e.state(id); got != agentQuiet {
+					t.Errorf("issue %s is %s, want quiet", id, got)
+				}
+				if n := e.count(`SELECT COUNT(*) FROM events WHERE issue_id = ? AND kind = 'agent.quiet'`, id); n != 1 {
+					t.Errorf("issue %s history has %d agent.quiet events, want 1", id, n)
+				}
+			}
+			assertOne(e, rep, bot.UserID, "3")
+		})
+	})
+
+	t.Run("other workspace calls, usage reports and workspace-less calls do not keep alive", func(t *testing.T) {
+		each(t, func(t *testing.T, e *env) {
+			ctx := t.Context()
+			bot, rep := e.agent(e.owner, "Bot"), e.join("Rob Reporter", "member")
+			otherWS := must(e.CreateWorkspace(ctx, e.owner, WorkspaceInput{Name: ptr("Other")}))(t)
+			e.sql(`INSERT INTO workspace_members (workspace_id, user_id, role, joined_at) VALUES (?, ?, 'member', 1)`, otherWS.ID, bot.UserID)
+			otherProj := must(e.CreateProject(ctx, e.owner, otherWS.ID, ProjectInput{Name: ptr("Other"), Key: ptr("OTH")}))(t)
+			otherIssue := must(e.CreateIssue(ctx, e.owner, otherProj.ID, IssueInput{Title: ptr("Elsewhere")}))(t)
+
+			is := must(e.CreateIssue(ctx, rep, e.p.ID, IssueInput{Title: ptr("Here")}))(t)
+			must(e.ClaimIssue(ctx, bot, is.ID, ClaimInput{}))(t)
+			base := store.Now()
+			e.sql(`UPDATE issues SET agent_seen_at = ? WHERE id = ?`, base, is.ID)
+
+			now := base + 55*time.Minute.Milliseconds()
+			e.clock = func() time.Time { return time.UnixMilli(now) }
+			// Call in another workspace.
+			e.call(bot, "get_task", false, func(ctx context.Context) error { return skip(e.Issue(ctx, bot, otherIssue.ID)) })
+			// Usage report (even with the current workspace in context).
+			usageCtx := WithCall(ctx)
+			looksAt(usageCtx, e.ws.ID, e.p.ID, "", "")
+			e.RecordCall(usageCtx, bot, Call{Action: reportsUsage, Writes: true, Status: "ok", Client: "kura 2.5.1"})
+			// Call without a single workspace (whoami).
+			e.RecordCall(WithCall(ctx), bot, Call{Action: "whoami", Status: "ok", Client: "test 1.0"})
+
+			e.ok(e.MarkQuietAgents(ctx, time.UnixMilli(base).Add(time.Hour)))
+			if got := e.state(is.ID); got != agentQuiet {
+				t.Fatalf("issue became %s, want quiet", got)
+			}
+			assertOne(e, rep, bot.UserID, "1")
+		})
+	})
+
+	t.Run("two reporters get separate counts and same silence updates read entry", func(t *testing.T) {
+		each(t, func(t *testing.T, e *env) {
+			ctx := t.Context()
+			bot := e.agent(e.owner, "Bot")
+			repA, repB := e.join("Ada Reporter", "member"), e.join("Ben Reporter", "member")
+			a1 := must(e.CreateIssue(ctx, repA, e.p.ID, IssueInput{Title: ptr("A1")}))(t)
+			a2 := must(e.CreateIssue(ctx, repA, e.p.ID, IssueInput{Title: ptr("A2")}))(t)
+			b1 := must(e.CreateIssue(ctx, repB, e.p.ID, IssueInput{Title: ptr("B1")}))(t)
+			for _, id := range []string{a1.ID, a2.ID, b1.ID} {
+				must(e.ClaimIssue(ctx, bot, id, ClaimInput{}))(t)
+			}
+			base := store.Now()
+			e.sql(`UPDATE issues SET agent_seen_at = ? WHERE id IN (?, ?)`, base, a1.ID, b1.ID)
+			e.sql(`UPDATE issues SET agent_seen_at = ? WHERE id = ?`, base+10*time.Minute.Milliseconds(), a2.ID)
+			e.ok(e.MarkQuietAgents(ctx, time.UnixMilli(base).Add(time.Hour)))
+			firstA := assertOne(e, repA, bot.UserID, "1")
+			assertOne(e, repB, bot.UserID, "1")
+			// Mark repA's notice as read before a2 falls quiet in the same silence.
+			e.ok(e.MarkNotifications(ctx, repA, []string{firstA.ID}, false, true))
+			e.ok(e.MarkQuietAgents(ctx, time.UnixMilli(base).Add(70*time.Minute)))
+			updatedA := assertOne(e, repA, bot.UserID, "2")
+			if updatedA.ReadAt == nil || updatedA.ID != firstA.ID {
+				t.Errorf("read entry was replaced or marked unread: before=%+v after=%+v", firstA, updatedA)
+			}
+			assertOne(e, repB, bot.UserID, "1")
+
+			// A sign of life in between starts a new silence entry.
+			now := base + 80*time.Minute.Milliseconds()
+			e.clock = func() time.Time { return time.UnixMilli(now) }
+			e.call(bot, "get_task", false, func(ctx context.Context) error { return skip(e.Issue(ctx, bot, a1.ID)) })
+			e.ok(e.FlushCalls(ctx))
+			e.ok(e.MarkQuietAgents(ctx, time.UnixMilli(now).Add(time.Hour)))
+			if got := quietNotices(e, repA); len(got) != 2 {
+				t.Errorf("after a sign of life in between, got %d notices, want 2: %+v", len(got), got)
+			}
+		})
+	})
+
+	t.Run("left-behind issue turns quiet without notice and is taken back only when enabled", func(t *testing.T) {
+		each(t, func(t *testing.T, e *env) {
+			ctx := t.Context()
+			bot, rep := e.agent(e.owner, "Bot"), e.join("Rob Reporter", "member")
+			active := must(e.CreateIssue(ctx, rep, e.p.ID, IssueInput{Title: ptr("Active")}))(t)
+			stale := must(e.CreateIssue(ctx, rep, e.p.ID, IssueInput{Title: ptr("Stale")}))(t)
+			must(e.ClaimIssue(ctx, bot, active.ID, ClaimInput{}))(t)
+			must(e.ClaimIssue(ctx, bot, stale.ID, ClaimInput{}))(t)
+			base := store.Now()
+			e.sql(`UPDATE issues SET agent_seen_at = ? WHERE id IN (?, ?)`, base, active.ID, stale.ID)
+			var now int64
+			e.clock = func() time.Time { return time.UnixMilli(now) }
+			keepAlive := func(at time.Duration) {
+				now = base + at.Milliseconds()
+				e.call(bot, "get_task", false, func(ctx context.Context) error { return skip(e.Issue(ctx, bot, active.ID)) })
+				e.ok(e.FlushCalls(ctx))
+			}
+
+			keepAlive(3*time.Hour + 50*time.Minute)
+			e.ok(e.MarkQuietAgents(ctx, time.UnixMilli(base).Add(4*time.Hour-time.Second)))
+			if got := e.state(stale.ID); got != agentWorking {
+				t.Fatalf("before 4x stale issue is %s", got)
+			}
+			e.ok(e.MarkQuietAgents(ctx, time.UnixMilli(base).Add(4*time.Hour)))
+			if got := e.state(stale.ID); got != agentQuiet {
+				t.Fatalf("at 4x stale issue is %s, want quiet", got)
+			}
+			if got := quietNotices(e, rep); len(got) != 0 {
+				t.Fatalf("left-behind issue should not notify: %+v", got)
+			}
+			// Without agent_take_back it stays assigned past 8x.
+			keepAlive(7*time.Hour + 50*time.Minute)
+			e.ok(e.MarkQuietAgents(ctx, time.UnixMilli(base).Add(8*time.Hour)))
+			if d := e.load(stale.ID); d.AssigneeID == nil || e.state(stale.ID) != agentQuiet {
+				t.Fatalf("without agent_take_back stale issue changed: %+v", d.Issue)
+			}
+			// With agent_take_back it stays until 8x and is then taken back.
+			must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{TakeBack: ptr(true)}))(t)
+			e.ok(e.MarkQuietAgents(ctx, time.UnixMilli(base).Add(8*time.Hour-time.Second)))
+			if e.load(stale.ID).AssigneeID == nil {
+				t.Fatalf("stale issue taken back before 8x")
+			}
+			e.ok(e.MarkQuietAgents(ctx, time.UnixMilli(base).Add(8*time.Hour)))
+			if d := e.load(stale.ID); d.AssigneeID != nil || d.AgentState != nil || d.StatusID != e.p.status("Todo") {
+				t.Fatalf("stale issue not taken back at 8x: %+v", d.Issue)
+			}
+		})
+	})
+
+	t.Run("left-behind quiet issue is included when agent later falls silent", func(t *testing.T) {
+		each(t, func(t *testing.T, e *env) {
+			ctx := t.Context()
+			bot, rep := e.agent(e.owner, "Bot"), e.join("Rob Reporter", "member")
+			active := must(e.CreateIssue(ctx, rep, e.p.ID, IssueInput{Title: ptr("Active")}))(t)
+			stale := must(e.CreateIssue(ctx, rep, e.p.ID, IssueInput{Title: ptr("Stale")}))(t)
+			must(e.ClaimIssue(ctx, bot, active.ID, ClaimInput{}))(t)
+			must(e.ClaimIssue(ctx, bot, stale.ID, ClaimInput{}))(t)
+			base := store.Now()
+			e.sql(`UPDATE issues SET agent_seen_at = ? WHERE id IN (?, ?)`, base, active.ID, stale.ID)
+			now := base + (3*time.Hour + 50*time.Minute).Milliseconds()
+			e.clock = func() time.Time { return time.UnixMilli(now) }
+			e.call(bot, "get_task", false, func(ctx context.Context) error { return skip(e.Issue(ctx, bot, active.ID)) })
+			e.ok(e.MarkQuietAgents(ctx, time.UnixMilli(base).Add(4*time.Hour)))
+			if got := e.state(stale.ID); got != agentQuiet {
+				t.Fatalf("stale is %s, want quiet", got)
+			}
+			if got := quietNotices(e, rep); len(got) != 0 {
+				t.Fatalf("expected no notice while active elsewhere, got %+v", got)
+			}
+			// Now agent falls silent on active too: one entry with count 2.
+			e.ok(e.MarkQuietAgents(ctx, time.UnixMilli(now).Add(time.Hour)))
+			assertOne(e, rep, bot.UserID, "2")
+		})
+	})
+
+	t.Run("only left-behind quiet issue still notifies once when agent falls silent", func(t *testing.T) {
+		each(t, func(t *testing.T, e *env) {
+			ctx := t.Context()
+			bot, rep := e.agent(e.owner, "Bot"), e.join("Rob Reporter", "member")
+			active := must(e.CreateIssue(ctx, rep, e.p.ID, IssueInput{Title: ptr("Active")}))(t)
+			stale := must(e.CreateIssue(ctx, rep, e.p.ID, IssueInput{Title: ptr("Stale")}))(t)
+			must(e.ClaimIssue(ctx, bot, active.ID, ClaimInput{}))(t)
+			must(e.ClaimIssue(ctx, bot, stale.ID, ClaimInput{}))(t)
+			base := store.Now()
+			e.sql(`UPDATE issues SET agent_seen_at = ? WHERE id IN (?, ?)`, base, active.ID, stale.ID)
+			now := base + (3*time.Hour + 50*time.Minute).Milliseconds()
+			e.clock = func() time.Time { return time.UnixMilli(now) }
+			e.call(bot, "get_task", false, func(ctx context.Context) error { return skip(e.Issue(ctx, bot, active.ID)) })
+			e.ok(e.MarkQuietAgents(ctx, time.UnixMilli(base).Add(4*time.Hour)))
+			must(e.UpdateIssue(ctx, bot, active.ID, IssueInput{StatusID: ptr(e.p.status("Done"))}))(t)
+			if got := quietNotices(e, rep); len(got) != 0 {
+				t.Fatalf("expected no notice yet, got %+v", got)
+			}
+			e.ok(e.MarkQuietAgents(ctx, time.UnixMilli(now).Add(time.Hour)))
+			n := assertOne(e, rep, bot.UserID, "1")
+			// Deleting the notice keeps it deleted on subsequent runs.
+			e.ok(e.DeleteNotifications(ctx, rep, []string{n.ID}, false, false))
+			e.ok(e.MarkQuietAgents(ctx, time.UnixMilli(now).Add(2*time.Hour)))
+			if got := quietNotices(e, rep); len(got) != 0 {
+				t.Errorf("deleted notice reappeared: %+v", got)
+			}
+		})
+	})
+
+	t.Run("take-back of newest issue does not split silence into second entry", func(t *testing.T) {
+		each(t, func(t *testing.T, e *env) {
+			ctx := t.Context()
+			must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{TakeBack: ptr(true)}))(t)
+			bot, rep := e.agent(e.owner, "Bot"), e.join("Rob Reporter", "member")
+			var ids []string
+			for _, title := range []string{"One", "Two", "Three", "Four"} {
+				is := must(e.CreateIssue(ctx, rep, e.p.ID, IssueInput{Title: &title}))(t)
+				must(e.ClaimIssue(ctx, bot, is.ID, ClaimInput{}))(t)
+				ids = append(ids, is.ID)
+			}
+			base := store.Now()
+			// Stagger agent_seen_at so removing the newest issue drops MAX(agent_seen_at).
+			e.sql(`UPDATE issues SET agent_seen_at = ? WHERE id IN (?, ?)`, base, ids[0], ids[1])
+			e.sql(`UPDATE issues SET agent_seen_at = ? WHERE id = ?`, base+2*time.Minute.Milliseconds(), ids[3])
+			e.sql(`UPDATE issues SET agent_seen_at = ? WHERE id = ?`, base+5*time.Minute.Milliseconds(), ids[2])
+			e.ok(e.MarkQuietAgents(ctx, time.UnixMilli(base).Add(time.Hour)))
+			assertOne(e, rep, bot.UserID, "2")
+			// Take back the issue with the newest agent_seen_at before ids[3] falls quiet.
+			must(e.TakeBackAgent(ctx, rep, ids[2]))(t)
+			e.ok(e.MarkQuietAgents(ctx, time.UnixMilli(base).Add(62*time.Minute)))
+			assertOne(e, rep, bot.UserID, "3")
+			// Past 2x all remaining issues are taken back, keeping one entry.
+			e.ok(e.MarkQuietAgents(ctx, time.UnixMilli(base).Add(3*time.Hour)))
+			for _, id := range ids {
+				if e.load(id).AssigneeID != nil {
+					t.Errorf("issue %s was not taken back past 2x", id)
+				}
+			}
+			assertOne(e, rep, bot.UserID, "3")
+		})
 	})
 }
 

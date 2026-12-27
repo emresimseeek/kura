@@ -1440,7 +1440,7 @@ func (s *Service) wakeCandidates(ctx context.Context, items []waitingQuestion) (
 			LEFT JOIN issues i ON i.id = e.issue_id
 			LEFT JOIN pages pg ON pg.id = e.page_id
 			LEFT JOIN spaces sp ON sp.id = pg.space_id
-			LEFT JOIN projects proj ON proj.id = COALESCE(CASE WHEN e.kind IN ('repository.moved', 'agent.proposal_created') OR (e.issue_id IS NULL AND e.page_id IS NULL AND e.kind IN (`+standaloneQuestionEventKinds+`)) THEN e.project_id ELSE COALESCE(i.project_id, sp.project_id) END, e.project_id)
+			LEFT JOIN projects proj ON proj.id = COALESCE(CASE WHEN e.kind IN ('repository.moved', 'agent.proposal_created') OR `+projectQuietMatch+` OR (e.issue_id IS NULL AND e.page_id IS NULL AND e.kind IN (`+standaloneQuestionEventKinds+`)) THEN e.project_id ELSE COALESCE(i.project_id, sp.project_id) END, e.project_id)
 			WHERE n.id IN (?)`, uniqueNonEmpty(notifIDs)); err != nil {
 			return nil, nil, err
 		}

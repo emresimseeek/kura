@@ -290,6 +290,10 @@ export const planning = {
   },
   "inbox.approval": "needs your approval",
   "inbox.quiet": "its agent has gone quiet",
+  "inbox.quietMany": {
+    one: "{count} quiet issue",
+    other: "{count} quiet issues",
+  },
   "inbox.unpushedAfterMerge": "commits left after merge",
   "inbox.asked": "asked a question",
   "inbox.planned": "handed in a plan",
@@ -458,6 +462,10 @@ export const planning = {
   "activity.agentStarted": "{actor} assigned an agent",
   "activity.approval": "{name} waits for approval",
   "activity.quiet": "{name} has gone quiet",
+  "activity.quietMany": {
+    one: "{name} has gone quiet on {count} issue",
+    other: "{name} has gone quiet on {count} issues",
+  },
   "activity.programChangedLimit": "Switched from {from} to {to} after reaching a usage limit",
   "activity.programChangedSignedOut": "Switched from {from} to {to} because {from} is signed out",
   "activity.programChanged": "Switched from {from} to {to}",

@@ -172,7 +172,12 @@ export function useActivityText(workspaceId: string): (entry: Happened) => strin
       case "agent.approval_needed":
         return t("planning.activity.approval", { name: person(event.new_value) });
       case "agent.quiet":
-        return t("planning.activity.quiet", { name: person(event.new_value) });
+        return event.issue_id === null && event.old_value
+          ? t("planning.activity.quietMany", {
+              name: person(event.new_value),
+              count: Number(event.old_value),
+            })
+          : t("planning.activity.quiet", { name: person(event.new_value) });
       case "agent.program_changed": {
         const formatProg = (raw: string | null) => {
           if (!raw) return "";

@@ -356,12 +356,13 @@ export const settings: Translation<typeof english> = {
   "agentText.save": "Metni kaydet",
   "quiet.after": "Agent şu kadar süre sonra sessiz sayılır",
   "quiet.afterHint":
-    "Bir issue üzerinde çalışırken hiç ses vermediği süre. Sorumlu kişilere bir kez haber verilir. Issue ile ilgili her çağrı ses vermek sayılır. Kura, bilgisayarındaki bir programı durduramaz ya da uyandıramaz.",
+    "Agent'ın workspace'in hiçbir yerinde ses vermediği süre. Sorumlu kişilere proje başına bir kez haber verilir. Agent workspace'te başka bir yerde çalışırken dokunulmayan issue bu sürenin dört katı sonra bildirim olmadan sessiz kalır. Kura, bilgisayarındaki bir programı durduramaz ya da uyandıramaz.",
   "quiet.never": "Hiçbir zaman",
   "quiet.minutes": { one: "{count} dakika", other: "{count} dakika" },
   "quiet.hours": { one: "{count} saat", other: "{count} saat" },
   "quiet.takeBack": "Sessiz agent'lardan issue'ları geri al",
-  "quiet.takeBackHint": "{time} ses çıkmazsa issue kimsede kalmaz ve yeniden başlamaya hazır olur.",
+  "quiet.takeBackHint":
+    "{time} ses çıkmazsa (agent başka bir yerde çalışırken sessiz kalma süresinin sekiz katı sonra) issue kimsede kalmaz ve yeniden başlamaya hazır olur.",
   "quiet.takeBackOff": "Yalnızca agent'lar sessiz sayılabiliyorsa kullanılabilir.",
   "planFirst.title": "Önce plan",
   "planFirst.hint":
