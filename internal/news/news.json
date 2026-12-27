@@ -1,5 +1,25 @@
 [
   {
+    "version": "2.4.7",
+    "date": "2026-12-27",
+    "title": {
+      "en": "Three small repairs for teams",
+      "tr": "Ekipler için üç küçük düzeltme"
+    },
+    "lines": {
+      "en": [
+        "The lead can still review an issue that it only moved to In Review for somebody else. When no review starts, Kura says why.",
+        "A branch with an open pull request no longer takes in the unmerged work of an issue that blocks it later.",
+        "Work not pushed on the runner page no longer lists work that has reached the main branch in another way."
+      ],
+      "tr": [
+        "Üst agent, başkası adına yalnızca In Review'a taşıdığı kartı artık kendisi inceleyebilir. İnceleme başlamazsa Kura nedenini söyler.",
+        "Açık pull request'i olan bir branch, onu sonradan engelleyen kartın henüz birleştirilmemiş işini artık içine almaz.",
+        "Runner sayfasındaki \"Push edilmemiş işler\" bölümü, ana branch'e başka bir yoldan girmiş işleri artık listelemez."
+      ]
+    }
+  },
+  {
     "version": "2.4.6",
     "date": "2026-12-27",
     "title": {
