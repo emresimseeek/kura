@@ -224,7 +224,22 @@ export const details: Record<string, string> = {
   "Several match the agent {x}: {x}, {x}": "{x} agent'ına birden fazla sonuç uyuyor: {x}, {x}",
 
   "The filter is too large": "Filtre çok büyük",
+  "Unknown filter key {a}. Valid: {b}": "Tanınmayan filtre anahtarı: {a}. Geçerli anahtarlar: {b}",
+  "Use either {a} or {b}, not both": "{a} veya {b} anahtarından yalnızca birini kullan",
+  "Put ! only on the first value of {a}": "! işaretini yalnızca {a} alanının ilk değerinde kullan",
+  "{a} has an empty value": "{a} alanında boş bir değer var",
+  "Say which project the sprint is in": "Sprint'in hangi projede olduğunu belirt",
+  "Say which project the release is in": "Release'in hangi projede olduğunu belirt",
+  "There is no parent task {a}": "Üst görev bulunamadı: {a}",
+  "Several match the parent task {a}. Use an ID: {b}":
+    "{a} üst görevine birden fazla sonuç uyuyor. Bir ID kullan: {b}",
+  "There is no person {a}. Available: {b}": "{a} adlı bir kişi yok. Mevcut: {b}",
+  "Several match the person {a}: {b}": "{a} kişisine birden fazla sonuç uyuyor: {b}",
+  "There is no {a} {b}. Available: {c}": "{a}: {b} yok. Mevcut: {c}",
+  "Several match the {a} {b}. Use an ID: {c}":
+    "{a}: {b} için birden fazla eşleşme var. Bir ID kullan: {c}",
   "Unknown kind {x}": "Tanınmayan tür: {x}",
+  "Unknown kind {a}. Valid: {b}": "Tanınmayan tür: {a}. Geçerli değerler: {b}",
   "Too many notifications at once": "Bir seferde çok fazla bildirim",
   "A reminder comes a minute to two years from now":
     "Hatırlatma, en erken bir dakika, en geç iki yıl sonrası için kurulabilir",
@@ -589,7 +604,8 @@ export const details: Record<string, string> = {
   "Branch cannot be empty or the default branch": "Branch boş ya da default branch olamaz",
   "wait_seconds must be between 0 and 25": "wait_seconds 0 ile 25 arasında olmalı",
   "Invalid before cursor": "Geçersiz before cursor değeri",
-  "tab must be you, others, finished or all": "tab, you, others, finished ya da all olmalı",
+  "tab must be you, others, finished or all (admins of the workspace only)":
+    "tab, you, others, finished ya da all (yalnızca workspace yöneticileri için) olmalı",
   "Only admins of the workspace see the conversations of everybody. Your own are in the tabs you, others and finished":
     "Herkesin konuşmalarını yalnızca workspace yöneticileri görür. Seninkiler you, others ve finished sekmelerinde",
   "auto_update_mode must be off, minor or major": "auto_update_mode, off, minor ya da major olmalı",

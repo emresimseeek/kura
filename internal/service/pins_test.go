@@ -84,3 +84,175 @@ func TestPinnedFilters(t *testing.T) {
 		e.ok(e.PinFilter(ctx, e.owner, a.ID, PinInput{AfterID: ptr("")}))
 	})
 }
+
+func TestSavedFilterValidationAndRefusals(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		atlas := e.project("Atlas", "ATL")
+		secret := e.project("Secret", "SEC")
+		must(e.UpdateProject(ctx, e.owner, secret.ID, ProjectInput{Visibility: ptr("private")}))(t)
+		secretStatus := must(e.CreateStatus(ctx, e.owner, secret.ID, StatusInput{Name: ptr("HiddenStep"), Category: ptr("todo")}))(t)
+
+		mia := e.join("Mia Member", "member")
+		viewer := e.join("Vera Viewer", "viewer")
+		limited := e.join("Leo Limited", "member", e.p.ID)
+
+		arch := must(e.CreateLabel(ctx, e.owner, e.ws.ID, LabelInput{Name: ptr("architecture")}))(t)
+		bug := must(e.CreateLabel(ctx, e.owner, e.ws.ID, LabelInput{Name: ptr("Bug")}))(t)
+		sp := must(e.CreateSprint(ctx, e.owner, e.p.ID, SprintInput{Name: ptr("Alpha"), StartDate: ptr("2026-02-01"), EndDate: ptr("2026-02-14")}))(t)
+		rel := must(e.CreateRelease(ctx, e.owner, e.p.ID, ReleaseInput{Name: ptr("v1.0")}))(t)
+		parent := e.issue("Epic", IssueInput{})
+		secretIssue := must(e.CreateIssue(ctx, e.owner, secret.ID, IssueInput{Title: ptr("TopSecret")}))(t)
+
+		// Unknown key and empty field prefix are refused with valid keys and aliases.
+		_, err := e.CreateFilter(ctx, e.owner, e.ws.ID, FilterInput{Name: ptr("Bad"), Query: &map[string]string{"bogus": "x"}})
+		e.refused(err, "invalid")
+		for _, want := range []string{"label_id", "field.<id>", "view", "group_by", "aliases:", "label"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("unknown key error %q missing %q", err.Error(), want)
+			}
+		}
+		_, err = e.CreateFilter(ctx, e.owner, e.ws.ID, FilterInput{Name: ptr("EmptyField"), Query: &map[string]string{"field.": "x"}})
+		e.refused(err, "invalid")
+
+		// Alias and canonical key together are refused.
+		_, err = e.CreateFilter(ctx, e.owner, e.ws.ID, FilterInput{Name: ptr("Both"), Query: &map[string]string{"label": "architecture", "label_id": arch.ID}})
+		e.refused(err, "invalid")
+
+		// Sprint and release names need a project; active/none do not.
+		_, err = e.CreateFilter(ctx, e.owner, e.ws.ID, FilterInput{Name: ptr("NoProjSprint"), Query: &map[string]string{"sprint": "Alpha"}})
+		e.refused(err, "invalid")
+		_, err = e.CreateFilter(ctx, e.owner, e.ws.ID, FilterInput{Name: ptr("NoProjRelease"), Query: &map[string]string{"release": "1.0"}})
+		e.refused(err, "invalid")
+		wsSpecial := e.filter("Special", map[string]string{
+			"sprint":   "active",
+			"release":  "none",
+			"assignee": "!me,none",
+			"reporter": "me",
+			"parent":   "none",
+			"view":     "board",
+			"group_by": "priority",
+		}, FilterInput{IsShared: ptr(true)})
+		for k, want := range map[string]string{
+			"sprint_id":   "active",
+			"release_id":  "none",
+			"assignee_id": "!me,none",
+			"reporter_id": "me",
+			"parent_id":   "none",
+			"view":        "board",
+			"group_by":    "priority",
+		} {
+			if wsSpecial.Query[k] != want {
+				t.Errorf("wsSpecial.Query[%q] = %q, want %q (all: %v)", k, wsSpecial.Query[k], want, wsSpecial.Query)
+			}
+		}
+
+		// Project in query enables sprint/release name lookup and resolves aliases to IDs.
+		resolved := e.filter("Resolved", map[string]string{
+			"project":       e.p.Key,
+			"label":         "!architecture, Bug",
+			"status":        "Todo",
+			"type":          "Task",
+			"assignee":      mia.Name,
+			"sprint":        "Alpha",
+			"release":       "1.0",
+			"parent":        parent.Key,
+			"field.custom1": "val",
+		}, FilterInput{})
+		for k, want := range map[string]string{
+			"project_id":    e.p.ID,
+			"label_id":      "!" + arch.ID + "," + bug.ID,
+			"status_id":     e.p.status("Todo"),
+			"type_id":       e.p.kind("Task"),
+			"assignee_id":   mia.UserID,
+			"sprint_id":     sp.ID,
+			"release_id":    rel.ID,
+			"parent_id":     parent.ID,
+			"field.custom1": "val",
+		} {
+			if resolved.Query[k] != want {
+				t.Errorf("resolved.Query[%q] = %q, want %q (all: %v)", k, resolved.Query[k], want, resolved.Query)
+			}
+		}
+		for _, alias := range []string{"project", "label", "status", "type", "assignee", "sprint", "release", "parent"} {
+			if _, ok := resolved.Query[alias]; ok {
+				t.Errorf("alias %q remained in stored query: %v", alias, resolved.Query)
+			}
+		}
+
+		// Workspace-wide status matches across visible projects (not hidden private project).
+		multi := must(e.CreateFilter(ctx, mia, e.ws.ID, FilterInput{Name: ptr("MultiStatus"), Query: &map[string]string{"status": "Todo"}}))(t)
+		if !strings.Contains(multi.Query["status_id"], e.p.status("Todo")) || !strings.Contains(multi.Query["status_id"], atlas.status("Todo")) {
+			t.Errorf("multi status_id = %q, want both visible projects", multi.Query["status_id"])
+		}
+		if strings.Contains(multi.Query["status_id"], secret.status("Todo")) {
+			t.Errorf("multi status_id leaked private project status: %q", multi.Query["status_id"])
+		}
+
+		// Hidden projects, statuses, parents, and emails are not resolved or named in refusals.
+		for _, tc := range []struct {
+			name  string
+			actor Actor
+			in    FilterInput
+			leak  string
+			after string
+		}{
+			{"private project", limited, FilterInput{Name: ptr("P"), ProjectID: &e.p.ID, Query: &map[string]string{"project": "Secret"}}, "SEC", "Available:"},
+			{"private status", mia, FilterInput{Name: ptr("S"), Query: &map[string]string{"status": "HiddenStep"}}, "HiddenStep", "Available:"},
+			{"private status ID", mia, FilterInput{Name: ptr("SI"), Query: &map[string]string{"status_id": secretStatus.ID}}, "HiddenStep", ""},
+			{"private parent", mia, FilterInput{Name: ptr("Pa"), Query: &map[string]string{"parent": secretIssue.Key}}, "TopSecret", ""},
+			{"viewer hidden email", viewer, FilterInput{Name: ptr("E"), Query: &map[string]string{"assignee": "mia-member@example.com"}}, "mia-member@example.com", "Available:"},
+		} {
+			_, err := e.CreateFilter(ctx, tc.actor, e.ws.ID, tc.in)
+			e.refused(err, "invalid")
+			msg := err.Error()
+			if tc.after != "" {
+				_, msg, _ = strings.Cut(msg, tc.after)
+			}
+			if strings.Contains(msg, tc.leak) {
+				t.Errorf("%s leaked %q in %q", tc.name, tc.leak, err.Error())
+			}
+		}
+
+		// A filter stored earlier with a wrong key still lists, counts, and accepts a rename.
+		e.issue("High", IssueInput{Priority: ptr("high")})
+		legacyID := "legacy-filter-1"
+		const legacyQuery = `{"label":"architecture","unknown":"1","priority":"high"}`
+		must(0, e.DB.Q().Exec(ctx, `INSERT INTO saved_filters (id, workspace_id, project_id, owner_id, name, query, is_shared, created_at, updated_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, legacyID, e.ws.ID, e.p.ID, e.owner.UserID, "Legacy", legacyQuery, true, 1, 1))(t)
+		listed := must(e.Filters(ctx, e.owner, e.ws.ID))(t)
+		idx := -1
+		for i, f := range listed {
+			if f.ID == legacyID {
+				idx = i
+			}
+		}
+		if idx < 0 || listed[idx].Query["unknown"] != "1" || listed[idx].Query["label"] != "architecture" {
+			t.Fatalf("legacy filter not listed intact: %+v", listed)
+		}
+		e.ok(e.PinFilter(ctx, e.owner, legacyID, PinInput{}))
+		pins := must(e.PinnedFilters(ctx, e.owner, e.ws.ID))(t)
+		if len(pins) != 1 || pins[0].Count == nil || *pins[0].Count != 1 {
+			t.Errorf("legacy pinned filter count = %+v, want 1", pins)
+		}
+		renamed := must(e.UpdateFilter(ctx, e.owner, legacyID, FilterInput{Name: ptr("Legacy Renamed")}))(t)
+		if renamed.Name != "Legacy Renamed" || renamed.Query["unknown"] != "1" {
+			t.Errorf("renamed legacy filter = %+v", renamed)
+		}
+
+		// Notification unknown kind refusal lists all sorted notificationEvents keys.
+		_, err = e.Notifications(ctx, e.owner, NotificationQuery{Kind: []string{"nope"}})
+		e.refused(err, "invalid")
+		wantKinds := "agent.messaged, assigned, commented, due, mentioned, question.answered, question.asked_back, question.closed, question.corrected, question.noted, question.plan_decided, status"
+		if !strings.Contains(err.Error(), wantKinds) {
+			t.Errorf("unknown kind error = %q, want sorted list %q", err.Error(), wantKinds)
+		}
+
+		// Conversation unknown tab refusal says all is admin-only.
+		_, err = e.Conversations(ctx, e.owner, e.ws.ID, ConversationQuery{Tab: "nope"})
+		e.refused(err, "invalid")
+		if !strings.Contains(err.Error(), "admins of the workspace") {
+			t.Errorf("unknown tab error = %q, want admin-only note", err.Error())
+		}
+	})
+}

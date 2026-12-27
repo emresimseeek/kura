@@ -7,6 +7,11 @@ number rises with every release, also for new features, and after 9 the middle o
 
 ## [Unreleased]
 
+### Fixed
+
+- Saved filters now accept the `list_tasks` name keys (`project`, `status`, `type`, `assignee`, `reporter`, `label`, `sprint`, `release`, `parent`) and resolve names to IDs on write (keeping `me`, `none`, `active`, leading `!` and comma lists), refuse unknown keys with the list of valid keys and aliases, and still open and rename filters saved earlier with old keys.
+- Notification queries refuse an unknown `kind` with the sorted list of valid kinds, and conversation queries refuse an unknown `tab` saying that `all` is only for admins of the workspace.
+
 ## [2.5.1] - 2026-12-27
 
 **When you update:**
