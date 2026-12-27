@@ -22,6 +22,7 @@ number rises with every release, also for new features, and after 9 the middle o
 - Merge conflicts without markers (such as modify/delete, binary, mode, file/directory, or rename conflicts) are no longer committed as resolved immediately when left unchanged: the runner asks once more by name, then accepts the answer and lists any files kept as they were.
 - A job no longer sits idle until its time limit when a branch-moved or conflict notice arrives as a turn ends or during a sync, when nothing is left to wake it between turns, or when a sent message is never reported as read: the runner runs the pending sync, asks about an open conflict without markers, or ends the job with its final commit and push (leaving unread messages for the next job).
 - Saving a running job's state no longer races with acknowledging delivered inputs while the state file is being written.
+- When the secret guard or another commit error stops a turn while a branch sync is waiting and no conflict is open, the runner now handles it like a final turn (sending one repair turn for a secret, or ending with the error) and keeps the sync pending until the turn commits.
 
 ## [2.4.5] - 2026-12-27
 
