@@ -1,5 +1,39 @@
 [
   {
+    "version": "2.4.5",
+    "date": "2026-12-27",
+    "title": {
+      "en": "Fewer stuck jobs and smoother agent builds",
+      "tr": "Daha az takılan iş ve daha sorunsuz agent derlemeleri"
+    },
+    "lines": {
+      "en": [
+        "When an agent finishes a correction after its pull request was merged, the team hears of it with the changed files instead of the work staying only on the runner. Merging also waits while the author is still working on corrections.",
+        "Jobs no longer hang until their time limit after the default branch moved or the branch below was merged.",
+        "Work not pushed on the runner page no longer lists finished issues as invalid branch metadata.",
+        "Antigravity's shell commands work in the runner container after taking the new runner/seccomp-bwrap.json.",
+        "Builds and started apps find a project's pinned tools by their plain name, without falling back to a wrong or system version. The builder image also adds file and ripgrep.",
+        "Agents hit fewer small hurdles: open_paths matches folders, tools accept a bare id, build_output accepts limit, and wait limits and merge conflicts are explained at the start.",
+        "Server update scripts pull images quietly without a terminal, so logs stay short while errors still show."
+      ],
+      "tr": [
+        "Bir agent pull request'i birleştirildikten sonra bir düzeltmeyi bitirirse, iş sadece runner'da kalmak yerine değişen dosyalarla ekibe bildirilir. Birleştirme de yazar düzeltmeler üzerinde çalışırken bekler.",
+        "Varsayılan branch ilerlediğinde ya da alttaki branch birleştirildiğinde işler artık süre sınırına kadar takılı kalmaz.",
+        "Runner sayfasındaki Gönderilmemiş işler bölümü, bitmiş kartları artık geçersiz branch bilgisi diye listelemez.",
+        "Yeni runner/seccomp-bwrap.json dosyası alındıktan sonra Antigravity'nin kabuk komutları runner konteynerinde çalışır.",
+        "Derlemeler ve başlatılan uygulamalar, projenin sabitlenmiş araçlarını düz adlarıyla bulur; yanlış bir sürüme ya da sistem aracına sessizce düşmez. Builder imajına file ve ripgrep de eklendi.",
+        "Agent'lar daha az küçük engele takılır: open_paths klasörleri eşleştirir, araçlar sade id kabul eder, build_output limit alır, bekleme sınırları ve merge çakışmaları baştan açıklanır.",
+        "Sunucu güncelleme script'leri terminal yokken imajları sessizce çeker; hatalar yine görünür, kayıtlar kısa kalır."
+      ]
+    },
+    "agents": [
+      "run_build and start_app expose pinned tools by plain name without auto-install or system fallback",
+      "open_paths matches folders and reports unmatched",
+      "tools with one *_id input accept id",
+      "build_output accepts limit"
+    ]
+  },
+  {
     "version": "2.4.4",
     "date": "2026-12-27",
     "title": {
